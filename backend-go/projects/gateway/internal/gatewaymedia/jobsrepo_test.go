@@ -138,3 +138,21 @@ func TestMediaJobsRepoOwnerSemantics(t *testing.T) {
 		t.Fatalf("management api key filter: %v total=%d, want 1", err, keyTotal)
 	}
 }
+
+// TestMediaJobSnapshotTargetUpstreamModelFallback 锁定客户端名/出站名拆分：
+// 新快照带 targetUpstreamModel 时读取该值，历史快照缺字段时回退 model（旧行
+// model 即出站名）。
+func TestMediaJobSnapshotTargetUpstreamModelFallback(t *testing.T) {
+	newRow := MediaJobRequestSnapshot{Model: "sora-2", TargetUpstreamModel: "sora-2-2026"}
+	if got := newRow.EffectiveTargetUpstreamModel(); got != "sora-2-2026" {
+		t.Fatalf("new snapshot target = %q, want sora-2-2026", got)
+	}
+	legacy := MediaJobRequestSnapshot{Model: "sora-2-2026"}
+	if got := legacy.EffectiveTargetUpstreamModel(); got != "sora-2-2026" {
+		t.Fatalf("legacy snapshot target = %q, want model fallback", got)
+	}
+	blank := MediaJobRequestSnapshot{Model: "sora-2", TargetUpstreamModel: "   "}
+	if got := blank.EffectiveTargetUpstreamModel(); got != "sora-2" {
+		t.Fatalf("blank target must fall back to model, got %q", got)
+	}
+}

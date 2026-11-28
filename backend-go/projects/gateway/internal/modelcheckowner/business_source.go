@@ -146,10 +146,11 @@ func (s *BusinessTargetSource) CheckContract(ctx context.Context) error {
 	// 2026-10-17 设计 §8 去供应商化（v16 契约）：退役表
 	// provider_protocol_profiles / account_model_mappings 不再校验；账户身份
 	// 列改 vendor_code / connection_driver_code，base_url 与连接启停改由
-	// account_connections 承载，模型目录与映射改由 models /
-	// account_entry_mappings 承载（upstream_model 对应旧 model 列，
-	// public_model 对应请求侧模型名）。
-	contracts := map[string]string{"accounts": "id,name,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,system_account_id,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_endpoint_family,target_connection_id,target_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,profile,manual_enforcement_enabled,timeout_penalty_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,model_id"}
+	// account_connections 承载。2026-11 v27（revision 37）：支持项自持
+	// (upstream_model, match_mode)，映射 target 全 ID 化（target_supported_
+	// model_id 复合外键），账户健康检查模型改 health_check_supported_model_id；
+	// models 目录仅余 catalog_model_id 展示元数据引用，读路径不再 JOIN models。
+	contracts := map[string]string{"accounts": "id,name,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,profile,manual_enforcement_enabled,timeout_penalty_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
 	for table, columns := range contracts {
 		if _, err := tx.ExecContext(ctx, "SELECT "+columns+" FROM "+s.table(table)+" LIMIT 0"); err != nil {
 			return fmt.Errorf("verify J3b Business source table %s: %w", table, err)
@@ -475,9 +476,10 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 }
 
 func (s *BusinessTargetSource) supportedModels(ctx context.Context, accountID string) ([]string, error) {
-	// v16 契约：account_supported_models 是 (account_id, model_id) 复合主键，
-	// 探针的请求侧模型名取 models.public_model（upstream_model 是上游名）。
-	rows, err := s.db.QueryContext(ctx, `SELECT m.public_model FROM `+s.table("account_supported_models")+` asm JOIN `+s.table("models")+` m ON m.id=asm.model_id WHERE asm.account_id=`+s.placeholder(1)+` ORDER BY m.public_model`, accountID)
+	// v27 契约：account_supported_models 自持 upstream_model（探针请求名与
+	// 出站名同一名字空间，不再 JOIN models 取 public_model）。prefix 模式
+	// 不是可探测目标（探针只能对具体名发起），不进入 Target.SupportedModels。
+	rows, err := s.db.QueryContext(ctx, `SELECT upstream_model FROM `+s.table("account_supported_models")+` WHERE account_id=`+s.placeholder(1)+` AND match_mode='exact' ORDER BY upstream_model`, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("read J3b Business account supported models: %w", err)
 	}
@@ -794,17 +796,16 @@ func (s *BusinessTargetSource) readTargetFence(ctx context.Context, actorSystemA
 	if modelID == "" {
 		modelID = targetID
 	}
-	// v16 契约：请求侧模型名 = models.public_model（account_supported_models
-	// 只存 model_id 外键）。
-	supportedQuery := `SELECT m.public_model FROM ` + s.table("account_supported_models") + ` asm JOIN ` + s.table("models") + ` m ON m.id=asm.model_id WHERE asm.account_id=` + s.placeholder(1) + ` ORDER BY m.public_model`
+	// v27 契约：支持项自持 upstream_model/match_mode（不再 JOIN models）；
+	// match_mode 参与 fence，prefix 声明变化同样搅动 digest。
+	supportedQuery := `SELECT upstream_model,match_mode FROM ` + s.table("account_supported_models") + ` WHERE account_id=` + s.placeholder(1) + ` ORDER BY upstream_model`
 	if err := appendRows("supported-models", supportedQuery, modelID); err != nil {
 		return "", fmt.Errorf("read J3b Business target fence supported models: %w", err)
 	}
-	// 旧 account_model_mappings 由 account_entry_mappings 承载：
-	// upstream_model 列改为 target_model_id 外键解析出的 models.upstream_model，
-	// upstream_endpoint_family 改名 target_endpoint_family；LEFT JOIN models
-	// 保持 fence 行数 = 映射行数（与旧行为等价）。
-	mappingQuery := `SELECT aem.source_model,aem.source_endpoint_family,m.upstream_model,aem.target_endpoint_family,aem.enabled FROM ` + s.table("account_entry_mappings") + ` aem LEFT JOIN ` + s.table("models") + ` m ON m.id=aem.target_model_id WHERE aem.account_id=` + s.placeholder(1) + ` ORDER BY aem.source_model,aem.source_endpoint_family,m.upstream_model,aem.target_endpoint_family`
+	// v27 契约：映射目标经 (account_id, target_supported_model_id) 复合外键
+	// 指向本账户支持项，目标 upstream_model/match_mode 经 JOIN 读出；INNER
+	// JOIN 在复合外键下保持 fence 行数 = 映射行数（旧行为等价）。
+	mappingQuery := `SELECT aem.source_model,aem.source_match_mode,aem.source_endpoint_family,sm.upstream_model,sm.match_mode,aem.target_endpoint_family,aem.enabled FROM ` + s.table("account_entry_mappings") + ` aem JOIN ` + s.table("account_supported_models") + ` sm ON sm.account_id=aem.account_id AND sm.id=aem.target_supported_model_id WHERE aem.account_id=` + s.placeholder(1) + ` ORDER BY aem.source_model,aem.source_endpoint_family,sm.upstream_model,aem.target_endpoint_family`
 	if err := appendRows("model-mappings", mappingQuery, modelID); err != nil {
 		return "", fmt.Errorf("read J3b Business target fence mappings: %w", err)
 	}

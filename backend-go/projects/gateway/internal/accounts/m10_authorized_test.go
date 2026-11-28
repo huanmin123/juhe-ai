@@ -71,12 +71,13 @@ func (e *testEnv) seedAuthorizationInstance(t *testing.T, id, namespaceID, runti
 	if err != nil {
 		t.Fatalf("加密授权实例凭据失败: %v", err)
 	}
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, authorization_instance_authorization_id, authorization_instance_source_account_id,
+		authorization_instance_authorization_id, authorization_instance_source_account_id,
 		created_at, updated_at)
 		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active',
-		?, 'masked', 'gpt-4o-mini', ?, ?, ?, ?)`, id, namespaceID, "授权实例-"+id, sealed, runtimeID, sourceID, now, now)
+		?, 'masked', ?, ?, ?, ?)`, id, namespaceID, "授权实例-"+id, sealed, runtimeID, sourceID, now, now)
 }
 
 func (e *testEnv) seedTeamMember(t *testing.T, teamID, creatorID, memberID string) {
@@ -353,9 +354,9 @@ func TestMyAccountsTeamMembersSeeOnlyOwnInstances(t *testing.T) {
 // with the source account's live values (Node
 // account-management-list.repository.ts:501-527), takes the bound group's
 // local scheduling values (:547-555), outputs the instance stamp fields
-// (:568-569) and renders canReturnAuthorization only for manual sources
-// (:747-770, resource_authorizations.effective_source_type via the :296
-// join). Owner rows keep their own semantics and never carry the stamps.
+// (:568-569). canReturnAuthorization has been removed with the revision-33
+// return retirement. Owner rows keep their own semantics and never carry the
+// stamps.
 func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	env, _ := newAuthorizedTestEnv(t)
 	ownerID := env.login(t, "owner5", "owner-pass", "user")
@@ -366,8 +367,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	env.seedTeamMember(t, "team-proj", ownerID, memberID)
 
 	// Team grant: the member's runtime row carries effective_source_type='team'
-	//（新契约下团队来源在领取装载时落 effective_source_type='team'），so
-	// canReturnAuthorization stays false.
+	//（新契约下团队来源在领取装载时落 effective_source_type='team'）.
 	runtimeTeam := env.seedAcceptedRuntimeAuthorization(t, "ra-m10-proj", "acc-proj-src", ownerID, memberID, "team", "team-proj")
 	env.seedAuthorizationInstance(t, "acc-proj-inst", memberID, runtimeTeam, "acc-proj-src")
 
@@ -439,7 +439,10 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 		}
 	}
 	permissions := instance["permissions"].(map[string]any)
-	if permissions["canReturnAuthorization"] != false || permissions["canUse"] != true || permissions["canLock"] != true {
+	if _, has := permissions["canReturnAuthorization"]; has {
+		t.Fatalf("team-source instance permissions must not carry the retired canReturnAuthorization key: %v", permissions)
+	}
+	if permissions["canUse"] != true || permissions["canLock"] != true {
 		t.Fatalf("team-source instance permissions: %v", permissions)
 	}
 
@@ -454,8 +457,8 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 		t.Fatalf("gpt+oauth instance compatibility: %v", oauthInstance)
 	}
 
-	// Direct user grant: effective_source_type='manual' → the instance renders
-	// canReturnAuthorization=true over the same live source projection. The
+	// Direct user grant: effective_source_type='manual' → the same live source
+	// projection（归还动作位已随 revision 33 归还退役删除）. The
 	// create-tail provision binds the fresh instance to the grantee's enabled
 	// default group for the instance provider (archived
 	// defaultGroupIdForAuthorizationBinding :397-423), so manual5 needs one
@@ -481,7 +484,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 		t.Fatalf("manual instance live source values: %v", manualItem)
 	}
 	manualPermissions := manualItem["permissions"].(map[string]any)
-	if manualPermissions["canReturnAuthorization"] != true {
+	if manualPermissions["canUse"] != true || manualPermissions["canEdit"] != false {
 		t.Fatalf("manual-source permissions: %v", manualPermissions)
 	}
 
@@ -521,7 +524,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 		t.Fatalf("owner row must not carry authorizationInstanceSourceAccountId: %v", source)
 	}
 	ownerPermissions := source["permissions"].(map[string]any)
-	if ownerPermissions["canReturnAuthorization"] != false || ownerPermissions["canEdit"] != true {
+	if ownerPermissions["canEdit"] != true {
 		t.Fatalf("owner permissions: %v", ownerPermissions)
 	}
 	if _, leaked := items["acc-proj-inst"]; leaked {

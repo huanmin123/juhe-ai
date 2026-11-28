@@ -144,18 +144,18 @@ type TagSummary struct {
 }
 
 // Permissions mirrors AccountListPermissions (ownerPermissions()).
+// canReturnAuthorization 已随 revision 33 归还退役删除。
 type Permissions struct {
-	CanUse                 bool `json:"canUse"`
-	CanEdit                bool `json:"canEdit"`
-	CanDelete              bool `json:"canDelete"`
-	CanReturnAuthorization bool `json:"canReturnAuthorization"`
-	CanAuthorize           bool `json:"canAuthorize"`
-	CanViewCredentials     bool `json:"canViewCredentials"`
-	CanLock                bool `json:"canLock"`
+	CanUse             bool `json:"canUse"`
+	CanEdit            bool `json:"canEdit"`
+	CanDelete          bool `json:"canDelete"`
+	CanAuthorize       bool `json:"canAuthorize"`
+	CanViewCredentials bool `json:"canViewCredentials"`
+	CanLock            bool `json:"canLock"`
 }
 
 func ownerPermissions() Permissions {
-	return Permissions{CanUse: true, CanEdit: true, CanDelete: true, CanReturnAuthorization: false, CanAuthorize: true, CanViewCredentials: true, CanLock: true}
+	return Permissions{CanUse: true, CanEdit: true, CanDelete: true, CanAuthorize: true, CanViewCredentials: true, CanLock: true}
 }
 
 // EffectiveAvailability mirrors AccountEffectiveAvailability.
@@ -708,7 +708,12 @@ func listItemColumns(alias string) []string {
 		alias + ".last_health_check_trace_id",
 		alias + ".cooldown_retest_last_at",
 		alias + ".cooldown_retest_last_status_code",
-		alias + ".health_check_model",
+		// 检查模型是支持项引用（自定义模型与模型映射设计 §5.4）：名字经支持项
+		// JOIN 反解（NULL 引用投影空串；列别名保持 health_check_model 的列表
+		// 展示契约不变。授权实例检查模型引用恒 NULL，COALESCE 落空串）。
+		"COALESCE((SELECT check_model.upstream_model FROM " + accountscore.SQLTable("account_supported_models") + " check_model " +
+			"WHERE check_model.account_id = " + alias + ".id " +
+			"AND check_model.id = " + alias + ".health_check_supported_model_id), '') AS health_check_model",
 		alias + ".health_check_endpoint_mode",
 		alias + ".proxy_profile_id",
 		"proxy_profiles.name AS proxy_profile_name",
@@ -1284,7 +1289,7 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 	}
 	if authorized {
 		item.AccessType = "authorized"
-		item.Permissions = authorizedPermissions(nullPtrString(row.authorizationEffectiveSourceType), !access.IsAdmin)
+		item.Permissions = authorizedPermissions()
 		// 后台自动探测跟随来源账户（总开关设计 §2）：来源 join 未命中时保留
 		// 实例行自身值（传播链保持两者一致）。
 		if row.sourceBackgroundProbeEnabled.Valid {
@@ -1924,11 +1929,13 @@ type EditBasicDetail struct {
 	Priority                int          `json:"priority"`
 	SuperPriorityEnabled    bool         `json:"superPriorityEnabled"`
 	FallbackEnabled         bool         `json:"fallbackEnabled"`
-	ClientCompatibility     string       `json:"clientCompatibility"`
-	SupportedModels         []string     `json:"supportedModels"`
-	Tags                    []TagSummary `json:"tags"`
-	HealthCheckModel        string       `json:"healthCheckModel"`
-	HealthCheckEndpointMode string       `json:"healthCheckEndpointMode"`
+	ClientCompatibility string                             `json:"clientCompatibility"`
+	// SupportedModels 是支持项集合（自定义模型与模型映射设计 §11.2 编辑表单
+	// 形状：{model, matchMode} 对象数组，保存时原样回传创建/PATCH 载荷）。
+	SupportedModels         []accountscore.SupportedModelInput `json:"supportedModels"`
+	Tags                    []TagSummary                       `json:"tags"`
+	HealthCheckModel        string                             `json:"healthCheckModel"`
+	HealthCheckEndpointMode string                             `json:"healthCheckEndpointMode"`
 	BoundGroupID            *string      `json:"boundGroupId,omitempty"`
 	BoundGroupName          *string      `json:"boundGroupName,omitempty"`
 	// BackgroundProbeEnabled 回显后台自动探测总开关（总开关设计 §2 编辑表单
@@ -2011,7 +2018,12 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 			accounts.type, accounts.capability_domain, accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
-			'' AS client_compatibility, accounts.health_check_model, accounts.health_check_endpoint_mode,
+			'' AS client_compatibility,
+			COALESCE((SELECT check_model.upstream_model
+				FROM `+s.table("account_supported_models")+` check_model
+				WHERE check_model.account_id = accounts.id
+					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
+			accounts.health_check_endpoint_mode,
 			accounts.health_check_connection_id,
 			COALESCE((SELECT account_connections.connection_preset_code
 				FROM `+s.table("account_connections")+` account_connections
@@ -2067,20 +2079,22 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	if hidden, err := gateCredentialRow(access, authorized, row.systemAccountID, row.authorizationID, row.sourceAccountID); hidden || err != nil {
 		return nil, err
 	}
-	models := []string{}
-	modelRows, err := s.db.QueryContext(ctx, s.bind(`SELECT models.upstream_model FROM `+s.table("account_supported_models")+` account_supported_models
-		INNER JOIN `+s.table("models")+` models ON models.id = account_supported_models.model_id
-		WHERE account_supported_models.account_id = ? ORDER BY models.upstream_model ASC`), row.id)
+	supportedModels := []accountscore.SupportedModelInput{}
+	modelRows, err := s.db.QueryContext(ctx, s.bind(`SELECT upstream_model, match_mode FROM `+s.table("account_supported_models")+`
+		WHERE account_id = ? ORDER BY upstream_model ASC`), row.id)
 	if err != nil {
 		return nil, err
 	}
 	for modelRows.Next() {
-		var model string
-		if err := modelRows.Scan(&model); err != nil {
+		var name, matchMode string
+		if err := modelRows.Scan(&name, &matchMode); err != nil {
 			modelRows.Close()
 			return nil, err
 		}
-		models = append(models, model)
+		if strings.TrimSpace(matchMode) == "" {
+			matchMode = accountscore.SupportMatchModeExact
+		}
+		supportedModels = append(supportedModels, accountscore.SupportedModelInput{Model: name, MatchMode: matchMode})
 	}
 	modelRows.Close()
 	if err := modelRows.Err(); err != nil {
@@ -2171,7 +2185,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		SuperPriorityEnabled:      row.superPriorityEnabled == 1,
 		FallbackEnabled:           row.fallbackEnabled == 1,
 		ClientCompatibility:       clientCompatibility,
-		SupportedModels:           models,
+		SupportedModels:           supportedModels,
 		Tags:                      tags,
 		HealthCheckModel:          strings.TrimSpace(row.healthCheckModel),
 		HealthCheckEndpointMode:   row.healthCheckEndpointMode,

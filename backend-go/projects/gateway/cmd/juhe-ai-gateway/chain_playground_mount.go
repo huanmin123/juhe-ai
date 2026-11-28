@@ -21,16 +21,18 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/apikeys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/playground"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // composePlaygroundFamily 装配演练场 Deps 并注册路由族。依赖与派发执行器同
@@ -62,8 +64,10 @@ func composePlaygroundFamily(composed *composition, services *chainRuntimeServic
 		KeyModels: playgroundKeyModelsAdapter{cache: services.Cache, keys: keyStore},
 		// 产物暂存（§3.8）与图像任务存储（§5.1）：业务库存储，跨节点可读，
 		// 无需共享盘；记录行永不删除。
-		Artifacts: playground.NewPGArtifactStore(composed.db),
-		ImageJobs: playground.NewPGImageJobStore(composed.db),
+		Artifacts:      playground.NewPGArtifactStore(composed.db),
+		ImageJobs:      playground.NewPGImageJobStore(composed.db),
+		VideoWorkbench: playground.NewPGVideoWorkbenchStore(composed.db),
+		VideoAssets:    playground.NewPGVideoWorkbenchAssetStore(composed.db),
 		// 图像任务扣费端口（§3.4.2：目录行本地计价，无价 → null）。
 		ImageCost: playgroundImageCostAdapter{cache: services.Cache},
 	}
@@ -151,6 +155,17 @@ func (a playgroundKeyDispatchAdapter) Dispatch(ctx context.Context, req playgrou
 	}, nil
 }
 
+// appendUniqueKeyRowProvider 追加去重的候选行来源（同一 vendor+scope 只保留
+// 一项；跨账户/跨分组重复声明不放大消歧输入）。
+func appendUniqueKeyRowProvider(entries []playground.KeyRowProviderEntry, provider playground.KeyRowProviderEntry) []playground.KeyRowProviderEntry {
+	for _, existing := range entries {
+		if existing.ProviderCode == provider.ProviderCode && existing.Scope == provider.Scope {
+			return entries
+		}
+	}
+	return append(entries, provider)
+}
+
 // playgroundKeyModelsAdapter 实现 playground.KeyModelsPort（§3.2）：runtime
 // cache 读 Key 行（owner + GroupBindings，归属 fail-closed 与派发适配层同口
 // 径）→ 激活绑定（超级分组按成员组展开）→ 分组模型并集 + 成员 vendor 目录行
@@ -220,6 +235,7 @@ func (a playgroundKeyModelsAdapter) ListKeyModels(ctx context.Context, viewerID,
 	// 域闸门账户侧同源；跨分组按账户 ID 去重）。装载失败降级 500（与目录读
 	// 取失败同口径，不静默放大或缩小候选面）。
 	accounts := []playground.KeyCandidateAccount{}
+	storyboardAccounts := map[string][]playground.KeyCandidateAccount{}
 	seenAccounts := map[string]bool{}
 	for _, groupID := range groupIDs {
 		groupAccounts, err := a.cache.ListCachedOpenAIAccountsForGroupAsync(ctx, groupID, systemAccountID, gatewayruntimecache.CachedOpenAIAccountsForGroupOptions{})
@@ -232,17 +248,32 @@ func (a playgroundKeyModelsAdapter) ListKeyModels(ctx context.Context, viewerID,
 			}
 			seenAccounts[account.ID] = true
 			candidate := playground.KeyCandidateAccount{
-				CapabilityDomain: account.CapabilityDomain,
-				SupportedModels:  account.SupportedModels,
+				VendorCode:        account.VendorCode,
+				CapabilityDomain:  account.CapabilityDomain,
+				SupportedModels:   account.SupportedModels,
+				SupportedPatterns: account.SupportedPatterns,
 			}
+			storyboardAccount := candidate
 			for _, mapping := range account.ModelMappings {
-				candidate.ModelMappings = append(candidate.ModelMappings, playground.KeyAccountModelMapping{
-					SourceModel:   mapping.SourceModel,
-					UpstreamModel: mapping.UpstreamModel,
-					Enabled:       mapping.Enabled,
-				})
+				projected := playground.KeyAccountModelMapping{
+					SourceModel:            mapping.SourceModel,
+					SourceMatchMode:        mapping.SourceMatchMode,
+					SourceEndpointFamily:   mapping.SourceEndpointFamily,
+					UpstreamModel:          mapping.UpstreamModel,
+					UpstreamMatchMode:      mapping.UpstreamMatchMode,
+					UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
+					Enabled:                mapping.Enabled,
+				}
+				candidate.ModelMappings = append(candidate.ModelMappings, projected)
+				if mapping.SourceEndpointFamily == gatewayrouting.EndpointFamilyChatCompletions &&
+					mapping.UpstreamEndpointFamily == gatewayrouting.EndpointFamilyChatCompletions {
+					storyboardAccount.ModelMappings = append(storyboardAccount.ModelMappings, projected)
+				}
 			}
 			accounts = append(accounts, candidate)
+			if slices.Contains(account.SupportedEndpointModes, "chat_json") {
+				storyboardAccounts[account.VendorCode] = append(storyboardAccounts[account.VendorCode], storyboardAccount)
+			}
 		}
 	}
 	// 目录行按并集成员 vendor 装载（IncludeUnpriced 与目录读取链同口径；
@@ -257,7 +288,6 @@ func (a playgroundKeyModelsAdapter) ListKeyModels(ctx context.Context, viewerID,
 		catalog, err := a.cache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
 			ProviderCode:    vendor,
 			IncludeUnpriced: true,
-			SystemAccountID: systemAccountID,
 		})
 		if err != nil {
 			return nil, &playground.HTTPError{Status: http.StatusInternalServerError, Code: "playground_endpoint_unavailable", Message: "模型候选查询失败"}
@@ -270,27 +300,69 @@ func (a playgroundKeyModelsAdapter) ListKeyModels(ctx context.Context, viewerID,
 		}
 	}
 	// 分类 × 提供账户复核 × (modelId, kind) 单行消歧（§3.2：目录声明 × 提供
-	// 账户能力域；providerCode 取 scope rank 高者再字典序小者）。
+	// 账户能力域；providerCode 取 scope rank 高者再字典序小者）。目录外具体名
+	// （§7 声明投影成员，如手填 exact 支持项）没有目录行可分类：按声明账户的
+	// 能力域补分类、provider 取账户 vendor（scope 记空，与其他无目录行同 rank）。
 	rows := []playground.KeyModelRow{}
 	providerEntries := map[string][]playground.KeyRowProviderEntry{}
+	storyboardEntries := map[string][]playground.KeyRowProviderEntry{}
 	order := []string{}
+	appendProvider := func(key, model string, kind playground.ModelKind, provider playground.KeyRowProviderEntry, protocols []string) {
+		if _, hit := providerEntries[key]; !hit {
+			order = append(order, key)
+		}
+		providerEntries[key] = appendUniqueKeyRowProvider(providerEntries[key], provider)
+		if kind == playground.KindChat && slices.Contains(protocols, gatewayrouting.EndpointFamilyChatCompletions) &&
+			playground.KeyModelProvidedByAccounts(kind, model, storyboardAccounts[provider.ProviderCode]) {
+			storyboardEntries[key] = appendUniqueKeyRowProvider(storyboardEntries[key], provider)
+		}
+	}
 	for _, model := range union.Models {
+		// 图像候选以实际提供账户的能力域和声明为准，目录内外使用同一规则。
+		// 目录元数据只用于同供应商的排序，不以目录厂商冒充提供账户。
+		for _, provider := range playgroundImageProviders(model, accounts) {
+			for _, entry := range byModel[model] {
+				if strings.EqualFold(entry.providerCode, provider.ProviderCode) {
+					provider.Scope = entry.scope
+					break
+				}
+			}
+			appendProvider(model+"@"+string(playground.KindImage), model, playground.KindImage, provider, nil)
+		}
+		if len(byModel[model]) == 0 {
+			for _, account := range accounts {
+				kind := playground.KeyAccountKind(account)
+				if kind == playground.KindImage {
+					continue
+				}
+				if !playground.KeyAccountDeclaresModel(account, kind, model) {
+					continue
+				}
+				// 目录外具体名没有目录协议行可读：chat 行按 chat_completions
+				// 计入分镜可用（storyboard 子集已按 chat_json + chat 族映射过滤），
+				// 其余域不参与分镜。
+				var protocols []string
+				if kind == playground.KindChat {
+					protocols = []string{gatewayrouting.EndpointFamilyChatCompletions}
+				}
+				appendProvider(model+"@"+string(kind), model, kind,
+					playground.KeyRowProviderEntry{ProviderCode: account.VendorCode}, protocols)
+			}
+			continue
+		}
 		for _, entry := range byModel[model] {
 			options := playground.ClassifyKeyCatalogModels(entry.providerCode, []playground.CatalogItem{
 				{Model: model, ProviderCode: entry.providerCode, SupportedAPIProtocols: entry.protocols},
 			})
 			for _, option := range options {
+				if option.Kind == playground.KindImage {
+					continue // 图像候选由上方提供账户直接决定。
+				}
 				if !playground.KeyModelProvidedByAccounts(option.Kind, model, accounts) {
 					continue
 				}
-				key := option.ModelID + "@" + string(option.Kind)
-				if _, hit := providerEntries[key]; !hit {
-					order = append(order, key)
-				}
-				providerEntries[key] = append(providerEntries[key], playground.KeyRowProviderEntry{
-					ProviderCode: entry.providerCode,
-					Scope:        entry.scope,
-				})
+				appendProvider(option.ModelID+"@"+string(option.Kind), model, option.Kind,
+					playground.KeyRowProviderEntry{ProviderCode: entry.providerCode, Scope: entry.scope}, entry.protocols)
 			}
 		}
 	}
@@ -300,13 +372,26 @@ func (a playgroundKeyModelsAdapter) ListKeyModels(ctx context.Context, viewerID,
 		if !ok {
 			continue
 		}
+		storyboardProvider, chatCompletions := playground.SelectKeyRowProvider(storyboardEntries[key])
 		rows = append(rows, playground.KeyModelRow{
-			ModelID:      modelID,
-			Kind:         playground.ModelKind(kind),
-			ProviderCode: providerCode,
+			ModelID:                modelID,
+			Kind:                   playground.ModelKind(kind),
+			ProviderCode:           providerCode,
+			ChatCompletions:        chatCompletions,
+			StoryboardProviderCode: storyboardProvider,
 		})
 	}
 	return rows, nil
+}
+
+func playgroundImageProviders(model string, accounts []playground.KeyCandidateAccount) []playground.KeyRowProviderEntry {
+	var providers []playground.KeyRowProviderEntry
+	for _, account := range accounts {
+		if playground.KeyAccountKind(account) == playground.KindImage && playground.KeyAccountDeclaresModel(account, playground.KindImage, model) {
+			providers = appendUniqueKeyRowProvider(providers, playground.KeyRowProviderEntry{ProviderCode: account.VendorCode})
+		}
+	}
+	return providers
 }
 
 // playgroundKeyDetailExpired 报告 Key 详情的过期时间是否已过（ISO 时间解析

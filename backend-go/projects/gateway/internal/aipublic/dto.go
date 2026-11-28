@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/apikeys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/groups"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
@@ -100,20 +101,23 @@ type PublicApiKeySummary struct {
 
 // PublicAccountSummary mirrors PublicAccountPushResponse.account.
 type PublicAccountSummary struct {
-	ID                        string   `json:"id"`
-	Name                      string   `json:"name"`
-	ProviderCode              string   `json:"providerCode"`
-	ProviderProtocolProfileID *string  `json:"providerProtocolProfileId,omitempty"`
-	ProtocolCode              *string  `json:"protocolCode,omitempty"`
-	ProtocolVersion           *string  `json:"protocolVersion,omitempty"`
-	Type                      string   `json:"type"`
-	ClientCompatibility       string   `json:"clientCompatibility"`
-	Status                    string   `json:"status"`
-	SupportedModels           []string `json:"supportedModels,omitempty"`
-	BoundGroupID              *string  `json:"boundGroupId,omitempty"`
-	BoundGroupName            *string  `json:"boundGroupName,omitempty"`
-	Schedulable               bool     `json:"schedulable"`
-	AvailabilitySchedule      any      `json:"availabilitySchedule,omitempty"`
+	ID                        string  `json:"id"`
+	Name                      string  `json:"name"`
+	ProviderCode              string  `json:"providerCode"`
+	ProviderProtocolProfileID *string `json:"providerProtocolProfileId,omitempty"`
+	ProtocolCode              *string `json:"protocolCode,omitempty"`
+	ProtocolVersion           *string `json:"protocolVersion,omitempty"`
+	Type                      string  `json:"type"`
+	ClientCompatibility       string  `json:"clientCompatibility"`
+	Status                    string  `json:"status"`
+	// SupportedModels 只承载 match_mode=exact 支持项名字；prefix 项按带星
+	// 原名进 SupportedPatterns（自定义模型与模型映射设计 §11.5 公开兼容形状）。
+	SupportedModels      []string `json:"supportedModels,omitempty"`
+	SupportedPatterns    []string `json:"supportedPatterns,omitempty"`
+	BoundGroupID         *string  `json:"boundGroupId,omitempty"`
+	BoundGroupName       *string  `json:"boundGroupName,omitempty"`
+	Schedulable          bool     `json:"schedulable"`
+	AvailabilitySchedule any      `json:"availabilitySchedule,omitempty"`
 }
 
 // PublicAccountListItem adds the list-only concurrency/priority fields.
@@ -265,8 +269,19 @@ func availabilityScheduleValue(schedule *apikeys.AvailabilitySchedule) any {
 }
 
 // sanitizeAccountItem mirrors sanitizeAccount plus concurrencyLimit/priority
-// (the list projection).
-func sanitizeAccountItem(item *accounts.ListItem, supportedModels []string) PublicAccountListItem {
+// (the list projection). 支持项投影（§11.5）：exact 项名字进 supportedModels，
+// prefix 项按带星原名进 supportedPatterns——支持项 upstream_model 对 prefix
+// 本就保存带末尾星号的完整模式（§5.2），不得再次补星。
+func sanitizeAccountItem(item *accounts.ListItem, supportItems []accountscore.SupportedModelInput) PublicAccountListItem {
+	supportedModels := []string{}
+	supportedPatterns := []string{}
+	for _, support := range supportItems {
+		if support.MatchMode == accountscore.SupportMatchModePrefix {
+			supportedPatterns = append(supportedPatterns, support.Model)
+		} else {
+			supportedModels = append(supportedModels, support.Model)
+		}
+	}
 	summary := PublicAccountSummary{
 		ID:                  item.ID,
 		Name:                item.Name,
@@ -290,6 +305,9 @@ func sanitizeAccountItem(item *accounts.ListItem, supportedModels []string) Publ
 	}
 	if len(supportedModels) > 0 {
 		summary.SupportedModels = supportedModels
+	}
+	if len(supportedPatterns) > 0 {
+		summary.SupportedPatterns = supportedPatterns
 	}
 	summary.BoundGroupID = item.BoundGroupID
 	summary.BoundGroupName = item.BoundGroupName

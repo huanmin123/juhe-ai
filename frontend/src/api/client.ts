@@ -1,5 +1,6 @@
 import { accountsApi, myAccountsApi } from './domains/accounts'
 import { announcementsApi } from './domains/announcements'
+import { connectorOptionsApi } from './domains/connectorOptions'
 import { apiKeysApi, myApiKeysApi } from './domains/apiKeys'
 import { authApi } from './domains/auth'
 import { adminAuthorizationCenterApi, myAuthorizationCenterApi } from './domains/authorizationGovernance'
@@ -36,6 +37,7 @@ export const api = {
   responseInspectionPolicies: responseInspectionPoliciesApi,
   accounts: accountsApi,
   myAccounts: myAccountsApi,
+  connectorOptions: connectorOptionsApi,
   groups: groupsApi,
   myGroups: myGroupsApi,
   systemTeams: systemTeamsApi,

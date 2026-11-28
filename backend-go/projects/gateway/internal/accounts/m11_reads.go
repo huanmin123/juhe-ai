@@ -15,6 +15,8 @@ import (
 	"errors"
 	"sort"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
 // advancedEditableCredentialKeys mirrors advancedEditableCredentialKeys
@@ -350,16 +352,18 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 	if isAuthorized {
 		factAccountID = row.sourceAccountID.String
 	}
-	// account_entry_mappings 目标形态（B4 W2，设计 §5.1）：upstream 名经
-	// target_model_id JOIN models.upstream_model 解析；连接只携带账户内自然键
-	// preset code（§8：连接 ID 永不外露）。
-	mappingRows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_entry_mappings.source_model, account_entry_mappings.source_endpoint_family,
-			models.upstream_model, account_entry_mappings.target_endpoint_family, account_entry_mappings.enabled,
-			account_connections.connection_preset_code
+	// account_entry_mappings v27 形态（自定义模型与模型映射设计 §6）：target
+	// 名经 target_supported_model_id JOIN 支持项反解；目标连接是账户唯一启用
+	// 连接，不再投影（§8：连接 ID 永不外露）。旧 Upstream* 字段镜像同一值
+	// （过渡期消费者）。
+	mappingRows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_entry_mappings.source_model, account_entry_mappings.source_match_mode,
+			account_entry_mappings.source_endpoint_family,
+			account_supported_models.upstream_model, account_entry_mappings.target_endpoint_family,
+			account_entry_mappings.enabled
 		FROM `+s.table("account_entry_mappings")+` account_entry_mappings
-		INNER JOIN `+s.table("models")+` models ON models.id = account_entry_mappings.target_model_id
-		INNER JOIN `+s.table("account_connections")+` account_connections
-			ON account_connections.id = account_entry_mappings.target_connection_id
+		INNER JOIN `+s.table("account_supported_models")+` account_supported_models
+			ON account_supported_models.account_id = account_entry_mappings.account_id
+			AND account_supported_models.id = account_entry_mappings.target_supported_model_id
 		WHERE account_entry_mappings.account_id = ?
 		ORDER BY account_entry_mappings.source_model ASC, account_entry_mappings.source_endpoint_family ASC`), factAccountID)
 	if err != nil {
@@ -369,11 +373,16 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 	for mappingRows.Next() {
 		var mapping ModelMapping
 		var enabled int
-		if err := mappingRows.Scan(&mapping.SourceModel, &mapping.SourceEndpointFamily,
-			&mapping.UpstreamModel, &mapping.UpstreamEndpointFamily, &enabled, &mapping.TargetConnectionPresetCode); err != nil {
+		if err := mappingRows.Scan(&mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.TargetSupportedModel, &mapping.TargetEndpointFamily, &enabled); err != nil {
 			mappingRows.Close()
 			return nil, err
 		}
+		if strings.TrimSpace(mapping.SourceMatchMode) == "" {
+			mapping.SourceMatchMode = accountscore.SupportMatchModeExact
+		}
+		mapping.UpstreamModel = mapping.TargetSupportedModel
+		mapping.UpstreamEndpointFamily = mapping.TargetEndpointFamily
 		enabledFlag := enabled == 1
 		mapping.Enabled = &enabledFlag
 		mappings = append(mappings, mapping)

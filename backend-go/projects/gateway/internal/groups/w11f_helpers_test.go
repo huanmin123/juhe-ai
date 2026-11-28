@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authz"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/businessauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckauth"
@@ -329,7 +328,6 @@ type w11fEnv struct {
 	sink   *recordingSink
 	inval  *recordingInvalidator
 	db     *sql.DB
-	authz  *authz.Store
 	store  *Store
 	script *w11fScript
 }
@@ -377,16 +375,13 @@ func newW11FEnv(t *testing.T) *w11fEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authzStore, err := authz.NewStore(db, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	k := kernel.New(kernel.Options{CompressionDisabled: true})
 	deps.MountAuth(k, "lax", false)
-	(&Deps{Store: store, Auth: deps, Sink: sink, Authz: authzStore}).Mount(k)
+	// 归还路由已随 revision 33 退役：groups 面不再需要 authz.Store 协作。
+	(&Deps{Store: store, Auth: deps, Sink: sink}).Mount(k)
 	server := httptest.NewServer(k.Handler())
 	t.Cleanup(server.Close)
-	return &w11fEnv{deps: deps, k: k, server: server, jar: map[string]string{}, sink: sink, inval: invalidator, db: db, authz: authzStore, store: store, script: script}
+	return &w11fEnv{deps: deps, k: k, server: server, jar: map[string]string{}, sink: sink, inval: invalidator, db: db, store: store, script: script}
 }
 
 func (e *w11fEnv) do(t *testing.T, method, path, body string) (int, map[string]any) {

@@ -33,6 +33,8 @@ func b1FreshSeedOwner(t *testing.T, db *sql.DB, owner string) {
 // TestB1FreshMaintenanceDDLConnectionWrite 在 maintenance fresh business DDL
 // 上驱动 insertAccountConnections + finalizeAccountHealthCheckTrio：连接行
 // （UNIQUE (account_id, id) 表）、endpoint mode 行与 health 三字段事务闭环。
+// 账户种子走 v27 创建序（延迟守卫触发器：先插 accounts 暂 NULL、再写支持项、
+// 同事务回填 health_check_supported_model_id 后提交）。
 func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 	db := newFreshPGDatabase(t)
 	b1FreshSeedOwner(t, db, "owner-b1-fresh")
@@ -45,23 +47,34 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 
 	// 直插账户行（fresh accounts 列集：vendor_code / connection_driver_code /
 	// protocol_code / protocol_version，无 provider 列；vendor_code 外键引用
-	// vendors.code）+ 目标模型行。
+	// vendors.code）+ 支持项（v27 identity 形态）+ 检查模型回填（同一事务满足
+	// 延迟守卫触发器）。
 	if _, err := db.Exec(`INSERT INTO vendors (id, code, name, created_at, updated_at)
 		VALUES ('ven-b1-fresh', 'gpt', 'GPT', $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed vendor: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, capability_domain,
 		created_at, updated_at)
 		VALUES ('acc-b1-fresh', 'owner-b1-fresh', 'gpt', 'gpt', 'gemini', 'v1beta', 'b1-fresh', 'api_key',
 		'active', 'sealed', 'chat', $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
-		supported_endpoint_modes_json, created_at, updated_at)
-		VALUES ('mod-b1-fresh', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'builtin', 'active',
-		'["chat_json","chat_sse"]', $1, $2)`, now, now); err != nil {
-		t.Fatalf("seed model: %v", err)
+	if _, err := tx.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acc-b1-fresh', 'supmdl-b1-fresh', 'gpt-4o-mini', 'exact', $1, $2)`, now, now); err != nil {
+		t.Fatalf("seed support item: %v", err)
+	}
+	if _, err := tx.Exec(`UPDATE accounts SET health_check_supported_model_id = 'supmdl-b1-fresh'
+		WHERE id = 'acc-b1-fresh'`); err != nil {
+		t.Fatalf("seed check model backfill: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("seed account tx（延迟守卫触发器终态）: %v", err)
 	}
 
 	// 连接行 + mode 行写入（B1 写入序第二、三步原语）。
@@ -80,8 +93,8 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 
 	// health-check 三字段事务闭环（fresh accounts 含 health_check_connection_id
 	// 复合外键列集）。
-	if err := store.finalizeAccountHealthCheckTrio(ctx, db, "acc-b1-fresh", "gpt", "owner-b1-fresh",
-		"gpt_openai_v1", "chat_json", "gpt-4o-mini", []string{"gpt-4o-mini"}, false, accountscore.CapabilityDomainChat); err != nil {
+	if err := store.finalizeAccountHealthCheckTrio(ctx, db, "acc-b1-fresh",
+		"gpt_openai_v1", "chat_json", "gpt-4o-mini", false, accountscore.CapabilityDomainChat); err != nil {
 		t.Fatalf("finalizeAccountHealthCheckTrio on fresh DDL: %v", err)
 	}
 
@@ -101,8 +114,10 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 		t.Fatalf("fresh endpoint mode 行数：%d", modeCount)
 	}
 	var healthConnection, healthMode, healthModel string
-	if err := db.QueryRow(`SELECT health_check_connection_id, health_check_endpoint_mode, health_check_model
-		FROM accounts WHERE id = 'acc-b1-fresh'`).Scan(&healthConnection, &healthMode, &healthModel); err != nil {
+	if err := db.QueryRow(`SELECT accounts.health_check_connection_id, accounts.health_check_endpoint_mode, check_model.upstream_model
+		FROM accounts LEFT JOIN account_supported_models check_model
+			ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
+		WHERE accounts.id = 'acc-b1-fresh'`).Scan(&healthConnection, &healthMode, &healthModel); err != nil {
 		t.Fatal(err)
 	}
 	if healthConnection != connectionID || healthMode != "chat_json" || healthModel != "gpt-4o-mini" {
@@ -144,42 +159,43 @@ func TestB1FreshMaintenanceDDLCompositeForeignKeyRejectsOrphanConnection(t *test
 	}
 
 	// 正常序：先插账户（三字段暂 NULL，复合外键 NULL 列跳过 MATCH）→ 连接行 →
-	// 回填三字段。
-	if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	// 支持项 → 回填三字段（同事务提交满足延迟守卫触发器终态）。
+	seedTx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seedTx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, capability_domain,
 		created_at, updated_at)
 		VALUES ('acc-b1-fk-ok', 'owner-b1-fk', 'gpt', 'gpt', 'openai', 'v1', 'b1-fk-ok', 'api_key',
 		'active', 'sealed', 'chat', $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO account_connections (id, account_id, connection_preset_code,
+	if _, err := seedTx.Exec(`INSERT INTO account_connections (id, account_id, connection_preset_code,
 		protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn-b1-fk-ok', 'acc-b1-fk-ok', 'gpt_openai_v1', 'openai_v1', 'https://api.openai.com/v1', 1, $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed connection: %v", err)
 	}
 	for _, mode := range []string{"chat_json", "chat_sse"} {
-		if _, err := db.Exec(`INSERT INTO account_endpoint_modes (connection_id, endpoint_mode)
+		if _, err := seedTx.Exec(`INSERT INTO account_endpoint_modes (connection_id, endpoint_mode)
 			VALUES ('conn-b1-fk-ok', $1)`, mode); err != nil {
 			t.Fatalf("seed endpoint mode: %v", err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
-		supported_endpoint_modes_json, created_at, updated_at)
-		VALUES ('mod-b1-fk', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'builtin', 'active',
-		'["chat_json","chat_sse"]', $1, $2)`, now, now); err != nil {
-		t.Fatalf("seed model: %v", err)
-	}
-	if _, err := db.Exec(`INSERT INTO account_supported_models (account_id, model_id, created_at)
-		VALUES ('acc-b1-fk-ok', 'mod-b1-fk', $1)`, now); err != nil {
-		t.Fatalf("seed supported model: %v", err)
+	if _, err := seedTx.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acc-b1-fk-ok', 'supmdl-b1-fk-ok', 'gpt-4o-mini', 'exact', $1, $2)`, now, now); err != nil {
+		t.Fatalf("seed support item: %v", err)
 	}
 	store, err := NewStore(db, testSecret, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.finalizeAccountHealthCheckTrio(ctx, db, "acc-b1-fk-ok", "gpt", "owner-b1-fk",
-		"gpt_openai_v1", "chat_json", "gpt-4o-mini", []string{"gpt-4o-mini"}, false, accountscore.CapabilityDomainChat); err != nil {
+	if err := store.finalizeAccountHealthCheckTrio(ctx, seedTx, "acc-b1-fk-ok",
+		"gpt_openai_v1", "chat_json", "gpt-4o-mini", false, accountscore.CapabilityDomainChat); err != nil {
 		t.Fatalf("正常序三字段回填应通过复合外键：%v", err)
+	}
+	if err := seedTx.Commit(); err != nil {
+		t.Fatalf("正常序种子事务提交（延迟守卫触发器终态）: %v", err)
 	}
 	// 回填后外键生效：连接行被 RESTRICT 删除必须拒绝（health-check 引用在）。
 	if _, err := db.Exec(`DELETE FROM account_connections WHERE id = 'conn-b1-fk-ok'`); err == nil {

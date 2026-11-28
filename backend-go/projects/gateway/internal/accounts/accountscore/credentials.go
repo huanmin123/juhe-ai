@@ -9,21 +9,39 @@ import (
 // Credentials mirrors AccountCredentials: an open record of credential fields.
 type Credentials map[string]any
 
-// ModelMapping mirrors AccountModelMapping. 供应商解耦 B4 W2（设计 §5.1/§8）：
-// TargetConnectionPresetCode 是账户内自然键——连接 ID 永不由客户端提交，写侧
-// 按 (账户, preset) 解析 account_connections.id 后写
-// account_entry_mappings.target_connection_id；缺省/未知/停用 preset 按
-// mapping_target_unsupported（400 族）显式拒绝，不造兼容层。UpstreamModel 语义
-// 即 entryMappings[].targetModelId 的入参载体（按 models.upstream_model 身份键
-// 解析为 target_model_id）。
+// ModelMapping mirrors AccountModelMapping. 自定义模型与模型映射设计 §6（2026-11-26
+// 目标态）：TargetSupportedModel 是映射右侧的唯一入参载体——按支持项名字解析为
+// account_entry_mappings.target_supported_model_id（同事务内先同步本账户最终支持
+// 项，再按名字回填 ID）；SourceMatchMode 承载左侧 exact/prefix 语法；TargetEndpointFamily
+// 是目标协议族的新字段名。UpstreamModel / UpstreamEndpointFamily 仅由导入 v1
+// 历史协议分支写入，写路径 normalize 时以新字段优先、旧字段兜底镜像；管理 API
+// 载荷只接受新字段。目标连接由账户唯一启用连接在写侧解析，映射载荷不含连接键。
 type ModelMapping struct {
-	SourceModel                string `json:"sourceModel"`
-	SourceEndpointFamily       string `json:"sourceEndpointFamily"`
-	UpstreamModel              string `json:"upstreamModel"`
-	UpstreamEndpointFamily     string `json:"upstreamEndpointFamily"`
-	TargetConnectionPresetCode string `json:"targetConnectionPresetCode"`
-	Enabled                    *bool  `json:"enabled,omitempty"`
+	SourceModel            string `json:"sourceModel"`
+	SourceMatchMode        string `json:"sourceMatchMode,omitempty"`
+	SourceEndpointFamily   string `json:"sourceEndpointFamily"`
+	TargetSupportedModel   string `json:"targetSupportedModel,omitempty"`
+	TargetEndpointFamily   string `json:"targetEndpointFamily,omitempty"`
+	UpstreamModel          string `json:"upstreamModel,omitempty"`
+	UpstreamEndpointFamily string `json:"upstreamEndpointFamily,omitempty"`
+	Enabled                *bool  `json:"enabled,omitempty"`
 }
+
+// SupportedModelInput mirrors the management API supportedModels element
+// （自定义模型与模型映射设计 §5/§11.2）：model 是上游原名（可含末尾单星通配），
+// matchMode 为 exact / prefix。
+type SupportedModelInput struct {
+	Model     string `json:"model"`
+	MatchMode string `json:"matchMode"`
+}
+
+// 支持项/映射模式枚举（自定义模型与模型映射设计 §5.2）。
+const (
+	// SupportMatchModeExact 是字面相等匹配模式。
+	SupportMatchModeExact = "exact"
+	// SupportMatchModePrefix 是末尾单星前缀匹配模式。
+	SupportMatchModePrefix = "prefix"
+)
 
 // AuthorizedAccountReader is the narrow cross-package port of the authz
 // slice's authorized-instance projection

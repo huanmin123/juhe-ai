@@ -147,12 +147,12 @@ func TestFilterCandidatesUnsupportedModelMessage(t *testing.T) {
 	if result.Outcome != gatewaypreauth.CandidateOutcomeCompleted {
 		t.Fatalf("outcome = %s", result.Outcome)
 	}
-	// BUG-0325：模型过滤层耗尽对齐未知模型契约——404 + model_not_found +
-	// invalid_request_error（文案不变），不再 503 + unsupported_model。
-	if coordinator.failure == nil || coordinator.failure.StatusCode != 404 || coordinator.failure.ErrorCode != "model_not_found" {
+	// §8：模型过滤层耗尽按 503 model_target_group_unavailable 归类（404 由
+	// 路由解析的声明可见性快照独占）。
+	if coordinator.failure == nil || coordinator.failure.StatusCode != 503 || coordinator.failure.ErrorCode != "model_target_group_unavailable" {
 		t.Fatalf("failure = %#v", coordinator.failure)
 	}
-	if coordinator.failure.ErrorType != "invalid_request_error" {
+	if coordinator.failure.ErrorType != "service_unavailable" {
 		t.Fatalf("error type = %q", coordinator.failure.ErrorType)
 	}
 	if !strings.Contains(coordinator.failure.Message, "当前分组无账户支持请求模型：no-such-model") {

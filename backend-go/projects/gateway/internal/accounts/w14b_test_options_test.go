@@ -13,15 +13,15 @@ import (
 // B4 ⑧：目录 fixture 随读取面切 models 单表（provider_model_catalog/
 // custom_provider_models 旧表 DDL 已拆除）。builtin 行按 seedFixtureModels 的
 // 同名 id REPLACE 覆盖（精确保控该模型名的目录行，避免种子全集 mode 行漏进
-// 判定）；custom 行落 global/personal scope（旧表行等价形态）。
+// 判定）；custom 行落 global scope（personal 已随 P5c1 退役）。
 const w14bTestCatalogRows = `
-INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
+INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 	supported_endpoint_modes_json, release_date, catalog_visible, created_at, updated_at)
-VALUES ('mod-fixture-gpt-4o-mini-gpt', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'builtin', NULL, 'active',
+VALUES ('mod-fixture-gpt-4o-mini-gpt', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'builtin', 'active',
 	'["chat_json","chat_sse","responses_json","responses_sse"]', '2024-07-18', true, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-       ('mdl-b4-w14b-gpt-old', 'gpt', 'gpt-old', 'gpt-old', 'builtin', NULL, 'active',
+       ('mdl-b4-w14b-gpt-old', 'gpt', 'gpt-old', 'gpt-old', 'builtin', 'active',
 	'[]', NULL, true, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
-			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, system_account_id = EXCLUDED.system_account_id, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at;
+			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at;
 `
 
 const w14bTestSessionDDL = `
@@ -92,17 +92,17 @@ func TestW14BManualTestOptionsFlow(t *testing.T) {
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()
 
-	// 自定义目录：全局 + 个人 scope，同名模型两条不同发布日期（胜者比较臂）；
-	// retired 行不进候选。
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
+	// 自定义目录：同名模型 builtin + global 两条（目录合并胜者臂）；retired
+	// 行不进候选。personal scope 已随 P5c1 退役。
+	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 		supported_endpoint_modes_json, release_date, created_at, updated_at)
-		VALUES ('mdl-b4-w14b-custom-a-global', 'gpt', 'custom-a', 'custom-a', 'global', NULL, 'active',
+		VALUES ('mdl-b4-w14b-custom-a-global', 'gpt', 'custom-a', 'custom-a', 'global', 'active',
 			'["chat_json","chat_sse"]', '2024-01-01', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-		       ('mdl-b4-w14b-custom-a-personal', 'gpt', 'custom-a', 'custom-a', 'personal', ?, 'active',
+		       ('mdl-b4-w14b-custom-a-builtin', 'gpt', 'custom-a', 'custom-a', 'builtin', 'active',
 			'["chat_json","chat_sse"]', '2024-06-01', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
-		       ('mdl-b4-w14b-custom-old', 'gpt', 'custom-old', 'custom-old', 'global', NULL, 'retired',
+		       ('mdl-b4-w14b-custom-old', 'gpt', 'custom-old', 'custom-old', 'global', 'retired',
 			'[]', NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
-			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, system_account_id = EXCLUDED.system_account_id, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`, adminID)
+			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
 
 	// 空 accountID → nil, nil。
 	if got, err := env.store.FindManualTestOptionsContext(ctx, "", &scope); err != nil || got != nil {

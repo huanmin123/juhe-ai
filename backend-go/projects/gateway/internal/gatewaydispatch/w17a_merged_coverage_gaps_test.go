@@ -154,6 +154,11 @@ func TestW17aGatewayRequestWithModelOverrideNonObjectBody(t *testing.T) {
 }
 
 func TestW17aModelFilterMappingBlockedBySupportedModels(t *testing.T) {
+	// 新数据模型（自定义模型与模型映射设计 §6.1/§6.4）：映射目标经
+	// account_entry_mappings 复合外键锁定本账户支持项，旧「映射产出 ∉ 支持
+	// 集即拒」分支不再存在。等价的过滤拒绝形态改为映射目标名非法（§6.3 解析
+	// 产物不合法 → 该行不合格 → unsupported）；合法目标名的映射行仍按 §6.4
+	// 解析命中（RuntimeRouteRuleID 指针分支保留）。
 	routeRule := "rule-w17a"
 	accounts := []AccountCandidate{{
 		ID:              "w17a-mapping",
@@ -161,7 +166,7 @@ func TestW17aModelFilterMappingBlockedBySupportedModels(t *testing.T) {
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "gpt-test",
 			SourceEndpointFamily:   gatewayrouting.EndpointFamilyChatCompletions,
-			UpstreamModel:          "mapped-model",
+			UpstreamModel:          "mapped model",
 			UpstreamEndpointFamily: gatewayrouting.EndpointFamilyChatCompletions,
 			Enabled:                true,
 			RuntimeRouteRuleID:     &routeRule,
@@ -174,8 +179,19 @@ func TestW17aModelFilterMappingBlockedBySupportedModels(t *testing.T) {
 	if rank := result.ModelPriority.RankByAccountID["w17a-mapping"]; rank != ModelPriorityRankUnsupported {
 		t.Fatalf("rank = %d", rank)
 	}
-	// RuntimeRouteRuleID 指针分支：映射仍按 Source/Upstream 解析。
-	mapping := resolveAccountModelMapping(accounts[0], "gpt-test", gatewayrouting.EndpointFamilyChatCompletions)
+	resolvable := AccountCandidate{
+		ID:              "w17a-mapping-ok",
+		SupportedModels: []string{"unrelated-model"},
+		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
+			SourceModel:            "gpt-test",
+			SourceEndpointFamily:   gatewayrouting.EndpointFamilyChatCompletions,
+			UpstreamModel:          "mapped-model",
+			UpstreamEndpointFamily: gatewayrouting.EndpointFamilyChatCompletions,
+			Enabled:                true,
+			RuntimeRouteRuleID:     &routeRule,
+		}},
+	}
+	mapping := resolveAccountModelMapping(resolvable, "gpt-test", gatewayrouting.EndpointFamilyChatCompletions)
 	if mapping == nil || mapping.UpstreamModel != "mapped-model" {
 		t.Fatalf("mapping = %#v", mapping)
 	}

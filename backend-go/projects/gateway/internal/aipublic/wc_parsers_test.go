@@ -252,7 +252,7 @@ func TestWCParseAccountMutationBodies(t *testing.T) {
 	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{1.5}}); issue != zodInvalidType("string", 1.5) {
 		t.Fatalf("模型非字符串: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{strings.Repeat("m", 121)}}); issue != zodStringMax(120) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{strings.Repeat("m", 201)}}); issue != zodStringMax(200) {
 		t.Fatalf("模型过长: %q", issue)
 	}
 	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{""}}); issue != zodStringMin(1) {

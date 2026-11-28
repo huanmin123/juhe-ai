@@ -64,7 +64,7 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 			"proxyProfileId":          "pp-batch",
 			"notes":                   "批量备注",
 			"healthCheckModel":        "gpt-4.1",
-			"supportedModels":         []any{"gpt-4o-mini", "gpt-4.1"},
+			"supportedModels": testSupportModelObjects("gpt-4o-mini", "gpt-4.1"),
 			"tags":                    []any{"新标签"},
 			"accountExpiresAt":        "2030-01-01T00:00:00Z",
 			"supportedEndpointModes":  []any{"chat_json", "chat_sse", "responses_sse"},

@@ -75,7 +75,7 @@ func (f *fullchainFixture) fullchainCreateQwenASRAccount(name, upstreamKey, grou
 				"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel",
 			},
 		},
-		"supportedModels": []string{"paraformer-v2"},
+		"supportedModels": acceptanceExactModels("paraformer-v2"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "qwen_dashscope",
 			"baseUrl":              f.mock.server.URL,
@@ -243,7 +243,7 @@ func (f *fullchainFixture) fullchainCreateGlmSpeechAccount(name, upstreamKey, gr
 				"audio_speech",
 			},
 		},
-		"supportedModels": []string{"cogtts"},
+		"supportedModels": acceptanceExactModels("cogtts"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "glm_general_openai_v1",
 			"baseUrl":              f.mock.server.URL + "/api/paas/v4",
@@ -379,7 +379,7 @@ func (f *fullchainFixture) fullchainCreateVolcengineSpeechAccount(name, arkKey, 
 				"audio_speech",
 			},
 		},
-		"supportedModels": []string{"doubao-tts"},
+		"supportedModels": acceptanceExactModels("doubao-tts"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "volcengine_openspeech",
 			"baseUrl":              f.mock.server.URL,
@@ -512,7 +512,7 @@ func (f *fullchainFixture) fullchainCreateVolcengineASRAccount(name, arkKey, spe
 				"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel",
 			},
 		},
-		"supportedModels": []string{"volc.seedasr.auc"},
+		"supportedModels": acceptanceExactModels("volc.seedasr.auc"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "volcengine_openspeech",
 			"baseUrl":              f.mock.server.URL,

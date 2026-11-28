@@ -162,11 +162,8 @@ func TestW13GFindCloneContextArms(t *testing.T) {
 		env.seedProviderAndDefaultGroup(t, adminID)
 		env.seedAccount(t, "acc-w13g-clone", adminID, "w13g-clone", "active")
 		now := "2026-01-01T00:00:00Z"
-		// B4 W2 目标形态直插：克隆源账户的连接 + 支持成员 + 入口映射行。
+		// B4 W2 目标形态直插：克隆源账户的连接 + 支持项 + 入口映射行。
 		env.seedEntryMapping(t, "acc-w13g-clone", "gpt_openai_v1", "gpt-4o", "chat_completions", "up-4o", "chat_completions", 1)
-		env.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-			VALUES ('acc-w13g-clone', (SELECT id FROM models WHERE upstream_model = 'gpt-4o' ORDER BY id LIMIT 1), ?)
-			ON CONFLICT DO NOTHING`, now)
 		env.exec(t, `INSERT INTO account_tags (id, system_account_id, name, created_at, updated_at)
 			VALUES ('tag-w13g-clone', ?, '克隆标签', ?, ?)`, adminID, now, now)
 		env.exec(t, `INSERT INTO account_tag_bindings (system_account_id, account_id, tag_id, created_at)
@@ -184,7 +181,8 @@ func TestW13GFindCloneContextArms(t *testing.T) {
 		// 授权实例 → 403。
 		env.seedAccount(t, "acc-w13g-clone-inst", adminID, "w13g-clone-inst", "active")
 		env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-x',
-			authorization_instance_source_account_id = 'src' WHERE id = 'acc-w13g-clone-inst'`)
+			authorization_instance_source_account_id = 'src',
+			health_check_supported_model_id = NULL WHERE id = 'acc-w13g-clone-inst'`)
 		if _, err := env.store.FindCloneContext(context.Background(), "acc-w13g-clone-inst", adminAccess); err == nil ||
 			!strings.Contains(err.Error(), "授权实例不能克隆") {
 			t.Fatalf("授权实例克隆：%v", err)
@@ -212,15 +210,19 @@ func TestW13GFindCloneContextArms(t *testing.T) {
 		env2 := newTestEnv(t)
 		userID := env2.login(t, "alice", "alice-pass", "user")
 		env2.seedProviderAndDefaultGroup(t, userID)
+		// v27：seedAccount 资源形态自带一行 exact 支持项（gpt-4o-mini）+ 检查
+		// 模型引用；再显式补一行 gpt-4o → 克隆上下文应投影两行 {model, matchMode}。
 		env2.seedAccount(t, "acc-w13g-clone2", userID, "w13g-clone2", "active")
-		env2.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-			VALUES ('acc-w13g-clone2', (SELECT id FROM models WHERE upstream_model = 'gpt-4o' ORDER BY id LIMIT 1), '2026-01-01T00:00:00Z')`)
+		env2.seedSupportItem(t, "acc-w13g-clone2", "gpt-4o")
 		context, err := env2.store.FindCloneContext(context.Background(), "acc-w13g-clone2", AccessScope{ViewerID: userID})
 		if err != nil || context == nil {
 			t.Fatalf("非管理员克隆上下文：%v %v", context, err)
 		}
-		if context.ID != "acc-w13g-clone2" || len(context.SupportedModels) != 1 {
+		if context.ID != "acc-w13g-clone2" || len(context.SupportedModels) != 2 {
 			t.Fatalf("克隆上下文：%+v", context)
+		}
+		if context.HealthCheckModel != "gpt-4o-mini" {
+			t.Fatalf("克隆上下文检查模型应反解支持项名字 gpt-4o-mini：%q", context.HealthCheckModel)
 		}
 	})
 }
@@ -235,7 +237,8 @@ func TestW13GDeleteArms(t *testing.T) {
 		env.seedAccount(t, "acc-w13g-del1", adminID, "w13g-del1", "active")
 		// 授权实例行 → 拒绝删除。
 		env.seedAccount(t, "acc-w13g-del-inst", adminID, "w13g-del-inst", "active")
-		env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-x' WHERE id = 'acc-w13g-del-inst'`)
+		env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-x',
+			health_check_supported_model_id = NULL WHERE id = 'acc-w13g-del-inst'`)
 		access := AccessScope{ViewerID: adminID, IsAdmin: true}
 
 		// 空 ID → (false,nil)。

@@ -71,6 +71,10 @@ export interface UsageRecordSummary {
   upstreamResponseModel?: string
   upstreamModelMismatch?: boolean
   pricingModel?: string
+  /** 计价命中方式：exact/series/brand/free/unpriced/catalog_error；历史行缺省。 */
+  pricingStatus?: string | null
+  /** 未定价/目录错误等状态的原始原因；历史行缺省。 */
+  pricingStatusReason?: string | null
   requestedServiceTier?: string
   effectiveServiceTier?: string
   reportedServiceTier?: string
@@ -145,6 +149,8 @@ export type UsageRecordListItem = Pick<UsageRecordSummary,
   | 'upstreamModel'
   | 'upstreamResponseModel'
   | 'upstreamModelMismatch'
+  | 'pricingStatus'
+  | 'pricingStatusReason'
   | 'billedServiceTier'
   | 'effectiveReasoningEffort'
   | 'modelMappingApplied'

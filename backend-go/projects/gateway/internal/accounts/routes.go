@@ -49,6 +49,9 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	k.Register("GET "+prefix+"/accounts", admin(d.listHandler(false)))
 	k.Register("GET "+prefix+"/accounts/options", admin(d.optionsHandler(false)))
 	k.Register("GET "+prefix+"/accounts/provider-counts", admin(d.providerCountsHandler(false)))
+	// connector-options 只读投影（设计 §304）：登录用户可读、管理面/个人面
+	// 共用单一路由，挂载细节见 connector_options_routes.go。
+	d.mountConnectorOptionsRoute(k, prefix)
 	k.Register("GET "+prefix+"/accounts/tags", admin(d.scoped(d.tags)))
 	k.Register("DELETE "+prefix+"/accounts/tags/{tagId}", admin(d.scoped(d.deleteTag)))
 	k.Register("GET "+prefix+"/accounts/{id}", admin(d.scoped(d.detail)))
@@ -843,7 +846,14 @@ func (d *Deps) writeError(w http.ResponseWriter, err error) {
 		}
 	case errors.As(err, &validation):
 		if validation.Code != "" {
-			kernel.WriteJSON(w, http.StatusBadRequest, map[string]string{
+			// 自定义模型与模型映射设计 §6/§11.6：公开名冲突与支持项占用是
+			// 资源状态冲突，按契约以 409 + code 落线（其余带码校验错维持
+			// 400，不改共享渲染通道的既有语义）。
+			status := http.StatusBadRequest
+			if validation.Code == codeAccountPublicModelConflict || validation.Code == codeSupportItemInUse {
+				status = http.StatusConflict
+			}
+			kernel.WriteJSON(w, status, map[string]string{
 				"code": validation.Code, "message": validation.Message,
 			})
 			return
@@ -1038,14 +1048,14 @@ func createBody(body map[string]any) (CreateInput, string) {
 		input.Credentials = Credentials(credentials)
 	}
 	if value, exists := body["supportedModels"]; exists && value != nil {
-		models, err := normalizeSupportedModelsInput(value)
+		items, err := normalizeSupportedModelItemsInput(value)
 		if err != nil {
 			return CreateInput{}, "账户参数无效"
 		}
-		if len(models) == 0 {
+		if len(items) == 0 {
 			return CreateInput{}, "账户参数无效"
 		}
-		input.SupportedModels = models
+		input.SupportedModelItems = items
 	}
 	if value, exists := body["healthCheckModel"]; exists && value != nil {
 		text, ok := value.(string)
@@ -1397,14 +1407,14 @@ func patchBody(body map[string]any) (PatchInput, string) {
 		input.CredentialsPatch = true
 	}
 	if value, exists := body["supportedModels"]; exists && value != nil {
-		models, err := normalizeSupportedModelsInput(value)
+		items, err := normalizeSupportedModelItemsInput(value)
 		if err != nil {
 			return PatchInput{}, "账户更新参数无效"
 		}
-		if len(models) == 0 {
+		if len(items) == 0 {
 			return PatchInput{}, "账户更新参数无效"
 		}
-		input.SupportedModels = models
+		input.SupportedModelItems = items
 		input.SupportedModelsPresent = true
 	}
 	if value, exists := body["healthCheckModel"]; exists && value != nil {

@@ -57,38 +57,11 @@ func configurationChanges(current *ModelCatalogItem, patch []builtinPatchField) 
 	return changes
 }
 
-// builtInCurrentValue resolves the current record value for a patch field
-// (nil for absent keys, mirroring the undefined comparison). mode 与
-// supportedApiProtocols 为逆映射派生值（DTO 键保留）。
+// builtInCurrentValue resolves the current record value for a price patch
+// field (nil for absent keys, mirroring the undefined comparison). Non-price
+// fields are rejected by the handler whitelist and resolve to nil.
 func builtInCurrentValue(current *ModelCatalogItem, field string) any {
 	switch field {
-	case "status":
-		return current.Status
-	case "catalogVisible":
-		if current.CatalogVisible == nil {
-			return nil
-		}
-		return *current.CatalogVisible
-	case "mode":
-		return nullableTextPtr(current.Mode)
-	case "supportedApiProtocols":
-		return anySlice(current.SupportedAPIProtocols)
-	case "supportedServiceTiers":
-		return anySlice(current.SupportedServiceTiers)
-	case "supportedReasoningEfforts":
-		return anySlice(current.SupportedReasoningEfforts)
-	case "defaultReasoningEffort":
-		return nullableTextPtr(current.DefaultReasoningEffort)
-	case "releaseDate":
-		return nullableTextPtr(current.ReleaseDate)
-	case "shutdownDate":
-		return nullableTextPtr(current.ShutdownDate)
-	case "contextWindowTokens":
-		return nullableInt64Ptr(current.ContextWindowTokens)
-	case "maxInputTokens":
-		return nullableInt64Ptr(current.MaxInputTokens)
-	case "maxOutputTokens":
-		return nullableInt64Ptr(current.MaxOutputTokens)
 	case "inputUsdPer1M":
 		return nullableFloat64Ptr(current.InputUsdPer1M)
 	case "outputUsdPer1M":
@@ -147,19 +120,10 @@ func (s *Store) patchBuiltInModelConfiguration(ctx context.Context, current *Mod
 	if len(assignments) == 0 {
 		return builtinMutationRecord(current), nil
 	}
-	marksManualOverride := false
-	for _, field := range patch {
-		if field.Name != "status" && field.Name != "catalogVisible" {
-			marksManualOverride = true
-			break
-		}
-	}
-	sourceValue := "manual-visibility-override"
-	sourceAssignment := ", source = CASE WHEN source = 'manual-override' THEN source ELSE ? END"
-	if marksManualOverride {
-		sourceValue = "manual-override"
-		sourceAssignment = ", source = ?"
-	}
+	// The built-in PATCH whitelist is price-only, so every applied patch is a
+	// manual price override (visibility/status changes never reach here).
+	sourceValue := "manual-override"
+	sourceAssignment := ", source = ?"
 	updatedAt := nextCustomModelUpdatedAt(expectedUpdatedAt, s.nowUTC())
 	writeParams := append([]any{}, params...)
 	writeParams = append(writeParams, sourceValue, updatedAt, current.ID, expectedUpdatedAt)
@@ -192,11 +156,9 @@ func (s *Store) patchBuiltInModelConfiguration(ctx context.Context, current *Mod
 	return builtinMutationRecordOf(current, patch, updatedAt), nil
 }
 
-// builtinPatchAssignments ports configurationPatchAssignments. mode 与
-// supportedApiProtocols 合写 supported_endpoint_modes_json：两键任一出现在
-// patch 中即按合并后的 (mode, protocols) 正向重算（协议映射优先，空协议回退
-// 目录 mode 缺省集；未知协议容忍跳过——管理面内置补丁的历史值域含 completions
-// 等无 mode 映射的遗留声明，与 maintenance 种子的空集映射同口径）。
+// builtinPatchAssignments ports configurationPatchAssignments over the
+// price-only built-in PATCH whitelist. Identity/official capabilities/status
+// columns are never assigned here.
 func (s *Store) builtinPatchAssignments(current *ModelCatalogItem, patch []builtinPatchField) ([]string, []any) {
 	assignments := []string{}
 	params := []any{}
@@ -204,54 +166,8 @@ func (s *Store) builtinPatchAssignments(current *ModelCatalogItem, patch []built
 		assignments = append(assignments, column+" = ?")
 		params = append(params, value)
 	}
-	merged := mergedBuiltInItem(current, patch)
-	modeSubmitted := false
-	protocolsSubmitted := false
 	for _, field := range patch {
 		switch field.Name {
-		case "mode":
-			modeSubmitted = true
-		case "supportedApiProtocols":
-			protocolsSubmitted = true
-		}
-	}
-	if modeSubmitted || protocolsSubmitted {
-		// 物理等值收束：派生 mode（六值）与提交 mode（历史词表）不同但正 Forward
-		// 投影一致时不算变化（DTO 派生键的往返伪差异不落库、不推进 updated_at）。
-		mergedModes := forwardBuiltinEndpointModes(merged.Mode, merged.SupportedAPIProtocols)
-		currentModes := forwardBuiltinEndpointModes(current.Mode, current.SupportedAPIProtocols)
-		if mustJSON(mergedModes) != mustJSON(currentModes) {
-			add("supported_endpoint_modes_json", mustJSON(mergedModes))
-		}
-	}
-	for _, field := range patch {
-		switch field.Name {
-		case "status":
-			add("status", nullableText(field.Value))
-		case "catalogVisible":
-			visible, ok := field.Value.(bool)
-			if !ok {
-				continue
-			}
-			add("catalog_visible", s.boolValue(visible))
-		case "mode", "supportedApiProtocols":
-			// 已并入 supported_endpoint_modes_json 合写。
-		case "supportedServiceTiers":
-			add("supported_service_tiers_json", mustJSON(stringListJSON(field.Value)))
-		case "supportedReasoningEfforts":
-			add("supported_reasoning_efforts_json", mustJSON(stringListJSON(field.Value)))
-		case "defaultReasoningEffort":
-			add("default_reasoning_effort", nullableText(field.Value))
-		case "releaseDate":
-			add("release_date", nullableText(field.Value))
-		case "shutdownDate":
-			add("shutdown_date", nullableText(field.Value))
-		case "contextWindowTokens":
-			add("context_window_tokens", nullableIntegerJSON(field.Value))
-		case "maxInputTokens":
-			add("max_input_tokens", nullableIntegerJSON(field.Value))
-		case "maxOutputTokens":
-			add("max_output_tokens", nullableIntegerJSON(field.Value))
 		case "inputUsdPer1M":
 			add("input_usd_per_1m", nullablePriceJSON(field.Value))
 		case "outputUsdPer1M":
@@ -281,41 +197,6 @@ func (s *Store) builtinPatchAssignments(current *ModelCatalogItem, patch []built
 		}
 	}
 	return assignments, params
-}
-
-// forwardBuiltinEndpointModes 把内置补丁合并后的 (六值 mode, protocols) 正向
-// 投影为 endpoint modes：协议非空走协议映射（未知协议容忍跳过——管理面内置
-// 补丁的历史值域含 completions 等无 mode 映射的遗留声明，与 maintenance 种子
-// 的空集映射同口径），协议为空回退目录 mode 缺省集
-// （catalogModeFilterExpansion）。
-func forwardBuiltinEndpointModes(mode *string, protocols []string) []string {
-	seen := map[string]bool{}
-	modes := []string{}
-	for _, protocol := range protocols {
-		for _, endpointMode := range catalogProtocolEndpointModes[protocol] {
-			if !seen[endpointMode] {
-				seen[endpointMode] = true
-				modes = append(modes, endpointMode)
-			}
-		}
-	}
-	sortStrings(modes)
-	if len(modes) > 0 {
-		return modes
-	}
-	if mode != nil {
-		return catalogModeFilterExpansion()[strings.ToLower(strings.TrimSpace(*mode))]
-	}
-	return []string{}
-}
-
-// sortStrings 原位 ASCII 升序（modes json 元素唯一升序契约）。
-func sortStrings(values []string) {
-	for index := 1; index < len(values); index++ {
-		for position := index; position > 0 && values[position] < values[position-1]; position-- {
-			values[position], values[position-1] = values[position-1], values[position]
-		}
-	}
 }
 
 // nullableText mirrors the repository helper: trimmed non-empty string or nil.
@@ -436,48 +317,20 @@ func builtinMutationRecord(current *ModelCatalogItem) *customProviderModelMutati
 	return &record
 }
 
-// builtinMutationRecordOf merges the applied patch fields onto the current
-// row (Node { ...input.current, ...patch, updatedAt }).
-func builtinMutationRecordOf(current *ModelCatalogItem, patch []builtinPatchField, updatedAt string) *customProviderModelMutationRecord {
-	status := current.Status
-	catalogVisible := current.CatalogVisible != nil && *current.CatalogVisible
-	shutdownDate := current.ShutdownDate
-	for _, field := range patch {
-		switch field.Name {
-		case "status":
-			if text, ok := field.Value.(string); ok {
-				status = text
-			}
-		case "catalogVisible":
-			if visible, ok := field.Value.(bool); ok {
-				catalogVisible = visible
-			}
-		case "shutdownDate":
-			shutdownDate = normalizedDateString(field.Value)
-		}
-	}
+// builtinMutationRecordOf merges the applied price patch onto the current
+// row (Node { ...input.current, ...patch, updatedAt }). Price fields do not
+// affect the status/visibility/shutdown projection.
+func builtinMutationRecordOf(current *ModelCatalogItem, _ []builtinPatchField, updatedAt string) *customProviderModelMutationRecord {
 	record := customProviderModelMutationRecord{
 		ID:             current.ID,
 		ProviderCode:   current.ProviderCode,
 		Model:          current.Model,
-		Status:         status,
-		CatalogVisible: catalogVisible,
-		ShutdownDate:   shutdownDate,
+		Status:         current.Status,
+		CatalogVisible: current.CatalogVisible != nil && *current.CatalogVisible,
+		ShutdownDate:   current.ShutdownDate,
 		UpdatedAt:      updatedAt,
 	}
 	return &record
-}
-
-func normalizedDateString(value any) *string {
-	text, ok := value.(string)
-	if !ok {
-		return nil
-	}
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || !customModelDatePattern.MatchString(trimmed) {
-		return nil
-	}
-	return &trimmed
 }
 
 // nextProviderModelUpdatedAt mirrors nextProviderModelUpdatedAt with the

@@ -3,7 +3,7 @@ package gatewaydispatch
 import (
 	"strings"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
@@ -213,7 +213,16 @@ type ModelFilterResult struct {
 }
 
 // FilterGatewayAccountsByRequestedModel mirrors
-// filterGatewayAccountsByRequestedModel.
+// filterGatewayAccountsByRequestedModel。模型判定唯一走 §6.4 账户内解析
+// （gatewayopenai.ResolveAccountModel → accountmodel.Resolve）：exact 支持项
+// 直连、启用 exact 映射、最长前缀（支持项/映射源同场）全部 rank 0；映射目标
+// 经 account_entry_mappings 复合外键锁定本账户支持项，旧「映射产出 ∈ 支持
+// 集」守卫成为结构事实，不再单独判定（ModelSkipReasonUnsupportedMapping 词
+// 表保留供既有审计消费，新路径不再产生）。无 exact 支持项（§5.3 exact 锚点
+// 缺失，含只有 prefix 通配的纯通配集合）属数据异常，按 invalidModelConstraint
+// 记数、不产出候选（§8）。计划 P3「删除 Volcengine TTS 六层等价组，改由
+// 支持项与显式映射表达」：解析未命中即 unsupported，不再保留占位名↔现役名
+// 等价兜底。
 func FilterGatewayAccountsByRequestedModel(
 	accounts []AccountCandidate,
 	requestedModel string,
@@ -233,8 +242,10 @@ func FilterGatewayAccountsByRequestedModel(
 	filtered := make([]AccountCandidate, 0, len(accounts))
 
 	for _, account := range accounts {
-		supportedModels := account.SupportedModels
-		if len(supportedModels) == 0 {
+		// §5.3/§8：无 exact 支持项（含只有 prefix 通配的纯通配集合）属数据
+		// 异常，不产出候选，按 invalidModelConstraint 记数（词表
+		// ModelSkipReasonUnsupportedConstraint），不按「接受任意模型」处理。
+		if len(account.SupportedModels) == 0 {
 			invalidModelConstraintCount++
 			skippedCount++
 			rankByAccountID[account.ID] = ModelPriorityRankUnsupported
@@ -242,23 +253,13 @@ func FilterGatewayAccountsByRequestedModel(
 			continue
 		}
 		limitedAccountCount++
-		mapping := resolveAccountModelMapping(account, model, sourceEndpointFamily)
-		if mapping != nil {
-			if isMappingAllowedBySupportedModels(mapping.UpstreamModel, supportedModels) {
+		resolution := gatewayopenai.ResolveAccountModel(runtimeAccountForModelResolution(account), model, sourceEndpointFamily)
+		if resolution != nil {
+			if resolution.MatchKind == accountmodel.MatchKindMapping {
 				mappingMatchedCount++
-				// 跨协议映射已在 ResolveAccountModelMapping 拒绝；此处映射必为
-				// 协议等价（同族改名或 Gemini stream 归一），与直连同为 rank 0。
-				rankByAccountID[account.ID] = ModelPriorityRankDirect
-				filtered = append(filtered, account)
 			} else {
-				skippedCount++
-				rankByAccountID[account.ID] = ModelPriorityRankUnsupported
-				skipped = append(skipped, AccountSkip{AccountID: account.ID, Reason: ModelSkipReasonUnsupportedMapping})
+				directMatchedCount++
 			}
-			continue
-		}
-		if resolveGatewayAccountModelMatch(model, supportedModels) {
-			directMatchedCount++
 			rankByAccountID[account.ID] = ModelPriorityRankDirect
 			filtered = append(filtered, account)
 			continue
@@ -343,39 +344,15 @@ func GatewayAccountModelPriorityFor(accountID string, priority *gatewayrouting.G
 	return ModelPriorityRankUnsupported
 }
 
-// isMappingAllowedBySupportedModels 判定映射产出的上游模型是否在账户声明
-// supportedModels 内：严格相等之外，volcengine TTS 占位名↔现役名等价组
-// （modelalias.go）同样放行；等价组之外的匹配行为不变。
-func isMappingAllowedBySupportedModels(upstreamModel string, supportedModels []string) bool {
-	if len(supportedModels) == 0 {
-		return false
-	}
-	for _, model := range supportedModels {
-		if gatewayDispatchModelNamesMatch(upstreamModel, model) {
-			return true
-		}
-	}
-	return false
-}
+// （计划 P3 Volcengine TTS 等价组全量退役：本包旧 helper
+// isMappingAllowedBySupportedModels / resolveGatewayAccountModelMatch 与
+// gatewayDispatchModelNamesMatch 薄委托已删除——解析未命中即 unsupported，
+// 名字形态差异由账户声明支持项/映射表达。volcengine TTS adapter 的
+// doubao-tts→seed-audio-1.0 出站归一属 gatewaymedia 适配层，不属调度匹配。）
 
-// resolveGatewayAccountModelMatch 判定请求模型是否被账户声明 supportedModels
-// 直接持有：严格相等之外，volcengine TTS 占位名↔现役名等价组（modelalias.go）
-// 同样命中；等价组之外的匹配行为不变。
-func resolveGatewayAccountModelMatch(requestedModel string, supportedModels []string) bool {
-	if requestedModel == "" {
-		return false
-	}
-	for _, model := range supportedModels {
-		if gatewayDispatchModelNamesMatch(requestedModel, model) {
-			return true
-		}
-	}
-	return false
-}
-
-// resolveAccountModelMapping adapts gatewayopenai.ResolveAccountModelMapping
-// (the migrated protocol resolver) to the runtime secret.
-func resolveAccountModelMapping(account AccountCandidate, requestedModel, sourceEndpointFamily string) *gatewayproto.ResolvedModelMapping {
+// runtimeAccountForModelResolution 把运行时账户投影为 §6.4 解析输入（支持项
+// exact/prefix 两组 + 映射行，启用 nil=true）。
+func runtimeAccountForModelResolution(account AccountCandidate) *gatewayopenai.RuntimeAccount {
 	mappings := make([]gatewayopenai.AccountModelMapping, 0, len(account.ModelMappings))
 	for _, mapping := range account.ModelMappings {
 		enabled := mapping.Enabled
@@ -389,41 +366,70 @@ func resolveAccountModelMapping(account AccountCandidate, requestedModel, source
 		}
 		mappings = append(mappings, gatewayopenai.AccountModelMapping{
 			SourceModel:            mapping.SourceModel,
+			SourceMatchMode:        mapping.SourceMatchMode,
 			SourceEndpointFamily:   mapping.SourceEndpointFamily,
 			UpstreamModel:          mapping.UpstreamModel,
+			UpstreamMatchMode:      mapping.UpstreamMatchMode,
 			UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
 			Enabled:                &enabled,
 			RuntimeSource:          runtimeSource,
 			RuntimeRouteRuleID:     runtimeRouteRuleID,
 		})
 	}
-	runtimeAccount := &gatewayopenai.RuntimeAccount{
-		ModelMappings: mappings,
+	return &gatewayopenai.RuntimeAccount{
+		SupportedModels:   account.SupportedModels,
+		SupportedPatterns: account.SupportedPatterns,
+		ModelMappings:     mappings,
 	}
-	return gatewayopenai.ResolveAccountModelMapping(runtimeAccount, requestedModel, sourceEndpointFamily)
+}
+
+// resolveAccountModelMapping adapts gatewayopenai.ResolveAccountModelMapping
+// to the runtime secret. 实现是 §6.4 解析（gatewayopenai.ResolveAccountModel）
+// 的薄封装：只返回映射命中（nil = 无映射，直连透传），匹配逻辑唯一函数源在
+// accountmodel.Resolve。
+func resolveAccountModelMapping(account AccountCandidate, requestedModel, sourceEndpointFamily string) *gatewayproto.ResolvedModelMapping {
+	resolution := gatewayopenai.ResolveAccountModel(runtimeAccountForModelResolution(account), requestedModel, sourceEndpointFamily)
+	if resolution == nil || resolution.MatchKind != accountmodel.MatchKindMapping {
+		return nil
+	}
+	return &gatewayproto.ResolvedModelMapping{
+		SourceModel:            mappingSourceModelOf(account, resolution.MappingIndex),
+		SourceMatchMode:        resolution.SourceMatchMode,
+		SourceEndpointFamily:   resolution.SourceEndpointFamily,
+		UpstreamModel:          resolution.OutboundModel,
+		MatchMode:              resolution.MatchMode,
+		TargetMatchMode:        resolution.TargetMatchMode,
+		UpstreamEndpointFamily: resolution.TargetEndpointFamily,
+	}
+}
+
+// mappingSourceModelOf 按 MappingIndex 回查命中映射行的源声明（越界回空）。
+func mappingSourceModelOf(account AccountCandidate, index int) string {
+	if index < 0 || index >= len(account.ModelMappings) {
+		return ""
+	}
+	return account.ModelMappings[index].SourceModel
 }
 
 // ---------------------------------------------------------------------------
 // Endpoint family (protocols/openai-v1/model-mapping.ts gatewayRequestEndpointFamily)
 // ---------------------------------------------------------------------------
 
-// GatewayRequestEndpointFamily mirrors gatewayRequestEndpointFamily(req):
-// the OpenAI family wins, then anthropic messages, then gemini. M4b 媒体映射
-// （媒体设计 §9 hybrid 行）：chat/responses/messages 之后的媒体创建形态归
-// 媒体映射族（POST /v1/video/generations → video_generation、POST /v1/audio/speech →
-// tts），让候选过滤/模型感知加载与构造侧 requestMappingSourceFamilyOf 用
-// 同一词表解析媒体映射（此前空族使映射账户在模型过滤恒 miss）。
+// GatewayRequestEndpointFamily derives the mapping source family for the
+// dispatch layer from the canonical path vocabulary
+// (gatewayrouting.EndpointFamilyFromPath), then the media mapping families
+// (媒体设计 §9 hybrid 行): POST /v1/video/generations → video_generation,
+// POST /v1/audio/speech → tts. 媒体族不在路径词表内，而是显式映射族，故作为
+// 词表未命中后的追加臂；候选过滤/模型感知加载与构造侧
+// requestMappingSourceFamilyOf 共用该判定。
 func GatewayRequestEndpointFamily(req *gatewaypreauth.GatewayRequest) string {
-	if family := openAIRequestEndpointFamily(req); family != "" {
+	if req == nil {
+		return ""
+	}
+	if family := gatewayrouting.EndpointFamilyFromPath(req.MethodUpper(), req.PathAndQuery()); family != "" {
 		return family
 	}
-	if family := anthropicMessagesRequestEndpointFamily(req); family != "" {
-		return family
-	}
-	if family := mediaRequestEndpointFamily(req); family != "" {
-		return family
-	}
-	return geminiRequestEndpointFamilyOf(req)
+	return mediaRequestEndpointFamily(req)
 }
 
 // mediaRequestEndpointFamily maps the media creation request shapes onto the
@@ -445,54 +451,6 @@ func mediaRequestEndpointFamily(req *gatewaypreauth.GatewayRequest) string {
 		return gatewayopenai.FamilyTts
 	}
 	return ""
-}
-
-func openAIRequestEndpointFamily(req *gatewaypreauth.GatewayRequest) string {
-	endpoint := splitPath(req.PathAndQuery())
-	return openAIEndpointFamilyFromPath(endpoint)
-}
-
-func openAIEndpointFamilyFromPath(value string) string {
-	path := strings.ToLower(trimString(value))
-	if path == "" {
-		return ""
-	}
-	if strings.Contains(path, "/chat/completions") {
-		return gatewayrouting.EndpointFamilyChatCompletions
-	}
-	if strings.Contains(path, "/responses") {
-		return gatewayrouting.EndpointFamilyResponses
-	}
-	return ""
-}
-
-func anthropicMessagesRequestEndpointFamily(req *gatewaypreauth.GatewayRequest) string {
-	if req.MethodUpper() != "POST" {
-		return ""
-	}
-	endpoint := splitPath(req.PathAndQuery())
-	normalizedPath := endpoint
-	if !strings.HasPrefix(normalizedPath, "/") {
-		normalizedPath = "/" + normalizedPath
-	}
-	normalizedPath = stripV1Prefix(normalizedPath)
-	if normalizedPath == "/messages" {
-		return gatewayrouting.EndpointFamilyMessages
-	}
-	return ""
-}
-
-func geminiRequestEndpointFamilyOf(req *gatewaypreauth.GatewayRequest) string {
-	if req.MethodUpper() != "POST" {
-		return ""
-	}
-	endpoint := splitPath(req.PathAndQuery())
-	family := gatewaygemini.EndpointFamilyFromPath(endpoint)
-	familyText := string(family)
-	if familyText == "" || familyText == "models" {
-		return ""
-	}
-	return familyText
 }
 
 func splitPath(value string) string {

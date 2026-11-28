@@ -38,7 +38,8 @@ func TestW13AM11ReadRoutesForbiddenArms(t *testing.T) {
 	env.seedAccount(t, "acc-w13a-m11a", adminID, "w13a-m11a", "active")
 	env.seedAccount(t, "acc-w13a-m11i", adminID, "w13a-m11i", "active")
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-m11a',
-		authorization_instance_authorization_id = 'authz-w13a-1' WHERE id = 'acc-w13a-m11i'`)
+		authorization_instance_authorization_id = 'authz-w13a-1',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-m11i'`)
 	// 实例行只有在授权行 active 时才出现在列表面（列表过滤
 	// authorizations.status IN ('active','paused','expired')）。
 	env.exec(t, `INSERT INTO resource_authorizations (id, resource_type, resource_id,
@@ -49,7 +50,8 @@ func TestW13AM11ReadRoutesForbiddenArms(t *testing.T) {
 	env.seedAccount(t, "acc-w13a-m11g", adminID, "w13a-m11g", "active")
 	env.exec(t, `UPDATE accounts SET vendor_code = 'gemini', connection_driver_code = 'gemini', type = 'google_oauth' WHERE id = 'acc-w13a-m11g'`)
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-m11a',
-		authorization_instance_authorization_id = 'authz-w13a-2' WHERE id = 'acc-w13a-m11g'`)
+		authorization_instance_authorization_id = 'authz-w13a-2',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-m11g'`)
 
 	// 授权实例不能克隆来源账户上下文 → 403（123-125）。
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-w13a-m11g/oauth-reauthorization-context", ""); code != http.StatusForbidden {

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 import { buildAccountDraftTestPayload } from '../../src/views/accounts/accountDraftTestPayload'
 import { defaultAccountForm } from '../../src/views/accounts/accountFormDefaults'
-import { FALLBACK_PROVIDERS } from '../../src/views/accounts/accountOptions'
+import { testProviderDefinitions } from '../../src/views/accounts/__testkit__/providerFixtures'
 import { systemInheritedErrorPolicyRulesPreview } from '../../src/views/accounts/accountErrorPolicyTypes'
 import {
   buildAccountSavePayload,
@@ -26,6 +26,7 @@ import { openAIOAuthClientPayload } from '../../src/views/accounts/accountOAuthP
 import { accountListParams } from '../../src/api/params'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
+const providers = testProviderDefinitions()
 const frontendRoot = resolve(currentDir, '../..')
 const accountsViewSource = readSource('src/views/accounts/AccountsView.vue')
 const editModalSource = readSource('src/views/accounts/AccountEditModal.vue')
@@ -44,6 +45,7 @@ const savePayloadSource = readSource('src/views/accounts/accountSavePayload.ts')
 const draftTestPayloadSource = readSource('src/views/accounts/accountDraftTestPayload.ts')
 const testModalSource = readSource('src/views/accounts/useAccountTestModal.ts')
 const apiKeySectionSource = readSource('src/views/accounts/AccountApiKeySection.vue')
+const supportedModelsSelectSource = readSource('src/views/accounts/AccountSupportedModelsSelect.vue')
 const healthCheckModelFieldSource = readSource('src/views/accounts/AccountHealthCheckModelField.vue')
 const tagSelectSource = readSource('src/views/accounts/AccountTagSelect.vue')
 const oauthSectionSource = readSource('src/views/accounts/AccountOAuthSection.vue')
@@ -376,7 +378,7 @@ assert.match(refreshOAuthTokenSource, /updateLoadedAccountRevision\(account\.id,
 assert.doesNotMatch(refreshOAuthSuccessSource, /options\.loadData\(/, '主动刷新令牌成功后不得刷新完整账户列表')
 assert.match(refreshOAuthTokenSource, /isOAuthConfigRevisionConflict\(error\)[\s\S]*options\.loadData\(\)/, '主动刷新令牌只有版本冲突时才刷新账户列表')
 
-const openAIOAuthForm = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS)
+const openAIOAuthForm = defaultAccountForm('gpt', 'oauth', providers)
 assert.deepEqual(openAIOAuthClientPayload(openAIOAuthForm), {}, 'OpenAI Client ID 留空时必须由后端使用内置默认值')
 openAIOAuthForm.googleClientId = '  app_custom_mobile  '
 assert.deepEqual(openAIOAuthClientPayload(openAIOAuthForm), { clientId: 'app_custom_mobile' }, 'OpenAI 自定义 Client ID 必须去除首尾空白后进入 payload')
@@ -412,10 +414,12 @@ for (const [sectionName, source] of [['API Key', apiKeySectionSource], ['OAuth',
   // 「可留空/自动推荐」注记 span（e28fb5719 起仅在 OAuth 侧存在）是标题与说明图标之间的合法节点
   assert.match(source, /<span>支持模型<\/span>(?:\s*<span[^>]*class="supported-models-auto-hint"[^>]*>[\s\S]*?<\/span>)?\s*<a-tooltip[^>]*>\s*<QuestionCircleOutlined class="supported-models-help"/s, `${sectionName} 支持模型说明图标必须紧跟标题（注记 span 可选）`)
   const supportedModelsLabelSource = sourceBetween(source, '<div class="supported-models-label">', '</div>')
-  const supportedModelsControlSource = sourceBetween(source, '<div class="supported-models-control">', '</div>')
+  const supportedModelsControlSource = sourceBetween(supportedModelsSelectSource, '<div class="supported-models-control">', '</div>')
   assert.match(supportedModelsLabelSource, /class="supported-models-refresh-button"/, `${sectionName} 刷新按钮必须位于支持模型标签行最右侧`)
   assert.match(supportedModelsLabelSource, /aria-label="从上游同步可新增模型"/, `${sectionName} 刷新按钮必须提供中文无障碍名称`)
   assert.match(supportedModelsLabelSource, /@click\.stop="\$emit\('refresh-models'\)"/, `${sectionName} 只有同步图标按钮可触发刷新事件`)
+  assert.match(source, /<AccountSupportedModelsSelect[\s\S]*?@dropdown-visible-change="\$emit\('model-options-open', \$event\)"/, `${sectionName} 必须复用统一支持项输入组件并透传展开事件`)
+  assert.match(source, /<AccountSupportedModelsSelect[\s\S]*?@search="\$emit\('model-options-search', \$event\)"/, `${sectionName} 必须复用统一支持项输入组件并透传搜索事件`)
   assert.doesNotMatch(supportedModelsControlSource, /supported-models-refresh-button|refresh-models|SyncOutlined/, `${sectionName} 刷新按钮不得占用支持模型输入控件宽度`)
   assert.match(source, /class="supported-models-refresh-button"[\s\S]*?<SyncOutlined\s*\/>/, `${sectionName} 支持模型刷新必须使用轻量同步图标`)
   assert.match(source, /\.supported-models-label\s*\{[^}]*flex:\s*1/, `${sectionName} 支持模型标签必须铺满表单标签的可用宽度`)
@@ -464,7 +468,7 @@ assert.equal(createSavedAccountApiKeyRuntimeSnapshot({
   response: savedRuntimeResponse
 }), undefined, '配置版本不一致时不得接受并行返回的旧运行状态')
 
-const form = defaultAccountForm('gpt', 'api_key', FALLBACK_PROVIDERS)
+const form = defaultAccountForm('gpt', 'api_key', providers)
 const createInheritedRules = systemInheritedErrorPolicyRulesPreview()
 assert.deepEqual(
   createInheritedRules.map((rule) => ({ id: rule.id, source: rule.source, inherited: rule.inherited, editable: rule.editable })),
@@ -478,7 +482,10 @@ form.groupId = 'group_health_check'
 form.group = { id: form.groupId, name: '检查模型回归分组' }
 form.apiKey = 'sk-regression-health-check'
 form.apiKeys = [form.apiKey]
-form.supportedModels = ['gpt-5.5', 'gpt-5.4']
+form.supportedModels = [
+  { model: 'gpt-5.5', matchMode: 'exact' },
+  { model: 'gpt-5.4', matchMode: 'exact' }
+]
 form.healthCheckModel = 'gpt-5.4'
 
 assert.equal(validateAccountLockConfigForm(form), undefined, '默认账户锁死配置应通过保存校验')
@@ -494,8 +501,8 @@ assert.equal(
     form,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    mappingUpstreamModelOptions: form.supportedModels.map((model) => ({ label: model, value: model })),
-    providers: FALLBACK_PROVIDERS
+    mappingUpstreamModelOptions: form.supportedModels.map((item) => ({ label: item.model, value: item.model, matchMode: item.matchMode })),
+    providers: providers
   }),
   undefined,
   '检查模型属于支持模型时账户应允许保存，不要求人工测试先成功'
@@ -513,14 +520,21 @@ const draftPayload = buildAccountDraftTestPayload({
   errorPolicyRules: [],
   responseInspectionRules: [],
   mappingUpstreamModelOptions: form.supportedModels.map((model) => ({ label: model, value: model })),
-  providers: FALLBACK_PROVIDERS
+  providers: providers
 })
 assert.equal(savePayload.healthCheckModel, 'gpt-5.4', '账户保存必须持久化表单检查模型')
 assert.equal(savePayload.status, 'pending_test', '默认保存请求必须保持待检查状态')
 assert.equal('error_handling_rules' in savePayload.credentials, false, '只读系统规则预览不得进入新建账户的 credentials payload')
 assert.equal('quota_recovery_policy' in savePayload.credentials, false, '未编辑额度恢复策略的新建账户不得持久化运行时默认值')
 assert.equal(draftPayload.healthCheckModel, 'gpt-5.4', '新增和编辑人工测试草稿必须携带表单检查模型')
-assert.deepEqual(savePayload.supportedModels, ['gpt-5.5', 'gpt-5.4'], '账户保存必须保留支持模型')
+assert.deepEqual(
+  savePayload.supportedModels,
+  [
+    { model: 'gpt-5.5', matchMode: 'exact' },
+    { model: 'gpt-5.4', matchMode: 'exact' }
+  ],
+  '账户保存必须保留支持项对象数组'
+)
 assert.deepEqual(
   savePayload.connections,
   [{
@@ -685,16 +699,16 @@ assert.equal(
     form,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    mappingUpstreamModelOptions: form.supportedModels.map((model) => ({ label: model, value: model })),
-    providers: FALLBACK_PROVIDERS
+    mappingUpstreamModelOptions: form.supportedModels.map((item) => ({ label: item.model, value: item.model, matchMode: item.matchMode })),
+    providers: providers
   }),
-  '检查模型必须从账户支持模型中选择',
-  '检查模型不属于支持模型时必须拒绝保存'
+  '检查模型必须从账户精确支持模型中选择',
+  '检查模型不属于精确支持模型时必须拒绝保存'
 )
 
 // access_token 直录形态没有后端派生兜底（accounts/routes.go create → Store.Create
 // 硬拒绝空支持模型）：空模型必须在提交前被前端校验拦截，与必填星号和后端对齐。
-const directTokenForm = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS)
+const directTokenForm = defaultAccountForm('gpt', 'oauth', providers)
 directTokenForm.oauthMode = 'access_token'
 directTokenForm.name = '直录 Token 回归账户'
 directTokenForm.groupId = 'group_direct_token'
@@ -707,13 +721,13 @@ assert.equal(
     hasAuthSession: false,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
-  '请选择支持模型',
+  '请选择或输入至少一个支持模型',
   'access_token 直录创建空支持模型必须在提交前被前端校验拦截'
 )
 // 托管授权形态（refresh_token）空模型仍放行：oauthmgmt CreateOAuthAccount 派生兜底。
-const managedRefreshForm = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS)
+const managedRefreshForm = defaultAccountForm('gpt', 'oauth', providers)
 managedRefreshForm.oauthMode = 'refresh_token'
 managedRefreshForm.name = '托管创建回归账户'
 managedRefreshForm.groupId = 'group_managed_create'
@@ -727,7 +741,7 @@ assert.equal(
     hasAuthSession: false,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
   undefined,
   '托管授权形态创建留空支持模型仍由后端派生兜底，前端不得拦截'

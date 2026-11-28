@@ -1,6 +1,8 @@
 # 智谱 GLM 账号接入
 
 > **2026-11-07 退役标注：** 跨协议模型映射已整体退役（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2）。GLM Chat 账号的 `responses -> chat_completions` 显式 bridge 已随退役全链删除：GLM OpenAI v1 账户不再承接 Codex / OpenAI Responses 请求（无候选时被跳过），映射协议强制同族。GLM 承接 Responses 的唯一路径是未来落地独立原生 `profile_glm_coding_openai_responses_v1` 档案（方案目标，待实现）；混合供应商账户已随 2026-11-05 供应商退役消失。本文中所有 Codex bridge / Chat-only bridge 段落为历史截面。
+>
+> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）：** 账户支持项改为 identity（上游原名 + `matchMode`），允许目录外手填与末尾通配，**且至少保留一个 `exact` 具体项作为检查模型锚点，纯通配集合拒绝**；检查模型是具体支持项引用（允许目录外，禁止通配）；映射右侧只要求命中本账户支持项，不要求 GLM 目录存在、active 或有价。本文“支持模型来自 GLM 目录、检查模型从支持模型中选择、映射右侧按目录校验”等表述属于切换前历史描述，当前实现以[账户模型限制设计](账户模型限制设计.md)与[自定义模型与模型映射设计](自定义模型与模型映射设计.md)为准。
 > 2026-06-27 路由分层更新：本文旧段落里提到的 API Key 默认客户端画像和显式桥接配置只作为历史背景；当时目标是客户端画像由网关内部识别，API Key 只绑定策略路由，OpenAI v1 Responses 到 Chat Completions 可由普通 GLM 账号模型别名显式声明，其他跨协议转换落到混合供应商账户。
 > 当前代码已移除 API Key / 策略路由层的显式跨协议桥接入口；本文后续如果仍出现“API Key 默认客户端画像”或“API Key 显式混合路由”，均表示待迁移历史设计，不得作为新增实现、测试断言或页面配置依据。
 
@@ -65,9 +67,9 @@ OpenAI Chat 两套现有档案的账户真实能力仍只声明 `chat_completion
 
 | 页面接入类型 | 底层 `accounts.type` | 协议档案 | 下游客户端画像 | 凭据字段 | 默认检查模型 |
 | --- | --- | --- | --- | --- | --- |
-| Chat API Key（通用 GLM） | `api_key` | `profile_glm_general_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.2` |
-| Coding API Key（GLM Coding Plan） | `api_key` | `profile_glm_coding_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.2` |
-| Claude API Key（GLM Coding Anthropic） | `api_key` | `profile_glm_coding_anthropic_v1` | Anthropic API / Claude Code | `api_key`、`base_url` | `glm-5.2` |
+| Chat API Key（通用 GLM） | `api_key` | `profile_glm_general_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.4` |
+| Coding API Key（GLM Coding Plan） | `api_key` | `profile_glm_coding_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.4` |
+| Claude API Key（GLM Coding Anthropic） | `api_key` | `profile_glm_coding_anthropic_v1` | Anthropic API / Claude Code | `api_key`、`base_url` | `glm-5.4` |
 | GLM Coding Plan OpenAI Responses Key（方案目标，待实现） | `api_key` | `profile_glm_coding_openai_responses_v1` | OpenAI Responses / Codex | `api_key`、`base_url` | 待模型白名单验证 |
 
 这里的“接入类型”是产品表单概念，不是新增 OAuth 类型。后端保存时仍加密保存 `credentials.api_key`，并通过 `provider_protocol_profile_id` 区分通用 GLM API 与 GLM Coding Plan。
@@ -117,7 +119,7 @@ GLM 官方通用根提供 OpenAI 兼容语音端点（契约 §7.2，B 级官方
 
 ### 三协议模型与验证策略
 
-Responses 模型能力必须独立于 Chat 能力维护。当前目录所有 GLM 模型仍以 `chat_completions` 为已验证事实；`glm-5.3`、`glm-5.3-flash`、`glm-5-turbo` 仅作为待验证候选。通过 Mock JSON/SSE 和最小真实 Coding Plan 请求确认模型、reasoning、tool、usage、上下文和错误语义后，才把 `responses` 写入该模型的 `SupportedAPIProtocolsJSON`。未知或仅 Chat 的模型必须在候选阶段拒绝，不能运行时静默改投 Chat。
+Responses 模型能力必须独立于 Chat 能力维护。当前目录所有 GLM 模型仍以 `chat_completions` 为已验证事实；`glm-5.4`、`glm-5.3`、`glm-5.3-flash`、`glm-5-turbo` 仅作为待验证候选。通过 Mock JSON/SSE 和最小真实 Coding Plan 请求确认模型、reasoning、tool、usage、上下文和错误语义后，才把 `responses` 写入该模型的 `SupportedAPIProtocolsJSON`。未知或仅 Chat 的模型必须在候选阶段拒绝，不能运行时静默改投 Chat。
 
 请求体：
 
@@ -202,6 +204,10 @@ GLM 模型目录必须单独维护在 `glm` 供应商下，不要混进 GPT 价�
 
 当前 GLM Chat 档案目录按官方文本模型维护；视觉、图像、视频、音频模型不混入这两个只声明 Chat Completions 的档案。当前可见文本模型包括，列表顺序同时作为账户测试和模型下拉框的默认优先顺序，按当前官方模型从新到旧维护：
 
+- `glm-5.4`
+- `glm-5.3`
+- `glm-5.3-flash`
+- `glm-5.3-flashx`
 - `glm-5.2`
 - `glm-5.1`
 - `glm-5`
@@ -228,6 +234,7 @@ GLM 模型目录必须单独维护在 `glm` 供应商下，不要混进 GPT 价�
 - `contextWindowTokens` 以官方模型页或 Coding Plan 工具文档为准；例如 Coding Plan 文档提示 `glm-5.2` 可按 `1000000` 上下文配置，其他模型常见为 `200000`，实际落库前仍需以官方模型页复核。
 - `releaseDate` 用官方发布日期或官方文档可确认的上线日期，不确定时留空，不为了排序编造；同一代或日期不确定的模型使用内置目录顺序字段保持下拉框从新到旧。
 - 价格只采信智谱官方价格页或官方模型页；第三方价格库和社区表格只能作为线索。
+- `glm-5.4`（2026-11-23 Coding Plan 上线）官方按量价格页尚未列出；按用户提供的 Coding Plan 抵扣系数表（5.4 `4.6/1.1/16`、5.3 `6.9/1.7/24`）相对 5.3 官方价折算临时价：输入 `8×4.6/6.9=5.3333 元`、缓存 `2×1.1/1.7=1.2941 元`、输出 `28×16/24=18.6667 元` 每百万 tokens，÷7.0 落 USD，并在 `sourcePricingNote` 标明临时派生口径；官方价公布后按本文件与价格取证台账回正。规格字段（1M 上下文、`text/image` 输入、`low|high|max`）按 Coding Plan 文档与 5.3 同代口径暂记，官方模型页上线后复核。
 
 智谱开源模型，例如 `GLM-4.5`、`GLM-5` 仓库和 Hugging Face / ModelScope 权重，可以作为自托管、vLLM、SGLang 或 Transformers 接入参考，但不等于智谱云 API 的模型 ID、上下文窗口或价格。自托管 GLM 如果通过 OpenAI-compatible vLLM / SGLang 暴露，应作为自定义 OpenAI-compatible 上游或独立自托管供应商处理，不直接套用智谱云价格。
 

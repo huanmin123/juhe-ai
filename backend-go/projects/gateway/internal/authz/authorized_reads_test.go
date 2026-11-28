@@ -171,9 +171,10 @@ func TestAuthorizedReadableAccountIDsTeamAndDirect(t *testing.T) {
 }
 
 // TestAuthorizedReadableAccountIDsStatusMatrix pins the status guard
-// (active/paused/expired readable; revoked and returned hide the instance)
-// and the terminal side effect: a revoked runtime disables its provisioned
-// instance, which additionally drops it from the projection.
+// (active/paused/expired readable; revoked/declined/expired-terminal hide the
+// instance；returned 已随 revision 33 归还退役) and the terminal side effect:
+// a revoked runtime disables its provisioned instance, which additionally
+// drops it from the projection.
 func TestAuthorizedReadableAccountIDsStatusMatrix(t *testing.T) {
 	f := newFixture(t)
 	if _, err := f.db.Exec(accountsFixtureDDL); err != nil {
@@ -202,7 +203,8 @@ func TestAuthorizedReadableAccountIDsStatusMatrix(t *testing.T) {
 	}
 
 	// Paused offer → runtime paused → still readable (the management-list
-	// guard keeps active/paused/expired visible).
+	// guard keeps active/paused/expired visible). revision 33 停用联动：账户
+	// 授权停用同事务删除 group_accounts 绑定行（实例行保留）。
 	if err := f.store.SetOfferPaused(context.Background(), grantID, "owner", true, false,
 		f.now.UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatalf("pause: %v", err)
@@ -218,14 +220,36 @@ func TestAuthorizedReadableAccountIDsStatusMatrix(t *testing.T) {
 	if ids := readableKeys(t, f, "grantee"); len(ids) < 1 {
 		t.Fatalf("paused grant must keep the instance readable: %v", ids)
 	}
+	var bindingCount int
+	if err := f.db.QueryRow(fixtureBind(`SELECT COUNT(*) FROM group_accounts ga
+		JOIN accounts a ON a.id = ga.account_id
+		WHERE a.authorization_instance_source_account_id = 'acc-src'
+		AND a.system_account_id = 'grantee'`)).Scan(&bindingCount); err != nil {
+		t.Fatal(err)
+	}
+	if bindingCount != 0 {
+		t.Fatalf("paused account authorization must disengage its binding rows, got %d", bindingCount)
+	}
 
-	// Resume → active → readable again.
-	if err := f.store.SetOfferPaused(context.Background(), grantID, "owner", false, false,
+	// Resume → active → readable again（§5.3：无绑定启用必须带 targetGroupId，
+	// 重写绑定后调度恢复）.
+	if err := f.store.ResumeOffer(context.Background(), grantID, "owner",
+		ResumeInput{TargetGroupID: "grp-default-grantee"}, false,
 		f.now.UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatalf("resume: %v", err)
+		t.Fatalf("resume with rebind: %v", err)
 	}
 	if ids := readableKeys(t, f, "grantee"); len(ids) < 1 {
 		t.Fatalf("resumed grant must expose the instance again: %v", ids)
+	}
+	if err := f.db.QueryRow(fixtureBind(`SELECT COUNT(*) FROM group_accounts ga
+		JOIN accounts a ON a.id = ga.account_id
+		WHERE a.authorization_instance_source_account_id = 'acc-src'
+		AND a.system_account_id = 'grantee'
+		AND ga.group_id = 'grp-default-grantee' AND ga.enabled = 1`)).Scan(&bindingCount); err != nil {
+		t.Fatal(err)
+	}
+	if bindingCount != 1 {
+		t.Fatalf("resume must rebind the instance to the target group, got %d binding rows", bindingCount)
 	}
 
 	// Owner revoke → terminal runtime → the instance is disabled and invisible.

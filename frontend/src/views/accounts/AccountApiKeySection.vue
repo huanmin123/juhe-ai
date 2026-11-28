@@ -176,24 +176,15 @@
           </a-tooltip>
         </div>
       </template>
-      <div class="supported-models-control">
-        <a-select
-          v-model:value="form.supportedModels"
-          allow-clear
-          mode="multiple"
-          :loading="modelsLoading"
-          option-filter-prop="label"
-          placeholder="选择这个 Base URL 支持的模型"
-          :options="modelOptions"
-          show-search
-          @dropdown-visible-change="$emit('model-options-open', $event)"
-          @search="$emit('model-options-search', $event)"
-        >
-          <template v-if="modelsTruncated" #dropdownRender="{ menuNode }">
-            <ModelOptionsTruncatedHint :menu-node="menuNode" />
-          </template>
-        </a-select>
-      </div>
+      <AccountSupportedModelsSelect
+        v-model="form.supportedModels"
+        :options="modelOptions"
+        :loading="modelsLoading"
+        :models-truncated="modelsTruncated"
+        placeholder="选择或输入这个 Base URL 支持的上游模型"
+        @dropdown-visible-change="$emit('model-options-open', $event)"
+        @search="$emit('model-options-search', $event)"
+      />
       <div v-if="modelsSettled && !modelsLoading && modelOptions.length === 0" class="supported-models-empty-hint">
         该供应商在此域暂无可用目录模型
       </div>
@@ -217,13 +208,13 @@ import { computed, ref, watch } from 'vue'
 import { formatDateTime } from '@/shared/formatters'
 import type { AccountApiKeyRuntimeDetail, AccountApiKeyRuntimeStatus } from '@/types/domain'
 import { followBaseUrlAccountName } from './accountNameSuggestion'
-import { ModelOptionsTruncatedHint } from '@/components/ModelOptionsTruncatedHint'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { normalizedAccountApiKeys } from './accountCredentials'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
 import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
 import AccountNameField from './AccountNameField.vue'
+import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 
 const props = withDefaults(defineProps<{
   apiKeyRuntimeDetails?: AccountApiKeyRuntimeDetail[]

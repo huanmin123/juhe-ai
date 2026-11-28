@@ -104,6 +104,9 @@ func TestW16BBridgeMappingOfPointerArms(t *testing.T) {
 	mapping := chainBridgeResponseMappingOf(request, gatewaydispatch.AccountCandidate{
 		ID:         "w16b-bridge-acc",
 		VendorCode: "gpt",
+		// P3 起账户必须至少一个 exact 支持项（最终非空锚点）；请求源不声明为
+		// 支持项，映射才有机会命中（精确直连优先于映射）。
+		SupportedModels: []string{"w16b-anchor"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "w16b-model",
 			SourceEndpointFamily:   "chat_completions",
@@ -123,8 +126,9 @@ func TestW16BBridgeMappingOfPointerArms(t *testing.T) {
 
 	// 反向臂：nil 指针保持空串（既有覆盖面，保持双臂都执行）。
 	nilMapping := chainBridgeResponseMappingOf(request, gatewaydispatch.AccountCandidate{
-		ID:         "w16b-bridge-acc",
-		VendorCode: "gpt",
+		ID:              "w16b-bridge-acc",
+		VendorCode:      "gpt",
+		SupportedModels: []string{"w16b-anchor"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "w16b-model",
 			SourceEndpointFamily:   "chat_completions",

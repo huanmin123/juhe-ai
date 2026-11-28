@@ -3,7 +3,6 @@ import { readFileSync, readdirSync } from 'node:fs'
 import {
   accountModelMappingEndpointFamilyProtocol,
   accountModelMappingSourceModelOptions,
-  accountModelMappingUpstreamModelOptions,
   filterAccountModelMappingOptionsByEndpointFamily,
   type AccountModelMappingModelOption
 } from '../../views/accounts/accountModelMappingModelOptions'
@@ -23,7 +22,6 @@ import { accountEndpointModeOptions } from '../../views/accounts/accountEndpoint
 
 const accountEditModalSource = readFileSync(new URL('../../views/accounts/AccountEditModal.vue', import.meta.url), 'utf8')
 const accountsViewSource = readFileSync(new URL('../../views/accounts/AccountsView.vue', import.meta.url), 'utf8')
-const accountApiKeySectionSource = readFileSync(new URL('../../views/accounts/AccountApiKeySection.vue', import.meta.url), 'utf8')
 const accountEditFormSource = readFileSync(new URL('../../views/accounts/useAccountEditForm.ts', import.meta.url), 'utf8')
 const accountSavePayloadSource = readFileSync(new URL('../../views/accounts/accountSavePayload.ts', import.meta.url), 'utf8')
 const accountStrategySectionSource = readFileSync(new URL('../../views/accounts/AccountStrategySection.vue', import.meta.url), 'utf8')
@@ -70,11 +68,6 @@ assertDeepEqual(
   ['sora-video'],
   '媒体族客户端模型候选按目录 video 协议 token 过滤（跨供应商 source）'
 )
-assertDeepEqual(
-  values(accountModelMappingUpstreamModelOptions(options, 'responses')),
-  ['gpt-responses-only', 'gpt-dual'],
-  '上游模型必须按上游协议过滤'
-)
 
 assertDeepEqual(
   values(filterAccountModelMappingOptionsByEndpointFamily(options, 'chat_completions')),
@@ -117,10 +110,11 @@ assertDeepEqual(
   ['gpt-tts'],
   '语音合成只能展示声明 audio_speech 协议 token 的媒体模型'
 )
-assertIncludes(accountEditModalSource, 'for (const item of props.form.supportedModels)', '账号模型别名右侧下拉只能从账户支持模型构建')
+assertIncludes(accountEditModalSource, 'normalizeSupportedModelInputs(props.form.supportedModels)', '账号模型别名右侧下拉只能从账户支持项构建（含未保存项）')
 assertNotIncludes(accountEditModalSource, 'buildAccountModelMappingUpstreamOptions', '账号模型别名右侧下拉不应合并整个供应商模型目录')
-assertIncludes(accountApiKeySectionSource, 'mode="multiple"', '支持模型必须只能从模型目录多选')
-assertNotIncludes(accountApiKeySectionSource, 'mode="tags"', '支持模型不得开放任意模型 ID 输入')
+const supportedModelsSelectSource = readFileSync(new URL('../../views/accounts/AccountSupportedModelsSelect.vue', import.meta.url), 'utf8')
+assertIncludes(supportedModelsSelectSource, 'mode="tags"', '支持模型必须允许目录外名字与末尾单星通配输入')
+assertNotIncludes(supportedModelsSelectSource, '#tagRender', '支持项标签统一走默认渲染，不追加模式文案或按模式区分颜色')
 assertMatch(accountEditFormSource, /function selectProvider[\s\S]*?resetForm\(providerCode, ''\)/, '切换供应商必须重置为该供应商的默认表单')
 assertNotIncludes(
   accountEditFormSource.slice(
@@ -151,14 +145,9 @@ assertMatch(
   '手动目录同步必须在响应返回时确认草稿没有变更'
 )
 assertIncludes(accountsViewSource, "message.error(extractApiErrorMessage(error, '同步上游模型失败'))", '手动同步失败必须保留可观察错误提示')
-assertIncludes(
-  accountEditModalSource,
-  "credentialItem('supported_endpoint_modes', '上游接口能力'",
-  '账户详情必须把 supported_endpoint_modes 展示为上游接口能力'
-)
 assertIncludes(accountStrategySectionSource, 'label="上游接口能力"', '账户表单必须使用上游接口能力标签')
-assertIncludes(accountStrategySectionSource, 'placeholder="客户端模型"', '账户表单左侧必须明确使用客户端模型文案')
-assertIncludes(accountStrategySectionSource, 'placeholder="上游模型"', '账户表单右侧必须明确使用上游模型文案')
+assertIncludes(accountStrategySectionSource, 'placeholder="客户端模型（可输入，末尾 * 通配）"', '账户表单左侧必须明确使用客户端模型文案并提示通配')
+assertIncludes(accountStrategySectionSource, 'placeholder="账户支持项"', '账户表单右侧必须从账户支持项选择')
 assertIncludes(accountStrategySectionSource, '真实上游支持的接口形态', '账户表单提示必须解释真实上游能力语义')
 assertNotIncludes(accountStrategySectionSource, '接口能力限制', '账户表单不得继续展示旧接口能力限制文案')
 assertNotIncludes(accountStrategySectionSource, '可承接的接口形态', '账户表单不得把上游能力描述成客户端可承接请求')
@@ -168,8 +157,8 @@ assertIncludes(adminHelpSource, '接口能力 / 模型别名', '帮助必须展�
 
 // ---- 单协议下拉（2026-11-07 跨协议模型映射退役，批次 E 前端契约） ----
 
-// 单协议选项 = 协议等价 pair：7 个选项，value 即 source 端点族，target 由选项表派生。
-assertEqual(accountModelMappingProtocolOptions.length, 7, '单协议下拉必须恰好提供 7 个协议等价选项')
+// 单协议选项 = 协议等价 pair：10 个选项，value 即 source 端点族，target 由选项表派生。
+assertEqual(accountModelMappingProtocolOptions.length, 10, '单协议下拉必须恰好提供 10 个协议等价选项')
 for (const option of accountModelMappingProtocolOptions) {
   assertEqual(option.value, option.source, `协议选项 ${option.value} 的下拉值必须是 source 端点族`)
   assertEqual(
@@ -229,13 +218,61 @@ assertDefaultMappingProtocol(
   'chat_completions',
   'Chat-only 账户新增映射'
 )
-// 媒体族选项按账户媒体端点模式放行。
+// 五域协议选项按账户能力域放行（§6.2）：每个域只出现对应同族 pair。
 assertDeepEqual(
   accountModelMappingProtocolOptions.filter((option) => (
-    isAccountModelMappingProtocolOptionAllowed(option, { providerProfile: openAIProfile, supportedEndpointModes: ['video_create', 'audio_speech'] })
+    isAccountModelMappingProtocolOptionAllowed(option, {
+      providerProfile: openAIProfile,
+      supportedEndpointModes: [],
+      capabilityDomain: 'video'
+    })
   )).map((option) => option.value),
-  ['video_generation', 'tts'],
-  '仅启用媒体端点模式的账户只出现媒体族协议选项'
+  ['video_generation'],
+  'video 域账户只出现视频同族协议选项'
+)
+assertDeepEqual(
+  accountModelMappingProtocolOptions.filter((option) => (
+    isAccountModelMappingProtocolOptionAllowed(option, {
+      providerProfile: openAIProfile,
+      supportedEndpointModes: [],
+      capabilityDomain: 'audio'
+    })
+  )).map((option) => option.value),
+  ['tts'],
+  'audio 域账户只出现 TTS 同族协议选项'
+)
+assertDeepEqual(
+  accountModelMappingProtocolOptions.filter((option) => (
+    isAccountModelMappingProtocolOptionAllowed(option, {
+      providerProfile: openAIProfile,
+      supportedEndpointModes: [],
+      capabilityDomain: 'image'
+    })
+  )).map((option) => option.value),
+  ['images'],
+  'image 域账户只出现 Images 同族协议选项'
+)
+assertDeepEqual(
+  accountModelMappingProtocolOptions.filter((option) => (
+    isAccountModelMappingProtocolOptionAllowed(option, {
+      providerProfile: openAIProfile,
+      supportedEndpointModes: [],
+      capabilityDomain: 'embedding'
+    })
+  )).map((option) => option.value),
+  ['embeddings'],
+  'embedding 域账户只出现 Embeddings 同族协议选项'
+)
+assertDeepEqual(
+  accountModelMappingProtocolOptions.filter((option) => (
+    isAccountModelMappingProtocolOptionAllowed(option, {
+      providerProfile: openAIProfile,
+      supportedEndpointModes: [],
+      capabilityDomain: 'rerank'
+    })
+  )).map((option) => option.value),
+  ['rerank'],
+  'rerank 域账户只出现 Rerank 同族协议选项'
 )
 
 // Gemini OpenAI Chat 档案：bridge 退役后只允许 Chat 同协议映射。
@@ -298,16 +335,56 @@ assertMatch(
   /Messages.*上游接口能力/,
   '前端 Messages 目标族不能把 token-counting 当作请求能力'
 )
-// M4b 媒体映射（普通 OpenAI 档案同族改写）。
+// 五域映射（audio 域 TTS 同族改写）：不再要求 endpoint mode 声明，按能力域门放行。
 assertEqual(
   isAccountModelMappingProtocolAllowed({
     sourceEndpointFamily: 'tts',
     upstreamEndpointFamily: 'tts',
     enabled: true,
-    context: { providerProfile: openAIProfile, supportedEndpointModes: ['audio_speech'] }
+    context: { providerProfile: openAIProfile, supportedEndpointModes: [], capabilityDomain: 'audio' }
   }),
   true,
-  'OpenAI 档案媒体同族映射在启用对应媒体端点模式时必须可用'
+  'audio 域账户的 TTS 同族映射在能力域一致时必须可用'
+)
+assertEqual(
+  isAccountModelMappingProtocolAllowed({
+    sourceEndpointFamily: 'images',
+    upstreamEndpointFamily: 'images',
+    enabled: true,
+    context: { providerProfile: openAIProfile, supportedEndpointModes: [], capabilityDomain: 'image' }
+  }),
+  true,
+  'image 域账户的 Images 同族映射在能力域一致时必须可用'
+)
+assertEqual(
+  isAccountModelMappingProtocolAllowed({
+    sourceEndpointFamily: 'embeddings',
+    upstreamEndpointFamily: 'embeddings',
+    enabled: true,
+    context: { providerProfile: openAIProfile, supportedEndpointModes: [], capabilityDomain: 'embedding' }
+  }),
+  true,
+  'embedding 域账户的 Embeddings 同族映射在能力域一致时必须可用'
+)
+assertEqual(
+  isAccountModelMappingProtocolAllowed({
+    sourceEndpointFamily: 'rerank',
+    upstreamEndpointFamily: 'rerank',
+    enabled: true,
+    context: { providerProfile: openAIProfile, supportedEndpointModes: [], capabilityDomain: 'rerank' }
+  }),
+  true,
+  'rerank 域账户的 Rerank 同族映射在能力域一致时必须可用'
+)
+assertMatch(
+  accountModelMappingProtocolValidationMessage({
+    sourceEndpointFamily: 'images',
+    upstreamEndpointFamily: 'images',
+    enabled: true,
+    context: { providerProfile: openAIProfile, supportedEndpointModes: ['chat_json'], capabilityDomain: 'chat' }
+  }) ?? '',
+  /要求账户能力域为图像/,
+  'chat 域账户不得声明 Images 同族映射'
 )
 assertEqual(
   accountModelMappingProtocolValidationMessage({
@@ -334,7 +411,7 @@ assertIncludes(
 )
 assertIncludes(
   accountStrategySectionSource,
-  'mapping.upstreamEndpointFamily = accountModelMappingTargetForSource(mapping.sourceEndpointFamily)',
+  'mapping.targetEndpointFamily = accountModelMappingTargetForSource(mapping.sourceEndpointFamily)',
   '修改协议时必须按选项表派生并写入上游端点族'
 )
 assertNotIncludes(accountStrategySectionSource, 'upstreamEndpointFamilyOptions', '上游协议下拉必须删除，不得保留第二个协议控件')
@@ -356,11 +433,12 @@ assertIncludes(
 )
 assertIncludes(
   accountStrategySectionSource,
-  'accountModelMappingUpstreamModelOptions(props.mappingUpstreamModelOptions, upstreamEndpointFamily)',
-  '上游模型候选仍必须从账户支持模型按目标协议过滤'
+  'const mappingTargetOptions = computed(() => normalizeSupportedModelInputs(',
+  '上游支持项候选必须从账户最终支持项投影（含未保存项），不按目录协议过滤'
 )
+assertIncludes(accountStrategySectionSource, 'accountModelMappingOutboundPreview(mapping)', '映射行必须展示实际出站名预览')
 assertNotIncludes(accountStrategySectionSource, "mapping.sourceModel = ''", '模型目录异步刷新不得静默清空来源模型')
-assertNotIncludes(accountStrategySectionSource, "mapping.upstreamModel = ''", '模型目录异步刷新不得静默清空上游模型')
+assertNotIncludes(accountStrategySectionSource, "mapping.targetSupportedModel = ''", '模型目录异步刷新不得静默清空上游支持项')
 assertNotIncludes(accountStrategySectionSource, 'sourceModelOptionsFingerprint', '协议结构 watcher 不应订阅异步模型目录指纹')
 assertEqual(
   accountStrategySectionSource.indexOf('label="上游接口能力"') < accountStrategySectionSource.indexOf('label="账号模型别名"'),
@@ -368,11 +446,12 @@ assertEqual(
   '上游接口能力必须展示在账号模型别名之前'
 )
 
-// useAccountEditForm 契约：跨供应商池（不传 providerCode/protocol）+ 主动加载 + 就绪标志。
-assertIncludes(
+// useAccountEditForm 契约：跨供应商池（不传 providerCode/protocol）只作输入建议，
+// 目录加载失败不得成为保存门禁。
+assertNotIncludes(
   accountEditFormSource,
   'mappingSourceModelOptionsReady',
-  '映射 source 候选池必须维护就绪标志，供保存校验阻止未就绪提交'
+  '映射 source 池只作建议，不得保留就绪标志或保存门禁'
 )
 assertNotIncludes(accountEditFormSource, "protocol: 'openai'", '映射 source 池不得按 openai 协议切片（跨供应商池不传 protocol）')
 assertNotIncludes(accountEditFormSource, "protocol: 'anthropic'", '映射 source 池不得按 anthropic 协议切片')
@@ -381,26 +460,26 @@ assertNotIncludes(accountEditFormSource, 'mappingAnthropicSourceModelOptions', '
 assertIncludes(
   accountEditFormSource,
   'void loadMappingSourceModelOptions()',
-  '打开弹窗/装载编辑详情时必须主动加载映射 source 候选池'
+  '打开弹窗/装载编辑详情时必须主动加载映射 source 建议'
 )
 assertIncludes(
   accountsViewSource,
   'function handleMappingModelOptionsOpen(open: boolean)',
   '映射 source 下拉展开事件不得再携带协议参数（单池跨供应商）'
 )
-// 只读展示单协议；历史行仍可显示两族。
-assertIncludes(accountEditModalSource, 'readonlyMappingProtocolText', '授权只读展示必须使用单协议投影')
+// 授权只读仍复用映射控件，靠禁用态表达；不再维护独立的协议只读文案。
+assertIncludes(accountStrategySectionSource, ':disabled="authorizedEditing"', '授权只读必须禁用映射控件')
 assertNotIncludes(accountEditModalSource, 'function endpointFamilyText', '账户编辑弹窗内的重复端点族文案函数必须删除（统一走矩阵文案）')
 
 const accountBatchModalSource = readFileSync(new URL('../../views/accounts/AccountBatchEditModal.vue', import.meta.url), 'utf8')
 assertIncludes(accountBatchModalSource, 'placeholder="映射协议"', '批量编辑必须使用单协议下拉')
 assertNotIncludes(accountBatchModalSource, 'placeholder="上游协议"', '批量编辑不得保留上游协议下拉')
 assertNotIncludes(accountBatchModalSource, 'disabled: !isAccountModelMappingProtocolAllowed', '批量编辑协议选项不得保留 disabled 写法（批量没有协议 watcher）')
-assertIncludes(accountBatchModalSource, 'mappingSourcePoolReady', '批量编辑必须维护跨供应商 source 池就绪标志')
+assertNotIncludes(accountBatchModalSource, 'mappingSourcePoolReady', '批量编辑 source 池只作建议，不得保留保存门禁就绪标志')
 
 const accountSavePayloadTestSource = readFileSync(new URL('../../views/accounts/accountSavePayload.test.ts', import.meta.url), 'utf8')
-assertIncludes(accountSavePayloadTestSource, 'ACCOUNT_MODEL_MAPPING_SOURCE_POOL_UNREADY_MESSAGE', '保存校验必须覆盖池未就绪阻止保存用例')
-assertIncludes(accountSavePayloadTestSource, '不支持 Chat Completions 协议', '保存校验必须覆盖跨供应商 source 协议不符被拒用例')
+assertIncludes(accountSavePayloadTestSource, '映射源与本账户支持项同名/通配重叠时拒绝', '保存校验必须覆盖映射源遮蔽支持项的拒绝用例')
+assertIncludes(accountSavePayloadTestSource, '模型映射的上游支持项必须从账户支持模型中选择', '保存校验必须覆盖目标不在账户支持项集合的拒绝用例')
 
 assertIncludes(adminHelpSource, '只声明真实上游能处理的协议', '帮助必须解释上游接口能力边界')
 assertIncludes(adminHelpSource, '别名两端都受协议档案和支持模型限制', '帮助必须解释模型映射两端受支持模型与上游能力约束')

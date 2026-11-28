@@ -80,13 +80,20 @@ type MediaJobRecord struct {
 // （usage 行身份维度），轮询时派发上下文已不可得，故随行携带（纯元数据，
 // 不违零资源存储原则）。
 type MediaJobRequestSnapshot struct {
-	Model   string   `json:"model,omitempty"`
-	Prompt  string   `json:"prompt,omitempty"`
-	Seconds *float64 `json:"seconds,omitempty"`
-	Size    string   `json:"size,omitempty"`
-	N       int      `json:"n,omitempty"`
-	FPS     *int     `json:"fps,omitempty"`
-	Seed    *int64   `json:"seed,omitempty"`
+	// Model 是客户端请求里的模型名（统计与展示语义，沿 usage.model）。
+	Model string `json:"model,omitempty"`
+	// TargetUpstreamModel 是创建时实际发往上游的具体模型名（映射/ canonical
+	// 改写后的出站名）。JSON 键按设计契约固定为 snake_case
+	// `target_upstream_model`（迁移器与外部核对脚本同键）。历史在途任务没有
+	// 该字段，读取时回退 Model（旧行 Model 即出站名，见
+	// EffectiveTargetUpstreamModel）。
+	TargetUpstreamModel string   `json:"target_upstream_model,omitempty"`
+	Prompt              string   `json:"prompt,omitempty"`
+	Seconds             *float64 `json:"seconds,omitempty"`
+	Size                string   `json:"size,omitempty"`
+	N                   int      `json:"n,omitempty"`
+	FPS                 *int     `json:"fps,omitempty"`
+	Seed                *int64   `json:"seed,omitempty"`
 	// Language 是长转写任务的语言提示（M3f，kind=audio_transcription 行；
 	// 纯参数元数据）。input_url 不入快照（资源定位指针，沿 video 行不存
 	// InputReference 的零存储裁决）。
@@ -101,6 +108,15 @@ type MediaJobRequestSnapshot struct {
 	// 元数据（baseUsd/档位倍率），不含任何资源内容。
 	MediaPricing   *mediapricing.Pricing `json:"mediaPricing,omitempty"`
 	ResolutionTier string                `json:"resolutionTier,omitempty"`
+	// ModelMatchMode 是创建请求命中的声明模式（exact/prefix；直连与映射源
+	// 共用）。历史快照为空 = NULL。
+	ModelMatchMode string `json:"modelMatchMode,omitempty"`
+	// PricingModel / PricingStatus / PricingStatusReason 是受理时冻结的
+	// 四级计价结论（exact/series/brand/free/unpriced/catalog_error）。终态
+	// 按实际计量重新结算金额；catalog_error 允许终态重试一次。
+	PricingModel        string `json:"pricingModel,omitempty"`
+	PricingStatus       string `json:"pricingStatus,omitempty"`
+	PricingStatusReason string `json:"pricingStatusReason,omitempty"`
 	// Account scope 五元组（account_access_type=account_authorized 时
 	// accountAuthorizationID 必填，否则归一化清空整组——NormalizeUsageRecordInput 规则）。
 	AccountAccessType                string `json:"accountAccessType,omitempty"`
@@ -114,6 +130,15 @@ type MediaJobRequestSnapshot struct {
 	GroupAuthorizationID           string `json:"groupAuthorizationId,omitempty"`
 	GroupAuthorizationSourceType   string `json:"groupAuthorizationSourceType,omitempty"`
 	GroupAuthorizationSourceTeamID string `json:"groupAuthorizationSourceTeamId,omitempty"`
+}
+
+// EffectiveTargetUpstreamModel 返回本次任务实际出站名：新任务读
+// target_upstream_model，历史行回退 model（旧快照只有出站名一列）。
+func (s MediaJobRequestSnapshot) EffectiveTargetUpstreamModel() string {
+	if target := strings.TrimSpace(s.TargetUpstreamModel); target != "" {
+		return target
+	}
+	return s.Model
 }
 
 // ErrMediaJobNotFound 是归属查询单行未命中（GetByIDAndAPIKey / GetByOwnerAndID
@@ -333,6 +358,23 @@ func (r *MediaJobsRepo) UpdateTerminal(ctx context.Context, id string, status Me
 		return 0, fmt.Errorf("读取媒体任务终态回填行数失败: %w", err)
 	}
 	return affected, nil
+}
+
+// UpdateTerminalRequestSnapshot 把终态重试成功后的计价结论/模板写回请求快照
+// （目标契约 §83：受理时 catalog_error，终态按同一 resolver 重试成功则结算并
+// 更新快照）。只更新 request_snapshot_json，不改终态/成本列；行必须已是终态
+// （正常情况下刚由 UpdateTerminal 写入），避免覆盖在途状态。
+func (r *MediaJobsRepo) UpdateTerminalRequestSnapshot(ctx context.Context, id string, snapshot MediaJobRequestSnapshot) error {
+	snapshotJSON, err := json.Marshal(snapshot)
+	if err != nil {
+		return fmt.Errorf("编码媒体任务请求快照失败: %w", err)
+	}
+	_, err = r.db.ExecContext(ctx, r.bind(`UPDATE `+r.table()+` SET request_snapshot_json = ?, updated_at = ? WHERE id = ? AND status IN ('completed','failed','cancelled','expired')`),
+		string(snapshotJSON), mediaJobTimeLayout(r.now().UTC()), id)
+	if err != nil {
+		return fmt.Errorf("更新媒体任务请求快照失败: %w", err)
+	}
+	return nil
 }
 
 // GetByIDAndAPIKey 按 id + 归属 API Key 取行（外部 /v1 任务面 Key 级隔离，

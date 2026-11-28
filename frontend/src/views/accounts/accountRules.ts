@@ -176,7 +176,7 @@ export function authorizedAccountUnavailableText(account: AccountListItem): stri
   if (account.permissions?.canUse === false) return '当前授权账户无可用权限'
   if (!account.boundGroupId) return '授权账户需要先绑定到你的分组'
   if (isAuthorizationExpired(account)) return '授权已到期，当前账户不能调用'
-  if (isAuthorizationPaused(account)) return '授权已暂停，当前账户不能调用'
+  if (isAuthorizationPaused(account)) return '授权已停用，当前账户不能调用'
   if (isAuthorizationBindingUnavailable(account)) return '当前分组绑定的授权已失效，请重新绑定分组或联系授权人'
   if (account.status === 'disabled') return '账户已停用，当前不可用'
   if (account.status === 'pending_test') return '账户正在等待后台健康检查，检查通过前不会参与调度；人工测试不改变账户状态'

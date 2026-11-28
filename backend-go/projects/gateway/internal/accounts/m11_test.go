@@ -100,11 +100,12 @@ func (e *testEnv) seedM11Account(t *testing.T, id, ownerID, name, accountType, s
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	checkModelID := e.seedSupportItem(t, id, "gpt-4o-mini")
 	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, schedulable, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, ?, ?, ?, 'sk-***', 'gpt-4o-mini', 1, ?, ?)`,
-		id, ownerID, name, accountType, status, sealed, now, now)
+		health_check_supported_model_id, schedulable, created_at, updated_at)
+		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, ?, ?, ?, 'sk-***', ?, 1, ?, ?)`,
+		id, ownerID, name, accountType, status, sealed, checkModelID, now, now)
 }
 
 // seedBalanceAccount adds the balance query columns to an account row.
@@ -222,11 +223,12 @@ func TestM11OAuthReauthorizationContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gemCheckModelID := env.seedSupportItem(t, "acc-gem", "gemini-2.0-flash")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, created_at, updated_at)
+		health_check_supported_model_id, created_at, updated_at)
 		VALUES ('acc-gem', ?, 'gemini', 'gemini', 'gemini', 'v1', 'Gemini 账户', 'google_oauth', 'active',
-		?, '***', '', ?, ?)`, adminID, sealed, now, now)
+		?, '***', ?, ?, ?)`, adminID, sealed, gemCheckModelID, now, now)
 
 	code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-gem/oauth-reauthorization-context", "")
 	if code != http.StatusOK {

@@ -15,6 +15,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 	"time"
 
@@ -58,17 +59,19 @@ func TestW1TAccountsSelectorLoaderArms(t *testing.T) {
 				t.Fatalf("seed 中毒行 %q: %v", query, err)
 			}
 		}
-		// B4 第一批目标形态：支持模型名经 model_id JOIN models.upstream_model
-		// 解析，中毒臂经 NULL upstream_model 注入。
-		mustExec(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status) VALUES ('mdl-w1t-p1', NULL, 'p1', NULL, 'global', 'active')`)
-		mustExec(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc-w1t-p1', NULL, 'mdl-w1t-p1', 'now')`)
+		// 自定义模型与模型映射设计 §5.1 目标形态：装载器直读
+		// account_supported_models.upstream_model，中毒臂经 NULL upstream_model
+		// 注入（扫描进 string 必失败）。
+		mustExec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-w1t-p1', 'asm-w1t-p1', NULL, 'exact', 'now')`)
 		if _, err := selector.loadSupportedModelsByAccountIds(ctx, []string{"acc-w1t-p1"}); err == nil {
-			t.Fatal("NULL model 必须扫描失败")
+			t.Fatal("NULL upstream_model 必须扫描失败")
 		}
-		// B4 第一批：映射行走 account_entry_mappings（旧 account_model_mappings
-		// 已随 A 路线撤除），中毒臂注入 NULL source_model。
-		mustExec(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_endpoint_family, target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-			VALUES ('entmap-w1t-p2', 'acc-w1t-p2', NULL, 'chat_completions', NULL, NULL, 'chat_completions', 1, 'now', 'now')`)
+		// 映射行走 account_entry_mappings → target_supported_model_id 复合外键
+		// JOIN account_supported_models（§6.1）：目标支持项行存在、中毒臂注入
+		// NULL source_model。
+		mustExec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-w1t-p2', 'asm-w1t-p2', 'w1t-target', 'exact', 'now')`)
+		mustExec(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+			VALUES ('entmap-w1t-p2', 'acc-w1t-p2', NULL, 'exact', 'chat_completions', NULL, 'asm-w1t-p2', 'chat_completions', 1, 'now', 'now')`)
 		if _, err := selector.loadModelMappingsByAccountIds(ctx, []string{"acc-w1t-p2"}); err == nil {
 			t.Fatal("NULL source_model 必须扫描失败")
 		}
@@ -456,16 +459,26 @@ func TestW1TCatalogSourceQueryArms(t *testing.T) {
 		if _, err := db.Exec(`ALTER TABLE juhe_business.models ALTER COLUMN context_window_tokens TYPE text USING context_window_tokens::text`); err != nil {
 			t.Fatalf("重钉 context_window_tokens 列型: %v", err)
 		}
-		if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status, context_window_tokens, created_at, updated_at)
-			VALUES ('w1t-cpm-poison', 'gpt', 'w1t-m-poison', 'w1t-m-poison', 'global', NULL, 'active', 'not-a-number', '2026-09-14T00:00:00.000Z', '2026-09-14T00:00:00.000Z')`); err != nil {
+		if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, status, context_window_tokens, created_at, updated_at)
+			VALUES ('w1t-cpm-poison', 'gpt', 'w1t-m-poison', 'w1t-m-poison', 'global', 'active', 'not-a-number', '2026-09-14T00:00:00.000Z', '2026-09-14T00:00:00.000Z')`); err != nil {
 			t.Fatalf("seed 坏数值自定义行: %v", err)
 		}
 		source, err := newChainCatalogSource(db)
 		if err != nil {
 			t.Fatalf("构造目录源: %v", err)
 		}
-		if _, err := source.ListProviderModelCatalog(ctx, options); err == nil {
+		_, listErr := source.ListProviderModelCatalog(ctx, options)
+		if listErr == nil {
 			t.Fatal("custom context_window_tokens 非数值必须解码失败")
+		}
+		// 真实解码断言（T242）：错误必须来自坏数值行的 scan/convert，而不是
+		// 目录查询引用了不存在的列（如已删除的 models.system_account_id）——
+		// 后者同样返回 error，只看 err != nil 会把缺列回归误当解码覆盖。
+		if strings.Contains(listErr.Error(), "does not exist") || strings.Contains(listErr.Error(), "42703") {
+			t.Fatalf("目录查询缺列，不是坏数值解码失败：%v", listErr)
+		}
+		if !strings.Contains(listErr.Error(), "contextWindowTokens") && !strings.Contains(listErr.Error(), "context_window_tokens") {
+			t.Fatalf("错误必须指向坏数值列 context_window_tokens：%v", listErr)
 		}
 	})
 }

@@ -1,9 +1,10 @@
 // plaza_test.go 钉住模型广场聚合读接口（GET /providers/models/plaza，模型广
-// 场页与供应商目录退役设计 §3）的窗口与聚合契约：用户面 pin 自己、仅 enabled
-// vendor、catalogVisible=false 的 builtin 行不出现；管理面窗口含 disabled
-// vendor 行、草稿行与隐藏 builtin 行、可按 systemAccountId 过滤（all 视空）；
-// 跨供应商同名模型不合并（价格独立）；providers 摘要与 items 的 vendor 集合
-// 一致；每行挂 catalogDisplay。夹具沿用 providers 包 testEnv/seedCatalog
+// 场页与供应商目录退役设计 §3）的窗口与聚合契约：用户面仅 enabled vendor、
+// catalogVisible=false 的 builtin 行不出现；管理面窗口含 disabled vendor 行、
+// 草稿行与隐藏 builtin 行；systemAccountId 不再参与目录读写（personal 已退
+// 役），两种角色都读同一 builtin+global 平台目录；跨供应商同名模型不合并
+// （价格独立）；providers 摘要与 items 的 vendor 集合一致；每行挂
+// catalogDisplay。夹具沿用 providers 包 testEnv/seedCatalog
 // （providers_test.go），广场专用补充夹具见 seedPlazaFixture。
 package providers
 
@@ -14,20 +15,16 @@ import (
 )
 
 // seedPlazaFixture 在 seedCatalog 之上补齐广场专用夹具：glm 启用 vendor、
-// gpt 与 glm 各一行同名内置模型（跨供应商同名不合并断言，异价证独立）、root
-// 名下一条 gemini personal 行（归属过滤与 pin 断言）。
+// gpt 与 glm 各一行同名内置模型（跨供应商同名不合并断言，异价证独立）。
 func seedPlazaFixture(t *testing.T, env *testEnv) {
 	t.Helper()
 	const now = "2026-01-01T00:00:00.000Z"
-	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-glm', 'glm', 'Glm', NULL, 1, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('prov-glm', 'glm', 'Glm', NULL, 1, ?, ?)`, now, now)
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "cat-gpt-shared", ProviderCode: "gpt", Model: "plaza-shared-model", Status: "active",
 		ReleaseDate: "2026-03-01", Protocols: `["chat_completions"]`, InputUsd: ptrFloat64(5.5)})
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "cat-glm-shared", ProviderCode: "glm", Model: "plaza-shared-model", Status: "active",
 		ReleaseDate: "2026-03-01", Protocols: `["chat_completions"]`, InputUsd: ptrFloat64(4.5)})
-	root := env.requireAccount(t, "root", "root-pass", "super_admin")
-	env.seedCustomModel(t, customModelSeed{ID: "cu-root-personal", ProviderCode: "gemini", Model: "root-personal-model", Scope: "personal",
-		SystemAccountID: &root, ReleaseDate: "2026-02-01", Protocols: `["generate_content"]`, InputUsd: ptrFloat64(2.0)})
 }
 
 // plazaKeys 把 items 投影成 "providerCode/model" 键序列（行序断言）。
@@ -75,15 +72,15 @@ func assertPlazaProviderItemVendorCover(t *testing.T, payload map[string]any) {
 	}
 }
 
-// TestProviderModelPlazaUserWindow 钉用户面窗口：pin 自己（传入他人
-// systemAccountId 被忽略）、仅 enabled vendor、catalogVisible=false 的
-// builtin 行不出现、草稿/无价行按恒 true 窗口语义返回、跨供应商同名模型两行
-// 都在且价格独立、每行挂 catalogDisplay。
+// TestProviderModelPlazaUserWindow 钉用户面窗口：systemAccountId 不参与目录
+// 过滤、仅 enabled vendor、catalogVisible=false 的 builtin 行不出现、草稿/
+// 无价行按恒 true 窗口语义返回、跨供应商同名模型两行都在且价格独立、每行挂
+// catalogDisplay。
 func TestProviderModelPlazaUserWindow(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	seedPlazaFixture(t, env)
-	user1 := env.requireAccount(t, "user1", "user-pass", "user")
+	env.requireAccount(t, "user1", "user-pass", "user")
 	env.login(t, "user1", "user-pass", "user")
 
 	code, payload := env.do(t, http.MethodGet, "/__aisys__/api/providers/models/plaza", "")
@@ -96,12 +93,11 @@ func TestProviderModelPlazaUserWindow(t *testing.T) {
 		t.Fatalf("user providers: %v", codes)
 	}
 	// items：vendor 注册表顺序拼接（gemini → glm → gpt），vendor 内 release
-	// desc 排序；无隐藏行、无他人 personal 行；草稿行与无价行在窗口内。
+	// desc 排序；无隐藏行；草稿行与无价行在窗口内。
 	want := []string{
 		"gemini/gemini-2.5-pro",
 		"glm/plaza-shared-model",
 		"gpt/plaza-shared-model",
-		"gpt/gpt-4o-personal",
 		"gpt/gpt-4o-realtime",
 		"gpt/gpt-4o-mini",
 		"gpt/gpt-4o",
@@ -131,25 +127,11 @@ func TestProviderModelPlazaUserWindow(t *testing.T) {
 		t.Fatalf("cross-vendor same-name rows must stay independent: %v", prices)
 	}
 
-	// 个人行 pin 自己：scope/systemAccountId 归属 user1。
-	personalSeen := false
 	for _, raw := range dataMap(t, payload)["items"].([]any) {
 		row := raw.(map[string]any)
-		if row["model"] == "gpt-4o-personal" {
-			personalSeen = true
-			if row["scope"] != "personal" || row["systemAccountId"] != user1 {
-				t.Fatalf("personal row ownership: %v", row)
-			}
-		}
-		if row["model"] == "root-personal-model" {
-			t.Fatalf("foreign personal row leaked to user window: %v", row)
-		}
 		if row["model"] == "gpt-4o-hidden" {
 			t.Fatalf("catalogVisible=false builtin row leaked to user window: %v", row)
 		}
-	}
-	if !personalSeen {
-		t.Fatalf("own personal row missing: %v", got)
 	}
 
 	// 每行挂 catalogDisplay 键（照常走 buildProviderCatalogDisplay，与
@@ -220,8 +202,9 @@ func TestProviderModelPlazaUserWindow(t *testing.T) {
 }
 
 // TestProviderModelPlazaAdminWindow 钉管理面窗口：viewScope=admin 可见
-// disabled vendor 行与草稿/隐藏 builtin 行、可按 systemAccountId 过滤（all
-// 视空）、per-vendor 合并语义保留（global custom 压过同名 builtin）。
+// disabled vendor 行与草稿/隐藏 builtin 行；systemAccountId 不再过滤目录，
+// 任何取值都返回同一 builtin+global 平台目录；per-vendor 合并语义保留
+// （global custom 压过同名 builtin）。
 func TestProviderModelPlazaAdminWindow(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
@@ -230,8 +213,8 @@ func TestProviderModelPlazaAdminWindow(t *testing.T) {
 	user1 := env.requireAccount(t, "user1", "user-pass", "user")
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// 管理面默认（pin root 自己）：providers 含 disabled anthropic；items 含
-	// root personal 行、隐藏 builtin 行、草稿行。
+	// 管理面默认：providers 含 disabled anthropic；items 含隐藏 builtin 行、
+	// 草稿行。
 	code, payload := env.do(t, http.MethodGet, "/__aisys__/api/providers/models/plaza?viewScope=admin", "")
 	if code != http.StatusOK {
 		t.Fatalf("admin plaza: %d %v", code, payload)
@@ -246,7 +229,6 @@ func TestProviderModelPlazaAdminWindow(t *testing.T) {
 		}
 	}
 	want := []string{
-		"gemini/root-personal-model",
 		"gemini/gemini-2.5-pro",
 		"glm/plaza-shared-model",
 		"gpt/plaza-shared-model",
@@ -275,42 +257,15 @@ func TestProviderModelPlazaAdminWindow(t *testing.T) {
 		}
 	}
 
-	// admin 按 systemAccountId 过滤：切到 user1 归属后 root personal 行消失、
-	// user1 personal 行出现。
-	code, filtered := env.do(t, http.MethodGet, "/__aisys__/api/providers/models/plaza?viewScope=admin&systemAccountId="+user1, "")
-	if code != http.StatusOK {
-		t.Fatalf("admin filtered plaza: %d %v", code, filtered)
-	}
-	filteredWant := []string{
-		"gemini/gemini-2.5-pro",
-		"glm/plaza-shared-model",
-		"gpt/plaza-shared-model",
-		"gpt/gpt-4o-personal",
-		"gpt/gpt-4o-realtime",
-		"gpt/gpt-4o-mini",
-		"gpt/gpt-4o",
-		"gpt/gpt-4o-expired",
-		"gpt/gpt-4-secret",
-		"gpt/gpt-4o-hidden",
-		"gpt/gpt-4o-unpriced",
-	}
-	if got := plazaKeys(t, filtered); strings.Join(got, ",") != strings.Join(filteredWant, ",") {
-		t.Fatalf("admin filtered items: %v (want %v)", got, filteredWant)
-	}
-
-	// systemAccountId=all 视空：沿 requestSystemAccountID 现语义回落 pin
-	// admin 自己（与不传该参数完全一致），而非 global-only。
-	code, all := env.do(t, http.MethodGet, "/__aisys__/api/providers/models/plaza?viewScope=admin&systemAccountId=all", "")
-	if code != http.StatusOK {
-		t.Fatalf("admin all plaza: %d %v", code, all)
-	}
-	if got := plazaKeys(t, all); strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("admin all items must equal default pin-self window: %v (want %v)", got, want)
-	}
-	for _, raw := range dataMap(t, all)["items"].([]any) {
-		row := raw.(map[string]any)
-		if row["model"] == "gpt-4o-personal" {
-			t.Fatalf("systemAccountId=all must not surface other owners' rows: %v", row)
+	// systemAccountId 不再参与目录过滤：显式传 user1 / all 与不传完全一致。
+	for _, target := range []string{user1, "all"} {
+		code, filtered := env.do(t, http.MethodGet,
+			"/__aisys__/api/providers/models/plaza?viewScope=admin&systemAccountId="+target, "")
+		if code != http.StatusOK {
+			t.Fatalf("admin systemAccountId=%s plaza: %d %v", target, code, filtered)
+		}
+		if got := plazaKeys(t, filtered); strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("admin systemAccountId=%s items must equal platform catalog: %v (want %v)", target, got, want)
 		}
 	}
 
@@ -321,7 +276,7 @@ func TestProviderModelPlazaAdminWindow(t *testing.T) {
 		t.Fatalf("non-admin admin-scope plaza: %d %v", code, escalated)
 	}
 	for _, key := range plazaKeys(t, escalated) {
-		if key == "anthropic/anything" || strings.HasSuffix(key, "/gpt-4o-hidden") || strings.HasSuffix(key, "/root-personal-model") {
+		if key == "anthropic/anything" || strings.HasSuffix(key, "/gpt-4o-hidden") {
 			t.Fatalf("non-admin must not widen via viewScope/systemAccountId: %v", plazaKeys(t, escalated))
 		}
 	}

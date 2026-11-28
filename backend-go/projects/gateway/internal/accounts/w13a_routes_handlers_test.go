@@ -17,7 +17,8 @@ func TestW13ACloneContextForbiddenAndMissing(t *testing.T) {
 	env.seedAccount(t, "acc-w13a-cl", adminID, "w13a-cl", "active")
 	// 授权实例（带来源账户）不能克隆 → 403 禁止臂（clone.go forbidden 映射）。
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-src',
-		authorization_instance_authorization_id = 'authz-1' WHERE id = 'acc-w13a-cl'`)
+		authorization_instance_authorization_id = 'authz-1',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-cl'`)
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-w13a-cl/clone-context", ""); code != http.StatusForbidden {
 		t.Fatalf("授权实例克隆应 403：%d %v", code, payload)
 	}

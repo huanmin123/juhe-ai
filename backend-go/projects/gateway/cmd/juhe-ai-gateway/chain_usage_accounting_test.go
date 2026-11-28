@@ -30,48 +30,49 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
-// accountingPricingCatalog 是定价目录替身：记录 ResolvePricingModel 与
-// EstimateCost 的入参，供计价键断言。
+// accountingPricingCatalog 是定价目录替身：记录 resolver 入参，供计价键断言。
+// inputs/resolveModels 顺序记录每次调用；成功路径每条记录只解析一次。
 type accountingPricingCatalog struct {
-	// resolvedPricingModel 是 ResolvePricingModel 的应答（空串表示目录未给出
-	// 规范计价名）。
+	// resolvedPricingModel 是 resolver 应答的规范计价名（空串表示目录未给出）。
 	resolvedPricingModel string
-	// cost 是 EstimateCost 的应答（nil 表示目录未命中）。
+	// cost 是成本应答（nil 表示目录未命中 → unpriced 0）。
 	cost *float64
-	// resolveModels 记录 ResolvePricingModel 收到的模型名。
+	// resolveModels 记录全部调用收到的模型名。
 	resolveModels []string
-	// inputs 记录 EstimateCost 收到的估算入参。
+	// inputs 记录全部调用入参。
 	inputs []gatewayusage.PricingCostInput
-	// hasMediaPricing 是 HasMediaPricing 的应答。
+	// hasMediaPricing 是命中行统一媒体模板标志。
 	hasMediaPricing bool
-	// mediaPricingInvalid 是 MediaPricingInvalid 的应答。
+	// mediaPricingInvalid 是命中行模板非法标志（catalog_error）。
 	mediaPricingInvalid bool
 }
 
-func (c *accountingPricingCatalog) ResolvePricingModel(providerCode, systemAccountID, model string) string {
-	c.resolveModels = append(c.resolveModels, model)
-	return c.resolvedPricingModel
-}
-
-func (c *accountingPricingCatalog) HasMediaPricing(providerCode, systemAccountID, model string) bool {
-	return c.hasMediaPricing
-}
-
-func (c *accountingPricingCatalog) MediaPricingInvalid(providerCode, systemAccountID, model string) bool {
-	return c.mediaPricingInvalid
-}
-
-func (c *accountingPricingCatalog) EstimateCost(input gatewayusage.PricingCostInput) *float64 {
+func (c *accountingPricingCatalog) ResolvePricing(input gatewayusage.PricingCostInput) gatewayusage.PricingFacts {
+	c.resolveModels = append(c.resolveModels, input.Model)
 	c.inputs = append(c.inputs, input)
-	return c.cost
-}
-
-func (c *accountingPricingCatalog) EstimateCacheReadCost(gatewayusage.PricingCostInput) *float64 {
-	return nil
-}
-
-func (c *accountingPricingCatalog) EstimateCacheWriteCost(gatewayusage.PricingCostInput) *float64 {
-	return nil
+	status := "exact"
+	reason := ""
+	cost := c.cost
+	switch {
+	case c.mediaPricingInvalid:
+		status = "catalog_error"
+		reason = "invalid_pricing"
+	case cost == nil:
+		status = "unpriced"
+		reason = "no_candidate"
+	}
+	if cost == nil && (status == "unpriced" || status == "catalog_error") {
+		zero := 0.0
+		cost = &zero
+	}
+	return gatewayusage.PricingFacts{
+		PricingModel:        c.resolvedPricingModel,
+		PricingStatus:       status,
+		PricingStatusReason: reason,
+		CostUsd:             cost,
+		HasMediaPricing:     c.hasMediaPricing,
+		MediaPricingInvalid: c.mediaPricingInvalid,
+	}
 }
 
 // accountingMappedSecret 构造带启用的 chat_completions 映射的账号：
@@ -87,6 +88,9 @@ func accountingMappedSecret() gatewayruntimecache.OpenAIAccountSecret {
 		ProtocolVersion:             gatewayopenai.ProtocolVersion,
 		AccountOwnerSystemAccountID: "owner-sys",
 		AccountAccessType:           gatewayusage.AccountAccessTypeOwner,
+		// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少有一个
+		// exact 锚点（§5.3/§6.4），否则解析整体不命中、映射不生效。
+		SupportedModels: []string{"deepseek-v4.1-flash"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "glm-5.3-flash",
 			SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,
@@ -243,7 +247,8 @@ func TestChainFinalizationUsagePricingKeyUsesMappingTarget(t *testing.T) {
 		t.Fatalf("估算 SystemAccountID = %q, want owner-sys（账号 owner 优先）", catalog.inputs[0].SystemAccountID)
 	}
 
-	// pricingModel 优先：目录给出规范计价名时计价键取该名。
+	// resolver 的规范计价名写入 PricingModel，但解析输入始终是出站映射目标；
+	// 别名/规范名由 resolver 内部处理，不作为计价键二次查询。
 	records := recorder.Records()
 	if len(records) != 1 || records[0].PricingModel != "" {
 		t.Fatalf("目录未给出计价名时 PricingModel 必须保持空（NULL），record = %+v", records)
@@ -258,14 +263,14 @@ func TestChainFinalizationUsagePricingKeyUsesMappingTarget(t *testing.T) {
 		models:               usageModelResolverAdapter{},
 	}
 	usage2.RecordCompletedUpstreamAttempt(accountingCompletedInput())
-	if len(catalog2.inputs) != 1 || catalog2.inputs[0].Model != "deepseek-v4.1-flash-priced" {
-		t.Fatalf("计价键 = %+v, want deepseek-v4.1-flash-priced（pricingModel 优先）", catalog2.inputs)
+	if len(catalog2.inputs) != 1 || catalog2.inputs[0].Model != "deepseek-v4.1-flash" {
+		t.Fatalf("计价键 = %+v, want deepseek-v4.1-flash（出站映射目标）", catalog2.inputs)
 	}
 	if got := recorder2.Records(); len(got) != 1 || got[0].PricingModel != "deepseek-v4.1-flash-priced" {
 		t.Fatalf("PricingModel 字段 = %+v, want deepseek-v4.1-flash-priced", got)
 	}
 	if len(catalog2.resolveModels) != 1 || catalog2.resolveModels[0] != "deepseek-v4.1-flash" {
-		t.Fatalf("ResolvePricingModel 入参 = %v, want [deepseek-v4.1-flash]（解析输入用映射目标）", catalog2.resolveModels)
+		t.Fatalf("resolver 入参 = %v, want [deepseek-v4.1-flash]（解析输入用映射目标）", catalog2.resolveModels)
 	}
 }
 
@@ -458,6 +463,9 @@ func TestUsageModelResolverRequiresSourceEndpointFamily(t *testing.T) {
 		ProviderProtocolProfileID: "openai-default",
 		ProtocolCode:              gatewayopenai.ProtocolCode,
 		ProtocolVersion:           gatewayopenai.ProtocolVersion,
+		// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少有一个
+		// exact 锚点（§5.3/§6.4），否则解析整体不命中、映射不生效。
+		SupportedModels: []string{"deepseek-v4.1-flash"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "glm-5.3-flash",
 			SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,
@@ -500,6 +508,9 @@ func TestUsageAttemptRecorderAdapterFailedAttemptCarriesSourceEndpointFamily(t *
 			ProviderProtocolProfileID: "openai-default",
 			ProtocolCode:              gatewayopenai.ProtocolCode,
 			ProtocolVersion:           gatewayopenai.ProtocolVersion,
+			// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少有
+			// 一个 exact 锚点（§5.3/§6.4），否则解析整体不命中、映射不生效。
+			SupportedModels: []string{"deepseek-v4.1-flash"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				SourceModel:            "glm-5.3-flash",
 				SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,
@@ -575,6 +586,9 @@ func TestNewAuditCaptureCarriesSourceEndpointFamilyForModelAccounting(t *testing
 			ProviderProtocolProfileID: "openai-default",
 			ProtocolCode:              gatewayopenai.ProtocolCode,
 			ProtocolVersion:           gatewayopenai.ProtocolVersion,
+			// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少有
+			// 一个 exact 锚点（§5.3/§6.4），否则解析整体不命中、映射不生效。
+			SupportedModels: []string{"deepseek-v4.1-flash"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				SourceModel:            "glm-5.3-flash",
 				SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,
@@ -619,7 +633,7 @@ func TestNewAuditCaptureCarriesSourceEndpointFamilyForModelAccounting(t *testing
 
 // TestChainFinalizationUsageInvalidMediaPricingZeroesCost 钉住 AC-016 同步
 // 路径：media_pricing_json 非法的目录行不得回落 legacy 估算，记录必须显式
-// 落 0 成本并标 usage_missing（不能被误读为有效免费价或未定价）。
+// 落 0 成本并保存 catalog_error；usage_missing 只表示计量缺失，不在此置位。
 func TestChainFinalizationUsageInvalidMediaPricingZeroesCost(t *testing.T) {
 	recorder := gatewayusage.NewMemoryUsageRecorder(nil, nil)
 	catalog := &accountingPricingCatalog{mediaPricingInvalid: true}
@@ -641,10 +655,13 @@ func TestChainFinalizationUsageInvalidMediaPricingZeroesCost(t *testing.T) {
 	if record.CostUsd == nil || *record.CostUsd != 0 {
 		t.Fatalf("CostUsd = %v, want 显式 0（非法模板按无价处理）", record.CostUsd)
 	}
-	if !record.UsageMissing {
-		t.Fatal("非法 media_pricing_json 必须标 usage_missing")
+	if record.PricingStatus != "catalog_error" || record.PricingStatusReason != "invalid_pricing" {
+		t.Fatalf("pricing status = %q/%q, want catalog_error/invalid_pricing", record.PricingStatus, record.PricingStatusReason)
 	}
-	if len(catalog.inputs) != 0 {
-		t.Fatalf("非法模板不得调用 legacy/静态估算，实际调用 %d 次", len(catalog.inputs))
+	if record.UsageMissing {
+		t.Fatal("非法 media_pricing_json 不得标 usage_missing（只表示计量缺失）")
+	}
+	if len(catalog.inputs) != 1 {
+		t.Fatalf("resolver 必须恰好调用一次，实际调用 %d 次", len(catalog.inputs))
 	}
 }

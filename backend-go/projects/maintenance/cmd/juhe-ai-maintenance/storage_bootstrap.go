@@ -176,7 +176,8 @@ func openPostgresBootstrap(rawURL string) (*sql.DB, error) {
 	// 随 defer 才归还），上限为 1 时锁占满池，EnsurePostgres/seed 的每条
 	// ExecContext 将无连接可用且 ctx 无超时，直接 runtime 死锁（P2 端到端
 	// 演练实锤，生产 --ensure-schema 每次必死）。语句执行仍串行，DDL 安全
-	// 口径不变；legacy_business_import 的 2 连接池为同口径先例。
+	// 口径不变（历史 legacy_business_import 的 2 连接池为同口径先例，该命令
+	// 已于 2026-11-26 退役删除）。
 	db.SetMaxOpenConns(2)
 	db.SetMaxIdleConns(2)
 	return db, nil

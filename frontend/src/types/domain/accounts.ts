@@ -95,7 +95,6 @@ export interface ResourcePermissions {
   canUse: boolean
   canEdit: boolean
   canDelete: boolean
-  canReturnAuthorization?: boolean
   canAuthorize: boolean
   canViewCredentials: boolean
   canManageAccounts?: boolean
@@ -293,15 +292,29 @@ export interface GroupAccountStats {
   usage: AccountUsageSummary
 }
 
+/** 账户支持项匹配模式（自定义模型与模型映射设计 §5.2）：exact 字面相等，prefix 末尾单星前缀。 */
+export type AccountSupportedMatchMode = 'exact' | 'prefix'
+
+/** 账户支持项（管理 API / 批量 / 克隆 / 导入导出统一对象数组，§11.5）。 */
+export interface AccountSupportedModelInput {
+  /** 上游原名；prefix 模式携带末尾单星（如 `wan3.0-*`）。 */
+  model: string
+  matchMode: AccountSupportedMatchMode
+}
+
 export interface AccountModelMapping {
   sourceModel: string
-  // M4b 媒体映射族（媒体设计 §9）：video_generation / tts 同族
-  // 模型名改写，与后端 write.go accountSourceEndpointFamilies 同枚举。
-  sourceEndpointFamily: 'chat_completions' | 'responses' | 'messages' | 'generate_content' | 'stream_generate_content' | 'video_generation' | 'tts'
-  upstreamModel: string
+  /** 客户端模型匹配模式，由 sourceModel 末尾单星推导（§6.3）。 */
+  sourceMatchMode: AccountSupportedMatchMode
+  // 五域映射族（自定义模型与模型映射设计 §6.2）：video_generation / tts /
+  // images / embeddings / rerank 同族模型名改写，与后端
+  // accountSourceEndpointFamilies 同枚举。
+  sourceEndpointFamily: 'chat_completions' | 'responses' | 'messages' | 'generate_content' | 'stream_generate_content' | 'video_generation' | 'tts' | 'images' | 'embeddings' | 'rerank'
+  /** 目标支持项名字（本账户支持项，prefix 目标携带末尾单星）；服务端解析为 target_supported_model_id。 */
+  targetSupportedModel: string
   // 上游枚举与后端 accountUpstreamEndpointFamilies 同集（stream_generate_content
-  // 仅作 source，媒体族上游面恒为 OpenAI 形态媒体端点）。
-  upstreamEndpointFamily: 'chat_completions' | 'responses' | 'messages' | 'generate_content' | 'video_generation' | 'tts'
+  // 仅作 source，五域上游面恒为对应域的 OpenAI 形态端点）。
+  targetEndpointFamily: 'chat_completions' | 'responses' | 'messages' | 'generate_content' | 'video_generation' | 'tts' | 'images' | 'embeddings' | 'rerank'
   enabled: boolean
 }
 
@@ -658,7 +671,7 @@ export interface AccountEditBasicDetail {
   superPriorityEnabled: boolean
   fallbackEnabled: boolean
   clientCompatibility: AccountClientCompatibility
-  supportedModels: string[]
+  supportedModels: AccountSupportedModelInput[]
   tags: Array<Pick<AccountTagSummary, 'id' | 'name'>>
   healthCheckModel: string
   healthCheckEndpointMode: AccountHealthCheckEndpointMode
@@ -752,7 +765,7 @@ export interface AccountCloneContext {
   superPriorityEnabled: boolean
   fallbackEnabled: boolean
   clientCompatibility: AccountClientCompatibility
-  supportedModels: string[]
+  supportedModels: AccountSupportedModelInput[]
   tags: Array<Pick<AccountTagSummary, 'id' | 'name'>>
   healthCheckModel: string
   healthCheckEndpointMode: AccountHealthCheckEndpointMode
@@ -848,7 +861,7 @@ export interface AccountBatchEditContextItem {
   protocolCode: string
   protocolVersion: string
   type: AccountType
-  supportedModels?: string[]
+  supportedModels?: AccountSupportedModelInput[]
   modelMappings?: AccountModelMapping[]
   supportedEndpointModes?: AccountSupportedEndpointMode[]
 }
@@ -873,7 +886,7 @@ export interface AccountBatchEditUpdates {
   notes?: AccountBatchEditField<string>
   errorHandlingRules?: AccountBatchEditField<unknown[]>
   responseInspectionRules?: AccountBatchEditField<unknown[]>
-  supportedModels?: AccountBatchEditField<string[]>
+  supportedModels?: AccountBatchEditField<AccountSupportedModelInput[]>
   healthCheckModel?: AccountBatchEditField<string>
   healthCheckEndpointMode?: AccountBatchEditField<AccountHealthCheckEndpointMode>
   modelMappings?: AccountBatchEditField<AccountModelMapping[]>
@@ -985,7 +998,7 @@ export interface AccountTestResult {
   modelMappingApplied?: boolean
   modelMappingSource?: string
   sourceEndpointFamily?: AccountModelMapping['sourceEndpointFamily']
-  upstreamEndpointFamily?: AccountModelMapping['upstreamEndpointFamily']
+  upstreamEndpointFamily?: AccountModelMapping['targetEndpointFamily']
   requestUrl?: string
   requestBody?: unknown
   responseHeaders?: Record<string, string | string[]>
@@ -1169,7 +1182,7 @@ export interface AccountExportAccount {
   priority?: number
   superPriorityEnabled?: boolean
   fallbackEnabled?: boolean
-  supportedModels?: string[]
+  supportedModels?: AccountSupportedModelInput[]
   modelMappings?: AccountModelMapping[]
   tags?: string[]
   accountExpiresAt?: string
@@ -1253,7 +1266,6 @@ export interface GroupSummary {
   permissions?: Partial<ResourcePermissions>
   canEdit?: boolean
   canDelete?: boolean
-  canReturn?: boolean
 }
 
 export interface GroupListItem extends Omit<
@@ -1272,7 +1284,6 @@ export interface GroupListItem extends Omit<
   }
   canEdit: boolean
   canDelete: boolean
-  canReturn: boolean
 }
 
 // 编辑详情同 GroupSummary：后端仍回恒空串 providerCode 兼容键，前端类型已退役不再声明。

@@ -124,7 +124,8 @@ func TestCPAYAMLSourceAdapterJSONStringInput(t *testing.T) {
 	if accounts := cpaAccounts(t, document); len(accounts) != 0 {
 		t.Fatalf("无模型列表的 openai-compatibility 条目不得导入：%v", accounts)
 	}
-	if document["type"] != accountImportProtocolType || document["version"] != float64(accountImportProtocolVersion) {
+	// 适配器合成文档钉在协议版本 1（P2b2 §11.5：合成记录是 v1 形状）。
+	if document["type"] != accountImportProtocolType || document["version"] != float64(1) {
 		t.Fatalf("cpa document envelope: %v", document)
 	}
 }

@@ -30,8 +30,8 @@ func (e *aipublicEnv) seedProviderRow(code, name string, enabled bool) {
 	if enabled {
 		enabledInt = 1
 	}
-	if _, err := e.db.Exec(fixtureBind(`INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, '[]', ?, ?)`), "prov_"+code, code, name, enabledInt, now, now); err != nil {
+	if _, err := e.db.Exec(fixtureBind(`INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)`), "prov_"+code, code, name, enabledInt, now, now); err != nil {
 		e.t.Fatal(err)
 	}
 }

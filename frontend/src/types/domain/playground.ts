@@ -193,6 +193,205 @@ export interface PlaygroundVideoPollError {
   message?: string
 }
 
+export type PlaygroundVideoGenerationStatus =
+  | 'pending'
+  | 'stopped'
+  | 'submitting'
+  | 'submission_unknown'
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+  | 'abandoned'
+
+export interface PlaygroundVideoPromptTextPart {
+  type: 'text'
+  text: string
+}
+
+export interface PlaygroundVideoPromptAssetPart {
+  type: 'asset'
+  assetId: string
+}
+
+export interface PlaygroundVideoPromptVideoPart {
+  type: 'video_url'
+  url: string
+}
+
+export type PlaygroundVideoPromptPart = PlaygroundVideoPromptTextPart | PlaygroundVideoPromptAssetPart | PlaygroundVideoPromptVideoPart
+
+export interface PlaygroundVideoParams {
+  duration: number
+  aspectRatio: string
+  resolution: string
+  audio?: boolean
+  returnLastFrame?: boolean
+}
+
+export interface PlaygroundVideoModelOption {
+  modelId: string
+  providerCode: string
+  params: PlaygroundVideoParams
+  minDuration?: number
+  maxDuration?: number
+  /** 当前精确型号已经通过端到端验证的参考图数量上限。 */
+  maxReferenceImages?: number
+  maxReferenceAudios?: number
+  maxReferenceVideos?: number
+  audioReferenceRequiresImage?: boolean
+  supportsAudioOutput?: boolean
+  supportsFirstFrame?: boolean
+  supportsReturnLastFrame?: boolean
+  supportsCancel?: boolean
+  aspectRatios?: string[]
+  resolutions?: string[]
+}
+
+export interface PlaygroundVideoGenerationSettings {
+  textModelId: string
+  videoModelId: string
+  aspectRatio: string
+  resolution: string
+  audio?: boolean
+  durationMin: number
+  durationMax: number
+  targetTotalDuration?: number
+}
+
+export interface PlaygroundVideoSetSummary {
+  setId: string
+  name: string
+  updatedAt: number
+  shotCount: number
+}
+
+export interface PlaygroundVideoMediaInputs {
+  independentOpening?: boolean
+  referenceAssetIds?: string[]
+  referenceAudioAssetIds?: string[]
+  referenceVideoAssetIds?: string[]
+  referenceVideoUrls?: string[]
+  firstFrame?: { source: 'asset'; assetId: string } | { source: 'generation_last_frame'; sourceGenerationId: string }
+}
+
+export interface PlaygroundVideoGenerationInput {
+  apiKeyId: string
+  modelId: string
+  promptParts: PlaygroundVideoPromptPart[]
+  params: PlaygroundVideoParams
+  inputs?: PlaygroundVideoMediaInputs
+  replayFromGenerationId?: string
+  missingAssets?: string[]
+  assetSnapshots?: Array<{ id: string; label: string; category: string; checksum: string; role: string }>
+}
+
+export interface PlaygroundVideoGeneration {
+  generationId: string
+  shotId: string
+  setId: string
+  attemptNo: number
+  status: PlaygroundVideoGenerationStatus
+  trackingState?: string
+  message?: string
+  createdAt: number
+  supportsCancel?: boolean
+  lastFrameUrl?: string | null
+  tailFramePending?: boolean
+  expired?: boolean
+  archived?: boolean
+  inputs: PlaygroundVideoGenerationInput
+}
+
+export interface PlaygroundVideoShot {
+  shotId: string
+  sortIndex: number
+  title?: string
+  scriptExcerpt?: string
+  preferredGenerationId?: string
+  draftInput?: PlaygroundVideoGenerationInput
+  generations: PlaygroundVideoGeneration[]
+}
+
+export interface PlaygroundVideoSetDetail extends PlaygroundVideoSetSummary {
+  brief?: string
+  script?: string
+  apiKeyId?: string
+  generationSettings?: PlaygroundVideoGenerationSettings
+  shots: PlaygroundVideoShot[]
+}
+
+export interface PlaygroundVideoStartRequest {
+  setId?: string
+  requestId: string
+  versionId?: string
+  expectedPreviousGenerationId?: string
+  apiKeyId: string
+  modelId: string
+  promptParts: PlaygroundVideoPromptPart[]
+  params: PlaygroundVideoParams
+  inputs?: PlaygroundVideoMediaInputs
+  replayFromGenerationId?: string
+}
+
+export interface PlaygroundVideoAsset {
+  id: string
+  setId: string
+  label: string
+  description?: string
+  mimeType: string
+  category?: 'image' | 'audio' | 'video'
+  durationMs?: number
+  byteSize: number
+  checksum?: string
+  createdAt?: number
+  contentUrl: string
+}
+
+export interface PlaygroundStoryboardShot {
+  title: string
+  scriptExcerpt: string
+  input: PlaygroundVideoGenerationInput
+  missingAssets: string[]
+}
+export interface PlaygroundStoryboard {
+  requestId: string
+  status: 'running' | 'ready' | 'failed' | 'accepted'
+  shots: PlaygroundStoryboardShot[]
+  message?: string
+  videoModelId?: string
+  videoParams?: PlaygroundVideoParams
+  durationPlan?: { min: number; max: number; targetTotalDuration?: number }
+}
+export interface PlaygroundStoryboardModelOption {
+  modelId: string
+  providerCode: string
+}
+export interface PlaygroundVideoExportPreview {
+  ready: boolean
+  shots: Array<{ shotId: string; sortIndex: number; generationId: string; attemptNo: number; ready: boolean; issues: string[]; warnings?: string[] }>
+}
+
+export interface PlaygroundVideoGenerationReceipt {
+  setId: string
+  shotId: string
+  generationId: string
+  status: PlaygroundVideoGenerationStatus
+}
+
+export interface PlaygroundVideoSetDetailResult {
+  set: PlaygroundVideoSetDetail
+}
+
+export interface PlaygroundVideoSetsResult {
+  sets: PlaygroundVideoSetSummary[]
+}
+
+export interface PlaygroundVideoModelsResult {
+  models: PlaygroundVideoModelOption[]
+}
+
 export interface PlaygroundSpeechRequest {
   apiKeyId: string
   modelId: string

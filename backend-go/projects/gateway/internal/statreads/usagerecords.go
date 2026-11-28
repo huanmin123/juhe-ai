@@ -452,7 +452,8 @@ func (d *Deps) usageRecordKeywordAccountIds(r *http.Request, scope AccessScope, 
 const usageRecordListSelectColumns = `ur.id, ur.system_account_id, ur.trace_id, ur.traffic_source, ur.client_ip,
 	ur.api_key_id, ur.group_id, ur.route_group_id, ur.compaction_expected, ur.security_policy_applied, ur.pii_hits_json,
 	ur.account_id, ur.provider_code, ur.endpoint, ur.model, ur.upstream_model,
-	ur.upstream_response_model, ur.billed_service_tier, ur.effective_reasoning_effort,
+	ur.upstream_response_model, ur.pricing_model, ur.pricing_status, ur.pricing_status_reason,
+	ur.model_match_mode, ur.billed_service_tier, ur.effective_reasoning_effort,
 	ur.model_mapping_applied, ur.stream, ur.status_code, ur.success, ur.failure_attribution,
 	ur.error_code, ur.error_message, ur.first_token_ms, ur.duration_ms, ur.input_tokens,
 	ur.output_tokens, ur.cache_read_tokens, ur.input_audio_tokens, ur.output_audio_tokens,
@@ -608,6 +609,10 @@ func (d *Deps) mapUsageRecordListItem(row Row, scope AccessScope, apiKeyNames, g
 		UpstreamModel:            upstreamModel,
 		UpstreamResponseModel:    upstreamResponseModel,
 		UpstreamModelMismatch:    upstreamModelMismatch(upstreamModel, upstreamResponseModel),
+		PricingModel:             row.nullText("pricing_model"),
+		PricingStatus:            row.nullText("pricing_status"),
+		PricingStatusReason:      row.nullText("pricing_status_reason"),
+		ModelMatchMode:           row.nullText("model_match_mode"),
 		BilledServiceTier:        row.nullText("billed_service_tier"),
 		EffectiveReasoningEffort: row.nullText("effective_reasoning_effort"),
 		ModelMappingApplied:      row.boolLike("model_mapping_applied"),
@@ -845,6 +850,10 @@ type usageRecordListItem struct {
 	UpstreamModel            *string        `json:"upstreamModel,omitempty"`
 	UpstreamResponseModel    *string        `json:"upstreamResponseModel,omitempty"`
 	UpstreamModelMismatch    bool           `json:"upstreamModelMismatch"`
+	PricingModel             *string        `json:"pricingModel,omitempty"`
+	PricingStatus            *string        `json:"pricingStatus,omitempty"`
+	PricingStatusReason      *string        `json:"pricingStatusReason,omitempty"`
+	ModelMatchMode           *string        `json:"modelMatchMode,omitempty"`
 	BilledServiceTier        *string        `json:"billedServiceTier,omitempty"`
 	EffectiveReasoningEffort *string        `json:"effectiveReasoningEffort,omitempty"`
 	ModelMappingApplied      bool           `json:"modelMappingApplied"`

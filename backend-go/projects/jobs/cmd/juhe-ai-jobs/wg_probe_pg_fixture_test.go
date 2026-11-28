@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   protocol_code TEXT,
   protocol_version TEXT,
   health_check_connection_id TEXT,
-  health_check_model TEXT NOT NULL DEFAULT '',
+  health_check_supported_model_id TEXT,
   health_check_endpoint_mode TEXT NOT NULL DEFAULT '',
   capability_domain TEXT NOT NULL DEFAULT 'chat',
   account_expires_at TEXT,
@@ -85,9 +85,11 @@ CREATE TABLE IF NOT EXISTS juhe_business.models (
 );
 CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   account_id TEXT NOT NULL,
-  model_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  upstream_model TEXT NOT NULL,
+  match_mode TEXT NOT NULL DEFAULT 'exact',
   created_at TEXT NOT NULL DEFAULT '',
-  PRIMARY KEY (account_id, model_id)
+  PRIMARY KEY (account_id, id)
 );
 CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
   id TEXT PRIMARY KEY,

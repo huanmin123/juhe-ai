@@ -252,7 +252,7 @@ func TestWAResolveAccountModelMapping(t *testing.T) {
 	}
 	// 2026-11-07 起运行时只放行协议等价映射（同族 + Gemini stream 归一）；
 	// Responses→Chat bridge 与其余跨族映射行全部不再执行。
-	account := &RuntimeAccount{ModelMappings: []AccountModelMapping{waMapping(FamilyChatCompletions, FamilyChatCompletions)}}
+	account := &RuntimeAccount{SupportedModels: []string{"anchor"}, ModelMappings: []AccountModelMapping{waMapping(FamilyChatCompletions, FamilyChatCompletions)}}
 
 	t.Run("同族改名", func(t *testing.T) {
 		resolved := ResolveAccountModelMapping(account, " m ", FamilyChatCompletions)

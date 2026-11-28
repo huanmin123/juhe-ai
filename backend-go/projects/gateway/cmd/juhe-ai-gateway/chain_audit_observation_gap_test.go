@@ -237,6 +237,9 @@ func newAccountingCandidate() gatewaydispatch.AccountCandidate {
 		ProviderProtocolProfileID: "openai-default",
 		ProtocolCode:              gatewayopenai.ProtocolCode,
 		ProtocolVersion:           gatewayopenai.ProtocolVersion,
+		// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少有一个
+		// exact 锚点（§5.3/§6.4），否则解析整体不命中、映射不生效。
+		SupportedModels: []string{"deepseek-v4.1-flash"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "glm-5.3-flash",
 			SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,

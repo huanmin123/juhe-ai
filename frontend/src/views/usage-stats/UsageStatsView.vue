@@ -213,7 +213,6 @@ import { rememberPrincipalSelection } from '@/shared/principalLabelCache'
 import { providerDisplayName } from '@/shared/providerDisplay'
 import type { AccountUsageStatsListResult, AccountUsageStatsRow, AccountUsageStatsTrendOverview, AccountUsageSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
-import { FALLBACK_PROVIDERS } from '@/views/accounts/accountOptions'
 import StatsChartCard from '@/views/stats/StatsChartCard.vue'
 import StatsSummaryCards from '@/views/stats/StatsSummaryCards.vue'
 import StatsPerspectiveSwitch from '@/views/stats/StatsPerspectiveSwitch.vue'
@@ -714,8 +713,8 @@ function disabledDate(current: Dayjs) {
 function providerName(providerCode?: string) {
   const normalizedCode = providerCode?.trim()
   return normalizedCode
-    ? providerNamesByCode.value.get(normalizedCode) ?? providerDisplayName(normalizedCode, FALLBACK_PROVIDERS)
-    : providerDisplayName(providerCode, FALLBACK_PROVIDERS)
+    ? providerNamesByCode.value.get(normalizedCode) ?? providerDisplayName(normalizedCode)
+    : providerDisplayName(providerCode)
 }
 
 async function renderUsageTrendChart() {

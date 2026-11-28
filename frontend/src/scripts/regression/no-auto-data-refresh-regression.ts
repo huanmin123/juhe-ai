@@ -56,11 +56,11 @@ assert.doesNotMatch(plazaRequestInvalidation, /plazaProviders\.value = \[\]|plaz
 assert.doesNotMatch(plazaRequestInvalidation, /pageActive\s*=/, '模型广场请求失效不得关闭当前页面的手动刷新门禁')
 assert.match(plazaRequestInvalidation, /plazaRequestSequence \+= 1[\s\S]*loading\.value = false/, '模型广场请求失效必须同步清除聚合加载态')
 assert.match(plaza, /function deactivatePlazaPage\(\): void \{\s*pageActive = false[\s\S]*invalidatePlazaRequests\(\)/, '模型广场页面失活必须单独关闭请求门禁并作废在途请求')
-assert.doesNotMatch(sourceBetween(plaza, 'function resetPlazaPageState', 'function ensureSystemAccountFilter'), /pageActive\s*=/, '身份切换清空广场状态后必须保留当前页面的手动刷新门禁')
+assert.doesNotMatch(sourceBetween(plaza, 'function resetPlazaPageState', 'function selectVendor'), /pageActive\s*=/, '身份切换清空广场状态后必须保留当前页面的手动刷新门禁')
 assert.doesNotMatch(activated(plaza), /reloadPlaza/, '模型广场重新激活不得自动加载聚合数据')
 const plazaAuthWatcher = authRevisionWatcher(plaza)
 assert.doesNotMatch(plazaAuthWatcher, /reloadPlaza/, '模型广场身份变化不得自动重载聚合数据')
-assert.match(plazaAuthWatcher, /resetPlazaPageState\(\)[\s\S]*systemAccountFilter\.value = ''[\s\S]*systemAccounts\.value = \[\]/, '模型广场身份变化必须作废聚合数据并清空归属筛选')
+assert.match(plazaAuthWatcher, /resetPlazaPageState\(\)[\s\S]*formModalOpen\.value = false/, '模型广场身份变化必须作废聚合数据并关闭表单')
 assert.match(plaza, /@refresh="\(\) => void reloadPlaza\(\)"/, '身份切换后模型广场必须保留手动刷新入口')
 
 const authorizationTeamUsage = source('views/authorizations/AuthorizationTeamUsageView.vue')

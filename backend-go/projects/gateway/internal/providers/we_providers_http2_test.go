@@ -55,19 +55,21 @@ func TestWeModelOptionsQueryVariants(t *testing.T) {
 	if code != http.StatusOK || len(dataArray(t, miss)) != 0 {
 		t.Fatalf("keyword 未命中: %d %v", code, miss)
 	}
-	// root + systemAccountId=user1：个人选项合并分支。
+	// systemAccountId 不再参与目录读写：显式传参（账户 id / all）与不传等价。
 	user1 := env.requireAccount(t, "user1", "user-pass", "user")
 	env.login(t, "root", "root-pass", "super_admin")
-	code, personal := env.do(t, http.MethodGet,
+	code, scoped := env.do(t, http.MethodGet,
 		"/__aisys__/api/providers/models/options?providerCode=gpt&systemAccountId="+user1, "")
 	if code != http.StatusOK {
-		t.Fatalf("个人选项: %d %v", code, personal)
+		t.Fatalf("systemAccountId 选项: %d %v", code, scoped)
 	}
-	// systemAccountId=all：管理员查看全局合集。
 	code, all := env.do(t, http.MethodGet,
 		"/__aisys__/api/providers/models/options?providerCode=gpt&systemAccountId=all", "")
 	if code != http.StatusOK {
-		t.Fatalf("all 选项: %d %v", code, all)
+		t.Fatalf("systemAccountId=all 选项: %d %v", code, all)
+	}
+	if len(dataArray(t, scoped)) != len(dataArray(t, all)) {
+		t.Fatalf("systemAccountId 不得改变目录候选：%v vs %v", scoped, all)
 	}
 	// 协议维度过滤（anthropic/gemini 的 source code 解析分支）。
 	for _, protocol := range []string{"anthropic", "gemini"} {
@@ -77,11 +79,11 @@ func TestWeModelOptionsQueryVariants(t *testing.T) {
 			t.Fatalf("protocol %s: %d %v", protocol, code, byProtocol)
 		}
 	}
-	// 个人范围 + 关键词组合。
-	code, personalKeyword := env.do(t, http.MethodGet,
+	// systemAccountId + keyword 组合：归属参数不参与，关键词照常生效。
+	code, scopedKeyword := env.do(t, http.MethodGet,
 		"/__aisys__/api/providers/models/options?providerCode=gpt&systemAccountId="+user1+"&keyword=gpt-4o", "")
-	if code != http.StatusOK {
-		t.Fatalf("personal+keyword: %d %v", code, personalKeyword)
+	if code != http.StatusOK || len(dataArray(t, scopedKeyword)) == 0 {
+		t.Fatalf("systemAccountId+keyword: %d %v", code, scopedKeyword)
 	}
 }
 
@@ -91,24 +93,17 @@ func TestWeProvidersReadEndpointsVariants(t *testing.T) {
 	user1, user2 := env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// 管理员 + systemAccountId 过滤（requestSystemAccountID 的管理员分支）。
+	// systemAccountId 不再参与目录读写：管理员请求携带该参数仍返回平台目录。
 	code, list := env.do(t, http.MethodGet, "/__aisys__/api/providers/list?systemAccountId="+user2, "")
-	if code != http.StatusOK {
-		t.Fatalf("管理员过滤列表: %d %v", code, list)
+	if code != http.StatusOK || len(dataArray(t, list)) == 0 {
+		t.Fatalf("管理员列表: %d %v", code, list)
 	}
-	for _, row := range dataArray(t, list) {
-		entry := row.(map[string]any)
-		if entry["scope"] == "personal" && entry["systemAccountId"] != user2 {
-			t.Fatalf("过滤失效: %v", entry)
-		}
-	}
-	// all 关闭过滤。
 	code, all := env.do(t, http.MethodGet, "/__aisys__/api/providers/list?systemAccountId=all", "")
-	if code != http.StatusOK || len(dataArray(t, all)) == 0 {
-		t.Fatalf("all 列表: %d %v", code, all)
+	if code != http.StatusOK || len(dataArray(t, all)) != len(dataArray(t, list)) {
+		t.Fatalf("systemAccountId 不得改变列表结果: %d %v", code, all)
 	}
 
-	// 非管理员请求同一过滤：filter 被忽略（回落个人）。
+	// 普通用户携带同一历史参数：忽略，不改变平台目录读面。
 	env.login(t, user1, "user-pass", "user")
 	code, userList := env.do(t, http.MethodGet, "/__aisys__/api/providers/list?systemAccountId=ignored", "")
 	if code != http.StatusOK {
@@ -146,17 +141,17 @@ func TestWeProvidersDeleteModelForbiddenAndMissing(t *testing.T) {
 	env.requireAccount(t, "user2", "user-pass", "user")
 	env.login(t, "user2", "user-pass", "user")
 
-	// user2 删除 user1 的个人模型 → 404（按归属查询不可见）。
-	code, missing := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
-	if code != http.StatusNotFound || missing["message"] != "自定义模型不存在" {
-		t.Fatalf("他人模型不可见: %d %v", code, missing)
+	// 普通用户删除平台目录行 → 管理员门 403。
+	code, forbidden := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
+	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("普通用户删除: %d %v", code, forbidden)
 	}
 
-	// user1 删除自己的模型（带默认引用清理分支）。
-	env.login(t, "user1", "user-pass", "user")
+	// 管理员删除 global 行（带默认引用清理分支）。
+	env.login(t, "root", "root-pass", "super_admin")
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
-		t.Fatalf("删除自有模型: %d %v", code, deleted)
+		t.Fatalf("删除 global 模型: %d %v", code, deleted)
 	}
 	// 重复删除 → 404。
 	code, again := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")

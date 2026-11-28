@@ -24,16 +24,16 @@ type PlazaProviderSummary struct {
 }
 
 // ListProviderModelPlaza aggregates the plaza items over the vendor window
-// (设计 §3.2)：双臂（builtin ∪ global/personal）各一条 vendor_code IN (...)
-// 单查询（无 per-vendor N+1），跨供应商不合并——每 vendor 内沿用
+// (设计 §3.2)：双臂（builtin ∪ global）各一条 vendor_code IN (...) 单查询
+// （无 per-vendor N+1），跨供应商不合并——每 vendor 内沿用
 // ListProviderModelsForRequest 的合并、能力继承、isSupportedCatalogModel 过滤
 // 与 release desc → catalogOrder → model 排序，再按 vendor 注册表顺序拼接。
 // 广场窗口的 includeInactive/includeUnpriced 恒为 true（草稿行与无价行都返回，
 // 状态徽标由前端区分）；includeCatalogHidden 只分流 catalogVisible=false 的
 // builtin 行：管理面可见、用户面不可见（设计 §3.2，SQL 谓词不变，在聚合行上
-// 施加，与 listItems 的管理/用户分流同模式）。custom 行无 catalog_visible 键，
-// 不受该分流影响。
-func (s *Store) ListProviderModelPlaza(ctx context.Context, vendorCodes []string, systemAccountID string, includeCatalogHidden bool) ([]ModelCatalogItem, error) {
+// 施加，与 listItems 的管理/用户分流同模式）。custom 行恒为 global，无
+// catalog_visible 键，不受该分流影响。
+func (s *Store) ListProviderModelPlaza(ctx context.Context, vendorCodes []string, includeCatalogHidden bool) ([]ModelCatalogItem, error) {
 	codes := normalizeProviderCodeList(vendorCodes)
 	if len(codes) == 0 {
 		return []ModelCatalogItem{}, nil
@@ -42,7 +42,7 @@ func (s *Store) ListProviderModelPlaza(ctx context.Context, vendorCodes []string
 	if err != nil {
 		return nil, err
 	}
-	custom, err := s.listCustomCatalogModels(ctx, codes, systemAccountID, true)
+	custom, err := s.listCustomCatalogModels(ctx, codes, true)
 	if err != nil {
 		return nil, err
 	}
@@ -87,8 +87,8 @@ func (s *Store) ListProviderModelPlaza(ctx context.Context, vendorCodes []string
 
 // providerModelPlaza serves GET /providers/models/plaza (设计 §3)：read 中间
 // 件族；viewScope=admin（isManagementProviderRequest）扩窗口到 disabled
-// vendor 与 catalogVisible=false 的 builtin 行，systemAccountId 复用
-// requestSystemAccountID（admin 可传/all 视空，非 admin pin 自己）。
+// vendor 与 catalogVisible=false 的 builtin 行。personal 目录退役后目录读面
+// 不再有 owner 维度。
 // includeInactive/includeUnpriced 不设参数（现弹窗两参恒 true，广场保持差异=0）。
 func (d *Deps) providerModelPlaza(w http.ResponseWriter, r *http.Request) {
 	management := isManagementProviderRequest(r)
@@ -109,7 +109,7 @@ func (d *Deps) providerModelPlaza(w http.ResponseWriter, r *http.Request) {
 	for _, item := range window {
 		codes = append(codes, item.Code)
 	}
-	items, err := d.Store.ListProviderModelPlaza(r.Context(), codes, requestSystemAccountID(r), management)
+	items, err := d.Store.ListProviderModelPlaza(r.Context(), codes, management)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return

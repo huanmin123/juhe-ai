@@ -1,9 +1,10 @@
 // Post-commit invalidation fan-out tests (BUG-0175 D-56/D-65/D-115): mock
 // ports assert that every committed business write fires exactly the archived
 // whole-surface set keyed by reason (create/claim/pause/extend/expire/revoke/
-// decline/return). The authorization-quota bus topic retired with the quota
-// domain (revision 31): the served set per committed write is the group-stats
-// MarkAll plus the API-key validation and gateway runtime topics.
+// decline；归还面已随 revision 33 归还退役删除). The authorization-quota bus
+// topic retired with the quota domain (revision 31): the served set per
+// committed write is the group-stats MarkAll plus the API-key validation and
+// gateway runtime topics.
 //
 // The mocked set per committed write (Node six-piece → Go channels, see
 // invalidation.go): one group-stats MarkAll with the reason, then the bus
@@ -86,8 +87,8 @@ func assertNoFanout(t *testing.T, stats *recordingStatsDirty, bus *recordingBus,
 
 // TestWritePathsFireInvalidationFanout walks grant A through offer →
 // idempotent re-offer → claim → pause → resume → revoke → idempotent revoke,
-// grant B through offer → decline, and grant C through offer → claim →
-// return, pinning the fan-out set of each committed write.
+// grant B through offer → decline, and grant C through offer → pause →
+// rejected double pause, pinning the fan-out set of each committed write.
 func TestWritePathsFireInvalidationFanout(t *testing.T) {
 	f := newFixture(t)
 	f.seedAccount(t, "owner", "active")
@@ -162,7 +163,8 @@ func TestWritePathsFireInvalidationFanout(t *testing.T) {
 	}
 	assertOneFanout(t, stats, bus, 6, 12, invalidationReasonUpdated)
 
-	// Grant C: the receiver-side return fires resource_authorization_updated.
+	// Grant C: 接收方终止使用只有「停用」一条路径（revision 33 归还退役）——
+	// 二次停用被状态机拒绝（state_conflict），不触发任何失效扇出。
 	returned, err := f.store.CreateOffer(context.Background(), OfferInput{
 		ResourceType: "group", ResourceID: "grp_1",
 		GranteeType: "system_account", GranteeUsername: "grantee2",
@@ -171,54 +173,19 @@ func TestWritePathsFireInvalidationFanout(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertOneFanout(t, stats, bus, 7, 14, invalidationReasonCreated)
-	if err := f.store.ReturnSource(context.Background(), "grantee2", returned.SourceID, nowText); err != nil {
+	// 停用只对生效中的授权可用：先领取（claim → updated 扇出）再停用。
+	if _, err := f.store.AcceptSource(context.Background(), "grantee2", returned.SourceID, AcceptInput{}, nowText); err != nil {
 		t.Fatal(err)
 	}
 	assertOneFanout(t, stats, bus, 8, 16, invalidationReasonUpdated)
-}
-
-// TestReturnGroupFiresReturnedFanout pins the group return write point the
-// groups return-authorization route mounts through
-// (groups/routes.go mountGuardedReturnAuthorization → ReturnGroupForGrantee).
-func TestReturnGroupFiresReturnedFanout(t *testing.T) {
-	f := newFixture(t)
-	f.seedAccount(t, "owner", "active")
-	f.seedAccount(t, "grantee", "active")
-	f.seedGroup(t, "grp_1", "owner")
-	stats := &recordingStatsDirty{}
-	bus := &recordingBus{}
-	f.store.AttachWriteInvalidator(stats, bus)
-
-	f.createAcceptedDirectOffer(t, "group", "grp_1", "grantee")
-	statsBaseline, busBaseline := len(stats.reasons), len(bus.calls)
-
-	// The unreturnable probes (owner self, unknown group) never refresh.
-	if _, err := f.store.ReturnGroupForGrantee(context.Background(), "grp_1", "owner", "owner"); err != nil {
+	if err := f.store.SetOfferPaused(context.Background(), returned.GrantID, "owner", true, false, nowText); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.store.ReturnGroupForGrantee(context.Background(), "grp_missing", "grantee", "grantee"); err != nil {
-		t.Fatal(err)
+	assertOneFanout(t, stats, bus, 9, 18, invalidationReasonUpdated)
+	if err := f.store.SetOfferPaused(context.Background(), returned.GrantID, "owner", true, false, nowText); err == nil {
+		t.Fatal("double pause must fail with state_conflict")
 	}
-	assertNoFanout(t, stats, bus, statsBaseline, busBaseline)
-
-	if _, err := f.store.ReturnGroupForGrantee(context.Background(), "grp_1", "grantee", "grantee"); err != nil {
-		t.Fatal(err)
-	}
-	// The source-level return commits its own updated fan-out; the
-	// compatibility group wrapper then emits the returned fan-out.
-	if got := len(stats.reasons); got != statsBaseline+2 ||
-		stats.reasons[got-1] != invalidationReasonReturned {
-		t.Fatalf("stats dirty reasons = %v, want updated+returned", stats.reasons)
-	}
-	if got := len(bus.calls); got != busBaseline+4 {
-		t.Fatalf("bus calls = %d, want %d (%v)", got, busBaseline+4, bus.calls)
-	}
-
-	// The second return resolves no returnable grant and stays silent.
-	if _, err := f.store.ReturnGroupForGrantee(context.Background(), "grp_1", "grantee", "grantee"); err != nil {
-		t.Fatal(err)
-	}
-	assertNoFanout(t, stats, bus, statsBaseline+2, busBaseline+4)
+	assertNoFanout(t, stats, bus, 10, 20)
 }
 
 // TestUnwiredInvalidationStaysSilent pins the nil-tolerance contract: stores

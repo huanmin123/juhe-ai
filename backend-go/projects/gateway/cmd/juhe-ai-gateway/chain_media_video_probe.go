@@ -165,6 +165,7 @@ func (c *gatewayChain) logMediaDurationProbeFailure(record *gatewaymedia.MediaJo
 	}
 	c.observability.Logger().Warn("media_duration_probe_failed", map[string]any{
 		"event": "media_duration_probe_failed",
-		"jobId": record.ID, "model": record.RequestSnapshot.Model, "reason": reason,
+		"jobId": record.ID, "model": record.RequestSnapshot.Model,
+		"targetUpstreamModel": record.RequestSnapshot.EffectiveTargetUpstreamModel(), "reason": reason,
 	}, "视频产物时长探测失败，按 usage_missing 结算")
 }

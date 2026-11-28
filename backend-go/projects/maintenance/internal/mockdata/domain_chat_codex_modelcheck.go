@@ -283,13 +283,12 @@ func loadChatCodexResources(ctx context.Context, e *env) (chatCodexResources, er
 	}
 	groupRows.Close()
 
-	// 账户检测模型：账户支持模型优先（运行记录里的 model 就是账户支持的模型，
-	// id 是外键口径、upstream_model 是文本引用口径），缺失时回落到目录模型，
+	// 账户检测模型：账户支持项直接保存上游原名（v27），运行记录里的 model
+	// 就是该文本；按支持项 id 稳定排序取账户首个支持项，缺失时回落到目录模型，
 	// 最后用固定兜底值（媒体演示会话的块渲染不参与路由，只要求非空）。
 	modelByAccount := map[string]string{}
-	modelRows, err := e.db.QueryContext(ctx, "SELECT s.account_id, COALESCE(m.upstream_model, s.model_id) FROM "+
-		bt("account_supported_models")+" s LEFT JOIN "+bt("models")+" m ON m.id = s.model_id "+
-		"WHERE s.account_id LIKE $1 ORDER BY s.account_id, s.model_id", CleanupIDPrefix+"%")
+	modelRows, err := e.db.QueryContext(ctx, "SELECT account_id, upstream_model FROM "+
+		bt("account_supported_models")+" WHERE account_id LIKE $1 ORDER BY account_id, id", CleanupIDPrefix+"%")
 	if err != nil {
 		return resources, fmt.Errorf("读取账户支持模型: %w", err)
 	}

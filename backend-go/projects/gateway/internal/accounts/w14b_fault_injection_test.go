@@ -26,6 +26,8 @@ import (
 	"io"
 	"testing"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
 var w14bBoom = errors.New("w14b 注入故障")
@@ -112,7 +114,7 @@ func TestW14BFaultInjectedStoreArms(t *testing.T) {
 		t.Fatal("loadBatchTags 应传播错误")
 	}
 	// 写替换链。
-	if err := store.replaceAccountSupportedModels(ctx, store.db, "a", "gpt", []string{"m"}, "2026-09-17T00:00:00.000Z"); err == nil {
+	if err := store.replaceAccountSupportedModels(ctx, store.db, "a", "gpt", []accountscore.SupportedModelInput{{Model: "m", MatchMode: accountscore.SupportMatchModeExact}}, "2026-09-17T00:00:00.000Z"); err == nil {
 		t.Fatal("replaceAccountSupportedModels 应传播错误")
 	}
 	if err := store.replaceAccountModelMappings(ctx, store.db, "a", "gpt", []ModelMapping{{SourceModel: "a", UpstreamModel: "b"}}, "2026-09-17T00:00:00.000Z"); err == nil {
@@ -152,10 +154,10 @@ func TestW14BFaultInjectedStoreArms(t *testing.T) {
 	if _, err := store.listBuiltInTestCatalogOptions(ctx, []string{"gpt"}, ManualTestOptionsQuery{}); err == nil {
 		t.Fatal("listBuiltInTestCatalogOptions 应传播错误")
 	}
-	if _, err := store.listCustomTestCatalogOptions(ctx, []string{"gpt"}, adminID, ManualTestOptionsQuery{}); err == nil {
+	if _, err := store.listCustomTestCatalogOptions(ctx, []string{"gpt"}, ManualTestOptionsQuery{}); err == nil {
 		t.Fatal("listCustomTestCatalogOptions 应传播错误")
 	}
-	if _, err := store.findTestCatalogItem(ctx, "gpt", adminID, "gpt-4o-mini"); err == nil {
+	if _, err := store.findTestCatalogItem(ctx, "gpt", "gpt-4o-mini"); err == nil {
 		t.Fatal("findTestCatalogItem 应传播错误")
 	}
 	if _, err := store.findManualTestContextRow(ctx, "acc-w14b-fi", &scope, true); err == nil {

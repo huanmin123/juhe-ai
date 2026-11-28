@@ -20,9 +20,9 @@ const (
 
 // Failure codes emitted by resolveNormalGatewayModelRoute.
 const (
-	// FailCodeModelNotFound 是 models 单表目录语义的终态错误（设计 §6.1）：
-	// 请求模型没有一条对当前资源可见且 status=active 的 models 目录行
-	// （不存在、不可见、已禁用或已下线均属此类）→ 404 model_not_found。
+	// FailCodeModelNotFound 是 §8 声明语义的终态错误：没有任何可见账户
+	// 支持项/映射源（精确或通配）命中请求名 → 404 model_not_found。可见性
+	// 由 ModelDeclarationVisibility 独立快照判定，不读 models 目录。
 	FailCodeModelNotFound = "model_not_found"
 
 	// model_not_routable_for_api_key / model_route_unavailable /
@@ -85,11 +85,23 @@ type ResolveNormalGatewayModelRouteInput struct {
 	RequestClientCompatibility string
 }
 
+// ModelDeclarationVisibility 是 §8「可见声明」的独立判定端口：只按 Key 的
+// active 分组绑定（超级分组已展开为成员组）、分组访问/授权臂、账户静态状态
+// 白名单与到期判定；不读 schedulable、可用性时间计划、cooldown、额度或瞬时
+// 健康。404/503 与 /v1/models 成员共用这一总体，不得回退 models 目录或有限
+// 成员的并集缓存。
+type ModelDeclarationVisibility interface {
+	ModelDeclaredForGroups(ctx context.Context, systemAccountID string, groupIDs []string, requestedModel, sourceEndpointFamily string) (bool, error)
+}
+
 // NormalModelRouteService mirrors normal-model-route.service.ts
 // resolveNormalGatewayModelRoute: resolve the target group for the API key's
 // strategy, or produce the exact skip/failure contract.
 type NormalModelRouteService struct {
 	TargetGroups *TargetGroupSelector
+	// declarations 是终态 404/503 的唯一判据端口；生产组合根必须装配。nil
+	// 时终态判定显式报错，不回退目录/缓存猜测分类。
+	declarations ModelDeclarationVisibility
 }
 
 // NewNormalModelRouteService wires the service onto a target group selector.
@@ -102,11 +114,16 @@ func NewNormalModelRouteService(runtimeCache RuntimeCacheReader, capabilityFilte
 	}
 }
 
+// SetDeclarationVisibility 装配声明可见性端口（组合根/测试显式注入）。
+func (s *NormalModelRouteService) SetDeclarationVisibility(visibility ModelDeclarationVisibility) {
+	s.declarations = visibility
+}
+
 // ResolveNormalGatewayModelRoute mirrors resolveNormalGatewayModelRoute. 供应
 // 商解耦后的 normal 语义：对 API Key 绑定的全部分组直接做候选过滤（无单
-// provider 短路、无目录 provider 收窄），无候选时按 models 单表目录做终态二
-// 分（§6.1）：目录无可见 active 行 → 404 model_not_found；目录可见但分组内
-// 无候选 → 503 model_target_group_unavailable。
+// provider 短路、无目录 provider 收窄），无候选时按 §8 声明可见性做终态二
+// 分：可见账户声明命中 → 503 model_target_group_unavailable；无可见声明 →
+// 404 model_not_found。
 func (s *NormalModelRouteService) ResolveNormalGatewayModelRoute(ctx context.Context, input ResolveNormalGatewayModelRouteInput) (NormalGatewayModelRouteResult, error) {
 	apiKeyRecord := input.APIKeyRecord
 
@@ -158,20 +175,22 @@ func (s *NormalModelRouteService) ResolveNormalGatewayModelRoute(ctx context.Con
 		}, nil
 	}
 
-	return s.resolveModelsDirectoryTerminalFailure(ctx, requestedModel, apiKeyRecord.SystemAccountID)
+	return s.resolveDeclarationTerminalFailure(ctx, requestedModel, input.Request.RequestEndpointFamily(), apiKeyRecord.SystemAccountID, bindings)
 }
 
-// resolveModelsDirectoryTerminalFailure 是无候选时的终态二分（设计 §6.1）：
-// 请求模型在 models 目录无对当前资源可见（builtin/global 全可见、personal 属
-// 主精确匹配，owner = apiKeyRecord.SystemAccountID）的 active 行 → 404
-// model_not_found（不得用绑定账户改变该分类）；目录可见但分组内硬过滤后无候
-// 选 → 维持 503 model_target_group_unavailable。
-func (s *NormalModelRouteService) resolveModelsDirectoryTerminalFailure(ctx context.Context, requestedModel, systemAccountID string) (NormalGatewayModelRouteResult, error) {
-	present, err := s.requestedModelInModelsDirectory(ctx, requestedModel, systemAccountID)
+// resolveDeclarationTerminalFailure 是无候选时的终态二分（§8）：可见账户
+// 支持项/映射源（精确或通配）命中请求名 → 503 model_target_group_unavailable
+// （有声明但硬过滤无候选）；没有任何可见账户声明 → 404 model_not_found
+// （不可见账户的声明不参与判定，避免用 404/503 差异枚举未授权模型）。
+func (s *NormalModelRouteService) resolveDeclarationTerminalFailure(ctx context.Context, requestedModel, sourceEndpointFamily, systemAccountID string, bindings []GroupBindingRow) (NormalGatewayModelRouteResult, error) {
+	if s.declarations == nil {
+		return NormalGatewayModelRouteResult{}, fmt.Errorf("普通路由终态判定缺少声明可见性端口")
+	}
+	declared, err := s.declarations.ModelDeclaredForGroups(ctx, systemAccountID, declarationGroupIDs(bindings), requestedModel, sourceEndpointFamily)
 	if err != nil {
 		return NormalGatewayModelRouteResult{}, err
 	}
-	if present {
+	if declared {
 		return NormalGatewayModelRouteResult{
 			Outcome:        NormalRouteOutcomeFailed,
 			StatusCode:     503,
@@ -191,22 +210,33 @@ func (s *NormalModelRouteService) resolveModelsDirectoryTerminalFailure(ctx cont
 	}, nil
 }
 
-// requestedModelInModelsDirectory 通过 runtime cache 的 models 单表目录判定
-// 请求模型是否对当前资源可见（Outcome matched = 存在对 systemAccountID 资源
-// 账户可见的 active 目录行，systemAccountID 即请求 owner）。供应商解耦后不
-// 再按绑定 provider 收窄目录判定（设计 §8）。
-func (s *NormalModelRouteService) requestedModelInModelsDirectory(ctx context.Context, requestedModel, systemAccountID string) (bool, error) {
-	route, err := s.TargetGroups.RuntimeCache.ResolveCachedProviderModelRouteAsync(ctx, ProviderModelRouteInput{
-		Model:           requestedModel,
-		SystemAccountID: systemAccountID,
-		IncludeUnpriced: true,
-	})
-	if err != nil {
-		return false, err
+// declarationGroupIDs 展开绑定到可见性判定输入：标准目标取分组本身，超级
+// 目标取 enabled 成员组（与 TargetGroupSelector 的成员展开及 /v1/models 的
+// gatewayModelsBindings 完全同口径；超级分组自身不直接持有 group_accounts）。
+func declarationGroupIDs(bindings []GroupBindingRow) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(bindings))
+	appendGroup := func(groupID string) {
+		groupID = trimSpace(groupID)
+		if groupID == "" || seen[groupID] {
+			return
+		}
+		seen[groupID] = true
+		out = append(out, groupID)
 	}
-	// models 语义下目录只会返回 matched/missing；非 missing 一律按目录可见
-	// 处理（终态 503），不得把异常 outcome 降级成对客户端的 404。
-	return route.Outcome != ProviderModelRouteMissing, nil
+	for _, binding := range bindings {
+		if binding.Status != RowStatusActive {
+			continue
+		}
+		if binding.GroupKind == "super" {
+			for _, memberID := range binding.MemberGroupIDs {
+				appendGroup(memberID)
+			}
+			continue
+		}
+		appendGroup(binding.GroupID)
+	}
+	return out
 }
 
 // NormalGatewayModelTargetPriority 过渡保留（导出符号，cmd 与测试仍引用）：

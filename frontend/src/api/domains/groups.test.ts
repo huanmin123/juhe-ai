@@ -109,7 +109,6 @@ describe('myGroupsApi 请求形状', () => {
     await myGroupsApi.routeStrategyOptions()
     await myGroupsApi.create({ name: 'x' })
     await myGroupsApi.update('g-1', { expectedUpdatedAt: 'ts' } as never)
-    await myGroupsApi.returnAuthorization('g-1')
     await myGroupsApi.delete('g-1')
     expect(requestShapes()).toEqual([
       ['GET', '/my-groups'],
@@ -122,7 +121,6 @@ describe('myGroupsApi 请求形状', () => {
       ['GET', '/my-groups/route-strategy-options'],
       ['POST', '/my-groups'],
       ['PATCH', '/my-groups/g-1'],
-      ['POST', '/my-groups/g-1/return-authorization'],
       ['DELETE', '/my-groups/g-1']
     ])
   })

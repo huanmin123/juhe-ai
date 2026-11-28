@@ -22,13 +22,15 @@ type SourceSummary struct {
 	SourceType        string `json:"sourceType"`
 	Status            string `json:"status"`
 	RuntimeStatus     string `json:"runtimeStatus"`
-	ExpiresAt         string `json:"expiresAt,omitempty"`
-	AcceptedAt        string `json:"acceptedAt,omitempty"`
-	Bound             bool   `json:"bound"`
-	CreatedAt         string `json:"createdAt"`
-	CanAccept         bool   `json:"canAccept"`
-	CanDecline        bool   `json:"canDecline"`
-	CanReturn         bool   `json:"canReturn"`
+	// GranteePausedAt 是接收方停用标记（revision 33，§5.3）：非空表示接收方
+	// 停用中，前端据此渲染状态标签与「启用」入口。
+	GranteePausedAt string `json:"granteePausedAt,omitempty"`
+	ExpiresAt       string `json:"expiresAt,omitempty"`
+	AcceptedAt      string `json:"acceptedAt,omitempty"`
+	Bound           bool   `json:"bound"`
+	CreatedAt       string `json:"createdAt"`
+	CanAccept       bool   `json:"canAccept"`
+	CanDecline      bool   `json:"canDecline"`
 }
 
 // inboundSourceQuery assembles the receiver-visible source projection with
@@ -42,6 +44,7 @@ func (s *Store) inboundSourceQuery(where string) string {
 	COALESCE(owner.display_name, owner.username, ''),
 	g.grantee_type, g.status, COALESCE(g.grantee_team_id, ''), COALESCE(t.name, ''),
 	s.source_type, s.status, ra.status,
+	COALESCE(ra.grantee_paused_at, ''),
 	COALESCE(ra.expires_at, ''), COALESCE(s.accepted_at, ''),
 	COALESCE((SELECT 1 FROM ` + s.table("group_accounts") + ` ga
 		WHERE ga.account_id = inst.id
@@ -82,6 +85,7 @@ func (s *Store) scanInboundRows(ctx context.Context, rows *sql.Rows) ([]SourceSu
 			&item.ResourceType, &item.ResourceID, &item.ResourceName, &item.ResourceOwnerID,
 			&item.ResourceOwnerName, &item.GranteeType, &grantStatus, &item.TeamID, &item.TeamName,
 			&item.SourceType, &item.Status, &item.RuntimeStatus,
+			&item.GranteePausedAt,
 			&item.ExpiresAt, &item.AcceptedAt,
 			&bound, &item.CreatedAt); err != nil {
 			return nil, err
@@ -89,12 +93,11 @@ func (s *Store) scanInboundRows(ctx context.Context, rows *sql.Rows) ([]SourceSu
 		item.Bound = bound == 1
 		// Action flags mirror the store gates: a pending source is claimable
 		// unless its parent grant is paused; decline only requires a pending
-		// source; return needs a claimed source.
+		// source. 归还动作位已随 revision 33 归还退役删除——接收方终止使用走
+		// 接收方停用（§5.3）。
 		item.CanAccept = item.Status == StatusPending &&
 			(grantStatus == StatusPending || grantStatus == StatusActive)
 		item.CanDecline = item.Status == StatusPending
-		item.CanReturn = item.Status == StatusActive ||
-			(grantStatus == StatusPaused && item.Status == StatusPending)
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -116,6 +119,9 @@ type OfferSummary struct {
 	StatusReason    string `json:"statusReason,omitempty"`
 	Remark          string `json:"remark,omitempty"`
 	ExpiresAt       string `json:"expiresAt,omitempty"`
+	// GranteePausedAt 是该 grant 任一 runtime 的最早接收方停用标记（revision
+	// 33，§5.3）：非空时授权方侧展示「接收方已停用」只读提示，无对应操作。
+	GranteePausedAt string `json:"granteePausedAt,omitempty"`
 	CreatedBy       string `json:"createdBy"`
 	CreatedByName   string `json:"createdByName,omitempty"`
 	PendingCount    int    `json:"pendingCount"`
@@ -137,6 +143,9 @@ func (s *Store) listOffers(ctx context.Context, where string, args ...any) ([]Of
 			COALESCE(g.grantee_team_id, ''), COALESCE(t.name, ''),
 			g.status, COALESCE(g.ended_reason, ''), COALESCE(g.remark, ''),
 			COALESCE(g.expires_at, ''),
+			COALESCE((SELECT min(ra.grantee_paused_at) FROM ` + s.table("resource_authorizations") + ` ra
+				WHERE ra.id IN (SELECT s.authorization_id FROM ` + s.table("resource_authorization_sources") + ` s WHERE s.grant_id = g.id)
+				  AND ra.grantee_paused_at IS NOT NULL), ''),
 			g.created_by, COALESCE(cu.display_name, cu.username, ''),
 			COALESCE((SELECT min(s.accepted_at) FROM ` + s.table("resource_authorization_sources") + ` s
 				WHERE s.grant_id = g.id AND s.accepted_at IS NOT NULL), ''),
@@ -162,6 +171,7 @@ func (s *Store) listOffers(ctx context.Context, where string, args ...any) ([]Of
 			&item.ResourceOwnerID, &item.GranteeType, &item.GranteeUserID, &item.GranteeName,
 			&item.TeamID, &item.TeamName,
 			&item.Status, &item.StatusReason, &item.Remark, &item.ExpiresAt,
+			&item.GranteePausedAt,
 			&item.CreatedBy, &item.CreatedByName, &item.AcceptedAt,
 			&item.CreatedAt, &item.EndedAt,
 			&item.PendingCount, &item.ActiveCount); err != nil {

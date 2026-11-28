@@ -69,9 +69,13 @@ func (l gatewaybodyLogger) Error(msg string, fields map[string]any) {
 // chainRuntimeDeps carries the concrete runtime services the assembly
 // consumes.
 type chainRuntimeDeps struct {
-	Cache  *gatewayruntimecache.Service
-	Clock  gatewaypreauth.Clock
-	Logger *slog.Logger
+	Cache *gatewayruntimecache.Service
+	// Accounts 是业务库账户选择器（生产与 /v1/models 并集装载同源）。声明
+	// 可见性终态判定（§8 404/503）必须复用同一实例；nil 仅限不触达路由终态
+	// 的组合测试——触达时显式报错，不回退目录/缓存猜分类。
+	Accounts *chainAccountsSelector
+	Clock    gatewaypreauth.Clock
+	Logger   *slog.Logger
 	// AuditLogEnabled mirrors readAuditLogSettings().enabled.
 	AuditLogEnabled func() bool
 	// AuditLogSuccessSampleRate / AuditLogSuccessHotRetentionHours mirror
@@ -446,6 +450,11 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		chainRoutingCache{cache: deps.Cache},
 		chainCapabilityFilter{},
 	)
+	// §8 声明可见性端口：404/503 只读独立快照（不含 schedulable/时间计划/
+	// cooldown），与 /v1/models 并集装载共用同一 selector 与总体。
+	if deps.Accounts != nil {
+		normalRoute.SetDeclarationVisibility(chainModelDeclarationVisibility{selector: deps.Accounts})
+	}
 	routeResolver := &chainRouteResolver{
 		cache:                deps.Cache,
 		normal:               normalRoute,
@@ -864,7 +873,7 @@ func firstNonEmptyString(values ...string) string {
 // chainGatewayKeyModelCatalog；此处只保留字典构建所需的条目投影与 scope 秩。
 // 旧的成员过滤职责（selectClientCatalogItems 及可见性/价格/运营排序 helper）
 // 已随并集契约退役：catalog_visible、可见价格、音视频/realtime 模式过滤不再
-// 影响 /v1/models 列出什么，只保留 active 行内 personal > global > built_in
+// 影响 /v1/models 列出什么，只保留 active 行内 global > built_in
 // 的每模型最优行选取。)
 // ---------------------------------------------------------------------------
 
@@ -887,8 +896,6 @@ func sortedUniqueProviderCodes(providerCodes []string) []string {
 
 func clientCatalogScopeRank(item gatewayruntimecache.ProviderModelCatalogItem) int {
 	switch item.Scope {
-	case "personal":
-		return 3
 	case "global":
 		return 2
 	default:

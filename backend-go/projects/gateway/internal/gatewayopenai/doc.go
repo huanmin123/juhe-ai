@@ -42,4 +42,10 @@ const (
 	//（/v1/video/generations、/v1/audio/speech）。
 	FamilyVideoGeneration = "video_generation"
 	FamilyTts             = "tts"
+	// 五域独立域同族改名族（自定义模型与模型映射设计 §6.2，2026-11-26 入 10
+	// pair 矩阵）：上游面是 OpenAI 形态媒体端点（/v1/images、/v1/embeddings、
+	// /v1/rerank），只做模型名改写，不做协议转换。
+	FamilyImages     = "images"
+	FamilyEmbeddings = "embeddings"
+	FamilyRerank     = "rerank"
 )

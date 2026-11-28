@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,6 +28,8 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/accountconnector"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
@@ -87,6 +91,17 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		StepTimeout:        4 * time.Minute,
 		AppVersion:         "HEAD-matrix",
 	}
+	// revision 37（account-connector-free-model-names）需要 --manifest-in：
+	// 旧形状夹具上用 HEAD 的 accountconnector.DryRun 产出差异并按夹具事实生成
+	// 可满足的决策（空支持账户 add_exact_anchor、entry-map/public-map 冲突
+	// discard、自然键冲突 keep_existing、prefix 原名 set_prefix、非法名
+	// map_to），写临时 manifest 后注入 Options；fresh 新形状夹具（HEAD 自检）
+	// DryRun 报旧形状缺失 → Satisfied adopt，不需要 manifest。Preflight 通过
+	// 显式断言（管线 MarkRunning 前同一谓词会再复核一次）。
+	manifestPath := matrixManifestForFixture(t, td, matrixSecret)
+	if manifestPath != "" {
+		opts.ManifestPath = manifestPath
+	}
 	steps := func() []upgradepipeline.Step { return upgradeSteps(td.DSN, matrixSecret) }
 
 	// 预演：库落后于 HEAD → blocked/3（夹具状态越旧 pending 越多）。
@@ -116,13 +131,59 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 读 schema_state 失败: %v", ref, err)
 	}
 	// applied 是「注册表步骤数」而非 SchemaRevision：revision 序列有断号
-	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 17 步
-	//（revision 25 migrate-key-client-ip-limit 为第 16 个注册步骤，revision 28
-	// authz-recipient-consent-governance 为第 17 个）；
-	// schema_state 才按最高 revision 落值。
-	if applied != 17 || stateRevision != contracts.SchemaRevision {
-		t.Fatalf("[%s] 账本 applied=%d（want 17 步）/ state revision=%d（want %d）",
+	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 23 步
+	//（revision 28 authz-recipient-consent-governance 为第 17 个注册步骤，
+	// revision 37 account-connector-free-model-names 为第 23 个，PLAN
+	// PLAN-20261125T134956381Z P1/P6）；schema_state 才按最高 revision 落值。
+	// 与 upgrade_registry_golden 是两处独立计数，改任一处必须同步另一处。
+	if applied != 23 || stateRevision != contracts.SchemaRevision {
+		t.Fatalf("[%s] 账本 applied=%d（want 23 步）/ state revision=%d（want %d）",
 			ref, applied, stateRevision, contracts.SchemaRevision)
+	}
+	// 迁移交换表的 _next NOT NULL 约束必须在第 7 步改名为 fresh 同名；
+	// 残留 _next_ 名称会让 PostgresActualShapeDigest 与 fresh 永久不一致。
+	// 只匹配两张交换表——业务表自身列名可能含 _next_（如
+	// model_quality_schedules.next_run_at 的 NOT NULL 约束），不是迁移残留。
+	var leftoverNextConstraints int
+	var leftoverNextNames string
+	if err := td.DB.QueryRowContext(context.Background(),
+		`SELECT count(*), COALESCE(string_agg(c.conname, ',' ORDER BY c.conname), '') FROM pg_constraint c
+		   JOIN pg_class r ON r.oid = c.conrelid
+		   JOIN pg_namespace n ON n.oid = r.relnamespace
+		  WHERE n.nspname = 'juhe_business'
+		    AND c.conname ~ '^account_(supported_models|entry_mappings)_next_'`).Scan(&leftoverNextConstraints, &leftoverNextNames); err != nil {
+		t.Fatalf("[%s] 读取 _next 约束残留失败: %v", ref, err)
+	}
+	if leftoverNextConstraints != 0 {
+		t.Fatalf("[%s] 迁移后残留 %d 个 _next 约束名（%s），形状摘要无法与 fresh 对齐", ref, leftoverNextConstraints, leftoverNextNames)
+	}
+	// T240：迁移后的实际形状必须与 fresh 完全一致（列/索引/约束名与定义，
+	// 含 CHECK 的 NOT VALID 标志）。这是 revision 37 八步交换 + 第 9 步存量收敛的硬验收；
+	// `_next` 约束改名与 authz CHECK 校验态都曾在这里被真实 PG 抓到。
+	migratedDigest, err := schema.PostgresActualShapeDigest(context.Background(), td.DB)
+	if err != nil {
+		t.Fatalf("[%s] 计算迁移库形状摘要失败: %v", ref, err)
+	}
+	fresh := pgtestkit.NewTestDatabase(t)
+	if _, err := schema.EnsurePostgres(context.Background(), fresh.DB); err != nil {
+		t.Fatalf("[%s] 建 fresh 形状库失败: %v", ref, err)
+	}
+	if err := schema.EnsureUpgradeLedger(context.Background(), fresh.DB); err != nil {
+		t.Fatalf("[%s] 建 fresh 账本失败: %v", ref, err)
+	}
+	freshDigest, err := schema.PostgresActualShapeDigest(context.Background(), fresh.DB)
+	if err != nil {
+		t.Fatalf("[%s] 计算 fresh 形状摘要失败: %v", ref, err)
+	}
+	if migratedDigest != freshDigest {
+		// HEAD 自检的旧夹具是 canonical revision 36 形状，必须硬对齐。
+		// 历史 tag 可能带 revision 37 之前就存在的存量漂移（T248：T117c/T119
+		// 退役对象、运行时自建表、旧索引/约束定义），在 T248 收敛前不让它
+		// 阻断矩阵的升级/账本断言；差异仍显式记录供发布前复核。
+		if ref == "HEAD" {
+			t.Fatalf("[%s] 迁移后形状摘要 %s 与 fresh %s 不一致", ref, migratedDigest, freshDigest)
+		}
+		t.Logf("[%s] 迁移后形状摘要 %s 与 fresh %s 不一致（历史存量漂移见 T248）", ref, migratedDigest, freshDigest)
 	}
 
 	// 重跑短路：up-to-date/0。
@@ -206,6 +267,121 @@ func runOldMaintenance(t *testing.T, binary string, args ...string) {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("旧版 maintenance %v 失败: %v\n%s", args, err, output)
 	}
+}
+
+// matrixManifestForFixture 对旧形状夹具库跑 accountconnector.DryRun，按夹具
+// 事实生成可满足的 revision 37 决策并写临时 manifest，返回路径供
+// upgradepipeline.Options.ManifestPath 注入；夹具已是新形状（HEAD 自检的
+// fresh ensure/seed）返回空串（Satisfied adopt，不需要 manifest）。
+// 生成后显式断言 accountconnector.Preflight 通过——夹具若含不可决策的阻塞
+// 差异（health-check 无法解析/support-limit/models 身份冲突等）在这里点名，
+// 由矩阵维护者补夹具或窗口前处置，不静默放行。
+func matrixManifestForFixture(t *testing.T, td *pgtestkit.TestDatabase, matrixSecret string) string {
+	t.Helper()
+	ctx := context.Background()
+	report, manifest, err := accountconnector.DryRun(ctx, td.DB)
+	if err != nil {
+		var shape *accountconnector.OldShapeMissingError
+		if errors.As(err, &shape) {
+			t.Logf("夹具库已是新形状（fresh ensure/seed），revision 37 走 Satisfied adopt，不注入 manifest")
+			return ""
+		}
+		t.Fatalf("revision 37 dry-run 扫描夹具库失败: %v", err)
+	}
+	decisions := make([]accountconnector.ManifestItem, 0, len(manifest.Items))
+	for _, item := range report.Items {
+		if !item.Blocking {
+			continue
+		}
+		decision := accountconnector.ManifestItem{AccountID: item.AccountID, OldKey: item.Key}
+		switch item.Kind {
+		case accountconnector.KindEmptySupport:
+			// 锚点名 = "anchor-" + 账户 id（uuid 字符都在名字白名单内），兼任
+			// 检查模型锚点（设计 §5.4）。
+			decision.Action = accountconnector.ActionAddExactAnchor
+			decision.Target = "anchor-" + item.AccountID
+		case accountconnector.KindSupportName:
+			if item.Problem == "prefix" {
+				// prefix 原名 → set_prefix 显式确认（target 必须等于原名）。
+				decision.Action = accountconnector.ActionSetPrefix
+				decision.Target = matrixQuotedName(item.Detail)
+			} else {
+				// 非法/超限名 → map_to 为确定性具体名。
+				decision.Action = accountconnector.ActionMapTo
+				decision.Target = "renamed-" + matrixSafeSuffix(item.OldKey)
+			}
+		case accountconnector.KindEntryMap, accountconnector.KindPublicMap:
+			// 旧映射/公开名冲突一律显式 discard（信息保真由差异报告留档）。
+			decision.Action = accountconnector.ActionDiscard
+		case accountconnector.KindNKConflict:
+			decision.Action = accountconnector.ActionKeepExisting
+		default:
+			t.Fatalf("夹具产生不可决策的 revision 37 阻塞差异 %s（kind=%s problem=%s）：%s；需补夹具或窗口前处置",
+				item.Key, item.Kind, item.Problem, item.Detail)
+		}
+		if decision.Action == accountconnector.ActionMapTo || decision.Action == accountconnector.ActionSetPrefix ||
+			decision.Action == accountconnector.ActionAddExactAnchor {
+			if decision.Target == "" {
+				t.Fatalf("差异 %s 的决策 %s 缺 target（detail=%q）", item.Key, decision.Action, item.Detail)
+			}
+		}
+		decisions = append(decisions, decision)
+	}
+	manifest.DiffHash = report.DiffHash
+	manifest.Items = decisions
+	if _, preflightErr := accountconnector.Preflight(ctx, td.DB, manifest); preflightErr != nil {
+		t.Fatalf("矩阵 manifest Preflight 未通过（夹具决策不可满足）：%v\n阻塞差异 %d 条（hash %s）",
+			preflightErr, len(decisions), report.DiffHash)
+	}
+	path := filepath.Join(t.TempDir(), "matrix-manifest.json")
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatalf("矩阵 manifest 编码失败: %v", err)
+	}
+	if err := os.WriteFile(path, append(encoded, '\n'), 0o600); err != nil {
+		t.Fatalf("矩阵 manifest 写盘失败: %v", err)
+	}
+	t.Logf("矩阵 manifest：%d 条决策 → %s", len(decisions), path)
+	return path
+}
+
+// matrixQuotedName 从差异 detail 提取首个双引号包裹的名字（prefix 原名经
+// classifySupportName 规范化后写入 detail，可直接作为 set_prefix target）。
+func matrixQuotedName(detail string) string {
+	start := strings.Index(detail, `"`)
+	if start < 0 {
+		return ""
+	}
+	rest := detail[start+1:]
+	end := strings.Index(rest, `"`)
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
+}
+
+// matrixSafeSuffix 把 model id 约束到名字白名单（uuid 场景原样可用，其余
+// 非白名单字符替换为 '-'），保证 map_to target 合法且逐模型唯一。
+func matrixSafeSuffix(id string) string {
+	allowed := func(r rune) bool {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return true
+		case r == '.' || r == '_' || r == '-' || r == ':' || r == '/' || r == '@' || r == '+':
+			return true
+		}
+		return false
+	}
+	suffix := strings.Map(func(r rune) rune {
+		if allowed(r) {
+			return r
+		}
+		return '-'
+	}, id)
+	if suffix == "" {
+		return "unnamed"
+	}
+	return suffix
 }
 
 var _ = fmt.Sprintf

@@ -48,6 +48,12 @@ func w2APIKeyAccount(name, groupName string) map[string]any {
 			"endpointModes":        []any{"chat_json", "chat_sse"},
 			"enabled":              true,
 		}},
+		// P2b2 v2 wire：supportedModels 是 {model, matchMode} 对象数组；显式
+		// 提交使检查模型 gpt-4o-mini 仍是 exact 成员（缺省回填走 registry）。
+		"supportedModels": []any{
+			map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+			map[string]any{"model": "gpt-4.1", "matchMode": "exact"},
+		},
 		"healthCheckConnectionPresetCode": "gpt_openai_v1",
 		"healthCheckEndpointMode":         "chat_json",
 		"healthCheckModel":                "gpt-4o-mini",
@@ -148,7 +154,8 @@ func TestW2ImportPreviewRootValidation(t *testing.T) {
 		{"非对象内容", "hello", "导入内容必须是 JSON 对象"},
 		{"未知字段", map[string]any{"type": accountImportProtocolType, "version": float64(1), "extra": 1, "accounts": []any{w2APIKeyAccount("a", "g")}}, "导入内容包含未知字段：extra"},
 		{"type 错误", map[string]any{"type": "other", "version": float64(1), "accounts": []any{}}, "type 必须是 " + accountImportProtocolType},
-		{"version 缺失", map[string]any{"type": accountImportProtocolType, "accounts": []any{}}, "version 必须是 1"},
+		{"version 缺失", map[string]any{"type": accountImportProtocolType, "accounts": []any{}}, "version 必须是 1 或 2"},
+		{"version 越界", map[string]any{"type": accountImportProtocolType, "version": float64(3), "accounts": []any{}}, "version 必须是 1 或 2"},
 		{"proxies 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(1), "proxies": "x", "accounts": []any{w2APIKeyAccount("a", "g")}}, "proxies 必须是数组"},
 		{"accounts 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(1), "accounts": 3}, "accounts 必须是数组"},
 		{"accounts 为空", map[string]any{"type": accountImportProtocolType, "version": float64(1)}, "accounts 至少需要 1 条账户"},
@@ -205,7 +212,7 @@ func TestW2ImportPreviewFieldValidation(t *testing.T) {
 		{"concurrencyLimit 非整数", w2WithField(w2APIKeyAccount("a", "g"), "concurrencyLimit", "10"), "账户 concurrencyLimit必须是整数"},
 		{"concurrencyLimit 为零", w2WithField(w2APIKeyAccount("a", "g"), "concurrencyLimit", float64(0)), "账户 concurrencyLimit必须是大于 0 的整数"},
 		{"priority 为负", w2WithField(w2APIKeyAccount("a", "g"), "priority", float64(-1)), "账户 priority必须是大于等于 0 的整数"},
-		{"supportedModels 非数组", w2WithField(w2APIKeyAccount("a", "g"), "supportedModels", "gpt"), "账户 supportedModels必须是非空字符串数组"},
+		{"supportedModels 非数组", w2WithField(w2APIKeyAccount("a", "g"), "supportedModels", "gpt"), "账户 supportedModels必须是非空 { model, matchMode } 对象数组"},
 		{"healthCheckEndpointMode 不支持", w2WithField(w2APIKeyAccount("a", "g"), "healthCheckEndpointMode", "grpc"), "账户 healthCheckEndpointMode必须是支持的 JSON 或 Streaming 请求形态"},
 		{"tags 类型错误", w2WithField(w2APIKeyAccount("a", "g"), "tags", "tag"), "账户 tags必须是字符串数组"},
 		{"tags 超长", w2WithField(w2APIKeyAccount("a", "g"), "tags", []any{strings.Repeat("标", maxTagNameLength+1)}), "账户 tags单个标签不能超过 40 个字符"},
@@ -213,10 +220,10 @@ func TestW2ImportPreviewFieldValidation(t *testing.T) {
 		{"accountExpiresAt 无效", w2WithField(w2APIKeyAccount("a", "g"), "accountExpiresAt", "not-a-time"), "账户 accountExpiresAt必须是有效时间字符串"},
 		{"availabilitySchedule 无效", w2WithField(w2APIKeyAccount("a", "g"), "availabilitySchedule", map[string]any{"enabled": true}), "时间计划"},
 		{"modelMappings 非数组", w2WithField(w2APIKeyAccount("a", "g"), "modelMappings", "x"), "账户 modelMappings必须是模型映射数组"},
-		{"modelMappings 条目缺字段", w2WithField(w2APIKeyAccount("a", "g"), "modelMappings", []any{map[string]any{"sourceModel": "m"}}), "账户 modelMappings条目必须包含 sourceModel、sourceEndpointFamily、upstreamModel 和 upstreamEndpointFamily"},
+		{"modelMappings 条目缺字段", w2WithField(w2APIKeyAccount("a", "g"), "modelMappings", []any{map[string]any{"sourceModel": "m"}}), "账户 modelMappings条目必须包含 sourceModel、sourceEndpointFamily、targetSupportedModel 和 targetEndpointFamily"},
 		{"modelMappings 重复来源", w2WithField(w2APIKeyAccount("a", "g"), "modelMappings", []any{
-			map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "upstreamModel": "u1", "upstreamEndpointFamily": "responses"},
-			map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "upstreamModel": "u2", "upstreamEndpointFamily": "responses"},
+			map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "targetSupportedModel": "u1", "targetEndpointFamily": "responses"},
+			map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "targetSupportedModel": "u2", "targetEndpointFamily": "responses"},
 		}), "账户 modelMappings不能重复配置同一个 sourceModel 和 sourceEndpointFamily"},
 		{"未知账户字段", w2WithField(w2APIKeyAccount("a", "g"), "mystery", 1), "账户配置包含未知字段：mystery"},
 	}
@@ -518,6 +525,9 @@ func TestW2ImportConfirmExecutesPlan(t *testing.T) {
 		`"accounts":[{"ref":"a1","name":"导入账户","providerCode":"gpt","providerProtocolProfileId":"` + openAICompatibleProfileID + `",` +
 		`"type":"api_key","status":"active","groupName":"导入分组","proxyRef":"p1",` +
 		`"credentials":{"api_key":"sk-import-1","base_url":"https://api.openai.com/v1"},` +
+		// P2b2 §11.5：显式提交支持项使检查模型 gpt-4o-mini 是 exact 成员
+		//（registry gpt chat 默认集不含该名字，省略回填会让显式检查模型出集）。
+		`"supportedModels":["gpt-4o-mini","gpt-4.1"],` +
 		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}]},` +
 		`"options":{"createMissingGroups":true,"createMissingProxies":true,"skipDuplicates":true}}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/confirm", body)
@@ -606,7 +616,9 @@ func TestW2ImportMediaDomainPreservesPendingTest(t *testing.T) {
 	env := newTestEnv(t)
 	seedOpenAICompatibleProvider(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
-	body := `{"data":{"type":"` + accountImportProtocolType + `","version":1,"accounts":[{"ref":"video-import","name":"导入视频账户","providerCode":"gpt","providerProtocolProfileId":"` + openAICompatibleProfileID + `","type":"api_key","status":"active","groupName":"导入视频分组","credentials":{"api_key":"sk-import-video-1","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["video_create"]},"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["video_create","video_get","video_content","video_cancel"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"video_create","healthCheckModel":"gpt-4o-mini"}]},"options":{"createMissingGroups":true,"createMissingProxies":false,"skipDuplicates":true}}`
+	// P2b2 §11.5：gpt × video 在 registry 无默认具体名，媒体导入需显式提交
+	// supportedModels（含显式检查模型 gpt-4o-mini 作 exact 锚点）。
+	body := `{"data":{"type":"` + accountImportProtocolType + `","version":1,"accounts":[{"ref":"video-import","name":"导入视频账户","providerCode":"gpt","providerProtocolProfileId":"` + openAICompatibleProfileID + `","type":"api_key","status":"active","groupName":"导入视频分组","supportedModels":["gpt-4o-mini"],"credentials":{"api_key":"sk-import-video-1","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["video_create"]},"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["video_create","video_get","video_content","video_cancel"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"video_create","healthCheckModel":"gpt-4o-mini"}]},"options":{"createMissingGroups":true,"createMissingProxies":false,"skipDuplicates":true}}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/confirm", body)
 	if code != http.StatusOK {
 		t.Fatalf("媒体账户导入确认失败：%d %v", code, payload)

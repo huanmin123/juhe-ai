@@ -417,6 +417,7 @@ type chainFinalizationModelAccounting struct {
 	pricingModel           string
 	modelMappingApplied    bool
 	modelMappingSource     string
+	modelMatchMode         string
 	sourceEndpointFamily   string
 	upstreamEndpointFamily string
 }
@@ -442,6 +443,7 @@ func (u *chainFinalizationUsage) finalizationModelAccounting(account gatewayresp
 	accounting.upstreamModel = firstNonEmptyChainUsage(resolved.UpstreamModel, requestedModel)
 	accounting.modelMappingApplied = resolved.ModelMappingApplied
 	accounting.modelMappingSource = resolved.ModelMappingSource
+	accounting.modelMatchMode = resolved.ModelMatchMode
 	accounting.sourceEndpointFamily = firstNonEmptyChainUsage(resolved.SourceEndpointFamily, u.sourceEndpointFamily)
 	accounting.upstreamEndpointFamily = firstNonEmptyChainUsage(resolved.UpstreamEndpointFamily, u.sourceEndpointFamily)
 	return accounting
@@ -454,7 +456,12 @@ func (u *chainFinalizationUsage) resolveFinalizationPricingModel(providerCode, c
 	if upstreamModel == "" || !u.syncPricingAllowed || u.pricing == nil {
 		return ""
 	}
-	return u.pricing.ResolvePricingModel(providerCode, catalogSystemAccountID, upstreamModel)
+	facts := u.pricing.ResolvePricing(gatewayusage.PricingCostInput{
+		ProviderCode:    providerCode,
+		SystemAccountID: catalogSystemAccountID,
+		Model:           upstreamModel,
+	})
+	return facts.PricingModel
 }
 
 // finalizationAccountProviderOf 取账号视图的连接身份字段（Node
@@ -507,7 +514,6 @@ func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayres
 	accountVendorCode, providerProtocolProfileID := finalizationAccountProviderOf(input.Account)
 	providerCode := firstNonEmptyChainUsage(accountVendorCode, input.UsageContext.ProviderCode)
 	catalogSystemAccountID := chainCatalogSystemAccountID(input.Account, input.UsageContext.SystemAccountID)
-	pricingModel := u.resolveFinalizationPricingModel(providerCode, catalogSystemAccountID, accounting.upstreamModel)
 	modelMappingApplied := accounting.modelMappingApplied
 	record := gatewayusage.UsageRecordInput{
 		TraceID:         input.UsageContext.TraceID,
@@ -545,9 +551,9 @@ func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayres
 		Model:                          input.RequestedModel,
 		// 模型映射记账六字段（Node accountUsageModelAccounting 同源）。
 		UpstreamModel:          accounting.upstreamModel,
-		PricingModel:           pricingModel,
 		ModelMappingApplied:    &modelMappingApplied,
 		ModelMappingSource:     accounting.modelMappingSource,
+		ModelMatchMode:         accounting.modelMatchMode,
 		SourceEndpointFamily:   accounting.sourceEndpointFamily,
 		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
 		// 服务层级/推理档位直传 usage context（Node records.ts:333-335）。
@@ -608,16 +614,53 @@ func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayres
 		record.ResponseSnapshot = chainUsageRecordSnapshot(input.UsageContext.TrafficSource, gatewayFailureResponseSnapshotOf(input.ResponseSnapshot))
 	}
 	applyUsageAccountScope(&record, input.Account)
-	// 计价键对齐 Node usageCostCatalogModel：pricingModel ?? upstreamModel ??
-	// requestedModel；upstream_response_model 是上游响应观察事实，不是模型
-	// 映射、计费、路由或失败判定机制（docs/functions/上游响应模型不一致审计.md）。
-	costModel := firstNonEmptyChainUsage(pricingModel, accounting.upstreamModel, input.RequestedModel)
-	mediaPriced := false
-	mediaPricingInvalid := false
-	if u.pricing != nil && costModel != "" {
-		mediaPriced = u.pricing.HasMediaPricing(providerCode, catalogSystemAccountID, costModel)
-		mediaPricingInvalid = u.pricing.MediaPricingInvalid(providerCode, catalogSystemAccountID, costModel)
+	// 计价键对齐 Node usageCostCatalogModel：resolver 直接按出站名解析并内部
+	// 处理别名，最终规范名从 facts.PricingModel 落 PricingModel 字段；
+	// upstream_response_model 是上游响应观察事实，不是模型映射、计费、路由
+	// 或失败判定机制（docs/functions/上游响应模型不一致审计.md）。
+	costModel := firstNonEmptyChainUsage(accounting.upstreamModel, input.RequestedModel)
+	// 计价入参在归一化前先构造一次：resolver 同时回答“命中行是否统一媒体
+	// 模板/模板是否非法”（决定下方 legacy 秒/字符互斥清理），以及成本/缓存
+	// 成本/四级状态。清理真正改变了计费维度时再按最终记录字段重解析一次；
+	// 文本等常见路径只调用一次 resolver（行缓存保证不重复读目录）。
+	costInput := gatewayusage.PricingCostInput{
+		ProviderCode:    providerCode,
+		SystemAccountID: catalogSystemAccountID,
+		Model:           costModel,
+		// 计价档位对齐 Node resolveUsageServiceTiers 的 billedServiceTier
+		// （reported ?? effective ?? requested ?? default）：与 jobs 冻结
+		// 侧 serviceTierForWrite 同源，避免网关估算与快照档位价不一致。
+		ServiceTier:        firstNonEmptyChainUsage(input.Usage.ServiceTier, input.UsageContext.EffectiveServiceTier, input.UsageContext.RequestedServiceTier),
+		InputTokens:        input.Usage.InputTokens,
+		OutputTokens:       input.Usage.OutputTokens,
+		CacheReadTokens:    input.Usage.CacheReadTokens,
+		CacheWriteTokens:   input.Usage.CacheWriteTokens,
+		CacheWrite1hTokens: input.Usage.CacheWrite1hTokens,
+		ThinkingTokens:     input.Usage.ThinkingTokens,
+		InputImageTokens:   input.Usage.InputImageTokens,
+		OutputImageTokens:  input.Usage.OutputImageTokens,
+		InputAudioTokens:   input.Usage.InputAudioTokens,
+		OutputAudioTokens:  input.Usage.OutputAudioTokens,
+		OutputImageCount:   input.Usage.OutputImageCount,
+		// M1 同步音频计量维度（音频设计 §10）：tts_input_chars /
+		// audio_input_seconds 行项经同步定价目录估算。取值用已按
+		// mediaPricing/legacy 归一后的记录字段，避免旧口径双重计费。
+		TtsInputChars:      record.TtsInputChars,
+		AudioInputSeconds:  record.AudioInputSeconds,
+		OutputVideoSeconds: input.Usage.OutputVideoSeconds,
+		// 同步图片计量的档位与数量来源（设计 §7.3）：ResolutionTier
+		// 由请求 size 归桶，QuantitySource 区分上游 data[]/请求 n。
+		ResolutionTier: input.Usage.ResolutionTier,
+		QuantitySource: record.QuantitySource,
 	}
+	pricingFacts := gatewayusage.PricingFacts{}
+	pricingResolved := false
+	if u.pricing != nil && costModel != "" {
+		pricingFacts = u.pricing.ResolvePricing(costInput)
+		pricingResolved = true
+	}
+	mediaPriced := pricingFacts.HasMediaPricing
+	mediaPricingInvalid := pricingFacts.MediaPricingInvalid
 	// 统一媒体模板行才消费网关解析/估算秒数（TTS 音频/STT 上传音频）。legacy
 	// 行保持原口径，并且在持久化记录上同样收敛，避免 usagewriter 冻结路径
 	// 依据记录字段按旧秒价重算造成字符+秒或 token+秒双重计费：
@@ -626,7 +669,7 @@ func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayres
 	//   - 网关解析/字符估算秒数（gateway_parse/estimated）以及 minimax
 	//     audio_length 是统一模板新增量 → 清秒数、保留原字符/token 维度。
 	// 非法模板行按无价处理，但仍保留计量维度供审计（与异步 settlement 一致），
-	// 不执行 legacy 行的秒/字符互斥清理；成本分支随后显式落 0 + usage_missing。
+	// 不执行 legacy 行的秒/字符互斥清理；成本分支随后显式落 0。
 	if !mediaPriced && !mediaPricingInvalid {
 		record.QuantitySource = ""
 		if chainUsageLegacyAudioSecondsEligible(input) {
@@ -647,77 +690,44 @@ func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayres
 				record.UsageMissing = true
 			}
 		}
+		if u.pricing != nil && costModel != "" &&
+			((costInput.AudioInputSeconds != nil) != (record.AudioInputSeconds != nil) ||
+				(costInput.TtsInputChars != nil) != (record.TtsInputChars != nil)) {
+			costInput.AudioInputSeconds = record.AudioInputSeconds
+			costInput.TtsInputChars = record.TtsInputChars
+			costInput.QuantitySource = record.QuantitySource
+			pricingFacts = u.pricing.ResolvePricing(costInput)
+			pricingResolved = true
+		}
 	}
 	// 成本估算对齐 Node recordCompletedUpstreamAttempt 的“记录时同步估算”
 	// 语义：gate 由组合根表达（cacheDriver !== 'redis' ⇒
-	// SyncPricingAllowed=true，chain_compose.go 与 usageService 同源），gate
-	// 开启且计价模型名非空时按同步定价目录估算三成本字段；估算器对空模型/
-	// 无维度/目录未命中已内置守卫，返回 nil 一律保持 NULL（不写 0）。
-	// cost_breakdown_snapshot_json 快照列链路不在本步骤范围。
-	if u.syncPricingAllowed && u.pricing != nil {
-		if costModel != "" {
-			audioSeconds := record.AudioInputSeconds
-			quantitySource := record.QuantitySource
-			costInput := gatewayusage.PricingCostInput{
-				ProviderCode:    providerCode,
-				SystemAccountID: catalogSystemAccountID,
-				Model:           costModel,
-				// 计价档位对齐 Node resolveUsageServiceTiers 的 billedServiceTier
-				// （reported ?? effective ?? requested ?? default）：与 jobs 冻结
-				// 侧 serviceTierForWrite 同源，避免网关估算与快照档位价不一致。
-				ServiceTier:        firstNonEmptyChainUsage(input.Usage.ServiceTier, input.UsageContext.EffectiveServiceTier, input.UsageContext.RequestedServiceTier),
-				InputTokens:        input.Usage.InputTokens,
-				OutputTokens:       input.Usage.OutputTokens,
-				CacheReadTokens:    input.Usage.CacheReadTokens,
-				CacheWriteTokens:   input.Usage.CacheWriteTokens,
-				CacheWrite1hTokens: input.Usage.CacheWrite1hTokens,
-				ThinkingTokens:     input.Usage.ThinkingTokens,
-				InputImageTokens:   input.Usage.InputImageTokens,
-				OutputImageTokens:  input.Usage.OutputImageTokens,
-				InputAudioTokens:   input.Usage.InputAudioTokens,
-				OutputAudioTokens:  input.Usage.OutputAudioTokens,
-				OutputImageCount:   input.Usage.OutputImageCount,
-				// M1 同步音频计量维度（音频设计 §10）：tts_input_chars /
-				// audio_input_seconds 行项经同步定价目录估算。取值用已按
-				// mediaPricing/legacy 归一后的记录字段，避免旧口径双重计费。
-				TtsInputChars:      record.TtsInputChars,
-				AudioInputSeconds:  audioSeconds,
-				OutputVideoSeconds: input.Usage.OutputVideoSeconds,
-				// 同步图片计量的档位与数量来源（设计 §7.3）：ResolutionTier
-				// 由请求 size 归桶，QuantitySource 区分上游 data[]/请求 n。
-				ResolutionTier: input.Usage.ResolutionTier,
-				QuantitySource: quantitySource,
-			}
-			// 统一媒体音频行以秒数为唯一计费维度：只要拿到上游/解析/估算
-			// 秒数就清除 legacy 的 usage_missing；全缺才保留标记。
-			if mediaPriced && (gatewaymedia.IsSpeechPath(input.UsageContext.Endpoint) ||
-				gatewaymedia.IsTranscriptionPath(input.UsageContext.Endpoint) ||
-				record.AudioInputSeconds != nil || record.TtsInputChars != nil) {
-				record.UsageMissing = audioSeconds == nil || *audioSeconds <= 0
-			}
-			if mediaPricingInvalid {
-				// 非法 media_pricing_json：该行按无价处理（AC-016）——不调用
-				// legacy/静态估算，显式落 0 成本并标 usage_missing，避免
-				// cost_usd=NULL 或 0 被误读为免费价。
-				zero := 0.0
-				record.CostUsd = &zero
-				record.CacheReadCostUsd = nil
-				record.CacheWriteCostUsd = nil
-				record.UsageMissing = true
-			} else {
-				record.CostUsd = u.pricing.EstimateCost(costInput)
-				record.CacheReadCostUsd = u.pricing.EstimateCacheReadCost(costInput)
-				record.CacheWriteCostUsd = u.pricing.EstimateCacheWriteCost(costInput)
-				// 统一媒体行（有效模板）估算 nil = 计量缺失或档位/维度无法
-				// 结算；设计 §5.2/§7.1 要求显式 0 成本 + usage_missing，不能
-				// 留 NULL 被统计/额度误读为未完成估算。legacy 行保持原 NULL
-				// 口径（mediaPriced=false）。
-				if mediaPriced && record.CostUsd == nil {
-					zero := 0.0
-					record.CostUsd = &zero
-					record.UsageMissing = true
-				}
-			}
+	// SyncPricingAllowed=true，chain_compose.go 与 usageService 同源）。
+	// 唯一 resolver 一次给出成本、缓存成本与四级计价状态；未定价/目录故障由
+	// adapter 显式记 0，不再以 NULL 表达缺价。
+	if u.syncPricingAllowed && pricingResolved {
+		audioSeconds := record.AudioInputSeconds
+		// 统一媒体音频行以秒数为唯一计费维度：只要拿到上游/解析/估算
+		// 秒数就清除 legacy 的 usage_missing；全缺才保留标记。
+		if mediaPriced && (gatewaymedia.IsSpeechPath(input.UsageContext.Endpoint) ||
+			gatewaymedia.IsTranscriptionPath(input.UsageContext.Endpoint) ||
+			record.AudioInputSeconds != nil || record.TtsInputChars != nil) {
+			record.UsageMissing = audioSeconds == nil || *audioSeconds <= 0
+		}
+		record.CostUsd = pricingFacts.CostUsd
+		record.CacheReadCostUsd = pricingFacts.CacheReadCostUsd
+		record.CacheWriteCostUsd = pricingFacts.CacheWriteCostUsd
+		record.PricingStatus = pricingFacts.PricingStatus
+		record.PricingStatusReason = pricingFacts.PricingStatusReason
+		record.PricingModel = pricingFacts.PricingModel
+		// 非法 media_pricing_json 按 catalog_error 记 0：resolver 已给出 0
+		// 金额与状态，usage_missing 只表示计量缺失，故不在此置位。有效模板行
+		// 估算 nil = 计量缺失或档位/维度无法结算；设计 §5.2/§7.1 要求显式 0
+		// 成本 + usage_missing，不能留 NULL。legacy 行保持原 NULL 口径。
+		if !mediaPricingInvalid && mediaPriced && record.CostUsd == nil {
+			zero := 0.0
+			record.CostUsd = &zero
+			record.UsageMissing = true
 		}
 	}
 	stream := input.Stream
@@ -885,6 +895,7 @@ func (u *chainFinalizationUsage) RecordFailedUpstreamAttempt(input gatewayrespon
 		PricingModel:           pricingModel,
 		ModelMappingApplied:    &modelMappingApplied,
 		ModelMappingSource:     accounting.modelMappingSource,
+		ModelMatchMode:         accounting.modelMatchMode,
 		SourceEndpointFamily:   accounting.sourceEndpointFamily,
 		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
 		// 服务层级/推理档位直传 usage context（与成功路径 records.ts 同源）。
@@ -940,17 +951,23 @@ func usageModelAccountOf(account gatewaydispatch.AccountCandidate) gatewayusage.
 			ProfileID:       account.ProviderProtocolProfileID,
 		},
 	}
+	// 支持项投影（自定义模型与模型映射设计 §5.1/§6.4）：exact 与 prefix 带
+	// 星模式分组携带，记账解析与派发构造共享 §6.4 同一入口（精确直连优先于
+	// 映射，直连不误记 ModelMappingApplied）。
+	out.SupportedModels = append([]string(nil), account.SupportedModels...)
+	out.SupportedPatterns = append([]string(nil), account.SupportedPatterns...)
 	// 缓存侧映射行（Enabled bool / RuntimeSource *string）投影为运行态形状
-	// （Enabled *bool，nil 视为启用；与 gatewaydispatch candfilters.go 的
-	// resolveAccountModelMapping 适配同形）。
+	// （Enabled *bool，nil 视为启用；映射源与目标支持项的模式字段随行投影）。
 	if len(account.ModelMappings) > 0 {
 		out.ModelMappings = make([]gatewayopenai.AccountModelMapping, 0, len(account.ModelMappings))
 		for _, mapping := range account.ModelMappings {
 			enabled := mapping.Enabled
 			projected := gatewayopenai.AccountModelMapping{
 				SourceModel:            mapping.SourceModel,
+				SourceMatchMode:        mapping.SourceMatchMode,
 				SourceEndpointFamily:   mapping.SourceEndpointFamily,
 				UpstreamModel:          mapping.UpstreamModel,
+				UpstreamMatchMode:      mapping.UpstreamMatchMode,
 				UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
 				Enabled:                &enabled,
 			}

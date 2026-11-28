@@ -40,7 +40,6 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authz"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/businessauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckauth"
@@ -173,8 +172,6 @@ const groupsPGFixtureSchema = `
       ended_reason text,
       declined_at text,
       declined_by text,
-      returned_at text,
-      returned_by text,
       accepted_at text,
       accepted_by text,
       created_by text NOT NULL,
@@ -346,7 +343,7 @@ const groupsPGFixtureSchema = `
 
 // fixtureTablePattern 是夹具手写 seed/校验 SQL 的裸表名改写（与生产 PG 臂
 // s.table 的 juhe_business. 限定同形式）。同前缀族按长名优先排列。
-var fixtureTablePattern = regexp.MustCompile(`\b(FROM|INTO|UPDATE|JOIN)\s+(group_account_stats_dirty|group_authorization_settings|group_accounts|resource_authorization_sources|resource_authorization_grants|resource_authorizations|route_strategy_groups|route_strategies|super_group_members|system_accounts|system_sessions|system_settings|system_teams|account_supported_models|models|accounts|groups)\b`)
+var fixtureTablePattern = regexp.MustCompile(`\b(FROM|INTO|UPDATE|JOIN)\s+(group_account_stats_dirty|group_authorization_settings|group_accounts|resource_authorization_sources|resource_authorization_grants|resource_authorizations|route_strategy_groups|route_strategies|super_group_members|system_accounts|system_sessions|system_settings|system_teams|account_supported_models|account_entry_mappings|models|accounts|groups)\b`)
 
 // fixtureBind 把夹具手写 SQL 的 ? 占位符按序改写为 $n（与生产 Store.bind
 // 同一惯例；夹具 SQL 的字符串字面量不含 ?，计数不受字面量干扰）。
@@ -432,7 +429,6 @@ type testEnv struct {
 	sink   *recordingSink
 	inval  *recordingInvalidator
 	db     *sql.DB
-	authz  *authz.Store
 }
 
 func newTestEnv(t *testing.T) *testEnv {
@@ -456,16 +452,13 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	authzStore, err := authz.NewStore(db, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	k := kernel.New(kernel.Options{CompressionDisabled: true})
 	deps.MountAuth(k, "lax", false)
-	(&Deps{Store: store, Auth: deps, Sink: sink, Authz: authzStore}).Mount(k)
+	// 归还路由已随 revision 33 退役：groups 面不再需要 authz.Store 协作。
+	(&Deps{Store: store, Auth: deps, Sink: sink}).Mount(k)
 	server := httptest.NewServer(k.Handler())
 	t.Cleanup(server.Close)
-	return &testEnv{deps: deps, k: k, server: server, jar: map[string]string{}, sink: sink, inval: invalidator, db: db, authz: authzStore}
+	return &testEnv{deps: deps, k: k, server: server, jar: map[string]string{}, sink: sink, inval: invalidator, db: db}
 }
 
 func (e *testEnv) do(t *testing.T, method, path, body string) (int, map[string]any) {

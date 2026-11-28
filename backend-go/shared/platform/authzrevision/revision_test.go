@@ -102,3 +102,56 @@ func TestCredentialMaterialFingerprintsEmptyMaterial(t *testing.T) {
 		t.Fatal("single api_key must produce a pool fingerprint")
 	}
 }
+
+// TestSnapshotHashIncludesSupportIdentityAndMode 锁定 v2 指纹口径：支持项的
+// 上游 identity 与 match_mode、映射源的 match_mode 与目标支持项引用都必须
+// 参与哈希；数组顺序不影响结果。
+func TestSnapshotHashIncludesSupportIdentityAndMode(t *testing.T) {
+	base := Snapshot{
+		AccountID:       "acct-1",
+		SupportedModels: []SupportedModel{{UpstreamModel: "gpt-5.6-sol", MatchMode: "exact"}},
+		EntryMappings: []EntryMapping{{
+			SourceModel:            "client-sol",
+			SourceMatchMode:        "exact",
+			SourceEndpointFamily:   "chat",
+			TargetConnectionID:     "conn-1",
+			TargetSupportedModelID: "asm-1",
+			TargetEndpointFamily:   "chat",
+			Enabled:                true,
+		}},
+	}
+	baseHash, err := base.Hash(testSecret)
+	if err != nil {
+		t.Fatalf("base hash: %v", err)
+	}
+	reordered := base
+	reordered.SupportedModels = append([]SupportedModel(nil), base.SupportedModels...)
+	reordered.EntryMappings = append([]EntryMapping(nil), base.EntryMappings...)
+	reorderedHash, err := reordered.Hash(testSecret)
+	if err != nil {
+		t.Fatalf("reordered hash: %v", err)
+	}
+	if baseHash != reorderedHash {
+		t.Fatal("array copy with identical values must not change the fingerprint")
+	}
+
+	modeChanged := base
+	modeChanged.SupportedModels = []SupportedModel{{UpstreamModel: "gpt-5.6-sol", MatchMode: "prefix"}}
+	if hash, err := modeChanged.Hash(testSecret); err != nil || hash == baseHash {
+		t.Fatalf("support match_mode change must change the fingerprint: hash=%q err=%v", hash, err)
+	}
+
+	sourceModeChanged := base
+	sourceModeChanged.EntryMappings = []EntryMapping{base.EntryMappings[0]}
+	sourceModeChanged.EntryMappings[0].SourceMatchMode = "prefix"
+	if hash, err := sourceModeChanged.Hash(testSecret); err != nil || hash == baseHash {
+		t.Fatalf("mapping source match_mode change must change the fingerprint: hash=%q err=%v", hash, err)
+	}
+
+	targetChanged := base
+	targetChanged.EntryMappings = []EntryMapping{base.EntryMappings[0]}
+	targetChanged.EntryMappings[0].TargetSupportedModelID = "asm-2"
+	if hash, err := targetChanged.Hash(testSecret); err != nil || hash == baseHash {
+		t.Fatalf("mapping target support item change must change the fingerprint: hash=%q err=%v", hash, err)
+	}
+}

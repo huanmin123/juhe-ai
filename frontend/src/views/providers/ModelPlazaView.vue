@@ -1,25 +1,6 @@
 <template>
   <a-card class="page-card plaza-page-card responsive-page-card">
     <ResponsiveListToolbar :show-search="false" :show-reset="false" :refresh-loading="loading" @refresh="() => void reloadPlaza()">
-      <template #inline-filters>
-        <SystemPrincipalSelect
-          v-if="isManagementView"
-          :value="systemAccountFilter"
-          :accounts="systemAccounts"
-          :active-only="false"
-          :disabled="loading"
-          :filter-option="false"
-          :loading="systemAccountOptionsLoading"
-          :selected-principal="systemAccountFilterSelection"
-          class="plaza-owner-select"
-          placeholder="选择模型归属用户"
-          @update:value="handleSystemAccountUpdate"
-          @update:selected-principal="systemAccountFilterSelection = $event"
-          @change="handleSystemAccountFilterChange"
-          @dropdown-visible-change="handleSystemAccountOptionsDropdown"
-          @search="handleSystemAccountOptionsSearch"
-        />
-      </template>
       <template #actions>
         <span class="plaza-status-line">
           共 {{ plazaItems.length }} 个模型 · {{ plazaProviders.length }} 家供应商
@@ -50,7 +31,7 @@
 
     <div class="plaza-toolbar">
       <a-input-search v-model:value="keyword" allow-clear placeholder="搜索模型名称、用途或接口协议" class="plaza-search" />
-      <a-button type="primary" :disabled="loading" @click="openCreateModel">添加模型</a-button>
+      <a-button v-if="isManagementView" type="primary" :disabled="loading" @click="openCreateModel">添加模型</a-button>
     </div>
 
     <div class="plaza-content">
@@ -162,9 +143,8 @@
           <h3 class="model-drawer-model-name mono-cell">{{ record.model }}</h3>
           <button type="button" class="model-drawer-copy-btn" @click="copyModelId(record)">复制 ID</button>
         </div>
-        <div class="model-drawer-meta">
-          <span v-if="record.releaseDate">发布时间 {{ record.releaseDate }}</span>
-          <span v-if="isManagementView && record.systemAccountId">归属 {{ record.systemAccountId }}</span>
+        <div v-if="record.releaseDate" class="model-drawer-meta">
+          <span>发布时间 {{ record.releaseDate }}</span>
         </div>
         <section v-if="drawerPriceTable && (drawerPriceTable.rows.length || drawerPriceTable.note)" class="model-drawer-section">
           <h4 class="model-drawer-section-title">计费价格 <span v-if="drawerPriceTable.rows.length" class="model-drawer-section-unit">{{ drawerPriceTable.unitLabel }}</span></h4>
@@ -228,7 +208,7 @@
       cancel-text="取消"
       @ok="confirmProviderPicker"
     >
-      <p class="plaza-picker-hint">选择要在哪个供应商下创建个人模型：</p>
+      <p class="plaza-picker-hint">选择要在哪个供应商下创建模型：</p>
       <a-select
         v-model:value="pickerProviderCode"
         show-search
@@ -245,9 +225,6 @@
       :provider="formTargetProvider"
       :models="formTargetModels"
       :is-management-view="isManagementView"
-      :system-accounts="systemAccounts"
-      :system-account-filter="systemAccountFilter"
-      :system-account-filter-selection="systemAccountFilterSelection"
       @saved="handleFormSaved"
       @cancel="formModalOpen = false"
     />
@@ -256,7 +233,7 @@
 
 <script setup lang="ts">
 // 模型广场（模型广场页与供应商目录退役设计 §4）：用户 /my-models 与管理 /models 双路由
-// 挂载同一组件（viewScope 既有模式）。数据为进入页面一次聚合加载 + 归属/创建/删除后重载 +
+// 挂载同一组件（viewScope 既有模式；个人目录退役后用户面只读）。数据为进入页面一次聚合加载 + 创建/删除后重载 +
 // 编辑后就地替换 + 手动刷新，不做激活自动刷新与轮询（no-auto-data-refresh 门禁）。
 // 卡片/抽屉形态契约自 ProviderModelCatalogModal 迁移（该 modal 随本设计退役），仅增补供应商徽标
 // （providers 摘要查表）；内置来源徽标与默认检查徽标属内部机制，不在卡面/抽屉展示。
@@ -265,15 +242,13 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, 
 import { useRoute } from 'vue-router'
 
 import { api } from '@/api/client'
+import type { ProviderModelPlazaParams } from '@/api/domains/providers'
 import ProviderIcon from '@/components/ProviderIcon.vue'
 import ResponsiveListToolbar from '@/components/ResponsiveListToolbar.vue'
 import RowActions from '@/components/RowActions.vue'
-import SystemPrincipalSelect from '@/components/SystemPrincipalSelect.vue'
 import type { RowActionItem } from '@/components/rowActions'
 import { authState } from '@/composables/useAuth'
-import { useRemoteSystemAccountOptions } from '@/composables/useRemoteSystemAccountOptions'
 import { copyTextToClipboard } from '@/shared/clipboard'
-import type { PrincipalSelection } from '@/shared/principalLabelCache'
 import type { ProviderPlazaMeta, ProviderModelPricing } from '@/types/domain'
 import CustomModelFormModal from './CustomModelFormModal.vue'
 import type { CustomModelFormTargetProvider, ProviderModelFormSavedPayload } from './CustomModelFormModal.vue'
@@ -298,6 +273,7 @@ import {
 import { buildModelCategoryTabs } from './providerModelTableState'
 import {
   buildPlazaProvidersMap,
+  buildPlazaRowActions,
   buildPlazaVendorTabs,
   clampPlazaPage,
   filterPlazaModels,
@@ -316,8 +292,6 @@ const page = ref(1)
 const pageSize = ref(24)
 const record = ref<ProviderModelPricing | null>(null)
 const drawerPriceTable = computed(() => record.value ? modelPriceTable(record.value) : undefined)
-const systemAccountFilter = ref('')
-const systemAccountFilterSelection = ref<PrincipalSelection>()
 const formModalOpen = ref(false)
 const formTargetProvider = ref<CustomModelFormTargetProvider | null>(null)
 const providerPickerOpen = ref(false)
@@ -328,26 +302,6 @@ let drawerTriggerElement: HTMLElement | null = null
 let pageActive = true
 
 const isManagementView = computed(() => route.meta.viewScope === 'admin')
-
-const {
-  handleDropdown: handleSystemAccountOptionsDropdown,
-  handleSearch: handleSystemAccountOptionsSearch,
-  invalidate: invalidateSystemAccountOptions,
-  loading: systemAccountOptionsLoading,
-  resetSearch: resetSystemAccountOptionsSearch,
-  systemAccounts
-} = useRemoteSystemAccountOptions({
-  enabled: () => isManagementView.value,
-  errorMessage: '加载模型归属用户失败',
-  selectedIds: () => [systemAccountFilter.value],
-  onMissingSelectedIds: (ids) => {
-    if (!ids.includes(systemAccountFilter.value)) return
-    const fallback = currentUserPrincipalSelection()
-    systemAccountFilter.value = fallback?.id ?? ''
-    systemAccountFilterSelection.value = fallback
-    void reloadPlaza()
-  }
-})
 
 const plazaProvidersMap = computed(() => buildPlazaProvidersMap(plazaProviders.value))
 const vendorTabs = computed(() => buildPlazaVendorTabs(plazaProviders.value, plazaItems.value))
@@ -391,7 +345,6 @@ watch(() => route.query.providerCode, (value) => {
 })
 
 onMounted(() => {
-  ensureSystemAccountFilter()
   const routeProviderCode = typeof route.query.providerCode === 'string' ? route.query.providerCode.trim() : ''
   if (routeProviderCode) selectedVendor.value = routeProviderCode
   void reloadPlaza()
@@ -408,11 +361,6 @@ onActivated(() => {
 })
 watch(() => authState.revision.value, () => {
   resetPlazaPageState()
-  invalidateSystemAccountOptions()
-  systemAccountFilter.value = ''
-  systemAccountFilterSelection.value = undefined
-  systemAccounts.value = []
-  resetSystemAccountOptionsSearch()
   formModalOpen.value = false
   providerPickerOpen.value = false
 })
@@ -438,10 +386,10 @@ async function reloadPlaza() {
   }
 }
 
-function plazaQueryParams(): { viewScope?: 'admin'; systemAccountId?: string } | undefined {
-  if (!isManagementView.value) return undefined
-  const systemAccountId = systemAccountFilter.value.trim()
-  return systemAccountId ? { viewScope: 'admin', systemAccountId } : { viewScope: 'admin' }
+function plazaQueryParams(): ProviderModelPlazaParams | undefined {
+  // 个人目录退役后管理员与用户读同一平台目录；管理面只带 viewScope 以放开
+  // disabled 供应商与草稿行的管理面可见性。
+  return isManagementView.value ? { viewScope: 'admin' } : undefined
 }
 
 function plazaRequestSignature(): string {
@@ -451,8 +399,7 @@ function plazaRequestSignature(): string {
     authState.revision.value,
     viewer?.id ?? 'anonymous',
     viewer?.role ?? 'anonymous',
-    query?.viewScope ?? 'self',
-    query?.systemAccountId ?? ''
+    query?.viewScope ?? 'self'
   ])
 }
 
@@ -477,27 +424,6 @@ function resetPlazaPageState(): void {
   plazaProviders.value = []
   plazaItems.value = []
   record.value = null
-}
-
-function ensureSystemAccountFilter(): void {
-  if (!isManagementView.value || systemAccountFilter.value.trim()) return
-  const currentUser = currentUserPrincipalSelection()
-  systemAccountFilter.value = currentUser?.id ?? ''
-  systemAccountFilterSelection.value = currentUser
-}
-
-function currentUserPrincipalSelection(): PrincipalSelection | undefined {
-  const user = authState.currentUser.value
-  if (!user?.id || !user.displayName?.trim()) return undefined
-  return { id: user.id, name: user.displayName.trim(), kind: 'system_account' }
-}
-
-function handleSystemAccountUpdate(value: string | string[] | undefined): void {
-  systemAccountFilter.value = typeof value === 'string' ? value : ''
-}
-
-function handleSystemAccountFilterChange(): void {
-  void reloadPlaza()
 }
 
 function selectVendor(code: string): void {
@@ -578,14 +504,9 @@ function modelCapabilityLine(record: ProviderModelPricing): string {
   return modalities.size ? Array.from(modalities).join(' · ') : '-'
 }
 
-function rowActions(record: ProviderModelPricing): RowActionItem[] {  if (loading.value) return []
-  const actions: RowActionItem[] = []
-  if (!canMutateModel(record)) return actions
-  actions.push({ key: 'edit', label: record.scope === 'built_in' ? '编辑配置' : '编辑', icon: 'edit', tone: 'info' })
-  if (record.scope !== 'built_in') {
-    actions.push({ key: 'delete', label: '删除', icon: 'delete', danger: true })
-  }
-  return actions
+function rowActions(record: ProviderModelPricing): RowActionItem[] {
+  if (loading.value) return []
+  return buildPlazaRowActions(record, { isManagementView: isManagementView.value })
 }
 
 function handleModelAction(key: string, record: ProviderModelPricing) {
@@ -598,13 +519,6 @@ function handleModelAction(key: string, record: ProviderModelPricing) {
     // 删除确认与 409 绑定 guard 错误透出由 CustomModelFormModal.deleteCustomModel 自含。
     void formModalRef.value?.deleteCustomModel(record)
   }
-}
-
-function canMutateModel(record: ProviderModelPricing): boolean {
-  if (!record.id) return false
-  if (record.scope === 'built_in') return isManagementView.value
-  if (isManagementView.value) return true
-  return record.systemAccountId === authState.currentUser.value?.id
 }
 
 function openModelDrawer(item: ProviderModelPricing, trigger: EventTarget | null): void {
@@ -651,7 +565,7 @@ function hasCardMeta(item: ProviderModelPricing): boolean {
 }
 
 function modelRowKey(record: ProviderModelPricing): string {
-  return record.id || [record.providerCode, record.scope, record.systemAccountId ?? '', record.model].join(':')
+  return record.id || [record.providerCode, record.scope, record.model].join(':')
 }
 
 function extractModelErrorMessage(error: unknown, fallback: string): string {
@@ -750,10 +664,6 @@ function extractModelErrorMessage(error: unknown, fallback: string): string {
 
 .plaza-search {
   width: 320px;
-}
-
-.plaza-owner-select {
-  width: 260px;
 }
 
 .plaza-content {
@@ -1190,10 +1100,6 @@ function extractModelErrorMessage(error: unknown, fallback: string): string {
   }
 
   .plaza-search {
-    width: 100%;
-  }
-
-  .plaza-owner-select {
     width: 100%;
   }
 

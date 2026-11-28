@@ -27,8 +27,8 @@ vi.mock('@/api/client', () => {
       myAccounts: ns(['options']),
       modelChecks: ns(['accountOptions', 'options', 'active', 'run', 'runStream', 'stop', 'list', 'detail', 'qualityPolicy', 'saveQualityPolicy', 'qualitySchedules', 'saveQualitySchedule', 'patchQualitySchedule', 'deleteQualitySchedule', 'questionBankTest']),
       myModelChecks: ns(['accountOptions', 'options', 'active', 'run', 'runStream', 'stop', 'list', 'detail', 'qualityPolicy', 'saveQualityPolicy', 'qualitySchedules', 'saveQualitySchedule', 'patchQualitySchedule', 'deleteQualitySchedule', 'questionBankTest']),
-      groups: ns(['listPage', 'detail', 'editBasicDetail', 'options', 'routeStrategyOptions', 'create', 'update', 'returnAuthorization', 'delete']),
-      myGroups: ns(['listPage', 'detail', 'editBasicDetail', 'options', 'routeStrategyOptions', 'create', 'update', 'returnAuthorization', 'delete']),
+      groups: ns(['listPage', 'detail', 'editBasicDetail', 'options', 'routeStrategyOptions', 'create', 'update', 'delete']),
+      myGroups: ns(['listPage', 'detail', 'editBasicDetail', 'options', 'routeStrategyOptions', 'create', 'update', 'delete']),
       usageRecords: ns(['list']),
       myUsageRecords: ns(['list']),
       operationLogs: ns(['list', 'detail']),
@@ -103,7 +103,6 @@ const scopes: ScopeSpec[] = [
       routeStrategyOptions: { args: [{}] },
       create: { args: [{ name: 'g' }, undefined], selfArgs: [{ name: 'g' }] },
       update: { args: ['id-1', { name: 'g2' }, undefined], selfArgs: ['id-1', { name: 'g2' }] },
-      returnAuthorization: { args: ['id-1', undefined], selfArgs: ['id-1'], managementRejects: true },
       delete: { args: ['id-1', undefined], selfArgs: ['id-1'] }
     }
   },

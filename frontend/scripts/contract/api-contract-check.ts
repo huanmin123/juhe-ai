@@ -1450,6 +1450,8 @@ interface AllowlistEntry {
 }
 
 function normalizeGoTemplateForMatch(template: string): string {
+  // Go's terminal {name...} pattern matches the remainder of the path.
+  template = template.replace(/\{[^{}\/]+\.\.\.\}$/, '')
   return template.replace(/\{[^{/}]+\}/g, '{p}')
 }
 

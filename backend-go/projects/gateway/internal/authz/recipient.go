@@ -1,9 +1,10 @@
-// Receiver-side lifecycle: claim (accept), decline and return, plus the
+// Receiver-side lifecycle: claim (accept) and decline, plus the
 // team/personal aggregate transitions those actions trigger. The simplified
 // send-and-claim model has no revision checkpoints: claiming an account
 // authorization provisions the instance and binds it into one of the
 // grantee's own groups in the same transaction; claiming a group
-// authorization takes effect immediately.
+// authorization takes effect immediately. 归还（return）已随 revision 33
+// 退役：接收方终止使用走停用（§5.3）。
 package authz
 
 import (
@@ -115,7 +116,7 @@ func (s *Store) ClaimSource(ctx context.Context, actorID, sourceID string, input
 		return nil, failf("授权不存在")
 	}
 	if grant.Status == StatusPaused {
-		return nil, failCode("state_conflict", "授权已暂停，请等待授权方恢复后再领取")
+		return nil, failCode("state_conflict", "授权已停用，请等待授权方启用后再领取")
 	}
 	if source.Status != StatusPending {
 		return nil, failCode("state_conflict", "该来源当前不可领取")
@@ -212,7 +213,7 @@ func (s *Store) ClaimSource(ctx context.Context, actorID, sourceID string, input
 	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_sources")+`
 		SET status = 'active', accepted_at = ?, accepted_by = ?,
 			activated_at = COALESCE(activated_at, ?),
-			declined_at = NULL, declined_by = NULL, returned_at = NULL, returned_by = NULL,
+			declined_at = NULL, declined_by = NULL,
 			ended_at = NULL, ended_reason = NULL, updated_at = ?
 		WHERE id = ? AND status = 'pending'`), now, actorID, now, now, source.ID); err != nil {
 		return nil, err
@@ -266,7 +267,7 @@ func (s *Store) ChangeSourceGroup(ctx context.Context, actorID, sourceID, target
 		return nil, failCode("state_conflict", "分组授权没有绑定分组，无需换绑")
 	}
 	if grant.Status == StatusPaused {
-		return nil, failCode("state_conflict", "授权已暂停，请等待授权方恢复后再换绑分组")
+		return nil, failCode("state_conflict", "授权已停用，请等待授权方启用后再换绑分组")
 	}
 	if source.Status != StatusActive {
 		return nil, failCode("state_conflict", "该来源当前不可换绑分组")
@@ -323,7 +324,7 @@ func (s *Store) revokeSourceForResourceChange(ctx context.Context, tx *sql.Tx, s
 	if grant.GranteeType == "system_account" {
 		if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_grants")+`
 			SET status = 'revoked', ended_at = ?, ended_reason = 'resource_changed', updated_at = ?
-			WHERE id = ? AND status NOT IN ('revoked','returned','declined','expired')`), now, now, grant.ID); err != nil {
+			WHERE id = ? AND status NOT IN ('revoked','declined','expired')`), now, now, grant.ID); err != nil {
 			return err
 		}
 	}
@@ -345,7 +346,6 @@ func (s *Store) syncInstanceFromSource(ctx context.Context, tx *sql.Tx, instance
 			capability_domain = COALESCE(src.capability_domain, 'chat'),
 			background_probe_enabled = COALESCE(src.background_probe_enabled, 1),
 			temporary_unavailable_continuous_probe_enabled = COALESCE(src.temporary_unavailable_continuous_probe_enabled, 0),
-			health_check_model = COALESCE(src.health_check_model, ''),
 			health_check_endpoint_mode = COALESCE(src.health_check_endpoint_mode, ''),
 			status = 'active', schedulable = 1, updated_at = ?
 		FROM `+s.table("accounts")+` src
@@ -390,7 +390,7 @@ func (s *Store) updatePersonalGrantAggregate(ctx context.Context, tx *sql.Tx, gr
 	_, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_grants")+`
 		SET status = ?, ended_at = COALESCE(NULLIF(?, ''), ?), ended_reason = COALESCE(NULLIF(?, ''), 'all_sources_ended'),
 			updated_at = ?
-		WHERE id = ? AND status NOT IN ('revoked','returned','declined','expired')`),
+		WHERE id = ? AND status NOT IN ('revoked','declined','expired')`),
 		status, endedAt, now, endedReason, now, grantID)
 	return err
 }
@@ -559,58 +559,147 @@ func (s *Store) DeclineSource(ctx context.Context, actorID, sourceID, now string
 	return nil
 }
 
-// ReturnSourceForGrantee is the compatibility bridge used by the
-// account/group return endpoints.
-func (s *Store) ReturnSourceForGrantee(ctx context.Context, sourceID, actorID string) error {
-	return s.ReturnSource(ctx, actorID, sourceID, formatTime(s.now().UTC()))
-}
+// 归还动作已随 revision 33 退役（授权发送与领取设计 §5.4）：接收方终止使用
+// 只有「停用」一条路径（§5.3，可逆）；授权方终止对方使用用「回收」。
 
-// ReturnSource returns a claimed source; bindings are disabled only if the
-// runtime actually becomes terminal.
-func (s *Store) ReturnSource(ctx context.Context, actorID, sourceID, now string) error {
+// PauseSource 停用接收方自己的授权（runtime 级，授权发送与领取设计 §5.3，
+// revision 33 核心动作）：仅接收方本人、仅 runtime `active` 可停用（其余
+// `state_conflict`）。同事务写 runtime 行 `grantee_paused_at` 标记并重算投影
+// ——步骤 0（§3.2）把标记落地后，重算恒推 `paused`，路由摘除 / 账户解绑
+// 联动（applyRuntimeRouteDisengagement）随之自动触发。来源状态不变（§3.1）。
+func (s *Store) PauseSource(ctx context.Context, actorID, sourceID, now string) (*SourceLifecycleResult, error) {
 	ctx = ensureCtx(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	defer tx.Rollback()
+	source, runtime, _, err := s.loadRuntimeForSourceAccept(ctx, tx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	if runtime.GranteeID != actorID {
+		return nil, failf("授权不存在")
+	}
+	if runtime.Status != StatusActive {
+		return nil, failCode("state_conflict", "只有生效中的授权可以停用")
+	}
+	result, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorizations")+`
+		SET grantee_paused_at = ?, updated_at = ?
+		WHERE id = ? AND grantee_paused_at IS NULL`), now, now, runtime.ID)
+	if err != nil {
+		return nil, err
+	}
+	if affected, _ := result.RowsAffected(); affected != 1 {
+		return nil, failCode("state_conflict", "只有生效中的授权可以停用")
+	}
+	// 标记已落地，重算经步骤 0 恒推 paused 并触发路由摘除/账户解绑联动。
+	recomputed, err := s.recomputeRuntime(ctx, tx, runtime.ID, actorID, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.invalidateGovernance(ctx, invalidationReasonUpdated)
+	return &SourceLifecycleResult{SourceID: source.ID, Status: recomputed.Status}, nil
+}
+
+// ResumeSource 启用接收方停用中的授权（runtime 级，§5.3）：仅接收方本人、
+// 仅 `grantee_paused_at` 非空的 runtime（否则 `state_conflict`）。同事务清空
+// 标记并重算：分组授权直接恢复（路由绑定不自动还原，接收方需要时在路由
+// 策略页重绑）；账户授权两臂——存在 group_accounts 绑定行（不看 enabled，
+// 存量未解绑形状）时请求体必须为空（带 targetGroupId 拒 `state_conflict`），
+// 无绑定行时 `targetGroupId` 必填（缺省 `target_group_required`，校验口径与
+// 领取一致：接收方自己的启用普通分组），复用 ensureAccountAuthorizationInstance
+// + syncInstanceFromSource + bindInstanceToGranteeGroup 写入绑定（与 grant 级
+// applyResumeRebind 尾段同构，粒度是给定 runtime 而非 grant 的第一个 source）。
+func (s *Store) ResumeSource(ctx context.Context, actorID, sourceID, targetGroupID, now string) (*SourceLifecycleResult, error) {
+	ctx = ensureCtx(ctx)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
 	}
 	defer tx.Rollback()
 	source, runtime, grant, err := s.loadRuntimeForSourceAccept(ctx, tx, sourceID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if runtime.GranteeID != actorID {
-		return failf("授权不存在")
+		return nil, failf("授权不存在")
 	}
-	returnable := source.Status == StatusActive ||
-		(grant.Status == StatusPaused && source.Status == StatusPending)
-	if !returnable {
-		return failCode("state_conflict", "该来源当前不可归还")
+	if runtime.GranteePausedAt == "" {
+		return nil, failCode("state_conflict", "只有接收方停用中的授权可以启用")
 	}
-	result, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_sources")+`
-		SET status = 'returned', returned_at = ?, returned_by = ?, ended_at = ?,
-			ended_reason = 'source_returned', updated_at = ?
-		WHERE id = ? AND status IN ('pending','active')`), now, actorID, now, now, source.ID)
+	// 终态优先（§3.2 步骤 0）：回收/到期/删除后的 runtime 不可逆，停用标记
+	// 被终态遮蔽，不得再走启用（否则清标记为空洞操作且响应状态误导）。
+	if isTerminalStatus(runtime.Status) {
+		return nil, failCode("state_conflict", "授权已结束，不能启用")
+	}
+	target := strings.TrimSpace(targetGroupID)
+	instanceID := ""
+	bound := false
+	if grant.ResourceType == "account" {
+		var bindingCount int
+		if err := tx.QueryRowContext(ctx, s.bind(`SELECT count(*) FROM `+s.table("group_accounts")+`
+			WHERE account_authorization_id = ?`), runtime.ID).Scan(&bindingCount); err != nil {
+			return nil, err
+		}
+		if bindingCount > 0 {
+			if target != "" {
+				return nil, failCode("state_conflict", "授权仍有绑定分组，启用请求体必须为空")
+			}
+		} else {
+			if target == "" {
+				return nil, failCode("target_group_required", "请选择启用后绑入的分组")
+			}
+			provision := authorizedInstanceProvision{
+				RuntimeAuthorizationID: runtime.ID,
+				SourceAccountID:        grant.ResourceID,
+				OwnerID:                grant.OwnerID,
+				GranteeID:              runtime.GranteeID,
+				TargetGroupID:          &target,
+			}
+			instance, err := s.ensureAccountAuthorizationInstance(ctx, tx, provision, parseTimeOrNow(now), now)
+			if err != nil {
+				return nil, err
+			}
+			if instance == nil || instance.id == "" {
+				return nil, failCode("source_unavailable", "来源账户不可用，无法完成启用重绑")
+			}
+			if err := s.syncInstanceFromSource(ctx, tx, instance.id, grant.ResourceID, now); err != nil {
+				return nil, err
+			}
+			if _, err := s.bindInstanceToGranteeGroup(ctx, tx, instance, provision, now); err != nil {
+				return nil, err
+			}
+			instanceID = instance.id
+			bound = true
+		}
+	}
+	// 分组授权忽略请求体：直接清标记重算，路由绑定不自动还原（§5.3）。
+	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorizations")+`
+		SET grantee_paused_at = NULL, updated_at = ?
+		WHERE id = ? AND grantee_paused_at IS NOT NULL`), now, runtime.ID); err != nil {
+		return nil, err
+	}
+	recomputed, err := s.recomputeRuntime(ctx, tx, runtime.ID, actorID, now)
 	if err != nil {
-		return err
-	}
-	if affected, _ := result.RowsAffected(); affected != 1 {
-		return &Conflict{}
-	}
-	if grant.GranteeType == "system_account" {
-		if err := s.updatePersonalGrantAggregate(ctx, tx, grant.ID, actorID, now); err != nil {
-			return err
-		}
-	} else {
-		if err := s.recomputeTeamGrantAggregate(ctx, tx, grant, actorID, now); err != nil {
-			return err
-		}
-	}
-	if _, err := s.recomputeRuntime(ctx, tx, runtime.ID, actorID, now); err != nil {
-		return err
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return nil, err
 	}
 	s.invalidateGovernance(ctx, invalidationReasonUpdated)
-	return nil
+	return &SourceLifecycleResult{SourceID: source.ID, Status: recomputed.Status, InstanceID: instanceID, Bound: bound}, nil
+}
+
+// SourceLifecycleResult is the pause/resume source response（§5.3）：与
+// accept/change-group 的返回形态对齐；status 是重算后的 runtime 投影
+// （父 grant 仍停用时 resume 返回 paused，前端以刷新后的列表为准）。
+type SourceLifecycleResult struct {
+	SourceID   string `json:"sourceId"`
+	Status     string `json:"status"`
+	InstanceID string `json:"instanceId,omitempty"`
+	Bound      bool   `json:"bound"`
 }

@@ -42,8 +42,12 @@ func (d *w1bCapabilityDriver) GatewayRequestCapabilityMismatchReason(req *gatewa
 	return d.fakeDriver.GatewayRequestCapabilityMismatchReason(req, accounts)
 }
 
-// (a) 混合候选（直接命中/映射命中/无 supportedModels/映射后模型被拒/模型
-// 不匹配）→ Skipped 明细逐账户正确，计数语义不变。
+// (a) 混合候选（直接命中/映射命中/无 supportedModels/映射目标名非法/模型
+// 不匹配）→ Skipped 明细逐账户正确，计数语义不变。新数据模型下映射目标经
+// 复合外键锁定本账户支持项，旧「映射产出 ∉ 支持集即拒
+// （ModelSkipReasonUnsupportedMapping）」分支不再产生；等价的拒绝形态改为
+// 映射目标名非法（§6.3 解析产物不合法 → 该行不合格），按 model_not_matched
+// 记因。
 func TestW1bModelFilterSkippedDetails(t *testing.T) {
 	accounts := []AccountCandidate{
 		{ID: "direct", SupportedModels: []string{"gpt-test"}},
@@ -60,7 +64,7 @@ func TestW1bModelFilterSkippedDetails(t *testing.T) {
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				SourceModel:            "gpt-test",
 				SourceEndpointFamily:   gatewayrouting.EndpointFamilyChatCompletions,
-				UpstreamModel:          "blocked-model",
+				UpstreamModel:          "blocked model",
 				UpstreamEndpointFamily: gatewayrouting.EndpointFamilyChatCompletions,
 				Enabled:                true,
 			}}},
@@ -75,7 +79,7 @@ func TestW1bModelFilterSkippedDetails(t *testing.T) {
 	}
 	want := []AccountSkip{
 		{AccountID: "no-constraint", Reason: ModelSkipReasonUnsupportedConstraint},
-		{AccountID: "mapping-blocked", Reason: ModelSkipReasonUnsupportedMapping},
+		{AccountID: "mapping-blocked", Reason: ModelSkipReasonModelNotMatched},
 		{AccountID: "mismatch", Reason: ModelSkipReasonModelNotMatched},
 	}
 	if !reflect.DeepEqual(result.Skipped, want) {
@@ -567,5 +571,53 @@ func TestW1bTerminalDispatchDecisionNoCandidateCompleted(t *testing.T) {
 		if _, present := metadata[absent]; present {
 			t.Fatalf("completed summary must omit %s: %#v", absent, metadata)
 		}
+	}
+}
+
+// 纯通配集合（只有 prefix 支持项、无 exact 锚点）属 §5.3/§8 数据异常：不产
+// 出候选，按 unsupported_model_constraint 记因，不按「接受任意模型」处理。
+func TestW1bModelFilterPureWildcardAccountRejected(t *testing.T) {
+	accounts := []AccountCandidate{{ID: "wildcard-only", SupportedPatterns: []string{"wan3.0-*"}}}
+	result := FilterGatewayAccountsByRequestedModel(accounts, "wan3.0-video", gatewayrouting.EndpointFamilyChatCompletions)
+	if len(result.Accounts) != 0 || result.SkippedCount != 1 || result.InvalidModelConstraintCount != 1 {
+		t.Fatalf("result = %#v, want invalid constraint rejection", result)
+	}
+	if len(result.Skipped) != 1 || result.Skipped[0].Reason != ModelSkipReasonUnsupportedConstraint {
+		t.Fatalf("skipped = %#v, want %s", result.Skipped, ModelSkipReasonUnsupportedConstraint)
+	}
+}
+
+// exact 锚点 + prefix 支持项：请求命中 prefix 声明 → §6.4 直连命中 rank 0。
+func TestW1bModelFilterPrefixDirectHit(t *testing.T) {
+	accounts := []AccountCandidate{{ID: "prefix-direct", SupportedModels: []string{"seedance-1.0"}, SupportedPatterns: []string{"wan3.0-*"}}}
+	result := FilterGatewayAccountsByRequestedModel(accounts, "wan3.0-video", gatewayrouting.EndpointFamilyChatCompletions)
+	if len(result.Accounts) != 1 || result.DirectMatchedCount != 1 {
+		t.Fatalf("result = %#v, want prefix direct hit", result)
+	}
+	if result.SkippedCount != 0 || len(result.Skipped) != 0 {
+		t.Fatalf("skipped = %#v, want empty", result.Skipped)
+	}
+}
+
+// prefix 映射（通配→通配替换）命中 → rank 0，UpstreamModel 为替换后的具体
+// 出站名。
+func TestW1bModelFilterPrefixMappingHit(t *testing.T) {
+	accounts := []AccountCandidate{{ID: "prefix-mapping", SupportedModels: []string{"seedance-1.0"},
+		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
+			SourceModel:            "company-*",
+			SourceMatchMode:        "prefix",
+			SourceEndpointFamily:   gatewayrouting.EndpointFamilyChatCompletions,
+			UpstreamModel:          "wan3.0-*",
+			UpstreamMatchMode:      "prefix",
+			UpstreamEndpointFamily: gatewayrouting.EndpointFamilyChatCompletions,
+			Enabled:                true,
+		}}}}
+	result := FilterGatewayAccountsByRequestedModel(accounts, "company-video", gatewayrouting.EndpointFamilyChatCompletions)
+	if len(result.Accounts) != 1 || result.MappingMatchedCount != 1 {
+		t.Fatalf("result = %#v, want prefix mapping hit", result)
+	}
+	mapping := resolveAccountModelMapping(accounts[0], "company-video", gatewayrouting.EndpointFamilyChatCompletions)
+	if mapping == nil || mapping.UpstreamModel != "wan3.0-video" || mapping.TargetMatchMode != "prefix" {
+		t.Fatalf("mapping = %#v, want substituted outbound wan3.0-video", mapping)
 	}
 }

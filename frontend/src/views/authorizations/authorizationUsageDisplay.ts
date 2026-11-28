@@ -29,6 +29,14 @@ export function teamDisplayName(row: Pick<AuthorizationUserUsageRow, 'teamNames'
   return row.teamNames?.filter(Boolean).join('、') ?? ''
 }
 
+// 授权来源标识：team=团队授权成员使用（列内显示来源团队名），manual=别人
+// 直接授权给个人（列内显示「直接授权」标签），无授权投影时为空。
+export function authorizationSourceTag(row: Pick<AuthorizationUserUsageRow, 'authorizationSource'>): { text: string; color: string } | null {
+  return row.authorizationSource === 'manual'
+    ? { text: '直接授权', color: 'orange' }
+    : null
+}
+
 export function createAuthorizationUsageShowTotal(itemLabel: string) {
   return (
     total: number,

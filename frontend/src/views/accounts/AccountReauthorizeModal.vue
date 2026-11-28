@@ -4,6 +4,7 @@
     :title="`重新授权 ${providerName} OAuth`"
     width="760px"
     :confirm-loading="saving"
+    :ok-button-props="{ disabled: reauthorizeBlocked }"
     ok-text="更新授权"
     cancel-text="取消"
     @ok="$emit('save')"
@@ -33,20 +34,40 @@
       >
         <template #credentials>
           <template v-if="providerKind === 'gemini'">
+            <a-alert
+              v-if="connectorFieldsError"
+              class="form-alert"
+              type="error"
+              show-icon
+              message="连接器凭据规则加载失败"
+              :description="connectorFieldsErrorMessage"
+            >
+              <template #action>
+                <a-button size="small" @click="retryConnectorFields">重试</a-button>
+              </template>
+            </a-alert>
+            <a-alert
+              v-else-if="connectorFieldsUnavailable"
+              class="form-alert"
+              type="warning"
+              show-icon
+              message="连接器凭据规则不可用"
+              description="未找到当前账户的连接器，无法确定凭据字段的必填规则与可选值"
+            />
             <a-form-item label="OAuth 类型">
               <a-segmented v-model:value="form.oauthType" :options="geminiOAuthTypeOptions" block />
             </a-form-item>
             <a-form-item v-if="geminiSupportsTierId" label="额度层级">
               <a-select v-model:value="form.tierId" :options="geminiTierOptions" />
             </a-form-item>
-            <a-form-item v-if="geminiSupportsProjectId" label="GCP Project ID">
-              <a-input v-model:value="form.projectId" placeholder="可选，留空由后端自动探测" />
+            <a-form-item v-if="geminiSupportsProjectId" label="GCP Project ID" :required="geminiProjectIdRequired">
+              <a-input v-model:value="form.projectId" :placeholder="geminiProjectIdRequired ? '必填，用于 Code Assist / Google One 请求' : '可选，留空由后端自动探测'" />
             </a-form-item>
             <template v-if="geminiRequiresClientCredentials && form.oauthMode !== 'access_token'">
-              <a-form-item label="Client ID" required>
+              <a-form-item label="Client ID" :required="clientIDRequired">
                 <a-input v-model:value="form.googleClientId" autocomplete="off" placeholder="Google OAuth Client ID" />
               </a-form-item>
-              <a-form-item label="Client Secret" required>
+              <a-form-item label="Client Secret" :required="clientSecretRequired">
                 <a-input-password v-model:value="form.googleClientSecret" autocomplete="off" placeholder="Google OAuth Client Secret" />
               </a-form-item>
             </template>
@@ -66,9 +87,17 @@
 <script setup lang="ts">
 import { computed, watch } from 'vue'
 import type { AccountListItem, OAuthAuthURLResult } from '@/types/domain'
+import { extractApiErrorMessage } from '@/shared/apiError'
 import AccountOAuthAuthorizePanel from './AccountOAuthAuthorizePanel.vue'
 import type { AccountOAuthAuthorizeForm } from './accountFormTypes'
 import { managedOAuthProviderKind } from './accountProviderCapabilities'
+import {
+  connectorCredentialDefaultValue,
+  connectorCredentialField,
+  connectorCredentialFieldRequired,
+  connectorCredentialOptions
+} from './accountConnectorCredentialFields'
+import { useConnectorCredentialFields } from './useConnectorCredentialFields'
 
 const open = defineModel<boolean>('open', { required: true })
 
@@ -110,35 +139,67 @@ const oauthModeOptions = computed(() => {
 })
 
 const geminiOAuthTypes = [
-  { label: 'Code Assist', value: 'code_assist' as const, requiresClientCredentials: false, supportsProjectId: true, supportsTierId: true },
-  { label: 'Google One', value: 'google_one' as const, requiresClientCredentials: false, supportsProjectId: true, supportsTierId: true },
-  { label: 'AI Studio', value: 'ai_studio' as const, requiresClientCredentials: true, supportsProjectId: true, supportsTierId: true }
+  { label: 'Code Assist', value: 'code_assist' as const },
+  { label: 'Google One', value: 'google_one' as const },
+  { label: 'AI Studio', value: 'ai_studio' as const }
 ]
-const selectedGeminiOAuthType = computed(() => geminiOAuthTypes.find((item) => item.value === props.form.oauthType))
 const geminiOAuthTypeOptions = geminiOAuthTypes.map(({ label, value }) => ({ label, value }))
-const geminiRequiresClientCredentials = computed(() => selectedGeminiOAuthType.value?.requiresClientCredentials ?? false)
-const geminiSupportsProjectId = computed(() => selectedGeminiOAuthType.value?.supportsProjectId ?? true)
-const geminiSupportsTierId = computed(() => selectedGeminiOAuthType.value?.supportsTierId ?? true)
-const geminiTierOptionsByOAuthType = {
-  ai_studio: [
-    { label: 'AI Studio Free', value: 'aistudio_free' },
-    { label: 'AI Studio Paid', value: 'aistudio_paid' }
-  ],
-  code_assist: [
-    { label: 'GCP Standard', value: 'gcp_standard' },
-    { label: 'GCP Enterprise', value: 'gcp_enterprise' }
-  ],
-  google_one: [
-    { label: 'Google One Free', value: 'google_one_free' },
-    { label: 'Google AI Pro', value: 'google_ai_pro' },
-    { label: 'Google AI Ultra', value: 'google_ai_ultra' }
-  ]
-}
-const geminiTierOptions = computed(() => geminiTierOptionsByOAuthType[props.form.oauthType])
 
-watch(() => props.form.oauthType, () => {
+// 凭据字段条件（project 必填、tier 枚举、ai_studio client 凭据）只读
+// connector-options 投影，与创建向导共用同一判定。
+const connectorIdentity = () => ({
+  vendorCode: props.account?.providerCode ?? '',
+  accountType: props.account?.type ?? 'google_oauth',
+  oauthType: props.form.oauthType,
+  profileId: props.account?.providerProtocolProfileId ?? ''
+})
+const { fields: connectorFields, loaded: connectorFieldsLoaded, loading: connectorFieldsLoading, error: connectorFieldsError, retry: retryConnectorFields } = useConnectorCredentialFields({
+  domain: () => props.account?.capabilityDomain ?? 'chat',
+  enabled: () => providerKind.value === 'gemini',
+  identityKey: () => [
+    props.account?.id ?? '',
+    props.form.oauthType,
+    props.account?.providerProtocolProfileId ?? ''
+  ].join('\n'),
+  identity: connectorIdentity
+})
+const connectorFieldsErrorMessage = computed(() => (
+  connectorFieldsError.value
+    ? extractApiErrorMessage(connectorFieldsError.value, '连接器凭据规则加载失败')
+    : ''
+))
+const connectorFieldsUnavailable = computed(() => (
+  providerKind.value === 'gemini'
+  && !connectorFieldsLoading.value
+  && !connectorFieldsLoaded.value
+  && !connectorFieldsError.value
+))
+const reauthorizeBlocked = computed(() => (
+  providerKind.value === 'gemini' && !connectorFieldsLoaded.value
+))
+const clientIDField = computed(() => connectorCredentialField(connectorFields.value, 'client_id'))
+const clientSecretField = computed(() => connectorCredentialField(connectorFields.value, 'client_secret'))
+const projectIDField = computed(() => connectorCredentialField(connectorFields.value, 'project_id'))
+const tierIDField = computed(() => connectorCredentialField(connectorFields.value, 'tier_id'))
+const credentialContext = computed<Record<string, string>>(() => ({
+  oauthType: props.form.oauthType,
+  oauthMode: props.form.oauthMode
+}))
+const geminiRequiresClientCredentials = computed(() => Boolean(clientIDField.value || clientSecretField.value))
+const geminiSupportsProjectId = computed(() => Boolean(projectIDField.value))
+const geminiSupportsTierId = computed(() => Boolean(tierIDField.value))
+const clientIDRequired = computed(() => connectorCredentialFieldRequired(clientIDField.value, credentialContext.value))
+const clientSecretRequired = computed(() => connectorCredentialFieldRequired(clientSecretField.value, credentialContext.value))
+const geminiProjectIdRequired = computed(() => connectorCredentialFieldRequired(projectIDField.value, credentialContext.value))
+const geminiTierOptions = computed(() => connectorCredentialOptions(tierIDField.value).map((option) => ({
+  label: option.label,
+  value: option.value
+})))
+
+watch([open, () => props.form.oauthType, connectorFields], () => {
+  if (!open.value || !connectorFieldsLoaded.value) return
   if (!geminiTierOptions.value.some((option) => option.value === props.form.tierId)) {
-    props.form.tierId = geminiTierOptions.value[0]?.value ?? ''
+    props.form.tierId = connectorCredentialDefaultValue(tierIDField.value)
   }
 })
 

@@ -510,12 +510,8 @@ func TestW9EModelPriorityHelpers(t *testing.T) {
 	if CompareGatewayAccountModelPriority(left, right, priority) >= 0 {
 		t.Fatal("a 应排在 b 前")
 	}
-	if !isMappingAllowedBySupportedModels("m", []string{"m", "n"}) || isMappingAllowedBySupportedModels("x", []string{"m"}) || isMappingAllowedBySupportedModels("m", nil) {
-		t.Fatal("isMappingAllowedBySupportedModels 契约不符")
-	}
-	if resolveGatewayAccountModelMatch("m", []string{"m"}) != true || resolveGatewayAccountModelMatch("", []string{"m"}) || resolveGatewayAccountModelMatch("z", []string{"m"}) {
-		t.Fatal("resolveGatewayAccountModelMatch 契约不符")
-	}
+	// 计划 P3 等价组删除：旧 isMappingAllowedBySupportedModels /
+	// resolveGatewayAccountModelMatch 契约断言已随 §6.4 解析唯一路径移除。
 	var nilAccount *UpstreamAccount
 	if nilAccount.runtimeAccount() != nil {
 		t.Fatal("nil 账户投影应为 nil")

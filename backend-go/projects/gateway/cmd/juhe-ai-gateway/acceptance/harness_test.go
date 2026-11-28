@@ -681,3 +681,13 @@ func dataString(payload map[string]any, key string) string {
 	text, _ := nested[key].(string)
 	return text
 }
+
+// acceptanceExactModels 生成管理 API 创建载荷的 v2 支持项对象数组（P5 起
+// supportedModels 只接受 {model, matchMode}，验收夹具不再发送字符串数组）。
+func acceptanceExactModels(models ...string) []any {
+	items := make([]any, 0, len(models))
+	for _, model := range models {
+		items = append(items, map[string]any{"model": model, "matchMode": "exact"})
+	}
+	return items
+}

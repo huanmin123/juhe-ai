@@ -366,9 +366,9 @@ func TestW1RDerefStringPtrRenderSchedulingPolicy(t *testing.T) {
 	}
 }
 
-// TestW1RLocalEndpointFamily 表驱动覆盖端点族推导：OpenAI / Anthropic /
-// Gemini 各族、查询串剥离、v1 前缀剥离、无斜杠补齐与方法守卫。
-func TestW1RLocalEndpointFamily(t *testing.T) {
+// TestW1RRequestEndpointFamily 表驱动覆盖端点族推导：OpenAI / Anthropic /
+// Gemini / 五域独立族、查询串剥离、v1 前缀剥离、无斜杠补齐与方法守卫。
+func TestW1RRequestEndpointFamily(t *testing.T) {
 	cases := []struct {
 		name string
 		view gatewayrouting.RequestView
@@ -380,18 +380,24 @@ func TestW1RLocalEndpointFamily(t *testing.T) {
 		{"anthropic messages POST", gatewayrouting.RequestView{Method: "POST", Path: "/v1/messages"}, "messages"},
 		{"anthropic messages 方法小写", gatewayrouting.RequestView{Method: "post", OriginalURL: "/v1/messages"}, "messages"},
 		{"anthropic messages GET 拒绝", gatewayrouting.RequestView{Method: "GET", Path: "/v1/messages"}, ""},
+		{"images 生成", gatewayrouting.RequestView{Method: "POST", OriginalURL: "/v1/images/generations"}, "images"},
+		{"images 编辑", gatewayrouting.RequestView{Method: "POST", Path: "/v1/images/edits"}, "images"},
+		{"embeddings 精确路径", gatewayrouting.RequestView{Method: "POST", Path: "/v1/embeddings"}, "embeddings"},
+		{"embeddings multimodal 透传子路径不归族", gatewayrouting.RequestView{Method: "POST", Path: "/v1/embeddings/multimodal"}, ""},
+		{"rerank 精确路径", gatewayrouting.RequestView{Method: "POST", Path: "/v1/rerank"}, "rerank"},
+		{"媒体族 override 优先", gatewayrouting.RequestView{Method: "POST", Path: "/v1/video/generations", EndpointFamilyOverride: "video_generation"}, "video_generation"},
 		{"gemini generateContent", gatewayrouting.RequestView{Method: "POST", OriginalURL: "/v1beta/models/gemini-pro:generateContent?x=1"}, "generate_content"},
 		{"gemini streamGenerateContent", gatewayrouting.RequestView{Method: "POST", Path: "/v1beta/models/m:streamGenerateContent"}, "stream_generate_content"},
 		{"gemini countTokens", gatewayrouting.RequestView{Method: "POST", Path: "/v1beta/models/m:countTokens"}, "count_tokens"},
 		{"gemini embedContent", gatewayrouting.RequestView{Method: "POST", Path: "/v1beta/models/m:embedContent"}, "embed_content"},
 		{"gemini 裸 models 路径拒绝", gatewayrouting.RequestView{Method: "POST", Path: "/v1beta/models"}, ""},
-		{"无前导斜杠补齐", gatewayrouting.RequestView{OriginalURL: "chat/completions"}, "chat_completions"},
+		{"v1 前缀无前导斜杠仍命中", gatewayrouting.RequestView{OriginalURL: "v1/chat/completions"}, "chat_completions"},
 		{"非 v1 前缀的 messages 拒绝", gatewayrouting.RequestView{Method: "POST", Path: "/v2/messages"}, ""},
 		{"未知路径为空", gatewayrouting.RequestView{Method: "POST", Path: "/v1/whatever"}, ""},
 	}
 	for _, item := range cases {
-		if got := localEndpointFamily(item.view); got != item.want {
-			t.Errorf("%s: localEndpointFamily = %q, want %q", item.name, got, item.want)
+		if got := item.view.RequestEndpointFamily(); got != item.want {
+			t.Errorf("%s: RequestEndpointFamily = %q, want %q", item.name, got, item.want)
 		}
 	}
 }
@@ -488,7 +494,7 @@ func TestW1RChainRoutingCacheBridgesRuntimeCache(t *testing.T) {
 	}
 
 	route, err := bridge.ResolveCachedProviderModelRouteAsync(ctx, gatewayrouting.ProviderModelRouteInput{
-		Model: "gpt-test", SystemAccountID: fixture.systemAccount, IncludeUnpriced: true,
+		Model: "gpt-test", IncludeUnpriced: true,
 	})
 	if err != nil {
 		t.Fatalf("模型路由读取: %v", err)
@@ -497,7 +503,7 @@ func TestW1RChainRoutingCacheBridgesRuntimeCache(t *testing.T) {
 		t.Errorf("模型路由 = %+v, want matched gpt-test", route)
 	}
 	missingRoute, err := bridge.ResolveCachedProviderModelRouteAsync(ctx, gatewayrouting.ProviderModelRouteInput{
-		Model: "unknown-model", SystemAccountID: fixture.systemAccount, IncludeUnpriced: true,
+		Model: "unknown-model", IncludeUnpriced: true,
 	})
 	if err != nil {
 		t.Fatalf("缺失模型路由读取: %v", err)

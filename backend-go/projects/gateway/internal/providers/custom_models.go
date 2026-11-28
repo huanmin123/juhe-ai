@@ -1,8 +1,8 @@
 // custom_models.go owns the custom model write domain over the models 单表
-// （供应商与上游协议面重构设计 §3；scope='global'（system_account_id NULL）与
-// 'personal'（=owner）行承自定义模型）："自定义模型"= custom_provider_models
-// 的直迁，写路径落 public_model/upstream_model（同值写入，Builtin 行默认
-// public=upstream 的同款默认）/vendor_code/status/supported_endpoint_modes_json。
+// （供应商与上游协议面重构设计 §3；scope='global' 行承自定义模型，"自定义
+// 模型"= custom_provider_models 的直迁）：写路径落
+// public_model/upstream_model（同值写入，Builtin 行默认 public=upstream 的
+// 同款默认）/vendor_code/status/supported_endpoint_modes_json。
 // 旧 `mode`（text/image/audio/video 四值 UI 分类）与
 // supported_api_protocols_json 无物理列：读取按 UI 分类逆映射派生（见
 // deriveCustomUIMode / DeriveLegacyModeAndProtocols），写入经
@@ -14,7 +14,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -31,7 +30,6 @@ type customProviderModelRecord struct {
 	ProviderCode                string
 	Model                       string
 	Scope                       string
-	SystemAccountID             *string
 	Status                      string
 	CatalogVisible              bool
 	Mode                        *string
@@ -79,7 +77,6 @@ type customProviderModelUpsertInput struct {
 	ProviderCode                string
 	Model                       string
 	Scope                       string
-	SystemAccountID             string
 	Status                      string
 	Mode                        *string
 	SupportedAPIProtocols       []string
@@ -119,7 +116,6 @@ type customProviderModelMutationRecord struct {
 	ProviderCode    string
 	Model           string
 	Scope           string
-	SystemAccountID *string
 	Status          string
 	CatalogVisible  bool
 	ShutdownDate    *string
@@ -136,7 +132,7 @@ type customModelPatchOutcome struct {
 // customProviderModelColumns 是 models 单表 custom 全行读投影（旧
 // provider_code/model 形状经别名保留，supported_endpoint_modes_json 承
 // mode+protocols 物理来源）。
-const customProviderModelColumns = `id, COALESCE(vendor_code, '') AS provider_code, public_model AS model, scope, system_account_id, status, catalog_visible,
+const customProviderModelColumns = `id, COALESCE(vendor_code, '') AS provider_code, public_model AS model, scope, status, catalog_visible,
 	supported_endpoint_modes_json, supported_service_tiers_json,
 	supported_reasoning_efforts_json, supported_tools_by_protocol_json, input_modalities_json, output_modalities_json, default_reasoning_effort,
 	release_date, shutdown_date, context_window_tokens, max_input_tokens, max_output_tokens,
@@ -145,20 +141,13 @@ const customProviderModelColumns = `id, COALESCE(vendor_code, '') AS provider_co
 	output_usd_per_image, media_pricing_json, currency, pricing_notes, capability_notes, notes,
 	created_by, updated_by, created_at, updated_at`
 
-// findCustomProviderModelByID ports findCustomProviderModelByIdAsync; a
-// non-empty ownerSystemAccountID adds the personal-owner predicate.
-func (s *Store) findCustomProviderModelByID(ctx context.Context, id, ownerSystemAccountID string) (*customProviderModelRecord, error) {
-	owner := strings.TrimSpace(ownerSystemAccountID)
-	ownerPredicate := ""
-	args := []any{id}
-	if owner != "" {
-		ownerPredicate = " AND scope = 'personal' AND system_account_id = ?"
-		args = append(args, owner)
-	}
+// findCustomProviderModelByID ports findCustomProviderModelByIdAsync over the
+// builtin/global 目录行；personal 退役后不再有属主谓词。
+func (s *Store) findCustomProviderModelByID(ctx context.Context, id string) (*customProviderModelRecord, error) {
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT `+customProviderModelColumns+`
 		FROM `+s.table("models")+`
-		WHERE id = ?`+ownerPredicate+`
-		LIMIT 1`), args...)
+		WHERE id = ?
+		LIMIT 1`), id)
 	if err != nil {
 		return nil, err
 	}
@@ -174,25 +163,13 @@ func (s *Store) findCustomProviderModelByID(ctx context.Context, id, ownerSystem
 }
 
 // findCustomProviderModelByScope ports findCustomProviderModelByScopeAsync
-// （身份键 (COALESCE(vendor_code,”), scope, COALESCE(system_account_id,”),
-// upstream_model) 的等值读法）.
-func (s *Store) findCustomProviderModelByScope(ctx context.Context, providerCode, scope, systemAccountID, model string) (*customProviderModelRecord, error) {
-	query := ""
-	var args []any
-	if scope == catalogScopeGlobal {
-		query = `SELECT ` + customProviderModelColumns + `
-			FROM ` + s.table("models") + `
-			WHERE vendor_code = ? AND scope = 'global' AND system_account_id IS NULL AND upstream_model = ?
-			LIMIT 1`
-		args = []any{providerCode, model}
-	} else {
-		query = `SELECT ` + customProviderModelColumns + `
-			FROM ` + s.table("models") + `
-			WHERE vendor_code = ? AND scope = 'personal' AND system_account_id = ? AND upstream_model = ?
-			LIMIT 1`
-		args = []any{providerCode, systemAccountID, model}
-	}
-	rows, err := s.db.QueryContext(ctx, s.bind(query), args...)
+// （身份键 (COALESCE(vendor_code,"), scope, upstream_model) 的等值读法）：
+// 自定义模型只存在于 scope='global'。
+func (s *Store) findCustomProviderModelByScope(ctx context.Context, providerCode, model string) (*customProviderModelRecord, error) {
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT `+customProviderModelColumns+`
+		FROM `+s.table("models")+`
+		WHERE vendor_code = ? AND scope = 'global' AND upstream_model = ?
+		LIMIT 1`), providerCode, model)
 	if err != nil {
 		return nil, err
 	}
@@ -365,8 +342,7 @@ func mediaPricingProtocolFamily(kind mediapricing.Kind, protocols []string) stri
 
 func scanCustomProviderModelRecord(scan func(...any) error) (*customProviderModelRecord, error) {
 	var (
-		record          customProviderModelRecord
-		systemAccountID sql.NullString
+		record     customProviderModelRecord
 		// models.catalog_visible 在 PostgreSQL 为 boolean、SQLite 为 integer，
 		// 扫描目标用 NullBool 同时兼容两种驱动。
 		catalogVisible                sql.NullBool
@@ -391,7 +367,7 @@ func scanCustomProviderModelRecord(scan func(...any) error) (*customProviderMode
 		notes                         sql.NullString
 		updatedBy                     sql.NullString
 	)
-	if err := scan(&record.ID, &record.ProviderCode, &record.Model, &record.Scope, &systemAccountID, &record.Status,
+	if err := scan(&record.ID, &record.ProviderCode, &record.Model, &record.Scope, &record.Status,
 		&catalogVisible, &endpointModes, &tiers, &efforts, &toolsByProtocol, &inputModalities, &outputModalities, &defaultEffort,
 		&releaseDate, &shutdownDate, &contextWindow, &maxInput, &maxOutput,
 		&inputUsd, &outputUsd, &cachedInput, &cacheWrite, &cacheWrite1h, &cacheStorage, &tierPrices,
@@ -400,7 +376,6 @@ func scanCustomProviderModelRecord(scan func(...any) error) (*customProviderMode
 		&record.CreatedBy, &updatedBy, &record.CreatedAt, &record.UpdatedAt); err != nil {
 		return nil, err
 	}
-	record.SystemAccountID = nullPtrString(systemAccountID)
 	record.CatalogVisible = catalogVisible.Bool && catalogVisible.Valid
 	// 旧 mode（四值 UI 分类）/ supportedApiProtocols 无物理列：由
 	// supported_endpoint_modes_json 逆映射派生。
@@ -548,8 +523,9 @@ func (s *Store) existsVisibleBuiltInCatalogModel(ctx context.Context, providerCo
 }
 
 // upsertCustomProviderModel ports upsertCustomProviderModelAsync over the
-// models 单表（identity 唯一索引 (COALESCE(vendor_code,”), scope,
-// COALESCE(system_account_id,”), upstream_model)；id 保留旧 ON CONFLICT 门）。
+// models 单表（identity 唯一索引 (COALESCE(vendor_code,"), scope,
+// upstream_model)；id 保留旧 ON CONFLICT 门）。personal 退役后写入恒为
+// scope='global'，不再落属主列。
 // The returned error messages are verbatim repository texts; the route renders
 // them as 400 bodies.
 func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProviderModelUpsertInput) (*customProviderModelRecord, error) {
@@ -561,23 +537,7 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 	if err != nil {
 		return nil, err
 	}
-	scope := catalogScopePersonal
-	if input.Scope == catalogScopeGlobal {
-		scope = catalogScopeGlobal
-	}
-	systemAccountID := ""
-	if scope == catalogScopeGlobal {
-		systemAccountID = ""
-	} else {
-		candidate := input.SystemAccountID
-		if candidate == "" {
-			candidate = input.ActorSystemAccountID
-		}
-		systemAccountID, err = requiredCustomText(candidate, "个人模型必须归属系统账户")
-		if err != nil {
-			return nil, err
-		}
-	}
+	scope := catalogScopeGlobal
 	status := input.Status
 	if status == "" {
 		status = "active"
@@ -585,9 +545,9 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 	now := s.nowUTC().Format("2006-01-02T15:04:05.000Z07:00")
 	var existing *customProviderModelRecord
 	if input.ID != "" {
-		existing, err = s.findCustomProviderModelByID(ctx, input.ID, "")
+		existing, err = s.findCustomProviderModelByID(ctx, input.ID)
 	} else {
-		existing, err = s.findCustomProviderModelByScope(ctx, providerCode, scope, systemAccountID, model)
+		existing, err = s.findCustomProviderModelByScope(ctx, providerCode, model)
 	}
 	if err != nil {
 		return nil, err
@@ -641,7 +601,7 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 		createdAt = existing.CreatedAt
 	}
 	args := []any{
-		id, providerCode, model, model, scope, nullableTextValue(systemAccountID), status, s.boolValue(true),
+		id, providerCode, model, model, scope, status, s.boolValue(true),
 		s.boolValue(input.CachedInputUsdPer1M != nil),
 		mustJSON(endpointModes),
 		mustJSON(capabilities.supportedServiceTiers), mustJSON(capabilities.supportedReasoningEfforts),
@@ -662,7 +622,7 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 		createdBy, input.ActorSystemAccountID, createdAt, now,
 	}
 	_, err = s.db.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("models")+` (
-		id, vendor_code, public_model, upstream_model, scope, system_account_id, status, catalog_visible,
+		id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,
 		supports_prompt_caching, supported_endpoint_modes_json, supported_service_tiers_json,
 		supported_reasoning_efforts_json, supported_tools_by_protocol_json, input_modalities_json, output_modalities_json, default_reasoning_effort,
 		release_date, shutdown_date, context_window_tokens, max_input_tokens, max_output_tokens,
@@ -671,13 +631,12 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 		output_usd_per_image, media_pricing_json, currency, pricing_notes, capability_notes, notes,
 		created_by, updated_by, created_at, updated_at
 	)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT(id) DO UPDATE SET
 		vendor_code = excluded.vendor_code,
 		public_model = excluded.public_model,
 		upstream_model = excluded.upstream_model,
 		scope = excluded.scope,
-		system_account_id = excluded.system_account_id,
 		status = excluded.status,
 		catalog_visible = excluded.catalog_visible,
 		supports_prompt_caching = excluded.supports_prompt_caching,
@@ -714,7 +673,7 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 	if err != nil {
 		return nil, err
 	}
-	saved, err := s.findCustomProviderModelByID(ctx, id, "")
+	saved, err := s.findCustomProviderModelByID(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -728,7 +687,7 @@ func (s *Store) upsertCustomProviderModel(ctx context.Context, input customProvi
 // optimistic-concurrency UPDATE guarded by updated_at plus the in-transaction
 // default-reference cleanup. fields carries the submitted patch keys.
 func (s *Store) patchCustomProviderModel(ctx context.Context, current *customProviderModelRecord, next customProviderModelUpsertInput,
-	fields []string, expectedUpdatedAt, ownerSystemAccountID string, cleanup *defaultReferenceCleanupInput) (*customModelPatchOutcome, error) {
+	fields []string, expectedUpdatedAt string, cleanup *defaultReferenceCleanupInput) (*customModelPatchOutcome, error) {
 	// 契约 2026-09-30（docs/functions/自定义模型与模型映射设计.md 第 4 节）：
 	// 改名（提交了与现名不同的非空 model）撞同供应商运行时可见内置模型时拒绝；
 	// 名字未变（含 HTTP patch 不携带 model 键的零值）不查询，正常编辑不受影响。
@@ -754,12 +713,6 @@ func (s *Store) patchCustomProviderModel(ctx context.Context, current *customPro
 	updatedAt := nextCustomModelUpdatedAt(current.UpdatedAt, s.nowUTC())
 	writeParams := append([]any{}, params...)
 	writeParams = append(writeParams, next.ActorSystemAccountID, updatedAt, current.ID, expectedUpdatedAt)
-	owner := strings.TrimSpace(ownerSystemAccountID)
-	ownerPredicate := ""
-	if owner != "" {
-		ownerPredicate = " AND scope = 'personal' AND system_account_id = ?"
-		writeParams = append(writeParams, owner)
-	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -767,7 +720,7 @@ func (s *Store) patchCustomProviderModel(ctx context.Context, current *customPro
 	defer func() { _ = tx.Rollback() }()
 	update := s.bind(`UPDATE ` + s.table("models") + `
 		SET ` + strings.Join(assignments, ", ") + `, updated_by = ?, updated_at = ?
-		WHERE id = ? AND updated_at = ?` + ownerPredicate)
+		WHERE id = ? AND updated_at = ?`)
 	result, err := tx.ExecContext(ctx, update, writeParams...)
 	if err != nil {
 		return nil, err
@@ -799,46 +752,20 @@ func (s *Store) patchCustomProviderModel(ctx context.Context, current *customPro
 }
 
 // deleteCustomProviderModel ports deleteCustomProviderModelAsync: the
-// owner-guarded delete plus the in-transaction default-reference cleanup.
-func (s *Store) deleteCustomProviderModel(ctx context.Context, id, ownerSystemAccountID string, cleanup *defaultReferenceCleanupInput) (bool, error) {
-	owner := strings.TrimSpace(ownerSystemAccountID)
-	ownerPredicate := ""
-	args := []any{id}
-	if owner != "" {
-		ownerPredicate = " AND scope = 'personal' AND system_account_id = ?"
-		args = append(args, owner)
-	}
+// transactional default-reference cleanup. 自定义模型与模型映射设计 §11.3
+// （revision 37 改造后）：删除只移除 models 行，
+// 不再清理 account_supported_models/account_entry_mappings 旧列悬挂引用——
+// 支持项经 catalog_model_id ON DELETE SET NULL 引用目录行、映射目标指向支持项
+// 行，现行 schema 没有任何历史表以 models.id 外键引用目录行（用量/审计存
+// model/upstream_model 文本），历史引用守卫在现行表结构下无命中、不阻断删除。
+func (s *Store) deleteCustomProviderModel(ctx context.Context, id string, cleanup *defaultReferenceCleanupInput) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	// 死账户悬挂引用清理（BUG-0336，外键口径对齐）：account_supported_models
-	// 的 model_id 外键为 RESTRICT，不区分引用账户是否存活；绑定守卫只统计活
-	// 账户（活引用在 handler 以 409 语义拒绝），软删/缺失账户的悬挂引用行会让
-	// DELETE models 以 23503 兜底成 500（2026-10-22 重建回迁的软删账户数据首次
-	// 暴露）。删除前在同事务先清 entry_mappings（复合外键指向 supported_models，
-	// 先解引用再删被引用行；source_model 为模型名文本键，同口径一并清理），
-	// 再清 supported_models；NOT EXISTS 同时覆盖软删账户与孤儿行。
-	deadRefSQL := `DELETE FROM %s WHERE %s AND NOT EXISTS (
-		SELECT 1 FROM ` + s.table("accounts") + ` accounts
-		WHERE accounts.id = %s AND accounts.deleted_at IS NULL)`
-	deadRefStatements := []struct {
-		table     string
-		predicate string
-		identity  string
-	}{
-		{table: s.table("account_entry_mappings"), predicate: "target_model_id = ?", identity: "account_entry_mappings.account_id"},
-		{table: s.table("account_entry_mappings"), predicate: "source_model = (SELECT upstream_model FROM " + s.table("models") + " WHERE id = ?)", identity: "account_entry_mappings.account_id"},
-		{table: s.table("account_supported_models"), predicate: "model_id = ?", identity: "account_supported_models.account_id"},
-	}
-	for _, statement := range deadRefStatements {
-		if _, err := tx.ExecContext(ctx, s.bind(fmt.Sprintf(deadRefSQL, statement.table, statement.predicate, statement.identity)), id); err != nil {
-			return false, err
-		}
-	}
 	result, err := tx.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("models")+`
-		WHERE id = ?`+ownerPredicate), args...)
+		WHERE id = ?`), id)
 	if err != nil {
 		return false, err
 	}
@@ -855,129 +782,6 @@ func (s *Store) deleteCustomProviderModel(ctx context.Context, id, ownerSystemAc
 		return false, err
 	}
 	return changes > 0, nil
-}
-
-// customProviderModelBindingSummary mirrors CustomProviderModelAccountBindingSummary.
-type customProviderModelBindingSummary struct {
-	SupportedModelAccountCount  int64
-	MappingSourceAccountCount   int64
-	MappingUpstreamAccountCount int64
-	TotalAccountCount           int64
-}
-
-// customProviderModelBindings ports customProviderModelAccountBindingSummaryAsync
-// over the target relation shapes：支持模型关系 (account_id, model_id) 直接引用
-// models.id；入口映射 account_entry_mappings 以 source_model（public name）与
-// target_model_id 计两个映射向（旧 account_model_mappings 的
-// source_model/upstream_model 双列随表退役）。
-func (s *Store) customProviderModelBindings(ctx context.Context, providerCode, model, scope, systemAccountID string) (*customProviderModelBindingSummary, error) {
-	providerCode, err := requiredCustomText(providerCode, "供应商代码不能为空")
-	if err != nil {
-		return nil, err
-	}
-	model, err = requiredCustomText(model, "模型 ID 不能为空")
-	if err != nil {
-		return nil, err
-	}
-	ownerPredicate := ""
-	ownerArgs := []any{}
-	if scope != catalogScopeGlobal {
-		owner, err := requiredCustomText(systemAccountID, "个人模型必须归属系统账户")
-		if err != nil {
-			return nil, err
-		}
-		ownerPredicate = " AND accounts.system_account_id = ?"
-		ownerArgs = []any{owner}
-	}
-	accounts := s.table("accounts")
-	supportedModels := s.table("account_supported_models")
-	entryMappings := s.table("account_entry_mappings")
-	supportedModelSQL := `SELECT account_supported_models.account_id
-		FROM ` + supportedModels + ` account_supported_models
-		INNER JOIN ` + accounts + ` accounts
-			ON accounts.id = account_supported_models.account_id
-			AND accounts.deleted_at IS NULL
-		WHERE account_supported_models.model_id = ?
-		` + ownerPredicate
-	mappingSourceSQL := `SELECT account_entry_mappings.account_id
-		FROM ` + entryMappings + ` account_entry_mappings
-		INNER JOIN ` + accounts + ` accounts
-			ON accounts.id = account_entry_mappings.account_id
-			AND accounts.deleted_at IS NULL
-		WHERE account_entry_mappings.source_model = ?
-		` + ownerPredicate
-	mappingUpstreamSQL := `SELECT account_entry_mappings.account_id
-		FROM ` + entryMappings + ` account_entry_mappings
-		INNER JOIN ` + accounts + ` accounts
-			ON accounts.id = account_entry_mappings.account_id
-			AND accounts.deleted_at IS NULL
-		WHERE account_entry_mappings.target_model_id = ?
-		` + ownerPredicate
-
-	// 支持模型关系按 models.id 计数：身份键定位当前行的物理 id（行缺失时
-	// 三个计数恒 0，守卫语义保持“无绑定可删”）。
-	modelID := ""
-	idQuery := `SELECT id FROM ` + s.table("models") + `
-		WHERE vendor_code = ? AND upstream_model = ? AND scope = ?`
-	idArgs := []any{providerCode, model, scope}
-	if scope == catalogScopeGlobal {
-		idQuery += " AND system_account_id IS NULL LIMIT 1"
-	} else {
-		idQuery += " AND system_account_id = ? LIMIT 1"
-		idArgs = append(idArgs, strings.TrimSpace(systemAccountID))
-	}
-	if err := s.db.QueryRowContext(ctx, s.bind(idQuery), idArgs...).Scan(&modelID); err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		modelID = ""
-	}
-	supportedModelArgs := append([]any{modelID}, ownerArgs...)
-	mappingSourceArgs := append([]any{model}, ownerArgs...)
-	mappingUpstreamArgs := append([]any{modelID}, ownerArgs...)
-	_ = providerCode
-
-	summary := &customProviderModelBindingSummary{}
-	if summary.SupportedModelAccountCount, err = s.countDistinctBoundAccounts(ctx,
-		`SELECT account_id FROM (`+supportedModelSQL+`) bound_accounts`, supportedModelArgs); err != nil {
-		return nil, err
-	}
-	if summary.MappingSourceAccountCount, err = s.countDistinctBoundAccounts(ctx,
-		`SELECT account_id FROM (`+mappingSourceSQL+`) bound_accounts`, mappingSourceArgs); err != nil {
-		return nil, err
-	}
-	if summary.MappingUpstreamAccountCount, err = s.countDistinctBoundAccounts(ctx,
-		`SELECT account_id FROM (`+mappingUpstreamSQL+`) bound_accounts`, mappingUpstreamArgs); err != nil {
-		return nil, err
-	}
-	unionArgs := append(append(append([]any{}, supportedModelArgs...), mappingSourceArgs...), mappingUpstreamArgs...)
-	if summary.TotalAccountCount, err = s.countDistinctBoundAccounts(ctx,
-		`SELECT account_id FROM (
-			`+supportedModelSQL+`
-			UNION
-			`+mappingSourceSQL+`
-			UNION
-			`+mappingUpstreamSQL+`
-		) bound_account_union`, unionArgs); err != nil {
-		return nil, err
-	}
-	return summary, nil
-}
-
-func (s *Store) countDistinctBoundAccounts(ctx context.Context, query string, args []any) (int64, error) {
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT COUNT(DISTINCT account_id) AS count FROM (`+query+`)`), args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var count int64
-		if err := rows.Scan(&count); err != nil {
-			return 0, err
-		}
-		return count, rows.Err()
-	}
-	return 0, rows.Err()
 }
 
 // customProviderModelPatchAssignments ports customProviderModelPatchAssignments:
@@ -1134,7 +938,6 @@ func customModelMutationRecordOf(record *customProviderModelRecord) customProvid
 		ProviderCode:    record.ProviderCode,
 		Model:           record.Model,
 		Scope:           record.Scope,
-		SystemAccountID: record.SystemAccountID,
 		Status:          record.Status,
 		CatalogVisible:  record.CatalogVisible,
 		ShutdownDate:    record.ShutdownDate,
@@ -1155,11 +958,11 @@ var customProviderModelProtocolSet = map[string]bool{
 	"embed_content":           true,
 	// 2026-11-20 协议补齐批：OpenAI Embeddings 与 Cohere/Jina 重排的目录协议
 	// token（与 embed_content 的 Gemini 原生面并列，不混用）。
-	"embeddings":             true,
-	"rerank":                 true,
-	"interactions":           true,
-	"completions":             true,
-	"images":                  true,
+	"embeddings":   true,
+	"rerank":       true,
+	"interactions": true,
+	"completions":  true,
+	"images":       true,
 	// M1 同步音频协议词表（设计 §11.3）；M2 视频协议 video（设计 §11.3）；
 	// realtime 随 M5b realtime 基建放开（Realtime 设计 §6；不进映射面）。
 	"audio_speech":        true,

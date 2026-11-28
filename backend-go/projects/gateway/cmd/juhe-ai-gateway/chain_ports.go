@@ -19,6 +19,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/auditlog"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayanthropic"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
@@ -34,6 +35,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaysession"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/playground"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
@@ -93,16 +95,22 @@ func attemptStatusCodeOf(record gatewaydispatch.FailedAttemptRecord) *int {
 // service failure context.
 func usageFailureContextOf(context gatewaypreauth.GatewayFailureUsageContext) gatewayusage.GatewayFailureUsageContext {
 	return gatewayusage.GatewayFailureUsageContext{
-		GatewayUsageContext:            usageContextOf(context),
-		ProviderCode:                   context.ProviderCode,
-		ProviderProtocolProfileID:      context.ProviderProtocolProfileID,
-		ProtocolCode:                   context.ProtocolCode,
-		ProtocolVersion:                context.ProtocolVersion,
-		GroupOwnerSystemAccountID:      context.GroupOwnerSystemAccountID,
-		GroupAccessType:                context.GroupAccessType,
-		GroupAuthorizationID:           context.GroupAuthorizationID,
-		GroupAuthorizationSourceType:   context.GroupAuthorizationSourceType,
-		GroupAuthorizationSourceTeamID: context.GroupAuthorizationSourceTeamID,
+		GatewayUsageContext:              usageContextOf(context),
+		ProviderCode:                     context.ProviderCode,
+		ProviderProtocolProfileID:        context.ProviderProtocolProfileID,
+		ProtocolCode:                     context.ProtocolCode,
+		ProtocolVersion:                  context.ProtocolVersion,
+		AccountID:                        context.AccountID,
+		AccountOwnerSystemAccountID:      context.AccountOwnerSystemAccountID,
+		AccountAccessType:                context.AccountAccessType,
+		AccountAuthorizationID:           context.AccountAuthorizationID,
+		AccountAuthorizationSourceType:   context.AccountAuthorizationSourceType,
+		AccountAuthorizationSourceTeamID: context.AccountAuthorizationSourceTeamID,
+		GroupOwnerSystemAccountID:        context.GroupOwnerSystemAccountID,
+		GroupAccessType:                  context.GroupAccessType,
+		GroupAuthorizationID:             context.GroupAuthorizationID,
+		GroupAuthorizationSourceType:     context.GroupAuthorizationSourceType,
+		GroupAuthorizationSourceTeamID:   context.GroupAuthorizationSourceTeamID,
 	}
 }
 
@@ -116,6 +124,7 @@ func usageContextOf(context gatewaypreauth.GatewayFailureUsageContext) gatewayus
 		SystemAccountID:          context.SystemAccountID,
 		APIKeyID:                 context.APIKeyID,
 		GroupID:                  context.GroupID,
+		RouteGroupID:             context.RouteGroupID,
 		Endpoint:                 context.Endpoint,
 		RequestedServiceTier:     context.RequestedServiceTier,
 		EffectiveServiceTier:     context.EffectiveServiceTier,
@@ -509,6 +518,30 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 		}); err != nil {
 			return gatewaydispatch.FailedUpstreamResponseResult{}, err
 		}
+	}
+
+	// Workbench generations are billed requests. Once an upstream response was
+	// received, even a 5xx can represent an accepted task whose receipt was lost.
+	// Preserve it for the client and leave the generation in the caller's
+	// submission-unknown recovery path instead of trying another account.
+	videoCreate := chainIsWorkbenchVideoCreate(input.Req) && input.RequestLane == string(gatewayproto.LaneVideo)
+	storyboard := chainIsWorkbenchStoryboard(input.Req)
+	if videoCreate || storyboard {
+		label := "video_workbench_ambiguous_create_response"
+		if storyboard {
+			label = "video_workbench_storyboard_upstream_response"
+		}
+		input.AuditCapture.AddGatewayMetadata(label, map[string]any{
+			"accountId":  input.Account.ID,
+			"statusCode": statusCode,
+		})
+		return gatewaydispatch.FailedUpstreamResponseResult{
+			Action:                gatewaydispatch.FailedResponseActionReturnResponse,
+			Response:              chainRebuiltUpstreamErrorResponse(input.Response, bodyText),
+			FailureKind:           chainFailureKindOpaqueHTTP,
+			LastAttempt:           lastAttempt,
+			UpstreamStageRecorded: true,
+		}, nil
 	}
 
 	// M2 媒体创建受理前参数错误短路（媒体设计 §7 创建行原文：4xx 参数类
@@ -931,6 +964,15 @@ func requestFastExhaustFailureMessage(lastAttempt *gatewaydispatch.UpstreamAttem
 }
 
 func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context, input gatewaydispatch.UpstreamRequestErrorInput) (gatewaydispatch.UpstreamRequestErrorResult, error) {
+	if chainIsWorkbenchStoryboard(input.Req) {
+		return gatewaydispatch.UpstreamRequestErrorResult{}, fmt.Errorf("演练场剧本拆镜上游传输错误: %w", input.Error)
+	}
+	if chainIsWorkbenchVideoCreate(input.Req) && input.RequestLane == string(gatewayproto.LaneVideo) {
+		// A transport error cannot prove the provider did not accept the task.
+		// Returning an error stops the dispatch engine before it considers another
+		// account or API key.
+		return gatewaydispatch.UpstreamRequestErrorResult{}, fmt.Errorf("演练场视频创建受理状态未知，上游传输错误: %w", input.Error)
+	}
 	// failure-dispatch.ts:478-517: the downstream-closed branch records the
 	// attempt with the fixed downstream attribution. The Go engine only calls
 	// this port once shouldRecordAbortedUpstreamAttempt(err) held, which is
@@ -1048,6 +1090,14 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		LastAttempt:      lastAttempt,
 		KeyScopedFailure: false,
 	}, nil
+}
+
+func chainIsWorkbenchVideoCreate(req *gatewaypreauth.GatewayRequest) bool {
+	return req != nil && req.HTTP != nil && playground.IsWorkbenchVideoCreate(req.HTTP.Context())
+}
+
+func chainIsWorkbenchStoryboard(req *gatewaypreauth.GatewayRequest) bool {
+	return req != nil && req.HTTP != nil && playground.IsWorkbenchStoryboard(req.HTTP.Context())
 }
 
 // scheduleClientSourceAvoidanceFailure mirrors
@@ -2393,6 +2443,7 @@ func decodeAuditWireInput(input gatewayusage.AuditLogInput) (auditlog.AuditLogIn
 		PricingModel:           input.PricingModel,
 		ModelMappingApplied:    input.ModelMappingApplied,
 		ModelMappingSource:     input.ModelMappingSource,
+		ModelMatchMode:         input.ModelMatchMode,
 		SourceEndpointFamily:   input.SourceEndpointFamily,
 		UpstreamEndpointFamily: input.UpstreamEndpointFamily,
 		Stream:                 input.Stream,
@@ -2454,6 +2505,7 @@ func auditAttemptsFromWire(input []gatewayusage.AuditLogAttemptInput) []auditlog
 			PricingModel:                attempt.PricingModel,
 			ModelMappingApplied:         attempt.ModelMappingApplied,
 			ModelMappingSource:          attempt.ModelMappingSource,
+			ModelMatchMode:              attempt.ModelMatchMode,
 			SourceEndpointFamily:        attempt.SourceEndpointFamily,
 			UpstreamEndpointFamily:      attempt.UpstreamEndpointFamily,
 			UpstreamMethod:              attempt.UpstreamMethod,
@@ -2641,18 +2693,36 @@ func (usageModelResolverAdapter) ResolveUsageModel(account gatewayusage.UsageMod
 		SourceEndpointFamily:   sourceEndpointFamily,
 		UpstreamEndpointFamily: sourceEndpointFamily,
 	}
-	runtimeAccount := &gatewayopenai.RuntimeAccount{
-		ModelMappings: account.ModelMappings,
-	}
-	resolved := gatewayopenai.ResolveAccountModelMapping(runtimeAccount, requestedModel, sourceEndpointFamily)
-	if resolved == nil {
+	// §6.4 解析（自定义模型与模型映射设计）：消费账户支持项 exact/prefix 全
+	// 集——精确直连优先于映射，直连命中保持 ModelMappingApplied=false（上游
+	// 模型 = 支持项原名，不把直连名误记为映射产物）；prefix 映射命中的
+	// UpstreamModel 已是替换后的具体出站名。匹配逻辑唯一函数源在
+	// accountmodel.Resolve。
+	resolvedModel := gatewayopenai.ResolveAccountModel(&gatewayopenai.RuntimeAccount{
+		SupportedModels:   account.SupportedModels,
+		SupportedPatterns: account.SupportedPatterns,
+		ModelMappings:     account.ModelMappings,
+	}, requestedModel, sourceEndpointFamily)
+	if resolvedModel == nil {
 		return resolution
 	}
-	resolution.UpstreamModel = resolved.UpstreamModel
+	// model_match_mode 记录请求名命中的声明模式：直连取支持项模式，映射取
+	// 映射源模式（自定义模型与模型映射设计 §10「直连与映射源共用该列」）。
+	// 映射目标模式（Resolution.MatchMode）只描述出站名，prefix 源 → exact
+	// 目标时二者不同，不能把目标模式写进本列。
+	resolution.ModelMatchMode = resolvedModel.SourceMatchMode
+	if resolvedModel.MatchKind != accountmodel.MatchKindMapping {
+		return resolution
+	}
+	runtimeSource := ""
+	if index := resolvedModel.MappingIndex; index >= 0 && index < len(account.ModelMappings) {
+		runtimeSource = account.ModelMappings[index].RuntimeSource
+	}
+	resolution.UpstreamModel = resolvedModel.OutboundModel
 	resolution.ModelMappingApplied = true
-	resolution.ModelMappingSource = firstNonEmptyString(resolved.RuntimeSource, "account")
-	resolution.SourceEndpointFamily = resolved.SourceEndpointFamily
-	resolution.UpstreamEndpointFamily = resolved.UpstreamEndpointFamily
+	resolution.ModelMappingSource = firstNonEmptyString(runtimeSource, "account")
+	resolution.SourceEndpointFamily = resolvedModel.SourceEndpointFamily
+	resolution.UpstreamEndpointFamily = resolvedModel.TargetEndpointFamily
 	return resolution
 }
 

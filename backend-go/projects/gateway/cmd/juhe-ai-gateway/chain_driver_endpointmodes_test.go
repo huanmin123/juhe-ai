@@ -144,6 +144,9 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 		account := gatewaydispatch.AccountCandidate{
 			ID: "img-1", ProtocolCode: "openai", VendorCode: "volcengine", Type: "api_key",
 			CapabilityDomain: "image",
+			// v27 每账户至少一个 exact 支持项；合成账户补锚点，避免被
+			// 「空支持项不匹配任意模型」淘汰（§5.3/§8）。
+			SupportedModels: []string{"gpt-image-2"},
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(imagesReq, account, ""); reason != "" {
 			t.Fatalf("image request on image account reason = %q, want empty", reason)
@@ -157,6 +160,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 			ID: "vid-1", ProtocolCode: "openai", VendorCode: "qwen", Type: "api_key",
 			CapabilityDomain:       "video",
 			SupportedEndpointModes: []string{"video_create", "video_get", "video_content", "video_cancel"},
+			SupportedModels:        []string{"wan2.2"},
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(videoReq, account, ""); reason != "" {
 			t.Fatalf("video request on video account reason = %q, want empty", reason)
@@ -240,6 +244,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 			ID: "chat-3", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
 			CapabilityDomain:       "chat",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
+			SupportedModels:        []string{"glm-4.6"},
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(chatReq, account, ""); reason != "" {
 			t.Fatalf("chat request on chat account reason = %q, want empty", reason)
@@ -365,6 +370,9 @@ func TestGatewayRequestCapabilityMismatchReasonForClientCompatibility(t *testing
 	oauthAccount := gatewaydispatch.AccountCandidate{
 		ID: "oauth-1", ProtocolCode: "openai", VendorCode: "gpt", Type: "oauth",
 		SupportedEndpointModes: []string{"responses_json", "responses_sse"},
+		// §6.4 解析以支持项为锚点：无支持项的账户不再接受任意模型（P3 起
+		// 删除「空支持项接受一切」兜底），夹具必须声明请求模型。
+		SupportedModels: []string{"gpt-5.3"},
 	}
 	// D-99 eliminated 裁决：oauth 账户不服务非 codex_responses 客户端形态。
 	if reason := driver.gatewayRequestCapabilityMismatchReasonFor(oauthReq, oauthAccount, "openai_standard"); reason == "" {

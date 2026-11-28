@@ -134,18 +134,17 @@ func (s *Store) Delete(ctx context.Context, accountID string, access AccessScope
 // ended_reason='account_deleted' (active/superseded), authorizations
 // 'revoked' unconditionally with the effective source nulled and
 // revoked_reason='account_deleted', quota scope bindings deleted outright —
-// everything terminating at 'revoked' (the 'returned' states in the archived
-// file belong to revokeAuthorizationInstanceForDeletedAccount, which no
-// archived delete flow calls). 原 SQLite 臂的逐 grant 运行态同步域
-// （revokeResourceAuthorizationGrant → syncResourceAuthorizationGrantRuntime）
-// 已随 sqlite 存储形态删除批次退役（D17）。
+// everything terminating at 'revoked'（'returned' 排除谓词已随 revision 33
+// 归还退役收敛：该状态不再写入，存量由迁移归并）. 原 SQLite 臂的逐 grant
+// 运行态同步域（revokeResourceAuthorizationGrant →
+// syncResourceAuthorizationGrantRuntime）已随 sqlite 存储形态删除批次退役
+// （D17）。
 func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Context, tx *sql.Tx, accountID, actor, deletedAt string) error {
 	var authorizationIDs []string
 	authRows, err := tx.QueryContext(ctx, s.bind(`SELECT id
 		FROM `+s.table("resource_authorizations")+`
 		WHERE resource_type = 'account'
-			AND resource_id = ?
-			AND status <> 'returned'`), accountID)
+			AND resource_id = ?`), accountID)
 	if err != nil {
 		return err
 	}
@@ -175,13 +174,13 @@ func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Contex
 	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_grants")+`
 		SET status = 'revoked',
 			ended_at = COALESCE(ended_at, ?),
-			ended_reason = COALESCE(ended_reason, 'source_deleted'),
+			ended_reason = COALESCE(ended_reason, 'account_deleted'),
 						revoked_by = COALESCE(revoked_by, ?),
 			revoked_at = COALESCE(revoked_at, ?),
 			updated_at = ?
 		WHERE resource_type = 'account'
 			AND resource_id = ?
-			AND status NOT IN ('revoked', 'returned', 'declined', 'expired')`), deletedAt, actor, deletedAt, deletedAt, accountID); err != nil {
+			AND status NOT IN ('revoked', 'declined', 'expired')`), deletedAt, actor, deletedAt, deletedAt, accountID); err != nil {
 		return err
 	}
 	if len(authorizationIDs) == 0 {
@@ -192,7 +191,7 @@ func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Contex
 	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_sources")+`
 		SET status = 'revoked',
 			ended_at = COALESCE(ended_at, ?),
-			ended_reason = COALESCE(ended_reason, 'source_deleted'),
+			ended_reason = COALESCE(ended_reason, 'account_deleted'),
 			revoked_by = ?,
 			revoked_at = ?,
 			updated_at = ?
@@ -207,12 +206,16 @@ func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Contex
 			effective_source_team_id = NULL,
 			revoked_by = COALESCE(revoked_by, ?),
 			revoked_at = COALESCE(revoked_at, ?),
-			revoked_reason = COALESCE(revoked_reason, 'source_deleted'),
+			revoked_reason = COALESCE(revoked_reason, 'account_deleted'),
 			last_source_changed_at = ?,
 			updated_at = ?
 		WHERE id IN (`+idsClause+`)
-			AND status NOT IN ('revoked','returned','declined','expired')`),
-		append([]any{deletedAt, actor, deletedAt, deletedAt, deletedAt}, authArgs...)...); err != nil {
+			AND status NOT IN ('revoked','declined','expired')`),
+		// 占位符恰 4 个（revoked_by/revoked_at/last_source_changed_at/updated_at）：
+		// 此前实参多带一个 leading deletedAt 且 revoked_by 误绑 deletedAt，
+		// 参数计数错位使任何持有授权行的资源账户删除整体 500（基线既有缺陷，
+		// 随 revision 33 排除谓词收敛一并修复）。
+		append([]any{actor, deletedAt, deletedAt, deletedAt}, authArgs...)...); err != nil {
 		return err
 	}
 	// Terminal runtimes must not leave any schedulable binding behind.
@@ -221,11 +224,11 @@ func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Contex
 		append([]any{deletedAt}, authArgs...)...); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("group_authorization_settings")+`
-		SET enabled = 0, updated_at = ? WHERE authorization_id IN (`+idsClause+`) AND enabled = 1`),
-		append([]any{deletedAt}, authArgs...)...); err != nil {
-		return err
-	}
+	// group_authorization_settings 行不动（授权发送与领取设计 §3.2）：分组
+	// 授权可见性只由 runtime 状态表达，settings 的 enabled 列已随 revision 31
+	// 退役——遗留的 enabled 写入在目标 schema 下会因列缺失使账户删除整体
+	// 回滚，随 revision 33 收敛删除。
+
 	_, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
 		SET status = 'disabled', schedulable = 0, updated_at = ?
 		WHERE authorization_instance_authorization_id IN (`+idsClause+`) AND deleted_at IS NULL`),

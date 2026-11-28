@@ -3,10 +3,8 @@ package groups
 import (
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authz"
 )
 
 // findSinkEntry returns the recorded operation-log entry with the given
@@ -21,33 +19,6 @@ func findSinkEntry(env *testEnv, module, action string) *authsys.OperationLogEnt
 		}
 	}
 	return nil
-}
-
-// seedGroupAuthorization seeds the post-consent runtime/grant/source rows the
-// return route consumes. The groups fixture intentionally keeps only the authz
-// tables that package reads, so the offer/accept flow itself is covered in the
-// authz package; here the rows already represent an accepted manual source.
-func seedGroupAuthorization(t *testing.T, env *testEnv, groupID, ownerID, granteeID string) string {
-	t.Helper()
-	grantID := "grant-return-" + groupID
-	runtimeID := "ra-return-" + groupID
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO resource_authorizations
-		(id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id,
-		 status, effective_source_type, created_by, created_at, updated_at)
-		VALUES (?, 'group', ?, ?, ?, 'active', 'manual', ?, ?, ?)`,
-		runtimeID, groupID, ownerID, granteeID, ownerID, now, now)
-	env.exec(t, `INSERT INTO resource_authorization_grants
-		(id, resource_type, resource_id, resource_owner_system_account_id, grantee_type,
-		 grantee_system_account_id, status, accepted_at, accepted_by, created_by, created_at, updated_at)
-		VALUES (?, 'group', ?, ?, 'system_account', ?, 'active', ?, ?, ?, ?, ?)`,
-		grantID, groupID, ownerID, granteeID, now, granteeID, ownerID, now, now)
-	env.exec(t, `INSERT INTO resource_authorization_sources
-		(id, authorization_id, grant_id, source_type, status, accepted_at, accepted_by,
-		 created_by, created_at, updated_at)
-		VALUES (?, ?, ?, 'manual', 'active', ?, ?, ?, ?, ?)`,
-		"src-return-"+groupID, runtimeID, grantID, now, granteeID, ownerID, now, now)
-	return grantID
 }
 
 // TestGroupsDeleteAuditTargetsLockedIn closes the M05 handover: the delete
@@ -102,149 +73,28 @@ func TestGroupsDeleteAuditTargetsLockedIn(t *testing.T) {
 	}
 }
 
-// TestMyGroupsReturnAuthorization closes the M05 handover ③: the
-// return-authorization route mounts through the authz return domain with the
-// Node contract — 204 on the returned grant and the verbatim authorizations
-// return audit record (targets + viewers).
-func TestMyGroupsReturnAuthorization(t *testing.T) {
+// TestReturnAuthorizationRoutesRetired pins the revision-33 归还退役（§6.2）：
+// POST /my-groups/{id}/return-authorization 与管理面
+// POST /groups/{id}/return-authorization 均不再挂载，内核按 404 应答，且
+// 不写任何授权审计记录。接收方终止使用只有「停用」一条路径（§5.3）。
+func TestReturnAuthorizationRoutesRetired(t *testing.T) {
 	env := newTestEnv(t)
-	ownerID := env.login(t, "owner", "owner-pass", "user")
-	groupID, group := env.createGroup(t, "/__aisys__/api/my-groups", "returnable")
-	granteeID := env.login(t, "grantee", "grantee-pass", "user")
-	grantID := seedGroupAuthorization(t, env, groupID, ownerID, granteeID)
-	// The audit record carries the RUNTIME authorization id (Node
-	// authorization.id = resource_authorizations.id), not the grant id.
-	var runtimeAuthID string
-	if err := env.queryRow(`SELECT id FROM resource_authorizations
-		WHERE resource_type = 'group' AND resource_id = ? AND grantee_system_account_id = ?`,
-		groupID, granteeID).Scan(&runtimeAuthID); err != nil {
-		t.Fatal(err)
-	}
-
-	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/my-groups/"+groupID+"/return-authorization", "")
-	if code != http.StatusNoContent {
-		t.Fatalf("return authorization: %d %v", code, payload)
-	}
-	if len(payload) != 0 {
-		t.Fatalf("204 must carry no body: %v", payload)
-	}
-	var grantStatus string
-	if err := env.queryRow(`SELECT status FROM resource_authorization_grants WHERE id = ?`, grantID).Scan(&grantStatus); err != nil {
-		t.Fatal(err)
-	}
-	if grantStatus != authz.StatusReturned {
-		t.Fatalf("grant status after return: %s", grantStatus)
-	}
-
-	entry := findSinkEntry(env, "authorizations", "return")
-	if entry == nil {
-		t.Fatal("return operation log missing")
-	}
-	if entry.OperationKey != "groups.return_authorization" || entry.ResourceType != "authorization" {
-		t.Fatalf("return log identity drift: %+v", entry)
-	}
-	if entry.ResourceID != runtimeAuthID || entry.ResourceName != group["name"].(string) {
-		t.Fatalf("return log resource drift: %+v", entry)
-	}
-	if entry.Summary != "归还授权分组："+group["name"].(string) {
-		t.Fatalf("return log summary drift: %q", entry.Summary)
-	}
-	if entry.OperationScopeSystemAccountID != granteeID || entry.Mode != "self" {
-		t.Fatalf("return log scope drift: %+v", entry)
-	}
-	if len(entry.Changes) != 1 || entry.Changes[0].Field != "returned" ||
-		entry.Changes[0].Label != "归还授权分组" || entry.Changes[0].BeforeValue != false || entry.Changes[0].AfterValue != true {
-		t.Fatalf("return log change drift: %+v", entry.Changes)
-	}
-	if len(entry.Targets) != 2 {
-		t.Fatalf("return log targets drift: %+v", entry.Targets)
-	}
-	ownerTarget, granteeTarget := entry.Targets[0], entry.Targets[1]
-	if ownerTarget.TargetType != "group" || ownerTarget.TargetID != groupID ||
-		ownerTarget.TargetName != group["name"].(string) ||
-		ownerTarget.TargetOwnerSystemAccountID != ownerID || ownerTarget.Relation != "owner" {
-		t.Fatalf("owner target drift: %+v", ownerTarget)
-	}
-	if granteeTarget.TargetType != "system_account" || granteeTarget.TargetID != granteeID ||
-		granteeTarget.TargetOwnerSystemAccountID != granteeID || granteeTarget.Relation != "grantee" {
-		t.Fatalf("grantee target drift: %+v", granteeTarget)
-	}
-	if len(entry.Viewers) != 2 ||
-		entry.Viewers[0].SystemAccountID != ownerID || entry.Viewers[0].Reason != "authorization_owner" ||
-		entry.Viewers[1].SystemAccountID != granteeID || entry.Viewers[1].Reason != "authorization_grantee" {
-		t.Fatalf("return log viewers drift: %+v", entry.Viewers)
-	}
-}
-
-// switchSession logs an existing account back in (env.login also creates the
-// account, which fails on the second call for the same user).
-func (e *testEnv) switchSession(t *testing.T, username, password string) {
-	t.Helper()
-	code, payload := e.do(t, http.MethodPost, "/__aisys__/api/auth/login",
-		`{"username":"`+username+`","password":"`+password+`"}`)
-	if code != http.StatusOK {
-		t.Fatalf("switch session %s: %d %v", username, code, payload)
-	}
-}
-
-// TestGroupsReturnAuthorizationContracts pins the remaining route contract:
-// unknown groups and owner-self returns 404 verbatim, and the management
-// return route is removed (404) so an admin can never return on behalf of the
-// receiver. Each sub-case uses its own group so the mutation-guard failure
-// window (Node mutationGuard semantics, 10s) cannot collapse them into 409s.
-func TestGroupsReturnAuthorizationContracts(t *testing.T) {
-	env := newTestEnv(t)
-	ownerID := env.login(t, "owner", "owner-pass", "user")
-	// All groups are created under the owner account while the owner session
-	// is active; the later sub-cases switch sessions deliberately.
-	ownGroup, _ := env.createGroup(t, "/__aisys__/api/my-groups", "owned")
-	blankGroup, _ := env.createGroup(t, "/__aisys__/api/my-groups", "blank-scope")
-	groupID, _ := env.createGroup(t, "/__aisys__/api/my-groups", "admin-returnable")
-	granteeID := env.login(t, "grantee", "grantee-pass", "user")
-	grantID := seedGroupAuthorization(t, env, groupID, ownerID, granteeID)
+	_ = env.login(t, "owner", "owner-pass", "user")
+	groupID, _ := env.createGroup(t, "/__aisys__/api/my-groups", "not-returnable")
+	_ = env.login(t, "grantee", "grantee-pass", "user")
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// Unknown group on the self surface (root scope) → 404 verbatim.
-	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/my-groups/grp_missing/return-authorization", "")
-	if code != http.StatusNotFound || payload["message"] != "授权分组不存在或不可归还" {
-		t.Fatalf("unknown group: %d %v", code, payload)
+	if code, _ := env.do(t, http.MethodPost, "/__aisys__/api/my-groups/"+groupID+"/return-authorization", ""); code != http.StatusNotFound {
+		t.Fatalf("retired my-groups return route = %d, want 404", code)
 	}
-
-	// The owner cannot "return" their own group (owner == grantee arm).
-	env.switchSession(t, "owner", "owner-pass")
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/my-groups/"+ownGroup+"/return-authorization", "")
-	if code != http.StatusNotFound || payload["message"] != "授权分组不存在或不可归还" {
-		t.Fatalf("owner self return: %d %v", code, payload)
+	// 管理面代归还入口（revision 28 批已移除，revision 33 不恢复）。
+	if code, _ := env.do(t, http.MethodPost, "/__aisys__/api/groups/"+groupID+"/return-authorization?systemAccountId=grantee", ""); code != http.StatusNotFound {
+		t.Fatalf("retired admin return route = %d, want 404", code)
 	}
-
-	// Anonymous callers stay unauthorized (auth runs ahead of the guard).
-	env.mu.Lock()
-	env.jar = map[string]string{}
-	env.mu.Unlock()
-	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/my-groups/"+ownGroup+"-anon/return-authorization", "")
-	if code != http.StatusUnauthorized {
-		t.Fatalf("anonymous return: %d", code)
-	}
-	// The management return route is removed: both a normal user and an admin
-	// get 404, and nothing is written.
-	env.switchSession(t, "grantee", "grantee-pass")
-	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/groups/"+blankGroup+"/return-authorization", "")
-	if code != http.StatusNotFound {
-		t.Fatalf("user on removed admin route: %d", code)
-	}
-	env.switchSession(t, "root", "root-pass")
-	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/groups/"+groupID+"/return-authorization?systemAccountId="+granteeID, "")
-	if code != http.StatusNotFound {
-		t.Fatalf("admin on removed admin route: %d", code)
-	}
-	var grantStatus string
-	if err := env.queryRow(`SELECT status FROM resource_authorization_grants WHERE id = ?`, grantID).Scan(&grantStatus); err != nil {
-		t.Fatal(err)
-	}
-	if grantStatus != authz.StatusActive {
-		t.Fatalf("removed admin route must not mutate the grant: %s", grantStatus)
+	if code, _ := env.do(t, http.MethodPost, "/__aisys__/api/groups/"+groupID+"/return-authorization", ""); code != http.StatusNotFound {
+		t.Fatalf("retired admin return route (no scope) = %d, want 404", code)
 	}
 	if entry := findSinkEntry(env, "authorizations", "return"); entry != nil {
-		t.Fatalf("removed admin route must not write an audit record: %+v", entry)
+		t.Fatalf("retired return routes must not write an audit record: %+v", entry)
 	}
 }

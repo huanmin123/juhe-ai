@@ -80,18 +80,15 @@ func authorizedIDList(ids map[string]bool) []string {
 
 // authorizedPermissions mirrors accountManagementPermissions for
 // access_type='authorized': use/lock stay, editing and credentials do not.
-// canReturnAuthorization is true only for the self-service list and a manual
-// effective source. The management list (/accounts) must never advertise the
-// removed management return endpoint: returning a source is receiver consent
-// and the administrator can only revoke it from the authorization center.
-func authorizedPermissions(effectiveSourceType *string, allowReturn bool) Permissions {
+// 归还动作位（canReturnAuthorization）已随 revision 33 归还退役删除：
+// 接收方终止使用走授权方停用，管理员只能从授权中心回收。
+func authorizedPermissions() Permissions {
 	return Permissions{
-		CanUse:                 true,
-		CanEdit:                false,
-		CanDelete:              false,
-		CanReturnAuthorization: allowReturn && effectiveSourceType != nil && *effectiveSourceType == "manual",
-		CanAuthorize:           false,
-		CanViewCredentials:     false,
-		CanLock:                true,
+		CanUse:             true,
+		CanEdit:            false,
+		CanDelete:          false,
+		CanAuthorize:       false,
+		CanViewCredentials: false,
+		CanLock:            true,
 	}
 }

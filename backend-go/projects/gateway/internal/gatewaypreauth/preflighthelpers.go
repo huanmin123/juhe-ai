@@ -366,7 +366,7 @@ func firstByteDeadlineFromConfig(config *gatewayruntimecache.RouteStrategyNormal
 // Node helper: defer only when every candidate maps to the anthropic
 // messages family.
 func (s *Service) shouldDeferForcedImageGenerationToolPermissionToAnthropicBridge(req *GatewayRequest, accounts []gatewayruntimecache.OpenAIAccountSecret, requestClientCompatibility string) bool {
-	sourceEndpointFamily := openAIRequestEndpointFamily(req)
+	sourceEndpointFamily := gatewayrouting.EndpointFamilyFromPath(req.MethodUpper(), req.PathAndQuery())
 	if sourceEndpointFamily != EndpointFamilyChatCompletions && sourceEndpointFamily != EndpointFamilyResponses {
 		return false
 	}
@@ -432,7 +432,7 @@ func (s *Service) accountModelsTargetImage(ctx context.Context, req *GatewayRequ
 	for _, key := range scopeOrder {
 		scope := scopes[key]
 		items, err := s.RuntimeCache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
-			ProviderCode: scope.providerCode, SystemAccountID: scope.systemAccountID, IncludeUnpriced: true,
+			ProviderCode: scope.providerCode, IncludeUnpriced: true,
 		})
 		if err != nil {
 			return false, err
@@ -457,91 +457,24 @@ const (
 	EndpointFamilyChatCompletions = "chat_completions"
 	EndpointFamilyResponses       = "responses"
 	EndpointFamilyMessages        = "messages"
+	// 五域独立域族（自定义模型与模型映射设计 §6.2，2026-11-26 入 10 pair
+	// 矩阵）：与 schema 端点族 seed / gatewayopenai family 常量同码；只补
+	// family 识别常量，请求侧候选接线（调度过滤、lane 判定消费这些 family）
+	// 留给 P3。
+	EndpointFamilyImages     = "images"
+	EndpointFamilyEmbeddings = "embeddings"
+	EndpointFamilyRerank     = "rerank"
 )
 
-// gatewayRequestEndpointFamily mirrors gatewayRequestEndpointFamily:
-// openai, then anthropic, then gemini.
+// gatewayRequestEndpointFamily delegates to the canonical path vocabulary
+// (gatewayrouting.EndpointFamilyFromPath). 四层（preflight / routing /
+// dispatch / 驱动）共用同一实现，端点族缺失会让映射源在声明可见性、候选窗
+// 口与派发三处词表漂移。
 func gatewayRequestEndpointFamily(req *GatewayRequest) string {
-	if family := openAIRequestEndpointFamily(req); family != "" {
-		return family
-	}
-	if family := anthropicMessagesRequestEndpointFamily(req); family != "" {
-		return family
-	}
-	return geminiRequestEndpointFamily(req)
-}
-
-// openAIRequestEndpointFamily mirrors openAIRequestEndpointFamily.
-func openAIRequestEndpointFamily(req *GatewayRequest) string {
-	endpoint := strings.SplitN(req.PathAndQuery(), "?", 2)[0]
-	return openAIEndpointFamilyFromPath(endpoint)
-}
-
-// openAIEndpointFamilyFromPath mirrors openAIEndpointFamilyFromPath.
-func openAIEndpointFamilyFromPath(value string) string {
-	path := strings.ToLower(strings.TrimSpace(value))
-	if path == "" {
+	if req == nil {
 		return ""
 	}
-	if strings.Contains(path, "/chat/completions") {
-		return EndpointFamilyChatCompletions
-	}
-	if strings.Contains(path, "/responses") {
-		return EndpointFamilyResponses
-	}
-	return ""
-}
-
-// anthropicMessagesRequestEndpointFamily mirrors the Node helper.
-func anthropicMessagesRequestEndpointFamily(req *GatewayRequest) string {
-	if req.MethodUpper() != "POST" {
-		return ""
-	}
-	endpoint := strings.SplitN(req.PathAndQuery(), "?", 2)[0]
-	normalizedPath := endpoint
-	if !strings.HasPrefix(normalizedPath, "/") {
-		normalizedPath = "/" + normalizedPath
-	}
-	normalizedPath = stripV1Prefix(normalizedPath)
-	if normalizedPath == "" {
-		normalizedPath = "/"
-	}
-	if normalizedPath == "/messages" {
-		return EndpointFamilyMessages
-	}
-	return ""
-}
-
-// stripV1Prefix mirrors the `/^\/v1(?=\/$)/` replace used by the Node
-// anthropic family helper.
-func stripV1Prefix(path string) string {
-	if strings.HasPrefix(path, "/v1") && (len(path) == 3 || path[3] == '/') {
-		return path[3:]
-	}
-	return path
-}
-
-// geminiRequestEndpointFamily mirrors the Node helper: POST only, the
-// gemini endpoint family from the path, 'models' excluded.
-func geminiRequestEndpointFamily(req *GatewayRequest) string {
-	if req.MethodUpper() != "POST" {
-		return ""
-	}
-	endpoint := strings.SplitN(req.PathAndQuery(), "?", 2)[0]
-	// The gemini family classifier lives in gatewaygemini
-	// (EndpointFamilyFromPath); the path is normalized the same way.
-	family := geminiEndpointFamilyFromPath(endpoint)
-	if family == "" || family == "models" {
-		return ""
-	}
-	return family
-}
-
-// geminiEndpointFamilyFromPath mirrors geminiEndpointFamilyFromPath via the
-// gatewaygemini classifier (protocol/path vocabulary without importing the
-// http request types).
-func geminiEndpointFamilyFromPath(value string) string {
-	return geminiEndpointFamilyForPath(value)
+	return gatewayrouting.EndpointFamilyFromPath(req.MethodUpper(), req.PathAndQuery())
 }
 
 // isAnthropicProtocolAccount mirrors isAnthropicProtocolProfile(account):
@@ -561,7 +494,9 @@ func normalizeProviderToken(value string) string {
 }
 
 // resolveOpenAIAccountModelMapping mirrors resolveOpenAIAccountModelMapping
-// on top of the gatewayopenai mapping core.
+// on top of the gatewayopenai mapping core. §6.4 解析（含账户支持项
+// exact/prefix 全集与映射模式）与派发链唯一同源：精确直连优先于映射，prefix
+// 映射产物的 UpstreamModel 已是替换后的具体出站名。
 func resolveOpenAIAccountModelMapping(account gatewayruntimecache.OpenAIAccountSecret, requestedModel, sourceEndpointFamily string) *gatewayprotoResolvedMapping {
 	if requestedModel == "" || sourceEndpointFamily == "" {
 		return nil
@@ -573,22 +508,28 @@ func resolveOpenAIAccountModelMapping(account gatewayruntimecache.OpenAIAccountS
 	}
 	return &gatewayprotoResolvedMapping{
 		SourceModel:            resolved.SourceModel,
+		SourceMatchMode:        resolved.SourceMatchMode,
 		SourceEndpointFamily:   resolved.SourceEndpointFamily,
 		UpstreamModel:          resolved.UpstreamModel,
+		MatchMode:              resolved.MatchMode,
+		TargetMatchMode:        resolved.TargetMatchMode,
 		UpstreamEndpointFamily: resolved.UpstreamEndpointFamily,
 	}
 }
 
 // projectRuntimeAccount projects the runtime-cache secret onto the
-// gatewayopenai mapping account.
+// gatewayopenai mapping account（§6.4 解析输入：支持项 exact/prefix 两组 +
+// 映射行，模式字段随行投影）。
 func projectRuntimeAccount(account gatewayruntimecache.OpenAIAccountSecret) *gatewayopenai.RuntimeAccount {
 	mappings := make([]gatewayopenai.AccountModelMapping, 0, len(account.ModelMappings))
 	for _, mapping := range account.ModelMappings {
 		enabled := mapping.Enabled
 		mappings = append(mappings, gatewayopenai.AccountModelMapping{
 			SourceModel:            mapping.SourceModel,
+			SourceMatchMode:        mapping.SourceMatchMode,
 			SourceEndpointFamily:   mapping.SourceEndpointFamily,
 			UpstreamModel:          mapping.UpstreamModel,
+			UpstreamMatchMode:      mapping.UpstreamMatchMode,
 			UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
 			Enabled:                &enabled,
 			RuntimeSource:          derefString(mapping.RuntimeSource),
@@ -596,7 +537,9 @@ func projectRuntimeAccount(account gatewayruntimecache.OpenAIAccountSecret) *gat
 		})
 	}
 	return &gatewayopenai.RuntimeAccount{
-		ModelMappings: mappings,
+		SupportedModels:   account.SupportedModels,
+		SupportedPatterns: account.SupportedPatterns,
+		ModelMappings:     mappings,
 	}
 }
 

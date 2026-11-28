@@ -119,7 +119,8 @@ func TestAccountEffectiveAvailabilityAuthorizedBranches(t *testing.T) {
 		{name: "授权到期时间戳", mutate: func(i *availabilityInput) { i.authorizationExpiresAt = effPast }, wantStatus: "authorization_expired", wantScope: "authorization"},
 		{name: "授权暂停", mutate: func(i *availabilityInput) { i.authorizationStatus = "paused" }, wantStatus: "authorization_paused", wantScope: "authorization"},
 		{name: "授权已撤销", mutate: func(i *availabilityInput) { i.authorizationStatus = "revoked" }, wantStatus: "authorization_unavailable", wantScope: "authorization"},
-		{name: "授权已归还", mutate: func(i *availabilityInput) { i.authorizationStatus = "returned" }, wantStatus: "authorization_unavailable", wantScope: "authorization"},
+		// （"授权已归还" 用例随 revision 33 归还退役删除：returned 不再写入，
+		// 存量归并为 paused。）
 		{name: "来源缺失", mutate: func(i *availabilityInput) { i.sourceAccountID = "" }, wantStatus: "source_deleted", wantScope: "source_account"},
 		{name: "来源到期错误码", mutate: func(i *availabilityInput) { i.sourceLastErrorCode = "account_expired" }, wantStatus: "source_expired", wantScope: "source_account"},
 		{name: "来源到期时间戳", mutate: func(i *availabilityInput) { i.sourceExpiresAt = effPast }, wantStatus: "source_expired", wantScope: "source_account"},

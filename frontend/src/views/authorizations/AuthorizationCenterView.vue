@@ -62,7 +62,11 @@
                 </a-tag>
               </template>
               <template v-else-if="column.key === 'status'">
-                <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+                <template v-if="record.granteePausedAt && !isTerminalAuthorizationStatus(record.status)">
+                  <a-tag :color="statusColor('paused')">已停用</a-tag>
+                  <a-tag>接收方停用</a-tag>
+                </template>
+                <a-tag v-else :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
               </template>
               <template v-else-if="column.key === 'expiry'">
                 {{ record.expiresAt ? formatTime(record.expiresAt) : '长期有效' }}
@@ -87,9 +91,18 @@
                     size="small"
                     @click="openClaim(record, 'changeGroup')"
                   >换分组</a-button>
-                  <a-popconfirm v-if="record.canReturn" title="归还后该来源立即不可用，确定归还？" @confirm="run(() => api.myAuthorizationCenter.return(record.sourceId), '已归还来源')">
-                    <a-button size="small" danger>归还</a-button>
+                  <a-popconfirm
+                    v-if="canPauseSource(record)"
+                    title="停用后该授权立即失效，路由与账户绑定将摘除，确定停用？"
+                    @confirm="run(() => api.myAuthorizationCenter.pauseSource(record.sourceId), '已停用授权')"
+                  >
+                    <a-button size="small">停用</a-button>
                   </a-popconfirm>
+                  <a-button
+                    v-if="canResumeSource(record)"
+                    size="small"
+                    @click="resumeSource(record)"
+                  >启用</a-button>
                   <a-popconfirm v-if="record.canDecline" title="拒绝后该授权作废，确定拒绝？" @confirm="run(() => api.myAuthorizationCenter.decline(record.sourceId), '已拒绝授权')">
                     <a-button size="small" danger>拒绝</a-button>
                   </a-popconfirm>
@@ -103,7 +116,11 @@
                   <div class="mobile-list-card-tags">
                     <a-tag>{{ record.resourceType === 'group' ? '分组' : '账户' }}</a-tag>
                     <a-tag v-if="record.resourceType === 'account' && record.bound" color="green">绑定</a-tag>
-                    <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+                    <template v-if="record.granteePausedAt && !isTerminalAuthorizationStatus(record.status)">
+                      <a-tag :color="statusColor('paused')">已停用</a-tag>
+                      <a-tag>接收方停用</a-tag>
+                    </template>
+                    <a-tag v-else :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
                   </div>
                 </div>
                 <div class="mobile-list-meta-grid">
@@ -139,9 +156,18 @@
                     size="small"
                     @click="openClaim(record, 'changeGroup')"
                   >换分组</a-button>
-                  <a-popconfirm v-if="record.canReturn" title="归还后该来源立即不可用，确定归还？" @confirm="run(() => api.myAuthorizationCenter.return(record.sourceId), '已归还来源')">
-                    <a-button size="small" danger>归还</a-button>
+                  <a-popconfirm
+                    v-if="canPauseSource(record)"
+                    title="停用后该授权立即失效，路由与账户绑定将摘除，确定停用？"
+                    @confirm="run(() => api.myAuthorizationCenter.pauseSource(record.sourceId), '已停用授权')"
+                  >
+                    <a-button size="small">停用</a-button>
                   </a-popconfirm>
+                  <a-button
+                    v-if="canResumeSource(record)"
+                    size="small"
+                    @click="resumeSource(record)"
+                  >启用</a-button>
                   <a-popconfirm v-if="record.canDecline" title="拒绝后该授权作废，确定拒绝？" @confirm="run(() => api.myAuthorizationCenter.decline(record.sourceId), '已拒绝授权')">
                     <a-button size="small" danger>拒绝</a-button>
                   </a-popconfirm>
@@ -181,6 +207,7 @@
               </template>
               <template v-else-if="column.key === 'status'">
                 <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+                <a-tag v-if="record.granteePausedAt" color="gold">接收方已停用</a-tag>
               </template>
               <template v-else-if="column.key === 'expiry'">
                 {{ record.expiresAt ? formatTime(record.expiresAt) : '长期有效' }}
@@ -191,8 +218,8 @@
               </template>
               <template v-else-if="column.key === 'actions'">
                 <a-space v-if="canPause(record) || canResume(record) || canExtend(record) || canRevoke(record)" wrap>
-                  <a-button v-if="canPause(record)" size="small" @click="run(() => currentApi().pause(record.grantId), '已暂停授权')">暂停</a-button>
-                  <a-button v-if="canResume(record)" size="small" @click="run(() => currentApi().resume(record.grantId), '已恢复授权')">恢复</a-button>
+                  <a-button v-if="canPause(record)" size="small" @click="run(() => currentApi().pause(record.grantId), '已停用授权')">停用</a-button>
+                  <a-button v-if="canResume(record)" size="small" @click="run(() => currentApi().resume(record.grantId), '已启用授权')">启用</a-button>
                   <a-button v-if="canExtend(record)" size="small" @click="openExtend(record)">延长</a-button>
                   <a-popconfirm v-if="canRevoke(record)" title="回收后所有非终态来源立即撤销，确定回收？" @confirm="run(() => currentApi().revoke(record.grantId), '已回收授权')">
                     <a-button size="small" danger>回收</a-button>
@@ -208,6 +235,7 @@
                   <div class="mobile-list-card-tags">
                     <a-tag>{{ record.resourceType === 'group' ? '分组' : '账户' }}</a-tag>
                     <a-tag :color="statusColor(record.status)">{{ statusLabel(record.status) }}</a-tag>
+                    <a-tag v-if="record.granteePausedAt" color="gold">接收方已停用</a-tag>
                   </div>
                 </div>
                 <div class="mobile-list-meta-grid">
@@ -225,8 +253,8 @@
                   </div>
                 </div>
                 <a-space v-if="canPause(record) || canResume(record) || canExtend(record) || canRevoke(record)" wrap style="margin-top: 10px">
-                  <a-button v-if="canPause(record)" size="small" @click="run(() => currentApi().pause(record.grantId), '已暂停授权')">暂停</a-button>
-                  <a-button v-if="canResume(record)" size="small" @click="run(() => currentApi().resume(record.grantId), '已恢复授权')">恢复</a-button>
+                  <a-button v-if="canPause(record)" size="small" @click="run(() => currentApi().pause(record.grantId), '已停用授权')">停用</a-button>
+                  <a-button v-if="canResume(record)" size="small" @click="run(() => currentApi().resume(record.grantId), '已启用授权')">启用</a-button>
                   <a-button v-if="canExtend(record)" size="small" @click="openExtend(record)">延长</a-button>
                   <a-popconfirm v-if="canRevoke(record)" title="回收后所有非终态来源立即撤销，确定回收？" @confirm="run(() => currentApi().revoke(record.grantId), '已回收授权')">
                     <a-button size="small" danger>回收</a-button>
@@ -248,7 +276,7 @@
         <a-form-item label="新的到期时间">
           <a-date-picker v-model:value="extendDate" show-time style="width: 100%" />
         </a-form-item>
-        <a-alert type="info" show-icon message="只恢复本次到期周期由授权自身到期产生且未被归还/拒绝/回收的来源。" />
+        <a-alert type="info" show-icon message="只恢复本次到期周期由授权自身到期产生且未被拒绝/回收的来源。" />
       </a-form>
     </a-modal>
 
@@ -410,10 +438,11 @@ const createForm = reactive<CreateFormState>({
   expiresAt: undefined
 })
 
-// 账户授权领取/换绑共用弹窗：领取模式必选目标分组（后端不再缺省回落默认分组），
-// 换绑模式面向已绑定的 active 账户来源。
+// 账户授权领取/换绑/启用重绑共用弹窗：领取模式必选目标分组（后端不再缺省
+// 回落默认分组），换绑模式面向已绑定的 active 账户来源，启用重绑模式面向
+// 停用已解绑的账户授权（§5.3：无绑定时 targetGroupId 必填）。
 const claimOpen = ref(false)
-const claimMode = ref<'accept' | 'changeGroup'>('accept')
+const claimMode = ref<'accept' | 'changeGroup' | 'resume'>('accept')
 const claimTarget = ref<AuthorizationSourceSummary>()
 const claimGroupId = ref<string>()
 const claimGroupLoading = ref(false)
@@ -426,8 +455,16 @@ const createHint = computed(() => {
   return '发送后对方在「收到的授权」里领取：分组领取即生效，账户领取时选自己的分组一步进组。'
 })
 
-const claimTitle = computed(() => (claimMode.value === 'accept' ? '领取账户授权' : '换绑分组'))
-const claimPlaceholder = computed(() => (claimMode.value === 'accept' ? '请选择领取后绑入的分组' : '请选择新的绑定分组'))
+const claimTitle = computed(() => {
+  if (claimMode.value === 'accept') return '领取账户授权'
+  if (claimMode.value === 'resume') return '启用账户授权'
+  return '换绑分组'
+})
+const claimPlaceholder = computed(() => {
+  if (claimMode.value === 'accept') return '请选择领取后绑入的分组'
+  if (claimMode.value === 'resume') return '请选择重新绑定的分组'
+  return '请选择新的绑定分组'
+})
 
 const tabs = computed(() => {
   if (isManagementView.value) {
@@ -467,19 +504,24 @@ const offerColumns = [
 const statusLabels: Record<string, string> = {
   pending: '待领取',
   active: '生效中',
-  paused: '已暂停',
+  paused: '已停用',
   expired: '已到期',
   revoked: '已回收',
-  returned: '已归还',
   declined: '已拒绝'
 }
 
 function statusLabel(status: string): string { return statusLabels[status] || status }
 
+// 终态不可逆、优先于接收方停用标记展示（授权发送与领取设计 §3.2 步骤 0）：
+// 已回收/到期的授权即使 grantee_paused_at 残留也显示终态，不渲染停用态与启用入口。
+const terminalAuthorizationStatuses = new Set(['expired', 'revoked', 'declined'])
+function isTerminalAuthorizationStatus(status: string): boolean {
+  return terminalAuthorizationStatuses.has(status)
+}
+
 const endedReasonLabels: Record<string, string> = {
   authorization_expired: '授权到期',
   authorization_revoked: '授权方回收',
-  authorization_returned: '接收方归还',
   source_declined: '接收方拒绝',
   owner_declined: '所有者拒绝',
   fallback_declined: '回退来源拒绝'
@@ -490,7 +532,7 @@ function statusColor(status: string): string {
   if (status === 'active') return 'green'
   if (status === 'pending') return 'blue'
   if (status === 'paused') return 'gold'
-  if (status === 'returned' || status === 'declined' || status === 'expired') return 'default'
+  if (status === 'declined' || status === 'expired') return 'default'
   return 'red'
 }
 
@@ -518,14 +560,39 @@ function canExtend(record: AuthorizationOfferSummary): boolean {
   return record.statusReason === 'authorization_expired' || record.statusReason === 'offer_expired'
 }
 function canRevoke(record: AuthorizationOfferSummary): boolean {
-  if (['revoked', 'returned', 'declined', 'expired'].includes(record.status)) return false
+  if (['revoked', 'declined', 'expired'].includes(record.status)) return false
   return isManagementView.value || record.resourceOwnerSystemAccountId === authState.currentUser.value?.id
 }
 
-// 换分组入口：仅账户授权、已绑定且来源 active、runtime active（grant 暂停/
+// 换分组入口：仅账户授权、已绑定且来源 active、runtime active（grant 停用/
 // 到期时 runtime 推导为 paused，后端 change-group 同口径拒绝，入口直接隐藏）。
 function canChangeGroup(record: AuthorizationSourceSummary): boolean {
   return record.resourceType === 'account' && record.bound && record.status === 'active' && record.runtimeStatus === 'active'
+}
+
+// 接收方停用入口（runtime 级，授权发送与领取设计 §5.3）：仅生效中
+// （runtime active）且未接收方停用的行可停用；grant 级停用（授权方停用）
+// 同样投影 runtime paused 但无 granteePausedAt 标记，接收方没有可逆入口，
+// 只能等授权方启用。
+function canPauseSource(record: AuthorizationSourceSummary): boolean {
+  return record.runtimeStatus === 'active' && !record.granteePausedAt
+}
+
+// 接收方启用入口（runtime 级，§5.3）：仅接收方停用中（granteePausedAt 非空）
+// 且非终态可启用——终态（回收/到期/拒绝）不可逆，标记残留也不得暴露启用入口
+// （授权发送与领取设计 §3.2 步骤 0 终态优先）。分组授权与仍有绑定的账户授权
+// （存量未解绑数据）直接启用——后者必须省略请求体；停用已解绑的账户授权
+// （bound=false）必须先选目标分组重绑。
+function canResumeSource(record: AuthorizationSourceSummary): boolean {
+  return Boolean(record.granteePausedAt) && !isTerminalAuthorizationStatus(record.status)
+}
+
+async function resumeSource(record: AuthorizationSourceSummary) {
+  if (record.resourceType === 'account' && !record.bound) {
+    await openClaim(record, 'resume')
+    return
+  }
+  await run(() => api.myAuthorizationCenter.resumeSource(record.sourceId), '已启用授权')
 }
 
 async function refresh() {
@@ -599,7 +666,7 @@ async function confirmExtend() {
   }
 }
 
-async function openClaim(record: AuthorizationSourceSummary, mode: 'accept' | 'changeGroup') {
+async function openClaim(record: AuthorizationSourceSummary, mode: 'accept' | 'changeGroup' | 'resume') {
   claimTarget.value = record
   claimMode.value = mode
   claimGroupId.value = undefined
@@ -627,7 +694,7 @@ async function confirmClaim() {
   const target = claimTarget.value
   if (!target) return
   if (!claimGroupId.value) {
-    message.error(claimMode.value === 'accept' ? '请选择领取后绑入的分组' : '请选择新的绑定分组')
+    message.error(claimMode.value === 'accept' ? '请选择领取后绑入的分组' : claimMode.value === 'resume' ? '请选择重新绑定的分组' : '请选择新的绑定分组')
     return
   }
   acting.value = true
@@ -635,6 +702,10 @@ async function confirmClaim() {
     if (claimMode.value === 'accept') {
       await api.myAuthorizationCenter.accept(target.sourceId, claimGroupId.value)
       message.success('已领取，授权已生效')
+    } else if (claimMode.value === 'resume') {
+      // 接收方启用重绑走 source 级端点（runtime 级停用的对偶动作，§5.3）。
+      await api.myAuthorizationCenter.resumeSource(target.sourceId, claimGroupId.value)
+      message.success('已启用授权，已重绑分组')
     } else {
       await api.myAuthorizationCenter.changeGroup(target.sourceId, claimGroupId.value)
       message.success('已换绑分组')

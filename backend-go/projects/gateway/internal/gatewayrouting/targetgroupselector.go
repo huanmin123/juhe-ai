@@ -56,7 +56,7 @@ type TargetGroupSelector struct {
 
 // SelectGatewayModelTargetGroup mirrors selectGatewayModelTargetGroup.
 func (s *TargetGroupSelector) SelectGatewayModelTargetGroup(ctx context.Context, input ModelTargetGroupInput) (*ModelTargetGroupSelection, error) {
-	sourceEndpointFamily := input.Request.requestEndpointFamily()
+	sourceEndpointFamily := input.Request.RequestEndpointFamily()
 	bindings := uniqueGatewayGroupBindings(input.Bindings)
 	var selected *ModelTargetGroupSelection
 	selectedPriority := negInf()
@@ -132,7 +132,7 @@ func skippedSuperGroupsBefore(bindings []GroupBindingRow, skipped []string, sele
 // dispatch-ordered) bindings; groups without access metadata or without an
 // account surviving the capability and model filters are omitted.
 func (s *TargetGroupSelector) CollectGatewayModelGroupSegments(ctx context.Context, input ModelTargetGroupInput) ([]ModelTargetGroupCandidate, error) {
-	sourceEndpointFamily := input.Request.requestEndpointFamily()
+	sourceEndpointFamily := input.Request.RequestEndpointFamily()
 	candidates := make([]ModelTargetGroupCandidate, 0, len(input.Bindings))
 	for _, binding := range uniqueGatewayGroupBindings(input.Bindings) {
 		candidate, ok, err := s.resolveModelTargetGroupCandidate(ctx, input, binding, sourceEndpointFamily)

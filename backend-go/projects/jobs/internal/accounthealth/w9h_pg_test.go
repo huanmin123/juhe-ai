@@ -25,11 +25,13 @@ import (
 const w9hFixtureNow = "2026-09-06T12:00:00.000Z"
 
 // w9hBusinessTables 是 fresh 库需要预置的 juhe_business 权威表，按 FK 依赖
-// 序排列（fixtures 以 sys_admin/gpt/deepseek 写行，相关外键全部落在集合内）。
+// 序排列（fixtures 以 sys_admin/gpt/deepseek 写行，相关外键全部落在集合内；
+// account_supported_models 的 catalog_model_id 外键目标 models 一并预置，
+// 夹具支持项行 catalog_model_id 恒 NULL）。
 var w9hBusinessTables = []string{
-	"system_accounts", "system_teams", "vendors", "system_settings", "proxy_profiles", "proxy_pools",
+	"system_accounts", "system_teams", "vendors", "models", "system_settings", "proxy_profiles", "proxy_pools",
 	"resource_authorizations", "resource_authorization_grants", "account_connections",
-	"account_endpoint_modes", "accounts", "account_api_key_runtime_states", "groups", "group_accounts",
+	"account_endpoint_modes", "accounts", "account_supported_models", "account_api_key_runtime_states", "groups", "group_accounts",
 	"group_account_stats_dirty",
 	"account_health_jobs_input_versions", "account_health_projection_cursors",
 	"account_health_projection_receipts", "account_circuit_outbox",
@@ -157,9 +159,11 @@ func w9hPresetBaseURL(preset, accountType string) string {
 // w9hSeedBusinessAccount 写入供应商解耦后形态的账户：身份列
 // vendor_code/connection_driver_code + 健康检查连接行（connection_preset_code/
 // base_url/account_endpoint_modes，profile 参数剥掉 profile_ 前缀即 preset）。
+// 检查模型按 v27 契约落库（检查模型设计 §2）：资源账户写入 exact 支持项
+// upstream_model='w9h-model' 并回填 health_check_supported_model_id 复合引用；
 // 授权实例行（sourceID 非空）继承 vendor_code/connection_driver_code（与来源
-// 同值，满足 accounts 一致性 CHECK），但不单独写健康检查连接行；资源事实仍
-// 归来源账户。
+// 同值，满足 accounts 一致性 CHECK），但不单独写健康检查连接行，health-check
+// 三字段物理为 NULL（检查模型与连接面都归来源账户）。
 func w9hSeedBusinessAccount(t *testing.T, db *sql.DB, id, provider, profile, accountType, status, endpointMode string, sourceID, authorizationID sql.NullString) {
 	t.Helper()
 	isInstance := sourceID.Valid && sourceID.String != ""
@@ -168,30 +172,28 @@ func w9hSeedBusinessAccount(t *testing.T, db *sql.DB, id, provider, profile, acc
 			id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
 			name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 			schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
-			health_check_model, health_check_endpoint_mode,
 			authorization_instance_source_account_id, authorization_instance_authorization_id,
 			created_at, updated_at, config_revision, dispatch_revision
 		) VALUES (
 			$1, 'sys_admin', $2, $2, 'openai', 'v1',
 			$3, $4, $5, $6, 'w9h-fp', 'w9h-mask',
 			1, 0, 0, 0, 0,
-			'w9h-model', $7,
-			$8, $9,
-			$10, $11, 1, 1
-		)`, id, provider, "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), endpointMode, sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow)
+			$7, $8,
+			$9, $10, 1, 1
+		)`, id, provider, "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow)
 	} else {
 		w9hMustExec(t, db, `INSERT INTO juhe_business.accounts (
 			id, system_account_id, vendor_code, connection_driver_code, oauth_type, protocol_code, protocol_version,
 			name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 			schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
-			health_check_model, health_check_endpoint_mode,
+			health_check_supported_model_id, health_check_endpoint_mode,
 			authorization_instance_source_account_id, authorization_instance_authorization_id,
 			created_at, updated_at, config_revision, dispatch_revision
 		) VALUES (
 			$1, 'sys_admin', $2, $2, $3, 'openai', 'v1',
 			$4, $5, $6, $7, 'w9h-fp', 'w9h-mask',
 			1, 0, 0, 0, 0,
-			'w9h-model', $8,
+			'w9h-sm-' || $1, $8,
 			$9, $10,
 			$11, $12, 1, 1
 		)`, id, provider, w9hOAuthType(accountType), "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), endpointMode, sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow)
@@ -203,6 +205,10 @@ func w9hSeedBusinessAccount(t *testing.T, db *sql.DB, id, provider, profile, acc
 		w9hMustExec(t, db, `INSERT INTO juhe_business.account_endpoint_modes (connection_id, endpoint_mode) VALUES ($1, $2)
 			ON CONFLICT (connection_id, endpoint_mode) DO NOTHING`, connectionID, endpointMode)
 		w9hMustExec(t, db, `UPDATE juhe_business.accounts SET health_check_connection_id = $1 WHERE id = $2`, connectionID, id)
+		// v27 契约：检查模型引用的 exact 支持项（upstream_model 具体名）。
+		w9hMustExec(t, db, `INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+			VALUES ($1, 'w9h-sm-' || $1, 'w9h-model', 'exact', $2, $2)
+			ON CONFLICT (account_id, id) DO NOTHING`, id, w9hFixtureNow)
 	}
 	w9hMustExec(t, db, `INSERT INTO juhe_business.account_health_jobs_input_versions (account_id, current_version, reserved_at) VALUES ($1, 1, $2)
 		ON CONFLICT (account_id) DO NOTHING`, id, w9hFixtureNow)

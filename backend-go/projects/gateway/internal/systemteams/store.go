@@ -196,13 +196,15 @@ func ensureCtx(ctx context.Context) context.Context {
 	return ctx
 }
 
-// ListItem mirrors SystemTeamListItem.
+// ListItem mirrors SystemTeamListItem. createdBy 是 revision 33 解散动作的
+// owner 判定投影（JSON createdBy）。
 type ListItem struct {
 	ID          string  `json:"id"`
 	Name        string  `json:"name"`
 	Description *string `json:"description,omitempty"`
 	Status      string  `json:"status"`
 	MemberCount int     `json:"memberCount"`
+	CreatedBy   string  `json:"createdBy"`
 	CreatedAt   string  `json:"createdAt"`
 	UpdatedAt   string  `json:"updatedAt"`
 	EditVersion string  `json:"editVersion"`
@@ -211,10 +213,11 @@ type ListItem struct {
 // ListPage mirrors listSystemTeamsPageAsync with keyword prefix scan.
 // Ordering mirrors querySystemTeamRowsAsync :935:
 // ORDER BY status ASC, updated_at DESC, name ASC, id ASC (C1).
+// 已解散（dissolved）团队从列表消失（§5.4）。
 func (s *Store) ListPage(ctx context.Context, access AccessScope, page, pageSize int, keyword string) (items []ListItem, hasMore bool, err error) {
 	ctx = ensureCtx(ctx)
 	page, pageSize = normalizeListWindow(page, pageSize)
-	clauses := []string{"1=1"}
+	clauses := []string{"1=1", "t.status <> 'dissolved'"}
 	args := []any{}
 	scopedID := access.ScopedID()
 	if scopedID != "" {
@@ -229,7 +232,8 @@ func (s *Store) ListPage(ctx context.Context, access AccessScope, page, pageSize
 		args = append(args, clauseArgs...)
 	}
 	where := strings.Join(clauses, " AND ")
-	query := `SELECT t.id, t.name, COALESCE(t.description,''), t.status, t.created_at, t.updated_at,
+	query := `SELECT t.id, t.name, COALESCE(t.description,''), t.status,
+		COALESCE(t.created_by, ''), t.created_at, t.updated_at,
 		(SELECT COUNT(*) FROM ` + s.table("system_team_members") + ` m2
 		 WHERE m2.team_id = t.id) AS member_count
 		FROM ` + s.table("system_teams") + ` t
@@ -243,7 +247,7 @@ func (s *Store) ListPage(ctx context.Context, access AccessScope, page, pageSize
 	for rows.Next() {
 		var item ListItem
 		var description string
-		if err := rows.Scan(&item.ID, &item.Name, &description, &item.Status, &item.CreatedAt, &item.UpdatedAt, &item.MemberCount); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &description, &item.Status, &item.CreatedBy, &item.CreatedAt, &item.UpdatedAt, &item.MemberCount); err != nil {
 			return nil, false, err
 		}
 		if description != "" {
@@ -497,7 +501,7 @@ func (s *Store) Create(ctx context.Context, name string, description *string, st
 	}
 	return &ListItem{
 		ID: id, Name: normalizedName, Description: normalizedDescription, Status: normalizedStatus,
-		MemberCount: 0, CreatedAt: now, UpdatedAt: now, EditVersion: now,
+		MemberCount: 0, CreatedBy: actorID, CreatedAt: now, UpdatedAt: now, EditVersion: now,
 	}, nil
 }
 

@@ -188,7 +188,7 @@ func TestGatewayChainCommittedStreamFailureInterruptsWithoutAccountSwitch(t *tes
 		fixture.groupID, fixture.systemAccount); err != nil {
 		t.Fatalf("seed acc_2 group binding: %v", err)
 	}
-	if _, err := fixture.db.Exec(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_2', 'gpt-test', 'mdl_gpt-test', '2026-09-04T00:00:00.000Z')`); err != nil {
+	if _, err := fixture.db.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_2', 'mdl_gpt-test', 'gpt-test', 'exact', '2026-09-04T00:00:00.000Z')`); err != nil {
 		t.Fatalf("seed acc_2 models: %v", err)
 	}
 	// B4 第一批单连接事实源：acc_2 需要 enabled 连接行（含 chat_sse 模式）才能水合。
@@ -327,7 +327,7 @@ func runCommittedStreamInterruptScenario(t *testing.T, candidate1 http.HandlerFu
 		fixture.groupID, fixture.systemAccount); err != nil {
 		t.Fatalf("seed acc_2 group binding: %v", err)
 	}
-	if _, err := fixture.db.Exec(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_2', 'gpt-test', 'mdl_gpt-test', '2026-09-04T00:00:00.000Z')`); err != nil {
+	if _, err := fixture.db.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_2', 'mdl_gpt-test', 'gpt-test', 'exact', '2026-09-04T00:00:00.000Z')`); err != nil {
 		t.Fatalf("seed acc_2 models: %v", err)
 	}
 	chainSeedAccountConnection(t, fixture.db, "acc_2", upstreamBaseURL, "chat_json", "chat_sse")

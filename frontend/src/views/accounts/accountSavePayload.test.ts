@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  ACCOUNT_MODEL_MAPPING_SOURCE_POOL_UNREADY_MESSAGE,
-  ACCOUNT_MODEL_MAPPING_UPSTREAM_POOL_UNREADY_MESSAGE,
   buildAccountSavePayload,
   buildAccountUpdatePayload,
   validateAccountModelMappings,
@@ -15,169 +13,180 @@ import {
 } from './accountEditPatch'
 import { defaultAccountForm } from './accountFormDefaults'
 import type { AccountFormModel } from './accountFormTypes'
-import { FALLBACK_PROVIDERS } from './accountOptions'
+import type { AccountSupportedModelInput } from '@/types/domain'
+import { testProfileById, testProviderDefinitions, TEST_PROFILE_IDS } from './__testkit__/providerFixtures'
 
-const mapping: AccountFormModel['modelMappings'][number] = {
-  sourceModel: 'legacy-client-model',
-  sourceEndpointFamily: 'chat_completions',
-  upstreamModel: 'legacy-upstream-model',
-  upstreamEndpointFamily: 'chat_completions',
-  enabled: true
+const providers = testProviderDefinitions()
+
+function supportedModels(...names: string[]): AccountSupportedModelInput[] {
+  return names.map((model) => ({
+    model,
+    matchMode: model.endsWith('*') ? 'prefix' : 'exact'
+  }))
 }
-const openAIProfile = FALLBACK_PROVIDERS.find((provider) => provider.code === 'gpt')!
 
-describe('validateAccountModelMappings baseline changes', () => {
-  it('revalidates an enabled-only change against current model candidates', () => {
-    const changed = { ...mapping, enabled: false }
+function mappingRow(overrides: Partial<AccountFormModel['modelMappings'][number]> = {}): AccountFormModel['modelMappings'][number] {
+  return {
+    sourceModel: 'client-model',
+    sourceMatchMode: 'exact',
+    sourceEndpointFamily: 'chat_completions',
+    targetSupportedModel: 'upstream-model',
+    targetEndpointFamily: 'chat_completions',
+    enabled: true,
+    ...overrides
+  }
+}
 
-    const error = validateAccountModelMappings(
-      [changed],
-      [],
-      ['chat_json'],
-      openAIProfile,
-      {
-        baselineMappings: [mapping],
-        mappingSourceModelOptions: [{ value: 'legacy-client-model', supportedApiProtocols: ['chat_completions'] }],
-        mappingUpstreamModelOptions: [{ value: 'legacy-upstream-model', supportedApiProtocols: ['chat_completions'] }]
-      }
-    )
+const openAIProfile = testProfileById(TEST_PROFILE_IDS.gpt)
 
-    expect(error).toContain('模型映射的上游模型必须从支持模型中选择：legacy-upstream-model')
-  })
-
-  it('keeps an unchanged baseline row exempt from the current candidate window', () => {
-    expect(validateAccountModelMappings([mapping], [], ['chat_json'], openAIProfile, { baselineMappings: [mapping] })).toBeUndefined()
-  })
-
-  it('baseline exemption does not bypass protocol structure validation', () => {
-    // 升级前遗留的跨协议行（responses -> chat_completions）即使与基线完全一致，
-    // 协议结构校验（协议一致强制）也必须拒绝，不做候选窗口豁免扩权。
-    const legacyBridgeRow: AccountFormModel['modelMappings'][number] = {
-      sourceModel: 'legacy-client-model',
-      sourceEndpointFamily: 'responses',
-      upstreamModel: 'legacy-upstream-model',
-      upstreamEndpointFamily: 'chat_completions',
-      enabled: true
-    }
+// 2026-11-26 支持项对象数组/映射目标改支持项名字（自定义模型与模型映射设计
+// §6.2/§6.3/§11.6）：目录只是左侧建议，目标必须引用本账户最终支持项。
+describe('validateAccountModelMappings 支持项目标与通配矩阵', () => {
+  it('左侧目录外名字放行，目标为账户支持项时整行通过', () => {
     expect(validateAccountModelMappings(
-      [legacyBridgeRow],
-      ['legacy-upstream-model'],
+      [mappingRow({ sourceModel: 'out-of-catalog-client' })],
+      supportedModels('upstream-model'),
       ['chat_json'],
-      openAIProfile,
-      {
-        baselineMappings: [legacyBridgeRow],
-        mappingSourceModelOptions: [{ value: 'legacy-client-model', supportedApiProtocols: ['responses'] }],
-        mappingUpstreamModelOptions: [{ value: 'legacy-upstream-model', supportedApiProtocols: ['chat_completions'] }]
-      }
+      openAIProfile
+    )).toBeUndefined()
+  })
+
+  it('目标不在本账户支持项集合时拒绝', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow({ targetSupportedModel: 'other-model' })],
+      supportedModels('upstream-model'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('模型映射的上游支持项必须从账户支持模型中选择：other-model')
+  })
+
+  it('映射源与本账户支持项同名/通配重叠时拒绝', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'upstream-model', targetSupportedModel: 'other-model' })],
+      supportedModels('upstream-model', 'other-model'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('重叠')
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'qwen-*', sourceMatchMode: 'prefix' })],
+      supportedModels('qwen-max', 'upstream-model'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('重叠')
+  })
+
+  it('精确源改写为通配目标拒绝，左右恒等改写拒绝', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'client-exact', targetSupportedModel: 'upstream-*' })],
+      supportedModels('upstream-*'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('不允许精确客户端名改写为通配上游目标')
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'same-model', targetSupportedModel: 'same-model' })],
+      supportedModels('same-model'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('左右恒等改写被拒绝')
+  })
+
+  it('通配源 → 通配目标允许，出站名按前缀替换', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'claude-*', sourceMatchMode: 'prefix', targetSupportedModel: 'gpt-*' })],
+      supportedModels('gpt-*', 'gpt-5.6-sol'),
+      ['chat_json'],
+      openAIProfile
+    )).toBeUndefined()
+  })
+
+  it('协议结构校验不因目录/支持项目标而豁免（Responses → Chat 仍拒绝）', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow({
+        sourceModel: 'legacy-client-model',
+        sourceEndpointFamily: 'responses',
+        targetSupportedModel: 'legacy-upstream-model'
+      })],
+      supportedModels('legacy-upstream-model'),
+      ['chat_json'],
+      openAIProfile
     )).toContain('模型映射客户端协议与上游协议必须一致')
   })
-})
 
-// 2026-11-07 跨协议模型映射退役（批次 E）：source 跨供应商 + 协议过滤 +
-// 候选池就绪门的保存校验契约。
-describe('validateAccountModelMappings 跨供应商 source 与候选池就绪门', () => {
-  function chatMappingRow(sourceModel: string): AccountFormModel['modelMappings'][number] {
-    return {
-      sourceModel,
-      sourceEndpointFamily: 'chat_completions',
-      upstreamModel: 'deepseek-chat',
-      upstreamEndpointFamily: 'chat_completions',
-      enabled: true
+  it('重复源（同协议 + 同模式 + 同名）拒绝', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow(), mappingRow()],
+      supportedModels('upstream-model', 'upstream-2'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('已重复配置映射')
+  })
+
+  it('源名字语法非法时拒绝（裸星/中间星/非法字符）', () => {
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'bad*name' })],
+      supportedModels('upstream-model'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('通配星号')
+    expect(validateAccountModelMappings(
+      [mappingRow({ sourceModel: 'bad name' })],
+      supportedModels('upstream-model'),
+      ['chat_json'],
+      openAIProfile
+    )).toContain('只能包含字母、数字')
+  })
+
+  it('五域同族改名按能力域放行，不要求 endpoint mode 声明', () => {
+    const cases = [
+      { domain: 'image' as const, family: 'images' as const },
+      { domain: 'embedding' as const, family: 'embeddings' as const },
+      { domain: 'rerank' as const, family: 'rerank' as const },
+      { domain: 'video' as const, family: 'video_generation' as const },
+      { domain: 'audio' as const, family: 'tts' as const }
+    ]
+    for (const item of cases) {
+      expect(validateAccountModelMappings(
+        [mappingRow({
+          sourceModel: 'client-model',
+          sourceEndpointFamily: item.family,
+          targetSupportedModel: 'upstream-model',
+          targetEndpointFamily: item.family
+        })],
+        supportedModels('upstream-model'),
+        [],
+        openAIProfile,
+        { capabilityDomain: item.domain }
+      )).toBeUndefined()
     }
-  }
-
-  it('跨供应商 source 声明协议不符被拒（Responses-only 模型不能做 Chat 映射的客户端模型）', () => {
-    const error = validateAccountModelMappings(
-      [chatMappingRow('gpt-responses-only')],
-      ['deepseek-chat'],
-      ['chat_json'],
-      openAIProfile,
-      {
-        mappingSourceModelOptions: [
-          { value: 'gpt-responses-only', supportedApiProtocols: ['responses'] },
-          { value: 'gpt-chat', supportedApiProtocols: ['chat_completions'] }
-        ],
-        mappingUpstreamModelOptions: [{ value: 'deepseek-chat', supportedApiProtocols: ['chat_completions'] }]
-      }
-    )
-    expect(error).toContain('模型映射客户端模型 gpt-responses-only 不支持 Chat Completions 协议')
   })
 
-  it('跨供应商同协议 source（含媒体族 token 换算）正常放行', () => {
-    const error = validateAccountModelMappings(
-      [{
-        sourceModel: 'sora-video',
-        sourceEndpointFamily: 'video_generation',
-        upstreamModel: 'doubao-video',
-        upstreamEndpointFamily: 'video_generation',
-        enabled: true
-      }],
-      ['doubao-video'],
-      ['video_create'],
-      openAIProfile,
-      {
-        // 跨供应商池：source 来自 gpt 目录（video token），upstream 来自本账户目录。
-        mappingSourceModelOptions: [{ value: 'sora-video', supportedApiProtocols: ['video'] }],
-        mappingUpstreamModelOptions: [{ value: 'doubao-video', supportedApiProtocols: ['video'] }]
-      }
-    )
-    expect(error).toBeUndefined()
-  })
-
-  it('source 池未就绪阻止保存并返回中文加载错误', () => {
+  it('五域映射与账户能力域不一致时拒绝（文本族与五域族互斥）', () => {
     expect(validateAccountModelMappings(
-      [chatMappingRow('gpt-chat')],
-      ['deepseek-chat'],
+      [mappingRow({
+        sourceEndpointFamily: 'images',
+        targetEndpointFamily: 'images'
+      })],
+      supportedModels('upstream-model'),
       ['chat_json'],
       openAIProfile,
-      { mappingSourceModelOptionsReady: false }
-    )).toBe(ACCOUNT_MODEL_MAPPING_SOURCE_POOL_UNREADY_MESSAGE)
-  })
-
-  it('上游候选池未就绪阻止保存并返回中文加载错误', () => {
+      { capabilityDomain: 'chat' }
+    )).toContain('要求账户能力域为图像')
     expect(validateAccountModelMappings(
-      [chatMappingRow('gpt-chat')],
-      ['deepseek-chat'],
-      ['chat_json'],
+      [mappingRow({
+        sourceEndpointFamily: 'chat_completions',
+        targetEndpointFamily: 'chat_completions'
+      })],
+      supportedModels('upstream-model'),
+      [],
       openAIProfile,
-      {
-        mappingSourceModelOptions: [{ value: 'gpt-chat', supportedApiProtocols: ['chat_completions'] }],
-        mappingUpstreamModelOptionsReady: false
-      }
-    )).toBe(ACCOUNT_MODEL_MAPPING_UPSTREAM_POOL_UNREADY_MESSAGE)
-  })
-
-  it('就绪但为空的 source 池不再空池放行（目录确认无该模型即拒绝）', () => {
-    const error = validateAccountModelMappings(
-      [chatMappingRow('gpt-chat')],
-      ['deepseek-chat'],
-      ['chat_json'],
-      openAIProfile,
-      {
-        mappingSourceModelOptions: [],
-        mappingUpstreamModelOptions: [{ value: 'deepseek-chat', supportedApiProtocols: ['chat_completions'] }]
-      }
-    )
-    expect(error).toContain('模型映射客户端模型 gpt-chat 不在可选模型目录中')
-  })
-
-  it('基线原样行不触发候选池就绪门（池未加载不阻断未变更映射的保存）', () => {
-    expect(validateAccountModelMappings(
-      [mapping],
-      ['legacy-upstream-model'],
-      ['chat_json'],
-      openAIProfile,
-      {
-        baselineMappings: [mapping],
-        mappingSourceModelOptionsReady: false
-      }
-    )).toBeUndefined()
+      { capabilityDomain: 'image' }
+    )).toContain('要求账户能力域为对话')
   })
 })
 
 describe('validateAccountSaveForm oauthDefaultsAllowed（access_token 直录无派生兜底）', () => {
   it('四家托管供应商 access_token 直录创建空支持模型在提交前被拦截', () => {
-    const directTokenForm = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS)
+    const directTokenForm = defaultAccountForm('gpt', 'oauth', providers)
     directTokenForm.oauthMode = 'access_token'
     directTokenForm.name = '直录 Token 账户'
     directTokenForm.groupId = 'group-direct-token'
@@ -190,12 +199,12 @@ describe('validateAccountSaveForm oauthDefaultsAllowed（access_token 直录无�
       hasAuthSession: false,
       errorPolicyRules: [],
       responseInspectionRules: [],
-      providers: FALLBACK_PROVIDERS
-    })).toBe('请选择支持模型')
+      providers: providers
+    })).toBe('请选择或输入至少一个支持模型')
   })
 
   it('托管授权形态（refresh_token）空支持模型仍放行，由后端 CreateOAuthAccount 派生', () => {
-    const managedForm = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS)
+    const managedForm = defaultAccountForm('gpt', 'oauth', providers)
     managedForm.oauthMode = 'refresh_token'
     managedForm.name = '托管创建账户'
     managedForm.groupId = 'group-managed-create'
@@ -209,20 +218,20 @@ describe('validateAccountSaveForm oauthDefaultsAllowed（access_token 直录无�
       hasAuthSession: false,
       errorPolicyRules: [],
       responseInspectionRules: [],
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })).toBeUndefined()
   })
 })
 
 describe('backgroundProbeEnabled 手动模式（AI账户后台自动探测总开关设计 §2/§4）', () => {
   function manualModeForm(): AccountFormModel {
-    const form = defaultAccountForm('gpt', 'api_key')
+    const form = defaultAccountForm('gpt', 'api_key', providers)
     form.name = '手动模式单测账户'
     form.groupId = 'group-manual-probe'
     form.apiKey = 'sk-manual-probe'
     form.apiKeys = ['sk-manual-probe']
     form.baseUrl = 'https://api.openai.com/v1'
-    form.supportedModels = ['gpt-5.4-mini']
+    form.supportedModels = supportedModels('gpt-5.4-mini')
     form.healthCheckModel = 'gpt-5.4-mini'
     form.backgroundProbeEnabled = false
     return form
@@ -261,7 +270,7 @@ describe('backgroundProbeEnabled 手动模式（AI账户后台自动探测总开
       hasAuthSession: false,
       errorPolicyRules: [],
       responseInspectionRules: [],
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })).toBe('手动模式不适用待检查状态：请选择可调度或停用')
   })
 
@@ -274,20 +283,20 @@ describe('backgroundProbeEnabled 手动模式（AI账户后台自动探测总开
       hasAuthSession: false,
       errorPolicyRules: [],
       responseInspectionRules: [],
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })).toBeUndefined()
   })
 })
 
 describe('connections 编辑链透传（T94：编辑 Base URL 必须同步连接域）', () => {
   function apiKeyForm(): AccountFormModel {
-    const form = defaultAccountForm('gpt', 'api_key')
+    const form = defaultAccountForm('gpt', 'api_key', providers)
     form.name = '连接域同步单测账户'
     form.groupId = 'group-conn-sync'
     form.apiKey = 'sk-conn-sync'
     form.apiKeys = ['sk-conn-sync']
     form.baseUrl = 'https://old.example.com/v1'
-    form.supportedModels = ['gpt-5.4-mini']
+    form.supportedModels = supportedModels('gpt-5.4-mini')
     form.healthCheckModel = 'gpt-5.4-mini'
     return form
   }
@@ -316,12 +325,12 @@ describe('connections 编辑链透传（T94：编辑 Base URL 必须同步连接
   })
 
   it('OAuth 清空 Base URL 时编辑 payload 不携带连接集合（不触发空集合整替换）', () => {
-    const form = defaultAccountForm('gpt', 'oauth')
+    const form = defaultAccountForm('gpt', 'oauth', providers)
     form.name = 'OAuth 无连接单测'
     form.groupId = 'group-oauth-conn'
     form.baseUrl = ''
     form.accessToken = 'at-conn-sync'
-    form.supportedModels = ['gpt-5.4-mini']
+    form.supportedModels = supportedModels('gpt-5.4-mini')
     form.healthCheckModel = 'gpt-5.4-mini'
     const payload = buildAccountSavePayload({
       accounts: [],
@@ -340,13 +349,13 @@ describe('connections 编辑链透传（T94：编辑 Base URL 必须同步连接
 // 变化时整集合提交且与凭据域 base_url 同源同值。
 describe('connections 编辑差量（T94：仅 Base URL/请求形态变化时进入 PATCH）', () => {
   function editForm(): AccountFormModel {
-    const form = defaultAccountForm('gpt', 'api_key')
+    const form = defaultAccountForm('gpt', 'api_key', providers)
     form.name = '连接差量单测账户'
     form.groupId = 'group-conn-delta'
     form.apiKey = 'sk-conn-delta'
     form.apiKeys = ['sk-conn-delta']
     form.baseUrl = 'https://old.example.com/v1'
-    form.supportedModels = ['gpt-5.4-mini']
+    form.supportedModels = supportedModels('gpt-5.4-mini')
     form.healthCheckModel = 'gpt-5.4-mini'
     form.healthCheckEndpointMode = 'chat_json'
     return form
@@ -455,14 +464,14 @@ describe('connections 编辑差量（T94：仅 Base URL/请求形态变化时进
 // 凭据 supported_endpoint_modes 与 connections[].endpointModes；声明校验跳过。
 describe('validateAccountSaveForm / buildAccountSavePayload 五域退役', () => {
   function fiveDomainForm(): AccountFormModel {
-    const form = defaultAccountForm('gpt', 'api_key', FALLBACK_PROVIDERS)
+    const form = defaultAccountForm('gpt', 'api_key', providers)
     form.capabilityDomain = 'video'
     form.name = '五域退役单测账户'
     form.groupId = 'group-five-domain'
     form.apiKey = 'sk-five-domain'
     form.apiKeys = ['sk-five-domain']
     form.baseUrl = 'https://api.openai.com/v1'
-    form.supportedModels = ['doubao-seedance']
+    form.supportedModels = supportedModels('doubao-seedance')
     form.healthCheckModel = 'doubao-seedance'
     // 表单残留声明集（理论上装载链已清空）：payload 必须剥离。
     form.supportedEndpointModes = ['chat_json', 'chat_sse']
@@ -516,7 +525,7 @@ describe('validateAccountSaveForm / buildAccountSavePayload 五域退役', () =>
       hasAuthSession: false,
       errorPolicyRules: [],
       responseInspectionRules: [],
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })).toBeUndefined()
   })
 })
@@ -525,7 +534,7 @@ describe('validateAccountSaveForm / buildAccountSavePayload 五域退役', () =>
 // 刷新不可解，文案必须可操作；创建态保留选择引导原文案。
 describe('validateAccountSaveForm 编辑态 fail-closed 文案（T102）', () => {
   function editingFormBase(): AccountFormModel {
-    return defaultAccountForm('gpt', 'api_key', FALLBACK_PROVIDERS)
+    return defaultAccountForm('gpt', 'api_key', providers)
   }
 
   it('编辑态缺供应商身份：返回可操作文案而非「请先选择供应商」', () => {
@@ -563,5 +572,52 @@ describe('validateAccountSaveForm 编辑态 fail-closed 文案（T102）', () =>
       errorPolicyRules: [],
       responseInspectionRules: []
     })).toBe('请先选择供应商')
+  })
+})
+
+describe('火山方舟音频域凭据（2026-10-17 TTS 迁移批单值定案）', () => {
+  function volcengineAudioForm(): AccountFormModel {
+    const form = defaultAccountForm('volcengine', 'api_key', providers)
+    form.name = '火山音频单值账户'
+    form.groupId = 'group-volc-audio'
+    form.apiKey = 'ark-api-key'
+    form.apiKeys = ['ark-api-key']
+    form.baseUrl = 'https://ark.cn-beijing.volces.com/api/v3'
+    form.capabilityDomain = 'audio'
+    form.supportedModels = supportedModels('seed-audio-1.0')
+    form.speechAppId = ''
+    form.speechToken = 'speech-token-1'
+    return form
+  }
+
+  function validate(form: AccountFormModel): string | undefined {
+    return validateAccountSaveForm({
+      form,
+      hasAuthSession: false,
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      providers
+    })
+  }
+
+  it('仅 speech_token 可通过校验，speech_appid 不再是必填', () => {
+    expect(validate(volcengineAudioForm())).toBeUndefined()
+  })
+
+  it('缺少 speech_token 时只要求 Access Token', () => {
+    const form = volcengineAudioForm()
+    form.speechToken = ''
+    expect(validate(form)).toBe('火山方舟音频账户必须填写语音应用 Access Token')
+  })
+
+  it('提交凭据只带 speech_token，不生成退役的 speech_appid', () => {
+    const payload = buildAccountSavePayload({
+      accounts: [],
+      form: volcengineAudioForm(),
+      errorPolicyRules: [],
+      responseInspectionRules: []
+    })
+    expect(payload.credentials.speech_token).toBe('speech-token-1')
+    expect(payload.credentials).not.toHaveProperty('speech_appid')
   })
 })

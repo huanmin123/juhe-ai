@@ -89,13 +89,8 @@ var invalidationCoverageTable = []coverageTableEntry{
 			`s.invalidateGovernance(ctx, invalidationReasonUpdated)`,
 		},
 	},
-	{
-		file: "return_group.go",
-		why:  "分组授权被授权人归还",
-		mustContain: []string{
-			`s.invalidateAfterBusinessWrite(ctx, invalidationReasonReturned)`,
-		},
-	},
+	// return_group.go 已随 revision 33 归还退役整文件删除：归还扇出入口随迁
+	// 退役，不再有 invalidationReasonReturned 触点。
 	{
 		file: "team_cascade.go",
 		why:  "团队级联独立事务入口（停用/删除撤销、移除成员撤销）",

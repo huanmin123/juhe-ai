@@ -1,6 +1,8 @@
+import type { AccountSupportedEndpointMode } from './accounts'
 import type { AccountType, ProviderCode } from './base'
 
-export type ProviderModelScope = 'built_in' | 'global' | 'personal'
+/** 模型目录行作用域：个人目录退役后只保留内置与全局（模型广场页与供应商目录退役设计 §3.3）。 */
+export type ProviderModelScope = 'built_in' | 'global'
 export type CustomProviderModelScope = Exclude<ProviderModelScope, 'built_in'>
 export type ProviderModelStatus = 'draft' | 'active' | 'disabled'
 /** 自定义模型行 UI 分类（后端 catalogLegacyModeRank 同源词表；2026-11-21 起含向量/重排）。 */
@@ -119,6 +121,19 @@ export interface ProtocolEndpointFamilyDefinition {
   description?: string
 }
 
+/**
+ * 连接器能力域（与 `connector-options` 投影同值，2026-11-27 P5c2）。
+ * 在此重复声明而不从 `@/views/accounts/accountCapabilityDomains` 引入，避免
+ * types 依赖 views；两份声明是同一字面量联合，赋值处无需转换。
+ */
+export type ProviderConnectorCapabilityDomain = 'chat' | 'embedding' | 'rerank' | 'video' | 'audio' | 'image'
+
+/** 投影按账户类型聚合的可用域与 chat 可声明 modes（connector-options 的忠实缓存）。 */
+export interface ProviderProtocolProfileConnectorUsage {
+  domains: ProviderConnectorCapabilityDomain[]
+  chatEndpointModes: AccountSupportedEndpointMode[]
+}
+
 export interface ProviderProtocolProfileDefinition {
   id: string
   providerCode: ProviderCode
@@ -132,6 +147,10 @@ export interface ProviderProtocolProfileDefinition {
   accountTypes: AccountType[]
   capabilities: string[]
   endpointFamilies: ProtocolEndpointFamilyDefinition[]
+  /** 该档案（连接 preset）支持的连接器域并集；来自 connector-options 投影。 */
+  capabilityDomains?: ProviderConnectorCapabilityDomain[]
+  /** 按账户类型聚合的投影事实：可用域与 chat endpoint modes（无第二份清单）。 */
+  connectorUsage?: Partial<Record<AccountType, ProviderProtocolProfileConnectorUsage>>
 }
 
 /** 统一媒体计费模板（非对话媒体统一计费设计 §5.1）。 */
@@ -150,7 +169,6 @@ export interface ProviderModelPricing {
   scope?: ProviderModelScope
   status?: ProviderModelStatus
   catalogVisible?: boolean
-  systemAccountId?: string
   mode?: string
   catalogOrder?: number
   releaseDate?: string
@@ -234,7 +252,6 @@ export interface ProviderModelCapabilities {
 }
 
 export interface ProviderModelsParams {
-  systemAccountId?: string
   viewScope?: 'admin' | 'self'
   includeInactive?: boolean
   includeUnpriced?: boolean

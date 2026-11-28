@@ -247,6 +247,33 @@ func (w *statsWriter) seedAuthzUsageDaily(tx *sql.Tx) error {
 	}
 	userCombs.Close()
 
+	// 个人直连授权组合（manual 来源）：用户明细页「直接授权」行的样本来源；
+	// 与团队组合的直连行同键形（team=''），但 (resource, grantee) 全库唯一
+	// 保证两类组合不重叠。
+	manualCombs, err := w.env.db.QueryContext(w.ctx, `
+		SELECT grantee_system_account_id, resource_type, resource_id
+		FROM juhe_business.resource_authorizations
+		WHERE effective_source_type = 'manual' AND status = 'active' AND id LIKE $1
+		  AND grantee_system_account_id <> resource_owner_system_account_id
+		ORDER BY grantee_system_account_id, resource_type, resource_id`, CleanupIDPrefix+"%")
+	if err != nil {
+		return fmt.Errorf("读取个人授权组合: %w", err)
+	}
+	var manualCombsList [][3]string
+	for manualCombs.Next() {
+		var grantee, resourceType, resourceID string
+		if err := manualCombs.Scan(&grantee, &resourceType, &resourceID); err != nil {
+			manualCombs.Close()
+			return err
+		}
+		manualCombsList = append(manualCombsList, [3]string{grantee, resourceType, resourceID})
+	}
+	if err := manualCombs.Err(); err != nil {
+		manualCombs.Close()
+		return err
+	}
+	manualCombs.Close()
+
 	if len(teamCombsList) == 0 && len(userCombsList) == 0 {
 		w.env.logger.Info("mockdata 授权日表分页样本跳过", "reason", "没有团队来源 active 授权组合（business 域授权样本缺失）")
 		return nil
@@ -332,10 +359,24 @@ func (w *statsWriter) seedAuthzUsageDaily(tx *sql.Tx) error {
 				}
 				written += 2
 			}
+			for _, comb := range manualCombsList {
+				// 个人来源授权只有直连维度；成员视角仅 grantee 本人可见，
+				// global 视角全量（页面来源反查命中 manual → 「直接授权」标记）。
+				if scope.teams != nil && comb[0] != scope.id {
+					continue
+				}
+				if err := w.putAuthzDailyRow(tx, authzDailyCombination{
+					scope: scope.id, granteeID: comb[0],
+				}, true, comb[1], comb[2], statDate, updatedAt); err != nil {
+					return err
+				}
+				written++
+			}
 		}
 	}
 	w.env.logger.Info("mockdata 授权日表分页样本写入完成",
 		"teamCombinations", len(teamCombsList), "userCombinations", len(userCombsList),
+		"manualCombinations", len(manualCombsList),
 		"scopes", len(scopes), "days", days, "rows", written)
 	return nil
 }

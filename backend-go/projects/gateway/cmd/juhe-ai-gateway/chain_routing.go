@@ -66,7 +66,7 @@ func (c chainRoutingCache) ListCachedOpenAIAccountsForGroupAsync(ctx context.Con
 }
 
 func (c chainRoutingCache) ResolveCachedProviderModelRouteAsync(ctx context.Context, input gatewayrouting.ProviderModelRouteInput) (gatewayrouting.ProviderModelRouteResolution, error) {
-	route, err := c.cache.ResolveCachedProviderModelRouteAsync(ctx, input.Model, input.SystemAccountID, input.IncludeUnpriced)
+	route, err := c.cache.ResolveCachedProviderModelRouteAsync(ctx, input.Model, input.IncludeUnpriced)
 	if err != nil {
 		return gatewayrouting.ProviderModelRouteResolution{}, err
 	}
@@ -153,6 +153,7 @@ func projectAccountForRouting(account gatewayruntimecache.OpenAIAccountSecret) g
 		ProtocolCode:              account.ProtocolCode,
 		ProtocolVersion:           account.ProtocolVersion,
 		SupportedModels:           append([]string(nil), account.SupportedModels...),
+		SupportedPatterns:         append([]string(nil), account.SupportedPatterns...),
 	}
 	appendRoutingModelMappings(&projected, account)
 	return projected
@@ -174,8 +175,10 @@ func appendRoutingModelMappings(account *gatewayrouting.UpstreamAccount, secret 
 		row := reflect.New(rowType).Elem()
 		enabled := mapping.Enabled
 		if !setRoutingMappingField(row, "SourceModel", mapping.SourceModel) ||
+			!setRoutingMappingField(row, "SourceMatchMode", mapping.SourceMatchMode) ||
 			!setRoutingMappingField(row, "SourceEndpointFamily", mapping.SourceEndpointFamily) ||
 			!setRoutingMappingField(row, "UpstreamModel", mapping.UpstreamModel) ||
+			!setRoutingMappingField(row, "UpstreamMatchMode", mapping.UpstreamMatchMode) ||
 			!setRoutingMappingField(row, "UpstreamEndpointFamily", mapping.UpstreamEndpointFamily) {
 			return
 		}
@@ -277,7 +280,7 @@ func (r *chainRouteResolver) ResolveNormalGatewayModelRoute(ctx context.Context,
 	out.GroupAccess = r.rehydrateGroupAccess(ctx, result.GroupID, input.APIKeyRecord.SystemAccountID, result.GroupAccess)
 	out.Accounts, out.RouteSource = r.rehydrateAccounts(
 		ctx, result.GroupID, input.APIKeyRecord.SystemAccountID, result.Accounts,
-		result.RequestedModel, localEndpointFamily(view), out.RouteSource,
+		result.RequestedModel, view.RequestEndpointFamily(), out.RouteSource,
 	)
 	return out, nil
 }
@@ -316,7 +319,7 @@ func (r *chainRouteResolver) resolveSuperGroupSelectedRoute(
 	out gatewaypreauth.NormalRouteResult,
 ) (gatewaypreauth.NormalRouteResult, error) {
 	systemAccountID := input.APIKeyRecord.SystemAccountID
-	endpointFamily := localEndpointFamily(view)
+	endpointFamily := view.RequestEndpointFamily()
 	selectedBinding, _ := bindingForGroup(input.APIKeyRecord, result.GroupID)
 
 	accounts, memberSkips, err := r.superGroupSegmentAccounts(ctx, systemAccountID, endpointFamily, selectedBinding, result)
@@ -798,6 +801,7 @@ func accountFromRoutingProjection(account gatewayrouting.UpstreamAccount) gatewa
 		ProtocolCode:              account.ProtocolCode,
 		ProtocolVersion:           account.ProtocolVersion,
 		SupportedModels:           append([]string(nil), account.SupportedModels...),
+		SupportedPatterns:         append([]string(nil), account.SupportedPatterns...),
 	}
 }
 
@@ -806,72 +810,6 @@ func deref(value *string) string {
 		return ""
 	}
 	return *value
-}
-
-// localEndpointFamily re-derives gatewayRequestEndpointFamily for the
-// re-hydration listing (the routing RequestView method is package-private).
-func localEndpointFamily(view gatewayrouting.RequestView) string {
-	source := view.OriginalURL
-	if source == "" {
-		source = view.Path
-	}
-	path := strings.ToLower(strings.TrimSpace(source))
-	if index := strings.Index(path, "?"); index >= 0 {
-		path = path[:index]
-	}
-	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
-	}
-	// OpenAI families (the /v1 prefix is stripped like the Node helper).
-	normalizedOpenAI := path
-	if strings.HasPrefix(normalizedOpenAI, "/v1") {
-		rest := normalizedOpenAI[3:]
-		if rest == "" || rest[0] == '/' {
-			normalizedOpenAI = rest
-		}
-	}
-	if strings.Contains(normalizedOpenAI, "/chat/completions") {
-		return gatewayrouting.EndpointFamilyChatCompletions
-	}
-	if strings.Contains(normalizedOpenAI, "/responses") {
-		return gatewayrouting.EndpointFamilyResponses
-	}
-	// Anthropic messages family.
-	if strings.EqualFold(view.Method, "POST") {
-		normalizedAnthropic := path
-		if strings.HasPrefix(normalizedAnthropic, "/v1") {
-			rest := normalizedAnthropic[3:]
-			if rest == "" || rest[0] == '/' {
-				normalizedAnthropic = rest
-			}
-		}
-		if normalizedAnthropic == "/messages" {
-			return gatewayrouting.EndpointFamilyMessages
-		}
-	}
-	// Gemini families.
-	if strings.EqualFold(view.Method, "POST") {
-		normalizedGemini := path
-		if strings.HasPrefix(normalizedGemini, "/v1beta") {
-			rest := normalizedGemini[len("/v1beta"):]
-			if rest == "" || rest[0] == '/' {
-				normalizedGemini = rest
-			}
-		}
-		switch {
-		case normalizedGemini == "/models":
-			return ""
-		case strings.HasSuffix(normalizedGemini, ":generatecontent"):
-			return gatewayrouting.EndpointFamilyGenerateContent
-		case strings.HasSuffix(normalizedGemini, ":streamgeneratecontent"):
-			return gatewayrouting.EndpointFamilyStreamGenerate
-		case strings.HasSuffix(normalizedGemini, ":counttokens"):
-			return gatewayrouting.EndpointFamilyCountTokens
-		case strings.HasSuffix(normalizedGemini, ":embedcontent"):
-			return gatewayrouting.EndpointFamilyEmbedContent
-		}
-	}
-	return ""
 }
 
 func stringPtr(value string) *string {

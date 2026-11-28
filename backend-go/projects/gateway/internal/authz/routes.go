@@ -198,8 +198,8 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	// Recipient claim surface (send-and-claim governance).
 	d.mountGovernanceRoutes(k, prefix)
 
-	// Usage read family: 8 aggregate endpoints + the per-id usage detail and
-	// the admin return surface (usage_routes.go).
+	// Usage read family: 8 aggregate endpoints + the per-id usage detail
+	// (usage_routes.go). 管理面代归还入口已随归还退役删除（revision 33，§6.2）。
 	d.mountUsageRoutes(k, prefix+"/authorizations", prefix+"/my-authorizations")
 }
 

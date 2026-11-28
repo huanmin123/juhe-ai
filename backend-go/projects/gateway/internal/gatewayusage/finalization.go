@@ -133,7 +133,6 @@ func (d *FinalizationDispatch) WithLogger(logger Logger) *FinalizationDispatch {
 
 // DispatchUsageRecord mirrors dispatchUsageRecord: admit
 // enqueueUsageRecord(input) with the byte budget.
-//
 func (d *FinalizationDispatch) DispatchUsageRecord(ctx Ctx, input UsageRecordInput, bytes int) error {
 	task := func(ctx Ctx) error {
 		return d.recorder.EnqueueUsageRecord(ctx, input)

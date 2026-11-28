@@ -1,7 +1,7 @@
 package main
 
-// 2026-10-30 T82 models 能力声明三列列投影回归（真实数据链）：custom
-// （global/personal）目录行写入显式 supported_tools_by_protocol_json /
+// 2026-10-30 T82 models 能力声明三列列投影回归（真实数据链）：custom global
+// 目录行写入显式 supported_tools_by_protocol_json /
 // input_modalities_json / output_modalities_json 后，chat 面目录读取链
 // （ListProviderModelCatalog / ListAccountSupportedModelCatalog）必须原样读回
 // 非空矩阵与模态（列投影直接带出，buildChatModelOptions 的
@@ -27,7 +27,7 @@ import (
 // 兜底基线 + 无声明 custom 行）之上追加两条带显式能力声明的 models 行：
 //   - mdl_decl_global：global 行，显式矩阵
 //     {"chat_completions":["function_calling"]} 与模态 ["text","image"] / ["text"]；
-//   - mdl_decl_override：personal 行整行覆盖内置 gpt-5.6-sol，显式矩阵
+//   - mdl_decl_override：global 行整行覆盖内置 gpt-5.6-sol，显式矩阵
 //     {"chat_completions":["custom_tool_explicit"]} 与模态 ["text"] / ["text"]。
 func seedCapabilityDeclarationRows(t *testing.T, fixture *chainFixture) {
 	t.Helper()
@@ -48,18 +48,18 @@ func seedCapabilityDeclarationRows(t *testing.T, fixture *chainFixture) {
 			'["chat_json","chat_sse"]', '{"chat_completions":["function_calling"]}',
 			'["text","image"]', '["text"]', 1.0, ?, ?)`, now, now)
 	seed(`INSERT INTO models (
-			id, vendor_code, public_model, upstream_model, scope, system_account_id, status, catalog_visible,
+			id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,
 			supported_endpoint_modes_json, supported_tools_by_protocol_json,
 			input_modalities_json, output_modalities_json,
 			input_usd_per_1m, created_at, updated_at)
-		VALUES ('mdl_decl_override', 'gpt', 'gpt-5.6-sol', 'gpt-5.6-sol', 'personal', ?, 'active', TRUE,
+		VALUES ('mdl_decl_override', 'gpt', 'gpt-5.6-sol', 'gpt-5.6-sol', 'global', 'active', TRUE,
 			'["chat_json","chat_sse","responses_json","responses_sse"]', '{"chat_completions":["custom_tool_explicit"]}',
 			'["text"]', '["text"]', 1.5, ?, ?)`,
-		fixture.systemAccount, now, now)
+		now, now)
 }
 
 // TestChainCatalogCapabilityDeclarationProjectionRealDataChain: custom 行显式
-// 矩阵/模态经真实读取链原样读回；显式声明的 personal 覆盖行不被内置行
+// 矩阵/模态经真实读取链原样读回；显式声明的 global 覆盖行不被内置行
 // （静态兜底值）替换；builtin 行矩阵仍来自静态兜底；未声明的全新 custom 行
 // 保持空（不退静态表）。
 func TestChainCatalogCapabilityDeclarationProjectionRealDataChain(t *testing.T) {
@@ -70,8 +70,7 @@ func TestChainCatalogCapabilityDeclarationProjectionRealDataChain(t *testing.T) 
 		t.Fatalf("create source: %v", err)
 	}
 	items, err := source.ListProviderModelCatalog(context.Background(), gatewayruntimecache.ModelCatalogListOptions{
-		ProviderCode:    "gpt",
-		SystemAccountID: fixture.systemAccount,
+		ProviderCode: "gpt",
 	})
 	if err != nil {
 		t.Fatalf("list catalog: %v", err)
@@ -97,13 +96,13 @@ func TestChainCatalogCapabilityDeclarationProjectionRealDataChain(t *testing.T) 
 		!reflect.DeepEqual(declared.OutputModalities, []string{"text"}) {
 		t.Fatalf("declared modalities must round-trip: in=%v out=%v", declared.InputModalities, declared.OutputModalities)
 	}
-	// custom personal 覆盖行：显式矩阵/模态不被内置行（静态兜底值）覆盖。
+	// custom global 覆盖行：显式矩阵/模态不被内置行（静态兜底值）覆盖。
 	override := findStaticDerivedItem(items, "gpt-5.6-sol")
 	if override == nil {
 		t.Fatalf("catalog missing gpt-5.6-sol: %#v", items)
 	}
-	if override.Scope != "personal" || staticDerivedStringPtrValue(override.ID) != "mdl_decl_override" {
-		t.Fatalf("gpt-5.6-sol must be won by the declared personal row: scope=%s id=%s",
+	if override.Scope != "global" || staticDerivedStringPtrValue(override.ID) != "mdl_decl_override" {
+		t.Fatalf("gpt-5.6-sol must be won by the declared global row: scope=%s id=%s",
 			override.Scope, staticDerivedStringPtrValue(override.ID))
 	}
 	if !reflect.DeepEqual(override.SupportedToolsByProtocol, map[string][]string{"chat_completions": {"custom_tool_explicit"}}) {
@@ -132,15 +131,15 @@ func TestChainCatalogCapabilityDeclarationProjectionRealDataChain(t *testing.T) 
 func TestChainCatalogCapabilityDeclarationAccountCatalog(t *testing.T) {
 	fixture := newChainFixture(t)
 	seedCapabilityDeclarationRows(t, fixture)
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'decl-global-model', 'mdl_decl_global', '2026-09-04T00:00:00.000Z')`), fixture.accountID); err != nil {
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at)
+		VALUES (?, 'mdl_decl_global', 'decl-global-model', 'exact', 'mdl_decl_global', '2026-09-04T00:00:00.000Z')`), fixture.accountID); err != nil {
 		t.Fatalf("bind account supported model: %v", err)
 	}
 	source, err := newChainCatalogSource(fixture.db)
 	if err != nil {
 		t.Fatalf("create source: %v", err)
 	}
-	items, err := source.ListAccountSupportedModelCatalog(context.Background(), fixture.accountID, fixture.systemAccount)
+	items, err := source.ListAccountSupportedModelCatalog(context.Background(), fixture.accountID)
 	if err != nil {
 		t.Fatalf("list account catalog: %v", err)
 	}

@@ -1,5 +1,7 @@
 # AI 账户导入协议
 
+> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）。** 协议目标升级为 `version: 2`：支持项每项携带 `matchMode`（`exact` / `prefix`），映射携带 `sourceMatchMode`；支持项允许目录外原名与末尾单星通配，导入不再要求模型存在于平台目录或有价；映射目标必须是本账户支持项（具体或通配），映射源不得与支持项同名（含通配重叠）；**每个账户必须至少有一个 `exact` 具体支持项，纯通配集合在预览阶段即失败**；精确源→通配目标、左右恒等改名拒绝。新二进制读取 `version: 1` 时支持项与映射源默认 `exact`，旧二进制拒绝 `version: 2`；不做运行时双读。下述 `version: 1` 字段、目录拦截和示例为切换前历史描述，当前实现按[自定义模型与模型映射设计](自定义模型与模型映射设计.md)与计划 P2 一致。
+
 ## 定位
 
 AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JSON）、`sub2api`（Sub2API sub2api-data / sub2api-bundle v1）、`newapi`（NewAPI Channel JSON）、`oneapi`（One-API Channel JSON）和 `cpa`（CLIProxyAPI config.yaml / Codex auth JSON）。`native` 之外的来源模式只提取 OpenAI 平台条目，并按来源模型名推断真实厂商；无法推断的记录和非核心字段会在预览中跳过或计数忽略；来源模型字段的映射方式和模型目录拦截语义见下文「来源模型映射与目录拦截」。无法直接映射的数据仍可先用 AI、脚本或表格工具整理为 `native` 协议后再导入。
@@ -7,7 +9,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 当前协议：
 
 - `type`: `juhe-ai-account-import`
-- `version`: `1`
+- `version`: `1`（切换前实现；2026-11-26 目标升级为 `2`，新增 `matchMode` / `sourceMatchMode`，见文首目标更新）
 - 单次请求受系统 API `256KB` JSON 请求体上限约束，当前接口按小批量导入设计。
 - 单次最多导入 50 个账户、20 个代理，避免 DB service 在一次请求内长时间同步解析和校验大数组。
 - 导入弹窗提供可复制 AI 提示词和“导出协议 Markdown”按钮；提示词配合本协议文件交给其他 AI 做格式转换。
@@ -17,13 +19,13 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 
 - 输出必须是一个 JSON 对象，不能包在 Markdown 代码块里，不能附带解释文字。
 - 字段名严格使用本协议定义，不要把 `providerCode` 改成 `provider_code`，也不要把 `api_key` 改成 `apiKey`。
-- 顶层 `type` 固定为 `juhe-ai-account-import`，`version` 固定为数字 `1`。
+- 顶层 `type` 固定为 `juhe-ai-account-import`；切换前 `version` 固定为数字 `1`，目标 v2 固定为数字 `2`。
 - `accounts` 至少 1 条；每个账户必须显式填写 `name`、`providerCode`、`providerProtocolProfileId`、`type`、`status`、`credentials`，以及 `groupId` 或 `groupName`。
-- 每个账户必须显式提交恰好一条 `connections` 数组和健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode`；`native` 导入不做缺省补齐，四键缺任一该账户在预览中标记失败（`sub2api` 等非原生来源由适配器按契约补齐三件套，但 `connections` 仍必须由来源包显式携带且恰好一条）。
+- 每个账户必须显式提交恰好一条 `connections` 数组和 `healthCheckConnectionPresetCode`、`healthCheckEndpointMode`；`healthCheckModel` 在 v1 原生导入中必须显式提交，在 v2 原生导入中可省略（省略时由导入事务在最终 `exact` 支持项中按 registry 默认具体名、再退到首个 exact 项派生，无 exact 项该账户在预览中失败，整份导入不可确认）。`supportedModels` 在 v1 省略时按供应商默认支持模型回填，在 v2 省略时按 registry `connector × domain` 默认 exact 具体名回填一次；无默认时该账户在预览中失败，整份导入不可确认。`native` 导入不补齐 `connections` 与健康检查连接/形态缺省，`connections` 与其余必填键缺任一该账户在预览中标记失败（`sub2api` 等非原生来源由适配器按契约补齐，但 `connections` 仍必须由来源包显式携带且恰好一条）。
 - `providerCode` 只能是九家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 退役，提交这些值会返回「不支持的供应商」。`gpt` 支持 `api_key|oauth`；`xai` 支持官方 API Key 与 Responses-only Grok `oauth`；`anthropic` 支持 API Key 与官方 `oauth`；`gemini` native 支持 API Key 与 `google_oauth`，后者必须保存 `code_assist|google_one|ai_studio` 模式，OpenAI Chat 档案只支持 API Key；其余厂商按各自档案与账户类型约束。
 - `providerProtocolProfileId` 是协议档案唯一入口；导入协议不接收旧接入类型别名，也不按 `base_url`、供应商默认值或历史字段猜测档案。
 - 来源模式没有可信厂商时（Sub2API/NewAPI/One-API/CLIProxyAPI），适配器按来源账户模型名/前缀推断九家厂商：所有模型必须收敛到同一厂商，缺模型、零命中或跨厂商冲突一律跳过该来源记录并写入预览报告；不提供通用连接器兜底。
-- 账号导入不填写 `clientCompatibility`。下游客户端画像由网关运行时内部识别；2026-11-07 起跨协议模型映射整体退役，`modelMappings` 只允许协议等价组合（同族改名 + Gemini `stream_generate_content → generate_content` 归一），跨协议方向（含原 OpenAI v1 Responses 到 Chat Completions bridge）一律返回中文 400「客户端协议与上游协议必须一致」。
+- 账号导入不填写 `clientCompatibility`。下游客户端画像由网关运行时内部识别；跨协议模型映射整体退役，`modelMappings` 只允许协议等价组合（同族改名 + Gemini `stream_generate_content → generate_content` 归一 + `images`/`embeddings`/`rerank` 同域改名），跨协议方向（含原 OpenAI v1 Responses 到 Chat Completions bridge）一律返回中文 400「客户端协议与上游协议必须一致」。五域映射不要求 endpoint mode 声明，但账户 `capabilityDomain` 必须与目标 family 对应域一致。
 - 不确定是否可立即调度时，`status` 填 `pending_test` 或 `disabled`，不要默认填 `active`；即使导入文件写 `active`，导入落库也会转为 `pending_test`，必须由后台激活检查成功后才参与调度，人工测试结果不能作为激活凭证。
 - 不要编造缺失的 token、API Key、邮箱、账号 ID、代理密码或模型列表；不确定的信息写入 `notes`。
 - 外部来源字段如果没有本协议对应字段，不要塞进 `credentials`，可以整理到 `notes`。
@@ -59,26 +61,34 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 - 所有模型必须指向同一厂商；缺模型列表、零命中或跨厂商冲突时跳过该来源记录，报告包含原因与模型样本。
 - 推断成功后选择该厂商在 openai_v1 协议面的连接 preset；CLIProxyAPI `codex-api-key` 条目直接按 gpt 处理。
 
-目录拦截语义（适用于 `native`、`sub2api`、`newapi`、`oneapi`）：
+**目标 v2 协议（P2 已实施，替换下方 v1 目录拦截）：**
 
-- 账户支持模型必须已存在于平台模型目录（含价格）；目录外模型会导致该账户在预览中标记失败，且整次导入无法确认。
-- 失败提示原文：`账户支持模型不在供应商模型目录中：…。请先在模型目录创建这些模型并配置价格后再导入`。
-- 解决办法：先在「供应商」页（管理员，路由 `/providers`）或「我的模型」页（`/my-models`）的模型目录中创建这些自定义模型并配置价格，再重新导入。
-- 模型映射（`modelMappings`）的来源 / 目标模型同样按模型目录校验，失败时使用相同的引导提示。
+- `supportedModels` 每项为 `{ model, matchMode }`，`matchMode` 为 `exact` / `prefix`；`prefix` 只允许末尾单星。v1 的字符串项在新二进制读取时默认 `exact`。
+- 支持项允许平台目录外原名与通配，不再要求目录存在、active 或有价；导入预览不再因目录缺失/无价失败。
+- `healthCheckModel` 必须是账户最终支持项中的具体名（`matchMode=exact`），允许目录外，禁止通配。
+- `modelMappings` 每项增加 `sourceMatchMode`，目标字段统一为 `targetSupportedModel`（本账户支持项名，具体或通配），并携带 `targetEndpointFamily`；导入/导出、管理 API 创建/PATCH、批量编辑与克隆统一使用 `modelMappings` 对象数组，条目字段名一致，不设 `entryMappings` 别名，不再使用 `upstreamModel` / `upstreamEndpointFamily` 作为目标字段。目标连接由账户唯一启用连接隐式解析，不接收 `targetConnectionPresetCode`。不要求目录；`sourceModel` 不得与本账户支持项同名；精确→通配、左右恒等拒绝。family pair 为 10 个：7 个文本/媒体协议等价 + `images`/`embeddings`/`rerank` 同域改名；后三者不要求 endpoint mode，校验账户能力域与连接。
+- 新二进制读取 v1 时支持项/映射源默认 `exact`；旧二进制拒绝 v2。不做运行时双读。
+
+目录拦截语义（v1 切换前，适用于 `native`、`sub2api`、`newapi`、`oneapi`）：
+
+- v1：账户支持模型必须已存在于平台模型目录（含价格）；目录外模型会导致该账户在预览中标记失败，且整次导入无法确认。目标 v2 取消该门禁。
+- v1 失败提示原文：`账户支持模型不在供应商模型目录中：…。请先在模型目录创建这些模型并配置价格后再导入`。
+- v1 解决办法：先在「供应商」页（管理员，路由 `/providers`）或「我的模型」页（`/my-models`）的模型目录中创建这些自定义模型并配置价格，再重新导入。目标 v2 不再要求。
+- v1：模型映射（`modelMappings`）的来源 / 目标模型同样按模型目录校验，失败时使用相同的引导提示。目标 v2 只校验目标在本账户支持项、源不与支持项同名。
 
 ## 导出流程
 
 `我的 AI 账户` 和 `AI 账户管理` 支持导出 JSON 文件，导出结果直接使用本协议：
 
-- 导出文件顶层仍为 `type: "juhe-ai-account-import"`、`version: 1`。
+- 导出文件顶层仍为 `type: "juhe-ai-account-import"`、`version: 1`（切换前；目标导出 `version: 2` 并携带 `matchMode` / `sourceMatchMode`）。
 - 单次最多导出 50 个自有 AI 账户，和单次导入账户上限一致。
 - 顶部“导出 JSON”按当前账户列表筛选条件导出，最多处理前 50 条匹配结果；勾选账户后，批量工具栏“导出 JSON”只导出当前勾选账户。
 - 导出只包含当前用户或管理员目标作用域内有权查看凭据和编辑的自有账户；授权账户实例不导出。
 - 如果账户绑定了可用代理，导出文件会同时写入 `proxies` 并通过账户 `proxyRef` 引用，便于再次导入时自动创建或复用代理。
 - 如果账户绑定代理池，导出写入账户 `proxyPoolRef: "proxy-pool-<id>"`，并在顶层 `proxyPools` 写出池名/策略/成员引用（成员用 `proxyRef` 或 `proxyProfileId`，不重复导出成员密码）；第一版导入只复用目标环境已存在池，不据此创建。
 - 导出会保留账户标签为 `tags` 字符串数组；再次导入时会在目标系统账户维度自动创建缺失标签并绑定到账户。
-- 导出会保留账户级 `healthCheckModel` 和精确 `healthCheckEndpointMode`；再次导入时检查模型必须属于同一账户的 `supportedModels`。文本请求形态必须是账户已启用的 Chat / Responses / Messages / GenerateContent JSON 或 Streaming mode；`images_json` 只允许模型目录证明检查模型支持 `images` 时使用，否则预览失败。导入省略请求形态时按新账户默认规则解析。
-- 导出会为每个账户写出完整 `connections` 数组和健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode`，与导入必填键一一对应，导出文件可直接回导（2026-11-21 五域退役起五域账户连接省略 `endpointModes` 键——仅对话域连接持有该键，凭据白名单同样不含五域的 `supported_endpoint_modes`）。
+- 导出会保留账户级 `healthCheckModel` 和精确 `healthCheckEndpointMode`；目标 v2 导出的 `healthCheckModel` 必须引用账户最终具体支持项（`matchMode=exact`），再次导入按 v2 校验；v1 口径检查模型必须属于同一账户的 `supportedModels`。文本请求形态必须是账户已启用的 Chat / Responses / Messages / GenerateContent JSON 或 Streaming mode；目标 v2 起 `images_json` 只要求账户能力域为 `image` 且检查模型是该账户具体支持项，不再要求平台目录证明支持 `images`，目录缺失/未 active/无价不阻断。导入省略请求形态时按新账户默认规则解析。
+- 导出会为每个账户写出完整 `connections` 数组和健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode`；v2 导入允许省略 `healthCheckModel` 并派生，导出文件仍可直接回导（2026-11-21 五域退役起五域账户连接省略 `endpointModes` 键——仅对话域连接持有该键，凭据白名单同样不含五域的 `supported_endpoint_modes`）。
 - 导出必须为每个账户写出当前 `providerProtocolProfileId`，保证重新导入能还原到同一供应商协议档案；导入不得靠 `credentials.base_url`、供应商默认值或历史接入类型字段猜测档案。
 - 账户当前为 `pending_test` 时导出为 `status: "pending_test"`；账户当前为 `active` 且参与调度时导出为 `status: "active"`；其他运行态状态统一导出为 `status: "disabled"`。导入时 `active` 会按安全策略落成 `pending_test`，后台激活检查成功后才转为 `active`。
 - 导出的 JSON 文件可以在“导入账户”弹窗中直接粘贴预览，再确认导入。
@@ -325,12 +335,12 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 | `priority` | 否 | 调度优先级；非负整数且不超过 `2147483647`（int4 上限）。 |
 | `superPriorityEnabled` | 否 | 超级优先开关。 |
 | `fallbackEnabled` | 否 | 降级备用开关。 |
-| `supportedModels` | 否 | 支持模型列表；省略时按供应商默认支持模型回填，最终必须非空。填写 `healthCheckModel` 时建议同时显式给出本字段，便于核对成员关系。 |
+| `supportedModels` | 否 | v1：字符串数组；省略时按供应商默认支持模型回填，最终必须非空。目标 v2：每项 `{ model, matchMode }`，允许目录外原名与末尾单星；v1 字符串项读取时默认 `exact`。v2 省略时按 registry `connector × domain` 默认 exact 具体名回填一次，无默认该账户失败、整份导入不可确认；`healthCheckModel` 显式提交时必须是其中 `matchMode=exact` 的具体名，省略时按最终 exact 集合派生。 |
 | `connections` | 是 | 连接集合，必须恰好一条；描述该账户唯一的上游连接（见下文「connections 条目字段」）。多个 API Key 放在 `credentials` 中，不支持多条连接。 |
 | `healthCheckConnectionPresetCode` | 是 | 健康检查三件套之一；必须等于本账户唯一一条 `enabled: true` 连接的 `connectionPresetCode`，落库时同事务解析为 `health_check_connection_id`。 |
-| `healthCheckModel` | 是 | 健康检查三件套之一；账户级检查模型，必须属于账户 `supportedModels`（含供应商默认回填后的集合）。管理面手动创建时才允许省略并由创建事务在最终支持模型集内解析；`native` 导入必须显式提交。 |
-| `healthCheckEndpointMode` | 是 | 健康检查三件套之一；后台健康检查精确请求形态。允许 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`、`messages_json`、`messages_sse`、`generate_content_json`、`generate_content_sse`、`interactions_json`、`interactions_sse`、`images_json`、`audio_speech`、`audio_transcription_json`、`audio_job_create`、`video_create`、`realtime_session`、`embeddings_json`、`rerank_json`（2026-11-21 起为独立能力域（embedding/rerank）默认检查形态，恒连接测试，无自动探针）。`images_json` 只允许模型目录证明检查模型支持 `images` 时使用。对话域账户的检查形态必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`，且检查模型须在模型目录声明该形态（五域账户连接行无 modes——2026-11-21 五域退役——「属于连接 modes」的成员校验按域跳过，检查形态只是记录值）。非原生来源省略时按流式优先解析（[AI账户检查模型与人工测试设计](AI账户检查模型与人工测试设计.md) §健康检查请求形态 2026-10-19 定案）：先从连接 `endpointModes` 取首个可检查 `_sse` 形态，无 `_sse` 才按声明顺序回退；`native` 导入必须显式提交，不做缺省解析。 |
-| `modelMappings` | 否 | 账号模型映射列表；2026-11-07 起只允许协议等价组合（同族模型名改写 + Gemini `stream_generate_content → generate_content` 归一），跨协议组合一律拒绝。`sourceModel` 可跨供应商选择，但必须支持所选协议；`upstreamModel` 必须来自当前账户供应商目录与账户支持模型。条目包含 `sourceModel`、`sourceEndpointFamily`、`upstreamModel`、`upstreamEndpointFamily`、`enabled`。 |
+| `healthCheckModel` | v1 是；v2 否 | v1 口径：账户级检查模型，必须属于账户 `supportedModels`（含供应商默认回填后的集合），`native` 必须显式提交。目标 v2：可省略，省略时由导入事务在最终 exact 支持项中派生（registry 默认具体名优先，否则首个 exact 项；无 exact 项该账户失败、整份导入不可确认）；显式提交时必须引用账户最终具体支持项（`matchMode=exact`），允许目录外，禁止通配。 |
+| `healthCheckEndpointMode` | 是 | 健康检查三件套之一；后台健康检查精确请求形态。允许 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`、`messages_json`、`messages_sse`、`generate_content_json`、`generate_content_sse`、`interactions_json`、`interactions_sse`、`images_json`、`audio_speech`、`audio_transcription_json`、`audio_job_create`、`video_create`、`realtime_session`、`embeddings_json`、`rerank_json`（2026-11-21 起为独立能力域（embedding/rerank）默认检查形态，恒连接测试，无自动探针）。目标 v2 起 `images_json` 只要求账户能力域为 `image` 且检查模型是账户具体支持项，不再要求平台目录证明。对话域账户的检查形态必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`；支持项和目录行不声明检查形态（五域账户连接行无 modes——2026-11-21 五域退役——「属于连接 modes」的成员校验按域跳过，检查形态只是记录值）。非原生来源省略时按流式优先解析（[AI账户检查模型与人工测试设计](AI账户检查模型与人工测试设计.md) §健康检查请求形态 2026-10-19 定案）：先从连接 `endpointModes` 取首个可检查 `_sse` 形态，无 `_sse` 才按声明顺序回退；`native` 导入必须显式提交，不做缺省解析。 |
+| `modelMappings` | 否 | v1 口径：只允许协议等价组合（同族模型名改写 + Gemini `stream_generate_content → generate_content` 归一），`sourceModel` 可跨供应商但必须支持所选协议，`upstreamModel` 必须来自当前账户供应商目录与账户支持模型。目标 v2：条目包含 `sourceModel`、`sourceMatchMode`、`sourceEndpointFamily`、`targetSupportedModel`、`targetEndpointFamily`、`enabled`，目标连接由账户唯一启用连接隐式解析；目标支持项必须是本账户支持项名（具体或通配），不要求目录；映射源不得与支持项同名。family pair 为 10 个（7 个文本/媒体协议等价 + `images`/`embeddings`/`rerank` 同域改名）；后三者不校验 endpoint mode，只校验账户能力域、连接 enabled 与目标支持项。 |
 | `tags` | 否 | 账户标签字符串数组；导入时按目标系统账户自动创建缺失标签并绑定到当前账户。 |
 | `accountExpiresAt` | 否 | 账户过期时间。 |
 | `availabilitySchedule` | 否 | 时间计划；启用时必须包含 `enabled: true`、`mode: "allow_windows"` 和 `windows`。 |
@@ -342,16 +352,16 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 - `groupId` 和 `groupName` 同时存在时优先使用 `groupId`。
 - `proxyRef` 和 `proxyProfileId` 不能同时填写；`proxyPoolRef`/`proxyPoolId` 与两者互斥，且 `proxyPoolRef`/`proxyPoolId` 自身只能填一个。池引用只接受目标环境已存在且 enabled 的池；缺失/停用该账户失败，不静默丢绑、不直连。
 - `concurrencyLimit` 必须是正整数且不超过 `2147483647`（int4 上限）；`rpmLimit` 必须是非负整数且不超过 `2147483647`（`0` 表示不限制）；`priority` 必须是非负整数且不超过 `2147483647`。超界均在预览期按字段错误拒绝，不等落库报 500。
-- `supportedModels` 只填明确支持的模型名称；不确定时省略，系统会按供应商默认支持模型回填。
-- 健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode` 在 `native` 导入中必须全部显式提交，缺一整账户失败；三键共同约束为：preset 指向本账户一条 `enabled: true` 连接，检查形态属于该连接 `endpointModes`（对话域；五域账户连接行无 modes，该成员校验按域跳过，检查形态只是记录值），检查模型属于 `supportedModels`。
-- `healthCheckModel` 只在账户创建阶段使用默认链补齐；账户落库后后台系统检查严格读取该字段，不动态跟随供应商默认值。
+- `supportedModels` 只填明确支持的模型名称；目标 v2 缺省时仅 OAuth/导入按 registry 默认具体名回填一次，最终必须非空，普通创建表单不得依赖该回填。
+- `healthCheckConnectionPresetCode`、`healthCheckEndpointMode` 在 `native` 导入中必须显式提交；`healthCheckModel` 在 v1 中必须显式提交，在 v2 中可省略并派生。三键共同约束为：preset 指向本账户一条 `enabled: true` 连接，检查形态属于该连接 `endpointModes`（对话域；五域账户连接行无 modes，该成员校验按域跳过，检查形态只是记录值），检查模型是最终支持项中的具体项（`matchMode=exact`，允许目录外，禁止通配）。
+- `healthCheckModel` 在账户创建事务中最多派生一次；账户落库后后台系统检查严格读取该字段，不动态跟随供应商默认值。
 - 需要承接 OpenAI Responses 的 GPT 账户，请在 `credentials.supported_endpoint_modes` 中包含 `responses_json` 或 `responses_sse`。
-- `modelMappings` 只做协议等价的账号模型别名（2026-11-07 跨协议退役后口径）：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts。跨协议方向（含原 Responses → Chat Completions bridge）一律返回中文 400。
-- `modelMappings` 右侧 `upstreamEndpointFamily: "responses"` 只允许 `sourceEndpointFamily: "responses"` 的原生 Responses 别名，账号真实能力必须包含 `responses_json` 或 `responses_sse`。
+- `modelMappings` 只做协议等价的账号模型别名（2026-11-07 跨协议退役后口径，2026-11-26 目标扩为 10 个 pair）：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts，images → images，embeddings → embeddings，rerank → rerank。跨协议方向（含原 Responses → Chat Completions bridge）一律返回中文 400。
+- `modelMappings` 右侧 `targetEndpointFamily: "responses"` 只允许 `sourceEndpointFamily: "responses"` 的原生 Responses 别名，账号真实能力必须包含 `responses_json` 或 `responses_sse`。
 - 跨协议（如 OpenAI 到 Anthropic Messages）已无账户类型承载；需要对应协议时请直接创建该厂商的原生账户，不要尝试写入跨协议映射。
 - `tags` 用于账户快速分类，单个账户最多 24 个标签，单个标签最长 40 个字符；空白标签会被忽略，同一账户内完全相同的标签会去重，大小写不同的标签会按不同标签保留。
-- `modelMappings` 的 `sourceModel` 是客户端请求模型，可跨供应商选择（但必须支持所选协议，协议校验由前端选择器与导入提示承担）；`upstreamModel` 是该账户实际转发模型，必须来自当前账户供应商模型目录并命中账户支持模型、支持目标协议。
-- `supportedModels` 最终必须非空，限制的是映射右侧 `upstreamModel`，不是左侧 `sourceModel`；映射右侧只能选择账户支持模型。
+- v1：`modelMappings` 的 `sourceModel` 是客户端请求模型，可跨供应商选择（但必须支持所选协议）；`upstreamModel` 必须来自当前账户供应商模型目录并命中账户支持模型、支持目标协议。目标 v2：`sourceModel` 自由输入，`targetSupportedModel` 必须是本账户支持项名（具体或通配），不再要求目录；映射源不得与支持项同名；目标连接由账户唯一启用连接隐式解析，目标族用 `targetEndpointFamily`。
+- v1：`supportedModels` 最终必须非空，限制的是映射右侧 `upstreamModel`，不是左侧 `sourceModel`；映射右侧只能选择账户支持模型。目标 v2 同样要求支持项非空且至少一个 `matchMode=exact`，右侧必须是支持项，但支持项可目录外/通配。
 - `accountExpiresAt` 使用 ISO 时间字符串，例如 `2027-12-31T00:00:00.000Z`。
 - `pending_test` 表示账户等待后台激活检查，检查成功后才参与调度；这是新建和导入账户的默认安全状态，人工测试不能改变它。
 
@@ -458,7 +468,7 @@ Grok OAuth 账户：
 - `providerCode = glm` 必须显式填写 `profile_glm_general_openai_v1`、`profile_glm_coding_openai_v1` 或 `profile_glm_coding_anthropic_v1`，分别表示通用 GLM API、GLM Coding OpenAI Chat 和 GLM Coding Anthropic。预览、确认导入和导出都按该字段 round-trip。
 - 智谱官网现另列 OpenAI Response 端点 `https://open.bigmodel.cn/api/v1`；对应目标档案 `profile_glm_coding_openai_responses_v1` 已进入适配方案，但在代码、seed、模型白名单和探针完成前不属于当前可提交导入枚举。实施后必须作为独立 `providerProtocolProfileId` 接受，不能复用 Coding Chat 档案或依赖 `base_url` 猜测。
 - `providerCode = glm` 且 `providerProtocolProfileId = profile_glm_coding_openai_v1` 时，账号只保存真实上游能力 `chat_json`、`chat_sse`；（已随 2026-11-07 退役）原 Responses / Codex Responses 桥接（显式 `responses -> chat_completions` 模型别名）已删除，GLM Chat 账户不承接 Responses 入站。
-- `providerCode = glm` 且 `providerProtocolProfileId = profile_glm_coding_openai_responses_v1`（实施后）时，账号只保存经验证的 `responses_json`、`responses_sse`，默认 Base URL 为 `https://open.bigmodel.cn/api/v1`，模型必须在目录中声明 `responses`；不得静默改投 Chat（原 bridge 已随 2026-11-07 退役，不存在该路径）。
+- `providerCode = glm` 且 `providerProtocolProfileId = profile_glm_coding_openai_responses_v1`（实施后）时，账号只保存经验证的 `responses_json`、`responses_sse`，默认 Base URL 为 `https://open.bigmodel.cn/api/v1`，模型必须在目录中声明 `responses`；不得静默改投 Chat（原 bridge 已随 2026-11-07 退役，不存在该路径）。2026-11-26 目标：支持项允许目录外原名，目录不再证明 `responses`；保存与运行只要求目标连接具备 `responses_json`/`responses_sse` mode，目录只作展示与元数据。
 - `providerCode = glm` 且 `providerProtocolProfileId = profile_glm_coding_anthropic_v1` 时，`credentials.supported_endpoint_modes` 只保存 `messages_json`、`messages_sse`。
 - `providerCode = glm` 的通用 GLM API、GLM Coding OpenAI Chat 和 GLM Coding Anthropic 都要求 `credentials.base_url` 显式填写到对应协议档案的版本根（GLM `/api/paas/v4`、`/api/coding/paas/v4`、`/api/anthropic/v1`），不能依赖后端猜测。
 - NewAPI / OpenAI-compatible 聚合入口如果只给代理根地址，例如 `https://vsllm.com`，先按来源模型名推断真实厂商；`credentials.base_url` 填该代理的 OpenAI v1 版本根（如 `https://vsllm.com/v1`）——上游 URL 为版本根 + 不含版本前缀的操作路径（`/chat/completions`），不能只填站点根地址（运行时不再自动补 `/v1`，存量裸根由迁移命令回填）。推断失败时该来源记录跳过，不再按通用 `providerCode = openai` 导入。
@@ -490,7 +500,7 @@ Grok OAuth 账户：
 | `password` | 否 | 代理密码。 |
 | `enabled` | 否 | 是否启用，默认 `true`。 |
 
-## 常见失败原因
+## 常见失败原因（v1 切换前；v2 见「目标 v2 协议」）
 
 - 顶层不是 JSON 对象，或者带了 Markdown 代码块。
 - `type` / `version` 不匹配当前协议。
@@ -500,9 +510,9 @@ Grok OAuth 账户：
 - OAuth 账户同时缺少 `credentials.refresh_token` 和 `credentials.access_token`。
 - `proxyRef` 指向的代理不存在、未在 `proxies` 中声明，或普通用户尝试创建新代理。
 - 未知字段写入了错误层级，例如把外部系统字段直接放进 `credentials`。
-- 账户支持模型不在供应商模型目录中：先在「供应商」页或「我的模型」页的模型目录创建这些自定义模型并配置价格，再重新导入。
-- 账号模型别名（`modelMappings`）的来源 / 目标模型不在当前供应商模型目录中：处理方式与支持模型相同，先在模型目录创建并配置价格，再重新导入。
+- v1 账户支持模型不在供应商模型目录中：先在「供应商」页或「我的模型」页的模型目录创建这些自定义模型并配置价格，再重新导入。目标 v2 取消该门禁：目录外原名可直接导入，只校验名字语法、exact 锚点和同账户唯一性。
+- v1 账号模型别名（`modelMappings`）的来源 / 目标模型不在当前供应商模型目录中：处理方式与支持模型相同。目标 v2 只要求 `targetSupportedModel` 命中本账户支持项、源名不与支持项同名，不要求目录存在、active 或有价。
 - 账户 `connections` 必须恰好一条：导入包必须提交恰好一个连接对象（connectionPresetCode/baseUrl/endpointModes/enabled）；多个 API Key 放在 `credentials` 中，不支持多连接。
 - `healthCheckConnectionPresetCode` 不能为空：健康检查三件套必须显式提交；即使填写，指向的也必须是本账户一条 `enabled: true` 连接（否则执行阶段报 `health_check_connection_conflict`）。
-- `healthCheckModel` 不能为空：健康检查三件套必须显式提交；填写后仍必须属于 `supportedModels`。
-- `healthCheckEndpointMode` 不能为空：健康检查三件套必须显式提交；填写后必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`（对话域；五域账户连接行无 modes，该成员校验按域跳过），且检查模型须在模型目录声明该形态。
+- `healthCheckModel` 在 v1 中不能为空（必须显式提交）；v2 可省略并派生，显式填写时仍必须是最终支持项中的具体项（`matchMode=exact`，允许目录外），不能是通配项。
+- `healthCheckEndpointMode` 不能为空：健康检查三件套必须显式提交；填写后必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`（对话域；五域账户连接行无 modes，该成员校验按域跳过）；检查模型允许目录外，不要求目录声明该形态。

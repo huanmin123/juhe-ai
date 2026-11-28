@@ -160,7 +160,7 @@
         },
         {
           "id": "admin-05-authorization",
-          "title": "授权与团队",
+          "title": "授权、团队与使用管理",
           "summary": "把 API 授权给团队成员、看团队用量、管授权生命周期。",
           "file": "admin/admin-05-authorization.md"
         },

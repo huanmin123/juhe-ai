@@ -19,6 +19,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayanthropic"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
@@ -30,7 +31,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrerank"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/openaicompatcore"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
@@ -116,7 +117,6 @@ type chainGptRequestOverrideModelCatalog struct {
 func (a chainGptRequestOverrideModelCatalog) ListGptRequestOverrideModelCatalog(ctx context.Context, providerCode, systemAccountID string, includeUnpriced bool) ([]gatewaydispatch.GptRequestOverrideModelCatalogItem, error) {
 	items, err := a.cache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
 		ProviderCode:    providerCode,
-		SystemAccountID: systemAccountID,
 		IncludeUnpriced: includeUnpriced,
 	})
 	if err != nil {
@@ -653,8 +653,11 @@ func (d *chainProviderDriver) buildGatewayUpstreamRequestParts(
 			ParsedBodyAvailable: parsedBody != nil,
 			ModelMapping: &gatewayproto.ResolvedModelMapping{
 				SourceModel:            modelMapping.SourceModel,
+				SourceMatchMode:        modelMapping.SourceMatchMode,
 				SourceEndpointFamily:   modelMapping.SourceEndpointFamily,
 				UpstreamModel:          modelMapping.UpstreamModel,
+				MatchMode:              modelMapping.MatchMode,
+				TargetMatchMode:        modelMapping.TargetMatchMode,
 				UpstreamEndpointFamily: modelMapping.UpstreamEndpointFamily,
 				RuntimeSource:          modelMapping.RuntimeSource,
 				RuntimeRouteRuleID:     modelMapping.RuntimeRouteRuleID,
@@ -1116,25 +1119,14 @@ func (d *chainProviderDriver) gatewayRequestCapabilityMismatchReasonFor(req *gat
 	if requestedModel == "" {
 		return ""
 	}
-	if len(account.SupportedModels) == 0 {
-		// No constraint configured: the account accepts every model (Node
-		// supportedModels null semantics).
-		return ""
-	}
-	if containsTrimmed(account.SupportedModels, requestedModel) {
-		return ""
-	}
-	// volcengine TTS 占位名↔现役名等价组（契约 §9.2「派发匹配等价」，2026-10-17
-	// 实测回填批）：声明任一名字的账户承接任一名字的请求——与候选窗口 SQL
-	// （chain_accounts.go direct 谓词展开）、路由选组、派发候选过滤三层同构；
-	// 缺本判定时声明占位名的账户会被能力链以 model_unsupported 拒绝，整组
-	// 候选清空后表现为 503 endpoint_mode_unsupported 通用文案。
-	for _, supported := range account.SupportedModels {
-		if gatewayrouting.VolcengineTTSModelNamesMatch(requestedModel, supported) {
-			return ""
-		}
-	}
-	if d.resolveAccountModelMapping(account, req, requestClientCompatibility) != nil {
+	// §5.3/§8：空支持项（含只有 prefix 的纯通配集合）是数据异常，不匹配任意
+	// 模型——不再保留 Node `supportedModels null` 的「无约束接受一切」兜底；
+	// 下方 §6.4 解析对无 exact 锚点的集合恒不命中，按 model_unsupported 淘汰。
+	// 模型可执行判定唯一走 §6.4 解析（自定义模型与模型映射设计 §6.4；计划 P3
+	// 等价组全量退役）：exact/prefix 支持项直连与启用映射（含 prefix 替换）
+	// 任一命中即放行；未命中即 model_unsupported，不再保留 volcengine TTS 占
+	// 位名↔现役名等价兜底。
+	if d.accountModelResolutionHit(account, req, requestedModel) {
 		return ""
 	}
 	return "model_unsupported"
@@ -1143,59 +1135,38 @@ func (d *chainProviderDriver) gatewayRequestCapabilityMismatchReasonFor(req *gat
 // requestMappingSourceFamilyOf returns the request-side source endpoint family
 // in the stored model-mapping vocabulary (chat_completions / responses /
 // messages / generate_content / stream_generate_content / count_tokens /
-// video_generation / tts). The gateway dispatch filter resolves mappings with
-// the same vocabulary (dispatch/candfilters.go gatewayRequestEndpointFamily);
-// the previous chat/responses-only view made messages-source bridge mappings
-// unresolvable in the driver chain (D-149). M4b 媒体映射（媒体设计 §9 hybrid
-// 行）：POST /v1/video/generations 创建形态归 video_generation、POST /v1/audio/speech
-// 归 tts——两侧（构造/记账/冻结与候选过滤）同词表解析媒体映射。
+// images / embeddings / rerank / video_generation / tts). 路径词表唯一来源
+// 是 gatewayrouting.EndpointFamilyFromPath（与 preflight / routing /
+// dispatch 同实现）；媒体映射族不在路径词表内，作为追加臂；未知路径保持
+// 历史默认 chat_completions（构造/记账/冻结与候选过滤两层口径一致）。
 func requestMappingSourceFamilyOf(req *gatewaypreauth.GatewayRequest) string {
 	if req == nil {
 		return gatewayopenai.FamilyChatCompletions
 	}
 	path := gatewaypreauth.RequestPathWithoutQuery(req)
-	switch {
-	case strings.Contains(path, "/chat/completions"):
-		return gatewayopenai.FamilyChatCompletions
-	case chainStripGatewayVersionPrefix(path) == "/responses":
-		return gatewayopenai.FamilyResponses
-	case strings.Contains(path, ":generateContent"):
-		return "generate_content"
-	case strings.Contains(path, ":streamGenerateContent"):
-		return "stream_generate_content"
-	case strings.Contains(path, ":countTokens"):
-		// Node gatewayRequestEndpointFamily 对 countTokens 返回 count_tokens，
-		// 且其不在 isAccountModelMappingSourceEndpointFamily 允许集：映射不参
-		// 与 countTokens 请求。此前误归 "messages"，带 messages 源映射的账号
-		// 会在记账/冻结侧命中映射而派发侧恒不命中，两侧词表不一致。
-		return "count_tokens"
-	case chainStripGatewayVersionPrefix(strings.ToLower(strings.TrimSpace(path))) == "/rerank":
-		// 重排/向量是独立协议族：不套用 chat 映射（否则同模型名的 chat 映射
-		// 会被错误应用到重排报文），也不进入跨协议映射矩阵。
-		return "rerank"
-	case chainStripGatewayVersionPrefix(strings.ToLower(strings.TrimSpace(path))) == "/embeddings":
-		return "embeddings"
-	default:
-		if req.MethodUpper() == http.MethodPost {
-			switch chainStripGatewayVersionPrefix(strings.ToLower(strings.TrimSpace(path))) {
-			case "/video/generations":
-				// 仅创建形态归媒体映射族（任务面 GET/DELETE 走账户亲和直连，
-				// 不经映射解析）。
-				return gatewayopenai.FamilyVideoGeneration
-			case "/audio/speech":
-				return gatewayopenai.FamilyTts
-			}
-		}
-		if chainStripGatewayVersionPrefix(path) == "/messages" && req.MethodUpper() == "POST" {
-			return "messages"
-		}
-		return gatewayopenai.FamilyChatCompletions
+	method := req.MethodUpper()
+	if family := gatewayrouting.EndpointFamilyFromPath(method, path); family != "" {
+		return family
 	}
+	if method == http.MethodPost {
+		// M4b 媒体映射（媒体设计 §9 hybrid 行）：仅创建形态归媒体映射族
+		// （任务面 GET/DELETE 走账户亲和直连，不经映射解析）。
+		switch chainStripGatewayVersionPrefix(strings.ToLower(strings.TrimSpace(path))) {
+		case "/video/generations":
+			return gatewayopenai.FamilyVideoGeneration
+		case "/audio/speech":
+			return gatewayopenai.FamilyTts
+		}
+	}
+	return gatewayopenai.FamilyChatCompletions
 }
 
 // resolveAccountModelMapping resolves the account mapping for the request
 // model through the shared openai resolver (Node resolveOpenAICaccountModelMapping
-// source of truth shared with the routing layer).
+// source of truth shared with the routing layer). 实现是 §6.4 账户内解析
+// （gatewayopenai.ResolveAccountModel，消费账户支持项 exact/prefix 全集）的
+// 薄封装：只返回映射命中（nil = 无映射，直连透传），匹配逻辑唯一函数源在
+// accountmodel.Resolve；prefix 映射的 UpstreamModel 已是替换后的具体出站名。
 func (d *chainProviderDriver) resolveAccountModelMapping(account gatewaydispatch.AccountCandidate, req *gatewaypreauth.GatewayRequest, _ string) *gatewayproto.ResolvedModelMapping {
 	requestedModel := ""
 	if req != nil {
@@ -1206,24 +1177,77 @@ func (d *chainProviderDriver) resolveAccountModelMapping(account gatewaydispatch
 	if requestedModel == "" {
 		return nil
 	}
-	runtime := &gatewayopenai.RuntimeAccount{
-		ModelMappings: openAIModelMappingsOf(account.ModelMappings),
+	resolution := gatewayopenai.ResolveAccountModel(openAIModelResolutionAccountOf(account), requestedModel, requestMappingSourceFamilyOf(req))
+	if resolution == nil || resolution.MatchKind != accountmodel.MatchKindMapping {
+		return nil
 	}
-	return gatewayopenai.ResolveAccountModelMapping(runtime, requestedModel, requestMappingSourceFamilyOf(req))
+	return &gatewayproto.ResolvedModelMapping{
+		SourceModel:            openAIModelMappingSourceOf(account, resolution.MappingIndex),
+		SourceMatchMode:        resolution.SourceMatchMode,
+		SourceEndpointFamily:   resolution.SourceEndpointFamily,
+		UpstreamModel:          resolution.OutboundModel,
+		MatchMode:              resolution.MatchMode,
+		TargetMatchMode:        resolution.TargetMatchMode,
+		UpstreamEndpointFamily: resolution.TargetEndpointFamily,
+	}
 }
 
-// upstreamHeadersOf builds the upstream headers: hop-by-hop and gateway
-// identity headers are dropped, the protocol credential header injected
-// through the per-protocol auth form branches (BUG-0174 M-4/M-5).
+// accountModelResolutionHit 报告请求模型在该账户上按 §6.4 解析可执行（直连
+// 或映射命中）；driver 能力链的 model_unsupported 判定入口。
+func (d *chainProviderDriver) accountModelResolutionHit(account gatewaydispatch.AccountCandidate, req *gatewaypreauth.GatewayRequest, requestedModel string) bool {
+	return gatewayopenai.ResolveAccountModel(openAIModelResolutionAccountOf(account), requestedModel, requestMappingSourceFamilyOf(req)) != nil
+}
+
+// upstreamHeadersOf builds the upstream headers: authentication, hop-by-hop,
+// local-profile and proxy-chain headers are dropped, then the protocol
+// credential header is injected through the per-protocol auth form branches
+// (BUG-0174 M-4/M-5).
+//
+// Accept-Encoding 与代理链头必须由网关自己决定（T235）：客户端直通
+// "zstd,gzip" 时上游会回 zstd，而网关响应解码器只支持 br/gzip/deflate/
+// identity，已真实发出的请求会在解码阶段失败并丢掉用量行的账号归属。
+// 请求体压缩头 Content-Encoding 不在此列：网关不解压请求体，删除该头会
+// 让上游按明文解析压缩字节。
+//
+// x-openai-* / x-stainless-* 是例外：Codex / Claude Code 客户端身份依赖
+// 这些头（例如 x-openai-subagent、X-Stainless-Runtime），不能按通用 SDK
+// 噪声一并删除；本地 x-juhe-client-profile 则必须过滤。
 func upstreamHeadersOf(req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate) http.Header {
 	headers := req.HTTP.Header.Clone()
+	// 认证头：客户端凭据一律不外发，由下方协议分支替换。
 	for _, name := range []string{
-		"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Cookie",
-		"Host", "Content-Length", "Connection", "Keep-Alive",
-		"Transfer-Encoding", "Upgrade", "Proxy-Connection", "Expect",
+		"Authorization", "X-Api-Key", "X-Goog-Api-Key", "Api-Key",
+		"OpenAI-Api-Key", "Anthropic-Api-Key", "Cookie", "Set-Cookie",
 	} {
-		headers.Del(name)
+		deleteHeaderFold(headers, name)
 	}
+	// hop-by-hop：由当前连接重建，不得透传。
+	for _, name := range []string{
+		"Host", "Content-Length", "Connection", "Keep-Alive",
+		"Transfer-Encoding", "Upgrade", "Proxy-Connection",
+		"Proxy-Authenticate", "Proxy-Authorization", "TE", "Trailer", "Expect",
+	} {
+		deleteHeaderFold(headers, name)
+	}
+	// 压缩协商由网关决定（T235）：删除客户端偏好后显式请求 gzip，由网关
+	// 响应解码器解压。这里不使用“删除后依赖 Go transport 自动 gzip”的写法：
+	// 显式头让 transport 不做透明解压，审计仍能保留上游 Content-Encoding /
+	// Content-Length 事实，坏压缩体的错误分类也留在既有解码位置。
+	deleteHeaderFold(headers, "Accept-Encoding")
+	headers.Set("Accept-Encoding", "gzip")
+	// 本地画像 / 账号上下文 / 代理链路 / tracing：不得把网关或下游身份
+	// 泄露给上游。x-forwarded-* 与 x-vercel-* 按前缀整体删除。
+	for _, name := range []string{
+		"X-Juhe-Client-Profile",
+		"Chatgpt-Account-Id", "OpenAI-Organization", "OpenAI-Project",
+		"X-Real-IP", "Forwarded", "Via", "CF-Connecting-IP",
+		"Traceparent", "Tracestate", "Baggage", "X-Amzn-Trace-Id",
+		"X-Cloud-Trace-Context", "X-Request-Id",
+	} {
+		deleteHeaderFold(headers, name)
+	}
+	deleteHeadersWithPrefixFold(headers, "x-forwarded-")
+	deleteHeadersWithPrefixFold(headers, "x-vercel-")
 	credential := account.APIKey
 	if credential == "" && len(account.APIKeys) > 0 {
 		credential = account.APIKeys[0]
@@ -1239,6 +1263,27 @@ func upstreamHeadersOf(req *gatewaypreauth.GatewayRequest, account gatewaydispat
 		}
 	}
 	return headers
+}
+
+// deleteHeaderFold 按大小写不敏感方式删除单值头。真实入站头由 net/http
+// 规范化，但测试/直构请求可能带非规范键；http.Header.Del 只做 CanonicalKey
+// 删除，非规范键会漏删。
+func deleteHeaderFold(headers http.Header, name string) {
+	for key := range headers {
+		if strings.EqualFold(key, name) {
+			delete(headers, key)
+		}
+	}
+}
+
+// deleteHeadersWithPrefixFold 按小写前缀删除整族头（x-forwarded-* 等）。
+func deleteHeadersWithPrefixFold(headers http.Header, prefix string) {
+	lowerPrefix := strings.ToLower(prefix)
+	for key := range headers {
+		if strings.HasPrefix(strings.ToLower(key), lowerPrefix) {
+			delete(headers, key)
+		}
+	}
 }
 
 // anthropicOAuthBetaMergeValues 对齐 anthropicOAuthBetaHeaders
@@ -1506,25 +1551,15 @@ func codexIdentityOf(account gatewaydispatch.AccountCandidate) gatewaydispatch.O
 	}
 }
 
-// requestEndpointFamilyOf mirrors openAIEndpointFamilyFromPath for the shared
-// model-mapping resolver (unexported in gatewayopenai, re-derived here).
+// requestEndpointFamilyOf derives the wire family for the gpt account override
+// chain from the canonical path vocabulary; unknown paths keep the historical
+// chat_completions default (override 白名单随后只放行 chat/responses/
+// anthropic_messages/gemini 两族)。
 func requestEndpointFamilyOf(pathAndQuery string) string {
-	path := strings.ToLower(strings.TrimSpace(pathAndQuery))
-	if index := strings.Index(path, "?"); index >= 0 {
-		path = path[:index]
+	if family := gatewayrouting.EndpointFamilyFromPath("", pathAndQuery); family != "" {
+		return family
 	}
-	switch {
-	case strings.Contains(path, "/chat/completions"):
-		return gatewayopenai.FamilyChatCompletions
-	case strings.Contains(path, "/responses"):
-		return gatewayopenai.FamilyResponses
-	case chainStripGatewayVersionPrefix(path) == "/rerank":
-		return "rerank"
-	case chainStripGatewayVersionPrefix(path) == "/embeddings":
-		return "embeddings"
-	default:
-		return gatewayopenai.FamilyChatCompletions
-	}
+	return gatewayopenai.FamilyChatCompletions
 }
 
 func normalizeProtocol(value string) string {
@@ -1532,15 +1567,18 @@ func normalizeProtocol(value string) string {
 }
 
 // openAIModelMappingsOf converts the runtime-cache mapping rows onto the
-// openai mapping rows (identical field vocabulary, pointer Enabled).
+// openai mapping rows (identical field vocabulary, pointer Enabled; 映射源与
+// 目标支持项的模式字段随行投影，空值按 exact 由解析层归一).
 func openAIModelMappingsOf(mappings []gatewayruntimecache.AccountModelMapping) []gatewayopenai.AccountModelMapping {
 	out := make([]gatewayopenai.AccountModelMapping, 0, len(mappings))
 	for _, mapping := range mappings {
 		enabled := mapping.Enabled
 		out = append(out, gatewayopenai.AccountModelMapping{
 			SourceModel:            mapping.SourceModel,
+			SourceMatchMode:        mapping.SourceMatchMode,
 			SourceEndpointFamily:   mapping.SourceEndpointFamily,
 			UpstreamModel:          mapping.UpstreamModel,
+			UpstreamMatchMode:      mapping.UpstreamMatchMode,
 			UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
 			Enabled:                &enabled,
 			RuntimeSource:          deref(mapping.RuntimeSource),
@@ -1548,6 +1586,24 @@ func openAIModelMappingsOf(mappings []gatewayruntimecache.AccountModelMapping) [
 		})
 	}
 	return out
+}
+
+// openAIModelResolutionAccountOf 把派发候选投影为 §6.4 解析输入（账户支持项
+// exact/prefix 两组 + 映射行全集）；构造/记账/冻结/能力链共用同一解析输入。
+func openAIModelResolutionAccountOf(account gatewaydispatch.AccountCandidate) *gatewayopenai.RuntimeAccount {
+	return &gatewayopenai.RuntimeAccount{
+		SupportedModels:   account.SupportedModels,
+		SupportedPatterns: account.SupportedPatterns,
+		ModelMappings:     openAIModelMappingsOf(account.ModelMappings),
+	}
+}
+
+// openAIModelMappingSourceOf 按 MappingIndex 回查命中映射行的源声明（越界回空）。
+func openAIModelMappingSourceOf(account gatewaydispatch.AccountCandidate, index int) string {
+	if index < 0 || index >= len(account.ModelMappings) {
+		return ""
+	}
+	return account.ModelMappings[index].SourceModel
 }
 
 func containsTrimmed(values []string, target string) bool {

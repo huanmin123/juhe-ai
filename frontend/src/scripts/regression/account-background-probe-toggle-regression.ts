@@ -12,7 +12,9 @@ import {
   accountStatusText,
   accountStatusTooltipLines
 } from '../../views/accounts/accountFormatters'
-import { FALLBACK_PROVIDERS } from '../../views/accounts/accountOptions'
+import { testProviderDefinitions } from '../../views/accounts/__testkit__/providerFixtures'
+
+const providers = testProviderDefinitions()
 
 const modalSource = readFileSync(fileURLToPath(new URL('../../views/accounts/AccountEditModal.vue', import.meta.url)), 'utf8')
 const statusTagSource = readFileSync(fileURLToPath(new URL('../../views/accounts/AccountStatusTag.vue', import.meta.url)), 'utf8')
@@ -24,7 +26,7 @@ const payloadSource = readFileSync(fileURLToPath(new URL('../../views/accounts/a
 
 // ---- 表单默认值与保存载荷（总开关设计 §2/§8）----
 
-const form = defaultAccountForm('gpt', 'api_key')
+const form = defaultAccountForm('gpt', 'api_key', providers)
 assert.equal(form.backgroundProbeEnabled, true, '新账户后台自动探测必须默认开启')
 assert.equal(form.status, 'pending_test', '开启后台探测的新账户保持默认待检查语义不变')
 
@@ -37,13 +39,13 @@ const savePayload = buildAccountSavePayload({
 assert.equal(savePayload.backgroundProbeEnabled, true, '创建 payload 必须携带后台自动探测开启值')
 assert.equal('backgroundProbeEnabled' in buildAccountUpdatePayload(savePayload), true, '编辑 payload 构造必须透传后台自动探测（PATCH delta 再按基线差量裁剪）')
 
-const manualForm = defaultAccountForm('gpt', 'api_key')
+const manualForm = defaultAccountForm('gpt', 'api_key', providers)
 manualForm.name = '手动模式载荷回归'
 manualForm.groupId = 'grp-test'
 manualForm.apiKey = 'sk-test'
 manualForm.apiKeys = ['sk-test']
 manualForm.baseUrl = 'https://api.openai.com/v1'
-manualForm.supportedModels = ['gpt-5.4-mini']
+manualForm.supportedModels = [{ model: 'gpt-5.4-mini', matchMode: 'exact' }]
 manualForm.healthCheckModel = 'gpt-5.4-mini'
 manualForm.backgroundProbeEnabled = false
 manualForm.status = 'active'
@@ -59,14 +61,14 @@ assert.equal(buildAccountUpdatePayload(manualSavePayload).backgroundProbeEnabled
 // 2026-11-21 统一账户表单：后台自动探测总开关对非对话域统一适用（媒体域 +
 // 向量/重排域），六能力域的创建/编辑载荷都必须携带该键。
 for (const domain of ['audio', 'video', 'image', 'embedding', 'rerank'] as const) {
-  const mediaForm = defaultAccountForm('qwen', 'api_key')
+  const mediaForm = defaultAccountForm('qwen', 'api_key', providers)
   mediaForm.capabilityDomain = domain
   mediaForm.name = '媒体域载荷回归'
   mediaForm.groupId = 'grp-test'
   mediaForm.apiKey = 'sk-media'
   mediaForm.apiKeys = ['sk-media']
   mediaForm.baseUrl = 'https://dashscope.aliyuncs.com'
-  mediaForm.supportedModels = ['qwen-tts']
+  mediaForm.supportedModels = [{ model: 'qwen-tts', matchMode: 'exact' }]
   mediaForm.healthCheckModel = 'qwen-tts'
   mediaForm.backgroundProbeEnabled = false
   const mediaPayload = buildAccountSavePayload({
@@ -81,13 +83,13 @@ for (const domain of ['audio', 'video', 'image', 'embedding', 'rerank'] as const
 
 // ---- 手动模式提交拦截（总开关设计 §4 二态状态门禁）----
 
-const pendingManualForm = defaultAccountForm('gpt', 'api_key')
+const pendingManualForm = defaultAccountForm('gpt', 'api_key', providers)
 pendingManualForm.name = '手动模式待检查拦截回归'
 pendingManualForm.groupId = 'grp-test'
 pendingManualForm.apiKey = 'sk-test'
 pendingManualForm.apiKeys = ['sk-test']
 pendingManualForm.baseUrl = 'https://api.openai.com/v1'
-pendingManualForm.supportedModels = ['gpt-5.4-mini']
+pendingManualForm.supportedModels = [{ model: 'gpt-5.4-mini', matchMode: 'exact' }]
 pendingManualForm.healthCheckModel = 'gpt-5.4-mini'
 pendingManualForm.backgroundProbeEnabled = false
 pendingManualForm.status = 'pending_test'
@@ -98,7 +100,7 @@ assert.equal(
     hasAuthSession: false,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
   '手动模式不适用待检查状态：请选择可调度或停用',
   '手动模式显式选择待检查必须在提交前被拦截'
@@ -111,7 +113,7 @@ assert.equal(
     hasAuthSession: false,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
   undefined,
   '手动模式下未显式选择状态的过程态账户必须允许保存其他字段'
@@ -123,7 +125,7 @@ assert.equal(
     hasAuthSession: false,
     errorPolicyRules: [],
     responseInspectionRules: [],
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
   undefined,
   '手动模式可调度状态应放行'

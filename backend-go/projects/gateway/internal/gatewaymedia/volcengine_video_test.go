@@ -51,11 +51,147 @@ func TestVolcengineVideoAdapterCapabilities(t *testing.T) {
 	// 核实）：content[].image_url（url/base64 双形态）、duration、seed 原生
 	// 支持；negative_prompt/audio（generate_audio 仅 2.0/1.5 pro，M3 目录
 	// 1.0 pro 不声明）/n 请求面无对应字段 → 忽略 + 回显。
-	if !caps.SupportsInputReference || !caps.SupportsSeconds || !caps.SupportsSeed {
+	if !caps.SupportsInputReference || !caps.SupportsInputImageParts || !caps.SupportsSeconds || !caps.SupportsSeed {
 		t.Fatalf("volcengine 应支持 input_reference/seconds/seed: %+v", caps)
 	}
-	if caps.SupportsNegativePrompt || caps.SupportsN || caps.SupportsAudio {
-		t.Fatalf("volcengine 请求面无 negative_prompt/n/audio: %+v", caps)
+	if caps.SupportsNegativePrompt || caps.SupportsN || !caps.SupportsAudio || !caps.SupportsInputAudio || !caps.SupportsReturnLastFrame {
+		t.Fatalf("volcengine 能力与已实现映射不一致: %+v", caps)
+	}
+}
+
+func TestVolcengineVideoAdapterReferenceAudioAndTail(t *testing.T) {
+	adapter := volcengineVideoAdapter{}
+	audio, tail := false, true
+	params := NormalizedVideoParams{
+		Model: "doubao-seedance-2-5-260628", Prompt: "海湾", InputMode: "reference",
+		Audio: &audio, ReturnLastFrame: &tail,
+		InputAudios: []VideoInputAudio{{Role: "reference_audio", URL: "data:audio/wav;base64,AA=="}},
+	}
+	out, err := adapter.Create(context.Background(), VideoCreateInput{Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Content []map[string]any `json:"content"`
+		Audio   *bool            `json:"generate_audio"`
+		Tail    bool             `json:"return_last_frame"`
+	}
+	if err := json.Unmarshal(out.Body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Content) != 2 || got.Content[1]["type"] != "audio_url" || got.Content[1]["role"] != "reference_audio" || got.Audio == nil || *got.Audio || !got.Tail {
+		t.Fatalf("未正确映射声音和尾帧控制: %s", out.Body)
+	}
+	ir, err := adapter.ParsePollResponse(http.StatusOK, []byte(`{"id":"video","status":"succeeded","content":{"video_url":"https://example.com/video.mp4","last_frame_url":"https://example.com/last.jpg"}}`))
+	if err != nil || ir.Artifact.LastFrameURL != "https://example.com/last.jpg" {
+		t.Fatalf("未读取尾帧: %+v, %v", ir, err)
+	}
+}
+
+func TestVolcengineVideoAdapterReferenceVideo(t *testing.T) {
+	adapter := volcengineVideoAdapter{}
+	output, err := adapter.Create(context.Background(), VideoCreateInput{
+		Params: NormalizedVideoParams{
+			Model:     "doubao-seedance-2-5-260628",
+			Prompt:    "@Image1 与 @Video1 中的人物互动，配音参考 @Audio1",
+			InputMode: "reference",
+			InputImages: []VideoInputImage{
+				{Role: "reference_image", URL: "https://example.test/character.png"},
+			},
+			InputVideos: []VideoInputVideo{
+				{Role: "reference_video", URL: "https://example.test/action.mp4"},
+			},
+			InputAudios: []VideoInputAudio{
+				{Role: "reference_audio", URL: "data:audio/wav;base64,AA=="},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("reference video create: %v", err)
+	}
+	var body struct {
+		Content []map[string]any `json:"content"`
+	}
+	if err := json.Unmarshal(output.Body, &body); err != nil {
+		t.Fatalf("create body: %v", err)
+	}
+	if len(body.Content) != 4 {
+		t.Fatalf("content 段数 = %d, want 4: %s", len(body.Content), output.Body)
+	}
+	if body.Content[0]["type"] != "text" || body.Content[0]["text"] != "@Image1 与 @Video1 中的人物互动，配音参考 @Audio1" {
+		t.Fatalf("提示词段错误: %v", body.Content[0])
+	}
+	if body.Content[1]["type"] != "image_url" || body.Content[1]["role"] != "reference_image" {
+		t.Fatalf("图片段错误: %v", body.Content[1])
+	}
+	if body.Content[2]["type"] != "audio_url" || body.Content[2]["role"] != "reference_audio" {
+		t.Fatalf("音频段错误: %v", body.Content[2])
+	}
+	if body.Content[3]["type"] != "video_url" || body.Content[3]["role"] != "reference_video" {
+		t.Fatalf("视频段错误: %v", body.Content[3])
+	}
+	videoURL, _ := body.Content[3]["video_url"].(map[string]any)
+	if videoURL["url"] != "https://example.test/action.mp4" {
+		t.Fatalf("视频地址错误: %v", body.Content[3])
+	}
+}
+
+func TestVolcengineVideoAdapterProviderConfirmedCancellation(t *testing.T) {
+	got, err := (volcengineVideoAdapter{}).ParsePollResponse(http.StatusOK, []byte(`{"id":"video","status":"cancelled"}`))
+	if err != nil || got.Status != JobStatusCancelled || got.Error == nil || got.Error.Code != "provider_cancelled" {
+		t.Fatalf("expected confirmed cancellation, got %+v, %v", got, err)
+	}
+}
+
+func TestVolcengineVideoAdapterCreateInputImages(t *testing.T) {
+	adapter := volcengineVideoAdapter{}
+	output, err := adapter.Create(context.Background(), VideoCreateInput{
+		Params: NormalizedVideoParams{
+			Model:  "doubao-seedance-2-0-260128",
+			Prompt: "让两张图中的主体自然互动",
+			InputImages: []VideoInputImage{
+				{Role: "reference_image", URL: "https://example.test/one.png"},
+				{Role: "reference_image", URL: "data:image/png;base64,two"},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("input_images create: %v", err)
+	}
+	var body struct {
+		Content []map[string]any `json:"content"`
+	}
+	if err := json.Unmarshal(output.Body, &body); err != nil {
+		t.Fatalf("create body: %v", err)
+	}
+	if len(body.Content) != 3 {
+		t.Fatalf("content 段数 = %d, want 3: %s", len(body.Content), output.Body)
+	}
+	if body.Content[0]["type"] != "text" || body.Content[0]["text"] != "让两张图中的主体自然互动" {
+		t.Fatalf("文本段顺序错误: %v", body.Content[0])
+	}
+	for index, want := range []string{"https://example.test/one.png", "data:image/png;base64,two"} {
+		part := body.Content[index+1]
+		if part["type"] != "image_url" || part["role"] != "reference_image" {
+			t.Fatalf("image part[%d] 结构错误: %v", index, part)
+		}
+		imageURL, _ := part["image_url"].(map[string]any)
+		if imageURL == nil || imageURL["url"] != want {
+			t.Fatalf("image part[%d] url = %#v, want %q", index, part["image_url"], want)
+		}
+	}
+
+	if _, err := adapter.Create(context.Background(), VideoCreateInput{Params: NormalizedVideoParams{
+		Model:       "doubao-seedance-2-0-unknown",
+		InputImages: []VideoInputImage{{Role: "reference_image", URL: "https://example.test/a.png"}},
+	}}); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("未知 Seedance 型号应拒绝: %v", err)
+	}
+	if _, err := adapter.Create(context.Background(), VideoCreateInput{Params: NormalizedVideoParams{
+		Model:       "doubao-seedance-2-0-260128",
+		InputImages: make([]VideoInputImage, 10),
+	}}); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("Seedance 2.0 超过 9 张应拒绝: %v", err)
 	}
 }
 
@@ -193,6 +329,25 @@ func TestVolcengineVideoAdapterCreateSizeRatioOutOfVocabulary(t *testing.T) {
 		Params: NormalizedVideoParams{Model: "doubao-seedance-1-0-pro-250528", Prompt: "p", Size: "1279x720"},
 	}); !errors.Is(err, ErrParamUnsupported) {
 		t.Fatalf("词表外 ratio 应为 ErrParamUnsupported: %v", err)
+	}
+}
+
+func TestVolcengineVideoAdapterAdaptiveResolution(t *testing.T) {
+	adapter := volcengineVideoAdapter{}
+	params := NormalizedVideoParams{Model: "doubao-seedance-2-5-260628", Prompt: "test", Resolution: "1080p"}
+	output, err := adapter.Create(context.Background(), VideoCreateInput{Params: params})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(output.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if string(body["resolution"]) != `"1080p"` || string(body["ratio"]) != `"adaptive"` || body["generate_audio"] != nil {
+		t.Fatalf("expected selected resolution and adaptive ratio with provider default audio; body = %s", output.Body)
+	}
+	if _, tier := adapter.EffectiveVideoMetering(params); tier != "1080p" {
+		t.Fatalf("effective metering resolution = %q", tier)
 	}
 }
 

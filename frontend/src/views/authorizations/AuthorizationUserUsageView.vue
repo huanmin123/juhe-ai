@@ -233,7 +233,10 @@
             </div>
           </template>
           <template v-else-if="column.key === 'teams'">
-            <span class="authorization-usage-name">{{ teamDisplayName(record) }}</span>
+            <div class="authorization-usage-resource-cell">
+              <span class="authorization-usage-name">{{ teamDisplayName(record) }}</span>
+              <a-tag v-if="authorizationSourceTag(record)" :color="authorizationSourceTag(record)!.color">{{ authorizationSourceTag(record)!.text }}</a-tag>
+            </div>
           </template>
           <template v-else-if="column.key === 'account'">
             <div class="authorization-usage-resource-cell">
@@ -267,7 +270,10 @@
               </div>
               <div class="mobile-list-meta-item">
                 <span>所属团队</span>
-                <strong>{{ teamDisplayName(record) }}</strong>
+                <strong class="authorization-usage-resource-cell">
+                  <span>{{ teamDisplayName(record) }}</span>
+                  <a-tag v-if="authorizationSourceTag(record)" :color="authorizationSourceTag(record)!.color">{{ authorizationSourceTag(record)!.text }}</a-tag>
+                </strong>
               </div>
               <div class="mobile-list-meta-item">
                 <span>资源名称</span>
@@ -311,6 +317,7 @@ import type { AuthorizationUserUsageRowsResult, AuthorizationUserUsageRow, Autho
 import StatsSummaryCards from '@/views/stats/StatsSummaryCards.vue'
 import { extractApiErrorMessage, formatDateTime } from './authorizationFormatters'
 import {
+  authorizationSourceTag,
   buildAuthorizationUserUsageSummaryCards,
   createAuthorizationUsageShowTotal,
   resourceDisplayName,

@@ -94,6 +94,7 @@ type UserUsageRow struct {
 	UserName                      string          `json:"userName"`
 	Username                      string          `json:"username,omitempty"`
 	TeamNames                     []string        `json:"teamNames"`
+	AuthorizationSource           string          `json:"authorizationSource,omitempty"`
 	ResourceType                  string          `json:"resourceType"`
 	ResourceName                  string          `json:"resourceName"`
 	AccountOwnerSystemAccountName string          `json:"accountOwnerSystemAccountName,omitempty"`
@@ -499,16 +500,18 @@ func (s *Store) userUsageRows(ctx context.Context, filters UsageFilters, access 
 	if err != nil {
 		return nil, err
 	}
-	// 直连行（team_filter_id=''）的所属团队按授权当前 effective_source 反查：
-	// 直连日表键不含团队维度，团队来源授权的消耗在无筛选视图也应有团队名；
-	// 反查出的团队 id 并入名称表收集（windowRowTeamIDs 只收集窗口行自带键）。
-	sourceTeams, err := s.loadGranteeSourceTeamMap(ctx, windowRows)
+	// 直连行（team_filter_id=''）的所属团队与授权来源按授权行当前
+	// effective_source 反查：直连日表键不含团队与来源维度，团队来源授权的
+	// 消耗在无筛选视图也应有团队名，来源标记区分「团队授权成员使用」与
+	// 「直接授权给个人」；反查出的团队 id 并入名称表收集（windowRowTeamIDs
+	// 只收集窗口行自带键）。
+	sourceTeams, err := s.loadGranteeSourceMap(ctx, windowRows)
 	if err != nil {
 		return nil, err
 	}
 	teamIDs := windowRowTeamIDs(windowRows)
-	for _, teamID := range sourceTeams {
-		teamIDs = append(teamIDs, teamID)
+	for _, source := range sourceTeams {
+		teamIDs = append(teamIDs, source.teamID)
 	}
 	teams, err := s.loadTeamNameMap(ctx, teamIDs)
 	if err != nil {
@@ -518,9 +521,10 @@ func (s *Store) userUsageRows(ctx context.Context, filters UsageFilters, access 
 	for _, row := range windowRows {
 		account := accounts[row.GranteeFilterID]
 		resource := resources[resourceKey(row.ResourceFilterType, row.ResourceFilterID)]
+		source := sourceTeams[row.GranteeFilterID+":"+row.ResourceFilterType+":"+row.ResourceFilterID]
 		teamKey := row.TeamFilterID
-		if teamKey == "" {
-			teamKey = sourceTeams[row.GranteeFilterID+":"+row.ResourceFilterType+":"+row.ResourceFilterID]
+		if teamKey == "" && source.sourceType == "team" {
+			teamKey = source.teamID
 		}
 		item := UserUsageRow{
 			ID:           strings.Join(nonEmpty([]string{row.GranteeFilterID, row.ResourceFilterType, row.ResourceFilterID}), ":"),
@@ -528,6 +532,7 @@ func (s *Store) userUsageRows(ctx context.Context, filters UsageFilters, access 
 			ResourceType: row.ResourceFilterType,
 			ResourceName: resource.name,
 			TeamNames:    userUsageTeamNames(teamKey, teams),
+			AuthorizationSource: source.sourceType,
 			Usage:        rowSummary(row),
 		}
 		if account.username != "" {

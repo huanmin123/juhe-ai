@@ -146,12 +146,12 @@ func TestW14HRoutePlanWeightedBindingArms(t *testing.T) {
 	// anthropic messages 端点族：相对路径补斜杠与 /v1 剥离为空。
 	relative := httptest.NewRequest("POST", "/x", nil)
 	relative.RequestURI = "messages"
-	if got := anthropicMessagesRequestEndpointFamily(&GatewayRequest{HTTP: relative}); got != EndpointFamilyMessages {
+	if got := gatewayRequestEndpointFamily(&GatewayRequest{HTTP: relative}); got != EndpointFamilyMessages {
 		t.Fatalf("相对路径端点族=%q", got)
 	}
 	v1Only := httptest.NewRequest("POST", "/x", nil)
 	v1Only.RequestURI = "/v1"
-	if got := anthropicMessagesRequestEndpointFamily(&GatewayRequest{HTTP: v1Only}); got != "" {
+	if got := gatewayRequestEndpointFamily(&GatewayRequest{HTTP: v1Only}); got != "" {
 		t.Fatalf("仅 v1 前缀=%q", got)
 	}
 	// kernel 标记写出（SendGatewayErrorResponse 的保留分支底层依赖）。

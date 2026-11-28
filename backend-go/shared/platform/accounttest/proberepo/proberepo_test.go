@@ -40,15 +40,14 @@ func (h *testDB) exec(t *testing.T, query string, args ...any) {
 	}
 }
 
-// seedModel 写入一条全局模型并绑定到账户支持模型集合，返回模型 ID。
+// seedModel 写入账户的一个 exact 支持项（v27 契约：account_supported_models
+// 直存 upstream_model，match_mode='exact'；探针只把 exact 项发往上游），
+// 返回支持项 ID。
 func (h *testDB) seedModel(t *testing.T, accountID, name string) string {
 	t.Helper()
 	modelID := "model-" + name
-	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("models")+` (id, vendor_code, public_model, upstream_model, scope, status, created_at)
-	    VALUES (?, 'gpt', ?, ?, 'global', 'active', ?) ON CONFLICT (id) DO NOTHING`),
-		modelID, name, name, nowMillisText())
-	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("account_supported_models")+` (account_id, model_id, created_at) VALUES (?, ?, ?)
-	    ON CONFLICT (account_id, model_id) DO NOTHING`), accountID, modelID, nowMillisText())
+	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("account_supported_models")+` (account_id, id, upstream_model, match_mode, created_at) VALUES (?, ?, ?, 'exact', ?)
+	    ON CONFLICT (account_id, id) DO NOTHING`), accountID, modelID, name, nowMillisText())
 	return modelID
 }
 
@@ -89,10 +88,13 @@ func (h *testDB) seedPoolAccount(t *testing.T, accountID string) (key1, key2 str
 		"quota_recovery_policy": map[string]any{"windowHours": float64(24)},
 	}
 	h.exec(t, h.store.bind(`
-    INSERT INTO `+h.store.table("accounts")+` (id, system_account_id, name, type, status, schedulable, vendor_code, connection_driver_code, protocol_code, protocol_version, health_check_model, health_check_endpoint_mode, credentials_encrypted, dispatch_revision, created_at, updated_at)
-    VALUES (?, 'sys-1', '池账户', 'api_key', 'active', 1, 'gpt', 'gpt', 'openai', 'v1', 'gpt-test', 'chat_json', ?, 3, ?, ?)`),
+    INSERT INTO `+h.store.table("accounts")+` (id, system_account_id, name, type, status, schedulable, vendor_code, connection_driver_code, protocol_code, protocol_version, health_check_endpoint_mode, credentials_encrypted, dispatch_revision, created_at, updated_at)
+    VALUES (?, 'sys-1', '池账户', 'api_key', 'active', 1, 'gpt', 'gpt', 'openai', 'v1', 'chat_json', ?, 3, ?, ?)`),
 		accountID, h.sealCredentials(t, credentials), nowMillisText(), nowMillisText())
-	h.seedModel(t, accountID, "gpt-test")
+	// v27 契约：检查模型是支持项引用，账户行的 health_check_supported_model_id
+	// 指向刚种入的 exact 支持项（探针读支持项 upstream_model 具体名）。
+	checkModelID := h.seedModel(t, accountID, "gpt-test")
+	h.exec(t, h.store.bind(`UPDATE `+h.store.table("accounts")+` SET health_check_supported_model_id = ? WHERE id = ?`), checkModelID, accountID)
 	h.seedProbeConnection(t, accountID, "gpt_openai_v1", "https://upstream.example.com/v1", "chat_json", "chat_sse")
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("groups")+` (id, system_account_id, name, enabled, created_at, updated_at) VALUES ('group-1', 'sys-1', 'g', 1, ?, ?)`), nowMillisText(), nowMillisText())
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("group_accounts")+` (group_id, system_account_id, account_id, enabled, created_at, updated_at) VALUES ('group-1', 'sys-1', ?, 1, ?, ?)`), accountID, nowMillisText(), nowMillisText())

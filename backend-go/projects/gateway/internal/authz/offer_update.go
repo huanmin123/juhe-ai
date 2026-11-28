@@ -27,7 +27,7 @@ func (s *Store) UpdateOffer(ctx context.Context, actorID, grantID string, input 
 		return failf("授权不存在")
 	}
 	if grant.Status != StatusActive && grant.Status != StatusPaused {
-		return failCode("state_conflict", "只有生效或暂停中的授权可以修改备注与到期时间")
+		return failCode("state_conflict", "只有生效或停用中的授权可以修改备注与到期时间")
 	}
 	nowTime := parseTimeOrNow(now)
 	nextExpires := grant.ExpiresAt

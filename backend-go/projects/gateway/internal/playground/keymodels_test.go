@@ -252,17 +252,50 @@ func TestValidateFetchURLScheme(t *testing.T) {
 	}
 }
 
-// TestKeyModelProvidedByAccounts 提供账户复核表（§3.2）：能力域覆盖 kind、
-// 域归一空值落 chat、清单空 = 不限制、启用映射按上游目标对清单、禁用映射与
-// 域不符不产候选。
+// TestKeyKindEndpointFamily 六类 kind 与请求端点族一一对应（声明判定输入），
+// 未知 kind 不产族。
+func TestKeyKindEndpointFamily(t *testing.T) {
+	cases := map[ModelKind]string{
+		KindChat:      "chat_completions",
+		KindImage:     "images",
+		KindEmbedding: "embeddings",
+		KindRerank:    "rerank",
+		KindVideo:     "video_generation",
+		KindAudio:     "tts",
+	}
+	for kind, want := range cases {
+		got, ok := KeyKindEndpointFamily(kind)
+		if !ok || got != want {
+			t.Fatalf("KeyKindEndpointFamily(%s) = %q, %v，期望 %q", kind, got, ok, want)
+		}
+	}
+	if _, ok := KeyKindEndpointFamily(ModelKind("unknown")); ok {
+		t.Fatal("未知 kind 不应有端点族")
+	}
+	// 能力域归一：空值/词表外落 chat。
+	if got := KeyAccountKind(KeyCandidateAccount{CapabilityDomain: ""}); got != KindChat {
+		t.Fatalf("空域 kind = %s", got)
+	}
+	if got := KeyAccountKind(KeyCandidateAccount{CapabilityDomain: " RERANK "}); got != KindRerank {
+		t.Fatalf("大小写归一 kind = %s", got)
+	}
+}
+
+// TestKeyModelProvidedByAccounts 提供账户声明复核表（§3.2/§6.4/§8）：能力域
+// 覆盖 kind、域归一空值落 chat、空支持项不再放行任意模型、启用映射源按源模式
+// + 源族命中、禁用映射与域不符不产候选、prefix 支持项与 prefix 映射源命中。
 func TestKeyModelProvidedByAccounts(t *testing.T) {
 	accounts := []KeyCandidateAccount{
 		{CapabilityDomain: "", SupportedModels: []string{"m-direct"}},             // 空 → chat 归一 + 直配
 		{CapabilityDomain: "embedding", SupportedModels: []string{"other-embed"}}, // embedding 域
 		{CapabilityDomain: "Video", SupportedModels: []string{"m-video"}},         // 大小写归一
-		{CapabilityDomain: "chat", SupportedModels: []string{"up-target"}, ModelMappings: []KeyAccountModelMapping{
-			{SourceModel: "m-src", UpstreamModel: "up-target", Enabled: true},
-			{SourceModel: "m-off", UpstreamModel: "up-target", Enabled: false},
+		{CapabilityDomain: "chat", SupportedModels: []string{"anchor", "up-target"}, ModelMappings: []KeyAccountModelMapping{
+			{SourceModel: "m-src", SourceEndpointFamily: "chat_completions", UpstreamModel: "up-target", UpstreamEndpointFamily: "chat_completions", Enabled: true},
+			{SourceModel: "m-off", SourceEndpointFamily: "chat_completions", UpstreamModel: "up-target", UpstreamEndpointFamily: "chat_completions", Enabled: false},
+		}},
+		{CapabilityDomain: "chat", SupportedModels: []string{"anchor-prefix"}, SupportedPatterns: []string{"company-chat-*"}},
+		{CapabilityDomain: "image", SupportedModels: []string{"img-up"}, ModelMappings: []KeyAccountModelMapping{
+			{SourceModel: "company-img-*", SourceMatchMode: "prefix", SourceEndpointFamily: "images", UpstreamModel: "img-up", UpstreamEndpointFamily: "images", Enabled: true},
 		}},
 	}
 	cases := []struct {
@@ -277,8 +310,13 @@ func TestKeyModelProvidedByAccounts(t *testing.T) {
 		{"embedding 域直配", KindEmbedding, "other-embed", true},
 		{"embedding 域清单不含该模型", KindEmbedding, "not-listed", false},
 		{"video 域大小写归一", KindVideo, "m-video", true},
-		{"启用映射源模型按上游目标命中", KindChat, "m-src", true},
+		{"启用映射源按源族命中", KindChat, "m-src", true},
+		{"映射源另一协议族不命中 chat", KindChat, "company-img-1", false},
 		{"禁用映射不产候选", KindChat, "m-off", false},
+		{"prefix 支持项前缀命中", KindChat, "company-chat-abc", true},
+		{"prefix 支持项要求非空后缀", KindChat, "company-chat-", false},
+		{"prefix 映射源按源族命中", KindImage, "company-img-1", true},
+		{"prefix 映射源另一族不命中 chat", KindChat, "company-img-1", false},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -287,9 +325,10 @@ func TestKeyModelProvidedByAccounts(t *testing.T) {
 			}
 		})
 	}
-	// 清单空 = 不限制（单独集合，避免吞掉上方负例）。
-	if !KeyModelProvidedByAccounts(KindChat, "any-model", []KeyCandidateAccount{{CapabilityDomain: "chat"}}) {
-		t.Fatal("chat 域账户清单空应放行任意模型")
+	// 空支持项不声明任意模型（§5.3/§8：纯空集/纯通配是数据异常，不再有
+	// 「清单空 = 不限制」兜底）。
+	if KeyModelProvidedByAccounts(KindChat, "any-model", []KeyCandidateAccount{{CapabilityDomain: "chat"}}) {
+		t.Fatal("空支持项不得声明任意模型")
 	}
 	// 无任何提供账户不产候选。
 	if KeyModelProvidedByAccounts(KindRerank, "m-rerank", nil) {
@@ -298,7 +337,7 @@ func TestKeyModelProvidedByAccounts(t *testing.T) {
 }
 
 // TestSelectKeyRowProvider (modelId, kind) 单行消歧表：scope rank 高者优先
-// （personal > builtin > global）、同 rank providerCode 归一字典序升序、空表
+// （builtin > global > 词表外）、同 rank providerCode 归一字典序升序、空表
 // 返回 false。
 func TestSelectKeyRowProvider(t *testing.T) {
 	cases := []struct {
@@ -307,11 +346,11 @@ func TestSelectKeyRowProvider(t *testing.T) {
 		want    string
 		wantOK  bool
 	}{
-		{"scope rank personal 压过 global", []KeyRowProviderEntry{{ProviderCode: "zz", Scope: "global"}, {ProviderCode: "aa", Scope: "personal"}}, "aa", true},
+		{"scope rank global 压过词表外", []KeyRowProviderEntry{{ProviderCode: "zz", Scope: "other"}, {ProviderCode: "aa", Scope: "global"}}, "aa", true},
 		{"scope rank builtin 压过 global", []KeyRowProviderEntry{{ProviderCode: "qwen", Scope: "global"}, {ProviderCode: "glm", Scope: "builtin"}}, "glm", true},
 		{"同 rank 字典序小者", []KeyRowProviderEntry{{ProviderCode: "Volcengine", Scope: "global"}, {ProviderCode: "qwen", Scope: "global"}}, "qwen", true},
 		{"同 rank 大小写归一后字典序", []KeyRowProviderEntry{{ProviderCode: "QWEN", Scope: "global"}, {ProviderCode: "qwen", Scope: "global"}}, "QWEN", true},
-		{"全部空 provider 不产行", []KeyRowProviderEntry{{ProviderCode: "  ", Scope: "personal"}}, "", false},
+		{"全部空 provider 不产行", []KeyRowProviderEntry{{ProviderCode: "  ", Scope: "builtin"}}, "", false},
 		{"空表不产行", nil, "", false},
 	}
 	for _, testCase := range cases {

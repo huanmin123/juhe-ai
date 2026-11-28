@@ -24,9 +24,153 @@ func prepareAuthzSchema(t *testing.T) *sql.DB {
 		if _, err := schema.EnsurePostgres(ctx, db); err != nil {
 			return err
 		}
+		// 本包夹具直接插入账户行、不建支持项；检查模型 NULL 关系触发器属于
+		// 账户写路径契约（P2 建户事务负责先插支持项再回填），与治理迁移无关。
+		// 仅在夹具库停用，避免历史形状种子被新写路径约束阻断。
+		if _, err := db.ExecContext(ctx, `ALTER TABLE juhe_business.accounts DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
+			return err
+		}
+		seedLegacyGovernanceShape(ctx, t, db)
 		seedAuthzFixtures(ctx, t, db)
 		return nil
 	})
+}
+
+// seedLegacyGovernanceShape 在 EnsurePostgres 的现行形状之上补齐 revision 28
+// expand 期的治理对象。rev31/rev32/rev33 批已把这些对象从 schema 定义层删除，
+// 但本包迁移内核（Apply）与 Satisfied 退役短路仍以 rev28 期形状为运行前提
+// ——真实升级路径里它们只存在于 rev28 时代存量库（rev28 执行时 rev31+ 尚未
+// 跑）。夹具按历史 expand DDL 原样复现；sources returned_at/returned_by 两列
+// 与归还动作链随 rev33 退役且迁移内核不引用，不补。
+func seedLegacyGovernanceShape(ctx context.Context, t *testing.T, db *sql.DB) {
+	t.Helper()
+	exec := func(query string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query); err != nil {
+			t.Fatalf("legacy governance shape failed: %v\n%s", err, query)
+		}
+	}
+	// 现行 6 值 status CHECK 换回 rev28 期旧词表（夹具要插入 superseded /
+	// dormant / needs_review / returned 等 legacy 状态）。
+	exec(`ALTER TABLE juhe_business.resource_authorization_grants
+		DROP CONSTRAINT IF EXISTS resource_authorization_grants_status_check`)
+	exec(`ALTER TABLE juhe_business.resource_authorization_grants
+		ADD CONSTRAINT resource_authorization_grants_status_check
+		CHECK (status IN ('pending_owner_approval','pending','pending_team_approval','pending_member_acceptance','active','paused','expired','revoked','returned','declined')) NOT VALID`)
+	exec(`ALTER TABLE juhe_business.resource_authorizations
+		DROP CONSTRAINT IF EXISTS resource_authorizations_status_check`)
+	exec(`ALTER TABLE juhe_business.resource_authorizations
+		ADD CONSTRAINT resource_authorizations_status_check
+		CHECK (status IN ('pending','active','needs_review','paused','expired','revoked','returned','declined')) NOT VALID`)
+	exec(`ALTER TABLE juhe_business.resource_authorization_sources
+		DROP CONSTRAINT IF EXISTS resource_authorization_sources_status_check`)
+	exec(`ALTER TABLE juhe_business.resource_authorization_sources
+		ADD CONSTRAINT resource_authorization_sources_status_check
+		CHECK (status IN ('pending','active','dormant','needs_review','revoked','returned','declined','expired','superseded')) NOT VALID`)
+	// rev32 之前 system_team_members 仍带 status 支撑列（legacy 通知查询按
+	// 在册成员过滤时引用；现行 schema 已随硬删除裁决移除）。
+	exec(`ALTER TABLE juhe_business.system_team_members
+		ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active'`)
+	// rev28 加列（类型与 2026-11-21 expand DDL 一致）。
+	for _, ddl := range []string{
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS acceptance_mode text NOT NULL DEFAULT 'legacy'`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS accepted_at text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS accepted_by text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS team_approved_at text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS team_approved_by text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS owner_approved_at text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS owner_approved_by text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS pending_expires_at text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS expired_from_status text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS legacy_basis text`,
+		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS legacy_review_deadline text`,
+		`ALTER TABLE juhe_business.resource_authorizations ADD COLUMN IF NOT EXISTS status_reason text`,
+		`ALTER TABLE juhe_business.resource_authorizations ADD COLUMN IF NOT EXISTS status_changed_at text`,
+		`ALTER TABLE juhe_business.resource_authorizations ADD COLUMN IF NOT EXISTS acceptance_mode text NOT NULL DEFAULT 'legacy'`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS acceptance_mode text NOT NULL DEFAULT 'legacy'`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS needs_review_at text`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS needs_review_reason text`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS needs_review_detail_json text`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS accepted_source_revision text`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS observed_source_revision text`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS accepted_source_revision_version integer`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS revision_version integer NOT NULL DEFAULT 1`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS pending_expires_at text`,
+		`ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS expired_from_status text`,
+		`ALTER TABLE juhe_business.group_authorization_settings ADD COLUMN IF NOT EXISTS snapshot_revision text`,
+		`ALTER TABLE juhe_business.group_authorization_settings ADD COLUMN IF NOT EXISTS snapshot_mode text NOT NULL DEFAULT 'normal'`,
+		`ALTER TABLE juhe_business.group_authorization_settings ADD COLUMN IF NOT EXISTS enabled integer NOT NULL DEFAULT 1`,
+	} {
+		exec(ddl)
+	}
+	// rev28 期退役 CHECK（Apply 终局 validateConstraints 要求全部在位）。
+	for _, ddl := range []string{
+		`ALTER TABLE juhe_business.resource_authorization_grants
+			DROP CONSTRAINT IF EXISTS resource_authorization_grants_acceptance_mode_check`,
+		`ALTER TABLE juhe_business.resource_authorization_grants
+			ADD CONSTRAINT resource_authorization_grants_acceptance_mode_check
+			CHECK (acceptance_mode IN ('recipient','legacy')) NOT VALID`,
+		`ALTER TABLE juhe_business.resource_authorization_grants
+			DROP CONSTRAINT IF EXISTS resource_authorization_grants_pending_expiry_check`,
+		`ALTER TABLE juhe_business.resource_authorization_grants
+			ADD CONSTRAINT resource_authorization_grants_pending_expiry_check
+			CHECK (status NOT IN ('pending_owner_approval','pending','pending_team_approval') OR pending_expires_at IS NOT NULL) NOT VALID`,
+		`ALTER TABLE juhe_business.resource_authorization_sources
+			DROP CONSTRAINT IF EXISTS resource_authorization_sources_dormant_check`,
+		`ALTER TABLE juhe_business.resource_authorization_sources
+			ADD CONSTRAINT resource_authorization_sources_dormant_check
+			CHECK (source_type = 'manual' OR status <> 'dormant') NOT VALID`,
+		`ALTER TABLE juhe_business.resource_authorization_sources
+			DROP CONSTRAINT IF EXISTS resource_authorization_sources_pending_expiry_check`,
+		`ALTER TABLE juhe_business.resource_authorization_sources
+			ADD CONSTRAINT resource_authorization_sources_pending_expiry_check
+			CHECK (status <> 'pending' OR pending_expires_at IS NOT NULL) NOT VALID`,
+		`ALTER TABLE juhe_business.group_authorization_settings
+			DROP CONSTRAINT IF EXISTS group_authorization_settings_snapshot_mode_check`,
+		`ALTER TABLE juhe_business.group_authorization_settings
+			ADD CONSTRAINT group_authorization_settings_snapshot_mode_check
+			CHECK (snapshot_mode IN ('normal','legacy_oversized')) NOT VALID`,
+	} {
+		exec(ddl)
+	}
+	// rev28 期退役表：group 快照与通知表是 Apply 写入目标；cooldowns 表是
+	// Satisfied 退役短路的判定对象（缺席即按直发+领取形态短路）。形状按历史
+	// expand DDL 收窄到本包迁移路径实际读写的列（外键由夹具数据的业务一致性
+	// 保证，不重复建）。
+	exec(`CREATE TABLE IF NOT EXISTS juhe_business.resource_authorization_group_accounts (
+		authorization_id text NOT NULL,
+		account_id text NOT NULL,
+		source_revision text NOT NULL,
+		revision_version integer NOT NULL DEFAULT 1,
+		accepted_at text NOT NULL,
+		updated_at text NOT NULL,
+		PRIMARY KEY (authorization_id, account_id)
+	)`)
+	exec(`CREATE TABLE IF NOT EXISTS juhe_business.authorization_notifications (
+		id text PRIMARY KEY,
+		system_account_id text NOT NULL,
+		type text NOT NULL,
+		grant_id text,
+		source_id text,
+		payload_json text,
+		dedupe_key text NOT NULL,
+		read_at text,
+		created_at text NOT NULL,
+		UNIQUE (dedupe_key)
+	)`)
+	exec(`CREATE TABLE IF NOT EXISTS juhe_business.resource_authorization_offer_cooldowns (
+		id text PRIMARY KEY,
+		grantor_system_account_id text NOT NULL,
+		grantee_type text NOT NULL,
+		grantee_system_account_id text,
+		grantee_team_id text,
+		member_system_account_id text,
+		resource_type text NOT NULL,
+		resource_id text NOT NULL,
+		until_at text NOT NULL,
+		reason text,
+		created_at text NOT NULL
+	)`)
 }
 
 func seedAuthzFixtures(ctx context.Context, t *testing.T, db *sql.DB) {

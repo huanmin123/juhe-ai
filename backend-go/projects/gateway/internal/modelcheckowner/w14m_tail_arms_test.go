@@ -338,9 +338,12 @@ func TestW14MBusinessModelsPostgresArms(t *testing.T) {
 	ctx := context.Background()
 	db, fp := w14mBusinessDB(t)
 	w14mSeedPlainAccount(t, db, "acct-1")
-	profile, _ := modelcheckprofile.Find("openai", "profile_openai_openai_v1")
+	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
+	if !ok {
+		t.Fatal("gpt responses profile is required")
+	}
 
-	// 支持模型扫描错误。
+	// 支持模型扫描错误（v27 两列扫描：假行第二列 nil 同样收敛为 Scan 错误）。
 	fp.armScan("FROM account_supported_models")
 	defer fp.disarm()
 	if _, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", profile, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "scan J3b account supported model") {
@@ -359,25 +362,29 @@ func TestW14MBusinessModelsMappingSupportArms(t *testing.T) {
 	ctx := context.Background()
 	db, _ := w14mBusinessDB(t)
 	w14mSeedPlainAccount(t, db, "acct-1")
-	profile, _ := modelcheckprofile.Find("openai", "profile_openai_openai_v1")
+	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
+	if !ok {
+		t.Fatal("gpt responses profile is required")
+	}
+	// v27：摘除种子锚点，请求名只经映射命中目标支持项；出站名取目标支持项
+	// 的 upstream_model，而不是请求名。
 	statements := []string{
-		`INSERT INTO models (id,vendor_code,public_model,upstream_model,scope,system_account_id,status,catalog_visible) VALUES ('m-gpt56','gpt','gpt-5.6','gpt-5.6','builtin',NULL,'active', TRUE)`,
-		`INSERT INTO models (id,vendor_code,public_model,upstream_model,scope,system_account_id,status,catalog_visible) VALUES ('m-other','gpt','other-model','other-model','builtin',NULL,'active', TRUE)`,
-		`INSERT INTO account_supported_models VALUES ('acct-1','m-gpt56')`,
-		`INSERT INTO account_entry_mappings VALUES ('map-1','acct-1','gpt-5.6-sol','responses','conn-acct-1','m-other','responses',1)`,
+		`DELETE FROM account_supported_models WHERE account_id='acct-1' AND id='` + supportedModelID("gpt-5.6-sol") + `'`,
+		`INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-other-model','other-model','exact')`,
+		`INSERT INTO account_entry_mappings (id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled) VALUES ('map-1','acct-1','gpt-5.6-sol','exact','responses','conn-acct-1','asm-other-model','responses',1)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// 映射命中但 upstream 不在 supported 集合 → 拒绝（UpstreamModel 空）。
+	// 映射命中把出站名改写为目标支持项名 other-model。
 	resolution, err := resolveConfiguredUpstreamModelMapping(ctx, db, "acct-1", profile, "gpt-5.6-sol")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolution.UpstreamModel == "gpt-5.6" {
-		t.Fatalf("supported 之外的 upstream 应被拒绝: %+v", resolution)
+	if resolution.UpstreamModel != "other-model" || resolution.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses {
+		t.Fatalf("映射命中必须改写为目标支持项名: %+v", resolution)
 	}
 }
 
@@ -678,7 +685,7 @@ func TestW14MBuildRequestComparisonFreezeArms(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fp.armAfter("ORDER BY m.public_model", tc.threshold)
+			fp.armAfter("ORDER BY upstream_model", tc.threshold)
 			defer fp.disarm()
 			_, err := source.BuildRequest(ctx, "sys-1", command)
 			if err == nil || !strings.Contains(err.Error(), tc.need) {

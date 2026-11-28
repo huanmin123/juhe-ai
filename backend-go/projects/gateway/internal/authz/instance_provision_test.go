@@ -25,11 +25,11 @@ func (f *fixture) seedProvisionSource(t *testing.T, id, ownerID, name, providerC
 		vendor_code,
 		connection_driver_code, protocol_code, protocol_version, type,
 		credentials_encrypted, credential_mask, concurrency_limit,
-		temporary_unavailable_continuous_probe_enabled, health_check_model, health_check_endpoint_mode,
+		temporary_unavailable_continuous_probe_enabled, health_check_supported_model_id, health_check_endpoint_mode,
 		schedulable, created_at, updated_at)
 		VALUES (?, ?, ?, 'active', ?, ?, 'chat_json', 'v1', 'oauth',
 		?, 'sk-****cret', 7000,
-		1, 'gpt-4o-mini', 'chat_json', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`),
+		1, NULL, 'chat_json', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`),
 		id, ownerID, name, vendor, driver,
 		sealedTestCredentials(t, map[string]any{"api_key": "owner-secret"})); err != nil {
 		t.Fatal(err)
@@ -69,28 +69,28 @@ func (f *fixture) seedNamedAccount(t *testing.T, id, ownerID, name string) {
 
 // provisionInstanceRow loads the full instance row the assertions inspect.
 type provisionInstanceRow struct {
-	id                      string
-	systemAccountID         string
-	name                    string
-	status                  string
-	schedulable             int
-	credentialsEncrypted    string
-	credentialFingerprint   *string
-	providerCode            string
-	providerProtocolProfile string
-	protocolCode            string
-	protocolVersion         string
-	accountType             string
-	concurrencyLimit        int
-	continuousProbeEnabled  int
-	healthCheckModel        string
-	healthCheckEndpointMode string
-	capabilityDomain        string
-	sourceAccountID         string
-	authorizationID         string
-	ownerSystemAccountID    string
-	deletedAt               *string
-	dispatchRevision        int
+	id                          string
+	systemAccountID             string
+	name                        string
+	status                      string
+	schedulable                 int
+	credentialsEncrypted        string
+	credentialFingerprint       *string
+	providerCode                string
+	providerProtocolProfile     string
+	protocolCode                string
+	protocolVersion             string
+	accountType                 string
+	concurrencyLimit            int
+	continuousProbeEnabled      int
+	healthCheckSupportedModelID string
+	healthCheckEndpointMode     string
+	capabilityDomain            string
+	sourceAccountID             string
+	authorizationID             string
+	ownerSystemAccountID        string
+	deletedAt                   *string
+	dispatchRevision            int
 }
 
 // provisionInstanceByAuthorization loads the full instance row the assertions
@@ -103,7 +103,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 	err := f.db.QueryRow(fixtureBind(`SELECT id, system_account_id, name, status, schedulable,
 		credentials_encrypted, credential_fingerprint, COALESCE(vendor_code, '') AS provider_code, '' AS provider_protocol_profile_id,
 		protocol_code, protocol_version, type, concurrency_limit,
-		temporary_unavailable_continuous_probe_enabled, health_check_model, health_check_endpoint_mode,
+		temporary_unavailable_continuous_probe_enabled, COALESCE(health_check_supported_model_id, ''), health_check_endpoint_mode,
 		capability_domain,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
 		authorization_instance_owner_system_account_id, deleted_at, dispatch_revision
@@ -111,7 +111,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 		Scan(&row.id, &row.systemAccountID, &row.name, &row.status, &row.schedulable,
 			&row.credentialsEncrypted, &row.credentialFingerprint, &row.providerCode, &row.providerProtocolProfile,
 			&row.protocolCode, &row.protocolVersion, &row.accountType, &row.concurrencyLimit,
-			&row.continuousProbeEnabled, &row.healthCheckModel, &row.healthCheckEndpointMode,
+			&row.continuousProbeEnabled, &row.healthCheckSupportedModelID, &row.healthCheckEndpointMode,
 			&row.capabilityDomain,
 			&row.sourceAccountID, &row.authorizationID, &row.ownerSystemAccountID,
 			&row.deletedAt, &row.dispatchRevision)
@@ -164,7 +164,7 @@ func TestProvisionInstanceOnClaimWithTargetGroup(t *testing.T) {
 		t.Fatalf("provider inheritance: %+v", row)
 	}
 	if row.concurrencyLimit != 7000 || row.continuousProbeEnabled != 1 ||
-		row.healthCheckModel != "gpt-4o-mini" || row.healthCheckEndpointMode != "chat_json" {
+		row.healthCheckSupportedModelID != "" || row.healthCheckEndpointMode != "chat_json" {
 		t.Fatalf("health/concurrency inheritance: %+v", row)
 	}
 	if row.sourceAccountID != "acc-src" || row.ownerSystemAccountID != "owner" {
@@ -342,7 +342,7 @@ func TestProvisionRestoresSoftDeletedInstance(t *testing.T) {
 	if _, err := f.db.Exec(fixtureBind(`UPDATE accounts SET deleted_at = '2026-02-01T00:00:00Z', deleted_by = 'owner',
 		status = 'disabled', schedulable = 0, cooldown_until = '2026-02-01T01:00:00Z',
 		last_error_code = 'upstream_401', stream_failure_count = 3,
-		health_check_model = 'stale-model', temporary_unavailable_continuous_probe_enabled = 0,
+		temporary_unavailable_continuous_probe_enabled = 0,
 		name = '陈旧实例名'
 		WHERE id = ?`), first.id); err != nil {
 		t.Fatal(err)
@@ -371,7 +371,7 @@ func TestProvisionRestoresSoftDeletedInstance(t *testing.T) {
 	if restored.name == "陈旧实例名" || restored.name != "生产账户" {
 		t.Fatalf("restored name = %q", restored.name)
 	}
-	if restored.healthCheckModel != "gpt-4o-mini" || restored.continuousProbeEnabled != 1 {
+	if restored.healthCheckSupportedModelID != "" || restored.continuousProbeEnabled != 1 {
 		t.Fatalf("restored health inheritance: %+v", restored)
 	}
 	// The restore arm advances the dispatch revision and lands the circuit

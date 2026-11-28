@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import type { ProviderDefinition } from '@/types/domain'
 import { applyProviderDefinitionDefaultsAfterLoad, mergeAccountProviderDefinitions } from '../../views/accounts/useAccountEditForm'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
+import { TEST_PROFILE_IDS, testProviderByCode } from '../../views/accounts/__testkit__/providerFixtures'
 
 const accountListDataSource = readFileSync(
   fileURLToPath(new URL('../../views/accounts/useAccountListData.ts', import.meta.url)),
@@ -28,6 +29,10 @@ const accountTableCellSource = readFileSync(
 )
 const accountEditFormSource = readFileSync(
   fileURLToPath(new URL('../../views/accounts/useAccountEditForm.ts', import.meta.url)),
+  'utf8'
+)
+const connectorProjectionSource = readFileSync(
+  fileURLToPath(new URL('../../views/accounts/accountConnectorProviderDefinitions.ts', import.meta.url)),
   'utf8'
 )
 const providerResourceSource = readFileSync(
@@ -79,13 +84,17 @@ assert.doesNotMatch(openCreateSource, /ensureProviderDefinition|providers\.detai
 assert.match(providerSelectSource, /ensureProviderDefinition\(providerCode, systemAccountId\)/, '只有用户选择供应商后才加载该供应商详情')
 assert.match(providerSelectSource, /applyProviderDefinitionDefaultsAfterLoad\(/, '供应商选择流程必须在 detail 返回后安全回填权威默认值')
 assert.match(providerSelectSource, /void nextTick\(\)\.then/, 'pristine 快照必须延后到 flush 落定的 microtask：域默认 watch 先落定再拍快照，回填判定不得被同周期改写误判')
-assert.match(accountEditFormSource, /mergeAccountProviderDefinitions\([\s\S]*FALLBACK_PROVIDERS/, '内置供应商在详情未加载时必须使用本地常量保持表单可用')
+assert.match(connectorProjectionSource, /export function loadAccountConnectorCatalog\(/, '连接器目录投影装配必须由独立模块提供')
+assert.match(connectorProjectionSource, /export async function enrichProviderDefinitionsWithConnectors\(/, '供应商完整定义必须由投影装配补齐协议档案')
+assert.match(accountListDataSource, /enrichProviderDefinitionsWithConnectors\(/, '账户列表装载必须使用投影装配补齐供应商定义')
+assert.doesNotMatch(accountListDataSource, /FALLBACK_PROVIDERS/, '账户列表装载不得回落本地供应商常量')
+assert.doesNotMatch(accountEditFormSource, /FALLBACK_PROVIDERS/, '编辑表单不得回落本地供应商常量')
 assert.match(accountEditFormSource, /const availableProviders = computed\(mergedProviderDefinitions\)/, '表单展示与默认值必须共用同一套供应商定义合并逻辑')
 assert.match(defaultFormSource, /defaultAccountForm\(providerCode, type, mergedProviderDefinitions\(\), providerProtocolProfileId\)/, '表单默认值必须使用已合并的完整供应商定义')
 assert.doesNotMatch(defaultFormSource, /defaultAccountForm\([^\n]*options\.providers\.value/, '表单默认值不得直接使用缺少协议档案的轻量供应商 options')
-assert.match(mergedDefinitionsSource, /mergeProviderDefinition\(fallbackByCode\.get/, '合并必须按内置回退定义补齐协议档案')
-assert.match(mergedDefinitionsSource, /loaded\.protocolProfiles\.length > 0/, '服务端返回完整协议档案时仍以服务端为准')
-assert.match(mergedDefinitionsSource, /protocolProfiles: fallback\.protocolProfiles/, '服务端协议档案为空时必须保留内置定义的协议形状')
+assert.match(mergedDefinitionsSource, /mergeProviderDefinition\(provider, loadedByCode\.get/, '合并必须以投影装配的基座定义为主')
+assert.doesNotMatch(mergedDefinitionsSource, /loaded\.protocolProfiles\.length > 0/, '服务端旧档案存在时不得整体反超投影')
+assert.match(mergedDefinitionsSource, /protocolProfiles: fallback\.protocolProfiles/, '服务端旧档案不得覆盖投影装配的协议档案')
 assert.match(accountsViewSource, /providerDefinitions,[\s\S]*ensureProviderDefinition,[\s\S]*useAccountEditForm\([\s\S]*ensureProviderDefinition,[\s\S]*providerDefinitions,/, '账户页必须把按需详情状态和加载入口接入编辑表单')
 
 assert.match(providerResourceSource, /options\.includeDefinitions[\s\S]*api\.providers\.definitions/, '完整 definitions 标志必须路由到 definitions API')
@@ -98,6 +107,8 @@ console.log('账户供应商定义按需加载回归通过：列表首屏零供�
 
 function verifyRetiredProtocolShapeMerge(): void {
   // 协议档案表退役后 GET /providers/{code} 的空形状（vendor 身份 + 恒空协议键）。
+  // P5c2 起协议档案唯一来源是 connector-options 投影装配；服务端旧档案只允许
+  // 覆盖供应商级元数据，不得反超投影。
   const retiredDeepSeek = {
     id: 'deepseek',
     code: 'deepseek',
@@ -113,18 +124,23 @@ function verifyRetiredProtocolShapeMerge(): void {
     capabilities: [],
     protocolProfiles: []
   } as ProviderDefinition
-  const merged = mergeAccountProviderDefinitions([retiredDeepSeek], [retiredDeepSeek])
+  const projectedDeepSeek = testProviderByCode('deepseek')
+  const merged = mergeAccountProviderDefinitions([projectedDeepSeek], [retiredDeepSeek])
   const form = defaultAccountForm('deepseek', '', merged)
-  assert.equal(form.type, 'api_key', '服务端协议档案为空时，内置定义必须继续提供账户类型（否则凭证区整块不渲染）')
-  assert.equal(form.providerProtocolProfileId, 'profile_deepseek_openai_v1', '服务端协议档案为空时必须保留内置默认档案')
-  assert.equal(merged[0].protocolProfiles.length, 2, '内置 DeepSeek 的两个协议档案不得被空的服务端定义覆盖')
+  assert.equal(form.type, 'api_key', '投影装配必须持续提供账户类型（否则凭证区整块不渲染）')
+  assert.equal(merged[0].defaultProtocolProfileId, TEST_PROFILE_IDS.deepseekOpenAI, '投影默认档案取 registry 默认标记（OpenAI 档），不是字典序第一的 Anthropic 档')
+  assert.equal(form.providerProtocolProfileId, TEST_PROFILE_IDS.deepseekOpenAI, '详情未加载时表单必须使用投影默认档案')
+  assert.equal(merged[0].protocolProfiles.length, 2, '投影装配的 DeepSeek 两个协议档案不得被空的服务端定义覆盖')
 
-  const fullDefinition = {
+  const staleDefinition = {
     ...retiredDeepSeek,
     defaultProtocolProfileId: 'profile_server_v1',
     protocolCode: 'openai',
     protocolVersion: 'v1',
+    baseUrl: 'https://server.example/v1',
+    defaultSupportedModels: ['server-model'],
     accountTypes: ['api_key'],
+    capabilities: ['chat'],
     protocolProfiles: [{
       id: 'profile_server_v1',
       providerCode: 'deepseek',
@@ -139,8 +155,11 @@ function verifyRetiredProtocolShapeMerge(): void {
       endpointFamilies: []
     }]
   } as ProviderDefinition
-  const mergedWithServerProfiles = mergeAccountProviderDefinitions([retiredDeepSeek], [fullDefinition])
-  assert.equal(mergedWithServerProfiles[0].protocolProfiles[0].id, 'profile_server_v1', '服务端返回完整协议档案时必须覆盖内置定义')
+  const mergedWithServerProfiles = mergeAccountProviderDefinitions([projectedDeepSeek], [staleDefinition])
+  assert.deepEqual(mergedWithServerProfiles[0].protocolProfiles, projectedDeepSeek.protocolProfiles, '服务端旧档案不得覆盖投影装配的协议档案')
+  assert.equal(mergedWithServerProfiles[0].defaultProtocolProfileId, projectedDeepSeek.defaultProtocolProfileId, '默认档案必须以投影为准')
+  assert.equal(mergedWithServerProfiles[0].baseUrl, 'https://server.example/v1', '供应商级 Base URL 元数据允许由服务端详情覆盖')
+  assert.deepEqual(mergedWithServerProfiles[0].defaultSupportedModels, ['server-model'], '供应商级默认模型元数据允许由服务端详情覆盖')
 }
 
 async function verifyAsyncProviderDefinitionDefaults(): Promise<void> {

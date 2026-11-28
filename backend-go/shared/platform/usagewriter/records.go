@@ -54,36 +54,43 @@ type UsageRecordInput struct {
 	UpstreamModel                    string         `json:"upstreamModel,omitempty"`
 	UpstreamResponseModel            string         `json:"upstreamResponseModel,omitempty"`
 	PricingModel                     string         `json:"pricingModel,omitempty"`
-	RequestedServiceTier             string         `json:"requestedServiceTier,omitempty"`
-	EffectiveServiceTier             string         `json:"effectiveServiceTier,omitempty"`
-	ReportedServiceTier              string         `json:"reportedServiceTier,omitempty"`
-	BilledServiceTier                string         `json:"billedServiceTier,omitempty"`
-	RequestedReasoningEffort         string         `json:"requestedReasoningEffort,omitempty"`
-	EffectiveReasoningEffort         string         `json:"effectiveReasoningEffort,omitempty"`
-	PricingSnapshot                  any            `json:"pricingSnapshot,omitempty"`
-	ModelMappingApplied              *bool          `json:"modelMappingApplied,omitempty"`
-	ModelMappingSource               string         `json:"modelMappingSource,omitempty"`
-	SourceEndpointFamily             string         `json:"sourceEndpointFamily,omitempty"`
-	UpstreamEndpointFamily           string         `json:"upstreamEndpointFamily,omitempty"`
-	Stream                           *bool          `json:"stream,omitempty"`
-	StatusCode                       *int           `json:"statusCode,omitempty"`
-	Success                          bool           `json:"success"`
-	FailureAttribution               string         `json:"failureAttribution,omitempty"`
-	FirstTokenMs                     *int           `json:"firstTokenMs,omitempty"`
-	DurationMs                       *int           `json:"durationMs,omitempty"`
-	InputTokens                      *int           `json:"inputTokens,omitempty"`
-	OutputTokens                     *int           `json:"outputTokens,omitempty"`
-	CacheReadTokens                  *int           `json:"cacheReadTokens,omitempty"`
-	CacheReadCostUsd                 *float64       `json:"cacheReadCostUsd,omitempty"`
-	CacheWriteTokens                 *int           `json:"cacheWriteTokens,omitempty"`
-	CacheWrite1hTokens               *int           `json:"cacheWrite1hTokens,omitempty"`
-	CacheWriteCostUsd                *float64       `json:"cacheWriteCostUsd,omitempty"`
-	ThinkingTokens                   *int           `json:"thinkingTokens,omitempty"`
-	InputImageTokens                 *int           `json:"inputImageTokens,omitempty"`
-	OutputImageTokens                *int           `json:"outputImageTokens,omitempty"`
-	InputAudioTokens                 *int           `json:"inputAudioTokens,omitempty"`
-	OutputAudioTokens                *int           `json:"outputAudioTokens,omitempty"`
-	OutputImageCount                 *int           `json:"outputImageCount,omitempty"`
+	// PricingStatus / PricingStatusReason 是统一计价 resolver 的四级结论
+	// （exact/series/brand/free/unpriced/catalog_error）；历史记录为空 = NULL。
+	PricingStatus            string `json:"pricingStatus,omitempty"`
+	PricingStatusReason      string `json:"pricingStatusReason,omitempty"`
+	RequestedServiceTier     string `json:"requestedServiceTier,omitempty"`
+	EffectiveServiceTier     string `json:"effectiveServiceTier,omitempty"`
+	ReportedServiceTier      string `json:"reportedServiceTier,omitempty"`
+	BilledServiceTier        string `json:"billedServiceTier,omitempty"`
+	RequestedReasoningEffort string `json:"requestedReasoningEffort,omitempty"`
+	EffectiveReasoningEffort string `json:"effectiveReasoningEffort,omitempty"`
+	PricingSnapshot          any    `json:"pricingSnapshot,omitempty"`
+	ModelMappingApplied      *bool  `json:"modelMappingApplied,omitempty"`
+	ModelMappingSource       string `json:"modelMappingSource,omitempty"`
+	// ModelMatchMode 是本次命中的声明模式（exact/prefix；直连与映射源共用，
+	// 配合 ModelMappingApplied 还原解析路径）。历史行为空 = NULL 未知。
+	ModelMatchMode         string   `json:"modelMatchMode,omitempty"`
+	SourceEndpointFamily   string   `json:"sourceEndpointFamily,omitempty"`
+	UpstreamEndpointFamily string   `json:"upstreamEndpointFamily,omitempty"`
+	Stream                 *bool    `json:"stream,omitempty"`
+	StatusCode             *int     `json:"statusCode,omitempty"`
+	Success                bool     `json:"success"`
+	FailureAttribution     string   `json:"failureAttribution,omitempty"`
+	FirstTokenMs           *int     `json:"firstTokenMs,omitempty"`
+	DurationMs             *int     `json:"durationMs,omitempty"`
+	InputTokens            *int     `json:"inputTokens,omitempty"`
+	OutputTokens           *int     `json:"outputTokens,omitempty"`
+	CacheReadTokens        *int     `json:"cacheReadTokens,omitempty"`
+	CacheReadCostUsd       *float64 `json:"cacheReadCostUsd,omitempty"`
+	CacheWriteTokens       *int     `json:"cacheWriteTokens,omitempty"`
+	CacheWrite1hTokens     *int     `json:"cacheWrite1hTokens,omitempty"`
+	CacheWriteCostUsd      *float64 `json:"cacheWriteCostUsd,omitempty"`
+	ThinkingTokens         *int     `json:"thinkingTokens,omitempty"`
+	InputImageTokens       *int     `json:"inputImageTokens,omitempty"`
+	OutputImageTokens      *int     `json:"outputImageTokens,omitempty"`
+	InputAudioTokens       *int     `json:"inputAudioTokens,omitempty"`
+	OutputAudioTokens      *int     `json:"outputAudioTokens,omitempty"`
+	OutputImageCount       *int     `json:"outputImageCount,omitempty"`
 	// M1 同步音频计量（音频设计 §10）：TTS 输入字符数、STT 音频秒数与
 	// usage_missing 标记（上游无 usage 回报也无 duration）。
 	// M2 视频计量（媒体设计 §10）：OutputVideoSeconds 是视频任务输出秒数。
@@ -388,34 +395,9 @@ func boundSnapshotValue(value any, context *snapshotBoundContext) any {
 	case []any:
 		return boundSnapshotArray(typed, context)
 	case *OrderedObject:
-		if context.seen.add(value) {
-			return "[circular]"
-		}
-		if context.depth >= usageSnapshotMaxDepth {
-			context.truncated = true
-			return "[depth_truncated]"
-		}
-		output := NewOrderedObject()
-		visited := 0
-		truncatedByKeyLimit := false
-		for _, key := range typed.Keys() {
-			if visited >= usageSnapshotMaxObjectKeys {
-				truncatedByKeyLimit = true
-				break
-			}
-			context.bytes += boundedStringByteLength(key, usageSnapshotMaxBytes-context.bytes) + 4
-			context.depth++
-			output.Set(key, boundSnapshotValue(typed.Get(key), context))
-			context.depth--
-			visited++
-			if context.bytes >= usageSnapshotMaxBytes {
-				break
-			}
-		}
-		if truncatedByKeyLimit || context.truncated || context.bytes >= usageSnapshotMaxBytes {
-			output.Set("_truncated", true)
-		}
-		return output
+		return boundSnapshotOrderedObject(value, typed, context)
+	case orderedObjectView:
+		return boundSnapshotOrderedObject(value, typed, context)
 	case map[string]any:
 		if context.seen.add(value) {
 			return "[circular]"
@@ -451,6 +433,50 @@ func boundSnapshotValue(value any, context *snapshotBoundContext) any {
 		}
 		return boundSnapshotString(displayString(value), context)
 	}
+}
+
+// orderedObjectView 是跨包有序对象的只读契约。usage 快照在 gatewayusage
+// 层已归一化为 *gatewayusage.OrderedObject；该类型与 usagewriter 的
+// OrderedObject 不同（字段未导出），若落到 default 的结构体反射分支会被
+// 当成空结构体，request/response 快照落库即变成 {}（T235）。
+type orderedObjectView interface {
+	Keys() []string
+	Get(string) any
+}
+
+func boundSnapshotOrderedObject(value any, object orderedObjectView, context *snapshotBoundContext) any {
+	rv := reflect.ValueOf(object)
+	if rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return nil
+	}
+	if context.seen.add(value) {
+		return "[circular]"
+	}
+	if context.depth >= usageSnapshotMaxDepth {
+		context.truncated = true
+		return "[depth_truncated]"
+	}
+	output := NewOrderedObject()
+	visited := 0
+	truncatedByKeyLimit := false
+	for _, key := range object.Keys() {
+		if visited >= usageSnapshotMaxObjectKeys {
+			truncatedByKeyLimit = true
+			break
+		}
+		context.bytes += boundedStringByteLength(key, usageSnapshotMaxBytes-context.bytes) + 4
+		context.depth++
+		output.Set(key, boundSnapshotValue(object.Get(key), context))
+		context.depth--
+		visited++
+		if context.bytes >= usageSnapshotMaxBytes {
+			break
+		}
+	}
+	if truncatedByKeyLimit || context.truncated || context.bytes >= usageSnapshotMaxBytes {
+		output.Set("_truncated", true)
+	}
+	return output
 }
 
 // boundSnapshotStruct walks typed struct snapshots with their JSON names in

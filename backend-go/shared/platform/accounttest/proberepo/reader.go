@@ -65,8 +65,14 @@ type AccountForTestView struct {
 // accountRowSQL 是账户主查询（owner + authorized instance 双路径合一）。
 // 供应商解耦读侧契约：身份列 vendor_code/oauth_type 替代
 // provider_code/client_compatibility；授权实例行不承载资源事实（设计 §2.1），
-// type/vendor_code/oauth_type/health-check 两列与 credentials_encrypted 均按
-// 来源账户 CASE 投影（实例行的凭据只是 "{}" 占位，解密会失败）。
+// type/vendor_code/oauth_type/credentials_encrypted 均按来源账户 CASE 投影
+// （实例行的凭据只是 "{}" 占位，解密会失败）。
+// 健康检查模型读 v27 契约支持项（自定义模型设计 §5.4 / 检查模型设计 §2）：
+// health_check_model 文本列已随 revision 37 退役，改经
+// health_check_supported_model_id 复合引用（(account_id,id) →
+// account_supported_models）读 upstream_model 具体名；授权实例自身引用为
+// NULL，运行时读来源账户的有效值。JOIN 缺失（引用悬空）时投影 NULL →
+// 扫描侧空串，由上层按检查模型缺失 fail-closed，不回退其他模型名。
 const accountRowSQL = `
     SELECT a.id, a.system_account_id, a.name,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.type ELSE COALESCE(src.type, a.type) END,
@@ -74,7 +80,7 @@ const accountRowSQL = `
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.vendor_code ELSE COALESCE(src.vendor_code, a.vendor_code) END,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.oauth_type ELSE COALESCE(src.oauth_type, a.oauth_type) END,
       a.protocol_code, a.protocol_version,
-      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_model ELSE COALESCE(src.health_check_model, a.health_check_model) END,
+      COALESCE(a_check.upstream_model, src_check.upstream_model),
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE COALESCE(src.health_check_endpoint_mode, a.health_check_endpoint_mode) END,
       a.account_expires_at, a.cooldown_until,
       a.last_error_code, a.last_error_message,
@@ -97,6 +103,8 @@ const accountRowSQL = `
     FROM %s a
     LEFT JOIN %s src ON src.id = a.authorization_instance_source_account_id AND src.deleted_at IS NULL
     LEFT JOIN %s auth ON auth.id = a.authorization_instance_authorization_id
+    LEFT JOIN %s a_check ON a_check.account_id = a.id AND a_check.id = a.health_check_supported_model_id
+    LEFT JOIN %s src_check ON src_check.account_id = src.id AND src_check.id = src.health_check_supported_model_id
 
 `
 
@@ -123,7 +131,8 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 	query := fmt.Sprintf(accountRowSQL+`
     WHERE a.id = ? AND a.deleted_at IS NULL
     LIMIT 1
-  `, s.table("group_accounts"), s.table("accounts"), s.table("accounts"), s.table("resource_authorizations"))
+  `, s.table("group_accounts"), s.table("accounts"), s.table("accounts"), s.table("resource_authorizations"),
+		s.table("account_supported_models"), s.table("account_supported_models"))
 	var (
 		view                                 AccountForTestView
 		id, systemID, name, accountType      sql.NullString
@@ -280,14 +289,15 @@ func ternary(condition bool, whenTrue, whenFalse string) string {
 	return whenFalse
 }
 
-// loadSupportedModels 读取账户支持模型的探针侧名字空间。供应商解耦后
-// account_supported_models 只存 model_id 外键；探针把 health_check_model 直接
-// 发往上游，成员校验必须用上游名字空间（models.upstream_model），请求侧公开
-// 名（public_model）属网关入口契约，不经本投影。
+// loadSupportedModels 读取账户支持模型的探针侧名字空间。目标 schema
+// account_supported_models 直存 (upstream_model, match_mode)：探针把
+// health_check_supported_model_id 指向的 exact 支持项发往上游，成员校验只
+// 取 exact 项；prefix 项是通配模式，不是可探测的具体模型名。
 func (s *Store) loadSupportedModels(ctx context.Context, accountID string) ([]string, error) {
-	query := fmt.Sprintf(`SELECT m.upstream_model FROM %s asm JOIN %s m ON m.id = asm.model_id
-    WHERE asm.account_id = ? ORDER BY asm.created_at ASC, m.upstream_model ASC`,
-		s.table("account_supported_models"), s.table("models"))
+	query := fmt.Sprintf(`SELECT upstream_model FROM %s
+    WHERE account_id = ? AND match_mode = 'exact'
+    ORDER BY created_at ASC, upstream_model ASC`,
+		s.table("account_supported_models"))
 	rows, err := s.db.QueryContext(ctx, s.bind(query), accountID)
 	if err != nil {
 		return nil, err

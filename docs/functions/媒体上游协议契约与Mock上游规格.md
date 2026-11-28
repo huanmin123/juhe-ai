@@ -3,6 +3,8 @@
 > 状态：M0 契约基线（2026-10-04），随各期接入回填核实。
 > 本文是《[音频视频模型接入与统一媒体网关设计](音频视频模型接入与统一媒体网关设计.md)》§5 媒体 IR/adapter 的**报文级展开**：每家上游厂商的认证、端点、请求/响应报文、任务状态机、usage 抽取、错误形态，以及**Mock 上游的行为规格**。
 > **为什么必须有本文**：媒体链路的验收完全依赖 Mock 上游（不使用真实账户），Mock 的响应报文直接从本文各厂商章节派生；字段写错 Mock 即失真。实现 adapter 前必须先回填核实该厂商章节的"待核实"项。
+>
+> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）。** Volcengine TTS 的 `doubao-tts` ↔ `seed-audio-1.0` 六层派发/计价等价组退役：当前只认账户支持项与显式映射，旧 `doubao-tts` 声明迁移为支持项 `seed-audio-1.0` + 映射 `doubao-tts`（`exact`，`tts`）→ `seed-audio-1.0`；adapter 不再做占位名归一。下文 §9.2 及火山相关段落中的六层等价、adapter 归一与占位名兼容描述属于切换前历史描述，当前实现以[自定义模型与模型映射设计](自定义模型与模型映射设计.md) §6/§12 为准。
 
 ## 1. 置信度标注与维护规则
 
@@ -52,6 +54,10 @@
 | `width` / `height` | L2 | 正整数、必须成对；无 `size` 时合成 size，与 `size` 同时给出须一致 | 同上 |
 | `n` | L2 | int ≥1，默认 1（≈SiliconFlow `batchSize`） | `n>1` → **400**（2026-11-19 裁决：IR 单产物，所有视频 adapter 均不支持多产物；openai adapter 的 `SupportsN` 收紧为 false） |
 | `image` / `images` / `input_reference` | L2 | 同义图引用：`image_url` 或 base64 data URL（`images` 只接受 1 个）；值不一致 → 400 | 无图生视频 → **400**（能力缺失不静默） |
+| `input_images` | L2 | Seedance 精确型号的有序图片数组。参考图用 `reference_image`，首帧用 `first_frame`，与同义单图字段互斥 | 未声明能力、超量或角色有误 → **400** |
+| `input_audios` | L2 | Seedance 的参考音频数组，每项为 `{role:"reference_audio",url}`，按精确型号校验组合 | 未声明能力或组合不合法 → **400** |
+| `input_videos` | L2 | Seedance 的参考视频数组，每项为 `{role:"reference_video",url}`。`url` 只接受公网 `http(s)` URL 或 `asset://` 资产 ID；Base64 不受支持。Seedance 2.5 最多 10 条、2.0 系列最多 3 条 | 未声明能力、超量或 URL 非法 → **400** |
+| `return_last_frame` | L2 | 支持的 Seedance 型号按请求返回尾帧。工作台用原 Key 获取图像并按生成版本保留 | 不开放此选项 |
 | `fps` | L2 | 正整数（GLM CogVideoX 原生支持；其余厂商忽略 + 回显） | 忽略 + 回显 `params_ignored` |
 | `negative_prompt` | L2 | string | 忽略 + 回显 `params_ignored` |
 | `seed` | L2 | int（可复现；SiliconFlow/部分厂商支持） | 忽略 + 回显 |
@@ -359,9 +365,11 @@ host：`ark.cn-beijing.volces.com`；认证 `Authorization: Bearer <ARK_API_KEY>
 
 ### 9.1 视频（seedance 系）：`POST /api/v3/contents/generations/tasks`——M3 已实施 adapter（`gatewaymedia/volcengine_video.go`；账号接入见《火山方舟账号接入.md》）
 
-**M3 已实施**（注册键 `volcengine`；api_key Bearer 认证，沿链上 openai 族认权分支）。参数映射（§2.2/§2.4/§2.7 裁决；`resolution`/`ratio`/`duration`/`seed` 参数名与 `content` 数组的 url/base64 双形态已于 2026-10-04 经官方 API 参考页核实）：`prompt` → `content[0]`（`{"type":"text"}`）；`input_reference` → `content` 追加 `{"type":"image_url","image_url":{"url":...}}`（公网 URL 与 Base64 data URL 双形态字符串直传，官方由上游拉取，网关不代为下载——与 minimax 仅 base64 不同）；`size` WxH → `resolution` + `ratio` 档位换算（ratio 约分须精确命中官方词表 16:9/9:16/1:1/4:3/3:4/21:9，词表外本地 400 不近似贴合；resolution 官方词表 480p/720p/1080p，按短边取最近档，合法组合由上游裁决）；`seconds` → `duration` 数值秒直传（官方默认 5）；`seed` 整数直传；`camera_fixed`/`audio_format` 等厂商个例键经 `metadata` 只新增（不得覆盖 `resolution`/`ratio`/`duration`/`content` 等规范映射路径，冲突 400 `metadata_conflict`）；`negative_prompt`/`audio`（`generate_audio` 仅 seedance 2.0/1.5 pro，M3 目录 1.0 pro 不声明）/`n` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。出站操作路径不含版本/服务前缀（`/contents/generations/tasks` 族），账户 base_url 为版本根（官方 `https://ark.cn-beijing.volces.com/api/v3`），经 `JoinUpstreamURL` 直拼、无服务根去重或 `/v1` 补缀分支（旧 `chainVolcengineVideoUpstreamURL` 服务根归一条款随版本根语义退役——同 glm §7.1 先例）。
+**M3 已实施**（注册键 `volcengine`；api_key Bearer 认证，沿链上 openai 族认权分支）。参数映射（§2.2/§2.4/§2.7 裁决；`resolution`/`ratio`/`duration`/`seed` 参数名与 `content` 数组的 url/base64 双形态已于 2026-10-04 经官方 API 参考页核实；参考图/音频/视频的 `content[]` 形态于 2026-11-28 按官方 API 参考页核实）：`prompt` → `content[0]`（`{"type":"text"}`）；`input_reference` → `content` 追加 `{"type":"image_url","image_url":{"url":...}}`（公网 URL 与 Base64 data URL 双形态字符串直传，官方由上游拉取，网关不代为下载——与 minimax 仅 base64 不同）；`input_images` 按每项 role 追加 `image_url`，`input_audios` 追加 `audio_url`，`input_videos` 追加 `video_url`（每项 `{"type":"video_url","video_url":{"url":...},"role":"reference_video"}`；URL 只接受公网 `http(s)` 或 `asset://`，Base64 不受支持）；`size` WxH → `resolution` + `ratio` 档位换算（ratio 约分须精确命中官方词表 16:9/9:16/1:1/4:3/3:4/21:9，词表外本地 400 不近似贴合；resolution 官方词表 480p/720p/1080p，按短边取最近档，合法组合由上游裁决）；`seconds` → `duration` 数值秒直传（官方默认 5）；`seed` 整数直传；`camera_fixed`/`audio_format` 等厂商个例键经 `metadata` 只新增（不得覆盖 `resolution`/`ratio`/`duration`/`content` 等规范映射路径，冲突 400 `metadata_conflict`）；`negative_prompt`/`n` 请求面无对应字段 → 忽略 + 回显 `params_ignored`。出站操作路径不含版本/服务前缀（`/contents/generations/tasks` 族），账户 base_url 为版本根（官方 `https://ark.cn-beijing.volces.com/api/v3`），经 `JoinUpstreamURL` 直拼、无服务根去重或 `/v1` 补缀分支（旧 `chainVolcengineVideoUpstreamURL` 服务根归一条款随版本根语义退役——同 glm §7.1 先例）。
 
 - 创建：`POST https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks`，请求 `{"model":"doubao-seedance-1-0-pro-250528" 系,"content":[{"type":"text","text":"..."},{"type":"image_url","image_url":{"url":"..."}}],"resolution":"720p","ratio":"16:9","duration":5,"seed":42,...}`。创建响应：`{"id":"cgt-...","status":"queued",...}`——**受理凭据 = `id`**（任务记录保留 7 天）。
+- Seedance 2.x 参考输入上限（2026-11-28 官方 API 参考页核实）：Seedance 2.5 最多 30 张参考图/10 条参考音频/10 条参考视频，2.5 flash 为 10/5/5，2.0 系列为 9/3/3；2.0 系列使用参考音频时必须至少有一张参考图或一条参考视频。参考视频总时长参与型号总时长上限（2.5 系列总时长 ≤30 秒，2.0 系列 ≤15 秒）。工作台在 adapter 上限之上再收敛为音频/视频各 3 条。
+- Seedance 2.x 工作台使用的原生参数：固定画幅通过 `size` 映射。单独提交 `resolution` 时直传 480p、720p 或 1080p，由方舟按任务选择画幅，计费快照记录本次分辨率。Seedance 2.0 Mini 和 Fast 的可用档位是 480p、720p。已声明支持声音输出的型号把 `audio` 映射为 `generate_audio`，缺省时由方舟采用默认值 `true`。规格见[火山方舟视频生成 API](https://www.volcengine.com/docs/82379/1520757)。
 - 轮询：`GET /api/v3/contents/generations/tasks/{id}` → `status ∈ queued|running|succeeded|failed`；成功 `content.video_url`（时效内下载 URL；M3 已实施：冻结进 Artifact.ContentURL，直连下载无凭据）；失败 `error{code,message}`（M3 已实施：错误摘要 code/message 透传，缺席以 status 原值兜底）；官方回调面另有 `expired` 等终态词，轮询面未回填——未知状态归 `in_progress` 记 RawStatus（§2.6 归一规则）。**usage/duration 字段全貌已回填（2026-10-17 真实上游实测）**：succeeded 响应顶层 `duration`（生成秒数，整数）、`usage.completion_tokens`/`usage.total_tokens`、`resolution`/`ratio`/`framespersecond`/`output_format`/`seed`/`service_tier` 等元数据（实测例：720p 5 秒 mini → `duration:5`、`usage.completion_tokens:108900`）——adapter 抽 `duration` 正值 → `Usage.OutputVideoSeconds`（usage_source=upstream）。
 - 下载：`video_url` 直连流式代理（M3 已实施：`ContentFromArtifact=true`）。
 - 计费：seedance 按秒 × 分辨率档；`usage` 回报优先。**2026-10-17 实测回填批**：轮询 succeeded 顶层 `duration` 正值 → 秒计量照抽（`OutputVideoSeconds`，usage_source=upstream，替换 M3 的请求参数自算/0 兜底）；成本计算维持既有规则（目录计费层秒价落值前成本 0 不虚计，token 口径与按秒×档的人民币/USD 换算待专门计价批），不编造价。failed 仍不虚计。

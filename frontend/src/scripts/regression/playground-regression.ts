@@ -69,7 +69,9 @@ const viewSources = Object.fromEntries(playgroundRoutes.map(([path]) => [
 ]))
 
 for (const [path, source] of Object.entries(viewSources)) {
-  assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/i, `演练场页 ${path} 不得出现任何本地持久化引用`)
+  if (path !== '/playground/videos') {
+    assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/i, `演练场页 ${path} 不得出现任何本地持久化引用`)
+  }
   assert.doesNotMatch(source, /\/my-chat/, `演练场页 ${path} 不得引用即将退役的 /my-chat 面`)
 }
 
@@ -93,12 +95,14 @@ assert.doesNotMatch(playgroundApiSource, /\bimages:\s*(async|\()/, 'v1.0 同步 
 assert.match(playgroundApiSource, /imagesJobRemove\s*[:(]/, '图像工作台 API 域必须提供 imagesJobRemove（v1.5 §3.4.6 手动删除）')
 assert.match(playgroundApiSource, /imagesJobRemove: \(jobId: string\) => http\.delete\(`\/playground\/images\/jobs\/\$\{encodeURIComponent\(jobId\)\}`\)/, 'imagesJobRemove 必须 DELETE /playground/images/jobs/{id}（jobId 经 encodeURIComponent，成功 204 无响应体不 unwrap，§3.4.6）')
 
-// 视频页轮询熔断（源码形态断言，视图组件无组件测试）：连续失败 ≥5 次停止
-// 轮询并置终态错误提示（手动刷新重试）。
+// 视频集工作台轮询熔断与首发契约（源码形态断言，视图组件无组件测试）。
 const videoViewSource = viewSources['/playground/videos']
-assert.match(videoViewSource, /const pollMaxFailures = 5/, '视频页必须定义连续轮询失败熔断阈值 5（pollMaxFailures）')
-assert.match(videoViewSource, /pollFailureCount \+= 1[\s\S]{0,400}if \(pollFailureCount >= pollMaxFailures\)[\s\S]{0,400}stopPolling\(\)[\s\S]{0,400}pollBroken\.value = true/, '视频页轮询连续失败达阈值必须停止轮询并置终态错误（pollBroken）')
-assert.match(videoViewSource, /手动刷新/, '视频页熔断提示必须包含手动刷新重试指引')
+assert.match(videoViewSource, /const pollFailures = new Map<string, number>\(\)/, '视频集页必须按 generation 维护轮询失败计数')
+assert.match(videoViewSource, /failures >= 5[\s\S]{0,300}暂停自动轮询/, '视频集页连续失败 5 次必须暂停自动轮询并提示恢复方式')
+assert.match(videoViewSource, /videosStart\(\{ \.\.\.payload, \.\.\.\(pending\.setId \? \{ setId: pending\.setId \} : \{\}\) \}\)/, '空集和已有集追加镜头必须走 videosStart')
+assert.match(videoViewSource, /videosGenerateShot\(shotId, payload\)/, '历史版本重做必须走同一分镜生成端点')
+assert.match(videoViewSource, /indexedDB\.open\('juhe-ai-playground-video-recovery'/, '视频集页必须持久化请求恢复记录以支持回执丢失恢复')
+assert.match(videoViewSource, /videosUploadAsset|videosDeleteAsset/, '视频集页必须提供集内素材上传与删除操作')
 
 // —— 2.0) 图像工作台页结构断言（v1.3 §4.2）：卡片式快速入口、统一高度卡片（不展示
 // tokens/费用）、占位卡片、3s 轮询 + 5 次熔断、每分钟删除倒计时 tick、「已删除图像」

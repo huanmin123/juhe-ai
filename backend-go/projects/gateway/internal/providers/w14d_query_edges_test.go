@@ -32,16 +32,16 @@ func TestW14dClosedDBQueryForks(t *testing.T) {
 	ctx := context.Background()
 
 	// Catalog read family.
-	if _, err := store.ListProviderModelsForRequest(ctx, "gpt", "", false, true); err == nil {
+	if _, err := store.ListProviderModelsForRequest(ctx, "gpt", false, true); err == nil {
 		t.Fatal("closed DB list for request must fail")
 	}
 	if _, err := store.listBuiltInCatalogModels(ctx, []string{"gpt"}, false); err == nil {
 		t.Fatal("closed DB built-in catalog must fail")
 	}
-	if _, err := store.listCustomCatalogModels(ctx, []string{"gpt"}, "", false); err == nil {
+	if _, err := store.listCustomCatalogModels(ctx, []string{"gpt"}, false); err == nil {
 		t.Fatal("closed DB custom catalog must fail")
 	}
-	if _, err := store.listCustomModelRows(ctx, []string{"gpt"}, "u1", false, "m"); err == nil {
+	if _, err := store.listCustomModelRows(ctx, []string{"gpt"}, false, "m"); err == nil {
 		t.Fatal("closed DB custom rows must fail")
 	}
 	// Option read family.
@@ -66,7 +66,7 @@ func TestW14dClosedDBQueryForks(t *testing.T) {
 	if _, err := store.listCustomModelOptions(ctx, []string{"gpt"}, ModelOptionQuery{Limit: 5}); err == nil {
 		t.Fatal("closed DB custom options must fail")
 	}
-	if _, err := store.FindProviderModelCapabilities(ctx, "gpt", "", "m"); err == nil {
+	if _, err := store.FindProviderModelCapabilities(ctx, "gpt", "m"); err == nil {
 		t.Fatal("closed DB capabilities must fail")
 	}
 	if _, err := store.findBuiltInTestCatalogItems(ctx, []string{"gpt"}, "m"); err == nil {
@@ -202,14 +202,13 @@ func TestW14dCatalogCompareAndMergeEdges(t *testing.T) {
 		t.Fatalf("blank release: %q", got)
 	}
 
-	// mergeModelCatalogItems: personal beats global beats built_in（合并键为
-	// 裸 model；hybrid 身份门已随目标 schema 退役，B4 ⑪）。
+	// mergeModelCatalogItems: global beats built_in（合并键为裸 model；hybrid
+	// 身份门已随目标 schema 退役，B4 ⑪）。
 	merged := mergeModelCatalogItems([]ModelCatalogItem{
 		{Model: "m", Scope: catalogScopeBuiltIn, ID: "b"},
 		{Model: "m", Scope: catalogScopeGlobal, ID: "g"},
-		{Model: "m", Scope: catalogScopePersonal, ID: "p"},
 	})
-	if len(merged) != 1 || merged[0].ID != "p" {
+	if len(merged) != 1 || merged[0].ID != "g" {
 		t.Fatalf("scope priority merge: %v", merged)
 	}
 	// Blank model names are dropped.
@@ -218,8 +217,7 @@ func TestW14dCatalogCompareAndMergeEdges(t *testing.T) {
 	}
 
 	// catalogScopePriority ordering.
-	if !(catalogScopePriority(catalogScopePersonal) > catalogScopePriority(catalogScopeGlobal) &&
-		catalogScopePriority(catalogScopeGlobal) > catalogScopePriority(catalogScopeBuiltIn)) {
+	if !(catalogScopePriority(catalogScopeGlobal) > catalogScopePriority(catalogScopeBuiltIn)) {
 		t.Fatal("scope priority ordering")
 	}
 }

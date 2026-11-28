@@ -111,6 +111,9 @@ func TestIsAdmissibleModelMappingConsistentWithResolve(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			account := tc.account
+			// §5.3 exact 锚点守卫（自定义模型与模型映射设计 §6.4）：解析入口
+			// 要求账户至少一个 exact 支持项，纯映射账户是数据异常。
+			account.SupportedModels = []string{"anchor"}
 			account.ModelMappings = []AccountModelMapping{tc.mapping}
 			admissible := IsAdmissibleModelMapping(tc.mapping, &account)
 			resolved := ResolveAccountModelMapping(&account, tc.mapping.SourceModel, tc.mapping.SourceEndpointFamily)
@@ -145,7 +148,7 @@ func TestIsAdmissibleModelMappingConsistentWithResolve(t *testing.T) {
 func TestResolveSkipsDisabledRowAndPicksNext(t *testing.T) {
 	disabled := admissibleMappingRow("m5", FamilyChatCompletions, "m1", FamilyChatCompletions, boolPtr(false))
 	enabled := admissibleMappingRow("m5", FamilyChatCompletions, "m2", FamilyChatCompletions, boolPtr(true))
-	account := &RuntimeAccount{ModelMappings: []AccountModelMapping{disabled, enabled}}
+	account := &RuntimeAccount{SupportedModels: []string{"anchor"}, ModelMappings: []AccountModelMapping{disabled, enabled}}
 
 	resolved := ResolveAccountModelMapping(account, "m5", FamilyChatCompletions)
 	if resolved == nil || resolved.UpstreamModel != "m2" {

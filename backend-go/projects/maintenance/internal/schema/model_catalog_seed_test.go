@@ -55,15 +55,21 @@ func TestModelCatalogSeedRowsPinnedCount(t *testing.T) {
 	// GPT-6.2 Sol / Astra 新增批 +2（官方模型页 2026-11-18 抓取，gpt 70→72）
 	// → 215；2026-11-20 百炼目录校准批 +1（恢复 paraformer-v2 作为异步文件
 	// 转写实际可用模型，qwen 16→17）→ 216；2026-11-20 向量/重排协议补齐批
-	// +1（gte-rerank-v2 重排行，qwen 17→18）→ 217。
-	if len(modelCatalogSeedRows) != 217 {
-		t.Fatalf("model catalog seed rows = %d, want 217 (stale snapshot? rerun the generator from backend-go/projects/gateway/internal/pricing/catalogdata/*.json)", len(modelCatalogSeedRows))
+	// +1（gte-rerank-v2 重排行，qwen 17→18）→ 217；2026-11-23 GLM-5.4 新增批
+	// +1（Coding Plan 上线，官方按量价未公布，用户裁决临时按 GLM-5.3 同价，
+	// glm 23→24）→ 218；2026-11-28 新模型补录批 +17（Gemini 4 Carbon/Argon/
+	// Neon/Hydrogen、Anthropic Fable 5.2/Sonnet 5.5/Haiku 5.5、OpenAI
+	// Image 2.6 两行 + Live 1.1、Qwen qwen4-max/qwen3.8-omni-flash、MiniMax
+	// M3.1-Flash + H3-Image/H3-Image-Highspeed、火山 seedream-5-5/seedance-2-5-flash）
+	// → 235。
+	if len(modelCatalogSeedRows) != 235 {
+		t.Fatalf("model catalog seed rows = %d, want 235 (stale snapshot? rerun the generator from backend-go/shared/platform/usagepricing/billing/catalogdata/*.json)", len(modelCatalogSeedRows))
 	}
 	perProvider := map[string]int{}
 	for _, row := range modelCatalogSeedRows {
 		perProvider[row.ProviderCode]++
 	}
-	want := map[string]int{"gpt": 72, "xai": 17, "deepseek": 3, "anthropic": 15, "gemini": 31, "glm": 23, "minimax": 19, "volcengine": 19, "qwen": 18}
+	want := map[string]int{"gpt": 75, "xai": 17, "deepseek": 3, "anthropic": 18, "gemini": 35, "glm": 24, "minimax": 22, "volcengine": 21, "qwen": 20}
 	if len(perProvider) != len(want) {
 		t.Fatalf("vendor set = %v, want %v", perProvider, want)
 	}
@@ -209,21 +215,21 @@ func TestModelSeedEndpointModesDistribution(t *testing.T) {
 	want := map[string]int{
 		`["audio_speech"]`: 17,
 		`["audio_job_create","audio_transcription_json"]`:                                        8,
-		`["chat_json","chat_sse"]`:                                                               43,
+		`["chat_json","chat_sse"]`:                                                               47,
 		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse"]`: 1,
-		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse","interactions_json","interactions_sse"]`: 11,
+		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse","interactions_json","interactions_sse"]`: 15,
 		`["chat_json","chat_sse","messages_json","messages_sse","responses_json","responses_sse"]`:                                      3,
 		`["chat_json","chat_sse","responses_json","responses_sse"]`:                                                                     45,
 		`["embed_content"]`:   2,
 		`["embeddings_json"]`: 1,
 		`["rerank_json"]`:     1,
 		`["generate_content_json","generate_content_sse"]`: 5,
-		`["images_json"]`: 13,
+		`["images_json"]`: 18,
 		`["images_json","responses_json","responses_sse"]`:            3,
-		`["message_token_counting","messages_json","messages_sse"]`:   15,
-		`["realtime_session"]`:                                        13,
+		`["message_token_counting","messages_json","messages_sse"]`:   18,
+		`["realtime_session"]`:                                        14,
 		`["responses_json","responses_sse"]`:                          12,
-		`["video_cancel","video_content","video_create","video_get"]`: 24,
+		`["video_cancel","video_content","video_create","video_get"]`: 25,
 	}
 	if len(distribution) != len(want) {
 		t.Fatalf("mode set kinds = %d, want %d\ngot: %v", len(distribution), len(want), distribution)
@@ -233,10 +239,10 @@ func TestModelSeedEndpointModesDistribution(t *testing.T) {
 			t.Fatalf("mode set %s rows = %d, want %d", modesJSON, distribution[modesJSON], wantCount)
 		}
 	}
-	// 身份与可见性按投影规则搬运：抽查首行（gpt-6.2-astra，2026-11-18 发布
-	// 排 gpt 段最前；同日 gpt-6.2-sol 按模型 ID 字典序紧随其后）。
+	// 身份与可见性按投影规则搬运：抽查首行（gpt-live-1.1，2026-11-19 发布
+	// 排 gpt 段最前；其后为同日 2026-11-18 的 gpt-6.2-astra/sol）。
 	first := rows[0]
-	if first.VendorCode != "gpt" || first.PublicModel != "gpt-6.2-astra" || first.UpstreamModel != "gpt-6.2-astra" {
+	if first.VendorCode != "gpt" || first.PublicModel != "gpt-live-1.1" || first.UpstreamModel != "gpt-live-1.1" {
 		t.Fatalf("first projected row identity = %s/%s/%s", first.VendorCode, first.PublicModel, first.UpstreamModel)
 	}
 	if first.Status != modelSeedStatusActive || !first.CatalogVisible {

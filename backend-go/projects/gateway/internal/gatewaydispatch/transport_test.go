@@ -301,12 +301,13 @@ func TestCopySafeUpstreamRequestHeaders(t *testing.T) {
 	input.Set("Authorization", "Bearer client")
 	input.Set("X-Api-Key", "secret")
 	input.Set("X-Forwarded-For", "10.0.0.1")
+	input.Set("X-Juhe-Client-Profile", "codex")
 	input.Set("X-Openai-Subagent", "codex")
 	input.Set("Accept", "text/event-stream")
 	input.Set("Openai-Beta", "responses=experimental")
 
 	copied := CopySafeUpstreamRequestHeaders(input, CopySafeUpstreamHeadersOptions{})
-	for _, name := range []string{"Authorization", "X-Api-Key", "X-Forwarded-For"} {
+	for _, name := range []string{"Authorization", "X-Api-Key", "X-Forwarded-For", "X-Juhe-Client-Profile"} {
 		if copied.Get(name) != "" {
 			t.Fatalf("%s should be skipped", name)
 		}

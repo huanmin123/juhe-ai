@@ -10,18 +10,14 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authz"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
 
-// Deps bundles the M05 slice collaborators. Authz carries the authorization
-// return domain the return-authorization route mounts through (Node
-// returnGroupAuthorizationForGranteeAsync, exported via internal/authz).
+// Deps bundles the M05 slice collaborators.
 type Deps struct {
 	Store *Store
 	Auth  *authsys.Deps
 	Sink  authsys.OperationLogSink
-	Authz *authz.Store
 }
 
 // Mount wires the groups route family: admin surface on /groups and the
@@ -62,8 +58,10 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 		d.patchSuperMembers(w, r, adminScope(r))
 	})))
 	k.Register("POST "+prefix+"/groups", d.mountGuardedCreate(false))
-	// 管理面强制归还入口已移除（设计 §6.5/§13 #22）；用户侧入口在 my-groups
-	// 命名空间保留并按单来源收窄。
+	// 管理面与用户侧归还入口均已随 revision 33 归还退役删除
+	// （POST /groups/{id}/return-authorization 与
+	// POST /my-groups/{id}/return-authorization 均不挂载，按 404 应答）；
+	// 接收方终止使用走接收方停用（授权发送与领取设计 §5.3/§5.4）。
 	k.Register("PATCH "+prefix+"/groups/{id}", d.Auth.RequireAdmin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.patch(w, r, adminScope(r))
 	})))
@@ -103,7 +101,6 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 		d.patchSuperMembers(w, r, selfScope(r))
 	})))
 	k.Register("POST "+prefix+"/my-groups", d.mountGuardedCreate(true))
-	k.Register("POST "+prefix+"/my-groups/{id}/return-authorization", d.mountGuardedReturnAuthorization(true))
 	k.Register("PATCH "+prefix+"/my-groups/{id}", d.Auth.RequireSession(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.patch(w, r, selfScope(r))
 	})))
@@ -759,140 +756,6 @@ func summarizeAffectedRouteStrategies(changes []RouteStrategyChange) string {
 	return joined
 }
 
-// granteeUserID mirrors userVisibleSystemAccountId (storage/access-scope.ts):
-// the admin scope filter when present, otherwise the caller. The groups
-// return-authorization route resolves the runtime authorization for this
-// account.
-func (a AccessScope) granteeUserID() string {
-	if a.IsAdmin && a.FilterID != "" {
-		return a.FilterID
-	}
-	return a.ViewerID
-}
-
-// scopeQueryOK mirrors parseRequestScopeQuery: an explicit systemAccountId
-// query value must survive trimming (request-scope-query.ts: '系统账号 ID 不
-// 能为空' on the 400 render).
-func scopeQueryOK(r *http.Request) bool {
-	values := r.URL.Query()["systemAccountId"]
-	if len(values) == 0 {
-		return true
-	}
-	return strings.TrimSpace(values[0]) != ""
-}
-
-// mountGuardedReturnAuthorization mounts POST /{id}/return-authorization
-// (groups.routes.ts:352-405, both prefixes): the default mutation guard over
-// groups.return_authorization, the scope-query gate, the authz return domain
-// and the verbatim 404/204 contract with the authorizations return audit
-// record (owner + grantee targets, authorization_owner/authorization_grantee
-// viewers).
-func (d *Deps) mountGuardedReturnAuthorization(selfOnly bool) http.Handler {
-	guard := kernel.MutationGuardMiddleware(kernel.MutationGuardOptions{
-		OperationKey: "groups.return_authorization",
-		Actor:        actorResolver,
-		Scope: func(r *http.Request) (any, error) {
-			return strings.TrimSpace(r.URL.Query().Get("systemAccountId")), nil
-		},
-		Fingerprint: func(r *http.Request) (any, error) {
-			return map[string]any{
-				"groupId": strings.TrimSpace(r.PathValue("id")),
-				"grantee": strings.TrimSpace(r.URL.Query().Get("systemAccountId")),
-			}, nil
-		},
-	})
-	handler := guard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := authsys.AuthContextFrom(r)
-		if auth == nil {
-			kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
-			return
-		}
-		if !selfOnly {
-			kernel.WriteJSON(w, http.StatusConflict, map[string]any{
-				"code":    "admin_return_forbidden",
-				"message": "管理员不得代接收方归还授权分组，请回收授权以移除访问",
-			})
-			return
-		}
-		if !scopeQueryOK(r) {
-			kernel.WriteBadRequest(w, "系统账号 ID 不能为空")
-			return
-		}
-		if d.Authz == nil {
-			kernel.WriteError(w, http.StatusInternalServerError, "归还授权分组失败")
-			return
-		}
-		access := selfScope(r)
-		if !selfOnly {
-			access = adminScope(r)
-		}
-		authorization, err := d.Authz.ReturnGroupForGrantee(r.Context(), r.PathValue("id"), access.granteeUserID(), auth.SystemAccountID)
-		if err != nil {
-			var fail *authz.Fail
-			if errors.As(err, &fail) {
-				status := http.StatusBadRequest
-				if fail.Code == "return_requires_source_center" {
-					status = http.StatusConflict
-				}
-				kernel.WriteJSON(w, status, map[string]any{"code": fail.Code, "message": fail.Message})
-				return
-			}
-			// Node's catch renders 400 with the error message; Go maps the
-			// non-domain (store) failure onto the 500 contract like the other
-			// families while keeping the Node fallback text.
-			kernel.WriteError(w, http.StatusInternalServerError, "归还授权分组失败")
-			return
-		}
-		if authorization == nil {
-			kernel.WriteError(w, http.StatusNotFound, "授权分组不存在或不可归还")
-			return
-		}
-		resourceName := authorization.ResourceName
-		if d.Sink != nil {
-			d.Sink.Record(authsys.OperationLogEntry{
-				ActorSystemAccountID:          auth.SystemAccountID,
-				ActorUsername:                 auth.Username,
-				ActorDisplayName:              auth.DisplayName,
-				ActorRole:                     auth.Role,
-				OperationScopeSystemAccountID: authorization.GranteeSystemAccountID,
-				Mode:                          operationMode(access),
-				Module:                        "authorizations",
-				Action:                        "return",
-				OperationKey:                  "groups.return_authorization",
-				ResourceType:                  "authorization",
-				ResourceID:                    authorization.ID,
-				ResourceName:                  resourceName,
-				Summary:                       "归还授权分组：" + resourceName,
-				// safeChange('returned', '归还授权分组', false, true):
-				// normalizeSafeValue keeps booleans native.
-				Changes: []authsys.OperationLogChange{
-					{Field: "returned", Label: "归还授权分组", BeforeValue: false, AfterValue: true},
-				},
-				Targets: []authsys.OperationLogTarget{
-					{
-						TargetType:                 authorization.ResourceType,
-						TargetID:                   authorization.ResourceID,
-						TargetName:                 resourceName,
-						TargetOwnerSystemAccountID: authorization.ResourceOwnerSystemAccountID,
-						Relation:                   "owner",
-					},
-					{
-						TargetType:                 "system_account",
-						TargetID:                   authorization.GranteeSystemAccountID,
-						TargetOwnerSystemAccountID: authorization.GranteeSystemAccountID,
-						Relation:                   "grantee",
-					},
-				},
-				Viewers: []authsys.OperationLogViewer{
-					{SystemAccountID: authorization.ResourceOwnerSystemAccountID, Reason: "authorization_owner"},
-					{SystemAccountID: authorization.GranteeSystemAccountID, Reason: "authorization_grantee"},
-				},
-			}, r)
-		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	if selfOnly {
-		return d.Auth.RequireSession(true)(handler)
-	}
-	return d.Auth.RequireAdmin(handler)
-}
+// 归还授权分组的路由与守卫（mountGuardedReturnAuthorization、granteeUserID、
+// scopeQueryOK）已随 revision 33 归还退役整体摘除（§6.2）；路由不挂载，内核
+// 按 404 应答。

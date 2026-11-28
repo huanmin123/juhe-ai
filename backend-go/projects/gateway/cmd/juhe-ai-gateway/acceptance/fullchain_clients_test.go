@@ -273,7 +273,7 @@ wire_api = "responses"
 		mockAccountExtra := map[string]any{
 			"providerCode":              account.ProviderCode,
 			"providerProtocolProfileId": profileForProvider(account.ProviderCode),
-			"supportedModels":           []string{account.Model, acceptanceModel, fullchainProbeModel},
+			"supportedModels":           acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
 		}
 		groupID := f.createGroupWithProvider("全链路-C5-组", account.ProviderCode)
 		f.createAccount("全链路-C5-mock账户", mockKey, groupID, mockAccountExtra)

@@ -82,7 +82,7 @@ export function useAccountReauthorize(options: UseAccountReauthorizeOptions) {
     reauthorizeForm.googleClientSecret = credentialText(context?.clientSecret)
     reauthorizeForm.googleQuotaProjectId = credentialText(context?.quotaProjectId)
     reauthorizeForm.oauthType = inferGeminiOAuthType({ oauth_type: context?.oauthType })
-    reauthorizeForm.tierId = credentialText(context?.tierId) || defaultGeminiTierId(reauthorizeForm.oauthType)
+    reauthorizeForm.tierId = credentialText(context?.tierId)
     reauthorizeForm.projectId = credentialText(context?.projectId)
     reauthorizeForm.baseUrl = credentialText(context?.baseUrl)
     reauthorizeAuthResult.value = undefined
@@ -201,12 +201,6 @@ export function useAccountReauthorize(options: UseAccountReauthorizeOptions) {
 
 function credentialText(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
-}
-
-function defaultGeminiTierId(oauthType: AccountOAuthAuthorizeForm['oauthType']): string {
-  if (oauthType === 'code_assist') return 'gcp_standard'
-  if (oauthType === 'google_one') return 'google_one_free'
-  return 'aistudio_free'
 }
 
 function geminiOAuthMetadataPayload(form: AccountOAuthAuthorizeForm): Record<string, unknown> {

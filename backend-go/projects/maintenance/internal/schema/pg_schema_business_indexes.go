@@ -17,23 +17,15 @@ var postgresSchemaBusinessIndexes = []PGStatement{
 	// 唯一索引（vsllm 组重名已改名为 vsllm-legacy-0809）。写面冲突翻译按索引名
 	// 子串 Contains 匹配，_lower 名包含旧名子串故全部既有翻译点自动兼容。
 	{
-		// models 身份唯一索引（供应商与上游协议面重构设计 §3 :201）：四元组
-		// (COALESCE(vendor_code,''), scope, COALESCE(system_account_id,''),
-		// upstream_model) 表达式唯一索引（与已退役 SQLite 形态同名同列集）；vendor 与
-		// owner 空值归一空串，binary/case-sensitive 比较由列的默认 collation
-		// 承载（模型名比较契约 §3）。
+		// models 身份唯一索引：个人目录退役后收敛为
+		// (COALESCE(vendor_code,''), scope, upstream_model) 三元组；vendor 空值
+		// 归一空串，binary/case-sensitive 比较由列的默认 collation 承载
+		// （模型名比较契约 §3）。旧库同名的四元组索引由迁移步骤 37 先 DROP 再
+		// 以本定义重建。
 		SchemaName: "juhe_business",
 		Source:     "models-identity-unique-index",
 		SQL: `CREATE UNIQUE INDEX IF NOT EXISTS idx_models_identity_unique
-      ON models ((COALESCE(vendor_code, '')), scope, (COALESCE(system_account_id, '')), upstream_model)`,
-	},
-	{
-		// 个人模型 owner 读路径（T117b，2026-11-08 裁决）：scope='personal'
-		// 按 system_account_id 过滤的列表/引用查询；身份唯一索引前导列是
-		// vendor，owner 维度查询无法命中。
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_models_owner_scope_vendor ON models(system_account_id, scope, vendor_code)`,
+      ON models ((COALESCE(vendor_code, '')), scope, upstream_model)`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -161,12 +153,24 @@ var postgresSchemaBusinessIndexes = []PGStatement{
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_account_list_availability_projection_account ON account_list_availability_projections(account_id)`,
 	},
 	{
-		// 模型删除/引用校验路径（T117b，2026-11-08 裁决）：model_id 是 FK，
-		// PK 前导是 account_id；补 (model_id, account_id) 同时服务
-		// 「哪些账户支持模型 X」反查。
+		// 支持项按上游原名反查（映射目标/目录停用守卫）；旧库在步骤 37 交换
+		// 前没有 upstream_model 列，用 DO 块条件建索引，避免加法相在旧表上
+		// 直接引用不存在的列。旧 (model_id, account_id) 索引随旧表 DROP 消失。
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_account_supported_models_model_account ON account_supported_models(model_id, account_id)`,
+		Source:     "account-supported-models-upstream-index",
+		SQL: `DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'juhe_business'
+      AND table_name = 'account_supported_models'
+      AND column_name = 'upstream_model'
+  ) THEN
+    EXECUTE 'CREATE INDEX IF NOT EXISTS idx_account_supported_models_upstream_account
+      ON juhe_business.account_supported_models(upstream_model, account_id)';
+  END IF;
+END
+$$`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -1326,6 +1330,15 @@ var postgresSchemaBusinessIndexes = []PGStatement{
 		SchemaName: "juhe_business",
 		Source:     "security-policies-indexes",
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_api_keys_security_policy ON api_keys(security_policy_id)`,
+	},
+	{
+		// 运行时交接表索引入册（T248）：与 gateway chainProbeRequestOutboxIndex /
+		// jobs healthProbeOutboxIndex 同文；fresh 缺席会让存量运行时库与 fresh
+		// 的形状摘要永久漂移。revision 37 为存量库幂等补齐。
+		SchemaName: "juhe_business",
+		Source:     "account-runtime-outbox-probe-index",
+		SQL: `CREATE INDEX IF NOT EXISTS idx_account_health_probe_request_outbox_pending
+      ON account_health_probe_request_outbox(status, available_at, created_at, request_id)`,
 	},
 	// 媒体工作室退场（2026-10-14 契约修订）：本清单从不为新建库创建任何
 	// studio 索引（studio 表已从建表清单移除；idx_api_keys_studio_purpose_

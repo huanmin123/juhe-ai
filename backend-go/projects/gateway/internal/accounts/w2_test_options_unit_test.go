@@ -303,11 +303,11 @@ func TestW2OptionMergeHelpers(t *testing.T) {
 		}
 	})
 	t.Run("scope 优先级", func(t *testing.T) {
-		if optionScopePriorityValue(catalogScopePersonal) != 3 || optionScopePriorityValue(catalogScopeGlobal) != 2 ||
+		if optionScopePriorityValue(catalogScopeGlobal) != 2 ||
 			optionScopePriorityValue("built_in") != 1 || optionScopePriorityValue("") != 1 {
 			t.Fatal("scope 优先级不一致")
 		}
-		if testCatalogScopePriority(catalogScopePersonal) != 3 || testCatalogScopePriority(catalogScopeGlobal) != 2 ||
+		if testCatalogScopePriority(catalogScopeGlobal) != 2 ||
 			testCatalogScopePriority(catalogScopeBuiltIn) != 1 {
 			t.Fatal("目录 scope 优先级不一致")
 		}

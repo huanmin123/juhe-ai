@@ -133,61 +133,37 @@ func (s *Service) setCatalogCacheEntry(cacheKey string, items []ProviderModelCat
 // models 单表目录路由（供应商与上游协议面重构设计 §2.1/§3/§6.1）
 // ---------------------------------------------------------------------------
 
-// modelsDirectoryEntry 是目录集合内的单条可见性行（scope + personal 属主）。
-type modelsDirectoryEntry struct {
-	scope           string
-	systemAccountID string
-}
-
-// modelsDirectoryActiveSet 是 models 目录可见性集合缓存载荷：全部
-// scope IN ('builtin','global','personal') 且 status='active' 行按归一化
-// public_model 分桶。集合构造后只读，map 并发读安全。
+// modelsDirectoryActiveSet 是 models 目录可见性集合缓存载荷：scope
+// IN ('builtin','global') 且 status='active' 行的归一化 public_model 集合。
+// personal 目录退役后不再有属主维度；集合构造后只读，map 并发读安全。
 type modelsDirectoryActiveSet struct {
-	models map[string][]modelsDirectoryEntry
+	models map[string]bool
 }
 
-// IsModelVisibleInDirectory 判定 owner（资源账户 system_account_id）对 model
-// 的目录可见性（设计 §2.1）：builtin/global 对所有资源账户可见；personal 仅
-// models.system_account_id 与 owner 精确一致（双方非空，NULL 属主行不可见）
-// 可见；不在集合内（不存在、scope 外或非 active）一律不可见。模型键与装载
-// 同源归一化（TrimSpace），binary 匹配由 Go map 精确相等完成。
-func (set modelsDirectoryActiveSet) IsModelVisibleInDirectory(owner string, model string) bool {
-	for _, entry := range set.models[normalizeProviderModelRouteKey(model)] {
-		switch entry.scope {
-		case "builtin", "global":
-			return true
-		case "personal":
-			if owner != "" && entry.systemAccountID == owner {
-				return true
-			}
-		}
-	}
-	return false
+// IsModelVisibleInDirectory 判定 model 在 models 单表目录中是否可见（设计
+// §2.1）：builtin/global 行对所有调用方可见；不在集合内（不存在、scope 外
+// 或非 active）一律不可见。模型键与装载同源归一化（TrimSpace），binary
+// 匹配由 Go map 精确相等完成。
+func (set modelsDirectoryActiveSet) IsModelVisibleInDirectory(model string) bool {
+	return set.models[normalizeProviderModelRouteKey(model)]
 }
 
 // sharedModelsDirectoryActiveSet 是共享缓存（Redis）的 JSON 往返形态。
 type sharedModelsDirectoryActiveSet struct {
-	Models []sharedModelsDirectoryEntry `json:"models"`
+	Models []string `json:"models"`
 }
 
-type sharedModelsDirectoryEntry struct {
-	Model           string `json:"model"`
-	Scope           string `json:"scope"`
-	SystemAccountID string `json:"systemAccountId,omitempty"`
-}
-
-// modelsDirectoryActiveSetCacheKey 是目录集合在本地/共享缓存中的业务键。v1
-// 只装 builtin（旧键 active-builtin），可见性补齐 global/personal 后改名，
-// 使旧语义的存量共享条目自然过期、永不被新判定读到。
-const modelsDirectoryActiveSetCacheKey = "active-visible"
+// modelsDirectoryActiveSetCacheKey 是目录集合在本地/共享缓存中的业务键。
+// personal 退役后可见性集合形状变化，v2 使旧语义的存量共享条目自然过期、
+// 永不被新判定读到。
+const modelsDirectoryActiveSetCacheKey = "active-visible-v2"
 
 // ResolveCachedProviderModelRouteAsync 承载 models 单表目录语义：matched =
-// 请求模型对 systemAccountID 资源账户可见（设计 §2.1：builtin/global 全可见、
-// personal 仅属主可见）且 status='active'，missing = 无任何可见 active 行
-// （终态 404 model_not_found 数据面）。入参 includeUnpriced 是供应商收窄时
-// 代的过渡载体，供应商解耦后不参与判定（分组不再携带 provider 身份，见设计
-// §8）；systemAccountID 是可见性 owner，随目录判定消费。
-func (s *Service) ResolveCachedProviderModelRouteAsync(ctx context.Context, model string, systemAccountID string, includeUnpriced bool) (ProviderModelRouteResolution, error) {
+// 请求模型存在 builtin/global 且 status='active' 的目录行，missing = 无可见
+// active 行（终态 404 model_not_found 数据面）。入参 includeUnpriced 是供应商
+// 收窄时代的过渡载体，供应商解耦后不参与判定（分组不再携带 provider 身份，
+// 见设计 §8）。
+func (s *Service) ResolveCachedProviderModelRouteAsync(ctx context.Context, model string, includeUnpriced bool) (ProviderModelRouteResolution, error) {
 	_ = includeUnpriced
 	modelKey := normalizeProviderModelRouteKey(model)
 	if modelKey == "" {
@@ -196,7 +172,7 @@ func (s *Service) ResolveCachedProviderModelRouteAsync(ctx context.Context, mode
 			ModelKey: modelKey,
 		}, nil
 	}
-	present, err := s.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, systemAccountID, modelKey)
+	present, err := s.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, modelKey)
 	if err != nil {
 		return ProviderModelRouteResolution{}, err
 	}
@@ -211,11 +187,9 @@ func (s *Service) ResolveCachedProviderModelRouteAsync(ctx context.Context, mode
 }
 
 // ResolveCachedGatewayModelsDirectoryActiveAsync 报告请求模型（public_model
-// 精确 binary 匹配）在 models 单表目录中是否对 owner（资源账户
-// system_account_id，空串 = 无属主上下文，仅 builtin/global 可见）可见且
-// status='active'。进程内集合缓存 + 可选共享缓存，失效随目录代数推进
-// （ClearModelCatalog）。
-func (s *Service) ResolveCachedGatewayModelsDirectoryActiveAsync(ctx context.Context, owner string, model string) (bool, error) {
+// 精确 binary 匹配）在 models 单表目录中是否可见且 status='active'。进程内
+// 集合缓存 + 可选共享缓存，失效随目录代数推进（ClearModelCatalog）。
+func (s *Service) ResolveCachedGatewayModelsDirectoryActiveAsync(ctx context.Context, model string) (bool, error) {
 	s.syncInvalidationsBestEffort(ctx)
 	modelKey := normalizeProviderModelRouteKey(model)
 	if modelKey == "" {
@@ -223,7 +197,7 @@ func (s *Service) ResolveCachedGatewayModelsDirectoryActiveAsync(ctx context.Con
 	}
 	generation := s.currentCatalogGeneration()
 	if entry, ok := s.modelsDirCache.get(modelsDirectoryActiveSetCacheKey); ok {
-		return entry.IsModelVisibleInDirectory(owner, modelKey), nil
+		return entry.IsModelVisibleInDirectory(modelKey), nil
 	}
 	if s.sharedModelsDir != nil {
 		shared, ok, err := s.getSharedModelsDirectoryActiveSet(ctx)
@@ -234,7 +208,7 @@ func (s *Service) ResolveCachedGatewayModelsDirectoryActiveAsync(ctx context.Con
 			if s.isCatalogGenerationCurrent(generation) {
 				s.modelsDirCache.set(modelsDirectoryActiveSetCacheKey, shared, providerModelCatalogTTL)
 			}
-			return shared.IsModelVisibleInDirectory(owner, modelKey), nil
+			return shared.IsModelVisibleInDirectory(modelKey), nil
 		}
 	}
 	set, err := s.loadModelsDirectoryActiveSet(ctx)
@@ -247,7 +221,7 @@ func (s *Service) ResolveCachedGatewayModelsDirectoryActiveAsync(ctx context.Con
 		s.modelsDirCache.set(modelsDirectoryActiveSetCacheKey, set, providerModelCatalogTTL)
 		s.setSharedModelsDirectoryActiveSet(ctx, set)
 	}
-	return set.IsModelVisibleInDirectory(owner, modelKey), nil
+	return set.IsModelVisibleInDirectory(modelKey), nil
 }
 
 // loadModelsDirectoryActiveSet 装载 models 目录可见性集合；public_model 归一
@@ -262,13 +236,13 @@ func (s *Service) loadModelsDirectoryActiveSet(ctx context.Context) (modelsDirec
 	if err != nil {
 		return modelsDirectoryActiveSet{}, err
 	}
-	set := modelsDirectoryActiveSet{models: make(map[string][]modelsDirectoryEntry)}
+	set := modelsDirectoryActiveSet{models: make(map[string]bool)}
 	for _, entry := range entries {
 		key := normalizeProviderModelRouteKey(entry.PublicModel)
 		if key == "" {
 			continue
 		}
-		set.models[key] = append(set.models[key], modelsDirectoryEntry{scope: entry.Scope, systemAccountID: entry.SystemAccountID})
+		set.models[key] = true
 	}
 	return set, nil
 }
@@ -279,13 +253,13 @@ func (s *Service) getSharedModelsDirectoryActiveSet(ctx context.Context) (models
 	if err != nil || !ok {
 		return modelsDirectoryActiveSet{}, false, err
 	}
-	set := modelsDirectoryActiveSet{models: make(map[string][]modelsDirectoryEntry, len(decoded.Models))}
+	set := modelsDirectoryActiveSet{models: make(map[string]bool, len(decoded.Models))}
 	for _, model := range decoded.Models {
-		key := normalizeProviderModelRouteKey(model.Model)
+		key := normalizeProviderModelRouteKey(model)
 		if key == "" {
 			continue
 		}
-		set.models[key] = append(set.models[key], modelsDirectoryEntry{scope: model.Scope, systemAccountID: model.SystemAccountID})
+		set.models[key] = true
 	}
 	return set, true, nil
 }
@@ -294,22 +268,11 @@ func (s *Service) setSharedModelsDirectoryActiveSet(ctx context.Context, set mod
 	if s.sharedModelsDir == nil {
 		return
 	}
-	shared := sharedModelsDirectoryActiveSet{Models: make([]sharedModelsDirectoryEntry, 0, len(set.models))}
-	for model, entries := range set.models {
-		for _, entry := range entries {
-			shared.Models = append(shared.Models, sharedModelsDirectoryEntry{Model: model, Scope: entry.scope, SystemAccountID: entry.systemAccountID})
-		}
+	shared := sharedModelsDirectoryActiveSet{Models: make([]string, 0, len(set.models))}
+	for model := range set.models {
+		shared.Models = append(shared.Models, model)
 	}
-	sort.Slice(shared.Models, func(left, right int) bool {
-		l, r := shared.Models[left], shared.Models[right]
-		if l.Model != r.Model {
-			return l.Model < r.Model
-		}
-		if l.Scope != r.Scope {
-			return l.Scope < r.Scope
-		}
-		return l.SystemAccountID < r.SystemAccountID
-	})
+	sort.Strings(shared.Models)
 	setCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	if err := s.sharedModelsDir.Set(setCtx, modelsDirectoryActiveSetCacheKey, shared, providerModelCatalogTTL); err != nil {
@@ -325,14 +288,14 @@ func (s *Service) setSharedModelsDirectoryActiveSet(ctx context.Context, set mod
 // ListAccountSupportedModelCatalogAsync. SQLReadModels implements it over the
 // wired CatalogSource when that source also implements this interface.
 type AccountModelCatalogSource interface {
-	ListAccountSupportedModelCatalog(ctx context.Context, accountID, systemAccountID string) ([]ProviderModelCatalogItem, error)
+	ListAccountSupportedModelCatalog(ctx context.Context, accountID string) ([]ProviderModelCatalogItem, error)
 }
 
 // ListAccountSupportedModelCatalogAsync reads the exact models bound to one
-// account (account_supported_models.model_id → models 行). 供应商与上游协议面
+// account (account_supported_models.catalog_model_id → models 行). 供应商与上游协议面
 // 重构设计 §3/§4：模型身份由真实 models 行承载，不得用空 vendor 伪造目录，
 // 也不得按模型名猜 vendor。不缓存：读取量按账户支持模型收敛。
-func (s *Service) ListAccountSupportedModelCatalogAsync(ctx context.Context, accountID, systemAccountID string) ([]ProviderModelCatalogItem, error) {
+func (s *Service) ListAccountSupportedModelCatalogAsync(ctx context.Context, accountID string) ([]ProviderModelCatalogItem, error) {
 	if s == nil || s.models == nil {
 		return nil, errors.New("gatewayruntimecache 账户模型目录读取器未接线")
 	}
@@ -340,7 +303,7 @@ func (s *Service) ListAccountSupportedModelCatalogAsync(ctx context.Context, acc
 	if !ok || source == nil {
 		return nil, errors.New("gatewayruntimecache 账户模型目录源未接线")
 	}
-	items, err := source.ListAccountSupportedModelCatalog(ctx, accountID, systemAccountID)
+	items, err := source.ListAccountSupportedModelCatalog(ctx, accountID)
 	if err != nil {
 		return nil, err
 	}

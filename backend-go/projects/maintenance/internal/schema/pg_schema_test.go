@@ -199,10 +199,22 @@ import (
 // 671→670：2026-11-22 授权团队历史成员退役批（revision 32）——成员表 DDL
 // -2（status/removed_at 列删）、索引族 -1（team(team_id,status) 删，唯一
 // partial 索引并入全列唯一）
-//（playground_artifacts.job_id 幂等 ALTER、playground_image_jobs 建表 +
+// （playground_artifacts.job_id 幂等 ALTER、playground_image_jobs 建表 +
 // account_created / expiry 部分索引 2 条；演练场设计 §5.1）。
+// 677→675：2026-11-23 revision 33 归还退役批——juhe_business -2（sources
+// returned_at/returned_by 两条幂等 ADD COLUMN 撤销；3 个 status CHECK DO 块
+// 与 grants/sources 两条 ended_at CHECK DO 块原位改写 6 值词表不另计语句）。
 // Regenerate them when either source changes.
-const goldenPostgresSchemaStatementCount = 670
+// 675→683：revision 35 视频工作台新增 8 条加法 DDL。
+// 683→684：revision 36 集级生成设置加法列。
+// 689→692：T248 revision 37 存量形状收敛批——juhe_business +3（运行时
+// account_circuit_reconcile_cursors / account_health_probe_request_outbox
+// 建表各一条 + pending 索引一条；fresh 与生产存量同形，运行时懒建保留为
+// no-op；存量库由 revision 37 同一停写事务补齐）。
+// 692→694：2026-11-28 视频素材 URL 批——juhe_business +2
+// （playground_video_assets.external_url 幂等 ADD COLUMN + category CHECK
+// 重建 DO 块；参考视频作为集内素材只保存公网 URL）。
+const goldenPostgresSchemaStatementCount = 694
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -271,14 +283,26 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// DO 块；3 个 status CHECK DO 块与 4 条 open 唯一索引原位改写 7 值词表
 	// 不另计语句；撤销前后 revision 28/29/30 均未发布，直接删除不留退役
 	// 语句，存量 dev 库由 revision 31 步骤 DROP 收敛）。
-// 382→380：2026-11-22 revision 31 补删批 -2（runtime/grants 两条
-// limits_json quota_snapshot 部分索引；两处 limits_json 建表内联基列与
-// 配额脏标记函数 CASE 收敛为原位改写不另计语句，两个授权 scope binding
-// seed CTE 为种子常量不计本 golden）。
-// 380→384：2026-11-22 演练场图像工作台批 +4（playground_artifacts.job_id
-// 幂等 ALTER、playground_image_jobs 建表 + account_created 索引 +
-// expiry 部分索引；演练场设计 §5.1）。
-"juhe_business": 384,
+	// 382→380：2026-11-22 revision 31 补删批 -2（runtime/grants 两条
+	// limits_json quota_snapshot 部分索引；两处 limits_json 建表内联基列与
+	// 配额脏标记函数 CASE 收敛为原位改写不另计语句，两个授权 scope binding
+	// seed CTE 为种子常量不计本 golden）。
+	// 380→384：2026-11-22 演练场图像工作台批 +4（playground_artifacts.job_id
+	// 幂等 ALTER、playground_image_jobs 建表 + account_created 索引 +
+	// expiry 部分索引；演练场设计 §5.1）。
+	// 383→390：工作台的六张表和 sets_updated 索引。
+	// 390→388：2026-11-23 revision 33 归还退役批 -2（sources
+	// returned_at/returned_by 两条幂等 ADD COLUMN 撤销；3 个 status CHECK
+	// DO 块与 grants/sources 两条 ended_at CHECK DO 块原位改写 6 值词表
+	// 不另计语句，存量 dev 库由 revision 33 authz-return-retirement 步骤
+	// DROP 收敛）。
+	// 388→396：revision 35 视频工作台项目、素材、分镜、拆镜账本和归档。
+	// 396→399：revision 36 集级生成设置加法列（上方计数注释的当前值）。
+	// 399→402：T248 revision 37 存量形状收敛批 +3（两张运行时交接表建表 +
+	// pending 索引；fresh 与生产存量同形）。
+	// 402→404：2026-11-28 视频素材 URL 批 +2（external_url 幂等 ADD COLUMN
+	// 与 category CHECK 重建 DO 块）。
+	"juhe_business": 404,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -288,7 +312,7 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	//（usage_records security_policy_applied / pii_hits_json 幂等 ALTER）。
 	// 60→46：2026-11-10 退役 usage shard 目录四表 -14（4 TABLE + 10 INDEX，
 	// revision 23）。
-	"juhe_usage": 46,
+	"juhe_usage": 49,
 	// 256→238：同六监控表退役 -18（2026-10-17 专门批取证回正）。
 	// 238→232：2026-10-30 B09 退役 authorization_*_usage_range_windows 两表
 	//（-2 TABLE -6 INDEX +2 DROP TABLE）。232→234：2026-11-09 保留清理
@@ -444,8 +468,12 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// limits_json 亦为建表内联基列原位删除，不占本计数。
 	// 121→122：2026-11-22 演练场图像工作台批 +1（playground_artifacts.job_id
 	// 幂等 ALTER，演练场设计 §5.1）。
-	if alterColumns != 122 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 122", alterColumns)
+	// 122→120：2026-11-23 revision 33 归还退役批 -2（sources
+	// returned_at/returned_by 两条幂等 ADD COLUMN 撤销）。
+	// 120→124：revision 35 视频工作台对四个既有表执行加法 ALTER。
+	// 124→125：2026-11-28 视频素材 URL 批 +1（playground_video_assets.external_url）。
+	if alterColumns != 129 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 129", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。
@@ -479,8 +507,9 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// dormant/accepted_revision/pending_expiry、settings snapshot_mode 六个
 	// 退役 CHECK DO 块删除；三个 status CHECK DO 块原位改写 7 值词表不改
 	// 计数，存量 dev 库旧约束由 revision 31 步骤重建）。
-	if doBlocks != 17 {
-		t.Fatalf("DO block count = %d, want 17", doBlocks)
+	// 20→21：2026-11-28 playground_video_assets category CHECK 重建 DO 块。
+	if doBlocks != 21 {
+		t.Fatalf("DO block count = %d, want 21", doBlocks)
 	}
 	if extensions != 1 {
 		t.Fatalf("CREATE EXTENSION count = %d, want 1", extensions)
@@ -563,7 +592,7 @@ func TestPostgresQualityScheduleIntervalCheckContract(t *testing.T) {
 
 // TestPostgresAccountsHealthCheckContract pins 复审 blocker B-1/B-2（设计 §10
 // 与 :114 硬规则）：accounts 的 health_check_connection_id /
-// health_check_endpoint_mode / health_check_model 三列 nullable（NOT NULL +
+// health_check_endpoint_mode / health_check_supported_model_id 三列 nullable（NOT NULL +
 // 复合外键会让 fresh 库任何插入顺序都无法创建账户；创建事务先插 accounts 暂
 // NULL、事务内同一条 UPDATE 补齐）、health_check_endpoint_mode 列级 CHECK
 // 精确覆盖 §2.2 的 27 值、复合外键 (id, health_check_connection_id) 保留，
@@ -594,7 +623,7 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 	// B-1：三列必须 nullable，不得保留 NOT NULL。
 	for _, fragment := range []string{
 		"health_check_connection_id text NOT NULL",
-		"health_check_model text NOT NULL",
+		"health_check_supported_model_id text NOT NULL",
 		"health_check_endpoint_mode text NOT NULL",
 	} {
 		if strings.Contains(createAccounts, fragment) {
@@ -602,7 +631,7 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 		}
 	}
 	if !strings.Contains(createAccounts, "health_check_connection_id text,") ||
-		!strings.Contains(createAccounts, "health_check_model text,") ||
+		!strings.Contains(createAccounts, "health_check_supported_model_id text,") ||
 		!strings.Contains(createAccounts, "health_check_endpoint_mode text CHECK (") {
 		t.Fatalf("accounts CREATE TABLE missing the nullable health-check triple declarations")
 	}
@@ -791,8 +820,8 @@ func TestPostgresSeedDataParity(t *testing.T) {
 	if len(pgSeedProtocols) != 3 {
 		t.Fatalf("protocol seeds = %d, want 3", len(pgSeedProtocols))
 	}
-	if len(pgSeedEndpointFamilies) != 13 {
-		t.Fatalf("endpoint family seeds = %d, want 13", len(pgSeedEndpointFamilies))
+	if len(pgSeedEndpointFamilies) != 16 {
+		t.Fatalf("endpoint family seeds = %d, want 16", len(pgSeedEndpointFamilies))
 	}
 	// 2026-10-07 默认资源收口：默认分组 seed 收敛为一项；供应商维度删除后
 	// 组名收敛为「默认分组」。

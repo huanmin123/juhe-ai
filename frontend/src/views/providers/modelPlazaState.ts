@@ -1,3 +1,4 @@
+import type { RowActionItem } from '@/components/rowActions'
 import type { ProviderPlazaMeta, ProviderModelPricing } from '@/types/domain'
 
 import { getModelCategory, type ModelCategoryKey } from './providerModelFormatters'
@@ -62,4 +63,26 @@ export function filterPlazaModels(items: ProviderModelPricing[], options: PlazaF
 export function clampPlazaPage(page: number, pageSize: number, total: number): number {
   const maxPage = Math.max(1, Math.ceil(total / pageSize))
   return Math.min(Math.max(1, page), maxPage)
+}
+
+/**
+ * 详情抽屉行操作（设计 §4.3 目标态）：写操作仅管理面管理员。
+ * builtin 只允许价格改配（编辑配置，不可删除）；global 可编辑/删除；用户面只读。
+ * 无 id 行（无写入口的目录行）不提供操作。
+ */
+export function buildPlazaRowActions(
+  record: ProviderModelPricing,
+  options: { isManagementView: boolean }
+): RowActionItem[] {
+  if (!record.id || !options.isManagementView) return []
+  if (record.scope === 'built_in') {
+    return [{ key: 'edit', label: '编辑配置', icon: 'edit', tone: 'info' }]
+  }
+  if (record.scope === 'global') {
+    return [
+      { key: 'edit', label: '编辑', icon: 'edit', tone: 'info' },
+      { key: 'delete', label: '删除', icon: 'delete', danger: true }
+    ]
+  }
+  return []
 }

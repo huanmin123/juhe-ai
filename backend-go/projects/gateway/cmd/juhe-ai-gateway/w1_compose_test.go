@@ -54,9 +54,13 @@ func TestW1ClientCatalogSelection(t *testing.T) {
 		t.Fatalf("codes = %v", codes)
 	}
 	// 作用域秩（字典构建的每模型最优行选取依据；成员过滤已随并集契约退役，
-	// 字典端口行为见 chain_gatewaykeymodels_test.go）。
-	if got := clientCatalogScopeRank(gatewayruntimecache.ProviderModelCatalogItem{Scope: "personal"}); got != 3 {
-		t.Fatalf("personal rank = %d", got)
+	// 字典端口行为见 chain_gatewaykeymodels_test.go）。personal 退役后
+	// global > built_in，词表外按 built_in 处理。
+	if got := clientCatalogScopeRank(gatewayruntimecache.ProviderModelCatalogItem{Scope: "global"}); got != 2 {
+		t.Fatalf("global rank = %d", got)
+	}
+	if got := clientCatalogScopeRank(gatewayruntimecache.ProviderModelCatalogItem{Scope: "builtin"}); got != 1 {
+		t.Fatalf("builtin rank = %d", got)
 	}
 	// 条目投影：nil 指针字段回落零值。
 	inputPrice := 1.5

@@ -66,18 +66,18 @@ func TestChainCatalogListAccountSupportedModels(t *testing.T) {
 	dbPath := t.TempDir() + "/t36-account-models.sqlite3"
 	db := w2bOpenPlainSQLiteAt(t, dbPath)
 	seedChainBusinessSchema(t, db)
-	if _, err := db.Exec(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
+	if _, err := db.Exec(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 			supported_endpoint_modes_json, context_window_tokens, created_at, updated_at)
-		VALUES ('m-t36', NULL, 'custom-public', 'custom-upstream', 'personal', 'sys-t36', 'active',
+		VALUES ('m-t36', NULL, 'custom-public', 'custom-upstream', 'global', 'active',
 			'["chat_sse"]', 128000, '2026-01-01', '2026-01-01')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES ('acc-t36', 'custom-public', 'm-t36', '2026-01-01')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at)
+		VALUES ('acc-t36', 'm-t36', 'custom-public', 'exact', 'm-t36', '2026-01-01')`); err != nil {
 		t.Fatal(err)
 	}
 	source := &chainCatalogSource{db: db}
-	items, err := source.ListAccountSupportedModelCatalog(context.Background(), "acc-t36", "sys-t36")
+	items, err := source.ListAccountSupportedModelCatalog(context.Background(), "acc-t36")
 	if err != nil {
 		t.Fatal(err)
 	}

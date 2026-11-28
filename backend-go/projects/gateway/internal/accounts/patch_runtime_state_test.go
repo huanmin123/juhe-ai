@@ -39,11 +39,12 @@ func seedPoolAccount(t *testing.T, env *testEnv, ownerID, id, name string, keys 
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', 'gpt-4o-mini', ?, ?)`,
-		id, ownerID, name, sealed, now, now)
+		health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
+		id, ownerID, name, sealed, checkModelID, now, now)
 	for index, key := range keys {
 		env.exec(t, `INSERT INTO account_api_key_runtime_states (id, system_account_id, account_id, key_fingerprint, key_index, status, updated_at)
 			VALUES (?, ?, ?, ?, ?, 'active', ?)`,
@@ -447,7 +448,7 @@ func TestPatchProxySwitchRevalidatesBalanceIdentity(t *testing.T) {
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt",
 		"name":"proxy-balance","type":"api_key",
 		"credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
 		"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"sub2api"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)
@@ -532,7 +533,7 @@ func TestStoreBalanceSnapshotCleanerDeletesSupersededSnapshots(t *testing.T) {
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt",
 		"name":"snapshot-cleanup","type":"api_key",
 		"credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
 		"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"sub2api"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)

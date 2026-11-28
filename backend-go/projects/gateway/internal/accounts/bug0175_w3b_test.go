@@ -21,7 +21,7 @@ func TestCredentialsPatchNullDeletesKeys(t *testing.T) {
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"patch-null","type":"api_key",
 		"credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1","service_tier_override":"priority"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
 	}
@@ -68,7 +68,7 @@ func TestCredentialsSingleKeyReplacesPool(t *testing.T) {
 		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"pool","type":"api_key",
 		"credentials":{"api_keys":["sk-pool-1","sk-pool-2","sk-pool-3"],"api_key_strategy":"weighted_round_robin",
 		"api_key_weights":[1,2,3],"base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
 	}
@@ -114,7 +114,7 @@ func TestAccountTestDraftRoute(t *testing.T) {
 	// connections/healthCheckConnectionPresetCode（B1 断点批）。
 	body := `{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt",
 		"name":"未保存草稿","type":"api_key","credentials":{"api_key":"sk-draft","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini",
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini",
 		"healthCheckEndpointMode":"chat_json","groupId":"grp-default-` + admin + `"}}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/test-draft", body)
 	if code != http.StatusAccepted {
@@ -186,11 +186,12 @@ func TestListOauthUsageProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	checkModelID := env.seedSupportItem(t, "acc-codex", "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, created_at, updated_at)
-		VALUES ('acc-codex', ?, 'gpt', 'gpt', 'openai', 'v1', 'Codex 账户', 'oauth', 'active', ?, 'oa***en', 'gpt-4o-mini', ?, ?)`,
-		adminID, sealed, now, now)
+		health_check_supported_model_id, created_at, updated_at)
+		VALUES ('acc-codex', ?, 'gpt', 'gpt', 'openai', 'v1', 'Codex 账户', 'oauth', 'active', ?, 'oa***en', ?, ?, ?)`,
+		adminID, sealed, checkModelID, now, now)
 	// An api_key account must not carry the projection (type gate).
 	env.seedAccount(t, "acc-apikey", adminID, "Key 账户", "active")
 

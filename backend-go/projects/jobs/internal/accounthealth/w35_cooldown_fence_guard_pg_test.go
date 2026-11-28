@@ -48,17 +48,23 @@ func w35SeedFrozenAccountDB(t *testing.T, db *sql.DB, generation string) {
 		id, system_account_id, vendor_code, connection_driver_code, oauth_type, protocol_code, protocol_version,
 		name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
-		health_check_model, health_check_endpoint_mode,
+		health_check_supported_model_id, health_check_endpoint_mode,
 		cooldown_until, cooldown_retest_observation_started_at, cooldown_retest_generation,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
 		'`+w35AccountID+`', 'sys_admin', 'deepseek', 'deepseek', NULL, 'openai', 'v1',
 		'`+w35AccountID+`', 'api_key', 'temporary_unavailable', $1, 'w35-fp', 'w35-mask',
 		1, 0, 0, 0, 0,
-		'w35-model', 'chat_json',
+		'w35-sm', 'chat_json',
 		'2026-10-24T17:08:11Z', $2, $3,
 		'2026-10-24T17:00:00Z', '2026-10-24T17:08:07Z', 8, 6
 	)`, envelope, w35AnchorNanoText, generation); err != nil {
+		t.Fatal(err)
+	}
+	// v27 契约：检查模型引用的 exact 支持项（upstream_model 具体名）。
+	if _, err := db.Exec(`INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('`+w35AccountID+`', 'w35-sm', 'w35-model', 'exact', '2026-10-24T17:00:00Z', '2026-10-24T17:00:00Z')
+		ON CONFLICT (account_id, id) DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_business.account_health_jobs_input_versions (account_id, current_version, reserved_at)

@@ -34,13 +34,15 @@ import {
   formatTokens,
   modelPriceSlots
 } from '../../views/providers/providerModelFormatters'
-import { FALLBACK_PROVIDERS } from '../../views/accounts/accountOptions'
+import { testProviderDefinitions } from '../../views/accounts/__testkit__/providerFixtures'
 import type {
   ProviderModelPricing,
   ProviderModelReasoningEffort
 } from '../../types/domain'
 import type { AccountFormModel } from '../../views/accounts/accountFormTypes'
 import type { AccountModelSelectOption } from '../../views/accounts/accountEditFormPayload'
+
+const providers = testProviderDefinitions()
 
 assert.deepEqual(
   modelPriceSlots(providerModel({
@@ -90,7 +92,7 @@ assert.equal(formatTokens(1_048_576), '1M', '模型容量只显示 M，不追加
 const plazaViewSource = readFileSync(new URL('../../views/providers/ModelPlazaView.vue', import.meta.url), 'utf8')
 // 模型广场页与供应商目录退役设计 + 卡片化 §6.2：抽屉「计费价格」为一张价格表，
 // 动态 section 经 modelPriceTable 合并配对、非价格分组走 modelInfoItems。
-assert.match(plazaViewSource, /modelPriceTable\(record\)/, '详情抽屉「计费价格」必须按一张价格表渲染当前模型的动态 section')
+assert.match(plazaViewSource, /modelPriceTable\(record(?:\.value)?\)/, '详情抽屉「计费价格」必须按一张价格表渲染当前模型的动态 section')
 assert.match(plazaViewSource, /modelInfoItems\(record\)/, '非价格分组必须经「基础信息」网格渲染当前模型的动态 section')
 assert.match(plazaViewSource, /modelPriceSlots\(/, '模型目录卡片必须接线 modelPriceSlots 槽位契约')
 assert.doesNotMatch(plazaViewSource, /column\.key === '(?:serviceTiers|reasoningEfforts|prices|cacheWrite|context)'/, '模型目录不能继续渲染固定计费或能力列')
@@ -315,7 +317,7 @@ const draftPayload = buildAccountDraftTestPayload({
   errorPolicyRules: [],
   responseInspectionRules: [],
   mappingUpstreamModelOptions: modelOptions,
-  providers: FALLBACK_PROVIDERS
+  providers: providers
 })
 assert.equal(draftPayload.credentials.service_tier_override, 'priority', '草稿测试必须保留服务等级覆盖')
 assert.equal(draftPayload.credentials.reasoning_effort_override, 'high', '草稿测试必须保留思考级别覆盖')
@@ -347,7 +349,7 @@ assert.equal(
     errorPolicyRules: [],
     responseInspectionRules: [],
     mappingUpstreamModelOptions: modelOptions,
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
   undefined,
   'OAuth 保存必须接受族内 Flex/Max 覆盖'
@@ -361,7 +363,7 @@ assert.equal(
     errorPolicyRules: [],
     responseInspectionRules: [],
     mappingUpstreamModelOptions: [],
-    providers: FALLBACK_PROVIDERS
+    providers: providers
   }),
   undefined,
   '族集外存量覆盖值不再阻止前端保存（值域由后端族集校验负责）'
@@ -462,11 +464,11 @@ assert.doesNotMatch(
 console.log('GPT 请求覆盖前端回归通过：协议族全集选项、供应商级显示、Interactions-only 守卫、存量值保留和持久化均符合契约')
 
 function gptForm(type: 'api_key' | 'oauth'): AccountFormModel {
-  const form = defaultAccountForm('gpt', type, FALLBACK_PROVIDERS)
+  const form = defaultAccountForm('gpt', type, providers)
   form.name = 'GPT 覆盖回归账户'
   form.groupId = 'grp_gpt_override'
   form.group = { id: 'grp_gpt_override', name: 'GPT 覆盖回归分组' }
-  form.supportedModels = ['gpt-5.6-sol']
+  form.supportedModels = [{ model: 'gpt-5.6-sol', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.6-sol'
   form.apiKeys = type === 'api_key' ? ['sk-regression-gpt-override'] : ['']
   form.apiKey = type === 'api_key' ? 'sk-regression-gpt-override' : ''
@@ -477,8 +479,8 @@ function providerModel(overrides: Partial<ProviderModelPricing> = {}): ProviderM
   return {
     providerCode: 'gpt',
     model: 'gpt-custom-capabilities',
-    source: 'custom-personal',
-    scope: 'personal',
+    source: 'custom-global',
+    scope: 'global',
     status: 'active',
     supportsPromptCaching: false,
     supportsServiceTier: true,

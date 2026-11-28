@@ -2,9 +2,10 @@
 // 冷却、快照、复核）已于 revision 31 授权治理简化批整体退役：revision 28/29/30
 // 均未上生产（仅 dev），照 resource_authorization_blocks 撤销先例，未发布
 // revision 的语句直接删除、不留退役语句。当前本文件只保留简化后的授权面：
-// grants/sources/runtime 三个 status CHECK 统一收敛为 7 值词表
-//（pending/active/paused/expired/revoked/returned/declined），group_accounts
-// 原表（实例绑定）在 pg_schema_business_tables.go，不受本批影响。
+// grants/sources/runtime 三个 status CHECK 统一收敛为 6 值词表
+// （pending/active/paused/expired/revoked/declined，revision 33 归还退役批
+// 追加删除归还态），group_accounts 原表（实例绑定）在
+// pg_schema_business_tables.go，不受本批影响。
 //
 // 存量 dev 库中已建的退役对象（四张表、26 条加列、退役 CHECK 与索引）由
 // maintenance upgrade revision 31（authz-claim-simplification）的破坏性步骤
@@ -85,9 +86,10 @@ $$`,
 		SQL:        `ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS ended_reason text`,
 	},
 	{
-		// revision 31 授权治理简化：grants status 词表收敛为 7 值
-		//（pending/active/paused/expired/revoked/returned/declined）。存量 dev 库
-		// 的 10 值旧约束由 revision 31 步骤先收敛数据后重建。
+		// revision 31 授权治理简化：grants status 词表收敛为 7 值；
+		// revision 33 归还退役批原位收敛为 6 值
+		//（pending/active/paused/expired/revoked/declined）。存量 dev 库的
+		// 旧约束由 revision 31/33 步骤先收敛数据后重建。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-grants-status-check",
 		SQL: `DO $$
@@ -101,7 +103,7 @@ BEGIN
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_grants
       ADD CONSTRAINT resource_authorization_grants_status_check
-      CHECK (status IN ('pending','active','paused','expired','revoked','returned','declined')) NOT VALID;
+      CHECK (status IN ('pending','active','paused','expired','revoked','declined'));
   END IF;
 END
 $$`,
@@ -120,7 +122,7 @@ BEGIN
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_grants
       ADD CONSTRAINT resource_authorization_grants_ended_at_check
-      CHECK (status NOT IN ('expired','revoked','returned','declined') OR ended_at IS NOT NULL) NOT VALID;
+      CHECK (status NOT IN ('expired','revoked','declined') OR ended_at IS NOT NULL);
   END IF;
 END
 $$`,
@@ -129,7 +131,8 @@ $$`,
 	// ---------- runtime ----------
 	{
 		// revision 31 授权治理简化：runtime status 词表收敛为 7 值（删
-		// needs_review）。存量 dev 库的 8 值旧约束由 revision 31 步骤先收敛
+		// needs_review）；revision 33 归还退役批原位收敛为 6 值（删
+		// 归还态）。存量 dev 库的旧约束由 revision 31/33 步骤先收敛
 		// 数据后重建。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-runtime-status-check",
@@ -144,7 +147,7 @@ BEGIN
   ) THEN
     ALTER TABLE juhe_business.resource_authorizations
       ADD CONSTRAINT resource_authorizations_status_check
-      CHECK (status IN ('pending','active','paused','expired','revoked','returned','declined')) NOT VALID;
+      CHECK (status IN ('pending','active','paused','expired','revoked','declined'));
   END IF;
 END
 $$`,
@@ -177,24 +180,18 @@ $$`,
 		SQL:        `ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS declined_by text`,
 	},
 	{
-		SchemaName: "juhe_business",
-		Source:     "authz-governance-sources-returned-at",
-		SQL:        `ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS returned_at text`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "authz-governance-sources-returned-by",
-		SQL:        `ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS returned_by text`,
-	},
-	{
+		// revision 33 归还退役批：sources 的归还时间与归还人两列原位
+		// 删除（照未发布 revision 撤销先例，不留退役语句）；存量 dev 库由
+		// revision 33 步骤 DROP。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-sources-expiry-cycle",
 		SQL:        `ALTER TABLE juhe_business.resource_authorization_sources ADD COLUMN IF NOT EXISTS expiry_cycle integer NOT NULL DEFAULT 0`,
 	},
 	{
 		// revision 31 授权治理简化：sources status 词表收敛为 7 值（删
-		// dormant/needs_review/superseded）。存量 dev 库的 9 值旧约束由
-		// revision 31 步骤先收敛数据后重建。
+		// dormant/needs_review/superseded）；revision 33 归还退役批原位收敛
+		// 为 6 值（删归还态）。存量 dev 库的旧约束由 revision 31/33 步骤
+		// 先收敛数据后重建。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-sources-status-check",
 		SQL: `DO $$
@@ -208,7 +205,7 @@ BEGIN
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_sources
       ADD CONSTRAINT resource_authorization_sources_status_check
-      CHECK (status IN ('pending','active','paused','expired','revoked','returned','declined')) NOT VALID;
+      CHECK (status IN ('pending','active','paused','expired','revoked','declined'));
   END IF;
 END
 $$`,
@@ -246,7 +243,7 @@ BEGIN
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_sources
       ADD CONSTRAINT resource_authorization_sources_ended_at_check
-      CHECK (status NOT IN ('revoked','returned','declined','expired') OR ended_at IS NOT NULL) NOT VALID;
+      CHECK (status NOT IN ('revoked','declined','expired') OR ended_at IS NOT NULL);
   END IF;
 END
 $$`,

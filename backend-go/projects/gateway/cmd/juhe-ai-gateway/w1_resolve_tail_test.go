@@ -317,6 +317,7 @@ func TestW1KUsageContextProjections(t *testing.T) {
 		SystemAccountID:                "sys",
 		APIKeyID:                       "key",
 		GroupID:                        "group",
+		RouteGroupID:                   "route_group",
 		Endpoint:                       "/v1/chat/completions",
 		RequestedServiceTier:           "auto",
 		EffectiveServiceTier:           "default",
@@ -331,11 +332,15 @@ func TestW1KUsageContextProjections(t *testing.T) {
 		GroupAuthorizationID:           "authz_1",
 		GroupAuthorizationSourceType:   "team",
 		GroupAuthorizationSourceTeamID: "team_1",
+		AccountID:                      "acc_1",
+		AccountOwnerSystemAccountID:    "acc_owner",
+		AccountAccessType:              "owner",
 	}
 	projected := usageContextOf(source)
 	if projected.TraceID != source.TraceID || string(projected.TrafficSource) != "gateway" ||
 		projected.ClientIP != source.ClientIP || projected.SystemAccountID != source.SystemAccountID ||
 		projected.APIKeyID != source.APIKeyID || projected.GroupID != source.GroupID ||
+		projected.RouteGroupID != source.RouteGroupID ||
 		projected.Endpoint != source.Endpoint {
 		t.Fatalf("用量上下文投影错误: %+v", projected)
 	}
@@ -349,6 +354,13 @@ func TestW1KUsageContextProjections(t *testing.T) {
 		failure.ProviderProtocolProfileID != "prof_1" || failure.ProtocolCode != "openai" ||
 		failure.ProtocolVersion != "v1" {
 		t.Fatalf("失败上下文供应商字段投影错误: %+v", failure)
+	}
+	if failure.AccountID != "acc_1" || failure.AccountOwnerSystemAccountID != "acc_owner" ||
+		failure.AccountAccessType != "owner" {
+		t.Fatalf("失败上下文账号字段投影错误: %+v", failure)
+	}
+	if failure.RouteGroupID != source.RouteGroupID {
+		t.Fatalf("失败上下文 routeGroupId = %q, want %q", failure.RouteGroupID, source.RouteGroupID)
 	}
 	if failure.GroupOwnerSystemAccountID != "owner" || failure.GroupAccessType != "group" ||
 		failure.GroupAuthorizationID != "authz_1" || failure.GroupAuthorizationSourceType != "team" ||

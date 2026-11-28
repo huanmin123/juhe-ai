@@ -1371,11 +1371,12 @@ var observabilityOperationSamples = []observabilityOperationSample{
 		Changes: []observabilityOperationChange{{Field: "status", Label: "状态", Before: "active", After: "revoked"}},
 	},
 	{
-		Module: "authorizations", Action: "return", OperationKey: "authorizations.return",
+		// revision 33 归还退役：原归还操作样本改为停用（现词表 paused）。
+		Module: "authorizations", Action: "pause", OperationKey: "authorizations.pause",
 		ResourceType: "authorization", ResourceKind: "authorization",
-		Summary: CleanupNamePrefix + "归还资源授权", Mode: "self", VisibilityScope: "targeted", DetailLevel: "full",
-		Method: "POST", Path: "/__aisys__/api/authorizations/return", StatusCode: 200,
-		Changes: []observabilityOperationChange{{Field: "status", Label: "状态", Before: "active", After: "returned"}},
+		Summary: CleanupNamePrefix + "停用资源授权", Mode: "self", VisibilityScope: "targeted", DetailLevel: "full",
+		Method: "POST", Path: "/__aisys__/api/authorizations/pause", StatusCode: 200,
+		Changes: []observabilityOperationChange{{Field: "status", Label: "状态", Before: "active", After: "paused"}},
 	},
 	{
 		Module: "announcements", Action: "create", OperationKey: "announcements.create",

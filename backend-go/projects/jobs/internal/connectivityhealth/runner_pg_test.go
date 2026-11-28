@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   dispatch_revision bigint NOT NULL DEFAULT 1,
   capability_domain text NOT NULL DEFAULT 'chat',
   health_check_connection_id text,
-  health_check_model text,
+  health_check_supported_model_id text,
   health_check_endpoint_mode text,
   background_probe_enabled integer NOT NULL DEFAULT 1,
   availability_schedule_gate integer,
@@ -135,9 +135,11 @@ CREATE TABLE IF NOT EXISTS juhe_business.models (
 );
 CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   account_id text NOT NULL,
-  model_id text NOT NULL,
+  id text NOT NULL,
+  upstream_model text NOT NULL,
+  match_mode text NOT NULL DEFAULT 'exact',
   created_at text NOT NULL,
-  PRIMARY KEY (account_id, model_id)
+  PRIMARY KEY (account_id, id)
 );
 CREATE TABLE IF NOT EXISTS juhe_business.account_api_key_runtime_states (
   id text PRIMARY KEY,
@@ -246,6 +248,16 @@ func connectivityPGSeedBinding(t *testing.T, db *sql.DB, groupID, systemAccountI
 		VALUES ($1, $2, $3, 1, $4, $4)`, systemAccountID, groupID, accountID, connectivityPGNow)
 }
 
+// connectivityPGSeedCheckModel 按目标 v27 契约写入账户检查模型：exact 支持
+// 项（upstream_model 具体名）+ accounts.health_check_supported_model_id 复合
+// 引用（授权实例不持有支持项，读取来源账户的有效值）。
+func connectivityPGSeedCheckModel(t *testing.T, db *sql.DB, accountID, upstreamModel string) {
+	t.Helper()
+	connectivityPGExec(t, db, `INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES ($1, 'sm-' || $1, $2, 'exact', $3)`, accountID, upstreamModel, connectivityPGNow)
+	connectivityPGExec(t, db, `UPDATE juhe_business.accounts SET health_check_supported_model_id = 'sm-' || $1 WHERE id = $1`, accountID)
+}
+
 func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 	db := pgtestkit.New(t, func(ctx context.Context, db *sql.DB) error {
 		_, err := db.ExecContext(ctx, connectivityPGSchema)
@@ -260,11 +272,12 @@ func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 		t.Helper()
 		connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
 			(id, system_account_id, name, type, status, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			 credentials_encrypted, capability_domain, health_check_model, health_check_endpoint_mode,
+			 credentials_encrypted, capability_domain, health_check_endpoint_mode,
 			 next_health_check_at, created_at, updated_at)
 			VALUES ($1, 'sys-owner', $1, 'api_key', 'active', 'gpt', 'gpt', 'openai', 'v1',
-			 $2, $3, $4, $5, $6, $7, $7)`,
-			id, connectivityPGSeal(t, credentials), domain, healthModel, healthMode, sourceNextDue, connectivityPGNow)
+			 $2, $3, $4, $5, $6, $6)`,
+			id, connectivityPGSeal(t, credentials), domain, healthMode, sourceNextDue, connectivityPGNow)
+		connectivityPGSeedCheckModel(t, db, id, healthModel)
 	}
 	seedInstance := func(t *testing.T, id, sourceID, authorizationID, domain string) {
 		t.Helper()
@@ -305,10 +318,11 @@ func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 	// 4) 非实例对照：自身连接只声明输入型形态，必须继续入选。
 	connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
 		(id, system_account_id, name, type, status, vendor_code, connection_driver_code, protocol_code, protocol_version,
-		 credentials_encrypted, capability_domain, health_check_model, health_check_endpoint_mode, created_at, updated_at)
+		 credentials_encrypted, capability_domain, health_check_endpoint_mode, created_at, updated_at)
 		VALUES ('plain-embed', 'sys-grantee', 'owner', 'api_key', 'active', 'gpt', 'gpt', 'openai', 'v1',
-		 $1, 'chat', 'gpt-embed-model', 'embeddings_json', $2, $2)`,
+		 $1, 'chat', 'embeddings_json', $2, $2)`,
 		connectivityPGSeal(t, map[string]any{"api_keys": []any{"sk-plain"}}), connectivityPGNow)
+	connectivityPGSeedCheckModel(t, db, "plain-embed", "gpt-embed-model")
 	connectivityPGSeedConnection(t, db, "plain-embed", "gpt_openai_v1", "https://plain.example.com/v1", "embeddings_json")
 	connectivityPGSeedBinding(t, db, "group-plain", "sys-grantee", "plain-embed")
 
@@ -414,10 +428,11 @@ func TestConnectivityClampedBatchCarriesOverDuePG(t *testing.T) {
 		t.Helper()
 		connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
 			(id, system_account_id, name, type, status, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			 credentials_encrypted, capability_domain, health_check_model, health_check_endpoint_mode, created_at, updated_at)
+			 credentials_encrypted, capability_domain, health_check_endpoint_mode, created_at, updated_at)
 			VALUES ($1, 'sys-grantee', $1, 'api_key', 'active', 'gpt', 'gpt', 'openai', 'v1',
-			 $2, 'image', 'gpt-image-model', 'images_json', $3, $3)`,
+			 $2, 'image', 'images_json', $3, $3)`,
 			id, connectivityPGSeal(t, map[string]any{"api_keys": []any{"sk-" + id}}), connectivityPGNow)
+		connectivityPGSeedCheckModel(t, db, id, "gpt-image-model")
 		connectivityPGSeedConnection(t, db, id, "gpt_openai_v1", "https://"+id+".example.com/v1", "images_json")
 		connectivityPGSeedBinding(t, db, "group-"+id, "sys-grantee", id)
 	}

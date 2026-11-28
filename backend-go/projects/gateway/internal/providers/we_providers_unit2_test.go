@@ -172,10 +172,10 @@ func TestWeBooleanQueryValue(t *testing.T) {
 func TestWeEnabledNonHybridProviderCodes(t *testing.T) {
 	env := newTestEnv(t)
 	now := "2026-01-01T00:00:00.000Z"
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('p1', 'gpt', 'OpenAI', 1, '[]', ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('p2', 'anthropic', 'Anthropic', 0, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES ('p1', 'gpt', 'OpenAI', 1, ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES ('p2', 'anthropic', 'Anthropic', 0, ?, ?)`, now, now)
 
 	store, err := NewStore(env.db, nil)
 	if err != nil {
@@ -191,7 +191,7 @@ func TestWeEnabledNonHybridProviderCodes(t *testing.T) {
 }
 
 func TestWeSupportedCatalogModelAndScopePriority(t *testing.T) {
-	if catalogScopePriority("personal") != 3 || catalogScopePriority("global") != 2 || catalogScopePriority("built_in") != 1 {
+	if catalogScopePriority("global") != 2 || catalogScopePriority("built_in") != 1 || catalogScopePriority("other") != 1 {
 		t.Fatal("catalogScopePriority 语义错误")
 	}
 	audioMode := " Audio_Speech "

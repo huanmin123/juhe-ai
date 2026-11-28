@@ -1491,6 +1491,8 @@ func wbRestoreProbeSourceFixture(t *testing.T) (*BusinessTargetSource, *sql.DB) 
 	// v16 契约：探针身份 = (vendor_code, 健康检查连接 preset)。
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct','sys','gpt','gpt','openai','api_key',3,7,'active', 1,'responses_sse','conn-acct',?,'Restore Probe')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct','acct','gpt_openai_v1','https://example.invalid/v1', 1)`)
+	// v27：探针模型必须经账户 exact 支持项声明，未声明 fail closed。
+	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct','`+supportedModelID("gpt-5.6-sol")+`','gpt-5.6-sol','exact')`)
 	source, err := NewBusinessTargetSource(db, "secret")
 	if err != nil {
 		t.Fatal(err)

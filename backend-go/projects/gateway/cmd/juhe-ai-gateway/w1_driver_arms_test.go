@@ -253,6 +253,9 @@ func TestW1GBuildGeminiCodeAssistRequestPartsArms(t *testing.T) {
 			ID: "acc_ga3", ProtocolCode: "gemini", Type: "google_oauth",
 			Credentials: map[string]any{"oauth_type": "code_assist", "project_id": "proj-2"},
 			APIKeys:     []string{"key-from-pool"},
+			// §6.2/§8：映射目标必须是支持项，且账户需 exact 锚点（纯映射账户
+			// 属数据异常，accountmodel.Resolve 入口守卫拒绝）。
+			SupportedModels: []string{"gemini-2.5-pro"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				SourceModel: "gemini-2.5-flash", SourceEndpointFamily: "generate_content",
 				UpstreamModel: "gemini-2.5-pro", UpstreamEndpointFamily: "generate_content", Enabled: true,
@@ -350,6 +353,10 @@ func TestW1GRequestMappingSourceFamilyOf(t *testing.T) {
 		{"gemini count tokens keeps count_tokens family", http.MethodPost, "/v1beta/models/x:countTokens", true, "count_tokens"},
 		{"anthropic messages post", http.MethodPost, "/v1/messages", true, "messages"},
 		{"anthropic messages get falls back", http.MethodGet, "/v1/messages", false, "chat_completions"},
+		{"images generations", http.MethodPost, "/v1/images/generations", true, "images"},
+		{"images edits", http.MethodPost, "/v1/images/edits", true, "images"},
+		{"embeddings", http.MethodPost, "/v1/embeddings", true, "embeddings"},
+		{"rerank", http.MethodPost, "/v1/rerank", true, "rerank"},
 		{"unknown path falls back", http.MethodGet, "/v1/models", false, "chat_completions"},
 	}
 	for _, testCase := range cases {
@@ -380,8 +387,11 @@ func TestW1GRequestEndpointFamilyOf(t *testing.T) {
 		{"/chat/completions", "chat_completions"},
 		{"/v1/embeddings", "embeddings"},
 		{"/embeddings", "embeddings"},
+		{"/v1/embeddings/multimodal", "chat_completions"},
 		{"/v1/rerank", "rerank"},
 		{"/rerank", "rerank"},
+		{"/v1/images/generations", "images"},
+		{"/v1/images/edits", "images"},
 	}
 	for _, testCase := range cases {
 		if got := requestEndpointFamilyOf(testCase.pathAndQuery); got != testCase.want {
@@ -443,7 +453,10 @@ func TestW1GGatewayRequestCapabilityMismatchReasonArms(t *testing.T) {
 
 	t.Run("candidate set returns first mismatch", func(t *testing.T) {
 		gemini := gatewaydispatch.AccountCandidate{ID: "acc_m5", ProtocolCode: "gemini", Type: "api_key"}
-		ok := gatewaydispatch.AccountCandidate{ID: "acc_m6", ProtocolCode: "openai", Type: "api_key"}
+		// §6.2/§8：账户需 exact 支持锚点（无锚点=数据异常，model_unsupported
+		// 会先于 gemini native 门命中）；锚点持请求模型使其放行，首失配落在
+		// gemini 账户上。
+		ok := gatewaydispatch.AccountCandidate{ID: "acc_m6", ProtocolCode: "openai", Type: "api_key", SupportedModels: []string{"beta-model"}}
 		if reason := driver.GatewayRequestCapabilityMismatchReason(chatReq, []gatewaydispatch.AccountCandidate{ok, gemini}); reason != "gemini_native_unsupported" {
 			t.Fatalf("reason = %q, want gemini_native_unsupported", reason)
 		}
@@ -980,6 +993,99 @@ func TestW1GPureDriverHelpers(t *testing.T) {
 		})
 		if headers.Get("Cookie") != "" || headers.Get("Connection") != "" {
 			t.Fatalf("hop-by-hop 头必须删除, cookie=%q connection=%q", headers.Get("Cookie"), headers.Get("Connection"))
+		}
+		if headers.Get("Authorization") != "Bearer sk-up" {
+			t.Fatalf("authorization = %q, want Bearer sk-up", headers.Get("Authorization"))
+		}
+	})
+
+	t.Run("upstreamHeadersOf overrides compression negotiation and drops proxy chain headers", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		request.Header.Set("Accept-Encoding", "zstd,gzip")
+		request.Header.Set("Content-Encoding", "zstd")
+		request.Header.Set("X-Forwarded-For", "203.0.113.9")
+		request.Header.Set("X-Forwarded-Host", "relay.example")
+		request.Header.Set("X-Forwarded-Port", "443")
+		request.Header.Set("X-Forwarded-Proto", "https")
+		request.Header.Set("X-Forwarded-Server", "caddy")
+		request.Header.Set("X-Forwarded-User", "relay-user")
+		request.Header.Set("X-Real-IP", "203.0.113.9")
+		request.Header.Set("Forwarded", "for=203.0.113.9")
+		request.Header.Set("Via", "1.1 Caddy")
+		request.Header.Set("CF-Connecting-IP", "203.0.113.9")
+		// 认证、账号上下文、本地画像、逐跳与 tracing 头都不得外发。
+		for name, value := range map[string]string{
+			"Proxy-Authorization":   "Basic client",
+			"Proxy-Authenticate":    "Basic realm=client",
+			"TE":                    "trailers",
+			"Trailer":               "X-Client-Trailer",
+			"Api-Key":               "sk-client",
+			"OpenAI-Api-Key":        "sk-client",
+			"Anthropic-Api-Key":     "sk-client",
+			"Chatgpt-Account-Id":    "acct-client",
+			"OpenAI-Organization":   "org-client",
+			"OpenAI-Project":        "proj-client",
+			"X-Juhe-Client-Profile": "codex",
+			"Traceparent":           "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+			"Tracestate":            "vendor=value",
+			"Baggage":               "vendor=value",
+			"X-Amzn-Trace-Id":       "Root=1-abc",
+			"X-Cloud-Trace-Context": "abc/123;o=1",
+			"X-Request-Id":          "req-client",
+			"X-Vercel-Id":           "iad1::abc",
+		} {
+			request.Header.Set(name, value)
+		}
+		// 非规范键：http.Header.Del 不会命中，过滤实现必须按大小写不敏感删除。
+		request.Header["accept-encoding"] = []string{"zstd,gzip"}
+		// Codex / Claude Code 客户端身份头必须原样保留。
+		request.Header.Set("Originator", "codex_cli_rs")
+		request.Header.Set("Session-Id", "session-1")
+		request.Header.Set("User-Agent", "codex_cli_rs/0.171.0")
+		request.Header.Set("X-OpenAI-Subagent", "codex")
+		request.Header.Set("X-Stainless-Runtime", "node")
+		req := gatewaypreauth.NewGatewayRequest(request)
+		headers := upstreamHeadersOf(req, gatewaydispatch.AccountCandidate{
+			ProtocolCode: "openai", Type: "api_key", APIKey: "sk-up",
+		})
+		for _, name := range []string{
+			"X-Forwarded-For", "X-Forwarded-Host",
+			"X-Forwarded-Port", "X-Forwarded-Proto", "X-Forwarded-Server",
+			"X-Forwarded-User", "X-Real-IP", "Forwarded", "Via", "CF-Connecting-IP",
+			"Proxy-Authorization", "Proxy-Authenticate", "TE", "Trailer",
+			"Api-Key", "OpenAI-Api-Key", "Anthropic-Api-Key",
+			"Chatgpt-Account-Id", "OpenAI-Organization", "OpenAI-Project",
+			"X-Juhe-Client-Profile", "Traceparent", "Tracestate", "Baggage",
+			"X-Amzn-Trace-Id", "X-Cloud-Trace-Context", "X-Request-Id",
+			"X-Vercel-Id",
+		} {
+			if got := headers.Get(name); got != "" {
+				t.Fatalf("%s 不得透传上游, got %q", name, got)
+			}
+		}
+		// 客户端压缩偏好不得透传；网关显式请求 gzip，保留手动解码与审计头。
+		if got := headers.Get("Accept-Encoding"); got != "gzip" {
+			t.Fatalf("Accept-Encoding = %q, want gzip", got)
+		}
+		for key := range headers {
+			if strings.EqualFold(key, "Accept-Encoding") && key != "Accept-Encoding" {
+				t.Fatalf("非规范压缩头未删除: %q", key)
+			}
+		}
+		// 请求体压缩头保留：网关不解压请求体，删除会让上游按明文解析。
+		if got := headers.Get("Content-Encoding"); got != "zstd" {
+			t.Fatalf("Content-Encoding = %q, want zstd", got)
+		}
+		for name, want := range map[string]string{
+			"Originator":          "codex_cli_rs",
+			"Session-Id":          "session-1",
+			"User-Agent":          "codex_cli_rs/0.171.0",
+			"X-OpenAI-Subagent":   "codex",
+			"X-Stainless-Runtime": "node",
+		} {
+			if got := headers.Get(name); got != want {
+				t.Fatalf("%s = %q, want %q", name, got, want)
+			}
 		}
 		if headers.Get("Authorization") != "Bearer sk-up" {
 			t.Fatalf("authorization = %q, want Bearer sk-up", headers.Get("Authorization"))

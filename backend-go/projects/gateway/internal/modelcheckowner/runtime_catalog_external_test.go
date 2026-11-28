@@ -183,13 +183,10 @@ func TestBusinessResolveRunsChatShapeAccountCatalogExternalModel(t *testing.T) {
 	if _, err := seed.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-chat','sys-1','group-1', 1),('acct-chat-gpt','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	// 目标 schema（§4）：account_supported_models 以 model_id 引用 models；
-	// 目录外支持模型必须存在 active 的 owner-visible 行（本用例验证目录外
-	// 模型仍可检测，故在此登记行并保持 account_supported_models 关系）。
-	if _, err := seed.Exec(`INSERT INTO models (id,vendor_code,public_model,upstream_model,scope,system_account_id,status,catalog_visible) VALUES ('m-ds','gpt','deepseek-v4.1-flash','deepseek-v4.1-flash','builtin',NULL,'active',TRUE),('m-gpt56','gpt','gpt-5.6-sol','gpt-5.6-sol','builtin',NULL,'active',TRUE)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := seed.Exec(`INSERT INTO account_supported_models VALUES ('acct-chat','m-ds'),('acct-chat-gpt','m-gpt56')`); err != nil {
+	// 目标 schema（v27/revision 37）：account_supported_models 自持
+	// (upstream_model, match_mode)，不再以 model_id 引用 models 目录表；
+	// 目录外模型仍可检测——直接登记 exact 支持项即可。
+	if _, err := seed.Exec(`INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-chat','asm-deepseek-v4-1-flash','deepseek-v4.1-flash','exact'),('acct-chat-gpt','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`); err != nil {
 		t.Fatal(err)
 	}
 	if err := seed.Close(); err != nil {

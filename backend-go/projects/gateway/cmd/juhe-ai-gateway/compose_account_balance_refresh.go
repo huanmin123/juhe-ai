@@ -447,11 +447,11 @@ func (r *gatewayModelCatalogRefresher) RefreshDraftModelCatalog(ctx context.Cont
 	// 本地目录投影（Node listProviderModelCatalogAsync 传 includeUnpriced:
 	// true；测试目录投影近似为含未上架模型的全量目录，只取 model +
 	// supportedApiProtocols 两列）。
-	localModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, input.OwnerSystemAccountID, false, true)
+	localModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, false, true)
 	if err != nil {
 		return nil, err
 	}
-	testModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, input.OwnerSystemAccountID, true, true)
+	testModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, true, true)
 	if err != nil {
 		return nil, err
 	}

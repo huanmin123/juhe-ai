@@ -806,7 +806,7 @@ func (f *fullchainFixture) createAccount(name, upstreamKey, groupID string, extr
 		"name":            name,
 		"type":            "api_key",
 		"credentials":     credentials,
-		"supportedModels": []string{acceptanceModel, fullchainProbeModel},
+		"supportedModels": acceptanceExactModels(acceptanceModel, fullchainProbeModel),
 		"status":          "active",
 		"groupId":         groupID,
 	}

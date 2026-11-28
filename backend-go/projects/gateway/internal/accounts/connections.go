@@ -262,10 +262,16 @@ func (s *Store) loadAccountConnectionFacts(ctx context.Context, q queryer, accou
 	for index := range connections {
 		connections[index].EndpointModes = append([]string(nil), modesByPreset[connections[index].ConnectionPresetCode]...)
 	}
-	// health-check 三字段反解：connection id → 账户内 preset。
+	// health-check 三字段反解：connection id → 账户内 preset；检查模型列是
+	// 支持项引用（自定义模型与模型映射设计 §5.4），名字经支持项 JOIN 反解。
 	var healthConnectionID, healthMode, healthModel sql.NullString
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT health_check_connection_id, health_check_endpoint_mode, health_check_model
-		FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&healthConnectionID, &healthMode, &healthModel); err != nil {
+	if err := q.QueryRowContext(ctx, s.bind(`SELECT accounts.health_check_connection_id, accounts.health_check_endpoint_mode,
+			check_model.upstream_model
+		FROM `+s.table("accounts")+` accounts
+		LEFT JOIN `+s.table("account_supported_models")+` check_model
+			ON check_model.account_id = accounts.id
+			AND check_model.id = accounts.health_check_supported_model_id
+		WHERE accounts.id = ?`), accountID).Scan(&healthConnectionID, &healthMode, &healthModel); err != nil {
 		return nil, "", "", "", err
 	}
 	healthPreset := ""
@@ -531,27 +537,25 @@ func (s *Store) finishAccountConnectionsReplacement(ctx context.Context, q query
 }
 
 // finalizeAccountHealthCheckTrio 解析并落 health-check 三字段（§2.1 写入序
-// 收尾）：preset 必须解析到本账户一行 enabled 连接（health_check_connection_
-// conflict 语义），model 必须属于支持模型且其 models 行声明该 mode，mode 必须
-// 在该连接已启用 mode 内；同一 UPDATE 写入三字段并在提交前读回校验非 NULL
-// （§9 事务级校验硬规则）。connectionTest=true 时三字段仅为记录值（连接测试
-// 不调用模型），跳过「检查模型声明该形态」的成员校验，其余归属校验保持。
+// 收尾 + 自定义模型与模型映射设计 §5.4 事务序第三步）：preset 必须解析到本账户
+// 一行 enabled 连接（health_check_connection_conflict 语义）；检查模型名字必须
+// 解析到本账户 match_mode=exact 支持项（复合外键引用目标），mode 必须在该连接
+// 已启用 mode 内；同一 UPDATE 写入三字段并在提交前读回校验非 NULL（§9 事务级
+// 校验硬规则）。connectionTest=true 时检查字段仅为记录值（连接测试不调用模型），
+// 跳过「检查形态是真实对话生成形态」的约束，其余归属校验保持。
 // 五域声明面退役（2026-11-21 五域退役设计 §3/§5）：五域连接行无 modes，
 // 「检查形态属于连接已启用 mode」的成员校验按域跳过——检查形态按域默认落值
 // （DefaultHealthCheckEndpointModeForDomain），只是记录值。
-func (s *Store) finalizeAccountHealthCheckTrio(ctx context.Context, q queryer, accountID, vendor, owner, preset, mode, model string, supportedModels []string, connectionTest bool, capabilityDomain string) error {
+func (s *Store) finalizeAccountHealthCheckTrio(ctx context.Context, q queryer, accountID, preset, mode, checkModel string, connectionTest bool, capabilityDomain string) error {
 	var connectionID string
 	err := q.QueryRowContext(ctx, s.bind(`SELECT id FROM `+s.table("account_connections")+`
 		WHERE account_id = ? AND connection_preset_code = ? AND enabled = 1`), accountID, preset).Scan(&connectionID)
 	if err != nil {
 		return &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: connection preset %q resolves to no enabled account connection", preset)}
 	}
-	if _, err := normalizedHealthCheckModel(model, supportedModels); err != nil {
-		return err
-	}
-	modelID, err := s.resolveEntryModelID(ctx, q, vendor, owner, model)
+	checkModelID, err := s.resolveHealthCheckSupportModelID(ctx, q, accountID, checkModel)
 	if err != nil {
-		return &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查模型 %s 不在本账户可见支持模型内", model)}
+		return err
 	}
 	if !accountscore.EndpointModesDeclarationRetired(capabilityDomain) {
 		connectionModes, err := s.entryConnectionEndpointModes(ctx, q, connectionID)
@@ -568,21 +572,14 @@ func (s *Store) finalizeAccountHealthCheckTrio(ctx context.Context, q queryer, a
 	if err := validateModelTestHealthEndpointMode(mode, connectionTest); err != nil {
 		return err
 	}
-	modelModes, err := s.entryModelEndpointModes(ctx, q, modelID)
-	if err != nil {
-		return err
-	}
-	if !connectionTest && !entryModeSet(modelModes)[mode] {
-		return &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查模型 %s 未声明检查形态 %s", model, mode)}
-	}
 	if _, err := q.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+` SET
-		health_check_connection_id = ?, health_check_endpoint_mode = ?, health_check_model = ?
-		WHERE id = ?`), connectionID, mode, model, accountID); err != nil {
+		health_check_connection_id = ?, health_check_endpoint_mode = ?, health_check_supported_model_id = ?
+		WHERE id = ?`), connectionID, mode, checkModelID, accountID); err != nil {
 		return err
 	}
 	// 提交前事务级校验（§9 硬规则）：三字段必须全部非 NULL/非空。
 	var writtenConnectionID, writtenMode, writtenModel sql.NullString
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT health_check_connection_id, health_check_endpoint_mode, health_check_model
+	if err := q.QueryRowContext(ctx, s.bind(`SELECT health_check_connection_id, health_check_endpoint_mode, health_check_supported_model_id
 		FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&writtenConnectionID, &writtenMode, &writtenModel); err != nil {
 		return err
 	}

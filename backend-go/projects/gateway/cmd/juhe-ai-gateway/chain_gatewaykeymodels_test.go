@@ -30,20 +30,21 @@ func gkmTS(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z
 // ---------------------------------------------------------------------------
 
 type gkmAccountSeed struct {
-	id            string
-	owner         string
-	provider      string
-	profile       string
-	protocol      string
-	version       string
-	accountType   string
-	status        string
-	schedDisabled bool
-	deleted       bool
-	expiresAt     time.Time
-	cooldownUntil time.Time
-	sourceID      string
-	instanceAuthz string
+	id               string
+	owner            string
+	provider         string
+	profile          string
+	protocol         string
+	version          string
+	accountType      string
+	status           string
+	capabilityDomain string
+	schedDisabled    bool
+	deleted          bool
+	expiresAt        time.Time
+	cooldownUntil    time.Time
+	sourceID         string
+	instanceAuthz    string
 }
 
 func gkmSeedAccount(t *testing.T, db *sql.DB, a gkmAccountSeed) {
@@ -65,6 +66,9 @@ func gkmSeedAccount(t *testing.T, db *sql.DB, a gkmAccountSeed) {
 	}
 	if a.accountType == "" {
 		a.accountType = "api_key"
+	}
+	if a.capabilityDomain == "" {
+		a.capabilityDomain = "chat"
 	}
 	schedulable := 1
 	if a.schedDisabled {
@@ -90,11 +94,11 @@ func gkmSeedAccount(t *testing.T, db *sql.DB, a gkmAccountSeed) {
 	// 来源；provider_code 旧列已随存储迁移退役，夹具只写 vendor_code。
 	_, err := db.Exec(fixtureBind(`INSERT INTO accounts (
 			id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version,
-			name, type, status, schedulable, deleted_at, account_expires_at, cooldown_until,
+			name, type, status, capability_domain, schedulable, deleted_at, account_expires_at, cooldown_until,
 			authorization_instance_source_account_id, authorization_instance_authorization_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		a.id, a.owner, a.provider, a.profile, a.protocol, a.version,
-		a.id, a.accountType, a.status, schedulable, deletedAt, expiresAt, cooldownUntil,
+		a.id, a.accountType, a.status, a.capabilityDomain, schedulable, deletedAt, expiresAt, cooldownUntil,
 		sourceID, instanceAuthz)
 	if err != nil {
 		t.Fatalf("seed account %s: %v", a.id, err)
@@ -122,16 +126,40 @@ func gkmSeedBinding(t *testing.T, db *sql.DB, groupID, bindingOwner, accountID, 
 	}
 }
 
-// gkmSeedSupportedModel 供应商解耦形态（设计 §3/§4）：models 单表行（内置
-// 语义 public=upstream 同名、active、chat 双 mode）+ account_supported_models
-// 经 model_id 外键引用；provider_code 旧列已退役停写，model 列壳保留。
-func gkmSeedSupportedModel(t *testing.T, db *sql.DB, accountID, provider, model string) {
+// gkmSeedSupportedModel 目标 schema（自定义模型与模型映射设计 §5.1）：
+// account_supported_models 直存 (upstream_model, match_mode)，exact 项的
+// catalog_model_id 可选关联展示元数据行；支持项是 identity，不读
+// models.public_model 作为账户声明。返回支持项 id 供映射目标引用。
+func gkmSeedSupportedModel(t *testing.T, db *sql.DB, accountID, provider, model string) string {
 	t.Helper()
 	gkmSeedModelRow(t, db, provider, model)
-	if _, err := db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, ?, ?, ?)`),
-		accountID, model, gkmModelID(model), gkmTS(gkmBase)); err != nil {
+	supportID := gkmSupportID(accountID, model, "exact")
+	catalogID := any(gkmModelID(model))
+	if _, err := db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at, updated_at)
+		VALUES (?, ?, ?, 'exact', ?, ?, ?)
+		ON CONFLICT (account_id, upstream_model) DO NOTHING`),
+		accountID, supportID, model, catalogID, gkmTS(gkmBase), gkmTS(gkmBase)); err != nil {
 		t.Fatalf("seed supported model %s/%s: %v", accountID, model, err)
 	}
+	return supportID
+}
+
+// gkmSeedSupportedPattern 种 prefix 支持项：upstream_model 保存带末尾星号的
+// 完整模式原名，catalog_model_id 为空（模式不对应单条目录行）。
+func gkmSeedSupportedPattern(t *testing.T, db *sql.DB, accountID, pattern string) string {
+	t.Helper()
+	supportID := gkmSupportID(accountID, pattern, "prefix")
+	if _, err := db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at, updated_at)
+		VALUES (?, ?, ?, 'prefix', NULL, ?, ?)
+		ON CONFLICT (account_id, upstream_model) DO NOTHING`),
+		accountID, supportID, pattern, gkmTS(gkmBase), gkmTS(gkmBase)); err != nil {
+		t.Fatalf("seed supported pattern %s/%s: %v", accountID, pattern, err)
+	}
+	return supportID
+}
+
+func gkmSupportID(accountID, model, mode string) string {
+	return "sm_" + accountID + "_" + mode + "_" + model
 }
 
 // gkmModelID 是 models 行的确定性 id（跨账户共享同名模型行）。
@@ -148,19 +176,30 @@ func gkmSeedModelRow(t *testing.T, db *sql.DB, provider, model string) {
 	}
 }
 
-// gkmSeedMapping 供应商解耦形态（设计 §5.1）：account_entry_mappings 行，
-// upstream 名经 target_model_id 外键解析到 models.upstream_model；目标模型
-// 行幂等确保存在（“upstream ∉ SM”场景由不建 asm 行表达，装载器代码侧
-// upstream ∈ SM 门负责拒绝）。旧 account_model_mappings.provider_code 供应商
-// 维度已随表退役——「跨供应商历史映射行」场景不再存在。
+// gkmSeedMapping 目标 schema（设计 §6.1）：account_entry_mappings 经
+// target_supported_model_id 复合外键引用目标支持项；目标支持项按需种成
+// 该账户的 exact 支持项（FK 世界目标恒存在）。source/目标同名同族为恒等
+// 改写，由投影层跳过。
 func gkmSeedMapping(t *testing.T, db *sql.DB, accountID, provider, source, sourceFamily, upstream, upstreamFamily string, enabled int) {
 	t.Helper()
-	gkmSeedModelRow(t, db, provider, upstream)
-	mappingID := "aem_" + accountID + "_" + source + "_" + sourceFamily
-	if _, err := db.Exec(fixtureBind(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_endpoint_family,
-			target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		mappingID, accountID, source, sourceFamily, "conn-"+accountID, gkmModelID(upstream), upstreamFamily,
+	gkmSeedMappingWithMode(t, db, accountID, provider, source, "exact", sourceFamily, upstream, "exact", upstreamFamily, enabled)
+}
+
+// gkmSeedMappingWithMode 支持 source/target 两侧 match_mode（prefix 名字带
+// 末尾星号）。目标支持项按 (account_id, upstream_model) 唯一键复用。
+func gkmSeedMappingWithMode(t *testing.T, db *sql.DB, accountID, provider, source, sourceMode, sourceFamily, upstream, upstreamMode, upstreamFamily string, enabled int) {
+	t.Helper()
+	targetSupportID := ""
+	if upstreamMode == "prefix" {
+		targetSupportID = gkmSeedSupportedPattern(t, db, accountID, upstream)
+	} else {
+		targetSupportID = gkmSeedSupportedModel(t, db, accountID, provider, upstream)
+	}
+	mappingID := "aem_" + accountID + "_" + sourceMode + "_" + source + "_" + sourceFamily + "_" + upstream
+	if _, err := db.Exec(fixtureBind(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family,
+			target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		mappingID, accountID, source, sourceMode, sourceFamily, "conn-"+accountID, targetSupportID, upstreamFamily,
 		enabled, gkmTS(gkmBase), gkmTS(gkmBase)); err != nil {
 		t.Fatalf("seed mapping %s/%s: %v", accountID, source, err)
 	}
@@ -346,7 +385,9 @@ func TestGKMUnionLoaderStaticGates(t *testing.T) {
 	gkmSeedBinding(t, db, "gkm_gates", "sys_owner", "acc_binding_off", "", 0)
 
 	entry := gkmLoad(t, loader, "sys_owner", "gkm_gates")
-	gkmAssertModels(t, entry, "m-ok", "m-rate", "m-temp")
+	// §8 可见性口径：静态状态三档 + 未删 + 未过期 + 绑定启用；schedulable/
+	// cooldown 不参与成员判定（acc_unsched 的模型仍展示，派发时硬过滤）。
+	gkmAssertModels(t, entry, "m-ok", "m-rate", "m-temp", "m-unsched")
 
 	// 禁用分组：整组不贡献。
 	gkmSeedGroup(t, db, "gkm_disabled", "sys_owner", 0)
@@ -539,12 +580,16 @@ func TestGKMUnionLoaderMappingValidity(t *testing.T) {
 	gkmSeedBinding(t, db, "gkm_map", "sys_owner", "acc_nosm", "", 1)
 
 	entry := gkmLoad(t, loader, "sys_owner", "gkm_map")
-	gkmAssertModels(t, entry, "gpt-test", "m-cross", "m-fam", "m-gemini")
+	gkmAssertModels(t, entry,
+		"gpt-test", "m-cross", "m-fam", "m-gemini",
+		// 映射目标支持项本身也是账户 exact 声明：m-nosuch/whatever 直接出现；
+		// 目标恒存在（复合外键），故 m-noup/m-nosm 映射源也投影。
+		"m-nosm", "m-nosuch", "m-noup", "whatever")
 
-	// 2026-11-07 跨协议映射退役：Gemini OpenAI-chat 档案只允许 Chat 同族
-	// 映射；messages→chat、chat→responses 均不并入并集。
+	// 2026-11-07 跨协议映射退役：映射资格只看 §6.2 同族等价对；messages→chat
+	// 与 chat→responses 均不并入并集（与账户档案无关）。
 	gkmSeedGroup(t, db, "gkm_profile", "sys_owner", 1)
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "acc_gemini", owner: "sys_owner", profile: "profile_gemini_openai_chat_v1beta"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "acc_gemini", owner: "sys_owner"})
 	gkmSeedSupportedModel(t, db, "acc_gemini", "openai", "gpt-x")
 	gkmSeedMapping(t, db, "acc_gemini", "openai", "m-gem-chat", "chat_completions", "gpt-x", "chat_completions", 1)
 	gkmSeedMapping(t, db, "acc_gemini", "openai", "m-gem-retired-messages", "messages", "gpt-x", "chat_completions", 1)
@@ -677,15 +722,15 @@ func gkmPortCache(t *testing.T, models gatewayruntimecache.ReadModels, union gat
 // 字典序排序、空绑定空列表不触发装载。
 func TestGKMModelCatalogPortMerge(t *testing.T) {
 	window := int64(128000)
-	personalWindow := int64(200000)
+	builtinWindow := int64(200000)
 	models := &gkmCountingModels{w1hReadModels: &w1hReadModels{catalog: []gatewayruntimecache.ProviderModelCatalogItem{
-		{Scope: "global", Status: "active", ProviderCode: "openai", Model: "m-hit", ContextWindowTokens: &window},
-		// 同模型 personal 作用域副本：字典取 best-scope（personal）。
-		{Scope: "personal", Status: "active", ProviderCode: "openai", Model: "m-hit", ContextWindowTokens: &personalWindow},
+		{Scope: "global", Status: "active", ProviderCode: "openai", Model: "m-hit-display", UpstreamModel: "m-hit", ContextWindowTokens: &window},
+		// 同模型 builtin 作用域副本：字典取 best-scope（global > built_in）。
+		{Scope: "builtin", Status: "active", ProviderCode: "openai", Model: "m-hit-display", UpstreamModel: "m-hit", ContextWindowTokens: &builtinWindow},
 		// 非 active 行不进字典。
-		{Scope: "global", Status: "inactive", ProviderCode: "openai", Model: "m-hit"},
+		{Scope: "global", Status: "inactive", ProviderCode: "openai", Model: "m-hit-display", UpstreamModel: "m-hit"},
 		// 并集未包含的目录模型不出现（成员资格来自并集，目录只是元数据字典）。
-		{Scope: "global", Status: "active", ProviderCode: "openai", Model: "m-not-in-union"},
+		{Scope: "global", Status: "active", ProviderCode: "openai", Model: "m-not-in-union-display", UpstreamModel: "m-not-in-union"},
 	}}}
 	union := &gkmFakeUnionLoader{entry: gatewayruntimecache.GroupModelUnionEntry{
 		Models:     []string{"m-missing", "m-hit", "a-first"},
@@ -709,8 +754,8 @@ func TestGKMModelCatalogPortMerge(t *testing.T) {
 	if result.Entries[0].Model != "a-first" || result.Entries[0].Scope != "" || result.Entries[0].ContextWindowTokens != 0 {
 		t.Fatalf("合成条目不符: %+v", result.Entries[0])
 	}
-	if result.Entries[1].Model != "m-hit" || result.Entries[1].Scope != "personal" || result.Entries[1].ContextWindowTokens != 200000 {
-		t.Fatalf("字典命中应取 personal 最优行: %+v", result.Entries[1])
+	if result.Entries[1].Model != "m-hit" || result.Entries[1].Scope != "global" || result.Entries[1].ContextWindowTokens != 128000 {
+		t.Fatalf("字典命中应取 global 最优行: %+v", result.Entries[1])
 	}
 	if result.Entries[2].Model != "m-missing" || result.Entries[2].Scope != "" {
 		t.Fatalf("合成条目不符: %+v", result.Entries[2])

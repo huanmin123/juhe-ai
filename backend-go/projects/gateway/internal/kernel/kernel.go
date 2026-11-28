@@ -64,8 +64,8 @@ func New(options Options) *Kernel {
 
 // RegisterBodyLimitOverride 为单个 method+path 路由覆盖默认 body limit。用于
 // 确需超过 JSONBodyLimitBytes 的端点（如 base64 参考图上传）：覆盖值只让请
-// 求体穿过公共层，领域层自身的读取上限仍是真实上限。仅精确匹配（方法与路径
-// 原文相等），未命中的路由不受影响；默认不注册 = 行为零变化。
+// 求体穿过公共层，领域层自身的读取上限仍是真实上限。优先匹配原始路径，
+// 否则只采用 ServeMux 匹配到的路由 pattern 对应的覆盖值。
 func (k *Kernel) RegisterBodyLimitOverride(method, path string, limit int64) {
 	if k.bodyLimitOverrides == nil {
 		k.bodyLimitOverrides = make(map[string]int64)
@@ -169,7 +169,16 @@ func bodyLimitMiddleware(prefix string, limit int64, overrides map[string]int64)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if mountPathMatch(r.URL.EscapedPath(), prefix) && r.Body != nil {
-				r.Body = http.MaxBytesReader(w, r.Body, routeBodyLimit(r.Method, r.URL.EscapedPath(), limit, overrides))
+				requestLimit := routeBodyLimit(r.Method, r.URL.EscapedPath(), limit, overrides)
+				if requestLimit == limit && len(overrides) != 0 {
+					if mux, ok := next.(*http.ServeMux); ok {
+						_, pattern := mux.Handler(r)
+						if matched, ok := overrides[pattern]; ok {
+							requestLimit = matched
+						}
+					}
+				}
+				r.Body = http.MaxBytesReader(w, r.Body, requestLimit)
 			}
 			next.ServeHTTP(w, r)
 		})

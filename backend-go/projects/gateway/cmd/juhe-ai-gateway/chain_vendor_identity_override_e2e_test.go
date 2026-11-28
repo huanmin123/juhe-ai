@@ -75,11 +75,11 @@ func TestChainVendorIdentityFromSeedToOverrideBody(t *testing.T) {
 		       ('mdl_v_xai', 'xai', 'grok-4', 'grok-4', 'global', 'active',
 			'["chat_json","chat_sse"]', '["priority"]', '["ultra"]', 1.0, ?, ?)`,
 		now, now, now, now)
-	// B4 目标形态：account_supported_models 读取收敛为 (account_id, model_id)
-	// JOIN models；夹具近似 DDL 保留 NOT NULL 旧 model 列，按值回填保持行合法
-	//（装载器只消费 model_id JOIN，见 loadSupportedModelsByAccountIds）。
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES ('acc_v_gpt', 'gpt-test', 'mdl_v_gpt', ?), ('acc_v_xai', 'grok-4', 'mdl_v_xai', ?)`, now, now)
+	// 自定义模型与模型映射设计 §5.1：account_supported_models 直读
+	// (upstream_model, match_mode)；夹具保留旧 model/model_id 列供 GKM 装载器
+	// 夹具继续使用，新旧两套列按值回填保持行合法。
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES ('acc_v_gpt', 'mdl_v_gpt', 'gpt-test', 'exact', ?), ('acc_v_xai', 'asm_mdl_v_xai', 'grok-4', 'exact', ?)`, now, now)
 
 	// 四个账户行（目标形态不写 provider_code 旧列；列已随存储迁移退役，
 	// vendor_code NULL 即身份空串——回落禁用由读面 COALESCE 保证）：

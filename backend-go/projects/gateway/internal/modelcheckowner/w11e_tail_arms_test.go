@@ -18,9 +18,8 @@ func w11eQualityDDL() []string {
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,vendor_code TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,base_url TEXT,enabled INTEGER)`,
-		`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,public_model TEXT,upstream_model TEXT,scope TEXT,system_account_id TEXT,status TEXT,catalog_visible BOOLEAN)`,
-		`CREATE TABLE account_supported_models (account_id TEXT,model_id TEXT,PRIMARY KEY (account_id, model_id))`,
-		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
+		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
+		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,action TEXT,state TEXT,recovery_due_at TEXT)`,
 		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,enabled INTEGER,revision INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,created_at TEXT,updated_at TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,custom_question_ids TEXT,UNIQUE(system_account_id,account_id))`,
 	}
@@ -105,7 +104,7 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 	ctx := context.Background()
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,health_check_connection_id,deleted_at,status) VALUES ('acct-1','sys-1','Account','gpt','gpt','conn-acct-1',NULL,'active')`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://w11e.invalid/v1',1)`)
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','`+seedMappingModel(t, db, "gpt-5.6-sol")+`')`)
+	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
 	// 非法输入。
 	if _, err := manager.CreateSchedule(ctx, "sys-1", QualityScheduleInput{AccountID: " ", Model: "m", IntervalMinutes: 10, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不能为空") {
 		t.Fatalf("空账户必须拒绝: %v", err)
@@ -173,7 +172,7 @@ func TestW11EQualityManagerScheduleArms(t *testing.T) {
 		t.Fatalf("缺计划必须拒绝: %v", err)
 	}
 	// 字段级更新 + 无变化短路（先放开 terra 模型）。
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','`+seedMappingModel(t, db, "gpt-5.6-terra")+`')`)
+	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-terra','gpt-5.6-terra','exact')`)
 	patched, err := manager.PatchSchedule(ctx, "sys-1", item.ID, QualitySchedulePatch{ExpectedRevision: 1, Model: w11eString("gpt-5.6-terra"), IntervalMinutes: w11eInt(45), Profile: w11eString("full"), PenaltyThreshold: w11eInt(80), PenaltyAction: w11eString("disable"), RecoveryIntervalMinutes: w11eInt(20), Enabled: w11eBool(false)})
 	if err != nil || patched.Revision != 2 || patched.Model != "gpt-5.6-terra" || patched.IntervalMinutes != 45 || patched.Profile != "full" || patched.PenaltyThreshold != 80 || patched.PenaltyAction != "disable" || patched.RecoveryIntervalMinutes != 20 || patched.Enabled {
 		t.Fatalf("计划更新=%+v err=%v", patched, err)
@@ -353,24 +352,24 @@ func TestW11ELoadConfigArms(t *testing.T) {
 
 func TestW11EModelMappingAndEvidenceArms(t *testing.T) {
 	db := wbOpenPGDB(t, []string{
-		`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,public_model TEXT,upstream_model TEXT,scope TEXT,system_account_id TEXT,status TEXT,catalog_visible BOOLEAN)`,
-		`CREATE TABLE account_supported_models (account_id TEXT,model_id TEXT,PRIMARY KEY (account_id, model_id))`,
-		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
+		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
+		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 	})
 	defer db.Close()
 	profile, _ := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
-	// db nil 或模型不受 profile 支持时返回空解析。
+	// db nil 或未声明模型（无支持项、无映射）时返回空解析（fail closed）。
 	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), nil, "acct", profile, "gpt-5.6-sol"); err != nil || resolution.UpstreamModel != "" {
 		t.Fatalf("nil db 解析=%+v err=%v", resolution, err)
 	}
 	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct", profile, "w11e-unsupported"); err != nil || resolution.UpstreamModel != "" {
 		t.Fatalf("不支持模型解析=%+v err=%v", resolution, err)
 	}
-	// 映射行缺 family。
-	w11eExec(t, db, w11eSeedModelDDL("model-sol", "gpt-5.6-sol"))
-	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_endpoint_family,target_connection_id,target_model_id,target_endpoint_family,enabled) VALUES ('map-missing','acct-1','gpt-5.6-sol','responses','conn-x','model-sol','',1)`)
-	if _, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-sol"); err == nil || !strings.Contains(err.Error(), "family is missing") {
-		t.Fatalf("缺 family 必须拒绝: %v", err)
+	// 映射行缺 target_endpoint_family：accountmodel 行准入拒绝该行（族对校验
+	// 失败），解析收敛为未命中，不再产生独立错误。
+	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
+	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled) VALUES ('map-missing','acct-1','gpt-5.6-alias','exact','responses','conn-x','asm-gpt-5-6-sol','',1)`)
+	if resolution, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-alias"); err != nil || resolution.UpstreamModel != "" {
+		t.Fatalf("缺 family 的映射行必须按不可准入跳过: resolution=%+v err=%v", resolution, err)
 	}
 	// 映射查询表缺失。
 	if _, err := db.Exec(`DROP TABLE account_entry_mappings`); err != nil {

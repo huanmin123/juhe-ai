@@ -220,9 +220,9 @@ INSERT INTO juhe_business.accounts (
   id, system_account_id, config_revision, dispatch_revision, vendor_code, connection_driver_code,
   protocol_code, protocol_version, name, type, status, credentials_encrypted, schedulable,
   balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, proxy_profile_id,
-  deleted_at, authorization_instance_authorization_id, health_check_model, health_check_endpoint_mode,
+  deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, health_check_endpoint_mode,
   created_at, updated_at
-) VALUES ($1,'w7c-sys',1,1,'gpt','gpt','chat_completions','v1',$1,'api_key','active',$2,1,$3::integer,$4,$5,NULLIF($6,''),NULL,NULL,'','chat_json',$7,$7)
+) VALUES ($1,'w7c-sys',1,1,'gpt','gpt','chat_completions','v1',$1,'api_key','active',$2,1,$3::integer,$4,$5,NULLIF($6,''),NULL,NULL,NULL,'chat_json',$7,$7)
 ON CONFLICT (id) DO UPDATE SET credentials_encrypted=excluded.credentials_encrypted,
   balance_query_enabled=excluded.balance_query_enabled, balance_query_config_json=excluded.balance_query_config_json,
   balance_query_next_refresh_at=excluded.balance_query_next_refresh_at, proxy_profile_id=excluded.proxy_profile_id,

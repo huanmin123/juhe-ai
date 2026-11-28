@@ -17,8 +17,13 @@ trap 'rm -rf "$WORK"' EXIT
 SERVER_DIR="$WORK/opt/juhe-ai"
 REMOTE_COMPOSE_ENV=""
 eval "$(sed -n 's/^ *BACKUP_VERIFY_CMD="/BACKUP_VERIFY_CMD="/p' "$DEPLOY_SH")"
-eval "$(sed -n 's/^ *UPGRADE_CMD="/UPGRADE_CMD="/p' "$DEPLOY_SH")"
+eval "$(sed -n 's/^ *STOP_CMD="/STOP_CMD="/p' "$DEPLOY_SH")"
+# deploy.sh 在 upgrade 命令后按需追加 --manifest-in（CONNECTOR_MANIFEST_NAME 非空）；
+# 本回归只验证基础命令串的 cd/引号链，取第一处定义并预置空 manifest。
+CONNECTOR_MANIFEST_NAME=""
+eval "$(sed -n 's/^ *UPGRADE_CMD="/UPGRADE_CMD="/p' "$DEPLOY_SH" | head -n 1)"
 [ -n "${BACKUP_VERIFY_CMD:-}" ] || { echo "[FAIL] 未从 deploy.sh 抽到 BACKUP_VERIFY_CMD"; exit 1; }
+[ -n "${STOP_CMD:-}" ] || { echo "[FAIL] 未从 deploy.sh 抽到 STOP_CMD"; exit 1; }
 [ -n "${UPGRADE_CMD:-}" ] || { echo "[FAIL] 未从 deploy.sh 抽到 UPGRADE_CMD"; exit 1; }
 
 # ---------- stub 环境 ----------
@@ -50,6 +55,13 @@ case "$1" in
         rm -f "$f"; exit 0 ;;
     esac
     exit 0 ;;
+  compose)
+    # STOP_CMD 回归：DEPLOY_MOCK_FAIL_STOP=1 时模拟 docker compose stop 失败。
+    if [ "${DEPLOY_MOCK_FAIL_STOP:-0}" = "1" ] && [ "$2" = "stop" ]; then
+      echo "mock: compose stop failed" >&2
+      exit 1
+    fi
+    exit 0 ;;
 esac
 exit 0
 STUB
@@ -73,6 +85,15 @@ if (cd "$WORK" && remote "$UPGRADE_CMD" >/dev/null 2>&1); then
 else
   fail "UPGRADE_CMD 执行失败（cd 缺失或引号链断裂）"
 fi
+
+# ---------- 用例 1b：STOP_CMD 的 stop 失败必须传播（pipefail） ----------
+if ! (cd "$WORK" && remote "$STOP_CMD" >/dev/null 2>&1); then
+  fail "STOP_CMD 在 stop 成功时不应返回非零"
+fi
+if (cd "$WORK" && export DEPLOY_MOCK_FAIL_STOP=1 && remote "$STOP_CMD" >/dev/null 2>&1); then
+  fail "stop 失败被 tail 吞掉（缺少 set -o pipefail）"
+fi
+pass "STOP_CMD：docker compose stop 失败经 pipefail 传播为脚本失败"
 
 # ---------- 用例 2：备份旁路无 dump → 校验失败 ----------
 rm -f "$SERVER_DIR"/backup/*.dump 2>/dev/null || true

@@ -43,6 +43,9 @@ var postgresSchemaUsage = []PGStatement{
       cost_breakdown_snapshot_json text,
       model_mapping_applied integer NOT NULL DEFAULT 0,
       model_mapping_source text,
+      model_match_mode text,
+      pricing_status text,
+      pricing_status_reason text,
       source_endpoint_family text,
       upstream_endpoint_family text,
       stream integer NOT NULL DEFAULT 0,
@@ -169,6 +172,23 @@ var postgresSchemaUsage = []PGStatement{
 		SchemaName: "juhe_usage",
 		Source:     "usage-records-stats-consumption-columns",
 		SQL:        `ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS client_ip_stats_aggregated_at text`,
+	},
+	{
+		// 2026-11-26 账户连接器/自由模型名改造：历史行保持 NULL（未知），
+		// 不回填；新写入按计价结果与匹配模式落值。
+		SchemaName: "juhe_usage",
+		Source:     "usage-records-pricing-status-columns",
+		SQL:        `ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS pricing_status text`,
+	},
+	{
+		SchemaName: "juhe_usage",
+		Source:     "usage-records-pricing-status-columns",
+		SQL:        `ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS pricing_status_reason text`,
+	},
+	{
+		SchemaName: "juhe_usage",
+		Source:     "usage-records-pricing-status-columns",
+		SQL:        `ALTER TABLE usage_records ADD COLUMN IF NOT EXISTS model_match_mode text`,
 	},
 	{
 		// 待聚合扫描的部分索引（BUG-0345 根治）：只索引未标记的行，索引大小与

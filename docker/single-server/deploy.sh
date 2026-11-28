@@ -35,7 +35,11 @@
 #
 # 用法：
 #   ./deploy.sh all        发布 gateway + jobs（默认）
-#   ./deploy.sh upgrade    停写窗口升级：build → stop → 备份确认 → upgrade → start
+#   ./deploy.sh upgrade    停写窗口升级：build → revision 37 connector dry-run →
+#                          stop → 备份确认 → upgrade → start。revision 36 库的
+#                          dry-run 若产出阻塞差异，按提示编辑
+#                          data/app/data/account-connector-*.json 后用
+#                          JUHE_AI_DEPLOY_CONNECTOR_MANIFEST=<文件名> 复跑。
 #   ./deploy.sh gateway    只发布 gateway
 #   ./deploy.sh jobs       只发布 jobs
 #   ./deploy.sh maintenance 只发布 maintenance（不 up，等下次 compose run 生效）
@@ -377,10 +381,181 @@ if ! $SSH "$SERVER" "bash -c '$PREFLIGHT_CMD'"; then
 fi
 
 if [ "${UPGRADE_MODE:-0}" = "1" ]; then
-  # ---- upgrade 模式（§11.3）：build → 停写 → 备份确认 → upgrade → 拉起 ----
-  REMOTE_CMD="$REMOTE_CMD && docker compose stop -t 30 gateway jobs 2>&1 | tail -1"
+  # ---- upgrade 模式（§11.3）：build → revision 37 dry-run → 停写 → 备份确认 →
+  #      upgrade → 拉起 ----
+  # build 与停写拆成两步：revision 37 的 account-connector dry-run 必须在停写前、
+  # 用本次新组装的 maintenance 镜像执行（旧镜像没有该子命令），而 build 本身
+  # 不改变运行态。
   if ! $SSH "$SERVER" "bash -c '$REMOTE_CMD'"; then
-    echo "[FAIL] 服务器侧 compose build/停写失败，发布中止（未执行升级，服务状态未变）。" >&2
+    echo "[FAIL] 服务器侧 compose build 失败，发布中止（未停写，服务状态未变）。" >&2
+    exit 1
+  fi
+
+  # -------------------------------------------------------------------------
+  # revision 37 账户连接器迁移：停写窗口前紧贴 dry-run（计划 P6/设计 §13.1）。
+  # -------------------------------------------------------------------------
+  # upgrade 步骤 account-connector-free-model-names（RequiredBeforeStartup）要求
+  # --manifest-in。规则：全新库（无 business schema_state）跳过 dry-run 由
+  # upgrade 按 fresh DDL adopt；库已在 37 则跳过；0<revision<36 必须先以独立
+  # 窗口完成 27-36 并验证到 36（不得与本迁移同窗口叠加）；恰好 36 时执行只读
+  # dry-run 产出 manifest，阻塞差异要求人工逐项决策后经
+  # JUHE_AI_DEPLOY_CONNECTOR_MANIFEST=<data/app/data 下文件名> 复跑。
+  CONNECTOR_MANIFEST_NAME=""
+  SCHEMA_STATE_PRESENT=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc \"select coalesce(to_regclass('juhe_business.schema_state') is not null, false)\"" 2>/dev/null | tr -d '[:space:]' || true)
+  case "$SCHEMA_STATE_PRESENT" in
+    f)
+      # 无账本不等于全新库：pre-ledger 旧形状库、以及单独跑过 --ensure-schema
+      # 的新形状库都没有 schema_state，但前者必须停写前拒绝，后者可直接按
+      # fresh adopt。判据取 revision 37 目标形状的列事实 + 关键约束/触发器
+      # （与 accountconnector 的旧/新形状谓词同向）：旧列仍在、新列缺失或关键
+      # 对象不在，就不是可 adopt 的新形状。数据契约与其余索引/函数不在 SQL 中
+      # 重复判定，由 upgrade 的 Satisfied/Preflight 兜底。
+      BUSINESS_TABLE_COUNT=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc \"select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'juhe_business' and c.relkind in ('r', 'p')\"" 2>/dev/null | tr -d '[:space:]' || true)
+      case "$BUSINESS_TABLE_COUNT" in
+        ''|*[!0-9]*)
+          echo "[FAIL] juhe_business.schema_state 不存在，且无法统计 juhe_business 业务表数量（'${BUSINESS_TABLE_COUNT:-<empty>}'）；未停写。" >&2
+          exit 1
+          ;;
+      esac
+      if [ "$BUSINESS_TABLE_COUNT" -eq 0 ]; then
+        CURRENT_REVISION=0
+        echo "  业务库无 juhe_business.schema_state 且无业务表（全新库）：跳过 account-connector dry-run，upgrade 按 fresh DDL adopt。"
+      else
+        NEW_SHAPE_SQL="select (
+          exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'accounts' and column_name = 'health_check_supported_model_id')
+          and not exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'accounts' and column_name = 'health_check_model')
+          and exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'account_supported_models' and column_name = 'upstream_model')
+          and not exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'account_supported_models' and column_name = 'model_id')
+          and exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'account_entry_mappings' and column_name = 'target_supported_model_id')
+          and not exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'account_entry_mappings' and column_name = 'target_model_id')
+          and not exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'vendors' and column_name = 'default_supported_models_json')
+          and not exists (select 1 from information_schema.columns where table_schema = 'juhe_business' and table_name = 'models' and column_name = 'system_account_id')
+          and to_regclass('juhe_business.account_supported_models_next') is null
+          and to_regclass('juhe_business.account_entry_mappings_next') is null
+          and exists (select 1 from pg_constraint c join pg_class t on t.oid = c.conrelid join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'juhe_business' and c.conname = 'account_supported_models_pkey')
+          and exists (select 1 from pg_constraint c join pg_class t on t.oid = c.conrelid join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'juhe_business' and c.conname = 'account_supported_models_account_upstream_key')
+          and exists (select 1 from pg_constraint c join pg_class t on t.oid = c.conrelid join pg_namespace n on n.oid = t.relnamespace where n.nspname = 'juhe_business' and c.conname = 'account_entry_mappings_source_natural_key')
+          and exists (select 1 from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'juhe_business' and c.relname = 'accounts' and t.tgname = 'accounts_health_check_supported_model_guard')
+          and to_regclass('juhe_business.account_circuit_reconcile_cursors') is not null
+          and to_regclass('juhe_business.account_health_probe_request_outbox') is not null
+          and exists (select 1 from pg_indexes where schemaname = 'juhe_business' and indexname = 'idx_account_health_probe_request_outbox_pending')
+          and not exists (select 1 from pg_indexes where schemaname = 'juhe_business' and indexname = 'account_api_key_runtime_states_account_fingerprint')
+          and (select count(*) from pg_constraint where connamespace = 'juhe_business'::regnamespace and confdeltype = 'r' and conname in ('resource_authorization_grants_grantee_system_account_id_fkey','resource_authorization_grants_grantee_team_id_fkey','resource_authorization_sources_authorization_id_fkey','resource_authorization_sources_source_team_id_fkey','resource_authorizations_grantee_system_account_id_fkey','system_team_members_system_account_id_fkey')) = 6
+        )"
+        NEW_SHAPE_PRESENT=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc \"$NEW_SHAPE_SQL\"" 2>/dev/null | tr -d '[:space:]' || true)
+        case "$NEW_SHAPE_PRESENT" in
+          t)
+            CURRENT_REVISION=0
+            echo "  业务库无 juhe_business.schema_state，但已是 revision 37 目标形状（$BUSINESS_TABLE_COUNT 张表，典型为单独跑过 --ensure-schema）：跳过 account-connector dry-run，upgrade 按 fresh adopt。"
+            ;;
+          f)
+            echo "[FAIL] juhe_business 无 schema_state 且形状落后于 revision 37（pre-ledger/旧形状库，$BUSINESS_TABLE_COUNT 张表），不是全新库；须先人工核对该库实际 revision 并补齐到 36，不能按 fresh adopt。未停写。" >&2
+            exit 1
+            ;;
+          *)
+            echo "[FAIL] 无 schema_state 库的形状探测失败（'${NEW_SHAPE_PRESENT:-<empty>}'）；未停写。" >&2
+            exit 1
+            ;;
+        esac
+      fi
+      ;;
+    t)
+      CURRENT_REVISION=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc 'select schema_revision from juhe_business.schema_state where id = 1'" 2>/dev/null | tr -d '[:space:]' || true)
+      case "$CURRENT_REVISION" in
+        ''|*[!0-9]*)
+          echo "[FAIL] 无法读取当前 schema revision（juhe_business.schema_state 存在但查询失败：'${CURRENT_REVISION:-<empty>}'）；未停写。" >&2
+          exit 1
+          ;;
+      esac
+      ;;
+    *)
+      echo "[FAIL] 无法查询 juhe_business.schema_state 是否存在（juhe-ai-postgres 不可用或 psql 失败：'${SCHEMA_STATE_PRESENT:-<empty>}'）；未停写。" >&2
+      exit 1
+      ;;
+  esac
+  if [ "$CURRENT_REVISION" -ge 37 ]; then
+    echo "  当前 revision $CURRENT_REVISION ≥ 37：revision 37 已应用，跳过 account-connector dry-run。"
+  elif [ "$CURRENT_REVISION" -eq 0 ]; then
+    : # 全新库/ensure-only 新形状：connector dry-run 不适用，upgrade 按 fresh adopt。
+  elif [ "$CURRENT_REVISION" -lt 36 ]; then
+    echo "[FAIL] 当前 revision $CURRENT_REVISION < 36：revision 37 账户连接器迁移要求先以独立窗口完成 revision 27-36 并验证到 36，不得同窗口叠加；未停写。" >&2
+    exit 1
+  else
+    if [ -n "${JUHE_AI_DEPLOY_CONNECTOR_MANIFEST:-}" ]; then
+      CONNECTOR_MANIFEST_NAME="$JUHE_AI_DEPLOY_CONNECTOR_MANIFEST"
+      case "$CONNECTOR_MANIFEST_NAME" in
+        ''|.*|*..*|*[!A-Za-z0-9._-]*)
+          echo "[FAIL] JUHE_AI_DEPLOY_CONNECTOR_MANIFEST 只接受 data/app/data 下的文件名（仅 A-Za-z0-9._-，不以 . 开头、不含 ..）；未停写。" >&2
+          exit 1
+          ;;
+      esac
+      if ! $SSH "$SERVER" "test -s '$SERVER_DIR/data/app/data/$CONNECTOR_MANIFEST_NAME'"; then
+        echo "[FAIL] 指定的 manifest 不存在或为空：$SERVER_DIR/data/app/data/$CONNECTOR_MANIFEST_NAME；未停写。" >&2
+        exit 1
+      fi
+      echo "  复用操作者确认的 manifest：$CONNECTOR_MANIFEST_NAME（upgrade Preflight 会复算差异哈希）"
+    else
+      CONNECTOR_MANIFEST_NAME="account-connector-$(date +%Y%m%d-%H%M%S).json"
+      echo "== revision 37 账户连接器 dry-run（只读，manifest: $CONNECTOR_MANIFEST_NAME）=="
+      CONNECTOR_DRYRUN_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && $REMOTE_COMPOSE_ENV docker compose --profile tool run --rm --no-deps maintenance migrate-account-connector --dry-run --dsn \"\$JUHE_AI_POSTGRES_URL\" --manifest-out \"/app/backend/data/$CONNECTOR_MANIFEST_NAME\""
+      set +e
+      CONNECTOR_DRYRUN_OUT=$($SSH "$SERVER" "bash -c '$CONNECTOR_DRYRUN_CMD'" 2>&1)
+      CONNECTOR_DRYRUN_STATUS=$?
+      set -e
+      if [ "$CONNECTOR_DRYRUN_STATUS" -eq 3 ]; then
+        # exit 3 = 库已不是旧形状（已迁移/fresh 新形状）。典型来源：上次
+        # upgrade 在 Apply 提交后、账本或 schema_state 推进前中断——revision
+        # 仍 36 但形状已新。该情形由 upgrade 的 Satisfied 判定直接 adopt，
+        # 不需要 manifest；硬失败会让文档承诺的「重跑 deploy.sh upgrade 断点
+        # 续跑」永远走不通。
+        # 但 exit 3 只证明形状新，不等于 Satisfied：账本 revision 37 若仍为
+        # running（上次 Apply 提交后 Verify/记账失败），upgrade 会走 Preflight
+        # 且因无 manifest 在停写后失败，而 dry-run 永远只返回 3、产不出
+        # manifest。故只在账本为 none/applied 时按 adopt 继续。
+        CONNECTOR_LEDGER_STATUS=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc \"select coalesce((select status from juhe_business.schema_migrations where revision = 37), 'none')\"" 2>/dev/null | tr -d '[:space:]' || true)
+        case "$CONNECTOR_LEDGER_STATUS" in
+          none|applied)
+            CONNECTOR_MANIFEST_NAME=""
+            printf '%s\n' "$CONNECTOR_DRYRUN_OUT" >&2
+            echo "  dry-run 报告库已是新形状（exit 3，账本 revision 37=${CONNECTOR_LEDGER_STATUS}）：upgrade 将按 Satisfied adopt 该步骤，跳过 manifest。"
+            ;;
+          running)
+            echo "[FAIL] dry-run 报告库已是新形状，但账本 revision 37 仍为 running（上次 Apply 提交后 Verify/记账未收尾）；按 adopt 继续会在停写后因无 manifest 失败。先查 schema_migrations.detail_json 与 accountconnector.Verify 失败项，修复数据契约违规后重跑；未停写。" >&2
+            exit 1
+            ;;
+          *)
+            echo "[FAIL] dry-run 报告库已是新形状，但无法读取 revision 37 账本状态（'${CONNECTOR_LEDGER_STATUS:-<empty>}'）；未停写。" >&2
+            exit 1
+            ;;
+        esac
+      elif [ "$CONNECTOR_DRYRUN_STATUS" -ne 0 ]; then
+        printf '%s\n' "$CONNECTOR_DRYRUN_OUT" >&2
+        echo "[FAIL] account-connector dry-run 失败；未停写、未改动数据。" >&2
+        exit 1
+      else
+        BLOCKING_COUNT=$(printf '%s\n' "$CONNECTOR_DRYRUN_OUT" | sed -n 's/.*"blockingCount": *\([0-9]\{1,\}\).*/\1/p' | head -n 1)
+        if [ -z "$BLOCKING_COUNT" ]; then
+          printf '%s\n' "$CONNECTOR_DRYRUN_OUT" >&2
+          echo "[FAIL] 无法解析 dry-run 输出的 blockingCount；按失败处理，未停写。" >&2
+          exit 1
+        fi
+        if [ "$BLOCKING_COUNT" -ne 0 ]; then
+          echo "[FAIL] dry-run 存在 $BLOCKING_COUNT 条阻塞差异，必须人工逐项决策后才能进入停写窗口；未停写。" >&2
+          echo "       1) 在服务器编辑 $SERVER_DIR/data/app/data/$CONNECTOR_MANIFEST_NAME：把 block 项改为 map_to/set_prefix/add_exact_anchor/discard/keep_existing/replace_target" >&2
+          echo "       2) 重新执行：JUHE_AI_DEPLOY_CONNECTOR_MANIFEST=$CONNECTOR_MANIFEST_NAME ./deploy.sh upgrade" >&2
+          exit 1
+        fi
+        DIFF_HASH=$(printf '%s\n' "$CONNECTOR_DRYRUN_OUT" | sed -n 's/.*"diffHash": *"\(sha256:[0-9a-f]*\)".*/\1/p' | head -n 1)
+        echo "  dry-run 无阻塞差异（diffHash=${DIFF_HASH:-未知}），manifest 已写入 data/app/data/$CONNECTOR_MANIFEST_NAME。"
+      fi
+    fi
+  fi
+
+  # pipefail 必须保留：stop 失败时若只看 tail 退出码会假成功，随后仍以
+  # --stop-write-confirmed 执行 Destructive 迁移，等于对着运行中的 writer 停写。
+  STOP_CMD="set -o pipefail; cd $SERVER_DIR && $REMOTE_COMPOSE_ENV docker compose stop -t 30 gateway jobs 2>&1 | tail -1"
+  if ! $SSH "$SERVER" "bash -c '$STOP_CMD'"; then
+    echo "[FAIL] 服务器侧停写失败，发布中止（未执行升级，gateway/jobs 仍在运行）。" >&2
     exit 1
   fi
 
@@ -410,6 +585,9 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
 
   echo "== 执行 maintenance upgrade（账本编排；失败即中止且不拉起）=="
   UPGRADE_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && $REMOTE_COMPOSE_ENV docker compose --profile tool run --rm maintenance upgrade --dsn \"\$JUHE_AI_POSTGRES_URL\" --secret \"\$JUHE_AI_SECRET\" --stop-write-confirmed --backup-confirmed"
+  if [ -n "$CONNECTOR_MANIFEST_NAME" ]; then
+    UPGRADE_CMD="$UPGRADE_CMD --manifest-in \"/app/backend/data/$CONNECTOR_MANIFEST_NAME\""
+  fi
   if ! $SSH "$SERVER" "bash -c '$UPGRADE_CMD'"; then
     echo "[FAIL] upgrade 失败：gateway/jobs 保持停止。二选一：" >&2
     echo "       ① 重跑本命令前向续跑（账本断点，推荐）：./deploy.sh upgrade" >&2

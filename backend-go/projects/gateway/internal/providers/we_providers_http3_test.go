@@ -56,13 +56,21 @@ func TestWeProvidersCreateModelBranches(t *testing.T) {
 		t.Fatalf("模板缺失: %d %v", code, badTemplate)
 	}
 
-	// 模板存在：普通用户继承模板配置并覆盖模型名（模板目录按当前调用者
-	// 可见性解析）；价格由服务端从模板复制，不算客户端提交价格键。
-	env.login(t, "user1", "user-pass", "user")
+	// 模板存在：管理员继承模板配置并覆盖模型名；价格由服务端从模板复制，
+	// 不算客户端提交价格键（写面管理员限定）。
+	env.login(t, "root", "root-pass", "super_admin")
 	code, tplCreated := env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models",
 		`{"model":"gpt-we-tpl2","configurationTemplateId":"cat-2","supportedApiProtocols":["chat_completions"]}`)
 	if code != http.StatusCreated {
 		t.Fatalf("模板创建: %d %v", code, tplCreated)
+	}
+
+	// 普通用户模板创建被管理员门拒绝。
+	env.login(t, "user1", "user-pass", "user")
+	code, userTpl := env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models",
+		`{"model":"gpt-we-tpl-user","configurationTemplateId":"cat-2","supportedApiProtocols":["chat_completions"]}`)
+	if code != http.StatusForbidden || userTpl["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("普通用户模板创建: %d %v", code, userTpl)
 	}
 
 	// 服务档位价格必须属于支持的服务等级（text 模型 + 未声明 tier）。

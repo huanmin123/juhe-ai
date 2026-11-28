@@ -178,7 +178,7 @@ func TestW14LTestOptionPureArms(t *testing.T) {
 		{Provider: "  ", Model: "m1"},
 		{Provider: "p1", Model: ""},
 		{Provider: "p1", Model: "gpt-4o", Scope: catalogScopeBuiltIn, ReleaseDate: "2026-01-01"},
-		{Provider: "p2", Model: "gpt-4o", Scope: catalogScopePersonal, ReleaseDate: "2026-02-01T00:00:00Z"},
+		{Provider: "p2", Model: "gpt-4o", Scope: catalogScopeGlobal, ReleaseDate: "2026-02-01T00:00:00Z"},
 		{Provider: "p3", Model: "zzz", Scope: catalogScopeGlobal},
 	}
 	merged := mergeTestOptionRows(rows, ManualTestOptionsQuery{Keyword: "gpt", SelectedIDs: []string{"zzz"}, Limit: 5})

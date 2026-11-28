@@ -14,6 +14,10 @@ import { rememberPrincipalSelection } from '@/shared/principalLabelCache'
 import type { AccountBalanceSnapshot, AccountListItem, AccountListResult, AccountMutationResult, AccountSummary, ProviderDefinition } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
+import {
+  enrichProviderDefinitionsWithConnectors,
+  resetAccountConnectorCatalogCache
+} from './accountConnectorProviderDefinitions'
 import type { AccountFilters } from './accountFormTypes'
 import { ACCOUNT_PAGE_SIZE } from './accountOptions'
 import { accountStatusFilterQuery, countActiveAccountFilters } from './accountListFilters'
@@ -73,6 +77,10 @@ export function useAccountListData(options: UseAccountListDataOptions) {
   rememberGroupSelection(initialPageState.filters.group)
   rememberPrincipalSelection(initialPageState.filters.systemAccount)
   const providers = ref<ProviderDefinition[]>([])
+  // connector-options 投影装载态（P5c2）：唯一来源是 registry 投影，失败不回落
+  // 本地常量；页面必须能观察 loading/error 并重试。
+  const connectorCatalogLoading = ref(false)
+  const connectorCatalogError = ref<unknown>(undefined)
   const providerDefinitions = ref<ProviderDefinition[]>([])
   const providerDefinitionsLoading = ref(false)
   const providerDefinitionsLoaded = ref(false)
@@ -358,6 +366,10 @@ export function useAccountListData(options: UseAccountListDataOptions) {
       providers.value = []
       accountOptionsLoaded.value = false
       accountOptionsScopeKey.value = ''
+      // 作用域切换：投影状态随 providers 一起作废，避免旧 scope 的错误/加载态
+      // 残留到新 scope。
+      connectorCatalogError.value = undefined
+      connectorCatalogLoading.value = false
     }
 
     const requestId = ++accountOptionsRequestId
@@ -365,11 +377,10 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     const request = (async () => {
       let providerApplied = false
       try {
+        let nextProviders: ProviderDefinition[] | undefined
         await loadProviderOptionsResource({
-          apply: (nextProviders) => {
-            if (!isCurrentAccountOptionsRequest(requestId, scopeKey)) return
-            providers.value = nextProviders
-            providerApplied = true
+          apply: (options) => {
+            nextProviders = options
           },
           force,
           includeDefinitions: false,
@@ -378,10 +389,39 @@ export function useAccountListData(options: UseAccountListDataOptions) {
           systemAccountId
         })
         if (!isCurrentAccountOptionsRequest(requestId, scopeKey)) return
+        if (!nextProviders) {
+          accountOptionsLoaded.value = false
+          accountOptionsScopeKey.value = ''
+          return
+        }
+        providerApplied = true
+        // 投影装配（P5c2）：身份清单拿到后再 enrich，装配成功才写入 providers。
+        connectorCatalogLoading.value = true
+        try {
+          const enriched = await enrichProviderDefinitionsWithConnectors(nextProviders)
+          if (!isCurrentAccountOptionsRequest(requestId, scopeKey)) return
+          providers.value = enriched
+          connectorCatalogError.value = undefined
+        } catch (error) {
+          if (!isCurrentAccountOptionsRequest(requestId, scopeKey)) return
+          console.error(error)
+          connectorCatalogError.value = error
+          // 失败不得当作空投影清空已有档案：已装配过的 providers 保留；否则
+          // 保留 identity-only 清单（筛选/展示可用，创建/编辑由页面错误态阻止）。
+          if (!providers.value.some((provider) => provider.protocolProfiles.length > 0)) {
+            providers.value = nextProviders
+          }
+        } finally {
+          if (isCurrentAccountOptionsRequest(requestId, scopeKey)) connectorCatalogLoading.value = false
+        }
         accountOptionsLoaded.value = providerApplied
         accountOptionsScopeKey.value = providerApplied ? scopeKey : ''
       } catch (error) {
         if (!isCurrentAccountOptionsRequest(requestId, scopeKey)) return
+        // provider options 失败同样让表单不可用：置可观察错误态，创建/编辑入口
+        // 据此阻止打开空档案表单，页面重试按钮重新走完整装载。
+        console.error(error)
+        connectorCatalogError.value = error
         throw error
       }
     })().finally(() => {
@@ -391,6 +431,54 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     })
     accountOptionsInFlight.set(scopeKey, { requestId, promise: request })
     return request
+  }
+
+  /**
+   * 确保 connector-options 投影已装配（P5c2）：创建/编辑入口在打开表单前调用。
+   * 保持供应商 options 的按需加载语义——只有用户触发表单动作才发请求。已有
+   * 失败态时不自动重试（由页面重试按钮驱动），避免每次点击都打网络。
+   */
+  async function ensureConnectorCatalog(): Promise<void> {
+    if (providers.value.some((provider) => provider.protocolProfiles.length > 0)) return
+    if (connectorCatalogError.value) return
+    const systemAccountId = options.isManagementView.value
+      ? accountScopeParams.value?.systemAccountId
+      : undefined
+    // loadAccountOptions 自带 scope 与 in-flight 去重：装载进行中时复用同一
+    // promise，调用方 await 到真正完成（不留「loading 中立即返回」的假就绪）。
+    // 错误态与竞态保护同样由它统一承担（含过期请求不写回）。
+    await loadAccountOptions(systemAccountId, false).catch(() => undefined)
+  }
+
+  /**
+   * 页面错误态重试（P5c2）：投影失败后重新装配当前 providers；options 本身
+   * 未取得时走完整装载（options + enrich）。成功后更新 providers 并清除错误。
+   */
+  async function retryConnectorCatalog(): Promise<void> {
+    const scopeKey = currentAccountProviderScopeKey()
+    connectorCatalogError.value = undefined
+    if (!providers.value.length) {
+      const systemAccountId = options.isManagementView.value
+        ? accountScopeParams.value?.systemAccountId
+        : undefined
+      await loadAccountOptions(systemAccountId, true).catch((error) => {
+        // 失败已由 loadAccountOptions 置错误态（含代次判断），这里只保留日志。
+        console.error(error)
+      })
+      return
+    }
+    connectorCatalogLoading.value = true
+    try {
+      const enriched = await enrichProviderDefinitionsWithConnectors(providers.value)
+      if (scopeKey !== currentAccountProviderScopeKey()) return
+      providers.value = enriched
+    } catch (error) {
+      if (scopeKey !== currentAccountProviderScopeKey()) return
+      console.error(error)
+      connectorCatalogError.value = error
+    } finally {
+      if (scopeKey === currentAccountProviderScopeKey()) connectorCatalogLoading.value = false
+    }
   }
 
   async function ensureProviderDefinition(
@@ -523,6 +611,11 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     accountOptionsLoaded.value = false
     accountOptionsScopeKey.value = ''
     providerOptionsLoading.value = false
+    // 身份切换：投影缓存可能反映上一身份的权限/租户事实，一并清除并等待
+    // 下次表单动作重新装载。
+    resetAccountConnectorCatalogCache()
+    connectorCatalogLoading.value = false
+    connectorCatalogError.value = undefined
     providerDefinitions.value = []
     providerDefinitionsRequestId += 1
     providerDefinitionsInFlight.clear()
@@ -558,6 +651,10 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     accountTablePagination,
     systemAccountOptionsLoading,
     providerOptionsLoading,
+    connectorCatalogLoading,
+    connectorCatalogError,
+    retryConnectorCatalog,
+    ensureConnectorCatalog,
     handleSystemAccountOptionsDropdown,
     handleSystemAccountOptionsSearch,
     loadMoreMobileAccounts,

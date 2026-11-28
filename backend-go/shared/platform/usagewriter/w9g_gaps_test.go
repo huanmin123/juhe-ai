@@ -586,12 +586,14 @@ type w9gFakeCatalog struct {
 	snapshot *CostBreakdown
 }
 
-func (c *w9gFakeCatalog) ResolvePricingModel(context.Context, string, string, string, string) string {
-	return c.model
-}
-
-func (c *w9gFakeCatalog) BuildBreakdown(context.Context, string, string, string, string, UsageRecordInput) *CostBreakdown {
-	return c.snapshot
+func (c *w9gFakeCatalog) ResolvePricing(ctx context.Context, providerCode string, systemAccountID string, upstreamModel string, requestedModel string, serviceTier string, input UsageRecordInput) PricingFacts {
+	status := "exact"
+	reason := ""
+	if c.model == "" {
+		status = "unpriced"
+		reason = "no_candidate"
+	}
+	return PricingFacts{PricingModel: c.model, PricingStatus: status, PricingStatusReason: reason, Breakdown: c.snapshot}
 }
 
 func TestW9GFreezePricingEdges(t *testing.T) {

@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 // maxProviderDefinitions mirrors the slice limit in the archived provider
@@ -187,8 +189,22 @@ type ProviderOption struct {
 
 // vendorRowColumns is the shared vendors projection for the list/definitions
 // reads (name ASC, code ASC, bounded by maxProviderDefinitions like the
-// archived provider list).
-const vendorRowColumns = `id, code, name, description, enabled, default_supported_models_json`
+// archived provider list). default_supported_models_json 已随 revision 37 删列
+// （P2b2 registry 默认名收编）：DefaultSupportedModels 投影改由 contracts
+// registry 的 connector × domain（chat）默认 exact 具体名承载
+// （connectorVendorDefaultModels），vendor 行不再携带清单。
+const vendorRowColumns = `id, code, name, description, enabled`
+
+// connectorVendorDefaultModels 是 vendor 级 defaultSupportedModels 投影：取
+// registry chat 域该 vendor 的默认 exact 具体名；no_default 组合返回空数组
+// （wire 恒数组，与旧 parseJSONArray 缺省形状一致）。
+func connectorVendorDefaultModels(vendorCode string) []string {
+	names, ok := contracts.ConnectorDefaultExactModelNames(vendorCode, contracts.DomainChat)
+	if !ok {
+		return []string{}
+	}
+	return names
+}
 
 // ListCatalogListItems serves the GET /list rows over vendors（旧 providers 行
 // 经 protocol profile lateral 的协议字段随表退役，恒渲染空形状）.
@@ -223,17 +239,16 @@ func (s *Store) ListCatalogListItems(ctx context.Context) ([]ProviderListItem, e
 
 func scanVendorListItem(scan func(...any) error) (ProviderListItem, error) {
 	var (
-		item                   ProviderListItem
-		enabled                int
-		description            sql.NullString
-		defaultSupportedModels sql.NullString
+		item        ProviderListItem
+		enabled     int
+		description sql.NullString
 	)
-	if err := scan(&item.ID, &item.Code, &item.Name, &description, &enabled, &defaultSupportedModels); err != nil {
+	if err := scan(&item.ID, &item.Code, &item.Name, &description, &enabled); err != nil {
 		return ProviderListItem{}, err
 	}
 	item.Enabled = enabled == 1
 	item.Description = nullPtrString(description)
-	item.DefaultSupportedModels = parseJSONArray(defaultSupportedModels)
+	item.DefaultSupportedModels = connectorVendorDefaultModels(item.Code)
 	item.AccountTypes = []string{}
 	item.Capabilities = []string{}
 	item.PeakWindows = peakWindowsForProvider(item.Code)
@@ -314,17 +329,16 @@ func (s *Store) FindDefinition(ctx context.Context, code string) (*ProviderDefin
 
 func scanVendorDefinition(scan func(...any) error) (ProviderDefinition, error) {
 	var (
-		definition             ProviderDefinition
-		enabled                int
-		description            sql.NullString
-		defaultSupportedModels sql.NullString
+		definition  ProviderDefinition
+		enabled     int
+		description sql.NullString
 	)
-	if err := scan(&definition.ID, &definition.Code, &definition.Name, &description, &enabled, &defaultSupportedModels); err != nil {
+	if err := scan(&definition.ID, &definition.Code, &definition.Name, &description, &enabled); err != nil {
 		return ProviderDefinition{}, err
 	}
 	definition.Enabled = enabled == 1
 	definition.Description = nullPtrString(description)
-	definition.DefaultSupportedModels = parseJSONArray(defaultSupportedModels)
+	definition.DefaultSupportedModels = connectorVendorDefaultModels(definition.Code)
 	definition.AccountTypes = []string{}
 	definition.Capabilities = []string{}
 	definition.PeakWindows = peakWindowsForProvider(definition.Code)

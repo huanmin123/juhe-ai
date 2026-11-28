@@ -388,6 +388,7 @@ func TestW13CNormalRouteDuplicateProviderCodes(t *testing.T) {
 	cache.accounts["g1"] = []UpstreamAccount{{ID: "a1", ProviderCode: "gpt"}}
 	cache.accounts["g2"] = []UpstreamAccount{{ID: "a2", ProviderCode: "gpt"}}
 	service := NewNormalModelRouteService(cache, PassthroughCapabilityFilter{})
+	service.SetDeclarationVisibility(&staticDeclarationVisibility{declared: true})
 	request := RequestView{Method: http.MethodPost, OriginalURL: "/v1/chat/completions", BodyModel: "gpt-4o"}
 	recorder := httptest.NewRecorder()
 	_ = recorder

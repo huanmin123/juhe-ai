@@ -60,10 +60,12 @@ type CloneContext struct {
 	SuperPriorityEnabled    bool         `json:"superPriorityEnabled"`
 	FallbackEnabled         bool         `json:"fallbackEnabled"`
 	ClientCompatibility     string       `json:"clientCompatibility"`
-	SupportedModels         []string     `json:"supportedModels"`
-	Tags                    []TagSummary `json:"tags"`
-	HealthCheckModel        string       `json:"healthCheckModel"`
-	HealthCheckEndpointMode string       `json:"healthCheckEndpointMode"`
+	// SupportedModels 是源账户支持项集合（自定义模型与模型映射设计 §11.2 克隆
+	// 预填形状：{model, matchMode} 对象数组，前端经创建载荷原样回传）。
+	SupportedModels         []accountscore.SupportedModelInput `json:"supportedModels"`
+	Tags                    []TagSummary                       `json:"tags"`
+	HealthCheckModel        string                             `json:"healthCheckModel"`
+	HealthCheckEndpointMode string                             `json:"healthCheckEndpointMode"`
 	// ConnectionPresetCode 回显健康检查连接的 preset（DR-40）：providerProtocolProfileId
 	// 由探针表反查，媒体 preset（ark/openspeech/minimax/qwen）不在表内会得到空串；
 	// 前端用本字段经共享反查表补齐供应商身份，避免克隆媒体账户回落供应商默认档案。
@@ -220,7 +222,12 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 			COALESCE(accounts.oauth_type, '') AS oauth_type, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
-			'' AS client_compatibility, accounts.health_check_model, accounts.health_check_endpoint_mode,
+			'' AS client_compatibility,
+			COALESCE((SELECT check_model.upstream_model
+				FROM `+s.table("account_supported_models")+` check_model
+				WHERE check_model.account_id = accounts.id
+					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
+			accounts.health_check_endpoint_mode,
 			accounts.proxy_profile_id, accounts.proxy_pool_id,
 			clone_pools.name AS proxy_pool_name,
 			accounts.availability_schedule_json, accounts.account_expires_at,
@@ -272,34 +279,28 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		return nil, false, &CloneInteractionForbiddenError{Message: "授权实例不能克隆"}
 	}
 
-	// Relations: models, tags and mappings in the Node UNION ordering.
-	// 映射行走 account_entry_mappings 目标形态（B4 W2，设计 §5.1）：upstream
-	// 名经 target_model_id JOIN models.upstream_model 解析、target 家族即
-	// target_endpoint_family、目标连接只携带账户内自然键 preset code（§8：
-	// 连接 ID 永不出库）。克隆语义：读出的映射行属于源账户——克隆体写入时由
-	// replaceAccountModelMappings 按「克隆体自身的同 preset enabled 连接」
-	// 重新解析（§8 preset 是账户内自然键，连接行不跨账户引用）；克隆体尚未
-	// 建立同名连接时按 mapping_target_unsupported 显式拒绝，不做跨账户直连
-	// 回填的兼容层。
+	// Relations: supported items, tags and mappings in the Node UNION ordering.
+	// v27 形态（自定义模型与模型映射设计 §5/§6/§11）：支持项携带 {model,
+	// matchMode}；映射行走 account_entry_mappings——target_supported_model_id
+	// 经支持项 JOIN 反解名字（目标连接是账户唯一启用连接，不再投影）。克隆
+	// 语义：读出的支持项/映射行属于源账户——克隆体写入时映射目标按克隆体
+	// 自身最终支持项集合重新解析（validateAndResolveModelMappings）。
 	relationRows, err := s.db.QueryContext(ctx, s.bind(`SELECT 'mapping' AS relation_kind,
 			account_entry_mappings.source_model AS value_a,
 			account_entry_mappings.source_endpoint_family AS value_b,
-			models.upstream_model AS value_c,
+			account_supported_models.upstream_model AS value_c,
 			account_entry_mappings.target_endpoint_family AS value_d,
 			account_entry_mappings.enabled AS enabled,
-			account_connections.connection_preset_code AS value_e
+			account_entry_mappings.source_match_mode AS value_e
 		FROM `+s.table("account_entry_mappings")+` account_entry_mappings
-		INNER JOIN `+s.table("account_connections")+` account_connections
-			ON account_connections.id = account_entry_mappings.target_connection_id
-		INNER JOIN `+s.table("models")+` models
-			ON models.id = account_entry_mappings.target_model_id
+		INNER JOIN `+s.table("account_supported_models")+` account_supported_models
+			ON account_supported_models.account_id = account_entry_mappings.account_id
+			AND account_supported_models.id = account_entry_mappings.target_supported_model_id
 		WHERE account_entry_mappings.account_id = ?
 		UNION ALL
-		SELECT 'model' AS relation_kind, models.upstream_model AS value_a,
-			NULL AS value_b, NULL AS value_c, NULL AS value_d, NULL AS enabled, NULL AS value_e
+		SELECT 'model' AS relation_kind, account_supported_models.upstream_model AS value_a,
+			account_supported_models.match_mode AS value_b, NULL AS value_c, NULL AS value_d, NULL AS enabled, NULL AS value_e
 		FROM `+s.table("account_supported_models")+` account_supported_models
-		INNER JOIN `+s.table("models")+` models
-			ON models.id = account_supported_models.model_id
 		WHERE account_supported_models.account_id = ?
 		UNION ALL
 		SELECT 'tag' AS relation_kind, account_tags.id AS value_a, account_tags.name AS value_b,
@@ -314,7 +315,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 	if err != nil {
 		return nil, false, err
 	}
-	models := []string{}
+	models := []accountscore.SupportedModelInput{}
 	tags := []TagSummary{}
 	mappings := []ModelMapping{}
 	for relationRows.Next() {
@@ -327,17 +328,25 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		}
 		switch kind {
 		case "model":
-			models = append(models, valueA)
+			matchMode := valueB.String
+			if strings.TrimSpace(matchMode) == "" {
+				matchMode = accountscore.SupportMatchModeExact
+			}
+			models = append(models, accountscore.SupportedModelInput{Model: valueA, MatchMode: matchMode})
 		case "tag":
 			tags = append(tags, TagSummary{ID: valueA, Name: valueB.String})
 		case "mapping":
+			sourceMatchMode := valueE.String
+			if strings.TrimSpace(sourceMatchMode) == "" {
+				sourceMatchMode = accountscore.SupportMatchModeExact
+			}
 			mappings = append(mappings, ModelMapping{
-				SourceModel:                valueA,
-				SourceEndpointFamily:       valueB.String,
-				UpstreamModel:              valueC.String,
-				UpstreamEndpointFamily:     valueD.String,
-				TargetConnectionPresetCode: valueE.String,
-				Enabled:                    boolPtr(enabled.Int64 == 1),
+				SourceModel:          valueA,
+				SourceMatchMode:      sourceMatchMode,
+				SourceEndpointFamily: valueB.String,
+				TargetSupportedModel: valueC.String,
+				TargetEndpointFamily: valueD.String,
+				Enabled:              boolPtr(enabled.Int64 == 1),
 			})
 		}
 	}

@@ -9,19 +9,21 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
 func w14bSeedCreateProvider(t *testing.T, env *testEnv) {
 	t.Helper()
 	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-w14b-dis', 'w14bdis', '停用供应商', 0, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-w14b-dis', 'w14bdis', '停用供应商', 0, ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
 		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
 		VALUES ('profile-w14b-dis', 'w14bdis', '停用档案', 0, 'openai', 'v1', 'https://x/v1',
 		'gpt-4o-mini', '["api_key"]', '[]', ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-w14b-live', 'w14blive', '启用供应商', 1, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-w14b-live', 'w14blive', '启用供应商', 1, ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
 		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
 		VALUES ('profile-w14b-live-dis', 'w14blive', '启用供应商停用档案', 0, 'openai', 'v1', 'https://x/v1',
@@ -35,8 +37,11 @@ func w14bValidCreateInput() CreateInput {
 	return CreateInput{
 		ProviderCode: "gpt", ProviderProtocolProfileID: openAICompatibleProfileID,
 		Name: "w14b-create", AccountType: "api_key",
-		Credentials:     Credentials{"api_key": "sk-w14b-create-123", "base_url": "https://api.openai.com/v1"},
-		SupportedModels: []string{"gpt-4o-mini"},
+		Credentials: Credentials{"api_key": "sk-w14b-create-123", "base_url": "https://api.openai.com/v1"},
+		// v27 支持项对象数组（§11.5）：Create 的 SupportedModelItems 是支持项载体。
+		SupportedModelItems: []accountscore.SupportedModelInput{
+			{Model: "gpt-4o-mini", MatchMode: accountscore.SupportMatchModeExact},
+		},
 		// B1 断点批（设计 §8）：连接集合与健康检查三件套显式提交。
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
@@ -130,15 +135,24 @@ func TestW14BCreateValidationArms(t *testing.T) {
 
 	// 支持模型为空 / 检查模型不在支持集合。
 	emptyModels := valid
-	emptyModels.SupportedModels = nil
+	emptyModels.SupportedModelItems = nil
 	if _, err := env.store.Create(ctx, emptyModels, scope); err == nil || !strings.Contains(err.Error(), "支持模型") {
 		t.Fatalf("空支持模型应拒绝：%v", err)
 	}
+	// v27 派生契约（自定义模型与模型映射设计 §5.4）：检查模型空提交按最终
+	// exact 支持项派生（首个 exact），创建放行并落引用。
 	emptyHealth := ""
 	healthInput := valid
 	healthInput.HealthCheckModel = &emptyHealth
-	if _, err := env.store.Create(ctx, healthInput, scope); err == nil || !strings.Contains(err.Error(), "检查模型不能为空") {
-		t.Fatalf("空检查模型应拒绝：%v", err)
+	healthInput.Name = "w14b-create-derived-health"
+	derived, err := env.store.Create(ctx, healthInput, scope)
+	if err != nil {
+		t.Fatalf("空检查模型应按首个 exact 支持项派生放行：%v", err)
+	}
+	if got := env.queryCell(t, `SELECT sm.upstream_model FROM accounts a
+		INNER JOIN account_supported_models sm ON sm.account_id = a.id AND sm.id = a.health_check_supported_model_id
+		WHERE a.id = ?`, derived.ID); got != "gpt-4o-mini" {
+		t.Fatalf("派生检查模型应为首项 gpt-4o-mini：%v", got)
 	}
 	otherHealth := "gpt-not-in-list"
 	healthInput.HealthCheckModel = &otherHealth
@@ -248,7 +262,9 @@ func TestW14BExportAccountsArms(t *testing.T) {
 		VALUES ('grp-w14b-exp', ?, 'w14b-exp-group', ?, ?)`, adminID, now, now)
 	// 授权实例账户（导出应跳过）+ 损坏密文账户。
 	env.seedAccount(t, "acc-w14b-exp-inst", adminID, "w14b-exp-inst", "active")
-	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-w14b' WHERE id = 'acc-w14b-exp-inst'`)
+	// v27 守卫触发器：实例检查模型引用必须为 NULL（夹具无外键，种子引用清空）。
+	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-w14b',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w14b-exp-inst'`)
 	env.seedAccount(t, "acc-w14b-exp-bad", adminID, "w14b-exp-bad", "active")
 	env.exec(t, `UPDATE accounts SET credentials_encrypted = 'corrupted-w14b' WHERE id = 'acc-w14b-exp-bad'`)
 

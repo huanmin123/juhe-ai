@@ -82,13 +82,20 @@ func (s *Store) loadPrincipalMap(ctx context.Context, accountIDs []string) (map[
 	return result, rows.Err()
 }
 
-// loadGranteeSourceTeamMap 反查直连窗口行的来源团队：用户明细页无筛选读的是
-// 直连日表行（team_filter_id=''），该键不含团队维度，团队名按授权行当前
-// effective_source 投影（个人来源授权无团队，保持为空）。resource_authorizations
-// 以 (resource_type, resource_id, grantee_system_account_id) 全列唯一，每个
+// authzSourceInfo 是授权行当前生效来源的投影（effective_source_type 与来源
+// 团队）：用户明细页用它区分「团队授权成员使用」与「直接授权给个人」。
+type authzSourceInfo struct {
+	sourceType string
+	teamID     string
+}
+
+// loadGranteeSourceMap 反查直连窗口行的授权当前来源：用户明细页无筛选读的是
+// 直连日表行（team_filter_id=''），该键不含团队与来源维度，来源按授权行当前
+// effective_source 投影（授权行缺失时保持零值）。resource_authorizations 以
+// (resource_type, resource_id, grantee_system_account_id) 全列唯一，每个
 // 三元组至多命中一行。
-func (s *Store) loadGranteeSourceTeamMap(ctx context.Context, rows []usageWindowRow) (map[string]string, error) {
-	result := map[string]string{}
+func (s *Store) loadGranteeSourceMap(ctx context.Context, rows []usageWindowRow) (map[string]authzSourceInfo, error) {
+	result := map[string]authzSourceInfo{}
 	type granteeResource struct {
 		grantee, resourceType, resourceID string
 	}
@@ -113,21 +120,21 @@ func (s *Store) loadGranteeSourceTeamMap(ctx context.Context, rows []usageWindow
 	for _, key := range keys {
 		args = append(args, key.grantee, key.resourceType, key.resourceID)
 	}
-	query := `SELECT grantee_system_account_id, resource_type, resource_id, COALESCE(effective_source_team_id, '')
+	query := `SELECT grantee_system_account_id, resource_type, resource_id,
+			COALESCE(effective_source_type, ''), COALESCE(effective_source_team_id, '')
 		FROM ` + s.table("resource_authorizations") + `
-		WHERE effective_source_type = 'team' AND effective_source_team_id <> ''
-			AND (grantee_system_account_id, resource_type, resource_id) IN (` + tuples + `)`
+		WHERE (grantee_system_account_id, resource_type, resource_id) IN (` + tuples + `)`
 	dbRows, err := s.db.QueryContext(ctx, s.bind(query), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer dbRows.Close()
 	for dbRows.Next() {
-		var grantee, resourceType, resourceID, teamID string
-		if err := dbRows.Scan(&grantee, &resourceType, &resourceID, &teamID); err != nil {
+		var grantee, resourceType, resourceID, sourceType, teamID string
+		if err := dbRows.Scan(&grantee, &resourceType, &resourceID, &sourceType, &teamID); err != nil {
 			return nil, err
 		}
-		result[grantee+":"+resourceType+":"+resourceID] = teamID
+		result[grantee+":"+resourceType+":"+resourceID] = authzSourceInfo{sourceType: sourceType, teamID: teamID}
 	}
 	return result, dbRows.Err()
 }

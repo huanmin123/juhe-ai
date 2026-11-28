@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -143,7 +144,9 @@ func isGeminiStreamGenerateContentRequestPath(req *gatewaypreauth.GatewayRequest
 
 // chainBridgeResponseMappingOf resolves the account mapping for the request
 // through the same resolver the request side uses（协议等价映射 + Gemini
-// Code Assist 响应解包共用）。
+// Code Assist 响应解包共用）。实现收敛到 §6.4 解析的共享投影
+// （openAIModelResolutionAccountOf）：精确直连优先于映射，prefix 映射产物
+// UpstreamModel 已是替换后的具体出站名。
 func chainBridgeResponseMappingOf(req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate) *gatewayproto.ResolvedModelMapping {
 	requestedModel := ""
 	if model, ok := gatewaypreauth.RequestModel(req); ok {
@@ -152,40 +155,29 @@ func chainBridgeResponseMappingOf(req *gatewaypreauth.GatewayRequest, account ga
 	if requestedModel == "" {
 		return nil
 	}
-	mappings := make([]gatewayopenai.AccountModelMapping, 0, len(account.ModelMappings))
-	for _, mapping := range account.ModelMappings {
-		enabled := mapping.Enabled
-		runtimeSource := ""
-		if mapping.RuntimeSource != nil {
-			runtimeSource = *mapping.RuntimeSource
-		}
-		runtimeRouteRuleID := ""
-		if mapping.RuntimeRouteRuleID != nil {
-			runtimeRouteRuleID = *mapping.RuntimeRouteRuleID
-		}
-		mappings = append(mappings, gatewayopenai.AccountModelMapping{
-			SourceModel:            mapping.SourceModel,
-			SourceEndpointFamily:   mapping.SourceEndpointFamily,
-			UpstreamModel:          mapping.UpstreamModel,
-			UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
-			Enabled:                &enabled,
-			RuntimeSource:          runtimeSource,
-			RuntimeRouteRuleID:     runtimeRouteRuleID,
-		})
-	}
-	runtimeAccount := &gatewayopenai.RuntimeAccount{
-		ModelMappings: mappings,
-	}
-	resolved := gatewayopenai.ResolveAccountModelMapping(runtimeAccount, requestedModel, requestMappingSourceFamilyOf(req))
-	if resolved == nil {
+	resolution := gatewayopenai.ResolveAccountModel(openAIModelResolutionAccountOf(account), requestedModel, requestMappingSourceFamilyOf(req))
+	if resolution == nil || resolution.MatchKind != accountmodel.MatchKindMapping {
 		return nil
 	}
-	return &gatewayproto.ResolvedModelMapping{
-		SourceModel:            resolved.SourceModel,
-		SourceEndpointFamily:   resolved.SourceEndpointFamily,
-		UpstreamModel:          resolved.UpstreamModel,
-		UpstreamEndpointFamily: resolved.UpstreamEndpointFamily,
-		RuntimeSource:          resolved.RuntimeSource,
-		RuntimeRouteRuleID:     resolved.RuntimeRouteRuleID,
+	result := &gatewayproto.ResolvedModelMapping{
+		SourceModel:            openAIModelMappingSourceOf(account, resolution.MappingIndex),
+		SourceMatchMode:        resolution.SourceMatchMode,
+		SourceEndpointFamily:   resolution.SourceEndpointFamily,
+		UpstreamModel:          resolution.OutboundModel,
+		MatchMode:              resolution.MatchMode,
+		TargetMatchMode:        resolution.TargetMatchMode,
+		UpstreamEndpointFamily: resolution.TargetEndpointFamily,
 	}
+	// 运行时来源/路由规则是映射行的写入时元数据，共享解析产物只回传
+	// MappingIndex；此处按下标解引用，保持响应桥接审计字段与请求侧一致。
+	if resolution.MappingIndex >= 0 && resolution.MappingIndex < len(account.ModelMappings) {
+		mapping := account.ModelMappings[resolution.MappingIndex]
+		if mapping.RuntimeSource != nil {
+			result.RuntimeSource = *mapping.RuntimeSource
+		}
+		if mapping.RuntimeRouteRuleID != nil {
+			result.RuntimeRouteRuleID = *mapping.RuntimeRouteRuleID
+		}
+	}
+	return result
 }

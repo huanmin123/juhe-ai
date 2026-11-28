@@ -17,14 +17,14 @@ import (
 )
 
 func TestChainCatalogScopePriority(t *testing.T) {
-	if got := chainCatalogScopePriority("personal"); got != 3 {
-		t.Fatalf("personal = %d", got)
-	}
 	if got := chainCatalogScopePriority("global"); got != 2 {
 		t.Fatalf("global = %d", got)
 	}
 	if got := chainCatalogScopePriority("built_in"); got != 1 {
 		t.Fatalf("built_in = %d", got)
+	}
+	if got := chainCatalogScopePriority("other"); got != 1 {
+		t.Fatalf("other = %d", got)
 	}
 }
 
@@ -223,10 +223,10 @@ func ptrString(v string) *string { return &v }
 
 func TestChainMergeCatalogItemsIdentityAndEmpty(t *testing.T) {
 	items := []gatewayruntimecache.ProviderModelCatalogItem{
-		{ProviderCode: "a", Model: "  ", Scope: "global"},   // 空 model 直接跳过（388 臂）
-		{ProviderCode: "A", Model: "m1", Scope: "global"},   // 身份键 a/m1
+		{ProviderCode: "a", Model: "  ", Scope: "global"},  // 空 model 直接跳过（388 臂）
+		{ProviderCode: "A", Model: "m1", Scope: "built_in"}, // 身份键 a/m1
 		{ProviderCode: "b", Model: "m1", Scope: "global"},   // 身份键 b/m1（hybrid 身份保真，392 臂）
-		{ProviderCode: "a", Model: "m1", Scope: "personal"}, // 同键高优先级替换
+		{ProviderCode: "a", Model: "m1", Scope: "global"},   // 同键更高优先级替换
 	}
 	merged := chainMergeCatalogItems(items, true)
 	if len(merged) != 2 {
@@ -236,8 +236,8 @@ func TestChainMergeCatalogItemsIdentityAndEmpty(t *testing.T) {
 	for _, item := range merged {
 		byProvider[item.ProviderCode] = item
 	}
-	// 同一归一化键 a/m1：personal 后到且优先级更高 → 替换原行（原行 ProviderCode "A" 被覆盖）。
-	if got, ok := byProvider["a"]; !ok || got.Scope != "personal" {
+	// 同一归一化键 a/m1：global 后到且优先级更高 → 替换原 builtin 行。
+	if got, ok := byProvider["a"]; !ok || got.Scope != "global" {
 		t.Fatalf("高优先级必须替换同键行: %#v", byProvider)
 	}
 	if _, ok := byProvider["b"]; !ok {
@@ -251,12 +251,12 @@ func TestChainMergeCatalogItemsIdentityAndEmpty(t *testing.T) {
 	if len(plain) != 1 || plain[0].ProviderCode != "b" {
 		t.Fatalf("非身份合并 = %#v", plain)
 	}
-	// 低优先级后到不得替换（personal 先、global 后）。
+	// 低优先级后到不得替换（global 先、builtin 后）。
 	skip := chainMergeCatalogItems([]gatewayruntimecache.ProviderModelCatalogItem{
-		{ProviderCode: "a", Model: "m3", Scope: "personal"},
-		{ProviderCode: "b", Model: "m3", Scope: "global"},
+		{ProviderCode: "a", Model: "m3", Scope: "global"},
+		{ProviderCode: "b", Model: "m3", Scope: "built_in"},
 	}, false)
-	if len(skip) != 1 || skip[0].Scope != "personal" {
+	if len(skip) != 1 || skip[0].Scope != "global" {
 		t.Fatalf("低优先级不得替换 = %#v", skip)
 	}
 }

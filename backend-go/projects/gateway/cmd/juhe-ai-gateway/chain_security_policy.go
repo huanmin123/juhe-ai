@@ -122,11 +122,11 @@ func securityPolicySanitizedJSONObject(body []byte) (map[string]any, bool) {
 
 // securityPolicyFamilyForRequest 把请求映射到 gatewaysecpol 出站协议族（设计
 // §5 五族 + 2026-11-20 向量/重排两族）。判定来源与既有链路面同源：chat/
-// responses 路径词表对齐 preflight 的 openAIEndpointFamilyFromPath，anthropic
-// /v1/messages 与 gemini :generateContent 对齐 gatewayRequestEndpointFamily 的
-// 路径判定，媒体族用 gatewaymedia.RequestLaneForPath（媒体路径族的唯一词表落
-// 点，媒体设计 §3）。无法判定返回空串（调用方 fail-open 跳过扫描并记 debug
-// 日志）。
+// responses 路径词表对齐 gatewayrouting.EndpointFamilyFromPath（preflight /
+// routing / dispatch / 驱动共用的唯一路径词表），anthropic /v1/messages 与
+// gemini :generateContent 同源，媒体族用 gatewaymedia.RequestLaneForPath
+// （媒体路径族的唯一词表落点，媒体设计 §3）。无法判定返回空串（调用方
+// fail-open 跳过扫描并记 debug 日志）。
 func securityPolicyFamilyForRequest(req *gatewaypreauth.GatewayRequest) string {
 	if req == nil || req.HTTP == nil {
 		return ""

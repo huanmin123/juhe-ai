@@ -256,24 +256,16 @@
                 description="直接覆盖全部目标账户的支持模型。"
               >
                 <template #default="{ disabled }">
-                  <a-select
-                    v-model:value="form.supportedModels"
-                    mode="multiple"
-                    allow-clear
-                    show-search
-                    option-filter-prop="label"
-                    :filter-option="false"
+                  <AccountSupportedModelsSelect
+                    v-model="form.supportedModels"
                     :disabled="disabled"
                     :loading="modelConfigurationLoading"
                     :options="modelOptions"
-                    placeholder="选择账户实际支持的模型"
+                    :models-truncated="modelOptionsTruncated"
+                    placeholder="选择或输入账户实际支持的上游模型"
                     @dropdown-visible-change="handleSupportedModelOptionsOpen"
                     @search="handleSupportedModelOptionsSearch"
-                  >
-                    <template v-if="modelOptionsTruncated" #dropdownRender="{ menuNode }">
-                      <ModelOptionsTruncatedHint :menu-node="menuNode" />
-                    </template>
-                  </a-select>
+                  />
                 </template>
               </AccountBatchEditField>
 
@@ -327,49 +319,53 @@
                     <div
                       v-for="(mapping, index) in form.modelMappings"
                       :key="index"
-                      class="mapping-row"
+                      class="mapping-item"
                     >
-                      <a-select
-                        v-model:value="mapping.sourceEndpointFamily"
-                        :disabled="disabled"
-                        :options="mappingProtocolOptions"
-                        placeholder="映射协议"
-                        @change="handleMappingProtocolChange(mapping)"
-                      />
-                      <a-select
-                        v-model:value="mapping.sourceModel"
-                        show-search
-                        option-filter-prop="label"
-                        :disabled="disabled || modelContextLoading"
-                        :loading="modelConfigurationLoading"
-                        :options="mappingSourceModelOptionsFor(mapping)"
-                        placeholder="客户端模型"
-                        @dropdown-visible-change="handleMappingModelOptionsOpen"
-                        @search="handleMappingModelOptionsSearch"
-                      />
-                      <SwapRightOutlined class="mapping-arrow" />
-                      <a-select
-                        v-model:value="mapping.upstreamModel"
-                        show-search
-                        option-filter-prop="label"
-                        :disabled="disabled || modelContextLoading"
-                        :loading="modelConfigurationLoading"
-                        :options="mappingUpstreamModelOptionsFor(mapping)"
-                        placeholder="上游模型"
-                        @dropdown-visible-change="handleMappingModelOptionsOpen"
-                        @search="handleMappingModelOptionsSearch"
-                      />
-                      <a-switch v-model:checked="mapping.enabled" :disabled="disabled" />
-                      <a-tooltip title="删除别名">
-                        <a-button
-                          danger
-                          type="text"
+                      <div class="mapping-row">
+                        <a-select
+                          v-model:value="mapping.sourceEndpointFamily"
                           :disabled="disabled"
-                          @click="removeMapping(index)"
-                        >
-                          <template #icon><DeleteOutlined /></template>
-                        </a-button>
-                      </a-tooltip>
+                          :options="mappingProtocolOptions"
+                          placeholder="映射协议"
+                          @change="handleMappingProtocolChange(mapping)"
+                        />
+                        <a-auto-complete
+                          v-model:value="mapping.sourceModel"
+                          :disabled="disabled || modelContextLoading"
+                          :dropdown-match-select-width="false"
+                          :dropdown-style="{ minWidth: '320px' }"
+                          :filter-option="false"
+                          :options="mappingSourceModelOptionsFor(mapping)"
+                          placeholder="客户端模型（可输入，末尾 * 通配）"
+                          @dropdown-visible-change="handleMappingModelOptionsOpen"
+                          @search="handleMappingModelOptionsSearch"
+                        />
+                        <SwapRightOutlined class="mapping-arrow" />
+                        <a-select
+                          v-model:value="mapping.targetSupportedModel"
+                          show-search
+                          option-filter-prop="label"
+                          :disabled="disabled || modelContextLoading"
+                          :dropdown-match-select-width="false"
+                          :dropdown-style="{ minWidth: '320px' }"
+                          :options="mappingTargetOptions"
+                          placeholder="账户支持项"
+                        />
+                        <a-switch v-model:checked="mapping.enabled" :disabled="disabled" />
+                        <a-tooltip title="删除别名">
+                          <a-button
+                            danger
+                            type="text"
+                            :disabled="disabled"
+                            @click="removeMapping(index)"
+                          >
+                            <template #icon><DeleteOutlined /></template>
+                          </a-button>
+                        </a-tooltip>
+                      </div>
+                      <div v-if="accountModelMappingOutboundPreview(mapping)" class="mapping-preview">
+                        <span>{{ accountModelMappingOutboundPreview(mapping) }}</span>
+                      </div>
                     </div>
                     <a-button
                       block
@@ -459,15 +455,16 @@ import type {
   AccountBatchEditContextItem,
   AccountListItem,
   AccountModelMapping,
+  AccountSupportedModelInput,
   AccountTagSummary,
   ProviderDefinition,
   ProxyPoolOptionSummary
 } from '@/types/domain'
 import TimeScheduleSection from '@/views/shared/TimeScheduleSection.vue'
 import AccountBatchEditField from './AccountBatchEditField.vue'
-import { ModelOptionsTruncatedHint } from '@/components/ModelOptionsTruncatedHint'
 import AccountErrorPolicyCard from './AccountErrorPolicyCard.vue'
 import AccountResponseInspectionPolicyCard from './AccountResponseInspectionPolicyCard.vue'
+import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 import {
   accountBatchEditContextFieldsForForm,
   buildAccountBatchEditRequest,
@@ -481,9 +478,16 @@ import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpo
 import { DOMAIN_MODEL_MODES, allowedEndpointModesFor, capabilityDomainIsMedia, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { providerModelsForProtocolProfile, type AccountModelSelectOption } from './accountEditFormPayload'
 import {
-  accountModelMappingSourceModelOptions,
-  accountModelMappingUpstreamModelOptions
+  accountModelMappingSourceModelOptions
 } from './accountModelMappingModelOptions'
+import {
+  accountModelMappingOutboundPreview
+} from './accountModelMappingInput'
+import {
+  exactSupportedModelNames,
+  intersectSupportedModelInputs,
+  normalizeSupportedModelInputs
+} from './accountSupportedModels'
 import {
   accountGptRequestOverrideCapabilities,
   availableAccountGptReasoningEffortOptions,
@@ -597,7 +601,6 @@ const mappingSourcePoolScopeParams = computed(() => (
 ))
 const {
   loadModelOptions: loadMappingSourcePoolOptions,
-  loadFailed: mappingSourcePoolLoadFailed,
   resetModelOptions: resetMappingSourcePoolOptions,
   selectOptions: mappingSourcePoolSelectOptions
 } = useProviderModelSelectOptions({
@@ -606,29 +609,24 @@ const {
     message.error(extractApiErrorMessage(error, '加载客户端模型目录失败'))
   }
 })
-const mappingSourcePoolReady = ref(false)
 const sharedSupportedModels = computed(() => intersectAccountModels(accountDetails.value))
-const effectiveBatchModels = computed(() => (
-  form.enabled.supportedModels ? normalizedTextList(form.supportedModels) : sharedSupportedModels.value
+const effectiveBatchModels = computed<AccountSupportedModelInput[]>(() => (
+  form.enabled.supportedModels ? normalizeSupportedModelInputs(form.supportedModels) : sharedSupportedModels.value
 ))
-const healthCheckModelOptions = computed(() => effectiveBatchModels.value.map((model) => ({ label: model, value: model })))
+const healthCheckModelOptions = computed(() => (
+  exactSupportedModelNames(effectiveBatchModels.value).map((model) => ({ label: model, value: model }))
+))
 const effectiveBatchEndpointModes = computed(() => (
   form.enabled.supportedEndpointModes
     ? form.supportedEndpointModes
     : intersectAccountSupportedEndpointModes(accountDetails.value)
 ))
 const healthCheckEndpointModeOptions = computed(() => accountHealthCheckEndpointModeOptions(effectiveBatchEndpointModes.value))
-const mappingUpstreamModelOptions = computed(() => {
-  const options = new Map(currentProviderModelOptions.value.map((option) => [option.value, option]))
-  return effectiveBatchModels.value.map((model) => {
-    const option = options.get(model)
-    return {
-      label: option?.label ?? model,
-      value: model,
-      supportedApiProtocols: option?.supportedApiProtocols
-    }
-  })
-})
+// 目标支持项候选（含未保存项）：不按目录协议过滤，资格由账户域/连接与映射矩阵决定。
+const mappingTargetOptions = computed(() => effectiveBatchModels.value.map((item) => ({
+  label: item.model,
+  value: item.model
+})))
 const endpointModeOptions = computed(() => {
   const profile = selectedProtocolProfile.value ?? homogeneousAccount.value
   // 批量编辑对六域开放，接口能力候选必须按当前能力域收窄，不能沿用协议族
@@ -703,7 +701,7 @@ const confirmTitle = computed(() => (
   `确认用当前值覆盖 ${props.accounts.length} 个账户的 ${enabledLabels.value.join('、')}？`
 ))
 
-// 单协议下拉（7 个协议等价选项）：按同构账户的协议档案与 endpoint mode 交集过滤。
+// 单协议下拉（10 个协议等价选项）：按同构账户的协议档案、能力域与 endpoint mode 交集过滤。
 const mappingProtocolOptions = computed(() => (
   accountModelMappingProtocolOptions.filter((option) => (
     isAccountModelMappingProtocolOptionAllowed(option, mappingContext())
@@ -735,7 +733,6 @@ async function loadContext(): Promise<void> {
   modelOptionsRequestId += 1
   modelsLoading.value = false
   resetMappingSourcePoolOptions()
-  mappingSourcePoolReady.value = false
   loadedModelContextFields.clear()
   pendingModelContextFields.clear()
   modelContextPromise = undefined
@@ -819,8 +816,8 @@ async function loadModelOptions(token: number, keyword = ''): Promise<void> {
       ? accountOperationScopeParams(selectedAccount, props.scopeParams)
       : undefined
     const selectedIds = [
-      ...effectiveBatchModels.value,
-      ...form.modelMappings.flatMap((mapping) => [mapping.sourceModel, mapping.upstreamModel])
+      ...exactSupportedModelNames(effectiveBatchModels.value),
+      ...form.modelMappings.flatMap((mapping) => [mapping.sourceModel, mapping.targetSupportedModel])
     ]
     const models = await loadAccountProviderModelOptionsResource({
       isManagementView: props.isManagementView,
@@ -891,8 +888,8 @@ function scheduleModelOptionsSearch(
   }, 250)
 }
 
-// 映射客户端模型候选池（跨供应商）：下拉展开/搜索与保存时按需加载；
-// selectedIds 携带当前映射行已选的客户端模型，保证候选窗口包含已选值。
+// 映射客户端模型候选池（跨供应商）：只作为左侧输入建议，目录加载失败不阻止保存；
+// 下拉展开/搜索时按需加载，selectedIds 携带当前映射行已选的客户端模型。
 async function loadMappingSourcePool(keyword = ''): Promise<void> {
   const selectedIds = form.enabled.modelMappings
     ? form.modelMappings
@@ -902,7 +899,6 @@ async function loadMappingSourcePool(keyword = ''): Promise<void> {
     ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
     selectedIds
   })
-  mappingSourcePoolReady.value = !mappingSourcePoolLoadFailed.value
 }
 
 function clearModelOptionsSearchTimer(): void {
@@ -940,23 +936,7 @@ async function save(): Promise<void> {
   const token = loadToken
   await ensureModelContext(modelContextFieldsForEnabledForm())
   if (token !== loadToken || !open.value || contextErrorMessage.value) return
-  if (form.enabled.modelMappings) {
-    // 保存前主动补拉映射候选：source 跨供应商池 + 当前供应商目录（上游协议声明）。
-    // 目录加载失败直接阻止保存；source 池失败由就绪标志在校验中拦截并给出中文提示。
-    try {
-      await Promise.all([loadModelOptions(token), loadMappingSourcePool()])
-    } catch (error) {
-      console.error(error)
-      message.error(extractApiErrorMessage(error, '加载模型目录失败，请稍后重试'))
-      return
-    }
-    if (token !== loadToken || !open.value) return
-  }
   const result = buildAccountBatchEditRequest(accountDetails.value, form, {
-    mappingSourceModelOptions: mappingSourcePoolSelectOptions.value,
-    mappingSourceModelOptionsReady: mappingSourcePoolReady.value,
-    mappingUpstreamModelOptions: mappingUpstreamModelOptions.value,
-    mappingUpstreamModelOptionsReady: modelOptionsLoaded.value,
     providerProfile: selectedProtocolProfile.value ?? selectedProvider.value,
     capabilityDomain: props.capabilityDomain
   })
@@ -998,9 +978,10 @@ function addMapping(): void {
   const option = defaultAccountModelMappingProtocol(mappingContext())
   form.modelMappings.push({
     sourceModel: '',
+    sourceMatchMode: 'exact',
     sourceEndpointFamily: option.source,
-    upstreamModel: '',
-    upstreamEndpointFamily: option.upstream,
+    targetSupportedModel: '',
+    targetEndpointFamily: option.upstream,
     enabled: true
   })
 }
@@ -1011,7 +992,7 @@ function removeMapping(index: number): void {
 
 // 修改协议时同时写入 source/target 两个持久化字段（批量没有协议 watcher）。
 function handleMappingProtocolChange(mapping: AccountModelMapping): void {
-  mapping.upstreamEndpointFamily = accountModelMappingTargetForSource(mapping.sourceEndpointFamily)
+  mapping.targetEndpointFamily = accountModelMappingTargetForSource(mapping.sourceEndpointFamily)
 }
 
 function mappingSourceModelOptionsFor(mapping: AccountModelMapping): AccountModelSelectOption[] {
@@ -1019,13 +1000,6 @@ function mappingSourceModelOptionsFor(mapping: AccountModelMapping): AccountMode
     sourceEndpointFamily: mapping.sourceEndpointFamily,
     options: mappingSourcePoolSelectOptions.value
   }) as AccountModelSelectOption[]
-}
-
-function mappingUpstreamModelOptionsFor(mapping: AccountModelMapping): AccountModelSelectOption[] {
-  return accountModelMappingUpstreamModelOptions(
-    mappingUpstreamModelOptions.value,
-    mapping.upstreamEndpointFamily
-  ) as AccountModelSelectOption[]
 }
 
 function mappingContext() {
@@ -1039,14 +1013,10 @@ function mappingContext() {
   }
 }
 
-function intersectAccountModels(accounts: AccountBatchEditContextItem[]): string[] {
+function intersectAccountModels(accounts: AccountBatchEditContextItem[]): AccountSupportedModelInput[] {
   if (!accounts.length) return []
-  const [first, ...rest] = accounts.map((account) => normalizedTextList(account.supportedModels ?? []))
-  return first.filter((model) => rest.every((models) => models.includes(model)))
-}
-
-function normalizedTextList(values: string[]): string[] {
-  return [...new Set(values.map((value) => value.trim()).filter(Boolean))]
+  const [first, ...rest] = accounts.map((account) => normalizeSupportedModelInputs(account.supportedModels ?? []))
+  return rest.reduce((current, models) => intersectSupportedModelInputs(current, models), first)
 }
 
 function modelContextFieldsForEnabledForm(): AccountBatchEditContextField[] {
@@ -1155,6 +1125,15 @@ function clearAccountModelContext(account: AccountBatchEditContextItem): Account
   gap: 8px;
 }
 
+.mapping-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--juhe-border);
+  border-radius: 8px;
+}
+
 .mapping-row {
   display: grid;
   grid-template-columns: 150px minmax(130px, 1fr) 18px minmax(130px, 1fr) 36px 32px;
@@ -1162,6 +1141,16 @@ function clearAccountModelContext(account: AccountBatchEditContextItem): Account
   align-items: center;
   min-width: 0;
 }
+
+.mapping-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--juhe-muted);
+  font-size: 12px;
+}
+
 
 .mapping-arrow {
   color: var(--juhe-muted);

@@ -734,9 +734,9 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// The authorization family (M04) plus its X04 authorization-options
 	// surface mount through authzDeps below.
 	(&settings.Deps{Store: settingsStore, Auth: authDeps, Sink: sink}).Mount(kern)
-	// The groups family mounts the M05 return-authorization route through the
-	// authz return domain (Node returnGroupAuthorizationForGranteeAsync).
-	(&groups.Deps{Store: groupsStore, Auth: authDeps, Sink: sink, Authz: authzStore}).Mount(kern)
+	// The groups family no longer mounts a return-authorization route
+	// （revision 33 归还退役）：归还不经 groups 面，接收方终止使用走授权方停用。
+	(&groups.Deps{Store: groupsStore, Auth: authDeps, Sink: sink}).Mount(kern)
 	// routestrategies 的挂载移到链条装配之后（见下方 M06 speed-first 注释）：
 	// speed-first-runtime 端点只在 facade 存在时注册，而 facade 数据源是
 	// composeChainRuntimeServices 里的 LatencyDegradationService。
@@ -1007,6 +1007,9 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 		composed.shutdowns = append(composed.shutdowns, startSecurityPolicyProtectionFlush(securityPolicyProtectionFlusher))
 		chain, chainShutdown, chainAssembleErr := composeGatewayChain(chainRuntimeDeps{
 			Cache: chainServices.Cache,
+			// 声明可见性终态判定与 /v1/models 并集装载复用 chain_runtime.go
+			// 装配的同一 selector（授权臂/分组访问/事实主体读取同源）。
+			Accounts: chainServices.Accounts,
 			// T65-①：OAuth 401 自动刷新协调器——刷新写侧是 :620 的 oauthStore
 			//（组合根唯一实例），重新水合读侧与引擎候选同源（chainServices.Cache，
 			// 轮换后 finishRotationSideEffects 同步清缓存，组级重读即新凭据）。

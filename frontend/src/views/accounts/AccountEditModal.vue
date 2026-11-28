@@ -157,24 +157,11 @@
                 @model-options-search="$emit('model-options-search', $event)"
               />
 
-              <!-- 火山方舟音频域双值凭据（D7 清单表定案）：与统一向导同屏，不再由
-                   独立媒体表单承载。 -->
-              <template v-if="isVolcengineAudio && !authorizedEditing">
-                <a-form-item required>
-                  <template #label>
-                    <span class="speech-credential-label">
-                      语音应用 App ID
-                      <a-tooltip title="豆包 TTS（openspeech.bytedance.com）的语音应用双值凭据；出站请求不经账户 Base URL，缺一即显式失败。">
-                        <QuestionCircleOutlined class="speech-credential-help" />
-                      </a-tooltip>
-                    </span>
-                  </template>
-                  <a-input v-model:value="form.speechAppId" autocomplete="off" placeholder="火山语音应用 App ID" />
-                </a-form-item>
-                <a-form-item required label="语音应用 Access Token">
-                  <a-input-password v-model:value="form.speechToken" autocomplete="new-password" placeholder="火山语音应用 Access Token" />
-                </a-form-item>
-              </template>
+              <!-- 火山方舟音频域单值凭据（2026-10-17 TTS 迁移批定案）：
+                   speech_token 承载 X-Api-Key；speech_appid 已退役，不再渲染或必填。 -->
+              <a-form-item v-if="isVolcengineAudio && !authorizedEditing" required label="语音应用 Access Token">
+                <a-input-password v-model:value="form.speechToken" autocomplete="new-password" placeholder="火山语音应用 Access Token" />
+              </a-form-item>
 
               <!-- 代理字段（原「策略与代理」高级卡内）：创建向导第 1 步与编辑态常用配置区共用同一处渲染；
                    OAuth 四家（gpt / anthropic / gemini / xai）必选。 -->
@@ -296,12 +283,9 @@
                         :is-management-view="isManagementView"
                         :is-o-auth-form="isOAuthForm"
                         :mapping-source-model-options="mappingSourceModelOptions"
-                        :mapping-source-model-options-truncated="mappingSourceModelOptionsTruncated"
                         :mapping-upstream-model-options="mappingUpstreamModelOptions"
                         :selected-protocol-profile="selectedProtocolProfile"
                         :authorized-editing="authorizedEditing"
-                        @current-provider-model-options-open="$emit('model-options-open', $event)"
-                        @current-provider-model-options-search="$emit('model-options-search', $event)"
                         @mapping-source-model-options-open="$emit('mapping-model-options-open', $event)"
                         @mapping-source-model-options-search="$emit('mapping-model-options-search', $event)"
                       />
@@ -505,12 +489,9 @@
                       :is-management-view="isManagementView"
                       :is-o-auth-form="isOAuthForm"
                       :mapping-source-model-options="mappingSourceModelOptions"
-                      :mapping-source-model-options-truncated="mappingSourceModelOptionsTruncated"
                       :mapping-upstream-model-options="mappingUpstreamModelOptions"
                       :selected-protocol-profile="selectedProtocolProfile"
                       :authorized-editing="authorizedEditing"
-                      @current-provider-model-options-open="$emit('model-options-open', $event)"
-                      @current-provider-model-options-search="$emit('model-options-search', $event)"
                       @mapping-source-model-options-open="$emit('mapping-model-options-open', $event)"
                       @mapping-source-model-options-search="$emit('mapping-model-options-search', $event)"
                     />
@@ -713,9 +694,8 @@ import {
   defaultAccountEndpointModes,
   endpointModesEqual
 } from './accountEndpointModes'
-import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT, FALLBACK_PROVIDERS } from './accountOptions'
+import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT } from './accountOptions'
 import { accountValidationErrorStep, validateAccountSaveForm } from './accountSavePayload'
-import { mergeAccountProviderDefinitions } from './useAccountEditForm'
 import { allowedEndpointModesFor, capabilityDomainAccountTypes, capabilityDomainIsMedia, capabilityDomainSupportsDeclaration } from './accountCapabilityDomains'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
 import { isVolcengineProviderCode } from '@/shared/providerProtocol'
@@ -725,6 +705,7 @@ import type { AccountErrorPolicyInheritedRule, AccountErrorPolicyRuleForm } from
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
 import type { AccountTypeChoice } from './accountEditFormDisplay'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
+import { normalizeSupportedModelInputs } from './accountSupportedModels'
 
 interface SelectOption<T = string> {
   label: string
@@ -852,12 +833,10 @@ const providerPeakPresets = computed(() => {
   return [peakWindowsToTimeSchedulePreset(selected.name, peak)]
 })
 
-// 媒体域供应商清单保障：列表页传入的 providers 是轻量 options（protocolProfiles
-// 懒加载），服务端完整定义在协议档案表退役后 protocolProfiles 恒为空；三段式的
-// 供应商×类型矩阵过滤依赖完整 protocolProfiles，缺定义时整个供应商会被静默滤掉。
-// 这里在媒体弹窗打开时拉一次全量定义，并与 FALLBACK_PROVIDERS（含
-// minimax/volcengine/qwen 媒体回退）按「空档案保留内置协议形状」合并；
-// 对话域不走此路径（行为零变化）。
+// 供应商目录补充定义（P5c2）：协议档案与能力域唯一来源是页面传入的
+// connector-options 投影装配结果（props.providers）；`/providers/definitions`
+// 只用于补 provider 级 peakWindows / defaultHealthCheckModel（轻量 options 无
+// 这两项）。拉取失败保留原始错误、不影响表单协议档案，页面错误态负责投影失败。
 const mediaProviderDefinitions = ref<ProviderDefinition[] | undefined>(undefined)
 watch(
   [open, () => props.capabilityDomain],
@@ -866,14 +845,19 @@ watch(
     if (!open.value || mediaProviderDefinitions.value) return
     api.providers.definitions().then((definitions) => {
       if (Array.isArray(definitions) && definitions.length) mediaProviderDefinitions.value = definitions
-    }).catch(() => { /* 拉取失败保持调用方传入清单 */ })
+    }).catch((error) => { console.error(error) })
   },
   { immediate: true }
 )
-const mediaProviders = computed(() => mergeAccountProviderDefinitions(
-  props.providers.length ? props.providers : FALLBACK_PROVIDERS,
-  mediaProviderDefinitions.value ?? []
-))
+const mediaProviders = computed(() => props.providers.map((provider) => {
+  const definition = mediaProviderDefinitions.value?.find((item) => item.code === provider.code)
+  if (!definition) return provider
+  return {
+    ...provider,
+    peakWindows: provider.peakWindows ?? definition.peakWindows,
+    defaultHealthCheckModel: provider.defaultHealthCheckModel || definition.defaultHealthCheckModel
+  }
+}))
 
 // 2026-11-21 统一向导：创建墙只保留当前域允许集非空的供应商。媒体/向量/重排域
 // 按矩阵×词表判型；chat 域按对话锚集合×档案词表求交——纯媒体词表供应商
@@ -1082,16 +1066,12 @@ watch(() => props.form.backgroundProbeEnabled, (next) => {
 })
 
 const mappingUpstreamModelOptions = computed<SelectOption[]>(() => {
-  const output: SelectOption[] = []
-  const seen = new Set<string>()
-  const optionProtocolsByModel = new Map(props.modelOptions.map((option) => [option.value, option.supportedApiProtocols ?? []]))
-  for (const item of props.form.supportedModels) {
-    const model = item.trim()
-    if (!model || seen.has(model)) continue
-    seen.add(model)
-    output.push({ label: model, value: model, supportedApiProtocols: optionProtocolsByModel.get(model) ?? [] })
-  }
-  return output
+  // 映射右侧 = 表单最终支持项（含手填未保存项）；目录只提供左侧客户端名建议，
+  // 目标支持项不按目录协议过滤，资格由账户域/连接与映射矩阵决定（§11.6）。
+  return normalizeSupportedModelInputs(props.form.supportedModels).map((item) => ({
+    label: item.model,
+    value: item.model
+  }))
 })
 
 const confirmButtonProps = computed(() => ({
@@ -1248,9 +1228,7 @@ function goToNextWizardStep(): void {
       hasAuthSession: Boolean(props.authResult?.sessionId),
       errorPolicyRules: errorPolicyRules.value,
       responseInspectionRules: responseInspectionRules.value,
-      providers: props.providers,
-      mappingSourceModelOptions: props.mappingSourceModelOptions,
-      mappingUpstreamModelOptions: props.modelOptions
+      providers: props.providers
     })
     if (failure && accountValidationErrorStep(failure) === 1) {
       message.warning(failure)
@@ -1734,16 +1712,5 @@ const emit = defineEmits<{
     overflow: visible;
     padding-right: 0;
   }
-}
-
-.speech-credential-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.speech-credential-help {
-  color: rgba(0, 0, 0, 0.45);
-  cursor: help;
 }
 </style>

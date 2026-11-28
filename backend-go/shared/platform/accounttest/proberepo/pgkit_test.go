@@ -190,7 +190,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   expedited_recovery_enabled integer NOT NULL DEFAULT 0 CHECK (expedited_recovery_enabled IN (0, 1)),
   capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image')),
   health_check_connection_id text,
-  health_check_model text,
+  health_check_supported_model_id text,
   health_check_endpoint_mode text CHECK (health_check_endpoint_mode IN ('images_json', 'chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'message_token_counting', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse', 'count_tokens', 'embed_content', 'embeddings_json', 'rerank_json', 'audio_speech', 'audio_transcription_json', 'video_create', 'video_get', 'video_content', 'video_cancel', 'audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel', 'realtime_session')),
   last_health_check_at text,
   next_health_check_at text,
@@ -257,9 +257,11 @@ CREATE INDEX IF NOT EXISTS idx_account_api_key_runtime_status
   ON juhe_business.account_api_key_runtime_states(account_id, status, cooldown_until);
 CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   account_id text NOT NULL,
-  model_id text NOT NULL,
+  id text NOT NULL,
+  upstream_model text NOT NULL,
+  match_mode text NOT NULL DEFAULT 'exact',
   created_at text NOT NULL,
-  PRIMARY KEY (account_id, model_id)
+  PRIMARY KEY (account_id, id)
 );
 CREATE TABLE IF NOT EXISTS juhe_business.groups (
   id text PRIMARY KEY,

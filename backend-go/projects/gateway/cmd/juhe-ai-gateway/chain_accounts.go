@@ -37,7 +37,6 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayscheduling"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
@@ -258,6 +257,10 @@ type chainCandidateRow struct {
 // chainCandidateColumns 是候选窗口共享投影。供应商解耦目标 schema 收敛：
 // accounts.provider_protocol_profile_id / accounts.client_compatibility（含
 // source_accounts 同名两列）已随设计 §9.11 拆除，不再投影。
+// health_check_model 不再直读 accounts.health_check_model 旧列（revision 37
+// 删除该列）：经 health_check_supported_model_id 复合引用（实例账户取
+// source_accounts 同名引用，直连账户落自身）取支持项 upstream_model，读法与
+// internal/accounts 读面（clone/export/batch 的 health_check_model_name）同构。
 // ConnectionBaseURL / ConnectionPresetCode 是单连接事实源标量子查询（B4 第一
 // 批，设计 §2.1「Base URL 属于连接行」）：按资源账户（授权实例经
 // source_accounts，直连账户 COALESCE 落自身）取其 enabled 连接——
@@ -277,7 +280,11 @@ const chainCandidateColumns = `group_accounts.account_id,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted,
 			accounts.proxy_profile_id, accounts.proxy_pool_id, accounts.cooldown_until, accounts.last_error_message,
 			accounts.stream_failure_count, accounts.stream_failure_window_started_at,
-			accounts.account_expires_at, accounts.health_check_model, accounts.health_check_endpoint_mode,
+			accounts.account_expires_at,
+			COALESCE((SELECT check_model.upstream_model FROM {supportedModels} check_model
+				WHERE check_model.account_id = COALESCE(source_accounts.id, accounts.id)
+					AND check_model.id = COALESCE(source_accounts.health_check_supported_model_id, accounts.health_check_supported_model_id)), '') AS health_check_model,
+			accounts.health_check_endpoint_mode,
 			accounts.authorization_instance_source_account_id, accounts.authorization_instance_authorization_id,
 			accounts.authorization_instance_owner_system_account_id,
 			source_accounts.id AS resource_account_id,
@@ -347,16 +354,18 @@ const chainCandidateWhere = `WHERE group_accounts.group_id = ?
 			AND (accounts.account_expires_at IS NULL OR accounts.account_expires_at > ?)`
 
 // chainMediaAdmissionStatusArm 冷却到期视频异步任务准入臂的 status 扩展：
-// 仅 video_create 账户在四个可调度 status 上可被视频创建请求选中。
+// 仅 video_create 账户在三个可调度 status 上可被视频创建请求选中。
+// 2026-11-26 起 pending_test 不再有请求准入（账户只能经连通性健康/人工测试
+// CAS 或管理员恢复转 active）。
 const chainMediaAdmissionStatusArm = ` OR (accounts.health_check_endpoint_mode = 'video_create'
-				AND accounts.status IN ('active', 'pending_test', 'rate_limited', 'temporary_unavailable')
+				AND accounts.status IN ('active', 'rate_limited', 'temporary_unavailable')
 				AND (accounts.availability_schedule_gate IS NULL OR accounts.availability_schedule_gate = 1))`
 
 // chainMediaAdmissionCooldownArm 准入臂的冷却门：媒体账户要求冷却已过期或为
 // 空（NULL 视为过期）。占位展开自带 `<= ?` 一个占位符，实参由调用方按
 // mediaAdmission 追加一个 now。
 const chainMediaAdmissionCooldownArm = ` OR (accounts.health_check_endpoint_mode = 'video_create'
-				AND accounts.status IN ('active', 'pending_test', 'rate_limited', 'temporary_unavailable')
+				AND accounts.status IN ('active', 'rate_limited', 'temporary_unavailable')
 				AND (accounts.availability_schedule_gate IS NULL OR accounts.availability_schedule_gate = 1)
 				AND (accounts.cooldown_until IS NULL OR accounts.cooldown_until <= ?))`
 
@@ -628,11 +637,16 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 	}, nil
 }
 
-// expandConnectionsTable 展开 chainCandidateColumns 内单连接事实源子查询的
-// {connectionsTable} 占位（方言限定的 account_connections 表名）。
+// expandConnectionsTable 展开 chainCandidateColumns 内的 {connectionsTable}
+// （方言限定的 account_connections 表名）与 {supportedModels}（方言限定的
+// account_supported_models 表名——health_check_model 投影子查询经
+// health_check_supported_model_id 复合引用取支持项 upstream_model）。
 // NewReplacer 单趟扫描不会重入替换文本，必须在模板替换后二段执行。
 func (s *chainAccountsSelector) expandConnectionsTable(query string) string {
-	return strings.ReplaceAll(query, "{connectionsTable}", s.table("account_connections"))
+	return strings.NewReplacer(
+		"{connectionsTable}", s.table("account_connections"),
+		"{supportedModels}", s.table("account_supported_models"),
+	).Replace(query)
 }
 
 // listChatPinnedCandidateRows 是 chat-pinned 直取专用窗口（AI 问答设计 §5.2
@@ -781,12 +795,20 @@ func (s *chainAccountsSelector) listCandidateRows(ctx context.Context, groupID s
 }
 
 // listModelCandidateRows ports listGatewayDispatchModelCandidateRows: the
-// CTE model-rank window (0 = direct supported model or protocol-equivalent mapping,
-// 2 = no supported-model list, everything else dropped). mediaAdmission 仅由
-// video_generation 请求武装视频恢复准入臂。2026-11-07 跨协议映射退役后只有
-// 一个映射臂（同族改名或 Gemini stream 归一，含非恒等门），与直连同权记 0；
-// 跨协议映射不再进入候选。口径与 gatewayrouting/gatewaydispatch 两层 Go 过滤器一致
-// （docs/functions/AI账户模型映射选择规则.md §2.4）。
+// CTE model-rank window（自定义模型与模型映射设计 §6.4 的候选窗口投影）：
+// rank 0 = exact 支持项字面相等 / prefix 支持项前缀命中（后缀非空）/ 启用
+// 映射源（exact 字面或 prefix 前缀命中，源族 = 请求族、family pair 属十对、
+// 目标支持项经复合外键存在且非恒等），2 = 无任何支持项放行档，其余丢弃。
+// mediaAdmission 仅由 video_generation 请求武装视频恢复准入臂。
+//
+// 旧目录（models JOIN / public_model 谓词 / target_model_id）已删除：声明
+// 唯一读 account_supported_models.upstream_model + match_mode 与
+// account_entry_mappings.source_match_mode + target_supported_model_id。
+// prefix 谓词一律带语法守卫（RIGHT(...,1)='*' 且 LENGTH>1）并用
+// SUBSTR/LENGTH 字面比较（不经 LIKE，`%`/`_` 无通配语义）；最长前缀不必在
+// SQL 里计算，前缀命中即入窗口，排序归 Go 层与既有 priority 语义。计划 P3
+// 等价组退役：volcengine TTS 占位名↔现役名展开已删除，exact 分支为字面
+// `= ?`，与 gatewayrouting/gatewaydispatch 两层 Go 过滤器同口径。
 func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, groupID string, groupAccess *gatewayruntimecache.GroupUsageAccessMetadata, now, requestedModel, requestedEndpointFamily string, includeUnavailable bool, mediaAdmission bool) ([]chainCandidateRow, map[string]int, error) {
 	model := strings.TrimSpace(requestedModel)
 	if model == "" {
@@ -804,41 +826,7 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 	where := strings.NewReplacer(replacements...).Replace(chainCandidateWhere)
 	tables := fmt.Sprintf(chainCandidateFrom, s.table("group_accounts"), s.table("accounts"), s.table("accounts"))
 	supportedModelsTable := s.table("account_supported_models")
-	// B4 第一批（供应商与上游协议面重构设计 §5.1/§4）：映射档读
-	// account_entry_mappings，target 模型经 target_model_id JOIN models 取
-	// upstream_model（V1 批 GKM 装载器同款形态）；direct 档与映射有效性门的
-	// 模型名同样经 model_id JOIN models 解析——direct 请求名按 public_model
-	//（§4「direct 候选要求 request.model == models.public_model」，与 GKM
-	// union 装载器 public/upstream 双集合分工一致），映射门在 upstream 名空间
-	// 比较（与旧行为 `supported.model = mappings.upstream_model` 同构）。
 	mappingsTable := s.table("account_entry_mappings")
-	modelsTable := s.table("models")
-	// direct 档模型谓词：请求模型命中 volcengine TTS 占位名↔现役名等价组时
-	// 展开为组内全部成员（IN (?, ...)），账户声明任一名字都命中 direct 档
-	//（契约 §9.2「派发匹配等价」的候选窗口层——选组/派发两层 Go 匹配与
-	// adapter 归一共用该等价事实，本查询是 preflight 选组的候选窗口，若只
-	// 精确匹配会在两层匹配之前就把账户滤空）；等价组外维持 `= ?` 精确匹配。
-	directModelArgs := gatewayrouting.VolcengineTTSModelAliasVariantsOf(model)
-	directModelPredicate := "direct_models.public_model = ?"
-	mappedAliasPredicate := "mapped_alias_models.upstream_model = mapped_models.upstream_model"
-	var mappedAliasArgs []any
-	if len(directModelArgs) > 1 {
-		directModelPredicate = fmt.Sprintf("direct_models.public_model IN (%s)", strings.TrimSuffix(strings.Repeat("?, ", len(directModelArgs)), ", "))
-		// 映射档 mapped_supported 检查与 Go 映射门同构展开：映射产出模型与
-		// 账户声明模型只要都落等价组即视为一致（否则「映射 upstream=现役名、
-		// 声明=占位名」的账户在本窗口即被剔成 rank 3，Go 层已钉住的映射放行
-		// 行为到不了生产）。谓词仅在请求模型命中组时替换，组外 SQL 与参数
-		// 数量维持原形态。
-		variantPlaceholders := strings.TrimSuffix(strings.Repeat("?, ", len(directModelArgs)), ", ")
-		mappedAliasPredicate = "mapped_alias_models.upstream_model = mapped_models.upstream_model OR (mapped_models.upstream_model IN (" +
-			variantPlaceholders + ") AND mapped_alias_models.upstream_model IN (" + variantPlaceholders + "))"
-		for _, variant := range directModelArgs {
-			mappedAliasArgs = append(mappedAliasArgs, variant)
-		}
-		for _, variant := range directModelArgs {
-			mappedAliasArgs = append(mappedAliasArgs, variant)
-		}
-	}
 	query := s.expandConnectionsTable(strings.NewReplacer(
 		"{columns}", chainCandidateColumns,
 		"{tail}", chainCandidateModelTail,
@@ -846,9 +834,6 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 		"{where}", where,
 		"{supportedModels}", supportedModelsTable,
 		"{mappings}", mappingsTable,
-		"{models}", modelsTable,
-		"{directModelPredicate}", directModelPredicate,
-		"{mappedAliasPredicate}", mappedAliasPredicate,
 	).Replace(`WITH eligible_rows AS (
 		SELECT {columns}{tail}
 		{tables} {where}
@@ -858,37 +843,60 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 				CASE
 					WHEN EXISTS (
 						SELECT 1 FROM {supportedModels} direct_supported
-						INNER JOIN {models} direct_models ON direct_models.id = direct_supported.model_id
 						WHERE direct_supported.account_id = eligible_rows.model_resource_account_id
-							AND {directModelPredicate}
+							AND (
+								(direct_supported.match_mode = 'exact'
+									AND direct_supported.upstream_model = ?)
+								OR (direct_supported.match_mode = 'prefix'
+									AND RIGHT(direct_supported.upstream_model, 1) = '*'
+									AND LENGTH(direct_supported.upstream_model) > 1
+									AND LENGTH(?) > LENGTH(direct_supported.upstream_model) - 1
+									AND SUBSTR(?, 1, LENGTH(direct_supported.upstream_model) - 1) = SUBSTR(direct_supported.upstream_model, 1, LENGTH(direct_supported.upstream_model) - 1))
+							)
 					) THEN 0
 					WHEN EXISTS (
 						SELECT 1 FROM {mappings} model_mappings
-						INNER JOIN {models} mapped_models ON mapped_models.id = model_mappings.target_model_id
+						INNER JOIN {supportedModels} mapped_models
+							ON mapped_models.account_id = model_mappings.account_id
+							AND mapped_models.id = model_mappings.target_supported_model_id
 						WHERE model_mappings.account_id = eligible_rows.model_resource_account_id
-							AND model_mappings.source_model = ?
-							AND model_mappings.source_endpoint_family = ?
 							AND model_mappings.enabled = 1
+							AND model_mappings.source_endpoint_family = ?
 							AND (
 								model_mappings.target_endpoint_family = model_mappings.source_endpoint_family
 								OR (model_mappings.source_endpoint_family = 'stream_generate_content'
 									AND model_mappings.target_endpoint_family = 'generate_content')
 							)
 							AND (
-								mapped_models.upstream_model <> model_mappings.source_model
-								OR model_mappings.target_endpoint_family <> model_mappings.source_endpoint_family
+								(model_mappings.source_match_mode = 'exact'
+									AND model_mappings.source_model = ?
+									AND mapped_models.match_mode = 'exact')
+								OR (model_mappings.source_match_mode = 'prefix'
+									AND RIGHT(model_mappings.source_model, 1) = '*'
+									AND LENGTH(model_mappings.source_model) > 1
+									AND LENGTH(?) > LENGTH(model_mappings.source_model) - 1
+									AND SUBSTR(?, 1, LENGTH(model_mappings.source_model) - 1) = SUBSTR(model_mappings.source_model, 1, LENGTH(model_mappings.source_model) - 1)
+									AND (
+										mapped_models.match_mode = 'exact'
+										OR (mapped_models.match_mode = 'prefix'
+											AND RIGHT(mapped_models.upstream_model, 1) = '*'
+											AND LENGTH(mapped_models.upstream_model) > 1)
+									))
 							)
-							AND (
-								NOT EXISTS (
-									SELECT 1 FROM {supportedModels} limited_supported
-									WHERE limited_supported.account_id = eligible_rows.model_resource_account_id
+							AND NOT (
+								(
+									(model_mappings.source_match_mode = 'exact'
+										AND mapped_models.match_mode = 'exact'
+										AND mapped_models.upstream_model = model_mappings.source_model)
+									OR (model_mappings.source_match_mode = 'prefix'
+										AND mapped_models.match_mode = 'prefix'
+										AND RIGHT(model_mappings.source_model, 1) = '*'
+										AND RIGHT(mapped_models.upstream_model, 1) = '*'
+										AND LENGTH(model_mappings.source_model) > 1
+										AND LENGTH(mapped_models.upstream_model) > 1
+										AND SUBSTR(mapped_models.upstream_model, 1, LENGTH(mapped_models.upstream_model) - 1) = SUBSTR(model_mappings.source_model, 1, LENGTH(model_mappings.source_model) - 1))
 								)
-								OR EXISTS (
-									SELECT 1 FROM {supportedModels} mapped_supported
-									INNER JOIN {models} mapped_alias_models ON mapped_alias_models.id = mapped_supported.model_id
-									WHERE mapped_supported.account_id = eligible_rows.model_resource_account_id
-										AND ({mappedAliasPredicate})
-								)
+								AND model_mappings.target_endpoint_family = model_mappings.source_endpoint_family
 							)
 					) THEN 0
 					WHEN NOT EXISTS (
@@ -916,18 +924,11 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 		args = append(args, now)
 	}
 	args = append(args, includeFlag, now, now, now)
-	for _, variant := range directModelArgs {
-		args = append(args, variant)
-	}
-	// 2026-11-07：跨协议映射退役后只剩一个映射臂（同族改名或 Gemini stream
-	// 归一），每个候选只带一份 (source_model, source_endpoint_family) 与
-	// mappedAlias 等价组参数。
-	for arm := 0; arm < 1; arm++ {
-		args = append(args, model, requestedEndpointFamily)
-		for _, variant := range mappedAliasArgs {
-			args = append(args, variant)
-		}
-	}
+	// direct 档参数：exact 字面 1 个 + prefix 长度/前缀体比较 2 个（同为请求名）。
+	args = append(args, model, model, model)
+	// 映射档参数：source_endpoint_family + exact 源字面 + prefix 源长度/前缀体
+	// 比较（模型名 3 个）。
+	args = append(args, requestedEndpointFamily, model, model, model)
 	args = append(args, s.candidateScanLimit)
 	rows, err := s.db.QueryContext(ctx, s.bind(query), args...)
 	if err != nil {
@@ -1682,13 +1683,13 @@ func chainAccountAvailableForSelection(row *chainCandidateRow, now string, inclu
 
 // chainMediaAdmissionAccountEligible 是冷却到期视频准入臂的行级判定（与
 // chainMediaAdmissionStatusArm/CooldownArm 的 SQL 谓词镜像）：video_create
-// 账户处于四个可调度
-// status 且冷却已过期或为空（NULL 视为过期）。套餐过期与 schedulable 门不
-// 在本判定内——由调用方的既有闸先行裁定，准入臂不豁免它们。
+// 账户处于三个可调度 status 且冷却已过期或为空（NULL 视为过期）。pending_test
+// 不在准入集内（2026-11-26 起请求不再准入未测活账户）。套餐过期与 schedulable
+// 门不在本判定内——由调用方的既有闸先行裁定，准入臂不豁免它们。
 //
 // 与 SQL 臂的镜像边界：includeUnavailable=true 的恢复专用读（preflight 等
-// 待）若与准入臂组合，SQL status 臂会先放行 pending_test 等行、冷却门由本
-// 判定最终裁定——行级为契约语义权威，SQL 臂仅作候选预过滤。
+// 待）若与准入臂组合，SQL status 臂会先放行 rate_limited/temporary_unavailable
+// 等行、冷却门由本判定最终裁定——行级为契约语义权威，SQL 臂仅作候选预过滤。
 func chainMediaAdmissionAccountEligible(row *chainCandidateRow, nowMillis int64) bool {
 	if !row.HealthCheckEndpointMode.Valid {
 		return false
@@ -1697,7 +1698,7 @@ func chainMediaAdmissionAccountEligible(row *chainCandidateRow, nowMillis int64)
 		return false
 	}
 	switch row.Status {
-	case "active", "pending_test", "rate_limited", "temporary_unavailable":
+	case "active", "rate_limited", "temporary_unavailable":
 	default:
 		return false
 	}
@@ -1845,45 +1846,75 @@ func chainQualityFreshAfterISO(now func() time.Time) string {
 // hydration loads (models / mappings / rotation states / proxy profiles)
 // ---------------------------------------------------------------------------
 
+// chainSupportedModelSet 是单账户支持项的 exact/prefix 两组装载结果（自定义
+// 模型与模型映射设计 §5.1）：exact 为具体名；pattern 为 prefix 带末尾星号的
+// 完整模式原名。分桶严格按 match_mode='prefix' 判定；数据异常行（prefix 无
+// 星 / exact 带星）原样进桶，由解析层（accountmodel）语法守卫跳过，不在此
+// 静默改名。
+type chainSupportedModelSet struct {
+	exact   []string
+	pattern []string
+}
+
 // loadSupportedModelsByAccountIds mirrors loadSupportedModelsByAccountIds.
-// B4 第一批目标形态（供应商与上游协议面重构设计 §4）：account_supported_models
-// 收敛为 (account_id, model_id, created_at)，支持模型名经 model_id INNER JOIN
-// models.upstream_model 解析（写入解析键同语义，GKM 装载器同款形态）。
-// 资格门（模型 status/owner-visible、请求级 mode 交集）归派发消费方（W2
-// runtime gating），本装载只做数据链名字解析。
-func (s *chainAccountsSelector) loadSupportedModelsByAccountIds(ctx context.Context, accountIDs []string) (map[string][]string, error) {
-	result := map[string][]string{}
+// B4 第一批目标形态（供应商与上游协议面重构设计 §4）已被自定义模型与模型
+// 映射设计 §5.1 取代：account_supported_models 直读 (upstream_model,
+// match_mode)，不再 JOIN models / public_model——支持项只保存上游原名，目录
+// 行仅是可选展示元数据。prefix 行的 upstream_model 带末尾星号原名进 pattern
+// 桶。资格门（目录 status、请求级 mode 交集）归派发消费方（W2 runtime
+// gating），本装载只做数据链名字解析。
+func (s *chainAccountsSelector) loadSupportedModelsByAccountIds(ctx context.Context, accountIDs []string) (map[string]chainSupportedModelSet, error) {
+	result := map[string]chainSupportedModelSet{}
 	ids := uniqueNonEmpty(accountIDs)
 	if len(ids) == 0 {
 		return result, nil
 	}
 	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
-	query := fmt.Sprintf(`SELECT asm.account_id, m.upstream_model
+	query := fmt.Sprintf(`SELECT asm.account_id, asm.upstream_model, asm.match_mode
 		FROM %s asm
-		INNER JOIN %s m ON m.id = asm.model_id
 		WHERE asm.account_id IN (%s)
-		ORDER BY asm.created_at ASC, m.upstream_model ASC`, s.table("account_supported_models"), s.table("models"), placeholders)
+		ORDER BY asm.created_at ASC, asm.upstream_model ASC`, s.table("account_supported_models"), placeholders)
 	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var accountID, model string
-		if err := rows.Scan(&accountID, &model); err != nil {
+		var accountID, upstreamModel, matchMode string
+		if err := rows.Scan(&accountID, &upstreamModel, &matchMode); err != nil {
 			return nil, err
 		}
-		result[accountID] = append(result[accountID], model)
+		// 词表外 match_mode 属数据异常行，fail closed 跳过（不当 exact 名使
+		// 用）；空值按 exact 解释（列默认 'exact'，历史投影可能为空串）。
+		switch matchMode {
+		case "", "exact":
+			set := result[accountID]
+			set.exact = append(set.exact, upstreamModel)
+			result[accountID] = set
+		case "prefix":
+			set := result[accountID]
+			set.pattern = append(set.pattern, upstreamModel)
+			result[accountID] = set
+		default:
+			continue
+		}
 	}
 	return result, rows.Err()
 }
 
-// loadModelMappingsByAccountIds mirrors loadModelMappingsByAccountIds. B4 第一
-// 批目标形态：account_entry_mappings LEFT JOIN models（V1 批 GKM 装载器同款
-// 形态）——upstream_model 经 target_model_id 解析（LEFT JOIN 对齐 GKM 读取
-// 先例；FK 世界里目标恒存在），target_endpoint_family 即上游端点族语义；
-// enabled 行与 disabled 行都读并投影（secret.ModelMappings.Enabled 契约保持
-// 不变，派发侧启用过滤归消费方）。
+// chainSupportedModelSet 是单账户支持项的 exact/prefix 两组装载结果（自定义
+// 模型与模型映射设计 §5.1）：exact 为具体名；pattern 为 prefix 带末尾星号的
+// 完整模式原名。分桶严格按 match_mode='prefix' 判定；数据异常行（prefix 无
+// 星 / exact 带星）原样进桶，由解析层（accountmodel）语法守卫跳过，不在此
+// 静默改名。
+
+// loadModelMappingsByAccountIds 按账户 ID 集读 account_entry_mappings：映射
+// 源带 source_match_mode，目标经 target_supported_model_id 复合外键 JOIN
+// account_supported_models 取目标支持项 upstream_model（prefix 带星）与
+// match_mode（自定义模型与模型映射设计 §6.1）——不再 target_model_id JOIN
+// models。INNER JOIN 表达「目标支持项存在」这一候选硬过滤事实（外键世界恒
+// 成立，异常数据行不入映射集）。enabled 行与 disabled 行都读并投影
+// （secret.ModelMappings.Enabled 契约保持不变，派发侧启用过滤归消费方）。
 func (s *chainAccountsSelector) loadModelMappingsByAccountIds(ctx context.Context, accountIDs []string) (map[string][]gatewayruntimecache.AccountModelMapping, error) {
 	result := map[string][]gatewayruntimecache.AccountModelMapping{}
 	ids := uniqueNonEmpty(accountIDs)
@@ -1891,12 +1922,13 @@ func (s *chainAccountsSelector) loadModelMappingsByAccountIds(ctx context.Contex
 		return result, nil
 	}
 	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
-	query := fmt.Sprintf(`SELECT em.account_id, em.source_model, em.source_endpoint_family, m.upstream_model, em.target_endpoint_family, em.enabled
+	query := fmt.Sprintf(`SELECT em.account_id, em.source_model, em.source_match_mode, em.source_endpoint_family,
+			tst.upstream_model, tst.match_mode, em.target_endpoint_family, em.enabled
 		FROM %s em
-		LEFT JOIN %s m ON m.id = em.target_model_id
+		INNER JOIN %s tst ON tst.account_id = em.account_id AND tst.id = em.target_supported_model_id
 		WHERE em.account_id IN (%s)
 		ORDER BY em.account_id ASC, em.source_model ASC, em.source_endpoint_family ASC, em.id ASC`,
-		s.table("account_entry_mappings"), s.table("models"), placeholders)
+		s.table("account_entry_mappings"), s.table("account_supported_models"), placeholders)
 	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
 	if err != nil {
 		return nil, err
@@ -1905,13 +1937,11 @@ func (s *chainAccountsSelector) loadModelMappingsByAccountIds(ctx context.Contex
 	for rows.Next() {
 		var accountID string
 		var mapping gatewayruntimecache.AccountModelMapping
-		var sourceFamily, upstreamFamily sql.NullString
 		var enabled int
-		if err := rows.Scan(&accountID, &mapping.SourceModel, &sourceFamily, &mapping.UpstreamModel, &upstreamFamily, &enabled); err != nil {
+		if err := rows.Scan(&accountID, &mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.UpstreamModel, &mapping.UpstreamMatchMode, &mapping.UpstreamEndpointFamily, &enabled); err != nil {
 			return nil, err
 		}
-		mapping.SourceEndpointFamily = sourceFamily.String
-		mapping.UpstreamEndpointFamily = upstreamFamily.String
 		mapping.Enabled = enabled == 1
 		result[accountID] = append(result[accountID], mapping)
 	}

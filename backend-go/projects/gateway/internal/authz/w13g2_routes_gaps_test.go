@@ -160,12 +160,12 @@ func TestW13g2MountSelfSurfaceChain(t *testing.T) {
 		t.Fatalf("my extend 应 200: %d %s", status, body)
 	}
 
-	// Per-source return: the receiver returns its own source. Terminal grants
-	// are not revocable, so the revoke closure runs on a fresh offer.
+	// Per-source return 已随 revision 33 归还退役：路由不挂载，内核 404，
+	// 来源保持 active。revoke 闭包照旧跑在全新 offer 上。
 	status, body = granteeEnv.do(t, http.MethodPost,
 		"/__aisys__/api/my-authorization-sources/"+directSourceID+"/return", `{}`)
-	if status != http.StatusOK || !strings.Contains(body, `"status":"returned"`) {
-		t.Fatalf("my source return 应 200 returned: %d %s", status, body)
+	if status != http.StatusNotFound {
+		t.Fatalf("retired my source return 应 404: %d %s", status, body)
 	}
 	status, body = env.do(t, http.MethodPost, selfPrefix,
 		`{"resourceType":"group","resourceId":"grp3_w13s","granteeType":"system_account","granteeUsername":"grantee"}`)

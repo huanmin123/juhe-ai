@@ -184,7 +184,7 @@ func TestMediaJobsListRowsAndFilters(t *testing.T) {
 	for _, seed := range []struct{ id, name string }{
 		{"key_1", "主 Key"}, {"key_2", "备用 Key"},
 	} {
-		if _, err := env.db.Exec(fixtureBind("INSERT INTO api_keys (id, name) VALUES (?, ?)"), seed.id, seed.name); err != nil {
+		if _, err := env.db.Exec(fixtureBind("INSERT INTO api_keys (id, system_account_id, name) VALUES (?, ?, ?)"), seed.id, "sys-owner", seed.name); err != nil {
 			t.Fatalf("seed api keys: %v", err)
 		}
 	}
@@ -193,7 +193,7 @@ func TestMediaJobsListRowsAndFilters(t *testing.T) {
 	env.seedJob(t, gatewaymedia.MediaJobRecord{
 		ID: "video_admin_completed", Kind: gatewaymedia.JobKindVideo, APIKeyID: "key_1", AccountID: "acc_1",
 		UpstreamJobID: "up_1", Status: gatewaymedia.JobStatusQueued,
-		RequestSnapshot: gatewaymedia.MediaJobRequestSnapshot{Model: "sora-2", Prompt: longPrompt, Seconds: &seconds, Size: "1280x720"},
+		RequestSnapshot: gatewaymedia.MediaJobRequestSnapshot{Model: "sora-2", TargetUpstreamModel: "sora-2-hd", Prompt: longPrompt, Seconds: &seconds, Size: "1280x720"},
 	})
 	secondsOut := 4.0
 	if _, err := env.repo.UpdateTerminal(context.Background(), "video_admin_completed", gatewaymedia.JobStatusCompleted,
@@ -240,7 +240,7 @@ func TestMediaJobsListRowsAndFilters(t *testing.T) {
 	if completed["providerJobId"] != "up_1" || completed["apiKeyId"] != "key_1" || completed["apiKeyName"] != "主 Key" || completed["accountId"] != "acc_1" {
 		t.Fatalf("completed 行归属错误: %#v", completed)
 	}
-	if completed["model"] != "sora-2" || completed["seconds"] != float64(4) || completed["size"] != "1280x720" {
+	if completed["model"] != "sora-2" || completed["targetUpstreamModel"] != "sora-2-hd" || completed["seconds"] != float64(4) || completed["size"] != "1280x720" {
 		t.Fatalf("completed 行参数错误: %#v", completed)
 	}
 	if completed["costUsd"] != 0.4 {
@@ -254,6 +254,10 @@ func TestMediaJobsListRowsAndFilters(t *testing.T) {
 	failed := byID["video_admin_failed"]
 	if failed == nil || failed["costUsd"] != float64(0) {
 		t.Fatalf("failed 行错误: %#v", failed)
+	}
+	// 历史快照没有 target_upstream_model 时回退出站名 = 客户端名。
+	if failed["targetUpstreamModel"] != "sora-2" {
+		t.Fatalf("legacy targetUpstreamModel = %v, want sora-2", failed["targetUpstreamModel"])
 	}
 	failureError, _ := failed["error"].(map[string]any)
 	if failureError == nil || failureError["code"] != "upstream_5xx" {
@@ -346,7 +350,7 @@ func TestMediaJobsDetailReturnsFullRecord(t *testing.T) {
 	if _, err := env.db.Exec(fixtureBind("INSERT INTO accounts (id, name) VALUES (?, ?)"), "acc_detail", "详情账户"); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
-	if _, err := env.db.Exec(fixtureBind("INSERT INTO api_keys (id, name) VALUES (?, ?)"), "key_detail", "详情 Key"); err != nil {
+	if _, err := env.db.Exec(fixtureBind("INSERT INTO api_keys (id, system_account_id, name) VALUES (?, ?, ?)"), "key_detail", "sys-owner", "详情 Key"); err != nil {
 		t.Fatalf("seed api key: %v", err)
 	}
 	seconds := 8.0
@@ -355,7 +359,7 @@ func TestMediaJobsDetailReturnsFullRecord(t *testing.T) {
 		ID: "video_detail_completed", Kind: gatewaymedia.JobKindVideo, APIKeyID: "key_detail", AccountID: "acc_detail",
 		UpstreamJobID: "up_detail", Status: gatewaymedia.JobStatusQueued,
 		RequestSnapshot: gatewaymedia.MediaJobRequestSnapshot{
-			Model: "sora-2", Prompt: "全量提示词", Seconds: &seconds, Size: "1280x720", N: 1,
+			Model: "sora-2", TargetUpstreamModel: "sora-2-preview", Prompt: "全量提示词", Seconds: &seconds, Size: "1280x720", N: 1,
 			MetadataApplied: []string{"resolution"},
 		},
 		ParamsApplied: []string{"seconds", "size"}, ParamsIgnored: []string{"seed"},
@@ -394,7 +398,7 @@ func TestMediaJobsDetailReturnsFullRecord(t *testing.T) {
 		t.Fatalf("detail status = %d %v", code, payload)
 	}
 	detail := dataMap(t, payload)
-	if detail["prompt"] != "全量提示词" || detail["model"] != "sora-2" || detail["n"] != float64(1) || detail["size"] != "1280x720" {
+	if detail["prompt"] != "全量提示词" || detail["model"] != "sora-2" || detail["targetUpstreamModel"] != "sora-2-preview" || detail["n"] != float64(1) || detail["size"] != "1280x720" {
 		t.Fatalf("detail 请求参数错误: %#v", detail)
 	}
 	if detail["providerJobId"] != "up_detail" || detail["apiKeyId"] != "key_detail" || detail["apiKeyName"] != "详情 Key" ||

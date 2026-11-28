@@ -8,9 +8,10 @@ import type {
   ProviderModelServiceTier
 } from '@/types/domain'
 import { asString } from './accountBasicFormatters'
-import { accountProviderProtocolKind, endpointModesForProfile } from './accountProviderCapabilities'
+import { accountProviderProtocolKind } from './accountProviderCapabilities'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { AccountFormModel } from './accountFormTypes'
+import { normalizeAccountModelMappings } from './accountModelMappingInput'
 
 export interface AccountModelSelectOption {
   label: string
@@ -19,6 +20,26 @@ export interface AccountModelSelectOption {
   supportedServiceTiers?: ProviderModelServiceTier[]
   supportedReasoningEfforts?: ProviderModelReasoningEffort[]
   defaultReasoningEffort?: ProviderModelReasoningEffort | null
+}
+
+// 非 chat 协议族：media/向量/重排（五域）不进入对话账户的模型下拉。这是
+// 「域 → 协议」的语义边界，不是供应商/连接器清单。
+const NON_CHAT_API_PROTOCOLS: ReadonlySet<ProviderModelApiProtocol> = new Set([
+  'images',
+  'video',
+  'audio_speech',
+  'audio_transcription',
+  'embeddings',
+  'rerank'
+])
+
+// 五域各域放行的协议集：媒体/向量/重排域的模型下拉只出现本域协议 + chat 协议。
+const DOMAIN_API_PROTOCOLS: Partial<Record<AccountCapabilityDomain, ReadonlySet<ProviderModelApiProtocol>>> = {
+  image: new Set(['images']),
+  video: new Set(['video']),
+  audio: new Set(['audio_speech', 'audio_transcription']),
+  embedding: new Set(['embeddings']),
+  rerank: new Set(['rerank'])
 }
 
 export function providerModelsToOptions(models: ProviderModelPricing[]): AccountModelSelectOption[] {
@@ -65,16 +86,32 @@ function providerProfileModelProtocols(
     if (accountType === 'oauth' && accountProviderProtocolKind(profile) === 'openai_v1') {
       return new Set(['responses'])
     }
-    const protocols = new Set(endpointProtocols)
+    // 2026-11-27 P5c2：档案 endpointFamilies 现在同时承载 chat 族与五域媒体族
+    // （投影装配按域派生），模型下拉按当前域放行：chat 协议始终放行，五域协议
+    // 只在其对应域放行（chat 域不出现媒体/向量/重排模型，embedding 域不出现
+    // rerank/video 等）。
+    const domain = capabilityDomain ?? 'chat'
+    const protocols = new Set<ProviderModelApiProtocol>()
+    for (const protocol of endpointProtocols) {
+      if (!NON_CHAT_API_PROTOCOLS.has(protocol)) {
+        protocols.add(protocol)
+        continue
+      }
+      if (domain !== 'chat' && DOMAIN_API_PROTOCOLS[domain]?.has(protocol)) protocols.add(protocol)
+    }
     // 2026-11-20 向量/重排协议补齐批：endpointFamilies 只表达 chat/responses/
-    // 媒体族，向量的 OpenAI 兼容面与 qwen 重排面不在族表内。按档案可声明的
-    // endpoint mode 反推协议（按域参数化：embeddings_json 属 embedding 域、
-    // rerank_json 属 rerank 域，chat 域词表不再产出两协议）。glm、volcengine、
-    // xai/deepseek（§5 矩阵否决）与 gemini OpenAI Chat 窄 preset 的词表不含
-    // embeddings_json，自然不会放行 embeddings 协议。
-    const profileModes = new Set(endpointModesForProfile(profile, accountType, capabilityDomain))
-    if (profileModes.has('embeddings_json')) protocols.add('embeddings')
-    if (profileModes.has('rerank_json')) protocols.add('rerank')
+    // 媒体族，向量的 OpenAI 兼容面与 qwen 重排面不在族表内。2026-11-27 P5c2：
+    // 改读 connector-options 投影的 `connectorUsage`（域归属），不再按档案
+    // endpoint modes 反推；五域声明集退役后 endpointModesForProfile 对五域恒空，
+    // 不能再作为协议放行依据。glm / volcengine / xai / deepseek 的投影域不含
+    // embedding/rerank，自然不会放行对应协议。
+    const domains = new Set<string>()
+    for (const [type, usage] of Object.entries(profile?.connectorUsage ?? {})) {
+      if (accountType && type !== accountType) continue
+      for (const connectorDomain of usage?.domains ?? []) domains.add(connectorDomain)
+    }
+    if (domain === 'embedding' && domains.has('embedding')) protocols.add('embeddings')
+    if (domain === 'rerank' && domains.has('rerank')) protocols.add('rerank')
     return protocols
   }
   if (profile?.protocolCode === 'openai') return new Set(['chat_completions', 'responses'])
@@ -91,7 +128,7 @@ export function cloneAccountName(name: string): string {
 }
 
 export function cloneAccountModelMappings(value: AccountSummary['modelMappings']): AccountFormModel['modelMappings'] {
-  return (value ?? []).map((item) => ({ ...item }))
+  return normalizeAccountModelMappings(value)
 }
 
 export function accountTagNames(value: AccountSummary['tags']): string[] {

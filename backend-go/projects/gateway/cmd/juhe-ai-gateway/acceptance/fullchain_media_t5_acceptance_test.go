@@ -80,7 +80,7 @@ func TestFullchainT5VolcengineSpeechMissingCredentials(t *testing.T) {
 				"audio_speech",
 			},
 		},
-		"supportedModels": []string{"doubao-tts"},
+		"supportedModels": acceptanceExactModels("doubao-tts"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "volcengine_openspeech",
 			"baseUrl":              f.mock.server.URL,
@@ -204,7 +204,7 @@ func (f *fullchainFixture) fullchainT5CreateImageOnlyAccount(name, upstreamKey, 
 				"images_json",
 			},
 		},
-		"supportedModels": []string{"gpt-image-2"},
+		"supportedModels": acceptanceExactModels("gpt-image-2"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "gpt_openai_v1",
 			"baseUrl":              f.mock.server.URL + "/v1",

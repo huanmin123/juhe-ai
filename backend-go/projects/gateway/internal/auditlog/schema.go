@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS juhe_dataset.audit_logs (
   session_client_type text, group_id text, route_group_id text, account_id text, provider_code text,
   method text NOT NULL, path text NOT NULL, query_string text, model text, upstream_model text,
   pricing_model text, model_mapping_applied boolean NOT NULL DEFAULT false,
-  model_mapping_source text, source_endpoint_family text, upstream_endpoint_family text,
+  model_mapping_source text, model_match_mode text, pricing_status text, pricing_status_reason text,
+  source_endpoint_family text, upstream_endpoint_family text,
   stream boolean NOT NULL DEFAULT false, client_ip text, user_agent text, audit_outcome text NOT NULL,
   success boolean NOT NULL DEFAULT false, final_status_code integer, error_phase text, error_code text,
   error_message text, sample_bucket integer NOT NULL, sample_reason text NOT NULL,
@@ -28,7 +29,9 @@ CREATE TABLE IF NOT EXISTS juhe_dataset.audit_log_attempts (
   attempt_index integer NOT NULL, account_id text, account_owner_system_account_id text, group_id text,
   member_group_id text, proxy_url text, provider_code text, attempt_model text, attempt_upstream_model text,
   attempt_pricing_model text, attempt_model_mapping_applied boolean NOT NULL DEFAULT false,
-  attempt_model_mapping_source text, attempt_source_endpoint_family text,
+  attempt_model_mapping_source text, attempt_model_match_mode text,
+  attempt_pricing_status text, attempt_pricing_status_reason text,
+  attempt_source_endpoint_family text,
   attempt_upstream_endpoint_family text, upstream_method text NOT NULL, upstream_url text NOT NULL,
   upstream_status_code integer, success boolean NOT NULL DEFAULT false, error_phase text,
   error_code text, error_message text, started_at timestamptz NOT NULL, ended_at timestamptz,
@@ -89,14 +92,24 @@ CREATE INDEX IF NOT EXISTS idx_audit_error_groups_status_updated ON juhe_dataset
 CREATE INDEX IF NOT EXISTS idx_audit_error_groups_api_key_account ON juhe_dataset.audit_error_groups(api_key_id, system_account_id);
 `
 
-// auditSuperGroupColumn 描述超级分组双层身份列（设计 §4.3）。
-type auditSuperGroupColumn struct {
+// auditAdditiveColumn 描述建表常量之外需要向既有库补齐的列。建表语句只在
+// 空库生效，已有实例必须靠 ADD COLUMN IF NOT EXISTS 加法补齐。
+type auditAdditiveColumn struct {
 	table      string
 	column     string
 	definition string
 }
 
-var superGroupAuditColumns = []auditSuperGroupColumn{
+var auditAdditiveColumns = []auditAdditiveColumn{
+	// 超级分组双层身份列（设计 §4.3）。
 	{table: "audit_logs", column: "route_group_id", definition: "TEXT"},
 	{table: "audit_log_attempts", column: "member_group_id", definition: "TEXT"},
+	// 模型解析与计价状态镜像列（自定义模型与模型映射设计 §10）：历史行保持
+	// NULL 表示未知，不回填、不重算。
+	{table: "audit_logs", column: "model_match_mode", definition: "TEXT"},
+	{table: "audit_logs", column: "pricing_status", definition: "TEXT"},
+	{table: "audit_logs", column: "pricing_status_reason", definition: "TEXT"},
+	{table: "audit_log_attempts", column: "attempt_model_match_mode", definition: "TEXT"},
+	{table: "audit_log_attempts", column: "attempt_pricing_status", definition: "TEXT"},
+	{table: "audit_log_attempts", column: "attempt_pricing_status_reason", definition: "TEXT"},
 }

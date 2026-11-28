@@ -203,11 +203,12 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 	tests := []struct {
 		name string
 		// inputs
-		apiKey      *APIKeyRow
-		request     RequestView
-		cache       func(*fakeRuntimeCache)
-		capability  AccountCapabilityFilter
-		modelsRoute ProviderModelRouteResolution
+		apiKey     *APIKeyRow
+		request    RequestView
+		cache      func(*fakeRuntimeCache)
+		capability AccountCapabilityFilter
+		// declared 是终态声明可见性判定结果（nil 表示该用例不进入终态）。
+		declared *bool
 		// expectations
 		wantOutcome          string
 		wantReason           string
@@ -271,9 +272,6 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 				f.groupAccess["grp_b"] = groupAccess("anthropic")
 				f.accounts["grp_b"] = []UpstreamAccount{account("acc2", "anthropic")}
 			},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMatched, ModelKey: "gpt-4o",
-			},
 			wantOutcome:          NormalRouteOutcomeSelected,
 			wantGroupID:          "grp_a",
 			wantRouteSource:      RouteSourceCatalogProvider,
@@ -301,9 +299,6 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 					SupportedModels: []string{"gpt-4o"},
 				}}
 			},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMissing, ModelKey: "my-model",
-			},
 			wantOutcome:          NormalRouteOutcomeSelected,
 			wantGroupID:          "grp_a",
 			wantRouteSource:      RouteSourceAccountMapping,
@@ -311,13 +306,13 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 			wantSelectedBindings: []string{"b1"},
 		},
 		{
-			name: "models directory absent fails 404 model_not_found",
+			name: "no visible declaration fails 404 model_not_found",
 			apiKey: apiKey(
 				binding("b1", "grp_a", "openai", 1),
 				binding("b2", "grp_b", "anthropic", 2),
 			),
 			request:        RequestView{Method: "POST", OriginalURL: "/v1/chat/completions", BodyModel: "gpt-4o"},
-			modelsRoute:    ProviderModelRouteResolution{Outcome: ProviderModelRouteMissing, ModelKey: "gpt-4o"},
+			declared:       boolPtr(false),
 			wantOutcome:    NormalRouteOutcomeFailed,
 			wantStatusCode: 404,
 			wantType:       "invalid_request_error",
@@ -325,7 +320,7 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 			wantMessage:    "请求模型不存在或不可用：gpt-4o",
 		},
 		{
-			name: "models directory present but no group candidate fails 503",
+			name: "declared model with no group candidate fails 503",
 			apiKey: apiKey(
 				binding("b1", "grp_a", "openai", 1),
 				binding("b2", "grp_b", "anthropic", 2),
@@ -338,9 +333,7 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 				f.groupAccess["grp_b"] = groupAccess("anthropic")
 				f.accounts["grp_b"] = []UpstreamAccount{account("acc2", "anthropic", "claude")}
 			},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMatched, ModelKey: "gpt-4o",
-			},
+			declared:       boolPtr(true),
 			wantOutcome:    NormalRouteOutcomeFailed,
 			wantStatusCode: 503,
 			wantType:       "service_unavailable",
@@ -348,9 +341,9 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 			wantMessage:    "请求模型当前没有可用账号：gpt-4o",
 		},
 		{
-			// §6.1：目录可见但分组全部不可访问时，分类仍只取决于目录（503），
-			// 不得因绑定分组不可达降级成 404。
-			name: "directory present with inaccessible groups still fails 503",
+			// §8：分组访问失败时账户声明不可见（404），不能因为目录存在而降级
+			// 成 503，也不能用 404/503 差异枚举未授权分组的模型。
+			name: "inaccessible groups contribute no visible declaration",
 			apiKey: apiKey(
 				binding("b1", "grp_a", "openai", 1),
 				binding("b2", "grp_b", "anthropic", 2),
@@ -360,17 +353,15 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 				f.missingAccess["grp_a"] = true
 				f.missingAccess["grp_b"] = true
 			},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMatched, ModelKey: "gpt-4o",
-			},
+			declared:       boolPtr(false),
 			wantOutcome:    NormalRouteOutcomeFailed,
-			wantStatusCode: 503,
-			wantType:       "service_unavailable",
-			wantCode:       FailCodeModelTargetGroupUnavailable,
-			wantMessage:    "请求模型当前没有可用账号：gpt-4o",
+			wantStatusCode: 404,
+			wantType:       "invalid_request_error",
+			wantCode:       FailCodeModelNotFound,
+			wantMessage:    "请求模型不存在或不可用：gpt-4o",
 		},
 		{
-			name: "directory absent with no accessible groups fails model_not_found",
+			name: "no accessible groups fails model_not_found",
 			apiKey: apiKey(
 				binding("b1", "grp_a", "openai", 1),
 				binding("b2", "grp_b", "anthropic", 2),
@@ -380,9 +371,7 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 				f.missingAccess["grp_a"] = true
 				f.missingAccess["grp_b"] = true
 			},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMissing, ModelKey: "gpt-x",
-			},
+			declared:       boolPtr(false),
 			wantOutcome:    NormalRouteOutcomeFailed,
 			wantStatusCode: 404,
 			wantType:       "invalid_request_error",
@@ -390,7 +379,7 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 			wantMessage:    "请求模型不存在或不可用：gpt-x",
 		},
 		{
-			name: "matched directory but no usable account fails model_target_group_unavailable",
+			name: "declared but hard-filtered account fails model_target_group_unavailable",
 			apiKey: apiKey(
 				binding("b1", "grp_a", "openai", 1),
 				binding("b2", "grp_b", "anthropic", 2),
@@ -402,10 +391,8 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 				f.groupAccess["grp_b"] = groupAccess("anthropic")
 				f.accounts["grp_b"] = []UpstreamAccount{account("acc2", "anthropic", "claude")}
 			},
-			capability: failingCapabilityFilter{reason: "endpoint_mode_mismatch"},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMatched, ModelKey: "gpt-4o",
-			},
+			capability:     failingCapabilityFilter{reason: "endpoint_mode_mismatch"},
+			declared:       boolPtr(true),
 			wantOutcome:    NormalRouteOutcomeFailed,
 			wantStatusCode: 503,
 			wantType:       "service_unavailable",
@@ -425,10 +412,7 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 				f.groupAccess["grp_b"] = groupAccess("anthropic")
 				f.accounts["grp_b"] = []UpstreamAccount{account("acc2", "anthropic", "gpt-4o")}
 			},
-			capability: &scriptedCapabilityFilter{blocked: map[string]bool{"acc1": true}},
-			modelsRoute: ProviderModelRouteResolution{
-				Outcome: ProviderModelRouteMatched, ModelKey: "gpt-4o",
-			},
+			capability:           &scriptedCapabilityFilter{blocked: map[string]bool{"acc1": true}},
 			wantOutcome:          NormalRouteOutcomeSelected,
 			wantGroupID:          "grp_b",
 			wantRouteSource:      RouteSourceCatalogProvider,
@@ -443,14 +427,16 @@ func TestResolveNormalGatewayModelRoute(t *testing.T) {
 			if tt.cache != nil {
 				tt.cache(cache)
 			}
-			cache.providerRoute = func(input ProviderModelRouteInput) (ProviderModelRouteResolution, error) {
-				return tt.modelsRoute, nil
-			}
 			capability := tt.capability
 			if capability == nil {
 				capability = PassthroughCapabilityFilter{}
 			}
 			service := NewNormalModelRouteService(cache, capability)
+			var visibility *staticDeclarationVisibility
+			if tt.declared != nil {
+				visibility = &staticDeclarationVisibility{declared: *tt.declared}
+				service.SetDeclarationVisibility(visibility)
+			}
 
 			result, err := service.ResolveNormalGatewayModelRoute(context.Background(), ResolveNormalGatewayModelRouteInput{
 				Request:      tt.request,
@@ -569,9 +555,9 @@ func TestResolveNormalGatewayModelRouteAccountMappingSelection(t *testing.T) {
 	}
 }
 
-// 无候选路径必须查询 models 单表目录并把 IncludeUnpriced 随输入形状传递；
-// 目录结果驱动 404/503 终态二分（设计 §6.1）。
-func TestResolveNormalGatewayModelRouteConsultsModelsDirectoryOnEmptyPool(t *testing.T) {
+// 无候选路径只读声明可见性快照：命中声明 → 503，无可见声明 → 404；不得再
+// 查询 models 目录（§8）。
+func TestResolveNormalGatewayModelRouteDeclarationTerminal(t *testing.T) {
 	bindings := []GroupBindingRow{
 		{ID: "b1", GroupID: "grp_a", Status: RowStatusActive, GroupEnabled: 1},
 		{ID: "b2", GroupID: "grp_b", Status: RowStatusActive, GroupEnabled: 1},
@@ -586,24 +572,23 @@ func TestResolveNormalGatewayModelRouteConsultsModelsDirectoryOnEmptyPool(t *tes
 
 	for _, tc := range []struct {
 		name       string
-		resolution ProviderModelRouteResolution
+		declared   bool
 		wantStatus int
 		wantCode   string
 		wantType   string
 	}{
-		{name: "directory absent", resolution: ProviderModelRouteResolution{Outcome: ProviderModelRouteMissing, ModelKey: "gpt-x"},
+		{name: "no visible declaration", declared: false,
 			wantStatus: 404, wantCode: FailCodeModelNotFound, wantType: "invalid_request_error"},
-		{name: "directory present", resolution: ProviderModelRouteResolution{Outcome: ProviderModelRouteMatched, ModelKey: "gpt-x"},
+		{name: "visible declaration", declared: true,
 			wantStatus: 503, wantCode: FailCodeModelTargetGroupUnavailable, wantType: "service_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cache := newFakeRuntimeCache()
 			cache.groupAccess["grp_a"] = GroupUsageAccessMetadata{GroupOwnerSystemAccountID: "owner1", GroupAccessType: GroupAccessTypeOwner}
 			cache.accounts["grp_a"] = []UpstreamAccount{{ID: "acc1", SupportedModels: []string{"other"}}}
-			cache.providerRoute = func(input ProviderModelRouteInput) (ProviderModelRouteResolution, error) {
-				return tc.resolution, nil
-			}
+			visibility := &staticDeclarationVisibility{declared: tc.declared}
 			service := NewNormalModelRouteService(cache, PassthroughCapabilityFilter{})
+			service.SetDeclarationVisibility(visibility)
 
 			result, err := service.ResolveNormalGatewayModelRoute(context.Background(), ResolveNormalGatewayModelRouteInput{
 				Request:      request,
@@ -615,11 +600,17 @@ func TestResolveNormalGatewayModelRouteConsultsModelsDirectoryOnEmptyPool(t *tes
 			if result.Outcome != NormalRouteOutcomeFailed || result.StatusCode != tc.wantStatus || result.Code != tc.wantCode || result.Type != tc.wantType {
 				t.Fatalf("result = [%s %d %s %s], want [%d %s %s]", result.Outcome, result.StatusCode, result.Code, result.Type, tc.wantStatus, tc.wantCode, tc.wantType)
 			}
-			if len(cache.callsRoute) != 1 {
-				t.Fatalf("models directory calls = %d, want 1", len(cache.callsRoute))
+			if len(cache.callsRoute) != 0 {
+				t.Fatalf("终态判定不得查询 models 目录: %+v", cache.callsRoute)
 			}
-			if cache.callsRoute[0].Model != "gpt-x" || !cache.callsRoute[0].IncludeUnpriced {
-				t.Fatalf("directory input = %+v, want model gpt-x + includeUnpriced", cache.callsRoute[0])
+			if len(visibility.calls) != 1 {
+				t.Fatalf("声明可见性调用 = %d, want 1", len(visibility.calls))
+			}
+			call := visibility.calls[0]
+			if call.systemAccountID != "owner1" || call.requestedModel != "gpt-x" ||
+				call.sourceEndpointFamily != EndpointFamilyChatCompletions ||
+				!equalStrings(call.groupIDs, []string{"grp_a", "grp_b"}) {
+				t.Fatalf("声明可见性输入 = %+v", call)
 			}
 		})
 	}
@@ -661,12 +652,16 @@ func TestFilterAccountsByRequestedModel(t *testing.T) {
 			UpstreamModel: "gpt-4o", UpstreamEndpointFamily: EndpointFamilyChatCompletions,
 		}},
 	}
+	// 旧「映射 upstream 不在支持集内即跳过」用例随新数据模型退役：映射目标
+	// 经 account_entry_mappings 复合外键锁定本账户支持项，upstream 恒在支持
+	// 集内。等价的不可执行形态改为映射目标名非法（解析产物不合法 → 该行不
+	// 合格 → unsupported）。
 	mappingToUnsupported := UpstreamAccount{
 		ID: "mapping-unsupported", ProtocolCode: "openai", ProtocolVersion: "v1",
 		SupportedModels: []string{"other"},
 		ModelMappings: []gatewayAccountModelMapping{{
 			SourceModel: "alias", SourceEndpointFamily: EndpointFamilyChatCompletions,
-			UpstreamModel: "gpt-4o", UpstreamEndpointFamily: EndpointFamilyChatCompletions,
+			UpstreamModel: "gpt 4o", UpstreamEndpointFamily: EndpointFamilyChatCompletions,
 		}},
 	}
 	disabledMapping := UpstreamAccount{
@@ -702,13 +697,24 @@ func TestFilterAccountsByRequestedModel(t *testing.T) {
 			wantSkipped:    1,
 		},
 		{
-			name:           "mapping whose upstream is unsupported is skipped",
+			name:           "mapping with illegal target name is skipped",
 			accounts:       []UpstreamAccount{mappingToUnsupported},
 			requestedModel: "alias",
 			wantAccounts:   []string{},
 			wantSkipped:    1,
 			wantLimited:    1,
 			wantReason:     ModelFilterReasonUnsupportedModel,
+		},
+		{
+			// §5.3/§8：纯通配集合（只有 prefix 支持项、无 exact 锚点）属数据
+			// 异常，不产出候选，按 invalidModelConstraint 记数。
+			name:                       "pure wildcard account without exact anchor is invalid constraint",
+			accounts:                   []UpstreamAccount{{ID: "wildcard-only", SupportedPatterns: []string{"wan3.0-*"}}},
+			requestedModel:             "wan3.0-video",
+			wantAccounts:               []string{},
+			wantSkipped:                1,
+			wantInvalidModelConstraint: 1,
+			wantReason:                 ModelFilterReasonUnsupportedModel,
 		},
 		{
 			name:                       "accounts without model constraints are invalid constraints",
@@ -1395,6 +1401,32 @@ func TestRequestEndpointFamilyAndModel(t *testing.T) {
 			wantFamily: EndpointFamilyEmbedContent,
 		},
 		{
+			name:       "images generation path",
+			view:       RequestView{Method: "POST", OriginalURL: "/v1/images/generations", BodyModel: "img"},
+			wantModel:  "img",
+			wantFamily: EndpointFamilyImages,
+		},
+		{
+			name:       "images edits path",
+			view:       RequestView{Method: "POST", OriginalURL: "/v1/images/edits"},
+			wantFamily: EndpointFamilyImages,
+		},
+		{
+			name:       "embeddings path",
+			view:       RequestView{Method: "POST", OriginalURL: "/v1/embeddings"},
+			wantFamily: EndpointFamilyEmbeddings,
+		},
+		{
+			name:       "embeddings multimodal keeps private passthrough family empty",
+			view:       RequestView{Method: "POST", OriginalURL: "/v1/embeddings/multimodal"},
+			wantFamily: "",
+		},
+		{
+			name:       "rerank path",
+			view:       RequestView{Method: "POST", OriginalURL: "/v1/rerank"},
+			wantFamily: EndpointFamilyRerank,
+		},
+		{
 			name:       "gemini interactions path",
 			view:       RequestView{Method: "POST", OriginalURL: "/v1beta/interactions/abc"},
 			wantFamily: EndpointFamilyInteractions,
@@ -1432,7 +1464,7 @@ func TestRequestEndpointFamilyAndModel(t *testing.T) {
 			if got := tt.view.requestModel(); got != tt.wantModel {
 				t.Fatalf("model = %q, want %q", got, tt.wantModel)
 			}
-			if got := tt.view.requestEndpointFamily(); got != tt.wantFamily {
+			if got := tt.view.RequestEndpointFamily(); got != tt.wantFamily {
 				t.Fatalf("family = %q, want %q", got, tt.wantFamily)
 			}
 		})

@@ -20,6 +20,7 @@ import { api } from '@/api/client'
 import { proxyLabelForId } from '@/shared/proxyLabelCache'
 import type { AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
+import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import {
   applyProviderDefinitionDefaultsAfterLoad,
   useAccountEditForm,
@@ -27,7 +28,7 @@ import {
   type UseAccountEditFormOptions
 } from './useAccountEditForm'
 
-// ---- 夹具：基座外媒体供应商（FALLBACK_PROVIDERS 与轻量 options 均不含） ----
+// ---- 夹具：基座外媒体供应商（投影装配结果之外的受控 detail 定义） ----
 
 function mediaProfile(input: { id: string; providerCode: string; baseUrl: string; families: Array<{ code: string; name: string }> }): ProviderProtocolProfileDefinition {
   return {
@@ -135,7 +136,7 @@ function mountMediaEditForm(
   capabilityDomain: Ref<'chat' | 'video' | 'audio' | 'image'> = ref('chat'),
   overrides: Partial<UseAccountEditFormOptions> = {}
 ) {
-  const providers = ref<ProviderDefinition[]>([])
+  const providers = ref<ProviderDefinition[]>(testProviderDefinitions())
   const providerDefinitions = ref<ProviderDefinition[]>([])
   const accounts = ref([])
   const groups = ref([])
@@ -147,6 +148,9 @@ function mountMediaEditForm(
         accountScopeParams: computed(() => undefined),
         accounts,
         capabilityDomain: computed(() => capabilityDomain.value),
+        connectorCatalogError: ref(undefined),
+        connectorCatalogLoading: ref(false),
+        ensureConnectorCatalog: async () => {},
         extractApiErrorMessage: (_error, fallback) => fallback,
         groupIdForAccount: () => undefined,
         groups,
@@ -214,7 +218,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
     const { ctx, unmount } = mountMediaEditForm((providerDefinitions) => {
       loader.bind(providerDefinitions)
       return loader.ensure
-    }, ref('video'))
+    }, ref('video'), { providers: ref<ProviderDefinition[]>([]) })
     try {
       await ctx.openCreate()
       ctx.selectProvider('volcengine')
@@ -241,7 +245,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
     const { ctx, unmount } = mountMediaEditForm((providerDefinitions) => {
       loader.bind(providerDefinitions)
       return loader.ensure
-    }, ref('video'))
+    }, ref('video'), { providers: ref<ProviderDefinition[]>([]) })
     try {
       await ctx.openCreate()
       ctx.selectProvider('volcengine')
@@ -264,7 +268,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
     const { ctx, unmount } = mountMediaEditForm((providerDefinitions) => {
       loader.bind(providerDefinitions)
       return loader.ensure
-    }, ref('video'))
+    }, ref('video'), { providers: ref<ProviderDefinition[]>([]) })
     try {
       await ctx.openCreate()
       ctx.selectProvider('volcengine')
@@ -431,7 +435,10 @@ const createdOAuthDetail: AccountEditBasicDetail = {
   superPriorityEnabled: false,
   fallbackEnabled: false,
   clientCompatibility: 'openai_standard',
-  supportedModels: ['gpt-5.5', 'gpt-5.4'],
+  supportedModels: [
+    { model: 'gpt-5.5', matchMode: 'exact' },
+    { model: 'gpt-5.4', matchMode: 'exact' }
+  ],
   tags: [],
   healthCheckModel: 'gpt-5.4',
   healthCheckEndpointMode: 'chat_json',
@@ -456,7 +463,10 @@ describe('useAccountEditForm.reopenCreatedAccountForEdit（方案 B：创建成�
       expect(ctx.modalOpen.value).toBe(true)
       expect(ctx.editingId.value).toBe(createdOAuthDetail.id)
       expect(ctx.form.name).toBe(createdOAuthDetail.name)
-      expect(ctx.form.supportedModels).toEqual(['gpt-5.5', 'gpt-5.4'])
+      expect(ctx.form.supportedModels).toEqual([
+        { model: 'gpt-5.5', matchMode: 'exact' },
+        { model: 'gpt-5.4', matchMode: 'exact' }
+      ])
       expect(ctx.form.healthCheckModel).toBe('gpt-5.4')
       expect(ctx.cloningSourceId.value).toBeUndefined()
       expect(ctx.authResult.value).toBeUndefined()

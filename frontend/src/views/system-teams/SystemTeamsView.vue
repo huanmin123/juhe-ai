@@ -17,7 +17,7 @@
           </div>
         </template>
         <template v-else-if="column.key === 'status'">
-          <a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ record.status === 'active' ? '启用' : '停用' }}</a-tag>
+          <a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ teamStatusLabel(record.status) }}</a-tag>
         </template>
         <template v-else-if="column.key === 'memberCount'">
           {{ record.memberCount ?? 0 }}
@@ -29,7 +29,7 @@
           {{ formatDateTime(record.createdAt) }}
         </template>
         <template v-else-if="column.key === 'actions'">
-          <RowActions :actions="teamActions" @action-click="handleTeamAction($event, record)" />
+          <RowActions :actions="teamActionsFor(record)" @action-click="handleTeamAction($event, record)" />
         </template>
       </template>
 
@@ -38,7 +38,7 @@
           <div class="mobile-list-card-head">
             <div class="mobile-list-card-title">{{ record.name }}</div>
             <div class="mobile-list-card-tags">
-              <a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ record.status === 'active' ? '启用' : '停用' }}</a-tag>
+              <a-tag :color="record.status === 'active' ? 'green' : 'default'">{{ teamStatusLabel(record.status) }}</a-tag>
             </div>
           </div>
           <div class="mobile-list-meta-grid">
@@ -56,7 +56,7 @@
             </div>
           </div>
           <div class="mobile-list-card-actions">
-            <RowActions variant="button" :actions="teamActions" @action-click="handleTeamAction($event, record)" />
+            <RowActions variant="button" :actions="teamActionsFor(record)" @action-click="handleTeamAction($event, record)" />
           </div>
         </article>
       </template>
@@ -141,6 +141,7 @@ import ResponsiveListToolbar from '@/components/ResponsiveListToolbar.vue'
 import RowActions from '@/components/RowActions.vue'
 import SystemPrincipalSelect from '@/components/SystemPrincipalSelect.vue'
 import type { RowActionItem } from '@/components/rowActions'
+import { authState } from '@/composables/useAuth'
 import { usePageStateCache } from '@/composables/usePageStateCache'
 import { useRemoteSystemAccountOptions } from '@/composables/useRemoteSystemAccountOptions'
 import { useResponsivePagedList } from '@/composables/useResponsivePagedList'
@@ -282,14 +283,30 @@ const selectedTeam = computed(() => teams.value.find((team) => team.id === selec
 const activeTeamMembers = computed(() => selectedTeamMembers.value?.items ?? [])
 const usedMemberIds = computed(() => activeTeamMembers.value.map((item) => item.systemAccountId))
 const emptyTeamDescription = computed(() => isManagementView.value ? '还没有授权团队，先创建一个授权团队并添加成员。' : '你还没有加入任何团队。')
-const teamActions = computed<RowActionItem[]>(() => isManagementView.value
-  ? [
+// 行内操作按行构建：self 视图中只有团队 owner（createdBy === 当前用户）才出现
+// 「解散」（授权发送与领取设计 §5.4）；dissolved 行后端已过滤，status 兜底不显示。
+function teamActionsFor(team: SystemTeamListItem): RowActionItem[] {
+  if (isManagementView.value) {
+    return [
       { key: 'edit', label: '编辑', icon: 'edit', tone: 'primary' },
       { key: 'members', label: '成员管理', icon: 'members', tone: 'purple' }
     ]
-  : [
-      { key: 'members', label: '成员查看', icon: 'members', tone: 'info' }
-    ])
+  }
+  const actions: RowActionItem[] = [
+    { key: 'members', label: '成员查看', icon: 'members', tone: 'info' }
+  ]
+  if (canDissolveTeam(team)) {
+    actions.push({
+      key: 'dissolve',
+      label: '解散',
+      icon: 'delete',
+      tone: 'danger',
+      confirmTitle: '解散后团队成员将被移除，团队授权全部回收，不可恢复',
+      confirmOkText: '解散'
+    })
+  }
+  return actions
+}
 const memberActions = computed<RowActionItem[]>(() => [
   {
     key: 'remove',
@@ -304,6 +321,17 @@ const memberActions = computed<RowActionItem[]>(() => [
 
 function memberDisplayName(member: SystemTeamMemberDetail): string {
   return member.systemAccountName || '未命名成员'
+}
+
+function canDissolveTeam(team: SystemTeamListItem): boolean {
+  if (team.status === 'dissolved') return false
+  return Boolean(team.createdBy) && team.createdBy === authState.currentUser.value?.id
+}
+
+function teamStatusLabel(status: string): string {
+  if (status === 'active') return '启用'
+  if (status === 'dissolved') return '已解散'
+  return '停用'
 }
 
 function refreshTeams() {
@@ -421,6 +449,23 @@ function handleTeamAction(key: string, team: SystemTeamListItem) {
   }
   if (key === 'members') {
     openMemberModal(team)
+    return
+  }
+  if (key === 'dissolve') {
+    void dissolveTeam(team)
+  }
+}
+
+// 解散团队（owner 专属，POST /my-teams/{id}/dissolve，无管理面端点）：强制
+// 回收该团队全部来源授权并删除成员行；成功后团队从列表消失，整页刷新。
+async function dissolveTeam(team: SystemTeamListItem) {
+  try {
+    await api.myTeams.dissolve(team.id)
+    message.success('团队已解散')
+    await refreshListAfterConflict()
+  } catch (error) {
+    console.error(error)
+    message.error(extractApiErrorMessage(error, '解散团队失败'))
   }
 }
 

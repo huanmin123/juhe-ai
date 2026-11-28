@@ -69,6 +69,7 @@ var usageRecordColumns = []string{
 	"cost_breakdown_snapshot_json",
 	"model_mapping_applied",
 	"model_mapping_source",
+	"model_match_mode",
 	"source_endpoint_family",
 	"upstream_endpoint_family",
 	"stream",
@@ -278,7 +279,7 @@ type usageGroupAuthRow struct {
 // skip 原因而不是报错（域跳过 = Counts 为空 = 覆盖报告按未接线归属）。
 func loadUsageResources(ctx context.Context, e *env) (usageResources, error) {
 	resources := usageResources{authInstanceByAccount: map[string]usageAuthInstanceRow{}}
-	for _, table := range []string{"accounts", "groups", "api_keys", "account_connections", "account_entry_mappings", "models", "resource_authorizations"} {
+	for _, table := range []string{"accounts", "groups", "api_keys", "account_connections", "account_supported_models", "account_entry_mappings", "models", "resource_authorizations"} {
 		exists, err := tableExists(ctx, e.db, SchemaBusiness, table)
 		if err != nil {
 			return resources, err
@@ -289,9 +290,13 @@ func loadUsageResources(ctx context.Context, e *env) (usageResources, error) {
 		}
 	}
 
-	accountRows, err := e.db.QueryContext(ctx, `SELECT id, system_account_id, COALESCE(vendor_code,''),
-		COALESCE(health_check_model,''), COALESCE(type,'')
-		FROM `+bt("accounts")+" WHERE id LIKE $1 ORDER BY id", CleanupIDPrefix+"%")
+	// 账户检查模型是支持项引用（v27 不再保存自由文本列）：经本账户支持项取
+	// 上游原名，供未命中目录的场景作为 requested model 默认值。
+	accountRows, err := e.db.QueryContext(ctx, `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code,''),
+		COALESCE(s.upstream_model,''), COALESCE(a.type,'')
+		FROM `+bt("accounts")+` a
+		LEFT JOIN `+bt("account_supported_models")+` s ON s.account_id = a.id AND s.id = a.health_check_supported_model_id
+		WHERE a.id LIKE $1 ORDER BY a.id`, CleanupIDPrefix+"%")
 	if err != nil {
 		return resources, fmt.Errorf("读取 mock 账户: %w", err)
 	}
@@ -379,13 +384,13 @@ func loadUsageResources(ctx context.Context, e *env) (usageResources, error) {
 	keyRows.Close()
 
 	// 账户入口映射：命中样本的 model_mapping_applied / model_mapping_source 与
-	// upstream_model 都必须来自真实映射行。upstream_model 是映射 target 指向的
-	// models 行（account_entry_mappings.target_model_id）。
+	// upstream_model 都必须来自真实映射行。upstream_model 是映射 target 支持项
+	// 的上游原名（account_entry_mappings.target_supported_model_id）。
 	mappingRows, err := e.db.QueryContext(ctx, `SELECT m.account_id, m.source_model,
-		COALESCE(models.upstream_model, m.target_model_id),
+		s.upstream_model,
 		m.source_endpoint_family, m.target_endpoint_family
 		FROM `+bt("account_entry_mappings")+` m
-		JOIN `+bt("models")+` ON models.id = m.target_model_id
+		JOIN `+bt("account_supported_models")+` s ON s.account_id = m.account_id AND s.id = m.target_supported_model_id
 		WHERE m.enabled = 1 ORDER BY m.account_id, m.source_model`)
 	if err != nil {
 		return resources, fmt.Errorf("读取账户入口映射: %w", err)
@@ -668,21 +673,24 @@ type usageRecordSpec struct {
 	upstreamResponseModel string
 	mappingApplied        int
 	mappingSource         string
-	success               bool
-	statusCode            int
-	errorCode             string
-	errorMessage          string
-	failureAttribution    string
-	stream                int
-	requestedTier         string
-	effectiveTier         string
-	reportedTier          string
-	billedTier            string
-	requestedEffort       string
-	effectiveEffort       string
-	imageMode             bool
-	audioMode             bool
-	tokenless             bool
+	// matchMode 是命中声明模式（exact/prefix）；映射样本显式写 exact，
+	// 其余样本留空（NULL，与历史行同语义）。
+	matchMode          string
+	success            bool
+	statusCode         int
+	errorCode          string
+	errorMessage       string
+	failureAttribution string
+	stream             int
+	requestedTier      string
+	effectiveTier      string
+	reportedTier       string
+	billedTier         string
+	requestedEffort    string
+	effectiveEffort    string
+	imageMode          bool
+	audioMode          bool
+	tokenless          bool
 	// ordinal 只用于生成确定性的 token / 延迟数值与 ID 熵。
 	ordinal int
 }
@@ -926,6 +934,7 @@ func (w *usageWriter) dailySpec(ordinal int, createdAt time.Time, scenario usage
 		spec.upstreamModel = mapping.upstreamModel
 		spec.mappingApplied = 1
 		spec.mappingSource = "account_mapping"
+		spec.matchMode = "exact"
 	}
 
 	// 计费档位：priority / flex / default 各三分之一，非 default 档位附计价快照。
@@ -1012,6 +1021,7 @@ func (w *usageWriter) buildCoverageRecords(scenarios []usageScenario) []usageRec
 	match.upstreamResponseModel = upstream
 	match.mappingApplied = 1
 	match.mappingSource = "account_mapping"
+	match.matchMode = "exact"
 
 	mismatch := base(usageTraceUpstreamMismatch, w.now.Add(-2*time.Hour), usageOrdinalCoverageMismatch)
 	mismatch.model = source
@@ -1019,6 +1029,7 @@ func (w *usageWriter) buildCoverageRecords(scenarios []usageScenario) []usageRec
 	mismatch.upstreamResponseModel = upstream + usageResponseModelSuffix
 	mismatch.mappingApplied = 1
 	mismatch.mappingSource = "account_mapping"
+	mismatch.matchMode = "exact"
 
 	unmapped := base(usageTraceUpstreamUnmappedMismatch, w.now.Add(-3*time.Hour), usageOrdinalCoverageUnmapped)
 	// 未映射样本：请求模型本身就是要发送的上游模型，映射未命中。
@@ -1032,6 +1043,7 @@ func (w *usageWriter) buildCoverageRecords(scenarios []usageScenario) []usageRec
 	modelMapping.upstreamResponseModel = upstream
 	modelMapping.mappingApplied = 1
 	modelMapping.mappingSource = "account_mapping"
+	modelMapping.matchMode = "exact"
 
 	entries := []usageRecordEntry{
 		w.newRecord(match),
@@ -1116,6 +1128,7 @@ func (w *usageWriter) newRecord(spec usageRecordSpec) usageRecordEntry {
 		"cost_breakdown_snapshot_json": nullString(w.costBreakdown(spec)),
 		"model_mapping_applied":        spec.mappingApplied,
 		"model_mapping_source":         nullString(spec.mappingSource),
+		"model_match_mode":             nullString(spec.matchMode),
 		"source_endpoint_family":       spec.variant.family,
 		"upstream_endpoint_family":     spec.variant.family,
 		"stream":                       spec.stream,

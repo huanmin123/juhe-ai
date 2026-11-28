@@ -137,9 +137,13 @@ type CreateInput struct {
 	Name                      string
 	AccountType               string
 	Credentials               Credentials
-	SupportedModels           []string
-	HealthCheckModel          *string
-	HealthCheckEndpointMode   *string
+	// SupportedModelItems 是管理 API / 导入 / 克隆统一的支持项载荷（自定义模型
+	// 与模型映射设计 §11.2，camelCase supportedModels 对象数组
+	// {model, matchMode}）；nil 或空 = 创建拒绝（创建表单必须显式提交至少一项）。
+	// 旧的字符串载体已随 P5 前端切换删除，本字段是唯一支持项入参。
+	SupportedModelItems     []SupportedModelInput
+	HealthCheckModel        *string
+	HealthCheckEndpointMode *string
 	// HealthCheckConnectionPresetCode 是 §8 健康检查三件套的连接维度入参
 	//（camelCase healthCheckConnectionPresetCode）：必须解析到最终连接集合中
 	// 一行 enabled 连接（服务端同事务解析为 health_check_connection_id）。

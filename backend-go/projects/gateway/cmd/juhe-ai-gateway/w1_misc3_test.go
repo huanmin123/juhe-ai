@@ -174,8 +174,8 @@ func TestW1SettingsLimitAndCatalogs(t *testing.T) {
 	if limit < 1 {
 		t.Fatalf("默认账户上限必须为正 = %d", limit)
 	}
-	// 追加一条 inactive 目录：override 目录必须过滤非 active（openai 兼容
-	// 目录源扩展后自身目录走 custom_provider_models，种子同步改种）。
+	// 追加一条 inactive 目录：override 目录必须过滤非 active（目录读取链
+	// 已收敛 models 单表，种子与生产同表）。
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO models (
 			id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,

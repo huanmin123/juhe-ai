@@ -250,7 +250,7 @@ func TestOAuthManagedDefaultsCreateWritesConnectionRows(t *testing.T) {
 				AccountType:                     testCase.accountType,
 				Credentials:                     testCase.credentials,
 				CapabilityDomain:                testCase.domain,
-				SupportedModels:                 []string{testCase.model},
+				SupportedModelItems:                 testExactSupportItems(testCase.model),
 				Connections:                     defaults.Connections,
 				HealthCheckConnectionPresetCode: &defaults.HealthCheckConnectionPresetCode,
 				HealthCheckEndpointMode:         &healthMode,
@@ -296,10 +296,13 @@ func TestOAuthManagedDefaultsCreateWritesConnectionRows(t *testing.T) {
 					t.Fatalf("endpoint mode %s 行缺失", mode)
 				}
 			}
-			// 健康检查三字段事务闭环：指向派生连接 + 缺省 JSON 检查形态。
+			// 健康检查三字段事务闭环：指向派生连接 + 缺省 JSON 检查形态
+			//（v27：检查模型走支持项引用解析名字）。
 			var gotHealthConnection, gotHealthMode, gotHealthModel string
-			if err := env.db.QueryRow(`SELECT health_check_connection_id, health_check_endpoint_mode, health_check_model
-				FROM accounts WHERE id = $1`, result.ID).Scan(&gotHealthConnection, &gotHealthMode, &gotHealthModel); err != nil {
+			if err := env.db.QueryRow(`SELECT accounts.health_check_connection_id, accounts.health_check_endpoint_mode, check_model.upstream_model
+				FROM accounts LEFT JOIN account_supported_models check_model
+					ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
+				WHERE accounts.id = $1`, result.ID).Scan(&gotHealthConnection, &gotHealthMode, &gotHealthModel); err != nil {
 				t.Fatal(err)
 			}
 			if gotHealthConnection != connectionID || gotHealthMode != defaults.HealthCheckEndpointMode || gotHealthModel != testCase.model {

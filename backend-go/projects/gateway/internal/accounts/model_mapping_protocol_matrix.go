@@ -39,13 +39,25 @@ const (
 	// 模型名），执行走 OpenAI 形态媒体端点直连真实上游。
 	mappingFamilyVideoGeneration = "video_generation"
 	mappingFamilyTts             = "tts"
+	// 五域独立域同族改名族（自定义模型与模型映射设计 §6.2，2026-11-26 入矩
+	// 阵）：上游面是 OpenAI 形态媒体端点（/v1/images、/v1/embeddings、/v1/rerank）。
+	mappingFamilyImages     = "images"
+	mappingFamilyEmbeddings = "embeddings"
+	mappingFamilyRerank     = "rerank"
 )
 
-// isMediaMappingEndpointFamily 报告端点族是否媒体映射族（M4b）。媒体族的
-// 上游面恒为 OpenAI 形态媒体端点（/v1/video/generations、/v1/audio/speech），只允许
+// isMediaMappingEndpointFamily 报告端点族是否媒体映射族（M4b + 2026-11-26 五域
+// 独立域扩展）。媒体族的
+// 上游面恒为 OpenAI 形态媒体端点（/v1/video/generations、/v1/audio/speech、
+// /v1/images、/v1/embeddings、/v1/rerank），只允许
 // OpenAI 兼容协议档案声明。
 func isMediaMappingEndpointFamily(value string) bool {
-	return value == mappingFamilyVideoGeneration || value == mappingFamilyTts
+	switch value {
+	case mappingFamilyVideoGeneration, mappingFamilyTts,
+		mappingFamilyImages, mappingFamilyEmbeddings, mappingFamilyRerank:
+		return true
+	}
+	return false
 }
 
 // geminiNativeV1BetaProfileID mirrors GEMINI_NATIVE_V1BETA_PROFILE_ID
@@ -64,8 +76,9 @@ type protocolConversionRule struct {
 }
 
 // accountModelMappingProtocolRules mirrors the same-named table: 普通账户的
-// 源→上游协议转换白名单（7 个协议等价 pair：同族改名 + Gemini
-// stream_generate_content→generate_content 归一）。跨协议模型映射随
+// 源→上游协议转换白名单（自定义模型与模型映射设计 §6.2 的 10 个协议等价 pair：
+// 同族改名 + Gemini stream_generate_content→generate_content 归一 +
+// images/embeddings/rerank 三个独立域同族改名）。跨协议模型映射随
 // responses→chat_completions bridge 一起于 2026-11-07 退役。
 var accountModelMappingProtocolRules = []protocolConversionRule{
 	{source: mappingFamilyChatCompletions, upstream: mappingFamilyChatCompletions, upstreamProfile: "openai"},
@@ -75,9 +88,13 @@ var accountModelMappingProtocolRules = []protocolConversionRule{
 	{source: mappingFamilyStreamGenerateContent, upstream: mappingFamilyGenerateContent, upstreamProfile: "gemini"},
 	// M4b 媒体映射（媒体设计 §9 hybrid 行）：video_generation / tts 同族
 	// 模型名改写，上游面是 OpenAI 形态媒体端点，仅 openai 档案供应商可声明
-	//（能力门要求账户启用 video_create / audio_speech 端点模式）。
+	//（2026-11-26 起五域账户不再走 mode 能力门，改 capability_domain 门）。
 	{source: mappingFamilyVideoGeneration, upstream: mappingFamilyVideoGeneration, upstreamProfile: "openai"},
 	{source: mappingFamilyTts, upstream: mappingFamilyTts, upstreamProfile: "openai"},
+	// 五域独立域同族改名（设计 §6.2）：上游面是 OpenAI 形态媒体端点。
+	{source: mappingFamilyImages, upstream: mappingFamilyImages, upstreamProfile: "openai"},
+	{source: mappingFamilyEmbeddings, upstream: mappingFamilyEmbeddings, upstreamProfile: "openai"},
+	{source: mappingFamilyRerank, upstream: mappingFamilyRerank, upstreamProfile: "openai"},
 }
 
 // hybridAccountModelMappingProtocolRules（混合供应商账户 15 条跨协议矩阵）
@@ -111,6 +128,12 @@ func accountModelMappingEndpointFamilyLabel(value string) string {
 		return "Video Generation"
 	case mappingFamilyTts:
 		return "TTS"
+	case mappingFamilyImages:
+		return "Images"
+	case mappingFamilyEmbeddings:
+		return "Embeddings"
+	case mappingFamilyRerank:
+		return "Rerank"
 	}
 	return "Chat Completions"
 }
@@ -139,6 +162,12 @@ func hasAccountModelMappingUpstreamEndpointFamilyCapability(upstream string, mod
 	case mappingFamilyTts:
 		// M4b：语音映射上游面要求账户可承接 /v1/audio/speech。
 		allowed = []string{"audio_speech"}
+	case mappingFamilyImages:
+		allowed = []string{"images_json"}
+	case mappingFamilyEmbeddings:
+		allowed = []string{"embeddings_json"}
+	case mappingFamilyRerank:
+		allowed = []string{"rerank_json"}
 	default:
 		allowed = []string{"generate_content_json", "generate_content_sse"}
 	}
@@ -198,7 +227,7 @@ func assertSupportedAccountModelMappingEndpointFamilyConversion(source, upstream
 // 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：上游 endpoint-mode 能力
 // 格门吃账户声明集——五域账户声明面退役后由调用方改走
 // assertAccountModelMappingProtocolFamilyAllowed（跳过能力格门，档案族门与
-// 7 pair 白名单保留）；chat 域仍走本函数全量门。
+// 10 pair 白名单保留）；chat 域仍走本函数全量门。
 func assertAccountModelMappingProtocolAllowed(mapping ModelMapping, profile protocolPredicateInput, supportedEndpointModes []string) error {
 	if err := assertAccountModelMappingProtocolFamilyAllowed(mapping, profile); err != nil {
 		return err
@@ -213,7 +242,7 @@ func assertAccountModelMappingProtocolAllowed(mapping ModelMapping, profile prot
 }
 
 // assertAccountModelMappingProtocolFamilyAllowed 是映射门的档案族段（openai/
-// anthropic/gemini 档案族 + Gemini OpenAI Chat / native 特判 + 7 pair 白名单 +
+// anthropic/gemini 档案族 + Gemini OpenAI Chat / native 特判 + 10 pair 白名单 +
 // 按族的档案匹配校验），不含上游 endpoint-mode 声明能力格门。五域退役后五域
 // 账户的映射断言走本段（声明面退役，协议面校验保留）。
 func assertAccountModelMappingProtocolFamilyAllowed(mapping ModelMapping, profile protocolPredicateInput) error {
@@ -227,7 +256,7 @@ func assertAccountModelMappingProtocolFamilyAllowed(mapping ModelMapping, profil
 	if !openAIProfile && !anthropicProfile && !geminiProfile {
 		return &ValidationError{Message: "当前供应商协议不支持模型映射"}
 	}
-	// 7 pair 矩阵下 Gemini OpenAI Chat 档案只允许 Chat 同族改名映射：旧的
+	// 10 pair 矩阵下 Gemini OpenAI Chat 档案只允许 Chat 同族改名映射：旧的
 	// source=responses 放行服务已退役的 Responses→Chat bridge，一并删除。
 	if geminiOpenAIChatProfile && mapping.SourceEndpointFamily != mappingFamilyChatCompletions {
 		return &ValidationError{Message: "Gemini OpenAI Chat 档案的账号模型别名只能使用 Chat Completions 同族映射"}

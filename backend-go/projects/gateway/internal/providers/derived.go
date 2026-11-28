@@ -18,7 +18,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // staticPricingSnapshot mirrors the fields toBuiltInCatalogItem pulls from

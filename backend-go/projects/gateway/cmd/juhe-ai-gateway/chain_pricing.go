@@ -1,19 +1,11 @@
 package main
 
-// G20 phase-3 in-flight quota cost estimator + the synchronous usage pricing
-// catalog: the composition adapters over the shared internal/pricing billing
-// engine (buildProviderBillingCostBreakdown port).
+// chain_pricing.go：网关同步/配额/媒体/演练场的唯一计价入口。
 //
-// Both adapters resolve the model pricing row through the runtime cache model
-// catalog (listProviderModelCatalog: built-in + account/custom rows,
-// findCatalogItem trim-equality match) and delegate every billing rule to
-// pricing.BuildCostBreakdown: service-tier exact rates, the per-provider
-// policies (openai/gemini/xai long-context multipliers, anthropic/deepseek/glm
-// tier rejection + standard rates), cache/image/audio line items and the
-// accountChargeUsd aggregation. There is deliberately no second estimate
-// implementation here — the earlier chain-local rate/multiplier copy was
-// retired in favour of the engine (adjudication: threshold/edge divergences
-// resolved in the engine's favour).
+// 所有路径都读运行时目录的跨 vendor 平台行（AllVendors），转换成
+// usagepricing.CatalogPriceRow 后调用 shared/platform/usagepricing.ResolvePrice
+// 四级 resolver；计费规则由 usagepricing/billing 唯一引擎执行。本文件不再
+// 维护候选链、别名或第二套系列规则。
 
 import (
 	"context"
@@ -24,301 +16,223 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayquota"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // gatewayusagePricingCostInput aliases the frozen usage pricing input so the
 // adapter bodies read against the same shape gatewayusage freezes.
 type gatewayusagePricingCostInput = gatewayusage.PricingCostInput
 
-// chainCatalogLookupTimeout bounds one synchronous catalog lookup (the usage
-// service calls this adapter inside the finalization pipeline).
+// chainCatalogLookupTimeout bounds one synchronous catalog lookup.
 const chainCatalogLookupTimeout = 10 * time.Second
 
-// chainPricingCatalogMemoTTL / MaxEntries 是请求级定价目录的进程内短缓存：
-// 同一次 usage 收尾会连续调用 ResolvePricingModel / EstimateCost /
-// EstimateCacheReadCost / EstimateCacheWriteCost 四次，命中同一
-// (provider, systemAccount, model)。缓存 1s 只消除重复读，目录更新最多延迟
-// 1s（usage 属运营统计，2026-11-09 裁决可接受）。
-const (
-	chainPricingCatalogMemoTTL        = time.Second
-	chainPricingCatalogMemoMaxEntries = 512
-)
+// chainPricingRowsTTL 是跨 vendor 计价目录行的进程内短缓存：运行时目录本身
+// 已有 TTL，这里只消除同一次收尾/重试的重复行转换。
+const chainPricingRowsTTL = time.Second
 
-type chainPricingCatalogMemoEntry struct {
-	item      *gatewayruntimecache.ProviderModelCatalogItem
+type chainPricingResolver struct {
+	cache *gatewayruntimecache.Service
+
+	mu        sync.Mutex
+	rows      []usagepricing.CatalogPriceRow
 	expiresAt time.Time
+	now       func() time.Time
 }
 
-type chainPricingCatalogMemo struct {
-	mu      sync.Mutex
-	entries map[string]chainPricingCatalogMemoEntry
-	now     func() time.Time
+func newChainPricingResolver(cache *gatewayruntimecache.Service) *chainPricingResolver {
+	return &chainPricingResolver{cache: cache, now: time.Now}
 }
 
-func newChainPricingCatalogMemo() *chainPricingCatalogMemo {
-	return &chainPricingCatalogMemo{entries: map[string]chainPricingCatalogMemoEntry{}, now: time.Now}
-}
-
-func (m *chainPricingCatalogMemo) get(key string) (*gatewayruntimecache.ProviderModelCatalogItem, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	entry, ok := m.entries[key]
-	if !ok || !m.now().Before(entry.expiresAt) {
-		if ok {
-			delete(m.entries, key)
-		}
-		return nil, false
+// resolve 加载平台目录（builtin/global、含 disabled/draft 供状态诊断）并执行
+// 四级 resolver。目录读取失败返回 catalog_error 结论与原始 error。
+func (r *chainPricingResolver) resolve(ctx context.Context, input gatewayusagePricingCostInput) (usagepricing.PriceResolution, error) {
+	if r == nil || r.cache == nil {
+		return usagepricing.CatalogReadErrorResolution(), errChainPricingUnavailable
 	}
-	return entry.item, true
-}
-
-func (m *chainPricingCatalogMemo) put(key string, item *gatewayruntimecache.ProviderModelCatalogItem) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, exists := m.entries[key]; !exists && len(m.entries) >= chainPricingCatalogMemoMaxEntries {
-		clear(m.entries)
-	}
-	m.entries[key] = chainPricingCatalogMemoEntry{item: item, expiresAt: m.now().Add(chainPricingCatalogMemoTTL)}
-}
-
-// chainCostEstimator implements gatewayquota.CostEstimator over the runtime
-// cache model catalog (Node estimateCatalogCostUsdAsync →
-// buildProviderBillingCostBreakdown → accountChargeUsd).
-type chainCostEstimator struct {
-	cache *gatewayruntimecache.Service
-}
-
-func newChainCostEstimator(cache *gatewayruntimecache.Service) *chainCostEstimator {
-	return &chainCostEstimator{cache: cache}
-}
-
-// EstimateCatalogCostUSD mirrors estimateCatalogCostUsdAsync: ok=false
-// mirrors the undefined estimate (no inflight reservation). 目录查找键
-// （input.ProviderCode）现承载 vendor 身份——值源在 chain_usage.go /
-// chain_realtime.go 的账户视图投影（finalizationAccountProviderOf /
-// session 账户），vendor 为空的手工模型维持目录 miss 的既有 fallback 语义。
-func (e *chainCostEstimator) EstimateCatalogCostUSD(ctx context.Context, input gatewayquota.CatalogCostInput) (float64, bool) {
-	if e == nil || e.cache == nil || strings.TrimSpace(input.Model) == "" {
-		return 0, false
-	}
-	catalogPricing := e.resolveCatalogPricing(ctx, input.ProviderCode, input.SystemAccountID, input.Model)
-	if catalogPricing == nil {
-		return 0, false
-	}
-	breakdown := pricing.BuildCostBreakdown(catalogPricing, pricing.CostInput{
-		ProviderCode: catalogPricing.ProviderCode,
-		Model:        catalogPricing.Model,
-		ServiceTier:  input.ServiceTier,
-		InputTokens:  chainTokensFloat(float64(input.InputTokens)),
-		OutputTokens: chainTokensFloat(float64(input.OutputTokens)),
-	})
-	if breakdown == nil || breakdown.AccountChargeUsd == nil {
-		return 0, false
-	}
-	return *breakdown.AccountChargeUsd, true
-}
-
-// resolveCatalogPricing mirrors resolveCatalogPricingAsync: catalog row lookup
-// plus the conversion onto the pricing.Pricing shape the engine consumes.
-func (e *chainCostEstimator) resolveCatalogPricing(ctx context.Context, providerCode, systemAccountID, model string) *pricing.Pricing {
-	catalog, err := e.cache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
-		ProviderCode:    providerCode,
-		SystemAccountID: systemAccountID,
-	})
+	rows, err := r.catalogRows(ctx)
 	if err != nil {
-		return nil
+		return usagepricing.CatalogReadErrorResolution(), err
 	}
-	item := findChainCatalogItem(catalog, model)
-	if item == nil {
-		return nil
-	}
-	return chainCatalogPricing(item)
+	return usagepricing.ResolvePrice(rows, priceQueryFromCostInput(input)), nil
 }
 
-// chainUsagePricingCatalog implements gatewayusage.PricingCatalog over the
-// same runtime-cache catalog + pricing engine (Node model-catalog.service.ts
-// estimateCatalogCostUsd / estimateCatalogCacheReadCostUsd /
-// estimateCatalogCacheWriteCostUsd / resolveCatalogPricingModel; the service
-// gates the synchronous surface on cacheDriver !== 'redis').
-type chainUsagePricingCatalog struct {
-	cache *gatewayruntimecache.Service
-	memo  *chainPricingCatalogMemo
-}
+var errChainPricingUnavailable = &chainPricingUnavailableError{}
 
-func newChainUsagePricingCatalog(cache *gatewayruntimecache.Service) *chainUsagePricingCatalog {
-	return &chainUsagePricingCatalog{cache: cache, memo: newChainPricingCatalogMemo()}
-}
+type chainPricingUnavailableError struct{}
 
-// ResolvePricingModel mirrors resolveCatalogPricingModel: the matched catalog
-// row's model id; empty mirrors the Node undefined. providerCode 入参承载
-// vendor 身份（值源 chain_usage.go / chain_realtime.go 账户视图投影）。
-func (c *chainUsagePricingCatalog) ResolvePricingModel(providerCode, systemAccountID, model string) string {
-	if c == nil || c.cache == nil || strings.TrimSpace(model) == "" {
-		return ""
-	}
-	item := c.findItem(providerCode, systemAccountID, model)
-	if item == nil {
-		return ""
-	}
-	return item.Model
-}
+func (*chainPricingUnavailableError) Error() string { return "chain pricing resolver unavailable" }
 
-// HasMediaPricing 报告目录行是否携带有效统一媒体模板（只认运行时目录的
-// HasMediaPricing 标志与非空 JSON；静态 legacy 层不算，避免把未迁移行误判）。
-func (c *chainUsagePricingCatalog) HasMediaPricing(providerCode, systemAccountID, model string) bool {
-	if c == nil || c.cache == nil || strings.TrimSpace(model) == "" {
-		return false
+func (r *chainPricingResolver) catalogRows(ctx context.Context) ([]usagepricing.CatalogPriceRow, error) {
+	now := r.now()
+	r.mu.Lock()
+	if len(r.rows) > 0 && now.Before(r.expiresAt) {
+		rows := r.rows
+		r.mu.Unlock()
+		return rows, nil
 	}
-	item := c.findItem(providerCode, systemAccountID, model)
-	return item != nil && item.HasMediaPricing && len(item.MediaPricing) > 0
-}
+	r.mu.Unlock()
 
-// MediaPricingInvalid 报告目录行的 media_pricing_json 存在但非法（AC-016）。
-// 行级标志来自运行时目录扫描；非法行按无价处理，调用方据此落 0 成本 +
-// usage_missing，不回落 legacy，也不产出计费行项。
-func (c *chainUsagePricingCatalog) MediaPricingInvalid(providerCode, systemAccountID, model string) bool {
-	if c == nil || c.cache == nil || strings.TrimSpace(model) == "" {
-		return false
-	}
-	item := c.findItem(providerCode, systemAccountID, model)
-	return item != nil && item.MediaPricingInvalid
-}
-
-// EstimateCost mirrors estimateCatalogCostUsd; nil = the Node undefined.
-func (c *chainUsagePricingCatalog) EstimateCost(input gatewayusagePricingCostInput) *float64 {
-	breakdown := c.breakdownFor(input, true)
-	if breakdown == nil || breakdown.AccountChargeUsd == nil {
-		return nil
-	}
-	cost := *breakdown.AccountChargeUsd
-	return &cost
-}
-
-// EstimateCacheReadCost mirrors estimateCatalogCacheReadCostUsd.
-func (c *chainUsagePricingCatalog) EstimateCacheReadCost(input gatewayusagePricingCostInput) *float64 {
-	if input.CacheReadTokens == nil {
-		return nil
-	}
-	breakdown := c.breakdownFor(input, false)
-	if breakdown == nil || breakdown.CacheReadUsdPer1M == nil {
-		return nil
-	}
-	if breakdown.CacheReadCostUsd != nil {
-		cost := *breakdown.CacheReadCostUsd
-		return &cost
-	}
-	zero := 0.0
-	return &zero
-}
-
-// EstimateCacheWriteCost mirrors estimateCatalogCacheWriteCostUsd
-// (cacheWriteCostFromBreakdown).
-func (c *chainUsagePricingCatalog) EstimateCacheWriteCost(input gatewayusagePricingCostInput) *float64 {
-	if input.CacheWriteTokens == nil && input.CacheWrite1hTokens == nil {
-		return nil
-	}
-	breakdown := c.breakdownFor(input, false)
-	if breakdown == nil {
-		return nil
-	}
-	values := []*float64{breakdown.CacheWriteCostUsd, breakdown.CacheWrite1hCostUsd}
-	total := 0.0
-	any := false
-	for _, value := range values {
-		if value == nil {
-			continue
-		}
-		any = true
-		total += *value
-	}
-	if any {
-		out := chainRoundCost(total)
-		return &out
-	}
-	cacheWriteZero := input.CacheWriteTokens == nil || *input.CacheWriteTokens == 0
-	cacheWrite1hZero := input.CacheWrite1hTokens == nil || *input.CacheWrite1hTokens == 0
-	if cacheWriteZero && cacheWrite1hZero &&
-		(breakdown.CacheWriteUsdPer1M != nil || breakdown.CacheWrite1hUsdPer1M != nil) {
-		zero := 0.0
-		return &zero
-	}
-	return nil
-}
-
-// breakdownFor resolves the catalog row and runs the billing engine.
-// withCostDimensions mirrors the hasAnyCostDimension guard of
-// estimateCatalogCostUsd (the cache estimators gate on their own token
-// presence instead).
-func (c *chainUsagePricingCatalog) breakdownFor(input gatewayusagePricingCostInput, withCostDimensions bool) *pricing.CostBreakdown {
-	if c == nil || c.cache == nil || strings.TrimSpace(input.Model) == "" {
-		return nil
-	}
-	if withCostDimensions && !chainHasAnyCostDimension(input) {
-		return nil
-	}
-	item := c.findItem(input.ProviderCode, input.SystemAccountID, input.Model)
-	if item == nil {
-		return nil
-	}
-	// chainCatalogPricing 仅在 item==nil 时返回 nil，上方已守卫。
-	catalogPricing := chainCatalogPricing(item)
-	return pricing.BuildCostBreakdown(catalogPricing, chainPricingCostInput(catalogPricing, input))
-}
-
-func (c *chainUsagePricingCatalog) findItem(providerCode, systemAccountID, model string) *gatewayruntimecache.ProviderModelCatalogItem {
-	key := strings.ToLower(strings.TrimSpace(providerCode)) + "\x00" +
-		strings.TrimSpace(systemAccountID) + "\x00" + strings.TrimSpace(model)
-	if c.memo != nil {
-		if item, ok := c.memo.get(key); ok {
-			return item
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), chainCatalogLookupTimeout)
+	lookupCtx, cancel := context.WithTimeout(ctx, chainCatalogLookupTimeout)
 	defer cancel()
-	catalog, err := c.cache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
-		ProviderCode:               providerCode,
-		SystemAccountID:            systemAccountID,
+	items, err := r.cache.ListCachedProviderModelCatalogAsync(lookupCtx, gatewayruntimecache.ModelCatalogListOptions{
+		AllVendors:                 true,
+		IncludeInactive:            true,
+		IncludeUnpriced:            true,
 		IncludeInvalidMediaPricing: true,
 	})
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	item := findChainCatalogItem(catalog, model)
-	if c.memo != nil {
-		c.memo.put(key, item)
-	}
-	return item
+	rows := chainCatalogPriceRows(items)
+	r.mu.Lock()
+	r.rows = rows
+	r.expiresAt = now.Add(chainPricingRowsTTL)
+	r.mu.Unlock()
+	return rows, nil
 }
 
-// ---- catalog row → pricing.Pricing conversion ----
+// invalidate 在目录写路径失效时丢弃进程内行缓存（由调用方在需要时触发）。
+func (r *chainPricingResolver) invalidate() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.rows = nil
+	r.expiresAt = time.Time{}
+	r.mu.Unlock()
+}
 
-// chainCatalogPricing converts a runtime cache catalog row onto the
-// pricing.Pricing shape the shared billing engine consumes (the Node billing
-// path reads the catalog item itself as the pricing row).
+// chainCostEstimator implements gatewayquota.CostEstimator over the unified
+// resolver.
+type chainCostEstimator struct {
+	resolver *chainPricingResolver
+}
+
+func newChainCostEstimator(cache *gatewayruntimecache.Service) *chainCostEstimator {
+	return &chainCostEstimator{resolver: newChainPricingResolver(cache)}
+}
+
+// EstimateCatalogCostUSD 返回本次请求的在途预留估价；ok=false 表示未定价/
+// 目录故障，不建立预留（金额按 0）。
+func (e *chainCostEstimator) EstimateCatalogCostUSD(ctx context.Context, input gatewayquota.CatalogCostInput) (float64, bool) {
+	if e == nil || e.resolver == nil || strings.TrimSpace(input.Model) == "" {
+		return 0, false
+	}
+	resolution, err := e.resolver.resolve(ctx, gatewayusagePricingCostInput{
+		ProviderCode:    input.ProviderCode,
+		SystemAccountID: input.SystemAccountID,
+		Model:           input.Model,
+		ServiceTier:     input.ServiceTier,
+		InputTokens:     chainInt64ToIntPtr(input.InputTokens),
+		OutputTokens:    chainInt64ToIntPtr(input.OutputTokens),
+	})
+	if err != nil || resolution.Breakdown == nil || resolution.Breakdown.AccountChargeUsd == nil {
+		return 0, false
+	}
+	switch resolution.Status {
+	case usagepricing.PricingStatusExact, usagepricing.PricingStatusSeries,
+		usagepricing.PricingStatusBrand, usagepricing.PricingStatusFree:
+		return *resolution.Breakdown.AccountChargeUsd, true
+	default:
+		return 0, false
+	}
+}
+
+// chainUsagePricingCatalog implements gatewayusage.PricingCatalog over the
+// unified resolver (one call per usage record finalization).
+type chainUsagePricingCatalog struct {
+	resolver *chainPricingResolver
+}
+
+func newChainUsagePricingCatalog(cache *gatewayruntimecache.Service) *chainUsagePricingCatalog {
+	return &chainUsagePricingCatalog{resolver: newChainPricingResolver(cache)}
+}
+
+// ResolvePricing 执行四级解析并返回已落库形状的金额/状态事实。
+func (c *chainUsagePricingCatalog) ResolvePricing(input gatewayusagePricingCostInput) gatewayusage.PricingFacts {
+	if c == nil || c.resolver == nil || strings.TrimSpace(input.Model) == "" {
+		return emptyPricingFacts()
+	}
+	resolution, err := c.resolver.resolve(context.Background(), input)
+	if err != nil {
+		return gatewayusage.PricingFacts{
+			PricingStatus:       usagepricing.PricingStatusCatalogError,
+			PricingStatusReason: usagepricing.PricingStatusReasonCatalogReadFailed,
+			CostUsd:             zeroPricePtr(),
+		}
+	}
+	facts := gatewayusage.PricingFacts{
+		PricingModel:        resolution.PricingModel,
+		PricingStatus:       resolution.Status,
+		PricingStatusReason: resolution.Reason,
+	}
+	if resolution.Row != nil && resolution.Row.MediaPricing != nil {
+		facts.HasMediaPricing = true
+		facts.MediaPricing = resolution.Row.MediaPricing.Clone()
+	}
+	if resolution.Status == usagepricing.PricingStatusCatalogError &&
+		resolution.Reason == usagepricing.PricingStatusReasonInvalidPricing {
+		facts.MediaPricingInvalid = true
+	}
+	// 零计量（上游 2xx 无可解析 usage）不产生成本事实：金额保持 nil，由
+	// chain 侧按 usage_missing 裁决；unpriced/catalog_error 仍显式记 0。
+	if !chainHasAnyCostDimension(input) {
+		applyUnpricedCosts(&facts, input)
+		return facts
+	}
+	if resolution.Breakdown != nil {
+		facts.CostUsd = resolution.Breakdown.AccountChargeUsd
+		facts.CacheReadCostUsd = chainCacheReadCost(input, resolution.Breakdown)
+		facts.CacheWriteCostUsd = chainCacheWriteCost(input, resolution.Breakdown)
+		return facts
+	}
+	applyUnpricedCosts(&facts, input)
+	return facts
+}
+
+// ---- catalog row conversion ----
+
+func chainCatalogPriceRows(items []gatewayruntimecache.ProviderModelCatalogItem) []usagepricing.CatalogPriceRow {
+	rows := make([]usagepricing.CatalogPriceRow, 0, len(items))
+	for index := range items {
+		item := &items[index]
+		upstream := strings.TrimSpace(item.UpstreamModel)
+		if upstream == "" {
+			upstream = strings.TrimSpace(item.Model)
+		}
+		if upstream == "" {
+			continue
+		}
+		converted := chainCatalogPricing(item)
+		if converted == nil {
+			continue
+		}
+		converted.Model = upstream
+		rows = append(rows, usagepricing.CatalogPriceRow{
+			Pricing:       *converted,
+			VendorCode:    item.ProviderCode,
+			PublicModel:   item.Model,
+			UpstreamModel: upstream,
+			Scope:         item.Scope,
+			Status:        item.Status,
+		})
+	}
+	return rows
+}
+
+// chainCatalogPricing converts a runtime cache catalog row onto the billing
+// engine shape. legacy 媒体秒/次/字符价的静态补齐只由
+// shared/platform/usagepricing.ResolvePrice 的 priceableRows 承担（按
+// upstream_model + vendor 同名 active 行补齐），此处不再预填第二份。
 func chainCatalogPricing(item *gatewayruntimecache.ProviderModelCatalogItem) *pricing.Pricing {
 	if item == nil {
 		return nil
 	}
-	// legacy 媒体单价维度（TTS 字符 / 音频秒 / 视频秒 / 视频按次）没有
-	// models 扁平列，历史口径从 go:embed 静态快照层按 provider+model 补齐；
-	// 该回退只在 media_pricing_json 为空时生效，静态未命中保持 nil
-	//（成本不虚计）。token 价仍以 DB 行为运行时权威。
-	// media_pricing_json 非法时整行按无价处理（AC-016）：不得用静态层补齐
-	// 媒体单价，也不得产出 MediaPricing，避免把非法价当免费/legacy 价结算。
 	mediaPricingInvalid := item.MediaPricingInvalid
-	var mediaSet pricing.PriceSet
-	if !mediaPricingInvalid {
-		if mediaRates := pricing.FindProviderModelPricing(item.ProviderCode, item.Model); mediaRates != nil {
-			mediaSet = mediaRates.PriceSet
-		}
-	}
-	// models.media_pricing_json 是运行时唯一权威；仅当为空时静态层 legacy
-	// 媒体价继续作为回退（设计 §5.3）。
 	var mediaPricing *mediapricing.Pricing
 	if !mediaPricingInvalid && item.HasMediaPricing && len(item.MediaPricing) > 0 {
 		mediaPricing, _ = mediapricing.Parse(item.MediaPricing)
@@ -326,10 +240,21 @@ func chainCatalogPricing(item *gatewayruntimecache.ProviderModelCatalogItem) *pr
 			mediaPricingInvalid = true
 		}
 	}
+	releaseDate := ""
+	if item.ReleaseDate != nil {
+		releaseDate = *item.ReleaseDate
+	}
+	shutdownDate := ""
+	if item.ShutdownDate != nil {
+		shutdownDate = *item.ShutdownDate
+	}
 	return &pricing.Pricing{
 		ProviderCode: item.ProviderCode,
 		Model:        item.Model,
 		Mode:         chainDerefString(item.Mode),
+		CatalogOrder: item.CatalogOrder,
+		ReleaseDate:  releaseDate,
+		ShutdownDate: shutdownDate,
 		PriceSet: pricing.PriceSet{
 			InputUsdPer1M:               item.InputUsdPer1M,
 			OutputUsdPer1M:              item.OutputUsdPer1M,
@@ -342,10 +267,10 @@ func chainCatalogPricing(item *gatewayruntimecache.ProviderModelCatalogItem) *pr
 			AudioInputUsdPer1M:          item.AudioInputUsdPer1M,
 			AudioOutputUsdPer1M:         item.AudioOutputUsdPer1M,
 			OutputUsdPerImage:           item.OutputUsdPerImage,
-			TtsInputUsdPer1MChars:       mediaSet.TtsInputUsdPer1MChars,
-			AudioInputUsdPerSecond:      mediaSet.AudioInputUsdPerSecond,
-			VideoOutputUsdPerSecond:     mediaSet.VideoOutputUsdPerSecond,
-			VideoOutputUsdPerCall:       mediaSet.VideoOutputUsdPerCall,
+			TtsInputUsdPer1MChars:       nil,
+			AudioInputUsdPerSecond:      nil,
+			VideoOutputUsdPerSecond:     nil,
+			VideoOutputUsdPerCall:       nil,
 		},
 		CachedImageInputUsdPer1M: item.CachedImageInputUsdPer1M,
 		ServiceTierPrices:        chainServiceTierPrices(item.ServiceTierPrices),
@@ -359,6 +284,115 @@ func chainCatalogPricing(item *gatewayruntimecache.ProviderModelCatalogItem) *pr
 		LongContextInputCostMultiplier:          item.LongContextInputCostMultiplier,
 		LongContextOutputCostMultiplier:         item.LongContextOutputCostMultiplier,
 	}
+}
+
+// priceQueryFromCostInput 投影网关冻结输入到 resolver 查询。
+func priceQueryFromCostInput(input gatewayusagePricingCostInput) usagepricing.PriceQuery {
+	return usagepricing.PriceQuery{
+		UpstreamModel: input.Model,
+		ProviderCode:  input.ProviderCode,
+		ServiceTier:   input.ServiceTier,
+		Usage: usagepricing.PriceUsage{
+			InputTokens:        input.InputTokens,
+			OutputTokens:       input.OutputTokens,
+			CacheReadTokens:    input.CacheReadTokens,
+			CacheWriteTokens:   input.CacheWriteTokens,
+			CacheWrite1hTokens: input.CacheWrite1hTokens,
+			ThinkingTokens:     input.ThinkingTokens,
+			InputImageTokens:   input.InputImageTokens,
+			OutputImageTokens:  input.OutputImageTokens,
+			InputAudioTokens:   input.InputAudioTokens,
+			OutputAudioTokens:  input.OutputAudioTokens,
+			OutputImageCount:   input.OutputImageCount,
+			TtsInputChars:      input.TtsInputChars,
+			AudioInputSeconds:  input.AudioInputSeconds,
+			OutputVideoSeconds: input.OutputVideoSeconds,
+			VideoCalls:         input.VideoCalls,
+			ResolutionTier:     input.ResolutionTier,
+			QuantitySource:     input.QuantitySource,
+		},
+	}
+}
+
+func emptyPricingFacts() gatewayusage.PricingFacts {
+	return gatewayusage.PricingFacts{
+		PricingStatus:       usagepricing.PricingStatusUnpriced,
+		PricingStatusReason: usagepricing.PricingStatusReasonNoCandidate,
+		CostUsd:             zeroPricePtr(),
+	}
+}
+
+func applyUnpricedCosts(facts *gatewayusage.PricingFacts, input gatewayusagePricingCostInput) {
+	if facts == nil {
+		return
+	}
+	if facts.PricingStatus == "" {
+		facts.PricingStatus = usagepricing.PricingStatusUnpriced
+	}
+	if facts.PricingStatus != usagepricing.PricingStatusUnpriced &&
+		facts.PricingStatus != usagepricing.PricingStatusCatalogError {
+		return
+	}
+	facts.CostUsd = zeroPricePtr()
+	if input.CacheReadTokens != nil {
+		facts.CacheReadCostUsd = zeroPricePtr()
+	}
+	if input.CacheWriteTokens != nil || input.CacheWrite1hTokens != nil {
+		facts.CacheWriteCostUsd = zeroPricePtr()
+	}
+}
+
+func chainCacheReadCost(input gatewayusagePricingCostInput, breakdown *pricing.CostBreakdown) *float64 {
+	if input.CacheReadTokens == nil {
+		return nil
+	}
+	if breakdown.CacheReadCostUsd != nil {
+		return breakdown.CacheReadCostUsd
+	}
+	if breakdown.CacheReadUsdPer1M != nil {
+		return zeroPricePtr()
+	}
+	return nil
+}
+
+func chainCacheWriteCost(input gatewayusagePricingCostInput, breakdown *pricing.CostBreakdown) *float64 {
+	if input.CacheWriteTokens == nil && input.CacheWrite1hTokens == nil {
+		return nil
+	}
+	if total := chainSumOptionalCosts(breakdown.CacheWriteCostUsd, breakdown.CacheWrite1hCostUsd); total != nil {
+		return total
+	}
+	if breakdown.CacheWriteUsdPer1M != nil || breakdown.CacheWrite1hUsdPer1M != nil {
+		return zeroPricePtr()
+	}
+	return nil
+}
+
+func chainSumOptionalCosts(values ...*float64) *float64 {
+	total := 0.0
+	any := false
+	for _, value := range values {
+		if value == nil {
+			continue
+		}
+		any = true
+		total += *value
+	}
+	if !any {
+		return nil
+	}
+	out := chainRoundCost(total)
+	return &out
+}
+
+func zeroPricePtr() *float64 {
+	zero := 0.0
+	return &zero
+}
+
+func chainInt64ToIntPtr(value int64) *int {
+	out := int(value)
+	return &out
 }
 
 // chainServiceTierPrices deserializes the stored serviceTierPrices JSON
@@ -377,35 +411,8 @@ func chainServiceTierPrices(raw json.RawMessage) pricing.ServiceTierPrices {
 	return decoded
 }
 
-// chainPricingCostInput converts the frozen usage pricing input onto the
-// engine CostInput (token *int → *float64).
-func chainPricingCostInput(catalogPricing *pricing.Pricing, input gatewayusagePricingCostInput) pricing.CostInput {
-	return pricing.CostInput{
-		ProviderCode:       catalogPricing.ProviderCode,
-		Model:              catalogPricing.Model,
-		ServiceTier:        input.ServiceTier,
-		InputTokens:        chainIntToFloat(input.InputTokens),
-		OutputTokens:       chainIntToFloat(input.OutputTokens),
-		CacheReadTokens:    chainIntToFloat(input.CacheReadTokens),
-		CacheWriteTokens:   chainIntToFloat(input.CacheWriteTokens),
-		CacheWrite1hTokens: chainIntToFloat(input.CacheWrite1hTokens),
-		ThinkingTokens:     chainIntToFloat(input.ThinkingTokens),
-		InputImageTokens:   chainIntToFloat(input.InputImageTokens),
-		OutputImageTokens:  chainIntToFloat(input.OutputImageTokens),
-		InputAudioTokens:   chainIntToFloat(input.InputAudioTokens),
-		OutputAudioTokens:  chainIntToFloat(input.OutputAudioTokens),
-		OutputImageCount:   chainIntToFloat(input.OutputImageCount),
-		TtsInputChars:      chainInt64ToFloat(input.TtsInputChars),
-		AudioInputSeconds:  input.AudioInputSeconds,
-		OutputVideoSeconds: input.OutputVideoSeconds,
-		VideoCalls:         input.VideoCalls,
-		ResolutionTier:     input.ResolutionTier,
-		QuantitySource:     input.QuantitySource,
-	}
-}
-
 // chainHasAnyCostDimension mirrors hasAnyCostDimension（M1 音频与统一媒体
-// 计量维度计入）.
+// 计量维度计入；保留为表单/诊断 helper）。
 func chainHasAnyCostDimension(input gatewayusagePricingCostInput) bool {
 	return input.InputTokens != nil || input.OutputTokens != nil ||
 		input.CacheReadTokens != nil || input.CacheWriteTokens != nil ||
@@ -433,10 +440,11 @@ func chainInt64ToFloat(value *int64) *float64 {
 }
 
 // chainRoundCost mirrors roundCost / Number(value.toFixed(10)).
-// strconv.FormatFloat(v,'f',10,64) 的输出（含 "NaN"/"+Inf"/"-Inf" 文本）恒可
-// 被 strconv.ParseFloat 解析，error 不可能出现。
 func chainRoundCost(value float64) float64 {
-	out, _ := strconv.ParseFloat(strconv.FormatFloat(value, 'f', 10, 64), 64)
+	out, err := strconv.ParseFloat(strconv.FormatFloat(value, 'f', 10, 64), 64)
+	if err != nil {
+		return value
+	}
 	return out
 }
 
@@ -459,28 +467,13 @@ func chainInt64ToInt(value *int64) *int {
 	return &out
 }
 
-// findChainCatalogItem mirrors findCatalogItem（trim 相等），并在其上叠加
-// volcengine TTS 占位名↔现役名等价组（gatewayrouting.VolcengineTTSModelAlias
-// VariantsOf）：先精确匹配（等价组之外行为零变化），未命中再按等价变体匹配。
-// 计价解析是「派发匹配等价」的第六消费点：占位名 doubao-tts 请求的用量按
-// seed-audio-1.0 目录行计费——2026-10-17 实弹取证：无此归一时 usage 计价按
-// 目录 miss 落 0 成本，与接入文档「计费按归一后的 seed-audio-1.0 秒价」不符。
+// findChainCatalogItem mirrors findCatalogItem（trim 相等，仅精确名；TTS
+// 等价组已随 P4 退役）。
 func findChainCatalogItem(items []gatewayruntimecache.ProviderModelCatalogItem, model string) *gatewayruntimecache.ProviderModelCatalogItem {
 	normalized := strings.TrimSpace(model)
 	for index := range items {
 		if strings.TrimSpace(items[index].Model) == normalized {
 			return &items[index]
-		}
-	}
-	for _, variant := range gatewayrouting.VolcengineTTSModelAliasVariantsOf(normalized) {
-		variant = strings.TrimSpace(variant)
-		if variant == normalized || variant == "" {
-			continue
-		}
-		for index := range items {
-			if strings.TrimSpace(items[index].Model) == variant {
-				return &items[index]
-			}
 		}
 	}
 	return nil

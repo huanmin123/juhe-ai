@@ -1,60 +1,56 @@
 // w14d_http_branches_test.go pins the previously uncovered HTTP branches of
-// the write family: 400 body edges, the optimistic concurrency 409s, the
-// capability validation 400 on the built-in fork, the delete guard and the
+// the write family: admin-only 403s, 400 body edges, the optimistic
+// concurrency 409s, the built-in price whitelist, the delete guard and the
 // dropped-table 500 arms.
 //
-// 不可达分支登记（w14d）：patchModel/deleteModel 的 403 canMutateCustomModel
-// 分支不可达——非管理员查询带 personal-owner 谓词，只能取回自己的行（此时
-// canMutate 为真），管理员则恒过 admin 分支；两处守卫保留但无 HTTP 路径。
+// P5c1: custom model writes are admin-only and global-only; personal ownership
+// and canMutateCustomModel no longer exist, so the old cross-user visibility
+// cases are replaced by the 403 admin gate.
 package providers
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 )
 
-// w14dSeedPersonalModel seeds a personal custom model owned by the dedicated
-// w14d-owner account (the real system account id is used so the owner
-// predicate matches).
-func (env *testEnv) w14dSeedPersonalModel(t *testing.T, id, model string) string {
+// w14dSeedGlobalModel seeds a global custom model for the write-family HTTP
+// cases.
+func (env *testEnv) w14dSeedGlobalModel(t *testing.T, id, model string) {
 	t.Helper()
-	ownerID := env.requireAccount(t, "w14d-owner", "owner-pass", "user")
-	env.seedCustomModel(t, customModelSeed{ID: id, ProviderCode: "gpt", Model: model,
-		Scope: "personal", SystemAccountID: &ownerID})
-	return ownerID
+	env.seedCustomModel(t, customModelSeed{ID: id, ProviderCode: "gpt", Model: model, Scope: "global"})
 }
 
-func TestW14dPatchModelOwnershipVisibility(t *testing.T) {
+func TestW14dPatchModelAdminGateAndBody(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
-	env.w14dSeedPersonalModel(t, "custom_model_w14d-f1", "forbidden-model")
+	env.w14dSeedGlobalModel(t, "custom_model_w14d-f1", "forbidden-model")
 	env.requireAccount(t, "user2", "user-pass", "user")
 	env.login(t, "user2", "user-pass", "user")
 
-	// Malformed JSON body on PATCH.
+	// Ordinary users are rejected before body parsing / target lookup.
+	code, forbidden := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/custom_model_w14d-f1",
+		`{"status":"disabled","expectedUpdatedAt":"2026-01-01T00:00:00.000Z"}`)
+	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("ordinary patch: %d %v", code, forbidden)
+	}
+	code, deleteForbidden := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_w14d-f1", "")
+	if code != http.StatusForbidden || deleteForbidden["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("ordinary delete: %d %v", code, deleteForbidden)
+	}
+
+	// Admin malformed JSON body on PATCH.
+	env.login(t, "root", "root-pass", "super_admin")
 	code, bad := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/custom_model_w14d-f1", "{nope")
 	if code != http.StatusBadRequest {
 		t.Fatalf("bad patch body: %d %v", code, bad)
-	}
-
-	// Another user's personal model is invisible for PATCH and DELETE.
-	code, invisible := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/custom_model_w14d-f1",
-		`{"status":"disabled","expectedUpdatedAt":"2026-01-01T00:00:00.000Z"}`)
-	if code != http.StatusNotFound || invisible["message"] != "自定义模型不存在" {
-		t.Fatalf("foreign patch: %d %v", code, invisible)
-	}
-	code, deleteInvisible := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_w14d-f1", "")
-	if code != http.StatusNotFound {
-		t.Fatalf("foreign delete: %d %v", code, deleteInvisible)
 	}
 }
 
 func TestW14dPatchModelConflictAfterExternalWrite(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
-	env.w14dSeedPersonalModel(t, "custom_model_w14d-c1", "conflict-model")
-	env.login(t, "w14d-owner", "owner-pass", "user")
+	env.w14dSeedGlobalModel(t, "custom_model_w14d-c1", "conflict-model")
+	env.login(t, "root", "root-pass", "super_admin")
 
 	updatedAt := env.updatedAtOf(t, "custom_model_w14d-c1")
 	env.exec(t, `UPDATE models SET updated_at = '2020-06-06T00:00:00.000Z' WHERE id = 'custom_model_w14d-c1'`)
@@ -75,24 +71,25 @@ func TestW14dPatchModelConflictAfterExternalWrite(t *testing.T) {
 	}
 }
 
-func TestW14dPatchBuiltInValidationAndConflict(t *testing.T) {
+func TestW14dPatchBuiltInPriceWhitelistAndConflict(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// Capability validation failure on the built-in fork.
+	// Identity/official capability/status keys are outside the built-in PATCH
+	// contract.
 	updatedAt := env.builtinUpdatedAtOf(t, "cat-2")
 	code, invalid := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-2",
 		`{"mode":"image","supportedServiceTiers":["priority"],"expectedUpdatedAt":"`+updatedAt+`"}`)
-	if code != http.StatusBadRequest || invalid["message"] != "只有文本自定义模型支持服务等级和思考能力配置" {
-		t.Fatalf("built-in validation: %d %v", code, invalid)
+	if code != http.StatusBadRequest || invalid["message"] != "内置模型只允许修改价格配置" {
+		t.Fatalf("built-in non-price patch: %d %v", code, invalid)
 	}
 
-	// A row moved behind the caller renders the 409 conflict.
+	// A row moved behind the caller renders the 409 conflict on a price patch.
 	env.exec(t, `UPDATE models SET updated_at = '2020-06-06T00:00:00.000Z' WHERE id = 'cat-2'`)
 	code, conflict := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-2",
-		`{"mode":"text","expectedUpdatedAt":"`+updatedAt+`"}`)
+		`{"inputUsdPer1M":1,"expectedUpdatedAt":"`+updatedAt+`"}`)
 	if code != http.StatusConflict {
 		t.Fatalf("built-in conflict: %d %v", code, conflict)
 	}
@@ -101,25 +98,29 @@ func TestW14dPatchBuiltInValidationAndConflict(t *testing.T) {
 func TestW14dDeleteModelBindingGuardAndSuccess(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
-	ownerID := env.w14dSeedPersonalModel(t, "custom_model_w14d-d1", "delete-guard-model")
-	env.login(t, "w14d-owner", "owner-pass", "user")
+	env.w14dSeedGlobalModel(t, "custom_model_w14d-d1", "delete-guard-model")
+	env.login(t, "root", "root-pass", "super_admin")
 
-	// A bound AI account blocks the delete with the detailed message. The
-	// binding summary joins live accounts on the owner, so the seeded account
-	// carries the same system account id.
-	env.exec(t, `INSERT INTO accounts (id, name, system_account_id) VALUES ('w14d-acc-del', 'acc', ?)`, ownerID)
+	// revision 37（自定义模型与模型映射设计 §11.3）：支持项引用不再阻断删除
+	// ——绑定账户存在时删除照常成功，引用行保留（生产 schema 中
+	// catalog_model_id 随删除 SET NULL；旧「模型已绑定 AI 账户」409 已删）。
+	env.exec(t, `INSERT INTO accounts (id, name, system_account_id) VALUES ('w14d-acc-del', 'acc', NULL)`)
 	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
 		SELECT 'w14d-acc-del', id FROM models WHERE id = 'custom_model_w14d-d1'`)
-	code, guarded := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_w14d-d1", "")
-	if code != http.StatusConflict || !strings.Contains(guarded["message"].(string), "个账户支持模型") {
-		t.Fatalf("bound delete: %d %v", code, guarded)
-	}
-
-	// Without bindings the delete succeeds.
-	env.exec(t, `DELETE FROM account_supported_models WHERE account_id = 'w14d-acc-del'`)
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_w14d-d1", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
-		t.Fatalf("free delete: %d %v", code, deleted)
+		t.Fatalf("bound delete must succeed now: %d %v", code, deleted)
+	}
+	var supportRows int
+	env.db.QueryRow(`SELECT count(*) FROM account_supported_models WHERE account_id = 'w14d-acc-del'`).Scan(&supportRows)
+	if supportRows != 1 {
+		t.Fatalf("支持项行必须保留, got %d", supportRows)
+	}
+
+	// Repeat delete misses (404).
+	code, again := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_w14d-d1", "")
+	if code != http.StatusNotFound || again["message"] != "自定义模型不存在" {
+		t.Fatalf("repeat delete: %d %v", code, again)
 	}
 }
 
@@ -127,7 +128,7 @@ func TestW14dCreateModelTemplateCatalogError(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	env.seedWriteFixtures(t)
-	env.login(t, "user1", "user-pass", "user")
+	env.login(t, "root", "root-pass", "super_admin")
 
 	// The template lookup fails when the built-in catalog table is gone.
 	env.exec(t, `DROP TABLE models`)

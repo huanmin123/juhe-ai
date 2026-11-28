@@ -78,7 +78,6 @@ var postgresSchemaBusinessTables = []PGStatement{
       name text NOT NULL,
       description text,
       enabled integer NOT NULL DEFAULT 1,
-      default_supported_models_json text NOT NULL DEFAULT '[]',
       created_at text NOT NULL,
       updated_at text NOT NULL
     )`,
@@ -94,10 +93,10 @@ var postgresSchemaBusinessTables = []PGStatement{
 		// 取代。价格/倍率 13 列 nullable double precision，
 		// long_context_input_token_threshold 单独 nullable integer；
 		// 六个 capability JSON 列 array CHECK、supported_tools_by_protocol_json
-		// 与 service_tier_prices_json object CHECK；scope 三值且
-		// personal↔system_account_id 联动 CHECK 沿用 custom 表同形态。身份唯一
-		// 走下方表达式唯一索引（COALESCE 空串归一）。存量两旧表由后续迁移命令
-		// 处理，ensure 不写 DROP。
+		// 与 service_tier_prices_json object CHECK；scope 收敛为 builtin/global，
+		// 个人目录（personal）退役，system_account_id 不再存在。身份唯一走下方
+		// 表达式唯一索引（COALESCE 空串归一）。存量旧表由迁移步骤 37 处理，
+		// ensure 不写 DROP。
 		SchemaName: "juhe_business",
 		Source:     "models-table",
 		SQL: `CREATE TABLE IF NOT EXISTS models (
@@ -106,7 +105,6 @@ var postgresSchemaBusinessTables = []PGStatement{
       public_model text NOT NULL,
       upstream_model text NOT NULL,
       scope text NOT NULL,
-      system_account_id text,
       status text NOT NULL DEFAULT 'active',
       catalog_visible boolean NOT NULL DEFAULT true,
       catalog_order integer,
@@ -154,9 +152,8 @@ var postgresSchemaBusinessTables = []PGStatement{
       currency text NOT NULL DEFAULT 'USD',
       media_pricing_json text,
       FOREIGN KEY (vendor_code) REFERENCES vendors(code),
-      FOREIGN KEY (system_account_id) REFERENCES system_accounts(id) ON DELETE CASCADE,
       CHECK (status IN ('draft', 'active', 'disabled')),
-      CHECK (scope IN ('builtin', 'global', 'personal')),
+      CONSTRAINT models_scope_check CHECK (scope IN ('builtin', 'global')),
       CHECK (jsonb_typeof(supported_endpoint_modes_json::jsonb) = 'array'),
       CHECK (jsonb_typeof(supported_service_tiers_json::jsonb) = 'array'),
       CHECK (jsonb_typeof(supported_reasoning_efforts_json::jsonb) = 'array'),
@@ -168,10 +165,6 @@ var postgresSchemaBusinessTables = []PGStatement{
       CHECK (
         media_pricing_json IS NULL
         OR jsonb_typeof(media_pricing_json::jsonb) = 'object'
-      ),
-      CHECK (
-        (scope = 'personal' AND system_account_id IS NOT NULL)
-        OR (scope IN ('builtin', 'global') AND system_account_id IS NULL)
       )
     )`,
 	},
@@ -556,8 +549,9 @@ var postgresSchemaBusinessTables = []PGStatement{
       status text NOT NULL DEFAULT 'active',
       effective_source_type text,
       effective_source_team_id text,
-      activated_at text,
+			activated_at text,
       last_source_changed_at text,
+      grantee_paused_at text,
       remark text,
       expires_at text,
       created_by text NOT NULL,
@@ -658,9 +652,9 @@ $$`,
 		// 由 accounts_vendor_driver_consistency_check 强制相等（授权实例创建时
 		// 继承来源账户同值；generic_http / vendor NULL 账户已于 2026-11-05 退役）、
 		// oauth_type nullable。health_check_connection_id /
-		// health_check_endpoint_mode / health_check_model 三列 nullable（设计
-		// §10 硬规则：不得 NOT NULL，创建事务先插 accounts（三字段暂 NULL）、
-		// 再写 connection/mode/model 关系，最后同一条 UPDATE 补齐——NOT NULL +
+		// health_check_endpoint_mode / health_check_supported_model_id 三列
+		// nullable（设计 §10 硬规则：不得 NOT NULL，创建事务先插 accounts（三字段
+		// 暂 NULL）、再写 connection/mode/support 关系，最后同一条 UPDATE 补齐——NOT NULL +
 		// 复合外键会让 fresh 库任何插入顺序都无法创建账户）；
 		// health_check_endpoint_mode CHECK 固定 §2.2 的 27 值（不得沿用旧
 		// 25 值）。type 列名与 protocol_code / protocol_version 列的最终收敛
@@ -716,7 +710,7 @@ $$`,
       expedited_recovery_enabled integer NOT NULL DEFAULT 0 CHECK (expedited_recovery_enabled IN (0, 1)),
       capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank')),
       health_check_connection_id text,
-      health_check_model text,
+      health_check_supported_model_id text,
       health_check_endpoint_mode text CHECK (health_check_endpoint_mode IN ('images_json', 'chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'message_token_counting', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse', 'count_tokens', 'embed_content', 'embeddings_json', 'rerank_json', 'audio_speech', 'audio_transcription_json', 'video_create', 'video_get', 'video_content', 'video_cancel', 'audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel', 'realtime_session')),
       last_health_check_at text,
       next_health_check_at text,
@@ -747,6 +741,75 @@ $$`,
       FOREIGN KEY (authorization_instance_authorization_id) REFERENCES resource_authorizations(id),
       FOREIGN KEY (id, health_check_connection_id) REFERENCES account_connections(account_id, id)
     )`,
+	},
+	{
+		// 检查模型 NULL 关系用延迟约束触发器而不是 CHECK：创建事务先插
+		// accounts（检查模型暂 NULL）、再插支持项、最后回填；同表 CHECK 会立即
+		// 校验并卡死这个顺序，而 PostgreSQL CHECK 不能声明 deferrable。
+		// 关键点：约束触发器的每个行事件携带的是事件当时的 NEW 镜像；INSERT
+		// 后再 UPDATE 回填时，排队的 INSERT 事件仍是 NULL。因此函数必须按
+		// NEW.id 回查事务提交前的最终行状态，而不是直接读 NEW 的列值。
+		// 触发器只在列存在时创建，迁移步骤回填后再执行同一 DO 块。
+		SchemaName: "juhe_business",
+		Source:     "accounts-health-check-supported-model-guard",
+		SQL: `CREATE OR REPLACE FUNCTION juhe_business.account_health_check_supported_model_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  current_row RECORD;
+BEGIN
+  SELECT authorization_instance_authorization_id,
+         health_check_supported_model_id,
+         deleted_at
+    INTO current_row
+    FROM juhe_business.accounts
+   WHERE id = NEW.id;
+  IF NOT FOUND THEN
+    RETURN NEW;
+  END IF;
+  IF current_row.authorization_instance_authorization_id IS NOT NULL
+     AND current_row.health_check_supported_model_id IS NOT NULL THEN
+    RAISE EXCEPTION 'authorization instance account % must not carry health_check_supported_model_id', NEW.id
+      USING ERRCODE = '23514';
+  END IF;
+  IF current_row.authorization_instance_authorization_id IS NULL
+     AND current_row.deleted_at IS NULL
+     AND current_row.health_check_supported_model_id IS NULL THEN
+    RAISE EXCEPTION 'resource account % must set health_check_supported_model_id', NEW.id
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$`,
+	},
+	{
+		SchemaName: "juhe_business",
+		Source:     "accounts-health-check-supported-model-guard-trigger",
+		SQL: `DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'juhe_business'
+      AND table_name = 'accounts'
+      AND column_name = 'health_check_supported_model_id'
+  ) AND NOT EXISTS (
+    SELECT 1
+    FROM pg_trigger t
+    JOIN pg_class c ON c.oid = t.tgrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'juhe_business'
+      AND c.relname = 'accounts'
+      AND t.tgname = 'accounts_health_check_supported_model_guard'
+  ) THEN
+    EXECUTE 'CREATE CONSTRAINT TRIGGER accounts_health_check_supported_model_guard
+      AFTER INSERT OR UPDATE ON juhe_business.accounts
+      DEFERRABLE INITIALLY DEFERRED
+      FOR EACH ROW
+      EXECUTE FUNCTION juhe_business.account_health_check_supported_model_guard()';
+  END IF;
+END
+$$`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -1109,46 +1172,88 @@ $$`,
     )`,
 	},
 	{
-		// account_supported_models 目标形态（设计 §4）：列收敛为
-		// (account_id, model_id, created_at)，复合主键供映射与健康检查外键引用；
-		// models 物理删除 RESTRICT（设计 :181——仍被引用时禁止删除模型）。
-		// 迁移窗口 shim（provider_code / model 两列与 UNIQUE (account_id, model)
-		// 约束）已按 A 路线一次性收敛撤除。model_id 声明 NOT NULL（B4① 补充，
-		// T52 复核：写面不产 NULL；PG 侧主键本就隐式 NOT NULL，声明只对齐
-		// fresh DDL 与已退役 SQLite 形状，存量 PG 库无需迁移）。
+		// account_supported_models 目标形态（设计 §5.1）：支持项只保存上游原名
+		// 与匹配模式；catalog_model_id 只是可选展示元数据，目录行删除时置空，
+		// 不阻断目录删除。复合主键 (account_id, id) 供映射与检查模型建复合外键。
+		// 迁移期旧表由步骤 37 建 _next 并交换；fresh 库直接是本形状。
+		// 约束全部显式命名（PostgresActualShapeDigest 比较 K|表|约束名|定义）：
+		// 迁移步骤 37 第 7 步在改名后的表上以同名建约束，显式名保证 fresh 与
+		// 迁移产出同一形状，不依赖 PG 匿名约束的自动命名（63 字节截断不可预测）。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS account_supported_models (
       account_id text NOT NULL,
-      model_id text NOT NULL,
+      id text NOT NULL,
+      upstream_model text NOT NULL,
+      match_mode text NOT NULL DEFAULT 'exact',
+      catalog_model_id text,
       created_at text NOT NULL,
-      PRIMARY KEY (account_id, model_id),
-      FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-      FOREIGN KEY (model_id) REFERENCES models(id) ON DELETE RESTRICT
+      updated_at text NOT NULL,
+      CONSTRAINT account_supported_models_pkey PRIMARY KEY (account_id, id),
+      CONSTRAINT account_supported_models_account_upstream_key UNIQUE (account_id, upstream_model),
+      CONSTRAINT account_supported_models_match_mode_check CHECK (match_mode IN ('exact', 'prefix')),
+      CONSTRAINT account_supported_models_upstream_model_nonempty_check CHECK (length(btrim(upstream_model)) > 0),
+      CONSTRAINT account_supported_models_account_id_fkey FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+      CONSTRAINT account_supported_models_catalog_model_id_fkey FOREIGN KEY (catalog_model_id) REFERENCES models(id) ON DELETE SET NULL
     )`,
+	},
+	{
+		// accounts → 支持项的反向复合外键必须在支持表之后单独补：fresh 库
+		// accounts 先于支持项创建，内联外键无法引用尚未存在的表；旧库在支持
+		// 项交换完成前由列存在性检查跳过，迁移步骤 37 第 7 步再执行。
+		SchemaName: "juhe_business",
+		Source:     "accounts-health-check-supported-model-fk",
+		SQL: `DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'juhe_business'
+      AND table_name = 'accounts'
+      AND column_name = 'health_check_supported_model_id'
+  ) AND NOT EXISTS (
+    SELECT 1
+    FROM pg_constraint c
+    JOIN pg_class t ON t.oid = c.conrelid
+    JOIN pg_namespace n ON n.oid = t.relnamespace
+    WHERE n.nspname = 'juhe_business'
+      AND t.relname = 'accounts'
+      AND c.conname = 'accounts_health_check_supported_model_fk'
+  ) THEN
+    EXECUTE 'ALTER TABLE juhe_business.accounts
+      ADD CONSTRAINT accounts_health_check_supported_model_fk
+      FOREIGN KEY (id, health_check_supported_model_id)
+      REFERENCES juhe_business.account_supported_models(account_id, id)';
+  END IF;
+END
+$$`,
 	},
 	{
 		// account_entry_mappings（设计 §5.1）：source 存客户端精确 wire model
 		// 字符串（不入 models 外键），target 全部外键 ID 化；复合外键把 target
 		// 锁进同一账户的连接与支持模型集合。family 词表与启用联动校验由应用层
 		// 写事务负责。存量数据迁移由迁移命令处理，ensure 不写 DROP。
+		// 约束显式命名，理由同 account_supported_models（digest 对齐迁移产物）。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS account_entry_mappings (
-      id text PRIMARY KEY,
+      id text NOT NULL,
       account_id text NOT NULL,
       source_model text NOT NULL,
+      source_match_mode text NOT NULL DEFAULT 'exact',
       source_endpoint_family text NOT NULL,
       target_connection_id text NOT NULL,
-      target_model_id text NOT NULL,
+      target_supported_model_id text NOT NULL,
       target_endpoint_family text NOT NULL,
       enabled integer NOT NULL DEFAULT 1,
       created_at text NOT NULL,
       updated_at text NOT NULL,
-      UNIQUE (account_id, source_model, source_endpoint_family),
-      FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
-      FOREIGN KEY (account_id, target_connection_id) REFERENCES account_connections(account_id, id),
-      FOREIGN KEY (account_id, target_model_id) REFERENCES account_supported_models(account_id, model_id)
+      CONSTRAINT account_entry_mappings_pkey PRIMARY KEY (id),
+      CONSTRAINT account_entry_mappings_source_natural_key UNIQUE (account_id, source_model, source_endpoint_family),
+      CONSTRAINT account_entry_mappings_source_match_mode_check CHECK (source_match_mode IN ('exact', 'prefix')),
+      CONSTRAINT account_entry_mappings_enabled_check CHECK (enabled IN (0, 1)),
+      CONSTRAINT account_entry_mappings_account_id_fkey FOREIGN KEY (account_id) REFERENCES accounts(id) ON DELETE CASCADE,
+      CONSTRAINT account_entry_mappings_target_connection_fkey FOREIGN KEY (account_id, target_connection_id) REFERENCES account_connections(account_id, id),
+      CONSTRAINT account_entry_mappings_target_support_fkey FOREIGN KEY (account_id, target_supported_model_id) REFERENCES account_supported_models(account_id, id)
     )`,
 	},
 	{
@@ -2098,7 +2203,7 @@ BEGIN
     new_accounts.temporary_unavailable_continuous_probe_enabled,
     new_accounts.expedited_recovery_enabled,
     new_accounts.health_check_connection_id,
-    new_accounts.health_check_model,
+    new_accounts.health_check_supported_model_id,
     new_accounts.health_check_endpoint_mode,
     new_accounts.last_health_check_at,
     new_accounts.next_health_check_at,
@@ -2152,7 +2257,7 @@ BEGIN
     old_accounts.temporary_unavailable_continuous_probe_enabled,
     old_accounts.expedited_recovery_enabled,
     old_accounts.health_check_connection_id,
-    old_accounts.health_check_model,
+    old_accounts.health_check_supported_model_id,
     old_accounts.health_check_endpoint_mode,
     old_accounts.last_health_check_at,
     old_accounts.next_health_check_at,
@@ -2826,9 +2931,10 @@ $$`,
 	{
 		// accounts vendor/driver 一致性（2026-11-05 九家真实厂商收口）：
 		// generic_http / vendor NULL 账户退役，新库在 CREATE TABLE 内联声明，
-		// 存量库由本幂等 ALTER 补齐。执行前必须先跑
-		// --purge-unsupported-vendor-accounts 清退 NULL vendor 账户，否则约束
-		// 校验失败；models.vendor_code 仍保持可空（手工定价模型）。
+		// 存量库由本幂等 ALTER 补齐。前置清退
+		// --purge-unsupported-vendor-accounts 已随 revision 17 于 2026-11-05 完成，
+		// 命令于 2026-11-26 停用删除（存量库现在直接 upgrade 即可，约束补齐
+		// 幂等）；models.vendor_code 仍保持可空（手工定价模型）。
 		SchemaName: "juhe_business",
 		Source:     "accounts-vendor-driver-consistency-check",
 		SQL: `DO $$
@@ -3117,5 +3223,217 @@ $$`,
 		SchemaName: "juhe_business",
 		Source:     "playground-image-jobs",
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_playground_image_jobs_expiry ON playground_image_jobs (expires_at) WHERE expires_at > 0`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_sets (
+			system_account_id text NOT NULL, id text NOT NULL, name text NOT NULL,
+			brief text NOT NULL DEFAULT '', script text NOT NULL DEFAULT '',
+			created_at bigint NOT NULL, updated_at bigint NOT NULL,
+			PRIMARY KEY(system_account_id,id)
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_assets (
+			system_account_id text NOT NULL, id text NOT NULL, set_id text NOT NULL,
+			category text NOT NULL CHECK(category IN ('image','audio','video')), label text NOT NULL,
+			mime_type text NOT NULL, data bytea NOT NULL, byte_size bigint NOT NULL,
+			checksum text NOT NULL, duration_ms bigint NOT NULL DEFAULT 0, created_at bigint NOT NULL,
+			external_url text NOT NULL DEFAULT '',
+			PRIMARY KEY(system_account_id,id),
+			FOREIGN KEY(system_account_id,set_id) REFERENCES playground_video_sets(system_account_id,id) ON DELETE CASCADE
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_shots (
+			system_account_id text NOT NULL, id text NOT NULL, set_id text NOT NULL,
+			sort_index integer NOT NULL, draft_input jsonb NOT NULL,
+			latest_generation_id text NOT NULL DEFAULT '', created_at bigint NOT NULL, updated_at bigint NOT NULL,
+			PRIMARY KEY(system_account_id,id),
+			FOREIGN KEY(system_account_id,set_id) REFERENCES playground_video_sets(system_account_id,id) ON DELETE CASCADE
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_generations (
+			system_account_id text NOT NULL, id text NOT NULL, set_id text NOT NULL, shot_id text NOT NULL,
+			attempt_no integer NOT NULL, request_id text NOT NULL, request_hash text NOT NULL,
+			request_snapshot_json jsonb NOT NULL, status text NOT NULL,
+			media_job_id text NOT NULL DEFAULT '', error_message text NOT NULL DEFAULT '',
+			last_known_status text NOT NULL DEFAULT '', tracking_state text NOT NULL DEFAULT 'available',
+			tracking_error text NOT NULL DEFAULT '',
+			created_at bigint NOT NULL, updated_at bigint NOT NULL, completed_at bigint NOT NULL DEFAULT 0,
+			PRIMARY KEY(system_account_id,id), UNIQUE(system_account_id,shot_id,attempt_no),
+			FOREIGN KEY(system_account_id,shot_id) REFERENCES playground_video_shots(system_account_id,id) ON DELETE CASCADE,
+			FOREIGN KEY(system_account_id,set_id) REFERENCES playground_video_sets(system_account_id,id) ON DELETE CASCADE
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_request_dedup (
+			system_account_id text NOT NULL, request_id text NOT NULL, request_hash text NOT NULL,
+			target_set_id text NOT NULL, target_shot_id text NOT NULL, generation_id text NOT NULL,
+			deleted boolean NOT NULL DEFAULT false, created_at bigint NOT NULL,
+			PRIMARY KEY(system_account_id,request_id)
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE INDEX IF NOT EXISTS idx_playground_video_sets_updated ON playground_video_sets(system_account_id,updated_at DESC,id DESC)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_tail_frames (
+			system_account_id text NOT NULL, generation_id text NOT NULL,
+			mime_type text NOT NULL, data bytea NOT NULL, expires_at bigint NOT NULL,
+			PRIMARY KEY(system_account_id,generation_id),
+			FOREIGN KEY(system_account_id,generation_id) REFERENCES playground_video_generations(system_account_id,id) ON DELETE CASCADE
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-generation-settings",
+		SQL: `ALTER TABLE playground_video_sets ADD COLUMN IF NOT EXISTS generation_settings jsonb`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-storyboard",
+		SQL: `ALTER TABLE playground_video_sets ADD COLUMN IF NOT EXISTS api_key_id text NOT NULL DEFAULT ''`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-storyboard",
+		SQL: `ALTER TABLE playground_video_assets
+			ADD COLUMN IF NOT EXISTS description text NOT NULL DEFAULT '',
+			ADD COLUMN IF NOT EXISTS archived boolean NOT NULL DEFAULT false`,
+	},
+	{
+		// 2026-11-28 参考视频统一为集内素材：video 类别只保存公网 URL，
+		// 不下载字节。建表内联 CHECK 只含 image/audio，存量库不会因
+		// CREATE TABLE IF NOT EXISTS 更新，需按约束定义定位并重建。
+		SchemaName: "juhe_business",
+		Source:     "playground-video-workbench-video-assets",
+		SQL: `ALTER TABLE playground_video_assets
+			ADD COLUMN IF NOT EXISTS external_url text NOT NULL DEFAULT ''`,
+	},
+	{
+		SchemaName: "juhe_business",
+		Source:     "playground-video-workbench-video-assets",
+		SQL: `DO $$
+DECLARE
+  legacy_constraint text;
+BEGIN
+  IF to_regclass('juhe_business.playground_video_assets') IS NOT NULL THEN
+    SELECT c.conname INTO legacy_constraint
+    FROM pg_constraint AS c
+    JOIN pg_class AS relation ON relation.oid = c.conrelid
+    JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+    WHERE namespace.nspname = 'juhe_business'
+      AND relation.relname = 'playground_video_assets'
+      AND c.contype = 'c'
+      AND pg_get_constraintdef(c.oid) LIKE '%category%'
+      AND pg_get_constraintdef(c.oid) NOT LIKE '%video%'
+      AND EXISTS (
+        SELECT 1 FROM pg_attribute AS a
+        WHERE a.attrelid = c.conrelid
+          AND a.attname = 'category'
+          AND a.attnum = ANY(c.conkey)
+      );
+    IF legacy_constraint IS NOT NULL THEN
+      EXECUTE format('ALTER TABLE juhe_business.playground_video_assets DROP CONSTRAINT %I', legacy_constraint);
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'playground_video_assets'
+        AND c.conname = 'playground_video_assets_category_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.playground_video_assets ADD CONSTRAINT playground_video_assets_category_check CHECK (category IN (''image'', ''audio'', ''video''))';
+    END IF;
+  END IF;
+END
+$$`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-storyboard",
+		SQL: `ALTER TABLE playground_video_shots
+			ADD COLUMN IF NOT EXISTS title text NOT NULL DEFAULT '',
+			ADD COLUMN IF NOT EXISTS script_excerpt text NOT NULL DEFAULT '',
+			ADD COLUMN IF NOT EXISTS preferred_generation_id text NOT NULL DEFAULT ''`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-storyboard",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_storyboards (
+			system_account_id text NOT NULL, set_id text NOT NULL, request_id text NOT NULL,
+			request_hash text NOT NULL, status text NOT NULL, result_json jsonb NOT NULL DEFAULT '{}',
+			error_message text NOT NULL DEFAULT '', created_at bigint NOT NULL, updated_at bigint NOT NULL,
+			PRIMARY KEY(system_account_id,set_id,request_id),
+			FOREIGN KEY(system_account_id,set_id) REFERENCES playground_video_sets(system_account_id,id) ON DELETE CASCADE
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-artifacts",
+		SQL: `ALTER TABLE playground_video_generations
+			ADD COLUMN IF NOT EXISTS input_tail_mime text NOT NULL DEFAULT '',
+			ADD COLUMN IF NOT EXISTS input_tail_data bytea NOT NULL DEFAULT ''::bytea CHECK (octet_length(input_tail_data) <= 5242880)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-artifacts",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_artifacts (
+			system_account_id text NOT NULL, generation_id text NOT NULL, set_id text NOT NULL, shot_id text NOT NULL,
+			mime_type text NOT NULL, byte_size bigint NOT NULL CHECK (byte_size >= 0),
+			checksum text NOT NULL, chunk_count integer NOT NULL CHECK (chunk_count >= 0), created_at bigint NOT NULL,
+			input_tail_mime text NOT NULL DEFAULT '',
+			input_tail_data bytea NOT NULL DEFAULT ''::bytea CHECK (octet_length(input_tail_data) <= 5242880),
+			PRIMARY KEY(system_account_id,generation_id),
+			FOREIGN KEY(system_account_id,generation_id) REFERENCES playground_video_generations(system_account_id,id) ON DELETE CASCADE
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-artifacts",
+		SQL: `CREATE INDEX IF NOT EXISTS idx_playground_video_artifacts_set
+			ON playground_video_artifacts(system_account_id,set_id)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "playground-video-workbench-artifacts",
+		SQL: `CREATE TABLE IF NOT EXISTS playground_video_artifact_chunks (
+			system_account_id text NOT NULL, generation_id text NOT NULL, chunk_index integer NOT NULL CHECK (chunk_index >= 0),
+			data bytea NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 1048576),
+			PRIMARY KEY(system_account_id,generation_id,chunk_index),
+			FOREIGN KEY(system_account_id,generation_id) REFERENCES playground_video_artifacts(system_account_id,generation_id) ON DELETE CASCADE
+		)`,
+	},
+	// 运行时交接表入册（T248）：以下两表原只由 gateway/jobs 启动时
+	// `CREATE TABLE IF NOT EXISTS` 懒建，fresh DDL 缺席导致
+	// PostgresActualShapeDigest 在运行时库与 fresh 间永久漂移。建表语句与
+	// gateway chainProbeRequestOutboxSchema / jobs healthProbeOutboxSchema、
+	// jobs circuitstore.EnsureCursorSchema 保持一致；运行时懒建保留为
+	// 防御性 no-op。revision 37 在同一停写事务内为存量库补齐。
+	{
+		SchemaName: "juhe_business", Source: "account-runtime-outbox-cursors",
+		SQL: `CREATE TABLE IF NOT EXISTS account_circuit_reconcile_cursors (
+			cursor_name text PRIMARY KEY,
+			updated_at_ms bigint NOT NULL,
+			circuit_scope_key text NOT NULL,
+			saved_at_ms bigint NOT NULL
+		)`,
+	},
+	{
+		SchemaName: "juhe_business", Source: "account-runtime-outbox-probe",
+		SQL: `CREATE TABLE IF NOT EXISTS account_health_probe_request_outbox (
+			request_id text PRIMARY KEY,
+			account_id text NOT NULL,
+			reason text NOT NULL,
+			trace_id text NOT NULL DEFAULT '',
+			source_fence text NOT NULL DEFAULT '',
+			deadline_at text NOT NULL,
+			status text NOT NULL CHECK (status IN ('pending', 'consumed')),
+			consumed_at text,
+			available_at text NOT NULL,
+			created_at text NOT NULL,
+			updated_at text NOT NULL,
+			CHECK ((status = 'consumed' AND consumed_at IS NOT NULL) OR (status = 'pending' AND consumed_at IS NULL))
+		)`,
 	},
 }

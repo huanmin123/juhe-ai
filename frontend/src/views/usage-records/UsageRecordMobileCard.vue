@@ -4,6 +4,9 @@
       <div class="mobile-list-card-title">{{ accountDisplayText(record) }}</div>
       <div class="mobile-list-card-tags">
         <a-tag v-if="record.model" color="blue"><ProviderIcon v-if="record.providerCode" :provider-code="record.providerCode" :name="providerDisplayName(record.providerCode)" :size="13" /> {{ record.model }}</a-tag>
+        <a-tooltip v-if="statusBadge" :title="statusBadge.tooltip">
+          <a-tag :color="statusBadge.color">{{ statusBadge.text }}</a-tag>
+        </a-tooltip>
         <a-tag v-if="expanded && record.modelMappingApplied && record.upstreamModel" color="orange">上游 {{ record.upstreamModel }}</a-tag>
         <a-tag v-if="record.upstreamModelMismatch && record.upstreamResponseModel" color="red">上游响应 {{ record.upstreamResponseModel }}</a-tag>
         <a-tag v-if="expanded && usageRecordServiceTierText(record)" color="gold">{{ usageRecordServiceTierText(record) }}</a-tag>
@@ -80,7 +83,7 @@
 
 <script setup lang="ts">
 import { CaretDownOutlined, CopyOutlined } from '@ant-design/icons-vue'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import ProviderIcon from '@/components/ProviderIcon.vue'
 import { providerDisplayName } from '@/shared/providerDisplay'
 
@@ -94,6 +97,7 @@ import {
   formatDateTime,
   formatEndpoint,
   formatRecordTokens,
+  pricingStatusBadge,
   statusCodeColor,
   statusCodeText,
   trafficSourceColor,
@@ -108,7 +112,7 @@ import {
 // 手机端卡片默认只保留高频判读字段（模型/结果/接口/成本/Tokens/时间），
 // 排障向的次要字段（上游映射、服务等级、来源、延迟细分、Key、分组、IP、traceId）
 // 收进「更多字段」展开——对齐响应式列表规范 §5 的信息分层要求。
-defineProps<{
+const props = defineProps<{
   isManagementView: boolean
   record: UsageRecordListItem
 }>()
@@ -118,6 +122,7 @@ const emit = defineEmits<{
 }>()
 
 const expanded = ref(false)
+const statusBadge = computed(() => pricingStatusBadge(props.record.pricingStatus, props.record.pricingStatusReason))
 
 </script>
 

@@ -65,6 +65,10 @@ type Step struct {
 	// contract 执行。
 	RequiredBeforeStartup bool
 	ImplVersion           int
+	// Preflight 在 Satisfied 判定之后、MarkRunning 之前执行，只读复算迁移
+	// 差异并比对 manifest 哈希；失败不得写账本或业务表，报告保持 binary-only
+	// 回退口径（旧二进制可直接启动）。为空表示该步骤不需要前置复算。
+	Preflight func(ctx context.Context, env Env) error
 	// Satisfied 只看库内事实，独立于账本求值；为真时 upgrade 记账 adopted
 	// 而不执行 Apply。
 	Satisfied func(ctx context.Context, env Env) (bool, error)
@@ -76,8 +80,9 @@ type Step struct {
 
 // Env 是步骤执行环境（步骤内自开连接；一次性 CLI 允许连接churn）。
 type Env struct {
-	PrimaryDSN string
-	Secret     string
+	PrimaryDSN  string
+	Secret      string
+	ManifestPath string
 }
 
 // Checksum 按 §7.4：sha256(step_id|revision|target|title|destructive)。
@@ -226,6 +231,7 @@ const (
 type Options struct {
 	PrimaryDSN         string
 	Secret             string
+	ManifestPath       string
 	DryRun             bool
 	StopWriteConfirmed bool
 	BackupConfirmed    bool
@@ -345,7 +351,7 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 		stateMinReadable = dbRevision
 	}
 	report.CompatibleBinaryRange = fmt.Sprintf("%d..%d", stateMinReadable, contracts.SchemaRevision)
-	env := Env{PrimaryDSN: opts.PrimaryDSN, Secret: opts.Secret}
+	env := Env{PrimaryDSN: opts.PrimaryDSN, Secret: opts.Secret, ManifestPath: opts.ManifestPath}
 
 	// T84-3（§9.4-6/§9.6）：库内实际形态指纹比对（只读，计划期执行）。账本
 	// 上次记录为 actual 口径时与当前库形态比对——不一致 = 手工 DDL 或上次
@@ -620,6 +626,17 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 				report.Plan.Pending = filtered
 			}
 			continue
+		}
+		// Preflight 只读复算（manifest 哈希/差异核对）必须在 MarkRunning 之前：
+		// 失败时账本不产生 running 行、业务表零写入，旧二进制可直接启动。
+		if step.Preflight != nil {
+			preflightCtx, preflightCancel := context.WithTimeout(ctx, opts.StepTimeout)
+			preflightErr := step.Preflight(preflightCtx, env)
+			preflightCancel()
+			if preflightErr != nil {
+				return fail(ResultFailed, ExitRuntimeFailure,
+					fmt.Sprintf("步骤 %s Preflight 失败（未写账本/未改数据）: %v", step.ID, preflightErr), true)
+			}
 		}
 		// 破坏性步骤即将产生不可逆写：rollback 口径先于执行翻转为
 		// backup-required（§9.3 破坏性步骤的写 → backup-required；否则后续

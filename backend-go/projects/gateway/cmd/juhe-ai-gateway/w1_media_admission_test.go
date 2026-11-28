@@ -4,13 +4,15 @@ package main
 //
 //	行级判定    chainPhysicalAccountAvailable 的 mediaAdmission 臂——仅
 //	            video_generation 请求上的 video_create 账户可恢复准入
-//	            status ∈ 四值 ∧ 冷却已过期
-//	            或为空；schedulable/套餐过期门不被豁免。
+//	            status ∈ 三值（active/rate_limited/temporary_unavailable）∧
+//	            冷却已过期或为空；schedulable/套餐过期门不被豁免。
+//	            2026-11-26 起 pending_test 不再有请求准入。
 //	候选窗口    ListOpenAIAccountsForGroupResult 的 SQL 臂与行级闸一致性：
 //	            chat_completions/空族请求候选行为零变化。
 //	成功回写    mediaJobsRuntime.markMediaAccountActiveAfterJobSuccess 的 CAS：
-//	            video completed 后滞留 pending_test/冷却态的视频账户搬回
-//	            active，chat 域行、未过期冷却行与已 active 行零写入。
+//	            video completed 后滞留 rate_limited/temporary_unavailable 冷却态
+//	            的视频账户搬回 active；pending_test 不再由任务成功恢复，chat
+//	            域行、未过期冷却行与已 active 行零写入。
 
 import (
 	"context"
@@ -46,7 +48,6 @@ func TestW1MediaAdmissionRowLevelArm(t *testing.T) {
 		name string
 		row  *chainCandidateRow
 	}{
-		{"pending_test 空冷却（存量滞留治愈）", mediaAdmissionRow("pending_test", "video_create", "")},
 		{"rate_limited 过期冷却", mediaAdmissionRow("rate_limited", "video_create", past)},
 		{"temporary_unavailable 过期冷却", mediaAdmissionRow("temporary_unavailable", "video_create", past)},
 		{"active 过期冷却", mediaAdmissionRow("active", "video_create", past)},
@@ -64,6 +65,7 @@ func TestW1MediaAdmissionRowLevelArm(t *testing.T) {
 		name string
 		row  *chainCandidateRow
 	}{
+		{"pending_test 空冷却（请求不再准入）", mediaAdmissionRow("pending_test", "video_create", "")},
 		{"rate_limited 未过期冷却", mediaAdmissionRow("rate_limited", "video_create", future)},
 		{"pending_test 未过期冷却（防御形态）", mediaAdmissionRow("pending_test", "video_create", future)},
 		{"audio_speech 恢复态不准入", mediaAdmissionRow("rate_limited", "audio_speech", past)},
@@ -177,7 +179,7 @@ func TestMediaJobPollRecoveryAdmissionIsVideoOnly(t *testing.T) {
 // TestW1MediaAdmissionCandidateWindow 是候选窗口的 DB 级一致性覆盖：同一
 // rate_limited + 过期冷却的 video_create 账户只在 video_generation 查询入选；
 // TTS/chat_completions/空族不可见；未过期冷却不可入选；pending_test 滞留行
-// 只在视频创建查询治愈入选。
+// 不再有任何请求准入。
 func TestW1MediaAdmissionCandidateWindow(t *testing.T) {
 	fixture := newChainFixture(t)
 	db := fixture.db
@@ -220,15 +222,15 @@ func TestW1MediaAdmissionCandidateWindow(t *testing.T) {
 		t.Fatalf("未过期冷却媒体账户不得入选: got %d", got)
 	}
 
-	// pending_test 滞留行（cooldown NULL）：媒体族治愈入选，chat 族不可见。
+	// pending_test 滞留行（cooldown NULL）：任何族都不再准入。
 	if _, err := db.Exec(fixtureBind(`UPDATE accounts SET status = 'pending_test', cooldown_until = NULL WHERE id = ?`), fixture.accountID); err != nil {
 		t.Fatalf("seed pending_test: %v", err)
 	}
 	if got := countAccounts(gatewayruntimecache.OpenAIAccountsForGroupOptions{RequestedEndpointFamily: "tts"}); got != 0 {
-		t.Fatalf("同步 TTS 不应治愈入选 pending_test 滞留行: got %d", got)
+		t.Fatalf("同步 TTS 不得准入 pending_test 滞留行: got %d", got)
 	}
-	if got := countAccounts(gatewayruntimecache.OpenAIAccountsForGroupOptions{RequestedEndpointFamily: "video_generation"}); got != 1 {
-		t.Fatalf("视频创建族应治愈入选 pending_test 滞留行: got %d", got)
+	if got := countAccounts(gatewayruntimecache.OpenAIAccountsForGroupOptions{RequestedEndpointFamily: "video_generation"}); got != 0 {
+		t.Fatalf("视频创建族不得再准入 pending_test 滞留行: got %d", got)
 	}
 	if got := countAccounts(gatewayruntimecache.OpenAIAccountsForGroupOptions{RequestedEndpointFamily: "chat_completions"}); got != 0 {
 		t.Fatalf("chat 族不得入选 pending_test 滞留行: got %d", got)
@@ -284,8 +286,8 @@ func mediaWriteBackSnapshot(t *testing.T, db *sql.DB, id string) (string, int, s
 }
 
 // TestW1MediaJobSuccessReactivatesAccount 钉住成功回写 CAS：视频 completed 后
-// video 域滞留行（pending_test 空冷却 / rate_limited 过期冷却）搬回 active；
-// 长音频、chat 域、未过期冷却与已 active 行不被回写。
+// video 域 rate_limited 过期冷却行搬回 active；pending_test、长音频、chat 域、
+// 未过期冷却与已 active 行不被回写。
 func TestW1MediaJobSuccessReactivatesAccount(t *testing.T) {
 	runtime, db := newMediaWriteBackRuntime(t)
 	ctx := context.Background()
@@ -310,11 +312,13 @@ func TestW1MediaJobSuccessReactivatesAccount(t *testing.T) {
 		}
 	}
 	seed("acc_audio_pending", "audio", "audio_speech", "pending_test", "")
+	seed("acc_video_pending", "video", "video_create", "pending_test", "")
 	seed("acc_video_ratelimited", "video", "video_create", "rate_limited", "2020-01-01T00:00:00.000Z")
 	seed("acc_video_cooling", "video", "video_create", "temporary_unavailable", "2999-01-01T00:00:00.000Z")
 	seed("acc_chat_pending", "chat", "chat_json", "pending_test", "")
 	seed("acc_audio_active", "audio", "audio_speech", "active", "")
 
+	runtime.markMediaAccountActiveAfterJobSuccess(ctx, "acc_video_pending")
 	runtime.markMediaAccountActiveAfterJobSuccess(ctx, "acc_video_ratelimited")
 	runtime.markMediaAccountActiveAfterJobSuccess(ctx, "acc_video_cooling")
 	runtime.markMediaAccountActiveAfterJobSuccess(ctx, "acc_chat_pending")
@@ -340,6 +344,11 @@ func TestW1MediaJobSuccessReactivatesAccount(t *testing.T) {
 		if !lastErrorCodeMissing || !lastMessageMissing || healthFailureCount != 0 {
 			t.Fatalf("%s 应清空错误与失败计数投影: got (last_error_code IS NULL=%t, last_error_message IS NULL=%t, health_check_failure_count=%d)", id, lastErrorCodeMissing, lastMessageMissing, healthFailureCount)
 		}
+	}
+	// 视频域 pending_test：任务成功不再恢复（只能经连通性健康/人工测试 CAS
+	// 或管理员恢复）。
+	if status, _, _, _, updatedAt, _ := mediaWriteBackSnapshot(t, db, "acc_video_pending"); status != "pending_test" || updatedAt != "2026-01-01T00:00:00.000Z" {
+		t.Fatalf("pending_test 不得由任务成功恢复: got (%s, %s)", status, updatedAt)
 	}
 	if status, _, _, _, updatedAt, _ := mediaWriteBackSnapshot(t, db, "acc_audio_pending"); status != "pending_test" || updatedAt != "2026-01-01T00:00:00.000Z" {
 		t.Fatalf("长音频转写账户不应使用视频任务 CAS: got (%s, %s)", status, updatedAt)

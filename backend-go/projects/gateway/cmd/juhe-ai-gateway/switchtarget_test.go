@@ -162,6 +162,10 @@ func TestChainDriverSwitchTargetDerivation(t *testing.T) {
 				VendorCode:      "gpt",
 				ProtocolCode:    "openai",
 				ProtocolVersion: "v1",
+				// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少
+				// 有一个 exact 锚点（§5.3/§6.4）；原生用例的 wantModel 即
+				// 直连支持项。
+				SupportedModels: []string{tt.wantModel},
 				ModelMappings:   tt.mappings,
 			}
 			target := driver.switchTargetForRequest(req, account, "")
@@ -273,9 +277,9 @@ func TestWithoutSwitchTargetCaptureStripsFreeze(t *testing.T) {
 }
 
 // TestSwitchTargetFreezeFilterFamilyVocabularyConsistent：冻结与过滤对同一
-// 请求的族判定同源——/v1/responses/compact 构造侧解析为 chat_completions，
-// 过滤输入取自冻结快照后同映射候选保留（按请求路径自行推导的 responses 族
-// 会造成候选池过度收窄）；countTokens 形态冻结出非空 family，不再误诊。
+// 请求的族判定同源——/v1/responses/compact 归 responses 族，构造侧与过滤
+// 输入使用同一词表值（跨协议映射已退役，映射源族必须与请求族一致才命中）；
+// countTokens 形态冻结出非空 family，不再误诊。
 func TestSwitchTargetFreezeFilterFamilyVocabularyConsistent(t *testing.T) {
 	driver := newChainProviderDriver()
 
@@ -285,12 +289,12 @@ func TestSwitchTargetFreezeFilterFamilyVocabularyConsistent(t *testing.T) {
 			ID:           "acc-1",
 			VendorCode:   "gpt",
 			ProtocolCode: "openai",
-			// 生产水合（chainBaseURLOf）保证 openai 族 base 非空（空回落官方
-			// /v1 根）；出站 URL 构造（JoinUpstreamURL）要求非空 base。
+			// 生产水合从启用连接行取 BaseURL（连接行缺失时为空并由出站构造
+			// 失败）；出站 URL 构造（JoinUpstreamURL）要求非空 base。
 			BaseURL:         "https://up.example/v1",
 			ProtocolVersion: "v1",
 			SupportedModels: []string{"gpt-5-up"},
-			ModelMappings:   []gatewayruntimecache.AccountModelMapping{switchTargetMapping("gpt-5", "chat_completions", "gpt-5-up", "chat_completions")},
+			ModelMappings:   []gatewayruntimecache.AccountModelMapping{switchTargetMapping("gpt-5", "responses", "gpt-5-up", "responses")},
 		}
 		capture := &gatewaydispatch.SwitchTargetCapture{}
 		ctx := gatewaydispatch.WithSwitchTargetCapture(context.Background(), capture)
@@ -301,13 +305,12 @@ func TestSwitchTargetFreezeFilterFamilyVocabularyConsistent(t *testing.T) {
 		if !snapshot.Frozen {
 			t.Fatal("构造应冻结目标")
 		}
-		// 构造侧 mapping 按chat_completions 族解析：冻结族与过滤输入族同源，
-		// 不落入初始路由 contains 判定的 responses 歧义。
-		if snapshot.Target.UpstreamEndpointFamily != "chat_completions" {
-			t.Fatalf("冻结族应取构造侧词表 = chat_completions，实际 = %q", snapshot.Target.UpstreamEndpointFamily)
+		// 构造侧 mapping 按 responses 族解析：冻结族与过滤输入族同源。
+		if snapshot.Target.UpstreamEndpointFamily != "responses" {
+			t.Fatalf("冻结族应取构造侧词表 = responses，实际 = %q", snapshot.Target.UpstreamEndpointFamily)
 		}
-		if snapshot.ClientSourceEndpointFamily != "chat_completions" {
-			t.Fatalf("过滤输入族应与构造同源 = chat_completions，实际 = %q", snapshot.ClientSourceEndpointFamily)
+		if snapshot.ClientSourceEndpointFamily != "responses" {
+			t.Fatalf("过滤输入族应与构造同源 = responses，实际 = %q", snapshot.ClientSourceEndpointFamily)
 		}
 		// 同映射候选按冻结过滤上下文解析别名 → 保留。
 		gate := gatewaydispatch.SwitchTargetGateFromContext(ctx)
@@ -320,7 +323,7 @@ func TestSwitchTargetFreezeFilterFamilyVocabularyConsistent(t *testing.T) {
 			ProtocolCode:    "openai",
 			ProtocolVersion: "v1",
 			SupportedModels: []string{"gpt-5-up"},
-			ModelMappings:   []gatewayruntimecache.AccountModelMapping{switchTargetMapping("gpt-5", "chat_completions", "gpt-5-up", "chat_completions")},
+			ModelMappings:   []gatewayruntimecache.AccountModelMapping{switchTargetMapping("gpt-5", "responses", "gpt-5-up", "responses")},
 		}
 		kept := gate.FilterAccounts([]gatewaydispatch.AccountCandidate{candidate})
 		if len(kept) != 1 {

@@ -1,19 +1,12 @@
 // Post-commit cache invalidation fan-out for the authz business writes
-// (BUG-0175 D-56/D-65/D-115). Node runs the whole-surface refresh after every
-// committed authorization write:
-//
-//	refreshAfterResourceAuthorizationBusinessWrite
-//	  (resource-authorization-write.repository.ts:2706-2731) — create :343-345
-//	  (only when created || previousStatus), patch :769/:812-814 (updated only),
-//	  revoke :543/:573-575 (updated only);
-//	refreshAfterResourceAuthorizationReturnedWrite
-//	  (resource-authorization-return.repository.ts:791-800) — the direct-grant
-//	  return :157/:186-188 (updated only), the account instance return
-//	  :236/:286-289 and the group return :340/:381-384 (receipt resolved).
-//
-// Both archived helpers run the same six-piece set, keyed by the reason
-// string; the return helper only pins the reason to
-// 'resource_authorization_returned':
+// (BUG-0175 D-56/D-65/D-115). The archived Node repository ran the
+// whole-surface refresh after every committed authorization write
+// (refreshAfterResourceAuthorizationBusinessWrite,
+// resource-authorization-write.repository.ts:2706-2731 — create :343-345 only
+// when created || previousStatus, patch :769/:812-814 updated only, revoke
+// :543/:573-575 updated only) with a six-piece set keyed by the reason string
+// （归还面的 refreshAfterResourceAuthorizationReturnedWrite 已随 revision 33
+// 归还退役一并移除）:
 //
 //  1. refreshGroupAccountStatsAfterWriteAsync({all: true, reason})
 //  2. clearGatewayApiKeyValidationCache()
@@ -54,21 +47,20 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/inval"
 )
 
-// Node reason strings for the four business-write reasons and the return
-// fan-out (resource-authorization-write/return.repository.ts).
-// invalidationReasonExpired has no archived Node trigger — the archived
-// expireDueResourceAuthorizationsAsync ran no refresh fan-out — but the
-// gateway model-list union cache contract (网关模型列表账户并集设计 6.3) requires
-// every committed authorization status materialization to clear the runtime
-// cache; the sweeps below fire it per committed grant flip. The validUntil
-// natural-expiry fallback stays untouched (仅 expires_at 类自然到期由 validUntil
-// 覆盖).
+// Node reason strings for the business-write reasons
+// (resource-authorization-write.repository.ts). invalidationReasonExpired has
+// no archived Node trigger — the archived expireDueResourceAuthorizationsAsync
+// ran no refresh fan-out — but the gateway model-list union cache contract
+// (网关模型列表账户并集设计 6.3) requires every committed authorization status
+// materialization to clear the runtime cache; the sweeps below fire it per
+// committed grant flip. The validUntil natural-expiry fallback stays untouched
+// (仅 expires_at 类自然到期由 validUntil 覆盖). 归还原因已随 revision 33
+// 归还退役删除。
 const (
-	invalidationReasonCreated  = "resource_authorization_created"
-	invalidationReasonUpdated  = "resource_authorization_updated"
-	invalidationReasonRevoked  = "resource_authorization_revoked"
-	invalidationReasonReturned = "resource_authorization_returned"
-	invalidationReasonExpired  = "resource_authorization_expired"
+	invalidationReasonCreated = "resource_authorization_created"
+	invalidationReasonUpdated = "resource_authorization_updated"
+	invalidationReasonRevoked = "resource_authorization_revoked"
+	invalidationReasonExpired = "resource_authorization_expired"
 )
 
 // StatsDirtyMarker is the committed-write group-stats refresh arm

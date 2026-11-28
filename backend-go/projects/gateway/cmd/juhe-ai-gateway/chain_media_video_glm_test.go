@@ -110,8 +110,8 @@ func seedMediaGlmVideoAccount(t *testing.T, fixture *chainFixture, id, baseURL, 
 		VALUES ('group_glm_video', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_glm_cogvideox3', 'glm', 'cogvideox-3', 'cogvideox-3', 'global', 'active', '["chat_json","video_create","video_get","video_content","video_cancel"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'cogvideox-3', 'mdl_glm_cogvideox3', '2026-10-04T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_glm_cogvideox3', 'cogvideox-3', 'exact', '2026-10-04T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行。
 	chainSeedAccountConnection(t, fixture.db, id, baseURL, "chat_json", "video_create", "video_get", "video_content", "video_cancel")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)

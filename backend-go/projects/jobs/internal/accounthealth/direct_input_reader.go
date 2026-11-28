@@ -588,6 +588,11 @@ func directInputScanCap(limit int) int {
 //     取法：health_check_connection_id 指向的连接优先，否则 enabled 连接按
 //     id 升序首个。授权实例的资源事实按来源账户读（实例行不再冗余身份/健康
 //     检查列，health-check 三字段物理为 NULL）。
+//   - 检查模型读 v27 契约支持项（health_check_model 文本列已随 revision 37
+//     退役）：经 health_check_supported_model_id 复合引用（(account_id,id) →
+//     account_supported_models）取 upstream_model 具体名；授权实例自身引用为
+//     NULL，运行时读来源账户的有效值。JOIN 缺失时投影 NULL → 扫描侧空串，
+//     由 exactkeyprobe 的 validateDirectAccount 按“缺少健康模型”fail-closed。
 //   - provider IN 白名单等价换轴：旧 IN ('gpt','openai','xai','anthropic',
 //     'deepseek','glm','gemini','hybrid') 逐值映射为 J1 可构造探针身份的
 //     preset 值域（旧 openai-compatible→generic_*，hybrid→generic_*；旧 8 值
@@ -601,7 +606,7 @@ SELECT
   CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.oauth_type ELSE source.oauth_type END,
   a.protocol_code, a.protocol_version, a.type, a.status, a.schedulable,
   CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END,
-  CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_model ELSE source.health_check_model END,
+  COALESCE(a_check.upstream_model, source_check.upstream_model),
   hc.connection_preset_code, hc.base_url,
   a.credentials_encrypted, a.account_expires_at, a.cooldown_until, a.temporary_unavailable_continuous_probe_enabled, a.expedited_recovery_enabled,
   a.cooldown_retest_observation_started_at, a.cooldown_retest_generation,
@@ -619,6 +624,8 @@ FROM juhe_business.accounts a
 JOIN juhe_business.account_health_jobs_input_versions iv ON iv.account_id = a.id
 LEFT JOIN juhe_business.resource_authorizations ra ON ra.id = a.authorization_instance_authorization_id
 LEFT JOIN juhe_business.accounts source ON source.id = a.authorization_instance_source_account_id AND source.deleted_at IS NULL
+LEFT JOIN juhe_business.account_supported_models a_check ON a_check.account_id = a.id AND a_check.id = a.health_check_supported_model_id
+LEFT JOIN juhe_business.account_supported_models source_check ON source_check.account_id = source.id AND source_check.id = source.health_check_supported_model_id
 LEFT JOIN LATERAL (
   SELECT c.connection_preset_code, c.base_url
   FROM juhe_business.account_connections c

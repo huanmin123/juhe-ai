@@ -69,8 +69,8 @@ func seedRealtimeAccount(t *testing.T, fixture *chainFixture, id, baseURL, apiKe
 		VALUES (?, ?, ?, 1, '2026-10-04T00:00:00.000Z')`), fixture.groupID, fixture.systemAccount, id); err != nil {
 		t.Fatalf("seed realtime group binding: %v", err)
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'gpt-realtime', 'cat_realtime_1', '2026-10-04T00:00:00.000Z')`), id); err != nil {
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'cat_realtime_1', 'gpt-realtime', 'exact', '2026-10-04T00:00:00.000Z')`), id); err != nil {
 		t.Fatalf("seed realtime supported model: %v", err)
 	}
 	// B4 第一批单连接事实源：BaseURL 改连接行（credentials.base_url 不再消费）。

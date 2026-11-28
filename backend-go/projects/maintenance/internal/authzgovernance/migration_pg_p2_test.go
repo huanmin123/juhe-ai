@@ -191,9 +191,16 @@ func TestApplyMapsTerminalParentSourcesOnPostgres(t *testing.T) {
 		status string
 	}{
 		{"grant-parent-expired", "expired"},
+		// revision 33 归还退役：现行 6 值 status CHECK 下 returned 父授权已不可
+		// 直接插入；本夹具临时摘除后按旧词表补回，复现 rev28 期存量库形态，
+		// 并断言级联目标按 6 值词表落 revoked（ended_reason 保留归还语义）。
 		{"grant-parent-returned", "returned"},
 		{"grant-parent-revoked", "revoked"},
 	}
+	// 夹具期摘除现行 6 值 status CHECK，插入 returned 父授权后按 rev28 期
+	// 10 值旧词表补回（Apply 终局 validateConstraints 要求该约束在位）。
+	execP2Fixture(ctx, t, db, `ALTER TABLE juhe_business.resource_authorization_grants
+		DROP CONSTRAINT IF EXISTS resource_authorization_grants_status_check`)
 	for _, grant := range terminalGrants {
 		groupID := "grp-parent-" + grant.status
 		runtimeID := "rt-parent-" + grant.status
@@ -216,8 +223,11 @@ func TestApplyMapsTerminalParentSourcesOnPostgres(t *testing.T) {
 			 accepted_source_revision_version, observed_source_revision, revision_version,
 			 created_by, created_at, updated_at)
 			VALUES ($1, $2, $3, 'manual', 'active', 'legacy-revision', 1, 'legacy-revision', 1,
-			 'sys-owner', $4, $4)`, "src-parent-"+grant.status, grant.id, runtimeID, testCreatedAt)
+			'sys-owner', $4, $4)`, "src-parent-"+grant.status, grant.id, runtimeID, testCreatedAt)
 	}
+	execP2Fixture(ctx, t, db, `ALTER TABLE juhe_business.resource_authorization_grants
+		ADD CONSTRAINT resource_authorization_grants_status_check
+		CHECK (status IN ('pending_owner_approval','pending','pending_team_approval','pending_member_acceptance','active','paused','expired','revoked','returned','declined')) NOT VALID`)
 
 	applyP2Migration(ctx, t, db)
 
@@ -232,8 +242,13 @@ func TestApplyMapsTerminalParentSourcesOnPostgres(t *testing.T) {
 			Scan(&status, &endedReason, &endedAt, &acceptedRevision, &expiredFrom); err != nil {
 			t.Fatalf("read %s: %v", sourceID, err)
 		}
-		if status != grant.status {
-			t.Fatalf("%s status = %q, want %q", sourceID, status, grant.status)
+		// revision 33 归还退役：returned 父授权的级联目标按 6 值词表落 revoked。
+		wantStatus := grant.status
+		if grant.status == "returned" {
+			wantStatus = "revoked"
+		}
+		if status != wantStatus {
+			t.Fatalf("%s status = %q, want %q", sourceID, status, wantStatus)
 		}
 		wantReason := "authorization_" + grant.status
 		if endedReason != wantReason {

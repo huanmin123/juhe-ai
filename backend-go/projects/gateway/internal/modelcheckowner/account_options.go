@@ -378,7 +378,9 @@ func (s *BusinessTargetSource) configuredModelCheckModels(ctx context.Context, a
 }
 
 // accountSupportedCheckModels returns the account's account_supported_models
-// rows that can execute as model-check candidates. Compatibility reads
+// rows that can execute as model-check candidates. Only exact rows qualify:
+// prefix patterns are wildcard declarations, not probeable targets, so they
+// never enter the candidate list. Compatibility reads
 // health_check_endpoint_mode from endpointModeAccountID — the account whose
 // mode the runtime resolver validates against the same protocol before
 // issuing a probe (owner accounts pass the same ID twice; authorized
@@ -400,7 +402,10 @@ func (s *BusinessTargetSource) accountSupportedCheckModels(ctx context.Context, 
 	if err != nil {
 		return nil, fmt.Errorf("read J3b account options endpoint mode: %w", err)
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT m.public_model FROM "+s.table("account_supported_models")+" asm JOIN "+s.table("models")+" m ON m.id=asm.model_id WHERE asm.account_id="+s.placeholder(1)+" ORDER BY m.public_model", accountID)
+	// v27 契约：检查模型候选只取 exact 支持项名（upstream_model 自持，不再
+	// JOIN models 取 public_model）；prefix 模式是通配声明，不是可探测目标，
+	// 不得进入候选。
+	rows, err := s.db.QueryContext(ctx, "SELECT upstream_model FROM "+s.table("account_supported_models")+" WHERE account_id="+s.placeholder(1)+" AND match_mode='exact' ORDER BY upstream_model", accountID)
 	if err != nil {
 		return nil, fmt.Errorf("read J3b account options supported models: %w", err)
 	}

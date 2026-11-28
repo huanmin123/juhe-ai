@@ -82,7 +82,7 @@ func seedMediaVideoAccount(t *testing.T, db *sql.DB, fixture *chainFixture, id, 
 	// B4 第一批目标形态：支持模型经 models 单表 + model_id 外键解析。
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_sora2', 'gpt', 'sora-2', 'sora-2', 'global', 'active', '["chat_json","chat_sse","responses_json","responses_sse","video_create"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'sora-2', 'mdl_sora2', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_sora2', 'sora-2', 'exact', ?)`,
 		id, "2026-10-04T00:00:00.000Z")
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行（credentials.base_url 不再消费）。
 	chainSeedAccountConnection(t, db, id, baseURL, modes...)
@@ -848,6 +848,23 @@ func TestChainMediaJobRepoRoundTrip(t *testing.T) {
 	if len(loaded.ParamsIgnored) != 1 || loaded.ParamsIgnored[0] != "negative_prompt" {
 		t.Fatalf("params_ignored = %v", loaded.ParamsIgnored)
 	}
+	// 终态重试成功后回写请求快照（目标契约 §83）：只改 snapshot JSON。
+	snapshot := loaded.RequestSnapshot
+	snapshot.PricingModel = "priced-model"
+	snapshot.PricingStatus = "exact"
+	if err := repo.UpdateTerminalRequestSnapshot(ctx, "job_1", snapshot); err != nil {
+		t.Fatalf("update terminal request snapshot: %v", err)
+	}
+	reloaded, err := repo.GetByIDAndAPIKey(ctx, "job_1", "key_1")
+	if err != nil {
+		t.Fatalf("reload after snapshot update: %v", err)
+	}
+	if reloaded.RequestSnapshot.PricingStatus != "exact" || reloaded.RequestSnapshot.PricingModel != "priced-model" {
+		t.Fatalf("snapshot pricing = %+v", reloaded.RequestSnapshot)
+	}
+	if reloaded.CostUsd != loaded.CostUsd || reloaded.Status != loaded.Status {
+		t.Fatalf("snapshot update must not touch terminal columns: cost=%v status=%v", reloaded.CostUsd, reloaded.Status)
+	}
 	// 归属校验：非本人任务未命中。
 	if _, err := repo.GetByIDAndAPIKey(ctx, "job_1", "key_other"); err != gatewaymedia.ErrMediaJobNotFound {
 		t.Fatalf("other api key err = %v, want ErrMediaJobNotFound", err)
@@ -1276,5 +1293,29 @@ func TestChainMediaJobRouteEdgesEndToEnd(t *testing.T) {
 	}
 	if requests := mock.Requests(); len(requests) != 0 {
 		t.Fatalf("任务面边界请求不得打上游，实际 %d 次: %+v", len(requests), requests)
+	}
+}
+
+// TestChainMediaCreatePlanSnapshotSplitsClientAndTargetModel 锁定媒体创建快照
+// 双模型语义：Model 写客户端请求名，TargetUpstreamModel 写映射/canonical 后的
+// 实际出站名；计费与 usage.upstream_model 消费后者。
+func TestChainMediaCreatePlanSnapshotSplitsClientAndTargetModel(t *testing.T) {
+	video := &chainVideoCreatePlan{
+		requestedModel: "client-video",
+		params:         gatewaymedia.NormalizedVideoParams{Model: "upstream-video"},
+	}
+	videoSnapshot := video.snapshotFields()
+	if videoSnapshot.Model != "client-video" || videoSnapshot.TargetUpstreamModel != "upstream-video" {
+		t.Fatalf("video snapshot model/target = %q/%q, want client-video/upstream-video",
+			videoSnapshot.Model, videoSnapshot.TargetUpstreamModel)
+	}
+	audio := &chainAudioJobCreatePlan{
+		requestedModel: "client-audio",
+		params:         gatewaymedia.NormalizedAudioJobParams{Model: "upstream-audio"},
+	}
+	audioSnapshot := audio.snapshotFields()
+	if audioSnapshot.Model != "client-audio" || audioSnapshot.TargetUpstreamModel != "upstream-audio" {
+		t.Fatalf("audio snapshot model/target = %q/%q, want client-audio/upstream-audio",
+			audioSnapshot.Model, audioSnapshot.TargetUpstreamModel)
 	}
 }

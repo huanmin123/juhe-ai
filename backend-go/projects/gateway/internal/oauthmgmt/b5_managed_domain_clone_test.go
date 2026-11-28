@@ -48,8 +48,14 @@ type b5AccountRow struct {
 func b5ReadAccountRow(t *testing.T, env *testEnv, accountID string) b5AccountRow {
 	t.Helper()
 	var row b5AccountRow
-	if err := env.db.QueryRow(fixtureBind(`SELECT capability_domain, health_check_endpoint_mode, health_check_model
-		FROM accounts WHERE id = ?`), accountID).Scan(&row.domain, &row.healthMode, &row.healthModel); err != nil {
+	// v27（自定义模型与模型映射设计 §5.4）：检查模型是支持项引用
+	// health_check_supported_model_id，名字经 account_supported_models 反解。
+	if err := env.db.QueryRow(fixtureBind(`SELECT a.capability_domain, a.health_check_endpoint_mode,
+			COALESCE(sm.upstream_model, '')
+		FROM accounts a
+		LEFT JOIN account_supported_models sm ON sm.account_id = a.id
+			AND sm.id = a.health_check_supported_model_id
+		WHERE a.id = ?`), accountID).Scan(&row.domain, &row.healthMode, &row.healthModel); err != nil {
 		t.Fatal(err)
 	}
 	return row
@@ -299,7 +305,9 @@ func TestB5ManagedOAuthCloneSource(t *testing.T) {
 
 	// 授权实例禁克隆 → 403「授权实例不能克隆」（CloneInteractionForbiddenError
 	// 经 errors.As 类型判别映射 CloneSourceError，不再按错误文案 Contains）。
-	if _, err := env.db.Exec(fixtureBind(`UPDATE accounts SET authorization_instance_authorization_id = 'auth-b5-forbidden' WHERE id = ?`), sourceID); err != nil {
+	// v27 守卫：授权实例终态检查模型引用必须为 NULL（生产实例化链同款）。
+	if _, err := env.db.Exec(fixtureBind(`UPDATE accounts SET authorization_instance_authorization_id = 'auth-b5-forbidden',
+		health_check_supported_model_id = NULL WHERE id = ?`), sourceID); err != nil {
 		t.Fatalf("mark authorization instance: %v", err)
 	}
 	code, forbidden := env.do(t, http.MethodPost, "/__aisys__/api/openai-oauth/create-from-refresh-token",

@@ -17,7 +17,7 @@ func TestW31BuiltInCatalogRowWithNullSourceStaysReadable(t *testing.T) {
 	// gpt-4o-mini（cat-2）无 custom 竞争行，合并后仍以 builtin 行出现在目录。
 	env.exec(t, `UPDATE models SET source = NULL WHERE id IN ('cat-1', 'cat-2')`)
 
-	items, err := env.providersDeps.Store.ListProviderModelsForRequest(context.Background(), "gpt", "", false, false)
+	items, err := env.providersDeps.Store.ListProviderModelsForRequest(context.Background(), "gpt", false, false)
 	if err != nil {
 		t.Fatalf("null-source builtin rows must stay readable: %v", err)
 	}

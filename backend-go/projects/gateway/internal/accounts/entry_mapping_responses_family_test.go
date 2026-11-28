@@ -38,8 +38,8 @@ func TestResponsesIdentityMappingSavesWithResponsesOnlyConnection(t *testing.T) 
 		t.Fatalf("凭据 modes 应同步为连接集合：%v", modes)
 	}
 
-	code, payload = w2PatchBody(t, env, id, `"supportedModels":["gpt-4o-mini","gpt-4o"],
-		"modelMappings":[{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"responses","upstreamModel":"gpt-4o","upstreamEndpointFamily":"responses"}]`)
+	code, payload = w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
+		"modelMappings":[{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}]`)
 	if code != http.StatusOK {
 		t.Fatalf("responses→responses 同族改名应保存成功：%d %v", code, payload)
 	}
@@ -48,7 +48,7 @@ func TestResponsesIdentityMappingSavesWithResponsesOnlyConnection(t *testing.T) 
 	}
 	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ?
 		AND source_endpoint_family = 'responses' AND target_endpoint_family = 'responses'
-		AND source_model = 'gpt-4o-mini'`, id); got != 1 {
+		AND source_model = 'responses-alias'`, id); got != 1 {
 		t.Fatalf("responses→responses 映射未落库：%d", got)
 	}
 }
@@ -72,10 +72,10 @@ func TestResponsesIdentityMappingCoexistsWithChatAliases(t *testing.T) {
 		t.Fatalf("凭据 modes 应同步为四形态连接集合：%v", modes)
 	}
 
-	code, payload = w2PatchBody(t, env, id, `"supportedModels":["gpt-4o-mini","gpt-4o"],
+	code, payload = w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
 		"modelMappings":[
-			{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"chat_completions","upstreamModel":"gpt-4o","upstreamEndpointFamily":"chat_completions"},
-			{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"responses","upstreamModel":"gpt-4o","upstreamEndpointFamily":"responses"}
+			{"sourceModel":"chat-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o","targetEndpointFamily":"chat_completions"},
+			{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}
 		]`)
 	if code != http.StatusOK {
 		t.Fatalf("混合同族改名应保存成功：%d %v", code, payload)
@@ -115,7 +115,6 @@ func TestResponsesIdentityMappingStillRejectsUnsupportedPairs(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			err := validateEntryMappingFamilyLinkage(tc.source, tc.target,
-				[]string{"chat_json", "chat_sse", "responses_json", "responses_sse", "audio_speech"},
 				[]string{"chat_json", "chat_sse", "responses_json", "responses_sse", "audio_speech"})
 			if err == nil {
 				t.Fatalf("%s→%s 应拒绝", tc.source, tc.target)
@@ -132,13 +131,13 @@ func TestResponsesIdentityMappingStillRejectsUnsupportedPairs(t *testing.T) {
 	}
 }
 
-// TestResponsesIdentityMappingRequiresResponsesModes 锁定 §5.3 联动：放行
-// family pair 不等于放行任意账户——目标连接与目标模型都必须真实具备
-// responses_json/responses_sse 之一，否则仍 400 且中文可归因。
+// TestResponsesIdentityMappingRequiresResponsesModes 锁定 §6.2 联动：放行
+// family pair 不等于放行任意账户——目标连接必须真实具备
+// responses_json/responses_sse 之一，否则仍 400 且中文可归因。v27 起目标支持
+// 项是 identity（不声明 mode），mode 门只对目标连接生效。
 func TestResponsesIdentityMappingRequiresResponsesModes(t *testing.T) {
 	err := validateEntryMappingFamilyLinkage("responses", "responses",
-		[]string{"chat_json", "chat_sse"},
-		[]string{"chat_json", "chat_sse", "responses_json"})
+		[]string{"chat_json", "chat_sse"})
 	if err == nil {
 		t.Fatal("连接缺 Responses 形态时应拒绝")
 	}
@@ -146,21 +145,13 @@ func TestResponsesIdentityMappingRequiresResponsesModes(t *testing.T) {
 		t.Fatalf("应中文点名 Responses 上游形态缺失：%v", err)
 	}
 
-	// 模型侧缺 Responses 形态同样拒绝（交集为空）。
+	// 目标连接具备任一可执行形态即放行（不要求形态全等）。
 	if err := validateEntryMappingFamilyLinkage("responses", "responses",
-		[]string{"responses_json", "responses_sse"},
-		[]string{"chat_json", "chat_sse"}); err == nil {
-		t.Fatal("模型缺 Responses 形态时应拒绝")
+		[]string{"responses_json", "responses_sse"}); err != nil {
+		t.Fatalf("responses_json/responses_sse 连接应可执行：%v", err)
 	}
-
-	// 两侧存在共同形态即放行（§5.3 要求的是交集非空，不要求形态全等）。
 	if err := validateEntryMappingFamilyLinkage("responses", "responses",
-		[]string{"responses_json", "responses_sse"}, []string{"responses_sse"}); err != nil {
-		t.Fatalf("共有 responses_sse 应可执行：%v", err)
-	}
-	// 形态完全不重叠时仍拒绝。
-	if err := validateEntryMappingFamilyLinkage("responses", "responses",
-		[]string{"responses_json"}, []string{"responses_sse"}); err == nil {
-		t.Fatal("connection∩model 交集为空时应拒绝")
+		[]string{"chat_json", "chat_sse", "responses_json"}); err != nil {
+		t.Fatalf("混排形态连接应可执行：%v", err)
 	}
 }

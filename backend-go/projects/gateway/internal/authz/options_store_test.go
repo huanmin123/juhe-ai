@@ -59,6 +59,8 @@ func newOptionsFixture(t *testing.T) *Store {
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sa-1', 'alice', 'Alice A'), ('sa-2', 'bob', 'Bob B'), ('sa-3', 'carol', 'Carol C')`,
 		`UPDATE juhe_business.system_accounts SET status = 'disabled' WHERE id = 'sa-3'`,
 		`INSERT INTO juhe_business.system_teams (id, name, created_by) VALUES ('team-1', 'Alpha', 'sa-1'), ('team-2', 'Beta', 'sa-2'), ('team-3', 'Gamma', 'sa-2')`,
+		// revision 33：已解散团队不得作为授权接收方候选（§5.4）。
+		`INSERT INTO juhe_business.system_teams (id, name, created_by, status) VALUES ('team-4', 'Delta', 'sa-2', 'dissolved')`,
 		`INSERT INTO juhe_business.system_team_members (id, team_id, system_account_id) VALUES ('tm-1', 'team-2', 'sa-1')`,
 		`INSERT INTO juhe_business.groups (id, name, system_account_id, enabled, is_default, updated_at) VALUES
 			('g-1', '默认组', 'sa-1', 1, 1, '2026-01-02'),
@@ -107,8 +109,23 @@ func TestGranteeTeamsOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v", err)
 	}
+	// team-4 已 dissolved，发起授权团队候选必须排除（revision 33 §5.4）。
 	if len(teams) != 3 || teams[0].Name != "Alpha" || teams[2].Name != "Gamma" {
 		t.Fatalf("teams wrong: %#v", teams)
+	}
+	for _, team := range teams {
+		if team.ID == "team-4" {
+			t.Fatalf("dissolved team must not be listed as grantee candidate: %#v", teams)
+		}
+	}
+	scoped, err := store.ListAuthorizationGranteeTeamsScoped(context.Background(), "sa-2", authorizationPrincipalOptionListOptions{Limit: 50})
+	if err != nil {
+		t.Fatalf("scoped list: %v", err)
+	}
+	for _, team := range scoped {
+		if team.ID == "team-4" {
+			t.Fatalf("scoped grantee teams must exclude dissolved team: %#v", scoped)
+		}
 	}
 }
 

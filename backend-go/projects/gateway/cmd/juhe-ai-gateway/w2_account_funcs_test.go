@@ -706,10 +706,14 @@ func TestW2BPricingCatalogArms(t *testing.T) {
 		t.Fatalf("目录读取失败必须返回 (0,false)，实际 (%v,%t)", cost, ok)
 	}
 
-	// 206：同步定价面在目录读取失败时返回 nil。
+	// 206：同步定价面在目录读取失败时返回 catalog_error 且金额 0。
 	catalog := newChainUsagePricingCatalog(failing)
-	if cost := catalog.EstimateCost(gatewayusage.PricingCostInput{Model: "w2b-m", InputTokens: w2bIntPtr(10)}); cost != nil {
-		t.Fatalf("目录读取失败时 EstimateCost 必须为 nil，实际 %v", *cost)
+	facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{Model: "w2b-m", InputTokens: w2bIntPtr(10)})
+	if facts.PricingStatus != "catalog_error" || facts.PricingStatusReason != "catalog_read_failed" {
+		t.Fatalf("目录读取失败 facts = %+v, want catalog_error/catalog_read_failed", facts)
+	}
+	if facts.CostUsd == nil || *facts.CostUsd != 0 {
+		t.Fatalf("目录读取失败金额必须为 0，实际 %v", facts.CostUsd)
 	}
 
 	priced := &w2bCatalogReadModels{catalog: []gatewayruntimecache.ProviderModelCatalogItem{{
@@ -727,13 +731,13 @@ func TestW2BPricingCatalogArms(t *testing.T) {
 	workingCatalog := newChainUsagePricingCatalog(working)
 
 	// 139：缓存读 0 token → 无 cache_read 行但费率存在 → 0 成本。
-	if cost := workingCatalog.EstimateCacheReadCost(gatewayusage.PricingCostInput{Model: "w2b-m", CacheReadTokens: w2bIntPtr(0)}); cost == nil || *cost != 0 {
-		t.Fatalf("0 缓存读 token 必须得 0 成本，实际 %v", cost)
+	if facts := workingCatalog.ResolvePricing(gatewayusage.PricingCostInput{Model: "w2b-m", CacheReadTokens: w2bIntPtr(0)}); facts.CacheReadCostUsd == nil || *facts.CacheReadCostUsd != 0 {
+		t.Fatalf("0 缓存读 token 必须得 0 成本，实际 %v", facts.CacheReadCostUsd)
 	}
 
 	// 174：缓存写 0 token 且目录无缓存写费率 → nil（无零成本依据）。
-	if cost := workingCatalog.EstimateCacheWriteCost(gatewayusage.PricingCostInput{Model: "w2b-m", CacheWriteTokens: w2bIntPtr(0)}); cost != nil {
-		t.Fatalf("无费率时缓存写估算必须为 nil，实际 %v", *cost)
+	if facts := workingCatalog.ResolvePricing(gatewayusage.PricingCostInput{Model: "w2b-m", CacheWriteTokens: w2bIntPtr(0)}); facts.CacheWriteCostUsd != nil {
+		t.Fatalf("无费率时缓存写估算必须为 nil，实际 %v", *facts.CacheWriteCostUsd)
 	}
 }
 

@@ -30,6 +30,7 @@ import {
 import { accountGptRequestOverridesForForm } from './accountGptRequestOverrides'
 import { inferGeminiOAuthType } from './geminiOAuthType'
 import { loadAccountQuotaRecoveryPolicy } from './accountQuotaRecoveryPolicyTypes'
+import { normalizeSupportedModelInputs } from './accountSupportedModels'
 
 export class AccountEditFormLoadError extends Error {
   readonly cause: unknown
@@ -179,7 +180,7 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
     oauthType: inferGeminiOAuthType(credentials),
     tierId: asString(credentials.tier_id) ?? '',
     projectId: asString(credentials.project_id) ?? '',
-    supportedModels: [...(account.supportedModels ?? [])],
+    supportedModels: normalizeSupportedModelInputs(account.supportedModels),
     healthCheckModel: account.healthCheckModel,
     healthCheckEndpointMode: account.healthCheckEndpointMode,
     tags: accountTagNames(account.tags),
@@ -250,7 +251,7 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     oauthType: inferGeminiOAuthType(credentials),
     tierId: asString(credentials.tier_id) ?? '',
     projectId: asString(credentials.project_id) ?? '',
-    supportedModels: [...(account.supportedModels ?? [])],
+    supportedModels: normalizeSupportedModelInputs(account.supportedModels),
     healthCheckModel: account.healthCheckModel,
     temporaryUnavailableContinuousProbeEnabled: account.temporaryUnavailableContinuousProbeEnabled !== false,
     // 克隆继承来源账户总开关（总开关设计 §8）；缺省视作开启。

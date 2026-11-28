@@ -5,15 +5,14 @@ import { defaultAccountEndpointModes } from './accountEndpointModes'
 import { defaultAccountHealthCheckEndpointMode } from './accountHealthCheckEndpointMode'
 import { accountProviderProtocolKind, defaultAccountClientCompatibilityForProvider } from './accountProviderCapabilities'
 import type { AccountFormModel } from './accountFormTypes'
-import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT, FALLBACK_PROVIDERS } from './accountOptions'
+import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT } from './accountOptions'
 
 export function defaultAccountClientCompatibility(
   providerCode: string,
   providers: ProviderDefinition[] = [],
   providerProtocolProfileId = ''
 ) {
-  const providerList = providers.length ? providers : FALLBACK_PROVIDERS
-  const provider = providerList.find((item) => item.code === providerCode)
+  const provider = providers.find((item) => item.code === providerCode)
   const profile = provider?.protocolProfiles.find((item) => item.id === (providerProtocolProfileId || provider.defaultProtocolProfileId))
     ?? provider?.protocolProfiles.find((item) => item.enabled)
     ?? provider?.protocolProfiles[0]
@@ -26,7 +25,10 @@ export function defaultAccountForm(
   providers: ProviderDefinition[] = [],
   providerProtocolProfileId = ''
 ): AccountFormModel {
-  const providerList = providers.length ? providers : FALLBACK_PROVIDERS
+  // P5c2：供应商/档案清单唯一来源是 connector-options 投影装配后的 providers。
+  // 无供应商或供应商无投影档案时保持空身份（type/profile 为空），由保存门禁
+  // 与页面错误态拦截；不做本地回退。
+  const providerList = providers
   const resolvedProviderCode = providerCode || preferredDefaultProviderCode(providerList)
   const provider = providerList.find((item) => item.code === resolvedProviderCode)
   const profile = provider?.protocolProfiles.find((item) => item.id === (providerProtocolProfileId || provider.defaultProtocolProfileId))
@@ -35,7 +37,7 @@ export function defaultAccountForm(
   const accountTypes = profile?.accountTypes ?? provider?.accountTypes ?? []
   const resolvedType = type || (accountTypes.includes('api_key') ? 'api_key' : accountTypes[0] ?? '')
   const clientCompatibility = defaultAccountClientCompatibility(resolvedProviderCode, providerList, profile?.id)
-  const supportedModels: string[] = []
+  const supportedModels: AccountFormModel['supportedModels'] = []
   const supportedEndpointModes = defaultAccountEndpointModes(resolvedProviderCode, resolvedType, undefined, { provider, protocolProfile: profile })
   const defaultOAuthMode = resolvedType === 'oauth' && accountProviderProtocolKind(profile) === 'anthropic_v1'
     ? 'access_token'
@@ -58,7 +60,7 @@ export function defaultAccountForm(
     googleClientSecret: '',
     googleQuotaProjectId: '',
     oauthType: 'code_assist',
-    tierId: 'gcp_standard',
+    tierId: '',
     projectId: '',
     oauthMode: defaultOAuthMode,
     ssoTokens: '',

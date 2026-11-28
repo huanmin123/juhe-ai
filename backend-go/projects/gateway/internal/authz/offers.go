@@ -381,8 +381,25 @@ func (s *Store) appendTeamPendingSource(ctx context.Context, tx *sql.Tx, grantID
 	return nil
 }
 
-// SetOfferPaused pauses/resumes an active offer.
+// ResumeInput carries the optional resume request body（§5.3）：账户授权启用
+// 无 group_accounts 绑定行时 targetGroupId 必填，有绑定行时请求体必须为空。
+type ResumeInput struct {
+	TargetGroupID string
+}
+
+// SetOfferPaused pauses/resumes an active offer. 无请求体的恢复走空
+// ResumeInput（分组授权与存量绑定臂不受影响）。
 func (s *Store) SetOfferPaused(ctx context.Context, grantID, actorID string, pause bool, isAdmin bool, now string) error {
+	return s.setOfferPaused(ctx, grantID, actorID, pause, ResumeInput{}, isAdmin, now)
+}
+
+// ResumeOffer serves POST .../resume with the optional targetGroupId body
+// （§5.3 启用重绑）。三分支见 applyResumeRebind。
+func (s *Store) ResumeOffer(ctx context.Context, grantID, actorID string, input ResumeInput, isAdmin bool, now string) error {
+	return s.setOfferPaused(ctx, grantID, actorID, false, input, isAdmin, now)
+}
+
+func (s *Store) setOfferPaused(ctx context.Context, grantID, actorID string, pause bool, resume ResumeInput, isAdmin bool, now string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -399,10 +416,17 @@ func (s *Store) SetOfferPaused(ctx context.Context, grantID, actorID string, pau
 		return failf("授权不存在")
 	}
 	if pause && grant.Status != StatusActive {
-		return failCode("state_conflict", "只有生效中的授权可以暂停")
+		return failCode("state_conflict", "只有生效中的授权可以停用")
 	}
 	if !pause && grant.Status != StatusPaused {
-		return failCode("state_conflict", "只有暂停中的授权可以恢复")
+		return failCode("state_conflict", "只有停用中的授权可以启用")
+	}
+	if !pause {
+		// 停用联动的对偶臂（§5.3）：先完成启用重绑判定/写入，再翻状态重算
+		// runtime，摘除与重绑在状态出口保持同事务一致。
+		if err := s.applyResumeRebind(ctx, tx, grant, resume, now); err != nil {
+			return err
+		}
 	}
 	next := StatusPaused
 	if !pause {
@@ -419,6 +443,74 @@ func (s *Store) SetOfferPaused(ctx context.Context, grantID, actorID string, pau
 		return err
 	}
 	s.invalidateGovernance(ctx, invalidationReasonUpdated)
+	return nil
+}
+
+// applyResumeRebind implements the resume two-arm contract for account
+// authorizations（授权发送与领取设计 §5.3，revision 33）：
+//   - 分组授权忽略（路由绑定不自动还原，接收方需要时在路由策略页重绑）；
+//   - 团队账户授权忽略单一目标分组（接收方是各成员，重绑走成员自己的
+//     change-group）;
+//   - 个人账户授权：runtime 存在 group_accounts 绑定行（存量未解绑数据）时
+//     直接启用、请求体必须为空（带 targetGroupId 拒绝 state_conflict）；
+//     无绑定行（停用已解绑）时 targetGroupId 必填（target_group_required），
+//     校验口径与领取一致（接收方自己的启用普通分组）并复用 instance_provision
+//     的绑定写入语义（实例复用 + 字段同步 + bindInstanceToGranteeGroup）。
+func (s *Store) applyResumeRebind(ctx context.Context, tx *sql.Tx, grant *offerRecord, resume ResumeInput, now string) error {
+	if grant.ResourceType != "account" || !isPersonalGrant(grant) {
+		return nil
+	}
+	target := strings.TrimSpace(resume.TargetGroupID)
+	var runtimeID string
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT authorization_id FROM `+s.table("resource_authorization_sources")+`
+		WHERE grant_id = ? ORDER BY created_at ASC, id ASC LIMIT 1`), grant.ID).Scan(&runtimeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var bindingCount int
+	if err := tx.QueryRowContext(ctx, s.bind(`SELECT count(*) FROM `+s.table("group_accounts")+`
+		WHERE account_authorization_id = ?`), runtimeID).Scan(&bindingCount); err != nil {
+		return err
+	}
+	if bindingCount > 0 {
+		if target != "" {
+			return failCode("state_conflict", "授权仍有绑定分组，启用请求体必须为空")
+		}
+		return nil
+	}
+	if target == "" {
+		return failCode("target_group_required", "请选择启用后绑入的分组")
+	}
+	runtime, err := s.getRuntimeForUpdate(ctx, tx, runtimeID)
+	if err != nil {
+		return err
+	}
+	if runtime == nil {
+		return nil
+	}
+	provision := authorizedInstanceProvision{
+		RuntimeAuthorizationID: runtime.ID,
+		SourceAccountID:        grant.ResourceID,
+		OwnerID:                grant.OwnerID,
+		GranteeID:              runtime.GranteeID,
+		TargetGroupID:          &target,
+	}
+	instance, err := s.ensureAccountAuthorizationInstance(ctx, tx, provision, parseTimeOrNow(now), now)
+	if err != nil {
+		return err
+	}
+	if instance == nil || instance.id == "" {
+		return failCode("source_unavailable", "来源账户不可用，无法完成启用重绑")
+	}
+	if err := s.syncInstanceFromSource(ctx, tx, instance.id, grant.ResourceID, now); err != nil {
+		return err
+	}
+	if _, err := s.bindInstanceToGranteeGroup(ctx, tx, instance, provision, now); err != nil {
+		return err
+	}
 	return nil
 }
 

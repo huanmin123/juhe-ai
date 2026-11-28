@@ -202,7 +202,7 @@ export const menuRoutes: RouteRecordRaw[] = [
     component: () => import('@/views/providers/ModelPlazaView.vue'),
     meta: {
       title: '模型广场',
-      description: '跨供应商浏览全部可用模型，并维护自己的个人模型、价格和映射目标候选。',
+      description: '跨供应商浏览平台目录中的可用模型、价格与协议信息（只读）。',
       viewScope: 'self'
     }
   },
@@ -439,7 +439,7 @@ export const menuRoutes: RouteRecordRaw[] = [
     component: () => import('@/views/authorizations/AuthorizationCenterView.vue'),
     meta: {
       title: '统一授权',
-      description: '管理全量授权业务记录，支持暂停、延长与回收，不展示接收方分组。',
+      description: '管理全量授权业务记录，支持停用、延长与回收，不展示接收方分组。',
       menuGroup: 'authorization',
       menuGroupTitle: '统一授权管理',
       viewScope: 'admin',
@@ -595,7 +595,7 @@ export const menuRoutes: RouteRecordRaw[] = [
     component: () => import('@/views/providers/ModelPlazaView.vue'),
     meta: {
       title: '模型广场',
-      description: '跨供应商浏览与维护模型目录：新增、改配、删除与归属筛选。',
+      description: '跨供应商浏览与维护平台模型目录：新增 global、改配 builtin 价格与删除 global。',
       menuGroup: 'system-operations',
       menuGroupTitle: '系统运维',
       viewScope: 'admin',

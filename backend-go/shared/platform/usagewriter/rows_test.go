@@ -107,6 +107,38 @@ func TestBuildWritePlanSecurityPolicyParams(t *testing.T) {
 	}
 }
 
+// revision 37：model_match_mode 与 model_mapping_* 同落一行；空值落 NULL
+// （历史行未知语义），exact/prefix 原文写入。
+func TestBuildWritePlanModelMatchModeParam(t *testing.T) {
+	clock := fixedClock("2026-01-02T03:04:05.000Z")
+	if columnIndexOf("model_match_mode") != columnIndexOf("model_mapping_source")+1 {
+		t.Fatalf("model_match_mode must follow model_mapping_source (got %d, source at %d)",
+			columnIndexOf("model_match_mode"), columnIndexOf("model_mapping_source"))
+	}
+	applied := true
+	plan, err := BuildWritePlan(context.Background(), []UsageRecordInput{{
+		SystemAccountID: "sys1", TraceID: "t1", TrafficSource: TrafficSourceGateway, Success: true,
+		Model: "client-alias", UpstreamModel: "gpt-4o", ModelMappingApplied: &applied,
+		ModelMappingSource: "account_mapping", ModelMatchMode: "prefix",
+	}}, planOptions(), clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := plan.RowsByShard[0].Rows[0].Params
+	if got := params[columnIndexOf("model_match_mode")]; got != "prefix" {
+		t.Fatalf("model_match_mode = %v, want prefix", got)
+	}
+
+	plain := UsageRecordInput{SystemAccountID: "sys1", TraceID: "t2", TrafficSource: TrafficSourceGateway, Success: true}
+	plan, err = BuildWritePlan(context.Background(), []UsageRecordInput{plain}, planOptions(), clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := plan.RowsByShard[0].Rows[0].Params[columnIndexOf("model_match_mode")]; got != nil {
+		t.Fatalf("empty model_match_mode = %v, want NULL", got)
+	}
+}
+
 func TestBuildWritePlanFailureAttributionDefaults(t *testing.T) {
 	clock := fixedClock("2026-01-02T03:04:05.000Z")
 	tests := []struct {

@@ -5,6 +5,7 @@ import type { ProviderPlazaMeta, ProviderModelPricing } from '@/types/domain'
 import { getModelCategory } from './providerModelFormatters'
 import {
   buildPlazaProvidersMap,
+  buildPlazaRowActions,
   buildPlazaVendorTabs,
   clampPlazaPage,
   filterPlazaModels,
@@ -97,6 +98,34 @@ describe('filterPlazaModels（厂商 × 用途 × 关键词组合过滤）', () 
     const audio = plazaModel({ model: 'tts-1', mode: 'audio_speech' })
     expect(getModelCategory(audio)).toBe('audio')
     expect(filterPlazaModels([audio], { vendor: 'all', category: 'audio', keyword: '' })).toHaveLength(1)
+  })
+})
+
+describe('buildPlazaRowActions（目标态写权限：管理员/用户、builtin/global）', () => {
+  const builtin = plazaModel({ id: 'pm-builtin', scope: 'built_in' })
+  const global = plazaModel({ id: 'pm-global', scope: 'global' })
+
+  it('用户面只读：builtin 与 global 行均无操作入口', () => {
+    expect(buildPlazaRowActions(builtin, { isManagementView: false })).toEqual([])
+    expect(buildPlazaRowActions(global, { isManagementView: false })).toEqual([])
+  })
+
+  it('管理面 builtin：只提供「编辑配置」，不得删除', () => {
+    expect(buildPlazaRowActions(builtin, { isManagementView: true })).toEqual([
+      { key: 'edit', label: '编辑配置', icon: 'edit', tone: 'info' }
+    ])
+  })
+
+  it('管理面 global：可编辑与删除（删除带 danger）', () => {
+    expect(buildPlazaRowActions(global, { isManagementView: true })).toEqual([
+      { key: 'edit', label: '编辑', icon: 'edit', tone: 'info' },
+      { key: 'delete', label: '删除', icon: 'delete', danger: true }
+    ])
+  })
+
+  it('无 id 的目录行不提供操作（无写入口的行防御）', () => {
+    expect(buildPlazaRowActions(plazaModel({ scope: 'built_in' }), { isManagementView: true })).toEqual([])
+    expect(buildPlazaRowActions(plazaModel({ scope: 'global' }), { isManagementView: true })).toEqual([])
   })
 })
 

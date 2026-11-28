@@ -261,15 +261,16 @@ func TestW2PatchSupportedModelsAndMappings(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	id := w2PatchAccount(t, env, "模型补丁")
-	// B4 W2（设计 §5.1/§8）：映射写入按 (账户, preset) 解析连接行——PATCH 前种
-	// 连接 + 支持成员前置事实（target upstream gpt-4o-mini 须在支持集内）。
-	// T52 门禁：映射 target 必须落在本次 PATCH 生效后的支持模型集合内，因此
-	// supportedModels 变更为只增不删（保留 gpt-4o-mini 作为映射 target）。
+	// v27（设计 §6/§8）：映射目标连接是账户唯一启用连接（payload 不携带
+	// preset），target 是支持项名字；映射源不得与支持项同名/通配重叠（§6.2），
+	// 源用别名 alias-41。T52 门禁：映射 target 必须落在本次 PATCH 生效后的
+	// 支持模型集合内，因此 supportedModels 变更为只增不删（保留 gpt-4o-mini
+	// 作为映射 target）。
 	env.seedAccountConnection(t, id, "gpt_openai_v1", "gpt-4o-mini")
 
 	code, payload := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"supportedModels":["gpt-4.1","gpt-4o","gpt-4o-mini"],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4.1",
-		"modelMappings":[{"sourceModel":"gpt-4.1","sourceEndpointFamily":"chat_completions","upstreamModel":"gpt-4o-mini","upstreamEndpointFamily":"chat_completions","targetConnectionPresetCode":"gpt_openai_v1","enabled":false}]}`)
+		`{"expectedConfigRevision":1,"supportedModels":[{"model":"gpt-4.1","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"},{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4.1",
+		"modelMappings":[{"sourceModel":"alias-41","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"chat_completions","enabled":false}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("模型补丁: %d %v", code, payload)
 	}
@@ -280,12 +281,12 @@ func TestW2PatchSupportedModelsAndMappings(t *testing.T) {
 		}
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = ?
-		AND model_id IN (SELECT id FROM models WHERE upstream_model = 'gpt-4.1')`, id) != 1 {
+		AND upstream_model = 'gpt-4.1'`, id) != 1 {
 		t.Fatal("支持模型未落库")
 	}
 	var enabled int
 	if err := env.db.QueryRow(`SELECT account_entry_mappings.enabled FROM account_entry_mappings
-		WHERE account_id = $1 AND source_model = 'gpt-4.1'`, id).Scan(&enabled); err != nil {
+		WHERE account_id = $1 AND source_model = 'alias-41'`, id).Scan(&enabled); err != nil {
 		t.Fatalf("映射未落库：%v", err)
 	}
 	if enabled != 0 {
@@ -293,9 +294,16 @@ func TestW2PatchSupportedModelsAndMappings(t *testing.T) {
 	}
 
 	// PATCH 面不重复支持模型池断言（目录端口直通）：替换映射并以落库为准。
-	// 声明集 gpt-4.1 的 chat 形态已随首轮 PATCH 落支持集（target upstream 在
-	// 支持集内），responses 源族替换沿用同一 preset。
-	code, payload = w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"gpt-4.1","sourceEndpointFamily":"responses","upstreamModel":"gpt-4o-mini","upstreamEndpointFamily":"chat_completions","targetConnectionPresetCode":"gpt_openai_v1"}]`)
+	// v27 §6.2 文本族可执行性依赖目标连接启用对应 mode：账户连接只有
+	// chat_json/chat_sse，先扩 responses 两 mode（既有 chat 映射重校验仍通过）
+	// 再替换为 responses 源族同族改名映射（v27 矩阵：同族 responses 对）。
+	code, payload = w2PatchBody(t, env, id,
+		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1",`+
+			`"endpointModes":["chat_json","chat_sse","responses_json","responses_sse"],"enabled":true}]`)
+	if code != http.StatusOK {
+		t.Fatalf("连接 modes 扩展: %d %v", code, payload)
+	}
+	code, payload = w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"alias-41","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"responses"}]`)
 	if code != http.StatusOK {
 		t.Fatalf("映射替换: %d %v", code, payload)
 	}

@@ -88,11 +88,10 @@ describe('providersApi 请求形状', () => {
     await providersApi.modelPlaza()
     expect(requests[0].url).toBe('/providers/models/plaza')
     expect(requests[0].params).toBeUndefined()
-    await providersApi.modelPlaza({ viewScope: 'admin', systemAccountId: 'sa-1' })
-    expect(requests[1].params).toEqual({ viewScope: 'admin', systemAccountId: 'sa-1' })
-    // 空值由调用方归一后透传 undefined，axios 序列化时跳过（toEqual 忽略 undefined 键）。
-    await providersApi.modelPlaza({ viewScope: 'admin', systemAccountId: undefined })
-    expect(requests[2].params).toEqual({ viewScope: 'admin' })
+    await providersApi.modelPlaza({ viewScope: 'admin' })
+    expect(requests[1].params).toEqual({ viewScope: 'admin' })
+    // 个人目录退役后无归属参数：管理面只透传 viewScope。
+    expect(requests[1].params).not.toHaveProperty('systemAccountId')
   })
 
   it('detail 返回解包后的供应商定义', async () => {

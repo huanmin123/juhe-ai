@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -182,7 +183,9 @@ func TestBug0162DeleteEnqueuesHealthTombstone(t *testing.T) {
 }
 
 // TestBug0162CreateModelMappingEndpointFamilyEnum mirrors accountModelMappingSchema:
-// unknown endpoint families fail the create parse with 400.
+// unknown endpoint families fail the create parse with 400（v27 wire keys：
+// targetSupportedModel/targetEndpointFamily；旧档案协议门已随 B4 W2 拆除，
+// Gemini 源族在 chat 连接下由 §6.2 mode 门拒绝）。
 func TestBug0162CreateModelMappingEndpointFamilyEnum(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -190,40 +193,39 @@ func TestBug0162CreateModelMappingEndpointFamilyEnum(t *testing.T) {
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"bad-source",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
-		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"bogus","upstreamModel":"u1","upstreamEndpointFamily":"chat_completions"}]}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
+		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"bogus","targetSupportedModel":"u1","targetEndpointFamily":"chat_completions"}]}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("bogus source family: %d %v", code, payload)
 	}
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"bad-upstream",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
-		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"chat_completions","upstreamModel":"u1","upstreamEndpointFamily":"responses_sse"}]}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
+		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"chat_completions","targetSupportedModel":"u1","targetEndpointFamily":"responses_sse"}]}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("bogus upstream family: %d %v", code, payload)
 	}
-	// B4 W2（设计 §5.1/§8）：族枚举合法的映射在写入侧走 account_entry_mappings
-	// 双解析——管理面创建链尚无连接行（connection preset 解析不到 enabled
-	// 连接），按 mapping_target_unsupported 显式 400 拒绝；不造无连接兼容层，
-	// 连接面迁移归后续切片。
+	// v27（设计 §6）：族枚举合法但目标不在最终支持项集合 → 写侧 400 点名目标
+	//（自然键/目标解析统一拒绝，不落行）。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"good-mapping",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["chat_json"]},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
-		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"chat_completions","upstreamModel":"u1","upstreamEndpointFamily":"chat_completions"}]}`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("legal families (no connection yet): %d %v", code, payload)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
+		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"chat_completions","targetSupportedModel":"u1","targetEndpointFamily":"chat_completions"}]}`)
+	if code != http.StatusBadRequest || payload["message"] != "模型映射目标 u1 不在本账户支持模型集合中，请先在支持模型中声明该名字" {
+		t.Fatalf("target outside items: %d %v", code, payload)
 	}
-	// Gemini 源端点族在 openai 档案下被协议矩阵拒绝（归档
-	// assertAccountModelMappingProtocolAllowed：非 native Gemini 档案不支持
-	// Gemini 源端点族），枚举合法但映射门禁拒绝 → 400。
+	// Gemini 源族 pair 在 chat 连接下由 §6.2 mode 门拒绝（目标连接未启用
+	// generate_content_sse）→ 400 中文可归因；旧「档案协议门」文案已随 B4 W2
+	// 拆除，写侧 family 联动校验是替代约束。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"gemini-source",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
-		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"stream_generate_content","upstreamModel":"u1","upstreamEndpointFamily":"generate_content"}]}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active",
+		"modelMappings":[{"sourceModel":"m1","sourceEndpointFamily":"stream_generate_content","targetSupportedModel":"u1","targetEndpointFamily":"generate_content"}]}`)
 	if code != http.StatusBadRequest {
-		t.Fatalf("gemini source on openai profile: %d %v", code, payload)
+		t.Fatalf("gemini source without generate_content_sse connection: %d %v", code, payload)
 	}
-	if payload["message"] != "当前供应商协议不支持 Gemini native 账号模型别名" {
+	if !strings.Contains(payload["message"].(string), "没有可执行的上游形态") ||
+		!strings.Contains(payload["message"].(string), "generate_content_sse") {
 		t.Fatalf("gemini source message: %v", payload["message"])
 	}
 }
@@ -237,7 +239,7 @@ func TestBug0162CreateTemporaryProbeFlagPersisted(t *testing.T) {
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"probe-off",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","temporaryUnavailableContinuousProbeEnabled":false}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","temporaryUnavailableContinuousProbeEnabled":false}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create probe-off: %d %v", code, payload)
 	}
@@ -248,7 +250,7 @@ func TestBug0162CreateTemporaryProbeFlagPersisted(t *testing.T) {
 
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"probe-default",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create probe-default: %d %v", code, payload)
 	}
@@ -259,7 +261,7 @@ func TestBug0162CreateTemporaryProbeFlagPersisted(t *testing.T) {
 
 	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"probe-bad",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","temporaryUnavailableContinuousProbeEnabled":"true"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","temporaryUnavailableContinuousProbeEnabled":"true"}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("non-boolean flag: %d", code)
 	}
@@ -275,7 +277,7 @@ func TestBug0162CreateBalanceCapabilityGuards(t *testing.T) {
 
 	oauth := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"oauth-balance",
 		"type":"oauth","credentials":{"refresh_token":"rt-secret","access_token":"at","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["responses_json","responses_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"responses_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true}`
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["responses_json","responses_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"responses_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", oauth)
 	if code != http.StatusBadRequest || payload["message"] != "上游余额查询仅支持 API Key 账户" {
 		t.Fatalf("oauth balance: %d %v", code, payload)
@@ -283,7 +285,7 @@ func TestBug0162CreateBalanceCapabilityGuards(t *testing.T) {
 
 	noConfig := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"key-noconfig",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true}`
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", noConfig)
 	if code != http.StatusBadRequest || payload["message"] != "开启上游余额查询时必须选择查询类型" {
 		t.Fatalf("missing config: %d %v", code, payload)
@@ -291,7 +293,7 @@ func TestBug0162CreateBalanceCapabilityGuards(t *testing.T) {
 
 	badConfig := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"key-badconfig",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryConfig":{"adapter":"bogus"}}`
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryConfig":{"adapter":"bogus"}}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", badConfig)
 	if code != http.StatusBadRequest || payload["message"] != "余额查询类型无效" {
 		t.Fatalf("bad config: %d %v", code, payload)
@@ -299,7 +301,7 @@ func TestBug0162CreateBalanceCapabilityGuards(t *testing.T) {
 
 	goodConfig := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"key-goodconfig",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
 		"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"sub2api"}}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", goodConfig)
 	if code != http.StatusCreated {
@@ -323,7 +325,7 @@ func TestBug0162CreateInitialHealthCheckDispatch(t *testing.T) {
 	// pending_test (no status field).
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"pending",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("pending create: %d %v", code, payload)
 	}
@@ -339,7 +341,7 @@ func TestBug0162CreateInitialHealthCheckDispatch(t *testing.T) {
 	// active single-Key WITH balance query: no probe.
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"active-balance",
 		"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","balanceQueryEnabled":true,
 		"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"sub2api"}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("balance create: %d %v", code, payload)
@@ -348,7 +350,7 @@ func TestBug0162CreateInitialHealthCheckDispatch(t *testing.T) {
 	// active multi-Key: no probe.
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"active-multi",
 		"type":"api_key","credentials":{"api_keys":["sk-live-secret-1234567890","sk-second-key-0987654321"],"base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("multi create: %d %v", code, payload)
 	}
@@ -508,7 +510,7 @@ func TestBug0162PatchBalanceCapabilityRejected(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 	oauthPayload := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"oauth-acct",
 		"type":"oauth","credentials":{"refresh_token":"rt-secret","access_token":"at","account_id":"acct-1","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["responses_json","responses_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"responses_json","healthCheckModel":"gpt-4o-mini","status":"active"}`
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["responses_json","responses_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"responses_json","healthCheckModel":"gpt-4o-mini","status":"active"}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", oauthPayload)
 	if code != http.StatusCreated {
 		t.Fatalf("oauth create: %d %v", code, payload)

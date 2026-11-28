@@ -276,10 +276,10 @@ func TestModelCatalogRefreshHandlerClosedLoop(t *testing.T) {
 		{id: "cpm-b", model: "mock-model-configured"},
 	}
 	for _, item := range models {
-		if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, system_account_id,
+		if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope,
 			status, supported_endpoint_modes_json, supported_service_tiers_json, supported_reasoning_efforts_json,
 			created_by, created_at, updated_at)
-			VALUES ($1, 'gpt', $2, $3, 'global', NULL, 'active', '["chat_json","chat_sse"]', '[]', '[]', 'catalog-admin', $4, $5)`,
+			VALUES ($1, 'gpt', $2, $3, 'global', 'active', '["chat_json","chat_sse"]', '[]', '[]', 'catalog-admin', $4, $5)`,
 			item.id, item.model, item.model, now, now); err != nil {
 			t.Fatalf("seed custom model: %v", err)
 		}
@@ -709,10 +709,10 @@ func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
 	adminID := createComposeSessionAdmin(t, composed)
 	seedCatalogRefreshDraftFixtures(t, db, adminID)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, system_account_id,
+	if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope,
 			status, supported_endpoint_modes_json, supported_service_tiers_json, supported_reasoning_efforts_json,
 			created_by, created_at, updated_at)
-			VALUES ($1, 'gpt', $2, $3, 'global', NULL, 'active', '["chat_json","chat_sse"]', '[]', '[]', 'catalog-admin', $4, $5)`,
+			VALUES ($1, 'gpt', $2, $3, 'global', 'active', '["chat_json","chat_sse"]', '[]', '[]', 'catalog-admin', $4, $5)`,
 		"cpm-oauth", "mock-model-a", "mock-model-a", now, now); err != nil {
 		t.Fatalf("seed custom model: %v", err)
 	}
@@ -722,8 +722,7 @@ func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
 		t.Fatal("模型目录刷新端口未装配")
 	}
 	result, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
-		OwnerSystemAccountID: adminID,
-		ProviderCode:         "gpt",
+		ProviderCode: "gpt",
 		ProtocolCode:         "openai",
 		AccountType:          "oauth",
 		Credentials: accounts.Credentials{
@@ -746,7 +745,7 @@ func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
 	if len(added) != 1 || added[0] != "mock-model-a" {
 		providerStore, providerErr := providers.NewStore(db, time.Now)
 		if providerErr == nil {
-			items, listErr := providerStore.ListProviderModelsForRequest(context.Background(), "gpt", adminID, false, true)
+			items, listErr := providerStore.ListProviderModelsForRequest(context.Background(), "gpt", false, true)
 			t.Fatalf("addedModels = %v result=%v localProjection=%v listErr=%v", added, result, items, listErr)
 		}
 		t.Fatalf("addedModels = %v result=%v (provider store error %v)", added, result, providerErr)
@@ -758,8 +757,7 @@ func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
 
 	// 无 api_key 且无 access_token → 保留既有 400 文案契约。
 	if _, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
-		OwnerSystemAccountID: adminID,
-		ProviderCode:         "gpt",
+		ProviderCode: "gpt",
 		ProtocolCode:         "openai",
 		AccountType:          "oauth",
 		Credentials:          accounts.Credentials{"base_url": upstream.URL + "/v1"},

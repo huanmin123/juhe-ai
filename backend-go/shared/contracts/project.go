@@ -25,7 +25,8 @@ const ArchitectureVersion = "go-projects-v1"
 // 不写入 schema_migrations。2026-11-05 revision 17 九家真实厂商收口：
 // accounts 新增 vendor_code NOT NULL + connection_driver_code = vendor_code
 // 的一致性 CHECK（generic_http / vendor NULL 账户退役），纯 DDL 空号；必须
-// 先由 --purge-unsupported-vendor-accounts 清退存量 NULL vendor 账户，再由
+// 前置清退 --purge-unsupported-vendor-accounts 已随 revision 17 完成（命令
+// 于 2026-11-26 停用删除），现由
 // ensure-schema/upgrade 添加约束。2026-11-06 revision 18 代理池（代理池设计
 // §4.6/§11.2）：proxy_pools / proxy_pool_members / account_proxy_leases 三表、
 // 租约生成序列、accounts.proxy_pool_id 与二选一 CHECK、proxy_profiles 三列
@@ -122,8 +123,15 @@ const ArchitectureVersion = "go-projects-v1"
 // 由该步骤在单事务内 DROP 退役对象、收敛非 7 值状态（pending_* / dormant /
 // needs_review → pending，superseded → returned）、DELETE 授权来源 quota
 // scope binding 行后重建收敛 CHECK。
-// 当前值 31。
-const SchemaRevision int64 = 32
+// 2026-11-22 revision 34 演练场视频集工作台：新增视频集、素材、分镜、generation
+// 与 request 去重表。纯加法 DDL，无数据迁移步骤；upgrade 在 schema revision 落后时
+// 执行 additive ensure，不写入 schema_migrations。当前值 34。
+// Revision 35 extends the video workbench with storyboard drafts and archived results.
+// Revision 36 adds nullable video set generation settings without backfill.
+// Revision 37 is the account connector/free-model-name migration: support items
+// become identity + match mode, mappings point at support items, check models
+// reference support items, personal catalog and vendors default models retire.
+const SchemaRevision int64 = 37
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

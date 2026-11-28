@@ -210,7 +210,8 @@ func SeedMediaPricingJSON(providerCode, model string) (string, bool) {
 // modelSeedTargetRow 是一条目录快照行向 models 表（供应商与上游协议面重构
 // 设计 §3）的目标投影：identity 列（vendor_code/public_model/upstream_model/
 // scope/status）与 supported_endpoint_modes_json 由投影规则推导，其余列按名
-// 搬运。scope/system_account_id/currency 是语句内字面量，不入 struct。
+// 搬运。scope/currency 是语句内字面量，不入 struct；system_account_id 列已随
+// revision 37 退役。
 type modelSeedTargetRow struct {
 	ID                                      string
 	VendorCode                              string
@@ -261,8 +262,8 @@ const (
 )
 
 // modelSeedBuiltinScope / modelSeedBuiltinCurrency 是 builtin seed 行的固定
-// scope 与 currency（任务契约：builtin 统一 'USD'；scope='builtin' 且
-// system_account_id=NULL 由 models 表 CHECK 联动校验）。
+// scope 与 currency（任务契约：builtin 统一 'USD'；models.scope 只取
+// builtin/global，system_account_id 列已随 revision 37 退役）。
 const (
 	modelSeedBuiltinScope    = "builtin"
 	modelSeedBuiltinCurrency = "USD"

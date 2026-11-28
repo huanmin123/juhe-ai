@@ -530,6 +530,9 @@ type AuditLogListItem struct {
 	Path                string `json:"path"`
 	Model               string `json:"model,omitempty"`
 	UpstreamModel       string `json:"upstreamModel,omitempty"`
+	PricingModel        string `json:"pricingModel,omitempty"`
+	PricingStatus       string `json:"pricingStatus,omitempty"`
+	PricingStatusReason string `json:"pricingStatusReason,omitempty"`
 	ModelMappingApplied bool   `json:"modelMappingApplied"`
 	Stream              bool   `json:"stream"`
 	AuditOutcome        string `json:"auditOutcome"`
@@ -554,6 +557,8 @@ type AuditLogAttemptSummary struct {
 	Model                       string `json:"model,omitempty"`
 	UpstreamModel               string `json:"upstreamModel,omitempty"`
 	PricingModel                string `json:"pricingModel,omitempty"`
+	PricingStatus               string `json:"pricingStatus,omitempty"`
+	PricingStatusReason         string `json:"pricingStatusReason,omitempty"`
 	ModelMappingApplied         bool   `json:"modelMappingApplied"`
 	ModelMappingSource          string `json:"modelMappingSource,omitempty"`
 	SourceEndpointFamily        string `json:"sourceEndpointFamily,omitempty"`
@@ -1019,6 +1024,8 @@ func (s *auditLogSQLReader) listAttempts(ctx context.Context, auditLogID string)
 			Model:                       readOptionalText(row["attempt_model"]),
 			UpstreamModel:               readOptionalText(row["attempt_upstream_model"]),
 			PricingModel:                readOptionalText(row["attempt_pricing_model"]),
+			PricingStatus:               readOptionalText(row["attempt_pricing_status"]),
+			PricingStatusReason:         readOptionalText(row["attempt_pricing_status_reason"]),
 			ModelMappingApplied:         readBool(row["attempt_model_mapping_applied"]),
 			ModelMappingSource:          readOptionalText(row["attempt_model_mapping_source"]),
 			SourceEndpointFamily:        readOptionalText(row["attempt_source_endpoint_family"]),
@@ -1112,6 +1119,9 @@ func auditLogListItemFromRow(row map[string]any) AuditLogListItem {
 		Path:                readRawString(row["path"]),
 		Model:               readOptionalText(row["model"]),
 		UpstreamModel:       readOptionalText(row["upstream_model"]),
+		PricingModel:        readOptionalText(row["pricing_model"]),
+		PricingStatus:       readOptionalText(row["pricing_status"]),
+		PricingStatusReason: readOptionalText(row["pricing_status_reason"]),
 		ModelMappingApplied: readBool(row["model_mapping_applied"]),
 		Stream:              readBool(row["stream"]),
 		AuditOutcome:        readRawString(row["audit_outcome"]),

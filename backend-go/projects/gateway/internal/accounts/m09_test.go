@@ -28,8 +28,8 @@ func seedImportProxy(t *testing.T, env *testEnv, id, ownerID, name string) {
 func seedOpenAICompatibleProvider(t *testing.T, env *testEnv) {
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, '["gpt-4o-mini"]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
 		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
 		VALUES ('profile_gpt_openai_v1', 'openai', 'OpenAI 兼容协议', 1, 'openai', 'v1',
@@ -90,8 +90,16 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 		t.Fatalf("context item contract: %v", first)
 	}
 	models := first["supportedModels"].([]any)
-	if len(models) != 2 || models[0].(string) != "gpt-4.1" || models[1].(string) != "gpt-4o-mini" {
+	if len(models) != 2 {
 		t.Fatalf("context supportedModels: %v", models)
+	}
+	contextModels := map[string]string{}
+	for _, item := range models {
+		entry := item.(map[string]any)
+		contextModels[entry["model"].(string)] = entry["matchMode"].(string)
+	}
+	if contextModels["gpt-4.1"] != "exact" || contextModels["gpt-4o-mini"] != "exact" {
+		t.Fatalf("context supportedModels must be {model,matchMode}: %v", models)
 	}
 	if mappings := first["modelMappings"].([]any); len(mappings) != 0 {
 		t.Fatalf("context modelMappings: %v", mappings)
@@ -166,14 +174,17 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 			"accountExpiresAt":{"enabled":true,"value":"2030-01-01T00:00:00Z"},
 			"availabilitySchedule":{"enabled":true,"value":` + alwaysAllowSchedule + `},
 			"notes":{"enabled":true,"value":"批量备注"},
-			"supportedModels":{"enabled":true,"value":["gpt-4o-mini","gpt-4.1","o3-mini"]},
+			"supportedModels":{"enabled":true,"value":[
+				{"model":"gpt-4o-mini","matchMode":"exact"},
+				{"model":"gpt-4.1","matchMode":"exact"},
+				{"model":"o3-mini","matchMode":"exact"}]},
 			"healthCheckModel":{"enabled":true,"value":"gpt-4o-mini"},
 			"healthCheckEndpointMode":{"enabled":true,"value":"chat_sse"},
-			"modelMappings":{"enabled":true,"value":[{"sourceModel":"o3-mini","sourceEndpointFamily":"chat_completions","upstreamModel":"gpt-4o-mini","upstreamEndpointFamily":"chat_completions","targetConnectionPresetCode":"gpt_openai_v1","enabled":true}]},
+			"modelMappings":{"enabled":true,"value":[{"sourceModel":"o3-mini-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"chat_completions","enabled":true}]},
 			"serviceTierOverride":{"enabled":false}}}`
-	// B4 W2（设计 §8）：映射携带 preset；批量前为两个目标种连接 + 双 chat
-	// 形态（target upstream gpt-4o-mini 的支持成员随本批 supportedModels
-	// 写入，同一事务内先模型后映射满足外键引用面）。
+	// B4 W2（设计 §8）：批量前为两个目标种连接 + 双 chat 形态（target upstream
+	// gpt-4o-mini 的支持成员随本批 supportedModels 写入，同一事务内先模型后
+	// 映射满足外键引用面）；映射目标连接由账户唯一启用连接隐式解析。
 	for _, targetID := range ids {
 		env.seedAccountConnection(t, targetID, "gpt_openai_v1")
 	}
@@ -218,19 +229,21 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 	}
 
 	// Row contract: the physical columns match the Node repository writes.
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND config_revision = 2 AND priority = 42
-		AND concurrency_limit = 777 AND super_priority_enabled = 1 AND fallback_enabled = 0
-		AND notes = '批量备注' AND account_expires_at = '2030-01-01T00:00:00.000Z'
-		AND health_check_endpoint_mode = 'chat_sse' AND health_check_model = 'gpt-4o-mini'
-		AND proxy_profile_id = 'pp-1' AND availability_schedule_json IS NOT NULL
-		AND availability_schedule_next_check_at IS NOT NULL AND status = 'active'`, ids[0]) != 1 {
+	if env.count(t, `SELECT COUNT(*) FROM accounts LEFT JOIN account_supported_models check_model
+		ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
+		WHERE accounts.id = ? AND accounts.config_revision = 2 AND accounts.priority = 42
+		AND accounts.concurrency_limit = 777 AND accounts.super_priority_enabled = 1 AND accounts.fallback_enabled = 0
+		AND accounts.notes = '批量备注' AND accounts.account_expires_at = '2030-01-01T00:00:00.000Z'
+		AND accounts.health_check_endpoint_mode = 'chat_sse' AND check_model.upstream_model = 'gpt-4o-mini'
+		AND accounts.proxy_profile_id = 'pp-1' AND accounts.availability_schedule_json IS NOT NULL
+		AND accounts.availability_schedule_next_check_at IS NOT NULL AND accounts.status = 'active'`, ids[0]) != 1 {
 		t.Fatal("batch row contract violated")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = ?`, ids[0]) != 3 {
 		t.Fatal("batch supported models replace missing")
 	}
 	// B4 W2：映射行走 account_entry_mappings（§9.8 旧表已撤）。
-	if env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ? AND source_model = 'o3-mini'`, ids[0]) != 1 {
+	if env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ? AND source_model = 'o3-mini-alias'`, ids[0]) != 1 {
 		t.Fatal("batch model mappings replace missing")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_tag_bindings WHERE account_id = ?`, ids[0]) != 2 {
@@ -538,7 +551,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 		t.Fatalf("proxy binding: %v", bound)
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = ?
-		AND model_id IN (SELECT id FROM models WHERE upstream_model = 'gpt-4o-mini')`, createdID) != 1 {
+		AND upstream_model = 'gpt-4o-mini'`, createdID) != 1 {
 		t.Fatal("imported supported models missing")
 	}
 
@@ -646,13 +659,13 @@ func TestAccountImportSourceModesAndConfirm(t *testing.T) {
 	}
 	createdID := confirmItem["accountId"].(string)
 	// B4 W2：provider_protocol_profile_id 列停写（空串）；支持模型断言切
-	// (account_id, model_id) 目标形态。
+	// v27 (account_id, upstream_model) 形态。
 	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND concurrency_limit = 6 AND priority = 3
 		AND notes = '来自Sub2API'`, createdID) != 1 {
 		t.Fatal("sub2api row contract violated")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = ?
-		AND model_id IN (SELECT id FROM models WHERE upstream_model = 'gpt-4o-mini')`, createdID) != 1 {
+		AND upstream_model = 'gpt-4o-mini'`, createdID) != 1 {
 		t.Fatal("sub2api default supported models missing")
 	}
 
@@ -724,7 +737,7 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	code, pending := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"charlie","type":"api_key",
 		"credentials":{"api_key":"sk-pending-secret","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create charlie: %d %v", code, pending)
 	}
@@ -733,12 +746,14 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	seedImportProxy(t, env, "pp-exp", adminID, "导出代理")
 	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'pp-exp' WHERE id = ?`, alphaID)
 	// An authorization instance never exports (skipped like a missing row).
+	// v27 守卫触发器按 authorization_instance_authorization_id 分类实例：补
+	// 授权 ID 列（实例类），检查模型引用保持 NULL。
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, authorization_instance_source_account_id, created_at, updated_at)
+		authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
 		VALUES ('acc-authz', ?, 'gpt', 'gpt', 'openai', 'v1', '授权实例', 'api_key', 'active',
-		'sealed', 'masked', 'gpt-4o-mini', 'acc-owner', ?, ?)`, adminID, now, now)
+		'sealed', 'masked', 'authz-m09-exp', 'acc-owner', ?, ?)`, adminID, now, now)
 
 	byIDs := `{"accountIds":["` + alphaID + `","` + bravoID + `","` + pendingID + `","acc-authz","acc-missing"]}`
 	code, exported := env.do(t, http.MethodPost, "/__aisys__/api/accounts/export", byIDs)
@@ -747,7 +762,8 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	}
 	result := dataMap(t, exported)
 	document := result["document"].(map[string]any)
-	if document["type"] != "juhe-ai-account-import" || document["version"] != float64(1) {
+	// P2b2：导出协议版本升为 2（supportedModels {model, matchMode} 对象数组）。
+	if document["type"] != "juhe-ai-account-import" || document["version"] != float64(2) {
 		t.Fatalf("export document envelope: %v", document)
 	}
 	accounts := document["accounts"].([]any)
@@ -776,8 +792,10 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	if _, hasStrategy := credentials["api_key_strategy"]; hasStrategy {
 		t.Fatalf("single key must not carry strategy: %v", credentials)
 	}
+	// P2b2 v2：supportedModels 是 {model, matchMode} 对象数组（导出按名字序）。
 	models := alphaDoc["supportedModels"].([]any)
-	if len(models) != 2 || models[0].(string) != "gpt-4.1" {
+	firstModel, _ := models[0].(map[string]any)
+	if len(models) != 2 || firstModel["model"] != "gpt-4.1" || firstModel["matchMode"] != "exact" {
 		t.Fatalf("export supportedModels: %v", models)
 	}
 	tags := alphaDoc["tags"].([]any)

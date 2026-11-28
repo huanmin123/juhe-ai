@@ -13,8 +13,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
 
@@ -249,9 +252,13 @@ func (d *Deps) resolveAccountListGroupID(ctx context.Context, ownerID, providerC
 	return existing.ID, nil
 }
 
-// loadAccountSupportedModels mirrors loadSupportedModelsByAccountIds.
-func (d *Deps) loadAccountSupportedModels(ctx context.Context, ids []string) (map[string][]string, error) {
-	result := map[string][]string{}
+// loadAccountSupportedModels mirrors loadSupportedModelsByAccountIds（v27，
+// 自定义模型与模型映射设计 §11.5 公开兼容形状）：支持项是
+// account_supported_models.upstream_model + match_mode 自声明集合（目录不是
+// 门禁 §3，不再 JOIN models）；投影侧由 sanitizeAccountItem 拆分为
+// supportedModels（exact 名字）与 supportedPatterns（prefix 带星原名）。
+func (d *Deps) loadAccountSupportedModels(ctx context.Context, ids []string) (map[string][]accountscore.SupportedModelInput, error) {
+	result := map[string][]accountscore.SupportedModelInput{}
 	if len(ids) == 0 {
 		return result, nil
 	}
@@ -264,25 +271,73 @@ func (d *Deps) loadAccountSupportedModels(ctx context.Context, ids []string) (ma
 		placeholders += "?"
 		args = append(args, id)
 	}
-	// 目标 schema（设计 §4）：account_supported_models 以 model_id 引用 models，
-	// 公开投影仍按 upstream_model 名称呈现。
-	rows, err := d.db().QueryContext(ctx, d.bind(`SELECT supported.account_id, models.upstream_model
+	rows, err := d.db().QueryContext(ctx, d.bind(`SELECT supported.account_id, supported.upstream_model, supported.match_mode
 		FROM `+d.table("account_supported_models")+` supported
-		INNER JOIN `+d.table("models")+` models ON models.id = supported.model_id
 		WHERE supported.account_id IN (`+placeholders+`)
-		ORDER BY supported.account_id ASC, models.upstream_model ASC`), args...)
+		ORDER BY supported.account_id ASC, supported.upstream_model ASC`), args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var accountID, model string
-		if err := rows.Scan(&accountID, &model); err != nil {
+		var item accountscore.SupportedModelInput
+		var accountID string
+		if err := rows.Scan(&accountID, &item.Model, &item.MatchMode); err != nil {
 			return nil, err
 		}
-		result[accountID] = append(result[accountID], model)
+		result[accountID] = append(result[accountID], item)
 	}
 	return result, rows.Err()
+}
+
+// publicSupportModelItemsFromBodies 把公开 API 的 supportedModels（exact
+// 字符串）与 supportedPatterns（带星原名）合并为支持项输入（§11.5）。
+// 支持项存储形态与 wire 一致：prefix 的 upstream_model 就是带末尾星号的
+// 完整模式（§5.2 完整模式含星计入长度），因此这里不得去星；语法终审由写面
+// buildSupportModelSet 承担。
+func publicSupportModelItemsFromBodies(models []string, patterns []string) []accountscore.SupportedModelInput {
+	items := make([]accountscore.SupportedModelInput, 0, len(models)+len(patterns))
+	for _, model := range models {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" {
+			continue
+		}
+		items = append(items, accountscore.SupportedModelInput{Model: trimmed, MatchMode: accountscore.SupportMatchModeExact})
+	}
+	for _, pattern := range patterns {
+		trimmed := strings.TrimSpace(pattern)
+		if trimmed == "" {
+			continue
+		}
+		items = append(items, accountscore.SupportedModelInput{Model: trimmed, MatchMode: accountscore.SupportMatchModePrefix})
+	}
+	return items
+}
+
+// parsePublicSupportPatterns 解析 supportedPatterns 数组：字符串数组、单项
+// 2..200 字符（星号前至少 1 个字符）、必须以单个末尾星号结尾（带星原名契约），
+// 返回带星原名数组（支持项 upstream_model 原样存储，§5.2；存储层再按 200 UTF-8 bytes 校验）。
+func parsePublicSupportPatterns(raw any) ([]string, string) {
+	items, isList := raw.([]any)
+	if !isList {
+		return nil, zodInvalidType("array", raw)
+	}
+	if len(items) > 500 {
+		return nil, "Array must contain at most 500 element(s)"
+	}
+	values := make([]string, 0, len(items))
+	for _, item := range items {
+		text, isString := item.(string)
+		if !isString {
+			return nil, zodInvalidType("string", item)
+		}
+		trimmed := trimSpaces(text)
+		if runeLen(trimmed) < 2 || runeLen(trimmed) > 200 || !strings.HasSuffix(trimmed, "*") {
+			return nil, "supportedPatterns 条目必须是以单个末尾星号结尾的上游原名，长度 2..200 字符（星号前至少 1 个字符，如 gpt-4o-mini-*）"
+		}
+		values = append(values, trimmed)
+	}
+	return values, ""
 }
 
 // accountAddBody mirrors accountPushSchema (strict).
@@ -297,6 +352,9 @@ type accountAddBody struct {
 	BaseURL           string
 	APIKey            string
 	SupportedModels   *[]string
+	// SupportedPatterns 是公开创建面的 prefix 支持项（带星原名数组，§11.5）：
+	// 可省略（缺省空）；与 supportedModels 合并后的最终集合非空且 ≥1 exact。
+	SupportedPatterns *[]string
 	Status            string
 	HasStatus         bool
 	ConcurrencyLimit  *int
@@ -322,6 +380,7 @@ type accountAddBody struct {
 func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 	allowed := []string{"targetUsername", "targetDisplayName", "targetGroupName", "providerCode",
 		"providerProtocolProfileId", "name", "type", "baseUrl", "apiKey", "supportedModels",
+		"supportedPatterns",
 		"status", "concurrencyLimit", "rpmLimit", "priority", "availabilitySchedule", "notes",
 		"connections", "healthCheckConnectionPresetCode", "healthCheckEndpointMode", "healthCheckModel",
 		"backgroundProbeEnabled"}
@@ -399,15 +458,24 @@ func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 				return nil, zodInvalidType("string", item)
 			}
 			trimmed := trimSpaces(text)
-			if runeLen(trimmed) < 1 || runeLen(trimmed) > 120 {
+			if runeLen(trimmed) < 1 || runeLen(trimmed) > 200 {
 				if runeLen(trimmed) < 1 {
 					return nil, zodStringMin(1)
 				}
-				return nil, zodStringMax(120)
+				return nil, zodStringMax(200)
 			}
 			values = append(values, trimmed)
 		}
 		parsed.SupportedModels = &values
+	}
+	// supportedPatterns（§11.5 公开创建面）：prefix 支持项带星原名数组，可
+	// 省略（缺省空）；显式空数组 = 无 prefix 项。
+	if bodyHas(body, "supportedPatterns") {
+		values, issue := parsePublicSupportPatterns(body["supportedPatterns"])
+		if issue != "" {
+			return nil, issue
+		}
+		parsed.SupportedPatterns = &values
 	}
 	status, hasStatus, issue := bodyOptionalEnumField(body, "status", []string{"active", "disabled"})
 	if issue != "" {
@@ -615,8 +683,15 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 	input.HealthCheckConnectionPresetCode = healthPreset
 	input.HealthCheckEndpointMode = healthMode
 	input.HealthCheckModel = healthModel
+	// 支持项 v27（§11.5 公开兼容形状）：supportedModels（exact 字符串）+
+	// supportedPatterns（prefix 带星原名）合并为支持项对象集合进创建链
+	// buildSupportModelSet（非空 + ≥1 exact 由创建链终审）。
 	if parsed.SupportedModels != nil {
-		input.SupportedModels = normalizedStringList(*parsed.SupportedModels)
+		var patterns []string
+		if parsed.SupportedPatterns != nil {
+			patterns = *parsed.SupportedPatterns
+		}
+		input.SupportedModelItems = publicSupportModelItemsFromBodies(normalizedStringList(*parsed.SupportedModels), patterns)
 	}
 	// Node payload: status = input.status === 'disabled' ? 'disabled' :
 	// 'pending_test', schedulable = false. 手动模式（backgroundProbeEnabled
@@ -723,8 +798,17 @@ type accountUpdateBody struct {
 	HasAPIKey          bool
 	SupportedModels    *[]string
 	HasSupportedModels bool
-	Status             string
-	HasStatus          bool
+	// SupportedPatterns 是公开更新面的 prefix 支持项（带星原名数组，§11.5）：
+	// 省略 = 保留现有 prefix 项；显式数组整组替换；空数组清空全部 prefix。
+	SupportedPatterns    *[]string
+	HasSupportedPatterns bool
+	// HealthCheckModel 是公开更新面的检查模型入参（§11.5）：可选；显式提交
+	// 必须是最终集合 exact 支持项；省略时由 PatchInput 的重派生语义承载
+	// （registry 默认 exact ∩ 最终集合，再退首个 exact）。
+	HealthCheckModel    *string
+	HasHealthCheckModel bool
+	Status              string
+	HasStatus           bool
 	// BackgroundProbeEnabled 是公开 API 更新面的后台自动探测总开关入参（总开关
 	// 设计 §2）：经 accounts.PatchInput 走统一翻转语义（实例拒绝 / 媒体域忽略 /
 	// 状态归一化），与编辑面同链。
@@ -743,13 +827,15 @@ type accountUpdateBody struct {
 	HasNotes             bool
 }
 
-var accountUpdateMutableFields = []string{"name", "baseUrl", "apiKey", "supportedModels", "status",
+var accountUpdateMutableFields = []string{"name", "baseUrl", "apiKey", "supportedModels", "supportedPatterns",
+	"healthCheckModel", "status",
 	"backgroundProbeEnabled",
 	"concurrencyLimit", "rpmLimit", "priority", "availabilitySchedule", "notes"}
 
 func parseAccountUpdateBody(body map[string]any) (*accountUpdateBody, string) {
 	allowed := []string{"accountId", "targetUsername", "targetGroupName", "providerCode",
 		"providerProtocolProfileId", "name", "type", "baseUrl", "apiKey", "supportedModels",
+		"supportedPatterns", "healthCheckModel",
 		"status", "backgroundProbeEnabled", "concurrencyLimit", "rpmLimit", "priority", "availabilitySchedule", "notes"}
 	unknown := strictObjectKeys(body, allowed...)
 	if unknown != nil {
@@ -840,15 +926,31 @@ func parseAccountUpdateBody(body map[string]any) (*accountUpdateBody, string) {
 				return nil, zodInvalidType("string", item)
 			}
 			trimmed := trimSpaces(text)
-			if runeLen(trimmed) < 1 || runeLen(trimmed) > 120 {
+			if runeLen(trimmed) < 1 || runeLen(trimmed) > 200 {
 				if runeLen(trimmed) < 1 {
 					return nil, zodStringMin(1)
 				}
-				return nil, zodStringMax(120)
+				return nil, zodStringMax(200)
 			}
 			values = append(values, trimmed)
 		}
 		parsed.SupportedModels, parsed.HasSupportedModels = &values, true
+	}
+	// supportedPatterns（§11.5 公开更新面）：省略 = 保留现有 prefix 项；显式
+	// 数组整组替换；空数组清空全部 prefix。
+	if bodyHas(body, "supportedPatterns") {
+		values, issue := parsePublicSupportPatterns(body["supportedPatterns"])
+		if issue != "" {
+			return nil, issue
+		}
+		parsed.SupportedPatterns, parsed.HasSupportedPatterns = &values, true
+	}
+	if bodyHas(body, "healthCheckModel") {
+		model, issue := optionalTrimmedBody(body, "healthCheckModel", 1, 200)
+		if issue != "" {
+			return nil, issue
+		}
+		parsed.HealthCheckModel, parsed.HasHealthCheckModel = model, true
 	}
 	if bodyHas(body, "status") {
 		status, _, issue := bodyOptionalEnumField(body, "status", []string{"active", "disabled"})
@@ -1024,9 +1126,39 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		}}
 		input.ConnectionsPresent = true
 	}
-	if parsed.HasSupportedModels {
-		input.SupportedModels = normalizedStringList(*parsed.SupportedModels)
+	if parsed.HasSupportedModels || parsed.HasSupportedPatterns {
+		// 支持项 v27（§11.5 公开兼容形状）：supportedModels 替换 exact 子集、
+		// supportedPatterns 替换 prefix 子集，各自省略保留该子集现值；合并后
+		// 整组替换（buildSupportModelSet 终审非空 + ≥1 exact）。
+		exactNames := []string{}
+		prefixNames := []string{}
+		for _, item := range basic.SupportedModels {
+			if item.MatchMode == accountscore.SupportMatchModePrefix {
+				if !parsed.HasSupportedPatterns {
+					prefixNames = append(prefixNames, item.Model)
+				}
+			} else if !parsed.HasSupportedModels {
+				exactNames = append(exactNames, item.Model)
+			}
+		}
+		if parsed.HasSupportedModels {
+			exactNames = normalizedStringList(*parsed.SupportedModels)
+		}
+		if parsed.HasSupportedPatterns {
+			prefixNames = *parsed.SupportedPatterns
+		}
+		input.SupportedModelItems = publicSupportModelItemsFromBodies(exactNames, prefixNames)
 		input.SupportedModelsPresent = true
+	}
+	if parsed.HasHealthCheckModel && parsed.HealthCheckModel != nil {
+		input.HealthCheckModel = parsed.HealthCheckModel
+	}
+	// 公开更新面的检查模型重派生语义（§11.5）：省略 healthCheckModel 且现行
+	// 检查模型不在最终 exact 集合时，同一事务内按 registry connector × domain
+	// 默认 exact 具体名、再退首个 exact 重派生；最终无 exact 由写链 400。
+	input.HealthCheckRederiveOnShrink = true
+	if defaults, ok := contracts.ConnectorDefaultExactModelNames(basic.ProviderCode, basic.CapabilityDomain); ok {
+		input.HealthCheckRegistryDefaultModels = defaults
 	}
 	if parsed.HasStatus {
 		// T91-3（B1-10）：schedulable 由状态派生（active→可调度、disabled→关闭），
@@ -1070,7 +1202,10 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		var revision *accounts.RevisionConflictError
 		if !errors.As(patchErr, &revision) {
-			kernelWriteBadRequest(w, serviceMessage(patchErr, "账号修改失败"))
+			// v27 冲突码（account_support_item_in_use /
+			// account_public_model_conflict）经 writeServiceError 渲染 409，
+			// 其余校验错误 400（§11.5/§11.6）。
+			d.writeServiceError(w, patchErr, "账号修改失败")
 			return
 		}
 		if attempt == 3 {

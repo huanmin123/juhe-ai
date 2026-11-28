@@ -652,10 +652,10 @@ func TestW1UCatalogDecorateRows(t *testing.T) {
 	if custom["source"] != "custom-global" || custom["supportsPromptCaching"] != false || custom["supportsServiceTier"] != true {
 		t.Fatalf("custom global 行派生 = %#v", custom)
 	}
-	custom = map[string]any{"scope": "personal", "supportsPromptCaching": true}
+	custom = map[string]any{"scope": "global", "supportsPromptCaching": true}
 	decorateCustomCatalogRow(custom)
-	if custom["source"] != "custom-personal" || custom["supportsPromptCaching"] != true || custom["supportsServiceTier"] != false {
-		t.Fatalf("custom personal 行派生（supports_prompt_caching 列透传）= %#v", custom)
+	if custom["source"] != "custom-global" || custom["supportsPromptCaching"] != true || custom["supportsServiceTier"] != false {
+		t.Fatalf("custom global 行派生（supports_prompt_caching 列透传）= %#v", custom)
 	}
 }
 

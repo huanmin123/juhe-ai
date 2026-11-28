@@ -146,7 +146,7 @@ export function accountStatusText(account: AccountListItem) {
   // 手动模式（总开关设计 §9）：二态健康状态映射，正交状态保持现有展示；
   // 待探针确认/调度降级/恢复中等过程态标签隐藏。
   if (accountBackgroundProbeDisabled(account)) {
-    if (isAuthorizationPaused(account)) return '授权暂停'
+    if (isAuthorizationPaused(account)) return '授权停用'
     if (isAuthorizationExpired(account)) return '授权到期'
     if (isAuthorizationBindingUnavailable(account)) return '授权已失效'
     if (isAccountPackageExpiredStatus(account)) return '账户到期'
@@ -156,7 +156,7 @@ export function accountStatusText(account: AccountListItem) {
     return directAccountStatusText(account)
   }
   if (shouldDisplayEffectiveAvailabilityAsStatus(account)) return account.effectiveAvailability.label
-  if (isAuthorizationPaused(account)) return '授权暂停'
+  if (isAuthorizationPaused(account)) return '授权停用'
   if (isAuthorizationExpired(account)) return '授权到期'
   if (isAuthorizationBindingUnavailable(account)) return '授权已失效'
   if (isAccountPackageExpiredStatus(account)) return '账户到期'

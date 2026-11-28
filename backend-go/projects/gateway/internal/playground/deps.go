@@ -66,9 +66,11 @@ type CatalogItem struct {
 // v1.3 UI 口径：不展示 tokens 与费用，行不含计价投影字段——ImageCost 端口与
 // cost_usd 落库保留）。
 type KeyModelRow struct {
-	ModelID      string    `json:"modelId"`
-	Kind         ModelKind `json:"kind"`
-	ProviderCode string    `json:"providerCode"`
+	ModelID                string    `json:"modelId"`
+	Kind                   ModelKind `json:"kind"`
+	ProviderCode           string    `json:"providerCode"`
+	ChatCompletions        bool      `json:"-"`
+	StoryboardProviderCode string    `json:"-"`
 }
 
 // KeyModelsPort 列出所选 Key 的演练场模型候选（生产实现 = cmd 层经 runtime
@@ -98,7 +100,9 @@ type Deps struct {
 	// ImageJobs 是图像任务存储后端（设计 §3.4/§5.1）：生产由组合根注入 PG
 	// 实现（NewPGImageJobStore(composed.db)），nil = 图像任务面未接线，端点
 	// 显式降级 503。任务记录行永不删除（§3.8）。
-	ImageJobs ImageJobStore
+	ImageJobs      ImageJobStore
+	VideoWorkbench *PGVideoWorkbenchStore
+	VideoAssets    VideoWorkbenchAssetStore
 	// ImageCost 是图像任务扣费端口（§3.4.2：按目录行本地计算；cmd 层包装
 	// runtime cache 目录 + pricing.BuildCostBreakdown）。nil = 目录无价语义，
 	// cost_usd 恒 null（卡片显示「-」，不虚构金额）。

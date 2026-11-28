@@ -262,6 +262,31 @@ func CapabilityDomainForEndpointMode(mode string) string {
 	}
 }
 
+// CapabilityDomainForEndpointFamily 把请求端点族映射到声明可见性的能力域
+// （账户模型限制设计 §8）：支持项只对账户 capability_domain = 请求域时构成
+// 声明。chat 域承接文本族与不可映射的 interactions/count_tokens/
+// message_token_counting/embed_content；image/embedding/rerank/video/audio
+// 各自承接本域。空串/未知族返回空串，调用方不做域过滤（保持放行）。
+func CapabilityDomainForEndpointFamily(family string) string {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case EndpointFamilyChatCompletions, EndpointFamilyResponses, EndpointFamilyMessages,
+		"generate_content", "stream_generate_content",
+		"interactions", "count_tokens", "message_token_counting", "embed_content":
+		return CapabilityDomainChat
+	case EndpointFamilyImages:
+		return CapabilityDomainImage
+	case EndpointFamilyEmbeddings:
+		return CapabilityDomainEmbedding
+	case EndpointFamilyRerank:
+		return CapabilityDomainRerank
+	case "video_generation":
+		return CapabilityDomainVideo
+	case "tts":
+		return CapabilityDomainAudio
+	}
+	return ""
+}
+
 // RequestCapabilityDomain 返回当前请求形态的六值能力域；空串表示请求形态
 // 无法派生域（未闸门形态，如 /models、空族），消费方必须保持放行、不做域
 // 过滤。派生锚定 RequestSupportedEndpointMode 的请求→mode 结果，与 /v1 入口

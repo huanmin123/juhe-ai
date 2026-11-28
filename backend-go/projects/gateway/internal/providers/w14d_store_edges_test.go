@@ -1,13 +1,15 @@
 // w14d_store_edges_test.go pins the previously uncovered Store-layer branches
 // of the custom-model write domain: closed-DB error forks, the scan error
 // path, the upsert conflict/validation forks, the optimistic-concurrency
-// patch outcomes and the binding summary owner predicates.
+// patch outcomes and the revision 37 delete-guard regression（支持项/映射
+// 引用不阻断 global 模型删除）。
 package providers
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -39,14 +41,11 @@ func TestW14dCustomModelScanError(t *testing.T) {
 func TestW14dCustomModelFindErrors(t *testing.T) {
 	store := w14dClosedStore(t)
 	ctx := context.Background()
-	if _, err := store.findCustomProviderModelByID(ctx, "id", "owner"); err == nil {
+	if _, err := store.findCustomProviderModelByID(ctx, "id"); err == nil {
 		t.Fatal("closed DB find by id must fail")
 	}
-	if _, err := store.findCustomProviderModelByScope(ctx, "gpt", "global", "", "m"); err == nil {
+	if _, err := store.findCustomProviderModelByScope(ctx, "gpt", "m"); err == nil {
 		t.Fatal("closed DB find by scope (global) must fail")
-	}
-	if _, err := store.findCustomProviderModelByScope(ctx, "gpt", "personal", "u1", "m"); err == nil {
-		t.Fatal("closed DB find by scope (personal) must fail")
 	}
 }
 
@@ -62,15 +61,9 @@ func TestW14dUpsertValidationForks(t *testing.T) {
 		err.Error() != "模型 ID 不能为空" {
 		t.Fatalf("model required: %v", err)
 	}
-	// Personal scope without any owner falls back to the actor, then fails.
-	if _, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{ProviderCode: "gpt", Model: "m"}); err == nil ||
-		err.Error() != "个人模型必须归属系统账户" {
-		t.Fatalf("personal owner required: %v", err)
-	}
 	// Closed DB: the existing lookup fails before the capability normalize.
 	if _, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "m", SystemAccountID: "u1",
-	}); err == nil {
+		ProviderCode: "gpt", Model: "m", }); err == nil {
 		t.Fatal("closed DB upsert must fail")
 	}
 }
@@ -82,7 +75,7 @@ func TestW14dUpsertCapabilityNormalizeAfterLookup(t *testing.T) {
 	env := newTestEnv(t)
 	image := "image"
 	if _, err := env.providersDeps.Store.upsertCustomProviderModel(context.Background(), customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "m", SystemAccountID: "u1", Mode: &image,
+		ProviderCode: "gpt", Model: "m", Mode: &image,
 		ServiceTierPrices: map[string]ModelPriceSet{"priority": {InputUsdPer1M: ptrFloat64(1)}},
 	}); err == nil || err.Error() != "只有文本自定义模型支持服务档位价格" {
 		t.Fatalf("image tier prices: %v", err)
@@ -90,7 +83,7 @@ func TestW14dUpsertCapabilityNormalizeAfterLookup(t *testing.T) {
 	// Same for an invalid mode string（video 已随 M2 放开，realtime 仍非法）。
 	weird := "realtime"
 	if _, err := env.providersDeps.Store.upsertCustomProviderModel(context.Background(), customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "m2", SystemAccountID: "u1", Mode: &weird,
+		ProviderCode: "gpt", Model: "m2", Mode: &weird,
 	}); err == nil || err.Error() != "当前只支持文本、图像、音频和视频自定义模型" {
 		t.Fatalf("invalid mode: %v", err)
 	}
@@ -101,8 +94,7 @@ func TestW14dUpsertModelIDImmutabilityAndIDReuse(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	created, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "orig-model", SystemAccountID: "u1",
-	})
+		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "orig-model", })
 	if err != nil {
 		t.Fatalf("seed upsert: %v", err)
 	}
@@ -111,14 +103,12 @@ func TestW14dUpsertModelIDImmutabilityAndIDReuse(t *testing.T) {
 	}
 	// Same id with a different model is rejected verbatim.
 	if _, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "other-model", SystemAccountID: "u1",
-	}); err == nil || err.Error() != "模型 ID 创建后不能修改" {
+		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "other-model", }); err == nil || err.Error() != "模型 ID 创建后不能修改" {
 		t.Fatalf("model immutability: %v", err)
 	}
 	// Unknown explicit id: the id is honored for a fresh insert.
 	fresh, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ID: "custom_model_w14d-2", ProviderCode: "gpt", Model: "fresh-model", SystemAccountID: "u1",
-	})
+		ID: "custom_model_w14d-2", ProviderCode: "gpt", Model: "fresh-model", })
 	if err != nil || fresh.ID != "custom_model_w14d-2" {
 		t.Fatalf("fresh explicit id: %v %s", err, fresh.ID)
 	}
@@ -129,7 +119,7 @@ func TestW14dPatchCustomModelUnitOutcomes(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	current, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "patch-target", SystemAccountID: "u1", InputUsdPer1M: ptrFloat64(1),
+		ProviderCode: "gpt", Model: "patch-target", InputUsdPer1M: ptrFloat64(1),
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
@@ -138,7 +128,7 @@ func TestW14dPatchCustomModelUnitOutcomes(t *testing.T) {
 	// Stale expectedUpdatedAt short-circuits to conflict.
 	outcome, err := store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", Status: "disabled",
-	}, []string{"status"}, "2000-01-01T00:00:00.000Z", "", nil)
+	}, []string{"status"}, "2000-01-01T00:00:00.000Z", nil)
 	if err != nil || outcome.Kind != "conflict" {
 		t.Fatalf("stale patch: %v %+v", err, outcome)
 	}
@@ -146,7 +136,7 @@ func TestW14dPatchCustomModelUnitOutcomes(t *testing.T) {
 	// Equal values collapse to no_op.
 	outcome, err = store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", InputUsdPer1M: ptrFloat64(1),
-	}, []string{"inputUsdPer1M"}, current.UpdatedAt, "", nil)
+	}, []string{"inputUsdPer1M"}, current.UpdatedAt, nil)
 	if err != nil || outcome.Kind != "no_op" {
 		t.Fatalf("no-op patch: %v %+v", err, outcome)
 	}
@@ -154,7 +144,7 @@ func TestW14dPatchCustomModelUnitOutcomes(t *testing.T) {
 	// A real update flips the status and bumps the stamp strictly after now.
 	outcome, err = store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", Status: "disabled",
-	}, []string{"status"}, current.UpdatedAt, "", nil)
+	}, []string{"status"}, current.UpdatedAt, nil)
 	if err != nil || outcome.Kind != "updated" {
 		t.Fatalf("update patch: %v %+v", err, outcome)
 	}
@@ -177,19 +167,19 @@ func TestW14dPatchCustomModelClosedDBForks(t *testing.T) {
 	// BeginTx failure.
 	if _, err := store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", Status: "disabled",
-	}, []string{"status"}, current.UpdatedAt, "", nil); err == nil {
+	}, []string{"status"}, current.UpdatedAt, nil); err == nil {
 		t.Fatal("closed DB patch must fail")
 	}
 	// Capability normalization failure inside the patch assignments.
 	image := "image"
 	if _, err := store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", Mode: &image, SupportedServiceTiers: []string{"priority"},
-	}, []string{"mode", "supportedServiceTiers"}, current.UpdatedAt, "", nil); err == nil ||
+	}, []string{"mode", "supportedServiceTiers"}, current.UpdatedAt, nil); err == nil ||
 		err.Error() != "只有文本自定义模型支持服务等级和思考能力配置" {
 		t.Fatalf("patch normalization: %v", err)
 	}
 	// Delete on the closed DB.
-	if _, err := store.deleteCustomProviderModel(ctx, "m1", "", nil); err == nil {
+	if _, err := store.deleteCustomProviderModel(ctx, "m1", nil); err == nil {
 		t.Fatal("closed DB delete must fail")
 	}
 }
@@ -199,8 +189,7 @@ func TestW14dPatchConflictWhenRowMoved(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	current, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "conflict-target", SystemAccountID: "u1",
-	})
+		ProviderCode: "gpt", Model: "conflict-target", })
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -209,46 +198,35 @@ func TestW14dPatchConflictWhenRowMoved(t *testing.T) {
 	env.exec(t, `UPDATE models SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`, current.ID)
 	outcome, err := store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", Status: "disabled",
-	}, []string{"status"}, current.UpdatedAt, "", nil)
+	}, []string{"status"}, current.UpdatedAt, nil)
 	if err != nil || outcome.Kind != "conflict" {
 		t.Fatalf("row-moved conflict: %v %+v", err, outcome)
 	}
 }
 
-func TestW14dPatchWithCleanupAndOwnerPredicate(t *testing.T) {
+func TestW14dPatchWithCleanup(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	current, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "cleanup-target", SystemAccountID: "u1",
+		ProviderCode: "gpt", Model: "cleanup-target",
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	cleanup := &defaultReferenceCleanupInput{
-		Model:           current.Model,
-		SystemAccountID: "u1",
-		Targets:         []defaultReferenceCleanupTarget{{ProviderCode: "gpt"}},
+		Model:   current.Model,
+		Targets: []defaultReferenceCleanupTarget{{ProviderCode: "gpt"}},
 	}
-	// Owner predicate present: the owner-matched patch succeeds.
+	// Cleanup is a retired-storage no-op; the global patch still applies.
 	outcome, err := store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "u1", Status: "disabled",
-	}, []string{"status"}, current.UpdatedAt, "u1", cleanup)
+	}, []string{"status"}, current.UpdatedAt, cleanup)
 	if err != nil || outcome.Kind != "updated" {
-		t.Fatalf("owned patch with cleanup: %v %+v", err, outcome)
+		t.Fatalf("patch with cleanup: %v %+v", err, outcome)
 	}
 	if len(outcome.ClearedDefaultHealthCheckProviderCodes) != 0 {
 		t.Fatalf("no defaults configured: %v", outcome.ClearedDefaultHealthCheckProviderCodes)
-	}
-
-	// A mismatched owner predicate turns the same patch into a conflict.
-	env.exec(t, `UPDATE models SET status = 'active' WHERE id = ?`, current.ID)
-	current.Status = "active"
-	outcome, err = store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
-		ActorSystemAccountID: "u1", Status: "disabled",
-	}, []string{"status"}, current.UpdatedAt, "other-owner", nil)
-	if err != nil || outcome.Kind != "conflict" {
-		t.Fatalf("owner-mismatch conflict: %v %+v", err, outcome)
 	}
 }
 
@@ -257,48 +235,34 @@ func TestW14dDeleteCustomModelUnit(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	created, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "delete-target", SystemAccountID: "u1",
-	})
+		ProviderCode: "gpt", Model: "delete-target", })
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	// Owner-guarded delete with the cleanup fan-out attached.
-	deleted, err := store.deleteCustomProviderModel(ctx, created.ID, "u1", &defaultReferenceCleanupInput{
+	deleted, err := store.deleteCustomProviderModel(ctx, created.ID, &defaultReferenceCleanupInput{
 		Model:           created.Model,
-		SystemAccountID: "u1",
 		Targets:         []defaultReferenceCleanupTarget{{ProviderCode: "gpt"}},
 	})
 	if err != nil || !deleted {
 		t.Fatalf("owned delete: %v %v", err, deleted)
 	}
 	// Second delete finds nothing.
-	deleted, err = store.deleteCustomProviderModel(ctx, created.ID, "u1", nil)
+	deleted, err = store.deleteCustomProviderModel(ctx, created.ID, nil)
 	if err != nil || deleted {
 		t.Fatalf("repeat delete: %v %v", err, deleted)
 	}
 }
 
-func TestW14dCustomProviderModelBindingsUnit(t *testing.T) {
+// TestW14dDeleteGlobalModelWithBindingsSucceeds 是 revision 37 删除守卫回归
+// （自定义模型与模型映射设计 §11.3）：global 模型即便被支持项/映射引用也照常
+// 删除——绑定计数守卫与旧列悬挂引用清理已随改造删除，支持项/映射行不参与
+// 删除判定也不被级联清理（生产 schema 中支持项经 catalog_model_id ON DELETE
+// SET NULL 解引用；本夹具表无外键，行原样保留即同契约）。
+func TestW14dDeleteGlobalModelWithBindingsSucceeds(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()
 	store := env.providersDeps.Store
-
-	// requiredCustomText forks.
-	if _, err := store.customProviderModelBindings(ctx, " ", "m", "personal", "u1"); err == nil ||
-		err.Error() != "供应商代码不能为空" {
-		t.Fatalf("binding provider required: %v", err)
-	}
-	if _, err := store.customProviderModelBindings(ctx, "gpt", " ", "personal", "u1"); err == nil ||
-		err.Error() != "模型 ID 不能为空" {
-		t.Fatalf("binding model required: %v", err)
-	}
-	if _, err := store.customProviderModelBindings(ctx, "gpt", "m", "personal", " "); err == nil ||
-		err.Error() != "个人模型必须归属系统账户" {
-		t.Fatalf("binding owner required: %v", err)
-	}
-
-	// Seed two accounts with supported-model and mapping bindings（目标关系形状：
-	// account_supported_models (account_id, model_id) + account_entry_mappings）。
 	modelRow, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
 		ProviderCode: "gpt", Model: "bind-model", Scope: catalogScopeGlobal,
 		InputUsdPer1M: ptrFloat64(1), ActorSystemAccountID: "sys_admin",
@@ -312,36 +276,32 @@ func TestW14dCustomProviderModelBindingsUnit(t *testing.T) {
 	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, target_model_id) VALUES
 		('w14d-map-1', 'w14d-acc-1', 'bind-model', NULL)`)
 
-	summary, err := store.customProviderModelBindings(ctx, "gpt", "bind-model", "global", "")
-	if err != nil {
-		t.Fatalf("global bindings: %v", err)
+	// 管理员 HTTP 删除路径：无绑定守卫，200 且 deleted=true。
+	env.login(t, "root", "root-pass", "super_admin")
+	code, body := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/"+modelRow.ID, "")
+	if code != http.StatusOK {
+		t.Fatalf("delete with bindings must succeed (200), got %d: %v", code, body)
 	}
-	if summary.SupportedModelAccountCount != 2 || summary.MappingSourceAccountCount != 1 ||
-		summary.MappingUpstreamAccountCount != 0 || summary.TotalAccountCount != 2 {
-		t.Fatalf("global summary: %+v", summary)
+	if dataMap(t, body)["deleted"] != true {
+		t.Fatalf("deleted flag must be true: %v", body)
 	}
-
-	// The personal scope filters by the owner predicate（行与账户同迁 personal/u1）。
-	env.exec(t, `UPDATE accounts SET system_account_id = 'u1' WHERE id = 'w14d-acc-1'`)
-	env.exec(t, `UPDATE models SET scope = 'personal', system_account_id = 'u1' WHERE id = ?`, modelRow.ID)
-	summary, err = store.customProviderModelBindings(ctx, "gpt", "bind-model", "personal", "u1")
-	if err != nil {
-		t.Fatalf("personal bindings: %v", err)
+	// models 行已删；支持项/映射/账户行不被级联清理。
+	var modelCount int
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM models WHERE id = ?`, modelRow.ID).Scan(&modelCount); err != nil {
+		t.Fatalf("read models: %v", err)
 	}
-	if summary.SupportedModelAccountCount != 1 || summary.TotalAccountCount != 1 {
-		t.Fatalf("personal summary: %+v", summary)
+	if modelCount != 0 {
+		t.Fatalf("model row must be deleted, got %d", modelCount)
 	}
-
-	// Closed DB error fork.
-	if _, err := w14dClosedStore(t).customProviderModelBindings(ctx, "gpt", "m", "global", ""); err == nil {
-		t.Fatal("closed DB bindings must fail")
+	var supportCount, mappingCount int
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM account_supported_models WHERE model_id = ?`, modelRow.ID).Scan(&supportCount); err != nil {
+		t.Fatalf("read supports: %v", err)
 	}
-}
-
-func TestW14dCountDistinctBoundAccountsError(t *testing.T) {
-	store := w14dClosedStore(t)
-	if _, err := store.countDistinctBoundAccounts(context.Background(), "SELECT 1 AS account_id", nil); err == nil {
-		t.Fatal("closed DB count must fail")
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM account_entry_mappings WHERE id = 'w14d-map-1'`).Scan(&mappingCount); err != nil {
+		t.Fatalf("read mappings: %v", err)
+	}
+	if supportCount != 2 || mappingCount != 1 {
+		t.Fatalf("support/mapping rows must survive the delete: supports=%d mappings=%d", supportCount, mappingCount)
 	}
 }
 
@@ -351,20 +311,20 @@ func TestW14dDefaultReferenceCleanupTargetsUnit(t *testing.T) {
 	store := env.providersDeps.Store
 
 	// Empty provider code short-circuits to no targets.
-	input, err := store.defaultReferenceCleanupTargets(ctx, "", "u1", "m", false)
+	input, err := store.defaultReferenceCleanupTargets(ctx, "", "m", false)
 	if err != nil || len(input.Targets) != 0 {
 		t.Fatalf("empty code targets: %v %v", err, input)
 	}
 	// The hybrid code fans to itself only.
-	input, err = store.defaultReferenceCleanupTargets(ctx, "hybrid", "", "m", true)
+	input, err = store.defaultReferenceCleanupTargets(ctx, "hybrid", "m", true)
 	if err != nil || len(input.Targets) != 1 || input.Targets[0].ProviderCode != "hybrid" {
 		t.Fatalf("hybrid targets: %v %v", err, input)
 	}
-	if !input.ClearSystemDefault || input.SystemAccountID != "" || input.Model != "m" {
+	if !input.ClearSystemDefault || input.Model != "m" {
 		t.Fatalf("cleanup input fields: %+v", input)
 	}
 	// Unknown definition still resolves to itself.
-	input, err = store.defaultReferenceCleanupTargets(ctx, "w14d-unknown", "u1", "m", false)
+	input, err = store.defaultReferenceCleanupTargets(ctx, "w14d-unknown", "m", false)
 	if err != nil || len(input.Targets) != 1 || input.Targets[0].ProviderCode != "w14d-unknown" {
 		t.Fatalf("unknown definition targets: %v %v", err, input)
 	}
@@ -424,8 +384,7 @@ func TestW14dPatchAssignmentsUnit(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	current, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "assign-target", SystemAccountID: "u1",
-		ContextWindowTokens: ptrInt64(1000),
+		ProviderCode: "gpt", Model: "assign-target", ContextWindowTokens: ptrInt64(1000),
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)

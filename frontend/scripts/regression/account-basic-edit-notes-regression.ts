@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 
 import { defaultAccountForm } from '../../src/views/accounts/accountFormDefaults'
-import { FALLBACK_PROVIDERS } from '../../src/views/accounts/accountOptions'
+import { testProviderDefinitions } from '../../src/views/accounts/__testkit__/providerFixtures'
 import {
   buildAccountBasicEditSnapshot,
   buildAccountBasicUpdatePatch
 } from '../../src/views/accounts/accountEditPatch'
 
-const baselineForm = defaultAccountForm('gpt', 'api_key', FALLBACK_PROVIDERS)
+const baselineForm = defaultAccountForm('gpt', 'api_key', testProviderDefinitions())
 baselineForm.name = '账户说明 PATCH 回归'
 baselineForm.notes = '原说明'
 

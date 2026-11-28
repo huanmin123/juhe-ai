@@ -198,8 +198,9 @@ func TestChainAccountsSelectorModelRankWindow(t *testing.T) {
 		t.Fatalf("encrypt: %v", err)
 	}
 	// Mapped account: serves gpt-test through an enabled mapping. B4 第一批
-	// 目标形态：映射行走 account_entry_mappings（target 经 models 外键解析），
-	// 账户带 enabled 连接行以通过 secret 单连接事实源水合。
+	// 目标形态：映射行走 account_entry_mappings（target_supported_model_id 复合
+	// 外键锁定同一账户的支持项，装载器 JOIN account_supported_models 取
+	// upstream_model），账户带 enabled 连接行以通过 secret 单连接事实源水合。
 	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_mapped', ?, 'openai', 'v1', '映射账户', 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
@@ -207,8 +208,10 @@ func TestChainAccountsSelectorModelRankWindow(t *testing.T) {
 	seed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_acc_mapped', 'acc_mapped', 'gpt_openai_v1', 'openai_v1', 'https://mapped.example.invalid/v1', 1, ?, ?)`, now, now)
 	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_mapped' WHERE id = 'acc_mapped'`)
-	seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_endpoint_family, target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-		VALUES ('entmap_acc_mapped_gpt-pro', 'acc_mapped', 'gpt-pro', 'chat_completions', 'conn_acc_mapped', 'mdl_gpt-test', 'chat_completions', 1, ?, ?)`, now, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES ('acc_mapped', 'asm_acc_mapped_gpt-test', 'gpt-test', 'exact', ?)`, now)
+	seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+		VALUES ('entmap_acc_mapped_gpt-pro', 'acc_mapped', 'gpt-pro', 'exact', 'chat_completions', 'conn_acc_mapped', 'asm_acc_mapped_gpt-test', 'chat_completions', 1, ?, ?)`, now, now)
 
 	result, err := fixture.selector.ListOpenAIAccountsForGroupResult(context.Background(), fixture.groupID, fixture.systemAccount,
 		gatewayruntimecache.OpenAIAccountsForGroupOptions{RequestedModel: "gpt-pro", RequestedEndpointFamily: "chat_completions"})

@@ -1,6 +1,6 @@
 // 存量迁移执行面：只读扫描 → 内存规划 → （正式执行）单事务条件写入 → 只读
 // 后检核验。分类规则全部在 classify.go 纯函数内；本文件只负责行投影、凭据
-// 信封解封/再封（JUHE_AI_SECRET，先例 legacybusinessimport decodeCredit）与
+// 信封解封/再封（JUHE_AI_SECRET，同历史 legacy import decodeCredit 先例）与
 // DB 写入纪律：
 //   - dry-run（Plan）全程零 DB 写入；manifest 是唯一产物（CLI 落盘）；
 //   - 正式执行（Apply）要求 CLI 层三确认门禁（gateway/jobs 停写 + 备份确认），

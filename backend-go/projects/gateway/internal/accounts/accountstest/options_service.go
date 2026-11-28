@@ -207,7 +207,14 @@ func (s *Service) FindManualTestContextRow(ctx context.Context, accountID string
 		COALESCE(source_accounts.protocol_version, accounts.protocol_version),
 		COALESCE(source_accounts.type, accounts.type),
 		'' /* client_compatibility 列已退役（设计 §9.11）：显示值按 vendor/type 派生 */,
-		COALESCE(source_accounts.health_check_model, accounts.health_check_model),
+		-- 检查模型是支持项引用（自定义模型与模型映射设计 §5.4）：名字经支持项
+		-- JOIN 反解；授权实例跟随来源账户（引用取来源列，COALESCE 臂保留）。
+		COALESCE(
+			(SELECT check_model.upstream_model
+				FROM ` + s.store.Table("account_supported_models") + ` check_model
+				WHERE check_model.account_id = COALESCE(source_accounts.id, accounts.id)
+					AND check_model.id = COALESCE(source_accounts.health_check_supported_model_id, accounts.health_check_supported_model_id)),
+			''),
 		COALESCE(source_accounts.health_check_endpoint_mode, accounts.health_check_endpoint_mode),
 		COALESCE(source_accounts.capability_domain, accounts.capability_domain, 'chat')` +
 		endpointModesColumn + credentialsColumn + `
@@ -392,16 +399,17 @@ func SupportedEndpointModesFromCredentials(credentials accountscore.Credentials)
 // write-path projection
 // （原根包私有方法 loadTestAccountModelMappings，根包测试经由 Store 转发访问）.
 func (s *Service) LoadTestAccountModelMappings(ctx context.Context, q accountscore.Queryer, accountID, model string) ([]accountscore.ModelMapping, error) {
-	// account_entry_mappings 目标形态（B4 W2，设计 §5.1）：upstream 名经
-	// target_model_id JOIN models.upstream_model 解析；连接只携带账户内自然键
-	// preset code（§8）。
-	query := `SELECT account_entry_mappings.source_model, account_entry_mappings.source_endpoint_family,
-			models.upstream_model, account_entry_mappings.target_endpoint_family, account_entry_mappings.enabled,
-			account_connections.connection_preset_code
+	// account_entry_mappings v27 形态（自定义模型与模型映射设计 §6）：target
+	// 名经 target_supported_model_id JOIN 支持项反解；目标连接是账户唯一启用
+	// 连接，不再投影。旧 Upstream* 字段镜像同一值（过渡期消费者）。
+	query := `SELECT account_entry_mappings.source_model, account_entry_mappings.source_match_mode,
+			account_entry_mappings.source_endpoint_family,
+			account_supported_models.upstream_model, account_entry_mappings.target_endpoint_family,
+			account_entry_mappings.enabled
 		FROM ` + s.store.Table("account_entry_mappings") + ` account_entry_mappings
-		INNER JOIN ` + s.store.Table("models") + ` models ON models.id = account_entry_mappings.target_model_id
-		INNER JOIN ` + s.store.Table("account_connections") + ` account_connections
-			ON account_connections.id = account_entry_mappings.target_connection_id
+		INNER JOIN ` + s.store.Table("account_supported_models") + ` account_supported_models
+			ON account_supported_models.account_id = account_entry_mappings.account_id
+			AND account_supported_models.id = account_entry_mappings.target_supported_model_id
 		WHERE account_entry_mappings.account_id = ?`
 	args := []any{accountID}
 	if model != "" {
@@ -418,10 +426,15 @@ func (s *Service) LoadTestAccountModelMappings(ctx context.Context, q accountsco
 	for rows.Next() {
 		var mapping accountscore.ModelMapping
 		var enabled sql.NullInt64
-		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceEndpointFamily,
-			&mapping.UpstreamModel, &mapping.UpstreamEndpointFamily, &enabled, &mapping.TargetConnectionPresetCode); err != nil {
+		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.TargetSupportedModel, &mapping.TargetEndpointFamily, &enabled); err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(mapping.SourceMatchMode) == "" {
+			mapping.SourceMatchMode = accountscore.SupportMatchModeExact
+		}
+		mapping.UpstreamModel = mapping.TargetSupportedModel
+		mapping.UpstreamEndpointFamily = mapping.TargetEndpointFamily
 		if enabled.Valid {
 			value := enabled.Int64 == 1
 			mapping.Enabled = &value
@@ -671,9 +684,8 @@ func ResolveTestAccountModelMapping(source ManualTestModeSource, model, sourceFa
 
 // Catalog scope tokens（原根包私有常量，子域化导出）.
 const (
-	CatalogScopeBuiltIn  = "built_in"
-	CatalogScopeGlobal   = "global"
-	CatalogScopePersonal = "personal"
+	CatalogScopeBuiltIn = "built_in"
+	CatalogScopeGlobal  = "global"
 )
 
 // TestOptionRow mirrors ProviderModelOptionRow (the projection the options
@@ -807,22 +819,16 @@ func (s *Service) loadBuiltInTestCatalogRows(ctx context.Context, providerCodes 
 	return scanTestOptionRows(rows, CatalogScopeBuiltIn)
 }
 
-// loadCustomTestCatalogRows 是 global/personal 臂的唯一数据源：owner 归属
-// 谓词与 providers.listCustomModelRows 同口径，禁止跨用户 personal 同名行
-// 遮蔽；custom 臂无 catalog_visible 过滤（沿旧 custom_provider_models 语义）。
-func (s *Service) loadCustomTestCatalogRows(ctx context.Context, providerCodes []string, ownerSystemAccountID, exactModel string, order testCatalogOrder, query ManualTestOptionsQuery) ([]TestOptionRow, error) {
+// loadCustomTestCatalogRows 是 custom 臂（scope='global'）的唯一数据源：
+// personal 目录退役后不再读取 models.system_account_id；custom 臂无
+// catalog_visible 过滤（沿旧 custom_provider_models 语义）。
+func (s *Service) loadCustomTestCatalogRows(ctx context.Context, providerCodes []string, exactModel string, order testCatalogOrder, query ManualTestOptionsQuery) ([]TestOptionRow, error) {
 	codes := NormalizeTestProviderCodeList(providerCodes)
 	if len(codes) == 0 {
 		return []TestOptionRow{}, nil
 	}
-	clauses := []string{"vendor_code IN (" + accountscore.Placeholders(len(codes)) + ")"}
+	clauses := []string{"vendor_code IN (" + accountscore.Placeholders(len(codes)) + ")", "scope = 'global'"}
 	args := append([]any{}, accountscore.AnySlice(codes)...)
-	if owner := strings.TrimSpace(ownerSystemAccountID); owner != "" {
-		clauses = append(clauses, "((scope = 'global' AND system_account_id IS NULL) OR (scope = 'personal' AND system_account_id = ?))")
-		args = append(args, owner)
-	} else {
-		clauses = append(clauses, "scope = 'global' AND system_account_id IS NULL")
-	}
 	if trimmed := strings.TrimSpace(exactModel); trimmed != "" {
 		clauses = append(clauses, "public_model = ?")
 		args = append(args, trimmed)
@@ -850,13 +856,13 @@ func (s *Service) loadCustomTestCatalogRows(ctx context.Context, providerCodes [
 }
 
 // loadTestCatalogRows 是人工测试目录的单一 entry：列表选项与单模型能力解析
-// 共用同一组 owner-scoped loader，先 builtin 后 custom（保持旧 append 顺序）。
-func (s *Service) loadTestCatalogRows(ctx context.Context, builtInCodes, sourceCodes []string, ownerSystemAccountID, exactModel string, order testCatalogOrder, query ManualTestOptionsQuery) ([]TestOptionRow, error) {
+// 共用同一组 loader，先 builtin 后 custom（custom 恒为 scope='global'）。
+func (s *Service) loadTestCatalogRows(ctx context.Context, builtInCodes, sourceCodes []string, exactModel string, order testCatalogOrder, query ManualTestOptionsQuery) ([]TestOptionRow, error) {
 	builtIn, err := s.loadBuiltInTestCatalogRows(ctx, builtInCodes, exactModel, order, query)
 	if err != nil {
 		return nil, err
 	}
-	custom, err := s.loadCustomTestCatalogRows(ctx, sourceCodes, ownerSystemAccountID, exactModel, order, query)
+	custom, err := s.loadCustomTestCatalogRows(ctx, sourceCodes, exactModel, order, query)
 	if err != nil {
 		return nil, err
 	}
@@ -872,9 +878,9 @@ func (s *Service) ListBuiltInTestCatalogOptions(ctx context.Context, providerCod
 
 // ListCustomTestCatalogOptions mirrors listCustomProviderModelOptionsAsync
 // （原根包私有方法 listCustomTestCatalogOptions，根包测试经由 Store 转发访问）.
-// options 模式薄包装，owner 归属谓词由 loadCustomTestCatalogRows 统一承载。
-func (s *Service) ListCustomTestCatalogOptions(ctx context.Context, providerCodes []string, systemAccountID string, query ManualTestOptionsQuery) ([]TestOptionRow, error) {
-	return s.loadCustomTestCatalogRows(ctx, providerCodes, systemAccountID, "", testCatalogOrderOptions, query)
+// options 模式薄包装，custom 行恒为 scope='global'。
+func (s *Service) ListCustomTestCatalogOptions(ctx context.Context, providerCodes []string, query ManualTestOptionsQuery) ([]TestOptionRow, error) {
+	return s.loadCustomTestCatalogRows(ctx, providerCodes, "", testCatalogOrderOptions, query)
 }
 
 // the (selectedIds OR keyword LIKE) clause is pushed only when a keyword is
@@ -945,7 +951,7 @@ func scanTestOptionRows(rows *sql.Rows, fixedScope string) ([]TestOptionRow, err
 // (protocolsOnly projection: model + mode + supported protocols; the winner
 // of the scope-priority merge ordered by the test-catalog comparator)
 // （原根包私有方法 findTestCatalogItem，根包测试经由 Store 转发访问）.
-func (s *Service) FindTestCatalogItem(ctx context.Context, providerCode, systemAccountID, model string) (*TestCatalogItem, error) {
+func (s *Service) FindTestCatalogItem(ctx context.Context, providerCode, model string) (*TestCatalogItem, error) {
 	trimmed := strings.TrimSpace(model)
 	if trimmed == "" {
 		return nil, nil
@@ -957,7 +963,7 @@ func (s *Service) FindTestCatalogItem(ctx context.Context, providerCode, systemA
 	if len(sourceCodes) == 0 {
 		return nil, nil
 	}
-	rows, err := s.loadTestCatalogRows(ctx, sourceCodes, sourceCodes, systemAccountID, trimmed, testCatalogOrderExact, ManualTestOptionsQuery{})
+	rows, err := s.loadTestCatalogRows(ctx, sourceCodes, sourceCodes, trimmed, testCatalogOrderExact, ManualTestOptionsQuery{})
 	if err != nil {
 		return nil, err
 	}
@@ -991,10 +997,7 @@ func (s *Service) FindTestCatalogItem(ctx context.Context, providerCode, systemA
 // TestCatalogScopePriority mirrors the scope priority of the merge
 // （原根包私有函数，根包测试经由转发访问）.
 func TestCatalogScopePriority(scope string) int {
-	switch scope {
-	case CatalogScopePersonal:
-		return 3
-	case CatalogScopeGlobal:
+	if scope == CatalogScopeGlobal {
 		return 2
 	}
 	return 1
@@ -1043,7 +1046,7 @@ func (s *Service) AccountManualTestOptionsWithTotal(ctx context.Context, account
 	// 目录来源恒为账户 vendor 的 builtin 目录：generic_http 账户的
 	// account_supported_models 回落来源已随通用连接器退场删除（供应商与上游
 	// 协议面重构设计 §3/§4）。vendor 缺失的历史账户得到空候选。
-	catalogRows, err := s.loadTestCatalogRows(ctx, sourceCodes, sourceCodes, systemAccountID, "", testCatalogOrderOptions, optionQuery)
+	catalogRows, err := s.loadTestCatalogRows(ctx, sourceCodes, sourceCodes, "", testCatalogOrderOptions, optionQuery)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1062,7 +1065,7 @@ func (s *Service) AccountManualTestOptionsWithTotal(ctx context.Context, account
 			Model:                 option.Model,
 			Mode:                  option.Mode,
 			SupportedAPIProtocols: option.Protocols,
-		}, systemAccountID, cache)
+		}, cache)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1182,10 +1185,7 @@ func MergeTestOptionRowsWithTotal(rows []TestOptionRow, query ManualTestOptionsQ
 // OptionScopePriorityValue mirrors the option scope priority
 // （原根包私有函数，根包测试经由转发访问）.
 func OptionScopePriorityValue(scope string) int {
-	switch scope {
-	case CatalogScopePersonal:
-		return 3
-	case CatalogScopeGlobal:
+	if scope == CatalogScopeGlobal {
 		return 2
 	}
 	return 1
@@ -1228,7 +1228,7 @@ func (s *Service) AccountManualTestModelCapabilities(ctx context.Context, accoun
 	if systemAccountID == "" {
 		return nil, &accountscore.ValidationError{Message: "账户归属数据异常，无法读取测试模型"}
 	}
-	item, err := s.FindTestCatalogItem(ctx, account.ProviderCode, systemAccountID, model)
+	item, err := s.FindTestCatalogItem(ctx, account.ProviderCode, model)
 	if err != nil {
 		return nil, err
 	}
@@ -1236,7 +1236,7 @@ func (s *Service) AccountManualTestModelCapabilities(ctx context.Context, accoun
 	if item == nil || !IsAccountManualTestModel(*item, source) {
 		return nil, &accountscore.ValidationError{Message: fmt.Sprintf("模型不在当前账户供应商可用目录中：%s", model)}
 	}
-	modes, err := s.manualTestEndpointModesForTargetModel(ctx, source, *item, systemAccountID, map[string]*TestCatalogItem{})
+	modes, err := s.manualTestEndpointModesForTargetModel(ctx, source, *item, map[string]*TestCatalogItem{})
 	if err != nil {
 		return nil, err
 	}
@@ -1272,7 +1272,7 @@ func (s *Service) ResolveAccountManualTestSelection(ctx context.Context, account
 
 // manualTestEndpointModesForTargetModel mirrors
 // accountManualTestEndpointModesForTargetModelAsync.
-func (s *Service) manualTestEndpointModesForTargetModel(ctx context.Context, source ManualTestModeSource, item TestCatalogItem, systemAccountID string, cache map[string]*TestCatalogItem) ([]string, error) {
+func (s *Service) manualTestEndpointModesForTargetModel(ctx context.Context, source ManualTestModeSource, item TestCatalogItem, cache map[string]*TestCatalogItem) ([]string, error) {
 	out := []string{}
 	// v8-C 对话协议面排除：图像/视频目录行（mode ∈ {image_generation, video}）
 	// 不参与 chat_completions/responses/messages/generate_content 族（含
@@ -1301,7 +1301,7 @@ func (s *Service) manualTestEndpointModesForTargetModel(ctx context.Context, sou
 			}
 			upstream := cache[mapping.UpstreamModel]
 			if upstream == nil {
-				loaded, err := s.FindTestCatalogItem(ctx, source.ProviderCode, systemAccountID, mapping.UpstreamModel)
+				loaded, err := s.FindTestCatalogItem(ctx, source.ProviderCode, mapping.UpstreamModel)
 				if err != nil {
 					return nil, err
 				}

@@ -95,6 +95,9 @@ func TestWBBuildRequestComparisonCompatibilityMatrix(t *testing.T) {
 		}
 	}
 	source := mustSource(t, db)
+	// v27：本矩阵只钉对比账户作用域约束，先给 acct-a 补 exact 锚点让模型
+	// 声明通过（未声明 fail closed 由 resolver 定向测试负责）。
+	seedMappingSupported(t, db, "acct-a", "gpt-5.6-sol")
 	// 同账户不允许对比。
 	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-a", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "acct-a"}); err == nil || !strings.Contains(err.Error(), "distinct account") {
 		t.Fatalf("同账户对比必须拒绝: err=%v", err)
@@ -188,16 +191,18 @@ func TestWBStoreProjectOutcomeItemDriftConflicts(t *testing.T) {
 	}
 }
 
-// 空恢复模型 + 空健康模型的恢复任务必须被跳过而不是生成坏任务。
+// 空恢复模型 + 空健康检查支持项（v27：无 health_check_supported_model_id
+// 指向的 exact 支持项）的恢复任务必须被跳过而不是生成坏任务。
 func TestWBBusinessSchedulerSkipsBlankRecoveryModel(t *testing.T) {
 	db := wbOpenPGDB(t, []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,vendor_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,health_check_model TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,vendor_code TEXT,config_revision INTEGER,dispatch_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
+		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT)`,
 		`CREATE TABLE model_quality_schedules (id TEXT PRIMARY KEY,revision INTEGER,system_account_id TEXT,account_id TEXT,model TEXT,interval_minutes INTEGER,profile TEXT,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,enabled INTEGER,next_run_at TEXT,lease_owner TEXT,lease_until TEXT,last_run_id TEXT,last_run_at TEXT,last_run_status TEXT,updated_at TEXT,custom_question_ids TEXT)`,
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
 		`CREATE TABLE account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`,
 	})
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := db.Exec(`INSERT INTO accounts (id,vendor_code,config_revision,dispatch_revision,deleted_at,authorization_instance_authorization_id,status,health_check_model) VALUES ('acct','gpt',4,1,NULL,NULL,'quality_isolated','')`); err != nil {
+	if _, err := db.Exec(`INSERT INTO accounts (id,vendor_code,config_revision,dispatch_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,1,NULL,NULL,'quality_isolated','')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO account_quality_enforcements VALUES ('acct','sys','enf',2,'active','quality_isolate','',8,7,'sch','full',71,15,?,NULL,NULL,'','schedule')`, now.Add(-time.Minute).Format(time.RFC3339Nano)); err != nil {

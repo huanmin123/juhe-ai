@@ -389,9 +389,8 @@ func (d *Deps) modelCatalogRefresh(selfOnly bool) http.HandlerFunc {
 			return
 		}
 		result, err := refresher.RefreshDraftModelCatalog(r.Context(), ModelCatalogDiscoveryInput{
-			OwnerSystemAccountID: draft.ownerID,
-			ProviderCode:         draft.providerCode,
-			ProviderProfileID:    draft.providerProfile.id,
+			ProviderCode:      draft.providerCode,
+			ProviderProfileID: draft.providerProfile.id,
 			ProtocolCode:         draft.providerProfile.protocolCode,
 			AccountType:          textString(accountInput["type"]),
 			Credentials:          draft.credentials,

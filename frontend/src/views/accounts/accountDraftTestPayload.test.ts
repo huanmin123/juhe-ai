@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AccountEditBasicDetail } from '@/types/domain'
-import { FALLBACK_PROVIDERS } from './accountOptions'
+import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import { defaultAccountForm } from './accountFormDefaults'
 import type { AccountFormModel } from './accountFormTypes'
 import {
   buildAccountDraftTestPayload,
   validateAccountDraftTestForm
 } from './accountDraftTestPayload'
+
+const providers = testProviderDefinitions()
 
 function editDetail(credentials: Record<string, unknown>, type: 'api_key' | 'oauth'): AccountEditBasicDetail {
   return {
@@ -28,7 +30,7 @@ function editDetail(credentials: Record<string, unknown>, type: 'api_key' | 'oau
     superPriorityEnabled: false,
     fallbackEnabled: false,
     clientCompatibility: 'openai_standard',
-    supportedModels: ['gpt-5.6-sol'],
+    supportedModels: [{ model: 'gpt-5.6-sol', matchMode: 'exact' }],
     tags: [],
     healthCheckModel: 'gpt-5.6-sol',
     healthCheckEndpointMode: 'chat_json'
@@ -36,11 +38,11 @@ function editDetail(credentials: Record<string, unknown>, type: 'api_key' | 'oau
 }
 
 function apiKeyDraftForm(apiKeys: string[]): AccountFormModel {
-  const form = defaultAccountForm('gpt', 'api_key', FALLBACK_PROVIDERS)
+  const form = defaultAccountForm('gpt', 'api_key', providers)
   form.name = '草稿测试账户'
   form.groupId = 'grp-1'
   form.baseUrl = 'https://api.openai.com/v1'
-  form.supportedModels = ['gpt-5.6-sol']
+  form.supportedModels = [{ model: 'gpt-5.6-sol', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.6-sol'
   form.apiKeys = [...apiKeys]
   form.apiKey = apiKeys[0] ?? ''
@@ -48,11 +50,11 @@ function apiKeyDraftForm(apiKeys: string[]): AccountFormModel {
 }
 
 function oauthDraftForm(tokens: { accessToken?: string; refreshToken?: string } = {}): AccountFormModel {
-  const form = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS)
+  const form = defaultAccountForm('gpt', 'oauth', providers)
   form.name = '草稿测试账户'
   form.groupId = 'grp-1'
   form.baseUrl = 'https://chatgpt.com/backend-api/codex'
-  form.supportedModels = ['gpt-5.6-sol']
+  form.supportedModels = [{ model: 'gpt-5.6-sol', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.6-sol'
   form.accessToken = tokens.accessToken ?? ''
   form.refreshToken = tokens.refreshToken ?? ''
@@ -68,7 +70,7 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
       errorPolicyRules: [],
       responseInspectionRules: [],
       form: apiKeyDraftForm(['']),
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })
     expect(payload.credentials.api_key).toBe('sk-real-single')
   })
@@ -81,7 +83,7 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
       errorPolicyRules: [],
       responseInspectionRules: [],
       form: apiKeyDraftForm(['sk-stored']),
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })
     expect(payload.credentials.api_key).toBe('sk-stored')
     expect(payload.credentials.base_url).toBe('https://api.openai.com/v1')
@@ -95,7 +97,7 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
       errorPolicyRules: [],
       responseInspectionRules: [],
       form: oauthDraftForm(),
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })
     expect(payload.credentials.access_token).toBe('at-real')
     expect(payload.credentials.refresh_token).toBe('rt-real')
@@ -109,7 +111,7 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
       errorPolicyRules: [],
       responseInspectionRules: [],
       form: oauthDraftForm({ accessToken: 'at-typed' }),
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })
     expect(payload.credentials.access_token).toBe('at-typed')
   })
@@ -164,7 +166,7 @@ describe('validateAccountDraftTestForm OAuth 测试凭据', () => {
       responseInspectionRules: [],
       form: oauthDraftForm(),
       hasAuthSession: false,
-      providers: FALLBACK_PROVIDERS
+      providers: providers
     })
     expect(message).toBeUndefined()
   })

@@ -5,12 +5,14 @@ import { api } from '@/api/client'
 import { message } from '@/lib/antd'
 import { defaultAccountForm } from './accountFormDefaults'
 import type { AccountFormModel } from './accountFormTypes'
-import { FALLBACK_PROVIDERS } from './accountOptions'
+import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import {
   accountCreatedSuccessText,
   managedOAuthCreatedAccountText,
   useAccountEditSaveFlow
 } from './useAccountEditSaveFlow'
+
+const providers = testProviderDefinitions()
 
 vi.mock('@/lib/antd', () => ({
   message: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }
@@ -39,7 +41,7 @@ describe('managedOAuthCreatedAccountText（方案 B：创建成功转编辑）',
 function mountedOAuthCreateFlow(capabilityDomain: AccountFormModel['capabilityDomain']) {
   const reopenCreatedAccountForEdit = vi.fn(async () => {})
   const loadData = vi.fn(async () => {})
-  const form = reactive(defaultAccountForm('gemini', 'google_oauth', FALLBACK_PROVIDERS))
+  const form = reactive(defaultAccountForm('gemini', 'google_oauth', providers))
   form.capabilityDomain = capabilityDomain
   form.oauthType = 'code_assist'
   form.groupId = 'group-oauth-create'
@@ -47,7 +49,7 @@ function mountedOAuthCreateFlow(capabilityDomain: AccountFormModel['capabilityDo
   form.baseUrl = 'https://generativelanguage.googleapis.com/v1beta'
   form.proxyProfileId = 'proxy-oauth-create'
   form.callbackUrl = 'fake-auth-code'
-  form.supportedModels = ['gemini-2.5-pro']
+  form.supportedModels = [{ model: 'gemini-2.5-pro', matchMode: 'exact' }]
   form.healthCheckModel = 'gemini-2.5-pro'
   form.supportedEndpointModes = ['generate_content_json', 'generate_content_sse']
   form.healthCheckEndpointMode = 'generate_content_sse'
@@ -72,11 +74,9 @@ function mountedOAuthCreateFlow(capabilityDomain: AccountFormModel['capabilityDo
     isManagementView: computed(() => false),
     loadData,
     refreshAccountMutationRows: vi.fn(async () => {}),
-    mappingSourceModelOptions: ref([]),
-    mappingSourceModelOptionsReady: ref(true),
     providerModelOptions: ref([]),
     modalOpen,
-    providers: ref(FALLBACK_PROVIDERS),
+    providers: ref(providers),
     reopenCreatedAccountForEdit
   })
   ctx.authResult.value = { authUrl: 'https://auth.example', sessionId: 'session-1' }

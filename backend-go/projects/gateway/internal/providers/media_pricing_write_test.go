@@ -253,8 +253,8 @@ func TestBuiltInMediaPricingAllowsUnknownProjectedMode(t *testing.T) {
 
 func TestCustomModelMediaPricingPriceKeys(t *testing.T) {
 	parsed := &customModelParsedInput{present: map[string]bool{"mediaPricing": true}}
-	if !parsed.hasPriceKeys() || parsed.hasLegacyPriceKeys() {
-		t.Fatal("mediaPricing price-key classification drifted")
+	if parsed.hasLegacyPriceKeys() {
+		t.Fatal("mediaPricing must not classify as a legacy price key")
 	}
 	if parsed.hasMediaPricingConflict() {
 		t.Fatal("mediaPricing alone is not a dual-field conflict")

@@ -3,6 +3,7 @@ package gatewayrouting
 import (
 	"fmt"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 )
 
@@ -45,11 +46,13 @@ type GatewayModelAccountFilterResult struct {
 }
 
 // FilterAccountsByRequestedModel mirrors filterGatewayAccountsByRequestedModel
-// (dispatch/model-filter.ts): direct supported-model matches first, then
-// account model-mapping matches whose upstream model is itself supported.
-// The mapping resolution rules come from
-// gatewayopenai.ResolveAccountModelMapping (Node
-// resolveOpenAIAccountModelMapping) so both layers share one source of truth.
+// (dispatch/model-filter.ts)。模型判定唯一走 §6.4 账户内解析
+// （gatewayopenai.ResolveAccountModel → accountmodel.Resolve）：exact 支持项
+// 直连、启用 exact 映射、最长前缀（支持项/映射源同场）全部 rank 0；解析产物
+// 的映射目标经 account_entry_mappings 复合外键锁定本账户支持项，旧
+// 「映射产出 ∈ 支持集」守卫成为结构事实，不再单独判定。无 exact 支持项
+//（§5.3 exact 锚点缺失，含只有 prefix 通配的纯通配集合）属数据异常，按
+// invalidModelConstraint 记数、不产出候选（§8）。
 func FilterAccountsByRequestedModel(accounts []UpstreamAccount, requestedModel string, sourceEndpointFamily string) GatewayModelAccountFilterResult {
 	model := trimModel(requestedModel)
 	var skippedCount, limitedAccountCount, invalidModelConstraintCount int
@@ -61,34 +64,32 @@ func FilterAccountsByRequestedModel(accounts []UpstreamAccount, requestedModel s
 	filtered := make([]UpstreamAccount, 0, len(accounts))
 
 	for _, account := range accounts {
-		supportedModels := account.SupportedModels
-		if len(supportedModels) == 0 {
+		// §5.3/§8：账户最终支持项必须非空且至少含一个 exact 锚点——无 exact
+		// 支持项（含只有 prefix 通配的纯通配集合）属数据异常，不产出候选，
+		// 按 invalidModelConstraint 记数，不按「接受任意模型」处理。
+		if len(account.SupportedModels) == 0 {
 			invalidModelConstraintCount++
 			skippedCount++
 			rankByAccountID[account.ID] = gatewayAccountModelPriorityRankUnsupported
 			continue
 		}
 		limitedAccountCount++
-		mapping := gatewayopenai.ResolveAccountModelMapping(account.runtimeAccount(), model, sourceEndpointFamily)
-		if mapping != nil {
-			if isMappingAllowedBySupportedModels(mapping.UpstreamModel, supportedModels) {
+		resolution := gatewayopenai.ResolveAccountModel(account.runtimeAccount(), model, sourceEndpointFamily)
+		if resolution != nil {
+			if resolution.MatchKind == accountmodel.MatchKindMapping {
 				mappingMatchedCount++
-				// 跨协议映射已在 ResolveAccountModelMapping 拒绝；此处映射必为
-				// 协议等价（同族改名或 Gemini stream 归一），与直连同为 rank 0。
-				rankByAccountID[account.ID] = gatewayAccountModelPriorityRankDirect
-				filtered = append(filtered, account)
 			} else {
-				skippedCount++
-				rankByAccountID[account.ID] = gatewayAccountModelPriorityRankUnsupported
+				directMatchedCount++
 			}
-			continue
-		}
-		if resolveGatewayAccountModelMatch(model, supportedModels) {
-			directMatchedCount++
+			// 直连与映射（exact/prefix）同为 rank 0（§6.4：跨账户不按命中
+			// 方式排序；映射必为协议等价，解析层已拒绝越界 pair）。
 			rankByAccountID[account.ID] = gatewayAccountModelPriorityRankDirect
 			filtered = append(filtered, account)
 			continue
 		}
+		// 计划 P3「删除 Volcengine TTS 六层等价组，改由支持项与显式映射表
+		// 达」：路由层不再保留解析未命中后的占位名↔现役名等价兜底，模型判定
+		// 唯一走 §6.4 解析；等价组外的名字形态差异由账户声明支持项/映射表达。
 		skippedCount++
 		rankByAccountID[account.ID] = gatewayAccountModelPriorityRankUnsupported
 	}
@@ -121,7 +122,7 @@ func FilterAccountsByRequestedModel(accounts []UpstreamAccount, requestedModel s
 }
 
 // runtimeAccount projects the account onto gatewayopenai.RuntimeAccount for
-// mapping resolution.
+// §6.4 model resolution (支持项 + 映射行全集)。
 func (a *UpstreamAccount) runtimeAccount() *gatewayopenai.RuntimeAccount {
 	if a == nil {
 		return nil
@@ -130,8 +131,10 @@ func (a *UpstreamAccount) runtimeAccount() *gatewayopenai.RuntimeAccount {
 	for _, item := range a.ModelMappings {
 		mappings = append(mappings, gatewayopenai.AccountModelMapping{
 			SourceModel:            item.SourceModel,
+			SourceMatchMode:        item.SourceMatchMode,
 			SourceEndpointFamily:   item.SourceEndpointFamily,
 			UpstreamModel:          item.UpstreamModel,
+			UpstreamMatchMode:      item.UpstreamMatchMode,
 			UpstreamEndpointFamily: item.UpstreamEndpointFamily,
 			Enabled:                item.Enabled,
 			RuntimeSource:          item.RuntimeSource,
@@ -139,36 +142,18 @@ func (a *UpstreamAccount) runtimeAccount() *gatewayopenai.RuntimeAccount {
 		})
 	}
 	return &gatewayopenai.RuntimeAccount{
-		ModelMappings: mappings,
+		SupportedModels:   a.SupportedModels,
+		SupportedPatterns: a.SupportedPatterns,
+		ModelMappings:     mappings,
 	}
 }
 
-// isMappingAllowedBySupportedModels mirrors isMappingAllowedBySupportedModels.
-func isMappingAllowedBySupportedModels(upstreamModel string, supportedModels []string) bool {
-	if len(supportedModels) == 0 {
-		return false
-	}
-	for _, model := range supportedModels {
-		if VolcengineTTSModelNamesMatch(upstreamModel, model) {
-			return true
-		}
-	}
-	return false
-}
-
-// resolveGatewayAccountModelMatch mirrors resolveGatewayAccountModelMatch:
-// only strict direct membership counts.
-func resolveGatewayAccountModelMatch(requestedModel string, supportedModels []string) bool {
-	if requestedModel == "" {
-		return false
-	}
-	for _, model := range supportedModels {
-		if VolcengineTTSModelNamesMatch(requestedModel, model) {
-			return true
-		}
-	}
-	return false
-}
+// （计划 P3 等价组删除：本包旧 helper isMappingAllowedBySupportedModels /
+// resolveGatewayAccountModelMatch 已随 §6.4 解析唯一路径移除；等价组语义由
+// 支持项与显式映射表达。调度侧——候选窗口 SQL、路由过滤器与 dispatch——
+// 不再消费 VolcengineTTSModelAliasVariantsOf 展开；该 helper 当前仅剩
+// 计价面（cmd chain_pricing）与 SQL 谓词钉子测试消费，按计划 P4
+// 「删除 Volcengine TTS 六层等价组」随统一计价 resolver 一并退役。）
 
 // GatewayModelFilterFailureMessage mirrors gatewayModelFilterFailureMessage
 // (Chinese text preserved byte-for-byte).

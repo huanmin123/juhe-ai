@@ -11,14 +11,14 @@ import (
 )
 
 // RevokeGrantsForResourceDeleted is the export the accounts delete path calls
-// inside its own transaction. Grants already at a terminal state other than
-// 'returned' are skipped, so their rows and sources stay untouched.
+// inside its own transaction. Grants already at a terminal state are skipped,
+// so their rows and sources stay untouched.
 func (s *Store) RevokeGrantsForResourceDeleted(ctx context.Context, tx *sql.Tx, resourceType, resourceID, actor, now string) error {
 	ctx = ensureCtx(ctx)
 	rows, err := tx.QueryContext(ctx, s.bind(`SELECT id FROM `+s.table("resource_authorization_grants")+` g
 		WHERE g.resource_type = ?
 			AND g.resource_id = ?
-			AND g.status NOT IN ('revoked', 'returned')
+			AND g.status NOT IN ('revoked', 'declined', 'expired')
 		ORDER BY g.created_at ASC, g.id ASC`), resourceType, resourceID)
 	if err != nil {
 		return err

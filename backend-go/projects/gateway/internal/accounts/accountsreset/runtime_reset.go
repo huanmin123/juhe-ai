@@ -1054,7 +1054,8 @@ func (s *Service) UpdateAuthorizedBindingDispatchForReset(ctx context.Context, i
 	if lock.enabled && (lock.lockState == "ENGAGED" || lock.lockState == "DEAD_CONFIRMED") {
 		return UnchangedAuthorizedResetResult(row, binding), nil
 	}
-	if row.AuthorizationStatus.Valid && (row.AuthorizationStatus.String == "revoked" || row.AuthorizationStatus.String == "returned") {
+	// 'returned' 已随 revision 33 归还退役收敛（存量归并，不再写入）。
+	if row.AuthorizationStatus.Valid && row.AuthorizationStatus.String == "revoked" {
 		return nil, nil
 	}
 
@@ -1215,9 +1216,9 @@ func (s *Service) AuthorizedResetUnavailableMessage(ctx context.Context, row Aut
 		return "授权已到期，当前账户不能调用", nil
 	}
 	if row.AuthorizationStatus.Valid && row.AuthorizationStatus.String == "paused" {
-		return "授权已暂停，当前账户不能调用", nil
+		return "授权已停用，当前账户不能调用", nil
 	}
-	if row.AuthorizationStatus.Valid && (row.AuthorizationStatus.String == "revoked" || row.AuthorizationStatus.String == "returned") {
+	if row.AuthorizationStatus.Valid && row.AuthorizationStatus.String == "revoked" {
 		return "授权关系已失效，当前账户不能调用", nil
 	}
 	if !row.SourceID.Valid || row.SourceID.String == "" || !row.SourceStatus.Valid || row.SourceStatus.String == "" {
@@ -1711,7 +1712,8 @@ func (s *Service) ResetEffectiveAvailability(ctx context.Context, account *Reset
 				return false
 			case "paused":
 				return false
-			case "revoked", "returned":
+			case "revoked":
+				// 'returned' 已随 revision 33 归还退役收敛（存量归并，不再写入）。
 				return false
 			}
 		}

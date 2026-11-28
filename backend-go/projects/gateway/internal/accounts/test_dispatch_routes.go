@@ -1399,7 +1399,7 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	}
 	var modelSupportsImages *bool
 	if endpointModeValue != nil && *endpointModeValue == "images_json" {
-		item, err := s.findTestCatalogItem(ctx, input.ProviderCode, ownerSystemAccountID, healthCheckModel)
+		item, err := s.findTestCatalogItem(ctx, input.ProviderCode, healthCheckModel)
 		if err != nil {
 			return nil, err
 		}

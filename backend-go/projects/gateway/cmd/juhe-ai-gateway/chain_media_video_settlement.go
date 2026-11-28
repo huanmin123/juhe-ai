@@ -4,12 +4,14 @@ package main
 // 统一计费设计 §6.1/§7/§14.4）。
 //
 // 职责：
-//   - 创建时冻结 models.media_pricing_json 模板与生效分辨率档（AC-018）；
-//   - 终态按冻结模板跑 gateway/internal/pricing 的 media_unified_v1 分支，
-//     产出完整 CostBreakdown + cost_usd（AC-001/002/003/006/007/017/027）；
-//   - 历史任务无价格快照时回退当前目录价（并供链上层记
-//     media_pricing_snapshot_missing 日志）；
-//   - legacy 行（无 mediaPricing）保持既有静态目录/按次/秒价行为不变。
+//   - 创建时冻结 models.media_pricing_json 模板、生效分辨率档与定价结论
+//     （AC-018）；
+//   - 终态把创建时冻结的模板注入平台目录，统一走
+//     shared/platform/usagepricing 的唯一四级 resolver，产出完整
+//     CostBreakdown + cost_usd + pricing_status（AC-001/002/003/006/007/
+//     017/027）；
+//   - 历史任务无价格快照时使用当前目录价；目录已删行时按冻结模板合成计价行；
+//   - legacy 秒/次/字符价由 resolver 的静态媒体层补齐，不再维护独立成本链。
 
 import (
 	"context"
@@ -20,11 +22,10 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaymedia"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // 终态结算的计量维度（usage 行只落一个主维度，与目录模板 unit 对应）。
@@ -38,7 +39,7 @@ const (
 //   - costUSD / breakdown 是账户扣减金额与网关引擎行项；
 //   - snapshot 是落库用的完整 CostBreakdown（PricingSnapshot）；
 //   - dimension/quantity/resolutionTier/quantitySource 是 usage 行计量字段；
-//   - usageMissing 表示计量缺失或模板无价（0 成本 + usage_missing，不猜测）；
+//   - usageMissing 只表示计量缺失（unpriced/catalog_error 不置位）；
 //   - media 标记本次是否走统一媒体模板（false=legacy 行为）。
 type chainMediaJobSettlement struct {
 	costUSD      float64
@@ -46,70 +47,51 @@ type chainMediaJobSettlement struct {
 	snapshot     *gatewayusage.CostBreakdown
 	usageMissing bool
 	// mediaPricingInvalid 标记目录行 media_pricing_json 非法：0 成本 +
-	// usage_missing，不回落 legacy（AC-016）。
+	// catalog_error，不回落 legacy（AC-016）。
 	mediaPricingInvalid bool
-	dimension           string
-	quantity            float64
-	resolutionTier      string
-	quantitySource      string
-	media               bool
-}
-
-// chainMediaJobPricingRow 读取运行时目录行并转换为定价引擎行。requestedModel
-// 优先（目录 public_model 通常是请求侧名称），upstreamModel 兜底；目录 miss
-// 返回 nil。查询与 chainUsagePricingCatalog 同源（runtime cache + 1s memo）。
-func (c *gatewayChain) chainMediaJobPricingRow(ctx context.Context, vendorCode, systemAccountID, requestedModel, upstreamModel string) *pricing.Pricing {
-	if c == nil || c.cache == nil || strings.TrimSpace(vendorCode) == "" {
-		return nil
-	}
-	lookupCtx, cancel := context.WithTimeout(ctx, chainCatalogLookupTimeout)
-	defer cancel()
-	catalog, err := c.cache.ListCachedProviderModelCatalogAsync(lookupCtx, gatewayruntimecache.ModelCatalogListOptions{
-		ProviderCode:               vendorCode,
-		SystemAccountID:            systemAccountID,
-		IncludeInvalidMediaPricing: true,
-	})
-	if err != nil {
-		return nil
-	}
-	for _, candidate := range []string{requestedModel, upstreamModel} {
-		candidate = strings.TrimSpace(candidate)
-		if candidate == "" {
-			continue
-		}
-		if item := findChainCatalogItem(catalog, candidate); item != nil {
-			return chainCatalogPricing(item)
-		}
-	}
-	return nil
+	// pricingModel / pricingStatus / pricingStatusReason 是终态四级计价结论
+	// （unpriced/catalog_error 也显式落库，不再用 NULL 表达缺价）。
+	pricingModel        string
+	pricingStatus       string
+	pricingStatusReason string
+	// pricingTemplate 是终态 resolver 命中行的统一媒体模板；受理时
+	// catalog_error 的历史任务重试成功后用它补齐请求快照。
+	pricingTemplate *mediapricing.Pricing
+	dimension       string
+	quantity        float64
+	resolutionTier  string
+	quantitySource  string
+	media           bool
 }
 
 // freezeMediaJobPricing 在创建时把统一媒体模板与生效分辨率档写入请求快照
-// （AC-018）。目录无模板时保持 nil：终态继续 legacy 路径。冻结失败不阻断
-// 受理（价格缺失由终态 usage_missing 兜底，不回滚已受理任务）。
-func (c *gatewayChain) freezeMediaJobPricing(ctx context.Context, req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate, record *gatewaymedia.MediaJobRecord) {
-	if record == nil {
+// （AC-018），并冻结受理时点的四级计价结论（pricing_model/status/reason）。
+// 模板与结论来自同一次 resolver 调用（零计量只解析价格身份，不产生金额）；
+// 目录无模板时 MediaPricing 保持 nil，终态按当前目录重试。冻结失败不阻断
+// 受理（价格缺失由终态结算兜底，不回滚已受理任务）。
+func (c *gatewayChain) freezeMediaJobPricing(ctx context.Context, account gatewaydispatch.AccountCandidate, record *gatewaymedia.MediaJobRecord) {
+	if record == nil || c == nil || c.cache == nil {
 		return
 	}
-	requestedModel := ""
-	if req != nil {
-		if model, ok := gatewaypreauth.RequestModel(req); ok {
-			requestedModel = model
-		}
-	}
-	row := c.chainMediaJobPricingRow(ctx, account.VendorCode,
-		firstNonEmptyString(account.AccountOwnerSystemAccountID, account.SystemAccountID),
-		requestedModel, record.RequestSnapshot.Model)
-	if row == nil || row.MediaPricing == nil {
+	upstreamModel := record.RequestSnapshot.EffectiveTargetUpstreamModel()
+	facts := newChainUsagePricingCatalog(c.cache).ResolvePricing(gatewayusagePricingCostInput{
+		ProviderCode:    account.VendorCode,
+		SystemAccountID: firstNonEmptyString(account.AccountOwnerSystemAccountID, account.SystemAccountID),
+		Model:           upstreamModel,
+	})
+	record.RequestSnapshot.PricingModel = facts.PricingModel
+	record.RequestSnapshot.PricingStatus = facts.PricingStatus
+	record.RequestSnapshot.PricingStatusReason = facts.PricingStatusReason
+	if facts.MediaPricing == nil {
 		return
 	}
-	record.RequestSnapshot.MediaPricing = row.MediaPricing.Clone()
+	record.RequestSnapshot.MediaPricing = facts.MediaPricing.Clone()
 	// 创建计划已按 adapter 实际出站换算给出档位（Veo 720p/1080p、xAI/
 	// Volcengine 480p/720p/1080p）时保留该值；未给出时按标准短边归档。
 	// unit=call/audio 不承载档位，清空避免 PriceForTier 拒绝。
-	if record.Kind == gatewaymedia.JobKindVideo && row.MediaPricing.Unit == mediapricing.UnitSecond {
+	if record.Kind == gatewaymedia.JobKindVideo && facts.MediaPricing.Unit == mediapricing.UnitSecond {
 		if record.RequestSnapshot.ResolutionTier == "" {
-			record.RequestSnapshot.ResolutionTier = chainMediaJobSnapshotResolutionTier(record.Kind, record.RequestSnapshot.Size, row.MediaPricing)
+			record.RequestSnapshot.ResolutionTier = chainMediaJobSnapshotResolutionTier(record.Kind, record.RequestSnapshot.Size, facts.MediaPricing)
 		}
 	} else {
 		record.RequestSnapshot.ResolutionTier = ""
@@ -135,192 +117,254 @@ func chainMediaJobSnapshotResolutionTier(kind gatewaymedia.MediaJobKind, size st
 	return tier
 }
 
-// mediaJobTerminalPricing 解析终态定价行：冻结模板优先；无冻结时读当前
-// 运行时目录；目录 miss 回退静态 legacy 快照（历史任务回退口径，设计 §7.1）。
-func (c *gatewayChain) mediaJobTerminalPricing(ctx context.Context, account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord) *pricing.Pricing {
-	vendorCode := accountProviderCodeForPricing(account)
-	mode := "video"
-	if record.Kind == gatewaymedia.JobKindAudioTranscription {
-		mode = "audio"
-	}
-	ownerSystemAccountID := record.OwnerSystemAccountID
-	if account != nil && account.OwnerSystemAccountID != "" {
-		ownerSystemAccountID = account.OwnerSystemAccountID
-	}
-	row := c.chainMediaJobPricingRow(ctx, vendorCode, ownerSystemAccountID, "", record.RequestSnapshot.Model)
-	if row == nil {
-		row = &pricing.Pricing{
-			ProviderCode: vendorCode,
-			Model:        record.RequestSnapshot.Model,
-			Mode:         mode,
-		}
-		if legacy := pricing.FindProviderModelPricing(vendorCode, record.RequestSnapshot.Model); legacy != nil {
-			row.PriceSet = legacy.PriceSet
-			row.MediaPricing = legacy.MediaPricing.Clone()
-		}
-	}
-	if row.Mode == "" {
-		row.Mode = mode
-	}
-	if frozen := record.RequestSnapshot.MediaPricing; frozen != nil {
-		// 创建时快照优先于当前目录（含当前目录后来变为非法）：在途任务按
-		// 创建价结算，管理员改价不影响已受理任务（设计 §7.1/AC-018）。
-		// 媒体类型以任务 kind 为准：创建后模型目录 mode 被改（如 video→
-		// audio）不得把冻结的视频模板按音频模板重新校验后判为无价。
-		applyFrozenMediaJobPricing(row, mode, frozen)
-	}
-	return row
-}
-
-// applyFrozenMediaJobPricing 把创建时冻结模板覆盖到终态定价行，并按任务
-// kind 固定行 mode（不受当前目录 mode 漂移影响）。独立成函数以便直接测试
-// mode 漂移场景，避免只测 cache=nil 的默认路径。
-func applyFrozenMediaJobPricing(row *pricing.Pricing, mode string, frozen *mediapricing.Pricing) {
-	if row == nil || frozen == nil {
-		return
-	}
-	row.Mode = mode
-	row.MediaPricing = frozen.Clone()
-	row.MediaPricingInvalid = false
-}
-
 // chainMediaJobTerminalSettlement 计算 completed 任务的统一结算。failed/
-// cancelled/expired 返回零值（不虚计）。无 mediaPricing 的行保持 legacy
-// 静态目录成本路径，行为与改造前一致。
+// cancelled/expired 返回零值（不虚计）。所有价格（统一媒体模板与 legacy
+// 秒/次价）都走 shared/platform/usagepricing 的唯一四级 resolver；创建时
+// 冻结的模板覆盖当前目录（AC-018），受理时 catalog_error 在终态重试一次，
+// 受理时 unpriced/free 是最终结果不再重读目录（目标契约 §83）。
 func (c *gatewayChain) chainMediaJobTerminalSettlement(ctx context.Context, account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord, ir *gatewaymedia.MediaJobIR) chainMediaJobSettlement {
 	if record == nil || ir == nil || ir.Status != gatewaymedia.JobStatusCompleted {
 		return chainMediaJobSettlement{}
 	}
-	row := c.mediaJobTerminalPricing(ctx, account, record)
-	if row == nil {
-		return chainMediaJobLegacySettlement(account, record, ir)
+	acceptStatus := strings.TrimSpace(record.RequestSnapshot.PricingStatus)
+	if record.RequestSnapshot.MediaPricing == nil &&
+		(acceptStatus == usagepricing.PricingStatusUnpriced || acceptStatus == usagepricing.PricingStatusFree) {
+		measurement := c.chainMediaJobTerminalMeasurement(ctx, account, record, ir, "", false)
+		return chainMediaJobSettlement{
+			pricingModel:        record.RequestSnapshot.PricingModel,
+			pricingStatus:       acceptStatus,
+			pricingStatusReason: record.RequestSnapshot.PricingStatusReason,
+			dimension:           measurement.dimension,
+			quantity:            measurement.quantity,
+			quantitySource:      measurement.source,
+			usageMissing:        measurement.dimension == "",
+		}
 	}
-	if row.MediaPricingInvalid {
-		// 非法 media_pricing_json：保留计量维度供审计，但成本 0 + usage_missing，
-		// 不产生计费行项、不回落 legacy（AC-016）。
-		settlement := chainMediaJobLegacySettlement(account, record, ir)
-		settlement.costUSD = 0
-		settlement.breakdown = nil
-		settlement.snapshot = nil
-		settlement.usageMissing = true
-		settlement.media = true
-		settlement.mediaPricingInvalid = true
-		return settlement
+	rows, err := c.mediaJobSettlementRows(ctx, account, record)
+	if err != nil {
+		return chainMediaJobSettlement{
+			pricingStatus:       usagepricing.PricingStatusCatalogError,
+			pricingStatusReason: usagepricing.PricingStatusReasonCatalogReadFailed,
+		}
 	}
-	if row.MediaPricing == nil {
-		return chainMediaJobLegacySettlement(account, record, ir)
-	}
-	settlement := chainMediaJobSettlement{media: true}
+	settlement := chainMediaJobSettlement{}
+	unit := chainMediaJobSettlementUnit(rows, record)
 	settlement.resolutionTier = record.RequestSnapshot.ResolutionTier
-	if row.MediaPricing.Unit == mediapricing.UnitSecond && record.Kind == gatewaymedia.JobKindVideo && ir.Usage.ResolutionTier != "" {
-		// 上游终态回报实际分辨率档（当前 openai 视频 size）时优先于创建时
-		// 按 adapter 换算冻结的档位，避免上游实际档位与计费档脱钩。
-		// unit=call / 音频不承载档位：即使 IR 带回 size 也不得注入，否则
-		// PriceForTier 会拒绝并让成功任务落 0 成本 + usage_missing。
-		settlement.resolutionTier = ir.Usage.ResolutionTier
-	}
-	if row.MediaPricing.Unit != mediapricing.UnitSecond || record.Kind != gatewaymedia.JobKindVideo {
+	if unit == mediapricing.UnitSecond && record.Kind == gatewaymedia.JobKindVideo {
+		if ir.Usage.ResolutionTier != "" {
+			// 上游终态回报实际分辨率档时优先于创建时冻结档位。
+			settlement.resolutionTier = ir.Usage.ResolutionTier
+		}
+		if settlement.resolutionTier == "" && record.RequestSnapshot.MediaPricing != nil {
+			settlement.resolutionTier = chainMediaJobSnapshotResolutionTier(record.Kind, record.RequestSnapshot.Size, record.RequestSnapshot.MediaPricing)
+		}
+	} else {
 		settlement.resolutionTier = ""
 	}
-	if settlement.resolutionTier == "" && record.Kind == gatewaymedia.JobKindVideo {
-		settlement.resolutionTier = chainMediaJobSnapshotResolutionTier(record.Kind, record.RequestSnapshot.Size, row.MediaPricing)
+	measurement := c.chainMediaJobTerminalMeasurement(ctx, account, record, ir, unit, true)
+	settlement.dimension = measurement.dimension
+	settlement.quantity = measurement.quantity
+	settlement.quantitySource = measurement.source
+	usage := measurement.usage
+	usage.ResolutionTier = settlement.resolutionTier
+
+	query := usagepricing.PriceQuery{
+		UpstreamModel: record.RequestSnapshot.EffectiveTargetUpstreamModel(),
+		ProviderCode:  accountProviderCodeForPricing(account),
+		Usage:         usage,
 	}
-	input := pricing.CostInput{
-		ProviderCode:    row.ProviderCode,
-		Model:           row.Model,
-		ResolutionTier:  settlement.resolutionTier,
-		MediaPricing:    record.RequestSnapshot.MediaPricing,
-		HasMediaPricing: record.RequestSnapshot.MediaPricing != nil,
+	resolution := usagepricing.ResolvePrice(rows, query)
+	settlement.pricingModel = resolution.PricingModel
+	settlement.pricingStatus = resolution.Status
+	settlement.pricingStatusReason = resolution.Reason
+	if resolution.Row != nil && resolution.Row.MediaPricing != nil {
+		settlement.pricingTemplate = resolution.Row.MediaPricing.Clone()
 	}
-	switch row.MediaPricing.Unit {
-	case mediapricing.UnitSecond:
-		if record.Kind == gatewaymedia.JobKindAudioTranscription {
-			if ir.Usage.AudioInputSeconds != nil && *ir.Usage.AudioInputSeconds > 0 {
-				settlement.dimension = chainMediaJobDimensionAudioSeconds
-				settlement.quantity = *ir.Usage.AudioInputSeconds
-				settlement.quantitySource = "upstream"
-				input.AudioInputSeconds = ir.Usage.AudioInputSeconds
-			}
-		} else {
-			if seconds, source := chainMediaJobVideoQuantityOf(account, record, ir, true); seconds != nil {
-				settlement.dimension = chainMediaJobDimensionVideoSeconds
-				settlement.quantity = *seconds
-				settlement.quantitySource = source
-				input.OutputVideoSeconds = seconds
-			} else {
-				// P4 兜底（设计 §8.4）：upstream/request/default 都没有秒数时，
-				// 只有显式开启的适配器才允许对产物做有界 Range 探测。成功即
-				// 把探测秒数回填 IR usage（终态行 usage JSON 可审计），失败
-				// 仍走 usage_missing，不重试、不整段下载。
-				vendorCode := record.VendorCode
-				if account != nil && account.ProviderCode != "" {
-					vendorCode = account.ProviderCode
-				}
-				if gatewaymedia.VideoArtifactDurationProbeForProvider(vendorCode) {
-					if seconds, ok := c.chainMediaJobProbeVideoSeconds(ctx, account, record, ir); ok {
-						settlement.dimension = chainMediaJobDimensionVideoSeconds
-						settlement.quantity = seconds
-						settlement.quantitySource = "gateway_parse"
-						probed := seconds
-						input.OutputVideoSeconds = &probed
-						ir.Usage.OutputVideoSeconds = &probed
-					}
-				}
-			}
+	// 冻结模板来自受理时的定价行：终态沿用该行的计价身份与系列/品牌档位
+	// 结论（AC-018），只按实际计量重算金额；若受理时精确行在终态全部维度
+	// 0 价，resolver 会把它升级为 free。unpriced/catalog_error 没有模板，
+	// 不进入本分支（终态重试结果为准）。
+	if record.RequestSnapshot.MediaPricing != nil {
+		if frozenModel := strings.TrimSpace(record.RequestSnapshot.PricingModel); frozenModel != "" {
+			settlement.pricingModel = frozenModel
 		}
-	case mediapricing.UnitCall:
-		settlement.dimension = chainMediaJobDimensionVideoCalls
-		settlement.quantity = 1
-		settlement.quantitySource = "upstream"
-		one := 1.0
-		input.VideoCalls = &one
+		switch record.RequestSnapshot.PricingStatus {
+		case usagepricing.PricingStatusSeries, usagepricing.PricingStatusBrand:
+			settlement.pricingStatus = record.RequestSnapshot.PricingStatus
+			settlement.pricingStatusReason = record.RequestSnapshot.PricingStatusReason
+		case usagepricing.PricingStatusFree:
+			settlement.pricingStatus = usagepricing.PricingStatusFree
+		}
+	}
+	settlement.media = resolution.Row != nil && resolution.Row.MediaPricing != nil
+	if resolution.Status == usagepricing.PricingStatusCatalogError &&
+		resolution.Reason == usagepricing.PricingStatusReasonInvalidPricing {
+		settlement.mediaPricingInvalid = true
 	}
 	if settlement.dimension == "" {
+		// 计量缺失：仍保存 resolver 的定价结论；金额由调用方按 usage_missing
+		// 记 0，不用 unpriced 混淆计量问题。
 		settlement.usageMissing = true
 		return settlement
 	}
-	input.QuantitySource = settlement.quantitySource
-	breakdown := pricing.BuildCostBreakdown(row, input)
-	if breakdown == nil || breakdown.AccountChargeUsd == nil {
-		// 模板非法/档位未配置/目录无价：0 成本 + usage_missing，不回落 legacy。
-		settlement.usageMissing = true
-		return settlement
+	if resolution.Breakdown != nil && resolution.Breakdown.AccountChargeUsd != nil {
+		settlement.costUSD = *resolution.Breakdown.AccountChargeUsd
+		settlement.breakdown = resolution.Breakdown
+		settlement.snapshot = chainMediaJobPricingSnapshot(resolution.Breakdown)
+		if settlement.snapshot != nil {
+			settlement.snapshot.PricingStatus = settlement.pricingStatus
+			settlement.snapshot.PricingStatusReason = settlement.pricingStatusReason
+		}
 	}
-	settlement.costUSD = *breakdown.AccountChargeUsd
-	settlement.breakdown = breakdown
-	settlement.snapshot = chainMediaJobPricingSnapshot(breakdown)
 	return settlement
 }
 
-// chainMediaJobLegacySettlement 保持改造前的 legacy 成本与计量口径：
-// 按次价 >0 先按次；否则秒价链；无计量依据 usage_missing。legacy 路径不
-// 传 PricingSnapshot，由 usagepricing 按当前目录冻结（既有行为）。
-func chainMediaJobLegacySettlement(account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord, ir *gatewaymedia.MediaJobIR) chainMediaJobSettlement {
-	settlement := chainMediaJobSettlement{costUSD: chainMediaJobTerminalCostUsd(account, record, ir)}
-	if record.Kind == gatewaymedia.JobKindAudioTranscription {
-		if ir.Usage.AudioInputSeconds != nil {
-			settlement.dimension = chainMediaJobDimensionAudioSeconds
-			settlement.quantity = *ir.Usage.AudioInputSeconds
-			settlement.quantitySource = "upstream"
+// applyMediaJobTerminalPricingToSnapshot 在受理时 catalog_error（或历史空
+// 状态）的任务终态重试成功后，把终态计价结论与模板写回请求快照（目标契约
+// §83：成功则结算并更新快照）。已冻结成价的快照（exact/series/brand/free/
+// unpriced）保持不变。返回是否发生修改。
+func applyMediaJobTerminalPricingToSnapshot(record *gatewaymedia.MediaJobRecord, settlement chainMediaJobSettlement) bool {
+	if record == nil || record.RequestSnapshot.MediaPricing != nil {
+		return false
+	}
+	status := strings.TrimSpace(record.RequestSnapshot.PricingStatus)
+	if status != "" && status != usagepricing.PricingStatusCatalogError {
+		return false
+	}
+	if settlement.pricingStatus == "" || settlement.pricingStatus == usagepricing.PricingStatusCatalogError {
+		return false
+	}
+	record.RequestSnapshot.PricingModel = settlement.pricingModel
+	record.RequestSnapshot.PricingStatus = settlement.pricingStatus
+	record.RequestSnapshot.PricingStatusReason = settlement.pricingStatusReason
+	if settlement.pricingTemplate != nil && record.RequestSnapshot.MediaPricing == nil {
+		record.RequestSnapshot.MediaPricing = settlement.pricingTemplate.Clone()
+		if settlement.pricingTemplate.Unit == mediapricing.UnitSecond && record.Kind == gatewaymedia.JobKindVideo {
+			if record.RequestSnapshot.ResolutionTier == "" {
+				record.RequestSnapshot.ResolutionTier = settlement.resolutionTier
+			}
 		} else {
-			settlement.usageMissing = true
+			record.RequestSnapshot.ResolutionTier = ""
 		}
-		return settlement
 	}
-	if chainMediaJobVideoPerCallCostUsd(account, record) > 0 {
-		settlement.dimension = chainMediaJobDimensionVideoCalls
-		settlement.quantity = 1
-		settlement.quantitySource = "upstream"
-		return settlement
+	return true
+}
+
+// chainMediaJobMeasurement 是终态用量计量结论（维度/数量/来源 + resolver
+// 入参维度）。allowProbe=false 时不做产物 Range 探测（unpriced 最终结果不
+// 产生网络 IO，计量仅取上游/请求/默认值）。
+type chainMediaJobMeasurement struct {
+	dimension string
+	quantity  float64
+	source    string
+	usage     usagepricing.PriceUsage
+}
+
+func (c *gatewayChain) chainMediaJobTerminalMeasurement(ctx context.Context, account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord, ir *gatewaymedia.MediaJobIR, unit mediapricing.Unit, allowProbe bool) chainMediaJobMeasurement {
+	measurement := chainMediaJobMeasurement{}
+	switch {
+	case record.Kind == gatewaymedia.JobKindAudioTranscription:
+		if ir != nil && ir.Usage.AudioInputSeconds != nil && *ir.Usage.AudioInputSeconds > 0 {
+			measurement.dimension = chainMediaJobDimensionAudioSeconds
+			measurement.quantity = *ir.Usage.AudioInputSeconds
+			measurement.source = "upstream"
+			measurement.usage.AudioInputSeconds = ir.Usage.AudioInputSeconds
+		}
+	case unit == mediapricing.UnitCall:
+		measurement.dimension = chainMediaJobDimensionVideoCalls
+		measurement.quantity = 1
+		measurement.source = "upstream"
+		one := 1.0
+		measurement.usage.VideoCalls = &one
+	default:
+		if seconds, source := chainMediaJobVideoQuantityOf(account, record, ir, true); seconds != nil {
+			measurement.dimension = chainMediaJobDimensionVideoSeconds
+			measurement.quantity = *seconds
+			measurement.source = source
+			measurement.usage.OutputVideoSeconds = seconds
+		} else if allowProbe {
+			// P4 兜底（设计 §8.4）：upstream/request/default 都没有秒数时，
+			// 只有显式开启的适配器才允许对产物做有界 Range 探测。
+			vendorCode := record.VendorCode
+			if account != nil && account.ProviderCode != "" {
+				vendorCode = account.ProviderCode
+			}
+			if gatewaymedia.VideoArtifactDurationProbeForProvider(vendorCode) {
+				if seconds, ok := c.chainMediaJobProbeVideoSeconds(ctx, account, record, ir); ok {
+					measurement.dimension = chainMediaJobDimensionVideoSeconds
+					measurement.quantity = seconds
+					measurement.source = "gateway_parse"
+					probed := seconds
+					measurement.usage.OutputVideoSeconds = &probed
+					ir.Usage.OutputVideoSeconds = &probed
+				}
+			}
+		}
 	}
-	if seconds, source := chainMediaJobVideoQuantityOf(account, record, ir, false); seconds != nil {
-		settlement.dimension = chainMediaJobDimensionVideoSeconds
-		settlement.quantity = *seconds
-		settlement.quantitySource = source
-		return settlement
+	measurement.usage.QuantitySource = measurement.source
+	return measurement
+}
+
+// mediaJobSettlementRows 产出终态计价行。创建时冻结了统一模板时直接合成
+// 单行（AC-018：在途任务按创建价结算，不受目录改价/删行/读取故障影响），
+// 不依赖目录读取；无冻结模板的历史/legacy 任务读跨 vendor 当前目录，由
+// resolver 的静态媒体层补齐 legacy 秒/次价。
+func (c *gatewayChain) mediaJobSettlementRows(ctx context.Context, account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord) ([]usagepricing.CatalogPriceRow, error) {
+	target := strings.TrimSpace(record.RequestSnapshot.EffectiveTargetUpstreamModel())
+	vendor := accountProviderCodeForPricing(account)
+	if vendor == "" {
+		vendor = record.VendorCode
 	}
-	settlement.usageMissing = true
-	return settlement
+	mode := "video"
+	if record.Kind == gatewaymedia.JobKindAudioTranscription {
+		mode = "audio"
+	}
+	if frozen := record.RequestSnapshot.MediaPricing; frozen != nil && target != "" {
+		return []usagepricing.CatalogPriceRow{{
+			Pricing: pricing.Pricing{
+				ProviderCode: vendor,
+				Model:        target,
+				Mode:         mode,
+				MediaPricing: frozen.Clone(),
+			},
+			VendorCode:    vendor,
+			PublicModel:   target,
+			UpstreamModel: target,
+			Scope:         "builtin",
+			Status:        "active",
+		}}, nil
+	}
+	if c == nil || c.cache == nil {
+		return nil, errChainPricingUnavailable
+	}
+	return newChainPricingResolver(c.cache).catalogRows(ctx)
+}
+
+// chainMediaJobSettlementUnit 解析终态计量单位：冻结模板优先；否则用零计量
+// 查询走同一 resolver（零计量不产生金额，但命中行已完成静态媒体层补齐），
+// 从命中行模板或 legacy VideoOutputUsdPerCall 槽位识别按次/按秒。
+func chainMediaJobSettlementUnit(rows []usagepricing.CatalogPriceRow, record *gatewaymedia.MediaJobRecord) mediapricing.Unit {
+	if record == nil {
+		return ""
+	}
+	if frozen := record.RequestSnapshot.MediaPricing; frozen != nil {
+		return frozen.Unit
+	}
+	target := strings.TrimSpace(record.RequestSnapshot.EffectiveTargetUpstreamModel())
+	if target == "" {
+		return ""
+	}
+	resolution := usagepricing.ResolvePrice(rows, usagepricing.PriceQuery{UpstreamModel: target})
+	if resolution.Row == nil {
+		return ""
+	}
+	if resolution.Row.MediaPricing != nil {
+		return resolution.Row.MediaPricing.Unit
+	}
+	if resolution.Row.PriceSet.VideoOutputUsdPerCall != nil {
+		return mediapricing.UnitCall
+	}
+	return ""
 }
 
 // chainMediaJobVideoQuantityOf 按优先级解析视频秒数：
@@ -344,7 +388,7 @@ func chainMediaJobVideoQuantityOf(account *chainMediaJobAccount, record *gateway
 	if account != nil && account.ProviderCode != "" {
 		vendorCode = account.ProviderCode
 	}
-	if seconds, ok := gatewaymedia.VideoDefaultSecondsForModel(vendorCode, record.RequestSnapshot.Model); ok {
+	if seconds, ok := gatewaymedia.VideoDefaultSecondsForModel(vendorCode, record.RequestSnapshot.EffectiveTargetUpstreamModel()); ok {
 		return &seconds, "default"
 	}
 	return nil, ""

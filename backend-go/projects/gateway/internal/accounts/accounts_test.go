@@ -101,10 +101,11 @@ func newTestEnv(t *testing.T) *testEnv {
 	// vendors 种子（设计 §9.1）：创建链 vendor 归属校验按 vendors 表判定，
 	// gpt 为夹具默认真实厂商；anthropic 等其余厂商保持未预置（供「不支持的
 	// 供应商」臂断言），openai 为 generic 语义（无 vendors 行，校验跳过）。
-	// default_supported_models_json 与生产 pgSeedProviders 的 gpt 缺省同口径
-	//（导入链在来源未携带 models 时按 vendor 缺省回落，B4 ⑦）。
-	if _, err := db.Exec(`INSERT INTO juhe_business.vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('ven-fixture-gpt', 'gpt', 'GPT', 1, '["gpt-4o-mini"]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+	// default_supported_models_json 已随 revision 37 删列（P2b2 registry 默认
+	// 名收编）：缺省支持模型由 contracts registry 的 connector × domain 默认
+	// exact 具体名承载，vendor 种子不再携带清单。
+	if _, err := db.Exec(`INSERT INTO juhe_business.vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES ('ven-fixture-gpt', 'gpt', 'GPT', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
 		ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
@@ -279,8 +280,10 @@ func seedFixtureModels(t *testing.T, db *sql.DB) {
 
 // seedEntryMapping 是 B4 W2 目标形态的直插助手（读路径夹具用）：为账户落一行
 // enabled 连接（preset 账户内自然键）+ 双 chat endpoint modes + upstream 模型
-// 支持成员 + 一条入口映射行——等价于写路径 resolveEntryMappingTargets 的最小
-// 事实集（设计 §2.1/§5.1/§9）。
+// 支持项（identity：upstream_model + match_mode）+ 一条入口映射行——等价于
+// v27 写路径 syncAccountSupportedItems / syncAccountEntryMappings 的最小事实
+// 集（自定义模型与模型映射设计 §5/§6；夹具无复合外键，支持项 id 用确定性
+// 伪 ID）。
 func (e *testEnv) seedEntryMapping(t *testing.T, accountID, preset, sourceModel, sourceFamily, upstreamModel, targetFamily string, enabled int) {
 	t.Helper()
 	now := "2026-01-01T00:00:00Z"
@@ -292,19 +295,19 @@ func (e *testEnv) seedEntryMapping(t *testing.T, accountID, preset, sourceModel,
 		e.exec(t, `INSERT INTO account_endpoint_modes (connection_id, endpoint_mode) VALUES (?, ?)
 			ON CONFLICT DO NOTHING`, connectionID, mode)
 	}
-	e.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-		VALUES (?, (SELECT id FROM models WHERE upstream_model = ? ORDER BY id LIMIT 1), ?)
-		ON CONFLICT DO NOTHING`, accountID, upstreamModel, now)
-	e.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, source_endpoint_family,
-		target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-		VALUES ('entmap-fix-'||?||'-'||?, ?, ?, ?, ?, (SELECT id FROM models WHERE upstream_model = ? ORDER BY id LIMIT 1), ?, ?, ?, ?)
+	e.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, 'supmdl-fix-'||?||'-'||?, ?, 'exact', ?, ?)
+		ON CONFLICT DO NOTHING`, accountID, accountID, upstreamModel, upstreamModel, now, now)
+	e.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family,
+		target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+		VALUES ('entmap-fix-'||?||'-'||?, ?, ?, 'exact', ?, ?, 'supmdl-fix-'||?||'-'||?, ?, ?, ?, ?)
 		ON CONFLICT DO NOTHING`,
-		accountID, sourceModel, accountID, sourceModel, sourceFamily, connectionID, upstreamModel, targetFamily, enabled, now, now)
+		accountID, sourceModel, accountID, sourceModel, sourceFamily, connectionID, accountID, upstreamModel, targetFamily, enabled, now, now)
 }
 
 // seedAccountConnection 为已存在账户落写路径前置事实（B4 W2）：enabled 连接
-// 行（preset 账户内自然键）+ 双 chat endpoint modes + upstream 模型支持成员
-// （FK 引用面）——不含映射行，映射由被测写路径自行落库。
+// 行（preset 账户内自然键）+ 双 chat endpoint modes + upstream 模型支持项
+// （identity 形态）——不含映射行，映射由被测写路径自行落库。
 func (e *testEnv) seedAccountConnection(t *testing.T, accountID, preset string, upstreamModels ...string) {
 	t.Helper()
 	now := "2026-01-01T00:00:00Z"
@@ -317,25 +320,54 @@ func (e *testEnv) seedAccountConnection(t *testing.T, accountID, preset string, 
 			ON CONFLICT DO NOTHING`, connectionID, mode)
 	}
 	for _, upstream := range upstreamModels {
-		e.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-			VALUES (?, (SELECT id FROM models WHERE upstream_model = ? ORDER BY id LIMIT 1), ?)
-			ON CONFLICT DO NOTHING`, accountID, upstream, now)
+		e.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+			VALUES (?, 'supmdl-fix-'||?||'-'||?, ?, 'exact', ?, ?)
+			ON CONFLICT DO NOTHING`, accountID, accountID, upstream, upstream, now, now)
 	}
 }
 
-// seedAccount is the minimal direct row for read-path fixtures.
+// seedAccount is the minimal direct row for read-path fixtures. v27：检查模型
+// 是支持项引用——同步落一行 exact 支持项并把 health_check_supported_model_id
+// 指向它（延迟守卫触发器要求资源账户终态非 NULL）。
 func (e *testEnv) seedAccount(t *testing.T, id, ownerID, name, status string) {
 	t.Helper()
-	sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-seeded-" + id})
+	// base_url 是 api_key chat 账户凭据的必填项（credentials_normalize）：
+	// 批量改规则/形态等会触发凭据重归一，种子缺 base_url 会误报
+	//「Base URL不能为空」。
+	sealed, err := EncryptJSON(testSecret, Credentials{
+		"api_key": "sk-seeded-" + id, "base_url": "https://api.openai.com/v1",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', ?, ?, 'sk-see***'||?, 'gpt-4o-mini', ?, ?)`,
-		id, ownerID, name, status, sealed, id, now, now)
+		health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', ?, ?, 'sk-see***'||?, 'supmdl-seed-'||?, ?, ?)`,
+		id, ownerID, name, status, sealed, id, id, now, now)
+	e.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', ?, ?)
+		ON CONFLICT DO NOTHING`, id, id, now, now)
+}
+
+// seedSupportItem 是 v27 直插支持项助手（identity 形态，确定性伪 ID；夹具无
+// 复合外键，种子检查模型引用直接指向返回 ID）。
+func (e *testEnv) seedSupportItem(t *testing.T, accountID, upstreamModel string) string {
+	t.Helper()
+	now := "2026-01-01T00:00:00Z"
+	itemID := "supmdl-seed-" + accountID + "-" + upstreamModel
+	// ON CONFLICT DO UPDATE + RETURNING：同名支持项已存在（如 seedAccount 的
+	// 锚点行）时返回既有行 id，避免调用方把未插入的伪 ID 写进检查模型引用
+	// 造成悬空（w14b 批量臂曾因此误报「检查模型必须属于最终支持模型」）。
+	var actualID string
+	if err := e.db.QueryRow(e.bindFixture(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, ?, ?, 'exact', ?, ?)
+		ON CONFLICT (account_id, upstream_model) DO UPDATE SET updated_at = EXCLUDED.updated_at
+		RETURNING id`), accountID, itemID, upstreamModel, now, now).Scan(&actualID); err != nil {
+		t.Fatal(err)
+	}
+	return actualID
 }
 
 func (e *testEnv) exec(t *testing.T, statement string, args ...any) {
@@ -392,7 +424,7 @@ func createPayload(name string) string {
 	// 形态，检查模型取支持模型首个。
 	return `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"` + name +
 		`","type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":["gpt-4o-mini","gpt-4.1"],"status":"active","tags":["生产","主力"],` +
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"status":"active","tags":["生产","主力"],` +
 		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
 		`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`
 }
@@ -672,13 +704,13 @@ func TestAccountCreateValidation(t *testing.T) {
 		// connections 必填校验（§8 连接集合前置）。
 		{"bad account type", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"x4","type":"google_oauth"}`, 400, "创建载荷缺少 connections：必须显式提交非空连接集合（connectionPresetCode/baseUrl/endpointModes/enabled）"},
 		// B1 剩余①：connections 必填校验（§8 连接集合前置）先于凭据归一化触发。
-		{"missing credentials", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"x5","type":"api_key","supportedModels":["gpt-4o-mini"]}`, 400, "创建载荷缺少 connections：必须显式提交非空连接集合（connectionPresetCode/baseUrl/endpointModes/enabled）"},
+		{"missing credentials", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"x5","type":"api_key","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]}`, 400, "创建载荷缺少 connections：必须显式提交非空连接集合（connectionPresetCode/baseUrl/endpointModes/enabled）"},
 		// 非九家真实厂商在写入面直接拒绝，不再回落 generic 账户。
-		{"unknown provider", `{"providerCode":"provider-zzz","providerProtocolProfileId":"prof-gpt","name":"g2","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"]}`, 400, "不支持的供应商：provider-zzz"},
+		{"unknown provider", `{"providerCode":"provider-zzz","providerProtocolProfileId":"prof-gpt","name":"g2","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]}`, 400, "不支持的供应商：provider-zzz"},
 		// 检查模型越界（b1GPTFragment 连接合法 + 检查模型不在支持集合）。
-		{"unsupported health model", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"h1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"claude-3"}`, 400, "账户检查模型必须属于账户支持模型"},
-		{"super and fallback", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"sf1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],` + b1GPTFragment + `,"superPriorityEnabled":true,"fallbackEnabled":true}`, 400, "超级优先和降级备用不能同时开启"},
-		{"bad expires", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"e1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],"accountExpiresAt":"yesterday",` + b1GPTFragment + `}`, 400, "账户套餐到期时间必须是有效时间字符串"},
+		{"unsupported health model", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"h1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"claude-3"}`, 400, "账户检查模型 claude-3 必须是本账户 match_mode=exact 的支持模型（禁止通配项与集合外名字）"},
+		{"super and fallback", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"sf1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],` + b1GPTFragment + `,"superPriorityEnabled":true,"fallbackEnabled":true}`, 400, "超级优先和降级备用不能同时开启"},
+		{"bad expires", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"e1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"accountExpiresAt":"yesterday",` + b1GPTFragment + `}`, 400, "账户套餐到期时间必须是有效时间字符串"},
 	}
 	// Enabled provider whose owner lacks a default group.
 	now2 := time.Now().UTC().Format(time.RFC3339Nano)
@@ -704,7 +736,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	// 后续写段；generic 片段用 gpt_openai_v1——generic_http driver 组合表）。
 	env.exec(t, `UPDATE groups SET enabled = 0 WHERE id = ?`, "grp-default-"+adminID)
 	code, missingGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-openai","name":"g3","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],`+b1GenericGPTFragment+`}`)
+		`{"providerCode":"gpt","providerProtocolProfileId":"prof-openai","name":"g3","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GenericGPTFragment+`}`)
 	if code != 400 || missingGroup["message"] != "当前用户缺少启用的默认分组" {
 		t.Fatalf("missing default group: %d %v", code, missingGroup)
 	}
@@ -713,7 +745,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	// Explicit group bound to another provider is rejected; same-provider
 	// explicit groups are honored.
 	code, wrongGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"wg","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],`+b1GPTFragment+`,"groupId":"grp-missing"}`)
+		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"wg","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`,"groupId":"grp-missing"}`)
 	if code != 400 || wrongGroup["message"] != "账户分组无效" {
 		t.Fatalf("wrong group: %d %v", code, wrongGroup)
 	}
@@ -721,7 +753,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
 		VALUES ('grp-extra', ?, '扩展分组', 1, 0, 'personal', ?, ?)`, adminID, now, now)
 	code, okGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"okgroup","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],`+b1GPTFragment+`,"groupId":"grp-extra"}`)
+		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"okgroup","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`,"groupId":"grp-extra"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("explicit group create: %d %v", code, okGroup)
 	}
@@ -743,7 +775,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	// Default creation status: pending_test + health-check notice + paused
 	// scheduling (Node's accountCreationStatusInput derivation).
 	code, pending := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"pending","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],`+b1GPTFragment+`}`)
+		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"pending","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`}`)
 	if code != http.StatusCreated {
 		t.Fatalf("pending create: %d %v", code, pending)
 	}
@@ -758,7 +790,7 @@ func TestAccountCreateValidation(t *testing.T) {
 
 	// Expired package disables at creation with the account_expired marker.
 	code, expired := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"expired","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],"status":"active","accountExpiresAt":"2000-01-01T00:00:00Z",`+b1GPTFragment+`}`)
+		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"expired","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","accountExpiresAt":"2000-01-01T00:00:00Z",`+b1GPTFragment+`}`)
 	if code != http.StatusCreated {
 		t.Fatalf("expired create: %d %v", code, expired)
 	}

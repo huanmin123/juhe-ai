@@ -173,10 +173,11 @@ func w13gSeedAuthInstance(t *testing.T, env *testEnv, ownerID, granteeID, suffix
 	if err != nil {
 		t.Fatal(err)
 	}
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted,
-		credential_mask, health_check_model, health_check_endpoint_mode, created_at, updated_at,
+		credential_mask, health_check_endpoint_mode, created_at, updated_at,
 		authorization_instance_authorization_id, authorization_instance_source_account_id)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', ?, ?, '', 'gpt-4o-mini', 'chat_json', ?, ?, ?, ?)`,
+		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', ?, ?, '', 'chat_json', ?, ?, ?, ?)`,
 		instanceID, granteeID, "w13g-inst-"+suffix, instanceStatus, sealed, now, now, authID, sourceID)
 	if withBinding {
 		env.exec(t, `INSERT INTO group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at, account_authorization_id)
@@ -690,7 +691,8 @@ func TestW13GPatchAccountFailureStateDirectArms(t *testing.T) {
 		env2.seedProviderAndDefaultGroup(t, root)
 		env2.seedAccount(t, "acc-w13g-p7", root, "w13g-p7", "active")
 		env2.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-x',
-			authorization_instance_source_account_id = 'acc-w13g-src7' WHERE id = 'acc-w13g-p7'`)
+			authorization_instance_source_account_id = 'acc-w13g-src7',
+			health_check_supported_model_id = NULL WHERE id = 'acc-w13g-p7'`)
 		stamped := patchFailureStateInput{AccountID: "acc-w13g-p7", ExpectedConfigRevision: 1,
 			Access: AccessScope{ViewerID: root, IsAdmin: true}, Now: time.Now().UTC()}
 		if out, err := env2.store.patchAccountFailureStateForReset(context.Background(), stamped); err != nil || out != nil {
@@ -861,11 +863,12 @@ func TestW13GAuthorizedDispatchDirectArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted,
-		credential_mask, health_check_model, health_check_endpoint_mode, created_at, updated_at,
+		credential_mask, health_check_endpoint_mode, created_at, updated_at,
 		authorization_instance_authorization_id, authorization_instance_source_account_id)
 		VALUES ('acc-w13g-inst-empty', 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', 'w13g-empty', 'api_key',
-		'rate_limited', ?, '', 'gpt-4o-mini', 'chat_json', ?, ?, 'ra-w13g-empty', '')`,
+		'rate_limited', ?, '', 'chat_json', ?, ?, 'ra-w13g-empty', '')`,
 		alice, sealed, now, now)
 	empty := base
 	empty.AccountID = "acc-w13g-inst-empty"

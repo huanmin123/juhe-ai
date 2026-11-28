@@ -34,12 +34,18 @@ func TestListChatAccountOptionsAdminSeesAllUndeleted(t *testing.T) {
 		{id: "acc_active_2", owner: "owner-b", name: "可用账户", status: "active", schedulable: 1, deletedAt: nil, authorization: nil},
 		{id: "acc_active_1", owner: "owner-a", name: "可用账户", status: "active", schedulable: 1, deletedAt: nil, authorization: nil},
 	} {
+		// v27 守卫触发器：资源账户终态必须携带检查模型支持项引用；授权实例与
+		// 已删除行豁免（实例恒 NULL）。
+		checkModel := any(nil)
+		if row.authorization == nil && row.deletedAt == nil {
+			checkModel = env.seedSupportItem(t, row.id, "gpt-4o-mini")
+		}
 		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 				protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted,
-				deleted_at, authorization_instance_authorization_id, created_at, updated_at)
-			VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', $4, $5, 'enc', $6, $7,
+				deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, created_at, updated_at)
+			VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
 				'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
-			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization); err != nil {
+			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization, checkModel); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -104,12 +110,18 @@ func TestChatAccountLookupViewerScope(t *testing.T) {
 		{id: "acc_own_deleted", owner: viewer, name: "d 自有已删", status: "active", schedulable: 1, deletedAt: "2026-01-02T00:00:00.000Z", authorization: nil},
 		{id: "acc_own_stamped", owner: viewer, name: "e 自有实例戳", status: "active", schedulable: 1, deletedAt: nil, authorization: "authz-1"},
 	} {
+		// v27 守卫触发器：资源账户终态必须携带检查模型支持项引用；授权实例与
+		// 已删除行豁免（实例恒 NULL）。
+		checkModel := any(nil)
+		if row.authorization == nil && row.deletedAt == nil {
+			checkModel = env.seedSupportItem(t, row.id, "gpt-4o-mini")
+		}
 		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 				protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted,
-				deleted_at, authorization_instance_authorization_id, created_at, updated_at)
-			VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', $4, $5, 'enc', $6, $7,
+				deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, created_at, updated_at)
+			VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
 				'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
-			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization); err != nil {
+			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization, checkModel); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,26 +1,27 @@
-// t30_catalog_models_test.go 钉 latestCatalogModels 切 models 单表（供应商与
-// 上游协议面重构设计 §3：provider_model_catalog 已并入 models，旧目录行
-// scope 固定迁为 builtin）后的取数语义：
-//   - builtin + vendor_code 窗口 + status='active'（与写入面
-//     resolveEntryModelID 身份门同键，默认值全部可过建户写面断言）；
-//   - 图像/向量排除经 supported_endpoint_modes_json 逆映射等价旧 mode 谓词；
-//   - release_date 降序、空值压后、LIMIT 截断；
-//   - 目录臂无行时回落供应商档案 default_supported_models（旧行为语义保持）。
+// t30_catalog_models_test.go 钉 OAuth 托管建户缺省支持模型的 registry 收编
+// （自定义模型与模型映射设计 §11.5，P2b2 registry 默认名收编）：
+//   - supportedModels 省略按 contracts registry 的 connector × domain 默认
+//     exact 具体名回填一次并落库（回填即终值，运行时不派生）；
+//   - 模型目录行（models 表）不再参与缺省（latestCatalogModels 目录臂与
+//     vendor 级 default_supported_models_json 回落随 P2b2 删除）；
+//   - 检查模型缺省按 registry 默认 exact ∩ 集合、再退首个 exact 派生；
+//   - no_default 组合（volcengine/qwen chat 等）该账户创建事务失败——OAuth
+//     四家（gpt/xai/anthropic/gemini）chat 域均有默认，失败臂由导入链用例
+//     覆盖，此处不重复HTTP 臂。
 package oauthmgmt
 
 import (
-	"context"
 	"net/http"
 	"reflect"
 	"testing"
 )
 
-// supportedModelSet 读账户落库的支持模型名集合（account_supported_models ×
-// models.upstream_model）。
+// supportedModelSet 读账户落库的支持模型名集合（account_supported_models，
+// v27 自声明集合，目录不是门禁不再 JOIN models）。
 func supportedModelSet(t *testing.T, env *testEnv, accountID string) map[string]bool {
 	t.Helper()
-	rows, err := env.db.Query(fixtureBind(`SELECT m.upstream_model FROM account_supported_models asm
-		JOIN models m ON m.id = asm.model_id WHERE asm.account_id = ?`), accountID)
+	rows, err := env.db.Query(fixtureBind(`SELECT upstream_model FROM account_supported_models
+		WHERE account_id = ?`), accountID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,90 +40,61 @@ func supportedModelSet(t *testing.T, env *testEnv, accountID string) map[string]
 	return set
 }
 
-func TestT30LatestCatalogModelsFromModelsTable(t *testing.T) {
-	env := newTestEnv(t)
-	now := "2026-01-01T00:00:00.000Z"
-	rows := []struct {
-		name, release, status, modes string
-	}{
-		{"t30-new", "2026-06-01", "active", `["chat_json","chat_sse"]`},
-		{"t30-mid", "2025-01-15", "active", `["responses_json"]`},
-		{"t30-nodate", "", "active", `["chat_json"]`},
-		{"t30-img", "2026-09-01", "active", `["images_json"]`},
-		{"t30-embed", "2026-09-02", "active", `["embed_content","count_tokens"]`},
-		{"t30-off", "2026-09-03", "disabled", `["chat_json"]`},
-	}
-	for _, row := range rows {
-		env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
-			supported_endpoint_modes_json, release_date, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
-			VALUES (?, 't30vendor', ?, ?, 'builtin', ?, ?, ?, 1, 1, ?, ?)`,
-			"mod-t30-"+row.name, row.name, row.name, row.status, row.modes, row.release, now, now)
-	}
-	models, err := env.store.latestCatalogModels(context.Background(), "t30vendor", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// release_date 降序：t30-new > t30-mid > 空日期组；图像/向量 mode 与
-	// disabled 行排除；空日期行压后。
-	want := []string{"t30-new", "t30-mid", "t30-nodate"}
-	if !reflect.DeepEqual(models, want) {
-		t.Fatalf("目录取数: got %v want %v", models, want)
-	}
+// t30GPTRegistryChatDefaults 与 contracts registry VendorGPT × DomainChat 的
+// 默认 exact 具体名序列一致（golden 对齐，registry 改序时同步本文件）。
+var t30GPTRegistryChatDefaults = []string{
+	"gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol",
+	"gpt-6-sol", "gpt-6-luna", "gpt-6-astra", "gpt-5.6-terra", "gpt-5.6-sol",
 }
 
-func TestT30CreateAccountDefaultsFollowModelsCatalog(t *testing.T) {
+func TestT30OAuthCreateDefaultsToRegistryExactModels(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t, "root", "root-pass", "super_admin")
-	now := "2026-01-01T00:00:00.000Z"
-	for _, row := range []struct {
-		id, name, release, status, modes string
-	}{
-		{"mod-t30-cat-a", "t30-cat-a", "2026-06-01", "active", `["chat_json"]`},
-		{"mod-t30-cat-b", "t30-cat-b", "2025-01-01", "active", `["chat_json"]`},
-		{"mod-t30-cat-img", "t30-cat-img", "2026-09-01", "active", `["images_json"]`},
-		{"mod-t30-cat-off", "t30-cat-off", "2026-09-02", "disabled", `["chat_json"]`},
-	} {
-		env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
-			supported_endpoint_modes_json, release_date, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
-			VALUES (?, 'gpt', ?, ?, 'builtin', ?, ?, ?, 1, 1, ?, ?)`,
-			row.id, row.name, row.name, row.status, row.modes, row.release, now, now)
-	}
-	// gpt 目录行集：seedOAuthCatalog 的 gpt-4o-mini/gpt-5/m1/m2（无
-	// release_date）+ 上面两行 active 带日期行。期望目录臂取最新 5 个对话模
-	// 型：带日期两行在前，空日期组按 upstream_model ASC 补足
-	// [gpt-4o-mini, gpt-5, m1]；m2（第 6 名）截断，图像/停用行排除。
-	env.exchanger.respond = staticToken(openAITokenPayload("t30-catalog"))
+	env.exchanger.respond = staticToken(openAITokenPayload("t30-registry"))
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/openai-oauth/create-from-refresh-token",
-		`{"refreshToken":"rt","name":"T30 目录默认账户"}`)
+		`{"refreshToken":"rt","name":"T30 registry 默认账户"}`)
 	if code != http.StatusCreated {
-		t.Fatalf("目录默认建户: %d %v", code, payload)
+		t.Fatalf("registry 默认建户: %d %v", code, payload)
 	}
 	accountID := dataMap(t, payload)["id"].(string)
 	got := supportedModelSet(t, env, accountID)
-	want := map[string]bool{"t30-cat-a": true, "t30-cat-b": true, "gpt-4o-mini": true, "gpt-5": true, "m1": true}
+	want := map[string]bool{}
+	for _, name := range t30GPTRegistryChatDefaults {
+		want[name] = true
+	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("目录臂默认支持模型: got %v want %v", got, want)
+		t.Fatalf("registry 默认支持模型: got %v want %v", got, want)
 	}
 }
 
-func TestT30CreateAccountFallsBackToProfileDefaultsWhenBuiltinEmpty(t *testing.T) {
+func TestT30OAuthCreateHonorsExplicitSupportedModels(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t, "root", "root-pass", "super_admin")
-	// gpt 的 builtin 目录行整体转 global：写面身份门（owner-visible）仍解析
-	// 档案默认模型，目录臂 builtin 窗口为空 → 回落
-	// profile.default_supported_models（seedOAuthCatalog gpt 行 =
-	// ["gpt-4o-mini","gpt-5"]）。
-	env.exec(t, `UPDATE models SET scope = 'global' WHERE vendor_code = 'gpt'`)
-	env.exchanger.respond = staticToken(openAITokenPayload("t30-fallback"))
+	env.exchanger.respond = staticToken(openAITokenPayload("t30-explicit"))
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/openai-oauth/create-from-refresh-token",
-		`{"refreshToken":"rt","name":"T30 回落账户"}`)
+		`{"refreshToken":"rt","name":"T30 显式账户","supportedModels":["m-explicit-a","m-explicit-b"]}`)
 	if code != http.StatusCreated {
-		t.Fatalf("回落建户: %d %v", code, payload)
+		t.Fatalf("显式建户: %d %v", code, payload)
 	}
 	accountID := dataMap(t, payload)["id"].(string)
 	got := supportedModelSet(t, env, accountID)
-	want := map[string]bool{"gpt-4o-mini": true, "gpt-5": true}
+	want := map[string]bool{"m-explicit-a": true, "m-explicit-b": true}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("档案默认回落: got %v want %v", got, want)
+		t.Fatalf("显式支持模型: got %v want %v", got, want)
+	}
+}
+
+func TestT30OAuthDefaultHealthCheckModelPrefersRegistry(t *testing.T) {
+	if got := deriveOAuthDefaultHealthCheckModel("gpt", "chat", []string{"m-custom"}); got != "m-custom" {
+		t.Fatalf("无 registry 交集应退首个: %q", got)
+	}
+	if got := deriveOAuthDefaultHealthCheckModel("gpt", "chat", []string{"m-custom", "gpt-6-sol", "gpt-6.2-sol"}); got != "gpt-6.2-sol" {
+		t.Fatalf("registry 顺序首个命中应为 gpt-6.2-sol: %q", got)
+	}
+	if got := deriveOAuthDefaultHealthCheckModel("gpt", "chat", nil); got != "" {
+		t.Fatalf("空集合应返回空串: %q", got)
+	}
+	if got := deriveOAuthDefaultHealthCheckModel("volcengine", "chat", []string{"m-any"}); got != "m-any" {
+		t.Fatalf("no_default 组合应退首个: %q", got)
 	}
 }

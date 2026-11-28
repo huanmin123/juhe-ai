@@ -40,7 +40,7 @@ func TestBug0294A15DuplicateNameSkipsWhenSkipDuplicates(t *testing.T) {
 		"accounts": []any{
 			map[string]any{"name": "A15重复名账户", "platform": "OpenAI", "type": "api_key",
 				"credentials":     map[string]any{"api_key": "sk-bug0294-a15", "base_url": "https://api.openai.com/v1"},
-				"supportedModels": []any{"gpt-4o-mini"}},
+				"supportedModels": testSupportModelObjects("gpt-4o-mini")},
 		},
 	}
 

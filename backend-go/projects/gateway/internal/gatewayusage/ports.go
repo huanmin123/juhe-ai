@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/timeclock"
 )
 
@@ -73,9 +74,11 @@ type Ctx = context.Context
 // UsageModelResolution mirrors ProviderUsageModelResolution
 // (providers/drivers/registry.ts).
 type UsageModelResolution struct {
-	UpstreamModel          string
-	ModelMappingApplied    bool
-	ModelMappingSource     string
+	UpstreamModel       string
+	ModelMappingApplied bool
+	ModelMappingSource  string
+	// ModelMatchMode 是命中的声明模式（exact/prefix；直连与映射源共用）。
+	ModelMatchMode         string
 	SourceEndpointFamily   string
 	UpstreamEndpointFamily string
 }
@@ -100,6 +103,12 @@ type UsageModelAccount struct {
 	// 填充，解析适配器据此调 gatewayopenai.ResolveAccountModelMapping——此前
 	// 端口投影丢字段导致映射后上游模型名丢失（记账把请求别名当上游模型）。
 	ModelMappings []gatewayopenai.AccountModelMapping
+	// SupportedModels / SupportedPatterns 是账户支持项 exact/prefix 两组
+	// （自定义模型与模型映射设计 §5.1）：记账解析与派发构造共享 §6.4 同一
+	// 入口——精确直连优先于映射（直连命中时 ModelMappingApplied=false，不把
+	// 直连名误记为映射产物），prefix 声明参与最长前缀判定。
+	SupportedModels   []string
+	SupportedPatterns []string
 }
 
 // ProviderProtocolProfile mirrors the consumed
@@ -147,27 +156,34 @@ type DefaultUsageProviderCodeResolver interface {
 	DefaultUsageProviderCode() string
 }
 
-// PricingCatalog ports the synchronous model-catalog pricing surface
-// (model-pricing/model-catalog.service.ts). Every call is gated by the
-// canUseSynchronousCatalogPricingInGatewayRequest rule (cacheDriver !==
-// 'redis') which the service owns, so adapters stay pure.
+// PricingFacts 是同步/审计路径一次 resolver 调用的完整结论。金额字段
+// nil 只在没有任何可结算行项时出现；unpriced/catalog_error 显式记 0。
+type PricingFacts struct {
+	PricingModel        string
+	PricingStatus       string
+	PricingStatusReason string
+	CostUsd             *float64
+	CacheReadCostUsd    *float64
+	CacheWriteCostUsd   *float64
+	// HasMediaPricing 表示命中行携带有效统一媒体模板；只有该行为 true 时
+	// 网关侧才把解析/估算秒数送入计费（legacy 行保持原口径）。
+	HasMediaPricing bool
+	// MediaPricing 是命中行的统一媒体模板（未命中/legacy 行为 nil）。异步
+	// 媒体任务在受理时用它冻结创建价（AC-018），与状态/金额来自同一次
+	// resolver 调用，不再走第二套目录查询。
+	MediaPricing *mediapricing.Pricing
+	// MediaPricingInvalid 表示命中行 media_pricing_json 非法（AC-016）。
+	MediaPricingInvalid bool
+}
+
+// PricingCatalog ports the synchronous model-catalog pricing surface. Every
+// call is gated by the canUseSynchronousCatalogPricingInGatewayRequest rule
+// (cacheDriver !== 'redis') which the service owns, so adapters stay pure.
+// The adapter must delegate to the shared four-level resolver
+// (shared/platform/usagepricing); callers must not maintain a second candidate
+// chain.
 type PricingCatalog interface {
-	// ResolvePricingModel mirrors resolveCatalogPricingModel.
-	ResolvePricingModel(providerCode string, systemAccountID string, model string) string
-	// HasMediaPricing 报告解析到的目录行是否携带有效统一媒体模板
-	//（非对话媒体统一计费设计 §6.1）：网关侧 TTS/STT 只有在该行为 true 时
-	// 才把网关解析/估算秒数送入计费，legacy 行保持原字符/上游时长口径。
-	HasMediaPricing(providerCode string, systemAccountID string, model string) bool
-	// MediaPricingInvalid 报告目录行的 media_pricing_json 存在但非法
-	//（AC-016）：该行按无价处理，已发生请求按 0 成本 + usage_missing 落库，
-	// 不回落 legacy、不产生计费行项。
-	MediaPricingInvalid(providerCode string, systemAccountID string, model string) bool
-	// EstimateCost mirrors estimateCatalogCostUsd; nil = undefined.
-	EstimateCost(input PricingCostInput) *float64
-	// EstimateCacheReadCost mirrors estimateCatalogCacheReadCostUsd.
-	EstimateCacheReadCost(input PricingCostInput) *float64
-	// EstimateCacheWriteCost mirrors estimateCatalogCacheWriteCostUsd.
-	EstimateCacheWriteCost(input PricingCostInput) *float64
+	ResolvePricing(input PricingCostInput) PricingFacts
 }
 
 // PricingCostInput mirrors the CostInput the catalog estimators take.

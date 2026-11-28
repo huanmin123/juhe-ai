@@ -1021,7 +1021,6 @@ func (c *gatewayChain) resolveRealtimeCatalogModel(ctx context.Context, systemAc
 	// 任何目录行，继续按协议码读取会让所有 realtime 会话 400。
 	items, err := c.cache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
 		ProviderCode:    "gpt",
-		SystemAccountID: systemAccountID,
 		IncludeUnpriced: true,
 	})
 	if err != nil {
@@ -1212,7 +1211,7 @@ func (c *gatewayChain) enqueueRealtimeTerminalUsage(session *realtimeSession) {
 			input.OutputTokens = &outputText
 		}
 		if c.finalizationPricing != nil {
-			if cost := c.finalizationPricing.EstimateCost(gatewayusage.PricingCostInput{
+			facts := c.finalizationPricing.ResolvePricing(gatewayusage.PricingCostInput{
 				// vendor 身份（与上方 usage 行 ProviderCode 同值源）。
 				ProviderCode:      session.account.VendorCode,
 				SystemAccountID:   session.systemAccount,
@@ -1221,8 +1220,16 @@ func (c *gatewayChain) enqueueRealtimeTerminalUsage(session *realtimeSession) {
 				OutputAudioTokens: input.OutputAudioTokens,
 				InputTokens:       input.InputTokens,
 				OutputTokens:      input.OutputTokens,
-			}); cost != nil && *cost > 0 {
-				value := *cost
+			})
+			if input.PricingModel == "" {
+				input.PricingModel = facts.PricingModel
+			}
+			input.PricingStatus = facts.PricingStatus
+			input.PricingStatusReason = facts.PricingStatusReason
+			// resolver 对 unpriced/catalog_error/free 都给出明确金额（0），
+			// 直接落库；nil 只表示没有可结算行项。
+			if facts.CostUsd != nil {
+				value := *facts.CostUsd
 				input.CostUsd = &value
 			}
 		}

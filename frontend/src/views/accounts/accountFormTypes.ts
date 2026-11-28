@@ -9,6 +9,7 @@ import type {
   AccountModelMapping,
   AccountStatus,
   AccountSupportedEndpointMode,
+  AccountSupportedModelInput,
   AccountType
 } from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
@@ -51,7 +52,7 @@ export interface AccountFormModel {
   statusSelectionExplicit: boolean
   clientCompatibility: AccountClientCompatibility
   supportedEndpointModes: AccountSupportedEndpointMode[]
-  supportedModels: string[]
+  supportedModels: AccountSupportedModelInput[]
   healthCheckModel: string
   healthCheckEndpointMode: AccountHealthCheckEndpointMode
   temporaryUnavailableContinuousProbeEnabled: boolean

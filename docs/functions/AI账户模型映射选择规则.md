@@ -1,11 +1,13 @@
 # AI 账户模型映射选择规则
 
 > **状态覆盖（2026-10-17）。** 本文的“普通账户 / Hybrid 账户”分支是重构前实现基线。目标版本统一使用 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) 的 `account_entry_mappings`、`account_connections` 与其 §5.2 固定矩阵；本文旧的 Hybrid 特判不能继续作为新代码依据。
-> **退役标注（2026-11-07）。** ① Hybrid（混合供应商）账户已随 2026-11-05 通用连接器退役一并退役，本文所有 Hybrid 分支均已双重过期，仅作历史基线保留。② 跨协议模型映射（含 `Responses -> Chat Completions`）已随 2026-11-07 用户裁决整体退役：映射协议强制同族（唯一例外 Gemini `stream_generate_content → generate_content` 归一），跨协议转换映射的 rank 1 机制整体删除，协议等价映射（同族改名或 Gemini 归一）与直接支持同权 rank 0。现行矩阵为 7 个协议等价 pair / 13 个请求形态。
+> **退役标注（2026-11-07）。** ① Hybrid（混合供应商）账户已随 2026-11-05 通用连接器退役一并退役，本文所有 Hybrid 分支均已双重过期，仅作历史基线保留。② 跨协议模型映射（含 `Responses -> Chat Completions`）已随 2026-11-07 用户裁决整体退役：映射协议强制同族（唯一例外 Gemini `stream_generate_content → generate_content` 归一），跨协议转换映射的 rank 1 机制整体删除，协议等价映射（同族改名或 Gemini 归一）与直接支持同权 rank 0。2026-11-26 目标把矩阵扩为 10 个同族 pair / 16 个请求形态（加 `images`/`embeddings`/`rerank` 独立域同族改名）。
 > 状态：重构前实现基线（历史文档，两级退役标注后不再描述现行行为）；现行契约以 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5 为准。
 > 变更记录（2026-10-24，方案B，用户裁决）：同族改名映射（映射行 source 与 target/upstream endpoint family 相同）在网关调度排序中升为与直接支持同权（rank 0），跨协议转换映射（两族不同）保留在直接支持之后（rank 1）。§2.4 与 §5 已同步。（2026-11-07：rank 1 随跨协议映射退役删除。）
 > 更新时间：2026-07-27。
 > 本文统一 AI 账户单个编辑、批量编辑、导入保存和网关运行时的模型映射语义。协议转换方向曾以 [协议桥接框架设计](协议桥接框架设计.md) 为准（该框架的跨协议方向已随 2026-11-07 退役）；模型目录与价格事实仍以 [自定义模型与模型映射设计](自定义模型与模型映射设计.md) 为准。
+>
+> **2026-11-26 目标更新（账户连接器与自由模型名改造；P5a 前端已实施）。** 支持项改为 identity（上游原名 + `match_mode`），支持项、映射左侧、映射右侧都允许末尾单星通配；左侧 `sourceModel` 自由输入并可从目录联想，不再要求存在于目录；右侧必须是本账户最终支持项（具体或通配），不要求目录存在、active 或有价；映射源不得与支持项同名（取消“映射优先于直连”的特殊分类）；精确→精确、通配→精确、通配→通配可用，精确→通配拒绝，出站名按前缀替换为具体整名。下文“右侧必须当前供应商目录 / 不能自由输入未入目录模型”等属于切换前实现，目标以本文顶部更新与目标契约为准。
 
 ## 1. 问题定义
 
@@ -29,25 +31,25 @@
 
 ### 2.1 左侧是客户端匹配键
 
-`sourceModel` 是客户端请求体里的模型名，不代表当前账户真实支持该模型，也不代表上游具备该模型的协议能力。
+`sourceModel` 是客户端请求中的模型名（JSON 协议为请求体顶层 `model`，Gemini native 为 path 中的 `{model}` segment），不代表当前账户真实支持该模型，也不代表上游具备该模型的协议能力。
 
-- 普通供应商账户只允许选择当前供应商模型目录内的模型名，表达当前供应商内的客户端别名。（2026-11-07 起 source 模型候选放宽为跨供应商、按所选协议过滤；协议/目录校验由前端选择器与导入提示承担。）
+- 普通供应商账户的左侧 `sourceModel` 自由输入，可从平台目录联想，但允许目录外名字；不限制为当前供应商目录。左侧候选只由账户类型与左侧来源协议决定，不读取右侧目标协议或目标模型。
 - （已退役）混合供应商账户允许按左侧来源协议从全局协议模型池选择模型名，表达跨供应商、跨协议入口。Hybrid 已随 2026-11-05 退役。
-- 左侧候选只由账户类型、当前供应商和左侧来源协议决定，不读取右侧目标协议或右侧目标模型。
+- 左侧候选只由账户类型和左侧来源协议决定，不读取右侧目标协议或右侧目标模型。左侧源名不得与本账户任一支持项同名（含通配重叠），否则保存拒绝。
 
 普通账户不按左侧协议过滤当前供应商模型名的原因曾是 OpenAI v1 普通账户需要显式表达 `Responses -> Chat Completions`（DeepSeek、GLM、Gemini OpenAI Chat 等真实上游模型通常只声明 Chat 能力，仍作为 Responses 客户端别名的来源模型）。**该需求已随 2026-11-07 跨协议映射退役消失**：映射协议强制同族，左侧候选按所选协议过滤。
 
 ### 2.2 右侧是真实上游能力
 
-`upstreamModel` 是最终发送给当前账户真实 Base URL 的模型名。
+最终出站名由右侧支持项解析，是实际发送给该账户真实 Base URL 的模型名。
 
 右侧模型候选固定为：
 
 ```text
-账户 supportedModels ∩ 支持右侧 upstreamEndpointFamily 的模型
+账户最终支持项（具体项或 prefix 项），且支持目标 `target_endpoint_family`
 ```
 
-后端保存必须再次执行相同校验。右侧模型不能通过自由输入绕过模型目录和账户支持模型边界。
+后端保存必须再次执行相同校验。右侧不能自由输入任意字符串，必须从最终支持项中选择；支持项本身可目录外手填，因此“目录外上游模型”仍可保存。目标支持项为 `prefix` 时，出站名由源后缀替换生成具体整名。
 
 ### 2.3 协议矩阵只约束协议
 
@@ -57,11 +59,11 @@
 - 限制目标协议下拉。
 - 根据右侧目标协议检查账户上游接口能力（仅 chat 域账户执行声明格校验；2026-11-21 五域退役起五域账户无上游接口能力声明，映射只走协议族校验、不做声明格门，见 [AI账户上游接口能力设计](AI账户上游接口能力设计.md) §3）。
 
-协议矩阵不得改变左侧或右侧另一端的模型目录范围。
+协议矩阵不得改变左侧或右侧另一端的候选范围。
 
-### 2.4 显式映射优先识别
+### 2.4 映射与直连互斥
 
-对于单个账户，如果请求精确命中启用的 `sourceModel + sourceEndpointFamily` 映射，即使 `sourceModel` 同时存在于该账户 `supportedModels`，该账户仍应按“映射匹配”分类，最终执行该映射。
+对于单个账户，目标态由“映射源不得与支持项同名”保证一个请求名只有一种意图，不再存在映射与直连同时命中的分类问题。历史数据若存在同名行，迁移时进入差异清单处理；确认前不得赋予“映射优先于直连”的运行时语义。
 
 不同账户之间的排序（2026-10-24 方案B 修订，2026-11-07 收敛）：
 
@@ -71,24 +73,24 @@
 
 同族改名映射（映射行 `source_endpoint_family` 与 `target_endpoint_family` 相同，仅模型名改写）与 Gemini 同族归一映射（`stream_generate_content → generate_content`）是管理员声明的客户端别名，与直接支持账户**同权 rank 0** 参与调度排序。跨协议转换映射（两族不同）的 rank 1 机制已随 2026-11-07 退役整体删除：矩阵不允许保存跨族行，运行时不存在 rank 1 候选。
 
-判定口径：协议等价按 `(source = target) OR (source = 'stream_generate_content' AND target = 'generate_content')` 判定（运行时 `ResolvedModelMapping.UpstreamEndpointFamily`）；恒等映射（同名同族）仍按既有规则拒绝（不作为映射命中），同名请求继续走直接匹配路径。
+判定口径：协议等价按 `(source = target) OR (source = 'stream_generate_content' AND target = 'generate_content')` 判定（运行时 `ResolvedModelMapping.UpstreamEndpointFamily`）；2026-11-26 目标另允许 `images`、`embeddings`、`rerank` 的本域同族改名（`source = target` 且不属于文本/media 协议等价族），共 10 个 pair。恒等映射（同名同族）仍按既有规则拒绝（不作为映射命中），同名请求继续走直接匹配路径。
 
 模型命中方式（本节 rank 口径）只是网关派发排序的第一维；完整维度顺序（模型命中方式 → 降级备用 → 超级优先 → `priority` → 质量分）与特权阶梯的作用边界见 [核心功能设计](核心功能设计.md)「AI 账户管理」超级优先适用范围条目，此处不重复。
 
 ## 3. 供应商规则
 
-> 2026-11-07 退役标注：下表所有 `Responses -> Chat`（显式 bridge）方向均已退役；现行允许方向只有同族改名 + Gemini `stream_generate_content → generate_content` 归一（7 个协议等价 pair）。Hybrid 行已随 2026-11-05 退役，“通用 OpenAI-compatible”档案已随 2026-11-05 供应商退役消失。下表仅作历史基线保留。
+> 2026-11-07 退役标注：下表所有 `Responses -> Chat`（显式 bridge）方向均已退役；现行允许方向只有同族改名 + Gemini `stream_generate_content → generate_content` 归一（2026-11-26 目标为 10 个同族 pair，另加 `images`/`embeddings`/`rerank` 本域改名）。Hybrid 行已随 2026-11-05 退役，“通用 OpenAI-compatible”档案已随 2026-11-05 供应商退役消失。下表仅作历史基线保留。
 
-| 供应商 / 档案 | 左侧模型范围 | 允许的协议方向 |
+| 供应商 / 档案 | 左侧模型范围（目标态） | 允许的协议方向 |
 | --- | --- | --- |
-| GPT、通用 OpenAI-compatible（已退役）、xAI OpenAI v1 | 当前供应商目录 | Chat -> Chat；Responses -> Responses；（已退役）Responses -> Chat |
-| DeepSeek OpenAI v1 | DeepSeek 目录 | Chat -> Chat；Responses -> Responses；（已退役）Responses -> Chat |
-| GLM OpenAI Chat | GLM 目录 | Chat -> Chat；（已随 2026-11-07 退役）Responses -> Chat 显式 bridge |
-| GLM OpenAI Responses（方案目标，未落地） | 通过 `responses` 能力白名单的 GLM 目录 | Responses -> Responses；不允许跨供应商/跨 profile 原生换号 |
-| Gemini OpenAI Chat | Gemini 目录 | Chat -> Chat；（已随 2026-11-07 退役）Responses -> Chat；目标只能是 Chat |
-| Anthropic、DeepSeek Anthropic、GLM Anthropic | 当前供应商目录 | Messages -> Messages |
-| Gemini native | Gemini 目录 | GenerateContent -> GenerateContent；StreamGenerateContent -> GenerateContent（同族归一，现行） |
-| openai 协议档案（媒体映射，M4b） | 当前供应商目录的媒体行（协议 token `video` / `audio_speech`） | Video Generation -> Video Generation；TTS -> TTS（同族模型名改写；账户需含 `video_create` / `audio_speech` 端点模式） |
+| GPT、通用 OpenAI-compatible（已退役）、xAI OpenAI v1 | 自由输入 + 目录建议；右侧为本账户支持项 | Chat -> Chat；Responses -> Responses；（已退役）Responses -> Chat |
+| DeepSeek OpenAI v1 | 自由输入 + 目录建议；右侧为本账户支持项 | Chat -> Chat；Responses -> Responses；（已退役）Responses -> Chat |
+| GLM OpenAI Chat | 自由输入 + 目录建议；右侧为本账户支持项 | Chat -> Chat；（已随 2026-11-07 退役）Responses -> Chat 显式 bridge |
+| GLM OpenAI Responses（方案目标，未落地） | 自由输入 + 目录建议；右侧为本账户支持项 | Responses -> Responses；不允许跨供应商/跨 profile 原生换号 |
+| Gemini OpenAI Chat | 自由输入 + 目录建议；右侧为本账户支持项 | Chat -> Chat；（已随 2026-11-07 退役）Responses -> Chat；目标只能是 Chat |
+| Anthropic、DeepSeek Anthropic、GLM Anthropic | 自由输入 + 目录建议；右侧为本账户支持项 | Messages -> Messages |
+| Gemini native | 自由输入 + 目录建议；右侧为本账户支持项 | GenerateContent -> GenerateContent；StreamGenerateContent -> GenerateContent（同族归一，现行） |
+| openai 协议档案（五域映射） | 自由输入 + 目录建议；右侧为本账户支持项（媒体名可目录外/通配） | Video Generation -> Video Generation；TTS -> TTS；Images -> Images；Embeddings -> Embeddings；Rerank -> Rerank（同域模型名改写；账户能力域必须分别为 video/audio/image/embedding/rerank，五域不要求 endpoint mode 声明） |
 | Hybrid（已随 2026-11-05 退役） | 左侧协议对应的全局协议模型池 | 历史截面：按混合供应商白名单转到 Chat、Messages 或 GenerateContent；媒体族同族改写；不合成 Responses 上游 |
 
 （历史说明）通用 `openai` 供应商的“当前供应商目录”曾是 OpenAI-compatible 聚合目录；该供应商已随 2026-11-05 退役，专用供应商不能引用其他供应商目录模型，映射 source 候选改为跨供应商、按协议过滤。
@@ -98,13 +100,11 @@
 ### 4.1 单账户编辑
 
 - 区域名称继续使用“账号模型别名”。
-- 左侧字段文案使用“客户端协议”“客户端模型”；2026-11-07 起两个协议下拉合并为单协议选择（协议自动决定 source/target 两字段，仍按现有 API 契约持久化）。
-- 右侧字段文案使用“上游协议”“上游模型”。
-- 普通账户左侧曾读取当前供应商完整模型目录；2026-11-07 起左侧候选改为跨供应商模型目录并按所选协议过滤。
-- （已退役）Hybrid 左侧按客户端协议加载 OpenAI、Anthropic 或 Gemini 全局协议模型池。
-- 右侧只显示账户支持模型中支持所选上游协议的模型。
+- 左侧字段文案使用“客户端协议”“客户端名”；2026-11-07 起两个协议下拉合并为单协议选择（协议自动决定 source/target 两字段，仍按现有 API 契约持久化）。
+- 右侧字段文案使用“上游协议”“目标支持项”。
+- 普通账户左侧为可输入联想控件，候选来自平台目录但不限制目录外名字；右侧只显示账户最终支持项中支持所选上游协议的具体或通配项。
 - 改变上游协议不得清空或改变左侧模型；异步目录刷新也不得静默清空已选值。
-- 模型目录中不存在的历史值允许保留显示，但保存时由后端按当前完整模型拒绝。
+- 平台目录中不存在的历史源值允许保留显示；支持项目录外原名同样允许保存，不再按目录成员拒绝。
 
 ### 4.2 批量编辑
 
@@ -117,29 +117,29 @@
 
 保存时固定校验（2026-11-07 收敛后口径，Hybrid 相关条目随 Hybrid 退役失效）：
 
-1. `sourceModel`、`sourceEndpointFamily`、`upstreamModel`、`upstreamEndpointFamily` 非空。
+1. `sourceModel`、`sourceMatchMode`、`sourceEndpointFamily`、`targetSupportedModel`、`targetEndpointFamily` 非空；服务端在同一事务内把名字解析为 `target_supported_model_id`，内部 ID 不暴露给前端或导入文件。
 2. 同一 `sourceModel + sourceEndpointFamily` 只能存在一条映射。
-3. 协议方向命中现行矩阵（7 个协议等价 pair）；跨族组合返回中文 400「客户端协议与上游协议必须一致」。
-4. 启用映射的右侧协议具备对应账户上游接口能力（仅 chat 域账户；五域映射只做协议族与目录成员校验，不做声明格校验）；停用映射可以保留。
-5. 普通账户左侧模型存在于当前供应商目录（2026-11-07 起放宽为跨供应商、按所选协议过滤，协议校验由前端选择器与导入提示承担）；（已退役）Hybrid 左侧模型存在于来源协议全局模型池。
-6. 右侧模型存在于当前供应商目录（或 Hybrid 目标协议池，已退役）。
-7. 右侧模型存在于账户最终 `supportedModels` 且支持目标协议。
-8. 右侧模型声明支持目标上游协议。
+3. 协议方向命中现行矩阵（2026-11-26 目标 10 个 pair：7 个文本/媒体协议等价 + `images`/`embeddings`/`rerank` 本域改名）；跨族组合返回中文 400「客户端协议与上游协议必须一致」。
+4. 启用映射的右侧协议具备对应账户上游接口能力（仅 chat 域账户；五域映射只做协议族与支持项校验，不做声明格校验）；停用映射可以保留。
+5. 左侧 `sourceModel` 自由输入，允许目录外名字；不得与本账户任一支持项同名（含通配重叠）。
+6. 右侧必须是本账户最终支持项（具体或通配），不再要求目录存在、active 或有价。
+7. 右侧支持项支持目标协议；映射组合符合 §3 矩阵（精确→精确、通配→精确、通配→通配；精确→通配拒绝）。
+8. 左右恒等改写拒绝；通配源必须末尾单星、星号前至少一个字符，目标为通配时源也必须为通配。
 
 运行时固定顺序（2026-11-07 收敛后）：
 
 1. 对每个账户先检查精确启用映射。
-2. 映射存在且右侧模型仍属于账户支持模型时，将该账户分类为映射匹配；协议等价映射（同族改名或 Gemini `stream_generate_content → generate_content` 归一）记 rank 0；跨协议转换映射的 rank 1 已随退役删除，不存在 rank 1 候选，判定口径见 §2.4。
+2. 映射存在、目标连接 enabled、右侧支持项仍存在且目标 family/mode 可执行时，将该账户分类为映射匹配；协议等价映射（同族改名或 Gemini `stream_generate_content → generate_content` 归一）记 rank 0；跨协议转换映射的 rank 1 已随退役删除，不存在 rank 1 候选，判定口径见 §2.4。
 3. 没有映射时再检查请求模型是否由账户直接支持（rank 0）。
 4. 候选汇总时协议等价映射与直接匹配账户同秩同权参与调度排序。
 5. 驱动按同一精确映射改写模型和上游协议。
 
 ## 6. 非目标
 
-- 不允许普通供应商账户跨供应商选择左侧模型。（2026-11-07 起放宽：source 模型候选跨供应商，但协议必须一致；`upstreamModel` 仍限当前账户供应商目录与支持模型。）
+- 不限制左侧源名为当前供应商目录；目标态允许目录外手填，但不得与本账户支持项同名。
 - 不把模型映射迁移到 API Key、路由策略或分组。
-- 不允许映射右侧自由输入未入模型目录的真实上游模型。
-- 不新增自动猜测协议或相似模型回退。
+- 不支持右侧任意自由输入；右侧必须从本账户最终支持项（具体或通配）中选择，支持项本身可目录外手填。
+- 不新增自动猜测协议或相似模型回退；通配只做显式前缀替换。
 - 不改变当前协议桥接白名单。（2026-11-07 起跨协议白名单仅剩同族 + Gemini 归一，其余方向随退役删除。）
 - 不新增数据库字段或历史运行时兼容分支。
 
@@ -147,10 +147,7 @@
 
 > 2026-11-07 退役标注：涉及 `Responses -> Chat Completions` 与 Hybrid 的验收项随退役作废，对应行为改为“保存 400 / 无候选”。
 
-- 普通 DeepSeek OpenAI 账户左侧只展示 DeepSeek 模型，不展示 GPT、GLM 或 Gemini 模型。（2026-11-07 起放宽为跨供应商候选按协议过滤。）
-- （已随 2026-11-07 退役）DeepSeek / GLM / Gemini OpenAI Chat 账户配置 `Responses -> Chat Completions`：现保存返回 400。
-- 修改右侧上游协议不会改变左侧模型候选。
-- （已随 2026-11-05 退役）Hybrid 切换客户端协议时按对应全局协议池切换左侧模型。
-- 右侧模型始终来自账户支持模型并符合目标协议。
+- 左侧源名允许目录外手填；右侧只展示本账户最终支持项（含未保存项），并展示 exact/prefix 与实际出站名预览。
+- 右侧模型始终来自本账户支持项并符合目标协议；目标支持项可以是通配项，解析后必须是具体整名。
 - 单账户编辑、批量编辑、前端保存和后端保存使用同一规则。
 - （已随 2026-11-07 退役）同模型名的 `Responses -> Chat Completions` 显式映射不再可保存，也不存在网关映射分类。

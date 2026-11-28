@@ -34,31 +34,24 @@ type stubPricing struct {
 	cacheWriteCost float64
 }
 
-func (s *stubPricing) ResolvePricingModel(providerCode string, systemAccountID string, model string) string {
-	return s.model
-}
-
-func (s *stubPricing) HasMediaPricing(providerCode string, systemAccountID string, model string) bool {
-	return false
-}
-
-func (s *stubPricing) MediaPricingInvalid(providerCode string, systemAccountID string, model string) bool {
-	return false
-}
-
-func (s *stubPricing) EstimateCost(input PricingCostInput) *float64 {
-	value := s.cost
-	return &value
-}
-
-func (s *stubPricing) EstimateCacheReadCost(input PricingCostInput) *float64 {
-	value := s.cacheReadCost
-	return &value
-}
-
-func (s *stubPricing) EstimateCacheWriteCost(input PricingCostInput) *float64 {
-	value := s.cacheWriteCost
-	return &value
+func (s *stubPricing) ResolvePricing(input PricingCostInput) PricingFacts {
+	status := "exact"
+	reason := ""
+	if s.model == "" {
+		status = "unpriced"
+		reason = "no_candidate"
+	}
+	cost := s.cost
+	cacheRead := s.cacheReadCost
+	cacheWrite := s.cacheWriteCost
+	return PricingFacts{
+		PricingModel:        s.model,
+		PricingStatus:       status,
+		PricingStatusReason: reason,
+		CostUsd:             &cost,
+		CacheReadCostUsd:    &cacheRead,
+		CacheWriteCostUsd:   &cacheWrite,
+	}
 }
 
 type stubMetrics struct {
@@ -337,6 +330,101 @@ func TestRecordGatewayFailure(t *testing.T) {
 	responseSnapshot, ok := record.ResponseSnapshot.(*OrderedObject)
 	if !ok || responseSnapshot.Get("generatedBy") != GeneratedByGateway || responseSnapshot.Get("errorMessage") != "策略拒绝" {
 		t.Fatalf("response snapshot = %+v", record.ResponseSnapshot)
+	}
+}
+
+// TestRecordGatewayFailureCarriesAttemptAccount 回归 T235：真实发起过上游
+// 尝试后在本地点失败 rethrow 的请求级失败行必须保留账号归属，前端不再把
+// 已调用上游的失败显示为「未分配账号」；五元组不完整时按既有完整性规则清空。
+func TestRecordGatewayFailureCarriesAttemptAccount(t *testing.T) {
+	harness := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	err := harness.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
+		GatewayUsageContext: GatewayUsageContext{
+			TraceID:       "trace-account",
+			TrafficSource: TrafficSourceGateway,
+		},
+		AccountID:                   "acc-1",
+		AccountOwnerSystemAccountID: "sys-owner",
+		AccountAccessType:           AccountAccessTypeOwner,
+	}, RecordGatewayFailureInput{
+		Model:         "gpt-requested",
+		StatusCode:    503,
+		StartedAtMs:   1700000000000 - 10,
+		CompletedAtMs: 1700000000000,
+	})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !harness.service.dispatch.WaitForIdle(2000) {
+		t.Fatal("not idle")
+	}
+	record, _ := harness.recorder.LastRecord()
+	if record.AccountID != "acc-1" || record.AccountOwnerSystemAccountID != "sys-owner" ||
+		record.AccountAccessType != AccountAccessTypeOwner {
+		t.Fatalf("account scope = %q/%q/%q", record.AccountID, record.AccountOwnerSystemAccountID, record.AccountAccessType)
+	}
+
+	// group_authorized 账号必须与成员组的 authorized 五元组成套保留；链面
+	// 在超级分组命中时按账号 BoundGroupID 覆盖组作用域，归一化不能把账号
+	// 再清空。
+	authorized := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	err = authorized.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
+		GatewayUsageContext: GatewayUsageContext{
+			TraceID:       "trace-account-group-authorized",
+			TrafficSource: TrafficSourceGateway,
+			GroupID:       "group-member",
+			RouteGroupID:  "group-super",
+		},
+		GroupOwnerSystemAccountID:      "sys-group-owner",
+		GroupAccessType:                GroupAccessTypeAuthorized,
+		GroupAuthorizationID:           "group-authz-1",
+		GroupAuthorizationSourceType:   AuthorizationSourceTypeTeam,
+		GroupAuthorizationSourceTeamID: "team-1",
+		AccountID:                      "acc-3",
+		AccountOwnerSystemAccountID:    "sys-owner",
+		AccountAccessType:              AccountAccessTypeGroupAuthorized,
+	}, RecordGatewayFailureInput{
+		StatusCode:    503,
+		StartedAtMs:   1700000000000 - 10,
+		CompletedAtMs: 1700000000000,
+	})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !authorized.service.dispatch.WaitForIdle(2000) {
+		t.Fatal("authorized not idle")
+	}
+	authorizedRecord, _ := authorized.recorder.LastRecord()
+	if authorizedRecord.AccountID != "acc-3" ||
+		authorizedRecord.AccountOwnerSystemAccountID != "sys-owner" ||
+		authorizedRecord.AccountAccessType != AccountAccessTypeGroupAuthorized ||
+		authorizedRecord.GroupID != "group-member" ||
+		authorizedRecord.RouteGroupID != "group-super" ||
+		authorizedRecord.GroupAccessType != GroupAccessTypeAuthorized ||
+		authorizedRecord.GroupAuthorizationID != "group-authz-1" {
+		t.Fatalf("group_authorized scope = %+v", authorizedRecord)
+	}
+
+	incomplete := newHarness(ServiceConfig{FinalizationMaxItems: 8, FinalizationMaxConcurrency: 2})
+	err = incomplete.service.RecordGatewayFailure(context.Background(), GatewayFailureUsageContext{
+		GatewayUsageContext: GatewayUsageContext{
+			TraceID:       "trace-account-incomplete",
+			TrafficSource: TrafficSourceGateway,
+		},
+		AccountID: "acc-2",
+	}, RecordGatewayFailureInput{
+		StatusCode:    503,
+		StartedAtMs:   1700000000000 - 10,
+		CompletedAtMs: 1700000000000,
+	})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if !incomplete.service.dispatch.WaitForIdle(2000) {
+		t.Fatal("not idle")
+	}
+	if record, _ := incomplete.recorder.LastRecord(); record.AccountID != "" {
+		t.Fatalf("incomplete account scope must be cleared, got %q", record.AccountID)
 	}
 }
 

@@ -67,7 +67,7 @@ OpenAI OpenAPI spec 当前公开 base URL 是 `https://api.openai.com/v1`；`POS
 
 | 项目 | 默认 Header 策略 | 对我们的启发 |
 | --- | --- | --- |
-| `juhe-ai` 当前实现 | 过滤危险头、代理链路、本地认证、`OpenAI-Organization` / `OpenAI-Project` 和常见噪声前缀；保留客户端 API 语义头；不提供账号级组织 / 项目 / Beta 输入项 | 保留真实请求语义，同时避免把不可解释字段交给用户 |
+| `juhe-ai` 当前实现 | 过滤危险头、代理链路、本地认证、本地画像、`OpenAI-Organization` / `OpenAI-Project`、tracing 与常见噪声前缀；保留客户端 API 语义头与 Codex / Claude Code 客户端身份头（如 `originator`、`session-id`、`x-openai-subagent`、`X-Stainless-Runtime`）；不提供账号级组织 / 项目 / Beta 输入项 | 保留真实请求语义，同时避免把不可解释字段交给用户 |
 | `one-api` 常规 OpenAI adaptor | 只设置 `Content-Type`、`Accept`，再写 `Authorization` | 稳，但对客户端语义透传较少 |
 | `one-api` proxy adaptor | 复制更多客户端头，但删除 `Host`、`Content-Length`、`Accept-Encoding`、`Connection` | 即使 proxy 模式也不是无条件裸转 |
 | `new-api` | Header override 支持 `*` / regex passthrough，但统一跳过不安全头 | 适合借鉴“显式透传也要有不可绕过的安全跳过集” |
@@ -82,6 +82,8 @@ OpenAI OpenAPI spec 当前公开 base URL 是 `https://api.openai.com/v1`；`POS
 - `x-api-key`
 - `x-goog-api-key`
 - `api-key`
+- `openai-api-key`
+- `anthropic-api-key`
 
 这些都是本地调用方或其他供应商认证语义，不能进入 OpenAI API Key 上游请求。
 
@@ -89,11 +91,11 @@ OpenAI OpenAPI spec 当前公开 base URL 是 `https://api.openai.com/v1`；`POS
 
 - HTTP hop-by-hop：`connection`、`keep-alive`、`proxy-authenticate`、`proxy-authorization`、`te`、`trailer`、`transfer-encoding`、`upgrade`
 - 由 Node HTTP 客户端重算或不适合转发：`host`、`content-length`、`expect`
-- 压缩与解析风险：`accept-encoding`、`content-encoding`
-- 本地会话 / 管理态：`cookie`、`set-cookie`
-- 代理链路：`x-forwarded-*`、`x-real-ip`、`forwarded`、`via`、`cf-connecting-ip`
+- 压缩与解析风险：`accept-encoding` 必须由网关覆盖为 `gzip`，不能透传客户端偏好（如 `zstd,gzip`），否则上游会返回网关解码器不支持的 `zstd`；网关响应解码器负责解压，显式头使 Go transport 不做自动解压，审计可保留上游 `Content-Encoding`/`Content-Length` 事实。`content-encoding` 必须与压缩请求体成对处理——当前网关不解压请求体，单独删除该头会让上游按明文解析压缩字节，因此请求方向保留、由上游按原编码解析；只有未来实现请求体解压或重写后，才按“解压后删除该头”处理。
+- 本地会话 / 管理态：`cookie`、`set-cookie`、`x-juhe-client-profile`
+- 代理链路：`x-forwarded-*`（按前缀）、`x-real-ip`、`forwarded`、`via`、`cf-connecting-ip`
 - tracing / 部署平台：`traceparent`、`tracestate`、`baggage`、`x-amzn-trace-id`、`x-cloud-trace-context`、`x-request-id`、`x-vercel-*`
-- SDK / 内部实现噪声：`x-stainless-*`、`x-openai-*`
+- SDK / 内部实现噪声：`x-stainless-*`、`x-openai-*`。**例外**：承载 Codex / Claude Code 客户端身份的字段（如 `originator`、`session-id`、`x-openai-subagent`、`X-Stainless-Runtime`）必须保留，不能按通用 SDK 噪声删除；本项目内部 `x-juhe-client-profile` 不属于例外，必须过滤。
 - Codex / ChatGPT OAuth 专用：`chatgpt-account-id`
 
 ### 默认不信客户端的 OpenAI 账号头

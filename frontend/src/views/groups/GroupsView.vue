@@ -121,7 +121,6 @@ import { useGroupFormModel } from './groupFormModel'
 import {
   canDeleteGroup,
   canEditGroup,
-  canReturnAuthorizedGroup,
   isAuthorizedGroup
 } from './groupRowActions'
 
@@ -280,10 +279,6 @@ function handleGroupAction(key: string, group: GroupListItem) {
   if (key === 'members') {
     memberGroup.value = group
     memberModalOpen.value = true
-    return
-  }
-  if (key === 'return-authorization') {
-    void returnAuthorizationGroup(group.id)
     return
   }
   if (key === 'delete') {
@@ -445,7 +440,7 @@ function savedSchedulingPolicy(updated: GroupMutationResult, patch: Record<strin
 async function removeGroup(id: string) {
   const group = groups.value.find((item) => item.id === id)
   if (group && isAuthorizedGroup(group)) {
-    message.warning('授权分组请使用归还操作')
+    message.warning('授权分组不支持删除，停用请到授权中心')
     return
   }
   if (group?.isDefault) {
@@ -463,26 +458,6 @@ async function removeGroup(id: string) {
   } catch (error) {
     console.error(error)
     message.error(extractApiErrorMessage(error, '删除分组失败'))
-  }
-}
-
-async function returnAuthorizationGroup(id: string) {
-  const group = groups.value.find((item) => item.id === id)
-  if (!group || !isAuthorizedGroup(group)) {
-    message.warning('授权分组不存在')
-    return
-  }
-  if (!canReturnAuthorizedGroup(group)) {
-    message.warning('当前授权分组不能归还')
-    return
-  }
-  try {
-    await groupsApi.returnAuthorization(id, groupOperationScopeParams(group))
-    removeGroupItems((item) => item.id === id)
-    message.success('授权分组已归还')
-  } catch (error) {
-    console.error(error)
-    message.error(extractApiErrorMessage(error, '归还授权分组失败'))
   }
 }
 

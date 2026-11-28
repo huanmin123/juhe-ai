@@ -17,6 +17,7 @@ import type { AccountFormModel } from './accountFormTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
 import { buildOAuthCreatePayload, openAIOAuthClientPayload } from './accountOAuthPayload'
 import type { AccountScopeParams } from './accountOperationScope'
+import { exactSupportedModelNames, normalizeSupportedModelInputs, validateSupportedModelInputs } from './accountSupportedModels'
 import {
   ACCOUNT_API_KEY_BATCH_CREATE_LIMIT,
   buildAccountSavePayload,
@@ -64,12 +65,6 @@ interface UseAccountEditSaveFlowOptions {
   isManagementView: ComputedRef<boolean>
   loadData: () => Promise<void>
   refreshAccountMutationRows: (mutation: AccountMutationResult) => Promise<void>
-  /** 映射客户端模型候选：跨供应商全量目录（useAccountEditForm 装载）。 */
-  mappingSourceModelOptions: ReadonlyValue<AccountModelSelectOption[]>
-  /** source 候选池就绪标志：false = 未就绪/加载失败，保存校验阻止提交。 */
-  mappingSourceModelOptionsReady: ReadonlyValue<boolean>
-  /** source 候选池补拉入口：保存时池未就绪先重试一次，重试仍失败才被校验拦截。 */
-  ensureMappingSourceModelOptions?: () => Promise<void>
   providerModelOptions: ReadonlyValue<AccountModelSelectOption[]>
   modalOpen: Ref<boolean>
   providers: ReadonlyValue<ProviderDefinition[]>
@@ -119,24 +114,14 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       return
     }
 
-    // 映射 source 候选池未就绪（加载中/失败）时先补拉一次，再按刷新后的就绪
-    // 状态进入保存校验；仍失败则由校验的中文加载错误拦截，不静默空池放行。
-    if (!options.mappingSourceModelOptionsReady.value) {
-      await options.ensureMappingSourceModelOptions?.()
-    }
+    // 目录只提供映射左侧建议，不参与保存门禁：候选未加载不阻断提交。
     const validationMessage = validateAccountSaveForm({
       editingId: options.editingId.value,
       form: options.form,
       hasAuthSession: Boolean(authResult.value?.sessionId),
       errorPolicyRules: options.accountErrorPolicyRules.value,
       responseInspectionRules: options.accountResponseInspectionRules.value,
-      providers: options.providers.value,
-      mappingSourceModelOptions: options.mappingSourceModelOptions.value,
-      mappingSourceModelOptionsReady: options.mappingSourceModelOptionsReady.value,
-      mappingUpstreamModelOptions: options.providerModelOptions.value,
-      // 完整编辑保存基线（R6）：存量模型映射与存量模型清单按加载基线放行，
-      // 仅新增/变更行按候选窗口校验（后端 PATCH 本就「映射未变不校验」）。
-      editingAdvancedBaseline: options.editingAdvancedBaseline.value
+      providers: options.providers.value
     })
     if (validationMessage) {
       reportValidationFailure(validationMessage)
@@ -324,9 +309,10 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       message.warning(tagValidationMessage)
       return
     }
-    const supportedModels = normalizeBasicEditSupportedModels(options.form.supportedModels)
-    if (!supportedModels.length) {
-      message.warning('请选择支持模型')
+    const supportedModels = normalizeSupportedModelInputs(options.form.supportedModels)
+    const supportedModelValidation = validateSupportedModelInputs(supportedModels)
+    if (supportedModelValidation) {
+      message.warning(supportedModelValidation)
       return
     }
     const healthCheckModel = options.form.healthCheckModel.trim()
@@ -334,8 +320,8 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       message.warning('请选择检查模型')
       return
     }
-    if (!supportedModels.includes(healthCheckModel)) {
-      message.warning('检查模型必须从账户支持模型中选择')
+    if (!exactSupportedModelNames(supportedModels).includes(healthCheckModel)) {
+      message.warning('检查模型必须从账户精确支持模型中选择')
       return
     }
     const baseline = options.editingBasicBaseline.value
@@ -605,18 +591,6 @@ function validateBasicEditTags(value: string[]): string | undefined {
   return undefined
 }
 
-function normalizeBasicEditSupportedModels(value: string[]): string[] {
-  const output: string[] = []
-  const seen = new Set<string>()
-  for (const item of value ?? []) {
-    const model = item.trim()
-    if (!model || seen.has(model)) continue
-    seen.add(model)
-    output.push(model)
-  }
-  return output
-}
-
 function accountBasicDetail(account: AccountEditBasicDetail | undefined): AccountEditBasicDetail | undefined {
   return account
 }
@@ -638,10 +612,8 @@ function resolveManagedOAuthProvider(
   form: AccountFormModel,
   providers: readonly ProviderDefinition[]
 ): ManagedOAuthProviderKind | undefined {
-  const providerProfile = providers.length
-    ? resolveFormProviderProfile(form, [...providers])
-    : resolveFormProviderProfile(form)
-  return managedOAuthProviderKind(providerProfile)
+  // P5c2：档案身份唯一来源是投影装配后的 providers，不再有本地回退调用点。
+  return managedOAuthProviderKind(resolveFormProviderProfile(form, [...providers]))
 }
 
 async function requestManagedOAuthAuthUrl(

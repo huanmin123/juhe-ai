@@ -72,9 +72,11 @@ func TestW9ASeedPostgresDefaultsStatementFailures(t *testing.T) {
 }
 
 // TestW9ASeedPostgresModelCatalogRowsAffectedFailure 覆盖 stale disable 计数
-// 错误分支。
+// 错误分支。形状探测脚本化为新形状（upstream_model 列存在），使新形状 stale
+// 守卫（StaleBuiltInDisableNewShapeSQL）真实执行并命中 RowsAffected 注入失败。
 func TestW9ASeedPostgresModelCatalogRowsAffectedFailure(t *testing.T) {
 	rec := &wmSchemaRecorder{}
+	rec.script("AND column_name = 'upstream_model'", []string{"count"}, [][]driver.Value{{int64(1)}})
 	db := openWMSchemaFakeDB(rec)
 	defer db.Close()
 	client := &w9aRowsAffectedErrClient{db: db}

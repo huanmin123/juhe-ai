@@ -142,7 +142,7 @@ func TestAdminSmokeSurfaces(t *testing.T) {
 			"healthCheckEndpointMode":         "chat_json",
 			"healthCheckModel":                "gpt-5.6-sol",
 			"credentials":                     map[string]any{"api_key": "sk-acceptance-" + runTag, "base_url": "https://api.openai.com/v1"},
-			"supportedModels":                 []string{"gpt-5.6-sol"},
+			"supportedModels":                 acceptanceExactModels("gpt-5.6-sol"),
 			"skipInitialHealthCheck":          true,
 			"groupId":                         "grp_default_gpt_sys_admin",
 		}, wantStatus(http.StatusCreated))

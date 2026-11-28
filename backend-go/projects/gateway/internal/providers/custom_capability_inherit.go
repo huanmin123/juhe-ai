@@ -1,7 +1,7 @@
 // custom_capability_inherit.go owns the custom catalog-row capability
 // inheritance contract (BUG-0229, 文档契约见 docs/functions/AI问答设计.md
 // 8.6「custom 目录行能力继承」、AI问答工具体系与主子模型设计 6.4): a custom
-// (global/personal) catalog row that overrides a built-in row under the catalog
+// (global) catalog row that overrides a built-in row under the catalog
 // merge key inherits the capability keys from that built-in row (after the
 // built-in static-derived fallback), filling only empty keys. The chat face
 // (cmd/juhe-ai-gateway/chain_catalog.go) and the admin face (catalog.go

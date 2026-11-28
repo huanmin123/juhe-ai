@@ -11,8 +11,11 @@ import zhCN from 'ant-design-vue/es/locale/zh_CN'
 import dayjs from 'dayjs'
 import 'dayjs/locale/zh-cn'
 
+import { useEscapeCloseOverlay } from './composables/useEscapeCloseOverlay'
 import AppLayout from './layouts/AppLayout.vue'
 import ForcePasswordChangeModal from './layouts/ForcePasswordChangeModal.vue'
+
+useEscapeCloseOverlay()
 
 const themeConfig = {
   token: {

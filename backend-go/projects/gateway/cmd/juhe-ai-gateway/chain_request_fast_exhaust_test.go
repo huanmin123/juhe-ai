@@ -345,7 +345,7 @@ func requestFastExhaustSeedAccount(t *testing.T, fixture *chainFixture, accountI
 		fixture.groupID, fixture.systemAccount, accountID, localPriority, now); err != nil {
 		t.Fatalf("seed group account %s: %v", accountID, err)
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-test', 'mdl_gpt-test', ?)`), accountID, now); err != nil {
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`), accountID, now); err != nil {
 		t.Fatalf("seed supported model %s: %v", accountID, err)
 	}
 	chainSeedAccountConnection(t, fixture.db, accountID, upstreamURL)

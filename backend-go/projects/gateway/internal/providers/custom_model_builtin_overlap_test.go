@@ -107,7 +107,7 @@ func TestCustomModelBuiltinOverlapPatchRenameGuard(t *testing.T) {
 	if _, err := store.patchCustomProviderModel(ctx, current,
 		customProviderModelUpsertInput{
 			Model: "gpt-4o", ActorSystemAccountID: "sys_admin", Status: "disabled",
-		}, []string{"status"}, current.UpdatedAt, "", nil); err == nil ||
+		}, []string{"status"}, current.UpdatedAt, nil); err == nil ||
 		err.Error() != customModelBuiltInNameConflictMessage {
 		t.Fatalf("patch rename onto built-in: %v", err)
 	}
@@ -116,7 +116,7 @@ func TestCustomModelBuiltinOverlapPatchRenameGuard(t *testing.T) {
 	outcome, err := store.patchCustomProviderModel(ctx, current,
 		customProviderModelUpsertInput{
 			Model: "gpt-4o-expired", ActorSystemAccountID: "sys_admin", Status: "disabled",
-		}, []string{"status"}, current.UpdatedAt, "", nil)
+		}, []string{"status"}, current.UpdatedAt, nil)
 	if err != nil || outcome.Kind != "updated" {
 		t.Fatalf("patch rename onto non-visible built-in: %v %+v", err, outcome)
 	}

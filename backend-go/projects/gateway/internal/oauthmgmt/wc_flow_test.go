@@ -339,15 +339,19 @@ func TestWCManagedFieldsCreation(t *testing.T) {
 	if concurrency != 7 || rpm != 9 || priority != 2 || superPriority != 0 || fallback != 1 {
 		t.Fatalf("调度字段落库: %d %d %d %d %d", concurrency, rpm, priority, superPriority, fallback)
 	}
-	if err := env.db.QueryRow(fixtureBind(`SELECT m.upstream_model FROM account_supported_models asm
-		JOIN models m ON m.id = asm.model_id WHERE asm.account_id = ? ORDER BY m.upstream_model`), accountID).Scan(&models); err != nil {
+	// v27：account_supported_models 自带 upstream_model（不再 JOIN models）。
+	if err := env.db.QueryRow(fixtureBind(`SELECT upstream_model FROM account_supported_models
+		WHERE account_id = ? ORDER BY upstream_model`), accountID).Scan(&models); err != nil {
 		t.Fatalf("支持模型: %v", err)
 	}
 
 	// 检查形态取 responses_json：gpt.oauth 连接的 endpoint modes 按 §2.2 收窄
 	// 为 {responses_json, responses_sse}，健康检查形态必须在该连接启用集内。
+	// P2b2：registry gpt chat 默认集不含 gpt-4o-mini——显式检查模型必须属于
+	// 最终 exact 集合（§11.5），故显式提交含该名字的 supportedModels。
 	healthBody := `{"refreshToken":"rt-2",` +
-		`"name":"健康字段账户","healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"responses_json",` +
+		`"name":"健康字段账户","supportedModels":["gpt-4o-mini","gpt-4.1"],` +
+		`"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"responses_json",` +
 		`"tags":["tag1"],"proxyProfileId":"proxy-1","notes":"备注"}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/openai-oauth/create-from-refresh-token", healthBody)
 	if code != http.StatusCreated {
@@ -355,8 +359,12 @@ func TestWCManagedFieldsCreation(t *testing.T) {
 	}
 	healthID := dataMap(t, payload)["id"].(string)
 	var healthModel, healthMode, tags, notes, proxy string
-	if err := env.db.QueryRow(fixtureBind(`SELECT health_check_model, health_check_endpoint_mode, notes, proxy_profile_id
-		FROM accounts WHERE id = ?`), healthID).Scan(&healthModel, &healthMode, &notes, &proxy); err != nil {
+	// v27：检查模型经支持项引用反解名字。
+	if err := env.db.QueryRow(fixtureBind(`SELECT COALESCE(sm.upstream_model, ''), a.health_check_endpoint_mode, a.notes, a.proxy_profile_id
+		FROM accounts a
+		LEFT JOIN account_supported_models sm ON sm.account_id = a.id
+			AND sm.id = a.health_check_supported_model_id
+		WHERE a.id = ?`), healthID).Scan(&healthModel, &healthMode, &notes, &proxy); err != nil {
 		t.Fatal(err)
 	}
 	if healthModel != "gpt-4o-mini" || healthMode != "responses_json" || notes != "备注" || proxy != "proxy-1" {
@@ -484,7 +492,7 @@ func TestWCResolveProviderProfileMatrix(t *testing.T) {
 	}
 	// 通过：默认模型解析。
 	profile, err := env.store.resolveProviderProfile(context.Background(), "gpt", ProfileGPTOpenAIV1, "oauth", "")
-	if err != nil || profile.ID != ProfileGPTOpenAIV1 || len(profile.DefaultSupportedModels) == 0 {
+	if err != nil || profile.ID != ProfileGPTOpenAIV1 {
 		t.Fatalf("通过分支: %+v %v", profile, err)
 	}
 	// grok pin：profile 不符。

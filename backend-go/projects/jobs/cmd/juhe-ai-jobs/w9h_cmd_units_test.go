@@ -59,9 +59,9 @@ func wgSeedRecoveryAccount(t *testing.T, store *proberepoStoreHandle) string {
 		`INSERT INTO juhe_business.group_accounts (group_id, system_account_id, account_id) VALUES ('g-rt', 'sys-rt', 'acc-rt')`,
 		`INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, schedulable, vendor_code, connection_driver_code, credentials_encrypted, config_revision, dispatch_revision)
 		 VALUES ('acc-rt', 'sys-rt', 'rt', 'api_key', 'active', 1, 'gpt', 'gpt', $1, 1, 2)`,
-		`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, status, created_at)
-		 VALUES ('model-acc-rt', 'gpt', 'gpt-test', 'gpt-test', 'global', 'active', '')`,
-		`INSERT INTO juhe_business.account_supported_models (account_id, model_id, created_at) VALUES ('acc-rt', 'model-acc-rt', '')`,
+		// v27 契约：支持项直存 upstream_model（本夹具只喂 SupportedModels 读面，
+		// 不挂检查模型引用）。
+		`INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-rt', 'model-acc-rt', 'gpt-test', 'exact', '')`,
 		`INSERT INTO juhe_business.account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		 VALUES ('conn-acc-rt', 'acc-rt', 'gpt_openai_v1', 'openai_v1', 'http://127.0.0.1:1', 1, '', '')`,
 		`INSERT INTO juhe_business.account_endpoint_modes (connection_id, endpoint_mode) VALUES ('conn-acc-rt', 'chat_json')`,

@@ -9,7 +9,8 @@ import type {
   AccountGptServiceTierOverride,
   AccountHealthCheckEndpointMode,
   AccountModelMapping,
-  AccountSupportedEndpointMode
+  AccountSupportedEndpointMode,
+  AccountSupportedModelInput
 } from '@/types/domain'
 import {
   buildAccountAvailabilitySchedulePayload,
@@ -33,9 +34,13 @@ import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import { joinProxyCompositeValue, splitProxyCompositeValue } from '@/shared/proxyLabelCache'
 import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpointMode'
 import {
-  validateAccountModelMappings,
-  type ModelMappingProtocolOption
-} from './accountSavePayload'
+  exactSupportedModelNames,
+  intersectSupportedModelInputs,
+  normalizeSupportedModelInputs,
+  validateSupportedModelInputs
+} from './accountSupportedModels'
+import { normalizeAccountModelMappings, validateAccountModelMappingRow } from './accountModelMappingInput'
+import { validateAccountModelMappings } from './accountSavePayload'
 
 export type AccountBatchEditFieldKey =
   | 'tags'
@@ -76,7 +81,7 @@ export interface AccountBatchEditForm {
   notes: string
   errorHandlingRules: AccountErrorPolicyRuleForm[]
   responseInspectionRules: AccountResponseInspectionRuleForm[]
-  supportedModels: string[]
+  supportedModels: AccountSupportedModelInput[]
   healthCheckModel: string
   healthCheckEndpointMode: AccountHealthCheckEndpointMode
   modelMappings: AccountModelMapping[]
@@ -91,13 +96,6 @@ export interface AccountBatchEditBuildResult {
 }
 
 export interface AccountBatchEditModelMappingOptions {
-  /** 映射客户端模型候选：跨供应商全量目录（批量与单账户共用同一池）。 */
-  mappingSourceModelOptions?: ModelMappingProtocolOption[]
-  /** source 候选池就绪标志：false = 未就绪/加载失败，非基线行阻止保存。 */
-  mappingSourceModelOptionsReady?: boolean
-  mappingUpstreamModelOptions?: ModelMappingProtocolOption[]
-  /** 上游候选（批量取所选账户支持模型交集）就绪标志。 */
-  mappingUpstreamModelOptionsReady?: boolean
   providerProfile?: AccountModelMappingProviderProfile
   /** 账户能力域：五域映射不做声明集目标族能力校验（结构校验保留）。 */
   capabilityDomain?: AccountCapabilityDomain
@@ -246,9 +244,12 @@ export function buildAccountBatchEditRequest(
     const validation = validateAccountResponseInspectionRules(form.responseInspectionRules)
     if (!validation.valid) return { message: validation.message ?? '响应检查策略无效' }
   }
-  const supportedModels = normalizedTextList(form.supportedModels)
-  if (form.enabled.supportedModels && !supportedModels.length) {
-    return { message: '批量覆盖支持模型时至少选择一个模型' }
+  const supportedModels = normalizeSupportedModelInputs(form.supportedModels)
+  const supportedModelValidation = form.enabled.supportedModels
+    ? validateSupportedModelInputs(supportedModels)
+    : undefined
+  if (supportedModelValidation) {
+    return { message: supportedModelValidation }
   }
   const healthCheckModel = form.healthCheckModel.trim()
   if (form.enabled.healthCheckModel && !healthCheckModel) {
@@ -257,9 +258,9 @@ export function buildAccountBatchEditRequest(
   if (
     form.enabled.supportedModels
     && form.enabled.healthCheckModel
-    && !supportedModels.includes(healthCheckModel)
+    && !exactSupportedModelNames(supportedModels).includes(healthCheckModel)
   ) {
-    return { message: '检查模型必须属于本次覆盖的支持模型' }
+    return { message: '检查模型必须属于本次覆盖的精确支持模型' }
   }
   if (form.enabled.supportedEndpointModes && !form.supportedEndpointModes.length) {
     return { message: '批量覆盖上游接口能力时至少选择一项' }
@@ -273,15 +274,13 @@ export function buildAccountBatchEditRequest(
     }
   }
   const invalidMappingIndex = form.enabled.modelMappings
-    ? form.modelMappings.findIndex((mapping) => (
-        !mapping.sourceModel.trim()
-        || !mapping.upstreamModel.trim()
-        || !mapping.sourceEndpointFamily
-        || !mapping.upstreamEndpointFamily
-      ))
+    ? form.modelMappings.findIndex((mapping) => {
+        if (!mapping.sourceModel.trim() && !mapping.targetSupportedModel.trim()) return false
+        return Boolean(validateAccountModelMappingRow(mapping))
+      })
     : -1
   if (invalidMappingIndex >= 0) {
-    return { message: `请完整填写第 ${invalidMappingIndex + 1} 条账号模型别名` }
+    return { message: `第 ${invalidMappingIndex + 1} 条账号模型别名不完整或语法无效：${validateAccountModelMappingRow(form.modelMappings[invalidMappingIndex]) ?? '请完整填写'}` }
   }
   const mappingValidation = validateBatchAccountModelMappings(accounts, form, modelMappingOptions)
   if (mappingValidation) return { message: mappingValidation }
@@ -325,11 +324,7 @@ export function buildAccountBatchEditRequest(
     updates,
     'modelMappings',
     form.enabled.modelMappings,
-    form.modelMappings.map((mapping) => ({
-      ...mapping,
-      sourceModel: mapping.sourceModel.trim(),
-      upstreamModel: mapping.upstreamModel.trim()
-    }))
+    normalizeAccountModelMappings(form.modelMappings)
   )
   addUpdate(
     updates,
@@ -365,7 +360,7 @@ function validateBatchAccountModelMappings(
     for (const mapping of mappings) {
       const message = accountModelMappingProtocolValidationMessage({
         sourceEndpointFamily: mapping.sourceEndpointFamily,
-        upstreamEndpointFamily: mapping.upstreamEndpointFamily,
+        upstreamEndpointFamily: mapping.targetEndpointFamily,
         enabled: mapping.enabled,
         context: {
           providerProfile: account,
@@ -378,7 +373,7 @@ function validateBatchAccountModelMappings(
   }
   if (form.enabled.modelMappings) {
     const supportedModels = form.enabled.supportedModels
-      ? normalizedTextList(form.supportedModels)
+      ? normalizeSupportedModelInputs(form.supportedModels)
       : intersectAccountSupportedModels(accounts)
     const supportedEndpointModes = form.enabled.supportedEndpointModes
       ? form.supportedEndpointModes
@@ -388,16 +383,16 @@ function validateBatchAccountModelMappings(
       supportedModels,
       supportedEndpointModes,
       modelMappingOptions.providerProfile ?? accounts[0],
-      modelMappingOptions
+      { capabilityDomain: modelMappingOptions.capabilityDomain }
     )
   }
   return undefined
 }
 
-function intersectAccountSupportedModels(accounts: AccountBatchEditContextItem[]): string[] {
+function intersectAccountSupportedModels(accounts: AccountBatchEditContextItem[]): AccountSupportedModelInput[] {
   if (!accounts.length) return []
-  const [first, ...rest] = accounts.map((account) => normalizedTextList(account.supportedModels ?? []))
-  return first.filter((model) => rest.every((models) => models.includes(model)))
+  const [first, ...rest] = accounts.map((account) => normalizeSupportedModelInputs(account.supportedModels ?? []))
+  return rest.reduce((current, models) => intersectSupportedModelInputs(current, models), first)
 }
 
 function accountSupportedEndpointModes(account: AccountBatchEditContextItem): AccountSupportedEndpointMode[] {

@@ -400,7 +400,7 @@ func TestW11DCatalogPendingAndSharedRouteHit(t *testing.T) {
 		o.Logger = logger
 	})
 	// 首次解析：装载活性集合（空名跳过）并写共享。
-	if _, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "m1", "sys", false); err != nil {
+	if _, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "m1", false); err != nil {
 		t.Fatal(err)
 	}
 	// 冷进程共享命中路径。
@@ -409,7 +409,7 @@ func TestW11DCatalogPendingAndSharedRouteHit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cold.Close()
-	resolution, err := cold.ResolveCachedProviderModelRouteAsync(ctx, "m1", "sys", false)
+	resolution, err := cold.ResolveCachedProviderModelRouteAsync(ctx, "m1", false)
 	if err != nil || resolution.Outcome != ProviderModelRouteMatched {
 		t.Fatalf("共享命中 = %+v err=%v", resolution, err)
 	}
@@ -417,7 +417,7 @@ func TestW11DCatalogPendingAndSharedRouteHit(t *testing.T) {
 	failing := newTestService(t, models, clock, func(o *Options) { o.Logger = logger })
 	failing.sharedModelsDir = &whReadErrShared{}
 	failing.sharedCatalog = &whReadErrShared{}
-	if _, err := failing.ResolveCachedProviderModelRouteAsync(ctx, "m1", "sys", false); err != nil {
+	if _, err := failing.ResolveCachedProviderModelRouteAsync(ctx, "m1", false); err != nil {
 		t.Fatal(err)
 	}
 	events := strings.Join(logger.snapshot(), ",")
@@ -425,7 +425,7 @@ func TestW11DCatalogPendingAndSharedRouteHit(t *testing.T) {
 		t.Fatal("models 目录共享读失败告警缺失")
 	}
 	// 目录共享读失败告警：显式走 catalog 读取路径（路由解析不再消费目录缓存）。
-	if _, err := failing.ListCachedProviderModelCatalogAsync(ctx, ModelCatalogListOptions{ProviderCode: "gpt", SystemAccountID: "sys"}); err != nil {
+	if _, err := failing.ListCachedProviderModelCatalogAsync(ctx, ModelCatalogListOptions{ProviderCode: "gpt"}); err != nil {
 		t.Fatal(err)
 	}
 	events = strings.Join(logger.snapshot(), ",")
@@ -441,7 +441,7 @@ func TestW11DCatalogPendingAndSharedRouteHit(t *testing.T) {
 	svc2 := newTestService(t, blockedCatalog, clock, nil)
 	started := make(chan struct{})
 	blockedCatalog.onStart = func() { close(started) }
-	input := ModelCatalogListOptions{ProviderCode: "pending", SystemAccountID: "sys"}
+	input := ModelCatalogListOptions{ProviderCode: "pending"}
 	done := make(chan error, 1)
 	go func() {
 		_, err := svc2.ListCachedProviderModelCatalogAsync(ctx, input)

@@ -1,5 +1,23 @@
 <template>
   <a-card class="page-card accounts-page-card responsive-page-card">
+    <a-alert
+      v-if="connectorCatalogError"
+      class="accounts-connector-catalog-alert"
+      type="error"
+      show-icon
+      message="连接器目录加载失败，账户创建/编辑暂不可用"
+    >
+      <template #action>
+        <a-button size="small" :loading="connectorCatalogLoading" @click="retryConnectorCatalog">重试</a-button>
+      </template>
+    </a-alert>
+    <a-alert
+      v-else-if="connectorCatalogLoading"
+      class="accounts-connector-catalog-alert"
+      type="info"
+      show-icon
+      message="正在加载连接器目录…"
+    />
     <AccountFilterToolbar
       v-model:filter-drawer-open="filterDrawerOpen"
       :active-filter-count="activeAdvancedFilterCount"
@@ -342,6 +360,7 @@ import {
 import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, capabilityDomainIsMedia, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { prefetchMediaDomainModelAvailability } from './mediaDomainModelAvailability'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
+import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
 import { loadAccountProviderModelOptionsResource } from './useAccountProviderModelOptions'
 import {
   accountMenuItems,
@@ -419,6 +438,10 @@ const {
   providers,
   providerDefinitions,
   providerOptionsLoading,
+  connectorCatalogLoading,
+  connectorCatalogError,
+  retryConnectorCatalog,
+  ensureConnectorCatalog,
   systemAccounts,
   filters,
   accountSorts,
@@ -1075,6 +1098,9 @@ const {
   accountScopeParams,
   accounts,
   capabilityDomain,
+  connectorCatalogError,
+  connectorCatalogLoading,
+  ensureConnectorCatalog,
   extractApiErrorMessage,
   groupIdForAccount,
   groups,
@@ -1127,7 +1153,8 @@ function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDi
       name: form.name.trim() || undefined,
       groupId: form.groupId,
       proxyProfileId: form.proxyProfileId,
-      supportedModels: form.supportedModels.map((model) => model.trim()).filter(Boolean),
+      // 目录同步载荷只接受具体名：通配支持项不是单条上游目录行，不参与同步种子。
+      supportedModels: exactSupportedModelNames(form.supportedModels),
       healthCheckModel: form.healthCheckModel.trim() || undefined,
       healthCheckEndpointMode: form.healthCheckEndpointMode
     }
@@ -1176,10 +1203,11 @@ async function refreshAccountModelCatalog(): Promise<void> {
       form.capabilityDomain
     ).map((option) => option.value))
     const allowedAddedModels = result.addedModels.filter((model) => allowedProtocolModels.has(model))
-    form.supportedModels = [...new Set([
-      ...form.supportedModels.map((model) => model.trim()).filter(Boolean),
-      ...allowedAddedModels
-    ])]
+    // 新增目录模型按 exact 支持项合并；已有 prefix 通配声明保持原样。
+    form.supportedModels = normalizeSupportedModelInputs([
+      ...form.supportedModels,
+      ...allowedAddedModels.map((model) => ({ model, matchMode: 'exact' as const }))
+    ])
     // 推荐检查模型不在过滤后集合内时不自动选中（保持现有值）。
     if (!form.healthCheckModel.trim() && result.recommendedHealthCheckModel && allowedProtocolModels.has(result.recommendedHealthCheckModel)) {
       form.healthCheckModel = result.recommendedHealthCheckModel
@@ -1617,6 +1645,10 @@ onMounted(() => {
   border: 1px solid var(--juhe-border);
   border-radius: 16px;
   box-shadow: 0 10px 28px rgba(34, 40, 43, 0.04);
+}
+
+.accounts-connector-catalog-alert {
+  margin-bottom: 16px;
 }
 
 .credential-cell {

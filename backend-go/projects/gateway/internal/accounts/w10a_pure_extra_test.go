@@ -303,7 +303,7 @@ func TestW10ABatchLoadMappingsAndOverrides(t *testing.T) {
 	if mappings[0].SourceModel != "gpt-4o" || mappings[0].Enabled == nil || !*mappings[0].Enabled {
 		t.Fatalf("第一条映射不一致：%+v", mappings[0])
 	}
-	if mappings[1].UpstreamEndpointFamily != "responses" || mappings[1].Enabled == nil || *mappings[1].Enabled {
+	if mappings[1].TargetEndpointFamily != "responses" || mappings[1].Enabled == nil || *mappings[1].Enabled {
 		t.Fatalf("第二条映射不一致：%+v", mappings[1])
 	}
 

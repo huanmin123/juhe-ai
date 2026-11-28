@@ -21,53 +21,51 @@
     </a-form-item>
     <a-form-item label="账号模型别名" :tooltip="modelMappingTooltip">
       <div v-if="form.modelMappings.length" class="model-mapping-list">
-        <div v-for="(mapping, index) in form.modelMappings" :key="index" class="model-mapping-row">
-          <a-select
-            v-model:value="mapping.sourceEndpointFamily"
-            :disabled="authorizedEditing"
-            :options="protocolOptions"
-            class="model-mapping-endpoint"
-            placeholder="映射协议"
-            @change="handleMappingProtocolChange(mapping)"
-          />
-          <a-select
-            v-model:value="mapping.sourceModel"
-            allow-clear
-            :disabled="authorizedEditing"
-            option-filter-prop="label"
-            :options="mappingSourceModelOptionsFor(mapping)"
-            placeholder="客户端模型"
-            show-search
-            @dropdown-visible-change="handleSourceModelDropdown"
-            @search="handleSourceModelSearch"
-          >
-            <template v-if="sourceModelTruncated" #dropdownRender="{ menuNode }">
-              <ModelOptionsTruncatedHint :menu-node="menuNode" />
-            </template>
-          </a-select>
-          <SwapRightOutlined class="model-mapping-arrow" />
-          <a-select
-            v-model:value="mapping.upstreamModel"
-            allow-clear
-            :disabled="authorizedEditing"
-            option-filter-prop="label"
-            :options="mappingUpstreamModelOptionsFor(mapping.upstreamEndpointFamily)"
-            placeholder="上游模型"
-            show-search
-            @dropdown-visible-change="emit('current-provider-model-options-open', $event)"
-            @search="emit('current-provider-model-options-search', $event)"
-          >
-            <template v-if="modelsTruncated" #dropdownRender="{ menuNode }">
-              <ModelOptionsTruncatedHint :menu-node="menuNode" />
-            </template>
-          </a-select>
-          <div class="model-mapping-actions">
-            <a-switch v-model:checked="mapping.enabled" :disabled="authorizedEditing" />
-            <a-tooltip title="删除别名">
-              <a-button type="text" danger :disabled="authorizedEditing" @click="removeModelMapping(index)">
-                <template #icon><DeleteOutlined /></template>
-              </a-button>
-            </a-tooltip>
+        <div v-for="(mapping, index) in form.modelMappings" :key="index" class="model-mapping-item">
+          <div class="model-mapping-row">
+            <a-select
+              v-model:value="mapping.sourceEndpointFamily"
+              :disabled="authorizedEditing"
+              :options="protocolOptions"
+              class="model-mapping-endpoint"
+              placeholder="映射协议"
+              @change="handleMappingProtocolChange(mapping)"
+            />
+            <a-auto-complete
+              v-model:value="mapping.sourceModel"
+              allow-clear
+              :disabled="authorizedEditing"
+              :dropdown-match-select-width="false"
+              :dropdown-style="{ minWidth: '320px' }"
+              :filter-option="false"
+              :options="mappingSourceModelOptionsFor(mapping)"
+              placeholder="客户端模型（可输入，末尾 * 通配）"
+              @dropdown-visible-change="handleSourceModelDropdown"
+              @search="handleSourceModelSearch"
+            />
+            <SwapRightOutlined class="model-mapping-arrow" />
+            <a-select
+              v-model:value="mapping.targetSupportedModel"
+              allow-clear
+              :disabled="authorizedEditing"
+              :dropdown-match-select-width="false"
+              :dropdown-style="{ minWidth: '320px' }"
+              option-filter-prop="label"
+              :options="mappingTargetOptions"
+              placeholder="账户支持项"
+              show-search
+            />
+            <div class="model-mapping-actions">
+              <a-switch v-model:checked="mapping.enabled" :disabled="authorizedEditing" />
+              <a-tooltip title="删除别名">
+                <a-button type="text" danger :disabled="authorizedEditing" @click="removeModelMapping(index)">
+                  <template #icon><DeleteOutlined /></template>
+                </a-button>
+              </a-tooltip>
+            </div>
+          </div>
+          <div v-if="accountModelMappingOutboundPreview(mapping)" class="model-mapping-preview">
+            <span>{{ accountModelMappingOutboundPreview(mapping) }}</span>
           </div>
         </div>
       </div>
@@ -82,14 +80,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { DeleteOutlined, PlusOutlined, SwapRightOutlined } from '@ant-design/icons-vue'
-import { ModelOptionsTruncatedHint } from '@/components/ModelOptionsTruncatedHint'
 import type { ProviderProtocolProfileDefinition } from '@/types/domain'
 import type { AccountFormModel } from './accountFormTypes'
 import {
   accountModelMappingSourceModelOptions,
-  accountModelMappingUpstreamModelOptions,
   type AccountModelMappingModelOption
 } from './accountModelMappingModelOptions'
+import {
+  accountModelMappingOutboundPreview
+} from './accountModelMappingInput'
+import { normalizeSupportedModelInputs, supportModelMatchModeOf } from './accountSupportedModels'
 import { accountEndpointModeOptionsForProfile } from './accountEndpointModes'
 import {
   allowedEndpointModesFor,
@@ -107,19 +107,14 @@ const props = defineProps<{
   form: AccountFormModel
   isOAuthForm: boolean
   isManagementView: boolean
-  /** 映射客户端模型候选：跨供应商全量目录（按行协议过滤），由 useAccountEditForm 装载。 */
+  /** 映射客户端模型候选：跨供应商全量目录（仅作输入建议，不参与保存门禁）。 */
   mappingSourceModelOptions: ModelMappingSourceModelOption[]
-  /** 映射源模型下拉（协议切片实例）的服务端截断标志（T25 hasMore）。 */
-  mappingSourceModelOptionsTruncated?: boolean
+  /** 账户支持项投影（含未保存项）；目标下拉只从这里取。 */
   mappingUpstreamModelOptions: ModelMappingSourceModelOption[]
-  /** 当前供应商目录（上游模型）的服务端截断标志（T25 hasMore）。 */
-  modelsTruncated?: boolean
   selectedProtocolProfile?: ProviderProtocolProfileDefinition
 }>()
 
 const emit = defineEmits<{
-  (event: 'current-provider-model-options-open', open: boolean): void
-  (event: 'current-provider-model-options-search', value: string): void
   (event: 'mapping-source-model-options-open', open: boolean): void
   (event: 'mapping-source-model-options-search', value: string): void
 }>()
@@ -128,7 +123,7 @@ type ModelMappingSourceModelOption = AccountModelMappingModelOption
 
 const activeProfile = computed(() => props.selectedProtocolProfile ?? props.form)
 const modelMappingTooltip = computed(() => (
-  '客户端协议与上游协议强制一致（含 Gemini 流式归一）；客户端模型可跨供应商选择，但必须支持所选协议；上游模型只能选择账户支持模型。'
+  '客户端协议与上游协议强制一致（含 Gemini 流式归一）；客户端模型可输入目录外名字，末尾单星表示前缀通配；上游支持项只能从本账户支持模型中选择，并预览实际出站名。'
 ))
 const endpointModeOptions = computed(() => {
   // 2026-11-21 五域退役：勾选区仅对话域渲染（对话锚集合 ∩ 供应商词表）。
@@ -145,8 +140,6 @@ const endpointModeOptions = computed(() => {
 const declarationConfigVisible = computed(() => capabilityDomainSupportsDeclaration(props.form.capabilityDomain))
 
 const endpointModesDisabled = computed(() => props.authorizedEditing || props.isOAuthForm)
-// T23：源模型下拉的截断提示条件——跨供应商目录的服务端截断标志。
-const sourceModelTruncated = computed(() => Boolean(props.mappingSourceModelOptionsTruncated))
 
 function setModeEnabled(mode: AccountFormModel['supportedEndpointModes'][number], enabled: boolean): void {
   props.form.supportedEndpointModes = enabled
@@ -154,7 +147,7 @@ function setModeEnabled(mode: AccountFormModel['supportedEndpointModes'][number]
     : props.form.supportedEndpointModes.filter((item) => item !== mode)
 }
 
-// 单协议下拉（7 个协议等价选项）：按协议档案与账户实际 endpoint modes 过滤。
+// 单协议下拉（10 个协议等价选项）：按协议档案、能力域与账户实际 endpoint modes 过滤。
 const protocolOptions = computed(() => (
   accountModelMappingProtocolOptions.filter((option) => (
     isAccountModelMappingProtocolOptionAllowed(option, modelMappingProtocolContext())
@@ -165,7 +158,7 @@ const protocolOptions = computed(() => (
 function handleMappingProtocolChange(
   mapping: AccountFormModel['modelMappings'][number]
 ): void {
-  mapping.upstreamEndpointFamily = accountModelMappingTargetForSource(mapping.sourceEndpointFamily)
+  mapping.targetEndpointFamily = accountModelMappingTargetForSource(mapping.sourceEndpointFamily)
 }
 
 function mappingSourceModelOptionsFor(mapping: AccountFormModel['modelMappings'][number]) {
@@ -183,19 +176,25 @@ function handleSourceModelSearch(value: string): void {
   emit('mapping-source-model-options-search', value)
 }
 
-function mappingUpstreamModelOptionsFor(upstreamEndpointFamily: AccountFormModel['modelMappings'][number]['upstreamEndpointFamily']) {
-  // 上游模型仍只能来自账户支持模型（mappingUpstreamModelOptions 由支持模型构建），
-  // 按目标协议过滤。
-  return accountModelMappingUpstreamModelOptions(props.mappingUpstreamModelOptions, upstreamEndpointFamily)
-}
+// 目标支持项候选（含未保存项）：目录不是门禁，按名字与模式展示，不按目录协议过滤。
+const mappingTargetOptions = computed(() => normalizeSupportedModelInputs(
+  props.mappingUpstreamModelOptions.map((option) => ({
+    model: option.value,
+    matchMode: supportModelMatchModeOf(option.value)
+  }))
+).map((item) => ({
+  label: item.model,
+  value: item.model
+})))
 
 function addModelMapping(): void {
   const option = defaultAccountModelMappingProtocol(modelMappingProtocolContext())
   props.form.modelMappings.push({
     sourceModel: '',
+    sourceMatchMode: 'exact',
     sourceEndpointFamily: option.source,
-    upstreamModel: '',
-    upstreamEndpointFamily: option.upstream,
+    targetSupportedModel: '',
+    targetEndpointFamily: option.upstream,
     enabled: true
   })
 }
@@ -260,12 +259,31 @@ function modelMappingProtocolContext() {
   align-items: center;
 }
 
+.model-mapping-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--juhe-border);
+  border-radius: 8px;
+}
+
 .model-mapping-row {
   display: grid;
   grid-template-columns: minmax(126px, 148px) minmax(0, 1fr) 18px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   min-width: 0;
+}
+
+.model-mapping-preview {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 2px;
+  color: var(--juhe-muted);
+  font-size: 12px;
 }
 
 .model-mapping-actions {

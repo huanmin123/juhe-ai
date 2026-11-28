@@ -53,7 +53,8 @@ func (d *Deps) mountGovernanceRoutes(k *kernel.Kernel, prefix string) {
 	k.Register("POST "+prefix+"/my-authorization-sources/{sourceId}/accept", self(d.acceptSource))
 	k.Register("POST "+prefix+"/my-authorization-sources/{sourceId}/change-group", self(d.changeSourceGroup))
 	k.Register("POST "+prefix+"/my-authorization-sources/{sourceId}/decline", self(d.declineSource))
-	k.Register("POST "+prefix+"/my-authorization-sources/{sourceId}/return", self(d.returnSource))
+	k.Register("POST "+prefix+"/my-authorization-sources/{sourceId}/pause", self(d.pauseSource))
+	k.Register("POST "+prefix+"/my-authorization-sources/{sourceId}/resume", self(d.resumeSource))
 
 	k.Register("POST "+prefix+"/my-authorizations/{id}/pause", self(d.pauseOffer))
 	k.Register("POST "+prefix+"/my-authorizations/{id}/resume", self(d.resumeOffer))
@@ -127,14 +128,38 @@ func (d *Deps) declineSource(w http.ResponseWriter, r *http.Request) {
 	d.writeData(w, map[string]any{"status": StatusDeclined})
 }
 
-func (d *Deps) returnSource(w http.ResponseWriter, r *http.Request) {
+// pauseSource 服务接收方停用 POST /my-authorization-sources/{sourceId}/pause
+// （runtime 级，§5.3）：无请求体、无管理面端点，仅接收方本人。
+func (d *Deps) pauseSource(w http.ResponseWriter, r *http.Request) {
 	auth := authsys.AuthContextFrom(r)
-	if err := d.Store.ReturnSource(r.Context(), auth.SystemAccountID, r.PathValue("sourceId"), nowISO(d.Store)); err != nil {
+	result, err := d.Store.PauseSource(r.Context(), auth.SystemAccountID, r.PathValue("sourceId"), nowISO(d.Store))
+	if err != nil {
 		writeGovernanceError(r, w, err)
 		return
 	}
-	d.writeData(w, map[string]any{"status": StatusReturned})
+	d.writeData(w, result)
 }
+
+// resumeSource 服务接收方启用 POST /my-authorization-sources/{sourceId}/resume
+// （runtime 级，§5.3）：请求体可选 targetGroupId（账户授权无绑定时必填，
+// 有绑定时 body 必须为空；分组授权忽略）。
+func (d *Deps) resumeSource(w http.ResponseWriter, r *http.Request) {
+	auth := authsys.AuthContextFrom(r)
+	input, ok := decodeResumeBody(w, r)
+	if !ok {
+		return
+	}
+	result, err := d.Store.ResumeSource(r.Context(), auth.SystemAccountID, r.PathValue("sourceId"), input.TargetGroupID, nowISO(d.Store))
+	if err != nil {
+		writeGovernanceError(r, w, err)
+		return
+	}
+	d.writeData(w, result)
+}
+
+// 归还路由（POST /my-authorization-sources/{sourceId}/return）已随 revision 33
+// 退役：接收方终止使用走接收方停用（§5.3），路由不挂载，内核按 404 应答。
+
 
 func (d *Deps) pauseOffer(w http.ResponseWriter, r *http.Request) {
 	auth := authsys.AuthContextFrom(r)
@@ -145,13 +170,35 @@ func (d *Deps) pauseOffer(w http.ResponseWriter, r *http.Request) {
 	d.writeData(w, map[string]any{"status": StatusPaused})
 }
 
+// resumeOffer 服务 POST /my-authorizations/{id}/resume：请求体可选
+// targetGroupId（§5.3——账户授权无绑定时必填，有绑定时 body 必须为空）。
 func (d *Deps) resumeOffer(w http.ResponseWriter, r *http.Request) {
 	auth := authsys.AuthContextFrom(r)
-	if err := d.Store.SetOfferPaused(r.Context(), r.PathValue("id"), auth.SystemAccountID, false, false, nowISO(d.Store)); err != nil {
+	input, ok := decodeResumeBody(w, r)
+	if !ok {
+		return
+	}
+	if err := d.Store.ResumeOffer(r.Context(), r.PathValue("id"), auth.SystemAccountID, input, false, nowISO(d.Store)); err != nil {
 		writeGovernanceError(r, w, err)
 		return
 	}
 	d.writeData(w, map[string]any{"status": StatusActive})
+}
+
+// decodeResumeBody parses the optional {targetGroupId} body with the
+// accept/change-group whitelist pattern（decodeStrictJSON 白名单模式）.
+func decodeResumeBody(w http.ResponseWriter, r *http.Request) (ResumeInput, bool) {
+	var body struct {
+		TargetGroupID *string `json:"targetGroupId"`
+	}
+	if !decodeStrictJSON(w, r, &body, map[string]bool{"targetGroupId": true}) {
+		return ResumeInput{}, false
+	}
+	input := ResumeInput{}
+	if body.TargetGroupID != nil {
+		input.TargetGroupID = strings.TrimSpace(*body.TargetGroupID)
+	}
+	return input, true
 }
 
 func (d *Deps) extendOffer(w http.ResponseWriter, r *http.Request) {
@@ -180,9 +227,15 @@ func (d *Deps) adminPauseOffer(w http.ResponseWriter, r *http.Request) {
 	d.writeData(w, map[string]any{"status": StatusPaused})
 }
 
+// adminResumeOffer 服务管理面 POST /authorizations/{id}/resume，与用户面
+// resume 同构（可选 targetGroupId，§5.3）。
 func (d *Deps) adminResumeOffer(w http.ResponseWriter, r *http.Request) {
 	auth := authsys.AuthContextFrom(r)
-	if err := d.Store.SetOfferPaused(r.Context(), r.PathValue("id"), auth.SystemAccountID, false, true, nowISO(d.Store)); err != nil {
+	input, ok := decodeResumeBody(w, r)
+	if !ok {
+		return
+	}
+	if err := d.Store.ResumeOffer(r.Context(), r.PathValue("id"), auth.SystemAccountID, input, true, nowISO(d.Store)); err != nil {
 		writeGovernanceError(r, w, err)
 		return
 	}

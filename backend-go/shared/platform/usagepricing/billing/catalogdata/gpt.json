@@ -1,0 +1,3719 @@
+{
+  "models": [
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "baseTier": "1k",
+        "baseUsd": 0.03168,
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        },
+        "unit": "image",
+        "version": 1
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-2.6-flare",
+      "outputCostPerImageToken": 3e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-11-04",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方 pricing（developers.openai.com/api/docs/pricing，2026-11-28 抓取）：图片 token 输入 $8 / 输出 $30 / 缓存输入 $2 每 1M；文本 token 输入 $5 / 缓存 $1.25 每 1M。mediaPricing 按统一媒体模板自定价：输出图 token 价 $30/1M × 1056 tokens/张（1024×1024 medium，沿用 gpt-image-2.5 口径）= $0.03168/张；端点表（模型卡）：images generations/edits 支持，Responses/Chat 不支持。发布：官方 changelog 2026-11-04 Released GPT-Image-2.6 Sunburst/Flare。",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "baseTier": "1k",
+        "baseUsd": 0.03168,
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        },
+        "unit": "image",
+        "version": 1
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-2.6-sunburst",
+      "outputCostPerImageToken": 3e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-11-04",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方 pricing（developers.openai.com/api/docs/pricing，2026-11-28 抓取）：图片 token 输入 $8 / 输出 $30 / 缓存输入 $2 每 1M；文本 token 输入 $5 / 缓存 $1.25 每 1M。mediaPricing 按统一媒体模板自定价：输出图 token 价 $30/1M × 1056 tokens/张（1024×1024 medium，沿用 gpt-image-2.5 口径）= $0.03168/张；端点表（模型卡）：images generations/edits 支持，Responses/Chat 不支持。发布：官方 changelog 2026-11-04 Released GPT-Image-2.6 Sunburst/Flare。",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "audioInputCostPerSecond": 0.0008333333333333334,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-live-1.1",
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "2026-11-19",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方 pricing（2026-11-28 抓取）GPT-Live 段：Active $0.05/分钟、Standby $0.02/分钟，按秒计费；$0.05/60 = $0.000833333/秒（active）；standby $0.02/60 = $0.000333333/秒留档（WebRTC 暂停推理时）。模型卡：输入 audio/text，输出 audio/text，Live API（v1/live/sessions）唯一端点。发布：官方 changelog 2026-11-19。",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 5e-07,
+      "cacheReadInputTokenCostPriority": 8.75e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1047576,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-06,
+      "inputCostPerTokenPriority": 3.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 32768,
+      "maxTokens": 32768,
+      "mode": "chat",
+      "model": "gpt-4.1",
+      "outputCostPerToken": 8e-06,
+      "outputCostPerTokenPriority": 1.4e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-04-14",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1e-07,
+      "cacheReadInputTokenCostPriority": 1.75e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1047576,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 4e-07,
+      "inputCostPerTokenPriority": 7e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 32768,
+      "maxTokens": 32768,
+      "mode": "chat",
+      "model": "gpt-4.1-mini",
+      "outputCostPerToken": 1.6e-06,
+      "outputCostPerTokenPriority": 2.8e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-04-14",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.5e-08,
+      "cacheReadInputTokenCostPriority": 5e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1047576,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1e-07,
+      "inputCostPerTokenPriority": 2e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 32768,
+      "maxTokens": 32768,
+      "mode": "chat",
+      "model": "gpt-4.1-nano",
+      "outputCostPerToken": 4e-07,
+      "outputCostPerTokenPriority": 8e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-04-14",
+      "shutdownDate": "2026-10-23",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 1e-05,
+      "cacheCreationInputTokenCostPriority": 2e-05,
+      "cacheReadInputTokenCost": 4e-07,
+      "cacheReadInputTokenCostPriority": 8e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 8e-06,
+      "inputCostPerTokenPriority": 1.6e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6.2-astra",
+      "outputCostPerToken": 4e-05,
+      "outputCostPerTokenPriority": 8e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-11-18",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 2.5e-06,
+      "cacheCreationInputTokenCostPriority": 5e-06,
+      "cacheReadInputTokenCost": 1e-07,
+      "cacheReadInputTokenCostPriority": 2e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-06,
+      "inputCostPerTokenPriority": 4e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6.2-sol",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-11-18",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 1.25e-06,
+      "cacheCreationInputTokenCostFlex": 6.25e-07,
+      "cacheCreationInputTokenCostPriority": 2.5e-06,
+      "cacheReadInputTokenCost": 5e-08,
+      "cacheReadInputTokenCostFlex": 2.5e-08,
+      "cacheReadInputTokenCostPriority": 1e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1e-06,
+      "inputCostPerTokenFlex": 5e-07,
+      "inputCostPerTokenPriority": 2e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6.1-terra",
+      "outputCostPerToken": 5e-06,
+      "outputCostPerTokenFlex": 2.5e-06,
+      "outputCostPerTokenPriority": 1e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-10-26",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 2.5e-06,
+      "cacheCreationInputTokenCostFlex": 1.25e-06,
+      "cacheCreationInputTokenCostPriority": 5e-06,
+      "cacheReadInputTokenCost": 1e-07,
+      "cacheReadInputTokenCostFlex": 5e-08,
+      "cacheReadInputTokenCostPriority": 2e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-06,
+      "inputCostPerTokenFlex": 1e-06,
+      "inputCostPerTokenPriority": 4e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6.1-sol",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenFlex": 5e-06,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-09-30",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 2.5e-06,
+      "cacheCreationInputTokenCostFlex": 1.25e-06,
+      "cacheCreationInputTokenCostPriority": 5e-06,
+      "cacheReadInputTokenCost": 2e-07,
+      "cacheReadInputTokenCostFlex": 1e-07,
+      "cacheReadInputTokenCostPriority": 4e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-06,
+      "inputCostPerTokenFlex": 1e-06,
+      "inputCostPerTokenPriority": 4e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6-sol",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenFlex": 5e-06,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-09-22",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 1.25e-07,
+      "cacheCreationInputTokenCostFlex": 6.25e-08,
+      "cacheCreationInputTokenCostPriority": 2.5e-07,
+      "cacheReadInputTokenCost": 1e-08,
+      "cacheReadInputTokenCostFlex": 5e-09,
+      "cacheReadInputTokenCostPriority": 2e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1e-07,
+      "inputCostPerTokenFlex": 5e-08,
+      "inputCostPerTokenPriority": 2e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6-luna",
+      "outputCostPerToken": 5e-07,
+      "outputCostPerTokenFlex": 2.5e-07,
+      "outputCostPerTokenPriority": 1e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-09-22",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 1.25e-05,
+      "cacheCreationInputTokenCostFlex": 6.25e-06,
+      "cacheCreationInputTokenCostPriority": 2.5e-05,
+      "cacheReadInputTokenCost": 1e-06,
+      "cacheReadInputTokenCostFlex": 5e-07,
+      "cacheReadInputTokenCostPriority": 2e-06,
+      "catalogOrder": -1,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1e-05,
+      "inputCostPerTokenFlex": 5e-06,
+      "inputCostPerTokenPriority": 2e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-6-astra",
+      "outputCostPerToken": 5e-05,
+      "outputCostPerTokenFlex": 2.5e-05,
+      "outputCostPerTokenPriority": 0.0001,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-09-03",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 5e-06,
+      "cacheCreationInputTokenCostFlex": 2.5e-06,
+      "cacheCreationInputTokenCostPriority": 1e-05,
+      "cacheReadInputTokenCost": 4e-07,
+      "cacheReadInputTokenCostFlex": 2e-07,
+      "cacheReadInputTokenCostPriority": 8e-07,
+      "catalogOrder": 0,
+      "codexDefaultReasoningLevel": "low",
+      "codexMultiAgentVersion": "v2",
+      "codexSupportedReasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 4e-06,
+      "inputCostPerTokenFlex": 2e-06,
+      "inputCostPerTokenPriority": 8e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.6-sol",
+      "outputCostPerToken": 2e-05,
+      "outputCostPerTokenFlex": 1e-05,
+      "outputCostPerTokenPriority": 4e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-06-26",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 2.5e-06,
+      "cacheCreationInputTokenCostFlex": 1.25e-06,
+      "cacheCreationInputTokenCostPriority": 5e-06,
+      "cacheReadInputTokenCost": 2e-07,
+      "cacheReadInputTokenCostFlex": 1e-07,
+      "cacheReadInputTokenCostPriority": 4e-07,
+      "catalogOrder": 1,
+      "codexDefaultReasoningLevel": "medium",
+      "codexMultiAgentVersion": "v2",
+      "codexSupportedReasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-06,
+      "inputCostPerTokenFlex": 1e-06,
+      "inputCostPerTokenPriority": 4e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.6-terra",
+      "outputCostPerToken": 1.2e-05,
+      "outputCostPerTokenFlex": 6e-06,
+      "outputCostPerTokenPriority": 2.4e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-06-26",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 2.5e-07,
+      "cacheCreationInputTokenCostFlex": 1.25e-07,
+      "cacheCreationInputTokenCostPriority": 5e-07,
+      "cacheReadInputTokenCost": 2e-08,
+      "cacheReadInputTokenCostFlex": 1e-08,
+      "cacheReadInputTokenCostPriority": 4e-08,
+      "catalogOrder": 2,
+      "codexDefaultReasoningLevel": "medium",
+      "codexMultiAgentVersion": "",
+      "codexSupportedReasoningLevels": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-07,
+      "inputCostPerTokenFlex": 1e-07,
+      "inputCostPerTokenPriority": 4e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxInputTokens": 922000,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.6-luna",
+      "outputCostPerToken": 1.2e-06,
+      "outputCostPerTokenFlex": 6e-07,
+      "outputCostPerTokenPriority": 2.4e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-06-26",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 1.5625e-05,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.25e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.6-cyber",
+      "outputCostPerToken": 7.5e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-08-10",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp",
+          "tool_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 5e-07,
+      "cacheReadInputTokenCostFlex": 2.5e-07,
+      "cacheReadInputTokenCostPriority": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 5e-06,
+      "inputCostPerTokenFlex": 2.5e-06,
+      "inputCostPerTokenPriority": 1.25e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.5",
+      "outputCostPerToken": 3e-05,
+      "outputCostPerTokenFlex": 1.5e-05,
+      "outputCostPerTokenPriority": 7.5e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-04-23",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 5e-07,
+      "cacheReadInputTokenCostFlex": 2.5e-07,
+      "cacheReadInputTokenCostPriority": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 5e-06,
+      "inputCostPerTokenFlex": 2.5e-06,
+      "inputCostPerTokenPriority": 1.25e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.5-2026-04-23",
+      "outputCostPerToken": 3e-05,
+      "outputCostPerTokenFlex": 1.5e-05,
+      "outputCostPerTokenPriority": 7.5e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-04-23",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 3e-05,
+      "inputCostPerTokenFlex": 1.5e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.5-pro",
+      "outputCostPerToken": 0.00018,
+      "outputCostPerTokenFlex": 9e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-04-23",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 3e-05,
+      "inputCostPerTokenFlex": 1.5e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.5-pro-2026-04-23",
+      "outputCostPerToken": 0.00018,
+      "outputCostPerTokenFlex": 9e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-04-23",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.5e-07,
+      "cacheReadInputTokenCostFlex": 1.3e-07,
+      "cacheReadInputTokenCostPriority": 5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.5e-06,
+      "inputCostPerTokenFlex": 1.25e-06,
+      "inputCostPerTokenPriority": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.4",
+      "outputCostPerToken": 1.5e-05,
+      "outputCostPerTokenFlex": 7.5e-06,
+      "outputCostPerTokenPriority": 3e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-05",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.5e-07,
+      "cacheReadInputTokenCostFlex": 1.3e-07,
+      "cacheReadInputTokenCostPriority": 5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.5e-06,
+      "inputCostPerTokenFlex": 1.25e-06,
+      "inputCostPerTokenPriority": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.4-2026-03-05",
+      "outputCostPerToken": 1.5e-05,
+      "outputCostPerTokenFlex": 7.5e-06,
+      "outputCostPerTokenPriority": 3e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-05",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 7.5e-08,
+      "cacheReadInputTokenCostFlex": 3.75e-08,
+      "cacheReadInputTokenCostPriority": 1.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 7.5e-07,
+      "inputCostPerTokenFlex": 3.75e-07,
+      "inputCostPerTokenPriority": 1.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.4-mini",
+      "outputCostPerToken": 4.5e-06,
+      "outputCostPerTokenFlex": 2.25e-06,
+      "outputCostPerTokenPriority": 9e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-17",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 7.5e-08,
+      "cacheReadInputTokenCostFlex": 3.75e-08,
+      "cacheReadInputTokenCostPriority": 1.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 7.5e-07,
+      "inputCostPerTokenFlex": 3.75e-07,
+      "inputCostPerTokenPriority": 1.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.4-mini-2026-03-17",
+      "outputCostPerToken": 4.5e-06,
+      "outputCostPerTokenFlex": 2.25e-06,
+      "outputCostPerTokenPriority": 9e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-17",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2e-08,
+      "cacheReadInputTokenCostFlex": 1e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-07,
+      "inputCostPerTokenFlex": 1e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.4-nano",
+      "outputCostPerToken": 1.25e-06,
+      "outputCostPerTokenFlex": 6.25e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-17",
+      "shutdownDate": "2027-04-01",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2e-08,
+      "cacheReadInputTokenCostFlex": 1e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-07,
+      "inputCostPerTokenFlex": 1e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.4-nano-2026-03-17",
+      "outputCostPerToken": 1.25e-06,
+      "outputCostPerTokenFlex": 6.25e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-17",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 3e-05,
+      "inputCostPerTokenFlex": 1.5e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.4-pro",
+      "outputCostPerToken": 0.00018,
+      "outputCostPerTokenFlex": 9e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-05",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "apply_patch",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1050000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 3e-05,
+      "inputCostPerTokenFlex": 1.5e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputCostMultiplier": 2,
+      "longContextInputTokenThreshold": 272000,
+      "longContextInputTokenThresholdInclusive": false,
+      "longContextOutputCostMultiplier": 1.5,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.4-pro-2026-03-05",
+      "outputCostPerToken": 0.00018,
+      "outputCostPerTokenFlex": 9e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-05",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "tool_search",
+          "image_generation",
+          "apply_patch",
+          "computer_use",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.75e-07,
+      "cacheReadInputTokenCostPriority": 3.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.75e-06,
+      "inputCostPerTokenPriority": 3.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.3-codex",
+      "outputCostPerToken": 1.4e-05,
+      "outputCostPerTokenPriority": 2.8e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "2027-04-01",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "web_search",
+          "hosted_shell",
+          "skills"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.75e-07,
+      "cacheReadInputTokenCostFlex": 8.75e-08,
+      "cacheReadInputTokenCostPriority": 3.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.75e-06,
+      "inputCostPerTokenFlex": 8.75e-07,
+      "inputCostPerTokenPriority": 3.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 400000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.2",
+      "outputCostPerToken": 1.4e-05,
+      "outputCostPerTokenFlex": 7e-06,
+      "outputCostPerTokenPriority": 2.8e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-11",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.75e-07,
+      "cacheReadInputTokenCostFlex": 8.75e-08,
+      "cacheReadInputTokenCostPriority": 3.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.75e-06,
+      "inputCostPerTokenFlex": 8.75e-07,
+      "inputCostPerTokenPriority": 3.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 400000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.2-2025-12-11",
+      "outputCostPerToken": 1.4e-05,
+      "outputCostPerTokenFlex": 7e-06,
+      "outputCostPerTokenPriority": 2.8e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-11",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "hosted_shell",
+          "apply_patch",
+          "skills",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.1e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 400000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.2-pro",
+      "outputCostPerToken": 0.000168,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-11",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.1e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 400000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5.2-pro-2025-12-11",
+      "outputCostPerToken": 0.000168,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-11",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.25e-07,
+      "cacheReadInputTokenCostPriority": 2.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.25e-06,
+      "inputCostPerTokenPriority": 2.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 400000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.1",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-11-13",
+      "shutdownDate": "2027-04-01",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "apply_patch",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.25e-07,
+      "cacheReadInputTokenCostPriority": 2.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.25e-06,
+      "inputCostPerTokenPriority": 2.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 400000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5.1-2025-11-13",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-11-13",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "none",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "apply_patch",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.25e-07,
+      "cacheReadInputTokenCostPriority": 2.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.25e-06,
+      "inputCostPerTokenPriority": 2.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-08-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.25e-07,
+      "cacheReadInputTokenCostPriority": 2.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.25e-06,
+      "inputCostPerTokenPriority": 2.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5-2025-08-07",
+      "outputCostPerToken": 1e-05,
+      "outputCostPerTokenPriority": 2e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-08-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.5e-08,
+      "cacheReadInputTokenCostPriority": 4.5e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.5e-07,
+      "inputCostPerTokenPriority": 4.5e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5-mini",
+      "outputCostPerToken": 2e-06,
+      "outputCostPerTokenPriority": 3.6e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-08-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.5e-08,
+      "cacheReadInputTokenCostPriority": 4.5e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.5e-07,
+      "inputCostPerTokenPriority": 4.5e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5-mini-2025-08-07",
+      "outputCostPerToken": 2e-06,
+      "outputCostPerTokenPriority": 3.6e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-08-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 5e-09,
+      "cacheReadInputTokenCostPriority": 5e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 5e-08,
+      "inputCostPerTokenPriority": 2e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5-nano",
+      "outputCostPerToken": 4e-07,
+      "outputCostPerTokenPriority": 8e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-08-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 5e-09,
+      "cacheReadInputTokenCostPriority": 5e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 5e-08,
+      "inputCostPerTokenPriority": 2e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 272000,
+      "maxOutputTokens": 128000,
+      "maxTokens": 128000,
+      "mode": "chat",
+      "model": "gpt-5-nano-2025-08-07",
+      "outputCostPerToken": 4e-07,
+      "outputCostPerTokenPriority": 8e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-08-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "web_search",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.5e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 272000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5-pro",
+      "outputCostPerToken": 0.00012,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-10-06",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 400000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.5e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 272000,
+      "maxTokens": 128000,
+      "mode": "responses",
+      "model": "gpt-5-pro-2025-10-06",
+      "outputCostPerToken": 0.00012,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-10-06",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 202752,
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 65536,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.03168,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-2.5-sunburst",
+      "outputCostPerImageToken": 3e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-09-08",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images",
+        "responses"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 202752,
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 65536,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.03168,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-2.5-flare",
+      "outputCostPerImageToken": 3e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-09-08",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images",
+        "responses"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.03168,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-2",
+      "outputCostPerImageToken": 3e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-04-21",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.03168,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-2-2026-04-21",
+      "outputCostPerImageToken": 3e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-04-21",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 8e-06,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.033792,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-1.5",
+      "outputCostPerImageToken": 3.2e-05,
+      "outputCostPerToken": 1e-05,
+      "outputModalities": [
+        "image",
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "2026-12-01",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2.5e-07,
+      "cacheReadInputTokenCost": 2e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 2.5e-06,
+      "inputCostPerToken": 2e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.008448,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-1-mini",
+      "outputCostPerImageToken": 8e-06,
+      "outputModalities": [
+        "image",
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "2026-12-01",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputImageTokenCost": 2.5e-06,
+      "cacheReadInputTokenCost": 1.25e-06,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerImageToken": 1e-05,
+      "inputCostPerToken": 5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.04224,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "gpt-image-1",
+      "outputCostPerImageToken": 4e-05,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2025-04-23",
+      "shutdownDate": "2026-10-23",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：image token 价 × 1056 tokens/张 估算 1K 每张价（1024×1024 medium 官方输出 token 数）。",
+      "supportedAPIProtocols": [
+        "images",
+        "responses"
+      ],
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 0.00015,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 100000,
+      "maxTokens": 100000,
+      "mode": "responses",
+      "model": "o1-pro",
+      "outputCostPerToken": 0.0006,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "2026-10-23",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "file_search",
+          "mcp"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 5e-07,
+      "cacheReadInputTokenCostPriority": 8.75e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-06,
+      "inputCostPerTokenPriority": 3.5e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 100000,
+      "maxTokens": 100000,
+      "mode": "chat",
+      "model": "o3",
+      "outputCostPerToken": 8e-06,
+      "outputCostPerTokenPriority": 1.4e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-04-16",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "code_interpreter",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2e-05,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 100000,
+      "maxTokens": 100000,
+      "mode": "responses",
+      "model": "o3-pro",
+      "outputCostPerToken": 8e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "responses"
+      ],
+      "supportedToolsByProtocol": {
+        "responses": [
+          "function_calling",
+          "file_search",
+          "image_generation",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 5.5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.1e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 100000,
+      "maxTokens": 100000,
+      "mode": "chat",
+      "model": "o3-mini",
+      "outputCostPerToken": 4.4e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-01-31",
+      "shutdownDate": "2026-10-23",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "file_search",
+          "code_interpreter",
+          "mcp",
+          "image_generation"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.75e-07,
+      "cacheReadInputTokenCostPriority": 5e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.1e-06,
+      "inputCostPerTokenPriority": 2e-06,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 100000,
+      "maxTokens": 100000,
+      "mode": "chat",
+      "model": "o4-mini",
+      "outputCostPerToken": 4.4e-06,
+      "outputCostPerTokenPriority": 8e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-04-16",
+      "shutdownDate": "2026-10-23",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "supportedServiceTiers": [
+        "priority",
+        "flex"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling",
+          "file_search",
+          "code_interpreter",
+          "mcp",
+          "web_search"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 0.0003,
+        "baseTier": "",
+        "tierMultipliers": {}
+      },
+      "mode": "audio",
+      "model": "gpt-4o-mini-tts",
+      "outputCostPerAudioToken": 1.2e-05,
+      "outputModalities": [
+        "audio"
+      ],
+      "releaseDate": "2025-03-20",
+      "responseFormats": [
+        "mp3",
+        "opus",
+        "aac",
+        "flac",
+        "wav",
+        "pcm"
+      ],
+      "shutdownDate": "2027-01-06",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "；统一媒体计费 P3 自定价折算：audio token 价 × 25 tokens/秒（保守估算）。",
+      "supportedAPIProtocols": [
+        "audio_speech"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 0.0001,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 6e-06,
+      "inputCostPerToken": 2.5e-06,
+      "inputModalities": [
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 0.0001,
+        "baseTier": "",
+        "tierMultipliers": {}
+      },
+      "mode": "audio",
+      "model": "gpt-4o-transcribe",
+      "outputCostPerToken": 1e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-03-20",
+      "shutdownDate": "2027-02-26",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "audio_transcription"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 5e-05,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3e-06,
+      "inputCostPerToken": 1.25e-06,
+      "inputModalities": [
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 5e-05,
+        "baseTier": "",
+        "tierMultipliers": {}
+      },
+      "mode": "audio",
+      "model": "gpt-4o-mini-transcribe",
+      "outputCostPerToken": 5e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-03-20",
+      "shutdownDate": "2027-02-26",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "audio_transcription"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 4.0000000000000003e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3.2e-05,
+      "inputCostPerImageToken": 5e-06,
+      "inputCostPerToken": 4e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime",
+      "outputCostPerAudioToken": 6.4e-05,
+      "outputCostPerToken": 1.6e-05,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "2025-08-28",
+      "shutdownDate": "2027-01-20",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 4.0000000000000003e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3.2e-05,
+      "inputCostPerImageToken": 5e-06,
+      "inputCostPerToken": 4e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-2.1",
+      "outputCostPerAudioToken": 6.4e-05,
+      "outputCostPerToken": 2.4e-05,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 4.0000000000000003e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3.2e-05,
+      "inputCostPerImageToken": 5e-06,
+      "inputCostPerToken": 4e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-2",
+      "outputCostPerAudioToken": 6.4e-05,
+      "outputCostPerToken": 2.4e-05,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 1e-05,
+      "inputCostPerImageToken": 8.000000000000001e-07,
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-2.1-mini",
+      "outputCostPerAudioToken": 2e-05,
+      "outputCostPerToken": 2.4e-06,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 1e-05,
+      "inputCostPerImageToken": 8.000000000000001e-07,
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-mini",
+      "outputCostPerAudioToken": 2e-05,
+      "outputCostPerToken": 2.4e-06,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 4.0000000000000003e-07,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3.2e-05,
+      "inputCostPerImageToken": 5e-06,
+      "inputCostPerToken": 4e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-1.5",
+      "outputCostPerAudioToken": 6.4e-05,
+      "outputCostPerToken": 1.6e-05,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3.2e-05,
+      "inputCostPerToken": 2.5e-06,
+      "inputModalities": [
+        "text",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-audio-1.5",
+      "outputCostPerAudioToken": 6.4e-05,
+      "outputCostPerToken": 1e-05,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 3.2e-05,
+      "inputCostPerToken": 2.5e-06,
+      "inputModalities": [
+        "text",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-audio",
+      "outputCostPerAudioToken": 6.4e-05,
+      "outputCostPerToken": 1e-05,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputCostPerAudioToken": 1e-05,
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-audio-mini",
+      "outputCostPerAudioToken": 2e-05,
+      "outputCostPerToken": 2.4e-06,
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 0.0008333333333333334,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text",
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-live-1",
+      "outputModalities": [
+        "text",
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 7.5e-05,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 7.5e-05,
+        "baseTier": "",
+        "tierMultipliers": {}
+      },
+      "mode": "audio",
+      "model": "gpt-transcribe",
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "audio_transcription"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 0.00028333333333333335,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-live-transcribe",
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 0.00028333333333333335,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-whisper",
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "audioInputCostPerSecond": 0.0005666666666666667,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "audio"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "audio",
+      "model": "gpt-realtime-translate",
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "realtime"
+      ],
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 0.1,
+        "baseTier": "720p",
+        "tierMultipliers": {
+          "480p": 0.5,
+          "720p": 1.0,
+          "1080p": 2.0,
+          "1440p": 3.0,
+          "2160p": 5.0
+        }
+      },
+      "mode": "video",
+      "model": "sora-2",
+      "outputModalities": [
+        "video"
+      ],
+      "releaseDate": "2025-10-06",
+      "shutdownDate": "2026-09-24",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "video"
+      ],
+      "supportsPromptCaching": false,
+      "videoOutputCostPerSecond": 0.1
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 0.3,
+        "baseTier": "720p",
+        "tierMultipliers": {
+          "480p": 0.5,
+          "720p": 1.0,
+          "1080p": 2.0,
+          "1440p": 3.0,
+          "2160p": 5.0
+        }
+      },
+      "mode": "video",
+      "model": "sora-2-pro",
+      "outputModalities": [
+        "video"
+      ],
+      "releaseDate": "2025-10-06",
+      "shutdownDate": "2026-09-24",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "",
+      "supportedAPIProtocols": [
+        "video"
+      ],
+      "supportsPromptCaching": false,
+      "videoOutputCostPerSecond": 0.3
+    }
+  ],
+  "provider": "gpt"
+}

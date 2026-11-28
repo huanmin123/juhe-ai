@@ -33,22 +33,25 @@ func (volcengineVideoAdapter) Provider() string { return "volcengine" }
 //     input_reference → true；官方 url 支持公网 URL 与 Base64 data URL 两种
 //     形态，均字符串直传（与 minimax 仅 base64 不同，网关零存储不代为下载
 //     的裁决不涉及——url 形态由上游自行拉取）；
-//   - SupportsSeconds：duration 原生字段（整数秒，默认 5）→ true，数值
+//   - SupportsSeconds：duration 原生字段（整数秒）→ true，数值
 //     直传（档位合法性由上游裁决，契约 §2.4 规则 3）；
 //   - SupportsSeed：seed 原生字段（整数）→ true；
-//   - SupportsNegativePrompt/SupportsAudio/SupportsN：请求面无对应字段
-//     （negative_prompt 无；generate_audio 仅 seedance 2.0/1.5 pro 支持，
-//     M3 目录仅 1.0 pro 不声明；多段无）→ false（忽略 + 回显
-//     params_ignored，契约 §2.4 规则 1）。
+//   - SupportsAudio：支持的 Seedance 型号将 audio 映射为 generate_audio。
+//   - SupportsNegativePrompt/SupportsN：请求面无对应字段，忽略并回显 params_ignored。
 func (volcengineVideoAdapter) Capabilities() VideoCapabilities {
 	return VideoCapabilities{
-		SupportsNegativePrompt: false,
-		SupportsSeed:           true,
-		SupportsAudio:          false,
-		SupportsN:              false,
-		SupportsInputReference: true,
-		SupportsSeconds:        true,
-		SupportsSize:           true,
+		SupportsNegativePrompt:  false,
+		SupportsSeed:            true,
+		SupportsAudio:           true,
+		SupportsN:               false,
+		SupportsInputReference:  true,
+		SupportsInputImageParts: true,
+		SupportsInputAudio:      true,
+		SupportsInputVideo:      true,
+		SupportsReturnLastFrame: true,
+		SupportsSeconds:         true,
+		SupportsSize:            true,
+		SupportsResolution:      true,
 	}
 }
 
@@ -145,8 +148,16 @@ func (a volcengineVideoAdapter) Create(_ context.Context, in VideoCreateInput) (
 	if params.Model == "" {
 		return VideoCreateOutput{}, fmt.Errorf("视频生成请求缺少 model")
 	}
-	if params.Prompt == "" && params.InputReference == nil {
-		return VideoCreateOutput{}, fmt.Errorf("视频生成请求缺少 prompt（无图引用时必填）")
+	if params.Prompt == "" && params.InputReference == nil && len(params.InputImages) == 0 && len(params.InputAudios) == 0 && len(params.InputVideos) == 0 {
+		return VideoCreateOutput{}, fmt.Errorf("视频生成请求缺少 prompt（无参考素材时必填）")
+	}
+	if params.InputReference != nil && (len(params.InputImages) > 0 || len(params.InputAudios) > 0 || len(params.InputVideos) > 0) {
+		return VideoCreateOutput{}, fmt.Errorf("%w: input_reference 不能与显式素材字段同时出站", ErrParamUnsupported)
+	}
+	if params.InputMode != "" {
+		if err := validateVideoInputMode(params.InputMode, params.InputImages, params.InputAudios, params.InputVideos); err != nil {
+			return VideoCreateOutput{}, err
+		}
 	}
 	var content []map[string]any
 	if params.Prompt != "" {
@@ -162,6 +173,45 @@ func (a volcengineVideoAdapter) Create(_ context.Context, in VideoCreateInput) (
 			"image_url": map[string]any{"url": reference},
 		})
 	}
+	if len(params.InputImages) > 0 {
+		max := SeedanceReferenceImageLimit(params.Model)
+		if max == 0 {
+			return VideoCreateOutput{}, fmt.Errorf("%w: 未验证该 Seedance 型号的显式参考图能力", ErrParamUnsupported)
+		}
+		if len(params.InputImages) > max {
+			return VideoCreateOutput{}, fmt.Errorf("%w: %s 最多支持 %d 张参考图", ErrParamUnsupported, params.Model, max)
+		}
+		for index, image := range params.InputImages {
+			if image.Role != "reference_image" && (!SeedanceSupportsFirstLastFrame(params.Model) || image.Role != "first_frame") {
+				return VideoCreateOutput{}, fmt.Errorf("%w: input_images[%d].role 不受支持", ErrParamUnsupported, index)
+			}
+			url := strings.TrimSpace(image.URL)
+			if url == "" {
+				return VideoCreateOutput{}, fmt.Errorf("%w: input_images[%d].url 必须是非空 URL 或 data URL", ErrParamUnsupported, index)
+			}
+			content = append(content, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]any{"url": url},
+				"role":      image.Role,
+			})
+		}
+	}
+	if len(params.InputAudios) > SeedanceReferenceAudioLimit(params.Model) || (len(params.InputAudios) > 0 && len(params.InputImages) == 0 && len(params.InputVideos) == 0 && SeedanceAudioReferenceRequiresImage(params.Model)) {
+		return VideoCreateOutput{}, fmt.Errorf("%w: 当前型号不支持该参考音频组合", ErrParamUnsupported)
+	}
+	for _, audio := range params.InputAudios {
+		content = append(content, map[string]any{"type": "audio_url", "audio_url": map[string]any{"url": audio.URL}, "role": "reference_audio"})
+	}
+	if len(params.InputVideos) > SeedanceReferenceVideoLimit(params.Model) {
+		return VideoCreateOutput{}, fmt.Errorf("%w: 当前型号最多支持 %d 条参考视频", ErrParamUnsupported, SeedanceReferenceVideoLimit(params.Model))
+	}
+	for _, video := range params.InputVideos {
+		url := strings.TrimSpace(video.URL)
+		if url == "" {
+			return VideoCreateOutput{}, fmt.Errorf("%w: input_videos 的 url 必须非空", ErrParamUnsupported)
+		}
+		content = append(content, map[string]any{"type": "video_url", "video_url": map[string]any{"url": url}, "role": "reference_video"})
+	}
 	body := map[string]any{
 		"model":   params.Model,
 		"content": content,
@@ -173,12 +223,31 @@ func (a volcengineVideoAdapter) Create(_ context.Context, in VideoCreateInput) (
 		}
 		body["resolution"] = resolution
 		body["ratio"] = ratio
+	} else if params.Resolution != "" {
+		switch params.Resolution {
+		case "480p", "720p", "1080p":
+			if params.Resolution == "1080p" && (params.Model == "doubao-seedance-2-0-mini-260615" || params.Model == "doubao-seedance-2-0-fast-260128") {
+				return VideoCreateOutput{}, fmt.Errorf("%w: 当前型号不支持 1080p", ErrParamUnsupported)
+			}
+			body["resolution"] = params.Resolution
+			if strings.HasPrefix(params.Model, "doubao-seedance-2-") {
+				body["ratio"] = "adaptive"
+			}
+		default:
+			return VideoCreateOutput{}, fmt.Errorf("%w: resolution 必须是 480p、720p 或 1080p", ErrParamUnsupported)
+		}
 	}
 	if params.Seconds != nil {
 		body["duration"] = *params.Seconds
 	}
 	if params.Seed != nil {
 		body["seed"] = *params.Seed
+	}
+	if params.Audio != nil && SeedanceSupportsAudioOutput(params.Model) {
+		body["generate_audio"] = *params.Audio
+	}
+	if params.ReturnLastFrame != nil && SeedanceSupportsReturnLastFrame(params.Model) {
+		body["return_last_frame"] = *params.ReturnLastFrame
 	}
 	body, err := MergeMetadataReserved(body, in.Metadata, volcengineVideoMetadataReservedPaths)
 	if err != nil {
@@ -201,7 +270,7 @@ func (a volcengineVideoAdapter) Create(_ context.Context, in VideoCreateInput) (
 // duration 数值直传，不改变秒数。
 func (volcengineVideoAdapter) EffectiveVideoMetering(params NormalizedVideoParams) (*float64, string) {
 	if params.Size == "" {
-		return nil, ""
+		return nil, params.Resolution
 	}
 	resolution, _, err := volcengineSizeToResolutionRatio(params.Size)
 	if err != nil {
@@ -270,8 +339,9 @@ type volcengineVideoUsage struct {
 // content.file_url 指向 .zip 打包的 3D 资产文件，官方明示 24 小时清理——
 // 时效由上游裁决语义与 video_url 一致）。
 type volcengineVideoContent struct {
-	VideoURL string `json:"video_url"`
-	FileURL  string `json:"file_url"`
+	VideoURL     string `json:"video_url"`
+	FileURL      string `json:"file_url"`
+	LastFrameURL string `json:"last_frame_url"`
 }
 
 // volcengineVideoError 是 failed 状态的错误对象（code/message 对）。
@@ -298,6 +368,8 @@ func volcengineTaskStatusOf(status string) (MediaJobStatus, bool) {
 		return JobStatusCompleted, true
 	case "failed":
 		return JobStatusFailed, true
+	case "cancelled", "canceled":
+		return JobStatusCancelled, true
 	default:
 		return JobStatusInProgress, false
 	}
@@ -356,6 +428,9 @@ func (volcengineVideoAdapter) ParsePollResponse(statusCode int, body []byte) (*M
 			return nil, fmt.Errorf("volcengine 任务 succeeded 但缺少 content.video_url/file_url 产物定位（id=%s）", obj.ID)
 		}
 		ir.Artifact.ContentURL = url
+		if obj.Content != nil {
+			ir.Artifact.LastFrameURL = strings.TrimSpace(obj.Content.LastFrameURL)
+		}
 		// usage（2026-10-17 实测回填）：仅 succeeded 终态抽 duration 正值 →
 		// OutputVideoSeconds（usage_source=upstream，xai video.duration 同构
 		// 先例）；缺失/0/负值保持 nil，不猜测。
@@ -363,6 +438,8 @@ func (volcengineVideoAdapter) ParsePollResponse(statusCode int, body []byte) (*M
 			seconds := obj.Duration
 			ir.Usage.OutputVideoSeconds = &seconds
 		}
+	case JobStatusCancelled:
+		ir.Error = &MediaJobError{Code: "provider_cancelled", Message: "上游已确认取消"}
 	case JobStatusFailed:
 		code, message := "failed", "volcengine 视频任务 status=failed"
 		if obj.Error != nil {

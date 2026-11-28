@@ -17,6 +17,7 @@ import (
 
 var (
 	createIndexNameRE = regexp.MustCompile(`(?i)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|([a-zA-Z0-9_]+))`)
+	createIndexOnRE   = regexp.MustCompile(`(?i)\s+ON\s+`)
 	concurrentlyRE    = regexp.MustCompile(`(?i)\s+CONCURRENTLY\b`)
 )
 
@@ -112,11 +113,11 @@ func parseCreateIndexStatement(statement, defaultSchema string) (createIndexSpec
 	if !ok {
 		return createIndexSpec{}, false
 	}
-	onPos := strings.Index(upper, " ON ")
-	if onPos < 0 {
+	onLoc := createIndexOnRE.FindStringIndex(upper)
+	if onLoc == nil {
 		return createIndexSpec{}, false
 	}
-	rest := strings.TrimSpace(trimmed[onPos+len(" ON "):])
+	rest := strings.TrimSpace(trimmed[onLoc[1]:])
 	if strings.HasPrefix(strings.ToUpper(rest), "ONLY ") {
 		rest = strings.TrimSpace(rest[len("ONLY "):])
 	}

@@ -251,6 +251,19 @@ func TestMutationBodyUnknownKeyRejected(t *testing.T) {
 	if status != http.StatusNotFound {
 		t.Fatalf("retired return route = %d %s", status, payload)
 	}
+
+	// revision 33 归还退役（§6.2）：per-source return 与 my-groups 代归还
+	// 入口同步退役，路由不挂载，内核按 404 应答。
+	status, payload = env.do(t, http.MethodPost,
+		"/__aisys__/api/my-authorization-sources/"+created.SourceID+"/return", `{}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("retired per-source return route = %d %s", status, payload)
+	}
+	status, payload = env.do(t, http.MethodPost,
+		"/__aisys__/api/my-groups/grp_usage/return-authorization", `{}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("retired my-groups return route = %d %s", status, payload)
+	}
 }
 
 // TestAdminUsageDetailSurfaces covers the per-authorization usage detail on

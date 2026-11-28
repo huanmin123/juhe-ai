@@ -44,9 +44,7 @@
         <span v-else class="muted-cell">-</span>
       </template>
       <template v-else-if="column.key === 'promptSummary'">
-        <a-tooltip v-if="record.promptSummary" :title="record.promptSummary" placement="topLeft">
-          <span class="prompt-cell">{{ record.promptSummary }}</span>
-        </a-tooltip>
+        <span v-if="record.promptSummary" class="prompt-cell">{{ record.promptSummary }}</span>
         <span v-else class="muted-cell">-</span>
       </template>
       <template v-else-if="column.key === 'apiKeyName'">
@@ -75,7 +73,7 @@
           <span>模型</span>
           <strong>{{ record.model || '-' }}</strong>
           <span>提示词</span>
-          <strong>{{ record.promptSummary || '-' }}</strong>
+          <strong class="media-job-mobile-prompt">{{ record.promptSummary || '-' }}</strong>
           <span>成本</span>
           <strong>{{ formatMediaJobCost(record.costUsd) }}</strong>
           <span>创建时间</span>
@@ -174,7 +172,7 @@ defineEmits<{
 
 .prompt-cell {
   display: inline-block;
-  max-width: 100%;
+  max-width: 220px;
   overflow: hidden;
   color: var(--juhe-fg-soft);
   text-overflow: ellipsis;
@@ -240,6 +238,11 @@ defineEmits<{
   color: var(--juhe-fg);
   overflow-wrap: anywhere;
   text-overflow: ellipsis;
+}
+
+.media-job-mobile-grid strong.media-job-mobile-prompt {
+  max-width: 100%;
+  white-space: nowrap;
 }
 
 .media-job-mobile-actions {

@@ -3,38 +3,50 @@ import { readFileSync } from 'node:fs'
 
 import { buildAccountCredentials } from '../../views/accounts/accountCredentials'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
-import { FALLBACK_PROVIDERS } from '../../views/accounts/accountOptions'
+import {
+  TEST_PROFILE_IDS,
+  testProfileById,
+  testProviderByCode,
+  testProviderDefinitions
+} from '../../views/accounts/__testkit__/providerFixtures'
 import { validateAccountSaveForm } from '../../views/accounts/accountSavePayload'
 import { validateBasicEditCredentialFields } from '../../views/accounts/useAccountEditSaveFlow'
 import { managedOAuthProviderKind } from '../../views/accounts/accountProviderCapabilities'
 import { normalizeGrokSsoTokens } from '../../views/accounts/grokSsoTokens'
 import { inferGeminiOAuthType } from '../../views/accounts/geminiOAuthType'
 
-const gpt = FALLBACK_PROVIDERS.find((provider) => provider.code === 'gpt')
-const gptProfile = gpt?.protocolProfiles.find((profile) => profile.id === 'profile_gpt_openai_v1')
-assert.equal(gpt?.defaultSupportedModels.includes('codex-auto-review'), false, 'GPT 回退供应商不得保留资料不完整的 codex-auto-review')
-const gptOAuthForm = defaultAccountForm('gpt', 'oauth', FALLBACK_PROVIDERS, 'profile_gpt_openai_v1')
-assert.equal(gptOAuthForm.supportedModels.includes('codex-auto-review'), false, 'GPT OAuth 新建表单不得默认勾选资料不完整的模型')
+const providers = testProviderDefinitions()
+// P5c2：供应商/档案清单只来自 connector-options 投影装配，夹具按 registry 允许组合
+// 构造九家真实厂商；已退役的 openai/hybrid 不在其中。
+assert.deepEqual(
+  providers.map((provider) => provider.code).sort(),
+  ['anthropic', 'deepseek', 'gemini', 'glm', 'gpt', 'minimax', 'qwen', 'volcengine', 'xai'],
+  '投影供应商清单只覆盖九家真实厂商，不含已退役的 OpenAI-compatible / 混合供应商'
+)
 
-const gemini = FALLBACK_PROVIDERS.find((provider) => provider.code === 'gemini')
-const geminiProfile = gemini?.protocolProfiles.find((profile) => profile.id === 'profile_gemini_native_v1beta')
-assert(geminiProfile?.accountTypes.includes('google_oauth'))
-const anthropic = FALLBACK_PROVIDERS.find((provider) => provider.code === 'anthropic')
-const anthropicProfile = anthropic?.protocolProfiles.find((profile) => profile.id === 'profile_anthropic_anthropic_v1')
-assert.deepEqual(anthropic?.accountTypes, ['api_key', 'oauth'], 'Anthropic 回退供应商应开放 API Key 与 Bearer Token OAuth')
-assert.deepEqual(anthropicProfile?.accountTypes, ['api_key', 'oauth'], 'Anthropic 回退协议档案应开放 API Key 与 Bearer Token OAuth')
-assert.equal(FALLBACK_PROVIDERS.some((provider) => provider.code === 'openai'), false, '回退供应商表不得再包含已退役的 OpenAI-compatible')
-assert.equal(FALLBACK_PROVIDERS.some((provider) => provider.code === 'hybrid'), false, '回退供应商表不得再包含已退役的混合供应商')
+const gpt = testProviderByCode('gpt')
+const gptProfile = testProfileById(TEST_PROFILE_IDS.gpt)
+assert.deepEqual(gpt.defaultSupportedModels, [], '投影装配不得凭空生成供应商默认模型清单')
+const gptOAuthForm = defaultAccountForm('gpt', 'oauth', providers, TEST_PROFILE_IDS.gpt)
+assert.equal(gptOAuthForm.supportedModels.length, 0, 'GPT OAuth 新建表单不得默认勾选任何模型')
+
+const gemini = testProviderByCode('gemini')
+const geminiProfile = testProfileById(TEST_PROFILE_IDS.geminiNative)
+assert(geminiProfile.accountTypes.includes('google_oauth'))
+const anthropic = testProviderByCode('anthropic')
+const anthropicProfile = testProfileById(TEST_PROFILE_IDS.anthropic)
+assert.deepEqual(anthropic.accountTypes, ['api_key', 'oauth'], 'Anthropic 投影供应商应开放 API Key 与 Bearer Token OAuth')
+assert.deepEqual(anthropicProfile.accountTypes, ['api_key', 'oauth'], 'Anthropic 投影协议档案应开放 API Key 与 Bearer Token OAuth')
 assert.equal(managedOAuthProviderKind({ provider: gpt, profile: gptProfile }), 'openai', 'GPT OAuth 必须分派到 OpenAI OAuth API')
 assert.equal(managedOAuthProviderKind({ provider: anthropic, profile: anthropicProfile }), 'anthropic', 'Anthropic OAuth 必须分派到 Anthropic OAuth API')
 
-const anthropicOAuthForm = defaultAccountForm('anthropic', 'oauth', FALLBACK_PROVIDERS, 'profile_anthropic_anthropic_v1')
+const anthropicOAuthForm = defaultAccountForm('anthropic', 'oauth', providers, TEST_PROFILE_IDS.anthropic)
 Object.assign(anthropicOAuthForm, {
   name: 'Anthropic OAuth',
   groupId: 'group-1',
   baseUrl: 'https://api.anthropic.com/v1',
   accessToken: 'anthropic-access',
-  supportedModels: ['claude-opus-4-8'],
+  supportedModels: [{ model: 'claude-opus-4-8', matchMode: 'exact' }],
   healthCheckModel: 'claude-opus-4-8',
   healthCheckEndpointMode: 'messages_json'
 })
@@ -43,16 +55,19 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), undefined, 'Anthropic OAuth 新建表单应允许直接录入 Access Token 保存')
 
-const googleForm = defaultAccountForm('gemini', 'google_oauth', FALLBACK_PROVIDERS, 'profile_gemini_native_v1beta')
+const googleForm = defaultAccountForm('gemini', 'google_oauth', providers, TEST_PROFILE_IDS.geminiNative)
+// P5c2 删除账户默认值里的 Google tier 镜像后，未选择 tier 时不再静默写入 gcp_standard。
+assert.equal(googleForm.tierId, '', 'Google OAuth 新建表单不得内置 tier 默认值')
 Object.assign(googleForm, {
   accessToken: 'access',
   refreshToken: 'refresh',
   googleClientId: 'client',
   googleClientSecret: 'secret',
   googleQuotaProjectId: 'quota',
+  tierId: 'gcp_standard',
   baseUrl: 'https://generativelanguage.googleapis.com'
 })
 const googleCredentials = buildAccountCredentials({ errorPolicyRules: [], responseInspectionRules: [], form: googleForm })
@@ -62,13 +77,13 @@ assert.equal(googleCredentials.oauth_type, 'code_assist')
 assert.equal(googleCredentials.tier_id, 'gcp_standard')
 assert((googleCredentials.supported_endpoint_modes as string[]).includes('interactions_sse'))
 
-const managedGoogleForm = defaultAccountForm('gemini', 'google_oauth', FALLBACK_PROVIDERS, 'profile_gemini_native_v1beta')
+const managedGoogleForm = defaultAccountForm('gemini', 'google_oauth', providers, TEST_PROFILE_IDS.geminiNative)
 Object.assign(managedGoogleForm, {
   name: 'Gemini managed OAuth',
   proxyProfileId: 'proxy-e2e',
   groupId: 'group-1',
   baseUrl: 'https://generativelanguage.googleapis.com',
-  supportedModels: ['gemini-2.5-pro'],
+  supportedModels: [{ model: 'gemini-2.5-pro', matchMode: 'exact' }],
   healthCheckModel: 'gemini-2.5-pro',
   healthCheckEndpointMode: 'generate_content_json'
 })
@@ -88,7 +103,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), '请先生成授权链接', 'Gemini Code Assist 使用内置客户端，不应强制填写 Client ID 与 Client Secret')
 Object.assign(managedGoogleForm, { oauthType: 'ai_studio', tierId: 'aistudio_free' })
 assert.equal(validateAccountSaveForm({
@@ -96,7 +111,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), 'Gemini AI Studio OAuth 需要 Client ID 和 Client Secret', 'Gemini AI Studio OAuth 必须要求用户自己的客户端凭据')
 Object.assign(managedGoogleForm, { googleClientId: 'client', googleClientSecret: 'secret' })
 assert.equal(validateAccountSaveForm({
@@ -104,7 +119,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), '请先生成授权链接', 'Gemini AI Studio OAuth 必须先创建 PKCE 授权会话')
 Object.assign(managedGoogleForm, { oauthMode: 'refresh_token', refreshToken: 'refresh' })
 assert.equal(validateAccountSaveForm({
@@ -112,7 +127,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), undefined, 'Gemini Refresh Token 创建应携带客户端凭据直接保存')
 Object.assign(managedGoogleForm, {
   oauthType: 'code_assist',
@@ -127,7 +142,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), 'Gemini Code Assist / Google One 直接 Token 需要 GCP Project ID', 'Gemini CLI 直接 Token 缺少 Project ID 时不得创建不可运行账户')
 managedGoogleForm.projectId = 'project-direct-token'
 assert.equal(validateAccountSaveForm({
@@ -135,20 +150,20 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), undefined, 'Gemini CLI Access Token 携带 Project ID 后应保留直接录入路径')
 
-const xai = FALLBACK_PROVIDERS.find((provider) => provider.code === 'xai')
-const xaiProfile = xai?.protocolProfiles.find((profile) => profile.id === 'profile_xai_openai_v1')
+const xai = testProviderByCode('xai')
+const xaiProfile = testProfileById(TEST_PROFILE_IDS.xai)
 assert.equal(managedOAuthProviderKind({ provider: xai, profile: xaiProfile }), 'grok', 'xAI OAuth 必须分派到 Grok OAuth API')
-const grokAccessTokenForm = defaultAccountForm('xai', 'oauth', FALLBACK_PROVIDERS, 'profile_xai_openai_v1')
+const grokAccessTokenForm = defaultAccountForm('xai', 'oauth', providers, TEST_PROFILE_IDS.xai)
 Object.assign(grokAccessTokenForm, {
   name: 'Grok direct token',
   proxyProfileId: 'proxy-e2e',
   groupId: 'group-1',
   oauthMode: 'access_token',
   accessToken: 'grok-access',
-  supportedModels: ['grok-4.5'],
+  supportedModels: [{ model: 'grok-4.5', matchMode: 'exact' }],
   healthCheckModel: 'grok-4.5',
   healthCheckEndpointMode: 'responses_json'
 })
@@ -157,7 +172,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), undefined, 'Grok OAuth 应保留 Access Token 直接录入路径')
 Object.assign(grokAccessTokenForm, { oauthMode: 'sso_cookie', accessToken: '', ssoTokens: '' })
 assert.equal(validateAccountSaveForm({
@@ -165,7 +180,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), '请填写至少一个 Grok Web SSO key', 'Grok SSO 批量导入必须提供至少一个 SSO key')
 grokAccessTokenForm.ssoTokens = 'sso-1\nsso-2'
 assert.equal(validateAccountSaveForm({
@@ -173,7 +188,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), undefined, 'Grok SSO 批量导入应复用 OAuth 账户公共配置')
 assert.deepEqual(
   normalizeGrokSsoTokens('Cookie: sso=sso-1; Path=/\nsso-1\nsso-rw=sso-2; Secure'),
@@ -181,12 +196,12 @@ assert.deepEqual(
   'Grok SSO 前端必须按后端 Cookie 语义 canonical 去重，保证部分失败索引可安全重试'
 )
 
-const editingGoogleForm = defaultAccountForm('gemini', 'google_oauth', FALLBACK_PROVIDERS, 'profile_gemini_native_v1beta')
+const editingGoogleForm = defaultAccountForm('gemini', 'google_oauth', providers, TEST_PROFILE_IDS.geminiNative)
 Object.assign(editingGoogleForm, {
   name: '已存 Google OAuth',
   groupId: 'group-1',
   baseUrl: 'https://generativelanguage.googleapis.com',
-  supportedModels: ['gemini-2.5-pro'],
+  supportedModels: [{ model: 'gemini-2.5-pro', matchMode: 'exact' }],
   healthCheckModel: 'gemini-2.5-pro',
   healthCheckEndpointMode: 'generate_content_json'
 })
@@ -197,7 +212,7 @@ assert.equal(validateAccountSaveForm({
   hasAuthSession: false,
   errorPolicyRules: [],
   responseInspectionRules: [],
-  providers: FALLBACK_PROVIDERS
+  providers
 }), undefined, 'Google OAuth 编辑保存不得强制重填已存 secret')
 
 const oauthSectionSource = readFileSync(new URL('../../views/accounts/AccountOAuthSection.vue', import.meta.url), 'utf8')

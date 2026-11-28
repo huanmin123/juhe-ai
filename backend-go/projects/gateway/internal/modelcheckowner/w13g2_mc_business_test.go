@@ -37,8 +37,7 @@ func w13g2McSeedAccounts(t *testing.T, db *sql.DB) {
 		`INSERT INTO groups (id, system_account_id, enabled) VALUES ('grp-1','sys-1', 1)`,
 		`INSERT INTO group_accounts (account_id, system_account_id, group_id, enabled) VALUES ('acct-1','sys-1','grp-1', 1)`,
 		`INSERT INTO model_quality_policies (system_account_id, revision, profile, manual_enforcement_enabled, penalty_threshold, penalty_action, recovery_interval_minutes) VALUES ('sys-1',5,'quality', 0,70,'disable',60)`,
-		`INSERT INTO account_supported_models (account_id, model_id) VALUES ('acct-1','model-sol')`,
-		`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status, catalog_visible) VALUES ('model-sol','gpt','gpt-5.6-sol','gpt-5.6-sol','builtin',NULL,'active',TRUE)`,
+		`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode) VALUES ('acct-1','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`,
 	} {
 		if _, err := db.Exec(row); err != nil {
 			t.Fatal(err)

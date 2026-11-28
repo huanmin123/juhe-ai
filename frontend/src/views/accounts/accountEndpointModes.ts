@@ -17,7 +17,6 @@ import {
   openAIEndpointModes,
   responsesEndpointModes
 } from './accountProviderCapabilities'
-import { FALLBACK_PROVIDERS } from './accountOptions'
 
 export type AccountEndpointModeLabelContext = AccountProviderProfileLike | ProviderProtocolProfileDefinition | ProviderDefinition | undefined
 export type AccountTestEndpointModeSource = AccountProviderProfileLike & {
@@ -74,7 +73,9 @@ export function defaultAccountEndpointModes(
     protocolProfile?: ProviderProtocolProfileDefinition | AccountProviderProfileLike
   } = {}
 ): AccountSupportedEndpointMode[] {
-  const provider = context.provider ?? FALLBACK_PROVIDERS.find((item) => item.code === providerCode)
+  // P5c2：档案/供应商缺失时不再回落本地供应商表——投影未就绪（页面错误态）
+  // 时默认集为空，由创建/编辑门禁拦截。
+  const provider = context.provider
   const protocolProfile = context.protocolProfile
     ?? provider?.protocolProfiles.find((item) => item.id === provider.defaultProtocolProfileId)
     ?? provider?.protocolProfiles.find((item) => item.enabled)
@@ -236,16 +237,23 @@ export function accountTestEndpointModesForAccount(
     credentials: draftAccount?.credentials ?? account?.credentials
   }
   const type = normalizedAccountType(source.type)
+  const ordered = accountTestEndpointModeOrder(source)
   const fallback = defaultAccountEndpointModes(
     source.providerCode ?? source.code ?? '',
     type,
     source.clientCompatibility,
     { protocolProfile: source }
   )
-  const supportedModes = normalizeAccountEndpointModes(source.credentials?.supported_endpoint_modes, fallback)
+  // P5c2：列表行/详情行不携带 connector-options 投影的 connectorUsage，默认集
+  // 可能为空；此时测试形态候选退化为协议面顺序词表（本文件既有的协议口径，
+  // 无供应商分支）。真实账户凭据通常带 supported_endpoint_modes，走上一分支。
+  const supportedModes = normalizeAccountEndpointModes(
+    source.credentials?.supported_endpoint_modes,
+    fallback.length ? fallback : ordered
+  )
   const supportedSet = new Set(supportedModes)
   return prioritizeAccountTestEndpointModes(
-    accountTestEndpointModeOrder(source).filter((mode) => supportedSet.has(mode)),
+    ordered.filter((mode) => supportedSet.has(mode)),
     source.healthCheckEndpointMode
   )
 }

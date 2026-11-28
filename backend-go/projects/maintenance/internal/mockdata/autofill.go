@@ -353,6 +353,7 @@ var autofillSkipExactTables = map[string]string{
 	"account_health_jobs_input_versions":       "owner 运行态：J1 输入版本由业务变更运行时预留快照 epoch",
 	"account_health_jobs_input_outbox":         "owner 运行态：J1 输入 intent outbox 由运行时发布器消费",
 	"account_health_projection_cursors":        "owner 游标族：账户健康投影游标",
+	"account_circuit_reconcile_cursors":        "owner 游标族：熔断对账游标由 jobs circuitstore 推进",
 	// account_health_probe_request_outbox 是 gateway 写入、jobs J1 drain 消费的
 	// 交接 outbox。占位行的 source_fence 是非 JSON 文本，会让 J1 每周期 claim
 	// 整体失败、owner lease 反复释放（2026-09-23 实测毒丸），绝不能补占位行。

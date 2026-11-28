@@ -1,6 +1,5 @@
 import type { AccountSupportedEndpointMode, AccountType, ProviderDefinition } from '@/types/domain'
 import type { AccountFormModel } from './accountFormTypes'
-import { GEMINI_NATIVE_V1BETA_PROFILE_ID, isGeminiProviderCode, isGlmProviderCode, isGptVendorCode, isMinimaxProviderCode, isQwenProviderCode, isVolcengineProviderCode, isXaiProviderCode } from '@/shared/providerProtocol'
 import { defaultEndpointModesForAccount, endpointModesForProfile, type AccountProviderProfileLike } from './accountProviderCapabilities'
 
 // AI 账户能力域拆分（docs/plans/计划-20261011T141004000Z-AI账户能力域拆分.md
@@ -187,150 +186,46 @@ export type AccountCapabilityDeclaredSet = {
   modes: AccountFormModel['supportedEndpointModes']
 }
 
-// ---- 档案×域清单表定案（v7；v8-A 对话域纯粹化修订）镜像：域 modes 集 × 供应商写侧词表求交 ----
+// ---- 档案×域判定（2026-11-27 P5c2：唯一来源为 connector-options 投影） ----
 //
-// 媒体域（video/audio/image）的域 modes 集按「域×供应商合法矩阵」显式枚举，
-// 不依赖词表推断——矩阵依据是媒体设计供应商盘点表的「已实施」adapter + 写侧
-// 校验 + 凭据要求（计划 §域×供应商合法矩阵）。chat 域与向量/重排域不枚举供应商：
-// 允许集 = 域 lane（chat 13 值锚集合、embedding/rerank 单值 lane）∩ 供应商词表
-// （v8-A 后不追加 images_json，存量共享、新增隔离；向量/重排域词表依据见
-// allowedEndpointModesFor 注释），minimax 等纯媒体词表求交后自然为空集（无 chat 域）。
+// 域归属不再由前端矩阵/供应商词表求交推导：`ProviderProtocolProfileDefinition`
+// 的 `connectorUsage`（按账户类型聚合的投影事实）直接给出「该档案 × 该账户类型
+// 支持哪些域」。容器类（创建墙、媒体默认供应商收敛、档案回退）只读这份缓存，
+// 新增/删除连接器组合不需要改前端。chat 域不在此判定（类型选择走统一向导的
+// chat 分支），与五域退役后的声明面口径一致。
 
-/** 媒体域供应商矩阵行（与计划矩阵行一一对应；deepseek/anthropic 与 gemini OpenAI Chat 档案无媒体行）。 */
-type MediaDomainMatrixRow = {
-  video: readonly AccountSupportedEndpointMode[]
-  audio: readonly AccountSupportedEndpointMode[]
-  image: readonly AccountSupportedEndpointMode[]
-}
-
-const VIDEO_GROUP: readonly AccountSupportedEndpointMode[] = ['video_create', 'video_get', 'video_content', 'video_cancel']
-const AUDIO_JOB_GROUP: readonly AccountSupportedEndpointMode[] = ['audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel']
-const AUDIO_SPEECH: readonly AccountSupportedEndpointMode[] = ['audio_speech']
-// v8-A 音频域新增 lane：短转写与实时会话（自对话域移入；各供应商行按写侧
-// 词表实际支持情况取舍，qwen/gemini/minimax/volcengine 词表无则不进行值）。
-const AUDIO_TRANSCRIPTION_JSON: readonly AccountSupportedEndpointMode[] = ['audio_transcription_json']
-const REALTIME_SESSION: readonly AccountSupportedEndpointMode[] = ['realtime_session']
-const IMAGES_JSON: readonly AccountSupportedEndpointMode[] = ['images_json']
-
-// qwen 音频域仅长音频任务四值（CosyVoice TTS 契约未回填，audio_speech 不进允许集；
-// 词表亦无短转写/实时会话值）。
-const QWEN_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: AUDIO_JOB_GROUP, image: [] }
-// xai：视频（grok imagine）已实施；语音/图像待契约回填，不做预留占位。
-const XAI_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: [], image: [] }
-// glm：视频（CogVideoX）+ 语音（cogtts 透传 audio_speech）+ STT 透传
-// （audio_transcription_json，M6）；词表无 realtime_session。写侧词表不含
-// images_json → 无 image 域。
-const GLM_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: [...AUDIO_SPEECH, ...AUDIO_TRANSCRIPTION_JSON], image: [] }
-// gemini native：Veo adapter（视频）+ TTS adapter（audio_speech）；词表无
-// 短转写/实时会话。gemini 图像域另行立项。
-const GEMINI_NATIVE_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: AUDIO_SPEECH, image: [] }
-// openai/gpt 本体直连：sora（视频）+ tts（audio_speech）+ images；v8-A 后
-// 短转写与实时会话归音频域。
-const OPENAI_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: [...AUDIO_SPEECH, ...AUDIO_TRANSCRIPTION_JSON, ...REALTIME_SESSION], image: IMAGES_JSON }
-// minimax：hailuo（视频）+ t2a_v2（audio_speech）；无 chat/image 域，词表无新值。
-const MINIMAX_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: AUDIO_SPEECH, image: [] }
-// volcengine：seedance（视频）+ 豆包音频生成 TTS（audio_speech，新版语音
-// 控制台 API Key 单值凭据 speech_token）+ seedream 图像（images_json，
-// 2026-10-17 图像批开闸，词表新值与后端写侧同批）+ 长转写 audio_job_* 四值
-// （2026-10-17 语音识别承接批，豆包录音文件识别 2.0 /v1/audio/jobs 面，
-// opt-in 不进默认集）；无 chat 域新值。
-const VOLCENGINE_MEDIA_ROW: MediaDomainMatrixRow = { video: VIDEO_GROUP, audio: [...AUDIO_SPEECH, ...AUDIO_JOB_GROUP], image: IMAGES_JSON }
-
-function mediaMatrixRowForProfile(input: {
-  providerCode?: string
-  profile?: AccountProviderProfileLike
-}): MediaDomainMatrixRow | undefined {
-  const profile = input.profile
-  const providerCode = profile?.providerCode ?? profile?.code ?? input.providerCode
-  const profileId = profile?.providerProtocolProfileId ?? profile?.id
-  if (isGeminiProviderCode(providerCode)) {
-    // 媒体能力挂 native 档案；OpenAI Chat 档案无媒体域（词表含对话族）。
-    return profileId === GEMINI_NATIVE_V1BETA_PROFILE_ID || (!profileId && isGeminiProtocolKind(profile))
-      ? GEMINI_NATIVE_MEDIA_ROW
-      : undefined
-  }
-  if (isGlmProviderCode(providerCode)) return GLM_MEDIA_ROW
-  if (isMinimaxProviderCode(providerCode)) return MINIMAX_MEDIA_ROW
-  if (isVolcengineProviderCode(providerCode)) return VOLCENGINE_MEDIA_ROW
-  if (isQwenProviderCode(providerCode)) return QWEN_MEDIA_ROW
-  if (isXaiProviderCode(providerCode)) return XAI_MEDIA_ROW
-  // GPT 本体直连的媒体矩阵行。
-  if (isGptVendorCode(providerCode)) return OPENAI_MEDIA_ROW
-  return undefined
-}
-
-function isGeminiProtocolKind(profile?: AccountProviderProfileLike): boolean {
-  return profile?.protocolCode === 'gemini' && profile?.protocolVersion === 'v1beta'
-}
-
-function intersectWithProviderVocabulary(
-  modes: readonly AccountSupportedEndpointMode[],
-  profile?: AccountProviderProfileLike,
-  accountType?: AccountType,
-  capabilityDomain?: AccountCapabilityDomain
-): AccountSupportedEndpointMode[] {
-  const vocabulary = new Set(endpointModesForProfile(profile, accountType, capabilityDomain))
-  return modes.filter((mode) => vocabulary.has(mode))
+/** 账户类型展示顺序（创建墙候选顺序稳定）。 */
+const ACCOUNT_TYPE_ORDER: Record<string, number> = {
+  api_key: 0,
+  oauth: 1,
+  google_oauth: 2
 }
 
 /**
- * 域可选账户类型（清单表定案）：媒体域 = `{api_key}` ∪ (gemini native:
- * `google_oauth`)；向量/重排域 = `{api_key}` 按「域 lane × 供应商词表」求交非空
- * 才保留（§5 矩阵；oauth 词表收窄为 responses 对、gemini native 词表无两 mode，
- * 与单值 lane 恒不相交，自然被过滤）；域内允许集为空（如 gemini 图像域）时返回空。
+ * 域可选账户类型：读取档案投影聚合，`usage.domains` 含目标域即计入该账户类型。
+ * chat 域恒返回空（不裁剪现行 chat 类型选择）；无投影（identity-only 供应商）
+ * 时返回空——由页面错误态承担，不做本地回退。
  */
 export function capabilityDomainAccountTypes(input: {
   capabilityDomain: AccountCapabilityDomain
   providerCode?: string
   profile?: AccountProviderProfileLike
 }): AccountType[] {
-  if (input.capabilityDomain === 'embedding' || input.capabilityDomain === 'rerank') {
-    const lane = input.capabilityDomain === 'embedding' ? DOMAIN_ENDPOINT_MODES_EMBEDDING : DOMAIN_ENDPOINT_MODES_RERANK
-    const types: AccountType[] = ['api_key']
-    return types.filter((type) => intersectWithProviderVocabulary(lane, input.profile, type, input.capabilityDomain).length > 0)
-  }
   if (input.capabilityDomain === 'chat') return []
-  const row = mediaMatrixRowForProfile(input)
-  if (!row) return []
-  const domainModes = input.capabilityDomain === 'video'
-    ? row.video
-    : input.capabilityDomain === 'audio'
-      ? row.audio
-      : row.image
-  if (!domainModes.length) return []
-  const providerCode = input.profile?.providerCode ?? input.profile?.code ?? input.providerCode
-  // volcengine 的域能力由预设档案 capabilities 声明（Ark: chat/video/image；
-  // OpenSpeech: audio）。endpointModesForProfile 的 volcengine 分支会为任意档案
-  // 追加 images_json，单靠词表求交会把 OpenSpeech 误判为可建图像户；先按档案
-  // 能力域否决，再进入词表求交。
-  if (isVolcengineProviderCode(providerCode)
-    && input.profile?.capabilities?.length
-    && !input.profile.capabilities.includes(input.capabilityDomain)) return []
-  const types: AccountType[] = ['api_key']
-  const profileId = input.profile?.providerProtocolProfileId ?? input.profile?.id
-  if (isGeminiProviderCode(providerCode)
-    && (profileId === GEMINI_NATIVE_V1BETA_PROFILE_ID || (!profileId && isGeminiProtocolKind(input.profile)))) {
-    types.push('google_oauth')
-  }
-  // 档案×域过滤：矩阵行只表达供应商域能力，具体档案未必承接该域（如 volcengine
-  // Ark 无 audio、OpenSpeech 只有 audio）。按档案写侧词表求交，非空才保留该类型，
-  // 保证创建类型卡片与保存链 registry 组合校验一致。
-  return types.filter((type) => intersectWithProviderVocabulary(domainModes, input.profile, type).length > 0)
+  const usage = input.profile?.connectorUsage
+  if (!usage) return []
+  const types = Object.entries(usage)
+    .filter(([, entry]) => Boolean(entry?.domains?.includes(input.capabilityDomain)))
+    .map(([type]) => type)
+    .sort((left, right) => (ACCOUNT_TYPE_ORDER[left] ?? 9) - (ACCOUNT_TYPE_ORDER[right] ?? 9)
+      || (left < right ? -1 : left > right ? 1 : 0))
+  return types
 }
 
 /**
- * 允许能力集（allowed）镜像：域 modes 集 × 供应商写侧词表求交（§D6 / §档案×域清单表定案；
- * v8-A 对话域纯粹化：chat 域不再含 images_json / audio_transcription_json / realtime_session，
- * 音频域补后两项；2026-11-21 拆分后 chat 锚集合 13 值，向量/重排独立成域）。
- *
- * **2026-11-21 五域退役（AI账户上游接口能力设计 §3）**：声明集仅 chat 域持有，
- * 图像/音频/视频/向量/重排五域恒返回空集——五域不再有「允许集」概念，域闸门是
- * 唯一的候选域隔离防线；五域创建墙（供应商×类型过滤）由 `capabilityDomainAccountTypes`
- * 的域×供应商矩阵承担，不经本函数。
- *
- * - chat 域 = 13 值对话锚集合 ∩ 供应商词表；纯媒体词表（minimax 等）求交后为
- *   空集，即该供应商无 chat 域；被移出项（含 embeddings_json / rerank_json）
- *   不属于对话域允许集。
+ * 允许能力集（allowed）：chat 域 = `endpointModesForProfile`（投影 chat modes）；
+ * 五域恒空集（声明集自 2026-11-21 五域退役后只属于 chat 域，域闸门是唯一的
+ * 候选域隔离防线）。
  */
 export function allowedEndpointModesFor(input: {
   capabilityDomain: AccountCapabilityDomain
@@ -338,16 +233,8 @@ export function allowedEndpointModesFor(input: {
   profile?: AccountProviderProfileLike
   accountType?: AccountType
 }): AccountSupportedEndpointMode[] {
-  const { capabilityDomain } = input
-  const profile = input.profile
-  // 五域退役：声明集不进表单、不进校验，允许集恒为空。
-  if (capabilityDomain !== 'chat') return []
-  return intersectWithProviderVocabulary(
-    [...DOMAIN_ENDPOINT_MODES_CHAT],
-    profile,
-    input.accountType,
-    'chat'
-  )
+  if (input.capabilityDomain !== 'chat') return []
+  return endpointModesForProfile(input.profile, input.accountType, 'chat')
 }
 
 /**

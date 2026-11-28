@@ -219,12 +219,14 @@ func TestAccountBatchUpdateAdvancesDispatchFamily(t *testing.T) {
 	ids, adminID := seedBatchAccounts(t, env)
 	now := "2026-01-01T00:00:00.000Z"
 	// Authorization instance of ids[0] (the batch surface itself excludes
-	// instances, so only the root is targeted).
+	// instances, so only the root is targeted). v27 守卫触发器按
+	// authorization_instance_authorization_id 分类：实例检查模型引用必须为
+	// NULL，种子里补授权 ID 列（夹具无外键）。
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, authorization_instance_source_account_id, created_at, updated_at)
+		authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
 		VALUES ('acc-authz-inst', ?, 'gpt', 'gpt', 'openai', 'v1', '授权实例', 'api_key', 'active',
-		'sealed', 'masked', 'gpt-4o-mini', ?, ?, ?)`, adminID, ids[0], now, now)
+		'sealed', 'masked', 'ra-batch-effects', ?, ?, ?)`, adminID, ids[0], now, now)
 
 	code, updated := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		batchEffectsBody(ids[0], 1, ids[1], 1, `{"proxyProfileId":{"enabled":true,"value":"pp-1"}}`))

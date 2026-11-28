@@ -324,10 +324,23 @@ func TestUsageUserReadsReplay(t *testing.T) {
 	f.seedTeamWithMember(t, "team_1", "grantee1")
 	f.seedGroup(t, "grp1", "owner1")
 	seedResourceAccount(t, f, "acc1", "owner1", "Account acc1")
+	// Authorization source projections: acc1 is granted to grantee1 through
+	// team_1 (the daily row above reads as team-sourced), grp1 directly to
+	// grantee1 (manual). The unfiltered user report matches only the direct
+	// rows (`report.team_filter_id = ''`) and projects the current source.
+	now := f.now
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO resource_authorizations (id, resource_type, resource_id,
+			resource_owner_system_account_id, grantee_system_account_id, status,
+			effective_source_type, effective_source_team_id, created_by, created_at, updated_at)
+		VALUES ('rauth_team', 'account', 'acc1', 'owner1', 'grantee1', 'active', 'team', 'team_1', 'owner1', ?, ?),
+		       ('rauth_manual', 'group', 'grp1', 'owner1', 'grantee1', 'active', 'manual', NULL, 'owner1', ?, ?)`), now, now, now, now); err != nil {
+		t.Fatal(err)
+	}
 	// Direct rows carry the empty team_filter_id and are the only ones the
 	// unfiltered user report matches (`report.team_filter_id = ''`).
 	insertUserDailyRow(t, f, "owner1", "2026-09-01", "", "grantee1", "account", "acc1", 7, 70, 35, 0.7, "2026-09-06T05:00:00.000Z")
 	insertUserDailyRow(t, f, "owner1", "2026-09-01", "team_1", "grantee1", "group", "grp1", 3, 30, 15, 0.3, nil)
+	insertUserDailyRow(t, f, "owner1", "2026-09-01", "", "grantee1", "group", "grp1", 2, 20, 10, 0.2, nil)
 	insertUserDailyRow(t, f, "owner2", "2026-09-01", "", "grantee9", "account", "acc9", 42, 1, 1, 9.9, nil)
 	rng := UsageStatsRange{StartDate: "2026-08-08", EndDate: "2026-09-06", Days: 31, MaxDays: 31}
 	ctx := context.Background()
@@ -336,12 +349,21 @@ func TestUsageUserReadsReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Rows) != 1 {
+	if len(result.Rows) != 2 {
 		t.Fatalf("user rows = %+v", result.Rows)
 	}
 	first := result.Rows[0]
 	if first.ID != "grantee1:account:acc1" || first.UserName != "grantee1" || first.Username != "grantee1" {
 		t.Fatalf("user projection = %+v", first)
+	}
+	// Team-sourced authorization: the direct row projects the source team name
+	// and the team marker, distinguishing it from direct personal grants.
+	if first.AuthorizationSource != "team" || len(first.TeamNames) != 1 || first.TeamNames[0] != "Team team_1" {
+		t.Fatalf("team-sourced projection = %+v teamNames=%v", first, first.TeamNames)
+	}
+	manual := result.Rows[1]
+	if manual.ID != "grantee1:group:grp1" || manual.AuthorizationSource != "manual" || len(manual.TeamNames) != 0 {
+		t.Fatalf("manual projection = %+v teamNames=%v", manual, manual.TeamNames)
 	}
 	if first.AccountOwnerSystemAccountName != "owner1" {
 		t.Fatalf("user owner name = %+v", first)
@@ -610,8 +632,20 @@ func TestListItemProjectionContract(t *testing.T) {
 	f.seedAccount(t, "grantee", "active")
 	f.seedTeamWithMember(t, "team_proj", "grantee")
 	f.seedGroup(t, "grp_proj", "owner1")
-	// 领取后的直接授权：运行时 active、effective manual。
-	directGrant, _ := f.createAcceptedDirectOffer(t, "group", "grp_proj", "grantee")
+	// 领取后的直接授权：运行时 active、effective manual。（grp_proj 属主是
+	// owner1：直发走显式 grantor 的 CreateOffer，不经硬编码 grantor="owner"
+	// 的 createAcceptedDirectOffer 帮手。）
+	directOffer, err := f.store.CreateOffer(context.Background(), OfferInput{
+		ResourceType: "group", ResourceID: "grp_proj",
+		GranteeType: "system_account", GranteeUsername: "grantee",
+	}, "owner1", false, "owner1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directGrant := directOffer.GrantID
+	if _, err := f.acceptSourceForTest(t, "grantee", directOffer.SourceID, ""); err != nil {
+		t.Fatal(err)
+	}
 	// 团队 offer：成员领取后运行时 active、effective team。
 	teamOffer, err := f.store.CreateOffer(context.Background(), OfferInput{
 		ResourceType: "group", ResourceID: "grp_proj",

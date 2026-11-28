@@ -309,13 +309,9 @@ func TestWhCatalogSharedPaths(t *testing.T) {
 	if models.catalogCalls["gpt"] != before {
 		t.Fatal("冷进程必须命中共享目录")
 	}
-	// models 目录可见性集合共享载荷的 JSON 往返（共享缓存 decode 形态，trim 归
-	// 一 + (scope, owner) 随行保留）。
-	encoded, err := json.Marshal(sharedModelsDirectoryActiveSet{Models: []sharedModelsDirectoryEntry{
-		{Model: "m1", Scope: "builtin"},
-		{Model: " m1 ", Scope: "builtin"},
-		{Model: "m2", Scope: "personal", SystemAccountID: "sys_owner"},
-	}})
+	// models 目录可见性集合共享载荷的 JSON 往返（共享缓存 decode 形态，trim
+	// 归一 + builtin/global 可见模型键）。
+	encoded, err := json.Marshal(sharedModelsDirectoryActiveSet{Models: []string{"m1", " m1 ", "m2"}})
 	if err != nil {
 		t.Fatalf("共享集合编码: %v", err)
 	}
@@ -323,16 +319,16 @@ func TestWhCatalogSharedPaths(t *testing.T) {
 	if err := json.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatalf("共享集合解码: %v", err)
 	}
-	set := modelsDirectoryActiveSet{models: make(map[string][]modelsDirectoryEntry, len(decoded.Models))}
+	set := modelsDirectoryActiveSet{models: make(map[string]bool, len(decoded.Models))}
 	for _, model := range decoded.Models {
-		key := normalizeProviderModelRouteKey(model.Model)
+		key := normalizeProviderModelRouteKey(model)
 		if key == "" {
 			continue
 		}
-		set.models[key] = append(set.models[key], modelsDirectoryEntry{scope: model.Scope, systemAccountID: model.SystemAccountID})
+		set.models[key] = true
 	}
-	if len(set.models) != 2 || !set.IsModelVisibleInDirectory("", "m1") || !set.IsModelVisibleInDirectory("sys_owner", "m2") || set.IsModelVisibleInDirectory("sys_other", "m2") {
-		t.Fatalf("共享集合往返 = %+v", set.models)
+	if len(set.models) != 2 || !set.IsModelVisibleInDirectory("m1") || !set.IsModelVisibleInDirectory("m2") || set.IsModelVisibleInDirectory("m3") {
+		t.Fatalf("共享集合往返 = %v", set.models)
 	}
 }
 

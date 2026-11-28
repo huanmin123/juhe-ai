@@ -1,7 +1,7 @@
 // Package authz implements the M04 authorizations vertical slice: the
 // grant/source/runtime three-table state machine ported from Node
-// resource-authorization-*.repository.ts. Statuses: active|paused|expired|
-// revoked|returned (grants and runtime); sources: active|superseded|revoked.
+// resource-authorization-*.repository.ts. Statuses（三层共用 6 值词表，revision
+// 33 起 `returned` 退役）: active|paused|expired|revoked|declined|pending.
 // Version contract: nextResourceAuthorizationVersion = current >= now ?
 // current + 1ms : now; optimistic lock via WHERE id = ? AND updated_at = ?.
 package authz
@@ -28,15 +28,15 @@ const (
 )
 
 // Statuses shared by grants, sources and runtime rows. The simplified
-// send-and-claim model keeps exactly seven values; confirmation checkpoints
+// send-and-claim model keeps exactly six values; confirmation checkpoints
 // (owner/team/member approval), the material-review states (needs_review,
-// dormant) and the legacy superseded value no longer exist.
+// dormant), the legacy superseded value and the retired `returned` value
+// （revision 33 归还退役，存量归并为 paused）no longer exist.
 const (
 	StatusActive   = "active"
 	StatusPaused   = "paused"
 	StatusExpired  = "expired"
 	StatusRevoked  = "revoked"
-	StatusReturned = "returned"
 	StatusPending  = "pending"
 	StatusDeclined = "declined"
 )
@@ -185,7 +185,7 @@ type Filters struct {
 	ResourceOwnerSystemAccountID string
 	GranteeSystemAccountID       string
 	TeamID                       string
-	Status                       string // active|paused|expired|revoked|returned|all
+	Status                       string // active|paused|expired|revoked|declined|pending|all
 	Direction                    string // all|outbound|inbound (my-* 或 admin ?systemAccountId 作用域)
 	SourceType                   string // all|manual|team
 	Keyword                      string

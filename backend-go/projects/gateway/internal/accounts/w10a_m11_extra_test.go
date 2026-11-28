@@ -139,7 +139,7 @@ func TestW10AAuthorizedDispatchUnavailableMessage(t *testing.T) {
 			row := base()
 			row.authorizationStatus = sql.NullString{String: "paused", Valid: true}
 			return row
-		}, "授权已暂停，当前账户不能调用"},
+		}, "授权已停用，当前账户不能调用"},
 		{"授权撤销", func() authorizedDispatchRow {
 			row := base()
 			row.authorizationStatus = sql.NullString{String: "revoked", Valid: true}

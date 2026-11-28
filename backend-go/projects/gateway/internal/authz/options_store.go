@@ -71,6 +71,7 @@ func (s *Store) ListAuthorizationGranteeAccounts(ctx context.Context, options au
 }
 
 // ListAuthorizationGranteeTeams mirrors listAuthorizationGranteeTeams.
+// 已解散（dissolved）团队不再作为授权接收方候选（§5.4）。
 func (s *Store) ListAuthorizationGranteeTeams(ctx context.Context, options authorizationPrincipalOptionListOptions) ([]systemTeamPrincipalSummary, error) {
 	clauses, params := principalFilter(options, func(keyword string) (string, []any) {
 		text := strings.TrimSpace(keyword)
@@ -79,6 +80,12 @@ func (s *Store) ListAuthorizationGranteeTeams(ctx context.Context, options autho
 		}
 		return "(name >= ? AND name < ?)", []any{text, textPrefixUpperBound(text)}
 	})
+	clause := "status <> 'dissolved'"
+	if clauses == "" {
+		clauses = "WHERE " + clause
+	} else {
+		clauses += " AND " + clause
+	}
 	query := `
 		SELECT id, name, status
 		FROM ` + s.table("system_teams") + `
@@ -142,10 +149,12 @@ func (s *Store) ListAuthorizationGranteeAccountsScoped(ctx context.Context, view
 }
 
 // ListAuthorizationGranteeTeamsScoped returns teams the viewer created or is
-// an active member of. It never exposes unrelated teams.
+// an active member of. It never exposes unrelated teams. 已解散（dissolved）
+// 团队不再作为授权接收方候选（§5.4）。
 func (s *Store) ListAuthorizationGranteeTeamsScoped(ctx context.Context, viewerID string, options authorizationPrincipalOptionListOptions) ([]systemTeamPrincipalSummary, error) {
 	clauses := []string{
 		"system_teams.deleted_at IS NULL",
+		"system_teams.status <> 'dissolved'",
 		`(system_teams.created_by = ? OR EXISTS (
 			SELECT 1 FROM ` + s.table("system_team_members") + ` members
 			WHERE members.team_id = system_teams.id

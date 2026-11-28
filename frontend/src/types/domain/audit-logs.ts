@@ -28,6 +28,10 @@ export interface AuditLogSummary {
   model?: string
   upstreamModel?: string
   pricingModel?: string
+  /** 计价命中方式：exact/series/brand/free/unpriced/catalog_error；历史行缺省。 */
+  pricingStatus?: string | null
+  /** 未定价/目录错误等状态的原始原因；历史行缺省。 */
+  pricingStatusReason?: string | null
   modelMappingApplied?: boolean
   modelMappingSource?: string
   sourceEndpointFamily?: string
@@ -139,6 +143,7 @@ export type AuditLogDetailPayloadSupplement = Pick<AuditLogPayloadSummary,
 
 export interface AuditLogDetailSupplement extends Pick<AuditLogSummary,
   | 'queryString' | 'errorMessage'
+  | 'pricingModel' | 'pricingStatus' | 'pricingStatusReason'
   | 'sampleBucket' | 'sampleReason'
   | 'lifecycleStatus' | 'startedAt' | 'endedAt' | 'httpCompletedAt'
 > {

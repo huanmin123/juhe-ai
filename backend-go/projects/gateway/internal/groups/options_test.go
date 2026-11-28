@@ -69,7 +69,7 @@ func TestGroupOptionsAndEditBasicLocksIn(t *testing.T) {
 		t.Fatalf("scheduling policy mismatch: %v", policy)
 	}
 	permissions := summary["permissions"].(map[string]any)
-	if permissions["canUse"] != true || permissions["canEdit"] != true || permissions["canDelete"] != true || permissions["canReturnAuthorization"] != false {
+	if permissions["canUse"] != true || permissions["canEdit"] != true || permissions["canDelete"] != true {
 		t.Fatalf("owner permissions mismatch: %v", permissions)
 	}
 	// Admin surface: includeSystemAccountFields(access) is true, so the

@@ -893,7 +893,7 @@ func CopySafeUpstreamRequestHeaders(inputHeaders http.Header, options CopySafeUp
 
 // gatewayClientProfileHeader mirrors gatewayClientProfileHeader from
 // client-profiles/strategy.ts: the internal client profile marker header.
-const gatewayClientProfileHeader = "x-juhe-ai-client-profile"
+const gatewayClientProfileHeader = "x-juhe-client-profile"
 
 var skippedUpstreamRequestHeaders = map[string]struct{}{
 	"host": {}, "authorization": {}, "content-length": {}, "connection": {},

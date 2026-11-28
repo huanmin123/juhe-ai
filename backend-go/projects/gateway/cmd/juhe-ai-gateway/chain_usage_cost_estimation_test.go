@@ -24,40 +24,62 @@ import (
 )
 
 // fakeChainUsagePricingCatalog 是测试用 gatewayusage.PricingCatalog mock：
-// 按固定值应答三个估算方法并记录收到的 PricingCostInput，供断言估算输入取法。
+// 按固定值应答一次 resolver 调用，并记录最后一次入参（最终计费口径）与全部
+// 调用（媒体形态探测 + 成本解析）。状态/金额默认镜像 adapter：无成本视为
+// unpriced 且金额显式 0。
 type fakeChainUsagePricingCatalog struct {
 	cost           *float64
 	cacheReadCost  *float64
 	cacheWriteCost *float64
-	// hasMediaPricing 是 HasMediaPricing 的应答（统一模板行判定）。
+	// hasMediaPricing 是命中行的统一媒体模板标志（决定 legacy 秒/字符清理）。
 	hasMediaPricing bool
-	// inputs 记录 EstimateCost 收到的输入（三个方法入参同构，记录一份即可）。
+	// mediaPricingInvalid 表示命中行 media_pricing_json 非法（catalog_error）。
+	mediaPricingInvalid bool
+	// pricingModel 是 resolver 返回的规范计价名；空表示目录未给出。
+	pricingModel string
+	status       string
+	reason       string
+	// inputs 记录最后一次调用（最终计费入参）。
 	inputs []gatewayusage.PricingCostInput
+	// calls 记录全部调用（探测与重解析）。
+	calls []gatewayusage.PricingCostInput
 }
 
-func (f *fakeChainUsagePricingCatalog) ResolvePricingModel(providerCode, systemAccountID, model string) string {
-	return ""
-}
-
-func (f *fakeChainUsagePricingCatalog) HasMediaPricing(providerCode, systemAccountID, model string) bool {
-	return f.hasMediaPricing
-}
-
-func (f *fakeChainUsagePricingCatalog) MediaPricingInvalid(providerCode, systemAccountID, model string) bool {
-	return false
-}
-
-func (f *fakeChainUsagePricingCatalog) EstimateCost(input gatewayusage.PricingCostInput) *float64 {
-	f.inputs = append(f.inputs, input)
-	return f.cost
-}
-
-func (f *fakeChainUsagePricingCatalog) EstimateCacheReadCost(input gatewayusage.PricingCostInput) *float64 {
-	return f.cacheReadCost
-}
-
-func (f *fakeChainUsagePricingCatalog) EstimateCacheWriteCost(input gatewayusage.PricingCostInput) *float64 {
-	return f.cacheWriteCost
+func (f *fakeChainUsagePricingCatalog) ResolvePricing(input gatewayusage.PricingCostInput) gatewayusage.PricingFacts {
+	f.calls = append(f.calls, input)
+	f.inputs = []gatewayusage.PricingCostInput{input}
+	status := f.status
+	reason := f.reason
+	if status == "" {
+		if f.mediaPricingInvalid {
+			status = "catalog_error"
+			if reason == "" {
+				reason = "invalid_pricing"
+			}
+		} else if f.cost == nil {
+			status = "unpriced"
+			if reason == "" {
+				reason = "no_candidate"
+			}
+		} else {
+			status = "exact"
+		}
+	}
+	cost := f.cost
+	if cost == nil && (status == "unpriced" || status == "catalog_error") {
+		zero := 0.0
+		cost = &zero
+	}
+	return gatewayusage.PricingFacts{
+		PricingModel:        f.pricingModel,
+		PricingStatus:       status,
+		PricingStatusReason: reason,
+		CostUsd:             cost,
+		CacheReadCostUsd:    f.cacheReadCost,
+		CacheWriteCostUsd:   f.cacheWriteCost,
+		HasMediaPricing:     f.hasMediaPricing,
+		MediaPricingInvalid: f.mediaPricingInvalid,
+	}
 }
 
 func floatPtrOf(value float64) *float64 { return &value }
@@ -188,8 +210,9 @@ func TestChainFinalizationUsageCostSystemAccountFallbackToContext(t *testing.T) 
 	}
 }
 
-// TestChainFinalizationUsageCostNullWhenGateClosed：(b) gate 关 → 不触碰目录，
-// 三成本字段保持 NULL；gate 开但 catalog 为 nil（组合测试形态）同样保持 NULL。
+// TestChainFinalizationUsageCostNullWhenGateClosed：(b) gate 关 → 不写成本/
+// 状态字段；但仍需一次目录行形态探测以决定 legacy/媒体计量归一（与旧
+// HasMediaPricing 读取同义）。gate 开但 catalog 为 nil 同样不估算。
 func TestChainFinalizationUsageCostNullWhenGateClosed(t *testing.T) {
 	recorder := &capturingUsageRecorder{}
 	catalog := &fakeChainUsagePricingCatalog{cost: floatPtrOf(0.9)}
@@ -199,12 +222,13 @@ func TestChainFinalizationUsageCostNullWhenGateClosed(t *testing.T) {
 	if len(recorder.records) != 1 {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}
-	if len(catalog.inputs) != 0 {
-		t.Fatalf("gate 关闭时不得触碰定价目录，实际调用 %d 次", len(catalog.inputs))
+	if len(catalog.calls) != 1 {
+		t.Fatalf("gate 关闭时必须只做一次行形态探测，实际调用 %d 次", len(catalog.calls))
 	}
 	record := recorder.records[0]
-	if record.CostUsd != nil || record.CacheReadCostUsd != nil || record.CacheWriteCostUsd != nil {
-		t.Fatalf("gate 关闭时三成本字段必须为 NULL: %+v", record)
+	if record.CostUsd != nil || record.CacheReadCostUsd != nil || record.CacheWriteCostUsd != nil ||
+		record.PricingStatus != "" || record.PricingStatusReason != "" {
+		t.Fatalf("gate 关闭时成本/状态字段必须为空: %+v", record)
 	}
 
 	// gate 开但 catalog 缺席（零值链/组合测试）：同样不估算。
@@ -220,8 +244,8 @@ func TestChainFinalizationUsageCostNullWhenGateClosed(t *testing.T) {
 	}
 }
 
-// TestChainFinalizationUsageCostNullOnCatalogMiss：(c) 目录未命中（估算器返
-// 回 nil）→ 三字段保持 NULL，不写 0。
+// TestChainFinalizationUsageCostNullOnCatalogMiss：(c) 目录未命中 → 金额
+// 显式 0 + pricing_status=unpriced（不再以 NULL 表达缺价）。
 func TestChainFinalizationUsageCostNullOnCatalogMiss(t *testing.T) {
 	recorder := &capturingUsageRecorder{}
 	catalog := &fakeChainUsagePricingCatalog{}
@@ -232,8 +256,11 @@ func TestChainFinalizationUsageCostNullOnCatalogMiss(t *testing.T) {
 		t.Fatalf("records = %d, want 1", len(recorder.records))
 	}
 	record := recorder.records[0]
-	if record.CostUsd != nil || record.CacheReadCostUsd != nil || record.CacheWriteCostUsd != nil {
-		t.Fatalf("目录未命中时三成本字段必须保持 NULL（不写 0）: %+v", record)
+	if record.CostUsd == nil || *record.CostUsd != 0 {
+		t.Fatalf("目录未命中 CostUsd = %v, want 显式 0", record.CostUsd)
+	}
+	if record.PricingStatus != "unpriced" || record.PricingStatusReason != "no_candidate" {
+		t.Fatalf("目录未命中 status = %q/%q, want unpriced/no_candidate", record.PricingStatus, record.PricingStatusReason)
 	}
 }
 

@@ -59,7 +59,7 @@ export interface CustomModelForm {
 }
 
 export const emptyCustomModelForm: CustomModelForm = {
-  scope: 'personal',
+  scope: 'global',
   model: '',
   status: 'active',
   mode: 'text',
@@ -78,7 +78,9 @@ export function createCustomModelFormFromPricing(
 ): CustomModelForm {
   const form: CustomModelForm = {
     id: record.id,
-    scope: record.scope === 'global' ? 'global' : 'personal',
+    // 个人目录退役后表单只创建 global；built_in 行的价格改配识别由编辑入口持有
+    // （record.scope === 'built_in' 走 buildBuiltInModelPayload），不写入表单作用域。
+    scope: 'global',
     model: record.model,
     status: record.status ?? 'active',
     mode: getModelCategory(record),
@@ -255,10 +257,9 @@ export function buildCustomModelCapabilityOptions(
   }
 }
 
+/** 价格区仅管理面管理员可见：个人模型退役后写操作只有管理员维护 global 与 builtin 改配。 */
 export function canManageModelPricesForView(isManagementView: boolean, isAdmin: boolean): boolean {
-  void isManagementView
-  void isAdmin
-  return true
+  return isManagementView && isAdmin
 }
 
 export function availableCustomModelModeOptions(providerCode: string, providerModels: ProviderModelPricing[]) {

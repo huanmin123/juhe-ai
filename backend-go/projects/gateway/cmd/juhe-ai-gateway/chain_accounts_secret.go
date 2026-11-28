@@ -54,7 +54,7 @@ type chainSecretOptions struct {
 	//（loadConnectionEndpointModesByAccountIds）。老数据未配 mode 时该桶缺失
 	// 或为空，端点模式投影回落既有 vendor 默认分支（兼容分支）。
 	connectionModes    map[string][]string
-	supportedModels    map[string][]string
+	supportedModels    map[string]chainSupportedModelSet
 	modelMappings      map[string][]gatewayruntimecache.AccountModelMapping
 	apiKeyRuntimeState map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState
 }
@@ -298,8 +298,11 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	if trimmed := strings.TrimSpace(row.HealthCheckModel.String); trimmed != "" {
 		secret.HealthCheckModel = trimmed
 	}
+	// 支持项投影（自定义模型与模型映射设计 §5.1）：exact 进 SupportedModels，
+	// prefix 带星完整模式进 SupportedPatterns（§6.4 解析与候选窗口同口径）。
 	if models, ok := options.supportedModels[resourceAccountID]; ok {
-		secret.SupportedModels = append([]string{}, models...)
+		secret.SupportedModels = append([]string{}, models.exact...)
+		secret.SupportedPatterns = append([]string{}, models.pattern...)
 	}
 	if mappings, ok := options.modelMappings[resourceAccountID]; ok {
 		secret.ModelMappings = append([]gatewayruntimecache.AccountModelMapping{}, mappings...)
@@ -477,25 +480,6 @@ func chainCopyRuntimeCredentialValue(input, output map[string]any, key string) {
 	if value, ok := input[key]; ok {
 		output[key] = value
 	}
-}
-
-// chainBaseURLOf 过渡帮手（B4 第一批起 secret 装配不再调用）：凭据 JSON
-// base_url 优先、缺失回落协议默认 URL 的旧投影，仅剩媒体任务面
-// （chain_media_video.go hydrateAccount）一个消费方——该读取面的连接事实源
-// 转换（其 accounts 查询仍带已删列 provider_protocol_profile_id）与消费方
-// 迁移归媒体任务面切片同批处理；secret 单连接事实源语义见
-// openAIAccountSecretFromRow（连接行缺失 fail closed，不虚构协议默认 URL）。
-func chainBaseURLOf(credentials map[string]any, protocolCode, protocolVersion string) string {
-	if base, ok := credentials["base_url"].(string); ok && base != "" {
-		return base
-	}
-	if chainIsAnthropicProtocolProfile(protocolCode, protocolVersion) {
-		return "https://api.anthropic.com/v1"
-	}
-	if chainIsGeminiProtocolProfile(protocolCode, protocolVersion) {
-		return "https://generativelanguage.googleapis.com"
-	}
-	return "https://api.openai.com/v1"
 }
 
 // ---------------------------------------------------------------------------

@@ -209,7 +209,7 @@ RPM 耗尽与并发耗尽同属「本地容量不可用」：
 - 同文件存量库幂等 ALTER 组增加 `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS rpm_limit integer NOT NULL DEFAULT 0`；
 - 账户列表投影脏触发器的 `new_accounts` / `old_accounts` ROW() 比较加入 `rpm_limit`；
 - mockdata 账户种子与授权实例种子写 `rpm_limit`（授权实例取来源值）；
-- legacybusinessimport 旧库映射读取并写入 `rpm_limit`（旧库无该列时按 0）。
+- legacybusinessimport 旧库映射读取并写入 `rpm_limit`（旧库无该列时按 0）。（该回迁命令已于 2026-11-26 停用删除，本行为历史实现记录。）
 
 ### 7.2 golden 与版本
 

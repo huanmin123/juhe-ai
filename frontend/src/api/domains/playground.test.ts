@@ -437,6 +437,118 @@ describe('playgroundApi 请求形状', () => {
     expect(init.credentials).toBe('include')
   })
 
+  it('视频集素材 API 使用集内路径与 multipart 原文件上传', async () => {
+    installCaptureAdapter({ setId: 'set_1', name: '雨夜', updatedAt: 1, shots: [] })
+    const project = { name: '雨夜', brief: '简介', script: '剧本', apiKeyId: 'key_1', generationSettings: { textModelId: 'text', videoModelId: 'video', aspectRatio: '16:9', resolution: '720p', audio: false, durationMin: 4, durationMax: 10 } }
+    await expect(playgroundApi.videosCreateSet(project)).resolves.toMatchObject({ setId: 'set_1', name: '雨夜' })
+    expect(requests[0]).toMatchObject({
+      method: 'POST',
+      url: '/playground/videos/sets',
+      data: JSON.stringify(project)
+    })
+
+    const asset = { id: 'asset_1', setId: 'set_1', label: '主角', mimeType: 'image/png', byteSize: 10, contentUrl: '/playground/videos/sets/set_1/assets/asset_1/content' }
+    installCaptureAdapter({ assets: [asset] })
+    await expect(playgroundApi.videosAssets('set_1')).resolves.toEqual([asset])
+    expect(requests[0]).toMatchObject({ method: 'GET', url: '/playground/videos/sets/set_1/assets' })
+
+    const file = new File(['png'], 'hero.png', { type: 'image/png' })
+    installCaptureAdapter(asset)
+    await expect(playgroundApi.videosUploadAsset('set_1', file, '主角', '雨夜中的角色')).resolves.toEqual(asset)
+    expect(requests[0]?.url).toBe('/playground/videos/sets/set_1/assets')
+    expect(requests[0]?.data).toBeInstanceOf(FormData)
+    expect((requests[0]?.data as FormData).get('file')).toBe(file)
+    expect((requests[0]?.data as FormData).get('label')).toBe('主角')
+    expect((requests[0]?.data as FormData).get('description')).toBe('雨夜中的角色')
+
+    installCaptureAdapter(undefined)
+    await expect(playgroundApi.videosDeleteAsset('set_1', 'asset_1')).resolves.toBeUndefined()
+    expect(requests[0]).toMatchObject({ method: 'DELETE', url: '/playground/videos/sets/set_1/assets/asset_1' })
+  })
+
+  it('视频 generation content 下载显式传 download=1', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, blob: async () => new Blob(['video']) } as unknown as Response)
+    const url = await playgroundApi.videosGenerationDownload('gen_1')
+    URL.revokeObjectURL(url)
+    const [requestUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(String(requestUrl)).toContain('/playground/videos/generations/gen_1/content?download=1')
+    expect(init.credentials).toBe('include')
+  })
+
+  it('视频集拆镜、版本采纳和导出预检使用各自的端点', async () => {
+    installCaptureAdapter({ requestId: 'req_1', status: 'ready', shots: [] })
+    const intent = { requestId: 'req_1' }
+    await playgroundApi.videosStoryboard('set_1', intent)
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/sets/set_1/storyboard', data: JSON.stringify(intent) })
+    installCaptureAdapter({ shotIds: ['shot_1'] })
+    await playgroundApi.videosAcceptStoryboard('set_1', 'req_1', [])
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/sets/set_1/storyboard/req_1/accept', data: JSON.stringify({ shots: [] }) })
+    installCaptureAdapter({ preferredGenerationId: 'gen_1' })
+    await playgroundApi.videosPreferred('shot_1', 'gen_1')
+    expect(requests[0]).toMatchObject({ method: 'PUT', url: '/playground/videos/shots/shot_1/preferred', data: JSON.stringify({ generationId: 'gen_1' }) })
+    installCaptureAdapter({ ready: false, shots: [] })
+    await playgroundApi.videosExportPreview('set_1')
+    expect(requests[0]).toMatchObject({ method: 'GET', url: '/playground/videos/sets/set_1/export-preview' })
+  })
+
+  it('创建待生成版本和停止版本使用独立端点', async () => {
+    const input = { apiKeyId: 'key_1', modelId: 'video', promptParts: [{ type: 'text' as const, text: '海浪' }], params: { duration: 5, aspectRatio: '16:9', resolution: '720p' }, requestId: 'req_1' }
+    installCaptureAdapter({ generationId: 'gen_1', status: 'pending', attemptNo: 1 })
+    await playgroundApi.videosCreateVersion('shot_1', input)
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/shots/shot_1/versions', data: JSON.stringify(input) })
+    installCaptureAdapter({ generationId: 'gen_1', status: 'submitting' })
+    await playgroundApi.videosGenerateShot('shot_1', { ...input, versionId: 'gen_1' })
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/shots/shot_1/generate', data: JSON.stringify({ ...input, versionId: 'gen_1' }) })
+    installCaptureAdapter({ generationId: 'gen_1', status: 'stopped' })
+    await playgroundApi.videosStopGeneration('gen_1')
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/generations/gen_1/stop' })
+
+    installCaptureAdapter(undefined)
+    await expect(playgroundApi.videosDeleteVersion('gen_1')).resolves.toBeUndefined()
+    expect(requests[0]).toMatchObject({ method: 'DELETE', url: '/playground/videos/generations/gen_1' })
+  })
+
+  it('视频播放保留原 Key 不可用的错误码', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({
+      code: 'playground_key_not_found',
+      message: 'API Key 不存在或不在当前用户范围内'
+    }), { status: 404, headers: { 'Content-Type': 'application/json' } }))
+
+    await expect(playgroundApi.videosGenerationContent('gen_1')).rejects.toMatchObject({
+      status: 404,
+      code: 'playground_key_not_found',
+      message: 'API Key 不存在或不在当前用户范围内'
+    })
+  })
+
+  it('视频集管理 API 透传资料、重排、删除与生成取消路径', async () => {
+    installCaptureAdapter({ setId: 'set_1' })
+    await expect(playgroundApi.videosUpdateSet('set_1', { name: '新名', brief: '简介', script: '剧本' })).resolves.toEqual({ setId: 'set_1' })
+    expect(requests[0]).toMatchObject({ method: 'PATCH', url: '/playground/videos/sets/set_1', data: JSON.stringify({ name: '新名', brief: '简介', script: '剧本' }) })
+
+    installCaptureAdapter(null)
+    await playgroundApi.videosDeleteSet('set_1')
+    expect(requests[0]).toMatchObject({ method: 'DELETE', url: '/playground/videos/sets/set_1' })
+    await playgroundApi.videosDeleteShot('shot_1')
+    expect(requests[1]).toMatchObject({ method: 'DELETE', url: '/playground/videos/shots/shot_1' })
+
+    installCaptureAdapter({ generationId: 'gen_1', status: 'cancelled' })
+    await expect(playgroundApi.videosCancel('gen_1')).resolves.toMatchObject({ generationId: 'gen_1', status: 'cancelled' })
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/generations/gen_1/cancel' })
+  })
+
+  it('视频分镜草稿保存与历史快照使用独立接口', async () => {
+    const draftInput = { apiKeyId: '', modelId: '', promptParts: [{ type: 'text' as const, text: '尚未完成' }], params: { duration: 0, aspectRatio: '', resolution: '' } }
+    installCaptureAdapter({ shotId: 'shot_1', setId: 'set_1' })
+    await playgroundApi.videosCreateShot('set_1', draftInput)
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/sets/set_1/shots', data: JSON.stringify({ draftInput }) })
+    await playgroundApi.videosUpdateShot('shot_1', draftInput)
+    expect(requests[1]).toMatchObject({ method: 'PATCH', url: '/playground/videos/shots/shot_1', data: JSON.stringify({ draftInput }) })
+    installCaptureAdapter({ generationId: 'gen_1', inputs: draftInput })
+    await expect(playgroundApi.videosGenerationSnapshot('gen_1')).resolves.toMatchObject({ generationId: 'gen_1', inputs: draftInput })
+    expect(requests[0]).toMatchObject({ method: 'GET', url: '/playground/videos/generations/gen_1/input-snapshot' })
+  })
+
   it('speech POST /playground/speech 并返回暂存引用（url 归一为同域绝对地址）', async () => {
     installCaptureAdapter({ id: 'aud_1', url: '/playground/artifacts/aud_1/content', mimeType: 'audio/mpeg' })
     await expect(playgroundApi.speech({ apiKeyId: 'key_1', modelId: 'speech-1', input: '你好', voice: 'alloy' })).resolves.toEqual({

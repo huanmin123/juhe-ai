@@ -8,8 +8,8 @@
 // the direct owner query; the filtered/non-admin branch reads the two-arm
 // UNION — own groups plus the authorized view
 // (resource_authorizations × groups LEFT JOIN group_authorization_settings,
-// grantee-scoped runtime rows with status IN ('active','paused','expired'),
-// same read contract as the authz slice's authorized reads) whose overrides
+// grantee-scoped runtime rows with status = 'active'——revision 33 用户裁决：
+// 停用/失效授权分组整体不可见，恢复后重新出现) whose overrides
 // project access_type='authorized' rows exactly like
 // authorizedGroupRowSelectColumns / groupEditAuthorizedSelectColumns.
 package groups
@@ -27,29 +27,28 @@ import (
 )
 
 // ResourcePermissions mirrors ResourcePermissions (storage/resource-permissions.ts).
+// canReturnAuthorization 已随 revision 33 归还退役删除。
 type ResourcePermissions struct {
-	CanUse                 bool `json:"canUse"`
-	CanEdit                bool `json:"canEdit"`
-	CanDelete              bool `json:"canDelete"`
-	CanReturnAuthorization bool `json:"canReturnAuthorization"`
-	CanAuthorize           bool `json:"canAuthorize"`
-	CanViewCredentials     bool `json:"canViewCredentials"`
-	CanManageAccounts      bool `json:"canManageAccounts"`
-	CanBindToApiKey        bool `json:"canBindToApiKey"`
+	CanUse             bool `json:"canUse"`
+	CanEdit            bool `json:"canEdit"`
+	CanDelete          bool `json:"canDelete"`
+	CanAuthorize       bool `json:"canAuthorize"`
+	CanViewCredentials bool `json:"canViewCredentials"`
+	CanManageAccounts  bool `json:"canManageAccounts"`
+	CanBindToApiKey    bool `json:"canBindToApiKey"`
 }
 
 // ownerPermissions mirrors ownerPermissions(): the projection every
 // owner-branch group row carries.
 func ownerPermissions() ResourcePermissions {
 	return ResourcePermissions{
-		CanUse:                 true,
-		CanEdit:                true,
-		CanDelete:              true,
-		CanReturnAuthorization: false,
-		CanAuthorize:           true,
-		CanViewCredentials:     true,
-		CanManageAccounts:      true,
-		CanBindToApiKey:        true,
+		CanUse:             true,
+		CanEdit:            true,
+		CanDelete:          true,
+		CanAuthorize:       true,
+		CanViewCredentials: true,
+		CanManageAccounts:  true,
+		CanBindToApiKey:    true,
 	}
 }
 
@@ -144,11 +143,13 @@ const authorizedOptionRowSelectColumns = `g.id, g.system_account_id, g.name,
 		COALESCE(s.updated_at, g.updated_at) AS updated_at`
 
 // authorizedArmWhere mirrors the authorized-arm predicate: grantee-scoped
-// runtime rows with the management-list status guard, excluding rows the
-// owner arm already returned.
+// runtime rows visible only while the authorization is active（revision 33
+// 用户裁决：接收方停用（paused）或授权失效（expired）后分组从「我的分组」
+// 列表、options 下拉与路由策略候选整体不可见，恢复 active 后重新出现；
+// 历史与状态展示由授权中心承载）.
 const authorizedArmWhere = `WHERE ra.resource_type = 'group'
 		AND ra.grantee_system_account_id = ?
-		AND ra.status IN ('active', 'paused', 'expired')
+		AND ra.status = 'active'
 		AND g.system_account_id <> ?`
 
 // authorizationSettingsJoin mirrors the LEFT JOIN every authorized arm shares
@@ -470,7 +471,7 @@ func (s *Store) newOptionSummary(row optionRow, names map[string]string, include
 		if err != nil {
 			return OptionSummary{}, err
 		}
-		summary.Permissions = authorizedGroupPermissions(canBind, false)
+		summary.Permissions = authorizedGroupPermissions(canBind)
 	}
 	if includeOwnerFields {
 		summary.SystemAccountID = ptrString(row.systemAccountID)
@@ -526,7 +527,7 @@ func (s *Store) EditDetail(ctx context.Context, id string, access AccessScope) (
 			WHERE g.id = ?
 				AND ra.resource_type = 'group'
 				AND ra.grantee_system_account_id = ?
-				AND ra.status IN ('active', 'paused', 'expired')
+				AND ra.status = 'active'
 				AND g.system_account_id <> ?
 		) group_edit_rows LIMIT 1`
 		args = []any{id, ownerOrViewer(owner, viewer), id, viewer, ownerOrViewer(owner, viewer)}
@@ -877,18 +878,17 @@ func keywordFilterAlias(alias, keyword string) (string, []any) {
 
 // authorizedGroupPermissions mirrors authorizedGroupPermissions
 // (storage/resource-permissions.ts): the authorized base with editing kept,
-// canReturnAuthorization threaded through, and canBindToApiKey gated on the
-// runtime row state.
-func authorizedGroupPermissions(canBindToApiKey, canReturnAuthorization bool) ResourcePermissions {
+// and canBindToApiKey gated on the runtime row state. 归还动作位已随
+// revision 33 归还退役删除。
+func authorizedGroupPermissions(canBindToApiKey bool) ResourcePermissions {
 	return ResourcePermissions{
-		CanUse:                 true,
-		CanEdit:                true,
-		CanDelete:              false,
-		CanReturnAuthorization: canReturnAuthorization,
-		CanAuthorize:           false,
-		CanViewCredentials:     false,
-		CanManageAccounts:      false,
-		CanBindToApiKey:        canBindToApiKey,
+		CanUse:             true,
+		CanEdit:            true,
+		CanDelete:          false,
+		CanAuthorize:       false,
+		CanViewCredentials: false,
+		CanManageAccounts:  false,
+		CanBindToApiKey:    canBindToApiKey,
 	}
 }
 

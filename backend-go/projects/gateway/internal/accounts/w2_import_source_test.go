@@ -44,13 +44,13 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 		"accounts": []any{
 			map[string]any{"name": "密钥账户", "platform": "OpenAI", "type": "api_key",
 				"credentials":     map[string]any{"api_key": "sk-live-1", "base_url": "https://api.openai.com/v1"},
-				"supportedModels": []any{"gpt-4o-mini"},
+				"supportedModels": testSupportModelObjects("gpt-4o-mini"),
 				"proxy_key":       "p1", "concurrency": float64(3), "priority": float64(2),
 				"notes": "备注", "expires_at": float64(1767225600), "legacy_field": true},
 			map[string]any{"name": "多密钥账户", "platform": "gpt", "type": "api_key",
 				"credentials": map[string]any{"api_keys": []any{"sk-a-1", "sk-a-1", "sk-***", "sk-a-2", "  ", 42},
 					"base_url": "https://api.openai.com/v1"},
-				"supportedModels": []any{"gpt-4o-mini"}},
+				"supportedModels": testSupportModelObjects("gpt-4o-mini")},
 			map[string]any{"name": "引用缺失", "platform": "openai", "type": "api_key",
 				"credentials": map[string]any{"api_key": "sk-live-2"}, "proxy_key": "ghost"},
 			map[string]any{"name": "引用停用", "platform": "openai", "type": "api_key",
@@ -147,8 +147,8 @@ func TestW2Sub2APIAdapterOAuthAccounts(t *testing.T) {
 	// OAuth 账户固定映射 gpt 供应商的 profile_gpt_openai_v1 档案；基础夹具
 	// 只有 prof-gpt，这里补齐导入链引用的档案 id。
 	now := "2026-01-01T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-gpt-import', 'gpt', 'OpenAI', 1, '["gpt-4o-mini"]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-gpt-import', 'gpt', 'OpenAI', 1, ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled,
 		protocol_code, protocol_version, base_url, default_health_check_model, account_types_json,
 		capabilities_json, created_at, updated_at)
@@ -243,7 +243,7 @@ func TestW2Sub2APIAdapterMalformedInputs(t *testing.T) {
 	t.Run("内嵌 data 包装", func(t *testing.T) {
 		inner := map[string]any{"accounts": []any{map[string]any{"name": "内嵌", "platform": "openai",
 			"type": "api_key", "credentials": map[string]any{"api_key": "sk-x"},
-			"supportedModels": []any{"gpt-4o-mini"}}}}
+			"supportedModels": testSupportModelObjects("gpt-4o-mini")}}}
 		result := w2PreviewSource(t, env, map[string]any{"data": inner}, importSourceSub2Api, adminID)
 		if result.Source.Accepted != 1 || len(result.Accounts) != 1 || *result.Accounts[0].Name != "内嵌" {
 			t.Fatalf("内嵌 data 未展开：%+v", result.Source)

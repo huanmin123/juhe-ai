@@ -304,7 +304,7 @@ func (d *Deps) writeProviderBasicDetail(w http.ResponseWriter, definition *provi
 // catalog (hybrid expansion stays inside the store), the server-side
 // category, the optional category filter and the shared page envelope.
 func (d *Deps) writeProviderModelDetail(w http.ResponseWriter, r *http.Request, query *providerDetailQuery, definition *providers.ProviderDefinition) {
-	catalog, err := d.Providers.ListProviderModelsForRequest(r.Context(), definition.Code, "", false, false)
+	catalog, err := d.Providers.ListProviderModelsForRequest(r.Context(), definition.Code, false, false)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return

@@ -36,13 +36,21 @@ func w14dSeedRawAccount(t *testing.T, env *aipublicEnv, id, ownerID, profileID s
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	// 目标 schema（§2.1）：身份键为 vendor_code；provider_code /
 	// provider_protocol_profile_id 迁移壳列已随生产 accounts 退役，PG 载具
-	// 不再插这两列（profileID 形参保留以维持既有调用点）。
+	// 不再插这两列（profileID 形参保留以维持既有调用点）。v27 守卫：资源账户
+	// INSERT 内联检查模型支持项引用并落锚点行。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
 		(id, config_revision, dispatch_revision, system_account_id, vendor_code,
 		 connection_driver_code,
-		 protocol_code, protocol_version, name, type, status, credentials_encrypted, schedulable, created_at, updated_at)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 1, ?, ?)`),
-		id, ownerID, "raw-"+id, sealed, now, now); err != nil {
+		 protocol_code, protocol_version, name, type, status, credentials_encrypted, schedulable,
+		 health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 1, 'supmdl-seed-'||?, ?, ?)`),
+		id, ownerID, "raw-"+id, sealed, id, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', ?, ?) ON CONFLICT DO NOTHING`),
+		id, id, now, now); err != nil {
 		t.Fatal(err)
 	}
 }

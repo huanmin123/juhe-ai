@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
@@ -49,10 +50,11 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/playground"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
 )
 
 // ---------------------------------------------------------------------------
@@ -470,6 +472,9 @@ type chainVideoCreatePlan struct {
 	createRequest   gatewaymedia.VideoCreateOutput
 	params          gatewaymedia.NormalizedVideoParams
 	metadataApplied []string
+	// requestedModel 是客户端原始请求名（映射/canonical 改写前）；params.Model
+	// 是实际出站名。快照分别写 model 与 target_upstream_model。
+	requestedModel string
 	// effectiveSeconds/effectiveResolutionTier 是 adapter 换算后的实际出站
 	// 计量口径（P1：GLM 5/10s、xAI 取整/档位、Veo 默认 8s/两档），创建时
 	// 随请求快照冻结，终态计费与响应 metadata 均按此口径，不按请求原值。
@@ -494,15 +499,16 @@ func (p *chainVideoCreatePlan) snapshotFields() gatewaymedia.MediaJobRequestSnap
 		seconds = nil
 	}
 	return gatewaymedia.MediaJobRequestSnapshot{
-		Model:           p.params.Model,
-		Prompt:          p.params.Prompt,
-		Seconds:         seconds,
-		Size:            p.params.Size,
-		N:               p.params.N,
-		FPS:             p.params.FPS,
-		Seed:            p.params.Seed,
-		MetadataApplied: p.metadataApplied,
-		ResolutionTier:  p.effectiveResolutionTier,
+		Model:               p.requestedModel,
+		TargetUpstreamModel: p.params.Model,
+		Prompt:              p.params.Prompt,
+		Seconds:             seconds,
+		Size:                p.params.Size,
+		N:                   p.params.N,
+		FPS:                 p.params.FPS,
+		Seed:                p.params.Seed,
+		MetadataApplied:     p.metadataApplied,
+		ResolutionTier:      p.effectiveResolutionTier,
 	}
 }
 
@@ -543,6 +549,7 @@ func chainVideoCreatePlanOf(body map[string]any, req *gatewaypreauth.GatewayRequ
 	if err != nil {
 		return nil, chainMediaParamValidationError(err)
 	}
+	requestedModel := params.Model
 	// M4b 媒体映射（媒体设计 §9 hybrid 行）：source model → upstream model
 	// 改写出站报文；映射优先于账户 canonical 拼写（与 chat 链 modelMapping
 	// 优先级一致，buildUpstreamRequestParts 先例）。M2 的"视频无模型映射面"
@@ -551,6 +558,12 @@ func chainVideoCreatePlanOf(body map[string]any, req *gatewaypreauth.GatewayRequ
 		params.Model = mapped
 	} else if canonical := canonicalAccountModel(req, account); canonical != "" {
 		params.Model = canonical
+	}
+	if chainIsWorkbenchVideoCreate(req) &&
+		(chainVideoAdapterKeyForIdentity(account.VendorCode) != "volcengine" || !playground.WorkbenchVideoModelAllowed(params.Model)) {
+		return nil, gatewaypreauth.NewGatewayRequestValidationError(
+			"演练场视频工作台仅允许已验证的 Seedance 型号及火山视频适配器",
+		)
 	}
 	createRequest, err := adapter.Create(context.Background(), gatewaymedia.VideoCreateInput{
 		Params:   params,
@@ -581,6 +594,7 @@ func chainVideoCreatePlanOf(body map[string]any, req *gatewaypreauth.GatewayRequ
 		createRequest:           createRequest,
 		params:                  params,
 		metadataApplied:         gatewaymedia.AppliedMetadataKeys(metadata),
+		requestedModel:          requestedModel,
 		effectiveSeconds:        effectiveSeconds,
 		effectiveResolutionTier: effectiveResolutionTier,
 	}, nil
@@ -589,7 +603,9 @@ func chainVideoCreatePlanOf(body map[string]any, req *gatewaypreauth.GatewayRequ
 // chainVideoMappedModel 解析账号媒体映射（M4b，媒体设计 §9 hybrid 行）：
 // POST /v1/video/generations 创建形态的 source model → upstream model（video_generation
 // 族，经 requestMappingSourceFamilyOf 与构造/候选过滤/记账侧同词表解析）。
-// 无映射或请求缺模型返回空串（调用方回落 canonical 拼写）。
+// 解析唯一走 §6.4（openAIModelResolutionAccountOf 共享投影）：精确直连优先
+// 于映射，prefix 映射返回替换后的具体出站名。无映射或请求缺模型返回空串
+// （调用方回落 canonical 拼写）。
 func chainVideoMappedModel(req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate) string {
 	if req == nil {
 		return ""
@@ -598,14 +614,11 @@ func chainVideoMappedModel(req *gatewaypreauth.GatewayRequest, account gatewaydi
 	if !ok || strings.TrimSpace(requestedModel) == "" {
 		return ""
 	}
-	runtime := &gatewayopenai.RuntimeAccount{
-		ModelMappings: openAIModelMappingsOf(account.ModelMappings),
-	}
-	mapping := gatewayopenai.ResolveAccountModelMapping(runtime, requestedModel, requestMappingSourceFamilyOf(req))
-	if mapping == nil {
+	resolution := gatewayopenai.ResolveAccountModel(openAIModelResolutionAccountOf(account), requestedModel, requestMappingSourceFamilyOf(req))
+	if resolution == nil || resolution.MatchKind != accountmodel.MatchKindMapping {
 		return ""
 	}
-	return strings.TrimSpace(mapping.UpstreamModel)
+	return strings.TrimSpace(resolution.OutboundModel)
 }
 
 // chainMediaMetadataOf 从已解析请求体提取唯一扩展通道 metadata（设计
@@ -641,6 +654,9 @@ type chainAudioJobCreatePlan struct {
 	createRequest   gatewaymedia.AudioJobCreateOutput
 	params          gatewaymedia.NormalizedAudioJobParams
 	metadataApplied []string
+	// requestedModel 是客户端原始请求名；params.Model 是 canonical 改写后的
+	// 出站名。
+	requestedModel string
 }
 
 // jobKind/snapshotFields/paramsApplied/paramsIgnored 实现
@@ -651,9 +667,10 @@ func (p *chainAudioJobCreatePlan) jobKind() gatewaymedia.MediaJobKind {
 
 func (p *chainAudioJobCreatePlan) snapshotFields() gatewaymedia.MediaJobRequestSnapshot {
 	return gatewaymedia.MediaJobRequestSnapshot{
-		Model:           p.params.Model,
-		Language:        p.params.Language,
-		MetadataApplied: p.metadataApplied,
+		Model:               p.requestedModel,
+		TargetUpstreamModel: p.params.Model,
+		Language:            p.params.Language,
+		MetadataApplied:     p.metadataApplied,
 	}
 }
 
@@ -684,6 +701,7 @@ func chainAudioJobCreatePlanOf(body map[string]any, req *gatewaypreauth.GatewayR
 	if err != nil {
 		return nil, chainMediaParamValidationError(err)
 	}
+	requestedModel := params.Model
 	if canonical := canonicalAccountModel(req, account); canonical != "" {
 		params.Model = canonical
 	}
@@ -699,6 +717,7 @@ func chainAudioJobCreatePlanOf(body map[string]any, req *gatewaypreauth.GatewayR
 		createRequest:   createRequest,
 		params:          params,
 		metadataApplied: gatewaymedia.AppliedMetadataKeys(metadata),
+		requestedModel:  requestedModel,
 	}, nil
 }
 
@@ -963,7 +982,8 @@ func chainMediaJobObjectOf(record *gatewaymedia.MediaJobRecord, liveStatus gatew
 // mediaJobsRuntime 是媒体任务面的运行时依赖（组合根装配；nil 仅组合测试——
 // 任务面端点显式 503 降级）。Transport 与派发引擎同源（URL 安全策略、全局
 // 并发槽、keep-alive 客户端池共用），账户水合沿 chainAccountsSelector 的凭据
-// 解密先例（DecryptJSON + chainBaseURLOf + chainRuntimeCredentialSource）。
+// 解密先例（DecryptJSON + chainRuntimeCredentialSource），Base URL 只读启用
+// 连接行。
 type mediaJobsRuntime struct {
 	repo      *gatewaymedia.MediaJobsRepo
 	db        *sql.DB
@@ -1021,12 +1041,17 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 		healthCheckPreset    string
 	)
 	// provider_protocol_profile_id 列已退役（设计 §2.1/§9.11）：档案身份由
-	// 健康检查连接的 preset 确定性派生（与 accounts/patch.go 同源映射）。
+	// 启用连接行的 preset 确定性派生（与 accounts/patch.go 同源映射）。
+	// Base URL 只读启用连接行（单连接事实源）：health_check_connection_id
+	// 指向的 enabled 连接优先，否则 enabled 连接按 id 升序首个；不再从凭据
+	// JSON 推导或回退厂商默认 URL。无启用连接时 BaseURL 为空，出站构造按
+	// 配置异常失败而不是猜一个地址。
 	// 代理有效目标解析输入（代理池设计 §5.2，C10）：source 账户行一并水合，
 	// 实例行出站代理按 source 池 > source 代理 > 实例自身直接代理解析
 	// （实例自身 proxy_pool_id 恒不参与；租约键 = source account）。
 	row := m.db.QueryRowContext(ctx, `SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, ''),
-		COALESCE(conn.connection_preset_code, ''), COALESCE(accounts.protocol_code, ''), COALESCE(accounts.protocol_version, ''),
+		COALESCE(conn.connection_preset_code, ''), COALESCE(conn.base_url, ''),
+		COALESCE(accounts.protocol_code, ''), COALESCE(accounts.protocol_version, ''),
 		accounts.type, accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
 		COALESCE(accounts.cooldown_until, ''), COALESCE(accounts.credentials_encrypted, ''), COALESCE(accounts.deleted_at, ''),
 		COALESCE(accounts.proxy_profile_id, ''),
@@ -1036,12 +1061,18 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 		COALESCE(src.proxy_profile_id, ''),
 		COALESCE(src.proxy_pool_id, '')
 		FROM `+m.mediaAccountsTable()+` accounts
-		LEFT JOIN `+m.mediaConnectionsTable()+` conn ON conn.id = accounts.health_check_connection_id
+		LEFT JOIN LATERAL (
+			SELECT c.connection_preset_code, c.base_url
+			FROM `+m.mediaConnectionsTable()+` c
+			WHERE c.account_id = accounts.id AND c.enabled = 1
+			ORDER BY (c.id = accounts.health_check_connection_id) DESC, c.id ASC
+			LIMIT 1
+		) conn ON TRUE
 		LEFT JOIN `+m.mediaAccountsTable()+` src ON src.id = accounts.authorization_instance_source_account_id
 			AND src.deleted_at IS NULL
 		WHERE accounts.id = ?`, accountID)
 	if err := row.Scan(&account.ID, &account.OwnerSystemAccountID, &account.ProviderCode,
-		&healthCheckPreset, &account.ProtocolCode, &account.ProtocolVersion,
+		&healthCheckPreset, &account.BaseURL, &account.ProtocolCode, &account.ProtocolVersion,
 		&account.Type, &account.Status, &account.CapabilityDomain, &account.HealthCheckEndpointMode,
 		&account.CooldownUntil, &credentialsEncrypted, &deletedAt, &account.ProxyProfileID,
 		&account.SourceAccountID, &account.AuthorizationID, &account.ProxyPoolID, &account.SourceProfileID, &account.SourcePoolID); err != nil {
@@ -1063,7 +1094,6 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 	entries := chainAccountAPIKeyEntries(m.secret, credentials)
 	account.Credential = chainRuntimeCredentialSource(account.Type, credentials, chainAPIKeyEntriesFirstKey(entries))
 	account.Credentials = credentials
-	account.BaseURL = chainBaseURLOf(credentials, account.ProtocolCode, account.ProtocolVersion)
 	return &account, nil
 }
 
@@ -1368,9 +1398,11 @@ func (m *mediaJobsRuntime) resolveMediaJobPoolMemberProxyURL(ctx context.Context
 // markMediaAccountActiveAfterJobSuccess 是视频异步任务成功落定后的账户状态回写
 // （媒体账户生命周期定案表·成功回写臂）：视频域账户不参与对话健康检查状态机
 // （无后台探针），视频任务轮询推进到 completed 即等价一次成功的上游
-// 健康观测——CAS 把滞留在 pending_test/rate_limited/temporary_unavailable 的
-// 账户搬回 active；冷却门（cooldown_until 已过期或为空）与候选窗口准入臂
-// （chain_accounts.go chainMediaAdmission*）同一谓词。长音频转写不使用该 CAS。
+// 健康观测——CAS 把滞留在 rate_limited/temporary_unavailable 的账户搬回
+// active；冷却门（cooldown_until 已过期或为空）与候选窗口准入臂
+// （chain_accounts.go chainMediaAdmission*）同一谓词。2026-11-26 起
+// pending_test 不再由任务成功恢复：未测活账户只能经连通性健康/人工测试 CAS
+// 或管理员“恢复正常”转 active。长音频转写不使用该 CAS。
 // 投影镜像 jobs
 // accounthealth 的 cooldown_success/activation_success 臂（schedulable=1、
 // cooldown_until/next_health_check_at/last_error_*/retest 观察列/失败计数
@@ -1402,7 +1434,7 @@ func (m *mediaJobsRuntime) markMediaAccountActiveAfterJobSuccess(ctx context.Con
 		WHERE id = ?
 			AND capability_domain = 'video'
 			AND health_check_endpoint_mode = 'video_create'
-			AND status IN ('pending_test', 'rate_limited', 'temporary_unavailable')
+			AND status IN ('rate_limited', 'temporary_unavailable')
 			AND (cooldown_until IS NULL OR cooldown_until <= ?)`, now, accountID, now)
 	if err != nil {
 		slog.Warn("媒体任务成功后账户状态回写失败（不影响本次媒体响应）",
@@ -1543,7 +1575,7 @@ func (c *gatewayChain) handleMediaJobCreateUpstreamResponse(
 	}
 	// 创建时冻结统一媒体价格模板与生效档位（AC-018）：终态按快照结算，
 	// 不受中途改价影响。目录无模板时保持 nil，终态走 legacy。
-	c.freezeMediaJobPricing(ctx, req, dispatched.Account, &record)
+	c.freezeMediaJobPricing(ctx, dispatched.Account, &record)
 	accountView := &chainMediaJobAccount{
 		ID:                        dispatched.Account.ID,
 		OwnerSystemAccountID:      dispatched.Account.AccountOwnerSystemAccountID,
@@ -1562,6 +1594,9 @@ func (c *gatewayChain) handleMediaJobCreateUpstreamResponse(
 		// usage JSON 必须与结算使用同一份终态计量。
 		record.Usage = ir.Usage
 		record.CostUsd = settlement.costUSD
+		// 受理时 catalog_error 但本次终态重试成功：INSERT 前先回写请求快照，
+		// 避免创建即完成的请求把旧 catalog_error 快照落库。
+		applyMediaJobTerminalPricingToSnapshot(&record, settlement)
 	}
 	if insertErr := c.mediaJobs.repo.Insert(ctx, record); insertErr != nil {
 		// 受理凭据已确立但本地行落库失败：任务已在上游存在，客户端拿到错误
@@ -1570,6 +1605,7 @@ func (c *gatewayChain) handleMediaJobCreateUpstreamResponse(
 			"event", "media_job_insert_failed", "traceId", context.UsageContext.TraceID,
 			"accountId", dispatched.Account.ID, "upstreamJobId", ir.UpstreamJobID,
 			"model", record.RequestSnapshot.Model,
+			"targetUpstreamModel", record.RequestSnapshot.EffectiveTargetUpstreamModel(),
 			"requestSnapshotHash", chainMediaJobRequestSnapshotHash(record.RequestSnapshot),
 			"error", insertErr.Error())
 		c.finalizeMediaAudit(auditCapture, gatewaypreauth.AuditOutcomeGatewayFailed, false, http.StatusInternalServerError, nil, "", gatewaypreauth.AuditPartGatewayError, "gateway_response", "internal_error", jobLabel+"任务受理后落库失败")
@@ -1679,6 +1715,14 @@ func chainMediaJobSnapshotScopeOf(snapshot gatewaymedia.MediaJobRequestSnapshot,
 	snapshot.AccountAuthorizationSourceType = chainMediaJobDeref(account.AccountAuthorizationSourceType)
 	snapshot.AccountAuthorizationSourceTeamID = chainMediaJobDeref(account.AccountAuthorizationSourceTeamID)
 	usage := context.UsageContext
+	// 创建时冻结请求名的声明模式（exact/prefix）：终态派发上下文不可得，
+	// usage 行必须沿用创建时命中事实（自定义模型与模型映射设计 §10）。
+	resolved := usageModelResolverAdapter{}.ResolveUsageModel(
+		usageModelAccountOf(account),
+		snapshot.Model,
+		requestEndpointFamilyOf(usage.Endpoint),
+	)
+	snapshot.ModelMatchMode = resolved.ModelMatchMode
 	if account.BoundGroupID != nil && *account.BoundGroupID != "" {
 		snapshot.GroupID = *account.BoundGroupID
 		snapshot.GroupOwnerSystemAccountID = account.GroupOwnerSystemAccountID
@@ -1999,13 +2043,15 @@ func (c *gatewayChain) serveMediaJobPoll(ctx context.Context, res *gatewaypreaut
 		if settlement.mediaPricingInvalid {
 			slog.Error("媒体任务目录 media_pricing_json 非法，终态按 0 成本 + usage_missing 结算",
 				"event", "media_pricing_invalid", "jobId", record.ID,
-				"accountId", record.AccountID, "model", record.RequestSnapshot.Model)
+				"accountId", record.AccountID, "model", record.RequestSnapshot.Model,
+				"targetUpstreamModel", record.RequestSnapshot.EffectiveTargetUpstreamModel())
 		} else if settlement.media && record.RequestSnapshot.MediaPricing == nil {
 			// 历史在途任务无价格快照：回退当前目录价，留可定位日志（设计
 			// §7.1），不阻断结算。
 			c.observability.Logger().Warn("media_pricing_snapshot_missing", map[string]any{
 				"event": "media_pricing_snapshot_missing", "jobId": record.ID,
 				"accountId": record.AccountID, "model": record.RequestSnapshot.Model,
+				"targetUpstreamModel": record.RequestSnapshot.EffectiveTargetUpstreamModel(),
 			}, "媒体任务缺少创建时价格快照，按当前目录价结算")
 		}
 		updated, updateErr := c.mediaJobs.repo.UpdateTerminal(ctx, record.ID, ir.Status, ir.Error, ir.Artifact, ir.Usage, settlement.costUSD)
@@ -2025,11 +2071,23 @@ func (c *gatewayChain) serveMediaJobPoll(ctx context.Context, res *gatewaypreaut
 			// duration 曾在首轮终态响应中使用旧内存值）。
 			record.Artifact = ir.Artifact
 			record.UpdatedAt = time.Now().UTC()
+			// 受理时 catalog_error/历史空状态的任务终态重试成功后，把计价
+			// 结论与模板写回请求快照（目标契约 §83）。写失败不阻断已确立的
+			// 终态与 usage（usage 行自身已带终态 pricing 事实）。
+			if applyMediaJobTerminalPricingToSnapshot(record, settlement) {
+				if snapshotErr := c.mediaJobs.repo.UpdateTerminalRequestSnapshot(ctx, record.ID, record.RequestSnapshot); snapshotErr != nil {
+					c.observability.Logger().Warn("media_job_terminal_snapshot_update_failed", map[string]any{
+						"event": "media_job_terminal_snapshot_update_failed", "jobId": record.ID, "error": snapshotErr.Error(),
+					}, "媒体任务终态计价结论回写请求快照失败")
+				}
+			}
 			c.enqueueMediaJobTerminalUsage(ctx, traceID, apiKeyOwnerSystemAccountIDOf(req), record, account, ir, settlement)
 			// 成功回写臂（媒体账户生命周期定案表）：视频任务 completed 是视频
-			// 域账户的真实上游成功观测，CAS 把滞留 pending_test/冷却态搬回
-			// active（失败静默容忍，方法内留日志）。挂在 updated==1 之后：
-			// 并发重复终态只回写一次。
+			// 域账户的真实上游成功观测，CAS 把滞留 rate_limited/
+			// temporary_unavailable 冷却态搬回 active；pending_test 不再由
+			// 任务成功恢复（只能经连通性健康/人工测试 CAS 或管理员恢复）。
+			// 失败静默容忍，方法内留日志。挂在 updated==1 之后：并发重复
+			// 终态只回写一次。
 			if record.Kind == gatewaymedia.JobKindVideo && ir.Status == gatewaymedia.JobStatusCompleted && c.mediaJobs != nil {
 				c.mediaJobs.markMediaAccountActiveAfterJobSuccess(ctx, record.AccountID)
 			}
@@ -2089,6 +2147,14 @@ func (c *gatewayChain) serveMediaJobContent(ctx context.Context, res *gatewaypre
 	}
 	adapter := chainMediaJobTaskAdapterFor(record.Kind, account.ProviderCode, account.ProtocolCode)
 	defaultContentType := "video/mp4"
+	wantTail := playground.IsWorkbenchVideoTail(ctx)
+	if wantTail {
+		defaultContentType = "image/jpeg"
+		if record.Artifact.LastFrameURL == "" || !adapter.ContentFromArtifact() {
+			c.renderMediaVideoLocalError(res, req, http.StatusNotFound, "该版本没有可取回的尾帧", "media_tail_not_found")
+			return
+		}
+	}
 	if record.Kind == gatewaymedia.JobKindAudioTranscription {
 		defaultContentType = "application/json"
 	}
@@ -2096,6 +2162,13 @@ func (c *gatewayChain) serveMediaJobContent(ctx context.Context, res *gatewaypre
 	var upstreamErr error
 	if adapter.ContentFromArtifact() {
 		artifactURL := strings.TrimSpace(record.Artifact.ContentURL)
+		if wantTail {
+			artifactURL = strings.TrimSpace(record.Artifact.LastFrameURL)
+			if gatewaymedia.ValidateArtifactURL(artifactURL) != nil {
+				c.renderMediaVideoLocalError(res, req, http.StatusBadGateway, "尾帧地址无效", "upstream_error")
+				return
+			}
+		}
 		if artifactURL == "" {
 			c.renderMediaVideoLocalError(res, req, http.StatusGone, chainMediaJobLabelOf(record)+"产物已过期或已被上游清除", "media_artifact_expired")
 			return
@@ -2111,6 +2184,9 @@ func (c *gatewayChain) serveMediaJobContent(ctx context.Context, res *gatewaypre
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.Status() == http.StatusNotFound || response.Status() == http.StatusGone {
+		if response.Status() == http.StatusGone && !wantTail && playground.IsWorkbenchVideoCreate(ctx) {
+			res.Header().Set("X-Juhe-Video-Content-State", "upstream-expired")
+		}
 		c.renderMediaVideoLocalError(res, req, http.StatusGone, chainMediaJobLabelOf(record)+"产物已过期或已被上游清除", "media_artifact_expired")
 		return
 	}
@@ -2135,6 +2211,7 @@ func (c *gatewayChain) serveMediaJobContent(ctx context.Context, res *gatewaypre
 		c.observability.Logger().Warn("media_job_content_stream_interrupted", map[string]any{
 			"event": "media_job_content_stream_interrupted", "jobId": record.ID, "error": copyErr.Error(),
 		}, "媒体产物流式转发中断")
+		panic(http.ErrAbortHandler)
 	}
 }
 
@@ -2163,6 +2240,14 @@ func (c *gatewayChain) serveMediaJobCancel(ctx context.Context, res *gatewayprea
 		return
 	}
 	adapter := chainMediaJobTaskAdapterFor(record.Kind, account.ProviderCode, account.ProtocolCode)
+	if playground.IsWorkbenchVideoCreate(ctx) {
+		if record.Status != gatewaymedia.JobStatusQueued || account.ProviderCode != "volcengine" || record.Kind != gatewaymedia.JobKindVideo {
+			c.renderMediaVideoLocalError(res, req, http.StatusConflict, "上游只接受排队中视频的取消请求", "media_cancel_unavailable")
+			return
+		}
+		c.cancelQueuedWorkbenchVideo(ctx, res, req, record, account, adapter)
+		return
+	}
 	if !adapter.SupportsCancel() {
 		// UpdateStatus 的非终态守卫：0 行 = 行已终态（并发轮询/清理先落终态），
 		// 不把终态行回退为 cancelled；本地收敛语义已达成，仍回 204。
@@ -2299,6 +2384,45 @@ func chainQwenJoinUpstreamURL(baseURL, path string) (string, error) {
 // 异步不需要），任务面轮询仅需 Authorization，不在此注入。出站代理消费账户
 // 绑定档案（resolveMediaJobAccountProxyURL：未配代理直连行为不变，缺失/停用
 // 失败出站不回落直连）。
+func (c *gatewayChain) cancelQueuedWorkbenchVideo(ctx context.Context, res *gatewaypreauth.TrackingWriter, req *gatewaypreauth.GatewayRequest, record *gatewaymedia.MediaJobRecord, account *chainMediaJobAccount, adapter chainMediaJobTaskAdapter) {
+	method, path, headers, body := adapter.BuildPollRequest(record.UpstreamJobID)
+	deletion, err := c.mediaJobRequestUpstream(ctx, account, record.Kind, http.MethodDelete, path, nil, nil)
+	unconfirmed := func() {
+		c.renderMediaVideoLocalError(res, req, http.StatusConflict, "上游尚未确认取消", "media_cancel_unconfirmed")
+	}
+	if err != nil || deletion == nil {
+		unconfirmed()
+		return
+	}
+	deletion.Body.Close()
+	if deletion.Status() < 200 || deletion.Status() >= 300 {
+		unconfirmed()
+		return
+	}
+	poll, err := c.mediaJobRequestUpstream(ctx, account, record.Kind, method, path, headers, body)
+	if err != nil || poll == nil {
+		unconfirmed()
+		return
+	}
+	defer poll.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(poll.Body, 1<<20))
+	if err != nil {
+		unconfirmed()
+		return
+	}
+	state, err := adapter.ParsePollResponse(poll.Status(), poll.Header, raw)
+	if err != nil || state == nil || state.Status != gatewaymedia.JobStatusCancelled {
+		unconfirmed()
+		return
+	}
+	updated, err := c.mediaJobs.repo.UpdateTerminal(ctx, record.ID, gatewaymedia.JobStatusCancelled, state.Error, record.Artifact, record.Usage, record.CostUsd)
+	if err != nil || updated == 0 {
+		unconfirmed()
+		return
+	}
+	c.writeMediaVideoJSON(res, http.StatusOK, map[string]any{"status": "cancelled", "provider_confirmed": true})
+}
+
 func (c *gatewayChain) mediaJobRequestUpstream(ctx context.Context, account *chainMediaJobAccount, kind gatewaymedia.MediaJobKind, method, path string, extraHeader http.Header, body []byte) (*gatewayupstream.GatewayUpstreamResponse, error) {
 	adapterKey := ""
 	if kind == gatewaymedia.JobKindAudioTranscription {
@@ -2424,106 +2548,11 @@ func (c *gatewayChain) readMediaJobUpstreamObject(res *gatewaypreauth.TrackingWr
 // usage 终态回填 + 终态计费（媒体设计 §10：任务终态由轮询响应驱动）
 // ---------------------------------------------------------------------------
 
-// chainMediaJobVideoPerCallCostUsd 计算视频任务的按次成本（契约 §2.8 按次
-// 计费，2026-10-05 用户裁决：无法返回 usage 的按次上游按官网计费规则、按
-// 输入计）：目录行携带 VideoOutputCostPerCall（按次上游单槽位，与秒价互斥）
-// 时一次任务 = 一次调用，成本 = PerCall × 1，不依赖秒计量。目录未命中、
-// 行无按次价（秒价行经本入口试算只产出 0——无 PerCall 槽位不成行项）返回
-// 0，调用方回退秒价链。计费键沿 chain_usage costModel 先例（请求模型直达）。
-// 计价目录查找键取水合账户 vendor（B4①：media_jobs 不再持久化 provider_code，
-// 与任务面 adapter 解析同键；sync 链 chain_usage.go vendor 同源）。
-func chainMediaJobVideoPerCallCostUsd(account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord) float64 {
-	vendorCode := ""
-	if account != nil {
-		vendorCode = account.ProviderCode
-	}
-	one := 1.0
-	cost := pricing.EstimateProviderCostUsd(pricing.CostInput{
-		ProviderCode: vendorCode,
-		Model:        record.RequestSnapshot.Model,
-		VideoCalls:   &one,
-	})
-	if cost == nil || *cost <= 0 {
-		return 0
-	}
-	return *cost
-}
-
-// chainMediaJobVideoUsageSecondsOf 解析视频任务的秒计量依据（契约 §2.8 网关
-// 自算口径；2026-10-05 请求参数自算批）：上游轮询回报优先（IR
-// OutputVideoSeconds）；上游无回报且创建请求时长词生效（进 ParamsApplied）
-// 时按创建请求参数自算——计量来源 = 创建请求参数自算（usage_source=request
-// 语义；usage_records/IR 无来源字段，来源以本注释与链级测试钉住，不加
-// schema 列），请求快照创建时已冻结。duration 与 seconds 同义，生效判定按
-// 两者并集。ignored 的时长不构成计量基源（§2.4 规则 1/3：不支持时该模型用
-// 厂商默认时长、用户值不生效，网关不猜测默认值——Veo 先例）。两者都缺返回
-// nil，调用方落 usage_missing，不猜测。
-func chainMediaJobVideoUsageSecondsOf(record *gatewaymedia.MediaJobRecord, ir *gatewaymedia.MediaJobIR) *float64 {
-	if ir.Usage.OutputVideoSeconds != nil {
-		return ir.Usage.OutputVideoSeconds
-	}
-	if record.RequestSnapshot.Seconds != nil && *record.RequestSnapshot.Seconds > 0 &&
-		chainMediaJobSecondsParamApplied(record) {
-		return record.RequestSnapshot.Seconds
-	}
-	return nil
-}
-
 // chainMediaJobSecondsParamApplied 报告创建请求的时长词是否实际生效：
 // duration 与 seconds 同义，ParamsApplied 按用户原始词表记录。
 func chainMediaJobSecondsParamApplied(record *gatewaymedia.MediaJobRecord) bool {
 	return slices.Contains(record.ParamsApplied, "seconds") ||
 		slices.Contains(record.ParamsApplied, "duration")
-}
-
-// chainMediaJobTerminalCostUsd 计算终态成本（媒体设计 §10；契约 §2.8 网关
-// 自算口径，M3f 起按 kind 分维度；2026-10-05 按次计费 + 请求参数自算批）。
-// completed 才计费，视频行按三级顺序裁决：
-//  1. 按次计费（目录行 unit=call / legacy VideoOutputCostPerCall）：成本 =
-//     PerCall × 1（一次任务 = 一次调用），不依赖秒计量（seed3d 等按次上游；
-//     Hailuo 在 P3 迁移后已按秒，契约 §2.8 按次计费）；
-//  2. 秒计量计费：上游轮询回报优先，无回报时按创建请求 seconds 自算
-//     （seconds 须生效——ignored 不构成计量基源），秒数 × 目录秒价；
-//  3. 两者都缺 → 0（usage_missing，不猜测）。
-//
-// 长转写行维持原口径：AudioInputSeconds × 秒价（paraformer 目录未落 USD 秒
-// 价 → 估不出返回 0，计量照落成本不虚计，契约 §10.2）。failed/目录未命中
-// 返回 0——失败任务不虚计、无计量不猜测。
-func chainMediaJobTerminalCostUsd(account *chainMediaJobAccount, record *gatewaymedia.MediaJobRecord, ir *gatewaymedia.MediaJobIR) float64 {
-	if ir.Status != gatewaymedia.JobStatusCompleted {
-		return 0
-	}
-	if record.Kind == gatewaymedia.JobKindAudioTranscription {
-		if ir.Usage.AudioInputSeconds == nil || *ir.Usage.AudioInputSeconds <= 0 {
-			return 0
-		}
-		cost := pricing.EstimateProviderCostUsd(pricing.CostInput{
-			ProviderCode:      accountProviderCodeForPricing(account),
-			Model:             record.RequestSnapshot.Model,
-			AudioInputSeconds: ir.Usage.AudioInputSeconds,
-		})
-		if cost == nil {
-			return 0
-		}
-		return *cost
-	}
-	// 按次计费先行（契约 §2.8 按次上游）：按次行不走秒价链。
-	if cost := chainMediaJobVideoPerCallCostUsd(account, record); cost > 0 {
-		return cost
-	}
-	seconds := chainMediaJobVideoUsageSecondsOf(record, ir)
-	if seconds == nil || *seconds <= 0 {
-		return 0
-	}
-	cost := pricing.EstimateProviderCostUsd(pricing.CostInput{
-		ProviderCode:       accountProviderCodeForPricing(account),
-		Model:              record.RequestSnapshot.Model,
-		OutputVideoSeconds: seconds,
-	})
-	if cost == nil {
-		return 0
-	}
-	return *cost
 }
 
 // accountProviderCodeForPricing 取水合账户的 vendor 计价键（chainMediaJobAccount.ProviderCode
@@ -2549,9 +2578,9 @@ func accountProviderCodeForPricing(account *chainMediaJobAccount) string {
 // 空）。cancelled/expired 是本地终态，不产生 usage 行（清理不产生计费；
 // 取消按上游实际计量为准）。CostUsd 在 enqueue 前已可算（计量/模型/供应商
 // 都在行上），直接带值落 usage 行——不存在"已 enqueue 留空回追"的窗口
-// （usage 行只在终态轮询时入队一次）；0 成本（usage_missing/未命中）不设
-// CostUsd，与完成尝试记录"估算不出保持 NULL"的既有语义一致。记账 scope
-// 五元组从行内 request_snapshot 投影（创建时冻结，
+// （usage 行只在终态轮询时入队一次）；unpriced/catalog_error 显式落 0，
+// 统一媒体行计量缺失落 0 + usage_missing；legacy 无价行保持 NULL。记账
+// scope 五元组从行内 request_snapshot 投影（创建时冻结，
 // chainMediaJobSnapshotScopeOf）。
 func (c *gatewayChain) enqueueMediaJobTerminalUsage(ctx context.Context, traceID, apiKeyOwnerSystemAccountID string, record *gatewaymedia.MediaJobRecord, account *chainMediaJobAccount, ir *gatewaymedia.MediaJobIR, settlement chainMediaJobSettlement) {
 	if c.finalizationUsage == nil || (ir.Status != gatewaymedia.JobStatusCompleted && ir.Status != gatewaymedia.JobStatusFailed) {
@@ -2580,7 +2609,7 @@ func (c *gatewayChain) enqueueMediaJobTerminalUsage(ctx context.Context, traceID
 		ProviderCode:              account.ProviderCode,
 		ProviderProtocolProfileID: account.ProviderProtocolProfileID,
 		Model:                     record.RequestSnapshot.Model,
-		UpstreamModel:             record.RequestSnapshot.Model,
+		UpstreamModel:             record.RequestSnapshot.EffectiveTargetUpstreamModel(),
 		StatusCode:                &statusCode,
 		Success:                   ir.Status == gatewaymedia.JobStatusCompleted,
 		DurationMs:                chainMediaJobDurationMsOf(record),
@@ -2601,10 +2630,16 @@ func (c *gatewayChain) enqueueMediaJobTerminalUsage(ctx context.Context, traceID
 	input.GroupAuthorizationID = snapshot.GroupAuthorizationID
 	input.GroupAuthorizationSourceType = snapshot.GroupAuthorizationSourceType
 	input.GroupAuthorizationSourceTeamID = snapshot.GroupAuthorizationSourceTeamID
+	// 模型声明命中方式在创建时冻结；成功/失败终态都落 usage（与同步链
+	// model_match_mode 同列）。
+	input.ModelMatchMode = snapshot.ModelMatchMode
 	if ir.Status == gatewaymedia.JobStatusCompleted {
 		// 统一媒体模板路径（design §6.1）：计量维度/来源与成本由终态结算一次
 		// 算好，usage 行携带完整 CostBreakdown 快照（AC-018），不让
 		// usagepricing 按当前目录重算。legacy 路径保持原维度判定。
+		input.PricingModel = settlement.pricingModel
+		input.PricingStatus = settlement.pricingStatus
+		input.PricingStatusReason = settlement.pricingStatusReason
 		switch settlement.dimension {
 		case chainMediaJobDimensionAudioSeconds:
 			seconds := settlement.quantity
@@ -2624,11 +2659,14 @@ func (c *gatewayChain) enqueueMediaJobTerminalUsage(ctx context.Context, traceID
 		if settlement.snapshot != nil {
 			input.PricingSnapshot = settlement.snapshot
 		}
-		// 有价即落 cost（含有效 0 价）：有效免费价不得被当成未定价；legacy
-		// 无价行保持 NULL（沿用原语义）。统一媒体行（settlement.media）即使
-		// 计量缺失或 media_pricing_json 非法也必须显式落 0 + usage_missing
-		// （设计 §5.2/§7.1，AC-016），不能留 NULL 被误读为未完成估算。
-		if settlement.breakdown != nil || settlement.media || settlement.costUSD > 0 {
+		// 有价即落 cost（含有效 0 价）：有效免费价不得被当成未定价；未定价/
+		// 目录故障同样显式落 0（不用 NULL 表达缺价）。统一媒体行
+		// （settlement.media）即使计量缺失或 media_pricing_json 非法也必须
+		// 显式落 0 + usage_missing（设计 §5.2/§7.1，AC-016），不能留 NULL 被
+		// 误读为未完成估算。legacy 无价行保持 NULL（沿用原语义）。
+		unpriced := settlement.pricingStatus == usagepricing.PricingStatusUnpriced ||
+			settlement.pricingStatus == usagepricing.PricingStatusCatalogError
+		if settlement.breakdown != nil || settlement.media || settlement.costUSD > 0 || unpriced {
 			cost := settlement.costUSD
 			input.CostUsd = &cost
 		}

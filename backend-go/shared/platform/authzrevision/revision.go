@@ -27,7 +27,10 @@ import (
 // Version is the fingerprint algorithm version. Increment it when the
 // canonical input changes; maintenance must then mark all non-terminal
 // sources needs_review.
-const Version = 1
+//
+// Version 2: 支持项从 models.model_id 引用改为 identity（upstream_model）+
+// match_mode，映射改用 target_supported_model_id；旧 v1 指纹不再可比。
+const Version = 2
 
 // Queryer is the database subset required by Compute.
 type Queryer interface {
@@ -52,14 +55,14 @@ type Snapshot struct {
 	// deliberately not part of the canonical input: for OAuth accounts it
 	// hashes the rotating refresh token, and design §4.5 says token rotation
 	// with an unchanged subject is not a material change.
-	APIKeyPoolFingerprint   string         `json:"apiKeyPoolFingerprint,omitempty"`
-	OAuthSubjectFingerprint string         `json:"oauthSubjectFingerprint,omitempty"`
-	ProxyProfile            *ProxyProfile  `json:"proxyProfile,omitempty"`
-	ProxyPool               *ProxyPool     `json:"proxyPool,omitempty"`
-	Connections             []Connection   `json:"connections"`
-	SupportedModels         []string       `json:"supportedModels"`
-	EntryMappings           []EntryMapping `json:"entryMappings"`
-	SchemaVersion           int            `json:"schemaVersion"`
+	APIKeyPoolFingerprint   string           `json:"apiKeyPoolFingerprint,omitempty"`
+	OAuthSubjectFingerprint string           `json:"oauthSubjectFingerprint,omitempty"`
+	ProxyProfile            *ProxyProfile    `json:"proxyProfile,omitempty"`
+	ProxyPool               *ProxyPool       `json:"proxyPool,omitempty"`
+	Connections             []Connection     `json:"connections"`
+	SupportedModels         []SupportedModel `json:"supportedModels"`
+	EntryMappings           []EntryMapping   `json:"entryMappings"`
+	SchemaVersion           int              `json:"schemaVersion"`
 }
 
 // Connection is one enabled account_connections row and its endpoint modes.
@@ -96,15 +99,24 @@ type ProxyMember struct {
 	Enabled  bool         `json:"enabled"`
 }
 
+// SupportedModel is one identity-based account support item. The upstream
+// identity and match mode both participate in the fingerprint: changing
+// `foo` exact to `foo` prefix changes which requests the account serves.
+type SupportedModel struct {
+	UpstreamModel string `json:"upstreamModel"`
+	MatchMode     string `json:"matchMode"`
+}
+
 // EntryMapping is one account_entry_mappings row (including disabled rows:
 // enabling one is a material change too).
 type EntryMapping struct {
-	SourceModel          string `json:"sourceModel"`
-	SourceEndpointFamily string `json:"sourceEndpointFamily"`
-	TargetConnectionID   string `json:"targetConnectionId"`
-	TargetModelID        string `json:"targetModelId"`
-	TargetEndpointFamily string `json:"targetEndpointFamily"`
-	Enabled              bool   `json:"enabled"`
+	SourceModel            string `json:"sourceModel"`
+	SourceMatchMode        string `json:"sourceMatchMode"`
+	SourceEndpointFamily   string `json:"sourceEndpointFamily"`
+	TargetConnectionID     string `json:"targetConnectionId"`
+	TargetSupportedModelID string `json:"targetSupportedModelId"`
+	TargetEndpointFamily   string `json:"targetEndpointFamily"`
+	Enabled                bool   `json:"enabled"`
 }
 
 // Load reads the canonical snapshot for accountID. A missing account returns
@@ -168,7 +180,7 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	}
 	snap.Connections = connections
 
-	models, err := loadStringColumn(ctx, db, `SELECT model_id FROM juhe_business.account_supported_models WHERE account_id = $1 ORDER BY model_id`, accountID)
+	models, err := loadSupportedModels(ctx, db, accountID)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -257,12 +269,32 @@ func loadConnections(ctx context.Context, db Queryer, accountID string) ([]Conne
 	return out, nil
 }
 
+func loadSupportedModels(ctx context.Context, db Queryer, accountID string) ([]SupportedModel, error) {
+	rows, err := db.QueryContext(ctx, `SELECT upstream_model, match_mode
+		FROM juhe_business.account_supported_models
+		WHERE account_id = $1
+		ORDER BY upstream_model, match_mode`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SupportedModel{}
+	for rows.Next() {
+		var item SupportedModel
+		if err := rows.Scan(&item.UpstreamModel, &item.MatchMode); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 func loadMappings(ctx context.Context, db Queryer, accountID string) ([]EntryMapping, error) {
-	rows, err := db.QueryContext(ctx, `SELECT source_model, source_endpoint_family,
-			target_connection_id, target_model_id, target_endpoint_family, enabled
+	rows, err := db.QueryContext(ctx, `SELECT source_model, source_match_mode, source_endpoint_family,
+			target_connection_id, target_supported_model_id, target_endpoint_family, enabled
 		FROM juhe_business.account_entry_mappings
 		WHERE account_id = $1
-		ORDER BY source_endpoint_family, source_model, target_connection_id, target_model_id`, accountID)
+		ORDER BY source_endpoint_family, source_model, source_match_mode, target_connection_id, target_supported_model_id`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -270,8 +302,8 @@ func loadMappings(ctx context.Context, db Queryer, accountID string) ([]EntryMap
 	out := []EntryMapping{}
 	for rows.Next() {
 		var mapping EntryMapping
-		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceEndpointFamily, &mapping.TargetConnectionID,
-			&mapping.TargetModelID, &mapping.TargetEndpointFamily, &mapping.Enabled); err != nil {
+		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.TargetConnectionID, &mapping.TargetSupportedModelID, &mapping.TargetEndpointFamily, &mapping.Enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, mapping)
@@ -280,23 +312,6 @@ func loadMappings(ctx context.Context, db Queryer, accountID string) ([]EntryMap
 		return nil, err
 	}
 	return out, nil
-}
-
-func loadStringColumn(ctx context.Context, db Queryer, query string, args ...any) ([]string, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []string{}
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return nil, err
-		}
-		out = append(out, value)
-	}
-	return out, rows.Err()
 }
 
 func decodeEndpointModes(raw string) ([]string, error) {
@@ -376,7 +391,7 @@ func (s Snapshot) CanonicalJSON() ([]byte, error) {
 		s.Connections = []Connection{}
 	}
 	if s.SupportedModels == nil {
-		s.SupportedModels = []string{}
+		s.SupportedModels = []SupportedModel{}
 	}
 	if s.EntryMappings == nil {
 		s.EntryMappings = []EntryMapping{}
@@ -395,7 +410,34 @@ func (s Snapshot) CanonicalJSON() ([]byte, error) {
 		}
 		return left.BaseURL < right.BaseURL
 	})
-	sort.Strings(s.SupportedModels)
+	sort.Slice(s.SupportedModels, func(i, j int) bool {
+		if s.SupportedModels[i].UpstreamModel != s.SupportedModels[j].UpstreamModel {
+			return s.SupportedModels[i].UpstreamModel < s.SupportedModels[j].UpstreamModel
+		}
+		return s.SupportedModels[i].MatchMode < s.SupportedModels[j].MatchMode
+	})
+	sort.Slice(s.EntryMappings, func(i, j int) bool {
+		left, right := s.EntryMappings[i], s.EntryMappings[j]
+		if left.SourceEndpointFamily != right.SourceEndpointFamily {
+			return left.SourceEndpointFamily < right.SourceEndpointFamily
+		}
+		if left.SourceModel != right.SourceModel {
+			return left.SourceModel < right.SourceModel
+		}
+		if left.SourceMatchMode != right.SourceMatchMode {
+			return left.SourceMatchMode < right.SourceMatchMode
+		}
+		if left.TargetConnectionID != right.TargetConnectionID {
+			return left.TargetConnectionID < right.TargetConnectionID
+		}
+		if left.TargetSupportedModelID != right.TargetSupportedModelID {
+			return left.TargetSupportedModelID < right.TargetSupportedModelID
+		}
+		if left.TargetEndpointFamily != right.TargetEndpointFamily {
+			return left.TargetEndpointFamily < right.TargetEndpointFamily
+		}
+		return !left.Enabled && right.Enabled
+	})
 	if s.ProxyPool != nil {
 		sort.Slice(s.ProxyPool.Members, func(i, j int) bool {
 			return s.ProxyPool.Members[i].Profile.ID < s.ProxyPool.Members[j].Profile.ID

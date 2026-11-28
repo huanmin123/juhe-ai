@@ -107,9 +107,9 @@ func TestBug0325CapabilityFilterCarriesPerAccountDriverReason(t *testing.T) {
 }
 
 // 验收 1：混编能力域分组账户 A（声明 gpt-x）+ 账户 B（声明 other-model），
-// 请求 not-a-real-model → 404 + model_not_found + message 含模型名（不再
-// 503 路径协议文案）。
-func TestBug0325AllModelUnsupportedExhaustionReturns404ModelNotFound(t *testing.T) {
+// 请求 not-a-real-model → 派发层能力全拒按 503 + model_unsupported（404 由
+// 路由解析的声明可见性快照独占，见网关 §8）。
+func TestBug0325AllModelUnsupportedExhaustionReturns503(t *testing.T) {
 	pipeline, engine, _, _ := newPipeline(t)
 	engine.Driver = &bug0325ReasonDriver{fakeDriver: &fakeDriver{}, reasonByAccountID: map[string]string{
 		"chat-a":  "model_unsupported",
@@ -133,14 +133,14 @@ func TestBug0325AllModelUnsupportedExhaustionReturns404ModelNotFound(t *testing.
 		t.Fatal("completeFailure missing")
 	}
 	failure := coordinator.failure
-	if failure.StatusCode != 404 {
-		t.Fatalf("status = %d, want 404", failure.StatusCode)
+	if failure.StatusCode != 503 {
+		t.Fatalf("status = %d, want 503", failure.StatusCode)
 	}
-	if failure.ErrorCode != "model_not_found" {
-		t.Fatalf("error code = %q, want model_not_found", failure.ErrorCode)
+	if failure.ErrorCode != "model_unsupported" {
+		t.Fatalf("error code = %q, want model_unsupported", failure.ErrorCode)
 	}
-	if failure.ErrorType != "invalid_request_error" {
-		t.Fatalf("error type = %q, want invalid_request_error", failure.ErrorType)
+	if failure.ErrorType != "service_unavailable" {
+		t.Fatalf("error type = %q, want service_unavailable", failure.ErrorType)
 	}
 	if failure.Message != "当前分组无账户支持请求模型：not-a-real-model" {
 		t.Fatalf("message = %q", failure.Message)
@@ -159,10 +159,9 @@ func TestBug0325MixedRejectionKeeps503PathProtocolContract(t *testing.T) {
 		"chat-a":  "endpoint_mode_unsupported",
 		"other-b": "model_unsupported",
 	}}
-	// 修订判据下的混编 503 语义：chat-a 声明命中请求模型（模型过滤有幸存
-	// 者）但端点不符——路径/协议语义是主因，维持 503；若模型也全组无人
-	// 声明（如请求 not-a-real-model），则 404 model_not_found 优先（见
-	// TestBug0325MixedRejectionModelUndeclaredReturns404）。
+	// 修订判据下的混编语义：chat-a 声明命中请求模型（模型过滤有幸存者）但
+	// 端点不符——路径/协议语义是主因，维持 503；模型全组无人声明时也由路由
+	// 解析的可见性快照判 404，派发层不得用当前候选集反推。
 	req := bug0325Request(t, "/v1/audio/speech", `{"model":"not-a-real-model","input":"hi"}`)
 	accounts := []AccountCandidate{
 		{ID: "chat-a", Name: "chat-a", Type: "api_key", SupportedModels: []string{"not-a-real-model"}},
@@ -195,10 +194,10 @@ func TestBug0325MixedRejectionKeeps503PathProtocolContract(t *testing.T) {
 	}
 }
 
-// 修订判据补例：chat+video 混编分组请求全组无人声明的模型——视频账户以
-// endpoint_mode_unsupported 被拒不再掩盖模型无效主因，404 model_not_found
-// 优先（真实复现：volctest 混编分组 /v1/chat/completions model=gpt-never）。
-func TestBug0325MixedRejectionModelUndeclaredReturns404(t *testing.T) {
+// 修订判据补例：chat+video 混编分组请求全组候选人都不声明的模型——派发层
+// 看到的是能力过滤后的有限候选，按 503 model_unsupported 归类；404 由路由
+// 解析的声明可见性快照判定（包含 cooldown/时间计划被过滤的可见账户）。
+func TestBug0325MixedRejectionModelUndeclaredReturns503(t *testing.T) {
 	pipeline, engine, _, _ := newPipeline(t)
 	engine.Driver = &bug0325ReasonDriver{fakeDriver: &fakeDriver{}, reasonByAccountID: map[string]string{
 		"chat-a":  "model_unsupported",
@@ -222,8 +221,8 @@ func TestBug0325MixedRejectionModelUndeclaredReturns404(t *testing.T) {
 		t.Fatal("completeFailure missing")
 	}
 	failure := coordinator.failure
-	if failure.StatusCode != 404 || failure.ErrorCode != "model_not_found" {
-		t.Fatalf("status = %d code = %q, want 404 model_not_found", failure.StatusCode, failure.ErrorCode)
+	if failure.StatusCode != 503 || failure.ErrorCode != "model_unsupported" {
+		t.Fatalf("status = %d code = %q, want 503 model_unsupported", failure.StatusCode, failure.ErrorCode)
 	}
 	if failure.Message != "当前分组无账户支持请求模型：gpt-never" {
 		t.Fatalf("message = %q", failure.Message)

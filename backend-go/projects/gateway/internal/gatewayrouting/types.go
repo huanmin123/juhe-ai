@@ -33,6 +33,11 @@ const (
 	EndpointFamilyEmbedContent     = "embed_content"
 	EndpointFamilyInteractions     = "interactions"
 	EndpointFamilyGeminiModelsPath = "models"
+	// 五域独立域族（自定义模型与模型映射设计 §6.2）：与 gatewayopenai /
+	// gatewaypreauth 同码。
+	EndpointFamilyImages     = "images"
+	EndpointFamilyEmbeddings = "embeddings"
+	EndpointFamilyRerank     = "rerank"
 )
 
 // NormalGatewayModelRouteSource mirrors the Node
@@ -96,7 +101,9 @@ type GroupUsageAccessMetadata struct {
 // OpenAIAccountSecret (the same projection philosophy as
 // internal/gatewayanthropic.UpstreamAccount). It carries exactly the fields
 // the model filter and selection result need; credential material stays in
-// the dispatch layer.
+// the dispatch layer. SupportedModels 是 exact 支持项具体名；
+// SupportedPatterns 是 prefix 支持项的带星完整模式（自定义模型与模型映射
+// 设计 §5.1/§6.4，模型过滤经 §6.4 解析消费）。
 type UpstreamAccount struct {
 	ID                        string
 	ProviderCode              string
@@ -104,6 +111,7 @@ type UpstreamAccount struct {
 	ProtocolCode              string
 	ProtocolVersion           string
 	SupportedModels           []string
+	SupportedPatterns         []string
 	ModelMappings             []gatewayAccountModelMapping
 }
 
@@ -111,11 +119,14 @@ type UpstreamAccount struct {
 // mapping resolver consumes. It is declared locally (instead of importing
 // internal/gatewayopenai's type) so this package stays the single owner of
 // its row vocabulary; the projection to gatewayopenai.RuntimeAccount happens
-// in runtimeAccount().
+// in runtimeAccount(). SourceMatchMode / UpstreamMatchMode 是映射源与目标
+// 支持项的匹配模式（空值按 exact 解释；prefix 原名带末尾星号）。
 type gatewayAccountModelMapping struct {
 	SourceModel            string
+	SourceMatchMode        string
 	SourceEndpointFamily   string
 	UpstreamModel          string
+	UpstreamMatchMode      string
 	UpstreamEndpointFamily string
 	Enabled                *bool
 	RuntimeSource          string

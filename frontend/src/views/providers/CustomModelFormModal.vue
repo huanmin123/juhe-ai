@@ -10,12 +10,6 @@
     <a-form layout="vertical" class="custom-model-form">
       <div class="custom-model-grid">
         <a-divider class="custom-model-grid-wide" orientation="left">基本信息</a-divider>
-        <a-form-item v-if="isManagementView && !editingBuiltInModel" label="作用域" class="custom-model-grid-wide" extra="个人模型只对所选用户可见；全局模型对所有用户可见。">
-          <a-radio-group v-model:value="customModelForm.scope" :disabled="customModelEditing" button-style="solid" @change="handleCustomModelScopeChange">
-            <a-radio-button value="personal">{{ selectedModelOwnerLabel }}个人模型</a-radio-button>
-            <a-radio-button value="global">全局模型</a-radio-button>
-          </a-radio-group>
-        </a-form-item>
         <a-form-item label="模型 ID" required extra="必须与上游接口要求的 model 完全一致，创建后不可修改。">
           <a-input v-model:value="customModelForm.model" :disabled="customModelEditing" placeholder="例如 gpt-5.5-pro" />
         </a-form-item>
@@ -180,15 +174,11 @@
 // 接 UI、editing 状态与 api 调用；普通 script 块导出表单的薄层组装纯函数与契约类型。
 // 注：vitest 未接入 @vitejs/plugin-vue，.vue 导出无法在单测导入；本块函数按
 // UsageSummaryTags.test.ts 惯例由 customModelFormModal.test.ts 做源码级锚点断言。
-import type { PrincipalSelection } from '@/shared/principalLabelCache'
 import type {
-  CustomProviderModelScope,
   ProviderModelMutationResult,
   ProviderModelPricing,
-  ProviderModelsParams,
   ProviderModelUpsertPayload,
-  ProviderProtocolProfileDefinition,
-  SystemAccountPrincipalSummary
+  ProviderProtocolProfileDefinition
 } from '@/types/domain'
 import { buildCustomModelMutationPatch, hasCustomModelMutationChanges } from './customProviderModelForm'
 
@@ -212,23 +202,11 @@ export interface ProviderModelFormSavedPayload {
   result: ProviderModelPricing
 }
 
-/** 编辑入口门控：custom 行需有 id；built_in 行仅管理面可编辑（write_handlers.go admin-only 的前端镜像）。 */
+/** 编辑入口门控：仅管理面管理员可写；有 id 的 builtin/global 行才可进入编辑
+ * （write_handlers.go admin-only 的前端镜像；个人目录退役后无归属代维）。 */
 export function canEditProviderModelRecord(record: ProviderModelPricing, isManagementView: boolean): boolean {
-  if (!record.id) return false
-  if (record.scope === 'built_in' && !isManagementView) return false
-  return true
-}
-
-/** 创建请求 query：管理面 personal 行 pin 归属用户；global 与用户面不传（后端 pin 本人）。
- * scope 缺失按 personal 同路径处理（与原 ProvidersView `payload.scope === 'global'` 判定一致）。 */
-export function providerModelOperationQueryParams(
-  isManagementView: boolean,
-  scope: CustomProviderModelScope | undefined,
-  systemAccountId: string
-): Pick<ProviderModelsParams, 'systemAccountId' | 'viewScope'> | undefined {
-  if (!isManagementView || scope === 'global') return undefined
-  const trimmed = systemAccountId.trim()
-  return trimmed ? { viewScope: 'admin', systemAccountId: trimmed } : { viewScope: 'admin' }
+  if (!record.id || !isManagementView) return false
+  return record.scope === 'built_in' || record.scope === 'global'
 }
 
 export interface ProviderModelEditPatch {
@@ -279,7 +257,6 @@ import { computed, reactive, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import { authState } from '@/composables/useAuth'
 import { message } from '@/lib/antd'
-import { principalLabelForId } from '@/shared/principalLabelCache'
 import type { ProviderDefinition, ProviderModelApiProtocol, ProviderModelMode } from '@/types/domain'
 import {
   applyConfigurationTemplateToCustomModelForm,
@@ -322,10 +299,6 @@ const props = defineProps<{
   isManagementView: boolean
   /** 广场 providers 摘要携带的默认检查模型；表单当前未消费，与卡片/抽屉徽标同源透传。 */
   defaultHealthCheckModel?: string
-  /** 管理面归属选项与当前归属筛选：personal 创建的归属 pin 与「{归属}个人模型」文案来源。 */
-  systemAccounts?: SystemAccountPrincipalSummary[]
-  systemAccountFilter?: string
-  systemAccountFilterSelection?: PrincipalSelection
 }>()
 
 const emit = defineEmits<{
@@ -364,7 +337,6 @@ watch(() => [...customModelForm.supportedApiProtocols], (protocols) => {
 const customModelEditing = computed(() => Boolean(editingCustomModelId.value))
 const editingBuiltInModel = computed(() => editingModelScope.value === 'built_in')
 const canManageModelPrices = computed(() => canManageModelPricesForView(props.isManagementView, authState.isAdmin.value))
-const systemAccountFilterValue = computed(() => (props.systemAccountFilter ?? '').trim())
 
 const customModelModalTitle = computed(() => editingBuiltInModel.value ? '编辑内置模型' : customModelEditing.value ? '编辑自定义模型' : '新增自定义模型')
 const customModelPricingCategory = computed<ModelCategoryKey>(() => categoryFromModeOrModel(customModelForm.mode, customModelForm.model))
@@ -432,22 +404,11 @@ const customModelModeOptions = computed(() => availableCustomModelModeOptions(
   targetProvider.value?.code ?? '',
   props.models
 ))
-const selectedModelOwnerLabel = computed(() => {
-  if (!props.isManagementView) return ''
-  const systemAccountId = systemAccountFilterValue.value
-  if (!systemAccountId) return '所选用户'
-  if (props.systemAccountFilterSelection?.id === systemAccountId && props.systemAccountFilterSelection.name) {
-    return props.systemAccountFilterSelection.name
-  }
-  const account = (props.systemAccounts ?? []).find((item) => item.id === systemAccountId)
-  return account?.displayName || principalLabelForId('system_account', systemAccountId) || '所选用户'
-})
 
 const configurationTemplateOptions = computed(() => buildConfigurationTemplateOptions(
   props.models,
   customModelForm.model,
-  customModelPricingCategory.value,
-  customModelForm.scope
+  customModelPricingCategory.value
 ))
 
 /** 公开入口：父级持 ref 调用打开创建/编辑表单；打开本身经 update:open 契约化。 */
@@ -459,11 +420,12 @@ defineExpose({
 
 function openCreate(
   provider: CustomModelFormTargetProvider,
-  options: { scope?: CustomProviderModelScope; mode?: ProviderModelMode } = {}
+  options: { mode?: ProviderModelMode } = {}
 ): void {
   resetCustomModelForm()
   targetProvider.value = provider
-  customModelForm.scope = options.scope ?? 'personal'
+  // 个人目录退役：创建入口仅管理面管理员，作用域恒为 global。
+  customModelForm.scope = 'global'
   customModelForm.status = 'active'
   customModelForm.mode = options.mode ?? 'text'
   customModelForm.supportedApiProtocols = defaultProtocolsForCurrentProviderCategory(customModelForm.mode)
@@ -521,11 +483,7 @@ async function saveCustomModel() {
     } else {
       const payload = buildCurrentCustomModelPayload()
       if (!payload) return
-      const result = await api.providers.createModel(targetProviderCode, payload, providerModelOperationQueryParams(
-        props.isManagementView,
-        payload.scope,
-        props.systemAccountFilter ?? ''
-      ))
+      const result = await api.providers.createModel(targetProviderCode, payload)
       emit('saved', { kind: 'created', result })
       message.success('自定义模型已创建')
     }
@@ -600,10 +558,6 @@ function buildCurrentCustomModelPayload(): ProviderModelUpsertPayload | undefine
     message.warning('请填写模型 ID')
     return undefined
   }
-  if (props.isManagementView && payload.scope === 'personal' && !systemAccountFilterValue.value) {
-    message.warning('请先选择模型归属用户')
-    return undefined
-  }
   return payload
 }
 
@@ -646,13 +600,6 @@ function handleCustomModelModeChange() {
   if (!showCustomModelRequestCapabilities.value) {
     clearCustomModelGptCapabilities(customModelForm)
   }
-  applyDefaultConfigurationTemplate()
-}
-
-function handleCustomModelScopeChange(): void {
-  const selected = customModelForm.configurationTemplateId
-  if (selected && configurationTemplateOptions.value.some((item) => item.value === selected)) return
-  customModelForm.configurationTemplateId = undefined
   applyDefaultConfigurationTemplate()
 }
 

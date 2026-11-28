@@ -35,7 +35,8 @@ func w11eOpenBusinessDB(t *testing.T) *sql.DB {
 
 // w11eSeedAccount 写入一个可解析的 gpt api_key 账户（v16 契约：探针身份 =
 // vendor_code + 健康检查连接 preset，base_url 在 account_connections）并返回
-// 凭据信封。
+// 凭据信封。v27：探针模型必须经账户支持项声明，种子账户自带 gpt-5.6-sol
+// exact 锚点。
 func w11eSeedAccount(t *testing.T, db *sql.DB, id string) string {
 	t.Helper()
 	envelope := testCredentialEnvelope(t, "secret", fmt.Sprintf(`{"api_key":"key-%s","supported_endpoint_modes":["responses_sse"]}`, id))
@@ -47,6 +48,7 @@ func w11eSeedAccount(t *testing.T, db *sql.DB, id string) string {
 	}
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES (?,'sys-1','gpt','gpt','openai','api_key',3,7,'active', 1,'responses_sse',?,?,'Account '||?)`, id, "conn-"+id, envelope, id)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES (?,?,'gpt_openai_v1','https://example.invalid/v1', 1)`, "conn-"+id, id)
+	seedMappingSupported(t, db, id, "gpt-5.6-sol")
 	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-1',4,'quick',1,82,'fallback',15, FALSE,NULL) ON CONFLICT DO NOTHING`); err != nil {
 		t.Fatal(err)
 	}
@@ -176,15 +178,11 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	reset(t)
 	// OAuth 凭据落在拒绝 OAuth 的 deepseek OpenAI chat preset（gpt OAuth 走
 	// Codex 适配器，不再触发该错误臂；chat mode 与 deepseek 目录协议对齐，
-	// 让失败命中介配器门而非 mode 门）。
+	// 让失败命中介配器门而非 mode 门）。种子账户自带 gpt-5.6-sol exact 锚点
+	//（deepseek 目录外准入），失败命中适配器 OAuth 门而不是未声明门。
 	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',type='oauth',health_check_endpoint_mode='chat_json',credentials_encrypted=? WHERE id='acct-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["chat_json"]}`))
 	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='deepseek_openai_v1' WHERE id='conn-acct-1'`)
-	// 请求模型经账户支持模型准入（deepseek 目录无 gpt-5.6-sol），让失败命中
-	// 适配器 OAuth 门；断言后清理，保持后续臂的空支持集前提。
-	w11eExec(t, db, w11eSeedModelDDL("model-sol", "gpt-5.6-sol"))
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','model-sol')`)
 	assertResolveFailure(t, "OAuth credential is incompatible with OpenAI provider profile")
-	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1'`)
 	reset(t)
 	w11eExec(t, db, `UPDATE accounts SET health_check_endpoint_mode='responses_sse' WHERE id='acct-1'`)
 	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='gpt_openai_v1' WHERE id='conn-acct-1'`)
@@ -196,12 +194,12 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	w11eExec(t, db, `DROP TABLE account_supported_models`)
 	assertResolveFailure(t, "supported models")
 	w11eExec(t, db, businessSourceContractDDL()[10])
-	// 配置了账户支持模型但未开放请求模型（新契约存 model_id，模型名经
-	// models.public_model 解析）。
-	w11eExec(t, db, w11eSeedModelDDL("model-terra", "gpt-5.6-terra"))
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','model-terra')`)
+	// 配置了账户支持模型但未开放请求模型（v27：支持项自持 upstream_model，
+	// 重建表后换成 terra 锚点，sol 未声明 → restriction fail closed）。
+	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-1','asm-gpt-5-6-terra','gpt-5.6-terra','exact')`)
 	assertResolveFailure(t, "model restriction does not allow model")
 	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1'`)
+	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	if _, err := source.Resolve(context.Background(), request); err != nil {
 		t.Fatalf("复位后必须可解析: %v", err)
 	}
@@ -246,6 +244,8 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	w11eExec(t, db, `INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('grant-1','account','source-1','sys-1','sys-1','use','active',NULL)`)
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('source-1','sys-1','gpt','gpt','openai','api_key',3,8,'active', 1,'responses_sse','conn-source-1',?,'Source')`, sourceEnvelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-source-1','source-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
+	// v27：授权链的探针身份与支持模型都读物理 source 账户，补 exact 锚点。
+	seedMappingSupported(t, db, "source-1", "gpt-5.6-sol")
 	source := w11eNewSource(t, db)
 	request := RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-auth", Model: "gpt-5.6-sol"}
 	if _, err := source.Resolve(context.Background(), request); err != nil {
@@ -295,14 +295,11 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	assertFailure(t, "envelope is invalid")
 	reset(t)
 	// 来源 OAuth 与拒绝 OAuth 的 deepseek OpenAI chat preset 不兼容（同 owner
-	// 分支：gpt OAuth 已改走 Codex 适配器）。
+	// 分支：gpt OAuth 已改走 Codex 适配器）。source-1 自带 gpt-5.6-sol exact
+	// 锚点（deepseek 目录外准入），失败命中适配器 OAuth 门而不是未声明门。
 	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',type='oauth',credentials_encrypted=? WHERE id='source-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["responses_sse"]}`))
 	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='deepseek_openai_v1' WHERE id='conn-source-1'`)
-	// 同 owner 分支：支持模型准入让失败命中适配器 OAuth 门，断言后清理。
-	w11eExec(t, db, w11eSeedModelDDL("model-sol", "gpt-5.6-sol"))
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('source-1','model-sol')`)
 	assertFailure(t, "OAuth credential is incompatible with OpenAI provider profile")
-	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='source-1'`)
 	reset(t)
 	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='gpt_openai_v1' WHERE id='conn-source-1'`)
 	// 来源供应商 profile 缺失（vendor + preset 组合不在目录内）。
@@ -406,19 +403,22 @@ func TestW11ESourceBuildRequestValidationArms(t *testing.T) {
 	// gpt-5.6-sol（目录外准入）后可解析同一模型，双方解析成功后命中
 	// vendor_code 比对门拒绝。
 	w11eSeedVariant(t, db, "acct-gpt", "glm", "glm_general_openai_v1", "chat_json", `{"api_key":"glm-key","supported_endpoint_modes":["chat_json"]}`)
-	w11eExec(t, db, w11eSeedModelDDL("model-sol", "gpt-5.6-sol"))
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-gpt','model-sol')`)
+	seedMappingSupported(t, db, "acct-gpt", "gpt-5.6-sol")
 	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-1", Model: "gpt-5.6-sol", TrustedComparison: true, TrustedComparisonID: "acct-gpt"}); err == nil || !strings.Contains(err.Error(), "相同供应商") {
 		t.Fatalf("跨供应商可信对比必须拒绝: %v", err)
 	}
-	// 可信对比账户协议不同：glm anthropic vs glm openai chat（模型 glm-5.2）。
+	// 可信对比账户协议不同：glm anthropic vs glm openai chat（模型 glm-5.2，
+	// v27 下双方都要经支持项声明 glm-5.2）。
 	w11eSeedVariant(t, db, "acct-glm-a", "glm", "glm_coding_anthropic_v1", "messages_json", `{"api_key":"glm-a","supported_endpoint_modes":["messages_json"]}`)
 	w11eSeedVariant(t, db, "acct-glm-c", "glm", "glm_coding_openai_v1", "chat_json", `{"api_key":"glm-c","supported_endpoint_modes":["chat_json"]}`)
+	seedMappingSupported(t, db, "acct-glm-a", "glm-5.2")
+	seedMappingSupported(t, db, "acct-glm-c", "glm-5.2")
 	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-glm-a", Model: "glm-5.2", TrustedComparison: true, TrustedComparisonID: "acct-glm-c"}); err == nil || !strings.Contains(err.Error(), "相同协议") {
 		t.Fatalf("跨协议可信对比必须拒绝: %v", err)
 	}
 	// 同协议不同 profile：glm general vs glm coding。
 	w11eSeedVariant(t, db, "acct-glm-g", "glm", "glm_general_openai_v1", "chat_json", `{"api_key":"glm-g","supported_endpoint_modes":["chat_json"]}`)
+	seedMappingSupported(t, db, "acct-glm-g", "glm-5.2")
 	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-glm-c", Model: "glm-5.2", TrustedComparison: true, TrustedComparisonID: "acct-glm-g"}); err == nil || !strings.Contains(err.Error(), "相同供应商协议配置") {
 		t.Fatalf("跨 profile 可信对比必须拒绝: %v", err)
 	}

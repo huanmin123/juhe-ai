@@ -5,6 +5,8 @@
 > 调研日期：2026-07-10。
 >
 > 本文定义 GPT 供应商 AI 账户高级配置中的两个请求体字段覆盖能力，并区分 OpenAI API 可发送参数与 Codex 客户端的 Ultra 多代理模式。
+>
+> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）：** 请求覆盖的配置校验不依赖账户支持项目录成员资格；运行时仍按映射后的最终出站具体名与其目录能力执行降级/写入。映射目标字段在目标态为 `targetSupportedModel`（账户支持项名），不再使用 `upstreamModel`；支持项允许目录外名，目录缺失只影响能力声明，不阻断覆盖保存。
 
 > `2026-07-19` 语义更新：账户选项按已选模型能力并集展示；API Key 与 OAuth 对 `service_tier` / reasoning effort 使用同一能力规则；覆盖在最终上游模型不支持时只跳过对应字段并保留客户端原值，不再因为模型能力交集为空而隐藏整块配置或让请求失败。
 >
@@ -226,7 +228,7 @@ interface CodexModelCapabilities {
 - `reported_service_tier`：上游响应明确报告的档位，可以为空。
 - `billed_service_tier`：上游有报告时使用报告值，否则使用实际上游档位。
 
-成本计算只消费 `billed_service_tier`。Priority 与 Flex 平级，均使用模型精确档位价格；模型未提供对应档位精确价格时保持未定价，禁止按标准价格倍率猜测。普通缓存写入与 1 小时缓存写入分别选择各自的档位价格，不能用普通缓存写入档位价格替代 1 小时价格。
+成本计算只消费 `billed_service_tier`。Priority 与 Flex 平级，均使用模型精确档位价格；模型未提供对应档位价格时，统一 resolver 可继续找**同档位**的系列/品牌参考候选，仍没有则保持未定价，禁止按标准价格倍率猜测。普通缓存写入与 1 小时缓存写入分别选择各自的档位价格，不能用普通缓存写入档位价格替代 1 小时价格。
 
 `service_tier_override=default` 的删档计费口径裁决（2026-10-19）：该覆盖值无条件删除客户端 `service_tier`、强制回标准档，对目录未声明服务档位的模型即从 priority 价回落为标准价；该结果与实际上游执行档位一致、方向为降价，作为长期计费契约保留，不额外公告，代码不调整。
 
@@ -646,7 +648,7 @@ defaultReasoningEffort?: GptWireReasoningEffort
 - Priority 可能产生更高价格，发布前必须确认 GPT-5.6 当前价格数据是否包含 Priority 计价；不能继续按标准价格低估。
 - 上游响应实际 `service_tier` 可能降级，统计和审计以响应实际值为事实，账户配置只表示请求意图。
 - 本次请求成本按响应实际 `service_tier=default|priority|flex` 选择价格；响应未返回有效档位时按标准档计费。GPT-5.6 优先使用目录中的档位专用价格，超过 272K 输入后再应用长上下文输入、缓存和输出倍率。
-- 系统设置不提供 Priority / Flex 通用倍率。模型目录必须维护精确档位价格；模型明确支持档位但缺少对应价格时记录未定价，不能按标准价格乘倍率估算。
+- 系统设置不提供 Priority / Flex 通用倍率。模型目录必须维护精确档位价格；模型明确支持档位但缺少对应价格时，可由统一 resolver 找同档位的系列/品牌参考候选，仍没有则记录未定价，不能按标准价格乘倍率估算。
 - Flex 能力只按价格源精确声明。当前纳入 GPT-5、GPT-5 Mini/Nano、GPT-5.4 全系列、GPT-5.5 全系列、GPT-5.6 Sol/Terra/Luna，以及 o3/o4-mini；未声明 Flex 的模型保持仅 Priority 或无服务档位能力。
 - GPT 管理模型目录将请求能力拆为“服务等级”和“思考级别”两列并使用 Tag 展示；思考列只展示 OpenAI API 可发送的 `reasoning.effort`，不混入 Codex picker 级别、多代理版本或默认值标识。Codex 专用字段仅供 Codex `/models` 协议响应使用。
 - `outputTokens` 是完整可计费输出，`thinkingTokens` 是其中的观测子集。OpenAI / Anthropic 不重复相加思考 Token；Gemini 将 `candidatesTokenCount + thoughtsTokenCount` 归一为完整输出。

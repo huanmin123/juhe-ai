@@ -14,8 +14,8 @@ import (
 
 func TestT25ModelOptionsMetaEnvelope(t *testing.T) {
 	env := newTestEnv(t)
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-gpt', 'gpt', 'OpenAI', 1, '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
+	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-gpt', 'gpt', 'OpenAI', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 	// 75 个候选：默认 limit 50 下必截断。
 	for index := 1; index <= 75; index++ {
 		env.seedBuiltinModel(t, builtinModelSeed{ID: fmt.Sprintf("t25-cat-%03d", index), ProviderCode: "gpt",

@@ -116,7 +116,7 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			deleted_at text,
 			authorization_instance_authorization_id text,
 			status text,
-			health_check_model text,
+			health_check_supported_model_id text,
 			vendor_code text,
 			availability_schedule_json text,
 			schedulable int,
@@ -126,6 +126,11 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			last_error_message text,
 			background_probe_enabled int NOT NULL DEFAULT 1,
 			updated_at text)`,
+		`CREATE TABLE juhe_business.account_supported_models (
+			account_id text,
+			id text,
+			upstream_model text,
+			match_mode text)`,
 		`CREATE TABLE juhe_business.model_quality_schedules (
 			id text PRIMARY KEY,
 			revision int,
@@ -277,9 +282,15 @@ func TestW15BClaimQualityRecoveryDueRowsUnderPgx(t *testing.T) {
 		{"acc-w15b-iso", "quality_isolated"},
 		{"acc-w15b-ok", "active"},
 	} {
-		if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, config_revision, dispatch_revision, deleted_at, status, health_check_model, updated_at)
-			VALUES ($1, 'sys-w15b', 'gpt', 3, 5, NULL, $2, 'gpt-w15b-health', $3)`, account.id, account.status, stamp); err != nil {
+		if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, config_revision, dispatch_revision, deleted_at, status, health_check_supported_model_id, updated_at)
+			VALUES ($1, 'sys-w15b', 'gpt', 3, 5, NULL, $2, 'asm-w15b-health', $3)`, account.id, account.status, stamp); err != nil {
 			t.Fatalf("种子账户失败: %v", err)
+		}
+		// v27：恢复回落链读 health_check_supported_model_id 指向支持项的
+		// upstream_model 具体名。
+		if _, err := db.Exec(`INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode)
+			VALUES ($1, 'asm-w15b-health', 'gpt-w15b-health', 'exact')`, account.id); err != nil {
+			t.Fatalf("种子健康检查支持项失败: %v", err)
 		}
 	}
 	enforcements := []struct {

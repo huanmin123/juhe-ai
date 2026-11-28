@@ -72,10 +72,13 @@ func TestW14BImportProxyCacheAndOrphanProfile(t *testing.T) {
 	// 两个账户复用同一代理 ref：第二次走 proxyLookup 缓存命中臂。
 	sharedProxy := map[string]any{"ref": "p1", "name": "w14b-shared-proxy", "type": "socks5", "host": "proxy.example.com", "port": float64(1080)}
 	account := func(name string) map[string]any {
-		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套。
+		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套；
+		// supportedModels 显式携带（省略时按 §11.5 走 registry 默认回填，
+		// gpt chat 默认名不含 gpt-4o-mini，会使显式检查模型成员校验失败）。
 		return map[string]any{"name": name, "providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID,
 			"type": "api_key", "status": "active", "groupName": "w14b-gc", "proxyRef": "p1",
 			"credentials":                     map[string]any{"api_key": "sk-" + name, "base_url": "https://api.openai.com/v1"},
+			"supportedModels":                 []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
 			"connections":                     []any{map[string]any{"connectionPresetCode": "gpt_openai_v1", "baseUrl": "https://api.openai.com/v1", "endpointModes": []any{"chat_json", "chat_sse"}, "enabled": true}},
 			"healthCheckConnectionPresetCode": "gpt_openai_v1", "healthCheckEndpointMode": "chat_json", "healthCheckModel": "gpt-4o-mini"}
 	}
@@ -114,14 +117,15 @@ func TestW14BImportModelCatalogValidationArms(t *testing.T) {
 		}
 		return base
 	}
-	// 支持模型目录命中 + healthCheckModel 成员 + 映射上游允许 → 全部通过。
+	// 支持项 exact 集合 + healthCheckModel 成员 → 全部通过（v27 无目录门）。
 	okAccount := account("w14b-cat-ok", map[string]any{
-		"supportedModels":  []any{"gpt-4o-mini"},
+		"supportedModels":  []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
 		"healthCheckModel": "gpt-4o-mini",
 	})
-	// 目录外模型 + 不一致 healthCheckModel → 消息臂。
+	// 检查模型不在支持集合 → 显式检查模型校验推送消息（v27 目录门退役，
+	// gpt-missing 作为支持项本身合法，违规点只在 healthCheckModel 成员判定）。
 	badAccount := account("w14b-cat-bad", map[string]any{
-		"supportedModels":  []any{"gpt-missing"},
+		"supportedModels":  []any{map[string]any{"model": "gpt-missing", "matchMode": "exact"}},
 		"healthCheckModel": "gpt-4o-mini",
 	})
 	result, err := env.store.PreviewImport(context.Background(), w13aRawDoc(

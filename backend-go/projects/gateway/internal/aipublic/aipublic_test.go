@@ -162,13 +162,13 @@ func (e *aipublicEnv) seedProvider(code string, enabled bool) {
 	if enabled {
 		enabledInt = 1
 	}
-	if _, err := e.db.Exec(fixtureBind(`INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`), "prov_"+code, code, code, enabledInt,
-		`["`+code+`-4o-mini","`+code+`-4o"]`, now, now); err != nil {
+	if _, err := e.db.Exec(fixtureBind(`INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)`), "prov_"+code, code, code, enabledInt, now, now); err != nil {
 		e.t.Fatal(err)
 	}
-	// 目标 schema（设计 §3/§4）：写面支持模型断言按 models 单表身份键解析，
-	// 默认支持模型必须落表（与 vendors.default_supported_models_json 同集）。
+	// v27（设计 §3）：目录不是门禁，写面不再做支持模型目录断言；models 种子
+	// 仅保留目录读面夹具。vendors.default_supported_models_json 已随 revision
+	// 37 删列，公开面默认投影改读 contracts registry。
 	for _, model := range []string{code + "-4o-mini", code + "-4o"} {
 		if _, err := e.db.Exec(fixtureBind(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope,
 			status, supported_endpoint_modes_json, catalog_visible, created_at, updated_at)

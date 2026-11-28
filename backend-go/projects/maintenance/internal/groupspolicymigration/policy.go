@@ -111,7 +111,8 @@ func (p TwoKeyPolicy) TargetJSON() string {
 // MapLegacyPolicy 把旧策略对象映射为两键目标（契约 §5.2，与 gateway
 // mapLegacySchedulingPolicy 同源）。返回 ok=false 表示两键值非法
 // （非整数或 IP 越界），调用方按 needs_review 处置，不猜测修复。导出给
-// legacybusinessimport / mergesupermigration 归一复制面复用。
+// mergesupermigration 归一复制面复用（历史 legacy import 消费方已随
+// 2026-11-26 legacy 清退删除）。
 func MapLegacyPolicy(object map[string]any, globalMax int) (TwoKeyPolicy, bool) {
 	threshold := -1
 	if raw, present := object[PolicyKeyDefaultSoftConcurrency]; present && raw != nil {

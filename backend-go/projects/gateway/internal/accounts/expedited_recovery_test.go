@@ -353,7 +353,7 @@ func TestExpeditedRecoveryOverLimitDisplayAfterReduction(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, eveID)
 	createBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"归属人特供",` +
 		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/my-accounts", createBody)
 	if code != http.StatusCreated {
 		t.Fatalf("my-accounts create: %d %v", code, payload)
@@ -389,11 +389,12 @@ func TestExpeditedRecoveryAuthorizedInstanceCountsGranteeQuota(t *testing.T) {
 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, id := range []string{"acc-exp-inst-1", "acc-exp-inst-2"} {
+		// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 		env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 			protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-			health_check_model, authorization_instance_authorization_id, authorization_instance_source_account_id,
+			authorization_instance_authorization_id, authorization_instance_source_account_id,
 			authorization_instance_owner_system_account_id, created_at, updated_at)
-			VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', 'enc', 'm', 'gpt-4o-mini',
+			VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', 'enc', 'm',
 			'auth-exp-1', 'acc-exp-src-base', ?, ?, ?)`, id, grantee, id+"-实例名", sourceOwner, now, now)
 	}
 
@@ -478,7 +479,7 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 
 	createBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"特供克隆源",` +
 		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createBody)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)
@@ -504,7 +505,7 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 	expeditedSetOwnerLimit(t, env, adminID, &zero)
 	cloneBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"特供克隆源-副本",` +
 		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", cloneBody)
 	if code != http.StatusCreated {
 		t.Fatalf("clone create: %d %v", code, payload)

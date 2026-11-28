@@ -74,7 +74,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v26" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v27" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -123,17 +123,27 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 	// v16 冻结：vendor/model 目标形态（provider 面退役、连接/入口关系表、
 	// 复合主键与部分唯一索引）。
 	accounts := BusinessSchema["accounts"]
-	for _, retired := range []string{"provider_code", "provider_protocol_profile_id", "client_compatibility"} {
+	for _, retired := range []string{"provider_code", "provider_protocol_profile_id", "client_compatibility", "health_check_model"} {
 		for _, column := range accounts.Columns {
 			if column == retired {
 				t.Fatalf("accounts retired column %s must not stay in contract", retired)
 			}
 		}
 	}
-	for _, required := range []string{"vendor_code", "connection_driver_code", "oauth_type", "health_check_connection_id"} {
+	for _, required := range []string{"vendor_code", "connection_driver_code", "oauth_type", "health_check_connection_id", "health_check_supported_model_id"} {
 		if !containsString(accounts.Columns, required) {
 			t.Fatalf("accounts column %s missing from contract", required)
 		}
+	}
+	compositeHealthModelFK := false
+	for _, fk := range accounts.ForeignKeys {
+		if strings.Join(fk.Columns, ",") == "id,health_check_supported_model_id" &&
+			fk.RefTable == "account_supported_models" && strings.Join(fk.RefColumns, ",") == "account_id,id" {
+			compositeHealthModelFK = true
+		}
+	}
+	if !compositeHealthModelFK {
+		t.Fatalf("accounts composite health-check supported model foreign key drifted: %+v", accounts.ForeignKeys)
 	}
 	compositeHealthCheckFK := false
 	for _, fk := range accounts.ForeignKeys {
@@ -212,16 +222,79 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 	if !hasOwnerDefaultUnique {
 		t.Fatalf("groups default partial unique index drifted: %+v", groups.IndexDefinitions)
 	}
+	// v27 冻结：支持项改 identity + match_mode、映射目标改支持项 ID、检查模型
+	// 改复合引用，个人目录/供应商默认列退役。
 	supportedModels := BusinessSchema["account_supported_models"]
-	if strings.Join(supportedModels.PrimaryKey, ",") != "account_id,model_id" {
+	if strings.Join(supportedModels.PrimaryKey, ",") != "account_id,id" {
 		t.Fatalf("account_supported_models composite primary key drifted: %+v", supportedModels.PrimaryKey)
+	}
+	for _, retired := range []string{"model_id"} {
+		if containsString(supportedModels.Columns, retired) {
+			t.Fatalf("account_supported_models retired column %s must not stay in contract", retired)
+		}
+	}
+	for _, required := range []string{"id", "upstream_model", "match_mode", "catalog_model_id"} {
+		if !containsString(supportedModels.Columns, required) {
+			t.Fatalf("account_supported_models column %s missing from contract", required)
+		}
+	}
+	if len(supportedModels.UniqueConstraints) != 1 ||
+		strings.Join(supportedModels.UniqueConstraints[0], ",") != "account_id,upstream_model" {
+		t.Fatalf("account_supported_models natural key drifted: %+v", supportedModels.UniqueConstraints)
+	}
+	if !containsString(supportedModels.Indexes, "idx_account_supported_models_upstream_account") {
+		t.Fatalf("account_supported_models upstream reverse-lookup index missing: %+v", supportedModels.Indexes)
+	}
+	catalogModelFK := false
+	for _, fk := range supportedModels.ForeignKeys {
+		if strings.Join(fk.Columns, ",") == "catalog_model_id" &&
+			fk.RefTable == "models" && strings.Join(fk.RefColumns, ",") == "id" && fk.OnDelete == "SET NULL" {
+			catalogModelFK = true
+		}
+	}
+	if !catalogModelFK {
+		t.Fatalf("account_supported_models catalog_model_id ON DELETE SET NULL foreign key drifted: %+v", supportedModels.ForeignKeys)
+	}
+	mappings := BusinessSchema["account_entry_mappings"]
+	for _, retired := range []string{"target_model_id"} {
+		if containsString(mappings.Columns, retired) {
+			t.Fatalf("account_entry_mappings retired column %s must not stay in contract", retired)
+		}
+	}
+	for _, required := range []string{"source_match_mode", "target_supported_model_id"} {
+		if !containsString(mappings.Columns, required) {
+			t.Fatalf("account_entry_mappings column %s missing from contract", required)
+		}
+	}
+	compositeTargetSupportFK := false
+	for _, fk := range mappings.ForeignKeys {
+		if strings.Join(fk.Columns, ",") == "account_id,target_supported_model_id" &&
+			fk.RefTable == "account_supported_models" && strings.Join(fk.RefColumns, ",") == "account_id,id" {
+			compositeTargetSupportFK = true
+		}
+	}
+	if !compositeTargetSupportFK {
+		t.Fatalf("account_entry_mappings target support foreign key drifted: %+v", mappings.ForeignKeys)
 	}
 	models := BusinessSchema["models"]
 	// 48→51：v19 能力声明三列（supported_tools_by_protocol_json /
 	// input_modalities_json / output_modalities_json，T82 根治批）。
 	// 51→52：v25 媒体统一计费 media_pricing_json。
-	if len(models.Columns) != 52 {
+	// 52→51：v27 personal 目录退役，system_account_id 删除。
+	if len(models.Columns) != 51 {
 		t.Fatalf("models column count drifted: %d", len(models.Columns))
+	}
+	if containsString(models.Columns, "system_account_id") {
+		t.Fatal("models retired column system_account_id must not stay in contract")
+	}
+	for _, fk := range models.ForeignKeys {
+		if strings.Join(fk.Columns, ",") == "system_account_id" {
+			t.Fatalf("models retired system_account_id foreign key must not stay in contract: %+v", fk)
+		}
+	}
+	vendors := BusinessSchema["vendors"]
+	if containsString(vendors.Columns, "default_supported_models_json") {
+		t.Fatal("vendors retired column default_supported_models_json must not stay in contract")
 	}
 	vendorFK := false
 	for _, fk := range models.ForeignKeys {

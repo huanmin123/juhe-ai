@@ -132,8 +132,8 @@ func (a transferWriterAdapter) CreateAccount(ctx context.Context, input accounts
 	return created.ID, created.Status, nil
 }
 
-func (a transferWriterAdapter) ReplaceAccountSupportedModels(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, models []string, nowISO string) error {
-	return a.s.replaceAccountSupportedModels(ctx, q, accountID, providerCode, models, nowISO)
+func (a transferWriterAdapter) ReplaceAccountSupportedModels(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, items []accountscore.SupportedModelInput, nowISO string) error {
+	return a.s.replaceAccountSupportedModels(ctx, q, accountID, providerCode, items, nowISO)
 }
 
 func (a transferWriterAdapter) ReplaceAccountModelMappings(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, mappings []accountscore.ModelMapping, nowISO string) error {
@@ -188,11 +188,16 @@ func (s *Store) transferService() *accountstransfer.Service {
 			}
 			return ids, page.HasMore, nil
 		},
-		AssertSupportedModelsInProviderCatalog: func(ctx context.Context, q accountscore.Queryer, models []string, providerCode, systemAccountID string) error {
-			return s.assertAccountSupportedModelsInProviderCatalog(ctx, q, models, providerCode, systemAccountID)
+		ValidateSupportModelSet: func(items []accountscore.SupportedModelInput) error {
+			_, err := buildSupportModelSet(items)
+			return err
 		},
-		AssertModelMappingsInProviderCatalog: func(ctx context.Context, q accountscore.Queryer, providerCode, systemAccountID string, predicate accountscore.ProtocolPredicate, mappings []accountscore.ModelMapping, supportedEndpointModes []string, capabilityDomain string) error {
-			return s.assertAccountModelMappingsInProviderCatalog(ctx, q, providerCode, systemAccountID, transferPredicateInput(predicate), mappings, supportedEndpointModes, capabilityDomain)
+		ValidateModelMappings: func(mappings []accountscore.ModelMapping, items []accountscore.SupportedModelInput, capabilityDomain string, connectionModes []string) error {
+			_, err := validateAndResolveModelMappings(mappings, items, capabilityDomain, connectionModes)
+			return err
+		},
+		ReplaceAccountHealthCheckModel: func(ctx context.Context, q accountscore.Queryer, accountID, modelName, nowISO string) error {
+			return s.replaceAccountHealthCheckModel(ctx, q, accountID, modelName, nowISO)
 		},
 		NormalizeCredentialsForWrite: NormalizeAccountCredentialsForWrite,
 		NormalizeOpenAIAccountClientCompatibility: func(providerCode, accountType, value string, predicate accountscore.ProtocolPredicate) (string, error) {
@@ -205,7 +210,7 @@ func (s *Store) transferService() *accountstransfer.Service {
 		NormalizeErrorHandlingRules:      normalizeAccountErrorHandlingRules,
 		NormalizeResponseInspectionRules: normalizeAccountResponseInspectionRules,
 		NormalizeTagNames:                normalizeAccountTagNamesInput,
-		NormalizeSupportedModels:         normalizeSupportedModelsInput,
+		NormalizeSupportedModels:         normalizeSupportedModelItemsInput,
 		AssertSupportedModelsRequired:    assertSupportedModelsRequired,
 		AssertSafeUpstreamBaseURL:        assertSafeUpstreamBaseURL,
 		StatusQueryValue:                 statusQueryValue,
@@ -396,7 +401,7 @@ func batchCircuitEventID() (string, error) { return accountstransfer.BatchCircui
 func accountScheduleError(err error) error { return accountstransfer.AccountScheduleError(err) }
 
 func assertMappingUpstreamsAllowed(mappings []accountscore.ModelMapping, supportedModels []string) error {
-	return accountstransfer.AssertMappingUpstreamsAllowed(mappings, supportedModels)
+	return assertDraftMappingTargetsInSupportedModels(mappings, supportedModels)
 }
 
 func boolPtr(value bool) *bool { return accountstransfer.BoolPtr(value) }
@@ -483,8 +488,11 @@ func importOptionalDateTimeField(record map[string]any, key, label string, messa
 	return accountstransfer.ImportOptionalDateTimeField(record, key, label, messages)
 }
 
+// importModelMappingsField 固定按协议版本 1 解析（w13a 解析器单测覆盖 v1
+// 遗留键行为）；v2 形状由 accountstransfer.ImportModelMappingsField 的
+// documentVersion 参数承载。
 func importModelMappingsField(record map[string]any, key, label string, messages *[]string) []accountscore.ModelMapping {
-	return accountstransfer.ImportModelMappingsField(record, key, label, messages)
+	return accountstransfer.ImportModelMappingsField(record, key, label, messages, 1)
 }
 
 func importMappingText(value any) string { return accountstransfer.ImportMappingText(value) }

@@ -104,12 +104,15 @@ func seedOwnerAccount(t *testing.T, db *sql.DB) {
 			id, config_revision, system_account_id, vendor_code,
 			protocol_code, protocol_version, name, type, status, schedulable,
 			concurrency_limit, priority, super_priority_enabled, fallback_enabled,
-			health_check_model, health_check_endpoint_mode, created_at, updated_at
+			health_check_supported_model_id, health_check_endpoint_mode, created_at, updated_at
 		) VALUES (
 			'acct-1', 3, 'sys-1', 'openai',
 			'openai', 'v1', '主账户', 'api_key', 'active', 1,
 			10, 5, 1, 0,
-			'gpt-4o-mini', 'chat_completions', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`)
+			'sm-acct-1', 'chat_completions', '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z')`)
+	// v27 契约：检查模型引用的 exact 支持项（upstream_model 具体名）。
+	exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acct-1', 'sm-acct-1', 'gpt-4o-mini', 'exact', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 }
 
 func TestAccountFilterStatusesClassification(t *testing.T) {

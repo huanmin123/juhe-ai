@@ -42,7 +42,12 @@ import (
 // schema 的本包读写面），类型对齐生产 PG DDL（pg_schema_business_tables.go /
 // pg_schema_stats.go：revision/generation/ms 列 bigint、其余 integer/text），
 // account_usage_snapshots 按生产 stats 库形态落 juhe_stats。FK 放宽与约束
-// 保留理由见文件头注释。
+// 保留理由见文件头注释。v27（自定义模型与模型映射设计 §5–§6，2026-11-26）：
+// accounts.health_check_model 列退役 → health_check_supported_model_id +
+// 延迟守卫触发器逐字保留；account_supported_models 换 identity 形态
+// （upstream_model + match_mode）；account_entry_mappings 换
+// source_match_mode + target_supported_model_id 形态；accounts 复合外键与
+// 支持项/映射外键按 FK 放宽先例不建。
 const accountsPGFixtureSchema = `
 	CREATE SCHEMA IF NOT EXISTS juhe_business;
 	CREATE SCHEMA IF NOT EXISTS juhe_stats;
@@ -78,7 +83,6 @@ const accountsPGFixtureSchema = `
       description text,
       parent_code text,
       enabled integer NOT NULL DEFAULT 1,
-      default_supported_models_json text NOT NULL DEFAULT '[]',
       created_at text NOT NULL,
       updated_at text NOT NULL
     );
@@ -103,7 +107,6 @@ const accountsPGFixtureSchema = `
       name text NOT NULL,
       description text,
       enabled integer NOT NULL DEFAULT 1,
-      default_supported_models_json text NOT NULL DEFAULT '[]',
       created_at text NOT NULL,
       updated_at text NOT NULL
     );
@@ -215,7 +218,7 @@ const accountsPGFixtureSchema = `
       last_error_code text,
       last_error_message text,
       last_error_trace_id text,
-      health_check_model text NOT NULL DEFAULT '',
+      health_check_supported_model_id text,
       health_check_endpoint_mode text NOT NULL DEFAULT 'chat_json',
       health_check_failure_count integer NOT NULL DEFAULT 0,
       health_check_failure_started_at text,
@@ -227,7 +230,7 @@ const accountsPGFixtureSchema = `
       background_probe_enabled integer NOT NULL DEFAULT 1 CHECK (background_probe_enabled IN (0, 1)),
       temporary_unavailable_continuous_probe_enabled integer NOT NULL DEFAULT 1 CHECK (temporary_unavailable_continuous_probe_enabled IN (0, 1)),
       expedited_recovery_enabled integer NOT NULL DEFAULT 0 CHECK (expedited_recovery_enabled IN (0, 1)),
-      capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image')),
+      capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank')),
       last_health_check_at text,
       last_health_success_at text,
       health_check_connection_id text,
@@ -252,6 +255,60 @@ const accountsPGFixtureSchema = `
     );
 	CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_owner_name_unique
       ON juhe_business.accounts (system_account_id, name) WHERE deleted_at IS NULL;
+	-- v27 检查模型 NULL 关系守卫（pg_schema_business_tables.go 原文，行为性约束
+	-- 逐字保留）：资源账户终态必须带 health_check_supported_model_id，授权实例
+	-- 终态必须为 NULL；DEFERRABLE INITIALLY DEFERRED 让创建事务先插 accounts
+	-- （暂 NULL）、再写支持项、最后同事务回填。夹具不建 accounts 复合外键
+	-- （FK 放宽先例），种子只需保证终态非 NULL。
+	CREATE OR REPLACE FUNCTION juhe_business.account_health_check_supported_model_guard()
+	RETURNS trigger
+	LANGUAGE plpgsql
+	AS $$
+	DECLARE
+	  current_row RECORD;
+	BEGIN
+	  SELECT authorization_instance_authorization_id,
+	         health_check_supported_model_id,
+	         deleted_at
+	    INTO current_row
+	    FROM juhe_business.accounts
+	   WHERE id = NEW.id;
+	  IF NOT FOUND THEN
+	    RETURN NEW;
+	  END IF;
+	  IF current_row.authorization_instance_authorization_id IS NOT NULL
+	     AND current_row.health_check_supported_model_id IS NOT NULL THEN
+	    RAISE EXCEPTION 'authorization instance account % must not carry health_check_supported_model_id', NEW.id
+	      USING ERRCODE = '23514';
+	  END IF;
+	  IF current_row.authorization_instance_authorization_id IS NULL
+	     AND current_row.deleted_at IS NULL
+	     AND current_row.health_check_supported_model_id IS NULL THEN
+	    RAISE EXCEPTION 'resource account % must set health_check_supported_model_id', NEW.id
+	      USING ERRCODE = '23514';
+	  END IF;
+	  RETURN NEW;
+	END;
+	$$;
+	DO $$
+	BEGIN
+	  IF NOT EXISTS (
+	    SELECT 1
+	    FROM pg_trigger t
+	    JOIN pg_class c ON c.oid = t.tgrelid
+	    JOIN pg_namespace n ON n.oid = c.relnamespace
+	    WHERE n.nspname = 'juhe_business'
+	      AND c.relname = 'accounts'
+	      AND t.tgname = 'accounts_health_check_supported_model_guard'
+	  ) THEN
+	    EXECUTE 'CREATE CONSTRAINT TRIGGER accounts_health_check_supported_model_guard
+	      AFTER INSERT OR UPDATE ON juhe_business.accounts
+	      DEFERRABLE INITIALLY DEFERRED
+	      FOR EACH ROW
+	      EXECUTE FUNCTION juhe_business.account_health_check_supported_model_guard()';
+	  END IF;
+	END
+	$$;
 	CREATE TABLE IF NOT EXISTS juhe_business.group_accounts (
       system_account_id text NOT NULL,
       group_id text NOT NULL,
@@ -271,7 +328,6 @@ const accountsPGFixtureSchema = `
       public_model text NOT NULL,
       upstream_model text NOT NULL,
       scope text NOT NULL DEFAULT 'builtin',
-      system_account_id text,
       status text NOT NULL DEFAULT 'active',
       supported_endpoint_modes_json text,
       release_date text,
@@ -296,9 +352,16 @@ const accountsPGFixtureSchema = `
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
       account_id text NOT NULL,
-      model_id text NOT NULL,
+      id text NOT NULL,
+      upstream_model text NOT NULL,
+      match_mode text NOT NULL DEFAULT 'exact',
+      catalog_model_id text,
       created_at text NOT NULL,
-      PRIMARY KEY (account_id, model_id)
+      updated_at text NOT NULL,
+      CONSTRAINT account_supported_models_pkey PRIMARY KEY (account_id, id),
+      CONSTRAINT account_supported_models_account_upstream_key UNIQUE (account_id, upstream_model),
+      CONSTRAINT account_supported_models_match_mode_check CHECK (match_mode IN ('exact', 'prefix')),
+      CONSTRAINT account_supported_models_upstream_model_nonempty_check CHECK (length(btrim(upstream_model)) > 0)
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
       id text PRIMARY KEY,
@@ -321,14 +384,17 @@ const accountsPGFixtureSchema = `
       id text PRIMARY KEY,
       account_id text NOT NULL,
       source_model text NOT NULL,
+      source_match_mode text NOT NULL DEFAULT 'exact',
       source_endpoint_family text NOT NULL,
       target_connection_id text NOT NULL,
-      target_model_id text NOT NULL,
+      target_supported_model_id text NOT NULL,
       target_endpoint_family text NOT NULL,
       enabled integer NOT NULL DEFAULT 1,
       created_at text NOT NULL,
       updated_at text NOT NULL,
-      UNIQUE (account_id, source_model, source_endpoint_family)
+      CONSTRAINT account_entry_mappings_source_natural_key UNIQUE (account_id, source_model, source_endpoint_family),
+      CONSTRAINT account_entry_mappings_source_match_mode_check CHECK (source_match_mode IN ('exact', 'prefix')),
+      CONSTRAINT account_entry_mappings_enabled_check CHECK (enabled IN (0, 1))
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_tags (
       id text PRIMARY KEY,
@@ -420,6 +486,8 @@ const accountsPGFixtureSchema = `
       status text NOT NULL DEFAULT 'active',
       remark text,
       expires_at text,
+      ended_at text,
+      ended_reason text,
       created_by text NOT NULL,
       created_at text NOT NULL,
       revoked_by text,

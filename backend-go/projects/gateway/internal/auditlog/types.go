@@ -189,47 +189,56 @@ type AuditLogAttemptInput struct {
 	Model                       string `json:"model,omitempty"`
 	UpstreamModel               string `json:"upstreamModel,omitempty"`
 	PricingModel                string `json:"pricingModel,omitempty"`
+	PricingStatus               string `json:"pricingStatus,omitempty"`
+	PricingStatusReason         string `json:"pricingStatusReason,omitempty"`
 	ModelMappingApplied         *bool  `json:"modelMappingApplied,omitempty"`
 	ModelMappingSource          string `json:"modelMappingSource,omitempty"`
-	SourceEndpointFamily        string `json:"sourceEndpointFamily,omitempty"`
-	UpstreamEndpointFamily      string `json:"upstreamEndpointFamily,omitempty"`
-	UpstreamMethod              string `json:"upstreamMethod"`
-	UpstreamURL                 string `json:"upstreamUrl"`
-	UpstreamStatusCode          *int   `json:"upstreamStatusCode,omitempty"`
-	Success                     *bool  `json:"success,omitempty"`
-	ErrorPhase                  string `json:"errorPhase,omitempty"`
-	ErrorCode                   string `json:"errorCode,omitempty"`
-	ErrorMessage                string `json:"errorMessage,omitempty"`
-	StartedAt                   string `json:"startedAt"`
-	EndedAt                     string `json:"endedAt,omitempty"`
-	DurationMS                  *int64 `json:"durationMs,omitempty"`
+	// ModelMatchMode 是本次 attempt 命中的声明模式（exact/prefix；直连与映射
+	// 源共用）。历史 attempt 为空 = NULL。
+	ModelMatchMode         string `json:"modelMatchMode,omitempty"`
+	SourceEndpointFamily   string `json:"sourceEndpointFamily,omitempty"`
+	UpstreamEndpointFamily string `json:"upstreamEndpointFamily,omitempty"`
+	UpstreamMethod         string `json:"upstreamMethod"`
+	UpstreamURL            string `json:"upstreamUrl"`
+	UpstreamStatusCode     *int   `json:"upstreamStatusCode,omitempty"`
+	Success                *bool  `json:"success,omitempty"`
+	ErrorPhase             string `json:"errorPhase,omitempty"`
+	ErrorCode              string `json:"errorCode,omitempty"`
+	ErrorMessage           string `json:"errorMessage,omitempty"`
+	StartedAt              string `json:"startedAt"`
+	EndedAt                string `json:"endedAt,omitempty"`
+	DurationMS             *int64 `json:"durationMs,omitempty"`
 }
 
 // AuditLogInput is the F3 JSON input DTO. IDs must be stable across retries.
 // F3 终态唯一写入（first-wins）：同 ID 重复终态输入被忽略，已落库的首行不被
 // 改写；请求进行中不再有任何占位行。
 type AuditLogInput struct {
-	ID                     string                 `json:"id"`
-	LifecycleStatus        LifecycleStatus        `json:"lifecycleStatus"`
-	TraceID                string                 `json:"traceId"`
-	ConversationKey        string                 `json:"conversationKey,omitempty"`
-	SessionID              string                 `json:"sessionId,omitempty"`
-	SessionClientType      string                 `json:"sessionClientType,omitempty"`
-	TrafficSource          TrafficSource          `json:"trafficSource"`
-	SystemAccountID        string                 `json:"systemAccountId,omitempty"`
-	APIKeyID               string                 `json:"apiKeyId,omitempty"`
-	GroupID                string                 `json:"groupId,omitempty"`
-	RouteGroupID           string                 `json:"routeGroupId,omitempty"`
-	AccountID              string                 `json:"accountId,omitempty"`
-	ProviderCode           string                 `json:"providerCode,omitempty"`
-	Method                 string                 `json:"method"`
-	Path                   string                 `json:"path"`
-	QueryString            string                 `json:"queryString,omitempty"`
-	Model                  string                 `json:"model,omitempty"`
-	UpstreamModel          string                 `json:"upstreamModel,omitempty"`
-	PricingModel           string                 `json:"pricingModel,omitempty"`
-	ModelMappingApplied    *bool                  `json:"modelMappingApplied,omitempty"`
-	ModelMappingSource     string                 `json:"modelMappingSource,omitempty"`
+	ID                  string          `json:"id"`
+	LifecycleStatus     LifecycleStatus `json:"lifecycleStatus"`
+	TraceID             string          `json:"traceId"`
+	ConversationKey     string          `json:"conversationKey,omitempty"`
+	SessionID           string          `json:"sessionId,omitempty"`
+	SessionClientType   string          `json:"sessionClientType,omitempty"`
+	TrafficSource       TrafficSource   `json:"trafficSource"`
+	SystemAccountID     string          `json:"systemAccountId,omitempty"`
+	APIKeyID            string          `json:"apiKeyId,omitempty"`
+	GroupID             string          `json:"groupId,omitempty"`
+	RouteGroupID        string          `json:"routeGroupId,omitempty"`
+	AccountID           string          `json:"accountId,omitempty"`
+	ProviderCode        string          `json:"providerCode,omitempty"`
+	Method              string          `json:"method"`
+	Path                string          `json:"path"`
+	QueryString         string          `json:"queryString,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	UpstreamModel       string          `json:"upstreamModel,omitempty"`
+	PricingModel        string          `json:"pricingModel,omitempty"`
+	PricingStatus       string          `json:"pricingStatus,omitempty"`
+	PricingStatusReason string          `json:"pricingStatusReason,omitempty"`
+	ModelMappingApplied *bool           `json:"modelMappingApplied,omitempty"`
+	ModelMappingSource  string          `json:"modelMappingSource,omitempty"`
+	// ModelMatchMode 是本次请求命中的声明模式（exact/prefix）。
+	ModelMatchMode         string                 `json:"modelMatchMode,omitempty"`
 	SourceEndpointFamily   string                 `json:"sourceEndpointFamily,omitempty"`
 	UpstreamEndpointFamily string                 `json:"upstreamEndpointFamily,omitempty"`
 	Stream                 *bool                  `json:"stream,omitempty"`

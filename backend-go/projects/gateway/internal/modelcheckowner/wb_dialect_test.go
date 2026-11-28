@@ -284,38 +284,40 @@ func TestWBParsedCredentialFieldsRejectsNonObjectJSON(t *testing.T) {
 	})
 }
 
-// resolveConfiguredUpstreamModel 是严格映射解析器的兼容 shim，
-// 必须与 resolveConfiguredUpstreamModelMapping 返回同一上游模型。
-func TestWBResolveConfiguredUpstreamModelShimDelegatesToStrictMapping(t *testing.T) {
+// v27 严格解析器在 PG 夹具上的三种结果：exact 直连、启用映射改写、
+// 映射查询失败向上传播。
+func TestWBResolveConfiguredUpstreamModelMapping(t *testing.T) {
 	// 2026-11-05 退役裁决：openai 兼容供应商退役，Responses 画像归 gpt。
 	profile, ok := modelcheckprofile.Find("gpt", "profile_gpt_openai_v1")
 	if !ok {
 		t.Fatal("测试前提失败：找不到 gpt responses 画像")
 	}
-	// 目标 schema（§4/§9）：支持模型经 model_id 引用 models，映射落
-	// account_entry_mappings。
+	// v27 schema（§5/§6）：支持项自持 upstream_model/match_mode，映射目标经
+	// target_supported_model_id 复合外键指向本账户支持项。
 	db := wbOpenPGDB(t, []string{
-		`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,public_model TEXT,upstream_model TEXT,scope TEXT,system_account_id TEXT,status TEXT,catalog_visible BOOLEAN)`,
-		`CREATE TABLE account_supported_models (account_id TEXT, model_id TEXT)`,
-		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
+		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
+		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 	})
 	model := "gpt-5.6-sol"
-	if got, err := resolveConfiguredUpstreamModel(context.Background(), db, "acct-1", profile, model); err != nil || got != model {
-		t.Fatalf("无映射时必须返回请求模型: got=%q err=%v", got, err)
-	}
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,public_model,upstream_model,scope,system_account_id,status,catalog_visible) VALUES ('m-terra','gpt','gpt-5.6-terra','gpt-5.6-terra','builtin',NULL,'active',TRUE)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO account_supported_models VALUES ('acct-1','asm-sol','gpt-5.6-sol','exact')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO account_entry_mappings VALUES ('map-1','acct-1','gpt-5.6-sol','responses','conn-1','m-terra','responses',1)`); err != nil {
+	if got, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, model); err != nil || got.UpstreamModel != model {
+		t.Fatalf("exact 支持项直连必须返回请求模型: got=%q err=%v", got.UpstreamModel, err)
+	}
+	if _, err := db.Exec(`INSERT INTO account_supported_models VALUES ('acct-1','asm-terra','gpt-5.6-terra','exact')`); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolveConfiguredUpstreamModel(context.Background(), db, "acct-1", profile, model); err != nil || got != "gpt-5.6-terra" {
-		t.Fatalf("启用映射时必须返回配置的上游模型: got=%q err=%v", got, err)
+	if _, err := db.Exec(`INSERT INTO account_entry_mappings VALUES ('map-1','acct-1','gpt-5.6-alias','exact','responses','conn-1','asm-terra','responses',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-alias"); err != nil || got.UpstreamModel != "gpt-5.6-terra" {
+		t.Fatalf("启用映射时必须返回配置的上游模型: got=%q err=%v", got.UpstreamModel, err)
 	}
 	if _, err := db.Exec(`DROP TABLE account_entry_mappings`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := resolveConfiguredUpstreamModel(context.Background(), db, "acct-1", profile, model); err == nil || !strings.Contains(err.Error(), "model mapping") {
+	if _, err := resolveConfiguredUpstreamModelMapping(context.Background(), db, "acct-1", profile, "gpt-5.6-alias"); err == nil || !strings.Contains(err.Error(), "model mapping") {
 		t.Fatalf("映射查询失败必须向上传播错误: err=%v", err)
 	}
 }

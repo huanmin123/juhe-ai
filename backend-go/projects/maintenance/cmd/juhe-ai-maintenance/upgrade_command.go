@@ -31,6 +31,7 @@ func runUpgradeCommand(argv []string) int {
 	oldWritersDrained := fs.Bool("old-writers-drained", false, "contract phase: confirm all old gateway/jobs instances are stopped and no old-version requests remain")
 	secret := fs.String("secret", "", "seed encryption secret (or JUHE_AI_SECRET)")
 	reportOut := fs.String("report-out", "", "additionally write the JSON report to this file (write failure is a WARN, never flips the exit code)")
+	manifestIn := fs.String("manifest-in", "", "read-only path to the account-connector migration manifest produced by --dry-run")
 	stepTimeout := fs.Duration("step-timeout", 30*time.Minute, "per-step apply/verify timeout, clamped to 1m..4h")
 	if err := fs.Parse(argv); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -76,6 +77,7 @@ func runUpgradeCommand(argv []string) int {
 	opts := upgradepipeline.Options{
 		PrimaryDSN:         strings.TrimSpace(*bootstrapDSN),
 		Secret:             strings.TrimSpace(*secret),
+		ManifestPath:       strings.TrimSpace(*manifestIn),
 		DryRun:             *dryRun,
 		StopWriteConfirmed: *stopWrite,
 		BackupConfirmed:    *backupConfirmed,

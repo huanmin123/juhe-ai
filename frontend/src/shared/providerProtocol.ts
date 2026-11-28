@@ -42,6 +42,11 @@ export const OPENAI_RESPONSES_FAMILY = 'responses'
 // minimax 档案（profile_minimax_openai_v1）只挂这两个族。
 export const OPENAI_VIDEO_GENERATION_FAMILY = 'video_generation'
 export const OPENAI_TTS_FAMILY = 'tts'
+// 五域独立域同族改名族（自定义模型与模型映射设计 §6.2，2026-11-26）：模型名
+// 改写不改变请求/响应结构，上游面仍是对应域的 OpenAI 形态端点。
+export const OPENAI_IMAGES_FAMILY = 'images'
+export const OPENAI_EMBEDDINGS_FAMILY = 'embeddings'
+export const OPENAI_RERANK_FAMILY = 'rerank'
 export const OPENAI_AUDIO_TRANSCRIPTION_FAMILY = 'audio_transcription'
 export const ANTHROPIC_MESSAGES_FAMILY = 'messages'
 export const ANTHROPIC_MODELS_FAMILY = 'models'
@@ -142,8 +147,9 @@ export function connectionPresetCodeForProfile(profileId: string | undefined): s
 // qwen_dashscope 四档媒体 preset 不在表内返回空串——这些账户的编辑保存被前端
 // 校验拦死。本表在后端读面派生缺失时按连接 preset（编辑详情 connectionPresetCode
 // 字段，即健康检查连接行）反查补齐供应商身份。取值依据（逐条）：
-//   - 文本 preset 与 anthropic_v1：后端迁移映射 legacybusinessimport/mapping.go
-//     legacyProfilePresets 的双射逆向，与上方正向表逐条互逆；
+//   - 文本 preset 与 anthropic_v1：后端历史迁移映射（`legacybusinessimport/mapping.go`
+//     的 legacyProfilePresets，该包已于 2026-11-26 停用删除、git 历史可溯）的双射逆向，
+//     与上方正向表逐条互逆；
 //   - minimax_media / volcengine_ark / qwen_dashscope：同上双射逆向；
 //   - volcengine_openspeech → OpenSpeech 专用档案：registry PresetVolcengineOpenSpeech，
 //     档案 id 见 VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID 注释。

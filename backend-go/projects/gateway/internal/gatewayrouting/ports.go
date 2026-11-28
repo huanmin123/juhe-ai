@@ -81,11 +81,10 @@ type CachedAccountsForGroupOptions struct {
 }
 
 // ProviderModelRouteInput mirrors resolveCachedProviderModelRouteAsync's
-// input shape. 供应商解耦后分组不再携带 provider 身份（设计 §8），目录判定只
-// 按 model + 可见性 owner。
+// input shape. 供应商解耦后分组不再携带 provider 身份（设计 §8），personal
+// 目录退役后目录判定只按 model，不再有可见性 owner。
 type ProviderModelRouteInput struct {
 	Model           string
-	SystemAccountID string
 	IncludeUnpriced bool
 }
 

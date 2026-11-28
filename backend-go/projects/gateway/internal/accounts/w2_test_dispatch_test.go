@@ -238,8 +238,8 @@ func TestW2TestDraftRoute(t *testing.T) {
 			{"时间计划无效", strings.Replace(w2DraftAccountBody(groupID), `"healthCheckEndpointMode":"chat_json"`,
 				`"healthCheckEndpointMode":"chat_json","availabilitySchedule":{"enabled":true,"mode":"weird"}`, 1), "时间计划"},
 			{"images 形态缺目录证据", strings.Replace(w2DraftAccountBody(groupID), `"healthCheckEndpointMode":"chat_json"`, `"healthCheckEndpointMode":"images_json"`, 1), "Images API"},
-			{"映射上游不在支持列表", strings.Replace(w2DraftAccountBody(groupID), `"supportedModels":["gpt-4o-mini"]`,
-				`"supportedModels":["gpt-4o-mini"],"modelMappings":[{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"chat_completions","upstreamModel":"secret-model","upstreamEndpointFamily":"responses"}]`, 1), "上游模型"},
+			{"映射目标不在支持列表", strings.Replace(w2DraftAccountBody(groupID), `"supportedModels":["gpt-4o-mini"]`,
+				`"supportedModels":["gpt-4o-mini"],"modelMappings":[{"sourceModel":"alias-x","sourceEndpointFamily":"chat_completions","targetSupportedModel":"secret-model","targetEndpointFamily":"responses"}]`, 1), "映射上游模型只能选择账户支持模型"},
 		}
 		for _, testCase := range cases {
 			code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/test-draft", `{`+testCase.body+`}`)

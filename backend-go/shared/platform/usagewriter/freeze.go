@@ -52,6 +52,10 @@ type CostBreakdown struct {
 
 	AccountChargeUsd *float64 `json:"accountChargeUsd,omitempty"`
 	Multiplier       float64  `json:"multiplier"`
+	// PricingStatus / PricingStatusReason 是本次计价的四级结论（exact/series/
+	// brand/free/unpriced/catalog_error 与原因），随快照冻结；历史快照缺省。
+	PricingStatus       string `json:"pricingStatus,omitempty"`
+	PricingStatusReason string `json:"pricingStatusReason,omitempty"`
 	// ServiceTierPricingSource mirrors the ProviderCostBreakdown discriminant:
 	// default | tier_specific | multiplier | mixed | unknown.
 	ServiceTierPricingSource string   `json:"serviceTierPricingSource"`
@@ -89,21 +93,23 @@ const (
 	TierSourceUnknown      = "unknown"
 )
 
+// PricingFacts 是一次目录计价的完整结论：pricing_model、四级状态/原因与
+// 冻结计费快照。Breakdown 为 nil 表示该状态没有可结算行项（零维度、未定价
+// 或目录故障）；状态本身仍必须落库。
+type PricingFacts struct {
+	PricingModel        string
+	PricingStatus       string
+	PricingStatusReason string
+	Breakdown           *CostBreakdown
+}
+
 // CatalogPricing ports the pricing enrichment the writer needs from the
-// C03 pricing slice (gateway/internal/pricing; separate Go module, adapted
-// at the composition root). It mirrors the consumed surface of
-// enrichSingleUsageRecordPricingAsync:
-//   - ResolvePricingModel mirrors resolveUsageRecordPricingModel over the
-//     (providerCode, systemAccountId) catalog;
-//   - BuildBreakdown mirrors buildCatalogCostBreakdownFromPricing for the
-//     resolved cost model.
+// unique shared resolver (shared/platform/usagepricing): one call resolves the
+// actual outbound model to a platform catalog row and returns the frozen cost
+// breakdown plus the four-level pricing status. Callers must not maintain a
+// second candidate chain.
 type CatalogPricing interface {
-	// ResolvePricingModel resolves the catalog pricing model for the actual
-	// (upstream ?? requested) model; empty string = unresolved.
-	ResolvePricingModel(ctx Ctx, providerCode string, systemAccountID string, upstreamModel string, requestedModel string) string
-	// BuildBreakdown mirrors buildCatalogCostBreakdownFromPricing; nil = the
-	// Node undefined snapshot (model not found in catalog).
-	BuildBreakdown(ctx Ctx, providerCode string, systemAccountID string, model string, serviceTier string, input UsageRecordInput) *CostBreakdown
+	ResolvePricing(ctx Ctx, providerCode string, systemAccountID string, upstreamModel string, requestedModel string, serviceTier string, input UsageRecordInput) PricingFacts
 }
 
 // HasCostDimension mirrors hasUsageRecordCostDimension.
@@ -144,12 +150,10 @@ func finiteUsageNumber(value *float64) *float64 {
 	return value
 }
 
-// EnrichUsageRecordPricing mirrors enrichSingleUsageRecordPricingAsync over
-// the injected CatalogPricing port (the per-call catalog cache of the Node
-// implementation belongs to the adapter). Missing pricingSnapshot facts,
-// provider code, or a cost model leave the input unchanged; a failed catalog
-// lookup keeps the original record (Node logs
-// "使用记录写入前补算成本失败，保留原始用量记录" and returns input).
+// EnrichUsageRecordPricing freezes the pricing facts at the write/enqueue
+// instant through the unique catalog port. Missing pricing facts, provider
+// code, or catalog leave the input unchanged; a failed catalog lookup still
+// records pricing_status=catalog_error (the record is never dropped).
 func EnrichUsageRecordPricing(ctx Ctx, input UsageRecordInput, catalog CatalogPricing) UsageRecordInput {
 	if input.PricingSnapshot != nil {
 		return input
@@ -166,33 +170,27 @@ func EnrichUsageRecordPricing(ctx Ctx, input UsageRecordInput, catalog CatalogPr
 	requestedModel := normalizeUsageRecordPricingModel(input.Model)
 	existingPricingModel := normalizeUsageRecordPricingModel(input.PricingModel)
 
-	pricingModel := existingPricingModel
-	if pricingModel == "" {
-		pricingModel = catalog.ResolvePricingModel(ctx, providerCode, catalogSystemAccountID, upstreamModel, requestedModel)
-	}
-	costModel := firstNonEmpty(pricingModel, upstreamModel, requestedModel)
-	if costModel == "" {
-		if pricingModel != "" && pricingModel != input.PricingModel {
-			input.PricingModel = pricingModel
-		}
-		return input
-	}
-
+	facts := catalog.ResolvePricing(ctx, providerCode, catalogSystemAccountID, upstreamModel, requestedModel, serviceTierForWrite(input), input)
 	enriched := input
-	if pricingModel != "" && pricingModel != input.PricingModel {
-		enriched.PricingModel = pricingModel
+	if existingPricingModel == "" && facts.PricingModel != "" {
+		enriched.PricingModel = facts.PricingModel
 	}
-	if !HasCostDimension(enriched) {
+	if enriched.PricingStatus == "" && facts.PricingStatus != "" {
+		enriched.PricingStatus = facts.PricingStatus
+	}
+	if enriched.PricingStatusReason == "" && facts.PricingStatusReason != "" {
+		enriched.PricingStatusReason = facts.PricingStatusReason
+	}
+	if facts.Breakdown == nil {
+		applyUnpricedZeroAmounts(&enriched)
 		return enriched
 	}
-	// C3-H3：冻结价必须与网关 cost_usd 同档位口径。网关只写
-	// reported/effective/requested（不写 BilledServiceTier），直接传
-	// billed 会让快照恒按 standard 计价、与网关 cost_usd 分叉。走
-	// serviceTierForWrite 回退链（billed ?? reported ?? effective ??
-	// requested）；全部为空时传空串，目录适配器按 standard 档位归一。
-	pricingSnapshot := catalog.BuildBreakdown(ctx, providerCode, catalogSystemAccountID, costModel, serviceTierForWrite(enriched), enriched)
-	if pricingSnapshot == nil {
-		return enriched
+	pricingSnapshot := facts.Breakdown
+	if pricingSnapshot.PricingStatus == "" {
+		pricingSnapshot.PricingStatus = enriched.PricingStatus
+	}
+	if pricingSnapshot.PricingStatusReason == "" {
+		pricingSnapshot.PricingStatusReason = enriched.PricingStatusReason
 	}
 	if enriched.CacheReadCostUsd == nil && enriched.CacheReadTokens != nil {
 		enriched.CacheReadCostUsd = pricingSnapshot.CacheReadCostUsd
@@ -207,10 +205,29 @@ func EnrichUsageRecordPricing(ctx Ctx, input UsageRecordInput, catalog CatalogPr
 	if enriched.CostUsd == nil {
 		enriched.CostUsd = pricingSnapshot.AccountChargeUsd
 	}
-	if enriched.PricingSnapshot == nil {
-		enriched.PricingSnapshot = pricingSnapshot
-	}
+	enriched.PricingSnapshot = pricingSnapshot
 	return enriched
+}
+
+// applyUnpricedZeroAmounts：未定价/目录故障的本次金额记 0（不是 NULL），
+// 有计量但无价的缓存成本同样归零；usage_missing 不由本函数设置。
+func applyUnpricedZeroAmounts(input *UsageRecordInput) {
+	if input == nil {
+		return
+	}
+	if input.PricingStatus != "unpriced" && input.PricingStatus != "catalog_error" {
+		return
+	}
+	zero := 0.0
+	if input.CostUsd == nil {
+		input.CostUsd = &zero
+	}
+	if input.CacheReadTokens != nil && input.CacheReadCostUsd == nil {
+		input.CacheReadCostUsd = &zero
+	}
+	if (input.CacheWriteTokens != nil || input.CacheWrite1hTokens != nil) && input.CacheWriteCostUsd == nil {
+		input.CacheWriteCostUsd = &zero
+	}
 }
 
 // FreezeUsageRecordPricingFacts mirrors freezeUsageRecordPricingFactsAsync:
@@ -272,6 +289,8 @@ func FallbackPricingSnapshot(input UsageRecordInput) *CostBreakdown {
 		ThinkingTokens:           thinkingTokens,
 		AccountChargeUsd:         finiteUsageNumber(input.CostUsd),
 		Multiplier:               1,
+		PricingStatus:            input.PricingStatus,
+		PricingStatusReason:      input.PricingStatusReason,
 		ServiceTierPricingSource: TierSourceUnknown,
 	}
 }

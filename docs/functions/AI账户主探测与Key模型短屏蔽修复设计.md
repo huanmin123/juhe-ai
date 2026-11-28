@@ -32,7 +32,7 @@ Node 必须做最小接入，因为当前网关掌握实际选中的 Key、客�
 
 ### 2.1 账户健康
 
-- `accounts.health_check_model` 和 `accounts.health_check_endpoint_mode` 是账户固定检查配置。
+- `accounts.health_check_model`（2026-11-26 目标改为 `health_check_supported_model_id`，引用账户具体支持项；切换前为文本列）和 `accounts.health_check_endpoint_mode` 是账户固定检查配置。
 - J1 严格读取该配置，不因为最近哪个模型成功就改写检查模型。
 - J1 多 API Key 探测可以轮换 Key，并记录成功的 winner Key；任意符合 J1 规则的 Key 成功，仍按现有账户健康语义决定账户结果。
 - `accounts.status` 继续承载 `active`、`pending_test`、`temporary_unavailable`、`rate_limited`、`error` 和 `disabled` 等账户级状态。

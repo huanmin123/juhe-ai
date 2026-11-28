@@ -3,7 +3,6 @@ package providers
 import (
 	"database/sql"
 	"fmt"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -623,18 +622,6 @@ func TestWeBuiltinPatchValueHelpers(t *testing.T) {
 	if len(toAny) != 1 {
 		t.Fatalf("serviceTierPricesToAny = %v", toAny)
 	}
-	if normalizedDateString(42) != nil {
-		t.Fatal("非字符串日期应归 nil")
-	}
-	if normalizedDateString("  ") != nil {
-		t.Fatal("空白日期应归 nil")
-	}
-	if normalizedDateString("2026/01/01") != nil {
-		t.Fatal("非法格式日期应归 nil")
-	}
-	if got := normalizedDateString(" 2026-01-01 "); got == nil || *got != "2026-01-01" {
-		t.Fatalf("normalizedDateString = %v", got)
-	}
 	stamp := nextProviderModelUpdatedAt("2026-01-01T00:00:00.000Z", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	if stamp != "2026-01-01T00:00:00.001Z" {
 		t.Fatalf("nextProviderModelUpdatedAt = %s", stamp)
@@ -642,20 +629,8 @@ func TestWeBuiltinPatchValueHelpers(t *testing.T) {
 }
 
 func TestWeConfigurationChangesAndCurrentValue(t *testing.T) {
-	visible := true
 	current := &ModelCatalogItem{
 		ID: "cat-x", ProviderCode: "gpt", Model: "gpt-x", Status: "active",
-		CatalogVisible:              &visible,
-		Mode:                        ptr("text"),
-		SupportedAPIProtocols:       []string{"chat_completions"},
-		SupportedServiceTiers:       []string{"priority"},
-		SupportedReasoningEfforts:   []string{"low"},
-		DefaultReasoningEffort:      ptr("low"),
-		ReleaseDate:                 ptr("2024-01-01"),
-		ShutdownDate:                ptr("2030-01-01"),
-		ContextWindowTokens:         ptrInt64(1000),
-		MaxInputTokens:              ptrInt64(900),
-		MaxOutputTokens:             ptrInt64(800),
 		InputUsdPer1M:               ptrFloat64(1),
 		OutputUsdPer1M:              ptrFloat64(2),
 		CachedInputUsdPer1M:         ptrFloat64(0.5),
@@ -672,10 +647,7 @@ func TestWeConfigurationChangesAndCurrentValue(t *testing.T) {
 
 	// 相同值不产生变更；不同值保留（含 nil vs 值、未知键）。
 	samePatch := []builtinPatchField{
-		{Name: "status", Value: "active"},
-		{Name: "catalogVisible", Value: true},
-		{Name: "mode", Value: "text"},
-		{Name: "supportedApiProtocols", Value: anySlice(current.SupportedAPIProtocols)},
+		{Name: "inputUsdPer1M", Value: float64(1)},
 		{Name: "serviceTierPrices", Value: map[string]any{"priority": map[string]any{"inputUsdPer1M": float64(3)}}},
 		{Name: "unknownField", Value: "x"},
 	}
@@ -684,17 +656,12 @@ func TestWeConfigurationChangesAndCurrentValue(t *testing.T) {
 	}
 	// nil 指针字段的当前值投影为 nil。
 	empty := &ModelCatalogItem{ID: "cat-y", Status: "active"}
-	if got := builtInCurrentValue(empty, "catalogVisible"); got != nil {
-		t.Fatalf("nil catalogVisible = %v", got)
-	}
 	if got := builtInCurrentValue(empty, "inputUsdPer1M"); got != nil {
 		t.Fatalf("nil 价格 = %v", got)
 	}
-	// builtInCurrentValue 覆盖全部字段名。
+	// builtInCurrentValue 覆盖价格字段名。
 	for _, field := range []string{
-		"status", "catalogVisible", "mode", "supportedApiProtocols", "supportedServiceTiers",
-		"supportedReasoningEfforts", "defaultReasoningEffort", "releaseDate", "shutdownDate",
-		"contextWindowTokens", "maxInputTokens", "maxOutputTokens", "inputUsdPer1M", "outputUsdPer1M",
+		"inputUsdPer1M", "outputUsdPer1M",
 		"cachedInputUsdPer1M", "cacheWriteUsdPer1M", "cacheWrite1hUsdPer1M", "cacheStorageUsdPer1MPerHour",
 		"serviceTierPrices", "imageInputUsdPer1M", "imageOutputUsdPer1M", "audioInputUsdPer1M",
 		"audioOutputUsdPer1M", "outputUsdPerImage", "nope",
@@ -708,37 +675,29 @@ func TestWeConfigurationChangesAndCurrentValue(t *testing.T) {
 func TestWeBuiltinPatchAssignmentsAndRecords(t *testing.T) {
 	store := &Store{}
 	patch := []builtinPatchField{
-		{Name: "status", Value: "disabled"},
-		{Name: "catalogVisible", Value: false},
-		{Name: "catalogVisible", Value: "not-bool"},
-		{Name: "mode", Value: nil},
-		{Name: "supportedApiProtocols", Value: []any{"chat_completions", 3}},
-		{Name: "supportedServiceTiers", Value: []any{"priority"}},
-		{Name: "supportedReasoningEfforts", Value: []any{}},
-		{Name: "defaultReasoningEffort", Value: "low"},
-		{Name: "releaseDate", Value: "2024-01-01"},
-		{Name: "shutdownDate", Value: nil},
-		{Name: "contextWindowTokens", Value: float64(1000)},
-		{Name: "maxInputTokens", Value: float64(-5)},
 		{Name: "inputUsdPer1M", Value: float64(1.5)},
 		{Name: "outputUsdPer1M", Value: nil},
 		{Name: "serviceTierPrices", Value: map[string]any{"priority": map[string]any{"inputUsdPer1M": float64(9)}}},
 		{Name: "outputUsdPerImage", Value: float64(0.2)},
+		// Non-price keys are outside the built-in whitelist.
+		{Name: "status", Value: "disabled"},
+		{Name: "mode", Value: nil},
 		{Name: "unknown", Value: 1},
 	}
-	// mode 与 supportedApiProtocols 合写 supported_endpoint_modes_json
-	//（models 单表物理列）。
 	assignments, params := store.builtinPatchAssignments(&ModelCatalogItem{ProviderCode: "gpt", Model: "m", Status: "active"}, patch)
-	if len(assignments) == 0 {
-		t.Fatal("应产生赋值列")
+	if len(assignments) != 4 {
+		t.Fatalf("price-only assignments: %v", assignments)
 	}
 	joined := strings.Join(assignments, ",")
-	for _, expected := range []string{"status", "catalog_visible", "supported_endpoint_modes_json",
-		"supported_service_tiers_json", "supported_reasoning_efforts_json", "default_reasoning_effort",
-		"release_date", "shutdown_date", "context_window_tokens", "input_usd_per_1m", "output_usd_per_1m",
+	for _, expected := range []string{"input_usd_per_1m", "output_usd_per_1m",
 		"service_tier_prices_json", "output_usd_per_image"} {
 		if !strings.Contains(joined, expected) {
 			t.Fatalf("缺少列 %s: %s", expected, joined)
+		}
+	}
+	for _, rejected := range []string{"status", "supported_endpoint_modes_json"} {
+		if strings.Contains(joined, rejected) {
+			t.Fatalf("非价格列 %s 不得赋值: %s", rejected, joined)
 		}
 	}
 	if len(params) != len(assignments) {
@@ -752,15 +711,11 @@ func TestWeBuiltinPatchAssignmentsAndRecords(t *testing.T) {
 	if record.ID != "cat-z" || !record.CatalogVisible {
 		t.Fatalf("record = %+v", record)
 	}
-	visible = false
 	updated := builtinMutationRecordOf(current, []builtinPatchField{
-		{Name: "status", Value: "disabled"},
-		{Name: "catalogVisible", Value: visible},
-		{Name: "shutdownDate", Value: nil},
-		{Name: "status", Value: 42},
+		{Name: "inputUsdPer1M", Value: float64(2)},
 	}, "2026-02-02T00:00:00.000Z")
-	if updated.Status != "disabled" || updated.CatalogVisible {
-		t.Fatalf("recordOf = %+v", updated)
+	if updated.Status != "active" || !updated.CatalogVisible {
+		t.Fatalf("price patch must not change status/visibility: %+v", updated)
 	}
 	if updated.UpdatedAt != "2026-02-02T00:00:00.000Z" {
 		t.Fatalf("updatedAt = %s", updated.UpdatedAt)
@@ -772,7 +727,7 @@ func TestWeBuiltinPatchAssignmentsAndRecords(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestWeTestCatalogComparator(t *testing.T) {
-	if testCatalogPriority("personal") != 3 || testCatalogPriority("global") != 2 || testCatalogPriority("other") != 1 {
+	if testCatalogPriority("global") != 2 || testCatalogPriority("other") != 1 {
 		t.Fatal("testCatalogPriority 语义错误")
 	}
 	base := func(id, model string) testCatalogItem {
@@ -840,7 +795,7 @@ func TestWeCustomModelSmallHelpers(t *testing.T) {
 	if got := stringSliceFromJSON("x"); len(got) != 0 {
 		t.Fatalf("非数组应返回空: %v", got)
 	}
-	// mergedBuiltInItem 把补丁字段并到当前行。
+	// mergedBuiltInItem 只合并价格白名单字段。
 	current := &ModelCatalogItem{ID: "m-1", Status: "active", SupportedAPIProtocols: []string{"chat_completions"}}
 	merged := mergedBuiltInItem(current, []builtinPatchField{
 		{Name: "status", Value: "disabled"},
@@ -856,20 +811,17 @@ func TestWeCustomModelSmallHelpers(t *testing.T) {
 		{Name: "outputUsdPerImage", Value: 0.3},
 		{Name: "unknown", Value: 1},
 	})
-	if merged.Status != "disabled" || merged.ContextWindowTokens == nil || *merged.ContextWindowTokens != 5 {
-		t.Fatalf("merged = %+v", merged)
+	if merged.Status != "active" || merged.ContextWindowTokens != nil {
+		t.Fatalf("non-price fields must stay unchanged: %+v", merged)
 	}
-	if merged.CatalogVisible == nil || !*merged.CatalogVisible {
-		t.Fatal("可见性未合并")
-	}
-	if merged.MaxInputTokens != nil {
-		t.Fatal("类型不匹配应归 nil")
+	if merged.CatalogVisible != nil {
+		t.Fatal("可见性不得合并")
 	}
 	if merged.InputUsdPer1M == nil || *merged.InputUsdPer1M != 1.5 {
 		t.Fatalf("价格未合并: %v", merged.InputUsdPer1M)
 	}
-	if strings.Join(merged.SupportedAPIProtocols, ",") != "responses" {
-		t.Fatalf("协议未合并: %v", merged.SupportedAPIProtocols)
+	if strings.Join(merged.SupportedAPIProtocols, ",") != "chat_completions" {
+		t.Fatalf("非价格字段不得合并: %v", merged.SupportedAPIProtocols)
 	}
 }
 
@@ -882,9 +834,6 @@ func TestWeStoreBindAndRequestAccountID(t *testing.T) {
 	// boolValue：PG 布尔直传。
 	if pgStore.boolValue(true) != true || pgStore.boolValue(false) != false {
 		t.Fatal("pg boolValue 语义错误")
-	}
-	if requestSystemAccountID(httptest.NewRequest("GET", "/x", nil)) != "" {
-		t.Fatal("匿名请求应返回空账户")
 	}
 	if got := todayUTCString(); !strings.HasPrefix(got, "20") {
 		t.Fatalf("todayUTCString = %s", got)

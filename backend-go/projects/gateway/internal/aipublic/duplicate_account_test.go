@@ -21,12 +21,19 @@ func seedDuplicateFixtureAccount(t *testing.T, env *aipublicEnv, id, ownerID, na
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// v27 守卫：资源账户 INSERT 内联检查模型支持项引用并落锚点行。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
 		(id, config_revision, dispatch_revision, system_account_id, vendor_code,
 		 connection_driver_code, protocol_code, protocol_version, name, type, status,
-		 credentials_encrypted, schedulable, priority, created_at, updated_at)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 1, ?, ?, ?)`),
-		id, ownerID, name, sealed, priority, now, now); err != nil {
+		 credentials_encrypted, schedulable, priority, health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 1, ?, 'supmdl-seed-'||?, ?, ?)`),
+		id, ownerID, name, sealed, priority, id, now, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', ?, ?) ON CONFLICT DO NOTHING`),
+		id, id, now, now); err != nil {
 		t.Fatal(err)
 	}
 }

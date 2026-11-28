@@ -173,14 +173,16 @@ func TestW13APatchValidationArms(t *testing.T) {
 		`{"expectedConfigRevision":2,"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_sse","healthCheckModel":"gpt-4o-mini"}`); code != http.StatusOK {
 		t.Fatalf("合法三件套应 200：%d %v", code, payload)
 	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'acc-w13a-a' AND
-		health_check_connection_id = (SELECT id FROM account_connections WHERE account_id = 'acc-w13a-a' AND connection_preset_code = 'gpt_openai_v1')
-		AND health_check_endpoint_mode = 'chat_sse' AND health_check_model = 'gpt-4o-mini'`) != 1 {
+	if env.count(t, `SELECT COUNT(*) FROM accounts LEFT JOIN account_supported_models check_model
+		ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
+		WHERE accounts.id = 'acc-w13a-a'
+		AND accounts.health_check_connection_id = (SELECT id FROM account_connections WHERE account_id = 'acc-w13a-a' AND connection_preset_code = 'gpt_openai_v1')
+		AND accounts.health_check_endpoint_mode = 'chat_sse' AND check_model.upstream_model = 'gpt-4o-mini'`) != 1 {
 		t.Fatal("三件套应完整改选落库")
 	}
 	// 支持模型变化成功路径（变化臂 + 最终凭据断言入口）。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":3,"supportedModels":["gpt-4o","gpt-4.1"]}`); code != http.StatusOK {
+		`{"expectedConfigRevision":3,"supportedModels":[{"model":"gpt-4o","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}]}`); code != http.StatusOK {
 		t.Fatalf("支持模型更新应 200：%d %v", code, payload)
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = 'acc-w13a-a'`) != 2 {
@@ -222,7 +224,7 @@ func TestW13APatchCorruptedCredentialsArms(t *testing.T) {
 	}
 	// 支持模型路径的最终凭据解密失败（698-700 → 708-710 resolveFinalCredentials）。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":1,"supportedModels":["gpt-4o"]}`); code != http.StatusInternalServerError {
+		`{"expectedConfigRevision":1,"supportedModels":[{"model":"gpt-4o","matchMode":"exact"}]}`); code != http.StatusInternalServerError {
 		t.Fatalf("最终凭据解密失败应 500：%d %v", code, payload)
 	}
 	// 余额开关在无凭据输入时的解密失败（954-956）。
@@ -289,14 +291,19 @@ func TestW13APatchRenameAuthorizationInstanceFollow(t *testing.T) {
 	// 实例 2：属于其他 owner 且名称已等于目标名 → 继续跳过（1351-1352）。
 	// 实例 3：名称不同 → 跟随唯一性阶梯改名（1354-1361）。
 	env.seedAccount(t, "acc-w13a-i1", adminID, "w13a-i1-old", "active")
+	// v27 守卫触发器：authorization_id 非 NULL（含空串）按实例分类，检查模型
+	// 引用必须为 NULL（夹具无外键，种子引用清空）。
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-src',
-		authorization_instance_authorization_id = '' WHERE id = 'acc-w13a-i1'`)
+		authorization_instance_authorization_id = '',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-i1'`)
 	env.seedAccount(t, "acc-w13a-i2", "w13a-other-owner", "w13a-newname", "active")
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-src',
-		authorization_instance_authorization_id = 'authz-w13a-2' WHERE id = 'acc-w13a-i2'`)
+		authorization_instance_authorization_id = 'authz-w13a-2',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-i2'`)
 	env.seedAccount(t, "acc-w13a-i3", adminID, "w13a-i3-old", "active")
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-src',
-		authorization_instance_authorization_id = 'authz-w13a-3' WHERE id = 'acc-w13a-i3'`)
+		authorization_instance_authorization_id = 'authz-w13a-3',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-i3'`)
 
 	if code, payload := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/acc-w13a-src",
 		`{"expectedConfigRevision":1,"name":"w13a-newname"}`); code != http.StatusOK {
@@ -398,7 +405,7 @@ func TestW13APatchStoreErrorArms(t *testing.T) {
 
 	// 支持模型仅空白 → 归一化后空集 → assertSupportedModelsRequired（540-542）。
 	if _, err := env.store.Patch(context.Background(), "acc-w13a-err", PatchInput{
-		ExpectedConfigRevision: 1, SupportedModels: []string{"  "}, SupportedModelsPresent: true,
+		ExpectedConfigRevision: 1, SupportedModelItems: testExactSupportItems("  "), SupportedModelsPresent: true,
 	}, AccessScope{ViewerID: adminID, IsAdmin: true}); err == nil {
 		t.Fatal("空支持模型应拒绝")
 	}
@@ -462,15 +469,12 @@ func TestW13APatchHelperArms(t *testing.T) {
 	// *sql.Tx，走真实事务；授权链表先删使查询在事务内报错（原「PG 方言在
 	// sqlite 缺前缀」注入随 sqlite 夹具退役）。
 	// propagateProbeSwitch 先读源账户行（存在才进实例扇出），孤儿 ID 会在
-	// 触及被删表前按无实例早退——先落一行存在的账户。
-	if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-w13a-prop', 'owner-w13a-prop', 'gpt', 'gpt', 'openai', 'v1', 'w13a-prop', 'api_key',
-		'active', 'sealed', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`); err != nil {
-		t.Fatal(err)
-	}
+	// 触及被删表前按无实例早退——先落一行存在的账户（v27 守卫触发器：资源
+	// 行必须携带检查模型引用，用 seedAccount 的资源形态种子）。
+	env.seedAccount(t, "acc-w13a-prop", "owner-w13a-prop", "w13a-prop", "active")
 	// 实例行（authorization_instance_source_account_id 指向源账户、授权引用
-	// 非空）让同步链走到被删的授权链表。
+	// 非空）让同步链走到被删的授权链表。v27 守卫触发器：实例检查模型引用
+	// 必须为 NULL。
 	if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted,
 		authorization_instance_source_account_id, authorization_instance_authorization_id, created_at, updated_at)

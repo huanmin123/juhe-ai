@@ -3,30 +3,17 @@ import type {
   AccountSupportedEndpointMode,
   AccountType,
   ProviderDefinition,
+  ProviderProtocolProfileConnectorUsage,
   ProviderProtocolProfileDefinition
 } from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import {
-  ANTHROPIC_MESSAGE_TOKEN_COUNTING_FAMILY,
-  ANTHROPIC_MESSAGES_FAMILY,
   DEEPSEEK_OPENAI_V1_PROFILE_ID,
-  GEMINI_COUNT_TOKENS_FAMILY,
-  GEMINI_EMBED_CONTENT_FAMILY,
-  GEMINI_GENERATE_CONTENT_FAMILY,
   GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
-  GEMINI_STREAM_GENERATE_CONTENT_FAMILY,
-  GLM_GENERAL_OPENAI_V1_PROFILE_ID,
   GLM_CODING_OPENAI_V1_PROFILE_ID,
-  OPENAI_CHAT_COMPLETIONS_FAMILY,
-  OPENAI_RESPONSES_FAMILY,
-  OPENAI_TTS_FAMILY,
-  OPENAI_VIDEO_GENERATION_FAMILY,
-  OPENAI_AUDIO_TRANSCRIPTION_FAMILY,
+  GLM_GENERAL_OPENAI_V1_PROFILE_ID,
   isGptVendorCode,
   isGeminiProviderCode,
-  isMinimaxProviderCode,
-  isVolcengineProviderCode,
-  isQwenProviderCode,
   isXaiProviderCode,
   isAnthropicProtocolProfile,
   isGeminiProtocolProfile,
@@ -49,6 +36,9 @@ export type AccountProviderProfileLike = {
   endpointFamilies?: Array<{ code?: string } | string>
   type?: AccountType
   clientCompatibility?: AccountClientCompatibility
+  /** connector-options 投影聚合（P5c2）：域归属与 chat 可声明 modes 的唯一来源。 */
+  capabilityDomains?: string[]
+  connectorUsage?: Partial<Record<AccountType, ProviderProtocolProfileConnectorUsage>>
 }
 
 export const clientCompatibilityCapabilityOptions: Array<{ label: string; value: ClientCompatibilityCapability }> = [
@@ -273,38 +263,16 @@ export function defaultEndpointModesForAccount(input: {
   type: AccountType
   clientCompatibility?: AccountClientCompatibility
 }): AccountSupportedEndpointMode[] {
-  const protocolKind = accountProviderProtocolKind(input.profile ?? input.provider)
-  if (protocolKind === 'anthropic_v1') return endpointModesForProfile(input.profile ?? input.provider)
-  // gemini 新账户默认集保持 generateContent/interactions 推导结果；audio_speech
-  // 与 M3 视频四值（veo adapter 承载）同样只能显式开启。
-  if (protocolKind === 'gemini_v1beta') {
-    return endpointModesForProfile(input.profile ?? input.provider)
-      .filter((mode) => mode !== 'audio_speech'
-        && mode !== 'video_create' && mode !== 'video_get' && mode !== 'video_content' && mode !== 'video_cancel')
+  // P5c2：默认集是对外声明集的子集，唯一来源是投影的 chat endpoint modes。
+  // 五域不声明 endpoint modes（applyMediaCreateDefaults 清空表单切片），本函数
+  // 只服务 chat 域；OpenAI OAuth 连接器的可声明面由 registry 收窄为 Responses 对
+  // （gpt/xai oauth 行），这里再按协议面求交一层，防止共用档案的 chat 对泄漏。
+  const profile = input.profile ?? input.provider
+  const modes = endpointModesForProfile(profile, input.type, 'chat')
+  if (input.type === 'oauth' && accountProviderProtocolKind(profile) === 'openai_v1') {
+    return modes.filter((mode) => responsesEndpointModes.includes(mode))
   }
-  if (input.type === 'oauth' && protocolKind === 'openai_v1') return [...responsesEndpointModes]
-  if (protocolKind === 'openai_v1') {
-    // 新账户默认集保持 chat/responses 推导结果；images_json、M1 音频模式与
-    // M2 视频模式只能显式开启。minimax 档案（M3）只挂媒体 families，推导
-    // 结果经此过滤后为空集——媒体端点模式全部 opt-in，与 openai/gemini 族
-    // 媒体模式同语义；volcengine/qwen 档案（对话批）补 chat_completions
-    // family，但其 chat 对不进默认集（对齐后端 DefaultOpenAIEndpointModes
-    // 的 video_get 默认——两家无零费用健康检查面，chat 探针真实计费且档案
-    // DefaultHealthCheckModel 仍为媒体模型），chat 可显式勾选。embeddings_json /
-    // rerank_json 已随向量/重排独立域拆分（2026-11-21）退出 chat 域：缺省的
-    // 域参数按 chat 收敛，词表推导不再含两 mode，无需在此过滤。
-    const modes = endpointModesForProfile(input.profile ?? input.provider)
-      .filter((mode) => mode !== 'images_json' && mode !== 'audio_speech' && mode !== 'audio_transcription_json'
-        && mode !== 'video_create' && mode !== 'video_get' && mode !== 'video_content' && mode !== 'video_cancel'
-        && mode !== 'audio_job_create' && mode !== 'audio_job_get' && mode !== 'audio_job_content' && mode !== 'audio_job_cancel'
-        && mode !== 'realtime_session')
-    const code = input.provider?.code ?? input.profile?.providerCode ?? ''
-    if (isVolcengineProviderCode(code) || isQwenProviderCode(code)) {
-      return modes.filter((mode) => mode !== 'chat_json' && mode !== 'chat_sse')
-    }
-    return modes
-  }
-  return [...allAccountEndpointModes]
+  return modes
 }
 
 export function profileSupportsCodexResponsesChatBridge(profile?: AccountProviderProfileLike): boolean {
@@ -316,187 +284,44 @@ export function profileSupportsCodexResponsesChatBridge(profile?: AccountProvide
 }
 
 /**
- * 档案可声明 mode 词表（与后端 connector registry 词表 + driver 收窄镜像）。
- * `capabilityDomain` 参数按能力域收敛向量/重排两 mode（2026-11-21 拆分，§5 矩阵）：
- * embeddings_json 只进 embedding 域（qwen + gpt 词表承载）、rerank_json 只进
- * rerank 域（仅 qwen）；缺省按 chat 收敛（两 mode 不出现，chat 域 lane 已不含它们）。
+ * 档案某账户类型可声明的 chat endpoint modes：直接读 connector-options 投影聚合
+ * （`connectorUsage[accountType].chatEndpointModes`）。2026-11-27 P5c2 起不再按
+ * 协议族推断、也没有任何供应商分支——允许组合的全部事实由 registry 编码。
+ *
+ * - 五域（image/audio/video/embedding/rerank）恒返回空集：声明集自 2026-11-21
+ *   五域退役后只属于 chat 域，五域建户只看域归属（`capabilityDomainAccountTypes`）。
+ * - 未指定账户类型时返回该档案全部连接器类型的并集（调用方只掌握档案形状、
+ *   不掌握具体类型的场景，如模型下拉的协议过滤）。
  */
 export function endpointModesForProfile(
   profile?: AccountProviderProfileLike,
   accountType?: AccountType,
   capabilityDomain?: AccountCapabilityDomain
 ): AccountSupportedEndpointMode[] {
-  const protocolKind = accountProviderProtocolKind(profile)
-  // 与后端 openAIFamilyVocabulary(accountType) 对齐：OpenAI/OAuth 账户只允许
-  // responses 对；不要因为共用的 profile 定义把 chat/media/embeddings 选项
-  // 展示成可保存。Anthropic OAuth 与 Gemini google_oauth 不走该收窄。
-  if (accountType === 'oauth' && protocolKind === 'openai_v1') {
-    return [...responsesEndpointModes]
-  }
-  if (protocolKind === 'anthropic_v1') return endpointModesForFamilies(profile, anthropicAccountEndpointModes, [
-    { family: ANTHROPIC_MESSAGES_FAMILY, modes: ['messages_json', 'messages_sse'] },
-    { family: ANTHROPIC_MESSAGE_TOKEN_COUNTING_FAMILY, modes: ['message_token_counting'] }
-  ])
-  if (protocolKind === 'gemini_v1beta') {
-    const familyModes = endpointModesForFamilies(profile, geminiAccountEndpointModes, [
-      { family: GEMINI_GENERATE_CONTENT_FAMILY, modes: ['generate_content_json'] },
-      { family: GEMINI_STREAM_GENERATE_CONTENT_FAMILY, modes: ['generate_content_sse'] },
-      { family: GEMINI_COUNT_TOKENS_FAMILY, modes: ['count_tokens'] },
-      { family: GEMINI_EMBED_CONTENT_FAMILY, modes: ['embed_content'] },
-      { family: 'interactions', modes: ['interactions_json', 'interactions_sse'] }
-    ])
-    // audio_speech 与 M3 视频四值是 gemini 族的显式可选能力（gemini TTS 经
-    // 混合转换派发、veo 经 veo adapter 承载），不进默认集
-    // （defaultEndpointModesForAccount 过滤），照 openai 族先例。
-    const selectable: AccountSupportedEndpointMode[] = [
-      ...familyModes,
-      'audio_speech',
-      'video_create',
-      'video_get',
-      'video_content',
-      'video_cancel'
-    ]
-    return [...new Set(selectable)]
-  }
-  if (protocolKind === 'openai_v1') {
-    // M3 媒体供应商（媒体设计 §9/契约 §8）：minimax 档案只声明媒体
-    // families（video_generation/tts），openai 族推导不回退 chat 词表
-    //（MiniMax 聊天端点非 OpenAI Chat 形态，档案不承接聊天流量）；video_*
-    // 四值与 audio_speech 照 openai 族先例属显式可选能力（opt-in，不进
-    // 默认集——defaultEndpointModesForAccount 过滤）。
-    if (isMinimaxProviderCode(profile?.providerCode ?? profile?.code)) {
-      const families = new Set(endpointFamilyCodes(profile))
-      const modes: AccountSupportedEndpointMode[] = []
-      if (families.has(OPENAI_VIDEO_GENERATION_FAMILY)) {
-        modes.push('video_create', 'video_get', 'video_content', 'video_cancel')
-      }
-      if (families.has(OPENAI_TTS_FAMILY)) {
-        modes.push('audio_speech')
-      }
-      return modes
-    }
-    // M3 媒体供应商（媒体设计 §9/契约 §9.1）：volcengine 档案声明对话、视频
-    // 与语音 families（对话批补 chat_completions——ark OpenAI 兼容端点
-    // /api/v3/chat/completions；M6 补 tts——契约 §9.2 回填，豆包 TTS 走
-    // openspeech /api/v3/tts adapter，凭据双值 speech_appid/speech_token）。
-    // chat 可勾选但不进新账户默认集（探针真实计费 + 档案健康检查模型为
-    // 媒体模型，见 defaultEndpointModesForAccount）；video_* 四值与
-    // audio_speech 同为显式可选能力。2026-10-17 图像域开通：images_json 照
-    // gpt 等图像供应商的推导来源（openai 族固定可选项，不依赖 images
-    // endpoint family——档案族表与写侧校验均不按图像族读取）挂为显式可选
-    // 能力（豆包 seedream 系 ark /api/v3/images/generations，出站由链上
-    // volcengine images 服务根归一承接），只进图像域声明、不进默认集
-    //（defaultEndpointModesForAccount 过滤）。同日语音识别承接批补
-    // audio_transcription（豆包录音文件识别 2.0 openspeech
-    // /api/v3/auc/bigmodel/submit|query，契约 §9.2）——audio_job_* 四值照
-    // qwen 分支同构推导，opt-in 不进默认集。
-    if (isVolcengineProviderCode(profile?.providerCode ?? profile?.code)) {
-      const families = new Set(endpointFamilyCodes(profile))
-      const modes: AccountSupportedEndpointMode[] = ['images_json']
-      if (families.has(OPENAI_CHAT_COMPLETIONS_FAMILY)) {
-        modes.push(...chatEndpointModes)
-      }
-      if (families.has(OPENAI_VIDEO_GENERATION_FAMILY)) {
-        modes.push('video_create', 'video_get', 'video_content', 'video_cancel')
-      }
-      if (families.has(OPENAI_TTS_FAMILY)) {
-        modes.push('audio_speech')
-      }
-      if (families.has(OPENAI_AUDIO_TRANSCRIPTION_FAMILY)) {
-        modes.push('audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel')
-      }
-      return modes
-    }
-    // M3 媒体供应商（媒体设计 §9/契约 §10.1/§10.2）：qwen 档案声明对话、
-    // video_generation 与 audio_transcription（M3f 长转写）families（对话批
-    // 补 chat_completions——DashScope OpenAI 兼容模式
-    // /compatible-mode/v1/chat/completions；CosyVoice TTS 面 §10.2 未回填）。
-    // chat 对照 openai 族惯例进默认集；video_* 与 audio_job_* 属显式可选
-    // 能力（opt-in，不进默认集）。
-    if (isQwenProviderCode(profile?.providerCode ?? profile?.code)) {
-      const families = new Set(endpointFamilyCodes(profile))
-      const modes: AccountSupportedEndpointMode[] = []
-      if (families.has(OPENAI_CHAT_COMPLETIONS_FAMILY)) {
-        modes.push(...chatEndpointModes)
-      }
-      if (families.has(OPENAI_VIDEO_GENERATION_FAMILY)) {
-        modes.push('video_create', 'video_get', 'video_content', 'video_cancel')
-      }
-      if (families.has(OPENAI_AUDIO_TRANSCRIPTION_FAMILY)) {
-        modes.push('audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel')
-      }
-      // 2026-11-20 向量/重排协议补齐批：百炼 text-embedding-v4 经
-      // /compatible-mode/v1/embeddings、gte-rerank-v2 经 DashScope 原生
-      // text-rerank 面（对外 Cohere/Jina 兼容 /v1/rerank）。2026-11-21 拆分后
-      // 两 mode 各归独立域 lane：embedding 域进 embeddings_json、rerank 域进
-      // rerank_json（均不进域默认集，域默认=单值 lane 求交结果），chat 域不再
-      // 出现（域参数缺省即 chat）。
-      if (capabilityDomain === 'embedding') modes.push('embeddings_json')
-      if (capabilityDomain === 'rerank') modes.push('rerank_json')
-      return modes
-    }
-    const familyModes = endpointModesForFamilies(
-      profile,
-      profileSupportsCodexResponsesChatBridge(profile) ? chatEndpointModes : openAIEndpointModes,
-      [
-        { family: OPENAI_CHAT_COMPLETIONS_FAMILY, modes: chatEndpointModes },
-        { family: OPENAI_RESPONSES_FAMILY, modes: responsesEndpointModes }
-      ]
-    )
-    // Gemini OpenAI Chat 是独立窄 preset：连接注册表与官方接入设计只开放
-    // Chat Completions 一对，不承接 Responses/Embeddings/媒体面（向量走
-    // Gemini native 的 embed_content）。不能套用通用 OpenAI 族的 opt-in 追加，
-    // 否则 UI 会展示保存必被 registry 拒绝的 mode。
-    const profileId = profile?.providerProtocolProfileId ?? profile?.id
-    if (profileId === GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID
-      || isGeminiProviderCode(profile?.providerCode ?? profile?.code)) {
-      return [...chatEndpointModes]
-    }
-    // images_json 与 M1 音频模式、M2 视频模式是 openai 族的显式可选能力：
-    // 允许勾选（媒体 lane 派发依赖），不进默认集（defaultEndpointModesForAccount
-    // 过滤）。embeddings_json 属 embedding 域单值 lane（2026-11-21 拆分）：仅
-    // embedding 域且 gpt 词表承载（§5 矩阵，qwen 在自家分支处理）；glm / xai /
-    // deepseek / gemini OpenAI Chat 均不做向量域（glm 收窄词表无 embeddings、
-    // 其余按矩阵否决），chat 域不再出现该选项。
-    const selectable: AccountSupportedEndpointMode[] = [
-      ...familyModes,
-      'images_json',
-      'audio_speech',
-      'audio_transcription_json',
-      'video_create',
-      'video_get',
-      'video_content',
-      'video_cancel',
-      'audio_job_create',
-      'audio_job_get',
-      'audio_job_content',
-      'audio_job_cancel',
-      'realtime_session'
-    ]
-    if (capabilityDomain === 'embedding' && isGptVendorCode(profile?.providerCode ?? profile?.code)) {
-      selectable.push('embeddings_json')
-    }
-    return [...new Set(selectable)]
-  }
-  return [...allAccountEndpointModes]
+  if ((capabilityDomain ?? 'chat') !== 'chat') return []
+  const usage = connectorUsageForAccountType(profile, accountType)
+  return usage ? [...usage.chatEndpointModes] : []
 }
 
-function endpointModesForFamilies(
+function connectorUsageForAccountType(
   profile: AccountProviderProfileLike | undefined,
-  fallback: AccountSupportedEndpointMode[],
-  rules: Array<{ family: string; modes: AccountSupportedEndpointMode[] }>
-): AccountSupportedEndpointMode[] {
-  const families = new Set(endpointFamilyCodes(profile))
-  if (!families.size) return [...fallback]
-  const output = rules.flatMap((rule) => families.has(rule.family) ? rule.modes : [])
-  return output.length ? [...new Set(output)] : [...fallback]
-}
-
-function endpointFamilyCodes(profile: AccountProviderProfileLike | undefined): string[] {
-  if (!Array.isArray(profile?.endpointFamilies)) return []
-  return profile.endpointFamilies
-    .map((family) => typeof family === 'string' ? family : family.code)
-    .filter((code): code is string => Boolean(code))
+  accountType: AccountType | undefined
+): ProviderProtocolProfileConnectorUsage | undefined {
+  const usage = profile?.connectorUsage
+  if (!usage) return undefined
+  const type = String(accountType ?? '').trim()
+  if (type) return usage[type]
+  const merged: ProviderProtocolProfileConnectorUsage = { domains: [], chatEndpointModes: [] }
+  for (const entry of Object.values(usage)) {
+    if (!entry) continue
+    for (const domain of entry.domains) {
+      if (!merged.domains.includes(domain)) merged.domains.push(domain)
+    }
+    for (const mode of entry.chatEndpointModes) {
+      if (!merged.chatEndpointModes.includes(mode)) merged.chatEndpointModes.push(mode)
+    }
+  }
+  return merged
 }
 
 function providerCodeForOAuthFlow(input: {

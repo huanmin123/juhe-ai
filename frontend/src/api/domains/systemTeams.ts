@@ -28,4 +28,7 @@ export const myTeamsApi = {
   list: (params?: Omit<TeamListParams, 'systemAccountId'>) => unwrap<SystemTeamListResult>(http.get('/my-teams', { params: teamListParams(params, false) })),
   detail: (id: string) => unwrap<SystemTeamDetail>(http.get(`/my-teams/${id}`)),
   members: (id: string) => unwrap<SystemTeamMemberListResult>(http.get(`/my-teams/${id}/members`)),
+  // 解散团队（owner 专属，授权发送与领取设计 §5.4）：强制回收该团队全部来源
+  // 授权并删除成员行，团队置 dissolved（不可逆）。
+  dissolve: (id: string) => unwrap<unknown>(http.post(`/my-teams/${id}/dissolve`)),
 }

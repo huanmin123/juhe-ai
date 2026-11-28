@@ -151,7 +151,6 @@ func TestW1CClientCatalogScopeRank(t *testing.T) {
 		scope string
 		want  int
 	}{
-		{"personal", 3},
 		{"global", 2},
 		{"built_in", 1},
 		{"", 1},
@@ -516,30 +515,8 @@ func TestW1CChainAccountAPIKeyPoolIsolationEnabled(t *testing.T) {
 	}
 }
 
-func TestW1CChainBaseURLOf(t *testing.T) {
-	cases := []struct {
-		name            string
-		credentials     map[string]any
-		protocolCode    string
-		protocolVersion string
-		want            string
-	}{
-		{"显式base_url优先", map[string]any{"base_url": "https://custom.example.com/v1"}, "", "", "https://custom.example.com/v1"},
-		{"空base_url回退anthropic", map[string]any{"base_url": ""}, "anthropic", "v1", "https://api.anthropic.com/v1"},
-		{"无base_url回退anthropic带空白", map[string]any{}, " ANTHROPIC ", " V1 ", "https://api.anthropic.com/v1"},
-		{"gemini回退", map[string]any{}, "gemini", "v1beta", "https://generativelanguage.googleapis.com"},
-		{"gemini版本不匹配回退openai", map[string]any{}, "gemini", "v1", "https://api.openai.com/v1"},
-		{"默认openai", map[string]any{}, "", "", "https://api.openai.com/v1"},
-		{"非字符串base_url回退openai", map[string]any{"base_url": 42}, "", "", "https://api.openai.com/v1"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := chainBaseURLOf(tc.credentials, tc.protocolCode, tc.protocolVersion); got != tc.want {
-				t.Fatalf("期望 %q 实际 %q", tc.want, got)
-			}
-		})
-	}
-}
+// TestW1CChainBaseURLOf 已随媒体任务面改读启用连接行删除：Base URL 不再由
+// 凭据 JSON/协议默认值派生。
 
 // ---------------------------------------------------------------------------
 // chain_accounts_secret.go：endpoint modes

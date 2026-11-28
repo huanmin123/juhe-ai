@@ -1,9 +1,8 @@
 // write_test.go pins the providers model-catalog write family contracts
-// byte-for-byte against the Node routes (providers.routes.ts:184-606):
-// create/edit/delete custom models and the built-in configuration patch,
-// including auth posture (session level with per-route admin forks),
-// validation messages, optimistic concurrency (409), the AI-account binding
-// guard, the default-reference cleanup and the configuration-template
+// after P5c1: custom model writes are admin-only and global-only, built-in
+// rows accept price configuration patches only. It covers validation
+// messages, optimistic concurrency (409), the retired AI-account binding
+// guard, the retired personal scope and the configuration-template
 // inheritance.
 package providers
 
@@ -15,21 +14,22 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 )
 
-// seedWriteFixtures adds rows shared by the write tests: an image-mode
-// global custom model (usable-for-test negative), an expired custom model
-// (shutdown filter), a second user and the gpt-4o-personal preference seed.
+// seedWriteFixtures adds rows shared by the write tests: a global custom
+// row used by the PATCH/DELETE cases, an image-mode global custom model
+// (usable-for-test negative), an expired custom model (shutdown filter) and
+// two accounts used by the admin/ordinary-user auth assertions.
 func (env *testEnv) seedWriteFixtures(t *testing.T) (user1, user2 string) {
 	t.Helper()
 	user1 = env.requireAccount(t, "user1", "user-pass", "user")
 	user2 = env.requireAccount(t, "user2", "user-pass", "user")
-	const now = "2026-01-01T00:00:00.000Z"
+	env.seedCustomModel(t, customModelSeed{ID: "cu-1", ProviderCode: "gpt", Model: "gpt-4o-user",
+		Scope: "global", Protocols: `["chat_completions"]`, InputUsd: ptrFloat64(1)})
 	env.seedCustomModel(t, customModelSeed{ID: "cu-img", ProviderCode: "gpt", Model: "gpt-image-studio",
 		Scope: "global", Protocols: `["images"]`})
 	env.exec(t, `UPDATE models SET image_input_usd_per_1m = 8 WHERE id = 'cu-img'`)
 	env.seedCustomModel(t, customModelSeed{ID: "cu-expired", ProviderCode: "gpt", Model: "gpt-custom-expired",
 		Scope: "global", ReleaseDate: "2024-01-01", Protocols: `["chat_completions"]`, InputUsd: ptrFloat64(1)})
 	env.exec(t, `UPDATE models SET shutdown_date = '2020-01-01' WHERE id = 'cu-expired'`)
-	_ = now
 	return user1, user2
 }
 
@@ -61,22 +61,21 @@ func (env *testEnv) preferenceCount(t *testing.T, query string, args ...any) int
 	return count
 }
 
-// TestProvidersCreateCustomModel covers POST /{code}/models: the 201 save
-// response shape (no catalogDisplay), the merged-catalog pickup, scope
-// ownership and the duplicate-model upsert semantics.
+// TestProvidersCreateCustomModel covers POST /{code}/models: the admin
+// gate, global-only persistence, the 201 save response shape (no
+// catalogDisplay), the merged-catalog pickup and duplicate upsert semantics.
 func TestProvidersCreateCustomModel(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	user1, _ := env.seedWriteFixtures(t)
-	// 当前价格只允许管理员提交（设计 §7.3）；管理员通过 systemAccountId
-	// 指定归属，验证个人模型的作用域与归属语义。
 	env.login(t, "root", "root-pass", "super_admin")
-	personalModelsPath := "/__aisys__/api/providers/gpt/models?systemAccountId=" + user1
+	// P5c1：写面只维护 global 目录；历史 systemAccountId 参数不再参与归属。
+	modelsPath := "/__aisys__/api/providers/gpt/models?systemAccountId=" + user1
 
 	body := `{"model":"my-model","supportedApiProtocols":["chat_completions"],"contextWindowTokens":32000,
 		"inputUsdPer1M":1.5,"outputUsdPer1M":2,"supportedServiceTiers":["priority"],
 		"serviceTierPrices":{"priority":{"inputUsdPer1M":2.5,"outputUsdPer1M":3.5}}}`
-	code, created := env.do(t, http.MethodPost, personalModelsPath, body)
+	code, created := env.do(t, http.MethodPost, modelsPath, body)
 	if code != http.StatusCreated {
 		t.Fatalf("create custom model: %d %v", code, created)
 	}
@@ -84,9 +83,12 @@ func TestProvidersCreateCustomModel(t *testing.T) {
 	if !strings.HasPrefix(data["id"].(string), "custom_model_") {
 		t.Fatalf("custom id prefix: %v", data)
 	}
-	if data["providerCode"] != "gpt" || data["model"] != "my-model" || data["scope"] != "personal" ||
-		data["status"] != "active" || data["source"] != "custom-personal" || data["systemAccountId"] != user1 {
+	if data["providerCode"] != "gpt" || data["model"] != "my-model" || data["scope"] != "global" ||
+		data["status"] != "active" || data["source"] != "custom-global" {
 		t.Fatalf("created row identity: %v", data)
+	}
+	if _, exists := data["systemAccountId"]; exists {
+		t.Fatalf("global rows carry no systemAccountId: %v", data)
 	}
 	if data["inputUsdPer1M"] != float64(1.5) || data["defaultReasoningEffort"] != nil {
 		t.Fatalf("created row prices: %v", data)
@@ -109,7 +111,7 @@ func TestProvidersCreateCustomModel(t *testing.T) {
 	}
 
 	// The merged catalog picks the row up with catalogDisplay present.
-	code, models := env.do(t, http.MethodGet, personalModelsPath, "")
+	code, models := env.do(t, http.MethodGet, modelsPath, "")
 	if code != http.StatusOK {
 		t.Fatalf("models after create: %d %v", code, models)
 	}
@@ -127,20 +129,25 @@ func TestProvidersCreateCustomModel(t *testing.T) {
 		t.Fatalf("catalog rows must carry catalogDisplay: %v", createdRow)
 	}
 
-	// Duplicate POST: same scope+model upserts onto the same row.
-	code, again := env.do(t, http.MethodPost, personalModelsPath, `{"model":"my-model","inputUsdPer1M":3,"outputUsdPer1M":6}`)
+	// Duplicate POST: same global scope+model upserts onto the same row.
+	code, again := env.do(t, http.MethodPost, modelsPath, `{"model":"my-model","inputUsdPer1M":3,"outputUsdPer1M":6}`)
 	if code != http.StatusCreated {
 		t.Fatalf("duplicate create: %d %v", code, again)
 	}
 	if dataMap(t, again)["id"] != data["id"] || dataMap(t, again)["inputUsdPer1M"] != float64(3) {
-		t.Fatalf("duplicate create must upsert the scoped row: %v", again)
+		t.Fatalf("duplicate create must upsert the global row: %v", again)
 	}
 
-	// Anonymous callers stay 401.
+	// Anonymous callers stay 401; ordinary users hit the admin gate.
 	clearSession(t, env)
 	code, anonymous := env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models", `{"model":"x"}`)
 	if code != http.StatusUnauthorized || anonymous["message"] != "请先登录" {
 		t.Fatalf("anonymous create: %d %v", code, anonymous)
+	}
+	env.login(t, "user1", "user-pass", "user")
+	code, forbidden := env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models", `{"model":"x"}`)
+	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("user create: %d %v", code, forbidden)
 	}
 }
 
@@ -160,22 +167,21 @@ func TestProvidersCreateCustomModelValidation(t *testing.T) {
 		status  int
 		message string
 	}{
-		{"unknown key", "user1", `{"model":"a","bogus":1}`, 400, "自定义模型参数无效"},
-		{"missing model", "user1", `{"inputUsdPer1M":1}`, 400, "自定义模型参数无效"},
-		{"empty model", "user1", `{"model":"  "}`, 400, "自定义模型参数无效"},
-		{"bad protocol", "user1", `{"model":"a","supportedApiProtocols":["nope"]}`, 400, "自定义模型参数无效"},
-		{"bad tier token", "user1", `{"model":"a","supportedServiceTiers":["!"]}`, 400, "自定义模型参数无效"},
-		{"active without price", "user1", `{"model":"a","status":"active"}`, 400, "启用的自定义模型必须配置完整当前价格"},
-		// 价格键只允许管理员提交（设计 §7.3），带价校验用例统一用 root。
+		{"non-admin create", "user1", `{"model":"a","inputUsdPer1M":1}`, 403, "只有管理员可以维护模型配置"},
+		{"unknown key", "root", `{"model":"a","bogus":1}`, 400, "自定义模型参数无效"},
+		{"missing model", "root", `{"inputUsdPer1M":1}`, 400, "自定义模型参数无效"},
+		{"empty model", "root", `{"model":"  "}`, 400, "自定义模型参数无效"},
+		{"bad protocol", "root", `{"model":"a","supportedApiProtocols":["nope"]}`, 400, "自定义模型参数无效"},
+		{"bad tier token", "root", `{"model":"a","supportedServiceTiers":["!"]}`, 400, "自定义模型参数无效"},
+		{"active without price", "root", `{"model":"a","status":"active"}`, 400, "启用的自定义模型必须配置完整当前价格"},
 		{"gpt foreign tier", "root", `{"model":"a","inputUsdPer1M":1,"supportedServiceTiers":["fast"]}`, 400, "自定义模型参数无效"},
 		{"image with tiers", "root", `{"model":"a","mode":"image","mediaPricing":` + testImageMediaPricing + `,"supportedServiceTiers":["priority"]}`, 400, "只有文本自定义模型支持服务等级和思考能力配置"},
 		{"tier price not supported", "root", `{"model":"a","inputUsdPer1M":1,"serviceTierPrices":{"flex":{"inputUsdPer1M":1}}}`, 400, "服务档位价格必须属于模型支持的服务等级"},
 		{"strict tier prices", "root", `{"model":"a","inputUsdPer1M":1,"serviceTierPrices":{"p":{"nope":1}}}`, 400, "自定义模型参数无效"},
-		{"global as user", "user1", `{"model":"a","scope":"global"}`, 403, "只有管理员可以创建全局模型"},
-		// An admin without ?systemAccountId targets their own account, so the
-		// personal-model owner fork stays satisfied and pricing validation
-		// answers first (Node providerModelRequestSystemAccountId fallback).
-		{"admin personal without account", "root", `{"model":"a"}`, 400, "启用的自定义模型必须配置完整当前价格"},
+		{"explicit personal scope", "root", `{"model":"a","scope":"personal"}`, 400, "自定义模型参数无效"},
+		{"unknown scope", "root", `{"model":"a","scope":"other"}`, 400, "自定义模型参数无效"},
+		// scope 缺省即 global；active 行仍须通过价格完整性校验。
+		{"global create without price", "root", `{"model":"a"}`, 400, "启用的自定义模型必须配置完整当前价格"},
 	}
 	for _, testCase := range cases {
 		password := map[string]string{"root": "root-pass", "user1": "user-pass"}[testCase.login]
@@ -194,7 +200,7 @@ func TestProvidersCreateCustomModelValidation(t *testing.T) {
 	}
 
 	// Draft status skips the price completeness rule.
-	env.login(t, "user1", "user-pass", "user")
+	env.login(t, "root", "root-pass", "super_admin")
 	code, draft := env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models", `{"model":"draft-model","status":"draft"}`)
 	if code != http.StatusCreated || dataMap(t, draft)["status"] != "draft" {
 		t.Fatalf("draft create: %d %v", code, draft)
@@ -252,15 +258,15 @@ func TestProvidersCreateCustomModelTemplate(t *testing.T) {
 	}
 }
 
-// TestProvidersPatchCustomModel covers the custom PATCH forks: ownership,
-// optimistic concurrency, the empty-patch refine and the pricing validation.
+// TestProvidersPatchCustomModel covers the global custom PATCH forks: the
+// admin gate, optimistic concurrency, the empty-patch refine and pricing
+// validation.
 func TestProvidersPatchCustomModel(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	env.seedWriteFixtures(t)
 	env.requireAccount(t, "user2", "user-pass", "user")
-	// 价格补丁只允许管理员提交（设计 §7.3）；所有权/不可见仍由 user1、
-	// user2 会话分别断言（行不可见时先返回 404，不进入价格门）。
+	// P5c1：自定义模型补丁管理员限定、global-only。
 	env.login(t, "root", "root-pass", "super_admin")
 
 	updatedAt := env.updatedAtOf(t, "cu-1")
@@ -296,23 +302,21 @@ func TestProvidersPatchCustomModel(t *testing.T) {
 		t.Fatalf("empty patch: %d %v", code, empty)
 	}
 
-	// Another user cannot see (404) or mutate someone else's personal model.
+	// Ordinary users are rejected by the admin gate before row lookup.
 	env.login(t, "user2", "user-pass", "user")
-	code, missing := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cu-1",
+	code, forbidden := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cu-1",
 		`{"expectedUpdatedAt":"`+current+`","outputUsdPer1M":9}`)
-	if code != http.StatusNotFound || missing["message"] != "自定义模型不存在" {
-		t.Fatalf("other user patch: %d %v", code, missing)
+	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("user patch: %d %v", code, forbidden)
 	}
-	// A global custom model is invisible to non-admins (the owner predicate
-	// yields the same 404 as Node's patch-state lookup).
-	code, forbidden := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cu-2",
+	code, forbiddenGlobal := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cu-2",
 		`{"expectedUpdatedAt":"`+env.updatedAtOf(t, "cu-2")+`","outputUsdPer1M":9}`)
-	if code != http.StatusNotFound || forbidden["message"] != "自定义模型不存在" {
-		t.Fatalf("global patch as user: %d %v", code, forbidden)
+	if code != http.StatusForbidden || forbiddenGlobal["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("user global patch: %d %v", code, forbiddenGlobal)
 	}
 
 	// Wrong provider code -> 404.
-	env.login(t, "user1", "user-pass", "user")
+	env.login(t, "root", "root-pass", "super_admin")
 	code, wrongProvider := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gemini/models/cu-1",
 		`{"expectedUpdatedAt":"`+current+`","outputUsdPer1M":9}`)
 	if code != http.StatusNotFound || wrongProvider["message"] != "自定义模型不存在" {
@@ -328,7 +332,7 @@ func TestProvidersPatchCustomModel(t *testing.T) {
 		t.Fatalf("unpriced patch: %d %v", code, unpriced)
 	}
 
-	// Admin patches the personal model without the owner predicate.
+	// Admin patches the global row (no ownership predicate).
 	env.login(t, "root", "root-pass", "super_admin")
 	code, adminPatched := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cu-1",
 		`{"expectedUpdatedAt":"`+env.updatedAtOf(t, "cu-1")+`","notes":"admin note"}`)
@@ -351,11 +355,11 @@ func TestProvidersPatchCustomModelDefaultCleanup(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	env.seedWriteFixtures(t)
-	env.login(t, "user1", "user-pass", "user")
+	env.login(t, "root", "root-pass", "super_admin")
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cu-1",
 		`{"expectedUpdatedAt":"`+env.updatedAtOf(t, "cu-1")+`","status":"disabled"}`)
 	if code != http.StatusOK {
-		t.Fatalf("disable own model: %d %v", code, patched)
+		t.Fatalf("disable global model: %d %v", code, patched)
 	}
 	if _, exists := dataMap(t, patched)["defaultHealthCheckModelCleared"]; exists {
 		t.Fatalf("retired cleanup must stay silent: %v", patched)
@@ -363,7 +367,7 @@ func TestProvidersPatchCustomModelDefaultCleanup(t *testing.T) {
 }
 
 // TestProvidersPatchBuiltInModel covers the built-in fork: the admin gate,
-// the source transition, completeness validation and the operation log.
+// the price-only whitelist, optimistic concurrency and the operation log.
 func TestProvidersPatchBuiltInModel(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
@@ -373,42 +377,42 @@ func TestProvidersPatchBuiltInModel(t *testing.T) {
 	env.providersDeps.Sink = logs
 
 	updatedAt := env.builtinUpdatedAtOf(t, "cat-1")
-	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
-		`{"expectedUpdatedAt":"`+updatedAt+`","catalogVisible":false}`)
+	code, repriced := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
+		`{"expectedUpdatedAt":"`+updatedAt+`","inputUsdPer1M":7.5}`)
 	if code != http.StatusOK {
-		t.Fatalf("hide built-in: %d %v", code, patched)
+		t.Fatalf("reprice built-in: %d %v", code, repriced)
 	}
-	result := dataMap(t, patched)
+	result := dataMap(t, repriced)
 	if result["id"] != "cat-1" || result["status"] != "active" || result["updatedAt"] == updatedAt {
 		t.Fatalf("built-in patch result: %v", result)
 	}
 	var source string
-	if err := env.db.QueryRow(`SELECT source FROM models WHERE id = 'cat-1'`).Scan(&source); err != nil {
+	var inputUsd float64
+	if err := env.db.QueryRow(`SELECT source, input_usd_per_1m FROM models WHERE id = 'cat-1'`).Scan(&source, &inputUsd); err != nil {
 		t.Fatal(err)
 	}
-	if source != "manual-visibility-override" {
-		t.Fatalf("visibility-only patch source: %s", source)
+	if source != "manual-override" || inputUsd != 7.5 {
+		t.Fatalf("price patch persisted source=%s input=%v", source, inputUsd)
 	}
 	if len(logs.entries) != 1 || logs.entries[0].Action != "update_model_configuration" ||
 		logs.entries[0].Module != "providers" || logs.entries[0].VisibilityScope != "admin_only" {
 		t.Fatalf("operation log: %v", logs.entries)
 	}
 
-	// A configuration field flips the source to manual-override.
-	code, repriced := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
-		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","inputUsdPer1M":7.5}`)
-	if code != http.StatusOK {
-		t.Fatalf("reprice built-in: %d %v", code, repriced)
-	}
-	if err := env.db.QueryRow(`SELECT source FROM models WHERE id = 'cat-1'`).Scan(&source); err != nil {
-		t.Fatal(err)
-	}
-	if source != "manual-override" {
-		t.Fatalf("configuration patch source: %s", source)
+	// Non-price keys are rejected with the fixed message, even for admins.
+	current := env.builtinUpdatedAtOf(t, "cat-1")
+	for _, body := range []string{
+		`{"expectedUpdatedAt":"` + current + `","catalogVisible":false}`,
+		`{"expectedUpdatedAt":"` + current + `","notes":"x"}`,
+		`{"expectedUpdatedAt":"` + current + `","status":"active"}`,
+	} {
+		code, nonPrice := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1", body)
+		if code != http.StatusBadRequest || nonPrice["message"] != "内置模型只允许修改价格配置" {
+			t.Fatalf("non-price built-in patch %s: %d %v", body, code, nonPrice)
+		}
 	}
 
-	// No-op patches answer with the unchanged record.
-	current := env.builtinUpdatedAtOf(t, "cat-1")
+	// No-op price patches answer with the unchanged record.
 	code, noop := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
 		`{"expectedUpdatedAt":"`+current+`","inputUsdPer1M":7.5}`)
 	if code != http.StatusOK || dataMap(t, noop)["updatedAt"] != current {
@@ -422,109 +426,86 @@ func TestProvidersPatchBuiltInModel(t *testing.T) {
 		t.Fatalf("stale built-in patch: %d %v", code, conflict)
 	}
 
-	// Non-admin gate and schema forks.
+	// Non-admin gate.
 	env.login(t, "user1", "user-pass", "user")
 	code, forbidden := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
 		`{"expectedUpdatedAt":"`+current+`","catalogVisible":false}`)
-	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护内置模型配置" {
+	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护模型配置" {
 		t.Fatalf("user built-in patch: %d %v", code, forbidden)
 	}
+
+	// Wrong provider code and unknown non-custom ids.
 	env.login(t, "root", "root-pass", "super_admin")
-	code, notes := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
-		`{"expectedUpdatedAt":"`+current+`","notes":"x"}`)
-	if code != http.StatusBadRequest || notes["message"] != "内置模型配置参数无效" {
-		t.Fatalf("notes not patchable: %d %v", code, notes)
-	}
-	code, status := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-3",
-		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-3")+`","status":"active"}`)
-	if code != http.StatusBadRequest || status["message"] != "内置模型必须配置接口协议" {
-		t.Fatalf("completeness validation: %d %v", code, status)
-	}
 	code, wrongProvider := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gemini/models/cat-1",
-		`{"expectedUpdatedAt":"`+current+`","catalogVisible":false}`)
+		`{"expectedUpdatedAt":"`+current+`","inputUsdPer1M":1}`)
 	if code != http.StatusNotFound || wrongProvider["message"] != "模型不存在" {
 		t.Fatalf("wrong provider built-in: %d %v", code, wrongProvider)
 	}
-
-	// An unknown non-custom id falls through to the custom path (404 with the
-	// custom message).
 	code, unknown := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-missing",
-		`{"expectedUpdatedAt":"`+current+`","status":"active"}`)
+		`{"expectedUpdatedAt":"`+current+`","inputUsdPer1M":1}`)
 	if code != http.StatusNotFound || unknown["message"] != "自定义模型不存在" {
 		t.Fatalf("unknown built-in id: %d %v", code, unknown)
 	}
-	if len(logs.entries) != 2 {
+	if len(logs.entries) != 1 {
 		t.Fatalf("operation log count: %d", len(logs.entries))
 	}
 }
 
-// TestProvidersDeleteCustomModel covers DELETE: ownership, the binding guard
-// messages and the default-reference cleanup.
+// TestProvidersDeleteCustomModel covers DELETE: the admin gate, global-only
+// deletion, the retired binding guard and the default-reference cleanup.
 func TestProvidersDeleteCustomModel(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
-	user1, _ := env.seedWriteFixtures(t)
+	env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
-	env.login(t, "user1", "user-pass", "user")
 
-	// Owner deletes the unbound personal model.
+	// Admin deletes the unbound global model.
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
-		t.Fatalf("delete own model: %d %v", code, deleted)
+		t.Fatalf("delete global model: %d %v", code, deleted)
 	}
 	code, again := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusNotFound || again["message"] != "自定义模型不存在" {
 		t.Fatalf("double delete: %d %v", code, again)
 	}
 
-	// Another user's personal model is invisible. 价格只允许管理员提交，管理员
-	// 通过 systemAccountId 把新建个人模型归属到 user1。
-	env.login(t, "root", "root-pass", "super_admin")
-	second := `{"model":"user1-private","inputUsdPer1M":1,"outputUsdPer1M":2}`
-	code, created := env.do(t, http.MethodPost,
-		"/__aisys__/api/providers/gpt/models?systemAccountId="+user1, second)
-	if code != http.StatusCreated {
-		t.Fatalf("second personal model: %d %v", code, created)
-	}
-	privateID := dataMap(t, created)["id"].(string)
+	// Ordinary users are rejected by the admin gate before row lookup.
 	env.login(t, "user2", "user-pass", "user")
-	code, invisible := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/"+privateID, "")
-	if code != http.StatusNotFound || invisible["message"] != "自定义模型不存在" {
-		t.Fatalf("other user delete: %d %v", code, invisible)
+	code, forbidden := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
+	if code != http.StatusForbidden || forbidden["message"] != "只有管理员可以维护模型配置" {
+		t.Fatalf("user delete: %d %v", code, forbidden)
 	}
 
-	// Binding guard: supported-model bindings block the delete with the
-	// verbatim message.
+	// Binding guard retired (自定义模型与模型映射设计 §11.3，revision 37)：
+	// 支持项/映射引用不阻断删除——global 模型带支持项与映射引用照常删除，且
+	// 引用行不被级联清理（生产 schema 中支持项经 catalog_model_id ON DELETE
+	// SET NULL 解引用）。
 	env.login(t, "root", "root-pass", "super_admin")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name) VALUES ('acc-1', 'sys-1', 'A1')`)
 	// 绑定关系引用被删行 cu-2（global gpt-4o 自定义行）的 models.id。
 	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
 		SELECT 'acc-1', id FROM models WHERE id = 'cu-2'`)
-	code, bound := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
-	if code != http.StatusConflict {
-		t.Fatalf("bound delete: %d %v", code, bound)
-	}
-	if bound["message"] != "模型已绑定 AI 账户，不能删除；请先从1 个账户支持模型中移除后再删除" {
-		t.Fatalf("binding message: %v", bound)
-	}
-	// Mapping bindings extend the message.
 	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model) VALUES ('acc-map-src', 'acc-1', 'gpt-4o')`)
 	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, target_model_id)
 		SELECT 'acc-map-up', 'acc-1', 'src', id FROM models WHERE id = 'cu-2'`)
-	code, bound = env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
-	if code != http.StatusConflict || bound["message"] != "模型已绑定 AI 账户，不能删除；请先从1 个账户支持模型、1 个账户映射下游模型、1 个账户映射上游模型中移除后再删除" {
-		t.Fatalf("mapping binding message: %v", bound)
+	code, deleted = env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
+	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
+		t.Fatalf("bound delete must succeed now: %d %v", code, deleted)
+	}
+	var boundRows int
+	env.db.QueryRow(`SELECT (SELECT count(*) FROM account_supported_models WHERE model_id = 'cu-2')
+		+ (SELECT count(*) FROM account_entry_mappings WHERE id IN ('acc-map-src', 'acc-map-up'))`).Scan(&boundRows)
+	if boundRows != 3 {
+		t.Fatalf("binding rows must survive the delete, got %d", boundRows)
 	}
 
 	// Global delete clears a shadowed system default; gpt-4o is shadowed by
 	// the built-in row so a fresh model is used for the cleanup assertion.
-	code, created = env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models",
+	code, created := env.do(t, http.MethodPost, "/__aisys__/api/providers/gpt/models",
 		`{"model":"delete-me","scope":"global","inputUsdPer1M":2,"outputUsdPer1M":4}`)
 	if code != http.StatusCreated {
 		t.Fatalf("delete-me create: %d %v", code, created)
 	}
-	const now = "2026-01-01T00:00:00.000Z"
-	_ = now
 	deleteID := dataMap(t, created)["id"].(string)
 	code, deleted = env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/"+deleteID, "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
@@ -545,28 +526,19 @@ func TestProvidersDeleteCustomModel(t *testing.T) {
 	}
 }
 
-// TestProvidersDeleteCustomModelCleansDeadAccountReferences（BUG-0336）钉住
-// 删除路径的死账户悬挂引用清理：account_supported_models.model_id 外键为
-// RESTRICT、不区分引用账户存活，而绑定守卫只统计活账户——软删账户的引用行
-// 曾让 DELETE models 以 23503 兜底成 500。回归在真实外键开启下断言：
-// 死账户的 entry_mappings（target/source 双向）与 supported_models 引用随
-// 删除同事务清理，删除成功；活账户引用仍 409。
-func TestProvidersDeleteCustomModelCleansDeadAccountReferences(t *testing.T) {
+// TestProvidersDeleteCustomModelWithDeadAccountReferencesSucceeds 钉住
+// revision 37 后的删除语义（原 BUG-0336 清理回归随悬挂引用清理删除而退役，
+// 自定义模型与模型映射设计 §11.3）：软删/存活账户的引用行不再参与删除判定、
+// 也不再被级联清理——DELETE 照常成功，引用行原样保留（生产 schema 中支持项
+// 经 catalog_model_id ON DELETE SET NULL 解引用，历史 usage/audit 存模型名
+// 文本，无表以 models.id 外键引用目录行）。
+func TestProvidersDeleteCustomModelWithDeadAccountReferencesSucceeds(t *testing.T) {
 	env := newTestEnv(t)
-	// 外键约束必须真实生效（与生产 PG 口径一致），否则回归退化为语句序列断言。
-	// 夹具 schema 按先例放宽了 FK；此处按 maintenance 生产 DDL
-	// （pg_schema_business_tables.go：asm.model_id → models RESTRICT，
-	// aem.(account_id, target_model_id) → asm 复合外键）补齐本回归涉及的两条。
-	env.exec(t, `ALTER TABLE account_supported_models ADD CONSTRAINT w14d_asm_model_restrict
-		FOREIGN KEY (model_id) REFERENCES models(id) ON DELETE RESTRICT`)
-	env.exec(t, `ALTER TABLE account_entry_mappings ADD CONSTRAINT w14d_aem_target_pair
-		FOREIGN KEY (account_id, target_model_id) REFERENCES account_supported_models(account_id, model_id)`)
 	env.seedCatalog(t)
 	env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// 死账户持有全部三类引用；活账户持有 supported_models 引用（守卫应放行
-	// 死引用模型、拦截活引用模型）。
+	// 软删账户与存活账户各持有 cu-1 的引用行；删除不受任何引用影响。
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name, deleted_at)
 		VALUES ('acc-dead', 'sys-dead', 'Dead', '2026-10-22T07:00:42.803Z')`)
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name)
@@ -576,27 +548,19 @@ func TestProvidersDeleteCustomModelCleansDeadAccountReferences(t *testing.T) {
 	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, target_model_id)
 		SELECT 'acc-dead-map-up', 'acc-dead', 'cu-1-model', id FROM models WHERE id = 'cu-1'`)
 	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model)
-		VALUES ('acc-dead-map-src', 'acc-dead', 'gpt-4o-personal')`)
+		VALUES ('acc-dead-map-src', 'acc-dead', 'gpt-4o-user')`)
 	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT 'acc-live', id FROM models WHERE id = 'cu-2'`)
+		SELECT 'acc-live', id FROM models WHERE id = 'cu-1'`)
 
-	// 死引用模型：守卫计 0（活账户视角）→ 删除成功且悬挂行被同事务清理。
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
-		t.Fatalf("dead-reference delete: %d %v", code, deleted)
+		t.Fatalf("dead-reference delete must succeed now: %d %v", code, deleted)
 	}
 	var dangling int
 	env.db.QueryRow(`SELECT (SELECT count(*) FROM account_supported_models WHERE model_id = 'cu-1')
-		+ (SELECT count(*) FROM account_entry_mappings WHERE target_model_id = 'cu-1')
-		+ (SELECT count(*) FROM account_entry_mappings WHERE source_model = 'gpt-4o-personal')`).Scan(&dangling)
-	if dangling != 0 {
-		t.Fatalf("dead-account references must be cleaned in-tx, dangling=%d", dangling)
-	}
-
-	// 活引用模型：守卫 409 语义拒绝不变。
-	code, bound := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
-	if code != http.StatusConflict {
-		t.Fatalf("live-reference delete must stay 409: %d %v", code, bound)
+		+ (SELECT count(*) FROM account_entry_mappings WHERE id IN ('acc-dead-map-up', 'acc-dead-map-src'))`).Scan(&dangling)
+	if dangling != 4 {
+		t.Fatalf("reference rows must survive the delete（软删账户 2 行 + 存活账户 1 行 + 映射 1 行）, dangling=%d", dangling)
 	}
 }
 

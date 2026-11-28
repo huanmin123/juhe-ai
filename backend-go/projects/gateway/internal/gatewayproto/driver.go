@@ -51,10 +51,19 @@ type ProtocolProfile struct {
 // ResolvedModelMapping mirrors ResolvedOpenAIModelMapping: the account model
 // mapping that a request transformation must apply.
 type ResolvedModelMapping struct {
-	SourceModel            string
-	SourceEndpointFamily   string
-	UpstreamModel          string
+	SourceModel string
+	// SourceMatchMode 是命中映射源的模式（自定义模型与模型映射设计 §6.1）：
+	// "exact" / "prefix"；空值按 exact 解释。
+	SourceMatchMode      string
+	SourceEndpointFamily string
+	// UpstreamModel 恒为替换后的具体出站名（目标 exact = 目标支持项原名；
+	// 目标 prefix = 目标前缀体 + 非空后缀），不含模式星号。
+	UpstreamModel string
+	// MatchMode / TargetMatchMode 是目标支持项的匹配模式（同值并存，对齐
+	// 解析产物词与声明词）；空值按 exact 解释。
+	MatchMode              string
 	UpstreamEndpointFamily string
+	TargetMatchMode        string
 	RuntimeSource          string
 	RuntimeRouteRuleID     string
 }

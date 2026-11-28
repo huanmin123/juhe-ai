@@ -171,7 +171,9 @@ func TestRPMLimitPatchArms(t *testing.T) {
 func TestRPMLimitAuthorizedInstanceRejectsPatch(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedAccount(t, "acc-rpm-inst", "user-rpm", "RPM授权实例", "active")
-	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-rpm' WHERE id = 'acc-rpm-inst'`)
+	// v27 守卫触发器：实例检查模型引用必须为 NULL（夹具无外键，种子引用清空）。
+	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-rpm',
+		health_check_supported_model_id = NULL WHERE id = 'acc-rpm-inst'`)
 
 	_, err := env.store.Patch(context.Background(), "acc-rpm-inst", PatchInput{
 		ExpectedConfigRevision: 1,

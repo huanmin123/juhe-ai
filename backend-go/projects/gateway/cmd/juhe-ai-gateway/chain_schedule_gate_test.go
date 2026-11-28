@@ -57,23 +57,30 @@ func TestChainCandidateScheduleGateDirectAccount(t *testing.T) {
 		t.Fatal("gate=1 必须恢复候选")
 	}
 
-	// 视频准入臂（video_create）：pending_test + 冷却已过可被准入，但闸门
-	// 关闭时必须同样被排除（status 臂与 cooldown 臂都挂闸门）。
-	if _, err := db.Exec(`UPDATE accounts SET status = 'pending_test', health_check_endpoint_mode = 'video_create',
+	// 视频准入臂（video_create）：rate_limited + 冷却已过可被准入，但闸门
+	// 关闭时必须同样被排除（status 臂与 cooldown 臂都挂闸门）；pending_test
+	// 自 2026-11-26 起不再有请求准入。
+	if _, err := db.Exec(`UPDATE accounts SET status = 'rate_limited', health_check_endpoint_mode = 'video_create',
 		cooldown_until = '2020-01-01T00:00:00.000Z', availability_schedule_gate = 1 WHERE id = ?`, fixture.accountID); err != nil {
 		t.Fatal(err)
 	}
 	if candidates(false)[fixture.accountID] {
-		t.Fatal("默认窗口不得准入 pending_test 账户")
+		t.Fatal("默认窗口不得准入 rate_limited 账户")
 	}
 	if !candidates(true)[fixture.accountID] {
-		t.Fatal("video_create 准入臂必须放行冷却已过的 pending_test 账户")
+		t.Fatal("video_create 准入臂必须放行冷却已过的 rate_limited 账户")
 	}
 	if _, err := db.Exec(`UPDATE accounts SET availability_schedule_gate = 0 WHERE id = ?`, fixture.accountID); err != nil {
 		t.Fatal(err)
 	}
 	if candidates(true)[fixture.accountID] {
 		t.Fatal("gate=0 时视频准入臂同样不得放行")
+	}
+	if _, err := db.Exec(`UPDATE accounts SET status = 'pending_test', availability_schedule_gate = 1 WHERE id = ?`, fixture.accountID); err != nil {
+		t.Fatal(err)
+	}
+	if candidates(true)[fixture.accountID] {
+		t.Fatal("pending_test 不得再经视频准入臂进入候选")
 	}
 }
 

@@ -17,8 +17,8 @@ import (
 func TestV8CModelOptionsDomainModes(t *testing.T) {
 	env := newTestEnv(t)
 	const now = "2026-01-01T00:00:00.000Z"
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-gpt', 'gpt', 'OpenAI', 1, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-gpt', 'gpt', 'OpenAI', 1, ?, ?)`, now, now)
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "v8c-cat-chat", ProviderCode: "gpt", Model: "v8c-chat-model", Status: "active",
 		Protocols: `["chat_completions"]`})
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "v8c-cat-video", ProviderCode: "gpt", Model: "v8c-video-model", Status: "active",
@@ -28,7 +28,7 @@ func TestV8CModelOptionsDomainModes(t *testing.T) {
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "v8c-cat-nomode", ProviderCode: "gpt", Model: "v8c-nomode-model", Status: "active",
 		Protocols: `["chat_completions"]`})
 	// custom 行：chat 域（protocols chat_completions）、image 域（protocols
-	// images）、个人归属 chat 域、以及一份与 v8c-cat-nomode 同 modes 的全局行。
+	// images）、以及一份与 v8c-cat-nomode 同 modes 的全局行。
 	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 		supported_endpoint_modes_json, created_by, created_at, updated_at)
 		VALUES ('v8c-cu-chat', 'gpt', 'v8c-custom-chat', 'v8c-custom-chat', 'global', 'active',
@@ -37,10 +37,6 @@ func TestV8CModelOptionsDomainModes(t *testing.T) {
 		supported_endpoint_modes_json, created_by, created_at, updated_at)
 		VALUES ('v8c-cu-image', 'gpt', 'v8c-custom-image', 'v8c-custom-image', 'global', 'active',
 		'["images_json"]', 'seed', ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, created_by, created_at, updated_at)
-		VALUES ('v8c-cu-personal', 'gpt', 'v8c-custom-personal', 'v8c-custom-personal', 'personal', 'acct-1', 'active',
-		'["chat_json","chat_sse"]', 'seed', ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 		supported_endpoint_modes_json, created_by, created_at, updated_at)
 		VALUES ('v8c-cu-nomode', 'gpt', 'v8c-custom-nomode', 'v8c-custom-nomode', 'global', 'active',
@@ -80,25 +76,24 @@ func TestV8CModelOptionsDomainModes(t *testing.T) {
 		return true
 	}
 
-	// 缺省不过滤（modes 语义）：既有调用方（同步候选等）零破坏。personal 行
-	// 因归属过滤（root 身份 ≠ acct-1）不在列，与 modes 无关。
+	// 缺省不过滤（modes 语义）：既有调用方（同步候选等）零破坏。P5c1 后目录
+	// 读面恒为 builtin ∪ global，无归属过滤。
 	allIDs := optionIDs(t, "")
 	if len(allIDs) != 7 {
-		t.Fatalf("缺省必须只按归属过滤（4 内置 + 3 全局自定义）：%v", allIDs)
+		t.Fatalf("缺省应返回 4 内置 + 3 全局自定义：%v", allIDs)
 	}
 
-	// modes=chat：内置 chat 两行 + custom chat 两行（同名 modes 集合行同样命中）；
-	// personal 行未显式归属不过滤。
+	// modes=chat：内置 chat 两行 + custom chat 两行（同名 modes 集合行同样命中）。
 	chatIDs := optionIDs(t, "&modes=chat")
 	if len(chatIDs) != 4 || !contains(chatIDs, "v8c-chat-model") || !contains(chatIDs, "v8c-nomode-model") ||
 		!contains(chatIDs, "v8c-custom-chat") || !contains(chatIDs, "v8c-custom-nomode") {
 		t.Fatalf("modes=chat 应返回内置 chat 行 + custom chat 行：%v", chatIDs)
 	}
 
-	// BUG-0324 核心：personal custom chat 行在管理员显式归属过滤下进入 chat 域候选。
+	// systemAccountId 不再参与目录读写：显式传参不改变候选集。
 	scopedIDs := optionIDs(t, "&modes=chat&systemAccountId=acct-1")
-	if len(scopedIDs) != 5 || !contains(scopedIDs, "v8c-custom-personal") {
-		t.Fatalf("modes=chat+归属过滤应含 personal custom chat 行：%v", scopedIDs)
+	if !sameIDs(scopedIDs, chatIDs) {
+		t.Fatalf("systemAccountId 不得参与目录过滤：%v vs %v", scopedIDs, chatIDs)
 	}
 
 	// 逗号分隔多值与重复参数等价。

@@ -3,6 +3,7 @@ import { accountUsesConnectionTest, capabilityDomainIsMedia, capabilityDomainSup
 import type {
   AccountEditBasicDetail,
   AccountListItem,
+  AccountSupportedModelInput,
   AccountSummary,
   ProviderDefinition,
   ProviderModelApiProtocol,
@@ -24,17 +25,25 @@ import {
 import { validateOpenAICompatibleBaseUrl } from './accountBaseUrlValidation'
 import { validateAccountEndpointModes } from './accountEndpointModes'
 import { endpointModesForProfile, managedOAuthProviderKind, supportsOAuthAccountType } from './accountProviderCapabilities'
-import { FALLBACK_PROVIDERS } from './accountOptions'
 import {
   accountModelMappingEndpointFamilyText,
   accountModelMappingProtocolValidationMessage
 } from './accountModelMappingProtocolMatrix'
 import type { AccountModelMappingProviderProfile } from './accountModelMappingProtocolMatrix'
 import {
+  accountModelMappingOverlapsSupportItems,
+  normalizeAccountModelMappings,
+  validateAccountModelMappingRow
+} from './accountModelMappingInput'
+import {
+  exactSupportedModelNames,
+  normalizeSupportedModelInputs,
+  validateSupportedModelInputs
+} from './accountSupportedModels'
+import {
   connectionPresetCodeForProfile,
   isVolcengineProviderCode
 } from '@/shared/providerProtocol'
-import { accountModelMappingEndpointFamilyProtocol } from './accountModelMappingModelOptions'
 import { buildAccountBalancePayload, validateAccountBalanceForm } from './accountBalanceQuery'
 import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpointMode'
 import { normalizeGrokSsoTokens } from './grokSsoTokens'
@@ -79,7 +88,7 @@ export type AccountSavePayload = {
   status: AccountFormModel['status']
   superPriorityEnabled: boolean
   fallbackEnabled: boolean
-  supportedModels: string[]
+  supportedModels: AccountSupportedModelInput[]
   healthCheckModel?: string
   /** 连接测试账户可省略：后端按域与连接派生；模型测试账户仍必填。 */
   healthCheckEndpointMode?: AccountFormModel['healthCheckEndpointMode']
@@ -125,7 +134,7 @@ export type AccountOAuthCreateCommonPayload = {
   status: AccountFormModel['status']
   superPriorityEnabled: boolean
   fallbackEnabled: boolean
-  supportedModels: string[]
+  supportedModels: AccountSupportedModelInput[]
   healthCheckModel?: string
   /** 连接测试账户可省略：后端按域与连接派生；模型测试账户仍必填。 */
   healthCheckEndpointMode?: AccountFormModel['healthCheckEndpointMode']
@@ -174,15 +183,6 @@ export function validateAccountSaveForm(input: {
   errorPolicyRules: AccountErrorPolicyRuleForm[]
   responseInspectionRules: AccountResponseInspectionRuleForm[]
   providers?: ProviderDefinition[]
-  /** 映射客户端模型候选：跨供应商全量目录（按行协议过滤后供下拉使用）。 */
-  mappingSourceModelOptions?: ModelMappingProtocolOption[]
-  /** 映射 source 候选池就绪标志：false = 池未就绪/加载失败，非基线行阻止保存。 */
-  mappingSourceModelOptionsReady?: boolean
-  mappingUpstreamModelOptions?: ModelMappingProtocolOption[]
-  /** 账户上游候选就绪标志（批量编辑链传入；单账户编辑目录已随弹窗打开加载）。 */
-  mappingUpstreamModelOptionsReady?: boolean
-  /** 完整编辑保存基线：映射与基线一致的存量行放行候选窗口校验（后端 PATCH「映射未变不校验」，前端对齐）。 */
-  editingAdvancedBaseline?: AccountSavePayload
 }): string | undefined {
   const { editingId, form } = input
   // T102：编辑态供应商身份由详情连接 preset 反查派生（shared/providerProtocol），
@@ -218,14 +218,14 @@ export function validateAccountSaveForm(input: {
     const baseUrlValidation = validateOpenAICompatibleBaseUrl(form.baseUrl)
     if (baseUrlValidation) return baseUrlValidation
   }
-  // 火山方舟音频域双值凭据（D7 清单表定案）：volcengine + audio 域必填
-  // speech_appid/speech_token——出站缺一即显式失败，写入面前端先拦。
+  // 火山方舟音频域单值凭据（2026-10-17 TTS 迁移批定案）：speech_token 承载
+  // X-Api-Key；speech_appid 已退役为可选遗留键，不再要求填写。
   if (form.capabilityDomain === 'audio'
     && isVolcengineProviderCode(form.providerCode)
-    && (!form.speechAppId.trim() || !form.speechToken.trim())) {
-    return '火山方舟音频账户必须填写语音应用 App ID 和 Access Token'
+    && !form.speechToken.trim()) {
+    return '火山方舟音频账户必须填写语音应用 Access Token'
   }
-  const formProviderProfile = resolveFormProviderProfile(form, input.providers)
+  const formProviderProfile = resolveFormProviderProfile(form, input.providers ?? [])
   const managedOAuthProvider = managedOAuthProviderKind(formProviderProfile)
   if (!editingId && form.type === 'google_oauth') {
     if (!form.baseUrl.trim()) return '请填写 Base URL'
@@ -270,7 +270,7 @@ export function validateAccountSaveForm(input: {
   if (!managedOAuthCreation && !editingId && form.type === 'oauth' && !form.accessToken.trim()) {
     return form.providerCode === 'anthropic' ? '请填写 Claude Code OAuth Token' : '请填写 Access Token'
   }
-  const supportedModels = normalizeSupportedModels(form.supportedModels)
+  const supportedModels = normalizeSupportedModelInputs(form.supportedModels)
   // 托管 OAuth 授权形态（manual code / refresh_token / sso_cookie）创建时支持模型/
   // 检查模型允许留空：后端自动取模型目录最新的对话模型并默认检查模型（留空项由
   // 系统兜底，见 oauthmgmt CreateOAuthAccount）。access_token 直录走普通 create 端
@@ -282,10 +282,14 @@ export function validateAccountSaveForm(input: {
     && (form.type === 'oauth' || form.type === 'google_oauth')
     && ['gpt', 'anthropic', 'gemini', 'xai'].includes(form.providerCode)
     && form.oauthMode !== 'access_token'
-  if (!supportedModels.length && !oauthDefaultsAllowed) return '请选择支持模型'
+  const supportedModelValidation = validateSupportedModelInputs(supportedModels, { allowEmpty: oauthDefaultsAllowed })
+  if (supportedModelValidation) return supportedModelValidation
   const connectionTest = accountUsesConnectionTest(form.capabilityDomain, form.supportedEndpointModes)
   const healthCheckModel = form.healthCheckModel.trim()
-  if (healthCheckModel && !supportedModels.includes(healthCheckModel)) return '检查模型必须从账户支持模型中选择'
+  // 检查模型必须是 exact 支持项（§5.3：prefix 通配不能充当锚点）。
+  if (healthCheckModel && !exactSupportedModelNames(supportedModels).includes(healthCheckModel)) {
+    return '检查模型必须从账户精确支持模型中选择'
+  }
   if (!connectionTest) {
     if (!healthCheckModel && !oauthDefaultsAllowed) return '请选择检查模型'
     // 检查形态校验只对模型测试账户生效；连接测试账户的检查三件套由后端按连接
@@ -328,11 +332,6 @@ export function validateAccountSaveForm(input: {
     form.supportedEndpointModes,
     formProviderProfile.profile ?? formProviderProfile.provider,
     {
-      mappingSourceModelOptions: input.mappingSourceModelOptions,
-      mappingSourceModelOptionsReady: input.mappingSourceModelOptionsReady,
-      mappingUpstreamModelOptions: input.mappingUpstreamModelOptions,
-      mappingUpstreamModelOptionsReady: input.mappingUpstreamModelOptionsReady,
-      baselineMappings: input.editingAdvancedBaseline?.modelMappings,
       // 五域映射不再按声明集做目标族能力校验（AI账户上游接口能力设计 §6.2）。
       capabilityDomain: form.capabilityDomain
     }
@@ -347,7 +346,11 @@ export type ModelMappingProtocolOption = {
   defaultReasoningEffort?: ProviderModelReasoningEffort | null
 }
 
-export function resolveFormProviderProfile(form: AccountFormModel, providers: ProviderDefinition[] = FALLBACK_PROVIDERS): {
+/**
+ * 表单身份 → 供应商/协议档案（P5c2）：`providers` 必须是 connector-options
+ * 投影装配后的完整清单（唯一来源），调用方不得省略或依赖本地回退表。
+ */
+export function resolveFormProviderProfile(form: AccountFormModel, providers: ProviderDefinition[]): {
   provider?: ProviderDefinition
   profile?: ProviderDefinition['protocolProfiles'][number]
 } {
@@ -396,7 +399,7 @@ export function buildAccountSavePayload(input: {
     status: input.form.status,
     superPriorityEnabled: input.form.privilege === 'super_priority',
     fallbackEnabled: input.form.privilege === 'fallback',
-    supportedModels: normalizeSupportedModels(input.form.supportedModels),
+    supportedModels: normalizeSupportedModelInputs(input.form.supportedModels),
     ...(input.form.healthCheckModel.trim() ? { healthCheckModel: input.form.healthCheckModel.trim() } : {}),
     ...(input.form.healthCheckEndpointMode ? { healthCheckEndpointMode: input.form.healthCheckEndpointMode } : {}),
     temporaryUnavailableContinuousProbeEnabled: input.form.temporaryUnavailableContinuousProbeEnabled,
@@ -483,7 +486,7 @@ export function buildOAuthCreateCommonPayload(input: {
     status: input.form.status,
     superPriorityEnabled: input.form.privilege === 'super_priority',
     fallbackEnabled: input.form.privilege === 'fallback',
-    supportedModels: normalizeSupportedModels(input.form.supportedModels),
+    supportedModels: normalizeSupportedModelInputs(input.form.supportedModels),
     ...(input.form.healthCheckModel.trim() ? { healthCheckModel: input.form.healthCheckModel.trim() } : {}),
     ...(input.form.healthCheckEndpointMode ? { healthCheckEndpointMode: input.form.healthCheckEndpointMode } : {}),
     temporaryUnavailableContinuousProbeEnabled: input.form.temporaryUnavailableContinuousProbeEnabled,
@@ -574,18 +577,6 @@ function normalizeAccountTags(value: AccountFormModel['tags']): string[] {
   return output
 }
 
-function normalizeSupportedModels(value: AccountFormModel['supportedModels']): string[] {
-  const output: string[] = []
-  const seen = new Set<string>()
-  for (const item of value ?? []) {
-    const model = item.trim()
-    if (!model || seen.has(model)) continue
-    seen.add(model)
-    output.push(model)
-  }
-  return output
-}
-
 function validateAccountTags(value: AccountFormModel['tags']): string | undefined {
   const normalized = normalizeAccountTags(value)
   if (normalized.length > 24) return '单个账户最多配置 24 个标签'
@@ -593,150 +584,48 @@ function validateAccountTags(value: AccountFormModel['tags']): string | undefine
   return undefined
 }
 
-function normalizeAccountModelMappings(value: AccountFormModel['modelMappings']): AccountFormModel['modelMappings'] {
-  const output: AccountFormModel['modelMappings'] = []
-  const seenSources = new Set<string>()
-  for (const item of value ?? []) {
-    const sourceModel = item.sourceModel.trim()
-    const upstreamModel = item.upstreamModel.trim()
-    const sourceEndpointFamily = item.sourceEndpointFamily
-    const upstreamEndpointFamily = item.upstreamEndpointFamily
-    const sourceKey = `${sourceEndpointFamily}\n${sourceModel}`
-    if (!sourceModel || !upstreamModel || (sourceModel === upstreamModel && sourceEndpointFamily === upstreamEndpointFamily) || seenSources.has(sourceKey)) {
-      continue
-    }
-    seenSources.add(sourceKey)
-    output.push({
-      sourceModel,
-      sourceEndpointFamily,
-      upstreamModel,
-      upstreamEndpointFamily,
-      enabled: item.enabled !== false
-    })
-  }
-  return output
-}
-
-// source 跨供应商候选池 / 上游候选池未就绪的保存拦截文案（跨协议退役契约：
-// 删除空池放行；文案携带「映射」关键词，创建向导校验失败回跳第 3 步）。
-export const ACCOUNT_MODEL_MAPPING_SOURCE_POOL_UNREADY_MESSAGE = '模型映射的客户端模型目录尚未加载完成或加载失败，请重试保存；若持续失败请关闭弹窗刷新页面'
-export const ACCOUNT_MODEL_MAPPING_UPSTREAM_POOL_UNREADY_MESSAGE = '模型映射的上游模型目录尚未加载完成或加载失败，请重试保存；若持续失败请关闭弹窗刷新页面'
 
 export function validateAccountModelMappings(
   value: AccountFormModel['modelMappings'],
-  supportedModels: string[],
+  supportedModels: AccountSupportedModelInput[],
   supportedEndpointModes: AccountFormModel['supportedEndpointModes'],
   providerProfile?: AccountModelMappingProviderProfile,
   options: {
-    /** 映射客户端模型候选：跨供应商全量目录。 */
-    mappingSourceModelOptions?: ModelMappingProtocolOption[]
-    /** source 候选池就绪标志：false = 未就绪/加载失败，非基线行阻止保存。 */
-    mappingSourceModelOptionsReady?: boolean
-    mappingUpstreamModelOptions?: ModelMappingProtocolOption[]
-    /** 上游候选就绪标志：false = 未就绪/加载失败，非基线行阻止保存。 */
-    mappingUpstreamModelOptionsReady?: boolean
-    /** 编辑保存基线中的存量映射：行键与上游都未变的原样行放行，仅「基线中不存在或已变更」的行做候选窗口与支持模型校验（R6）。 */
-    baselineMappings?: AccountFormModel['modelMappings']
     /** 账户能力域：五域映射不做声明集目标族能力校验（结构校验保留）。 */
     capabilityDomain?: AccountCapabilityDomain
   } = {}
 ): string | undefined {
   const seenSources = new Set<string>()
-  const supportedModelSet = new Set(supportedModels.map((model) => model.trim()).filter(Boolean))
-  // 存量基线放行（R6）：加载基线里未变化的行不再拿当前候选窗口当完整事实拒绝，
-  // 只有新增/变更行按候选窗口与支持模型集合校验；新增域外模型仍走完整校验被拒。
-  const baselineRowsByKey = new Map<string, AccountFormModel['modelMappings'][number]>()
-  for (const baselineItem of options.baselineMappings ?? []) {
-    const baselineSourceModel = baselineItem.sourceModel.trim()
-    if (!baselineSourceModel) continue
-    baselineRowsByKey.set(`${baselineItem.sourceEndpointFamily}\n${baselineSourceModel}`, baselineItem)
-  }
+  const normalizedSupportedModels = normalizeSupportedModelInputs(supportedModels)
+  const supportedNames = new Set(normalizedSupportedModels.map((item) => item.model))
   for (const item of value ?? []) {
     const sourceModel = item.sourceModel.trim()
-    const upstreamModel = item.upstreamModel.trim()
-    const sourceEndpointFamily = item.sourceEndpointFamily
-    const upstreamEndpointFamily = item.upstreamEndpointFamily
-    if (!sourceModel && !upstreamModel) {
+    const targetSupportedModel = item.targetSupportedModel.trim()
+    if (!sourceModel && !targetSupportedModel) {
       continue
     }
-    if (!sourceModel || !upstreamModel) {
-      return '模型映射需要同时选择下游模型和上游模型'
+    const rowValidation = validateAccountModelMappingRow({ ...item, sourceModel, targetSupportedModel })
+    if (rowValidation) return rowValidation
+    // 目录只是建议：左侧允许目录外名字；右侧必须引用本账户最终支持项名字
+    // （含同次 payload 尚未落库的项，§11.6）。
+    if (!supportedNames.has(targetSupportedModel)) {
+      return `模型映射的上游支持项必须从账户支持模型中选择：${targetSupportedModel}`
     }
+    const overlapValidation = accountModelMappingOverlapsSupportItems(item, normalizedSupportedModels)
+    if (overlapValidation) return overlapValidation
     const protocolValidation = accountModelMappingProtocolValidationMessage({
-      sourceEndpointFamily,
-      upstreamEndpointFamily,
+      sourceEndpointFamily: item.sourceEndpointFamily,
+      upstreamEndpointFamily: item.targetEndpointFamily,
       enabled: item.enabled,
       context: { providerProfile, supportedEndpointModes, capabilityDomain: options.capabilityDomain }
     })
     if (protocolValidation) return protocolValidation
-    if (sourceModel === upstreamModel && sourceEndpointFamily === upstreamEndpointFamily) {
-      return '模型映射的下游模型和上游模型不能完全相同'
-    }
-    if (!isPristineBaselineMappingRow(item, baselineRowsByKey)) {
-      // 候选池就绪门（跨协议退役契约：删除空池放行）：池未就绪/加载失败时阻止
-      // 保存并给出中文加载错误，不静默沿用空目录放行。
-      if (options.mappingSourceModelOptionsReady === false) {
-        return ACCOUNT_MODEL_MAPPING_SOURCE_POOL_UNREADY_MESSAGE
-      }
-      if (options.mappingUpstreamModelOptionsReady === false) {
-        return ACCOUNT_MODEL_MAPPING_UPSTREAM_POOL_UNREADY_MESSAGE
-      }
-      const sourceModelOptions = options.mappingSourceModelOptions ?? []
-      // source 必须在协议过滤后的候选池内：先验证存在，再验证声明协议与所选
-      // 协议等价 pair 一致（跨供应商 source 的协议不符在此拒绝）。
-      if (!modelExistsInOptions(sourceModel, sourceModelOptions)) {
-        return `模型映射客户端模型 ${sourceModel} 不在可选模型目录中`
-      }
-      if (!modelOptionSupportsProtocol(sourceModel, sourceEndpointFamily, sourceModelOptions)) {
-        return `模型映射客户端模型 ${sourceModel} 不支持 ${accountModelMappingEndpointFamilyText(sourceEndpointFamily)} 协议，请先选择协议一致的模型`
-      }
-      if (!modelOptionSupportsProtocol(upstreamModel, upstreamEndpointFamily, options.mappingUpstreamModelOptions)) {
-        return `模型映射上游模型 ${upstreamModel} 不支持 ${accountModelMappingEndpointFamilyText(upstreamEndpointFamily)} 协议，请先选择协议支持的模型`
-      }
-      if (!supportedModelSet.has(upstreamModel)) {
-        return `模型映射的上游模型必须从支持模型中选择：${upstreamModel}`
-      }
-    }
-    const sourceKey = `${sourceEndpointFamily}\n${sourceModel}`
+    const sourceKey = `${item.sourceEndpointFamily}\n${item.sourceMatchMode}\n${sourceModel}`
     if (seenSources.has(sourceKey)) {
-      return `下游模型 ${sourceModel} / ${accountModelMappingEndpointFamilyText(sourceEndpointFamily)} 已重复配置映射`
+      return `下游模型 ${sourceModel} / ${accountModelMappingEndpointFamilyText(item.sourceEndpointFamily)} 已重复配置映射`
     }
     seenSources.add(sourceKey)
   }
   return undefined
 }
 
-/**
- * 行与编辑基线一致的判定（R6）：行键（下游端点族+下游模型）在基线中存在且上游
- * 模型、上游端点族也未变，才视为「基线原样行」放行候选窗口校验；新增行、只换
- * 上游行与键变化行都不属于基线原样。
- */
-function isPristineBaselineMappingRow(
-  item: AccountFormModel['modelMappings'][number],
-  baselineRowsByKey: Map<string, AccountFormModel['modelMappings'][number]>
-): boolean {
-  const baseline = baselineRowsByKey.get(`${item.sourceEndpointFamily}\n${item.sourceModel.trim()}`)
-  if (!baseline) return false
-  return baseline.upstreamModel.trim() === item.upstreamModel.trim()
-    && baseline.upstreamEndpointFamily === item.upstreamEndpointFamily
-    && baseline.enabled === item.enabled
-}
-
-function modelOptionSupportsProtocol(
-  model: string,
-  endpointFamily: AccountFormModel['modelMappings'][number]['sourceEndpointFamily'] | AccountFormModel['modelMappings'][number]['upstreamEndpointFamily'],
-  options?: ModelMappingProtocolOption[]
-): boolean {
-  if (!options?.length) return true
-  const item = options.find((option) => option.value === model)
-  // 媒体族端点族码与目录协议 token 不同名（video_generation→video、
-  // tts→audio_speech），必须经协议换算后再对目录声明做包含判断。
-  const protocol = accountModelMappingEndpointFamilyProtocol(endpointFamily)
-  return Boolean(item?.supportedApiProtocols?.includes(protocol))
-}
-
-function modelExistsInOptions(model: string, options: ModelMappingProtocolOption[] | undefined): boolean {
-  // 空池不再放行：就绪但为空的目录意味着候选确无该模型，按不存在拒绝；
-  // 「未就绪」场景由 mappingSourceModelOptionsReady 门在前一步拦截。
-  return Boolean(options?.some((option) => option.value === model))
-}

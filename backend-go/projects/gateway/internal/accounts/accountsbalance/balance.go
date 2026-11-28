@@ -532,9 +532,8 @@ type ModelCatalogRefresher interface {
 // ModelCatalogDiscoveryInput carries the prepared draft account plus the
 // discovery context to the port.
 type ModelCatalogDiscoveryInput struct {
-	OwnerSystemAccountID string
-	ProviderCode         string
-	ProviderProfileID    string
+	ProviderCode      string
+	ProviderProfileID string
 	// ProtocolCode is the provider protocol profile protocol the upstream
 	// models request rides (openai / anthropic / gemini path + header shape).
 	ProtocolCode     string

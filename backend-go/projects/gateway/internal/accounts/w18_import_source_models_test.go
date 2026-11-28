@@ -22,15 +22,14 @@ func w18OpenAIFact(model string) AccountModelCatalogFact {
 	}
 }
 
-// TestW18ChannelModelsBlockedByCatalog 场景 a：channel 携带 models（含空格与
-// 重复项）且模型不在目录 → 预览项 failed，message 同时含共享拦截文案与导入链
-// 引导后缀，CanImport=false；ExecuteImport 不创建任何账户。
-func TestW18ChannelModelsBlockedByCatalog(t *testing.T) {
+// TestW18ChannelModelsOutsideCatalogPassWithoutGate 场景 a（v27）：目录门已
+// 退役，channel 携带 models（含空格、半角/全角逗号与重复项）且模型不在目录
+// 时预览与执行照常通过；字符串 models 的解析去重保序由落库断言承载（数组
+// models 分支的保序细节另见场景 b）。
+func TestW18ChannelModelsOutsideCatalogPassWithoutGate(t *testing.T) {
 	env := newTestEnv(t)
 	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	// 目录断言已切 models 表身份解析（fake 端口退役）：拦截臂改用夹具 models
-	// 种子外的模型名（gpt-w18-x 不在 seedFixtureModels）。
 
 	document := []any{
 		map[string]any{"id": float64(1), "type": float64(1), "key": "sk-w18-blocked",
@@ -42,34 +41,44 @@ func TestW18ChannelModelsBlockedByCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("预览不应报错：%v", err)
 	}
-	// models 形态合法（string）时豁免 ignoredFields 计数：来源记录仍被接受，
-	// 拦截发生在计划层的目录断言。
+	// models 形态合法（string）时豁免 ignoredFields 计数：来源记录仍被接受。
 	if result.Source.Records != 1 || result.Source.Accepted != 1 || result.Source.IgnoredFields != 0 {
 		t.Fatalf("来源摘要不一致：%+v", result.Source)
 	}
-	if len(result.Accounts) != 1 || result.Accounts[0].Action != importActionFailed {
-		t.Fatalf("账户项应为 failed：%+v", result.Accounts)
+	if len(result.Accounts) != 1 || result.Accounts[0].Action != importActionCreate || len(result.Accounts[0].Messages) != 0 {
+		t.Fatalf("目录门退役后预览应通过：%+v", result.Accounts)
 	}
-	joined := strings.Join(result.Accounts[0].Messages, "|")
-	// 去重后逐字对照共享断言文案（joinMappingModelSample 样本拼接）。
-	if !strings.Contains(joined, "账户支持模型不在供应商模型目录中：gpt-w18-a、gpt-w18-x") {
-		t.Fatalf("缺少目录拦截文案：%s", joined)
-	}
-	if !strings.Contains(joined, "请先在模型目录创建这些模型并配置价格后再导入") {
-		t.Fatalf("缺少导入链引导后缀：%s", joined)
-	}
-	if result.CanImport {
-		t.Fatalf("存在失败项时不能允许导入：%+v", result.Summary)
+	if !result.CanImport {
+		t.Fatalf("预览应允许导入：%+v", result.Summary)
 	}
 	executed, err := env.store.ExecuteImport(context.Background(), document, importSourceNewAPI, ImportOptions{}, scope)
 	if err != nil {
-		t.Fatalf("执行不应报错：%v", err)
+		t.Fatalf("执行错误：%v", err)
 	}
-	if executed.Imported {
-		t.Fatalf("CanImport=false 时不得执行导入：%+v", executed.Summary)
+	if !executed.Imported || executed.Summary.Accounts.Create != 1 || executed.Accounts[0].AccountID == nil {
+		t.Fatalf("执行应创建账户：%+v 执行汇总：%+v", executed.Accounts, executed.Summary)
 	}
-	if count := env.count(t, `SELECT COUNT(*) FROM accounts`); count != 0 {
-		t.Fatalf("不应创建任何账户：%d", count)
+	accountID := *executed.Accounts[0].AccountID
+	// 字符串 models 分支：半角/全角逗号切分 + 去重保序落库。
+	rows, err := env.db.Query(`SELECT upstream_model FROM account_supported_models WHERE account_id = $1 ORDER BY ctid`, accountID)
+	if err != nil {
+		t.Fatalf("读取 supported_models 失败：%v", err)
+	}
+	defer rows.Close()
+	stored := []string{}
+	for rows.Next() {
+		var model string
+		if err := rows.Scan(&model); err != nil {
+			t.Fatalf("扫描 supported_models 失败：%v", err)
+		}
+		stored = append(stored, model)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("遍历 supported_models 失败：%v", err)
+	}
+	want := []string{"gpt-w18-a", "gpt-w18-x"}
+	if len(stored) != len(want) || stored[0] != want[0] || stored[1] != want[1] {
+		t.Fatalf("字符串 models 解析应去重保序 %v：%v", want, stored)
 	}
 }
 
@@ -106,9 +115,9 @@ func TestW18ChannelModelsPersistDedupOrder(t *testing.T) {
 		t.Fatalf("缺少创建的账户 id：%+v", executed.Accounts[0])
 	}
 	accountID := *executed.Accounts[0].AccountID
-	// 落库顺序即写入顺序（replaceAccountSupportedModels 按映射列表逐条插入），
-	// 按 rowid 读取验证首次出现顺序与去重。
-	rows, err := env.db.Query(`SELECT models.upstream_model FROM account_supported_models INNER JOIN models ON models.id = account_supported_models.model_id WHERE account_supported_models.account_id = $1 ORDER BY account_supported_models.ctid`, accountID) // PG 无 rowid，ctid 同为物理写入序
+	// 落库顺序即写入顺序（replaceAccountSupportedModels 按映射列表逐条 upsert），
+	// 按 ctid 读取验证首次出现顺序与去重（v27：支持项自带 upstream_model 名字）。
+	rows, err := env.db.Query(`SELECT upstream_model FROM account_supported_models WHERE account_id = $1 ORDER BY ctid`, accountID) // PG 无 rowid，ctid 同为物理写入序
 	if err != nil {
 		t.Fatalf("读取 supported_models 失败：%v", err)
 	}
@@ -170,11 +179,15 @@ func TestW18Sub2APIModelFieldsPersist(t *testing.T) {
 	}
 	accountID := *executed.Accounts[0].AccountID
 	if count := env.count(t, `SELECT COUNT(*) FROM account_supported_models
-		WHERE account_id = ? AND model_id IN (SELECT id FROM models WHERE upstream_model IN ('gpt-w18-pass','gpt-4o-mini'))`, accountID); count != 2 {
+		WHERE account_id = ? AND upstream_model IN ('gpt-w18-pass','gpt-4o-mini')`, accountID); count != 2 {
 		t.Fatalf("supportedModels 应逐条落库：%d", count)
 	}
+	// v27：检查模型是支持项引用。
 	var healthModel, healthMode string
-	if err := env.db.QueryRow(`SELECT health_check_model, health_check_endpoint_mode FROM accounts WHERE id = $1`, accountID).
+	if err := env.db.QueryRow(`SELECT check_model.upstream_model, accounts.health_check_endpoint_mode FROM accounts
+		LEFT JOIN account_supported_models check_model
+			ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
+		WHERE accounts.id = $1`, accountID).
 		Scan(&healthModel, &healthMode); err != nil {
 		t.Fatalf("账户未落库：%v", err)
 	}
@@ -187,10 +200,10 @@ func TestW18Sub2APIModelFieldsPersist(t *testing.T) {
 	}
 }
 
-// TestW18Sub2APIModelFieldsBlockedAndGuidanceScope 场景 c（目录外臂）+ 后缀
-// 作用域：目录外 supportedModels 的 message 带引导后缀；healthCheckModel 不属
-// 于 supportedModels 的既有校验不加后缀。
-func TestW18Sub2APIModelFieldsBlockedAndGuidanceScope(t *testing.T) {
+// TestW18Sub2APISupportFieldsValidationScope 场景 c（v27）：目录门退役后，
+// 目录外 supportedModels 照常创建；healthCheckModel 不属于 supportedModels
+// 的成员校验仍拦截，且不附带目录引导后缀（后缀文案已随门禁一并退役）。
+func TestW18Sub2APISupportFieldsValidationScope(t *testing.T) {
 	env := newTestEnv(t)
 	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -212,14 +225,13 @@ func TestW18Sub2APIModelFieldsBlockedAndGuidanceScope(t *testing.T) {
 	if len(result.Accounts) != 2 {
 		t.Fatalf("应产出两个账户项：%+v", result.Accounts)
 	}
-	blocked := strings.Join(result.Accounts[0].Messages, "|")
-	if !strings.Contains(blocked, "账户支持模型不在供应商模型目录中：gpt-w18-missing") ||
-		!strings.Contains(blocked, "请先在模型目录创建这些模型并配置价格后再导入") {
-		t.Fatalf("目录外支持模型应带拦截文案与引导后缀：%s", blocked)
+	passed := result.Accounts[0]
+	if passed.Action != importActionCreate || len(passed.Messages) != 0 {
+		t.Fatalf("目录门退役后目录外支持模型应照常创建：%+v", passed)
 	}
 	health := strings.Join(result.Accounts[1].Messages, "|")
-	if !strings.Contains(health, "账户 healthCheckModel 必须属于 supportedModels") {
-		t.Fatalf("缺少健康模型校验文案：%s", health)
+	if !strings.Contains(health, "healthCheckModel 必须是 supportedModels 中 match_mode=exact 的支持项") {
+		t.Fatalf("缺少健康模型成员校验文案：%s", health)
 	}
 	if strings.Contains(health, "请先在模型目录创建这些模型并配置价格后再导入") {
 		t.Fatalf("非目录断言校验不应带引导后缀：%s", health)

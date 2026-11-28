@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url'
 
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
 import { buildAccountSavePayload, buildAccountUpdatePayload } from '../../views/accounts/accountSavePayload'
+import { testProviderDefinitions } from '../../views/accounts/__testkit__/providerFixtures'
 
-const form = defaultAccountForm('gpt', 'api_key')
+const providers = testProviderDefinitions()
+const form = defaultAccountForm('gpt', 'api_key', providers)
 assert.equal(form.temporaryUnavailableContinuousProbeEnabled, true, '新账户持续恢复探活必须默认开启')
 assert.equal(form.privilege, 'normal', '新账户特权必须默认正常')
 assert.equal(form.status, 'pending_test', '新账户状态必须默认待检查，由后台激活检查成功后再转为正常')
@@ -14,7 +16,7 @@ form.groupId = 'grp-test'
 form.apiKey = 'sk-test'
 form.apiKeys = ['sk-test']
 form.baseUrl = 'https://api.openai.com/v1'
-form.supportedModels = ['gpt-5.4-mini']
+form.supportedModels = [{ model: 'gpt-5.4-mini', matchMode: 'exact' }]
 form.healthCheckModel = 'gpt-5.4-mini'
 form.temporaryUnavailableContinuousProbeEnabled = false
 form.privilege = 'super_priority'

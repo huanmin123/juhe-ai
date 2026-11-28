@@ -681,16 +681,17 @@ func (s *DeletedAccountStore) revokeAuthorizationInstancePostgres(ctx context.Co
         last_source_changed_at = $1,
         updated_at = $1
     WHERE id = $3
-      AND status <> 'returned'
 	`, deletedAt, actor, authorizationID)
 	return err
 }
 
 // revokeAccountAuthorizationsPostgres 照 revokeAccountAuthorizationsForDeletedResourceAsync。
+// 'returned' 排除谓词已随 revision 33 归还退役收敛（该状态不再写入，存量由
+// 迁移归并为 paused）。
 func revokeAccountAuthorizationsPostgres(ctx context.Context, tx *sql.Tx, accountID, actor, deletedAt string) error {
 	rows, err := tx.QueryContext(ctx, `
     SELECT id FROM juhe_business.resource_authorizations
-    WHERE resource_type = 'account' AND resource_id = $1 AND status <> 'returned'
+    WHERE resource_type = 'account' AND resource_id = $1
 	`, accountID)
 	if err != nil {
 		return err
@@ -730,7 +731,7 @@ func revokeAccountAuthorizationsPostgres(ctx context.Context, tx *sql.Tx, accoun
         updated_at = $1
     WHERE resource_type = 'account'
       AND resource_id = $3
-      AND status NOT IN ('revoked', 'returned')
+      AND status <> 'revoked'
 	`, deletedAt, actor, accountID); err != nil {
 		return err
 	}
@@ -761,7 +762,6 @@ func revokeAccountAuthorizationsPostgres(ctx context.Context, tx *sql.Tx, accoun
         last_source_changed_at = $2,
         updated_at = $2
     WHERE id = ANY($1::text[])
-      AND status <> 'returned'
 	`, authorizationIDs, deletedAt, actor)
 	return err
 }

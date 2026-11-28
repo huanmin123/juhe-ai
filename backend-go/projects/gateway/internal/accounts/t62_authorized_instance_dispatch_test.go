@@ -20,7 +20,9 @@ import (
 func t62InstanceSeed(t *testing.T, env *testEnv, withBinding bool) (accountID, groupA, groupB string) {
 	t.Helper()
 	env.seedAccount(t, "acc-t62-inst", "user-2", "T62授权实例", "active")
-	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-1' WHERE id = 'acc-t62-inst'`)
+	// v27 守卫触发器：实例检查模型引用必须为 NULL（夹具无外键，种子引用清空）。
+	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-1',
+		health_check_supported_model_id = NULL WHERE id = 'acc-t62-inst'`)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
 		VALUES ('grp-t62-a', 'user-2', 'T62组A', 1, 'personal', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
@@ -109,7 +111,9 @@ func TestT62ListSortMatchesDisplayPerAccessForm(t *testing.T) {
 	// 授权实例：accounts.priority=0（初始值），调度编辑在绑定 local_priority=3
 	// （authorized-dispatch 形态，展示与派发均为 3）。
 	env.seedAccount(t, "acc-t62-inst", "user-2", "实例p3", "active")
-	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-1' WHERE id = 'acc-t62-inst'`)
+	// v27 守卫触发器：实例检查模型引用必须为 NULL（夹具无外键，种子引用清空）。
+	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-1',
+		health_check_supported_model_id = NULL WHERE id = 'acc-t62-inst'`)
 	// 列表状态守卫要求授权行存在且 active，否则实例行被过滤。
 	env.exec(t, `INSERT INTO resource_authorizations (id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, status, created_by, created_at, updated_at)
 		VALUES ('authz-1', 'account', 'acc-t62-src', 'owner-1', 'user-2', 'active', 'owner-1', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)

@@ -26,7 +26,12 @@ form.tags = ['生产', ' 生产 ', '回归']
 form.enabled.proxyProfileId = true
 form.proxyProfileId = undefined
 form.enabled.supportedModels = true
-form.supportedModels = ['gpt-5.5', 'gpt-5.4', 'gpt-5.5']
+form.supportedModels = [
+  { model: 'gpt-5.5', matchMode: 'exact' },
+  { model: 'gpt-5.4', matchMode: 'exact' },
+  { model: 'gpt-5.5', matchMode: 'exact' },
+  { model: 'gpt-5.*', matchMode: 'prefix' }
+]
 form.enabled.healthCheckModel = true
 form.healthCheckModel = 'gpt-5.4'
 form.enabled.serviceTierOverride = true
@@ -42,8 +47,15 @@ assert.deepEqual(result.payload?.updates.tags, { enabled: true, value: ['生产'
 assert.deepEqual(result.payload?.updates.proxyProfileId, { enabled: true, value: null }, '清空代理必须和未勾选区分')
 assert.deepEqual(
   result.payload?.updates.supportedModels,
-  { enabled: true, value: ['gpt-5.5', 'gpt-5.4'] },
-  '支持模型应去重后直接覆盖'
+  {
+    enabled: true,
+    value: [
+      { model: 'gpt-5.5', matchMode: 'exact' },
+      { model: 'gpt-5.4', matchMode: 'exact' },
+      { model: 'gpt-5.*', matchMode: 'prefix' }
+    ]
+  },
+  '支持项应按对象数组去重后直接覆盖（含通配模式）'
 )
 assert.deepEqual(result.payload?.updates.healthCheckModel, { enabled: true, value: 'gpt-5.4' }, '检查模型应单独提交')
 assert.deepEqual(result.payload?.updates.serviceTierOverride, { enabled: true, value: '' }, '空 GPT 覆盖表示明确清除')
@@ -74,12 +86,12 @@ assert.equal(
 
 const invalidHealthForm = createAccountBatchEditForm()
 invalidHealthForm.enabled.supportedModels = true
-invalidHealthForm.supportedModels = ['gpt-5.5']
+invalidHealthForm.supportedModels = [{ model: 'gpt-5.5', matchMode: 'exact' }]
 invalidHealthForm.enabled.healthCheckModel = true
 invalidHealthForm.healthCheckModel = 'gpt-5.4'
 assert.equal(
   buildAccountBatchEditRequest(accounts, invalidHealthForm).message,
-  '检查模型必须属于本次覆盖的支持模型',
+  '检查模型必须属于本次覆盖的精确支持模型',
   '支持模型与检查模型必须按最终快照校验'
 )
 
@@ -98,9 +110,10 @@ const conflictingMappingForm = createAccountBatchEditForm()
 conflictingMappingForm.enabled.modelMappings = true
 conflictingMappingForm.modelMappings = [{
   sourceModel: 'gpt-source',
+  sourceMatchMode: 'exact',
   sourceEndpointFamily: 'chat_completions',
-  upstreamModel: 'gpt-5.5',
-  upstreamEndpointFamily: 'chat_completions',
+  targetSupportedModel: 'gpt-5.5',
+  targetEndpointFamily: 'chat_completions',
   enabled: true
 }]
 assert.match(
@@ -112,14 +125,8 @@ assert.match(
 const disabledConflictingMappingForm = createAccountBatchEditForm()
 disabledConflictingMappingForm.enabled.modelMappings = true
 disabledConflictingMappingForm.modelMappings = conflictingMappingForm.modelMappings.map((mapping) => ({ ...mapping, enabled: false }))
-const disabledMappingReadyPools = {
-  mappingSourceModelOptions: [{ value: 'gpt-source', supportedApiProtocols: ['chat_completions'] as const }],
-  mappingSourceModelOptionsReady: true,
-  mappingUpstreamModelOptions: [{ value: 'gpt-5.5', supportedApiProtocols: ['chat_completions'] as const }],
-  mappingUpstreamModelOptionsReady: true
-}
 assert.ok(
-  buildAccountBatchEditRequest(differingEndpointModeAccounts, disabledConflictingMappingForm, disabledMappingReadyPools).payload,
+  buildAccountBatchEditRequest(differingEndpointModeAccounts, disabledConflictingMappingForm).payload,
   '停用映射应允许在目标族能力交集为空时原样提交'
 )
 
@@ -129,7 +136,7 @@ overwrittenEndpointModeForm.modelMappings = conflictingMappingForm.modelMappings
 overwrittenEndpointModeForm.enabled.supportedEndpointModes = true
 overwrittenEndpointModeForm.supportedEndpointModes = ['chat_json']
 assert.ok(
-  buildAccountBatchEditRequest(differingEndpointModeAccounts, overwrittenEndpointModeForm, disabledMappingReadyPools).payload,
+  buildAccountBatchEditRequest(differingEndpointModeAccounts, overwrittenEndpointModeForm).payload,
   '显式覆盖接口能力时，批量映射必须使用表单中的目标能力校验'
 )
 
@@ -137,9 +144,10 @@ const structurallyInvalidDisabledMappingForm = createAccountBatchEditForm()
 structurallyInvalidDisabledMappingForm.enabled.modelMappings = true
 structurallyInvalidDisabledMappingForm.modelMappings = [{
   sourceModel: 'gpt-source',
+  sourceMatchMode: 'exact',
   sourceEndpointFamily: 'chat_completions',
-  upstreamModel: 'gpt-5.5',
-  upstreamEndpointFamily: 'responses',
+  targetSupportedModel: 'gpt-5.5',
+  targetEndpointFamily: 'responses',
   enabled: false
 }]
 assert.match(
@@ -148,92 +156,62 @@ assert.match(
   '停用映射只豁免目标能力冲突，不能豁免协议结构冲突（跨协议退役后一律拒绝）'
 )
 
-// ---- 批量单下拉 + 跨供应商 source（批次 E 契约）----
+// ---- 批量映射：目录仅建议，目标引用账户支持项（P5 根治理）----
 
-const crossProviderSourceOptions = [
-  { value: 'gpt-source', supportedApiProtocols: ['chat_completions'] as const },
-  { value: 'claude-messages', supportedApiProtocols: ['messages'] as const }
-]
-const crossProviderUpstreamOptions = [{ value: 'gpt-5.5', supportedApiProtocols: ['chat_completions'] as const }]
-
-// 跨供应商 source 协议不符被拒：Messages-only 目录模型不能作为 Chat 映射的客户端模型。
-const protocolMismatchSourceForm = createAccountBatchEditForm()
-protocolMismatchSourceForm.enabled.modelMappings = true
-protocolMismatchSourceForm.modelMappings = [{
-  sourceModel: 'claude-messages',
+// 客户端模型可输入目录外名字：目录缺该模型不再阻止保存（目录不是门禁）。
+const outOfCatalogSourceForm = createAccountBatchEditForm()
+outOfCatalogSourceForm.enabled.modelMappings = true
+outOfCatalogSourceForm.modelMappings = [{
+  sourceModel: 'out-of-catalog-client',
+  sourceMatchMode: 'exact',
   sourceEndpointFamily: 'chat_completions',
-  upstreamModel: 'gpt-5.5',
-  upstreamEndpointFamily: 'chat_completions',
+  targetSupportedModel: 'gpt-5.5',
+  targetEndpointFamily: 'chat_completions',
   enabled: true
 }]
-assert.match(
-  buildAccountBatchEditRequest(accounts, protocolMismatchSourceForm, {
-    mappingSourceModelOptions: crossProviderSourceOptions,
-    mappingSourceModelOptionsReady: true,
-    mappingUpstreamModelOptions: crossProviderUpstreamOptions,
-    mappingUpstreamModelOptionsReady: true,
-    providerProfile: { protocolCode: 'openai', protocolVersion: 'v1' }
-  }).message ?? '',
-  /模型映射客户端模型 claude-messages 不支持 Chat Completions 协议/,
-  '批量映射的跨供应商 source 声明协议与所选协议不一致时必须拒绝'
-)
-
-// 跨供应商同协议 source 正常通过（source 池跨供应商、上游限账户支持模型）。
-const crossProviderSourceForm = createAccountBatchEditForm()
-crossProviderSourceForm.enabled.modelMappings = true
-crossProviderSourceForm.modelMappings = [{
-  sourceModel: 'gpt-source',
-  sourceEndpointFamily: 'chat_completions',
-  upstreamModel: 'gpt-5.5',
-  upstreamEndpointFamily: 'chat_completions',
-  enabled: true
-}]
-const crossProviderResult = buildAccountBatchEditRequest(accounts, crossProviderSourceForm, {
-  mappingSourceModelOptions: crossProviderSourceOptions,
-  mappingSourceModelOptionsReady: true,
-  mappingUpstreamModelOptions: crossProviderUpstreamOptions,
-  mappingUpstreamModelOptionsReady: true,
+const outOfCatalogResult = buildAccountBatchEditRequest(accounts, outOfCatalogSourceForm, {
   providerProfile: { protocolCode: 'openai', protocolVersion: 'v1' }
 })
-assert.ok(crossProviderResult.payload, `跨供应商同协议 source 必须可保存：${crossProviderResult.message}`)
+assert.ok(outOfCatalogResult.payload, `目录外客户端模型必须可保存：${outOfCatalogResult.message}`)
+
+// 通配客户端源 → 通配支持项目标：前缀替换矩阵可提交。
+const wildcardMappingForm = createAccountBatchEditForm()
+wildcardMappingForm.enabled.modelMappings = true
+wildcardMappingForm.modelMappings = [{
+  sourceModel: 'claude-*',
+  sourceMatchMode: 'prefix',
+  sourceEndpointFamily: 'chat_completions',
+  targetSupportedModel: 'gpt-5.*',
+  targetEndpointFamily: 'chat_completions',
+  enabled: true
+}]
+const wildcardResult = buildAccountBatchEditRequest(accounts, wildcardMappingForm, {
+  providerProfile: { protocolCode: 'openai', protocolVersion: 'v1' }
+})
+assert.ok(wildcardResult.payload, `通配源→通配目标必须可保存：${wildcardResult.message}`)
 assert.deepEqual(
-  crossProviderResult.payload?.updates.modelMappings?.value,
-  [{ ...crossProviderSourceForm.modelMappings[0] }],
-  '批量映射覆盖载荷必须按单协议映射行提交'
+  wildcardResult.payload?.updates.modelMappings?.value,
+  [{ ...wildcardMappingForm.modelMappings[0] }],
+  '批量映射覆盖载荷必须按对象数组提交，携带 sourceMatchMode/targetSupportedModel'
 )
 
-// 池未就绪阻止保存：source 跨供应商池 / 上游候选未就绪时给中文加载错误，不空池放行。
-const unreadyPoolForm = createAccountBatchEditForm()
-unreadyPoolForm.enabled.modelMappings = true
-unreadyPoolForm.modelMappings = conflictingMappingForm.modelMappings.map((mapping) => ({ ...mapping }))
+// 目标必须引用本账户支持项名字：目录外目标（不在支持项集合）拒绝。
+const missingTargetForm = createAccountBatchEditForm()
+missingTargetForm.enabled.modelMappings = true
+missingTargetForm.modelMappings = [{
+  sourceModel: 'gpt-source',
+  sourceMatchMode: 'exact',
+  sourceEndpointFamily: 'chat_completions',
+  targetSupportedModel: 'not-a-support-item',
+  targetEndpointFamily: 'chat_completions',
+  enabled: true
+}]
 assert.match(
-  buildAccountBatchEditRequest(accounts, unreadyPoolForm, {
-    mappingSourceModelOptionsReady: false
-  }).message ?? '',
-  /模型映射的客户端模型目录尚未加载完成/,
-  'source 跨供应商候选池未就绪时批量保存必须被阻止'
-)
-assert.match(
-  buildAccountBatchEditRequest(accounts, unreadyPoolForm, {
-    mappingSourceModelOptions: crossProviderSourceOptions,
-    mappingSourceModelOptionsReady: true,
-    mappingUpstreamModelOptionsReady: false
-  }).message ?? '',
-  /模型映射的上游模型目录尚未加载完成/,
-  '上游候选未就绪时批量保存必须被阻止'
-)
-
-// 基线外无候选池放行语义删除：就绪但为空的 source 池按「目录无该模型」拒绝。
-assert.match(
-  buildAccountBatchEditRequest(accounts, unreadyPoolForm, {
-    mappingSourceModelOptions: [],
-    mappingSourceModelOptionsReady: true,
-    mappingUpstreamModelOptions: crossProviderUpstreamOptions,
-    mappingUpstreamModelOptionsReady: true,
+  buildAccountBatchEditRequest(accounts, missingTargetForm, {
     providerProfile: { protocolCode: 'openai', protocolVersion: 'v1' }
   }).message ?? '',
-  /模型映射客户端模型 gpt-source 不在可选模型目录中/,
-  '就绪但为空的 source 池不得沿用空池放行'
+  /模型映射的上游支持项必须从账户支持模型中选择/,
+  '映射目标必须属于所选账户的支持项'
 )
 
 const missingVersionAccounts = accounts.map((account) => ({ ...account, configRevision: undefined }))
@@ -300,8 +278,8 @@ for (const [source, expectedText] of [
   [accountScheduleSource, 'label="时间计划"'],
   [accountStrategySource, 'label="账号模型别名"'],
   [accountStrategySource, '新增别名'],
-  [accountStrategySource, 'placeholder="客户端模型"'],
-  [accountStrategySource, 'placeholder="上游模型"'],
+  [accountStrategySource, 'placeholder="客户端模型（可输入，末尾 * 通配）"'],
+  [accountStrategySource, 'placeholder="账户支持项"'],
   [accountGptOverridesSource, 'label="服务等级"'],
   [accountGptOverridesSource, 'label="思考级别"']
 ] as const) {
@@ -314,9 +292,9 @@ assert.doesNotMatch(modalSource, /placeholder="上游协议"/, '批量映射行�
 assert.match(modalSource, /handleMappingProtocolChange\(mapping\)/, '批量修改协议必须触发 source/target 同步写入')
 assert.match(modalSource, /accountModelMappingTargetForSource/, '批量协议派生必须复用协议等价选项表')
 assert.match(modalSource, /mappingSourceModelOptionsFor\(mapping\)/, '批量客户端模型必须复用单编辑来源模型策略（跨供应商池按协议过滤）')
-assert.match(modalSource, /mappingUpstreamModelOptionsFor\(mapping\)/, '批量上游模型必须按每行上游协议过滤')
+assert.match(modalSource, /:options="mappingTargetOptions"/, '批量上游支持项必须来自账户支持项投影（含未保存项）')
 assert.match(modalSource, /intersectAccountSupportedEndpointModes\(accountDetails\.value\)/, '批量协议选项必须使用全部账户能力交集')
-assert.match(modalSource, /mappingSourcePoolReady/, '批量保存必须维护跨供应商 source 池就绪标志')
+assert.doesNotMatch(modalSource, /mappingSourcePoolReady/, '批量 source 池只作输入建议，不得保留保存门禁就绪状态')
 assert.doesNotMatch(modalSource, /advancedDetail\(/, '批量编辑不得逐账户读取高级详情')
 const modalOpenWatchSource = modalSource.slice(
   modalSource.indexOf('watch(open,'),
@@ -361,9 +339,27 @@ assert.match(
   /ensureModelContext\(modelContextFieldsForEnabledForm\(\)\)[\s\S]*loadModelOptions\(token\)/,
   '批量编辑模型候选必须仅在用户展开模型下拉后加载'
 )
-const supportedModelSelectSource = modelsTabSource.match(/v-model:value="form\.supportedModels"[\s\S]*?\/>/)?.[0] ?? ''
-assert.match(supportedModelSelectSource, /:filter-option="false"/, '支持模型必须使用服务端搜索，不能只过滤首批 50 条')
+const supportedModelSelectSource = modelsTabSource.match(/<AccountSupportedModelsSelect[\s\S]*?\/>/)?.[0] ?? ''
+assert.match(supportedModelSelectSource, /v-model="form\.supportedModels"/, '支持项必须绑定对象数组表单模型')
 assert.match(supportedModelSelectSource, /@search="handleSupportedModelOptionsSearch"/, '支持模型输入搜索必须请求供应商模型目录')
+const supportedModelSelectComponentSource = readFileSync(
+  resolve(frontendRoot, 'src/views/accounts/AccountSupportedModelsSelect.vue'),
+  'utf8'
+)
+assert.match(supportedModelSelectComponentSource, /mode="tags"/, '支持项必须支持手填目录外名字与末尾星通配')
+assert.match(supportedModelSelectComponentSource, /:filter-option="false"/, '支持模型下拉必须使用服务端搜索，不能只过滤首批 50 条')
+assert.doesNotMatch(supportedModelSelectComponentSource, /#tagRender|supported-model-tag-mode/, '支持项标签统一走默认渲染，不追加模式文案或按模式区分颜色')
+assert.doesNotMatch(supportedModelSelectComponentSource, /精确|通配/, '通配只由名字末尾星号表达，标签不得追加模式文字')
+for (const [mappingFormSource, label] of [
+  [accountStrategySource, '账户编辑'],
+  [modalSource, '批量编辑']
+] as const) {
+  assert.match(mappingFormSource, /:dropdown-match-select-width="false"/, `${label}映射下拉必须放开宽度，避免模型名被窄列截断`)
+  assert.match(mappingFormSource, /minWidth: '320px'/, `${label}映射下拉必须给出最小展开宽度`)
+  assert.doesNotMatch(mappingFormSource, /精确目标|通配目标/, `${label}映射预览不得标注支持模式`)
+  assert.doesNotMatch(mappingFormSource, /（通配）|（精确）/, `${label}映射候选不得追加模式文案，通配由名字末尾星号表达`)
+  assert.doesNotMatch(mappingFormSource, /选择客户端模型与账户支持项后显示实际出站名/, `${label}映射预览不得渲染空状态占位文案`)
+}
 for (const [start, end, label] of [
   ['function handleMappingModelOptionsOpen', 'function handleMappingModelOptionsSearch', '映射下拉'],
   ['function scheduleModelOptionsSearch', 'function clearModelOptionsSearchTimer', '模型搜索'],
@@ -377,7 +373,7 @@ const saveSource = modalSource.slice(
   modalSource.indexOf('function close')
 )
 assert.match(saveSource, /const token = loadToken[\s\S]*await ensureModelContext[\s\S]*token !== loadToken \|\| !open\.value/, '保存等待模型上下文期间关闭或重开弹窗后不得继续提交旧表单')
-assert.match(saveSource, /await Promise\.all\(\[loadModelOptions\(token\), loadMappingSourcePool\(\)\]\)/, '覆盖模型别名保存前必须补拉跨供应商 source 池与当前供应商目录')
+assert.doesNotMatch(saveSource, /loadMappingSourcePool\(\)|loadModelOptions\(token\)/, '保存不得依赖目录建议池（目录不是门禁）')
 assert.match(formSource, /configRevision/, '批量编辑请求必须使用乐观版本')
 assert.match(accountsViewSource, /@edit="openBatchEdit"/, '账户列表批量工具栏应接入批量编辑入口')
 assert.match(accountsViewSource, /AccountBatchDisableConfirmModal/, '批量停用必须使用独立二次确认弹窗')
@@ -488,7 +484,11 @@ function accountFixture(
     protocolCode: 'openai',
     protocolVersion: 'v1',
     type: 'api_key',
-    supportedModels: ['gpt-5.5', 'gpt-5.4'],
+    supportedModels: [
+      { model: 'gpt-5.5', matchMode: 'exact' },
+      { model: 'gpt-5.4', matchMode: 'exact' },
+      { model: 'gpt-5.*', matchMode: 'prefix' }
+    ],
     modelMappings: [],
     supportedEndpointModes
   }

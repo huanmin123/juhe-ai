@@ -400,11 +400,20 @@ func (c *AuditCaptureContext) BindContext(context AuditGatewayContext) {
 	if context.PricingModel != "" {
 		c.gatewayContext.PricingModel = context.PricingModel
 	}
+	if context.PricingStatus != "" {
+		c.gatewayContext.PricingStatus = context.PricingStatus
+	}
+	if context.PricingStatusReason != "" {
+		c.gatewayContext.PricingStatusReason = context.PricingStatusReason
+	}
 	if context.ModelMappingApplied != nil {
 		c.gatewayContext.ModelMappingApplied = context.ModelMappingApplied
 	}
 	if context.ModelMappingSource != "" {
 		c.gatewayContext.ModelMappingSource = context.ModelMappingSource
+	}
+	if context.ModelMatchMode != "" {
+		c.gatewayContext.ModelMatchMode = context.ModelMatchMode
 	}
 	if context.SourceEndpointFamily != "" {
 		c.gatewayContext.SourceEndpointFamily = context.SourceEndpointFamily
@@ -682,8 +691,11 @@ func (c *AuditCaptureContext) StartAttempt(input StartAttemptInput) string {
 	c.BindContext(AuditGatewayContext{
 		UpstreamModel:          accounting.upstreamModel,
 		PricingModel:           accounting.pricingModel,
+		PricingStatus:          accounting.pricingStatus,
+		PricingStatusReason:    accounting.pricingStatusReason,
 		ModelMappingApplied:    accounting.modelMappingApplied,
 		ModelMappingSource:     accounting.modelMappingSource,
+		ModelMatchMode:         accounting.modelMatchMode,
 		SourceEndpointFamily:   accounting.sourceEndpointFamily,
 		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
 	})
@@ -705,8 +717,11 @@ func (c *AuditCaptureContext) StartAttempt(input StartAttemptInput) string {
 		Model:                  requestedModel,
 		UpstreamModel:          accounting.upstreamModel,
 		PricingModel:           accounting.pricingModel,
+		PricingStatus:          accounting.pricingStatus,
+		PricingStatusReason:    accounting.pricingStatusReason,
 		ModelMappingApplied:    accounting.modelMappingApplied,
 		ModelMappingSource:     accounting.modelMappingSource,
+		ModelMatchMode:         accounting.modelMatchMode,
 		SourceEndpointFamily:   accounting.sourceEndpointFamily,
 		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
 		UpstreamMethod:         input.Method,
@@ -832,8 +847,11 @@ func (c *AuditCaptureContext) RecordFailedDispatchAttempt(input RecordFailedDisp
 	c.BindContext(AuditGatewayContext{
 		UpstreamModel:          accounting.upstreamModel,
 		PricingModel:           accounting.pricingModel,
+		PricingStatus:          accounting.pricingStatus,
+		PricingStatusReason:    accounting.pricingStatusReason,
 		ModelMappingApplied:    accounting.modelMappingApplied,
 		ModelMappingSource:     accounting.modelMappingSource,
+		ModelMatchMode:         accounting.modelMatchMode,
 		SourceEndpointFamily:   accounting.sourceEndpointFamily,
 		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
 	})
@@ -858,8 +876,11 @@ func (c *AuditCaptureContext) RecordFailedDispatchAttempt(input RecordFailedDisp
 		Model:                  requestedModel,
 		UpstreamModel:          accounting.upstreamModel,
 		PricingModel:           accounting.pricingModel,
+		PricingStatus:          accounting.pricingStatus,
+		PricingStatusReason:    accounting.pricingStatusReason,
 		ModelMappingApplied:    accounting.modelMappingApplied,
 		ModelMappingSource:     accounting.modelMappingSource,
+		ModelMatchMode:         accounting.modelMatchMode,
 		SourceEndpointFamily:   accounting.sourceEndpointFamily,
 		UpstreamEndpointFamily: accounting.upstreamEndpointFamily,
 		UpstreamMethod:         input.Method,
@@ -1143,8 +1164,11 @@ func (c *AuditCaptureContext) flushFinalizedAudit() {
 		Model:                  c.input.Model,
 		UpstreamModel:          gatewayContext.UpstreamModel,
 		PricingModel:           gatewayContext.PricingModel,
+		PricingStatus:          gatewayContext.PricingStatus,
+		PricingStatusReason:    gatewayContext.PricingStatusReason,
 		ModelMappingApplied:    gatewayContext.ModelMappingApplied,
 		ModelMappingSource:     gatewayContext.ModelMappingSource,
+		ModelMatchMode:         gatewayContext.ModelMatchMode,
 		SourceEndpointFamily:   gatewayContext.SourceEndpointFamily,
 		UpstreamEndpointFamily: gatewayContext.UpstreamEndpointFamily,
 		Stream:                 boolPointer(c.input.Stream),
@@ -1391,8 +1415,11 @@ func (c *AuditCaptureContext) sampleReasonForOutcome(outcome AuditOutcome, metad
 type auditModelAccountingResult struct {
 	upstreamModel          string
 	pricingModel           string
+	pricingStatus          string
+	pricingStatusReason    string
 	modelMappingApplied    *bool
 	modelMappingSource     string
+	modelMatchMode         string
 	sourceEndpointFamily   string
 	upstreamEndpointFamily string
 }
@@ -1405,14 +1432,26 @@ func (c *AuditCaptureContext) auditModelAccounting(account UsageModelAccount, re
 	upstreamModel := firstNonEmpty(resolved.UpstreamModel, requestedModel)
 	catalogSystemAccountID := firstNonEmpty(account.UsageAccess.AccountOwnerSystemAccountID, c.gatewayContextSnapshot().SystemAccountID)
 	pricingModel := ""
+	pricingStatus := ""
+	pricingStatusReason := ""
 	if upstreamModel != "" && c.input.SyncPricingAllowed && c.input.Pricing != nil {
-		pricingModel = c.input.Pricing.ResolvePricingModel(account.ProviderCode, catalogSystemAccountID, upstreamModel)
+		facts := c.input.Pricing.ResolvePricing(PricingCostInput{
+			ProviderCode:    account.ProviderCode,
+			SystemAccountID: catalogSystemAccountID,
+			Model:           upstreamModel,
+		})
+		pricingModel = facts.PricingModel
+		pricingStatus = facts.PricingStatus
+		pricingStatusReason = facts.PricingStatusReason
 	}
 	return auditModelAccountingResult{
 		upstreamModel:          upstreamModel,
 		pricingModel:           pricingModel,
+		pricingStatus:          pricingStatus,
+		pricingStatusReason:    pricingStatusReason,
 		modelMappingApplied:    boolPointer(resolved.ModelMappingApplied),
 		modelMappingSource:     resolved.ModelMappingSource,
+		modelMatchMode:         resolved.ModelMatchMode,
 		sourceEndpointFamily:   resolved.SourceEndpointFamily,
 		upstreamEndpointFamily: resolved.UpstreamEndpointFamily,
 	}

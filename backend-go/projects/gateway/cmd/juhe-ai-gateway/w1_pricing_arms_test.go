@@ -14,7 +14,8 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayquota"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // w1gStubCatalogModels 是 ReadModels 的最小 stub：只实现目录读取，
@@ -30,9 +31,6 @@ func (s *w1gStubCatalogModels) ListProviderModelCatalog(_ context.Context, input
 	out := []gatewayruntimecache.ProviderModelCatalogItem{}
 	for _, item := range s.items {
 		if input.ProviderCode != "" && item.ProviderCode != input.ProviderCode {
-			continue
-		}
-		if input.SystemAccountID != "" && item.SystemAccountID != nil && *item.SystemAccountID != input.SystemAccountID {
 			continue
 		}
 		out = append(out, item)
@@ -260,15 +258,13 @@ func TestW1GChainPricingScalarHelpers(t *testing.T) {
 		if findChainCatalogItem(nil, "missing") != nil {
 			t.Fatal("空目录必须返回 nil")
 		}
-		// TTS 占位名↔现役名等价组（计价解析第六消费点）：doubao-tts 命中
-		// seed-audio-1.0 目录行；等价组之外的 miss 行为零变化。
-		alias := findChainCatalogItem(items, "doubao-tts")
-		if alias == nil || alias.Model != "seed-audio-1.0" {
-			t.Fatalf("doubao-tts 应按等价组命中 seed-audio-1.0, got %#v", alias)
+		// 目录精确查找只做 trim 后的同名匹配：TTS 占位名↔现役名等价组已随
+		// 六层等价链退役，不再由计价入口兜底翻译。
+		if alias := findChainCatalogItem(items, "doubao-tts"); alias != nil {
+			t.Fatalf("doubao-tts 不得再按等价组命中 seed-audio-1.0, got %#v", alias)
 		}
-		reverse := findChainCatalogItem(items, "DOUBAO-TTS ")
-		if reverse == nil || reverse.Model != "seed-audio-1.0" {
-			t.Fatalf("等价组按 EqualFold 语义命中, got %#v", reverse)
+		if reverse := findChainCatalogItem(items, "DOUBAO-TTS "); reverse != nil {
+			t.Fatalf("大小写变体不得再命中等价组, got %#v", reverse)
 		}
 	})
 }
@@ -299,84 +295,32 @@ func TestW1GChainHasAnyCostDimension(t *testing.T) {
 	}
 }
 
-func TestW1GChainPricingCostInputConversion(t *testing.T) {
-	source := gatewayusage.PricingCostInput{
-		ProviderCode: "openai", SystemAccountID: "sys-1", Model: "gpt-w1g", ServiceTier: "priority",
-		InputTokens: w1gIntPtr(1), OutputTokens: w1gIntPtr(2), CacheReadTokens: w1gIntPtr(3),
-		CacheWriteTokens: w1gIntPtr(4), CacheWrite1hTokens: w1gIntPtr(5), ThinkingTokens: w1gIntPtr(6),
-		InputImageTokens: w1gIntPtr(7), OutputImageTokens: w1gIntPtr(8), InputAudioTokens: w1gIntPtr(9),
-		OutputAudioTokens: w1gIntPtr(10), OutputImageCount: w1gIntPtr(11),
-	}
-	converted := chainPricingCostInput(&pricing.Pricing{ProviderCode: "openai", Model: "gpt-w1g"}, source)
-	if converted.ServiceTier != "priority" {
-		t.Fatalf("service tier = %q", converted.ServiceTier)
-	}
-	values := []*float64{
-		converted.InputTokens, converted.OutputTokens, converted.CacheReadTokens,
-		converted.CacheWriteTokens, converted.CacheWrite1hTokens, converted.ThinkingTokens,
-		converted.InputImageTokens, converted.OutputImageTokens, converted.InputAudioTokens,
-		converted.OutputAudioTokens, converted.OutputImageCount,
-	}
-	for index, value := range values {
-		if value == nil {
-			t.Fatalf("第 %d 个 token 维度必须转换", index)
-		}
-	}
-	if converted.InputTokens == nil || *converted.InputTokens != 1 || converted.OutputImageCount == nil || *converted.OutputImageCount != 11 {
-		t.Fatalf("转换值错误: %#v", converted)
-	}
-
-	nilInput := chainPricingCostInput(&pricing.Pricing{}, gatewayusage.PricingCostInput{})
-	if nilInput.InputTokens != nil || nilInput.OutputTokens != nil {
-		t.Fatalf("nil 维度必须保持 nil: %#v", nilInput)
-	}
-}
-
 func TestW1GChainUsagePricingCatalogNilArms(t *testing.T) {
 	var nilCatalog *chainUsagePricingCatalog
-	if got := nilCatalog.ResolvePricingModel("openai", "sys", "m"); got != "" {
-		t.Fatalf("nil receiver ResolvePricingModel = %q", got)
+	facts := nilCatalog.ResolvePricing(gatewayusage.PricingCostInput{Model: "m"})
+	if facts.PricingStatus != "unpriced" || facts.CostUsd == nil || *facts.CostUsd != 0 {
+		t.Fatalf("nil receiver facts = %+v, want unpriced 0", facts)
 	}
-	if got := nilCatalog.EstimateCost(gatewayusage.PricingCostInput{Model: "m"}); got != nil {
-		t.Fatalf("nil receiver EstimateCost = %#v", got)
-	}
-	if got := nilCatalog.EstimateCacheReadCost(gatewayusage.PricingCostInput{Model: "m", CacheReadTokens: w1gIntPtr(1)}); got != nil {
-		t.Fatalf("nil receiver EstimateCacheReadCost = %#v", got)
-	}
-	if got := nilCatalog.EstimateCacheWriteCost(gatewayusage.PricingCostInput{Model: "m", CacheWriteTokens: w1gIntPtr(1)}); got != nil {
-		t.Fatalf("nil receiver EstimateCacheWriteCost = %#v", got)
-	}
-
 	noCache := &chainUsagePricingCatalog{}
-	if got := noCache.ResolvePricingModel("openai", "sys", "m"); got != "" {
-		t.Fatalf("nil cache ResolvePricingModel = %q", got)
-	}
-	if got := noCache.EstimateCost(gatewayusage.PricingCostInput{Model: "m", InputTokens: w1gIntPtr(1)}); got != nil {
-		t.Fatalf("nil cache EstimateCost = %#v", got)
-	}
-	if got := noCache.EstimateCacheWriteCost(gatewayusage.PricingCostInput{Model: "m", CacheWriteTokens: w1gIntPtr(1)}); got != nil {
-		t.Fatalf("nil cache EstimateCacheWriteCost = %#v", got)
+	facts = noCache.ResolvePricing(gatewayusage.PricingCostInput{Model: "m", InputTokens: w1gIntPtr(1)})
+	if facts.PricingStatus != "unpriced" || facts.CostUsd == nil || *facts.CostUsd != 0 {
+		t.Fatalf("nil cache facts = %+v, want unpriced 0", facts)
 	}
 
 	cache := w1gNewPricingCache(t, w1gCatalogItem("gpt-w1g", nil))
 	catalog := newChainUsagePricingCatalog(cache)
-	if got := catalog.ResolvePricingModel("openai", "sys-1", "   "); got != "" {
-		t.Fatalf("空白模型 = %q, want 空", got)
+	if facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{Model: "   "}); facts.PricingStatus != "unpriced" || facts.PricingModel != "" {
+		t.Fatalf("空白模型 facts = %+v, want unpriced/空模型", facts)
 	}
-	if got := catalog.ResolvePricingModel("openai", "sys-1", "missing"); got != "" {
-		t.Fatalf("未知模型 = %q, want 空", got)
+	if facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{ProviderCode: "openai", Model: "missing"}); facts.PricingStatus != "unpriced" || facts.PricingModel != "" {
+		t.Fatalf("未知模型 facts = %+v, want unpriced/空模型", facts)
 	}
-	if got := catalog.ResolvePricingModel("openai", "sys-1", " gpt-w1g "); got != "gpt-w1g" {
-		t.Fatalf("trim 命中 = %q, want gpt-w1g", got)
+	facts = catalog.ResolvePricing(gatewayusage.PricingCostInput{ProviderCode: "openai", Model: " gpt-w1g "})
+	if facts.PricingModel != "gpt-w1g" || facts.PricingStatus != "exact" {
+		t.Fatalf("trim 命中 facts = %+v, want exact gpt-w1g", facts)
 	}
-	if got := catalog.EstimateCost(gatewayusage.PricingCostInput{ProviderCode: "openai", Model: "gpt-w1g", ServiceTier: "default"}); got != nil {
-		t.Fatalf("无成本维度必须返回 nil, got %#v", got)
-	}
-	if got := catalog.EstimateCacheReadCost(gatewayusage.PricingCostInput{ProviderCode: "openai", Model: "gpt-w1g"}); got != nil {
-		t.Fatalf("无 cacheReadTokens 必须返回 nil, got %#v", got)
-	}
-	if got := catalog.EstimateCacheWriteCost(gatewayusage.PricingCostInput{ProviderCode: "openai", Model: "gpt-w1g"}); got != nil {
-		t.Fatalf("无 cacheWriteTokens 必须返回 nil, got %#v", got)
+	if facts.CostUsd != nil {
+		t.Fatalf("无成本维度必须不结算金额, got %#v", facts.CostUsd)
 	}
 }
 
@@ -402,94 +346,111 @@ func TestW1GChainUsagePricingCatalogEstimateArms(t *testing.T) {
 	catalog := newChainUsagePricingCatalog(cache)
 
 	t.Run("estimate cost standard rates", func(t *testing.T) {
-		cost := catalog.EstimateCost(gatewayusage.PricingCostInput{
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "gpt-w1g",
 			InputTokens: w1gIntPtr(10000), OutputTokens: w1gIntPtr(10000),
 		})
-		if cost == nil || absFloat64(*cost-0.125) > 1e-9 {
-			t.Fatalf("EstimateCost = %#v, want 0.125", cost)
+		if facts.CostUsd == nil || absFloat64(*facts.CostUsd-0.125) > 1e-9 {
+			t.Fatalf("CostUsd = %#v, want 0.125", facts.CostUsd)
+		}
+		if facts.PricingStatus != "exact" {
+			t.Fatalf("pricing status = %q, want exact", facts.PricingStatus)
 		}
 	})
 
 	t.Run("explicit zero price is a real free price", func(t *testing.T) {
-		cost := catalog.EstimateCost(gatewayusage.PricingCostInput{
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "free-w1g",
 			InputTokens: w1gIntPtr(5000), OutputTokens: w1gIntPtr(5000),
 		})
-		if cost == nil || *cost != 0 {
-			t.Fatalf("零价 EstimateCost = %#v, want &0", cost)
+		if facts.CostUsd == nil || *facts.CostUsd != 0 || facts.PricingStatus != "free" {
+			t.Fatalf("零价 facts = %+v, want free/&0", facts)
 		}
 	})
 
-	t.Run("unpriced row yields no estimate", func(t *testing.T) {
-		cost := catalog.EstimateCost(gatewayusage.PricingCostInput{
+	t.Run("unpriced row yields zero amount", func(t *testing.T) {
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "unpriced-w1g",
 			InputTokens: w1gIntPtr(5000), OutputTokens: w1gIntPtr(5000),
 		})
-		if cost != nil {
-			t.Fatalf("无价 EstimateCost = %#v, want nil", cost)
+		if facts.CostUsd == nil || *facts.CostUsd != 0 || facts.PricingStatus != "unpriced" {
+			t.Fatalf("无价 facts = %+v, want unpriced 0", facts)
 		}
 	})
 
-	t.Run("unknown model yields no estimate", func(t *testing.T) {
-		cost := catalog.EstimateCost(gatewayusage.PricingCostInput{
+	t.Run("unknown model yields zero amount", func(t *testing.T) {
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "missing-w1g",
 			InputTokens: w1gIntPtr(1),
 		})
-		if cost != nil {
-			t.Fatalf("未知模型 EstimateCost = %#v, want nil", cost)
+		if facts.CostUsd == nil || *facts.CostUsd != 0 || facts.PricingStatus != "unpriced" {
+			t.Fatalf("未知模型 facts = %+v, want unpriced 0", facts)
 		}
 	})
 
 	t.Run("cache read cost", func(t *testing.T) {
-		cost := catalog.EstimateCacheReadCost(gatewayusage.PricingCostInput{
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "cache-w1g",
 			CacheReadTokens: w1gIntPtr(20000),
 		})
-		if cost == nil || absFloat64(*cost-0.01) > 1e-9 {
-			t.Fatalf("EstimateCacheReadCost = %#v, want 0.01", cost)
+		if facts.CacheReadCostUsd == nil || absFloat64(*facts.CacheReadCostUsd-0.01) > 1e-9 {
+			t.Fatalf("CacheReadCostUsd = %#v, want 0.01", facts.CacheReadCostUsd)
 		}
 	})
 
-	t.Run("cache read without rate yields nil", func(t *testing.T) {
-		cost := catalog.EstimateCacheReadCost(gatewayusage.PricingCostInput{
+	// 无价断言必须使用只含无价行的独立目录：同品牌仍有有价行时，品牌级
+	// 参考价会按设计接管（不是 unpriced）。
+	unpricedOnlyCache := w1gNewPricingCache(t, w1gCatalogItem("unpriced-w1g", func(item *gatewayruntimecache.ProviderModelCatalogItem) {
+		item.InputUsdPer1M = nil
+		item.OutputUsdPer1M = nil
+	}))
+	unpricedCatalog := newChainUsagePricingCatalog(unpricedOnlyCache)
+
+	t.Run("cache read without rate yields zero for unpriced row", func(t *testing.T) {
+		facts := unpricedCatalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "unpriced-w1g",
 			CacheReadTokens: w1gIntPtr(20000),
 		})
-		if cost != nil {
-			t.Fatalf("缓存价缺失 EstimateCacheReadCost = %#v, want nil", cost)
+		if facts.PricingStatus != "unpriced" {
+			t.Fatalf("无价行 status = %q, want unpriced", facts.PricingStatus)
+		}
+		if facts.CacheReadCostUsd == nil || *facts.CacheReadCostUsd != 0 {
+			t.Fatalf("无价行 CacheReadCostUsd = %#v, want 显式 0", facts.CacheReadCostUsd)
 		}
 	})
 
 	t.Run("cache write combines standard and 1h", func(t *testing.T) {
 		// 引擎把 CacheWriteTokens 视为含 1h 部分的总量：1h 10000 全部按
 		// 1h 价（3/1M）计，标准段 0 token，总成本 0.03。
-		cost := catalog.EstimateCacheWriteCost(gatewayusage.PricingCostInput{
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "cache-w1g",
 			CacheWriteTokens: w1gIntPtr(10000), CacheWrite1hTokens: w1gIntPtr(10000),
 		})
-		if cost == nil || absFloat64(*cost-0.03) > 1e-9 {
-			t.Fatalf("EstimateCacheWriteCost = %#v, want 0.03", cost)
+		if facts.CacheWriteCostUsd == nil || absFloat64(*facts.CacheWriteCostUsd-0.03) > 1e-9 {
+			t.Fatalf("CacheWriteCostUsd = %#v, want 0.03", facts.CacheWriteCostUsd)
 		}
 	})
 
 	t.Run("cache write zero tokens with rate yields zero", func(t *testing.T) {
-		cost := catalog.EstimateCacheWriteCost(gatewayusage.PricingCostInput{
+		facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "cache-w1g",
 			CacheWriteTokens: w1gIntPtr(0),
 		})
-		if cost == nil || *cost != 0 {
-			t.Fatalf("零 token EstimateCacheWriteCost = %#v, want &0", cost)
+		if facts.CacheWriteCostUsd == nil || *facts.CacheWriteCostUsd != 0 {
+			t.Fatalf("零 token CacheWriteCostUsd = %#v, want &0", facts.CacheWriteCostUsd)
 		}
 	})
 
-	t.Run("cache write without rate yields nil", func(t *testing.T) {
-		cost := catalog.EstimateCacheWriteCost(gatewayusage.PricingCostInput{
+	t.Run("cache write without rate yields zero for unpriced row", func(t *testing.T) {
+		facts := unpricedCatalog.ResolvePricing(gatewayusage.PricingCostInput{
 			ProviderCode: "openai", SystemAccountID: systemAccount, Model: "unpriced-w1g",
 			CacheWriteTokens: w1gIntPtr(10000),
 		})
-		if cost != nil {
-			t.Fatalf("无写入价 EstimateCacheWriteCost = %#v, want nil", cost)
+		if facts.PricingStatus != "unpriced" {
+			t.Fatalf("无价行 status = %q, want unpriced", facts.PricingStatus)
+		}
+		if facts.CacheWriteCostUsd == nil || *facts.CacheWriteCostUsd != 0 {
+			t.Fatalf("无价行 CacheWriteCostUsd = %#v, want 显式 0", facts.CacheWriteCostUsd)
 		}
 	})
 }
@@ -519,15 +480,14 @@ func TestW1GChainCostEstimatorArms(t *testing.T) {
 	if _, ok := estimator.EstimateCatalogCostUSD(ctx, gatewayquota.CatalogCostInput{ProviderCode: "openai", Model: "missing"}); ok {
 		t.Fatal("未知模型必须返回未定义估计")
 	}
-	if _, ok := estimator.EstimateCatalogCostUSD(ctx, gatewayquota.CatalogCostInput{ProviderCode: "openai", Model: "unpriced-w1g", InputTokens: 1000, OutputTokens: 1000}); ok {
+	unpricedOnly := w1gNewPricingCache(t, w1gCatalogItem("unpriced-w1g", func(item *gatewayruntimecache.ProviderModelCatalogItem) {
+		item.InputUsdPer1M = nil
+		item.OutputUsdPer1M = nil
+	}))
+	if _, ok := newChainCostEstimator(unpricedOnly).EstimateCatalogCostUSD(ctx, gatewayquota.CatalogCostInput{
+		ProviderCode: "openai", Model: "unpriced-w1g", InputTokens: 1000, OutputTokens: 1000,
+	}); ok {
 		t.Fatal("无价目录行必须返回未定义估计")
-	}
-	if resolved := estimator.resolveCatalogPricing(ctx, "openai", "sys-w1g", "missing"); resolved != nil {
-		t.Fatalf("未知模型 resolveCatalogPricing = %#v, want nil", resolved)
-	}
-	resolved := estimator.resolveCatalogPricing(ctx, "openai", "sys-w1g", " gpt-w1g ")
-	if resolved == nil || resolved.Model != "gpt-w1g" || resolved.ProviderCode != "openai" {
-		t.Fatalf("resolveCatalogPricing = %#v", resolved)
 	}
 	cost, ok := estimator.EstimateCatalogCostUSD(ctx, gatewayquota.CatalogCostInput{
 		ProviderCode: "openai", SystemAccountID: "sys-w1g", Model: "gpt-w1g",
@@ -544,38 +504,48 @@ func gatewayquotaCatalogInput(model string) gatewayquota.CatalogCostInput {
 }
 
 // 维度修正批（契约 §2.8/§9.2）：媒体单价四维（TTS 字符 / 音频秒 / 视频秒 /
-// 视频按次）不在 provider_model_catalog 列集内，chainCatalogPricing 从
-// go:embed 静态快照层按 provider+model 补齐——DB 行无列时计费仍能读到
-// 静态层落值；静态未命中保持 nil（成本不虚计）。
-func TestW1GChainCatalogPricingMediaRatesFromStaticSnapshot(t *testing.T) {
+// 视频按次）不在 provider_model_catalog 列集内，唯一补齐点是
+// usagepricing.ResolvePrice 的静态媒体层（按 vendor+upstream_model 同名
+// active 行）；gateway 行转换不再预填第二份。静态未命中保持无价（成本不
+// 虚计）。
+func TestW1GResolverMediaRatesFromStaticSnapshot(t *testing.T) {
+	resolve := func(item gatewayruntimecache.ProviderModelCatalogItem, usage usagepricing.PriceUsage) usagepricing.PriceResolution {
+		item.Status = "active"
+		return usagepricing.ResolvePrice(chainCatalogPriceRows([]gatewayruntimecache.ProviderModelCatalogItem{item}), usagepricing.PriceQuery{
+			UpstreamModel: item.Model, ProviderCode: item.ProviderCode, Usage: usage,
+		})
+	}
 	mode := "audio"
-	converted := chainCatalogPricing(&gatewayruntimecache.ProviderModelCatalogItem{
+	one := 1.0
+	audio := resolve(gatewayruntimecache.ProviderModelCatalogItem{
 		ProviderCode: "volcengine", Model: "seed-audio-1.0", Mode: &mode,
-	})
-	if converted.AudioInputUsdPerSecond == nil || *converted.AudioInputUsdPerSecond != 0.00238095 {
-		t.Fatalf("seed-audio-1.0 AudioInputUsdPerSecond = %#v, want 0.00238095（静态层补齐）", converted.AudioInputUsdPerSecond)
+	}, usagepricing.PriceUsage{AudioInputSeconds: &one})
+	if audio.Status != usagepricing.PricingStatusExact || audio.Breakdown == nil ||
+		audio.Breakdown.AccountChargeUsd == nil || *audio.Breakdown.AccountChargeUsd != 0.00238095 {
+		t.Fatalf("seed-audio-1.0 resolution = %+v, want exact 0.00238095（静态层补齐）", audio)
 	}
 
 	videoMode := "video"
-	video := chainCatalogPricing(&gatewayruntimecache.ProviderModelCatalogItem{
+	video := resolve(gatewayruntimecache.ProviderModelCatalogItem{
 		ProviderCode: "volcengine", Model: "doubao-seedance-2-0-mini-260615", Mode: &videoMode,
-	})
-	if video.VideoOutputUsdPerSecond == nil || *video.VideoOutputUsdPerSecond != 0.0714 {
-		t.Fatalf("seedance mini VideoOutputUsdPerSecond = %#v, want 0.0714", video.VideoOutputUsdPerSecond)
+	}, usagepricing.PriceUsage{OutputVideoSeconds: &one})
+	if video.Status != usagepricing.PricingStatusExact || video.Breakdown == nil ||
+		video.Breakdown.AccountChargeUsd == nil || *video.Breakdown.AccountChargeUsd != 0.0714 {
+		t.Fatalf("seedance mini resolution = %+v, want exact 0.0714（静态层补齐）", video)
 	}
 
-	missing := chainCatalogPricing(&gatewayruntimecache.ProviderModelCatalogItem{
+	missing := resolve(gatewayruntimecache.ProviderModelCatalogItem{
 		ProviderCode: "volcengine", Model: "doubao-seedance-1-0-pro-250528", Mode: &videoMode,
-	})
-	if missing.VideoOutputUsdPerSecond != nil {
-		t.Fatalf("1-0-pro 无官方每秒价必须保持 nil（不编造）: %#v", missing.VideoOutputUsdPerSecond)
+	}, usagepricing.PriceUsage{OutputVideoSeconds: &one})
+	if missing.Status != usagepricing.PricingStatusUnpriced || missing.Breakdown != nil {
+		t.Fatalf("1-0-pro 无官方每秒价必须未定价（不编造）: %+v", missing)
 	}
 
-	unknown := chainCatalogPricing(&gatewayruntimecache.ProviderModelCatalogItem{
+	unknown := resolve(gatewayruntimecache.ProviderModelCatalogItem{
 		ProviderCode: "volcengine", Model: "no-such-media-model",
-	})
-	if unknown.AudioInputUsdPerSecond != nil || unknown.VideoOutputUsdPerSecond != nil {
-		t.Fatalf("静态未命中媒体价必须保持 nil: %#v", unknown.PriceSet)
+	}, usagepricing.PriceUsage{OutputVideoSeconds: &one})
+	if unknown.Status != usagepricing.PricingStatusUnpriced || unknown.Breakdown != nil {
+		t.Fatalf("静态未命中媒体价必须未定价: %+v", unknown)
 	}
 }
 

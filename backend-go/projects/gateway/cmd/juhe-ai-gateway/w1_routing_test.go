@@ -1,6 +1,6 @@
 package main
 
-// w1: chain_routing.go 的路由投影与 rehydrate 适配层单测。localEndpointFamily
+// w1: chain_routing.go 的路由投影与 rehydrate 适配层单测。RequestEndpointFamily
 // 的全家族分支、请求视图投影与 key 行投影全部进程内断言。
 
 import (
@@ -66,7 +66,7 @@ func TestW1ProjectGroupAccessForRoutingAndRuntime(t *testing.T) {
 	}
 }
 
-func TestW1LocalEndpointFamily(t *testing.T) {
+func TestW1RequestEndpointFamily(t *testing.T) {
 	cases := []struct {
 		name   string
 		method string
@@ -77,6 +77,11 @@ func TestW1LocalEndpointFamily(t *testing.T) {
 		{"chat 带 query", "POST", "/v1/chat/completions?x=1", gatewayrouting.EndpointFamilyChatCompletions},
 		{"responses", "POST", "/v1/responses", gatewayrouting.EndpointFamilyResponses},
 		{"messages", "POST", "/v1/messages", gatewayrouting.EndpointFamilyMessages},
+		{"images generations", "POST", "/v1/images/generations", gatewayrouting.EndpointFamilyImages},
+		{"images edits", "POST", "/v1/images/edits", gatewayrouting.EndpointFamilyImages},
+		{"embeddings", "POST", "/v1/embeddings", gatewayrouting.EndpointFamilyEmbeddings},
+		{"embeddings multimodal 透传子路径", "POST", "/v1/embeddings/multimodal", ""},
+		{"rerank", "POST", "/v1/rerank", gatewayrouting.EndpointFamilyRerank},
 		{"generateContent", "POST", "/v1beta/models/gemini:generateContent", gatewayrouting.EndpointFamilyGenerateContent},
 		{"streamGenerateContent", "POST", "/v1beta/models/gemini:streamGenerateContent", gatewayrouting.EndpointFamilyStreamGenerate},
 		{"countTokens", "POST", "/v1beta/models/gemini:countTokens", gatewayrouting.EndpointFamilyCountTokens},
@@ -87,24 +92,30 @@ func TestW1LocalEndpointFamily(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			view := gatewayrouting.RequestView{Method: testCase.method, OriginalURL: testCase.url}
-			if got := localEndpointFamily(view); got != testCase.want {
+			if got := view.RequestEndpointFamily(); got != testCase.want {
 				t.Fatalf("family = %q，want %q", got, testCase.want)
 			}
 		})
 	}
+	// 媒体映射族 override（video/tts）优先于路径词表：与派发侧
+	// requestMappingSourceFamilyOf 同词表，重水合候选窗口才能命中媒体映射。
+	view := gatewayrouting.RequestView{Method: "POST", OriginalURL: "/v1/video/generations", EndpointFamilyOverride: "video_generation"}
+	if got := view.RequestEndpointFamily(); got != "video_generation" {
+		t.Fatalf("video override = %q", got)
+	}
 	// OriginalURL 为空时回落 Path。
-	view := gatewayrouting.RequestView{Method: "POST", Path: "/v1/chat/completions"}
-	if got := localEndpointFamily(view); got != gatewayrouting.EndpointFamilyChatCompletions {
+	view = gatewayrouting.RequestView{Method: "POST", Path: "/v1/chat/completions"}
+	if got := view.RequestEndpointFamily(); got != gatewayrouting.EndpointFamilyChatCompletions {
 		t.Fatalf("path 回落 = %q", got)
 	}
 	// 非 POST 的 messages 不识别。
 	view = gatewayrouting.RequestView{Method: "GET", OriginalURL: "/v1/messages"}
-	if got := localEndpointFamily(view); got != "" {
+	if got := view.RequestEndpointFamily(); got != "" {
 		t.Fatalf("GET messages = %q", got)
 	}
 	// 非斜杠前缀输入补齐。
 	view = gatewayrouting.RequestView{Method: "POST", OriginalURL: "v1/chat/completions"}
-	if got := localEndpointFamily(view); got != gatewayrouting.EndpointFamilyChatCompletions {
+	if got := view.RequestEndpointFamily(); got != gatewayrouting.EndpointFamilyChatCompletions {
 		t.Fatalf("无斜杠 = %q", got)
 	}
 }

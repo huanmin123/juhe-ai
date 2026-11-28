@@ -258,6 +258,8 @@ func TestW13g3KeyModelCapabilityForRoute(t *testing.T) {
 			ProtocolVersion:           "v1",
 			SelectedAPIKeyFingerprint: &fingerprint,
 			DispatchRevision:          &revision,
+			// §5.3/§6.2：支持项持映射目标名（exact 锚点），映射源是独立别名。
+			SupportedModels: []string{"gpt-upstream"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				// responses 同族改名（7 pair 矩阵；responses→chat_completions 已退役）。
 				SourceModel:            "gpt-test",
@@ -282,17 +284,10 @@ func TestW13g3KeyModelCapabilityForRoute(t *testing.T) {
 	})
 }
 
-func TestW13g3MappingAllowedBySupportedModels(t *testing.T) {
-	if isMappingAllowedBySupportedModels("m", nil) {
-		t.Fatal("unsupported mapping with no model evidence must be rejected")
-	}
-	if !isMappingAllowedBySupportedModels("m", []string{"m"}) {
-		t.Fatal("supported upstream model must be allowed")
-	}
-	if isMappingAllowedBySupportedModels("m", []string{"other"}) {
-		t.Fatal("unlisted upstream model must be rejected")
-	}
-}
+// 计划 P3 等价组/结构事实退役：旧 isMappingAllowedBySupportedModels 契约测
+// 试随 helper 删除——映射目标经复合外键锁定本账户支持项，「映射产出 ∈ 支持
+// 集」已是结构事实，不再是运行时判定。
+
 
 // ---------------------------------------------------------------------------
 // OAuth Codex 请求体解析

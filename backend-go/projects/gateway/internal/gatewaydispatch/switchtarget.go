@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
@@ -142,6 +143,9 @@ func accountServesSwitchTarget(account AccountCandidate, in SwitchTargetFilterIn
 		}
 	}
 	// 门 3：承接——复用初始路由同款别名解析器证明候选可达冻结目标。
+	// resolveAccountModelMapping 已切 §6.4 解析（含账户支持项全集）：prefix
+	// 映射命中的 UpstreamModel 是替换后的具体出站名，与冻结目标 EqualFold
+	// 同构比较。
 	mapping := resolveAccountModelMapping(account, in.ClientRequestedModel, in.ClientSourceEndpointFamily)
 	if mapping != nil {
 		return strings.EqualFold(strings.TrimSpace(mapping.UpstreamModel), strings.TrimSpace(target.UpstreamModel)) &&
@@ -152,11 +156,13 @@ func accountServesSwitchTarget(account AccountCandidate, in SwitchTargetFilterIn
 	if target.UpstreamEndpointFamily != in.ClientSourceEndpointFamily {
 		return false
 	}
-	// volcengine TTS 占位名↔现役名等价组（契约 §9.2「派发匹配等价」）：切号
-	// 承接检查与首次派发同构，声明任一名字的候选账户都能承接等价组内模型的
-	// 冻结目标。
-	for _, supported := range account.SupportedModels {
-		if gatewayrouting.VolcengineTTSModelNamesMatch(target.UpstreamModel, supported) {
+	// prefix 支持项承接（自定义模型与模型映射设计 §6.4/§6.3）：候选声明
+	// prefix 模式、冻结目标为前缀体 + 非空后缀的具体名即直连承接（字面前缀
+	// 比较，不做别名展开）。计划 P3 等价组全量退役：切号承接不再保留
+	// volcengine TTS 占位名↔现役名等价，名字形态差异由支持项/映射表达。
+	for _, pattern := range account.SupportedPatterns {
+		if body, ok := accountmodel.PrefixPatternBody(pattern); ok &&
+			strings.HasPrefix(target.UpstreamModel, body) && len(strings.TrimSpace(target.UpstreamModel)) > len(body) {
 			return true
 		}
 	}

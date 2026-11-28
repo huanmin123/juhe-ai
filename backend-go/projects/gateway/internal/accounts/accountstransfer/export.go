@@ -12,13 +12,19 @@ import (
 // M09 export slice: the POST /accounts/export family ported from
 // backend/src/modules/accounts/account-export.routes.ts,
 // account-export-request.ts and account-export.service.ts. Export documents
-// are the native import protocol (juhe-ai-account-import v1); credentials are
-// included for exportable owner accounts exactly like Node (the document is
-// the sanctioned credential portability surface).
+// are the native import protocol (juhe-ai-account-import v2，自定义模型与模型
+// 映射设计 §11.5：supportedModels {model, matchMode} + targetSupportedModel；
+// 读取侧兼容 v1); credentials are included for exportable owner accounts
+// exactly like Node (the document is the sanctioned credential portability
+// surface).
 
 const (
-	AccountImportProtocolType    = "juhe-ai-account-import"
-	AccountImportProtocolVersion = 1
+	AccountImportProtocolType = "juhe-ai-account-import"
+	// AccountImportProtocolVersion 自 v2 起（自定义模型与模型映射设计 §11.5 +
+	// AI账户导入协议）：supportedModels 为 {model, matchMode} 对象数组、映射
+	// 目标统一 targetSupportedModel 支持项名字；读取侧同时接受 version 1
+	// （字符串支持项逐项 exact + 遗留映射键按支持项名字解析）。
+	AccountImportProtocolVersion = 2
 	AccountExportMaxAccounts     = 500
 	AccountExportListPageSize    = 200
 )
@@ -67,15 +73,17 @@ type ExportAccount struct {
 	// RPMLimit 是每分钟请求上限的 wire 字段（AI账户每分钟请求上限设计 §6.4）：
 	// 仅 >0 时输出，缺省落 0（导入侧），旧版导入包兼容规则与 BackgroundProbe
 	// 开关一致按发布说明处理。
-	RPMLimit                        *int               `json:"rpmLimit,omitempty"`
-	Priority                        *int               `json:"priority,omitempty"`
-	SuperPriorityEnabled            *bool              `json:"superPriorityEnabled,omitempty"`
-	FallbackEnabled                 *bool              `json:"fallbackEnabled,omitempty"`
-	SupportedModels                 []string           `json:"supportedModels,omitempty"`
-	HealthCheckModel                *string            `json:"healthCheckModel,omitempty"`
-	HealthCheckEndpointMode         string             `json:"healthCheckEndpointMode"`
-	HealthCheckConnectionPresetCode *string            `json:"healthCheckConnectionPresetCode,omitempty"`
-	Connections                     []ExportConnection `json:"connections,omitempty"`
+	RPMLimit             *int  `json:"rpmLimit,omitempty"`
+	Priority             *int  `json:"priority,omitempty"`
+	SuperPriorityEnabled *bool `json:"superPriorityEnabled,omitempty"`
+	FallbackEnabled      *bool `json:"fallbackEnabled,omitempty"`
+	// SupportedModels 是 v2 支持项对象数组（{model, matchMode}，§11.5）；
+	// matchMode 恒输出（exact/prefix），目录外名字原样导出（目录不是门禁 §3）。
+	SupportedModels                 []accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
+	HealthCheckModel                *string                            `json:"healthCheckModel,omitempty"`
+	HealthCheckEndpointMode         string                             `json:"healthCheckEndpointMode"`
+	HealthCheckConnectionPresetCode *string                            `json:"healthCheckConnectionPresetCode,omitempty"`
+	Connections                     []ExportConnection                 `json:"connections,omitempty"`
 	// BackgroundProbeEnabled 是后台自动探测总开关的 wire 字段（总开关设计 §2/
 	// §8）：仅显式关闭时导出（false），开启或缺省省略与旧版导入包兼容（旧版
 	// 未知字段拒绝，见发布说明）。
@@ -265,7 +273,11 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, COALESCE(accounts.vendor_code, '') AS provider_code,
 			'' AS provider_protocol_profile_id, accounts.name, accounts.notes, accounts.type,
 			accounts.status, accounts.schedulable, accounts.credentials_encrypted,
-			accounts.health_check_model, accounts.health_check_endpoint_mode, accounts.proxy_profile_id,
+			COALESCE((SELECT check_model.upstream_model
+				FROM `+s.store.Table("account_supported_models")+` check_model
+				WHERE check_model.account_id = accounts.id
+					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
+			accounts.health_check_endpoint_mode, accounts.proxy_profile_id,
 			accounts.proxy_pool_id,
 			accounts.availability_schedule_json, accounts.account_expires_at, accounts.concurrency_limit,
 			accounts.rpm_limit,
@@ -390,20 +402,22 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 			exported.FallbackEnabled = BoolPtr(true)
 		}
 	}
-	models := []string{}
-	modelRows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT models.upstream_model FROM `+s.store.Table("account_supported_models")+` account_supported_models
-		INNER JOIN `+s.store.Table("models")+` models ON models.id = account_supported_models.model_id
-		WHERE account_supported_models.account_id = ? ORDER BY models.upstream_model ASC`), row.id)
+	// 支持项 v27 导出（设计 §11.5）：account_supported_models.upstream_model +
+	// match_mode 自声明集合（目录不是门禁 §3，不再 JOIN models），目录外名字
+	// 原样导出。
+	models := []accountscore.SupportedModelInput{}
+	modelRows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT upstream_model, match_mode FROM `+s.store.Table("account_supported_models")+`
+		WHERE account_id = ? ORDER BY upstream_model ASC`), row.id)
 	if err != nil {
 		return ExportAccount{}, err
 	}
 	for modelRows.Next() {
-		var model string
-		if err := modelRows.Scan(&model); err != nil {
+		var item accountscore.SupportedModelInput
+		if err := modelRows.Scan(&item.Model, &item.MatchMode); err != nil {
 			modelRows.Close()
 			return ExportAccount{}, err
 		}
-		models = append(models, model)
+		models = append(models, item)
 	}
 	modelRows.Close()
 	if err := modelRows.Err(); err != nil {

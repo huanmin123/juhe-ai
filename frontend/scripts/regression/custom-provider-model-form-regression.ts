@@ -46,11 +46,11 @@ const template = providerModel({
 
 const options = buildConfigurationTemplateOptions([template], '', 'text')
 assert.deepEqual(options, [{ value: template.id, label: 'gpt-5.6-sol（内置）' }], '配置模板应直接使用已有模型 ID')
-const personalTemplate = providerModel({ id: 'personal-template', model: 'personal-template', scope: 'personal' })
+const globalTemplate = providerModel({ id: 'global-template', model: 'global-template', scope: 'global' })
 assert.equal(
-  buildConfigurationTemplateOptions([template, personalTemplate], '', 'text', 'global').some((item) => item.value === personalTemplate.id),
-  false,
-  '管理员创建全局模型时不得保留个人配置模板'
+  buildConfigurationTemplateOptions([template, globalTemplate], '', 'text').some((item) => item.value === globalTemplate.id),
+  true,
+  '个人目录退役后 global 行同样可作为配置模板'
 )
 for (const protocol of ['generate_content', 'stream_generate_content', 'count_tokens', 'embed_content']) {
   assert(apiProtocolOptions.some((item) => item.value === protocol), `Gemini 原生协议 ${protocol} 必须出现在接口协议选项`)
@@ -90,8 +90,8 @@ assert.equal(form.inputUsdPer1M, 5)
 assert.deepEqual(form.serviceTierPrices, template.serviceTierPrices)
 
 const userPayload = buildCustomModelPayload(form, 'text', { includeRequestCapabilities: true, includePrices: false })
-assert.equal(userPayload?.configurationTemplateId, template.id, '普通用户请求应提交配置模板 ID')
-assert.equal('inputUsdPer1M' in (userPayload ?? {}), false, '普通用户请求仍不得提交价格')
+assert.equal(userPayload?.configurationTemplateId, template.id, '创建请求应提交配置模板 ID')
+assert.equal('inputUsdPer1M' in (userPayload ?? {}), false, '不含价格字段的载荷不得夹带价格')
 assert.equal(userPayload?.defaultReasoningEffort, null, '创建契约必须明确由上游决定默认思考级别')
 const mutationPatch = buildCustomModelMutationPatch(
   { ...userPayload, maxOutputTokens: 128_000 },
@@ -128,14 +128,14 @@ assert.deepEqual(
   '输出模态变更必须进编辑 PATCH'
 )
 // 读侧回填：读侧三键可能 undefined → 规范为 {} / []；配置模板复制不携带三键（保留当前表单值）。
-const loadedCapabilityForm = createCustomModelFormFromPricing(providerModel({ id: 'capability-model', model: 'capability-model', scope: 'personal' }), [])
+const loadedCapabilityForm = createCustomModelFormFromPricing(providerModel({ id: 'capability-model', model: 'capability-model', scope: 'global' }), [])
 assert.deepEqual(loadedCapabilityForm.supportedToolsByProtocol, {}, '读侧未声明工具矩阵时表单必须规范为空对象')
 assert.deepEqual(loadedCapabilityForm.inputModalities, [], '读侧未声明输入模态时表单必须规范为空数组')
 assert.deepEqual(loadedCapabilityForm.outputModalities, [], '读侧未声明输出模态时表单必须规范为空数组')
 const declaredCapabilityRecord = providerModel({
   id: 'declared-capability-model',
   model: 'declared-capability-model',
-  scope: 'personal',
+  scope: 'global',
   supportedApiProtocols: ['responses'],
   supportedToolsByProtocol: { responses: ['function_calling', 'web_search'] },
   inputModalities: ['text', 'image'],
@@ -173,9 +173,10 @@ assert.deepEqual(
   ['text', 'image'],
   '其他供应商用途必须来自自身目录事实'
 )
-assert.equal(canManageModelPricesForView(true, true), true, '管理员管理视图可以维护价格')
-assert.equal(canManageModelPricesForView(false, true), true, '管理员进入我的模型时应能维护自己个人模型的价格')
-assert.equal(canManageModelPricesForView(false, false), true, '普通用户应能维护自己个人模型的价格')
+assert.equal(canManageModelPricesForView(true, true), true, '管理员管理视图可以维护 global 与 builtin 价格')
+assert.equal(canManageModelPricesForView(false, true), false, '用户面不再有个人价格维护入口')
+assert.equal(canManageModelPricesForView(true, false), false, '非管理员不得进入价格维护区')
+assert.equal(canManageModelPricesForView(false, false), false, '普通用户只读')
 
 assert.equal(formatModelCatalogDisplayValue({ key: 'contextWindowTokens', label: '总上下文', format: 'tokens', value: template.contextWindowTokens ?? 0 }), '1.05M', '动态目录应格式化总上下文容量')
 assert.equal(formatModelCatalogDisplayValue({ key: 'maxInputTokens', label: '最大输入', format: 'tokens', value: template.maxInputTokens ?? 0 }), '922K', '动态目录应独立格式化最大输入容量')

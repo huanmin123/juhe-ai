@@ -417,3 +417,114 @@ func TestParseVideoParamsUnifiedFaceFields(t *testing.T) {
 		t.Fatalf("metadata 规范字段冲突应 ErrMetadataReservedField: %v", err)
 	}
 }
+
+func TestParseVideoParamsSeedanceInputVideos(t *testing.T) {
+	caps := allSupportedCaps()
+	caps.SupportsInputVideo = true
+	caps.SupportsInputImageParts = true
+	params, err := ParseVideoParams(map[string]any{
+		"model": "doubao-seedance-2-5-260628",
+		"input_videos": []any{
+			map[string]any{"role": "reference_video", "url": "https://example.test/one.mp4"},
+			map[string]any{"role": "reference_video", "url": "https://example.test/two.mp4"},
+		},
+	}, caps)
+	if err != nil {
+		t.Fatalf("input_videos-only request: %v", err)
+	}
+	if len(params.InputVideos) != 2 || params.InputVideos[0].URL != "https://example.test/one.mp4" {
+		t.Fatalf("input_videos 归一 = %+v", params.InputVideos)
+	}
+	if got := strings.Join(params.ParamsApplied, ","); got != "model,input_videos" {
+		t.Fatalf("input_videos applied = %q", got)
+	}
+	tooMany := make([]any, 4)
+	for index := range tooMany {
+		tooMany[index] = map[string]any{"role": "reference_video", "url": "https://example.test/video.mp4"}
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-0-260128",
+		"input_videos": tooMany,
+	}, caps); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("Seedance 2.0 超过 3 条视频应拒绝: %v", err)
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-5-260628",
+		"input_videos": []any{map[string]any{"role": "reference_video", "url": "https://example.test/a.mp4"}},
+		"input_images": []any{map[string]any{"role": "reference_image", "url": "https://example.test/a.png"}},
+	}, caps); err != nil {
+		t.Fatalf("参考视频可与参考图同用: %v", err)
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-5-260628",
+		"input_videos": []any{map[string]any{"role": "reference_video", "url": "ftp://example.test/a.mp4"}},
+	}, caps); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("非公网视频地址应拒绝: %v", err)
+	}
+}
+
+func TestParseVideoParamsSeedanceInputImages(t *testing.T) {
+	caps := allSupportedCaps()
+	caps.SupportsInputImageParts = true
+	params, err := ParseVideoParams(map[string]any{
+		"model": "doubao-seedance-2-0-260128",
+		"input_images": []any{
+			map[string]any{"role": "reference_image", "url": "data:image/png;base64,one"},
+			map[string]any{"role": "reference_image", "url": "https://example.test/two.png"},
+		},
+	}, caps)
+	if err != nil {
+		t.Fatalf("input_images-only request: %v", err)
+	}
+	if params.Prompt != "" || len(params.InputImages) != 2 {
+		t.Fatalf("input_images 归一 = %+v", params)
+	}
+	if params.InputImages[0].URL != "data:image/png;base64,one" || params.InputImages[1].URL != "https://example.test/two.png" {
+		t.Fatalf("input_images 顺序未保留: %+v", params.InputImages)
+	}
+	if got := strings.Join(params.ParamsApplied, ","); got != "model,input_images" {
+		t.Fatalf("input_images applied = %q", got)
+	}
+
+	tooMany := make([]any, 10)
+	for index := range tooMany {
+		tooMany[index] = map[string]any{"role": "reference_image", "url": "https://example.test/%d.png"}
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-0-260128",
+		"input_images": tooMany,
+	}, caps); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("Seedance 2.0 超过 9 张应拒绝: %v", err)
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-0-unknown",
+		"input_images": []any{map[string]any{"role": "reference_image", "url": "https://example.test/a.png"}},
+	}, caps); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("未知 Seedance 型号应拒绝: %v", err)
+	}
+	validThirty := make([]any, 30)
+	for index := range validThirty {
+		validThirty[index] = map[string]any{"role": "reference_image", "url": "https://example.test/reference.png"}
+	}
+	if params, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-5-260628",
+		"input_images": validThirty,
+	}, caps); err != nil || len(params.InputImages) != 30 {
+		t.Fatalf("Seedance 2.5 30 张应合法: %v, %+v", err, params)
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-0-260128",
+		"prompt":       "p",
+		"input_images": []any{map[string]any{"role": "reference_image", "url": "https://example.test/a.png"}},
+		"image":        "https://example.test/legacy.png",
+	}, caps); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("input_images 与旧图字段并用应拒绝: %v", err)
+	}
+	if _, err := ParseVideoParams(map[string]any{
+		"model":        "doubao-seedance-2-0-260128",
+		"input_images": nil,
+		"image":        "https://example.test/legacy.png",
+	}, caps); !errors.Is(err, ErrParamUnsupported) {
+		t.Fatalf("显式 input_images=null 应按非法数组拒绝: %v", err)
+	}
+}

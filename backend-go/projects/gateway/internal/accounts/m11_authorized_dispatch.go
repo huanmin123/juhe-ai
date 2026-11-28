@@ -257,7 +257,8 @@ func (s *Store) UpdateAuthorizedDispatch(ctx context.Context, accountID string, 
 	if row.configRevision != input.ExpectedConfigRevision {
 		return nil, &AuthorizedDispatchRevisionConflictError{AccountID: id, ExpectedConfigRevision: input.ExpectedConfigRevision}
 	}
-	if row.authorizationStatus.Valid && (row.authorizationStatus.String == "revoked" || row.authorizationStatus.String == "returned") {
+	// 'returned' 已随 revision 33 归还退役收敛（存量归并，不再写入）。
+	if row.authorizationStatus.Valid && row.authorizationStatus.String == "revoked" {
 		return nil, nil
 	}
 	outcome, err := s.patchAuthorizedDispatchTx(ctx, tx, row, binding, input)
@@ -390,8 +391,8 @@ func (s *Store) authorizedDispatchUnavailableMessage(row *authorizedDispatchRow,
 		case "expired":
 			return "授权已到期，当前账户不能调用"
 		case "paused":
-			return "授权已暂停，当前账户不能调用"
-		case "revoked", "returned":
+			return "授权已停用，当前账户不能调用"
+		case "revoked":
 			return "授权关系已失效，当前账户不能调用"
 		}
 	}

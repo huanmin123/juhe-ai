@@ -43,7 +43,7 @@ func superSeedFixture(t *testing.T, second superMemberGroup) *chainFixture {
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		second.groupID, fixture.systemAccount, second.accountID, now)
 	chainSeedAccountConnection(t, fixture.db, second.accountID, "https://super-member.example.invalid/v1")
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-test', 'mdl_gpt-test', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
 		second.accountID, now)
 
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type, group_kind) VALUES ('grp_super', ?, 1, 'personal', 'super')`,

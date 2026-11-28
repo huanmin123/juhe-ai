@@ -18,8 +18,8 @@ func w13aBatchAccounts(t *testing.T, env *testEnv, suffix string) (adminID strin
 	t.Helper()
 	adminID = env.login(t, "root", "root-pass", "super_admin")
 	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, '["gpt-4o-mini"]', ?, ?)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, ?, ?)
 		ON CONFLICT DO NOTHING`, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
 		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
@@ -28,10 +28,8 @@ func w13aBatchAccounts(t *testing.T, env *testEnv, suffix string) (adminID strin
 		ON CONFLICT DO NOTHING`, now, now)
 	env.seedAccount(t, "acc-w13a-b1"+suffix, adminID, "w13a-b1"+suffix, "active")
 	env.seedAccount(t, "acc-w13a-b2"+suffix, adminID, "w13a-b2"+suffix, "active")
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-		SELECT 'acc-w13a-b1`+suffix+`', id, '2026-09-17T00:00:00.000Z' FROM models WHERE upstream_model = 'gpt-4o-mini'
-		UNION ALL
-		SELECT 'acc-w13a-b2`+suffix+`', id, '2026-09-17T00:00:00.000Z' FROM models WHERE upstream_model = 'gpt-4o-mini'`)
+	env.seedSupportItem(t, "acc-w13a-b1"+suffix, "gpt-4o-mini")
+	env.seedSupportItem(t, "acc-w13a-b2"+suffix, "gpt-4o-mini")
 	// 凭据覆盖批次的归一化要求 base_url，种子里补全。
 	for _, id := range []string{"acc-w13a-b1" + suffix, "acc-w13a-b2" + suffix} {
 		sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-w13a-" + id, "base_url": "https://api.openai.com/v1"})
@@ -205,7 +203,7 @@ func TestW13ABatchUpdateFieldMatrix(t *testing.T) {
 	}, scope); err != nil {
 		t.Fatalf("模型配置批量应成功：%v", err)
 	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE model_id IN (SELECT id FROM models WHERE upstream_model = 'gpt-4.1')`); got != 2 {
+	if got := env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE upstream_model = 'gpt-4.1'`); got != 2 {
 		t.Fatalf("支持模型应批量替换：%d", got)
 	}
 	sealed := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, "acc-w13a-b1")
@@ -368,7 +366,8 @@ func TestW13ABatchUpdateBodyAndValueValidation(t *testing.T) {
 		{"notes", 3, false}, {"notes", "x", true},
 		{"errorHandlingRules", []any{}, true},
 		{"responseInspectionRules", "x", false}, {"responseInspectionRules", []any{}, true},
-		{"supportedModels", []any{}, false}, {"supportedModels", []any{" m "}, true},
+		{"supportedModels", []any{}, false}, {"supportedModels", []any{" m "}, false},
+		{"supportedModels", []any{map[string]any{"model": "m", "matchMode": "exact"}}, true},
 		{"healthCheckModel", " ", false}, {"healthCheckModel", "m", true},
 		{"healthCheckEndpointMode", "bogus", false}, {"healthCheckEndpointMode", "chat_sse", true},
 		{"modelMappings", "x", false}, {"modelMappings", []any{}, true},
@@ -443,20 +442,22 @@ func TestW13ABatchHelpersAndSideEffects(t *testing.T) {
 	if _, err := normalizeBatchModelMappings([]any{map[string]any{}}); err == nil {
 		t.Fatal("字段缺失应拒绝")
 	}
+	// 非法族在 P2b2 后不再由解析层白名单拒绝（枚举/矩阵校验收敛到写侧
+	// validateAndResolveModelMappings 事务内路径），解析层只做形状归一。
 	if _, err := normalizeBatchModelMappings([]any{map[string]any{
-		"sourceModel": "m", "sourceEndpointFamily": "bogus", "upstreamModel": "u", "upstreamEndpointFamily": "responses",
-	}}); err == nil {
-		t.Fatal("非法族应拒绝")
+		"sourceModel": "m", "sourceEndpointFamily": "bogus", "targetSupportedModel": "u", "targetEndpointFamily": "responses",
+	}}); err != nil {
+		t.Fatalf("非法族解析层放行，写侧事务内拒绝：%v", err)
 	}
 	identity, err := normalizeBatchModelMappings([]any{map[string]any{
-		"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "upstreamModel": "m", "upstreamEndpointFamily": "chat_completions",
+		"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "targetSupportedModel": "m", "targetEndpointFamily": "chat_completions",
 	}})
 	if err != nil || len(identity) != 0 {
 		t.Fatalf("恒等映射应丢弃：%+v %v", identity, err)
 	}
 	dedup, err := normalizeBatchModelMappings([]any{
-		map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "upstreamModel": "u1", "upstreamEndpointFamily": "responses"},
-		map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "upstreamModel": "u2", "upstreamEndpointFamily": "responses"},
+		map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "targetSupportedModel": "u1", "targetEndpointFamily": "responses"},
+		map[string]any{"sourceModel": "m", "sourceEndpointFamily": "chat_completions", "targetSupportedModel": "u2", "targetEndpointFamily": "responses"},
 	})
 	if err == nil || !strings.Contains(err.Error(), "不能重复配置") {
 		t.Fatalf("重复 source 应拒绝：%+v %v", dedup, err)

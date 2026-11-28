@@ -27,7 +27,7 @@ func TestW11DNormalRouteErrorArms(t *testing.T) {
 		Request:      request,
 	}
 
-	// 目录（models 单表）解析失败 → 错误上抛：无候选路径的终态分类查询失败。
+	// 声明可见性端口失败 → 错误上抛：无候选路径的终态判定不得吞错降级。
 	bindingAnthropic := binding
 	bindingAnthropic.ID = "b2"
 	bindingAnthropic.GroupID = "g2"
@@ -43,10 +43,10 @@ func TestW11DNormalRouteErrorArms(t *testing.T) {
 	cacheErr.groupAccess["g2"] = GroupUsageAccessMetadata{GroupAccessType: GroupAccessTypeOwner}
 	cacheErr.accounts["g1"] = []UpstreamAccount{{ID: "a1", ProviderCode: "gpt"}}
 	cacheErr.accounts["g2"] = []UpstreamAccount{{ID: "a2", ProviderCode: "anthropic"}}
-	cacheErr.routeErr = errors.New("w11d route down")
 	serviceErr := NewNormalModelRouteService(cacheErr, PassthroughCapabilityFilter{})
+	serviceErr.SetDeclarationVisibility(&staticDeclarationVisibility{err: errors.New("w11d visibility down")})
 	if _, err := serviceErr.ResolveNormalGatewayModelRoute(context.Background(), multiInput); err == nil {
-		t.Fatal("目录路由失败必须上抛")
+		t.Fatal("声明可见性失败必须上抛")
 	}
 
 	// 账户装载失败 → 错误上抛（154 臂）。
@@ -105,13 +105,11 @@ func TestW11DNormalRouteErrorArms(t *testing.T) {
 	cacheMixed.accounts["g1"] = []UpstreamAccount{{ID: "a1", ProviderCode: "gpt"}}
 	cacheMixed.accounts["g2"] = []UpstreamAccount{{ID: "a2", ProviderCode: "other"}}
 	serviceMixed := NewNormalModelRouteService(cacheMixed, PassthroughCapabilityFilter{})
+	serviceMixed.SetDeclarationVisibility(&staticDeclarationVisibility{declared: true})
 	mixedInput := input
 	mixedInput.APIKeyRecord = mixedKey
 	if _, err := serviceMixed.ResolveNormalGatewayModelRoute(context.Background(), mixedInput); err != nil {
 		t.Fatal(err)
-	}
-	if len(cacheMixed.callsRoute) != 1 {
-		t.Fatalf("无候选终态分类必须查询目录一次: %+v", cacheMixed.callsRoute)
 	}
 }
 
@@ -321,7 +319,7 @@ func TestW11DBindingWeightAndRedisArms(t *testing.T) {
 func TestW11DRequestViewEmptyArms(t *testing.T) {
 	// 空 endpoint / path。
 	view := RequestView{Method: "GET", OriginalURL: ""}
-	if got := view.requestEndpointFamily(); got != "" {
+	if got := view.RequestEndpointFamily(); got != "" {
 		t.Logf("空视图 family = %q", got)
 	}
 	if got := openAIRequestEndpointFamily("  "); got != "" {

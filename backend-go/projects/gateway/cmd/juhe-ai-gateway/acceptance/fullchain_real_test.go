@@ -195,7 +195,7 @@ func startRealFixture(t *testing.T, prodSecret string) *fullchainRealFixture {
 			"name":             fmt.Sprintf("全链路-真号-%s-%s", prodAccount.VendorCode, prodAccount.ID[len(prodAccount.ID)-8:]),
 			"type":             "api_key",
 			"credentials":      credentials,
-			"supportedModels":  []string{prodAccount.HealthModel, fullchainProbeModel},
+			"supportedModels":  acceptanceExactModels(prodAccount.HealthModel, fullchainProbeModel),
 			"healthCheckModel": fullchainProbeModel,
 			"status":           "active",
 			"groupId":          groupID,
@@ -569,7 +569,7 @@ func TestFullchainRealChain(t *testing.T) {
 		mockAccountExtra := map[string]any{
 			"providerCode":              account.ProviderCode,
 			"providerProtocolProfileId": profileForProvider(account.ProviderCode),
-			"supportedModels":           []string{account.Model, acceptanceModel, fullchainProbeModel},
+			"supportedModels":           acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
 		}
 		groupID := f.createGroupWithProvider("全链路-M1-组", account.ProviderCode)
 		mockAccountID := f.createAccount("全链路-M1-mock账户", mockKey, groupID, mockAccountExtra)
@@ -633,7 +633,7 @@ func TestFullchainRealChain(t *testing.T) {
 		mockAccountExtra := map[string]any{
 			"providerCode":              account.ProviderCode,
 			"providerProtocolProfileId": profileForProvider(account.ProviderCode),
-			"supportedModels":           []string{account.Model, acceptanceModel, fullchainProbeModel},
+			"supportedModels":           acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
 		}
 		groupID := f.createGroupWithProvider("全链路-M2-组", account.ProviderCode)
 		mockAccountID := f.createAccount("全链路-M2-mock账户", mockKey, groupID, mockAccountExtra)

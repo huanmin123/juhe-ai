@@ -255,7 +255,11 @@ func managementAccountRowsCTE(table func(string) string) string {
         accounts.cooldown_retest_last_status_code,
         accounts.cooldown_retest_failure_count,
         accounts.cooldown_retest_observation_started_at,
-        accounts.health_check_model,
+        -- v27 契约（检查模型设计 §2/§5）：health_check_model 文本列已退役，
+        -- 经 health_check_supported_model_id 复合引用读支持项 upstream_model；
+        -- 授权实例自身引用为 NULL，读来源账户的有效值。引用悬空投影 NULL，
+        -- 由扫描侧空串承载，上层按检查模型缺失处理，不回退其他模型名。
+        COALESCE(owner_check.upstream_model, source_check.upstream_model) AS health_check_model,
         accounts.health_check_endpoint_mode,
         accounts.last_used_at,
         accounts.last_health_success_at,
@@ -320,6 +324,12 @@ func managementAccountRowsCTE(table func(string) string) string {
       LEFT JOIN ` + table("accounts") + ` source_accounts
         ON source_accounts.id = accounts.authorization_instance_source_account_id
         AND source_accounts.deleted_at IS NULL
+      LEFT JOIN ` + table("account_supported_models") + ` owner_check
+        ON owner_check.account_id = accounts.id
+        AND owner_check.id = accounts.health_check_supported_model_id
+      LEFT JOIN ` + table("account_supported_models") + ` source_check
+        ON source_check.account_id = source_accounts.id
+        AND source_check.id = source_accounts.health_check_supported_model_id
       WHERE accounts.deleted_at IS NULL
         AND accounts.system_account_id = ?
         AND (
@@ -607,7 +617,7 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 		"healthCheckModel":          strings.TrimSpace(row.healthCheckModel),
 		"healthCheckEndpointMode":   row.healthCheckEndpointMode,
 		"accessType":                accessTypeOf(authorized),
-		"permissions":               permissionsOf(authorized, row.authorizationEffectiveSourceType),
+		"permissions":               permissionsOf(authorized),
 	}
 	// providerName?: string（网关 DTO 为 *string + omitempty）：vendor_code NULL
 	// 的 generic_http 账户没有厂商行，LEFT JOIN 结果为 NULL，载荷必须省略该键
@@ -828,26 +838,26 @@ func accessTypeOf(authorized bool) string {
 	return "owner"
 }
 
-func permissionsOf(authorized bool, sourceType sql.NullString) map[string]any {
+// permissionsOf 投影管理列表权限位。canReturnAuthorization 已随 revision 33
+// 归还退役删除（接收方终止使用走授权方停用）。
+func permissionsOf(authorized bool) map[string]any {
 	if authorized {
 		return map[string]any{
-			"canUse":                 true,
-			"canEdit":                false,
-			"canDelete":              false,
-			"canReturnAuthorization": sourceType.String == "manual",
-			"canAuthorize":           false,
-			"canViewCredentials":     false,
-			"canLock":                true,
+			"canUse":             true,
+			"canEdit":            false,
+			"canDelete":          false,
+			"canAuthorize":       false,
+			"canViewCredentials": false,
+			"canLock":            true,
 		}
 	}
 	return map[string]any{
-		"canUse":                 true,
-		"canEdit":                true,
-		"canDelete":              true,
-		"canReturnAuthorization": false,
-		"canAuthorize":           true,
-		"canViewCredentials":     true,
-		"canLock":                true,
+		"canUse":             true,
+		"canEdit":            true,
+		"canDelete":          true,
+		"canAuthorize":       true,
+		"canViewCredentials": true,
+		"canLock":            true,
 	}
 }
 

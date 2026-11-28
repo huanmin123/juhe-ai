@@ -53,8 +53,8 @@ func seedExtraVolcengineSpeechAccount(t *testing.T, fixture *chainFixture, id, s
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行（语音出站面 URL 由
 	// chainVolcengineSpeechUpstreamEnv seam 决定，连接行只承载候选过滤 mode）。
 	chainSeedAccountConnection(t, fixture.db, id, "https://ark.invalid", "audio_speech")
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'doubao-tts', 'mdl_volc_doubao_tts', '2026-10-04T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_volc_doubao_tts', 'doubao-tts', 'exact', '2026-10-04T00:00:00.000Z')`, id)
 	return speechToken
 }
 

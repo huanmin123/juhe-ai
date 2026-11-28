@@ -1,7 +1,7 @@
 package playground
 
 // 演练场 Key 模型候选分类（docs/functions/演练场设计.md §3.2）：所选 API Key
-// 的分组模型并集经目录行逐模型分类为六类 kind，再经提供账户能力域复核：
+// 的分组模型并集经目录行逐模型分类为六类 kind，再经提供账户声明复核：
 //   - chat：目录协议含 chat_completions|messages|generate_content 之一；
 //   - image：家族白名单（gpt 系 × gpt-image-2、xai × grok-imagine 系；目录
 //     声明 image_generation 的其他模型不进候选）；
@@ -10,14 +10,20 @@ package playground
 //   - embedding：目录声明 embeddings 协议；
 //   - rerank：目录声明 rerank 协议。
 //
-// 每条候选行要求「∃ 提供账户：能力域覆盖该 kind 且模型清单（含映射）含该
-// 模型」（§3.2 目录声明 × 提供账户能力域复核，延续「目录声明 × 实际可派发」
-// 收口：纯目录分类会列出跑不通的模型）。账户投影与 preflight 能力域闸门账户
-// 侧同口径（域归一空值落 chat、清单空 = 不限制、启用映射按上游目标对清单）。
+// 每条候选行要求「∃ 提供账户：能力域覆盖该 kind 且按 §6.4/§8 声明该模型」
+// （§3.2 目录声明 × 提供账户声明复核，延续「目录声明 × 实际可派发」收口：
+// 纯目录分类会列出跑不通的模型）。声明判定与派发同源
+// （accountmodel.Declares）：exact 支持项、prefix 支持项、启用映射源
+// （source match_mode + source endpoint family 命中）都算；空支持项/纯通配
+// 无 exact 锚点的账户不声明任何模型（§5.3/§8，不再有「清单空 = 不限制」兜底）。
+// 映射行族按候选 kind 对应的请求族判定（chat→chat_completions、image→images、
+// embedding→embeddings、rerank→rerank、video→video_generation、audio→tts）。
 // functionCalling 目录投影已随 fetch_url 工具退役（§3.3 归一 SSE 修订）。
 
 import (
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 )
 
 // chat 协议词表（设计 §3.2：三协议之一即 chat 行）。
@@ -144,20 +150,84 @@ func hasAnyProtocol(protocols []string, wanted []string) bool {
 }
 
 // KeyAccountModelMapping 是提供账户模型映射的最小投影（runtime cache
-// AccountModelMapping 的演练场子集）。
+// AccountModelMapping 的演练场子集：源/目标匹配模式与协议族随行，声明判定
+// 必须与 §6.4 解析同输入，不能只比源名字面）。
 type KeyAccountModelMapping struct {
-	SourceModel   string
-	UpstreamModel string
-	Enabled       bool
+	SourceModel            string
+	SourceMatchMode        string
+	SourceEndpointFamily   string
+	UpstreamModel          string
+	UpstreamMatchMode      string
+	UpstreamEndpointFamily string
+	Enabled                bool
 }
 
-// KeyCandidateAccount 是参与能力域复核的提供账户最小投影（cmd 层适配器从
-// runtime cache 分组账户快照投影；CapabilityDomain/SupportedModels/
-// ModelMappings 与 preflight 能力域闸门账户侧同口径）。
+// KeyCandidateAccount 是参与能力域/声明复核的提供账户最小投影（cmd 层适配器
+// 从 runtime cache 分组账户快照投影；CapabilityDomain/SupportedModels/
+// SupportedPatterns/ModelMappings 与 §6.4 解析输入同口径）。
+// SupportedModels 是 exact 支持项具体名，SupportedPatterns 是 prefix 支持项
+// 带星完整模式。
 type KeyCandidateAccount struct {
-	CapabilityDomain string
-	SupportedModels  []string
-	ModelMappings    []KeyAccountModelMapping
+	// VendorCode 是账户供应商码（目录外具体名合成候选行的 providerCode）。
+	VendorCode        string
+	CapabilityDomain  string
+	SupportedModels   []string
+	SupportedPatterns []string
+	ModelMappings     []KeyAccountModelMapping
+}
+
+// KeyKindEndpointFamily 返回候选 kind 对应的请求端点族（声明判定输入）：
+// 六域与请求族一一对应，词表与 gatewayopenai/gatewayrouting 同码。
+func KeyKindEndpointFamily(kind ModelKind) (string, bool) {
+	switch kind {
+	case KindChat:
+		return "chat_completions", true
+	case KindImage:
+		return "images", true
+	case KindEmbedding:
+		return "embeddings", true
+	case KindRerank:
+		return "rerank", true
+	case KindVideo:
+		return "video_generation", true
+	case KindAudio:
+		return "tts", true
+	default:
+		return "", false
+	}
+}
+
+// KeyAccountKind 返回账户能力域对应的候选 kind（域归一空值/词表外落 chat，
+// 与 accounts.capability_domain NOT NULL DEFAULT 'chat' 同口径）。
+func KeyAccountKind(account KeyCandidateAccount) ModelKind {
+	return ModelKind(keyAccountCapabilityDomain(account))
+}
+
+// KeyAccountDeclaresModel 判定账户是否声明模型（§6.4/§8）：能力域匹配 kind、
+// 支持项 exact/prefix 命中或启用映射源（源模式 + 源族）命中；白名单与硬过滤
+// 不在此判定（目录分类/供应商白名单在前，硬过滤失败表现为 503）。
+func KeyAccountDeclaresModel(account KeyCandidateAccount, kind ModelKind, model string) bool {
+	domain := keyAccountCapabilityDomain(account)
+	if domain != string(kind) {
+		return false
+	}
+	family, ok := KeyKindEndpointFamily(kind)
+	if !ok {
+		return false
+	}
+	mappings := make([]accountmodel.Mapping, 0, len(account.ModelMappings))
+	for _, mapping := range account.ModelMappings {
+		mappings = append(mappings, accountmodel.Mapping{
+			SourceModel:          mapping.SourceModel,
+			SourceMatchMode:      mapping.SourceMatchMode,
+			SourceEndpointFamily: mapping.SourceEndpointFamily,
+			TargetModel:          mapping.UpstreamModel,
+			TargetMatchMode:      mapping.UpstreamMatchMode,
+			TargetEndpointFamily: mapping.UpstreamEndpointFamily,
+			Enabled:              mapping.Enabled,
+		})
+	}
+	return accountmodel.Declares(model, family, account.SupportedModels, account.SupportedPatterns, mappings)
 }
 
 // keyAccountCapabilityDomain 归一提供账户能力域（空值 / 词表外值落 chat，
@@ -172,36 +242,18 @@ func keyAccountCapabilityDomain(account KeyCandidateAccount) string {
 	}
 }
 
-// keyAccountSupportsModel 是模型清单/映射路由的共用判定（清单空 = 不限制；
-// 启用映射且源模型命中时按上游目标模型对清单）。
-func keyAccountSupportsModel(account KeyCandidateAccount, model string) bool {
-	if len(account.SupportedModels) == 0 {
-		return true
-	}
-	for _, mapping := range account.ModelMappings {
-		if !mapping.Enabled || mapping.SourceModel != model {
-			continue
-		}
-		target := mapping.UpstreamModel
-		if target == "" {
-			target = model
-		}
-		if containsString(account.SupportedModels, target) {
-			return true
-		}
-	}
-	return containsString(account.SupportedModels, model)
+// keyAccountSupportsModel 是模型声明判定（§6.4/§8）：载荷见 KeyAccountDeclaresModel；
+// 保留本名以贴合既有调用语义（“账户可承接该模型”）。
+func keyAccountSupportsModel(account KeyCandidateAccount, kind ModelKind, model string) bool {
+	return KeyAccountDeclaresModel(account, kind, model)
 }
 
 // KeyModelProvidedByAccounts 是 §3.2 提供账户复核：∃ 账户能力域覆盖该 kind
-// （六值一一对应）且模型清单（含映射）含该模型；未过复核的模型不进候选。
+// （六值一一对应）且按 §6.4/§8 声明该模型（exact/prefix 支持项或启用映射源）；
+// 未过复核的模型不进候选。
 func KeyModelProvidedByAccounts(kind ModelKind, model string, accounts []KeyCandidateAccount) bool {
-	domain := string(kind)
 	for _, account := range accounts {
-		if keyAccountCapabilityDomain(account) != domain {
-			continue
-		}
-		if keyAccountSupportsModel(account, model) {
+		if keyAccountSupportsModel(account, kind, model) {
 			return true
 		}
 	}
@@ -215,12 +267,10 @@ type KeyRowProviderEntry struct {
 	Scope        string
 }
 
-// keyCatalogScopeRank 是目录行作用域 rank（personal 账户作用域自定义行 > builtin
-// 平台内置行 > global 全局行；词表外 0）。
+// keyCatalogScopeRank 是目录行作用域 rank（builtin 平台内置行 > global 全局行；
+// 词表外 0）。personal 账户作用域已随 P5c1 退役。
 func keyCatalogScopeRank(scope string) int {
 	switch strings.ToLower(strings.TrimSpace(scope)) {
-	case "personal":
-		return 3
 	case "builtin":
 		return 2
 	case "global":

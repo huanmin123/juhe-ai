@@ -41,7 +41,7 @@ func realtimeAccountExtra(baseURL string) map[string]any {
 	// 路径 /realtime 直拼，不再由 URL builder 补 /v1。
 	return map[string]any{
 		"capabilityDomain": "audio",
-		"supportedModels":  []string{"gpt-realtime"},
+		"supportedModels":  acceptanceExactModels("gpt-realtime"),
 		"healthCheckModel": "gpt-realtime",
 		"credentials": map[string]any{
 			"base_url": baseURL + "/v1",

@@ -17,7 +17,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/requestoverride"
@@ -52,17 +52,6 @@ var providerModelValidationFields = map[string]bool{
 	"supportedToolsByProtocol": true, "inputModalities": true, "outputModalities": true,
 }
 
-// customModelPriceKeySet 是「价格字段」全集（含 legacy 媒体价、token 价、
-// 服务档位价与统一媒体模板）。非管理员提交任一键一律 400（设计 §5.2/§7.3）。
-var customModelPriceKeySet = map[string]bool{
-	"inputUsdPer1M": true, "outputUsdPer1M": true, "cachedInputUsdPer1M": true,
-	"cacheWriteUsdPer1M": true, "cacheWrite1hUsdPer1M": true,
-	"cacheStorageUsdPer1MPerHour": true, "serviceTierPrices": true,
-	"imageInputUsdPer1M": true, "imageOutputUsdPer1M": true,
-	"audioInputUsdPer1M": true, "audioOutputUsdPer1M": true,
-	"outputUsdPerImage": true, "mediaPricing": true,
-}
-
 // customModelLegacyPriceKeySet 是 mediaPricing 的双口径判定集合：同一次写入
 // 提交非 null mediaPricing 与任一 legacy 价格键（即使值为 null）即 400。
 var customModelLegacyPriceKeySet = map[string]bool{
@@ -72,15 +61,6 @@ var customModelLegacyPriceKeySet = map[string]bool{
 	"imageInputUsdPer1M": true, "imageOutputUsdPer1M": true,
 	"audioInputUsdPer1M": true, "audioOutputUsdPer1M": true,
 	"outputUsdPerImage": true,
-}
-
-func (p *customModelParsedInput) hasPriceKeys() bool {
-	for key := range p.present {
-		if customModelPriceKeySet[key] {
-			return true
-		}
-	}
-	return false
 }
 
 func (p *customModelParsedInput) hasLegacyPriceKeys() bool {
@@ -359,7 +339,7 @@ func parseCustomModelBody(body map[string]json.RawMessage, options customModelPa
 				return fail()
 			}
 			value, ok := trimmedString(raw)
-			if !ok || (value != "personal" && value != "global") {
+			if !ok || value != "global" {
 				return fail()
 			}
 			parsed.scope = value
@@ -579,8 +559,9 @@ func parseCustomModelBody(body map[string]json.RawMessage, options customModelPa
 			parsed.values.OutputUsdPerImage = value
 		case "mediaPricing":
 			parsed.present[key] = true
-			// null = 清空（仅自定义 personal 行允许；目录/全局行在 handler
-			// 拒绝）。非 null 必须通过 shared/mediapricing 严格 schema。
+			// null = 清空（仅尚无统一媒体价格的目录/全局行允许；已有媒体价格
+			// 的行在 handler 拒绝）。非 null 必须通过 shared/mediapricing 严格
+			// schema。
 			if strings.TrimSpace(string(raw)) == "null" {
 				parsed.values.MediaPricing = nil
 				break
@@ -728,10 +709,15 @@ func canonicalRfc3339Instant(value string) (string, bool) {
 
 // --- handlers ------------------------------------------------------------
 
-// createModel serves POST /{code}/models.
+// createModel serves POST /{code}/models. 仅管理员可用，custom 行恒为
+// scope='global'；显式 personal 或其它 scope 值由请求解析层按 400 拒绝。
 func (d *Deps) createModel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	auth := authsys.AuthContextFrom(r)
+	if !isAdminRole(auth.Role) {
+		kernel.WriteError(w, http.StatusForbidden, "只有管理员可以维护模型配置")
+		return
+	}
 	provider, err := d.Store.FindDefinition(ctx, r.PathValue("code"))
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
@@ -754,33 +740,14 @@ func (d *Deps) createModel(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, "自定义模型参数无效")
 		return
 	}
-	if !isAdminRole(auth.Role) && parsed.hasPriceKeys() {
-		kernel.WriteBadRequest(w, "非管理员不能配置模型价格")
-		return
-	}
 	if parsed.hasMediaPricingConflict() {
 		kernel.WriteBadRequest(w, "不能同时提交统一媒体价格与旧价格字段")
 		return
 	}
-	scope := parsed.scope
-	if scope == "" {
-		scope = "personal"
-	}
-	if scope == "global" && !isAdminRole(auth.Role) {
-		kernel.WriteError(w, http.StatusForbidden, "只有管理员可以创建全局模型")
-		return
-	}
-	owner := ""
-	if scope != "global" {
-		owner = requestSystemAccountID(r)
-		if owner == "" {
-			kernel.WriteBadRequest(w, "请选择模型归属的系统账户")
-			return
-		}
-	}
+	scope := catalogScopeGlobal
 	effective := customProviderModelUpsertInput{Model: parsed.model}
 	if parsed.configurationTemplateID != "" {
-		catalog, err := d.Store.ListProviderModelsForRequest(ctx, provider.Code, owner, true, true)
+		catalog, err := d.Store.ListProviderModelsForRequest(ctx, provider.Code, true, true)
 		if err != nil {
 			kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 			return
@@ -803,7 +770,7 @@ func (d *Deps) createModel(w http.ResponseWriter, r *http.Request) {
 	effective.DefaultReasoningEffort = nil
 	// 管理员新建媒体模型未提交 mediaPricing 时复制同供应商同 mode 同 unit
 	// 同协议族的最近一行（设计 §5.3）；无模板 400，不落未定价 active 行。
-	if isAdminRole(auth.Role) && !parsed.present["mediaPricing"] && effective.MediaPricing == nil {
+	if !parsed.present["mediaPricing"] && effective.MediaPricing == nil {
 		mode := ""
 		if effective.Mode != nil {
 			mode = *effective.Mode
@@ -827,7 +794,6 @@ func (d *Deps) createModel(w http.ResponseWriter, r *http.Request) {
 	}
 	effective.ProviderCode = provider.Code
 	effective.Scope = scope
-	effective.SystemAccountID = owner
 	effective.Status = parsed.status
 	if effective.Status == "" {
 		effective.Status = "active"
@@ -1323,32 +1289,6 @@ func builtInItemHasDirectPrice(item *ModelCatalogItem) bool {
 	return hasDirectPrice(*item)
 }
 
-// canMutateCustomModel ports canMutateCustomModel.
-func canMutateCustomModel(scope, ownerSystemAccountID string, auth *authsys.AuthContext) bool {
-	if scope == "global" {
-		return isAdminRole(auth.Role)
-	}
-	return ownerSystemAccountID == auth.SystemAccountID || isAdminRole(auth.Role)
-}
-
-// customModelBoundToAccountMessage ports customModelBoundToAccountMessage.
-func customModelBoundToAccountMessage(summary *customProviderModelBindingSummary) string {
-	details := []string{}
-	if summary.SupportedModelAccountCount > 0 {
-		details = append(details, itoaInt64(summary.SupportedModelAccountCount)+" 个账户支持模型")
-	}
-	if summary.MappingSourceAccountCount > 0 {
-		details = append(details, itoaInt64(summary.MappingSourceAccountCount)+" 个账户映射下游模型")
-	}
-	if summary.MappingUpstreamAccountCount > 0 {
-		details = append(details, itoaInt64(summary.MappingUpstreamAccountCount)+" 个账户映射上游模型")
-	}
-	if len(details) > 0 {
-		return "模型已绑定 AI 账户，不能删除；请先从" + strings.Join(details, "、") + "中移除后再删除"
-	}
-	return "模型已绑定 AI 账户，不能删除；请先解除账户绑定后再删除"
-}
-
 // providerModelIsUsableAsDefault ports providerModelIsUsableAsDefault.
 func providerModelIsUsableAsDefault(status string, catalogVisible *bool, shutdownDate *string, mode *string, protocols []string) bool {
 	if status != "active" || (catalogVisible != nil && !*catalogVisible) {
@@ -1384,13 +1324,12 @@ func todayUTCString() string {
 // helper. models 单表后 vendor 即目录维度（设计 §3），旧「协议家族 fan-out」
 // （profile → openai/hybrid 镜像面）随 providers/provider_protocol_profiles
 // 退役拆除：清理目标恒为归一化后的单 vendor。
-func (s *Store) defaultReferenceCleanupTargets(ctx context.Context, providerCode, systemAccountID, model string, clearSystemDefault bool) (*defaultReferenceCleanupInput, error) {
+func (s *Store) defaultReferenceCleanupTargets(ctx context.Context, providerCode, model string, clearSystemDefault bool) (*defaultReferenceCleanupInput, error) {
 	normalized := strings.TrimSpace(providerCode)
 	if normalized == "" {
 		return &defaultReferenceCleanupInput{
 			Model:              model,
 			Targets:            []defaultReferenceCleanupTarget{},
-			SystemAccountID:    systemAccountID,
 			ClearSystemDefault: clearSystemDefault,
 		}, nil
 	}
@@ -1406,17 +1345,12 @@ func (s *Store) defaultReferenceCleanupTargets(ctx context.Context, providerCode
 	return &defaultReferenceCleanupInput{
 		Model:              model,
 		Targets:            targets,
-		SystemAccountID:    systemAccountID,
 		ClearSystemDefault: clearSystemDefault,
 	}, nil
 }
 
 // customCatalogItemFromRecord ports toCustomCatalogItem for save responses.
 func customCatalogItemFromRecord(record *customProviderModelRecord) ModelCatalogItem {
-	source := "custom-personal"
-	if record.Scope == catalogScopeGlobal {
-		source = "custom-global"
-	}
 	item := ModelCatalogItem{
 		ID:                    record.ID,
 		ProviderCode:          record.ProviderCode,
@@ -1451,10 +1385,9 @@ func customCatalogItemFromRecord(record *customProviderModelRecord) ModelCatalog
 		CodexSupportedReasoningLevels: []string{},
 		SupportsPromptCaching:         record.CachedInputUsdPer1M != nil,
 		SupportsServiceTier:           len(record.SupportedServiceTiers) > 0,
-		Source:                        source,
+		Source:                        "custom-global",
 		Scope:                         record.Scope,
 		Status:                        record.Status,
-		SystemAccountID:               record.SystemAccountID,
 		ContextWindowTokens:           record.ContextWindowTokens,
 		PricingNotes:                  record.PricingNotes,
 		CapabilityNotes:               record.CapabilityNotes,

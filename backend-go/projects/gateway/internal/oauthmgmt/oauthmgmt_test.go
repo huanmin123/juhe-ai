@@ -236,11 +236,11 @@ func seedOAuthCatalog(db *sql.DB) error {
 		{"prov-gemini", "gemini", `["gemini-2.5-pro"]`},
 		{"prov-xai", "xai", `["grok-4"]`},
 	} {
-		// vendors 行（assertVendorEnabled 只读 enabled；档案域读 enabled +
-		// default_supported_models_json）：id=code 对齐 maintenance
-		// pgSeedProviders 的权威播种口径，enabled=1 与九厂商内置行一致。
-		if _, err := db.Exec(fixtureBind(`INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-			VALUES (?, ?, ?, 1, ?, ?, ?)`), provider.code, provider.code, provider.code, provider.models, now, now); err != nil {
+		// vendors 行（assertVendorEnabled 只读 enabled；P2b2 起档案域不再读
+		// default_supported_models_json，registry 默认名承载缺省）：id=code 对齐
+		// maintenance pgSeedProviders 的权威播种口径，enabled=1 与九厂商内置行一致。
+		if _, err := db.Exec(fixtureBind(`INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+			VALUES (?, ?, ?, 1, ?, ?)`), provider.code, provider.code, provider.code, now, now); err != nil {
 			return err
 		}
 	}

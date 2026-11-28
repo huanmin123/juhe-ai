@@ -357,9 +357,10 @@ func TestUsageShardLocationMirror(t *testing.T) {
 }
 
 // TestUsageRecordColumnsMatchDDL 钉住 usage_records 写入列集与 pg_schema_usage
-// DDL 的 70 列一致（列名来自 DDL 抽取，缺列会让 NOT NULL 约束在写入时才爆）。
+// DDL 的 71 列一致（列名来自 DDL 抽取，缺列会让 NOT NULL 约束在写入时才爆）。
 // 68→70：2026-11-07 API Key 安全策略批A 存储 +2（security_policy_applied /
-// pii_hits_json，紧邻 compaction_expected 之后）。
+// pii_hits_json，紧邻 compaction_expected 之后）。70→71：2026-11-26 revision 37
+// 新增 model_match_mode（历史行 NULL，新写入由解析层落 exact/prefix）。
 func TestUsageRecordColumnsMatchDDL(t *testing.T) {
 	want := []string{
 		"id", "system_account_id", "trace_id", "traffic_source", "client_ip",
@@ -370,7 +371,8 @@ func TestUsageRecordColumnsMatchDDL(t *testing.T) {
 		"pricing_model", "requested_service_tier", "effective_service_tier",
 		"reported_service_tier", "billed_service_tier", "requested_reasoning_effort",
 		"effective_reasoning_effort", "cost_breakdown_snapshot_json",
-		"model_mapping_applied", "model_mapping_source", "source_endpoint_family",
+		"model_mapping_applied", "model_mapping_source", "model_match_mode",
+		"source_endpoint_family",
 		"upstream_endpoint_family", "stream", "status_code", "success",
 		"failure_attribution", "first_token_ms", "duration_ms", "input_tokens",
 		"output_tokens", "cache_read_tokens", "cache_read_cost_usd",

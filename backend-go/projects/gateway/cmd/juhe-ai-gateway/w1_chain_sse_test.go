@@ -269,7 +269,7 @@ func w1vSeedPlainGroup(t *testing.T, fixture *chainFixture, groupID, baseURL str
 		"acc_"+groupID, fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": baseURL}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		groupID, fixture.systemAccount, "acc_"+groupID, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-test', 'mdl_gpt-test', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
 		"acc_"+groupID, now)
 	// B4 第一批单连接事实源：账户需要 enabled 连接行才能水合。
 	chainSeedAccountConnection(t, fixture.db, "acc_"+groupID, baseURL)
@@ -301,7 +301,7 @@ func w1vSeedMultiGroupKey(t *testing.T, fixture *chainFixture, groupIDs []string
 				accountID, fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": baseURL}))
 			seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 				groupID, fixture.systemAccount, accountID, now)
-			seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-test', 'mdl_gpt-test', ?)`,
+			seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
 				accountID, now)
 			// B4 第一批单连接事实源：账户需要 enabled 连接行才能水合。
 			chainSeedAccountConnection(t, fixture.db, accountID, baseURL)
@@ -783,7 +783,7 @@ func TestW1VResponseInspectionRetryRotatesWithinGroup(t *testing.T) {
 		fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": goodUpstream.URL}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, 'acc_w1v_second', 1, ?)`,
 		fixture.groupID, fixture.systemAccount, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_w1v_second', 'gpt-test', 'mdl_gpt-test', ?)`, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_w1v_second', 'mdl_gpt-test', 'gpt-test', 'exact', ?)`, now)
 	// B4 第一批单连接事实源：第二账户需要 enabled 连接行才能水合。
 	chainSeedAccountConnection(t, fixture.db, "acc_w1v_second", goodUpstream.URL)
 

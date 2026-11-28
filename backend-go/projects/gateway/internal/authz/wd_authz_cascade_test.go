@@ -229,14 +229,18 @@ func TestWdRevokeGrantsForResourceDeleted(t *testing.T) {
 	f := newFixture(t)
 	f.seedAccount(t, "owner", "active")
 	f.seedAccount(t, "grantee", "active")
-	f.seedAccount(t, "owner2x", "active")
 	f.seedGroup(t, "grp_del", "owner")
-	f.seedGroup(t, "grp_del2", "owner2x")
+	//（两条资源同属主 "owner"：createAcceptedDirectOffer 帮手硬编码
+	// grantor="owner"，属主失配会让第二个 offer 直接被拒。本测试钉的是
+	// 「终态 grant 不随资源删除被触碰」，属主差异不是被钉语义。）
+	f.seedGroup(t, "grp_del2", "owner")
 	active, _ := f.createAcceptedDirectOffer(t, "group", "grp_del", "grantee")
-	// 另一条已终态（returned）的 grant：资源删除时保持不动。
-	returnedGrant, returnedSource := f.createAcceptedDirectOffer(t, "group", "grp_del2", "grantee")
-	if err := f.store.ReturnSource(context.Background(), "grantee", returnedSource, f.now.UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatalf("return seed: %v", err)
+	// 另一条已终态（revoked，归还 returned 已随 revision 33 退役；decline 只
+	// 适用于未领取的 pending 来源，此处领取后由授权方回收达成终态）的 grant：
+	// 资源删除时保持不动。
+	returnedGrant, _ := f.createAcceptedDirectOffer(t, "group", "grp_del2", "grantee")
+	if err := f.store.RevokeOffer(context.Background(), returnedGrant, "owner", false, f.now.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("revoke seed: %v", err)
 	}
 
 	tx, err := f.db.Begin()
@@ -259,12 +263,12 @@ func TestWdRevokeGrantsForResourceDeleted(t *testing.T) {
 	if grantStatus != StatusRevoked || revokedBy != "delete-actor" {
 		t.Fatalf("活跃 grant 应被删除回收: %s by %s", grantStatus, revokedBy)
 	}
-	// 终态 grant 保持 returned。
+	// 终态 grant 保持 revoked。
 	if err := f.db.QueryRow(fixtureBind(`SELECT status FROM resource_authorization_grants WHERE id = ?`), returnedGrant).
 		Scan(&grantStatus); err != nil {
 		t.Fatal(err)
 	}
-	if grantStatus != StatusReturned {
+	if grantStatus != StatusRevoked {
 		t.Fatalf("终态 grant 不应被触碰: %s", grantStatus)
 	}
 	// 活跃 grant 的运行时行同步为 revoked。

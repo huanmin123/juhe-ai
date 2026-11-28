@@ -34,7 +34,7 @@ func bug0174CreateInput(name string) CreateInput {
 		Name:                      name,
 		AccountType:               "api_key",
 		Credentials:               Credentials{"api_key": "sk-live-secret-1234567890", "base_url": "https://api.openai.com/v1"},
-		SupportedModels:           []string{"gpt-4o-mini"},
+		SupportedModelItems:           testExactSupportItems("gpt-4o-mini"),
 		Status:                    CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
@@ -118,8 +118,8 @@ func TestCreateSnapshotSkipsNonHealthCapable(t *testing.T) {
 	// gemini vendors 行（vendor 归属校验，设计 §9.1）、供应商行与 owner 默认
 	// 分组（组合前提）。
 	env.seedVendor(t, "gemini")
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-gemini', 'gemini', 'Gemini', 1, '["gpt-4o-mini"]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-gemini', 'gemini', 'Gemini', 1, ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
 		VALUES ('grp-gemini-default', ?, 'gemini-default', 1, 1, 'personal', ?, ?)`, owner, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled,
@@ -147,7 +147,7 @@ func TestCreateSnapshotSkipsNonHealthCapable(t *testing.T) {
 			"oauth_type":    "ai_studio",
 			"base_url":      "https://generativelanguage.googleapis.com",
 		},
-		SupportedModels: []string{"gpt-4o-mini"},
+		SupportedModelItems: testExactSupportItems("gpt-4o-mini"),
 		Status:          CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
@@ -389,8 +389,8 @@ func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 	env.seedOwnerWithLimit(t, owner, nil)
 	env.seedVendor(t, "deepseek")
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-deepseek', 'deepseek', 'DeepSeek', 1, '["deepseek-v4.1-flash"]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-deepseek', 'deepseek', 'DeepSeek', 1, ?, ?)`, now, now)
 	// 绑定断言要求目标行可计价（BUG-0344），夹具补 input/output 直价。
 	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 		supported_endpoint_modes_json, catalog_visible, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
@@ -407,7 +407,7 @@ func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 		Name:                      "chain-d",
 		AccountType:               "api_key",
 		Credentials:               Credentials{"api_key": "sk-deepseek-secret-1234567890", "base_url": "https://api.deepseek.com"},
-		SupportedModels:           []string{healthModel},
+		SupportedModelItems:           testExactSupportItems(healthModel),
 		Status:                    CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,

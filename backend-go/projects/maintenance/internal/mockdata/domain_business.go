@@ -127,12 +127,11 @@ type businessCatalog struct {
 	imageModels []businessModel
 	audioModels []businessModel
 	videoModels []businessModel
-	healthModel string
 }
 
-// businessModel 是 models 表的一行读投影：id 是 account_supported_models /
-// account_entry_mappings 的外键口径，name（upstream_model）是 media_jobs、
-// account_test_tasks 等文本模型列的引用口径。
+// businessModel 是 models 表的一行读投影：id 是 models 主键（支持项
+// catalog_model_id 的可选目录引用），name（upstream_model）是支持项上游名与
+// media_jobs、account_test_tasks 等文本模型列的引用口径。
 type businessModel struct {
 	id    string
 	name  string
@@ -271,16 +270,19 @@ func loadBusinessCatalog(ctx context.Context, db *sql.DB) (businessCatalog, erro
 		return catalog, err
 	}
 	modelRows.Close()
-	catalog.healthModel = catalog.textModel()
 	return catalog, nil
 }
 
-// textModel 取第一个可用目录模型作为体检模型兜底。
-func (c businessCatalog) textModel() string {
+// primaryTextModel 返回目录首个文本模型（含 models 行 id）；目录为空时用造数
+// 自建的长上下文模型。供没有目录槽位的账户补兜底支持项，保证其 catalog_model_id
+// 可解析到 models 行。
+func (c businessCatalog) primaryTextModel() businessModel {
 	if len(c.models) > 0 {
-		return c.models[0].name
+		return c.models[0]
 	}
-	return mockCustomModelLongContext
+	model := businessModel{name: mockCustomModelLongContext}
+	model.id = mockModelID(model.name)
+	return model
 }
 
 // modelAt 取第 index 个目录模型，越界回落到首个可用模型。
@@ -331,7 +333,6 @@ const (
 	mockAuthorizationPaused    = "paused"
 	mockAuthorizationExpired   = "expired"
 	mockAuthorizationRevoked   = "revoked"
-	mockAuthorizationReturned  = "returned"
 	// 直发+领取语义（revision 31）：资源归属人直接发出授权，pending 是接收方
 	// 未领取（可领取/拒绝）的待决位，declined 是接收方拒绝领取的终态；两者让
 	// 授权中心的「收到的授权」页签有可操作样本。
@@ -516,7 +517,7 @@ type mockProxyPoolMemberSeed struct {
 }
 
 // seed 按依赖顺序写入 business schema 的全部样本。模型目录样本先于 AI 账户：
-// account_supported_models / account_entry_mappings 的外键指向 models 行。
+// 支持项 catalog_model_id 与媒体任务等文本引用都以 models 行为前提。
 func (w *businessWriter) seed(tx *sql.Tx, guard businessGuard) error {
 	users, err := w.seedUsers(tx, guard)
 	if err != nil {
@@ -1040,8 +1041,10 @@ type mockAccountSeed struct {
 	// 不重新推导。
 	primaryConnectionID string
 	healthConnectionID  string
-	healthModel         string
-	healthMode          string
+	// healthSupportModelID 是检查模型引用的支持项 id（accounts.health_check_
+	// supported_model_id）；不是模型名，也不是 models 行 id。
+	healthSupportModelID string
+	healthMode           string
 }
 
 // accountConnectorPlan 是一条账户连接的造数计划：连接器 registry 允许组合
@@ -1204,10 +1207,10 @@ func preferredHealthModeForPlan(plan accountConnectorPlan) string {
 // seedAccounts 写入 AI 账户及其连接面（account_connections /
 // account_endpoint_modes）、分组绑定、支持模型、入口映射与标签。
 //
-// 写入顺序沿 schema 创建事务契约（设计 §10）：先插 accounts（health 三字段暂
-// NULL——复合外键任一列为 NULL 时跳过检查），再写连接与 mode/model 关系，最后
-// UPDATE 补齐 health_check_connection_id / health_check_endpoint_mode /
-// health_check_model。
+// 写入顺序沿 schema 创建事务契约（设计 §10）：先插 accounts（health 引用暂
+// NULL——复合外键任一列为 NULL 时跳过检查），再写连接、支持项与 mode 关系，
+// 最后 UPDATE 补齐 health_check_connection_id / health_check_endpoint_mode /
+// health_check_supported_model_id。
 func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []mockUserSeed, groups map[string]string, proxies map[string]string) ([]mockAccountSeed, error) {
 	seeds := []mockAccountSeed{
 		{id: CleanupIDPrefix + "acc_primary", name: CleanupNamePrefix + "主力 API Key 账户", owner: guard.adminID,
@@ -1397,7 +1400,7 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			"cooldown_retest_failure_count":                  0,
 			"background_probe_enabled":                       1,
 			"temporary_unavailable_continuous_probe_enabled": 1,
-			"health_check_connection_id":                     nil, "health_check_model": nil, "health_check_endpoint_mode": nil,
+			"health_check_connection_id":                     nil, "health_check_supported_model_id": nil, "health_check_endpoint_mode": nil,
 			"last_health_check_at": w.at(-1 * time.Hour), "next_health_check_at": w.at(1 * time.Hour),
 			"last_health_success_at": w.at(-1 * time.Hour), "health_check_failure_count": 0,
 			"last_health_check_status_code": 200, "stream_failure_count": 0,
@@ -1475,31 +1478,44 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			return nil, err
 		}
 		models := w.accountModels(seed, guard)
-		for _, model := range models {
-			if err := w.put(tx, "account_supported_models", map[string]any{
-				"account_id": seed.id, "model_id": model.id,
-				"created_at": now,
-			}); err != nil {
+		if len(models) == 0 {
+			// v27 要求未软删资源账户的检查模型非 NULL，且检查模型必须引用本账户
+			// 的支持项：没有任何支持模型的账户补一条目录文本模型，避免提交时被
+			// 延迟约束触发器拒绝。
+			models = append(models, guard.catalog.primaryTextModel())
+		}
+		supportIDs := make([]string, len(models))
+		for index, model := range models {
+			supportIDs[index] = mockSupportModelID(seed.slug, index)
+			columns := map[string]any{
+				"account_id": seed.id, "id": supportIDs[index],
+				"upstream_model": model.name, "match_mode": "exact",
+				"created_at": now, "updated_at": now,
+			}
+			if model.id != "" {
+				columns["catalog_model_id"] = model.id
+			}
+			if err := w.put(tx, "account_supported_models", columns); err != nil {
 				return nil, err
 			}
 		}
-		seed.healthModel = healthModelFor(seed, models, guard)
+		seed.healthSupportModelID = healthSupportModelID(models, supportIDs)
 		for mappingIndex, mapping := range seed.mappings {
 			source := mapping.sourceModel
 			if source == "" {
 				source = guard.catalog.modelAt(0).name
 			}
-			// target 复合外键 (account_id, target_model_id) 锁定本账户支持模型
-			// 集合：只从 account_supported_models 已写入的行里取。
-			target := models[0]
+			// target 复合外键 (account_id, target_supported_model_id) 锁定本账户
+			// 支持项集合：目标取已写入支持项 id，不是 models 行 id。
+			targetIndex := 0
 			if len(models) > 1 {
-				target = models[1]
+				targetIndex = 1
 			}
 			if err := w.put(tx, "account_entry_mappings", map[string]any{
 				"id":           fmt.Sprintf("%sentry_%s_%d", CleanupIDPrefix, seed.slug, mappingIndex),
 				"account_id":   seed.id,
 				"source_model": source, "source_endpoint_family": mapping.sourceFamily,
-				"target_connection_id": seed.primaryConnectionID, "target_model_id": target.id,
+				"target_connection_id": seed.primaryConnectionID, "target_supported_model_id": supportIDs[targetIndex],
 				"target_endpoint_family": mapping.targetFam,
 				"enabled":                boolInt(mapping.enabled), "created_at": now, "updated_at": now,
 			}); err != nil {
@@ -1521,11 +1537,12 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 				return nil, err
 			}
 		}
-		// 创建事务最后一步（设计 §10）：同一条 UPDATE 补齐 health 三字段——
-		// 此时 (id, health_check_connection_id) 的复合外键目标行已存在。
+		// 创建事务最后一步（设计 §10）：同一条 UPDATE 补齐 health 引用——
+		// 此时 (id, health_check_connection_id) 的复合外键与检查模型支持的复合
+		// 外键目标行都已存在。
 		if err := w.exec(tx,
-			"UPDATE "+bt("accounts")+" SET health_check_connection_id = $1, health_check_endpoint_mode = $2, health_check_model = $3 WHERE id = $4",
-			seed.healthConnectionID, seed.healthMode, seed.healthModel, seed.id); err != nil {
+			"UPDATE "+bt("accounts")+" SET health_check_connection_id = $1, health_check_endpoint_mode = $2, health_check_supported_model_id = $3 WHERE id = $4",
+			seed.healthConnectionID, seed.healthMode, seed.healthSupportModelID, seed.id); err != nil {
 			return nil, err
 		}
 	}
@@ -1539,35 +1556,48 @@ func connectorDriverFor(seed *mockAccountSeed) string {
 	return driver
 }
 
-// healthModelFor 从账户支持模型里挑第一个文本模型作为体检模型；没有文本模型
-// 时回落目录首个文本模型。
-func healthModelFor(seed *mockAccountSeed, models []businessModel, guard businessGuard) string {
-	for _, model := range models {
+// mockSupportModelID 返回造数支持项的确定性主键（主键是 (account_id, id)，
+// 只需账户内唯一）。v27 支持项 id 是映射目标与检查模型的外键口径，与 models
+// 行 id 解耦。
+func mockSupportModelID(slug string, index int) string {
+	return fmt.Sprintf("%sasm_%s_%d", CleanupIDPrefix, slug, index)
+}
+
+// healthSupportModelID 从账户支持项里挑第一个文本模型作为体检模型；没有文本
+// 模型（媒体账户）时用首个支持项。检查模型必须引用本账户的 exact 支持项，
+// v27 复合外键不允许引用目录外或他账户的名字，因此不回落目录文本模型。
+func healthSupportModelID(models []businessModel, supportIDs []string) string {
+	for index, model := range models {
 		if model.hasMode(contracts.ModeChatJSON, contracts.ModeChatSSE,
 			contracts.ModeResponsesJSON, contracts.ModeResponsesSSE) {
-			return model.name
+			return supportIDs[index]
 		}
 	}
-	return guard.catalog.textModel()
+	return supportIDs[0]
 }
 
 // accountModels 解析一条账户的支持模型：目录文本模型按槽位取，附加模型直接
 // 拼接；mediaModels 账户追加目录 audio / video 分类模型（媒体契约 §3.4）。
-// 返回值是 models 表行投影：id 进 account_supported_models，name 供文本引用。
-// 造数自建模型的 id 是 seedMockModels 的确定性主键；没有 models 行可指向的
-// 名字（如 video 目录缺行时的 sora-2 回落）只留在 media_jobs 文本列，不进
-// 支持模型集合。
+// 返回值是 models 表行投影：id 进支持项 catalog_model_id（可空目录引用），
+// name 进支持项 upstream_model 并供 media_jobs 等文本列引用。造数自建模型的
+// id 是 seedMockModels 的确定性主键；没有 models 行可指向的名字（如 video
+// 目录缺行时的 sora-2 回落）只留在 media_jobs 文本列，不进支持模型集合。
 func (w *businessWriter) accountModels(seed *mockAccountSeed, guard businessGuard) []businessModel {
 	var models []businessModel
 	seen := map[string]bool{}
 	appendModel := func(model businessModel) {
+		if model.name == "" {
+			return
+		}
 		if model.id == "" {
 			model.id = mockModelID(model.name)
 		}
-		if model.id == "" || seen[model.id] {
+		// 支持项唯一键是 (account_id, upstream_model)：按上游名去重，避免跨厂商
+		// 同名目录行在同一账户里撞唯一约束。
+		if model.id == "" || seen[model.name] {
 			return
 		}
-		seen[model.id] = true
+		seen[model.name] = true
 		models = append(models, model)
 	}
 	for _, slot := range seed.modelSlots {
@@ -2194,7 +2224,7 @@ type mockTeamSeed struct {
 	members []string
 }
 
-// seedTeams 写入团队与成员（含停用团队与已移除的历史成员）。
+// seedTeams 写入团队与成员（含停用团队与 revision 33 的已解散终态团队）。
 func (w *businessWriter) seedTeams(tx *sql.Tx, guard businessGuard, users []mockUserSeed) (map[string]string, error) {
 	dev := CleanupIDPrefix + "user_dev"
 	ops := CleanupIDPrefix + "user_ops"
@@ -2213,6 +2243,11 @@ func (w *businessWriter) seedTeams(tx *sql.Tx, guard businessGuard, users []mock
 		{id: CleanupIDPrefix + "team_disabled", name: CleanupNamePrefix + "停用历史团队",
 			desc: "Mockdata 停用团队，用于状态展示", status: "disabled",
 			members: []string{finance}},
+		// revision 33 团队解散（DissolveTeam）：dissolved 终态样本成员留空
+		//（解散即成员硬删），供团队状态展示与「解散后不可再作为授权接收方」
+		// 页面验收。
+		{id: CleanupIDPrefix + "team_dissolved", name: CleanupNamePrefix + "已解散协作团队",
+			desc: "Mockdata 已解散团队，用于解散终态展示", status: "dissolved"},
 	}
 	// 规模化团队样本（2026-11-22 分页验证）：36 个 active 团队，除 scale_25..36
 	// 外管理员+研发+测试三人在册，让「我的团队」（admin 视角）与团队级消耗
@@ -2279,6 +2314,10 @@ type mockAuthSeed struct {
 	// memberStatus 按完整用户 ID 覆盖团队样本的成员领取状态（键必须与
 	// teamMembers 成员对齐，否则覆盖不生效）；缺省成员一律取 status。
 	memberStatus map[string]string
+	// granteePaused 标记接收方停用形态（revision 33，仅单人样本）：grant 保持
+	// status 不变，runtime 行写 grantee_paused_at 并把投影状态落 paused，复刻
+	// 网关推导步骤 0（授权发送与领取设计 §3.2）。
+	granteePaused bool
 }
 
 // mockInstanceSeed 是一条待创建的授权账户实例。
@@ -2393,18 +2432,26 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 			remark: CleanupNamePrefix + "运维团队可调用高并发备用账户"},
 		{key: "experiment_group_opsteam_paused", resourceType: "group", resourceID: groups["experiment"],
 			owner: admin, team: opsTeam, status: mockAuthorizationPaused,
-			remark: CleanupNamePrefix + "运维团队暂停实验分组授权"},
+			remark: CleanupNamePrefix + "运维团队已停用实验分组授权"},
 		{key: "normal_account_opsteam_revoked", resourceType: "account",
 			resourceID: CleanupIDPrefix + "acc_normal", owner: admin, team: opsTeam,
 			status: mockAuthorizationRevoked,
 			remark: CleanupNamePrefix + "运维团队已回收普通账户授权"},
-		{key: "oauthbackup_account_viewer_returned", resourceType: "account",
+		// revision 33 接收方停用形态：grant 保持 active，runtime 带
+		// grantee_paused_at 停用标记（授权中心「已停用 + 接收方停用」样本）。
+		{key: "multikey_account_viewer_grantee_paused", resourceType: "account",
+			resourceID: CleanupIDPrefix + "acc_multikey", owner: admin, grantee: viewer,
+			status: mockAuthorizationActive, granteePaused: true,
+			remark: CleanupNamePrefix + "观察用户已停用多 Key 账户授权（接收方停用）"},
+		// revision 33 归还退役：原归还样本归并为停用（接收方终止使用只有停用
+		// 一条路径），同时给 viewer 补一个账户授权 paused 形态样本。
+		{key: "oauthbackup_account_viewer_paused", resourceType: "account",
 			resourceID: CleanupIDPrefix + "acc_oauth_backup", owner: admin, grantee: viewer,
-			status: mockAuthorizationReturned,
-			remark: CleanupNamePrefix + "观察用户已归还 OAuth 账户授权"},
+			status: mockAuthorizationPaused,
+			remark: CleanupNamePrefix + "观察用户已停用 OAuth 备用账户授权"},
 		{key: "experiment_group_finance_paused", resourceType: "group", resourceID: groups["experiment"],
 			owner: admin, grantee: finance, status: mockAuthorizationPaused,
-			remark: CleanupNamePrefix + "财务用户暂停授权"},
+			remark: CleanupNamePrefix + "财务用户已停用分组授权"},
 		{key: "main_group_finance_expired", resourceType: "group", resourceID: groups["main"], owner: admin,
 			grantee: finance, status: mockAuthorizationExpired, expiresIn: -2 * 24 * time.Hour,
 			remark: CleanupNamePrefix + "财务用户已过期主力分组授权"},
@@ -2518,8 +2565,8 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 		revokedBy, revokedAt := any(nil), any(nil)
 		endedAt, endedReason := any(nil), any(nil)
 		// 终态授权必须持有 ended_at（ended_at CHECK）；时间口径：expired 取
-		// 过期时刻，revoked/returned/declined 分别取回收/归还/拒绝领取的相对
-		// 时刻，pending/active/paused 无结束时间。
+		// 过期时刻，revoked/declined 分别取回收/拒绝领取的相对时刻，
+		// pending/active/paused 无结束时间。
 		switch seed.status {
 		case mockAuthorizationActive, mockAuthorizationPaused, mockAuthorizationPending:
 		case mockAuthorizationExpired:
@@ -2528,8 +2575,6 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 		case mockAuthorizationRevoked:
 			revokedBy, revokedAt = guard.adminID, w.at(-6*time.Hour)
 			endedAt, endedReason = w.at(-6*time.Hour), "authorization_revoked"
-		case mockAuthorizationReturned:
-			endedAt, endedReason = w.at(-2*time.Hour), "authorization_returned"
 		case mockAuthorizationDeclined:
 			endedAt, endedReason = w.at(-time.Hour), "source_declined"
 		}
@@ -2579,6 +2624,13 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 			if overridden, ok := seed.memberStatus[granteeUser]; ok {
 				runtimeStatus = overridden
 			}
+			// 接收方停用形态（revision 33，仅单人样本）：grant 仍 active，runtime
+			// 写停用标记并投影 paused（推导步骤 0）。
+			granteePausedAt := any(nil)
+			if seed.granteePaused && seed.team == "" {
+				runtimeStatus = mockAuthorizationPaused
+				granteePausedAt = w.at(-2 * time.Hour)
+			}
 			// runtime 的撤销字段只有 revoked 状态行携带：生产仅在资源删除、回收
 			// 与成员移除级联写入，到期/暂停/归还不写撤销字段。
 			runtimeRevokedBy, runtimeRevokedAt, runtimeRevokedReason := any(nil), any(nil), any(nil)
@@ -2593,6 +2645,7 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 				"status": runtimeStatus, "effective_source_type": effectiveType,
 				"effective_source_team_id": effectiveTeam, "activated_at": activatedAt,
 				"last_source_changed_at": w.at(-20 * 24 * time.Hour), "remark": seed.remark,
+				"grantee_paused_at": granteePausedAt,
 				"expires_at": expiresAt, "created_by": guard.adminID,
 				"created_at": w.at(-20 * 24 * time.Hour), "revoked_by": runtimeRevokedBy,
 				"revoked_at": runtimeRevokedAt, "revoked_reason": runtimeRevokedReason,
@@ -2618,8 +2671,8 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 				sourceType, sourceTeam = "team", seed.team
 			}
 			// 来源行是该成员的领取视角：已领取（active/paused/expired/revoked）
-			// 补 accepted_at/accepted_by（成员本人），returned/declined 分别补
-			// 归还/拒绝领取动作；pending 未领取则动作列为空。
+			// 补 accepted_at/accepted_by（成员本人），declined 补拒绝领取动作；
+			// pending 未领取则动作列为空。
 			source := map[string]any{
 				"id":               CleanupIDPrefix + "source_" + seed.key + "_" + userSlug(granteeUser),
 				"grant_id":         CleanupIDPrefix + "grant_" + seed.key,
@@ -2632,8 +2685,6 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 			switch runtimeStatus {
 			case mockAuthorizationActive, mockAuthorizationPaused, mockAuthorizationExpired, mockAuthorizationRevoked:
 				source["accepted_at"], source["accepted_by"] = w.at(-20*24*time.Hour), granteeUser
-			case mockAuthorizationReturned:
-				source["returned_at"], source["returned_by"] = w.at(-2*time.Hour), granteeUser
 			case mockAuthorizationDeclined:
 				source["declined_at"], source["declined_by"] = w.at(-time.Hour), granteeUser
 			}
@@ -2641,11 +2692,11 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 				return nil, err
 			}
 			if seed.resourceType == "account" && seed.team == "" &&
-				(seed.status == mockAuthorizationActive || seed.status == mockAuthorizationPaused) {
+				(runtimeStatus == mockAuthorizationActive || runtimeStatus == mockAuthorizationPaused) {
 				instances = append(instances, mockInstanceSeed{
 					authorizationID: authorizationID, sourceAccountID: seed.resourceID,
 					owner: seed.owner, grantee: granteeUser,
-					paused: seed.status == mockAuthorizationPaused,
+					paused: runtimeStatus == mockAuthorizationPaused,
 				})
 			}
 		}
@@ -2738,7 +2789,7 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 			"authorization_instance_owner_system_account_id": instance.owner,
 			"background_probe_enabled":                       1,
 			"temporary_unavailable_continuous_probe_enabled": 1,
-			"health_check_connection_id":                     nil, "health_check_model": nil, "health_check_endpoint_mode": nil,
+			"health_check_connection_id":                     nil, "health_check_supported_model_id": nil, "health_check_endpoint_mode": nil,
 			"last_used_at":                  w.at(-70 * time.Minute),
 			"last_health_check_at":          w.at(-1 * time.Hour),
 			"next_health_check_at":          w.at(1 * time.Hour),
@@ -2779,10 +2830,12 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 				return err
 			}
 		}
-		// 连接行就位后补齐 health 三字段（与 seedAccounts 同一创建事务契约）。
+		// 连接行就位后补齐 health 引用（与 seedAccounts 同一创建事务契约）。
+		// 授权实例不持有支持项，检查模型必须保持 NULL（v27 延迟触发器要求
+		// 实例该列为空，运行时读来源账户），不能复制来源账户的支持项引用。
 		if err := w.exec(tx,
-			"UPDATE "+bt("accounts")+" SET health_check_connection_id = $1, health_check_endpoint_mode = $2, health_check_model = $3 WHERE id = $4",
-			connectionID, source.healthMode, source.healthModel, instanceID); err != nil {
+			"UPDATE "+bt("accounts")+" SET health_check_connection_id = $1, health_check_endpoint_mode = $2, health_check_supported_model_id = NULL WHERE id = $3",
+			connectionID, source.healthMode, instanceID); err != nil {
 			return err
 		}
 		// 实例账户绑定被授权人的默认分组：seed 管理员的默认分组是 grp_default_
@@ -3158,12 +3211,11 @@ func (w *businessWriter) apiKeySchedule(seed mockKeySeed) (any, any, error) {
 }
 
 // mockModelSeed 是一条模型目录样本（models 表，设计 §3：单表承载
-// builtin/global/personal 三 scope）。
+// builtin/global 两 scope；global 行承载 draft/disabled 状态样本）。
 type mockModelSeed struct {
 	id       string
 	model    string
 	scope    string
-	owner    string
 	status   string
 	modes    []string
 	notes    string
@@ -3181,10 +3233,11 @@ type mockModelSeed struct {
 	shutdown string
 }
 
-// seedMockModels 写入模型目录样本（models 表）：global 文本 / 图像 / 音频、
-// personal 活跃、draft 与 disabled 状态样本。vendor_code 用 registry 真实厂商
-// 值；scope 与 system_account_id 联动 CHECK 要求 personal 行带 owner；
-// catalog_visible 是 boolean（PG DDL 列型）。
+// seedMockModels 写入模型目录样本（models 表）：global 文本 / 图像 / 音频，
+// 以及承载 draft 与 disabled 状态的 global 样本。vendor_code 用 registry 真实
+// 厂商值；models 目标形状只有 builtin/global 两 scope、没有 system_account_id
+// 列（personal 行与列由 revision 37 删除），样本不写 owner；catalog_visible 是
+// boolean（PG DDL 列型）。
 func (w *businessWriter) seedMockModels(tx *sql.Tx, guard businessGuard, users []mockUserSeed) error {
 	vendor := guard.catalog.mainVendor
 	if vendor == "" {
@@ -3210,20 +3263,20 @@ func (w *businessWriter) seedMockModels(tx *sql.Tx, guard businessGuard, users [
 			audIn: 0.6, audOut: 12,
 			cap:   "Mockdata 全局音频模型（TTS），用于音频分类目录与同步音频用量验收",
 			notes: "Mockdata 全局音频模型样本"},
-		{id: CleanupIDPrefix + "model_personal_codex", model: "mockdata-personal-codex",
-			scope: "personal", owner: CleanupIDPrefix + "user_admin", status: "active",
+		{id: CleanupIDPrefix + "model_global_responses_text", model: "mockdata-global-responses-text",
+			scope: "global", status: "active",
 			modes:   []string{contracts.ModeResponsesJSON},
 			context: 256000, maxOut: 16000, input: 0.3, output: 1.2,
-			cap:   "Mockdata 普通管理员个人模型，用于个人模型目录和账户模型限制展示",
-			notes: "Mockdata 个人模型样本"},
+			cap:   "Mockdata 全局 Responses 文本模型，用于模型目录和账户模型限制展示",
+			notes: "Mockdata 全局 Responses 模型样本"},
 		{id: CleanupIDPrefix + "model_draft_text", model: "mockdata-draft-text",
-			scope: "personal", owner: guard.adminID, status: "draft",
+			scope: "global", status: "draft",
 			modes: []string{contracts.ModeChatJSON, contracts.ModeResponsesJSON},
 			input: 0.2, output: 0.8,
 			cap:   "Mockdata 草稿文本模型，用于模型目录草稿状态展示",
 			notes: "Mockdata 草稿模型样本"},
 		{id: CleanupIDPrefix + "model_disabled_legacy", model: "mockdata-disabled-legacy",
-			scope: "personal", owner: guard.adminID, status: "disabled",
+			scope: "global", status: "disabled",
 			modes: []string{contracts.ModeChatJSON}, input: 0.1, output: 0.4,
 			shutdown: w.dateKey(-7),
 			cap:      "Mockdata 停用模型，用于模型目录停用状态展示",
@@ -3234,13 +3287,9 @@ func (w *businessWriter) seedMockModels(tx *sql.Tx, guard businessGuard, users [
 		if err != nil {
 			return err
 		}
-		var owner any
-		if seed.scope == "personal" {
-			owner = seed.owner
-		}
 		if err := w.put(tx, "models", map[string]any{
 			"id": seed.id, "vendor_code": vendor, "public_model": seed.model, "upstream_model": seed.model,
-			"scope": seed.scope, "system_account_id": owner, "status": seed.status,
+			"scope": seed.scope, "status": seed.status,
 			"catalog_visible": true, "catalog_order": nil,
 			"supported_endpoint_modes_json":         modesJSON,
 			"supported_service_tiers_json":          "[]",

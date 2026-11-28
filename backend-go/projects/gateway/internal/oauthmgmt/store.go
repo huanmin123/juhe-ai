@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
@@ -312,19 +313,19 @@ func (a AccessScope) accountsScope() accounts.AccessScope {
 }
 
 // providerProfile mirrors the resolved OAuth connection identity: the
-// registry-derived profile id plus the vendor default supported models.
-// 目标 schema（§9.3）删除 provider_protocol_profiles：协议码/版本与账户类型
-// 允许集由编译期 registry（§1.1/§2）确定性派生；vendor 行只提供 enabled 与
-// default_supported_models_json。档案缺省健康检查模型随旧表删除，健康检查
-// 模型缺省改为已解析支持模型集内首个声明该检查形态的模型（用户显式提交
-// 优先）。
+// registry-derived profile id. 目标 schema（§9.3）删除 provider_protocol_profiles：
+// 协议码/版本与账户类型允许集由编译期 registry（§1.1/§2）确定性派生。
+// default_supported_models_json 已随 revision 37 删列（P2b2 registry 默认名
+// 收编）：支持模型缺省统一由 contracts registry 的 connector × domain 默认
+// exact 具体名承载（创建链 SupportedModelsFallback 段消费），vendor 行不再
+// 携带清单；档案缺省健康检查模型缺省按 §11.5 派生（registry 默认 exact ∩
+// 支持模型集，再退首个；用户显式提交优先）。
 type providerProfile struct {
-	ID                     string
-	ProviderCode           string
-	Name                   string
-	ProtocolCode           string
-	ProtocolVersion        string
-	DefaultSupportedModels []string
+	ID              string
+	ProviderCode    string
+	Name            string
+	ProtocolCode    string
+	ProtocolVersion string
 }
 
 // profileIDForProvider 返回 §2 组合表按 vendor 绑定的唯一 profile 身份
@@ -359,13 +360,12 @@ func profileAccountTypesForProvider(providerCode string) []string {
 // registry 派生，错误文案保持既有对外契约。
 func (s *Store) resolveProviderProfile(ctx context.Context, providerCode, profileID, accountType, requiredProfileID string) (*providerProfile, error) {
 	var row struct {
-		enabled                sql.NullInt64
-		defaultSupportedModels sql.NullString
+		enabled sql.NullInt64
 	}
-	err := s.db.QueryRowContext(ensureContext(ctx), s.bind(`SELECT enabled, default_supported_models_json
+	err := s.db.QueryRowContext(ensureContext(ctx), s.bind(`SELECT enabled
 		FROM `+s.table("vendors")+`
 		WHERE code = ?
-		LIMIT 1`), providerCode).Scan(&row.enabled, &row.defaultSupportedModels)
+		LIMIT 1`), providerCode).Scan(&row.enabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, &ValidationError{Message: "不支持的供应商：" + providerCode}
 	}
@@ -395,68 +395,33 @@ func (s *Store) resolveProviderProfile(ctx context.Context, providerCode, profil
 	}
 	profile := &providerProfile{
 		ID: profileID, ProviderCode: providerCode, Name: profileID,
-		ProtocolCode:           protocolCodeForProvider(providerCode),
-		ProtocolVersion:        protocolVersionForProvider(providerCode),
-		DefaultSupportedModels: []string{},
-	}
-	if row.defaultSupportedModels.Valid && strings.TrimSpace(row.defaultSupportedModels.String) != "" {
-		_ = json.Unmarshal([]byte(row.defaultSupportedModels.String), &profile.DefaultSupportedModels)
+		ProtocolCode:    protocolCodeForProvider(providerCode),
+		ProtocolVersion: protocolVersionForProvider(providerCode),
 	}
 	return profile, nil
 }
 
-// firstSupportedModelDeclaringMode 在已解析支持模型集内按顺序取首个声明
-// healthCheckEndpointMode 的模型。目标 schema 已删除档案 default_health_check_model
-// （§9.3），健康检查模型缺省改由真实能力声明决定；无模型声明时回落首个
-// 支持模型，保持写面既有 health_check_connection_conflict 错误面。
-func (s *Store) firstSupportedModelDeclaringMode(ctx context.Context, providerCode, mode string, supportedModels []string) (string, error) {
+// deriveOAuthDefaultHealthCheckModel 是 OAuth 托管建户的检查模型缺省派生
+// （自定义模型与模型映射设计 §11.5）：registry connector × domain 默认 exact
+// 具体名与支持模型集的交集按 registry 顺序取首个命中，无 registry 默认或交集
+// 为空退支持模型集首个；集合为空返回空串（调用方不写指针，创建链按锚点缺失
+// 终审）。
+func deriveOAuthDefaultHealthCheckModel(vendorCode, domain string, supportedModels []string) string {
 	if len(supportedModels) == 0 {
-		return "", nil
+		return ""
 	}
-	mode = strings.TrimSpace(mode)
-	if mode == "" {
-		return supportedModels[0], nil
-	}
-	placeholders := make([]string, 0, len(supportedModels))
-	args := make([]any, 0, len(supportedModels)+1)
-	args = append(args, providerCode)
-	for _, model := range supportedModels {
-		placeholders = append(placeholders, "?")
-		args = append(args, model)
-	}
-	rows, err := s.db.QueryContext(ensureContext(ctx), s.bind(`SELECT upstream_model, supported_endpoint_modes_json
-		FROM `+s.table("models")+`
-		WHERE vendor_code = ? AND upstream_model IN (`+strings.Join(placeholders, ", ")+`)`), args...)
-	if err != nil {
-		return "", err
-	}
-	defer rows.Close()
-	declared := map[string]bool{}
-	for rows.Next() {
-		var model, modesJSON string
-		if err := rows.Scan(&model, &modesJSON); err != nil {
-			return "", err
+	if names, ok := contracts.ConnectorDefaultExactModelNames(vendorCode, domain); ok {
+		set := map[string]bool{}
+		for _, model := range supportedModels {
+			set[model] = true
 		}
-		modes := []string{}
-		if strings.TrimSpace(modesJSON) != "" {
-			_ = json.Unmarshal([]byte(modesJSON), &modes)
-		}
-		for _, candidate := range modes {
-			if candidate == mode {
-				declared[model] = true
-				break
+		for _, name := range names {
+			if set[name] {
+				return name
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	for _, model := range supportedModels {
-		if declared[model] {
-			return model, nil
-		}
-	}
-	return supportedModels[0], nil
+	return supportedModels[0]
 }
 
 // protocolCodeForProvider mirrors the per-provider protocol expectations.
@@ -651,32 +616,48 @@ func (s *Store) CreateOAuthAccount(ctx context.Context, input CreateAccountInput
 			credentials = seeded
 		}
 	}
-	profile, err := s.resolveProviderProfile(ctx, input.ProviderCode, input.ProviderProtocolProfileID, input.AccountType, requiredProfileForProvider(input.ProviderCode))
-	if err != nil {
+	// resolveProviderProfile 只承担 vendor enabled / 档案身份 / 账户类型校验
+	// （vendor 行不再携带默认支持模型清单，P2b2）。
+	if _, err := s.resolveProviderProfile(ctx, input.ProviderCode, input.ProviderProtocolProfileID, input.AccountType, requiredProfileForProvider(input.ProviderCode)); err != nil {
 		return nil, err
+	}
+	// 支持模型缺省（自定义模型与模型映射设计 §11.5，P2b2 registry 默认名收编）：
+	// OAuth 托管建户按 registry connector × domain 默认 exact 具体名回填一次
+	// 并落库（回填即终值，运行时不派生）；no_default 组合该账户创建事务失败、
+	// 不落半成品，不再回落目录最新模型或 vendor 级清单。
+	domain := strings.TrimSpace(input.CapabilityDomain)
+	if domain == "" {
+		domain = accountscore.CapabilityDomainChat
 	}
 	supportedModels := input.SupportedModels
 	if len(supportedModels) == 0 {
-		// OAuth 建户无法即时枚举上游模型：默认取模型目录里该供应商最新的
-		// 5 个对话模型（目录带 release_date，随目录刷新自动跟进）；目录不可
-		// 用（表缺失/无数据）时回落供应商档案的默认支持模型。
-		if latest, latestErr := s.latestCatalogModels(ctx, input.ProviderCode, 5); latestErr == nil && len(latest) > 0 {
-			supportedModels = latest
-		} else {
-			supportedModels = profile.DefaultSupportedModels
+		registryDefaults, ok := contracts.ConnectorDefaultExactModelNames(input.ProviderCode, domain)
+		if !ok {
+			return nil, &ValidationError{Message: "OAuth 托管建户缺少 supportedModels 且 registry 没有 " + input.ProviderCode + " × " + domain + " 的默认具体名：请显式提交 supportedModels"}
 		}
+		supportedModels = registryDefaults
 	}
-	// 健康检查三件套缺省：preset/mode 取派生连接维度；model 取支持模型集内
-	// 首个声明该检查形态的模型（目标 schema 已删除档案 default_health_check_model；
-	// 用户显式提交 healthCheckModel 时优先）。
+	// OAuth 托管建户入口仍以字符串清单声明具体名；落到 accounts 写面时统一转
+	// exact 支持项对象（v2 唯一载荷形态，§11.5）。
+	supportedItems := make([]accountscore.SupportedModelInput, 0, len(supportedModels))
+	for _, model := range supportedModels {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		supportedItems = append(supportedItems, accountscore.SupportedModelInput{
+			Model:     model,
+			MatchMode: accountscore.SupportMatchModeExact,
+		})
+	}
+	// 健康检查三件套缺省：preset/mode 取派生连接维度；model 按 §11.5 派生
+	// （registry 默认 exact 具体名 ∩ 支持模型集按 registry 顺序取首个命中，
+	// 再退支持模型集首个；集合回填后全为 exact。用户显式提交优先）。
 	healthCheckModel := input.HealthCheckModel
 	if healthCheckModel == nil && len(supportedModels) > 0 {
-		configured, selectErr := s.firstSupportedModelDeclaringMode(ctx, input.ProviderCode, defaults.HealthCheckEndpointMode, supportedModels)
-		if selectErr != nil {
-			return nil, selectErr
-		}
-		if configured != "" {
-			healthCheckModel = &configured
+		derived := deriveOAuthDefaultHealthCheckModel(input.ProviderCode, domain, supportedModels)
+		if derived != "" {
+			healthCheckModel = &derived
 		}
 	}
 	healthCheckEndpointMode := input.HealthCheckEndpointMode
@@ -693,7 +674,7 @@ func (s *Store) CreateOAuthAccount(ctx context.Context, input CreateAccountInput
 		AccountType:                     input.AccountType,
 		Credentials:                     accounts.Credentials(credentials),
 		CapabilityDomain:                input.CapabilityDomain,
-		SupportedModels:                 supportedModels,
+		SupportedModelItems:             supportedItems,
 		Connections:                     defaults.Connections,
 		HealthCheckConnectionPresetCode: &healthCheckPreset,
 		HealthCheckModel:                healthCheckModel,
@@ -760,50 +741,6 @@ func containsString(values []string, target string) bool {
 		}
 	}
 	return false
-}
-
-// latestCatalogModels returns the provider's newest conversational models from
-// the builtin arm of the models 单表（供应商与上游协议面重构设计 §3：
-// provider_model_catalog 已并入 models，旧目录行 scope 固定迁为 builtin，
-// provider_code 值域迁为 vendor_code）。谓词与写入面 resolveEntryModelID 同键
-// 同口径：status='active' + builtin 窗口（catalog_visible 不参与成员资格，
-// §4；shutdown_date 同样不是成员资格维度），默认值因此全部能过建户写面断言。
-// 排除图像/向量：旧 mode 谓词（mode != 'image_generation' AND mode !=
-// 'embedding'）经 §2.2 mode 词表逆映射等价改写为 supported_endpoint_modes_json
-// 不含 images_json 与 embedding 族三 mode；空/NULL modes 数组不过滤，等价旧
-// `mode IS NULL OR mode = ”` 保留臂。返回 upstream_model（写入面身份键）。
-// release_date 为空的行排最后；PG 的 DESC 默认 NULLS FIRST，CASE 排序显式
-// 压后空值。
-func (s *Store) latestCatalogModels(ctx context.Context, providerCode string, limit int) ([]string, error) {
-	// jsonb_array_elements_text 是 PG 的数组展开读法（同
-	// providers.endpointModesAnyPredicate 方案，本包不跨包引用私有方法，方言
-	// 读法就地生成；元素列名为 value）。
-	modesSource := "jsonb_array_elements_text(supported_endpoint_modes_json::jsonb)"
-	rows, err := s.db.QueryContext(ensureContext(ctx), s.bind(`SELECT upstream_model FROM `+s.table("models")+`
-		WHERE scope = 'builtin' AND vendor_code = ? AND status = 'active'
-			AND NOT EXISTS (
-				SELECT 1 FROM `+modesSource+` AS endpoint_mode
-				WHERE endpoint_mode.value IN (?, ?, ?, ?)
-			)
-		ORDER BY CASE WHEN release_date IS NULL OR trim(release_date) = '' THEN 1 ELSE 0 END,
-			release_date DESC, upstream_model ASC
-		LIMIT `+itoa(limit)), providerCode,
-		"images_json", "embed_content", "count_tokens", "message_token_counting")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	models := []string{}
-	for rows.Next() {
-		var model string
-		if err := rows.Scan(&model); err != nil {
-			return nil, err
-		}
-		if strings.TrimSpace(model) != "" {
-			models = append(models, model)
-		}
-	}
-	return models, rows.Err()
 }
 
 // rotationAccount mirrors OAuthCredentialRotationAccount. ProviderCode 承载

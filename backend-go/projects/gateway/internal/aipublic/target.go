@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/groups"
 )
@@ -381,9 +382,19 @@ func serviceMessage(err error, fallback string) string {
 }
 
 // writeServiceError mirrors the route error mapping: 不存在 -> 404,
-// 已存在/重复 -> 409, otherwise 400.
+// 已存在/重复 -> 409, otherwise 400. v27 冲突码（自定义模型与模型映射设计
+// §11.5/§11.6）：account_support_item_in_use / account_public_model_conflict
+// 一律 409（routes.go 管理面同码同状态），先于文案启发式判定。
 func (d *Deps) writeServiceError(w http.ResponseWriter, err error, fallback string) {
 	message := serviceMessage(err, fallback)
+	var validation *accountscore.ValidationError
+	if errors.As(err, &validation) {
+		switch validation.Code {
+		case accountscore.CodeSupportItemInUse, accountscore.CodeAccountPublicModelConflict:
+			writeConflict(w, message)
+			return
+		}
+	}
 	switch {
 	case strings.Contains(message, "不存在"):
 		d.writeNotFoundEnvelope(w, message)

@@ -7,8 +7,10 @@ import type { AccountCloneContext } from '../../types/domain'
 import { VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID } from '../../shared/providerProtocol'
 import { buildAccountCloneFormLoad } from '../../views/accounts/accountEditFormLoaders'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
-import { FALLBACK_PROVIDERS } from '../../views/accounts/accountOptions'
+import { testProviderDefinitions } from '../../views/accounts/__testkit__/providerFixtures'
 import { buildAccountSavePayload } from '../../views/accounts/accountSavePayload'
+
+const providers = testProviderDefinitions()
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const frontendRoot = resolve(currentDir, '../../..')
@@ -63,7 +65,7 @@ assert.match(cloneLoaderSource, /apiKeyStrategy:\s*parseAccountApiKeyStrategy\(c
 assert.match(cloneLoaderSource, /connectionPresetCode:\s*account\.connectionPresetCode/, '克隆 loader 必须用回显 preset 反查媒体供应商档案')
 assert.equal((loaderSource.match(/function parseAccountApiKeyStrategy\(/g) ?? []).length, 1, 'API Key 策略解析函数只能定义一处')
 
-const defaults = defaultAccountForm('gpt', 'api_key', FALLBACK_PROVIDERS)
+const defaults = defaultAccountForm('gpt', 'api_key', providers)
 const context: AccountCloneContext = {
   id: 'account-clone-source',
   configRevision: 7,
@@ -95,7 +97,7 @@ const context: AccountCloneContext = {
   superPriorityEnabled: false,
   fallbackEnabled: true,
   clientCompatibility: 'codex_responses',
-  supportedModels: ['gpt-5.4'],
+  supportedModels: [{ model: 'gpt-5.4', matchMode: 'exact' }],
   tags: [{ id: 'tag-clone', name: '生产' }],
   healthCheckModel: 'gpt-5.4',
   healthCheckEndpointMode: 'responses_sse',
@@ -183,7 +185,7 @@ assert.equal(roundRobinSavePayload.credentials.api_key_strategy, 'round_robin', 
 // DR-40：媒体 preset（openspeech/ark 等）不在后端探针映射表，clone-context 的
 // providerProtocolProfileId 为空；前端必须用回显的 connectionPresetCode 反查档案，
 // 不能回落供应商默认档案（OpenSpeech 会被 defaultValue ark 组合校验拒绝）。
-const mediaDefaults = defaultAccountForm('volcengine', 'api_key', FALLBACK_PROVIDERS)
+const mediaDefaults = defaultAccountForm('volcengine', 'api_key', providers)
 const mediaContext: AccountCloneContext = {
   ...context,
   id: 'account-clone-media-source',
@@ -192,7 +194,7 @@ const mediaContext: AccountCloneContext = {
   connectionPresetCode: 'volcengine_openspeech',
   type: 'api_key',
   clientCompatibility: 'openai_standard',
-  supportedModels: ['seed-tts-2.0'],
+  supportedModels: [{ model: 'seed-tts-2.0', matchMode: 'exact' }],
   healthCheckModel: 'seed-tts-2.0',
   healthCheckEndpointMode: 'audio_speech',
   credentialOptions: {

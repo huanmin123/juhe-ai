@@ -60,6 +60,8 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	k.Register("GET "+prefix+"/my-teams/{id}/members", d.RequireSelf(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.members(w, r, true)
 	})))
+	// 解散团队（revision 33 §5.4）：owner 专属动作，无管理面端点。
+	k.Register("POST "+prefix+"/my-teams/{id}/dissolve", d.RequireSelf(http.HandlerFunc(d.dissolve)))
 
 	k.Register("GET "+prefix+"/system-teams", d.RequireAdminAuthz(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.list(w, r, false)
@@ -450,6 +452,43 @@ func (d *Deps) removeMember(w http.ResponseWriter, r *http.Request) {
 	}
 	// Node :465 res.json(ok(outcome.result)) — {id, memberCount, updatedAt,
 	// removedMemberId} (C3).
+	kernel.WriteOK(w, outcome.Result, "")
+}
+
+// dissolve 服务 POST /my-teams/{id}/dissolve（§5.4）：不存在 404、非 owner
+// （created_by）403、已 dissolved 幂等 200 no-op、成功 200。
+func (d *Deps) dissolve(w http.ResponseWriter, r *http.Request) {
+	auth := authsys.AuthContextFrom(r)
+	if auth == nil {
+		kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
+		return
+	}
+	outcome, err := d.Store.DissolveTeam(r.Context(), r.PathValue("id"), auth.SystemAccountID)
+	if err != nil {
+		writeMutationError(w, err, "解散团队失败")
+		return
+	}
+	switch outcome.Status {
+	case "not_found":
+		kernel.WriteError(w, http.StatusNotFound, "团队不存在")
+		return
+	case "forbidden":
+		kernel.WriteError(w, http.StatusForbidden, "只有团队创建者可以解散团队")
+		return
+	}
+	if d.Sink != nil && outcome.Status == "dissolved" {
+		d.Sink.Record(authsys.OperationLogEntry{
+			ActorSystemAccountID: auth.SystemAccountID, ActorUsername: auth.Username,
+			ActorDisplayName: auth.DisplayName, ActorRole: auth.Role,
+			OperationScopeSystemAccountID: auth.SystemAccountID, Mode: "self",
+			Module: "system_teams", Action: "dissolve", OperationKey: "system_teams.dissolve",
+			ResourceType: "system_team", ResourceID: r.PathValue("id"),
+			Summary: "解散系统团队（团队授权已强制回收）",
+			Changes: []authsys.OperationLogChange{
+				{Field: "status", Label: "团队状态", After: outcome.Result.Status},
+			},
+		}, r)
+	}
 	kernel.WriteOK(w, outcome.Result, "")
 }
 

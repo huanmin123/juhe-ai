@@ -28,7 +28,7 @@ func mediaCreatePayload(name, domain, status string) string {
 	body := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"` + name +
 		`","type":"api_key","capabilityDomain":"` + domain +
 		`","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":["gpt-4o-mini"]` +
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]` +
 		`,"connections":` + b1ConnectionsJSON(modes...) +
 		`,"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"` + healthMode + `","healthCheckModel":"gpt-4o-mini"`
 	if status != "" {

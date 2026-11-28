@@ -675,11 +675,17 @@ func TestFilterCandidatesUseFrozenFilterContextNotRequestFamily(t *testing.T) {
 	input := candidateFilterInput(t, req, nil)
 	input.RouteCoordinator = &capturingCoordinator{}
 	input.RawCandidates = []AccountCandidate{
-		// 候选直持客户端请求模型（通过既有初始模型过滤，初始筛选不变）；
-		// gate 层若按请求路径自行推导族（responses）解析别名会失败并落入
-		// 直连分支被剔除，取冻结快照族（chat_completions）则命中保留。
-		accountWithMappings("chat-alias", "gpt", []string{"gpt-5"}, nil,
-			[]gatewayruntimecache.AccountModelMapping{mappingOf("gpt-5", "chat_completions", "gpt-5-up", "chat_completions")}),
+		// §6.2 映射源不得与本账户支持项同名（含通配重叠）：候选支持项持映射
+		// 目标名 gpt-5-up，映射源 gpt-5 是独立别名（按自然键在 responses /
+		// chat_completions 两族各一条——初始路由族推导把 /responses 请求归
+		// responses 族，初始模型过滤经 responses 映射命中；gate 层若按请求
+		// 路径自行推导族解析别名会失败并落入直连分支被剔除，取冻结快照族
+		//（chat_completions）则命中保留）。
+		accountWithMappings("chat-alias", "gpt", []string{"gpt-5-up"}, nil,
+			[]gatewayruntimecache.AccountModelMapping{
+				mappingOf("gpt-5", "responses", "gpt-5-up", "responses"),
+				mappingOf("gpt-5", "chat_completions", "gpt-5-up", "chat_completions"),
+			}),
 	}
 	result, err := pipeline.FilterCandidates(ctx, input)
 	if err != nil {

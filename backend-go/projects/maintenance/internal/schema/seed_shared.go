@@ -36,16 +36,13 @@ const seedDefaultRuntimeSecret = "juhe-ai-dev-secret-change-me"
 // src/storage/external-integration-source-constants.ts. 供应商与上游协议面
 // 重构后 vendors 只保留 9 个真实厂商（hybrid 随旧供应商维度退役）。
 const (
-	gptVendorCode                    = "gpt"
 	externalIntegrationTestTokenID   = "exttok_builtin_test"
 	externalIntegrationTestTokenName = "内置测试 Token"
-
-	// retiredCodexAutoReviewModel is the retired GPT vendor default model the
-	// seed strips from vendors.default_supported_models_json on old
-	// databases (sqSeedGPTVendorCodexAutoReviewRemoval carries the same
-	// literal inside its SQL).
-	retiredCodexAutoReviewModel = "codex-auto-review"
 )
+
+// retiredCodexAutoReviewModel 与 gptVendorCode 已随 vendors.default_supported_
+// models_json 列退役删除（revision 37，账户连接器/自由模型名改造 P1：
+// codex-auto-review 清洗不再有承载列）。
 
 // seedEncryptJSONWithOptions encrypts one seed secret payload with the
 // configured runtime secret (Node encryptJson over runtimeConfig.secret).

@@ -51,6 +51,7 @@ import { capabilityDomainIsMedia } from './accountCapabilityDomains'
 import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpointMode'
 import { accountTestEndpointModesForModel } from './accountEndpointModes'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
+import { exactSupportedModelNames } from './accountSupportedModels'
 
 const props = defineProps<{
   editing: boolean
@@ -85,7 +86,8 @@ const autoHintText = computed(() => {
 
 const options = computed(() => {
   const labels = new Map(props.modelOptions.map((option) => [option.value, option.label]))
-  return [...new Set(props.form.supportedModels.map((model) => model.trim()).filter(Boolean))]
+  // 检查模型必须是 exact 支持项（§5.3）：prefix 通配不是具体名，不能充当锚点。
+  return exactSupportedModelNames(props.form.supportedModels)
     .map((model) => ({
       label: labels.get(model) ?? model,
       value: model

@@ -36,17 +36,24 @@ type Deps struct {
 	// ListExportPage mirrors Store.ListPage narrowed to the export collection
 	// loop: request-order visible account ids plus the pagination flag.
 	ListExportPage func(ctx context.Context, access accountscore.AccessScope, options accountscore.ListOptions) (ids []string, hasMore bool, err error)
-	// AssertSupportedModelsInProviderCatalog mirrors
-	// Store.assertAccountSupportedModelsInProviderCatalog
-	// (model_catalog_validation.go；目录断言已切 models 表身份解析，
-	// providerCode 只推导 vendor 身份键)。
-	AssertSupportedModelsInProviderCatalog func(ctx context.Context, q accountscore.Queryer, models []string, providerCode, systemAccountID string) error
-	// AssertModelMappingsInProviderCatalog mirrors
-	// Store.assertAccountModelMappingsInProviderCatalog
-	// (model_catalog_validation.go；协议矩阵门 + models 表 target 身份解析，
-	// predicate 以行内协议列喂参；capabilityDomain 供五域退役分路——五域跳过
-	// 上游 endpoint-mode 声明能力格门，2026-11-21 五域退役设计 §3).
-	AssertModelMappingsInProviderCatalog func(ctx context.Context, q accountscore.Queryer, providerCode, systemAccountID string, predicate accountscore.ProtocolPredicate, mappings []accountscore.ModelMapping, supportedEndpointModes []string, capabilityDomain string) error
+	// ValidateSupportModelSet mirrors accounts 根 buildSupportModelSet
+	// （supported_models.go，自定义模型与模型映射设计 §5.2/§5.3）：支持项语法、
+	// 同名跨模式冲突（409）、去重、上限、非空与 exact 锚点。目录不是门禁（§3），
+	// 旧目录断言（AssertSupportedModelsInProviderCatalog /
+	// AssertModelMappingsInProviderCatalog）已随 P2b2 拆除，批量/导入链统一走
+	// 本端口 + ValidateModelMappings。
+	ValidateSupportModelSet func(items []accountscore.SupportedModelInput) error
+	// ValidateModelMappings mirrors accounts 根 validateAndResolveModelMappings
+	// （supported_models.go，§6.2/§11.6）：源语法/模式、10 pair 矩阵 + 文本族
+	// 连接 mode 门、五域 capability_domain 门、目标支持项名字解析、精确→通配/
+	// 左右恒等拒绝、映射源遮蔽 409、自然键唯一。connectionModes 是账户唯一
+	// 启用连接的 endpoint modes。
+	ValidateModelMappings func(mappings []accountscore.ModelMapping, items []accountscore.SupportedModelInput, capabilityDomain string, connectionModes []string) error
+	// ReplaceAccountHealthCheckModel mirrors Store.replaceAccountHealthCheckModel
+	// （supported_models.go）：批量事务内按支持项名字回填
+	// accounts.health_check_supported_model_id。调用方保证名字属于事务内最终
+	// 支持项 exact 集合；授权实例账户不得调用（实例检查模型恒 NULL）。
+	ReplaceAccountHealthCheckModel func(ctx context.Context, q accountscore.Queryer, accountID, modelName, nowISO string) error
 	// NormalizeCredentialsForWrite mirrors NormalizeAccountCredentialsForWrite
 	// (credentials_normalize.go stays a facade surface per 设计 v2). 请求覆盖
 	// 两字段的值域校验（token 形状 + 协议族全集）在其内部执行，批量域不再有
@@ -69,11 +76,12 @@ type Deps struct {
 	NormalizeResponseInspectionRules func(value any) ([]any, error)
 	// NormalizeTagNames mirrors normalizeAccountTagNamesInput (write.go).
 	NormalizeTagNames func(value any) ([]string, error)
-	// NormalizeSupportedModels mirrors normalizeSupportedModelsInput
-	// (write.go).
-	NormalizeSupportedModels func(value any) ([]string, error)
+	// NormalizeSupportedModels 解析批量提交的支持项数组（v2 对象数组
+	// {model, matchMode}；accounts 根 normalizeSupportedModelItemsInput）。
+	// 旧字符串数组的临时兼容在 P5 前端切换后删除。
+	NormalizeSupportedModels func(value any) ([]accountscore.SupportedModelInput, error)
 	// AssertSupportedModelsRequired mirrors assertSupportedModelsRequired
-	// (write.go).
+	// (write.go)：判定当前支持项名字集合非空（批量「不修改」时的前置检查）。
 	AssertSupportedModelsRequired func(models []string) error
 	// AssertSafeUpstreamBaseURL mirrors assertSafeUpstreamBaseURL
 	// (upstream_base_url.go): the runtime-config-backed upstream security
@@ -126,7 +134,7 @@ type AccountWriter interface {
 	CreateAccount(ctx context.Context, input accountscore.CreateInput, access accountscore.AccessScope) (accountID, status string, err error)
 	// ReplaceAccountSupportedModels mirrors
 	// Store.replaceAccountSupportedModels (write.go).
-	ReplaceAccountSupportedModels(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, models []string, nowISO string) error
+	ReplaceAccountSupportedModels(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, items []accountscore.SupportedModelInput, nowISO string) error
 	// ReplaceAccountModelMappings mirrors
 	// Store.replaceAccountModelMappings (write.go).
 	ReplaceAccountModelMappings(ctx context.Context, q accountscore.Queryer, accountID, providerCode string, mappings []accountscore.ModelMapping, nowISO string) error

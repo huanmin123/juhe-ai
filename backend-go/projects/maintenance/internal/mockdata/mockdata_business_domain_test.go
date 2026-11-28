@@ -39,12 +39,27 @@ func TestBusinessDomainContent(t *testing.T) {
 	if n := count("SELECT COUNT(*) FROM " + b + " WHERE status IN ('disabled','pending_test','error','rate_limited','temporary_unavailable','expired')"); n < 1 {
 		t.Fatal("缺不可调度状态账户样本")
 	}
-	// 布尔列与 0/1 列的列型正确落库（capability_domain 四值、health 三字段补齐）。
+	// 布尔列与 0/1 列的列型正确落库（capability_domain 四值）。
 	if n := count("SELECT COUNT(*) FROM " + b + " WHERE capability_domain = 'video'"); n < 1 {
 		t.Fatal("缺 video capability 样本（acc_media）")
 	}
-	if n := count("SELECT COUNT(*) FROM " + b + " WHERE health_check_connection_id IS NOT NULL AND health_check_model IS NULL"); n != 0 {
-		t.Fatalf("health 三字段补齐不一致: %d", n)
+	// v27 检查模型是支持项引用：未软删资源账户必须带检查模型且落在本账户支持项
+	// 集合内；授权实例不持有支持项、检查模型为 NULL（与延迟约束触发器一致）。
+	support := qualified(SchemaBusiness, "account_supported_models")
+	if n := count(`SELECT COUNT(*) FROM ` + b + ` a
+		WHERE a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL
+		  AND (a.health_check_supported_model_id IS NULL OR NOT EXISTS (
+		    SELECT 1 FROM ` + support + ` s WHERE s.account_id = a.id AND s.id = a.health_check_supported_model_id))`); n != 0 {
+		t.Fatalf("资源账户检查模型未引用本账户支持项: %d", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM ` + b + ` a
+		WHERE a.authorization_instance_authorization_id IS NOT NULL
+		  AND (a.health_check_supported_model_id IS NOT NULL OR EXISTS (
+		    SELECT 1 FROM ` + support + ` s WHERE s.account_id = a.id))`); n != 0 {
+		t.Fatalf("授权实例不应持有支持项或检查模型: %d", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM ` + support + ` WHERE match_mode <> 'exact'`); n != 0 {
+		t.Fatalf("mockdata 支持项应为 exact: %d", n)
 	}
 	// 五域退役（AI账户上游接口能力设计 §3.2，revision 30 清洗终态）：五域账户
 	// 连接行不写 account_endpoint_modes，chat 域账户维持声明行——造数后
@@ -79,9 +94,9 @@ func TestBusinessDomainContent(t *testing.T) {
 	if n := count("SELECT COUNT(DISTINCT status) FROM " + qualified(SchemaBusiness, "account_api_key_runtime_states")); n < 2 {
 		t.Fatalf("Key 运行态状态分布 %d < 2", n)
 	}
-	// 模型目录：personal scope 与 draft/disabled 状态。
-	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "models") + " WHERE scope = 'personal'"); n < 1 {
-		t.Fatal("缺 personal 模型样本")
+	// 模型目录：global scope 承载 draft/disabled 状态样本（personal 已退役）。
+	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "models") + " WHERE scope = 'global'"); n < 1 {
+		t.Fatal("缺 global 模型样本")
 	}
 	if n := count("SELECT COUNT(DISTINCT status) FROM " + qualified(SchemaBusiness, "models")); n < 2 {
 		t.Fatalf("模型状态分布 %d < 2", n)

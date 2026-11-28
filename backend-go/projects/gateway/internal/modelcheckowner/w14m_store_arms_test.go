@@ -114,13 +114,14 @@ var w14mOptionsDDL = []string{
 	// 目标 schema（设计 §2.1/§9）：账户探针身份 = (vendor_code, 健康检查连接)。
 	`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,vendor_code TEXT,connection_driver_code TEXT,protocol_code TEXT,protocol_version TEXT,type TEXT,status TEXT,schedulable INTEGER,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,proxy_profile_id TEXT,health_check_connection_id TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
 	`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,base_url TEXT,enabled INTEGER)`,
-	`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,public_model TEXT,upstream_model TEXT,scope TEXT,system_account_id TEXT,status TEXT,catalog_visible BOOLEAN)`,
 	// w14mOptionsAccountsDDL 的 group_accounts 需含 system_account_id。
 	`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,group_id TEXT,account_authorization_id TEXT,enabled INTEGER)`,
 	`CREATE TABLE groups (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,enabled INTEGER)`,
 	`CREATE TABLE resource_authorizations (id TEXT PRIMARY KEY,resource_type TEXT,resource_id TEXT,resource_owner_system_account_id TEXT,grantee_system_account_id TEXT,scope TEXT,status TEXT,expires_at TEXT)`,
-	`CREATE TABLE account_supported_models (account_id TEXT,model_id TEXT)`,
-	`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
+	// v27：支持项自持 (upstream_model,match_mode)，映射以 target_supported_model_id
+	// 复合外键指向支持项；options 读路径不再触碰 models 目录表。
+	`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,catalog_model_id TEXT,PRIMARY KEY (account_id, id))`,
+	`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 }
 
 func w14mOptionsDB(t *testing.T) (*sql.DB, *w14mFailpoint) {
@@ -202,7 +203,7 @@ func TestW14MAccountOptionsQueryArms(t *testing.T) {
 		db, fp := w14mOptionsDB(t)
 		w14mSeedOptionAccount(t, db, "acct-1", "sys-1")
 		source := w11eNewSource(t, db)
-		fp.arm("FROM account_model_mappings")
+		fp.arm("FROM juhe_business.account_supported_models")
 		defer fp.disarm()
 		withAccount := query
 		withAccount.AccountID = "acct-1"

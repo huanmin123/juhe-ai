@@ -27,7 +27,7 @@ func TestV8CManualTestModelChatFaceExcludesImageVideoRows(t *testing.T) {
 		if !IsAccountManualTestModel(item, openAIAPIKey) {
 			t.Fatal("images_json 测试面的图像模型分支必须保留（api_key + images 协议）")
 		}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, cache)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestV8CManualTestModelChatFaceExcludesImageVideoRows(t *testing.T) {
 
 	t.Run("声明 responses 的图像行不得再获得对话测试形态", func(t *testing.T) {
 		item := TestCatalogItem{Model: "gpt-image-multi", Mode: "image_generation", SupportedAPIProtocols: []string{"images", "responses"}}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, cache)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -52,7 +52,7 @@ func TestV8CManualTestModelChatFaceExcludesImageVideoRows(t *testing.T) {
 		if !IsAccountManualTestModel(video, openAIAPIKey) {
 			t.Fatal("video 行必须经 video 协议 + api_key 门进入候选（video_create 连通性探测）")
 		}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, video, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, video, cache)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +90,7 @@ func TestV8CManualTestModelChatFaceExcludesImageVideoRows(t *testing.T) {
 		if !IsAccountManualTestModel(chat, openAIAPIKey) {
 			t.Fatal("chat 行保持放行")
 		}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, chat, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, chat, cache)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -91,7 +91,7 @@ func TestW13GPatchCredentialEnvelopeArms(t *testing.T) {
 	// 存量凭据信封损坏 + 请求支持模型（需要 resolveFinalCredentials）。
 	env.exec(t, `UPDATE accounts SET credentials_encrypted = 'not-sealed' WHERE id = 'acc-w13g-ce'`)
 	if _, err := env.store.Patch(context.Background(), "acc-w13g-ce", PatchInput{
-		ExpectedConfigRevision: 1, SupportedModels: []string{"gpt-4o-mini"}, SupportedModelsPresent: true,
+		ExpectedConfigRevision: 1, SupportedModelItems: testExactSupportItems("gpt-4o-mini"), SupportedModelsPresent: true,
 	}, admin); err == nil {
 		t.Fatal("坏信封应报错")
 	}
@@ -158,7 +158,8 @@ func TestW13GPatchGroupAndProbeArms(t *testing.T) {
 	env.seedAccount(t, "acc-w13g-grp-src", adminID, "w13g-grp-src", "active")
 	env.seedAccount(t, "acc-w13g-grp-inst", adminID, "w13g-grp-inst", "active")
 	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-w13g-grp',
-		authorization_instance_source_account_id = 'acc-w13g-grp-src' WHERE id = 'acc-w13g-grp-inst'`)
+		authorization_instance_source_account_id = 'acc-w13g-grp-src',
+		health_check_supported_model_id = NULL WHERE id = 'acc-w13g-grp-inst'`)
 	probeOff := false
 	if _, err := env.store.Patch(context.Background(), "acc-w13g-grp-src", PatchInput{
 		ExpectedConfigRevision: 1, TemporaryUnavailableContinuousProbeEnabled: &probeOff,

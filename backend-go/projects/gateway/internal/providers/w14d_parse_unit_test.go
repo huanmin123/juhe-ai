@@ -11,8 +11,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 )
 
 // w14dDecodeBody decodes a JSON literal through decodeModelBody.
@@ -403,44 +401,7 @@ func TestW14dCustomModelInputFromConfigurationTemplate(t *testing.T) {
 	}
 }
 
-// w14dAuth builds an AuthContext with the given role and account id.
-func w14dAuth(role, systemAccountID string) *authsys.AuthContext {
-	return &authsys.AuthContext{Role: role, SystemAccountID: systemAccountID}
-}
-
 func TestW14dSmallMutationHelpers(t *testing.T) {
-	userAuth := w14dAuth("user", "u1")
-	adminAuth := w14dAuth("admin", "a1")
-	if !canMutateCustomModel("global", "", adminAuth) {
-		t.Fatal("admin mutates global")
-	}
-	if canMutateCustomModel("global", "", userAuth) {
-		t.Fatal("user cannot mutate global")
-	}
-	if !canMutateCustomModel("personal", "u1", userAuth) {
-		t.Fatal("owner mutates personal")
-	}
-	if canMutateCustomModel("personal", "u2", userAuth) {
-		t.Fatal("non-owner cannot mutate personal")
-	}
-	if !canMutateCustomModel("personal", "u2", adminAuth) {
-		t.Fatal("admin mutates any personal")
-	}
-
-	// customModelBoundToAccountMessage.
-	emptyMessage := customModelBoundToAccountMessage(&customProviderModelBindingSummary{})
-	if emptyMessage != "模型已绑定 AI 账户，不能删除；请先解除账户绑定后再删除" {
-		t.Fatalf("empty binding message: %s", emptyMessage)
-	}
-	detailed := customModelBoundToAccountMessage(&customProviderModelBindingSummary{
-		SupportedModelAccountCount: 2, MappingSourceAccountCount: 1, MappingUpstreamAccountCount: 3,
-	})
-	for _, fragment := range []string{"2 个账户支持模型", "1 个账户映射下游模型", "3 个账户映射上游模型"} {
-		if !strings.Contains(detailed, fragment) {
-			t.Fatalf("binding message missing %q: %s", fragment, detailed)
-		}
-	}
-
 	// mutationResultBody with and without cleared provider codes.
 	plainBody := mutationResultBody("id", "gpt", "m", "active", "2026-01-01T00:00:00.000Z", nil)
 	if _, exists := plainBody["defaultHealthCheckModelCleared"]; exists {
@@ -465,21 +426,23 @@ func TestW14dSmallMutationHelpers(t *testing.T) {
 		t.Fatal("pricing field requires validation")
 	}
 
-	// requiresBuiltInModelPatchValidation.
+	// requiresBuiltInModelPatchValidation: price fields trigger validation;
+	// non-price fields are outside the whitelist and never reach this helper.
 	if requiresBuiltInModelPatchValidation(nil) {
 		t.Fatal("empty patch skips validation")
 	}
-	if !requiresBuiltInModelPatchValidation([]builtinPatchField{{Name: "status", Value: "active"}}) {
-		t.Fatal("active status requires validation")
+	if !requiresBuiltInModelPatchValidation([]builtinPatchField{{Name: "inputUsdPer1M", Value: float64(1)}}) {
+		t.Fatal("price field requires validation")
 	}
-	if requiresBuiltInModelPatchValidation([]builtinPatchField{{Name: "status", Value: "disabled"}}) {
-		t.Fatal("disabled status skips validation")
+	if requiresBuiltInModelPatchValidation([]builtinPatchField{{Name: "status", Value: "active"}}) {
+		t.Fatal("non-price field is outside the built-in whitelist")
 	}
-	if !requiresBuiltInModelPatchValidation([]builtinPatchField{{Name: "releaseDate", Value: "2024-01-01"}}) {
-		t.Fatal("releaseDate requires validation")
+	if requiresBuiltInModelPatchValidation([]builtinPatchField{{Name: "releaseDate", Value: "2024-01-01"}}) {
+		t.Fatal("releaseDate is outside the built-in whitelist")
 	}
 
-	// customModelDefaultUsabilityTransitioned / builtinDefaultUsabilityTransitioned.
+	// customModelDefaultUsabilityTransitioned（builtin PATCH 为价格白名单，
+	// 不再有状态/可见性迁移分支）。
 	current := &customProviderModelRecord{Status: "active", SupportedAPIProtocols: []string{"chat_completions"}}
 	disabledNext := customProviderModelUpsertInput{Status: "disabled"}
 	if !customModelDefaultUsabilityTransitioned(current, disabledNext) {
@@ -487,11 +450,6 @@ func TestW14dSmallMutationHelpers(t *testing.T) {
 	}
 	if customModelDefaultUsabilityTransitioned(current, customProviderModelUpsertInput{Status: "active"}) {
 		t.Fatal("active->active must not transition")
-	}
-	before := &ModelCatalogItem{Status: "active", SupportedAPIProtocols: []string{"chat_completions"}}
-	after := &ModelCatalogItem{Status: "active", SupportedAPIProtocols: []string{"chat_completions"}, ShutdownDate: stringPtr("2000-01-01")}
-	if !builtinDefaultUsabilityTransitioned(before, after) {
-		t.Fatal("past shutdown date must transition")
 	}
 }
 
@@ -533,90 +491,62 @@ func TestW14dProviderModelUsabilityPredicates(t *testing.T) {
 
 func TestW14dBuiltInSubmittedFieldsAndMerge(t *testing.T) {
 	mode := "image"
-	status := "active"
-	visible := true
-	protocols := []string{"chat_completions"}
-	tiers := []string{"priority"}
-	efforts := []string{"high"}
-	effort := "high"
-	release := "2024-01-01"
-	shutdown := "2999-01-01"
-	window := int64(128)
-	input := int64(64)
-	output := int64(32)
 	price := 1.5
 	parsed := &customModelParsedInput{
 		present: map[string]bool{
-			"mode": true, "supportedApiProtocols": true, "supportedServiceTiers": true,
-			"supportedReasoningEfforts": true, "defaultReasoningEffort": true,
-			"releaseDate": true, "shutdownDate": true, "contextWindowTokens": true,
-			"maxInputTokens": true, "maxOutputTokens": true, "inputUsdPer1M": true,
-			"outputUsdPer1M": true, "serviceTierPrices": true,
+			"inputUsdPer1M": true, "outputUsdPer1M": true, "serviceTierPrices": true,
+			// Non-price keys are outside the built-in whitelist and must be
+			// dropped even if a caller constructs them directly.
+			"mode": true, "status": true, "catalogVisible": true,
 		},
-		status:            status,
-		catalogVisible:    &visible,
+		status:            "active",
 		model:             "m",
 		scope:             "global",
 		expectedUpdatedAt: "2026-01-01T00:00:00.000Z",
 	}
 	parsed.values = customProviderModelUpsertInput{
-		Mode:                      &mode,
-		SupportedAPIProtocols:     protocols,
-		SupportedServiceTiers:     tiers,
-		SupportedReasoningEfforts: efforts,
-		DefaultReasoningEffort:    &effort,
-		ReleaseDate:               &release,
-		ShutdownDate:              &shutdown,
-		ContextWindowTokens:       &window,
-		MaxInputTokens:            &input,
-		MaxOutputTokens:           &output,
-		InputUsdPer1M:             &price,
-		OutputUsdPer1M:            &price,
-		ServiceTierPrices:         map[string]ModelPriceSet{"priority": {InputUsdPer1M: &price}},
+		Mode:              &mode,
+		InputUsdPer1M:     &price,
+		OutputUsdPer1M:    &price,
+		ServiceTierPrices: map[string]ModelPriceSet{"priority": {InputUsdPer1M: &price}},
 	}
 	fields := builtInSubmittedFields(parsed)
 	names := map[string]bool{}
 	for _, field := range fields {
 		names[field.Name] = true
 	}
-	for _, expected := range []string{"status", "catalogVisible", "mode", "supportedApiProtocols",
-		"supportedServiceTiers", "supportedReasoningEfforts", "defaultReasoningEffort",
-		"releaseDate", "shutdownDate", "contextWindowTokens", "maxInputTokens", "maxOutputTokens",
-		"inputUsdPer1M", "outputUsdPer1M", "serviceTierPrices"} {
+	for _, expected := range []string{"inputUsdPer1M", "outputUsdPer1M", "serviceTierPrices"} {
 		if !names[expected] {
 			t.Fatalf("submitted field %s missing: %v", expected, names)
+		}
+	}
+	for _, rejected := range []string{"mode", "status", "catalogVisible"} {
+		if names[rejected] {
+			t.Fatalf("non-price field %s must be dropped: %v", rejected, names)
 		}
 	}
 
 	current := &ModelCatalogItem{ID: "cat-1", ProviderCode: "gpt", Model: "m", Status: "active"}
 	next := mergedBuiltInItem(current, fields)
-	if next.Mode == nil || *next.Mode != "image" {
-		t.Fatalf("merged mode: %v", next.Mode)
+	if next.Mode != nil {
+		t.Fatalf("merged mode must stay unchanged: %v", next.Mode)
 	}
-	if next.CatalogVisible == nil || !*next.CatalogVisible {
-		t.Fatalf("merged catalogVisible: %v", next.CatalogVisible)
+	if next.Status != "active" || next.CatalogVisible != nil {
+		t.Fatalf("identity/visibility fields must stay unchanged: %+v", next)
 	}
-	if len(next.SupportedServiceTiers) != 1 || len(next.SupportedReasoningEfforts) != 1 {
-		t.Fatalf("merged capability lists: %v %v", next.SupportedServiceTiers, next.SupportedReasoningEfforts)
-	}
-	if next.ContextWindowTokens == nil || *next.ContextWindowTokens != 128 {
-		t.Fatalf("merged context window: %v", next.ContextWindowTokens)
+	if next.InputUsdPer1M == nil || *next.InputUsdPer1M != price ||
+		next.OutputUsdPer1M == nil || *next.OutputUsdPer1M != price {
+		t.Fatalf("merged prices: %v %v", next.InputUsdPer1M, next.OutputUsdPer1M)
 	}
 	if next.ServiceTierPrices["priority"].InputUsdPer1M == nil {
 		t.Fatalf("merged tier prices: %v", next.ServiceTierPrices)
 	}
 	// mergedBuiltInItem tolerates type-mismatched values (collapses to zero).
 	broken := mergedBuiltInItem(current, []builtinPatchField{
-		{Name: "mode", Value: 7},
-		{Name: "supportedApiProtocols", Value: "not-a-slice"},
-		{Name: "supportedServiceTiers", Value: 3},
-		{Name: "supportedReasoningEfforts", Value: true},
-		{Name: "contextWindowTokens", Value: "big"},
+		{Name: "inputUsdPer1M", Value: "big"},
 		{Name: "serviceTierPrices", Value: "broken"},
 	})
-	if broken.Mode != nil || len(broken.SupportedAPIProtocols) != 0 ||
-		len(broken.SupportedServiceTiers) != 0 || len(broken.SupportedReasoningEfforts) != 0 ||
-		broken.ContextWindowTokens != nil {
+	if broken.InputUsdPer1M != nil || len(broken.ServiceTierPrices) != 0 {
 		t.Fatalf("type-mismatched patch must collapse to defaults: %+v", broken)
 	}
 }

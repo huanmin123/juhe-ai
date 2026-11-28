@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/apikeys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/groups"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/publicapilogs"
@@ -943,7 +944,7 @@ func TestWCSanitizeProjections(t *testing.T) {
 		ProtocolCode: "openai", ProtocolVersion: "v1", Type: "api_key",
 		ClientCompatibility: "openai_standard", Status: "active", Schedulable: true,
 		ConcurrencyLimit: 9, Priority: 4,
-	}, []string{"gpt-4o"})
+	}, []accountscore.SupportedModelInput{{Model: "gpt-4o", MatchMode: "exact"}})
 	if account.ID != "a1" || account.ProviderProtocolProfileID == nil || len(account.SupportedModels) != 1 || account.ConcurrencyLimit != 9 || account.Priority != 4 {
 		t.Fatalf("sanitizeAccountItem: %+v", account)
 	}

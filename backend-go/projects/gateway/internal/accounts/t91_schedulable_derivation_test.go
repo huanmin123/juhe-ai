@@ -24,9 +24,9 @@ func TestT91SchedulableRejectedOnCreateAndPatch(t *testing.T) {
 	// 名字逐个不同：mutation guard 以 owner/provider/name/credential 做创建
 	// 指纹，同键立即重放会被去重成 409。
 	bodies := []struct{ name, body string }{
-		{"t91-create-0", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t91-create-0","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],"schedulable":true,` + b1GPTFragment + `}`},
-		{"t91-create-1", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t91-create-1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],"schedulable":false,` + b1GPTFragment + `}`},
-		{"t91-create-2", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t91-create-2","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":["gpt-4o-mini"],"schedulable":null,` + b1GPTFragment + `}`},
+		{"t91-create-0", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t91-create-0","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"schedulable":true,` + b1GPTFragment + `}`},
+		{"t91-create-1", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t91-create-1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"schedulable":false,` + b1GPTFragment + `}`},
+		{"t91-create-2", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t91-create-2","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"schedulable":null,` + b1GPTFragment + `}`},
 	}
 	for _, item := range bodies {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", item.body)

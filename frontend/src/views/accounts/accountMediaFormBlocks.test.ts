@@ -10,6 +10,7 @@ import type {
   AccountSupportedEndpointMode
 } from '@/types/domain'
 import { defaultAccountForm } from './accountFormDefaults'
+import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import { defaultEndpointModesForCapabilityDomain } from './accountCapabilityDomains'
@@ -31,7 +32,7 @@ const VIDEO_GROUP: AccountSupportedEndpointMode[] = ['video_create', 'video_get'
 // 空集；本 helper 保留 defaultEndpointModesForCapabilityDomain 调用以钉住
 // 「五域默认集恒空」契约。
 function mediaForm(capabilityDomain: AccountCapabilityDomain, patch: Partial<AccountFormModel> = {}): AccountFormModel {
-  const form = defaultAccountForm('gpt', 'api_key')
+  const form = defaultAccountForm('gpt', 'api_key', testProviderDefinitions())
   form.capabilityDomain = capabilityDomain
   form.supportedEndpointModes = [...defaultEndpointModesForCapabilityDomain({
     capabilityDomain,
@@ -224,7 +225,7 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
       superPriorityEnabled: true,
       fallbackEnabled: false,
       clientCompatibility: 'openai_standard',
-      supportedModels: ['doubao-seedance-1-0-lite-t2v-250428'],
+      supportedModels: [{ model: 'doubao-seedance-1-0-lite-t2v-250428', matchMode: 'exact' }],
       tags: [],
       healthCheckModel: 'doubao-seedance-1-0-lite-t2v-250428',
       healthCheckEndpointMode: 'video_create',

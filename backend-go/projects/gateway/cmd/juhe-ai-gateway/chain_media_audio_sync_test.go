@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -51,8 +52,8 @@ func seedMediaVolcengineSyncASRAccount(t *testing.T, fixture *chainFixture, id, 
 		VALUES ('group_volc_sync_asr', ?, ?, 1, '2026-11-20T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, media_pricing_json, created_at, updated_at)
 		VALUES ('mdl_volc_seedasr_sync', 'volcengine', 'volc.seedasr.auc', 'volc.seedasr.auc', 'global', 'active', '["audio_transcription_json"]', '{"version":1,"unit":"second","baseUsd":3.174603174603175e-05,"baseTier":"","tierMultipliers":{}}', '2026-11-20T00:00:00.000Z', '2026-11-20T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'volc.seedasr.auc', 'mdl_volc_seedasr_sync', '2026-11-20T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_volc_seedasr_sync', 'volc.seedasr.auc', 'exact', '2026-11-20T00:00:00.000Z')`, id)
 	chainSeedAccountConnection(t, fixture.db, id, "https://ark.cn-beijing.volces.com", "audio_transcription_json")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
 		VALUES ('rs_volc_sync_asr', ?, 'volc同步转写', 'normal', NULL, 'active')`, fixture.systemAccount)
@@ -76,6 +77,15 @@ func TestChainMediaVolcengineASRSyncTranscription(t *testing.T) {
 	// 同步转写分支按派发候选的 SupportedEndpointModes 判定 openspeech 域根
 	// 改写；种子连接行在 fixture 建缓存之后落库，重建缓存装载新 mode 集。
 	fixture.cache = w1FreshCacheFor(t, fixture)
+	// 诊断探针（临时）：水合后的候选必须携带 audio_transcription_json mode。
+	if probe, err := fixture.selector.ListOpenAIAccountsForGroupResult(context.Background(),
+		"group_volc_sync_asr", fixture.systemAccount, gatewayruntimecache.OpenAIAccountsForGroupOptions{}); err != nil {
+		t.Fatalf("probe list: %v", err)
+	} else {
+		for _, acc := range probe.Accounts {
+			t.Logf("PROBE account=%s modes=%v vendor=%q base=%q", acc.ID, acc.SupportedEndpointModes, acc.VendorCode, acc.BaseURL)
+		}
+	}
 
 	spoolDir := filepath.Join(t.TempDir(), "spool")
 	chain := composeMediaVideoChain(t, fixture, spoolDir)

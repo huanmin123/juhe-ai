@@ -789,10 +789,11 @@ func TestRuntimeResetAuthorizedInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted,
-		credential_mask, health_check_model, health_check_endpoint_mode, created_at, updated_at,
+		credential_mask, health_check_endpoint_mode, created_at, updated_at,
 		authorization_instance_authorization_id, authorization_instance_source_account_id)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', '授权实例', 'api_key', 'error', ?, '', 'gpt-4.1', 'chat_json', ?, ?, ?, ?)`,
+		VALUES (?, 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', '授权实例', 'api_key', 'error', ?, '', 'chat_json', ?, ?, ?, ?)`,
 		instanceID, granteeID, credentials, now, now, authID, sourceID)
 	env.exec(t, `INSERT INTO group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at, account_authorization_id)
 		VALUES (?, ?, ?, 1, ?, ?, ?)`, granteeID, groupID, instanceID, now, now, authID)
@@ -887,11 +888,12 @@ func TestRuntimeResetPendingTestAuthorizedRefused(t *testing.T) {
 		VALUES ('ra-test-2', 'account', ?, ?, ?, 'use', 'active', 'manual', ?, ?, ?)`,
 		sourceID, ownerID, granteeID, ownerID, now, now)
 	credentials, _ := EncryptJSON(testSecret, map[string]any{"api_key": "sk-i2", "base_url": "https://api.openai.com/v1"})
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted,
-		credential_mask, health_check_model, health_check_endpoint_mode, created_at, updated_at,
+		credential_mask, health_check_endpoint_mode, created_at, updated_at,
 		authorization_instance_authorization_id, authorization_instance_source_account_id)
-		VALUES ('acc-instance-2', 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', '实例二', 'api_key', 'pending_test', ?, '',
-		'gpt-4.1', 'chat_json', ?, ?, 'ra-test-2', ?)`, granteeID, credentials, now, now, sourceID)
+		VALUES ('acc-instance-2', 1, 1, ?, 'gpt', 'gpt', 'openai', 'v1', '实例二', 'api_key', 'pending_test', ?,
+		'', 'chat_json', ?, ?, 'ra-test-2', ?)`, granteeID, credentials, now, now, sourceID)
 	env.login(t, "alice", "alice-pass", "user")
 	env.store.SetRuntimeResetEffects(&fakeRuntimeEffects{})
 	// The authorized branch skips pending_test instances behind the

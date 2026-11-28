@@ -69,8 +69,9 @@ type MediaJobUsage struct {
 // 时效约 1 小时但上游不回报时间戳，ExpiresAt 由链上 TTL 逻辑裁决，adapter
 // 不伪造。
 type MediaJobArtifact struct {
-	ContentURL string
-	ExpiresAt  *time.Time
+	ContentURL   string
+	LastFrameURL string
+	ExpiresAt    *time.Time
 }
 
 // MediaJobIR 是异步媒体任务的统一模型：adapter 把上游 job 语义归一到此，

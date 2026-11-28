@@ -26,11 +26,13 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 		 'authz-health', 'src-health', 'sys-owner', $1, $1)`, nowMillisText())
 	h.exec(t, `INSERT INTO juhe_business.accounts
 		(id, system_account_id, name, type, status, credentials_encrypted, vendor_code, connection_driver_code,
-		 protocol_code, protocol_version, health_check_model, health_check_endpoint_mode, created_at, updated_at)
+		 protocol_code, protocol_version, health_check_endpoint_mode, created_at, updated_at)
 		VALUES ('src-health', 'sys-owner', '来源', 'api_key', 'active', $1, 'gpt', 'gpt', 'openai', 'v1',
-		 'gpt-health-model', 'embeddings_json', $2, $2)`,
+		 'embeddings_json', $2, $2)`,
 		h.sealCredentials(t, map[string]any{"api_keys": []any{"sk-src-one", "sk-src-two"}}), nowMillisText())
-	h.seedModel(t, "src-health", "gpt-health-model")
+	// v27 契约：检查模型是支持项引用（实例行自身为 NULL，读取来源账户的有效值）。
+	srcCheckModelID := h.seedModel(t, "src-health", "gpt-health-model")
+	h.exec(t, `UPDATE juhe_business.accounts SET health_check_supported_model_id = $1 WHERE id = 'src-health'`, srcCheckModelID)
 	h.seedProbeConnection(t, "src-health", "gpt_openai_v1", "https://source.example.com/v1", "embeddings_json")
 	h.exec(t, `INSERT INTO juhe_business.resource_authorizations
 		(id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, status, created_by, created_at, updated_at)

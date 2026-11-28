@@ -76,27 +76,6 @@ func isAdminRole(role string) bool {
 	return role == "super_admin" || role == "admin"
 }
 
-// requestSystemAccountID mirrors providerModelRequestSystemAccountId(
-// getRequestAccessScope(req.query.systemAccountId)): admins may pass a
-// systemAccountId filter (anything but 'all'), everyone else is pinned to
-// the caller identity.
-func requestSystemAccountID(r *http.Request) string {
-	auth := authsys.AuthContextFrom(r)
-	if auth == nil {
-		return ""
-	}
-	filter := ""
-	// BUG-0172 T5③：重复 query 参数取首值（Node req.query 数组首值语义）；
-	// 原先 len == 1 的条件会把重复参数的管理员过滤器静默丢弃。
-	if filter = strings.TrimSpace(firstQueryValue(r, "systemAccountId")); filter == "all" {
-		filter = ""
-	}
-	if filter != "" && isAdminRole(auth.Role) {
-		return filter
-	}
-	return auth.SystemAccountID
-}
-
 // firstQueryValue mirrors firstQueryValue: repeated params collapse to the
 // first value; anything else is absent.
 func firstQueryValue(r *http.Request, key string) string {
@@ -205,7 +184,6 @@ func (d *Deps) modelOptions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	query.SystemAccountID = requestSystemAccountID(r)
 	providerModelOptions, total, err := d.Store.ListProviderModelSelectionOptions(r.Context(), query)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
@@ -230,7 +208,6 @@ func (d *Deps) modelOptionProviderCodes(w http.ResponseWriter, r *http.Request) 
 		kernel.WriteBadRequest(w, message)
 		return
 	}
-	query.SystemAccountID = requestSystemAccountID(r)
 	codes, err := d.Store.ListProviderModelOptionProviderCodes(r.Context(), query)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
@@ -339,7 +316,7 @@ func (d *Deps) models(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteError(w, http.StatusNotFound, "供应商不存在")
 		return
 	}
-	items, err := d.Store.ListProviderModelsForRequest(r.Context(), provider.Code, requestSystemAccountID(r),
+	items, err := d.Store.ListProviderModelsForRequest(r.Context(), provider.Code,
 		booleanOrFalse(booleanQueryValue(r, "includeInactive")),
 		booleanOrFalse(booleanQueryValue(r, "includeUnpriced")))
 	if err != nil {
@@ -374,7 +351,7 @@ func (d *Deps) modelCapabilities(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteNotFound(w, "供应商不存在或已停用")
 		return
 	}
-	capability, err := d.Store.FindProviderModelCapabilities(r.Context(), code, requestSystemAccountID(r), r.PathValue("modelId"))
+	capability, err := d.Store.FindProviderModelCapabilities(r.Context(), code, r.PathValue("modelId"))
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return

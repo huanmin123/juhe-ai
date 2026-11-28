@@ -38,5 +38,15 @@ const (
 	ProxyPoolEmptyCode = "proxy_pool_empty"
 )
 
+// 账户支持项/映射冲突码（自定义模型与模型映射设计 §11.5/§11.6，ValidationError.
+// Code 随 {code,message} 409 返回）：门面 supported_models.go 与 aipublic/
+// routes.go 错误渲染共用，避免字面量分叉。
+const (
+	// CodeAccountPublicModelConflict: 支持项与映射源同名/通配遮蔽（409）。
+	CodeAccountPublicModelConflict = "account_public_model_conflict"
+	// CodeSupportItemInUse: 被移除支持项仍被映射引用（409）。
+	CodeSupportItemInUse = "account_support_item_in_use"
+)
+
 // RevisionConflictMessage mirrors the accounts.routes.ts PATCH catch copy.
 const RevisionConflictMessage = "账户配置已被其他操作更新，请刷新后重试"

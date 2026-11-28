@@ -160,6 +160,25 @@ func mustEncryptPlaygroundSecret(t *testing.T, secret string) string {
 	return payload
 }
 
+func TestPlaygroundImageProvidersUsesAccountDeclarations(t *testing.T) {
+	accounts := []playground.KeyCandidateAccount{
+		{VendorCode: "volcengine", CapabilityDomain: "image", SupportedModels: []string{"seedream"}},
+		{VendorCode: "xai", CapabilityDomain: "image", SupportedModels: []string{"anchor"}, SupportedPatterns: []string{"img-*"}},
+		{VendorCode: "gpt", CapabilityDomain: "chat", SupportedModels: []string{"seedream"}},
+		{VendorCode: "volcengine", CapabilityDomain: "image", SupportedModels: []string{"anchor"}, ModelMappings: []playground.KeyAccountModelMapping{{SourceModel: "alias", SourceMatchMode: "exact", SourceEndpointFamily: "images", UpstreamModel: "anchor", UpstreamMatchMode: "exact", UpstreamEndpointFamily: "images", Enabled: true}}},
+	}
+	for _, tc := range []struct{ model, vendor string }{{"seedream", "volcengine"}, {"img-123", "xai"}, {"alias", "volcengine"}, {"unknown", ""}} {
+		providers := playgroundImageProviders(tc.model, accounts)
+		if tc.vendor == "" {
+			if len(providers) != 0 {
+				t.Fatalf("%s: unexpected providers: %+v", tc.model, providers)
+			}
+		} else if len(providers) != 1 || providers[0].ProviderCode != tc.vendor {
+			t.Fatalf("%s: got %+v; want %s", tc.model, providers, tc.vendor)
+		}
+	}
+}
+
 func TestPlaygroundKeyModelsAdapter(t *testing.T) {
 	fixture := newChainFixture(t)
 	keyStore, err := apikeys.NewStore(fixture.db, "chain-test-secret", time.Now, newCompositionID, apikeys.BusInvalidator{})
@@ -215,8 +234,31 @@ func TestPlaygroundKeyModelsAdapter(t *testing.T) {
 		t.Fatalf("rebind group: %v", err)
 	}
 
+	// 目录外具体名（§7 声明成员）：手填 exact 支持项没有 models 目录行，候选
+	// 仍须出现，并按声明账户能力域（chat）与账户 vendor 分类合成。
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at, updated_at)
+		VALUES (?, 'sm_outside_play', 'outside-play-model', 'exact', NULL, ?, ?)`),
+		fixture.accountID, gkmTS(gkmBase), gkmTS(gkmBase)); err != nil {
+		t.Fatalf("seed outside-catalog support: %v", err)
+	}
+	fixture.cache.ClearGatewayRuntimeCacheLocal(gatewayruntimecache.ClearOptions{})
+	rows, httpErr = adapter.ListKeyModels(ctx, "sys_owner", "key_1")
+	if httpErr != nil {
+		t.Fatalf("outside-catalog ListKeyModels: %+v", httpErr)
+	}
+	foundOutside := false
+	for _, row := range rows {
+		if row.ModelID == "outside-play-model" && row.Kind == playground.KindChat && row.ProviderCode == "openai" {
+			foundOutside = true
+		}
+	}
+	if !foundOutside {
+		t.Fatalf("目录外 exact 支持项应按声明账户能力域出现在候选中: %+v", rows)
+	}
+
 	// 提供账户能力域复核：账户域改 embedding 后，chat 目录行失去 chat 域提供
-	// 账户 → 空候选（纯目录分类会被复核剔除）。
+	// 账户 → chat 候选被剔除（纯目录分类会被复核剔除）；目录外支持项随账户
+	// 域改判为 embedding，仍可出现在 embedding 候选。
 	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET capability_domain = 'embedding' WHERE id = ?`), fixture.accountID); err != nil {
 		t.Fatalf("flip account domain: %v", err)
 	}
@@ -225,7 +267,31 @@ func TestPlaygroundKeyModelsAdapter(t *testing.T) {
 	if httpErr != nil {
 		t.Fatalf("review ListKeyModels: %+v", httpErr)
 	}
-	if len(rows) != 0 {
-		t.Fatalf("无 chat 域提供账户时 chat 行应被复核剔除: %+v", rows)
+	for _, row := range rows {
+		if row.Kind == playground.KindChat {
+			t.Fatalf("无 chat 域提供账户时 chat 行应被复核剔除: %+v", rows)
+		}
+	}
+
+	// 图像账户明确声明的模型，无论目录中是否存在，都应成为图片候选。
+	// gpt-test 的目录行只有 chat 协议，outside-play-model 没有目录行。
+	if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET capability_domain = 'image' WHERE id = ?`), fixture.accountID); err != nil {
+		t.Fatalf("flip account domain to image: %v", err)
+	}
+	fixture.cache.ClearGatewayRuntimeCacheLocal(gatewayruntimecache.ClearOptions{})
+	rows, httpErr = adapter.ListKeyModels(ctx, "sys_owner", "key_1")
+	if httpErr != nil {
+		t.Fatalf("image ListKeyModels: %+v", httpErr)
+	}
+	for _, model := range []string{"gpt-test", "outside-play-model"} {
+		found := false
+		for _, row := range rows {
+			if row.ModelID == model && row.Kind == playground.KindImage && row.ProviderCode == "openai" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("图像账户声明的模型 %q 缺少候选: %+v", model, rows)
+		}
 	}
 }

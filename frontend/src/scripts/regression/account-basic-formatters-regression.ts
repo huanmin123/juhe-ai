@@ -34,9 +34,13 @@ import {
 } from '../../views/accounts/accountProviderCapabilities'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
 import {
-  GLM_CODING_OPENAI_V1_PROFILE_ID,
-  GLM_GENERAL_OPENAI_V1_PROFILE_ID
-} from '../../shared/providerProtocol'
+  TEST_PROFILE_IDS,
+  testProfileById,
+  testProviderDefinitions
+} from '../../views/accounts/__testkit__/providerFixtures'
+import { GLM_GENERAL_OPENAI_V1_PROFILE_ID } from '../../shared/providerProtocol'
+
+const providers = testProviderDefinitions()
 
 const standardAccount = accountFixture({
   name: '标准账户',
@@ -128,7 +132,7 @@ const grokOAuthAccount = accountFixture({
 assertEqual(canManageOAuthAccount(grokOAuthAccount), true, 'Grok OAuth 自有账户应允许刷新和重新授权')
 assertEqual(accountClientCompatibilityCapabilities(grokOAuthAccount).join(','), 'openai_standard', 'Grok OAuth 不得误归类为 Codex Responses 客户端')
 assertEqual(effectiveAccountTestClientCompatibility(grokOAuthAccount, 'account_default'), 'openai_standard', 'Grok OAuth 测试请求应保持 OpenAI-compatible')
-assertEqual(defaultEndpointModesForAccount({ profile: grokOAuthAccount, type: 'oauth' }).join(','), 'responses_json,responses_sse', 'Grok OAuth 的 Responses-only 应由端点能力表达')
+assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai), type: 'oauth' }).join(','), 'responses_json,responses_sse', 'Grok OAuth 的 Responses-only 应由投影端点能力表达')
 const geminiOAuthAccount = accountFixture({
   providerCode: 'gemini',
   providerProtocolProfileId: 'profile_gemini_native_v1beta',
@@ -192,17 +196,7 @@ assertEqual(
 )
 assertEqual(
   defaultEndpointModesForAccount({
-    profile: {
-      providerCode: 'anthropic',
-      providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
-      protocolCode: 'anthropic',
-      protocolVersion: 'v1',
-      endpointFamilies: [
-        { code: 'messages', name: 'Messages' },
-        { code: 'models', name: 'Models' },
-        { code: 'message_token_counting', name: 'Message Token Counting' }
-      ]
-    },
+    profile: testProfileById(TEST_PROFILE_IDS.anthropic),
     type: 'oauth'
   }).join(','),
   'messages_json,messages_sse,message_token_counting',
@@ -210,16 +204,9 @@ assertEqual(
 )
 
 const deepSeekBridgeProfile = {
-  id: 'profile_deepseek_openai_v1',
-  providerCode: 'deepseek',
-  protocolCode: 'openai',
-  protocolVersion: 'v1',
+  ...testProfileById(TEST_PROFILE_IDS.deepseekOpenAI),
   type: 'api_key' as const,
   clientCompatibility: 'codex_responses' as const
-}
-const deepSeekNativeResponsesProfile = {
-  ...deepSeekBridgeProfile,
-  endpointFamilies: ['chat_completions', 'responses']
 }
 assertEqual(profileSupportsCodexResponsesChatBridge(deepSeekBridgeProfile), true, '前端应识别 DeepSeek 支持 Codex Responses 到 Chat SSE 桥接')
 assertEqual(canSelectClientCompatibility(deepSeekBridgeProfile), true, 'DeepSeek API Key 应允许选择 Codex Responses 客户端兼容')
@@ -234,17 +221,8 @@ assertEqual(
     type: 'api_key',
     clientCompatibility: 'codex_responses'
   }).join(','),
-  'chat_json,chat_sse',
-  'DeepSeek Codex bridge 账号前端默认仍保存真实 Chat Completions JSON/Streaming 能力'
-)
-assertEqual(
-  defaultEndpointModesForAccount({
-    profile: deepSeekNativeResponsesProfile,
-    type: 'api_key',
-    clientCompatibility: 'openai_standard'
-  }).join(','),
   'chat_json,chat_sse,responses_json,responses_sse',
-  'DeepSeek 原生 Responses 档案应按 endpointFamilies 公开 Chat 与 Responses 两类能力'
+  'DeepSeek Codex bridge 账号默认集应取自投影的 chat 可声明集（Chat Completions + Responses）'
 )
 assertEqual(
   profileSupportsCodexResponsesChatBridge({
@@ -256,9 +234,9 @@ assertEqual(
   'GLM 通用 OpenAI Chat 档案应支持显式 Responses 到 Chat bridge'
 )
 assertEqual(
-  defaultAccountForm('glm').providerProtocolProfileId,
-  GLM_CODING_OPENAI_V1_PROFILE_ID,
-  '前端新建 GLM 账户默认应选择 GLM Coding Plan Key'
+  defaultAccountForm('glm', '', providers).providerProtocolProfileId,
+  TEST_PROFILE_IDS.glmCodingOpenAI,
+  'P5c2：GLM 默认档案取 registry 默认标记（coding OpenAI 档），不是字典序第一的 Anthropic 档'
 )
 
 console.log('账户基础 formatter 回归通过：基础文案、授权展示、OAuth 菜单能力、到期优先级、排序和门面导出均符合预期')

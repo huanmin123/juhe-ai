@@ -275,13 +275,19 @@ const (
 
 // AccountModelMapping mirrors AccountModelMapping.
 type AccountModelMapping struct {
-	SourceModel            string  `json:"sourceModel"`
+	SourceModel string `json:"sourceModel"`
+	// SourceMatchMode 是映射源匹配模式（自定义模型与模型映射设计 §6.1）：
+	// "exact" / "prefix"；空值按 exact 解释（历史投影）。
+	SourceMatchMode        string  `json:"sourceMatchMode,omitempty"`
 	SourceEndpointFamily   string  `json:"sourceEndpointFamily"`
 	UpstreamModel          string  `json:"upstreamModel"`
 	UpstreamEndpointFamily string  `json:"upstreamEndpointFamily"`
-	Enabled                bool    `json:"enabled"`
-	RuntimeSource          *string `json:"runtimeSource,omitempty"`
-	RuntimeRouteRuleID     *string `json:"runtimeRouteRuleId,omitempty"`
+	// UpstreamMatchMode 是目标支持项（UpstreamModel 所属支持项行）的匹配模式：
+	// prefix 时 UpstreamModel 带末尾星号；空值按 exact 解释。
+	UpstreamMatchMode  string  `json:"upstreamMatchMode,omitempty"`
+	Enabled            bool    `json:"enabled"`
+	RuntimeSource      *string `json:"runtimeSource,omitempty"`
+	RuntimeRouteRuleID *string `json:"runtimeRouteRuleId,omitempty"`
 }
 
 // Clone mirrors the per-mapping spread clone in cloneStaticOpenAIAccountSecret.
@@ -357,9 +363,14 @@ type OpenAIAccountSecret struct {
 	// CapabilityDomain 是账户能力域六值投影（accounts.capability_domain，
 	// 授权实例按来源账户 COALESCE 语义；五域退役修订：派发候选按「账户域 =
 	// 请求域」域闸门圈定，域为空（历史投影/测试零值）按 chat 语义处理）。
-	CapabilityDomain                  string                               `json:"capabilityDomain,omitempty"`
-	SupportedModels                   []string                             `json:"supportedModels,omitempty"`
-	ModelMappings                     []AccountModelMapping                `json:"modelMappings,omitempty"`
+	CapabilityDomain string `json:"capabilityDomain,omitempty"`
+	// SupportedModels 是 exact 支持项具体名（account_supported_models
+	// match_mode='exact' 的 upstream_model，自定义模型与模型映射设计 §5.1）。
+	SupportedModels []string `json:"supportedModels,omitempty"`
+	// SupportedPatterns 是 prefix 支持项的带星完整模式（match_mode='prefix'
+	// 的 upstream_model 原名，末尾单星）；解析按前缀体匹配、后缀非空才命中。
+	SupportedPatterns []string              `json:"supportedPatterns,omitempty"`
+	ModelMappings     []AccountModelMapping `json:"modelMappings,omitempty"`
 	HealthCheckModel                  string                               `json:"healthCheckModel"`
 	HealthCheckEndpointMode           string                               `json:"healthCheckEndpointMode"`
 	QualityScore                      *float64                             `json:"qualityScore,omitempty"`
@@ -419,6 +430,7 @@ func CloneStaticOpenAIAccountSecret(account OpenAIAccountSecret) OpenAIAccountSe
 		out.SupportedEndpointModes = append([]string(nil), account.SupportedEndpointModes...)
 	}
 	out.SupportedModels = append([]string(nil), account.SupportedModels...)
+	out.SupportedPatterns = append([]string(nil), account.SupportedPatterns...)
 	if account.APIKeys != nil {
 		out.APIKeys = append([]string(nil), account.APIKeys...)
 	}
@@ -569,9 +581,8 @@ func CloneResponseInspectionPolicies(policies []ResponseInspectionPolicySummary)
 
 // ProviderModelRouteResolution mirrors ProviderModelRouteResolution. 供应商
 // 解耦后（供应商与上游协议面重构设计 §2.1/§3/§6.1）该分辨率承载 models 单表目
-// 录语义：matched = 请求模型对请求 owner 资源账户可见（builtin/global 全可
-// 见、personal 仅属主可见）且 status='active'，missing = 无任何可见 active 行
-// （终态 404 model_not_found 数据面）。
+// 录语义：matched = 请求模型存在 builtin/global 且 status='active' 的目录行，
+// missing = 无任何可见 active 行（终态 404 model_not_found 数据面）。
 type ProviderModelRouteResolution struct {
 	Outcome  ProviderModelRouteOutcome `json:"outcome"`
 	ModelKey string                    `json:"modelKey"`
@@ -672,7 +683,6 @@ type ProviderModelCatalogItem struct {
 	SourceExchangeRateDate                  *string         `json:"sourceExchangeRateDate,omitempty"`
 	SourcePricingNote                       *string         `json:"sourcePricingNote,omitempty"`
 	Source                                  string          `json:"source"`
-	SystemAccountID                         *string         `json:"systemAccountId,omitempty"`
 	PricingNotes                            *string         `json:"pricingNotes,omitempty"`
 	CapabilityNotes                         *string         `json:"capabilityNotes,omitempty"`
 	Notes                                   *string         `json:"notes,omitempty"`

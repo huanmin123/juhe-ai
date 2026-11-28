@@ -148,7 +148,7 @@ func (m *SQLReadModels) ListProviderModelCatalog(ctx context.Context, input Mode
 
 // ListAccountSupportedModelCatalog delegates to the wired CatalogSource when it
 // also implements the account-scoped seam.
-func (m *SQLReadModels) ListAccountSupportedModelCatalog(ctx context.Context, accountID, systemAccountID string) ([]ProviderModelCatalogItem, error) {
+func (m *SQLReadModels) ListAccountSupportedModelCatalog(ctx context.Context, accountID string) ([]ProviderModelCatalogItem, error) {
 	if m.catalog == nil {
 		return nil, errors.New("gatewayruntimecache 模型目录源未接线（CatalogSource）")
 	}
@@ -156,29 +156,26 @@ func (m *SQLReadModels) ListAccountSupportedModelCatalog(ctx context.Context, ac
 	if !ok || source == nil {
 		return nil, errors.New("gatewayruntimecache 账户模型目录源未接线（AccountModelCatalogSource）")
 	}
-	return source.ListAccountSupportedModelCatalog(ctx, accountID, systemAccountID)
+	return source.ListAccountSupportedModelCatalog(ctx, accountID)
 }
 
 // ModelsDirectoryEntry 是 models 目录可见性行的路由判定子集（供应商与上游协
-// 议面重构设计 §2.1/§6.1）：public_model 原值 + scope + personal 行的属主。
+// 议面重构设计 §2.1/§6.1）：public_model 原值 + scope。
 type ModelsDirectoryEntry struct {
-	PublicModel     string
-	Scope           string
-	SystemAccountID string
+	PublicModel string
+	Scope       string
 }
 
 // ListVisibleModelsDirectoryEntries 是 models 单表目录的可见性数据面（供应商
-// 与上游协议面重构设计 §2.1/§6.1）：全部 scope IN ('builtin','global',
-// 'personal') 且 status='active' 行的 (public_model, scope,
-// system_account_id) 三元组。可见性判定（builtin/global 对所有资源账户可见、
-// personal 仅属主可见）由目录缓存的 IsModelVisibleInDirectory 在 Go 侧完成；
-// 字符串按值原样返回，binary/case-sensitive 匹配由消费方以精确相等完成，不
-// 依赖数据库 collation。
+// 与上游协议面重构设计 §2.1/§6.1）：scope IN ('builtin','global') 且
+// status='active' 行的 (public_model, scope) 二元组。personal 目录退役后不再
+// 读取 models.system_account_id；字符串按值原样返回，binary/case-sensitive
+// 匹配由消费方以精确相等完成，不依赖数据库 collation。
 func (m *SQLReadModels) ListVisibleModelsDirectoryEntries(ctx context.Context) ([]ModelsDirectoryEntry, error) {
 	ctx = ensureModelCtx(ctx)
-	rows, err := m.db.QueryContext(ctx, m.bind(`SELECT public_model, scope, system_account_id
+	rows, err := m.db.QueryContext(ctx, m.bind(`SELECT public_model, scope
 		FROM `+m.table("models")+`
-		WHERE scope IN ('builtin', 'global', 'personal') AND status = 'active'`))
+		WHERE scope IN ('builtin', 'global') AND status = 'active'`))
 	if err != nil {
 		return nil, err
 	}
@@ -186,14 +183,12 @@ func (m *SQLReadModels) ListVisibleModelsDirectoryEntries(ctx context.Context) (
 	entries := []ModelsDirectoryEntry{}
 	for rows.Next() {
 		var publicModel, scope string
-		var systemAccountID sql.NullString
-		if err := rows.Scan(&publicModel, &scope, &systemAccountID); err != nil {
+		if err := rows.Scan(&publicModel, &scope); err != nil {
 			return nil, err
 		}
 		entries = append(entries, ModelsDirectoryEntry{
-			PublicModel:     publicModel,
-			Scope:           scope,
-			SystemAccountID: systemAccountID.String,
+			PublicModel: publicModel,
+			Scope:       scope,
 		})
 	}
 	if err := rows.Err(); err != nil {

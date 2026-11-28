@@ -32,7 +32,7 @@ import {
   type PrincipalSelection
 } from '@/shared/principalLabelCache'
 import type { SelectOption } from '@/shared/selectLabelCache'
-import type { SystemAccountPrincipalSummary, SystemTeamPrincipalSummary } from '@/types/domain'
+import type { SystemAccountPrincipalSummary, SystemTeamPrincipalSummary, TeamStatus } from '@/types/domain'
 
 type PrincipalScope = PrincipalKind | 'all'
 type SelectValue = string | string[] | undefined
@@ -199,10 +199,11 @@ function teamLabel(team: SystemTeamPrincipalSummary): string {
   return props.scope === 'all' ? `团队：${team.name}` : team.name
 }
 
-function withStatusLabel(label: string, status: 'active' | 'disabled'): string {
+function withStatusLabel(label: string, status: TeamStatus): string {
   const normalizedLabel = label.trim()
   if (!normalizedLabel) return ''
-  return status === 'active' ? normalizedLabel : `${normalizedLabel}（停用）`
+  if (status === 'active') return normalizedLabel
+  return status === 'dissolved' ? `${normalizedLabel}（已解散）` : `${normalizedLabel}（停用）`
 }
 
 function emitSelectedPrincipal(value: SelectValue): void {

@@ -20,7 +20,7 @@ package main
 // supportsWebSearch 恒 false、web_search 等内置工具对 GPT 模型永不注入。
 // 两侧现在共同调用 providers.ResolveBuiltInStaticDerivedCapabilities。
 //
-// 2026-09-28 修复（BUG-0229）：custom（global/personal）目录行按 scope 优先级
+// 2026-09-28 修复（BUG-0229）：custom（global）目录行按 scope 优先级
 // 整行替换内置行后，custom_provider_models 没有能力三列，替换后目录里该模型
 // 的 supportedTools / inputModalities / outputModalities 恒空（web_search 永不
 // 注入、带图输入被 400、协议偏好退化）。现按文档契约（AI问答设计 8.6
@@ -36,7 +36,7 @@ package main
 //
 // 2026-10-30 T82 models 能力声明三列（supported_tools_by_protocol_json /
 // input_modalities_json / output_modalities_json，schema 批已落地）：chain 面
-// 列投影（chainCatalogColumns）把三列直接带出，custom（global/personal）行的
+// 列投影（chainCatalogColumns）把三列直接带出，custom（global）行的
 // 显式能力声明自此进入 buildChatModelOptions 的 supportsTool("function_calling")
 // 与搜索候选判定；builtin 行新列为默认空值，静态兜底
 // （decorateBuiltinStaticDerivedCapabilities）无条件覆盖三键，行为与列投影
@@ -57,9 +57,9 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // ---------------------------------------------------------------------------
@@ -92,8 +92,11 @@ var chainCatalogColumns = [][2]string{
 	{"id", "id"},
 	{"COALESCE(vendor_code, '') AS provider_code", "providerCode"},
 	{"public_model", "model"},
+	// upstream_model 是账户支持项/映射目标/计价的规范键；public_model 只是
+	// 目录展示元数据。元数据字典（/v1/models）与计价按 upstream 命中，禁止
+	// 用 public 名反推可请求模型。
+	{"upstream_model", "upstreamModel"},
 	{"scope", "scope"},
-	{"system_account_id", "systemAccountId"},
 	{"status", "status"},
 	{"catalog_order", "catalogOrder"},
 	{"release_date", "releaseDate"},
@@ -147,15 +150,15 @@ var chainCatalogColumns = [][2]string{
 
 // ListProviderModelCatalog mirrors listProviderModelCatalogAsync over the
 // models 单表（供应商与上游协议面重构设计 §3）：vendor_code 维度下 builtin 行
-// （scope='builtin'）承内置目录、global/personal 行承自定义目录（owner 可见性
-// 按 system_account_id）。旧「openai 兼容目标聚合协议子供应商目录」的源扩展
+// （scope='builtin'）承内置目录、scope='global' 行承自定义目录；personal
+// 目录已退役。旧「openai 兼容目标聚合协议子供应商目录」的源扩展
 // 随 providers/provider_protocol_profiles 两表退役拆除——vendor 值域与旧
 // providerCode 同名且每个 vendor 即自身目录维度，源码恒为归一化后的单值；
-// 双源（builtin ∪ custom）合并、scope 优先级、isSupportedCatalogModel/active/
+// 双源（builtin ∪ global）合并、scope 优先级、isSupportedCatalogModel/active/
 // priced 过滤与 release-date 排序语义保持。
 func (s *chainCatalogSource) ListProviderModelCatalog(ctx context.Context, input gatewayruntimecache.ModelCatalogListOptions) ([]gatewayruntimecache.ProviderModelCatalogItem, error) {
 	sourceCodes := sourceVendorCodes(input.ProviderCode)
-	if len(sourceCodes) == 0 {
+	if !input.AllVendors && len(sourceCodes) == 0 {
 		return []gatewayruntimecache.ProviderModelCatalogItem{}, nil
 	}
 	now := s.now().UTC().Format("2006-01-02")
@@ -187,9 +190,12 @@ func (s *chainCatalogSource) ListProviderModelCatalog(ctx context.Context, input
 	}
 	items = append(items, scanned...)
 
-	// hybrid 身份保留（provider+model 合并键）随通用连接器退场删除：九家真实
-	// 厂商的目录合并键恒为裸 model。
+	// 跨 vendor 计价目录不得按 public model 合并：不同 vendor 的同名行是
+	// resolver 的候选输入（品牌收窄/异价判定），合并会丢行。
 	merged := chainMergeCatalogItems(items, false)
+	if input.AllVendors {
+		merged = items
+	}
 	chainInheritCustomCatalogCapabilities(merged, builtinRows, false)
 	out := make([]gatewayruntimecache.ProviderModelCatalogItem, 0, len(merged))
 	for _, item := range merged {
@@ -216,35 +222,29 @@ func (s *chainCatalogSource) ListProviderModelCatalog(ctx context.Context, input
 	return out, nil
 }
 
-// accountModelCatalogColumns 在统一目录列集上追加 upstream_model：账户作用域
-// 目录必须同时给出 model_id（ID）、vendor（ProviderCode）、public/upstream 名，
-// 计价与模型映射才能按真实 models 行解析，不靠名字猜 vendor。
-var accountModelCatalogColumns = func() [][2]string {
-	columns := make([][2]string, 0, len(chainCatalogColumns)+1)
-	columns = append(columns, chainCatalogColumns...)
-	columns = append(columns, [2]string{"upstream_model", "upstreamModel"})
-	return columns
-}()
+// accountModelCatalogColumns 与统一目录列集相同：统一列集已含 upstream_model
+// （账户作用域目录必须同时给出 ID、vendor、public/upstream 名，计价与映射
+// 才能按真实 models 行解析，不靠名字猜 vendor）。
+var accountModelCatalogColumns = chainCatalogColumns
 
 // ListAccountSupportedModelCatalog 实现 gatewayruntimecache.AccountModelCatalogSource：
 // 只返回 account_supported_models 显式绑定的 active models 行，保留完整目录
 // 元数据（context window、reasoning、价格、modes/protocols 派生）。generic_http
 // 账户的 vendor_code 为空不再导致空目录；不按 vendor 聚合、不伪造 custom。
-func (s *chainCatalogSource) ListAccountSupportedModelCatalog(ctx context.Context, accountID, systemAccountID string) ([]gatewayruntimecache.ProviderModelCatalogItem, error) {
+func (s *chainCatalogSource) ListAccountSupportedModelCatalog(ctx context.Context, accountID string) ([]gatewayruntimecache.ProviderModelCatalogItem, error) {
 	if strings.TrimSpace(accountID) == "" {
 		return []gatewayruntimecache.ProviderModelCatalogItem{}, nil
 	}
 	query := fmt.Sprintf(`SELECT %s FROM (
 		SELECT models.* FROM %s models
-		INNER JOIN %s supported ON supported.model_id = models.id
+		INNER JOIN %s supported ON supported.catalog_model_id = models.id
 		WHERE supported.account_id = ?
 		  AND models.status = 'active'
-		  AND (models.scope IN ('builtin', 'global')
-		       OR (models.scope = 'personal' AND models.system_account_id = ?))
+		  AND models.scope IN ('builtin', 'global')
 	) models
 	ORDER BY catalog_order ASC, lower(public_model) ASC, id ASC`,
 		catalogColumnList(accountModelCatalogColumns), s.table("models"), s.table("account_supported_models"))
-	rows, err := s.db.QueryContext(ctx, s.bind(query), accountID, strings.TrimSpace(systemAccountID))
+	rows, err := s.db.QueryContext(ctx, s.bind(query), accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -266,8 +266,8 @@ func (s *chainCatalogSource) ListAccountSupportedModelCatalog(ctx context.Contex
 }
 
 // decorateAccountModelCatalogRow 按行 scope 复用 builtin/custom 装饰器：
-// builtin 行走静态能力兜底，global/personal 行走 custom 来源标记；两条路径
-// 都从 supported_endpoint_modes_json 反推 mode/supportedApiProtocols。
+// builtin 行走静态能力兜底，global 行走 custom 来源标记；两条路径都从
+// supported_endpoint_modes_json 反推 mode/supportedApiProtocols。
 func decorateAccountModelCatalogRow(row map[string]any) {
 	if scope, _ := row["scope"].(string); scope == "builtin" {
 		decorateBuiltinCatalogRow(row)
@@ -297,8 +297,13 @@ func (s *chainCatalogSource) builtinCatalogQuery(input gatewayruntimecache.Model
 		availability = " AND status = 'active' AND " + visible + " AND (shutdown_date IS NULL OR trim(shutdown_date) = '' OR shutdown_date > ?) "
 	}
 	base := fmt.Sprintf(`SELECT %s FROM %s`, catalogColumnList(chainCatalogColumns), s.table("models"))
-	query := base + " WHERE scope = 'builtin' AND vendor_code IN (" + chainCatalogPlaceholders(len(codes)) + ") " + availability + " ORDER BY provider_code, catalog_order, public_model, id"
-	args := chainCatalogCodeArgs(codes)
+	vendorWindow := ""
+	args := []any{}
+	if !input.AllVendors {
+		vendorWindow = " AND vendor_code IN (" + chainCatalogPlaceholders(len(codes)) + ")"
+		args = chainCatalogCodeArgs(codes)
+	}
+	query := base + " WHERE scope = 'builtin'" + vendorWindow + " " + availability + " ORDER BY provider_code, catalog_order, public_model, id"
 	if availability != "" {
 		args = append(args, now)
 	}
@@ -306,21 +311,19 @@ func (s *chainCatalogSource) builtinCatalogQuery(input gatewayruntimecache.Model
 }
 
 // customCatalogQuery mirrors listCustomProviderModelsForCatalog: the
-// global/personal scope window over models across the source vendor codes
-// （owner 可见性按 system_account_id）。Model ordering is case-insensitive
-// via `lower(public_model)` (PostgreSQL).
+// scope='global' window over models across the source vendor codes；personal
+// 目录退役后不再有属主谓词。Model ordering is case-insensitive via
+// `lower(public_model)` (PostgreSQL).
 func (s *chainCatalogSource) customCatalogQuery(input gatewayruntimecache.ModelCatalogListOptions, now string, codes []string) (string, []any) {
-	clauses := []string{"vendor_code IN (" + chainCatalogPlaceholders(len(codes)) + ")"}
-	args := chainCatalogCodeArgs(codes)
+	clauses := []string{"scope = 'global'"}
+	args := []any{}
+	if !input.AllVendors {
+		clauses = append(clauses, "vendor_code IN ("+chainCatalogPlaceholders(len(codes))+")")
+		args = chainCatalogCodeArgs(codes)
+	}
 	if !input.IncludeInactive {
 		clauses = append(clauses, "status = 'active'", "(shutdown_date IS NULL OR trim(shutdown_date) = '' OR shutdown_date > ?)")
 		args = append(args, now)
-	}
-	if systemAccountID := strings.TrimSpace(input.SystemAccountID); systemAccountID != "" {
-		clauses = append(clauses, "((scope = 'global' AND system_account_id IS NULL) OR (scope = 'personal' AND system_account_id = ?))")
-		args = append(args, systemAccountID)
-	} else {
-		clauses = append(clauses, "scope = 'global' AND system_account_id IS NULL")
 	}
 	query := fmt.Sprintf(`SELECT %s FROM %s WHERE %s ORDER BY provider_code ASC, scope ASC, %s ASC, id ASC`,
 		catalogColumnList(chainCatalogColumns), s.table("models"), strings.Join(clauses, " AND "), s.modelOrderExpression())
@@ -479,18 +482,14 @@ func chainMergeCatalogItems(items []gatewayruntimecache.ProviderModelCatalogItem
 }
 
 func chainCatalogScopePriority(scope string) int {
-	switch scope {
-	case "personal":
-		return 3
-	case "global":
+	if scope == "global" {
 		return 2
-	default:
-		return 1
 	}
+	return 1
 }
 
 // chainInheritCustomCatalogCapabilities 应用 custom 目录行能力继承（BUG-0229，
-// 契约见 AI问答设计 8.6、工具体系设计 6.4）：合并胜出的 custom（global/personal）
+// 契约见 AI问答设计 8.6、工具体系设计 6.4）：合并胜出的 custom（global）
 // 行按 chainMergeCatalogItems 的同一合并键（hybrid 下 provider+model，其余裸 model）
 // 查找内置扫描行（已过 decorateBuiltinStaticDerivedCapabilities 静态兜底），
 // 仅填空 supportedToolsByProtocol / inputModalities / outputModalities（二维矩阵
@@ -521,7 +520,7 @@ func chainInheritCustomCatalogCapabilities(merged, builtinRows []gatewayruntimec
 	}
 	for index := range merged {
 		item := &merged[index]
-		if item.Scope != "global" && item.Scope != "personal" {
+		if item.Scope != "global" {
 			continue
 		}
 		model := strings.TrimSpace(item.Model)
@@ -835,8 +834,8 @@ func catalogRowInt64Ptr(value any) *int64 {
 }
 
 // decorateCustomCatalogRow applies the toCustomCatalogItem derivations:
-// source custom-global/custom-personal（models.source 列对 custom 行为 NULL，
-// 沿旧 custom 表投影覆盖写）、legacy mode/protocols 反推与
+// source custom-global（models.source 列对 custom 行为 NULL，沿旧 custom 表
+// 投影覆盖写）、legacy mode/protocols 反推与
 // supportsServiceTier（supportsPromptCaching 直接读 models 同名列）。
 // 能力声明三键（supportedToolsByProtocol / inputModalities / outputModalities）
 // 自 2026-10-30 T82 起由列投影直接带出（models 三列，custom 行显式声明即权威
@@ -845,11 +844,7 @@ func catalogRowInt64Ptr(value any) *int64 {
 // 键为二维矩阵）。
 func decorateCustomCatalogRow(row map[string]any) {
 	catalogDeriveLegacyModeAndProtocols(row)
-	if scope, _ := row["scope"].(string); scope == "global" {
-		row["source"] = "custom-global"
-	} else {
-		row["source"] = "custom-personal"
-	}
+	row["source"] = "custom-global"
 	row["supportsServiceTier"] = catalogStringListLength(row["supportedServiceTiers"]) > 0
 }
 

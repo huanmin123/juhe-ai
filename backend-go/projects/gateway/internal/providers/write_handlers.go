@@ -1,7 +1,7 @@
 // write_handlers.go carries the remaining write family handlers:
 // PATCH /{code}/models/{modelId} (the built-in fork with the admin gate and
-// operation log plus the custom fork with ownership) and DELETE
-// /{code}/models/{modelId} (the AI-account binding guard).
+// operation log plus the global-only custom fork) and DELETE
+// /{code}/models/{modelId}. 管理 API 仅管理员可用。
 package providers
 
 import (
@@ -16,10 +16,14 @@ import (
 
 // patchModel serves PATCH /{code}/models/{modelId}: ids outside the
 // custom_model_ prefix resolve the built-in provider_model_catalog fork
-// first; everything else rides the custom ownership path.
+// first; everything else is a scope='global' custom row. 普通用户一律 403。
 func (d *Deps) patchModel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	auth := authsys.AuthContextFrom(r)
+	if !isAdminRole(auth.Role) {
+		kernel.WriteError(w, http.StatusForbidden, "只有管理员可以维护模型配置")
+		return
+	}
 	body, ok := decodeModelBody(w, r)
 	if !ok {
 		return
@@ -36,21 +40,13 @@ func (d *Deps) patchModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	owner := ""
-	if !isAdminRole(auth.Role) {
-		owner = auth.SystemAccountID
-	}
-	existing, err := d.Store.findCustomProviderModelByID(ctx, modelID, owner)
+	existing, err := d.Store.findCustomProviderModelByID(ctx, modelID)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return
 	}
 	if existing == nil || existing.ProviderCode != r.PathValue("code") {
 		kernel.WriteNotFound(w, "自定义模型不存在")
-		return
-	}
-	if !canMutateCustomModel(existing.Scope, stringValueOrEmpty(existing.SystemAccountID), auth) {
-		kernel.WriteError(w, http.StatusForbidden, "无权修改该自定义模型")
 		return
 	}
 	parsed, ok := parseCustomModelBody(body, customModelParseOptions{
@@ -61,10 +57,6 @@ func (d *Deps) patchModel(w http.ResponseWriter, r *http.Request) {
 	})
 	if !ok {
 		kernel.WriteBadRequest(w, "自定义模型参数无效")
-		return
-	}
-	if !isAdminRole(auth.Role) && parsed.hasPriceKeys() {
-		kernel.WriteBadRequest(w, "非管理员不能配置模型价格")
 		return
 	}
 	if parsed.hasMediaPricingConflict() {
@@ -96,19 +88,14 @@ func (d *Deps) patchModel(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanup := (*defaultReferenceCleanupInput)(nil)
 	if customModelDefaultUsabilityTransitioned(existing, next) {
-		ownerScope := stringValueOrEmpty(existing.SystemAccountID)
-		clearSystemDefault := existing.Scope == catalogScopeGlobal
-		if clearSystemDefault {
-			ownerScope = ""
-		}
-		input, err := d.Store.defaultReferenceCleanupTargets(ctx, existing.ProviderCode, ownerScope, existing.Model, clearSystemDefault)
+		input, err := d.Store.defaultReferenceCleanupTargets(ctx, existing.ProviderCode, existing.Model, true)
 		if err != nil {
 			kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 			return
 		}
 		cleanup = input
 	}
-	outcome, err := d.Store.patchCustomProviderModel(ctx, existing, next, fields, parsed.expectedUpdatedAt, owner, cleanup)
+	outcome, err := d.Store.patchCustomProviderModel(ctx, existing, next, fields, parsed.expectedUpdatedAt, cleanup)
 	if err != nil {
 		kernel.WriteBadRequest(w, err.Error())
 		return
@@ -126,9 +113,9 @@ func (d *Deps) patchModel(w http.ResponseWriter, r *http.Request) {
 		outcome.Record.Status, outcome.Record.UpdatedAt, outcome.ClearedDefaultHealthCheckProviderCodes), "")
 }
 
-// patchBuiltInModel renders the built-in fork of PATCH: the provider-code
-// match, the admin gate, the built-in schema, the optimistic concurrency,
-// the completeness validation and the operation log.
+// patchBuiltInModel renders the built-in fork of PATCH: only price fields
+// (and expectedUpdatedAt) are mutable; identity, official capabilities,
+// status and deletion stay read-only (供应商与上游协议面重构设计 §11.4).
 func (d *Deps) patchBuiltInModel(w http.ResponseWriter, r *http.Request, auth *authsys.AuthContext, builtIn *ModelCatalogItem, body map[string]json.RawMessage) {
 	if builtIn.ProviderCode != r.PathValue("code") {
 		kernel.WriteNotFound(w, "模型不存在")
@@ -138,10 +125,14 @@ func (d *Deps) patchBuiltInModel(w http.ResponseWriter, r *http.Request, auth *a
 		kernel.WriteError(w, http.StatusForbidden, "只有管理员可以维护内置模型配置")
 		return
 	}
+	for key := range body {
+		if !builtinPatchPriceKeys[key] && key != "expectedUpdatedAt" {
+			kernel.WriteBadRequest(w, "内置模型只允许修改价格配置")
+			return
+		}
+	}
 	parsed, ok := parseCustomModelBody(body, customModelParseOptions{
-		allowCatalogVisible:      true,
 		requireExpectedUpdatedAt: true,
-		statusValues:             []string{"active", "disabled"},
 	})
 	if !ok {
 		kernel.WriteBadRequest(w, "内置模型配置参数无效")
@@ -167,7 +158,7 @@ func (d *Deps) patchBuiltInModel(w http.ResponseWriter, r *http.Request, auth *a
 	}
 	next := mergedBuiltInItem(builtIn, patch)
 	if requiresBuiltInModelPatchValidation(patch) {
-		if message := validateBuiltInCapabilities(builtIn.ProviderCode, next); message != "" {
+		if message := validateBuiltInPriceConfiguration(next); message != "" {
 			kernel.WriteBadRequest(w, message)
 			return
 		}
@@ -176,16 +167,9 @@ func (d *Deps) patchBuiltInModel(w http.ResponseWriter, r *http.Request, auth *a
 			return
 		}
 	}
-	cleanup := (*defaultReferenceCleanupInput)(nil)
-	if builtinDefaultUsabilityTransitioned(builtIn, next) {
-		input, err := d.Store.defaultReferenceCleanupTargets(r.Context(), builtIn.ProviderCode, "", builtIn.Model, true)
-		if err != nil {
-			kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-			return
-		}
-		cleanup = input
-	}
-	saved, err := d.Store.patchBuiltInModelConfiguration(r.Context(), builtIn, patch, parsed.expectedUpdatedAt, cleanup)
+	// Price-only patch cannot change status/catalogVisibility/mode/protocols
+	// or shutdownDate, so default-usability cleanup never applies here.
+	saved, err := d.Store.patchBuiltInModelConfiguration(r.Context(), builtIn, patch, parsed.expectedUpdatedAt, nil)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return
@@ -244,39 +228,35 @@ func builtInPatchSnapshot(item *ModelCatalogItem, fields []string) map[string]an
 	return snapshot
 }
 
-// builtInSubmittedFields converts the parsed body into the submitted patch
-// field list (JSON value semantics preserved).
+// builtinPatchPriceKeys is the built-in PATCH field whitelist: identity,
+// official capability declarations, status/visibility and deletion stay
+// read-only; only price configuration (including mediaPricing) is mutable.
+var builtinPatchPriceKeys = map[string]bool{
+	"inputUsdPer1M":               true,
+	"outputUsdPer1M":              true,
+	"cachedInputUsdPer1M":         true,
+	"cacheWriteUsdPer1M":          true,
+	"cacheWrite1hUsdPer1M":        true,
+	"cacheStorageUsdPer1MPerHour": true,
+	"serviceTierPrices":           true,
+	"imageInputUsdPer1M":          true,
+	"imageOutputUsdPer1M":         true,
+	"audioInputUsdPer1M":          true,
+	"audioOutputUsdPer1M":         true,
+	"outputUsdPerImage":           true,
+	"mediaPricing":                true,
+}
+
+// builtInSubmittedFields converts the parsed price-only body into the
+// submitted patch field list (JSON value semantics preserved).
 func builtInSubmittedFields(parsed *customModelParsedInput) []builtinPatchField {
 	fields := []builtinPatchField{}
-	if parsed.status != "" {
-		fields = append(fields, builtinPatchField{Name: "status", Value: parsed.status})
-	}
-	if parsed.catalogVisible != nil {
-		fields = append(fields, builtinPatchField{Name: "catalogVisible", Value: *parsed.catalogVisible})
-	}
 	values := parsed.values
 	for key := range parsed.present {
+		if !builtinPatchPriceKeys[key] {
+			continue
+		}
 		switch key {
-		case "mode":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.Mode)})
-		case "supportedApiProtocols":
-			fields = append(fields, builtinPatchField{Name: key, Value: anySlice(values.SupportedAPIProtocols)})
-		case "supportedServiceTiers":
-			fields = append(fields, builtinPatchField{Name: key, Value: anySlice(values.SupportedServiceTiers)})
-		case "supportedReasoningEfforts":
-			fields = append(fields, builtinPatchField{Name: key, Value: anySlice(values.SupportedReasoningEfforts)})
-		case "defaultReasoningEffort":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.DefaultReasoningEffort)})
-		case "releaseDate":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.ReleaseDate)})
-		case "shutdownDate":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.ShutdownDate)})
-		case "contextWindowTokens":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.ContextWindowTokens)})
-		case "maxInputTokens":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.MaxInputTokens)})
-		case "maxOutputTokens":
-			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.MaxOutputTokens)})
 		case "inputUsdPer1M":
 			fields = append(fields, builtinPatchField{Name: key, Value: jsonNullable(values.InputUsdPer1M)})
 		case "outputUsdPer1M":
@@ -320,40 +300,13 @@ func jsonNullable[T any](value *T) any {
 	return *value
 }
 
-// mergedBuiltInItem applies the diffed patch onto the current row for the
-// validation reads ({...builtIn, ...configurationPatch}).
+// mergedBuiltInItem applies the diffed price patch onto the current row for
+// the validation reads ({...builtIn, ...configurationPatch}). Non-price
+// fields are outside the built-in PATCH contract and never reach this merge.
 func mergedBuiltInItem(current *ModelCatalogItem, patch []builtinPatchField) *ModelCatalogItem {
 	next := *current
 	for _, field := range patch {
 		switch field.Name {
-		case "status":
-			if text, ok := field.Value.(string); ok {
-				next.Status = text
-			}
-		case "catalogVisible":
-			if visible, ok := field.Value.(bool); ok {
-				next.CatalogVisible = &visible
-			}
-		case "mode":
-			next.Mode = pointerFromJSON[string](field.Value)
-		case "supportedApiProtocols":
-			next.SupportedAPIProtocols = stringSliceFromJSON(field.Value)
-		case "supportedServiceTiers":
-			next.SupportedServiceTiers = stringSliceFromJSON(field.Value)
-		case "supportedReasoningEfforts":
-			next.SupportedReasoningEfforts = stringSliceFromJSON(field.Value)
-		case "defaultReasoningEffort":
-			next.DefaultReasoningEffort = pointerFromJSON[string](field.Value)
-		case "releaseDate":
-			next.ReleaseDate = pointerFromJSON[string](field.Value)
-		case "shutdownDate":
-			next.ShutdownDate = pointerFromJSON[string](field.Value)
-		case "contextWindowTokens":
-			next.ContextWindowTokens = pointerFromJSON[int64](field.Value)
-		case "maxInputTokens":
-			next.MaxInputTokens = pointerFromJSON[int64](field.Value)
-		case "maxOutputTokens":
-			next.MaxOutputTokens = pointerFromJSON[int64](field.Value)
 		case "inputUsdPer1M":
 			next.InputUsdPer1M = pointerFromJSON[float64](field.Value)
 		case "outputUsdPer1M":
@@ -417,16 +370,13 @@ func stringSliceFromJSON(value any) []string {
 	return output
 }
 
-// validateBuiltInCapabilities renders validateCustomModelCapabilities over a
-// merged built-in row (same rules, catalog-item input).
-func validateBuiltInCapabilities(providerCode string, next *ModelCatalogItem) string {
-	input := customProviderModelUpsertInput{
-		Mode:                      next.Mode,
-		SupportedServiceTiers:     next.SupportedServiceTiers,
-		SupportedReasoningEfforts: next.SupportedReasoningEfforts,
-		ServiceTierPrices:         next.ServiceTierPrices,
-	}
-	return validateCustomModelCapabilities(providerCode, input)
+// validateBuiltInPriceConfiguration validates the cross-field rules of a
+// price-only built-in patch. Official capabilities (mode, supported tiers and
+// reasoning efforts) are read-only here, so the legacy mode projection must
+// not be reinterpreted through the custom-model mode vocabulary; only tier
+// price membership is re-checked against the declared supported tiers.
+func validateBuiltInPriceConfiguration(next *ModelCatalogItem) string {
+	return validateServiceTierPriceKeys(nil, next.SupportedServiceTiers, next.ServiceTierPrices)
 }
 
 // requiresCustomModelPatchValidation ports requiresCustomModelPatchValidation.
@@ -442,14 +392,12 @@ func requiresCustomModelPatchValidation(parsed *customModelParsedInput) bool {
 	return false
 }
 
-// requiresBuiltInModelPatchValidation ports requiresBuiltInModelPatchValidation.
+// requiresBuiltInModelPatchValidation reports whether the price patch needs
+// capability/completeness validation. The built-in PATCH whitelist contains
+// only price keys, all of which participate in pricing validation.
 func requiresBuiltInModelPatchValidation(patch []builtinPatchField) bool {
 	for _, field := range patch {
-		if providerModelValidationFields[field.Name] || field.Name == "status" && field.Value == "active" {
-			return true
-		}
-		switch field.Name {
-		case "supportedApiProtocols", "releaseDate", "contextWindowTokens", "maxInputTokens", "maxOutputTokens":
+		if builtinPatchPriceKeys[field.Name] {
 			return true
 		}
 	}
@@ -469,13 +417,8 @@ func customModelDefaultUsabilityTransitioned(current *customProviderModelRecord,
 	return before && !after
 }
 
-// builtinDefaultUsabilityTransitioned ports the same check for built-ins.
-func builtinDefaultUsabilityTransitioned(before, after *ModelCatalogItem) bool {
-	was := providerModelIsUsableAsDefault(before.Status, before.CatalogVisible, before.ShutdownDate, before.Mode, before.SupportedAPIProtocols)
-	now := providerModelIsUsableAsDefault(after.Status, after.CatalogVisible, after.ShutdownDate, after.Mode, after.SupportedAPIProtocols)
-	return was && !now
-}
-
+// builtinDefaultUsabilityTransitioned is gone: built-in PATCH is price-only,
+// so status/catalogVisibility/mode/protocols/shutdownDate cannot transition.
 func boolPtr(value bool) *bool { return &value }
 
 // mergedCustomModelUpsertInput builds the merged next input
@@ -485,7 +428,6 @@ func mergedCustomModelUpsertInput(existing *customProviderModelRecord, parsed *c
 		ProviderCode:                existing.ProviderCode,
 		Model:                       existing.Model,
 		Scope:                       existing.Scope,
-		SystemAccountID:             stringValueOrEmpty(existing.SystemAccountID),
 		Status:                      existing.Status,
 		Mode:                        existing.Mode,
 		SupportedAPIProtocols:       existing.SupportedAPIProtocols,
@@ -529,16 +471,20 @@ func stringValueOrEmpty(value *string) string {
 	return *value
 }
 
-// deleteModel serves DELETE /{code}/models/{modelId}: ownership, the
-// AI-account binding guard and the transactional default-reference cleanup.
+// deleteModel serves DELETE /{code}/models/{modelId}: the transactional
+// default-reference cleanup for scope='global' custom rows. 支持项/映射不阻断
+// 删除（自定义模型与模型映射设计 §11.3：旧「模型已绑定 AI 账户」409 随
+// revision 37 改造删除，支持项经 catalog_model_id ON DELETE SET NULL 引用目录
+// 行、映射目标指向支持项行）；历史引用守卫在现行 schema 无命中（用量/审计存
+// model/upstream_model 文本，无表以 models.id 外键引用目录行）。
 func (d *Deps) deleteModel(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	auth := authsys.AuthContextFrom(r)
-	owner := ""
 	if !isAdminRole(auth.Role) {
-		owner = auth.SystemAccountID
+		kernel.WriteError(w, http.StatusForbidden, "只有管理员可以维护模型配置")
+		return
 	}
-	existing, err := d.Store.findCustomProviderModelByID(ctx, r.PathValue("modelId"), owner)
+	existing, err := d.Store.findCustomProviderModelByID(ctx, r.PathValue("modelId"))
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return
@@ -547,30 +493,12 @@ func (d *Deps) deleteModel(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteNotFound(w, "自定义模型不存在")
 		return
 	}
-	if !canMutateCustomModel(existing.Scope, stringValueOrEmpty(existing.SystemAccountID), auth) {
-		kernel.WriteError(w, http.StatusForbidden, "无权删除该自定义模型")
-		return
-	}
-	bindings, err := d.Store.customProviderModelBindings(ctx, existing.ProviderCode, existing.Model, existing.Scope, stringValueOrEmpty(existing.SystemAccountID))
+	cleanup, err := d.Store.defaultReferenceCleanupTargets(ctx, existing.ProviderCode, existing.Model, true)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return
 	}
-	if bindings.TotalAccountCount > 0 {
-		kernel.WriteError(w, http.StatusConflict, customModelBoundToAccountMessage(bindings))
-		return
-	}
-	ownerScope := stringValueOrEmpty(existing.SystemAccountID)
-	clearSystemDefault := existing.Scope == catalogScopeGlobal
-	if clearSystemDefault {
-		ownerScope = ""
-	}
-	cleanup, err := d.Store.defaultReferenceCleanupTargets(ctx, existing.ProviderCode, ownerScope, existing.Model, clearSystemDefault)
-	if err != nil {
-		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
-		return
-	}
-	deleted, err := d.Store.deleteCustomProviderModel(ctx, existing.ID, owner, cleanup)
+	deleted, err := d.Store.deleteCustomProviderModel(ctx, existing.ID, cleanup)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return

@@ -84,7 +84,7 @@ const fullchainVideoCreateBody = `{"model":"` + fullchainVideoMockModel + `","pr
 func fullchainVideoAccountExtra() map[string]any {
 	return map[string]any{
 		"capabilityDomain": "video",
-		"supportedModels":  []string{fullchainVideoMockModel, fullchainProbeModel},
+		"supportedModels":  acceptanceExactModels(fullchainVideoMockModel, fullchainProbeModel),
 		"credentials": map[string]any{
 			"supported_endpoint_modes": []string{
 				"video_create", "video_get", "video_content", "video_cancel",
@@ -490,7 +490,7 @@ func (f *fullchainFixture) fullchainCreateGeminiVideoAccount(name, upstreamKey, 
 				"video_create", "video_get", "video_content", "video_cancel",
 			},
 		},
-		"supportedModels": []string{"veo-3.1-fast-generate-preview"},
+		"supportedModels": acceptanceExactModels("veo-3.1-fast-generate-preview"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "gemini_native_v1beta",
 			"baseUrl":              f.mock.server.URL + "/v1beta",
@@ -652,7 +652,7 @@ func (f *fullchainFixture) fullchainCreateMinimaxVideoAccount(name, upstreamKey,
 				"video_create", "video_get", "video_content", "video_cancel",
 			},
 		},
-		"supportedModels": []string{"MiniMax-Hailuo-2.3"},
+		"supportedModels": acceptanceExactModels("MiniMax-Hailuo-2.3"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "minimax_media",
 			"baseUrl":              f.mock.server.URL + "/v1",
@@ -821,7 +821,7 @@ func (f *fullchainFixture) fullchainCreateQwenVideoAccount(name, upstreamKey, gr
 				"video_create", "video_get", "video_content", "video_cancel",
 			},
 		},
-		"supportedModels": []string{"wan2.2-t2v-plus"},
+		"supportedModels": acceptanceExactModels("wan2.2-t2v-plus"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "qwen_dashscope",
 			"baseUrl":              f.mock.server.URL,
@@ -997,7 +997,7 @@ func (f *fullchainFixture) fullchainCreateXaiVideoAccount(name, upstreamKey, gro
 				"video_create", "video_get", "video_content", "video_cancel",
 			},
 		},
-		"supportedModels": []string{"grok-imagine-video-1.5"},
+		"supportedModels": acceptanceExactModels("grok-imagine-video-1.5"),
 		"connections": []map[string]any{{
 			"connectionPresetCode": "xai_openai_v1",
 			"baseUrl":              f.mock.server.URL + "/v1",

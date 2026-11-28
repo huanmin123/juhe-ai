@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
 )
 
 func TestChainCatalogInvalidMediaPricingReachableForRuntimePricing(t *testing.T) {
@@ -111,12 +113,21 @@ func TestChainCatalogInvalidMediaPricingReachableForRuntimePricing(t *testing.T)
 		t.Fatalf("非法行不得回填静态 legacy 按次价: %v", *pricingRow.PriceSet.VideoOutputUsdPerCall)
 	}
 
-	// 同步/异步共用的 runtime-cache 查询（findItem）必须带出 invalid 标记。
-	catalog := &chainUsagePricingCatalog{cache: fixture.cache, memo: newChainPricingCatalogMemo()}
-	if !catalog.MediaPricingInvalid("glm", "", "cogvideox-3") {
+	// 同步/异步共用的 runtime-cache resolver 必须带出 invalid 标记。
+	catalog := newChainUsagePricingCatalog(fixture.cache)
+	facts := catalog.ResolvePricing(gatewayusage.PricingCostInput{
+		ProviderCode:       "glm",
+		Model:              "cogvideox-3",
+		OutputVideoSeconds: float64Ptr(5),
+		VideoCalls:         float64Ptr(1),
+	})
+	if !facts.MediaPricingInvalid {
 		t.Fatal("MediaPricingInvalid 运行时查询不可达（P0 回归）")
 	}
-	if catalog.HasMediaPricing("glm", "", "cogvideox-3") {
+	if facts.HasMediaPricing {
 		t.Fatal("非法行不得报告有效媒体模板")
+	}
+	if facts.PricingStatus != usagepricing.PricingStatusCatalogError {
+		t.Fatalf("非法行计价状态 = %q, want catalog_error", facts.PricingStatus)
 	}
 }

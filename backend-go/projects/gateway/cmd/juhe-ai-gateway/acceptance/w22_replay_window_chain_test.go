@@ -110,7 +110,7 @@ func TestW22WindowFailureChainReplaysUntilCandidateSucceeds(t *testing.T) {
 			"healthCheckConnectionPresetCode": "gpt_openai_v1",
 			"healthCheckEndpointMode":         "chat_json",
 			"healthCheckModel":                acceptanceModel,
-			"supportedModels":                 []string{acceptanceModel},
+			"supportedModels":                 acceptanceExactModels(acceptanceModel),
 			"status":                          "active",
 			"groupId":                         "grp_default_gpt_sys_admin",
 		}, wantStatus(http.StatusCreated))

@@ -15,6 +15,7 @@ import { buildAccountSavePayload, resolveFormProviderProfile, validateAccountSav
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { canCreateOAuthAccount } from './accountProviderCapabilities'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
+import { exactSupportedModelNames } from './accountSupportedModels'
 
 interface AccountDraftTestPayloadInput {
   accountDetail?: AccountEditBasicDetail | AccountSummary
@@ -41,7 +42,7 @@ export function validateAccountDraftTestForm(input: AccountDraftTestPayloadInput
   if (!input.editingId
     && input.form.type === 'oauth'
     && input.form.oauthMode === 'manual'
-    && canCreateOAuthAccount(resolveFormProviderProfile(input.form, input.providers))) {
+    && canCreateOAuthAccount(resolveFormProviderProfile(input.form, input.providers ?? []))) {
     return '手动授权创建需先保存账户，完成换取 Token 后再测试'
   }
   const validationMessage = validateAccountSaveForm(input)
@@ -77,7 +78,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     credentials,
     concurrencyLimit: payload.concurrencyLimit,
     priority: payload.priority,
-    supportedModels: payload.supportedModels,
+    // 草稿测试载荷仍以具体名清单表达（后端 test-dispatch 契约）：通配支持项
+    // 不是可测试的具体模型，按 exact 支持项投影，检查模型必在其中有锚点。
+    supportedModels: exactSupportedModelNames(payload.supportedModels),
     ...(payload.healthCheckModel ? { healthCheckModel: payload.healthCheckModel } : {}),
     ...(payload.healthCheckEndpointMode ? { healthCheckEndpointMode: payload.healthCheckEndpointMode } : {}),
     modelMappings: payload.modelMappings,

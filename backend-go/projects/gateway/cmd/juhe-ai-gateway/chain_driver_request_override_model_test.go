@@ -68,6 +68,9 @@ func TestChainDriverOverrideDegradesByMappedUpstreamModel(t *testing.T) {
 		Credentials: map[string]any{
 			"reasoning_effort_override": "xhigh",
 		},
+		// v27 契约：映射右目标必须同时是 exact 支持项，且账户至少有一个
+		// exact 锚点（§5.3/§6.4），否则解析整体不命中。
+		SupportedModels: []string{"gpt-target"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "gpt-source",
 			SourceEndpointFamily:   gatewayrouting.EndpointFamilyChatCompletions,

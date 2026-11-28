@@ -68,11 +68,13 @@ func m2SeedAccountWithModes(t *testing.T, env *testEnv, id, ownerID, name string
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	// B4 W2：profile 列停写——直插行落空串，与 API 创建行的批量签名键一致。
+	// v27：检查模型是支持项引用。
+	checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', 'gpt-4o-mini', ?, ?)`,
-		id, ownerID, name, sealed, now, now)
+		health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
+		id, ownerID, name, sealed, checkModelID, now, now)
 }
 
 // m2SeedDomainAccountWithModes 直插一个指定供应商档案与能力域的存量账户
@@ -90,13 +92,14 @@ func m2SeedDomainAccountWithModes(t *testing.T, env *testEnv, id, ownerID, name,
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	// 账户身份取 vendor_code + connection_driver_code（设计 §2.1）：真实厂商
-	// 两列同值，generic 语义落 NULL + generic_http。
+	// 两列同值，generic 语义落 NULL + generic_http。v27：检查模型是支持项引用。
 	vendor, driver := downstreamTestVendorIdentity(providerCode)
+	checkModelID := env.seedSupportItem(t, id, "m-default")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, capability_domain, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', 'm-default', ?, ?, ?)`,
-		id, ownerID, vendor, driver, name, sealed, domain, now, now)
+		health_check_supported_model_id, capability_domain, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?, ?)`,
+		id, ownerID, vendor, driver, name, sealed, checkModelID, domain, now, now)
 }
 
 // downstreamTestVendorIdentity 把 provider 语义映射为账户身份列（设计 §2.1）。
@@ -132,7 +135,7 @@ func m2CreateBody(name, provider, profileID, accountType, domain string, credent
 		"name":                      name,
 		"type":                      accountType,
 		"credentials":               credentials,
-		"supportedModels":           []any{"m-default"},
+		"supportedModels":           testSupportModelObjects("m-default"),
 		"status":                    "active",
 	}
 	if domain != "" {
@@ -456,7 +459,7 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"m2-chat-outlier-v8a","type":"api_key",`+
 			`"credentials":{"api_key":"sk-live-m2-v8a","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["chat_json","images_json","audio_transcription_json","realtime_session"]},`+
-			`"supportedModels":["m-default"],"status":"active","capabilityDomain":"chat",`+
+			`"supportedModels":[{"model":"m-default","matchMode":"exact"}],"status":"active","capabilityDomain":"chat",`+
 			`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],`+
 			`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"m-default"}`)
 	if code != http.StatusBadRequest {
@@ -481,7 +484,7 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"m2-null-modes","type":"api_key",`+
 			`"credentials":{"api_key":"sk-null-modes","base_url":"https://api.openai.com/v1","supported_endpoint_modes":null},`+
-			`"supportedModels":["m-default"],"status":"active",`+
+			`"supportedModels":[{"model":"m-default","matchMode":"exact"}],"status":"active",`+
 			`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],`+
 			`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"m-default"}`)
 	if code != http.StatusInternalServerError {
@@ -870,7 +873,7 @@ func TestM2CloneContract(t *testing.T) {
 		"type":                      "api_key",
 		"cloneSourceId":             sourceID,
 		"credentials":               map[string]any{"api_key": "sk-clone-copy", "base_url": "https://api.openai.com/v1"},
-		"supportedModels":           []any{"m-default"},
+		"supportedModels":           testSupportModelObjects("m-default"),
 		"status":                    "active",
 	}
 	raw, _ := json.Marshal(clonePayload)
@@ -1042,9 +1045,7 @@ func TestM2BatchSameDomain(t *testing.T) {
 	// 覆盖数组含越界值 → 整批 400 并列出越界值；只含域内值 → 200（缩小遗留
 	// 值退化为普通编辑，无特殊分支）。
 	m2SeedAccountWithModes(t, env, "acc-m2-batch-legacy", adminID, "m2-batch-legacy", []string{"chat_json", "video_create"})
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-		VALUES ('acc-m2-batch-legacy', (SELECT id FROM models WHERE upstream_model = 'm-default' ORDER BY id LIMIT 1), ?)`, now)
+	env.seedSupportItem(t, "acc-m2-batch-legacy", "m-default")
 
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		batchBody([]map[string]any{target(chatA, revisionA+1), target("acc-m2-batch-legacy", 1)},

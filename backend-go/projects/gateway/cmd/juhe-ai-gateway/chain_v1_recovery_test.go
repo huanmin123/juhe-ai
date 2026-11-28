@@ -159,7 +159,7 @@ func TestGatewayChainGroupFallbackAfterFirstGroupExhausted(t *testing.T) {
 		fixture.systemAccount, fallbackCredentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES ('group_fb', ?, 'acc_fb', 1, ?)`,
 		fixture.systemAccount, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_fb', 'gpt-test', 'mdl_gpt-test', ?)`, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_fb', 'mdl_gpt-test', 'gpt-test', 'exact', ?)`, now)
 	// B4 第一批单连接事实源：acc_fb 需要 enabled 连接行才能水合。
 	chainSeedAccountConnection(t, fixture.db, "acc_fb", fallbackUpstream.URL)
 	seed(`INSERT INTO route_strategy_groups (id, route_strategy_id, system_account_id, group_id, priority, weight, status, created_at)

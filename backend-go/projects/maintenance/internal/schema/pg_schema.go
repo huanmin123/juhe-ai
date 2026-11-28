@@ -82,8 +82,9 @@ var postgresSchemaStatements = slices.Concat(
 	postgresSchemaBusinessTables,
 	postgresSchemaBusinessIndexes,
 	// 授权接收方确认与来源治理（revision 28）expand 相：必须排在业务表与既有
-	// 索引之后（旧表已存在、旧索引已建立）；数据回填由 revision 28 升级步骤
-	// 负责，约束以 NOT VALID 建立后由该步骤 VALIDATE。
+	// 索引之后（旧表已存在、旧索引已建立）；数据回填由 revision 28/31/33 升级
+	// 步骤负责。状态/终态 CHECK 与升级步骤重建的库态一致（校验建立），来源
+	// 类型 CHECK 保持 NOT VALID——形状指纹覆盖 NOT VALID 标志，两侧必须同态。
 	postgresSchemaAuthzGovernance,
 	postgresSchemaDataset,
 	postgresSchemaUsage,
@@ -101,6 +102,19 @@ func Statements() []string {
 		statements[i] = statement.SQL
 	}
 	return statements
+}
+
+// SchemaStatementSQLBySource 按 Source 标记返回 DDL 清单语句原文（找不到返回
+// 空串）。revision 37 迁移步骤以本函数单源提取 fresh 触发器/函数定义（
+// account-list-projection-pg-dirty-triggers、accounts-health-check-supported-
+// model-guard 及其触发器 DO 块），保证迁移改写与 fresh 定义同文不漂移。
+func SchemaStatementSQLBySource(source string) string {
+	for _, statement := range postgresSchemaStatements {
+		if statement.Source == source {
+			return statement.SQL
+		}
+	}
+	return ""
 }
 
 // PGResult summarizes EnsurePostgres, mirroring the Node
@@ -147,7 +161,7 @@ func EnsurePostgres(ctx context.Context, db *sql.DB) (PGResult, error) {
 // DEFAULT 'chat' 满足列级 CHECK；词表经 revision 29 扩为六值）；列已存在时
 // 仅做形状校验。只承载这一列，不执行其余 schema 语句（迁移窗口内不改函数/
 // 索引/触发器定义）。调用面是 maintenance 一次性命令，不在请求路径反复执行
-//（BUG-0307）。
+// （BUG-0307）。
 func EnsurePostgresBusinessCapabilityDomainColumn(ctx context.Context, db *sql.DB) error {
 	const alter = `ALTER TABLE "juhe_business"."accounts" ADD COLUMN IF NOT EXISTS capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank'))`
 	if _, err := db.ExecContext(ctx, alter); err != nil {
@@ -339,17 +353,9 @@ const pgSeedQuotaScopeBindingsFromAPIKeysCTE = `
 // 取代，无 parent_code 列）。
 const pgSeedProviderInsert = `
         INSERT INTO "juhe_business"."vendors" (
-          id, code, name, description, enabled, default_supported_models_json, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+          id, code, name, description, enabled, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT DO NOTHING
-      `
-
-// pgSeedProviderDefaultModelsRepair refreshes empty vendor default model lists.
-const pgSeedProviderDefaultModelsRepair = `
-        UPDATE "juhe_business"."vendors"
-        SET default_supported_models_json = $1, updated_at = $2
-        WHERE code = $3
-          AND (default_supported_models_json IS NULL OR btrim(default_supported_models_json) = '' OR default_supported_models_json = '[]')
       `
 
 // pgSeedProtocolInsert seeds one protocols row.
@@ -546,7 +552,7 @@ var pgSeedProviders = []pgSeedProvider{
 		Name:                       "智谱 GLM",
 		Description:                "智谱 GLM 官方供应商，支持通用 GLM API Key、GLM Coding Plan OpenAI Chat 档案，以及 GLM Coding Anthropic v1 Messages 档案",
 		Enabled:                    1,
-		DefaultSupportedModelsJSON: "[\"glm-5.3\",\"glm-5.2\",\"glm-5.1\",\"glm-5\",\"glm-5-turbo\",\"glm-4.7-flashx\",\"glm-4.7-flash\"]",
+		DefaultSupportedModelsJSON: "[\"glm-5.4\",\"glm-5.3\",\"glm-5.2\",\"glm-5.1\",\"glm-5\",\"glm-5-turbo\",\"glm-4.7-flashx\",\"glm-4.7-flash\"]",
 	},
 	{
 		// M3 媒体新增供应商（媒体设计 §9/契约 §8）：MiniMax 仅声明媒体能力
@@ -635,6 +641,11 @@ var pgSeedEndpointFamilies = []pgSeedEndpointFamily{
 	// adapter 改写（首个上游 qwen paraformer 录音文件识别；沿 video_generation
 	// family 先例）。
 	{ID: "openai_v1_audio_transcription", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "audio_transcription", Name: "Audio Transcription", Description: "OpenAI v1 统一 /audio/jobs 面承载的厂商原生长音频转写任务形态", Enabled: 1},
+	// 2026-11-26 账户连接器/自由模型名改造：images/embeddings/rerank 同族
+	// 改名的协议族，供迁移生成同域 mapping 与请求侧 family 取值。
+	{ID: "openai_v1_images", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "images", Name: "Images", Description: "OpenAI v1 /images 接口族（同域改名，不做跨协议转换）", Enabled: 1},
+	{ID: "openai_v1_embeddings", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "embeddings", Name: "Embeddings", Description: "OpenAI v1 /embeddings 接口族（同域改名，不做跨协议转换）", Enabled: 1},
+	{ID: "openai_v1_rerank", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "rerank", Name: "Rerank", Description: "OpenAI v1 /rerank 接口族（同域改名，不做跨协议转换）", Enabled: 1},
 }
 
 // pgSeedGroup mirrors the narrowed default-resource family (2026-10-07 默认
@@ -797,10 +808,7 @@ func EnsurePostgresSeeds(ctx context.Context, db *sql.DB) (PGSeedResult, error) 
 		}
 	}
 	for _, provider := range pgSeedProviders {
-		if err := exec(pgSeedProviderInsert, provider.ID, provider.Code, provider.Name, provider.Description, provider.Enabled, provider.DefaultSupportedModelsJSON, now, now); err != nil {
-			return PGSeedResult{}, err
-		}
-		if err := exec(pgSeedProviderDefaultModelsRepair, provider.DefaultSupportedModelsJSON, now, provider.Code); err != nil {
+		if err := exec(pgSeedProviderInsert, provider.ID, provider.Code, provider.Name, provider.Description, provider.Enabled, now, now); err != nil {
 			return PGSeedResult{}, err
 		}
 	}

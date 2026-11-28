@@ -91,7 +91,7 @@ func TestW14BSub2APIOAuthSourceArms(t *testing.T) {
 				"email": "w14b-key@example.com", "name": "w14b-key", "type": "api_key",
 				"status": "active", "group": "w14b-src-group", "platform": "openai",
 				"credentials":     map[string]any{"api_key": "sk-src-w14b", "base_url": "https://api.openai.com/v1"},
-				"supportedModels": []any{"gpt-4o-mini"},
+				"supportedModels": testSupportModelObjects("gpt-4o-mini"),
 			},
 		},
 	}

@@ -23,6 +23,9 @@ func recoverMiddleware(next http.Handler) http.Handler {
 		committed := &committedWriter{ResponseWriter: w}
 		defer func() {
 			if recovered := recover(); recovered != nil {
+				if recovered == http.ErrAbortHandler {
+					panic(recovered)
+				}
 				traceID := ""
 				if ctx := Context(r); ctx != nil {
 					traceID = ctx.TraceID

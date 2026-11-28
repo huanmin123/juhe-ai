@@ -1,4 +1,4 @@
-import type { AccountStatus, AccountType, AuthorizationResourceType, AuthorizationSourceStatus, AuthorizationSourceType, ProviderCode, ResourceAccessType, TeamStatus } from './base'
+import type { AccountStatus, AccountType, AuthorizationResourceType, AuthorizationSourceType, AuthorizationStatus, ProviderCode, ResourceAccessType, TeamStatus } from './base'
 import type { AccountUsageDailyPoint, AccountUsageStatsRange, AccountUsageSummary } from './usage-stats'
 
 export interface SystemTeamMemberSummary {
@@ -41,6 +41,8 @@ export interface SystemTeamListItem {
   description?: string
   status: TeamStatus
   memberCount: number
+  /** 创建人（owner）系统账户 ID；my-teams 列表用于判断当前用户是否可解散团队。 */
+  createdBy?: string
   createdAt: string
   updatedAt: string
 }
@@ -107,7 +109,7 @@ export interface AuthorizationSourceSummary {
   sourceType: AuthorizationSourceType
   sourceTeamId?: string
   sourceTeamName?: string
-  status: AuthorizationSourceStatus
+  status: AuthorizationStatus
   activatedAt?: string
   endedAt?: string
   endedReason?: string
@@ -168,6 +170,8 @@ export interface AuthorizationUserUsageRow {
   userName: string
   username?: string
   teamNames?: string[]
+  /** 授权当前生效来源：team=团队授权成员使用，manual=直接授权给个人 */
+  authorizationSource?: 'team' | 'manual'
   resourceType?: AuthorizationResourceType
   resourceName?: string
   accountOwnerSystemAccountName?: string

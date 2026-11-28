@@ -214,18 +214,18 @@ func TestProvidersModelCacheInvalidationPatchBuiltIn(t *testing.T) {
 	env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// The visibility-only commit publishes the configuration reason.
+	// A price-only commit publishes the configuration reason.
 	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
-		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","catalogVisible":false}`)
+		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","inputUsdPer1M":7.5}`)
 	if code != http.StatusOK {
-		t.Fatalf("hide built-in: %d %v", code, patched)
+		t.Fatalf("reprice built-in: %d %v", code, patched)
 	}
 	assertCalls(t, recorder, invalidationCall{topic: inval.TopicGatewayRuntime, reason: "provider_model_configuration_updated"})
 
 	// Re-submitting the stored value diffs to an empty patch: the handler
 	// answers the unchanged record without a notify.
 	code, noop := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
-		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","catalogVisible":false}`)
+		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","inputUsdPer1M":7.5}`)
 	if code != http.StatusOK {
 		t.Fatalf("no-op built-in patch: %d %v", code, noop)
 	}
@@ -239,7 +239,7 @@ func TestProvidersModelCacheInvalidationPatchBuiltIn(t *testing.T) {
 	}
 	env.login(t, "user1", "user-pass", "user")
 	code, forbidden := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gpt/models/cat-1",
-		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","catalogVisible":true}`)
+		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-1")+`","inputUsdPer1M":1}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("non-admin built-in patch: %d %v", code, forbidden)
 	}
@@ -254,42 +254,49 @@ func TestProvidersModelCacheInvalidationPatchBuiltIn(t *testing.T) {
 }
 
 // TestProvidersModelCacheInvalidationDelete covers DELETE: only a committed
-// row delete publishes custom_provider_model_deleted; the binding guard,
-// unknown ids and double deletes stay silent.
+// row delete publishes custom_provider_model_deleted; unknown ids and double
+// deletes stay silent. 绑定守卫已随 revision 37 删除（设计 §11.3）：带绑定
+// 引用的删除照常提交并发布失效通知。
 func TestProvidersModelCacheInvalidationDelete(t *testing.T) {
 	env, recorder := newInvalidationTestEnv(t)
 	env.seedCatalog(t)
 	env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// The AI-account binding guard (409) commits nothing.
+	// The bound delete commits and publishes the deleted reason（绑定守卫已删）.
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name) VALUES ('acc-inv', 'sys-inv', 'A1')`)
 	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
 		SELECT 'acc-inv', id FROM models WHERE id = 'cu-2'`)
 	code, bound := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
-	if code != http.StatusConflict {
+	if code != http.StatusOK {
 		t.Fatalf("bound delete: %d %v", code, bound)
 	}
+	assertCalls(t, recorder, invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"})
+
+	// Unknown ids stay silent.
 	code, unknown := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_nope", "")
 	if code != http.StatusNotFound {
 		t.Fatalf("unknown delete: %d %v", code, unknown)
 	}
-	assertCalls(t, recorder)
+	assertCalls(t, recorder, invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"})
 
-	// The owner delete publishes the deleted reason.
-	env.login(t, "user1", "user-pass", "user")
+	// The admin delete publishes the deleted reason.
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusOK {
-		t.Fatalf("owner delete: %d %v", code, deleted)
+		t.Fatalf("admin delete: %d %v", code, deleted)
 	}
-	assertCalls(t, recorder, invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"})
+	assertCalls(t, recorder,
+		invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"},
+		invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"})
 
 	// The double delete finds no row and stays silent.
 	code, again := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusNotFound {
 		t.Fatalf("double delete: %d %v", code, again)
 	}
-	assertCalls(t, recorder, invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"})
+	assertCalls(t, recorder,
+		invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"},
+		invalidationCall{topic: inval.TopicGatewayRuntime, reason: "custom_provider_model_deleted"})
 }
 
 // TestProvidersModelCacheInvalidationNilPort pins the nil-tolerant port: the

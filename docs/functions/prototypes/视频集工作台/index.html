@@ -74,13 +74,13 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.07.07l2-2a5 5 0 0 0-7.07-7.07l-1.15 1.15M14 11a5 5 0 0 0-7.07-.07l-2 2A5 5 0 0 0 12 20l1.15-1.15"/></svg>
               插入 @素材
             </button>
-            <span>只绑定本镜的外观参考图；手打或粘贴 @文字不会自动绑定</span>
+            <span>只绑定本镜的参考素材；手打或粘贴 @文字不会自动绑定。原型早于 2026-11-28 统一编号与素材弹框改造，正式页面在编辑区显示素材缩略图/图标与名称（编号只在编译发送时生成），且「添加素材」先选类型（图片/音频/参考视频）再上传或填 URL。</span>
           </div>
           <div id="asset-mention-picker" class="mention-picker" hidden>
             <div class="mention-heading"><strong>选择要指名的素材</strong><button class="icon-button" type="button" title="关闭素材候选" aria-label="关闭素材候选" data-action="close-asset-mentions">×</button></div>
             <div id="mention-options" class="mention-options" role="listbox" aria-label="可引用素材"></div>
             <div id="mention-empty" class="mention-empty" hidden>当前没有可指名的外观参考图。请先把图片加入本镜，并将用途设为“外观参考”。</div>
-            <div class="mention-footnote">首帧、尾帧、声音及“仅供剪辑”的素材不会出现在这里；未点名的参考素材仍会随本镜发送。</div>
+            <div class="mention-footnote">首帧和尾帧不会出现在这里；提示词是参考引用的唯一来源，未插入引用的素材不会随本镜发送。参考视频作为集内素材以公网 URL 保存，再在 @ 菜单引用。原型未实现编译期 @ImageN/@AudioN/@VideoN 编号，正式交互见设计文档 §4.3。</div>
           </div>
           <div id="prompt-reference-summary" class="prompt-reference-summary" hidden></div>
           <div id="prompt-reference-conflicts" class="prompt-reference-conflicts" hidden></div>
@@ -169,8 +169,7 @@
           <div class="side-panel-heading"><div><h2>素材用途</h2></div></div>
           <div class="role-guide"><span class="role-swatch role-first">首</span><div><strong>首帧</strong><span>指定视频从哪张画面开始</span></div></div>
           <div class="role-guide"><span class="role-swatch role-reference">参</span><div><strong>外观参考</strong><span>帮助模型保持人物或场景特征</span></div></div>
-          <div class="role-guide"><span class="role-swatch role-audio">音</span><div><strong>声音参考</strong><span>作为生成输入。用途依具体模型而定</span></div></div>
-          <div class="role-guide"><span class="role-swatch role-edit">剪</span><div><strong>仅供剪辑</strong><span>保存并下载，不发送给视频模型</span></div></div>
+          <div class="role-guide"><span class="role-swatch role-audio">音</span><div><strong>声音参考</strong><span>作为提示词中的模型参考。用途依具体模型而定</span></div></div>
           <div class="guide-divider"></div>
           <div class="guide-callout"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.2"/><path d="M10 9v4M10 6.1h.01"/></svg><span>首帧与多模态参考属于不同生成方式。系统会在提交前检查当前模型能否使用已选素材。</span></div>
         </section>

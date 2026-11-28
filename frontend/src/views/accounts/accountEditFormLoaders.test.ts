@@ -6,9 +6,11 @@ import {
 } from '@/shared/providerProtocol'
 import type { AccountEditBasicDetail, AccountCloneContext } from '@/types/domain'
 
-import { FALLBACK_PROVIDERS } from './accountOptions'
+import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import { buildAccountBasicEditFormLoad, buildAccountCloneFormLoad } from './accountEditFormLoaders'
 import { defaultAccountForm } from './accountFormDefaults'
+
+const providers = testProviderDefinitions()
 
 function editDetail(partial: Partial<AccountEditBasicDetail>): AccountEditBasicDetail {
   return {
@@ -29,7 +31,7 @@ function editDetail(partial: Partial<AccountEditBasicDetail>): AccountEditBasicD
     superPriorityEnabled: false,
     fallbackEnabled: false,
     clientCompatibility: '',
-    supportedModels: ['MiniMax-M3'],
+    supportedModels: [{ model: 'MiniMax-M3', matchMode: 'exact' }],
     tags: [],
     healthCheckModel: 'MiniMax-M3',
     healthCheckEndpointMode: 'video_create',
@@ -43,7 +45,7 @@ function basicCredentials(baseUrl = 'https://api.minimax.chat/v1'): Record<strin
 
 describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
   it('minimax 账户：详情档案空 + 连接 preset → 派生供应商与档案身份（原来被「配置不完整」拦死）', () => {
-    const defaults = defaultAccountForm('minimax', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('minimax', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
       credentials: basicCredentials(),
@@ -54,7 +56,7 @@ describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
   })
 
   it('volcengine OpenSpeech 音频账户：派生 OpenSpeech 档案，保存链可正向导出同 preset', () => {
-    const defaults = defaultAccountForm('volcengine', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('volcengine', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: 'volcengine',
@@ -72,7 +74,7 @@ describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
   })
 
   it('已退役 generic_http 账户：编辑装载保持 fail-closed（providerCode 为空）', () => {
-    const defaults = defaultAccountForm('', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: '',
@@ -86,7 +88,7 @@ describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
   })
 
   it('详情档案前端可识别时保持原值（已派生成功的探针表账户零回归）', () => {
-    const defaults = defaultAccountForm('deepseek', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('deepseek', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: 'deepseek',
@@ -101,7 +103,7 @@ describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
   })
 
   it('未知 preset 且无供应商身份：fail-closed，providerCode 保持空由保存校验拦下', () => {
-    const defaults = defaultAccountForm('', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: '',
@@ -134,7 +136,7 @@ describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口�
       superPriorityEnabled: false,
       fallbackEnabled: false,
       clientCompatibility: '',
-      supportedModels: ['MiniMax-M3'],
+      supportedModels: [{ model: 'MiniMax-M3', matchMode: 'exact' }],
       tags: [],
       healthCheckModel: 'MiniMax-M3',
       healthCheckEndpointMode: 'video_create',
@@ -147,7 +149,7 @@ describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口�
   }
 
   it('minimax 克隆源：详情档案空 → 供应商身份保住，档案落供应商默认（可保存）', () => {
-    const defaults = defaultAccountForm('minimax', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('minimax', 'api_key', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: 'minimax', providerProtocolProfileId: '' }),
       defaults
@@ -157,7 +159,7 @@ describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口�
   })
 
   it('generic 克隆源（无 preset 字段、vendor 空）：fail-closed 保持 providerCode 空', () => {
-    const defaults = defaultAccountForm('', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('', 'api_key', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: '', providerProtocolProfileId: 'profile_generic_openai_v1' }),
       defaults
@@ -166,7 +168,7 @@ describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口�
   })
 
   it('OpenSpeech 克隆源：档案空 + vendor 身份在 → 落供应商默认档案（volcengine 默认 Ark）', () => {
-    const defaults = defaultAccountForm('volcengine', 'api_key', FALLBACK_PROVIDERS)
+    const defaults = defaultAccountForm('volcengine', 'api_key', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: 'volcengine', providerProtocolProfileId: '' }),
       defaults

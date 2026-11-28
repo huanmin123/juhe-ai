@@ -130,7 +130,7 @@ func (s *Store) ExtendOffer(ctx context.Context, actorID, grantID string, input 
 		return failf("授权不存在")
 	}
 	if grant.Status == StatusPaused {
-		return failCode("state_conflict", "暂停中的授权请先恢复再延长")
+		return failCode("state_conflict", "停用中的授权请先启用再延长")
 	}
 	if grant.Status != StatusActive && grant.Status != StatusExpired {
 		return failCode("state_conflict", "当前状态不允许延长")

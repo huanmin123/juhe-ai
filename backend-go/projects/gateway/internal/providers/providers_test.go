@@ -31,10 +31,10 @@ var schemaStatements = []string{
 	`CREATE SCHEMA IF NOT EXISTS juhe_business`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.system_accounts (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL, description TEXT, role TEXT NOT NULL DEFAULT 'user', status TEXT NOT NULL DEFAULT 'active', password_hash TEXT NOT NULL, must_change_password INTEGER NOT NULL DEFAULT 0, image_generation_enabled INTEGER NOT NULL DEFAULT 0, ai_account_limit INTEGER, expedited_account_limit INTEGER, request_limits_json TEXT, last_login_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.system_sessions (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, created_at TEXT NOT NULL, last_seen_at TEXT NOT NULL)`,
-	`CREATE TABLE IF NOT EXISTS juhe_business.vendors (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, enabled INTEGER NOT NULL DEFAULT 1, default_supported_models_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS juhe_business.vendors (id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.models (
 		id TEXT PRIMARY KEY, vendor_code TEXT, public_model TEXT NOT NULL, upstream_model TEXT NOT NULL,
-		scope TEXT NOT NULL, system_account_id TEXT,
+		scope TEXT NOT NULL,
 		status TEXT NOT NULL DEFAULT 'active', catalog_visible BOOLEAN NOT NULL DEFAULT TRUE,
 		catalog_order INTEGER, release_date TEXT, shutdown_date TEXT,
 		supported_endpoint_modes_json TEXT NOT NULL DEFAULT '[]',
@@ -65,7 +65,7 @@ var schemaStatements = []string{
 		CHECK (jsonb_typeof(supported_tools_by_protocol_json::jsonb) = 'object'),
 		CHECK (jsonb_typeof(input_modalities_json::jsonb) = 'array'),
 		CHECK (jsonb_typeof(output_modalities_json::jsonb) = 'array'))`,
-	`CREATE UNIQUE INDEX IF NOT EXISTS idx_models_identity_unique ON juhe_business.models (COALESCE(vendor_code, ''), scope, COALESCE(system_account_id, ''), upstream_model)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_models_identity_unique ON juhe_business.models (COALESCE(vendor_code, ''), scope, upstream_model)`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.accounts (id TEXT PRIMARY KEY, system_account_id TEXT, name TEXT NOT NULL, deleted_at TEXT)`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (account_id TEXT NOT NULL, model_id TEXT NOT NULL, PRIMARY KEY (account_id, model_id))`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, source_model TEXT NOT NULL, target_model_id TEXT, enabled INTEGER NOT NULL DEFAULT 1)`,
@@ -238,20 +238,19 @@ func ptrInt(value int) *int { return &value }
 func ptrFloat64(value float64) *float64 { return &value }
 
 // seedCatalog 预置 vendors（anthropic 停用、gpt/gemini 启用；hybrid 不在
-// vendors 值域，随设计退役）与 models 单表的 builtin/global/personal 行。协议
-// 列表经包内 ForwardProtocolsToEndpointModes 正向落 supported_endpoint_modes_json
+// vendors 值域，随设计退役）与 models 单表的 builtin/global 行。协议列表经
+// 包内 ForwardProtocolsToEndpointModes 正向落 supported_endpoint_modes_json
 // （与 maintenance 种子投影同源）；旧偏好表/协议档案随表退役，overlay 断言
 // 相应收空形状。
 func (e *testEnv) seedCatalog(t *testing.T) {
 	t.Helper()
 	const now = "2026-01-01T00:00:00.000Z"
-	e.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-anthropic', 'anthropic', 'Anthropic', 'Claude 官方', 0, '[]', ?, ?)`, now, now)
-	e.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-gemini', 'gemini', 'Gemini', NULL, 1, '["gemini-2.5-pro"]', ?, ?)`, now, now)
-	e.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-gpt', 'gpt', 'OpenAI', NULL, 1, '["gpt-4o-mini","gpt-4o"]', ?, ?)`, now, now)
-	user1 := e.requireAccount(t, "user1", "user-pass", "user")
+	e.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('prov-anthropic', 'anthropic', 'Anthropic', 'Claude 官方', 0, ?, ?)`, now, now)
+	e.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('prov-gemini', 'gemini', 'Gemini', NULL, 1, ?, ?)`, now, now)
+	e.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('prov-gpt', 'gpt', 'OpenAI', NULL, 1, ?, ?)`, now, now)
 	// Built-in model catalog rows for gpt + gemini（models 单表 builtin 行）。
 	e.seedBuiltinModel(t, builtinModelSeed{ID: "cat-1", ProviderCode: "gpt", Model: "gpt-4o", Status: "active",
 		CatalogOrder: ptrInt64(2), ReleaseDate: "2024-05-13", Protocols: `["chat_completions"]`,
@@ -278,11 +277,8 @@ func (e *testEnv) seedCatalog(t *testing.T) {
 	e.seedBuiltinModel(t, builtinModelSeed{ID: "cat-8", ProviderCode: "gpt", Model: "gpt-4o-hidden", Status: "active",
 		Protocols: `["chat_completions"]`, InputUsd: ptrFloat64(2.5), CatalogVisible: ptrInt(0)})
 
-	// Custom models: user1 personal, one global competing with the built-in
-	// gpt-4o, one audio-named global row (unsupported-name filter).
-	e.seedCustomModel(t, customModelSeed{ID: "cu-1", ProviderCode: "gpt", Model: "gpt-4o-personal", Scope: "personal",
-		SystemAccountID: &user1, ReleaseDate: "2025-06-01", Protocols: `["chat_completions"]`,
-		ContextWindow: ptrInt64(64000), InputUsd: ptrFloat64(3.0)})
+	// Custom models: one global competing with the built-in gpt-4o, one
+	// audio-named global row (unsupported-name filter).
 	e.seedCustomModel(t, customModelSeed{ID: "cu-2", ProviderCode: "gpt", Model: "gpt-4o", Scope: "global",
 		ReleaseDate: "2024-05-13", Protocols: `["chat_completions","responses"]`, InputUsd: ptrFloat64(6.0)})
 	e.seedCustomModel(t, customModelSeed{ID: "cu-3", ProviderCode: "gpt", Model: "gpt-whisper-box", Scope: "global",
@@ -355,20 +351,19 @@ func (e *testEnv) seedBuiltinModel(t *testing.T, seed builtinModelSeed) {
 }
 
 type customModelSeed struct {
-	ID              string
-	ProviderCode    string
-	Model           string
-	Scope           string
-	SystemAccountID *string
-	Status          string
-	ReleaseDate     string
-	Protocols       string
-	ContextWindow   *int64
-	InputUsd        *float64
+	ID            string
+	ProviderCode  string
+	Model         string
+	Scope         string
+	Status        string
+	ReleaseDate   string
+	Protocols     string
+	ContextWindow *int64
+	InputUsd      *float64
 }
 
-// seedCustomModel 把 custom 行写入 models 单表（global 行 system_account_id
-// NULL、personal 行携带 owner；public_model 与 upstream_model 同值写入）。
+// seedCustomModel 把 custom 行写入 models 单表（scope 只能是 global；
+// public_model 与 upstream_model 同值写入）。
 func (e *testEnv) seedCustomModel(t *testing.T, seed customModelSeed) {
 	t.Helper()
 	const now = "2026-01-01T00:00:00.000Z"
@@ -376,11 +371,11 @@ func (e *testEnv) seedCustomModel(t *testing.T, seed customModelSeed) {
 		seed.Status = "active"
 	}
 	endpointModes := endpointModesJSONForProtocols(t, seed.Protocols)
-	e.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
+	e.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 		release_date, supported_endpoint_modes_json, context_window_tokens, input_usd_per_1m,
 		created_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed', ?, ?)`,
-		seed.ID, seed.ProviderCode, seed.Model, seed.Model, seed.Scope, seed.SystemAccountID, seed.Status,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'seed', ?, ?)`,
+		seed.ID, seed.ProviderCode, seed.Model, seed.Model, seed.Scope, seed.Status,
 		nullable(seed.ReleaseDate), endpointModes, seed.ContextWindow, seed.InputUsd, now, now)
 }
 
@@ -427,8 +422,8 @@ func TestProvidersDeriveVendorCatalogSummaries(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedCatalog(t)
 	const now = "2026-01-01T00:00:00.000Z"
-	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-minimax', 'minimax', 'MiniMax', NULL, 1, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('prov-minimax', 'minimax', 'MiniMax', NULL, 1, ?, ?)`, now, now)
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "cat-mm-1", ProviderCode: "minimax", Model: "MiniMax-Hailuo-2.3",
 		Status: "active", ReleaseDate: "2026-07-31", Protocols: `["video"]`, InputUsd: ptrFloat64(1.0)})
 	env.seedBuiltinModel(t, builtinModelSeed{ID: "cat-mm-2", ProviderCode: "minimax", Model: "speech-2.8-turbo",
@@ -746,7 +741,9 @@ func TestProvidersModelOptions(t *testing.T) {
 		t.Fatalf("user options: %d %v", code, options)
 	}
 	rows := dataArray(t, options)
-	want := []string{"gpt-4o-personal", "gpt-4o-realtime", "gpt-4o-mini", "gpt-4o", "gpt-4o-unpriced", "gpt-whisper-box"}
+	// P5c1：目录读面恒为 builtin ∪ global（无 personal/owner 过滤），普通用户
+	// 与管理员读取同一平台目录；行序按目录排序与 gpt-4o 合并规则固定。
+	want := []string{"gpt-4o-realtime", "gpt-4o-mini", "gpt-4o", "gpt-4o-unpriced", "gpt-whisper-box"}
 	if len(rows) != len(want) {
 		t.Fatalf("options rows: %v", rows)
 	}
@@ -756,17 +753,13 @@ func TestProvidersModelOptions(t *testing.T) {
 			t.Fatalf("option %d: %v (want %s)", index, row, model)
 		}
 	}
-	personal := rows[0].(map[string]any)
-	if personal["defaultReasoningEffort"] != nil {
-		t.Fatalf("personal option default effort: %v", personal)
-	}
-	mini := rows[2].(map[string]any)
+	mini := rows[1].(map[string]any)
 	if mini["defaultReasoningEffort"] != "medium" {
 		t.Fatalf("mini option default effort: %v", mini)
 	}
 
-	// Admin without a filter does not see user1's personal model and the
-	// global custom row wins the gpt-4o merge.
+	// Admin window reads the same platform catalog; the global custom row wins
+	// the gpt-4o merge.
 	env.login(t, "root", "root-pass", "super_admin")
 	code, adminOptions := env.do(t, http.MethodGet, "/__aisys__/api/providers/models/options?providerCode=gpt", "")
 	if code != http.StatusOK {
@@ -898,7 +891,7 @@ func TestProvidersModelsCatalog(t *testing.T) {
 	rows := dataArray(t, models)
 	// gpt-4o-realtime 经 modes 逆映射派生 mode=audio + realtime 协议，沿 M5b
 	// 裁决收录（models 单表无 NULL mode 列）。
-	userWant := []string{"gpt-4o-personal", "gpt-4o-realtime", "gpt-4o-mini", "gpt-4o"}
+	userWant := []string{"gpt-4o-realtime", "gpt-4o-mini", "gpt-4o"}
 	if len(rows) != len(userWant) {
 		t.Fatalf("user model rows: %v", rows)
 	}
@@ -907,18 +900,9 @@ func TestProvidersModelsCatalog(t *testing.T) {
 			t.Fatalf("user model %d: %v (want %s)", index, rows[index], model)
 		}
 	}
-	personal := rows[0].(map[string]any)
-	if personal["scope"] != "personal" || personal["source"] != "custom-personal" || personal["systemAccountId"] != env.requireAccount(t, "user1", "user-pass", "user") {
-		t.Fatalf("personal model row: %v", personal)
-	}
-	if _, exists := personal["catalogVisible"]; exists {
-		t.Fatalf("custom rows carry no catalogVisible: %v", personal)
-	}
-	if personal["defaultReasoningEffort"] != nil {
-		t.Fatalf("personal default effort must be null: %v", personal)
-	}
 
-	// Admin: no personal rows; the global custom gpt-4o wins over built-in.
+	// Admin window reads the same platform catalog; the global custom gpt-4o
+	// wins over built-in.
 	env.login(t, "root", "root-pass", "super_admin")
 	code, adminModels := env.do(t, http.MethodGet, "/__aisys__/api/providers/gpt/models", "")
 	if code != http.StatusOK {
@@ -1054,17 +1038,16 @@ func TestProvidersModelCapabilities(t *testing.T) {
 		t.Fatalf("capability missing tiers: %v", data)
 	}
 
-	// Personal custom capabilities resolve for the owner.
-	code, personal := env.do(t, http.MethodGet, "/__aisys__/api/providers/gpt/models/gpt-4o-personal/capabilities", "")
-	if code != http.StatusOK || dataMap(t, personal)["id"] != "gpt-4o-personal" {
-		t.Fatalf("personal capabilities: %d %v", code, personal)
+	// Global custom capabilities resolve for every authorized reader (no
+	// personal/owner gate on the platform catalog).
+	code, globalCustom := env.do(t, http.MethodGet, "/__aisys__/api/providers/gpt/models/gpt-4o/capabilities", "")
+	if code != http.StatusOK || dataMap(t, globalCustom)["id"] != "gpt-4o" {
+		t.Fatalf("global custom capabilities: %d %v", code, globalCustom)
 	}
-
-	// Admin cannot resolve user1's personal model.
 	env.login(t, "root", "root-pass", "super_admin")
-	code, personalAdmin := env.do(t, http.MethodGet, "/__aisys__/api/providers/gpt/models/gpt-4o-personal/capabilities", "")
-	if code != http.StatusNotFound || personalAdmin["message"] != "模型不存在" {
-		t.Fatalf("admin personal capabilities: %d %v", code, personalAdmin)
+	code, globalCustomAdmin := env.do(t, http.MethodGet, "/__aisys__/api/providers/gpt/models/gpt-4o/capabilities", "")
+	if code != http.StatusOK || dataMap(t, globalCustomAdmin)["id"] != "gpt-4o" {
+		t.Fatalf("admin global custom capabilities: %d %v", code, globalCustomAdmin)
 	}
 
 	// Disabled provider is 404 for everyone (no management bypass).

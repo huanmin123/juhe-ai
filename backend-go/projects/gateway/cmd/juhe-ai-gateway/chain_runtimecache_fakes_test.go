@@ -43,9 +43,6 @@ func (m *w1hReadModels) ListProviderModelCatalog(_ context.Context, input gatewa
 		if input.ProviderCode != "" && item.ProviderCode != input.ProviderCode {
 			continue
 		}
-		if input.SystemAccountID != "" && item.SystemAccountID != nil && *item.SystemAccountID != input.SystemAccountID {
-			continue
-		}
 		out = append(out, item)
 	}
 	return out, nil

@@ -55,3 +55,27 @@ describe('myAuthorizationCenterApi accept/changeGroup 请求形状', () => {
     expect(JSON.parse(String(requests[0].data))).toEqual({ targetGroupId: 'g-7' })
   })
 })
+
+describe('myAuthorizationCenterApi 接收方停用/启用（runtime 级）请求形状', () => {
+  it('pauseSource 指向 source 级端点且无请求体', async () => {
+    await myAuthorizationCenterApi.pauseSource('src-4')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].method).toBe('POST')
+    expect(requests[0].url).toBe('/my-authorization-sources/src-4/pause')
+    expect(requests[0].data).toBeUndefined()
+  })
+
+  it('resumeSource 无 targetGroupId 时请求无 body（分组授权/存量绑定臂）', async () => {
+    await myAuthorizationCenterApi.resumeSource('src-5')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url).toBe('/my-authorization-sources/src-5/resume')
+    expect(requests[0].data).toBeUndefined()
+  })
+
+  it('resumeSource 携带 targetGroupId 请求体（停用已解绑账户授权重绑臂）', async () => {
+    await myAuthorizationCenterApi.resumeSource('src-6', 'g-3')
+    expect(requests).toHaveLength(1)
+    expect(requests[0].url).toBe('/my-authorization-sources/src-6/resume')
+    expect(JSON.parse(String(requests[0].data))).toEqual({ targetGroupId: 'g-3' })
+  })
+})

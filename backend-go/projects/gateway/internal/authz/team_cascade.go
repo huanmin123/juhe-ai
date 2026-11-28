@@ -154,8 +154,8 @@ func (s *Store) ReactivateTeamGrantsTx(ctx context.Context, tx *sql.Tx, teamID, 
 
 // ApplyActiveTeamGrantsToMembersTx turns newly added team members into pending
 // member sources: runtime + pending team source, no instance/binding. A member
-// who previously declined or returned may receive the source again — the
-// membership join is the delivery, claiming stays theirs to decide.
+// who previously declined may receive the source again — the membership join
+// is the delivery, claiming stays theirs to decide.
 func (s *Store) ApplyActiveTeamGrantsToMembersTx(ctx context.Context, tx *sql.Tx, teamID string, memberAccountIDs []string, actor, now string) error {
 	if len(memberAccountIDs) == 0 {
 		return nil

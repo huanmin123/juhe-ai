@@ -97,8 +97,8 @@ func seedMediaQwenASRAccount(t *testing.T, fixture *chainFixture, id, baseURL, a
 		VALUES ('group_qwen_asr', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_qwen_paraformer', 'qwen', 'paraformer-v2', 'paraformer-v2', 'global', 'active', '["audio_job_create","audio_job_get","audio_job_content","audio_job_cancel"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'paraformer-v2', 'mdl_qwen_paraformer', '2026-10-04T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_qwen_paraformer', 'paraformer-v2', 'exact', '2026-10-04T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行。
 	chainSeedAccountConnection(t, fixture.db, id, baseURL, "audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
@@ -412,8 +412,8 @@ func seedMediaGlmSpeechAccount(t *testing.T, fixture *chainFixture, id, baseURL,
 		VALUES ('group_glm_speech', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_glm_cogtts', 'glm', 'cogtts', 'cogtts', 'global', 'active', '["audio_speech"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'cogtts', 'mdl_glm_cogtts', '2026-10-04T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_glm_cogtts', 'cogtts', 'exact', '2026-10-04T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行。
 	chainSeedAccountConnection(t, fixture.db, id, baseURL, "audio_speech")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
@@ -532,8 +532,8 @@ func seedMediaVolcengineSpeechAccount(t *testing.T, fixture *chainFixture, id, b
 		VALUES ('group_volcengine_speech', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_volc_doubao_tts', 'volcengine', 'doubao-tts', 'doubao-tts', 'global', 'active', '["audio_speech"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'doubao-tts', 'mdl_volc_doubao_tts', '2026-10-04T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_volc_doubao_tts', 'doubao-tts', 'exact', '2026-10-04T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行。
 	chainSeedAccountConnection(t, fixture.db, id, baseURL, "audio_speech")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
@@ -685,8 +685,8 @@ func seedMediaOpenAISpeechAccount(t *testing.T, fixture *chainFixture, id, baseU
 		VALUES ('group_openai_speech', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_openai_tts1', 'openai', 'tts-1', 'tts-1', 'global', 'active', '["audio_speech"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'tts-1', 'mdl_openai_tts1', '2026-10-04T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_openai_tts1', 'tts-1', 'exact', '2026-10-04T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行。
 	chainSeedAccountConnection(t, fixture.db, id, baseURL, "audio_speech")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
@@ -890,19 +890,36 @@ func TestChainDriverVolcengineSpeechMissingVoiceValidationError(t *testing.T) {
 	}
 }
 
-// TestChainMediaVolcengineSpeechAliasModelCrossName 是「派发匹配等价」候选
-// 窗口层的跨名回归钉（契约 §9.2，2026-10-17 实测回填批评审应修-3）：账户
-// supportedModels 只声明占位名 doubao-tts（seedMediaVolcengineSpeechAccount
-// 的播种形态），客户端用官方现役名 seed-audio-1.0 请求——候选窗口 SQL 的
-// direct 谓词按等价组展开 IN 后账户必须命中并完整走通出站（mock 收到
-// /api/v3/tts/create + 报文 model 归一为现役名）。若候选窗口 SQL 的 IN 展开
-// 退化为精确匹配，本用例 503 endpoint_mode_unsupported。
+// TestChainMediaVolcengineSpeechAliasModelCrossName 是跨名映射回归钉（契约
+// §9.2；计划 P3 后派发匹配等价组已退役，跨名语义改由支持项 + 显式映射表达
+// ——自定义模型与模型映射设计 §6.2/§6.3）：账户支持项声明现役名
+// seed-audio-1.0，显式映射把占位名 doubao-tts（同族 tts→tts）指到该支持项；
+// 客户端用占位名请求——候选窗口映射臂命中后账户入选，出站报文 model 按
+// §6.3 写映射后的具体出站名 seed-audio-1.0（mock 收到 /api/v3/tts/create +
+// 现役名）。
 func TestChainMediaVolcengineSpeechAliasModelCrossName(t *testing.T) {
 	fixture := newChainFixture(t)
 	mock := platformmock.New()
 	defer mock.Close()
 	t.Setenv(chainVolcengineSpeechUpstreamEnv, mock.URL)
-	apiKey := seedMediaVolcengineSpeechAccount(t, fixture, "acc_volcengine_speech_alias", mock.URL, "ark-key-a", true)
+	const accountID = "acc_volcengine_speech_alias"
+	apiKey := seedMediaVolcengineSpeechAccount(t, fixture, accountID, mock.URL, "ark-key-a", true)
+	// §6.2/§6.3 显式声明：现役名支持项 + 占位名→现役名 同族映射（target 经
+	// target_supported_model_id 复合引用锁定在本账户支持项集合内）。
+	crossNameSeeds := []struct {
+		query string
+		args  []any
+	}{
+		{`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+			VALUES (?, 'asm_seed_audio', 'seed-audio-1.0', 'exact', '2026-10-04T00:00:00.000Z')`, []any{accountID}},
+		{`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+			VALUES ('entmap_volc_alias', ?, 'doubao-tts', 'exact', 'tts', ?, 'asm_seed_audio', 'tts', 1, '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z')`, []any{accountID, "conn_" + accountID}},
+	}
+	for _, s := range crossNameSeeds {
+		if _, err := fixture.db.Exec(fixtureBind(s.query), s.args...); err != nil {
+			t.Fatalf("seed cross-name declaration: %v: %v", s.query, err)
+		}
+	}
 
 	spoolDir := filepath.Join(t.TempDir(), "spool")
 	chain := composeMediaVideoChain(t, fixture, spoolDir)
@@ -910,14 +927,14 @@ func TestChainMediaVolcengineSpeechAliasModelCrossName(t *testing.T) {
 	defer server.Close()
 
 	response, payload := mediaVideoClientDo(t, server.URL, http.MethodPost, "/v1/audio/speech", apiKey,
-		`{"model":"seed-audio-1.0","input":"你好火山","voice":"BV700_streaming","response_format":"mp3"}`,
+		`{"model":"doubao-tts","input":"你好火山","voice":"BV700_streaming","response_format":"mp3"}`,
 		map[string]string{"X-Mock-Scenario": string(platformmock.ScenarioMediaVolcengineTTSOK)})
 	if response.StatusCode != http.StatusOK {
-		t.Fatalf("跨名请求 status=%d body=%s（候选窗口等价展开失效）", response.StatusCode, payload)
+		t.Fatalf("占位名映射请求 status=%d body=%s（显式映射未命中）", response.StatusCode, payload)
 	}
 	requests := mock.Requests()
 	if len(requests) == 0 {
-		t.Fatal("mock 未收到出站请求（跨名候选未命中账户）")
+		t.Fatal("mock 未收到出站请求（映射候选未命中账户）")
 	}
 	found := false
 	for _, request := range requests {
@@ -928,7 +945,7 @@ func TestChainMediaVolcengineSpeechAliasModelCrossName(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("出站未命中 /api/v3/tts/create + 现役名透传: %+v", requests)
+		t.Fatalf("出站未命中 /api/v3/tts/create + 映射后现役名: %+v", requests)
 	}
 	_ = apiKey
 }
@@ -964,8 +981,8 @@ func seedMediaVolcengineASRAccount(t *testing.T, fixture *chainFixture, id, apiK
 		VALUES ('group_volc_asr', ?, ?, 1, '2026-10-17T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_volc_seedasr', 'volcengine', 'volc.seedasr.auc', 'volc.seedasr.auc', 'global', 'active', '["audio_job_create","audio_job_get","audio_job_content","audio_job_cancel"]', '2026-10-17T00:00:00.000Z', '2026-10-17T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'volc.seedasr.auc', 'mdl_volc_seedasr', '2026-10-17T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_volc_seedasr', 'volc.seedasr.auc', 'exact', '2026-10-17T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行（volc ASR base_url
 	// 在凭据中固定为 ark 域名）。
 	chainSeedAccountConnection(t, fixture.db, id, "https://ark.cn-beijing.volces.com", "audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel")
@@ -1186,8 +1203,8 @@ func TestChainMediaVolcengineASRMissingCredentials(t *testing.T) {
 		VALUES ('group_volc_asr_nc', ?, 'acc_volc_asr_nc', 1, '2026-10-17T00:00:00.000Z')`, fixture.systemAccount)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_volc_seedasr', 'volcengine', 'volc.seedasr.auc', 'volc.seedasr.auc', 'global', 'active', '["audio_job_create","audio_job_get","audio_job_content","audio_job_cancel"]', '2026-10-17T00:00:00.000Z', '2026-10-17T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES ('acc_volc_asr_nc', 'volc.seedasr.auc', 'mdl_volc_seedasr', '2026-10-17T00:00:00.000Z')`)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES ('acc_volc_asr_nc', 'mdl_volc_seedasr', 'volc.seedasr.auc', 'exact', '2026-10-17T00:00:00.000Z')`)
 	// B4 第一批单连接事实源：nc 账户也需要 enabled 连接行才能水合（缺的是
 	// speech_token 凭据，不是连接面）。
 	chainSeedAccountConnection(t, fixture.db, "acc_volc_asr_nc", "https://ark.cn-beijing.volces.com", "audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel")
@@ -1234,8 +1251,8 @@ func TestChainMediaVolcengineSpeechStreamFullChain(t *testing.T) {
 		VALUES ('mdl_volc_seedtts2', 'volcengine', 'seed-tts-2.0', 'seed-tts-2.0', 'global', 'active', '["audio_speech"]', '2026-10-18T00:00:00.000Z', '2026-10-18T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`); err != nil {
 		t.Fatalf("seed seed-tts-2.0 models row: %v", err)
 	}
-	if _, err := fixture.db.Exec(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES ('acc_volcengine_speech_stream', 'seed-tts-2.0', 'mdl_volc_seedtts2', '2026-10-18T00:00:00.000Z')`); err != nil {
+	if _, err := fixture.db.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES ('acc_volcengine_speech_stream', 'mdl_volc_seedtts2', 'seed-tts-2.0', 'exact', '2026-10-18T00:00:00.000Z')`); err != nil {
 		t.Fatalf("seed stream model: %v", err)
 	}
 	// 目录行（fixture DB 列集无媒体四维——字符价由 go:embed 静态层补齐，

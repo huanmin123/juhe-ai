@@ -82,6 +82,27 @@ const systemTeamsPGFixtureSchema = `
       name text NOT NULL,
       system_account_id text NOT NULL
     );
+	-- revision 33 路由摘除联动（§3.2）：组 runtime 翻转（解散强制回收等）会
+	-- 在同事务摘 route_strategy_groups 绑定，夹具须提供最小两表。
+	CREATE TABLE IF NOT EXISTS juhe_business.route_strategies (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL,
+      name text NOT NULL,
+      status text NOT NULL DEFAULT 'active',
+      created_at text NOT NULL,
+      updated_at text NOT NULL
+    );
+	CREATE TABLE IF NOT EXISTS juhe_business.route_strategy_groups (
+      id text PRIMARY KEY,
+      route_strategy_id text NOT NULL,
+      system_account_id text NOT NULL,
+      group_id text NOT NULL,
+      priority integer NOT NULL DEFAULT 1,
+      weight integer NOT NULL DEFAULT 1,
+      status text NOT NULL DEFAULT 'active',
+      created_at text NOT NULL,
+      updated_at text NOT NULL
+    );
 	CREATE TABLE IF NOT EXISTS juhe_business.resource_authorizations (
       id text PRIMARY KEY,
       resource_type text NOT NULL,
@@ -94,6 +115,7 @@ const systemTeamsPGFixtureSchema = `
       effective_source_team_id text,
       activated_at text,
       last_source_changed_at text,
+      grantee_paused_at text,
       remark text,
       expires_at text,
       created_by text NOT NULL,
@@ -121,8 +143,6 @@ const systemTeamsPGFixtureSchema = `
       accepted_by text,
       declined_at text,
       declined_by text,
-      returned_at text,
-      returned_by text,
       expiry_cycle integer DEFAULT 0,
       updated_at text NOT NULL
     );

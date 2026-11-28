@@ -244,7 +244,10 @@ func TestChainUsageModelResolver(t *testing.T) {
 				ProtocolCode:    gatewayopenai.ProtocolCode,
 				ProtocolVersion: gatewayopenai.ProtocolVersion,
 			},
-			ModelMappings: mappings,
+			// 新契约要求账户至少一个 exact 支持项作为解析锚点；映射目标必须是
+			// 本账户支持项（复合外键）。
+			SupportedModels: []string{"gpt-4.1-mini"},
+			ModelMappings:   mappings,
 		}
 	}
 	cases := []struct {
@@ -255,6 +258,7 @@ func TestChainUsageModelResolver(t *testing.T) {
 		wantUpstream         string
 		wantApplied          bool
 		wantSource           string
+		wantMatchMode        string
 	}{
 		{
 			name:                 "命中映射解析为上游模型",
@@ -264,6 +268,7 @@ func TestChainUsageModelResolver(t *testing.T) {
 			wantUpstream:         "gpt-4.1-mini",
 			wantApplied:          true,
 			wantSource:           "account",
+			wantMatchMode:        "exact",
 		},
 		{
 			name:                 "命中映射携带 runtimeSource",
@@ -273,6 +278,25 @@ func TestChainUsageModelResolver(t *testing.T) {
 			wantUpstream:         "gpt-4.1-mini",
 			wantApplied:          true,
 			wantSource:           "route-rule",
+			wantMatchMode:        "exact",
+		},
+		{
+			name: "prefix 映射源 → exact 目标记录源模式 prefix",
+			account: accountWith([]gatewayopenai.AccountModelMapping{{
+				SourceModel:            "gpt-5-*",
+				SourceMatchMode:        "prefix",
+				SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,
+				UpstreamModel:          "gpt-4.1-mini",
+				UpstreamMatchMode:      "exact",
+				UpstreamEndpointFamily: gatewayopenai.FamilyChatCompletions,
+				Enabled:                &enabled,
+			}}),
+			requestedModel:       "gpt-5-mini",
+			sourceEndpointFamily: gatewayopenai.FamilyChatCompletions,
+			wantUpstream:         "gpt-4.1-mini",
+			wantApplied:          true,
+			wantSource:           "account",
+			wantMatchMode:        "prefix",
 		},
 		{
 			name:                 "无映射回退请求模型",
@@ -282,6 +306,34 @@ func TestChainUsageModelResolver(t *testing.T) {
 			wantUpstream:         "gpt-5",
 			wantApplied:          false,
 			wantSource:           "",
+			wantMatchMode:        "",
+		},
+		{
+			name: "exact 支持项直连记录 exact 模式",
+			account: gatewayusage.UsageModelAccount{
+				ProviderCode:    "gpt",
+				SupportedModels: []string{"gpt-5"},
+			},
+			requestedModel:       "gpt-5",
+			sourceEndpointFamily: gatewayopenai.FamilyChatCompletions,
+			wantUpstream:         "gpt-5",
+			wantApplied:          false,
+			wantSource:           "",
+			wantMatchMode:        "exact",
+		},
+		{
+			name: "prefix 支持项直连记录 prefix 模式",
+			account: gatewayusage.UsageModelAccount{
+				ProviderCode:      "gpt",
+				SupportedModels:   []string{"anchor-model"},
+				SupportedPatterns: []string{"gpt-5-*"},
+			},
+			requestedModel:       "gpt-5-mini",
+			sourceEndpointFamily: gatewayopenai.FamilyChatCompletions,
+			wantUpstream:         "gpt-5-mini",
+			wantApplied:          false,
+			wantSource:           "",
+			wantMatchMode:        "prefix",
 		},
 		{
 			name:                 "映射禁用回退请求模型",
@@ -291,6 +343,7 @@ func TestChainUsageModelResolver(t *testing.T) {
 			wantUpstream:         "gpt-5",
 			wantApplied:          false,
 			wantSource:           "",
+			wantMatchMode:        "",
 		},
 		{
 			name:                 "源模型未命中回退请求模型",
@@ -300,6 +353,7 @@ func TestChainUsageModelResolver(t *testing.T) {
 			wantUpstream:         "gpt-5-mini",
 			wantApplied:          false,
 			wantSource:           "",
+			wantMatchMode:        "",
 		},
 		{
 			name:                 "family 不在映射范围回退请求模型",
@@ -309,6 +363,7 @@ func TestChainUsageModelResolver(t *testing.T) {
 			wantUpstream:         "gpt-5",
 			wantApplied:          false,
 			wantSource:           "",
+			wantMatchMode:        "",
 		},
 	}
 	for _, tc := range cases {
@@ -322,6 +377,9 @@ func TestChainUsageModelResolver(t *testing.T) {
 			}
 			if got.ModelMappingSource != tc.wantSource {
 				t.Fatalf("modelMappingSource 不符：期望 %q，实际 %q", tc.wantSource, got.ModelMappingSource)
+			}
+			if got.ModelMatchMode != tc.wantMatchMode {
+				t.Fatalf("modelMatchMode 不符：期望 %q，实际 %q", tc.wantMatchMode, got.ModelMatchMode)
 			}
 			if got.SourceEndpointFamily != tc.sourceEndpointFamily {
 				t.Fatalf("sourceEndpointFamily 不符：期望 %q，实际 %q", tc.sourceEndpointFamily, got.SourceEndpointFamily)
@@ -349,6 +407,9 @@ func TestUsageModelAccountOfCarriesMappings(t *testing.T) {
 		ProviderProtocolProfileID: "openai-default",
 		ProtocolCode:              gatewayopenai.ProtocolCode,
 		ProtocolVersion:           gatewayopenai.ProtocolVersion,
+		// §6.4 解析以支持项为锚点：映射右目标必须是本账户的 exact 支持项，
+		// 否则整条映射不命中（P3 起不再保留「空支持项接受一切」兜底）。
+		SupportedModels: []string{"gpt-4.1-mini"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "gpt-5",
 			SourceEndpointFamily:   gatewayopenai.FamilyChatCompletions,

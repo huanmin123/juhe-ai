@@ -438,7 +438,7 @@ func TestPatchConnectionsOnlyModeSyncMappingFailureRollsBack(t *testing.T) {
 		t.Fatalf("建立 responses-only 连接应 200：%d %v", code, payload)
 	}
 	code, payload = w2PatchBody(t, env, id,
-		`"supportedModels":["gpt-4o-mini","gpt-4o"],
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
 		"modelMappings":[{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"responses","upstreamModel":"gpt-4o","upstreamEndpointFamily":"responses"}]`)
 	if code != http.StatusOK {
 		t.Fatalf("建立 responses 映射应 200：%d %v", code, payload)

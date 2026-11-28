@@ -9,7 +9,6 @@ type MyRouteStrategyGroupOptionParams = Omit<RouteStrategyGroupOptionParams, 'sy
 type GroupPatchPayload = Record<string, unknown> & { expectedUpdatedAt: string }
 
 export interface GroupModelOption {
-  id: string
   name: string
 }
 
@@ -46,6 +45,5 @@ export const myGroupsApi = {
   update: (id: string, payload: GroupPatchPayload) => unwrap<GroupMutationResult>(http.patch(`/my-groups/${id}`, payload)),
   superMembers: (id: string) => unwrap<SuperGroupMembersSummary>(http.get(`/my-groups/${id}/super-members`)),
   updateSuperMembers: (id: string, payload: { expectedRevision: string; members: SuperGroupMemberInput[] }) => unwrap<SuperGroupMembersSummary>(http.patch(`/my-groups/${id}/super-members`, payload)),
-  returnAuthorization: (id: string) => http.post(`/my-groups/${id}/return-authorization`, {}),
   delete: (id: string) => http.delete(`/my-groups/${id}`)
 }

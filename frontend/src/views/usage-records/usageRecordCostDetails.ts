@@ -1,5 +1,5 @@
 import type { UsageRecordSummary } from '@/types/domain'
-import { formatCost, formatTokens, formatUnitPrice } from './usageRecordFormatters'
+import { formatCost, formatTokens, formatUnitPrice, pricingStatusText } from './usageRecordFormatters'
 
 export type UsageRecordCostProviderFamily = 'openai' | 'anthropic' | 'gemini' | 'deepseek' | 'glm' | 'generic'
 
@@ -15,12 +15,31 @@ export function usageRecordCostDetailTitle(record: UsageRecordSummary): string {
 }
 
 export function usageRecordHasCostDetails(record: UsageRecordSummary): boolean {
-  return usageRecordCostMetadataRows(record).length > 0
+  return isNonEmptyText(record.pricingStatus)
+    || isNonEmptyText(record.pricingStatusReason)
+    || usageRecordCostPricingFactRows(record).length > 0
     || usageRecordCostAmountRows(record).length > 0
     || usageRecordCostPriceRows(record).length > 0
 }
 
 export function usageRecordCostMetadataRows(record: UsageRecordSummary): UsageRecordCostDetailRow[] {
+  const rows = usageRecordCostPricingFactRows(record)
+  rows.push({
+    key: 'pricingStatus',
+    label: '计价状态',
+    value: pricingStatusText(record.pricingStatus)
+  })
+  if (isNonEmptyText(record.pricingStatusReason)) {
+    rows.push({
+      key: 'pricingStatusReason',
+      label: '状态原因',
+      value: record.pricingStatusReason
+    })
+  }
+  return rows
+}
+
+function usageRecordCostPricingFactRows(record: UsageRecordSummary): UsageRecordCostDetailRow[] {
   const rows: UsageRecordCostDetailRow[] = []
   if (record.pricingModel) {
     rows.push({ key: 'pricingModel', label: '计价模型', value: record.pricingModel })
@@ -239,6 +258,10 @@ function positiveNumber(value: unknown): number {
 
 function isFiniteNumber(value: unknown): boolean {
   return numberValue(value) !== undefined
+}
+
+function isNonEmptyText(value?: string | null): value is string {
+  return typeof value === 'string' && value.trim() !== ''
 }
 
 function numberValue(value: unknown): number | undefined {

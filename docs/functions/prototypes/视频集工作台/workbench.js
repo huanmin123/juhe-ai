@@ -397,7 +397,7 @@
   function renderSelectedAssets() {
     dom.selectedAssets.innerHTML = state.selectedAssets.map(asset => {
       const thumb = asset.type === 'image' && asset.url ? `<img src="${escapeAttr(asset.url)}" alt="">` : asset.type === 'image' ? '<span>图</span>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V6l10-2v12"/><circle cx="6" cy="18" r="2.5"/><circle cx="16" cy="16" r="2.5"/></svg>'
-      const roleOptions = asset.type === 'audio' ? [['audio', '声音参考'], ['edit', '仅供剪辑']] : [['first', '用作首帧'], ['reference', '外观参考'], ['edit', '仅供剪辑']]
+      const roleOptions = asset.type === 'audio' ? [['audio', '声音参考']] : [['first', '用作首帧'], ['reference', '外观参考']]
       return `<div class="selected-asset ${asset.missing ? 'is-missing' : ''}"><span class="asset-preview">${thumb}</span><span class="asset-meta"><strong title="${escapeAttr(asset.name)}">${escapeHtml(asset.name)}</strong><small>${asset.missing ? '本地文件未恢复，请重新上传' : asset.type === 'audio' ? '音频' : '图片'}</small></span><select class="asset-role" aria-label="${escapeAttr(asset.name)} 的用途" data-asset-role="${escapeAttr(asset.id)}" ${asset.missing ? 'disabled' : ''}>${roleOptions.map(([value, label]) => `<option value="${value}" ${asset.role === value ? 'selected' : ''}>${label}</option>`).join('')}</select><button class="remove-asset" type="button" aria-label="移除 ${escapeAttr(asset.name)}" data-action="remove-selected-asset" data-asset-id="${escapeAttr(asset.id)}">×</button></div>`
     }).join('')
     dom.selectedAssets.querySelectorAll('[data-asset-role]').forEach(select => select.addEventListener('change', () => {
@@ -519,7 +519,6 @@
       else if (!asset) reason = '素材已移出本镜'
       else if (asset.missing || !asset.url) reason = '本地素材文件未恢复，请重新上传'
       else if (asset.type === 'image' && asset.role === 'first') reason = '首帧是结构输入，不能作为提示词引用'
-      else if (asset.role === 'edit') reason = '素材用途已改为仅供剪辑'
       else if (asset.type === 'image' && asset.role !== 'reference') reason = '图片用途不是外观参考'
       else if (asset.type === 'audio') reason = '声音参考不支持提示词指名'
       else if (asset.type === 'image' && !model.maxReferenceImages) reason = `${model.label} 不接收参考图片`
@@ -651,7 +650,6 @@
     const issues = getPromptReferenceIssues()
     const modelInputs = state.selectedAssets.filter(asset => asset.role === 'reference' || asset.role === 'audio')
     const firstFrame = state.selectedAssets.find(asset => asset.type === 'image' && asset.role === 'first')
-    const offlineAudioCount = state.selectedAssets.filter(asset => asset.type === 'audio' && asset.role === 'edit').length
     const inputRows = []
     if (firstFrame) inputRows.push(`<li><span>首帧</span>${escapeHtml(firstFrame.name)} <small>结构输入</small></li>`)
     const imageInputs = modelInputs.filter(asset => asset.type === 'image')
@@ -659,8 +657,8 @@
     imageInputs.forEach((asset, index) => inputRows.push(`<li><span>参考图 ${index + 1}</span>${escapeHtml(asset.name)}</li>`))
     audioInputs.forEach((asset, index) => inputRows.push(`<li><span>声音参考 ${index + 1}</span>${escapeHtml(asset.name)}</li>`))
     const mentionText = references.length ? references.map(reference => `${escapeHtml(reference.displayToken)} → ${escapeHtml(state.selectedAssets.find(asset => asset.id === reference.assetId)?.name || '素材不可用')}`).join('；') : '暂无提示词素材引用'
-    dom.promptReferenceSummary.hidden = inputRows.length === 0 && references.length === 0 && offlineAudioCount === 0
-    dom.promptReferenceSummary.innerHTML = `<strong>本次输入核对 · ${escapeHtml(models[state.modelId].label)}</strong><div class="reference-binding-line">提示词引用：${mentionText}</div>${inputRows.length ? `<ol>${inputRows.join('')}</ol>` : '<div class="reference-empty-line">当前没有送模素材</div>'}<small>重复点名同一素材不会重复上传；未点名但用途为参考的素材仍会发送。${offlineAudioCount ? ` 另有 ${offlineAudioCount} 段音频仅供剪辑。` : ''} 本原型不校验完整请求体大小或真实型号能力。</small>`
+    dom.promptReferenceSummary.hidden = inputRows.length === 0 && references.length === 0
+    dom.promptReferenceSummary.innerHTML = `<strong>本次输入核对 · ${escapeHtml(models[state.modelId].label)}</strong><div class="reference-binding-line">提示词引用：${mentionText}</div>${inputRows.length ? `<ol>${inputRows.join('')}</ol>` : '<div class="reference-empty-line">当前没有送模素材</div>'}<small>重复点名同一素材不会重复上传；提示词是参考引用的唯一来源，未插入引用的素材不会发送。本原型不校验完整请求体大小或真实型号能力。</small>`
     dom.promptReferenceConflicts.hidden = issues.length === 0
     dom.promptReferenceConflicts.innerHTML = issues.map(issue => `<div class="reference-issue"><span><strong>${escapeHtml(issue.reference.displayToken || '未命名引用')}</strong><small>${escapeHtml(issue.reason)}</small></span><span class="reference-issue-actions"><button type="button" data-action="rebind-prompt-reference" data-reference-index="${issue.index}">重新绑定</button><button type="button" data-action="keep-reference-as-text" data-reference-index="${issue.index}">保留为文字</button><button type="button" data-action="remove-prompt-reference" data-reference-index="${issue.index}">删除引用</button></span></div>`).join('')
   }
@@ -704,22 +702,21 @@
     ]
     return {
       modelInputs,
-      firstFrameSource: firstFrame ? { type: 'asset', assetId: firstFrame.id, name: firstFrame.name, source: firstFrame.source, url: firstFrame.source === 'upload' ? undefined : firstFrame.url } : null,
-      offlineAudioAssetIds: selected.filter(asset => asset.type === 'audio' && asset.role === 'edit').map(asset => asset.id)
+      firstFrameSource: firstFrame ? { type: 'asset', assetId: firstFrame.id, name: firstFrame.name, source: firstFrame.source, url: firstFrame.source === 'upload' ? undefined : firstFrame.url } : null
     }
   }
 
   function collectAssetConflicts() {
     const model = models[state.modelId]
     const conflicts = []
-    const images = state.selectedAssets.filter(asset => asset.type === 'image' && asset.role !== 'edit')
+    const images = state.selectedAssets.filter(asset => asset.type === 'image')
     const firstFrames = images.filter(asset => asset.role === 'first')
     const references = images.filter(asset => asset.role === 'reference')
     const audios = state.selectedAssets.filter(asset => asset.type === 'audio' && asset.role === 'audio')
-    const missing = state.selectedAssets.filter(asset => asset.missing && asset.role !== 'edit')
-    if (missing.length) conflicts.push(`${missing.map(asset => asset.name).join('、')} 本地文件未恢复，请重新上传或改为仅供剪辑`)
+    const missing = state.selectedAssets.filter(asset => asset.missing)
+    if (missing.length) conflicts.push(`${missing.map(asset => asset.name).join('、')} 本地文件未恢复，请重新上传`)
     if (state.modelId === 'wan27') {
-      if (images.length || audios.length) conflicts.push('Wan 2.7 T2V 当前演示只接受提示词，已选素材请改为仅供剪辑')
+      if (images.length || audios.length) conflicts.push('Wan 2.7 T2V 当前演示只接受提示词，请移除素材')
       return conflicts
     }
     if (images.length > model.maxReferenceImages) conflicts.push(`参考图片最多 ${model.maxReferenceImages} 张`)
@@ -744,7 +741,7 @@
       if (!state.selectedAssets.some(item => item.id === asset.id)) state.selectedAssets.push({ ...set.assets.find(item => item.id === asset.id) })
     })
     renderLibrary(); renderSelectedAssets(); renderSettings(); saveState()
-    showToast('已加入两张示例图和一段剪辑音轨；原有选择未被替换')
+    showToast('已加入两张示例图和一段参考音频；原有选择未被替换')
   }
 
   function handleFileUpload(event) {
@@ -849,7 +846,7 @@
       dom.setName.textContent = set.name
     }
     const inputSnapshot = snapshotModelInputs()
-    const shot = { prompt: state.prompt, promptParts: syncPromptParts().map(part => ({ ...part })), promptReferences: state.promptReferences.map(reference => ({ ...reference })), modelInputs: inputSnapshot.modelInputs, firstFrameSource: inputSnapshot.firstFrameSource, offlineAudioAssetIds: inputSnapshot.offlineAudioAssetIds, modelId: state.modelId, duration: state.duration, ratio: state.ratio, resolution: state.resolution, audioOutput: state.audioOutput, status: 'pending', variants: [], assets: state.selectedAssets.map(({ id, name, type, role, source, duration, url }) => ({ id, name, type, role, source, duration, url: source === 'upload' ? undefined : url })), lastFrameUrl: models[state.modelId].returnsLastFrame ? SAMPLE_LAST_FRAME : '', returnsLastFrame: models[state.modelId].returnsLastFrame }
+    const shot = { prompt: state.prompt, promptParts: syncPromptParts().map(part => ({ ...part })), promptReferences: state.promptReferences.map(reference => ({ ...reference })), modelInputs: inputSnapshot.modelInputs, firstFrameSource: inputSnapshot.firstFrameSource, modelId: state.modelId, duration: state.duration, ratio: state.ratio, resolution: state.resolution, audioOutput: state.audioOutput, status: 'pending', variants: [], assets: state.selectedAssets.map(({ id, name, type, role, source, duration, url }) => ({ id, name, type, role, source, duration, url: source === 'upload' ? undefined : url })), lastFrameUrl: models[state.modelId].returnsLastFrame ? SAMPLE_LAST_FRAME : '', returnsLastFrame: models[state.modelId].returnsLastFrame }
     const editingShotIndex = state.editingShotIndex
     const redraftTarget = editingShotIndex !== null && editingShotIndex >= 0 && editingShotIndex < set.shots.length ? set.shots[editingShotIndex] : null
     if (editingShotIndex !== null && !redraftTarget) {
@@ -886,13 +883,12 @@
         redraftTarget.promptReferences = nextVersion.promptReferences
         redraftTarget.modelInputs = nextVersion.modelInputs
         redraftTarget.firstFrameSource = nextVersion.firstFrameSource
-        redraftTarget.offlineAudioAssetIds = nextVersion.offlineAudioAssetIds
         redraftTarget.returnsLastFrame = nextVersion.returnsLastFrame
         redraftTarget.lastFrameUrl = nextVersion.lastFrameUrl
         redraftTarget.prompt = shot.prompt
-        redraftTarget.variants = [...(redraftTarget.variants || []), { url: SAMPLE_VIDEO, prompt: shot.prompt, promptParts: shot.promptParts, promptReferences: shot.promptReferences, modelInputs: shot.modelInputs, firstFrameSource: shot.firstFrameSource, offlineAudioAssetIds: shot.offlineAudioAssetIds, modelId: shot.modelId, duration: shot.duration, ratio: shot.ratio, resolution: shot.resolution, audioOutput: shot.audioOutput, assets: shot.assets, returnsLastFrame: shot.returnsLastFrame, lastFrameUrl: shot.lastFrameUrl }]
+        redraftTarget.variants = [...(redraftTarget.variants || []), { url: SAMPLE_VIDEO, prompt: shot.prompt, promptParts: shot.promptParts, promptReferences: shot.promptReferences, modelInputs: shot.modelInputs, firstFrameSource: shot.firstFrameSource, modelId: shot.modelId, duration: shot.duration, ratio: shot.ratio, resolution: shot.resolution, audioOutput: shot.audioOutput, assets: shot.assets, returnsLastFrame: shot.returnsLastFrame, lastFrameUrl: shot.lastFrameUrl }]
       } else {
-        targetShot.variants = [{ url: SAMPLE_VIDEO, prompt: shot.prompt, promptParts: shot.promptParts, promptReferences: shot.promptReferences, modelInputs: shot.modelInputs, firstFrameSource: shot.firstFrameSource, offlineAudioAssetIds: shot.offlineAudioAssetIds, modelId: shot.modelId, duration: shot.duration, ratio: shot.ratio, resolution: shot.resolution, audioOutput: shot.audioOutput, assets: shot.assets, returnsLastFrame: shot.returnsLastFrame, lastFrameUrl: shot.lastFrameUrl }]
+        targetShot.variants = [{ url: SAMPLE_VIDEO, prompt: shot.prompt, promptParts: shot.promptParts, promptReferences: shot.promptReferences, modelInputs: shot.modelInputs, firstFrameSource: shot.firstFrameSource, modelId: shot.modelId, duration: shot.duration, ratio: shot.ratio, resolution: shot.resolution, audioOutput: shot.audioOutput, assets: shot.assets, returnsLastFrame: shot.returnsLastFrame, lastFrameUrl: shot.lastFrameUrl }]
       }
       state.isGenerating = false
       generationTimer = null

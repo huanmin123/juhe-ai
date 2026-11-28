@@ -4,12 +4,16 @@ package accounts
 // 字段保持可写。此函数是 Patch 事务内的唯一判定点（patch.go 在 revision
 // CAS 之后调用），纯函数测试覆盖全部字段分组，不需要数据库。
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+)
 
 func TestAuthorizedInstanceSourceFieldMessage(t *testing.T) {
 	text := "x"
 	boolean := true
-	models := []string{"gpt-6.1-sol"}
+	models := []accountscore.SupportedModelInput{{Model: "gpt-6.1-sol", MatchMode: accountscore.SupportMatchModeExact}}
 	mappings := []ModelMapping{{}}
 
 	sourceCases := []struct {
@@ -19,7 +23,7 @@ func TestAuthorizedInstanceSourceFieldMessage(t *testing.T) {
 		{"credentials", PatchInput{Credentials: Credentials{"api_key": "sk"}, CredentialsPresent: true}},
 		{"credentialsPatch", PatchInput{Credentials: Credentials{"api_key": nil}, CredentialsPresent: true, CredentialsPatch: true}},
 		{"connections", PatchInput{Connections: []ConnectionInput{{}}, ConnectionsPresent: true}},
-		{"supportedModels", PatchInput{SupportedModels: models, SupportedModelsPresent: true}},
+		{"supportedModels", PatchInput{SupportedModelItems: models, SupportedModelsPresent: true}},
 		{"modelMappings", PatchInput{ModelMappings: mappings, ModelMappingsPresent: true}},
 		{"healthCheckModel", PatchInput{HealthCheckModel: &text}},
 		{"healthCheckEndpointMode", PatchInput{HealthCheckEndpointMode: &text}},

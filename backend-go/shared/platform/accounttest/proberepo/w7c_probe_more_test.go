@@ -214,14 +214,10 @@ func TestW7CLoadProbeViewMissingArms(t *testing.T) {
 	}); err != nil || view != nil {
 		t.Fatalf("missing candidate: %v %v", view, err)
 	}
-	// loadSupportedModels skips blank and duplicate upstream names（新形状经
-	// models 外键解析，重名 = 两个 model_id 指向同一 upstream_model）。
-	h.exec(t, `INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, status, created_at)
-	    VALUES ('model-blank', 'gpt', '', '', 'global', 'active', $1)`, nowMillisText())
-	h.exec(t, `INSERT INTO juhe_business.account_supported_models (account_id, model_id, created_at) VALUES ('acc-1', 'model-blank', $1)`, nowMillisText())
-	h.exec(t, `INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, status, created_at)
-	    VALUES ('model-dup', 'gpt', 'gpt-test', 'gpt-test', 'global', 'active', $1)`, nowMillisText())
-	h.exec(t, `INSERT INTO juhe_business.account_supported_models (account_id, model_id, created_at) VALUES ('acc-1', 'model-dup', $1)`, nowMillisText())
+	// loadSupportedModels skips blank and duplicate upstream names（v27 直存
+	// upstream_model：空名行跳过，重名 = 同账户两个 exact 支持项同名）。
+	h.exec(t, `INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-1', 'model-blank', '', 'exact', $1)`, nowMillisText())
+	h.exec(t, `INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-1', 'model-dup', 'gpt-test', 'exact', $1)`, nowMillisText())
 	account, err := h.store.LoadAccountForTest(context.Background(), "acc-1")
 	if err != nil || account == nil {
 		t.Fatalf("account: %v %v", account, err)

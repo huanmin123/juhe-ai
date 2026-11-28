@@ -87,9 +87,8 @@ const (
 	TestTaskFailed   = accountstest.TestTaskFailed
 	TestTaskCanceled = accountstest.TestTaskCanceled
 
-	catalogScopeBuiltIn  = accountstest.CatalogScopeBuiltIn
-	catalogScopeGlobal   = accountstest.CatalogScopeGlobal
-	catalogScopePersonal = accountstest.CatalogScopePersonal
+	catalogScopeBuiltIn = accountstest.CatalogScopeBuiltIn
+	catalogScopeGlobal  = accountstest.CatalogScopeGlobal
 
 	geminiOpenAIChatV1BetaProfile = accountstest.GeminiOpenAIChatV1BetaProfile
 )
@@ -216,12 +215,12 @@ func (s *Store) listBuiltInTestCatalogOptions(ctx context.Context, providerCodes
 	return s.testService().ListBuiltInTestCatalogOptions(ctx, providerCodes, query)
 }
 
-func (s *Store) listCustomTestCatalogOptions(ctx context.Context, providerCodes []string, systemAccountID string, query ManualTestOptionsQuery) ([]testOptionRow, error) {
-	return s.testService().ListCustomTestCatalogOptions(ctx, providerCodes, systemAccountID, query)
+func (s *Store) listCustomTestCatalogOptions(ctx context.Context, providerCodes []string, query ManualTestOptionsQuery) ([]testOptionRow, error) {
+	return s.testService().ListCustomTestCatalogOptions(ctx, providerCodes, query)
 }
 
-func (s *Store) findTestCatalogItem(ctx context.Context, providerCode, systemAccountID, model string) (*testCatalogItem, error) {
-	return s.testService().FindTestCatalogItem(ctx, providerCode, systemAccountID, model)
+func (s *Store) findTestCatalogItem(ctx context.Context, providerCode, model string) (*testCatalogItem, error) {
+	return s.testService().FindTestCatalogItem(ctx, providerCode, model)
 }
 
 // ---- Store 方法转发（test-options 面，test_dispatch_routes.go 消费） ----

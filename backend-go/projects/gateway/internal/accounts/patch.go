@@ -83,18 +83,32 @@ type PatchInput struct {
 	// null patch keys delete fields from the current record, while the legacy
 	// credentials input pre-merges through mergeAccountCredentialsForUpdate
 	// (D-165 pool replacement).
-	CredentialsPatch            bool
-	SupportedModels             []string
-	SupportedModelsPresent      bool
-	HealthCheckModel            *string
-	HealthCheckEndpointMode     *string
-	Tags                        []string
-	TagsPresent                 bool
-	AccountExpiresAt            *string
-	AccountExpiresAtPresent     bool
-	AvailabilitySchedule        any
-	AvailabilitySchedulePresent bool
-	ClearFailureState           bool
+	CredentialsPatch bool
+	// SupportedModelItems 是管理 API 的支持项对象载荷（自定义模型与模型映射
+	// 设计 §11.2，{model, matchMode}）。SupportedModelsPresent 表示显式提交
+	// （整组替换语义）；对象数组是唯一载荷形态。
+	SupportedModelItems    []accountscore.SupportedModelInput
+	SupportedModelsPresent bool
+	HealthCheckModel       *string
+	// HealthCheckRederiveOnShrink 与 HealthCheckRegistryDefaultModels 是公开 API
+	// （aipublic）更新面的检查模型重派生语义载体（自定义模型与模型映射设计
+	// §11.5）：aipublic 更新省略 healthCheckModel 且当前检查模型不在最终 exact
+	// 集合内时，不做「模型测试账户拒绝」，而是在同一事务内按
+	// HealthCheckRegistryDefaultModels（registry connector × domain 默认 exact
+	// 具体名，由调用方按 vendor + capabilityDomain 取）与最终集合的交集、再退
+	// 首个 exact 项重新派生；最终无 exact 项仍 400。管理面 PATCH 不设置这两个
+	// 字段，保持 §11.6 收缩语义（连接测试账户首个 exact 重派生、模型测试账户
+	// 拒绝）不变。
+	HealthCheckRederiveOnShrink      bool
+	HealthCheckRegistryDefaultModels []string
+	HealthCheckEndpointMode          *string
+	Tags                             []string
+	TagsPresent                      bool
+	AccountExpiresAt                 *string
+	AccountExpiresAtPresent          bool
+	AvailabilitySchedule             any
+	AvailabilitySchedulePresent      bool
+	ClearFailureState                bool
 	// ModelMappings mirrors input.modelMappings (accountUpdateSchema).
 	ModelMappings        []ModelMapping
 	ModelMappingsPresent bool
@@ -313,8 +327,12 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		cooldownRetestGeneration  sql.NullString
 		cooldownRetestLastAt      sql.NullString
 		cooldownRetestLastCode    sql.NullInt64
-		healthCheckModel          string
-		healthCheckEndpointMode   string
+		// healthCheckModelID / healthCheckModel：检查模型支持项引用（id）与其
+		// 名字反解（自定义模型与模型映射设计 §5.4）。id 由 SQL 直接投影；名字
+		// 由支持项 JOIN 反解（NULL 引用 → 空串）。
+		healthCheckModelID      sql.NullString
+		healthCheckModel        string
+		healthCheckEndpointMode string
 		// healthCheckConnectionID / currentHealthCheckPreset（B1 断点批）：
 		// 行内健康检查连接 id 与其账户内 preset 反解（§8 健康检查三件套的
 		// 连接维度现值）。
@@ -358,7 +376,14 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			accounts.cooldown_until, accounts.cooldown_retest_failure_count,
 			accounts.cooldown_retest_observation_started_at, accounts.cooldown_retest_generation,
 			accounts.cooldown_retest_last_at, accounts.cooldown_retest_last_status_code,
-			accounts.health_check_model, accounts.health_check_endpoint_mode,
+			-- 检查模型是支持项引用（自定义模型与模型映射设计 §5.4）：id 列 +
+			-- 名字反解（支持项 JOIN；NULL 引用反解为空串）。
+			accounts.health_check_supported_model_id,
+			COALESCE((SELECT check_model.upstream_model
+				FROM `+s.table("account_supported_models")+` check_model
+				WHERE check_model.account_id = accounts.id
+					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
+			accounts.health_check_endpoint_mode,
 			-- B1 断点批：健康检查连接 id + 其账户内 preset 反解（§8 三件套的
 			-- 连接维度现值；id 为 NULL 时反解投影为空串）。
 			accounts.health_check_connection_id,
@@ -396,7 +421,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		&row.lastErrorMessage, &row.lastErrorTraceID, &row.cooldownUntil,
 		&row.cooldownRetestCount, &row.cooldownRetestObservation, &row.cooldownRetestGeneration,
 		&row.cooldownRetestLastAt, &row.cooldownRetestLastCode,
-		&row.healthCheckModel, &row.healthCheckEndpointMode,
+		&row.healthCheckModelID, &row.healthCheckModel, &row.healthCheckEndpointMode,
 		&row.healthCheckConnectionID, &row.currentHealthCheckPreset, &row.providerCode,
 		&row.connectionDriverCode,
 		&row.protocolCode, &row.protocolVersion,
@@ -938,87 +963,143 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		return accountscore.UsesConnectionHealthCheck(row.capabilityDomain, credentialEndpointModes(creds)), nil
 	}
 
-	// Health check model: must remain inside the supported model set.
-	if input.HealthCheckModel != nil || input.HealthCheckEndpointMode != nil || input.SupportedModelsPresent {
-		supportedModels := []string{}
-		modelRows, err := tx.QueryContext(ctx, s.bind(`SELECT models.upstream_model FROM `+s.table("account_supported_models")+` account_supported_models
-			INNER JOIN `+s.table("models")+` models ON models.id = account_supported_models.model_id
-			WHERE account_supported_models.account_id = ? ORDER BY models.upstream_model ASC`), row.id)
+	// 支持项 / 检查模型（自定义模型与模型映射设计 §5/§11.6 PATCH 收缩规则）：
+	//   - 显式提交支持项集合 → 整组替换；语法/数量/exact 锚点由
+	//     buildSupportModelSet 校验（目录不是门禁，§3）。
+	//   - 收缩三路：本次显式提交的映射引用被移除项 → 409
+	//     account_support_item_in_use 整单拒绝；未随单提交的遗留映射引用被移除
+	//     项 → 级联删除并在 changedFields 披露（syncAccountSupportedItems 返回
+	//     级联清单）；检查模型引用被删 → 模型测试账户未提交新检查模型则拒绝，
+	//     连接测试账户由后端在最终 exact 支持项中重派生（派生失败整单拒绝）。
+	//   - 新增支持项与未随单提交的遗留映射源同名/通配重叠 → 409
+	//     account_public_model_conflict（§11.6：不静默删除映射）。
+	// patchFinalItems 是本补丁生效后的最终支持项集合（未提交收缩时为库中现
+	// 集合），供映射校验与检查模型成员校验共用；patchCascadedMappings 承载
+	// 级联删除的映射源披露。
+	patchFinalItems := []accountscore.SupportedModelInput{}
+	patchCascadedMappings := []string{}
+	// 消费方前置加载：支持项/检查模型块、既有映射的连接替换重校验（§11.6）
+	// 与映射单独保存共用 patchFinalItems——三者任一出现都要先载入库中现集合
+	//（SupportedModelsPresent 分支随后覆盖为 next；成本一次 SELECT）。
+	if input.HealthCheckModel != nil || input.HealthCheckEndpointMode != nil ||
+		input.SupportedModelsPresent || input.ModelMappingsPresent || input.ConnectionsPresent {
+		currentItems, err := s.currentAccountSupportedItems(ctx, tx, row.id)
 		if err != nil {
 			return nil, err
 		}
-		for modelRows.Next() {
-			var model string
-			if err := modelRows.Scan(&model); err != nil {
-				modelRows.Close()
-				return nil, err
-			}
-			supportedModels = append(supportedModels, model)
-		}
-		modelRows.Close()
-		if err := modelRows.Err(); err != nil {
-			return nil, err
-		}
+		patchFinalItems = currentItems
 		if input.SupportedModelsPresent {
-			next, err := normalizeSupportedModelsInput(anySliceOrNil(input.SupportedModels))
+			next, err := buildSupportModelSet(input.SupportedModelItems)
 			if err != nil {
 				return nil, err
 			}
-			if err := assertSupportedModelsRequired(next); err != nil {
-				return nil, err
-			}
-			// Node normalizedSupportedModelsForPatch
-			// (account-management-patch.repository.ts:1513-1527)：无序集合相等
-			// （unorderedStringListEquals）即视为未变化，直接沿用当前集合，不触发
-			// 目录校验；支持模型发生变化时才校验 models 表身份归属（目录外拒绝）。
-			if !unorderedStringListEqual(supportedModels, next) {
-				if err := s.assertAccountSupportedModelsInProviderCatalog(ctx, tx, next, row.providerCode, row.systemAccountID); err != nil {
-					return nil, err
+			if !supportModelItemsEqual(currentItems, next) {
+				nextNames := map[string]bool{}
+				for _, item := range next {
+					nextNames[item.Model] = true
 				}
-				addChange("supportedModels", supportedModels, next)
-				if err := s.replaceAccountSupportedModels(ctx, tx, row.id, row.providerCode, next, nowISO); err != nil {
-					return nil, err
+				removedNames := map[string]bool{}
+				for _, item := range currentItems {
+					if !nextNames[item.Model] {
+						removedNames[item.Model] = true
+					}
 				}
-				supportedModels = next
-				supportedModelsChanged = true
-				// 连接测试账户（媒体域与仅声明输入型形态的 chat 账户）的检查模型
-				// 只是记录值，前端不暴露该字段（测试方式分层，2026-11-21）。支持
-				// 模型变更导致旧记录值出集时，按首个新支持模型重新派生，避免用户
-				// 因隐藏字段触发保存失败；模型测试账户仍由下方成员校验拒绝。
-				if input.HealthCheckModel == nil && len(next) > 0 {
-					currentHealthModel := strings.TrimSpace(row.healthCheckModel)
-					found := false
-					for _, model := range next {
-						if model == currentHealthModel {
-							found = true
-							break
+				// 收缩路一：本次显式提交的映射引用被移除项 → 409 整单拒绝。
+				if input.ModelMappingsPresent {
+					for _, raw := range input.ModelMappings {
+						mapping := normalizeModelMappingForWrite(raw)
+						if removedNames[mapping.TargetSupportedModel] {
+							return nil, &ValidationError{Code: codeSupportItemInUse, Message: fmt.Sprintf("支持模型 %s 仍被本次提交的模型映射 %s（%s）引用：请保留该支持模型，或先删除/改指该映射", mapping.TargetSupportedModel, mapping.SourceModel, mapping.SourceEndpointFamily)}
 						}
 					}
-					if !found {
+				} else {
+					// 收缩路二 + 遮蔽门：未随单提交的遗留映射，引用被移除项的
+					// 级联删除（sync 内执行），幸存映射源与新增支持项重叠则 409。
+					legacyMappings, err := s.loadAccountModelMappings(ctx, tx, row.id)
+					if err != nil {
+						return nil, err
+					}
+					for _, mapping := range legacyMappings {
+						if removedNames[mapping.TargetSupportedModel] {
+							continue
+						}
+						for _, item := range next {
+							if supportNamesOverlap(mapping.SourceMatchMode, mapping.SourceModel, item.MatchMode, item.Model) {
+								return nil, &ValidationError{Code: codeAccountPublicModelConflict, Message: fmt.Sprintf("新增支持模型 %s 与既有模型映射源 %s 同名或通配重叠，一个名字在一个账户内只能是直连声明或别名之一，请先删除或改指该映射", item.Model, mapping.SourceModel)}
+							}
+						}
+					}
+				}
+				addChange("supportedModels", supportModelSetNames(currentItems), supportModelSetNames(next))
+				removedItems, cascaded, err := s.syncAccountSupportedItems(ctx, tx, row.id, next, nowISO)
+				if err != nil {
+					return nil, err
+				}
+				if len(cascaded) > 0 {
+					patchCascadedMappings = cascaded
+				}
+				_ = removedItems
+				patchFinalItems = next
+				supportedModelsChanged = true
+				// 收缩路三：检查模型引用被删。显式提交新检查模型由下方
+				// HealthCheckModel 臂校验；未提交时——连接测试账户按最终 exact
+				// 支持项重派生并落库（§5.4：后端重派生），模型测试账户拒绝
+				// （检查模型不允许悬空）。
+				if input.HealthCheckModel == nil {
+					removedIDs := map[string]bool{}
+					for _, item := range removedItems {
+						removedIDs[item.id] = true
+					}
+					if row.healthCheckModelID.Valid && removedIDs[row.healthCheckModelID.String] {
 						connectionTest, err := patchAccountUsesConnectionTest()
 						if err != nil {
 							return nil, err
 						}
-						if connectionTest {
-							row.healthCheckModel = strings.TrimSpace(next[0])
-							addChange("healthCheckModel", currentHealthModel, row.healthCheckModel)
-							sets = append(sets, "health_check_model = ?")
-							setArgs = append(setArgs, row.healthCheckModel)
+						if connectionTest || input.HealthCheckRederiveOnShrink {
+							// 连接测试账户按最终 exact 支持项重派生（§11.6，首个 exact，
+							// 管理面语义不变）；公开 API 更新面（HealthCheckRederiveOnShrink，
+							// §11.5）不论测试方式都重派生，且优先取 registry connector ×
+							// domain 默认 exact 具体名与最终集合的交集（调用方按 vendor +
+							// capabilityDomain 传入），再退首个 exact 项。
+							nextModel := firstExactSupportModel(next)
+							if input.HealthCheckRederiveOnShrink {
+								nextModel = pickRegistryDefaultExactModel(input.HealthCheckRegistryDefaultModels, next)
+							}
+							if nextModel == "" {
+								return nil, &ValidationError{Message: "收缩后的最终支持模型集合没有精确（exact）锚点，无法重派生检查模型"}
+							}
+							nextID, err := s.resolveHealthCheckSupportModelID(ctx, tx, row.id, nextModel)
+							if err != nil {
+								return nil, err
+							}
+							addChange("healthCheckModel", strings.TrimSpace(row.healthCheckModel), nextModel)
+							sets = append(sets, "health_check_supported_model_id = ?")
+							setArgs = append(setArgs, nextID)
+							row.healthCheckModelID = sql.NullString{String: nextID, Valid: true}
+							row.healthCheckModel = nextModel
 							healthCheckModelChanged = true
+						} else {
+							return nil, &ValidationError{Message: fmt.Sprintf("检查模型 %s 已从支持模型集合移除：模型测试账户必须显式提交新的 healthCheckModel（检查模型不允许悬空）", strings.TrimSpace(row.healthCheckModel))}
 						}
 					}
 				}
 			}
 		}
 		if input.HealthCheckModel != nil {
-			next, err := normalizedHealthCheckModel(*input.HealthCheckModel, supportedModels)
+			nextModel, err := resolveHealthCheckSupportModelName(*input.HealthCheckModel, patchFinalItems)
 			if err != nil {
 				return nil, err
 			}
-			if next != strings.TrimSpace(row.healthCheckModel) {
-				addChange("healthCheckModel", strings.TrimSpace(row.healthCheckModel), next)
-				sets = append(sets, "health_check_model = ?")
-				setArgs = append(setArgs, next)
+			if !(row.healthCheckModelID.Valid && row.healthCheckModel == nextModel) {
+				nextID, err := s.resolveHealthCheckSupportModelID(ctx, tx, row.id, nextModel)
+				if err != nil {
+					return nil, err
+				}
+				addChange("healthCheckModel", strings.TrimSpace(row.healthCheckModel), nextModel)
+				sets = append(sets, "health_check_supported_model_id = ?")
+				setArgs = append(setArgs, nextID)
+				row.healthCheckModelID = sql.NullString{String: nextID, Valid: true}
+				row.healthCheckModel = nextModel
 				healthCheckModelChanged = true
 			}
 		}
@@ -1049,7 +1130,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		if err := DecryptJSON(s.secret, row.credentialsEncrypted, &patchCredentials); err != nil {
 			return nil, err
 		}
-		patchVendor, patchDriver, err := accountVendorIdentity(row.providerCode)
+		_, patchDriver, err := accountVendorIdentity(row.providerCode)
 		if err != nil {
 			return nil, err
 		}
@@ -1066,18 +1147,21 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		if replacementChanged {
 			connectionsChanged = true
 			addChange("connections", "连接集合", "已更新")
-			// 既有映射对最终连接/mode 集合重校验（§5.3：映射可执行性依赖
-			// connection ∩ model endpoint modes；modelMappings 显式提交时由
-			// 下方映射块的整替换校验覆盖，此处只补「仅连接参与」的臂）。
-			// 五域声明面退役：§5.3 联动校验按域跳过（resolveEntryMappingTargets
-			// 内部分路），仍做双解析身份校验。
+			// 既有映射对最终连接 mode 集合重校验（自定义模型与模型映射设计
+			// §6.2：文本族映射可执行性依赖目标连接启用对应 mode；modelMappings
+			// 显式提交时由下方映射块的整替换校验覆盖，此处只补「仅连接参与」
+			// 的臂）。五域映射不做 mode 门（capability_domain 门在保存时已判）。
 			if !input.ModelMappingsPresent {
 				currentMappings, err := s.loadAccountModelMappings(ctx, tx, row.id)
 				if err != nil {
 					return nil, err
 				}
-				for _, mapping := range currentMappings {
-					if _, _, err := s.resolveEntryMappingTargets(ctx, tx, row.id, patchVendor.String, row.systemAccountID, row.capabilityDomain, mapping); err != nil {
+				if len(currentMappings) > 0 {
+					_, finalConnectionModes, err := s.resolveAccountEntryConnectionID(ctx, tx, row.id)
+					if err != nil {
+						return nil, err
+					}
+					if _, err := validateAndResolveModelMappings(currentMappings, patchFinalItems, row.capabilityDomain, finalConnectionModes); err != nil {
 						return nil, err
 					}
 				}
@@ -1085,57 +1169,43 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		}
 	}
 
-	// Model mappings: schema-validated (endpoint family enums in the body
-	// parser), diffed against the persisted rows and replaced in-place
-	// (account-management-patch.repository.ts modelMappingsChanged).
-	var preWriteModelMappings []ModelMapping
+	// Model mappings（自定义模型与模型映射设计 §6/§11.6）：schema 校验（family
+	// 枚举在载荷解析）后对照写前集合 diff，变化时按最终支持项集合校验并整集合
+	// 替换（10 pair 矩阵 + 目标支持项名字解析 + 能力域/连接门）。目标引用被移除
+	// 支持项的显式拒绝已在上方支持项块前置（409 account_support_item_in_use）。
 	if input.ModelMappingsPresent {
 		currentMappings, err := s.loadAccountModelMappings(ctx, tx, row.id)
 		if err != nil {
 			return nil, err
 		}
-		// preWriteModelMappings 承载替换前快照：下方目录/协议池校验的"实际变更"
-		// 判定必须对照写前集合（归档 normalizedModelMappingsForPatch 的 current
-		// 语义；写后重读恒等于输入，会让变更条件退化为恒 false）。
-		preWriteModelMappings = currentMappings
-		if !modelMappingsEqual(currentMappings, input.ModelMappings) {
-			// T52（BUG-0335 独立复审非阻塞发现）：与 batch/import 链同位的映射
-			// target 预校验。account_entry_mappings 复合外键
-			// (account_id, target_model_id) → account_supported_models(account_id,
-			// model_id)（设计 §5.1，无级联动作）把映射 target 锁进支持模型集合；
-			// 缺此预校验时越界 target 在生产 PG 由 23503 兜底成 500。校验基准是
-			// 本次 PATCH 生效后的支持模型集合：上方 SupportedModelsPresent 块已在
-			// 同一事务先落地新集合，此处同事务读回的即生效集合（未提交支持模型时
-			// 读到的就是库中当前集合）；错误族与文案同
-			// AssertMappingUpstreamsAllowed（batch.go/import.go 调用点同源）。
-			supportedModelNames := []string{}
-			supportedModelRows, err := tx.QueryContext(ctx, s.bind(`SELECT models.upstream_model FROM `+s.table("account_supported_models")+` account_supported_models
-				INNER JOIN `+s.table("models")+` models ON models.id = account_supported_models.model_id
-				WHERE account_supported_models.account_id = ? ORDER BY models.upstream_model ASC`), row.id)
+		normalizedInputMappings := make([]ModelMapping, 0, len(input.ModelMappings))
+		for _, raw := range input.ModelMappings {
+			normalizedInputMappings = append(normalizedInputMappings, normalizeModelMappingForWrite(raw))
+		}
+		if !patchModelMappingsEqual(currentMappings, normalizedInputMappings) {
+			_, finalConnectionModes, err := s.resolveAccountEntryConnectionID(ctx, tx, row.id)
 			if err != nil {
 				return nil, err
 			}
-			for supportedModelRows.Next() {
-				var name string
-				if err := supportedModelRows.Scan(&name); err != nil {
-					supportedModelRows.Close()
-					return nil, err
-				}
-				supportedModelNames = append(supportedModelNames, name)
-			}
-			supportedModelRows.Close()
-			if err := supportedModelRows.Err(); err != nil {
-				return nil, err
-			}
-			if err := assertMappingUpstreamsAllowed(input.ModelMappings, supportedModelNames); err != nil {
+			resolved, err := validateAndResolveModelMappings(input.ModelMappings, patchFinalItems, row.capabilityDomain, finalConnectionModes)
+			if err != nil {
 				return nil, err
 			}
 			addChange("modelMappings", currentMappings, input.ModelMappings)
-			if err := s.replaceAccountModelMappings(ctx, tx, row.id, row.providerCode, input.ModelMappings, nowISO); err != nil {
+			if err := s.syncAccountEntryMappings(ctx, tx, row.id, resolved, nowISO); err != nil {
 				return nil, err
 			}
 			modelMappingsChanged = true
+		} else if len(patchCascadedMappings) > 0 {
+			// 仅收缩级联（显式映射集合与现值相等仍可能有级联：支持项收缩删除了
+			// 遗留映射）。级联删除在支持项块已落库，这里只补变更披露。
+			addChange("modelMappings", patchCascadedMappings, []string{})
+			modelMappingsChanged = true
 		}
+	} else if len(patchCascadedMappings) > 0 {
+		// 纯收缩级联（本次未提交映射集合）：级联删除已落库，补变更披露。
+		addChange("modelMappings", patchCascadedMappings, []string{})
+		modelMappingsChanged = true
 	}
 
 	// 连接集合整替换第二阶段（映射整替换之后）：删除终裁。仍被映射引用 →
@@ -1206,68 +1276,43 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		if input.HealthCheckModel != nil {
 			effectiveModel = strings.TrimSpace(*input.HealthCheckModel)
 		}
-		supportedModelNames := []string{}
-		supportedModelRows, err := tx.QueryContext(ctx, s.bind(`SELECT models.upstream_model FROM `+s.table("account_supported_models")+` account_supported_models
-			INNER JOIN `+s.table("models")+` models ON models.id = account_supported_models.model_id
-			WHERE account_supported_models.account_id = ? ORDER BY models.upstream_model ASC`), row.id)
-		if err != nil {
-			return nil, err
-		}
-		for supportedModelRows.Next() {
-			var name string
-			if err := supportedModelRows.Scan(&name); err != nil {
-				supportedModelRows.Close()
-				return nil, err
-			}
-			supportedModelNames = append(supportedModelNames, name)
-		}
-		supportedModelRows.Close()
-		if err := supportedModelRows.Err(); err != nil {
-			return nil, err
-		}
 		if input.HealthCheckModel == nil {
 			connectionTest, connErr := patchAccountUsesConnectionTest()
 			if connErr != nil {
 				return nil, connErr
 			}
 			// 连接测试账户的检查模型只是记录值：历史空值或出集值（如 legacy
-			// 媒体账户）在连接/形态变更时按首个支持模型收敛，避免隐藏字段阻塞
-			// 保存；显式提交仍走下方严格成员校验。
-			if connectionTest && len(supportedModelNames) > 0 {
+			// 媒体账户）在连接/形态变更时按首个 exact 支持项收敛，避免隐藏字段
+			// 阻塞保存；显式提交仍走严格成员校验（§5.4）。
+			if connectionTest {
 				found := false
-				for _, model := range supportedModelNames {
-					if model == effectiveModel {
+				for _, item := range patchFinalItems {
+					if item.MatchMode == supportMatchModeExact && item.Model == effectiveModel {
 						found = true
 						break
 					}
 				}
 				if !found {
-					effectiveModel = supportedModelNames[0]
+					effectiveModel = firstExactSupportModel(patchFinalItems)
+					nextID, idErr := s.resolveHealthCheckSupportModelID(ctx, tx, row.id, effectiveModel)
+					if idErr != nil {
+						return nil, idErr
+					}
 					addChange("healthCheckModel", row.healthCheckModel, effectiveModel)
-					sets = append(sets, "health_check_model = ?")
-					setArgs = append(setArgs, effectiveModel)
+					sets = append(sets, "health_check_supported_model_id = ?")
+					setArgs = append(setArgs, nextID)
 					healthCheckModelChanged = true
 				}
 			}
 		}
-		if _, err := normalizedHealthCheckModel(effectiveModel, supportedModelNames); err != nil {
-			return nil, err
-		}
-		patchHealthVendor, _, err := accountVendorIdentity(row.providerCode)
+		// 检查模型成员校验（§5.4）：必须是最终支持项集合中的 exact 项。
+		_, err := s.resolveHealthCheckSupportModelID(ctx, tx, row.id, effectiveModel)
 		if err != nil {
-			return nil, err
-		}
-		modelID, err := s.resolveEntryModelID(ctx, tx, patchHealthVendor.String, row.systemAccountID, effectiveModel)
-		if err != nil {
-			return nil, &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查模型 %s 不在本账户可见支持模型内", effectiveModel)}
-		}
-		modelModes, err := s.entryModelEndpointModes(ctx, tx, modelID)
-		if err != nil {
-			return nil, err
+			return nil, &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查模型 %s 不在本账户支持模型集合内，或不是精确（exact）项", effectiveModel)}
 		}
 		// 连接测试账户的检查模型仅是记录值，不参与上游调用；与创建链
 		// finalizeAccountHealthCheckTrio(connectionTest=true) 同口径，跳过
-		// 「检查模型声明该形态」的成员校验，其余归属校验保持。
+		// 「检查模型声明该形态」的成员校验（支持项不携带目录 modes，§5.4）。
 		connectionTest, err := patchAccountUsesConnectionTest()
 		if err != nil {
 			return nil, err
@@ -1276,9 +1321,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		// finalizeAccountHealthCheckTrio 同口径，避免两条自动检查通道都不选。
 		if err := validateModelTestHealthEndpointMode(effectiveMode, connectionTest); err != nil {
 			return nil, err
-		}
-		if !connectionTest && !entryModeSet(modelModes)[effectiveMode] {
-			return nil, &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查模型 %s 未声明检查形态 %s", effectiveModel, effectiveMode)}
 		}
 		if healthConnectionID != row.healthCheckConnectionID.String {
 			addChange("healthCheckConnectionPresetCode", row.currentHealthCheckPreset, healthPreset)
@@ -1534,41 +1576,11 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			}
 		}
 	}
-	mappingValidationSource := []ModelMapping{}
-	mappingValidationNeeded := false
-	if input.ModelMappingsPresent {
-		// 对照写前快照判定"实际变更"（归档 normalizedModelMappingsForPatch：
-		// !endpointModesChanged && accountModelMappingsEqual(current, normalized)
-		// 早退，变化或端点能力变化才校验）。
-		mappingValidationNeeded = len(input.ModelMappings) > 0 &&
-			(endpointModesChanged || !modelMappingsEqual(preWriteModelMappings, input.ModelMappings))
-		mappingValidationSource = input.ModelMappings
-	} else if endpointModesChanged {
-		currentMappingsForValidation, err := s.loadAccountModelMappings(ctx, tx, row.id)
-		if err != nil {
-			return nil, err
-		}
-		mappingValidationNeeded = len(currentMappingsForValidation) > 0
-		mappingValidationSource = currentMappingsForValidation
-	}
-	if mappingValidationNeeded {
-		finalCreds, err := resolveFinalCredentials()
-		if err != nil {
-			return nil, err
-		}
-		if err := s.assertAccountModelMappingsInProviderCatalog(ctx, tx, row.providerCode, row.systemAccountID, protocolPredicateInput{
-			providerCode:              row.providerCode,
-			protocolCode:              row.protocolCode,
-			protocolVersion:           row.protocolVersion,
-			providerProtocolProfileID: row.providerProtocolProfileID,
-			// 归档 protocolProfileFromRow(row) 带 providerProtocolProfileId
-			// （account-management-patch.repository.ts:1996-2008），Gemini
-			// 档案特判依赖该 id；目录成员判定只用 providerCode + protocolCode
-			// + protocolVersion。
-		}, mappingValidationSource, credentialEndpointModes(finalCreds), row.capabilityDomain); err != nil {
-			return nil, err
-		}
-	}
+	// 映射目录断言已随目录门退役（自定义模型与模型映射设计 §3/§6.2，2026-11-26）：
+	// 支持项/映射/检查模型不再要求 models 目录存在、active 或有价。映射写面
+	// 校验（10 pair 矩阵 + 目标支持项 + 能力域/连接门）在上方映射块事务内
+	// 执行；endpointModesChanged 不再触发映射目录重校验——目录成员不再是
+	// 映射保存契约的一部分（模型测试账户的检查形态/连接 mode 校验仍在）。
 
 	// 连接面组装 + 状态机（归档 account-management-patch.repository.ts
 	// :556-637）：connectionChanged = 代理切换 || base_url 变化 || (Key 池
@@ -2759,17 +2771,19 @@ func tagListsEqual(tags []TagSummary, names []string) bool {
 }
 
 // loadAccountModelMappings mirrors loadModelMappingsInClient: the persisted
-// mapping rows projected in the AccountModelMapping shape（B4 W2：读
-// account_entry_mappings 目标形态——upstream 名经 target_model_id JOIN
-// models.upstream_model，连接只携带账户内自然键 preset code，§8）。
+// mapping rows projected in the AccountModelMapping shape（自定义模型与模型映射
+// 设计 §6 v27 形态——target_supported_model_id 经支持项 JOIN 反解名字；旧
+// UpstreamModel/UpstreamEndpointFamily 字段镜像同一值供 accountstransfer 等
+// 旧字段消费者过渡，P2b2 迁移后删除；目标连接是账户唯一启用连接，不再投影）。
 func (s *Store) loadAccountModelMappings(ctx context.Context, q queryer, accountID string) ([]ModelMapping, error) {
-	rows, err := q.QueryContext(ctx, s.bind(`SELECT account_entry_mappings.source_model, account_entry_mappings.source_endpoint_family,
-			models.upstream_model, account_entry_mappings.target_endpoint_family, account_entry_mappings.enabled,
-			account_connections.connection_preset_code
+	rows, err := q.QueryContext(ctx, s.bind(`SELECT account_entry_mappings.source_model, account_entry_mappings.source_match_mode,
+			account_entry_mappings.source_endpoint_family,
+			account_supported_models.upstream_model, account_entry_mappings.target_endpoint_family,
+			account_entry_mappings.enabled
 		FROM `+s.table("account_entry_mappings")+` account_entry_mappings
-		INNER JOIN `+s.table("models")+` models ON models.id = account_entry_mappings.target_model_id
-		INNER JOIN `+s.table("account_connections")+` account_connections
-			ON account_connections.id = account_entry_mappings.target_connection_id
+		INNER JOIN `+s.table("account_supported_models")+` account_supported_models
+			ON account_supported_models.account_id = account_entry_mappings.account_id
+			AND account_supported_models.id = account_entry_mappings.target_supported_model_id
 		WHERE account_entry_mappings.account_id = ?
 		ORDER BY account_entry_mappings.source_model ASC, account_entry_mappings.source_endpoint_family ASC`), accountID)
 	if err != nil {
@@ -2780,10 +2794,16 @@ func (s *Store) loadAccountModelMappings(ctx context.Context, q queryer, account
 	for rows.Next() {
 		var mapping ModelMapping
 		var enabled int
-		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceEndpointFamily,
-			&mapping.UpstreamModel, &mapping.UpstreamEndpointFamily, &enabled, &mapping.TargetConnectionPresetCode); err != nil {
+		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.TargetSupportedModel, &mapping.TargetEndpointFamily, &enabled); err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(mapping.SourceMatchMode) == "" {
+			mapping.SourceMatchMode = accountscore.SupportMatchModeExact
+		}
+		// 旧字段镜像（过渡期消费者与审计载荷一致性）。
+		mapping.UpstreamModel = mapping.TargetSupportedModel
+		mapping.UpstreamEndpointFamily = mapping.TargetEndpointFamily
 		if enabled == 1 {
 			enabledFlag := true
 			mapping.Enabled = &enabledFlag

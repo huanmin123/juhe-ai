@@ -45,11 +45,14 @@ func seedW62MappingAccount(t *testing.T, fixture *chainFixture, accountID, sourc
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES (?, 'openai', ?, ?, 'builtin', 'active', '["chat_json","chat_sse"]', ?, ?)`,
 		"mdl_"+upstreamModel, upstreamModel, upstreamModel, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, ?, ?, ?)`,
-		accountID, upstreamModel, "mdl_"+upstreamModel, now)
-	seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_endpoint_family, target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-		"aem_"+accountID+"_"+sourceModel, accountID, sourceModel, sourceFamily, connID, "mdl_"+upstreamModel, upstreamFamily, now, now)
+	// 自定义模型与模型映射设计 §5.1/§6.1：支持项直读 (upstream_model,
+	// match_mode)；映射源带 source_match_mode，目标经 target_supported_model_id
+	// 复合外键指向本账户支持项行。
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, ?, ?, 'exact', ?)`,
+		accountID, "asm_"+accountID, upstreamModel, now)
+	seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, 'exact', ?, ?, ?, ?, 1, ?, ?)`,
+		"aem_"+accountID+"_"+sourceModel, accountID, sourceModel, sourceFamily, connID, "asm_"+accountID, upstreamFamily, now, now)
 }
 
 // TestW62ModelRankFamilyArms 断言候选窗口：直连与同族改名映射均 rank 0；
@@ -66,7 +69,7 @@ func TestW62ModelRankFamilyArms(t *testing.T) {
 	}
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_gpt-w62', 'openai', 'gpt-w62', 'gpt-w62', 'builtin', 'active', '["chat_json","chat_sse"]', ?, ?)`, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-w62', 'mdl_gpt-w62', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'asm_mdl_gpt-w62', 'gpt-w62', 'exact', ?)`,
 		fixture.accountID, now)
 	seedW62MappingAccount(t, fixture, "acc_w62_rename", "gpt-w62", "chat_completions", "up-w62-rename", "chat_completions", 0)
 	seedW62MappingAccount(t, fixture, "acc_w62_cross", "gpt-w62", "chat_completions", "up-w62-cross", "messages", 0)
@@ -111,7 +114,7 @@ func TestW62ModelRankFamilyRenameSuperPriorityWins(t *testing.T) {
 	}
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_gpt-w62', 'openai', 'gpt-w62', 'gpt-w62', 'builtin', 'active', '["chat_json","chat_sse"]', ?, ?)`, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-w62', 'mdl_gpt-w62', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'asm_mdl_gpt-w62', 'gpt-w62', 'exact', ?)`,
 		fixture.accountID, now)
 	// 同族改名映射账户带超级优先；直连账户无特权。
 	seedW62MappingAccount(t, fixture, "acc_w62_rename", "gpt-w62", "chat_completions", "up-w62-rename", "chat_completions", 1)
@@ -148,7 +151,7 @@ func TestW62AccountLevelSuperPriorityWinsWithBoundLocalZero(t *testing.T) {
 	}
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_gpt-w62', 'openai', 'gpt-w62', 'gpt-w62', 'builtin', 'active', '["chat_json","chat_sse"]', ?, ?)`, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-w62', 'mdl_gpt-w62', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'asm_mdl_gpt-w62', 'gpt-w62', 'exact', ?)`,
 		fixture.accountID, now)
 	// local 显式 0 + 账户级 1（生产 tokenrhythm 形态）。
 	seedW62MappingAccount(t, fixture, "acc_w62_rename", "gpt-w62", "chat_completions", "up-w62-rename", "chat_completions", 0)
@@ -210,7 +213,7 @@ func TestW62AccountLevelSuperFullAssemblyOrder(t *testing.T) {
 	}
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_gpt-w62', 'openai', 'gpt-w62', 'gpt-w62', 'builtin', 'active', '["chat_json","chat_sse"]', ?, ?)`, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-w62', 'mdl_gpt-w62', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'asm_mdl_gpt-w62', 'gpt-w62', 'exact', ?)`,
 		fixture.accountID, now)
 	seedW62MappingAccount(t, fixture, "acc_w62_rename", "gpt-w62", "chat_completions", "up-w62-rename", "chat_completions", 0)
 	seed(`UPDATE accounts SET super_priority_enabled = 1 WHERE id = 'acc_w62_rename'`)
@@ -249,7 +252,7 @@ func TestW62OwnAccountFallbackFlagAssemblyAndOrder(t *testing.T) {
 	}
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_gpt-w62', 'openai', 'gpt-w62', 'gpt-w62', 'builtin', 'active', '["chat_json","chat_sse"]', ?, ?)`, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-w62', 'mdl_gpt-w62', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'asm_mdl_gpt-w62', 'gpt-w62', 'exact', ?)`,
 		fixture.accountID, now)
 	// 自有形态降级备用：accounts.fallback_enabled=1、accounts.priority=3、
 	// 绑定 local_* 全默认 0。
@@ -277,5 +280,86 @@ func TestW62OwnAccountFallbackFlagAssemblyAndOrder(t *testing.T) {
 	}
 	if result.Accounts[0].FallbackEnabled {
 		t.Fatalf("non-fallback account secret FallbackEnabled must stay false")
+	}
+}
+
+// TestW62ModelRankPrefixArms 断言候选窗口的 prefix 臂（自定义模型与模型映射
+// 设计 §6.4/§6.3）：exact 支持项字面相等、prefix 支持项前缀命中（后缀非空）、
+// prefix 映射源命中（源族 = 请求族、目标支持项存在且非恒等）均 rank 0；空
+// 后缀不命中；prefix 模式语法守卫（无星/裸星行）不产出 rank 0。前缀体比较
+// 按 SUBSTR/LENGTH 字面进行，`%`/`_` 无通配语义。
+func TestW62ModelRankPrefixArms(t *testing.T) {
+	fixture := newChainFixture(t)
+	now := "2026-09-04T00:00:00.000Z"
+	seed := func(query string, args ...any) {
+		t.Helper()
+		if _, err := fixture.db.Exec(fixtureBind(query), args...); err != nil {
+			t.Fatalf("seed row: %v: %v", query, err)
+		}
+	}
+	// 直连账户：exact 锚点 gpt-w62 + prefix 支持项 wan-（含异常行 bare- 无星
+	// 与裸星 star-*，语法守卫必须跳过）。
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'asm_w62_anchor', 'gpt-w62', 'exact', ?),
+		       (?, 'asm_w62_wan', 'wan-*', 'prefix', ?),
+		       (?, 'asm_w62_bare', 'bare-', 'prefix', ?),
+		       (?, 'asm_w62_star', '*-*', 'prefix', ?)`,
+		fixture.accountID, now, fixture.accountID, now, fixture.accountID, now, fixture.accountID, now)
+	// prefix 映射账户：company-*（video_generation）→ wan3.0-*，目标支持项
+	// wan3.0-video（exact 锚点）+ wan3.0- 前缀体声明。
+	credentials, err := accounts.EncryptJSON("chain-test-secret", map[string]any{"api_key": "sk-upstream"})
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_w62_prefix_map', ?, 'openai', 'v1', 'acc_w62_prefix_map', 'api_key', 'active', 1, ?, NULL, 'wan3.0-video')`,
+		fixture.systemAccount, credentials)
+	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, local_super_priority_enabled, local_fallback_enabled, created_at)
+		VALUES (?, ?, 'acc_w62_prefix_map', 1, 0, 0, 0, ?)`, fixture.groupID, fixture.systemAccount, now)
+	seed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
+		VALUES ('conn_acc_w62_prefix_map', 'acc_w62_prefix_map', 'gpt_openai_v1', 'openai_v1', 'https://acc_w62_prefix_map.example.invalid/v1', 1, ?, ?)`, now, now)
+	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_w62_prefix_map' WHERE id = 'acc_w62_prefix_map'`)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES ('acc_w62_prefix_map', 'asm_w62_map_anchor', 'wan3.0-video', 'exact', ?),
+		       ('acc_w62_prefix_map', 'asm_w62_map_wan', 'wan3.0-*', 'prefix', ?)`,
+		now, now)
+	seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+		VALUES ('aem_w62_company', 'acc_w62_prefix_map', 'company-*', 'prefix', 'video_generation', 'conn_acc_w62_prefix_map', 'asm_w62_map_wan', 'video_generation', 1, ?, ?)`,
+		now, now)
+
+	groupAccess, err := fixture.selector.resolveGroupAccess(context.Background(), fixture.groupID, fixture.systemAccount)
+	if err != nil {
+		t.Fatalf("resolve group access: %v", err)
+	}
+	// 请求 wan-x：prefix 支持项命中（后缀非空）→ rank 0；bare-/ 星号异常行
+	// 不影响（语法守卫跳过）。
+	_, ranks, err := fixture.selector.listModelCandidateRows(context.Background(), fixture.groupID, groupAccess,
+		now, "wan-x", "video_generation", false, false)
+	if err != nil {
+		t.Fatalf("list model candidate rows: %v", err)
+	}
+	if got := ranks[fixture.accountID]; got != 0 {
+		t.Fatalf("prefix direct rank = %d, want 0 (异常行必须被语法守卫跳过)", got)
+	}
+	// 请求 wan-：空后缀不命中 prefix 声明，也无 exact/mapping 命中 → 不入窗口。
+	_, ranks, err = fixture.selector.listModelCandidateRows(context.Background(), fixture.groupID, groupAccess,
+		now, "wan-", "video_generation", false, false)
+	if err != nil {
+		t.Fatalf("list model candidate rows: %v", err)
+	}
+	if _, ok := ranks[fixture.accountID]; ok {
+		t.Fatalf("empty suffix must not hit prefix declaration: ranks=%v", ranks)
+	}
+	// 请求 company-video：prefix 映射源命中（目标支持项存在、源族 = 请求族）
+	// → rank 0；直连账户无声明不入窗口。
+	_, ranks, err = fixture.selector.listModelCandidateRows(context.Background(), fixture.groupID, groupAccess,
+		now, "company-video", "video_generation", false, false)
+	if err != nil {
+		t.Fatalf("list model candidate rows: %v", err)
+	}
+	if got := ranks["acc_w62_prefix_map"]; got != 0 {
+		t.Fatalf("prefix mapping rank = %d, want 0", got)
+	}
+	if _, ok := ranks[fixture.accountID]; ok {
+		t.Fatalf("direct account must not declare company-video: ranks=%v", ranks)
 	}
 }

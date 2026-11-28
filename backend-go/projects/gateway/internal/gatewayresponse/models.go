@@ -16,7 +16,7 @@ import (
 // ModelCatalogEntry 是 ProviderModelCatalogItem 中 models 响应实际消费的投影。
 type ModelCatalogEntry struct {
 	Model                         string
-	Scope                         string // 'built_in' | 'global' | 'personal' | ...
+	Scope                         string // 'built_in' | 'global'
 	ReleaseDate                   string
 	CreatedAt                     string
 	CapabilityNotes               string

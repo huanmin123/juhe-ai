@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
@@ -59,16 +60,19 @@ var batchEditContextFields = map[string]bool{
 // are always rendered (empty arrays included); unrequested fields stay
 // omitted, exactly like the Node service, so presence rides on pointers.
 type BatchEditContextItem struct {
-	ID                        string                       `json:"id"`
-	ConfigRevision            int64                        `json:"configRevision"`
-	ProviderCode              string                       `json:"providerCode"`
-	ProviderProtocolProfileID string                       `json:"providerProtocolProfileId"`
-	ProtocolCode              string                       `json:"protocolCode"`
-	ProtocolVersion           string                       `json:"protocolVersion"`
-	Type                      string                       `json:"type"`
-	SupportedModels           *[]string                    `json:"supportedModels,omitempty"`
-	ModelMappings             *[]accountscore.ModelMapping `json:"modelMappings,omitempty"`
-	SupportedEndpointModes    *[]string                    `json:"supportedEndpointModes,omitempty"`
+	ID                        string `json:"id"`
+	ConfigRevision            int64  `json:"configRevision"`
+	ProviderCode              string `json:"providerCode"`
+	ProviderProtocolProfileID string `json:"providerProtocolProfileId"`
+	ProtocolCode              string `json:"protocolCode"`
+	ProtocolVersion           string `json:"protocolVersion"`
+	Type                      string `json:"type"`
+	// SupportedModels 是 v2 支持项对象数组（{model, matchMode}，自定义模型与
+	// 模型映射设计 §11.5/§11.6：管理 API、批量、克隆与导入 v2 统一对象数组，
+	// 不再以字符串数组承载 exact-only 子集）。
+	SupportedModels        *[]accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
+	ModelMappings          *[]accountscore.ModelMapping        `json:"modelMappings,omitempty"`
+	SupportedEndpointModes *[]string                           `json:"supportedEndpointModes,omitempty"`
 }
 
 // LoadBatchEditContext mirrors loadAccountBatchEditContextAsync: the trimmed
@@ -155,11 +159,11 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 	}
 
 	var (
-		models   map[string][]string
+		supports map[string][]accountscore.SupportedModelInput
 		mappings map[string][]accountscore.ModelMapping
 	)
 	if fieldSet["supportedModels"] {
-		if models, err = s.LoadBatchSupportedModels(ctx, s.store.DB(), ids); err != nil {
+		if supports, err = s.LoadBatchSupportModelItems(ctx, s.store.DB(), ids); err != nil {
 			return nil, err
 		}
 	}
@@ -184,9 +188,9 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 			Type: row.accountType,
 		}
 		if fieldSet["supportedModels"] {
-			fields := models[row.id]
+			fields := supports[row.id]
 			if fields == nil {
-				fields = []string{}
+				fields = []accountscore.SupportedModelInput{}
 			}
 			item.SupportedModels = &fields
 		}
@@ -235,16 +239,18 @@ func StoredEndpointModes(value any) []string {
 }
 
 // LoadBatchSupportedModels mirrors the context repository supported-models
-// branch (account_id ASC, model ASC). The accountscore.Queryer stays explicit so
-// transactional callers never touch s.db while a transaction is in flight.
+// branch (account_id ASC, model ASC). v27（自定义模型与模型映射设计 §5）：
+// 支持项是 account_supported_models.upstream_model 自声明名字（目录不是门禁
+// §3，不再 JOIN models）；本读数仅承载名字（编辑上下文 wire 形状），match_mode
+// 由 LoadBatchSupportModelItems 承载。The accountscore.Queryer stays explicit
+// so transactional callers never touch s.db while a transaction is in flight.
 func (s *Service) LoadBatchSupportedModels(ctx context.Context, q accountscore.Queryer, ids []string) (map[string][]string, error) {
 	out := map[string][]string{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	rows, err := q.QueryContext(ctx, s.store.Bind(`SELECT account_supported_models.account_id, models.upstream_model FROM `+s.store.Table("account_supported_models")+` account_supported_models
-		INNER JOIN `+s.store.Table("models")+` models ON models.id = account_supported_models.model_id
-		WHERE account_supported_models.account_id IN (`+accountscore.Placeholders(len(ids))+`) ORDER BY account_id ASC, models.upstream_model ASC`), accountscore.AnySlice(ids)...)
+	rows, err := q.QueryContext(ctx, s.store.Bind(`SELECT account_supported_models.account_id, account_supported_models.upstream_model FROM `+s.store.Table("account_supported_models")+` account_supported_models
+		WHERE account_supported_models.account_id IN (`+accountscore.Placeholders(len(ids))+`) ORDER BY account_id ASC, account_supported_models.upstream_model ASC`), accountscore.AnySlice(ids)...)
 	if err != nil {
 		return nil, err
 	}
@@ -259,24 +265,48 @@ func (s *Service) LoadBatchSupportedModels(ctx context.Context, q accountscore.Q
 	return out, rows.Err()
 }
 
+// LoadBatchSupportModelItems 读账户支持项（名字 + match_mode，v27）：批量
+// 准备段的检查模型成员判定与重派生需要感知匹配模式（prefix 项不能作检查
+// 模型锚点）。
+func (s *Service) LoadBatchSupportModelItems(ctx context.Context, q accountscore.Queryer, ids []string) (map[string][]accountscore.SupportedModelInput, error) {
+	out := map[string][]accountscore.SupportedModelInput{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.QueryContext(ctx, s.store.Bind(`SELECT account_id, upstream_model, match_mode FROM `+s.store.Table("account_supported_models")+`
+		WHERE account_id IN (`+accountscore.Placeholders(len(ids))+`) ORDER BY account_id ASC, upstream_model ASC`), accountscore.AnySlice(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var accountID, model, matchMode string
+		if err := rows.Scan(&accountID, &model, &matchMode); err != nil {
+			return nil, err
+		}
+		out[accountID] = append(out[accountID], accountscore.SupportedModelInput{Model: model, MatchMode: matchMode})
+	}
+	return out, rows.Err()
+}
+
 // LoadBatchModelMappings mirrors the context repository model-mappings branch
-// (account_id ASC, source_model ASC, source_endpoint_family ASC).
+// (account_id ASC, source_model ASC, source_endpoint_family ASC). v27（设计
+// §6）：source_match_mode + 目标支持项名字经 target_supported_model_id JOIN
+// account_supported_models 解析（目录不是门禁 §3，不再 JOIN models）；目标
+// 连接由账户唯一启用连接在写侧解析，批量上下文不投影连接键或内部 ID。
 func (s *Service) LoadBatchModelMappings(ctx context.Context, q accountscore.Queryer, ids []string) (map[string][]accountscore.ModelMapping, error) {
 	out := map[string][]accountscore.ModelMapping{}
 	if len(ids) == 0 {
 		return out, nil
 	}
-	// account_entry_mappings 目标形态（B4 W2，设计 §5.1/§8）：upstream 名经
-	// target_model_id JOIN models.upstream_model 解析；连接只携带账户内自然键
-	// preset code（连接/映射行 ID 永不出导出面）。
 	rows, err := q.QueryContext(ctx, s.store.Bind(`SELECT account_entry_mappings.account_id, account_entry_mappings.source_model,
-			account_entry_mappings.source_endpoint_family, models.upstream_model,
-			account_entry_mappings.target_endpoint_family, account_entry_mappings.enabled,
-			account_connections.connection_preset_code
+			account_entry_mappings.source_match_mode, account_entry_mappings.source_endpoint_family,
+			account_supported_models.upstream_model, account_entry_mappings.target_endpoint_family,
+			account_entry_mappings.enabled
 		FROM `+s.store.Table("account_entry_mappings")+` account_entry_mappings
-		INNER JOIN `+s.store.Table("models")+` models ON models.id = account_entry_mappings.target_model_id
-		INNER JOIN `+s.store.Table("account_connections")+` account_connections
-			ON account_connections.id = account_entry_mappings.target_connection_id
+		INNER JOIN `+s.store.Table("account_supported_models")+` account_supported_models
+			ON account_supported_models.account_id = account_entry_mappings.account_id
+			AND account_supported_models.id = account_entry_mappings.target_supported_model_id
 		WHERE account_entry_mappings.account_id IN (`+accountscore.Placeholders(len(ids))+`)
 		ORDER BY account_entry_mappings.account_id ASC, account_entry_mappings.source_model ASC, account_entry_mappings.source_endpoint_family ASC`), accountscore.AnySlice(ids)...)
 	if err != nil {
@@ -287,8 +317,8 @@ func (s *Service) LoadBatchModelMappings(ctx context.Context, q accountscore.Que
 		var accountID string
 		var mapping accountscore.ModelMapping
 		var enabled int64
-		if err := rows.Scan(&accountID, &mapping.SourceModel, &mapping.SourceEndpointFamily,
-			&mapping.UpstreamModel, &mapping.UpstreamEndpointFamily, &enabled, &mapping.TargetConnectionPresetCode); err != nil {
+		if err := rows.Scan(&accountID, &mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.TargetSupportedModel, &mapping.TargetEndpointFamily, &enabled); err != nil {
 			return nil, err
 		}
 		mapping.Enabled = BoolPtr(enabled == 1)
@@ -380,19 +410,27 @@ type batchLockedAccount struct {
 	// 跳过连接行写面时以其现行 modes 为解析基准。
 	healthCheckConnectionID sql.NullString
 	capabilityDomain        string
-	supportedModels         []string
-	modelMappings           []accountscore.ModelMapping
-	tags                    []string
+	// supportedModelItems 是当前支持项（名字 + match_mode，v27）；批量 wire 的
+	// supportedModels 自 v2 起是 {model, matchMode} 对象数组（§11.5），准备段
+	// 的成员判定、变更比较与重派生都按它进行（prefix 项不能当检查模型锚点）。
+	supportedModelItems []accountscore.SupportedModelInput
+	modelMappings       []accountscore.ModelMapping
+	tags                []string
 }
 
 // batchPreparedAccount mirrors AccountBatchUpdatePreparedAccount.
 type batchPreparedAccount struct {
-	accountID               string
-	expectedConfigRevision  int64
-	changedFields           []string
-	sets                    []string
-	setArgs                 []any
-	supportedModels         []string
+	accountID              string
+	expectedConfigRevision int64
+	changedFields          []string
+	sets                   []string
+	setArgs                []any
+	supportedModelItems    []accountscore.SupportedModelInput
+	// healthCheckModelSync 非空 = 批量事务在支持项同步之后按名字回填
+	// accounts.health_check_supported_model_id（v27：检查模型是支持项引用，
+	// 不再有 health_check_model 列；授权实例被 queryBatchAccountRows 的
+	// WHERE 过滤，不会进入本路径）。
+	healthCheckModelSync    string
 	modelMappings           []accountscore.ModelMapping
 	hasModelMappings        bool
 	tags                    []string
@@ -551,8 +589,16 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 				return nil, err
 			}
 		}
-		if account.supportedModels != nil {
-			if err := s.deps.Writer.ReplaceAccountSupportedModels(ctx, tx, account.accountID, current.providerCode, account.supportedModels, nowISO); err != nil {
+		if account.supportedModelItems != nil {
+			if err := s.deps.Writer.ReplaceAccountSupportedModels(ctx, tx, account.accountID, current.providerCode, account.supportedModelItems, nowISO); err != nil {
+				return nil, err
+			}
+		}
+		if account.healthCheckModelSync != "" {
+			// v27 检查模型回填（设计 §5.4 事务序）：支持项同步之后按名字解析
+			// exact 支持项 ID，写 health_check_supported_model_id；名字不在最终
+			// 集合（并发漂移）按 400 回滚整批。
+			if err := s.deps.ReplaceAccountHealthCheckModel(ctx, tx, account.accountID, account.healthCheckModelSync, nowISO); err != nil {
 				return nil, err
 			}
 		}
@@ -669,11 +715,11 @@ func (s *Service) loadBatchLockedAccounts(ctx context.Context, q accountscore.Qu
 		fields["supportedEndpointModes"] || fields["serviceTierOverride"] || fields["reasoningEffortOverride"]
 	needMappings := fields["modelMappings"] || fields["supportedModels"] || fields["supportedEndpointModes"]
 	needTags := fields["tags"]
-	models := map[string][]string{}
+	items := map[string][]accountscore.SupportedModelInput{}
 	mappings := map[string][]accountscore.ModelMapping{}
 	tags := map[string][]string{}
 	if needModels {
-		if models, err = s.LoadBatchSupportedModels(ctx, q, ids); err != nil {
+		if items, err = s.LoadBatchSupportModelItems(ctx, q, ids); err != nil {
 			return nil, err
 		}
 	}
@@ -688,10 +734,7 @@ func (s *Service) loadBatchLockedAccounts(ctx context.Context, q accountscore.Qu
 		}
 	}
 	for index := range rows {
-		rows[index].supportedModels = models[rows[index].id]
-		if rows[index].supportedModels == nil {
-			rows[index].supportedModels = []string{}
-		}
+		rows[index].supportedModelItems = items[rows[index].id]
 		rows[index].modelMappings = mappings[rows[index].id]
 		rows[index].tags = tags[rows[index].id]
 		if rows[index].tags == nil {
@@ -719,7 +762,11 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			accounts.account_expires_at, accounts.notes, accounts.cooldown_until, accounts.last_error_code,
 			accounts.last_error_message, accounts.cooldown_retest_failure_count,
 			accounts.cooldown_retest_observation_started_at, accounts.cooldown_retest_last_at,
-			accounts.cooldown_retest_last_status_code, accounts.health_check_model,
+			accounts.cooldown_retest_last_status_code,
+			COALESCE((SELECT check_model.upstream_model
+				FROM `+s.store.Table("account_supported_models")+` check_model
+				WHERE check_model.account_id = accounts.id
+					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
 			accounts.health_check_endpoint_mode, accounts.capability_domain,
 			accounts.health_check_connection_id
 		FROM `+s.store.Table("accounts")+` accounts
@@ -1205,17 +1252,17 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	}
 
 	// supportedModels.
-	nextSupportedModels := account.supportedModels
+	nextSupportedItems := account.supportedModelItems
 	supportedModelsChanged := false
 	if hasOwn("supportedModels") {
-		models, err := s.deps.NormalizeSupportedModels(fieldValue("supportedModels"))
+		items, err := s.deps.NormalizeSupportedModels(fieldValue("supportedModels"))
 		if err != nil {
 			return result, err
 		}
-		if len(models) == 0 {
-			models = []string{}
+		nextSupportedItems = items
+		if nextSupportedItems == nil {
+			nextSupportedItems = []accountscore.SupportedModelInput{}
 		}
-		nextSupportedModels = models
 	}
 	// Node asserts the required supported-model set only when a model
 	// configuration field participates in the batch.
@@ -1223,21 +1270,21 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		hasOwn("modelMappings") || hasOwn("supportedEndpointModes") ||
 		hasOwn("serviceTierOverride") || hasOwn("reasoningEffortOverride")
 	if modelConfigurationRelevant {
-		if err := s.deps.AssertSupportedModelsRequired(nextSupportedModels); err != nil {
+		if err := s.deps.AssertSupportedModelsRequired(supportModelNames(account.supportedModelItems)); err != nil {
 			return result, err
 		}
 	}
-	supportedModelsChanged = hasOwn("supportedModels") && !UnorderedStringListEqual(account.supportedModels, nextSupportedModels)
+	supportedModelsChanged = hasOwn("supportedModels") && !supportModelItemsEqualSlice(account.supportedModelItems, nextSupportedItems)
 	if supportedModelsChanged {
-		// Supported-model catalog assertion（目录断言切 models 表，设计 §4）：
-		// 每个支持模型必须解析到 owner 可见且 active 的 models 行（vendor +
-		// upstream_model 身份键）。校验失败使整个批量事务回滚（all-or-nothing，
-		// 与 Node 批量仓库事务一致）。
-		if err := s.deps.AssertSupportedModelsInProviderCatalog(ctx, q, nextSupportedModels, account.providerCode, account.systemAccountID); err != nil {
+		// 支持项集合校验（目录不是门禁，自定义模型与模型映射设计 §3/§11.5）：
+		// 语法、非空、exact 锚点与同名跨模式冲突经 ValidateSupportModelSet
+		// （buildSupportModelSet 同源端口）在准备段执行；目录存在性/active/价格
+		// 不再阻断。校验失败使整个批量事务回滚（all-or-nothing）。
+		if err := s.deps.ValidateSupportModelSet(nextSupportedItems); err != nil {
 			return result, err
 		}
 		addChange("supportedModels")
-		result.supportedModels = nextSupportedModels
+		result.supportedModelItems = nextSupportedItems
 	}
 
 	// 请求覆盖两字段（serviceTierOverride / reasoningEffortOverride）不再有
@@ -1245,7 +1292,9 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// NormalizeCredentialsForWrite 在批量事务内执行（token 形状 + 协议族值域
 	// 全集），最终上游模型是否支持该档位由运行时降级/跳过。
 
-	// healthCheckModel.
+	// healthCheckModel（v27：检查模型是支持项引用 health_check_supported_model_id，
+	// 读取经支持项 JOIN 回填名字；写侧在应用段经 ReplaceAccountHealthCheckModel
+	// 按 (账户, 名字) 解析 exact 支持项回填 ID，不再有 health_check_model 列）。
 	nextHealthCheckModel := strings.TrimSpace(account.healthCheckModel)
 	if hasOwn("healthCheckModel") {
 		text := strings.TrimSpace(textString(fieldValue("healthCheckModel")))
@@ -1255,9 +1304,13 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		nextHealthCheckModel = text
 	}
 	if hasOwn("healthCheckModel") || supportedModelsChanged {
+		// 最终支持项集合：批量改支持模型时是新字符串集合（逐项 exact），否则是
+		// 当前集合（含 match_mode）。成员判定必须感知 match_mode（§5.4：检查
+		// 模型必须是 exact 项，prefix 名义命中不算）。
+		finalItems := nextSupportedItems
 		found := false
-		for _, model := range nextSupportedModels {
-			if model == nextHealthCheckModel {
+		for _, item := range finalItems {
+			if item.MatchMode == accountscore.SupportMatchModeExact && item.Model == nextHealthCheckModel {
 				found = true
 				break
 			}
@@ -1265,21 +1318,27 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		if !found {
 			// 连接测试账户（媒体域与仅声明输入型形态的 chat 账户）的检查模型
 			// 只是落库记录值，前端批量编辑不暴露该字段（测试方式分层，2026-11-21）。
-			// 批量改支持模型时重新派生首个新模型，避免用户因隐藏字段的旧值不在
-			// 新集合内而整批失败；显式提交 healthCheckModel 仍按严格成员校验。
+			// 批量改支持模型时重新派生：registry connector × domain 默认 exact
+			// 具体名 ∩ 新集合，再退首个 exact（设计 §11.5），避免用户因隐藏字段
+			// 的旧值不在新集合内而整批失败；显式提交 healthCheckModel 仍按严格
+			// 成员校验拒绝。
 			connectionTest := !hasOwn("healthCheckModel") &&
 				accountscore.UsesConnectionHealthCheck(account.capabilityDomain, StoredEndpointModes(nextCredentials["supported_endpoint_modes"]))
-			if connectionTest && len(nextSupportedModels) > 0 {
-				nextHealthCheckModel = nextSupportedModels[0]
+			if connectionTest && len(finalItems) > 0 {
+				nextHealthCheckModel = batchDeriveHealthCheckModel(account.providerCode, account.capabilityDomain, finalItems)
+				if nextHealthCheckModel == "" {
+					return result, &accountscore.ValidationError{Message: "账户 " + account.id + " 的最终支持模型集合没有精确（exact）锚点，无法重派生检查模型"}
+				}
 			} else {
 				return result, &accountscore.ValidationError{Message: "账户 " + account.id + " 的检查模型必须属于最终支持模型"}
 			}
 		}
 	}
-	healthCheckModelChanged := hasOwn("healthCheckModel") && nextHealthCheckModel != strings.TrimSpace(account.healthCheckModel)
+	healthCheckModelChanged := nextHealthCheckModel != strings.TrimSpace(account.healthCheckModel) &&
+		(hasOwn("healthCheckModel") || supportedModelsChanged)
 	if healthCheckModelChanged {
 		addChange("healthCheckModel")
-		setColumn("health_check_model", nextHealthCheckModel)
+		result.healthCheckModelSync = nextHealthCheckModel
 	}
 
 	// healthCheckEndpointMode (account-batch-edit.service.ts:223-253): the
@@ -1344,25 +1403,12 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		}
 		nextModelMappings = mappings
 	}
-	// Model mapping catalog assertion（目录断言切 models 表）：协议矩阵门 +
-	// target 模型 models 身份解析。校验失败使整个批量事务回滚（all-or-nothing，
-	// 与 Node 仓库事务一致）。五域声明面退役：capabilityDomain 随账户喂参，
-	// 五域跳过上游 endpoint-mode 声明能力格门（协议族门保留）。
-	if shouldValidateMappings {
-		if err := s.deps.AssertModelMappingsInProviderCatalog(ctx, q, account.providerCode, account.systemAccountID, accountscore.ProtocolPredicate{
-			ProviderCode:              account.providerCode,
-			ProtocolCode:              account.protocolCode,
-			ProtocolVersion:           account.protocolVersion,
-			ProviderProtocolProfileID: account.providerProtocolProfileID,
-		}, nextModelMappings, StoredEndpointModes(nextCredentials["supported_endpoint_modes"]), account.capabilityDomain); err != nil {
-			return result, err
-		}
-	}
-	if shouldValidateMappings || supportedModelsChanged {
-		if err := AssertMappingUpstreamsAllowed(nextModelMappings, nextSupportedModels); err != nil {
-			return result, err
-		}
-	}
+	// 映射校验收敛到写侧事务内路径（目录不是门禁，自定义模型与模型映射设计
+	// §3/§11.5；P2b2 拆除断言端口）：应用段 ReplaceAccountModelMappings 经
+	// validateAndResolveModelMappings 执行 10 pair 矩阵 + 文本族目标连接 mode
+	// 门 + 五域 capability_domain 门 + 目标支持项名字解析 + 遮蔽 409 + 自然键
+	// 唯一。准备段只做形状归一与 diff；校验失败在应用段显式回滚整批
+	// （all-or-nothing 不变，错误从 prepare 前移到 apply 不影响原子性）。
 	// Node also runs assertEndpointModesCompatible here against the final
 	// credential endpoint modes. 五域声明面退役：声明兼容断言按域跳过
 	// （五域凭据无声明集，OAuth/Codex Responses 收窄不适用）。
@@ -1732,8 +1778,15 @@ func (s *Service) executeBatchCasUpdate(ctx context.Context, q accountscore.Quer
 	return nil
 }
 
-// NormalizeBatchModelMappings mirrors the import parser contract the batch
-// payload shares: shape validation, identity mappings dropped, source dedupe.
+// NormalizeBatchModelMappings 解析批量载荷的映射数组（自定义模型与模型映射
+// 设计 §11.5 管理统一形状）：条目键 sourceModel / sourceMatchMode /
+// sourceEndpointFamily / targetSupportedModel / targetEndpointFamily /
+// enabled，其余键（含退役 upstreamModel / upstreamEndpointFamily /
+// targetConnectionPresetCode）一律拒绝。恒等条目丢弃、自然键去重；
+// sourceMatchMode 省略默认 exact；目标连接由写侧按账户唯一启用连接解析。
+// family 枚举/矩阵/遮蔽/目标支持项校验统一在应用段
+// ReplaceAccountModelMappings → validateAndResolveModelMappings 事务内执行，
+// 本函数不再前置白名单。
 func NormalizeBatchModelMappings(value any) ([]accountscore.ModelMapping, error) {
 	list, ok := value.([]any)
 	if !ok {
@@ -1746,21 +1799,26 @@ func NormalizeBatchModelMappings(value any) ([]accountscore.ModelMapping, error)
 		if !ok {
 			return nil, &accountscore.ValidationError{Message: "账户 modelMappings 条目必须是对象"}
 		}
+		for key := range record {
+			switch key {
+			case "sourceModel", "sourceMatchMode", "sourceEndpointFamily",
+				"targetSupportedModel", "targetEndpointFamily", "enabled":
+			default:
+				return nil, &accountscore.ValidationError{Message: "账户 modelMappings 条目包含未知字段：" + key}
+			}
+		}
 		mapping := accountscore.ModelMapping{
-			SourceModel:                strings.TrimSpace(textString(record["sourceModel"])),
-			SourceEndpointFamily:       strings.TrimSpace(textString(record["sourceEndpointFamily"])),
-			UpstreamModel:              strings.TrimSpace(textString(record["upstreamModel"])),
-			UpstreamEndpointFamily:     strings.TrimSpace(textString(record["upstreamEndpointFamily"])),
-			TargetConnectionPresetCode: strings.TrimSpace(textString(record["targetConnectionPresetCode"])),
+			SourceModel:          strings.TrimSpace(textString(record["sourceModel"])),
+			SourceMatchMode:      strings.TrimSpace(textString(record["sourceMatchMode"])),
+			SourceEndpointFamily: strings.TrimSpace(textString(record["sourceEndpointFamily"])),
+			TargetSupportedModel: strings.TrimSpace(textString(record["targetSupportedModel"])),
+			TargetEndpointFamily: strings.TrimSpace(textString(record["targetEndpointFamily"])),
 		}
 		if mapping.SourceModel == "" || mapping.SourceEndpointFamily == "" ||
-			mapping.UpstreamModel == "" || mapping.UpstreamEndpointFamily == "" {
-			return nil, &accountscore.ValidationError{Message: "账户 modelMappings 条目必须包含 sourceModel、sourceEndpointFamily、upstreamModel 和 upstreamEndpointFamily"}
+			mapping.TargetSupportedModel == "" || mapping.TargetEndpointFamily == "" {
+			return nil, &accountscore.ValidationError{Message: "账户 modelMappings 条目必须包含 sourceModel、sourceEndpointFamily、targetSupportedModel 和 targetEndpointFamily"}
 		}
-		if !batchMappingSourceFamilies[mapping.SourceEndpointFamily] || !batchMappingUpstreamFamilies[mapping.UpstreamEndpointFamily] {
-			return nil, &accountscore.ValidationError{Message: BatchFieldsPrompt}
-		}
-		if mapping.SourceModel == mapping.UpstreamModel && mapping.SourceEndpointFamily == mapping.UpstreamEndpointFamily {
+		if mapping.SourceModel == mapping.TargetSupportedModel && mapping.SourceEndpointFamily == mapping.TargetEndpointFamily {
 			continue
 		}
 		sourceKey := mapping.SourceEndpointFamily + "\n" + mapping.SourceModel
@@ -1775,51 +1833,74 @@ func NormalizeBatchModelMappings(value any) ([]accountscore.ModelMapping, error)
 		mapping.Enabled = &enabled
 		out = append(out, mapping)
 	}
-	// B4 W2（设计 §8）：非恒等条目必须提交 targetConnectionPresetCode
-	// （写入侧按 (账户, preset) 解析 enabled 连接行）；缺省按显式 400 拒绝，
-	// 不造无 preset 的兼容层。恒等条目已按既有契约丢弃，不要求；重复 source
-	// 与形态校验保持既有优先级，preset 校验在整表去重后统一执行。
-	for _, mapping := range out {
-		if mapping.TargetConnectionPresetCode == "" {
-			return nil, &accountscore.ValidationError{Message: "账户 modelMappings 条目必须包含 targetConnectionPresetCode"}
-		}
-	}
 	return out, nil
 }
 
-var batchMappingSourceFamilies = map[string]bool{
-	"chat_completions": true, "responses": true, "messages": true,
-	"generate_content": true, "stream_generate_content": true,
-}
-
-var batchMappingUpstreamFamilies = map[string]bool{
-	"chat_completions": true, "responses": true, "messages": true, "generate_content": true,
-}
-
-// AssertMappingUpstreamsAllowed mirrors
-// assertAccountModelMappingUpstreamsAllowedBySupportedModels.
-func AssertMappingUpstreamsAllowed(mappings []accountscore.ModelMapping, supportedModels []string) error {
-	supported := map[string]bool{}
-	for _, model := range supportedModels {
-		trimmed := strings.TrimSpace(model)
-		if trimmed != "" {
-			supported[trimmed] = true
+// supportModelItemsEqualSlice 比较两组支持项（名字 + 模式，顺序无关）。
+func supportModelItemsEqualSlice(left, right []accountscore.SupportedModelInput) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	seen := map[accountscore.SupportedModelInput]int{}
+	for _, item := range left {
+		seen[item]++
+	}
+	for _, item := range right {
+		seen[item]--
+		if seen[item] < 0 {
+			return false
 		}
 	}
-	if len(supported) == 0 || len(mappings) == 0 {
-		return nil
+	return true
+}
+
+// supportModelNames 取支持项名字集合（批量「不修改」时的非空前置检查输入）。
+func supportModelNames(items []accountscore.SupportedModelInput) []string {
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		names = append(names, item.Model)
 	}
-	invalid := []string{}
-	for _, mapping := range mappings {
-		if !supported[strings.TrimSpace(mapping.UpstreamModel)] {
-			invalid = append(invalid, strings.TrimSpace(mapping.UpstreamModel))
+	return names
+}
+
+// supportModelItemsFromBatchStrings 把批量 wire 的字符串支持项按原样解释
+// （逐项继承提交的模式；空白项丢弃，与字符串归一化行为一致）。
+func supportModelItemsFromBatchStrings(models []string) []accountscore.SupportedModelInput {
+	items := make([]accountscore.SupportedModelInput, 0, len(models))
+	for _, model := range models {
+		model = strings.TrimSpace(model)
+		if model == "" {
+			continue
+		}
+		items = append(items, accountscore.SupportedModelInput{Model: model, MatchMode: accountscore.SupportMatchModeExact})
+	}
+	return items
+}
+
+// batchDeriveHealthCheckModel 是批量重派生的检查模型选取（设计 §11.5）：
+// registry connector × domain 默认 exact 具体名与最终集合 exact 项的交集按
+// registry 顺序取首个命中，无 registry 默认或交集为空退首个 exact 项；集合
+// 无 exact 返回空串（调用方按锚点缺失拒绝整批）。
+func batchDeriveHealthCheckModel(vendorCode, domain string, items []accountscore.SupportedModelInput) string {
+	if names, ok := contracts.ConnectorDefaultExactModelNames(vendorCode, domain); ok {
+		exactNames := map[string]bool{}
+		for _, item := range items {
+			if item.MatchMode == accountscore.SupportMatchModeExact {
+				exactNames[item.Model] = true
+			}
+		}
+		for _, name := range names {
+			if exactNames[name] {
+				return name
+			}
 		}
 	}
-	if len(invalid) > 0 {
-		limit := accountscore.MinInt(5, len(invalid))
-		return &accountscore.ValidationError{Message: "映射上游模型只能选择账户支持模型：" + strings.Join(invalid[:limit], "、")}
+	for _, item := range items {
+		if item.MatchMode == accountscore.SupportMatchModeExact {
+			return item.Model
+		}
 	}
-	return nil
+	return ""
 }
 
 func UnorderedStringListEqual(left, right []string) bool {
@@ -1838,17 +1919,34 @@ func UnorderedStringListEqual(left, right []string) bool {
 	return true
 }
 
+// ModelMappingsEqual 是批量 diff 的映射集合等价判定（自定义模型与模型映射
+// 设计 §11.5 v27 canonical 键：source_model、source_match_mode（省略 exact）、
+// source_endpoint_family、target_supported_model（旧字段兜底）、
+// target_endpoint_family（旧字段兜底）+ enabled，无序）。与 accounts 根
+// patchModelMappingsEqual 同规则。
 func ModelMappingsEqual(left, right []accountscore.ModelMapping) bool {
 	keys := func(mappings []accountscore.ModelMapping) []string {
 		out := make([]string, 0, len(mappings))
 		for _, mapping := range mappings {
+			sourceMode := strings.TrimSpace(mapping.SourceMatchMode)
+			if sourceMode == "" {
+				sourceMode = accountscore.SupportMatchModeExact
+			}
+			target := strings.TrimSpace(mapping.TargetSupportedModel)
+			if target == "" {
+				target = strings.TrimSpace(mapping.UpstreamModel)
+			}
+			targetFamily := strings.TrimSpace(mapping.TargetEndpointFamily)
+			if targetFamily == "" {
+				targetFamily = strings.TrimSpace(mapping.UpstreamEndpointFamily)
+			}
 			enabled := "1"
 			if mapping.Enabled != nil && !*mapping.Enabled {
 				enabled = "0"
 			}
 			out = append(out, strings.Join([]string{
-				mapping.SourceEndpointFamily, mapping.SourceModel,
-				mapping.UpstreamEndpointFamily, mapping.UpstreamModel, enabled,
+				strings.TrimSpace(mapping.SourceModel), sourceMode,
+				strings.TrimSpace(mapping.SourceEndpointFamily), target, targetFamily, enabled,
 			}, "\x00"))
 		}
 		sort.Strings(out)
@@ -2051,13 +2149,21 @@ func ValidateBatchUpdateValue(field string, value any) string {
 			return BatchFieldsPrompt
 		}
 	case "supportedModels":
+		// v2 对象数组（§11.5）：每项 {model, matchMode}；字符串项不再兼容。
 		list, ok := value.([]any)
 		if !ok || len(list) < 1 || len(list) > 500 {
 			return BatchFieldsPrompt
 		}
 		for _, item := range list {
-			text, ok := item.(string)
-			if !ok || strings.TrimSpace(text) == "" {
+			object, ok := item.(map[string]any)
+			if !ok {
+				return BatchFieldsPrompt
+			}
+			if strings.TrimSpace(textString(object["model"])) == "" {
+				return BatchFieldsPrompt
+			}
+			matchMode := strings.TrimSpace(textString(object["matchMode"]))
+			if matchMode != "" && matchMode != accountscore.SupportMatchModeExact && matchMode != accountscore.SupportMatchModePrefix {
 				return BatchFieldsPrompt
 			}
 		}

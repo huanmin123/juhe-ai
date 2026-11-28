@@ -15,7 +15,7 @@ import (
 
 func TestChainCatalogCustomModelOrderDualDialect(t *testing.T) {
 	fixture := newChainFixture(t)
-	options := gatewayruntimecache.ModelCatalogListOptions{ProviderCode: "openai", SystemAccountID: "sys_owner"}
+	options := gatewayruntimecache.ModelCatalogListOptions{ProviderCode: "openai"}
 
 	// PostgreSQL 唯一存储形态（PLAN-20261024T051925945Z）：原 sqlite 臂的
 	// COLLATE NOCASE 排序断言随方言退役删除；pg 臂 lower(public_model) 排序
@@ -41,10 +41,10 @@ func TestChainCatalogCustomModelNOCASEOrdering(t *testing.T) {
 	now := "2026-09-04T00:00:00.000Z"
 	for index, model := range []string{"beta", "Gamma", "alpha"} {
 		if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO models (
-				id, vendor_code, public_model, upstream_model, scope, system_account_id, status, catalog_visible,
+				id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,
 				supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at
-			) VALUES (?, 'openai', ?, ?, 'personal', ?, 'active', TRUE, '["chat_json","chat_sse"]', 1.0, ?, ?)`),
-			"mdl_cpm_"+string(rune('a'+index)), model, model, fixture.systemAccount, now, now); err != nil {
+			) VALUES (?, 'openai', ?, ?, 'global', 'active', TRUE, '["chat_json","chat_sse"]', 1.0, ?, ?)`),
+			"mdl_cpm_"+string(rune('a'+index)), model, model, now, now); err != nil {
 			t.Fatalf("seed custom row %s: %v", model, err)
 		}
 	}
@@ -52,13 +52,13 @@ func TestChainCatalogCustomModelNOCASEOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create source: %v", err)
 	}
-	items, err := source.ListProviderModelCatalog(context.Background(), gatewayruntimecache.ModelCatalogListOptions{ProviderCode: "openai", SystemAccountID: fixture.systemAccount})
+	items, err := source.ListProviderModelCatalog(context.Background(), gatewayruntimecache.ModelCatalogListOptions{ProviderCode: "openai"})
 	if err != nil {
 		t.Fatalf("list catalog: %v", err)
 	}
 	ordered := []string{}
 	for _, item := range items {
-		if item.Scope == "personal" {
+		if item.Scope == "global" {
 			ordered = append(ordered, item.Model)
 		}
 	}

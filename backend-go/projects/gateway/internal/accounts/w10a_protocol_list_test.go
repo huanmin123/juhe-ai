@@ -381,10 +381,11 @@ func TestW10AMediaMappingMatrix(t *testing.T) {
 		t.Fatalf("anthropic 档案媒体映射应拒绝：%v", err)
 	}
 
-	// chat 语义零变化回归：普通账户规则行数不变（媒体族映射只经 openai 档案
-	// 白名单声明），chat 拒绝臂不受媒体族影响。
-	if len(accountModelMappingProtocolRules) != 7 {
-		t.Fatalf("普通账户规则行数 = %d, want 7（4 文本族 + 1 Gemini stream 归一 + 2 媒体）", len(accountModelMappingProtocolRules))
+	// chat 语义零变化回归：普通账户规则行数对齐 §6.2 10 pair 矩阵（2026-11-26
+	// 入 images/embeddings/rerank 三个独立域同族改名；原 7 = 4 文本族 + 1
+	// Gemini stream 归一 + 2 媒体，扩 3 五域后为 10）。chat 拒绝臂不受影响。
+	if len(accountModelMappingProtocolRules) != 10 {
+		t.Fatalf("普通账户规则行数 = %d, want 10（4 文本族 + 1 Gemini stream 归一 + 5 五域媒体）", len(accountModelMappingProtocolRules))
 	}
 	if err := assertAccountModelMappingProtocolAllowed(ModelMapping{
 		SourceEndpointFamily: mappingFamilyChatCompletions, UpstreamEndpointFamily: mappingFamilyChatCompletions,

@@ -132,12 +132,12 @@ func indexOfBytes(haystack []byte, needle string) int {
 func TestGeminiRequestEndpointFamily(t *testing.T) {
 	// generateContent 动作端点。
 	generate := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini-2:generateContent", nil))
-	if family := geminiRequestEndpointFamilyOf(generate); family != "generate_content" {
+	if family := GatewayRequestEndpointFamily(generate); family != "generate_content" {
 		t.Fatalf("family = %q", family)
 	}
 	// models 列表端点不算族。
 	models := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1beta/models", nil))
-	if family := geminiRequestEndpointFamilyOf(models); family != "" {
+	if family := GatewayRequestEndpointFamily(models); family != "" {
 		t.Fatalf("models family = %q", family)
 	}
 }

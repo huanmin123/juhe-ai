@@ -128,9 +128,6 @@ func (m *w1tTailModels) ListProviderModelCatalog(_ context.Context, input gatewa
 		if input.ProviderCode != "" && item.ProviderCode != input.ProviderCode {
 			continue
 		}
-		if input.SystemAccountID != "" && item.SystemAccountID != nil && *item.SystemAccountID != input.SystemAccountID {
-			continue
-		}
 		out = append(out, item)
 	}
 	return out, nil
@@ -309,6 +306,9 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/chat/completions", `{"model":"src","stream":true}`)
 		account := gatewaydispatch.AccountCandidate{
 			ID: "acc_w1t_map", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			// §6.2/§8：映射目标必须是支持项，账户需 exact 锚点（纯映射账户
+			// 属数据异常，accountmodel.Resolve 入口守卫拒绝）。
+			SupportedModels: []string{"up"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				SourceModel: "src", SourceEndpointFamily: "chat_completions",
 				UpstreamModel: "up", UpstreamEndpointFamily: "chat_completions", Enabled: true,
@@ -358,17 +358,20 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 			modes      []string
 			wantReason string
 		}{
-			// 2026-11-07 跨协议桥退役：responses→chat 映射不再分流（映射解析被
-			// 拒绝，账户按 codex_responses / 原生族口径淘汰）；本矩阵只锁「未知
-			// 上游族不设闸」。pair 5（stream→generate）模式闸由
-			// TestEndpointModeGeminiStreamMappingBranch 钉住。
-			{name: "未知上游族不设闸", path: "/v1/chat/completions", body: `{"model":"src"}`, source: "chat_completions", upstream: "bogus_family", modes: []string{"chat_json"}, wantReason: ""},
+			// 2026-11-07 跨协议桥退役 + 2026-11-26 §6.4 唯一解析（§6.2 pair
+			// 契约）：映射目标族必须命中十对等价 pair，「未知上游族映射不设闸」
+			// 前提随 pair 契约退役——非法目标族映射在解析处被拒，账户按
+			// model_unsupported 淘汰。夹具按 §6.2 合法形状：exact 锚点持映射
+			// 目标名（up），请求模型只落在映射源（src）上，使判定走映射臂。
+			// pair 5（stream→generate）模式闸由 TestEndpointModeGeminiStreamMappingBranch 钉住。
+			{name: "非法目标族映射按解析拒绝", path: "/v1/chat/completions", body: `{"model":"src"}`, source: "chat_completions", upstream: "bogus_family", modes: []string{"chat_json"}, wantReason: "model_unsupported"},
 		}
 		for _, testCase := range cases {
 			req := w1tNewRequest(t, http.MethodPost, testCase.path, testCase.body)
 			account := gatewaydispatch.AccountCandidate{
 				ID: "acc_w1t_bridge", ProtocolCode: "openai", VendorCode: "gpt", Type: "api_key", BaseURL: "https://up.example",
-				SupportedEndpointModes: testCase.modes, ModelMappings: mapping(testCase.source, testCase.upstream),
+				SupportedEndpointModes: testCase.modes, SupportedModels: []string{"up"},
+				ModelMappings: mapping(testCase.source, testCase.upstream),
 			}
 			if reason := driver.gatewayRequestCapabilityMismatchReasonFor(req, account, ""); reason != testCase.wantReason {
 				t.Fatalf("%s: mismatch reason = %q, want %q", testCase.name, reason, testCase.wantReason)
@@ -661,7 +664,7 @@ func TestW1TModelCatalogRefresherTails(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	input := accounts.ModelCatalogDiscoveryInput{
-		OwnerSystemAccountID: "sys-w1t", ProviderCode: "gpt", ProtocolCode: "openai", AccountType: "api_key",
+		ProviderCode: "gpt", ProtocolCode: "openai", AccountType: "api_key",
 		Credentials: accounts.Credentials{"api_key": "sk-w1t", "base_url": upstream.URL},
 	}
 
@@ -691,10 +694,10 @@ func TestW1TModelCatalogRefresherTails(t *testing.T) {
 		db := w1uOpenSeededBusinessDB(t)
 		now := time.Now().UTC().Format(time.RFC3339Nano)
 		// models 单表（供应商解耦 §3）：global custom 行，modes 由协议正向投影。
-		if _, err := db.Exec(fixtureBind(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, system_account_id,
+		if _, err := db.Exec(fixtureBind(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope,
 			status, supported_endpoint_modes_json, supported_service_tiers_json, supported_reasoning_efforts_json,
 			created_by, created_at, updated_at)
-			VALUES ('cpm-w1t', 'gpt', 'm-add', 'm-add', 'global', NULL, 'active', '["chat_json","chat_sse"]', '[]', '[]', 'w1t', ?, ?)`),
+			VALUES ('cpm-w1t', 'gpt', 'm-add', 'm-add', 'global', 'active', '["chat_json","chat_sse"]', '[]', '[]', 'w1t', ?, ?)`),
 			now, now); err != nil {
 			t.Fatalf("seed custom model: %v", err)
 		}

@@ -14,12 +14,11 @@ import type {
 import type { ListParams } from '../contracts'
 import { http, unwrap } from '../http'
 
-/** `/providers/models/plaza` 查询参数：参数序列化与 models 方法同口径（空值不传，'all' 归一由调用方完成）。 */
+/** `/providers/models/plaza` 查询参数：个人目录退役后无归属维度，管理面只多带 viewScope。 */
 export interface ProviderModelPlazaParams {
-  /** 管理面请求（单值 + admin 角色判定）；缺省为用户面窗口，后端把归属 pin 到本人。 */
+  /** 管理面请求（单值 + admin 角色判定）；缺省为用户面窗口。管理员与用户读同一平台目录，
+   * viewScope 只控制 disabled 供应商/草稿行的管理面可见性。 */
   viewScope?: 'admin'
-  /** 管理面归属过滤；非管理面请求后端忽略并恒 pin 本人。 */
-  systemAccountId?: string
 }
 
 export interface ProviderModelOptionsParams extends ListParams {

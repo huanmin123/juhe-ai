@@ -437,10 +437,17 @@ func w13g6SeedOAuthAccount(t *testing.T, env *testEnv, id, owner, provider, prof
 	// 不再插（profile 形参保留以维持既有调用点）。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, config_revision, system_account_id, vendor_code,
 		protocol_code, protocol_version, name, type, status,
-		credentials_encrypted, credential_mask, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, '', ?, ?)`),
-		id, revision, owner, provider, protocol, version, "w13g6-"+id, accountType, creds, now, now); err != nil {
+		credentials_encrypted, credential_mask, health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, '', 'supmdl-seed-'||?, ?, ?)`),
+		id, revision, owner, provider, protocol, version, "w13g6-"+id, accountType, creds, id, now, now); err != nil {
 		t.Fatalf("seed account %s: %v", id, err)
+	}
+	// v27 守卫：资源账户终态必须带检查模型支持项引用。
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', ?, ?) ON CONFLICT DO NOTHING`),
+		id, id, now, now); err != nil {
+		t.Fatalf("seed support item %s: %v", id, err)
 	}
 }
 

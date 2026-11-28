@@ -69,6 +69,9 @@ func (d *Deps) Register(k Registerer, prefix string) {
 	// 能力（测试直挂 mux）时跳过，行为同直挂场景。
 	if registrar, ok := k.(bodyLimitOverrideRegistrar); ok {
 		registrar.RegisterBodyLimitOverride(http.MethodPost, prefix+"/images/references", referenceImageBodyMaxBytes)
+		registrar.RegisterBodyLimitOverride(http.MethodPost, prefix+"/videos/sets/{setId}/assets", 11<<20)
+		registrar.RegisterBodyLimitOverride(http.MethodPost, prefix+"/videos/generations/{id}/last-frame", workbenchTailMaxBytes+(1<<10))
+		registrar.RegisterBodyLimitOverride(http.MethodPost, prefix+"/videos/sets/{id}/storyboard/{requestId}/accept", 4<<20)
 	}
 	mount := func(method, pattern string, handler http.HandlerFunc) {
 		k.Register(method+" "+prefix+pattern, rt.wrap(handler))
@@ -81,13 +84,90 @@ func (d *Deps) Register(k Registerer, prefix string) {
 	mount("GET", "/images/jobs/{id}", rt.imageJobGetHandler)
 	mount("DELETE", "/images/jobs/{id}", rt.imageJobDeleteHandler)
 	mount("POST", "/videos", rt.videosCreateHandler)
-	mount("GET", "/videos/{jobId}", rt.videosPollHandler)
-	mount("GET", "/videos/{jobId}/content", rt.videosContentHandler)
+	mount("GET", "/videos/{legacy...}", rt.videoLegacyGet)
+	mount("GET", "/videos/models", rt.videoWorkbenchModels)
+	mount("GET", "/videos/storyboard-models", rt.videoWorkbenchStoryboardModels)
+	mount("GET", "/videos/sets", rt.videoWorkbenchList)
+	mount("POST", "/videos/sets", rt.videoWorkbenchCreateSet)
+	mount("PATCH", "/videos/sets/{id}", rt.videoWorkbenchSetPatch)
+	mount("DELETE", "/videos/sets/{id}", rt.videoWorkbenchSetDelete)
+	mount("POST", "/videos/start", rt.videoWorkbenchCreate)
+	mount("GET", "/videos/sets/{id}", rt.videoWorkbenchDetail)
+	mount("POST", "/videos/sets/{id}/storyboard", rt.videoWorkbenchStoryboardCreate)
+	mount("GET", "/videos/sets/{id}/storyboard/{requestId}", rt.videoWorkbenchStoryboardGet)
+	mount("POST", "/videos/sets/{id}/storyboard/{requestId}/accept", rt.videoWorkbenchStoryboardAccept)
+	mount("GET", "/videos/sets/{id}/export-preview", rt.videoWorkbenchExportPreview)
+	mount("GET", "/videos/sets/{id}/export.zip", rt.videoWorkbenchExport)
+	mount("POST", "/videos/sets/{setId}/assets", rt.videoWorkbenchAssetsUpload)
+	mount("POST", "/videos/sets/{setId}/assets/video", rt.videoWorkbenchAssetsVideoCreate)
+	mount("GET", "/videos/sets/{setId}/assets", rt.videoWorkbenchAssetsList)
+	mount("GET", "/videos/sets/{setId}/assets/{assetId}/content", rt.videoWorkbenchAssetsContent)
+	mount("PATCH", "/videos/sets/{setId}/assets/{assetId}", rt.videoWorkbenchAssetsUpdate)
+	mount("DELETE", "/videos/sets/{setId}/assets/{assetId}", rt.videoWorkbenchAssetsDelete)
+	mount("POST", "/videos/shots/{id}/generate", rt.videoWorkbenchCreate)
+	mount("POST", "/videos/shots/{id}/versions", rt.videoWorkbenchVersionCreate)
+	mount("PATCH", "/videos/shots/{id}", rt.videoWorkbenchShotPatch)
+	mount("PUT", "/videos/shots/{id}/preferred", rt.videoWorkbenchPreferred)
+	mount("POST", "/videos/sets/{id}/shots", rt.videoWorkbenchShotCreate)
+	mount("DELETE", "/videos/shots/{id}", rt.videoWorkbenchShotDelete)
+	mount("GET", "/videos/generations/{id}", rt.videoWorkbenchGeneration)
+	mount("DELETE", "/videos/generations/{id}", rt.videoWorkbenchVersionDelete)
+	mount("GET", "/videos/generations/{id}/content", rt.videoWorkbenchContent)
+	mount("GET", "/videos/generations/{id}/input-snapshot", rt.videoWorkbenchInputSnapshot)
+	mount("GET", "/videos/generations/{id}/last-frame", rt.videoWorkbenchTail)
+	mount("POST", "/videos/generations/{id}/last-frame", rt.videoWorkbenchTailUpload)
+	mount("POST", "/videos/generations/{id}/abandon", rt.videoWorkbenchGeneration)
+	mount("POST", "/videos/generations/{id}/cancel", rt.videoWorkbenchCancel)
+	mount("POST", "/videos/generations/{id}/stop", rt.videoWorkbenchStop)
+	mount("POST", "/videos/generations/{id}/archive", rt.videoWorkbenchArchive)
 	mount("POST", "/speech", rt.speechHandler)
 	mount("POST", "/embeddings", rt.embeddingsHandler)
 	mount("POST", "/rerank", rt.rerankHandler)
 	mount("GET", "/artifacts", rt.artifactsHandler)
 	mount("GET", "/artifacts/{id}/content", rt.artifactContentHandler)
+}
+
+func (rt *playgroundRoutes) videoWorkbenchStoryboardModels(w http.ResponseWriter, r *http.Request) {
+	scope, err := rt.deps.ScopeResolver(r)
+	if err != nil {
+		writeHTTPError(w, unauthorizedError(err))
+		return
+	}
+	keyID := strings.TrimSpace(r.URL.Query().Get("apiKeyId"))
+	if keyID == "" {
+		writeHTTPError(w, invalidRequest("apiKeyId 必填"))
+		return
+	}
+	rows, httpErr := rt.resolveKeyModelRows(r.Context(), scope.ViewerID, keyID)
+	if httpErr != nil {
+		writeHTTPError(w, httpErr)
+		return
+	}
+	type model struct {
+		ModelID      string `json:"modelId"`
+		ProviderCode string `json:"providerCode"`
+	}
+	models := make([]model, 0, len(rows))
+	for _, row := range rows {
+		if row.Kind == KindChat && row.ChatCompletions {
+			models = append(models, model{ModelID: row.ModelID, ProviderCode: row.StoryboardProviderCode})
+		}
+	}
+	writeOKPayload(w, map[string]any{"models": models})
+}
+
+func (rt *playgroundRoutes) videoLegacyGet(w http.ResponseWriter, r *http.Request) {
+	jobID, suffix, nested := strings.Cut(r.PathValue("legacy"), "/")
+	r.SetPathValue("jobId", jobID)
+	if !nested {
+		rt.videosPollHandler(w, r)
+		return
+	}
+	if suffix == "content" {
+		rt.videosContentHandler(w, r)
+		return
+	}
+	http.NotFound(w, r)
 }
 
 // wrap 套登录态中间件（RequireSession(true)，chat 面同款；nil 时原样透传——

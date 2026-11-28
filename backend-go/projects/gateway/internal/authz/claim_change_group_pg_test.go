@@ -229,13 +229,15 @@ func TestChangeSourceGroupGuardsState(t *testing.T) {
 		!strings.Contains(err.Error(), "授权不存在") {
 		t.Fatalf("non-grantee actor must be rejected: %v", err)
 	}
-	if err := f.store.ReturnSourceForGrantee(ctx, accountOffer.SourceID, "grantee"); err != nil {
+	// 归还已随 revision 33 退役：改用授权方回收达成同前置（来源 revoked，
+	// 非 active 来源换绑拒绝）。
+	if err := f.store.RevokeOffer(ctx, accountOffer.GrantID, "owner", false, now); err != nil {
 		t.Fatal(err)
 	}
 	_, err = f.store.ChangeSourceGroup(ctx, "grantee", accountOffer.SourceID, "grp-b", now)
 	fail, ok = err.(*Fail)
 	if !ok || fail.Code != "state_conflict" {
-		t.Fatalf("returned source change-group must be rejected with state_conflict: %#v", err)
+		t.Fatalf("revoked source change-group must be rejected with state_conflict: %#v", err)
 	}
 
 	// 重新发起并领取后暂停 grant：paused 期间换绑拒绝。
@@ -262,9 +264,11 @@ func TestChangeSourceGroupGuardsState(t *testing.T) {
 	}
 
 	// 换绑不复活停用实例：恢复授权后停用实例再换绑，实例保持 disabled，
-	// 绑定仍移动到 grp-b。
-	if err := f.store.SetOfferPaused(ctx, reactiveOffer.GrantID, "owner", false, false, now); err != nil {
-		t.Fatal(err)
+	// 绑定仍移动到 grp-b。revision 33：pause 已解绑账户授权绑定行，启用必须
+	// 带 targetGroupId 重绑（§5.3）。
+	if err := f.store.ResumeOffer(ctx, reactiveOffer.GrantID, "owner",
+		ResumeInput{TargetGroupID: "grp-a"}, false, now); err != nil {
+		t.Fatalf("resume with rebind: %v", err)
 	}
 	if _, err := f.db.Exec(fixtureBind(`UPDATE accounts SET status = 'disabled', schedulable = 0 WHERE id = ?`), instanceID); err != nil {
 		t.Fatal(err)

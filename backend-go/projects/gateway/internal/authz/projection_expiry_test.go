@@ -41,8 +41,11 @@ func TestReacceptWithoutExpiryClearsStaleRuntimeExpiry(t *testing.T) {
 		t.Fatalf("first accepted offer must project its expiry, got %v", runtimeExpires)
 	}
 
-	if err := f.store.ReturnSourceForGrantee(context.Background(), offer.SourceID, "grantee"); err != nil {
-		t.Fatalf("return first source: %v", err)
+	// 归还已随 revision 33 退役：改用授权方回收达成同前置（来源 revoked →
+	// grant revoked → runtime 终态，无活跃来源）。
+	if err := f.store.RevokeOffer(context.Background(), offer.GrantID, "owner", false,
+		f.now.UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatalf("revoke first source: %v", err)
 	}
 	// Simulate the stale audit value a prior finite cycle leaves behind.
 	if _, err := f.db.Exec(fixtureBind(`UPDATE resource_authorizations SET expires_at = ? WHERE id = ?`), past, runtimeID); err != nil {

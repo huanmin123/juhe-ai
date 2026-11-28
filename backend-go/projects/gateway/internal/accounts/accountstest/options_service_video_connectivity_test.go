@@ -26,7 +26,7 @@ func TestVideoConnectivityManualTestOptions(t *testing.T) {
 		if !IsAccountManualTestModel(item, openAIAPIKey) {
 			t.Fatal("视频行必须进入人工测试候选")
 		}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, cache)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,7 @@ func TestVideoConnectivityManualTestOptions(t *testing.T) {
 
 	t.Run("声明对话与视频协议的视频行只产出 video_create（对话面排除）", func(t *testing.T) {
 		item := TestCatalogItem{Model: "video-multi", Mode: "video", SupportedAPIProtocols: []string{"video", "chat_completions"}}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, item, cache)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestVideoConnectivityManualTestOptions(t *testing.T) {
 
 	t.Run("图像行 images_json 与 audio 行排除契约不变", func(t *testing.T) {
 		image := TestCatalogItem{Model: "seedream", Mode: "image_generation", SupportedAPIProtocols: []string{"images"}}
-		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, image, "", cache)
+		modes, err := (&Service{}).manualTestEndpointModesForTargetModel(ctx, openAIAPIKey, image, cache)
 		if err != nil {
 			t.Fatal(err)
 		}

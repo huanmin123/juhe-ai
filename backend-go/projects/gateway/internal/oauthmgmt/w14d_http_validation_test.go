@@ -207,9 +207,14 @@ func (env *testEnv) w14dSeedRotatableAccountWithCreds(t *testing.T, id, provider
 	// 不再插（profileID 形参保留以维持既有调用点）。
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, oauth_refresh_token_present,
-		config_revision, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'oauth', 'active', ?, ?, 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
-		id, adminID, provider, protocol, version, "w14d-acc-"+id, sealed, refreshFlag)
+		config_revision, health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, 'oauth', 'active', ?, ?, 1, 'supmdl-seed-'||?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+		id, adminID, provider, protocol, version, "w14d-acc-"+id, sealed, refreshFlag, id)
+	// v27 守卫：资源账户终态必须带检查模型支持项引用。
+	env.exec(t, `INSERT INTO account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+		ON CONFLICT DO NOTHING`, id, id)
 	return adminID
 }
 

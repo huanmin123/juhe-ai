@@ -159,22 +159,32 @@ type GatewayFailureUsageContext struct {
 	// 识别）：单点判定 gatewaycodex.CodexCompactionExpectedForRequest 在
 	// preflight 冻结的请求级值，经 usageContextOf 投影进入完成/失败用量记录。
 	// models / media / realtime 流量不经过该判定，天然 false。
-	CompactionExpected             bool
-	Endpoint                       string
-	RequestSnapshot                UsageRequestSnapshot
-	RequestedServiceTier           string
-	EffectiveServiceTier           string
-	RequestedReasoningEffort       string
-	EffectiveReasoningEffort       string
-	ProviderCode                   string
-	ProviderProtocolProfileID      string
-	ProtocolCode                   string
-	ProtocolVersion                string
-	GroupOwnerSystemAccountID      string
-	GroupAccessType                string
-	GroupAuthorizationID           string
-	GroupAuthorizationSourceType   string
-	GroupAuthorizationSourceTeamID string
+	CompactionExpected        bool
+	Endpoint                  string
+	RequestSnapshot           UsageRequestSnapshot
+	RequestedServiceTier      string
+	EffectiveServiceTier      string
+	RequestedReasoningEffort  string
+	EffectiveReasoningEffort  string
+	ProviderCode              string
+	ProviderProtocolProfileID string
+	ProtocolCode              string
+	ProtocolVersion           string
+	// AccountID / Account* 是本请求最近一次真实发起上游尝试的账号归属
+	// （T235）：请求级失败 usage 行在错误被 rethrow 时也会携带账号，避免
+	// 已调用上游的失败在前端显示为「未分配账号」。五元组必须成套，
+	// usage 归一化会在缺失时清空 AccountID。
+	AccountID                        string
+	AccountOwnerSystemAccountID      string
+	AccountAccessType                string
+	AccountAuthorizationID           string
+	AccountAuthorizationSourceType   string
+	AccountAuthorizationSourceTeamID string
+	GroupOwnerSystemAccountID        string
+	GroupAccessType                  string
+	GroupAuthorizationID             string
+	GroupAuthorizationSourceType     string
+	GroupAuthorizationSourceTeamID   string
 }
 
 // OpenAIGatewayRequestIdentity mirrors OpenAIGatewayRequestIdentity.

@@ -1,8 +1,8 @@
 // catalog.go owns the provider model catalog read family over the models
 // 单表（供应商与上游协议面重构设计 §3；原 provider_model_catalog 与
 // custom_provider_models 合并为唯一物理表）：scope='builtin' 行承内置目录
-// （管理面"内置目录"= vendors 维度下的 builtin 行，只读），global/personal 行
-// 承自定义目录（owner 可见性按 system_account_id）。旧 `mode` 与
+// （管理面"内置目录"= vendors 维度下的 builtin 行，只读），scope='global' 行
+// 承自定义目录；personal 目录已退役。旧 `mode` 与
 // `supported_api_protocols_json` 无物理列，目录 DTO 的 mode/supportedApiProtocols
 // 键由 supported_endpoint_modes_json 经 DeriveLegacyModeAndProtocols 逆映射
 // 派生（对前端保留键名，见 endpoint_modes.go）。Fields sourced from Node's
@@ -19,7 +19,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 )
 
@@ -54,7 +54,6 @@ type ModelCatalogItem struct {
 	Scope                 string   `json:"scope"`
 	Status                string   `json:"status"`
 	CatalogVisible        *bool    `json:"catalogVisible,omitempty"`
-	SystemAccountID       *string  `json:"systemAccountId,omitempty"`
 	Mode                  *string  `json:"mode,omitempty"`
 	CatalogOrder          *int64   `json:"catalogOrder,omitempty"`
 	ReleaseDate           *string  `json:"releaseDate,omitempty"`
@@ -153,15 +152,13 @@ type ModelCapabilities struct {
 	DefaultReasoningEffort    *string  `json:"defaultReasoningEffort,omitempty"`
 }
 
-// ModelOptionQuery mirrors normalizeProviderModelOptionQuery output plus the
-// resolved access-scope system account.
+// ModelOptionQuery mirrors normalizeProviderModelOptionQuery output.
 type ModelOptionQuery struct {
-	ProviderCode    string
-	Protocol        string
-	Keyword         string
-	Limit           int
-	SelectedIDs     []string
-	SystemAccountID string
+	ProviderCode string
+	Protocol     string
+	Keyword      string
+	Limit        int
+	SelectedIDs  []string
 	// Modes is the validated catalog-mode whitelist; empty means no filtering
 	// (backward compatible for existing callers).
 	Modes []string
@@ -169,15 +166,14 @@ type ModelOptionQuery struct {
 
 const catalogScopeBuiltIn = "built_in"
 const catalogScopeGlobal = "global"
-const catalogScopePersonal = "personal"
 
 // ListProviderModelsForRequest serves GET /{code}/models over the models
 // 单表：vendor 即目录维度（设计 §3），旧「openai 兼容目标聚合协议子供应商目
 // 录」的源扩展随 providers/provider_protocol_profiles 退役拆除——源码恒为归
 // 一化后的单值；hybrid 不在 vendors 值域，查询自然返回空。双臂（builtin ∪
-// global/personal）合并、scope 优先级、isSupportedCatalogModel/active/priced
+// global）合并、scope 优先级、isSupportedCatalogModel/active/priced
 // 过滤与 release-date 排序语义保持。
-func (s *Store) ListProviderModelsForRequest(ctx context.Context, providerCode, systemAccountID string, includeInactive, includeUnpriced bool) ([]ModelCatalogItem, error) {
+func (s *Store) ListProviderModelsForRequest(ctx context.Context, providerCode string, includeInactive, includeUnpriced bool) ([]ModelCatalogItem, error) {
 	sourceCodes := modelCatalogSourceProviderCodes(providerCode)
 	if len(sourceCodes) == 0 {
 		return []ModelCatalogItem{}, nil
@@ -186,7 +182,7 @@ func (s *Store) ListProviderModelsForRequest(ctx context.Context, providerCode, 
 	if err != nil {
 		return nil, err
 	}
-	custom, err := s.listCustomCatalogModels(ctx, sourceCodes, systemAccountID, includeInactive)
+	custom, err := s.listCustomCatalogModels(ctx, sourceCodes, includeInactive)
 	if err != nil {
 		return nil, err
 	}
@@ -444,38 +440,33 @@ func ApplyBuiltInStaticDerivedFields(item *ModelCatalogItem) {
 	item.GenerationParameterCapabilities = resolved.GenerationParameterCapabilities
 }
 
-// listCustomCatalogModels reads the custom arm（models 单表 global/personal
-// scope 窗口）。
-func (s *Store) listCustomCatalogModels(ctx context.Context, providerCodes []string, systemAccountID string, includeInactive bool) ([]ModelCatalogItem, error) {
-	return s.listCustomModelRows(ctx, providerCodes, systemAccountID, includeInactive, "")
+// listCustomCatalogModels reads the custom arm（models 单表 scope='global'
+// 窗口）。
+func (s *Store) listCustomCatalogModels(ctx context.Context, providerCodes []string, includeInactive bool) ([]ModelCatalogItem, error) {
+	return s.listCustomModelRows(ctx, providerCodes, includeInactive, "")
 }
 
-// listCustomModelRows shares the models 单表 custom 读形状；a non-empty
-// modelFilter pins the rows to one public_model (the capabilities path).
-// includeInactive=false carries the active + shutdown clauses, matching both
-// the catalog default and the always-on test-catalog predicates.
-func (s *Store) listCustomModelRows(ctx context.Context, providerCodes []string, systemAccountID string, includeInactive bool, modelFilter string) ([]ModelCatalogItem, error) {
+// listCustomModelRows shares the models 单表 custom 读形状（custom 行恒为
+// scope='global'）；a non-empty modelFilter pins the rows to one public_model
+// (the capabilities path). includeInactive=false carries the active + shutdown
+// clauses, matching both the catalog default and the always-on test-catalog
+// predicates.
+func (s *Store) listCustomModelRows(ctx context.Context, providerCodes []string, includeInactive bool, modelFilter string) ([]ModelCatalogItem, error) {
 	codes := normalizeProviderCodeList(providerCodes)
 	if len(codes) == 0 {
 		return []ModelCatalogItem{}, nil
 	}
-	clauses := []string{"vendor_code IN (" + placeholders(len(codes)) + ")"}
+	clauses := []string{"vendor_code IN (" + placeholders(len(codes)) + ")", "scope = 'global'"}
 	args := append([]any{}, stringSliceToAny(codes)...)
 	if !includeInactive {
 		clauses = append(clauses, "status = 'active'",
 			"(shutdown_date IS NULL OR trim(shutdown_date) = '' OR shutdown_date > "+s.todayText()+")")
 	}
-	if trimmedAccount := strings.TrimSpace(systemAccountID); trimmedAccount != "" {
-		clauses = append(clauses, "((scope = 'global' AND system_account_id IS NULL) OR (scope = 'personal' AND system_account_id = ?))")
-		args = append(args, trimmedAccount)
-	} else {
-		clauses = append(clauses, "scope = 'global' AND system_account_id IS NULL")
-	}
 	if modelFilter != "" {
 		clauses = append(clauses, "public_model = ?")
 		args = append(args, modelFilter)
 	}
-	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id, COALESCE(vendor_code, '') AS provider_code, public_model AS model, scope, system_account_id, status,
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id, COALESCE(vendor_code, '') AS provider_code, public_model AS model, scope, status,
 			supported_endpoint_modes_json, release_date, shutdown_date, supported_service_tiers_json,
 			supported_reasoning_efforts_json, supported_tools_by_protocol_json, input_modalities_json, output_modalities_json, default_reasoning_effort,
 			context_window_tokens, max_input_tokens, max_output_tokens,
@@ -504,7 +495,6 @@ func (s *Store) listCustomModelRows(ctx context.Context, providerCodes []string,
 func scanCustomCatalogItem(scan func(...any) error) (ModelCatalogItem, error) {
 	var (
 		item                          ModelCatalogItem
-		systemAccountID               sql.NullString
 		endpointModes                 sql.NullString
 		releaseDate, shutdownDate     sql.NullString
 		tiers, efforts                sql.NullString
@@ -525,7 +515,7 @@ func scanCustomCatalogItem(scan func(...any) error) (ModelCatalogItem, error) {
 		notes                         sql.NullString
 		promptCaching                 sql.NullBool
 	)
-	if err := scan(&item.ID, &item.ProviderCode, &item.Model, &item.Scope, &systemAccountID, &item.Status,
+	if err := scan(&item.ID, &item.ProviderCode, &item.Model, &item.Scope, &item.Status,
 		&endpointModes, &releaseDate, &shutdownDate, &tiers, &efforts, &toolsByProtocol, &inputModalities, &outputModalities, &defaultEffort,
 		&contextWindow, &maxInput, &maxOut,
 		&inputUsd, &outputUsd, &cachedInput, &cacheWrite, &cacheWrite1h, &cacheStorage,
@@ -534,7 +524,6 @@ func scanCustomCatalogItem(scan func(...any) error) (ModelCatalogItem, error) {
 		&promptCaching, &pricingNotes, &capabilityNotes, &notes, &item.CreatedAt, &item.UpdatedAt); err != nil {
 		return ModelCatalogItem{}, err
 	}
-	item.SystemAccountID = nullPtrString(systemAccountID)
 	// 旧 mode / supportedApiProtocols 无物理列：从 supported_endpoint_modes_json
 	// 逆映射派生（对前端保留键名）。
 	item.Mode, item.SupportedAPIProtocols = deriveLegacyCatalogProjection(endpointModes)
@@ -582,11 +571,7 @@ func scanCustomCatalogItem(scan func(...any) error) (ModelCatalogItem, error) {
 	item.SupportsPromptCaching = promptCaching.Bool && promptCaching.Valid
 	item.SupportsServiceTier = len(item.SupportedServiceTiers) > 0
 	// models.source 列对 custom 行为 NULL：沿旧 custom 表投影覆盖写来源标记。
-	if item.Scope == catalogScopeGlobal {
-		item.Source = "custom-global"
-	} else {
-		item.Source = "custom-personal"
-	}
+	item.Source = "custom-global"
 	return item, nil
 }
 
@@ -617,7 +602,7 @@ func mergeModelCatalogItems(items []ModelCatalogItem) []ModelCatalogItem {
 }
 
 // inheritCustomCatalogCapabilities 应用 custom 目录行能力继承（BUG-0229，
-// 契约见 AI问答设计 8.6、工具体系设计 6.4）：合并胜出的 custom（global/personal）
+// 契约见 AI问答设计 8.6、工具体系设计 6.4）：合并胜出的 custom（global）
 // 行按 mergeModelCatalogItems 的同一合并键（裸 model，hybrid 身份已退役）
 // 查找内置扫描行（scanBuiltInCatalogItem 已过 ApplyBuiltInStaticDerivedFields
 // 静态兜底），仅填空 supportedToolsByProtocol / inputModalities /
@@ -640,7 +625,7 @@ func inheritCustomCatalogCapabilities(items, builtinRows []ModelCatalogItem) {
 	}
 	for index := range items {
 		item := &items[index]
-		if item.Scope != catalogScopeGlobal && item.Scope != catalogScopePersonal {
+		if item.Scope != catalogScopeGlobal {
 			continue
 		}
 		model := strings.TrimSpace(item.Model)
@@ -670,9 +655,6 @@ func inheritCustomCatalogCapabilities(items, builtinRows []ModelCatalogItem) {
 }
 
 func catalogScopePriority(scope string) int {
-	if scope == catalogScopePersonal {
-		return 3
-	}
 	if scope == catalogScopeGlobal {
 		return 2
 	}
@@ -894,11 +876,11 @@ func (s *Store) ListProviderModelSelectionOptions(ctx context.Context, query Mod
 // that carry at least one in-catalog model option under the query filter
 // (v8-D media-domain default-provider convergence). 单表后双臂合流为一条
 // models 查询：builtin 臂的 catalog_visible 谓词收窄为 builtin 行、custom 臂
-// 的 scope 窗口保持，谓词集与 ListProviderModelSelectionOptions 完全同构
+// 恒为 scope='global'，谓词集与 ListProviderModelSelectionOptions 完全同构
 // （hybrid 不在 vendors 值域，经 modelOptionSourceCodes 自然排除），只取
 // DISTINCT provider_code，不受 options endpoint LIMIT 50 截断。
 func (s *Store) ListProviderModelOptionProviderCodes(ctx context.Context, query ModelOptionQuery) ([]string, error) {
-	// 单表后 DISTINCT 聚合只看 vendor 窗口（builtin ∪ global/personal 同表）；
+	// 单表后 DISTINCT 聚合只看 vendor 窗口（builtin ∪ global 同表）；
 	// openai 自剔除臂随通用连接器退场删除，builtin 源与 custom 源同集。
 	sourceCodes, _, err := s.modelOptionSourceCodes(ctx, query.ProviderCode, query.Protocol)
 	if err != nil {
@@ -915,14 +897,8 @@ func (s *Store) ListProviderModelOptionProviderCodes(ctx context.Context, query 
 		"(" + s.visibleTruePredicate("catalog_visible") + " OR scope != 'builtin')",
 	}
 	args := append([]any{}, stringSliceToAny(sourceCodes)...)
-	// 双臂合流查询：builtin 行不受 owner 归属窗口过滤（旧 builtin 臂无窗口），
-	// global/personal 行保持 owner 可见性。
-	if trimmedAccount := strings.TrimSpace(query.SystemAccountID); trimmedAccount != "" {
-		clauses = append(clauses, "(scope = 'builtin' OR (scope = 'global' AND system_account_id IS NULL) OR (scope = 'personal' AND system_account_id = ?))")
-		args = append(args, trimmedAccount)
-	} else {
-		clauses = append(clauses, "(scope = 'builtin' OR (scope = 'global' AND system_account_id IS NULL))")
-	}
+	// 双臂合流查询：builtin 行不受 owner 归属窗口过滤，custom 行恒为 global。
+	clauses = append(clauses, "(scope = 'builtin' OR scope = 'global')")
 	args = s.appendCatalogModeFilter(&clauses, args, query.Modes)
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT DISTINCT COALESCE(vendor_code, '') AS provider_code
 		FROM `+s.table("models")+`
@@ -1040,16 +1016,11 @@ func (s *Store) listCustomModelOptions(ctx context.Context, providerCodes []stri
 	}
 	clauses := []string{
 		"vendor_code IN (" + placeholders(len(codes)) + ")",
+		"scope = 'global'",
 		"status = 'active'",
 		"(shutdown_date IS NULL OR trim(shutdown_date) = '' OR shutdown_date > " + s.todayText() + ")",
 	}
 	args := append([]any{}, stringSliceToAny(codes)...)
-	if trimmedAccount := strings.TrimSpace(query.SystemAccountID); trimmedAccount != "" {
-		clauses = append(clauses, "((scope = 'global' AND system_account_id IS NULL) OR (scope = 'personal' AND system_account_id = ?))")
-		args = append(args, trimmedAccount)
-	} else {
-		clauses = append(clauses, "scope = 'global' AND system_account_id IS NULL")
-	}
 	args = s.appendOptionTextFilter(&clauses, args, query)
 	args = s.appendCatalogModeFilter(&clauses, args, query.Modes)
 	args = appendSelectedOrderArgs(args, query)
@@ -1289,9 +1260,6 @@ func mergeProviderModelOptionRows(rows []modelOptionRow, query ModelOptionQuery)
 }
 
 func optionScopePriority(scope string) int {
-	if scope == catalogScopePersonal {
-		return 3
-	}
 	if scope == catalogScopeGlobal {
 		return 2
 	}
@@ -1328,7 +1296,7 @@ func normalizedModelReleaseDate(value *string) string {
 // FindProviderModelCapabilities ports findProviderModelTestCatalogItemAsync +
 // findProviderModelCapabilitiesAsync: active, visible, unshutdown rows only,
 // merged with scope priority and ordered by the test-catalog comparator.
-func (s *Store) FindProviderModelCapabilities(ctx context.Context, providerCode, systemAccountID, model string) (*ModelCapabilities, error) {
+func (s *Store) FindProviderModelCapabilities(ctx context.Context, providerCode, model string) (*ModelCapabilities, error) {
 	trimmedModel := strings.TrimSpace(model)
 	if trimmedModel == "" {
 		return nil, nil
@@ -1341,7 +1309,7 @@ func (s *Store) FindProviderModelCapabilities(ctx context.Context, providerCode,
 	if err != nil {
 		return nil, err
 	}
-	customItems, err := s.listCustomModelRows(ctx, sourceCodes, systemAccountID, false, trimmedModel)
+	customItems, err := s.listCustomModelRows(ctx, sourceCodes, false, trimmedModel)
 	if err != nil {
 		return nil, err
 	}
@@ -1474,9 +1442,6 @@ func mergeTestCatalogItems(items []testCatalogItem) *testCatalogItem {
 }
 
 func testCatalogPriority(scope string) int {
-	if scope == catalogScopePersonal {
-		return 3
-	}
 	if scope == catalogScopeGlobal {
 		return 2
 	}

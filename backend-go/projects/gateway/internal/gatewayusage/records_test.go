@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagewriter"
 )
 
 type fixedClock struct{ ms int64 }
@@ -405,5 +407,72 @@ func TestBuildGatewayErrorResponseSnapshot(t *testing.T) {
 	}
 	if snapshot.LastUpstream == nil || snapshot.LastUpstream.AccountID != "acc1" || snapshot.LastUpstream.StatusCode != &status {
 		t.Fatalf("last attempt = %+v", snapshot.LastUpstream)
+	}
+}
+
+// TestNormalizeUsageRecordInputSnapshotSurvivesWriterNormalization 回归 T235：
+// 网关层已把快照归一化为 gatewayusage.OrderedObject，落库前 usagewriter 会
+// 再归一化一次；若 writer 不识别跨包有序对象，快照会被结构体反射成空对象，
+// request/response_snapshot_json 落库即变成 {}。
+func TestNormalizeUsageRecordInputSnapshotSurvivesWriterNormalization(t *testing.T) {
+	status := 503
+	first, err := NormalizeUsageRecordInput(UsageRecordInput{
+		TraceID:       "trace-snapshot-roundtrip",
+		TrafficSource: "gateway",
+		RequestSnapshot: UsageRequestSnapshot{
+			Method:  "POST",
+			Path:    "/v1/responses",
+			Headers: map[string]any{"accept-encoding": "zstd,gzip"},
+		},
+		ResponseSnapshot: &UsageResponseSnapshot{
+			StatusCode:   &status,
+			ErrorMessage: "不支持的上游响应压缩编码: zstd",
+			GeneratedBy:  GeneratedByGateway,
+		},
+	}, fixedClock{ms: 1700000000123}, nil)
+	if err != nil {
+		t.Fatalf("gatewayusage normalize err = %v", err)
+	}
+	if _, ok := first.RequestSnapshot.(*OrderedObject); !ok {
+		t.Fatalf("gatewayusage request snapshot type = %T, want *OrderedObject", first.RequestSnapshot)
+	}
+	second, err := usagewriter.NormalizeUsageRecordInput(first, fixedClock{ms: 1700000000123}, nil)
+	if err != nil {
+		t.Fatalf("usagewriter normalize err = %v", err)
+	}
+	requestSnapshot, ok := second.RequestSnapshot.(*usagewriter.OrderedObject)
+	if !ok {
+		t.Fatalf("writer request snapshot type = %T, want *usagewriter.OrderedObject", second.RequestSnapshot)
+	}
+	if got := requestSnapshot.Get("method"); got != "POST" {
+		t.Fatalf("request method = %v", got)
+	}
+	if got := requestSnapshot.Get("path"); got != "/v1/responses" {
+		t.Fatalf("request path = %v", got)
+	}
+	if keys := requestSnapshot.Keys(); len(keys) == 0 {
+		t.Fatal("request snapshot lost all keys")
+	}
+	// 嵌套跨包有序对象（headers）同样必须保留，避免只修顶层、嵌套仍落成
+	// 空对象的回归。
+	headerSnapshot, ok := requestSnapshot.Get("headers").(*usagewriter.OrderedObject)
+	if !ok {
+		t.Fatalf("request headers type = %T, want *usagewriter.OrderedObject", requestSnapshot.Get("headers"))
+	}
+	if got := headerSnapshot.Get("accept-encoding"); got != "zstd,gzip" {
+		t.Fatalf("request headers accept-encoding = %v", got)
+	}
+	responseSnapshot, ok := second.ResponseSnapshot.(*usagewriter.OrderedObject)
+	if !ok {
+		t.Fatalf("writer response snapshot type = %T, want *usagewriter.OrderedObject", second.ResponseSnapshot)
+	}
+	if got := responseSnapshot.Get("errorMessage"); got != "不支持的上游响应压缩编码: zstd" {
+		t.Fatalf("response errorMessage = %v", got)
+	}
+	if got := responseSnapshot.Get("statusCode"); got != 503 {
+		t.Fatalf("response statusCode = %v", got)
+	}
+	if keys := responseSnapshot.Keys(); len(keys) == 0 {
+		t.Fatal("response snapshot lost all keys")
 	}
 }

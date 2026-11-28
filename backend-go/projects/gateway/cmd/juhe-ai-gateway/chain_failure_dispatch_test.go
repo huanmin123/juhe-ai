@@ -926,7 +926,7 @@ func TestGatewayChain5xxFailsOverToNextCandidate(t *testing.T) {
 	// group_accounts.local_priority，低值在前，避免依赖 CJK 名称 collator）。
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, created_at) VALUES (?, ?, 'acc_2', 1, 10, ?)`,
 		fixture.groupID, fixture.systemAccount, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_2', 'gpt-test', 'mdl_gpt-test', ?)`, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_2', 'mdl_gpt-test', 'gpt-test', 'exact', ?)`, now)
 	// B4 第一批单连接事实源：acc_2 需要 enabled 连接行才能水合。
 	chainSeedAccountConnection(t, fixture.db, "acc_2", secondUpstream.URL)
 	seed(`UPDATE accounts SET credentials_encrypted = ? WHERE id = ?`,
@@ -982,7 +982,7 @@ func TestGatewayChainAllUpstreamHTTPFailuresRenderExhaustion(t *testing.T) {
 		fixture.systemAccount, mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key-2", "base_url": upstream.URL}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, 'acc_2', 1, ?)`,
 		fixture.groupID, fixture.systemAccount, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_2', 'gpt-test', 'mdl_gpt-test', ?)`, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_2', 'mdl_gpt-test', 'gpt-test', 'exact', ?)`, now)
 	// B4 第一批单连接事实源：acc_2 需要 enabled 连接行才能水合。
 	chainSeedAccountConnection(t, fixture.db, "acc_2", upstream.URL)
 	seed(`UPDATE accounts SET credentials_encrypted = ? WHERE id = ?`,

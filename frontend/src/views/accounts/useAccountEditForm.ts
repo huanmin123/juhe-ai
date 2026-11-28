@@ -13,6 +13,7 @@ import type {
   AccountEditBasicDetail,
   AccountListItem,
   AccountMutationResult,
+  AccountSupportedModelInput,
   AccountSummary,
   AccountType,
   GroupOptionSummary,
@@ -53,7 +54,11 @@ import {
 import { defaultAccountForm } from './accountFormDefaults'
 import { isAuthorizedAccount } from './accountFormatters'
 import type { AccountFormModel } from './accountFormTypes'
-import { FALLBACK_PROVIDERS } from './accountOptions'
+import {
+  exactSupportedModelNames,
+  normalizeSupportedModelInputs,
+  supportModelInputFromText
+} from './accountSupportedModels'
 import { accountProviderProtocolKind, canCreateOAuthAccount, supportsOAuthAccountType } from './accountProviderCapabilities'
 import { rememberAccountProxyLabel } from './accountProxyDisplay'
 import { authUrl } from './accountOAuthPayload'
@@ -92,6 +97,11 @@ export interface UseAccountEditFormOptions {
   accounts: ReadonlyValue<AccountListItem[]>
   /** 当前路由能力域（v8-D 媒体域新建默认供应商收敛依据；四域路由共用本组合式）。 */
   capabilityDomain: ComputedRef<AccountCapabilityDomain>
+  /** connector-options 投影装载态（P5c2）：未就绪/失败时不打开创建/编辑表单。 */
+  connectorCatalogLoading: ReadonlyValue<boolean>
+  connectorCatalogError: ReadonlyValue<unknown>
+  /** 打开表单前确保投影已装配（按需加载，不改变列表首屏零预取语义）。 */
+  ensureConnectorCatalog: () => Promise<void>
   extractApiErrorMessage: (error: unknown, fallback: string) => string
   groupIdForAccount: (accountId: string) => string | undefined
   groups: ReadonlyValue<GroupOptionSummary[]>
@@ -149,11 +159,9 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   })
   // 映射客户端模型候选池（2026-11-07 跨协议退役契约）：source 可跨供应商，
   // 池不传 providerCode（全供应商目录），也不传 protocol（目录全量行，前端按
-  // 映射行协议 token 过滤）；打开弹窗/装载编辑详情时主动加载，保存校验在
-  // 池未就绪/加载失败时阻止保存（mappingSourceModelOptionsReady）。
+  // 映射行协议 token 过滤）；只作为左侧输入建议，目录缺失或加载失败不阻止保存。
   const {
     loading: mappingPoolModelsLoading,
-    loadFailed: mappingPoolLoadFailed,
     loadModelOptions: loadMappingPoolModelOptions,
     modelOptionsTruncated: mappingPoolModelOptionsTruncated,
     resetModelOptions: resetMappingPoolModelOptions,
@@ -164,7 +172,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       message.error(options.extractApiErrorMessage(error, '加载客户端模型目录失败'))
     }
   })
-  const mappingSourceModelOptionsReady = ref(false)
   const mappingSourceModelOptionsTruncated = mappingPoolModelOptionsTruncated
   const strategyModelsLoading = computed(() => providerModelsLoading.value || mappingPoolModelsLoading.value)
   const {
@@ -261,9 +268,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     isManagementView: options.isManagementView,
     loadData: options.loadData,
     refreshAccountMutationRows: options.refreshAccountMutationRows,
-    mappingSourceModelOptions,
-    mappingSourceModelOptionsReady,
-    ensureMappingSourceModelOptions: loadMappingSourceModelOptions,
     providerModelOptions,
     modalOpen,
     providers: availableProviders,
@@ -311,9 +315,31 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
 
   function mergedProviderDefinitions(): ProviderDefinition[] {
     return mergeAccountProviderDefinitions(
-      options.providers.value.length ? options.providers.value : FALLBACK_PROVIDERS,
+      options.providers.value,
       options.providerDefinitions.value
     )
+  }
+
+  /**
+   * connector-options 投影就绪判定（P5c2）：投影装载中或失败时不打开创建/编辑
+   * 表单——空档案表单既不可保存也无法给出权威默认值。列表行仍可见，页面顶部
+   * 错误横幅提供重试入口。
+   */
+  function connectorCatalogReady(): boolean {
+    return !options.connectorCatalogLoading.value && !options.connectorCatalogError.value
+  }
+
+  async function ensureConnectorCatalogReady(): Promise<void> {
+    try {
+      await options.ensureConnectorCatalog()
+    } catch (error) {
+      // 错误态由 useAccountListData 统一置位；这里只保留原始错误日志。
+      console.error(error)
+    }
+  }
+
+  function warnConnectorCatalogNotReady(): void {
+    message.warning('连接器目录未就绪，请稍后重试')
   }
 
   function resetForm(providerCode = '', type: AccountType = '') {
@@ -364,6 +390,11 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   }
 
   async function openCreate() {
+    await ensureConnectorCatalogReady()
+    if (!connectorCatalogReady()) {
+      warnConnectorCatalogNotReady()
+      return
+    }
     const requestToken = nextFormOpenRequestToken()
     if (options.isManagementView.value && !options.accountScopeParams.value?.systemAccountId) {
       message.warning('请先选择目标系统账户，再创建 AI 账户')
@@ -452,7 +483,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       () => form.providerProtocolProfileId
     ],
     () => {
-      const supportedModels = [...new Set(form.supportedModels.map((model) => model.trim()).filter(Boolean))]
+      // 检查模型只能用 exact 支持项：prefix 项切换后自动改选首个精确锚点。
+      const supportedModels = exactSupportedModelNames(form.supportedModels)
       const current = form.healthCheckModel.trim()
       if (!supportedModels.includes(current)) form.healthCheckModel = supportedModels[0] ?? ''
     },
@@ -586,6 +618,11 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     scopeParams: AccountScopeParams,
     listAccount: AccountListItem | undefined
   ): Promise<void> {
+    await ensureConnectorCatalogReady()
+    if (!connectorCatalogReady()) {
+      warnConnectorCatalogNotReady()
+      return
+    }
     const requestToken = nextFormOpenRequestToken()
     const editScopeParams = scopeParams
     editingId.value = accountId
@@ -728,7 +765,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       // v8-C：模型候选按账户能力域过滤目录 mode（对话账户选不出非对话模型）。
       modes: [...DOMAIN_MODEL_MODES[form.capabilityDomain]],
       selectedIds: [
-        ...form.supportedModels,
+        ...exactSupportedModelNames(form.supportedModels),
         ...form.modelMappings.map((mapping) => mapping.sourceModel)
       ]
     })
@@ -764,7 +801,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       ...(keyword.trim() ? { keyword: keyword.trim() } : {}),
       selectedIds
     })
-    mappingSourceModelOptionsReady.value = !mappingPoolLoadFailed.value
   }
 
   function applyLoadedAccountDetailToEditForm(
@@ -890,6 +926,11 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   }
 
   async function openClone(account: AccountListItem) {
+    await ensureConnectorCatalogReady()
+    if (!connectorCatalogReady()) {
+      warnConnectorCatalogNotReady()
+      return
+    }
     const requestToken = nextFormOpenRequestToken()
     savedApiKeyRuntimeSnapshot.value = undefined
     accountApiKeyRuntimeLoading.value = false
@@ -1045,7 +1086,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   function resetDeferredAccountOptionState(): void {
     resetProviderModelOptions()
     resetMappingPoolModelOptions()
-    mappingSourceModelOptionsReady.value = false
     resetAccountTagOptions()
   }
 
@@ -1099,7 +1139,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     isSupportedOAuthForm,
     isTokenCredentialForm,
     mappingSourceModelOptions,
-    mappingSourceModelOptionsReady,
     modalConfirmLoading,
     modalOkButtonProps,
     modalOpen,
@@ -1204,12 +1243,17 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
 }
 
 /**
- * 供应商读面随协议档案表退役后（供应商与上游协议面重构设计 §9.11），
- * `/providers/{code}` 只返回 vendors 身份字段：`protocolProfiles`、
- * `accountTypes`、`defaultProtocolProfileId` 恒为空。前端账户表单尚未迁移到
- * 连接预设契约，仍以内置定义驱动账户类型与凭证区渲染，因此服务端详情为空时
- * 必须保留内置定义的协议形状；服务端返回完整档案（旧库或迁移完成后）仍以
- * 服务端为准。
+ * 供应商定义合并（2026-11-27 P5c2）：`fallback` 是 connector-options 投影装配
+ * 结果，是连接器清单、协议档案与能力域的唯一来源；`loaded` 是
+ * `/providers/:code` 的供应商级元数据。因此投影存在时：
+ *
+ * - `protocolProfiles` / `defaultProtocolProfileId` / `accountTypes` /
+ *   `capabilities` / `protocolCode` / `protocolVersion` 始终取 fallback，
+ *   loaded 的旧档案不得反超投影；
+ * - loaded 只覆盖 provider 级元数据（name/enabled/baseUrl/
+ *   defaultHealthCheckModel/defaultSupportedModels/peakWindows 等），缺失时
+ *   保留 fallback 值；
+ * - fallback 无档案而 loaded 有档案时（仅测试或投影未装配场景）退回 loaded。
  */
 export function mergeProviderDefinition(
   fallback: ProviderDefinition | undefined,
@@ -1217,19 +1261,24 @@ export function mergeProviderDefinition(
 ): ProviderDefinition | undefined {
   if (!fallback) return loaded
   if (!loaded) return fallback
-  if (loaded.protocolProfiles.length > 0) return loaded
+  if (!fallback.protocolProfiles.length && loaded.protocolProfiles.length) {
+    return { ...fallback, ...loaded }
+  }
   return {
     ...fallback,
     ...loaded,
+    protocolProfiles: fallback.protocolProfiles,
     defaultProtocolProfileId: fallback.defaultProtocolProfileId,
     protocolCode: fallback.protocolCode,
     protocolVersion: fallback.protocolVersion,
-    baseUrl: fallback.baseUrl,
-    defaultHealthCheckModel: loaded.defaultHealthCheckModel || fallback.defaultHealthCheckModel,
-    defaultSupportedModels: loaded.defaultSupportedModels.length ? loaded.defaultSupportedModels : fallback.defaultSupportedModels,
     accountTypes: fallback.accountTypes,
     capabilities: fallback.capabilities,
-    protocolProfiles: fallback.protocolProfiles
+    baseUrl: loaded.baseUrl || fallback.baseUrl,
+    defaultHealthCheckModel: loaded.defaultHealthCheckModel || fallback.defaultHealthCheckModel,
+    defaultSupportedModels: loaded.defaultSupportedModels.length
+      ? loaded.defaultSupportedModels
+      : fallback.defaultSupportedModels,
+    peakWindows: loaded.peakWindows ?? fallback.peakWindows
   }
 }
 
@@ -1237,40 +1286,22 @@ export function mergeAccountProviderDefinitions(
   providerOptions: ProviderDefinition[],
   loadedDefinitions: ProviderDefinition[]
 ): ProviderDefinition[] {
-  const fallbackByCode = new Map<string, ProviderDefinition>(
-    FALLBACK_PROVIDERS.map((provider) => [provider.code, provider])
-  )
   const loadedByCode = new Map<string, ProviderDefinition>(
     loadedDefinitions.map((provider) => [provider.code, provider])
   )
-  const base = providerOptions.length ? providerOptions : FALLBACK_PROVIDERS
   const merged: ProviderDefinition[] = []
   const seen = new Set<string>()
-  for (const provider of base) {
+  for (const provider of providerOptions) {
     seen.add(provider.code)
-    const definition = mergeProviderDefinition(fallbackByCode.get(provider.code), loadedByCode.get(provider.code))
-    if (!definition) {
-      merged.push(provider)
-      continue
-    }
-    merged.push({
-      ...definition,
-      id: provider.id,
-      code: provider.code,
-      name: provider.name,
-      enabled: provider.enabled,
-      // peakWindows 来自服务端列表行（peak_windows.go 单一数据源）：懒加载
-      // 定义缺失走 fallback 合并时会被无口径的回退表覆盖，这里始终以基座行
-      // 为准，保证时间计划快捷预设与目录联动。
-      peakWindows: provider.peakWindows ?? definition.peakWindows
-    })
+    merged.push(mergeProviderDefinition(provider, loadedByCode.get(provider.code)) ?? provider)
   }
-  // 懒加载得到的完整定义可能覆盖基座之外的供应商码（媒体族不在 options 轻量
-  // 清单与回退清单里）：不追加会让标题、类型默认值与矩阵过滤永远缺这批供应商。
+  // 懒加载得到的完整定义可能覆盖基座之外的供应商码：追加时同样只以服务端
+  // 元数据为准（无投影可合并）。投影里有连接器但基座缺该 vendor 时不新增供应
+  // 商——供应商名单由 `/providers/*` 决定（投影装配阶段已按此忽略连接器）。
   for (const provider of loadedDefinitions) {
     if (!provider.code || seen.has(provider.code)) continue
     seen.add(provider.code)
-    merged.push(mergeProviderDefinition(fallbackByCode.get(provider.code), provider) ?? provider)
+    merged.push(provider)
   }
   return merged
 }
@@ -1369,10 +1400,17 @@ function authorizedAccountBasicDetail(
   account: AccountListItem,
   advanced: AccountAdvancedDetail
 ): AccountEditBasicDetail {
-  const supportedModels = [...new Set([
-    account.healthCheckModel,
-    ...advanced.modelMappings.map((mapping) => mapping.upstreamModel)
-  ].map((model) => model.trim()).filter(Boolean))]
+  // 授权实例不复制来源账户支持项：只在基础编辑读面按检查模型 + 映射目标派生
+  // 展示集合；映射目标可能来自 prefix 支持项（名字带末尾星号），按文本推导
+  // 模式，不把通配名误装成 exact。
+  const supportedModels = normalizeSupportedModelInputs([
+    ...(account.healthCheckModel.trim()
+      ? [{ model: account.healthCheckModel.trim(), matchMode: 'exact' as const }]
+      : []),
+    ...advanced.modelMappings
+      .map((mapping) => supportModelInputFromText(mapping.targetSupportedModel))
+      .filter((item): item is AccountSupportedModelInput => Boolean(item))
+  ])
   return {
     id: account.id,
     configRevision: advanced.configRevision,

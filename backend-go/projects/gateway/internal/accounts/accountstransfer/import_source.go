@@ -181,9 +181,12 @@ func AdaptImportSource(data any, mode string, assertSafeUpstream func(string) er
 	if state.Source.Skipped > importSourceMessageLimit {
 		addSourceMessage(state, fmt.Sprintf("另有 %d 条来源记录未逐项展开", state.Source.Skipped-importSourceMessageLimit))
 	}
+	// 适配器合成文档钉在协议版本 1（§11.5）：合成记录的 supportedModels 是
+	// 字符串数组、映射（如有）是 v1 遗留键，读取按 v1 逐项 exact 解释；缺省
+	// 回填由导入计划按 registry 默认具体名承载，适配器不感知版本 2 对象形状。
 	document := map[string]any{
 		"type":    AccountImportProtocolType,
-		"version": float64(AccountImportProtocolVersion),
+		"version": float64(1),
 	}
 	proxies := state.proxies
 	if proxies == nil {

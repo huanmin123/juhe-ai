@@ -1,18 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  ANTHROPIC_ANTHROPIC_V1_PROFILE_ID,
-  DEEPSEEK_OPENAI_V1_PROFILE_ID,
-  GEMINI_NATIVE_V1BETA_PROFILE_ID,
-  GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
-  GLM_GENERAL_OPENAI_V1_PROFILE_ID,
-  GPT_OPENAI_V1_PROFILE_ID,
-  MINIMAX_OPENAI_V1_PROFILE_ID,
-  QWEN_OPENAI_V1_PROFILE_ID,
-  VOLCENGINE_OPENAI_V1_PROFILE_ID,
-  VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
-  XAI_OPENAI_V1_PROFILE_ID
-} from '@/shared/providerProtocol'
 import type { ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import {
   allAccountEndpointModes,
@@ -20,6 +7,7 @@ import {
   endpointModesForProfile,
   type AccountProviderProfileLike
 } from './accountProviderCapabilities'
+import { testProfileById, testProviderByCode, TEST_PROFILE_IDS } from './__testkit__/providerFixtures'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import {
   ACCOUNT_CAPABILITY_DOMAINS,
@@ -44,8 +32,6 @@ import {
   mediaDomainModelProtocolTokens,
   preferredMediaDomainProviderCode
 } from './accountCapabilityDomains'
-import { FALLBACK_PROVIDERS } from './accountOptions'
-import { mergeAccountProviderDefinitions } from './useAccountEditForm'
 
 describe('能力域枚举与标签', () => {
   it('域枚举固定为六值，顺序与 CHECK 约束一致（向量/重排拆分）', () => {
@@ -302,28 +288,21 @@ describe('deriveCapabilityDomain 推导规则（ruleVersion=2）', () => {
   })
 })
 
-// ---- M2 允许集/默认集镜像（五域退役后允许集/默认集仅 chat 持有；创建墙矩阵由 capabilityDomainAccountTypes 承担） ----
+// ---- M2 允许集/默认集（五域退役后允许集/默认集仅 chat 持有；投影 connectorUsage 驱动创建墙） ----
 
-function fallbackProfileById(id: string): AccountProviderProfileLike {
-  const provider = FALLBACK_PROVIDERS.find((item) => item.protocolProfiles.some((profile) => profile.id === id))
-  const profile = provider?.protocolProfiles.find((item) => item.id === id)
-  expect(profile, `FALLBACK_PROVIDERS 缺少档案 ${id}`).toBeTruthy()
-  return profile as AccountProviderProfileLike
-}
-
-// 三家媒体供应商现在也在 FALLBACK_PROVIDERS，直接复用真实回退档案，
-// 避免测试自造档案与生产回退形状漂移（T47）。
-const gptProfile = fallbackProfileById(GPT_OPENAI_V1_PROFILE_ID)
-const xaiProfile = fallbackProfileById(XAI_OPENAI_V1_PROFILE_ID)
-const glmProfile = fallbackProfileById(GLM_GENERAL_OPENAI_V1_PROFILE_ID)
-const deepseekProfile = fallbackProfileById(DEEPSEEK_OPENAI_V1_PROFILE_ID)
-const anthropicProfile = fallbackProfileById(ANTHROPIC_ANTHROPIC_V1_PROFILE_ID)
-const geminiNativeProfile = fallbackProfileById(GEMINI_NATIVE_V1BETA_PROFILE_ID)
-const geminiOpenAIChatProfile = fallbackProfileById(GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID)
-const minimaxProfile = fallbackProfileById(MINIMAX_OPENAI_V1_PROFILE_ID)
-const volcengineProfile = fallbackProfileById(VOLCENGINE_OPENAI_V1_PROFILE_ID)
-const volcengineOpenSpeechProfile = fallbackProfileById(VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID)
-const qwenProfile = fallbackProfileById(QWEN_OPENAI_V1_PROFILE_ID)
+// 夹具由显式 connector 投影经 buildConnectorProfiles 装配，取代已删除的
+// FALLBACK_PROVIDERS（P5c2：连接器清单唯一来源是 registry 投影）。
+const gptProfile = testProfileById(TEST_PROFILE_IDS.gpt)
+const xaiProfile = testProfileById(TEST_PROFILE_IDS.xai)
+const glmProfile = testProfileById(TEST_PROFILE_IDS.glmGeneral)
+const deepseekProfile = testProfileById(TEST_PROFILE_IDS.deepseekOpenAI)
+const anthropicProfile = testProfileById(TEST_PROFILE_IDS.anthropic)
+const geminiNativeProfile = testProfileById(TEST_PROFILE_IDS.geminiNative)
+const geminiOpenAIChatProfile = testProfileById(TEST_PROFILE_IDS.geminiOpenAIChat)
+const minimaxProfile = testProfileById(TEST_PROFILE_IDS.minimax)
+const volcengineProfile = testProfileById(TEST_PROFILE_IDS.volcengineArk)
+const volcengineOpenSpeechProfile = testProfileById(TEST_PROFILE_IDS.volcengineOpenSpeech)
+const qwenProfile = testProfileById(TEST_PROFILE_IDS.qwen)
 
 describe('allowedEndpointModesFor：chat 域允许集 = 13 值对话锚集合 ∩ 供应商词表（v8-A + 向量/重排拆分）', () => {
   it('gpt：chat×2+responses×2（embeddings_json 已随向量域拆分退出 chat 域）', () => {
@@ -396,13 +375,14 @@ describe('allowedEndpointModesFor：chat 域允许集 = 13 值对话锚集合 �
   })
 
   it('gemini native：generateContent/interactions/countTokens/embedContent，images_json 不在词表', () => {
+    // 顺序直接来自 registry chat endpointModeCombos（mode 字典序），不再由前端族规则重排。
     expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiNativeProfile, accountType: 'api_key' })).toEqual([
+      'count_tokens',
+      'embed_content',
       'generate_content_json',
       'generate_content_sse',
       'interactions_json',
-      'interactions_sse',
-      'count_tokens',
-      'embed_content'
+      'interactions_sse'
     ])
   })
 
@@ -665,11 +645,10 @@ describe('媒体生命周期定案（v7）辅助语义', () => {
 })
 
 describe('preferredMediaDomainProviderCode：媒体域新建默认供应商收敛（v8-D）', () => {
-  const providerByCode = (code: string, overrides: Partial<ProviderDefinition> = {}): ProviderDefinition => {
-    const provider = FALLBACK_PROVIDERS.find((item) => item.code === code)
-    expect(provider, `FALLBACK_PROVIDERS 缺少供应商 ${code}`).toBeTruthy()
-    return { ...provider!, ...overrides }
-  }
+  const providerByCode = (code: string, overrides: Partial<ProviderDefinition> = {}): ProviderDefinition => ({
+    ...testProviderByCode(code),
+    ...overrides
+  })
 
   it('video 域：清单序里首个「启用 + 域矩阵放行 + 有在售目录」的供应商胜出', () => {
     expect(preferredMediaDomainProviderCode({
@@ -732,33 +711,40 @@ describe('preferredMediaDomainProviderCode：媒体域新建默认供应商收�
   })
 })
 
-describe('媒体域三家供应商回退定义（T47）', () => {
+describe('connectorUsage 驱动的媒体域创建墙（P5c2：投影唯一来源）', () => {
   it.each([
-    ['minimax', MINIMAX_OPENAI_V1_PROFILE_ID, ['video', 'audio']],
+    ['minimax', TEST_PROFILE_IDS.minimax, ['video', 'audio']],
     // volcengine 的媒体域按档案拆分：Ark 承接 chat/video/image，OpenSpeech 承接 audio。
-    ['volcengine', VOLCENGINE_OPENAI_V1_PROFILE_ID, ['video', 'image']],
-    ['volcengine', VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID, ['audio']],
-    ['qwen', QWEN_OPENAI_V1_PROFILE_ID, ['video', 'audio']]
-  ] as const)('%s/%s 在 FALLBACK_PROVIDERS 且按档案×域可建户', (code, profileId, domains) => {
-    const provider = FALLBACK_PROVIDERS.find((item) => item.code === code)
-    expect(provider, `FALLBACK_PROVIDERS 缺少媒体供应商 ${code}`).toBeTruthy()
-    const profile = provider!.protocolProfiles.find((item) => item.id === profileId)
-    expect(profile, `FALLBACK_PROVIDERS 缺少供应商 ${code} 的档案 ${profileId}`).toBeTruthy()
+    ['volcengine', TEST_PROFILE_IDS.volcengineArk, ['video', 'image']],
+    ['volcengine', TEST_PROFILE_IDS.volcengineOpenSpeech, ['audio']],
+    ['qwen', TEST_PROFILE_IDS.qwen, ['video', 'audio', 'embedding', 'rerank']]
+  ] as const)('%s/%s 按档案×域可建户', (code, profileId, domains) => {
+    const profile = testProfileById(profileId)
     for (const domain of ['video', 'audio', 'image'] as const) {
       expect(capabilityDomainAccountTypes({
         capabilityDomain: domain,
         providerCode: code,
-        profile: profile!
+        profile
       }), `${code}/${profileId} 域 ${domain} 可建户判定不符`).toEqual((domains as readonly string[]).includes(domain) ? ['api_key'] : [])
     }
   })
 
-  it('媒体表单合并逻辑保留三家供应商（服务端空档案不覆盖内置协议形状）', () => {
-    const merged = mergeAccountProviderDefinitions(FALLBACK_PROVIDERS, [])
-    for (const code of ['minimax', 'volcengine', 'qwen']) {
-      const provider = merged.find((item) => item.code === code)
-      expect(provider, `合并后缺少 ${code}`).toBeTruthy()
-      expect(provider!.protocolProfiles.length).toBeGreaterThan(0)
+  it('gpt：api_key 支持全部五个媒体/向量域，oauth 仅 chat（qwen 承载向量/重排）', () => {
+    const gpt = testProviderByCode('gpt')
+    const apiKeyProfile = gpt.protocolProfiles[0]
+    const oauthProfile = gpt.protocolProfiles[0]
+    expect(apiKeyProfile.connectorUsage?.api_key?.domains).toEqual(['chat', 'video', 'audio', 'image', 'embedding'])
+    expect(oauthProfile.connectorUsage?.oauth?.domains).toEqual(['chat'])
+    for (const domain of ['video', 'audio', 'image', 'embedding'] as const) {
+      expect(capabilityDomainAccountTypes({ capabilityDomain: domain, providerCode: 'gpt', profile: apiKeyProfile })).toEqual(['api_key'])
     }
+    expect(capabilityDomainAccountTypes({ capabilityDomain: 'rerank', providerCode: 'gpt', profile: apiKeyProfile })).toEqual([])
+    expect(capabilityDomainAccountTypes({ capabilityDomain: 'embedding', providerCode: 'qwen', profile: testProfileById(TEST_PROFILE_IDS.qwen) })).toEqual(['api_key'])
+    expect(capabilityDomainAccountTypes({ capabilityDomain: 'rerank', providerCode: 'qwen', profile: testProfileById(TEST_PROFILE_IDS.qwen) })).toEqual(['api_key'])
+  })
+
+  it('minimax 纯媒体投影无 chat 域（chat 允许集为空）', () => {
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxProfile, accountType: 'api_key' })).toEqual([])
+    expect(capabilityDomainAccountTypes({ capabilityDomain: 'chat', profile: minimaxProfile })).toEqual([])
   })
 })

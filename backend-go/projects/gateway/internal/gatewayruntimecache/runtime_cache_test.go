@@ -939,7 +939,7 @@ func catalogItem(provider, model string) ProviderModelCatalogItem {
 // 结果（供应商与上游协议面重构设计 §2.1/§3/§6.1）：目录存在对请求 owner 可见
 // 的 active 行 → matched；无可见 active 行（不存在/禁用）→ missing；空模型键
 // 短路 missing。providerCodes/includeUnpriced 是供应商收窄时代的过渡载体，
-// 不参与判定；systemAccountID 是可见性 owner。
+// 不参与判定；personal 目录退役后不再有可见性 owner。
 func TestProviderModelRouteResolutionOutcomes(t *testing.T) {
 	models := newFakeModels()
 	models.activeModels = []ModelsDirectoryEntry{
@@ -950,14 +950,14 @@ func TestProviderModelRouteResolutionOutcomes(t *testing.T) {
 	svc := newTestService(t, models, clock, nil)
 	ctx := context.Background()
 
-	matched, err := svc.ResolveCachedProviderModelRouteAsync(ctx, " gpt-x ", "", false)
+	matched, err := svc.ResolveCachedProviderModelRouteAsync(ctx, " gpt-x ", false)
 	if err != nil {
 		t.Fatalf("matched resolve: %v", err)
 	}
 	if matched.Outcome != ProviderModelRouteMatched || matched.ModelKey != "gpt-x" {
 		t.Fatalf("matched outcome mismatch: %+v", matched)
 	}
-	missing, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "unknown", "", false)
+	missing, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "unknown", false)
 	if err != nil {
 		t.Fatalf("missing resolve: %v", err)
 	}
@@ -966,11 +966,11 @@ func TestProviderModelRouteResolutionOutcomes(t *testing.T) {
 	}
 	// 目录归一化 TrimSpace 后精确匹配："gpt-x " 行以 "gpt-x" 命中，大小写
 	// 变体不命中（binary 语义）。
-	caseSensitive, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "GPT-X", "", false)
+	caseSensitive, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "GPT-X", false)
 	if err != nil || caseSensitive.Outcome != ProviderModelRouteMissing {
 		t.Fatalf("大小写必须按 binary 区分: %+v err=%v", caseSensitive, err)
 	}
-	empty, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "gpt-x", "", false)
+	empty, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "gpt-x", false)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -978,71 +978,53 @@ func TestProviderModelRouteResolutionOutcomes(t *testing.T) {
 	if empty.Outcome != ProviderModelRouteMatched || empty.ModelKey != "gpt-x" {
 		t.Fatalf("空 providerCodes 不得影响 models 目录判定: %+v", empty)
 	}
-	blank, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "   ", "", false)
+	blank, err := svc.ResolveCachedProviderModelRouteAsync(ctx, "   ", false)
 	if err != nil || blank.Outcome != ProviderModelRouteMissing || blank.ModelKey != "" {
 		t.Fatalf("空模型键必须短路 missing: %+v err=%v", blank, err)
 	}
 }
 
-// TestModelsDirectoryVisibilityByScope 覆盖 §2.1 可见性规则（终态 404/503 二
-// 分的数据面）：builtin/global 对任意 owner（含空串）可见；personal 仅属主精
-// 确匹配可见、owner 不同或 owner 为空不可见；非 active 行不进集合（不可见）。
-func TestModelsDirectoryVisibilityByScope(t *testing.T) {
+// TestModelsDirectoryVisibilityBuiltinGlobal 覆盖 §2.1 可见性规则（终态
+// 404/503 二分的数据面）：builtin/global 行可见；非 active 行不进集合
+// （不可见）。personal 目录已退役，目录读取 SQL 本身只取 builtin/global。
+func TestModelsDirectoryVisibilityBuiltinGlobal(t *testing.T) {
 	models := newFakeModels()
 	models.activeModels = []ModelsDirectoryEntry{
 		{PublicModel: "m-builtin", Scope: "builtin"},
-		{PublicModel: "m-global", Scope: "global", SystemAccountID: ""},
-		{PublicModel: "m-personal", Scope: "personal", SystemAccountID: "sys_owner"},
-		// scope='personal' 的 inactive 行不会从 SQL 读模型返回（status='active'
-		// 过滤），以缺席表达"非 active 不可见"。
+		{PublicModel: "m-global", Scope: "global"},
+		// 非 active 行不会从 SQL 读模型返回（status='active' 过滤），以缺席
+		// 表达"非 active 不可见"。
 	}
 	clock := newManualClock()
 	svc := newTestService(t, models, clock, nil)
 	ctx := context.Background()
 
-	resolve := func(owner, model string) (ProviderModelRouteOutcome, error) {
-		resolution, err := svc.ResolveCachedProviderModelRouteAsync(ctx, model, owner, true)
+	resolve := func(model string) (ProviderModelRouteOutcome, error) {
+		resolution, err := svc.ResolveCachedProviderModelRouteAsync(ctx, model, true)
 		if err != nil {
 			return "", err
 		}
 		return resolution.Outcome, nil
 	}
 
-	// builtin/global 对任意资源账户可见（含无属主上下文的空 owner）。
-	for _, owner := range []string{"", "sys_owner", "sys_other"} {
-		for _, model := range []string{"m-builtin", "m-global"} {
-			outcome, err := resolve(owner, model)
-			if err != nil || outcome != ProviderModelRouteMatched {
-				t.Fatalf("owner=%q model=%s 必须 matched（%s 全可见）: %+v err=%v", owner, model, model, outcome, err)
-			}
+	for _, model := range []string{"m-builtin", "m-global"} {
+		outcome, err := resolve(model)
+		if err != nil || outcome != ProviderModelRouteMatched {
+			t.Fatalf("model=%s 必须 matched（builtin/global 全可见）: %+v err=%v", model, outcome, err)
 		}
 	}
-	// personal 属主匹配可见。
-	if outcome, err := resolve("sys_owner", "m-personal"); err != nil || outcome != ProviderModelRouteMatched {
-		t.Fatalf("personal 属主匹配必须 matched: %+v err=%v", outcome, err)
-	}
-	// personal owner 不同不可见。
-	if outcome, err := resolve("sys_other", "m-personal"); err != nil || outcome != ProviderModelRouteMissing {
-		t.Fatalf("personal 非属主必须 missing: %+v err=%v", outcome, err)
-	}
-	// personal 行对空 owner（无属主上下文）不可见。
-	if outcome, err := resolve("", "m-personal"); err != nil || outcome != ProviderModelRouteMissing {
-		t.Fatalf("personal 对空 owner 必须 missing: %+v err=%v", outcome, err)
-	}
-	// personal 非 active（不在集合内）对属主同样不可见。
-	if outcome, err := resolve("sys_owner", "m-personal-inactive"); err != nil || outcome != ProviderModelRouteMissing {
-		t.Fatalf("personal 非 active 必须 missing: %+v err=%v", outcome, err)
+	if outcome, err := resolve("m-global-inactive"); err != nil || outcome != ProviderModelRouteMissing {
+		t.Fatalf("非 active 行必须 missing: %+v err=%v", outcome, err)
 	}
 }
 
-// TestModelsDirectorySharedCacheRoundTrip 覆盖共享缓存载荷的 (model, scope,
-// owner) 往返：personal 属主信息必须跨序列化保留，owner 判定在共享命中路径
-// 同样生效。
+// TestModelsDirectorySharedCacheRoundTrip 覆盖共享缓存载荷的 model 集合往返：
+// personal 退役后只保留 builtin/global 可见模型键，共享命中路径同样生效。
 func TestModelsDirectorySharedCacheRoundTrip(t *testing.T) {
 	models := newFakeModels()
 	models.activeModels = []ModelsDirectoryEntry{
 		{PublicModel: "m-builtin", Scope: "builtin"},
-		{PublicModel: "m-personal", Scope: "personal", SystemAccountID: "sys_owner"},
+		{PublicModel: "m-global", Scope: "global"},
 	}
 	clock := newManualClock()
 	shared := newFakeSharedFactory()
@@ -1050,22 +1032,22 @@ func TestModelsDirectorySharedCacheRoundTrip(t *testing.T) {
 	ctx := context.Background()
 
 	// 首读装载并写入共享层。
-	if _, err := svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "sys_owner", "m-personal"); err != nil {
+	if _, err := svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "m-global"); err != nil {
 		t.Fatalf("首读: %v", err)
 	}
 	// 丢弃进程内集合，逼出共享缓存命中路径。
 	svc.modelsDirCache.clear()
-	visible, err := svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "sys_owner", "m-personal")
+	visible, err := svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "m-global")
 	if err != nil || !visible {
-		t.Fatalf("共享命中 personal 属主必须可见: %+v err=%v", visible, err)
+		t.Fatalf("共享命中 global 必须可见: %+v err=%v", visible, err)
 	}
 	svc.modelsDirCache.clear()
-	visible, err = svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "sys_other", "m-personal")
+	visible, err = svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "m-personal")
 	if err != nil || visible {
-		t.Fatalf("共享命中 personal 非属主必须不可见: %+v err=%v", visible, err)
+		t.Fatalf("共享命中 personal 必须不可见: %+v err=%v", visible, err)
 	}
 	svc.modelsDirCache.clear()
-	visible, err = svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "", "m-builtin")
+	visible, err = svc.ResolveCachedGatewayModelsDirectoryActiveAsync(ctx, "m-builtin")
 	if err != nil || !visible {
 		t.Fatalf("共享命中 builtin 必须可见: %+v err=%v", visible, err)
 	}

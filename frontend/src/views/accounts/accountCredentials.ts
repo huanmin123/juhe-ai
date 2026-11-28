@@ -68,8 +68,9 @@ function buildApiKeyCredentials(form: AccountFormModel): Record<string, unknown>
     api_key: apiKey,
     base_url: form.baseUrl,
     supported_endpoint_modes: [...form.supportedEndpointModes],
-    // 火山方舟语音应用双值凭据（M6 契约 §9.2）：仅 volcengine 供应商提交；
-    // 写侧对其它供应商的同名字段直接拒绝。空值经 compact 丢弃（可选语义）。
+    // 火山方舟语音单值凭据（2026-10-17 TTS 迁移批）：speech_token 承载
+    // X-Api-Key；speech_appid 为退役遗留键，仅原样回传既有值，空值经 compact
+    // 丢弃（可选语义）。
     ...(isVolcengineProviderCode(form.providerCode)
       ? { speech_appid: form.speechAppId.trim(), speech_token: form.speechToken.trim() }
       : {})

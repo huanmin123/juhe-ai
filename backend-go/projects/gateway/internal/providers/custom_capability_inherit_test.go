@@ -73,7 +73,7 @@ func TestInheritCustomCatalogCapabilitiesMergeKeys(t *testing.T) {
 	}
 	customRow := func(provider string) ModelCatalogItem {
 		return ModelCatalogItem{
-			Scope:        catalogScopePersonal,
+			Scope:        catalogScopeGlobal,
 			ProviderCode: provider,
 			Model:        "gpt-6-sol",
 			// scanCustomCatalogItem 的空能力形状是空矩阵/空切片（非 nil）。

@@ -37,84 +37,82 @@ func w1PricingInput() gatewayusagePricingCostInput {
 func TestW1UsagePricingCatalogEstimateCost(t *testing.T) {
 	fixture := newW1PricedFixture(t)
 	catalog := newChainUsagePricingCatalog(fixture.cache)
-	// 空模型 / nil catalog：空串。
-	if got := catalog.ResolvePricingModel("openai", fixture.systemAccount, "  "); got != "" {
-		t.Fatalf("空模型 = %q", got)
+	// 空模型 / nil catalog：unpriced 0。
+	if facts := catalog.ResolvePricing(gatewayusagePricingCostInput{
+		ProviderCode: "openai", SystemAccountID: fixture.systemAccount, Model: "  ",
+	}); facts.PricingStatus != "unpriced" || facts.PricingModel != "" ||
+		facts.CostUsd == nil || *facts.CostUsd != 0 {
+		t.Fatalf("空模型 facts = %+v", facts)
 	}
 	var nilCatalog *chainUsagePricingCatalog
-	if got := nilCatalog.ResolvePricingModel("openai", fixture.systemAccount, "gpt-test"); got != "" {
-		t.Fatalf("nil catalog = %q", got)
+	if facts := nilCatalog.ResolvePricing(gatewayusagePricingCostInput{
+		ProviderCode: "openai", SystemAccountID: fixture.systemAccount, Model: "gpt-test",
+	}); facts.PricingStatus != "unpriced" || facts.CostUsd == nil || *facts.CostUsd != 0 {
+		t.Fatalf("nil catalog facts = %+v", facts)
 	}
 	// 命中定价模型。
-	if got := catalog.ResolvePricingModel("openai", fixture.systemAccount, "gpt-test"); got != "gpt-test" {
-		t.Fatalf("pricing model = %q", got)
+	if facts := catalog.ResolvePricing(gatewayusagePricingCostInput{
+		ProviderCode: "openai", SystemAccountID: fixture.systemAccount, Model: "gpt-test",
+	}); facts.PricingModel != "gpt-test" || facts.PricingStatus != "exact" {
+		t.Fatalf("pricing model facts = %+v", facts)
 	}
-	if got := catalog.ResolvePricingModel("openai", fixture.systemAccount, "  gpt-test  "); got != "gpt-test" {
-		t.Fatalf("trim 匹配 = %q", got)
+	if facts := catalog.ResolvePricing(gatewayusagePricingCostInput{
+		ProviderCode: "openai", SystemAccountID: fixture.systemAccount, Model: "  gpt-test  ",
+	}); facts.PricingModel != "gpt-test" {
+		t.Fatalf("trim 匹配 facts = %+v", facts)
 	}
-	// 未知模型：空串。
-	if got := catalog.ResolvePricingModel("openai", fixture.systemAccount, "gpt-never"); got != "" {
-		t.Fatalf("未知模型 = %q", got)
+	// 未知模型：unpriced 0。
+	if facts := catalog.ResolvePricing(gatewayusagePricingCostInput{
+		ProviderCode: "openai", SystemAccountID: fixture.systemAccount, Model: "gpt-never",
+	}); facts.PricingStatus != "unpriced" || facts.CostUsd == nil || *facts.CostUsd != 0 {
+		t.Fatalf("未知模型 facts = %+v", facts)
 	}
-	// EstimateCost：1.5×1 + 2.0×0.5 = 2.5 USD。
-	cost := catalog.EstimateCost(w1PricingInput())
-	if cost == nil || *cost < 2.499 || *cost > 2.501 {
-		t.Fatalf("cost = %v，want ~2.5", cost)
+	// 1.5×1 + 2.0×0.5 = 2.5 USD。
+	facts := catalog.ResolvePricing(w1PricingInput())
+	if facts.CostUsd == nil || *facts.CostUsd < 2.499 || *facts.CostUsd > 2.501 {
+		t.Fatalf("cost = %v，want ~2.5", facts.CostUsd)
 	}
-	// 无成本维度：nil。
+	// 无成本维度：不结算金额（保持 nil）。
 	empty := w1PricingInput()
 	empty.InputTokens = nil
 	empty.OutputTokens = nil
-	if got := catalog.EstimateCost(empty); got != nil {
-		t.Fatalf("无维度 = %v", got)
-	}
-	// 未知模型：nil。
-	unknown := w1PricingInput()
-	unknown.Model = "gpt-never"
-	if got := catalog.EstimateCost(unknown); got != nil {
-		t.Fatalf("未知模型 = %v", got)
-	}
-	// nil catalog / 空 model 安全。
-	if nilCatalog.EstimateCost(w1PricingInput()) != nil {
-		t.Fatal("nil catalog 必须 nil")
+	if facts := catalog.ResolvePricing(empty); facts.CostUsd != nil {
+		t.Fatalf("无维度 = %v", facts.CostUsd)
 	}
 }
 
 func TestW1UsagePricingCatalogCacheCosts(t *testing.T) {
 	fixture := newW1PricedFixture(t)
 	catalog := newChainUsagePricingCatalog(fixture.cache)
-	// 无 cache token：两个方法都 nil。
+	// 无 cache token：两个成本字段都 nil。
 	base := w1PricingInput()
 	base.InputTokens, base.OutputTokens = nil, nil
-	if got := catalog.EstimateCacheReadCost(base); got != nil {
-		t.Fatalf("无 read token = %v", got)
-	}
-	if got := catalog.EstimateCacheWriteCost(base); got != nil {
-		t.Fatalf("无 write token = %v", got)
+	if facts := catalog.ResolvePricing(base); facts.CacheReadCostUsd != nil || facts.CacheWriteCostUsd != nil {
+		t.Fatalf("无 cache token facts = %+v", facts)
 	}
 	// CacheRead：0.15 × 1M/1M = 0.15。
 	readTokens := 1_000_000
 	read := base
 	read.CacheReadTokens = &readTokens
-	got := catalog.EstimateCacheReadCost(read)
-	if got == nil || *got < 0.149 || *got > 0.151 {
-		t.Fatalf("cache read = %v，want ~0.15", got)
+	facts := catalog.ResolvePricing(read)
+	if facts.CacheReadCostUsd == nil || *facts.CacheReadCostUsd < 0.149 || *facts.CacheReadCostUsd > 0.151 {
+		t.Fatalf("cache read = %v，want ~0.15", facts.CacheReadCostUsd)
 	}
 	// CacheWrite：0.5 × 1M/1M = 0.5。
 	writeTokens := 1_000_000
 	write := base
 	write.CacheWriteTokens = &writeTokens
-	got = catalog.EstimateCacheWriteCost(write)
-	if got == nil || *got < 0.499 || *got > 0.501 {
-		t.Fatalf("cache write = %v，want ~0.5", got)
+	facts = catalog.ResolvePricing(write)
+	if facts.CacheWriteCostUsd == nil || *facts.CacheWriteCostUsd < 0.499 || *facts.CacheWriteCostUsd > 0.501 {
+		t.Fatalf("cache write = %v，want ~0.5", facts.CacheWriteCostUsd)
 	}
 	// 零 token + 有费率：0。
 	zero := 0
 	writeZero := base
 	writeZero.CacheWriteTokens = &zero
-	got = catalog.EstimateCacheWriteCost(writeZero)
-	if got == nil || *got != 0 {
-		t.Fatalf("零 write = %v", got)
+	facts = catalog.ResolvePricing(writeZero)
+	if facts.CacheWriteCostUsd == nil || *facts.CacheWriteCostUsd != 0 {
+		t.Fatalf("零 write = %v", facts.CacheWriteCostUsd)
 	}
 }
 

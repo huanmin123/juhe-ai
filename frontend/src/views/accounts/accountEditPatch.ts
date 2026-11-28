@@ -6,6 +6,7 @@ import {
 import { normalizeFormTagNames } from './accountEditFormPayload'
 import { capabilityDomainSupportsDeclaration } from './accountCapabilityDomains'
 import { connectionPresetCodeForProfile } from '@/shared/providerProtocol'
+import { normalizeSupportedModelInputs } from './accountSupportedModels'
 import {
   buildAccountUpdatePayload,
   type AccountSavePayload
@@ -64,7 +65,8 @@ export function buildAccountBasicEditSnapshot(
     fallbackEnabled: form.privilege === 'fallback',
     groupId: form.groupId,
     tags: normalizeFormTagNames(form.tags).sort(),
-    supportedModels: normalizedTextList(form.supportedModels).sort(),
+    supportedModels: normalizeSupportedModelInputs(form.supportedModels)
+      .sort((left, right) => `${left.matchMode}\n${left.model}`.localeCompare(`${right.matchMode}\n${right.model}`)),
     ...healthCheckTrio,
     ...(connections ? { connections } : {})
   })

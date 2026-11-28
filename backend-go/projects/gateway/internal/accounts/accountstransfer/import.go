@@ -3,9 +3,9 @@ package accountstransfer
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -204,9 +204,8 @@ type importProviderProfile struct {
 }
 
 type ImportProvider struct {
-	code                   string
-	enabled                bool
-	defaultSupportedModels []string
+	code    string
+	enabled bool
 }
 
 // importProtocolForProvider / importAccountTypesForProvider 是目标 schema
@@ -264,7 +263,7 @@ func (s *Service) LoadImportProviders(ctx context.Context) (map[string]*ImportPr
 	providers := map[string]*ImportProvider{}
 	// 目标 schema（§9.1/§9.3）：vendors 单表；旧 providers /
 	// provider_protocol_profiles 不再存在，档案身份由 registry 派生。
-	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT code, enabled, default_supported_models_json
+	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT code, enabled
 		FROM `+s.store.Table("vendors")))
 	if err != nil {
 		return nil, err
@@ -273,14 +272,14 @@ func (s *Service) LoadImportProviders(ctx context.Context) (map[string]*ImportPr
 	for rows.Next() {
 		var code string
 		var enabled int64
-		var defaultsJSON string
-		if err := rows.Scan(&code, &enabled, &defaultsJSON); err != nil {
+		if err := rows.Scan(&code, &enabled); err != nil {
 			return nil, err
 		}
+		// vendors.default_supported_models_json 已随 revision 37 删列（P2b2
+		// registry 默认名收编）：支持模型缺省统一由 contracts registry 的
+		// connector × domain 默认 exact 具体名承载（validateImportModelCatalog
+		// Fields 消费），vendor 行不再携带清单。
 		provider := &ImportProvider{code: code, enabled: enabled == 1}
-		if strings.TrimSpace(defaultsJSON) != "" {
-			_ = json.Unmarshal([]byte(defaultsJSON), &provider.defaultSupportedModels)
-		}
 		providers[code] = provider
 	}
 	// 目标 schema（§9.1/§9.3）只注册九家真实厂商：不再合成 "openai" 兼容条目。
@@ -342,11 +341,15 @@ type NormalizedImportAccount struct {
 	concurrencyLimit int
 	// rpmLimit 是导入包的每分钟请求上限（AI账户每分钟请求上限设计 §6.4）：非负
 	// 整数，0 合法（不限制），-1 哨兵 = 键缺失（落列 0）。
-	rpmLimit                int
-	priority                int
-	superPriorityEnabled    *bool
-	fallbackEnabled         *bool
-	supportedModels         []string
+	rpmLimit             int
+	priority             int
+	superPriorityEnabled *bool
+	fallbackEnabled      *bool
+	supportedModels      []string
+	// supportedModelItems 是 v2 对象载荷的支持项（名字 + matchMode）；v1 与
+	// 适配器合成的字符串载荷逐项 exact。supportedModels 保持名字投影，供
+	// 消息文案与适配器分支消费。
+	supportedModelItems     []accountscore.SupportedModelInput
 	healthCheckModel        string
 	healthCheckEndpointMode string
 	modelMappings           []accountscore.ModelMapping
@@ -414,6 +417,10 @@ type importPlanContext struct {
 	// sourceMode 是本次导入的来源模式（B1 断点批：非原生来源的适配器合成
 	// 记录按适配器契约补齐健康检查模型维度）。
 	sourceMode string
+
+	// documentVersion 是导入文档协议版本（§11.5）：1 = 字符串支持项与遗留
+	// 映射键；2 = {model, matchMode} 对象与 v27 映射键 + 缺省回填语义。
+	documentVersion int
 
 	groupLookup map[string]*importGroupOption
 	proxyLookup map[string]*ImportProxyOption
@@ -518,15 +525,16 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 	result.Source = source
 
 	validationMessages := []string{}
-	rawAccounts, rawProxies, ok := validateImportRoot(adaptedData, &validationMessages)
+	rawAccounts, rawProxies, documentVersion, ok := validateImportRoot(adaptedData, &validationMessages)
 	if !ok {
 		result.Messages = append(result.Messages, validationMessages...)
 		return emptyPlan, nil
 	}
+	result.Version = documentVersion
 
 	planCtx := &importPlanContext{
 		store: s, access: access, targetOwner: owner, providers: providers,
-		options: rawOptions, sourceMode: sourceMode,
+		options: rawOptions, sourceMode: sourceMode, documentVersion: documentVersion,
 	}
 	proxyPlans, proxyByRef := s.planImportProxies(ctx, rawProxies, planCtx)
 
@@ -563,21 +571,31 @@ func (s *Service) buildImportPlan(ctx context.Context, data any, sourceMode stri
 // 不直连）。
 var importRootKeys = map[string]bool{"type": true, "version": true, "proxies": true, "proxyPools": true, "accounts": true}
 
-func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies []any, ok bool) {
+// validateImportRoot 校验导入文档根形状并解析协议版本。v2（自定义模型与模型
+// 映射设计 §11.5，AI账户导入协议）：supportedModels 为 {model, matchMode}
+// 对象数组；v1（旧导出文件与适配器合成文档）：字符串数组逐项 exact。旧二进制
+// 拒绝 v2 不在本仓范围，不做运行时双读之外的反向兼容。
+func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies []any, documentVersion int, ok bool) {
 	record, isRecord := data.(map[string]any)
 	if !isRecord {
 		*messages = append(*messages, "导入内容必须是 JSON 对象")
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	appendUnknownImportFields(record, importRootKeys, "导入内容", messages)
 	if text, isText := record["type"].(string); !isText || text != AccountImportProtocolType {
 		*messages = append(*messages, "type 必须是 "+AccountImportProtocolType)
 	}
-	if version, isNumber := record["version"].(float64); !isNumber || version != float64(AccountImportProtocolVersion) {
-		*messages = append(*messages, fmt.Sprintf("version 必须是 %d", AccountImportProtocolVersion))
+	version := 0
+	if rawVersion, isNumber := record["version"].(float64); isNumber {
+		if candidate := int(rawVersion); candidate == 1 || candidate == AccountImportProtocolVersion {
+			version = candidate
+		}
+	}
+	if version == 0 {
+		*messages = append(*messages, fmt.Sprintf("version 必须是 1 或 %d", AccountImportProtocolVersion))
 	}
 	if len(*messages) > 0 {
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 
 	rawProxies, _ = record["proxies"].([]any)
@@ -600,21 +618,21 @@ func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies [
 		}
 	}
 	if len(*messages) > 0 {
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	if len(rawAccounts) == 0 {
 		*messages = append(*messages, "accounts 至少需要 1 条账户")
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	if len(rawAccounts) > MaxImportedAccounts {
 		*messages = append(*messages, fmt.Sprintf("accounts 单次最多导入 %d 条", MaxImportedAccounts))
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
 	if len(rawProxies) > MaxImportedProxies {
 		*messages = append(*messages, fmt.Sprintf("proxies 单次最多导入 %d 条", MaxImportedProxies))
-		return nil, nil, false
+		return nil, nil, 0, false
 	}
-	return rawAccounts, rawProxies, true
+	return rawAccounts, rawProxies, version, true
 }
 
 func appendUnknownImportFields(record map[string]any, allowed map[string]bool, label string, messages *[]string) {
@@ -722,6 +740,47 @@ func ImportOptionalStringArrayField(record map[string]any, key, label string, me
 	return items
 }
 
+// ImportOptionalSupportModelItemsField 解析 v2 supportedModels（自定义模型与
+// 模型映射设计 §11.5 + AI账户导入协议）：{model, matchMode} 对象数组，
+// matchMode 省略默认 exact；v2 不再接受裸字符串条目（v1 字符串文件走
+// ImportOptionalStringArrayField）。
+func ImportOptionalSupportModelItemsField(record map[string]any, key, label string, messages *[]string) []accountscore.SupportedModelInput {
+	value, exists := record[key]
+	if !exists {
+		return nil
+	}
+	list, ok := value.([]any)
+	if !ok || len(list) == 0 {
+		*messages = append(*messages, label+"必须是非空 { model, matchMode } 对象数组")
+		return nil
+	}
+	items := []accountscore.SupportedModelInput{}
+	for _, entry := range list {
+		object, isObject := entry.(map[string]any)
+		if !isObject {
+			*messages = append(*messages, label+"必须是非空 { model, matchMode } 对象数组")
+			return nil
+		}
+		model, _ := object["model"].(string)
+		model = strings.TrimSpace(model)
+		if model == "" {
+			*messages = append(*messages, label+"条目必须包含非空 model")
+			return nil
+		}
+		matchMode, _ := object["matchMode"].(string)
+		matchMode = strings.TrimSpace(matchMode)
+		if matchMode == "" {
+			matchMode = accountscore.SupportMatchModeExact
+		}
+		if matchMode != accountscore.SupportMatchModeExact && matchMode != accountscore.SupportMatchModePrefix {
+			*messages = append(*messages, label+"条目 matchMode 必须是 exact 或 prefix")
+			return nil
+		}
+		items = append(items, accountscore.SupportedModelInput{Model: model, MatchMode: matchMode})
+	}
+	return items
+}
+
 func ImportOptionalHealthCheckEndpointModeField(record map[string]any, key, label string, messages *[]string) string {
 	value, exists := record[key]
 	if !exists {
@@ -792,7 +851,16 @@ func ImportOptionalDateTimeField(record map[string]any, key, label string, messa
 	return canonical
 }
 
-func ImportModelMappingsField(record map[string]any, key, label string, messages *[]string) []accountscore.ModelMapping {
+// ImportModelMappingsField 解析导入包账户的 modelMappings（自定义模型与模型
+// 映射设计 §11.5）：v2 条目键 sourceModel / sourceMatchMode /
+// sourceEndpointFamily / targetSupportedModel / targetEndpointFamily /
+// enabled（目标连接由写侧按账户唯一启用连接解析，不接受连接键）；v1 条目键
+// sourceModel / sourceEndpointFamily / upstreamModel / upstreamEndpointFamily
+// ——upstreamModel 按本账户支持项名字解析（导入按字面视为支持项原名，不做
+// 名字猜测），读取时改写到 TargetSupportedModel / TargetEndpointFamily。两版
+// 共同：恒等条目丢弃、自然键去重、matchMode 省略 exact；矩阵/遮蔽/目标支持项
+// 校验统一在写侧事务内（validateAndResolveModelMappings）执行。
+func ImportModelMappingsField(record map[string]any, key, label string, messages *[]string, documentVersion int) []accountscore.ModelMapping {
 	value, exists := record[key]
 	if !exists {
 		return nil
@@ -810,20 +878,45 @@ func ImportModelMappingsField(record map[string]any, key, label string, messages
 			*messages = append(*messages, label+"条目必须是对象")
 			return nil
 		}
-		sourceModel := ImportMappingText(entry["sourceModel"])
-		sourceFamily := ImportMappingSourceFamily(entry["sourceEndpointFamily"])
-		upstreamModel := ImportMappingText(entry["upstreamModel"])
-		upstreamFamily := ImportMappingUpstreamFamily(entry["upstreamEndpointFamily"])
-		if sourceModel == "" || sourceFamily == "" || upstreamModel == "" || upstreamFamily == "" {
-			*messages = append(*messages, label+"条目必须包含 sourceModel、sourceEndpointFamily、upstreamModel 和 upstreamEndpointFamily")
-			return nil
+		var mapping accountscore.ModelMapping
+		if documentVersion >= 2 {
+			mapping = accountscore.ModelMapping{
+				SourceModel:          ImportMappingText(entry["sourceModel"]),
+				SourceMatchMode:      ImportMappingText(entry["sourceMatchMode"]),
+				SourceEndpointFamily: ImportMappingSourceFamily(entry["sourceEndpointFamily"]),
+				TargetSupportedModel: ImportMappingText(entry["targetSupportedModel"]),
+				TargetEndpointFamily: ImportMappingUpstreamFamily(entry["targetEndpointFamily"]),
+			}
+			if mapping.SourceModel == "" || mapping.SourceEndpointFamily == "" || mapping.TargetSupportedModel == "" || mapping.TargetEndpointFamily == "" {
+				*messages = append(*messages, label+"条目必须包含 sourceModel、sourceEndpointFamily、targetSupportedModel 和 targetEndpointFamily")
+				return nil
+			}
+		} else {
+			sourceModel := ImportMappingText(entry["sourceModel"])
+			sourceFamily := ImportMappingSourceFamily(entry["sourceEndpointFamily"])
+			upstreamModel := ImportMappingText(entry["upstreamModel"])
+			upstreamFamily := ImportMappingUpstreamFamily(entry["upstreamEndpointFamily"])
+			if sourceModel == "" || sourceFamily == "" || upstreamModel == "" || upstreamFamily == "" {
+				*messages = append(*messages, label+"条目必须包含 sourceModel、sourceEndpointFamily、upstreamModel 和 upstreamEndpointFamily")
+				return nil
+			}
+			// v1 读取规则：upstreamModel/upstreamEndpointFamily 字面视为支持项
+			// 原名与目标族（§11.5），写入 v27 目标侧字段；预览/执行链经
+			// validateAndResolveModelMappings 按「目标必须属于本账户支持项」
+			// 拒绝悬空名字。
+			mapping = accountscore.ModelMapping{
+				SourceModel:          sourceModel,
+				SourceEndpointFamily: sourceFamily,
+				TargetSupportedModel: upstreamModel,
+				TargetEndpointFamily: upstreamFamily,
+			}
 		}
-		if sourceModel == upstreamModel && sourceFamily == upstreamFamily {
+		if mapping.SourceModel == mapping.TargetSupportedModel && mapping.SourceEndpointFamily == mapping.TargetEndpointFamily {
 			continue
 		}
-		sourceKey := sourceFamily + "\n" + sourceModel
+		sourceKey := mapping.SourceEndpointFamily + "\n" + mapping.SourceModel
 		if seenSources[sourceKey] {
-			*messages = append(*messages, label+"不能重复配置同一个 sourceModel 和 sourceEndpointFamily："+sourceModel+" / "+sourceFamily)
+			*messages = append(*messages, label+"不能重复配置同一个 sourceModel 和 sourceEndpointFamily："+mapping.SourceModel+" / "+mapping.SourceEndpointFamily)
 			return nil
 		}
 		seenSources[sourceKey] = true
@@ -831,11 +924,8 @@ func ImportModelMappingsField(record map[string]any, key, label string, messages
 		if raw, ok := entry["enabled"].(bool); ok {
 			enabled = raw
 		}
-		output = append(output, accountscore.ModelMapping{
-			SourceModel: sourceModel, SourceEndpointFamily: sourceFamily,
-			UpstreamModel: upstreamModel, UpstreamEndpointFamily: upstreamFamily,
-			Enabled: &enabled,
-		})
+		mapping.Enabled = &enabled
+		output = append(output, mapping)
 	}
 	return output
 }
@@ -1219,7 +1309,21 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	source.priority = ImportOptionalNonNegativeIntegerField(record, "priority", "账户 priority", messages)
 	source.superPriorityEnabled = ImportOptionalBooleanField(record, "superPriorityEnabled", "账户 superPriorityEnabled", messages)
 	source.fallbackEnabled = ImportOptionalBooleanField(record, "fallbackEnabled", "账户 fallbackEnabled", messages)
-	source.supportedModels = ImportOptionalStringArrayField(record, "supportedModels", "账户 supportedModels", messages)
+	// supportedModels 按文档协议版本分路（§11.5）：v2 = {model, matchMode}
+	// 对象数组（省略时由 validateImportModelCatalogFields 按 registry 默认
+	// 回填）；v1 = 字符串数组（逐项 exact，省略保持 v1 语义由 registry 默认
+	// 回填落库）。supportedModels 是名字投影；supportedModelItems 携带模式。
+	if planCtx.documentVersion >= 2 {
+		source.supportedModelItems = ImportOptionalSupportModelItemsField(record, "supportedModels", "账户 supportedModels", messages)
+		for _, item := range source.supportedModelItems {
+			source.supportedModels = append(source.supportedModels, item.Model)
+		}
+	} else {
+		source.supportedModels = ImportOptionalStringArrayField(record, "supportedModels", "账户 supportedModels", messages)
+		for _, model := range source.supportedModels {
+			source.supportedModelItems = append(source.supportedModelItems, accountscore.SupportedModelInput{Model: model, MatchMode: accountscore.SupportMatchModeExact})
+		}
+	}
 	source.healthCheckModel = ImportOptionalTextField(record, "healthCheckModel", "账户 healthCheckModel", messages)
 	source.healthCheckEndpointMode = ImportOptionalHealthCheckEndpointModeField(record, "healthCheckEndpointMode", "账户 healthCheckEndpointMode", messages)
 	// Parsed for validation parity only; the column default owns the effective
@@ -1229,7 +1333,7 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	// 缺省状态改停用（保留「凭据未验证」安全门，预览消息提示手动启用），显式
 	// 状态仅允许 active / error / disabled，不产生 pending_test。
 	source.backgroundProbeEnabled = ImportOptionalBooleanField(record, "backgroundProbeEnabled", "账户 backgroundProbeEnabled", messages)
-	source.modelMappings = ImportModelMappingsField(record, "modelMappings", "账户 modelMappings", messages)
+	source.modelMappings = ImportModelMappingsField(record, "modelMappings", "账户 modelMappings", messages, planCtx.documentVersion)
 	// B1 断点批（设计 §8）：connections 元素契约与管理面同款（共享
 	// accountscore.ParseConnectionInput）；健康检查三件套缺失的显式失败在
 	// supportedModels 终值化之后统一裁定（见 planImportAccount 尾段）。
@@ -1569,62 +1673,92 @@ func resolveImportAccountProtocolProfile(source *NormalizedImportAccount, provid
 	return profile
 }
 
-// validateImportModelCatalogFields mirrors validateAccountModelCatalogFields
-// restricted to the slice-owned normalization subset: provider default models,
-// the required supported-model set, the health check model membership and the
-// mapping upstream allowlist. The mapping catalog checks (the
-// normalizeAccountModelMappingsForProviderAsync catalog segment) ride the
-// model-catalog-validation slice; failures land as per-account messages.
+// validateImportModelCatalogFields 是导入计划的支持项/检查模型/映射统一校验
+// （自定义模型与模型映射设计 §11.5；P2b2 registry 默认名收编）：
+//   - supportedModels 省略（v1/v2 同语义）按 registry connector × domain
+//     默认 exact 具体名回填一次（回填即终值，运行时不派生）；registry 无默认
+//     该账户预览失败 → 整份导入不可确认（CanImport=false，all-or-nothing）；
+//   - 集合校验经 ValidateSupportModelSet 端口（buildSupportModelSet 同源：
+//     语法/去重/上限/非空/exact 锚点），不再做目录断言（目录不是门禁 §3）；
+//   - healthCheckModel 显式提交必须是最终集合 exact 项；v2 省略按 registry
+//     默认 exact ∩ 集合、再退首个 exact 派生，无 exact 该账户失败；v1 省略
+//     保持原语义（尾段「三件套必须显式提交」拒绝）；
+//   - modelMappings 经 ValidateModelMappings 端口
+//     （validateAndResolveModelMappings 同源：矩阵/遮蔽/目标支持项/自然键），
+//     以包内唯一连接的 endpointModes 喂参；连接数 ≠ 1 的账户由尾段连接校验
+//     失败，此处跳过映射校验（避免用不成立的连接事实喂参）。
 func (s *Service) validateImportModelCatalogFields(ctx context.Context, source *NormalizedImportAccount, planCtx *importPlanContext) error {
 	if source.providerCode == "" || planCtx.providers[source.providerCode] == nil || planCtx.targetOwner == "" {
 		return nil
 	}
-	provider := planCtx.providers[source.providerCode]
-	input := source.supportedModels
-	if len(input) == 0 {
-		input = provider.defaultSupportedModels
+	// registry 默认回填（v2 省略 + v1 省略同语义）：回填一次并落库。
+	if len(source.supportedModelItems) == 0 {
+		defaults, ok := contracts.ConnectorDefaultExactModelNames(source.providerCode, source.capabilityDomain)
+		if !ok {
+			source.Push("账户 supportedModels 省略且 registry 没有 " + source.providerCode + " × " + source.capabilityDomain + " 的默认具体名：请显式提交 supportedModels")
+			return nil
+		}
+		for _, name := range defaults {
+			source.supportedModelItems = append(source.supportedModelItems, accountscore.SupportedModelInput{Model: name, MatchMode: accountscore.SupportMatchModeExact})
+			source.supportedModels = append(source.supportedModels, name)
+		}
 	}
-	models, err := s.deps.NormalizeSupportedModels(anySliceOrNil(input))
-	if err != nil {
+	if err := s.deps.ValidateSupportModelSet(source.supportedModelItems); err != nil {
 		source.Push(err.Error())
 		return nil
 	}
-	source.supportedModels = models
-	if err := s.deps.AssertSupportedModelsRequired(source.supportedModels); err != nil {
-		source.Push(err.Error())
-		return nil
+	if source.healthCheckModel != "" {
+		exactMember := false
+		for _, item := range source.supportedModelItems {
+			if item.MatchMode == accountscore.SupportMatchModeExact && item.Model == source.healthCheckModel {
+				exactMember = true
+				break
+			}
+		}
+		if !exactMember {
+			source.Push("账户 healthCheckModel 必须是 supportedModels 中 match_mode=exact 的支持项")
+		}
+	} else if planCtx.documentVersion >= 2 {
+		derived := importDeriveHealthCheckModel(source.providerCode, source.capabilityDomain, source.supportedModelItems)
+		if derived == "" {
+			source.Push("账户 healthCheckModel 省略且无法派生：registry 默认具体名与 supportedModels 的 exact 交集为空")
+		} else {
+			source.healthCheckModel = derived
+		}
 	}
-	if source.healthCheckModel != "" && !accountscore.ContainsString(source.supportedModels, source.healthCheckModel) {
-		source.Push("账户 healthCheckModel 必须属于 supportedModels")
-	}
-	if err := AssertMappingUpstreamsAllowed(source.modelMappings, source.supportedModels); err != nil {
-		source.Push(err.Error())
-	}
-	// Supported-model catalog assertion（目录断言切 models 表，设计 §4）：支持
-	// 模型必须解析到 owner 可见且 active 的 models 行（vendor + upstream_model
-	// 身份键）。owner scope 与映射断言同源（planCtx.targetOwner），失败作为
-	// per-account message 收集。
-	if err := s.deps.AssertSupportedModelsInProviderCatalog(ctx, s.store.DB(), source.supportedModels, source.providerCode, planCtx.targetOwner); err != nil {
-		source.Push(importCatalogGuidance(err))
-	}
-	if err := s.deps.AssertModelMappingsInProviderCatalog(ctx, s.store.DB(), source.providerCode, planCtx.targetOwner, accountscore.ProtocolPredicate{
-		ProviderCode:    source.providerCode,
-		ProtocolCode:    source.protocolCode,
-		ProtocolVersion: source.protocolVersion,
-		// 推导域喂参（五域退役设计 §3）：五域跳过上游 endpoint-mode 声明能力
-		// 格门；空串（上下文不可解析）按 chat 缺省走全量门，与创建链同口径。
-		ProviderProtocolProfileID: source.providerProtocolProfileID,
-	}, source.modelMappings, StoredEndpointModes(source.credentials["supported_endpoint_modes"]), source.capabilityDomain); err != nil {
-		source.Push(importCatalogGuidance(err))
+	// 映射校验（矩阵/遮蔽/目标支持项/自然键）：包内恰好一条连接时以它的
+	// endpointModes 喂参；否则由尾段连接校验失败，此处不猜连接事实。
+	if len(source.modelMappings) > 0 && len(source.connections) == 1 {
+		if err := s.deps.ValidateModelMappings(source.modelMappings, source.supportedModelItems, source.capabilityDomain, source.connections[0].EndpointModes); err != nil {
+			source.Push(err.Error())
+		}
 	}
 	return nil
 }
 
-// importCatalogGuidance 在共享目录断言错误文本后追加导入链专属的修复指引：
-// 共享断言文案（model_mapping_protocol_matrix.go）与 create/patch/batch 链
-// 不携带该后缀，仅导入计划的 per-account message 生效。
-func importCatalogGuidance(err error) string {
-	return err.Error() + "。请先在模型目录创建这些模型并配置价格后再导入"
+// importDeriveHealthCheckModel 是导入链的检查模型缺省派生（§11.5）：registry
+// 默认 exact 具体名 ∩ 集合 exact 项按 registry 顺序取首个命中，再退首个
+// exact 项；集合无 exact 返回空串（调用方按账户级失败处理）。
+func importDeriveHealthCheckModel(vendorCode, domain string, items []accountscore.SupportedModelInput) string {
+	if names, ok := contracts.ConnectorDefaultExactModelNames(vendorCode, domain); ok {
+		exactNames := map[string]bool{}
+		for _, item := range items {
+			if item.MatchMode == accountscore.SupportMatchModeExact {
+				exactNames[item.Model] = true
+			}
+		}
+		for _, name := range names {
+			if exactNames[name] {
+				return name
+			}
+		}
+	}
+	for _, item := range items {
+		if item.MatchMode == accountscore.SupportMatchModeExact {
+			return item.Model
+		}
+	}
+	return ""
 }
 
 // resolveImportAccountGroup mirrors resolveAccountGroupAsync.
@@ -2177,9 +2311,11 @@ func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID,
 		Name:                      source.name,
 		AccountType:               source.accountType,
 		Credentials:               source.credentials,
-		SupportedModels:           source.supportedModels,
-		ModelMappings:             source.modelMappings,
-		Tags:                      source.tags,
+		// v27（设计 §11.5）：支持项走对象载体（名字 + matchMode）进创建链的
+		// buildSupportModelSet；字符串载体仅作程序化兜底，两者不同时提交。
+		SupportedModelItems: source.supportedModelItems,
+		ModelMappings:       source.modelMappings,
+		Tags:                source.tags,
 	}
 	// B1 断点批（设计 §8 wire schema）：连接集合与健康检查三件套的连接维度
 	// 入参随导入负载进 Store.Create 全流程落库（计划层已把缺省报为

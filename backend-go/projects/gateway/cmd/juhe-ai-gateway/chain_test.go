@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -184,7 +185,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			expedited_recovery_enabled INTEGER NOT NULL DEFAULT 0,
 			stream_failure_count INTEGER NOT NULL DEFAULT 0,
 			stream_failure_window_started_at TEXT, account_expires_at TEXT,
-			health_check_model TEXT, health_check_endpoint_mode TEXT,
+			health_check_model TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT,
 			last_health_check_at TEXT, next_health_check_at TEXT, last_health_success_at TEXT,
 			health_check_failure_count INTEGER NOT NULL DEFAULT 0, health_check_failure_started_at TEXT,
 			last_health_check_status_code INTEGER, last_health_check_error_code TEXT,
@@ -264,7 +265,16 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 		`CREATE TABLE group_authorization_settings (
 			authorization_id TEXT NOT NULL, system_account_id TEXT NOT NULL, group_id TEXT NOT NULL,
 			group_type TEXT, scheduling_policy_json TEXT)`,
-		`CREATE TABLE account_supported_models (account_id TEXT NOT NULL, model TEXT NOT NULL, model_id TEXT, created_at TEXT NOT NULL)`,
+		// 自定义模型与模型映射设计 §5.1（v27 单形状，与真实 DDL 同构）：支持项
+		// 直读 (id, upstream_model, match_mode, catalog_model_id)，复合主键与
+		// (account_id, upstream_model) 唯一键供 ON CONFLICT 种子与 §6.4 候选
+		// SQL / 运行时装载器消费；旧 model/model_id 列已随 GKM 并集装载器切
+		// v27 列拆除。updated_at 用 DEFAULT '' 免改历史夹具 INSERT。
+		`CREATE TABLE account_supported_models (
+			account_id TEXT NOT NULL, id TEXT NOT NULL, upstream_model TEXT NOT NULL,
+			match_mode TEXT NOT NULL DEFAULT 'exact', catalog_model_id TEXT,
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (account_id, id), UNIQUE (account_id, upstream_model))`,
 		`CREATE TABLE account_api_key_runtime_states (
 			account_id TEXT NOT NULL, key_fingerprint TEXT NOT NULL, key_index INTEGER,
 			status TEXT NOT NULL, cooldown_until TEXT, next_probe_at TEXT, recovery_started_at TEXT,
@@ -311,28 +321,6 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			audio_output_usd_per_1m REAL, output_usd_per_image REAL,
 			supports_prompt_caching BOOLEAN NOT NULL DEFAULT FALSE, catalog_visible BOOLEAN NOT NULL DEFAULT TRUE,
 			source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		// Real-DDL shape (Node custom-provider-models.repository.ts
-		// customProviderModelColumns()): the per-account catalog rows.
-		`CREATE TABLE custom_provider_models (
-			id TEXT PRIMARY KEY, provider_code TEXT NOT NULL, model TEXT NOT NULL,
-			scope TEXT NOT NULL DEFAULT 'personal', system_account_id TEXT,
-			status TEXT NOT NULL DEFAULT 'active', catalog_visible BOOLEAN NOT NULL DEFAULT TRUE,
-			mode TEXT, supported_api_protocols_json TEXT NOT NULL DEFAULT '[]',
-			supported_service_tiers_json TEXT NOT NULL DEFAULT '[]',
-			supported_reasoning_efforts_json TEXT NOT NULL DEFAULT '[]',
-			default_reasoning_effort TEXT, release_date TEXT, shutdown_date TEXT,
-			context_window_tokens INTEGER, max_input_tokens INTEGER, max_output_tokens INTEGER,
-			input_usd_per_1m REAL, output_usd_per_1m REAL, cached_input_usd_per_1m REAL,
-			cache_write_usd_per_1m REAL, cache_write_1h_usd_per_1m REAL,
-			cache_storage_usd_per_1m_per_hour REAL, service_tier_prices_json TEXT NOT NULL DEFAULT '{}',
-			long_context_input_token_threshold INTEGER, long_context_input_token_threshold_inclusive BOOLEAN NOT NULL DEFAULT FALSE,
-			long_context_input_cost_multiplier REAL, long_context_output_cost_multiplier REAL,
-			image_input_usd_per_1m REAL, image_output_usd_per_1m REAL, audio_input_usd_per_1m REAL,
-			audio_output_usd_per_1m REAL, output_usd_per_image REAL, currency TEXT,
-			pricing_notes TEXT, capability_notes TEXT, notes TEXT,
-			created_by TEXT NOT NULL, updated_by TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-			CHECK (scope IN ('personal', 'global')),
-			CHECK ((scope = 'personal' AND system_account_id IS NOT NULL) OR (scope = 'global' AND system_account_id IS NULL)))`,
 		// Real-DDL shape (maintenance sqlite_schema_business.go): the openai
 		// 兼容目录源扩展读取 providers + provider_protocol_profiles 判定
 		// openai 协议子供应商（Node modelCatalogSourceProviderCodesAsync）。
@@ -358,7 +346,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE models (
 			id TEXT PRIMARY KEY, vendor_code TEXT, public_model TEXT NOT NULL, upstream_model TEXT NOT NULL,
-			scope TEXT NOT NULL, system_account_id TEXT, status TEXT NOT NULL DEFAULT 'active',
+			scope TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active',
 			catalog_visible BOOLEAN NOT NULL DEFAULT TRUE, catalog_order INTEGER,
 			release_date TEXT, shutdown_date TEXT,
 			supported_endpoint_modes_json TEXT NOT NULL DEFAULT '[]',
@@ -387,9 +375,14 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		`CREATE TABLE account_endpoint_modes (
 			connection_id TEXT NOT NULL, endpoint_mode TEXT NOT NULL, PRIMARY KEY (connection_id, endpoint_mode))`,
+		// account_entry_mappings 夹具（自定义模型与模型映射设计 §5.1 v27）：
+		// source_match_mode / target_supported_model_id 供 §6.4 候选 SQL 与
+		// 运行时装载器消费；旧 target_model_id 列已随 GKM 夹具切 v27 拆除。
 		`CREATE TABLE account_entry_mappings (
-			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, source_model TEXT NOT NULL, source_endpoint_family TEXT NOT NULL,
-			target_connection_id TEXT NOT NULL, target_model_id TEXT NOT NULL, target_endpoint_family TEXT NOT NULL,
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, source_model TEXT NOT NULL,
+			source_match_mode TEXT NOT NULL DEFAULT 'exact', source_endpoint_family TEXT NOT NULL,
+			target_connection_id TEXT NOT NULL, target_supported_model_id TEXT,
+			target_endpoint_family TEXT NOT NULL,
 			enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		// M2 媒体任务面（媒体设计 §8.2）：与 maintenance sqlite_schema_business
 		// 的 media_jobs DDL 同构。
@@ -572,7 +565,7 @@ func seedChainRuntimeRows(t *testing.T, db *sql.DB, fixture *chainFixture) strin
 	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_1' WHERE id = ?`, fixture.accountID)
 	// 供应商解耦形态（设计 §3/§4）：支持模型经 models 单表 + model_id 外键；
 	// 旧 provider_code/model 列保留供禁改的调度水合读取（chain_accounts.go）。
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-test', 'mdl_gpt-test', ?)`,
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
 		fixture.accountID, now)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at)
 		VALUES ('mdl_gpt-test', 'openai', 'gpt-test', 'gpt-test', 'global', 'active', '["chat_json","chat_sse"]', 1.0, ?, ?)`, now, now)
@@ -588,14 +581,6 @@ func seedChainRuntimeRows(t *testing.T, db *sql.DB, fixture *chainFixture) strin
 	seed(`INSERT INTO api_keys (id, system_account_id, route_strategy_id, name, key_hash, key_prefix, key_suffix, status, scheduling_preference_id, created_at, updated_at)
 		VALUES ('key_1', ?, 'rs_1', '链路测试', ?, 'sk-', 'test', 'active', 'schpref-builtin-chat-cost-first', ?, ?)`,
 		fixture.systemAccount, gatewayruntimecache.HashSecret(secret), now, now)
-	// 2026-09-20 目录源扩展后，openai 兼容目标的内置目录不含自身（Node
-	// modelCatalogBuiltInSourceProviderCodes 剔除 openai 目标）；fixture 的
-	// gpt-test 目录行改种在 custom_provider_models（global scope，带价格以
-	// 通过 priced 过滤），与生产 openai 兼容目录的自定义模型来源一致。
-	seed(`INSERT INTO custom_provider_models (
-			id, provider_code, model, scope, system_account_id, status, catalog_visible,
-			supported_api_protocols_json, input_usd_per_1m, created_by, created_at, updated_at)
-		VALUES ('cat_1', 'openai', 'gpt-test', 'global', NULL, 'active', TRUE, '["chat_completions"]', 1.0, ?, ?, ?)`, fixture.systemAccount, now, now)
 	seedSettingsDefaults(t, db)
 	return secret
 }
@@ -1262,6 +1247,7 @@ func chainSmokeDeps(t *testing.T, fixture *chainFixture, clock gatewaypreauth.Cl
 	}
 	return chainRuntimeDeps{
 		Cache:           fixture.cache,
+		Accounts:        fixture.selector,
 		Clock:           clock,
 		AuditLogEnabled: func() bool { return false },
 		UsageDeliverer:  usageDeliverer,
@@ -1339,10 +1325,12 @@ func mustEncryptCredentials(t *testing.T, credentials map[string]any) string {
 // ordered a nonexistent `id` column, then kept reading the removed
 // account_model_mappings table). It applies the REAL maintenance business DDL
 // (the same statements maintenance ensure and the gateway SQLite preflight
-// apply), asserts the real account_entry_mappings shape (global id PK +
-// composite natural key), and proves loadModelMappingsByAccountIds reads it
-// with the entry-mappings ordering and the LEFT JOIN models upstream /
-// target_endpoint_family projection.
+// apply), asserts the real §5.1 shape (global id PK + composite natural key +
+// target_supported_model_id 复合外键), and proves loadModelMappingsByAccountIds
+// reads it with the entry-mappings ordering, the mode columns
+// (source_match_mode / 支持项 match_mode) and the JOIN account_supported_models
+// upstream projection — plus loadSupportedModelsByAccountIds exact/prefix
+// buckets over the same DDL.
 func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 	tdb := pgtestkit.NewTestDatabase(t,
 		func(ctx context.Context, db *sql.DB) error {
@@ -1361,7 +1349,7 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	// Seed the parent rows the real DDL foreign keys point at（sys_admin 由
 	// SeedPostgres 预置），then add one account with a connection fact row and
-	// two supported models to map against.
+	// the §5.1 支持项行（upstream_model 直读，catalog_model_id 可空不挂目录）。
 	now := "2026-09-04T00:00:00.000Z"
 	seed := func(query string, args ...any) {
 		t.Helper()
@@ -1369,24 +1357,43 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 			t.Fatalf("seed row: %v: %v", query, err)
 		}
 	}
-	// 设计 §2.1 写入顺序：先账户（health 三字段暂 NULL）、再连接行，最后
-	// UPDATE 回填 health_check_connection_id。
-	seed(`INSERT INTO accounts (
+	// 设计 §2.1 写入顺序：先账户（health 三字段暂 NULL）、再连接行与支持项，
+	// 最后同事务内 UPDATE 回填 health_check_connection_id /
+	// health_check_supported_model_id。必须单事务：真实 DDL 的
+	// accounts_health_check_supported_model_guard 约束触发器（DEFERRABLE）在
+	// 提交点校验资源账户必须带支持项引用，autocommit 分条会先触发异常。
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("begin seed tx: %v", err)
+	}
+	txSeed := func(query string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(fixtureBind(query), args...); err != nil {
+			tx.Rollback()
+			t.Fatalf("seed row: %v: %v", query, err)
+		}
+	}
+	txSeed(`INSERT INTO accounts (
 			id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			name, type, status, credentials_encrypted, health_check_model, health_check_endpoint_mode, created_at, updated_at
+			name, type, status, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at
 		) VALUES ('acc_real_ddl', 'sys_admin', 'gpt', 'gpt', 'openai', 'v1',
-			'真实 DDL 账户', 'api_key', 'active', 'envelope', 'gpt-test', 'chat_json', ?, ?)`, now, now)
-	seed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
+			'真实 DDL 账户', 'api_key', 'active', 'envelope', 'chat_json', ?, ?)`, now, now)
+	txSeed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_real_ddl', 'acc_real_ddl', 'gpt_openai_v1', 'openai_v1', 'https://real-ddl.example.invalid/v1', 1, ?, ?)`, now, now)
-	seed(`UPDATE accounts SET health_check_connection_id = 'conn_real_ddl' WHERE id = 'acc_real_ddl'`)
-	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
-		VALUES ('mdl_real_1', 'gpt', 'gpt-real-1', 'gpt-real-1', 'global', 'active', '["chat_json","chat_sse"]', ?, ?),
-		       ('mdl_real_2', 'gpt', 'gpt-real-2', 'gpt-real-2', 'global', 'active', '["responses_json","responses_sse"]', ?, ?)`, now, now, now, now)
-	seed(`INSERT INTO account_supported_models (account_id, model_id, created_at)
-		VALUES ('acc_real_ddl', 'mdl_real_1', ?), ('acc_real_ddl', 'mdl_real_2', ?)`, now, now)
+	txSeed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acc_real_ddl', 'asm_real_1', 'gpt-real-1', 'exact', ?, ?),
+		       ('acc_real_ddl', 'asm_real_2', 'gpt-real-2', 'exact', ?, ?),
+		       ('acc_real_ddl', 'asm_real_prefix', 'gpt-prefix-*', 'prefix', ?, ?)`,
+		now, now, now, now, now, now)
+	txSeed(`UPDATE accounts SET health_check_connection_id = 'conn_real_ddl',
+		health_check_supported_model_id = 'asm_real_1' WHERE id = 'acc_real_ddl'`)
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit seed tx: %v", err)
+	}
 
 	// Schema-drift guard: the real entry-mappings table keeps the global id
-	// primary key and the composite natural key (设计 §5.1)。
+	// primary key and the composite natural key (设计 §5.1)，目标经
+	// target_supported_model_id 复合外键锁定在同一账户的支持项集合内。
 	columns := map[string]bool{}
 	rows, err := db.Query(`SELECT column_name FROM information_schema.columns
 		WHERE table_schema = 'juhe_business' AND table_name = 'account_entry_mappings'`)
@@ -1405,7 +1412,7 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate columns: %v", err)
 	}
-	for _, required := range []string{"id", "account_id", "source_model", "source_endpoint_family", "target_connection_id", "target_model_id", "target_endpoint_family", "enabled"} {
+	for _, required := range []string{"id", "account_id", "source_model", "source_match_mode", "source_endpoint_family", "target_connection_id", "target_supported_model_id", "target_endpoint_family", "enabled"} {
 		if !columns[required] {
 			t.Fatalf("real account_entry_mappings DDL missing column %s", required)
 		}
@@ -1423,18 +1430,21 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 		t.Fatalf("primary key = %q, want id", pkColumns)
 	}
 
-	// Two mapping rows inserted deliberately out of source_model order: the
+	// Three mapping rows inserted deliberately out of source_model order: the
 	// read must return them in the entry-mappings ORDER BY (account_id,
-	// source_model, source_endpoint_family, id) with the target model's
-	// upstream name and the target endpoint family (LEFT JOIN models), and
-	// must not error on the real DDL.
-	for _, row := range []struct{ source, family, targetModel string }{
-		{"gpt-pro", "chat_completions", "mdl_real_1"},
-		{"gpt-5", "responses", "mdl_real_2"},
+	// source_model, source_endpoint_family, id) with the target 支持项的
+	// upstream_model 与 target_endpoint_family（JOIN account_supported_models），
+	// 模式列（source_match_mode / 支持项 match_mode）一并读出。
+	for _, row := range []struct {
+		source, mode, family, target string
+	}{
+		{"gpt-pro", "exact", "chat_completions", "asm_real_1"},
+		{"gpt-5", "exact", "responses", "asm_real_2"},
+		{"gpt-pro-*", "prefix", "chat_completions", "asm_real_1"},
 	} {
-		seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_endpoint_family, target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-			VALUES ('entmap_' || ?, 'acc_real_ddl', ?, ?, 'conn_real_ddl', ?, ?, 1, ?, ?)`,
-			row.source, row.source, row.family, row.targetModel, row.family, now, now)
+		seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
+			VALUES ('entmap_' || ?, 'acc_real_ddl', ?, ?, ?, 'conn_real_ddl', ?, ?, 1, ?, ?)`,
+			row.source, row.source, row.mode, row.family, row.target, row.family, now, now)
 	}
 
 	selector, err := newChainAccountsSelector(db, "chain-test-secret", time.Now, 20)
@@ -1445,21 +1455,37 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("real-DDL mapping read failed: %v", err)
 	}
-	if len(mappings["acc_real_ddl"]) != 2 {
-		t.Fatalf("mappings = %d, want 2: %+v", len(mappings["acc_real_ddl"]), mappings)
+	if len(mappings["acc_real_ddl"]) != 3 {
+		t.Fatalf("mappings = %d, want 3: %+v", len(mappings["acc_real_ddl"]), mappings)
 	}
-	first, second := mappings["acc_real_ddl"][0], mappings["acc_real_ddl"][1]
-	if first.SourceModel != "gpt-5" || second.SourceModel != "gpt-pro" {
-		t.Fatalf("mapping order wrong: %s before %s", first.SourceModel, second.SourceModel)
+	first, second, third := mappings["acc_real_ddl"][0], mappings["acc_real_ddl"][1], mappings["acc_real_ddl"][2]
+	if first.SourceModel != "gpt-5" || second.SourceModel != "gpt-pro" || third.SourceModel != "gpt-pro-*" {
+		t.Fatalf("mapping order wrong: %s, %s, %s", first.SourceModel, second.SourceModel, third.SourceModel)
 	}
-	if first.UpstreamModel != "gpt-real-2" || first.UpstreamEndpointFamily != "responses" || !first.Enabled {
+	if first.UpstreamModel != "gpt-real-2" || first.UpstreamEndpointFamily != "responses" || !first.Enabled ||
+		first.SourceMatchMode != "exact" || first.UpstreamMatchMode != "exact" {
 		t.Fatalf("first mapping = %+v", first)
 	}
-	if second.UpstreamModel != "gpt-real-1" || second.UpstreamEndpointFamily != "chat_completions" {
+	if second.UpstreamModel != "gpt-real-1" || second.UpstreamEndpointFamily != "chat_completions" ||
+		second.SourceMatchMode != "exact" || second.UpstreamMatchMode != "exact" {
 		t.Fatalf("second mapping = %+v", second)
+	}
+	if third.SourceMatchMode != "prefix" || third.UpstreamModel != "gpt-real-1" || third.UpstreamEndpointFamily != "chat_completions" {
+		t.Fatalf("third mapping = %+v", third)
 	}
 	if _, exists := mappings["acc_missing"]; exists {
 		t.Fatalf("unknown account must not map: %+v", mappings)
+	}
+	sets, err := selector.loadSupportedModelsByAccountIds(context.Background(), []string{"acc_real_ddl", "acc_missing"})
+	if err != nil {
+		t.Fatalf("real-DDL supported-model read failed: %v", err)
+	}
+	set := sets["acc_real_ddl"]
+	if !reflect.DeepEqual(set.exact, []string{"gpt-real-1", "gpt-real-2"}) || !reflect.DeepEqual(set.pattern, []string{"gpt-prefix-*"}) {
+		t.Fatalf("supported model buckets = exact %v / pattern %v", set.exact, set.pattern)
+	}
+	if _, exists := sets["acc_missing"]; exists {
+		t.Fatalf("unknown account must not carry supported models: %+v", sets)
 	}
 }
 
@@ -1515,13 +1541,16 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 	statements := []string{
 		`CREATE TABLE groups (id TEXT PRIMARY KEY, system_account_id TEXT, enabled INTEGER, group_type TEXT, group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT)`,
 		`CREATE TABLE super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, vendor_code TEXT, connection_driver_code TEXT, provider_protocol_profile_id TEXT, protocol_code TEXT, protocol_version TEXT, name TEXT, type TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, client_compatibility TEXT, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_model TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, vendor_code TEXT, connection_driver_code TEXT, provider_protocol_profile_id TEXT, protocol_code TEXT, protocol_version TEXT, name TEXT, type TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, client_compatibility TEXT, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_model TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT, system_account_id TEXT, group_id TEXT, account_authorization_id TEXT, local_priority INTEGER, local_super_priority_enabled INTEGER, local_fallback_enabled INTEGER, enabled INTEGER, created_at TEXT)`,
-		`CREATE TABLE account_supported_models (account_id TEXT, model TEXT, model_id TEXT, created_at TEXT)`,
-		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY, account_id TEXT, source_model TEXT, source_endpoint_family TEXT, target_connection_id TEXT, target_model_id TEXT, target_endpoint_family TEXT, enabled INTEGER, created_at TEXT, updated_at TEXT)`,
+		// v27 单形状夹具（同 seedChainBusinessSchema，列保持宽松：毒行用例需
+		// 能插入 NULL upstream_model 以触发装载器扫描失败）：catalog_model_id /
+		// updated_at 供 §6.4 候选 SQL 与运行时装载器消费。
+		`CREATE TABLE account_supported_models (account_id TEXT, id TEXT, upstream_model TEXT, match_mode TEXT NOT NULL DEFAULT 'exact', catalog_model_id TEXT, created_at TEXT, updated_at TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY, account_id TEXT, source_model TEXT, source_match_mode TEXT NOT NULL DEFAULT 'exact', source_endpoint_family TEXT, target_connection_id TEXT, target_supported_model_id TEXT, target_endpoint_family TEXT, enabled INTEGER, created_at TEXT, updated_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY, account_id TEXT, connection_preset_code TEXT, protocol_surface_code TEXT, base_url TEXT, enabled INTEGER, created_at TEXT, updated_at TEXT)`,
 		`CREATE TABLE account_endpoint_modes (connection_id TEXT, endpoint_mode TEXT, PRIMARY KEY (connection_id, endpoint_mode))`,
-		`CREATE TABLE models (id TEXT PRIMARY KEY, vendor_code TEXT, public_model TEXT, upstream_model TEXT, scope TEXT, system_account_id TEXT, status TEXT, supported_endpoint_modes_json TEXT, supported_tools_by_protocol_json TEXT NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(supported_tools_by_protocol_json::jsonb) = 'object'), input_modalities_json TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(input_modalities_json::jsonb) = 'array'), output_modalities_json TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(output_modalities_json::jsonb) = 'array'), media_pricing_json TEXT)`,
+		`CREATE TABLE models (id TEXT PRIMARY KEY, vendor_code TEXT, public_model TEXT, upstream_model TEXT, scope TEXT, status TEXT, supported_endpoint_modes_json TEXT, supported_tools_by_protocol_json TEXT NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(supported_tools_by_protocol_json::jsonb) = 'object'), input_modalities_json TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(input_modalities_json::jsonb) = 'array'), output_modalities_json TEXT NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(output_modalities_json::jsonb) = 'array'), media_pricing_json TEXT)`,
 		`CREATE TABLE account_api_key_runtime_states (account_id TEXT, key_fingerprint TEXT, key_index INTEGER, status TEXT, cooldown_until TEXT, next_probe_at TEXT, recovery_started_at TEXT)`,
 		`CREATE TABLE proxy_profiles (id TEXT PRIMARY KEY, type TEXT, host TEXT, port INTEGER, username TEXT, password_encrypted TEXT, enabled INTEGER)`,
 		`CREATE TABLE juhe_stats.account_quality_scores (account_id TEXT PRIMARY KEY, quality_score REAL, quality_state TEXT, ewma_first_token_ms REAL, last_sample_at TEXT)`,

@@ -92,6 +92,7 @@ const authzPGFixtureSchema = `
       effective_source_team_id text,
       activated_at text,
       last_source_changed_at text,
+      grantee_paused_at text,
       remark text,
       expires_at text,
       created_by text DEFAULT '',
@@ -119,8 +120,6 @@ const authzPGFixtureSchema = `
       accepted_by text,
       declined_at text,
       declined_by text,
-      returned_at text,
-      returned_by text,
       expiry_cycle integer DEFAULT 0,
       updated_at text DEFAULT ''
     );
@@ -193,7 +192,7 @@ const authzPGFixtureSchema = `
       expedited_recovery_enabled integer DEFAULT 0,
       capability_domain text DEFAULT 'chat',
       health_check_connection_id text,
-      health_check_model text,
+      health_check_supported_model_id text,
       health_check_endpoint_mode text,
       last_health_check_at text,
       next_health_check_at text,
@@ -353,9 +352,12 @@ const authzPGFixtureSchema = `
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
       account_id text DEFAULT '',
-      model_id text DEFAULT '',
+      id text DEFAULT '',
+      upstream_model text DEFAULT '',
+      match_mode text DEFAULT 'exact',
+      catalog_model_id text,
       created_at text DEFAULT '',
-      PRIMARY KEY (account_id, model_id)
+      PRIMARY KEY (account_id, id)
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
       id text PRIMARY KEY,
@@ -376,9 +378,10 @@ const authzPGFixtureSchema = `
       id text PRIMARY KEY,
       account_id text DEFAULT '',
       source_model text DEFAULT '',
+      source_match_mode text DEFAULT 'exact',
       source_endpoint_family text DEFAULT '',
       target_connection_id text DEFAULT '',
-      target_model_id text DEFAULT '',
+      target_supported_model_id text DEFAULT '',
       target_endpoint_family text DEFAULT '',
       enabled integer DEFAULT 1
     );
@@ -532,6 +535,25 @@ const authzPGFixtureSchema = `
       scheduling_policy_json text,
       created_at text DEFAULT '',
       updated_at text DEFAULT ''
+    );
+	CREATE TABLE IF NOT EXISTS juhe_business.route_strategies (
+      id text PRIMARY KEY,
+      system_account_id text NOT NULL DEFAULT '',
+      name text NOT NULL DEFAULT '',
+      status text NOT NULL DEFAULT 'active',
+      created_at text NOT NULL DEFAULT '',
+      updated_at text NOT NULL DEFAULT ''
+    );
+	CREATE TABLE IF NOT EXISTS juhe_business.route_strategy_groups (
+      id text PRIMARY KEY,
+      route_strategy_id text NOT NULL DEFAULT '',
+      system_account_id text NOT NULL DEFAULT '',
+      group_id text NOT NULL DEFAULT '',
+      priority integer NOT NULL DEFAULT 1,
+      weight integer NOT NULL DEFAULT 1,
+      status text NOT NULL DEFAULT 'active',
+      created_at text NOT NULL DEFAULT '',
+      updated_at text NOT NULL DEFAULT ''
     );
 `
 

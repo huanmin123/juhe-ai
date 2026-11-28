@@ -358,7 +358,7 @@ func TestT82CapabilityDeclarationStoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	record, err := store.findCustomProviderModelByID(ctx, saved.ID, "")
+	record, err := store.findCustomProviderModelByID(ctx, saved.ID)
 	if err != nil || record == nil {
 		t.Fatalf("find by id: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestT82CapabilityDeclarationStoreRoundTrip(t *testing.T) {
 		t.Fatalf("record modalities: %#v / %#v", record.InputModalities, record.OutputModalities)
 	}
 
-	items, err := store.ListProviderModelsForRequest(ctx, "gpt", "", false, false)
+	items, err := store.ListProviderModelsForRequest(ctx, "gpt", false, false)
 	if err != nil {
 		t.Fatalf("catalog: %v", err)
 	}
@@ -396,7 +396,7 @@ func TestT82CapabilityDeclarationStoreRoundTrip(t *testing.T) {
 	}
 
 	// capabilities 路由臂（modelFilter SELECT）带新列可读。
-	capability, err := store.FindProviderModelCapabilities(ctx, "gpt", "", "t82-capability-model")
+	capability, err := store.FindProviderModelCapabilities(ctx, "gpt", "t82-capability-model")
 	if err != nil || capability == nil {
 		t.Fatalf("capabilities route: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestT82ExplicitDeclarationOverridesBuiltinInheritance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upsert: %v", err)
 	}
-	items, err := store.ListProviderModelsForRequest(ctx, "gpt", "", true, true)
+	items, err := store.ListProviderModelsForRequest(ctx, "gpt", true, true)
 	if err != nil {
 		t.Fatalf("catalog: %v", err)
 	}
@@ -473,7 +473,7 @@ func TestT82EmptyDeclarationStillInheritsBuiltin(t *testing.T) {
 		Scope: "global", ReleaseDate: "2025-01-01", Protocols: `["chat_completions"]`, InputUsd: ptrFloat64(3)})
 
 	expected := ResolveBuiltInStaticDerivedCapabilities("gpt", "gpt-4.1", nil, "")
-	items, err := store.ListProviderModelsForRequest(ctx, "gpt", "", true, true)
+	items, err := store.ListProviderModelsForRequest(ctx, "gpt", true, true)
 	if err != nil {
 		t.Fatalf("catalog: %v", err)
 	}
@@ -519,11 +519,11 @@ func TestT82PatchCapabilityDeclarationRoundTrip(t *testing.T) {
 		SupportedToolsByProtocol: map[string][]string{"chat_completions": {"mcp", "skills"}},
 		InputModalities:          []string{"text", "image"},
 		OutputModalities:         []string{"text"},
-	}, []string{"supportedToolsByProtocol", "inputModalities", "outputModalities"}, current.UpdatedAt, "", nil)
+	}, []string{"supportedToolsByProtocol", "inputModalities", "outputModalities"}, current.UpdatedAt, nil)
 	if err != nil || outcome.Kind != "updated" {
 		t.Fatalf("patch: %v %+v", err, outcome)
 	}
-	patched, err := store.findCustomProviderModelByID(ctx, current.ID, "")
+	patched, err := store.findCustomProviderModelByID(ctx, current.ID)
 	if err != nil || patched == nil {
 		t.Fatalf("find: %v", err)
 	}
@@ -537,11 +537,11 @@ func TestT82PatchCapabilityDeclarationRoundTrip(t *testing.T) {
 	outcome, err = store.patchCustomProviderModel(ctx, patched, customProviderModelUpsertInput{
 		ActorSystemAccountID: "",
 		InputModalities:      []string{"file"},
-	}, []string{"inputModalities"}, patched.UpdatedAt, "", nil)
+	}, []string{"inputModalities"}, patched.UpdatedAt, nil)
 	if err != nil || outcome.Kind != "updated" {
 		t.Fatalf("second patch: %v %+v", err, outcome)
 	}
-	kept, err := store.findCustomProviderModelByID(ctx, current.ID, "")
+	kept, err := store.findCustomProviderModelByID(ctx, current.ID)
 	if err != nil || kept == nil {
 		t.Fatalf("find after second patch: %v", err)
 	}

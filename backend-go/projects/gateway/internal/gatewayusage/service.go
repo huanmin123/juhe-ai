@@ -28,18 +28,24 @@ type AccountUsageModelAccounting struct {
 	PricingModel           string
 	ModelMappingApplied    bool
 	ModelMappingSource     string
+	ModelMatchMode         string
 	SourceEndpointFamily   string
 	UpstreamEndpointFamily string
 }
 
 // GatewayUsageContext mirrors GatewayUsageContext (records.ts).
 type GatewayUsageContext struct {
-	TraceID                  string
-	TrafficSource            OpenAIGatewayTrafficSource
-	ClientIP                 string
-	SystemAccountID          string
-	APIKeyID                 string
-	GroupID                  string
+	TraceID         string
+	TrafficSource   OpenAIGatewayTrafficSource
+	ClientIP        string
+	SystemAccountID string
+	APIKeyID        string
+	GroupID         string
+	// RouteGroupID 是路由绑定目标（超级分组目标时即超级分组本身）；与
+	// GroupID（实际服务成员组）一起构成失败/尝试记录的双层身份（超级分组
+	// 设计 §4.3）。仅请求级失败行从这里投影，尝试级行由账号 BoundGroupID
+	// 在 applyUsageAccountScope 中覆盖。
+	RouteGroupID             string
 	Endpoint                 string
 	RequestSnapshot          UsageRequestSnapshot
 	RequestedServiceTier     UsageServiceTier
@@ -55,15 +61,23 @@ type GatewayUsageContext struct {
 // GatewayFailureUsageContext mirrors GatewayFailureUsageContext (records.ts).
 type GatewayFailureUsageContext struct {
 	GatewayUsageContext
-	ProviderCode                   string
-	ProviderProtocolProfileID      string
-	ProtocolCode                   string
-	ProtocolVersion                string
-	GroupOwnerSystemAccountID      string
-	GroupAccessType                string
-	GroupAuthorizationID           string
-	GroupAuthorizationSourceType   string
-	GroupAuthorizationSourceTeamID string
+	ProviderCode              string
+	ProviderProtocolProfileID string
+	ProtocolCode              string
+	ProtocolVersion           string
+	// 请求级失败行的账号归属（T235）：引擎已真实发起上游尝试但错误在本地
+	// 阶段被 rethrow 时，由链面从 OnUpstreamAttemptStarted 记录并回填。
+	AccountID                        string
+	AccountOwnerSystemAccountID      string
+	AccountAccessType                string
+	AccountAuthorizationID           string
+	AccountAuthorizationSourceType   string
+	AccountAuthorizationSourceTeamID string
+	GroupOwnerSystemAccountID        string
+	GroupAccessType                  string
+	GroupAuthorizationID             string
+	GroupAuthorizationSourceType     string
+	GroupAuthorizationSourceTeamID   string
 }
 
 // GroupUsageAccessMetadata mirrors the consumed GroupUsageAccessMetadata
@@ -329,6 +343,7 @@ func (s *Service) RecordFailedUpstreamAttempt(ctx Ctx, usageContext GatewayUsage
 		PricingModel:                     modelAccounting.PricingModel,
 		ModelMappingApplied:              boolPointer(modelAccounting.ModelMappingApplied),
 		ModelMappingSource:               modelAccounting.ModelMappingSource,
+		ModelMatchMode:                   modelAccounting.ModelMatchMode,
 		SourceEndpointFamily:             modelAccounting.SourceEndpointFamily,
 		UpstreamEndpointFamily:           modelAccounting.UpstreamEndpointFamily,
 		Stream:                           boolPointer(input.Stream),
@@ -380,6 +395,9 @@ func (s *Service) RecordGatewayFailure(ctx Ctx, usageContext GatewayFailureUsage
 	fields.Set("errorCode", orNil(errorCode))
 	fields.Set("apiKeyId", orNil(usageContext.APIKeyID))
 	fields.Set("groupId", orNil(usageContext.GroupID))
+	// 请求级失败行也可能带账号（T235）：错误在上游尝试后于本地阶段 rethrow
+	// 时，链面回填最近一次尝试的账号，日志与 usage 行保持同源。
+	fields.Set("accountId", orNil(usageContext.AccountID))
 	fields.Set("endpoint", orNil(usageContext.Endpoint))
 	// 请求身份线索（第二批日志补齐 3）：与 :391 分组快照省略 warn 同口径。
 	fields.Set("traceId", orNil(usageContext.TraceID))
@@ -402,6 +420,7 @@ func (s *Service) RecordGatewayFailure(ctx Ctx, usageContext GatewayFailureUsage
 	}
 
 	groupID := usageContext.GroupID
+	routeGroupID := usageContext.RouteGroupID
 	groupOwnerSystemAccountID := usageContext.GroupOwnerSystemAccountID
 	groupAccessType := usageContext.GroupAccessType
 	groupAuthorizationID := usageContext.GroupAuthorizationID
@@ -409,6 +428,7 @@ func (s *Service) RecordGatewayFailure(ctx Ctx, usageContext GatewayFailureUsage
 	groupAuthorizationSourceTeamID := usageContext.GroupAuthorizationSourceTeamID
 	if !hasResolvedGroupUsageMetadata {
 		groupID = ""
+		routeGroupID = ""
 		groupOwnerSystemAccountID = ""
 		groupAccessType = ""
 		groupAuthorizationID = ""
@@ -429,37 +449,44 @@ func (s *Service) RecordGatewayFailure(ctx Ctx, usageContext GatewayFailureUsage
 		responseSnapshotValue = BuildGatewayErrorResponseSnapshot(input.StatusCode, input.ResponsePayload, nil)
 	}
 	return s.dispatchUsageRecord(ctx, UsageRecordInput{
-		TraceID:                        usageContext.TraceID,
-		TrafficSource:                  usageContext.TrafficSource,
-		ClientIP:                       usageContext.ClientIP,
-		SystemAccountID:                usageContext.SystemAccountID,
-		APIKeyID:                       usageContext.APIKeyID,
-		GroupID:                        groupID,
-		CompactionExpected:             usageContext.CompactionExpected,
-		GroupOwnerSystemAccountID:      groupOwnerSystemAccountID,
-		GroupAccessType:                groupAccessType,
-		GroupAuthorizationID:           groupAuthorizationID,
-		GroupAuthorizationSourceType:   groupAuthorizationSourceType,
-		GroupAuthorizationSourceTeamID: groupAuthorizationSourceTeamID,
-		Endpoint:                       usageContext.Endpoint,
-		ProviderCode:                   providerCode,
-		ProviderProtocolProfileID:      providerProtocolProfileID,
-		UsageSemantic:                  s.usageSemanticForProfile(profile),
-		Model:                          input.Model,
-		Stream:                         boolPointer(input.Stream),
-		StatusCode:                     &statusCode,
-		Success:                        false,
-		FailureAttribution:             firstNonEmpty(input.FailureAttribution, FailureAttributionGatewayPolicy),
-		RequestedServiceTier:           usageContext.RequestedServiceTier,
-		EffectiveServiceTier:           usageContext.EffectiveServiceTier,
-		RequestedReasoningEffort:       usageContext.RequestedReasoningEffort,
-		EffectiveReasoningEffort:       usageContext.EffectiveReasoningEffort,
-		DurationMs:                     intPointer(int(durationMs)),
-		ErrorCode:                      errorCode,
-		ErrorMessage:                   errorMessage,
-		RequestSnapshot:                usageRecordSnapshot(usageContext.TrafficSource, usageContext.RequestSnapshot),
-		ResponseSnapshot:               usageRecordSnapshot(usageContext.TrafficSource, responseSnapshotValue),
-		CreatedAt:                      time.UnixMilli(completedAtMs).UTC().Format(timeRFC3339Millis),
+		TraceID:                          usageContext.TraceID,
+		TrafficSource:                    usageContext.TrafficSource,
+		ClientIP:                         usageContext.ClientIP,
+		SystemAccountID:                  usageContext.SystemAccountID,
+		APIKeyID:                         usageContext.APIKeyID,
+		GroupID:                          groupID,
+		RouteGroupID:                     routeGroupID,
+		CompactionExpected:               usageContext.CompactionExpected,
+		AccountID:                        usageContext.AccountID,
+		AccountOwnerSystemAccountID:      usageContext.AccountOwnerSystemAccountID,
+		AccountAccessType:                usageContext.AccountAccessType,
+		AccountAuthorizationID:           usageContext.AccountAuthorizationID,
+		AccountAuthorizationSourceType:   usageContext.AccountAuthorizationSourceType,
+		AccountAuthorizationSourceTeamID: usageContext.AccountAuthorizationSourceTeamID,
+		GroupOwnerSystemAccountID:        groupOwnerSystemAccountID,
+		GroupAccessType:                  groupAccessType,
+		GroupAuthorizationID:             groupAuthorizationID,
+		GroupAuthorizationSourceType:     groupAuthorizationSourceType,
+		GroupAuthorizationSourceTeamID:   groupAuthorizationSourceTeamID,
+		Endpoint:                         usageContext.Endpoint,
+		ProviderCode:                     providerCode,
+		ProviderProtocolProfileID:        providerProtocolProfileID,
+		UsageSemantic:                    s.usageSemanticForProfile(profile),
+		Model:                            input.Model,
+		Stream:                           boolPointer(input.Stream),
+		StatusCode:                       &statusCode,
+		Success:                          false,
+		FailureAttribution:               firstNonEmpty(input.FailureAttribution, FailureAttributionGatewayPolicy),
+		RequestedServiceTier:             usageContext.RequestedServiceTier,
+		EffectiveServiceTier:             usageContext.EffectiveServiceTier,
+		RequestedReasoningEffort:         usageContext.RequestedReasoningEffort,
+		EffectiveReasoningEffort:         usageContext.EffectiveReasoningEffort,
+		DurationMs:                       intPointer(int(durationMs)),
+		ErrorCode:                        errorCode,
+		ErrorMessage:                     errorMessage,
+		RequestSnapshot:                  usageRecordSnapshot(usageContext.TrafficSource, usageContext.RequestSnapshot),
+		ResponseSnapshot:                 usageRecordSnapshot(usageContext.TrafficSource, responseSnapshotValue),
+		CreatedAt:                        time.UnixMilli(completedAtMs).UTC().Format(timeRFC3339Millis),
 	})
 }
 
@@ -491,6 +518,7 @@ func (s *Service) accountUsageModelAccounting(account UsageModelAccount, request
 		PricingModel:           s.resolveUsagePricingModel(account, catalogSystemAccountID, upstreamModel),
 		ModelMappingApplied:    resolved.ModelMappingApplied,
 		ModelMappingSource:     resolved.ModelMappingSource,
+		ModelMatchMode:         resolved.ModelMatchMode,
 		SourceEndpointFamily:   resolved.SourceEndpointFamily,
 		UpstreamEndpointFamily: resolved.UpstreamEndpointFamily,
 	}
@@ -522,7 +550,12 @@ func (s *Service) resolveUsagePricingModel(account UsageModelAccount, catalogSys
 	if !s.canUseSyncPricing() {
 		return ""
 	}
-	return s.pricing.ResolvePricingModel(account.ProviderCode, catalogSystemAccountID, upstreamModel)
+	facts := s.pricing.ResolvePricing(PricingCostInput{
+		ProviderCode:    account.ProviderCode,
+		SystemAccountID: catalogSystemAccountID,
+		Model:           upstreamModel,
+	})
+	return facts.PricingModel
 }
 
 func (s *Service) canUseSyncPricing() bool {

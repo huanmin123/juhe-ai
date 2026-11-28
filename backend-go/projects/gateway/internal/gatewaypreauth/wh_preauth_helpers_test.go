@@ -41,18 +41,19 @@ func TestWhEndpointFamilyResolution(t *testing.T) {
 			}
 		})
 	}
-	// 纯路径变体与 /v1 前缀剥离。
-	if got := openAIEndpointFamilyFromPath(" /V1/Chat/Completions "); got != EndpointFamilyChatCompletions {
+	// 规范族词表（gatewayrouting.EndpointFamilyFromPath）：/v1 前缀剥离与
+	// 五域独立族由单一实现承担，本包不再维护路径副本。
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", " /V1/Chat/Completions "); got != EndpointFamilyChatCompletions {
 		t.Fatalf("openai path family = %q", got)
 	}
-	if got := stripV1Prefix("/v1"); got != "" {
-		t.Fatalf("strip /v1 = %q", got)
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1"); got != "" {
+		t.Fatalf("仅 /v1 = %q", got)
 	}
-	if got := stripV1Prefix("/v1beta/models"); got != "/v1beta/models" {
-		t.Fatalf("非 /v1 前缀保留 = %q", got)
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/embeddings"); got != EndpointFamilyEmbeddings {
+		t.Fatalf("embeddings family = %q", got)
 	}
 	// gemini 端点族经由 gatewaygemini 分类器映射。
-	if got := geminiEndpointFamilyFromPath("/v1beta/models"); got != "models" {
+	if got := geminiEndpointFamilyForPath("/v1beta/models"); got != "models" {
 		t.Fatalf("gemini models family = %q", got)
 	}
 	if got := geminiEndpointFamilyForPath("/v1beta/models/m:countTokens"); got != "count_tokens" {

@@ -1,6 +1,6 @@
 // Send-and-claim authorization model. Offer (grant), source and runtime rows
-// share the seven-value status set; confirmation checkpoints and material
-// review no longer exist.
+// share the six-value status set; confirmation checkpoints and material
+// review no longer exist（revision 33 起归还状态 `returned` 一并退役）.
 package authz
 
 import (
@@ -84,31 +84,28 @@ const sourceColumns = `s.id, COALESCE(s.grant_id, ''), s.authorization_id, s.sou
 	COALESCE(s.source_team_id, ''), s.status, COALESCE(s.activated_at, ''),
 	COALESCE(s.accepted_at, ''), COALESCE(s.accepted_by, ''),
 	COALESCE(s.declined_at, ''), COALESCE(s.declined_by, ''),
-	COALESCE(s.returned_at, ''), COALESCE(s.returned_by, ''),
 	COALESCE(s.ended_at, ''), COALESCE(s.ended_reason, ''),
 	s.expiry_cycle,
 	s.created_by, s.created_at, s.updated_at`
 
 type sourceRecord struct {
-	ID             string
-	GrantID        string
+	ID              string
+	GrantID         string
 	AuthorizationID string
-	SourceType     string
-	SourceTeamID   string
-	Status         string
-	ActivatedAt    string
-	AcceptedAt     string
-	AcceptedBy     string
-	DeclinedAt     string
-	DeclinedBy     string
-	ReturnedAt     string
-	ReturnedBy     string
-	EndedAt        string
-	EndedReason    string
-	ExpiryCycle    int
-	CreatedBy      string
-	CreatedAt      string
-	UpdatedAt      string
+	SourceType      string
+	SourceTeamID    string
+	Status          string
+	ActivatedAt     string
+	AcceptedAt      string
+	AcceptedBy      string
+	DeclinedAt      string
+	DeclinedBy      string
+	EndedAt         string
+	EndedReason     string
+	ExpiryCycle     int
+	CreatedBy       string
+	CreatedAt       string
+	UpdatedAt       string
 }
 
 func scanSource(scanner interface{ Scan(...any) error }) (sourceRecord, error) {
@@ -116,7 +113,7 @@ func scanSource(scanner interface{ Scan(...any) error }) (sourceRecord, error) {
 	err := scanner.Scan(&row.ID, &row.GrantID, &row.AuthorizationID, &row.SourceType,
 		&row.SourceTeamID, &row.Status, &row.ActivatedAt,
 		&row.AcceptedAt, &row.AcceptedBy, &row.DeclinedAt, &row.DeclinedBy,
-		&row.ReturnedAt, &row.ReturnedBy, &row.EndedAt, &row.EndedReason,
+		&row.EndedAt, &row.EndedReason,
 		&row.ExpiryCycle,
 		&row.CreatedBy, &row.CreatedAt, &row.UpdatedAt)
 	return row, err
@@ -163,6 +160,9 @@ type runtimeRecord struct {
 	EffectiveType   string
 	EffectiveTeamID string
 	ExpiresAt       string
+	// GranteePausedAt 是接收方停用标记（revision 33，授权发送与领取设计
+	// §3.2 步骤 0）：非空时推导恒 paused，只有接收方 resume 清除。
+	GranteePausedAt string
 	CreatedAt       string
 	UpdatedAt       string
 }
@@ -172,11 +172,11 @@ func (s *Store) getRuntimeForUpdate(ctx context.Context, tx *sql.Tx, id string) 
 	err := tx.QueryRowContext(ctx, s.bind(`SELECT id, resource_type, resource_id,
 			resource_owner_system_account_id, grantee_system_account_id, status,
 			COALESCE(effective_source_type, ''), COALESCE(effective_source_team_id, ''),
-			COALESCE(expires_at, ''),
+			COALESCE(expires_at, ''), COALESCE(grantee_paused_at, ''),
 			created_at, updated_at
 		FROM `+s.table("resource_authorizations")+` WHERE id = ? FOR UPDATE`), id).
 		Scan(&row.ID, &row.ResourceType, &row.ResourceID, &row.OwnerID, &row.GranteeID, &row.Status,
-			&row.EffectiveType, &row.EffectiveTeamID, &row.ExpiresAt,
+			&row.EffectiveType, &row.EffectiveTeamID, &row.ExpiresAt, &row.GranteePausedAt,
 			&row.CreatedAt, &row.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -226,7 +226,7 @@ func isLiveStatus(status string) bool {
 }
 
 func isTerminalStatus(status string) bool {
-	return status == StatusExpired || status == StatusRevoked || status == StatusReturned || status == StatusDeclined
+	return status == StatusExpired || status == StatusRevoked || status == StatusDeclined
 }
 
 func isOpenOfferStatus(status string) bool {

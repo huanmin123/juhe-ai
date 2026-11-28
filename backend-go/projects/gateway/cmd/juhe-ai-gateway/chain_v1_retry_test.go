@@ -184,7 +184,7 @@ func newInspectionRetryChain(t *testing.T, fixture *chainFixture, badSSE string,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, 'acc_good', 1, ?)`,
 		fixture.groupID, fixture.systemAccount, now)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES ('acc_good', 'gpt-test', 'mdl_gpt-test', ?)`, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc_good', 'mdl_gpt-test', 'gpt-test', 'exact', ?)`, now)
 	// B4 第一批单连接事实源：acc_good 需要 enabled 连接行才能水合。
 	chainSeedAccountConnection(t, fixture.db, "acc_good", goodUpstream.URL)
 }

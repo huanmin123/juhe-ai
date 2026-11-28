@@ -94,6 +94,7 @@ func TestListItemColumnsIncludeEffectiveConnectionModes(t *testing.T) {
 		"AS endpoint_modes",
 		"juhe_business.account_endpoint_modes",
 		"juhe_business.account_connections",
+		"juhe_business.account_supported_models",
 		"c.enabled = 1",
 		"COALESCE(source_accounts.id, accounts.id)",
 		"COALESCE(source_accounts.health_check_connection_id, accounts.health_check_connection_id)",
@@ -178,7 +179,8 @@ func TestListPageTestKindUsesEffectiveConnection(t *testing.T) {
 		adminID, adminID, adminID, "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z")
 	seedListTestKindAccount(t, env, "acc-tk-auth-instance", adminID, "chat", "")
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-tk-auth-source',
-		authorization_instance_authorization_id = 'auth-tk' WHERE id = 'acc-tk-auth-instance'`)
+		authorization_instance_authorization_id = 'auth-tk',
+		health_check_supported_model_id = NULL WHERE id = 'acc-tk-auth-instance'`)
 
 	ids := []string{
 		"acc-tk-chat-json", "acc-tk-embeddings", "acc-tk-health", "acc-tk-empty",

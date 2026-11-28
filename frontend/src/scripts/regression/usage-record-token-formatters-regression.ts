@@ -247,13 +247,14 @@ const mappedCostRecord = usageRecordFixture({
 assertArrayEqual(rowTexts(usageRecordCostMetadataRows(mappedCostRecord)), [
   '计价模型 gpt-5.6-terra',
   '实际服务档位 Priority',
-  '计价来源 基础价 2x'
-], '成本明细只展示计价模型、实际档位和计价来源')
+  '计价来源 基础价 2x',
+  '计价状态 未知（历史记录）'
+], '成本明细展示计价模型、实际档位、计价来源和历史计价状态')
 assertTrue(usageRecordHasCostDetails(mappedCostRecord), '存在锁定计价事实时应允许查看成本明细')
 assertArrayEqual(rowTexts(usageRecordCostMetadataRows(usageRecordFixture({
   pricingModel: 'gpt-5.6-sol',
   billedServiceTier: 'default'
-}))), ['计价模型 gpt-5.6-sol'], 'Default 档位不应占用成本明细空间')
+}))), ['计价模型 gpt-5.6-sol', '计价状态 未知（历史记录）'], 'Default 档位不应占用成本明细空间')
 
 const displayFactsRecord = usageRecordFixture({
   billedServiceTier: 'flex',

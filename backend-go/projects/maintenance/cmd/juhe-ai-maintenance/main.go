@@ -55,14 +55,14 @@ func runMaintenance(argv []string) int {
 	if len(argv) > 0 && argv[0] == "upgrade" {
 		return runUpgradeCommand(argv[1:])
 	}
+	if len(argv) > 0 && argv[0] == "migrate-account-connector" {
+		return runMigrateAccountConnectorCommand(argv[1:])
+	}
 	if len(argv) > 0 && argv[0] == "check-config" {
 		return runCheckConfigCommand(argv[1:])
 	}
 	if len(argv) > 0 && argv[0] == "drop-retired-account-name-search-index" {
 		return runDropRetiredAccountNameSearchIndexCommand(argv[1:])
-	}
-	if len(argv) > 0 && argv[0] == "purge-unsupported-vendor-accounts" {
-		return runPurgeUnsupportedVendorAccountsCommand(argv[1:])
 	}
 	if len(argv) > 0 && argv[0] == "migrate-group-policy" {
 		return runMigrateGroupPolicyCommand(argv[1:])
@@ -102,8 +102,6 @@ func runMaintenance(argv []string) int {
 	rebuildAllowHistoryLoss := fs.Bool("allow-history-loss", false, "rebuild-usage-stats: allow clearing statistics older than the current usage_records retention window (default refuses; DR-35)")
 	applySuccessCostBackfill := fs.Bool("apply-success-cost-backfill", false, "one-shot idempotent backfill of usage_stats success_cost_usd from total_cost_usd for the six stats tables (maintenance window with jobs stopped; run --ensure-schema first to create the backfill_progress marker table; requires --dsn; resumable from the persisted cursor)")
 	backfillDryRun := fs.Bool("dry-run", false, "read-only dry-run: with --apply-success-cost-backfill prints the pending-row count per table (never touches the backfill_progress marker); also selects dry-run for other one-shot migration commands")
-	importLegacyBusiness := fs.Bool("import-legacy-business", false, `business database rebuild backfill (2026-10-22 cutover): reads a legacy provider-era database via --legacy-dsn and writes business configuration rows (accounts/groups/routing/keys/authorizations/settings/teams/tags/integrations) into the freshly ensured target --dsn; historical usage/audit/statistics/model-check domains are intentionally discarded; --dry-run runs the whole transaction and rolls back`)
-	legacyDSN := fs.String("legacy-dsn", "", "legacy provider-era PostgreSQL URL read by --import-legacy-business")
 	manifestOut := fs.String("manifest-out", "", "manifest JSON output path for one-shot migration commands (required with --migrate-merge-super-groups/--migrate-upstream-base-url-version-root; the only dry-run write)")
 	migrateMergeSuperGroups := fs.Bool("migrate-merge-super-groups", false, "merge route-strategy migration to super groups (超级分组设计 §6): with --dry-run writes the reviewable manifest to --manifest-out; without --dry-run requires --node-stopped --go-stopped --backup-confirmed and applies mapped strategies in one business transaction (--dsn)")
 	migrationBatchID := fs.String("migration-batch-id", "", "stable migration batch id for --migrate-merge-super-groups (manifest reuse key)")
@@ -174,7 +172,7 @@ func runMaintenance(argv []string) int {
 			fmt.Fprintln(os.Stderr, "upstream base URL migrate and verify flags are mutually exclusive")
 			return 2
 		}
-		if *postgresSchemaSnapshot || *ensureSchema || *seedDefaults || *printVersion || *check || *applyStudioRetirement || *j3Apply || *j3bApply || *accountBalanceApply || *mockdataRun || *mockdataVerifyCoverage || *rebuildUsageStats || *applySuccessCostBackfill || *dropRetiredMonitoringTables || *migrateAccountCapabilityDomain || *verifyAccountCapabilityDomain || *migrateSchedulingPreferences || *verifySchedulingPreferences || *migrateMergeSuperGroups || *importLegacyBusiness {
+		if *postgresSchemaSnapshot || *ensureSchema || *seedDefaults || *printVersion || *check || *applyStudioRetirement || *j3Apply || *j3bApply || *accountBalanceApply || *mockdataRun || *mockdataVerifyCoverage || *rebuildUsageStats || *applySuccessCostBackfill || *dropRetiredMonitoringTables || *migrateAccountCapabilityDomain || *verifyAccountCapabilityDomain || *migrateSchedulingPreferences || *verifySchedulingPreferences || *migrateMergeSuperGroups {
 			fmt.Fprintln(os.Stderr, "upstream base URL migration flags are mutually exclusive with other maintenance commands")
 			return 2
 		}
@@ -189,13 +187,6 @@ func runMaintenance(argv []string) int {
 			return 2
 		}
 		return mergeSuperGroupsMigrationResult(*backfillDryRun, *bootstrapDSN, *manifestOut, *migrationBatchID, *nodeStopped, *goStopped, *backupConfirmed)
-	}
-	if *importLegacyBusiness {
-		if *postgresSchemaSnapshot || *ensureSchema || *seedDefaults || *printVersion || *check || *applyStudioRetirement || *j3Apply || *j3bApply || *accountBalanceApply || *mockdataRun || *mockdataVerifyCoverage || *rebuildUsageStats || *applySuccessCostBackfill || *migrateAccountCapabilityDomain || *verifyAccountCapabilityDomain || *migrateSchedulingPreferences || *verifySchedulingPreferences || *dropRetiredMonitoringTables || *migrateMergeSuperGroups || *migrateUpstreamBaseURLVersionRoot || *verifyUpstreamBaseURLVersionRoot {
-			fmt.Fprintln(os.Stderr, "legacy business import flags are mutually exclusive with other maintenance commands")
-			return 2
-		}
-		return legacyBusinessImportResult(*backfillDryRun, *legacyDSN, *bootstrapDSN, *seedSecret)
 	}
 	if *postgresSchemaSnapshot {
 		if *ensureSchema || *seedDefaults || *printVersion || *check || *applyStudioRetirement || *j3Apply || *j3bApply || *accountBalanceApply || *mockdataRun || *mockdataVerifyCoverage || *rebuildUsageStats || *applySuccessCostBackfill || *dropRetiredMonitoringTables || *migrateUpstreamBaseURLVersionRoot || *verifyUpstreamBaseURLVersionRoot {
@@ -272,7 +263,7 @@ func runMaintenance(argv []string) int {
 		return dropRetiredMonitoringTablesResult(*bootstrapDSN, *nodeStopped, *goStopped, *backupConfirmed)
 	}
 	if *ensureAccountDefaults {
-		if *printVersion || *check || *postgresSchemaSnapshot || *ensureSchema || *seedDefaults || *applyStudioRetirement || *j3Apply || *j3bApply || *accountBalanceApply || *mockdataRun || *mockdataVerifyCoverage || *rebuildUsageStats || *applySuccessCostBackfill || *dropRetiredMonitoringTables || *migrateUpstreamBaseURLVersionRoot || *verifyUpstreamBaseURLVersionRoot || *migrateAccountCapabilityDomain || *verifyAccountCapabilityDomain || *migrateSchedulingPreferences || *verifySchedulingPreferences || *migrateMergeSuperGroups || *importLegacyBusiness {
+		if *printVersion || *check || *postgresSchemaSnapshot || *ensureSchema || *seedDefaults || *applyStudioRetirement || *j3Apply || *j3bApply || *accountBalanceApply || *mockdataRun || *mockdataVerifyCoverage || *rebuildUsageStats || *applySuccessCostBackfill || *dropRetiredMonitoringTables || *migrateUpstreamBaseURLVersionRoot || *verifyUpstreamBaseURLVersionRoot || *migrateAccountCapabilityDomain || *verifyAccountCapabilityDomain || *migrateSchedulingPreferences || *verifySchedulingPreferences || *migrateMergeSuperGroups {
 			fmt.Fprintln(os.Stderr, "account default resources flags are mutually exclusive with other maintenance commands")
 			return 2
 		}

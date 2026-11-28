@@ -47,7 +47,7 @@ func seedSuperOuterFixture(t *testing.T, mode string, targets ...superOuterTarge
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 			groupID, fixture.systemAccount, accountID, now)
 		chainSeedAccountConnection(t, fixture.db, accountID, "https://outer-"+accountID+".example.invalid/v1")
-		seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at) VALUES (?, 'gpt-test', 'mdl_gpt-test', ?)`,
+		seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
 			accountID, now)
 	}
 	for _, target := range targets {

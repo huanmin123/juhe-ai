@@ -19,15 +19,23 @@ type mockCatalog struct {
 	lastServiceTier string
 }
 
-func (m *mockCatalog) ResolvePricingModel(ctx Ctx, providerCode string, systemAccountID string, upstreamModel string, requestedModel string) string {
+func (m *mockCatalog) ResolvePricing(ctx Ctx, providerCode string, systemAccountID string, upstreamModel string, requestedModel string, serviceTier string, input UsageRecordInput) PricingFacts {
 	m.resolveCalls++
-	return m.resolveModel
-}
-
-func (m *mockCatalog) BuildBreakdown(ctx Ctx, providerCode string, systemAccountID string, model string, serviceTier string, input UsageRecordInput) *CostBreakdown {
-	m.breakdownCalls++
 	m.lastServiceTier = serviceTier
-	return m.breakdown
+	if m.breakdown != nil {
+		m.breakdownCalls++
+	}
+	status := "exact"
+	reason := ""
+	if m.resolveModel == "" {
+		status = "unpriced"
+		reason = "no_candidate"
+	}
+	if m.failModel {
+		status = "catalog_error"
+		reason = "catalog_read_failed"
+	}
+	return PricingFacts{PricingModel: m.resolveModel, PricingStatus: status, PricingStatusReason: reason, Breakdown: m.breakdown}
 }
 
 func floatPtr(v float64) *float64 { return &v }
@@ -122,8 +130,11 @@ func TestEnrichKeepsRecordOnCatalogMiss(t *testing.T) {
 		Model: "unknown-model", InputTokens: intPtr(3),
 	}
 	result := FreezeUsageRecordPricingFacts(context.Background(), input, catalog)
-	if result.CostUsd != nil {
-		t.Fatal("cost fabricated on catalog miss")
+	if result.CostUsd == nil || *result.CostUsd != 0 {
+		t.Fatalf("unpriced amount must be zero, got %+v", result.CostUsd)
+	}
+	if result.PricingStatus != "unpriced" || result.PricingStatusReason != "no_candidate" {
+		t.Fatalf("unpriced status = %q/%q", result.PricingStatus, result.PricingStatusReason)
 	}
 	snapshot, ok := result.PricingSnapshot.(*CostBreakdown)
 	if !ok {
@@ -132,14 +143,17 @@ func TestEnrichKeepsRecordOnCatalogMiss(t *testing.T) {
 	if snapshot.Multiplier != 1 || snapshot.ServiceTierPricingSource != TierSourceUnknown {
 		t.Fatalf("fallback snapshot = %+v", snapshot)
 	}
-	if snapshot.AccountChargeUsd != nil {
-		t.Fatalf("fallback charge fabricated: %+v", snapshot.AccountChargeUsd)
+	if snapshot.AccountChargeUsd == nil || *snapshot.AccountChargeUsd != 0 {
+		t.Fatalf("fallback charge must be zero: %+v", snapshot.AccountChargeUsd)
 	}
 
-	// Enrich 单独调用（无 freeze 兜底）时保持原样。
+	// Enrich 单独调用：状态与 0 金额落库，但不产计费快照。
 	enriched := EnrichUsageRecordPricing(context.Background(), input, catalog)
-	if enriched.PricingSnapshot != nil || enriched.CostUsd != nil {
-		t.Fatalf("enrich fabricated facts: %+v", enriched)
+	if enriched.PricingSnapshot != nil {
+		t.Fatalf("enrich without breakdown must not fabricate snapshot: %+v", enriched)
+	}
+	if enriched.CostUsd == nil || *enriched.CostUsd != 0 || enriched.PricingStatus != "unpriced" {
+		t.Fatalf("enrich unpriced facts = %+v", enriched)
 	}
 }
 

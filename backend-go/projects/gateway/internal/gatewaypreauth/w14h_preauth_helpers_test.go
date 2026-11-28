@@ -92,13 +92,13 @@ func TestW14HRouteConfigArms(t *testing.T) {
 	if withConfig == nil || withConfig.FirstByteDeadlineMs == nil {
 		t.Fatalf("first-byte 配置=%v", withConfig)
 	}
-	if got := openAIEndpointFamilyFromPath(" "); got != "" {
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", " "); got != "" {
 		t.Fatalf("空路径端点族=%q", got)
 	}
-	if got := anthropicMessagesRequestEndpointFamily(NewGatewayRequest(httptest.NewRequest("GET", "/v1/messages", nil))); got != "" {
+	if got := gatewayRequestEndpointFamily(NewGatewayRequest(httptest.NewRequest("GET", "/v1/messages", nil))); got != "" {
 		t.Fatalf("非 POST=%q", got)
 	}
-	if got := anthropicMessagesRequestEndpointFamily(NewGatewayRequest(httptest.NewRequest("POST", "/v1/other", nil))); got != "" {
+	if got := gatewayRequestEndpointFamily(NewGatewayRequest(httptest.NewRequest("POST", "/v1/other", nil))); got != "" {
 		t.Fatalf("非 messages=%q", got)
 	}
 }

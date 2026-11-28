@@ -27,6 +27,12 @@
             </span>
             <span v-else>-</span>
           </a-descriptions-item>
+          <a-descriptions-item v-if="detail.model || detail.pricingModel || detail.pricingStatus || detail.pricingStatusReason" label="计价状态" :span="detail.pricingStatusReason ? 1 : 2">
+            {{ pricingStatusText(detail.pricingStatus) }}
+          </a-descriptions-item>
+          <a-descriptions-item v-if="detail.pricingStatusReason" label="状态原因">
+            {{ detail.pricingStatusReason }}
+          </a-descriptions-item>
           <a-descriptions-item label="结果状态">{{ statusText(detail.finalStatusCode, detail.success) }}</a-descriptions-item>
           <a-descriptions-item label="HTTP 状态">{{ transportStatusText(detail.finalStatusCode, detail.success) }}</a-descriptions-item>
           <a-descriptions-item label="AI账户">{{ displayAuditAccountName(detail.accountName, detail.accountId) }}</a-descriptions-item>
@@ -182,6 +188,7 @@ import type {
   AuditLogDetailPayloadSupplement,
   AuditPayloadPartType
 } from '@/types/domain'
+import { pricingStatusText } from '@/views/usage-records/usageRecordFormatters'
 import {
   captureStatusText,
   displayAuditAccountName,

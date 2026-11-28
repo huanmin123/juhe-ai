@@ -214,7 +214,7 @@ func (s *Store) ListDueOpenAIRefreshAccounts(ctx context.Context, leadSeconds in
 		COALESCE(source_account.proxy_profile_id, ''), COALESCE(source_account.proxy_pool_id, ''),
 		a.concurrency_limit, a.priority,
 		a.super_priority_enabled, a.fallback_enabled, a.schedulable, a.account_expires_at, a.cooldown_until,
-		a.last_error_code, a.last_error_message, a.health_check_model, a.health_check_endpoint_mode, a.config_revision
+		a.last_error_code, a.last_error_message, a.config_revision
 	FROM ` + s.table("accounts") + ` a
 	LEFT JOIN ` + s.table("accounts") + ` source_account
 	  ON source_account.id = a.authorization_instance_source_account_id
@@ -264,12 +264,11 @@ func (s *Store) listRefreshCandidates(ctx context.Context, query string, args ..
 			configRevision   int64
 		)
 		var concurrencyLimit, priority, superPriority, fallbackEnabled, schedulable, cooldownUntil any
-		var healthCheckModel, healthCheckEndpointMode any
 		if err := rows.Scan(&id, &systemAccountID, &providerCode, &protocolCode, &protocolVersion, &name, &accountType, &status, &encrypted,
 			&proxyProfileID, &proxyPoolID, &sourceAccountID, &sourceProfileID, &sourcePoolID,
 			&concurrencyLimit, &priority,
 			&superPriority, &fallbackEnabled, &schedulable, &accountExpiresAt, &cooldownUntil,
-			&lastErrorCode, &lastErrorMessage, &healthCheckModel, &healthCheckEndpointMode, &configRevision); err != nil {
+			&lastErrorCode, &lastErrorMessage, &configRevision); err != nil {
 			return nil, err
 		}
 		if configRevision < 1 {

@@ -67,6 +67,7 @@ const kitUsageRecordsPartitionedDDL = `CREATE TABLE IF NOT EXISTS juhe_usage.usa
       cost_breakdown_snapshot_json text,
       model_mapping_applied integer NOT NULL DEFAULT 0,
       model_mapping_source text,
+      model_match_mode text,
       source_endpoint_family text,
       upstream_endpoint_family text,
       stream integer NOT NULL DEFAULT 0,

@@ -155,6 +155,46 @@ export function usageRecordServiceTierText(record: UsageRecordListItem): string 
   return undefined
 }
 
+const pricingStatusLabels: Record<string, string | undefined> = {
+  exact: '精确',
+  series: '系列参考',
+  brand: '品牌参考',
+  free: '免费',
+  unpriced: '未定价',
+  catalog_error: '目录错误'
+}
+
+/** 计价状态文案：历史记录无状态时显示未知；未知枚举原样透出，避免前端吞值。 */
+export function pricingStatusText(status?: string | null): string {
+  const trimmed = typeof status === 'string' ? status.trim() : ''
+  if (!trimmed) return '未知（历史记录）'
+  return pricingStatusLabels[trimmed.toLowerCase()] ?? trimmed
+}
+
+export interface PricingStatusBadge {
+  text: string
+  color: string
+  tooltip: string
+}
+
+/**
+ * 用量列表的计价状态角标：精确/免费不打扰，只对系列、品牌、未定价、目录错误
+ * 与未知枚举展示；原因存在时并入 tooltip。
+ */
+export function pricingStatusBadge(status?: string | null, reason?: string | null): PricingStatusBadge | undefined {
+  const original = typeof status === 'string' ? status.trim() : ''
+  const normalized = original.toLowerCase()
+  if (!normalized || normalized === 'exact' || normalized === 'free') return undefined
+  const text = pricingStatusText(original)
+  const color = normalized === 'series' ? 'blue'
+    : normalized === 'brand' ? 'orange'
+      : normalized === 'unpriced' ? 'red'
+        : normalized === 'catalog_error' ? 'volcano'
+          : 'default'
+  const rawReason = typeof reason === 'string' ? reason.trim() : ''
+  return { text, color, tooltip: rawReason ? `${text}：${rawReason}` : text }
+}
+
 /**
  * 出站脱敏命中总数（安全策略设计 §8）：`pii_hits_json` 解析后的按规则 label 计数求和；
  * 字段缺失（未绑定或零命中不写）返回 0。

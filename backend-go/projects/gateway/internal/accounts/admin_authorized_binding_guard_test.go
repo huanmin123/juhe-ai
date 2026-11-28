@@ -16,8 +16,10 @@ func TestPatchAdminCannotBindAuthorizedInstance(t *testing.T) {
 	const accountID = "acc-admin-authz"
 	env.seedAccount(t, accountID, "receiver", "授权实例", "active")
 	env.seedProviderAndDefaultGroup(t, "receiver")
-	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-admin-authz'
-		WHERE id = ?`, accountID)
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL（seedAccount 落的资源
+	// 账户引用随实例化一并清除）。
+	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'ra-admin-authz',
+		health_check_supported_model_id = NULL WHERE id = ?`, accountID)
 	env.exec(t, `INSERT INTO resource_authorizations
 		(id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id,
 		 status, created_by, created_at, updated_at)

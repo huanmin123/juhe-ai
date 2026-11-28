@@ -7,11 +7,11 @@ package main
 // providers.ApplyBuiltInStaticDerivedFields（同一解析器
 // ResolveBuiltInStaticDerivedCapabilities），本文件同时断言两面 parity。
 //
-// 2026-09-28 custom 目录行能力继承回归（BUG-0229）：custom（global/personal）
-// 目录行按 scope 优先级整行替换内置行后，三个空能力键以被覆盖内置行（经静态
-// 兜底后）的值填充（仅填空）；全新自定义模型（内置无对应行）保持空，不退回
-// 静态定价表别名/前缀匹配。管理面（providers.inheritCustomCatalogCapabilities）
-// 与 chat 面（chainInheritCustomCatalogCapabilities）共用
+// 2026-09-28 custom 目录行能力继承回归（BUG-0229）：custom global 目录行按
+// scope 优先级整行替换内置行后，三个空能力键以被覆盖内置行（经静态兜底后）
+// 的值填充（仅填空）；全新自定义模型（内置无对应行）保持空，不退回静态定价
+// 表别名/前缀匹配。管理面（providers.inheritCustomCatalogCapabilities）与 chat
+// 面（chainInheritCustomCatalogCapabilities）共用
 // providers.InheritBuiltinCatalogCapabilities，两面同值。
 //
 // 分层说明：effectiveTools 的传输组装（body["tools"] 注入）由 internal/chat
@@ -31,15 +31,15 @@ import (
 
 // seedBuiltinStaticDerivedRows 种入不带能力声明列值的内置目录行（gpt-5.6-terra /
 // gpt-5.6-sol，三列走默认空值）、一条 custom 全局行（custom-plain-model，无内置
-// 对应行）、一条 personal custom 行整行覆盖内置 gpt-5.6-sol（cpm_override）与
-// 一条 personal 全新自定义模型行（cpm_new_personal）。
+// 对应行）、一条 global custom 行整行覆盖内置 gpt-5.6-sol（cpm_override）与
+// 一条全新 global 自定义模型行（cpm_new_global）。personal scope 已随 P5c1
+// 退役，目录行只允许 builtin/global。
 //
 // 双面种子：chat 面目录读取链已收敛 models 单表（供应商与上游协议面重构设计
 // §3），行种 models（mode/协议由 supported_endpoint_modes_json 反推）；管理面
-// （internal/providers）仍读 provider_model_catalog / custom_provider_models
-// 旧表（迁移属后续切片），同内容行同步种旧表维持两面 parity 断言有效。两面
-// 种子行都不带能力三列显式声明（models 三列走默认空值，显式声明见
-// chain_catalog_capability_declaration_test.go）。
+// （internal/providers）同样读 models 单表，seed 旧表仅为兼容既有 fixture 结构
+// （不再参与 assertions）。两面种子行都不带能力三列显式声明（models 三列走默认
+// 空值，显式声明见 chain_catalog_capability_declaration_test.go）。
 func seedBuiltinStaticDerivedRows(t *testing.T, fixture *chainFixture) {
 	t.Helper()
 	now := "2026-09-04T00:00:00.000Z"
@@ -66,18 +66,19 @@ func seedBuiltinStaticDerivedRows(t *testing.T, fixture *chainFixture) {
 		VALUES ('mdl_cpm_plain', 'gpt', 'custom-plain-model', 'custom-plain-model', 'global', 'active', TRUE,
 			'["chat_json","chat_sse"]', 1.0, ?, ?)`, now, now)
 	seed(`INSERT INTO models (
-			id, vendor_code, public_model, upstream_model, scope, system_account_id, status, catalog_visible,
+			id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,
 			supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at)
-		VALUES ('mdl_cpm_override', 'gpt', 'gpt-5.6-sol', 'gpt-5.6-sol', 'personal', ?, 'active', TRUE,
+		VALUES ('mdl_cpm_override', 'gpt', 'gpt-5.6-sol', 'gpt-5.6-sol', 'global', 'active', TRUE,
 			'["chat_json","chat_sse","responses_json","responses_sse"]', 1.5, ?, ?)`,
-		fixture.systemAccount, now, now)
+		now, now)
 	seed(`INSERT INTO models (
-			id, vendor_code, public_model, upstream_model, scope, system_account_id, status, catalog_visible,
+			id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,
 			supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at)
-		VALUES ('mdl_cpm_new_personal', 'gpt', 'brand-new-personal-model', 'brand-new-personal-model', 'personal', ?, 'active', TRUE,
+		VALUES ('mdl_cpm_new_global', 'gpt', 'brand-new-global-model', 'brand-new-global-model', 'global', 'active', TRUE,
 			'["chat_json","chat_sse"]', 1.0, ?, ?)`,
-		fixture.systemAccount, now, now)
-	// 管理面（旧表，同内容行）：providers.Store 迁移 models 前的 parity 基准。
+		now, now)
+	// 管理面亦读 models 单表；旧 provider_model_catalog 行已不参与断言，
+	// 保留种子仅为既有 fixture 结构（P5c1 起不再种 legacy custom 表）。
 	builtinInsert := `INSERT INTO provider_model_catalog (
 			id, status, provider_code, model, catalog_order, release_date,
 			supported_api_protocols_json, source, catalog_visible,
@@ -88,26 +89,6 @@ func seedBuiltinStaticDerivedRows(t *testing.T, fixture *chainFixture) {
 			?, 2.0, 12.0, ?, ?)`
 	seed(builtinInsert, "cat_terra_admin", "gpt-5.6-terra", 128000, now, now)
 	seed(builtinInsert, "cat_sol_admin", "gpt-5.6-sol", 64000, now, now)
-	seed(`INSERT INTO custom_provider_models (
-			id, provider_code, model, scope, system_account_id, status, catalog_visible,
-			supported_api_protocols_json, supported_service_tiers_json, supported_reasoning_efforts_json,
-			input_usd_per_1m, service_tier_prices_json, created_by, created_at, updated_at)
-		VALUES ('cpm_plain', 'gpt', 'custom-plain-model', 'global', NULL, 'active', TRUE,
-			'["chat_completions"]', '[]', '[]', 1.0, '{}', ?, ?, ?)`, now, now, now)
-	seed(`INSERT INTO custom_provider_models (
-			id, provider_code, model, scope, system_account_id, status, catalog_visible,
-			supported_api_protocols_json, supported_service_tiers_json, supported_reasoning_efforts_json,
-			input_usd_per_1m, service_tier_prices_json, created_by, created_at, updated_at)
-		VALUES ('cpm_override', 'gpt', 'gpt-5.6-sol', 'personal', ?, 'active', TRUE,
-			'["chat_completions","responses"]', '[]', '[]', 1.5, '{}', ?, ?, ?)`,
-		fixture.systemAccount, now, now, now)
-	seed(`INSERT INTO custom_provider_models (
-			id, provider_code, model, scope, system_account_id, status, catalog_visible,
-			supported_api_protocols_json, supported_service_tiers_json, supported_reasoning_efforts_json,
-			input_usd_per_1m, service_tier_prices_json, created_by, created_at, updated_at)
-		VALUES ('cpm_new_personal', 'gpt', 'brand-new-personal-model', 'personal', ?, 'active', TRUE,
-			'["chat_completions"]', '[]', '[]', 1.0, '{}', ?, ?, ?)`,
-		fixture.systemAccount, now, now, now)
 }
 
 func findStaticDerivedItem(items []gatewayruntimecache.ProviderModelCatalogItem, model string) *gatewayruntimecache.ProviderModelCatalogItem {
@@ -332,11 +313,11 @@ func TestChainCatalogBuiltinStaticDerivedParityWithAdminFace(t *testing.T) {
 	}
 }
 
-// TestChainCatalogCustomRowInheritsBuiltinCapabilities: personal custom 行
+// TestChainCatalogCustomRowInheritsBuiltinCapabilities: global custom 行
 // 整行覆盖内置行（同 (provider, model)）后，合并胜出行是 custom 行本身
 // （scope/source/id 证明），三个空能力键以被覆盖内置行经静态兜底后的值填充
 // （与 providers.ApplyBuiltInStaticDerivedFields 同键样本完全同值，含
-// web_search）；personal 全新自定义模型（内置无对应行）保持空。
+// web_search）；全新 global 自定义模型（内置无对应行）保持空。
 func TestChainCatalogCustomRowInheritsBuiltinCapabilities(t *testing.T) {
 	fixture := newChainFixture(t)
 	seedBuiltinStaticDerivedRows(t, fixture)
@@ -345,8 +326,7 @@ func TestChainCatalogCustomRowInheritsBuiltinCapabilities(t *testing.T) {
 		t.Fatalf("create source: %v", err)
 	}
 	items, err := source.ListProviderModelCatalog(context.Background(), gatewayruntimecache.ModelCatalogListOptions{
-		ProviderCode:    "gpt",
-		SystemAccountID: fixture.systemAccount,
+		ProviderCode: "gpt",
 	})
 	if err != nil {
 		t.Fatalf("list catalog: %v", err)
@@ -355,10 +335,10 @@ func TestChainCatalogCustomRowInheritsBuiltinCapabilities(t *testing.T) {
 	if overridden == nil {
 		t.Fatalf("catalog missing gpt-5.6-sol: %#v", items)
 	}
-	// 胜出行是 custom personal 行（BUG 场景还原：scope 优先级整行替换）。
-	if overridden.Scope != "personal" || overridden.Source != "custom-personal" ||
+	// 胜出行是 global custom 行（scope 优先级整行替换）。
+	if overridden.Scope != "global" || overridden.Source != "custom-global" ||
 		staticDerivedStringPtrValue(overridden.ID) != "mdl_cpm_override" {
-		t.Fatalf("gpt-5.6-sol must be won by the personal custom row: scope=%s source=%s id=%s",
+		t.Fatalf("gpt-5.6-sol must be won by the global custom row: scope=%s source=%s id=%s",
 			overridden.Scope, overridden.Source, staticDerivedStringPtrValue(overridden.ID))
 	}
 	if !staticDerivedContains(overridden.SupportedToolsByProtocol["responses"], "web_search") {
@@ -392,14 +372,14 @@ func TestChainCatalogCustomRowInheritsBuiltinCapabilities(t *testing.T) {
 		t.Fatalf("inherited capabilities must equal the static-derived builtin row: matrix=%v in=%v out=%v",
 			overridden.SupportedToolsByProtocol, overridden.InputModalities, overridden.OutputModalities)
 	}
-	// personal 全新自定义模型（内置无对应行）不继承。
-	brandNew := findStaticDerivedItem(items, "brand-new-personal-model")
+	// 全新 global 自定义模型（内置无对应行）不继承。
+	brandNew := findStaticDerivedItem(items, "brand-new-global-model")
 	if brandNew == nil {
-		t.Fatalf("catalog missing brand-new-personal-model: %#v", items)
+		t.Fatalf("catalog missing brand-new-global-model: %#v", items)
 	}
 	if len(brandNew.SupportedToolsByProtocol) != 0 ||
 		len(brandNew.InputModalities) != 0 || len(brandNew.OutputModalities) != 0 {
-		t.Fatalf("brand-new personal custom model must stay empty: matrix=%v in=%v out=%v",
+		t.Fatalf("brand-new global custom model must stay empty: matrix=%v in=%v out=%v",
 			brandNew.SupportedToolsByProtocol, brandNew.InputModalities, brandNew.OutputModalities)
 	}
 }
@@ -416,8 +396,7 @@ func TestChainCatalogCustomCapabilityInheritAdminFaceParity(t *testing.T) {
 		t.Fatalf("create source: %v", err)
 	}
 	chatItems, err := source.ListProviderModelCatalog(context.Background(), gatewayruntimecache.ModelCatalogListOptions{
-		ProviderCode:    "gpt",
-		SystemAccountID: fixture.systemAccount,
+		ProviderCode: "gpt",
 	})
 	if err != nil {
 		t.Fatalf("list chat catalog: %v", err)
@@ -426,7 +405,7 @@ func TestChainCatalogCustomCapabilityInheritAdminFaceParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create admin store: %v", err)
 	}
-	adminItems, err := adminStore.ListProviderModelsForRequest(context.Background(), "gpt", fixture.systemAccount, false, false)
+	adminItems, err := adminStore.ListProviderModelsForRequest(context.Background(), "gpt", false, false)
 	if err != nil {
 		t.Fatalf("list admin catalog: %v", err)
 	}
@@ -438,7 +417,7 @@ func TestChainCatalogCustomCapabilityInheritAdminFaceParity(t *testing.T) {
 		}
 		return nil
 	}
-	for _, model := range []string{"gpt-5.6-sol", "brand-new-personal-model", "custom-plain-model"} {
+	for _, model := range []string{"gpt-5.6-sol", "brand-new-global-model", "custom-plain-model"} {
 		chatItem := findStaticDerivedItem(chatItems, model)
 		if chatItem == nil {
 			t.Fatalf("chat catalog missing %s: %#v", model, chatItems)
@@ -458,8 +437,8 @@ func TestChainCatalogCustomCapabilityInheritAdminFaceParity(t *testing.T) {
 		}
 	}
 	overridden := findAdminItem("gpt-5.6-sol")
-	if overridden.Scope != "personal" || overridden.Source != "custom-personal" {
-		t.Fatalf("admin gpt-5.6-sol must be won by the personal custom row: scope=%s source=%s",
+	if overridden.Scope != "global" || overridden.Source != "custom-global" {
+		t.Fatalf("admin gpt-5.6-sol must be won by the global custom row: scope=%s source=%s",
 			overridden.Scope, overridden.Source)
 	}
 }
@@ -483,7 +462,7 @@ func TestChainInheritCustomCatalogCapabilitiesMergeKeys(t *testing.T) {
 	}
 	customRow := func(provider string) gatewayruntimecache.ProviderModelCatalogItem {
 		return gatewayruntimecache.ProviderModelCatalogItem{
-			Scope:        "personal",
+			Scope:        "global",
 			ProviderCode: provider,
 			Model:        "gpt-6-sol",
 		}

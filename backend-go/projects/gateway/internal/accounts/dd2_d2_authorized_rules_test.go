@@ -35,11 +35,12 @@ func TestDD2D2AuthorizedInstanceRulesFromSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	checkModelID := env.seedSupportItem(t, sourceID, "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
 		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
-		health_check_model, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', 'dd2-d2-src', 'api_key', 'active', ?, 'sk-dd2***', 'gpt-4o-mini', ?, ?)`,
-		sourceID, ownerID, sealed, now, now)
+		health_check_supported_model_id, created_at, updated_at)
+		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', 'dd2-d2-src', 'api_key', 'active', ?, 'sk-dd2***', ?, ?, ?)`,
+		sourceID, ownerID, sealed, checkModelID, now, now)
 
 	// team 授权 + grantee 侧实例行（w13gSeedTrafficInstance 同款装配，来源凭据
 	// 已手工落行故不走 seedAccount）。授权大简化后团队发放不直接落 runtime 行，

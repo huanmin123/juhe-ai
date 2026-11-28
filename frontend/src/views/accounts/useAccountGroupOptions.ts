@@ -91,6 +91,11 @@ export function useAccountGroupOptions(config: UseAccountGroupOptionsConfig) {
           ? await api.groups.options(groupOptionParams(scope, requestKeyword, limit))
           : await api.myGroups.options(groupOptionParams(scope, requestKeyword, limit))
         if (!isCurrentRequest(currentRequestId, requestCatalogScopeKey, scopeOverride)) return
+        // 账户「加入分组」下拉只列接收方自有分组（授权发送与领取设计 §10.4
+        // 验收 21）：授权绑入分组（accessType='authorized'）归属授权方，不能
+        // 作为账户绑入目标。已选中的授权分组行由回显臂
+        // （ensureSelectedGroupOptions）补回显示，不在本过滤范围。
+        nextGroups = nextGroups.filter((group) => group.accessType !== 'authorized')
         nextGroups = await ensureSelectedGroupOptions(
           nextGroups,
           scope,

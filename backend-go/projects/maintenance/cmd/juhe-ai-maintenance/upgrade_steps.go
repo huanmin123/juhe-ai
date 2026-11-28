@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 19 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 23 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -25,12 +25,18 @@
 // 2026-11-22 授权治理模型大简化裁决）是授权治理审批/冷却/快照/复核机制退役：
 // revision 28/29/30 未上生产仅 dev、无兼容包袱，当前 schema 已不再定义四张
 // 退役表与退役列（未发布 revision 直接删语句），存量 dev 库由本步骤在单事务
-// 内 DROP 并把 grants/sources/runtime 三个 status 词表收敛为 7 值。
+// 内 DROP 并把 grants/sources/runtime 三个 status 词表收敛为 7 值。revision
+// 32（team-member-history-retirement，2026-11-22 团队不记录历史成员裁决）是
+// 授权团队历史成员退役：DELETE 历史成员行 + 成员表支撑两列 DROP + 索引族
+// 重建。revision 33（authz-return-retirement，2026-11-23 归还退役裁决）是
+// 授权归还退役：三表存量 returned 归并 paused、sources 归还时间/归还人两列
+// DROP、status 词表原位收敛为 6 值。
 package main
 
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -41,6 +47,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/accountconnector"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/authzgovernance"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
@@ -1096,15 +1103,54 @@ func authzClaimSimplificationSatisfied(ctx context.Context, dsn string) (bool, e
 			return false, nil
 		}
 	}
-	legacy, err := sqlScalar(ctx, dsn,
-		`SELECT count(*) FROM pg_constraint c
-		 JOIN pg_class r ON r.oid = c.conrelid
-		 JOIN pg_namespace n ON n.oid = r.relnamespace
-		 WHERE n.nspname = 'juhe_business' AND r.relname = 'resource_authorization_grants'
-		   AND c.conname = 'resource_authorization_grants_status_check'
-		   AND pg_get_constraintdef(c.oid) LIKE '%pending_owner_approval%'`)
-	if err != nil {
-		return false, err
+	// Satisfied 必须与 Verify 同源：三表 status CHECK 已存在且不含退役词表。
+	// 只查 grants 会让 production revision 26 形状被误判 satisfied 而 adopt，
+	// 退役列/旧词表永远不会执行（T248 生产形状演练实锤）。
+	for _, check := range []struct {
+		table      string
+		retiredTok string
+	}{
+		{"resource_authorization_grants", "pending_owner_approval"},
+		{"resource_authorization_sources", "dormant"},
+		{"resource_authorizations", "needs_review"},
+	} {
+		total, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM pg_constraint c
+			 JOIN pg_class r ON r.oid = c.conrelid
+			 JOIN pg_namespace n ON n.oid = r.relnamespace
+			 WHERE n.nspname = 'juhe_business' AND r.relname = $1
+			   AND c.conname = $2`, check.table, check.table+"_status_check")
+		if err != nil {
+			return false, err
+		}
+		if total != 1 {
+			return false, nil
+		}
+		bad, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM pg_constraint c
+			 JOIN pg_class r ON r.oid = c.conrelid
+			 JOIN pg_namespace n ON n.oid = r.relnamespace
+			 WHERE n.nspname = 'juhe_business' AND r.relname = $1
+			   AND c.conname = $2
+			   AND pg_get_constraintdef(c.oid) LIKE '%`+check.retiredTok+`%'`,
+			check.table, check.table+"_status_check")
+		if err != nil {
+			return false, err
+		}
+		if bad != 0 {
+			return false, nil
+		}
+	}
+	// 退役列必须全部缺席（含 limits_json 等建表基列）；否则 Apply 的 DROP
+	// 不会执行，postflight 必失败。
+	for _, col := range authzClaimRetiredColumns {
+		exists, err := columnExists(ctx, dsn, "juhe_business", col.table, col.column)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return false, nil
+		}
 	}
 	// 补删批：授权来源 quota scope binding 行清零（api_key 来源行不动）。
 	// fresh 库绑定表未建时按 0 行处理（sqlScalar fresh 语义）。
@@ -1114,7 +1160,7 @@ func authzClaimSimplificationSatisfied(ctx context.Context, dsn string) (bool, e
 	if err != nil {
 		return false, err
 	}
-	return legacy == 0 && bindings == 0, nil
+	return bindings == 0, nil
 }
 
 func applyAuthzClaimSimplification(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
@@ -1348,11 +1394,293 @@ func verifyAuthzClaimSimplification(ctx context.Context, dsn string) error {
 	return nil
 }
 
-// upgradeSteps 返回 20 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// ---------- revision 33：归还退役与授权状态词表收敛 ----------
+//
+// 2026-11-23 用户裁决：归还（return）动作退役——接收方终止使用只有「停用」
+// 一条路径（可逆，可重新启用），授权方终止对方使用走「回收」（不可逆）。
+// 当前 schema（pg_schema_authz_governance.go）已原位收敛为 6 值词表并删除
+// sources 的归还时间/归还人两列（照未发布 revision 撤销先例，不留退役语句）；
+// 存量 dev 库的 7 值 status CHECK、四分支 ended_at CHECK、两列与
+// status='returned' 行由本步骤在单事务内退役并收敛：
+//  1. UPDATE 三表：grants / sources / runtime 的 status='returned' →
+//     'paused'（接收方终止使用等价停用，非终态）。grants / sources 同步
+//     清空 ended_at / ended_reason（runtime 表无这两列只翻状态）；sources
+//     行另清归还时间/归还人两列值。
+//  2. ALTER TABLE resource_authorization_sources DROP COLUMN IF EXISTS
+//     returned_at / returned_by；ALTER TABLE resource_authorizations
+//     ADD COLUMN IF NOT EXISTS grantee_paused_at text（接收方停用标记，
+//     授权发送与领取设计 §7.1/§9.2）。
+//  3. 旧 3 个 status CHECK 与 grants/sources 两条 ended_at CHECK 显式 DROP，
+//     ADD 新 6 值 status CHECK（pending/active/paused/expired/revoked/
+//     declined，约束名与 schema 定义一致）与终态三分支（expired/revoked/
+//     declined）ended_at CHECK；收敛后数据必然满足，直接全量校验建立
+//     （等价 VALIDATED 库态）。
+//
+// DROP 不可回滚；执行前必须完成可恢复备份（发布 runbook 的停写+备份门禁）。
+// 缺失对象是良性 no-op，重复执行零写入（Satisfied 即真时 Apply 空跑）。
+// fresh 库 ensure 即目标形状，Satisfied 即刻为真。
+
+// authzReturnRetirementSatisfied 判定 revision 33 目标形状：三表 status
+// CHECK 均不含 returned 词表、sources 无 returned_at 列、runtime 有
+// grantee_paused_at 列（接收方停用标记，防定义层/迁移再漂移）、三表无
+// status='returned' 行。Satisfied 与 Verify 同源；Apply 单事务原子性保证
+// 判据达成时数据收敛、列退役/加列与 CHECK 重建已同批完成。
+func authzReturnRetirementSatisfied(ctx context.Context, dsn string) (bool, error) {
+	for _, table := range []string{
+		"resource_authorization_grants",
+		"resource_authorization_sources",
+		"resource_authorizations",
+	} {
+		// 旧词表残留判定（约束缺席按 0 计——无 CHECK 即无 returned 词表，
+		// 数据面由下方行数谓词兜底）。
+		bad, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM pg_constraint c
+			 JOIN pg_class r ON r.oid = c.conrelid
+			 JOIN pg_namespace n ON n.oid = r.relnamespace
+			 WHERE n.nspname = 'juhe_business' AND r.relname = $1
+			   AND c.conname = $2
+			   AND pg_get_constraintdef(c.oid) LIKE '%returned%'`,
+			table, table+"_status_check")
+		if err != nil {
+			return false, err
+		}
+		if bad != 0 {
+			return false, nil
+		}
+		rows, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.`+table+` WHERE status = 'returned'`)
+		if err != nil {
+			return false, err
+		}
+		if rows != 0 {
+			return false, nil
+		}
+	}
+	// sources 归还时间列已退役（returned_by 与 returned_at 同批 DROP，
+	// 列对存在性判定只需锚 returned_at）。
+	returnedAt, err := sqlScalar(ctx, dsn,
+		`SELECT count(*) FROM information_schema.columns
+		 WHERE table_schema = 'juhe_business' AND table_name = 'resource_authorization_sources'
+		   AND column_name = 'returned_at'`)
+	if err != nil {
+		return false, err
+	}
+	if returnedAt != 0 {
+		return false, nil
+	}
+	// runtime 接收方停用标记列已就位（fresh 库由建表 DDL 提供，存量库由本
+	// 步骤 ADD COLUMN 提供；缺失即形状漂移，Satisfied 不真）。
+	granteePausedAt, err := sqlScalar(ctx, dsn,
+		`SELECT count(*) FROM information_schema.columns
+		 WHERE table_schema = 'juhe_business' AND table_name = 'resource_authorizations'
+		   AND column_name = 'grantee_paused_at'`)
+	if err != nil {
+		return false, err
+	}
+	return granteePausedAt != 0, nil
+}
+
+// applyAuthzReturnRetirement 在单事务内完成：三表 returned → paused 归并
+// （清 ended 字段与 sources 归还列值）→ 归还两列 DROP + runtime 接收方停用
+// 标记列 ADD（§9.2）→ 旧 5 条 CHECK DROP + 新 6 值 status / 终态三分支
+// ended CHECK 重建。
+func applyAuthzReturnRetirement(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	satisfied, err := authzReturnRetirementSatisfied(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if satisfied {
+		return upgradepipeline.Detail{"convergedRows": 0, "droppedColumns": 0, "alreadyRetired": true}, nil
+	}
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// (a0) 兼容 production revision 26 形状：归还功能尚未上线时 sources 没有
+	// returned_at/returned_by 两列，而下方归并 UPDATE 需要写它们。先幂等补列
+	// （nullable text，元数据级变更），归并后由 (b) 与 fresh 契约一并 DROP；
+	// 已有两列的库此步 no-op。
+	if _, err := tx.ExecContext(ctx,
+		`ALTER TABLE juhe_business.resource_authorization_sources
+		 ADD COLUMN IF NOT EXISTS returned_at text,
+		 ADD COLUMN IF NOT EXISTS returned_by text`); err != nil {
+		return nil, err
+	}
+
+	// (a) 存量归并：returned → paused（非终态）。grants/sources 同步清空
+	// ended_at / ended_reason（两表有该两列且 paused 非终态必须为空）；
+	// runtime 表无这两列只翻状态；sources 行另清归还时间/归还人（值随步骤
+	// b 列退役一并消失，显式清值保证任何中间态也满足归并口径）。
+	converge := func(label, statement string) (int, error) {
+		result, err := tx.ExecContext(ctx, statement)
+		if err != nil {
+			return 0, fmt.Errorf("%s 收敛失败: %w", label, err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		return int(affected), nil
+	}
+	grantsReturned, err := converge("grants returned",
+		`UPDATE juhe_business.resource_authorization_grants
+		   SET status = 'paused', ended_at = NULL, ended_reason = NULL
+		 WHERE status = 'returned'`)
+	if err != nil {
+		return nil, err
+	}
+	sourcesReturned, err := converge("sources returned",
+		`UPDATE juhe_business.resource_authorization_sources
+		   SET status = 'paused', ended_at = NULL, ended_reason = NULL,
+		       returned_at = NULL, returned_by = NULL
+		 WHERE status = 'returned'`)
+	if err != nil {
+		return nil, err
+	}
+	// runtime（resource_authorizations）表无 ended_at/ended_reason 列（终止
+	// 元数据只有 revoked_at/revoked_reason），只翻状态不清列。
+	runtimeReturned, err := converge("runtime returned",
+		`UPDATE juhe_business.resource_authorizations
+		   SET status = 'paused'
+		 WHERE status = 'returned'`)
+	if err != nil {
+		return nil, err
+	}
+
+	// (b) sources 归还时间/归还人两列退役（IF EXISTS 幂等）；runtime 接收方
+	// 停用标记列就位（IF NOT EXISTS 幂等，授权发送与领取设计 §7.1/§9.2——
+	// 存量库由本步骤 ADD，fresh 库建表 DDL 已含、此处 no-op）。
+	if _, err := tx.ExecContext(ctx,
+		`ALTER TABLE juhe_business.resource_authorization_sources
+		 DROP COLUMN IF EXISTS returned_at,
+		 DROP COLUMN IF EXISTS returned_by`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`ALTER TABLE juhe_business.resource_authorizations
+		 ADD COLUMN IF NOT EXISTS grantee_paused_at text`); err != nil {
+		return nil, err
+	}
+
+	// (c) 旧 CHECK 显式退役（同名词表已过时，先 DROP 后 ADD 换新定义）。
+	droppedChecks := 0
+	for _, check := range []struct{ table, constraint string }{
+		{"resource_authorization_grants", "resource_authorization_grants_status_check"},
+		{"resource_authorization_sources", "resource_authorization_sources_status_check"},
+		{"resource_authorizations", "resource_authorizations_status_check"},
+		{"resource_authorization_grants", "resource_authorization_grants_ended_at_check"},
+		{"resource_authorization_sources", "resource_authorization_sources_ended_at_check"},
+	} {
+		var exists int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_constraint c
+			 JOIN pg_class r ON r.oid = c.conrelid
+			 JOIN pg_namespace n ON n.oid = r.relnamespace
+			 WHERE n.nspname = 'juhe_business' AND r.relname = $1 AND c.conname = $2`,
+			check.table, check.constraint).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_business.`+check.table+` DROP CONSTRAINT IF EXISTS `+check.constraint); err != nil {
+			return nil, err
+		}
+		droppedChecks += exists
+	}
+
+	// 新 CHECK 重建为 6 值词表与终态三分支（收敛后数据必然满足，直接全量
+	// 校验建立，库态等价于 schema DO 块 + VALIDATE）。
+	statusChecksRebuilt := 0
+	endedChecksRebuilt := 0
+	for _, check := range []struct {
+		table, constraint, definition string
+		ended                         bool
+	}{
+		{"resource_authorization_grants", "resource_authorization_grants_status_check",
+			`CHECK (status IN ('pending','active','paused','expired','revoked','declined'))`, false},
+		{"resource_authorization_sources", "resource_authorization_sources_status_check",
+			`CHECK (status IN ('pending','active','paused','expired','revoked','declined'))`, false},
+		{"resource_authorizations", "resource_authorizations_status_check",
+			`CHECK (status IN ('pending','active','paused','expired','revoked','declined'))`, false},
+		{"resource_authorization_grants", "resource_authorization_grants_ended_at_check",
+			`CHECK (status NOT IN ('expired','revoked','declined') OR ended_at IS NOT NULL)`, true},
+		{"resource_authorization_sources", "resource_authorization_sources_ended_at_check",
+			`CHECK (status NOT IN ('revoked','declined','expired') OR ended_at IS NOT NULL)`, true},
+	} {
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_business.`+check.table+
+				` ADD CONSTRAINT `+check.constraint+
+				` `+check.definition); err != nil {
+			return nil, err
+		}
+		if check.ended {
+			endedChecksRebuilt++
+		} else {
+			statusChecksRebuilt++
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(os.Stderr, "revision 33 归还退役：状态归并 grants %d、sources %d、runtime %d，DROP 归还两列，DROP 旧 CHECK %d，重建 status %d + ended %d\n",
+		grantsReturned, sourcesReturned, runtimeReturned, droppedChecks, statusChecksRebuilt, endedChecksRebuilt)
+	return upgradepipeline.Detail{
+		"grantsReturned":      grantsReturned,
+		"sourcesReturned":     sourcesReturned,
+		"runtimeReturned":     runtimeReturned,
+		"droppedColumns":      2,
+		"droppedChecks":       droppedChecks,
+		"statusChecksRebuilt": statusChecksRebuilt,
+		"endedChecksRebuilt":  endedChecksRebuilt,
+		"alreadyRetired":      false,
+	}, nil
+}
+
+// verifyAuthzReturnRetirement：三表 status CHECK 词表不含 returned +
+// sources 归还时间列缺席 + runtime grantee_paused_at 列在位 + 三表无
+// returned 行（与 Satisfied 同源）。
+func verifyAuthzReturnRetirement(ctx context.Context, dsn string) error {
+	satisfied, err := authzReturnRetirementSatisfied(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	if !satisfied {
+		return errors.New("revision 33 归还退役核验未通过：status CHECK 仍含 returned 词表、sources 归还时间列仍在、runtime 缺 grantee_paused_at 列或库内仍有 returned 行")
+	}
+	return nil
+}
+
+// upgradeSteps 返回 23 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 	j3aDSN, j3bDSN, balanceDSN := upgradeTargets(primaryDSN)
+
+	// accountConnectorManifest 读取 --manifest-in 指向的 JSON 确认清单（只读，
+	// maintenance 容器以只读卷挂载；设计 §13.1 第 3 步）。缺失/不可解析直接
+	// 返回错误：Preflight 与 Apply 都不进入迁移，账本与业务表零写入。
+	accountConnectorManifest := func(env upgradepipeline.Env) (accountconnector.Manifest, error) {
+		path := strings.TrimSpace(env.ManifestPath)
+		if path == "" {
+			return accountconnector.Manifest{}, errors.New("revision 37 account-connector-free-model-names 需要 --manifest-in <path>（停写窗口前由 dry-run 产出并人工确认）；无 manifest 不进入迁移")
+		}
+		payload, err := os.ReadFile(path)
+		if err != nil {
+			return accountconnector.Manifest{}, fmt.Errorf("读取 manifest %s: %w", path, err)
+		}
+		var manifest accountconnector.Manifest
+		if err := json.Unmarshal(payload, &manifest); err != nil {
+			return accountconnector.Manifest{}, fmt.Errorf("解析 manifest %s: %w", path, err)
+		}
+		return manifest, nil
+	}
 
 	studioCheck := func(ctx context.Context) (bool, error) {
 		for _, table := range []string{"studio_assets", "studio_tasks", "studio_operations", "studio_user_asset_usage"} {
@@ -1594,6 +1922,35 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 					return fmt.Errorf("revision 32 历史成员退役核验未通过：成员表支撑列或唯一索引未收敛")
 				}
 				return nil
+			},
+		},
+		{
+			// 2026-11-23 用户裁决：归还动作退役——接收方终止使用只有「停用」
+			// 一条路径（可逆），授权方终止对方使用走「回收」（不可逆）。
+			// Destructive=true：contract/all 相在单事务内把三表存量
+			// status='returned' 归并为 'paused'（grants/sources 清
+			// ended_at/ended_reason，runtime 只翻状态；sources 另清
+			// 归还时间/归还人）、DROP sources returned_at/returned_by
+			// 两列、ADD runtime grantee_paused_at 停用标记列（§9.2）、重建 3 个
+			// 6 值 status CHECK 与 grants/sources 两条终态三分支 ended_at CHECK。
+			// Satisfied/Verify 同源（三表 CHECK 不含 returned 词表 +
+			// returned_at 列缺席 + grantee_paused_at 列在位 + 库内无 returned
+			// 行）；fresh 库 ensure 即目标形状，Satisfied 即刻为真。DROP 不可
+			// 回滚，执行前必须完成可恢复备份。
+			Revision: 33, ID: "authz-return-retirement",
+			Title:                 "授权归还退役：存量 returned 归并 paused + 归还列/词表 CHECK 收敛",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return authzReturnRetirementSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyAuthzReturnRetirement(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyAuthzReturnRetirement(ctx, primaryDSN)
 			},
 		},
 		{
@@ -2210,6 +2567,85 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return verifyKeyClientIPLimitMigration(ctx, primaryDSN)
+			},
+		},
+		{
+			// PLAN-20261125T134956381Z P1（2026-11-26 用户裁决，自定义模型与模型
+			// 映射设计 §13）。Destructive=true：停写窗口单事务九步（计划
+			// §5.3 八步交换 + T248 存量形状收敛）——支持项改 identity+match_mode、
+			// 映射目标 ID 化、检查模型改复合外键、models personal/system_account_id
+			// 退役、vendors 默认列退役；第 9 步补建运行时交接表、退役旧运行时唯一
+			// 索引、六个授权域外键重建为 RESTRICT。RequiredBeforeStartup=true：新
+			// gateway/jobs 运行时直接读新形状，expand 跳过会在旧数据上运行，必须
+			// blocked。
+			//
+			// Preflight 在 MarkRunning 之前只读复算差异并比对 --manifest-in 的
+			// diffHash（计划 §5.3 manifest 入口与复核、第三轮终审裁决）：哈希
+			// 不一致或决策不完整时账本零写入，报告保持 binary-only，旧二进制可
+			// 直接启动。Apply 事务内以同一 buildPlan 全量复验后再执行八步交换与第 9 步收敛；
+			// Satisfied/Verify 同源（accountconnector.verifyShapeAndData：fresh
+			// 新形状库天然通过 → adopt，旧形状库 Apply 后由同一谓词复核）。
+			Revision: 37, ID: "account-connector-free-model-names",
+			Title:                 "账户连接器与自由模型名迁移：支持项 identity+匹配模式、映射目标 ID 化、检查模型复合外键、个人目录/供应商默认列退役与存量形状收敛",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			Preflight: func(ctx context.Context, env upgradepipeline.Env) error {
+				manifest, err := accountConnectorManifest(env)
+				if err != nil {
+					return err
+				}
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				_, err = accountconnector.Preflight(ctx, db, manifest)
+				return err
+			},
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return false, err
+				}
+				defer db.Close()
+				return accountconnector.Satisfied(ctx, db)
+			},
+			Apply: func(ctx context.Context, env upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				manifest, err := accountConnectorManifest(env)
+				if err != nil {
+					return nil, err
+				}
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return nil, err
+				}
+				defer db.Close()
+				report, applyErr := accountconnector.Apply(ctx, db, manifest)
+				blocking := 0
+				for _, item := range report.Items {
+					if item.Blocking {
+						blocking++
+					}
+				}
+				detail := upgradepipeline.Detail{
+					"diffHash":      report.DiffHash,
+					"blockingCount": blocking,
+					"counts":        report.Counts,
+				}
+				if applyErr != nil {
+					return detail, applyErr
+				}
+				return detail, nil
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				db, err := openPG(primaryDSN)
+				if err != nil {
+					return err
+				}
+				defer db.Close()
+				return accountconnector.Verify(ctx, db)
 			},
 		},
 	}

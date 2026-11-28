@@ -368,12 +368,15 @@ func legacySourceTargetStatus(sourceType, status, endedReason string) (nextStatu
 		return "active", "", true, true
 	case status == "superseded" && endedReason == "authorization_expired":
 		return "expired", "authorization_expired", false, true
+	// revision 33 归还退役：映射目标按现行 6 值词表收敛——历史归还一律落
+	// 不可逆回收态（revoked），ended_reason 保留 authorization_returned /
+	// grantee_returned 归还语义（无 CHECK 约束，仅历史口径）。
 	case status == "superseded" && endedReason == "authorization_returned":
-		return "returned", "authorization_returned", false, true
+		return "revoked", "authorization_returned", false, true
 	case status == "superseded" && endedReason == "authorization_revoked":
 		return "revoked", "authorization_revoked", false, true
 	case status == "revoked" && endedReason == "grantee_returned":
-		return "returned", "grantee_returned", false, true
+		return "revoked", "grantee_returned", false, true
 	case status == "revoked" && (endedReason == "account_deleted" || endedReason == "team_revoked"):
 		return "revoked", endedReason, false, true
 	case status == "superseded":
@@ -456,10 +459,16 @@ func migrateTerminalParentSources(ctx context.Context, tx *sql.Tx) (int, error) 
 
 	migrated := 0
 	for _, item := range list {
+		// revision 33 归还退役：原生 returned 父授权（7 值词表存量）仍在本
+		// 级联的扫描范围内，但写入目标按 6 值词表归并为不可逆回收态；
+		// ended_reason 缺省值按原始父授权状态保留归还语义。
 		nextStatus := item.grantStatus
+		if nextStatus == "returned" {
+			nextStatus = "revoked"
+		}
 		endedReason := item.endedReason.String
 		if endedReason == "" {
-			switch nextStatus {
+			switch item.grantStatus {
 			case "expired":
 				endedReason = "authorization_expired"
 			case "returned":
@@ -516,7 +525,9 @@ func isLiveSourceStatus(status string) bool {
 }
 
 func isTerminalSourceStatus(status string) bool {
-	return status == "revoked" || status == "returned" || status == "declined" || status == "expired"
+	// revision 33 归还退役：6 值词表不再产出 returned，终态谓词同步收敛
+	//（历史归还行在映射链内一律落 revoked）。
+	return status == "revoked" || status == "declined" || status == "expired"
 }
 
 func fallbackTimestamp(values ...string) string {
@@ -1404,9 +1415,9 @@ func Satisfied(ctx context.Context, db *sql.DB, secret string) (bool, error) {
 		`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE grant_id IS NULL`,
 		`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status = 'superseded'`,
 		`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status IN ('active','dormant') AND (accepted_source_revision IS NULL OR accepted_source_revision_version IS NULL)`,
-		`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status IN ('revoked','returned','declined','expired') AND ended_at IS NULL`,
+		`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status IN ('revoked','declined','expired') AND ended_at IS NULL`,
 		`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status = 'pending' AND pending_expires_at IS NULL`,
-		`SELECT count(*) FROM juhe_business.resource_authorization_grants WHERE status IN ('expired','revoked','returned','declined') AND ended_at IS NULL`,
+		`SELECT count(*) FROM juhe_business.resource_authorization_grants WHERE status IN ('expired','revoked','declined') AND ended_at IS NULL`,
 		`SELECT count(*) FROM juhe_business.resource_authorization_grants WHERE status IN ('pending_owner_approval','pending','pending_team_approval') AND pending_expires_at IS NULL`,
 		`SELECT count(*) FROM juhe_business.resource_authorizations ra
 			WHERE ra.resource_type = 'group' AND ra.status IN ('active','paused')
@@ -1488,9 +1499,9 @@ func Verify(ctx context.Context, db *sql.DB, secret string) error {
 		{`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE grant_id IS NULL`, "source.grant_id 未回填"},
 		{`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status = 'superseded'`, "source.superseded 未迁移"},
 		{`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status IN ('active','dormant') AND (accepted_source_revision IS NULL OR accepted_source_revision_version IS NULL)`, "active/dormant source 缺少 accepted revision"},
-		{`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status IN ('revoked','returned','declined','expired') AND ended_at IS NULL`, "终态 source 缺少 ended_at"},
+		{`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status IN ('revoked','declined','expired') AND ended_at IS NULL`, "终态 source 缺少 ended_at"},
 		{`SELECT count(*) FROM juhe_business.resource_authorization_sources WHERE status = 'pending' AND pending_expires_at IS NULL`, "pending source 缺少 pending_expires_at"},
-		{`SELECT count(*) FROM juhe_business.resource_authorization_grants WHERE status IN ('expired','revoked','returned','declined') AND ended_at IS NULL`, "终态 grant 缺少 ended_at"},
+		{`SELECT count(*) FROM juhe_business.resource_authorization_grants WHERE status IN ('expired','revoked','declined') AND ended_at IS NULL`, "终态 grant 缺少 ended_at"},
 		{`SELECT count(*) FROM juhe_business.resource_authorization_grants WHERE status IN ('pending_owner_approval','pending','pending_team_approval') AND pending_expires_at IS NULL`, "pending grant 缺少 pending_expires_at"},
 		{`SELECT count(*) FROM juhe_business.resource_authorizations ra
 			WHERE ra.resource_type = 'group' AND ra.status IN ('active','paused')

@@ -129,29 +129,29 @@ func TestW14ECandFilterHelpers(t *testing.T) {
 	if got := GatewayAccountModelPriorityFor("missing", priority); got != ModelPriorityRankUnsupported {
 		t.Fatalf("missing rank = %d", got)
 	}
-	if isMappingAllowedBySupportedModels("m", nil) {
-		t.Fatal("empty supported list must reject")
-	}
-	if !isMappingAllowedBySupportedModels("m", []string{"m"}) {
-		t.Fatal("matching model must pass")
-	}
-	if resolveGatewayAccountModelMatch("", []string{"m"}) {
-		t.Fatal("empty requested model must not match")
-	}
-	if !resolveGatewayAccountModelMatch("m", []string{"m"}) {
-		t.Fatal("direct match must pass")
-	}
-	if got := openAIEndpointFamilyFromPath(""); got != "" {
+	// 计划 P3 等价组退役：旧 isMappingAllowedBySupportedModels /
+	// resolveGatewayAccountModelMatch 契约断言随 helper 删除——模型判定唯一
+	// 走 §6.4 解析（accountmodel.Resolve）。
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", ""); got != "" {
 		t.Fatalf("empty path family = %q", got)
 	}
-	if got := openAIEndpointFamilyFromPath("/v1/Chat/Completions?x=1"); got != gatewayrouting.EndpointFamilyChatCompletions {
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/Chat/Completions?x=1"); got != gatewayrouting.EndpointFamilyChatCompletions {
 		t.Fatalf("chat family = %q", got)
 	}
-	if got := openAIEndpointFamilyFromPath("/v1/responses"); got != gatewayrouting.EndpointFamilyResponses {
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/responses"); got != gatewayrouting.EndpointFamilyResponses {
 		t.Fatalf("responses family = %q", got)
 	}
-	if got := openAIEndpointFamilyFromPath("/v1/other"); got != "" {
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/other"); got != "" {
 		t.Fatalf("other family = %q", got)
+	}
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/images/generations"); got != gatewayrouting.EndpointFamilyImages {
+		t.Fatalf("images family = %q", got)
+	}
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/embeddings"); got != gatewayrouting.EndpointFamilyEmbeddings {
+		t.Fatalf("embeddings family = %q", got)
+	}
+	if got := gatewayrouting.EndpointFamilyFromPath("POST", "/v1/rerank"); got != gatewayrouting.EndpointFamilyRerank {
+		t.Fatalf("rerank family = %q", got)
 	}
 	if got := splitPath("/v1/messages?beta=true"); got != "/v1/messages" {
 		t.Fatalf("splitPath = %q", got)

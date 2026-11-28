@@ -7,6 +7,7 @@
     "  ③ 运行时 backend-go/projects/gateway/internal/gatewayopenai/mapping.go isOpenAIModelMappingRuntimeConversionSupported / IsAdmissibleModelMapping（协议等价判定：同族改名 + Gemini stream 归一）；",
     "  ④ 前端 frontend/src/views/accounts/accountModelMappingProtocolMatrix.ts accountModelMappingProtocolRules（普通）+ （openai/hybrid 已退役）。",
     "2026-11-07 跨协议模型映射退役：responses->chat_completions bridge 删除，矩阵从 8 pair 收敛为 7 pair（同族改名 + Gemini stream_generate_content->generate_content 归一）。",
+    "2026-11-26 目标扩为 10 pair（自定义模型与模型映射设计 §6.2，供应商与上游协议面重构设计 §5.2 表格同步 10 行）：增加 images->images、embeddings->embeddings、rerank->rerank 三个独立域同族改名；五域映射不做连接 mode 交集门，改校验账户 capability_domain 对应域（images→image、embeddings→embedding、rerank→rerank）+ 目标连接 enabled + 目标支持项存在（写侧 validateAndResolveModelMappingFamily）；请求侧候选接线为 P3。",
     "矩阵演化时必须先改本文件，再同步修改四方实现；两侧自动断言守护：",
     "  Go：backend-go/projects/gateway/internal/accounts/entry_mapping_pairs_golden_test.go（go test -run TestEntryMapping ./internal/accounts/）；",
     "  前端：frontend/src/scripts/regression/account-model-mapping-model-options-regression.ts（npm run test:account-model-mapping-model-options）。",
@@ -14,7 +15,7 @@
     "粒度说明：targetModes 是 pair 级约束（如 stream_generate_content->generate_content 仅 generate_content_sse）；前端下拉只到 family 级能力门，前端侧可验证的子集是 pair 集合全等与交集非空，mode 级联动校验由后端 §5.3 保存校验承担。"
   ],
   "authorities": {
-    "designDoc": "docs/functions/供应商与上游协议面重构设计.md §5.2 固定 endpoint family 矩阵（7 pair 表格，designDocRow 即表格行号）",
+    "designDoc": "docs/functions/供应商与上游协议面重构设计.md §5.2 固定 endpoint family 矩阵（10 pair 表格，designDocRow 即表格行号；目标契约权威见 docs/functions/自定义模型与模型映射设计.md §6.2）",
     "backendWrite": "backend-go/projects/gateway/internal/accounts/entry_mappings.go entryMappingPairTargetModes",
     "backendRuntime": "backend-go/projects/gateway/internal/gatewayopenai/mapping.go isOpenAIModelMappingRuntimeConversionSupported / IsAdmissibleModelMapping",
     "frontend": "frontend/src/views/accounts/accountModelMappingProtocolMatrix.ts accountModelMappingProtocolRules（普通）"
@@ -100,6 +101,39 @@
         "ordinary"
       ],
       "note": "同步语音生成，只有一个形态"
+    },
+    {
+      "pair": "images -> images",
+      "designDocRow": 8,
+      "targetModes": [
+        "images_json"
+      ],
+      "frontendRuleSets": [
+        "ordinary"
+      ],
+      "note": "五域独立域同族改名（2026-11-26 入 10 pair 矩阵）：JSON 请求只能选择 images_json；账户 capability_domain 必须=image，无连接 mode 门"
+    },
+    {
+      "pair": "embeddings -> embeddings",
+      "designDocRow": 9,
+      "targetModes": [
+        "embeddings_json"
+      ],
+      "frontendRuleSets": [
+        "ordinary"
+      ],
+      "note": "五域独立域同族改名（2026-11-26 入 10 pair 矩阵）：JSON 请求只能选择 embeddings_json；账户 capability_domain 必须=embedding，无连接 mode 门；/v1/embeddings/multimodal 是方舟私有透传子路径，不入映射矩阵"
+    },
+    {
+      "pair": "rerank -> rerank",
+      "designDocRow": 10,
+      "targetModes": [
+        "rerank_json"
+      ],
+      "frontendRuleSets": [
+        "ordinary"
+      ],
+      "note": "五域独立域同族改名（2026-11-26 入 10 pair 矩阵）：JSON 请求只能选择 rerank_json；账户 capability_domain 必须=rerank，无连接 mode 门"
     }
   ]
 }

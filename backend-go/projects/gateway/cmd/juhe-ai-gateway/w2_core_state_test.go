@@ -1086,8 +1086,7 @@ func TestW2ARoutingCacheReadErrorArms(t *testing.T) {
 		t.Fatalf("accounts listing on closed db must fail")
 	}
 	if _, err := cache.ResolveCachedProviderModelRouteAsync(context.Background(), gatewayrouting.ProviderModelRouteInput{
-		Model:           "gpt-test",
-		SystemAccountID: "sys",
+		Model: "gpt-test",
 	}); err == nil {
 		t.Fatalf("provider route read on closed db must fail")
 	}

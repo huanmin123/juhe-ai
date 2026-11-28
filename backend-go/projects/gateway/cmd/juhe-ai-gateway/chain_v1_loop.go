@@ -50,21 +50,48 @@ const (
 	superTargetNonReplayable     = "non_replayable"
 )
 
+// v1LastAttemptAccount 是本请求最近一次真实发起上游尝试的账号归属快照
+// （T235）。链面只保留失败 usage 行需要的字段，避免把完整账号密文/配置
+// 挂在 loop 生命周期上；nil = 本请求尚未发起任何上游尝试。
+type v1LastAttemptAccount struct {
+	ID                        string
+	GroupID                   string
+	BoundGroupID              string
+	OwnerSystemAccountID      string
+	AccessType                string
+	AuthorizationID           string
+	AuthorizationSourceType   string
+	AuthorizationSourceTeamID string
+	// GroupOwnerSystemAccountID / GroupAccessType / Group* 是账号自带的
+	// 分组访问五元组：BoundGroupID 非空（超级分组成员组 / 授权绑定）时，
+	// 失败 usage 行必须按成员组成套记账，不能与窗口组作用域混搭。
+	GroupOwnerSystemAccountID      string
+	GroupAccessType                string
+	GroupAuthorizationID           string
+	GroupAuthorizationSourceType   string
+	GroupAuthorizationSourceTeamID string
+}
+
 // v1DispatchLoop carries the mutable per-request state of the Node dispatch
 // loop (routes.ts:537-566 locals): the current preflight context, the
 // visited-group markers of resolveRouteAction (routeActionVisitedGroupIds) and
 // switchToFallbackGroup (enteredRouteGroupIds), and the fallback hop counter.
 type v1DispatchLoop struct {
-	c                   *gatewayChain
-	req                 *gatewaypreauth.GatewayRequest
-	res                 *gatewaypreauth.TrackingWriter
-	auditCapture        gatewaypreauth.AuditCaptureContext
-	requestSnapshot     gatewaypreauth.UsageRequestSnapshot
-	budgets             requestBudgets
-	serverRetryBudget   *gatewaypreauth.ServerRetryBudget
-	startedAt           int64
-	endpoint            string
-	traceID             string
+	c                 *gatewayChain
+	req               *gatewaypreauth.GatewayRequest
+	res               *gatewaypreauth.TrackingWriter
+	auditCapture      gatewaypreauth.AuditCaptureContext
+	requestSnapshot   gatewaypreauth.UsageRequestSnapshot
+	budgets           requestBudgets
+	serverRetryBudget *gatewaypreauth.ServerRetryBudget
+	startedAt         int64
+	endpoint          string
+	traceID           string
+	// lastAttemptAccount 由引擎 OnUpstreamAttemptStarted 回调刷新（T235）：
+	// 请求级失败 usage 行据此补齐账号归属，避免真实调用过上游的失败被前端
+	// 显示为「未分配账号」。只在请求 goroutine 内同步读写（引擎在调度调用
+	// 栈内触发回调），不得被异步 goroutine 访问。
+	lastAttemptAccount  *v1LastAttemptAccount
 	current             *gatewaypreauth.DispatchContext
 	actionVisitedGroups map[string]bool
 	enteredGroups       map[string]bool
@@ -255,7 +282,35 @@ func (l *v1DispatchLoop) newRequestCoordination() *gatewaydispatch.RequestCoordi
 			}
 		}
 	}
+	// T235：记录本请求最近一次真实发起上游尝试的账号归属。引擎在每次出站
+	// 尝试起点同步回调；失败在本地阶段 rethrow 时，请求级失败 usage 行据此
+	// 补齐账号，前端不再把已调用上游的失败显示为「未分配账号」。
+	coordination.OnUpstreamAttemptStarted = l.rememberUpstreamAttemptStarted
 	return coordination
+}
+
+// rememberUpstreamAttemptStarted 是引擎 OnUpstreamAttemptStarted 的链面实现
+// （T235）：只保留失败 usage 行需要的归属字段，账号密文不进入 loop 状态。
+func (l *v1DispatchLoop) rememberUpstreamAttemptStarted(account gatewaydispatch.AccountCandidate, _ string) {
+	groupID := ""
+	if l.current != nil {
+		groupID = l.current.UsageContext.GroupID
+	}
+	l.lastAttemptAccount = &v1LastAttemptAccount{
+		ID:                             account.ID,
+		GroupID:                        groupID,
+		BoundGroupID:                   derefStringPtr(account.BoundGroupID),
+		OwnerSystemAccountID:           account.AccountOwnerSystemAccountID,
+		AccessType:                     account.AccountAccessType,
+		AuthorizationID:                derefStringPtr(account.AccountAuthorizationID),
+		AuthorizationSourceType:        derefStringPtr(account.AccountAuthorizationSourceType),
+		AuthorizationSourceTeamID:      derefStringPtr(account.AccountAuthorizationSourceTeamID),
+		GroupOwnerSystemAccountID:      account.GroupOwnerSystemAccountID,
+		GroupAccessType:                account.GroupAccessType,
+		GroupAuthorizationID:           derefStringPtr(account.GroupAuthorizationID),
+		GroupAuthorizationSourceType:   derefStringPtr(account.GroupAuthorizationSourceType),
+		GroupAuthorizationSourceTeamID: derefStringPtr(account.GroupAuthorizationSourceTeamID),
+	}
 }
 
 // isRealCodexOAuthAccount 判定候选账户是否「真实 codex OAuth 档案」（DD2-A1
@@ -1181,7 +1236,7 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			Req:             l.req,
 			Res:             l.res,
 			AuditCapture:    l.auditCapture,
-			UsageContext:    l.current.UsageContext,
+			UsageContext:    l.usageContextWithLastAttemptAccount(),
 			StartedAt:       l.startedAt,
 			StatusCode:      http.StatusServiceUnavailable,
 			ResponsePayload: gatewaypreauth.GatewayErrorPayloadOf(message, "service_unavailable", "gateway_request_wall_budget_exhausted"),
@@ -1661,13 +1716,15 @@ func payloadTypeOf(statusCode int) string {
 // contract with the fixed copy; the error detail stays on the log/audit
 // surface.
 func (l *v1DispatchLoop) renderUnexpectedDispatchFailure(ctx context.Context, dispatchErr error) {
+	usageContext := l.usageContextWithLastAttemptAccount()
 	l.c.observability.Logger().Warn("gateway_request_unexpected_error", map[string]any{
-		"event":    "gateway_request_unexpected_error",
-		"traceId":  l.traceID,
-		"endpoint": l.current.UsageContext.Endpoint,
-		"apiKeyId": l.current.UsageContext.APIKeyID,
-		"groupId":  l.current.UsageContext.GroupID,
-		"error":    dispatchErr.Error(),
+		"event":     "gateway_request_unexpected_error",
+		"traceId":   l.traceID,
+		"endpoint":  usageContext.Endpoint,
+		"apiKeyId":  usageContext.APIKeyID,
+		"groupId":   usageContext.GroupID,
+		"accountId": usageContext.AccountID,
+		"error":     dispatchErr.Error(),
 	}, "网关请求处理出现未预期异常")
 	payload := gatewaypreauth.GatewayErrorPayloadOf("上游暂时不可用，请重试", "service_unavailable", gatewaypreauth.GatewayStreamClientRetryErrorCode)
 	// Node routes.ts:2619: the same terminal confirm precedes the gateway
@@ -1677,7 +1734,7 @@ func (l *v1DispatchLoop) renderUnexpectedDispatchFailure(ctx context.Context, di
 		Req:             l.req,
 		Res:             l.res,
 		AuditCapture:    l.auditCapture,
-		UsageContext:    l.current.UsageContext,
+		UsageContext:    usageContext,
 		StartedAt:       l.startedAt,
 		StatusCode:      http.StatusServiceUnavailable,
 		ResponsePayload: payload,
@@ -1687,9 +1744,49 @@ func (l *v1DispatchLoop) renderUnexpectedDispatchFailure(ctx context.Context, di
 			ErrorCode:    gatewaypreauth.GatewayStreamClientRetryErrorCode,
 			ErrorMessage: dispatchErr.Error(),
 		},
-		RecordUsage:  boolPtr(true),
-		FailureScope: "upstream",
+		// 客户端仍收到固定 503 文案（上游错误语义不外泄）；usage 行记录
+		// 脱敏后的真实诊断原因，前端失败详情可直接看到「不支持的上游响应
+		// 压缩编码: zstd」这类根因（T235）。
+		UsageErrorMessage: gatewayusage.SanitizeDiagnosticString(dispatchErr.Error()),
+		RecordUsage:       boolPtr(true),
+		FailureScope:      "upstream",
 	})
+}
+
+// usageContextWithLastAttemptAccount 把本请求最近一次真实上游尝试的账号归属
+// 带入请求级失败 usage 行（T235）。未发起过尝试（调度前失败）时保持原样，
+// 仍显示「未分配账号」。
+func (l *v1DispatchLoop) usageContextWithLastAttemptAccount() gatewaypreauth.GatewayFailureUsageContext {
+	context := l.current.UsageContext
+	account := l.lastAttemptAccount
+	if account == nil || account.ID == "" {
+		return context
+	}
+	// 切组后新分组尚未发起任何尝试就失败时，上一次尝试属于旧分组，不能把
+	// 旧分组的账号记到新分组的请求级失败行上。两边分组都已知且不同才抑制。
+	if account.GroupID != "" && context.GroupID != "" && context.GroupID != account.GroupID {
+		return context
+	}
+	context.AccountID = account.ID
+	context.AccountOwnerSystemAccountID = account.OwnerSystemAccountID
+	context.AccountAccessType = account.AccessType
+	context.AccountAuthorizationID = account.AuthorizationID
+	context.AccountAuthorizationSourceType = account.AuthorizationSourceType
+	context.AccountAuthorizationSourceTeamID = account.AuthorizationSourceTeamID
+	// 超级分组成员组 / 授权绑定：按账号实际服务组记账，组 ID 与访问五元组
+	// 整体替换（与 applyUsageAccountScope、usageContextForAccount 同口径），
+	// 避免 account_access_type=group_authorized 撞上窗口组的 owner 五元组后
+	// 被归一化清空账号。
+	if account.BoundGroupID != "" && account.BoundGroupID != context.GroupID {
+		context.RouteGroupID = firstNonEmptyString(context.RouteGroupID, context.GroupID)
+		context.GroupID = account.BoundGroupID
+		context.GroupOwnerSystemAccountID = account.GroupOwnerSystemAccountID
+		context.GroupAccessType = account.GroupAccessType
+		context.GroupAuthorizationID = account.GroupAuthorizationID
+		context.GroupAuthorizationSourceType = account.GroupAuthorizationSourceType
+		context.GroupAuthorizationSourceTeamID = account.GroupAuthorizationSourceTeamID
+	}
+	return context
 }
 
 // resolveRouteAction mirrors resolveRouteAction (routes.ts:433-487): walk

@@ -63,6 +63,10 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-3','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	// v27：探针模型必须经账户支持项声明，先给各资源账户补 exact 锚点。
+	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
+	seedMappingSupported(t, db, "acct-2", "gpt-5.6-sol")
+	seedMappingSupported(t, db, "acct-3", "gpt-5.6-sol")
 	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-1',4,'quick', 1,82,'fallback',15, FALSE,NULL)`); err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +104,10 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if !target.OwnPhysicalAccount {
 		t.Fatalf("physical account target must retain immutable physical-account fact: %+v", target)
 	}
-	w11eExec(t, db, w11eSeedModelDDL("model-terra", "gpt-5.6-terra"))
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','model-terra')`)
-	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_endpoint_family,target_connection_id,target_model_id,target_endpoint_family,enabled) VALUES ('map-acct-1','acct-1','gpt-5.6-sol','responses','conn-acct-1','model-terra','responses', 1)`)
+	// v27：映射解析在 exact 直连之后——摘除 sol 锚点，让 gpt-5.6-sol 只经
+	// 映射改写到 terra，锁定同族映射冻结 family 与请求形状。
+	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)
+	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
 	mappedOwner, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"})
 	if err != nil || mappedOwner.UpstreamModel != "gpt-5.6-terra" || mappedOwner.SourceEndpointFamily != modelcheckprofile.EndpointResponses || mappedOwner.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses || mappedOwner.UpstreamProtocol != modelcheckprofile.ProtocolOpenAIResponses || mappedOwner.UpstreamEndpointMode != modelcheckprofile.EndpointModeResponsesSSE {
 		t.Fatalf("owner Responses same-family mapping must freeze family and request shape: target=%+v err=%v", mappedOwner, err)
@@ -165,6 +170,8 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`UPDATE group_accounts SET account_authorization_id='authorization-1' WHERE account_id='acct-authorized'`); err != nil {
 		t.Fatal(err)
 	}
+	// v27：授权实例的探针身份与支持模型都读物理 source 账户，先补 exact 锚点。
+	seedMappingSupported(t, db, "source-account-1", "gpt-5.6-sol")
 	authorizedRequest, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol"})
 	if err != nil || authorizedRequest.OwnPhysicalAccount || authorizedRequest.TargetID != "acct-authorized" {
 		t.Fatalf("authorized account must resolve through source account: request=%+v err=%v", authorizedRequest, err)
@@ -181,8 +188,10 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if err != nil || authorizedTarget.TargetName != "Authorized Account" || authorizedTarget.TargetOwnerSystemAccountID != "sys-1" || authorizedTarget.GroupID != "group-1" || authorizedTarget.ProviderCode != "gpt" || authorizedTarget.Headers.Get("Authorization") != "Bearer source-key" || authorizedTarget.OwnPhysicalAccount || authorizedTarget.ConfigRevision != "3" || authorizedTarget.SourceConfigRevision != "3" || authorizedTarget.DispatchRevision != 6 || authorizedTarget.SourceDispatchRevision != 8 || authorizedTarget.CredentialSourceAccountID != "source-account-1" || authorizedTarget.EndpointMode != "responses_sse" || !sameStringSet(authorizedTarget.SupportedEndpointModes, []string{"responses_sse", "interactions_json"}) {
 		t.Fatalf("authorized target must use source credentials: target=%+v err=%v", authorizedTarget, err)
 	}
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('source-account-1','model-terra')`)
-	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_endpoint_family,target_connection_id,target_model_id,target_endpoint_family,enabled) VALUES ('map-source-1','source-account-1','gpt-5.6-sol','responses','conn-source-1','model-terra','responses', 1)`)
+	// v27：authorized 映射段——摘除 source 的 sol 直连锚点，改用映射
+	// gpt-5.6-sol→terra 解析，锁定 source 身份与 upstream family 冻结。
+	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='source-account-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)
+	seedMappingEntry(t, db, "source-account-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
 	mappedAuthorized, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol"})
 	if err != nil || mappedAuthorized.UpstreamModel != "gpt-5.6-terra" || mappedAuthorized.SourceEndpointFamily != modelcheckprofile.EndpointResponses || mappedAuthorized.UpstreamEndpointFamily != modelcheckprofile.EndpointResponses || mappedAuthorized.UpstreamProtocol != modelcheckprofile.ProtocolOpenAIResponses || mappedAuthorized.UpstreamEndpointMode != modelcheckprofile.EndpointModeResponsesSSE || mappedAuthorized.CredentialSourceAccountID != "source-account-1" {
 		t.Fatalf("authorized source mapping must freeze source identity and upstream family: target=%+v err=%v", mappedAuthorized, err)
@@ -210,6 +219,8 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol", ConfigRevision: "2"}); err == nil || !strings.Contains(err.Error(), "config revision") {
 		t.Fatalf("stale config revision err=%v", err)
 	}
+	// v27：恢复探针与后续 BuildRequest 仍需 sol 可解析，补回 acct-1 锚点。
+	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	if _, err := db.Exec(`UPDATE accounts SET status='quality_isolated',schedulable=0 WHERE id='acct-1'`); err != nil {
 		t.Fatal(err)
 	}
@@ -272,11 +283,12 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if err != nil || !quickComparisonRequest.TrustedComparison || quickComparisonRequest.Profile != "quick" || quickComparisonRequest.ProbeSetVersion != modelcheckprofile.QuickProbeSetVersion {
 		t.Fatalf("quick profile trusted comparison must preserve quick probe contract and comparison fences: request=%+v err=%v", quickComparisonRequest, err)
 	}
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','model-terra')`)
+	// v27：摘除 sol 锚点后请求名未声明，fail closed（目录门槛不再是准入条件）。
+	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)
 	if _, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"}); err == nil {
-		t.Fatal("configured account models must restrict the static catalog")
+		t.Fatal("undeclared request model must fail closed")
 	}
-	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_endpoint_family,target_connection_id,target_model_id,target_endpoint_family,enabled) VALUES ('map-acct-1-resp','acct-1','gpt-5.6-sol','responses','conn-acct-1','model-terra','responses', 1)`)
+	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
 	mapped, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"})
 	if err != nil || mapped.UpstreamModel != "gpt-5.6-terra" {
 		t.Fatalf("enabled mapping must resolve the configured upstream model: target=%+v err=%v", mapped, err)
@@ -297,6 +309,8 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`UPDATE accounts SET proxy_profile_id='proxy-1' WHERE id='acct-authorized'`); err != nil {
 		t.Fatal(err)
 	}
+	// v27：代理回退段仍按 source 身份解析模型，映射段清空后重建 sol 锚点。
+	seedMappingSupported(t, db, "source-account-1", "gpt-5.6-sol")
 	instanceProxy, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol"})
 	if err != nil || instanceProxy.Client == nil {
 		t.Fatalf("authorized account without source proxy must fall back to instance proxy: target=%+v err=%v", instanceProxy, err)
@@ -403,6 +417,7 @@ func TestBusinessTargetSourceRejectsInvalidEndpointModeConfiguration(t *testing.
 	credential := func(plaintext string) string { return testCredentialEnvelope(t, "secret", plaintext) }
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-1','sys-1','gpt','gpt','openai','api_key',1,1,'active', 1,'responses_sse','conn-acct-1',?)`, credential(`{"api_key":"key","supported_endpoint_modes":["responses_sse","images_json"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
+	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	source, err := NewBusinessTargetSource(db, "secret")
 	if err != nil {
 		t.Fatal(err)
@@ -454,6 +469,7 @@ func TestBusinessTargetFenceDetectsMappingAndCredentialDrift(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-1','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	source, err := NewBusinessTargetSource(db, "secret")
 	if err != nil {
 		t.Fatal(err)
@@ -466,9 +482,9 @@ func TestBusinessTargetFenceDetectsMappingAndCredentialDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, w11eSeedModelDDL("model-terra", "gpt-5.6-terra"))
-	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','model-terra')`)
-	w11eExec(t, db, `INSERT INTO account_entry_mappings (id,account_id,source_model,source_endpoint_family,target_connection_id,target_model_id,target_endpoint_family,enabled) VALUES ('map-acct-1','acct-1','gpt-5.6-sol','responses','conn-acct-1','model-terra','responses', 1)`)
+	// v27：摘除 sol 直连锚点后以映射 gpt-5.6-sol→terra 制造映射漂移。
+	w11eExec(t, db, `DELETE FROM account_supported_models WHERE account_id='acct-1' AND id='`+supportedModelID("gpt-5.6-sol")+`'`)
+	seedMappingEntry(t, db, "acct-1", "gpt-5.6-sol", "responses", "gpt-5.6-terra", "responses")
 	mapped, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-1", Model: "gpt-5.6-sol"})
 	if err != nil || mapped.UpstreamModel != "gpt-5.6-terra" {
 		t.Fatalf("mapping drift fixture target=%+v err=%v", mapped, err)
@@ -696,6 +712,7 @@ func TestBusinessTargetSourceUsesCredentialBaseURLAndGeminiOAuthHeaders(t *testi
 	}
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('gemini-1','sys-1','gemini','gemini','gemini','google_oauth',1,1,'active', 1,'generate_content_json','conn-gemini-1',?)`, credential)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-gemini-1','gemini-1','gemini_native_v1beta','https://profile.example', 1)`)
+	seedMappingSupported(t, db, "gemini-1", "gemini-3.5-flash")
 	source, err := NewBusinessTargetSource(db, "secret")
 	if err != nil {
 		t.Fatal(err)
@@ -733,6 +750,7 @@ func TestBusinessTargetSourceRoutesGPTOAuthThroughCodexAdapterIncludingAuthorize
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('gpt-oauth','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	seedMappingSupported(t, db, "gpt-oauth", "gpt-5.6-sol")
 	source, err := NewBusinessTargetSource(db, "secret")
 	if err != nil {
 		t.Fatal(err)
@@ -776,6 +794,7 @@ func TestBusinessTargetSourceRoutesGPTOAuthThroughCodexAdapterIncludingAuthorize
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('gpt-source','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
 	}
+	seedMappingSupported(t, db, "gpt-source", "gpt-5.6-sol")
 	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id) VALUES ('gpt-virtual','sys-1','gpt','gpt','openai','oauth',5,6,'active', 1,'responses_sse','conn-gpt-virtual',?,'grant-1','gpt-source')`, apiKey)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-gpt-virtual','gpt-virtual','gpt_openai_v1','https://profile.example/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('gpt-virtual','sys-1','group-1','grant-1', 1)`); err != nil {
@@ -796,14 +815,6 @@ func TestOpenBusinessTargetConnectionRejectsActiveNodeWriterAfterHandoff(t *test
 	if err == nil || !strings.Contains(err.Error(), "Node writer") {
 		t.Fatalf("confirmed handoff with active Node writer must fail closed, err=%v", err)
 	}
-}
-
-
-// w11eSeedModelDDL 返回一条向 models 表写入内置模型行的 INSERT（scope=builtin、
-// status=active、catalog_visible=1），供 account_supported_models /
-// account_entry_mappings 的外键解析与模型名映射使用。
-func w11eSeedModelDDL(id, name string) string {
-	return `INSERT INTO models (id,vendor_code,public_model,upstream_model,scope,system_account_id,status,catalog_visible) VALUES ('` + id + `','gpt','` + name + `','` + name + `','builtin',NULL,'active',TRUE) ON CONFLICT DO NOTHING`
 }
 
 func testCredentialEnvelope(t *testing.T, secret, plaintext string) string {

@@ -3,6 +3,8 @@
 > 状态：**P0 已实施（2026-11-19）；P1 重排与 P2 向量规范化已实施（2026-11-20，schema revision 27，已并入当前 revision 28 合并基线）**。设计定稿同日按用户裁决「对外只留一套协议、不做兼容」修订：视频唯一面 `/v1/video/generations`、`/v1/videos*` 整套删除、扩展通道统一为 `metadata`。P0 实施与验证记录见 §7.1；P1/P2 向量与重排的实施记录见 §7.2。图像规范化、音频 `stream_format`、`/v1/models/{id}` 仍未实施（范围见 §7.3）。
 > 调研基线：`/Users/anminhu/temp-project/new-api` @ `0409deccfff2b0e8babc28ca552af44d526375bf`（2026-11-10，下称"new-api"）。文中每条 new-api 事实均给出文件路径，未给出官方文档出处的厂商报文一律按《媒体上游协议契约与Mock上游规格》§1 置信度规则标注，接入前必须回填。
 > 本文是 `/v1` **对外协议面**（路径、请求体、响应体、扩展通道、错误语义）的目标契约；媒体域内部实现（IR、adapter、`media_jobs`、受理边界、零存储）仍以 [音频视频模型接入与统一媒体网关设计](音频视频模型接入与统一媒体网关设计.md) 与 [媒体上游协议契约与Mock上游规格](媒体上游协议契约与Mock上游规格.md) 为权威。两者冲突处，本文只接管"对外形态"，并在 §6.4 列出需同批修订的既有条款。
+>
+> **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）。** 本文凡以“模型须属目录 / 目录 `mode` / 目录存在 / 目录价格”作为 `/v1` 候选、404/503 或保存门禁的段落，已改为“被可达资源账户支持项声明（`exact` 或 `prefix`）”；重排、向量、图像、音频、视频不接账户映射，目录只作元数据与计价提示，不参与资格。具体见[自定义模型与模型映射设计](自定义模型与模型映射设计.md) §8 与实施计划 P3。
 
 ## 1. 结论摘要
 
@@ -340,8 +342,8 @@
 - 响应**不发明** `id`/`meta`（new-api OpenAPI 有、代码无；以代码为准）；上游 usage 兼容 `prompt_tokens`/`input_tokens`/`total_tokens` 与 Cohere `meta.billed_units.input_tokens`，统一输出 `{prompt_tokens,total_tokens}`。
 - 车道：`text` lane（同步 JSON、无流式、无会话亲和）；候选账户须启用 `rerank_json` endpoint mode（见 §6.3），模型须属 `mode=rerank` 目录。
 - 计费：按输入 token（`usage.prompt_tokens` 优先；仅 `total_tokens` 时按 total 回填，不启用请求侧文本自算），行项沿用文本输入 token；目录新增秒价/单价前不虚计。上游 2xx 无任何 usage 证据时 0 计费并标记 `usage_missing`（不猜测）。
-- 上游映射：Jina/Cohere 等 Cohere 形态可直接透传（model 原值透传，重排不在账户模型映射矩阵内）；DashScope `text-rerank` 需 `{model,input:{query,documents},parameters:{…}}` 适配。**已按官方文档回填（2026-11-20）**：`POST /api/v1/services/rerank/text-rerank/text-rerank`，请求 `{model,input:{query,documents[]},parameters:{top_n?,return_documents?}}`，响应 `{output:{results[]},usage:{total_tokens}}`；`gte-rerank-v2` 单请求 query+documents 上限 30000 tokens。百炼为当前唯一启用的重排上游；方舟仅有 `/api/v3/rerank` 代码引用但仓库官方口径未证实，GLM 无端点/价格证据，两者均不收录。
-- 错误：OpenAI 信封；参数 400（`gatewayrerank.ParseRequest` 本地校验，禁止空 query/空 documents/非对象 body）、模型不属目录 404 `model_not_found`（沿用既有未知模型语义，`gatewaydispatch/candidatefilter.go`）、候选缺失 503。
+- 上游映射：Jina/Cohere 等 Cohere 形态可直接透传（model 原值透传；2026-11-26 目标起重排可在账户内做 `rerank → rerank` 同域改名映射，不再是映射矩阵外）；DashScope `text-rerank` 需 `{model,input:{query,documents},parameters:{…}}` 适配。**已按官方文档回填（2026-11-20）**：`POST /api/v1/services/rerank/text-rerank/text-rerank`，请求 `{model,input:{query,documents[]},parameters:{top_n?,return_documents?}}`，响应 `{output:{results[]},usage:{total_tokens}}`；`gte-rerank-v2` 单请求 query+documents 上限 30000 tokens。百炼为当前唯一启用的重排上游；方舟仅有 `/api/v3/rerank` 代码引用但仓库官方口径未证实，GLM 无端点/价格证据，两者均不收录。
+- 错误：OpenAI 信封；参数 400（`gatewayrerank.ParseRequest` 本地校验，禁止空 query/空 documents/非对象 body）、请求名无可见账户支持项/映射源 404 `model_not_found`（2026-11-26 目标：按账户声明与可见性判定，不按平台目录成员资格）、可见声明被硬过滤后无候选 503 `model_target_group_unavailable`。
 
 ### 4.5 图像 / 向量 / 音频（规范化，P2；向量已实施）
 

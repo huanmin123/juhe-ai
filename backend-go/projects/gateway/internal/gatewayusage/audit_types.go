@@ -171,8 +171,11 @@ type AuditLogAttemptInput struct {
 	Model                       string `json:"model,omitempty"`
 	UpstreamModel               string `json:"upstreamModel,omitempty"`
 	PricingModel                string `json:"pricingModel,omitempty"`
+	PricingStatus               string `json:"pricingStatus,omitempty"`
+	PricingStatusReason         string `json:"pricingStatusReason,omitempty"`
 	ModelMappingApplied         *bool  `json:"modelMappingApplied,omitempty"`
 	ModelMappingSource          string `json:"modelMappingSource,omitempty"`
+	ModelMatchMode              string `json:"modelMatchMode,omitempty"`
 	SourceEndpointFamily        string `json:"sourceEndpointFamily,omitempty"`
 	UpstreamEndpointFamily      string `json:"upstreamEndpointFamily,omitempty"`
 	UpstreamMethod              string `json:"upstreamMethod"`
@@ -208,8 +211,11 @@ type AuditLogInput struct {
 	Model                  string                  `json:"model,omitempty"`
 	UpstreamModel          string                  `json:"upstreamModel,omitempty"`
 	PricingModel           string                  `json:"pricingModel,omitempty"`
+	PricingStatus          string                  `json:"pricingStatus,omitempty"`
+	PricingStatusReason    string                  `json:"pricingStatusReason,omitempty"`
 	ModelMappingApplied    *bool                   `json:"modelMappingApplied,omitempty"`
 	ModelMappingSource     string                  `json:"modelMappingSource,omitempty"`
+	ModelMatchMode         string                  `json:"modelMatchMode,omitempty"`
 	SourceEndpointFamily   string                  `json:"sourceEndpointFamily,omitempty"`
 	UpstreamEndpointFamily string                  `json:"upstreamEndpointFamily,omitempty"`
 	Stream                 *bool                   `json:"stream,omitempty"`
@@ -237,12 +243,12 @@ type AuditLogInput struct {
 
 // AuditGatewayContext mirrors AuditGatewayContext (capture.service.ts).
 type AuditGatewayContext struct {
-	SessionID              string
-	SessionClientType      string
-	ConversationKey        string
-	SystemAccountID        string
-	APIKeyID               string
-	GroupID                string
+	SessionID         string
+	SessionClientType string
+	ConversationKey   string
+	SystemAccountID   string
+	APIKeyID          string
+	GroupID           string
 	// RouteGroupID 是路由绑定目标（超级分组目标时即超级分组），与 GroupID
 	// （实际服务组）构成审计双层身份（设计 §4.3）。
 	RouteGroupID           string
@@ -250,8 +256,11 @@ type AuditGatewayContext struct {
 	ProviderCode           string
 	UpstreamModel          string
 	PricingModel           string
+	PricingStatus          string
+	PricingStatusReason    string
 	ModelMappingApplied    *bool
 	ModelMappingSource     string
+	ModelMatchMode         string
 	SourceEndpointFamily   string
 	UpstreamEndpointFamily string
 	TrafficSource          string

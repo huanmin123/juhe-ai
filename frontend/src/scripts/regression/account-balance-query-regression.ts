@@ -124,7 +124,7 @@ assert.match(validateAccountBalanceForm({
 const advancedPayloadFields = {
   providerCode: 'gpt', providerProtocolProfileId: 'profile_gpt_openai_v1', name: '账户 A', type: 'api_key',
   concurrencyLimit: 1, rpmLimit: 0, priority: 0, status: 'active', superPriorityEnabled: false,
-  fallbackEnabled: false, supportedModels: ['gpt-4o'], healthCheckModel: 'gpt-4o',
+  fallbackEnabled: false, supportedModels: [{ model: 'gpt-4o', matchMode: 'exact' }], healthCheckModel: 'gpt-4o',
   healthCheckEndpointMode: 'chat_completions', temporaryUnavailableContinuousProbeEnabled: false,
   modelMappings: [], tags: [], proxyProfileId: null, accountExpiresAt: null,
   availabilitySchedule: null, groupId: 'group-a', notes: ''

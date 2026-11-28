@@ -17,8 +17,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
 // ---- fake catalog port（测试本地形状；生产接口已退役） ----
@@ -236,10 +234,19 @@ func TestPatchRequestOverridesFamilyDomainWiring(t *testing.T) {
 	}
 	// 支持模型换成目录内未声明任何档位的模型 → 通过（原目录门禁在该场景
 	// 报「所选支持模型中没有模型支持服务等级 priority」，语义反转为放行）。
+	// v27 §11.6 收缩路三：换集合移除检查模型锚点时必须显式提交新检查模型
+	//（模型测试账户不允许悬空引用），与目录门禁无关；§2.1 三件套原子性要求
+	// 三字段同时提交。
+	newCheckModel := "gpt-4o"
+	newCheckPreset := "gpt_openai_v1"
+	newCheckMode := "chat_json"
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
-		ExpectedConfigRevision: 1,
-		SupportedModels:        []string{"gpt-4o"},
-		SupportedModelsPresent: true,
+		ExpectedConfigRevision:          1,
+		SupportedModelItems:                 testExactSupportItems("gpt-4o"),
+		SupportedModelsPresent:          true,
+		HealthCheckConnectionPresetCode: &newCheckPreset,
+		HealthCheckEndpointMode:         &newCheckMode,
+		HealthCheckModel:                &newCheckModel,
 	}, scope); err != nil {
 		t.Fatalf("目录未声明档位不得拦截既有覆盖：%v", err)
 	}
@@ -321,54 +328,6 @@ func mapping(sourceModel, sourceFamily, upstreamModel, upstreamFamily string) Mo
 	return ModelMapping{SourceModel: sourceModel, SourceEndpointFamily: sourceFamily, UpstreamModel: upstreamModel, UpstreamEndpointFamily: upstreamFamily}
 }
 
-func TestModelMappingCatalogHit(t *testing.T) {
-	env := newTestEnv(t)
-	env.seedProviderAndDefaultGroup(t, "owner-mapping-hit")
-	store := env.store
-	profile := protocolPredicateInput{providerCode: "gpt", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: "prof-gpt"}
-	// 矩阵门 + models 身份解析（target 模型在夹具 models 种子内，vendor gpt +
-	// owner 可见 + active）→ 通过。目录读取不再经端口（fake 目录已随 legacy 面
-	// 拆除，models 行即权威）。
-	err := store.assertAccountModelMappingsInProviderCatalog(context.Background(), env.db, "gpt", "owner-1", profile,
-		[]ModelMapping{mapping("gpt-4o-mini", "chat_completions", "gpt-4o-mini", "chat_completions")},
-		[]string{"chat_json", "chat_sse"}, accountscore.CapabilityDomainChat)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// 空 mapping 集早退（hybrid 分派分支已随 §555 终态扫描拆除，B4④）。
-	if err := store.assertAccountModelMappingsInProviderCatalog(context.Background(), env.db, "gpt", "owner-1", profile, nil, nil, accountscore.CapabilityDomainChat); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestModelMappingCatalogMiss(t *testing.T) {
-	env := newTestEnv(t)
-	env.seedProviderAndDefaultGroup(t, "owner-mapping-miss")
-	store := env.store
-	ctx := context.Background()
-	profile := protocolPredicateInput{providerCode: "gpt", protocolCode: "openai", protocolVersion: "v1"}
-	// 上游端点能力满足矩阵门禁后，target 模型必须解析到 models 行（来源模型
-	// 是客户端 wire model 字符串，不作 models 外键，§5.1）。
-	modes := []string{"chat_json", "chat_sse"}
-	// 目标模型不在 models（夹具无 gpt-o1）。
-	assertValidationError(t, store.assertAccountModelMappingsInProviderCatalog(ctx, env.db, "gpt", "owner-1", profile,
-		[]ModelMapping{mapping("gpt-4o-mini", "chat_completions", "gpt-o1", "chat_completions")}, modes, accountscore.CapabilityDomainChat),
-		"账号模型别名目标模型不在当前供应商模型目录中：gpt-o1")
-	// 错误样本只取前 5 个（归档 slice(0, 5).join('、')）。
-	assertValidationError(t, store.assertAccountModelMappingsInProviderCatalog(ctx, env.db, "gpt", "owner-1", profile,
-		[]ModelMapping{
-			mapping("m1", "chat_completions", "gpt-o1", "chat_completions"),
-			mapping("m2", "chat_completions", "gpt-o2", "chat_completions"),
-			mapping("m3", "chat_completions", "gpt-o3", "chat_completions"),
-			mapping("m4", "chat_completions", "gpt-o4", "chat_completions"),
-			mapping("m5", "chat_completions", "gpt-o5", "chat_completions"),
-			mapping("m6", "chat_completions", "gpt-o6", "chat_completions"),
-		}, modes, accountscore.CapabilityDomainChat),
-		"账号模型别名目标模型不在当前供应商模型目录中：gpt-o1、gpt-o2、gpt-o3、gpt-o4、gpt-o5")
-}
-
-// ---- create / patch / batch 挂接冒烟 ----
-
 func newCatalogWiringStore(t *testing.T, ownerID string, _ *fakeAccountModelCatalog) (*Store, AccessScope) {
 	t.Helper()
 	env := newTestEnv(t)
@@ -399,7 +358,7 @@ func catalogWiringCreateInput(name string, credentials Credentials, supportedMod
 		Name:                      name,
 		AccountType:               "api_key",
 		Credentials:               merged,
-		SupportedModels:           supportedModels,
+		SupportedModelItems:       testExactSupportItems(supportedModels...),
 		ModelMappings:             mappings,
 		Status:                    CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
@@ -421,12 +380,14 @@ func catalogWiringCreateInput(name string, credentials Credentials, supportedMod
 func TestCreateWiresModelMappingCatalogAssertion(t *testing.T) {
 	fake := &fakeAccountModelCatalog{catalog: []AccountModelCatalogFact{gptCatalogFact()}}
 	store, scope := newCatalogWiringStore(t, "owner-catalog-mapping", fake)
-	// 矩阵门禁先于目录段：openai 档案不支持 messages 源 → 400（归档
-	// assertAccountModelMappingProtocolAllowed 文案）。
+	// v27 §6.2：messages→messages 属 10 pair 同族改名对，门禁是目标连接
+	// mode（目录不是门禁，设计 §1「目录是字典，不是门禁」）；本夹具连接只启
+	// 用 chat_json/chat_sse → 400 可归因文案（旧「供应商协议不支持」按供应商
+	// 白名单的门禁随 v27 退役）。
 	_, err := store.Create(context.Background(), catalogWiringCreateInput("mapping-gate",
 		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-4o-mini"},
 		[]ModelMapping{mapping("gpt-4o-mini", "messages", "gpt-4o-mini", "messages")}), scope)
-	assertValidationError(t, err, "当前供应商协议不支持 Anthropic Messages 账号模型别名")
+	assertValidationError(t, err, "账号模型别名目标协议 Messages 没有可执行的上游形态：目标连接未启用 messages_json/messages_sse 中任何形态，请先在连接 endpointModes 中启用")
 	// 跨协议 chat_completions → responses 需要 native Responses 上游，openai
 	// 档案白名单无该配对 → 400（统一可归因文案，2026-11-07 退役后无混合供应商引导）。
 	_, err = store.Create(context.Background(), catalogWiringCreateInput("mapping-capability",
@@ -438,14 +399,15 @@ func TestCreateWiresModelMappingCatalogAssertion(t *testing.T) {
 		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-4o-mini"},
 		[]ModelMapping{mapping("gpt-4o-mini", "responses", "gpt-4o-mini", "chat_completions")}), scope)
 	assertValidationError(t, err, "账号模型别名协议矩阵外组合 Responses 到 Chat Completions：客户端协议与上游协议必须一致，不支持跨协议模型映射")
-	// 同协议映射 + chat 端点能力：矩阵/目录门禁通过后，写入侧走
-	// account_entry_mappings 双解析（B4 W2）。BUG-0337 起：载荷不带
-	// targetConnectionPresetCode 时，空 preset 回退到账户唯一启用连接（本
-	// fixture 即创建链写入的健康检查连接 gpt_openai_v1）——映射成功落库；
-	// 零连接/多连接的拒绝臂见 bug0337 回归测试。
+	// 同协议映射 + chat 端点能力：矩阵门通过后，写入侧按 v27 落
+	// account_entry_mappings；映射源不得与支持项同名/恒等（§6.2 遮蔽与恒等
+	// 拒绝），源改用别名。BUG-0337 起：载荷不带 targetConnectionPresetCode
+	// 时，空 preset 回退到账户唯一启用连接（本 fixture 即创建链写入的健康
+	// 检查连接 gpt_openai_v1）——映射成功落库；零连接/多连接的拒绝臂见
+	// bug0337 回归测试。
 	created, err := store.Create(context.Background(), catalogWiringCreateInput("mapping-hit",
 		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-4o-mini"},
-		[]ModelMapping{mapping("gpt-4o-mini", "chat_completions", "gpt-4o-mini", "chat_completions")}), scope)
+		[]ModelMapping{mapping("mapping-hit-alias", "chat_completions", "gpt-4o-mini", "chat_completions")}), scope)
 	if err != nil {
 		t.Fatalf("唯一启用连接下空 preset 映射应回退落库: %v", err)
 	}
@@ -478,126 +440,28 @@ func TestPatchWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	// supportedModels 无序相等重提交不触发目录校验（config_revision 不递增）。
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModels:        []string{"gpt-4o-mini", "gpt-4o-mini"},
+		SupportedModelItems:        testExactSupportItems("gpt-4o-mini", "gpt-4o-mini"),
 		SupportedModelsPresent: true,
 	}, scope); err != nil {
 		t.Fatal(err)
 	}
-	// 把支持模型改成目录外的模型 → 支持模型目录校验（patch 链
-	// normalizeAccountSupportedModelsForProviderAsync 目录段）→ 400，文案
-	// 逐字对照归档。
+	// v27 §1「目录是字典，不是门禁」：patch 链不再做支持模型目录校验，目录
+	// 外名字可保存（原「目录外拒绝」臂随 v27 退役）。集合保留原检查模型锚点
+	// gpt-4o-mini，避免触发与目录无关的 §11.6 收缩规则。
 	_, err = store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModels:        []string{"gpt-o1"},
+		SupportedModelItems:        testExactSupportItems("gpt-4o-mini", "gpt-o1"),
 		SupportedModelsPresent: true,
 	}, scope)
-	assertValidationError(t, err, "账户支持模型不在供应商模型目录中：gpt-o1")
-}
-
-// ---- 支持模型目录校验挂接（normalizeAccountSupportedModelsForProvider 家族） ----
-
-// ---- 支持模型「可绑定即计价可见」断言（BUG-0344 根治） ----
-//
-// 绑定写侧此前只校验 models 行身份（vendor + upstream_model + owner 可见 +
-// active），不校验价格；回迁 CLI 补建的无价 personal 行因此可绑定、可调度，
-// 而计价目录以 priced 过滤把同一行剔除 → 目录 miss → 成功流量 cost_usd 恒
-// NULL（生产 4,878 条成功行、应计约 22.20 USD）。本组用例钉住新判据：
-// 目标行必须可被计价引擎直接消费（基础直价列 / 静态媒体层）；仅档位价或仅
-// 缓存价不算可计价（DR-P7）。
-
-func TestCreateRejectsUnpricedSupportedModel(t *testing.T) {
-	env := newTestEnv(t)
-	owner := "owner-unpriced-supported"
-	env.seedProviderAndDefaultGroup(t, owner)
-	store := env.store
-	scope := AccessScope{ViewerID: owner, IsAdmin: true}
-	// 无价 personal 行（与回迁 CLI 补建形态一致：status=active、价格列全空、
-	// service_tier_prices_json 为空 JSON）。
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, created_at, updated_at)
-		VALUES ('mdl-unpriced-personal', 'gpt', 'unpriced-model', 'unpriced-model', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner)
-
-	_, err := store.Create(context.Background(), catalogWiringCreateInput("unpriced-supported",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"unpriced-model"}, nil), scope)
-	assertValidationError(t, err, "账户支持模型未配置基础价格，不能绑定（计价会得到空成本）：unpriced-model")
-
-	// 只配档位价 → 仍不可绑定（DR-P7：默认流量不选档位，成本为空/零）。
-	env.exec(t, `UPDATE models SET service_tier_prices_json =
-		'{"priority":{"inputUsdPer1M":1,"outputUsdPer1M":2}}' WHERE id = 'mdl-unpriced-personal'`)
-	_, err = store.Create(context.Background(), catalogWiringCreateInput("tier-only-supported",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"unpriced-model"}, nil), scope)
-	assertValidationError(t, err, "账户支持模型未配置基础价格，不能绑定（计价会得到空成本）：unpriced-model")
-
-	// 只配缓存价 → 同样不可绑定（默认流量不必然产生缓存 token）。
-	env.exec(t, `UPDATE models SET service_tier_prices_json = '{}',
-		cache_write_usd_per_1m = 1.25, cached_input_usd_per_1m = 0.1 WHERE id = 'mdl-unpriced-personal'`)
-	_, err = store.Create(context.Background(), catalogWiringCreateInput("cache-only-supported",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"unpriced-model"}, nil), scope)
-	assertValidationError(t, err, "账户支持模型未配置基础价格，不能绑定（计价会得到空成本）：unpriced-model")
-
-	// 显式 0 基础价是真实免费价，可绑定；缺省 NULL 才表示无价。
-	env.exec(t, `UPDATE models SET input_usd_per_1m = 0, output_usd_per_1m = 0 WHERE id = 'mdl-unpriced-personal'`)
-	if _, err := store.Create(context.Background(), catalogWiringCreateInput("free-supported",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"unpriced-model"}, nil), scope); err != nil {
-		t.Fatalf("explicit zero base price must stay bindable: %v", err)
+	if err != nil {
+		t.Fatalf("目录外支持模型在 v27 不再门禁，应可保存：%v", err)
 	}
 }
 
-func TestCreateRejectsUnpricedMappingTarget(t *testing.T) {
-	env := newTestEnv(t)
-	owner := "owner-unpriced-mapping"
-	env.seedProviderAndDefaultGroup(t, owner)
-	store := env.store
-	scope := AccessScope{ViewerID: owner, IsAdmin: true}
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, created_at, updated_at)
-		VALUES ('mdl-unpriced-target', 'gpt', 'unpriced-target', 'unpriced-target', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner)
-
-	_, err := store.Create(context.Background(), catalogWiringCreateInput("unpriced-mapping",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-4o-mini"},
-		[]ModelMapping{mapping("gpt-4o-mini", "chat_completions", "unpriced-target", "chat_completions")}), scope)
-	assertValidationError(t, err, "账号模型别名目标模型未配置基础价格，不能绑定（计价会得到空成本）：unpriced-target")
-}
-
-// 真实厂商账户只能绑定本厂商的有价模型：跨厂商行与未归属厂商（vendor_code
-// NULL）行都无法按账户 vendor 解析，写侧必须拒绝，避免运行期计价厂商缺失。
-func TestAccountBindsOnlyOwnVendorModels(t *testing.T) {
-	env := newTestEnv(t)
-	owner := "owner-vendor-bound"
-	env.seedProviderAndDefaultGroup(t, owner)
-	store := env.store
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
-		VALUES ('mdl-own-vendor', 'gpt', 'relay-gpt', 'relay-gpt', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', 5, 30, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner)
-
-	if err := store.assertAccountSupportedModelsInProviderCatalog(context.Background(), env.db,
-		[]string{"relay-gpt"}, "gpt", owner); err != nil {
-		t.Fatalf("gpt 账户应能绑定本厂商的有价模型: %v", err)
-	}
-
-	// 跨厂商行：按账户 vendor 解析不到 → 拒绝。
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
-		VALUES ('mdl-cross-vendor', 'deepseek', 'relay-ds', 'relay-ds', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', 5, 30, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner)
-	assertValidationError(t, store.assertAccountSupportedModelsInProviderCatalog(context.Background(), env.db,
-		[]string{"relay-ds"}, "gpt", owner),
-		"账户支持模型不在供应商模型目录中：relay-ds")
-
-	// 未归属厂商（vendor_code=NULL）的行同样不可绑定。
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
-		VALUES ('mdl-null-vendor', NULL, 'relay-null', 'relay-null', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', 5, 30, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner)
-	assertValidationError(t, store.assertAccountSupportedModelsInProviderCatalog(context.Background(), env.db,
-		[]string{"relay-null"}, "gpt", owner),
-		"账户支持模型不在供应商模型目录中：relay-null")
-}
-
-// TestCreateWiresSupportedModelsCatalogAssertion 的原用例见下方（目录外拒绝臂）。
+// v27（自定义模型与模型映射设计 §1/§2）退役说明：原「未定价支持模型/映射
+// 目标拒绝」用例（BUG-0344 判据）随「目录是字典，不是门禁；价格分级参考，
+// 未定价不阻断」契约删除——绑定不再要求目录存在/active/有价，未定价由
+// pricing_status=unpriced 表达，不复用写侧门禁。
 func TestCreateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	// 本测试后半段需要直写 providers/groups 种子（generic 语义供应商臂），
 	// 直接持有 env 而不是 newCatalogWiringStore 包装。
@@ -615,17 +479,15 @@ func TestCreateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	if created.ID == "" {
 		t.Fatal("created id must not be empty")
 	}
-	// 目录外 → 400，文案逐字对照归档。
-	_, err = store.Create(context.Background(), catalogWiringCreateInput("supported-miss",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-o1", "gpt-o2"}, nil), scope)
-	assertValidationError(t, err, "账户支持模型不在供应商模型目录中：gpt-o1、gpt-o2")
-	// 错误样本只取前 5 个（归档 slice(0, 5).join('、')）。
-	_, err = store.Create(context.Background(), catalogWiringCreateInput("supported-sample",
-		Credentials{"api_key": "sk-live-secret-1234567890"},
-		[]string{"m2", "m3", "m4", "m5", "m6", "gpt-o9"}, nil), scope)
-	assertValidationError(t, err, "账户支持模型不在供应商模型目录中：m2、m3、m4、m5、m6")
+	// v27 §1「目录是字典，不是门禁」：目录外名字（gpt-o1/gpt-o2）不再拒绝，
+	// 创建放行（原「目录外 400 + 前 5 样本文案」臂随 v27 退役，改钉放行）。
+	if _, err := store.Create(context.Background(), catalogWiringCreateInput("supported-miss",
+		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-o1", "gpt-o2"}, nil), scope); err != nil {
+		t.Fatalf("目录外支持模型在 v27 不再门禁，应可创建：%v", err)
+	}
 	// 已退役的 openai 供应商（原 generic_http 账户形态）不得再创建：写侧按
-	// 不支持的供应商显式拒绝，不回落通用连接器或空 vendor 账户。
+	// 不支持的供应商显式拒绝，不回落通用连接器或空 vendor 账户（供应商退役
+	// 与目录门禁无关，继续生效）。
 	retiredInput := catalogWiringCreateInput("supported-retired-openai",
 		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"gpt-4o-mini"}, nil)
 	retiredInput.ProviderCode = "openai"
@@ -641,8 +503,8 @@ func b1SetGenericConnections(input *CreateInput, baseURL string) {
 	preset := "gpt_openai_v1"
 	mode := "chat_json"
 	model := "gpt-4o-mini"
-	if len(input.SupportedModels) > 0 {
-		model = input.SupportedModels[0]
+	if len(input.SupportedModelItems) > 0 {
+		model = input.SupportedModelItems[0].Model
 	}
 	input.Connections = []ConnectionInput{{
 		ConnectionPresetCode: preset,
@@ -655,21 +517,10 @@ func b1SetGenericConnections(input *CreateInput, baseURL string) {
 	input.HealthCheckModel = &model
 }
 
-func TestCreateSupportedModelsCatalogNilPort(t *testing.T) {
-	// B4 ⑥：目录读端口已退役，创建只按 models 单表解析；本用例保留原断言
-	// 面（模型不在任何注入目录也不受目录门禁），fake 计数恒 0。
-	fake := &fakeAccountModelCatalog{catalog: []AccountModelCatalogFact{gptCatalogFact()}}
-	store, scope := newCatalogWiringStore(t, "owner-supported-nil", fake)
-	// B4 W2：模型名须解析到 models 行；m1 在夹具 models 内。
-	if _, err := store.Create(context.Background(), catalogWiringCreateInput("supported-nil",
-		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{"m1"}, nil), scope); err != nil {
-		t.Fatal(err)
-	}
-	if fake.callCount() != 0 {
-		t.Fatalf("nil port must not query the catalog, calls = %d", fake.callCount())
-	}
-}
-
+// TestBatchUpdateWiresSupportedModelsCatalogAssertion 改钉 v27 批量语义
+// （目录不是门禁 §3；校验收敛 buildSupportModelSet / 写侧事务内路径）：
+// 重复项归一化后集合相同 → 不变更；集合变化只做语法/exact 锚点校验，目录外
+// 名字放行；空集合被 AssertSupportedModelsRequired 拒绝。
 func TestBatchUpdateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	fake := &fakeAccountModelCatalog{catalog: []AccountModelCatalogFact{gptCatalogFact()}}
 	store, scope := newCatalogWiringStore(t, "owner-supported-batch", fake)
@@ -687,8 +538,7 @@ func TestBatchUpdateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 		{AccountID: first.ID, ConfigRevision: 1},
 		{AccountID: second.ID, ConfigRevision: 1},
 	}
-	// 支持模型未变化（重复项/空白归一化后相同集合）→ 不触发目录校验。
-	callsBefore := fake.callCount()
+	// 支持模型未变化（重复项/空白归一化后相同集合）→ 不变更（revision 不递增）。
 	if _, err := store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
@@ -697,36 +547,44 @@ func TestBatchUpdateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	}, scope); err != nil {
 		t.Fatal(err)
 	}
-	if fake.callCount() != callsBefore {
-		t.Fatalf("unchanged supported models must skip the catalog assertion, calls %d -> %d", callsBefore, fake.callCount())
+	// 目录外名字在 v27 不再门禁 → 批量成功（变更批递增 revision）。revision
+	// 按当前落库值取（不变更批不推进 revision，配置版本以库为准）。集合保留
+	// 现检查模型 gpt-4o-mini 作 exact 锚点（批量显式改集合时检查模型仍按
+	// 「必须属于最终集合」严格校验，出集即 400——§11.5 语义）。
+	p2b2CurrentRevision := func(t *testing.T, accountID string) int64 {
+		t.Helper()
+		var revision int64
+		if err := store.db.QueryRowContext(context.Background(),
+			store.bind(`SELECT config_revision FROM `+store.table("accounts")+` WHERE id = ?`), accountID).Scan(&revision); err != nil {
+			t.Fatal(err)
+		}
+		return revision
 	}
-	// 支持模型变化且目录外 → 整批失败，文案逐字对照归档（事务回滚，revision 不变）。
-	_, err = store.BatchUpdate(context.Background(), BatchUpdateInput{
-		Targets: targets,
-		Updates: map[string]BatchUpdateField{
-			"supportedModels": {Enabled: true, Value: []any{"gpt-o1"}},
-		},
-	}, scope)
-	assertValidationError(t, err, "账户支持模型不在供应商模型目录中：gpt-o1")
-	// 目录内变化 → 批量成功（gpt-4o 在 seedFixtureModels 内；B4 ⑥ 起目录
-	// 断言只读 models 单表）。
+	targets = []BatchUpdateTarget{
+		{AccountID: first.ID, ConfigRevision: p2b2CurrentRevision(t, first.ID)},
+		{AccountID: second.ID, ConfigRevision: p2b2CurrentRevision(t, second.ID)},
+	}
 	if _, err := store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
-			"supportedModels": {Enabled: true, Value: []any{"gpt-4o-mini", "gpt-4o"}},
+			"supportedModels": {Enabled: true, Value: []any{"gpt-o1", "gpt-4o-mini"}},
 		},
 	}, scope); err != nil {
-		t.Fatal(err)
+		t.Fatalf("目录外支持模型在 v27 批量不再门禁，应可保存：%v", err)
 	}
+	// 空集合：批量链 AssertSupportedModelsRequired 拒绝（事务回滚）。
+	targets = []BatchUpdateTarget{
+		{AccountID: first.ID, ConfigRevision: p2b2CurrentRevision(t, first.ID)},
+		{AccountID: second.ID, ConfigRevision: p2b2CurrentRevision(t, second.ID)},
+	}
+	_, err = store.BatchUpdate(context.Background(), BatchUpdateInput{
+		Targets: targets,
+		Updates: map[string]BatchUpdateField{
+			"supportedModels": {Enabled: true, Value: []any{}},
+		},
+	}, scope)
+	assertValidationError(t, err, "账户支持模型不能为空，请至少选择一个该 Base URL 支持的模型")
 }
-
-// ---- generic（vendor_code=NULL）账户：models 身份解析 + 映射门 ----
-//
-// legacy hybrid 供应商写臂已随 §555 终态扫描拆除（B4④）：hybrid 不再是供应
-// 商维度，本用例改由 generic openai 兼容根（providerCode=openai，vendor 为
-// NULL）承载 NULL vendor 的 models 身份解析与 patch 链映射门覆盖；hybrid
-// token 建户按未注册上下文 400 拒绝（能力域矩阵无该行）。
-
 func TestGenericNullVendorAccountWriteChecksModelsIdentityAndMappingGate(t *testing.T) {
 	env := newTestEnv(t)
 	// owner 默认分组（generic 供应商无 vendors 行，不需要 providers/profiles 种子）。
@@ -772,7 +630,6 @@ func TestGenericNullVendorAccountWriteChecksModelsIdentityAndMappingGate(t *test
 		ModelMappings: []ModelMapping{{
 			SourceModel: "gpt-4o-mini", SourceEndpointFamily: "chat_completions",
 			UpstreamModel: "m1", UpstreamEndpointFamily: "chat_completions",
-			TargetConnectionPresetCode: "gpt_openai_v1",
 		}},
 	}, scope); err != nil {
 		t.Fatal(err)
@@ -787,11 +644,13 @@ func TestGenericNullVendorAccountWriteChecksModelsIdentityAndMappingGate(t *test
 		ModelMappingsPresent:   true,
 		ModelMappings: []ModelMapping{{
 			SourceModel: "gpt-4o-mini", SourceEndpointFamily: "chat_completions",
-			UpstreamModel: "gpt-o1", UpstreamEndpointFamily: "chat_completions",
-			TargetConnectionPresetCode: "gpt_openai_v1",
+			TargetSupportedModel: "gpt-o1", TargetEndpointFamily: "chat_completions",
 		}},
 	}, scope)
-	assertValidationError(t, err, "映射上游模型只能选择账户支持模型：gpt-o1")
+	// v27 §6：映射目标必须落在最终支持项集合内（目录不是门禁）；T52 门文案
+	// 为「不在本账户支持模型集合中」。源名与支持项 gpt-4o-mini 同名属遮蔽，
+	// 但目标集合门在遮蔽门前先拒（校验次序以实际实现为准）。
+	assertValidationError(t, err, "模型映射目标 gpt-o1 不在本账户支持模型集合中，请先在支持模型中声明该名字")
 }
 
 // TestPatchSupportedModelsUnorderedEqualityAndEmptyArray 对照归档
@@ -819,7 +678,7 @@ func TestPatchSupportedModelsUnorderedEqualityAndEmptyArray(t *testing.T) {
 	// 目录校验（归档 unorderedStringListEquals 早退）。
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModels:        []string{"gpt-4o-mini", "aaa-model"},
+		SupportedModelItems:        testExactSupportItems("gpt-4o-mini", "aaa-model"),
 		SupportedModelsPresent: true,
 	}, scope); err != nil {
 		t.Fatal(err)
@@ -827,49 +686,21 @@ func TestPatchSupportedModelsUnorderedEqualityAndEmptyArray(t *testing.T) {
 	if fake.callCount() != baseline {
 		t.Fatalf("unordered-equal resubmission must skip the catalog assertion, calls %d -> %d", baseline, fake.callCount())
 	}
-	// 空数组：Go patch 链的归一化入口 anySliceOrNil 把空集折叠为 nil，
-	// normalizeSupportedModelsInput 按非数组输入拒绝（400）；空集文案
-	// （账户支持模型不能为空…）由 create 链断言（下方），这里固定 patch
-	// 链的实际契约。
+	// 空数组：v27 §5.3 每个账户至少一个 exact 锚点、集合非空——patch 链空集
+	// 在 buildSupportModelSet 拒绝（原「必须是字符串数组」是旧归一化入口文案，
+	// 空 [] 现已作为显式空集合进入存储层校验）。
 	_, err = store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModels:        []string{},
+		SupportedModelItems:        testExactSupportItems(),
 		SupportedModelsPresent: true,
 	}, scope)
-	assertValidationError(t, err, "账户支持模型必须是字符串数组")
-	// create 链空数组同文案（归档 create 写侧 normalizeAccountSupportedModels
-	// Input 空集 + assertAccountSupportedModelsRequired）。
+	assertValidationError(t, err, "账户支持模型不能为空，请至少提交一个该账户支持的上游模型")
+	// create 链空数组同文案（§5.3 非空集合契约）。
 	_, err = store.Create(context.Background(), catalogWiringCreateInput("supported-empty",
 		Credentials{"api_key": "sk-live-secret-1234567890"}, []string{}, nil), scope)
-	assertValidationError(t, err, "账户支持模型不能为空，请至少选择一个该 Base URL 支持的模型")
+	assertValidationError(t, err, "账户支持模型不能为空，请至少提交一个该账户支持的上游模型")
 }
 
 // TestAccountBindingAcceptsMediaPricingOnlyModel 钉住 AC-017：只有
 // media_pricing_json、没有任何 legacy 价格列的自定义媒体模型可以被账户绑定；
 // 非法模板按无价处理且不得回落到 legacy（AC-016）。
-func TestAccountBindingAcceptsMediaPricingOnlyModel(t *testing.T) {
-	env := newTestEnv(t)
-	owner := "owner-media-pricing-only"
-	env.seedProviderAndDefaultGroup(t, owner)
-	store := env.store
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, media_pricing_json, created_at, updated_at)
-		VALUES ('mdl-media-pricing-only', 'gpt', 'media-pricing-only', 'media-pricing-only', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner,
-		`{"version":1,"unit":"call","baseUsd":0,"baseTier":"","tierMultipliers":{}}`)
-
-	if err := store.assertAccountSupportedModelsInProviderCatalog(context.Background(), env.db,
-		[]string{"media-pricing-only"}, "gpt", owner); err != nil {
-		t.Fatalf("mediaPricing-only model (including free 0 price) must stay bindable: %v", err)
-	}
-
-	// 非法模板：即使行上仍有 legacy 价格，也必须按无价拒绝，不能回落 legacy。
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
-		supported_endpoint_modes_json, catalog_visible, service_tier_prices_json, input_usd_per_1m, output_usd_per_1m,
-		media_pricing_json, created_at, updated_at)
-		VALUES ('mdl-media-pricing-invalid', 'gpt', 'media-pricing-invalid', 'media-pricing-invalid', 'personal', ?, 'active',
-		'["chat_json","chat_sse"]', false, '{}', 5, 30, 'not-json', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, owner)
-	assertValidationError(t, store.assertAccountSupportedModelsInProviderCatalog(context.Background(), env.db,
-		[]string{"media-pricing-invalid"}, "gpt", owner),
-		"账户支持模型未配置基础价格，不能绑定（计价会得到空成本）：media-pricing-invalid")
-}

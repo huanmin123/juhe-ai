@@ -1,5 +1,9 @@
 import type { ProviderDefinition } from '@/types/domain'
-import { capabilityDomainSupportsDeclaration, type AccountCapabilityDomain } from './accountCapabilityDomains'
+import {
+  accountCapabilityDomainLabel,
+  capabilityDomainSupportsDeclaration,
+  type AccountCapabilityDomain
+} from './accountCapabilityDomains'
 import {
   ANTHROPIC_MESSAGES_FAMILY,
   GEMINI_GENERATE_CONTENT_FAMILY,
@@ -7,6 +11,9 @@ import {
   GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
   GEMINI_STREAM_GENERATE_CONTENT_FAMILY,
   OPENAI_CHAT_COMPLETIONS_FAMILY,
+  OPENAI_EMBEDDINGS_FAMILY,
+  OPENAI_IMAGES_FAMILY,
+  OPENAI_RERANK_FAMILY,
   OPENAI_RESPONSES_FAMILY,
   OPENAI_TTS_FAMILY,
   OPENAI_VIDEO_GENERATION_FAMILY,
@@ -17,7 +24,7 @@ import {
 import type { AccountFormModel } from './accountFormTypes'
 
 export type AccountModelMappingSourceEndpointFamily = AccountFormModel['modelMappings'][number]['sourceEndpointFamily']
-export type AccountModelMappingUpstreamEndpointFamily = AccountFormModel['modelMappings'][number]['upstreamEndpointFamily']
+export type AccountModelMappingUpstreamEndpointFamily = AccountFormModel['modelMappings'][number]['targetEndpointFamily']
 export type AccountModelMappingProviderProfile = ProviderDefinition | ProviderDefinition['protocolProfiles'][number] | {
   id?: string
   providerCode?: string
@@ -46,31 +53,54 @@ type ProtocolConversionRule = {
   requiresNativeResponses?: boolean
 }
 
-// isMediaMappingEndpointFamily 报告端点族是否媒体映射族（M4b，镜像后端
-// model_mapping_protocol_matrix.go）：媒体族映射是同族模型名改写，上游面恒为
-// OpenAI 形态媒体端点（/v1/video/generations、/v1/audio/speech），只允许 OpenAI 兼容
-// 协议档案声明。
+// isMediaMappingEndpointFamily 报告端点族是否五域映射族（M4b + 2026-11-26
+// images/embeddings/rerank 扩展，镜像后端 model_mapping_protocol_matrix.go）：
+// 五域映射是同域模型名改写，上游面恒为对应域的 OpenAI 形态端点（/v1/video/
+// generations、/v1/audio/speech、/v1/images、/v1/embeddings、/v1/rerank），
+// 只允许 OpenAI 兼容协议档案声明。
 export function isMediaMappingEndpointFamily(
   value: AccountModelMappingSourceEndpointFamily | AccountModelMappingUpstreamEndpointFamily
 ): boolean {
-  return value === OPENAI_VIDEO_GENERATION_FAMILY || value === OPENAI_TTS_FAMILY
+  return value === OPENAI_VIDEO_GENERATION_FAMILY
+    || value === OPENAI_TTS_FAMILY
+    || value === OPENAI_IMAGES_FAMILY
+    || value === OPENAI_EMBEDDINGS_FAMILY
+    || value === OPENAI_RERANK_FAMILY
+}
+
+// mappingFamilyCapabilityDomain 返回映射 family 对应的账户能力域（§6.2）：
+// video_generation→video、tts→audio、images→image、embeddings→embedding、
+// rerank→rerank，文本族→chat。与后端 mappingFamilyCapabilityDomain 同值。
+export function accountModelMappingFamilyCapabilityDomain(
+  value: AccountModelMappingSourceEndpointFamily | AccountModelMappingUpstreamEndpointFamily
+): AccountCapabilityDomain {
+  if (value === OPENAI_VIDEO_GENERATION_FAMILY) return 'video'
+  if (value === OPENAI_TTS_FAMILY) return 'audio'
+  if (value === OPENAI_IMAGES_FAMILY) return 'image'
+  if (value === OPENAI_EMBEDDINGS_FAMILY) return 'embedding'
+  if (value === OPENAI_RERANK_FAMILY) return 'rerank'
+  return 'chat'
 }
 
 // 2026-11-07 跨协议模型映射退役（计划 PLAN-20261106T162344524Z）：唯一允许方向
 // 是协议等价——同族改名，外加 Gemini stream_generate_content → generate_content
-// 归一；responses → chat_completions bridge 已随 Chat bridge 全链删除。与后端
-// entry_mappings.go / entry_mapping_pairs.json golden 全等（回归脚本守护）。
+// 归一；2026-11-26 扩展 images/embeddings/rerank 三个独立域同族改名。responses
+// → chat_completions bridge 已随 Chat bridge 全链删除。与后端 entry_mappings.go /
+// entry_mapping_pairs.json golden 全等（回归脚本守护）。
 export const accountModelMappingProtocolRules: readonly ProtocolConversionRule[] = [
   { source: OPENAI_CHAT_COMPLETIONS_FAMILY, upstream: OPENAI_CHAT_COMPLETIONS_FAMILY, upstreamProfile: 'openai' },
   { source: OPENAI_RESPONSES_FAMILY, upstream: OPENAI_RESPONSES_FAMILY, upstreamProfile: 'openai', requiresNativeResponses: true },
   { source: ANTHROPIC_MESSAGES_FAMILY, upstream: ANTHROPIC_MESSAGES_FAMILY, upstreamProfile: 'anthropic' },
   { source: GEMINI_GENERATE_CONTENT_FAMILY, upstream: GEMINI_GENERATE_CONTENT_FAMILY, upstreamProfile: 'gemini' },
   { source: GEMINI_STREAM_GENERATE_CONTENT_FAMILY, upstream: GEMINI_GENERATE_CONTENT_FAMILY, upstreamProfile: 'gemini' },
-  // M4b 媒体映射（媒体设计 §9）：video_generation / tts 同族模型名改写，
-  // 上游面是 OpenAI 形态媒体端点，仅 openai 档案供应商可声明（能力门要求
-  // 账户启用 video_create / audio_speech 端点模式）。
+  // M4b / 五域映射（媒体设计 §9，自定义模型与模型映射设计 §6.2）：同域模型名
+  // 改写，上游面是 OpenAI 形态端点，仅 openai 档案供应商可声明；五域账户不持有
+  // endpoint mode 声明，资格由 capability_domain 门决定。
   { source: OPENAI_VIDEO_GENERATION_FAMILY, upstream: OPENAI_VIDEO_GENERATION_FAMILY, upstreamProfile: 'openai' },
-  { source: OPENAI_TTS_FAMILY, upstream: OPENAI_TTS_FAMILY, upstreamProfile: 'openai' }
+  { source: OPENAI_TTS_FAMILY, upstream: OPENAI_TTS_FAMILY, upstreamProfile: 'openai' },
+  { source: OPENAI_IMAGES_FAMILY, upstream: OPENAI_IMAGES_FAMILY, upstreamProfile: 'openai' },
+  { source: OPENAI_EMBEDDINGS_FAMILY, upstream: OPENAI_EMBEDDINGS_FAMILY, upstreamProfile: 'openai' },
+  { source: OPENAI_RERANK_FAMILY, upstream: OPENAI_RERANK_FAMILY, upstreamProfile: 'openai' }
 ] as const
 
 // 单协议下拉选项（前端变化契约）：每行映射只有一个协议选择，选项即协议等价
@@ -91,7 +121,10 @@ const accountModelMappingProtocolOptionLabels: Record<AccountModelMappingSourceE
   [GEMINI_GENERATE_CONTENT_FAMILY]: 'Gemini GenerateContent',
   [GEMINI_STREAM_GENERATE_CONTENT_FAMILY]: 'Gemini StreamGenerateContent',
   [OPENAI_VIDEO_GENERATION_FAMILY]: '视频生成',
-  [OPENAI_TTS_FAMILY]: '语音合成'
+  [OPENAI_TTS_FAMILY]: '语音合成',
+  [OPENAI_IMAGES_FAMILY]: '图像生成',
+  [OPENAI_EMBEDDINGS_FAMILY]: '向量',
+  [OPENAI_RERANK_FAMILY]: '重排'
 }
 
 export const accountModelMappingProtocolOptions: readonly AccountModelMappingProtocolOption[] = (
@@ -114,10 +147,10 @@ export function accountModelMappingTargetForSource(
   return source === GEMINI_STREAM_GENERATE_CONTENT_FAMILY ? GEMINI_GENERATE_CONTENT_FAMILY : source
 }
 
-// 协议选项过滤（profile + 账户 endpoint modes）：结构门（协议档案支持的协议等价
-// pair）与目标族能力门（账户至少启用一种对应上游接口形态）都满足才出现。
-// 五域（capabilityDomain 非 chat）声明集已退役，目标族能力门跳过（AI账户上游
-// 接口能力设计 §6.2：五域映射不再按声明校验）。
+// 协议选项过滤（profile + 账户 endpoint modes/能力域）：结构门（协议档案支持的
+// 协议等价 pair）、能力域一致性（文本族→chat，五域族→对应域）与目标族能力门
+// （chat 域账户至少启用一种对应上游接口形态）都满足才出现。五域（capabilityDomain
+// 非 chat）声明集已退役，目标族能力门跳过（AI账户上游接口能力设计 §6.2）。
 export function isAccountModelMappingProtocolOptionAllowed(
   option: AccountModelMappingProtocolOption,
   context: AccountModelMappingProtocolContext
@@ -219,6 +252,14 @@ function accountModelMappingProtocolStructureValidationMessage(
   if (!openAIProfile && !anthropicProfile && !geminiNativeProfile) {
     return '当前供应商协议不支持模型映射账号别名'
   }
+  // §6.2 能力域一致性：文本族映射只属于 chat 域；五域族只属于对应域
+  // （video_generation→video、tts→audio、images→image、embeddings→embedding、
+  // rerank→rerank）。停用映射同样受结构门约束，避免恢复启用时突然跨域。
+  const requiredDomain = accountModelMappingFamilyCapabilityDomain(sourceEndpointFamily)
+  const actualDomain = context.capabilityDomain ?? 'chat'
+  if (requiredDomain !== actualDomain) {
+    return `模型映射目标协议族 ${accountModelMappingEndpointFamilyText(sourceEndpointFamily)} 要求账户能力域为${accountCapabilityDomainLabel(requiredDomain)}，当前账户能力域为${accountCapabilityDomainLabel(actualDomain)}`
+  }
   return undefined
 }
 
@@ -239,6 +280,9 @@ export function accountModelMappingEndpointFamilyText(
   if (value === GEMINI_STREAM_GENERATE_CONTENT_FAMILY) return 'Gemini StreamGenerateContent'
   if (value === OPENAI_VIDEO_GENERATION_FAMILY) return '视频生成'
   if (value === OPENAI_TTS_FAMILY) return '语音合成'
+  if (value === OPENAI_IMAGES_FAMILY) return '图像生成'
+  if (value === OPENAI_EMBEDDINGS_FAMILY) return '向量'
+  if (value === OPENAI_RERANK_FAMILY) return '重排'
   return value === OPENAI_RESPONSES_FAMILY ? 'Responses' : 'Chat Completions'
 }
 
@@ -268,6 +312,15 @@ export function hasAccountModelMappingUpstreamEndpointFamilyCapability(
   if (upstreamEndpointFamily === OPENAI_TTS_FAMILY) {
     // M4b：语音映射上游面要求账户可承接 /v1/audio/speech。
     return modes.some((mode) => mode === 'audio_speech')
+  }
+  if (upstreamEndpointFamily === OPENAI_IMAGES_FAMILY) {
+    return modes.some((mode) => mode === 'images_json')
+  }
+  if (upstreamEndpointFamily === OPENAI_EMBEDDINGS_FAMILY) {
+    return modes.some((mode) => mode === 'embeddings_json')
+  }
+  if (upstreamEndpointFamily === OPENAI_RERANK_FAMILY) {
+    return modes.some((mode) => mode === 'rerank_json')
   }
   return modes.some((mode) => mode === 'generate_content_json' || mode === 'generate_content_sse')
 }

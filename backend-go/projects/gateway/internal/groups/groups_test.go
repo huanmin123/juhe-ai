@@ -29,7 +29,7 @@ func TestGroupAdminLifecycle(t *testing.T) {
 	if created["name"] != "alpha" || created["providerCode"] != "" ||
 		created["isDefault"] != false || created["canEdit"] != true || created["canDelete"] != true ||
 		created["groupType"] != "personal" || created["accessType"] != "owner" ||
-		created["ownerSystemAccountId"] != adminID || created["canReturn"] != false {
+		created["ownerSystemAccountId"] != adminID {
 		t.Fatalf("create payload: %v", created)
 	}
 	// The create list-item projection carries the eight counter accountStats
@@ -247,6 +247,7 @@ func TestGroupAdminLifecycle(t *testing.T) {
 
 func TestGroupDeleteCascadeAndGuards(t *testing.T) {
 	env := newTestEnv(t)
+	granteeID := env.login(t, "delete-grantee", "delete-grantee-pass", "user")
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	groupID, _ := env.createGroup(t, "/__aisys__/api/groups", "doomed")
 
@@ -291,8 +292,10 @@ func TestGroupDeleteCascadeAndGuards(t *testing.T) {
 
 	// Cascade payloads.
 	env.bindAccount(t, adminID, groupID, "acc-del", "active")
-	env.exec(t, `INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id, enabled, group_type, created_at, updated_at)
-		VALUES ('authz-1', ?, ?, 1, 'personal', ?, ?)`, adminID, groupID, now, now)
+	env.exec(t, `INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id, group_type, created_at, updated_at)
+		VALUES ('authz-1', ?, ?, 'personal', ?, ?)`, granteeID, groupID, now, now)
+	env.exec(t, `INSERT INTO resource_authorizations (id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, scope, status, created_by, created_at, updated_at)
+		VALUES ('authz-1', 'group', ?, ?, ?, 'use', 'active', ?, ?, ?)`, groupID, adminID, granteeID, adminID, now, now)
 
 	code, deletePayload := env.do(t, http.MethodDelete, "/__aisys__/api/groups/"+groupID, "")
 	if code != http.StatusNoContent {
@@ -307,6 +310,9 @@ func TestGroupDeleteCascadeAndGuards(t *testing.T) {
 	}
 	if env.count(t, `SELECT COUNT(*) FROM group_authorization_settings WHERE group_id = ?`, groupID) != 0 {
 		t.Fatal("group_authorization_settings must cascade")
+	}
+	if env.count(t, `SELECT COUNT(*) FROM resource_authorizations WHERE id = 'authz-1' AND resource_id = ? AND status = 'revoked' AND revoked_reason = 'group_deleted'`, groupID) != 1 {
+		t.Fatal("group authorization history must be retained and revoked")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM route_strategy_groups WHERE group_id = ?`, groupID) != 0 {
 		t.Fatal("route_strategy_groups must cascade")

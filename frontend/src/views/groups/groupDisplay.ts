@@ -43,7 +43,7 @@ export function groupConcurrencyTooltip(_group: GroupRow): string {
 
 export function groupStatusText(group: GroupRow): string {
   const stats = groupStats(group)
-  if (isAuthorizedGroup(group) && group.authorizationStatus === 'paused') return '授权暂停'
+  if (isAuthorizedGroup(group) && group.authorizationStatus === 'paused') return '授权停用'
   if (isAuthorizedGroup(group) && group.authorizationStatus === 'expired') return '授权到期'
   if (!group.enabled) return '停用'
   if (stats.total === 0) return '未绑定'
@@ -120,7 +120,7 @@ function authorizedGroupTooltip(group: GroupRow): string {
   if (group.authorizationStatus === 'expired') {
     lines.push('授权已到期，当前不可用。')
   } else if (group.authorizationStatus === 'paused') {
-    lines.push('授权已暂停，当前不可用。')
+    lines.push('授权已停用，当前不可用。')
   }
   return lines.join('\n')
 }

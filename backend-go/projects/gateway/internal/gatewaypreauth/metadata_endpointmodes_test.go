@@ -18,6 +18,35 @@ func newEndpointModeRequest(method, target string, stream bool) *GatewayRequest 
 	return req
 }
 
+func TestCapabilityDomainForEndpointFamily(t *testing.T) {
+	cases := []struct {
+		family string
+		want   string
+	}{
+		{EndpointFamilyChatCompletions, CapabilityDomainChat},
+		{EndpointFamilyResponses, CapabilityDomainChat},
+		{EndpointFamilyMessages, CapabilityDomainChat},
+		{"generate_content", CapabilityDomainChat},
+		{"stream_generate_content", CapabilityDomainChat},
+		{"interactions", CapabilityDomainChat},
+		{"count_tokens", CapabilityDomainChat},
+		{"message_token_counting", CapabilityDomainChat},
+		{"embed_content", CapabilityDomainChat},
+		{EndpointFamilyImages, CapabilityDomainImage},
+		{EndpointFamilyEmbeddings, CapabilityDomainEmbedding},
+		{EndpointFamilyRerank, CapabilityDomainRerank},
+		{"video_generation", CapabilityDomainVideo},
+		{"tts", CapabilityDomainAudio},
+		{"", ""},
+		{"unknown_family", ""},
+	}
+	for _, tc := range cases {
+		if got := CapabilityDomainForEndpointFamily(tc.family); got != tc.want {
+			t.Errorf("CapabilityDomainForEndpointFamily(%q) = %q, want %q", tc.family, got, tc.want)
+		}
+	}
+}
+
 func TestRequestSupportedEndpointMode(t *testing.T) {
 	cases := []struct {
 		name   string

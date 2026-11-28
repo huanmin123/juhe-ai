@@ -18,31 +18,42 @@ import {
   managedOAuthProviderKind
 } from '../../views/accounts/accountProviderCapabilities'
 import { accountEndpointModeOptions, accountEndpointModeOptionsForProfile } from '../../views/accounts/accountEndpointModes'
-import { FALLBACK_PROVIDERS, XAI_PROVIDER } from '../../views/accounts/accountOptions'
+import { testProviderByCode, testProviderDefinitions } from '../../views/accounts/__testkit__/providerFixtures'
+import { capabilityDomainAccountTypes } from '../../views/accounts/accountCapabilityDomains'
+
+const fallbackProviders = testProviderDefinitions()
+const XAI_PROVIDER = testProviderByCode(XAI_PROVIDER_CODE)
 
 assert.equal(isXaiProviderCode(XAI_PROVIDER_CODE), true)
-assert(FALLBACK_PROVIDERS.some((provider) => provider.code === XAI_PROVIDER_CODE), '账户表单 fallback 供应商应包含 xAI')
+assert(fallbackProviders.some((provider) => provider.code === XAI_PROVIDER_CODE), '投影夹具应包含 xAI')
 assert.equal(XAI_PROVIDER.defaultProtocolProfileId, XAI_OPENAI_V1_PROFILE_ID)
 assert.deepEqual(XAI_PROVIDER.accountTypes, ['api_key', 'oauth'])
 assert.deepEqual(XAI_PROVIDER.protocolProfiles[0]?.accountTypes, ['api_key', 'oauth'])
 
 const profile = XAI_PROVIDER.protocolProfiles[0]
-assert(profile, 'xAI fallback provider 应包含 OpenAI v1 档案')
+assert(profile, 'xAI 投影档案应包含 OpenAI v1')
 assert.equal(canCreateOAuthAccount({ provider: XAI_PROVIDER, profile }), false, 'xAI 不应误走 GPT OAuth 创建入口')
 assert.equal(managedOAuthProviderKind({ provider: XAI_PROVIDER, profile }), 'grok', 'xAI OAuth 应使用 Grok 托管授权接口')
 assert.deepEqual(
   defaultEndpointModesForAccount({ provider: XAI_PROVIDER, profile, type: 'api_key' }),
   ['chat_json', 'chat_sse', 'responses_json', 'responses_sse']
 )
-// images_json 是 openai 族显式可选能力：默认集不得包含，但选项必须可见。
+// 图像域账户不声明 endpoint modes：能力归域由投影 connectorUsage 判定，
+// chat 声明集不得包含 images_json（五域退役后声明面仅 chat 域）。
 assert.equal(
   defaultEndpointModesForAccount({ provider: XAI_PROVIDER, profile, type: 'api_key' }).includes('images_json'),
   false,
-  '新账户默认集不得包含 images_json（只能显式开启）'
+  '新账户默认集不得包含 images_json（图像域账户不声明 endpoint modes）'
 )
-assert(
+assert.equal(
   endpointModesForProfile(profile).includes('images_json'),
-  'openai 档案的上游接口能力可勾选集合必须包含 images_json'
+  false,
+  'chat 声明集不得包含 images_json'
+)
+assert.deepEqual(
+  capabilityDomainAccountTypes({ capabilityDomain: 'image', providerCode: XAI_PROVIDER_CODE, profile }),
+  ['api_key'],
+  'xAI API Key 必须按投影域判定可建图像账户'
 )
 assert(
   accountEndpointModeOptions.some((option) => option.value === 'images_json'),
@@ -61,7 +72,7 @@ assert.deepEqual(
   'xAI 原生 Responses 应同时支持 OpenAI-compatible 与 Codex Responses 请求形态'
 )
 
-const choices = accountTypeChoicesForProvider(XAI_PROVIDER, FALLBACK_PROVIDERS)
+const choices = accountTypeChoicesForProvider(XAI_PROVIDER, fallbackProviders)
 assert.equal(choices.length, 2)
 assert.equal(choices[0]?.label, 'xAI / Grok API Key')
 assert.equal(choices[0]?.tag, 'API Key')
@@ -80,7 +91,7 @@ assert.deepEqual(
   'Grok OAuth 不得被标记为 Codex Responses 客户端'
 )
 
-const form = defaultAccountForm(XAI_PROVIDER_CODE, 'api_key', FALLBACK_PROVIDERS, XAI_OPENAI_V1_PROFILE_ID)
+const form = defaultAccountForm(XAI_PROVIDER_CODE, 'api_key', fallbackProviders, XAI_OPENAI_V1_PROFILE_ID)
 form.apiKey = 'xai-form-key'
 form.apiKeys = ['xai-form-key']
 const credentials = buildAccountCredentials({
@@ -92,7 +103,7 @@ assert.equal(credentials.api_key, 'xai-form-key')
 assert.equal(credentials.base_url, 'https://api.x.ai/v1')
 assert.deepEqual(credentials.supported_endpoint_modes, ['chat_json', 'chat_sse', 'responses_json', 'responses_sse'])
 
-const grokOAuthForm = defaultAccountForm(XAI_PROVIDER_CODE, 'oauth', FALLBACK_PROVIDERS, XAI_OPENAI_V1_PROFILE_ID)
+const grokOAuthForm = defaultAccountForm(XAI_PROVIDER_CODE, 'oauth', fallbackProviders, XAI_OPENAI_V1_PROFILE_ID)
 grokOAuthForm.accessToken = 'grok-access'
 grokOAuthForm.refreshToken = 'grok-refresh'
 const grokOAuthCredentials = buildAccountCredentials({

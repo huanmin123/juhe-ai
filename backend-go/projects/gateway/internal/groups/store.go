@@ -337,7 +337,6 @@ type ListItem struct {
 	AccountStats               AccountStats                       `json:"accountStats"`
 	CanEdit                    bool                               `json:"canEdit"`
 	CanDelete                  bool                               `json:"canDelete"`
-	CanReturn                  bool                               `json:"canReturn"`
 }
 
 // Detail mirrors the Node GroupSummary projection (findGroupSummary): the
@@ -915,16 +914,6 @@ func summarizeAuthorizationSources(rows []authorizedSourceRow) *AuthorizationSou
 	}
 }
 
-// hasActiveManualSource mirrors hasActiveManualAuthorizationSource.
-func hasActiveManualSource(rows []authorizedSourceRow) bool {
-	for _, row := range rows {
-		if row.sourceType == "manual" && row.status == "active" {
-			return true
-		}
-	}
-	return false
-}
-
 // newListItem mirrors groupListItemFromRow: the authorized view forces
 // isDefault=false, carries the runtime authorization columns plus the source
 // summary, and renders the authorized permissions whenever the row owner
@@ -949,7 +938,7 @@ func (s *Store) newListItem(ctx context.Context, row accessListRow, names map[st
 		if bindErr != nil {
 			return ListItem{}, bindErr
 		}
-		permissions = authorizedGroupPermissions(canBind, false)
+		permissions = authorizedGroupPermissions(canBind)
 	}
 	item := ListItem{
 		ID:                     row.row.id,
@@ -970,7 +959,6 @@ func (s *Store) newListItem(ctx context.Context, row accessListRow, names map[st
 		AccountStats:           emptyAccountStats(),
 		CanEdit:                !row.row.isDefault && permissions.CanEdit,
 		CanDelete:              !row.row.isDefault && permissions.CanDelete,
-		CanReturn:              authorized && permissions.CanReturnAuthorization,
 	}
 	if authorizedView {
 		sources, sourceErr := s.authorizationSources(ctx, []string{row.authorizationID.String})
@@ -1225,7 +1213,7 @@ func (s *Store) FindDetail(ctx context.Context, id string, access AccessScope) (
 				WHERE g.id = ?
 					AND ra.resource_type = 'group'
 					AND ra.grantee_system_account_id = ?
-					AND ra.status IN ('active', 'paused', 'expired')
+					AND ra.status = 'active'
 					AND g.system_account_id <> ?
 			) group_rows LIMIT 1`
 		queryArgs = []any{id, ownerOrViewer(owner, viewer), id, viewer, ownerOrViewer(owner, viewer)}
@@ -1291,7 +1279,7 @@ func (s *Store) FindDetail(ctx context.Context, id string, access AccessScope) (
 		if bindErr != nil {
 			return nil, bindErr
 		}
-		permissions = authorizedGroupPermissions(canBind, hasActiveManualSource(sourcesByAuthorization[row.authorizationID.String]))
+		permissions = authorizedGroupPermissions(canBind)
 	}
 	detail := &Detail{
 		ID:                     row.row.id,
@@ -1429,7 +1417,6 @@ func (s *Store) Create(ctx context.Context, input MutationInput, access AccessSc
 		AccountStats:           AccountStats{},
 		CanEdit:                true,
 		CanDelete:              true,
-		CanReturn:              false,
 	}
 	if access.canAccessAll() {
 		item.SystemAccountID = ptrString(ownerID)
@@ -1878,7 +1865,7 @@ func (s *Store) Delete(ctx context.Context, id string, access AccessScope) (*Del
 			ended_reason = COALESCE(ended_reason, 'group_deleted'),
 			updated_at = ?
 		WHERE resource_type = 'group' AND resource_id = ?
-		  AND status NOT IN ('revoked','returned','declined','expired')`), deletedAt, deletedAt, id); err != nil {
+		  AND status NOT IN ('revoked','declined','expired')`), deletedAt, deletedAt, id); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorization_sources")+`
@@ -1887,7 +1874,7 @@ func (s *Store) Delete(ctx context.Context, id string, access AccessScope) (*Del
 			updated_at = ?
 		WHERE authorization_id IN (SELECT id FROM `+s.table("resource_authorizations")+`
 			WHERE resource_type = 'group' AND resource_id = ?)
-		  AND status IN ('pending','active','active')`), deletedAt, deletedAt, id); err != nil {
+		  AND status IN ('pending','active','paused')`), deletedAt, deletedAt, id); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("resource_authorizations")+`
@@ -1896,8 +1883,8 @@ func (s *Store) Delete(ctx context.Context, id string, access AccessScope) (*Del
 			revoked_reason = COALESCE(revoked_reason, 'group_deleted'),
 			last_source_changed_at = ?, updated_at = ?
 		WHERE resource_type = 'group' AND resource_id = ?
-		  AND status NOT IN ('revoked','returned','declined','expired')`),
-		deletedAt, deletedAt, deletedAt, id); err != nil {
+		  AND status NOT IN ('revoked','declined','expired')`),
+		deletedAt, deletedAt, id); err != nil {
 		return nil, err
 	}
 	for _, statement := range []struct {

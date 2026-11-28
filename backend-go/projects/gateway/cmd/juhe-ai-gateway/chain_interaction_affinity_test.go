@@ -90,8 +90,8 @@ func seedInteractionGeminiAccount(t *testing.T, fixture *chainFixture, id, baseU
 		VALUES ('group_gem_int', ?, ?, 1, '2026-10-14T00:00:00.000Z')`, fixture.systemAccount, id)
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, created_at, updated_at)
 		VALUES ('mdl_gem_int', 'gemini', 'gemini-3-pro', 'gemini-3-pro', 'global', 'active', '["interactions_json","interactions_sse"]', '2026-10-14T00:00:00.000Z', '2026-10-14T00:00:00.000Z')`)
-	seed(`INSERT INTO account_supported_models (account_id, model, model_id, created_at)
-		VALUES (?, 'gemini-3-pro', 'mdl_gem_int', '2026-10-14T00:00:00.000Z')`, id)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, 'mdl_gem_int', 'gemini-3-pro', 'exact', '2026-10-14T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 改连接行（credentials.base_url 不再消费）。
 	chainSeedAccountConnection(t, fixture.db, id, baseURL)
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)

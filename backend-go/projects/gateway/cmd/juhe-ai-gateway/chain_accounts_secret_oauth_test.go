@@ -321,31 +321,6 @@ func TestChainRuntimeCredentialSourceFallbackOrder(t *testing.T) {
 	}
 }
 
-// TestChainBaseURLOfTransitionalMediaFace pins the transitional media-face
-// helper contract: chainBaseURLOf is no longer consumed by the secret
-// assembly（B4 第一批单连接事实源，secret 走连接行 fail closed），仅剩媒体任务
-// 面 hydrateAccount 一个消费方（连接事实源转换归媒体任务面切片）。
-func TestChainBaseURLOfTransitionalMediaFace(t *testing.T) {
-	cases := []struct {
-		name            string
-		credentials     map[string]any
-		protocolCode    string
-		protocolVersion string
-		expected        string
-	}{
-		{"explicit base_url wins over protocol default", map[string]any{"base_url": "https://custom.example/v1"}, "anthropic", "v1", "https://custom.example/v1"},
-		{"empty base_url falls back", map[string]any{"base_url": ""}, "openai", "v1", "https://api.openai.com/v1"},
-		{"missing base_url openai default", map[string]any{}, "openai", "v1", "https://api.openai.com/v1"},
-		{"anthropic profile default", map[string]any{}, "anthropic", "v1", "https://api.anthropic.com/v1"},
-		{"gemini profile default", map[string]any{}, "gemini", "v1beta", "https://generativelanguage.googleapis.com"},
-		{"unknown protocol keeps openai default", map[string]any{}, "unknown", "v9", "https://api.openai.com/v1"},
-	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			got := chainBaseURLOf(testCase.credentials, testCase.protocolCode, testCase.protocolVersion)
-			if got != testCase.expected {
-				t.Fatalf("chainBaseURLOf(%q, %q) = %q, want %q", testCase.protocolCode, testCase.protocolVersion, got, testCase.expected)
-			}
-		})
-	}
-}
+// TestChainBaseURLOfTransitionalMediaFace 已随媒体任务面改读启用连接行删除：
+// Base URL 不再从凭据 JSON 或协议默认值推导，连接行缺失时为空并由出站构造
+// fail closed。

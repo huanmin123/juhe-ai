@@ -24,15 +24,20 @@ func TestW12dReaderTeamGrantQuotaArms(t *testing.T) {
 		id, system_account_id, vendor_code, connection_driver_code, oauth_type, protocol_code, protocol_version,
 		name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
-		health_check_model, health_check_endpoint_mode,
+		health_check_supported_model_id, health_check_endpoint_mode,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
 		'w12d-team-src', 'sys_admin', 'gpt', 'gpt', NULL, 'openai', 'v1',
 		'w12d-team-src', 'api_key', 'active', $1, 'w12d-fp', 'w12d-mask',
 		1, 0, 0, 0, 0,
-		'w12d-model', 'chat_json',
+		'w12d-sm-team-src', 'chat_json',
 		$2, $2, 5, 7
 	)`, envelope, w12dFixtureNowText); err != nil {
+		t.Fatal(err)
+	}
+	// v27 契约：检查模型引用的 exact 支持项（实例候选经来源账户读取）。
+	if _, err := db.Exec(`INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('w12d-team-src', 'w12d-sm-team-src', 'w12d-model', 'exact', $1, $1)`, w12dFixtureNowText); err != nil {
 		t.Fatal(err)
 	}
 	w12dSeedConnection(t, db, "w12d-team-src", "gpt_openai_v1", "https://api.openai.com/v1")
@@ -49,14 +54,12 @@ func TestW12dReaderTeamGrantQuotaArms(t *testing.T) {
 		id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
 		name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
-		health_check_model, health_check_endpoint_mode,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
 		'w12d-team-inst', 'sys_admin', 'gpt', 'gpt', 'openai', 'v1',
 		'w12d-team-inst', 'api_key', 'active', $1, 'w12d-fp', 'w12d-mask',
 		1, 0, 0, 0, 0,
-		'w12d-model', 'chat_json',
 		'w12d-team-src', 'w12d-team-auth',
 		$2, $2, 5, 7
 	)`, envelope, w12dFixtureNowText); err != nil {

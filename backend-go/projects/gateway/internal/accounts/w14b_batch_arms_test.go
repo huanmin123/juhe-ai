@@ -17,8 +17,8 @@ func w14bBatchSetup(t *testing.T, env *testEnv, suffix string) (string, []BatchU
 	t.Helper()
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, '["gpt-4o-mini"]', ?, ?)
+	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
+		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, ?, ?)
 		ON CONFLICT DO NOTHING`, now, now)
 	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
 		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
@@ -28,14 +28,9 @@ func w14bBatchSetup(t *testing.T, env *testEnv, suffix string) (string, []BatchU
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
 		VALUES ('proxy-w14b`+suffix+`', ?, 'w14b-proxy', 'http', '127.0.0.1', 7890, true, ?, ?)`, adminID, now, now)
 	for _, name := range []string{"w14b-x1" + suffix, "w14b-x2" + suffix} {
-		sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-w14b-" + name, "base_url": "https://api.openai.com/v1"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-			protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-			VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, ?, ?)`,
-			"acc-"+name, adminID, name, sealed, now, now)
+		// v27 守卫触发器：资源账户检查模型引用必须非 NULL（seedAccount 的
+		// 资源形态种子自带支持项 + 引用）。
+		env.seedAccount(t, "acc-"+name, adminID, name, "active")
 	}
 	revision := func(id string) int64 {
 		var revision int64
@@ -90,8 +85,7 @@ func TestW14BBatchEditContextArms(t *testing.T) {
 		t.Fatal("空 scope 应拒绝")
 	}
 	// 全字段 happy path：models/mappings/modes 三类。
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-		SELECT ?, id, '2026-09-17T00:00:00.000Z' FROM models WHERE upstream_model = 'gpt-4o-mini'`, ids[0])
+	env.seedSupportItem(t, ids[0], "gpt-4o-mini")
 	// B4 W2 目标形态直插（连接 preset + upstream 支持成员 + 入口映射行）。
 	env.seedEntryMapping(t, ids[0], "gpt_openai_v1", "gpt-4o-mini", "chat_completions", "up-mini", "chat_completions", 1)
 	items, err := env.store.LoadBatchEditContext(ctx, ids, []string{"supportedModels", "modelMappings", "supportedEndpointModes"}, scope)
@@ -171,12 +165,11 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		t.Fatal("空 scope 批量应拒绝")
 	}
 
-	// 种子健康检查模型与支持模型：模型配置变更会断言检查模型属于支持集合。
-	env.exec(t, `UPDATE accounts SET health_check_model = 'gpt-4o-mini'`)
-	// 种子支持模型：端点形态/覆盖字段参与会断言非空支持模型集合。
+	// 种子健康检查模型引用与支持项：模型配置变更会断言检查模型属于支持集合
+	//（v27：检查模型是支持项引用，引用指向 exact 支持项）。
 	for _, target := range targets {
-		env.exec(t, `INSERT INTO account_supported_models (account_id, model_id, created_at)
-			SELECT ?, id, '2026-09-17T00:00:00.000Z' FROM models WHERE upstream_model = 'gpt-4o-mini'`, target.AccountID)
+		checkModelID := env.seedSupportItem(t, target.AccountID, "gpt-4o-mini")
+		env.exec(t, `UPDATE accounts SET health_check_supported_model_id = ? WHERE id = ?`, checkModelID, target.AccountID)
 	}
 	// 凭据覆盖：错误处理规则 + 响应检查规则 + 端点形态 + 服务等级清除。
 	w14bRefreshTargets(t, env, targets)
@@ -272,13 +265,14 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		t.Fatal("非法错误处理规则应拒绝")
 	}
 
-	// 支持模型变化：目录校验 + 替换落库（L482 臂）。
+	// 支持模型变化（L482 臂；v27 目录不是门禁 §3）：目录外名字放行——批量只做
+	// 语法/exact 锚点校验（现检查模型 gpt-4o-mini 保留在集合内作锚点）。
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{"supportedModels": field("supportedModels", []any{"gpt-4o-mini", "gpt-4.1-mini"})},
-	}, scope); err == nil {
-		t.Fatal("目录外模型应拒绝")
+	}, scope); err != nil {
+		t.Fatalf("目录外模型在 v27 批量不再门禁，应可保存：%v", err)
 	}
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
@@ -287,14 +281,15 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 	}, scope); err != nil {
 		t.Fatalf("目录内模型应成功：%v", err)
 	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE model_id IN (SELECT id FROM models WHERE upstream_model = 'gpt-4o-mini')`); got != 2 {
+	if got := env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE upstream_model = 'gpt-4o-mini'`); got != 2 {
 		t.Fatalf("支持模型应批量替换：%d", got)
 	}
 
 	// 模型映射更新 + tags 替换（L487/L492 臂）。
 	w14bRefreshTargets(t, env, targets)
-	// B4 W2（设计 §8）：映射携带 preset；批量前为各目标种连接 + target
-	// upstream 支持成员（写入侧双解析与外键引用面）。
+	// v27（设计 §8/§6）：映射目标连接是账户唯一启用连接（不再携带
+	// targetConnectionPresetCode），target 是支持项名字；批量前为各目标种连接 +
+	// target 支持项。
 	for _, target := range targets {
 		env.seedAccountConnection(t, target.AccountID, "gpt_openai_v1", "gpt-4o-mini-2")
 	}
@@ -302,17 +297,19 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
 			"modelMappings": field("modelMappings", []any{map[string]any{
-				"sourceModel": "gpt-4o-mini", "sourceEndpointFamily": "chat_completions",
-				"upstreamModel": "gpt-4o-mini-2", "upstreamEndpointFamily": "chat_completions",
-				"targetConnectionPresetCode": "gpt_openai_v1", "enabled": true,
+				// v27 §11.6 遮蔽门：映射源不得与 exact 支持项同名，改用别名源。
+				"sourceModel": "w14b-alias", "sourceEndpointFamily": "chat_completions",
+				"targetSupportedModel": "gpt-4o-mini-2", "targetEndpointFamily": "chat_completions",
+				"enabled": true,
 			}}),
 			"tags": field("tags", []any{"w14b-tag-a", "w14b-tag-b"}),
 		},
 	}, scope); err != nil {
 		t.Fatalf("映射与标签批量应成功：%v", err)
 	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE target_model_id IN
-		(SELECT id FROM models WHERE upstream_model = 'gpt-4o-mini-2')`); got != 2 {
+	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings m
+		INNER JOIN account_supported_models i ON i.account_id = m.account_id AND i.id = m.target_supported_model_id
+		WHERE i.upstream_model = 'gpt-4o-mini-2'`); got != 2 {
 		t.Fatalf("映射应批量落库：%d", got)
 	}
 	if got := env.count(t, `SELECT COUNT(*) FROM account_tag_bindings`); got != 4 {

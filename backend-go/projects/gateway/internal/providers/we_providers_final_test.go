@@ -7,7 +7,7 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// 删除守卫：绑定账户的模型不可删除（409 + 明细文案）
+// 删除语义（revision 37）：支持项/映射引用不阻断删除（设计 §11.3）
 // ---------------------------------------------------------------------------
 
 func TestWeProvidersDeleteModelBoundToAccount(t *testing.T) {
@@ -16,26 +16,27 @@ func TestWeProvidersDeleteModelBoundToAccount(t *testing.T) {
 	env.seedWriteFixtures(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// cu-2（global gpt-4o）绑定到一个 AI 账户的支持列表。
+	// cu-2（global gpt-4o）绑定到一个 AI 账户的支持列表：删除照常成功，
+	// 支持项行不被级联清理（生产 schema 中 catalog_model_id 随删除 SET NULL）。
 	accountID := "acc-bound"
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name, deleted_at) VALUES (?, 'sys-1', '绑定账户', NULL)`, accountID)
 	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
 		SELECT ?, id FROM models WHERE id = 'cu-2'`, accountID)
 
-	code, conflict := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
-	if code != http.StatusConflict {
-		t.Fatalf("删除绑定模型: %d %v", code, conflict)
-	}
-	message, _ := conflict["message"].(string)
-	if !strings.Contains(message, "模型已绑定 AI 账户，不能删除") || !strings.Contains(message, "个账户支持模型") {
-		t.Fatalf("绑定消息 = %s", message)
-	}
-
-	// 解绑后可删除。
-	env.exec(t, `DELETE FROM account_supported_models WHERE account_id = ?`, accountID)
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
-		t.Fatalf("解绑后删除: %d %v", code, deleted)
+		t.Fatalf("删除带绑定的模型: %d %v", code, deleted)
+	}
+	var boundRows int
+	env.db.QueryRow(`SELECT count(*) FROM account_supported_models WHERE account_id = ?`, accountID).Scan(&boundRows)
+	if boundRows != 1 {
+		t.Fatalf("支持项行必须保留, got %d", boundRows)
+	}
+
+	// 再次删除命中 404（行已删）。
+	code, gone := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
+	if code != http.StatusNotFound || gone["message"] != "自定义模型不存在" {
+		t.Fatalf("重复删除: %d %v", code, gone)
 	}
 }
 

@@ -93,9 +93,10 @@ func authorizationAvailability(input availabilityInput, now time.Time) *effectiv
 		return blockedPtr("authorization_expired", "授权到期", "red", "authorization", "授权已到期，当前账户不能调用", "")
 	}
 	if input.authorizationStatus == "paused" {
-		return blockedPtr("authorization_paused", "授权暂停", "orange", "authorization", "授权已暂停，当前账户不能调用", "")
+		return blockedPtr("authorization_paused", "授权停用", "orange", "authorization", "授权已停用，当前账户不能调用", "")
 	}
-	if input.authorizationStatus == "revoked" || input.authorizationStatus == "returned" {
+	// 'returned' 已随 revision 33 归还退役收敛（存量归并为 paused，不再写入）。
+	if input.authorizationStatus == "revoked" {
 		return blockedPtr("authorization_unavailable", "授权已失效", "red", "authorization", "授权关系已失效，当前账户不能调用", "")
 	}
 	return nil

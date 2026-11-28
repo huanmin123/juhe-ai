@@ -14,10 +14,6 @@
 //     单测无法在不篡改驱动的情况下让 INSERT 失败或让刚写入的行消失。
 //   - custom_models.go:433/446/479/487 RowsAffected/Commit 错误臂：本地测试驱动不对
 //     真实库连接返回这两类错误，无注入点。
-//   - custom_models.go:563/574 绑定第 3/4 段计数错误：mappingSource/mappingUpstream/union 查询同一
-//     account_model_mappings 表，第 2 段失败后即返回，后两段无法独立失败。
-//   - custom_models.go:588/593 countDistinctBoundAccounts 扫描/rows.Err 臂：外层恒为
-//     COUNT(DISTINCT ...) 整数列，扫入 int64 不会失败。
 //   - store.go:273/313 rows.Err 兜底、store.go:458/599/657/693 纯字符串列 Scan 错误臂：
 //     text 列扫入 *string 恒成功，无失败注入点。
 //   - store.go:539 ListProviderOptions 扫描错误臂：查询带 WHERE enabled=1，非整数值在 SQL 比较中被排除，
@@ -25,11 +21,7 @@
 //   - catalog.go:842/892 modelOption 扫描错误臂：扫描目标全为 string/NullString，同理不可失败。
 //   - write_handlers.go:101（conflict 需 UPDATE 0 行，但 expectedUpdatedAt 已在 67 行与库值核对）、
 //     write_handlers.go:170（saved==nil 同理）、write_handlers.go:639（第二次 ListProviderModelsForRequest
-//     与第一次同表，第一次成功则第二次必然成功）、write_handlers.go:54/505（非管理员的读谓词
-//     scope='personal' AND owner=? 严格强于 canMutate 判定，403 臂不可达）。
-//   - write_handlers.go:568（target==""）与 write_routes.go:609（owner==""）：
-//     requestSystemAccountID 对认证主体恒返回非空 SystemAccountID（非管理员钉死调用者身份，
-//     管理员回退自身身份），auth==nil 在 write 中间件之后不可达。
+//     与第一次同表，第一次成功则第二次必然成功）。
 //   - write_routes.go:96 decodeModelBody re-marshal continue：json.Unmarshal 产物只有
 //     map/slice/string/float64/bool/nil，重新 Marshal 恒成功。
 //   - derived.go:75 capability() 未知参数兜底：全部调用点传入固定参数名，均在 generationParameterDefinitions 中。
@@ -55,16 +47,16 @@ func TestW13g6ClosedStoreErrorArms(t *testing.T) {
 	store := w14dClosedStore(t)
 	ctx := context.Background()
 
-	if _, err := store.ListProviderModelsForRequest(ctx, "hybrid", "w13g6-u", false, false); err == nil {
+	if _, err := store.ListProviderModelsForRequest(ctx, "hybrid", false, false); err == nil {
 		t.Fatal("hybrid models on closed DB must fail")
 	}
-	if _, err := store.ListProviderModelsForRequest(ctx, "gpt", "w13g6-u", false, false); err == nil {
+	if _, err := store.ListProviderModelsForRequest(ctx, "gpt", false, false); err == nil {
 		t.Fatal("provider models on closed DB must fail")
 	}
-	if _, err := store.ListProviderModelsForRequest(ctx, "openai", "w13g6-u", false, false); err == nil {
+	if _, err := store.ListProviderModelsForRequest(ctx, "openai", false, false); err == nil {
 		t.Fatal("openai models on closed DB must fail")
 	}
-	if _, err := store.FindProviderModelCapabilities(ctx, "w13g6-ghost", "", "m"); err == nil {
+	if _, err := store.FindProviderModelCapabilities(ctx, "w13g6-ghost", "m"); err == nil {
 		t.Fatal("capabilities on closed DB must fail")
 	}
 	if _, err := store.ListCatalogListItems(ctx); err == nil {
@@ -97,13 +89,13 @@ func TestW13g6EmptyInputArms(t *testing.T) {
 	if got := modelCatalogSourceProviderCodes("   "); len(got) != 0 {
 		t.Fatalf("blank source codes: %v", got)
 	}
-	if got, err := store.ListProviderModelsForRequest(ctx, "  ", "", false, false); err != nil || len(got) != 0 {
+	if got, err := store.ListProviderModelsForRequest(ctx, "  ", false, false); err != nil || len(got) != 0 {
 		t.Fatalf("blank provider catalog: %v %v", got, err)
 	}
-	if got, err := store.FindProviderModelCapabilities(ctx, "gpt", "", "   "); err != nil || got != nil {
+	if got, err := store.FindProviderModelCapabilities(ctx, "gpt", "   "); err != nil || got != nil {
 		t.Fatalf("blank model capabilities: %v %v", got, err)
 	}
-	if got, err := store.FindProviderModelCapabilities(ctx, "   ", "", "m"); err != nil || got != nil {
+	if got, err := store.FindProviderModelCapabilities(ctx, "   ", "m"); err != nil || got != nil {
 		t.Fatalf("blank provider capabilities: %v %v", got, err)
 	}
 	if got, err := store.FindDefinition(ctx, "  "); err != nil || got != nil {
@@ -125,7 +117,7 @@ func TestW13g6EmptyInputArms(t *testing.T) {
 		t.Fatalf("empty custom options: %v %v", got, err)
 	}
 	// 纯函数分支。
-	if optionScopePriority("personal") != 3 || optionScopePriority("global") != 2 || optionScopePriority("built_in") != 1 {
+	if optionScopePriority("global") != 2 || optionScopePriority("builtin") != 1 || optionScopePriority("other") != 1 {
 		t.Fatal("optionScopePriority arms")
 	}
 	date := func(value string) *string { return &value }
@@ -190,7 +182,7 @@ func TestW13g6PatchAssignmentsMergeClosures(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	current, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "w13g6-closures", SystemAccountID: "w13g6-u1",
+		ProviderCode: "gpt", Model: "w13g6-closures",
 		DefaultReasoningEffort: stringPtr("low"), MaxInputTokens: ptrInt64(10), MaxOutputTokens: ptrInt64(10),
 	})
 	if err != nil {
@@ -224,8 +216,8 @@ func TestW13g6BrokenScanRows(t *testing.T) {
 	// schema 漂移后的坏行（扫描臂防御的正是这类漂移），存量 0/1 值经 ::text
 	// 转换后仍可扫入 int。
 	env.exec(t, `ALTER TABLE vendors ALTER COLUMN enabled TYPE text USING enabled::text`)
-	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('w13g6-broken', 'w13g6-broken', 'broken', NULL, 'abc', '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
+	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('w13g6-broken', 'w13g6-broken', 'broken', NULL, 'abc', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	if code, _ := env.do(t, http.MethodGet, "/__aisys__/api/providers/list", ""); code != http.StatusInternalServerError {
@@ -248,8 +240,8 @@ func TestW13g6PreferredProfileAndTokenSkips(t *testing.T) {
 	env.seedCatalog(t)
 	const now = "2026-01-01T00:00:00.000Z"
 	// 空码供应商（归一化为空 token）在 vendors 行中允许存在，读侧按空 token 跳过。
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('w13g6-blank', '', 'blank', 1, '[]', ?, ?)`, now, now)
+	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
+		VALUES ('w13g6-blank', '', 'blank', 1, ?, ?)`, now, now)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	if code, _ := env.do(t, http.MethodGet, "/__aisys__/api/providers?viewScope=admin", ""); code != http.StatusOK {
@@ -292,17 +284,17 @@ func TestW13g6CatalogScanArms(t *testing.T) {
 	env.exec(t, `UPDATE models SET default_reasoning_effort = 'medium' WHERE id = 'cu-3'`)
 	ctx := context.Background()
 	store := env.providersDeps.Store
-	if _, err := store.listCustomModelRows(ctx, []string{"gpt"}, "", true, ""); err == nil {
+	if _, err := store.listCustomModelRows(ctx, []string{"gpt"}, true, ""); err == nil {
 		t.Fatal("broken custom catalog scan must fail")
 	}
-	if _, err := store.findCustomProviderModelByID(ctx, "cu-2", ""); err == nil {
+	if _, err := store.findCustomProviderModelByID(ctx, "cu-2"); err == nil {
 		t.Fatal("broken custom find by id must fail")
 	}
-	if _, err := store.findCustomProviderModelByScope(ctx, "gpt", "global", "", "gpt-4o"); err == nil {
+	if _, err := store.findCustomProviderModelByScope(ctx, "gpt", "gpt-4o"); err == nil {
 		t.Fatal("broken custom find by scope must fail")
 	}
 	// 正常行走通 defaultEffort 注入臂。
-	items, err := store.listCustomModelRows(ctx, []string{"gpt"}, "", true, "gpt-whisper-box")
+	items, err := store.listCustomModelRows(ctx, []string{"gpt"}, true, "gpt-whisper-box")
 	if err != nil {
 		t.Fatalf("custom rows with default effort: %v", err)
 	}
@@ -346,7 +338,7 @@ func TestW13g6PatchCustomModelErrorArms(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	_, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "w13g6-patch-target", SystemAccountID: "w13g6-u1", InputUsdPer1M: ptrFloat64(1),
+		ProviderCode: "gpt", Model: "w13g6-patch-target", InputUsdPer1M: ptrFloat64(1),
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
@@ -371,10 +363,10 @@ func TestW13g6PatchStoreTxErrorArms(t *testing.T) {
 	w13g6DropTable(t, env, "models")
 	if _, err := store.patchCustomProviderModel(ctx, current, customProviderModelUpsertInput{
 		ActorSystemAccountID: "w13g6-u1", Status: "disabled",
-	}, []string{"status"}, current.UpdatedAt, "", nil); err == nil {
+	}, []string{"status"}, current.UpdatedAt, nil); err == nil {
 		t.Fatal("patch tx on dropped table must fail")
 	}
-	if _, err := store.deleteCustomProviderModel(ctx, "w13g6-tx", "", nil); err == nil {
+	if _, err := store.deleteCustomProviderModel(ctx, "w13g6-tx", nil); err == nil {
 		t.Fatal("delete tx on dropped table must fail")
 	}
 }
@@ -401,30 +393,7 @@ func TestW13g6BuiltinPatchErrorArms(t *testing.T) {
 	}
 }
 
-// TestW13g6DeleteBindingErrorArm 覆盖 DELETE 的 bindings 错误臂（accounts 表缺失）。
-func TestW13g6DeleteBindingErrorArm(t *testing.T) {
-	env := newTestEnv(t)
-	ctx := context.Background()
-	store := env.providersDeps.Store
-	created, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "w13g6-del-bindings", SystemAccountID: "w13g6-u1", InputUsdPer1M: ptrFloat64(1),
-	})
-	if err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	env.login(t, "root", "root-pass", "super_admin")
-	w13g6DropTable(t, env, "accounts")
-	if code, _ := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/"+created.ID, ""); code != http.StatusInternalServerError {
-		t.Fatalf("delete bindings error: %d", code)
-	}
-}
-
-// TestW13g6BindingCountErrorArm 覆盖绑定计数的第二段错误臂。
-func TestW13g6BindingCountErrorArm(t *testing.T) {
-	env := newTestEnv(t)
-	w13g6DropTable(t, env, "account_entry_mappings")
-	if _, err := env.providersDeps.Store.customProviderModelBindings(context.Background(),
-		"gpt", "w13g6-m", "global", ""); err == nil {
-		t.Fatal("mapping count on dropped table must fail")
-	}
-}
+// TestW13g6DeleteBindingErrorArm 已随 revision 37 删除守卫退役（绑定计数
+// 查询删除后，DELETE 不再触 accounts/account_entry_mappings/account_supported_
+// models 旧列查询）；有支持项/映射仍可删的回归见 w14d_store_edges_test.go
+// TestW14dDeleteGlobalModelWithBindingsSucceeds。

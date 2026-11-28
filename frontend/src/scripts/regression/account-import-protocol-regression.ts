@@ -72,12 +72,12 @@ const protocolSemanticRequirements: readonly ProtocolSemanticRequirement[] = [
   {
     name: '账户级健康检查模型与请求形态',
     exportedPattern: /\| `healthCheckEndpointMode` \| 是 \| string \| 健康检查三件套之一；后台健康检查精确请求形态，对话域账户可填 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`、`messages_json`、`messages_sse`、`generate_content_json`、`generate_content_sse`、`interactions_json`、`interactions_sse`，且必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`。2026-11-21 五域退役起，图像\/音频\/视频\/向量\/重排账户不再声明上游接口能力：`credentials\.supported_endpoint_modes` 仅用于历史文件推域（落库剥离）、连接行不写 modes，检查形态按域默认落值（image→`images_json`、audio→`audio_speech`、video→`video_create`、embedding→`embeddings_json`、rerank→`rerank_json`）。 \|/,
-    formalPattern: /\| `healthCheckEndpointMode` \| 是 \| 健康检查三件套之一；后台健康检查精确请求形态。允许 `chat_json`[^|]*`rerank_json`（2026-11-21 起为独立能力域（embedding\/rerank）默认检查形态，恒连接测试，无自动探针）。`images_json` 只允许模型目录证明检查模型支持 `images` 时使用。必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`，且检查模型须在模型目录声明该形态。非原生来源省略时按流式优先解析（\[AI账户检查模型与人工测试设计\]\(AI账户检查模型与人工测试设计\.md\) §健康检查请求形态 2026-10-19 定案）：先从连接 `endpointModes` 取首个可检查 `_sse` 形态，无 `_sse` 才按声明顺序回退；`native` 导入必须显式提交，不做缺省解析。 \|/
+    formalPattern: /\| `healthCheckEndpointMode` \| 是 \| 健康检查三件套之一；后台健康检查精确请求形态。允许 `chat_json`[^|]*`rerank_json`[^|]*目标 v2 起 `images_json` 只要求账户能力域为 `image`[^|]*五域账户连接行无 modes[^|]*/
   },
   {
     name: 'connections 与健康检查三件套必填',
     exportedPattern: /每个账户必须显式提交恰好一条 `connections` 数组和健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode`；native 导入不做任何缺省补齐，缺一个或 connection 多于一条就整账户失败。多个 API Key 放在 `credentials` 中，不支持多连接。/,
-    formalPattern: /每个账户必须显式提交恰好一条 `connections` 数组和健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode`；`native` 导入不做缺省补齐，四键缺任一该账户在预览中标记失败/
+    formalPattern: /每个账户必须显式提交恰好一条 `connections` 数组和 `healthCheckConnectionPresetCode`、`healthCheckEndpointMode`；`healthCheckModel` 在 v1 原生导入中必须显式提交，在 v2 原生导入中可省略/
   },
   {
     name: 'connections 条目契约与三件套指向约束',
@@ -101,12 +101,12 @@ const protocolSemanticRequirements: readonly ProtocolSemanticRequirement[] = [
   },
   {
     name: '模型映射与跨协议边界',
-    exportedPattern: /`modelMappings` 只做协议等价的账号模型别名：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts。跨协议方向（含原 Responses → Chat Completions bridge）已退役，一律被拒绝/,
-    formalPattern: /`modelMappings` 只做协议等价的账号模型别名（2026-11-07 跨协议退役后口径）：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts。跨协议方向（含原 Responses → Chat Completions bridge）一律返回中文 400/
+    exportedPattern: /`modelMappings` 只做协议等价的账号模型别名：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts，images → images，embeddings → embeddings，rerank → rerank。跨协议方向（含原 Responses → Chat Completions bridge）已退役，一律被拒绝/,
+    formalPattern: /`modelMappings` 只做协议等价的账号模型别名[^：]*：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts，images → images，embeddings → embeddings，rerank → rerank。跨协议方向（含原 Responses → Chat Completions bridge）一律返回中文 400/
   },
   {
     name: '来源模型映射与模型目录拦截',
-    exportedPattern: /## 来源模型映射与目录拦截[\s\S]*?Channel 的 `models` 字段（逗号 \/ 分号 \/ 换行分隔）映射为账户 `supportedModels`[\s\S]*?账户支持模型必须已存在于平台模型目录（含价格）[\s\S]*?账户支持模型不在供应商模型目录中/,
+    exportedPattern: /## 来源模型映射[\s\S]*?Channel 的 `models` 字段（逗号 \/ 分号 \/ 换行分隔）映射为账户 `supportedModels`[\s\S]*?目录不是门禁：账户支持项、映射源和映射目标都不要求名字存在于平台模型目录/,
     formalPattern: /## 来源模型映射与目录拦截[\s\S]*?Channel 的 `models` 字段（逗号 \/ 分号 \/ 换行分隔）[\s\S]*?映射为账户 `supportedModels`，去空白、去重、保序[\s\S]*?账户支持模型必须已存在于平台模型目录（含价格）[\s\S]*?请先在模型目录创建这些模型并配置价格后再导入/
   }
 ]
@@ -223,16 +223,16 @@ assertMatch(accountImportProtocolMarkdown, /"providerProtocolProfileId": "profil
 assertMatch(accountImportProtocolMarkdown, /profile_deepseek_anthropic_v1/, '协议 Markdown 应说明 DeepSeek Claude Code profile')
 assertMatch(accountImportProtocolMarkdown, /`modelMappings` 只做协议等价的账号模型别名/, '协议 Markdown 应说明 modelMappings 只做协议等价的账号模型别名')
 assertMatch(accountImportProtocolMarkdown, /跨协议方向（含原 Responses → Chat Completions bridge）已退役，一律被拒绝/, '协议 Markdown 应说明跨协议方向已退役并被拒绝')
-assertMatch(accountImportProtocolMarkdown, /Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一）/, '协议 Markdown 应说明 7 个协议等价 pair 清单（不含 Responses 到 Chat bridge）')
-assertMatch(accountImportProtocolMarkdown, /右侧 `upstreamEndpointFamily: "responses"` 只允许 `sourceEndpointFamily: "responses"` 的原生 Responses 别名/, '协议 Markdown 应说明 Responses 目标只允许原生 Responses 同族别名（bridge 退役）')
-assertMatch(accountImportProtocolMarkdown, /`sourceModel` 是客户端请求模型，可跨供应商选择但必须支持所选协议；`upstreamModel` 是该账户实际转发模型，必须来自当前账户供应商模型目录/, '协议 Markdown 应说明 source 可跨供应商但须支持所选协议、上游限当前账户目录')
+assertMatch(accountImportProtocolMarkdown, /Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts，images → images，embeddings → embeddings，rerank → rerank/, '协议 Markdown 应说明 10 个协议等价 pair 清单（不含 Responses 到 Chat bridge）')
+assertMatch(accountImportProtocolMarkdown, /右侧 `targetEndpointFamily: "responses"` 只允许 `sourceEndpointFamily: "responses"` 的原生 Responses 别名/, '协议 Markdown 应说明 Responses 目标只允许原生 Responses 同族别名（bridge 退役）')
+assertMatch(accountImportProtocolMarkdown, /`sourceModel` 是客户端请求名，可输入目录外名字，末尾单星表示前缀通配；`targetSupportedModel` 必须引用本账户 `supportedModels` 的名字/, '协议 Markdown 应说明 source 可自由输入、目标必须是账户支持项')
 assertMatch(accountImportProtocolMarkdown, /DeepSeek Claude Code 与 GLM Coding Anthropic 使用 Anthropic v1 Messages 原生协议，`credentials\.supported_endpoint_modes` 填 `messages_json`、`messages_sse`，不要填 `message_token_counting`/, '协议 Markdown 应说明第三方 Anthropic 档案不支持 count_tokens')
 assertMatch(accountImportProtocolMarkdown, /`credentials\.supported_endpoint_modes` 用于声明上游接口能力/, '协议 Markdown 应使用上游接口能力说明 supported_endpoint_modes')
 assertFalse(/接口能力限制/.test(accountImportProtocolMarkdown), '协议 Markdown 不应继续使用接口能力限制旧文案')
 assertMatch(accountImportProtocolMarkdown, /不接受 `credentials\.anthropic_version` 或 `credentials\.anthropic_beta`/, '协议 Markdown 应明确 Anthropic header 不属于账号凭据')
 assertMatch(accountImportProtocolMarkdown, /`proxyRef` 和 `proxyProfileId` 不能同时填写/, '协议 Markdown 应继续说明代理字段互斥')
-assertMatch(accountImportProtocolMarkdown, /账户支持模型不在供应商模型目录中/, '协议 Markdown 应说明模型目录拦截失败提示')
-assertMatch(formalProtocolMarkdown, /账户支持模型不在供应商模型目录中/, '正式协议文档应说明模型目录拦截失败提示')
+assertMatch(accountImportProtocolMarkdown, /目录不是门禁/, '协议 Markdown 应说明目录不是门禁')
+assertMatch(formalProtocolMarkdown, /不要求目录/, '正式协议文档应说明目标 v2 不要求目录')
 assertMatch(formalProtocolMarkdown, /# AI 账户导入协议/, '正式协议文档应可读取')
 assertMatch(accountImportProtocolMarkdown, /\| `connections` \| 是 \| object\[\] \|/, '导出协议 Markdown 应把 connections 暴露为必填导入字段')
 assertMatch(accountImportProtocolMarkdown, /\| `healthCheckConnectionPresetCode` \| 是 \| string \|/, '导出协议 Markdown 应把 healthCheckConnectionPresetCode 暴露为必填导入字段')
@@ -530,10 +530,13 @@ function validateNativeImportAccountShape(account: Record<string, unknown>, labe
   assertTrue(accountHealthCheckEndpointModes.includes(healthCheckMode), `${label}：healthCheckEndpointMode ${healthCheckMode} 不在检查形态白名单内`)
   assertTrue(target.endpointModes.includes(healthCheckMode), `${label}：health_check_connection_conflict：检查形态 ${healthCheckMode} 不在该连接已启用 mode 内`)
   // 模板/样例面显式给出 supportedModels 以便静态复算成员关系；后端允许省略并按
-  // 供应商默认回填（validateImportModelCatalogFields 1475-1484），回填后同样执行
-  // healthCheckModel ∈ supportedModels 校验。
+  // registry 默认 exact 名回填，回填后同样执行 healthCheckModel ∈ 精确支持项校验。
   assertTrue(Array.isArray(account.supportedModels) && account.supportedModels.length > 0, `${label}：模板复算要求显式 supportedModels（后端允许省略并默认回填）`)
-  assertTrue((account.supportedModels as unknown[]).includes(healthCheckModel), `${label}：账户 healthCheckModel 必须属于 supportedModels`)
+  const supportedModels = (account.supportedModels as Array<Record<string, unknown>>)
+  assertTrue(
+    supportedModels.some((item) => item?.matchMode === 'exact' && item?.model === healthCheckModel),
+    `${label}：账户 healthCheckModel 必须属于 supportedModels 的 exact 项`
+  )
 }
 
 // ---- native 导入必填键同规则复算 ----
@@ -559,7 +562,7 @@ const handWrittenXaiAccount: Record<string, unknown> = {
     base_url: 'https://api.x.ai/v1',
     supported_endpoint_modes: ['chat_json', 'chat_sse', 'responses_json', 'responses_sse']
   },
-  supportedModels: ['grok-4.5'],
+  supportedModels: [{ model: 'grok-4.5', matchMode: 'exact' }],
   connections: [
     {
       connectionPresetCode: 'xai_openai_v1',

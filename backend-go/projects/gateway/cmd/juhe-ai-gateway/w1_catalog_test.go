@@ -33,9 +33,6 @@ func TestW1SortedUniqueProviderCodes(t *testing.T) {
 }
 
 func TestW1ClientCatalogScopeRank(t *testing.T) {
-	if clientCatalogScopeRank(gatewayruntimecache.ProviderModelCatalogItem{Scope: "personal"}) != 3 {
-		t.Fatal("personal rank 错误")
-	}
 	if clientCatalogScopeRank(gatewayruntimecache.ProviderModelCatalogItem{Scope: "global"}) != 2 {
 		t.Fatal("global rank 错误")
 	}
@@ -45,7 +42,7 @@ func TestW1ClientCatalogScopeRank(t *testing.T) {
 }
 
 func TestW1ClientCatalogEntryOf(t *testing.T) {
-	item := w1CatalogItem("gpt-test", "personal")
+	item := w1CatalogItem("gpt-test", "global")
 	contextWindow := int64(128000)
 	item.ContextWindowTokens = &contextWindow
 	item.CodexSupportedReasoningLevels = json.RawMessage(`["low","high"]`)
@@ -54,7 +51,7 @@ func TestW1ClientCatalogEntryOf(t *testing.T) {
 	levels := json.RawMessage(`"high"`)
 	item.CodexDefaultReasoningLevel = levels
 	entry := clientCatalogEntryOf(item)
-	if entry.Model != "gpt-test" || entry.Scope != "personal" || entry.ContextWindowTokens != 128000 {
+	if entry.Model != "gpt-test" || entry.Scope != "global" || entry.ContextWindowTokens != 128000 {
 		t.Fatalf("entry = %+v", entry)
 	}
 	if entry.CapabilityNotes != "备注" {

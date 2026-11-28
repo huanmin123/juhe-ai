@@ -87,6 +87,8 @@ func TestListAccountOptionsFiltersAndFreezesCatalog(t *testing.T) {
 	if _, err := db.Exec(`UPDATE accounts SET availability_schedule_json=NULL WHERE id='a1'`); err != nil {
 		t.Fatal(err)
 	}
+	// v27：候选候选必须经账户支持项声明，直查账户先补种 exact 锚点。
+	seedMappingSupported(t, db, "a1", "gpt-5.6-sol")
 	direct, err := source.ListAccountOptions(context.Background(), AccountOptionsQuery{SystemAccountID: "sys-1", Purpose: "run", AccountID: "a1", Limit: 1})
 	if err != nil || len(direct) != 1 || len(direct[0].ModelCheckModels) == 0 {
 		t.Fatalf("direct account option must include modelCheckModels: %+v err=%v", direct, err)
@@ -190,8 +192,9 @@ func containsAccountOption(items []AccountOption, id string) bool {
 }
 
 // TestListAccountOptionsMergesAccountSupportedModels 验证定点模型候选为
-// 目录可检模型 ∪ 账户支持模型：目录模型顺序与解析不变，目录外的账户支持
-// 模型去重后按字典序追加；协议不兼容或无支持行的账户保持原行为。
+// 已声明目录模型 ∪ exact 支持模型：目录前缀只保留经账户支持项声明的目录
+// 模型（v27 目录门槛不再是准入条件），目录外的账户支持模型去重后按字典序
+// 追加，prefix 支持项不进入候选；协议不兼容的账户保持空候选。
 func TestListAccountOptionsMergesAccountSupportedModels(t *testing.T) {
 	db, err := openPGTestDB(t)
 	if err != nil {
@@ -215,7 +218,7 @@ func TestListAccountOptionsMergesAccountSupportedModels(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('authz-1','account','source-1','sys-2','sys-1','use','active',NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	// v16 契约：支持模型行存 model_id，模型名经 models.public_model 解析。
+	// v27 契约：支持项自持 upstream_model/match_mode，候选只取 exact 行。
 	for _, pair := range [][2]string{{"a1", "gpt-5.6-sol"}, {"a1", "grok-4.6"}, {"a1", "deepseek-v4.1-flash"}, {"a1", "grok-4.5"}, {"a2", "deepseek-v4.1-flash"}, {"source-1", "grok-4.5"}} {
 		seedMappingSupported(t, db, pair[0], pair[1])
 	}
@@ -242,9 +245,20 @@ func TestListAccountOptionsMergesAccountSupportedModels(t *testing.T) {
 	if err != nil || len(catalogOnly) != 1 {
 		t.Fatalf("a3 option=%+v err=%v", catalogOnly, err)
 	}
-	wantCatalog := []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"}
+	// v27：目录门槛不再是准入条件，无支持项声明的账户候选为空（fail closed），
+	// 目录内模型同样必须经账户支持项声明。
+	wantCatalog := []string{}
 	if got := catalogOnly[0].ModelCheckModels; strings.Join(got, "|") != strings.Join(wantCatalog, "|") {
-		t.Fatalf("a3 modelCheckModels=%v, want catalog %v", got, wantCatalog)
+		t.Fatalf("a3 modelCheckModels=%v, want empty without declarations", got)
+	}
+	// prefix 支持项是通配声明，不是可探测目标，不得进入检查模型候选。
+	seedMappingPrefixSupported(t, db, "a3", "glm-5-*")
+	prefixSeeded, err := source.ListAccountOptions(context.Background(), AccountOptionsQuery{SystemAccountID: "sys-1", Purpose: "run", AccountID: "a3", Limit: 1})
+	if err != nil || len(prefixSeeded) != 1 {
+		t.Fatalf("a3 prefix option=%+v err=%v", prefixSeeded, err)
+	}
+	if got := prefixSeeded[0].ModelCheckModels; len(got) != 0 {
+		t.Fatalf("prefix supports must stay out of check-model candidates: %v", got)
 	}
 	instance, err := source.ListAccountOptions(context.Background(), AccountOptionsQuery{SystemAccountID: "sys-1", Purpose: "run", AccountID: "a4", Limit: 1})
 	if err != nil || len(instance) != 1 {
@@ -404,16 +418,16 @@ func TestListAccountOptionsSingleConnectionPoolRegressions(t *testing.T) {
 	}
 }
 
-// accountOptionsFixtureDDL 是 options 测试族的 v16 契约 fixture DDL（设计 §8
-// 去供应商化）：探针身份列 vendor_code/connection_driver_code +
-// health_check_connection_id，连接与模型表按新 schema。
+// accountOptionsFixtureDDL 是 options 测试族的 v27 契约 fixture DDL（设计 §8
+// 去供应商化 + revision 37）：探针身份列 vendor_code/connection_driver_code +
+// health_check_connection_id；支持项自持 upstream_model/match_mode，映射目标
+// 经 target_supported_model_id 复合外键指向支持项，读路径不再 JOIN models。
 func accountOptionsFixtureDDL() []string {
 	return []string{
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,vendor_code TEXT,connection_driver_code TEXT,protocol_code TEXT,protocol_version TEXT,type TEXT,status TEXT,schedulable INTEGER,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,base_url TEXT,enabled INTEGER)`,
-		`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,public_model TEXT,upstream_model TEXT,scope TEXT,system_account_id TEXT,status TEXT,catalog_visible BOOLEAN)`,
-		`CREATE TABLE account_supported_models (account_id TEXT,model_id TEXT,PRIMARY KEY (account_id, model_id))`,
-		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
+		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
+		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,
 		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,group_id TEXT,account_authorization_id TEXT,enabled INTEGER)`,
 		`CREATE TABLE groups (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,enabled INTEGER)`,
 		`CREATE TABLE resource_authorizations (id TEXT PRIMARY KEY,resource_type TEXT,resource_id TEXT,resource_owner_system_account_id TEXT,grantee_system_account_id TEXT,scope TEXT,status TEXT,expires_at TEXT)`,

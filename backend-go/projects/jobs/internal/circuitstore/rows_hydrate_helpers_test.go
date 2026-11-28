@@ -138,8 +138,13 @@ func TestBuildBasePayloadAuthorizedRow(t *testing.T) {
 		t.Fatalf("gpt + oauth 固定 codex_responses: %v", payload["clientCompatibility"])
 	}
 	permissions, ok := payload["permissions"].(map[string]any)
-	if !ok || permissions["canEdit"] != false || permissions["canReturnAuthorization"] != true {
+	if !ok || permissions["canEdit"] != false {
 		t.Fatalf("authorized 权限形状不符: %v", permissions)
+	}
+	// canReturnAuthorization 已随 revision 33 归还退役（授权发送与领取设计
+	// §3.1），权限投影不再输出该键。
+	if _, exists := permissions["canReturnAuthorization"]; exists {
+		t.Fatalf("canReturnAuthorization 键应已退役: %v", permissions)
 	}
 	if payload["accountAuthorizationId"] != "auth-1" || payload["bindingSystemAccountId"] != "sys-2" {
 		t.Fatalf("授权绑定键不符: %v", payload)
@@ -199,7 +204,7 @@ func TestRowMappingHelpers(t *testing.T) {
 	if accessTypeOf(true) != "authorized" || accessTypeOf(false) != "owner" {
 		t.Fatal("accessTypeOf 语义不符")
 	}
-	ownerPermissions := permissionsOf(false, sql.NullString{})
+	ownerPermissions := permissionsOf(false)
 	if ownerPermissions["canEdit"] != true || ownerPermissions["canViewCredentials"] != true {
 		t.Fatalf("owner 权限形状不符: %v", ownerPermissions)
 	}

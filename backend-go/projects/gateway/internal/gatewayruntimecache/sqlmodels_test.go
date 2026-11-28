@@ -452,20 +452,18 @@ func TestSQLInspectionPoliciesForGateway(t *testing.T) {
 }
 
 // TestSQLVisibleModelsDirectoryEntries 验证 models 目录可见性查询的数据面
-// （设计 §2.1/§6.1）：scope IN ('builtin','global','personal') 且
-// status='active' 行按 (public_model, scope, system_account_id) 三元组返回；
-// 非 active 行与非目录 scope 不返回。
+// （设计 §2.1/§6.1）：scope IN ('builtin','global') 且 status='active' 行按
+// (public_model, scope) 二元组返回；personal 目录已退役、models 无
+// system_account_id 列，非 active 行不返回。
 func TestSQLVisibleModelsDirectoryEntries(t *testing.T) {
 	db := newSQLTestDB(t)
-	if _, err := db.Exec(`CREATE TABLE juhe_business.models (id TEXT PRIMARY KEY, public_model TEXT NOT NULL, scope TEXT NOT NULL, system_account_id TEXT, status TEXT NOT NULL)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE juhe_business.models (id TEXT PRIMARY KEY, public_model TEXT NOT NULL, scope TEXT NOT NULL, status TEXT NOT NULL)`); err != nil {
 		t.Fatal(err)
 	}
 	seed := []string{
-		`INSERT INTO juhe_business.models (id, public_model, scope, system_account_id, status) VALUES ('m1', 'gpt-x', 'builtin', NULL, 'active')`,
-		`INSERT INTO juhe_business.models (id, public_model, scope, system_account_id, status) VALUES ('m2', 'glm-air', 'global', NULL, 'active')`,
-		`INSERT INTO juhe_business.models (id, public_model, scope, system_account_id, status) VALUES ('m3', 'my-model', 'personal', 'sys_owner', 'active')`,
-		`INSERT INTO juhe_business.models (id, public_model, scope, system_account_id, status) VALUES ('m4', 'my-model', 'personal', 'sys_peer', 'active')`,
-		`INSERT INTO juhe_business.models (id, public_model, scope, system_account_id, status) VALUES ('m5', 'my-model', 'personal', 'sys_owner', 'inactive')`,
+		`INSERT INTO juhe_business.models (id, public_model, scope, status) VALUES ('m1', 'gpt-x', 'builtin', 'active')`,
+		`INSERT INTO juhe_business.models (id, public_model, scope, status) VALUES ('m2', 'glm-air', 'global', 'active')`,
+		`INSERT INTO juhe_business.models (id, public_model, scope, status) VALUES ('m3', 'glm-air-old', 'global', 'inactive')`,
 	}
 	for _, statement := range seed {
 		if _, err := db.Exec(statement); err != nil {
@@ -480,18 +478,16 @@ func TestSQLVisibleModelsDirectoryEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListVisibleModelsDirectoryEntries: %v", err)
 	}
-	type key struct{ model, scope, owner string }
+	type key struct{ model, scope string }
 	want := map[key]bool{
-		{"gpt-x", "builtin", ""}:              true,
-		{"glm-air", "global", ""}:             true,
-		{"my-model", "personal", "sys_owner"}: true,
-		{"my-model", "personal", "sys_peer"}:  true,
+		{"gpt-x", "builtin"}:  true,
+		{"glm-air", "global"}: true,
 	}
 	if len(entries) != len(want) {
 		t.Fatalf("entries = %d 条, want %d: %+v", len(entries), len(want), entries)
 	}
 	for _, entry := range entries {
-		if !want[key{entry.PublicModel, entry.Scope, entry.SystemAccountID}] {
+		if !want[key{entry.PublicModel, entry.Scope}] {
 			t.Fatalf("意外目录行: %+v", entry)
 		}
 	}

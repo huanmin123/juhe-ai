@@ -19,7 +19,21 @@ import type {
   PlaygroundStreamEvent,
   PlaygroundVideoCreateRequest,
   PlaygroundVideoCreateResult,
-  PlaygroundVideoPollResult
+  PlaygroundVideoPollResult,
+  PlaygroundVideoGeneration,
+  PlaygroundVideoGenerationReceipt,
+  PlaygroundVideoGenerationInput,
+  PlaygroundVideoAsset,
+  PlaygroundVideoModelOption,
+  PlaygroundVideoGenerationSettings,
+  PlaygroundVideoParams,
+  PlaygroundVideoSetDetail,
+  PlaygroundVideoSetSummary,
+  PlaygroundVideoStartRequest,
+  PlaygroundStoryboard,
+  PlaygroundStoryboardModelOption,
+  PlaygroundStoryboardShot,
+  PlaygroundVideoExportPreview
 } from '@/types/domain/playground'
 import { apiUrl, http, readFetchErrorMessage, unwrap } from '../http'
 
@@ -62,13 +76,104 @@ export const playgroundApi = {
   },
   /** 手动删除任务（设计 §3.4.6，v1.5）：任务记录行与产物字节一并删除，仅终态可删；成功 204 无响应体，不 unwrap。 */
   imagesJobRemove: (jobId: string) => http.delete(`/playground/images/jobs/${encodeURIComponent(jobId)}`),
-  /** 创建异步视频任务；任务引用随暂存区记录（设计 §3.5/§3.8），jobId 由前端持有。 */
+  /** 旧视频入口暂保留兼容；视频集工作台主流程使用下方 videosStart 等 generation API。 */
   videosCreate: (payload: PlaygroundVideoCreateRequest) => unwrap<PlaygroundVideoCreateResult>(http.post('/playground/videos', payload, { timeout: 0 })),
-  /** 代理上游轮询并归一状态；网关重启后凭前端持有的 jobId 仍可轮询（传创建时记住的 Key）。 */
   videosPoll: (jobId: string, apiKeyId: string) => unwrap<PlaygroundVideoPollResult>(http.get(`/playground/videos/${encodeURIComponent(jobId)}`, { params: { apiKeyId } })),
-  /** 流式代理视频字节并转为 blob URL 供 <video> 播放；调用方负责 URL.revokeObjectURL（传创建时记住的 Key）。 */
   videosContent: async (jobId: string, apiKeyId: string): Promise<string> => {
     const blob = await playgroundBlob(`/playground/videos/${encodeURIComponent(jobId)}/content?apiKeyId=${encodeURIComponent(apiKeyId)}`)
+    return URL.createObjectURL(blob)
+  },
+  /** Seedance capability is returned by the video workbench model endpoint. */
+  videosModels: async (apiKeyId: string): Promise<PlaygroundVideoModelOption[]> => {
+    const result = await unwrap<{ models: PlaygroundVideoModelOption[] }>(
+      http.get('/playground/videos/models', { params: { apiKeyId } })
+    )
+    return result.models
+  },
+  videosSets: async (): Promise<PlaygroundVideoSetSummary[]> => {
+    const result = await unwrap<{ sets: PlaygroundVideoSetSummary[] }>(http.get('/playground/videos/sets'))
+    return result.sets
+  },
+  videosSet: (setId: string): Promise<PlaygroundVideoSetDetail> =>
+    unwrap<PlaygroundVideoSetDetail>(http.get(`/playground/videos/sets/${encodeURIComponent(setId)}`)),
+  videosCreateSet: (payload: { name: string; brief: string; script: string; apiKeyId: string; generationSettings: PlaygroundVideoGenerationSettings }): Promise<PlaygroundVideoSetDetail> =>
+    unwrap<PlaygroundVideoSetDetail>(http.post('/playground/videos/sets', payload)),
+  videosUpdateSet: (setId: string, payload: { name?: string; brief?: string; script?: string; apiKeyId?: string; generationSettings?: PlaygroundVideoGenerationSettings }): Promise<{ setId: string }> =>
+    unwrap<{ setId: string }>(http.patch(`/playground/videos/sets/${encodeURIComponent(setId)}`, payload)),
+  videosDeleteSet: (setId: string): Promise<void> =>
+    http.delete(`/playground/videos/sets/${encodeURIComponent(setId)}`).then(() => undefined),
+  videosDeleteShot: (shotId: string): Promise<void> =>
+    http.delete(`/playground/videos/shots/${encodeURIComponent(shotId)}`).then(() => undefined),
+  videosCreateShot: (setId: string, draftInput: PlaygroundVideoGenerationInput & { title?: string }): Promise<{ shotId: string; setId: string }> =>
+    unwrap<{ shotId: string; setId: string }>(http.post(`/playground/videos/sets/${encodeURIComponent(setId)}/shots`, { draftInput })),
+  videosUpdateShot: (shotId: string, draftInput: PlaygroundVideoGenerationInput): Promise<{ shotId: string; setId: string }> =>
+    unwrap<{ shotId: string; setId: string }>(http.patch(`/playground/videos/shots/${encodeURIComponent(shotId)}`, { draftInput })),
+  videosCreateVersion: (shotId: string, payload: PlaygroundVideoGenerationInput & { requestId: string; title?: string }): Promise<PlaygroundVideoGeneration> =>
+    unwrap<PlaygroundVideoGeneration>(http.post(`/playground/videos/shots/${encodeURIComponent(shotId)}/versions`, payload)),
+  videosStopGeneration: (generationId: string): Promise<PlaygroundVideoGeneration> =>
+    unwrap<PlaygroundVideoGeneration>(http.post(`/playground/videos/generations/${encodeURIComponent(generationId)}/stop`)),
+  videosAssets: async (setId: string): Promise<PlaygroundVideoAsset[]> => {
+    const result = await unwrap<{ assets: PlaygroundVideoAsset[] }>(
+      http.get(`/playground/videos/sets/${encodeURIComponent(setId)}/assets`)
+    )
+    return result.assets
+  },
+  videosUploadAsset: async (setId: string, file: File, label: string, description: string): Promise<PlaygroundVideoAsset> => {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('label', label)
+    form.append('description', description)
+    return unwrap<PlaygroundVideoAsset>(http.post(`/playground/videos/sets/${encodeURIComponent(setId)}/assets`, form))
+  },
+  videosCreateVideoAsset: (setId: string, payload: { label: string; description: string; url: string }): Promise<PlaygroundVideoAsset> =>
+    unwrap<PlaygroundVideoAsset>(http.post(`/playground/videos/sets/${encodeURIComponent(setId)}/assets/video`, payload)),
+  videosUpdateAsset: (setId: string, assetId: string, payload: { label: string; description: string }): Promise<PlaygroundVideoAsset> =>
+    unwrap<PlaygroundVideoAsset>(http.patch(`/playground/videos/sets/${encodeURIComponent(setId)}/assets/${encodeURIComponent(assetId)}`, payload)),
+  videosStoryboardModels: async (apiKeyId: string): Promise<PlaygroundStoryboardModelOption[]> =>
+    (await unwrap<{ models: PlaygroundStoryboardModelOption[] }>(http.get('/playground/videos/storyboard-models', { params: { apiKeyId } }))).models,
+  videosStoryboard: (setId: string, payload: { requestId: string }): Promise<PlaygroundStoryboard> =>
+    unwrap<PlaygroundStoryboard>(http.post(`/playground/videos/sets/${encodeURIComponent(setId)}/storyboard`, payload, { timeout: 0 })),
+  videosStoryboardStatus: (setId: string, requestId: string): Promise<PlaygroundStoryboard> =>
+    unwrap<PlaygroundStoryboard>(http.get(`/playground/videos/sets/${encodeURIComponent(setId)}/storyboard/${encodeURIComponent(requestId)}`)),
+  videosAcceptStoryboard: (setId: string, requestId: string, shots: PlaygroundStoryboardShot[]): Promise<{ shotIds: string[] }> =>
+    unwrap<{ shotIds: string[] }>(http.post(`/playground/videos/sets/${encodeURIComponent(setId)}/storyboard/${encodeURIComponent(requestId)}/accept`, { shots })),
+  videosPreferred: (shotId: string, generationId: string): Promise<{ preferredGenerationId: string }> =>
+    unwrap(http.put(`/playground/videos/shots/${encodeURIComponent(shotId)}/preferred`, { generationId })),
+  videosArchive: (generationId: string): Promise<{ archived: boolean }> =>
+    unwrap(http.post(`/playground/videos/generations/${encodeURIComponent(generationId)}/archive`, undefined, { timeout: 0 })),
+  videosExportPreview: (setId: string): Promise<PlaygroundVideoExportPreview> =>
+    unwrap(http.get(`/playground/videos/sets/${encodeURIComponent(setId)}/export-preview`)),
+  videosExport: async (setId: string): Promise<string> => URL.createObjectURL(await playgroundBlob(`/playground/videos/sets/${encodeURIComponent(setId)}/export.zip`)),
+  videosDeleteAsset: (setId: string, assetId: string): Promise<void> =>
+    http.delete(`/playground/videos/sets/${encodeURIComponent(setId)}/assets/${encodeURIComponent(assetId)}`)
+      .then(() => undefined),
+  videosStart: (payload: PlaygroundVideoStartRequest): Promise<PlaygroundVideoGenerationReceipt> =>
+    unwrap<PlaygroundVideoGenerationReceipt>(http.post('/playground/videos/start', payload, { timeout: 0 })),
+  videosGenerateShot: (shotId: string, payload: PlaygroundVideoStartRequest): Promise<PlaygroundVideoGenerationReceipt> =>
+    unwrap<PlaygroundVideoGenerationReceipt>(
+      http.post(`/playground/videos/shots/${encodeURIComponent(shotId)}/generate`, payload, { timeout: 0 })
+    ),
+  videosGeneration: (generationId: string): Promise<PlaygroundVideoGeneration> =>
+    unwrap<PlaygroundVideoGeneration>(http.get(`/playground/videos/generations/${encodeURIComponent(generationId)}`)),
+  videosDeleteVersion: (generationId: string): Promise<void> =>
+    http.delete(`/playground/videos/generations/${encodeURIComponent(generationId)}`).then(() => undefined),
+  videosUploadLastFrame: (generationId: string, file: File): Promise<PlaygroundVideoGeneration> => {
+    const form = new FormData()
+    form.append('file', file)
+    return unwrap<PlaygroundVideoGeneration>(http.post(`/playground/videos/generations/${encodeURIComponent(generationId)}/last-frame`, form))
+  },
+  videosGenerationSnapshot: (generationId: string): Promise<PlaygroundVideoGeneration> =>
+    unwrap<PlaygroundVideoGeneration>(http.get(`/playground/videos/generations/${encodeURIComponent(generationId)}/input-snapshot`)),
+  videosAbandon: (generationId: string): Promise<void> =>
+    http.post(`/playground/videos/generations/${encodeURIComponent(generationId)}/abandon`).then(() => undefined),
+  videosCancel: (generationId: string): Promise<PlaygroundVideoGeneration> =>
+    unwrap<PlaygroundVideoGeneration>(http.post(`/playground/videos/generations/${encodeURIComponent(generationId)}/cancel`)),
+  videosGenerationContent: async (generationId: string): Promise<string> => {
+    const blob = await playgroundBlob(`/playground/videos/generations/${encodeURIComponent(generationId)}/content`)
+    return URL.createObjectURL(blob)
+  },
+  videosGenerationDownload: async (generationId: string): Promise<string> => {
+    const blob = await playgroundBlob(`/playground/videos/generations/${encodeURIComponent(generationId)}/content?download=1`)
     return URL.createObjectURL(blob)
   },
   /** 同步语音合成：音频落服务端暂存（设计 §3.6/§3.8），响应 JSON 引用 {id,url,mimeType}；合成耗时可能超默认 15s，禁用 axios 超时。 */
@@ -125,7 +230,7 @@ function withJobContentUrls(job: PlaygroundImageJob): PlaygroundImageJob {
 async function playgroundBlob(path: string, init?: RequestInit): Promise<Blob> {
   const response = await fetch(apiUrl(path), { credentials: 'include', ...init })
   if (!response.ok) {
-    throw new Error(await readFetchErrorMessage(response, path))
+    throw await playgroundStreamHttpError(response, path)
   }
   return response.blob()
 }

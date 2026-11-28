@@ -14,14 +14,15 @@ import { stripSystemAccountParam } from '../params'
 
 export type AuthorizationResourceType = 'account' | 'group'
 
-// 状态词表：直接发送 → 接收方领取 → 生效；无审批、无范围快照、无待领取过期。
+// 状态词表（授权发送与领取设计 §3.1，revision 33 起 6 值）：直接发送 →
+// 接收方领取 → 生效；无审批、无范围快照、无待领取过期；`returned`（归还）
+// 已退役，接收方终止使用只有停用（paused）一条路径。
 export type AuthorizationStatus =
   | 'pending'
   | 'active'
   | 'paused'
   | 'expired'
   | 'revoked'
-  | 'returned'
   | 'declined'
 
 export interface AuthorizationInboxSummary {
@@ -44,13 +45,15 @@ export interface AuthorizationSourceSummary {
   sourceType: 'manual' | 'team'
   status: AuthorizationStatus
   runtimeStatus: string
+  // 接收方停用标记（revision 33，授权发送与领取设计 §5.3）：非空表示接收方
+  // 停用中，前端据此渲染状态标签与「启用」入口。
+  granteePausedAt?: string
   expiresAt?: string
   acceptedAt?: string
   bound: boolean
   createdAt: string
   canAccept: boolean
   canDecline: boolean
-  canReturn: boolean
 }
 
 export interface AuthorizationOfferSummary {
@@ -68,6 +71,9 @@ export interface AuthorizationOfferSummary {
   statusReason?: string
   remark?: string
   expiresAt?: string
+  // 该 grant 任一 runtime 的最早接收方停用标记（revision 33）：非空时
+  // 授权方侧展示「接收方已停用」只读提示，无对应操作。
+  granteePausedAt?: string
   createdBy: string
   createdByName?: string
   pendingCount: number
@@ -114,9 +120,26 @@ export const myAuthorizationCenterApi = {
   changeGroup: (sourceId: string, targetGroupId: string) =>
     unwrap<unknown>(http.post(`/my-authorization-sources/${sourceId}/change-group`, { targetGroupId })),
   decline: (sourceId: string) => unwrap<unknown>(http.post(`/my-authorization-sources/${sourceId}/decline`)),
-  return: (sourceId: string) => unwrap<unknown>(http.post(`/my-authorization-sources/${sourceId}/return`)),
+  // 接收方停用（runtime 级，§5.3）：仅 runtime active 可停用，写
+  // grantee_paused_at 标记并联动路由摘除/账户解绑。
+  pauseSource: (sourceId: string) =>
+    unwrap<unknown>(http.post(`/my-authorization-sources/${sourceId}/pause`)),
+  // 接收方启用（runtime 级，§5.3）：清 grantee_paused_at 并重算。请求体可选
+  // targetGroupId——分组授权直接恢复（省略请求体）；账户授权停用已解绑时
+  // 必填（前端弹目标分组选择），仍有绑定时必须省略请求体（带值会被后端
+  // state_conflict 拒绝）。
+  resumeSource: (sourceId: string, targetGroupId?: string) =>
+    unwrap<unknown>(
+      http.post(`/my-authorization-sources/${sourceId}/resume`, targetGroupId ? { targetGroupId } : undefined)
+    ),
   pause: (grantId: string) => unwrap<unknown>(http.post(`/my-authorizations/${grantId}/pause`)),
-  resume: (grantId: string) => unwrap<unknown>(http.post(`/my-authorizations/${grantId}/resume`)),
+  // 启用（resume，§5.3）：请求体可选 targetGroupId——分组授权直接启用；
+  // 账户授权停用已解绑时必填（前端弹目标分组选择），存量未解绑数据必须
+  // 省略请求体（带值会被后端 state_conflict 拒绝）。
+  resume: (grantId: string, targetGroupId?: string) =>
+    unwrap<unknown>(
+      http.post(`/my-authorizations/${grantId}/resume`, targetGroupId ? { targetGroupId } : undefined)
+    ),
   extend: (grantId: string, body: { expiresAt: string }) =>
     unwrap<unknown>(http.post(`/my-authorizations/${grantId}/extend`, body)),
   revoke: (grantId: string) => unwrap<unknown>(http.delete(`/my-authorizations/${grantId}`)),

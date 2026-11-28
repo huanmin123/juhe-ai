@@ -191,15 +191,14 @@ func TestW10AResetEffectiveAvailability(t *testing.T) {
 		{"authorized 授权已到期状态", func() *resetSummary {
 			return w10aSummary(authzBase, func(s *resetSummary) { s.AuthorizationStatus = sqlNullStr("expired") })
 		}, false},
-		{"authorized 授权已暂停", func() *resetSummary {
+		{"authorized 授权已停用", func() *resetSummary {
 			return w10aSummary(authzBase, func(s *resetSummary) { s.AuthorizationStatus = sqlNullStr("paused") })
 		}, false},
 		{"authorized 授权已撤销", func() *resetSummary {
 			return w10aSummary(authzBase, func(s *resetSummary) { s.AuthorizationStatus = sqlNullStr("revoked") })
 		}, false},
-		{"authorized 授权已归还", func() *resetSummary {
-			return w10aSummary(authzBase, func(s *resetSummary) { s.AuthorizationStatus = sqlNullStr("returned") })
-		}, false},
+		// （"authorized 授权已归还" 臂随 revision 33 归还退役删除：returned
+		// 不再写入，存量归并为 paused。）
 		{"authorized 授权到期时间已过", func() *resetSummary {
 			return w10aSummary(authzBase, func(s *resetSummary) { s.AuthorizationExpiresAt = sqlNullStr("2020-01-01T00:00:00Z") })
 		}, false},
@@ -286,7 +285,7 @@ func TestW10AAuthorizedResetUnavailableMessage(t *testing.T) {
 			row := healthy
 			row.AuthorizationStatus = sqlNullStr("paused")
 			return row
-		}, "授权已暂停，当前账户不能调用"},
+		}, "授权已停用，当前账户不能调用"},
 		{"授权撤销", func() authorizedDispatchResetRow {
 			row := healthy
 			row.AuthorizationStatus = sqlNullStr("revoked")

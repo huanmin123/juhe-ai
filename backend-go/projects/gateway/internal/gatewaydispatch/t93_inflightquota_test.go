@@ -37,11 +37,14 @@ func (f *fakeInflightQuotaPort) ReserveUpstreamRequest(_ context.Context, input 
 
 func t93Account() AccountCandidate {
 	authorizationID := "aa1"
+	// §5.3/§6.2：账户支持项持映射目标名（exact 锚点），映射源是独立别名——
+	// 纯映射账户（无支持项）属数据异常，§6.4 解析不产出命中。
 	return AccountCandidate{
 		ID:                          "acc_1",
 		VendorCode:                  "xai",
 		AccountOwnerSystemAccountID: "owner_sys",
 		AccountAuthorizationID:      &authorizationID,
+		SupportedModels:             []string{"grok-upstream-model"},
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "client-model",
 			SourceEndpointFamily:   gatewayrouting.EndpointFamilyChatCompletions,

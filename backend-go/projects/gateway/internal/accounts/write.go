@@ -26,6 +26,8 @@ var (
 		// M4b 媒体映射族（媒体设计 §9 hybrid 行）：与 schema 端点族 seed
 		// 同码（openai_v1_video_generation / openai_v1_tts）。
 		"video_generation": true, "tts": true,
+		// 五域独立域同族改名族（自定义模型与模型映射设计 §6.2，2026-11-26）。
+		"images": true, "embeddings": true, "rerank": true,
 	}
 	accountUpstreamEndpointFamilies = map[string]bool{
 		"chat_completions": true, "responses": true, "messages": true,
@@ -34,26 +36,34 @@ var (
 		// stream_generate_content 无上游形态不进上游枚举——与 chat 族仅作
 		// source 的既有先例一致。
 		"video_generation": true, "tts": true,
+		// 五域独立域同族改名族（设计 §6.2）。
+		"images": true, "embeddings": true, "rerank": true,
 	}
 )
 
-// normalizeModelMappingBody mirrors accountModelMappingSchema.parse: the four
-// trimmed string fields are required and the endpoint families are strict
-// enums. The message matches the route-family 400 copy.
+// normalizeModelMappingBody mirrors the accountModelMappingSchema element
+// contract（自定义模型与模型映射设计 §11.5 管理统一形状）：sourceModel 必填、
+// sourceMatchMode 缺省 exact、sourceEndpointFamily / targetSupportedModel /
+// targetEndpointFamily 必填且 family 为严格枚举；targetConnectionPresetCode 已
+// 退役（目标连接由账户唯一启用连接解析，§8），旧 upstreamModel 键不再接受。
+// strict(): unknown keys fail the parse.
 func normalizeModelMappingBody(object map[string]any) (ModelMapping, bool) {
 	mapping := ModelMapping{
-		SourceModel:                strings.TrimSpace(textString(object["sourceModel"])),
-		SourceEndpointFamily:       strings.TrimSpace(textString(object["sourceEndpointFamily"])),
-		UpstreamModel:              strings.TrimSpace(textString(object["upstreamModel"])),
-		UpstreamEndpointFamily:     strings.TrimSpace(textString(object["upstreamEndpointFamily"])),
-		TargetConnectionPresetCode: strings.TrimSpace(textString(object["targetConnectionPresetCode"])),
+		SourceModel:          strings.TrimSpace(textString(object["sourceModel"])),
+		SourceMatchMode:      strings.TrimSpace(textString(object["sourceMatchMode"])),
+		SourceEndpointFamily: strings.TrimSpace(textString(object["sourceEndpointFamily"])),
+		TargetSupportedModel: strings.TrimSpace(textString(object["targetSupportedModel"])),
+		TargetEndpointFamily: strings.TrimSpace(textString(object["targetEndpointFamily"])),
 	}
-	if mapping.SourceModel == "" || mapping.UpstreamModel == "" ||
-		mapping.SourceEndpointFamily == "" || mapping.UpstreamEndpointFamily == "" {
+	if mapping.SourceMatchMode == "" {
+		mapping.SourceMatchMode = accountscore.SupportMatchModeExact
+	}
+	if mapping.SourceModel == "" || mapping.TargetSupportedModel == "" ||
+		mapping.SourceEndpointFamily == "" || mapping.TargetEndpointFamily == "" {
 		return ModelMapping{}, false
 	}
 	if !accountSourceEndpointFamilies[mapping.SourceEndpointFamily] ||
-		!accountUpstreamEndpointFamilies[mapping.UpstreamEndpointFamily] {
+		!accountUpstreamEndpointFamilies[mapping.TargetEndpointFamily] {
 		return ModelMapping{}, false
 	}
 	if enabled, ok := object["enabled"].(bool); ok {
@@ -61,12 +71,10 @@ func normalizeModelMappingBody(object map[string]any) (ModelMapping, bool) {
 	} else if value, exists := object["enabled"]; exists && value != nil {
 		return ModelMapping{}, false
 	}
-	// strict(): unknown keys fail the parse.
 	for key := range object {
 		switch key {
-		case "sourceModel", "sourceEndpointFamily", "upstreamModel", "upstreamEndpointFamily", "enabled",
-			// B4 W2（设计 §5.1/§8）：连接维度自然键入参。
-			"targetConnectionPresetCode":
+		case "sourceModel", "sourceMatchMode", "sourceEndpointFamily",
+			"targetSupportedModel", "targetEndpointFamily", "enabled":
 		default:
 			return ModelMapping{}, false
 		}
@@ -325,17 +333,15 @@ func normalizedHealthCheckModel(value string, supportedModels []string) (string,
 
 // deriveConnectionHealthCheckTrio 为连接测试账户派生健康检查三件套：
 //   - preset：连接集合唯一（resolveConnectionSet 已限制单连接）；
-//   - model：首个非空支持模型（路由需要，连接测试本身不使用）；
+//   - model：检查模型缺省派生（自定义模型与模型映射设计 §11.5）：registry
+//     connector × domain 默认 exact 具体名与最终集合的交集优先，否则首个
+//     exact 项（检查模型锚点；连接测试本身不使用，仅满足资源账户检查模型
+//     非 NULL 的延迟约束触发器终态）；
 //   - mode：优先域默认检查形态；否则取连接已启用且注册表具备连通性规格的
 //     形态（按规格优先级）；再否则取连接首个形态。连接测试执行侧不会依赖
 //     该记录值，它只保证三字段完整落库与删除连接时的归属一致。
-func deriveConnectionHealthCheckTrio(domain string, connections []resolvedConnection, supportedModels []string) (preset, mode, model string) {
-	for _, candidate := range supportedModels {
-		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
-			model = trimmed
-			break
-		}
-	}
+func deriveConnectionHealthCheckTrio(vendorCode, domain string, connections []resolvedConnection, supportedModels []accountscore.SupportedModelInput) (preset, mode, model string) {
+	model = registryDefaultHealthCheckModel(vendorCode, domain, supportedModels)
 	if len(connections) == 0 {
 		return "", accountscore.DefaultHealthCheckEndpointModeForDomain(domain), model
 	}
@@ -360,16 +366,22 @@ func deriveConnectionHealthCheckTrio(domain string, connections []resolvedConnec
 	return preset, preferred, model
 }
 
-// resolveCreateHealthCheckTrio 收敛创建链健康检查三件套（§8）：
-//   - 连接测试账户：显式提交的非空字段优先；缺失/空串按最终目标连接与支持
-//     模型派生（克隆源账户可能没有三件套，如迁移前数据）。
-//   - 模型测试账户：克隆载荷缺省/空串时回填源账户三件套；源 preset 与请求
-//     均缺失按显式错误拒绝。三项最终都必须非空，nil 与空串同视为缺失。
+// resolveCreateHealthCheckTrio 收敛创建链健康检查三件套（供应商与上游协议面
+// 重构设计 §8 + 自定义模型与模型映射设计 §5.4/§11.5）：
+//   - 连接测试账户：preset/mode 显式提交的非空字段优先，缺失/空串按最终目标
+//     连接与域默认派生；检查模型显式提交优先，未提交按 registry 默认 exact
+//     具体名 ∩ 最终集合、再退首个 exact 派生。
+//   - 模型测试账户：克隆载荷缺省/空串时回填源账户 preset/mode（源缺失按显式
+//     错误拒绝）；检查模型显式提交优先，未提交（含克隆未携带源名字）按
+//     registry 默认 exact ∩ 最终集合、再退首个 exact 派生；preset/mode 缺失
+//     按显式错误拒绝。
+//   - 检查模型名字的 exact 成员校验由调用方 resolveHealthCheckSupportModelName
+//     在最终集合上执行（本函数只做派生与 preset/mode 完整性）。
 func resolveCreateHealthCheckTrio(
 	connectionTest bool,
-	domain string,
+	vendorCode, domain string,
 	connections []resolvedConnection,
-	supportedModels []string,
+	supportedModels []accountscore.SupportedModelInput,
 	submittedPreset, submittedMode, submittedModel *string,
 	cloneSourceID, sourcePreset, sourceMode, sourceModel string,
 ) (preset, mode, model string, err error) {
@@ -382,7 +394,7 @@ func resolveCreateHealthCheckTrio(
 		return fallback
 	}
 	if connectionTest {
-		derivedPreset, derivedMode, derivedModel := deriveConnectionHealthCheckTrio(domain, connections, supportedModels)
+		derivedPreset, derivedMode, derivedModel := deriveConnectionHealthCheckTrio(vendorCode, domain, connections, supportedModels)
 		return pick(submittedPreset, derivedPreset), pick(submittedMode, derivedMode), pick(submittedModel, derivedModel), nil
 	}
 	cloneSourceID = strings.TrimSpace(cloneSourceID)
@@ -398,15 +410,24 @@ func resolveCreateHealthCheckTrio(
 	}
 	preset = pick(submittedPreset, strings.TrimSpace(sourcePreset))
 	mode = pick(submittedMode, sourceMode)
-	model = pick(submittedModel, sourceModel)
+	// 检查模型（§5.4/§11.5）：显式提交优先；克隆载荷未提交时沿用源账户名字
+	// （克隆是配置复制，源名字不在克隆体最终支持项集合内由 exact 成员校验
+	// 拒绝）；其余情况按 registry 默认 exact ∩ 最终集合、再退首个 exact 派生。
+	model = strings.TrimSpace(sourceModel)
+	if submittedModel != nil && strings.TrimSpace(*submittedModel) != "" {
+		model = strings.TrimSpace(*submittedModel)
+	}
 	if model == "" {
-		return "", "", "", &ValidationError{Message: "创建载荷缺少 healthCheckModel：健康检查三件套（healthCheckConnectionPresetCode、healthCheckEndpointMode、healthCheckModel）必须显式提交"}
+		model = registryDefaultHealthCheckModel(vendorCode, domain, supportedModels)
 	}
 	if mode == "" {
 		return "", "", "", &ValidationError{Message: "创建载荷缺少 healthCheckEndpointMode：健康检查三件套（healthCheckConnectionPresetCode、healthCheckEndpointMode、healthCheckModel）必须显式提交"}
 	}
 	if preset == "" {
 		return "", "", "", &ValidationError{Message: "创建载荷缺少 healthCheckConnectionPresetCode：健康检查三件套（healthCheckConnectionPresetCode、healthCheckEndpointMode、healthCheckModel）必须显式提交"}
+	}
+	if model == "" {
+		return "", "", "", &ValidationError{Message: "账户支持模型必须至少包含一个精确（exact）模型作为检查模型锚点，无法派生检查模型"}
 	}
 	return preset, mode, model, nil
 }
@@ -818,19 +839,14 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		lastErrorMessage = sql.NullString{String: "账户已保存，等待后台健康检查", Valid: true}
 	}
 
-	// Supported models + health check model.
-	supportedModels := input.SupportedModels
-	if supportedModels == nil {
-		supportedModels = []string{}
-	}
-	if err := assertSupportedModelsRequired(supportedModels); err != nil {
+	// Supported models + health check model（自定义模型与模型映射设计 §5/§11.2）：
+	// 支持项是账户自声明的上游原名集合（目录不是门禁，§3）；管理 API 与导入都走
+	// 对象载荷（{model, matchMode}）。创建必须显式提交至少一项且至少一个 exact
+	// 锚点（纯通配集合拒绝），校验收敛在 buildSupportModelSet。
+	supportedModels, err := buildSupportModelSet(input.SupportedModelItems)
+	if err != nil {
 		return nil, err
 	}
-	// 目录断言（旧 provider 模型目录池）已切 models 表（model_catalog_
-	// validation.go，#B1 剩余①目录段）：映射断言（协议矩阵门 + target 模型
-	// models 身份解析）在分组切换之后骑最终 owner 执行；支持模型断言在分组
-	// 切换后与映射同源执行。模式声明联动由连接行词表（§2.2）、映射 §5.3 与
-	// 健康检查三字段写侧校验承载。
 
 	// Owner context (the group block below switches the owner for admins
 	// binding an explicit group).
@@ -873,18 +889,14 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		return nil, &ValidationError{Message: "账户分组无效"}
 	}
 
-	// Supported-model catalog assertion（设计 §4，models 表身份门）：每个支持
-	// 模型必须解析到 owner 可见且 active 的 models 行；personal 目录按最终
-	// owner scope 读取（分组切换之后的 systemAccountID），与映射断言同源。
-	if err := s.assertAccountSupportedModelsInProviderCatalog(ctx, tx, supportedModels, providerCode, systemAccountID); err != nil {
-		return nil, err
-	}
-	// Model mapping catalog assertion（设计 §5.1/§5.2，models 表身份门）：
-	// 协议矩阵门 + target 模型 models 身份解析；上游端点能力取归一化后凭据的
-	// supported_endpoint_modes（五域声明面退役：按域跳过声明能力格门）。
-	if err := s.assertAccountModelMappingsInProviderCatalog(ctx, tx, providerCode, systemAccountID, profilePredicate, input.ModelMappings, credentialEndpointModes(credentials), domain); err != nil {
-		return nil, err
-	}
+	// 目录不是门禁（自定义模型与模型映射设计 §3，2026-11-26）：支持项/映射/
+	// 检查模型不再要求 models 目录存在、active 或有价；旧目录断言
+	// （assertAccountSupportedModelsInProviderCatalog /
+	// assertAccountModelMappingsInProviderCatalog）已随 P2b2 拆除，
+	// accountstransfer 的批量/导入链经 ValidateSupportModelSet /
+	// ValidateModelMappings 端口复用同一套事务内校验。映射写面校验（10 pair
+	// 矩阵 + 目标支持项解析 + 能力域/连接门）在支持项同步之后、映射同步之前
+	// 的事务内执行。
 
 	// Dispatch fields.
 	concurrencyLimit := defaultAccountConcurrencyLimit
@@ -1032,15 +1044,15 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// accountVendorIdentity 注释；创建链（直连创建、克隆、批量、导入均汇入
 	// 本函数）统一落 vendor_code / connection_driver_code 两列。
 
-	// 健康检查三件套（供应商与上游协议面重构设计 §8）：模型测试账户必须由
-	// 载荷显式提交三字段（缺失/空串按 400 拒绝，错误文案列明缺失字段）；克隆
-	// 载荷缺省时空串同样回填源账户三字段，源 preset 与请求均缺失按显式错误
-	// 拒绝。连接测试账户（图像/音频/视频与只声明输入型形态的 chat 账户）不再
-	// 要求「检查模型 + 检查形态」：显式非空字段优先，缺失/空串由首个支持模型、
-	// 最终目标连接已启用且注册表具备连通性规格的形态、唯一连接 preset 派生后
-	// 落库（克隆源账户没有三件套时同样适用），列本身 nullable、无 schema 变更。
+	// 健康检查三件套（供应商与上游协议面重构设计 §8 + 自定义模型与模型映射
+	// 设计 §5.4/§11.5）：preset/mode 按测试方式显式提交或派生；检查模型按 §5.4
+	// 在最终支持项中解析——显式提交必须是最终集合中 match_mode=exact 的项（禁止
+	// 通配与悬空），未提交按 registry connector × domain 默认 exact 具体名 ∩
+	// 最终集合、再退首个 exact 派生。连接测试账户（图像/音频/视频与只声明输入
+	// 型形态的 chat 账户）的检查模型/形态只是记录值，同样落 exact 锚点以满足
+	// 资源账户检查模型非 NULL 的延迟约束触发器终态。
 	healthCheckPresetValue, healthCheckModeValue, healthCheckModelValue, err := resolveCreateHealthCheckTrio(
-		connectionHealthCheck, domain, resolvedConnections, supportedModels,
+		connectionHealthCheck, input.ProviderCode, domain, resolvedConnections, supportedModels,
 		input.HealthCheckConnectionPresetCode, input.HealthCheckEndpointMode, input.HealthCheckModel,
 		cloneSourceID, cloneHealthPreset, cloneHealthMode, cloneHealthModel)
 	if err != nil {
@@ -1052,7 +1064,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	if !accountHealthCheckEndpointModes[*input.HealthCheckEndpointMode] {
 		return nil, &ValidationError{Message: "账户参数无效"}
 	}
-	healthCheckModel, err := normalizedHealthCheckModel(*input.HealthCheckModel, supportedModels)
+	healthCheckModel, err := resolveHealthCheckSupportModelName(*input.HealthCheckModel, supportedModels)
 	if err != nil {
 		return nil, err
 	}
@@ -1115,25 +1127,39 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		}
 	}
 	// 连接行写入（§2.1 写入序第二、三步）：account_connections（确定性行 ID）
-	// + account_endpoint_modes——先于支持模型与入口映射，映射解析（§5.1 preset
-	// → enabled 连接）在本事务内即可命中刚写入的连接行（#B1 断点修复）。
+	// + account_endpoint_modes——先于支持项与入口映射，映射目标连接（账户唯一
+	// 启用连接）与文本族 mode 门在本事务内即可命中刚写入的连接行。
 	if err := insertAccountConnections(ctx, tx, s, id, resolvedConnections, nowISO); err != nil {
 		return nil, err
 	}
-	if err := s.replaceAccountSupportedModels(ctx, tx, id, providerCode, supportedModels, nowISO); err != nil {
-		return nil, err
-	}
-	if err := s.replaceAccountModelMappings(ctx, tx, id, providerCode, input.ModelMappings, nowISO); err != nil {
+	// 支持项同步（自定义模型与模型映射设计 §5.4 事务序第二步）：按名字
+	// upsert 最终集合；创建场景没有遗留收缩。
+	if _, _, err := s.syncAccountSupportedItems(ctx, tx, id, supportedModels, nowISO); err != nil {
 		return nil, err
 	}
 	if _, err := s.replaceAccountTags(ctx, tx, id, systemAccountID, tagNames, nowISO); err != nil {
 		return nil, err
 	}
-	// health-check 三字段收尾（§2.1 写入序末步）：同一事务内解析 health_check_
-	// connection_id（preset → enabled 连接行）并以一条 UPDATE 补齐三字段，提交
-	// 前读回校验非 NULL（§9 事务级校验硬规则）。初始 INSERT 三列保持 NULL。
-	if err := s.finalizeAccountHealthCheckTrio(ctx, tx, id, vendorCode.String, systemAccountID,
-		healthCheckConnectionPresetCode, healthCheckEndpointMode, healthCheckModel, supportedModels, connectionHealthCheck, domain); err != nil {
+	// 检查模型回填（§5.4 事务序第三步）：同一事务内解析 health_check_
+	// connection_id（preset → enabled 连接行）与 health_check_supported_model_id
+	// （exact 支持项名字 → 复合外键 ID）并以一条 UPDATE 补齐三字段，提交前读回
+	// 校验非 NULL（§9 事务级校验硬规则）。初始 INSERT 三列保持 NULL。
+	if err := s.finalizeAccountHealthCheckTrio(ctx, tx, id,
+		healthCheckConnectionPresetCode, healthCheckEndpointMode, healthCheckModel,
+		connectionHealthCheck, domain); err != nil {
+		return nil, err
+	}
+	// 映射同步（§5.4 事务序第四步）：目标按本事务最终支持项解析
+	// target_supported_model_id；文本族 mode 门读刚写入的连接行。
+	_, connectionModes, err := s.resolveAccountEntryConnectionID(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	resolvedMappings, err := validateAndResolveModelMappings(input.ModelMappings, supportedModels, domain, connectionModes)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.syncAccountEntryMappings(ctx, tx, id, resolvedMappings, nowISO); err != nil {
 		return nil, err
 	}
 	// Dispatch revision family advance (repositories.ts:2412-2417): the fresh
@@ -1406,117 +1432,49 @@ func (s *Store) resolveEnabledProxyProfile(ctx context.Context, q queryer, proxy
 	return enabled, nil
 }
 
-// replaceAccountSupportedModels 落账户支持模型（供应商与上游协议面重构设计
-// §4 目标形态，B4 W2）：模型名按 models.upstream_model 身份键 + owner 可见性
-// 解析 models.id 后写 (account_id, model_id)——该复合键是
-// account_entry_mappings.target_model_id 外键的引用目标（§9），解析失败按
-// ValidationError（400 族）显式拒绝。owner 取账户行 system_account_id（调用
-// 方签名不携带；授权实例场景由上游面保证直连资源账户写入）。
-//
-// BUG-0335 写序修复：account_entry_mappings 的复合外键
-// (account_id, target_model_id) → account_supported_models(account_id, model_id)
-// （设计 §5.1，无级联动作）把入口映射 target 锁进同一账户的支持模型集合。
-// 先删支持模型集合会让仍指向被替换模型行的入口映射悬空，DELETE 被 23503
-// 拦截（生产编辑账户保存 500）。设计 §8 的既定原则是依赖映射在同事务内一并
-// 解决（不是拒绝），因此本函数先把 next 模型名全部解析成 models.id（解析只读
-// models 表，先解析后删不影响事务原子性，错误语义不变），随后按 next 目标
-// 集合做对称的选择性删除：入口映射只删 target_model_id 不在 next 集合内的行，
-// 支持模型只删 model_id 不在 next 集合内的行（复合主键 (account_id, model_id)
-// 下对幸存行幂等，重插由下方 insertIgnore 跳过）——幸存行全程不被删除，指向
-// 它的映射保留有效，外键在事务内每一步都满足。不能全删支持模型集合：即使
-// 先清了悬空映射，全删仍会连带删除仍被保留映射引用的幸存行，即刻违反外键。
-// 只改支持模型、未带 modelMappings 的 PATCH（输入缺席或与现值相等）不触发
-// replaceAccountModelMappings，幸存映射因此不丢；next 集合为空时两个删除均
-// 退化为删除该账户全部行。
-func (s *Store) replaceAccountSupportedModels(ctx context.Context, q queryer, accountID, providerCode string, models []string, nowISO string) error {
-	vendorNull, _, err := accountVendorIdentity(providerCode)
+// replaceAccountSupportedModels 是 accountstransfer 移植端口的支持项整替换
+// 入口（自定义模型与模型映射设计 §5/§11.5，v27 目标形态）：批量与导入共同
+// 汇入，载荷是 {model, matchMode} 支持项；providerCode 已随目录门退役不再
+// 参与解析（占位保持端口形状）。
+// 目标形态语义：支持项只保存 upstream_model + match_mode；不在最终集合的现有
+// 项先级联删除引用它们的映射再删除（幂等替换语义；管理 API 的收缩披露在
+// Patch 主流程承载）。
+func (s *Store) replaceAccountSupportedModels(ctx context.Context, q queryer, accountID, providerCode string, raw []accountscore.SupportedModelInput, nowISO string) error {
+	_ = providerCode
+	items, err := buildSupportModelSet(raw)
 	if err != nil {
 		return err
 	}
-	vendor := vendorNull.String
-	var owner string
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT system_account_id FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&owner); err != nil {
+	if _, _, err := s.syncAccountSupportedItems(ctx, q, accountID, items, nowISO); err != nil {
 		return err
-	}
-	nextIDs := make([]string, 0, len(models))
-	for _, model := range models {
-		modelID, err := s.resolveEntryModelID(ctx, q, vendor, owner, model)
-		if err != nil {
-			return err
-		}
-		nextIDs = append(nextIDs, modelID)
-	}
-	if len(nextIDs) > 0 {
-		args := append([]any{accountID}, accountscore.AnySlice(nextIDs)...)
-		if _, err := q.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_entry_mappings")+`
-			WHERE account_id = ? AND target_model_id NOT IN (`+accountscore.Placeholders(len(nextIDs))+`)`), args...); err != nil {
-			return err
-		}
-		if _, err := q.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_supported_models")+`
-			WHERE account_id = ? AND model_id NOT IN (`+accountscore.Placeholders(len(nextIDs))+`)`), args...); err != nil {
-			return err
-		}
-	} else {
-		if _, err := q.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_entry_mappings")+` WHERE account_id = ?`), accountID); err != nil {
-			return err
-		}
-		if _, err := q.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_supported_models")+` WHERE account_id = ?`), accountID); err != nil {
-			return err
-		}
-	}
-	for _, modelID := range nextIDs {
-		if _, err := q.ExecContext(ctx, s.bind(s.insertIgnore(`INSERT INTO `+s.table("account_supported_models")+`
-			(account_id, model_id, created_at) VALUES (?, ?, ?)`,
-			` ON CONFLICT (account_id, model_id) DO NOTHING`)), accountID, modelID, nowISO); err != nil {
-			return err
-		}
 	}
 	return nil
 }
 
-// replaceAccountModelMappings 落账户入口映射（供应商与上游协议面重构设计
-// §5.1/§8 目标形态，B4 W2）：整集合替换写 account_entry_mappings，每条映射经
-// resolveEntryMappingTargets 双解析（connection preset → enabled
-// account_connections.id；target 模型名 → models.id）+ §5.3 family 联动校验；
-// 任一步失败按 ValidationError（mapping_target_unsupported 语义，400 族）拒绝，
-// 不静默跳过。旧 account_model_mappings 写循环已删除（该表随 A 路线撤除，
-// fresh DDL 不再建表）；providerCode 仅用于推导模型身份键的 vendor（§2.1）。
+// replaceAccountModelMappings 是 accountstransfer 移植端口的映射整替换入口
+// （自定义模型与模型映射设计 §6，v27 目标形态）：映射经
+// validateAndResolveModelMappings 校验（10 pair 矩阵 + 目标支持项名字解析 +
+// 能力域/连接门）后由 syncAccountEntryMappings 整集合替换写
+// account_entry_mappings。providerCode 已随目录门退役（占位保持端口形状）。
 func (s *Store) replaceAccountModelMappings(ctx context.Context, q queryer, accountID, providerCode string, mappings []ModelMapping, nowISO string) error {
-	vendorNull, _, err := accountVendorIdentity(providerCode)
+	_ = providerCode
+	var capabilityDomain string
+	if err := q.QueryRowContext(ctx, s.bind(`SELECT capability_domain FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&capabilityDomain); err != nil {
+		return err
+	}
+	items, err := s.currentAccountSupportedItems(ctx, q, accountID)
 	if err != nil {
 		return err
 	}
-	vendor := vendorNull.String
-	// owner + capability_domain 同行读取（五域退役设计 §3：§5.3 声明联动校验
-	// 仅 chat 域执行，五域连接行无 modes 可交集）。
-	var owner, capabilityDomain string
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT system_account_id, capability_domain FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&owner, &capabilityDomain); err != nil {
+	_, connectionModes, err := s.resolveAccountEntryConnectionID(ctx, q, accountID)
+	if err != nil {
 		return err
 	}
-	if _, err := q.ExecContext(ctx, s.bind(`DELETE FROM `+s.table("account_entry_mappings")+` WHERE account_id = ?`), accountID); err != nil {
+	resolved, err := validateAndResolveModelMappings(mappings, items, capabilityDomain, connectionModes)
+	if err != nil {
 		return err
 	}
-	for _, mapping := range mappings {
-		connectionID, modelID, err := s.resolveEntryMappingTargets(ctx, q, accountID, vendor, owner, capabilityDomain, mapping)
-		if err != nil {
-			return err
-		}
-		enabled := 1
-		if mapping.Enabled != nil && !*mapping.Enabled {
-			enabled = 0
-		}
-		if _, err := q.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("account_entry_mappings")+`
-			(id, account_id, source_model, source_endpoint_family, target_connection_id,
-			 target_model_id, target_endpoint_family, enabled, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT (account_id, source_model, source_endpoint_family) DO NOTHING`),
-			entryMappingRowID(accountID, mapping.SourceModel, mapping.SourceEndpointFamily),
-			accountID, mapping.SourceModel, mapping.SourceEndpointFamily, connectionID,
-			modelID, mapping.UpstreamEndpointFamily, enabled, nowISO, nowISO); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.syncAccountEntryMappings(ctx, q, accountID, resolved, nowISO)
 }
 
 // replaceAccountTags mirrors replaceAccountTags: existing tags are reused by

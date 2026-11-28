@@ -1,0 +1,859 @@
+{
+  "models": [
+    {
+      "cacheReadInputTokenCost": 1.8487394957983195e-07,
+      "catalogOrder": 0,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1000000,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 7.619047619047619e-07,
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "file"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "chat",
+      "model": "glm-5.4",
+      "outputCostPerToken": 2.666666666666667e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-11-23",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-11-23",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "临时派生价（2026-11-23）：官方 open.bigmodel.cn/pricing 当日浏览器渲染全文无 glm-5.4，官方更新日志最新条目为 2026-08-26；模型当日仅随 Coding Plan 上线（运营公告经 IT之家/腾讯新闻报道：新增视觉输入、约 7000 亿参数、1M 上下文）。用户提供的 Coding Plan 抵扣系数表（GLM-5.4 输入/缓存/输出 4.6/1.1/16，GLM-5.3 6.9/1.7/24）仅反映额度权重、非按量单价；按其相对系数以 GLM-5.3 官方价 8/28/2 元/百万 tokens 为基准折算：输入 8×4.6/6.9=5.3333 元、缓存 2×1.1/1.7=1.2941 元、输出 28×16/24=18.6667 元/百万 tokens，再 ÷7.0 落 USD。官方按量价公布后回正。输出上限与 effort 档位待官方模型页复核。 2026-11-28 官方模型页（docs.bigmodel.cn/cn/guide/models/glm-5.4）已上线：输入模态视频/图像/文本/文件、输出文本、上下文 1M、最大输出 128K（本行据此补齐模态与输出上限）；页面明示“模型 API 将在完成安全评估后开放”，按量价仍未公布，临时派生价继续有效。",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true,
+      "maxOutputTokens": 128000
+    },
+    {
+      "cacheReadInputTokenCost": 2.857142857142857e-07,
+      "catalogOrder": 0,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1000000,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 1.1428571428571428e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5.3",
+      "outputCostPerToken": 4e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-08-18",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 8/28 元、缓存命中 2 元/百万 tokens（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） 旗舰模型行），按约定汇率 7.0 换算（÷7.0）；缓存存储限时免费留档；此前落 z.ai 国际站 $1.4/$4.4 明文，因账户实际连接 open.bigmodel.cn 国内站，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 3.2857142857142855e-08,
+      "catalogOrder": 5,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1000000,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 1.142857142857143e-07,
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "file"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5.3-flash",
+      "outputCostPerToken": 4e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-08-26",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 0.8/2.8 元、缓存命中 0.23 元/百万 tokens（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对）；限时五折 0.4/1.4/0.115 元留档），按约定汇率 7.0 换算（标准价÷7.0，折扣留档）；此前落 z.ai 国际站 $0.105/$0.35 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 7.5e-08,
+      "catalogOrder": 6,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1000000,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 3.7e-07,
+      "inputModalities": [
+        "text",
+        "image",
+        "video",
+        "file"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5.3-flashx",
+      "outputCostPerToken": 1.25e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-09-18",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.857142857142857e-07,
+      "catalogOrder": 10,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1000000,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 1.1428571428571428e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5.2",
+      "outputCostPerToken": 4e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-06-16",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 8/28 元、缓存命中 2 元/百万 tokens（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对）），按约定汇率 7.0 换算（÷7.0）；此前落 z.ai 国际站 $1.4/$4.4 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedReasoningEfforts": [
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.8571428571428572e-07,
+      "catalogOrder": 20,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 8.571428571428571e-07,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5.1",
+      "outputCostPerToken": 3.4285714285714285e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-04-07",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 首段 [0,32K) 6/24 元、缓存命中 1.3 元（[32K+) 8/28/2 元）（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） FAQ 明细），按约定汇率 7.0 换算（首段÷7.0，分档留档）；此前落 z.ai 国际站 $1.4/$4.4 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.0000000000000002e-07,
+      "catalogOrder": 30,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5",
+      "outputCostPerToken": 3.2000000000000003e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-02-12",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.4e-07,
+      "catalogOrder": 40,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.2e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5-turbo",
+      "outputCostPerToken": 4e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-03-16",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.1e-07,
+      "catalogOrder": 50,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 131072,
+      "mode": "chat",
+      "model": "glm-4.7",
+      "outputCostPerToken": 2.2e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-22",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1e-08,
+      "catalogOrder": 60,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 7e-08,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 131072,
+      "mode": "chat",
+      "model": "glm-4.7-flashx",
+      "outputCostPerToken": 4.0000000000000003e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-22",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 0,
+      "catalogOrder": 70,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 0,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 131072,
+      "mode": "chat",
+      "model": "glm-4.7-flash",
+      "outputCostPerToken": 0,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-22",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "免费模型：输入/输出/缓存全免（open.bigmodel.cn/pricing FAQ 明示 GLM-4.7-Flash 免费，2026-10-17 复核）",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.1e-07,
+      "catalogOrder": 80,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 131072,
+      "mode": "chat",
+      "model": "glm-4.6",
+      "outputCostPerToken": 2.2e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-09-30",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 1.1e-07,
+      "catalogOrder": 90,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 6e-07,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 98304,
+      "mode": "chat",
+      "model": "glm-4.5",
+      "outputCostPerToken": 2.2e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-07-28",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 4.5000000000000003e-07,
+      "catalogOrder": 100,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.2e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 98304,
+      "mode": "chat",
+      "model": "glm-4.5-x",
+      "outputCostPerToken": 8.900000000000001e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-07-28",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 3e-08,
+      "catalogOrder": 110,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.0000000000000002e-07,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 98304,
+      "mode": "chat",
+      "model": "glm-4.5-air",
+      "outputCostPerToken": 1.1e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-07-28",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 2.2e-07,
+      "catalogOrder": 120,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.1e-06,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 98304,
+      "mode": "chat",
+      "model": "glm-4.5-airx",
+      "outputCostPerToken": 4.5e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-07-28",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "官方当前价目页未列该模型，保留历史取证存档价（z.ai 国际站明文口径）；2026-10-17 复核",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheReadInputTokenCost": 0,
+      "catalogOrder": 130,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 0,
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 98304,
+      "mode": "chat",
+      "model": "glm-4.5-flash",
+      "outputCostPerToken": 0,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-07-28",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "",
+      "sourcePricingCurrency": "",
+      "sourcePricingNote": "免费模型：输入/输出/缓存全免（官方 FAQ 历史明示，2026-10-17 复核当前价目页未单独列出）",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 0.0001142857142857143,
+        "baseTier": "",
+        "tierMultipliers": {}
+      },
+      "mode": "audio",
+      "model": "cogtts",
+      "outputModalities": [
+        "audio"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 2 元/万字符（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） GLM-TTS 行，与 cogtts 同族现行价），按约定汇率 7.0 换算 28.57/百万字符（2×100÷7.0）；此前落值按 2×10÷7.0 换算少 10 倍（$2.857/百万字符），本批回正；统一媒体计费 P3 自定价折算：字符价 × 4 字符/秒。",
+      "supportedAPIProtocols": [
+        "audio_speech"
+      ],
+      "supportsPromptCaching": false,
+      "ttsInputCostPerChar": 2.8571428571428574e-05
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 200000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 7.143000000000001e-07,
+      "inputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 128000,
+      "mode": "chat",
+      "model": "glm-5v-turbo",
+      "outputCostPerToken": 3.143e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-04-02",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 输入5/输出22 元/百万 tokens（0-32K 档；≥32K 7/26 元/百万 tokens，docs.bigmodel.cn 定价页），按约定汇率 7.0 换算 $0.7143/$3.143 每百万 tokens；2026-10-17 open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） FAQ 复核一致（输入 [0,32K) 5 元/[32K+) 7 元、输出 [0,32K) 22 元/[32K+) 26 元）",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 2.8571428571428575e-08,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 1.4285714285714285e-07,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 32000,
+      "mode": "chat",
+      "model": "glm-4.6v",
+      "outputCostPerToken": 4.2857142857142857e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2025-12-08",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 输入 1 元（[0,32K；[32K,128K) 2 元）/输出 3 元（[32K,128K) 6 元）/缓存读 0.2 元/百万 tokens（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） FAQ 明细），按约定汇率 7.0 换算（首段÷7.0，分档留档）；此前落 z.ai 国际站 $0.3/$0.05/$0.9 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": false
+    },
+    {
+      "cacheReadInputTokenCost": 2.142857142857143e-09,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 128000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.142857142857143e-08,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxOutputTokens": 32768,
+      "mode": "chat",
+      "model": "glm-4.6v-flashx",
+      "outputCostPerToken": 2.1428571428571428e-07,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 输入 0.15 元（[0,32K；[32K,128K) 0.3 元）/输出 1.5 元（[32K,128K) 3 元）/百万 tokens（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） FAQ 明细），按约定汇率 7.0 换算（首段÷7.0，分档留档）；缓存读国内未单列，按国际站 cacheR/输入同比例 10% 折算 0.015 元并留档；此前落 z.ai 国际站 $0.04/$0.004/$0.4 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 32000,
+      "defaultReasoningEffort": "",
+      "inputCostPerToken": 2.8571428571428575e-08,
+      "inputModalities": [
+        "text",
+        "image"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mode": "chat",
+      "model": "glm-ocr",
+      "outputCostPerToken": 2.8571428571428575e-08,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "2026-02-03",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 0.2/0.2 元/百万 tokens（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） GLM-OCR 行；Batch 不支持留档），按约定汇率 7.0 换算（÷7.0）；此前落 z.ai 国际站 $0.03 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "chat_completions"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": false
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "second",
+        "baseUsd": 0.0001142857142857143,
+        "baseTier": "",
+        "tierMultipliers": {}
+      },
+      "mode": "audio",
+      "model": "glm-tts",
+      "outputModalities": [
+        "audio"
+      ],
+      "releaseDate": "2025-12-11",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 2 元/万字符（open.bigmodel.cn/pricing（2026-10-17 web_reader 渲染核对） GLM-TTS 行，与 cogtts 同族现行价），按约定汇率 7.0 换算 28.57/百万字符（2×100÷7.0）；此前落值按 2×10÷7.0 换算少 10 倍（$2.857/百万字符），本批回正；统一媒体计费 P3 自定价折算：字符价 × 4 字符/秒。",
+      "supportedAPIProtocols": [
+        "audio_speech"
+      ],
+      "supportsPromptCaching": false,
+      "ttsInputCostPerChar": 2.8571428571428574e-05
+    },
+    {
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "defaultReasoningEffort": "",
+      "inputModalities": [
+        "text"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "mediaPricing": {
+        "version": 1,
+        "unit": "image",
+        "baseUsd": 0.014285714285714287,
+        "baseTier": "1k",
+        "tierMultipliers": {
+          "1k": 1.0,
+          "2k": 1.6,
+          "4k": 3.0
+        }
+      },
+      "mode": "image_generation",
+      "model": "glm-image",
+      "outputCostPerImage": 0.014285714285714287,
+      "outputModalities": [
+        "image"
+      ],
+      "releaseDate": "2026-01-14",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-10-17",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价 0.1 元/张（此前注记国内原句；2026-10-17 当前价目页图像行未直接复核），按约定汇率 7.0 换算 0.01429/张（0.1÷7.0）；此前落 z.ai 国际站 $0.015 明文，按国内口径回正",
+      "supportedAPIProtocols": [
+        "images"
+      ],
+      "supportsPromptCaching": false
+    }
+  ],
+  "provider": "glm"
+}

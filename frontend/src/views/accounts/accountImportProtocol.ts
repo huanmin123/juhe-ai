@@ -45,7 +45,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://api.openai.com/v1',
         supported_endpoint_modes: ['chat_json', 'chat_sse', 'responses_json', 'responses_sse']
       },
-      supportedModels: ['gpt-5.2'],
+      supportedModels: [{ model: 'gpt-5.2', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'gpt_openai_v1',
@@ -79,7 +79,7 @@ export const importTemplate = JSON.stringify({
         account_id: 'acct_xxx',
         email: 'user@example.com'
       },
-      supportedModels: ['gpt-5.2'],
+      supportedModels: [{ model: 'gpt-5.2', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'gpt_openai_v1',
@@ -109,7 +109,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://api.deepseek.com/v1',
         supported_endpoint_modes: ['chat_json', 'chat_sse', 'responses_json', 'responses_sse']
       },
-      supportedModels: ['deepseek-v4.1-flash'],
+      supportedModels: [{ model: 'deepseek-v4.1-flash', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'deepseek_openai_v1',
@@ -139,7 +139,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://api.deepseek.com/anthropic/v1',
         supported_endpoint_modes: ['messages_json', 'messages_sse']
       },
-      supportedModels: ['deepseek-v4.1-flash'],
+      supportedModels: [{ model: 'deepseek-v4.1-flash', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'deepseek_anthropic_v1',
@@ -169,7 +169,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://open.bigmodel.cn/api/paas/v4',
         supported_endpoint_modes: ['chat_json', 'chat_sse']
       },
-      supportedModels: ['glm-5.2'],
+      supportedModels: [{ model: 'glm-5.2', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'glm_general_openai_v1',
@@ -199,7 +199,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://open.bigmodel.cn/api/coding/paas/v4',
         supported_endpoint_modes: ['chat_json', 'chat_sse']
       },
-      supportedModels: ['glm-5.2'],
+      supportedModels: [{ model: 'glm-5.2', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'glm_coding_openai_v1',
@@ -229,7 +229,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://open.bigmodel.cn/api/anthropic/v1',
         supported_endpoint_modes: ['messages_json', 'messages_sse']
       },
-      supportedModels: ['glm-5.2'],
+      supportedModels: [{ model: 'glm-5.2', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'glm_coding_anthropic_v1',
@@ -259,7 +259,7 @@ export const importTemplate = JSON.stringify({
         base_url: 'https://api.anthropic.com/v1',
         supported_endpoint_modes: ['messages_json', 'messages_sse', 'message_token_counting']
       },
-      supportedModels: ['claude-sonnet-4-6'],
+      supportedModels: [{ model: 'claude-sonnet-4-6', matchMode: 'exact' }],
       connections: [
         {
           connectionPresetCode: 'anthropic_v1',
@@ -287,7 +287,7 @@ export const aiConversionPrompt = [
   '5. 每个账户必须显式提交恰好一条 connections 数组和健康检查三件套：connections 元素包含 connectionPresetCode、baseUrl、非空 endpointModes 和显式 enabled；三件套为 healthCheckConnectionPresetCode（指向该账户唯一一条 enabled 连接的 connectionPresetCode）、healthCheckModel（必须属于 supportedModels）和 healthCheckEndpointMode（必须属于该连接 endpointModes，值如 chat_sse、responses_sse、messages_sse）。多个 API Key 放在 credentials 中，不支持多连接。',
   '6. API Key 账号使用 type: api_key；GPT OAuth 使用 type: oauth；Gemini Google OAuth 使用 type: google_oauth。',
   '7. providerProtocolProfileId 是协议档案唯一入口；不要根据 base_url、供应商默认值或旧字段猜测档案。',
-  '8. modelMappings 只允许协议等价组合（同族模型名改写，以及 Gemini stream_generate_content -> generate_content 归一）；跨协议映射（含 Responses -> Chat Completions）已退役，提交会被拒绝。',
+  '8. modelMappings 只允许协议等价组合（同族模型名改写、Gemini stream_generate_content -> generate_content 归一，以及 images/embeddings/rerank 独立域同族改名）；跨协议映射（含 Responses -> Chat Completions）已退役，提交会被拒绝。',
   '9. 不要编造来源数据里不存在的 token、API Key、邮箱、账号 ID、代理密码或模型列表。',
   '10. 如果有代理，请放到 proxies 数组，并用账号的 proxyRef 引用代理 ref。',
   '11. 不确定的信息放到 notes；无法判断是否可立即调度时 status 填 pending_test 或 disabled。'
@@ -309,7 +309,7 @@ export const accountImportProtocolMarkdown = [
   '- 每个账户必须显式提交恰好一条 `connections` 数组和健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode`；native 导入不做任何缺省补齐，缺一个或 connection 多于一条就整账户失败。多个 API Key 放在 `credentials` 中，不支持多连接。',
   '- 当前默认使用 `providerCode: "gpt"`；xAI / Grok 直连填 `xai`；DeepSeek 直连填 `deepseek`；智谱 GLM 直连填 `glm`；官方 Anthropic Claude 直连填 `anthropic`；Google Gemini 直连填 `gemini`。系统会按供应商和协议档案匹配内部配置；所有账户都必须显式填写 `providerProtocolProfileId`，真实上游协议由账户模型映射的目标协议和上游接口能力表达。',
   '- `providerProtocolProfileId` 是协议档案唯一入口；不要根据 `base_url`、供应商默认值或旧字段猜测档案。',
-  '- 账号导入不填写 `clientCompatibility`。下游客户端画像由网关运行时自动识别；`modelMappings` 只允许协议等价组合（同族改名 + Gemini 同族归一），跨协议映射（含 Responses 到 Chat Completions）已退役，不再支持。',
+  '- 账号导入不填写 `clientCompatibility`。下游客户端画像由网关运行时自动识别；`modelMappings` 只允许协议等价组合（同族改名 + Gemini 同族归一 + images/embeddings/rerank 独立域同族改名），跨协议映射（含 Responses 到 Chat Completions）已退役，不再支持。',
   '- 不确定是否可立即调度时，`status` 填 `pending_test` 或 `disabled`，不要默认填 `active`。',
   '- 不要编造缺失的 token、API Key、邮箱、账号 ID、代理密码或模型列表；不确定的信息写入 `notes`。',
   '- 外部来源字段如果没有本协议对应字段，不要塞进 `credentials`，可以整理到 `notes`。',
@@ -355,12 +355,12 @@ export const accountImportProtocolMarkdown = [
   '| `priority` | 否 | number | 非负整数，调度优先级。 |',
   '| `superPriorityEnabled` | 否 | boolean | 超级优先开关。 |',
   '| `fallbackEnabled` | 否 | boolean | 降级备用开关。 |',
-  '| `supportedModels` | 否 | string[] | 支持模型列表；省略时按供应商默认支持模型回填，最终必须非空。填写 `healthCheckModel` 时建议同时显式给出本字段，便于核对成员关系。 |',
+  '| `supportedModels` | 否 | object[] | 账户支持项，每项 `{ model, matchMode }`：`model` 是上游原名，`matchMode` 为 `exact`（精确）或 `prefix`（末尾单星前缀，名字必须带 `*`）。最终必须非空且至少包含一个 `exact` 具体项；每账户最多 64 项、单项最多 200 UTF-8 bytes。 |',
   '| `connections` | 是 | object[] | 连接集合，必须恰好一条；描述该账户唯一的上游连接（见下文 connections 条目字段）。多个 API Key 放在 credentials 中，不支持多条连接。 |',
   '| `healthCheckConnectionPresetCode` | 是 | string | 健康检查三件套之一；必须等于本账户 `connections` 中一条 `enabled: true` 连接的 `connectionPresetCode`。 |',
   '| `healthCheckModel` | 是 | string | 健康检查三件套之一；账户级检查模型，最终必须属于账户 `supportedModels`（含供应商默认回填后的集合）。 |',
   '| `healthCheckEndpointMode` | 是 | string | 健康检查三件套之一；后台健康检查精确请求形态，对话域账户可填 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`、`messages_json`、`messages_sse`、`generate_content_json`、`generate_content_sse`、`interactions_json`、`interactions_sse`，且必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`。2026-11-21 五域退役起，图像/音频/视频/向量/重排账户不再声明上游接口能力：`credentials.supported_endpoint_modes` 仅用于历史文件推域（落库剥离）、连接行不写 modes，检查形态按域默认落值（image→`images_json`、audio→`audio_speech`、video→`video_create`、embedding→`embeddings_json`、rerank→`rerank_json`）。 |',
-  '| `modelMappings` | 否 | object[] | 账号模型映射列表；只允许协议等价组合（同族模型名改写，以及 Gemini 流式 GenerateContent 到 GenerateContent 归一），跨协议组合一律拒绝。`sourceModel` 可跨供应商选择但必须支持所选协议；`upstreamModel` 必须来自当前账户供应商目录与支持模型。条目包含 `sourceModel`、`sourceEndpointFamily`、`upstreamModel`、`upstreamEndpointFamily`、`enabled`。 |',
+  '| `modelMappings` | 否 | object[] | 账号模型映射列表；只允许协议等价组合（同族模型名改写、Gemini 流式 GenerateContent 到 GenerateContent 归一，以及 images/embeddings/rerank 独立域同族改名），跨协议组合一律拒绝。条目包含 `sourceModel`、`sourceMatchMode`（`exact` / `prefix`）、`sourceEndpointFamily`、`targetSupportedModel`（账户支持项名字，prefix 目标带末尾星号）、`targetEndpointFamily`、`enabled`。`sourceModel` 可输入目录外名字；`targetSupportedModel` 必须引用本账户 `supportedModels` 中的项；五域映射还要求账户能力域与目标 family 对应域一致。 |',
   '| `tags` | 否 | string[] | 账户标签名称列表；不存在的标签按当前导入权限创建或报错。 |',
   '| `accountExpiresAt` | 否 | string | ISO 时间字符串。 |',
   '| `availabilitySchedule` | 否 | object | 时间计划；不确定时省略。 |',
@@ -386,18 +386,19 @@ export const accountImportProtocolMarkdown = [
   '- `proxyPoolRef` / `proxyPoolId` 与 `proxyRef` / `proxyProfileId` 互斥：账户要么绑定单个代理，要么绑定代理池，不能同时绑定。',
   '- `concurrencyLimit` 必须是正整数；`rpmLimit` 必须是非负整数且不超过 2147483647；`priority` 必须是非负整数。',
   '- 导入创建时 `status: "active"` 会转为 `pending_test`，测试通过后才参与调度；明确不希望调度时填 `disabled`。',
-  '- `supportedModels` 只填明确支持的模型名称；不确定时省略，系统会按供应商默认支持模型回填。',
-  '- `healthCheckModel` 只在账户创建阶段按默认链补齐；账户落库后后台检查严格读取该字段，不会动态跟随供应商默认值。native 导入必须显式提交该字段并保证属于 `supportedModels`。',
-  '- 健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode` 在 native 导入中必须全部显式提交，缺一整账户失败；三键共同约束为：preset 指向本账户一条 `enabled: true` 连接，检查形态属于该连接 `endpointModes`，检查模型属于 `supportedModels`。',
+  '- `supportedModels` 是对象数组：每项 `{ model, matchMode }`；prefix 必须在名字末尾只带一个 `*`，至少保留一个 exact 项作为检查模型锚点。',
+  '- `healthCheckModel` 只在账户创建阶段按默认链补齐；账户落库后后台检查严格读取该字段，不会动态跟随供应商默认值。native 导入必须显式提交该字段并保证是 `supportedModels` 中的 exact 项。',
+  '- 健康检查三件套 `healthCheckConnectionPresetCode`、`healthCheckModel`、`healthCheckEndpointMode` 在 native 导入中必须全部显式提交，缺一整账户失败；三键共同约束为：preset 指向本账户一条 `enabled: true` 连接，检查形态属于该连接 `endpointModes`，检查模型是 `supportedModels` 中的 exact 项。',
   '- `healthCheckEndpointMode` 必须是账户已启用的请求形态；非原生来源（sub2api 等）省略时按流式优先解析：先取连接 `endpointModes` 中首个可检查 `_sse` 形态，再按声明顺序回退。',
   '- 上游账户如需原生处理 OpenAI Responses 透传，请在 `credentials.supported_endpoint_modes` 的上游接口能力中包含 `responses_json` 或 `responses_sse`。',
-  '- `modelMappings` 只做协议等价的账号模型别名：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts。跨协议方向（含原 Responses → Chat Completions bridge）已退役，一律被拒绝。',
-  '- `modelMappings` 右侧 `upstreamEndpointFamily: "responses"` 只允许 `sourceEndpointFamily: "responses"` 的原生 Responses 别名，账号真实能力必须包含 `responses_json` 或 `responses_sse`。',
+  '- `modelMappings` 只做协议等价的账号模型别名：Chat Completions → Chat Completions，Responses → Responses，Messages → Messages，GenerateContent → GenerateContent，流式 GenerateContent → GenerateContent（Gemini 同族归一），video_generation → video_generation，tts → tts，images → images，embeddings → embeddings，rerank → rerank。跨协议方向（含原 Responses → Chat Completions bridge）已退役，一律被拒绝。',
+  '- 五域映射（video_generation、tts、images、embeddings、rerank）只做同域模型名改写，不做协议转换或跨域桥接：账户 `capabilityDomain` 必须分别为 video、audio、image、embedding、rerank；它们不要求 endpoint mode 声明，但目标连接必须 enabled 且目标支持项必须存在。',
+  '- `modelMappings` 右侧 `targetEndpointFamily: "responses"` 只允许 `sourceEndpointFamily: "responses"` 的原生 Responses 别名，账号连接必须启用 `responses_json` 或 `responses_sse`。',
   '- 跨协议（如 OpenAI 到 Anthropic Messages）已无账户类型承载；需要对应协议时请直接创建该厂商的原生账户。',
   '- DeepSeek OpenAI-compatible 支持 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`；内置目录将 `deepseek-v4-flash` 与预兼容的 `deepseek-v4-pro` 用于原生 Responses，V4 Pro 的真实可用性以其上游响应为准。GLM Coding OpenAI Chat 和 Gemini OpenAI Chat 仍只填写 `chat_json`、`chat_sse`，不再承接 Responses 入站（跨协议映射已退役）。',
   '- DeepSeek Claude Code 与 GLM Coding Anthropic 使用 Anthropic v1 Messages 原生协议，`credentials.supported_endpoint_modes` 填 `messages_json`、`messages_sse`，不要填 `message_token_counting`。',
-  '- `modelMappings` 的 `sourceModel` 是客户端请求模型，可跨供应商选择但必须支持所选协议；`upstreamModel` 是该账户实际转发模型，必须来自当前账户供应商模型目录并命中账户支持模型、支持目标协议。专用供应商不能引用其他供应商目录模型。',
-  '- `supportedModels` 最终必须非空，限制的是映射右侧 `upstreamModel`，不是左侧 `sourceModel`；映射右侧只能选择账户支持模型。',
+  '- `modelMappings` 的 `sourceModel` 是客户端请求名，可输入目录外名字，末尾单星表示前缀通配；`targetSupportedModel` 必须引用本账户 `supportedModels` 的名字（prefix 目标带末尾星号），服务端在事务内解析为支持项 ID。',
+  '- `supportedModels` 最终必须非空且至少有一个 exact 具体项；映射右侧只能引用账户支持项名字，不要求目录存在或有价。',
   '- `accountExpiresAt` 使用 ISO 时间字符串，例如 `2027-12-31T00:00:00.000Z`。',
   '',
   '## credentials 字段',
@@ -581,7 +582,7 @@ export const accountImportProtocolMarkdown = [
   importTemplate,
   '```',
   '',
-  '## 来源模型映射与目录拦截',
+  '## 来源模型映射',
   '',
   '导入弹窗支持 5 种来源模式：`native`（本协议自定义 JSON）、`sub2api`、`newapi`、`oneapi` 和 `cpa`。来源模型字段按模式映射：',
   '',
@@ -590,7 +591,7 @@ export const accountImportProtocolMarkdown = [
   '- `newapi` / `oneapi`：Channel 的 `models` 字段（逗号 / 分号 / 换行分隔）映射为账户 `supportedModels`，去空白、去重、保序；`model_mapping` 字段仍不读取。',
   '- `cpa`：不映射模型，来源模型信息仍被忽略（计入忽略字段）。',
   '',
-  '目录拦截：`native`、`sub2api`、`newapi`、`oneapi` 导入时，账户支持模型必须已存在于平台模型目录（含价格），否则该账户在预览中标记失败、整次导入无法确认，失败提示为「账户支持模型不在供应商模型目录中：…。请先在模型目录创建这些模型并配置价格后再导入」。解决办法：先在「供应商」页（管理员，路由 `/providers`）或「我的模型」页（`/my-models`）的模型目录中创建这些自定义模型并配置价格，再重新导入。模型映射（`modelMappings`）的来源 / 目标模型同样按模型目录校验，失败时使用相同的引导提示。',
+  '目录不是门禁：账户支持项、映射源和映射目标都不要求名字存在于平台模型目录、`status=active` 或有价。目录只提供展示与建议；支持项与映射写入后按声明解析，价格缺失时新请求按统一 resolver 记未定价。',
   '',
   '## 常见失败原因',
   '',
@@ -603,10 +604,10 @@ export const accountImportProtocolMarkdown = [
   '- `proxyRef` 指向的代理不存在、未在 `proxies` 中声明，或普通用户尝试创建新代理。',
   '- `proxyPoolRef` / `proxyPoolId` 指向的代理池不存在或已停用：池只读引用不会自动创建，需先在目标环境建池。',
   '- 未知字段写入了错误层级，例如把外部系统字段直接放进 `credentials`。',
-  '- 账户支持模型不在供应商模型目录中：先在模型目录创建这些自定义模型并配置价格，再重新导入。',
-  '- 账号模型别名（`modelMappings`）的来源 / 目标模型不在当前供应商模型目录中：处理方式与支持模型相同，先在模型目录创建并配置价格，再重新导入。',
+  '- `supportedModels` 不是 `{ model, matchMode }` 对象数组、混合模式/星号语法非法，或最终集合为空 / 缺少 exact 锚点。',
+  '- 账号模型别名（`modelMappings`）的目标 `targetSupportedModel` 不在本账户支持项中，或与支持项同名/通配重叠、精确源改写为通配目标、左右恒等。',
   '- 账户 `connections` 必须恰好一条：导入包必须提交恰好一个连接对象（connectionPresetCode/baseUrl/endpointModes/enabled）；多个 API Key 放在 `credentials` 中，不支持多连接。',
   '- `healthCheckConnectionPresetCode` 不能为空：健康检查三件套必须显式提交；即使填写，指向的也必须是本账户一条 `enabled: true` 连接。',
-  '- `healthCheckModel` 不能为空：健康检查三件套必须显式提交；填写后仍必须属于 `supportedModels`。',
+  '- `healthCheckModel` 不能为空：健康检查三件套必须显式提交；填写后必须是 `supportedModels` 中的 exact 具体项。',
   '- `healthCheckEndpointMode` 不能为空：健康检查三件套必须显式提交；填写后必须属于 `healthCheckConnectionPresetCode` 指向连接的 `endpointModes`。'
 ].join('\n')

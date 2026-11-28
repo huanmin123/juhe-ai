@@ -20,7 +20,7 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 	body := `{
 		"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"全字段账户",
 		"type":"api_key","credentials":{"api_key":"sk-full-field-123456","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini","gpt-4.1"],"healthCheckModel":"gpt-4.1","healthCheckEndpointMode":"chat_json",
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"healthCheckModel":"gpt-4.1","healthCheckEndpointMode":"chat_json",
 		"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1",
 		"tags":["全字段","测试"],"status":"active","skipInitialHealthCheck":true,
 		"concurrencyLimit":42,"priority":9,"superPriorityEnabled":true,"fallbackEnabled":false,
@@ -54,8 +54,11 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 	if env.count(t, `SELECT COUNT(*) FROM group_accounts WHERE account_id = ? AND group_id = ?`, id, "grp-default-"+adminID) != 1 {
 		t.Fatal("显式分组绑定缺失")
 	}
-	// 检查模型与备注。
-	if got := env.queryCell(t, `SELECT health_check_model || '|' || COALESCE(notes,'') FROM accounts WHERE id = ?`, id); got != "gpt-4.1|全字段备注" {
+	// 检查模型（v27 支持项引用）与备注。
+	if got := env.queryCell(t, `SELECT COALESCE(check_model.upstream_model, '') || '|' || COALESCE(accounts.notes,'') FROM accounts
+		LEFT JOIN account_supported_models check_model
+			ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
+		WHERE accounts.id = ?`, id); got != "gpt-4.1|全字段备注" {
 		t.Fatalf("检查模型/备注不一致：%s", got)
 	}
 	// 余额查询配置落库。
@@ -75,9 +78,13 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 	}
 	// 禁用映射：B4 W2（设计 §5.1/§8）创建链尚无连接行，映射经创建后的
 	// 连接种子 + PATCH 面落库（与 TestW2PatchSupportedModelsAndMappings 同法）。
+	// v27 载荷键：sourceModel/sourceEndpointFamily/targetSupportedModel/
+	// targetEndpointFamily（旧键 upstreamModel/targetConnectionPresetCode 已
+	// 退役，解析层拒绝）；映射源不得与支持项同名/通配重叠（§6.2），源用别名；
+	// 目标连接恒为账户唯一启用连接（payload 不携带 preset）。
 	env.seedAccountConnection(t, id, "gpt_openai_v1", "gpt-4o-mini")
 	if code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"modelMappings":[{"sourceModel":"gpt-4.1","sourceEndpointFamily":"chat_completions","upstreamModel":"gpt-4o-mini","upstreamEndpointFamily":"chat_completions","targetConnectionPresetCode":"gpt_openai_v1","enabled":false}]}`); code != http.StatusOK {
+		`{"expectedConfigRevision":1,"modelMappings":[{"sourceModel":"deep-import-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"chat_completions","enabled":false}]}`); code != http.StatusOK {
 		t.Fatalf("映射 PATCH 应成功：%d %v", code, patched)
 	}
 	var enabled int
@@ -134,20 +141,21 @@ func TestW2ImportDeepValidationBranches(t *testing.T) {
 
 	t.Run("检查模型必须属于支持模型", func(t *testing.T) {
 		doc := w2NativeDoc([]map[string]any{account(map[string]any{
-			"supportedModels": []any{"gpt-4o-mini"}, "healthCheckModel": "secret-model",
+			"supportedModels":  []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
+			"healthCheckModel": "secret-model",
 		})}, nil)
 		result := w2Preview(t, env, doc, "", ImportOptions{}, adminID)
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "healthCheckModel 必须属于 supportedModels") {
+		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "healthCheckModel 必须是 supportedModels 中 match_mode=exact 的支持项") {
 			t.Fatalf("消息不一致：%s", w2Messages(w2Item(t, result, 0)))
 		}
 	})
-	t.Run("映射上游必须落在支持模型池", func(t *testing.T) {
+	t.Run("映射目标必须落在支持项集合", func(t *testing.T) {
 		doc := w2NativeDoc([]map[string]any{account(map[string]any{
-			"supportedModels": []any{"gpt-4o-mini"},
-			"modelMappings":   []any{map[string]any{"sourceModel": "gpt-4o-mini", "sourceEndpointFamily": "chat_completions", "upstreamModel": "ghost", "upstreamEndpointFamily": "responses"}},
+			"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
+			"modelMappings":   []any{map[string]any{"sourceModel": "alias-x", "sourceEndpointFamily": "chat_completions", "targetSupportedModel": "ghost", "targetEndpointFamily": "chat_completions"}},
 		})}, nil)
 		result := w2Preview(t, env, doc, "", ImportOptions{}, adminID)
-		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "上游模型") {
+		if !strings.Contains(w2Messages(w2Item(t, result, 0)), "不在本账户支持模型集合中") {
 			t.Fatalf("消息不一致：%s", w2Messages(w2Item(t, result, 0)))
 		}
 	})

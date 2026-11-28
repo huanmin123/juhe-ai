@@ -211,7 +211,7 @@ func TestAcceptanceManagementBackbone(t *testing.T) {
 			// Node 契约收紧（credentials_normalize）：api_key 账户 Base URL 必填，
 			// 空 base_url 现在渲染 400。
 			"credentials":            map[string]any{"api_key": "sk-acceptance-" + runTag, "base_url": "https://api.openai.com/v1"},
-			"supportedModels":        []string{"gpt-5.6-sol"},
+			"supportedModels":        acceptanceExactModels("gpt-5.6-sol"),
 			"skipInitialHealthCheck": true,
 			"groupId":                "grp_default_gpt_sys_admin",
 		}, wantStatus(http.StatusCreated))

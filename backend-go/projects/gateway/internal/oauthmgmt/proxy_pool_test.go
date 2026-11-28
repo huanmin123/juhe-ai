@@ -136,10 +136,12 @@ func TestPinOAuthPoolLease(t *testing.T) {
 	ctx := context.Background()
 	seedOAuthProxyPool(t, env, "pool-pin", true, map[string]bool{"p-pin": true})
 	// 账户行：无代理绑定（池建号落库后的形态）。
-	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-pin', 'root-id', 'gpt', 'openai', 'v1', 'pin', 'oauth', 'active', 'x', now()::text, now()::text)`)); err != nil {
+	// v27 守卫：资源账户 INSERT 需内联检查模型支持项引用（终态非 NULL）。
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, health_check_supported_model_id, created_at, updated_at)
+		VALUES ('acc-pin', 'root-id', 'gpt', 'openai', 'v1', 'pin', 'oauth', 'active', 'x', 'supmdl-seed-acc-pin', now()::text, now()::text)`)); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
+	seedGuardSupportItem(t, env, "acc-pin")
 
 	if err := env.store.pinOAuthPoolLease(ctx, "acc-pin", "pool-pin", "p-pin"); err != nil {
 		t.Fatalf("pin: %v", err)
@@ -162,10 +164,11 @@ func TestPinOAuthPoolLease(t *testing.T) {
 	if _, err := env.db.Exec(fixtureBind(`UPDATE proxy_pool_members SET enabled = FALSE WHERE pool_id = 'pool-pin' AND proxy_profile_id = 'p-pin'`)); err != nil {
 		t.Fatalf("disable member: %v", err)
 	}
-	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-pin-2', 'root-id', 'gpt', 'openai', 'v1', 'pin2', 'oauth', 'active', 'x', now()::text, now()::text)`)); err != nil {
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, health_check_supported_model_id, created_at, updated_at)
+		VALUES ('acc-pin-2', 'root-id', 'gpt', 'openai', 'v1', 'pin2', 'oauth', 'active', 'x', 'supmdl-seed-acc-pin-2', now()::text, now()::text)`)); err != nil {
 		t.Fatalf("seed account 2: %v", err)
 	}
+	seedGuardSupportItem(t, env, "acc-pin-2")
 	if err := env.store.pinOAuthPoolLease(ctx, "acc-pin-2", "pool-pin", "p-pin"); err == nil {
 		t.Fatal("disabled member pin: want explicit error")
 	} else {
@@ -233,10 +236,11 @@ func TestOAuthProxyRequestURLPoolLease(t *testing.T) {
 
 	newAccount := func(t *testing.T, id string) {
 		t.Helper()
-		if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-			VALUES (?, 'root-id', 'gpt', 'openai', 'v1', ?, 'oauth', 'active', 'x', now()::text, now()::text)`), id, id); err != nil {
+		if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, health_check_supported_model_id, created_at, updated_at)
+			VALUES (?, 'root-id', 'gpt', 'openai', 'v1', ?, 'oauth', 'active', 'x', 'supmdl-seed-'||?, now()::text, now()::text)`), id, id, id); err != nil {
 			t.Fatalf("seed account %s: %v", id, err)
 		}
+		seedGuardSupportItem(t, env, id)
 	}
 
 	// 池绑定 + 租约 → 租约成员 URL。
@@ -268,10 +272,13 @@ func TestOAuthProxyRequestURLPoolLease(t *testing.T) {
 		t.Fatalf("bind source pool: %v", err)
 	}
 	seedOAuthPoolLease(t, env, "acc-src", "pool-src", "p-src")
-	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, proxy_profile_id, proxy_pool_id, authorization_instance_source_account_id, created_at, updated_at)
-		VALUES ('acc-inst', 'root-id', 'gpt', 'openai', 'v1', 'acc-inst', 'oauth', 'active', 'x', 'ghost-profile', 'ghost-pool', 'acc-src', now()::text, now()::text)`)); err != nil {
+	// v27 守卫：该行未带 authorization_instance_authorization_id（守卫按该列
+	// 判资源/实例），按资源账户终态内联检查模型支持项引用。
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, proxy_profile_id, proxy_pool_id, authorization_instance_source_account_id, health_check_supported_model_id, created_at, updated_at)
+		VALUES ('acc-inst', 'root-id', 'gpt', 'openai', 'v1', 'acc-inst', 'oauth', 'active', 'x', 'ghost-profile', 'ghost-pool', 'acc-src', 'supmdl-seed-acc-inst', now()::text, now()::text)`)); err != nil {
 		t.Fatalf("seed instance: %v", err)
 	}
+	seedGuardSupportItem(t, env, "acc-inst")
 	proxyURL, err = env.store.oauthProxyRequestURL(ctx, "acc-inst", "")
 	if err != nil || !strings.HasPrefix(proxyURL, "socks5h://127.0.0.1:1080") {
 		t.Fatalf("instance source override url = %q err=%v, want source lease member URL", proxyURL, err)

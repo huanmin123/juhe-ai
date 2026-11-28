@@ -169,7 +169,7 @@ juhe-ai-maintenance migrate-key-client-ip-limit \
 - 新二进制在迁移前可读取旧两键分组策略：解析时忽略 `clientIpConcurrencyLimit`，按单键策略运行；写面从新二进制启动起只接受单键。
 - revision 22 的 `groupspolicymigration` 完成态谓词同步接受单键（`defaultSoftConcurrency` 单键或 NULL）：否则 revision 25 之后的 `upgrade --phase=all` postflight 会把单键判为未完成，独立重跑 `migrate-group-policy` 还会把单键写回两键。
 - `mergesupermigration` 等历史独立迁移命令在 revision 25 之后不得再产出两键策略；要么按单键守卫，要么在文档中约束为升级序列专用。
-- `legacybusinessimport`（旧库回迁）在 revision 25 之前运行时**保留旧两键历史形状**（含 `clientIpConcurrencyLimit`），由回迁后 `upgrade` 链的 revision 25 步骤统一映射到 API Key 并把分组策略单键化；导入命令自身不写 `api_keys.client_ip_concurrency_limit`，也不直接写单键，避免旧 IP 值在迁移前被丢弃。该命令的导入目标是空库，必须随后执行 maintenance upgrade，不做向后兼容承诺。
+- `legacybusinessimport`（旧库回迁）在 revision 25 之前运行时**保留旧两键历史形状**（含 `clientIpConcurrencyLimit`），由回迁后 `upgrade` 链的 revision 25 步骤统一映射到 API Key 并把分组策略单键化；导入命令自身不写 `api_keys.client_ip_concurrency_limit`，也不直接写单键，避免旧 IP 值在迁移前被丢弃。该命令的导入目标是空库，必须随后执行 maintenance upgrade，不做向后兼容承诺。（该回迁命令已于 2026-11-26 停用删除；本段保留为历史迁移约束。）
 - 迁移完成后 postflight 必须确认：
   - `groups.scheduling_policy_json` 不含 `clientIpConcurrencyLimit`；
   - 所有 API Key 的 `client_ip_concurrency_limit` 非空且为 `-1` 或 `1..1000000`；

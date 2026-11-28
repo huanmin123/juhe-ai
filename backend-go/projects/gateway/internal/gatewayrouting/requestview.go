@@ -65,20 +65,37 @@ func requestModelFromGeminiPath(originalURL, path string) string {
 	return match[1]
 }
 
-// requestEndpointFamily mirrors gatewayRequestEndpointFamily: the explicit
-// override wins, then the OpenAI path families, then the Anthropic messages
-// family, then the Gemini families.
-func (v RequestView) requestEndpointFamily() string {
+// RequestEndpointFamily mirrors gatewayRequestEndpointFamily: the explicit
+// override wins, otherwise the shared path vocabulary decides. It is the
+// single family derivation for every layer (routing filter, declaration
+// visibility, candidate window): duplicating the path vocabulary elsewhere
+// re-introduces divergence between mapping source families and the candidate
+// SQL parameter.
+func (v RequestView) RequestEndpointFamily() string {
 	if v.EndpointFamilyOverride != "" {
 		return v.EndpointFamilyOverride
 	}
-	if family := openAIRequestEndpointFamily(v.requestEndpointPath()); family != "" {
+	return EndpointFamilyFromPath(v.Method, v.requestEndpointPath())
+}
+
+// EndpointFamilyFromPath is the canonical request endpoint-family vocabulary
+// (gatewayRequestEndpointFamily): OpenAI path families first, then the
+// Anthropic messages family (POST only), then the Gemini families (POST only,
+// bare /models excluded). Media mapping families (video_generation / tts) are
+// not path families of this vocabulary: callers apply their explicit override
+// before calling (routingRequestView / gw 媒体映射族).
+func EndpointFamilyFromPath(method, pathAndQuery string) string {
+	endpoint := pathAndQuery
+	if index := strings.Index(endpoint, "?"); index >= 0 {
+		endpoint = endpoint[:index]
+	}
+	if family := openAIRequestEndpointFamily(endpoint); family != "" {
 		return family
 	}
-	if family := anthropicMessagesRequestEndpointFamily(v.Method, v.requestEndpointPath()); family != "" {
+	if family := anthropicMessagesRequestEndpointFamily(method, endpoint); family != "" {
 		return family
 	}
-	return geminiRequestEndpointFamily(v.Method, v.requestEndpointPath())
+	return geminiRequestEndpointFamily(method, endpoint)
 }
 
 // openAIRequestEndpointFamily mirrors openAIEndpointFamilyFromPath +
@@ -93,6 +110,23 @@ func openAIRequestEndpointFamily(endpoint string) string {
 	}
 	if strings.Contains(path, "/responses") {
 		return EndpointFamilyResponses
+	}
+	// 五域独立域族（自定义模型与模型映射设计 §6.2）：图片/向量/重排的请求
+	// 族必须与 gatewaypreauth.gatewayRequestEndpointFamily 同词表，否则路由
+	// 模型过滤与 404/503 声明判定会把同族映射源当成另一族（或空族），
+	// 造成映射模型 404/漏选与跨域映射误命中。
+	normalized := path
+	if !strings.HasPrefix(normalized, "/") {
+		normalized = "/" + normalized
+	}
+	normalized = replaceV1Prefix(normalized)
+	switch {
+	case normalized == "/images" || strings.HasPrefix(normalized, "/images/"):
+		return EndpointFamilyImages
+	case normalized == "/embeddings":
+		return EndpointFamilyEmbeddings
+	case normalized == "/rerank":
+		return EndpointFamilyRerank
 	}
 	return ""
 }

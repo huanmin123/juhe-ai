@@ -26,9 +26,11 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	}{
 		// upgradeSteps 的注册表切片顺序不参与执行排序（Run 内
 		// sortStepsByRevision 按 revision 升序），golden 只钉注册内容
-		//（与切片字面序一致：revision 31 注册在 30 之后）。
+		//（与切片字面序一致：revision 31/32/33 注册在 30 之后）。
 		{30, "capability-domain-declaration-retirement", 1},
 		{31, "authz-claim-simplification", 1},
+		{32, "team-member-history-retirement", 1},
+		{33, "authz-return-retirement", 1},
 		{29, "capability-domain-vector-rerank", 1},
 		{28, "authz-recipient-consent-governance", 1},
 		{1, "j3a-proxy-latency-pg", 1},
@@ -47,6 +49,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{22, "retire-high-concurrency-groups", 1},
 		{23, "retire-usage-shard-catalog", 1},
 		{25, "migrate-key-client-ip-limit", 1},
+		{37, "account-connector-free-model-names", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -74,7 +77,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names"} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}
@@ -86,8 +89,8 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	// 跳过会让 Key 落默认 -1（旧分组限制静默失效），必须显式 blocked；
 	// revision 28/29/30 同理（启动门禁/写侧分别消费授权治理、ruleVersion=2
 	// 记录与五域无声明面终态——旧二进制读空声明不受限，跳过清洗会让五域
-	// 残留声明与 §3 契约相悖）。revision 31 同理：新二进制按 7 值词表与
-	// 简化后形状运行，跳过退役步骤会让旧表/旧列/旧状态残留并与当前 schema
+	// 残留声明与 §3 契约相悖）。revision 31/32/33 同理：新二进制按收敛后的
+	// 词表与形状运行，跳过退役步骤会让旧表/旧列/旧状态残留并与当前 schema
 	// 契约相悖。
 	for _, step := range steps {
 		if step.ID == "migrate-key-client-ip-limit" && !step.RequiredBeforeStartup {
@@ -104,6 +107,18 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		}
 		if step.ID == "authz-claim-simplification" && !step.RequiredBeforeStartup {
 			t.Fatal("authz-claim-simplification 应标记 RequiredBeforeStartup")
+		}
+		if step.ID == "team-member-history-retirement" && !step.RequiredBeforeStartup {
+			t.Fatal("team-member-history-retirement 应标记 RequiredBeforeStartup")
+		}
+		if step.ID == "authz-return-retirement" && !step.RequiredBeforeStartup {
+			t.Fatal("authz-return-retirement 应标记 RequiredBeforeStartup")
+		}
+		if step.ID == "account-connector-free-model-names" && !step.RequiredBeforeStartup {
+			t.Fatal("account-connector-free-model-names 应标记 RequiredBeforeStartup（新 gateway/jobs 直接读支持项/映射新形状）")
+		}
+		if step.ID == "account-connector-free-model-names" && step.Preflight == nil {
+			t.Fatal("account-connector-free-model-names 应注册 Preflight（MarkRunning 前只读复算 manifest 哈希）")
 		}
 		if step.ID == "capability-domain-declaration-retirement" && step.Destructive {
 			t.Fatal("capability-domain-declaration-retirement 不应标记 destructive（清洗后状态向前兼容，旧二进制读空声明不受限）")

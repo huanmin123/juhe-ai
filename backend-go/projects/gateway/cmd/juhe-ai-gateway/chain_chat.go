@@ -72,6 +72,13 @@ func (w *chatPipeWriter) finish() {
 	w.closeOnce.Do(func() { _ = w.body.Close() })
 }
 
+func (w *chatPipeWriter) abortBody(err error) {
+	if err == nil {
+		err = errors.New("网关链响应体异常中断")
+	}
+	w.closeOnce.Do(func() { _ = w.body.CloseWithError(err) })
+}
+
 // Dispatch 镜像原 dispatchChatGatewayRequest 语义：构造 RequestInit 形状请求、
 // 驱动链 handler，响应头一提交即返回（响应体继续经返回的 reader 流式泵出）。
 func (e *chatGatewayExecutor) Dispatch(ctx context.Context, req GenerationDispatchRequest) (*GenerationDispatchResponse, error) {
@@ -105,9 +112,15 @@ func (e *chatGatewayExecutor) Dispatch(ctx context.Context, req GenerationDispat
 	httpReq.RemoteAddr = req.RemoteAddr
 	done := make(chan struct{})
 	go func() {
-		defer safego.Recover("juheai.chain_chat.serve")
-		defer close(done)
 		defer target.finish()
+		defer close(done)
+		defer safego.Handle("juheai.chain_chat.serve", func(recovered any) {
+			if err, ok := recovered.(error); ok {
+				target.abortBody(err)
+				return
+			}
+			target.abortBody(fmt.Errorf("网关链处理异常终止: %v", recovered))
+		})
 		e.chain.ServeHTTP(target, httpReq)
 	}()
 	// 响应头到达即解析完成；goroutine 继续把响应体泵入管道直到 handler 返回。

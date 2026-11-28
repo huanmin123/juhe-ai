@@ -135,7 +135,6 @@ type OpenAIAccountsForGroupOptions struct {
 // ModelCatalogListOptions mirrors ModelCatalogListOptions.
 type ModelCatalogListOptions struct {
 	ProviderCode    string
-	SystemAccountID string
 	IncludeInactive bool
 	IncludeUnpriced bool
 	// IncludeInvalidMediaPricing 让运行期计价查询仍能看到 media_pricing_json
@@ -144,6 +143,10 @@ type ModelCatalogListOptions struct {
 	// 直接 miss 而回退静态 legacy 价（AC-016）。管理面/绑定查询保持默认
 	// false，只由网关同步/异步计价读取打开。
 	IncludeInvalidMediaPricing bool
+	// AllVendors 返回跨 vendor 的平台目录（builtin + global），供统一计价
+	// resolver 做品牌级兜底；ProviderCode 为空时也走该路径。默认 false，
+	// 管理面仍按单 vendor 读取。
+	AllVendors bool
 }
 
 // ReadModels is the loader seam: every fetch runtime-cache.service.ts performs
@@ -176,9 +179,9 @@ type ReadModels interface {
 }
 
 // ModelsDirectoryReader 是 models 单表目录可见性的装载端口（供应商与上游协
-// 议面重构设计 §2.1/§6.1）：全部 scope IN ('builtin','global','personal') 且
-// status='active' 行的 (public_model, scope, system_account_id) 三元组，供终
-// 态 404/503 二分判定使用（可见性按 scope 与属主在缓存判定侧完成）。
+// 议面重构设计 §2.1/§6.1）：scope IN ('builtin','global') 且 status='active'
+// 行的 (public_model, scope) 二元组，供终态 404/503 二分判定使用（personal
+// 目录退役后不再读取 models.system_account_id）。
 // SQLReadModels 是生产实现；未实现该端口的读模型在目录解析时显式报错（与
 // AccountsSelector 未接线的 fail-fast 语义一致，不做静默降级）。
 type ModelsDirectoryReader interface {
@@ -553,9 +556,10 @@ func responseInspectionPolicyCacheKey(protocolCode, providerCode string) string 
 // 的 mediaPricing/hasMediaPricing/mediaPricingInvalid）后，旧二进制写入的
 // 24h 条目解码会把这些字段静默留空，导致新二进制的统一媒体价在 TTL 内不可见。
 // 2026-11-20 百炼目录校准新增 paraformer-v2、隐藏 qwen3-asr-flash，目录行集
-// 变化同样会被 TTL 内旧条目遮蔽，故升 v3：新旧键互不命中，旧键由 TTL 自然
+// 变化同样会被 TTL 内旧条目遮蔽，故升 v3；personal 目录退役后缓存键不再携带
+// 属主维度，升 v4 使旧 owner 分键条目与新全局键互不命中，旧键由 TTL 自然
 // 回收；缓存失效按桶名 Clear，新旧键都会被清理。
-const providerModelCatalogCacheKeyVersion = "v3"
+const providerModelCatalogCacheKeyVersion = "v4"
 
 // providerModelCatalogCacheKey mirrors the Node catalog cache key join.
 func providerModelCatalogCacheKey(input ModelCatalogListOptions) string {
@@ -567,9 +571,12 @@ func providerModelCatalogCacheKey(input ModelCatalogListOptions) string {
 	if input.IncludeUnpriced {
 		unpriced = "unpriced"
 	}
-	parts := []string{providerModelCatalogCacheKeyVersion, input.ProviderCode, input.SystemAccountID, inactive, unpriced}
+	parts := []string{providerModelCatalogCacheKeyVersion, input.ProviderCode, inactive, unpriced}
 	if input.IncludeInvalidMediaPricing {
 		parts = append(parts, "invalid-media-pricing")
+	}
+	if input.AllVendors {
+		parts = append(parts, "all-vendors")
 	}
 	return strings.Join(parts, ":")
 }

@@ -48,15 +48,13 @@ export function filterProviderModelsByKeyword(models: ProviderModelPricing[], ke
 export function buildConfigurationTemplateOptions(
   models: ProviderModelPricing[],
   currentModel: string,
-  category: ModelCategoryKey,
-  targetScope: 'personal' | 'global' = 'personal'
+  category: ModelCategoryKey
 ) {
   const normalizedCurrentModel = currentModel.trim()
   return models
     .filter((item) => item.model.trim() !== normalizedCurrentModel)
     .filter((item) => getModelCategory(item) === category)
     .filter((item) => (item.status ?? 'active') === 'active')
-    .filter((item) => targetScope !== 'global' || item.scope !== 'personal')
     .filter((item) => Boolean(item.id))
     .map((item) => ({
       value: item.id as string,

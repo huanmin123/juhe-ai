@@ -38,10 +38,9 @@ export const authorizationSourceOptions: Array<{ label: string; value: Authoriza
 export const authorizationStatusOptions: Array<{ label: string; value: AuthorizationStatusFilter }> = [
   { label: '全部状态', value: 'all' },
   { label: '生效中', value: 'active' },
-  { label: '已暂停', value: 'paused' },
+  { label: '已停用', value: 'paused' },
   { label: '授权到期', value: 'expired' },
-  { label: '已回收', value: 'revoked' },
-  { label: '已归还', value: 'returned' }
+  { label: '已回收', value: 'revoked' }
 ]
 
 export const createAuthorizationResourceTypeOptions: Array<{ label: string; value: 'account' | 'group' }> = [

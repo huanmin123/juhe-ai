@@ -19,9 +19,6 @@ func t93PriceTheCatalogRow(t *testing.T, fixture *chainFixture) {
 	if _, err := fixture.db.Exec(fixtureBind(`UPDATE models SET output_usd_per_1m = 2.0 WHERE id = 'mdl_gpt-test'`)); err != nil {
 		t.Fatalf("update models output price: %v", err)
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`UPDATE custom_provider_models SET output_usd_per_1m = 2.0 WHERE id = 'cat_1'`)); err != nil {
-		t.Fatalf("update custom model output price: %v", err)
-	}
 }
 
 // t93SeedQuotaStatsTables 补配额读面的最小 stats 表（链夹具只建了账户质量表；

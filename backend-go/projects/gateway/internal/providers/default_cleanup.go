@@ -28,7 +28,6 @@ type defaultReferenceCleanupTarget struct {
 type defaultReferenceCleanupInput struct {
 	Model              string
 	Targets            []defaultReferenceCleanupTarget
-	SystemAccountID    string
 	ClearSystemDefault bool
 }
 

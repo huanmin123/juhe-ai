@@ -39,6 +39,8 @@ func w13g2McResolveBase(t *testing.T, db *sql.DB) *BusinessTargetSource {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// v27：探针模型必须经账户支持项声明（实例授权链读物理 source 账户）。
+	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	return source
 }
 
@@ -120,8 +122,7 @@ func TestW13g2McListAccountOptionsVariants(t *testing.T) {
 	db := s.db
 	ctx := context.Background()
 	source := w13g2McResolveBase(t, db)
-	db.Exec(`INSERT INTO account_supported_models (account_id,model_id) VALUES ('acct-1','model-sol')`)
-	db.Exec(w11eSeedModelDDL("model-sol", "gpt-5.6-sol"))
+	db.Exec(`INSERT INTO account_entry_mappings (id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled) VALUES ('map-1','acct-1','gpt-5.6-alias','exact','responses','conn-acct-1','asm-gpt-5-6-sol','responses',1)`)
 
 	if _, err := source.ListAccountOptions(ctx, AccountOptionsQuery{Purpose: "invalid"}); err == nil {
 		t.Fatalf("非法 purpose 应拒绝")

@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/schedprefdomain"
 )
@@ -97,21 +98,9 @@ func seedPostgresDefaults(ctx context.Context, client postgresSeedClient, option
 		}
 	}
 	for _, provider := range pgSeedProviders {
-		if err := exec(pgSeedProviderInsert, provider.ID, provider.Code, provider.Name, provider.Description, provider.Enabled, provider.DefaultSupportedModelsJSON, now, now); err != nil {
+		if err := exec(pgSeedProviderInsert, provider.ID, provider.Code, provider.Name, provider.Description, provider.Enabled, now, now); err != nil {
 			return PGSeedResult{}, err
 		}
-		if err := exec(pgSeedProviderDefaultModelsRepair, provider.DefaultSupportedModelsJSON, now, provider.Code); err != nil {
-			return PGSeedResult{}, err
-		}
-	}
-
-	// Node (SQLite seed-defaults.ts): strip codex-auto-review from the GPT
-	// vendor default model list. PG 老库同样可能残留该已退役模型：上面的
-	// pgSeedProviderInsert 是 ON CONFLICT DO NOTHING，老行原样保留，而
-	// pgSeedProviderDefaultModelsRepair 只修复空列表。清洗语句与执行顺序
-	// 对齐 SQLite 种子（vendor 循环后、models 目录 upsert 之前）。
-	if err := seedPostgresGPTVendorCodexAutoReviewRemoval(ctx, client, exec, now); err != nil {
-		return PGSeedResult{}, err
 	}
 
 	// 内置模型目录：models bulk upsert（含 ShutdownDate 已过的 disabled 行）
@@ -192,23 +181,6 @@ func seedPostgresDefaults(ctx context.Context, client postgresSeedClient, option
 	return result, nil
 }
 
-// pgSeedGPTVendorCodexAutoReviewRemovalSelect reads the GPT vendor default
-// model list for the codex-auto-review repair.
-const pgSeedGPTVendorCodexAutoReviewRemovalSelect = `
-        SELECT default_supported_models_json
-        FROM "juhe_business"."vendors"
-        WHERE code = $1
-        LIMIT 1
-      `
-
-// pgSeedGPTVendorCodexAutoReviewRemovalUpdate writes the repaired default
-// model list back to the GPT vendor row.
-const pgSeedGPTVendorCodexAutoReviewRemovalUpdate = `
-        UPDATE "juhe_business"."vendors"
-        SET default_supported_models_json = $1, updated_at = $2
-        WHERE code = $3
-      `
-
 // pgSeedBuiltinQuestionUpsert 预置一道系统内置题：固定 id，冲突时仅在
 // 目标行仍是内置行时把题面字段恢复为 seed 权威值——应用层禁止编辑内置
 // 题，因此该 upsert 要么插入新行、要么把被人工改动的内置行拉回版本值，
@@ -251,60 +223,19 @@ func seedPostgresBuiltinModelCheckQuestions(ctx context.Context, exec func(strin
 	return nil
 }
 
-// seedPostgresGPTVendorCodexAutoReviewRemoval ports the SQLite
-// sqSeedGPTVendorCodexAutoReviewRemoval repair (Node seed-defaults.ts) to the
-// PG seed path: old databases may carry the retired model because
-// pgSeedProviderInsert is ON CONFLICT DO NOTHING and
-// pgSeedProviderDefaultModelsRepair only refreshes empty lists.
-// default_supported_models_json is a text column, so the SQLite guards
-// (json_valid + json_type='array') translate into a read-parse-filter round
-// trip: a stored value that is not a JSON string array skips the repair
-// (parse error ⇔ json_valid=false / type mismatch) instead of risking an
-// unguarded JSON cast inside SQL. Unlike the SQLite statement (which rewrites
-// the row on every run), a list without the retired model is left untouched,
-// keeping repeated seeds value-stable without updated_at churn.
-func seedPostgresGPTVendorCodexAutoReviewRemoval(ctx context.Context, client postgresSeedClient, exec func(string, ...any) error, now string) error {
-	var rawList sql.NullString
-	err := client.QueryRowContext(ctx, pgSeedGPTVendorCodexAutoReviewRemovalSelect, gptVendorCode).Scan(&rawList)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil
-		}
-		return fmt.Errorf("postgres seed select gpt default models: %w", err)
-	}
-	if !rawList.Valid {
-		return nil
-	}
-	models, err := parseSeedStringArray(rawList.String)
-	if err != nil {
-		// json_valid=false / json_type<>'array' 等价：无法解析成字符串数组的
-		// 老值不修，避免把未知内容改写成种子清单。
-		return nil
-	}
-	kept := make([]string, 0, len(models))
-	removed := false
-	for _, model := range models {
-		if model == retiredCodexAutoReviewModel {
-			removed = true
-			continue
-		}
-		kept = append(kept, model)
-	}
-	if !removed {
-		return nil
-	}
-	return exec(pgSeedGPTVendorCodexAutoReviewRemovalUpdate, seedStringify(kept), now, gptVendorCode)
-}
+// seedPostgresGPTVendorCodexAutoReviewRemoval 已随账户连接器/自由模型名改造
+// P1 删除：vendors.default_supported_models_json 列本身在 revision 37 contract
+// 相退役，codex-auto-review 清洗不再有承载列（2026-11-26 用户裁决，PLAN-
+// 20261125T134956381Z §6 P1）。
 
-// pgSeedModelsColumns lists the models bulk upsert target columns: 49 列，与
-// buildPostgresModelSeedUpsert 每行渲染的 41 参数 + 8 字面量一一对应；
-// scope='builtin'、system_account_id=NULL、pricing_notes/capability_notes/
-// notes/created_by/updated_by 五个备注/操作者 NULL 列、currency='USD' 是语句
-// 内字面量（设计 §3 列集）。media_pricing_json 走 COALESCE 语义，见
-// pgSeedModelsUpsertSuffix。
+// pgSeedModelsColumns lists the models bulk upsert target columns: 48 列，与
+// buildPostgresModelSeedUpsert 每行渲染的 41 参数 + 7 字面量一一对应；
+// scope='builtin'、pricing_notes/capability_notes/notes/created_by/updated_by
+// 五个备注/操作者 NULL 列、currency='USD' 是语句内字面量（设计 §3 列集）。
+// media_pricing_json 走 COALESCE 语义，见 pgSeedModelsUpsertSuffix。
 const pgSeedModelsColumns = `
         INSERT INTO "juhe_business"."models" (
-          id, vendor_code, public_model, upstream_model, scope, system_account_id, status,
+          id, vendor_code, public_model, upstream_model, scope, status,
           catalog_visible, catalog_order, release_date, shutdown_date,
           supported_endpoint_modes_json, supported_service_tiers_json, supported_reasoning_efforts_json,
           default_reasoning_effort, codex_supported_reasoning_levels_json, codex_default_reasoning_level,
@@ -325,12 +256,27 @@ const pgSeedModelsColumns = `
 // upsert 语义：manual-override / manual-visibility-override 行保留人工状态与
 // 目录可见性，其余列按 seed 权威值重放收敛）。
 const pgSeedModelsUpsertSuffix = `
+        ON CONFLICT (coalesce(vendor_code, ''), scope, upstream_model) DO UPDATE SET
+          status = CASE
+            WHEN "juhe_business"."models".source IN ('manual-override', 'manual-visibility-override')
+            THEN "juhe_business"."models".status
+            ELSE excluded.status
+          END,` + pgSeedModelsUpsertUpdateBody
+
+// pgSeedModelsUpsertSuffixLegacy 是旧形状库（revision 37 迁移前，models 仍带
+// system_account_id 且唯一索引是四元组）的 ON CONFLICT 推断目标：三元组
+// inference 在旧四元组唯一索引上会 42P10，旧形状 seed 用四元组 arbiter，
+// DO UPDATE 集合与三元组版本完全一致（不写 system_account_id）。
+const pgSeedModelsUpsertSuffixLegacy = `
         ON CONFLICT (coalesce(vendor_code, ''), scope, coalesce(system_account_id, ''), upstream_model) DO UPDATE SET
           status = CASE
             WHEN "juhe_business"."models".source IN ('manual-override', 'manual-visibility-override')
             THEN "juhe_business"."models".status
             ELSE excluded.status
-          END,
+          END,` + pgSeedModelsUpsertUpdateBody
+
+// pgSeedModelsUpsertUpdateBody 是两个 ON CONFLICT 后缀共用的 DO UPDATE 集合。
+const pgSeedModelsUpsertUpdateBody = `
           public_model = excluded.public_model,
           catalog_visible = CASE
             WHEN "juhe_business"."models".source IN ('manual-override', 'manual-visibility-override')
@@ -397,12 +343,14 @@ const pgSeedModelsUpsertSuffix = `
           updated_at = excluded.updated_at
       `
 
-// pgSeedStaleBuiltInModelsDisable 是内置过期模型回收（沿用原 provider_model_
-// catalog stale disable 语义，守卫换算到 models 目标形态）：快照外的 builtin
-// 行停用并隐藏，manual 覆盖行与仍被支持关系 / 入口映射 / 账户健康检查引用的
-// 行不动。accounts.health_check_model 本批保留文本列（账户形态第 3 步切片才
-// 切 model_id），按 upstream_model 名匹配保持旧守卫语义。
-const pgSeedStaleBuiltInModelsDisable = `
+// StaleBuiltInDisableNewShapeSQL 是内置过期模型回收的**新形状**版本（设计
+// §13.2：判定「目录行仍被声明」必须按 models.upstream_model 与支持项名称匹配
+// ——exact 相等，或 prefix 模式前缀覆盖该目录名（要求非空后缀）；映射改读
+// target_supported_model_id 经支持项解析名称；检查模型改读
+// health_check_supported_model_id 复合引用）。revision 37 迁移步骤第 8 步在
+// 新表交换完成后执行同一守卫一次；seed 在新形状库上也执行本语句。position()
+// 前缀判定不用 LIKE，避免名字白名单内的 `_` 被通配展开（模型名比较契约）。
+const StaleBuiltInDisableNewShapeSQL = `
     UPDATE "juhe_business"."models" AS stale_model
     SET status = 'disabled', catalog_visible = false, updated_at = $1
     WHERE stale_model.scope = 'builtin'
@@ -416,19 +364,57 @@ const pgSeedStaleBuiltInModelsDisable = `
       AND NOT EXISTS (
         SELECT 1
         FROM "juhe_business"."account_supported_models" AS supported_model
-        WHERE supported_model.model_id = stale_model.id
+        WHERE (
+          supported_model.match_mode = 'exact'
+          AND supported_model.upstream_model = stale_model.upstream_model
+        ) OR (
+          supported_model.match_mode = 'prefix'
+          AND length(stale_model.upstream_model) > length(left(supported_model.upstream_model, length(supported_model.upstream_model) - 1))
+          AND position(left(supported_model.upstream_model, length(supported_model.upstream_model) - 1) in stale_model.upstream_model) = 1
+        )
       )
       AND NOT EXISTS (
         SELECT 1
         FROM "juhe_business"."account_entry_mappings" AS entry_mapping
-        WHERE entry_mapping.target_model_id = stale_model.id
+        JOIN "juhe_business"."account_supported_models" AS mapped_support
+          ON mapped_support.account_id = entry_mapping.account_id
+         AND mapped_support.id = entry_mapping.target_supported_model_id
+        WHERE (
+          mapped_support.match_mode = 'exact'
+          AND mapped_support.upstream_model = stale_model.upstream_model
+        ) OR (
+          mapped_support.match_mode = 'prefix'
+          AND length(stale_model.upstream_model) > length(left(mapped_support.upstream_model, length(mapped_support.upstream_model) - 1))
+          AND position(left(mapped_support.upstream_model, length(mapped_support.upstream_model) - 1) in stale_model.upstream_model) = 1
+        )
       )
       AND NOT EXISTS (
         SELECT 1
         FROM "juhe_business"."accounts" AS account
-        WHERE account.health_check_model = stale_model.upstream_model
+        JOIN "juhe_business"."account_supported_models" AS health_support
+          ON health_support.account_id = account.id
+         AND health_support.id = account.health_check_supported_model_id
+        WHERE account.health_check_supported_model_id IS NOT NULL
+          AND health_support.match_mode = 'exact'
+          AND health_support.upstream_model = stale_model.upstream_model
       )
   `
+
+// accountSupportModelsNewShape 报告 account_supported_models 是否已有
+// upstream_model 列（revision 37 迁移后的新形状）。查 information_schema 列
+// 存在性：表不存在时返回 0 行而非报错，fresh/old 形状共用同一函数不产生
+// SQL 解析失败。
+func accountSupportModelsNewShape(ctx context.Context, client postgresSeedClient) (bool, error) {
+	const query = `SELECT count(*) FROM information_schema.columns
+      WHERE table_schema = 'juhe_business'
+        AND table_name = 'account_supported_models'
+        AND column_name = 'upstream_model'`
+	var count int
+	if err := client.QueryRowContext(ctx, query).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
 
 // pgSeedAdminRouteStrategyInsert seeds one admin default route strategy.
 const pgSeedAdminRouteStrategyInsert = `
@@ -524,26 +510,50 @@ type pgSeedBuiltInModelKey struct {
 
 // 旧 pgSeedCustomModelOverlapCleanup（目录 upsert 后删除与内置行同名的
 // custom_provider_models 存量行）随 custom_provider_models 表退役删除：目标
-// 形态下自定义模型落在 models 的 global/personal scope，与 builtin 行的身份
-// 唯一索引天然不冲突；「自定义模型不得与内置同名」的运行时约束由应用层写
-// 事务（HTTP 409 account_public_model_conflict 等，设计 §3/§4）承接，seed
-// 不删除用户自定义数据。
+// 形态下自定义模型落在 models 的 global scope（scope 只取 builtin/global），与
+// builtin 行的身份唯一索引天然不冲突；「自定义模型不得与内置同名」的运行时约束
+// 由应用层写事务（HTTP 409 account_public_model_conflict 等，设计 §3/§4）承接，
+// seed 不删除用户自定义数据。
 
 // seedPostgresModelCatalog renders the models bulk upsert（全量目录行，含
 // ShutdownDate 已过写 'disabled' 的行）plus the guarded stale disable,
 // returning those statement counts.
+//
+// 形状分流（计划 §5.3 seed 与步骤的相序）：
+//   - 新形状（account_supported_models 有 upstream_model 列）：upsert 用新
+//     身份三元组 ON CONFLICT，stale 守卫用 StaleBuiltInDisableNewShapeSQL。
+//   - 旧形状：upsert 改用旧身份四元组 ON CONFLICT（存量库唯一存在的唯一
+//     索引，三元组 inference 会 42P10），INSERT 列集不含 system_account_id
+//     （该列已随 revision 37 从 models 退役；旧形状库上省略即落 NULL）；stale
+//     守卫整段跳过并记录 skipped——旧表引用在 revision 37 步骤第 8 步以新守卫
+//     补跑一次。
 func seedPostgresModelCatalog(ctx context.Context, client postgresSeedClient, exec func(string, ...any) error, options SeedOptions, now string, result *PGSeedResult) error {
 	asOfUTCDate := seedTimestamp(options.nowTime())[:10]
 	rows, err := modelSeedTargetRows(asOfUTCDate)
 	if err != nil {
 		return fmt.Errorf("postgres seed model catalog projection: %w", err)
 	}
+	newShape, err := accountSupportModelsNewShape(ctx, client)
+	if err != nil {
+		return fmt.Errorf("postgres seed account_supported_models shape probe: %w", err)
+	}
 	if len(rows) > 0 {
 		query, args := buildPostgresModelSeedUpsert(rows, now)
+		if !newShape {
+			query = strings.Replace(query, pgSeedModelsUpsertSuffix, pgSeedModelsUpsertSuffixLegacy, 1)
+		}
 		if _, err := client.ExecContext(ctx, query, args...); err != nil {
 			return fmt.Errorf("postgres seed statement %d (models bulk upsert): %w", result.StatementCount+1, err)
 		}
 		result.StatementCount++
+	}
+	if !newShape {
+		// 旧形状：stale 守卫跳过（依赖旧 model_id/target_model_id/health_check_
+		// model 的守卫在迁移后已失效），由 revision 37 步骤第 8 步补跑新守卫。
+		// 形状探测本身是一次真实查询往返，计入语句数保持
+		// StatementCount ≥ 捕获执行数 的测试不变量。
+		result.StatementCount++
+		return nil
 	}
 	builtIn := make([]pgSeedBuiltInModelKey, 0, len(rows))
 	for _, row := range rows {
@@ -553,7 +563,7 @@ func seedPostgresModelCatalog(ctx context.Context, client postgresSeedClient, ex
 	if err != nil {
 		return err
 	}
-	staleResult, err := client.ExecContext(ctx, pgSeedStaleBuiltInModelsDisable, now, string(builtInJSON))
+	staleResult, err := client.ExecContext(ctx, StaleBuiltInDisableNewShapeSQL, now, string(builtInJSON))
 	if err != nil {
 		return fmt.Errorf("postgres seed statement %d (stale built-in model disable): %w", result.StatementCount+1, err)
 	}
@@ -566,13 +576,32 @@ func seedPostgresModelCatalog(ctx context.Context, client postgresSeedClient, ex
 	return nil
 }
 
+// BuiltInModelSnapshotJSON 返回内置目录 stale 守卫的快照参数 JSON（vendor_code
+// + upstream_model 键数组）。revision 37 迁移步骤第 8 步执行
+// StaleBuiltInDisableNewShapeSQL 时复用同一投影，保证与 seed 同源。
+func BuiltInModelSnapshotJSON() (string, error) {
+	rows, err := modelSeedTargetRows(time.Now().UTC().Format("2006-01-02"))
+	if err != nil {
+		return "", fmt.Errorf("built-in model snapshot projection: %w", err)
+	}
+	builtIn := make([]pgSeedBuiltInModelKey, 0, len(rows))
+	for _, row := range rows {
+		builtIn = append(builtIn, pgSeedBuiltInModelKey{VendorCode: row.VendorCode, UpstreamModel: row.UpstreamModel})
+	}
+	payload, err := seedJSONStringify(builtIn)
+	if err != nil {
+		return "", err
+	}
+	return string(payload), nil
+}
+
 // buildPostgresModelSeedUpsert renders the models bulk upsert: one statement
-// with 40 bound parameters per row (status included) using global $n
-// placeholders. 每行 VALUES 渲染 40 参数 + 8 字面量 = 48 值，与
+// with 41 bound parameters per row (status included) using global $n
+// placeholders. 每行 VALUES 渲染 41 参数 + 7 字面量 = 48 值，与
 // pgSeedModelsColumns 的 48 个目标列一一对应（与 SQLite sqSeedModelsUpsert 的
-// 行模板同构）：scope='builtin'、system_account_id=NULL、pricing_notes/
-// capability_notes/notes/created_by/updated_by 五列为 NULL、currency='USD'，
-// 全部是语句内字面量。
+// 行模板同构）：scope='builtin'、pricing_notes/capability_notes/notes/
+// created_by/updated_by 五列为 NULL、currency='USD'，全部是语句内字面量；
+// system_account_id 列已随 revision 37 退役，不在列集内。
 func buildPostgresModelSeedUpsert(rows []modelSeedTargetRow, now string) (string, []any) {
 	args := make([]any, 0, len(rows)*41)
 	rowTemplates := make([]string, 0, len(rows))
@@ -621,17 +650,17 @@ func buildPostgresModelSeedUpsert(rows []modelSeedTargetRow, now string) (string
 			seedNullableFloat64(model.OutputUsdPerImage),
 			seedNullableString(model.MediaPricingJSON),
 		)
-		// 列序（与 pgSeedModelsColumns 的 49 列一一对齐）：
+		// 列序（与 pgSeedModelsColumns 的 48 列一一对齐）：
 		//   1-4  = $first..$first+3（id/vendor_code/public_model/upstream_model）
-		//   5-6  = 'builtin' / NULL 字面量（scope/system_account_id）
-		//   7-24 = $first+4..$first+21（status..source）
-		//   25-29 = NULL 字面量（pricing_notes/capability_notes/notes/
+		//   5    = 'builtin' 字面量（scope）
+		//   6-23 = $first+4..$first+21（status..source）
+		//   24-28 = NULL 字面量（pricing_notes/capability_notes/notes/
 		//          created_by/updated_by）
-		//   30-47 = $first+22..$first+39（created_at..output_usd_per_image）
-		//   48   = 'USD' 字面量（currency）
-		//   49   = $first+40（media_pricing_json）
+		//   29-46 = $first+22..$first+39（created_at..output_usd_per_image）
+		//   47   = 'USD' 字面量（currency）
+		//   48   = $first+40（media_pricing_json）
 		row := "($" + strconv.Itoa(first) + ", $" + strconv.Itoa(first+1) + ", $" + strconv.Itoa(first+2) +
-			", $" + strconv.Itoa(first+3) + ", 'builtin', NULL, $" + strconv.Itoa(first+4)
+			", $" + strconv.Itoa(first+3) + ", 'builtin', $" + strconv.Itoa(first+4)
 		for index := 5; index < 22; index++ {
 			row += ", $" + strconv.Itoa(first+index)
 		}

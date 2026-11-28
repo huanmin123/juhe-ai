@@ -259,10 +259,19 @@ func TestAutoRefreshTypeGateAndMissingAccount(t *testing.T) {
 		t.Fatalf("seal credentials: %v", err)
 	}
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
-		(id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-apikey', 'root-id', 'gpt', 'openai', 'v1', 'APIKey 账户', 'api_key', 'active', ?, ?, ?)`),
+		(id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted,
+			health_check_supported_model_id, created_at, updated_at)
+		VALUES ('acc-apikey', 'root-id', 'gpt', 'openai', 'v1', 'APIKey 账户', 'api_key', 'active', ?, 'supmdl-seed-acc-apikey', ?, ?)`),
 		sealed, time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("seed api_key account: %v", err)
+	}
+	// v27 守卫：资源账户终态必须带检查模型支持项引用（名字经支持项反解）。
+	if _, err := env.db.Exec(fixtureBind(`INSERT INTO account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acc-apikey', 'supmdl-seed-acc-apikey', 'gpt-4o-mini', 'exact', ?, ?)
+		ON CONFLICT DO NOTHING`),
+		time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("seed support item: %v", err)
 	}
 
 	if _, err := env.store.RotateAccountTokensFromStored(context.Background(), "acc-apikey"); err == nil {

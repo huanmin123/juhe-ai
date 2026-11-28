@@ -20,11 +20,12 @@ func TestProvidersPatchExistingProjectedMediaPricingRows(t *testing.T) {
 	env.exec(t, `UPDATE models SET media_pricing_json = ? WHERE id = 'cat-gemini-image'`, testImageMediaPricing)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	// Gemini 内置图像行：endpoint modes 投影为 chat，日期/价格编辑必须放行。
-	code, patched := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gemini/models/cat-gemini-image",
+	// Gemini 内置图像行：endpoint modes 投影为 chat。P5c1 后内置行仅价格
+	// 可写，日期等元数据键按固定 400 拒绝，价格补丁仍必须放行。
+	code, rejected := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gemini/models/cat-gemini-image",
 		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-gemini-image")+`","releaseDate":"2025-10-01"}`)
-	if code != http.StatusOK {
-		t.Fatalf("patch projected built-in releaseDate: %d %v", code, patched)
+	if code != http.StatusBadRequest || rejected["message"] != "内置模型只允许修改价格配置" {
+		t.Fatalf("patch projected built-in releaseDate: %d %v", code, rejected)
 	}
 	code, repriced := env.do(t, http.MethodPatch, "/__aisys__/api/providers/gemini/models/cat-gemini-image",
 		`{"expectedUpdatedAt":"`+env.builtinUpdatedAtOf(t, "cat-gemini-image")+`","mediaPricing":`+testImageMediaPricing+`}`)

@@ -81,7 +81,7 @@ const oauthRefreshFixtureSchema = `CREATE TABLE juhe_business.accounts (
 	expedited_recovery_enabled integer NOT NULL DEFAULT 0,
 	capability_domain text NOT NULL DEFAULT 'chat',
 	health_check_connection_id text,
-	health_check_model text,
+	health_check_supported_model_id text,
 	health_check_endpoint_mode text,
 	last_health_check_at text,
 	next_health_check_at text,

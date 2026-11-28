@@ -25,7 +25,7 @@ func TestBuildPostgresModelSeedUpsertRendering(t *testing.T) {
 	if !strings.Contains(query, `INSERT INTO "juhe_business"."models"`) {
 		t.Fatal("bulk upsert misses the qualified insert target")
 	}
-	if !strings.Contains(query, "ON CONFLICT (coalesce(vendor_code, ''), scope, coalesce(system_account_id, ''), upstream_model) DO UPDATE SET") {
+	if !strings.Contains(query, "ON CONFLICT (coalesce(vendor_code, ''), scope, upstream_model) DO UPDATE SET") {
 		t.Fatal("bulk upsert misses the identity-index conflict clause")
 	}
 	for _, guard := range []string{"manual-override", "manual-visibility-override", "excluded.catalog_visible"} {
@@ -33,7 +33,7 @@ func TestBuildPostgresModelSeedUpsertRendering(t *testing.T) {
 			t.Fatalf("bulk upsert misses guard %q", guard)
 		}
 	}
-	// scope/system_account_id/currency are per-row literals, never parameters.
+	// scope/currency are per-row literals, never parameters.
 	if got := strings.Count(query, "'builtin'"); got != len(rows) {
 		t.Fatalf("'builtin' literal count = %d, want %d", got, len(rows))
 	}
@@ -41,9 +41,9 @@ func TestBuildPostgresModelSeedUpsertRendering(t *testing.T) {
 		t.Fatalf("'USD' literal count = %d, want %d", got, len(rows))
 	}
 	// 第二行行首元素格式校验：每行 41 参数，第二行从 $42 重启，且字面量列序
-	// 与首行一致（'builtin' 后紧跟 system_account_id 的 NULL，再接 status）。
-	if !strings.Contains(query, "),\n          ($42, $43, $44, $45, 'builtin', NULL, $46") {
-		t.Fatal("bulk upsert second row misses the 41-parameter restart with builtin/NULL literals")
+	// 与首行一致（'builtin' 后直接接 status）。
+	if !strings.Contains(query, "),\n          ($42, $43, $44, $45, 'builtin', $46") {
+		t.Fatal("bulk upsert second row misses the 41-parameter restart with the builtin literal")
 	}
 	if !strings.Contains(query, "$"+strconv.Itoa(len(args))) {
 		t.Fatalf("bulk upsert misses the final placeholder $%d", len(args))
@@ -196,7 +196,7 @@ func seedUpsertInsertColumnCount(t *testing.T, insertStatement string) int {
 // TestPostgresModelSeedUpsertRowArityMatchesTargetColumns 是 PG models 批量
 // upsert 的 arity 防线：目标列数 N 取自 pgSeedModelsColumns 本身，对渲染出的
 // 每一行 VALUES 元组做顶层逗号元素计数，逐行断言 == N，且每行恰有 41 个 $n
-// 占位符（41 参数 + 8 字面量）。历史 blocker：目标列 48 列而每行只渲染 43 值，
+// 占位符（41 参数 + 7 字面量 = 48 值）。历史 blocker：目标列 48 列而每行只渲染 43 值，
 // PG 执行报 42601 且第 25 列起整体错位。
 func TestPostgresModelSeedUpsertRowArityMatchesTargetColumns(t *testing.T) {
 	columnCount := seedUpsertInsertColumnCount(t, pgSeedModelsColumns)
@@ -229,7 +229,7 @@ func TestPostgresModelSeedUpsertRowArityMatchesTargetColumns(t *testing.T) {
 			}
 		}
 		if placeholders != 41 {
-			t.Fatalf("VALUES row %d placeholder count = %d, want 40", index+1, placeholders)
+			t.Fatalf("VALUES row %d placeholder count = %d, want 41", index+1, placeholders)
 		}
 	}
 }

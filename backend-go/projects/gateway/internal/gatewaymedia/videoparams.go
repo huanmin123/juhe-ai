@@ -22,15 +22,22 @@ var ErrParamUnsupported = errors.New("参数超出该模型/厂商能力边界")
 // VideoCapabilities 是视频 adapter 的能力声明（契约 §2.2 表"厂商不支持时"
 // 列的裁决输入）。M3 各厂商 adapter 按各自请求面声明。
 type VideoCapabilities struct {
-	SupportsNegativePrompt bool
-	SupportsSeed           bool
-	SupportsAudio          bool
-	SupportsN              bool
-	SupportsInputReference bool
-	SupportsSeconds        bool
-	SupportsSize           bool
-	SupportsFPS            bool
-	SupportsResolution     bool
+	SupportsNegativePrompt  bool
+	SupportsSeed            bool
+	SupportsAudio           bool
+	SupportsInputAudio      bool
+	SupportsInputVideo      bool
+	SupportsReturnLastFrame bool
+	SupportsN               bool
+	SupportsInputReference  bool
+	// SupportsInputImageParts enables the explicit workbench input_images
+	// shape. It is separate from SupportsInputReference so legacy one-image
+	// clients keep their provider-specific compatibility semantics.
+	SupportsInputImageParts bool
+	SupportsSeconds         bool
+	SupportsSize            bool
+	SupportsFPS             bool
+	SupportsResolution      bool
 }
 
 // NormalizedVideoParams 是归一后的视频创建参数（设计 §4.2.1 参数表）。指针
@@ -56,6 +63,7 @@ type NormalizedVideoParams struct {
 	FPS            *int
 	Resolution     string
 	Mode           string
+	InputMode      string
 	User           string
 	// Metadata 是唯一扩展通道的厂商参数包（设计 §5.1）；不参与
 	// params_applied，回显走 metadata_applied。
@@ -64,8 +72,40 @@ type NormalizedVideoParams struct {
 	// input_reference 三词同义）。网关只透传不解析存储（零存储）。
 	InputReference *string
 	ReferenceField string
-	ParamsApplied  []string
-	ParamsIgnored  []string
+	// InputImages is the ordered, explicitly typed reference-image list used
+	// by verified multimodal providers. The legacy InputReference field remains
+	// the sole representation for image/images/input_reference requests.
+	InputImages      []VideoInputImage
+	InputImagesField string
+	InputAudios      []VideoInputAudio
+	InputAudiosField string
+	InputVideos      []VideoInputVideo
+	InputVideosField string
+	ReturnLastFrame  *bool
+	ParamsApplied    []string
+	ParamsIgnored    []string
+}
+
+// VideoInputImage is one explicit image part in the public video request.
+// Only reference_image is accepted by the Seedance adapter at present.
+type VideoInputImage struct {
+	Role string
+	URL  string
+}
+
+// VideoInputAudio is one explicit reference-audio part. It is intentionally
+// separate from offline editor audio: only this list is sent to a provider.
+type VideoInputAudio struct {
+	Role string
+	URL  string
+}
+
+// VideoInputVideo is one explicit reference-video part. Ark accepts public
+// URLs or asset:// IDs here; Base64 data URLs are not part of the documented
+// video input contract.
+type VideoInputVideo struct {
+	Role string
+	URL  string
 }
 
 // ParseVideoParams 从已解析的 POST /v1/video/generations 请求 JSON 对象提取
@@ -101,7 +141,11 @@ func ParseVideoParams(body map[string]any, caps VideoCapabilities) (NormalizedVi
 	}
 	params.ParamsApplied = append(params.ParamsApplied, "model")
 
-	reference, referenceField, err := parseVideoReference(body, caps)
+	inputImages, inputImagesField, err := parseVideoInputImages(body, caps, params.Model)
+	if err != nil {
+		return NormalizedVideoParams{}, err
+	}
+	reference, referenceField, err := parseVideoReference(body, caps, len(inputImages) > 0)
 	if err != nil {
 		return NormalizedVideoParams{}, err
 	}
@@ -110,9 +154,45 @@ func ParseVideoParams(body map[string]any, caps VideoCapabilities) (NormalizedVi
 		params.ReferenceField = referenceField
 		params.ParamsApplied = append(params.ParamsApplied, referenceField)
 	}
+	if len(inputImages) > 0 {
+		params.InputImages = inputImages
+		params.InputImagesField = inputImagesField
+		params.ParamsApplied = append(params.ParamsApplied, inputImagesField)
+	}
+	inputAudios, inputAudiosField, err := parseVideoInputAudios(body, caps, params.Model)
+	if err != nil {
+		return NormalizedVideoParams{}, err
+	}
+	if len(inputAudios) > 0 {
+		params.InputAudios = inputAudios
+		params.InputAudiosField = inputAudiosField
+		params.ParamsApplied = append(params.ParamsApplied, inputAudiosField)
+	}
+	inputVideos, inputVideosField, err := parseVideoInputVideos(body, caps, params.Model)
+	if err != nil {
+		return NormalizedVideoParams{}, err
+	}
+	if len(inputVideos) > 0 {
+		params.InputVideos = inputVideos
+		params.InputVideosField = inputVideosField
+		params.ParamsApplied = append(params.ParamsApplied, inputVideosField)
+	}
+	if reference != nil && (len(inputImages) > 0 || len(inputAudios) > 0 || len(inputVideos) > 0) {
+		return NormalizedVideoParams{}, fmt.Errorf("%w: input_reference 不能与显式素材字段同时出现", ErrParamUnsupported)
+	}
+	if raw, present := body["input_mode"]; present && raw != nil {
+		text, ok := raw.(string)
+		if !ok || strings.TrimSpace(text) == "" {
+			return NormalizedVideoParams{}, fmt.Errorf("视频生成请求 input_mode 必须是非空字符串")
+		}
+		params.InputMode = strings.TrimSpace(text)
+		if err := validateVideoInputMode(params.InputMode, inputImages, inputAudios, inputVideos); err != nil {
+			return NormalizedVideoParams{}, err
+		}
+	}
 	if strings.TrimSpace(prompt) == "" {
-		if reference == nil {
-			return NormalizedVideoParams{}, fmt.Errorf("视频生成请求缺少 prompt（无图引用时必填）")
+		if reference == nil && len(inputImages) == 0 && len(inputAudios) == 0 && len(inputVideos) == 0 {
+			return NormalizedVideoParams{}, fmt.Errorf("视频生成请求缺少 prompt（无参考素材时必填）")
 		}
 	} else {
 		params.ParamsApplied = append(params.ParamsApplied, "prompt")
@@ -195,8 +275,25 @@ func ParseVideoParams(body map[string]any, caps VideoCapabilities) (NormalizedVi
 			return NormalizedVideoParams{}, fmt.Errorf("视频生成请求 audio 必须是布尔值")
 		}
 		params.Audio = &flag
+		if caps.SupportsAudio && !SeedanceSupportsAudioOutput(params.Model) && strings.HasPrefix(params.Model, "doubao-seedance-") {
+			return NormalizedVideoParams{}, fmt.Errorf("%w: %s 不支持 generate_audio", ErrParamUnsupported, params.Model)
+		}
 		if caps.SupportsAudio {
 			params.ParamsApplied = append(params.ParamsApplied, "audio")
+		}
+	}
+
+	if raw, present := body["return_last_frame"]; present && raw != nil {
+		flag, ok := raw.(bool)
+		if !ok {
+			return NormalizedVideoParams{}, fmt.Errorf("视频生成请求 return_last_frame 必须是布尔值")
+		}
+		params.ReturnLastFrame = &flag
+		if flag && strings.HasPrefix(params.Model, "doubao-seedance-") && !SeedanceSupportsReturnLastFrame(params.Model) {
+			return NormalizedVideoParams{}, fmt.Errorf("%w: 未验证 %s 的 return_last_frame 能力", ErrParamUnsupported, params.Model)
+		}
+		if caps.SupportsReturnLastFrame {
+			params.ParamsApplied = append(params.ParamsApplied, "return_last_frame")
 		}
 	}
 
@@ -251,7 +348,14 @@ func ParseVideoParams(body map[string]any, caps VideoCapabilities) (NormalizedVi
 // parseVideoReference 解析 image/images/input_reference 三词同义图引用。
 // 同时给出时要求值完全一致（不一致即语义冲突 400）；images 只接受 1 个
 // （多参考图能力未开放，不静默截断）。返回统一引用值与用户使用的词。
-func parseVideoReference(body map[string]any, caps VideoCapabilities) (*string, string, error) {
+func parseVideoReference(body map[string]any, caps VideoCapabilities, explicitImages bool) (*string, string, error) {
+	if explicitImages {
+		for _, name := range []string{"image", "images", "input_reference"} {
+			if _, present := body[name]; present {
+				return nil, "", fmt.Errorf("%w: input_images 不能与 %s 同时出现", ErrParamUnsupported, name)
+			}
+		}
+	}
 	var (
 		value *string
 		field string
@@ -311,6 +415,280 @@ func parseVideoReference(body map[string]any, caps VideoCapabilities) (*string, 
 		return nil, "", fmt.Errorf("%w: 该模型不支持图生视频（%s）", ErrParamUnsupported, field)
 	}
 	return value, field, nil
+}
+
+// parseVideoInputImages validates the explicit multimodal input shape. This
+// parser intentionally accepts only the stable role/url subset that the
+// Seedance adapter can map to Ark content parts. It does not infer roles from
+// array order and does not silently truncate excess images.
+func parseVideoInputImages(body map[string]any, caps VideoCapabilities, model string) ([]VideoInputImage, string, error) {
+	raw, present := body["input_images"]
+	if !present {
+		return nil, "", nil
+	}
+	if !caps.SupportsInputImageParts {
+		return nil, "", fmt.Errorf("%w: 该模型不支持显式 input_images", ErrParamUnsupported)
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil, "", fmt.Errorf("%w: input_images 必须是非空对象数组", ErrParamUnsupported)
+	}
+	images := make([]VideoInputImage, 0, len(items))
+	counts := map[string]int{}
+	for index, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			return nil, "", fmt.Errorf("%w: input_images[%d] 必须是对象", ErrParamUnsupported, index)
+		}
+		role, ok := object["role"].(string)
+		role = strings.TrimSpace(role)
+		if role != "first_frame" && role != "last_frame" && role != "reference_image" {
+			return nil, "", fmt.Errorf("%w: input_images[%d].role 必须是 first_frame、last_frame 或 reference_image", ErrParamUnsupported, index)
+		}
+		url, ok := object["url"].(string)
+		if !ok || strings.TrimSpace(url) == "" {
+			return nil, "", fmt.Errorf("%w: input_images[%d].url 必须是非空 URL 或 data URL", ErrParamUnsupported, index)
+		}
+		counts[role]++
+		images = append(images, VideoInputImage{Role: role, URL: url})
+	}
+	if counts["first_frame"] > 1 || counts["last_frame"] > 1 {
+		return nil, "", fmt.Errorf("%w: first_frame/last_frame 各最多一张", ErrParamUnsupported)
+	}
+	if counts["last_frame"] > 0 && counts["first_frame"] == 0 {
+		return nil, "", fmt.Errorf("%w: last_frame 必须与 first_frame 同时提供", ErrParamUnsupported)
+	}
+	if counts["first_frame"] > 0 || counts["last_frame"] > 0 {
+		if !SeedanceSupportsFirstLastFrame(model) {
+			return nil, "", fmt.Errorf("%w: 未验证该 Seedance 型号的首尾帧能力", ErrParamUnsupported)
+		}
+		if counts["reference_image"] > 0 {
+			return nil, "", fmt.Errorf("%w: 首尾帧输入不能与 reference_image 混用", ErrParamUnsupported)
+		}
+	} else {
+		max := SeedanceReferenceImageLimit(model)
+		if max == 0 {
+			return nil, "", fmt.Errorf("%w: 未验证该 Seedance 型号的显式参考图能力", ErrParamUnsupported)
+		}
+		if counts["reference_image"] == 0 {
+			return nil, "", fmt.Errorf("%w: input_images 至少需要一张图片", ErrParamUnsupported)
+		}
+		if counts["reference_image"] > max {
+			return nil, "", fmt.Errorf("%w: %s 最多支持 %d 张参考图", ErrParamUnsupported, model, max)
+		}
+	}
+	return images, "input_images", nil
+}
+
+func parseVideoInputAudios(body map[string]any, caps VideoCapabilities, model string) ([]VideoInputAudio, string, error) {
+	raw, present := body["input_audios"]
+	if !present {
+		return nil, "", nil
+	}
+	if !caps.SupportsInputAudio {
+		return nil, "", fmt.Errorf("%w: 该模型不支持参考音频", ErrParamUnsupported)
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil, "", fmt.Errorf("%w: input_audios 必须是非空对象数组", ErrParamUnsupported)
+	}
+	max := SeedanceReferenceAudioLimit(model)
+	if max == 0 {
+		return nil, "", fmt.Errorf("%w: 未验证该 Seedance 型号的参考音频能力", ErrParamUnsupported)
+	}
+	if len(items) > max {
+		return nil, "", fmt.Errorf("%w: %s 最多支持 %d 条参考音频", ErrParamUnsupported, model, max)
+	}
+	if SeedanceAudioReferenceRequiresImage(model) {
+		imageCount := 0
+		for _, image := range bodyInputImages(body) {
+			if image.Role == "reference_image" {
+				imageCount++
+			}
+		}
+		rawVideos, _ := body["input_videos"].([]any)
+		if imageCount == 0 && len(rawVideos) == 0 {
+			return nil, "", fmt.Errorf("%w: %s 的参考音频必须与至少一条参考视频或一张 reference_image 同时输入", ErrParamUnsupported, model)
+		}
+	}
+	audios := make([]VideoInputAudio, 0, len(items))
+	for index, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			return nil, "", fmt.Errorf("%w: input_audios[%d] 必须是对象", ErrParamUnsupported, index)
+		}
+		role, ok := object["role"].(string)
+		if !ok || strings.TrimSpace(role) != "reference_audio" {
+			return nil, "", fmt.Errorf("%w: input_audios[%d].role 必须是 reference_audio", ErrParamUnsupported, index)
+		}
+		url, ok := object["url"].(string)
+		if !ok || strings.TrimSpace(url) == "" {
+			return nil, "", fmt.Errorf("%w: input_audios[%d].url 必须是非空 URL 或 data URL", ErrParamUnsupported, index)
+		}
+		audios = append(audios, VideoInputAudio{Role: "reference_audio", URL: url})
+	}
+	return audios, "input_audios", nil
+}
+
+func parseVideoInputVideos(body map[string]any, caps VideoCapabilities, model string) ([]VideoInputVideo, string, error) {
+	raw, present := body["input_videos"]
+	if !present {
+		return nil, "", nil
+	}
+	if !caps.SupportsInputVideo {
+		return nil, "", fmt.Errorf("%w: 该模型不支持参考视频", ErrParamUnsupported)
+	}
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil, "", fmt.Errorf("%w: input_videos 必须是非空对象数组", ErrParamUnsupported)
+	}
+	max := SeedanceReferenceVideoLimit(model)
+	if max == 0 {
+		return nil, "", fmt.Errorf("%w: 未验证该 Seedance 型号的参考视频能力", ErrParamUnsupported)
+	}
+	if len(items) > max {
+		return nil, "", fmt.Errorf("%w: %s 最多支持 %d 条参考视频", ErrParamUnsupported, model, max)
+	}
+	videos := make([]VideoInputVideo, 0, len(items))
+	for index, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			return nil, "", fmt.Errorf("%w: input_videos[%d] 必须是对象", ErrParamUnsupported, index)
+		}
+		role, ok := object["role"].(string)
+		if !ok || strings.TrimSpace(role) != "reference_video" {
+			return nil, "", fmt.Errorf("%w: input_videos[%d].role 必须是 reference_video", ErrParamUnsupported, index)
+		}
+		url, ok := object["url"].(string)
+		url = strings.TrimSpace(url)
+		if !ok || url == "" {
+			return nil, "", fmt.Errorf("%w: input_videos[%d].url 必须是非空公网 URL 或 asset:// ID", ErrParamUnsupported, index)
+		}
+		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "asset://") {
+			return nil, "", fmt.Errorf("%w: input_videos[%d].url 只接受 http(s) 公网 URL 或 asset:// ID", ErrParamUnsupported, index)
+		}
+		videos = append(videos, VideoInputVideo{Role: "reference_video", URL: url})
+	}
+	return videos, "input_videos", nil
+}
+
+func bodyInputImages(body map[string]any) []VideoInputImage {
+	items, _ := body["input_images"].([]any)
+	images := make([]VideoInputImage, 0, len(items))
+	for _, item := range items {
+		object, _ := item.(map[string]any)
+		role, _ := object["role"].(string)
+		url, _ := object["url"].(string)
+		images = append(images, VideoInputImage{Role: strings.TrimSpace(role), URL: url})
+	}
+	return images
+}
+
+func validateVideoInputMode(mode string, images []VideoInputImage, audios []VideoInputAudio, videos []VideoInputVideo) error {
+	first, last, refs := 0, 0, 0
+	for _, image := range images {
+		switch image.Role {
+		case "first_frame":
+			first++
+		case "last_frame":
+			last++
+		case "reference_image":
+			refs++
+		}
+	}
+	hasAudio := len(audios) > 0
+	hasVideo := len(videos) > 0
+	valid := false
+	switch mode {
+	case "text":
+		valid = first == 0 && last == 0 && refs == 0 && !hasAudio && !hasVideo
+	case "first_frame":
+		valid = first == 1 && last == 0 && refs == 0 && !hasAudio && !hasVideo
+	case "first_last_frame":
+		valid = first == 1 && last == 1 && refs == 0 && !hasAudio && !hasVideo
+	case "reference", "multimodal_reference":
+		valid = first == 0 && last == 0 && (refs > 0 || hasAudio || hasVideo)
+	case "first_frame_and_reference":
+		// ModelArk explicitly treats image-to-video and omni reference-to-video
+		// as mutually exclusive; do not infer a mixed mode.
+		valid = false
+	default:
+		return fmt.Errorf("%w: input_mode 不支持 %q", ErrParamUnsupported, mode)
+	}
+	if !valid {
+		return fmt.Errorf("%w: input_mode %q 与输入素材角色不匹配", ErrParamUnsupported, mode)
+	}
+	return nil
+}
+
+// SeedanceReferenceImageLimit returns the supported image count for an exact model ID.
+func SeedanceReferenceImageLimit(model string) int {
+	switch strings.TrimSpace(model) {
+	case "doubao-seedance-2-5-260628":
+		return 30
+	case "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615":
+		return 9
+	default:
+		return 0
+	}
+}
+
+// SeedanceReferenceAudioLimit returns the exact-model audio clip limit.
+func SeedanceReferenceAudioLimit(model string) int {
+	switch strings.TrimSpace(model) {
+	case "doubao-seedance-2-5-260628":
+		return 10
+	case "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615":
+		return 3
+	default:
+		return 0
+	}
+}
+
+// SeedanceReferenceVideoLimit returns the exact-model reference-video clip
+// limit. Ark documents 3 for the 2.0 family and 10 for 2.5.
+func SeedanceReferenceVideoLimit(model string) int {
+	switch strings.TrimSpace(model) {
+	case "doubao-seedance-2-5-260628":
+		return 10
+	case "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615":
+		return 3
+	default:
+		return 0
+	}
+}
+
+func SeedanceSupportsFirstLastFrame(model string) bool {
+	switch strings.TrimSpace(model) {
+	case "doubao-seedance-2-5-260628", "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615":
+		return true
+	default:
+		return false
+	}
+}
+
+func SeedanceSupportsAudioOutput(model string) bool {
+	return SeedanceReferenceAudioLimit(model) > 0
+}
+
+func SeedanceAudioReferenceRequiresImage(model string) bool {
+	switch strings.TrimSpace(model) {
+	case "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615":
+		return true
+	default:
+		return false
+	}
+}
+
+// SeedanceSupportsReturnLastFrame reports exact model IDs validated for the
+// return_last_frame request and retrieval response pair.
+func SeedanceSupportsReturnLastFrame(model string) bool {
+	switch strings.TrimSpace(model) {
+	case "doubao-seedance-2-5-260628", "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-0-mini-260615":
+		return true
+	default:
+		return false
+	}
 }
 
 // parseVideoSecondsFields 解析 duration/seconds 两个同义时长字段。同时给出
@@ -423,6 +801,9 @@ func ComputeParamsIgnored(params NormalizedVideoParams, caps VideoCapabilities) 
 	}
 	if params.Audio != nil && !caps.SupportsAudio {
 		ignored = append(ignored, "audio")
+	}
+	if params.ReturnLastFrame != nil && !caps.SupportsReturnLastFrame {
+		ignored = append(ignored, "return_last_frame")
 	}
 	if params.Resolution != "" && !caps.SupportsResolution {
 		ignored = append(ignored, "resolution")
