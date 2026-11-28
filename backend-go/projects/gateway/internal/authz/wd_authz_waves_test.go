@@ -158,17 +158,19 @@ func TestWdRouteReadErrorsSurfaceAs400Or500(t *testing.T) {
 
 func TestWdCreateRouteLimitsAndConflict(t *testing.T) {
 	f, deps, _ := wdNewRouteFixture(t)
-	// limits 键随授权额度域退役：严格 schema 直接拒绝。
-	recorder := httptest.NewRecorder()
+	// limits 键随授权额度域退役：严格 schema 直接拒绝。英文 zod 原文依赖
+	// decodeStrictJSON 的 upstream 标记；裸 recorder 不实现 kernel.UpstreamMarker
+	// 会被 localize 兜底改写，须用带标记的 recorder 模拟 kernel localizeWriter 链。
+	limitsRecorder := newUpstreamRecorder()
 	retiredLimitsBody := `{"resourceType":"group","resourceId":"grp_r","granteeType":"system_account","granteeUsername":"grantee","limits":{"daily":{"enabled":true,"limit":3}}}`
-	deps.create(recorder, wdJSONRequest(t, http.MethodPost, "/__aisys__/api/my-authorizations",
+	deps.create(limitsRecorder, wdJSONRequest(t, http.MethodPost, "/__aisys__/api/my-authorizations",
 		retiredLimitsBody, wdAuthCtx("owner", "user")))
-	if recorder.Code != http.StatusBadRequest || decodeWd(recorder) != "Unrecognized key(s) in object: 'limits'" {
-		t.Fatalf("limits 键应被严格 schema 拒绝: %d %s", recorder.Code, recorder.Body.String())
+	if limitsRecorder.Code != http.StatusBadRequest || decodeWd(limitsRecorder.ResponseRecorder) != "Unrecognized key(s) in object: 'limits'" {
+		t.Fatalf("limits 键应被严格 schema 拒绝: %d %s", limitsRecorder.Code, limitsRecorder.Body.String())
 	}
 
 	// 无 limits 直发：创建成功并回显 grant/source 标识。
-	recorder = httptest.NewRecorder()
+	recorder := httptest.NewRecorder()
 	createBody := `{"resourceType":"group","resourceId":"grp_r","granteeType":"system_account","granteeUsername":"grantee"}`
 	deps.create(recorder, wdJSONRequest(t, http.MethodPost, "/__aisys__/api/my-authorizations",
 		createBody, wdAuthCtx("owner", "user")))
@@ -243,14 +245,6 @@ func TestWdGranteeGroupOptionClauses(t *testing.T) {
 	rows, err := f.store.ListAuthorizationGranteeGroups(context.Background(), withIDs)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("ids 子句错误: %#v %v", rows, err)
-	}
-	// providerCode 子句（设计 §8）：组无 provider 维度，入参接受但不参与过滤，
-	// 结果与无过滤一致。
-	withProvider := base
-	withProvider.ProviderCode = "anthropic"
-	rows, err = f.store.ListAuthorizationGranteeGroups(context.Background(), withProvider)
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("provider 子句应被忽略: %#v %v", rows, err)
 	}
 	// keyword 子句（组名前缀）。
 	withKeyword := base

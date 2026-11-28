@@ -76,31 +76,6 @@ const accountsPGFixtureSchema = `
       created_at text NOT NULL,
       last_seen_at text NOT NULL
     );
-	CREATE TABLE IF NOT EXISTS juhe_business.providers (
-      id text PRIMARY KEY,
-      code text NOT NULL UNIQUE,
-      name text NOT NULL,
-      description text,
-      parent_code text,
-      enabled integer NOT NULL DEFAULT 1,
-      created_at text NOT NULL,
-      updated_at text NOT NULL
-    );
-	CREATE TABLE IF NOT EXISTS juhe_business.provider_protocol_profiles (
-      id text PRIMARY KEY,
-      provider_code text NOT NULL,
-      name text NOT NULL,
-      description text,
-      enabled integer NOT NULL DEFAULT 1,
-      protocol_code text NOT NULL,
-      protocol_version text NOT NULL,
-      base_url text NOT NULL,
-      default_health_check_model text NOT NULL,
-      account_types_json text NOT NULL,
-      capabilities_json text NOT NULL,
-      created_at text NOT NULL,
-      updated_at text NOT NULL
-    );
 	CREATE TABLE IF NOT EXISTS juhe_business.vendors (
       id text PRIMARY KEY,
       code text NOT NULL UNIQUE,

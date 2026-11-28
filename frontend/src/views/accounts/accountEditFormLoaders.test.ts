@@ -43,24 +43,29 @@ function basicCredentials(baseUrl = 'https://api.minimax.chat/v1'): Record<strin
   return { base_url: baseUrl }
 }
 
-describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
-  it('minimax 账户：详情档案空 + 连接 preset → 派生供应商与档案身份（原来被「配置不完整」拦死）', () => {
+describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）', () => {
+  it('minimax 媒体账户：详情携带 registry 派生的档案与 preset → 原样装载', () => {
     const defaults = defaultAccountForm('minimax', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
-      account: editDetail({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
+      account: editDetail({
+        providerCode: 'minimax',
+        providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'minimax_media'
+      }),
       credentials: basicCredentials(),
       defaults
     })
     expect(patch.providerCode).toBe('minimax')
     expect(patch.providerProtocolProfileId).toBe(MINIMAX_OPENAI_V1_PROFILE_ID)
+    expect(patch.connectionPresetCode).toBe('minimax_media')
   })
 
-  it('volcengine OpenSpeech 音频账户：派生 OpenSpeech 档案，保存链可正向导出同 preset', () => {
+  it('volcengine OpenSpeech 音频账户：档案/preset 原样装载（保存链直用同一 preset）', () => {
     const defaults = defaultAccountForm('volcengine', 'api_key', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: 'volcengine',
-        providerProtocolProfileId: '',
+        providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'volcengine_openspeech',
         healthCheckEndpointMode: 'audio_speech'
       }),
@@ -69,8 +74,21 @@ describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
     })
     expect(patch.providerCode).toBe('volcengine')
     expect(patch.providerProtocolProfileId).toBe(VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID)
+    expect(patch.connectionPresetCode).toBe('volcengine_openspeech')
     expect(patch.speechAppId).toBe('app-1')
     expect(patch.speechToken).toBe('token-1')
+  })
+
+  it('详情缺档案时不前端自造身份（不再有 preset 反查补偿），保持空值由保存校验拦下', () => {
+    const defaults = defaultAccountForm('minimax', 'api_key', providers)
+    const { patch } = buildAccountBasicEditFormLoad({
+      account: editDetail({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
+      credentials: basicCredentials(),
+      defaults
+    })
+    expect(patch.providerCode).toBe('minimax')
+    expect(patch.providerProtocolProfileId).toBe('')
+    expect(patch.connectionPresetCode).toBe('minimax_media')
   })
 
   it('已退役 generic_http 账户：编辑装载保持 fail-closed（providerCode 为空）', () => {
@@ -117,7 +135,7 @@ describe('buildAccountBasicEditFormLoad 档案派生（T102）', () => {
   })
 })
 
-describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口）', () => {
+describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', () => {
   function cloneContext(partial: Partial<AccountCloneContext>): AccountCloneContext {
     return {
       id: 'acc_t102',
@@ -148,14 +166,19 @@ describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口�
     } as AccountCloneContext
   }
 
-  it('minimax 克隆源：详情档案空 → 供应商身份保住，档案落供应商默认（可保存）', () => {
+  it('minimax 克隆源：详情携带档案与 preset → 原样装载', () => {
     const defaults = defaultAccountForm('minimax', 'api_key', providers)
     const { patch } = buildAccountCloneFormLoad({
-      account: cloneContext({ providerCode: 'minimax', providerProtocolProfileId: '' }),
+      account: cloneContext({
+        providerCode: 'minimax',
+        providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'minimax_media'
+      }),
       defaults
     })
     expect(patch.providerCode).toBe('minimax')
     expect(patch.providerProtocolProfileId).toBe(MINIMAX_OPENAI_V1_PROFILE_ID)
+    expect(patch.connectionPresetCode).toBe('minimax_media')
   })
 
   it('generic 克隆源（无 preset 字段、vendor 空）：fail-closed 保持 providerCode 空', () => {
@@ -167,13 +190,28 @@ describe('buildAccountCloneFormLoad 档案派生（T102：克隆链同源缺口�
     expect(patch.providerCode).toBe('')
   })
 
-  it('OpenSpeech 克隆源：档案空 + vendor 身份在 → 落供应商默认档案（volcengine 默认 Ark）', () => {
+  it('OpenSpeech 克隆源：按详情档案原样装载（不再落 vendor 默认 Ark）', () => {
     const defaults = defaultAccountForm('volcengine', 'api_key', providers)
     const { patch } = buildAccountCloneFormLoad({
-      account: cloneContext({ providerCode: 'volcengine', providerProtocolProfileId: '' }),
+      account: cloneContext({
+        providerCode: 'volcengine',
+        providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'volcengine_openspeech'
+      }),
       defaults
     })
     expect(patch.providerCode).toBe('volcengine')
-    expect(patch.providerProtocolProfileId).toBe('profile_volcengine_openai_v1')
+    expect(patch.providerProtocolProfileId).toBe(VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID)
+    expect(patch.connectionPresetCode).toBe('volcengine_openspeech')
+  })
+
+  it('详情档案缺失时不前端补偿：档案保持空、preset 原样装载', () => {
+    const defaults = defaultAccountForm('minimax', 'api_key', providers)
+    const { patch } = buildAccountCloneFormLoad({
+      account: cloneContext({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
+      defaults
+    })
+    expect(patch.providerProtocolProfileId).toBe('')
+    expect(patch.connectionPresetCode).toBe('minimax_media')
   })
 })

@@ -18,7 +18,7 @@ import (
 
 // PG 统计扣减链的渲染与语义测试：无真库环境，用录制驱动捕获全部语句，
 // SQL 文本与参数逐字符断言（对照 Node 归档的 PG 路径模板，占位符经独立的
-// bindTestPG 重写为 $n）；SQLite 侧用真实内存库做扣减语义互证。
+// bindTestPG 重写为 $n）。
 
 // ---- 录制驱动 ----
 
@@ -180,9 +180,9 @@ func (r *recordedRows) Next(dest []driver.Value) error {
 	return nil
 }
 
-// openRecorderPG 打开一个 PG 模式的录制库句柄。
+// openRecorderPG 打开一个 PG 录制库句柄。
 func openRecorderPG(rec *pgRecorder) *DB {
-	return &DB{DB: sql.OpenDB(recorderConnector{rec: rec}), Postgres: true}
+	return &DB{DB: sql.OpenDB(recorderConnector{rec: rec})}
 }
 
 // bindTestPG 是测试内独立的 ?→$n 重写器（不复用 DB.Bind，避免渲染断言循环论证）。
@@ -1262,133 +1262,6 @@ func retentionTarget() retention.ExpiredDeletedAccountTarget {
 		AuthorizationIDs:  []string{"auth-1"},
 	}
 }
-
-// ---- SQLite 对照语义互证 ----
-
-const sqliteInterlockSchema = `
-CREATE TABLE usage_stats_totals (
-  system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  input_tokens REAL DEFAULT 0, output_tokens REAL DEFAULT 0,
-  cache_read_tokens REAL DEFAULT 0, cache_read_cost_usd REAL DEFAULT 0,
-  cache_write_tokens REAL DEFAULT 0, cache_write_1h_tokens REAL DEFAULT 0,
-  cache_write_cost_usd REAL DEFAULT 0, thinking_tokens REAL DEFAULT 0,
-  input_image_tokens REAL DEFAULT 0, output_image_tokens REAL DEFAULT 0,
-  input_audio_tokens REAL DEFAULT 0, output_audio_tokens REAL DEFAULT 0,
-  tts_input_chars REAL DEFAULT 0, audio_input_seconds REAL DEFAULT 0, output_video_seconds REAL DEFAULT 0,
-  total_cost_usd REAL DEFAULT 0, success_cost_usd REAL DEFAULT 0, duration_ms_sum REAL DEFAULT 0,
-  duration_ms_count REAL DEFAULT 0, duration_ms_max REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  first_token_ms_max REAL DEFAULT 0, last_used_at TEXT, last_error_at TEXT, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id)
-);
-CREATE TABLE usage_stats_minute (stat_minute TEXT NOT NULL, system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  input_tokens REAL DEFAULT 0, output_tokens REAL DEFAULT 0,
-  cache_read_tokens REAL DEFAULT 0, cache_read_cost_usd REAL DEFAULT 0,
-  cache_write_tokens REAL DEFAULT 0, cache_write_1h_tokens REAL DEFAULT 0,
-  cache_write_cost_usd REAL DEFAULT 0, thinking_tokens REAL DEFAULT 0,
-  input_image_tokens REAL DEFAULT 0, output_image_tokens REAL DEFAULT 0,
-  input_audio_tokens REAL DEFAULT 0, output_audio_tokens REAL DEFAULT 0,
-  tts_input_chars REAL DEFAULT 0, audio_input_seconds REAL DEFAULT 0, output_video_seconds REAL DEFAULT 0,
-  total_cost_usd REAL DEFAULT 0, success_cost_usd REAL DEFAULT 0, duration_ms_sum REAL DEFAULT 0,
-  duration_ms_count REAL DEFAULT 0, duration_ms_max REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  first_token_ms_max REAL DEFAULT 0, last_used_at TEXT, last_error_at TEXT, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_minute));
-CREATE TABLE usage_stats_hourly (stat_hour TEXT NOT NULL, system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  input_tokens REAL DEFAULT 0, output_tokens REAL DEFAULT 0,
-  cache_read_tokens REAL DEFAULT 0, cache_read_cost_usd REAL DEFAULT 0,
-  cache_write_tokens REAL DEFAULT 0, cache_write_1h_tokens REAL DEFAULT 0,
-  cache_write_cost_usd REAL DEFAULT 0, thinking_tokens REAL DEFAULT 0,
-  input_image_tokens REAL DEFAULT 0, output_image_tokens REAL DEFAULT 0,
-  input_audio_tokens REAL DEFAULT 0, output_audio_tokens REAL DEFAULT 0,
-  tts_input_chars REAL DEFAULT 0, audio_input_seconds REAL DEFAULT 0, output_video_seconds REAL DEFAULT 0,
-  total_cost_usd REAL DEFAULT 0, success_cost_usd REAL DEFAULT 0, duration_ms_sum REAL DEFAULT 0,
-  duration_ms_count REAL DEFAULT 0, duration_ms_max REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  first_token_ms_max REAL DEFAULT 0, last_used_at TEXT, last_error_at TEXT, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_hour));
-CREATE TABLE usage_stats_daily (stat_date TEXT NOT NULL, system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  input_tokens REAL DEFAULT 0, output_tokens REAL DEFAULT 0,
-  cache_read_tokens REAL DEFAULT 0, cache_read_cost_usd REAL DEFAULT 0,
-  cache_write_tokens REAL DEFAULT 0, cache_write_1h_tokens REAL DEFAULT 0,
-  cache_write_cost_usd REAL DEFAULT 0, thinking_tokens REAL DEFAULT 0,
-  input_image_tokens REAL DEFAULT 0, output_image_tokens REAL DEFAULT 0,
-  input_audio_tokens REAL DEFAULT 0, output_audio_tokens REAL DEFAULT 0,
-  tts_input_chars REAL DEFAULT 0, audio_input_seconds REAL DEFAULT 0, output_video_seconds REAL DEFAULT 0,
-  total_cost_usd REAL DEFAULT 0, success_cost_usd REAL DEFAULT 0, duration_ms_sum REAL DEFAULT 0,
-  duration_ms_count REAL DEFAULT 0, duration_ms_max REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  first_token_ms_max REAL DEFAULT 0, last_used_at TEXT, last_error_at TEXT, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date));
-CREATE TABLE usage_stats_weekly (stat_week TEXT NOT NULL, system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  input_tokens REAL DEFAULT 0, output_tokens REAL DEFAULT 0,
-  cache_read_tokens REAL DEFAULT 0, cache_read_cost_usd REAL DEFAULT 0,
-  cache_write_tokens REAL DEFAULT 0, cache_write_1h_tokens REAL DEFAULT 0,
-  cache_write_cost_usd REAL DEFAULT 0, thinking_tokens REAL DEFAULT 0,
-  input_image_tokens REAL DEFAULT 0, output_image_tokens REAL DEFAULT 0,
-  input_audio_tokens REAL DEFAULT 0, output_audio_tokens REAL DEFAULT 0,
-  tts_input_chars REAL DEFAULT 0, audio_input_seconds REAL DEFAULT 0, output_video_seconds REAL DEFAULT 0,
-  total_cost_usd REAL DEFAULT 0, success_cost_usd REAL DEFAULT 0, duration_ms_sum REAL DEFAULT 0,
-  duration_ms_count REAL DEFAULT 0, duration_ms_max REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  first_token_ms_max REAL DEFAULT 0, last_used_at TEXT, last_error_at TEXT, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_week));
-CREATE TABLE usage_stats_monthly (stat_month TEXT NOT NULL, system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  input_tokens REAL DEFAULT 0, output_tokens REAL DEFAULT 0,
-  cache_read_tokens REAL DEFAULT 0, cache_read_cost_usd REAL DEFAULT 0,
-  cache_write_tokens REAL DEFAULT 0, cache_write_1h_tokens REAL DEFAULT 0,
-  cache_write_cost_usd REAL DEFAULT 0, thinking_tokens REAL DEFAULT 0,
-  input_image_tokens REAL DEFAULT 0, output_image_tokens REAL DEFAULT 0,
-  input_audio_tokens REAL DEFAULT 0, output_audio_tokens REAL DEFAULT 0,
-  tts_input_chars REAL DEFAULT 0, audio_input_seconds REAL DEFAULT 0, output_video_seconds REAL DEFAULT 0,
-  total_cost_usd REAL DEFAULT 0, success_cost_usd REAL DEFAULT 0, duration_ms_sum REAL DEFAULT 0,
-  duration_ms_count REAL DEFAULT 0, duration_ms_max REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  first_token_ms_max REAL DEFAULT 0, last_used_at TEXT, last_error_at TEXT, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_month));
-CREATE TABLE usage_latency_minute (system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  stat_minute TEXT NOT NULL, metric_type TEXT NOT NULL, bucket_upper_bound_ms INTEGER NOT NULL,
-  sample_count REAL DEFAULT 0, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_minute, metric_type, bucket_upper_bound_ms));
-CREATE TABLE usage_latency_hourly (system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  stat_hour TEXT NOT NULL, metric_type TEXT NOT NULL, bucket_upper_bound_ms INTEGER NOT NULL,
-  sample_count REAL DEFAULT 0, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_hour, metric_type, bucket_upper_bound_ms));
-CREATE TABLE usage_latency_daily (system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  stat_date TEXT NOT NULL, metric_type TEXT NOT NULL, bucket_upper_bound_ms INTEGER NOT NULL,
-  sample_count REAL DEFAULT 0, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date, metric_type, bucket_upper_bound_ms));
-CREATE TABLE usage_latency_weekly (system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  stat_week TEXT NOT NULL, metric_type TEXT NOT NULL, bucket_upper_bound_ms INTEGER NOT NULL,
-  sample_count REAL DEFAULT 0, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_week, metric_type, bucket_upper_bound_ms));
-CREATE TABLE usage_latency_monthly (system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-  stat_month TEXT NOT NULL, metric_type TEXT NOT NULL, bucket_upper_bound_ms INTEGER NOT NULL,
-  sample_count REAL DEFAULT 0, updated_at TEXT,
-  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_month, metric_type, bucket_upper_bound_ms));
-CREATE TABLE account_quality_minute_stats (
-  account_id TEXT NOT NULL, stat_minute TEXT NOT NULL,
-  request_count REAL DEFAULT 0, success_count REAL DEFAULT 0, error_count REAL DEFAULT 0,
-  first_token_ms_sum REAL DEFAULT 0, first_token_ms_count REAL DEFAULT 0,
-  last_sample_at TEXT, last_success_at TEXT, last_error_at TEXT, last_error_message TEXT, updated_at TEXT,
-  PRIMARY KEY (account_id, stat_minute)
-);
-CREATE TABLE account_quality_dirty_accounts (
-  account_id TEXT PRIMARY KEY, first_dirty_at TEXT, updated_at TEXT
-);
-CREATE TABLE usage_record_cleanup_deductions (
-  usage_id TEXT NOT NULL, source_shard_key TEXT NOT NULL,
-  api_key_id TEXT, account_id TEXT, system_account_id TEXT, record_json TEXT,
-  stats_subtracted_at TEXT, shard_deleted_at TEXT, created_at TEXT, updated_at TEXT,
-  PRIMARY KEY (usage_id, source_shard_key)
-);
-`
 
 func TestUpsertAccountUsageSnapshotsPostgresStatement(t *testing.T) {
 	rec := newPGRecorder()

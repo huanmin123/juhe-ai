@@ -48,18 +48,31 @@ type RevisionConflictError struct{ Message string }
 
 func (e *RevisionConflictError) Error() string { return e.Message }
 
-// Provider codes and protocol profile IDs mirror domain/provider-protocol.ts.
+// Provider codes mirror domain/provider-protocol.ts. Profile IDs are derived
+// from the shared connector registry at init (single source); no local literals.
 const (
 	ProviderGPT       = "gpt"
 	ProviderAnthropic = "anthropic"
 	ProviderGemini    = "gemini"
 	ProviderXAI       = "xai"
-
-	ProfileGPTOpenAIV1        = "profile_gpt_openai_v1"
-	ProfileXAIOpenAIV1        = "profile_xai_openai_v1"
-	ProfileAnthropicV1        = "profile_anthropic_anthropic_v1"
-	ProfileGeminiNativeV1Beta = "profile_gemini_native_v1beta"
 )
+
+var (
+	ProfileGPTOpenAIV1        = mustPresetProfileID(contracts.PresetGPTOpenAIV1)
+	ProfileXAIOpenAIV1        = mustPresetProfileID(contracts.PresetXAIOpenAIV1)
+	ProfileAnthropicV1        = mustPresetProfileID(contracts.PresetAnthropicV1)
+	ProfileGeminiNativeV1Beta = mustPresetProfileID(contracts.PresetGeminiNativeV1Beta)
+)
+
+// mustPresetProfileID 读取 registry 的 preset→profile 登记；缺失即注册表
+// 不完整，属不可恢复的启动错误。
+func mustPresetProfileID(preset string) string {
+	profileID, ok := contracts.PresetProfileID(preset)
+	if !ok {
+		panic("oauthmgmt: registry 缺少 preset " + preset + " 的 ProfileID")
+	}
+	return profileID
+}
 
 // Store is the OAuth account persistence (PostgreSQL single form: juhe_business
 // schema qualification + $n placeholders). secret is the Node
@@ -316,7 +329,7 @@ func (a AccessScope) accountsScope() accounts.AccessScope {
 // registry-derived profile id. 目标 schema（§9.3）删除 provider_protocol_profiles：
 // 协议码/版本与账户类型允许集由编译期 registry（§1.1/§2）确定性派生。
 // default_supported_models_json 已随 revision 37 删列（P2b2 registry 默认名
-// 收编）：支持模型缺省统一由 contracts registry 的 connector × domain 默认
+// 收编）：支持模型缺省统一由 contracts registry 的 vendor × domain 默认
 // exact 具体名承载（创建链 SupportedModelsFallback 段消费），vendor 行不再
 // 携带清单；档案缺省健康检查模型缺省按 §11.5 派生（registry 默认 exact ∩
 // 支持模型集，再退首个；用户显式提交优先）。
@@ -328,21 +341,13 @@ type providerProfile struct {
 	ProtocolVersion string
 }
 
-// profileIDForProvider 返回 §2 组合表按 vendor 绑定的唯一 profile 身份
-// （与前端表单常量同一词表；grok 的 pin 即 xai 行）。未知 vendor 返回空。
+// profileIDForProvider 返回 §2 组合表按 vendor 绑定的唯一 profile 身份：
+// 先取 registry 的 vendor 默认 preset，再读同一 registry 的 ProfileID 登记。
+// 未知 vendor 返回空。
 func profileIDForProvider(providerCode string) string {
-	switch providerCode {
-	case ProviderGPT:
-		return ProfileGPTOpenAIV1
-	case ProviderXAI:
-		return ProfileXAIOpenAIV1
-	case ProviderAnthropic:
-		return ProfileAnthropicV1
-	case ProviderGemini:
-		return ProfileGeminiNativeV1Beta
-	default:
-		return ""
-	}
+	preset := contracts.DefaultProtocolProfileForVendor(providerCode)
+	profileID, _ := contracts.PresetProfileID(preset)
+	return profileID
 }
 
 // profileAccountTypesForProvider 是 §1.1 registry 的账户类型允许集。
@@ -402,7 +407,7 @@ func (s *Store) resolveProviderProfile(ctx context.Context, providerCode, profil
 }
 
 // deriveOAuthDefaultHealthCheckModel 是 OAuth 托管建户的检查模型缺省派生
-// （自定义模型与模型映射设计 §11.5）：registry connector × domain 默认 exact
+// （自定义模型与模型映射设计 §11.5）：registry vendor × domain 默认 exact
 // 具体名与支持模型集的交集按 registry 顺序取首个命中，无 registry 默认或交集
 // 为空退支持模型集首个；集合为空返回空串（调用方不写指针，创建链按锚点缺失
 // 终审）。
@@ -622,7 +627,7 @@ func (s *Store) CreateOAuthAccount(ctx context.Context, input CreateAccountInput
 		return nil, err
 	}
 	// 支持模型缺省（自定义模型与模型映射设计 §11.5，P2b2 registry 默认名收编）：
-	// OAuth 托管建户按 registry connector × domain 默认 exact 具体名回填一次
+	// OAuth 托管建户按 registry vendor × domain 默认 exact 具体名回填一次
 	// 并落库（回填即终值，运行时不派生）；no_default 组合该账户创建事务失败、
 	// 不落半成品，不再回落目录最新模型或 vendor 级清单。
 	domain := strings.TrimSpace(input.CapabilityDomain)
@@ -669,7 +674,6 @@ func (s *Store) CreateOAuthAccount(ctx context.Context, input CreateAccountInput
 	healthCheckPreset := defaults.HealthCheckConnectionPresetCode
 	result, err := s.Accounts.Create(ensureContext(ctx), accounts.CreateInput{
 		ProviderCode:                    input.ProviderCode,
-		ProviderProtocolProfileID:       input.ProviderProtocolProfileID,
 		Name:                            input.Name,
 		AccountType:                     input.AccountType,
 		Credentials:                     accounts.Credentials(credentials),

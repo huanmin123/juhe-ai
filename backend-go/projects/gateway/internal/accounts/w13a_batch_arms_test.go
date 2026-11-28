@@ -17,15 +17,6 @@ import (
 func w13aBatchAccounts(t *testing.T, env *testEnv, suffix string) (adminID string, targets []BatchUpdateTarget) {
 	t.Helper()
 	adminID = env.login(t, "root", "root-pass", "super_admin")
-	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, ?, ?)
-		ON CONFLICT DO NOTHING`, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
-		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
-		VALUES ('profile_gpt_openai_v1', 'gpt', 'OpenAI 官方协议', 1, 'openai', 'v1',
-		'https://api.openai.com/v1', 'gpt-4o-mini', '["api_key","oauth"]', '[]', ?, ?)
-		ON CONFLICT DO NOTHING`, now, now)
 	env.seedAccount(t, "acc-w13a-b1"+suffix, adminID, "w13a-b1"+suffix, "active")
 	env.seedAccount(t, "acc-w13a-b2"+suffix, adminID, "w13a-b2"+suffix, "active")
 	env.seedSupportItem(t, "acc-w13a-b1"+suffix, "gpt-4o-mini")

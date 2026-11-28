@@ -2,7 +2,6 @@ package gatewaypreauth
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -138,82 +137,6 @@ func TestHandleKnownError_ValidationAndLocalProtocol(t *testing.T) {
 			t.Fatalf("final = %+v", audit.finals[0])
 		}
 	})
-}
-
-func TestHandleKnownError_AgentGuidanceChatJSON(t *testing.T) {
-	service, _, _ := newTestService(t, nil)
-	req, recorder, writer := newTestRequest("POST", "/v1/chat/completions")
-	audit := &fakeAuditCapture{}
-	accountScoped := false
-	guidance := NewGatewayAgentGuidanceResponse(GatewayAgentGuidanceResponse{
-		Message: "请改用受支持的模型", Code: "model_not_supported",
-		Protocol: AgentGuidanceProtocolChatCompletions, Model: "gpt-4o",
-		AccountScoped: &accountScoped,
-	})
-	handled := service.HandleGatewayRequestKnownErrorResponse(KnownErrorResponseInput{
-		Req: req, Res: writer, AuditCapture: audit, Err: guidance,
-	})
-	if !handled {
-		t.Fatal("应处理")
-	}
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d", recorder.Code)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
-		t.Fatalf("guidance 不是 JSON: %v", err)
-	}
-	if body["object"] != "chat.completion" {
-		t.Fatalf("object = %v", body["object"])
-	}
-	choices := body["choices"].([]any)
-	choice := choices[0].(map[string]any)
-	message := choice["message"].(map[string]any)
-	if message["content"] != "请改用受支持的模型" || choice["finish_reason"] != "stop" {
-		t.Fatalf("choice = %v", choice)
-	}
-	final := audit.finals[0]
-	if final.Outcome != AuditOutcomeSuccess || final.StatusCode != http.StatusOK || final.ErrorCode != "model_not_supported" {
-		t.Fatalf("final = %+v", final)
-	}
-}
-
-func TestHandleKnownError_AgentGuidanceChatSSE(t *testing.T) {
-	service, _, _ := newTestService(t, nil)
-	req, recorder, writer := newTestRequest("POST", "/v1/chat/completions")
-	audit := &fakeAuditCapture{}
-	accountScoped := false
-	guidance := NewGatewayAgentGuidanceResponse(GatewayAgentGuidanceResponse{
-		Message: "流式提示", Code: "model_not_supported",
-		Protocol: AgentGuidanceProtocolChatCompletions, Stream: true, Model: "gpt-4o",
-		AccountScoped: &accountScoped,
-	})
-	if !service.HandleGatewayRequestKnownErrorResponse(KnownErrorResponseInput{
-		Req: req, Res: writer, AuditCapture: audit, Err: guidance,
-	}) {
-		t.Fatal("应处理")
-	}
-	body := recorder.Body.String()
-	assertContains(t, body, "data: ", `"content":"流式提示"`, "data: [DONE]\n\n")
-	if audit.finals[0].ResponseBody != body {
-		t.Fatal("审计响应体应与实际一致")
-	}
-}
-
-func TestHandleKnownError_AgentGuidanceAccountScopedSkipped(t *testing.T) {
-	service, _, _ := newTestService(t, nil)
-	req, _, writer := newTestRequest("POST", "/v1/chat/completions")
-	audit := &fakeAuditCapture{}
-	// 默认 accountScoped = true（Node accountScoped !== false）：不在此渲染。
-	guidance := NewGatewayAgentGuidanceResponse(GatewayAgentGuidanceResponse{
-		Message: "账号级提示", Code: "account_scoped", Protocol: AgentGuidanceProtocolChatCompletions,
-		Model: "gpt-4o",
-	})
-	if service.HandleGatewayRequestKnownErrorResponse(KnownErrorResponseInput{
-		Req: req, Res: writer, AuditCapture: audit, Err: guidance,
-	}) {
-		t.Fatal("accountScoped=true 的 guidance 不在此处理")
-	}
 }
 
 func TestHandleKnownError_UnknownErrorPasses(t *testing.T) {

@@ -262,14 +262,14 @@ func TestW11FBootstrapRowBranches(t *testing.T) {
 	if _, err := deps.findUserReferenceData(context.Background(), "w11f-sa"); err == nil {
 		t.Fatal("rows.Err fault must fail")
 	}
-	// 组缺失行（LEFT JOIN 全 NULL）→ reference 存在但无 providerDefaults。
+	// 组缺失行（LEFT JOIN 全 NULL）→ reference 存在但无 defaultGroup。
 	script.canned("FROM juhe_business.system_accounts", cols, [][]driver.Value{{"sa", nil, nil, nil, nil, nil, nil, nil, nil}}, nil)
 	reference, err := deps.findUserReferenceData(context.Background(), "w11f-sa")
 	if err != nil || reference == nil || reference.SystemAccountID != "w11f-sa" {
 		t.Fatalf("null group row = %v/%v", reference, err)
 	}
-	if len(reference.ProviderDefaults) != 0 {
-		t.Fatalf("provider defaults = %+v", reference.ProviderDefaults)
+	if reference.DefaultGroup != nil {
+		t.Fatalf("default group = %+v", reference.DefaultGroup)
 	}
 
 	// routeStrategyRef 分支：缺 name / 缺 mode / 缺 status / 完整。

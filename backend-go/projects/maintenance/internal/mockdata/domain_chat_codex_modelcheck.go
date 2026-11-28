@@ -66,16 +66,17 @@ const (
 	chatCodexTrustOwnerID      = "mockdata_owner_local"
 	// chatCodexQuizQuestionLimit 是一次运行绑定的题目上限：检查项、resultSummary
 	// 的 customQuiz 与 policy_snapshot.customQuestionIds 都用它，保证三处一致。
-	chatCodexQuizQuestionLimit   = 3
+	chatCodexQuizQuestionLimit = 3
 	// chatCodexFallbackModel 是 codex 会话/模型检测样本的 model 列兜底展示值
 	// （原与 chat 媒体常量同源 "sora-2"；媒体块渲染已随 my-chat 会话面退役，
 	// 此处只要求非空展示值，不参与路由）。
 	chatCodexFallbackModel    = "sora-2"
 	chatCodexFallbackProvider = "gpt"
-	chatCodexFallbackProfile     = "gpt_openai_v1"
-	chatCodexEndpointFamily      = "openai_responses"
-	chatCodexTurnLimit           = 50
-	chatCodexRetentionDays       = 30)
+	chatCodexFallbackProfile  = "gpt_openai_v1"
+	chatCodexEndpointFamily   = "openai_responses"
+	chatCodexTurnLimit        = 50
+	chatCodexRetentionDays    = 30
+)
 
 // seedChatCodexModelCheck 是域入口：资源解析 → J3b → background_task_runs →
 // account health（chat 段已随会话面退役；codex context 段已随 2026-11-07
@@ -1489,9 +1490,17 @@ func seedAccountHealthSection(w *chatCodexWriter, resources chatCodexResources) 
 		}
 		for _, item := range outcomes {
 			observedAt := now.Add(-time.Duration(item.ageHours) * time.Hour)
+			// payload 是 jobs accounthealth.Outcome 的 JSON 投影（snake_case
+			// tag）：J1 投影消费端按 input_version/config_revision/dispatch_
+			// revision 解码并在 receipt 落库时受 >=1 CHECK 约束（T227）。样本
+			// 必须携带同构三键，缺失会被解码为零值并令投影停轮。
 			payload := map[string]any{
-				"outcomeId": CleanupIDPrefix + "account_health_outcome_" + item.key,
-				"accountId": account.ID, "outcome": item.outcome,
+				"outcome_id": CleanupIDPrefix + "account_health_outcome_" + item.key,
+				"request_id": CleanupIDPrefix + "account_health_request_" + item.key,
+				"account_id": account.ID, "outcome": item.outcome,
+				"observed_at":   observedAt,
+				"input_version": 1, "config_revision": 1, "dispatch_revision": 1,
+				"status_code": nil, "error_code": nil, "error_message": nil,
 				"note": CleanupNamePrefix + "账户健康探针结果样本",
 			}
 			if err := w.putTx(tx, qualified(SchemaJobs, "account_health_outcomes"), map[string]any{

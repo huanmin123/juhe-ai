@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -22,9 +20,9 @@ import (
 )
 
 // Runner is the only J1 scheduler.  Its inputs come from the configured
-// direct input reader (PostgreSQL business/statistics reads); the
-// signed-files channel is only an explicit fallback. Durable state lives in
-// the jobs-owned store; it has no Node/Gateway/IPC or Redis dependency.
+// direct input reader (PostgreSQL business/statistics reads); the retired
+// signed-files channel no longer exists. Durable state lives in the
+// jobs-owned store; it has no Node/Gateway/IPC or Redis dependency.
 type Runner struct {
 	cfg               Config
 	store             *Store
@@ -47,7 +45,7 @@ type Runner struct {
 	backlogWarnedAt time.Time
 	// inputFreshness 是执行前新鲜度门（设计 §6.3）的业务库读面：PG
 	// 直读 reader 各自实现按账户主键单列重读 accounts.config_revision；
-	// nil（files 显式后备通道没有业务读连接）时门结构性不可用，跳过判定。
+	// nil（未装配 PG 直读 reader）时门结构性不可用，跳过判定。
 	inputFreshness inputFreshnessReader
 	// freshnessMu/freshnessWarnedAt 保护 input_freshness_unavailable 诊断的
 	// 每账户限频（发布方修复前该形态会逐轮复现，10 分钟窗口内不重复告警，
@@ -91,10 +89,9 @@ func acquireUpstreamSlot(ctx context.Context, limiter *upstreamlimit.Limiter, ba
 
 // directInputLoader permits the scheduler to load immutable, currently eligible
 // inputs from the independently configured business read model.  It deliberately
-// has no Node/Gateway client surface: signed request files only carry a trigger
-// and fences; the effective probe input is read directly from the business
-// PostgreSQL store.  Signed-files input stays as the explicit
-// fallback source (JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE=files).
+// has no Node/Gateway client surface: probe triggers come from the PG outbox
+// and the effective probe input is read directly from the business
+// PostgreSQL store.
 type directInputLoader interface {
 	LoadDue(ctx context.Context, limit int) ([]exactkeyprobe.Input, error)
 	LoadAccount(ctx context.Context, accountID string) ([]exactkeyprobe.Input, error)
@@ -335,58 +332,13 @@ func (r *Runner) runCycle(ctx context.Context, lease OwnerLease) error {
 			return err
 		}
 	}
-	requests, err := LoadSignedProbeRequests(r.cfg.InputDirectory, r.cfg.InputKeys)
-	if err != nil {
-		return err
-	}
 	// A PostgreSQL direct-input read freezes each candidate's issued_at after
-	// this cycle starts. Refresh the due-time fence after every input/request
-	// read so a newly read active candidate with zero jitter is eligible in
-	// this cycle rather than perpetually appearing a few microseconds early.
-	// This does not change the durable input fence or broaden any candidate.
+	// this cycle starts. Refresh the due-time fence after the read so a newly
+	// read active candidate with zero jitter is eligible in this cycle rather
+	// than perpetually appearing a few microseconds early. This does not change
+	// the durable input fence or broaden any candidate.
 	now = r.cfg.Now().UTC()
 	r.setScan(now)
-	inputsByAccount := make(map[string]exactkeyprobe.Input, len(inputs))
-	for _, input := range inputs {
-		inputsByAccount[input.AccountID] = input
-	}
-	for _, request := range requests {
-		if _, found := inputsByAccount[request.AccountID]; !found && r.directInputReader != nil {
-			var explicitInputs []exactkeyprobe.Input
-			if accountLoader, ok := r.directInputReader.(directInputAccountFailureLoader); ok {
-				result, loadErr := accountLoader.LoadAccountWithFailures(ctx, request.AccountID)
-				if loadErr != nil {
-					return loadErr
-				}
-				if len(result.Failures) > 0 {
-					// 候选构造失败是确定性行损坏：保持零值 input 走
-					// runExplicitRequest 的 input_stale 终态结算并消费该行，
-					// 不得中断整轮（BUG-0218：单坏账户的显式请求把周期
-					// inputs 的探测一并停摆 35 分钟）。
-					r.logger.Warn("显式探活请求账户候选构造失败，按 input_stale 收敛",
-						"event", "account_health_explicit_request_input_stale",
-						"requestId", request.RequestID, "accountId", request.AccountID,
-						"failureCount", len(result.Failures))
-				}
-				explicitInputs = result.Inputs
-			} else {
-				var loadErr error
-				explicitInputs, loadErr = r.directInputReader.LoadAccount(ctx, request.AccountID)
-				if loadErr != nil {
-					return loadErr
-				}
-			}
-			if len(explicitInputs) == 1 {
-				inputsByAccount[request.AccountID] = explicitInputs[0]
-			}
-		}
-		if err := r.runExplicitRequest(ctx, lease, inputsByAccount[request.AccountID], request, now); err != nil {
-			return err
-		}
-		if err := r.removeConsumedRequest(ctx, request); err != nil {
-			return err
-		}
-	}
 	sort.Slice(inputs, func(left, right int) bool { return inputs[left].AccountID < inputs[right].AccountID })
 	ioJobs := make(chan exactkeyprobe.Input)
 	dbQueueSize := r.cfg.DBQueueSize
@@ -546,21 +498,8 @@ func directInputFailureRequestID(failure DirectInputFailure, _ time.Time) string
 	return "direct-input-failure-" + hex.EncodeToString(sum[:])
 }
 
-func (r *Runner) removeConsumedRequest(ctx context.Context, request ProbeRequest) error {
-	if strings.TrimSpace(request.sourcePath) == "" {
-		return nil
-	}
-	completed, err := r.store.HasRequest(ctx, request.RequestID)
-	if err != nil {
-		return err
-	}
-	if !completed {
-		return nil
-	}
-	if err := os.Remove(request.sourcePath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("清理已消费 account-health request %q 失败: %w", filepath.Base(request.sourcePath), err)
-	}
-	return nil
+func requestDeadlineExpired(request ProbeRequest, now time.Time) bool {
+	return !request.Deadline.After(now)
 }
 
 func (r *Runner) runExplicitRequest(ctx context.Context, lease OwnerLease, input exactkeyprobe.Input, request ProbeRequest, now time.Time) error {
@@ -612,7 +551,7 @@ func (r *Runner) runExplicitRequest(ctx context.Context, lease OwnerLease, input
 		}
 	}
 	// 显式臂与定时臂共享同一上游面，同款过桶（2026-11-22 用户裁决）；显式臂
-	// 并发上界 3（outbox drain 2 路 + 签名文件臂 1 路串行），桶等待与定时臂
+	// 并发上界 2（outbox drain 2 路），桶等待与定时臂
 	// 在途探针互斥，不会自我堆积。极端积压时等桶会吃掉 deadline 预算——
 	// drain 先于定时批量执行，风险可忽略。桶释放走闭包 defer（panic 时名额
 	// 不泄漏）。

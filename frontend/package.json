@@ -24,6 +24,8 @@
     "test:account-basic-formatters": "tsx --tsconfig tsconfig.json src/scripts/regression/account-basic-formatters-regression.ts",
     "test:account-basic-edit-notes": "tsx --tsconfig tsconfig.json scripts/regression/account-basic-edit-notes-regression.ts",
     "test:account-import-protocol": "tsx --tsconfig tsconfig.json src/scripts/regression/account-import-protocol-regression.ts",
+    "test:account-import-source-mode": "tsx --tsconfig tsconfig.json src/scripts/regression/account-import-source-mode-regression.ts",
+    "test:ccswitch-export": "tsx --tsconfig tsconfig.json src/scripts/regression/ccswitch-export-regression.ts",
     "test:account-status-formatters": "tsx --tsconfig tsconfig.json src/scripts/regression/account-status-formatters-regression.ts",
     "test:account-list-inline-dynamic": "tsx --tsconfig tsconfig.json src/scripts/regression/account-list-inline-dynamic-regression.ts",
     "test:account-list-sort-policy": "tsx --tsconfig tsconfig.json src/scripts/regression/account-list-sort-policy-regression.ts",

@@ -63,7 +63,7 @@ func TestW14dUpsertValidationForks(t *testing.T) {
 	}
 	// Closed DB: the existing lookup fails before the capability normalize.
 	if _, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "m", }); err == nil {
+		ProviderCode: "gpt", Model: "m"}); err == nil {
 		t.Fatal("closed DB upsert must fail")
 	}
 }
@@ -94,7 +94,7 @@ func TestW14dUpsertModelIDImmutabilityAndIDReuse(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	created, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "orig-model", })
+		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "orig-model"})
 	if err != nil {
 		t.Fatalf("seed upsert: %v", err)
 	}
@@ -103,12 +103,12 @@ func TestW14dUpsertModelIDImmutabilityAndIDReuse(t *testing.T) {
 	}
 	// Same id with a different model is rejected verbatim.
 	if _, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "other-model", }); err == nil || err.Error() != "模型 ID 创建后不能修改" {
+		ID: "custom_model_w14d-1", ProviderCode: "gpt", Model: "other-model"}); err == nil || err.Error() != "模型 ID 创建后不能修改" {
 		t.Fatalf("model immutability: %v", err)
 	}
 	// Unknown explicit id: the id is honored for a fresh insert.
 	fresh, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ID: "custom_model_w14d-2", ProviderCode: "gpt", Model: "fresh-model", })
+		ID: "custom_model_w14d-2", ProviderCode: "gpt", Model: "fresh-model"})
 	if err != nil || fresh.ID != "custom_model_w14d-2" {
 		t.Fatalf("fresh explicit id: %v %s", err, fresh.ID)
 	}
@@ -189,7 +189,7 @@ func TestW14dPatchConflictWhenRowMoved(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	current, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "conflict-target", })
+		ProviderCode: "gpt", Model: "conflict-target"})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -235,14 +235,14 @@ func TestW14dDeleteCustomModelUnit(t *testing.T) {
 	ctx := context.Background()
 	store := env.providersDeps.Store
 	created, err := store.upsertCustomProviderModel(ctx, customProviderModelUpsertInput{
-		ProviderCode: "gpt", Model: "delete-target", })
+		ProviderCode: "gpt", Model: "delete-target"})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	// Owner-guarded delete with the cleanup fan-out attached.
 	deleted, err := store.deleteCustomProviderModel(ctx, created.ID, &defaultReferenceCleanupInput{
-		Model:           created.Model,
-		Targets:         []defaultReferenceCleanupTarget{{ProviderCode: "gpt"}},
+		Model:   created.Model,
+		Targets: []defaultReferenceCleanupTarget{{ProviderCode: "gpt"}},
 	})
 	if err != nil || !deleted {
 		t.Fatalf("owned delete: %v %v", err, deleted)
@@ -271,10 +271,12 @@ func TestW14dDeleteGlobalModelWithBindingsSucceeds(t *testing.T) {
 		t.Fatalf("seed bind-model: %v", err)
 	}
 	env.exec(t, `INSERT INTO accounts (id, name) VALUES ('w14d-acc-1', 'acc1'), ('w14d-acc-2', 'acc2')`)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id) VALUES
-		('w14d-acc-1', ?), ('w14d-acc-2', ?)`, modelRow.ID, modelRow.ID)
-	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, target_model_id) VALUES
-		('w14d-map-1', 'w14d-acc-1', 'bind-model', NULL)`)
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id) VALUES
+		('w14d-acc-1', 'asm_w14d_1', 'bind-model', 'exact', ?),
+		('w14d-acc-2', 'asm_w14d_2', 'bind-model', 'exact', ?)`, modelRow.ID, modelRow.ID)
+	env.exec(t, `INSERT INTO account_entry_mappings
+		(id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family) VALUES
+		('w14d-map-1', 'w14d-acc-1', 'bind-model', 'exact', 'chat_completions', 'conn-w14d', 'asm_w14d_1', 'chat_completions')`)
 
 	// 管理员 HTTP 删除路径：无绑定守卫，200 且 deleted=true。
 	env.login(t, "root", "root-pass", "super_admin")
@@ -294,7 +296,7 @@ func TestW14dDeleteGlobalModelWithBindingsSucceeds(t *testing.T) {
 		t.Fatalf("model row must be deleted, got %d", modelCount)
 	}
 	var supportCount, mappingCount int
-	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM account_supported_models WHERE model_id = ?`, modelRow.ID).Scan(&supportCount); err != nil {
+	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM account_supported_models WHERE catalog_model_id = ?`, modelRow.ID).Scan(&supportCount); err != nil {
 		t.Fatalf("read supports: %v", err)
 	}
 	if err := env.db.QueryRowContext(ctx, `SELECT count(*) FROM account_entry_mappings WHERE id = 'w14d-map-1'`).Scan(&mappingCount); err != nil {

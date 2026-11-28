@@ -47,7 +47,7 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt credentials: %v", err)
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, credentials_encrypted, proxy_profile_id, cooldown_until, last_error_message, stream_failure_count, stream_failure_window_started_at, deleted_at, health_check_model, health_check_endpoint_mode) VALUES ('acc_pool', ?, 'prof_pool', 'openai', 'v1', '池化账户', 'api_key', 'active', 1, 7, 3, ?, 'proxy_1', '2020-01-01T00:00:00.000Z', '上游已限流', 4, '2026-09-03T10:00:00.000Z', NULL, 'gpt-test', 'chat_json')`,
+	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, credentials_encrypted, proxy_profile_id, cooldown_until, last_error_message, stream_failure_count, stream_failure_window_started_at, deleted_at, health_check_endpoint_mode) VALUES ('acc_pool', ?, 'openai', 'v1', '池化账户', 'api_key', 'active', 1, 7, 3, ?, 'proxy_1', '2020-01-01T00:00:00.000Z', '上游已限流', 4, '2026-09-03T10:00:00.000Z', NULL, 'chat_json')`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, created_at)
 		VALUES (?, ?, 'acc_pool', 1, 2, ?)`, fixture.groupID, fixture.systemAccount, now)
@@ -55,7 +55,9 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	// 指向的 enabled 连接）；credentials.base_url 不再是事实源。
 	seed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_acc_pool', 'acc_pool', 'gpt_openai_v1', 'openai_v1', 'https://pool.example.com/v1', 1, ?, ?)`, now, now)
-	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_pool' WHERE id = 'acc_pool'`)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at)
+		VALUES ('acc_pool', 'asm_acc_pool_gpt-test', 'gpt-test', 'exact', 'mdl_gpt-test', ?)`, now)
+	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_pool', health_check_supported_model_id = 'asm_acc_pool_gpt-test' WHERE id = 'acc_pool'`)
 	seed(`INSERT INTO account_api_key_runtime_states (account_id, key_fingerprint, key_index, status, cooldown_until, recovery_started_at, updated_at)
 		VALUES ('acc_pool', ?, 1, 'temporary_unavailable', '2026-09-04T01:00:00.000Z', '2026-09-03T23:00:00.000Z', ?)`,
 		chainFingerprintAPIKey("chain-test-secret", "sk-pool-key-b"), now)
@@ -201,15 +203,15 @@ func TestChainAccountsSelectorModelRankWindow(t *testing.T) {
 	// 目标形态：映射行走 account_entry_mappings（target_supported_model_id 复合
 	// 外键锁定同一账户的支持项，装载器 JOIN account_supported_models 取
 	// upstream_model），账户带 enabled 连接行以通过 secret 单连接事实源水合。
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_mapped', ?, 'openai', 'v1', '映射账户', 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_mapped', ?, 'openai', 'v1', '映射账户', 'api_key', 'active', 1, ?, NULL)`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 		VALUES (?, ?, 'acc_mapped', 1, ?)`, fixture.groupID, fixture.systemAccount, now)
 	seed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_acc_mapped', 'acc_mapped', 'gpt_openai_v1', 'openai_v1', 'https://mapped.example.invalid/v1', 1, ?, ?)`, now, now)
-	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_mapped' WHERE id = 'acc_mapped'`)
-	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
-		VALUES ('acc_mapped', 'asm_acc_mapped_gpt-test', 'gpt-test', 'exact', ?)`, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at)
+		VALUES ('acc_mapped', 'asm_acc_mapped_gpt-test', 'gpt-test', 'exact', 'mdl_gpt-test', ?)`, now)
+	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_mapped', health_check_supported_model_id = 'asm_acc_mapped_gpt-test' WHERE id = 'acc_mapped'`)
 	seed(`INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
 		VALUES ('entmap_acc_mapped_gpt-pro', 'acc_mapped', 'gpt-pro', 'exact', 'chat_completions', 'conn_acc_mapped', 'asm_acc_mapped_gpt-test', 'chat_completions', 1, ?, ?)`, now, now)
 

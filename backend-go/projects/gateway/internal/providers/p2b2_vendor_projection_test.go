@@ -3,7 +3,7 @@ package providers
 // P2b2（自定义模型与模型映射设计 §11.5 + registry 默认名收编）vendors 投影
 // 离线回归：default_supported_models_json 列已随 revision 37 删除，vendor 行
 // 不再查询该列，DefaultSupportedModels 投影改由 contracts registry 的
-// connector × domain（chat）默认 exact 具体名承载；no_default 组合返回空数组
+// vendor × domain（chat）默认 exact 具体名承载；no_default 组合返回空数组
 // （wire 恒数组）。
 
 import (

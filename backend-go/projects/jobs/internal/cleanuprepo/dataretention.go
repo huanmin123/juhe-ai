@@ -139,8 +139,7 @@ type PublicApiLogsStore struct {
 // CleanupBefore 删除 created_at 严格早于 cutoff 的行，最旧优先，最多 limit 行。
 func (s *PublicApiLogsStore) CleanupBefore(ctx context.Context, cutoffCreatedAt string, limit int) (int64, error) {
 	db := s.DB
-	if db.Postgres {
-		return execChanged(ctx, db, `
+	return execChanged(ctx, db, `
       DELETE FROM juhe_dataset.public_api_logs
       WHERE ctid IN (
         SELECT ctid FROM juhe_dataset.public_api_logs
@@ -148,16 +147,6 @@ func (s *PublicApiLogsStore) CleanupBefore(ctx context.Context, cutoffCreatedAt 
         ORDER BY created_at ASC, ctid ASC
         LIMIT ?
       )
-		`, cutoffCreatedAt, batchLimit(limit))
-	}
-	return execChanged(ctx, db, `
-    DELETE FROM public_api_logs
-    WHERE rowid IN (
-      SELECT rowid FROM public_api_logs
-      WHERE created_at < ?
-      ORDER BY created_at ASC, rowid ASC
-      LIMIT ?
-    )
 	`, cutoffCreatedAt, batchLimit(limit))
 }
 
@@ -170,8 +159,7 @@ type SystemSessionsStore struct {
 // CleanupExpired 删除 expires_at 严格早于 expiredBefore 的会话。
 func (s *SystemSessionsStore) CleanupExpired(ctx context.Context, expiredBefore string, limit int) (int64, error) {
 	db := s.DB
-	if db.Postgres {
-		return execChanged(ctx, db, `
+	return execChanged(ctx, db, `
       DELETE FROM juhe_business.system_sessions
       WHERE ctid IN (
         SELECT ctid FROM juhe_business.system_sessions
@@ -179,16 +167,6 @@ func (s *SystemSessionsStore) CleanupExpired(ctx context.Context, expiredBefore 
         ORDER BY expires_at ASC, ctid ASC
         LIMIT ?
       )
-		`, expiredBefore, batchLimit(limit))
-	}
-	return execChanged(ctx, db, `
-    DELETE FROM system_sessions
-    WHERE rowid IN (
-      SELECT rowid FROM system_sessions
-      WHERE expires_at < ?
-      ORDER BY expires_at ASC, rowid ASC
-      LIMIT ?
-    )
 	`, expiredBefore, batchLimit(limit))
 }
 
@@ -197,25 +175,13 @@ func (s *SystemSessionsStore) CleanupExpired(ctx context.Context, expiredBefore 
 // stats 半区）。
 type StatsRetentionStore struct {
 	DB *DB
-	// Checkpoint 照 cleanupStatsDatabaseAfterDelete：SQLite 模式删除后做 WAL
-	// checkpoint（PG 模式为空）。
-	Checkpoint func(ctx context.Context) error
 }
 
-// AfterDelete 执行删除后的 checkpoint（失败由调用方决定是否告警）。
-func (s *StatsRetentionStore) AfterDelete(ctx context.Context) {
-	if s != nil && s.Checkpoint != nil {
-		_ = s.Checkpoint(ctx)
-	}
-}
-
-// deleteRowsBefore 按 rowid（SQLite）/ ctid（PG）删除时间列早于 cutoff 的行。
+// deleteRowsBefore 按 ctid（PG）删除时间列早于 cutoff 的行。
 func deleteRowsBefore(ctx context.Context, db *DB, schema, tableName, timeColumnName string, cutoff any, limit int) (int64, error) {
 	table := db.Table(schema, tableName)
-	quotedTable := quoteIdentifierTable(db, table)
-	quotedColumn := quoteIdentifierColumn(db, timeColumnName)
-	if db.Postgres {
-		return execChanged(ctx, db, fmt.Sprintf(`
+	quotedColumn := pgQuotedIdentifier(timeColumnName)
+	return execChanged(ctx, db, fmt.Sprintf(`
       DELETE FROM %s
       WHERE ctid IN (
         SELECT ctid FROM %s
@@ -223,29 +189,12 @@ func deleteRowsBefore(ctx context.Context, db *DB, schema, tableName, timeColumn
         ORDER BY %s ASC, ctid ASC
         LIMIT ?
       )
-		`, quotedTable, quotedTable, quotedColumn, quotedColumn), cutoff, batchLimit(limit))
-	}
-	return execChanged(ctx, db, fmt.Sprintf(`
-    DELETE FROM %s
-    WHERE rowid IN (
-      SELECT rowid FROM %s
-      WHERE %s < ?
-      ORDER BY %s ASC, rowid ASC
-      LIMIT ?
-    )
-	`, quotedTable, quotedTable, quotedColumn, quotedColumn), cutoff, batchLimit(limit))
+	`, table, table, quotedColumn, quotedColumn), cutoff, batchLimit(limit))
 }
 
-// quoteIdentifierTable 对 SQLite 的裸表名加引号（Node quoteSqliteIdentifier）。
-func quoteIdentifierTable(db *DB, table string) string {
-	if db.Postgres {
-		return table
-	}
-	return `"` + strings.ReplaceAll(table, `"`, `""`) + `"`
-}
-
-func quoteIdentifierColumn(db *DB, column string) string {
-	return `"` + strings.ReplaceAll(column, `"`, `""`) + `"`
+// pgQuotedIdentifier 对 PG 标识符加双引号（内嵌双引号翻倍转义）。
+func pgQuotedIdentifier(identifier string) string {
+	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`
 }
 
 // CleanupUsageStatsRetention 照 cleanupUsageStatsBucketsBefore（Async 变体）。
@@ -279,15 +228,11 @@ func (s *StatsRetentionStore) CleanupUsageStatsRetention(ctx context.Context, in
 		}
 		*target += deleted
 	}
-	s.AfterDelete(ctx)
 	return counts, nil
 }
 
 func (s *StatsRetentionStore) schemaForStats() string {
-	if s.DB.Postgres {
-		return "juhe_stats"
-	}
-	return ""
+	return "juhe_stats"
 }
 
 // statsCountField 返回 counts 中与 Node 结果字段对应的指针（表名 → 字段）。
@@ -407,7 +352,6 @@ func (s *StatsRetentionStore) CleanupNonBusinessStatsData(ctx context.Context, c
 		}
 		addNonBusinessRows(&counts, "juhe_stats."+rule.TableName, deleted, int64(batch))
 	}
-	s.AfterDelete(ctx)
 	return counts, nil
 }
 
@@ -686,7 +630,7 @@ func (s *UsageRecordsStore) dropEligiblePartitions(ctx context.Context, cutoffCr
 		var pending int64
 		if err := s.Catalog.QueryRowContext(ctx, fmt.Sprintf(
 			`SELECT COUNT(*) FROM juhe_usage.%s WHERE usage_stats_aggregated_at IS NULL OR client_ip_stats_aggregated_at IS NULL`,
-			pgQuoteIdentifier(candidate.name))).Scan(&pending); err != nil {
+			pgQuotedIdentifier(candidate.name))).Scan(&pending); err != nil {
 			return outcome, err
 		}
 		if pending > 0 {
@@ -700,7 +644,7 @@ func (s *UsageRecordsStore) dropEligiblePartitions(ctx context.Context, cutoffCr
 	}
 	var rowCount int64
 	if err := s.Catalog.QueryRowContext(ctx, fmt.Sprintf(
-		`SELECT COUNT(*) AS total FROM juhe_usage.%s`, pgQuoteIdentifier(target.name))).Scan(&rowCount); err != nil {
+		`SELECT COUNT(*) AS total FROM juhe_usage.%s`, pgQuotedIdentifier(target.name))).Scan(&rowCount); err != nil {
 		return outcome, err
 	}
 	tx, err := s.Catalog.BeginTx(ctx, nil)
@@ -708,12 +652,12 @@ func (s *UsageRecordsStore) dropEligiblePartitions(ctx context.Context, cutoffCr
 		return outcome, err
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-		`ALTER TABLE juhe_usage.usage_records DETACH PARTITION juhe_usage.%s`, pgQuoteIdentifier(target.name))); err != nil {
+		`ALTER TABLE juhe_usage.usage_records DETACH PARTITION juhe_usage.%s`, pgQuotedIdentifier(target.name))); err != nil {
 		_ = tx.Rollback()
 		return outcome, err
 	}
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf(
-		`DROP TABLE IF EXISTS juhe_usage.%s`, pgQuoteIdentifier(target.name))); err != nil {
+		`DROP TABLE IF EXISTS juhe_usage.%s`, pgQuotedIdentifier(target.name))); err != nil {
 		_ = tx.Rollback()
 		return outcome, err
 	}
@@ -721,10 +665,6 @@ func (s *UsageRecordsStore) dropEligiblePartitions(ctx context.Context, cutoffCr
 		return outcome, err
 	}
 	return partitionDropOutcome{DeletedRows: rowCount, DroppedPartitions: 1, HasMore: len(eligible) > 1}, nil
-}
-
-func pgQuoteIdentifier(identifier string) string {
-	return `"` + strings.ReplaceAll(identifier, `"`, `""`) + `"`
 }
 
 // isoDatePrefix 照 Node isoDatePrefix：RFC3339 前缀的 YYYY-MM-DD（校验合法日期）。

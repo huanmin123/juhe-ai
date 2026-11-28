@@ -34,7 +34,7 @@ function user(partial: Partial<CurrentUserSummary> = {}): CurrentUserSummary {
 }
 
 function referenceData(systemAccountId: string): UserReferenceData {
-  return { systemAccountId, providerDefaults: [] }
+  return { systemAccountId }
 }
 
 function scope(partial: Partial<UserReferenceDataRequestScope> = {}): UserReferenceDataRequestScope {

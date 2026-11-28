@@ -144,7 +144,7 @@ func TestChainMediaVolcengineVideoFullFlowLifecycle(t *testing.T) {
 	defer server.Close()
 
 	job := mediaVideoCreateJob(t, server.URL, apiKey,
-		`{"model":"doubao-seedance-1-0-pro-250528","prompt":"一只猫在弹钢琴","seconds":5,"size":"1280x720","seed":42,"input_reference":"data:image/png;base64,aGVsbG8=","negative_prompt":"模糊","audio":false,"metadata":{"camera_fixed":true}}`,
+		`{"model":"doubao-seedance-1-0-pro-250528","prompt":"一只猫在弹钢琴","seconds":5,"size":"1280x720","seed":42,"input_reference":"data:image/png;base64,aGVsbG8=","negative_prompt":"模糊","metadata":{"camera_fixed":true}}`,
 		map[string]string{"X-Mock-Scenario": string(platformmock.ScenarioMediaVolcengineCreateOK)})
 	jobID, _ := job["task_id"].(string)
 	if jobID == "" || !strings.HasPrefix(jobID, "video_") {
@@ -167,10 +167,16 @@ func TestChainMediaVolcengineVideoFullFlowLifecycle(t *testing.T) {
 		}
 	}
 	ignored := mediaVideoJobKeys(t, job, "params_ignored")
-	for _, want := range []string{"negative_prompt", "audio"} {
+	for _, want := range []string{"negative_prompt"} {
 		if !ignored[want] {
 			t.Fatalf("params_ignored 缺少 %s（volcengine 请求面无对应字段）: %v", want, job["params_ignored"])
 		}
+	}
+	// Seedance 1.0 无音频输出能力（能力门按型号拒绝 audio 参数，400）：
+	// 用例对 doubao-seedance-1-0-pro-250528 不传 audio；applied/ignored
+	// 均不得出现 audio 键（audio → n 的上游映射只对 2.0/2.5 系生效）。
+	if applied["audio"] || ignored["audio"] {
+		t.Fatalf("未传 audio 时 applied/ignored 不得出现 audio 键: applied=%v ignored=%v", job["params_applied"], job["params_ignored"])
 	}
 
 	// 创建出站断言：POST /api/v3/contents/generations/tasks + Bearer 认证头 +
@@ -275,16 +281,16 @@ func TestChainMediaVolcengineVideoFullFlowLifecycle(t *testing.T) {
 	// 终态 usage：spool 链异步落盘，completed 按上游回报计量（2026-10-17
 	// 实测回填批）：mock 轮询 succeeded 顶层 duration=5 → OutputVideoSeconds
 	// 照抽 → usage 行落 outputVideoSeconds=5（usage_source=upstream 语义），
-	// 不打 usage_missing；目录无 USD 秒价 → 无 costUsd（usage_source 无
-	// schema 字段，来源以本断言与结算注释钉住）。
+	// 不打 usage_missing；volcengine 目录无 USD 秒价 → 四级计价结论 unpriced
+	// 也显式落 costUsd=0（不再以键缺失表达）。
 	record := waitGlmSpoolRecord(t, spoolDir, func(text string) bool {
 		return strings.Contains(text, `"endpoint":"/v1/video/generations"`) && strings.Contains(text, `"outputVideoSeconds":5`)
 	}, "volcengine completed 上游回报计量终态记录")
 	if strings.Contains(record, "usageMissing") {
 		t.Fatalf("volcengine 请求自算计量 usage 行不得打 usage_missing（有生效请求参数）: %s", record)
 	}
-	if strings.Contains(record, "costUsd") {
-		t.Fatalf("volcengine 目录无秒价 usage 行不得落 costUsd: %s", record)
+	if !strings.Contains(record, `"costUsd":0`) || strings.Contains(record, `"costUsd":0.`) {
+		t.Fatalf("volcengine 目录无秒价 usage 行 costUsd 应显式落 0: %s", record)
 	}
 }
 

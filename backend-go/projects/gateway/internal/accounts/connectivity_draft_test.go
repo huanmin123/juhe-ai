@@ -8,9 +8,12 @@ import (
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
-// TestPrepareConnectionTestDraftOmitsHealthTrio 锁定连接测试草稿契约：媒体域
-// 草稿允许只提交连接配置与支持模型，健康检查模型/形态由快照准备阶段派生；
-// connectionPresetCode 随草稿透传供注册表查找探测规格。
+// TestPrepareConnectionTestDraftOmitsHealthTrio 锁定连接测试草稿契约：连接
+// 测试草稿（能力域通道）允许只提交连接配置与支持模型，健康检查模型/形态由
+// 快照准备阶段派生；connectionPresetCode 随草稿透传供注册表查找探测规格。
+// 94c5d6011 五域退役批后声明面退役：chat 缺省域草稿不再从凭据声明集判定
+// 连接测试（会撞 Codex Responses 收窄断言），改按 capabilityDomain 通道携带
+// 域——检查形态落域常量默认（audio 域即 audio_speech，断言值不变）。
 func TestPrepareConnectionTestDraftOmitsHealthTrio(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -19,14 +22,14 @@ func TestPrepareConnectionTestDraftOmitsHealthTrio(t *testing.T) {
 
 	draft, err := env.store.prepareAccountDraftTestSnapshot(context.Background(), &TestDraftAccountInput{
 		ProviderCode:         "gpt",
+		CapabilityDomain:     "audio",
 		ConnectionPresetCode: "gpt_openai_v1",
 		Name:                 "连接测试草稿",
 		Type:                 "api_key",
 		GroupID:              "grp-default-" + adminID,
 		Credentials: Credentials{
-			"api_key":                  "sk-connection-draft",
-			"base_url":                 "https://api.openai.com/v1",
-			"supported_endpoint_modes": []any{"audio_speech"},
+			"api_key":  "sk-connection-draft",
+			"base_url": "https://api.openai.com/v1",
 		},
 		SupportedModels: []string{"gpt-4o-mini"},
 	}, access, "")
@@ -37,7 +40,7 @@ func TestPrepareConnectionTestDraftOmitsHealthTrio(t *testing.T) {
 		t.Fatalf("检查模型应派生首个支持模型：%q", draft.HealthCheckModel)
 	}
 	if draft.HealthCheckEndpointMode != "audio_speech" {
-		t.Fatalf("检查形态应从声明集派生：%q", draft.HealthCheckEndpointMode)
+		t.Fatalf("检查形态应落域常量默认（audio_speech）：%q", draft.HealthCheckEndpointMode)
 	}
 	if draft.ConnectionPresetCode == nil || *draft.ConnectionPresetCode != "gpt_openai_v1" {
 		t.Fatalf("连接 preset 必须写入快照：%+v", draft.ConnectionPresetCode)

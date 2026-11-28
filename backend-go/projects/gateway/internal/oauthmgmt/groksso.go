@@ -20,7 +20,6 @@ const (
 	GrokSSODeviceURL            = "https://auth.x.ai/oauth2/device/code"
 	GrokSSOVerifyURL            = "https://auth.x.ai/oauth2/device/verify"
 	GrokSSOApproveURL           = "https://auth.x.ai/oauth2/device/approve"
-	GrokSSOTokenURL             = "https://auth.x.ai/oauth2/token"
 	GrokSSOClientID             = "b1a00492-073a-47ea-816f-4c329264a828"
 	grokSSODefaultPollInterval  = 5 * time.Second
 	grokSSODefaultDeviceExpires = 30 * time.Minute

@@ -95,20 +95,20 @@ func TestToInputRejectsInvalidMutations(t *testing.T) {
 	}
 	// 授权形态缺 authorization/source。
 	authz := base
-	authz.Authorization = &DirectAuthorization{ID: "auth-1", Status: "active", QuotaEligible: true}
+	authz.Authorization = &DirectAuthorization{ID: "auth-1", Status: "active"}
 	if _, err := authz.ToInput(secret, now); err == nil {
 		t.Fatal("授权缺 source 必须报错")
 	}
 	// 授权可用但 binding id 不匹配（binding 校验先于 source 检查）。
 	fullSource := base
-	fullSource.Authorization = &DirectAuthorization{ID: "auth-2", Status: "active", QuotaEligible: true}
+	fullSource.Authorization = &DirectAuthorization{ID: "auth-2", Status: "active"}
 	fullSource.Source = &DirectSource{ID: "src-1", ConfigRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: mustEnvelopeJSON(t, secret, `{"api_key":"sk-2"}`)}
 	if _, err := fullSource.ToInput(secret, now); err == nil || !strings.Contains(err.Error(), "不匹配") {
 		t.Fatalf("binding id 不匹配必须报错: %v", err)
 	}
 	// binding 匹配但物理来源 provider 不支持。
 	badSource := base
-	badSource.Authorization = &DirectAuthorization{ID: "auth-1", Status: "active", QuotaEligible: true}
+	badSource.Authorization = &DirectAuthorization{ID: "auth-1", Status: "active"}
 	badSource.Source = &DirectSource{ID: "src-1", ConfigRevision: 1, Provider: "gopher", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: mustEnvelopeJSON(t, secret, `{"api_key":"sk-2"}`)}
 	if _, err := badSource.ToInput(secret, now); err == nil || !strings.Contains(err.Error(), "物理来源") {
 		t.Fatalf("不支持来源必须报错: %v", err)

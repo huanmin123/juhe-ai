@@ -12,10 +12,6 @@ import (
 	"time"
 )
 
-// cascadeTeamMemberLimit mirrors activeTeamMemberRowsAsync's ceiling:
-// maxSystemTeamMembersPerTeam + 1 (:1543).
-func cascadeTeamMemberLimit() int { return MaxTeamMembersPerTeam + 1 }
-
 // cascadeTeamGrantLimit mirrors activeTeamGrantRowsAsync's /
 // revokeTeamSourcesForMemberAsync's ceiling: maxSystemTeamActiveGrantCount + 1
 // (:1563, :1609).

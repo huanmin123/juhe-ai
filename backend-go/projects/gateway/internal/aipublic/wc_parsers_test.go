@@ -48,17 +48,17 @@ func TestWCParseGroupListQuery(t *testing.T) {
 	if _, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=a")); issue != zodStringMin(2) {
 		t.Fatalf("用户名过短: %q", issue)
 	}
-	if _, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab&providerCode=")); issue != zodStringMin(1) {
-		t.Fatalf("providerCode 空白: %q", issue)
+	if _, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab&providerCode=")); issue != zodUnrecognizedKeys("providerCode") {
+		t.Fatalf("providerCode 已退役: %q", issue)
 	}
 	if _, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab&keyword="+strings.Repeat("k", 81))); issue != zodStringMax(80) {
 		t.Fatalf("keyword 过长: %q", issue)
 	}
-	query, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab&providerCode=gpt&keyword=k&page=2&pageSize=5"))
-	if issue != "" || !query.HasProvider || !query.HasKeyword || query.Page != 2 || query.PageSize != 5 {
+	query, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab&keyword=k&page=2&pageSize=5"))
+	if issue != "" || !query.HasKeyword || query.Page != 2 || query.PageSize != 5 {
 		t.Fatalf("全量解析: %+v %q", query, issue)
 	}
-	if empty, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab")); issue != "" || empty.HasProvider || empty.HasKeyword || empty.HasPage || empty.HasPageSize {
+	if empty, issue := parseGroupListQuery(mustParseQuery(t, "targetUsername=ab")); issue != "" || empty.HasKeyword || empty.HasPage || empty.HasPageSize {
 		t.Fatalf("缺省分支: %+v %q", empty, issue)
 	}
 }
@@ -82,12 +82,15 @@ func TestWCParseGroupMutationBodies(t *testing.T) {
 	}
 
 	update, issue := parseGroupUpdateBody(map[string]any{
-		"targetUsername": "ab", "groupId": " g1 ", "name": " n ", "providerCode": " p ",
+		"targetUsername": "ab", "groupId": " g1 ", "name": " n ",
 		"description": nil, "enabled": true, "groupType": "personal",
 	})
 	if issue != "" || !update.HasTarget || update.GroupID != "g1" || update.Name == nil || *update.Name != "n" ||
-		update.ProviderCode == nil || !update.HasDescription || update.Enabled == nil || !update.HasGroupType {
+		!update.HasDescription || update.Enabled == nil || !update.HasGroupType {
 		t.Fatalf("update 全字段: %+v %q", update, issue)
+	}
+	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "providerCode": "p"}); issue != zodUnrecognizedKeys("providerCode") {
+		t.Fatalf("providerCode 已退役: %q", issue)
 	}
 	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "enabled": 1.5}); issue != zodInvalidType("boolean", 1.5) {
 		t.Fatalf("enabled 非布尔: %q", issue)
@@ -317,7 +320,7 @@ func TestWCTargetDirectBranches(t *testing.T) {
 	if _, err := deps.ensureTargetSystemAccount(t.Context(), "", nil); err == nil || err.Error() != "目标用户不能为空" {
 		t.Fatalf("ensureTargetSystemAccount 空用户名: %v", err)
 	}
-	if _, _, err := deps.ensureTargetGroup(t.Context(), "owner", "gpt", ""); err == nil || err.Error() != "目标分组不能为空" {
+	if _, _, err := deps.ensureTargetGroup(t.Context(), "owner", ""); err == nil || err.Error() != "目标分组不能为空" {
 		t.Fatalf("ensureTargetGroup 空分组: %v", err)
 	}
 }

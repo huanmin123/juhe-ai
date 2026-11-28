@@ -14,7 +14,6 @@ export const realGoManagementSmokeEnv = {
   externalIntegrationSourceMutationFixtureConfirmation: 'JUHE_REAL_GO_MANAGEMENT_EXTERNAL_INTEGRATION_SOURCE_MUTATION_FIXTURE_CONFIRMATION',
   externalIntegrationSourceDeleteFixtureConfirmation: 'JUHE_REAL_GO_MANAGEMENT_EXTERNAL_INTEGRATION_SOURCE_DELETE_FIXTURE_CONFIRMATION',
   groupId: 'JUHE_REAL_GO_MANAGEMENT_GROUP_ID',
-  providerCode: 'JUHE_REAL_GO_MANAGEMENT_GROUP_PROVIDER_CODE',
   publicApiLogId: 'JUHE_REAL_GO_MANAGEMENT_PUBLIC_API_LOG_ID',
   requireClientIpDetail: 'JUHE_REAL_GO_MANAGEMENT_REQUIRE_CLIENT_IP_DETAIL',
   routeStrategyId: 'JUHE_REAL_GO_MANAGEMENT_ROUTE_STRATEGY_ID',
@@ -177,7 +176,6 @@ export interface RealGoManagementSmokeConfig {
   externalIntegrationSourceMutationFixtureConfirmation?: string
   externalIntegrationSourceDeleteFixtureConfirmation?: string
   groupId?: string
-  providerCode?: string
   publicApiLogId?: string
   requireClientIpDetail?: boolean
   routeStrategyId?: string
@@ -230,7 +228,6 @@ interface GroupRecord {
   id: string
   ownerSystemAccountId: string
   name: string
-  providerCode: string
   description?: string
   enabled: boolean
   isDefault: boolean
@@ -476,7 +473,6 @@ export function loadRealGoManagementSmokeConfig(
     externalIntegrationSourceMutationFixtureConfirmation,
     externalIntegrationSourceDeleteFixtureConfirmation,
     groupId: optionalEnvironmentValue(env, realGoManagementSmokeEnv.groupId),
-    providerCode: optionalEnvironmentValue(env, realGoManagementSmokeEnv.providerCode),
     publicApiLogId: optionalEnvironmentValue(env, realGoManagementSmokeEnv.publicApiLogId),
     requireClientIpDetail: optionalBinaryFlag(env, realGoManagementSmokeEnv.requireClientIpDetail),
     routeStrategyId: optionalEnvironmentValue(env, realGoManagementSmokeEnv.routeStrategyId),
@@ -1011,7 +1007,6 @@ async function runGroupMutationSmoke(
   readOnlyResult: ReadOnlySmokeResult,
   registerCreatedGroup: (identity: TemporaryGroupIdentity) => void
 ): Promise<void> {
-  const provider = selectMutationProvider(config.providerCode, readOnlyResult.providers)
   const expectedName = `${temporaryGroupNamePrefix}${randomUUID()}`
   const createData = await requestEnvelopeData(
     endpointUrl(config.baseUrl, '/groups', { systemAccountId: config.systemAccountId }),
@@ -1021,7 +1016,6 @@ async function runGroupMutationSmoke(
       method: 'POST',
       body: {
         name: expectedName,
-        providerCode: provider.code,
         enabled: true,
         groupType: 'personal'
       },
@@ -1190,9 +1184,6 @@ function normalizeConfig(config: RealGoManagementSmokeConfig): NormalizedRealGoM
     Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= maximumTimeoutMs,
     `Smoke timeout must be a positive integer no greater than ${maximumTimeoutMs}`
   )
-  if (config.providerCode !== undefined) {
-    expect(isNonEmptyString(config.providerCode), 'Smoke provider code must not be empty')
-  }
   if (config.clientIpHash !== undefined) {
     expect(
       typeof config.clientIpHash === 'string' && isClientIPHash(config.clientIpHash.trim()),
@@ -1265,7 +1256,6 @@ function normalizeConfig(config: RealGoManagementSmokeConfig): NormalizedRealGoM
     externalIntegrationSourceTokenId,
     externalIntegrationSourceMutationFixtureConfirmation,
     groupId: config.groupId?.trim() || undefined,
-    providerCode: config.providerCode?.trim() || undefined,
     publicApiLogId: config.publicApiLogId?.trim() || undefined,
     requireClientIpDetail: config.requireClientIpDetail ?? false,
     routeStrategyId: config.routeStrategyId?.trim() || undefined,
@@ -1300,24 +1290,11 @@ function selectClientIPStatsDetailTarget(
   }
 }
 
-function selectMutationProvider(
-  configuredProviderCode: string | undefined,
-  providers: ProviderRecord[]
-): ProviderRecord {
-  // 分组已与供应商解耦（供应商解耦设计 §8）：分组 providerCode 恒空，突变
-  // 供应商回退为供应商定义列表中的首个启用项。
-  const requestedCode = configuredProviderCode ?? providers.find((item) => item.enabled)?.code
-  const provider = providers.find((item) => item.code === requestedCode)
-  expect(provider, 'Mutation provider was not returned by providers/definitions')
-  expect(provider.enabled, 'Mutation provider must be enabled')
-  return provider
-}
-
 function assertCreatedGroup(value: unknown, expectedName: string): TemporaryGroupIdentity {
   expect(isRecord(value), 'temporary group create data must be an object')
   expect(isNonEmptyString(value.id), 'temporary group create data.id must be a non-empty string')
   expect(value.name === expectedName, 'Temporary group create name does not match')
-  expect(value.providerCode === '', 'Temporary group create provider must be empty (供应商解耦设计 §8)')
+  expect(!Object.hasOwn(value, 'providerCode'), 'Temporary group create must not carry providerCode (供应商解耦设计 §8)')
   expect(value.enabled === true, 'Temporary group create must be enabled')
   expect(value.isDefault === false, 'Temporary group create must be non-default')
   expect(value.groupType === 'personal', 'Temporary group create must be personal')
@@ -1345,7 +1322,7 @@ function assertTemporaryGroupIdentity(
 ): void {
   expect(group.id === expected.id, `${label} id does not match`)
   expect(allowedNames.includes(group.name), `${label} name does not match`)
-  expect(group.providerCode === '', `${label} provider must be empty (供应商解耦设计 §8)`)
+  expect(!Object.hasOwn(group, 'providerCode'), `${label} must not carry providerCode (供应商解耦设计 §8)`)
   expect(isNonEmptyString(group.ownerSystemAccountId), `${label} owner must be present`)
   if (expected.ownerSystemAccountId) {
     expect(group.ownerSystemAccountId === expected.ownerSystemAccountId, `${label} owner does not match`)
@@ -2638,7 +2615,7 @@ function assertGroup(value: unknown, label: string): GroupRecord {
   expect(isNonEmptyString(value.id), `${label}.id must be a non-empty string`)
   expect(isNonEmptyString(value.ownerSystemAccountId), `${label}.ownerSystemAccountId must be a non-empty string`)
   expect(isNonEmptyString(value.name), `${label}.name must be a non-empty string`)
-  expect(value.providerCode === '', `${label}.providerCode must be empty (供应商解耦设计 §8 兼容出参)`)
+  expect(!Object.hasOwn(value, 'providerCode'), `${label} must not carry providerCode (供应商解耦设计 §8)`)
   if (Object.hasOwn(value, 'description')) {
     expect(typeof value.description === 'string', `${label}.description must be a string`)
   }

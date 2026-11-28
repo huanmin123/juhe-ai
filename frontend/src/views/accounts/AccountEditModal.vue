@@ -131,6 +131,10 @@
                 :auth-loading="authLoading"
                 :auth-result="authResult"
                 :capability-domain="capabilityDomain"
+                :connector-fields="connectorCredentialFields"
+                :connector-fields-error="connectorCredentialFieldsError"
+                :connector-fields-loaded="connectorCredentialFieldsLoaded"
+                :connector-fields-loading="connectorCredentialFieldsLoading"
                 :editing="editing"
                 :form="form"
                 :is-anthropic-o-auth="isAnthropicOAuthForm"
@@ -148,6 +152,7 @@
                 })"
                 :protocol-code="selectedProtocolProfile?.protocolCode"
                 :protocol-version="selectedProtocolProfile?.protocolVersion"
+                :retry-connector-fields="retryConnectorCredentialFields"
                 :title="credentialTitle"
                 @copy-auth-url="$emit('copy-auth-url', $event)"
                 @generate-auth-url="$emit('generate-auth-url')"
@@ -672,6 +677,7 @@ import { computed, ref, watch } from 'vue'
 import { message } from '@/lib/antd'
 import { formatDateTime } from '@/shared/formatters'
 import { api } from '@/api/client'
+import type { ConnectorCredentialField } from '@/api/domains/connectorOptions'
 import { defaultAccountNameFromBaseUrl } from './accountNameSuggestion'
 import type { AccountAdvancedDetail, AccountApiKeyRuntimeDetail, AccountEditBasicDetail, AccountTagSummary, AccountType, OAuthAuthURLResult, ProviderDefinition, ProviderModelApiProtocol, ProxyPoolOptionSummary, ProviderProtocolProfileDefinition } from '@/types/domain'
 import AccountAvailabilityScheduleSection from './AccountAvailabilityScheduleSection.vue'
@@ -763,6 +769,13 @@ const props = withDefaults(defineProps<{
   // 来源供应商已预选；「更换」只在表单内展开卡片墙，弹窗标题与底部按钮不切换阶段一形态。
   cloning?: boolean
   confirmLoading: boolean
+  // google_oauth 凭据字段投影（connector-options）：唯一来源在 useAccountEditForm，
+  // 渲染与保存门共用，避免弹窗内二次请求产生不一致状态（T258）。
+  connectorCredentialFields: ConnectorCredentialField[]
+  connectorCredentialFieldsError?: unknown
+  connectorCredentialFieldsLoaded: boolean
+  connectorCredentialFieldsLoading: boolean
+  retryConnectorCredentialFields: () => Promise<void>
   credentialTitle: string
   editing: boolean
   form: AccountFormModel

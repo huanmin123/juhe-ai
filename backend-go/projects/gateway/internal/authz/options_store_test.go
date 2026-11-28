@@ -7,6 +7,9 @@ package authz
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -218,5 +221,34 @@ func TestOptionListParsing(t *testing.T) {
 	absent := parseAuthorizationOptionListOptions(url.Values{})
 	if absent.Limit != 50 {
 		t.Fatalf("default limit wrong: %#v", absent.Limit)
+	}
+}
+
+// providerCode 查询参数已随组供应商维度退役：授权分组下拉与管理面 groups
+// options 同码拒绝（legacy_group_provider_field），不再接受忽略。
+func TestRejectGroupProviderCodeQuery(t *testing.T) {
+	values := url.Values{}
+	values.Set("providerCode", "gpt")
+	recorder := httptest.NewRecorder()
+	if rejectGroupProviderCodeQuery(recorder, values) != true {
+		t.Fatalf("providerCode 查询参数必须被拒绝")
+	}
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("body json: %v", err)
+	}
+	if body["code"] != "legacy_group_provider_field" {
+		t.Fatalf("code = %v", body["code"])
+	}
+	clean := url.Values{}
+	recorder2 := httptest.NewRecorder()
+	if rejectGroupProviderCodeQuery(recorder2, clean) != false {
+		t.Fatalf("无 providerCode 时不得拦截")
+	}
+	if recorder2.Code != http.StatusOK {
+		t.Fatalf("clean recorder status = %d", recorder2.Code)
 	}
 }

@@ -63,11 +63,10 @@ func (f *fullchainFixture) fullchainCreateQwenASRAccount(name, upstreamKey, grou
 	f.t.Helper()
 	f.fullchainEnsureQwenASRCatalogModel("paraformer-v2")
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "qwen",
-		"providerProtocolProfileId": "profile_qwen_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "audio",
+		"providerCode":     "qwen",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "audio",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL,
@@ -231,11 +230,10 @@ func TestFullchainMediaAudioJobParaformer(t *testing.T) {
 func (f *fullchainFixture) fullchainCreateGlmSpeechAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "glm",
-		"providerProtocolProfileId": "profile_glm_general_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "audio",
+		"providerCode":     "glm",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "audio",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL,
@@ -366,11 +364,10 @@ func (f *fullchainFixture) fullchainEnsureVolcengineTTSCatalogModel(model string
 func (f *fullchainFixture) fullchainCreateVolcengineSpeechAccount(name, arkKey, speechToken, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "volcengine",
-		"providerProtocolProfileId": "profile_volcengine_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "audio",
+		"providerCode":     "volcengine",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "audio",
 		"credentials": map[string]any{
 			"api_key":      arkKey,
 			"base_url":     f.mock.server.URL,
@@ -499,11 +496,10 @@ func TestFullchainMediaSpeechVolcengineTTS(t *testing.T) {
 func (f *fullchainFixture) fullchainCreateVolcengineASRAccount(name, arkKey, speechToken, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "volcengine",
-		"providerProtocolProfileId": "profile_volcengine_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "audio",
+		"providerCode":     "volcengine",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "audio",
 		"credentials": map[string]any{
 			"api_key":      arkKey,
 			"base_url":     f.mock.server.URL,

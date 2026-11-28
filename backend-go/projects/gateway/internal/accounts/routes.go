@@ -394,7 +394,6 @@ func (d *Deps) create(w http.ResponseWriter, r *http.Request) {
 			Changes: append([]authsys.OperationLogChange{
 				{Field: "name", Label: "名称", After: result.Name},
 				{Field: "providerCode", Label: "供应商", After: strings.TrimSpace(textString(body["providerCode"]))},
-				{Field: "providerProtocolProfileId", Label: "协议档案", After: strings.TrimSpace(textString(body["providerProtocolProfileId"]))},
 				{Field: "type", Label: "账户类型", After: strings.TrimSpace(textString(body["type"]))},
 				{Field: "status", Label: "状态", After: result.Status},
 			}, credentials),
@@ -740,18 +739,17 @@ func actorResolver(r *http.Request) string {
 }
 
 // guardFingerprint mirrors the Node mutationGuard fingerprints: create carries
-// owner/provider/profile/type/name/credential/status, the lock family carries
-// the account id and the lock configuration fields.
+// owner/provider/type/name/credential/status, the lock family carries the
+// account id and the lock configuration fields.
 func guardFingerprint(r *http.Request, operationKey string) map[string]any {
 	if operationKey == "accounts.create" {
 		return map[string]any{
-			"owner":                     strings.TrimSpace(r.URL.Query().Get("systemAccountId")),
-			"providerCode":              kernel.TextField(kernel.BodyField(r, "providerCode")),
-			"providerProtocolProfileId": kernel.TextField(kernel.BodyField(r, "providerProtocolProfileId")),
-			"type":                      kernel.TextField(kernel.BodyField(r, "type")),
-			"name":                      kernel.TextField(kernel.BodyField(r, "name")),
-			"credential":                credentialGuardFingerprint(kernel.BodyField(r, "credentials")),
-			"status":                    AccountCreationStatusInput(kernel.BodyField(r, "status")).Status,
+			"owner":        strings.TrimSpace(r.URL.Query().Get("systemAccountId")),
+			"providerCode": kernel.TextField(kernel.BodyField(r, "providerCode")),
+			"type":         kernel.TextField(kernel.BodyField(r, "type")),
+			"name":         kernel.TextField(kernel.BodyField(r, "name")),
+			"credential":   credentialGuardFingerprint(kernel.BodyField(r, "credentials")),
+			"status":       AccountCreationStatusInput(kernel.BodyField(r, "status")).Status,
 		}
 	}
 	if operationKey == "accounts.import" {
@@ -988,11 +986,6 @@ func createBody(body map[string]any) (CreateInput, string) {
 	if providerCode == "" {
 		return CreateInput{}, "账户参数无效"
 	}
-	// 过渡 DTO：providerProtocolProfileId 是 legacy profile 面（§9.3 已退役）
-	// 的入参残留——字段保持接受但忽略，创建链协议身份已由 connections 载荷推导
-	// （deriveConnectionProtocolContext，§1.1/§9.3）。目标契约 §8 禁止该字段，
-	// 移除归组合根收口（前端停止发送归前端切片）。
-	profileID := strings.TrimSpace(textString(body["providerProtocolProfileId"]))
 	name := strings.TrimSpace(textString(body["name"]))
 	if name == "" {
 		return CreateInput{}, "账户参数无效"
@@ -1003,7 +996,7 @@ func createBody(body map[string]any) (CreateInput, string) {
 	}
 	for key := range body {
 		switch key {
-		case "providerCode", "providerProtocolProfileId", "name", "type", "credentials",
+		case "providerCode", "name", "type", "credentials",
 			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
 			"tags", "status", "skipInitialHealthCheck", "concurrencyLimit", "rpmLimit", "priority",
 			"superPriorityEnabled", "fallbackEnabled", "proxyProfileId", "proxyPoolId",
@@ -1021,7 +1014,6 @@ func createBody(body map[string]any) (CreateInput, string) {
 		}
 	}
 	input.ProviderCode = providerCode
-	input.ProviderProtocolProfileID = profileID
 	input.Name = name
 	input.AccountType = accountType
 	// capabilityDomain（M2）：缺省 chat；显式值必须是四枚举之一，否则 400

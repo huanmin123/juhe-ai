@@ -169,6 +169,7 @@ async function verifyAsyncProviderDefinitionDefaults(): Promise<void> {
   })
   const resolvedDefaults = providerDefaults({
     providerProtocolProfileId: 'server-profile',
+    connectionPresetCode: 'server-preset',
     baseUrl: 'https://server.example/v1'
   })
   const form = providerDefaults(initialDefaults)
@@ -204,6 +205,7 @@ async function verifyAsyncProviderDefinitionDefaults(): Promise<void> {
 
 function providerDefaults(overrides: Partial<{
   providerProtocolProfileId: string
+  connectionPresetCode: string
   type: 'api_key'
   baseUrl: string
   clientCompatibility: 'openai_standard'
@@ -213,6 +215,7 @@ function providerDefaults(overrides: Partial<{
 }> = {}) {
   return {
     providerProtocolProfileId: 'fallback-profile',
+    connectionPresetCode: 'fallback-preset',
     type: 'api_key' as const,
     baseUrl: 'https://fallback.example/v1',
     clientCompatibility: 'openai_standard' as const,

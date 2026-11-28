@@ -8,10 +8,8 @@ import (
 	"testing"
 )
 
-// deleteaccount.go（过期逻辑删除物理清理）的语义测试：SQLite 真库覆盖
-// 候选列表、目标构建（关联实例/授权/团队 scope/grants）、物理删除主链与
-// 孤儿授权实例扫尾（SQLite 臂真实数据 + 语句级失败注入）；PG 路径用录制
-// 驱动覆盖孤儿扫尾、授权回收与 tombstone outbox。
+// deleteaccount.go（过期逻辑删除物理清理）的语义测试：PG 录制驱动覆盖
+// 孤儿授权实例扫尾、授权回收、tombstone outbox 与关联数据派发。
 
 func TestOrphanSweepPostgres(t *testing.T) {
 	rec := newPGRecorder()

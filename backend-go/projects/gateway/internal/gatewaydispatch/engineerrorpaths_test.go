@@ -43,12 +43,11 @@ func fastDispatchArgs(t *testing.T, req *gatewaypreauth.GatewayRequest, accounts
 
 // attemptErrorHarness 组装 handleUpstreamAttemptError 的最小输入并暴露状态句柄。
 type attemptErrorHarness struct {
-	engine        *Engine
-	args          FetchFirstAvailableUpstreamArgs
-	coordination  *RequestCoordinationContext
-	input         *dispatchSingleAccountInput
-	lastAttempt   *UpstreamAttempt
-	agentGuidance *gatewaypreauth.GatewayAgentGuidanceResponse
+	engine       *Engine
+	args         FetchFirstAvailableUpstreamArgs
+	coordination *RequestCoordinationContext
+	input        *dispatchSingleAccountInput
+	lastAttempt  *UpstreamAttempt
 }
 
 func newAttemptErrorHarness(t *testing.T) *attemptErrorHarness {
@@ -86,7 +85,6 @@ func newAttemptErrorHarness(t *testing.T) *attemptErrorHarness {
 		capacityLimitFailures:         newCapacityFailuresRef(nil),
 		pendingApiKeyFailures:         newPendingFailuresRef(nil),
 		lastAttempt:                   &harness.lastAttempt,
-		agentGuidanceResponse:         &harness.agentGuidance,
 		auditAttemptIndex:             &auditIndex,
 		concurrencyRetryWaitBudgetMs:  ptrInt64(1_200),
 		keyModelFailureBudget:         gatewayaccounteffects.NewGatewayKeyModelFailureBudget(),
@@ -161,34 +159,10 @@ func TestHandleUpstreamAttemptErrorRethrowsWallBudget(t *testing.T) {
 	}
 }
 
-func TestHandleUpstreamAttemptErrorAccountScopedGuidanceSkipsAccount(t *testing.T) {
-	harness := newAttemptErrorHarness(t)
-	accountScopedTrue := true
-	guidance := &gatewaypreauth.GatewayAgentGuidanceResponse{Message: "仅本账户支持", AccountScoped: &accountScopedTrue}
-	_, kind, stop, err := harness.errorContext(testAccounts("a-1")[0], guidance, nil)
-	if err != nil {
-		t.Fatalf("err = %v", err)
-	}
-	if kind != errorKindHandled || stop.kind != errorStopSkipAccount {
-		t.Fatalf("kind=%v stop=%#v", kind, stop)
-	}
-	if harness.input.agentGuidanceResponse == nil || *harness.input.agentGuidanceResponse != guidance {
-		t.Fatalf("guidance = %#v", harness.input.agentGuidanceResponse)
-	}
-	if _, ok := harness.input.failedAccountIDs["a-1"]; !ok {
-		t.Fatal("账户必须进入失败集合")
-	}
-	if last := *harness.input.lastAttempt; last == nil || last.UpstreamURL != "gateway:agent_guidance" {
-		t.Fatalf("lastAttempt = %#v", last)
-	}
-}
-
 func TestHandleUpstreamAttemptErrorRequestScopedErrorsRethrow(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
 	adapter := NewOpenAIOAuthCodexAdapterError("adapter 全局失败")
-	accountScopedFalse := false
 	cases := []error{
-		&gatewaypreauth.GatewayAgentGuidanceResponse{Message: "全局 guidance", AccountScoped: &accountScopedFalse},
 		&gatewaypreauth.GatewayLocalProtocolResponse{Message: "本地协议"},
 		&gatewaypreauth.GatewayRequestValidationError{Message: "校验失败"},
 		adapter,
@@ -508,48 +482,6 @@ func (f *partsErrorDriver) BuildGatewayUpstreamRequestParts(ctx context.Context,
 		return PreparedRequestParts{}, accountErr
 	}
 	return f.fakeDriver.BuildGatewayUpstreamRequestParts(ctx, req, account, identity, requestClientCompatibility)
-}
-
-func TestDispatchAccountScopedGuidancePreparationError(t *testing.T) {
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
-	engine, driver, _ := newTestEngine(t)
-	partsDriver := &partsErrorDriver{errByAccountID: map[string]error{
-		"a-1": &gatewaypreauth.GatewayAgentGuidanceResponse{Message: "该账户不支持此请求"},
-	}}
-	partsDriver.urlByAccount = map[string][]string{
-		"a-1": {okServer.URL + "/v1/chat/completions"},
-		"a-2": {okServer.URL + "/v1/chat/completions"},
-	}
-	engine.Driver = partsDriver
-	_ = driver
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	result, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, testAccounts("a-1", "a-2")))
-	if err != nil {
-		t.Fatalf("账户级 guidance 后第二个账户必须接管: %v", err)
-	}
-	if result.Account.ID != "a-2" {
-		t.Fatalf("account = %s", result.Account.ID)
-	}
-}
-
-func TestDispatchRequestScopedGuidancePreparationErrorRethrows(t *testing.T) {
-	engine, driver, _ := newTestEngine(t)
-	accountScopedFalse := false
-	guidanceErr := &gatewaypreauth.GatewayAgentGuidanceResponse{Message: "全局 guidance", AccountScoped: &accountScopedFalse}
-	partsDriver := &partsErrorDriver{errByAccountID: map[string]error{"a-1": guidanceErr}}
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
-	partsDriver.urlByAccount = map[string][]string{
-		"a-1": {okServer.URL + "/v1/chat/completions"},
-	}
-	engine.Driver = partsDriver
-	_ = driver
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	_, err := engine.FetchFirstAvailableUpstream(context.Background(), fastDispatchArgs(t, req, testAccounts("a-1")))
-	if !errors.Is(err, guidanceErr) {
-		t.Fatalf("请求级 guidance 必须重抛, got %v", err)
-	}
 }
 
 func TestDispatchValidationAndAdapterPreparationErrorsRethrow(t *testing.T) {

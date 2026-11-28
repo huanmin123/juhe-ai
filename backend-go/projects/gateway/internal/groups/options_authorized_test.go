@@ -75,16 +75,13 @@ func TestGroupAuthorizedOptionsAndEditBasicLocksIn(t *testing.T) {
 	if own["groupAuthorizationId"] != nil || own["authorizationStatus"] != nil {
 		t.Fatalf("own row must not carry authorization columns: %v", own)
 	}
-	if limits := own["authorizationLimits"]; limits == nil || len(limits.(map[string]any)) != 0 {
-		t.Fatalf("owner row limits must render the empty document: %v", own)
-	}
 	auth := rows["grp-auth"]
 	if auth["accessType"] != "authorized" || auth["isDefault"] != false {
 		t.Fatalf("authorized access/isDefault mismatch: %v", auth)
 	}
-	// Settings override: group enabled=1 but settings.enabled=0 → projected
-	// disabled; group_type override drops the policy (personal → null).
-	if auth["enabled"] != false || auth["groupType"] != "personal" || auth["schedulingPolicy"] != nil {
+	// 组维度接线已退役：授权行直接投影来源分组的 enabled/type/policy，
+	// 不再读取 settings 的 per-grantee 覆盖。
+	if auth["enabled"] != true || auth["groupType"] != "personal" || auth["schedulingPolicy"] != nil {
 		t.Fatalf("authorized settings override mismatch: %v", auth)
 	}
 	if auth["ownerSystemAccountId"] != ownerID {
@@ -93,22 +90,16 @@ func TestGroupAuthorizedOptionsAndEditBasicLocksIn(t *testing.T) {
 	if auth["groupAuthorizationId"] != "authz-1" || auth["authorizationStatus"] != "active" || auth["authorizationExpiresAt"] != far {
 		t.Fatalf("authorized runtime columns mismatch: %v", auth)
 	}
-	limits := auth["authorizationLimits"].(map[string]any)
-	daily := limits["daily"].(map[string]any)
-	if daily["enabled"] != true || daily["limit"].(float64) != 100 {
-		t.Fatalf("authorized limits document mismatch: %v", limits)
-	}
-	// canBindAuthorizedGroupRowToApiKey: projected enabled=0 → cannot bind.
+	// enabled=1 且未过期 → 可绑定 API Key。
 	permissions := auth["permissions"].(map[string]any)
 	if permissions["canUse"] != true || permissions["canEdit"] != true || permissions["canDelete"] != false ||
 		permissions["canAuthorize"] != false || permissions["canViewCredentials"] != false ||
-		permissions["canManageAccounts"] != false || permissions["canBindToApiKey"] != false {
+		permissions["canManageAccounts"] != false || permissions["canBindToApiKey"] != true {
 		t.Fatalf("authorized permissions mismatch: %v", permissions)
 	}
 	exp := rows["grp-exp"]
-	// No settings row → fail-closed disabled, even though the runtime row is
-	// still active; the expired grant remains listed but cannot be used.
-	if exp["accessType"] != "authorized" || exp["enabled"] != false {
+	// 授权行直接投影来源分组状态；过期授权仍列出但不可绑定。
+	if exp["accessType"] != "authorized" || exp["enabled"] != true {
 		t.Fatalf("expired-grant row projection mismatch: %v", exp)
 	}
 	if exp["permissions"].(map[string]any)["canBindToApiKey"] != false {
@@ -132,14 +123,14 @@ func TestGroupAuthorizedOptionsAndEditBasicLocksIn(t *testing.T) {
 		t.Fatalf("authorized edit-basic: %d %v", code, payload)
 	}
 	edit := payload["data"].(map[string]any)
-	if edit["enabled"] != false || edit["groupType"] != "personal" || edit["schedulingPolicy"] != nil {
+	if edit["enabled"] != true || edit["groupType"] != "personal" || edit["schedulingPolicy"] != nil {
 		t.Fatalf("authorized edit overrides mismatch: %v", edit)
 	}
 	if edit["updatedAt"] != now {
 		t.Fatalf("authorized edit updated_at must COALESCE settings.updated_at: %v", edit)
 	}
 	// The settings row carries a newer updated_at → wins the COALESCE.
-	env.exec(t, `UPDATE group_authorization_settings SET enabled = 1, group_type = 'high_concurrency',
+	env.exec(t, `UPDATE group_authorization_settings SET group_type = 'high_concurrency',
 		scheduling_policy_json = ?, updated_at = ? WHERE authorization_id = 'authz-1'`,
 		storedPolicyJSON(t, map[string]any{"maxQueueWaitMs": 90_000}), later)
 	code, payload = env.do(t, http.MethodGet, "/__aisys__/api/my-groups/grp-auth/edit-basic", "")
@@ -156,11 +147,15 @@ func TestGroupAuthorizedOptionsAndEditBasicLocksIn(t *testing.T) {
 	if edit["schedulingPolicy"] != nil {
 		t.Fatalf("authorized edit must ignore the retired policy override: %v", edit["schedulingPolicy"])
 	}
-	// A grantee-untouched field falls back to the group column: name.
-	if edit["name"] != "Auth 授权组" || edit["providerCode"] != "" {
+	// A grantee-untouched field falls back to the group column: name. 分组响应
+	// 不携带 providerCode（供应商维度已退役）。
+	if edit["name"] != "Auth 授权组" {
 		t.Fatalf("authorized edit passthrough mismatch: %v", edit)
 	}
-	// With settings enabled again the bound permissions flip canBindToApiKey.
+	if _, hasProviderCode := edit["providerCode"]; hasProviderCode {
+		t.Fatalf("authorized edit must not return providerCode: %v", edit)
+	}
+	// 授权行按来源分组 enabled 投影，始终可绑定 API Key。
 	code, payload = env.do(t, http.MethodGet, "/__aisys__/api/my-groups/options?purpose=account", "")
 	if code != http.StatusOK {
 		t.Fatalf("grantee options refresh: %d %v", code, payload)

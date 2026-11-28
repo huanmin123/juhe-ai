@@ -27,7 +27,6 @@ type PreflightOptions struct {
 	APIKeyRecord               *gatewayruntimecache.GatewayAPIKeyRow
 	GroupFallbackAPIKeyRecord  *gatewayruntimecache.GatewayAPIKeyRow
 	CandidateAccounts          []gatewayruntimecache.OpenAIAccountSecret
-	RecoverableCandidateScope  *CandidateRecoverableScope
 	ResponseInspectionPolicies []gatewayruntimecache.ResponseInspectionPolicySummary
 	DisableSessionAffinity     bool
 	TrafficSource              string
@@ -52,17 +51,6 @@ type PreflightOptions struct {
 	DownstreamCommitState           *DownstreamCommitState
 	NormalRouteFirstByteConfig      *NormalRouteFirstByteRuntimeConfig
 	RoutePlanSnapshot               *gatewayrouting.RoutePlanSnapshot[string]
-}
-
-// CandidateRecoverableScope 是 provided 候选（chat 调度覆盖注入）的可恢复等待
-// 作用域：GroupIDs 是绑定作用域组集合（group 模式=绑定分组；account 模式=账户
-// 启用分组全集），AccountID 是 account 模式的目标账户（空=不按账户收敛）。
-// 注入候选全部临时不可用（熔断冷却）时，可恢复等待按该作用域重读发现恢复，
-// 绝不按 Key 策略窗口组重读（否则会逃逸绑定作用域）。nil（外部 /v1、API Key
-// 分组回退）保持既有按窗口组读取的语义。
-type CandidateRecoverableScope struct {
-	GroupIDs  []string
-	AccountID string
 }
 
 // PreflightInput mirrors PrepareOpenAIGatewayDispatchContextInput.
@@ -1847,19 +1835,10 @@ func recoverableLoader(s *Service, options *PreflightOptions, interaction *gatew
 		return nil
 	}
 	if options.CandidateAccounts != nil {
-		// 可靠性批次2（缺陷5）：chat 覆盖候选注入路径同样接入可恢复等待——
-		// 注入候选全部临时不可用（熔断冷却）时不再直接终态失败。读取源限定
-		// 为注入的绑定作用域组（+account 模式目标账户），与外部 /v1 的
-		// waitForRecoverableOpenAIGatewayCandidateAccounts 同一等待骨架与预算
-		// 语义；作用域未注入（API Key 分组回退等其他 provided 路径）保持原
-		// 短路语义，不按 Key 策略窗口组重读。
-		if scope := options.RecoverableCandidateScope; scope != nil && len(scope.GroupIDs) > 0 {
-			scoped := input
-			scoped.recoverableScope = scope
-			return func() ([]gatewayruntimecache.OpenAIAccountSecret, error) {
-				return s.waitForRecoverableProvidedCandidateAccounts(scoped)
-			}
-		}
+		// provided 候选（API Key 分组回退注入）保持短路语义：不按 Key 策略
+		// 窗口组重读、不接入可恢复等待（原「chat 覆盖候选作用域可恢复等待」
+		// 分支随 chat 调度覆盖退役删除，待办 T231；生产组合根从不注入
+		// 该等待作用域，仅 API Key 分组回退设置 CandidateAccounts）。
 		return nil
 	}
 	// 超级分组目标按 enabled 成员扇出刷新/恢复读取，等待 scopeKey 仍取超级

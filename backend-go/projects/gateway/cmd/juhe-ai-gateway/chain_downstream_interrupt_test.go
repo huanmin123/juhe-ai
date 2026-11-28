@@ -180,7 +180,7 @@ func TestGatewayChainCommittedStreamFailureInterruptsWithoutAccountSwitch(t *tes
 	upstreamBaseURL := upstream.URL + "/v1"
 
 	// 候选 2：acc_2 同上游 OK 凭据，local_priority=10 排在 acc_1 之后。
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_2', ?, 'prof_1', 'openai', 'v1', '账户二', 'api_key', 'active', 1, ?, NULL, 'gpt-test')`),
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_2', ?, 'prof_1', 'openai', 'v1', '账户二', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`),
 		fixture.systemAccount, mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key-2", "base_url": upstreamBaseURL})); err != nil {
 		t.Fatalf("seed acc_2: %v", err)
 	}
@@ -319,7 +319,7 @@ func runCommittedStreamInterruptScenario(t *testing.T, candidate1 http.HandlerFu
 	// v2 直拼契约：base_url 是版本根（gpt/openai 族 /v1），入站 /v1 前缀已剥除。
 	upstreamBaseURL := upstream.URL + "/v1"
 
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_2', ?, 'prof_1', 'openai', 'v1', '账户二', 'api_key', 'active', 1, ?, NULL, 'gpt-test')`),
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_2', ?, 'prof_1', 'openai', 'v1', '账户二', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`),
 		fixture.systemAccount, mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key-2", "base_url": upstreamBaseURL})); err != nil {
 		t.Fatalf("seed acc_2: %v", err)
 	}

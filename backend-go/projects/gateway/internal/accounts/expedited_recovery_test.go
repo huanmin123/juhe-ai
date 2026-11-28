@@ -351,7 +351,7 @@ func TestExpeditedRecoveryOverLimitDisplayAfterReduction(t *testing.T) {
 	// 归属人视角（my-accounts）：创建通道创建特供 + 下调后展示位可见。
 	eveID := env.login(t, "eve", "eve-pass", "user")
 	env.seedProviderAndDefaultGroup(t, eveID)
-	createBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"归属人特供",` +
+	createBody := `{"providerCode":"gpt","name":"归属人特供",` +
 		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/my-accounts", createBody)
@@ -477,7 +477,7 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	createBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"特供克隆源",` +
+	createBody := `{"providerCode":"gpt","name":"特供克隆源",` +
 		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createBody)
@@ -503,7 +503,7 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 	// ——把上限调到 0 后克隆仍成功（未标记创建不经名额门）。
 	zero := int64(0)
 	expeditedSetOwnerLimit(t, env, adminID, &zero)
-	cloneBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"特供克隆源-副本",` +
+	cloneBody := `{"providerCode":"gpt","name":"特供克隆源-副本",` +
 		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", cloneBody)
@@ -555,7 +555,6 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 	}
 
 	// 导入载荷含键 → 该条目被"包含未知字段"错误标记失败且不落库。
-	seedOpenAICompatibleProvider(t, env)
 	planData := w2NativeDoc(
 		[]map[string]any{w2WithField(w2APIKeyAccount("导入特供", "导入分组"), "expeditedRecoveryEnabled", true)},
 		nil,

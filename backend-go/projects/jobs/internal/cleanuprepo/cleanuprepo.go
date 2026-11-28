@@ -10,11 +10,11 @@
 //   - api-key-record-cleanup.ts / account-record-cleanup.ts（已删除
 //     API Key / AI 账户关联数据清理与统计扣减）
 //
-// 双模方言差异照 Node 两侧实现：SQLite 走 node:sqlite 同构的 rowid/LIMIT
-// 语句，PostgreSQL 走 schema 限定（juhe_business/juhe_dataset/juhe_stats/
-// juhe_usage/juhe_codex_context；juhe_chat 随 chat_* 清理链退役）与 ctid/LIMIT
-// 语句。删除条件的
-// 时间边界（含否）与 Node 逐字节一致。
+// SQL 唯一保留 PostgreSQL 形态：schema 限定（juhe_business/juhe_dataset/
+// juhe_stats/juhe_usage/juhe_codex_context；juhe_chat 随 chat_* 清理链退役）
+// 与 ctid/LIMIT 语句（SQLite/rowid 双方言臂已随 SQLite 形态退役删除，
+// PLAN-20261024T051925945Z B6/D14）。删除条件的时间边界（含否）与 Node
+// 逐字节一致。
 package cleanuprepo
 
 import (
@@ -55,26 +55,18 @@ var apiKeyScopeStatsTables = []string{
 	"usage_scope_range_windows",
 }
 
-// DB 是双模库句柄：sqlite 直开单库；postgres 经 pgpool 共享池，表名带
-// schema 限定。
+// DB 是 PG 库句柄：经 pgpool 共享池打开，表名带 schema 限定。
 type DB struct {
 	*sql.DB
-	Postgres bool
 }
 
-// Table 限定表名（PG schema 限定，SQLite 裸表名）。
+// Table 限定表名为 PG schema 限定形式。
 func (d *DB) Table(schema, name string) string {
-	if d.Postgres {
-		return schema + "." + name
-	}
-	return name
+	return schema + "." + name
 }
 
 // Bind 把 `?` 占位符改写为 PG `$n`。
 func (d *DB) Bind(query string) string {
-	if !d.Postgres {
-		return query
-	}
 	var out strings.Builder
 	index := 0
 	for _, ch := range query {

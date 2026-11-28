@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
@@ -654,6 +654,9 @@ type listRow struct {
 	// source 投影读来源值（实例跟随来源账户）。
 	backgroundProbeEnabled       int
 	sourceBackgroundProbeEnabled sql.NullInt64
+	// currentHealthCheckPreset 是档案身份投影 T254 的派生输入：有效来源账户的
+	// 健康检查连接 preset，scanListRow 再经 registry 转成 profile ID。
+	currentHealthCheckPreset string
 }
 
 func listItemColumns(alias string) []string {
@@ -791,6 +794,11 @@ func listItemColumns(alias string) []string {
 				WHERE c.enabled = 1 AND c.account_id = COALESCE(source_accounts.id, ` + alias + `.id)
 				ORDER BY (c.id = COALESCE(source_accounts.health_check_connection_id, ` + alias + `.health_check_connection_id)) DESC, c.id ASC
 				LIMIT 1)) AS endpoint_modes`,
+		// 档案身份投影（T254）：列表行不持久化 profile ID，由有效来源账户的
+		// 健康检查连接 preset 经 registry 派生；授权实例跟随来源账户。
+		`COALESCE((SELECT profile_connection.connection_preset_code
+			FROM ` + accountscore.SQLTable("account_connections") + ` profile_connection
+			WHERE profile_connection.id = COALESCE(source_accounts.health_check_connection_id, ` + alias + `.health_check_connection_id)), '') AS current_health_check_preset`,
 	}
 }
 
@@ -921,11 +929,15 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.expeditedRecoveryEnabled,
 		&row.sourceBackgroundProbeEnabled,
 		&row.endpointModesRaw,
+		&row.currentHealthCheckPreset,
 	)
 	if err != nil {
 		return row, err
 	}
 	row.endpointModes = splitEndpointModes(row.endpointModesRaw.String)
+	if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
+		row.providerProtocolProfileID = profileID
+	}
 	return row, nil
 }
 
@@ -998,10 +1010,9 @@ func (s *Store) listFilters(options NormalizedListOptions, scoped, now string, a
 		*args = append(*args, options.ProviderCode)
 	}
 	if options.ProviderProtocolProfileID != "" && options.ProviderProtocolProfileID != "all" {
-		// 协议档案读面恒由健康检查连接的 preset 反解（见 newListItem 的
-		// ConnectionPresetProfileID 投影）：筛选同源按 preset 命中，未知档案
-		// 不匹配任何行。
-		if preset, ok := exactkeyprobe.ConnectionPresetForProfileID(options.ProviderProtocolProfileID); ok {
+		// 协议档案读面恒由健康检查连接的 preset 按 registry 唯一映射反解：
+		// 筛选同源按 preset 命中，未知档案不匹配任何行。
+		if preset, ok := contracts.PresetForProfileID(options.ProviderProtocolProfileID); ok {
 			clauses = append(clauses, `EXISTS (
 				SELECT 1 FROM `+s.table("account_connections")+` profile_connections
 				WHERE profile_connections.id = accounts.health_check_connection_id
@@ -1791,8 +1802,8 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 		args = append(args, normalized.ProviderCode)
 	}
 	if normalized.ProviderProtocolProfileID != "" && normalized.ProviderProtocolProfileID != "all" {
-		// 协议档案 = 健康检查连接 preset 的反解身份（与列表/详情投影同源）。
-		if preset, ok := exactkeyprobe.ConnectionPresetForProfileID(normalized.ProviderProtocolProfileID); ok {
+		// 协议档案 = 健康检查连接 preset 的 registry 反解身份（与列表/详情投影同源）。
+		if preset, ok := contracts.PresetForProfileID(normalized.ProviderProtocolProfileID); ok {
 			clauses = append(clauses, `EXISTS (
 				SELECT 1 FROM `+s.table("account_connections")+` profile_connections
 				WHERE profile_connections.id = accounts.health_check_connection_id
@@ -1865,7 +1876,10 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 			COALESCE(accounts.vendor_code, '') AS provider_code,
 			'' AS provider_protocol_profile_id, accounts.protocol_code,
 			accounts.protocol_version, accounts.name, accounts.type,
-			`+effective+` AS effective_status, accounts.account_expires_at
+			`+effective+` AS effective_status, accounts.account_expires_at,
+			COALESCE((SELECT option_profile_connection.connection_preset_code
+				FROM `+s.table("account_connections")+` option_profile_connection
+				WHERE option_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset
 		FROM `+s.table("accounts")+` accounts
 		LEFT JOIN `+s.table("system_accounts")+` system_accounts_ref
 			ON system_accounts_ref.id = accounts.system_account_id
@@ -1880,13 +1894,15 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 	for rows.Next() {
 		var summary OptionSummary
 		var systemAccountID, effectiveStatus string
-		var systemAccountName sql.NullString
-		var accountExpiresAt sql.NullString
+		var systemAccountName, accountExpiresAt, currentHealthCheckPreset sql.NullString
 		if err := rows.Scan(&summary.ID, &systemAccountID, &systemAccountName,
 			&summary.ProviderCode, &summary.ProviderProtocolProfileID, &summary.ProtocolCode,
 			&summary.ProtocolVersion, &summary.Name, &summary.Type,
-			&effectiveStatus, &accountExpiresAt); err != nil {
+			&effectiveStatus, &accountExpiresAt, &currentHealthCheckPreset); err != nil {
 			return nil, err
+		}
+		if profileID, ok := contracts.PresetProfileID(currentHealthCheckPreset.String); ok {
+			summary.ProviderProtocolProfileID = profileID
 		}
 		summary.OwnerSystemAccountID = systemAccountID
 		summary.OwnerSystemAccountName = nullPtrString(systemAccountName)
@@ -1925,19 +1941,19 @@ type EditBasicDetail struct {
 	Status           string      `json:"status"`
 	ConcurrencyLimit int         `json:"concurrencyLimit"`
 	// RPMLimit 是每分钟请求上限配置值（AI账户每分钟请求上限设计 §6.3 表单读取）。
-	RPMLimit                int          `json:"rpmLimit"`
-	Priority                int          `json:"priority"`
-	SuperPriorityEnabled    bool         `json:"superPriorityEnabled"`
-	FallbackEnabled         bool         `json:"fallbackEnabled"`
-	ClientCompatibility string                             `json:"clientCompatibility"`
+	RPMLimit             int    `json:"rpmLimit"`
+	Priority             int    `json:"priority"`
+	SuperPriorityEnabled bool   `json:"superPriorityEnabled"`
+	FallbackEnabled      bool   `json:"fallbackEnabled"`
+	ClientCompatibility  string `json:"clientCompatibility"`
 	// SupportedModels 是支持项集合（自定义模型与模型映射设计 §11.2 编辑表单
 	// 形状：{model, matchMode} 对象数组，保存时原样回传创建/PATCH 载荷）。
 	SupportedModels         []accountscore.SupportedModelInput `json:"supportedModels"`
 	Tags                    []TagSummary                       `json:"tags"`
 	HealthCheckModel        string                             `json:"healthCheckModel"`
 	HealthCheckEndpointMode string                             `json:"healthCheckEndpointMode"`
-	BoundGroupID            *string      `json:"boundGroupId,omitempty"`
-	BoundGroupName          *string      `json:"boundGroupName,omitempty"`
+	BoundGroupID            *string                            `json:"boundGroupId,omitempty"`
+	BoundGroupName          *string                            `json:"boundGroupName,omitempty"`
 	// BackgroundProbeEnabled 回显后台自动探测总开关（总开关设计 §2 编辑表单
 	// 读取）。恒输出。
 	BackgroundProbeEnabled bool `json:"backgroundProbeEnabled"`
@@ -2071,7 +2087,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	}
 	// 供应商解耦（设计 §2.1/§9.11）：编辑面档案由健康检查连接 preset 派生，
 	// 空 preset（无健康检查连接）保持空串，前端按不完整配置拒绝保存。
-	if profileID, ok := exactkeyprobe.ConnectionPresetProfileID(row.currentHealthCheckPreset); ok {
+	if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
 		row.providerProtocolProfileID = profileID
 	}
 	// 凭据面可见性门：owner 行放行、越权行 404、授权实例行保留 403（Node

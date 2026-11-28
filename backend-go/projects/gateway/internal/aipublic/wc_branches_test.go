@@ -149,7 +149,7 @@ func TestWCStoresFailClosed(t *testing.T) {
 	if _, err := deps.loadProvider(t.Context(), "gpt"); err == nil {
 		t.Fatalf("DB 关闭后必须报错")
 	}
-	if _, err := deps.listGroupRows(t.Context(), "owner", 1, 20, "", ""); err == nil {
+	if _, err := deps.listGroupRows(t.Context(), "owner", 1, 20, ""); err == nil {
 		t.Fatalf("DB 关闭后必须报错")
 	}
 }

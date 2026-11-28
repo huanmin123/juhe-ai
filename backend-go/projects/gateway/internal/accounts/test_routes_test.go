@@ -106,7 +106,7 @@ const testCatalogDDL = `INSERT INTO models
 	(id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, release_date, created_at, updated_at)
 	VALUES ('mod-fixture-gpt-4o-mini-gpt', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'builtin', 'active',
 	'["chat_json","chat_sse","responses_json","responses_sse"]', '2026-01-01', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
-			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, system_account_id = EXCLUDED.system_account_id, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`
+			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`
 
 type fakeTestEffects struct {
 	mu         sync.Mutex
@@ -150,15 +150,11 @@ func newTestFamilyEnv(t *testing.T, effects *fakeTestEffects) *testEnv {
 	return env
 }
 
-// seedTestCatalog seeds the gpt provider profile fixture plus the models 单表
-// catalog row the options/capabilities reads consume（B4 ⑧：目录行 REPLACE
-// models，无需 OR IGNORE 语义）.
+// seedTestCatalog seeds the models 单表 catalog row the options/capabilities
+// reads consume（B4 ⑧：目录行 REPLACE models，无需 OR IGNORE 语义）. 旧
+// provider/profile 壳表已退役，不再有对应种子。
 func (e *testEnv) seedTestCatalog(t *testing.T) {
 	t.Helper()
-	// testProviderDDL / testProfileDDL 自带 ON CONFLICT DO NOTHING 幂等
-	//（原 INSERT OR IGNORE 的 strings.Replace 注入随 sqlite 夹具退役）。
-	e.exec(t, testProviderDDL)
-	e.exec(t, testProfileDDL)
 	e.exec(t, testCatalogDDL)
 }
 
@@ -533,7 +529,7 @@ func TestCreateTestTaskDraftSnapshot(t *testing.T) {
 	admin := env.login(t, "admin", "admin-password", "admin")
 	seedTestAccount(t, env, admin)
 
-	body := `{"model":"gpt-4o-mini","account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt",
+	body := `{"model":"gpt-4o-mini","account":{"providerCode":"gpt",
 		"name":"草稿测试","type":"api_key","credentials":{"api_key":"sk-draft","base_url":"https://api.openai.com/v1"},
 		"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini",
 		"healthCheckEndpointMode":"chat_json","groupId":"grp-default-` + admin + `"}}`
@@ -566,7 +562,7 @@ func TestCreateTestTaskDraftSnapshot(t *testing.T) {
 
 	// Provider mismatch renders the Node copy.
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/test",
-		`{"account":{"providerCode":"other","providerProtocolProfileId":"prof-gpt","name":"x","type":"api_key",
+		`{"account":{"providerCode":"other","name":"x","type":"api_key",
 		"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-`+admin+`"}}`)
 	if code != http.StatusBadRequest || payload["message"] != "账户测试草稿与当前账户不一致" {
 		t.Fatalf("provider mismatch = %d %v", code, payload)

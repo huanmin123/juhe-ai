@@ -66,7 +66,7 @@ func TestDeriveConnectionProtocolContext(t *testing.T) {
 			want: protocolContext{
 				protocolCode:    accountscore.OpenAIProtocolCode,
 				protocolVersion: accountscore.OpenAIProtocolVersion,
-				profileID:       accountscore.VolcengineOpenAIV1ProfileID,
+				profileID:       accountscore.VolcengineOpenSpeechProfileID,
 			},
 		},
 		{
@@ -91,17 +91,20 @@ func TestDeriveConnectionProtocolContext(t *testing.T) {
 
 func TestVendorDefaultProtocolContext(t *testing.T) {
 	// vendor 语义默认（草稿/探针链，无 connections 载荷）：gemini 默认 native
-	// 档案、anthropic 官方无 pin；九家之外的 provider 无默认档案（空上下文）。
+	// 档案、anthropic 默认官方档案；九家之外的 provider 无默认档案（空上下文）。
 	if got := vendorDefaultProtocolContext("gemini"); got.profileID != geminiNativeV1BetaProfileID ||
 		got.protocolCode != accountscore.GeminiProtocolCode {
 		t.Fatalf("gemini 默认 = %+v", got)
 	}
-	if got := vendorDefaultProtocolContext("anthropic"); got.profileID != "" ||
+	if got := vendorDefaultProtocolContext("anthropic"); got.profileID != "profile_anthropic_anthropic_v1" ||
 		got.protocolCode != accountscore.AnthropicProtocolCode {
 		t.Fatalf("anthropic 默认 = %+v", got)
 	}
 	if got := vendorDefaultProtocolContext("gpt"); got.profileID != accountscore.GptOpenAIV1ProfileID {
 		t.Fatalf("gpt 默认 = %+v", got)
+	}
+	if got := vendorDefaultProtocolContext("glm"); got.profileID != accountscore.GlmCodingOpenAIV1ProfileID {
+		t.Fatalf("glm 默认档案必须与 registry 默认 coding 档一致：%+v", got)
 	}
 	if got := vendorDefaultProtocolContext("openai"); got != (protocolContext{}) {
 		t.Fatalf("非九家 provider 无默认档案，应为空上下文：%+v", got)
@@ -135,24 +138,10 @@ func TestDraftProtocolContext(t *testing.T) {
 	}
 }
 
-func TestProfileIDProtocolContextPairsWithPresetTable(t *testing.T) {
-	// profileIDProtocolContext 与 presetProfileID 同批维护：两表键集互为镜像，
-	// 新增/删除 profile pin 必须同批落两侧。
-	reverse := map[string]string{}
-	for preset, id := range presetProfileID {
-		if _, ok := profileIDProtocolContext[id]; !ok {
-			t.Errorf("preset %q 的 pin %q 缺 draft 反查行", preset, id)
-		}
-		reverse[id] = preset
-	}
-	for id := range profileIDProtocolContext {
-		if _, ok := reverse[id]; !ok {
-			t.Errorf("draft 反查行 %q 不是 presetProfileID 的任何 pin", id)
-		}
-	}
-	// 关键协议对与 registry surface 语义一致（§1.1）：gemini openai_chat 是
-	// openai_v1 surface、native 是 gemini_v1beta、双 anthropic 档案是
-	// anthropic_v1。
+func TestDraftProtocolContextResolvesRegistryProfileIDs(t *testing.T) {
+	// 草稿链入参 → 协议上下文的映射只读 registry：14 个 preset 的 ProfileID
+	// 都能反查，纯媒体 profile 与文本 profile 一样落 pin；未知 ID 才回落
+	// vendor 默认。
 	pairs := map[string]protocolContext{
 		accountscore.GeminiOpenAIChatV1BetaProfileID: {
 			protocolCode: accountscore.OpenAIProtocolCode, protocolVersion: accountscore.OpenAIProtocolVersion,
@@ -174,10 +163,20 @@ func TestProfileIDProtocolContextPairsWithPresetTable(t *testing.T) {
 			protocolCode: accountscore.OpenAIProtocolCode, protocolVersion: accountscore.OpenAIProtocolVersion,
 			profileID: accountscore.GptOpenAIV1ProfileID,
 		},
+		accountscore.VolcengineOpenSpeechProfileID: {
+			protocolCode: accountscore.OpenAIProtocolCode, protocolVersion: accountscore.OpenAIProtocolVersion,
+			profileID: accountscore.VolcengineOpenSpeechProfileID,
+		},
 	}
 	for id, want := range pairs {
-		if got := profileIDProtocolContext[id]; got != want {
-			t.Errorf("反查行 %q = %+v, want %+v", id, got, want)
+		if got := draftProtocolContext("", id); got != want {
+			t.Errorf("draft(%q) = %+v, want %+v", id, got, want)
+		}
+	}
+	// 每个 profile 都必须能在 registry 反查到 preset（单点登记约束）。
+	for id := range pairs {
+		if _, ok := contracts.PresetForProfileID(id); !ok {
+			t.Errorf("profile %q 不在 registry 映射中", id)
 		}
 	}
 }
@@ -266,7 +265,7 @@ func TestVendorDefaultBaseURL(t *testing.T) {
 		{"gpt", "https://api.openai.com/v1"},
 		{"deepseek", "https://api.deepseek.com/v1"},
 		{"gemini", "https://generativelanguage.googleapis.com/v1beta"},
-		{"glm", "https://open.bigmodel.cn/api/paas/v4"},
+		{"glm", "https://open.bigmodel.cn/api/coding/paas/v4"},
 		{"openai", ""},
 		{"hybrid", ""},
 		{"nope", ""},
@@ -285,7 +284,7 @@ func TestVendorDefaultPresetPairsWithProtocolContext(t *testing.T) {
 	presets := map[string]bool{
 		contracts.PresetGPTOpenAIV1: true, contracts.PresetXAIOpenAIV1: true,
 		contracts.PresetDeepSeekOpenAIV1: true, contracts.PresetAnthropicV1: true,
-		contracts.PresetGeminiNativeV1Beta: true, contracts.PresetGLMGeneralOpenAIV1: true,
+		contracts.PresetGeminiNativeV1Beta: true, contracts.PresetGLMCodingOpenAIV1: true,
 		contracts.PresetMiniMaxMedia: true, contracts.PresetVolcengineArk: true,
 		contracts.PresetQwenDashScope: true,
 	}

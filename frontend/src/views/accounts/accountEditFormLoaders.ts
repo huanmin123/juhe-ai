@@ -20,7 +20,6 @@ import type { AccountResponseInspectionRuleForm } from './accountResponseInspect
 import { asString } from './accountBasicFormatters'
 import { parseStrictDatePickerValue } from './accountFormatters'
 import { rememberProxyPoolLabel } from '@/shared/proxyLabelCache'
-import { resolveEditAccountProviderIdentity } from '@/shared/providerProtocol'
 import { capabilityDomainSupportsDeclaration, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { AccountFormModel } from './accountFormTypes'
 import {
@@ -107,7 +106,7 @@ export function buildAccountEditFormLoad(input: AccountFormLoadInput): AccountEd
     backgroundProbeEnabled: advanced.backgroundProbeEnabled !== false,
     lockDeathTimeoutSeconds: advanced.lockDeathTimeoutSeconds ?? 300,
     lockRetryIntervalSeconds: advanced.lockRetryIntervalSeconds ?? 5,
-    // gpt 请求覆盖按派生后的供应商身份取词表（generic_http 账户派生为 openai 兼容）。
+    // gpt 请求覆盖按派生后的九家真实厂商身份取词表（generic_http 已退役）。
     ...accountGptRequestOverridesForForm(basicPatch.providerCode, credentials),
     modelMappings: cloneAccountModelMappings(advanced.modelMappings),
     availabilitySchedule,
@@ -133,20 +132,16 @@ export function buildAccountBasicEditFormLoad(input: AccountBasicFormLoadInput):
 
 function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFormModel {
   const { account, credentials, defaults, fallbackGroupId, selectedGroup, capabilityDomain } = input
-  // T102：详情 providerProtocolProfileId 由后端探针表（13 条）反查派生，媒体四档
-  // preset 返回空、generic_http 账户另因 vendor NULL 投影空 providerCode——原
-  // `?? defaults` 不兜空串，这些账户被保存校验拦死。按连接 preset 前端反查补齐
-  // （shared/providerProtocol），无 preset 时退账户行 providerCode，均缺保持
-  // fail-closed（空值由保存校验给出可操作文案）。
-  const providerIdentity = resolveEditAccountProviderIdentity({
-    providerCode: account.providerCode,
-    providerProtocolProfileId: account.providerProtocolProfileId,
-    connectionPresetCode: account.connectionPresetCode
-  })
+  // 详情身份（供应商/档案/连接 preset）由后端按 registry 唯一映射投影，前端
+  // 原样装载、不再做 preset 反查补偿；缺值保持空身份，由保存校验 fail-closed。
+  const providerCode = String(account.providerCode ?? '').trim()
+  const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
+  const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
   return {
     ...defaults,
-    providerCode: providerIdentity.providerCode,
-    providerProtocolProfileId: providerIdentity.providerProtocolProfileId || defaults.providerProtocolProfileId,
+    providerCode,
+    providerProtocolProfileId,
+    connectionPresetCode,
     name: account.name,
     type: account.type,
     concurrencyLimit: account.concurrencyLimit,
@@ -158,7 +153,7 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
     // 接口能力默认集按派生后的供应商身份推导（credentials 缺失时的 fallback 分支）；
     // 五域退役后非对话域装载恒为空集，凭据键（revision 30 已清洗）不再读入。
     supportedEndpointModes: accountEndpointModesForForm(
-      { ...account, providerCode: providerIdentity.providerCode, providerProtocolProfileId: providerIdentity.providerProtocolProfileId },
+      { ...account, providerCode, providerProtocolProfileId },
       credentials,
       capabilityDomain
     ),
@@ -203,18 +198,16 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     account.availabilitySchedule,
     '克隆来源账户数据结构异常，请清理后再克隆'
   )
-  // T102/DR-40：克隆上下文与编辑详情同源派生档案（后端 clone.go 同一探针表），
-  // 媒体四档返回空档案。clone-context 回显健康检查连接 preset，前端按它经共享
-  // 反查表补齐供应商身份；无 preset 时退账户行 providerCode，均缺保持 fail-closed。
-  const providerIdentity = resolveEditAccountProviderIdentity({
-    providerCode: account.providerCode,
-    providerProtocolProfileId: account.providerProtocolProfileId,
-    connectionPresetCode: account.connectionPresetCode
-  })
+  // 克隆上下文与编辑详情同源：身份由后端按 registry 唯一映射投影，前端原样
+  // 装载；缺值保持空身份，由保存校验 fail-closed。
+  const providerCode = String(account.providerCode ?? '').trim()
+  const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
+  const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
   const patch: AccountFormModel = {
     ...defaults,
-    providerCode: providerIdentity.providerCode,
-    providerProtocolProfileId: providerIdentity.providerProtocolProfileId || defaults.providerProtocolProfileId,
+    providerCode,
+    providerProtocolProfileId,
+    connectionPresetCode,
     name: cloneAccountName(account.name),
     type: account.type,
     concurrencyLimit: account.concurrencyLimit,
@@ -226,7 +219,7 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     clientCompatibility: accountClientCompatibilityForForm(account),
     // 克隆不透传来源声明集（五域退役设计 §3；chat 域按来源凭据回填）。
     supportedEndpointModes: accountEndpointModesForForm(
-      { ...account, providerCode: providerIdentity.providerCode, providerProtocolProfileId: providerIdentity.providerProtocolProfileId },
+      { ...account, providerCode, providerProtocolProfileId },
       credentials,
       capabilityDomain
     ),
@@ -257,7 +250,7 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     // 克隆继承来源账户总开关（总开关设计 §8）；缺省视作开启。
     backgroundProbeEnabled: account.backgroundProbeEnabled !== false,
     healthCheckEndpointMode: account.healthCheckEndpointMode,
-    ...accountGptRequestOverridesForForm(providerIdentity.providerCode, credentials),
+    ...accountGptRequestOverridesForForm(providerCode, credentials),
     modelMappings: cloneAccountModelMappings(account.modelMappings),
     tags: accountTagNames(account.tags),
     availabilitySchedule,

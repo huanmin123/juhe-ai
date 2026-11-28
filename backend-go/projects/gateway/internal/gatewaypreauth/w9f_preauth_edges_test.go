@@ -43,17 +43,7 @@ func TestW9FSystemClockNow(t *testing.T) {
 	_ = time.Now()
 }
 
-func TestW9FAgentGuidanceAndLocalProtocolResponses(t *testing.T) {
-	guidance := &GatewayAgentGuidanceResponse{Message: "m"}
-	if guidance.StatusCode() != 200 {
-		t.Fatal("guidance status")
-	}
-	if guidance.ErrorType() != "agent_guidance" {
-		t.Fatal("guidance type")
-	}
-	if guidance.Error() != "m" {
-		t.Fatal("guidance message")
-	}
+func TestW9FLocalProtocolResponses(t *testing.T) {
 	// 构造器：零状态码默认 200。
 	local := NewGatewayLocalProtocolResponse(GatewayLocalProtocolResponse{Message: "x", Code: "c", Body: "b", ContentType: "text/plain"})
 	if local.StatusCode != 200 {

@@ -899,13 +899,11 @@ func containsString(values []string, want string) bool {
 }
 
 // presetForProvider 返回 chat 场景的 connection preset（设计 §1.1 registry
-// 词表；与 profileForProvider 同 vendor 维度）。
+// 词表，九家真实厂商单一映射；generic/hybrid 组合已随通用连接器退役）。
 func presetForProvider(providerCode string) string {
 	switch providerCode {
 	case "gpt":
 		return "gpt_openai_v1"
-	case "openai", "hybrid":
-		return "generic_openai_v1"
 	case "deepseek":
 		return "deepseek_openai_v1"
 	case "glm":
@@ -930,7 +928,7 @@ func presetForProvider(providerCode string) string {
 // 模式（健康检查模式必须落在连接的 endpointModes 内）。
 func acceptanceChatConnectionModes(preset string) ([]string, string) {
 	switch preset {
-	case "anthropic_v1", "deepseek_anthropic_v1", "glm_coding_anthropic_v1", "generic_anthropic_v1":
+	case "anthropic_v1", "deepseek_anthropic_v1", "glm_coding_anthropic_v1":
 		return []string{"messages_json", "messages_sse"}, "messages_json"
 	default:
 		return []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}, "chat_json"

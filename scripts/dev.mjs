@@ -86,7 +86,11 @@ const removedUnifiedConfigEnvNames = [
   'JUHE_AI_J3B_OWNER', 'JUHE_AI_MODEL_CHECK_ENABLED',
   'JUHE_AI_ACCOUNT_BALANCE_STORE', 'JUHE_AI_PROXY_LATENCY_STORE',
   'JUHE_AI_COOKIE_SAME_SITE', 'JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE',
-  'JUHE_AI_GATEWAY_TIMING_DETAIL_SAMPLE_PERMILLE', 'JUHE_AI_USAGE_SPOOL_DIR'
+  'JUHE_AI_GATEWAY_TIMING_DETAIL_SAMPLE_PERMILLE', 'JUHE_AI_USAGE_SPOOL_DIR',
+  // 2026-11-07 跨协议桥退役（JUHE_AI_CODEX_CONTEXT_ROOT）与 2026-11-09 F1
+  // 运行日志索引下架（JUHE_AI_RUNTIME_LOG_POSTGRES_URL）：残留在历史
+  // shared.env 或父进程环境中也不得进入 Go 子进程。
+  'JUHE_AI_CODEX_CONTEXT_ROOT', 'JUHE_AI_RUNTIME_LOG_POSTGRES_URL'
 ]
 
 
@@ -267,6 +271,9 @@ function resolveBackendTarget() {
 
 function resolveGoProjectEnv() {
   const childEnv = { ...loadBackendEnv(), ...process.env }
+  // JUHE_AI_ENV_FILE 是启动器专用 overlay 指针（loadBackendEnv 消费），Go 子
+  // 进程不读取；不剥离会被 gateway 的未登记变量告警当成疑似残留。
+  delete childEnv.JUHE_AI_ENV_FILE
   // 2026-10-24/25 存储形态收口后为 PostgreSQL + Redis 唯一形态：dev 只钉住
   // 普通/日志文件根（JUHE_AI_DATA_DIR 派生 usage-record-spool /（codex-context
   // 已随 2026-11-07 跨协议桥退役停止派生，历史目录人工清理）/

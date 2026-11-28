@@ -297,13 +297,13 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 		// 火山 openspeech 同步转写（2026-11-20 真实上游实测批）：对外
 		// /v1/audio/transcriptions 的 multipart 文件由 sync adapter 转 base64
 		// 直传 /api/v3/auc/bigmodel/recognize/flash；host 与长转写/TTS 同属
-		// openspeech 语音服务域，仍走独立域根特例。仅登记了
-		// audio_transcription_json 的 openspeech 账户进入本分支；ark 账户
-		// 未声明该 mode，不会命中。
+		// openspeech 语音服务域，仍走独立域根特例。五域退役后音频账户不再
+		// 持有 endpoint modes，准入由「请求路径 + 火山音频域」决定；ark 账户
+		// 属 chat/video/image，不会命中音频域。
 		if endpoint, endpointOK := gatewaymedia.AudioEndpointPath(req.PathAndQuery()); endpointOK &&
 			endpoint == "/audio/transcriptions" &&
 			chainNormalizeProviderToken(account.VendorCode) == "volcengine" &&
-			containsTrimmedString(account.SupportedEndpointModes, "audio_transcription_json") {
+			gatewaydispatch.AccountCapabilityDomain(account) == "audio" {
 			if _, credErr := chainVolcengineSpeechCredentials(account); credErr != nil {
 				return nil, credErr
 			}
@@ -2038,11 +2038,12 @@ func (d *chainProviderDriver) volcengineSpeechRequest(req *gatewaypreauth.Gatewa
 }
 
 // volcengineTranscriptionRequest 解析"volcengine 账户 + 同步转写请求"的
-// adapter 规范输入（对外 /v1/audio/transcriptions，multipart 文件）。仅
-// 登记了 audio_transcription_json 的 openspeech 账户命中；ark 账户与其它
-// provider 保持既有透传语义（ok=false）。命中后请求体缺失/非 multipart/
-// 缺 model/file/不支持的音频格式均为请求侧 400，不落通用透传链送上游 404。
-// 翻译面（/v1/audio/translations）当前无上游对应能力，显式 400。
+// adapter 规范输入（对外 /v1/audio/transcriptions，multipart 文件）。准入与
+// BuildUpstreamURL 同一判据：请求路径 + 火山厂商 + 音频能力域；五域退役后
+// 账户不再持有 audio_transcription_json 声明，ark 账户（chat/video/image
+// 域）不会命中。命中后请求体缺失/非 multipart/缺 model/file/不支持的音频
+// 格式均为请求侧 400，不落通用透传链送上游 404。翻译面（/audio/translations）
+// 当前无上游对应能力，显式 400。
 func (d *chainProviderDriver) volcengineTranscriptionRequest(req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate) (*gatewaymedia.TranscriptionRequest, bool, error) {
 	if req == nil || req.HTTP == nil {
 		return nil, false, nil
@@ -2050,7 +2051,7 @@ func (d *chainProviderDriver) volcengineTranscriptionRequest(req *gatewaypreauth
 	if chainNormalizeProviderToken(account.VendorCode) != "volcengine" {
 		return nil, false, nil
 	}
-	if !containsTrimmedString(account.SupportedEndpointModes, "audio_transcription_json") {
+	if gatewaydispatch.AccountCapabilityDomain(account) != "audio" {
 		return nil, false, nil
 	}
 	endpoint, endpointOK := gatewaymedia.AudioEndpointPath(req.PathAndQuery())

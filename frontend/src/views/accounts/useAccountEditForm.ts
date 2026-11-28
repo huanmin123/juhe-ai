@@ -52,7 +52,7 @@ import {
   accountTypeChoicesForProvider
 } from './accountEditFormDisplay'
 import { defaultAccountForm } from './accountFormDefaults'
-import { isAuthorizedAccount } from './accountFormatters'
+import { isAuthorizationInstanceAccount, isAuthorizedAccount } from './accountFormatters'
 import type { AccountFormModel } from './accountFormTypes'
 import {
   exactSupportedModelNames,
@@ -81,6 +81,7 @@ import {
 } from './accountEditPatch'
 import { buildAccountSavePayload, type AccountSavePayload } from './accountSavePayload'
 import { useAccountProviderModelOptions } from './useAccountProviderModelOptions'
+import { useConnectorCredentialFields } from './useConnectorCredentialFields'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import { DOMAIN_MODEL_MODES, capabilityDomainIsMedia, defaultHealthCheckEndpointModeForCapabilityDomain, mediaDomainModelProtocolTokens, preferredMediaDomainProviderCode, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { cachedMediaDomainModelAvailability } from './mediaDomainModelAvailability'
@@ -141,6 +142,40 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   const inheritedErrorPolicyRules = ref<AccountErrorPolicyInheritedRule[]>(systemInheritedErrorPolicyRulesPreview())
   const accountResponseInspectionRules = ref<AccountResponseInspectionRuleForm[]>(loadAccountResponseInspectionRules())
   let formOpenRequestToken = 0
+
+  // google_oauth 凭据字段形状投影（connector-options）：必填/条件必填/枚举只读
+  // registry。表单渲染与保存门共用同一状态——投影加载中/失败/未命中时既无法
+  // 确定必填规则（如 Code Assist 的 project_id、AI Studio 的 client 对），
+  // 保存会用错误规则落库，因此必须阻止提交（T258）。
+  const {
+    fields: connectorCredentialFields,
+    loaded: connectorCredentialFieldsLoaded,
+    loading: connectorCredentialFieldsLoading,
+    error: connectorCredentialFieldsError,
+    retry: retryConnectorCredentialFields
+  } = useConnectorCredentialFields({
+    domain: () => form.capabilityDomain,
+    enabled: () => form.type === 'google_oauth',
+    identityKey: () => [
+      form.providerCode,
+      form.type,
+      form.oauthType,
+      form.connectionPresetCode
+    ].join('\n'),
+    identity: () => ({
+      vendorCode: form.providerCode,
+      accountType: form.type,
+      oauthType: form.oauthType,
+      preset: form.connectionPresetCode
+    })
+  })
+  const googleOAuthCredentialProjectionBlocked = computed(() => (
+    form.type === 'google_oauth'
+    && (
+      connectorCredentialFieldsLoading.value
+      || !connectorCredentialFieldsLoaded.value
+    )
+  ))
 
   const createScopeParams = computed<AccountScopeParams>(() => creatingAccountScopeParams.value ?? options.accountScopeParams.value)
   const allProviderModelScopeParams = computed<AccountScopeParams>(() => editingId.value ? editingAccountScopeParams() : createScopeParams.value)
@@ -241,7 +276,13 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     && accountProviderProtocolKind(selectedProtocolProfile.value) === 'anthropic_v1')
   const editingAuthorizedAccount = computed(() => {
     const account = options.accounts.value.find((item) => item.id === editingId.value)
-    return Boolean(editingId.value && account && isAuthorizedAccount(account))
+    // T229：管理视图实例行（accessType 非 'authorized'，按实例标记识别）与
+    // 授权接收方视图行同样只读，标题/表单禁用态/保存门禁共用本判定。
+    return Boolean(
+      editingId.value
+      && account
+      && (isAuthorizedAccount(account) || isAuthorizationInstanceAccount(account))
+    )
   })
   const {
     authLoading,
@@ -255,6 +296,9 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountErrorPolicyRules,
     accountResponseInspectionRules,
     accounts: options.accounts,
+    connectorCredentialFieldsError,
+    connectorCredentialFieldsLoaded,
+    connectorCredentialFieldsLoading,
     createScopeParams,
     cloningSourceId,
     editingAccountDetail,
@@ -298,7 +342,14 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   const modalConfirmLoading = computed(() => saving.value)
   const modalOkButtonProps = computed(() => ({
     type: 'primary' as const,
-    disabled: accountEditDetailLoading.value || accountAdvancedDetailLoading.value || saving.value || !hasAccountType.value || (!editingId.value && isOAuthForm.value && !isSupportedOAuthForm.value)
+    // google_oauth 的凭据必填规则只来自 connector-options 投影：投影加载中/失败/
+    // 未命中时按钮禁用，保存链再做一次同样判定（按钮禁用不能覆盖键盘提交）。
+    disabled: accountEditDetailLoading.value
+      || accountAdvancedDetailLoading.value
+      || saving.value
+      || !hasAccountType.value
+      || (!editingId.value && isOAuthForm.value && !isSupportedOAuthForm.value)
+      || googleOAuthCredentialProjectionBlocked.value
   }))
   const selectedAccountTypeTitle = computed(() => hasAccountType.value ? selectedAccountTypeChoice.value?.label ?? accountTypeTitle(form.providerCode, form.type) : '')
   const apiKeyTestDetails = computed<AccountApiKeyRuntimeDetail[] | undefined>(() => {
@@ -385,7 +436,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       groups: options.groups.value,
       providerCode,
       selectedGroupId: form.groupId,
-      cachedDefaultGroup: cachedDefaultGroupForProvider(providerCode)
+      cachedDefaultGroup: cachedDefaultGroupSelection()
     }))
   }
 
@@ -576,7 +627,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
 
   function applyCachedDefaultGroup(providerCode = form.providerCode): void {
     if (!providerCode || form.groupId) return
-    const defaultGroup = cachedDefaultGroupForProvider(providerCode)
+    const defaultGroup = cachedDefaultGroupSelection()
     if (defaultGroup) {
       setFormGroup(defaultGroup)
       return
@@ -584,15 +635,15 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     ensureDefaultGroupSelected(providerCode)
   }
 
-  function cachedDefaultGroupForProvider(providerCode: string): GroupSelection | undefined {
+  // 用户引用数据默认分组是 owner 级单一资源（T260 收敛：无 per-provider 维度），
+  // 只按当前 self/admin 视图与创建账户 owner 作用域读内存缓存。
+  function cachedDefaultGroupSelection(): GroupSelection | undefined {
     const referenceParams = {
       viewScope: options.isManagementView.value ? 'admin' : 'self',
       systemAccountId: createScopeParams.value?.systemAccountId
     } as const
     const referenceData = getCachedUserReferenceData(referenceParams)
-    const defaultGroup = referenceData?.providerDefaults
-      .find((item) => item.providerCode === providerCode)
-      ?.defaultGroup
+    const defaultGroup = referenceData?.defaultGroup
     if (!defaultGroup) return undefined
     rememberGroupLabel(defaultGroup.id, defaultGroup.name)
     return { id: defaultGroup.id, name: defaultGroup.name }
@@ -643,7 +694,10 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingAdvancedBaseline.value = undefined
     resetDeferredAccountOptionState()
 
-    if (listAccount && isAuthorizedAccount(listAccount)) {
+    // T229：授权只读链路两类行共用——授权接收方视图行（accessType='authorized'）
+    // 与管理视图实例行（按实例标记识别，后端 advanced 面对两类行都投影
+    // accessType='authorized' 且不下发凭据）。
+    if (listAccount && (isAuthorizedAccount(listAccount) || isAuthorizationInstanceAccount(listAccount))) {
       accountEditDetailLoading.value = true
       modalOpen.value = true
       const advancedDetail = await loadAccountDetailForForm(accountId, editScopeParams, '加载账户详情失败')
@@ -1117,6 +1171,10 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     authResult,
     availableProviders,
     cloningSourceId,
+    connectorCredentialFields,
+    connectorCredentialFieldsError,
+    connectorCredentialFieldsLoaded,
+    connectorCredentialFieldsLoading,
     createScopeParams,
     allProviderModelScopeParams,
     lastValidationFailure,
@@ -1160,6 +1218,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     providerModelsLoading,
     providerModelOptionsSettled,
     providerModelOptionsTruncated,
+    retryConnectorCredentialFields,
     currentDraftTestPayload,
     saveAccount,
     selectAccountType,
@@ -1309,6 +1368,7 @@ export function mergeAccountProviderDefinitions(
 export type ProviderDefaultState = Pick<
   AccountFormModel,
   | 'providerProtocolProfileId'
+  | 'connectionPresetCode'
   | 'type'
   | 'baseUrl'
   | 'clientCompatibility'
@@ -1348,7 +1408,10 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
     // type==='' 是重置占位而非用户选择，恒可回填。
     input.form.type = resolved.type
   }
-  if (pristine.has('providerProtocolProfileId')) input.form.providerProtocolProfileId = resolved.providerProtocolProfileId
+  if (pristine.has('providerProtocolProfileId')) {
+    input.form.providerProtocolProfileId = resolved.providerProtocolProfileId
+    input.form.connectionPresetCode = resolved.connectionPresetCode
+  }
   if (pristine.has('baseUrl')) input.form.baseUrl = resolved.baseUrl
   if (pristine.has('clientCompatibility')) input.form.clientCompatibility = resolved.clientCompatibility
   // 同 supportedEndpointModes：媒体供应商解析出的默认集为空时，健康检查形态
@@ -1369,6 +1432,7 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
 function providerDefaultState(form: ProviderDefaultState): ProviderDefaultState {
   return {
     providerProtocolProfileId: form.providerProtocolProfileId,
+    connectionPresetCode: form.connectionPresetCode,
     type: form.type,
     baseUrl: form.baseUrl,
     clientCompatibility: form.clientCompatibility,
@@ -1384,6 +1448,7 @@ function providerPristineFields(
 ): Set<keyof ProviderDefaultState> {
   const pristine = new Set<keyof ProviderDefaultState>()
   if (form.providerProtocolProfileId === initialDefaults.providerProtocolProfileId) pristine.add('providerProtocolProfileId')
+  if (form.connectionPresetCode === initialDefaults.connectionPresetCode) pristine.add('connectionPresetCode')
   if (form.type === initialDefaults.type) pristine.add('type')
   if (form.baseUrl === initialDefaults.baseUrl) pristine.add('baseUrl')
   if (form.clientCompatibility === initialDefaults.clientCompatibility) pristine.add('clientCompatibility')

@@ -242,7 +242,7 @@ func TestPatchRequestOverridesFamilyDomainWiring(t *testing.T) {
 	newCheckMode := "chat_json"
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision:          1,
-		SupportedModelItems:                 testExactSupportItems("gpt-4o"),
+		SupportedModelItems:             testExactSupportItems("gpt-4o"),
 		SupportedModelsPresent:          true,
 		HealthCheckConnectionPresetCode: &newCheckPreset,
 		HealthCheckEndpointMode:         &newCheckMode,
@@ -353,14 +353,13 @@ func catalogWiringCreateInput(name string, credentials Credentials, supportedMod
 	healthMode := "chat_json"
 	healthPreset := "gpt_openai_v1"
 	return CreateInput{
-		ProviderCode:              "gpt",
-		ProviderProtocolProfileID: "prof-gpt",
-		Name:                      name,
-		AccountType:               "api_key",
-		Credentials:               merged,
-		SupportedModelItems:       testExactSupportItems(supportedModels...),
-		ModelMappings:             mappings,
-		Status:                    CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
+		ProviderCode:        "gpt",
+		Name:                name,
+		AccountType:         "api_key",
+		Credentials:         merged,
+		SupportedModelItems: testExactSupportItems(supportedModels...),
+		ModelMappings:       mappings,
+		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
 			BaseURL:              "https://api.openai.com/v1",
@@ -440,7 +439,7 @@ func TestPatchWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	// supportedModels 无序相等重提交不触发目录校验（config_revision 不递增）。
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModelItems:        testExactSupportItems("gpt-4o-mini", "gpt-4o-mini"),
+		SupportedModelItems:    testExactSupportItems("gpt-4o-mini", "gpt-4o-mini"),
 		SupportedModelsPresent: true,
 	}, scope); err != nil {
 		t.Fatal(err)
@@ -450,7 +449,7 @@ func TestPatchWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	// gpt-4o-mini，避免触发与目录无关的 §11.6 收缩规则。
 	_, err = store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModelItems:        testExactSupportItems("gpt-4o-mini", "gpt-o1"),
+		SupportedModelItems:    testExactSupportItems("gpt-4o-mini", "gpt-o1"),
 		SupportedModelsPresent: true,
 	}, scope)
 	if err != nil {
@@ -678,7 +677,7 @@ func TestPatchSupportedModelsUnorderedEqualityAndEmptyArray(t *testing.T) {
 	// 目录校验（归档 unorderedStringListEquals 早退）。
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModelItems:        testExactSupportItems("gpt-4o-mini", "aaa-model"),
+		SupportedModelItems:    testExactSupportItems("gpt-4o-mini", "aaa-model"),
 		SupportedModelsPresent: true,
 	}, scope); err != nil {
 		t.Fatal(err)
@@ -691,7 +690,7 @@ func TestPatchSupportedModelsUnorderedEqualityAndEmptyArray(t *testing.T) {
 	// 空 [] 现已作为显式空集合进入存储层校验）。
 	_, err = store.Patch(context.Background(), created.ID, PatchInput{
 		ExpectedConfigRevision: 1,
-		SupportedModelItems:        testExactSupportItems(),
+		SupportedModelItems:    testExactSupportItems(),
 		SupportedModelsPresent: true,
 	}, scope)
 	assertValidationError(t, err, "账户支持模型不能为空，请至少提交一个该账户支持的上游模型")

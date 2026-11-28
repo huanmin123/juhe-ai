@@ -20,12 +20,9 @@ type ClientIPRetentionStore struct {
 	DB *DB
 }
 
-// schema 返回 PG 方言的 schema 限定（SQLite 为空，走裸表名）。
+// schema 返回 IP 统计表的 PG schema 限定。
 func (s *ClientIPRetentionStore) schema() string {
-	if s.DB.Postgres {
-		return "juhe_stats"
-	}
-	return ""
+	return "juhe_stats"
 }
 
 // CleanupDailyStatsBefore 删除 stat_date 严格早于 cutoffDate 的 IP 日统计行，

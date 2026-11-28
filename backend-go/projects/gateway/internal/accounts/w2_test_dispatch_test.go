@@ -23,7 +23,7 @@ func w2DispatchEnv(t *testing.T, accept bool) (*testEnv, string, string) {
 
 // w2DraftAccountBody 构造与 acc-test-1 一致的草稿账户配置。
 func w2DraftAccountBody(groupID string) string {
-	return `"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt",` +
+	return `"account":{"providerCode":"gpt",` +
 		`"name":"测试草稿","type":"api_key","groupId":"` + groupID + `",` +
 		`"credentials":{"api_key":"sk-draft-123456","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}`
@@ -59,7 +59,7 @@ func TestW2TestOptionsRoutes(t *testing.T) {
 			(id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, release_date, created_at, updated_at)
 			VALUES ('mod-fixture-gpt-4-1-gpt', 'gpt', 'gpt-4.1', 'gpt-4.1', 'builtin', 'active',
 			'["chat_json","chat_sse","responses_json","responses_sse"]', '2026-02-01', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
-			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, system_account_id = EXCLUDED.system_account_id, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
+			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
 		code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/"+accountID+"/test-options?keyword=gpt-4", "")
 		if code != http.StatusOK || len(dataArray(t, payload)) != 2 {
 			t.Fatalf("keyword 命中数量不一致：%d %v", code, payload)
@@ -143,7 +143,7 @@ func TestW2TestAccountDispatch(t *testing.T) {
 			"空会话":          `{"testSessionId":"  "}`,
 			"prompt 非字符串":  `{"prompt":9}`,
 			"account 非对象":  `{"account":"x"}`,
-			"account 缺分组":  `{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"n","type":"api_key","healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}}`,
+			"account 缺分组":  `{"account":{"providerCode":"gpt","name":"n","type":"api_key","healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}}`,
 			"account 未知字段": `{"account":{"mystery":1}}`,
 		}
 		for name, body := range cases {
@@ -197,14 +197,12 @@ func TestW2TestAccountDispatch(t *testing.T) {
 		if code != http.StatusBadRequest || payload["message"] != "账户测试草稿与当前账户不一致" {
 			t.Fatalf("一致性 gate 不一致：%d %v", code, payload)
 		}
-		// profile 行已随目标 schema 退役（§9.3）：入参 providerProtocolProfileId
-		// 忽略（协议上下文由 vendor 语义推导供给），「协议档案不一致」pin 比对门
-		// 随 profile 维度拆除——异档案 ID 的 saved 草稿照常投递。
+		// profile 键已随目标 schema 退役（§9.3）：草稿载荷携带该键按参数无效拒绝。
 		profileBody := strings.Replace(w2DraftAccountBody(groupID),
-			`"providerProtocolProfileId":"prof-gpt"`, `"providerProtocolProfileId":"profile_gpt_openai_v1_w2alt"`, 1)
+			`"providerCode":"gpt"`, `"providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1_w2alt"`, 1)
 		code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/"+accountID+"/test", `{`+profileBody+`}`)
-		if code != http.StatusAccepted {
-			t.Fatalf("异档案 ID 草稿应照常投递：%d %v", code, payload)
+		if code != http.StatusBadRequest || payload["message"] != "账户测试参数无效" {
+			t.Fatalf("退役 profile 键应 400：%d %v", code, payload)
 		}
 	})
 }

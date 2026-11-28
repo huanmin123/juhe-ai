@@ -139,7 +139,7 @@ assert.match(modalSource, /v-show="editing \|\| \(wizardStep === 1 && !providerP
 assert.match(modalSource, /<span v-if="!editing \|\| loading">\{\{ displayTitle \}\}<\/span>/, '标题槽必须经 displayTitle 呈现')
 assert.match(modalSource, /const displayTitle = computed\(\(\) => \(providerSelectionStage\.value \? '添加账户' : props\.title\)\)/, '阶段一标题必须是中性的「添加账户」')
 assert.match(modalSource, /:footer="modalFooter"/, '阶段一必须隐藏底部按钮区')
-assert.match(modalSource, /const modalFooter = computed\(\(\) => \(providerSelectionStage\.value \? null : undefined\)\)/, '底部按钮区必须由 modalFooter 控制而非写死')
+assert.match(modalSource, /const modalFooter = computed\(\(\) => \(providerSelectionStage\.value \|\| props\.authorizedEditing \? null : undefined\)\)/, '阶段一与授权详情态必须隐藏底部按钮区，由 modalFooter 控制而非写死')
 assert.match(modalSource, /v-if="!editing && !providerSelectionStage" class="wizard-steps"/, '阶段一必须隐藏向导步骤指示')
 
 // ---- ⑥ 克隆态豁免阶段一：克隆打开即阶段二（来源供应商已预选），「更换」只在表单内展开卡片墙 ----

@@ -73,11 +73,10 @@ type OptionSummary struct {
 	Permissions            ResourcePermissions `json:"permissions"`
 }
 
-// EditDetail mirrors GroupEditDetail。ProviderCode 同 OptionSummary：形状兼容
-// 恒空串。
+// EditDetail mirrors GroupEditDetail；组无 provider 维度（供应商解耦设计
+// §8），响应不携带 providerCode。
 type EditDetail struct {
-	Name         string `json:"name"`
-	ProviderCode string `json:"providerCode"`
+	Name string `json:"name"`
 	// GroupKind 让编辑弹窗区分普通/超级分组（超级分组不展示供应商与账号项）。
 	GroupKind        string  `json:"groupKind"`
 	Description      *string `json:"description,omitempty"`

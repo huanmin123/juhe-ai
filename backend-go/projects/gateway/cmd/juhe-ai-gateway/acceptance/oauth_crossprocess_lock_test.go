@@ -57,7 +57,12 @@ func TestAcceptanceOAuthRefreshCrossProcessLock(t *testing.T) {
 	sealed := acceptanceOAuthCiphertext(t, fixture.secret, map[string]any{
 		"access_token": "old-access-token", "refresh_token": "rt-e2e", "client_id": "cid-e2e",
 	})
-	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.accounts
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin account seed tx: %v", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO juhe_business.accounts
 		(id, config_revision, system_account_id, vendor_code, connection_driver_code,
 		 protocol_code, protocol_version, name, type, status, credentials_encrypted,
 		 credential_mask, oauth_access_token_expires_at, oauth_refresh_token_present,
@@ -66,6 +71,28 @@ func TestAcceptanceOAuthRefreshCrossProcessLock(t *testing.T) {
 		 'active', $2, '', $3, 1, $4, $5, $5)`,
 		accountID, sealed, expiredText, proxyID, nowText); err != nil {
 		t.Fatalf("seed oauth account: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO juhe_business.account_connections
+		(id, account_id, connection_preset_code, base_url, enabled, created_at, updated_at)
+		VALUES ('conn-lock-e2e', $1, 'gpt_openai_v1', 'https://api.openai.com/v1', 1, $2, $2)`,
+		accountID, nowText); err != nil {
+		t.Fatalf("seed oauth connection: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO juhe_business.account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ($1, 'asm-lock-e2e', 'gpt-5.2', 'exact', $2, $2)`,
+		accountID, nowText); err != nil {
+		t.Fatalf("seed oauth supported model: %v", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE juhe_business.accounts
+		SET health_check_connection_id = 'conn-lock-e2e',
+			health_check_supported_model_id = 'asm-lock-e2e',
+			health_check_endpoint_mode = 'responses_json'
+		WHERE id = $1`, accountID); err != nil {
+		t.Fatalf("seed oauth health trio: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit account seed tx: %v", err)
 	}
 
 	client, err := rediscfg.NewUniversalClient(rediscfg.Config{URL: fixture.redisURL})

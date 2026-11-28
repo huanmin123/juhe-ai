@@ -28,7 +28,6 @@ func w18OpenAIFact(model string) AccountModelCatalogFact {
 // models 分支的保序细节另见场景 b）。
 func TestW18ChannelModelsOutsideCatalogPassWithoutGate(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	document := []any{
@@ -86,7 +85,6 @@ func TestW18ChannelModelsOutsideCatalogPassWithoutGate(t *testing.T) {
 // 导入落库的 supported_models 为映射后的去重保序列表。
 func TestW18ChannelModelsPersistDedupOrder(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	document := []any{
@@ -144,7 +142,6 @@ func TestW18ChannelModelsPersistDedupOrder(t *testing.T) {
 // 透传，导入成功后字段落库，且模型键不再计入 ignoredFields。
 func TestW18Sub2APIModelFieldsPersist(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	// B4 W2（设计 §8）：映射条目必须引用 targetConnectionPresetCode，且写入侧
@@ -205,7 +202,6 @@ func TestW18Sub2APIModelFieldsPersist(t *testing.T) {
 // 的成员校验仍拦截，且不附带目录引导后缀（后缀文案已随门禁一并退役）。
 func TestW18Sub2APISupportFieldsValidationScope(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	document := map[string]any{"accounts": []any{
@@ -246,7 +242,6 @@ func TestW18Sub2APISupportFieldsValidationScope(t *testing.T) {
 // 列表，无法推断厂商」跳过并写报告。
 func TestW18ChannelWithoutModelsSkipsUnsupported(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	document := []any{
@@ -323,7 +318,6 @@ func TestW18ChannelModelsInvalidShapeCountsIgnoredField(t *testing.T) {
 	for _, shape := range invalidShapes {
 		t.Run(shape.name, func(t *testing.T) {
 			env := newTestEnv(t)
-			seedOpenAICompatibleProvider(t, env)
 			adminID := env.login(t, "root", "root-pass", "super_admin")
 
 			document := []any{
@@ -358,7 +352,6 @@ func TestW18ChannelModelsInvalidShapeCountsIgnoredField(t *testing.T) {
 // 无模型列表，按「无法推断厂商」跳过。
 func TestW18ChannelModelsLegalEmptyShapeNotCounted(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	document := []any{

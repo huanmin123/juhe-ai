@@ -178,8 +178,8 @@ func TestWCParseGroupStrategySingleLines(t *testing.T) {
 	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "name": 1.5}); issue != zodInvalidType("string", 1.5) {
 		t.Fatalf("group name 非字符串: %q", issue)
 	}
-	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "providerCode": ""}); issue != zodStringMin(1) {
-		t.Fatalf("providerCode 空白: %q", issue)
+	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "providerCode": ""}); issue != zodUnrecognizedKeys("providerCode") {
+		t.Fatalf("providerCode 已退役: %q", issue)
 	}
 	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "targetUsername": " "}); issue != zodStringMin(2) {
 		t.Fatalf("targetUsername 空白: %q", issue)

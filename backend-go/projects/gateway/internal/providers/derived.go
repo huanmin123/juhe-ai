@@ -340,7 +340,7 @@ type catalogDisplaySection struct {
 func buildProviderCatalogDisplay(item *ModelCatalogItem) []catalogDisplaySection {
 	var sections []catalogDisplaySection
 	switch normalizeProviderToken(item.ProviderCode) {
-	case "openai", "gpt":
+	case "gpt":
 		sections = openAICatalogDisplay(item)
 	case "anthropic":
 		sections = anthropicCatalogDisplay(item)

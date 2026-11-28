@@ -7,7 +7,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -74,18 +73,9 @@ func TestChainMediaVolcengineASRSyncTranscription(t *testing.T) {
 	mock := platformmock.New()
 	t.Setenv(chainVolcengineSpeechUpstreamEnv, mock.URL)
 	apiKey := seedMediaVolcengineSyncASRAccount(t, fixture, "acc_volc_sync_asr", "sk-volc-sync-asr-a", "ark-test-sync-speech-token")
-	// 同步转写分支按派发候选的 SupportedEndpointModes 判定 openspeech 域根
-	// 改写；种子连接行在 fixture 建缓存之后落库，重建缓存装载新 mode 集。
+	// 同步转写分支按「请求路径 + 火山音频域」判定；连接行的 legacy
+	// audio_transcription_json 仅作历史种子，不再参与运行期准入。
 	fixture.cache = w1FreshCacheFor(t, fixture)
-	// 诊断探针（临时）：水合后的候选必须携带 audio_transcription_json mode。
-	if probe, err := fixture.selector.ListOpenAIAccountsForGroupResult(context.Background(),
-		"group_volc_sync_asr", fixture.systemAccount, gatewayruntimecache.OpenAIAccountsForGroupOptions{}); err != nil {
-		t.Fatalf("probe list: %v", err)
-	} else {
-		for _, acc := range probe.Accounts {
-			t.Logf("PROBE account=%s modes=%v vendor=%q base=%q", acc.ID, acc.SupportedEndpointModes, acc.VendorCode, acc.BaseURL)
-		}
-	}
 
 	spoolDir := filepath.Join(t.TempDir(), "spool")
 	chain := composeMediaVideoChain(t, fixture, spoolDir)

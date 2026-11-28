@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"strings"
+
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
 // M09 export slice: the POST /accounts/export family ported from
@@ -252,6 +254,10 @@ type ExportAccountRow struct {
 	continuousProbeEnabled    bool
 	boundGroupID              sql.NullString
 	boundGroupName            sql.NullString
+	// currentHealthCheckPreset 是档案身份投影 T254 的派生输入：导出协议要求
+	// providerProtocolProfileId round-trip，值由健康检查连接 preset 经 registry
+	// 派生，不在 accounts 行持久化。
+	currentHealthCheckPreset string
 }
 
 // loadExportRows mirrors findAccountSummaryAsync + isExportableOwnerAccount:
@@ -285,7 +291,10 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 			accounts.background_probe_enabled,
 			accounts.temporary_unavailable_continuous_probe_enabled,
 			accounts.authorization_instance_authorization_id, accounts.authorization_instance_source_account_id,
-			group_bindings.group_id AS bound_group_id, bound_groups.name AS bound_group_name
+			group_bindings.group_id AS bound_group_id, bound_groups.name AS bound_group_name,
+			COALESCE((SELECT export_profile_connection.connection_preset_code
+				FROM `+s.store.Table("account_connections")+` export_profile_connection
+				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset
 		FROM `+s.store.Table("accounts")+` accounts
 		LEFT JOIN `+s.store.Table("group_accounts")+` group_bindings
 			ON group_bindings.account_id = accounts.id
@@ -311,8 +320,12 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 			&row.availabilitySchedule, &row.accountExpiresAt, &row.concurrencyLimit,
 			&row.rpmLimit,
 			&row.priority, &superPriority, &fallback, &backgroundProbe, &continuousProbe,
-			&authorizationID, &sourceAccountID, &row.boundGroupID, &row.boundGroupName); err != nil {
+			&authorizationID, &sourceAccountID, &row.boundGroupID, &row.boundGroupName,
+			&row.currentHealthCheckPreset); err != nil {
 			return nil, err
+		}
+		if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
+			row.providerProtocolProfileID = profileID
 		}
 		// isExportableOwnerAccount: authorization instances never export.
 		if authorizationID.Valid && authorizationID.String != "" {

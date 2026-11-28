@@ -6,7 +6,7 @@ import type { GroupOptionSummary } from '@/types/domain'
 
 // 新契约：分组实体的供应商维度已退役（GroupOptionSummary 无 providerCode），
 // 候选不做供应商过滤；预选优先级 = 已选可管理分组 > isDefault 系统默认分组 >
-// 用户引用数据 providerDefaults 默认分组 > 首个可管理分组；供应商切换不清空候选。
+// 用户引用数据 defaultGroup 默认分组 > 首个可管理分组；供应商切换不清空候选。
 
 const referenceDataDefaultGroup = { id: 'ref-default', name: '用户引用数据默认分组' }
 
@@ -59,7 +59,7 @@ assert.deepEqual(
   '系统默认分组必须优先于用户引用数据默认分组'
 )
 
-// 优先级 3：候选缺失时回填用户引用数据 providerDefaults 默认分组（按供应商存的用户偏好）。
+// 优先级 3：候选缺失时回填用户引用数据 defaultGroup 默认分组（owner 级单一资源，无 per-provider 维度）。
 assert.deepEqual(
   resolveAccountDefaultGroupSelection({
     groups: [],
@@ -111,7 +111,7 @@ const groupOptionsSource = readFileSync(
 )
 
 const ensureDefaultGroupSource = sourceBetween(formSource, 'function ensureDefaultGroupSelected(', 'async function openCreate()')
-const cachedDefaultGroupSource = sourceBetween(formSource, 'function cachedDefaultGroupForProvider(', 'async function openEdit(')
+const cachedDefaultGroupSource = sourceBetween(formSource, 'function cachedDefaultGroupSelection(', 'async function openEdit(')
 
 assert.match(
   cachedDefaultGroupSource,
@@ -120,12 +120,12 @@ assert.match(
 )
 assert.match(
   cachedDefaultGroupSource,
-  /providerDefaults[\s\S]*item\.providerCode === providerCode[\s\S]*defaultGroup/,
-  '用户引用数据默认分组必须按当前供应商匹配（per-provider 用户偏好，不是分组实体属性）'
+  /getCachedUserReferenceData\(referenceParams\)[\s\S]*referenceData\?\.defaultGroup/,
+  '用户引用数据默认分组是 owner 级单一资源，必须直接读 vendor 无关 defaultGroup（无 per-provider 维度）'
 )
 assert.match(
   ensureDefaultGroupSource,
-  /resolveAccountDefaultGroupSelection\(\{[\s\S]*groups:\s*options\.groups\.value[\s\S]*providerCode,[\s\S]*selectedGroupId:\s*form\.groupId,[\s\S]*cachedDefaultGroup:\s*cachedDefaultGroupForProvider\(providerCode\)/,
+  /resolveAccountDefaultGroupSelection\(\{[\s\S]*groups:\s*options\.groups\.value[\s\S]*providerCode,[\s\S]*selectedGroupId:\s*form\.groupId,[\s\S]*cachedDefaultGroup:\s*cachedDefaultGroupSelection\(\)/,
   '表单默认选择必须调用可执行的候选优先级解析函数'
 )
 assert.match(
@@ -149,7 +149,7 @@ assert.match(
   '作用域切换仍必须清空旧分组选项内容'
 )
 
-console.log('账户默认分组选择回归通过：分组候选无供应商过滤（跨供应商候选全部可见、供应商切换不清空已选），预选优先级为已选可管理分组 > 系统默认分组 > 引用数据 per-provider 默认分组 > 首个可管理分组，旧作用域选项仍同步清空')
+console.log('账户默认分组选择回归通过：分组候选无供应商过滤（跨供应商候选全部可见、供应商切换不清空已选），预选优先级为已选可管理分组 > 系统默认分组 > 引用数据 owner 级默认分组 > 首个可管理分组，旧作用域选项仍同步清空')
 
 function group(overrides: Partial<GroupOptionSummary> & Pick<GroupOptionSummary, 'id' | 'name'>): GroupOptionSummary {
   return {

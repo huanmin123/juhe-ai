@@ -2,7 +2,7 @@
 
 > **状态：已实施（2026-10-10），实现与本文档一致；后续行为变更先改本文。** 本文是"特供"能力的唯一设计契约；实现与本文冲突时按本文回正，或先修订本文。上位文档：[AI 账户运行态探针恢复设计](AI账户运行态探针恢复设计.md)（状态机与恢复出口矩阵权威，本文不重复其状态机定义，只叠加特供覆盖档）。修订记录见 §13。
 >
-> 实现归属（现行）：jobs 冷却复测在 `backend-go/projects/jobs/internal/accounthealth/`（调度决策 `scheduler.go`、签名输入 `signed_input.go`）；共享探针契约在 `backend-go/shared/platform/accounttest/exactkeyprobe/types.go`；调度 jitter 在 `backend-go/shared/platform/schedulejitter/jitter.go`；账户补丁与管理面在 `backend-go/projects/gateway/internal/accounts/`；系统账户限制在 `backend-go/projects/gateway/internal/authsys/`；schema 在 `backend-go/projects/maintenance/internal/schema/`。
+> 实现归属（现行）：jobs 冷却复测在 `backend-go/projects/jobs/internal/accounthealth/`（调度决策 `scheduler.go`、PG 直读输入 `direct_input_reader_pg.go`、outbox 显式请求 `outbox_drain.go`）；共享探针契约在 `backend-go/shared/platform/accounttest/exactkeyprobe/types.go`；调度 jitter 在 `backend-go/shared/platform/schedulejitter/jitter.go`；账户补丁与管理面在 `backend-go/projects/gateway/internal/accounts/`；系统账户限制在 `backend-go/projects/gateway/internal/authsys/`；schema 在 `backend-go/projects/maintenance/internal/schema/`。Node 时代的签名 request 文件通道已于 2026-11-28（A02）整包退役，J1 输入唯一来源为 PG 直读与 outbox。
 >
 > **历史截面（SQLite 模式，已于 2026-10-25 退役）。** 本文实施落定于 PG/SQLite 双方言时期：文中"PG/SQLite 双 reader"、"SQLite 单写者事务"、"sqlite_schema_*.go / direct_input_reader_sqlite.go"、"SQLite fresh DDL + ensure 守卫"等双方言表述均为历史截面；现行唯一存储形态为 PostgreSQL + Redis，SQLite reader/schema 文件已物理删除（见 [PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)），现行 reader 仅 `direct_input_reader_pg.go` 一条 PostgreSQL 直读路径，排序、名额与围栏语义不变。
 
@@ -23,7 +23,7 @@
 | 账户列 | `accounts.expedited_recovery_enabled` | `integer NOT NULL DEFAULT 0 CHECK (IN (0, 1))`，与 `temporary_unavailable_continuous_probe_enabled` 同构 |
 | 用户限制列 | `system_accounts.expedited_account_limit` | `integer NULL CHECK (BETWEEN 0 AND 100)`；NULL 语义为默认值 3（读侧 `COALESCE` 归一，不写回） |
 | API 字段 | `expeditedRecoveryEnabled` / `expeditedAccountLimit` | 驼峰，与现有补丁字段一致 |
-| 共享契约字段 | `Eligibility.ExpeditedRecovery`（JSON `expedited_recovery`） | 随签名输入冻结传播，见 §6 |
+| 共享契约字段 | `Eligibility.ExpeditedRecovery`（JSON `expedited_recovery`） | 随输入 JSON 冻结传播，见 §6 |
 
 ## 3. 关键决策与理由（为什么这样做）
 
@@ -80,19 +80,19 @@
 
 ## 6. jobs / shared 输入契约（新增字段与传播链）
 
-现行 `exactkeyprobe.Input` 是签名序列化传播的任务契约（`signed_input.go` 序列化 → worker `VerifySignedInput` 反序列化）；`Schedule` 随输入版本冻结，`Eligibility` 是随输入冻结的业务状态快照。特供沿既有形态扩展，共两处 shared 字段变更：
+现行 `exactkeyprobe.Input` 是 PG 直读与 outbox 任务契约（`exactkeyprobe.Input` JSON 序列化 → worker 反序列化；原签名文件 envelope 已随 A02 退役）；`Schedule` 随输入版本冻结，`Eligibility` 是随输入冻结的业务状态快照。特供沿既有形态扩展，共两处 shared 字段变更：
 
 1. **`Eligibility.ExpeditedRecovery bool`，JSON `expedited_recovery,omitempty`**（`exactkeyprobe/types.go`）。消费点三处，全在 `scheduler.go`：慢速道 15s 分支、长期道跳过、有界观察绕开。放在 `Eligibility` 而非 `Schedule` 的理由：它是"该账户是什么"的事实布尔（与 `TemporaryUnavailableContinuousProbeEnabled *bool` 同类），而行为数值继续走 `Schedule`。
 2. **`Schedule.CooldownNeutralMaxMS` 按账户覆盖**，不新增字段：reader 装配输入时，特供账户写 `60_000`，普通账户维持现行 `900_000`。`Schedule` 随输入版本冻结的既有语义仍成立；对账户行配置发生变更的输入，先由 §6.3 新鲜度门拒绝旧输入，再由下一轮 reader 生成新档位，避免旧配置在门后继续发出探针。v3.5 起 HTTP 失败结果不再读取该字段（改走与 transport 失败一致的失败快速道），该覆盖只约束无真实上游尝试的本地任务故障顺延上限；字段与装配保持不变。
-3. **执行前新鲜度门（新增通用机制，本设计的动机案例是特供）。** 现行签名输入默认 TTL 为 24 小时（`JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS`，`config.go` 默认 24h、钳制 1 分钟–7 天），`validateScheduledInput` 只校验 `ExpiresAt`——特供开关变更后，已签发的旧输入在 TTL 内仍会通过校验并照常发出**旧档位**上游探针，只是结果在写回时被 fence 拒绝。
+3. **执行前新鲜度门（新增通用机制，本设计的动机案例是特供）。** 现行 PG 直读/outbox 输入默认 TTL 为 24 小时（`JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS`，`config.go` 默认 24h、钳制 1 分钟–7 天），`validateScheduledInput` 只校验 `ExpiresAt`——特供开关变更后，已生成的旧输入在 TTL 内仍会通过校验并照常发出**旧档位**上游探针，只是结果在写回时被 fence 拒绝。
 
    - 门必须落在两条真实 dispatch 路径的 `ExecuteInputProbe` 之前：定时输入的 `prepareScheduledInput`，以及显式探活请求的 `runExplicitRequest`。两者都在签名验证与 `validateScheduledInput` 通过后，按 `input.AccountID` 重读 `accounts.config_revision` 单列，与 `input.ConfigRevision` 不一致即拒绝上游调用。
    - 对定时输入，拒绝结果不写回 `account_health_current_state`、不改变账户失败计数、不推进退避，记录 `input_stale_before_dispatch` 诊断事件；下一轮由数据库 reader 重新装配。对显式请求，允许沿用现有请求终态落库以消费该请求，但同样不得写回账户健康状态或失败计数。
-   - **作用域**仅是 `accounts` 行配置（包括特供标记）；它不覆盖全局调度设置或其他未进入 `config_revision` 的配置。若将来要求全局设置变更也立即失效，必须把对应 settings revision 纳入签名输入并纳入同一门，不能把本门的账户行复核当作全局保证。
+   - **作用域**仅是 `accounts` 行配置（包括特供标记）；它不覆盖全局调度设置或其他未进入 `config_revision` 的配置。若将来要求全局设置变更也立即失效，必须把对应 settings revision 纳入输入 JSON 并纳入同一门，不能把本门的账户行复核当作全局保证。
    - **线性化点与竞态边界**：门的线性化点是 freshness SELECT 成功返回后、构造上游请求前的最后一次判定。补丁事务在该点之前提交，必须拒绝旧输入；补丁在该点之后提交，可能与上游请求并发，允许请求已发出，但写回仍须由现有 fence 拒绝。若产品要求“任意补丁提交后绝不发出旧请求”的更强保证，需要账户级 dispatch lease/锁，超出本设计范围。
-   - **读失败或账户不存在按失败关闭**：不能把数据库错误当作新鲜，也不能继续上游请求；记录 `input_freshness_unavailable`，不写回账户状态、不计失败。数据库 reader 模式下当前输入结束并由下一轮重新装配；文件输入源是只读的，jobs 不得擅自删除发布方文件，必须由发布方替换为新签名输入；在替换前每轮都应拒绝上游调用并对诊断限频。该结果是本任务已处理的 skip/terminal，不得作为本轮首个错误阻断其余账户，也不得把 freshness 拒绝当作可重试的上游失败。
+   - **读失败或账户不存在按失败关闭**：不能把数据库错误当作新鲜，也不能继续上游请求；记录 `input_freshness_unavailable`，不写回账户状态、不计失败。PG 直读 reader 模式下当前输入结束并由下一轮重新装配，旧输入不得原样重试；每轮拒绝上游调用并对诊断限频。该结果是本任务已处理的 skip/terminal，不得作为本轮首个错误阻断其余账户，也不得把 freshness 拒绝当作可重试的上游失败。
    - 该门是所有账户行配置变更的通用保护，非特供专属；成本为每任务一次主键单列 SELECT，相对一次真实上游探针可忽略。
-   - **实施落定（2026-10-10）**：① 新鲜度查询落在 PG/SQLite 两个直读 reader 的 `LoadAccountConfigRevision`（业务库连接面），由 `NewRunnerWithDirectInputReader` 注入 Runner——不落在 jobs Store（SQLite 模式下 jobs Store 与业务库是两个物理文件，PG 模式下 jobs Store 对业务库无读权限），不改变上文门的位置与拒绝语义；② files 文件输入后备通道的组合根不装配业务读面，**门未装配即跳过**——该通道保留探活能力，陈旧输入的上界由签名输入 24h TTL 兜底，"文件输入源不得删除发布方文件"的契约语义不变。
+   - **实施落定（2026-10-10；文件通道已于 2026-11-28 A02 退役）**：① 新鲜度查询落在 PG 直读 reader 的 `LoadAccountConfigRevision`（业务库连接面），由 `NewRunnerWithDirectInputReader` 注入 Runner——不落在 jobs Store（PG 模式下 jobs Store 对业务库无读权限），不改变上文门的位置与拒绝语义；② 原 files 文件输入后备通道已整包删除，J1 输入唯一来源为 PG 直读与 outbox，陈旧输入的上界由输入 24h TTL 兜底。
 
 **传播链（实施必须逐环落位）**：
 
@@ -101,13 +101,13 @@ PG reader    directInputCandidatesSQL 增列 a.expedited_recovery_enabled
   → scanDirectCandidate / directCandidate 增字段
   → 输入装配：Eligibility.ExpeditedRecovery = 列值；
               Schedule.CooldownNeutralMaxMS = 特供 ? 60_000 : 900_000
-  → signed input JSON（expedited_recovery 随 Eligibility 自动序列化）
-  → worker VerifySignedInput 反序列化
+  → input JSON（expedited_recovery 随 Eligibility 自动序列化）
+  → worker 反序列化
   → 执行前新鲜度门（config_revision 复核，§6.3）
   → scheduler 三处消费（慢速道 / 长期道 / 有界绕开）
 ```
 
-单一 compose 形态 gateway/jobs 同包发布，无跨版本 skew 窗口；签名输入字段为加法变更，新旧输入可在同一发布窗口共存。排障字段（错误码、诊断、`account_health_cooldown_*` 日志）需携带 `expedited` 维度以便区分来源。
+单一 compose 形态 gateway/jobs 同包发布，无跨版本 skew 窗口；输入 JSON 字段为加法变更，新旧输入可在同一发布窗口共存。排障字段（错误码、诊断、`account_health_cooldown_*` 日志）需携带 `expedited` 维度以便区分来源。
 
 ## 7. 存储与 schema 变更
 
@@ -173,13 +173,13 @@ WHERE system_account_id = ?        -- 归属系统账户（授权实例行的归
 2. 7 天观察超时对特供同样生效的终态测试。
 3. reader：PostgreSQL 回归（SQLite reader 已删除）——新列读取、`Eligibility.ExpeditedRecovery` / `CooldownNeutralMaxMS` 装配正确；排序特供在冷却类内优先、激活类仍全局第一优先。
 4. **特供变更传播**：补丁后下一轮扫描重建的输入携带新档位与新的账户 `ConfigRevision`；只有授权实例且存在来源账户时，相关来源版本才填入 `SourceConfigRevision`。旧代次输入的迟到结果按 fence 校验返回未变更。执行前新鲜度门（§6.3）必须覆盖“补丁在 freshness 判定前提交”这一时序（Mock 观测零上游请求、零状态写回、失败计数不变）；补丁在判定后提交的竞态允许请求已发出，但必须验证写回 fence 拒绝，不能把该时序写成绝对的零上游请求保证。
-5. 签名输入回路：`expedited_recovery` 随 Eligibility 序列化 → `VerifySignedInput` 反序列化无损。
+5. 输入 JSON 回路：`expedited_recovery` 随 Eligibility 序列化 → 反序列化无损。
 6. gateway 补丁：默认上限 3、管理员调整生效、显式 `null` 清除覆盖值、`0` 禁止新增/重新启用、超限文案与事务回滚、并发双写不超卖（PG `FOR UPDATE` 语义真实驱动验证）、取消不校验、上限下调后列表"已超限"展示；审计与 `config_revision` 断言。
 7. 克隆 / 导出 / 导入：克隆产物与导出载荷恒不含该标记；导入载荷含 `expeditedRecoveryEnabled` 键时按既有未知字段策略将**该条目标记失败且不落库**（`import.go` 未知键错误路径），不得新增"忽略未知键"特例。
 8. schema：PG 建表 DDL + `new/old_accounts` 投影 + system_accounts `ADD COLUMN IF NOT EXISTS`；contracts 清单与守卫测试同步（SQLite fresh DDL 与 ensure 守卫随存储形态退役删除）。
 9. Mock AI 覆盖全链路：特供账户失败 → 持续不可用 → 复活，复活发现延迟显著小于普通账户；授权实例特供与来源账户隔离、实例计入被授权方名额。
 10. 人工测试（账户测试按钮）对特供状态零副作用，与现行一致。
-11. 新鲜度门专项：定时 `prepareScheduledInput` 与显式 `runExplicitRequest` 都在 `ExecuteInputProbe` 前执行门；补丁在门前提交时验证 `input_stale_before_dispatch`（零上游请求、零账户状态写回、失败计数不变；显式请求只允许写入自身终态以消费请求）；补丁在门后提交时验证允许请求竞态但 fence 拒绝账户状态写回；数据库读失败或账户不存在时按失败关闭，文件输入源不删除发布方文件、在替换前持续拒绝上游且诊断限频。
+11. 新鲜度门专项：定时 `prepareScheduledInput` 与显式 `runExplicitRequest` 都在 `ExecuteInputProbe` 前执行门；补丁在门前提交时验证 `input_stale_before_dispatch`（零上游请求、零账户状态写回、失败计数不变；显式请求只允许写入自身终态以消费请求）；补丁在门后提交时验证允许请求竞态但 fence 拒绝账户状态写回；数据库读失败或账户不存在时按失败关闭，旧输入不得原样重试且诊断限频。
 12. 批量编辑：提交 `expeditedRecoveryEnabled` 时按既有不支持字段错误拒绝；若将来开放，验证同一系统账户锁内按整批启用增量校验，且全量回滚/部分成功语义明确。
 
 ## 12. 文档同步清单（实现交付内完成）

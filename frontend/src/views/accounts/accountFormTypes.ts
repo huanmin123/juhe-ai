@@ -22,6 +22,8 @@ import type { AccountErrorPolicyRuleOverrideForm } from './accountErrorPolicyTyp
 export interface AccountFormModel {
   providerCode: string
   providerProtocolProfileId: string
+  /** 当前档案对应的 connection preset；由 connector 投影/账户详情带入，保存链直用。 */
+  connectionPresetCode: string
   name: string
   type: AccountType
   groupId?: string

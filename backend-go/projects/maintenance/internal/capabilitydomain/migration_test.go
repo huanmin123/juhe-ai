@@ -28,8 +28,8 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 	capdomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -43,6 +43,12 @@ func openMigrationDB(t *testing.T) *sql.DB {
 		if _, err := schema.EnsurePostgres(ctx, db); err != nil {
 			return err
 		}
+		// 本包夹具直接插入账户行、不建支持项；检查模型 NULL 关系触发器属于
+		// 账户写路径契约（建户事务负责先插支持项再回填），与能力域迁移无关。
+		// 仅在夹具库停用（同 authzgovernance 包夹具先例）。
+		if _, err := db.Exec(`ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
+			return err
+		}
 		for _, seed := range []string{
 			// fixtures 依赖的父行：system_accounts（accounts.system_account_id FK）
 			// 与 vendors（accounts.vendor_code FK，fixtures 固定 'gpt'）。
@@ -51,8 +57,8 @@ func openMigrationDB(t *testing.T) *sql.DB {
 				VALUES ('sys-1', 'sys-1', 'sys-1', NULL, 'user', 'active', 'hash', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
 				ON CONFLICT (id) DO NOTHING`,
 			`INSERT INTO "juhe_business"."vendors"
-				(id, code, name, default_supported_models_json, enabled, created_at, updated_at)
-				VALUES ('vendor-gpt', 'gpt', 'gpt', '[]', 1, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
+				(id, code, name, enabled, created_at, updated_at)
+				VALUES ('vendor-gpt', 'gpt', 'gpt', 1, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
 				ON CONFLICT (code) DO NOTHING`,
 		} {
 			if _, err := db.Exec(seed); err != nil {
@@ -159,7 +165,9 @@ func seedFixtures(t *testing.T, db *sql.DB, fixtures []accountFixture) {
 			source = "'" + f.sourceID + "'"
 		}
 		// 目标 schema（设计 §2.1/§9.11）：无 provider_code /
-		// provider_protocol_profile_id，身份落 vendor_code + driver。
+		// provider_protocol_profile_id，身份落 vendor_code + driver。不写
+		// health_check 列（可空且与迁移执行器读取面无关，openLegacyDB 最小
+		// 建表亦无这些列）。
 		domainColumn := ""
 		domainValues := ""
 		if f.domain != "" {
@@ -168,10 +176,10 @@ func seedFixtures(t *testing.T, db *sql.DB, fixtures []accountFixture) {
 		}
 		statement := `INSERT INTO "juhe_business"."accounts"
 			(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			 name, type, credentials_encrypted, health_check_model, health_check_endpoint_mode,
+			 name, type, credentials_encrypted,
 			 authorization_instance_source_account_id, deleted_at, created_at, updated_at` + domainColumn + `)
 			VALUES ('` + f.id + `', 'sys-1', 'gpt', 'gpt', 'openai', 'v1',
-			 '` + f.id + `', 'api_key', '` + fixtureCredentials(t, f) + `', 'model-x', 'chat_json',
+			 '` + f.id + `', 'api_key', '` + fixtureCredentials(t, f) + `',
 			 ` + source + `, ` + deletedAt + `, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z'` + domainValues + `)`
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("seed account %s: %v", f.id, err)

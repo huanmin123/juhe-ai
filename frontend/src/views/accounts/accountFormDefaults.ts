@@ -45,6 +45,7 @@ export function defaultAccountForm(
   return {
     providerCode: resolvedProviderCode,
     providerProtocolProfileId: profile?.id || providerProtocolProfileId || defaultProviderProtocolProfileId(provider),
+    connectionPresetCode: profile?.presetCode ?? '',
     name: '',
     type: resolvedType,
     groupId: undefined,

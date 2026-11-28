@@ -436,7 +436,6 @@ const aipublicPGFixtureSchema = `
       public_model text NOT NULL,
       upstream_model text NOT NULL,
       scope text NOT NULL,
-      system_account_id text,
       status text NOT NULL DEFAULT 'active',
       catalog_visible boolean NOT NULL DEFAULT true,
       catalog_order integer,
@@ -484,11 +483,7 @@ const aipublicPGFixtureSchema = `
       media_pricing_json text,
       currency text NOT NULL DEFAULT 'USD',
       CHECK (status IN ('draft', 'active', 'disabled')),
-      CHECK (scope IN ('builtin', 'global', 'personal')),
-      CHECK (
-        (scope = 'personal' AND system_account_id IS NOT NULL)
-        OR (scope IN ('builtin', 'global') AND system_account_id IS NULL)
-      )
+      CONSTRAINT models_scope_check CHECK (scope IN ('builtin', 'global'))
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
       account_id text NOT NULL,

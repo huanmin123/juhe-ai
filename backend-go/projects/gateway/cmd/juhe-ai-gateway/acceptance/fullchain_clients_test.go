@@ -271,9 +271,8 @@ wire_api = "responses"
 		// api_key 账户按 derive 落列 codex_responses，codex 请求可同时命中
 		// mock 与真号（模型过滤契约见 M1）。
 		mockAccountExtra := map[string]any{
-			"providerCode":              account.ProviderCode,
-			"providerProtocolProfileId": profileForProvider(account.ProviderCode),
-			"supportedModels":           acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
+			"providerCode":    account.ProviderCode,
+			"supportedModels": acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
 		}
 		groupID := f.createGroupWithProvider("全链路-C5-组", account.ProviderCode)
 		f.createAccount("全链路-C5-mock账户", mockKey, groupID, mockAccountExtra)

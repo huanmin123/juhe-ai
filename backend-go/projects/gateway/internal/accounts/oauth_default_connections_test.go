@@ -245,12 +245,11 @@ func TestOAuthManagedDefaultsCreateWritesConnectionRows(t *testing.T) {
 			healthMode := defaults.HealthCheckEndpointMode
 			result, err := env.store.Create(context.Background(), CreateInput{
 				ProviderCode:                    testCase.provider,
-				ProviderProtocolProfileID:       "prof-" + testCase.provider,
 				Name:                            "oauth-defaults-" + testCase.provider,
 				AccountType:                     testCase.accountType,
 				Credentials:                     testCase.credentials,
 				CapabilityDomain:                testCase.domain,
-				SupportedModelItems:                 testExactSupportItems(testCase.model),
+				SupportedModelItems:             testExactSupportItems(testCase.model),
 				Connections:                     defaults.Connections,
 				HealthCheckConnectionPresetCode: &defaults.HealthCheckConnectionPresetCode,
 				HealthCheckEndpointMode:         &healthMode,

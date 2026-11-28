@@ -45,7 +45,6 @@ func w14bRowsBoomStore(env *testEnv) *Store {
 
 func TestW14BFaultInjectedRowsArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-rb", adminID, "w14b-rb", "active")
 	ctx := context.Background()

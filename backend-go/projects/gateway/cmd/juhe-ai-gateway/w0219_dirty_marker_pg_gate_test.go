@@ -55,6 +55,14 @@ func TestW0219ListAvailabilityDirtyMarkerPostgres(t *testing.T) {
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name, password_hash, created_at, updated_at)
 			VALUES ('w0219-sys', 'w0219-sys', 'w0219', 'w0219-hash', '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')
 			ON CONFLICT (id) DO NOTHING`,
+		// 授权实例账户的 authorization_instance_authorization_id 复合外键目标。
+		`INSERT INTO juhe_business.resource_authorizations
+			(id, resource_type, resource_id, resource_owner_system_account_id,
+			 grantee_system_account_id, scope, status, created_by, created_at, updated_at)
+			VALUES ('authz_w0219', 'account', 'w0219-src', 'w0219-sys',
+			 'w0219-sys', 'use', 'active', 'w0219-sys',
+			 '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')
+			ON CONFLICT (id) DO NOTHING`,
 	} {
 		if _, err := db.ExecContext(ctx, statement); err != nil {
 			t.Fatalf("seed system account: %v", err)
@@ -62,21 +70,47 @@ func TestW0219ListAvailabilityDirtyMarkerPostgres(t *testing.T) {
 	}
 	seedAccount := func(id, sourceAccountID string) {
 		t.Helper()
-		var source any
+		var source, authorization any
 		if sourceAccountID != "" {
 			source = sourceAccountID
+			authorization = "authz_w0219"
 		}
-		if _, err := db.ExecContext(ctx, `
+		// v27 创建事务顺序：账户先 NULL，资源账户再写支持项并回填；授权实例
+		// 账户按生产约束不得携带 health_check_supported_model_id。
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin account seed %s: %v", id, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
 	INSERT INTO juhe_business.accounts (
 	  id, system_account_id, vendor_code, connection_driver_code,
 	  protocol_code, protocol_version, name, type, credentials_encrypted,
-	  health_check_model, health_check_endpoint_mode, authorization_instance_source_account_id,
-	  created_at, updated_at
-	) VALUES ($1, 'w0219-sys', 'gpt', 'gpt', 'openai', 'v1', $1, 'api_key', 'w0219-creds', 'w0219-model', 'chat_json', $2,
+	  health_check_endpoint_mode, authorization_instance_source_account_id,
+	  authorization_instance_authorization_id, created_at, updated_at
+	) VALUES ($1, 'w0219-sys', 'gpt', 'gpt', 'openai', 'v1', $1, 'api_key', 'w0219-creds', 'chat_json', $2, $3,
 	  '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')
 	ON CONFLICT (id) DO NOTHING`,
-			id, source); err != nil {
+			id, source, authorization); err != nil {
+			_ = tx.Rollback()
 			t.Fatalf("seed account %s: %v", id, err)
+		}
+		if sourceAccountID == "" {
+			if _, err := tx.ExecContext(ctx, `
+	INSERT INTO juhe_business.account_supported_models
+	  (account_id, id, upstream_model, match_mode, created_at, updated_at)
+	VALUES ($1, 'asm_w0219_src', 'w0219-model', 'exact',
+	  '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')`, id); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("seed account support %s: %v", id, err)
+			}
+			if _, err := tx.ExecContext(ctx, `
+	UPDATE juhe_business.accounts SET health_check_supported_model_id = 'asm_w0219_src' WHERE id = $1`, id); err != nil {
+				_ = tx.Rollback()
+				t.Fatalf("bind account support %s: %v", id, err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit account seed %s: %v", id, err)
 		}
 	}
 	// 先父后子：authorization_instance_source_account_id 有 FK 引用 accounts(id)。

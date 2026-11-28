@@ -438,15 +438,15 @@ func (w *statsWriter) putAuthzDailyRow(tx *sql.Tx, comb authzDailyCombination, u
 		"row_count":          requests, "request_count": requests,
 		"success_count": success, "error_count": errors,
 		"input_tokens": inputTokens, "output_tokens": outputTokens,
-		"cache_read_tokens":    cacheReadTokens,
-		"cache_read_cost_usd":  float64(cacheReadTokens) * 0.0000004,
-		"cache_write_tokens":   int64(0), "cache_write_1h_tokens": int64(0),
+		"cache_read_tokens":   cacheReadTokens,
+		"cache_read_cost_usd": float64(cacheReadTokens) * 0.0000004,
+		"cache_write_tokens":  int64(0), "cache_write_1h_tokens": int64(0),
 		"cache_write_cost_usd": float64(0),
 		"thinking_tokens":      requests * int64(rng.next(120)),
 		"input_image_tokens":   int64(0), "output_image_tokens": int64(0),
-		"total_cost_usd":       totalCost,
-		"duration_ms_sum":      durationSum, "duration_ms_count": requests,
-		"duration_ms_max":  3200 + int64(rng.next(4200)),
+		"total_cost_usd":  totalCost,
+		"duration_ms_sum": durationSum, "duration_ms_count": requests,
+		"duration_ms_max":    3200 + int64(rng.next(4200)),
 		"first_token_ms_sum": firstTokenSum, "first_token_ms_count": requests,
 		"first_token_ms_max": 900 + int64(rng.next(800)),
 		"last_used_at":       lastUsedAt, "last_error_at": lastErrorAt,
@@ -458,8 +458,6 @@ func (w *statsWriter) putAuthzDailyRow(tx *sql.Tx, comb authzDailyCombination, u
 	}
 	return w.put(tx, qualified(SchemaStats, "authorization_team_usage_summary_daily"), base)
 }
-
-
 
 // put 写入一行并记账。insertMapTx 的 ON CONFLICT(主键) DO UPDATE + 确定性主键
 // 让重复执行不报错也不叠加（cleanupAll 会先清理/重置，这里是第二道幂等保证）。

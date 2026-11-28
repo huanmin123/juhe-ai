@@ -14,7 +14,6 @@ import (
 func w10aImportEnv(t *testing.T) (*testEnv, string) {
 	t.Helper()
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	// 生产 schema（maintenance/internal/schema/pg_schema_business_indexes.go）
 	// 的代理名称唯一索引 `idx_proxy_profiles_name_unique`；测试夹具补齐以对齐
 	// 冲突语义（DuplicateProxyNameError 的 PG 23505 臂按该约束名识别）。

@@ -23,19 +23,6 @@ func seedImportProxy(t *testing.T, env *testEnv, id, ownerID, name string) {
 		VALUES (?, ?, ?, 'socks5', '127.0.0.1', 1080, true, 'unknown', ?, ?)`, id, ownerID, name, now, now)
 }
 
-// seedOpenAICompatibleProvider mirrors the adapter constants: the openai
-// provider plus profile_gpt_openai_v1 with default supported models.
-func seedOpenAICompatibleProvider(t *testing.T, env *testEnv) {
-	t.Helper()
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-openai-compat', 'openai', 'OpenAI 兼容', 1, ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
-		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
-		VALUES ('profile_gpt_openai_v1', 'openai', 'OpenAI 兼容协议', 1, 'openai', 'v1',
-		'https://api.openai.com/v1', 'gpt-4o-mini', '["api_key","oauth"]', '[]', ?, ?)`, now, now)
-}
-
 func changedFieldSet(t *testing.T, payload map[string]any) map[string]bool {
 	t.Helper()
 	data := dataMap(t, payload)
@@ -83,9 +70,10 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 	}
 	first := items[0].(map[string]any)
 	// B4 W2：批量上下文 providerCode 走 COALESCE(vendor, provider) 行为键投影
-	// （回显 vendor 值）；providerProtocolProfileId 列停写为空串。
+	// （回显 vendor 值）；profile 身份由健康检查连接 preset 经 registry 派生
+	// （T254），不再读已退役的 accounts 列。
 	if first["id"] != ids[0] || first["configRevision"] != float64(1) ||
-		first["providerCode"] != "gpt" || first["providerProtocolProfileId"] != "" ||
+		first["providerCode"] != "gpt" || first["providerProtocolProfileId"] != "profile_gpt_openai_v1" ||
 		first["protocolCode"] != "openai" || first["protocolVersion"] != "v1" || first["type"] != "api_key" {
 		t.Fatalf("context item contract: %v", first)
 	}
@@ -377,25 +365,25 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 }
 
 func importNativeDocument() string {
-	// B1 断点批（设计 §8 wire schema）：每条账户携带 connections 与健康检查
-	// 三件套；连接只写 connectionPresetCode（导入时服务端重生成内部 ID）。
+	// B1 断点批（设计 §8 wire schema）：每条账户携带协议档案、connections 与
+	// 健康检查三件套；连接只写 connectionPresetCode（导入时服务端重生成内部 ID）。
 	return `{
 		"type":"juhe-ai-account-import","version":1,
 		"proxies":[{"ref":"proxy-1","name":"导入代理","type":"socks5","host":"127.0.0.1","port":1080,"username":"u1","password":"proxy-secret-1"}],
 		"accounts":[
-			{"ref":"a1","name":"导入一号","providerCode":"gpt","providerProtocolProfileId":"prof-gpt","type":"api_key","status":"active",
+			{"ref":"a1","name":"导入一号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","status":"active",
 			 "credentials":{"api_key":"sk-import-secret-1","base_url":"https://api.openai.com/v1"},
-			 "groupName":"导入分组","tags":["导入"],"supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","notes":"第一条","proxyRef":"proxy-1",
+			 "groupName":"导入分组","tags":["导入"],"supportedModels":["gpt-4o-mini"],
 			 "connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
-			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"},
-			{"ref":"a2","name":"导入二号","providerCode":"gpt","providerProtocolProfileId":"prof-gpt","type":"api_key","status":"disabled",
+			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","notes":"第一条","proxyRef":"proxy-1"},
+			{"ref":"a2","name":"导入二号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","status":"disabled",
 			 "credentials":{"api_key":"sk-import-secret-2","base_url":"https://api.openai.com/v1"},
-			 "groupName":"导入分组","supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini",
+			 "groupName":"导入分组","supportedModels":["gpt-4o-mini"],
 			 "connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
 			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"},
-			{"ref":"a3","name":"导入一号","providerCode":"gpt","providerProtocolProfileId":"prof-gpt","type":"api_key","status":"active",
+			{"ref":"a3","name":"导入一号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","status":"active",
 			 "credentials":{"api_key":"sk-import-secret-3","base_url":"https://api.openai.com/v1"},
-			 "groupName":"导入分组","supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini",
+			 "groupName":"导入分组","supportedModels":["gpt-4o-mini"],
 			 "connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
 			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}
 		]
@@ -406,7 +394,6 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedOpenAICompatibleProvider(t, env)
 
 	baseAccounts := env.count(t, `SELECT COUNT(*) FROM accounts`)
 	baseGroups := env.count(t, `SELECT COUNT(*) FROM groups`)
@@ -444,7 +431,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	planItems := plan["accounts"].([]any)
 	first := planItems[0].(map[string]any)
 	if first["action"] != "create" || first["ref"] != "a1" || first["name"] != "导入一号" ||
-		first["providerProtocolProfileId"] != "prof-gpt" || first["accountType"] != "api_key" {
+		first["providerProtocolProfileId"] != "profile_gpt_openai_v1" || first["accountType"] != "api_key" {
 		t.Fatalf("preview item a1: %v", first)
 	}
 	if planItems[2].(map[string]any)["action"] != "skip" {
@@ -583,7 +570,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	// A second import reuses the existing group by name (no create).
 	code, reuse := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/confirm", `{"data":{
 		"type":"juhe-ai-account-import","version":1,"proxies":[],
-		"accounts":[{"name":"导入三号","providerCode":"gpt","providerProtocolProfileId":"prof-gpt","type":"api_key",
+		"accounts":[{"name":"导入三号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key",
 			"status":"active","credentials":{"api_key":"sk-import-secret-4","base_url":"https://api.openai.com/v1"},
 			"groupName":"导入分组","supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}]}}`)
 	if code != http.StatusOK {
@@ -601,7 +588,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	// createMissingGroups=false fails the plan with the group message.
 	code, noGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/preview", `{"data":{
 		"type":"juhe-ai-account-import","version":1,
-		"accounts":[{"name":"导入四号","providerCode":"gpt","providerProtocolProfileId":"prof-gpt","type":"api_key",
+		"accounts":[{"name":"导入四号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key",
 			"status":"active","credentials":{"api_key":"sk-import-secret-5","base_url":"https://api.openai.com/v1"},"groupName":"缺失分组","supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}]},
 		"options":{"createMissingGroups":false}}`)
 	if code != http.StatusOK || dataMap(t, noGroup)["canImport"] != false {
@@ -617,7 +604,6 @@ func TestAccountImportSourceModesAndConfirm(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedOpenAICompatibleProvider(t, env)
 
 	// sub2api: the source document is rewritten into the native plan.
 	code, sub2api := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/preview", `{
@@ -735,7 +721,7 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	bravoID := dataMap(t, bravo)["id"].(string)
 	env.exec(t, `UPDATE accounts SET status = 'disabled' WHERE id = ?`, bravoID)
 	code, pending := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"charlie","type":"api_key",
+		`{"providerCode":"gpt","name":"charlie","type":"api_key",
 		"credentials":{"api_key":"sk-pending-secret","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)
 	if code != http.StatusCreated {

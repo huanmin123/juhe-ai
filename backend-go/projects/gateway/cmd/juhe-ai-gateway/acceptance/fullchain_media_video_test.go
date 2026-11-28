@@ -478,11 +478,10 @@ const fullchainGeminiVideoCreateBody = `{"model":"veo-3.1-fast-generate-preview"
 func (f *fullchainFixture) fullchainCreateGeminiVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "gemini",
-		"providerProtocolProfileId": "profile_gemini_native_v1beta",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "video",
+		"providerCode":     "gemini",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "video",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL + "/v1beta",
@@ -640,11 +639,10 @@ const fullchainMinimaxVideoCreateBody = `{"model":"MiniMax-Hailuo-2.3","prompt":
 func (f *fullchainFixture) fullchainCreateMinimaxVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "minimax",
-		"providerProtocolProfileId": "profile_minimax_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "video",
+		"providerCode":     "minimax",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "video",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL + "/v1",
@@ -809,11 +807,10 @@ const fullchainQwenVideoCreateBody = `{"model":"wan2.2-t2v-plus","prompt":"‰∏ÄÂè
 func (f *fullchainFixture) fullchainCreateQwenVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "qwen",
-		"providerProtocolProfileId": "profile_qwen_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "video",
+		"providerCode":     "qwen",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "video",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL,
@@ -985,11 +982,10 @@ const fullchainXaiVideoCreateBody = `{"model":"grok-imagine-video-1.5","prompt":
 func (f *fullchainFixture) fullchainCreateXaiVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "xai",
-		"providerProtocolProfileId": "profile_xai_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "video",
+		"providerCode":     "xai",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "video",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL + "/v1",

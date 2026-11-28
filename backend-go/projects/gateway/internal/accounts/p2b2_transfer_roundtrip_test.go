@@ -103,6 +103,11 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 		t.Fatalf("导出账户数：%v", accounts)
 	}
 	entry := accounts[0].(map[string]any)
+	// T254：accounts 行不持久化档案身份，导出按健康检查连接 preset 经 registry
+	// 回写 providerProtocolProfileId，重新导入才能还原同一档案。
+	if entry["providerProtocolProfileId"] != openAICompatibleProfileID {
+		t.Fatalf("导出必须回写当前档案身份：%v", entry["providerProtocolProfileId"])
+	}
 	models, ok := entry["supportedModels"].([]any)
 	if !ok || len(models) != 2 {
 		t.Fatalf("v2 supportedModels 应为对象数组：%v", entry["supportedModels"])
@@ -124,12 +129,10 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 		t.Fatalf("v2 映射形状：%v", mapping)
 	}
 
-	// 改名后整文档回读导入（同分组复用，创建 1 条新账户）。v27 导出按实例
-	// 本地档案口径停写 providerProtocolProfileId（m09 同款断言），导入前按
-	// 本实例档案回填。
+	// 改名后整文档回读导入（同分组复用，创建 1 条新账户）。导出的
+	// providerProtocolProfileId 已由本实例健康检查连接 preset 派生，直接回读。
 	entry["name"] = "p2b2 往返导入账户"
 	entry["ref"] = "acc-p2b2-roundtrip"
-	entry["providerProtocolProfileId"] = openAICompatibleProfileID
 	result, err := env.store.ExecuteImport(context.Background(), document, "", ImportOptions{},
 		AccessScope{ViewerID: adminID, IsAdmin: true})
 	if err != nil {
@@ -167,7 +170,7 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 
 // TestP2B2ImportV1CompatAndRegistryBackfill 钉住读取侧 v1 兼容与 registry
 // 默认回填：v1 字符串支持项 + 遗留映射键按支持项名字解析；v2 省略
-// supportedModels/healthCheckModel 时按 registry connector × domain 默认 exact
+// supportedModels/healthCheckModel 时按 registry vendor × domain 默认 exact
 // 具体名回填一次并落库（检查模型取 registry 顺序首个命中）。
 func TestP2B2ImportV1CompatAndRegistryBackfill(t *testing.T) {
 	env := newTestEnv(t)

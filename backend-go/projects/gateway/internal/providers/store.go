@@ -191,7 +191,7 @@ type ProviderOption struct {
 // reads (name ASC, code ASC, bounded by maxProviderDefinitions like the
 // archived provider list). default_supported_models_json 已随 revision 37 删列
 // （P2b2 registry 默认名收编）：DefaultSupportedModels 投影改由 contracts
-// registry 的 connector × domain（chat）默认 exact 具体名承载
+// registry 的 vendor × domain（chat）默认 exact 具体名承载
 // （connectorVendorDefaultModels），vendor 行不再携带清单。
 const vendorRowColumns = `id, code, name, description, enabled`
 

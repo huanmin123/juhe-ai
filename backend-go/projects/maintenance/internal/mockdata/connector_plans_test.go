@@ -71,7 +71,7 @@ func TestConnectorPlansForChatDomainKeepsModes(t *testing.T) {
 
 // TestAccountModesDeclaration 钉住 mock 账户凭据声明键（上游接口能力设计 §3）：
 // chat 域取首个 chat plan 形态集（非空、推导落 chat），五域退役域恒 nil
-//（凭据不落键，与 revision 30 清洗终态一致）。
+// （凭据不落键，与 revision 30 清洗终态一致）。
 func TestAccountModesDeclaration(t *testing.T) {
 	chatSeed := connectorPlansTestSeed("acc-chat", "chat", contracts.DomainChat)
 	chatPlans, err := connectorPlansFor(chatSeed)

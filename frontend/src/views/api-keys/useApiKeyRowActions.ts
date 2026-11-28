@@ -1,7 +1,6 @@
 import { ref } from 'vue'
 
 import type { RowActionItem } from '@/components/rowActions'
-import { loadProviderOptionsResource } from '@/composables/useProviderOptionsResource'
 import { api } from '@/api/client'
 import type { useScopedApiKeysApi, useScopedRouteStrategiesApi } from '@/composables/useScopedDomainApi'
 import { message } from '@/lib/antd'
@@ -166,16 +165,8 @@ export function useApiKeyRowActions(input: UseApiKeyRowActionsInput) {
     ccsExportPreparingId.value = apiKey.id
     try {
       const scope = input.operationScopeParams(apiKey)
-      const [strategy, providerResource] = await Promise.all([
-        input.routeStrategiesApi.editBasicDetail(apiKey.routeStrategyId, scope),
-        loadProviderOptionsResource({
-          isManagementView: input.isManagementView(),
-          systemAccountId: scope?.systemAccountId,
-          viewScope: input.isManagementView() ? 'admin' : 'self',
-          includeDefinitions: true
-        })
-      ])
-      const groups = buildCcSwitchExportGroupOptions(strategy.groupBindings, providerResource.data)
+      const strategy = await input.routeStrategiesApi.editBasicDetail(apiKey.routeStrategyId, scope)
+      const groups = buildCcSwitchExportGroupOptions(strategy.groupBindings)
       // 分组只作为可选模型参考，空分组也允许打开导出窗口（T34）。
       ccsExportApiKey.value = apiKey
       ccsExportGroups.value = groups
@@ -286,7 +277,7 @@ export function useApiKeyRowActions(input: UseApiKeyRowActionsInput) {
       ccsExportModelOptions.value = []
       ccsExportModelsReady.value = false
       console.error(error)
-      message.error(extractApiErrorMessage(error, '加载分组供应商模型失败'))
+      message.error(extractApiErrorMessage(error, '加载分组模型候选失败'))
     } finally {
       if (requestId === ccsExportModelOptionsRequestId) ccsExportModelsLoading.value = false
     }

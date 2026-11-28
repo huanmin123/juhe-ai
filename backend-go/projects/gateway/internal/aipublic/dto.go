@@ -33,15 +33,15 @@ type PublicGroupTarget struct {
 	GroupCreated bool   `json:"groupCreated"`
 }
 
-// PublicGroupSummary mirrors PublicGroupSummary.
+// PublicGroupSummary 是公开分组脱敏摘要；组无 provider 维度（供应商解耦
+// 设计 §8），响应不携带 providerCode。
 type PublicGroupSummary struct {
-	ID           string  `json:"id"`
-	Name         string  `json:"name"`
-	ProviderCode string  `json:"providerCode"`
-	Description  *string `json:"description,omitempty"`
-	Enabled      bool    `json:"enabled"`
-	GroupType    string  `json:"groupType"`
-	IsDefault    bool    `json:"isDefault"`
+	ID          string  `json:"id"`
+	Name        string  `json:"name"`
+	Description *string `json:"description,omitempty"`
+	Enabled     bool    `json:"enabled"`
+	GroupType   string  `json:"groupType"`
+	IsDefault   bool    `json:"isDefault"`
 }
 
 // PublicBindingSummary mirrors PublicRouteStrategyGroupBindingSummary（组无
@@ -192,13 +192,12 @@ func emptyGroupTarget(usernameInput, groupNameInput string) PublicGroupTarget {
 // sanitizeGroup mirrors sanitizeGroup over a groups.Detail.
 func sanitizeGroup(detail *groups.Detail) PublicGroupSummary {
 	return PublicGroupSummary{
-		ID:           detail.ID,
-		Name:         detail.Name,
-		ProviderCode: detail.ProviderCode,
-		Description:  detail.Description,
-		Enabled:      detail.Enabled,
-		GroupType:    detail.GroupType,
-		IsDefault:    detail.IsDefault,
+		ID:          detail.ID,
+		Name:        detail.Name,
+		Description: detail.Description,
+		Enabled:     detail.Enabled,
+		GroupType:   detail.GroupType,
+		IsDefault:   detail.IsDefault,
 	}
 }
 

@@ -101,11 +101,12 @@ func (e *Executor) Execute(ctx context.Context, task accounttest.ManualTestTaskR
 	// resolveView 的 nil 视图路径恒伴随 failMessage 或 err（draft 回退与保存
 	// 账户缺失都以消息收口），原 `view == nil` 兜底不可达，w12h 授权后删除。
 	limited := strings.EqualFold(strings.TrimSpace(task.Diagnostics), "limited")
-	reportProgress(report, view)
+	connectionTest := isConnectionTestTask(task)
+	reportProgress(report, view, connectionTest)
 	var observation *accountquality.ProbeObservation
 	var poolAttempts []accountprobe.PoolKeyAttempt
 	var diagErr error
-	if isConnectionTestTask(task) {
+	if connectionTest {
 		// 连接测试任务（model / test_endpoint_mode 均为 NULL）：只验证凭证与
 		// 上游可达性，不调用模型、不生成产物。
 		observation, poolAttempts, diagErr = e.probe.ManualConnectivityDiagnostics(ctx, view, limited)
@@ -402,17 +403,26 @@ func poolTestMessage(pool *apiKeyPoolResult) string {
 }
 
 // reportProgress 对齐 accountDiagnosticAttemptMessage：maxTotalTimeoutMs 取
-// 整个分级序列总预算（Node accountDiagnosticAttemptProgress 的 schedule 总和，
-// generation 60s / images 120s）。Node 每次尝试写同一消息；Go 在诊断启动前
-// 写一次（最终 status_message 等价）。
-func reportProgress(report accounttest.ProgressReporter, view *accountprobe.View) {
+// 整个分级序列总预算。模型测试按模式取 DiagnosticRetryTimeouts 总和（90s），
+// images_json 模式取 ImageDiagnosticRetryTimeouts 单次长预算（120s）；
+// 连接测试任务（testKind=connection）按 ConnectivityRetryTimeouts 专用阶梯
+// 总和（60s）估算——probe 侧 ConnectivityOnly 优先于 images 长预算档
+// （withScheduleForView），进度估算与实际执行预算保持一致。Node 每次尝试写
+// 同一消息；Go 在诊断启动前写一次（最终 status_message 等价）。
+func reportProgress(report accounttest.ProgressReporter, view *accountprobe.View, connectionTest bool) {
 	mode := accountprobe.EndpointMode(strings.TrimSpace(view.HealthCheckEndpointMode))
 	total := int64(0)
-	for _, timeout := range accountprobe.DiagnosticRetryTimeouts {
-		total += timeout.Milliseconds()
-	}
-	if mode == accountprobe.ModeImagesJSON {
-		total = accountprobe.ImageDiagnosticRetryTimeouts[0].Milliseconds()
+	if connectionTest {
+		for _, timeout := range accountprobe.ConnectivityRetryTimeouts {
+			total += timeout.Milliseconds()
+		}
+	} else {
+		for _, timeout := range accountprobe.DiagnosticRetryTimeouts {
+			total += timeout.Milliseconds()
+		}
+		if mode == accountprobe.ModeImagesJSON {
+			total = accountprobe.ImageDiagnosticRetryTimeouts[0].Milliseconds()
+		}
 	}
 	report(accounttest.DiagnosticAttemptProgressMessage(total, string(mode)))
 }

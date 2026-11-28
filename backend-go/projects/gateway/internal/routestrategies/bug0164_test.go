@@ -563,21 +563,13 @@ func TestRouteStrategyAuthorizedGroupBinding(t *testing.T) {
 		t.Fatalf("authorized binding read: %d %v", code, detail)
 	}
 
-	// Settings disabled + disabled binding is accepted (can_bind ignores the
-	// settings enabled flag) but the row reads groupEnabled=false. Weighted
-	// mode carries the required own active binding alongside the disabled
-	// authorized one.
-	env.exec(t, `UPDATE group_authorization_settings SET enabled = 0, updated_at = '2026-01-02T00:00:00.000Z'
-		WHERE authorization_id = 'auth-active'`)
+	// Disabled binding is accepted while an own active binding carries the
+	// weighted mode; the authorized group's groupEnabled tracks the source
+	// group state (settings rows no longer carry an enabled override).
 	aliceGroup := env.createGroup(t, aliceID, "alice-own", true)
-	code, disabledBind := env.createStrategy(t, myPath, `{"name":"settings-off","mode":"weighted","groupBindings":[{"groupId":"`+aliceGroup+`","priority":1},{"groupId":"`+groupA+`","priority":2,"status":"disabled"}]}`)
+	code, disabledBind := env.createStrategy(t, myPath, `{"name":"authorized-disabled","mode":"weighted","groupBindings":[{"groupId":"`+aliceGroup+`","priority":1},{"groupId":"`+groupA+`","priority":2,"status":"disabled"}]}`)
 	if code != http.StatusCreated {
-		t.Fatalf("disabled bind with settings off: %d %v", code, disabledBind)
-	}
-	// Active binding with settings disabled is refused (group_enabled = 0).
-	code, activeRefused := env.createStrategy(t, myPath, `{"name":"settings-off-active","groupBindings":[{"groupId":"`+groupA+`"}]}`)
-	if code != http.StatusBadRequest || activeRefused["message"] != "策略路由不能启用已停用分组：alpha" {
-		t.Fatalf("active bind with settings off: %d %v", code, activeRefused)
+		t.Fatalf("disabled bind with authorized group: %d %v", code, disabledBind)
 	}
 	disabledID := dataMap(t, disabledBind)["id"].(string)
 	code, disabledDetail := env.do(t, http.MethodGet, myPath+"/"+disabledID, "")
@@ -586,8 +578,8 @@ func TestRouteStrategyAuthorizedGroupBinding(t *testing.T) {
 		t.Fatalf("weighted binding read: %d %v", code, disabledDetail)
 	}
 	disabledAuthorized := disabledBindings[1].(map[string]any)
-	if disabledAuthorized["groupId"] != groupA || disabledAuthorized["groupEnabled"] != false {
-		t.Fatalf("settings-off groupEnabled: %v", disabledBindings)
+	if disabledAuthorized["groupId"] != groupA || disabledAuthorized["groupEnabled"] != true {
+		t.Fatalf("authorized groupEnabled: %v", disabledBindings)
 	}
 
 	// Expired grants stop binding again.

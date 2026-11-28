@@ -263,8 +263,7 @@ func TestPatchConnectionsOnlyDoesNotOverrideExplicitCredentials(t *testing.T) {
 func TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	m2SeedProvider(t, env, adminID, "gemini", "profile_gemini_native_v1beta", "gemini", "v1beta",
-		[]string{"api_key", "google_oauth"})
+	m2SeedProvider(t, env, adminID, "gemini")
 
 	credentials := map[string]any{
 		"access_token":  "at-oauth-sync",

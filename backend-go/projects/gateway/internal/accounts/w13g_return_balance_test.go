@@ -20,14 +20,14 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	// 类型不支持（profile 行删除后由凭据归一化的类型词表拒绝，#B1 剩余①）。
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "bogus_type",
-		"providerProtocolProfileId": "prof-gpt",
+
 	}, access); err == nil || !strings.Contains(err.Error(), "bogus_type") {
 		t.Fatalf("类型不支持：%v", err)
 	}
 	// oauth 缺 base_url → 回落 profile base_url。
 	row, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "oauth",
-		"providerProtocolProfileId": "prof-gpt",
+
 		"credentials":               map[string]any{"access_token": "at", "account_id": "acc"},
 		"supportedModels":           []any{"gpt-4o-mini", " ", 1},
 		"proxyProfileId":            " proxy-w13g-x ",
@@ -44,7 +44,7 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	// api_key 坏凭据传播。
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "api_key",
-		"providerProtocolProfileId": "prof-gpt",
+
 		"credentials":               map[string]any{"api_key": " ", "base_url": "https://api.example.com"},
 	}, access); err == nil || !strings.Contains(err.Error(), "API Key不能为空") {
 		t.Fatalf("坏凭据：%v", err)

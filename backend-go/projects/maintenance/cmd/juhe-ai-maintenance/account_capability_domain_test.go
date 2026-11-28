@@ -40,8 +40,8 @@ func newCapabilityDomainTestDB(t *testing.T) string {
 				VALUES ('sys-1', 'sys-1', 'sys-1', NULL, 'user', 'active', 'hash', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
 				ON CONFLICT (id) DO NOTHING`,
 			`INSERT INTO "juhe_business"."vendors"
-				(id, code, name, default_supported_models_json, enabled, created_at, updated_at)
-				VALUES ('vendor-gpt', 'gpt', 'gpt', '[]', 1, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
+				(id, code, name, enabled, created_at, updated_at)
+				VALUES ('vendor-gpt', 'gpt', 'gpt', 1, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
 				ON CONFLICT (code) DO NOTHING`,
 		} {
 			if _, err := db.Exec(seed); err != nil {
@@ -70,12 +70,32 @@ func seedCapabilityDomainAccounts(t *testing.T, dsn string, fixtures map[string]
 		if err != nil {
 			t.Fatalf("encrypt: %v", err)
 		}
-		if _, err := db.Exec(`INSERT INTO "juhe_business"."accounts"
+		// v27 创建事务顺序：账户先 NULL、支持项随后、同事务回填检查模型引用。
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatalf("begin seed tx %s: %v", id, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO "juhe_business"."accounts"
 			(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			 name, type, credentials_encrypted, health_check_model, health_check_endpoint_mode, created_at, updated_at)
-			VALUES ($1, 'sys-1', 'gpt', 'gpt', 'openai', 'v1', $1, 'api_key', $2, 'm', 'chat_json',
+			 name, type, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at)
+			VALUES ($1, 'sys-1', 'gpt', 'gpt', 'openai', 'v1', $1, 'api_key', $2, 'chat_json',
 			 '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`, id, sealed); err != nil {
+			_ = tx.Rollback()
 			t.Fatalf("seed %s: %v", id, err)
+		}
+		if _, err := tx.Exec(`INSERT INTO "juhe_business"."account_supported_models"
+			(account_id, id, upstream_model, match_mode, created_at, updated_at)
+			VALUES ($1, 'asm_' || $1, 'm', 'exact', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`, id); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("seed support %s: %v", id, err)
+		}
+		if _, err := tx.Exec(`UPDATE "juhe_business"."accounts"
+			SET health_check_supported_model_id = 'asm_' || $1 WHERE id = $1`, id); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("bind support %s: %v", id, err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit seed %s: %v", id, err)
 		}
 	}
 }

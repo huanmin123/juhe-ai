@@ -46,7 +46,6 @@ func (r *w14bNilRows) Next(dest []driver.Value) error {
 
 func TestW14BFaultInjectedScanArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-scan", adminID, "w14b-scan", "active")
 	ctx := context.Background()

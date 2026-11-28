@@ -84,9 +84,9 @@ func wdOfferTeamGrant(t *testing.T, f *fixture, resourceType, resourceID, owner,
 }
 
 func TestWdCascadeLimitConstants(t *testing.T) {
-	if cascadeTeamMemberLimit() != MaxTeamMembersPerTeam+1 {
-		t.Fatalf("成员上限镜像错误: %d", cascadeTeamMemberLimit())
-	}
+	// cascadeTeamMemberLimit 已随生产成员上限落点回 systemteams 收口删除
+	// （成员数上限的生产校验在 systemteams/mutations.go，authz 级联只钉
+	// grant/扇出乘积上限）。
 	if cascadeTeamGrantLimit() != MaxTeamActiveGrantCount+1 {
 		t.Fatalf("授权上限镜像错误: %d", cascadeTeamGrantLimit())
 	}
@@ -163,14 +163,17 @@ func TestWdTeamCascadeRevokeMemberRevokeAllReactivate(t *testing.T) {
 	}
 }
 
-func TestWdCascadeMemberOverLimitRejected(t *testing.T) {
+func TestWdCascadeSourceFanoutOverLimitRejected(t *testing.T) {
 	f := newFixture(t)
 	f.seedAccount(t, "owner", "active")
 	f.seedGroup(t, "grp_limit", "owner")
 	f.seedTeamWithMember(t, "team_limit", "owner")
 	now := f.now.UTC().Format(time.RFC3339Nano)
-	// 超过 MaxTeamMembersPerTeam 的活跃成员：级联重放应拒绝。
-	for index := 0; index <= MaxTeamMembersPerTeam; index++ {
+	// 成员数上限（授权团队最多 20 个成员）在 systemteams 添加成员时校验
+	//（mutations.go）；发送-领取模型 CreateOffer 不做成员上限拒绝，超上限的
+	// 活跃成员照常展开 pending 来源。
+	memberCount := MaxTeamMembersPerTeam + 1
+	for index := 0; index < memberCount; index++ {
 		memberID := "m" + strconv.Itoa(index)
 		f.seedAccount(t, memberID, "active")
 		if _, err := f.db.Exec(fixtureBind(`INSERT INTO system_team_members (id, team_id, system_account_id, status, joined_at, created_at, updated_at)
@@ -184,7 +187,36 @@ func TestWdCascadeMemberOverLimitRejected(t *testing.T) {
 	}, "owner", false, "owner"); err != nil {
 		t.Fatalf("发送-领取模型创建团队 offer 不做成员上限拒绝: %v", err)
 	}
-	// 上限守卫在级联重放：来源展开超过上限时 revokeAllTeamSourcesTx 拒绝。
+	// 级联重放的上限守卫是来源展开乘积（MaxTeamMembersPerTeam ×
+	// MaxTeamActiveGrantCount）：补插 MaxTeamActiveGrantCount 条额外团队 grant，
+	// 每条为全部成员各展开一条 pending 来源，来源总数 (成员+1)×(授权+1) 超过
+	// 乘积上限，revokeAllTeamSourcesTx 必须拒绝而不是部分应用。
+	for gi := 0; gi < MaxTeamActiveGrantCount; gi++ {
+		groupID := "grp_fo_" + strconv.Itoa(gi)
+		f.seedGroup(t, groupID, "owner")
+		grantID := "fo_glg_" + strconv.Itoa(gi)
+		if _, err := f.db.Exec(fixtureBind(`INSERT INTO resource_authorization_grants
+			(id, resource_type, resource_id, resource_owner_system_account_id, grantee_type, grantee_team_id, status, created_by, created_at, updated_at)
+			VALUES (?, 'group', ?, 'owner', 'team', 'team_limit', 'pending', 'owner', ?, ?)`), grantID, groupID, now, now); err != nil {
+			t.Fatalf("seed grant: %v", err)
+		}
+		for index := 0; index < memberCount; index++ {
+			memberID := "m" + strconv.Itoa(index)
+			runtimeID := "fo_rauth_" + strconv.Itoa(gi) + "_" + memberID
+			sourceID := "fo_ras_" + strconv.Itoa(gi) + "_" + memberID
+			if _, err := f.db.Exec(fixtureBind(`INSERT INTO resource_authorizations
+				(id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, status, created_by, created_at, updated_at)
+				VALUES (?, 'group', ?, 'owner', ?, 'pending', 'owner', ?, ?)`), runtimeID, groupID, memberID, now, now); err != nil {
+				t.Fatalf("seed runtime: %v", err)
+			}
+			if _, err := f.db.Exec(fixtureBind(`INSERT INTO resource_authorization_sources
+				(id, authorization_id, source_type, source_team_id, status, grant_id, created_by, created_at, updated_at)
+				VALUES (?, ?, 'team', 'team_limit', 'pending', ?, 'owner', ?, ?)`), sourceID, runtimeID, grantID, now, now); err != nil {
+				t.Fatalf("seed source: %v", err)
+			}
+		}
+	}
+	// 上限守卫在级联重放：来源展开超过乘积上限时 revokeAllTeamSourcesTx 拒绝。
 	if err := f.store.RevokeAllTeamSources(context.Background(), "team_limit", "actor", "team_disabled"); err == nil ||
 		!strings.Contains(err.Error(), "授权团队来源展开超过当前系统上限") {
 		t.Fatalf("超限来源展开应拒绝: %v", err)
@@ -289,10 +321,18 @@ func TestWdReconcileExpiredGrantsReplaysProjection(t *testing.T) {
 	f.seedAccount(t, "grantee", "active")
 	f.seedGroup(t, "grp_exp", "owner")
 	grantID, _ := f.createAcceptedDirectOffer(t, "group", "grp_exp", "grantee")
-	// 模拟 jobs sweep：把 grant 翻成 expired（ended_reason authorization_expired）。
+	// 模拟 jobs sweep 的完整翻转事务（oauthrefresh sweep 与 gateway expireGrant
+	// 同构）：grant 与其非终态来源一起翻成 expired。recomputeRuntime 按 latestTerminal
+	// 来源裁决 runtime 终态，来源不翻转时推导不到终态来源，会落到「无来源兜底
+	// revoked」而不是 expired。
 	past := f.now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
 	if _, err := f.db.Exec(fixtureBind(`UPDATE resource_authorization_grants SET status = 'expired',
 		ended_at = ?, ended_reason = 'authorization_expired', updated_at = ? WHERE id = ?`), past, past, grantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(fixtureBind(`UPDATE resource_authorization_sources SET status = 'expired',
+		ended_at = ?, ended_reason = 'authorization_expired', updated_at = ?
+		WHERE grant_id = ? AND status IN ('pending','active')`), past, past, grantID); err != nil {
 		t.Fatal(err)
 	}
 	reconciled, err := f.store.ReconcileExpiredGrants(context.Background(), 0, 0)

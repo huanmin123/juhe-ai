@@ -313,15 +313,12 @@ type AuthorizationSourceSummarySummary struct {
 // memberCount/accountIds, authorization fields only on authorized rows, and
 // accountStats carrying the hydrate keys (currentConcurrency/todayUsage).
 type ListItem struct {
-	ID                     string  `json:"id"`
-	SystemAccountID        *string `json:"systemAccountId,omitempty"`
-	SystemAccountName      *string `json:"systemAccountName,omitempty"`
-	OwnerSystemAccountID   string  `json:"ownerSystemAccountId"`
-	OwnerSystemAccountName *string `json:"ownerSystemAccountName,omitempty"`
-	Name                   string  `json:"name"`
-	// ProviderCode 是响应形状兼容字段（Node GroupListItem 契约键保留）：组无
-	// provider 维度（供应商解耦设计 §8），恒空串，不再从 groups 读取。
-	ProviderCode               string                             `json:"providerCode"`
+	ID                         string                             `json:"id"`
+	SystemAccountID            *string                            `json:"systemAccountId,omitempty"`
+	SystemAccountName          *string                            `json:"systemAccountName,omitempty"`
+	OwnerSystemAccountID       string                             `json:"ownerSystemAccountId"`
+	OwnerSystemAccountName     *string                            `json:"ownerSystemAccountName,omitempty"`
+	Name                       string                             `json:"name"`
 	Description                *string                            `json:"description,omitempty"`
 	Enabled                    bool                               `json:"enabled"`
 	IsDefault                  bool                               `json:"isDefault"`
@@ -344,15 +341,12 @@ type ListItem struct {
 // effective permissions; the accountStats numeric projection (juhe_stats +
 // runtime concurrency) is owned by the stats wiring.
 type Detail struct {
-	ID                     string  `json:"id"`
-	SystemAccountID        *string `json:"systemAccountId,omitempty"`
-	SystemAccountName      *string `json:"systemAccountName,omitempty"`
-	OwnerSystemAccountID   string  `json:"ownerSystemAccountId"`
-	OwnerSystemAccountName *string `json:"ownerSystemAccountName,omitempty"`
-	Name                   string  `json:"name"`
-	// ProviderCode 是响应形状兼容字段（Node GroupSummary 契约键保留）：组无
-	// provider 维度（供应商解耦设计 §8），恒空串，不再从 groups 读取。
-	ProviderCode           string                       `json:"providerCode"`
+	ID                     string                       `json:"id"`
+	SystemAccountID        *string                      `json:"systemAccountId,omitempty"`
+	SystemAccountName      *string                      `json:"systemAccountName,omitempty"`
+	OwnerSystemAccountID   string                       `json:"ownerSystemAccountId"`
+	OwnerSystemAccountName *string                      `json:"ownerSystemAccountName,omitempty"`
+	Name                   string                       `json:"name"`
 	Description            *string                      `json:"description,omitempty"`
 	Enabled                bool                         `json:"enabled"`
 	IsDefault              bool                         `json:"isDefault"`
@@ -1312,26 +1306,21 @@ func (s *Store) FindDetail(ctx context.Context, id string, access AccessScope) (
 }
 
 // MutationInput is the normalized create/patch payload; nil pointers mean
-// "field absent" (hasOwnInput semantics)。API 入参 ProviderCode 兼容策略
-// （供应商解耦设计 §8：组无 provider 维度）：字段保留以兼容既有调用方
-// （管理面路由、aipublic 自动建组）——接受但忽略，Create/Patch 不落库不校验，
-// 也不计入 Empty()。
+// "field absent" (hasOwnInput semantics)。组无 provider 维度（供应商解耦
+// 设计 §8）：供应商键不属于分组写契约，路由层直接按未知字段拒绝。
 type MutationInput struct {
-	Name *string
-	// ProviderCode 接受但忽略（见类型注释）；包内任何写路径不得消费。
-	ProviderCode *string
-	Description  *string
-	Enabled      *bool
-	GroupType    *string
-	GroupKind    *string
+	Name        *string
+	Description *string
+	Enabled     *bool
+	GroupType   *string
+	GroupKind   *string
 	// SchedulingPolicy 是解码后的对象；nil 需要配合 SchedulingPolicySet
 	// 区分“缺省不变”与“显式 null 清空”。
 	SchedulingPolicy    any
 	SchedulingPolicySet bool
 }
 
-// Empty reports whether no patchable field is present。
-// ProviderCode 是兼容入参，不计入可变更字段；GroupKind 仅创建时消费，
+// Empty reports whether no patchable field is present。GroupKind 仅创建时消费，
 // 普通 PATCH 不解析该键（routes 白名单拒绝），不参与 Empty。
 func (m MutationInput) Empty() bool {
 	return m.Name == nil && m.Description == nil &&

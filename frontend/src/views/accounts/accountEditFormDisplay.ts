@@ -107,6 +107,7 @@ export function accountTypeChoicesForProvider(
     ? profiles
     : [{
       id: provider.defaultProtocolProfileId,
+      presetCode: '',
       providerCode: provider.code,
       name: provider.name,
       enabled: provider.enabled,

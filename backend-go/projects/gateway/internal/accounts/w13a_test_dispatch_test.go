@@ -113,7 +113,7 @@ func TestW13ATestAccountAndDraftGates(t *testing.T) {
 	}
 	// 草稿测试：分组不存在 → 400 pipeline。
 	if code, payload := env.do(t, http.MethodPost, base+"/test-draft",
-		`{"account":{"groupId":"grp-w13a-none","providerCode":"gpt","type":"api_key","providerProtocolProfileId":"prof-gpt",
+		`{"account":{"groupId":"grp-w13a-none","providerCode":"gpt","type":"api_key",
 		"credentials":{"api_key":"sk-x","base_url":"https://x"}}}`); code != http.StatusBadRequest {
 		t.Fatalf("草稿分组无效应 400：%d %v", code, payload)
 	}

@@ -118,8 +118,11 @@ func TestGroupOptionsAndEditBasicLocksIn(t *testing.T) {
 		t.Fatalf("edit-basic: %d %v", code, payload)
 	}
 	edit := payload["data"].(map[string]any)
-	if edit["name"] != "Beta 选项组" || edit["providerCode"] != "" || edit["enabled"] != false || edit["groupType"] != "personal" {
+	if edit["name"] != "Beta 选项组" || edit["enabled"] != false || edit["groupType"] != "personal" {
 		t.Fatalf("edit projection mismatch: %v", edit)
+	}
+	if _, hasProviderCode := edit["providerCode"]; hasProviderCode {
+		t.Fatalf("edit-basic must not return providerCode: %v", edit)
 	}
 	if edit["description"] != "第二个" {
 		t.Fatalf("edit description mismatch: %v", edit)

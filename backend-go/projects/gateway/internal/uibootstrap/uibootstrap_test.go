@@ -1,6 +1,6 @@
 package uibootstrap
 
-// ui-bootstrap 契约测试：引用数据读取（providerDefaults / preferredDefault
+// ui-bootstrap 契约测试：引用数据读取（defaultGroup / preferredDefault
 // RouteStrategy）、admin 无目标 scope 的 400、my-* 的 self 钳制与
 // 系统账户不存在 404（Node ui-bootstrap.routes.ts +
 // user-reference-data.repository.ts）。
@@ -88,21 +88,14 @@ func TestBootstrapReferenceDataAdminScoped(t *testing.T) {
 	if data["systemAccountId"] != "sa-1" {
 		t.Fatalf("systemAccountId wrong: %#v", data)
 	}
-	// 组无 provider 维度（设计 §8）：owner 的唯一默认组按 GPT 口径投影为单条
-	// providerDefaults；默认路由按「启用绑定 + 启用策略」优先排序（rs-1 active
-	// 绑定在前）。
-	defaults := data["providerDefaults"].([]any)
-	if len(defaults) != 1 {
-		t.Fatalf("providerDefaults wrong: %#v", defaults)
+	// 组无 provider 维度（设计 §8）：owner 的唯一默认组按 vendor 无关单一
+	// defaultGroup 投影（T260 收敛）；默认路由按「启用绑定 + 启用策略」优先
+	// 排序（rs-1 active 绑定在前）。
+	defaultGroup := data["defaultGroup"].(map[string]any)
+	if defaultGroup["id"] != "g-1" {
+		t.Fatalf("default group wrong: %#v", defaultGroup)
 	}
-	only := defaults[0].(map[string]any)
-	if only["providerCode"] != "gpt" {
-		t.Fatalf("default providerCode wrong: %#v", only)
-	}
-	if only["defaultGroup"].(map[string]any)["id"] != "g-1" {
-		t.Fatalf("default group wrong: %#v", only)
-	}
-	strategy := only["defaultRouteStrategy"].(map[string]any)
+	strategy := data["defaultRouteStrategy"].(map[string]any)
 	if strategy["id"] != "rs-1" || strategy["status"] != "active" {
 		t.Fatalf("default route strategy wrong: %#v", strategy)
 	}

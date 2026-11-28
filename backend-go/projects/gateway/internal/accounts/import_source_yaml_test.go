@@ -254,7 +254,6 @@ func TestAccountImportCPAYAMLSource(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedOpenAICompatibleProvider(t, env)
 
 	yamlPlan := "openai-compatibility:\n" +
 		"  - name: cpa-yaml-provider\n" +

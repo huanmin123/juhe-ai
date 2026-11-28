@@ -23,7 +23,9 @@ func TestVideoWorkbenchGenerationSettingsValidation(t *testing.T) {
 		{"invalid resolution", func() VideoWorkbenchGenerationSettings { v := valid; v.Resolution = "bad"; return v }(), false},
 		{"missing minimum", func() VideoWorkbenchGenerationSettings { v := valid; v.DurationMin = 0; return v }(), false},
 		{"range outside capability", func() VideoWorkbenchGenerationSettings { v := valid; v.DurationMax = 16; return v }(), false},
-		{"total outside range", func() VideoWorkbenchGenerationSettings { v := valid; v.TargetTotalDuration = 601; return v }(), false},
+		// targetTotalDuration 已不是拆镜契约：兼容读取、绝不参与校验与规划
+		//（storyboardDurationPlanOf），非法值也不拒绝设置保存。
+		{"total duration ignored", func() VideoWorkbenchGenerationSettings { v := valid; v.TargetTotalDuration = 601; return v }(), true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -411,5 +413,114 @@ func TestVideoWorkbenchSaveVersionSyncsShotDraftPG(t *testing.T) {
 	}
 	if draft := afterReplay.Shots[0].Input; !videoWorkbenchInputReferencesAsset(draft, thirdAsset.ID) || videoWorkbenchInputReferencesAsset(draft, newAsset.ID) {
 		t.Fatalf("idempotent replay overwrote the newer draft: %+v", draft)
+	}
+}
+
+func TestVideoWorkbenchDeleteStartedVersionRollsBackDraftPG(t *testing.T) {
+	db := newVideoWorkbenchFlowPG(t)
+	ctx := context.Background()
+	store := NewPGVideoWorkbenchStore(db)
+	assets := NewPGVideoWorkbenchAssetStore(db)
+	set, err := store.CreateSet(ctx, "sys_user_1", "集", "简介", "剧本", "key_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldAsset, err := assets.UploadVideoWorkbenchAsset(ctx, "sys_user_1", set.ID, "旧角色", "初始拆镜使用的角色图", "old.png", "image/png", pngOnePixel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newAsset, err := assets.UploadVideoWorkbenchAsset(ctx, "sys_user_1", set.ID, "新角色", "已启动版本替换的角色图", "new.png", "image/png", pngOnePixel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := func(assetID string) VideoWorkbenchInput {
+		return VideoWorkbenchInput{
+			APIKeyID:    "key_1",
+			ModelID:     "model",
+			PromptParts: []VideoWorkbenchPromptPart{{Type: "text", Text: "画面"}, {Type: "asset", AssetID: assetID}},
+			Params:      VideoWorkbenchParams{Duration: 5, AspectRatio: "16:9", Resolution: "720p"},
+			Inputs:      VideoWorkbenchMedia{ReferenceAssetIDs: []string{assetID}},
+		}
+	}
+	shot, err := store.CreateShot(ctx, "sys_user_1", set.ID, input(oldAsset.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := shot.Generations[0]
+	v2, err := store.CreateVideoVersion(ctx, "sys_user_1", shot.ID, "req-v2", "hash-v2", input(newAsset.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 启动 v2：generate 链路富化快照（HTTP 层按模型能力补 returnLastFrame，
+	// createAttempt 落库前补 assetSnapshots），草稿 JSON 与版本快照不再全等。
+	startInput := input(newAsset.ID)
+	startInput.Params.ReturnLastFrame = true
+	started, created, err := store.createAttempt(ctx, "sys_user_1", set.ID, shot.ID, "send", "sendhash", startInput, decodedImage{}, v2.ID)
+	if err != nil || !created || started.ID != v2.ID {
+		t.Fatalf("start: %+v %v %v", started, created, err)
+	}
+	if len(started.Input.AssetSnapshots) == 0 {
+		t.Fatalf("started snapshot should carry asset snapshots: %+v", started.Input)
+	}
+	var draftEqualsSnapshot bool
+	if err := db.QueryRow(`SELECT s.draft_input=g.request_snapshot_json FROM juhe_business.playground_video_shots s JOIN juhe_business.playground_video_generations g ON g.system_account_id=s.system_account_id AND g.id=s.preferred_generation_id WHERE s.id=$1`, shot.ID).Scan(&draftEqualsSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	if draftEqualsSnapshot {
+		t.Fatal("precondition: the enriched snapshot must no longer equal the draft JSON")
+	}
+	if _, err := db.Exec(`UPDATE juhe_business.playground_video_generations SET status='completed' WHERE id=$1`, v2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteVideoVersion(ctx, "sys_user_1", v2.ID); err != nil {
+		t.Fatalf("delete started version: %v", err)
+	}
+	updated, err := store.GetSet(ctx, "sys_user_1", set.ID)
+	if err != nil || len(updated.Shots) != 1 || updated.Shots[0].PreferredGenerationID != v1.ID || updated.Shots[0].LatestGenerationID != v1.ID {
+		t.Fatalf("fallback: %+v %v", updated, err)
+	}
+	if draft := updated.Shots[0].Input; !videoWorkbenchInputReferencesAsset(draft, oldAsset.ID) || videoWorkbenchInputReferencesAsset(draft, newAsset.ID) {
+		t.Fatalf("draft must roll back to the fallback version input: %+v", draft)
+	}
+	var synced bool
+	if err := db.QueryRow(`SELECT s.draft_input=g.request_snapshot_json FROM juhe_business.playground_video_shots s JOIN juhe_business.playground_video_generations g ON g.system_account_id=s.system_account_id AND g.id=s.preferred_generation_id WHERE s.id=$1`, shot.ID).Scan(&synced); err != nil || !synced {
+		t.Fatalf("draft sync: %v %v", synced, err)
+	}
+	// 修复价值：只被已启动且被删版本使用的素材不再被不可见草稿占用。
+	if err := assets.DeleteVideoWorkbenchAsset(ctx, "sys_user_1", set.ID, newAsset.ID); err != nil {
+		t.Fatalf("asset referenced only by the deleted started version should be deletable after rollback: %v", err)
+	}
+
+	// 负向：用户手改草稿后删除已启动版本，草稿保持独立编辑态不回退。
+	fourthAsset, err := assets.UploadVideoWorkbenchAsset(ctx, "sys_user_1", set.ID, "第四角色", "下一个已启动版本的角色图", "fourth.png", "image/png", pngOnePixel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3, err := store.CreateVideoVersion(ctx, "sys_user_1", shot.ID, "req-v3", "hash-v3", input(fourthAsset.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v3Start := input(fourthAsset.ID)
+	v3Start.Params.ReturnLastFrame = true
+	if _, _, err = store.createAttempt(ctx, "sys_user_1", set.ID, shot.ID, "send3", "sendhash3", v3Start, decodedImage{}, v3.ID); err != nil {
+		t.Fatal(err)
+	}
+	mutated := input(oldAsset.ID)
+	mutated.PromptParts[0].Text = "手动编辑后的画面"
+	if _, err := store.UpdateShotDraft(ctx, "sys_user_1", shot.ID, mutated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE juhe_business.playground_video_generations SET status='completed' WHERE id=$1`, v3.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.DeleteVideoVersion(ctx, "sys_user_1", v3.ID); err != nil {
+		t.Fatalf("delete started version with edited draft: %v", err)
+	}
+	afterEdit, err := store.GetSet(ctx, "sys_user_1", set.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft := afterEdit.Shots[0].Input; len(draft.PromptParts) == 0 || draft.PromptParts[0].Text != "手动编辑后的画面" {
+		t.Fatalf("manually edited draft must not roll back: %+v", draft)
 	}
 }

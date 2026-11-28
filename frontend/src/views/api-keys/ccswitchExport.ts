@@ -1,4 +1,4 @@
-import type { ProviderDefinition, RouteStrategyGroupBindingSummary } from '@/types/domain'
+import type { RouteStrategyGroupBindingSummary } from '@/types/domain'
 
 export const ccswitchClientOptions = [
   { label: 'Codex', value: 'codex' },
@@ -14,8 +14,6 @@ export type CcSwitchClientApp = typeof ccswitchClientOptions[number]['value']
 export interface CcSwitchExportGroupOption {
   groupId: string
   groupName: string
-  providerCode: string
-  providerName: string
   defaultModel: string
 }
 
@@ -99,10 +97,8 @@ export function buildCcSwitchExportUrl(input: CcSwitchExportInput): string {
 }
 
 export function buildCcSwitchExportGroupOptions(
-  bindings: readonly RouteStrategyGroupBindingSummary[],
-  providers: readonly ProviderDefinition[]
+  bindings: readonly RouteStrategyGroupBindingSummary[]
 ): CcSwitchExportGroupOption[] {
-  const providerByCode = new Map(providers.map((provider) => [provider.code, provider]))
   const seenGroupIds = new Set<string>()
 
   return bindings.flatMap((binding) => {
@@ -110,13 +106,9 @@ export function buildCcSwitchExportGroupOptions(
       return []
     }
     seenGroupIds.add(binding.groupId)
-    const providerCode = binding.providerCode?.trim() || ''
-    const provider = providerCode ? providerByCode.get(providerCode) : undefined
     return [{
       groupId: binding.groupId,
       groupName: binding.groupName?.trim() || binding.groupId,
-      providerCode,
-      providerName: provider?.name?.trim() || '未知供应商',
       // 分组只作为模型参考，不再提供默认客户端推断依据（T34）。
       defaultModel: ''
     }]

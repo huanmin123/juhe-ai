@@ -39,3 +39,38 @@ func TestValidateWorkbenchSetPatch(t *testing.T) {
 		})
 	}
 }
+
+func TestDraftMatchesVersionInput(t *testing.T) {
+	makeInput := func(text, assetID string, duration int) VideoWorkbenchInput {
+		return VideoWorkbenchInput{
+			APIKeyID:    "key_1",
+			ModelID:     "model",
+			PromptParts: []VideoWorkbenchPromptPart{{Type: "text", Text: text}, {Type: "asset", AssetID: assetID}},
+			Params:      VideoWorkbenchParams{Duration: duration, AspectRatio: "16:9", Resolution: "720p"},
+			Inputs:      VideoWorkbenchMedia{ReferenceAssetIDs: []string{assetID}},
+		}
+	}
+	draft := makeInput("画面", "a1", 5)
+	// 版本启动后的富化快照：HTTP 层补 ReturnLastFrame，落库前补 AssetSnapshots。
+	enriched := makeInput("画面", "a1", 5)
+	enriched.Params.ReturnLastFrame = true
+	enriched.AssetSnapshots = []VideoWorkbenchAssetSnapshot{{ID: "a1", Role: "image"}}
+	if !draftMatchesVersionInput(draft, enriched) {
+		t.Fatal("enriched fields (returnLastFrame/assetSnapshots) must not break the equality")
+	}
+	if !draftMatchesVersionInput(enriched, draft) {
+		t.Fatal("equality must be symmetric")
+	}
+	if draftMatchesVersionInput(makeInput("另一段画面", "a1", 5), enriched) {
+		t.Fatal("prompt edits must break the equality")
+	}
+	if draftMatchesVersionInput(makeInput("画面", "a2", 5), enriched) {
+		t.Fatal("asset reference edits must break the equality")
+	}
+	if draftMatchesVersionInput(makeInput("画面", "a1", 8), enriched) {
+		t.Fatal("param edits must break the equality")
+	}
+	if draftMatchesVersionInput(VideoWorkbenchInput{}, enriched) {
+		t.Fatal("empty draft must not match a version input")
+	}
+}

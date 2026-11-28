@@ -319,18 +319,18 @@ Gemini native usage 语义不能按 OpenAI `prompt_tokens/completion_tokens` 或
 
 ## 分组、授权与 API Key 路由
 
-默认只创建一个供应商默认分组：默认 Gemini 分组。Gemini native 和 Gemini OpenAI Chat 的差异由账户接入类型和 `provider_protocol_profile_id` 表达，不拆成多个默认分组。
+默认只创建一个默认分组：默认 Gemini 分组（按供应商命名，不绑定供应商）。Gemini native 和 Gemini OpenAI Chat 的差异由账户接入类型和 `connection_preset_code`（`provider_protocol_profile_id` 由其派生）表达，不拆成多个默认分组。
 
 规则：
 
-- Gemini 账户只能加入 `providerCode=gemini` 的分组。
+- 分组不绑定供应商（`groups.provider_code` 已删除），Gemini 账户可加入任意普通分组。
 - Gemini OpenAI Chat 账户真实能力仍是 Chat Completions，由账户协议档案和 endpoint mode 过滤。
-- API Key 可以选择绑定 Gemini、OpenAI、Anthropic、GLM、DeepSeek 等多个供应商分组的路由策略。
-- Gemini native 请求通过路径协议和路径模型定位 Gemini 供应商，再在当前本地 API Key 所选路由策略已绑定的 Gemini 分组内按账户能力调度。
-- Gemini native `generateContent` / `streamGenerateContent` 请求默认按 Gemini native 直连调度；如果后续命中混合供应商账户，可由该账户配置进入目标 Chat 或 Anthropic Messages 上游。
+- API Key 可以选择绑定多个分组的路由策略（分组可按供应商命名，但本身不绑定供应商）。
+- Gemini native 请求通过路径协议和路径模型定位 Gemini 供应商，再在当前本地 API Key 所选路由策略已绑定的分组内按账户连接预设、endpoint mode、支持模型和模型映射调度。
+- Gemini native `generateContent` / `streamGenerateContent` 请求只按 Gemini native 账户直连调度；混合供应商账户已随 2026-11-05 退役，不再存在由其承接 Chat / Anthropic 上游的路径。
 - OpenAI Chat 请求不会因为模型名是 `gemini-*` 就自动进入 Gemini native 账户；如要用 Gemini 官方 OpenAI compatibility，必须命中 Gemini OpenAI Chat 账户。
 - （已随 2026-11-07 退役）Codex / Responses 请求不再承接 Gemini Chat 上游（原“普通 Gemini OpenAI Chat 账户声明 `responses -> chat_completions`”路径已删除）；API Key 只绑定能调度到账户所在分组的策略路由。
-- Anthropic Messages 请求不允许桥接到 Gemini OpenAI Chat；Gemini native 不允许桥接到 Responses，只允许生成类请求显式桥接到 Chat Completions 或 Anthropic Messages。
+- 跨协议映射已整体退役：Anthropic Messages 不桥接到 Gemini OpenAI Chat，Gemini native 不桥接到 Responses / Chat Completions / Anthropic Messages；仅保留 Gemini native 同族归一 `stream_generate_content → generate_content`。
 - 模型不匹配、端点不支持、本地认证失败、额度不足和分组无账号都不写 Gemini 账号状态。
 
 ## 账号测试
@@ -405,7 +405,7 @@ Gemini 账户测试必须复用真实网关链路。
 
 - 默认创建 Gemini API Key 账户后落到 `profile_gemini_native_v1beta`；显式选择 Gemini OpenAI Chat 时落到 `profile_gemini_openai_chat_v1beta`。
 - 新 Gemini native API Key / AI Studio OAuth 账户使用 native 档案 endpoint modes；Code Assist / Google One 强制只有 `generate_content_json/generate_content_sse`；新 Gemini OpenAI Chat 账户默认 `chat_json/chat_sse`。
-- Gemini 账户只能加入相同供应商的分组，协议档案由账户接入类型决定。
+- Gemini 账户可加入任意普通分组（分组不绑定供应商），协议档案由账户接入类型决定。
 - 本地 `x-goog-api-key`、`Authorization` 和 query `key` 都可作为本地 API Key 认证来源。
 - API Key 账户上游请求使用账户 `x-goog-api-key`；AI Studio OAuth 使用 Bearer token 和可选 `x-goog-user-project`；Code Assist / Google One 使用 Bearer token、Project wrapper 和 Cloud Code runtime，均不泄漏本地 Key 或 Refresh Token。
 - `pnpm --filter juhe-ai-backend test:gemini-oauth-protocol-contract` 覆盖三模式 capabilities、client、redirect、scope、PKCE、凭据和管理 / 个人路由。

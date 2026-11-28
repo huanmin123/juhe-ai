@@ -13,8 +13,9 @@ import (
 
 // api-key-record-cleanup.ts / account-record-cleanup.ts 的关联数据清理链移植：
 // dataset targets 表、双聚合 global 游标放行门（usage_shard 逐分片游标已废，
-// 与 dataretention 半区共用 sqliteAggregationFloorCursorAt）、分批删除与统计
-// 扣减结算（CleanupAPIKeyRelatedPostgres / CleanupAccountRelatedPostgres）。
+// 清理地板游标见 recordcleanuppostgres.go 的
+// postgresUsageRecordCleanupFloorCursor）、分批删除与统计扣减结算
+// （CleanupAPIKeyRelatedPostgres / CleanupAccountRelatedPostgres）。
 
 const recordCleanupBatchLimit = 100
 

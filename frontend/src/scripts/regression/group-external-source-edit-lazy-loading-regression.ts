@@ -42,8 +42,8 @@ assert.match(groupsViewSource, /useResponsivePagedList<GroupListItem/, '分组�
 assert.doesNotMatch(groupsViewSource, /updateGroupItems[\s\S]{0,250}\.\.\.updated/, '编辑响应不得把详情字段临时灌回轻量列表，避免授权限额刷新前后闪变')
 
 // 分组已无供应商维度（供应商与上游协议面重构设计 §8：groups.provider_code
-// 已删除，后端对 providerCode 键「接受但忽略」）：表单与列表不得再出现供应商
-// 选择器或按需加载的供应商候选。
+// 已删除，后端对 providerCode 键按未知字段 400 拒绝）：表单与列表不得再出现
+// 供应商选择器或按需加载的供应商候选。
 assert.doesNotMatch(groupModalSource, /providerOptions|providerOptionsLoading|provider-dropdown-visible-change/, '分组表单不得保留供应商选择器')
 assert.doesNotMatch(groupsViewSource, /loadGroupOptions|handleProviderOptionsDropdown|groupsProviderOptions/, '分组页面不得再加载供应商候选')
 assert.doesNotMatch(groupsViewSource, /providerCode/, '分组表单不得携带已退役的 providerCode 字段')

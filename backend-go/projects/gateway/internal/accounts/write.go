@@ -334,7 +334,7 @@ func normalizedHealthCheckModel(value string, supportedModels []string) (string,
 // deriveConnectionHealthCheckTrio 为连接测试账户派生健康检查三件套：
 //   - preset：连接集合唯一（resolveConnectionSet 已限制单连接）；
 //   - model：检查模型缺省派生（自定义模型与模型映射设计 §11.5）：registry
-//     connector × domain 默认 exact 具体名与最终集合的交集优先，否则首个
+//     vendor × domain 默认 exact 具体名与最终集合的交集优先，否则首个
 //     exact 项（检查模型锚点；连接测试本身不使用，仅满足资源账户检查模型
 //     非 NULL 的延迟约束触发器终态）；
 //   - mode：优先域默认检查形态；否则取连接已启用且注册表具备连通性规格的
@@ -1047,7 +1047,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 健康检查三件套（供应商与上游协议面重构设计 §8 + 自定义模型与模型映射
 	// 设计 §5.4/§11.5）：preset/mode 按测试方式显式提交或派生；检查模型按 §5.4
 	// 在最终支持项中解析——显式提交必须是最终集合中 match_mode=exact 的项（禁止
-	// 通配与悬空），未提交按 registry connector × domain 默认 exact 具体名 ∩
+	// 通配与悬空），未提交按 registry vendor × domain 默认 exact 具体名 ∩
 	// 最终集合、再退首个 exact 派生。连接测试账户（图像/音频/视频与只声明输入
 	// 型形态的 chat 账户）的检查模型/形态只是记录值，同样落 exact 锚点以满足
 	// 资源账户检查模型非 NULL 的延迟约束触发器终态。

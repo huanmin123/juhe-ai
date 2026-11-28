@@ -228,6 +228,11 @@
       :balance-query-can-run="form.balanceQueryEnabled"
       :balance-query-loading="balanceQueryTesting"
       :confirm-loading="modalConfirmLoading"
+      :connector-credential-fields="connectorCredentialFields"
+      :connector-credential-fields-error="connectorCredentialFieldsError"
+      :connector-credential-fields-loaded="connectorCredentialFieldsLoaded"
+      :connector-credential-fields-loading="connectorCredentialFieldsLoading"
+      :retry-connector-credential-fields="retryConnectorCredentialFields"
       :credential-title="selectedAccountTypeTitle"
       :editing="Boolean(editingId)"
       :cloning="Boolean(cloningSourceId)"
@@ -983,11 +988,13 @@ const batchDisableTargets = computed(() => selectedAccounts.value
   .filter(canToggleAccountStatus)
   .filter((account) => account.status !== 'disabled'))
 // 批量编辑对全部能力域开放：批量弹窗按域裁剪对话专属字段（检查模型/检查形态、
-// 响应检查、请求覆盖），媒体域保留通用调度与模型配置。
+// 响应检查、请求覆盖），媒体域保留通用调度与模型配置。连接器目录投影失败时
+// 批量弹窗同样不允许打开——域内可编辑字段与凭据规则都来自该投影（T258）。
 const batchEditDisabled = computed(() => (
   selectedAccounts.value.length < 2
   || selectedAccounts.value.length > 100
   || batchEditableAccounts.value.length !== selectedAccounts.value.length
+  || Boolean(connectorCatalogError.value)
 ))
 const batchEditDisabledReason = computed(() => {
   if (selectedAccounts.value.length < 2) return '至少选择 2 个账户'
@@ -995,6 +1002,7 @@ const batchEditDisabledReason = computed(() => {
   if (batchEditableAccounts.value.length !== selectedAccounts.value.length) {
     return '授权实例或无编辑权限账户不能批量编辑'
   }
+  if (connectorCatalogError.value) return '连接器目录未就绪，暂不能批量编辑'
   return ''
 })
 const allLoadedAccountsSelected = computed(() => {
@@ -1045,6 +1053,10 @@ const {
   authResult,
   availableProviders,
   cloningSourceId,
+  connectorCredentialFields,
+  connectorCredentialFieldsError,
+  connectorCredentialFieldsLoaded,
+  connectorCredentialFieldsLoading,
   createScopeParams,
   lastValidationFailure,
   editingAccountDetail,
@@ -1087,6 +1099,7 @@ const {
   providerModelOptionsTruncated,
   strategyModelsLoading,
   currentDraftTestPayload,
+  retryConnectorCredentialFields,
   saveAccount,
   selectAccountTypeChoice,
   selectedAccountTypeTitle,

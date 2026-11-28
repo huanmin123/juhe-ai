@@ -679,20 +679,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	if signal.Err() != nil {
 		_ = e.Affinity.ForgetAsync(ctx, in.args.SessionAffinityKey, c.account.ID)
 	}
-	var guidanceErr *gatewaypreauth.GatewayAgentGuidanceResponse
 	var localErr *gatewaypreauth.GatewayLocalProtocolResponse
 	var validationErr *gatewaypreauth.GatewayRequestValidationError
 	var adapterErr UpstreamAdapterContractError
-	if errorsAs(err, &guidanceErr) && guidanceErr.IsAccountScoped() {
-		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
-			Success: false, ErrorPhase: "request_validation", ErrorMessage: err.Error(),
-		})
-		*in.lastAttempt = accountScopedGuidanceAttempt(c.account, guidanceErr)
-		*in.agentGuidanceResponse = guidanceErr
-		in.failedAccountIDs[c.account.ID] = struct{}{}
-		return errorKindHandled, errorStop{kind: errorStopSkipAccount}, nil
-	}
-	if errorsAs(err, &guidanceErr) || errorsAs(err, &localErr) || errorsAs(err, &validationErr) || errorsAs(err, &adapterErr) {
+	if errorsAs(err, &localErr) || errorsAs(err, &validationErr) || errorsAs(err, &adapterErr) {
 		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
 			Success: false, ErrorPhase: "request_validation", ErrorMessage: err.Error(),
 		})

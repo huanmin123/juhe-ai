@@ -45,10 +45,7 @@ func renderLogicallyDeleteSelect(db *DB, count int, listFn func(int) string) str
 }
 
 func renderLogicallyDeleteTombstone(db *DB, count int, listFn func(int) string) string {
-	lockSuffix := ""
-	if db.Postgres {
-		lockSuffix = " FOR UPDATE"
-	}
+	lockSuffix := " FOR UPDATE"
 	return db.Bind(fmt.Sprintf(`
       SELECT id, config_revision, dispatch_revision
       FROM %s
@@ -71,7 +68,7 @@ var logicallyDeleteChunkSizes = []int{1, 2, 3, 7}
 // pgx 按最大序号计参数即报 "mismatched param and argument count"。
 // 传参顺序（UPDATE 3+n、两条 SELECT 1+n）与生产 append 顺序一致。
 func TestLogicallyDeleteAccountsUpdatePlaceholderNumbering(t *testing.T) {
-	db := &DB{Postgres: true}
+	db := &DB{}
 	for _, count := range logicallyDeleteChunkSizes {
 		rendered := renderLogicallyDeleteUpdate(db, count, placeholderList)
 		maxOrdinal, leftover := placeholderCounts(rendered)
@@ -93,7 +90,7 @@ func TestLogicallyDeleteAccountsUpdatePlaceholderNumbering(t *testing.T) {
 }
 
 func TestLogicallyDeleteAccountsSelectPlaceholderNumbering(t *testing.T) {
-	db := &DB{Postgres: true}
+	db := &DB{}
 	for _, count := range logicallyDeleteChunkSizes {
 		rendered := renderLogicallyDeleteSelect(db, count, placeholderList)
 		maxOrdinal, leftover := placeholderCounts(rendered)
@@ -116,7 +113,7 @@ func TestLogicallyDeleteAccountsSelectPlaceholderNumbering(t *testing.T) {
 }
 
 func TestLogicallyDeleteAccountsTombstonePlaceholderNumbering(t *testing.T) {
-	db := &DB{Postgres: true}
+	db := &DB{}
 	// lockSuffix（FOR UPDATE）无占位符，不参与编号。
 	for _, count := range logicallyDeleteChunkSizes {
 		rendered := renderLogicallyDeleteTombstone(db, count, placeholderList)

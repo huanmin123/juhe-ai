@@ -93,6 +93,8 @@ func TestW13AListFilterMatrixAndHydration(t *testing.T) {
 	}
 	if matched := listItems(t, payload); len(matched) != 1 || matched["acc-w13a-profile"] == nil {
 		t.Fatalf("协议档案筛选应只命中挂该档案连接的账户：%v", matched)
+	} else if matched["acc-w13a-profile"]["providerProtocolProfileId"] != "profile_gpt_openai_v1" {
+		t.Fatalf("列表行必须按健康检查连接 preset 派生档案身份：%v", matched["acc-w13a-profile"])
 	}
 	// 未注册档案不匹配任何行（不再静默返回空集以外的行为）。
 	code, payload = env.do(t, http.MethodGet, "/__aisys__/api/accounts?providerProtocolProfileId=profile_unregistered_v1", "")
@@ -125,6 +127,9 @@ func TestW13AListFilterMatrixAndHydration(t *testing.T) {
 	optionRow, _ := optionData[0].(map[string]any)
 	if optionRow["id"] != "acc-w13a-profile" {
 		t.Fatalf("options 协议档案筛命中错误：%v", optionRow)
+	}
+	if optionRow["providerProtocolProfileId"] != "profile_gpt_openai_v1" {
+		t.Fatalf("options 行必须按健康检查连接 preset 派生档案身份：%v", optionRow)
 	}
 }
 

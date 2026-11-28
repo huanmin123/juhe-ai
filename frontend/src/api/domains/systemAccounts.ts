@@ -3,17 +3,9 @@ import type { SystemAccountListParams, SystemAccountOptionsParams } from '../con
 import { http, unwrap } from '../http'
 import { systemAccountListParams, systemAccountOptionsParams } from '../params'
 
-export interface AuthorizationSuspensionStatus {
-  suspended: boolean
-  suspendedBy?: string
-  reason?: string
-  suspendedAt?: string
-}
-
 export const systemAccountsApi = {
-  authorizationSuspension: (id: string) => unwrap<AuthorizationSuspensionStatus>(http.get(`/system-accounts/${id}/authorization-suspension`)),
-  suspendAuthorization: (id: string, reason?: string) => unwrap<unknown>(http.post(`/system-accounts/${id}/authorization-suspension`, { reason: reason ?? '' })),
-  unsuspendAuthorization: (id: string) => unwrap<unknown>(http.delete(`/system-accounts/${id}/authorization-suspension`)),
+  // authorization-suspension 三端点已随 revision 31 额度域退役（授权发送与领取
+  // 设计 §6.2 退役清单），前端残留调用与类型一并清除（T234）。
   list: async () => (await unwrap<SystemAccountListResult>(http.get('/system-accounts', { params: systemAccountListParams({ page: 1, pageSize: 100 }) }))).items,
   listPage: (params?: SystemAccountListParams) => unwrap<SystemAccountListResult>(http.get('/system-accounts', { params: systemAccountListParams(params) })),
   options: async (params?: SystemAccountOptionsParams): Promise<SystemAccountPrincipalSummary[]> => {

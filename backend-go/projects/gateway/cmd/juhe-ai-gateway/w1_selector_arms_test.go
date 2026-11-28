@@ -120,7 +120,8 @@ func TestW1ResolveGroupAccessAuthorizedGroupClaimRowFailClosed(t *testing.T) {
 		)`,
 		`CREATE TABLE resource_authorization_grants (
 			id TEXT PRIMARY KEY, resource_type TEXT, resource_id TEXT,
-			resource_owner_system_account_id TEXT, grantee_system_account_id TEXT, scope TEXT,
+			resource_owner_system_account_id TEXT, grantee_type TEXT,
+			grantee_system_account_id TEXT, grantee_team_id TEXT, scope TEXT,
 			status TEXT, expires_at TEXT, created_by TEXT, created_at TEXT, updated_at TEXT
 		)`,
 		`CREATE TABLE resource_authorization_sources (

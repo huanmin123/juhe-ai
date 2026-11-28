@@ -210,11 +210,8 @@ func TestM11AdvancedDetailContract(t *testing.T) {
 func TestM11OAuthReauthorizationContext(t *testing.T) {
 	env, _ := newM11TestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	// The gemini provider row the interaction context filters on.
+	// 交互上下文按账户行 vendor/protocol 列过滤；旧 providers 壳表已退役。
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-gemini', 'gemini', 'Gemini', 1, ?, ?)
-		ON CONFLICT DO NOTHING`, now, now)
 	sealed, err := EncryptJSON(testSecret, Credentials{
 		"oauth_type": "ai_studio", "client_id": "cid-1", "client_secret": "sec-1",
 		"quota_project_id": "qp-1", "project_id": "pj-1", "tier_id": "tier-1",
@@ -413,7 +410,7 @@ func TestM11BalanceTestDraftContract(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	accountBody := `{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"草稿",` +
+	accountBody := `{"account":{"providerCode":"gpt","name":"草稿",` +
 		`"type":"api_key","groupId":"grp-default-` + adminID + `","credentials":{"api_key":"sk-draft","base_url":"https://api.openai.com/v1"},` +
 		`"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"},` +
 		`"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"sub2api"}}`
@@ -455,7 +452,7 @@ func TestM11ModelCatalogRefreshContract(t *testing.T) {
 	env, store := newM11TestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	body := `{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"目录",` +
+	body := `{"account":{"providerCode":"gpt","name":"目录",` +
 		`"type":"api_key","groupId":"grp-default-` + adminID + `","credentials":{"api_key":"sk-catalog","base_url":"https://api.openai.com/v1"},` +
 		`"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}}`
 
@@ -522,8 +519,10 @@ func TestM11ForceActivateContract(t *testing.T) {
 		AND cooldown_retest_failure_count = 0 AND stream_failure_count = 0`) != 1 {
 		t.Fatal("force-activate row contract violated")
 	}
+	// 主投影恰一行；J3b 孪生行由批量族全表计数钉住（outbox 投影隔离 8fd452145）。
 	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = 'acc-pending'
-		AND event_type = 'dispatch_revision_changed'`) != 1 {
+		AND event_type = 'dispatch_revision_changed'
+		AND projection_key = 'account_circuit_runtime_v1'`) != 1 {
 		t.Fatal("force-activate dispatch revision advance missing")
 	}
 	seen := false

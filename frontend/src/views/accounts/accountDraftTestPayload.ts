@@ -1,6 +1,6 @@
 import type { AccountDraftTestAccountPayload } from '@/api/client'
 import { groupLabelForId } from '@/shared/groupLabelCache'
-import { connectionPresetCodeForProfile, isGptVendorCode, isOpenAIProtocolProfile } from '@/shared/providerProtocol'
+import { isGptVendorCode, isOpenAIProtocolProfile } from '@/shared/providerProtocol'
 import type {
   AccountEditBasicDetail,
   AccountListItem,
@@ -58,7 +58,7 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
   const connectionTest = accountUsesConnectionTest(input.form.capabilityDomain, input.form.supportedEndpointModes)
   if (!connectionTest && !payload.healthCheckModel) throw new Error('请先同步上游模型或选择检查模型后再测试')
   const credentials = accountDraftTestCredentials(payload.credentials, input.accountDetail)
-  const connectionPresetCode = connectionPresetCodeForProfile(input.form.providerProtocolProfileId)
+  const connectionPresetCode = input.form.connectionPresetCode.trim() || undefined
   return {
     providerCode: payload.providerCode,
     // capabilityDomain 是草稿能力域通道（五域退役修订，设计 §3/§5）：后端
@@ -66,9 +66,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     // 方式——缺失会被按 chat 缺省误播默认集，五域草稿恒 400；chat 域透传
     // 等值，行为不变。saved 草稿后端以账户行域覆写为权威。
     capabilityDomain: input.form.capabilityDomain,
-    // providerProtocolProfileId 已停发（B4 两表退役批）：后端草稿链按
-    // vendor 语义推导协议上下文，入参为接受但忽略；协议档案维度在前端
-    // 仅经 buildAccountDraftTestSummary 的本地投影保留。
+    // providerProtocolProfileId 已停发且后端草稿链已拒绝该键（B4 两表退役批）：
+    // 协议上下文按 vendor 语义推导；协议档案维度在前端仅经
+    // buildAccountDraftTestSummary 的本地投影保留。
     // connectionPresetCode 是连接测试规格查找的唯一入参，必须随草稿透传：
     // 后端无法从 vendor 唯一反推 volcengine OpenSpeech / Ark 等共用 vendor
     // 的档案，缺失会让草稿连接测试直接报“没有可用请求形态”。

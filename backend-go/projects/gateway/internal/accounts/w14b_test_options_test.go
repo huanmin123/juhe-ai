@@ -74,7 +74,6 @@ CREATE TABLE IF NOT EXISTS account_test_tasks (
 
 func w14bSeedTestAccount(t *testing.T, env *testEnv, id, name string) string {
 	t.Helper()
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, id, adminID, name, "active")
 	sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-" + id, "base_url": "https://api.openai.com/v1"})

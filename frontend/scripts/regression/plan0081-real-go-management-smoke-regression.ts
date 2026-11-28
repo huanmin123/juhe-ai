@@ -114,7 +114,6 @@ interface MockGroup {
   id: string
   ownerSystemAccountId: string
   name: string
-  providerCode: string
   description?: string
   enabled: boolean
   isDefault: boolean
@@ -129,7 +128,6 @@ const systemAccountId = 'sys_plan0081_target'
 const selectedGroupId = 'grp_plan0081_owner_secondary'
 const temporaryGroupId = 'grp_plan0081_temporary'
 const missingGroupId = 'grp_plan0081_missing_sensitive'
-const missingProviderCode = 'missing-provider-sensitive'
 const sensitiveClientIPHash = 'a'.repeat(64)
 const explicitClientIPHash = 'd'.repeat(64)
 const selectedRouteStrategyId = 'route_plan0081_normal_sensitive'
@@ -1005,15 +1003,6 @@ async function assertLogBoundaryRedaction(baseUrl: string): Promise<void> {
   assert.match(groupFailureMessage, /Configured group was not returned by groups list/)
   messages.push(groupFailureMessage)
 
-  resetMock('normal')
-  const providerFailureMessage = await captureFailureMessage(
-    runRealGoManagementSmokeFromEnvironment(mutationEnvironment(baseUrl, {
-      [realGoManagementSmokeEnv.providerCode]: missingProviderCode
-    }), () => undefined)
-  )
-  assert.match(providerFailureMessage, /Mutation provider was not returned by providers\/definitions/)
-  messages.push(providerFailureMessage)
-
   resetMock('ip_stats_failure')
   const clientIPFailureMessage = await captureFailureMessage(
     runRealGoManagementSmokeFromEnvironment(smokeEnvironment(baseUrl), () => undefined)
@@ -1039,7 +1028,6 @@ async function assertLogBoundaryRedaction(baseUrl: string): Promise<void> {
 
   assertNoEnvironmentIdentifierLeak(messages, baseUrl, [
     missingGroupId,
-    missingProviderCode,
     'smoke-user',
     'smoke-password',
     credentialedBaseUrl
@@ -1382,7 +1370,6 @@ async function assertSuccessfulMutationSmoke(baseUrl: string): Promise<void> {
   const env = mutationEnvironment(baseUrl)
   const loadedConfig = loadRealGoManagementSmokeConfig(env)
   assert.equal(loadedConfig.allowGroupMutations, true)
-  assert.equal(loadedConfig.providerCode, 'openai')
   assert.equal(loadedConfig.timeoutMs, 2_500)
 
   const summary = await runRealGoManagementSmokeFromEnvironment(env, (message) => output.push(message))
@@ -1413,7 +1400,6 @@ async function assertSuccessfulMutationSmoke(baseUrl: string): Promise<void> {
   assert.deepEqual(
     omitDynamicName(createRequest.body),
     {
-      providerCode: 'openai',
       enabled: true,
       groupType: 'personal'
     }
@@ -1583,15 +1569,6 @@ async function assertInvalidConfiguration(baseUrl: string): Promise<void> {
     /Smoke client IP hash must be a 64-character hexadecimal hash/
   )
 
-  resetMock('normal')
-  const unsupportedProviderEnv = mutationEnvironment(baseUrl, {
-    [realGoManagementSmokeEnv.providerCode]: missingProviderCode
-  })
-  await assert.rejects(
-    runRealGoManagementSmokeFromEnvironment(unsupportedProviderEnv, () => undefined),
-    /Mutation provider was not returned by providers\/definitions/
-  )
-  assert.equal(requestRecords.some((record) => record.method === 'POST'), false)
   assertRequestHeaders()
 }
 
@@ -1622,7 +1599,6 @@ function smokeEnvironment(baseUrl: string, overrides: SmokeEnvironment = {}): Sm
 function mutationEnvironment(baseUrl: string, overrides: SmokeEnvironment = {}): SmokeEnvironment {
   return smokeEnvironment(baseUrl, {
     [realGoManagementSmokeEnv.allowGroupMutations]: '1',
-    [realGoManagementSmokeEnv.providerCode]: 'openai',
     [realGoManagementSmokeEnv.timeoutMs]: '2500',
     ...overrides
   })
@@ -2271,8 +2247,6 @@ function groupFixture(
     id,
     ownerSystemAccountId: accessType === 'owner' ? systemAccountId : 'sys_plan0081_owner',
     name,
-    // 分组已与供应商解耦（供应商解耦设计 §8）：providerCode 恒空串兼容出参。
-    providerCode: '',
     enabled: true,
     isDefault,
     groupType: 'personal',

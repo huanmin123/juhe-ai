@@ -50,7 +50,7 @@ func TestListPageHydratesAccountStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("stats-group"), ProviderCode: ptrString("openai"),
+		Name: ptrString("stats-group"),
 	}, AccessScope{ViewerID: "owner-1"})
 	if err != nil {
 		t.Fatal(err)

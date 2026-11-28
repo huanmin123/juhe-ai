@@ -153,7 +153,6 @@ function group(id: string, updatedAt: string): GroupListItem {
       currentConcurrency: 0
     },
     canEdit: true,
-    canDelete: true,
-    canReturn: false
+    canDelete: true
   }
 }

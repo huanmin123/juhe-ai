@@ -231,10 +231,6 @@ export interface AccountTestPayload {
 
 export interface AccountDraftTestAccountPayload {
   providerCode: string
-  // providerProtocolProfileId 已随 B4 两表退役批停发：后端草稿链
-  // （prepareAccountDraftTestSnapshot）改由 vendor 语义推导协议上下文，
-  // 该键仅为滚动期旧部署的接受但忽略入参保留可选形状。
-  providerProtocolProfileId?: string
   /** 草稿能力域（五域退役修订，AI账户上游接口能力设计 §3/§5）：后端草稿链按入参域走退役臂并判定测试方式；chat 域行为不变。 */
   capabilityDomain?: AccountCapabilityDomain
   /** 连接测试规格查找所用连接 preset；连接测试草稿必填，模型测试草稿可省略。 */

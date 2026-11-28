@@ -154,8 +154,8 @@
 
 ### P2：登记并另行修复的滞留缺口
 
-1. 非 CLOSED 活动行在 `dispatch_revision` 滞后时被 `orphanclose.go:249-253` 永久 `staleSkipped`，且 Cleanup 只处理 CLOSED/孤儿账户行，该行无任何清理出口（生产现存 1 行：`acc_86fc2656a0a2adbc`）。需设计第三类臂（活动行 + DR 失配 + 无运行态/无租约 → 结清或推进 DR）或明确人工处置流程。
-2. J3b 契约测试默认跳过（依赖 `JUHE_AI_TEST_EXTERNAL=1` 的真实 PG），本次缺陷因此未被日常回归捕获。需在交付验证中强制运行受影响模块的真实 PG 测试，或把 ack 键校验抽成无 PG 的纯函数单测。
+1. 非 CLOSED 活动行在 `dispatch_revision` 滞后时被 `orphanclose.go:249-253` 永久 `staleSkipped`，且 Cleanup 只处理 CLOSED/孤儿账户行，该行无任何清理出口（生产现存 1 行：`acc_86fc2656a0a2adbc`）。**已修复（2026-11-28，#T183）**：孤儿结清扫描补第三类滞后结清臂——结清 CAS 返回 `stale_dispatch_revision` 且行 DR 落后账户当前世代严格超过 `DefaultOrphanStaleDispatchLagThreshold=2` 时，把行 rebase 到账户当前 dispatch_revision 按 `CLOSED` 结清（dedupe 幂等键 `orphan-close-stale:` 前缀，结清前与冲突重试均复查运行态复开），随后由既有 Cleanup 删除到期墓碑；阈值内（lag≤2）或账户行缺失仍按 `staleSkipped` 终态丢弃。结果计数 `staleSettled` 接入任务日志。契约入《AI账户短窗口热质量与精准切号设计》§7.5；单测 `orphanclose_t183_stale_settle_test.go`，真实 PG 组合 `circuitstore/controlplane_t183_orphan_stale_settle_pg_test.go`（external）。
+2. J3b 契约测试默认跳过（依赖 `JUHE_AI_TEST_EXTERNAL=1` 的真实 PG），本次缺陷因此未被日常回归捕获。需在交付验证中强制运行受影响模块的真实 PG 测试，或把 ack 键校验抽成无 PG 的纯函数单测。（另见 §验证记录"未覆盖"条目：rebase×真实 PG 组合与 Restore 前崩溃自愈用例同批随 #T183 补齐。）
 3. 现有生产数据：修复发布后无需手工改 PG；若希望在发布前解除当前账户（不推荐、需授权），只能重启 gateway 清进程态，且重启后首次失败可能再次进入同一窗口（墓碑仍在），因此不建议单独重启。
 
 ## 发布与回滚
@@ -182,7 +182,7 @@
 验证备注：
 - 真实 PG 测试通过 `pgtestkit` 连接 `192.168.1.203` dev 实例的隔离测试库（`JUHE_AI_TEST_EXTERNAL=1` 授权门控），不触碰生产。
 - 同批修正了三处测试基建漂移（均在 gateway 测试内）：`wk_projector_test.go` 的 outbox DDL 缺少生产 `UNIQUE(projection_key, dedupe_key)`；`store_test.go` 两处 `?` 占位符在 PG 下恒语法错误；`w9e_store_test.go` 插入行用了错误投影键与不完整 incident 事件形态。它们此前被“测试默认跳过 / ack 恒失败”掩盖，属于本次验证暴露的测试债务。
-- 未覆盖（已登记 T182 P2）：rebase 与真实 PG CAS 的组合链路、applied 后 Restore 前崩溃的显式用例、普通 CI 无 `JUHE_AI_TEST_EXTERNAL` 时契约测试默认跳过。
+- 未覆盖（已登记 T182 P2）：rebase 与真实 PG CAS 的组合链路、applied 后 Restore 前崩溃的显式用例、普通 CI 无 `JUHE_AI_TEST_EXTERNAL` 时契约测试默认跳过。**补齐（2026-11-28，#T183）**：组合链路与崩溃自愈用例落 `cmd/juhe-ai-gateway/chain_circuit_controlplane_t183_rebase_pg_test.go`（真实 PG CAS × rebase × Restore 前崩溃注入 → 下一轮自愈，external 门控）；ack 键词表抽 `projectionKeyAckable` 纯函数并落无 PG 单测（`store_ack_projection_keys_test.go`）。
 
 ## 复发记录
 

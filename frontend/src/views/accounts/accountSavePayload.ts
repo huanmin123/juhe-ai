@@ -40,10 +40,7 @@ import {
   normalizeSupportedModelInputs,
   validateSupportedModelInputs
 } from './accountSupportedModels'
-import {
-  connectionPresetCodeForProfile,
-  isVolcengineProviderCode
-} from '@/shared/providerProtocol'
+import { isVolcengineProviderCode } from '@/shared/providerProtocol'
 import { buildAccountBalancePayload, validateAccountBalanceForm } from './accountBalanceQuery'
 import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpointMode'
 import { normalizeGrokSsoTokens } from './grokSsoTokens'
@@ -113,12 +110,11 @@ export type AccountSavePayload = {
 }
 
 // 过渡 DTO 收口（#B4 ⑫ + OAuth managed 创建收口）：providerProtocolProfileId
-// 是 legacy profile 面入参残留，普通创建链后端接受但忽略（协议身份由
-// connections 载荷推导，§1.1/§9.3），创建/更新载荷停止发送；OAuth managed
-// 创建载荷同样停发——oauthmgmt 创建链缺省时按 registry 由 provider 派生唯一
-// 合法档案身份（显式提交值仍保留等值校验）。草稿测试载荷
-// （accountDraftTestPayload）与模型目录同步载荷仍需显式携带（后端草稿链按
-// 入参推导协议上下文，draftProtocolContext 契约），不在停发范围。
+// 是 legacy profile 面入参残留，普通创建链与草稿测试链均已停发（创建链协议
+// 身份由 connections 载荷推导，§1.1/§9.3；草稿链由 vendor 语义推导）；OAuth
+// managed 创建载荷同样停发——oauthmgmt 创建链缺省时按 registry 由 provider
+// 派生唯一合法档案身份（显式提交值仍保留等值校验）。仅模型目录同步载荷
+// （AccountModelCatalogDiscoveryAccountPayload）和导入协议仍显式携带。
 export type AccountUpdatePayload = Omit<AccountSavePayload, 'providerCode' | 'type' | 'status'> & {
   status?: AccountSavePayload['status']
 }
@@ -371,9 +367,9 @@ export function buildAccountSavePayload(input: {
   responseInspectionRules: AccountResponseInspectionRuleForm[]
 }): AccountSavePayload {
   const balancePayload = buildAccountBalancePayload(input.form)
-  // 创建链按 §8 要求显式提交 connections 与健康检查连接 preset；协议档案与
-  // 连接预设一一对应（见 shared/providerProtocol 映射），健康检查沿用同一连接。
-  const connectionPresetCode = connectionPresetCodeForProfile(input.form.providerProtocolProfileId)
+  // 创建链按 §8 要求显式提交 connections 与健康检查连接 preset；连接 preset
+  // 由 connector 投影随表单带入（registry 单一真源），前端不再按 profile id 反查。
+  const connectionPresetCode = input.form.connectionPresetCode.trim() || undefined
   const connections: AccountConnectionPayload[] | undefined = connectionPresetCode && input.form.baseUrl.trim()
     ? [{
         connectionPresetCode,

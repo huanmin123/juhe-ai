@@ -105,8 +105,8 @@ func TestW14dDeleteModelBindingGuardAndSuccess(t *testing.T) {
 	// ——绑定账户存在时删除照常成功，引用行保留（生产 schema 中
 	// catalog_model_id 随删除 SET NULL；旧「模型已绑定 AI 账户」409 已删）。
 	env.exec(t, `INSERT INTO accounts (id, name, system_account_id) VALUES ('w14d-acc-del', 'acc', NULL)`)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT 'w14d-acc-del', id FROM models WHERE id = 'custom_model_w14d-d1'`)
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id)
+		SELECT 'w14d-acc-del', 'asm_w14d_del', upstream_model, 'exact', id FROM models WHERE id = 'custom_model_w14d-d1'`)
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/custom_model_w14d-d1", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
 		t.Fatalf("bound delete must succeed now: %d %v", code, deleted)

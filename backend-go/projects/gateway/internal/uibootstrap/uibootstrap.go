@@ -1,7 +1,7 @@
 // Package uibootstrap ports the ui-bootstrap route family (Node
 // backend/src/modules/ui-bootstrap/ui-bootstrap.routes.ts +
 // storage/user-reference-data.repository.ts): the per-user reference data
-// options (provider defaults, default groups and route strategies) mounted on
+// options (owner-level default group and route strategies) mounted on
 // both the admin /ui-bootstrap prefix and the forceSelfAccessScope
 // /my-ui-bootstrap prefix.
 package uibootstrap
@@ -16,9 +16,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
-
-// gptVendorCode mirrors GPT_VENDOR_CODE.
-const gptVendorCode = "gpt"
 
 // Deps bundles the ui-bootstrap collaborators.
 type Deps struct {
@@ -109,17 +106,13 @@ func selfScope(r *http.Request) accessScope {
 	return accessScope{ViewerID: auth.SystemAccountID}
 }
 
-// userReferenceData mirrors UserReferenceData.
+// userReferenceData mirrors UserReferenceData（T260 收敛：分组归属是 owner 级
+// 单一资源，响应为 vendor 无关的 defaultGroup，无 providerCode 维度）。
 type userReferenceData struct {
 	SystemAccountID               string                   `json:"systemAccountId"`
-	ProviderDefaults              []userProviderDefault    `json:"providerDefaults"`
+	DefaultGroup                  *groupRef                `json:"defaultGroup,omitempty"`
+	DefaultRouteStrategy          *defaultRouteStrategyRef `json:"defaultRouteStrategy,omitempty"`
 	PreferredDefaultRouteStrategy *defaultRouteStrategyRef `json:"preferredDefaultRouteStrategy,omitempty"`
-}
-
-type userProviderDefault struct {
-	ProviderCode         string                   `json:"providerCode"`
-	DefaultGroup         groupRef                 `json:"defaultGroup"`
-	DefaultRouteStrategy *defaultRouteStrategyRef `json:"defaultRouteStrategy,omitempty"`
 }
 
 type groupRef struct {
@@ -162,8 +155,8 @@ func (d *Deps) findUserReferenceData(ctx context.Context, systemAccountID string
 		return nil, nil
 	}
 	// 供应商解耦后组无 provider 维度（设计 §8）：每 owner 至多一个启用默认组，
-	// 查询不再读 provider 列；响应仍按既有契约形状把该默认组挂在 providerCode
-	// 键下（构建期默认资源只保留 GPT 口径默认分组，见 2026-10-07 收口）。
+	// 查询不读 provider 列；响应按 vendor 无关的单一 defaultGroup 投影
+	// （T260 收敛：原 providerCode 维度已退役）。
 	query := `
 		SELECT
 			system_accounts.id AS system_account_id,
@@ -208,8 +201,7 @@ func (d *Deps) findUserReferenceData(ctx context.Context, systemAccountID string
 		return nil, err
 	}
 	defer rows.Close()
-	reference := &userReferenceData{SystemAccountID: owner, ProviderDefaults: []userProviderDefault{}}
-	providerDefaultsByCode := map[string]int{}
+	reference := &userReferenceData{SystemAccountID: owner}
 	sawRow := false
 	for rows.Next() {
 		sawRow = true
@@ -228,29 +220,19 @@ func (d *Deps) findUserReferenceData(ctx context.Context, systemAccountID string
 			&strategyID, &strategyName, &strategyMode, &strategyStatus, &bindingStatus); err != nil {
 			return nil, err
 		}
-		// 组无 provider 维度：owner 的唯一默认组按 GPT 口径投影（组不存在时
-		// LEFT JOIN 给出 NULL 行，跳过）。
-		code := gptVendorCode
+		// owner 的唯一默认组直接投影（组不存在时 LEFT JOIN 给出 NULL 行，跳过）。
 		id := strings.TrimSpace(groupID.String)
 		name := strings.TrimSpace(groupName.String)
-		if code == "" || id == "" || name == "" {
+		if id == "" || name == "" {
 			continue
 		}
-		index, ok := providerDefaultsByCode[code]
-		if !ok {
-			reference.ProviderDefaults = append(reference.ProviderDefaults, userProviderDefault{
-				ProviderCode: code,
-				DefaultGroup: groupRef{ID: id, Name: name},
-			})
-			index = len(reference.ProviderDefaults) - 1
-			providerDefaultsByCode[code] = index
+		if reference.DefaultGroup == nil {
+			reference.DefaultGroup = &groupRef{ID: id, Name: name}
 		}
-		providerDefault := &reference.ProviderDefaults[index]
-		if strategy := routeStrategyRef(strategyID, strategyName, strategyMode, strategyStatus); strategy != nil && providerDefault.DefaultRouteStrategy == nil {
-			providerDefault.DefaultRouteStrategy = strategy
+		if strategy := routeStrategyRef(strategyID, strategyName, strategyMode, strategyStatus); strategy != nil && reference.DefaultRouteStrategy == nil {
+			reference.DefaultRouteStrategy = strategy
 		}
 		if reference.PreferredDefaultRouteStrategy == nil &&
-			code == gptVendorCode &&
 			groupEnabled.Valid && groupEnabled.Bool &&
 			bindingStatus.String == "active" {
 			if strategy := routeStrategyRef(strategyID, strategyName, strategyMode, strategyStatus); strategy != nil && strategy.Status == "active" {

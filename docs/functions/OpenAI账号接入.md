@@ -8,16 +8,15 @@
 
 > 目录同步边界：上游模型目录只由用户点击“同步上游模型”手动刷新触发，受控内部标记只适用于该草稿目录操作。账户弹框打开、字段变更、取消以及测试或确认均不会自动同步；后两者遇到缺少支持模型或检查模型时只提示并中止。人工 / 草稿测试、激活、健康、恢复和调度直接验证账户配置的真实生成或图片 endpoint；上游 `/models` 不开放或返回 `404` 不得阻断已配置完整模型的这些流程，客户端 `GET /models` / `GET /v1/models` 继续返回本地目录。
 
-当前版本启用两个使用 OpenAI v1 协议的供应商，并通过 OpenAI-compatible 入口对外提供兼容网关：
+当前本文覆盖的供应商只有 `gpt` 一家，网关统一通过 OpenAI-compatible 入口对外提供兼容服务：
 
-- `openai`：通用 OpenAI-compatible 供应商，只支持 API Key 透传；模型目录聚合自身和显式纳入聚合的 OpenAI-compatible 子供应商模型，不自动包含 DeepSeek 等独立供应商。
-- `gpt`：GPT 子供应商，父供应商为 `openai`，支持 GPT API Key 和 GPT OAuth，并叠加 Codex Responses 等 GPT 专属能力；模型目录只看 GPT 自身模型。资料不完整的 `codex-auto-review` 已从内置目录和新账户默认支持模型移除。
+- `gpt`：GPT 供应商，支持 GPT API Key 和 GPT OAuth，并叠加 Codex Responses 等 GPT 专属能力；模型目录只看 GPT 自身模型。资料不完整的 `codex-auto-review` 已从内置目录和新账户默认支持模型移除。
 
-Anthropic、Gemini、智谱 GLM、DeepSeek 的接入细节分别写在 [Anthropic 账号接入](Anthropic账号接入.md)、[Gemini 账号接入](Gemini账号接入.md)、[智谱 GLM 账号接入](智谱GLM账号接入.md) 和 [DeepSeek 账号接入](DeepSeek账号接入.md)。本文只维护 OpenAI 与 GPT 语义，避免把其他厂商兼容差异和 OpenAI / GPT 账户接入混在一起。
+Anthropic、Gemini、智谱 GLM、DeepSeek 的接入细节分别写在 [Anthropic 账号接入](Anthropic账号接入.md)、[Gemini 账号接入](Gemini账号接入.md)、[智谱 GLM 账号接入](智谱GLM账号接入.md) 和 [DeepSeek 账号接入](DeepSeek账号接入.md)。本文只维护 GPT 供应商语义，避免把其他厂商兼容差异和 GPT 账户接入混在一起。
 
-这里的 `openai` 有两种层级语义：`protocolCode=openai` 表示客户端入口和上游适配遵循 OpenAI-compatible / v1 形态；`providerCode=openai` 表示通用 OpenAI-compatible 供应商。两者同名但字段不同，不能混淆。AI 账户、分组、模型目录和价格目录归属在供应商层；后续如果增加 Qwen 等 OpenAI-compatible 厂商，应新增各自供应商编码并声明 `protocolCode=openai`、`protocolVersion=v1`。Gemini OpenAI Chat、智谱 GLM 和 DeepSeek 虽然都提供 OpenAI-compatible surface，但已按独立专题接入。
+这里的 `openai` 只保留协议层语义：`protocolCode=openai` 表示客户端入口和上游适配遵循 OpenAI-compatible / v1 形态。供应商层固定为九家真实厂商，`providerCode=openai` 通用兼容供应商已于 2026-11-05 退役，提交该值返回「不支持的供应商」；GPT 由 `gpt` 供应商承载。AI 账户、分组、模型目录和价格目录归属在供应商层；Qwen、Gemini OpenAI Chat、智谱 GLM 和 DeepSeek 都声明 `protocolCode=openai`、`protocolVersion=v1`，但各自使用独立供应商编码与专题接入。
 
-本文覆盖的可创建和可调度供应商协议档案只有 `profile_openai_openai_v1` 和 `profile_gpt_openai_v1`。xAI、Anthropic、Gemini、GLM、DeepSeek 档案以各自专题为准。AI 账户、账号测试任务、导入协议和公开账号推送接口按账户类型带上或由供应商解析出档案；后端会把账户档案冗余为 `providerProtocolProfileId`、`protocolCode` 和 `protocolVersion` 返回给前端和外部接口。分组只绑定 `providerCode`，不定义协议档案、协议版本或跨协议转换语义。
+本文覆盖 `gpt` 供应商的可创建与可调度档案：`profile_gpt_openai_v1`（API Key 与 OAuth）。`profile_openai_openai_v1` 已随 `openai` 兼容供应商退役，不再是可创建档案。xAI、Anthropic、Gemini、GLM、DeepSeek 档案以各自专题为准。AI 账户、账号测试任务、导入协议和公开账号推送接口按账户类型带上或由供应商解析出档案；后端会把账户档案派生为 `providerProtocolProfileId`（registry 档案身份）、`protocolCode` 和 `protocolVersion` 返回给前端和外部接口。分组只承载账户，不绑定供应商，也不定义协议档案、协议版本或跨协议转换语义。
 
 对外中转入口统一使用 OpenAI 兼容协议：客户端 Base URL 可填服务根地址或 `/v1`，例如开发环境 `http://127.0.0.1:3000` 或 `http://127.0.0.1:3000/v1`；API Key 填 `API Key 管理` 或 `我的 API Key` 页面生成的本地网关密钥。后续即使增加其他主流厂商，也先适配为 OpenAI 兼容请求格式。
 
@@ -25,7 +24,6 @@ Anthropic、Gemini、智谱 GLM、DeepSeek 的接入细节分别写在 [Anthropi
 
 | 账户类型 | 上游链路 | 当前路径策略 | 主要限制 |
 | --- | --- | --- | --- |
-| 通用 OpenAI 兼容 API Key | 任意 OpenAI-compatible API，账户 `base_url` 为上游版本根（含 `/v1`） | 网关不维护逐路径白名单；客户端访问根路径或 `/v1/*` 时，入站 `/v1` 归一保留，发往上游按版本根 `base_url` + 不含版本前缀的操作路径直拼透传（运行时不再自动补 `/v1`）。`GET /models` / `/v1/models` 由本地模型目录直接返回。 | 只支持 `api_key`；请求体默认 raw passthrough；本地过滤危险 header 和本地认证 header；不启用 GPT OAuth、Codex adapter 或 Codex 专属客户端策略。某条路径最终能否成功取决于该 API Key 上游 `base_url` 本身是否支持。 |
 | GPT API Key | 公开 OpenAI-compatible API，账户 `base_url` 为上游版本根（含 `/v1`） | 网关不维护逐路径白名单；客户端访问根路径或 `/v1/*` 时，入站 `/v1` 归一保留，发往上游按版本根 `base_url` + 不含版本前缀的操作路径直拼（例如 `/responses`、`/v1/responses` 都命中 `base_url` + `/responses`）。`GET /models` / `/v1/models` 由本地模型目录直接返回。 | 账号能力同时覆盖 OpenAI 标准和 Codex Responses；只有请求被识别为 Codex Responses 客户端形态时才改写 `/responses` 请求，普通 OpenAI Responses 请求仍按 raw body 透传。本地过滤危险 header 和本地认证 header；不自动生成 OpenAI 组织、项目或 Beta 配置。某条路径最终能否成功取决于该 API Key 上游 `base_url` 本身是否支持。 |
 | GPT OAuth | ChatGPT / Codex backend 的 `openai_oauth_codex` adapter | 只为 `POST /responses`、`POST /v1/responses`、`POST /responses/compact` 和 `POST /v1/responses/compact` 构造 Codex 上游请求；`GET /models` / `/v1/models` 由本地模型目录返回。 | 账号能力固定为 Codex Responses，不提供用户侧切换；不等价于公开 OpenAI API Key；不承诺 `/chat/completions` 到 Responses 的重型协议翻译，也不承诺公开 Responses API 全字段原样进入 Codex backend。OAuth-only 分组请求不支持的路径时不会落到公开 OpenAI API。 |
 
@@ -44,15 +42,15 @@ Codex 的跨请求 turn 避让只接受合法 `x-codex-turn-metadata.turn_id` �
 ```ts
 type ProtocolCode = 'openai'
 type ProtocolVersion = 'v1'
-type ProviderCode = 'openai' | 'gpt'
-type ProviderProtocolProfileId = 'profile_openai_openai_v1' | 'profile_gpt_openai_v1'
+type ProviderCode = 'gpt'
+type ProviderProtocolProfileId = 'profile_gpt_openai_v1'
 type EndpointFamily = 'chat_completions' | 'responses'
 type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'responses_json' | 'responses_sse'
 type OpenAICompatibleAccountType = 'api_key'
 type GptAccountType = 'api_key' | 'oauth'
 ```
 
-上面的类型块只表达本文覆盖的 OpenAI / GPT 范围；GLM 已扩展为 `ProviderCode = 'glm'`，并包含 `profile_glm_general_openai_v1`、`profile_glm_coding_openai_v1` 与 `profile_glm_coding_anthropic_v1`，详见 GLM 专题文档；DeepSeek 已扩展为 `ProviderCode = 'deepseek'`，并包含 `profile_deepseek_openai_v1` 与 `profile_deepseek_anthropic_v1`，详见 DeepSeek 专题文档。
+上面的类型块只表达本文覆盖的 `gpt` 供应商范围；GLM 已扩展为 `ProviderCode = 'glm'`，并包含 `profile_glm_general_openai_v1`、`profile_glm_coding_openai_v1` 与 `profile_glm_coding_anthropic_v1`，详见 GLM 专题文档；DeepSeek 已扩展为 `ProviderCode = 'deepseek'`，并包含 `profile_deepseek_openai_v1` 与 `profile_deepseek_anthropic_v1`，详见 DeepSeek 专题文档。
 
 默认协议定义：
 
@@ -62,12 +60,10 @@ type GptAccountType = 'api_key' | 'oauth'
 
 内置供应商定义：
 
-- `openai`：通用 OpenAI-compatible 供应商，作为同协议优化的父层，只提供 API Key 透传，模型目录聚合自身和显式纳入聚合的 OpenAI-compatible 子供应商模型；DeepSeek 等独立供应商不进入该聚合目录。
-- `gpt`：GPT 子供应商，`parent_code = openai`，继承通用 OpenAI-compatible 能力，并叠加 GPT OAuth / Codex 专属能力，模型目录只看 GPT 自身模型。
+- `gpt`：GPT 供应商，支持 GPT API Key 透传并叠加 GPT OAuth / Codex 专属能力，模型目录只看 GPT 自身模型。
 
 内置供应商协议档案：
 
-- `profile_openai_openai_v1`：`providerCode = openai`，`accountTypes = api_key`，用于通用 OpenAI-compatible 透传。
 - `profile_gpt_openai_v1`：`providerCode = gpt`，`accountTypes = api_key / oauth`，用于 GPT API Key 透传和 GPT OAuth / Codex 适配。
 
 默认能力：
@@ -75,7 +71,7 @@ type GptAccountType = 'api_key' | 'oauth'
 - Responses
 - Chat
 
-账户级接口能力限制保存于凭据的非敏感字段 `credentials.supported_endpoint_modes`（现行配置面为 `account_endpoint_modes`），用于表达当前上游实际支持的 OpenAI v1 请求形态：`chat_json`、`chat_sse`、`responses_json`、`responses_sse`。网关候选账号筛选必须遵守该矩阵；例如只支持 `chat_json/chat_sse` 的通用 OpenAI-compatible 上游不会按原生 Responses 账号参与 `/v1/responses` 调度。测试弹窗中的“测试请求形态”可选项来自该接口能力限制；前端提交哪个 `testEndpointMode`，后端就按该 endpoint mode 构造测试请求，并校验它必须在账号 `supported_endpoint_modes` 内。测试失败即表示该账号不能按本次形态使用；不会根据最近真实请求、客户端画像或供应商偏好改写测试形态。省略接口能力限制时，通用 `openai` API Key 默认启用 Chat JSON/SSE，GPT API Key 默认四项全开，GPT OAuth 默认 Responses JSON/SSE。原生 Codex Responses 请求必须命中具备 `responses_sse` 的账号（原“OpenAI v1 普通账号显式配置 `responses -> chat_completions` 模型别名后用真实 `chat_sse` 能力承接流式 Responses / Codex Responses 入站”已随 2026-11-07 跨协议映射退役删除）。OAuth 账户只能选择 Responses JSON/SSE，不支持 Chat Completions。
+账户级接口能力限制保存于凭据的非敏感字段 `credentials.supported_endpoint_modes`（现行配置面为 `account_endpoint_modes`），用于表达当前上游实际支持的 OpenAI v1 请求形态：`chat_json`、`chat_sse`、`responses_json`、`responses_sse`。网关候选账号筛选必须遵守该矩阵；例如只支持 `chat_json/chat_sse` 的 Chat-only 上游不会按原生 Responses 账号参与 `/v1/responses` 调度。测试弹窗中的“测试请求形态”可选项来自该接口能力限制；前端提交哪个 `testEndpointMode`，后端就按该 endpoint mode 构造测试请求，并校验它必须在账号 `supported_endpoint_modes` 内。测试失败即表示该账号不能按本次形态使用；不会根据最近真实请求、客户端画像或供应商偏好改写测试形态。省略接口能力限制时，GPT API Key 默认四项全开，GPT OAuth 默认 Responses JSON/SSE。原生 Codex Responses 请求必须命中具备 `responses_sse` 的账号（原“OpenAI v1 普通账号显式配置 `responses -> chat_completions` 模型别名后用真实 `chat_sse` 能力承接流式 Responses / Codex Responses 入站”已随 2026-11-07 跨协议映射退役删除）。OAuth 账户只能选择 Responses JSON/SSE，不支持 Chat Completions。
 
 默认检查模型：
 
@@ -174,25 +170,25 @@ GPT API Key 和 OAuth 账户的 `credentials` 可选保存 `service_tier_overrid
 当前关系规则：
 
 - `accounts.system_account_id` 表示当前账户行所属系统账户；账户所有者把 AI 账户授权给其他系统账户后，系统会为被授权人创建独立授权实例账户。
-- `accounts.provider_protocol_profile_id` 是账户自身接入类型、测试、模型映射和网关候选过滤的硬边界；分组实体已无供应商维度（`groups.provider_code` 已退役，账户加入分组和授权实例绑定不再按分组的供应商一致性校验，见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)）。本文账户档案覆盖值为 `profile_openai_openai_v1` 和 `profile_gpt_openai_v1`，其他当前启用档案以 Anthropic、Gemini、GLM、DeepSeek 专题为准。
+- `accounts.provider_protocol_profile_id` 是账户自身接入类型、测试、模型映射和网关候选过滤的硬边界；分组实体已无供应商维度（`groups.provider_code` 已退役，账户加入分组和授权实例绑定不再按分组的供应商一致性校验，见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)）。本文账户档案覆盖值为 `profile_gpt_openai_v1`，其他当前启用档案以 Anthropic、Gemini、GLM、DeepSeek 专题为准。
 - `group_accounts` 表示某个使用方的本地分组绑定；自有账户绑定自有账户 ID，授权账户绑定被授权人自己的授权实例账户 ID，并记录稳定的 `account_authorization_id`。
 - 一个账户在同一个使用方作用域内同一时间只保留一个有效分组绑定；自有账户在所有者作用域内创建 / 编辑时选择分组，被授权账户在授权创建时必须绑定被授权用户自己的本地分组，后续通过账户编辑弹窗调整分组和分组内优先级。
 - 账户标签按系统账户维度保存，一个账户可以绑定多个标签；新增和编辑弹窗支持从下拉选择已有标签，也支持直接输入新标签。下拉内可删除未绑定任何账户的标签；标签已绑定账户时禁止删除。
-- 被授权用户把授权实例加入自己的同供应商分组后，自己的 API Key 所选路由策略才能通过该分组调度该授权实例；这只是本地调度绑定，不改变授权方原账户的分组绑定。
+- 被授权用户把授权实例加入自己的分组后，自己的 API Key 所选路由策略才能通过该分组调度该授权实例；这只是本地调度绑定，不改变授权方原账户的分组绑定。
 - 授权实例账户自己的状态、冷却、错误和流失败诊断窗口与授权方原账户隔离；真实网关失败产生的调度降级和事前确认运行态只保存在当前 Web 进程内，并由该进程内后台探针按授权实例绑定维度恢复或确认。当前分组内优先级、超级优先和降级备用来自 `group_accounts.local_priority / local_super_priority_enabled / local_fallback_enabled`，只影响当前使用方当前分组绑定。
 - 授权实例运行时的 OpenAI 凭据、`base_url`、账号类型、支持模型、代理、并发、可用时段和账户追加流式规则从来源账户补齐；父账户 API Key、OAuth token、模型或代理更新后，被授权实例列表、测试和网关缓存都应读取最新来源资源事实。
 - 被授权用户不能编辑来源账户、查看敏感凭据、修改来源账户代理 / 并发 / 模型 / 凭据 / 账户追加流式规则，也不能继续转授权；被授权用户可以像使用自有账户一样，在自己的分组内绑定 / 调整授权实例、执行账户测试、停用或恢复自己的授权实例、迁移流量，调整当前分组内优先级、超级优先和降级备用。锁死 / 解除锁死及锁死死亡窗口、锁死重试间隔方案已确定，当前账户页和接口尚未提供；实施时上述写入只应影响当前被授权用户的授权实例和分组绑定，不回写授权方原账户。被授权用户不想继续使用个人直授权账户时只能归还个人授权，不删除授权实例账户行或授权方原账户；团队来源授权账户不提供个人归还入口。
 - 统一授权管理支持分组授权；分组所有者可以把整个分组授权给系统账户或系统团队使用，授权共享该分组内当前全部可共享账户；有效授权分组可直接作为被授权方路由策略的号池
 - 被授权用户可以把自己的路由策略绑定到有效授权分组；也可以在分组页查看授权分组信息，并本地调整该授权分组的启用状态、分组类型和高并发调度配置。该本地配置只影响当前被授权人的路由策略号池和网关调度，不修改授权方原分组。
 - 授权暂停、过期、回收、归还、额度不可用或被授权人本地停用授权分组时，该号池配置保留但运行态不可用。个人直授权分组可从分组页归还；团队来源授权分组不提供个人归还入口。
-- 分组可以汇总多个 GPT 账户，但只能汇总同一 `providerCode` 下的账户；账号真实协议档案继续由账户字段和候选过滤控制
+- 分组只承载账户，可汇总多个 GPT 账户但不绑定供应商；账号真实协议档案继续由账户字段和候选过滤控制
 - API Key 只选择一条路由策略；路由策略可以绑定调用方自己的一个或多个分组，也可以绑定有效授权给调用方的分组；统一授权不提供来源资源编辑、删除或转授权权限，但被授权用户可在自己的授权实例上执行既有使用侧调度操作。
 - 请求进入后先按路由策略号池优先级选择一个可承接分组，再只能使用该分组内调用方有权使用的账户
 
 ## 当前页面入口
 
-1. 供应商页：展示 OpenAI 兼容、GPT、支持的账户类型和本地供应商模型目录。
-2. 账户页：通用 OpenAI 兼容 API Key、GPT API Key、GPT OAuth 创建、编辑、状态切换、测试、删除、批量删除、授权来源和 OAuth 额度进度展示。
+1. 供应商页：展示 `gpt` 供应商、支持的账户类型和本地供应商模型目录。
+2. 账户页：GPT API Key、GPT OAuth 创建、编辑、状态切换、测试、删除、批量删除、授权来源和 OAuth 额度进度展示。
 3. 分组页：维护分组基础信息、查看账户数量与聚合状态、绑定自有或授权账户。
 4. 统一授权页：统一维护账户 / 分组授权、系统账户 / 团队授权对象和授权到期（授权额度已随 revision 31 退役）。
 5. 团队消耗明细 / 用户消耗明细：按日期范围查看授权团队和最终用户消耗。

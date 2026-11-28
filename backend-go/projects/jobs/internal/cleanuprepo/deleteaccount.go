@@ -14,13 +14,12 @@ import (
 // account-delete-cleanup.repository.ts 的过期逻辑删除物理清理移植
 // （cleanupExpiredLogicallyDeletedAccounts / Async）。
 //
-// 边界（显式登记，不静默）：孤儿授权实例扫尾（orphan sweep）双方言执行，
-// SQLite 臂与 PG 臂同 bulk 终态语义；Node SQLite 同步臂的 per-grant 链
-// （returnResourceAuthorizationGrant → syncUserGrantRuntime →
-// refreshResourceAuthorizationEffectiveSource，含 effective_source 落列与
-// 进程内缓存失效）不随迁——扫尾场景（资源账户已删/已逻辑删）下两臂终态
-// 等价（都到 revoked，对照 gateway internal/accounts/delete.go 双臂注释），
-// effective_source 等运行态列随 revoke 一并置空。物理清理主链双模逐函数移植。
+// 边界（显式登记，不静默）：孤儿授权实例扫尾（orphan sweep）为 bulk 终态
+// 语义；Node SQLite 同步臂的 per-grant 链（returnResourceAuthorizationGrant →
+// syncUserGrantRuntime → refreshResourceAuthorizationEffectiveSource，含
+// effective_source 落列与进程内缓存失效）不随迁——扫尾场景（资源账户已删/
+// 已逻辑删）下终态等价（都到 revoked，对照 gateway internal/accounts/delete.go
+// 注释），effective_source 等运行态列随 revoke 一并置空。物理清理主链逐函数移植。
 
 // DeletedAccountPhysicalCleanupRetentionMonths 照 Node 常量（1 个月）。
 const DeletedAccountPhysicalCleanupRetentionMonths = 1
@@ -506,9 +505,8 @@ func (s *DeletedAccountStore) physicallyDelete(ctx context.Context, rootAccountI
 				return result, err
 			}
 		}
-		// API Key 运行态表清理双方言：SQLite jobs 句柄未开 foreign_keys
-		// pragma，FK CASCADE 不生效，必须与 PG 同语义显式 DELETE（该表在
-		// 双 schema 均存在）。
+		// API Key 运行态表与账户显式同批 DELETE（不依赖 FK CASCADE 的隐式
+		// 级联，删除语义由本链自证）。
 		if _, err = exec(fmt.Sprintf(`DELETE FROM %s WHERE account_id IN (%s)`, s.table("account_api_key_runtime_states"), s.Business.BindIn(len(chunk))), args...); err != nil {
 			return result, err
 		}
@@ -805,10 +803,7 @@ func (s *DeletedAccountStore) logicallyDeleteAccountsTx(ctx context.Context, tx 
 		}
 	}
 	if len(deletedIDs) > 0 {
-		lockSuffix := ""
-		if s.Business.Postgres {
-			lockSuffix = " FOR UPDATE"
-		}
+		lockSuffix := " FOR UPDATE"
 		// 同上（BUG-0239）：tombstone SELECT 的前置 `?` 与 IN 列表由同一次
 		// Bind 编号；lockSuffix（FOR UPDATE）无占位符不受影响。
 		// 供应商身份按目标列集判定：generic_http / 空 vendor 账户已退役（DB

@@ -99,9 +99,10 @@ func TestChainCandidateScheduleGateAuthorizedSource(t *testing.T) {
 	}
 	// 来源账户（gate 由本测试翻转）+ 以它为来源的授权实例。
 	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable,
-			credentials_encrypted, availability_schedule_gate, deleted_at, health_check_model)
+			credentials_encrypted, availability_schedule_gate, deleted_at, health_check_supported_model_id)
 		VALUES ('acc_gate_src', ?, 'openai', 'v1', '闸门来源', 'api_key', 'active', 1, ?, 1, NULL, 'gpt-test')`,
 		fixture.systemAccount, credentials)
+	chainSeedHealthCheckSupportModel(t, db, "acc_gate_src", "gpt-test")
 	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable,
 			credentials_encrypted, authorization_instance_source_account_id, authorization_instance_authorization_id, deleted_at)
 		VALUES ('acc_gate_inst', ?, 'openai', 'v1', '闸门实例', 'api_key', 'active', 1, ?, 'acc_gate_src', 'authz_gate', NULL)`,

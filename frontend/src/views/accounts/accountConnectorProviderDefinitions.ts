@@ -1,6 +1,6 @@
 import { api } from '@/api/client'
 import type { ConnectorOption } from '@/api/domains/connectorOptions'
-import { normalizeProviderToken, providerIdentityForConnectionPreset } from '@/shared/providerProtocol'
+import { normalizeProviderToken } from '@/shared/providerProtocol'
 import type {
   AccountSupportedEndpointMode,
   AccountType,
@@ -42,6 +42,8 @@ export interface AccountConnectorCatalogEntry {
   oauthType: string
   /** registry 连接预设 code（`protocolProfileId` 字段原值）。 */
   presetCode: string
+  /** preset 对应的历史档案 id（`providerProtocolProfileId` 字段原值）。 */
+  providerProfileId: string
   /** 该连接器所属 preset 是其 vendor 的新建默认协议档案（每 vendor 恰一个 preset）。 */
   defaultProtocolProfile: boolean
   protocolSurfaceCode: string
@@ -138,9 +140,10 @@ function buildConnectorProfile(
     connectorUsage[type] = usage
   }
   return {
-    // 表单仍以 profile_* 作内部身份：投影给出 preset code，经现有 ID 翻译表
-    // 还原；未命中时保留 preset 原值（P6 才退役该翻译，不属本批删除范围）。
-    id: profileIdForPresetCode(preset),
+    // 表单仍以 profile_* 作内部身份；该 id 随 connector-options 投影下发
+    // （registry ProfileID），前端不再维护翻译表。
+    id: profileIdForConnector(connectors[0], preset),
+    presetCode: preset,
     providerCode: provider.code,
     name: connectors[0]?.displayName?.trim() || provider.name,
     enabled: provider.enabled,
@@ -171,7 +174,7 @@ export function assembleProviderDefinition(
     connector.defaultProtocolProfile && normalizeProviderToken(connector.vendorCode) === vendorCode
   ))?.presetCode
   const defaultProfile = defaultPreset
-    ? profiles.find((profile) => profile.id === profileIdForPresetCode(defaultPreset))
+    ? profiles.find((profile) => profile.presetCode === defaultPreset)
     : undefined
   const primary = defaultProfile ?? profiles[0]
   const accountTypes = uniqueText(profiles.flatMap((profile) => profile.accountTypes))
@@ -206,6 +209,7 @@ function mergeConnectorOptions(
           accountType: String(option.accountType ?? '').trim(),
           oauthType: String(option.oauthType ?? '').trim(),
           presetCode: String(option.protocolProfileId ?? '').trim(),
+          providerProfileId: String(option.providerProtocolProfileId ?? '').trim(),
           defaultProtocolProfile: option.defaultProtocolProfile === true,
           protocolSurfaceCode: String(option.protocolSurfaceCode ?? '').trim(),
           defaultBaseUrl: String(option.defaultBaseUrl ?? '').trim(),
@@ -228,9 +232,9 @@ const PROTOCOL_SURFACES: Record<string, { protocolCode: string; protocolVersion:
   gemini_v1beta: { protocolCode: 'gemini', protocolVersion: 'v1beta' }
 }
 
-/** preset → 表单档案 id（P6 前保留 profile_* 内部身份翻译）。 */
-function profileIdForPresetCode(preset: string): string {
-  return providerIdentityForConnectionPreset(preset)?.providerProtocolProfileId ?? preset
+/** preset 的显示/表单档案 id 由投影携带，前端不再维护 profile↔preset 翻译。 */
+function profileIdForConnector(connector: AccountConnectorCatalogEntry | undefined, preset: string): string {
+  return connector?.providerProfileId || preset
 }
 
 /**

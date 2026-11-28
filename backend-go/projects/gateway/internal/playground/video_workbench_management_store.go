@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -369,13 +370,48 @@ func (s *PGVideoWorkbenchStore) DeleteVideoVersion(ctx context.Context, viewerID
 	if _, err = tx.ExecContext(ctx, `UPDATE `+videoWorkbenchShotsTable+` SET latest_generation_id=CASE WHEN latest_generation_id=$3 THEN $4 ELSE latest_generation_id END,preferred_generation_id=CASE WHEN preferred_generation_id=$3 OR (preferred_generation_id='' AND latest_generation_id=$3) THEN $4 ELSE preferred_generation_id END,updated_at=$5 WHERE system_account_id=$1 AND id=$2`, viewerID, shotID, generationID, fallback, time.Now().UnixMilli()); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE `+videoWorkbenchShotsTable+` s SET draft_input=g.request_snapshot_json FROM `+videoWorkbenchGenerationsTable+` g WHERE s.system_account_id=$1 AND s.id=$2 AND s.draft_input=$3::jsonb AND g.system_account_id=s.system_account_id AND g.id=COALESCE(NULLIF(s.preferred_generation_id,''),s.latest_generation_id) AND g.status<>'deleted'`, viewerID, shotID, string(deletedSnapshot)); err != nil {
+	// 草稿回退按用户可编辑字段比较：版本经 generate 启动后快照会被富化
+	// （HTTP 层补 Params.ReturnLastFrame，落库前补 AssetSnapshots），JSONB
+	// 全等不再成立。只有草稿仍等于被删版本输入时才同步为回退版本输入的
+	// 快照；用户手改过的独立草稿保留。口径与 CreateVideoVersion 保存版本
+	// 时"草稿同步为版本输入"一致。
+	var draftRaw, currentSnapshot []byte
+	err = tx.QueryRowContext(ctx, `SELECT s.draft_input,g.request_snapshot_json FROM `+videoWorkbenchShotsTable+` s JOIN `+videoWorkbenchGenerationsTable+` g ON g.system_account_id=s.system_account_id AND g.id=COALESCE(NULLIF(s.preferred_generation_id,''),s.latest_generation_id) AND g.status<>'deleted' WHERE s.system_account_id=$1 AND s.id=$2`, viewerID, shotID).Scan(&draftRaw, &currentSnapshot)
+	if err == nil {
+		var draftInput, deletedInput, rollbackInput VideoWorkbenchInput
+		if err = json.Unmarshal(draftRaw, &draftInput); err != nil {
+			return err
+		}
+		if err = json.Unmarshal(deletedSnapshot, &deletedInput); err != nil {
+			return err
+		}
+		if err = json.Unmarshal(currentSnapshot, &rollbackInput); err != nil {
+			return err
+		}
+		if draftMatchesVersionInput(draftInput, deletedInput) {
+			if _, err = tx.ExecContext(ctx, `UPDATE `+videoWorkbenchShotsTable+` SET draft_input=$3::jsonb WHERE system_account_id=$1 AND id=$2`, viewerID, shotID, string(currentSnapshot)); err != nil {
+				return err
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE `+videoWorkbenchSetsTable+` SET updated_at=GREATEST(updated_at+1,$3) WHERE system_account_id=$1 AND id=$2`, viewerID, setID, time.Now().UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// draftMatchesVersionInput 判断分镜草稿是否仍等于版本输入的用户可编辑字段。
+// 版本启动时快照被富化：HTTP 层按模型能力补 Params.ReturnLastFrame，落库前
+// 补 AssetSnapshots；两者不来自用户编辑，比较前归一，保持与 CreateVideoVersion
+// 保存版本时草稿同步为版本输入的口径一致。
+func draftMatchesVersionInput(draft, version VideoWorkbenchInput) bool {
+	draft.Params.ReturnLastFrame = false
+	version.Params.ReturnLastFrame = false
+	draft.AssetSnapshots = nil
+	version.AssetSnapshots = nil
+	return reflect.DeepEqual(draft, version)
 }
 
 func videoWorkbenchTailReferenceExists(ctx context.Context, tx *sql.Tx, viewerID, setID, shotID string, generationIDs map[string]struct{}) (bool, error) {

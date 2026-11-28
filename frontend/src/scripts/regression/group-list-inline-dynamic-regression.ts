@@ -26,8 +26,7 @@ const rowGroupBase = {
   isDefault: false,
   accessType: 'owner',
   canEdit: true,
-  canDelete: true,
-  canReturn: false
+  canDelete: true
 } as unknown as GroupListItem
 
 // 摘要文案按契约（普通分组可选调度策略设计 §2.3；单键化见 API Key 单 IP 并发

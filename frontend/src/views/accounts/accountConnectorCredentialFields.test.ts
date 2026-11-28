@@ -18,6 +18,7 @@ const connectorOption = (overrides: Partial<ConnectorOption>): ConnectorOption =
   accountType: 'google_oauth',
   oauthType: 'code_assist',
   protocolProfileId: 'gemini_native_v1beta',
+  providerProtocolProfileId: 'profile_gemini_native_v1beta',
 
   defaultProtocolProfile: false,
   protocolSurfaceCode: 'gemini_native',
@@ -80,7 +81,7 @@ describe('connectorOptionForIdentity', () => {
       vendorCode: 'gemini',
       accountType: 'google_oauth',
       oauthType: 'ai_studio',
-      profileId: 'profile_gemini_native_v1beta'
+      preset: 'gemini_native_v1beta'
     })
     expect(matched?.connectorId).toBe('gemini.google_oauth.ai_studio.gemini_native_v1beta')
   })

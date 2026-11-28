@@ -2,7 +2,7 @@ package accounts
 
 // w13a import.go 未覆盖臂补齐：导入字段解析纯函数全分支、native 规划校验臂
 // （代理/分组/协议档案/凭据/目录）、代理与分组解析臂、执行器失败-跳过-复用
-// 臂。复用 w2 导入测试的 w2NativeDoc / w2APIKeyAccount / seedOpenAICompatibleProvider 基建。
+// 臂。复用 w2 导入测试的 w2NativeDoc / w2APIKeyAccount 基建。
 
 import (
 	"context"
@@ -256,7 +256,6 @@ func w13aRawDoc(accounts, proxies []any) map[string]any {
 
 func TestW13AImportPlanValidationArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
@@ -347,7 +346,6 @@ func TestW13AImportPlanValidationArms(t *testing.T) {
 
 func TestW13AImportGroupAndProxyResolutionArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID) // gpt 默认分组，供应商与 openai 不一致
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
@@ -425,7 +423,6 @@ func TestW13AImportGroupAndProxyResolutionArms(t *testing.T) {
 
 func TestW13AImportExecuteArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
@@ -505,7 +502,6 @@ func TestW13AImportExecuteArms(t *testing.T) {
 
 func TestW13AImportCreateInputAndFullExecute(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 

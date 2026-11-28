@@ -137,7 +137,7 @@ func TestW2RuntimeResetTimeAndBindingHelpers(t *testing.T) {
 
 func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 	valid := map[string]any{
-		"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt", "name": "n",
+		"providerCode": "gpt",  "name": "n",
 		"type": "api_key", "healthCheckModel": "m", "healthCheckEndpointMode": "chat_json",
 		"groupId": "grp-1",
 	}

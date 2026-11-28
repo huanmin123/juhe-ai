@@ -61,13 +61,13 @@ func newRuntimeConcurrencyFixture(t *testing.T) *Store {
 	}
 	access := AccessScope{ViewerID: "owner-1", IsAdmin: true}
 	grp, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("concurrency-group"), ProviderCode: ptrString("openai"),
+		Name: ptrString("concurrency-group"),
 	}, access)
 	if err != nil {
 		t.Fatal(err)
 	}
 	empty, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("empty-group"), ProviderCode: ptrString("openai"),
+		Name: ptrString("empty-group"),
 	}, access)
 	if err != nil {
 		t.Fatal(err)

@@ -18,7 +18,7 @@ func seedDraftCatalogExtra(t *testing.T, env *testEnv) {
 		(id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, release_date, created_at, updated_at)
 		VALUES ('mod-fixture-gpt-4-1-gpt', 'gpt', 'gpt-4.1', 'gpt-4.1', 'builtin', 'active',
 		'["chat_json","chat_sse","responses_json","responses_sse"]', '2026-02-01', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
-			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, system_account_id = EXCLUDED.system_account_id, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
+			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
 }
 
 func TestTestDraftOptionsRoutes(t *testing.T) {
@@ -109,6 +109,8 @@ func TestTestDraftOptionsRoutes(t *testing.T) {
 			{"检查模型越界", `{` + strings.Replace(w2DraftAccountBody(groupID),
 				`"supportedModels":["gpt-4o-mini"]`, `"supportedModels":["other-model"]`, 1) + `}`, "账户检查模型必须属于账户支持模型"},
 			{"分组无效", `{` + strings.Replace(w2DraftAccountBody(groupID), groupID, "grp-missing", 1) + `}`, "账户分组无效"},
+			{"退役 profile 键", `{` + strings.Replace(w2DraftAccountBody(groupID),
+				`"providerCode":"gpt"`, `"providerCode":"gpt","providerProtocolProfileId":"prof-missing"`, 1) + `}`, "账户草稿测试参数无效"},
 		}
 		for _, testCase := range cases {
 			code, payload := env.do(t, http.MethodPost, base+"/test-draft-options", testCase.body)
@@ -118,13 +120,6 @@ func TestTestDraftOptionsRoutes(t *testing.T) {
 			if !strings.Contains(payload["message"].(string), testCase.message) {
 				t.Fatalf("%s：消息缺少 %q：%v", testCase.name, testCase.message, payload["message"])
 			}
-		}
-		// profile 行已随目标 schema 退役（§9.3）：入参档案 ID 忽略（协议上下文
-		// 由 vendor 语义推导供给）——未知 ID 不再 400，草稿目录照常返回。
-		unknownProfile := strings.Replace(w2DraftAccountBody(groupID),
-			`"providerProtocolProfileId":"prof-gpt"`, `"providerProtocolProfileId":"prof-missing"`, 1)
-		if code, payload := env.do(t, http.MethodPost, base+"/test-draft-options", `{`+unknownProfile+`}`); code != http.StatusOK {
-			t.Fatalf("未知档案 ID 应忽略：%d %v", code, payload)
 		}
 		// 坏 JSON → 400。
 		if code, _ := env.doRaw(t, http.MethodPost, base+"/test-draft-options", "{not-json"); code != http.StatusBadRequest {

@@ -12,7 +12,6 @@ import (
 
 func TestW14BSub2APIFullFieldAdaptation(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 

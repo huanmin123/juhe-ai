@@ -48,6 +48,7 @@ function projectionRow(domain: string, overrides: Record<string, unknown> = {}) 
     accountType: 'api_key',
     oauthType: '',
     protocolProfileId: 'gpt_openai_v1',
+    providerProtocolProfileId: 'profile_gpt_openai_v1',
     defaultProtocolProfile: true,
     protocolSurfaceCode: 'openai_v1',
     credentialFields: [],
@@ -102,6 +103,7 @@ describe('buildConnectorProfiles：preset 聚合、ID 映射与 endpointFamilies
       testConnector({
         vendorCode: 'gpt',
         presetCode: 'gpt_openai_v1',
+        providerProfileId: 'profile_gpt_openai_v1',
         accountType: 'oauth',
         domains: ['chat'],
         chatEndpointModes: ['responses_json', 'responses_sse'],
@@ -110,6 +112,7 @@ describe('buildConnectorProfiles：preset 聚合、ID 映射与 endpointFamilies
       testConnector({
         vendorCode: 'gpt',
         presetCode: 'gpt_openai_v1',
+        providerProfileId: 'profile_gpt_openai_v1',
         accountType: 'api_key',
         domains: ['chat', 'video', 'image'],
         chatEndpointModes: ['chat_json', 'chat_sse', 'responses_json', 'responses_sse'],
@@ -140,8 +143,8 @@ describe('buildConnectorProfiles：preset 聚合、ID 映射与 endpointFamilies
 
   it('preset 字典序稳定；未知 preset 保留原值；协议面映射与空 surface 回落 openai/v1', () => {
     const connectors: AccountConnectorCatalogEntry[] = [
-      testConnector({ vendorCode: 'volcengine', presetCode: 'volcengine_openspeech', accountType: 'api_key', domains: ['audio'], protocolSurfaceCode: '' }),
-      testConnector({ vendorCode: 'volcengine', presetCode: 'volcengine_ark', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['chat_json'] }),
+      testConnector({ vendorCode: 'volcengine', presetCode: 'volcengine_openspeech', providerProfileId: 'profile_volcengine_openspeech_v1', accountType: 'api_key', domains: ['audio'], protocolSurfaceCode: '' }),
+      testConnector({ vendorCode: 'volcengine', presetCode: 'volcengine_ark', providerProfileId: 'profile_volcengine_openai_v1', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['chat_json'] }),
       testConnector({ vendorCode: 'volcengine', presetCode: 'future_preset', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['messages_json'], protocolSurfaceCode: 'anthropic_v1' })
     ]
     const profiles = buildConnectorProfiles(connectors, provider({ code: 'volcengine', name: '火山引擎' }))
@@ -165,8 +168,8 @@ describe('buildConnectorProfiles：preset 聚合、ID 映射与 endpointFamilies
 
   it('默认档案取投影标记而不是排序第一；未登记协议面直接失败', () => {
     const connectors: AccountConnectorCatalogEntry[] = [
-      testConnector({ vendorCode: 'deepseek', presetCode: 'deepseek_anthropic_v1', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['messages_json'], protocolSurfaceCode: 'anthropic_v1' }),
-      testConnector({ vendorCode: 'deepseek', presetCode: 'deepseek_openai_v1', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['chat_json'], defaultProtocolProfile: true })
+      testConnector({ vendorCode: 'deepseek', presetCode: 'deepseek_anthropic_v1', providerProfileId: 'profile_deepseek_anthropic_v1', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['messages_json'], protocolSurfaceCode: 'anthropic_v1' }),
+      testConnector({ vendorCode: 'deepseek', presetCode: 'deepseek_openai_v1', providerProfileId: 'profile_deepseek_openai_v1', accountType: 'api_key', domains: ['chat'], chatEndpointModes: ['chat_json'], defaultProtocolProfile: true })
     ]
     const providerDefinition = provider({ code: 'deepseek', name: 'DeepSeek' })
     const assembled = assembleProviderDefinition(providerDefinition, connectors)
@@ -225,7 +228,7 @@ describe('enrichProviderDefinitionsWithConnectors', () => {
 it('testProvider 夹具依赖 buildConnectorProfiles 的真实装配路径', () => {
   const gpt = testProvider({
     code: 'gpt',
-    connectors: [testConnector({ vendorCode: 'gpt', presetCode: 'gpt_openai_v1', accountType: 'api_key', domains: ['chat'] })]
+    connectors: [testConnector({ vendorCode: 'gpt', presetCode: 'gpt_openai_v1', providerProfileId: 'profile_gpt_openai_v1', accountType: 'api_key', domains: ['chat'] })]
   })
   expect(gpt.protocolProfiles[0].id).toBe('profile_gpt_openai_v1')
 })

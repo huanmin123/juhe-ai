@@ -322,7 +322,7 @@ func TestV27CloneCarriesItemsAndMappings(t *testing.T) {
 	//（目标连接无载荷维度，§6 单连接契约）。
 	cloneBody := map[string]any{
 		"providerCode":              "gpt",
-		"providerProtocolProfileId": "prof-gpt",
+
 		"name":                      "v27 克隆体",
 		"type":                      "api_key",
 		"capabilityDomain":          "chat",

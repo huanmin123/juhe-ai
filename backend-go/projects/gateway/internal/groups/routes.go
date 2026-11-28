@@ -189,13 +189,13 @@ func rejectedGroupType(body map[string]any) bool {
 // createBody validates the route payload (Node groupSchema.strict()): every
 // optional field rejects null (zod optional accepts only undefined) and the
 // schedulingPolicy object runs the strict per-key int/range/enum checks.
-// API 入参 providerCode 兼容策略（供应商解耦设计 §8：组无 provider 维度）：
-// 键保留在允许集内（接受但忽略），服务端不落库不校验。
+// 组无 provider 维度（供应商解耦设计 §8）：providerCode 不属于创建契约，
+// 出现即按未知字段拒绝。
 func createBody(body map[string]any) (MutationInput, bool) {
 	input := MutationInput{}
 	for key := range body {
 		switch key {
-		case "name", "providerCode", "description", "enabled", "groupType", "groupKind", "schedulingPolicy":
+		case "name", "description", "enabled", "groupType", "groupKind", "schedulingPolicy":
 		default:
 			return input, false
 		}
@@ -266,7 +266,6 @@ func (d *Deps) mountGuardedCreate(selfOnly bool) http.Handler {
 			return strings.TrimSpace(r.URL.Query().Get("systemAccountId")), nil
 		},
 		Fingerprint: func(r *http.Request) (any, error) {
-			// providerCode 接受但忽略（供应商解耦设计 §8），不进变更指纹。
 			return map[string]any{
 				"owner": strings.TrimSpace(r.URL.Query().Get("systemAccountId")),
 				"name":  kernel.TextField(kernel.BodyField(r, "name")),
@@ -366,7 +365,7 @@ func (d *Deps) patch(w http.ResponseWriter, r *http.Request, access AccessScope)
 	hasChange := false
 	for key := range body {
 		switch key {
-		case "name", "providerCode", "description", "enabled", "groupType", "schedulingPolicy":
+		case "name", "description", "enabled", "groupType", "schedulingPolicy":
 			hasChange = true
 		case "expectedUpdatedAt":
 		default:
@@ -430,8 +429,8 @@ func (d *Deps) patch(w http.ResponseWriter, r *http.Request, access AccessScope)
 }
 
 // patchBody mirrors groupPatchSchema.partial(): every field is optional and
-// null is rejected exactly like the create schema。providerCode 键保留在
-// patch 允许集（接受但忽略，供应商解耦设计 §8），不进变更输入。
+// null is rejected exactly like the create schema。组无 provider 维度（供应商
+// 解耦设计 §8）：providerCode 不属于 patch 契约，出现即拒绝。
 func patchBody(body map[string]any) MutationInput {
 	input := MutationInput{}
 	if value, exists := body["name"]; exists {

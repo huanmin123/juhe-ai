@@ -3,7 +3,6 @@ package gatewaypreauth
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -15,51 +14,6 @@ import (
 func whNewRequest(method, target string) *GatewayRequest {
 	req := httptest.NewRequest(method, target, nil)
 	return &GatewayRequest{HTTP: req, ClientIP: "203.0.113.9", RemoteAddr: "203.0.113.9:443"}
-}
-
-// 已知错误处理器的 agent guidance 分支按四种协议 × JSON/SSE 渲染 200 响应体。
-func TestWhKnownErrorGuidanceProtocols(t *testing.T) {
-	notScoped := whBoolPtr(false)
-	tests := []struct {
-		name     string
-		protocol GatewayAgentGuidanceProtocol
-		stream   bool
-		needles  []string
-	}{
-		{name: "messages JSON", protocol: AgentGuidanceProtocolMessages, needles: []string{`"type":"message"`, `"stop_reason":"end_turn"`, `"input_tokens":0`}},
-		{name: "messages SSE", protocol: AgentGuidanceProtocolMessages, stream: true, needles: []string{"event: message_start", "event: content_block_delta", "event: message_stop"}},
-		{name: "gemini JSON", protocol: AgentGuidanceProtocolGemini, needles: []string{`"finishReason":"STOP"`, `"promptTokenCount":0`, "usageMetadata"}},
-		{name: "gemini SSE", protocol: AgentGuidanceProtocolGemini, stream: true, needles: []string{"candidatesTokenCount", "modelVersion"}},
-		{name: "responses JSON", protocol: AgentGuidanceProtocolResponses, needles: []string{`"output_text"`, `"status":"completed"`, "gateway_guidance"}},
-		{name: "responses SSE", protocol: AgentGuidanceProtocolResponses, stream: true, needles: []string{"event: response.created", "event: response.output_text.delta", "event: response.completed"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			service, _, _ := newTestService(t, nil)
-			_, recorder, writer := newTestRequest("POST", "/v1/chat/completions")
-			guidance := NewGatewayAgentGuidanceResponse(GatewayAgentGuidanceResponse{
-				Message: "提示文本", Code: "guidance_code", AccountScoped: notScoped,
-				Protocol: tt.protocol, Stream: tt.stream, Model: "gpt-4o",
-			})
-			req := whNewRequest("POST", "/v1/chat/completions")
-			handled := service.HandleGatewayRequestKnownErrorResponse(KnownErrorResponseInput{
-				Req: req, Res: writer, Err: guidance, AuditCapture: &fakeAuditCapture{},
-			})
-			if !handled {
-				t.Fatal("guidance 错误必须被处理")
-			}
-			if recorder.Code != http.StatusOK {
-				t.Fatalf("状态码 = %d", recorder.Code)
-			}
-			assertContains(t, recorder.Body.String(), tt.needles...)
-			assertContains(t, recorder.Body.String(), "提示文本")
-			if tt.stream {
-				if got := recorder.Header().Get("Content-Type"); !strings.HasPrefix(got, "text/event-stream") {
-					t.Fatalf("SSE Content-Type = %q", got)
-				}
-			}
-		})
-	}
 }
 
 // 模型列表前置处理：限流拦截、限流服务不可用与成功发送三条路径。

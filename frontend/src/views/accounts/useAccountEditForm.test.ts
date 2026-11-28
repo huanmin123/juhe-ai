@@ -30,9 +30,10 @@ import {
 
 // ---- 夹具：基座外媒体供应商（投影装配结果之外的受控 detail 定义） ----
 
-function mediaProfile(input: { id: string; providerCode: string; baseUrl: string; families: Array<{ code: string; name: string }> }): ProviderProtocolProfileDefinition {
+function mediaProfile(input: { id: string; presetCode?: string; providerCode: string; baseUrl: string; families: Array<{ code: string; name: string }> }): ProviderProtocolProfileDefinition {
   return {
     id: input.id,
+    presetCode: input.presetCode ?? '',
     providerCode: input.providerCode,
     name: `${input.providerCode} OpenAI v1`,
     enabled: true,
@@ -297,6 +298,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
 describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失不静默）', () => {
   const initialDefaults: ProviderDefaultState = {
     providerProtocolProfileId: '',
+    connectionPresetCode: '',
     type: '',
     baseUrl: '',
     clientCompatibility: 'openai_standard',
@@ -318,6 +320,7 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
       isCurrent: () => true,
       resolvedDefaults: () => ({
         providerProtocolProfileId: VOLCENGINE_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'volcengine_ark',
         type: 'api_key',
         baseUrl: volcengineDefinition.baseUrl,
         clientCompatibility: 'openai_standard',

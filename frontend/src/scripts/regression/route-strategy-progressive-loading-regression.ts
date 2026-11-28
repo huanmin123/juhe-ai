@@ -8,11 +8,13 @@ import {
   mergeRouteStrategyMutationResult
 } from '../../views/route-strategies/routeStrategyMutation'
 
-const viewSource = readFileSync(fileURLToPath(new URL('../../views/route-strategies/RouteStrategiesView.vue', import.meta.url)), 'utf8')
-const apiSource = readFileSync(fileURLToPath(new URL('../../api/domains/routeStrategies.ts', import.meta.url)), 'utf8')
-const mutationSource = readFileSync(fileURLToPath(new URL('../../views/route-strategies/routeStrategyMutation.ts', import.meta.url)), 'utf8')
-const typesSource = readFileSync(fileURLToPath(new URL('../../types/domain/access.ts', import.meta.url)), 'utf8')
-const modelOptionsSource = readFileSync(fileURLToPath(new URL('../../composables/useProviderModelSelectOptions.ts', import.meta.url)), 'utf8')
+const readSource = (relativeUrl: string): string =>
+  readFileSync(fileURLToPath(new URL(relativeUrl, import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
+const viewSource = readSource('../../views/route-strategies/RouteStrategiesView.vue')
+const apiSource = readSource('../../api/domains/routeStrategies.ts')
+const mutationSource = readSource('../../views/route-strategies/routeStrategyMutation.ts')
+const typesSource = readSource('../../types/domain/access.ts')
+const modelOptionsSource = readSource('../../composables/useProviderModelSelectOptions.ts')
 
 function sourceBetween(source: string, start: string, end: string): string {
   const startIndex = source.indexOf(start)
@@ -55,8 +57,8 @@ assert.match(openEditSource, /editDetailRequestSignature\(record\.id, operationS
 assert.match(openEditSource, /isCurrentEditDetailRequest\(/, '编辑详情写回和错误提示必须校验当前请求上下文')
 assert.match(openCreateSource, /resetRouteModelOptions\(\)/, '新增弹窗必须清除上一弹窗的模型候选和搜索定时器，且不得为此发请求')
 assert.match(fillEditFormSource, /resetRouteModelOptions\(\)/, '编辑填充必须清除上一弹窗的模型候选和搜索定时器，且不得为此发请求')
-assert.match(fillEditFormSource, /selectedGroupOptionsFromBindings\(record\.groupBindings\)/, '编辑弹窗必须用详情携带的已选分组标签和供应商初始化本地选项')
-assert.match(viewSource, /useProviderModelSelectOptions\(\{[\s\S]*?scopeParams: modelOptionsScopeParams[\s\S]*?providerCodes: modelProviderCodes[\s\S]*?selectedIds: selectedModelIds[\s\S]*?onLoadError/, '模型候选机制必须保留按操作作用域与绑定分组供应商作用域的接线')
+assert.match(fillEditFormSource, /selectedGroupOptionsFromBindings\(record\.groupBindings\)/, '编辑弹窗必须用详情携带的已选分组标签初始化本地选项')
+assert.match(viewSource, /useProviderModelSelectOptions\(\{[\s\S]*?scopeParams: modelOptionsScopeParams[\s\S]*?providerCodes: modelProviderCodes[\s\S]*?selectedIds: selectedModelIds[\s\S]*?onLoadError/, '模型候选机制必须保留按操作作用域的接线')
 assert.doesNotMatch(viewSource, /loadModelOptions\s*\(/, '表单暂无可选模型时视图不得触发模型选项加载，候选机制仅供后续恢复')
 assert.match(groupDropdownSource, /if \(open && !groupOptionsLoaded\.value\)[\s\S]*loadGroupOptions\(/, '分组候选只能由真实下拉展开按需加载')
 assert.match(groupSearchSource, /loadGroupOptions\(value,/, '分组搜索仍必须按输入加载候选')
@@ -122,7 +124,6 @@ const listItem = {
     id: 'binding-1',
     groupId: 'group-1',
     groupName: '旧分组',
-    providerCode: 'gpt',
     status: 'active' as const,
     groupEnabled: true
   }],
@@ -142,7 +143,6 @@ const mergedListItem = mergeRouteStrategyMutationResult(listItem, {
       id: 'binding-2',
       groupId: 'group-2',
       groupName: '新分组',
-      providerCode: 'gpt',
       status: 'active',
       groupEnabled: true
     }],

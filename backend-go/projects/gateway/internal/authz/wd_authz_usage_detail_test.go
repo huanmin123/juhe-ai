@@ -246,7 +246,13 @@ func TestWdUsageDetailTeamAccountFallbackViaInstances(t *testing.T) {
 
 func (f *fixture) execResourceAccount(t *testing.T, id, ownerID string) {
 	t.Helper()
-	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name) VALUES (?, ?, ?)`), id, ownerID, "Account "+id); err != nil {
+	//（accounts.credentials_encrypted 进入 material revision 的解密面
+	// （authzrevision.Compute/Load fail-closed）：fixture 账户必须种有效 v1
+	// envelope，空值会让账户资源 offer/投影直接报解密失败。
+	// 与 authorized_reads_test.go 的 seedSourceAccount 同款坑位。）
+	credentials := sealedTestCredentials(t, map[string]any{"api_key": "sk-" + id})
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, credentials_encrypted)
+		VALUES (?, ?, ?, ?)`), id, ownerID, "Account "+id, credentials); err != nil {
 		t.Fatalf("seed resource account: %v", err)
 	}
 }

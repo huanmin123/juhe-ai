@@ -430,9 +430,9 @@ func TestConnectorOptionsJSONFixedFields(t *testing.T) {
 	}
 	wantKeys := []string{
 		"connectorId", "displayName", "domains", "vendorCode", "driverCode",
-		"accountType", "oauthType", "protocolProfileId", "defaultProtocolProfile",
-		"protocolSurfaceCode", "credentialFields", "defaultBaseUrl", "oauth",
-		"defaultSupportedModels", "endpointModeCombos",
+		"accountType", "oauthType", "protocolProfileId", "providerProtocolProfileId",
+		"defaultProtocolProfile", "protocolSurfaceCode", "credentialFields",
+		"defaultBaseUrl", "oauth", "defaultSupportedModels", "endpointModeCombos",
 	}
 	internalLeak := []string{"vocabulary", "operationTemplates", "allowedBasePathSuffixes", "credentialSchema", "urlBuilderKey", "surface", "authStrategyKey"}
 	for index, item := range items {
@@ -635,6 +635,98 @@ func TestConnectorOptionsDefaultProtocolProfile(t *testing.T) {
 		}
 		if option.VendorCode == VendorGLM && option.ProtocolProfileID == PresetGLMCodingAnthropicV1 && option.DefaultProtocolProfile {
 			t.Fatalf("glm coding anthropic 档不得标记为默认档案：%v", option)
+		}
+	}
+}
+
+func TestConnectorOAuthEndpointsRegistry(t *testing.T) {
+	cases := []struct {
+		driver string
+		auth   string
+		token  string
+	}{
+		{DriverGPT, "https://auth.openai.com/oauth/authorize", "https://auth.openai.com/oauth/token"},
+		{DriverXAI, "https://auth.x.ai/oauth2/authorize", "https://auth.x.ai/oauth2/token"},
+		{DriverAnthropic, "https://claude.ai/oauth/authorize", "https://platform.claude.com/v1/oauth/token"},
+		{DriverGemini, "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token"},
+	}
+	for _, testCase := range cases {
+		info, ok := ConnectorOAuthEndpoints(testCase.driver)
+		if !ok {
+			t.Fatalf("driver %s 缺少 registry OAuth 端点", testCase.driver)
+		}
+		if info.AuthorizationURL != testCase.auth || info.RefreshURL != testCase.token {
+			t.Fatalf("driver %s 端点 = %+v, want auth=%s token=%s", testCase.driver, info, testCase.auth, testCase.token)
+		}
+	}
+	if _, ok := ConnectorOAuthEndpoints("unknown-driver"); ok {
+		t.Fatal("未知 driver 必须返回 false")
+	}
+}
+
+func TestDefaultProtocolProfileForVendorRegistry(t *testing.T) {
+	cases := map[string]string{
+		VendorGPT:        PresetGPTOpenAIV1,
+		VendorXAI:        PresetXAIOpenAIV1,
+		VendorDeepSeek:   PresetDeepSeekOpenAIV1,
+		VendorAnthropic:  PresetAnthropicV1,
+		VendorGemini:     PresetGeminiNativeV1Beta,
+		VendorGLM:        PresetGLMCodingOpenAIV1,
+		VendorMiniMax:    PresetMiniMaxMedia,
+		VendorVolcengine: PresetVolcengineArk,
+		VendorQwen:       PresetQwenDashScope,
+	}
+	for vendor, want := range cases {
+		if got := DefaultProtocolProfileForVendor(vendor); got != want {
+			t.Fatalf("vendor %s 默认 preset = %q, want %q", vendor, got, want)
+		}
+	}
+	if got := DefaultProtocolProfileForVendor("  GLM  "); got != PresetGLMCodingOpenAIV1 {
+		t.Fatalf("默认 preset 查询应归一空白与大小写，got %q", got)
+	}
+	if got := DefaultProtocolProfileForVendor("unknown"); got != "" {
+		t.Fatalf("未知 vendor 默认 preset 应为空，got %q", got)
+	}
+}
+
+func TestPresetProfileIDRegistry(t *testing.T) {
+	cases := map[string]string{
+		PresetGPTOpenAIV1:            "profile_gpt_openai_v1",
+		PresetXAIOpenAIV1:            "profile_xai_openai_v1",
+		PresetDeepSeekOpenAIV1:       "profile_deepseek_openai_v1",
+		PresetDeepSeekAnthropicV1:    "profile_deepseek_anthropic_v1",
+		PresetAnthropicV1:            "profile_anthropic_anthropic_v1",
+		PresetGeminiOpenAIChatV1Beta: "profile_gemini_openai_chat_v1beta",
+		PresetGeminiNativeV1Beta:     "profile_gemini_native_v1beta",
+		PresetGLMGeneralOpenAIV1:     "profile_glm_general_openai_v1",
+		PresetGLMCodingOpenAIV1:      "profile_glm_coding_openai_v1",
+		PresetGLMCodingAnthropicV1:   "profile_glm_coding_anthropic_v1",
+		PresetMiniMaxMedia:           "profile_minimax_openai_v1",
+		PresetVolcengineArk:          "profile_volcengine_openai_v1",
+		PresetVolcengineOpenSpeech:   "profile_volcengine_openspeech_v1",
+		PresetQwenDashScope:          "profile_qwen_openai_v1",
+	}
+	if len(cases) != len(connectorPresetRecords) {
+		t.Fatalf("ProfileID 用例数 = %d, registry preset 数 = %d：新增 preset 必须同步 ProfileID", len(cases), len(connectorPresetRecords))
+	}
+	for preset, want := range cases {
+		got, ok := PresetProfileID(preset)
+		if !ok || got != want {
+			t.Fatalf("preset %q ProfileID = %q/%v, want %q", preset, got, ok, want)
+		}
+		reverse, ok := PresetForProfileID(want)
+		if !ok || reverse != preset {
+			t.Fatalf("profile %q 反查 = %q/%v, want %q", want, reverse, ok, preset)
+		}
+	}
+	for _, domain := range []string{DomainChat, DomainVideo, DomainAudio, DomainImage, DomainEmbedding, DomainRerank} {
+		for _, option := range ConnectorOptionsForDomain(domain) {
+			if option.ProviderProtocolProfileID == "" {
+				t.Fatalf("domain %s 连接器 %s 缺少 providerProtocolProfileId 投影", domain, option.ConnectorID)
+			}
+			if reverse, ok := PresetForProfileID(option.ProviderProtocolProfileID); !ok || reverse != option.ProtocolProfileID {
+				t.Fatalf("连接器 %s 的 profile/preset 投影不一致：%q/%q", option.ConnectorID, option.ProviderProtocolProfileID, option.ProtocolProfileID)
+			}
 		}
 	}
 }

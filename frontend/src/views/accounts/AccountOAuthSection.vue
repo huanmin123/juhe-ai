@@ -250,6 +250,7 @@ import { QuestionCircleOutlined, SyncOutlined } from '@ant-design/icons-vue'
 import { computed, ref, watch } from 'vue'
 import { api } from '@/api/client'
 import type { GeminiOAuthCapabilities } from '@/api/domains/geminiOAuth'
+import type { ConnectorCredentialField } from '@/api/domains/connectorOptions'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { isXaiProviderCode } from '@/shared/providerProtocol'
 import type { AccountSupportedEndpointMode, OAuthAuthURLResult } from '@/types/domain'
@@ -259,7 +260,6 @@ import {
   connectorCredentialFieldRequired,
   connectorCredentialOptions
 } from './accountConnectorCredentialFields'
-import { useConnectorCredentialFields } from './useConnectorCredentialFields'
 import { capabilityDomainIsMedia, accountUsesConnectionTest, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
 import AccountNameField from './AccountNameField.vue'
@@ -272,6 +272,12 @@ const props = withDefaults(defineProps<{
   authLoading: boolean
   authResult?: OAuthAuthURLResult
   capabilityDomain?: AccountCapabilityDomain
+  /** 凭据字段投影与加载态由 useAccountEditForm 统一持有（渲染与保存门共用，T258）。 */
+  connectorFields: ConnectorCredentialField[]
+  connectorFieldsError?: unknown
+  connectorFieldsLoaded: boolean
+  connectorFieldsLoading: boolean
+  retryConnectorFields: () => Promise<void>
   editing: boolean
   form: AccountFormModel
   isAnthropicOAuth: boolean
@@ -344,41 +350,24 @@ const selectedGeminiCapability = computed(() => availableGeminiOAuthTypes.value.
 
 // 凭据字段形状（必填/条件必填/枚举取值）只读 connector-options 投影；
 // oauthType/endpoint mode 等现有能力文档仍由 gemini capabilities 提供。
-const connectorIdentity = () => ({
-  vendorCode: props.form.providerCode,
-  accountType: props.form.type,
-  oauthType: props.form.oauthType,
-  profileId: props.form.providerProtocolProfileId
-})
-const { fields: connectorFields, loaded: connectorFieldsLoaded, loading: connectorFieldsLoading, error: connectorFieldsError, retry: retryConnectorFields } = useConnectorCredentialFields({
-  domain: () => props.capabilityDomain,
-  enabled: () => props.isGoogleOAuth,
-  identityKey: () => [
-    props.form.providerCode,
-    props.form.type,
-    props.form.oauthType,
-    props.form.providerProtocolProfileId
-  ].join('\n'),
-  identity: connectorIdentity
-})
 const connectorFieldsErrorMessage = computed(() => (
-  connectorFieldsError.value
-    ? extractApiErrorMessage(connectorFieldsError.value, '连接器凭据规则加载失败')
+  props.connectorFieldsError
+    ? extractApiErrorMessage(props.connectorFieldsError, '连接器凭据规则加载失败')
     : ''
 ))
 const connectorFieldsUnavailable = computed(() => (
   props.isGoogleOAuth
-  && !connectorFieldsLoading.value
-  && !connectorFieldsLoaded.value
-  && !connectorFieldsError.value
+  && !props.connectorFieldsLoading
+  && !props.connectorFieldsLoaded
+  && !props.connectorFieldsError
 ))
 const connectorFieldsUnavailableMessage = computed(() => (
   connectorFieldsUnavailable.value ? '未找到当前连接器，无法确定凭据字段的必填规则与可选值' : ''
 ))
-const clientIDField = computed(() => connectorCredentialField(connectorFields.value, 'client_id'))
-const clientSecretField = computed(() => connectorCredentialField(connectorFields.value, 'client_secret'))
-const projectIDField = computed(() => connectorCredentialField(connectorFields.value, 'project_id'))
-const tierIDField = computed(() => connectorCredentialField(connectorFields.value, 'tier_id'))
+const clientIDField = computed(() => connectorCredentialField(props.connectorFields, 'client_id'))
+const clientSecretField = computed(() => connectorCredentialField(props.connectorFields, 'client_secret'))
+const projectIDField = computed(() => connectorCredentialField(props.connectorFields, 'project_id'))
+const tierIDField = computed(() => connectorCredentialField(props.connectorFields, 'tier_id'))
 const credentialContext = computed<Record<string, string>>(() => ({
   oauthType: props.form.oauthType,
   oauthMode: props.form.oauthMode
@@ -417,8 +406,8 @@ function applyGeminiEndpointModes() {
   if (endpointModes.length) props.form.supportedEndpointModes = [...endpointModes]
 }
 
-watch([() => props.form.oauthType, connectorFields], () => {
-  if (!connectorFieldsLoaded.value) return
+watch([() => props.form.oauthType, () => props.connectorFields], () => {
+  if (!props.connectorFieldsLoaded) return
   if (!geminiTierOptions.value.some((option) => option.value === props.form.tierId)) {
     props.form.tierId = geminiTierDefaultValue.value
   }

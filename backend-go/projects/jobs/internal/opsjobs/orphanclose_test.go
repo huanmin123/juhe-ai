@@ -219,15 +219,16 @@ func TestOrphanCloseConflictRetryAndStale(t *testing.T) {
 		t.Fatalf("重试应携带回填 expected: %v %v", *cas.input[1].ExpectedLedgerRevision, *cas.input[2].ExpectedLedgerRevision)
 	}
 
-	// 终态丢弃。
-	staleCAS := &scriptedCAS{script: []IncidentCASResult{{Status: IncidentCASStaleDispatchRevision, CurrentDispatchRevision: 9}}}
+	// 终态丢弃（lag=1 在滞后结清阈值内，回退既有终态语义；超阈值结清见
+	// t183_stale_settle 专项用例）。
+	staleCAS := &scriptedCAS{script: []IncidentCASResult{{Status: IncidentCASStaleDispatchRevision, CurrentDispatchRevision: 6}}}
 	staleCloser := mustOrphanCloser(t, store, staleCAS, &fakeActiveLister{rows: []IncidentCASRow{row}})
 	result, err = staleCloser.Sweep(context.Background(), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.StaleSkipped != 1 {
-		t.Fatalf("stale 应计数丢弃: %+v", result)
+	if result.StaleSkipped != 1 || len(staleCAS.input) != 1 {
+		t.Fatalf("阈值内 stale 应计数丢弃: %+v %d", result, len(staleCAS.input))
 	}
 }
 

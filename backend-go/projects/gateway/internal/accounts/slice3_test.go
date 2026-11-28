@@ -553,8 +553,9 @@ func TestRuntimeResetOwnerAccount(t *testing.T) {
 	if status != "pending_test" || lastErrorCode != "" || configRevision != 2 || dispatchRevision != 3 || cooldownUntil != nil {
 		t.Fatalf("reset row state: %s %s %d %d %v", status, lastErrorCode, configRevision, dispatchRevision, cooldownUntil)
 	}
-	// One create-chain outbox row plus the reset fence row.
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = '`+id+`'`) != 2 {
+	// One create-chain outbox row plus the reset fence row（outbox 投影隔离
+	// 8fd452145：主投影 + J3b 孪生行，2 事件 × 2 投影 = 4）.
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = '`+id+`'`) != 4 {
 		t.Fatal("dispatch fence outbox row missing")
 	}
 

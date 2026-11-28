@@ -1,17 +1,13 @@
 package accounthealth
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/datadir"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqlpool"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamlimit"
@@ -31,17 +27,17 @@ const (
 	// defaultInputTTL 对齐 Node runtime.ts:1345（D-208，BUG-0175）：
 	// integerConfig('JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS', 24*60*60_000,
 	// 60_000, 7*24*60*60_000)。Go 曾误取 15 分钟——未显式配置 env 的部署
-	// 过期窗口比 Node 缩短 96%，签名 input 会提前失效。
-	defaultInputTTL               = 24 * time.Hour
-	defaultDirectInputLimit       = 512
-	defaultPostgresPoolSize       = 16
-	defaultPostgresMaxIdleConns   = sqlpool.MaxIdleConns
-	defaultPostgresConcurrency    = 512
-	defaultDBConcurrency          = 16
-	defaultDBQueueSize            = 512
-	minJ1Concurrency              = 1
-	maxJ1Concurrency              = 5096
-	maxJ1Capacity                 = 5096
+	// 过期窗口比 Node 缩短 96%，PG 直读输入会提前失效。
+	defaultInputTTL             = 24 * time.Hour
+	defaultDirectInputLimit     = 512
+	defaultPostgresPoolSize     = 16
+	defaultPostgresMaxIdleConns = sqlpool.MaxIdleConns
+	defaultPostgresConcurrency  = 512
+	defaultDBConcurrency        = 16
+	defaultDBQueueSize          = 512
+	minJ1Concurrency            = 1
+	maxJ1Concurrency            = 5096
+	maxJ1Capacity               = 5096
 )
 
 // Config 是 J1 账户健康机制的终态配置：机制强制常开（2026-09-19 产品决策），
@@ -53,8 +49,6 @@ const (
 type Config struct {
 	InstanceID                      string
 	Store                           StoreConfig
-	InputDirectory                  string
-	InputKeys                       map[string][]byte
 	InputSource                     string
 	BusinessPostgresURL             string
 	DirectInputLimit                int
@@ -118,16 +112,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// 清理批次 C4（2026-09-30）：连接池 env 族零引用收编为默认常量。
 	cfg.Store.PostgresMaxOpenConns = defaultPostgresPoolSize
 	cfg.Store.PostgresMaxIdleConns = defaultPostgresMaxIdleConns
-	cfg.InputDirectory = datadir.Path(getenv, "JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY", "account-health-input")
-	if strings.TrimSpace(getenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY")) == "" {
-		// 派生 input 目录在使用前创建；显式配置保持既有语义，不代建。
-		if err := os.MkdirAll(cfg.InputDirectory, 0o755); err != nil {
-			return Config{}, fmt.Errorf("创建 J1 input 目录失败: %w", err)
-		}
-	}
 	// InputSource 恒 postgres（D12：sqlite 直读臂与 files 臂删除，
 	// JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE env 退役；字段保留供启动日志与
-	// runner 装配语义）。
+	// runner 装配语义）。签名 request 文件输入通道已于 A02 整包退役，
+	// J1 输入唯一来源为 PG 直读。
 	cfg.InputSource = "postgres"
 	if cfg.DirectInputLimit, err = configInt(getenv, "JUHE_AI_ACCOUNT_HEALTH_DIRECT_INPUT_LIMIT", defaultDirectInputLimit, 1, maxJ1Capacity); err != nil {
 		return Config{}, err
@@ -139,30 +127,6 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// 清理批次 C4（2026-09-30）：direct input 连接池 env 族零引用收编常量。
 	cfg.DirectInputPostgresMaxOpenConns = defaultPostgresPoolSize
 	cfg.DirectInputPostgresMaxIdleConns = defaultPostgresMaxIdleConns
-	var key []byte
-	keyText := strings.TrimSpace(getenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY"))
-	if keyText == "" {
-		// 签名密钥缺省落 <DATA_DIR>/account-health-input.key（2026-09-19 零配置
-		// 决策）：不存在则生成 48 字节随机密钥、base64rawurl 编码写入（权限
-		// 0600，Windows 下尽最大努力）；存在则复用，进程重启后密钥保持稳定。
-		// 显式 env 始终优先；文件读写失败 fail-fast，不静默换 key。
-		loaded, keyErr := loadOrCreateInputSigningKey(filepath.Join(datadir.Root(getenv), "account-health-input.key"))
-		if keyErr != nil {
-			return Config{}, keyErr
-		}
-		key = loaded
-	} else {
-		decoded, decodeErr := base64.RawURLEncoding.DecodeString(keyText)
-		if decodeErr != nil || len(decoded) < 32 {
-			return Config{}, errors.New("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY 必须是至少 32 字节的 base64url")
-		}
-		key = decoded
-	}
-	keyID := strings.TrimSpace(getenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID"))
-	if keyID == "" {
-		keyID = "runtime-v1"
-	}
-	cfg.InputKeys = map[string][]byte{keyID: key}
 	// 凭据封套密钥：显式 CREDENTIAL_SECRET 优先；缺省回退 JUHE_AI_SECRET；
 	// 两者均空时非生产回退与 gateway defaultRuntimeSecret 同值的开发密钥
 	// （探针解密凭据要求与 gateway 加密侧同值），production 仍 fail-fast。
@@ -205,32 +169,6 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
-}
-
-// loadOrCreateInputSigningKey 读取派生签名密钥文件；首次使用时生成 48 字节
-// 随机密钥并以 base64rawurl 写入（0600，Windows 权限尽力而为），随后读取
-// 复用。文件存在但内容无效、读写失败均返回错误（fail-fast，不静默换 key）。
-func loadOrCreateInputSigningKey(path string) ([]byte, error) {
-	if raw, err := os.ReadFile(path); err == nil {
-		key, decodeErr := base64.RawURLEncoding.DecodeString(strings.TrimSpace(string(raw)))
-		if decodeErr != nil || len(key) < 32 {
-			return nil, fmt.Errorf("J1 input 签名密钥文件 %s 内容无效（须为至少 32 字节的 base64rawurl）", path)
-		}
-		return key, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("读取 J1 input 签名密钥文件 %s 失败: %w", path, err)
-	}
-	buffer := make([]byte, 48)
-	if _, err := rand.Read(buffer); err != nil {
-		return nil, fmt.Errorf("生成 J1 input 签名密钥失败: %w", err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("创建 J1 input 签名密钥目录失败: %w", err)
-	}
-	if err := os.WriteFile(path, []byte(base64.RawURLEncoding.EncodeToString(buffer)), 0o600); err != nil {
-		return nil, fmt.Errorf("写入 J1 input 签名密钥文件 %s 失败: %w", path, err)
-	}
-	return buffer, nil
 }
 
 func configDuration(getenv func(string) string, name string, fallback, minimum time.Duration) (time.Duration, error) {

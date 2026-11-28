@@ -1,5 +1,5 @@
 // connector_options.go —— 连接器投影数据：displayName、credentialFields、
-// OAuth 托管端点与 connector × domain 默认 exact 具体名的编译期唯一事实源
+// OAuth 托管端点与 vendor × domain 默认 exact 具体名的编译期唯一事实源
 // （自定义模型与模型映射设计 §11.1/§12、投影接口固定契约 §304 与
 // 接口契约与权限矩阵 `GET /__aisys__/api/accounts/connector-options` 目标载荷）。
 //
@@ -14,7 +14,7 @@
 //     gateway oauthmgmt 四家 OAuth 常量迁入 registry 作为唯一真源（设计
 //     §11.1「OAuth 端点从 oauthmgmt 常量迁入 registry」）；oauthmgmt 自身
 //     改读 registry 归后续批次，本文件迁入后不得在第二处复制端点字面量；
-//   - connector × domain 默认具体名（DefaultSupportedModels，每项
+//   - vendor × domain 默认具体名（DefaultSupportedModels，每项
 //     {model, matchMode}，目标态只用 exact）：把 vendor 级
 //     default_supported_models_json（maintenance pgSeedProviders，跨域混装
 //     清单）按该 vendor 内置目录行（model_catalog_data_gen.go 的 Mode /
@@ -51,7 +51,7 @@ package contracts
 
 import "strings"
 
-// ConnectorModelMatchModeExact 是 connector × domain 默认支持项的目标态
+// ConnectorModelMatchModeExact 是 vendor × domain 默认支持项的目标态
 // matchMode（自定义模型与模型映射设计 §5.1/§304：目标态默认只用 exact）。
 const ConnectorModelMatchModeExact = "exact"
 
@@ -109,13 +109,28 @@ type ConnectorOAuthInfo struct {
 	OAuthType        string `json:"oauthType"`
 }
 
-// ConnectorDefaultModel 是 connector × domain 的默认支持项。
+// ConnectorOAuthEndpoints 返回 driver 的托管 OAuth 授权/刷新端点（registry
+// 唯一真源）。oauthmgmt 与 jobs oauthrefresh 的端点常量由此派生，禁止各自
+// 保留第二份字面量。未知 driver 返回 false。
+func ConnectorOAuthEndpoints(driver string) (ConnectorOAuthInfo, bool) {
+	info, ok := connectorOAuthEndpointRows[strings.TrimSpace(driver)]
+	return info, ok
+}
+
+// DefaultProtocolProfileForVendor 返回 vendor 的新建默认连接 preset（registry
+// 唯一真源）；未知 vendor 返回空串。草稿/测试链省略 preset 时必须与本函数
+// 一致，不得另维护 vendor switch。
+func DefaultProtocolProfileForVendor(vendor string) string {
+	return connectorDefaultPresetByVendor[strings.ToLower(strings.TrimSpace(vendor))]
+}
+
+// ConnectorDefaultModel 是 vendor × domain 的默认支持项。
 type ConnectorDefaultModel struct {
 	Model     string `json:"model"`
 	MatchMode string `json:"matchMode"`
 }
 
-// ConnectorDefaultExactModelNames 返回 connector × domain 默认矩阵中
+// ConnectorDefaultExactModelNames 返回 vendor × domain 默认矩阵中
 // match_mode=exact 的具体名（保持 registry 顺序）。第二个返回值 hasDefault
 // 表示该组合在矩阵中显式声明了默认具体名：false = no_default（或默认项无
 // exact）。调用方（OAuth 托管建户、导入 v2 省略回填、公开 API/检查模型缺省
@@ -155,6 +170,10 @@ type ConnectorOption struct {
 	// ProtocolProfileID 是 registry 连接预设 code（14 值），即目标架构的
 	// 协议档案身份；不是历史 provider_protocol_profiles 的 profile_* 命名空间。
 	ProtocolProfileID string `json:"protocolProfileId"`
+	// ProviderProtocolProfileID 是 preset 唯一对应的历史 profile_* 档案 id
+	// （registry ProfileID 投影）。管理面表单仍以该 id 作为档案身份，读面与
+	// 投影共用同一 registry 映射，前端不得再维护 profile↔preset 对照表。
+	ProviderProtocolProfileID string `json:"providerProtocolProfileId"`
 	// DefaultProtocolProfile 标记该连接器所属 preset 是其 vendor 的新建默认
 	// 协议档案（`connectorDefaultPresetByVendor`）。同一 vendor 下所有连接器
 	// 里恰有一个 preset 的全行带该标记；前端据此选定创建表单的初始档案，
@@ -449,7 +468,7 @@ func connectorCredentialFieldsFor(driver, accountType, preset, oauthType string)
 }
 
 // ---------------------------------------------------------------------------
-// connector × domain 默认 exact 具体名（vendor 默认清单按内置目录归域）
+// vendor × domain 默认 exact 具体名（vendor 默认清单按内置目录归域）
 // ---------------------------------------------------------------------------
 
 // connectorDomainDefaultModels 是一个 vendor × domain 的默认支持项声明：
@@ -640,19 +659,20 @@ func buildConnectorOptionRecords() []connectorOptionRecord {
 		}
 		current = &connectorOptionRecord{
 			ConnectorOption: ConnectorOption{
-				ConnectorID:            connectorOptionID(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset),
-				DisplayName:            connectorDisplayName(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset),
-				Domains:                []string{combo.Domain},
-				VendorCode:             driver.Vendor,
-				DriverCode:             combo.Driver,
-				AccountType:            combo.AccountType,
-				OAuthType:              combo.OAuthType,
-				ProtocolProfileID:      combo.Preset,
-				DefaultProtocolProfile: connectorDefaultPresetByVendor[driver.Vendor] == combo.Preset,
-				ProtocolSurfaceCode:    surface,
-				CredentialFields:       connectorCredentialFieldsFor(combo.Driver, combo.AccountType, combo.Preset, combo.OAuthType),
-				DefaultBaseURL:         preset.DefaultBaseURL,
-				OAuth:                  oauth,
+				ConnectorID:               connectorOptionID(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset),
+				DisplayName:               connectorDisplayName(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset),
+				Domains:                   []string{combo.Domain},
+				VendorCode:                driver.Vendor,
+				DriverCode:                combo.Driver,
+				AccountType:               combo.AccountType,
+				OAuthType:                 combo.OAuthType,
+				ProtocolProfileID:         combo.Preset,
+				ProviderProtocolProfileID: preset.ProfileID,
+				DefaultProtocolProfile:    connectorDefaultPresetByVendor[driver.Vendor] == combo.Preset,
+				ProtocolSurfaceCode:       surface,
+				CredentialFields:          connectorCredentialFieldsFor(combo.Driver, combo.AccountType, combo.Preset, combo.OAuthType),
+				DefaultBaseURL:            preset.DefaultBaseURL,
+				OAuth:                     oauth,
 			},
 		}
 	}

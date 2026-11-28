@@ -7,15 +7,19 @@ import (
 	"strings"
 )
 
-// Anthropic OAuth constants mirror anthropic-oauth.service.ts.
+// Anthropic OAuth constants mirror anthropic-oauth.service.ts. 授权/刷新端点由
+// shared/contracts registry 派生（oauth_endpoints.go）。
 const (
 	AnthropicOAuthClientID     = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-	AnthropicOAuthAuthorizeURL = "https://claude.ai/oauth/authorize"
-	AnthropicOAuthTokenURL     = "https://platform.claude.com/v1/oauth/token"
 	AnthropicOAuthRedirectURI  = "https://platform.claude.com/oauth/code/callback"
 	AnthropicOAuthBrowserScope = "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload"
 	anthropicOAuthBaseURL      = "https://api.anthropic.com/v1"
 	anthropicSessionNamespace  = "anthropic-oauth:sessions"
+)
+
+var (
+	AnthropicOAuthAuthorizeURL = mustOAuthEndpoints("anthropic").AuthorizationURL
+	AnthropicOAuthTokenURL     = mustOAuthEndpoints("anthropic").RefreshURL
 )
 
 // anthropicOAuthSession mirrors AnthropicOAuthSession.

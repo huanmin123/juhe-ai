@@ -701,11 +701,6 @@ func TestAccountAttemptBuilders(t *testing.T) {
 	if attempt.UpstreamURL != "concurrency:limit" || attempt.Message != "并发上限" {
 		t.Fatalf("capacity attempt = %#v", attempt)
 	}
-	guidance := &gatewaypreauth.GatewayAgentGuidanceResponse{Message: "仅本账户可用"}
-	attempt = accountScopedGuidanceAttempt(account, guidance)
-	if attempt.UpstreamURL != "gateway:agent_guidance" || attempt.Message != "仅本账户可用" {
-		t.Fatalf("guidance attempt = %#v", attempt)
-	}
 	attempt = requestDeduplicatedAttempt(account, "duplicate")
 	if attempt.UpstreamURL != "account:request_deduplicated" || attempt.Message != "请求内候选已尝试：duplicate" {
 		t.Fatalf("dedup attempt = %#v", attempt)
@@ -884,9 +879,6 @@ func TestShouldRetainTransportFailureForRecovery(t *testing.T) {
 func TestIsLocalRequestFailure(t *testing.T) {
 	if isLocalRequestFailure(errors.New("x")) {
 		t.Fatal("普通错误不是本地请求失败")
-	}
-	if !isLocalRequestFailure(&gatewaypreauth.GatewayAgentGuidanceResponse{}) {
-		t.Fatal("guidance 响应是本地请求失败")
 	}
 	if !isLocalRequestFailure(&gatewaypreauth.GatewayLocalProtocolResponse{}) {
 		t.Fatal("local protocol 响应是本地请求失败")

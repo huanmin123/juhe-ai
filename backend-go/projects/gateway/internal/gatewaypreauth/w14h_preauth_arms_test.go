@@ -8,8 +8,8 @@ package gatewaypreauth
 //   - responses.go BuildChatCompletions/BuildGateway/BuildAnthropic/
 //     BuildGeminiGatewayStreamFailureEvent 的 json.Marshal 错误臂（398-400、
 //     427-429、437-439、447-449）：入参均为 map/payload 结构体，恒可序列化。
-//   - errorresponse.go writeGuidanceJSON/mustJSON 的 json.Marshal 错误臂
-//     （282-284、589-591）：入参均为 map[string]any，恒可序列化。
+//     （errorresponse.go writeGuidanceJSON/mustJSON 的同款不可达臂已随
+//     guidance 死链退役整链删除，待办 T176。）
 
 import (
 	"context"
@@ -303,15 +303,6 @@ func TestW14HResponseWriterAndPayloadArms(t *testing.T) {
 	resolved, ok := asValidationOrCodexAdapterError(validation)
 	if !ok || resolved.Message != "m" {
 		t.Fatalf("校验错误=%v/%v", resolved, ok)
-	}
-	// responsesGuidanceOutputTexts：非 map / 无 content / 非 string text。
-	texts := responsesGuidanceOutputTexts([]any{
-		"not-a-map",
-		map[string]any{"content": "not-array"},
-		map[string]any{"content": []any{"not-map", map[string]any{"text": "hit"}, map[string]any{"other": 1}}},
-	})
-	if len(texts) != 2 || texts[0] != "hit" || texts[1] != "" {
-		t.Fatalf("guidance texts=%v", texts)
 	}
 }
 

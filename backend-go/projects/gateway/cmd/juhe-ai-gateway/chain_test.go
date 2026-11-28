@@ -185,7 +185,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			expedited_recovery_enabled INTEGER NOT NULL DEFAULT 0,
 			stream_failure_count INTEGER NOT NULL DEFAULT 0,
 			stream_failure_window_started_at TEXT, account_expires_at TEXT,
-			health_check_model TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT,
+			health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT,
 			last_health_check_at TEXT, next_health_check_at TEXT, last_health_success_at TEXT,
 			health_check_failure_count INTEGER NOT NULL DEFAULT 0, health_check_failure_started_at TEXT,
 			last_health_check_status_code INTEGER, last_health_check_error_code TEXT,
@@ -258,7 +258,7 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			created_by TEXT NOT NULL, created_at TEXT NOT NULL,
 			revoked_by TEXT, revoked_at TEXT,
 			grant_id TEXT, accepted_at TEXT, accepted_by TEXT,
-			declined_at TEXT, declined_by TEXT, returned_at TEXT, returned_by TEXT,
+			declined_at TEXT, declined_by TEXT,
 			expiry_cycle INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)`,
 		// 组级授权领取行（send-and-claim 的 whole visibility contract；
 		// recordGroupAuthorizationClaim 写侧同形状）。
@@ -283,16 +283,6 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			id TEXT PRIMARY KEY, name TEXT, type TEXT NOT NULL, host TEXT NOT NULL, port INTEGER NOT NULL,
 			username TEXT, password_encrypted TEXT, enabled INTEGER NOT NULL DEFAULT 1,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		// Real-DDL shape (Node business-schema.ts + maintenance
-		// sqlite_schema.go): composite primary key, NO id column. The drifted
-		// hand-built `id` column masked the account_model_mappings ORDER BY
-		// defect on fresh databases.
-		`CREATE TABLE account_model_mappings (
-			account_id TEXT NOT NULL, provider_code TEXT NOT NULL,
-			source_model TEXT NOT NULL, source_endpoint_family TEXT NOT NULL,
-			upstream_model TEXT NOT NULL, upstream_endpoint_family TEXT NOT NULL,
-			enabled INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
-			PRIMARY KEY (account_id, source_model, source_endpoint_family))`,
 		`CREATE TABLE response_inspection_policies (
 			id TEXT PRIMARY KEY, name TEXT, enabled INTEGER NOT NULL, priority INTEGER NOT NULL,
 			scope_type TEXT NOT NULL, protocol_code TEXT, provider_code TEXT, match_json TEXT,
@@ -321,20 +311,6 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 			audio_output_usd_per_1m REAL, output_usd_per_image REAL,
 			supports_prompt_caching BOOLEAN NOT NULL DEFAULT FALSE, catalog_visible BOOLEAN NOT NULL DEFAULT TRUE,
 			source TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		// Real-DDL shape (maintenance sqlite_schema_business.go): the openai
-		// 兼容目录源扩展读取 providers + provider_protocol_profiles 判定
-		// openai 协议子供应商（Node modelCatalogSourceProviderCodesAsync）。
-		`CREATE TABLE providers (
-			id TEXT PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT,
-			parent_code TEXT, enabled INTEGER NOT NULL DEFAULT 1,
-			default_supported_models_json TEXT NOT NULL DEFAULT '[]',
-			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		`CREATE TABLE provider_protocol_profiles (
-			id TEXT PRIMARY KEY, provider_code TEXT NOT NULL, name TEXT NOT NULL, description TEXT,
-			enabled INTEGER NOT NULL DEFAULT 1, protocol_code TEXT NOT NULL, protocol_version TEXT NOT NULL,
-			base_url TEXT NOT NULL, default_health_check_model TEXT NOT NULL,
-			account_types_json TEXT NOT NULL, capabilities_json TEXT NOT NULL,
-			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
 		// 供应商解耦新表（供应商与上游协议面重构设计 §3/§5.1，maintenance
 		// sqlite_schema_business.go 同构去 FK）：vendors/models 单表目录与
 		// account_entry_mappings 入口映射，供并集装载器与目录源真实读取。
@@ -544,9 +520,9 @@ func seedChainRuntimeRows(t *testing.T, db *sql.DB, fixture *chainFixture) strin
 		t.Fatalf("encrypt credentials: %v", err)
 	}
 	seed(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version,
-			name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model
-		) VALUES (?, ?, 'openai', 'prof_1', 'openai', 'v1', '账户一', 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
+			id, system_account_id, vendor_code, protocol_code, protocol_version,
+			name, type, status, schedulable, credentials_encrypted, deleted_at
+		) VALUES (?, ?, 'openai', 'openai', 'v1', '账户一', 'api_key', 'active', 1, ?, NULL)`,
 		fixture.accountID, fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		fixture.groupID, fixture.systemAccount, fixture.accountID, now)
@@ -562,13 +538,15 @@ func seedChainRuntimeRows(t *testing.T, db *sql.DB, fixture *chainFixture) strin
 	// endpoint_mode_unsupported）与生产 opt-in 语义一致；需要 responses 能力
 	// 的用例经 chainPointAccountAtUpstream 的变参 modes 显式声明。
 	seed(`INSERT INTO account_endpoint_modes (connection_id, endpoint_mode) VALUES ('conn_acc_1', 'chat_json'), ('conn_acc_1', 'chat_sse')`)
-	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_1' WHERE id = ?`, fixture.accountID)
-	// 供应商解耦形态（设计 §3/§4）：支持模型经 models 单表 + model_id 外键；
-	// 旧 provider_code/model 列保留供禁改的调度水合读取（chain_accounts.go）。
-	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES (?, 'mdl_gpt-test', 'gpt-test', 'exact', ?)`,
-		fixture.accountID, now)
+	// v27 支持项形态（自定义模型与模型映射设计 §5.1）：支持项自持独立 id +
+	// upstream_model + match_mode，catalog_model_id 可选指向 models.id；账户
+	// 健康检查引用走 health_check_supported_model_id，旧 health_check_model
+	// 列与 model_id 外键已拆除。
 	seed(`INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status, supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at)
 		VALUES ('mdl_gpt-test', 'openai', 'gpt-test', 'gpt-test', 'global', 'active', '["chat_json","chat_sse"]', 1.0, ?, ?)`, now, now)
+	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id, created_at) VALUES (?, 'asm_gpt-test', 'gpt-test', 'exact', 'mdl_gpt-test', ?)`,
+		fixture.accountID, now)
+	seed(`UPDATE accounts SET health_check_connection_id = 'conn_acc_1', health_check_supported_model_id = 'asm_gpt-test' WHERE id = ?`, fixture.accountID)
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status) VALUES ('rs_1', ?, '默认', 'normal', NULL, 'active')`,
 		fixture.systemAccount)
 	seed(`INSERT INTO route_strategy_groups (id, route_strategy_id, system_account_id, group_id, priority, weight, status, created_at)
@@ -583,6 +561,22 @@ func seedChainRuntimeRows(t *testing.T, db *sql.DB, fixture *chainFixture) strin
 		fixture.systemAccount, gatewayruntimecache.HashSecret(secret), now, now)
 	seedSettingsDefaults(t, db)
 	return secret
+}
+
+// chainSeedHealthCheckSupportModel 给夹具账户补 v27 支持项并回填
+// health_check_supported_model_id（支持项 id 与 upstream_model 同名，match_mode
+// 固定 exact）。共享夹具 DDL 无生产复合外键/延迟触发器，因此直接写终态；
+// 真实 DDL 用例必须按创建事务顺序（账户 NULL → 支持项 → UPDATE）单独处理。
+func chainSeedHealthCheckSupportModel(t *testing.T, db *sql.DB, accountID, model string) {
+	t.Helper()
+	now := "2026-09-04T00:00:00.000Z"
+	if _, err := db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, ?, ?, 'exact', ?) ON CONFLICT DO NOTHING`), accountID, model, model, now); err != nil {
+		t.Fatalf("seed health support model %s/%s: %v", accountID, model, err)
+	}
+	if _, err := db.Exec(fixtureBind(`UPDATE accounts SET health_check_supported_model_id = ? WHERE id = ?`), model, accountID); err != nil {
+		t.Fatalf("bind health support model %s/%s: %v", accountID, model, err)
+	}
 }
 
 // seedSettingsDefaults reuses the shared dialect-aware seedSystemSettings
@@ -1541,7 +1535,7 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 	statements := []string{
 		`CREATE TABLE groups (id TEXT PRIMARY KEY, system_account_id TEXT, enabled INTEGER, group_type TEXT, group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT)`,
 		`CREATE TABLE super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, vendor_code TEXT, connection_driver_code TEXT, provider_protocol_profile_id TEXT, protocol_code TEXT, protocol_version TEXT, name TEXT, type TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, client_compatibility TEXT, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_model TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, vendor_code TEXT, connection_driver_code TEXT, protocol_code TEXT, protocol_version TEXT, name TEXT, type TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT, system_account_id TEXT, group_id TEXT, account_authorization_id TEXT, local_priority INTEGER, local_super_priority_enabled INTEGER, local_fallback_enabled INTEGER, enabled INTEGER, created_at TEXT)`,
 		// v27 单形状夹具（同 seedChainBusinessSchema，列保持宽松：毒行用例需
 		// 能插入 NULL upstream_model 以触发装载器扫描失败）：catalog_model_id /

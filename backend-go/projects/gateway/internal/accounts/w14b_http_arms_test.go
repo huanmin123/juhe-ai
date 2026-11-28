@@ -13,7 +13,6 @@ import (
 
 func TestW14BUnauthenticatedArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	// 未登录（jar 无 cookie）：写路由 401。
 	for _, item := range []struct{ method, path string }{
 		{http.MethodPost, "/__aisys__/api/accounts"},
@@ -41,11 +40,10 @@ func TestW14BUnauthenticatedArms(t *testing.T) {
 
 func TestW14BBadScopeQueryArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-scope", adminID, "w14b-scope", "active")
 	// systemAccountId 空白值 → 400（scopeQueryOK 臂）。
-	code, _ := env.do(t, http.MethodPost, "/__aisys__/api/accounts?systemAccountId=", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"x","type":"api_key","credentials":{"api_key":"sk-abc123456","base_url":"https://api.openai.com/v1"}}`)
+	code, _ := env.do(t, http.MethodPost, "/__aisys__/api/accounts?systemAccountId=", `{"providerCode":"gpt","name":"x","type":"api_key","credentials":{"api_key":"sk-abc123456","base_url":"https://api.openai.com/v1"}}`)
 	if code != http.StatusBadRequest {
 		t.Fatalf("空白 systemAccountId 创建应 400：%d", code)
 	}
@@ -74,7 +72,6 @@ func TestW14BBadScopeQueryArms(t *testing.T) {
 
 func TestW14BSub2APIOAuthSourceArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
@@ -139,7 +136,6 @@ func TestW14BScheduleNextCheckArms(t *testing.T) {
 
 func TestW14BAdvanceDispatchFamilyEntry(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-fam", adminID, "w14b-fam", "active")
 	ctx := context.Background()

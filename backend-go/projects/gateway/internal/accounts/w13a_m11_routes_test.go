@@ -136,13 +136,13 @@ func TestW13AM11BalanceTestDraftArms(t *testing.T) {
 	}
 	// 草稿准备失败：分组不存在 → 400 pipeline。
 	if code, payload := env.do(t, http.MethodPost, path,
-		`{"account":{"groupId":"grp-w13a-none","providerCode":"gpt","type":"api_key","providerProtocolProfileId":"prof-gpt",
+		`{"account":{"groupId":"grp-w13a-none","providerCode":"gpt","type":"api_key",
 		"credentials":{"api_key":"sk-w13a"}},"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"newapi"}}`); code != http.StatusBadRequest {
 		t.Fatalf("草稿分组无效应 400：%d %v", code, payload)
 	}
 	// 完整草稿 + 装配端口抛错 → 失败快照 200（346-353）。
 	draftBody := func(groupID string) string {
-		return `{"account":{"groupId":"` + groupID + `","providerCode":"gpt","type":"api_key","providerProtocolProfileId":"prof-gpt",
+		return `{"account":{"groupId":"` + groupID + `","providerCode":"gpt","type":"api_key",
 		"credentials":{"api_key":"sk-w13a","base_url":"https://api.openai.com/v1"}},"balanceQueryConfig":{"adapter":"builtin","preferredBuiltinAdapter":"newapi"}}`
 	}
 	env.store.SetManualBalanceRefresher(&w13aFakeBalanceRefresher{testDraftErr: errors.New("w13a-探针失败")})

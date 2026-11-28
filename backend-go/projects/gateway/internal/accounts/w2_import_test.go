@@ -3,7 +3,7 @@ package accounts
 // W2 导入切片测试：native 导入文档的规划（preview）与执行（confirm）契约。
 // 覆盖根校验、字段解析、供应商/协议档案校验、分组与代理解析、重复标记、
 // 执行器的创建/复用/跳过/失败语义，以及 m09 路由层的参数校验与审计入口。
-// 与既有测试共用 newTestEnv / seedOpenAICompatibleProvider 基建。
+// 与既有测试共用 newTestEnv 基建。
 
 import (
 	"context"
@@ -97,7 +97,6 @@ func w2Messages(item ImportItem) string {
 
 func TestW2ImportPreviewNativeSuccess(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	data := w2NativeDoc(
@@ -143,7 +142,6 @@ func TestW2ImportPreviewNativeSuccess(t *testing.T) {
 
 func TestW2ImportPreviewRootValidation(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	cases := []struct {
@@ -196,7 +194,6 @@ func TestW2ImportPreviewRootValidation(t *testing.T) {
 
 func TestW2ImportPreviewFieldValidation(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	// 每条用例构造一个非法账户，断言规划器把失败收敛为该账户的 message。
@@ -278,7 +275,6 @@ func w2RepeatedTags(n int) []any {
 
 func TestW2ImportPreviewProviderValidation(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	// 停用的供应商与协议档案：直接插库控制 enabled。
@@ -313,7 +309,6 @@ func TestW2ImportPreviewProviderValidation(t *testing.T) {
 
 func TestW2ImportPreviewGroupResolution(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	now := "2026-01-01T00:00:00.000Z"
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
@@ -384,7 +379,6 @@ func TestW2ImportPreviewGroupResolution(t *testing.T) {
 
 func TestW2ImportPreviewProxyResolution(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	now := "2026-01-01T00:00:00.000Z"
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, test_status, created_at, updated_at)
@@ -486,7 +480,6 @@ func TestW2ImportPreviewProxyResolution(t *testing.T) {
 
 func TestW2ImportPreviewDuplicateNames(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	accounts := []map[string]any{w2APIKeyAccount("同名", "g"), w2APIKeyAccount("同名", "g")}
 
@@ -516,7 +509,6 @@ func TestW2ImportPreviewDuplicateNames(t *testing.T) {
 
 func TestW2ImportConfirmExecutesPlan(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	// HTTP confirm 链路：覆盖 handler、审计 sink 与执行器。
@@ -614,7 +606,6 @@ func TestW2ImportConfirmExecutesPlan(t *testing.T) {
 
 func TestW2ImportMediaDomainPreservesPendingTest(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 	// P2b2 §11.5：gpt × video 在 registry 无默认具体名，媒体导入需显式提交
 	// supportedModels（含显式检查模型 gpt-4o-mini 作 exact 锚点）。
@@ -646,7 +637,6 @@ func w2ToStrings(values []any) []string {
 
 func TestW2ImportPreviewHTTPValidation(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	cases := []struct {
@@ -693,7 +683,6 @@ func TestW2ImportPreviewHTTPValidation(t *testing.T) {
 
 func TestW2ImportTargetOwnerRequired(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	// viewer 为空且无过滤范围时缺少归属上下文。
 	_, err := env.store.PreviewImport(context.Background(),
 		w2NativeDoc([]map[string]any{w2APIKeyAccount("a", "g")}, nil), "", ImportOptions{}, AccessScope{IsAdmin: true})
@@ -708,7 +697,6 @@ func TestW2ImportTargetOwnerRequired(t *testing.T) {
 
 func TestW2ImportPreviewInvalidSourceMode(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	_, err := env.store.PreviewImport(context.Background(),
 		w2NativeDoc([]map[string]any{w2APIKeyAccount("a", "g")}, nil), "bogus-mode", ImportOptions{},

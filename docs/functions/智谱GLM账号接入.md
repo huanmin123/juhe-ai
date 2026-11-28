@@ -38,7 +38,7 @@
 type ProviderCode = 'glm'
 ```
 
-建议显示名称为 `智谱 GLM`。`glm` 是独立供应商，不能复用 `gpt` 供应商、`profile_gpt_openai_v1` 或 GPT / Codex 客户端策略。`providerCode=openai` 仍作为 OpenAI v1 聚合目录；GLM 的 OpenAI v1 模型可以进入 `openai` 聚合目录，但 GLM 自身账号池、分组、模型价格和响应策略归属于 `glm`。
+建议显示名称为 `智谱 GLM`。`glm` 是独立供应商，不能复用 `gpt` 供应商、`profile_gpt_openai_v1` 或 GPT / Codex 客户端策略。通用 `openai` 兼容供应商已于 2026-11-05 退役，不存在 `openai` 聚合目录；GLM 自身账号池、分组、模型价格和响应策略归属于 `glm`。
 
 目标协议档案：
 
@@ -51,7 +51,7 @@ type ProviderCode = 'glm'
 
 OpenAI Chat 两套现有档案的账户真实能力仍只声明 `chat_completions`；Anthropic v1 档案只声明 Messages / Models，不默认写入 `message_token_counting`。Responses 档案只有在代码落地且通过 Mock + 最小真实请求后，才可写入 `responses_json/responses_sse`。2026-11-07 跨协议映射退役后，GLM Chat 账户不再承接 Responses / Codex Responses 请求（原“账号模型别名显式声明 `responses -> chat_completions`”的入口已删除）。
 
-存储实现必须允许同一供应商在同一协议版本下存在多条协议档案。当前如果 `provider_protocol_profiles` 仍用 `UNIQUE(provider_code, protocol_code, protocol_version)` 作为唯一约束，GLM 两条 `glm + openai/v1` 档案会互相冲突；落地前应改为以 `id` 作为稳定唯一键，或新增 `profile_kind` / `connection_type` 后按 `provider_code + connection_type` 做业务唯一约束。分组名称唯一约束为 `(system_account_id, name)`、每个系统账户作用域最多一个默认分组；分组实体的 `provider_code` 供应商维度已退役，账户加入分组不再按 `provider_code` 校验（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)）。
+存储实现必须允许同一供应商在同一协议版本下存在多条协议档案。协议档案身份由 `shared/contracts` 连接器 registry 的 preset↔profile 唯一映射承载（历史 `provider_protocol_profiles` 表已删除）；GLM 的 `glm_general_openai_v1` 与 `glm_coding_openai_v1` 两条 OpenAI/v1 档案按 preset 独立登记、互不冲突。分组名称唯一约束为 `(system_account_id, name)`、每个系统账户作用域最多一个默认分组；分组实体的 `provider_code` 供应商维度已退役，账户加入分组不再按 `provider_code` 校验（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)）。
 
 `https://open.bigmodel.cn/api/anthropic` 已接入为独立 Anthropic v1 档案：
 
@@ -240,11 +240,11 @@ GLM 模型目录必须单独维护在 `glm` 供应商下，不要混进 GPT 价�
 
 ## 分组、授权与 API Key 路由
 
-GLM 默认只创建一个供应商默认分组：默认 GLM 分组。通用 GLM API、GLM Coding OpenAI Chat、目标 Responses 和 GLM Coding Anthropic Messages 的差异由 AI 账户接入类型和 `provider_protocol_profile_id` 表达，不再拆成多个默认分组。
+GLM 默认只创建一个默认分组：默认 GLM 分组（按供应商命名，不绑定供应商）。通用 GLM API、GLM Coding OpenAI Chat、目标 Responses 和 GLM Coding Anthropic Messages 的差异由 AI 账户 `connection_preset_code`（`providerProtocolProfileId` 由其派生）和接入类型表达，不再拆成多个默认分组。
 
 账户加入分组不再按 `providerCode` 校验（分组实体的供应商维度已退役）。分组只负责调度、并发、排序和 API Key 号池，不承接通用 / Coding / Anthropic 的协议语义。
 
-API Key 绑定的路由策略允许跨供应商分组；一个本地 API Key 可以通过策略路由同时使用 GPT、GLM、DeepSeek 等供应商分组。请求进入网关后先按模型和账户能力筛选目标供应商，再在目标供应商分组内按账户自身接入类型、endpoint mode、支持模型和模型映射过滤候选账户。跨供应商路由详见 [自定义模型与模型映射设计](自定义模型与模型映射设计.md) 和 [策略路由设计](策略路由设计.md)。
+API Key 绑定的路由策略允许跨供应商；一个本地 API Key 可以通过策略路由同时使用 GPT、GLM、DeepSeek 等账户所在的分组。请求进入网关后先按模型和账户能力筛选目标供应商，再在已绑定的分组内按账户自身接入类型、endpoint mode、支持模型和模型映射过滤候选账户。跨供应商路由详见 [自定义模型与模型映射设计](自定义模型与模型映射设计.md) 和 [策略路由设计](策略路由设计.md)。
 
 ## 账号测试
 
@@ -254,11 +254,13 @@ GLM 账户测试必须复用真实网关链路：
 - GLM Coding 账户的普通测试路径使用 `/v1/chat/completions`；**（已随 2026-11-07 退役）** 原“在普通 GLM OpenAI v1 账户配置 `responses -> chat_completions` 模型别名后从 `/v1/responses` 进入本地 bridge”的 Codex Responses bridge 路径已删除；GLM Chat 账户不再承接 Responses 入站。
 - 方案目标的 Responses 档案实施后，必须增加独立 `/v1/responses` JSON/SSE 测试，确认请求命中 `/api/v1/responses`；该测试与 Chat bridge 分开计账和审计。
 - 新建账户的检查模型由创建事务在最终支持模型集内解析（首个声明该检查形态的模型，无声明时回落首个支持模型），保存后后台检查严格使用账户自己的 `healthCheckModel`。
-- OpenAI 标准测试请求不发送 Responses 字段，例如 `input`、`instructions`、`max_output_tokens`、`store` 或 Codex 专属 metadata；Codex bridge 测试只发送最小 Responses SSE 请求。
+- OpenAI 标准测试请求不发送 Responses 字段，例如 `input`、`instructions`、`max_output_tokens`、`store` 或 Codex 专属 metadata；Codex bridge 已随 2026-11-07 跨协议映射退役删除。
 - 人工测试成功或失败都不改写账户状态、检查模型、调度、冷却或最近错误。
 - Coding Plan 测试会消耗套餐资源，应保持最小 prompt、低输出上限和明确的用户提示；账户页面不提供多账户批量测试。
 
 ## 接入前缺口审计
+
+> 历史截面：以下为 GLM 正式接入前的缺口审计表。其中 Codex bridge / Responses → Chat 转换相关行已随 2026-11-07 跨协议映射退役删除；保留原表仅作实施过程溯源，现行能力以本文其余章节和 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2 为准。
 
 下列事项是正式实现前必须补齐或明确的缺口，避免把 GLM 当成 GPT API Key 的简单换壳：
 
@@ -266,7 +268,7 @@ GLM 账户测试必须复用真实网关链路：
 | --- | --- | --- |
 | 官方资料 | 已核对 Coding Plan 工具接入表、Codex、Claude Code 和最新模型页：官方列出 Chat、Anthropic Messages、Responses 三个不同 Base URL；Responses 字段、事件和模型白名单仍需真实验证。 | 页面正文对 Responses 展开不足；若未按独立 profile 处理，容易把 `/responses` 错发到 Chat URL 或误把 bridge 当原生能力。 |
 | Schema（PostgreSQL） | `provider_protocol_profiles` 必须支持同一 `provider_code + protocol_code + protocol_version` 下多条档案，或新增 `connection_type/profile_kind` 参与业务唯一约束。 | 现有唯一约束如果只按供应商和协议版本，会阻止 `profile_glm_general_openai_v1` 与 `profile_glm_coding_openai_v1` 同时 seed；Anthropic Messages 档案也必须独立保存。（原"SQLite schema"口径为双方言时期表述，已随 2026-10-25 存储收口退役。） |
-| 供应商档案 | 在现有三个档案外新增目标 `profile_glm_coding_openai_responses_v1`、Responses profile family 和单个默认 GLM 分组，不复用 GPT、通用 OpenAI 或官方 Anthropic 档案。 | 只靠 `base_url` 区分会导致模型目录、价格、账号测试和错误排障混用。 |
+| 供应商档案 | 在现有三个档案外新增目标 `profile_glm_coding_openai_responses_v1`、Responses profile family 和单个默认 GLM 分组，不复用 GPT 或官方 Anthropic 档案。 | 只靠 `base_url` 区分会导致模型目录、价格、账号测试和错误排障混用。 |
 | Driver 注册 | 新增 GLM provider driver、credential driver、model pricing/catalog driver 和前端 provider capability，不只新增数据库 seed。 | 未注册 driver 时会在凭据归一化、上游 URL 构造、模型目录或价格查找处失败。 |
 | 账户创建 | 前端、后端写接口、导入协议和外部推送接口都要显式接收 `providerProtocolProfileId`，编辑时默认不允许原地切换接入类型。 | 只保存 `accounts.type = api_key` 无法区分通用 API Key、Coding Plan Key 与 Coding Anthropic Key，后续无法判断额度、默认模型和测试入口。 |
 | 导入导出 | GLM 导出必须输出可 round-trip 的 `providerProtocolProfileId`，导入预览、确认导入和导出 JSON 的字段白名单保持一致。 | 如果导出只保留 `providerCode/type/base_url`，重新导入时只能猜档案，容易把 Coding Key 导成通用账号。 |
@@ -278,12 +280,12 @@ GLM 账户测试必须复用真实网关链路：
 | 账号切换与恢复 | GLM Chat/Anthropic 继续按现有探针；目标 Responses 增加独立 JSON/SSE 探针。原生 Responses 的不透明状态不得在 GPT、GLM 或不同 GLM profile 间自动换号；Chat bridge 仍标记 `responses -> chat_completions`。 | Coding Plan 测试会消耗套餐；后台批量探测或错误恢复如果不节流，会把套餐额度浪费用在恢复任务上。 |
 | 模型目录 | GLM 云 API 模型、Coding Plan 模型、历史别名和 `glm-5.2[1m]` 这类工具侧模型后缀要逐项确认；开源权重只作为自托管参考，不等于云 API 模型。 | 把开源模型 ID、工具侧别名或已自动升级旧模型当成官方 API 计价模型，会导致 `/v1/models`、模型映射和成本估算失真。 |
 | 价格与 usage | 按官方价格页维护 GLM 价格；解析 `usage.prompt_tokens_details.cached_tokens`、推理 token 和 GLM 扩展 usage 字段；Coding Plan 的本地成本只作估算，不代表官方套餐余额。 | 普通 API 计费和 Coding 套餐权益语义不同，不能把本地美元成本展示成 Coding Plan 额度；漏解析推理 / 缓存字段会导致成本和诊断偏差。 |
-| 统计聚合 | `usage_records`、审计尝试、模型排行、错误排行和 AI 性能窗口都必须带 `providerCode=glm`、`provider_protocol_profile_id` 和实际 `model`；业务统计继续由 worker 预聚合，不在接口实时扫明细。 | GLM 通用和 Coding 可能有同名模型，仅按 `providerCode + model` 聚合会混掉不同档案的用量和错误。 |
-| 模型映射 | 下游模型名必须路由到目标 `provider_protocol_profile_id`；账户级模型映射要保存下游模型和 GLM 实际上游模型，用实际上游模型查价。 | 误把 `providerCode=openai` 聚合目录当作账号池，或让模型名在多个供应商档案中含义不清，会导致跨供应商错调度。 |
+| 统计聚合 | `usage_records`、审计尝试、模型排行、错误排行和 AI 性能窗口都必须带 `providerCode=glm`、`providerProtocolProfileId` 和实际 `model`；业务统计继续由 worker 预聚合，不在接口实时扫明细。 | GLM 通用和 Coding 可能有同名模型，仅按 `providerCode + model` 聚合会混掉不同档案的用量和错误。 |
+| 模型映射 | 下游模型名必须路由到目标连接 preset；账户级模型映射要保存下游模型和 GLM 实际上游模型，用实际上游模型查价。 | 误把其他供应商的账号池当作 GLM 档案，或让模型名在多个供应商档案中含义不清，会导致跨供应商错调度。 |
 | 审计排障 | 审计尝试、使用记录详情和错误详情应展示 `providerProtocolProfileId`、GLM 接入类型、下游模型、实际上游模型、价格模型和有界 usage 摘要。 | Coding Plan Key 错档案、同名模型路由、usage 字段异常时，只靠账号和分组反查定位成本高。 |
-| 授权与分组 | GLM 账户按供应商加入 GLM 分组；授权实例继承来源账户档案和上游凭据事实，调度时再按账户接入类型、endpoint mode、支持模型和模型映射过滤。 | 如果把通用 / Coding / Anthropic 写成分组语义，会导致同一供应商默认分组膨胀，用户创建账户时难以选择正确号池。 |
+| 授权与分组 | GLM 账户加入任意普通分组（分组不绑定供应商）；授权实例继承来源账户档案和上游凭据事实，调度时再按账户接入类型、endpoint mode、支持模型和模型映射过滤。 | 如果把通用 / Coding / Anthropic 写成分组语义，会导致默认分组膨胀，用户创建账户时难以选择正确号池。 |
 | 前端体验 | 账户创建页、编辑页、批量导入说明、模型选择、测试连接、错误提示、状态标签和日志筛选要区分通用（Chat API Key）、Coding Plan OpenAI（Coding API Key）、Coding Anthropic（Claude API Key）三个接入类型（2026-10-17 起展示名为协议短词，档案细节由描述文案承载）；目标档案未实施前不得出现在可提交枚举。 | 用户把 Key 填错档案时，如果前端只显示“API Key”，无法定位是 Key 无效还是接入类型选错。 |
-| Mock 与验证 | Mock AI 回归脚本和真实烟测需覆盖四档案目标矩阵、Chat JSON/SSE、Messages JSON/SSE、Responses JSON/SSE、未配置映射的 Chat 账号拒绝原生 Responses、显式 Responses -> Chat bridge、错误响应、无 usage 流式、错档案 Key、分组硬边界和统计落库。 | 只测保存账户会漏掉网关调度、协议转换、切号、恢复、usage 和统计链路的集成问题。 |
+| Mock 与验证 | Mock AI 回归脚本和真实烟测需覆盖四档案目标矩阵、Chat JSON/SSE、Messages JSON/SSE、Responses JSON/SSE、未配置映射的 Chat 账号拒绝原生 Responses、错误响应、无 usage 流式、错档案 Key、分组不绑定供应商和统计落库。 | 只测保存账户会漏掉网关调度、协议转换、切号、恢复、usage 和统计链路的集成问题。 |
 | Anthropic 端点 | Coding Plan 的 Anthropic Messages 端点已纳入独立 `profile_glm_coding_anthropic_v1`，只启用 Messages JSON/SSE。 | 该端点不能混进 OpenAI Chat 档案；公开 schema、header、usage 和 stream 细节仍需按 mock / 真实上游持续验收。 |
 | 套餐规则 | Coding Plan 官方定位为指定开发工具和产品环境使用；中转暴露给通用业务调用前需要确认使用边界。 | 错把 Coding Plan 当普通 GLM API 池对外共享，可能不符合套餐规则或触发公平使用限制。 |
 
@@ -364,9 +366,9 @@ GLM 账户测试必须复用真实网关链路：
 当前代码落地后至少覆盖：
 
 - 创建 Chat API Key（通用 GLM）账户，保存后落到 `profile_glm_general_openai_v1`。
-- 创建 Coding API Key（GLM Coding Plan）账户，保存后落到 `profile_glm_coding_openai_v1`。
-- 两类账户默认 `supported_endpoint_modes` 均为 `chat_json/chat_sse`；（已随 2026-11-07 退役）原“显式 `responses -> chat_completions` 模型别名命中时通过 bridge 承接流式 Responses”的分支已删除。
-- 两类账户绑定同一 GLM 供应商分组，账户协议档案由账户接入类型区分。
+- 创建 Coding API Key（GLM Coding Plan）账户，保存后落到 `connection_preset_code=glm_coding_openai_v1`（`providerProtocolProfileId=profile_glm_coding_openai_v1`）。
+- 两类账户的连接行默认 endpoint mode 均为 `chat_json/chat_sse`；（已随 2026-11-07 退役）原“显式 `responses -> chat_completions` 模型别名命中时通过 bridge 承接流式 Responses”的分支已删除。
+- 两类账户可加入同一普通分组（分组不绑定供应商），账户协议档案由账户接入类型区分。
 - OpenAI 标准账户测试使用 `/v1/chat/completions`；GLM Coding 普通账户测试也使用 `/v1/chat/completions`；通用 GLM API 默认模型为 `glm-5.2`，GLM Coding Plan 默认模型为 `glm-5.2`。
 - 网关请求通用 GLM API 时命中 `https://open.bigmodel.cn/api/paas/v4/chat/completions`。
 - 网关请求 GLM Coding Plan 时命中 `https://open.bigmodel.cn/api/coding/paas/v4/chat/completions`。

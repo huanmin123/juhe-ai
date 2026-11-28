@@ -6,14 +6,11 @@ import (
 )
 
 func TestLoadConfigDirectInputSource(t *testing.T) {
-	key := strings.Repeat("A", 43)
 	env := map[string]string{
 		"JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER":         "go",
 		"JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID":        "jobs-test",
 		"JUHE_AI_ACCOUNT_HEALTH_STORE":              "postgres",
 		"JUHE_AI_POSTGRES_URL":                      "postgres://jobs-output",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    t.TempDir(),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  key,
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET":  "credential-secret",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE":       "postgres",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://business-read-only",
@@ -30,14 +27,11 @@ func TestLoadConfigDirectInputSource(t *testing.T) {
 }
 
 func TestLoadConfigJ1CapacityDefaultsAndUpperBound(t *testing.T) {
-	key := strings.Repeat("A", 43)
 	base := map[string]string{
 		"JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER":         "go",
 		"JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID":        "jobs-test",
 		"JUHE_AI_ACCOUNT_HEALTH_STORE":              "postgres",
 		"JUHE_AI_POSTGRES_URL":                      "postgres://jobs-output",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    t.TempDir(),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  key,
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET":  "credential-secret",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE":       "postgres",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://business-read-only",
@@ -70,14 +64,11 @@ func TestLoadConfigJ1CapacityDefaultsAndUpperBound(t *testing.T) {
 }
 
 func TestLoadConfigDirectInputRequiresSeparateBusinessURL(t *testing.T) {
-	key := strings.Repeat("A", 43)
 	env := map[string]string{
 		"JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER":        "go",
 		"JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID":       "jobs-test",
 		"JUHE_AI_ACCOUNT_HEALTH_STORE":             "postgres",
 		"JUHE_AI_POSTGRES_URL":                     "postgres://jobs-output",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":   t.TempDir(),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY": key,
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET": "credential-secret",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE":      "postgres",
 	}
@@ -89,12 +80,9 @@ func TestLoadConfigDirectInputRequiresSeparateBusinessURL(t *testing.T) {
 // TestLoadConfigOwnerDefaultsToGoAndRejectsOthers：OWNER 缺省视为 go（完整
 // 配置无需显式 OWNER 即通过）；显式非 go 值（trim + 大小写不敏感）拒绝。
 func TestLoadConfigOwnerDefaultsToGoAndRejectsOthers(t *testing.T) {
-	key := strings.Repeat("A", 43)
 	base := map[string]string{
 		"JUHE_AI_POSTGRES_URL":                      "postgres://jobs-output",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://business-read-only",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    t.TempDir(),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  key,
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET":  "credential-secret",
 	}
 	for _, owner := range []string{"", "go", "GO", " go "} {
@@ -125,12 +113,9 @@ func TestLoadConfigOwnerDefaultsToGoAndRejectsOthers(t *testing.T) {
 // TestLoadConfigInstanceIDDefaultsToHostname：INSTANCE_ID 缺省取
 // os.Hostname()（出错或空时退化 "juhe-ai-jobs"，断言非空兜底）；显式值仍优先。
 func TestLoadConfigInstanceIDDefaultsToHostname(t *testing.T) {
-	key := strings.Repeat("A", 43)
 	base := map[string]string{
 		"JUHE_AI_POSTGRES_URL":                      "postgres://jobs-output",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://business-read-only",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    t.TempDir(),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  key,
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET":  "credential-secret",
 	}
 	cfg, err := LoadConfig(func(name string) string { return base[name] })
@@ -154,12 +139,9 @@ func TestLoadConfigInstanceIDDefaultsToHostname(t *testing.T) {
 // TestLoadConfigCredentialSecretFallsBackToSharedSecret：CREDENTIAL_SECRET
 // 缺省取 JUHE_AI_SECRET；两者均空 fail-fast 且文案同时列出两个变量。
 func TestLoadConfigCredentialSecretFallsBackToSharedSecret(t *testing.T) {
-	key := strings.Repeat("A", 43)
 	base := map[string]string{
 		"JUHE_AI_POSTGRES_URL":                      "postgres://jobs-output",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://business-read-only",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    t.TempDir(),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  key,
 	}
 	env := make(map[string]string, len(base)+1)
 	for name, value := range base {
@@ -191,9 +173,8 @@ func TestLoadConfigCredentialSecretFallsBackToSharedSecret(t *testing.T) {
 	}
 }
 
-// TestLoadConfigZeroConfigFailsArms：J1 必填项默认化后（2026-09-19 零配置
-// 决策），路径/input 目录/签名 key/凭据密钥（非生产回退开发密钥）均有缺省，
-// 仅注 DATA_DIR 即可完整装载；production 下凭据封套密钥缺失仍 fail-fast，
+// TestLoadConfigZeroConfigFailsArms：J1 必填项默认化后，凭据密钥（非生产
+// 回退开发密钥）有缺省；production 下凭据封套密钥缺失仍 fail-fast，
 // 显式配置始终优先。
 func TestLoadConfigZeroConfigFailsArms(t *testing.T) {
 	// PG 唯一形态：零配置不再可启动（POSTGRES_URL 必填 fail-fast；原「仅
@@ -255,16 +236,13 @@ func TestLoadConfigZeroConfigFailsArms(t *testing.T) {
 	}
 }
 
-// TestLoadConfigZeroConfigDefaultsKeyFileAndSource 锁定 PG 唯一形态的零配置
-// 契约：InputSource 恒 postgres、缺 INPUT_POSTGRES_URL fail-fast、显式
-// SIGNING_KEY 优先；原 sqlite 缺省臂与 key 文件派生臂随 sqlite 形态退役删除
-// （key 文件派生 helper 保留但仅在显式环境消费）。
-func TestLoadConfigZeroConfigDefaultsKeyFileAndSource(t *testing.T) {
+// TestLoadConfigZeroConfigDefaultsSource 锁定 PG 唯一形态的零配置契约：
+// InputSource 恒 postgres、缺 INPUT_POSTGRES_URL fail-fast；签名 request 文件
+// 输入通道（目录/签名键/密钥文件）已随 A02 退役，不再读取。
+func TestLoadConfigZeroConfigDefaultsSource(t *testing.T) {
 	base := map[string]string{
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET": "pg-direct-secret",
 		"JUHE_AI_POSTGRES_URL":                     "postgres://jobs-output",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY": strings.Repeat("A", 43),
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":   t.TempDir(),
 	}
 	// 缺 INPUT_POSTGRES_URL → fail-fast（D12：postgres 直读恒定）。
 	if _, err := LoadConfig(func(name string) string { return base[name] }); err == nil || !strings.Contains(err.Error(), "JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL") {
@@ -282,9 +260,6 @@ func TestLoadConfigZeroConfigDefaultsKeyFileAndSource(t *testing.T) {
 	}
 	if cfg.InputSource != "postgres" || cfg.Store.Mode != StorePostgres {
 		t.Fatalf("InputSource/Store.Mode 恒 postgres: %#v", cfg)
-	}
-	if len(cfg.InputKeys) == 0 || cfg.InputKeys["runtime-v1"] == nil {
-		t.Fatalf("显式 SIGNING_KEY 必须注入 InputKeys: %#v", cfg.InputKeys)
 	}
 	// 显式非法输入源 env 不再被读取（变量退役）：任意值不影响装载。
 	env["JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE"] = "files"

@@ -408,6 +408,16 @@ export function isAuthorizedAccount(account: AccountListItem): boolean {
   return account.accessType === 'authorized'
 }
 
+// 授权实例行识别（T229）：管理视图（/accounts/chat 管理列表）的实例行
+// accessType 不是 'authorized'（authorized 投影只出现在授权接收方视图），
+// 后端按实例标记列 authorization_instance_source_account_id 投影
+// authorizationInstanceSourceAccountId；该字段非空即实例行，与
+// accessType='authorized' 同样只读（edit-basic 凭据面无条件 403，
+// gateCredentialRow M10 契约）。
+export function isAuthorizationInstanceAccount(account: AccountListItem): boolean {
+  return Boolean(account.authorizationInstanceSourceAccountId)
+}
+
 export { formatDateTime, formatNumber, formatServerDateTimeInput, parseStrictDatePickerValue }
 
 export function formatTestTerminalResult(result: AccountTestResult): string {

@@ -3,6 +3,7 @@ package usagepricing
 import (
 	"testing"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
@@ -37,6 +38,57 @@ func textQuery(model string) PriceQuery {
 		},
 	}
 }
+
+// resolverAudioRow / resolverImageRow / audioQuery / imageQuery 构造统一媒体
+// 模板行与对应计量维度的请求（T244 基线组样本用例）。
+func resolverAudioRow(model, vendor, release string, baseUsd float64) CatalogPriceRow {
+	row := resolverRow(model, vendor, "builtin", "active", release)
+	row.Pricing.Mode = "audio"
+	row.Pricing.MediaPricing = &mediapricing.Pricing{
+		Version:         1,
+		Unit:            mediapricing.UnitSecond,
+		BaseUsd:         baseUsd,
+		BaseTier:        "",
+		TierMultipliers: map[string]float64{},
+	}
+	return row
+}
+
+func resolverImageRow(model, vendor, release string, baseUsd float64) CatalogPriceRow {
+	row := resolverRow(model, vendor, "builtin", "active", release)
+	row.Pricing.Mode = "image_generation"
+	row.Pricing.MediaPricing = &mediapricing.Pricing{
+		Version:  1,
+		Unit:     mediapricing.UnitImage,
+		BaseUsd:  baseUsd,
+		BaseTier: mediapricing.ImageTier1K,
+		TierMultipliers: map[string]float64{
+			"1k": 1.0, "2k": 1.6, "4k": 3.0,
+		},
+	}
+	return row
+}
+
+func audioQuery(model string) PriceQuery {
+	return PriceQuery{
+		UpstreamModel: model,
+		Usage: PriceUsage{
+			AudioInputSeconds: ptrFloat64(6),
+		},
+	}
+}
+
+func imageQuery(model string) PriceQuery {
+	return PriceQuery{
+		UpstreamModel: model,
+		Usage: PriceUsage{
+			OutputImageCount: ptrInt(1),
+			ResolutionTier:   "1k",
+		},
+	}
+}
+
+func ptrFloat64(value float64) *float64 { return &value }
 
 func TestResolvePriceExactAndAlias(t *testing.T) {
 	rows := []CatalogPriceRow{
@@ -136,6 +188,22 @@ func TestResolvePriceAmbiguousNumericSuffix(t *testing.T) {
 		t.Fatalf("partial date = %+v, want unpriced/%s", resolution, PricingStatusReasonAmbiguousNumericSuffix)
 	}
 
+	// T244 复跑样本：qwen 家族裸数字/参数规模变体同样不借系列也不借品牌，
+	// 统一 unpriced/ambiguous_numeric_suffix。
+	qwenBase := resolverTextRow("qwen3.8-flash", "qwen", "builtin", "active", "2026-09-01", 1, 4)
+	qwenRows := []CatalogPriceRow{qwenBase}
+	for _, model := range []string{"qwen3.8-flash-27", "qwen3.8-flash-27b", "qwen3.8-flash-1.5"} {
+		resolution := ResolvePrice(qwenRows, textQuery(model))
+		if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonAmbiguousNumericSuffix {
+			t.Fatalf("%s = %+v, want unpriced/%s", model, resolution, PricingStatusReasonAmbiguousNumericSuffix)
+		}
+	}
+	// 对照：档位词不进入系列（白名单拒绝），但品牌级允许跨档借价。
+	resolution = ResolvePrice(qwenRows, textQuery("qwen3.8-flash-pro"))
+	if resolution.Status != PricingStatusBrand || resolution.PricingModel != "qwen3.8-flash" {
+		t.Fatalf("tier word = %+v, want brand qwen3.8-flash（系列级不借、品牌级跨档借）", resolution)
+	}
+
 	// 显式 v 前缀版本、snapshot 词与完整日期仍按系列收窄。
 	for _, model := range []string{"gpt-5.4-v27", "gpt-5.4-preview", "gpt-5.4-2026-05-01"} {
 		resolution := ResolvePrice(rows, textQuery(model))
@@ -215,6 +283,44 @@ func TestResolvePriceBrandLatestAndMissingDate(t *testing.T) {
 	resolution = ResolvePrice([]CatalogPriceRow{sameDateA, sameDateB}, textQuery("deepseek-unknown"))
 	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonDuplicatePrice {
 		t.Fatalf("same date conflict = %+v", resolution)
+	}
+}
+
+// TestResolvePriceRuntimeBaselineGroups 用 2026-11-28 dev 目录快照重算出的
+// P4 基线组真实样本做定向断言（T244）：整组缺发布日期、同日期异价并列组
+// 与组内精确命中互不干扰；分组键 = vendor + 请求类别（resolver
+// usageCatalogModeFromEndpointModes 词表），媒体样本按秒/按张计量维度请求。
+func TestResolvePriceRuntimeBaselineGroups(t *testing.T) {
+	// qwen/audio：整组缺发布日期（dev 样本 qwen3-tts-flash / qwen3-asr-flash，
+	// 均按秒模板），品牌级多候选异价 → missing_release_date。
+	tts := resolverAudioRow("qwen3-tts-flash", "qwen", "", 0.0002)
+	asr := resolverAudioRow("qwen3-asr-flash", "qwen", "", 0.0005)
+	resolution := ResolvePrice([]CatalogPriceRow{tts, asr}, audioQuery("qwen-speech-x"))
+	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonMissingReleaseDate {
+		t.Fatalf("qwen/audio whole-missing = %+v, want unpriced/%s", resolution, PricingStatusReasonMissingReleaseDate)
+	}
+	// 整组缺日期不影响组内精确命中。
+	resolution = ResolvePrice([]CatalogPriceRow{tts, asr}, audioQuery("qwen3-asr-flash"))
+	if resolution.Status != PricingStatusExact || resolution.PricingModel != "qwen3-asr-flash" {
+		t.Fatalf("qwen/audio exact = %+v, want exact qwen3-asr-flash", resolution)
+	}
+
+	// gemini/audio：最新一代同日期异价（dev 样本 2025-05-20 两行，按秒模板
+	// 价格不同）→ duplicate_price。
+	geminiA := resolverAudioRow("gemini-3.1-flash-tts-preview", "gemini", "2025-05-20", 0.00002)
+	geminiB := resolverAudioRow("gemini-3.8-flash-tts", "gemini", "2025-05-20", 0.00001)
+	resolution = ResolvePrice([]CatalogPriceRow{geminiA, geminiB}, audioQuery("gemini-voice-x"))
+	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonDuplicatePrice {
+		t.Fatalf("gemini/audio same-date diff = %+v, want unpriced/%s", resolution, PricingStatusReasonDuplicatePrice)
+	}
+
+	// minimax/image_generation：2026-11-26 基线后新增的同日期异价组（2026-11-11
+	// 两行，按张模板价格不同）→ duplicate_price。
+	minimaxA := resolverImageRow("MiniMax-H3-Image", "minimax", "2026-11-11", 0.03)
+	minimaxB := resolverImageRow("MiniMax-H3-Image-Highspeed", "minimax", "2026-11-11", 0.06)
+	resolution = ResolvePrice([]CatalogPriceRow{minimaxA, minimaxB}, imageQuery("minimax-image-x"))
+	if resolution.Status != PricingStatusUnpriced || resolution.Reason != PricingStatusReasonDuplicatePrice {
+		t.Fatalf("minimax/image same-date diff = %+v, want unpriced/%s", resolution, PricingStatusReasonDuplicatePrice)
 	}
 }
 

@@ -190,7 +190,7 @@ type AnthropicAccountType = 'api_key' | 'oauth'
 模型路由：
 
 - Anthropic native 请求的目标模型来自请求体 `model`。
-- 本地 API Key 选择的路由策略可以同时绑定 OpenAI、Anthropic、GLM、DeepSeek 等分组，但每次请求必须先用 `model` 命中目标供应商，再只在该策略绑定的目标供应商分组内调度；账户 `provider_protocol_profile_id` 继续约束候选账户。
+- 本地 API Key 选择的路由策略可以同时绑定多个分组（分组不绑定供应商，单个普通分组可同时容纳不同厂商账户）；每次请求必须先用 `model` 定位目标供应商，再在已绑定分组内按账户连接预设 `connection_preset_code`（`provider_protocol_profile_id` 由其派生）、endpoint mode、支持模型和模型映射过滤候选账户。
 - `GET /v1/models` 的响应形态应按请求协议渲染。Anthropic native 客户端应看到 Anthropic Models API 形态；OpenAI-compatible 客户端继续看到 OpenAI list 形态。
 
 ## 分层落点与兼容边界
@@ -441,16 +441,16 @@ Claude Code 模型配置别名仍单独处理，不作为官方模型目录项�
 
 ## 分组、授权与 API Key 路由
 
-官方 Anthropic 档案应创建独立默认分组：
+官方 Anthropic 档案不再要求供应商专属分组：
 
-- 默认 Anthropic 分组：绑定 `providerCode = anthropic`
+- 分组不绑定供应商（`groups.provider_code` 已删除）；Anthropic 账户可加入任意普通分组，候选由账户 `connection_preset_code`（`provider_protocol_profile_id` 由其派生）与协议档案过滤
 
 规则：
 
-- Anthropic 账户只能加入相同 `provider_code` 的分组；`provider_protocol_profile_id` 仍保留账户真实协议档案。
-- Anthropic 官方账户不能加入 DeepSeek、GLM 或其他第三方供应商分组。
+- 分组只负责调度、并发、排序与 API Key 号池，不承接协议语义；`provider_protocol_profile_id` 保留账户协议档案投影，真实持久连接身份以 `connection_preset_code` 为准。
+- Anthropic 官方账户与 DeepSeek、GLM 等第三方 Anthropic-compatible 账户不共用账号池；边界由账户 `connection_preset_code`、协议档案和模型目录区分，不靠分组隔离。
 - 授权实例账户继承来源账户的官方 Anthropic 资源事实，但被授权侧实例状态、分组绑定、冷却和用量归属仍保持独立。
-- 路由策略多分组绑定允许跨供应商。跨供应商请求必须先按请求 `model` 定位目标供应商，再进入当前 API Key 所选路由策略已绑定的对应供应商分组调度；账户协议档案继续约束候选账户。
+- 路由策略多分组绑定允许跨供应商，且分组不绑定供应商。跨供应商请求必须先按请求 `model` 定位目标供应商，再在当前 API Key 所选路由策略已绑定的分组内按账户连接预设、协议档案、endpoint mode、支持模型和模型映射过滤候选账户。
 - Anthropic native 请求的会话连续性主要来自客户端请求内容和 prompt cache；当前不新增跨请求会话亲和特殊规则。如果 Claude SDK / Claude Code 需要按会话稳定命中同一账号，必须通过新需求复用当前会话亲和机制扩展协议字段来源。
 
 ## 账号测试

@@ -1,6 +1,6 @@
 // t30_catalog_models_test.go 钉 OAuth 托管建户缺省支持模型的 registry 收编
 // （自定义模型与模型映射设计 §11.5，P2b2 registry 默认名收编）：
-//   - supportedModels 省略按 contracts registry 的 connector × domain 默认
+//   - supportedModels 省略按 contracts registry 的 vendor × domain 默认
 //     exact 具体名回填一次并落库（回填即终值，运行时不派生）；
 //   - 模型目录行（models 表）不再参与缺省（latestCatalogModels 目录臂与
 //     vendor 级 default_supported_models_json 回落随 P2b2 删除）；

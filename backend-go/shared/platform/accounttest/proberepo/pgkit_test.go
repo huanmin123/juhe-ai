@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.models (
   public_model text NOT NULL,
   upstream_model text NOT NULL,
   scope text NOT NULL,
-  system_account_id text,
   status text NOT NULL DEFAULT 'active',
   created_at text NOT NULL
 );
@@ -260,7 +259,9 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   id text NOT NULL,
   upstream_model text NOT NULL,
   match_mode text NOT NULL DEFAULT 'exact',
-  created_at text NOT NULL,
+  catalog_model_id text,
+  created_at text NOT NULL DEFAULT '',
+  updated_at text NOT NULL DEFAULT '',
   PRIMARY KEY (account_id, id)
 );
 CREATE TABLE IF NOT EXISTS juhe_business.groups (

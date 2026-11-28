@@ -67,8 +67,20 @@ var schemaStatements = []string{
 		CHECK (jsonb_typeof(output_modalities_json::jsonb) = 'array'))`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS idx_models_identity_unique ON juhe_business.models (COALESCE(vendor_code, ''), scope, upstream_model)`,
 	`CREATE TABLE IF NOT EXISTS juhe_business.accounts (id TEXT PRIMARY KEY, system_account_id TEXT, name TEXT NOT NULL, deleted_at TEXT)`,
-	`CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (account_id TEXT NOT NULL, model_id TEXT NOT NULL, PRIMARY KEY (account_id, model_id))`,
-	`CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, source_model TEXT NOT NULL, target_model_id TEXT, enabled INTEGER NOT NULL DEFAULT 1)`,
+	`CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
+		account_id TEXT NOT NULL, id TEXT NOT NULL, upstream_model TEXT NOT NULL,
+		match_mode TEXT NOT NULL DEFAULT 'exact', catalog_model_id TEXT,
+		created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (account_id, id))`,
+	`CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (
+		id TEXT PRIMARY KEY, account_id TEXT NOT NULL, source_model TEXT NOT NULL,
+		source_match_mode TEXT NOT NULL DEFAULT 'exact',
+		source_endpoint_family TEXT NOT NULL DEFAULT 'chat_completions',
+		target_connection_id TEXT NOT NULL DEFAULT '',
+		target_supported_model_id TEXT NOT NULL DEFAULT '',
+		target_endpoint_family TEXT NOT NULL DEFAULT 'chat_completions',
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
 }
 
 type testEnv struct {

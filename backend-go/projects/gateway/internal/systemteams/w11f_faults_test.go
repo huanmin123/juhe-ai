@@ -592,9 +592,10 @@ func TestW11FFindDetailFaults(t *testing.T) {
 	if _, err := store.FindDetail(context.Background(), "w11f-t1", AccessScope{}); err == nil {
 		t.Fatal("FindDetail query fault must fail")
 	}
-	// scope 计数查询错误。
+	// scope 计数查询错误。2026-11-22 硬删除裁决后成员行无 status 列，scope
+	// 计数谓词收敛为 `WHERE team_id = $1 AND system_account_id = $2`。
 	scoped := AccessScope{ViewerID: "w11f-actor", IsAdmin: true, FilterID: "w11f-member"}
-	w.script.failQuery("AND system_account_id = $2 AND status = 'active'")
+	w.script.failQuery("AND system_account_id = $2")
 	if _, err := store.FindDetail(context.Background(), "w11f-t1", scoped); err == nil {
 		t.Fatal("FindDetail scope fault must fail")
 	}
@@ -602,11 +603,13 @@ func TestW11FFindDetailFaults(t *testing.T) {
 	if detail, err := store.FindDetail(context.Background(), "w11f-t1", scoped); err != nil || detail != nil {
 		t.Fatalf("FindDetail outsider = %v/%v", detail, err)
 	}
-	// memberCount 查询错误。
+	// memberCount 查询错误。硬删除后 memberCount 谓词是 scope 谓词的前缀
+	// （`WHERE team_id = $1`），scoped 调用时无法与 scope 计数区分，改用
+	// 无 FilterID 的管理员视角让 memberCount 查询独立可注入。
 	mustExec(t, w.env, `INSERT INTO system_team_members (id, team_id, system_account_id, joined_at, created_by, created_at, updated_at)
 		VALUES ('w11f-m2', 'w11f-t1', 'w11f-member', '2024-01-01T00:00:00.000Z', '', '2024-01-01T00:00:00.000Z', '2024-01-01T00:00:00.000Z')`)
-	w.script.failQuery("WHERE team_id = $1 AND status = 'active'")
-	if _, err := store.FindDetail(context.Background(), "w11f-t1", AccessScope{ViewerID: "w11f-member", IsAdmin: true, FilterID: "w11f-member"}); err == nil {
+	w.script.failQuery("WHERE team_id = $1")
+	if _, err := store.FindDetail(context.Background(), "w11f-t1", AccessScope{ViewerID: "w11f-actor", IsAdmin: true}); err == nil {
 		t.Fatal("FindDetail memberCount fault must fail")
 	}
 	// 命中: scope 内账号可见带 memberCount 的 detail。
@@ -642,9 +645,10 @@ func TestW11FListMembersFaults(t *testing.T) {
 	if _, err := store.ListMembers(context.Background(), teamID, AccessScope{}, 1, 20); err == nil {
 		t.Fatal("ListMembers team fault must fail")
 	}
-	// scope 计数查询错误。
+	// scope 计数查询错误。2026-11-22 硬删除裁决后成员行无 status 列，scope
+	// 计数谓词收敛为 `WHERE team_id = $1 AND system_account_id = $2`。
 	scoped := AccessScope{ViewerID: "w11f-actor", IsAdmin: true, FilterID: "w11f-other"}
-	w.script.failQuery("AND system_account_id = $2 AND status = 'active'")
+	w.script.failQuery("AND system_account_id = $2")
 	if _, err := store.ListMembers(context.Background(), teamID, scoped, 1, 20); err == nil {
 		t.Fatal("ListMembers scope fault must fail")
 	}
@@ -652,10 +656,11 @@ func TestW11FListMembersFaults(t *testing.T) {
 	if page, err := store.ListMembers(context.Background(), teamID, scoped, 1, 20); err != nil || page != nil {
 		t.Fatalf("ListMembers outsider = %v/%v", page, err)
 	}
-	// memberCount 查询错误。
+	// memberCount 查询错误。硬删除后 memberCount 谓词是 scope 谓词的前缀，
+	// 改用无 FilterID 的管理员视角让 memberCount 查询独立可注入。
 	inScope := AccessScope{ViewerID: memberAccount, IsAdmin: true, FilterID: memberAccount}
-	w.script.failQuery("WHERE team_id = $1 AND status = 'active'")
-	if _, err := store.ListMembers(context.Background(), teamID, inScope, 1, 20); err == nil {
+	w.script.failQuery("WHERE team_id = $1")
+	if _, err := store.ListMembers(context.Background(), teamID, AccessScope{ViewerID: "w11f-actor", IsAdmin: true}, 1, 20); err == nil {
 		t.Fatal("ListMembers memberCount fault must fail")
 	}
 	// 成员分页查询错误。
@@ -663,9 +668,10 @@ func TestW11FListMembersFaults(t *testing.T) {
 	if _, err := store.ListMembers(context.Background(), teamID, inScope, 1, 20); err == nil {
 		t.Fatal("ListMembers members fault must fail")
 	}
-	// Scan 错误: display_name 位置为布尔值。
+	// Scan 错误: display_name 位置为布尔值（SystemAccountName 是 *string，
+	// NULL 可正常扫描；布尔值才产生真实类型错配）。
 	w.script.canned("ORDER BY m.joined_at ASC", []string{"id", "system_account_id", "display_name", "joined_at"},
-		[][]driver.Value{{nil, "a", nil, "j"}}, nil)
+		[][]driver.Value{{nil, "a", true, "j"}}, nil)
 	if _, err := store.ListMembers(context.Background(), teamID, inScope, 1, 20); err == nil {
 		t.Fatal("ListMembers scan fault must fail")
 	}
@@ -1000,9 +1006,12 @@ func TestW11FRemoveMemberFaults(t *testing.T) {
 		t.Fatal("RemoveMember afterCommit fault must fail")
 	}
 	// 正常移除: afterCommit 用例已真删成员行，重插后使用当前团队版本。
+	// 成员查询 INNER JOIN system_accounts 取操作日志显示名，重插必须引用
+	// 本夹具内真实存在的账户 w11f-racc（display_name = 'w11f-rname'；
+	// 0c2bcd43c 硬删除适配时误写了不存在的 w11f-acc0，JOIN 落空 → not_found）。
 	revisionTS := mustQueryString(t, w.env, `SELECT updated_at FROM system_teams WHERE id = 'w11f-rt'`)
 	mustExec(t, w.env, `INSERT INTO system_team_members (id, team_id, system_account_id, member_role, joined_at, created_by, created_at, updated_at)
-		VALUES ('w11f-rm', 'w11f-rt', 'w11f-acc0', 'member', ?, '', ?, ?)`, revisionTS, revisionTS, revisionTS)
+		VALUES ('w11f-rm', 'w11f-rt', 'w11f-racc', 'member', ?, '', ?, ?)`, revisionTS, revisionTS, revisionTS)
 	current := revisionTS
 	outcome, change, err = store.RemoveMember(context.Background(), "w11f-rt", "w11f-rm", current, access)
 	if err != nil || outcome.Status != "updated" || change == nil || change.TargetName != "w11f-rname" {
@@ -1290,11 +1299,11 @@ func TestW11FMountedRoutes(t *testing.T) {
 		t.Fatalf("admin list hasMore = %d %v", code, payload)
 	}
 
-	// 404: find / members / history 对不存在团队。
+	// 404: find / members 对不存在团队。members/history 路由已随
+	// 「团队不记录历史成员」裁决退役（2026-11-22），不再出现在挂载路由中。
 	for _, path := range []string{
 		"/__aisys__/api/system-teams/w11f-nope",
 		"/__aisys__/api/system-teams/w11f-nope/members",
-		"/__aisys__/api/system-teams/w11f-nope/members/history",
 	} {
 		code, payload = w.env.do(t, http.MethodGet, path, "")
 		if code != http.StatusNotFound || payload["message"] != "团队不存在" {

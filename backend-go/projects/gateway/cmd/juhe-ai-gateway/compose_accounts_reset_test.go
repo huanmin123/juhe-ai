@@ -77,16 +77,37 @@ func TestAccountsRuntimeResetBridgeAPIKeyRuntimePool(t *testing.T) {
 	}
 	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
 	// 供应商解耦（设计 §8）：账户身份列为 vendor_code / connection_driver_code。
-	if _, err := composed.DB.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, schedulable,
+	// v27 创建事务顺序：账户先 NULL，支持项随后，最后回填检查模型引用。
+	seedTx, err := composed.DB.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("begin account seed tx: %v", err)
+	}
+	if _, err := seedTx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, schedulable,
 		vendor_code, connection_driver_code, protocol_code, protocol_version,
 		config_revision, dispatch_revision, credentials_encrypted,
-		health_check_model, health_check_endpoint_mode, created_at, updated_at)
+		health_check_endpoint_mode, created_at, updated_at)
 		VALUES ($1, $2, 'reset-e2e', 'api_key', 'active', 1,
 		'gpt', 'gpt', 'openai', 'v1',
 		1, 1, $3,
-		'', 'chat_json', $4, $5)`,
+		'chat_json', $4, $5)`,
 		accountID, ownerID, sealed, nowISO, nowISO); err != nil {
+		_ = seedTx.Rollback()
 		t.Fatalf("seed account: %v", err)
+	}
+	if _, err := seedTx.Exec(`INSERT INTO juhe_business.account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ($1, 'asm-reset-e2e', 'reset-e2e-model', 'exact', $2, $2)`,
+		accountID, nowISO); err != nil {
+		_ = seedTx.Rollback()
+		t.Fatalf("seed account support model: %v", err)
+	}
+	if _, err := seedTx.Exec(`UPDATE juhe_business.accounts
+		SET health_check_supported_model_id = 'asm-reset-e2e' WHERE id = $1`, accountID); err != nil {
+		_ = seedTx.Rollback()
+		t.Fatalf("bind account support model: %v", err)
+	}
+	if err := seedTx.Commit(); err != nil {
+		t.Fatalf("commit account seed tx: %v", err)
 	}
 	// 运行态：k1 rate_limited（到期时间在未来）、k2 error、k3 disabled。
 	seedState := func(fingerprint, status string) {

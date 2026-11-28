@@ -41,7 +41,6 @@ function draftAccountListItem(overrides: Partial<AccountListItem> = {}): Account
 function draftPayloadFixture(): AccountDraftTestPayload['account'] {
   return {
     providerCode: 'gpt',
-    providerProtocolProfileId: 'profile-openai-v1',
     name: '草稿测试账户',
     type: 'api_key',
     credentials: {},

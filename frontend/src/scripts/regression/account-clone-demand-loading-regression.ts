@@ -62,7 +62,21 @@ assert.doesNotMatch(
 assert.match(loaderSource, /const credentials = account\.credentialOptions/)
 assert.match(basicLoaderSource, /apiKeyStrategy:\s*parseAccountApiKeyStrategy\(credentials\)/, '编辑 loader 必须使用统一 API Key 策略解析')
 assert.match(cloneLoaderSource, /apiKeyStrategy:\s*parseAccountApiKeyStrategy\(credentials\)/, '克隆 loader 必须使用统一 API Key 策略解析')
-assert.match(cloneLoaderSource, /connectionPresetCode:\s*account\.connectionPresetCode/, '克隆 loader 必须用回显 preset 反查媒体供应商档案')
+assert.match(
+  cloneLoaderSource,
+  /const providerProtocolProfileId = String\(account\.providerProtocolProfileId \?\? ''\)\.trim\(\)/,
+  '克隆 loader 必须原样装载后端投影的档案身份'
+)
+assert.match(
+  cloneLoaderSource,
+  /const connectionPresetCode = String\(account\.connectionPresetCode \?\? ''\)\.trim\(\)/,
+  '克隆 loader 必须原样装载连接 preset'
+)
+assert.doesNotMatch(
+  cloneLoaderSource,
+  /providerIdentity|profileForConnectionPreset|PresetForProfileID|PresetProfileID/,
+  '克隆 loader 不得在前端反查 preset 与档案映射（T254 单一映射在 registry）'
+)
 assert.equal((loaderSource.match(/function parseAccountApiKeyStrategy\(/g) ?? []).length, 1, 'API Key 策略解析函数只能定义一处')
 
 const defaults = defaultAccountForm('gpt', 'api_key', providers)
@@ -182,15 +196,16 @@ const roundRobinSavePayload = buildAccountSavePayload({
 })
 assert.equal(roundRobinSavePayload.credentials.api_key_strategy, 'round_robin', '克隆保存请求必须保留轮询策略')
 
-// DR-40：媒体 preset（openspeech/ark 等）不在后端探针映射表，clone-context 的
-// providerProtocolProfileId 为空；前端必须用回显的 connectionPresetCode 反查档案，
-// 不能回落供应商默认档案（OpenSpeech 会被 defaultValue ark 组合校验拒绝）。
+// T254：媒体 preset（openspeech/ark 等）的档案身份由后端 clone-context 按
+// registry 投影；前端原样装载，不再用回显 preset 反查档案。后端缺投影时保持
+// 空身份，由保存校验 fail-closed，不得回落供应商默认档案（OpenSpeech 会被
+// defaultValue ark 组合校验拒绝）。
 const mediaDefaults = defaultAccountForm('volcengine', 'api_key', providers)
 const mediaContext: AccountCloneContext = {
   ...context,
   id: 'account-clone-media-source',
   providerCode: 'volcengine',
-  providerProtocolProfileId: '',
+  providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
   connectionPresetCode: 'volcengine_openspeech',
   type: 'api_key',
   clientCompatibility: 'openai_standard',
@@ -211,10 +226,25 @@ const mediaLoaded = buildAccountCloneFormLoad({
 assert.equal(
   mediaLoaded.patch.providerProtocolProfileId,
   VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
-  '媒体账户克隆必须按连接 preset 反查 OpenSpeech 档案，而非供应商默认 ark 档案'
+  '媒体账户克隆必须原样装载后端投影的 OpenSpeech 档案'
+)
+assert.equal(
+  mediaLoaded.patch.connectionPresetCode,
+  'volcengine_openspeech',
+  '媒体账户克隆必须原样装载连接 preset'
+)
+const missingProjectionLoaded = buildAccountCloneFormLoad({
+  account: { ...mediaContext, providerProtocolProfileId: '' },
+  defaults: mediaDefaults,
+  selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
+})
+assert.equal(
+  missingProjectionLoaded.patch.providerProtocolProfileId,
+  '',
+  '后端未投影档案时前端必须保持空身份 fail-closed，不得回落供应商默认档案'
 )
 
-console.log('账户克隆按需加载回归通过：单 clone-context 请求、窄 credentialOptions、建号秘密不回填、媒体 preset 反查')
+console.log('账户克隆按需加载回归通过：单 clone-context 请求、窄 credentialOptions、建号秘密不回填、身份原样装载')
 
 function readSource(relativePath: string): string {
   return readFileSync(resolve(frontendRoot, relativePath), 'utf8')

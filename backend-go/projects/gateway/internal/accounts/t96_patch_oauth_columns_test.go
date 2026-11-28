@@ -15,7 +15,7 @@ func TestT96PatchResealSyncsOAuthDerivedColumns(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"t96-oauth","type":"oauth",
+		`{"providerCode":"gpt","name":"t96-oauth","type":"oauth",
 		"credentials":{"access_token":"at-t96","refresh_token":"rt-t96","expires_at":"2030-01-01T00:00:00Z","account_id":"acc-t96","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["responses_json","responses_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"responses_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {

@@ -189,17 +189,17 @@ func TestConnectorOptionsResponseStableOrder(t *testing.T) {
 	assertConnectorOptionsFixedShape(t, first.Body.String())
 }
 
-// assertConnectorOptionsFixedShape 断言载荷每项固定十字段（P2a）加上复审
-// 补入的 vendorCode/accountType/oauthType/protocolSurfaceCode 四个身份字段，
-// 且无内部注册表字段（词表/操作模板/base 后缀/凭据 schema 键/URL builder/
-// 协议面/认证策略）。
+// assertConnectorOptionsFixedShape 断言载荷每项固定字段集合：P2a 十字段 + 复审
+// 补入的 vendorCode/accountType/oauthType/protocolSurfaceCode 四个身份字段 +
+// T254 补入的 providerProtocolProfileId（过渡期档案身份），且无内部注册表字段
+// （词表/操作模板/base 后缀/凭据 schema 键/URL builder/协议面/认证策略）。
 func assertConnectorOptionsFixedShape(t *testing.T, body string) {
 	t.Helper()
 	wantKeys := []string{
 		"connectorId", "displayName", "domains", "vendorCode", "driverCode",
-		"accountType", "oauthType", "protocolProfileId", "defaultProtocolProfile",
-		"protocolSurfaceCode", "credentialFields", "defaultBaseUrl", "oauth",
-		"defaultSupportedModels", "endpointModeCombos",
+		"accountType", "oauthType", "protocolProfileId", "providerProtocolProfileId",
+		"defaultProtocolProfile", "protocolSurfaceCode", "credentialFields",
+		"defaultBaseUrl", "oauth", "defaultSupportedModels", "endpointModeCombos",
 	}
 	var envelope struct {
 		Data []map[string]any `json:"data"`

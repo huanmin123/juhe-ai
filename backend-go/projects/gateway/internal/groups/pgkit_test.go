@@ -519,7 +519,7 @@ func (e *testEnv) login(t *testing.T, username, password, role string) string {
 
 func (e *testEnv) createGroup(t *testing.T, path, name string) (string, map[string]any) {
 	t.Helper()
-	code, payload := e.do(t, http.MethodPost, path, `{"name":"`+name+`","providerCode":"openai"}`)
+	code, payload := e.do(t, http.MethodPost, path, `{"name":"`+name+`"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create %s via %s: %d %v", name, path, code, payload)
 	}

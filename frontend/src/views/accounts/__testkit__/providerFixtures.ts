@@ -29,6 +29,8 @@ import type { AccountCapabilityDomain } from '../accountCapabilityDomains'
 export interface TestConnectorInput {
   vendorCode: string
   presetCode: string
+  /** preset 的历史档案 id；缺省沿用 preset 值（测试夹具便利，生产投影必填）。 */
+  providerProfileId?: string
   accountType: string
   oauthType?: string
   domains: AccountCapabilityDomain[]
@@ -49,6 +51,7 @@ export function testConnector(input: TestConnectorInput): AccountConnectorCatalo
     accountType: input.accountType,
     oauthType,
     presetCode: input.presetCode,
+    providerProfileId: input.providerProfileId ?? input.presetCode,
     defaultProtocolProfile: input.defaultProtocolProfile ?? false,
     protocolSurfaceCode: input.protocolSurfaceCode ?? 'openai_v1',
     defaultBaseUrl: input.defaultBaseUrl ?? '',
@@ -110,6 +113,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gpt',
         presetCode: 'gpt_openai_v1',
+        providerProfileId: 'profile_gpt_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat', 'video', 'audio', 'image', 'embedding'],
@@ -119,6 +123,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gpt',
         presetCode: 'gpt_openai_v1',
+        providerProfileId: 'profile_gpt_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'oauth',
         domains: ['chat'],
@@ -134,6 +139,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'xai',
         presetCode: 'xai_openai_v1',
+        providerProfileId: 'profile_xai_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat', 'video', 'image'],
@@ -143,6 +149,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'xai',
         presetCode: 'xai_openai_v1',
+        providerProfileId: 'profile_xai_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'oauth',
         domains: ['chat'],
@@ -158,6 +165,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'deepseek',
         presetCode: 'deepseek_openai_v1',
+        providerProfileId: 'profile_deepseek_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat'],
@@ -167,6 +175,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'deepseek',
         presetCode: 'deepseek_anthropic_v1',
+        providerProfileId: 'profile_deepseek_anthropic_v1',
         accountType: 'api_key',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
@@ -182,6 +191,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
     connectors: ['api_key', 'oauth'].map((accountType) => testConnector({
       vendorCode: 'anthropic',
       presetCode: 'anthropic_v1',
+      providerProfileId: 'profile_anthropic_anthropic_v1',
       defaultProtocolProfile: true,
       accountType,
       domains: ['chat'],
@@ -198,6 +208,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gemini',
         presetCode: 'gemini_openai_chat_v1beta',
+        providerProfileId: 'profile_gemini_openai_chat_v1beta',
         accountType: 'api_key',
         domains: ['chat'],
         chatEndpointModes: CHAT_PAIR,
@@ -206,6 +217,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gemini',
         presetCode: 'gemini_native_v1beta',
+        providerProfileId: 'profile_gemini_native_v1beta',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat', 'video', 'audio'],
@@ -223,6 +235,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       ...['code_assist', 'google_one', 'ai_studio'].map((oauthType) => testConnector({
         vendorCode: 'gemini',
         presetCode: 'gemini_native_v1beta',
+        providerProfileId: 'profile_gemini_native_v1beta',
         defaultProtocolProfile: true,
         accountType: 'google_oauth',
         oauthType,
@@ -247,6 +260,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'glm',
         presetCode: 'glm_general_openai_v1',
+        providerProfileId: 'profile_glm_general_openai_v1',
         accountType: 'api_key',
         domains: ['chat', 'video', 'audio'],
         chatEndpointModes: CHAT_PAIR,
@@ -255,6 +269,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'glm',
         presetCode: 'glm_coding_openai_v1',
+        providerProfileId: 'profile_glm_coding_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat', 'video', 'audio'],
@@ -264,6 +279,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'glm',
         presetCode: 'glm_coding_anthropic_v1',
+        providerProfileId: 'profile_glm_coding_anthropic_v1',
         accountType: 'api_key',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
@@ -281,6 +297,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'minimax',
         presetCode: 'minimax_media',
+        providerProfileId: 'profile_minimax_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['video', 'audio'],
@@ -296,6 +313,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'volcengine',
         presetCode: 'volcengine_ark',
+        providerProfileId: 'profile_volcengine_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat', 'video', 'image'],
@@ -305,6 +323,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'volcengine',
         presetCode: 'volcengine_openspeech',
+        providerProfileId: 'profile_volcengine_openspeech_v1',
         accountType: 'api_key',
         domains: ['audio'],
         protocolSurfaceCode: '',
@@ -320,6 +339,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'qwen',
         presetCode: 'qwen_dashscope',
+        providerProfileId: 'profile_qwen_openai_v1',
         defaultProtocolProfile: true,
         accountType: 'api_key',
         domains: ['chat', 'video', 'audio', 'embedding', 'rerank'],

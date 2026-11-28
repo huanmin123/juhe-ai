@@ -1,25 +1,21 @@
 package accounthealth
 
 import (
-	"encoding/json"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
 // w12d_units_test.go 补齐 w12d 波次的配置加载矩阵、凭据 envelope 解码臂、
-// 签名 request/input 文件读取臂、显式探针 executor 早退臂与 PG direct input
-// 的候选装配错误臂。全部为纯单元路径，不触网。
+// 显式探针 executor 早退臂与 PG direct input 的候选装配错误臂。全部为纯
+// 单元路径，不触网；签名 request 文件输入臂已随 A02 退役删除。
 
 // TestW12dLoadConfigNilGetenv 覆盖 getenv 注入为 nil 的分支：nil 等价
 // os.Getenv，在完整 env 下正常通过（恒开终态，无 disabled 默认路径）。
 func TestW12dLoadConfigNilGetenv(t *testing.T) {
 	t.Setenv("JUHE_AI_POSTGRES_URL", "postgres://w12d.invalid/jobs")
 	t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL", "postgres://w12d.invalid/business")
-	t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY", t.TempDir())
-	t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY")
 	t.Setenv("JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET", "w12d-secret")
 	config, err := LoadConfig(nil)
 	if err != nil || config.Store.Mode != StorePostgres {
@@ -30,15 +26,12 @@ func TestW12dLoadConfigNilGetenv(t *testing.T) {
 // TestW12dLoadConfigFullPostgresMatrix 覆盖 postgres store + postgres direct
 // input 的完整 happy path 与各显式 env 解析。
 func TestW12dLoadConfigFullPostgresMatrix(t *testing.T) {
-	key := "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY"
 	set := func(t *testing.T, values map[string]string) {
 		t.Helper()
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER", "go")
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID", "w12d-instance")
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_STORE", "postgres")
 		t.Setenv("JUHE_AI_POSTGRES_URL", "postgres://w12d/w12d")
-		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY", t.TempDir())
-		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY", key)
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET", "w12d-secret")
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE", "postgres")
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL", "postgres://w12d/business")
@@ -67,12 +60,8 @@ func TestW12dLoadConfigFullPostgresMatrix(t *testing.T) {
 	if config.IOConcurrency != config.MaxConcurrency || config.DBConcurrency != defaultDBConcurrency || config.DBQueueSize != defaultDBQueueSize {
 		t.Fatalf("worker defaults: %+v", config)
 	}
-	if config.InputKeys["runtime-v1"] == nil {
-		t.Fatal("default key id must apply")
-	}
 	// 显式 env 值覆盖默认值并覆盖全部解析分支。
 	set(t, map[string]string{
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID":          "w12d-key",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_MAX_IDLE_CONNS": "2",
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS":                  "7200000",
 		"JUHE_AI_ACCOUNT_HEALTH_SCAN_INTERVAL":                 "10s",
@@ -97,14 +86,10 @@ func TestW12dLoadConfigFullPostgresMatrix(t *testing.T) {
 	if config.MaxResponseBytes != 4096 || config.MaxConcurrency != 16 || config.IOConcurrency != config.MaxConcurrency || config.DBConcurrency != defaultDBConcurrency || config.DBQueueSize != 64 || config.DirectInputLimit != 32 {
 		t.Fatalf("explicit workers: %+v", config)
 	}
-	if config.InputKeys["w12d-key"] == nil {
-		t.Fatal("explicit key id must apply")
-	}
 }
 
 // TestW12dLoadConfigErrorMatrix 覆盖配置校验的拒绝分支。
 func TestW12dLoadConfigErrorMatrix(t *testing.T) {
-	key := "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY"
 	base := func(t *testing.T) {
 		t.Helper()
 		t.Setenv("JUHE_AI_SECRET", "")
@@ -114,8 +99,6 @@ func TestW12dLoadConfigErrorMatrix(t *testing.T) {
 		t.Setenv("JUHE_AI_POSTGRES_URL", "postgres://w12d/w12d")
 		// D12：InputSource 恒 postgres 直读（INPUT_POSTGRES_URL 必填）。
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL", "postgres://w12d/business")
-		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY", t.TempDir())
-		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY", key)
 		t.Setenv("JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET", "w12d-secret")
 	}
 	cases := []struct {
@@ -126,12 +109,10 @@ func TestW12dLoadConfigErrorMatrix(t *testing.T) {
 		{"owner not go", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER": "node"}, "JOBS_OWNER"},
 		{"missing input pg url", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": ""}, "INPUT_POSTGRES_URL"},
 		// 「sqlite missing path」「missing input dir」「missing signing key」三个
-		// 失败臂已删除（2026-09-19 零配置决策：DATABASE_PATH/INPUT_DIRECTORY
-		// 按 DATA_DIR 派生，SIGNING_KEY 缺省生成/复用 key 文件，均不再必填）。
+		// 失败臂已删除；其中目录/签名键随 A02 文件输入通道退役，配置项不再
+		// 读取，也不再属于装载失败条件。
 		{"postgres missing url", map[string]string{"JUHE_AI_POSTGRES_URL": ""}, "POSTGRES_URL"},
 		{"missing input pg url", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE": "postgres", "JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": ""}, "INPUT_POSTGRES_URL"},
-		{"short signing key", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY": "aaaa"}, "至少 32 字节"},
-		{"bad signing key", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY": "!!!"}, "至少 32 字节"},
 		{"production missing credential secret", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET": "", "NODE_ENV": "production"}, "CREDENTIAL_SECRET"},
 		{"input ttl below min", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS": "1"}, "必须在"},
 		{"input ttl above max", map[string]string{"JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS": "999999999999"}, "必须在"},
@@ -156,90 +137,3 @@ func TestW12dLoadConfigErrorMatrix(t *testing.T) {
 		})
 	}
 }
-
-// TestW12dLoadSignedProbeRequestsArms 覆盖签名 request 文件读取的全部错误臂。
-func TestW12dLoadSignedProbeRequestsArms(t *testing.T) {
-	key := []byte("w12d-request-signing-key-1234567")
-	validRequest := ProbeRequest{RequestID: "w12d-req-1", AccountID: "w12d-acc", Reason: "activation", InputVersion: 1, ConfigRevision: 1, DispatchRevision: 1, Deadline: time.Now().UTC().Add(time.Minute)}
-	validPayload, err := json.Marshal(validRequest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Run("empty directory", func(t *testing.T) {
-		if _, err := LoadSignedProbeRequests("  ", map[string][]byte{"current": key}); err == nil || !strings.Contains(err.Error(), "目录缺失") {
-			t.Fatalf("empty dir: %v", err)
-		}
-	})
-	t.Run("missing directory", func(t *testing.T) {
-		if _, err := LoadSignedProbeRequests(filepath.Join(t.TempDir(), "absent"), map[string][]byte{"current": key}); err == nil || !strings.Contains(err.Error(), "读取 account-health request 目录失败") {
-			t.Fatalf("missing dir: %v", err)
-		}
-	})
-	t.Run("unreadable file", func(t *testing.T) {
-		root := t.TempDir()
-		path := filepath.Join(root, "a"+requestFileSuffix)
-		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		// 目录项消失后重读失败难以稳定注入；改为验证坏签名臂。
-		if err := os.WriteFile(path, []byte("not-signed"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := LoadSignedProbeRequests(root, map[string][]byte{"current": key}); err == nil || !strings.Contains(err.Error(), "验证") {
-			t.Fatalf("bad signature: %v", err)
-		}
-	})
-	t.Run("bad json", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, "a"+requestFileSuffix), signedEnvelope(t, "current", key, []byte("{bad")), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := LoadSignedProbeRequests(root, map[string][]byte{"current": key}); err == nil || !strings.Contains(err.Error(), "解析") {
-			t.Fatalf("bad json: %v", err)
-		}
-	})
-	t.Run("invalid fence", func(t *testing.T) {
-		root := t.TempDir()
-		invalid := validRequest
-		invalid.InputVersion = 0
-		payload, _ := json.Marshal(invalid)
-		if err := os.WriteFile(filepath.Join(root, "a"+requestFileSuffix), signedEnvelope(t, "current", key, payload), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := LoadSignedProbeRequests(root, map[string][]byte{"current": key}); err == nil || !strings.Contains(err.Error(), "无效") {
-			t.Fatalf("invalid request: %v", err)
-		}
-	})
-	t.Run("duplicate request id", func(t *testing.T) {
-		root := t.TempDir()
-		for _, name := range []string{"a", "b"} {
-			if err := os.WriteFile(filepath.Join(root, name+requestFileSuffix), signedEnvelope(t, "current", key, validPayload), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := LoadSignedProbeRequests(root, map[string][]byte{"current": key}); err == nil || !strings.Contains(err.Error(), "重复 request ID") {
-			t.Fatalf("duplicate: %v", err)
-		}
-	})
-	t.Run("sorted happy path", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, "a"+requestFileSuffix), signedEnvelope(t, "current", key, validPayload), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		second := validRequest
-		second.RequestID = "w12d-req-2"
-		secondPayload, _ := json.Marshal(second)
-		if err := os.WriteFile(filepath.Join(root, "b"+requestFileSuffix), signedEnvelope(t, "current", key, secondPayload), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		requests, err := LoadSignedProbeRequests(root, map[string][]byte{"current": key})
-		if err != nil || len(requests) != 2 || requests[0].RequestID != "w12d-req-1" {
-			t.Fatalf("requests=%+v err=%v", requests, err)
-		}
-	})
-}
-
-func rootOnce() string { return os.TempDir() }

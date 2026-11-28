@@ -136,6 +136,8 @@ export interface ProviderProtocolProfileConnectorUsage {
 
 export interface ProviderProtocolProfileDefinition {
   id: string
+  /** 该档案对应的 connection preset（connector-options 投影，保存链唯一来源）。 */
+  presetCode: string
   providerCode: ProviderCode
   name: string
   description?: string

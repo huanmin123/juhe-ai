@@ -15,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 // DirectInput is the typed result expected from the PostgreSQL read-only
@@ -304,75 +306,107 @@ func validateDirectAccount(account DirectAccount, now time.Time) error {
 	return nil
 }
 
-// directProfileProtocolMetadata 是探针协议元数据投影：profile → (protocol,
-// version)。供应商解耦后读侧身份改为 (vendor_code, 健康检查连接 preset)，由
-// ConnectionPresetProfileID 派生出同一批 profile_* ID（下游取值形状不变），
-// 本表与 isSupportedDirectProfile 继续按 profile 做最终 fail-closed 门禁。
-// generic_http / hybrid / openai-compatible 档案已随通用连接器退役，不再登记。
-var directProfileProtocolMetadata = map[string][2]string{
-	"profile_gpt_openai_v1":             {"openai", "v1"},
-	"profile_xai_openai_v1":             {"openai", "v1"},
-	"profile_deepseek_openai_v1":        {"openai", "v1"},
-	"profile_deepseek_anthropic_v1":     {"anthropic", "v1"},
-	"profile_anthropic_anthropic_v1":    {"anthropic", "v1"},
-	"profile_glm_general_openai_v1":     {"openai", "v1"},
-	"profile_glm_coding_openai_v1":      {"openai", "v1"},
-	"profile_glm_coding_anthropic_v1":   {"anthropic", "v1"},
-	"profile_gemini_openai_chat_v1beta": {"openai", "v1"},
-	"profile_gemini_native_v1beta":      {"gemini", "v1beta"},
-	// volcengine/qwen 只有 jobs accounthealth（J1）对话账户使用这两个
-	// canonical profile；共享 ConnectionPresetProfileID 不派生它们（见下）。
-	"profile_volcengine_openai_v1": {"openai", "v1"},
-	"profile_qwen_openai_v1":       {"openai", "v1"},
+// directProbeProtocolSurfaces 把 registry 的协议面映射为 J1 探针协议元数据
+// (protocol, version)。协议面只有 3 个 registry 常量，不是 profile 清单；
+// profile → preset → surface 的映射全部由 contracts registry 派生。
+var directProbeProtocolSurfaces = map[string][2]string{
+	contracts.SurfaceOpenAIV1:     {"openai", "v1"},
+	contracts.SurfaceAnthropicV1:  {"anthropic", "v1"},
+	contracts.SurfaceGeminiV1Beta: {"gemini", "v1beta"},
 }
 
-// ConnectionPresetProfileID 把 account_connections.connection_preset_code 确定性地
-// 派生为探针 profile ID（供应商解耦 §8 去供应商化：旧 accounts.provider_code +
-// provider_protocol_profile_id 身份列退役，探针协议目录本身未变）。映射来源：
-// shared/contracts/connector_registry.go 的 preset 词表逐条比对旧 profile 词表；
-// anthropic 目录 ID（profile_anthropic_anthropic_v1）与 preset（anthropic_v1）
-// 字面不同，按字面映射，不做字符串拼推导。
-// 本表刻意保持 10 对：J3a 代理延迟与代理档案读面/账户投影共用它，不得因 J1
-// 扩面而改变其 target 集。jobs accounthealth 的 J1 对话账户在共享表之上用
-// 自己的 J1 专用映射追加 volcengine_ark / qwen_dashscope（两个 preset 只参与
-// J1 候选，不在共享表中派生）；minimax_media 等纯媒体 preset 没有已注册的
+// directProfileProtocolMetadataFor 按 registry 派生 profile 的探针协议元数据：
+// profile → preset（contracts.PresetForProfileID）→ 协议面
+// （contracts.PresetProtocolSurface）。纯媒体 preset 的协议面为空，返回 false。
+func directProfileProtocolMetadataFor(profile string) (string, string, bool) {
+	preset, ok := contracts.PresetForProfileID(strings.TrimSpace(profile))
+	if !ok {
+		return "", "", false
+	}
+	surface, ok := contracts.PresetProtocolSurface(preset)
+	if !ok {
+		return "", "", false
+	}
+	metadata, ok := directProbeProtocolSurfaces[surface]
+	if !ok {
+		return "", "", false
+	}
+	return metadata[0], metadata[1], true
+}
+
+// presetVendorByCode 由 registry 的允许连接组合派生 preset → vendor；每个
+// preset 只属于一个 driver/vendor，组合表是唯一真源。
+var presetVendorByCode = func() map[string]string {
+	combos := contracts.AllowedConnectorCombos()
+	index := make(map[string]string, len(combos))
+	for _, combo := range combos {
+		index[combo.Preset] = combo.Vendor
+	}
+	return index
+}()
+
+// probeProfileVendor 按 registry 派生 profile 对应的真实厂商；未知 profile
+// 返回 false，由调用方保留既有 provider 回退。
+func probeProfileVendor(profile string) (string, bool) {
+	preset, ok := contracts.PresetForProfileID(strings.TrimSpace(profile))
+	if !ok {
+		return "", false
+	}
+	vendor, ok := presetVendorByCode[preset]
+	return vendor, ok
+}
+
+// ConnectionPresetProfileID 把 account_connections.connection_preset_code 派生
+// 为探针 profile ID（供应商解耦 §8 去供应商化）：preset→profile 映射读
+// shared/contracts registry 的唯一 ProfileID 登记，本包只维护探针 target 集
+// （10 个对话 preset；J3a 代理延迟与代理档案读面/账户投影共用，不得因 J1
+// 扩面而改变）。jobs accounthealth 的 J1 对话账户在自己的 target 集上追加
+// volcengine_ark / qwen_dashscope；minimax_media 等纯媒体 preset 没有已注册的
 // J1 探针协议目录，共享映射返回 false 并由上层 fail closed。
-// connectionPresetProfiles 是 connection_preset_code ↔ 探针 profile ID 的唯一
-// 映射表（双向查询共用；改表即两侧同步）。
-var connectionPresetProfiles = []struct {
-	preset  string
-	profile string
-}{
-	{"gpt_openai_v1", "profile_gpt_openai_v1"},
-	{"xai_openai_v1", "profile_xai_openai_v1"},
-	{"deepseek_openai_v1", "profile_deepseek_openai_v1"},
-	{"deepseek_anthropic_v1", "profile_deepseek_anthropic_v1"},
-	{"anthropic_v1", "profile_anthropic_anthropic_v1"},
-	{"glm_general_openai_v1", "profile_glm_general_openai_v1"},
-	{"glm_coding_openai_v1", "profile_glm_coding_openai_v1"},
-	{"glm_coding_anthropic_v1", "profile_glm_coding_anthropic_v1"},
-	{"gemini_openai_chat_v1beta", "profile_gemini_openai_chat_v1beta"},
-	{"gemini_native_v1beta", "profile_gemini_native_v1beta"},
+// directProbePresets 是探针目录支持的 10 个对话 preset（J3a 代理延迟、代理
+// 档案读面与账户投影共用，刻意不含纯媒体 preset）。preset→profile 的档案
+// 映射只在 shared/contracts registry 维护；本表仅是探针 target 集。
+var directProbePresets = []string{
+	"gpt_openai_v1",
+	"xai_openai_v1",
+	"deepseek_openai_v1",
+	"deepseek_anthropic_v1",
+	"anthropic_v1",
+	"glm_general_openai_v1",
+	"glm_coding_openai_v1",
+	"glm_coding_anthropic_v1",
+	"gemini_openai_chat_v1beta",
+	"gemini_native_v1beta",
 }
 
 func ConnectionPresetProfileID(preset string) (string, bool) {
 	trimmed := strings.TrimSpace(preset)
-	for _, item := range connectionPresetProfiles {
-		if item.preset == trimmed {
-			return item.profile, true
+	found := false
+	for _, candidate := range directProbePresets {
+		if candidate == trimmed {
+			found = true
+			break
 		}
 	}
-	return "", false
+	if !found {
+		return "", false
+	}
+	return contracts.PresetProfileID(trimmed)
 }
 
 // ConnectionPresetForProfileID 是 ConnectionPresetProfileID 的逆向查询：把旧
 // profile ID 还原为账户健康检查连接 preset，供读面按“档案 = 健康检查连接
-// preset”做筛选。媒体/新增厂商 preset 无 J1 探针目录，不在表中，返回 false。
+// preset”做筛选。媒体/新增厂商 preset 无 J1 探针目录，不在 target 集内，返回
+// false。
 func ConnectionPresetForProfileID(profileID string) (string, bool) {
 	trimmed := strings.TrimSpace(profileID)
-	for _, item := range connectionPresetProfiles {
-		if item.profile == trimmed {
-			return item.preset, true
+	preset, ok := contracts.PresetForProfileID(trimmed)
+	if !ok {
+		return "", false
+	}
+	for _, candidate := range directProbePresets {
+		if candidate == preset {
+			return preset, true
 		}
 	}
 	return "", false
@@ -383,14 +417,14 @@ func validateDirectProtocolMetadata(profile, code, version string) error {
 	if trimmed == "" {
 		return nil
 	}
-	expected, known := directProfileProtocolMetadata[trimmed]
+	expectedCode, expectedVersion, known := directProfileProtocolMetadataFor(trimmed)
 	if !known {
 		return fmt.Errorf("PG direct input 的协议 profile 未注册协议元数据")
 	}
-	if strings.TrimSpace(code) != "" && code != expected[0] {
+	if strings.TrimSpace(code) != "" && code != expectedCode {
 		return fmt.Errorf("PG direct input 的 protocol_code 与 profile 不一致")
 	}
-	if strings.TrimSpace(version) != "" && version != expected[1] {
+	if strings.TrimSpace(version) != "" && version != expectedVersion {
 		return fmt.Errorf("PG direct input 的 protocol_version 与 profile 不一致")
 	}
 	return nil
@@ -493,43 +527,21 @@ func geminiProfileMode(mode string) bool {
 	return mode == "generate_content_json" || mode == "generate_content_sse" || mode == "interactions_json" || mode == "interactions_sse"
 }
 
-func directProbeProtocolForMode(profile, provider, mode string) string {
-	switch profile {
-	case "profile_anthropic_anthropic_v1", "profile_deepseek_anthropic_v1", "profile_glm_coding_anthropic_v1":
-		return "anthropic"
-	case "profile_gemini_native_v1beta":
-		return "gemini"
-	case "profile_gpt_openai_v1", "profile_xai_openai_v1", "profile_deepseek_openai_v1", "profile_glm_general_openai_v1", "profile_glm_coding_openai_v1", "profile_gemini_openai_chat_v1beta", "profile_volcengine_openai_v1", "profile_qwen_openai_v1":
+func directProbeProtocolForMode(profile, provider, _ string) string {
+	if protocol, _, ok := directProfileProtocolMetadataFor(profile); ok {
+		return protocol
+	}
+	if strings.TrimSpace(profile) == "" && isDirectOpenAIProvider(provider) {
 		return "openai"
-	case "":
-		if isDirectOpenAIProvider(provider) {
-			return "openai"
-		}
 	}
 	return ""
 }
 
-func probeProfileProvider(profile, protocol string) string {
-	switch profile {
-	case "profile_gpt_openai_v1":
-		return "gpt"
-	case "profile_xai_openai_v1":
-		return "xai"
-	case "profile_deepseek_openai_v1", "profile_deepseek_anthropic_v1":
-		return "deepseek"
-	case "profile_glm_general_openai_v1", "profile_glm_coding_openai_v1", "profile_glm_coding_anthropic_v1":
-		return "glm"
-	case "profile_anthropic_anthropic_v1":
-		return "anthropic"
-	case "profile_gemini_native_v1beta", "profile_gemini_openai_chat_v1beta":
-		return "gemini"
-	case "profile_volcengine_openai_v1":
-		return "volcengine"
-	case "profile_qwen_openai_v1":
-		return "qwen"
-	default:
-		return protocol
+func probeProfileProvider(profile, provider string) string {
+	if vendor, ok := probeProfileVendor(profile); ok {
+		return vendor
 	}
+	return provider
 }
 
 // directQwenChatPathPrefix 是 qwen 对话探针的厂商服务根前缀。qwen 的

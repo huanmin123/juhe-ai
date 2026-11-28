@@ -3,7 +3,6 @@ package gatewaydispatch
 import (
 	"errors"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
 
@@ -66,7 +65,6 @@ type UpstreamAttemptError struct {
 	Message                 string
 	LastAttempt             *UpstreamAttempt
 	FailedAccountIDs        []string
-	AgentGuidanceResponse   *gatewaypreauth.GatewayAgentGuidanceResponse
 	RecoverableAccountIDs   []string
 	TerminalUpstreamFailure bool
 }

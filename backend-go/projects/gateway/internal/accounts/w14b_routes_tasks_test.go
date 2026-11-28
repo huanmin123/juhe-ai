@@ -13,7 +13,6 @@ import (
 
 func TestW14BRouteErrorArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-rt", adminID, "w14b-rt", "active")
 
@@ -70,7 +69,6 @@ func TestW14BRouteErrorArms(t *testing.T) {
 func TestW14BTestTaskAndCancelChain(t *testing.T) {
 	env := newTestEnv(t)
 	env.exec(t, w14bTestSessionDDL)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()
@@ -126,7 +124,6 @@ func TestW14BTestTaskAndCancelChain(t *testing.T) {
 
 func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()

@@ -488,9 +488,6 @@ func TestWhAbortAttribution(t *testing.T) {
 	if IsUpstreamRequestAbortedError(errors.New("other")) {
 		t.Fatal("其他错误不算上游中止")
 	}
-	if guidanceCreatedSeconds(time.UnixMilli(1_700_000_000_123)) != 1_700_000_000 {
-		t.Fatalf("guidance 秒 = %d", guidanceCreatedSeconds(time.UnixMilli(1_700_000_000_123)))
-	}
 }
 
 type whTimeoutError struct{}

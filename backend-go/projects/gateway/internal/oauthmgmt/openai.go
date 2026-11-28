@@ -11,16 +11,20 @@ import (
 	"strings"
 )
 
-// OpenAI OAuth constants mirror openai-oauth.service.ts.
+// OpenAI OAuth constants mirror openai-oauth.service.ts. 授权/刷新端点由
+// shared/contracts registry 派生（oauth_endpoints.go），不在本文件重复字面量。
 const (
 	OpenAIOAuthClientID         = "app_EMoamEEZ73f0CkXaXp7hrann"
-	OpenAIOAuthAuthorizeURL     = "https://auth.openai.com/oauth/authorize"
-	OpenAIOAuthTokenURL         = "https://auth.openai.com/oauth/token"
 	OpenAIOAuthDefaultRedirect  = "http://localhost:1455/auth/callback"
 	OpenAIOAuthDefaultScopes    = "openid profile email offline_access"
 	OpenAIOAuthRefreshScopes    = "openid profile email"
 	openAIOAuthBaseURL          = "https://api.openai.com/v1"
 	openAIOAuthSessionNamespace = "openai-oauth:sessions"
+)
+
+var (
+	OpenAIOAuthAuthorizeURL = mustOAuthEndpoints("gpt").AuthorizationURL
+	OpenAIOAuthTokenURL     = mustOAuthEndpoints("gpt").RefreshURL
 )
 
 // openAIOAuthSession mirrors OpenAIOAuthSession.

@@ -85,7 +85,7 @@ const defaultModelAppliedGroupId = ref('')
 
 const groupOptions = computed(() => props.groups.map((group) => ({
   value: group.groupId,
-  label: group.groupName + ' · ' + group.providerName
+  label: group.groupName
 })))
 const canExport = computed(() => canSubmitCcSwitchExport({
   app: clientApp.value,

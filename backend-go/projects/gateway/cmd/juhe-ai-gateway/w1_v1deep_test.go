@@ -539,8 +539,8 @@ func TestW1SettleDispatchErrorBudgetArms(t *testing.T) {
 }
 
 // TestW1SettleDispatchErrorAttemptArms 覆盖 UpstreamAttemptError 非终态臂：
-// 耗尽集登记、speed-first 收窄窗口回落（剩余>0 继续循环 / 空窗口走耗尽）、
-// agent-guidance 理由变体与终态直入耗尽渲染。组回退在夹具里以跳数上限
+// 耗尽集登记、speed-first 收窄窗口回落（剩余>0 继续循环 / 空窗口走耗尽）与
+// 终态直入耗尽渲染。组回退在夹具里以跳数上限
 // 短路（APIKeyRecord 带 1 个分组绑定 + fallbackSwitches 已达上限），
 // 避免 stub 服务上跑真实 fallback preflight。
 func TestW1SettleDispatchErrorAttemptArms(t *testing.T) {
@@ -581,19 +581,6 @@ func TestW1SettleDispatchErrorAttemptArms(t *testing.T) {
 	}
 	if len(sink2.inputs) != 1 || sink2.inputs[0].StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("sink = %+v", sink2.inputs)
-	}
-	// agent-guidance 变体：同样走到耗尽渲染（跳数上限短路）。
-	loop3, sink3 := w1LoopWithEngine(t, &w1FakeLocks{})
-	hopLimited(loop3)
-	guidance := &gatewaydispatch.UpstreamAttemptError{
-		Message: "引导耗尽", FailedAccountIDs: []string{"acc_1"},
-		AgentGuidanceResponse: &gatewaypreauth.GatewayAgentGuidanceResponse{Message: "引导"},
-	}
-	if settled := loop3.settleDispatchError(context.Background(), guidance); !settled {
-		t.Fatal("guidance 必须结算")
-	}
-	if len(sink3.inputs) != 1 {
-		t.Fatalf("sink = %+v", sink3.inputs)
 	}
 	// 终态失败：直接耗尽渲染，不写排除集。
 	loop4, sink4 := w1LoopWithEngine(t, &w1FakeLocks{})

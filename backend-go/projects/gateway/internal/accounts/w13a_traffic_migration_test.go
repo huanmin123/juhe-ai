@@ -37,7 +37,6 @@ func TestW13AMigrateOwnerTrafficGuards(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	seedOpenAICompatibleProvider(t, env)
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
 	env.seedAccount(t, "acc-w13a-tm-s", adminID, "w13a-tm-s", "active")

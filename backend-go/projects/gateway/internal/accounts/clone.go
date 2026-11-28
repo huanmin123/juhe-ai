@@ -7,8 +7,8 @@ import (
 	"errors"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 )
 
 // M09 clone-context slice: GET /accounts/{id}/clone-context ported from
@@ -55,11 +55,11 @@ type CloneContext struct {
 	ConcurrencyLimit  int                    `json:"concurrencyLimit"`
 	// RPMLimit 是源账户每分钟请求上限配置值（AI账户每分钟请求上限设计 §3 克隆
 	// 契约）：克隆是配置复制，不复制运行态计数。
-	RPMLimit                int          `json:"rpmLimit"`
-	Priority                int          `json:"priority"`
-	SuperPriorityEnabled    bool         `json:"superPriorityEnabled"`
-	FallbackEnabled         bool         `json:"fallbackEnabled"`
-	ClientCompatibility     string       `json:"clientCompatibility"`
+	RPMLimit             int    `json:"rpmLimit"`
+	Priority             int    `json:"priority"`
+	SuperPriorityEnabled bool   `json:"superPriorityEnabled"`
+	FallbackEnabled      bool   `json:"fallbackEnabled"`
+	ClientCompatibility  string `json:"clientCompatibility"`
 	// SupportedModels 是源账户支持项集合（自定义模型与模型映射设计 §11.2 克隆
 	// 预填形状：{model, matchMode} 对象数组，前端经创建载荷原样回传）。
 	SupportedModels         []accountscore.SupportedModelInput `json:"supportedModels"`
@@ -266,8 +266,9 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 	}
 	// 供应商解耦（设计 §2.1/§9.11）：克隆面档案由健康检查连接 preset 派生，
 	// 空 preset（无健康检查连接）保持空串，前端按不完整配置拒绝提交。
-	// 与编辑面 FindEditBasicDetail（BUG-0332）同源。
-	if profileID, ok := exactkeyprobe.ConnectionPresetProfileID(row.currentHealthCheckPreset); ok {
+	// 映射只读 registry（14 preset 全覆盖，含纯媒体），与编辑面
+	// FindEditBasicDetail（BUG-0332）同源。
+	if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
 		row.providerProtocolProfileID = profileID
 	}
 	// canManageResourceOwner: users only ever manage their own rows.

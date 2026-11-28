@@ -128,9 +128,6 @@ func (d *Deps) mockGroupAdd(w http.ResponseWriter, body map[string]any) {
 	if name == "" {
 		name = "公开接口分组"
 	}
-	// 分组目标已去供应商维度（接口契约：公开建组不接受 providerCode），
-	// mock 投影与真实路径保持同一契约，空值即空投影。
-	providerCode := textFrom(body, "providerCode")
 	groupType := textFrom(body, "groupType")
 	if groupType == "" {
 		groupType = "personal"
@@ -142,7 +139,7 @@ func (d *Deps) mockGroupAdd(w http.ResponseWriter, body map[string]any) {
 		}
 	}
 	group := PublicGroupSummary{
-		ID: "mock_group_public", Name: name, ProviderCode: providerCode,
+		ID: "mock_group_public", Name: name,
 		Description: optionalTextPointer(body, "description"),
 		Enabled:     enabled, GroupType: groupType, IsDefault: false,
 	}
@@ -160,7 +157,6 @@ func (d *Deps) mockGroupUpdate(w http.ResponseWriter, body map[string]any) {
 	if groupID == "" {
 		groupID = "mock_group_public"
 	}
-	providerCode := textFrom(body, "providerCode")
 	groupType := textFrom(body, "groupType")
 	if groupType == "" {
 		groupType = "personal"
@@ -172,7 +168,7 @@ func (d *Deps) mockGroupUpdate(w http.ResponseWriter, body map[string]any) {
 		}
 	}
 	group := PublicGroupSummary{
-		ID: groupID, Name: name, ProviderCode: normalizedText(providerCode),
+		ID: groupID, Name: name,
 		Description: optionalTextPointer(body, "description"),
 		Enabled:     enabled, GroupType: groupType, IsDefault: false,
 	}
@@ -187,7 +183,7 @@ func (d *Deps) mockGroupDelete(w http.ResponseWriter, body map[string]any) {
 		groupID = "mock_group_public"
 	}
 	group := PublicGroupSummary{
-		ID: groupID, Name: "公开接口分组", ProviderCode: "mock_provider",
+		ID: groupID, Name: "公开接口分组",
 		Enabled: true, GroupType: "personal", IsDefault: false,
 	}
 	d.writeMockEnvelope(w, http.StatusOK, map[string]any{
@@ -201,12 +197,8 @@ func (d *Deps) mockGroupList(w http.ResponseWriter, query map[string]string, pag
 	if keyword == "" {
 		keyword = "公开接口分组"
 	}
-	providerCode := query["providerCode"]
-	if providerCode == "" {
-		providerCode = "mock_provider"
-	}
 	group := PublicGroupSummary{
-		ID: "mock_group_public", Name: keyword, ProviderCode: providerCode,
+		ID: "mock_group_public", Name: keyword,
 		Enabled: true, GroupType: "personal", IsDefault: false,
 	}
 	d.writeMockEnvelope(w, http.StatusOK, map[string]any{

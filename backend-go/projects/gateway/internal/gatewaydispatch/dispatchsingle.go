@@ -51,7 +51,6 @@ type dispatchSingleAccountInput struct {
 	// semanticCommitFailure 在"上游响应已开始、正文传输失败"（proven body
 	// transport failure）时置位：此时请求语义已提交，不允许换目标重放。
 	semanticCommitFailure        *bool
-	agentGuidanceResponse        **gatewaypreauth.GatewayAgentGuidanceResponse
 	auditAttemptIndex            *int
 	concurrencyRetryWaitBudgetMs *int64
 	// sessionAffinityOwnerWaitBudgetMs 是账户亲和 owner 的请求级剩余等待
@@ -449,18 +448,11 @@ rotationLoop:
 		requestParts, partsErr := e.BuildPreparedUpstreamRequestParts(ctx, in.args.Req, account, *usageContext, in.args.RequestClientCompatibility)
 		if partsErr != nil {
 			err := partsErr
-			var guidanceErr *gatewaypreauth.GatewayAgentGuidanceResponse
 			var localErr *gatewaypreauth.GatewayLocalProtocolResponse
 			var adapterErr UpstreamAdapterContractError
 			var validationErr *gatewaypreauth.GatewayRequestValidationError
 			switch {
-			case errors.As(err, &guidanceErr) && guidanceErr.IsAccountScoped():
-				*in.lastAttempt = accountScopedGuidanceAttempt(account, guidanceErr)
-				*in.agentGuidanceResponse = guidanceErr
-				in.failedAccountIDs[account.ID] = struct{}{}
-				skipAccount = true
 			case signal.Err() != nil,
-				errors.As(err, &guidanceErr),
 				errors.As(err, &localErr),
 				errors.As(err, &adapterErr) && !adapterErr.IsAccountScoped(),
 				errors.As(err, &validationErr) && !validationErr.AccountScoped:
@@ -581,7 +573,7 @@ rotationLoop:
 
 	releaseTransientState()
 	*in.pendingApiKeyFailures = pendingAccountApiKeyFailures
-	// 最终锁死门（M3 复审）：Key 池不可用、Key 安全上限、准备期 guidance 等
+	// 最终锁死门（M3 复审）：Key 池不可用、Key 安全上限、准备期 skip 等
 	// 候选内跳过出口（skipAccount）绕过尝试内的锁死门，锁死窗口内同样不得切换
 	// 到其他候选。已经过尝试内锁死门判定的出口（attemptStopAccount，含显式策略
 	// 失败）不重复判定：显式策略已由失败派发器把账户置为不可调度，锁行可能仍
@@ -618,22 +610,20 @@ rotationLoop:
 	//   - :894  无上游 URL（break）
 	//   - :918  请求级 Key 尝试安全上限（failedAccountIds + break）
 	//   - :967  Key 池不可用（failedAccountIds + break）
-	//   - :1048 账户级 guidance（failedAccountIds + continue → do/while 退出）
 	//   - :1087-1089 准备失败 skip_account（failedAccountIds + continue → 退出）
 	//   - :1275-1276 attempt 去重拒绝（skipAccount + break）
 	//   - :1543-1547 响应失败 skip（账户锁跨账户阻断或默认；skipAccount + break）
-	//   - :1650-1651 attempt 内账户级 guidance（skipAccount + break）
 	//   - :1816-1823 传输失败 skip_account（skipAccount + break）
 	//   - :1839-1840 其余传输失败终局（skipAccount + break）
 	// 整组终止（Node throw → Go 以 error 返回 loopErr，FetchFirstAvailableUpstream
 	// 直接向上传播）：
 	//   - :620 请求中止 throwIfRequestAborted
 	//   - :782-791 并发获取错误
-	//   - :1050-1057 准备 rethrow：中止 / 非账户级 guidance / local protocol /
+	//   - :1050-1057 准备 rethrow：中止 / local protocol /
 	//     非账户级 adapter / 非账户级 validation
 	//   - :1099 墙钟预算断言错误
 	//   - :1549-1551 GatewayRequestWallBudgetExhaustedError
-	//   - :1653-1665 非账户级 guidance/local/validation/adapter
+	//   - :1653-1665 非账户级 local/validation/adapter
 	//   - :1666-1703 first-byte deadline：wall_precommit → 墙钟耗尽；否则
 	//     NormalRouteFirstByteCutoverError
 	//   - :1704-1725 中止后记录 + rethrow

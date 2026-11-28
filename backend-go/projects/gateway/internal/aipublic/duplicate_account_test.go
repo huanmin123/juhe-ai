@@ -71,14 +71,14 @@ func TestFindDuplicateAccountExactNameBeyondKeywordWindow(t *testing.T) {
 		}
 	}
 
-	if !deps.findDuplicateAccount(ctx, ownerID, "gpt", "", "", "dup-target") {
+	if !deps.findDuplicateAccount(ctx, ownerID, "gpt", "", "dup-target") {
 		t.Fatalf("超过包含匹配窗口的精确同名行仍应判定为重复")
 	}
-	if deps.findDuplicateAccount(ctx, ownerID, "gpt", "", "", "dup-target-not-exist") {
+	if deps.findDuplicateAccount(ctx, ownerID, "gpt", "", "dup-target-not-exist") {
 		t.Fatalf("不存在的不同名不应误判为重复")
 	}
 	// provider 维度仍参与重复判定：同名但不同 vendor 不算重复。
-	if deps.findDuplicateAccount(ctx, ownerID, "anthropic", "", "", "dup-target") {
+	if deps.findDuplicateAccount(ctx, ownerID, "anthropic", "", "dup-target") {
 		t.Fatalf("不同 provider 的同名行不应判定为重复")
 	}
 }

@@ -100,16 +100,16 @@ func TestW14dParseStrategyListQuery(t *testing.T) {
 }
 
 func TestW14dParseGroupAndApiKeyListQueries(t *testing.T) {
-	groups, issue := parseGroupListQuery(w14dQuery("targetUsername", "alice", "keyword", "k", "providerCode", "gpt"))
+	groups, issue := parseGroupListQuery(w14dQuery("targetUsername", "alice", "keyword", "k"))
 	if issue != "" {
 		t.Fatalf("groups: %q", issue)
 	}
-	if groups.Keyword != "k" || groups.ProviderCode != "gpt" {
+	if groups.Keyword != "k" {
 		t.Fatalf("groups parsed: %+v", groups)
 	}
-	_, issue = parseGroupListQuery(w14dQuery("targetUsername", "alice", "providerCode", strings.Repeat("p", 61)))
-	if issue != zodStringMax(60) {
-		t.Fatalf("groups provider max: %q", issue)
+	_, issue = parseGroupListQuery(w14dQuery("targetUsername", "alice", "providerCode", "gpt"))
+	if issue != zodUnrecognizedKeys("providerCode") {
+		t.Fatalf("groups provider key: %q", issue)
 	}
 
 	keys, issue := parseApiKeyListQuery(w14dQuery("targetUsername", "alice", "routeStrategyId", "s1",
@@ -214,16 +214,19 @@ func TestW14dParseGroupBodySchemas(t *testing.T) {
 		t.Fatalf("group update refine: %q", issue)
 	}
 	update, issue := parseGroupUpdateBody(map[string]any{
-		"groupId": " g ", "name": "n", "providerCode": "p", "description": nil,
+		"groupId": " g ", "name": "n", "description": nil,
 		"enabled": false, "groupType": "personal", "targetUsername": "alice",
 	})
 	if issue != "" {
 		t.Fatalf("group update: %q", issue)
 	}
-	if update.GroupID != "g" || update.Name == nil || *update.Name != "n" || update.ProviderCode == nil ||
+	if update.GroupID != "g" || update.Name == nil || *update.Name != "n" ||
 		update.Description != nil || update.Enabled == nil || update.GroupType == nil || !update.HasGroupType ||
 		update.TargetUsername != "alice" {
 		t.Fatalf("group update parsed: %+v", update)
+	}
+	if _, issue := parseGroupUpdateBody(map[string]any{"groupId": "g", "providerCode": "p"}); issue != zodUnrecognizedKeys("providerCode") {
+		t.Fatalf("group update provider key: %q", issue)
 	}
 }
 

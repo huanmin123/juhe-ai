@@ -482,18 +482,22 @@ func TestProvidersDeleteCustomModel(t *testing.T) {
 	// SET NULL 解引用）。
 	env.login(t, "root", "root-pass", "super_admin")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name) VALUES ('acc-1', 'sys-1', 'A1')`)
-	// 绑定关系引用被删行 cu-2（global gpt-4o 自定义行）的 models.id。
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT 'acc-1', id FROM models WHERE id = 'cu-2'`)
-	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model) VALUES ('acc-map-src', 'acc-1', 'gpt-4o')`)
-	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, target_model_id)
-		SELECT 'acc-map-up', 'acc-1', 'src', id FROM models WHERE id = 'cu-2'`)
+	// 绑定关系引用被删行 cu-2（global gpt-4o 自定义行）：v27 支持项经
+	// catalog_model_id 解引用，映射目标经 target_supported_model_id 指向支持项。
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id)
+		SELECT 'acc-1', 'asm_acc1_cu2', upstream_model, 'exact', id FROM models WHERE id = 'cu-2'`)
+	env.exec(t, `INSERT INTO account_entry_mappings
+		(id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family)
+		VALUES ('acc-map-src', 'acc-1', 'gpt-4o', 'exact', 'chat_completions', 'conn-acc-1', 'asm_acc1_cu2', 'chat_completions')`)
+	env.exec(t, `INSERT INTO account_entry_mappings
+		(id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family)
+		VALUES ('acc-map-up', 'acc-1', 'src', 'exact', 'chat_completions', 'conn-acc-1', 'asm_acc1_cu2', 'chat_completions')`)
 	code, deleted = env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
 		t.Fatalf("bound delete must succeed now: %d %v", code, deleted)
 	}
 	var boundRows int
-	env.db.QueryRow(`SELECT (SELECT count(*) FROM account_supported_models WHERE model_id = 'cu-2')
+	env.db.QueryRow(`SELECT (SELECT count(*) FROM account_supported_models WHERE catalog_model_id = 'cu-2')
 		+ (SELECT count(*) FROM account_entry_mappings WHERE id IN ('acc-map-src', 'acc-map-up'))`).Scan(&boundRows)
 	if boundRows != 3 {
 		t.Fatalf("binding rows must survive the delete, got %d", boundRows)
@@ -543,21 +547,23 @@ func TestProvidersDeleteCustomModelWithDeadAccountReferencesSucceeds(t *testing.
 		VALUES ('acc-dead', 'sys-dead', 'Dead', '2026-10-22T07:00:42.803Z')`)
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name)
 		VALUES ('acc-live', 'sys-live', 'Live')`)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT 'acc-dead', id FROM models WHERE id = 'cu-1'`)
-	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, target_model_id)
-		SELECT 'acc-dead-map-up', 'acc-dead', 'cu-1-model', id FROM models WHERE id = 'cu-1'`)
-	env.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model)
-		VALUES ('acc-dead-map-src', 'acc-dead', 'gpt-4o-user')`)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT 'acc-live', id FROM models WHERE id = 'cu-1'`)
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id)
+		SELECT 'acc-dead', 'asm_dead_cu1', upstream_model, 'exact', id FROM models WHERE id = 'cu-1'`)
+	env.exec(t, `INSERT INTO account_entry_mappings
+		(id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family)
+		VALUES ('acc-dead-map-up', 'acc-dead', 'cu-1-model', 'exact', 'chat_completions', 'conn-dead-1', 'asm_dead_cu1', 'chat_completions')`)
+	env.exec(t, `INSERT INTO account_entry_mappings
+		(id, account_id, source_model, source_match_mode, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family)
+		VALUES ('acc-dead-map-src', 'acc-dead', 'gpt-4o-user', 'exact', 'chat_completions', 'conn-dead-1', 'asm_dead_cu1', 'chat_completions')`)
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id)
+		SELECT 'acc-live', 'asm_live_cu1', upstream_model, 'exact', id FROM models WHERE id = 'cu-1'`)
 
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-1", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {
 		t.Fatalf("dead-reference delete must succeed now: %d %v", code, deleted)
 	}
 	var dangling int
-	env.db.QueryRow(`SELECT (SELECT count(*) FROM account_supported_models WHERE model_id = 'cu-1')
+	env.db.QueryRow(`SELECT (SELECT count(*) FROM account_supported_models WHERE catalog_model_id = 'cu-1')
 		+ (SELECT count(*) FROM account_entry_mappings WHERE id IN ('acc-dead-map-up', 'acc-dead-map-src'))`).Scan(&dangling)
 	if dangling != 4 {
 		t.Fatalf("reference rows must survive the delete（软删账户 2 行 + 存活账户 1 行 + 映射 1 行）, dangling=%d", dangling)

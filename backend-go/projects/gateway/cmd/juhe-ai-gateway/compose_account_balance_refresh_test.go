@@ -289,7 +289,7 @@ func TestModelCatalogRefreshHandlerClosedLoop(t *testing.T) {
 
 	refresh := func() map[string]any {
 		t.Helper()
-		body := fmt.Sprintf(`{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"目录闭环",`+
+		body := fmt.Sprintf(`{"account":{"providerCode":"gpt","name":"目录闭环",`+
 			`"type":"api_key","groupId":%q,"credentials":{"api_key":"sk-catalog-e2e","base_url":%q},`+
 			`"supportedModels":["mock-model-configured"],`+
 			`"healthCheckModel":"mock-model-configured","healthCheckEndpointMode":"chat_json"}}`, groupID, upstream.URL+"/v1")
@@ -723,8 +723,8 @@ func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
 	}
 	result, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
 		ProviderCode: "gpt",
-		ProtocolCode:         "openai",
-		AccountType:          "oauth",
+		ProtocolCode: "openai",
+		AccountType:  "oauth",
 		Credentials: accounts.Credentials{
 			"access_token": "oauth-access-token-catalog",
 			"base_url":     upstream.URL + "/v1",
@@ -758,9 +758,9 @@ func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
 	// 无 api_key 且无 access_token → 保留既有 400 文案契约。
 	if _, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
 		ProviderCode: "gpt",
-		ProtocolCode:         "openai",
-		AccountType:          "oauth",
-		Credentials:          accounts.Credentials{"base_url": upstream.URL + "/v1"},
+		ProtocolCode: "openai",
+		AccountType:  "oauth",
+		Credentials:  accounts.Credentials{"base_url": upstream.URL + "/v1"},
 	}); err == nil || !strings.Contains(err.Error(), "账户缺少 API Key") {
 		t.Fatalf("missing credential error = %v, want 账户缺少 API Key", err)
 	}

@@ -115,11 +115,14 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 	// B4 W2 行为键过渡投影（同 patch.go）：行为键读 COALESCE(vendor, provider)。
 	columns := `id, config_revision, system_account_id,
 		COALESCE(vendor_code, '') AS provider_code,
-		'' AS provider_protocol_profile_id, protocol_code, protocol_version, type`
+		'' AS provider_protocol_profile_id, protocol_code, protocol_version, type,
+		COALESCE((SELECT batch_profile_connection.connection_preset_code
+			FROM ` + s.store.Table("account_connections") + ` batch_profile_connection
+			WHERE batch_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset`
 	if fieldSet["supportedEndpointModes"] {
 		columns += ", credentials_encrypted"
 	}
-	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT `+columns+` FROM `+s.store.Table("accounts")+`
+	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT `+columns+` FROM `+s.store.Table("accounts")+` accounts
 		WHERE id IN (`+accountscore.Placeholders(len(ids))+`)
 			AND deleted_at IS NULL
 			AND authorization_instance_authorization_id IS NULL
@@ -129,27 +132,32 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 		return nil, err
 	}
 	type contextRow struct {
-		id              string
-		configRevision  int64
-		systemAccountID string
-		providerCode    string
-		profileID       string
-		protocolCode    string
-		protocolVersion string
-		accountType     string
-		credentials     sql.NullString
+		id                       string
+		configRevision           int64
+		systemAccountID          string
+		providerCode             string
+		profileID                string
+		protocolCode             string
+		protocolVersion          string
+		accountType              string
+		currentHealthCheckPreset string
+		credentials              sql.NullString
 	}
 	records := map[string]*contextRow{}
 	for rows.Next() {
 		row := &contextRow{}
 		targets := []any{&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
-			&row.profileID, &row.protocolCode, &row.protocolVersion, &row.accountType}
+			&row.profileID, &row.protocolCode, &row.protocolVersion, &row.accountType,
+			&row.currentHealthCheckPreset}
 		if fieldSet["supportedEndpointModes"] {
 			targets = append(targets, &row.credentials)
 		}
 		if err := rows.Scan(targets...); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
+			row.profileID = profileID
 		}
 		records[row.id] = row
 	}
@@ -409,6 +417,9 @@ type batchLockedAccount struct {
 	// 首个」选定单连接（chain_accounts_secret.go 单连接事实源），多连接账户
 	// 跳过连接行写面时以其现行 modes 为解析基准。
 	healthCheckConnectionID sql.NullString
+	// currentHealthCheckPreset 是档案身份投影 T254 的派生输入；批量准备段与
+	// 写段的凭据归一、端点模式校验使用 registry 派生出的 profile ID。
+	currentHealthCheckPreset string
 	capabilityDomain        string
 	// supportedModelItems 是当前支持项（名字 + match_mode，v27）；批量 wire 的
 	// supportedModels 自 v2 起是 {model, matchMode} 对象数组（§11.5），准备段
@@ -768,7 +779,10 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 				WHERE check_model.account_id = accounts.id
 					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
 			accounts.health_check_endpoint_mode, accounts.capability_domain,
-			accounts.health_check_connection_id
+			accounts.health_check_connection_id,
+			COALESCE((SELECT batch_lock_profile_connection.connection_preset_code
+				FROM `+s.store.Table("account_connections")+` batch_lock_profile_connection
+				WHERE batch_lock_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset
 		FROM `+s.store.Table("accounts")+` accounts
 		WHERE accounts.id IN (`+accountscore.Placeholders(len(ids))+`)
 			AND accounts.deleted_at IS NULL
@@ -797,8 +811,11 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			&account.cooldownRetestObservationStartedAt, &account.cooldownRetestLastAt,
 			&account.cooldownRetestLastStatusCode, &account.healthCheckModel,
 			&account.healthCheckEndpointMode, &account.capabilityDomain,
-			&account.healthCheckConnectionID); err != nil {
+			&account.healthCheckConnectionID, &account.currentHealthCheckPreset); err != nil {
 			return nil, err
+		}
+		if profileID, ok := contracts.PresetProfileID(account.currentHealthCheckPreset); ok {
+			account.providerProtocolProfileID = profileID
 		}
 		account.credentials = accountscore.Credentials{}
 		if strings.TrimSpace(credentialsEncrypted) != "" {
@@ -1318,7 +1335,7 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		if !found {
 			// 连接测试账户（媒体域与仅声明输入型形态的 chat 账户）的检查模型
 			// 只是落库记录值，前端批量编辑不暴露该字段（测试方式分层，2026-11-21）。
-			// 批量改支持模型时重新派生：registry connector × domain 默认 exact
+			// 批量改支持模型时重新派生：registry vendor × domain 默认 exact
 			// 具体名 ∩ 新集合，再退首个 exact（设计 §11.5），避免用户因隐藏字段
 			// 的旧值不在新集合内而整批失败；显式提交 healthCheckModel 仍按严格
 			// 成员校验拒绝。
@@ -1878,7 +1895,7 @@ func supportModelItemsFromBatchStrings(models []string) []accountscore.Supported
 }
 
 // batchDeriveHealthCheckModel 是批量重派生的检查模型选取（设计 §11.5）：
-// registry connector × domain 默认 exact 具体名与最终集合 exact 项的交集按
+// registry vendor × domain 默认 exact 具体名与最终集合 exact 项的交集按
 // registry 顺序取首个命中，无 registry 默认或交集为空退首个 exact 项；集合
 // 无 exact 返回空串（调用方按锚点缺失拒绝整批）。
 func batchDeriveHealthCheckModel(vendorCode, domain string, items []accountscore.SupportedModelInput) string {

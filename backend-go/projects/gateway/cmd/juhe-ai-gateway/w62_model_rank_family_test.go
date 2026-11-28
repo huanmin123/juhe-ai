@@ -35,8 +35,8 @@ func seedW62MappingAccount(t *testing.T, fixture *chainFixture, accountID, sourc
 		t.Fatalf("encrypt: %v", err)
 	}
 	connID := "conn_" + accountID
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES (?, ?, 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, ?)`,
-		accountID, fixture.systemAccount, accountID, credentials, upstreamModel)
+	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES (?, ?, 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, ?)`,
+		accountID, fixture.systemAccount, accountID, credentials, "asm_"+accountID)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, local_super_priority_enabled, local_fallback_enabled, created_at)
 		VALUES (?, ?, ?, 1, 0, ?, 0, ?)`, fixture.groupID, fixture.systemAccount, accountID, superPriority, now)
 	seed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
@@ -311,7 +311,7 @@ func TestW62ModelRankPrefixArms(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_w62_prefix_map', ?, 'openai', 'v1', 'acc_w62_prefix_map', 'api_key', 'active', 1, ?, NULL, 'wan3.0-video')`,
+	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_w62_prefix_map', ?, 'openai', 'v1', 'acc_w62_prefix_map', 'api_key', 'active', 1, ?, NULL, 'asm_w62_map_anchor')`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, local_super_priority_enabled, local_fallback_enabled, created_at)
 		VALUES (?, ?, 'acc_w62_prefix_map', 1, 0, 0, 0, ?)`, fixture.groupID, fixture.systemAccount, now)

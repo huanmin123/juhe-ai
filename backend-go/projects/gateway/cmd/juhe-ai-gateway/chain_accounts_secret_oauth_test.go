@@ -50,9 +50,10 @@ func TestChainAccountsSelectorHydratesOAuthCredentialSource(t *testing.T) {
 		}
 		seed(`INSERT INTO accounts (
 				id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model
+				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
 			) VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, ?, 'active', 1, ?, NULL, 'gpt-test')`,
 			id, fixture.systemAccount, name, accountType, encrypted)
+		chainSeedHealthCheckSupportModel(t, db, id, "gpt-test")
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 			VALUES (?, ?, ?, 1, ?)`, fixture.groupID, fixture.systemAccount, id, now)
 		if connectionID != "" {
@@ -207,9 +208,10 @@ func TestChainSecretBaseURLFromConnectionFacts(t *testing.T) {
 		}
 		seed(`INSERT INTO accounts (
 				id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model
+				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
 			) VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
 			id, fixture.systemAccount, id, encrypted)
+		chainSeedHealthCheckSupportModel(t, db, id, "gpt-test")
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 			VALUES (?, ?, ?, 1, ?)`, fixture.groupID, fixture.systemAccount, id, now)
 	}

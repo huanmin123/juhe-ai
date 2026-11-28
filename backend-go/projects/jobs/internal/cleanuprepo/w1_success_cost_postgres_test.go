@@ -82,7 +82,7 @@ func openW1PGHarness(t *testing.T) *w1PGHarness {
 	if err != nil {
 		t.Fatalf("time keys: %v", err)
 	}
-	h := &w1PGHarness{db: db, keys: keys, store: &RecordCleanupStore{Stats: &DB{DB: db, Postgres: true}}}
+	h := &w1PGHarness{db: db, keys: keys, store: &RecordCleanupStore{Stats: &DB{DB: db}}}
 	t.Cleanup(func() { h.deleteFixtures(t) })
 	return h
 }

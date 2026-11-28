@@ -1,6 +1,6 @@
 package accounts
 
-// w14b write.go / delete.go / export.go 臂补齐：Create 的供应商/档案/凭据/
+// w14b write.go / delete.go / export.go 臂补齐：Create 的供应商/凭据/
 // 调度/代理/分组校验臂、健康型账户删除的墓碑入队链、导出的过滤/实例跳过/
 // 代理引用/超级优先回显等剩余分支。
 
@@ -13,30 +13,13 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
-func w14bSeedCreateProvider(t *testing.T, env *testEnv) {
-	t.Helper()
-	now := "2026-09-17T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-w14b-dis', 'w14bdis', '停用供应商', 0, ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
-		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
-		VALUES ('profile-w14b-dis', 'w14bdis', '停用档案', 0, 'openai', 'v1', 'https://x/v1',
-		'gpt-4o-mini', '["api_key"]', '[]', ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-w14b-live', 'w14blive', '启用供应商', 1, ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
-		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
-		VALUES ('profile-w14b-live-dis', 'w14blive', '启用供应商停用档案', 0, 'openai', 'v1', 'https://x/v1',
-		'gpt-4o-mini', '["api_key"]', '[]', ?, ?)`, now, now)
-}
-
 func w14bValidCreateInput() CreateInput {
 	healthModel := "gpt-4o-mini"
 	healthMode := "chat_json"
 	healthPreset := "gpt_openai_v1"
 	return CreateInput{
-		ProviderCode: "gpt", ProviderProtocolProfileID: openAICompatibleProfileID,
-		Name: "w14b-create", AccountType: "api_key",
+		ProviderCode: "gpt",
+		Name:         "w14b-create", AccountType: "api_key",
 		Credentials: Credentials{"api_key": "sk-w14b-create-123", "base_url": "https://api.openai.com/v1"},
 		// v27 支持项对象数组（§11.5）：Create 的 SupportedModelItems 是支持项载体。
 		SupportedModelItems: []accountscore.SupportedModelInput{
@@ -57,8 +40,6 @@ func w14bValidCreateInput() CreateInput {
 
 func TestW14BCreateValidationArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
-	w14bSeedCreateProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
@@ -229,7 +210,6 @@ func TestW14BCreateValidationArms(t *testing.T) {
 
 func TestW14BExportAccountsArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()

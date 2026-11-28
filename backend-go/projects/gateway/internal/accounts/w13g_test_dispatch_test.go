@@ -59,6 +59,10 @@ func TestW13GTestOptionsRouteArms(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	env.seedAccount(t, "acc-w13g-to", adminID, "w13g-to", "active")
+	// 有效连接（chat 生成形态）是模型测试账户的事实源：无连接行时账户按
+	// connection test 短路返回空候选，limit 参数不会被解析；补连接行让本用例
+	// 命中模型测试分支的 limit 校验臂。
+	env.seedAccountConnection(t, "acc-w13g-to", "gpt_openai_v1")
 	base := "/__aisys__/api/accounts"
 
 	// 无效 limit → 400 文案。
@@ -124,13 +128,8 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 		}
 	}
 
-	// 非网关协议供应商 → 400 协议文案。
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-w13g-x', 'wx', 'X', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
-		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
-		VALUES ('prof-w13g-x', 'wx', 'X 协议', 1, 'wxp', 'v1', 'https://x.example/v1', 'm-x', '["api_key"]', '[]',
-		'2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
+	// 非网关协议供应商 → 400 协议文案（账户行以 vendor/protocol 列表达协议面，
+	// 旧 providers/profile 壳表已退役）。
 	env.seedAccount(t, "acc-w13g-tx", adminID, "w13g-tx", "active")
 	env.exec(t, `UPDATE accounts SET vendor_code = 'wx', connection_driver_code = 'wx',
 		protocol_code = 'wxp' WHERE id = 'acc-w13g-tx'`)
@@ -145,26 +144,25 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 	env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w13g-tb", adminID, "w13g-tb", "active")
 	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13g-tb/test", `{"account":{
-		"providerCode":"other","providerProtocolProfileId":"prof-gpt","name":"x","type":"api_key",
+		"providerCode":"other","name":"x","type":"api_key",
 		"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-`+adminID+`"}}`); code != http.StatusBadRequest || payload["message"] != "账户测试草稿与当前账户不一致" {
 		t.Fatalf("provider 不一致：%d %v", code, payload)
 	}
 	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13g-tb/test", `{"account":{
-		"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"x","type":"oauth",
+		"providerCode":"gpt","name":"x","type":"oauth",
 		"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-`+adminID+`"}}`); code != http.StatusBadRequest || payload["message"] != "账户测试草稿与当前账户不一致" {
 		t.Fatalf("type 不一致：%d %v", code, payload)
 	}
-	// profile 行已随目标 schema 退役（§9.3）：入参 providerProtocolProfileId
-	// 忽略（协议上下文由 vendor 语义推导供给），「账户测试草稿与当前账户协议
-	// 档案不一致」pin 比对门随 profile 维度一并拆除——saved 草稿携带任意档案
-	// ID 不再 400，一致性契约由 providerCode/type 相等断言承载（上方两臂）。
+	// profile 键已随目标 schema 退役（§9.3）：草稿解析层拒绝该键，一致性契约
+	// 由 providerCode/type 相等断言承载（上方两臂）；以下验证不带该键的 saved
+	// 草稿仍可生成快照。
 	access := AccessScope{ViewerID: adminID, IsAdmin: true}
 	view, err := env.store.FindAccountForTestView(context.Background(), access, "acc-w13g-tb")
 	if err != nil || view == nil {
 		t.Fatalf("测试视图加载：%v %v", view, err)
 	}
 	draftInput, message := parseTestDraftAccountInput(map[string]any{
-		"providerCode": "gpt", "providerProtocolProfileId": "prof-w13g-bogus", "name": "x", "type": "api_key",
+		"providerCode": "gpt", "name": "x", "type": "api_key",
 		"healthCheckModel": "gpt-4o-mini", "healthCheckEndpointMode": "chat_json",
 		"groupId":         "grp-default-" + adminID,
 		"supportedModels": []any{"gpt-4o-mini"},
@@ -175,7 +173,7 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 	}
 	draft, err := env.store.savedAccountDraftTestSnapshot(context.Background(), view, draftInput, access)
 	if err != nil {
-		t.Fatalf("异档案 ID 的 saved 草稿应通过（pin 已忽略）：%v", err)
+		t.Fatalf("saved 草稿应通过：%v", err)
 	}
 	if draft.StateTargetAccountID == nil || *draft.StateTargetAccountID != "acc-w13g-tb" {
 		t.Fatalf("state target 未落：%+v", draft.StateTargetAccountID)
@@ -211,7 +209,7 @@ func TestW13GTestAccountAuthorizedGates(t *testing.T) {
 	// 走 limited 臂）。
 	env.exec(t, `UPDATE accounts SET status = 'active', last_error_code = NULL, last_error_message = NULL WHERE id = 'acc-w13g-inst'`)
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/my-accounts/acc-w13g-inst/test", `{"account":{
-		"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"x","type":"api_key",
+		"providerCode":"gpt","name":"x","type":"api_key",
 		"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-`+ownerID+`"}}`)
 	if code != http.StatusBadRequest || payload["message"] != "授权账户测试不支持使用未保存表单配置" {
 		t.Fatalf("授权草稿拒绝：%d %v", code, payload)
@@ -278,7 +276,7 @@ func TestW13GParseTestBodies(t *testing.T) {
 	parsed, message := parseTestRequestBody(map[string]any{
 		"model": " gpt-4o-mini ", "testEndpointMode": " chat_sse", "prompt": "p",
 		"testSessionId": " sess-1 ", "account": map[string]any{
-			"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt", "name": "n", "type": "api_key",
+			"providerCode": "gpt", "name": "n", "type": "api_key",
 			"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json", "groupId": "g1",
 		}})
 	if message != "" || parsed.Model != "gpt-4o-mini" || parsed.TestEndpointMode != "chat_sse" ||
@@ -324,7 +322,7 @@ func TestW13GParseTestBodies(t *testing.T) {
 		{"notes": 1},
 	}
 	required := map[string]any{
-		"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt", "name": "n", "type": "api_key",
+		"providerCode": "gpt", "name": "n", "type": "api_key",
 		"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json", "groupId": "g1",
 	}
 	for _, override := range accountBad {
@@ -341,7 +339,7 @@ func TestW13GParseTestBodies(t *testing.T) {
 	}
 	// 可选字段合法值与空值清空。
 	full := map[string]any{
-		"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt", "name": " n ", "type": "api_key",
+		"providerCode": "gpt", "name": " n ", "type": "api_key",
 		"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json", "groupId": " g1 ",
 		"credentials":      map[string]any{"api_key": "sk"},
 		"supportedModels":  []any{" a ", "a"},
@@ -367,7 +365,7 @@ func TestW13GParseTestBodies(t *testing.T) {
 	}
 	// null 形态清空可选字段。
 	clearable := map[string]any{
-		"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt", "name": "n", "type": "api_key",
+		"providerCode": "gpt", "name": "n", "type": "api_key",
 		"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json", "groupId": "g1",
 		"proxyProfileId": nil, "accountExpiresAt": nil, "notes": nil, "availabilitySchedule": nil,
 		"credentials": nil, "supportedModels": nil, "modelMappings": nil,
@@ -557,7 +555,7 @@ func TestW13GDraftOAuthAndHelpers(t *testing.T) {
 	// oauth 草稿无 base_url → 合并 vendor 默认 preset 的 registry 根（§1.1）。
 	// gpt → OpenAI 官方根。
 	record := map[string]any{
-		"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt", "name": "o1", "type": "oauth",
+		"providerCode": "gpt", "name": "o1", "type": "oauth",
 		"healthCheckModel": "gpt-4o-mini", "healthCheckEndpointMode": "responses_json", "groupId": groupID,
 		"credentials":     map[string]any{"refresh_token": "r"},
 		"supportedModels": []any{"gpt-4o-mini"},

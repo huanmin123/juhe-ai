@@ -17,8 +17,8 @@ import (
 func TestW13ACreateBodyValidationArms(t *testing.T) {
 	valid := func(overrides map[string]any) map[string]any {
 		body := map[string]any{
-			"providerCode": "gpt", "providerProtocolProfileId": "prof-gpt",
-			"name": "w13a", "type": "api_key",
+			"providerCode": "gpt",
+			"name":         "w13a", "type": "api_key",
 		}
 		for key, value := range overrides {
 			if value == nil {
@@ -32,10 +32,9 @@ func TestW13ACreateBodyValidationArms(t *testing.T) {
 	if _, message := createBody(valid(nil)); message != "" {
 		t.Fatalf("最小合法体应通过：%s", message)
 	}
-	// providerProtocolProfileId 是过渡 DTO：接受但忽略（§9.3 profile 退役；
-	// 移除归组合根收口），缺失不再拒绝。
-	if _, message := createBody(valid(map[string]any{"providerProtocolProfileId": nil})); message != "" {
-		t.Fatalf("缺失 profile 应接受但忽略：%s", message)
+	// providerProtocolProfileId 已随目标 schema 退役：管理创建链不再接受该键。
+	if _, message := createBody(valid(map[string]any{"providerProtocolProfileId": "profile_gpt_openai_v1"})); message == "" {
+		t.Fatal("已退役的 providerProtocolProfileId 键应被拒绝")
 	}
 	cases := []struct {
 		name      string

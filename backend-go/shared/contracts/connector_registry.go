@@ -419,6 +419,11 @@ var connectorDriverRecords = []connectorDriverRecord{
 type connectorPresetRecord struct {
 	// Code 是 connection_preset_code。
 	Code string
+	// ProfileID 是该 preset 唯一对应的历史 provider_protocol_profile_id。该列
+	// 已停写，但管理面表单与探针目录仍以 profile_* 作为过渡期档案身份；映射
+	// 只在 registry 维护一份，API 投影与后端读面均由此派生，禁止在别处另建
+	// profile↔preset 对照表。
+	ProfileID string
 	// URLBuilderKey 是 route builder 选择键；按设计 §1.1 以 preset code 充当。
 	URLBuilderKey string
 	// AuthStrategyKey 是认证策略引用（设计 §1.1 :58）。
@@ -439,72 +444,72 @@ type connectorPresetRecord struct {
 }
 
 var connectorPresetRecords = []connectorPresetRecord{
-	{Code: PresetGPTOpenAIV1, URLBuilderKey: PresetGPTOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetGPTOpenAIV1, ProfileID: "profile_gpt_openai_v1", URLBuilderKey: PresetGPTOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://api.openai.com/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  openAIOperationTemplates,
 		Vocabulary:              openAIVocabulary},
-	{Code: PresetXAIOpenAIV1, URLBuilderKey: PresetXAIOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetXAIOpenAIV1, ProfileID: "profile_xai_openai_v1", URLBuilderKey: PresetXAIOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://api.x.ai/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  openAIOperationTemplates,
 		Vocabulary:              openAIVocabulary},
-	{Code: PresetDeepSeekOpenAIV1, URLBuilderKey: PresetDeepSeekOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetDeepSeekOpenAIV1, ProfileID: "profile_deepseek_openai_v1", URLBuilderKey: PresetDeepSeekOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://api.deepseek.com/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  openAIOperationTemplates,
 		Vocabulary:              openAIVocabulary},
-	{Code: PresetDeepSeekAnthropicV1, URLBuilderKey: PresetDeepSeekAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+	{Code: PresetDeepSeekAnthropicV1, ProfileID: "profile_deepseek_anthropic_v1", URLBuilderKey: PresetDeepSeekAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
 		DefaultBaseURL:          "https://api.deepseek.com/anthropic/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  anthropicOperationTemplates,
 		Vocabulary:              anthropicVocabulary},
-	{Code: PresetAnthropicV1, URLBuilderKey: PresetAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+	{Code: PresetAnthropicV1, ProfileID: "profile_anthropic_anthropic_v1", URLBuilderKey: PresetAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
 		DefaultBaseURL:          "https://api.anthropic.com/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  anthropicOperationTemplates,
 		Vocabulary:              anthropicVocabulary},
-	{Code: PresetGeminiOpenAIChatV1Beta, URLBuilderKey: PresetGeminiOpenAIChatV1Beta, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetGeminiOpenAIChatV1Beta, ProfileID: "profile_gemini_openai_chat_v1beta", URLBuilderKey: PresetGeminiOpenAIChatV1Beta, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://generativelanguage.googleapis.com/v1beta/openai",
 		AllowedBasePathSuffixes: []string{"", "/v1beta/openai"},
 		OperationPathTemplates:  []string{"POST /chat/completions"},
 		Vocabulary:              geminiOpenAIChatVocabulary},
-	{Code: PresetGeminiNativeV1Beta, URLBuilderKey: PresetGeminiNativeV1Beta, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceGeminiV1Beta,
+	{Code: PresetGeminiNativeV1Beta, ProfileID: "profile_gemini_native_v1beta", URLBuilderKey: PresetGeminiNativeV1Beta, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceGeminiV1Beta,
 		DefaultBaseURL:          "https://generativelanguage.googleapis.com/v1beta",
 		AllowedBasePathSuffixes: []string{"", "/v1beta"},
 		OperationPathTemplates:  geminiNativeOperationTemplates,
 		Vocabulary:              geminiNativeVocabulary},
-	{Code: PresetGLMGeneralOpenAIV1, URLBuilderKey: PresetGLMGeneralOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetGLMGeneralOpenAIV1, ProfileID: "profile_glm_general_openai_v1", URLBuilderKey: PresetGLMGeneralOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://open.bigmodel.cn/api/paas/v4",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  openAIOperationTemplates,
 		Vocabulary:              openAIVocabulary},
-	{Code: PresetGLMCodingOpenAIV1, URLBuilderKey: PresetGLMCodingOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetGLMCodingOpenAIV1, ProfileID: "profile_glm_coding_openai_v1", URLBuilderKey: PresetGLMCodingOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://open.bigmodel.cn/api/coding/paas/v4",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  openAIOperationTemplates,
 		Vocabulary:              openAIVocabulary},
-	{Code: PresetGLMCodingAnthropicV1, URLBuilderKey: PresetGLMCodingAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+	{Code: PresetGLMCodingAnthropicV1, ProfileID: "profile_glm_coding_anthropic_v1", URLBuilderKey: PresetGLMCodingAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
 		DefaultBaseURL:          "https://open.bigmodel.cn/api/anthropic/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  anthropicOperationTemplates,
 		Vocabulary:              anthropicVocabulary},
-	{Code: PresetMiniMaxMedia, URLBuilderKey: PresetMiniMaxMedia, AuthStrategyKey: AuthStrategyDriverDefined, Surface: "",
+	{Code: PresetMiniMaxMedia, ProfileID: "profile_minimax_openai_v1", URLBuilderKey: PresetMiniMaxMedia, AuthStrategyKey: AuthStrategyDriverDefined, Surface: "",
 		DefaultBaseURL:          "https://api.minimax.chat/v1",
 		AllowedBasePathSuffixes: []string{""},
 		OperationPathTemplates:  miniMaxMediaOperationTemplates,
 		Vocabulary:              miniMaxMediaVocabulary},
-	{Code: PresetVolcengineArk, URLBuilderKey: PresetVolcengineArk, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetVolcengineArk, ProfileID: "profile_volcengine_openai_v1", URLBuilderKey: PresetVolcengineArk, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://ark.cn-beijing.volces.com/api/v3",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  volcengineArkOperationTemplates,
 		Vocabulary:              volcengineArkVocabulary},
-	{Code: PresetVolcengineOpenSpeech, URLBuilderKey: PresetVolcengineOpenSpeech, AuthStrategyKey: AuthStrategyDriverDefined, Surface: "",
+	{Code: PresetVolcengineOpenSpeech, ProfileID: "profile_volcengine_openspeech_v1", URLBuilderKey: PresetVolcengineOpenSpeech, AuthStrategyKey: AuthStrategyDriverDefined, Surface: "",
 		DefaultBaseURL:          "https://openspeech.bytedance.com",
 		AllowedBasePathSuffixes: []string{""},
 		OperationPathTemplates:  volcengineOpenSpeechOperationTemplates,
 		Vocabulary:              volcengineOpenSpeechVocabulary},
-	{Code: PresetQwenDashScope, URLBuilderKey: PresetQwenDashScope, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+	{Code: PresetQwenDashScope, ProfileID: "profile_qwen_openai_v1", URLBuilderKey: PresetQwenDashScope, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://dashscope.aliyuncs.com",
 		AllowedBasePathSuffixes: []string{"", "/compatible-mode/v1"},
 		OperationPathTemplates:  qwenDashScopeOperationTemplates,
@@ -854,6 +859,9 @@ type EndpointModeCombo struct {
 var (
 	connectorDriverRecordIndex = buildDriverRecordIndex(connectorDriverRecords)
 	connectorPresetRecordIndex = buildPresetRecordIndex(connectorPresetRecords)
+	// connectorPresetProfileIndex 是 ProfileID → preset 的逆向索引；ProfileID
+	// 在 init 期校验非空且唯一。
+	connectorPresetProfileIndex = buildPresetProfileIndex(connectorPresetRecords)
 )
 
 var (
@@ -884,6 +892,20 @@ func buildPresetRecordIndex(records []connectorPresetRecord) map[string]connecto
 	return index
 }
 
+func buildPresetProfileIndex(records []connectorPresetRecord) map[string]connectorPresetRecord {
+	index := make(map[string]connectorPresetRecord, len(records))
+	for _, record := range records {
+		if record.ProfileID == "" {
+			panic("connector registry: preset " + record.Code + " 缺少 ProfileID")
+		}
+		if existing, ok := index[record.ProfileID]; ok {
+			panic("connector registry: ProfileID " + record.ProfileID + " 同时登记在 " + existing.Code + " 与 " + record.Code)
+		}
+		index[record.ProfileID] = record
+	}
+	return index
+}
+
 // PresetDefaultBaseURL 返回 preset 注册的 nullable default_base_url（设计
 // :58-80 的 14 值表）。语义与 record 字段一致：只用于草稿缺省回退、迁移
 // fallback、seed 和 UI 初始值，不覆盖 API 明确提交的 baseUrl；未知 preset
@@ -900,6 +922,35 @@ func PresetDefaultBaseURL(preset string) string {
 func HasConnectionPreset(preset string) bool {
 	_, ok := connectorPresetRecordIndex[preset]
 	return ok
+}
+
+// PresetProfileID 返回 preset 唯一对应的历史 provider_protocol_profile_id。
+// 该映射只存在于 registry：管理面档案身份、探针目录与草稿链反查都从这里派生。
+func PresetProfileID(preset string) (string, bool) {
+	record, ok := connectorPresetRecordIndex[preset]
+	if !ok || record.ProfileID == "" {
+		return "", false
+	}
+	return record.ProfileID, true
+}
+
+// PresetForProfileID 是 PresetProfileID 的逆向查询；未知 profile 返回 false。
+func PresetForProfileID(profileID string) (string, bool) {
+	record, ok := connectorPresetProfileIndex[profileID]
+	if !ok {
+		return "", false
+	}
+	return record.Code, true
+}
+
+// PresetProtocolSurface 返回 preset 绑定的协议面；纯媒体 preset 返回空串与
+// true，未知 preset 返回 false。
+func PresetProtocolSurface(preset string) (string, bool) {
+	record, ok := connectorPresetRecordIndex[preset]
+	if !ok {
+		return "", false
+	}
+	return record.Surface, true
 }
 
 // BasePathValidationTemplates 返回凭据域 base_url 路径校验使用的操作模板

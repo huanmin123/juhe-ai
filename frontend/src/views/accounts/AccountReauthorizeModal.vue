@@ -150,8 +150,7 @@ const geminiOAuthTypeOptions = geminiOAuthTypes.map(({ label, value }) => ({ lab
 const connectorIdentity = () => ({
   vendorCode: props.account?.providerCode ?? '',
   accountType: props.account?.type ?? 'google_oauth',
-  oauthType: props.form.oauthType,
-  profileId: props.account?.providerProtocolProfileId ?? ''
+  oauthType: props.form.oauthType
 })
 const { fields: connectorFields, loaded: connectorFieldsLoaded, loading: connectorFieldsLoading, error: connectorFieldsError, retry: retryConnectorFields } = useConnectorCredentialFields({
   domain: () => props.account?.capabilityDomain ?? 'chat',

@@ -28,34 +28,47 @@ type PublicConnectionDefaults struct {
 	HealthCheckEndpointMode         string
 }
 
-// publicProfileIDForVendor 返回公开 API 对 vendor 使用的档案身份。与
-// oauthmgmt.profileIDForProvider 同一词表；其余真实厂商沿用
-// "profile_<vendor>_<preset>" 同形命名，保证档案身份非空且稳定。
+// publicProfileIDForVendor 返回公开 API 对 vendor 的默认对话档案身份：取
+// publicConnectionPresetForVendor 选中的 preset，再读 registry 唯一映射。
+// 档案身份不再维护第二份 switch 词表（T254）。
 func publicProfileIDForVendor(vendorCode string) string {
-	switch vendorCode {
-	case contracts.VendorGPT:
-		return accountscore.GptOpenAIV1ProfileID
-	case contracts.VendorXAI:
-		return accountscore.XaiOpenAIV1ProfileID
-	case contracts.VendorAnthropic:
-		return "profile_anthropic_anthropic_v1"
-	case contracts.VendorGemini:
-		return "profile_gemini_native_v1beta"
-	case contracts.VendorDeepSeek:
-		return accountscore.DeepSeekOpenAIV1ProfileID
-	case contracts.VendorGLM:
-		return accountscore.GlmGeneralOpenAIV1ProfileID
-	case contracts.VendorMiniMax:
-		return accountscore.MinimaxOpenAIV1ProfileID
-	case contracts.VendorVolcengine:
-		return accountscore.VolcengineOpenAIV1ProfileID
-	case contracts.VendorQwen:
-		return accountscore.QwenOpenAIV1ProfileID
-	default:
-		// 九家之外的 vendor 没有 vendors 行，由调用方在 loadProvider 阶段
-		// 拒绝；此处返回空表示不派生。
+	preset := publicConnectionPresetForVendor(vendorCode)
+	if preset == "" {
 		return ""
 	}
+	profileID, ok := contracts.PresetProfileID(preset)
+	if !ok {
+		return ""
+	}
+	return profileID
+}
+
+// publicChatPresetForProfile 把调用方显式提交的档案 ID 解析为该 vendor 的
+// chat + api_key 连接 preset；档案不属于该 vendor 或没有对话连接组合时返回
+// false。公开推送的 connections 缺省派生与档案校验都以此为准，避免「提交
+// coding 档案、派生 general 连接」的错配。
+func publicChatPresetForProfile(vendorCode, profileID string) (string, bool) {
+	preset, ok := contracts.PresetForProfileID(strings.TrimSpace(profileID))
+	if !ok {
+		return "", false
+	}
+	driver := publicDriverForVendor(vendorCode)
+	if driver == "" {
+		return "", false
+	}
+	for _, combo := range contracts.AllowedConnectorCombos() {
+		if combo.Preset != preset || combo.Driver != driver {
+			continue
+		}
+		if combo.AccountType != contracts.AccountTypeAPIKey || combo.OAuthType != "" {
+			continue
+		}
+		if combo.Domain != contracts.DomainChat {
+			continue
+		}
+		return preset, true
+	}
+	return "", false
 }
 
 // publicConnectionPresetForVendor 选取公开推送（api_key + chat）的连接预设：
@@ -66,7 +79,13 @@ func publicConnectionPresetForVendor(vendorCode string) string {
 	if driver == "" {
 		return ""
 	}
+	// 优先 registry 的 vendor 新建默认 preset（T257：GLM = coding），且仅当它
+	// 是 chat + api_key + OpenAI 协议面时优先采用；否则仍取 OpenAI 面首档
+	// （如 gemini native 默认档不是公开推送的 OpenAI 兼容 wire）；没有 OpenAI
+	// 面时回落首个允许的 chat preset（如 anthropic_v1）。
+	preferred := contracts.DefaultProtocolProfileForVendor(vendorCode)
 	fallback := ""
+	openAI := ""
 	for _, combo := range contracts.AllowedConnectorCombos() {
 		if combo.Driver != driver || combo.AccountType != contracts.AccountTypeAPIKey || combo.OAuthType != "" {
 			continue
@@ -75,11 +94,22 @@ func publicConnectionPresetForVendor(vendorCode string) string {
 			continue
 		}
 		if combo.Surface == contracts.SurfaceOpenAIV1 {
-			return combo.Preset
+			if combo.Preset == preferred {
+				return preferred
+			}
+			if openAI == "" {
+				openAI = combo.Preset
+			}
+		}
+		if combo.Preset == preferred && fallback == "" {
+			fallback = preferred
 		}
 		if fallback == "" {
 			fallback = combo.Preset
 		}
+	}
+	if openAI != "" {
+		return openAI
 	}
 	return fallback
 }
@@ -113,12 +143,13 @@ func publicDriverForVendor(vendorCode string) string {
 }
 
 // DefaultPublicConnections 派生公开推送账户的连接集合与健康检查连接维度。
-// baseURL 为空时回落 registry 的 preset 默认地址（14 个真实 preset 均有默认；
-// 未知 vendor 无 preset 时显式返回 false）。派生结果以常规创建载荷形态进入
-// Store.Create 全量校验。
-func DefaultPublicConnections(vendorCode, baseURL, healthCheckModel string) (*PublicConnectionDefaults, bool) {
-	preset := publicConnectionPresetForVendor(vendorCode)
-	if preset == "" {
+// preset 由调用方显式提交的档案 ID 解析（publicChatPresetForProfile），连接
+// 与档案身份必然同源；baseURL 为空时回落 registry 的 preset 默认地址（14 个
+// 真实 preset 均有默认；未知 vendor/档案时显式返回 false）。派生结果以常规
+// 创建载荷形态进入 Store.Create 全量校验。
+func DefaultPublicConnections(vendorCode, profileID, baseURL, healthCheckModel string) (*PublicConnectionDefaults, bool) {
+	preset, ok := publicChatPresetForProfile(vendorCode, profileID)
+	if !ok {
 		return nil, false
 	}
 	modes := contracts.AllowedModes(contracts.DomainChat, preset, contracts.AccountTypeAPIKey, "")

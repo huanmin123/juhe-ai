@@ -39,7 +39,7 @@ type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'responses_json' 
 - API Key 账户可显式 opt-in 视频四值（`video_create` / `video_get` / `video_content` / `video_cancel`，openai 族统一词表）承接 `/v1/video/generations` 媒体链（2026-10-04 M3 回填批，契约 §6.1）：`supportedModels` 声明 `grok-imagine-video-1.5`（目录协议 `video`，经 xai openai 档案协议白名单放行）；取消为本地收敛（上游无取消端点）。
 - xAI API Key 账户默认写入 `pending_test`，由后台检查通过后才允许调度；人工测试只生成诊断、使用记录和审计，不改变账户健康事实。
 - Grok OAuth 创建也写入 `pending_test`，默认并发为 1；请求前按到期时间单飞刷新并持久化轮换后的 token，自定义 `base_url` 在刷新和重新授权后继续保留。
-- 默认数据初始化和系统账户创建都会在每个系统账户缺少默认分组时，幂等创建启用的 `providerCode = xai` 默认分组；已有默认分组不改变其启停状态。xAI 账户只能加入该供应商的分组。API Key / 路由策略只负责入口和分组调度，不保存 xAI 专属客户端画像或跨协议转换规则。
+- 默认数据初始化和系统账户创建都会在每个系统账户缺少默认分组时，幂等创建启用的默认分组（`is_default = 1`，不绑定供应商）；已有默认分组不改变其启停状态。分组不绑定供应商（`groups.provider_code` 已删除），xAI 账户可加入任意普通分组；分组只负责调度、并发、排序与 API Key 号池。API Key / 路由策略只负责入口和分组调度，不保存 xAI 专属客户端画像或跨协议转换规则。
 
 ## Grok OAuth 创建与维护
 

@@ -141,8 +141,8 @@ func TestW43AManualAccountRecoveryEntrySkipsProbe(t *testing.T) {
 		}}, true, nil
 	}
 	manualService, err := NewRecoveryService(store, resolver, RecoveryServiceOptions{
-		NowMS:   func() int64 { return now },
-		BatchSize: 10,
+		NowMS:       func() int64 { return now },
+		BatchSize:   10,
 		Concurrency: 1,
 		BackgroundProbeDisabled: func(ctx context.Context, accountRuntimeKey string) (bool, error) {
 			if accountRuntimeKey == "" {

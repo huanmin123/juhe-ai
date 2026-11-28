@@ -265,7 +265,7 @@ func w1vSeedPlainGroup(t *testing.T, fixture *chainFixture, groupID, baseURL str
 	}
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES (?, ?, 1, 'personal')`,
 		groupID, fixture.systemAccount)
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, credentials_encrypted, deleted_at, health_check_model) VALUES (?, ?, 'prof_1', 'openai', 'v1', 'W1V 账户', 'api_key', 'active', 1, 4, ?, NULL, 'gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES (?, ?, 'prof_1', 'openai', 'v1', 'W1V 账户', 'api_key', 'active', 1, 4, ?, NULL, 'mdl_gpt-test')`,
 		"acc_"+groupID, fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": baseURL}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		groupID, fixture.systemAccount, "acc_"+groupID, now)
@@ -297,7 +297,7 @@ func w1vSeedMultiGroupKey(t *testing.T, fixture *chainFixture, groupIDs []string
 		if withAccounts[index] {
 			accountID := "acc_" + groupID
 			baseURL := baseURLs[index]
-			seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, credentials_encrypted, deleted_at, health_check_model) VALUES (?, ?, 'prof_1', 'openai', 'v1', 'W1V 账户', 'api_key', 'active', 1, 4, ?, NULL, 'gpt-test')`,
+			seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES (?, ?, 'prof_1', 'openai', 'v1', 'W1V 账户', 'api_key', 'active', 1, 4, ?, NULL, 'mdl_gpt-test')`,
 				accountID, fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": baseURL}))
 			seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 				groupID, fixture.systemAccount, accountID, now)
@@ -709,27 +709,6 @@ func TestW1VSettleDispatchErrorCutoverFalseKnownErrorGuidance(t *testing.T) {
 			t.Fatalf("中止路径不应渲染失败响应: %+v", sink.inputs)
 		}
 	})
-
-	t.Run("agent_guidance_reason_exhausted", func(t *testing.T) {
-		sink := &recordingFailureSink{}
-		loop := newV1TestLoop(t, sink)
-		// 空 FailedAccountIDs：耗尽集写入直接返回（1021）。
-		loop.exhaustDispatchFailedAccounts(&gatewaydispatch.UpstreamAttemptError{Message: "无失败账户"})
-		if len(loop.exhaustedAccounts) != 0 {
-			t.Fatalf("空失败集不应入耗尽集: %v", loop.exhaustedAccounts)
-		}
-		settled := loop.settleDispatchError(context.Background(), &gatewaydispatch.UpstreamAttemptError{
-			Message:               "账户级代理指引耗尽",
-			AgentGuidanceResponse: &gatewaypreauth.GatewayAgentGuidanceResponse{},
-			FailedAccountIDs:      []string{"acc_1"},
-		})
-		if !settled {
-			t.Fatal("agent guidance 耗尽必须结算")
-		}
-		if len(sink.inputs) != 1 || sink.inputs[0].StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("inputs=%+v", sink.inputs)
-		}
-	})
 }
 
 // ---------------------------------------------------------------------------
@@ -779,7 +758,7 @@ func TestW1VResponseInspectionRetryRotatesWithinGroup(t *testing.T) {
 			t.Fatalf("seed: %v: %v", query, err)
 		}
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_w1v_second', ?, 'prof_1', 'openai', 'v1', '组内第二账户', 'api_key', 'active', 1, 4, ?, NULL, 'gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_w1v_second', ?, 'prof_1', 'openai', 'v1', '组内第二账户', 'api_key', 'active', 1, 4, ?, NULL, 'mdl_gpt-test')`,
 		fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": goodUpstream.URL}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, 'acc_w1v_second', 1, ?)`,
 		fixture.groupID, fixture.systemAccount, now)

@@ -21,13 +21,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
 
-// wdExtraSchema 是组B SQLite 夹具（共享 testSchema）之外、被测 SQL 需要的
-// 业务表（providers、分组关系），随 SQLite 臂退役。
-const wdExtraSchema = `
-	CREATE TABLE providers (code TEXT PRIMARY KEY, name TEXT NOT NULL);
-	CREATE TABLE group_accounts (account_id TEXT NOT NULL, group_id TEXT NOT NULL, system_account_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1);
-`
-
 // 组A PG 夹具直接复用 pgTestSchema：分组关系（group_accounts）已随共享 schema
 // 就位；账户名称搜索直读 accounts.name（名称搜索去索引化，不再有派生词项
 // 表）。providers 不在生产 PG schema（vendors 是 provider 名唯一来源），不建。

@@ -162,8 +162,12 @@ func TestAccountBatchUpdateDispatchGatedByProxyChange(t *testing.T) {
 			t.Fatalf("non-proxy batch must not advance %s: %v", id, revision)
 		}
 	}
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 2 {
-		t.Fatal("non-proxy batch must not write outbox rows beyond the two create-chain rows")
+	// outbox 投影隔离（8fd452145，DR-33）：创建链每账户落主投影
+	// account_circuit_runtime_v1 + J3b 投影 account_circuit_runtime_j3b_v1
+	// 两行 dispatch_revision_changed（同 dedupe、同版本），全表计数按双投影
+	// 2×2 计。
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 4 {
+		t.Fatal("non-proxy batch must not write outbox rows beyond the create-chain rows")
 	}
 	// PG 臂契约（invalidation.go finishCreateSideEffects 的 if !s.pg 门控）：
 	// 创建链 stats 脏标记只走 SQLite 臂，PG 由 compose 的 stats slice 承接，
@@ -203,9 +207,9 @@ func TestAccountBatchUpdateDispatchGatedByProxyChange(t *testing.T) {
 		}
 	}
 	// The no-op re-run must not write additional outbox rows on top of the
-	// two create-chain rows plus the two first-round batch rows
-	// (BUG-0174 M-8).
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 4 {
+	// create-chain rows plus the two first-round batch rows (BUG-0174 M-8)；
+	// J3b 双投影后基线为 2 账户 × 2 投影 × 2 次（创建 + 批量）= 8。
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 8 {
 		t.Fatal("re-run must not write additional outbox rows")
 	}
 }
@@ -245,16 +249,19 @@ func TestAccountBatchUpdateAdvancesDispatchFamily(t *testing.T) {
 	if revision := env.queryCell(t, `SELECT dispatch_revision FROM accounts WHERE id = 'acc-authz-inst'`); revision != "2" {
 		t.Fatalf("family member acc-authz-inst dispatch_revision: %v", revision)
 	}
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = ? AND transition_id = ?`,
-		ids[0], batchID+":"+ids[0]) != 1 {
+	// 每账户 (account, transition) 在主投影下恰一行；J3b 投影孪生行由上面的
+	// 全表计数钉住（outbox 投影隔离 8fd452145）。
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = ? AND transition_id = ?
+		AND projection_key = 'account_circuit_runtime_v1'`, ids[0], batchID+":"+ids[0]) != 1 {
 		t.Fatalf("root outbox row missing: %v", ids[0])
 	}
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = ? AND transition_id = ?`,
-		ids[1], batchID+":"+ids[1]) != 1 {
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = ? AND transition_id = ?
+		AND projection_key = 'account_circuit_runtime_v1'`, ids[1], batchID+":"+ids[1]) != 1 {
 		t.Fatalf("sibling outbox row missing: %v", ids[1])
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = 'acc-authz-inst'
-		AND transition_id = ? AND dispatch_revision = 2`, familyTransitionID(batchID+":"+ids[0], "acc-authz-inst")) != 1 {
+		AND transition_id = ? AND dispatch_revision = 2
+		AND projection_key = 'account_circuit_runtime_v1'`, familyTransitionID(batchID+":"+ids[0], "acc-authz-inst")) != 1 {
 		t.Fatal("instance family outbox row missing")
 	}
 }
@@ -287,8 +294,9 @@ func TestAccountBatchUpdateInvalidatorFailureKeepsOK(t *testing.T) {
 			t.Fatalf("proxy write for %s: %v", id, proxy)
 		}
 	}
-	// Two create-chain rows plus two batch rows.
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 4 {
+	// Two create-chain rows plus two batch rows（J3b 双投影 ×2：2 账户 × 2 投影
+	// × 2 次，outbox 投影隔离 8fd452145）.
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 8 {
 		t.Fatal("outbox rows must survive invalidator failure")
 	}
 }
@@ -319,8 +327,9 @@ func TestAccountBatchUpdateDispatchRollsBackWithBatch(t *testing.T) {
 			t.Fatalf("rollback must restore proxy for %s: %v", id, proxy)
 		}
 	}
-	// Only the two create-chain outbox rows survive the rollback.
-	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 2 {
+	// Only the create-chain outbox rows survive the rollback（J3b 双投影后为
+	// 2 账户 × 2 投影 = 4，outbox 投影隔离 8fd452145）.
+	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox`) != 4 {
 		t.Fatal("rollback must remove the batch outbox rows")
 	}
 	// PG 臂契约同上：无 create-chain 脏标记基线，中止批量不得落任何脏标记。

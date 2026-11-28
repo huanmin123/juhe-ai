@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstransfer"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
 
@@ -94,7 +94,7 @@ type PatchInput struct {
 	// （aipublic）更新面的检查模型重派生语义载体（自定义模型与模型映射设计
 	// §11.5）：aipublic 更新省略 healthCheckModel 且当前检查模型不在最终 exact
 	// 集合内时，不做「模型测试账户拒绝」，而是在同一事务内按
-	// HealthCheckRegistryDefaultModels（registry connector × domain 默认 exact
+	// HealthCheckRegistryDefaultModels（registry vendor × domain 默认 exact
 	// 具体名，由调用方按 vendor + capabilityDomain 取）与最终集合的交集、再退
 	// 首个 exact 项重新派生；最终无 exact 项仍 400。管理面 PATCH 不设置这两个
 	// 字段，保持 §11.6 收缩语义（连接测试账户首个 exact 重派生、模型测试账户
@@ -439,8 +439,8 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		return nil, err
 	}
 	// 供应商解耦（设计 §2.1）：provider_protocol_profile_id 列已退役，协议档案
-	// 由账户健康检查连接的 preset 确定性派生（与 jobs 探针读侧同一映射）。
-	if profileID, ok := exactkeyprobe.ConnectionPresetProfileID(row.currentHealthCheckPreset); ok {
+	// 由账户健康检查连接的 preset 按 registry 唯一映射派生（14 preset 全覆盖）。
+	if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
 		row.providerProtocolProfileID = profileID
 	}
 	// 说明：此处曾有一道 `!access.CanAccessAll() && row.systemAccountID !=

@@ -5,7 +5,6 @@ import {
 } from './accountCredentials'
 import { normalizeFormTagNames } from './accountEditFormPayload'
 import { capabilityDomainSupportsDeclaration } from './accountCapabilityDomains'
-import { connectionPresetCodeForProfile } from '@/shared/providerProtocol'
 import { normalizeSupportedModelInputs } from './accountSupportedModels'
 import {
   buildAccountUpdatePayload,
@@ -31,7 +30,7 @@ export function buildAccountBasicEditSnapshot(
   // PATCH 健康检查三件套必须同现（§8）：基础编辑按档案补齐连接 preset，
   // 账户的档案由健康检查连接反向派生，二者一致；模型为空时三件套整体省略。
   const healthCheckModel = form.healthCheckModel.trim()
-  const healthCheckConnectionPresetCode = connectionPresetCodeForProfile(form.providerProtocolProfileId)
+  const healthCheckConnectionPresetCode = form.connectionPresetCode.trim() || undefined
   const healthCheckTrio = healthCheckModel && healthCheckConnectionPresetCode
     ? {
         healthCheckModel,
@@ -44,9 +43,9 @@ export function buildAccountBasicEditSnapshot(
   // 连接 preset 独立于健康检查三件套求值：三件套可整体省略，连接始终存在。
   // 五域退役（AI账户上游接口能力设计 §3）：连接行不写 account_endpoint_modes，
   // 载荷不携带 endpointModes 键。
-  const connections = connectionPresetCodeForProfile(form.providerProtocolProfileId) && form.baseUrl.trim()
+  const connections = form.connectionPresetCode.trim() && form.baseUrl.trim()
     ? [{
-        connectionPresetCode: connectionPresetCodeForProfile(form.providerProtocolProfileId)!,
+        connectionPresetCode: form.connectionPresetCode.trim(),
         baseUrl: form.baseUrl.trim(),
         ...(capabilityDomainSupportsDeclaration(form.capabilityDomain)
           ? { endpointModes: [...form.supportedEndpointModes] }

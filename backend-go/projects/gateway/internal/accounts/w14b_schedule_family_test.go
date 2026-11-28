@@ -76,7 +76,6 @@ func TestW14BScheduleExceptionAndOccurrenceArms(t *testing.T) {
 
 func TestW14BBatchEffectsFamilyArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-fx", adminID, "w14b-fx", "active")
 	ctx := context.Background()

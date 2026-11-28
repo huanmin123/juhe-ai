@@ -395,10 +395,6 @@ func accountCapacityLimitRejection(account AccountCandidate, slot ConcurrencySlo
 	return attempt, failure
 }
 
-func accountScopedGuidanceAttempt(account AccountCandidate, guidance *gatewaypreauth.GatewayAgentGuidanceResponse) *UpstreamAttempt {
-	return attemptWithIdentity(account, "gateway:agent_guidance", guidance.Message)
-}
-
 func requestDeduplicatedAttempt(account AccountCandidate, reason string) *UpstreamAttempt {
 	return attemptWithIdentity(account, "account:request_deduplicated", "请求内候选已尝试："+reason)
 }
@@ -529,11 +525,10 @@ func shouldRetainTransportFailureForRecovery(upstreamURL string, signal context.
 
 // isLocalRequestFailure mirrors the localRequestFailure union check.
 func isLocalRequestFailure(err error) bool {
-	var guidanceErr *gatewaypreauth.GatewayAgentGuidanceResponse
 	var localErr *gatewaypreauth.GatewayLocalProtocolResponse
 	var validationErr *gatewaypreauth.GatewayRequestValidationError
 	var adapterErr UpstreamAdapterContractError
-	return errors.As(err, &guidanceErr) || errors.As(err, &localErr) ||
+	return errors.As(err, &localErr) ||
 		errors.As(err, &validationErr) || errors.As(err, &adapterErr)
 }
 

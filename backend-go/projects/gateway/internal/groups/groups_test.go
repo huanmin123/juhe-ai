@@ -2,7 +2,8 @@ package groups
 
 // M05 主链路测试（admin/my-groups 路由族全量 HTTP 契约）。夹具
 // newTestEnv 在 pgkit_test.go：pgtestkit 独立 PG 测试库 + 生产 PG 臂装配
-// （PLAN-20261024T051925945Z 测试迁移切片），测试体断言逐字节保持。
+// （PLAN-20261024T051925945Z 测试迁移切片）；契约断言随分组 providerCode
+// 退役同批回正（供应商解耦设计 §8）。
 
 import (
 	"context"
@@ -19,14 +20,13 @@ func TestGroupAdminLifecycle(t *testing.T) {
 
 	// Create (201) with contract fields.
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"alpha","providerCode":"openai","description":"首个分组"}`)
+		`{"name":"alpha","description":"首个分组"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)
 	}
 	created := dataMap(t, payload)
 	alphaID := created["id"].(string)
-	// providerCode 为兼容入参：响应键保留但恒空串（供应商解耦设计 §8）。
-	if created["name"] != "alpha" || created["providerCode"] != "" ||
+	if created["name"] != "alpha" ||
 		created["isDefault"] != false || created["canEdit"] != true || created["canDelete"] != true ||
 		created["groupType"] != "personal" || created["accessType"] != "owner" ||
 		created["ownerSystemAccountId"] != adminID {
@@ -41,6 +41,11 @@ func TestGroupAdminLifecycle(t *testing.T) {
 	if _, present := created["memberCount"]; present {
 		t.Fatalf("create payload must not carry memberCount: %v", created)
 	}
+	// 组已无 provider 维度（供应商解耦设计 §8）：任何分组投影都不得再携带
+	// providerCode 键（创建响应、列表项与详情同口径）。
+	if _, present := created["providerCode"]; present {
+		t.Fatalf("create payload must not carry providerCode: %v", created)
+	}
 	// 列表投影恒带 schedulingPolicy（NULL → null，契约 §2.2 规则 8）。
 	if value, present := created["schedulingPolicy"]; !present || value != nil {
 		t.Fatalf("personal group list item must carry schedulingPolicy:null: %v", created)
@@ -48,7 +53,7 @@ func TestGroupAdminLifecycle(t *testing.T) {
 
 	// Idempotent create → 409 (dedup guard).
 	code, duplicate := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"alpha","providerCode":"openai","description":"首个分组"}`)
+		`{"name":"alpha","description":"首个分组"}`)
 	if code != http.StatusConflict {
 		t.Fatalf("idempotent create: %d %v", code, duplicate)
 	}
@@ -66,17 +71,22 @@ func TestGroupAdminLifecycle(t *testing.T) {
 		t.Fatalf("rename onto existing name: %d %v", code, renamed)
 	}
 
-	// providerCode 兼容入参（接受但忽略，供应商解耦设计 §8）：未知/停用
-	// provider 不再校验，create 正常成功且响应 providerCode 恒空串。
-	code, ignoredProvider := env.do(t, http.MethodPost, "/__aisys__/api/groups",
+	// 组已无 provider 维度（供应商解耦设计 §8）：providerCode 不属于创建
+	// 契约，出现即按未知字段 400 拒绝，不再接受后静默忽略。
+	code, legacyProvider := env.do(t, http.MethodPost, "/__aisys__/api/groups",
 		`{"name":"gamma","providerCode":"missing"}`)
-	if code != http.StatusCreated || dataMap(t, ignoredProvider)["providerCode"] != "" {
-		t.Fatalf("ignored provider create: %d %v", code, ignoredProvider)
+	if code != http.StatusBadRequest {
+		t.Fatalf("legacy provider create must be rejected: %d %v", code, legacyProvider)
+	}
+	// 当前契约（不带供应商键）仍可正常创建，供后续分页断言。
+	code, gamma := env.do(t, http.MethodPost, "/__aisys__/api/groups", `{"name":"delta"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("delta create: %d %v", code, gamma)
 	}
 
 	// Ordinary group carries the optional single-key policy.
 	code, policyGroup := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"policy","providerCode":"openai","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":100}}`)
+		`{"name":"policy","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":100}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("policy create: %d %v", code, policyGroup)
 	}
@@ -121,7 +131,7 @@ func TestGroupAdminLifecycle(t *testing.T) {
 	// high_concurrency is retired on the write face; the contract message is
 	// 分组类型无效 (普通分组可选调度策略设计 §7.9).
 	code, retired := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"hc","providerCode":"openai","groupType":"high_concurrency"}`)
+		`{"name":"hc","groupType":"high_concurrency"}`)
 	if code != http.StatusBadRequest || retired["message"] != "分组类型无效" {
 		t.Fatalf("retired type create must 400 分组类型无效: %d %v", code, retired)
 	}
@@ -131,16 +141,26 @@ func TestGroupAdminLifecycle(t *testing.T) {
 		t.Fatalf("retired type patch must 400 分组类型无效: %d %v", code, retiredPatch)
 	}
 
-	// Pagination + keyword prefix (alpha, bravo, gamma, hc).
+	// Pagination + keyword prefix (alpha, bravo, policy, delta).
 	code, page1 := env.do(t, http.MethodGet, "/__aisys__/api/groups?page=1&pageSize=2", "")
 	page1Data := dataMap(t, page1)
 	if code != 200 || len(page1Data["items"].([]any)) != 2 || page1Data["hasMore"] != true || page1Data["total"] != float64(3) {
 		t.Fatalf("page 1: %d %v", code, page1)
 	}
+	for _, item := range page1Data["items"].([]any) {
+		if _, present := item.(map[string]any)["providerCode"]; present {
+			t.Fatalf("group list item must not carry providerCode: %v", item)
+		}
+	}
 	code, page2 := env.do(t, http.MethodGet, "/__aisys__/api/groups?page=2&pageSize=2", "")
 	page2Data := dataMap(t, page2)
 	if code != 200 || len(page2Data["items"].([]any)) != 2 || page2Data["hasMore"] != false || page2Data["total"] != float64(4) {
 		t.Fatalf("page 2: %d %v", code, page2)
+	}
+	for _, item := range page2Data["items"].([]any) {
+		if _, present := item.(map[string]any)["providerCode"]; present {
+			t.Fatalf("group list item must not carry providerCode: %v", item)
+		}
 	}
 	code, filtered := env.do(t, http.MethodGet, "/__aisys__/api/groups?keyword=al", "")
 	filteredItems := dataMap(t, filtered)["items"].([]any)
@@ -167,6 +187,9 @@ func TestGroupAdminLifecycle(t *testing.T) {
 	}
 	if _, present := detailData["memberCount"]; present {
 		t.Fatalf("detail payload must not carry memberCount: %v", detailData)
+	}
+	if _, present := detailData["providerCode"]; present {
+		t.Fatalf("detail payload must not carry providerCode: %v", detailData)
 	}
 	if detailData["permissions"].(map[string]any)["canDelete"] != true {
 		t.Fatalf("owner permissions: %v", detailData["permissions"])
@@ -204,12 +227,12 @@ func TestGroupAdminLifecycle(t *testing.T) {
 		t.Fatalf("empty patch: %d %v", code, noop)
 	}
 
-	// providerCode patch 兼容入参：接受但忽略（供应商解耦设计 §8）——仅含
-	// 忽略字段的 patch 无可变更内容，路由层按空输入拒绝（分组参数无效）。
-	code, providerIgnored := env.do(t, http.MethodPatch, "/__aisys__/api/groups/"+alphaID,
+	// 组无 provider 维度（供应商解耦设计 §8）：providerCode 不属于 patch
+	// 契约，出现即按分组参数无效拒绝，不再接受后静默忽略。
+	code, providerRejected := env.do(t, http.MethodPatch, "/__aisys__/api/groups/"+alphaID,
 		`{"expectedUpdatedAt":"`+nextUpdatedAt+`","providerCode":"anthropic"}`)
-	if code != http.StatusBadRequest || providerIgnored["message"] != "分组参数无效" {
-		t.Fatalf("ignored provider patch: %d %v", code, providerIgnored)
+	if code != http.StatusBadRequest || providerRejected["message"] != "分组参数无效" {
+		t.Fatalf("legacy provider patch must be rejected: %d %v", code, providerRejected)
 	}
 
 	// Route-strategy binding guard on disable.
@@ -375,7 +398,7 @@ func TestGroupMyGroupsSelfScope(t *testing.T) {
 	if code != http.StatusForbidden || adminDenied["message"] != "需要管理员权限" {
 		t.Fatalf("admin list as user: %d %v", code, adminDenied)
 	}
-	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/groups", `{"name":"x","providerCode":"openai"}`)
+	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/groups", `{"name":"x"}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("admin create as user: %d", code)
 	}
@@ -420,7 +443,7 @@ func TestGroupPermissionMatrixAnonymousAndValidation(t *testing.T) {
 		t.Fatalf("missing name: %d %v", code, invalid)
 	}
 	code, unknownField := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"ok","providerCode":"openai","bogusField":1}`)
+		`{"name":"ok","bogusField":1}`)
 	if code != http.StatusBadRequest || unknownField["message"] != "分组参数无效" {
 		t.Fatalf("unknown field: %d %v", code, unknownField)
 	}
@@ -435,13 +458,13 @@ func TestGroupPermissionMatrixAnonymousAndValidation(t *testing.T) {
 		t.Fatalf("bad expectedUpdatedAt: %d %v", code, badVersion)
 	}
 	code, badPolicy := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"policy-broken","providerCode":"openai","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":0}}`)
+		`{"name":"policy-broken","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":0}}`)
 	if code != http.StatusBadRequest || badPolicy["message"] != "分组参数无效" {
 		t.Fatalf("bad policy: %d %v", code, badPolicy)
 	}
 	// 写面拒绝已迁出的旧分组 IP 键（未知键）。
 	code, legacyPolicy := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"policy-legacy","providerCode":"openai","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":5,"clientIpConcurrencyLimit":2}}`)
+		`{"name":"policy-legacy","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":5,"clientIpConcurrencyLimit":2}}`)
 	if code != http.StatusBadRequest || legacyPolicy["message"] != "分组参数无效" {
 		t.Fatalf("legacy ip policy: %d %v", code, legacyPolicy)
 	}
@@ -449,16 +472,16 @@ func TestGroupPermissionMatrixAnonymousAndValidation(t *testing.T) {
 	// schedulingPolicy sub-keys exactly like the Node zod schema (BUG-0163
 	// null/子字段主张)。
 	code, nullDescription := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"null-desc","providerCode":"openai","description":null}`)
+		`{"name":"null-desc","description":null}`)
 	if code != http.StatusBadRequest || nullDescription["message"] != "分组参数无效" {
 		t.Fatalf("null description: %d %v", code, nullDescription)
 	}
 	code, nullSubKey := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"null-policy","providerCode":"openai","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":null}}`)
+		`{"name":"null-policy","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":null}}`)
 	if code != http.StatusBadRequest || nullSubKey["message"] != "分组参数无效" {
 		t.Fatalf("null policy sub-key: %d %v", code, nullSubKey)
 	}
-	unknownSubKey := `{"name":"unknown-policy","providerCode":"openai","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":-1,"bogusKey":1}}`
+	unknownSubKey := `{"name":"unknown-policy","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":-1,"bogusKey":1}}`
 	code, unknownPolicy := env.do(t, http.MethodPost, "/__aisys__/api/groups", unknownSubKey)
 	if code != http.StatusBadRequest || unknownPolicy["message"] != "分组参数无效" {
 		t.Fatalf("unknown policy sub-key: %d %v", code, unknownPolicy)
@@ -490,13 +513,13 @@ func TestGroupStoreLevelDuplicateName(t *testing.T) {
 	}
 	access := AccessScope{ViewerID: "owner-1"}
 	first, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("dupe"), ProviderCode: ptrString("openai"),
+		Name: ptrString("dupe"),
 	}, access)
 	if err != nil {
 		t.Fatalf("first create: %v", err)
 	}
 	_, err = store.Create(context.Background(), MutationInput{
-		Name: ptrString("dupe"), ProviderCode: ptrString("openai"),
+		Name: ptrString("dupe"),
 	}, access)
 	var conflict *ConflictError
 	if !errors.As(err, &conflict) || !strings.Contains(conflict.Message, "同名分组已存在") {
@@ -505,7 +528,7 @@ func TestGroupStoreLevelDuplicateName(t *testing.T) {
 	// 供应商解耦后 owner 内名称唯一不再有 provider 维度（设计 §8）：跨 provider
 	// 同名同样冲突。
 	_, err = store.Create(context.Background(), MutationInput{
-		Name: ptrString("dupe"), ProviderCode: ptrString("anthropic"),
+		Name: ptrString("dupe"),
 	}, access)
 	if !errors.As(err, &conflict) {
 		t.Fatalf("same name other provider must conflict: %v", err)

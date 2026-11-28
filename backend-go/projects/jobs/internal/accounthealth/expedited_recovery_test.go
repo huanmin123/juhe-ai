@@ -1,7 +1,7 @@
 // expedited_recovery_test.go 覆盖「AI 账户特供快速恢复通道」jobs/shared 范围
 // （设计契约 docs/functions/AI账户特供快速恢复通道设计.md v3.6 §5/§6/§11）：
 // 特供三处消费点（慢速道 15s、长期道跳过、有界观察绕开）与 7 天停损保留、
-// 普通账户与特供共用失败快速道 / 慢速道的回归、expedited_recovery 签名回路、
+// 普通账户与特供共用失败快速道 / 慢速道的回归、expedited_recovery JSON 回路、
 // PG 直读候选特供列装配与冷却类内优先排序。v3.5 起 HTTP 失败结果与 transport 失败
 // 同档，不再有 15 分钟顺延封顶慢道。
 // 注：原借 SQLite store 载体的新鲜度门/直读 reader 用例随 sqlite 臂退役，
@@ -215,12 +215,10 @@ func TestDirectInputCandidatesSQLCarryExpeditedLayer(t *testing.T) {
 	}
 }
 
-// TestExpeditedRecoverySurvivesSignedInputRoundTrip（§11.5）：expedited_recovery
-// 随 Eligibility 序列化 → VerifySignedInput 反序列化无损；false 时 omitempty
-// 不落线载键。
-func TestExpeditedRecoverySurvivesSignedInputRoundTrip(t *testing.T) {
-	key := []byte("expedited-signing-key-1234567890ab")
-	keys := map[string][]byte{"current": key}
+// TestExpeditedRecoverySurvivesInputJSONRoundTrip（§11.5）：expedited_recovery
+// 随 Eligibility JSON 序列化 → 反序列化无损；false 时 omitempty 不落线载键。
+// 原签名 envelope 回路随 A02 文件输入通道退役，序列化契约保持不变。
+func TestExpeditedRecoverySurvivesInputJSONRoundTrip(t *testing.T) {
 	now := time.Now().UTC().Round(0)
 	build := func(expedited bool) exactkeyprobe.Input {
 		input := testInput("https://api.example.com", "chat_json")
@@ -233,12 +231,12 @@ func TestExpeditedRecoverySurvivesSignedInputRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	expedited, err := VerifySignedInput(signedEnvelope(t, "current", key, expeditedPayload), keys)
-	if err != nil {
+	var expedited exactkeyprobe.Input
+	if err := json.Unmarshal(expeditedPayload, &expedited); err != nil {
 		t.Fatal(err)
 	}
 	if !expedited.Eligibility.ExpeditedRecovery {
-		t.Fatalf("expedited_recovery 必须随签名输入无损往返: %#v", expedited.Eligibility)
+		t.Fatalf("expedited_recovery 必须随输入 JSON 无损往返: %#v", expedited.Eligibility)
 	}
 	normalPayload, err := json.Marshal(build(false))
 	if err != nil {
@@ -247,8 +245,8 @@ func TestExpeditedRecoverySurvivesSignedInputRoundTrip(t *testing.T) {
 	if strings.Contains(string(normalPayload), "expedited_recovery") {
 		t.Fatal("omitempty 契约：未标记账户的线载 JSON 不得包含 expedited_recovery 键")
 	}
-	normal, err := VerifySignedInput(signedEnvelope(t, "current", key, normalPayload), keys)
-	if err != nil {
+	var normal exactkeyprobe.Input
+	if err := json.Unmarshal(normalPayload, &normal); err != nil {
 		t.Fatal(err)
 	}
 	if normal.Eligibility.ExpeditedRecovery {

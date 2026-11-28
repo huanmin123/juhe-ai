@@ -4,7 +4,7 @@ import type { GroupKind, GroupSchedulingPolicy, GroupSummary, GroupType, Provide
 import { cloneGroupSchedulingPolicy, schedulingPolicyValueMax } from './groupSchedulingPolicy'
 
 // 分组无供应商维度（供应商与上游协议面重构设计 §8：groups.provider_code 已
-// 删除，后端 API 对该键「接受但忽略」）。表单与请求载荷不再携带 providerCode。
+// 删除，后端 API 拒绝 providerCode）。表单与请求载荷不携带 providerCode。
 export type GroupEditForm = {
   name: string
   description: string

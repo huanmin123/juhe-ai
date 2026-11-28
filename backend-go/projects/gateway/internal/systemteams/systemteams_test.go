@@ -408,6 +408,9 @@ func TestTeamLifecycleWithAuthorizationCascade(t *testing.T) {
 	// Remove member → C3 payload {id, memberCount, updatedAt, removedMemberId}.
 	env.user = "admin"
 	members := env.memberIDs(t, teamID)
+	// 移除即硬删除（2026-11-22 用户裁决：团队不记录历史成员）：成员行删除后
+	// 不复存在，accountID 必须在删除前捕获（删除后查询必然 no rows）。
+	accountID := mustQueryString(t, env, `SELECT system_account_id FROM system_team_members WHERE id = ?`, members[0])
 	removeCode, removePayload := env.do(t, http.MethodDelete,
 		"/__aisys__/api/system-teams/"+teamID+"/members/"+members[0],
 		`{"expectedUpdatedAt":"`+env.teamRevision(t, teamID)+`"}`)
@@ -419,9 +422,8 @@ func TestTeamLifecycleWithAuthorizationCascade(t *testing.T) {
 		t.Fatalf("remove payload: %v", removeData)
 	}
 
-	// 移除即硬删除（2026-11-22 用户裁决：团队不记录历史成员）：成员行直接消失，
-	// 且同名账户可重新加入（不再有 removed 行挡唯一索引）。
-	accountID := mustQueryString(t, env, `SELECT system_account_id FROM system_team_members WHERE id = ?`, members[0])
+	// 硬删除语义：成员行直接消失，且同名账户可重新加入（不再有 removed 行
+	// 挡唯一索引）。
 	if got := mustQueryInt(t, env, `SELECT COUNT(*) FROM system_team_members WHERE id = ?`, members[0]); got != 0 {
 		t.Fatalf("removed member row must be hard deleted")
 	}

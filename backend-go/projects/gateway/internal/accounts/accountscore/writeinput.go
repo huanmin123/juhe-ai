@@ -132,11 +132,10 @@ func ParseConnectionInput(object map[string]any) (ConnectionInput, bool) {
 // CreateInput is the validated create payload (accountCreateSchema subset the
 // store consumes); nil pointers mean the field was absent.
 type CreateInput struct {
-	ProviderCode              string
-	ProviderProtocolProfileID string
-	Name                      string
-	AccountType               string
-	Credentials               Credentials
+	ProviderCode string
+	Name         string
+	AccountType  string
+	Credentials  Credentials
 	// SupportedModelItems 是管理 API / 导入 / 克隆统一的支持项载荷（自定义模型
 	// 与模型映射设计 §11.2，camelCase supportedModels 对象数组
 	// {model, matchMode}）；nil 或空 = 创建拒绝（创建表单必须显式提交至少一项）。

@@ -357,7 +357,6 @@ func TestRPMLimitBatchArms(t *testing.T) {
 // 不执行）；导出仅 >0 输出。
 func TestRPMLimitImportExportRoundTrip(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 

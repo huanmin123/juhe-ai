@@ -203,16 +203,10 @@ func wgOwnerModeMainEnv(t *testing.T, root string) map[string]string {
 		t.Fatal(err)
 	}
 	env["JUHE_AI_LOG_DIR"] = logsDirectory
-	// J1 account-health（postgres 直连输入；输入目录恒为空目录。J1 与
-	// worker 均恒装配（2026-09-19 决策），env 不再需要启用开关）。
+	// J1 account-health（postgres 直连输入；J1 与 worker 均恒装配
+	// （2026-09-19 决策），env 不再需要启用开关）。
 	env["JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER"] = "go"
 	env["JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID"] = "wg-main-e2e"
-	inputDirectory := filepath.Join(root, "account-health-inputs")
-	if err := os.MkdirAll(inputDirectory, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	env["JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY"] = inputDirectory
-	env["JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY"] = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0"
 	env["JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET"] = "0123456789abcdef0123456789abcdef"
 	return env
 }

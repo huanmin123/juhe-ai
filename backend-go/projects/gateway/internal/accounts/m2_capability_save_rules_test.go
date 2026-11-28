@@ -28,28 +28,16 @@ func accountscoreDefaultForTest(providerCode, accountType string, profile protoc
 	return accountscore.DefaultEndpointModesForDomain(accountscore.CapabilityDomainChat, providerCode, accountType, toProtocolPredicate(profile))
 }
 
-// m2SeedProvider 种一个供应商 + 协议档案 + 归属默认分组（gpt 之外的域矩阵
-// 供应商）。
-func m2SeedProvider(t *testing.T, env *testEnv, ownerID, code, profileID, protocolCode, protocolVersion string, accountTypes []string) {
+// m2SeedProvider 种一个 vendors 行 + 归属默认分组（gpt 之外的域矩阵供应商）。
+// profile/协议身份已由 registry 派生（providers / provider_protocol_profiles
+// 壳表已退役），夹具只落 vendors 行与归属默认分组。
+func m2SeedProvider(t *testing.T, env *testEnv, ownerID, code string) {
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	typesJSON, err := json.Marshal(accountTypes)
-	if err != nil {
-		t.Fatal(err)
-	}
 	// vendors 行（设计 §9.1）：创建链 vendor 归属校验按 vendors 表判定。
 	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, 1, ?, ?)
 		ON CONFLICT DO NOTHING`, "ven-"+code, code, code, now, now)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES (?, ?, ?, 1, ?, ?)
-		ON CONFLICT DO NOTHING`, "prov-"+code, code, code, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled,
-		protocol_code, protocol_version, base_url, default_health_check_model, account_types_json,
-		capabilities_json, created_at, updated_at)
-		VALUES (?, ?, ?, 1, ?, ?, 'https://upstream.example.com/v1', 'm-default', ?, '[]', ?, ?)
-		ON CONFLICT DO NOTHING`,
-		profileID, code, code+" 协议", protocolCode, protocolVersion, string(typesJSON), now, now)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
 		VALUES (?, ?, ?, 1, 1, 'personal', ?, ?)
 		ON CONFLICT DO NOTHING`, "grp-"+code+"-"+ownerID, ownerID, "默认分组-"+code, now, now)
@@ -130,13 +118,12 @@ var m2ConnectionContractByProvider = map[string]struct {
 // 检查模型取支持模型 m-default）。
 func m2CreateBody(name, provider, profileID, accountType, domain string, credentials map[string]any, modes []string) string {
 	body := map[string]any{
-		"providerCode":              provider,
-		"providerProtocolProfileId": profileID,
-		"name":                      name,
-		"type":                      accountType,
-		"credentials":               credentials,
-		"supportedModels":           testSupportModelObjects("m-default"),
-		"status":                    "active",
+		"providerCode":    provider,
+		"name":            name,
+		"type":            accountType,
+		"credentials":     credentials,
+		"supportedModels": testSupportModelObjects("m-default"),
+		"status":          "active",
 	}
 	if domain != "" {
 		body["capabilityDomain"] = domain
@@ -227,12 +214,12 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	m2SeedProvider(t, env, adminID, "anthropic", "profile_anthropic_v1", "anthropic", "v1", []string{"api_key", "oauth"})
-	m2SeedProvider(t, env, adminID, "volcengine", volcengineOpenAIV1ProfileID, "openai", "v1", []string{"api_key"})
-	m2SeedProvider(t, env, adminID, "gemini", "profile_gemini_native_v1beta", "gemini", "v1beta", []string{"api_key", "google_oauth"})
-	m2SeedProvider(t, env, adminID, "gemini", geminiOpenAIChatV1BetaProfileID, "openai", "v1", []string{"api_key"})
-	m2SeedProvider(t, env, adminID, "deepseek", deepSeekOpenAIV1ProfileID, "openai", "v1", []string{"api_key"})
-	m2SeedProvider(t, env, adminID, "xai", xaiOpenAIV1ProfileID, "openai", "v1", []string{"api_key", "oauth"})
+	m2SeedProvider(t, env, adminID, "anthropic")
+	m2SeedProvider(t, env, adminID, "volcengine")
+	m2SeedProvider(t, env, adminID, "gemini")
+	m2SeedProvider(t, env, adminID, "gemini")
+	m2SeedProvider(t, env, adminID, "deepseek")
+	m2SeedProvider(t, env, adminID, "xai")
 
 	apiKeyCredentials := func() map[string]any {
 		return map[string]any{"api_key": "sk-live-m2-" + strings.ToLower(t.Name()), "base_url": "https://api.openai.com/v1"}
@@ -457,7 +444,7 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	// 携域内 chat 对（§8 连接集合校验前置——媒体值只出现在凭据声明集，触发
 	// 凭据 ⊆ 域允许集的越界列出）。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"m2-chat-outlier-v8a","type":"api_key",`+
+		`{"providerCode":"gpt","name":"m2-chat-outlier-v8a","type":"api_key",`+
 			`"credentials":{"api_key":"sk-live-m2-v8a","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["chat_json","images_json","audio_transcription_json","realtime_session"]},`+
 			`"supportedModels":[{"model":"m-default","matchMode":"exact"}],"status":"active","capabilityDomain":"chat",`+
 			`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],`+
@@ -482,7 +469,7 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	// 本切片不改变该路径，文案与状态码原样保留）。连接集合携域内 chat 对
 	// （§8 连接集合校验前置，null 凭据 modes 不参与连接校验）。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"m2-null-modes","type":"api_key",`+
+		`{"providerCode":"gpt","name":"m2-null-modes","type":"api_key",`+
 			`"credentials":{"api_key":"sk-null-modes","base_url":"https://api.openai.com/v1","supported_endpoint_modes":null},`+
 			`"supportedModels":[{"model":"m-default","matchMode":"exact"}],"status":"active",`+
 			`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],`+
@@ -708,7 +695,7 @@ func TestM2PatchStrictDeclarationSubset(t *testing.T) {
 	// 五域声明面退役，合并结果统一剥键（显式提交与存量残留一并清除），200
 	// 且持久化凭据无 supported_endpoint_modes 键（历史遗留 audio_speech 一并
 	// 清理，不再有按域默认集重置路径）。
-	m2SeedProvider(t, env, adminID, "minimax", minimaxOpenAIV1ProfileID, "openai", "v1", []string{"api_key"})
+	m2SeedProvider(t, env, adminID, "minimax")
 	m2SeedDomainAccountWithModes(t, env, "acc-m2-minimax-video", adminID, "m2-minimax-video",
 		"minimax", minimaxOpenAIV1ProfileID, "video", []string{"audio_speech"})
 	code, payload = patchAccount("acc-m2-minimax-video", `{"expectedConfigRevision":1,"credentialsPatch":{"supported_endpoint_modes":null}}`)
@@ -742,7 +729,7 @@ func TestM2PatchStrictDeclarationSubset(t *testing.T) {
 	// 域 lane 集求交后现行缺省 video_get 交集为空，落词表内基础对话对
 	// （chat_json、chat_sse）→ 200 重置生效且声明 ⊆ chat 允许集（修复前
 	// 该路径返回 400「video_get 越界」）。
-	m2SeedProvider(t, env, adminID, "volcengine", volcengineOpenAIV1ProfileID, "openai", "v1", []string{"api_key"})
+	m2SeedProvider(t, env, adminID, "volcengine")
 	m2SeedDomainAccountWithModes(t, env, "acc-m2-volc-chat", adminID, "m2-volc-chat",
 		"volcengine", volcengineOpenAIV1ProfileID, "chat", []string{"chat_json"})
 	code, payload = patchAccount("acc-m2-volc-chat", `{"expectedConfigRevision":1,"credentialsPatch":{"supported_endpoint_modes":null}}`)
@@ -773,7 +760,7 @@ func TestM2PatchStrictDeclarationSubset(t *testing.T) {
 func TestM2PatchGeminiChatConversationRequirement(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	m2SeedProvider(t, env, adminID, "gemini", "profile_gemini_native_v1beta", "gemini", "v1beta", []string{"api_key", "google_oauth"})
+	m2SeedProvider(t, env, adminID, "gemini")
 
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		m2CreateBody("m2-gemini-patch", "gemini", "profile_gemini_native_v1beta", "api_key", "chat",
@@ -803,7 +790,7 @@ func TestM2PatchGeminiChatConversationRequirement(t *testing.T) {
 func TestM2PatchRejectsNonGenerationHealthModeForModelTestAccount(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	m2SeedProvider(t, env, adminID, "gemini", "profile_gemini_native_v1beta", "gemini", "v1beta", []string{"api_key"})
+	m2SeedProvider(t, env, adminID, "gemini")
 
 	// 混合形态 chat 账户：声明含真实对话生成形态，测试方式为模型测试。
 	// （向量/重排拆分批把 embeddings_json 移出 chat lane 后，gpt 词表与 chat
@@ -867,14 +854,14 @@ func TestM2CloneContract(t *testing.T) {
 
 	// 正常克隆：目标域 = 源域 → 201。
 	clonePayload := map[string]any{
-		"providerCode":              "gpt",
-		"providerProtocolProfileId": "prof-gpt",
-		"name":                      "m2-clone-copy",
-		"type":                      "api_key",
-		"cloneSourceId":             sourceID,
-		"credentials":               map[string]any{"api_key": "sk-clone-copy", "base_url": "https://api.openai.com/v1"},
-		"supportedModels":           testSupportModelObjects("m-default"),
-		"status":                    "active",
+		"providerCode": "gpt",
+
+		"name":            "m2-clone-copy",
+		"type":            "api_key",
+		"cloneSourceId":   sourceID,
+		"credentials":     map[string]any{"api_key": "sk-clone-copy", "base_url": "https://api.openai.com/v1"},
+		"supportedModels": testSupportModelObjects("m-default"),
+		"status":          "active",
 	}
 	raw, _ := json.Marshal(clonePayload)
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", string(raw))
@@ -914,7 +901,6 @@ func TestM2CloneContract(t *testing.T) {
 
 func TestM2ImportCapabilityDomainStrict(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	videoModes := []any{"video_create", "video_get", "video_content", "video_cancel"}

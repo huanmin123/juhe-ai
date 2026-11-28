@@ -38,6 +38,7 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
@@ -51,7 +52,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/playground"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
@@ -1081,7 +1081,9 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 		}
 		return nil, fmt.Errorf("水合媒体任务账户失败: %w", err)
 	}
-	if profileID, ok := exactkeyprobe.ConnectionPresetProfileID(healthCheckPreset); ok {
+	// 媒体账户同样读 registry 的 preset→profile 唯一映射（含纯媒体 preset），
+	// 不再受探针目录的 10 对限制。
+	if profileID, ok := contracts.PresetProfileID(healthCheckPreset); ok {
 		account.ProviderProtocolProfileID = profileID
 	}
 	account.Deleted = strings.TrimSpace(deletedAt) != ""

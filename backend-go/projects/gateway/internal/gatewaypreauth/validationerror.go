@@ -53,47 +53,6 @@ func WithValidationErrorAccountScoped() GatewayRequestValidationErrorOption {
 // Error implements error with the verbatim message.
 func (e *GatewayRequestValidationError) Error() string { return e.Message }
 
-// GatewayAgentGuidanceProtocol mirrors the protocol union.
-type GatewayAgentGuidanceProtocol string
-
-const (
-	AgentGuidanceProtocolChatCompletions GatewayAgentGuidanceProtocol = "chat_completions"
-	AgentGuidanceProtocolResponses       GatewayAgentGuidanceProtocol = "responses"
-	AgentGuidanceProtocolMessages        GatewayAgentGuidanceProtocol = "messages"
-	AgentGuidanceProtocolGemini          GatewayAgentGuidanceProtocol = "gemini"
-)
-
-// GatewayAgentGuidanceResponse mirrors GatewayAgentGuidanceResponse: a 200
-// agent-guidance body delivered as a successful response. AccountScoped
-// mirrors `accountScoped !== false`: nil keeps the Node default true.
-type GatewayAgentGuidanceResponse struct {
-	Message       string
-	Code          string
-	AccountScoped *bool
-	Protocol      GatewayAgentGuidanceProtocol
-	Stream        bool
-	Model         string
-}
-
-// NewGatewayAgentGuidanceResponse mirrors the constructor.
-func NewGatewayAgentGuidanceResponse(input GatewayAgentGuidanceResponse) *GatewayAgentGuidanceResponse {
-	return &input
-}
-
-// IsAccountScoped mirrors the readonly accountScoped resolution.
-func (e *GatewayAgentGuidanceResponse) IsAccountScoped() bool {
-	return e.AccountScoped == nil || *e.AccountScoped
-}
-
-// StatusCode mirrors the readonly statusCode = 200.
-func (e *GatewayAgentGuidanceResponse) StatusCode() int { return 200 }
-
-// ErrorType mirrors the readonly type = 'agent_guidance'.
-func (e *GatewayAgentGuidanceResponse) ErrorType() string { return "agent_guidance" }
-
-// Error implements error with the verbatim message.
-func (e *GatewayAgentGuidanceResponse) Error() string { return e.Message }
-
 // GatewayLocalProtocolResponse mirrors GatewayLocalProtocolResponse: a raw
 // local protocol body delivered with status + content type.
 type GatewayLocalProtocolResponse struct {

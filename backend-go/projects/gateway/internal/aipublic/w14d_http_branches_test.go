@@ -88,7 +88,6 @@ func TestW14dStrategyListValidationForks(t *testing.T) {
 	base := "/__aipublic__/route-strategy/list"
 
 	// Unknown GET query keys are rejected by the guard before the zod parse.
-	// Unknown GET query keys are rejected by the guard before the zod parse.
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&bogus=1", "", "请求参数无效")
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&mode=mystery", "", "请求参数无效")
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&status=mystery", "", "请求参数无效")
@@ -114,8 +113,11 @@ func TestW14dGroupAndApiKeyListValidationForks(t *testing.T) {
 	if status, _, _ := env.doAuth(http.MethodGet, "/__aipublic__/api-key/list?targetUsername=w14duser&keyword=k&status=all&page=1&pageSize=25", "", token); status != http.StatusOK {
 		t.Fatalf("api key list happy: %d", status)
 	}
-	if status, _, _ := env.doAuth(http.MethodGet, "/__aipublic__/group/list?targetUsername=w14duser&keyword=k&providerCode=gpt", "", token); status != http.StatusOK {
+	if status, _, _ := env.doAuth(http.MethodGet, "/__aipublic__/group/list?targetUsername=w14duser&keyword=k", "", token); status != http.StatusOK {
 		t.Fatalf("group list happy: %d", status)
+	}
+	if status, payload, _ := env.doAuth(http.MethodGet, "/__aipublic__/group/list?targetUsername=w14duser&providerCode=gpt", "", token); status != http.StatusBadRequest || payload["code"] != "legacy_group_provider_field" {
+		t.Fatalf("group list legacy provider: %d %v", status, payload)
 	}
 }
 
@@ -132,7 +134,7 @@ func TestW14dMutationBodyValidationForks(t *testing.T) {
 		{"group add required", "/__aipublic__/group/add", `{"targetUsername":"w14duser"}`},
 		{"group add display name", "/__aipublic__/group/add", `{"targetUsername":"w14duser","targetDisplayName":" ","name":"g"}`},
 		{"group update no fields", "/__aipublic__/group/update", `{"groupId":"g"}`},
-		// providerCode 接受但不计入变更：只带该字段按"至少一个字段"400 拒绝。
+		// 分组已无供应商维度：providerCode 按未知字段 400 拒绝。
 		{"group update only providerCode", "/__aipublic__/group/update", `{"groupId":"g","providerCode":"gpt"}`},
 		{"strategy add bindings", "/__aipublic__/route-strategy/add", `{"targetUsername":"w14duser","name":"s"}`},
 		{"strategy add bindings empty", "/__aipublic__/route-strategy/add", `{"targetUsername":"w14duser","name":"s","groupBindings":[]}`},

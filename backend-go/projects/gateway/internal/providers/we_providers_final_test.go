@@ -20,8 +20,8 @@ func TestWeProvidersDeleteModelBoundToAccount(t *testing.T) {
 	// 支持项行不被级联清理（生产 schema 中 catalog_model_id 随删除 SET NULL）。
 	accountID := "acc-bound"
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name, deleted_at) VALUES (?, 'sys-1', '绑定账户', NULL)`, accountID)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT ?, id FROM models WHERE id = 'cu-2'`, accountID)
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id)
+		SELECT ?, 'asm_' || ?, upstream_model, 'exact', id FROM models WHERE id = 'cu-2'`, accountID, accountID)
 
 	code, deleted := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
 	if code != http.StatusOK || dataMap(t, deleted)["deleted"] != true {

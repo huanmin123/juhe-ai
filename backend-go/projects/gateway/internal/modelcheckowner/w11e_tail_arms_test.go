@@ -207,12 +207,12 @@ func TestW11EModelLimitsArms(t *testing.T) {
 	if _, err := NewVersionedModelLimits(nil); err == nil || !strings.Contains(err.Error(), "database is required") {
 		t.Fatalf("nil 数据库必须拒绝: %v", err)
 	}
-	db := wbOpenPGDB(t, []string{`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,upstream_model TEXT,scope TEXT,system_account_id TEXT,status TEXT,catalog_visible BOOLEAN,context_window_tokens INTEGER,max_input_tokens INTEGER)`})
+	db := wbOpenPGDB(t, []string{`CREATE TABLE models (id TEXT PRIMARY KEY,vendor_code TEXT,upstream_model TEXT,scope TEXT,status TEXT,catalog_visible BOOLEAN,context_window_tokens INTEGER,max_input_tokens INTEGER)`})
 	defer db.Close()
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,system_account_id,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-sol','gpt','gpt-5.6-sol','builtin',NULL,'active',TRUE,200000,120000)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-sol','gpt','gpt-5.6-sol','builtin','active',TRUE,200000,120000)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,system_account_id,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-terra','gpt','gpt-5.6-terra','builtin',NULL,'active',TRUE,200000,0)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-terra','gpt','gpt-5.6-terra','builtin','active',TRUE,200000,0)`); err != nil {
 		t.Fatal(err)
 	}
 	limits, err := NewVersionedModelLimits(db)
@@ -243,7 +243,7 @@ func TestW11EModelLimitsArms(t *testing.T) {
 	if _, err := limits.MaxInputTokens("gpt", "w11e-missing", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("缺模型必须拒绝: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,system_account_id,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-bad','gpt','gpt-5.6-bad','builtin',NULL,'active',TRUE,0,-5)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO models (id,vendor_code,upstream_model,scope,status,catalog_visible,context_window_tokens,max_input_tokens) VALUES ('m-bad','gpt','gpt-5.6-bad','builtin','active',TRUE,0,-5)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := limits.MaxInputTokens("gpt", "gpt-5.6-bad", modelcheckprofile.ProtocolOpenAIResponses); err == nil || !strings.Contains(err.Error(), "invalid") {

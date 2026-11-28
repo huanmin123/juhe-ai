@@ -75,9 +75,8 @@ func TestChainVendorIdentityFromSeedToOverrideBody(t *testing.T) {
 		       ('mdl_v_xai', 'xai', 'grok-4', 'grok-4', 'global', 'active',
 			'["chat_json","chat_sse"]', '["priority"]', '["ultra"]', 1.0, ?, ?)`,
 		now, now, now, now)
-	// 自定义模型与模型映射设计 §5.1：account_supported_models 直读
-	// (upstream_model, match_mode)；夹具保留旧 model/model_id 列供 GKM 装载器
-	// 夹具继续使用，新旧两套列按值回填保持行合法。
+	// 自定义模型与模型映射设计 §5.1：account_supported_models 自持独立 id +
+	// upstream_model + match_mode；目标 schema 已无 model_id 列。
 	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
 		VALUES ('acc_v_gpt', 'mdl_v_gpt', 'gpt-test', 'exact', ?), ('acc_v_xai', 'asm_mdl_v_xai', 'grok-4', 'exact', ?)`, now, now)
 
@@ -103,10 +102,11 @@ func TestChainVendorIdentityFromSeedToOverrideBody(t *testing.T) {
 		}
 		seed(`INSERT INTO accounts (
 				id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model
+				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
 			) VALUES (?, ?, ?, ?, 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
 			id, fixture.systemAccount, vendorColumn, spec.vendorCode,
 			"账户 "+id, encrypt(spec.credentials))
+		chainSeedHealthCheckSupportModel(t, db, id, "gpt-test")
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 			VALUES (?, ?, ?, 1, ?)`, fixture.groupID, fixture.systemAccount, id, now)
 		// 单连接事实源：enabled 连接行 + 显式端点模式 + health-check 回填。

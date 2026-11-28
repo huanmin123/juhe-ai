@@ -1,8 +1,8 @@
 package accounts
 
 // w14b import.go 臂补齐：账户级校验消息臂（空协议档案、凭据归一化失败、
-// 非法状态/并发/过期）、代理解析缓存命中、目录校验消息臂、孤儿协议档案行、
-// push 空消息臂与目录 reader 注入下的导入规划。
+// 非法状态/并发/过期）、代理解析缓存命中、目录校验消息臂、push 空消息臂与
+// 目录 reader 注入下的导入规划。
 
 import (
 	"context"
@@ -12,7 +12,6 @@ import (
 
 func TestW14BImportAccountValidationArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
@@ -57,17 +56,10 @@ func TestW14BImportAccountValidationArms(t *testing.T) {
 	}
 }
 
-func TestW14BImportProxyCacheAndOrphanProfile(t *testing.T) {
+func TestW14BImportProxyCache(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
-
-	// 孤儿协议档案行：provider_code 不在 providers 表 → profile 循环 continue 臂。
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled, protocol_code,
-		protocol_version, base_url, default_health_check_model, account_types_json, capabilities_json, created_at, updated_at)
-		VALUES ('profile_orphan_w14b', 'orphan-w14b', '孤儿档案', 1, 'openai', 'v1', 'https://x/v1',
-		'gpt-4o-mini', '[]', '[]', '2026-09-17T00:00:00.000Z', '2026-09-17T00:00:00.000Z')`)
 
 	// 两个账户复用同一代理 ref：第二次走 proxyLookup 缓存命中臂。
 	sharedProxy := map[string]any{"ref": "p1", "name": "w14b-shared-proxy", "type": "socks5", "host": "proxy.example.com", "port": float64(1080)}
@@ -100,7 +92,6 @@ func TestW14BImportProxyCacheAndOrphanProfile(t *testing.T) {
 
 func TestW14BImportModelCatalogValidationArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	// B4 ⑥：目录读端口已退役，目录断言只读 models 单表。
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}

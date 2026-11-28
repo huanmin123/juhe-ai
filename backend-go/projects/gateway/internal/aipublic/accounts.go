@@ -13,6 +13,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
@@ -242,7 +243,7 @@ func (d *Deps) resolveAccountListGroupID(ctx context.Context, ownerID, providerC
 	if providerCode == "" {
 		return "", errors.New("按目标分组名称查询账号时必须提供 providerCode")
 	}
-	existing, err := d.findExistingTargetGroup(ctx, ownerID, providerCode, groupName)
+	existing, err := d.findExistingTargetGroup(ctx, ownerID, groupName)
 	if err != nil {
 		return "", err
 	}
@@ -626,24 +627,23 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, "目标用户已停用："+target.Account.Username)
 		return
 	}
-	group, groupCreated, err := d.ensureTargetGroup(r.Context(), target.SystemAccountID, parsed.ProviderCode, parsed.TargetGroupName)
+	group, groupCreated, err := d.ensureTargetGroup(r.Context(), target.SystemAccountID, parsed.TargetGroupName)
 	if err != nil {
 		kernel.WriteBadRequest(w, serviceMessage(err, "账号新增失败"))
 		return
 	}
 	// Duplicate check: same owner + provider + profile + group + name.
-	if existing := d.findDuplicateAccount(r.Context(), target.SystemAccountID, parsed.ProviderCode, profile.ID, group.ID, parsed.Name); existing {
+	if existing := d.findDuplicateAccount(r.Context(), target.SystemAccountID, parsed.ProviderCode, group.ID, parsed.Name); existing {
 		kernelWriteError(w, http.StatusConflict, "账号已存在："+parsed.Name)
 		return
 	}
 	input := accounts.CreateInput{
-		ProviderCode:              parsed.ProviderCode,
-		ProviderProtocolProfileID: profile.ID,
-		Name:                      parsed.Name,
-		AccountType:               "api_key",
-		Credentials:               accounts.Credentials{"api_key": parsed.APIKey, "base_url": parsed.BaseURL},
-		GroupID:                   strPtr(group.ID),
-		AvailabilitySchedule:      nil,
+		ProviderCode:         parsed.ProviderCode,
+		Name:                 parsed.Name,
+		AccountType:          "api_key",
+		Credentials:          accounts.Credentials{"api_key": parsed.APIKey, "base_url": parsed.BaseURL},
+		GroupID:              strPtr(group.ID),
+		AvailabilitySchedule: nil,
 	}
 	// B1 断点批（设计 §8）：显式提交的连接集合与健康检查三件套直通创建写链；
 	// 公开 API 的外部契约不要求提交 connections，缺省按 vendor + api_key +
@@ -661,7 +661,7 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 				model = models[0]
 			}
 		}
-		defaults, ok := DefaultPublicConnections(parsed.ProviderCode, baseURL, model)
+		defaults, ok := DefaultPublicConnections(parsed.ProviderCode, parsed.ProfileID, baseURL, model)
 		if !ok {
 			kernel.WriteBadRequest(w, "connection_capability_unsupported: 无法为供应商 "+parsed.ProviderCode+" 派生连接")
 			return
@@ -678,6 +678,27 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		if healthModel == nil && model != "" {
 			healthModel = &model
 		}
+	}
+	// 档案是唯一入口（与导入链同口径，导入协议 §2）：显式提交的连接与健康
+	// 检查连接 preset 必须等于档案在 registry 的唯一 preset，避免「提交
+	// general 档案、落 coding 连接」的静默身份错配（缺省派生分支天然同源）。
+	expectedPreset, presetOK := publicChatPresetForProfile(parsed.ProviderCode, parsed.ProfileID)
+	if !presetOK {
+		kernel.WriteBadRequest(w, "供应商未配置协议档案："+parsed.ProviderCode)
+		return
+	}
+	for index, connection := range connections {
+		if connection.ConnectionPresetCode != expectedPreset {
+			kernel.WriteBadRequest(w, "connections["+strconv.Itoa(index)+"].connectionPresetCode="+
+				connection.ConnectionPresetCode+" 与 providerProtocolProfileId="+parsed.ProfileID+
+				" 的 preset="+expectedPreset+" 不一致")
+			return
+		}
+	}
+	if healthPreset != nil && *healthPreset != expectedPreset {
+		kernel.WriteBadRequest(w, "healthCheckConnectionPresetCode="+*healthPreset+
+			" 与 providerProtocolProfileId="+parsed.ProfileID+" 的 preset="+expectedPreset+" 不一致")
+		return
 	}
 	input.Connections = connections
 	input.HealthCheckConnectionPresetCode = healthPreset
@@ -717,15 +738,11 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	item := d.readAccountItem(r, created.ID, target.SystemAccountID)
 	summary := PublicAccountSummary{}
-	var itemValue *accounts.ListItem
 	if item != nil {
-		itemValue = item
 		models, _ := d.loadAccountSupportedModels(r.Context(), []string{created.ID})
 		listItem := sanitizeAccountItem(item, models[created.ID])
 		summary = listItem.PublicAccountSummary
 	}
-	groupID := group.ID
-	_ = groupID
 	d.recordAccountWriteLog(r, context, "account_add", "external_integrations.public_account_add",
 		"新增", summary.ID, summary.Name, target, groupCreated,
 		map[string]any{"status": summary.Status, "schedulable": summary.Schedulable})
@@ -737,7 +754,6 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		},
 		"account": summary,
 	})
-	_ = itemValue
 }
 
 // findDuplicateAccount mirrors findTargetAccount: exact-name lookup plus
@@ -745,8 +761,7 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 // profile 维度（同 owner + vendor + 分组 + 名称）。ExactName 走精确匹配：
 // 不能用 Keyword 的包含匹配做候选窗口，否则同子串候选超过页大小会漏掉精确
 // 同名行并落到唯一索引冲突（500）。
-func (d *Deps) findDuplicateAccount(ctx context.Context, ownerID, providerCode, profileID, groupID, name string) bool {
-	_ = profileID
+func (d *Deps) findDuplicateAccount(ctx context.Context, ownerID, providerCode, groupID, name string) bool {
 	result, err := d.AiAccounts.ListPage(ctx, accounts.AccessScope{ViewerID: ownerID}, accounts.ListOptions{
 		Page: 1, PageSize: 20, ExactName: name,
 		ProviderCode: providerCode, GroupID: groupID,
@@ -1068,14 +1083,17 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, "公开账号修改仅支持 API Key 账户")
 		return
 	}
-	// 目标 schema（§2.1）accounts 不再持久化档案 ID：按 vendor 派生同一档案
-	// 身份参与类型校验，公开契约的 update 语义不变。
-	profile, err := d.requireProviderProfile(r.Context(), basic.ProviderCode, publicProfileIDForVendor(basic.ProviderCode))
-	if err != nil {
-		kernel.WriteBadRequest(w, err.Error())
-		return
-	}
+	// 目标 schema（§2.1）accounts 不再持久化档案 ID：档案身份由该账户健康检查
+	// 连接的 preset 派生（FindEditBasicDetail），update 的类型校验按账户真实档案
+	// 进行，不再用 vendor 默认档案，避免 coding/anthropic 档账户被误判。仅当
+	// 提交 type 需要类型校验时才解析档案：存量行可能没有健康检查连接（档案
+	// 空串），普通字段更新不得因此被拒绝。
 	if parsed.HasType {
+		profile, err := d.requireProviderProfile(r.Context(), basic.ProviderCode, basic.ProviderProtocolProfileID)
+		if err != nil {
+			kernel.WriteBadRequest(w, err.Error())
+			return
+		}
 		if err := assertSupportedPushAccountType(parsed.AccountType, profile); err != nil {
 			kernel.WriteBadRequest(w, err.Error())
 			return
@@ -1154,7 +1172,7 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		input.HealthCheckModel = parsed.HealthCheckModel
 	}
 	// 公开更新面的检查模型重派生语义（§11.5）：省略 healthCheckModel 且现行
-	// 检查模型不在最终 exact 集合时，同一事务内按 registry connector × domain
+	// 检查模型不在最终 exact 集合时，同一事务内按 registry vendor × domain
 	// 默认 exact 具体名、再退首个 exact 重派生；最终无 exact 由写链 400。
 	input.HealthCheckRederiveOnShrink = true
 	if defaults, ok := contracts.ConnectorDefaultExactModelNames(basic.ProviderCode, basic.CapabilityDomain); ok {
@@ -1268,9 +1286,9 @@ func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateB
 		if _, err := d.requireProviderProfile(r.Context(), profileCode, parsed.ProfileID); err != nil {
 			return nil, err
 		}
-		// accounts 不再持久化档案 ID：请求档案与 vendor 派生身份不一致即视为
-		// 找不到该账户（保持公开 API 防误删/防误改语义）。
-		if parsed.ProfileID != publicProfileIDForVendor(profileCode) {
+		// accounts 不再持久化档案 ID：请求档案必须等于该账户健康检查连接派生的
+		// 真实档案身份，否则视为找不到该账户（保持公开 API 防误删/防误改语义）。
+		if parsed.ProfileID != basic.ProviderProtocolProfileID {
 			return nil, errors.New("账号不存在")
 		}
 	}
@@ -1280,7 +1298,7 @@ func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateB
 		}
 		return d.readAccountGroupItem(r, access, *basic.BoundGroupID)
 	}
-	existing, err := d.findExistingTargetGroup(r.Context(), access.ViewerID, basic.ProviderCode, parsed.TargetGroupName)
+	existing, err := d.findExistingTargetGroup(r.Context(), access.ViewerID, parsed.TargetGroupName)
 	if err != nil {
 		return nil, err
 	}

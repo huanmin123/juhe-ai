@@ -49,14 +49,37 @@ func TestChainBackgroundProbeDisableClosesCircuitIncidents(t *testing.T) {
 		ON CONFLICT (code) DO NOTHING`); err != nil {
 		t.Fatalf("seed vendor: %v", err)
 	}
-	if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id,
+	// v27 创建事务顺序：先插账户（health_check_supported_model_id 暂 NULL）、
+	// 再写支持项、最后同一事务回填；真实 DDL 的延迟约束触发器在提交点校验
+	// 资源账户必须带支持项引用。
+	seedTx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin account seed tx: %v", err)
+	}
+	if _, err := seedTx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id,
 		vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status,
 		credentials_encrypted, background_probe_enabled,
-		health_check_model, health_check_endpoint_mode, created_at, updated_at)
+		health_check_endpoint_mode, created_at, updated_at)
 		VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', 'bgprobe-close', 'api_key', 'active',
-		'cipher', 1, 'm', 'chat_json', '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')`,
+		'cipher', 1, 'chat_json', '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')`,
 		accountID, ownerID); err != nil {
+		_ = seedTx.Rollback()
 		t.Fatalf("seed account: %v", err)
+	}
+	if _, err := seedTx.Exec(`INSERT INTO juhe_business.account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ($1, 'asm-bgprobe-close', 'm', 'exact', '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')`,
+		accountID); err != nil {
+		_ = seedTx.Rollback()
+		t.Fatalf("seed account support model: %v", err)
+	}
+	if _, err := seedTx.Exec(`UPDATE juhe_business.accounts
+		SET health_check_supported_model_id = 'asm-bgprobe-close' WHERE id = $1`, accountID); err != nil {
+		_ = seedTx.Rollback()
+		t.Fatalf("bind account support model: %v", err)
+	}
+	if err := seedTx.Commit(); err != nil {
+		t.Fatalf("commit account seed tx: %v", err)
 	}
 
 	// 账户级 circuit 运行态：SUSPECT incident（模拟开关翻转前的真实流量残留，

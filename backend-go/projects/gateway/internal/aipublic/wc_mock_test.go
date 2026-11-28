@@ -55,8 +55,8 @@ func TestWCMockGroupFamily(t *testing.T) {
 	env := newWCMockEnv(t)
 	token := "juis_token_wcwcwcwcwcwcwcwc"
 
-	// list：默认 keyword/providerCode 回退 + 显式入参投影 + 分页。
-	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/group/list?targetUsername=huanmin&keyword=Key&providerCode=gpt&page=2&pageSize=5", "", token)
+	// list：默认 keyword 回退 + 显式入参投影 + 分页。
+	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/group/list?targetUsername=huanmin&keyword=Key&page=2&pageSize=5", "", token)
 	data := mustMockEnvelope(t, status, payload, http.StatusOK)
 	if data["page"] != float64(2) || data["pageSize"] != float64(5) || data["pageUpperBound"] != float64(1) || data["hasMore"] != false {
 		t.Fatalf("mock 分页投影: %v", data)
@@ -66,7 +66,7 @@ func TestWCMockGroupFamily(t *testing.T) {
 		t.Fatalf("mock 列表固定一条: %v", items)
 	}
 	item := items[0].(map[string]any)
-	if item["name"] != "Key" || item["providerCode"] != "gpt" || item["id"] != "mock_group_public" || item["groupType"] != "personal" || item["enabled"] != true {
+	if item["name"] != "Key" || item["id"] != "mock_group_public" || item["groupType"] != "personal" || item["enabled"] != true {
 		t.Fatalf("mock 列表项: %v", item)
 	}
 	target := data["target"].(map[string]any)
@@ -74,24 +74,23 @@ func TestWCMockGroupFamily(t *testing.T) {
 		t.Fatalf("mock target: %v", target)
 	}
 
-	// list：默认值回退（keyword=公开接口分组、providerCode=mock_provider）。
+	// list：默认值回退（keyword=公开接口分组）。
 	// 注：schema 要求 targetUsername 最少 2 字符，空值在解析层即被拒。
 	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/group/list?targetUsername=u1", "", token)
 	data = mustMockEnvelope(t, status, payload, http.StatusOK)
 	item = data["items"].([]any)[0].(map[string]any)
-	if item["name"] != "公开接口分组" || item["providerCode"] != "mock_provider" {
+	if item["name"] != "公开接口分组" {
 		t.Fatalf("mock 默认值回退: %v", item)
 	}
 	if data["target"].(map[string]any)["username"] != "u1" {
 		t.Fatalf("mock 用户名投影: %v", data["target"])
 	}
 
-	// add：分组目标已去供应商维度，mock 处理器对缺 providerCode 的载荷照常
-	// 投影（providerCode 为空串），不再走 400 回退分支。
+	// add：分组目标已去供应商维度，mock 处理器不读取 providerCode 键。
 	recorder := httptest.NewRecorder()
 	(&Deps{}).mockGroupAdd(recorder, map[string]any{"targetUsername": "u1", "name": "n1"})
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("mock add 缺供应商: %d %s", recorder.Code, recorder.Body.String())
+		t.Fatalf("mock add: %d %s", recorder.Code, recorder.Body.String())
 	}
 
 	// add：完整字段投影（description/enabled=false/groupType）；分组目标已去
@@ -111,7 +110,7 @@ func TestWCMockGroupFamily(t *testing.T) {
 	status, payload, _ = env.doAuth(http.MethodPost, Prefix+"/group/update", `{"targetUsername":"u1","groupId":"grp-u","name":"新组名"}`, token)
 	data = mustMockEnvelope(t, status, payload, http.StatusOK)
 	groupUpdated := data["group"].(map[string]any)
-	if groupUpdated["id"] != "grp-u" || groupUpdated["name"] != "新组名" || groupUpdated["providerCode"] != "" {
+	if groupUpdated["id"] != "grp-u" || groupUpdated["name"] != "新组名" || groupUpdated["providerCode"] != nil {
 		t.Fatalf("mock update group: %v", groupUpdated)
 	}
 

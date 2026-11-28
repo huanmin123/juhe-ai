@@ -23,6 +23,14 @@ func t62InstanceSeed(t *testing.T, env *testEnv, withBinding bool) (accountID, g
 	// v27 守卫触发器：实例检查模型引用必须为 NULL（夹具无外键，种子引用清空）。
 	env.exec(t, `UPDATE accounts SET authorization_instance_authorization_id = 'authz-1',
 		health_check_supported_model_id = NULL WHERE id = 'acc-t62-inst'`)
+	// 授权实例换绑守卫（b86ab9587，2026-11-21 授权修订校验批）：replaceGroupBinding
+	// 对携带 authorization_instance_authorization_id 的实例校验 runtime 授权行
+	// 存在且 active，否则「授权账户当前不可绑定」；夹具无外键，补种子行。
+	env.exec(t, `INSERT INTO resource_authorizations (id, resource_type, resource_id,
+		resource_owner_system_account_id, grantee_system_account_id, scope, status,
+		activated_at, created_by, created_at, updated_at)
+		VALUES ('authz-1', 'account', 'acc-t62-inst', 'user-2', 'user-2', 'use', 'active',
+		'2026-01-01T00:00:00.000Z', 'user-2', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
 		VALUES ('grp-t62-a', 'user-2', 'T62组A', 1, 'personal', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)

@@ -45,21 +45,18 @@ func TestW13G8ValidateDirectAuthorizationArms(t *testing.T) {
 		return &DirectSource{ID: "w13g8-src", ConfigRevision: 1, Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: credentials}
 	}
 	validAuthorization := func() *DirectAuthorization {
-		return &DirectAuthorization{ID: "w13g8-auth", Status: "active", QuotaEligible: true}
+		return &DirectAuthorization{ID: "w13g8-auth", Status: "active"}
 	}
 	// 授权/来源缺失。
 	if err := validateDirectAuthorization(DirectInput{Account: validAccount}, now); err == nil || !strings.Contains(err.Error(), "authorization/source") {
 		t.Fatalf("缺 authorization 必须报错: %v", err)
 	}
-	// 授权不可用（状态/配额/过期）。
-	if err := validateDirectAuthorization(DirectInput{Account: validAccount, Authorization: &DirectAuthorization{ID: "w13g8-auth", Status: "inactive", QuotaEligible: true}, Source: validSource(), Binding: DirectBinding{AuthorizationBindingID: "w13g8-auth"}}, now); err == nil || !strings.Contains(err.Error(), "授权不可用") {
+	// 授权不可用（状态/过期）。
+	if err := validateDirectAuthorization(DirectInput{Account: validAccount, Authorization: &DirectAuthorization{ID: "w13g8-auth", Status: "inactive"}, Source: validSource(), Binding: DirectBinding{AuthorizationBindingID: "w13g8-auth"}}, now); err == nil || !strings.Contains(err.Error(), "授权不可用") {
 		t.Fatalf("inactive 授权必须报错: %v", err)
 	}
-	if err := validateDirectAuthorization(DirectInput{Account: validAccount, Authorization: &DirectAuthorization{ID: "w13g8-auth", Status: "active", QuotaEligible: false}, Source: validSource(), Binding: DirectBinding{AuthorizationBindingID: "w13g8-auth"}}, now); err == nil {
-		t.Fatal("配额不可用授权必须报错")
-	}
 	expired := now.Add(-time.Hour)
-	if err := validateDirectAuthorization(DirectInput{Account: validAccount, Authorization: &DirectAuthorization{ID: "w13g8-auth", Status: "active", QuotaEligible: true, ExpiresAt: &expired}, Source: validSource(), Binding: DirectBinding{AuthorizationBindingID: "w13g8-auth"}}, now); err == nil {
+	if err := validateDirectAuthorization(DirectInput{Account: validAccount, Authorization: &DirectAuthorization{ID: "w13g8-auth", Status: "active", ExpiresAt: &expired}, Source: validSource(), Binding: DirectBinding{AuthorizationBindingID: "w13g8-auth"}}, now); err == nil {
 		t.Fatal("过期授权必须报错")
 	}
 	// binding 不匹配。

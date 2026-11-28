@@ -25,7 +25,6 @@ export interface RouteStrategyGroupBindingSummary {
   id: string
   groupId: string
   groupName?: string
-  providerCode?: string
   priority: number
   weight: number
   status: RouteStrategyGroupBindingStatus
@@ -105,7 +104,7 @@ export type RouteStrategyNormalRoutingConfig =
       speedFirstConfig: RouteStrategySpeedFirstConfig
     }
 
-export type RouteStrategyGroupBindingPreview = Pick<RouteStrategyGroupBindingSummary, 'id' | 'groupId' | 'groupName' | 'providerCode' | 'status' | 'groupEnabled'>
+export type RouteStrategyGroupBindingPreview = Pick<RouteStrategyGroupBindingSummary, 'id' | 'groupId' | 'groupName' | 'status' | 'groupEnabled'>
 
 export type RouteStrategyMode = 'normal' | 'round_robin' | 'weighted' | 'failover'
 export type RouteStrategyStatus = 'active' | 'disabled'

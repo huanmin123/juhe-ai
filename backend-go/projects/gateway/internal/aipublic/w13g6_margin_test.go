@@ -345,7 +345,7 @@ func TestW13g6ClosedStoreArms(t *testing.T) {
 	ctx := context.Background()
 
 	// 账号重复检测 / 读取的错误臂（accounts.go 555/570）。
-	if duplicate := deps.findDuplicateAccount(ctx, "w13g6-owner", "gpt", "p", "", "n"); duplicate {
+	if duplicate := deps.findDuplicateAccount(ctx, "w13g6-owner", "gpt", "", "n"); duplicate {
 		t.Fatal("closed duplicate check must report false")
 	}
 	if item := deps.readAccountItem(httptest.NewRequest(http.MethodPost, "/x", nil), "w13g6-a", "w13g6-owner"); item != nil {
@@ -357,7 +357,7 @@ func TestW13g6ClosedStoreArms(t *testing.T) {
 		t.Fatal("closed ensureTargetSystemAccount must fail")
 	}
 	// 目标分组保障的错误臂（target.go 187-205）。
-	if _, _, err := deps.ensureTargetGroup(ctx, "w13g6-owner", "gpt", "w13g6-group"); err == nil {
+	if _, _, err := deps.ensureTargetGroup(ctx, "w13g6-owner", "w13g6-group"); err == nil {
 		t.Fatal("closed ensureTargetGroup must fail")
 	}
 	// 策略绑定汇总查询错误臂（strategies.go 212-214）。

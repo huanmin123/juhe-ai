@@ -21,7 +21,7 @@ package accounts
 //     账户 capability_domain 等于目标 family 对应域、目标连接 enabled、目标
 //     支持项存在（不要求 mode）。
 //   - 检查模型是支持项引用（health_check_supported_model_id），必须是最终集合
-//     中 match_mode=exact 的项；创建未提交时按 registry connector × domain
+//     中 match_mode=exact 的项；创建未提交时按 registry vendor × domain
 //     默认 exact 具体名优先、再退首个 exact 派生（§11.5）；授权实例恒 NULL
 //     （运行态读来源账户）。
 //   - 目录不是门禁（§3）：支持项/映射/检查模型不要求 models 目录存在、active
@@ -284,7 +284,7 @@ func firstExactSupportModel(items []accountscore.SupportedModelInput) string {
 }
 
 // registryDefaultHealthCheckModel 是检查模型缺省派生（自定义模型与模型映射
-// 设计 §11.5）：registry connector × domain 默认 exact 具体名优先——取默认
+// 设计 §11.5）：registry vendor × domain 默认 exact 具体名优先——取默认
 // 名单与最终集合 exact 项的交集中第一个 registry 顺序命中；无 registry 默认
 // 或交集为空时退首个 exact 项；集合无 exact 返回空串（调用方按锚点缺失
 // 拒绝）。registry 无默认检查模型条目，派生只吃 exact 具体名交集。

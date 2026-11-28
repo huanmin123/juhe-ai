@@ -592,7 +592,6 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 
 	var lastAttempt *UpstreamAttempt
 	terminalUpstreamFailure := false
-	var agentGuidanceResponse *gatewaypreauth.GatewayAgentGuidanceResponse
 	auditAttemptIndex := 0
 	concurrencyRetryWaitBudgetMs := e.Config.AccountConcurrencyRetryBudgetMs
 	// 账户亲和 owner 使用独立于通用 1.2s 的共享 1-2s 预算：请求开始时按
@@ -1127,7 +1126,6 @@ wholePoolRound:
 						pendingApiKeyFailures:                &pendingApiKeyFailures,
 						lastAttempt:                          &lastAttempt,
 						semanticCommitFailure:                &terminalUpstreamFailure,
-						agentGuidanceResponse:                &agentGuidanceResponse,
 						auditAttemptIndex:                    &auditAttemptIndex,
 						concurrencyRetryWaitBudgetMs:         &concurrencyRetryWaitBudgetMs,
 						sessionAffinityOwnerWaitBudgetMs:     ownerAffinityWaitBudgetMs,
@@ -1386,7 +1384,6 @@ wholePoolRound:
 		Message:                 buildUpstreamAttemptFailureMessage(len(args.Accounts), lastAttempt),
 		LastAttempt:             lastAttempt,
 		FailedAccountIDs:        setToSlice(failedAccountIDs),
-		AgentGuidanceResponse:   agentGuidanceResponse,
 		RecoverableAccountIDs:   setToSlice(recoverableFailedAccountIDs),
 		TerminalUpstreamFailure: terminalUpstreamFailure || (lastAttempt != nil && lastAttempt.SemanticCommitted),
 	}

@@ -2,7 +2,7 @@ import type { RowActionItem } from '@/components/rowActions'
 import type { AccountListItem } from '@/types/domain'
 import type { AccountMenuItem } from './accountActionTypes'
 import { accountDisplayName } from './accountBasicFormatters'
-import { isAuthorizedAccount } from './accountFormatters'
+import { isAuthorizationInstanceAccount, isAuthorizedAccount } from './accountFormatters'
 import { accountMenuItemsWithClone } from './accountRules'
 
 export type AccountRowActionOptions = {
@@ -16,9 +16,11 @@ export type AccountRowActionOptions = {
 
 export function buildAccountRowActions(options: AccountRowActionOptions): RowActionItem[] {
   const { account } = options
-  if (isAuthorizedAccount(account)) {
-    // 授权实例只读（后端 edit-basic 凭据面 403、advanced 不下发凭据）：入口语义
-    // 是详情而非编辑，弹窗复用编辑表单以只读形态呈现。
+  // 授权只读行两类（T229）：授权接收方视图 accessType='authorized'；管理视图
+  // 实例行 accessType 非 'authorized'，按实例标记字段识别。两类行后端
+  // edit-basic 凭据面均 403、advanced 不下发凭据：入口语义是详情而非编辑，
+  // 弹窗复用编辑表单以只读形态呈现。
+  if (isAuthorizedAccount(account) || isAuthorizationInstanceAccount(account)) {
     const authorizedList: RowActionItem[] = []
     if (options.canEdit) {
       authorizedList.push({ key: 'detail', label: '详情', icon: 'detail', tone: 'primary' })
@@ -44,5 +46,8 @@ export function buildAccountRowActions(options: AccountRowActionOptions): RowAct
 }
 
 export function buildAccountMoreActions(options: AccountRowActionOptions): RowActionItem[] {
-  return accountMenuItemsWithClone(options.menuItems, !isAuthorizedAccount(options.account) && options.canClone)
+  return accountMenuItemsWithClone(
+    options.menuItems,
+    !isAuthorizedAccount(options.account) && !isAuthorizationInstanceAccount(options.account) && options.canClone
+  )
 }

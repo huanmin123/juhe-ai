@@ -693,6 +693,14 @@ func (s *Store) claimOutbox(ctx context.Context, projectionKey, owner string, no
 	return claimed, nil
 }
 
+// projectionKeyAckable 判定投影键是否为 ack 入口放行的已注册键（DR-33：
+// 主运行态与 J3b 运行态各写一行、各自 ack，词表只含两个注册键）。抽成纯
+// 函数由无 PG 单测钉住（BUG-0359 P2：该守卫此前只被 external 真实 PG 契约
+// 测试覆盖，日常回归默认跳过，词表回归未能在发布前暴露）。
+func projectionKeyAckable(projectionKey string) bool {
+	return projectionKey == ProjectionKey || projectionKey == J3bProjectionKey
+}
+
 func (s *Store) AcknowledgeOutbox(ctx context.Context, eventID, projectionKey, claimToken string, acknowledgedAtMS int64) (bool, error) {
 	if err := s.requireOwner(); err != nil {
 		return false, err
@@ -707,7 +715,7 @@ func (s *Store) AcknowledgeOutbox(ctx context.Context, eventID, projectionKey, c
 	// 注册投影键；行级围栏仍由下方 event.ProjectionKey 等值检查与 UPDATE 的
 	// projection_key=? 承担。BUG-0359：此前只放行 ProjectionKey，J3b 消费者
 	// 恒拿 (false,nil)，行永久 processing 并阻断 CLOSED 墓碑清理。
-	if projectionKey != ProjectionKey && projectionKey != J3bProjectionKey {
+	if !projectionKeyAckable(projectionKey) {
 		return false, nil
 	}
 	if err := requireTextBounded(claimToken, 256, "claim token"); err != nil {

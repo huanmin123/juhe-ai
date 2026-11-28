@@ -20,7 +20,7 @@ import (
 // manualModeCreatePayload 是 gpt api_key 创建载荷（b1GPTFragment 同形态），
 // extra 追加顶层键。
 func manualModeCreatePayload(name, extra string) string {
-	return `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"` + name +
+	return `{"providerCode":"gpt","name":"` + name +
 		`","type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],` +
 		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
@@ -102,8 +102,11 @@ func TestPatchBackgroundProbeDisableNormalizesStatuses(t *testing.T) {
 		t.Fatalf("read dispatch revision: %v", err)
 	}
 	var outboxBefore int
+	// outbox 投影隔离（8fd452145，DR-33）：主投影与 J3b 投影各落一行同 dedupe
+	// 事件，关闭链断言按主投影计数（J3b 孪生行由批量/回滚用例的全表计数钉住）。
 	if err := env.db.QueryRow(env.bindFixture(`SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = ?
-		AND event_type = 'dispatch_revision_changed' AND status = 'pending'`), pendingID).Scan(&outboxBefore); err != nil {
+		AND event_type = 'dispatch_revision_changed' AND status = 'pending'
+		AND projection_key = 'account_circuit_runtime_v1'`), pendingID).Scan(&outboxBefore); err != nil {
 		t.Fatalf("count circuit outbox: %v", err)
 	}
 	env.exec(t, `UPDATE accounts SET status = 'pending_test', schedulable = 0,
@@ -131,7 +134,8 @@ func TestPatchBackgroundProbeDisableNormalizesStatuses(t *testing.T) {
 		t.Fatal("disable must advance the dispatch revision fence")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = ? AND account_runtime_key = ?
-		AND event_type = 'dispatch_revision_changed' AND status = 'pending'`, pendingID, pendingID) != outboxBefore+1 {
+		AND event_type = 'dispatch_revision_changed' AND status = 'pending'
+		AND projection_key = 'account_circuit_runtime_v1'`, pendingID, pendingID) != outboxBefore+1 {
 		t.Fatal("disable must enqueue exactly one more circuit close outbox event")
 	}
 
@@ -374,9 +378,11 @@ func TestPatchBackgroundProbeDisablePropagatesToAuthorizationInstances(t *testin
 		t.Fatal("instances must advance their dispatch revision fence")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = 'inst-pending'
-		AND event_type = 'dispatch_revision_changed' AND status = 'pending'`) != 1 ||
+		AND event_type = 'dispatch_revision_changed' AND status = 'pending'
+		AND projection_key = 'account_circuit_runtime_v1'`) != 1 ||
 		env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox WHERE account_id = 'inst-error'
-			AND event_type = 'dispatch_revision_changed' AND status = 'pending'`) != 1 {
+			AND event_type = 'dispatch_revision_changed' AND status = 'pending'
+			AND projection_key = 'account_circuit_runtime_v1'`) != 1 {
 		t.Fatal("each instance must enqueue its own circuit close outbox event")
 	}
 

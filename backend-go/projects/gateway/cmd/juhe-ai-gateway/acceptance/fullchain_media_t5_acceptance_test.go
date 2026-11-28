@@ -68,11 +68,10 @@ func TestFullchainT5VolcengineSpeechMissingCredentials(t *testing.T) {
 	// 管理面创建：credentials 只带 api_key/base_url + audio_speech 端点模式，
 	// 不带 speech_token（写侧契约：单值可选，不在写入面强制）。
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "volcengine",
-		"providerProtocolProfileId": "profile_volcengine_openai_v1",
-		"name":                      "全链路-T5火山缺凭据账户",
-		"type":                      "api_key",
-		"capabilityDomain":          "audio",
+		"providerCode":     "volcengine",
+		"name":             "全链路-T5火山缺凭据账户",
+		"type":             "api_key",
+		"capabilityDomain": "audio",
 		"credentials": map[string]any{
 			"api_key":  arkKey,
 			"base_url": f.mock.server.URL,
@@ -192,11 +191,10 @@ func TestFullchainT5QwenAudioJobCancel(t *testing.T) {
 func (f *fullchainFixture) fullchainT5CreateImageOnlyAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode":              "gpt",
-		"providerProtocolProfileId": "profile_gpt_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          "image",
+		"providerCode":     "gpt",
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": "image",
 		"credentials": map[string]any{
 			"api_key":  upstreamKey,
 			"base_url": f.mock.server.URL + "/v1",

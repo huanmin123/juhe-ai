@@ -384,10 +384,10 @@ type Bridge struct {
 	sleep                 func(ctx context.Context, delay time.Duration) error
 	newTimer              func(delay time.Duration) (done <-chan struct{}, stop func())
 
-	mu                      sync.Mutex
-	pending                 map[string]observeInput
-	workers                 map[string]*scopeWorker
-	retryBackoffs           map[string]*scopeRetryState
+	mu            sync.Mutex
+	pending       map[string]observeInput
+	workers       map[string]*scopeWorker
+	retryBackoffs map[string]*scopeRetryState
 	// persistenceFailures 记录当前待重试的持久化 scope（scopeKey ->
 	// accountRuntimeKey）。BUG-0359 起仅作诊断/测试观察面，不再参与 readiness
 	// 判定：写积压不是运行态未知，不能把账户永久拦在 runtime_state_rebuilding。
@@ -1061,6 +1061,13 @@ func (b *Bridge) projectOutboxEvent(ctx context.Context, event OutboxEvent) erro
 		return errors.New("runtime circuit projection capacity exhausted")
 	}
 	return nil
+}
+
+// PersistWithRetryForTest mirrors persistWithRetry for out-of-package
+// composition tests（cmd 组合链路测试专用直通缝，纯委托不改行为；生产路径
+// 仍经 Observe worker 的 pending 投影调用 persistWithRetry，不经过该缝）。
+func (b *Bridge) PersistWithRetryForTest(ctx context.Context, scope Scope, state State) error {
+	return b.persistWithRetry(ctx, scope, state)
 }
 
 func (b *Bridge) persistWithRetry(ctx context.Context, scope Scope, state State) error {

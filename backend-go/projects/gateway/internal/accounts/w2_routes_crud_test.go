@@ -111,13 +111,13 @@ func TestW2RoutesCreateValidation(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 
 	cases := map[string]string{
-		"缺 providerCode":        `{"providerProtocolProfileId":"prof-gpt","name":"w2c1","type":"api_key"}`,
-		"缺 name":                `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","type":"api_key"}`,
-		"缺 type":                `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"w2c3"}`,
-		"未知键":                   `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"w2c4","type":"api_key","bogus":1}`,
-		"空支持模型":                 `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"w2c5","type":"api_key","supportedModels":[]}`,
-		"healthCheckModel 非字符串": `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"w2c6","type":"api_key","healthCheckModel":3}`,
-		"并发非法":                  `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"w2c7","type":"api_key","concurrencyLimit":"x"}`,
+		"缺 providerCode":        `{"name":"w2c1","type":"api_key"}`,
+		"缺 name":                `{"providerCode":"gpt","type":"api_key"}`,
+		"缺 type":                `{"providerCode":"gpt","name":"w2c3"}`,
+		"未知键":                   `{"providerCode":"gpt","name":"w2c4","type":"api_key","bogus":1}`,
+		"空支持模型":                 `{"providerCode":"gpt","name":"w2c5","type":"api_key","supportedModels":[]}`,
+		"healthCheckModel 非字符串": `{"providerCode":"gpt","name":"w2c6","type":"api_key","healthCheckModel":3}`,
+		"并发非法":                  `{"providerCode":"gpt","name":"w2c7","type":"api_key","concurrencyLimit":"x"}`,
 	}
 	for name, body := range cases {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", body)

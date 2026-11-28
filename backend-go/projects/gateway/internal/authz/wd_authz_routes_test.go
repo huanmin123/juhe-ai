@@ -138,10 +138,13 @@ func TestWdCreateRouteContracts(t *testing.T) {
 	}
 	for _, tc := range badBodies {
 		t.Run(tc.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
+			// 英文 zod 原文依赖 decodeStrictJSON 的 upstream 标记；裸 recorder
+			// 不实现 kernel.UpstreamMarker 会被 localize 兜底改写为中文状态码
+			// 文案，因此用带标记的 recorder 模拟 kernel localizeWriter 链。
+			recorder := newUpstreamRecorder()
 			deps.create(recorder, wdJSONRequest(t, http.MethodPost, "/__aisys__/api/authorizations?systemAccountId="+tc.scope,
 				tc.body, wdAuthCtx("admin", "admin")))
-			if recorder.Code != http.StatusBadRequest || decodeWd(recorder) != tc.message {
+			if recorder.Code != http.StatusBadRequest || decodeWd(recorder.ResponseRecorder) != tc.message {
 				t.Fatalf("%s 应 400/%s: %d %s", tc.name, tc.message, recorder.Code, recorder.Body.String())
 			}
 		})
@@ -284,10 +287,11 @@ func TestWdPatchContracts(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("status 键应被严格 schema 拒绝: %d %s", recorder.Code, recorder.Body.String())
 	}
-	recorder = httptest.NewRecorder()
-	deps.patchScoped(recorder, request(`{"limits":{"daily":{"enabled":true,"limit":2}}}`, wdAuthCtx("owner", "user")), false, true)
-	if recorder.Code != http.StatusBadRequest || decodeWd(recorder) != "Unrecognized key(s) in object: 'limits'" {
-		t.Fatalf("limits 键应被严格 schema 拒绝: %d %s", recorder.Code, recorder.Body.String())
+	// 同上：英文 zod 原文需要 upstream 标记 recorder（模拟 kernel 链）。
+	limitsRecorder := newUpstreamRecorder()
+	deps.patchScoped(limitsRecorder, request(`{"limits":{"daily":{"enabled":true,"limit":2}}}`, wdAuthCtx("owner", "user")), false, true)
+	if limitsRecorder.Code != http.StatusBadRequest || decodeWd(limitsRecorder.ResponseRecorder) != "Unrecognized key(s) in object: 'limits'" {
+		t.Fatalf("limits 键应被严格 schema 拒绝: %d %s", limitsRecorder.Code, limitsRecorder.Body.String())
 	}
 	// 非法 expiresAt。
 	recorder = httptest.NewRecorder()

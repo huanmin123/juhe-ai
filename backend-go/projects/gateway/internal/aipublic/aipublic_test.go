@@ -411,7 +411,12 @@ func TestAIPublicGroupLifecycle(t *testing.T) {
 	}
 
 	// List renders the group.
+	// providerCode 已随组供应商维度退役：公开列表提交该参数返回专用 400。
 	status, payload, _ = env.doAuth(http.MethodGet, "/__aipublic__/group/list?targetUsername=pusher&providerCode=gpt", "", token)
+	if status != http.StatusBadRequest || payload["code"] != "legacy_group_provider_field" {
+		t.Fatalf("group list providerCode: %d %v", status, payload)
+	}
+	status, payload, _ = env.doAuth(http.MethodGet, "/__aipublic__/group/list?targetUsername=pusher", "", token)
 	if status != 200 {
 		t.Fatalf("group list: %d %v", status, payload)
 	}
@@ -419,6 +424,10 @@ func TestAIPublicGroupLifecycle(t *testing.T) {
 	items := list["items"].([]any)
 	if len(items) != 1 || items[0].(map[string]any)["id"] != groupID {
 		t.Fatalf("group list items: %v", list)
+	}
+	// 组无供应商维度：列表项不得再携带 providerCode 兼容键。
+	if _, has := items[0].(map[string]any)["providerCode"]; has {
+		t.Fatalf("group list item must not carry providerCode: %v", items[0])
 	}
 
 	// Update renames the group.

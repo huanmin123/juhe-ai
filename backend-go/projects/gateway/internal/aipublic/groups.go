@@ -3,8 +3,8 @@
 // service/target/payload helpers (listPublicGroupsAsync, addPublicGroupAsync,
 // updatePublicGroupAsync, deletePublicGroupAsync). The public group list runs
 // its own lightweight SQL because the Node public projection
-// (sanitizeGroup: 7 fields, manageableOnly owner rows only, provider_code
-// filter) has no equivalent in the management store.
+// (sanitizeGroup: 6 fields, manageableOnly owner rows only) has no equivalent
+// in the management store.
 package aipublic
 
 import (
@@ -23,8 +23,6 @@ import (
 // groupListQuery mirrors groupListQuerySchema (strict).
 type groupListQuery struct {
 	TargetUsername string
-	ProviderCode   string
-	HasProvider    bool
 	Keyword        string
 	HasKeyword     bool
 	Page           int
@@ -34,7 +32,7 @@ type groupListQuery struct {
 }
 
 func parseGroupListQuery(values url.Values) (*groupListQuery, string) {
-	unknown := strictObjectKeys(valuesAsMap(values), "targetUsername", "providerCode", "keyword", "page", "pageSize")
+	unknown := strictObjectKeys(valuesAsMap(values), "targetUsername", "keyword", "page", "pageSize")
 	if unknown != nil {
 		return nil, zodUnrecognizedKeys(unknown...)
 	}
@@ -44,11 +42,6 @@ func parseGroupListQuery(values url.Values) (*groupListQuery, string) {
 		return nil, issue
 	}
 	query.TargetUsername = username
-	provider, has, issue := parseOptionalQueryString(values, "providerCode", 1, 60)
-	if issue != "" {
-		return nil, issue
-	}
-	query.ProviderCode, query.HasProvider = provider, has
 	keyword, has, issue := parseOptionalQueryString(values, "keyword", 0, 80)
 	if issue != "" {
 		return nil, issue
@@ -77,6 +70,13 @@ func valuesAsMap(values url.Values) map[string]any {
 }
 
 func (d *Deps) listGroups(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Has("providerCode") {
+		kernel.WriteJSON(w, http.StatusBadRequest, map[string]any{
+			"code":    "legacy_group_provider_field",
+			"message": "分组已无供应商维度，不接受 providerCode 参数",
+		})
+		return
+	}
 	query, issue := parseGroupListQuery(r.URL.Query())
 	if issue != "" {
 		kernel.WriteBadRequest(w, issue)
@@ -88,7 +88,6 @@ func (d *Deps) listGroups(w http.ResponseWriter, r *http.Request) {
 		d.mockGroupList(w, map[string]string{
 			"targetUsername": query.TargetUsername,
 			"keyword":        query.Keyword,
-			"providerCode":   query.ProviderCode,
 		}, page, pageSize)
 		return
 	}
@@ -102,7 +101,7 @@ func (d *Deps) listGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, pageSize := d.paging(query.HasPage, query.Page, query.HasPageSize, query.PageSize)
-	result, err := d.listGroupRows(r.Context(), target.SystemAccountID, page, pageSize, query.Keyword, query.ProviderCode)
+	result, err := d.listGroupRows(r.Context(), target.SystemAccountID, page, pageSize, query.Keyword)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return
@@ -124,10 +123,9 @@ type groupRowsPage struct {
 }
 
 // listGroupRows mirrors listGroupsPageAsync(manageableOnly): owner rows only,
-// keyword prefix range, updated_at DESC ordering. 供应商解耦后组无 provider
-// 维度（设计 §8）：providerCode 仅作为公开 API 的兼容入参接受但不再参与
-// 过滤（列表响应该字段恒空）。
-func (d *Deps) listGroupRows(ctx context.Context, ownerID string, page, pageSize int, keyword, providerCode string) (*groupRowsPage, error) {
+// keyword prefix range, updated_at DESC ordering. 组无 provider 维度（设计
+// §8）：列表不接受 providerCode 参数，响应也不携带该字段。
+func (d *Deps) listGroupRows(ctx context.Context, ownerID string, page, pageSize int, keyword string) (*groupRowsPage, error) {
 	clauses := []string{"groups.system_account_id = ?"}
 	args := []any{ownerID}
 	if keyword != "" {
@@ -306,7 +304,7 @@ func (d *Deps) addGroup(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, "目标用户已停用："+target.Account.Username)
 		return
 	}
-	existing, err := d.findExistingTargetGroup(r.Context(), target.Account.ID, "", parsed.Name)
+	existing, err := d.findExistingTargetGroup(r.Context(), target.Account.ID, parsed.Name)
 	if err != nil {
 		kernel.WriteErrorCause(r, w, http.StatusInternalServerError, "服务器内部错误", err)
 		return
@@ -364,7 +362,6 @@ type groupUpdateBody struct {
 	HasTarget      bool
 	GroupID        string
 	Name           *string
-	ProviderCode   *string
 	Description    *string
 	HasDescription bool
 	Enabled        *bool
@@ -373,12 +370,12 @@ type groupUpdateBody struct {
 	HasGroupType   bool
 }
 
-// providerCode 仍在 strictObjectKeys 允许集内：作为历史兼容入参接受但不计入
-// 变更；只带该字段时按"至少一个字段"门禁 400 拒绝。
+// 组无 provider 维度（供应商解耦设计 §8）：providerCode 不在允许集内，
+// 提交即按未知字段拒绝。
 var groupUpdateMutableFields = []string{"name", "description", "enabled", "groupType"}
 
 func parseGroupUpdateBody(body map[string]any) (*groupUpdateBody, string) {
-	unknown := strictObjectKeys(body, "targetUsername", "groupId", "name", "providerCode", "description", "enabled", "groupType")
+	unknown := strictObjectKeys(body, "targetUsername", "groupId", "name", "description", "enabled", "groupType")
 	if unknown != nil {
 		return nil, zodUnrecognizedKeys(unknown...)
 	}
@@ -395,15 +392,6 @@ func parseGroupUpdateBody(body map[string]any) (*groupUpdateBody, string) {
 		return nil, issue
 	}
 	parsed.GroupID = groupID
-	// providerCode 作为历史兼容入参接受但忽略（分组目标已无供应商维度）；
-	// 建组入口按契约严格拒绝该字段。
-	if bodyHas(body, "providerCode") {
-		providerCode, issue := optionalTrimmedBody(body, "providerCode", 1, 60)
-		if issue != "" {
-			return nil, issue
-		}
-		parsed.ProviderCode = providerCode
-	}
 	if bodyHas(body, "name") {
 		name, issue := optionalTrimmedBody(body, "name", 1, 80)
 		if issue != "" {

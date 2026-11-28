@@ -15,7 +15,6 @@ import (
 
 func TestW14BRouteErrorRenderingArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-rerr", adminID, "w14b-rerr", "active")
 

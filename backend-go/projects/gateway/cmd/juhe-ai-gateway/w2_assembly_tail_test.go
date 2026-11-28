@@ -641,26 +641,46 @@ func w2cSeedChainRows(t *testing.T, db *sql.DB, upstreamBaseURL string) {
 	if err != nil {
 		t.Fatalf("encrypt credentials: %v", err)
 	}
-	// 供应商解耦（设计 §2.1/§4）：身份列 vendor_code/connection_driver_code，
-	// 支持模型走 models 单表 + model_id 外键。
-	seed(`INSERT INTO juhe_business.accounts (
+	// 供应商解耦（设计 §2.1/§4）：身份列 vendor_code/connection_driver_code；
+	// v27 支持项自持独立 id + upstream_model + match_mode + catalog_model_id，
+	// 账户检查模型走 health_check_supported_model_id。真实 DDL 的延迟约束
+	// 触发器要求账户、支持项与回填在同一事务提交。
+	seedTx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("begin w2c account seed tx: %v", err)
+	}
+	seedTxExec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := seedTx.Exec(query, args...); err != nil {
+			_ = seedTx.Rollback()
+			t.Fatalf("seed: %v: %v", err, query)
+		}
+	}
+	seedTxExec(`INSERT INTO juhe_business.accounts (
 			id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			name, type, status, schedulable, credentials_encrypted, health_check_model, health_check_endpoint_mode,
+			name, type, status, schedulable, credentials_encrypted, health_check_endpoint_mode,
 			created_at, updated_at
 		) VALUES ('w2c_acc', 'sys_admin', 'gpt', 'gpt', 'openai', 'v1',
-			'W2C 账户', 'api_key', 'active', 1, $1, 'gpt-test', 'chat_json', $2, $3)`,
+			'W2C 账户', 'api_key', 'active', 1, $1, 'chat_json', $2, $3)`,
 		sealed, now, now)
-	seed(`INSERT INTO juhe_business.group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at)
+	seedTxExec(`INSERT INTO juhe_business.group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at)
 		VALUES ('sys_admin', 'w2c_group', 'w2c_acc', 1, $1, $2)`, now, now)
-	seed(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, status, catalog_visible, supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at)
+	seedTxExec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope, status, catalog_visible, supported_endpoint_modes_json, input_usd_per_1m, created_at, updated_at)
 		VALUES ('mdl_w2c_sm_gpt-test', 'gpt', 'gpt-test', 'gpt-test', 'global', 'active', TRUE, '["chat_json","chat_sse"]', 1.0, $1, $2)`, now, now)
-	seed(`INSERT INTO juhe_business.account_supported_models (account_id, model_id, created_at)
-		VALUES ('w2c_acc', 'mdl_w2c_sm_gpt-test', $1)`, now)
+	seedTxExec(`INSERT INTO juhe_business.account_supported_models
+			(account_id, id, upstream_model, match_mode, catalog_model_id, created_at, updated_at)
+		VALUES ('w2c_acc', 'asm_w2c_gpt-test', 'gpt-test', 'exact', 'mdl_w2c_sm_gpt-test', $1, $2)`, now, now)
 	// B4 第一批单连接事实源：w2c_acc 需要 enabled 连接行（health 三字段经
 	// 真实 DDL 复合外键互指，连接行先行、health_check_connection_id 回填）。
-	seed(`INSERT INTO juhe_business.account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
+	seedTxExec(`INSERT INTO juhe_business.account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_w2c_acc', 'w2c_acc', 'gpt_openai_v1', 'openai_v1', $1, 1, $2, $3)`, upstreamBaseURL, now, now)
-	seed(`UPDATE juhe_business.accounts SET health_check_connection_id = 'conn_w2c_acc' WHERE id = 'w2c_acc'`)
+	seedTxExec(`UPDATE juhe_business.accounts
+		SET health_check_connection_id = 'conn_w2c_acc',
+		    health_check_supported_model_id = 'asm_w2c_gpt-test'
+		WHERE id = 'w2c_acc'`)
+	if err := seedTx.Commit(); err != nil {
+		t.Fatalf("commit w2c account seed tx: %v", err)
+	}
 	seed(`INSERT INTO juhe_business.route_strategies (id, system_account_id, name, mode, status, created_at, updated_at)
 		VALUES ('w2c_rs', 'sys_admin', 'W2C 路由', 'normal', 'active', $1, $2)`, now, now)
 	seed(`INSERT INTO juhe_business.route_strategy_groups (id, route_strategy_id, system_account_id, group_id, priority, weight, status, created_at, updated_at)

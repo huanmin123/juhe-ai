@@ -442,7 +442,7 @@ const form = reactive({
   groupBindings: [] as BindingFormRow[]
 })
 const modelProviderCodes = computed<string[]>(() => [])
-// 混合智能路由移除后，表单内暂无可选模型；模型候选机制保留，按绑定分组供应商作用域按需加载。
+// 混合智能路由移除后，表单内暂无可选模型；模型候选机制保留，按需加载。
 const selectedModelIds = computed<string[]>(() => [])
 const {
   resetModelOptions

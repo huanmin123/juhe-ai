@@ -374,8 +374,9 @@ func (r *Runner) consumeProbeOutboxRow(ctx context.Context, lease OwnerLease, ro
 				return loadErr
 			}
 		}
-		// 与 runCycle 的 request 文件消费一致：候选缺失/不唯一时保持零值，
-		// 由 runExplicitRequest 的 input_stale 判定落 stale 终态。
+		// 显式请求的候选加载语义与 runCycle 的批量输入一致：
+		// 候选缺失/不唯一时保持零值，由 runExplicitRequest 的 input_stale 判定
+		// 落 stale 终态。
 		if len(inputs) == 1 {
 			input = inputs[0]
 		}

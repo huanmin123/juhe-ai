@@ -19,7 +19,7 @@ func TestCredentialsPatchNullDeletesKeys(t *testing.T) {
 
 	// Create with an optional override the edit form later clears.
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"patch-null","type":"api_key",
+		`{"providerCode":"gpt","name":"patch-null","type":"api_key",
 		"credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1","service_tier_override":"priority"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
@@ -65,7 +65,7 @@ func TestCredentialsSingleKeyReplacesPool(t *testing.T) {
 
 	// Create with a three-Key weighted pool (D-165 setup).
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"pool","type":"api_key",
+		`{"providerCode":"gpt","name":"pool","type":"api_key",
 		"credentials":{"api_keys":["sk-pool-1","sk-pool-2","sk-pool-3"],"api_key_strategy":"weighted_round_robin",
 		"api_key_weights":[1,2,3],"base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
@@ -112,7 +112,7 @@ func TestAccountTestDraftRoute(t *testing.T) {
 
 	// test-draft 是草稿测试通道（不入库），不走 §8 创建载荷契约：不带
 	// connections/healthCheckConnectionPresetCode（B1 断点批）。
-	body := `{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt",
+	body := `{"account":{"providerCode":"gpt",
 		"name":"未保存草稿","type":"api_key","credentials":{"api_key":"sk-draft","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini",
 		"healthCheckEndpointMode":"chat_json","groupId":"grp-default-` + admin + `"}}`

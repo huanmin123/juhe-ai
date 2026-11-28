@@ -69,7 +69,6 @@ const settingsPGFixtureSchema = `
       public_model text NOT NULL,
       upstream_model text NOT NULL,
       scope text NOT NULL,
-      system_account_id text,
       status text NOT NULL DEFAULT 'active',
       catalog_visible boolean NOT NULL DEFAULT true,
       catalog_order integer,
@@ -113,16 +112,12 @@ const settingsPGFixtureSchema = `
       output_usd_per_image double precision,
       currency text NOT NULL DEFAULT 'USD',
       CHECK (status IN ('draft', 'active', 'disabled')),
-      CHECK (scope IN ('builtin', 'global', 'personal')),
+      CONSTRAINT models_scope_check CHECK (scope IN ('builtin', 'global')),
       CHECK (jsonb_typeof(supported_endpoint_modes_json::jsonb) = 'array'),
       CHECK (jsonb_typeof(supported_service_tiers_json::jsonb) = 'array'),
       CHECK (jsonb_typeof(supported_reasoning_efforts_json::jsonb) = 'array'),
       CHECK (jsonb_typeof(codex_supported_reasoning_levels_json::jsonb) = 'array'),
-      CHECK (jsonb_typeof(service_tier_prices_json::jsonb) = 'object'),
-      CHECK (
-        (scope = 'personal' AND system_account_id IS NOT NULL)
-        OR (scope IN ('builtin', 'global') AND system_account_id IS NULL)
-      )
+      CHECK (jsonb_typeof(service_tier_prices_json::jsonb) = 'object')
     );
 `
 

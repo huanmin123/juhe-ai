@@ -200,7 +200,10 @@ type importProviderProfile struct {
 	enabled         bool
 	protocolCode    string
 	protocolVersion string
-	accountTypes    []string
+	// preset 是该档案在 registry 中唯一对应的 connection preset（T254），
+	// 供导入校验 connections 与档案同源。
+	preset       string
+	accountTypes []string
 }
 
 type ImportProvider struct {
@@ -208,40 +211,50 @@ type ImportProvider struct {
 	enabled bool
 }
 
-// importProtocolForProvider / importAccountTypesForProvider 是目标 schema
-// （§9.3 删除 provider_protocol_profiles）下导入链的档案身份派生：协议码/版本
-// 与账户类型允许集按 vendor 确定性推导。profile ID 本身在目标 schema 已无法
-// 行级校验（导出文件可携带任意既有档案 ID），导入链只要求非空并据此合成身份。
-func importProtocolForProvider(providerCode string) (string, string) {
-	switch providerCode {
-	case "gemini":
-		return "gemini", "v1beta"
-	case "anthropic":
-		return "anthropic", "v1"
+// importProtocolForPreset 把 registry preset 的协议面投影为导入链需要的
+// (protocol_code, protocol_version)。纯媒体 preset（surface 空）与媒体适配器
+// 同口径落 openai 族；未知 surface fail closed。
+func importProtocolForPreset(preset string) (string, string, bool) {
+	surface, ok := contracts.PresetProtocolSurface(preset)
+	if !ok {
+		return "", "", false
+	}
+	switch surface {
+	case contracts.SurfaceOpenAIV1, "":
+		return accountscore.OpenAIProtocolCode, accountscore.OpenAIProtocolVersion, true
+	case contracts.SurfaceAnthropicV1:
+		return accountscore.AnthropicProtocolCode, accountscore.AnthropicProtocolVersion, true
+	case contracts.SurfaceGeminiV1Beta:
+		return accountscore.GeminiProtocolCode, accountscore.GeminiProtocolVersion, true
 	default:
-		return "openai", "v1"
+		return "", "", false
 	}
 }
 
-func importAccountTypesForProvider(providerCode string) []string {
-	switch providerCode {
-	case "gemini":
-		return []string{"api_key", "google_oauth"}
-	case "xai":
-		// 迁移窗口口径：xai OAuth 专用 profile（profile_xai_openai_v1）在旧
-		// 档案表的 account_types 固定为 oauth；目标组合表的 api_key 预设不
-		// 属于本旧 wire 字段的判定域。
-		return []string{"oauth"}
-	default:
-		return []string{"api_key", "oauth"}
+// importAccountTypesForPreset 从 registry 连接组合表派生该 vendor + preset
+// 允许的账户类型集合（api_key / oauth / google_oauth）。按 combo.Vendor 匹配
+// （与探针 probeProfileVendor 同口径）。空集合表示档案不属于该 vendor，由调用方
+// fail closed。
+func importAccountTypesForPreset(vendorCode, preset string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, combo := range contracts.AllowedConnectorCombos() {
+		if combo.Vendor != vendorCode || combo.Preset != preset {
+			continue
+		}
+		if seen[combo.AccountType] {
+			continue
+		}
+		seen[combo.AccountType] = true
+		out = append(out, combo.AccountType)
 	}
+	return out
 }
 
-// importProviderProfileFor 合成请求 profile 身份的派生档案；空 profile ID 或
-// 未知 vendor 返回 nil（调用方按既有文案报错）。enabled 随 vendor 行，保持旧
-// 「档案停用」判定在 vendor 停用时的行为面。目标 schema 无档案表可做行级匹配，
-// 因此任意非空 profile ID 均按该 vendor 的派生协议接受（迁移窗口兼容既有导出
-// 文件中的历史档案 ID）。
+// importProviderProfileFor 按 registry 的 preset↔profile 唯一映射合成导入
+// 档案身份：档案必须已登记、属于该 vendor 的对话/媒体连接组合，协议码/版本
+// 与账户类型允许集均由 registry 派生。未知或跨 vendor 档案返回 nil，由调用方
+// 报「供应商未配置协议档案」；不得按 vendor 默认协议静默接受任意档案 ID。
 func importProviderProfileFor(provider *ImportProvider, requestedProfileID string) *importProviderProfile {
 	if provider == nil {
 		return nil
@@ -250,12 +263,24 @@ func importProviderProfileFor(provider *ImportProvider, requestedProfileID strin
 	if requested == "" {
 		return nil
 	}
-	protocolCode, protocolVersion := importProtocolForProvider(provider.code)
+	preset, ok := contracts.PresetForProfileID(requested)
+	if !ok {
+		return nil
+	}
+	protocolCode, protocolVersion, ok := importProtocolForPreset(preset)
+	if !ok {
+		return nil
+	}
+	accountTypes := importAccountTypesForPreset(provider.code, preset)
+	if len(accountTypes) == 0 {
+		return nil
+	}
 	return &importProviderProfile{
 		id: requested, providerCode: provider.code, name: requested,
 		enabled:      provider.enabled,
 		protocolCode: protocolCode, protocolVersion: protocolVersion,
-		accountTypes: importAccountTypesForProvider(provider.code),
+		preset:       preset,
+		accountTypes: accountTypes,
 	}
 }
 
@@ -277,7 +302,7 @@ func (s *Service) LoadImportProviders(ctx context.Context) (map[string]*ImportPr
 		}
 		// vendors.default_supported_models_json 已随 revision 37 删列（P2b2
 		// registry 默认名收编）：支持模型缺省统一由 contracts registry 的
-		// connector × domain 默认 exact 具体名承载（validateImportModelCatalog
+		// vendor × domain 默认 exact 具体名承载（validateImportModelCatalog
 		// Fields 消费），vendor 行不再携带清单。
 		provider := &ImportProvider{code: code, enabled: enabled == 1}
 		providers[code] = provider
@@ -293,8 +318,7 @@ func (s *Service) LoadImportProviders(ctx context.Context) (map[string]*ImportPr
 // ImportGroupCreatePlan mirrors the planned group creation (facade test
 // literals consume the exported fields).
 type ImportGroupCreatePlan struct {
-	ProviderCode string
-	Name         string
+	Name string
 }
 
 type normalizedImportProxy struct {
@@ -442,9 +466,8 @@ func (c *importPlanContext) skipDuplicates() bool {
 }
 
 type importGroupOption struct {
-	id           string
-	name         string
-	providerCode string
+	id   string
+	name string
 }
 
 type ImportProxyOption struct {
@@ -1477,6 +1500,19 @@ func applyImportAccountProtocolProfileDefaults(source *NormalizedImportAccount, 
 	source.providerProtocolProfileID = profile.id
 	source.protocolCode = profile.protocolCode
 	source.protocolVersion = profile.protocolVersion
+	// 档案是唯一入口（导入协议 §2）：preset↔profile 在 registry 一一对应，
+	// 显式 connections 与健康检查连接必须与档案同 preset，避免「提交 general
+	// 档案、落 coding 连接」的静默身份错配。
+	for index, connection := range source.connections {
+		if connection.ConnectionPresetCode != profile.preset {
+			source.Push(fmt.Sprintf("账户 connections[%d].connectionPresetCode=%s 与 providerProtocolProfileId=%s 的 preset=%s 不一致",
+				index, connection.ConnectionPresetCode, profile.id, profile.preset))
+		}
+	}
+	if source.healthCheckConnectionPresetCode != "" && source.healthCheckConnectionPresetCode != profile.preset {
+		source.Push(fmt.Sprintf("账户 healthCheckConnectionPresetCode=%s 与 providerProtocolProfileId=%s 的 preset=%s 不一致",
+			source.healthCheckConnectionPresetCode, profile.id, profile.preset))
+	}
 }
 
 // normalizeImportAccountCredentials mirrors the credential normalization block
@@ -1675,7 +1711,7 @@ func resolveImportAccountProtocolProfile(source *NormalizedImportAccount, provid
 
 // validateImportModelCatalogFields 是导入计划的支持项/检查模型/映射统一校验
 // （自定义模型与模型映射设计 §11.5；P2b2 registry 默认名收编）：
-//   - supportedModels 省略（v1/v2 同语义）按 registry connector × domain
+//   - supportedModels 省略（v1/v2 同语义）按 registry vendor × domain
 //     默认 exact 具体名回填一次（回填即终值，运行时不派生）；registry 无默认
 //     该账户预览失败 → 整份导入不可确认（CanImport=false，all-or-nothing）；
 //   - 集合校验经 ValidateSupportModelSet 端口（buildSupportModelSet 同源：
@@ -1788,12 +1824,12 @@ func (s *Service) resolveImportAccountGroup(ctx context.Context, plan *importAcc
 		item.Messages = append(item.Messages, "账户 groupId 或 groupName 必填")
 		return nil
 	}
-	key := accountImportGroupKey(source.providerCode, source.groupName)
+	key := accountImportGroupKey(source.groupName)
 	if existing, ok := groupIDsByKey[key]; ok {
 		plan.groupID = existing
 		return nil
 	}
-	group, err := s.findImportGroupOptionByName(ctx, source.providerCode, source.groupName, planCtx)
+	group, err := s.findImportGroupOptionByName(ctx, source.groupName, planCtx)
 	if err != nil {
 		return err
 	}
@@ -1806,7 +1842,7 @@ func (s *Service) resolveImportAccountGroup(ctx context.Context, plan *importAcc
 		item.Messages = append(item.Messages, "分组不存在："+source.groupName)
 		return nil
 	}
-	groupNamesToCreate[key] = ImportGroupCreatePlan{ProviderCode: source.providerCode, Name: source.groupName}
+	groupNamesToCreate[key] = ImportGroupCreatePlan{Name: source.groupName}
 	return nil
 }
 
@@ -1906,7 +1942,6 @@ func (s *Service) resolveImportAccountProxy(ctx context.Context, plan *importAcc
 type GroupReference struct {
 	id              string
 	systemAccountID string
-	providerCode    string
 	name            sql.NullString
 }
 
@@ -1915,9 +1950,8 @@ type GroupReference struct {
 // companion slice).
 func (s *Service) FindImportGroupByID(ctx context.Context, groupID string, access accountscore.AccessScope) (*GroupReference, error) {
 	scoped := access.ManageableID()
-	// 组无 provider 维度（设计 §8）：组身份只有 (system_account_id, name)，
-	// 投影不再携带 provider 列，providerCode 恒空。
-	query := `SELECT id, system_account_id, '' AS provider_code, name FROM ` + s.store.Table("groups") + ` WHERE id = ?`
+	// 组无 provider 维度（设计 §8）：组身份只有 (system_account_id, name)。
+	query := `SELECT id, system_account_id, name FROM ` + s.store.Table("groups") + ` WHERE id = ?`
 	args := []any{groupID}
 	if scoped != "" {
 		query += ` AND system_account_id = ?`
@@ -1925,7 +1959,7 @@ func (s *Service) FindImportGroupByID(ctx context.Context, groupID string, acces
 	}
 	query += ` LIMIT 1`
 	var row GroupReference
-	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(query), args...).Scan(&row.id, &row.systemAccountID, &row.providerCode, &row.name)
+	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(query), args...).Scan(&row.id, &row.systemAccountID, &row.name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -1936,9 +1970,9 @@ func (s *Service) FindImportGroupByID(ctx context.Context, groupID string, acces
 }
 
 // findImportGroupOptionByName mirrors findGroupOptionByNameAsync: the
-// manageable owner's groups, exact provider + name match.
-func (s *Service) findImportGroupOptionByName(ctx context.Context, providerCode, name string, planCtx *importPlanContext) (*importGroupOption, error) {
-	key := accountImportGroupKey(providerCode, name)
+// manageable owner's groups, exact name match（组身份只有 (owner, name)）。
+func (s *Service) findImportGroupOptionByName(ctx context.Context, name string, planCtx *importPlanContext) (*importGroupOption, error) {
+	key := accountImportGroupKey(name)
 	if planCtx != nil && planCtx.groupLookup != nil {
 		if existing, ok := planCtx.groupLookup[key]; ok {
 			return existing, nil
@@ -1956,7 +1990,7 @@ func (s *Service) findImportGroupOptionByName(ctx context.Context, providerCode,
 		LIMIT 1`), owner, normalized).Scan(&id)
 	var option *importGroupOption
 	if err == nil {
-		option = &importGroupOption{id: id, name: normalized, providerCode: providerCode}
+		option = &importGroupOption{id: id, name: normalized}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -1969,9 +2003,10 @@ func (s *Service) findImportGroupOptionByName(ctx context.Context, providerCode,
 	return option, nil
 }
 
-// accountImportGroupKey mirrors accountImportGroupKey.
-func accountImportGroupKey(providerCode, name string) string {
-	return strings.ToLower(strings.TrimSpace(providerCode)) + ":" + strings.TrimSpace(name)
+// accountImportGroupKey mirrors accountImportGroupKey：组身份只有名称
+// （system_account_id 由 planCtx 统一限定）。
+func accountImportGroupKey(name string) string {
+	return strings.TrimSpace(name)
 }
 
 // markDuplicateImportItems mirrors markDuplicateAccountImportItems.
@@ -2006,11 +2041,7 @@ func buildImportSummary(accounts []ImportItem, proxies []ImportProxyItem, groups
 		if item.GroupID != nil {
 			groupRefs["id:"+*item.GroupID] = true
 		} else if item.GroupName != nil {
-			provider := ""
-			if item.ProviderCode != nil {
-				provider = *item.ProviderCode
-			}
-			groupRefs[accountImportGroupKey(provider, *item.GroupName)] = true
+			groupRefs[accountImportGroupKey(*item.GroupName)] = true
 		}
 	}
 	summary := ImportSummary{
@@ -2163,9 +2194,9 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 			plan.result.Summary.Groups.Failed++
 			for index := range plan.accounts {
 				account := &plan.accounts[index]
-				if account.source.groupName != "" && account.source.providerCode != "" &&
-					accountImportGroupKey(account.source.providerCode, account.source.groupName) == key &&
-					account.item.Action == ImportActionCreate {
+			if account.source.groupName != "" &&
+				accountImportGroupKey(account.source.groupName) == key &&
+				account.item.Action == ImportActionCreate {
 					account.item.Action = ImportActionFailed
 					account.item.Messages = []string{err.Error()}
 					plan.result.Summary.Accounts.Create--
@@ -2184,8 +2215,8 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 			continue
 		}
 		groupID := account.groupID
-		if groupID == "" && account.source.groupName != "" && account.source.providerCode != "" {
-			groupID = plan.groupIDsByKey[accountImportGroupKey(account.source.providerCode, account.source.groupName)]
+		if groupID == "" && account.source.groupName != "" {
+			groupID = plan.groupIDsByKey[accountImportGroupKey(account.source.groupName)]
 		}
 		input := ImportCreateInput(&account.source, groupID, account.proxyProfileID, account.proxyPoolID)
 		createdID, createdStatus, err := s.deps.Writer.CreateAccount(ctx, input, access)
@@ -2291,7 +2322,7 @@ func (s *Service) CreateImportGroup(ctx context.Context, group ImportGroupCreate
 		return groupID, false, nil
 	}
 	if duplicate := DuplicateImportGroupNameError(err, group.Name); duplicate != nil {
-		existing, lookupErr := s.findImportGroupOptionByName(ctx, group.ProviderCode, group.Name, nil)
+		existing, lookupErr := s.findImportGroupOptionByName(ctx, group.Name, nil)
 		if lookupErr == nil && existing != nil {
 			return existing.id, true, nil
 		}
@@ -2306,11 +2337,10 @@ func (s *Service) CreateImportGroup(ctx context.Context, group ImportGroupCreate
 // 创建事务按池策略分配粘性租约（reason=initial）。
 func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID, proxyPoolID string) accountscore.CreateInput {
 	input := accountscore.CreateInput{
-		ProviderCode:              source.providerCode,
-		ProviderProtocolProfileID: source.providerProtocolProfileID,
-		Name:                      source.name,
-		AccountType:               source.accountType,
-		Credentials:               source.credentials,
+		ProviderCode: source.providerCode,
+		Name:         source.name,
+		AccountType:  source.accountType,
+		Credentials:  source.credentials,
 		// v27（设计 §11.5）：支持项走对象载体（名字 + matchMode）进创建链的
 		// buildSupportModelSet；字符串载体仅作程序化兜底，两者不同时提交。
 		SupportedModelItems: source.supportedModelItems,

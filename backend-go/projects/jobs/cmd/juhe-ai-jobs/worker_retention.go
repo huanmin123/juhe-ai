@@ -31,16 +31,16 @@ func (a *workerAssembly) wireRetentionFamily(ctx context.Context) error {
 	family := &retentionFamily{assembly: a}
 
 	// PostgreSQL 唯一形态：五句柄（business/stats/dataset/usage-catalog/
-	// task-runs 保留清理）全部来自共享 URL 池，schema 限定由 cleanuprepo.DB
-	// 的 Postgres 语义承担。（retention-chat 句柄随 chat-retention-cleanup
-	// 任务族退役移除，chat_* 表已删除——演练场设计 §8。）原 sqlite 六库文件臂与 openDual 双模分派已随
-	// sqlite 形态退役删除。
+	// task-runs 保留清理）全部来自共享 URL 池，schema 限定由 cleanuprepo
+	// 的 PG 语句直接承担。（retention-chat 句柄随 chat-retention-cleanup
+	// 任务族退役移除，chat_* 表已删除——演练场设计 §8。）原 sqlite 六库文件臂、openDual 双模分派与
+	// DB.Postgres 开关已随 sqlite 形态退役删除。
 	openCleanupDB := func(label string) (*cleanuprepo.DB, error) {
 		handle, err := a.acquirePool(a.config.PostgresURL, label)
 		if err != nil {
 			return nil, err
 		}
-		return &cleanuprepo.DB{DB: handle.DB(), Postgres: true}, nil
+		return &cleanuprepo.DB{DB: handle.DB()}, nil
 	}
 
 	business, err := openCleanupDB("retention-business")

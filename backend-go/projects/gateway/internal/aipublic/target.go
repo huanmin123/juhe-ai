@@ -175,8 +175,8 @@ func (d *Deps) resolveOwnedTarget(ctx context.Context, username string, hasUsern
 
 // findExistingTargetGroup mirrors findExistingTargetGroupAsync: the option
 // list filtered by case-insensitive name equality. 组无 provider 维度（设计
-// §8）：providerCode 仅保留兼容签名，不参与匹配。
-func (d *Deps) findExistingTargetGroup(ctx context.Context, ownerID, providerCode, groupName string) (*groups.OptionSummary, error) {
+// §8）：按名称匹配，不携带供应商参数。
+func (d *Deps) findExistingTargetGroup(ctx context.Context, ownerID, groupName string) (*groups.OptionSummary, error) {
 	if groupName == "" {
 		return nil, errors.New("目标分组不能为空")
 	}
@@ -197,9 +197,10 @@ func (d *Deps) findExistingTargetGroup(ctx context.Context, ownerID, providerCod
 }
 
 // ensureTargetGroup mirrors ensureTargetGroupAsync: find or create the
-// personal group (description 由公开接口自动创建).
-func (d *Deps) ensureTargetGroup(ctx context.Context, ownerID, providerCode, groupName string) (*groups.Detail, bool, error) {
-	existing, err := d.findExistingTargetGroup(ctx, ownerID, providerCode, groupName)
+// personal group (description 由公开接口自动创建). 组无 provider 维度（设计
+// §8）：创建载荷不携带供应商。
+func (d *Deps) ensureTargetGroup(ctx context.Context, ownerID, groupName string) (*groups.Detail, bool, error) {
+	existing, err := d.findExistingTargetGroup(ctx, ownerID, groupName)
 	if err != nil {
 		return nil, false, err
 	}
@@ -215,11 +216,10 @@ func (d *Deps) ensureTargetGroup(ctx context.Context, ownerID, providerCode, gro
 		return detail, false, nil
 	}
 	name := groupName
-	provider := providerCode
 	description := "由公开接口自动创建"
 	groupType := "personal"
 	created, err := d.Groups.Create(ctx, groups.MutationInput{
-		Name: &name, ProviderCode: &provider, Description: &description, GroupType: &groupType,
+		Name: &name, Description: &description, GroupType: &groupType,
 	}, access)
 	if err != nil {
 		return nil, false, err
@@ -269,9 +269,11 @@ func (d *Deps) loadProvider(ctx context.Context, providerCode string) (enabled b
 }
 
 // requireProviderProfile mirrors requireProviderProtocolProfile. 目标 schema
-// （§9.3）已删除 provider_protocol_profiles：档案身份按 vendor 派生（
-// publicProfileIDForVendor），只校验 vendor 可用与档案 ID 归属，账户类型允许集
-// 由 §1.1 registry 派生（与 oauthmgmt / 导入链同口径）。
+// （§9.3）已删除 provider_protocol_profiles：档案身份按 vendor 的
+// chat + api_key 连接组合校验（registry 单一映射），公开推送因此可以用同一
+// vendor 的任一已登记对话档案（如 GLM general/coding、DeepSeek anthropic），
+// 不再只接受 vendor 首档。账户类型允许集由 §1.1 registry 派生（与 oauthmgmt /
+// 导入链同口径）。
 func (d *Deps) requireProviderProfile(ctx context.Context, providerCode string, profileID string) (*providerProfile, error) {
 	if profileID == "" {
 		return nil, errors.New("providerProtocolProfileId 不能为空")
@@ -279,8 +281,7 @@ func (d *Deps) requireProviderProfile(ctx context.Context, providerCode string, 
 	if _, err := d.loadProvider(ctx, providerCode); err != nil {
 		return nil, err
 	}
-	expected := publicProfileIDForVendor(providerCode)
-	if expected == "" || profileID != expected {
+	if _, ok := publicChatPresetForProfile(providerCode, profileID); !ok {
 		return nil, errors.New("供应商未配置协议档案：" + providerCode)
 	}
 	types := []string{"api_key", "oauth"}

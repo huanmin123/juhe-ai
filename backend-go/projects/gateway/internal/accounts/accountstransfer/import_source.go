@@ -88,29 +88,11 @@ func sourceModelSample(models []string) string {
 	return strings.Join(sample, "、")
 }
 
-// sourcePresetProfileID 返回 registry preset 对应的既有档案字面量（与
-// accounts/protocol_context.go presetProfileID 同表；本包不能反向 import 父包）。
+// sourcePresetProfileID 返回 registry preset 对应的档案字面量；映射只在
+// shared/contracts 维护一份。
 func sourcePresetProfileID(preset string) string {
-	switch preset {
-	case contracts.PresetGPTOpenAIV1:
-		return accountscore.GptOpenAIV1ProfileID
-	case contracts.PresetXAIOpenAIV1:
-		return accountscore.XaiOpenAIV1ProfileID
-	case contracts.PresetDeepSeekOpenAIV1:
-		return accountscore.DeepSeekOpenAIV1ProfileID
-	case contracts.PresetGLMGeneralOpenAIV1:
-		return accountscore.GlmGeneralOpenAIV1ProfileID
-	case contracts.PresetGeminiOpenAIChatV1Beta:
-		return accountscore.GeminiOpenAIChatV1BetaProfileID
-	case contracts.PresetQwenDashScope:
-		return accountscore.QwenOpenAIV1ProfileID
-	case contracts.PresetVolcengineArk:
-		return accountscore.VolcengineOpenAIV1ProfileID
-	case contracts.PresetMiniMaxMedia:
-		return accountscore.MinimaxOpenAIV1ProfileID
-	default:
-		return ""
-	}
+	profileID, _ := contracts.PresetProfileID(preset)
+	return profileID
 }
 
 // resolveSourceVendor 解析来源账户的厂商并选 openai_v1 协议面的连接 preset。

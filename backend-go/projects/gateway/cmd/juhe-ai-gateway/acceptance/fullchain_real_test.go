@@ -24,22 +24,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-contracts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mockupstream"
 	"github.com/jackc/pgx/v5"
 )
 
-// fullchainProdCredentialsPath 是生产 PG 凭据的 k8s Secret 清单（data 键
-// postgresql_username / postgresql_password，base64）。
-const fullchainProdCredentialsPath = "F:/k8s/ops/inventory/runtime/platform-credentials.secret.yaml"
+// fullchainProdCredentialsPathEnv 指向生产 PG 凭据清单的绝对路径（K8s Secret
+// 清单，data 键 postgresql_username / postgresql_password，base64）。路径由
+// 运行环境注入，仓库不固化任何本机绝对路径；未设置时相关场景 skip。
+const fullchainProdCredentialsPathEnv = "JUHE_AI_E2E_PROD_CREDENTIALS_PATH"
 
-// fullchainRealCandidates 是候选 20 个生产账户 id（provider 分布
-// gpt5/openai4/anthropic4/glm3/deepseek2/xai2，全 api_key 型）。
+// fullchainRealCandidates 是候选 20 个生产账户 id，导入时按生产库实际
+// vendor_code 归组（九家真实厂商；openai/hybrid 账户已随统一迁移退役，
+// 查不到或 vendor 非九家的行在导入阶段被跳过）。
 var fullchainRealCandidates = []string{
 	// gpt
 	"acc_1788443809796_27a641e2", "acc_1789561829362_36a232aa", "acc_1787852331075_b20faeb6",
 	"acc_1789001202983_0d53ec55", "acc_1789390589632_859e6d1e",
-	// openai
+	// 历史 openai provider 记录（迁移后 vendor 以生产库为准）
 	"acc_1789484462842_7ac203bf", "acc_1789483872417_3e405198", "acc_1785730004537_6235fa2b",
 	"acc_1783576907911_6402098e",
 	// anthropic
@@ -77,9 +81,13 @@ func requireRealGateWithSecret(t *testing.T) string {
 // prodPostgresCredentials 从授权 Secret 清单解码生产 PG 登录角色（仅内存）。
 func prodPostgresCredentials(t *testing.T) (string, string) {
 	t.Helper()
-	raw, err := os.ReadFile(fullchainProdCredentialsPath)
+	path := strings.TrimSpace(os.Getenv(fullchainProdCredentialsPathEnv))
+	if path == "" {
+		t.Skipf("生产 PG 凭据清单路径未设置（%s）", fullchainProdCredentialsPathEnv)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Skipf("生产凭据清单不可读（%s）: %v", fullchainProdCredentialsPath, err)
+		t.Skipf("生产凭据清单不可读（%s）: %v", path, err)
 	}
 	text := string(raw)
 	decode := func(key string) string {
@@ -117,10 +125,13 @@ func loadProdAccounts(t *testing.T, secret string) []fullchainProdAccount {
 	// B4 残留收口：accounts.provider_code/provider_protocol_profile_id 列已
 	// 随供应商连接面重构退役，现行投影是 vendor_code（协议语义由写侧按
 	// connection preset / vendor 默认派生，读面不再有 profile id 列）。
-	rows, err := conn.Query(ctx, `SELECT id, vendor_code,
-			COALESCE(health_check_model, ''), COALESCE(health_check_endpoint_mode, ''), status, credentials_encrypted
-		FROM juhe_business.accounts
-		WHERE id = ANY($1) AND type = 'api_key' AND deleted_at IS NULL`, fullchainRealCandidates)
+	// v27：健康检查模型以 account_supported_models.id 引用，名称取 upstream_model。
+	rows, err := conn.Query(ctx, `SELECT a.id, a.vendor_code,
+			COALESCE(asm.upstream_model, ''), COALESCE(a.health_check_endpoint_mode, ''), a.status, a.credentials_encrypted
+		FROM juhe_business.accounts a
+		LEFT JOIN juhe_business.account_supported_models asm
+			ON asm.account_id = a.id AND asm.id = a.health_check_supported_model_id
+		WHERE a.id = ANY($1) AND a.type = 'api_key' AND a.deleted_at IS NULL`, fullchainRealCandidates)
 	if err != nil {
 		t.Skipf("生产账户只读查询失败: %v", err)
 	}
@@ -145,6 +156,50 @@ func loadProdAccounts(t *testing.T, secret string) []fullchainProdAccount {
 	}
 	t.Logf("生产候选账户解密成功 %d/%d（凭据明细不落日志）", len(out), len(fullchainRealCandidates))
 	return out
+}
+
+// realAccountConnectionFields 为真号导入/创建夹具派生 §8 连接契约：preset 取
+// vendor 的 registry 新建默认档案，端点模式取该 preset 的 chat 允许集（ASCII
+// 升序），Base URL 优先用生产凭据，缺失时回退 preset 默认；健康检查形态取
+// 生产记录值（须在当前写侧健康词表且属于连接模式），否则取首个可检查模式。
+func realAccountConnectionFields(vendorCode string, credentials map[string]any, prodHealthMode string) (
+	connections []map[string]any, preset, healthMode string, ok bool,
+) {
+	preset = contracts.DefaultProtocolProfileForVendor(vendorCode)
+	if preset == "" {
+		return nil, "", "", false
+	}
+	modes := contracts.AllowedModes("chat", preset, "api_key", "")
+	if len(modes) == 0 {
+		return nil, "", "", false
+	}
+	baseURL := ""
+	if value, isString := credentials["base_url"].(string); isString {
+		baseURL = strings.TrimSpace(value)
+	}
+	if baseURL == "" {
+		baseURL = contracts.PresetDefaultBaseURL(preset)
+	}
+	healthMode = strings.TrimSpace(prodHealthMode)
+	if !accountscore.AccountHealthCheckEndpointModes[healthMode] || !containsString(modes, healthMode) {
+		healthMode = ""
+		for _, mode := range modes {
+			if accountscore.AccountHealthCheckEndpointModes[mode] {
+				healthMode = mode
+				break
+			}
+		}
+	}
+	if healthMode == "" {
+		return nil, "", "", false
+	}
+	connections = []map[string]any{{
+		"connectionPresetCode": preset,
+		"baseUrl":              baseURL,
+		"endpointModes":        modes,
+		"enabled":              true,
+	}}
+	return connections, preset, healthMode, true
 }
 
 // fullchainRealAccount 是导入到本地隔离实例的真号（本地 secret 重加密）。
@@ -190,15 +245,27 @@ func startRealFixture(t *testing.T, prodSecret string) *fullchainRealFixture {
 		for key, value := range prodAccount.DecryptedCredentials {
 			credentials[key] = value
 		}
+		// §8 连接契约：生产库只有凭据与健康检查记录值，连接 preset/模式按
+		// 当前 registry 派生（历史账户无 account_connections 行）。
+		connections, preset, healthMode, connectionOK := realAccountConnectionFields(
+			prodAccount.VendorCode, credentials, prodAccount.HealthMode)
+		if !connectionOK {
+			real.skipped++
+			t.Logf("账户 %s（%s）无法派生 registry 连接契约，跳过导入", prodAccount.ID, prodAccount.VendorCode)
+			continue
+		}
 		payload := map[string]any{
-			"providerCode":     prodAccount.VendorCode,
-			"name":             fmt.Sprintf("全链路-真号-%s-%s", prodAccount.VendorCode, prodAccount.ID[len(prodAccount.ID)-8:]),
-			"type":             "api_key",
-			"credentials":      credentials,
-			"supportedModels":  acceptanceExactModels(prodAccount.HealthModel, fullchainProbeModel),
-			"healthCheckModel": fullchainProbeModel,
-			"status":           "active",
-			"groupId":          groupID,
+			"providerCode":                    prodAccount.VendorCode,
+			"name":                            fmt.Sprintf("全链路-真号-%s-%s", prodAccount.VendorCode, prodAccount.ID[len(prodAccount.ID)-8:]),
+			"type":                            "api_key",
+			"credentials":                     credentials,
+			"supportedModels":                 acceptanceExactModels(prodAccount.HealthModel, fullchainProbeModel),
+			"healthCheckModel":                fullchainProbeModel,
+			"connections":                     connections,
+			"healthCheckConnectionPresetCode": preset,
+			"healthCheckEndpointMode":         healthMode,
+			"status":                          "active",
+			"groupId":                         groupID,
 		}
 		_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", payload, 0)
 		createdData := data(created)
@@ -309,16 +376,30 @@ func (r *fullchainRealFixture) importRealAccountWith(tag string, prodAccount ful
 	for key, value := range credentialExtra {
 		credentials[key] = value
 	}
+	connections, preset, healthMode, connectionOK := realAccountConnectionFields(
+		prodAccount.VendorCode, credentials, prodAccount.HealthMode)
+	if !connectionOK {
+		r.f.t.Logf("导入跳过（%s/%s）：无法派生 registry 连接契约", prodAccount.VendorCode, prodAccount.ID)
+		return fullchainRealAccount{}, false
+	}
+	profileID, profileOK := contracts.PresetProfileID(preset)
+	if !profileOK {
+		r.f.t.Logf("导入跳过（%s/%s）：preset %s 缺 registry 档案映射", prodAccount.VendorCode, prodAccount.ID, preset)
+		return fullchainRealAccount{}, false
+	}
 	entry := map[string]any{
-		"name":                    fmt.Sprintf("全链路-真号导入-%s-%s", tag, prodAccount.ID[len(prodAccount.ID)-8:]),
-		"providerCode":            prodAccount.VendorCode,
-		"type":                    "api_key",
-		"status":                  "active",
-		"credentials":             credentials,
-		"supportedModels":         []any{model, fullchainProbeModel},
-		"healthCheckModel":        fullchainProbeModel,
-		"healthCheckEndpointMode": "chat_json",
-		"groupId":                 groupID,
+		"name":                            fmt.Sprintf("全链路-真号导入-%s-%s", tag, prodAccount.ID[len(prodAccount.ID)-8:]),
+		"providerCode":                    prodAccount.VendorCode,
+		"providerProtocolProfileId":       profileID,
+		"type":                            "api_key",
+		"status":                          "active",
+		"credentials":                     credentials,
+		"supportedModels":                 []any{model, fullchainProbeModel},
+		"healthCheckModel":                fullchainProbeModel,
+		"connections":                     connections,
+		"healthCheckConnectionPresetCode": preset,
+		"healthCheckEndpointMode":         healthMode,
+		"groupId":                         groupID,
 	}
 	for key, value := range payloadExtra {
 		entry[key] = value
@@ -355,26 +436,6 @@ func (r *fullchainRealFixture) importRealAccountWith(tag string, prodAccount ful
 	}
 	r.f.t.Logf("导入确认未返回 accountId（%s/%s）", prodAccount.VendorCode, prodAccount.ID)
 	return fullchainRealAccount{}, false
-}
-
-// profileForProvider 返回 OpenAI 兼容 chat 场景的 seed profile id（mock
-// 账户按同 provider 建立时使用）。
-func profileForProvider(providerCode string) string {
-	switch providerCode {
-	case "gpt":
-		return "profile_gpt_openai_v1"
-	case "openai":
-		return "profile_openai_openai_v1"
-	case "deepseek":
-		return "profile_deepseek_openai_v1"
-	case "glm":
-		return "profile_glm_general_openai_v1"
-	case "xai":
-		return "profile_xai_openai_v1"
-	case "anthropic":
-		return "profile_anthropic_anthropic_v1"
-	}
-	return "profile_gpt_openai_v1"
 }
 
 // realChatPayload 构造受控成本的非流式 chat 请求。
@@ -435,7 +496,7 @@ func TestFullchainRealChain(t *testing.T) {
 	t.Run("S1_real_chat_per_provider", func(t *testing.T) {
 		// 每个 chat provider 一次非流式真号调用；gpt 另加一次流式。
 		// 每 provider 一个子测试：单 provider 失败只影响自身。
-		for _, providerCode := range []string{"openai", "glm", "deepseek", "xai", "gpt"} {
+		for _, providerCode := range []string{"gpt", "deepseek", "glm", "xai"} {
 			t.Run("provider_"+providerCode, func(t *testing.T) {
 				// 生产账户池的单个成员上游可偶发不可用（第三方中转 503 /
 				// 连接挂起）：按导入顺序依次尝试该 provider 的账户（每账户
@@ -558,18 +619,14 @@ func TestFullchainRealChain(t *testing.T) {
 	t.Run("M1_mock500_then_real_failover", func(t *testing.T) {
 		account, ok := r.pick("gpt", 0)
 		if !ok {
-			account, ok = r.pick("openai", 0)
-			if !ok {
-				t.Skip("M1：无可用 gpt/openai 导入账户")
-			}
+			t.Skip("M1：无可用 gpt 导入账户")
 		}
 		mockKey := fullchainUpstreamKey(t, "M1-mock")
 		// mock 账户与真号同 provider（分组/模型过滤契约），并把真号请求模型
 		// 加入 mock 账户支持列表，避免被模型过滤直接剔除。
 		mockAccountExtra := map[string]any{
-			"providerCode":              account.ProviderCode,
-			"providerProtocolProfileId": profileForProvider(account.ProviderCode),
-			"supportedModels":           acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
+			"providerCode":    account.ProviderCode,
+			"supportedModels": acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
 		}
 		groupID := f.createGroupWithProvider("全链路-M1-组", account.ProviderCode)
 		mockAccountID := f.createAccount("全链路-M1-mock账户", mockKey, groupID, mockAccountExtra)
@@ -619,11 +676,11 @@ func TestFullchainRealChain(t *testing.T) {
 	})
 
 	t.Run("M2_mock_serves_real_zero_call", func(t *testing.T) {
-		account, ok := r.pick("openai", 0)
+		account, ok := r.pick("gpt", 0)
 		if !ok {
 			account, ok = r.pick("glm", 0)
 			if !ok {
-				t.Skip("M2：无可用 openai/glm 导入账户")
+				t.Skip("M2：无可用 gpt/glm 导入账户")
 			}
 		}
 		mockKey := fullchainUpstreamKey(t, "M2-mock")
@@ -631,9 +688,8 @@ func TestFullchainRealChain(t *testing.T) {
 		// priority 0，真号以 priority 100 加入（组内升序派发：mock 先、
 		// 真号后备）。
 		mockAccountExtra := map[string]any{
-			"providerCode":              account.ProviderCode,
-			"providerProtocolProfileId": profileForProvider(account.ProviderCode),
-			"supportedModels":           acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
+			"providerCode":    account.ProviderCode,
+			"supportedModels": acceptanceExactModels(account.Model, acceptanceModel, fullchainProbeModel),
 		}
 		groupID := f.createGroupWithProvider("全链路-M2-组", account.ProviderCode)
 		mockAccountID := f.createAccount("全链路-M2-mock账户", mockKey, groupID, mockAccountExtra)

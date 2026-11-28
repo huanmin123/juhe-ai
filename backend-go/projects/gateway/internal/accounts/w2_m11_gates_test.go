@@ -93,7 +93,7 @@ func TestW2M11ReadGates(t *testing.T) {
 		}
 		// 合法 account 草稿 + 未接线的刷新端口 → 400 固定文案。
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/model-catalog/refresh",
-			`{"account":{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"草稿","type":"api_key",
+			`{"account":{"providerCode":"gpt","name":"草稿","type":"api_key",
 			"credentials":{"api_key":"sk-draft-catalog","base_url":"https://api.openai.com/v1"},
 			"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-x"}}`)
 		if code != http.StatusBadRequest {

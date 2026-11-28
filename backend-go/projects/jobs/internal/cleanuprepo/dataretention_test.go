@@ -11,7 +11,7 @@ import (
 
 // dataretention.go 的语义测试：public_api_logs / system_sessions 保留清理、
 // stats+metrics 保留、非业务数据硬清理（stats/dataset/usage-catalog 三半区）、
-// 使用记录安全游标清理（SQLite 真库 + PG 录制）。
+// 使用记录安全游标清理（真库套件 + PG 录制）。
 
 func createKitMinimalTable(t *testing.T, db *sql.DB, table, column string) {
 	t.Helper()

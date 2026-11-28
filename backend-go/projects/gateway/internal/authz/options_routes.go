@@ -59,6 +59,9 @@ func (d *Deps) granteeTeams(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *Deps) granteeGroups(w http.ResponseWriter, r *http.Request) {
+	if rejectGroupProviderCodeQuery(w, r.URL.Query()) {
+		return
+	}
 	options := parseAuthorizationGranteeGroupOptionListOptions(r.URL.Query())
 	if options.GranteeSystemAccountID == "" {
 		kernel.WriteBadRequest(w, "被授权用户不能为空")
@@ -108,6 +111,9 @@ func (d *Deps) myGranteeGroups(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
 		return
 	}
+	if rejectGroupProviderCodeQuery(w, r.URL.Query()) {
+		return
+	}
 	options := parseAuthorizationGranteeGroupOptionListOptions(r.URL.Query())
 	// 用户面只允许查看自己的分组；忽略越权传入的 granteeSystemAccountId。
 	options.GranteeSystemAccountID = auth.SystemAccountID
@@ -136,10 +142,22 @@ func parseAuthorizationGranteeGroupOptionListOptions(values url.Values) authoriz
 	return authorizationGranteeGroupOptionListOptions{
 		authorizationPrincipalOptionListOptions: base,
 		GranteeSystemAccountID:                  strings.TrimSpace(values.Get("granteeSystemAccountId")),
-		ProviderCode:                            strings.TrimSpace(values.Get("providerCode")),
 		PreferDefault:                           booleanQueryValue(values.Get("preferDefault")),
 		HasPreferDefault:                        values.Has("preferDefault"),
 	}
+}
+
+// rejectGroupProviderCodeQuery 拒绝已退役的 providerCode 查询参数：组无
+// provider 维度（供应商解耦设计 §8），与 groups options 端点共用同一错误码。
+func rejectGroupProviderCodeQuery(w http.ResponseWriter, values url.Values) bool {
+	if !values.Has("providerCode") {
+		return false
+	}
+	kernel.WriteJSON(w, http.StatusBadRequest, map[string]any{
+		"code":    "legacy_group_provider_field",
+		"message": "分组已无供应商维度，不接受 providerCode 参数",
+	})
+	return true
 }
 
 // queryTextList mirrors shared/query-values.ts queryTextList: comma-splitting
@@ -264,7 +282,6 @@ type authorizationPrincipalOptionListOptions struct {
 type authorizationGranteeGroupOptionListOptions struct {
 	authorizationPrincipalOptionListOptions
 	GranteeSystemAccountID string
-	ProviderCode           string
 	PreferDefault          *bool
 	HasPreferDefault       bool
 }

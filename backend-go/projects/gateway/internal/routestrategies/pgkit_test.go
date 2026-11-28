@@ -52,11 +52,6 @@ const routeStrategiesPGFixtureSchema = `
       created_at text NOT NULL,
       last_seen_at text NOT NULL
     );
-	CREATE TABLE IF NOT EXISTS juhe_business.providers (
-      id text PRIMARY KEY,
-      code text NOT NULL UNIQUE,
-      enabled integer NOT NULL DEFAULT 1
-    );
 	CREATE TABLE IF NOT EXISTS juhe_business.accounts (
       id text PRIMARY KEY,
       system_account_id text NOT NULL,

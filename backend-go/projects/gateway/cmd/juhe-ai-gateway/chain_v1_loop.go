@@ -1189,7 +1189,7 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 		}
 		return false
 	}
-	// Node top-level catch: known errors (downstream closed, agent guidance,
+	// Node top-level catch: known errors (downstream closed,
 	// validation / codex adapter, diagnostic timeout/cancel) render their own
 	// contracts before the exhaustion exits.
 	if l.c.preauth.HandleGatewayRequestKnownErrorResponse(gatewaypreauth.KnownErrorResponseInput{
@@ -1296,10 +1296,9 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			// Node 1469-1478: try the fallback group before the exhaustion
 			// exit. A switched fallback continues the loop; a completed one
 			// means the fallback preflight settled the request.
+			// （原 agent guidance 耗尽的 reason 覆盖随 guidance 死链退役删除，
+			// 待办 T176；生产无任何 guidance 错误生产者。）
 			reason := "upstream_accounts_exhausted"
-			if attempt.AgentGuidanceResponse != nil {
-				reason = "account_scoped_agent_guidance_exhausted"
-			}
 			switch fallback, fallbackErr := l.switchToFallbackGroup(ctx, reason); {
 			case fallbackErr != nil:
 				// Node: the switch error propagates to the top-level catch.
@@ -1932,14 +1931,13 @@ func (l *v1DispatchLoop) switchToFallbackGroup(ctx context.Context, reason strin
 	if current.InteractionResourceAffinity != nil {
 		return v1FallbackNone, nil
 	}
-	// Node 576-578 + 624: the agent-guidance reason may elevate to the
-	// group-fallback key record; both records default to the current one.
+	// Node 576-578 + 624: both key records default to the current one.
 	// 供应商解耦切片后 normalRoute 随行绑定收窄为选中分组单绑定
 	//（gatewayrouting normalroute.go），current.APIKeyRecord 不再携带跨组回退
 	// 候选序——回退基记录改用 preflight 入口别名的未收窄记录
 	//（DispatchContext.GroupFallbackAPIKeyRecord，preflight.go 入口即
 	// apiKeyRecord 别名，先于收窄赋值），恢复 Node groupBindings 多绑定回退
-	// 语义；agent-guidance 升档分支随之收敛为同一记录。
+	// 语义。（原 agent-guidance 升档分支随 guidance 死链退役删除，待办 T176。）
 	groupFallbackRecord := current.APIKeyRecord
 	if current.GroupFallbackAPIKeyRecord != nil {
 		groupFallbackRecord = current.GroupFallbackAPIKeyRecord

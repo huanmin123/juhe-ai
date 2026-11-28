@@ -18,7 +18,7 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 	seedImportProxy(t, env, "pp-create", adminID, "创建代理")
 
 	body := `{
-		"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"全字段账户",
+		"providerCode":"gpt","name":"全字段账户",
 		"type":"api_key","credentials":{"api_key":"sk-full-field-123456","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"healthCheckModel":"gpt-4.1","healthCheckEndpointMode":"chat_json",
 		"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1",
@@ -121,15 +121,7 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 
 func TestW2ImportDeepValidationBranches(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	now := "2026-01-01T00:00:00.000Z"
-	// 带默认模型目录的窄档案（只有 m2）。
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled,
-		protocol_code, protocol_version, base_url, default_health_check_model, account_types_json,
-		capabilities_json, created_at, updated_at)
-		VALUES ('profile_openai_narrow_w2', 'openai', '窄目录', 1, 'openai', 'v1',
-		'https://api.openai.com/v1', 'm2', '["api_key"]', '[]', ?, ?)`, now, now)
 
 	account := func(mutations map[string]any) map[string]any {
 		base := w2APIKeyAccount("深校验", "深分组")

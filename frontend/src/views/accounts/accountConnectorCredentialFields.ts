@@ -5,7 +5,6 @@ import type {
   ConnectorOption
 } from '@/api/domains/connectorOptions'
 import { api } from '@/api/client'
-import { connectionPresetCodeForProfile } from '@/shared/providerProtocol'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 
 // 连接器凭据规则读取与判定（自定义模型与模型映射设计 §304）：
@@ -36,8 +35,8 @@ export interface ConnectorIdentity {
   vendorCode: string
   accountType: string
   oauthType?: string
-  /** 协议档案 id（profile_*）或连接 preset code；空串按 vendor/account/oauth 唯一匹配。 */
-  profileId?: string
+  /** 连接 preset code（表单由 connector 投影/账户详情携带）；空串按三身份唯一匹配。 */
+  preset?: string
 }
 
 export function connectorOptionForIdentity(
@@ -47,8 +46,7 @@ export function connectorOptionForIdentity(
   const vendorCode = identity.vendorCode.trim()
   const accountType = identity.accountType.trim()
   const oauthType = (identity.oauthType ?? '').trim()
-  const profileId = (identity.profileId ?? '').trim()
-  const preset = profileId ? (connectionPresetCodeForProfile(profileId) ?? profileId) : ''
+  const preset = (identity.preset ?? '').trim()
   const candidates = options.filter((option) => (
     option.vendorCode === vendorCode
     && option.accountType === accountType

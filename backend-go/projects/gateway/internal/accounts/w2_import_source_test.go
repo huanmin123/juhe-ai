@@ -28,7 +28,6 @@ func w2SourceText(result *ImportResult) string {
 
 func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	document := map[string]any{
@@ -144,16 +143,8 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 func TestW2Sub2APIAdapterOAuthAccounts(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
-	// OAuth 账户固定映射 gpt 供应商的 profile_gpt_openai_v1 档案；基础夹具
-	// 只有 prof-gpt，这里补齐导入链引用的档案 id。
-	now := "2026-01-01T00:00:00.000Z"
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-gpt-import', 'gpt', 'OpenAI', 1, ?, ?)`, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled,
-		protocol_code, protocol_version, base_url, default_health_check_model, account_types_json,
-		capabilities_json, created_at, updated_at)
-		VALUES ('profile_gpt_openai_v1', 'gpt', 'OpenAI 官方协议', 1, 'openai', 'v1',
-		'https://api.openai.com/v1', 'gpt-4o-mini', '["oauth"]', '[]', ?, ?)`, now, now)
+	// OAuth 账户固定映射 gpt 供应商的 profile_gpt_openai_v1 档案身份；档案由
+	// registry 派生，不再需要 providers/profile 壳表种子。
 
 	document := map[string]any{"accounts": []any{
 		map[string]any{"name": "OAuth 账户", "platform": "chatgpt", "type": "OAuth",
@@ -203,7 +194,6 @@ func TestW2Sub2APIAdapterOAuthAccounts(t *testing.T) {
 
 func TestW2Sub2APIAdapterMalformedInputs(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	t.Run("字符串非 JSON", func(t *testing.T) {
@@ -253,7 +243,6 @@ func TestW2Sub2APIAdapterMalformedInputs(t *testing.T) {
 
 func TestW2ChannelAdapterNewAPIAndOneAPI(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	// 来源没有可信 vendor，models 是唯一推断依据：可接受记录都必须携带可识别

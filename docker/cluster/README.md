@@ -33,7 +33,6 @@
 | `data/audit-blob` + 热搜索目录 | 节点本地 | 审计开启且 gateway 多节点 | 详情读用本节点 `blobDir`、retention 全局单活只删本节点、热搜索是本地 NDJSON；不共享会出现跨节点读不到 blob 与非清理节点 blob 永久泄漏 |
 | `data/playground-artifacts` | 已退役（2026-11-09 起存业务库 `playground_artifacts`） | 不需要 | 产物改 PG bytea，跨节点可读 |
 | `data/openai-compatible-files` | 已退役（2026-11-09 files/vector stores 本地运行时下架） | 不需要 | `/v1/files` 等非协议路径回落 404 |
-| `data/account-health-input.key` | 节点本地 | 永远不需要 | jobs 本机密钥，启动时生成/读取；目录不可写会让 jobs 启动失败（本地写权限要求，与共享设备无关） |
 | 备份、Docker json 日志 | 宿主机 | 系统层自行决定 | 不属于应用数据面 |
 
 ## 2. 目录内容

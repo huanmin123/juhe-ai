@@ -52,6 +52,10 @@ interface UseAccountEditSaveFlowOptions {
   accountErrorPolicyRules: Ref<AccountErrorPolicyRuleForm[]>
   accountResponseInspectionRules: Ref<AccountResponseInspectionRuleForm[]>
   accounts: ReadonlyValue<AccountListItem[]>
+  /** google_oauth 凭据字段投影状态（T258 保存门）：加载中/失败/未命中时不可保存。 */
+  connectorCredentialFieldsError: ReadonlyValue<unknown>
+  connectorCredentialFieldsLoaded: ReadonlyValue<boolean>
+  connectorCredentialFieldsLoading: ReadonlyValue<boolean>
   createScopeParams: ComputedRef<AccountScopeParams>
   cloningSourceId?: ReadonlyValue<string | undefined>
   editingAccountDetail: Ref<AccountEditBasicDetail | undefined>
@@ -96,9 +100,34 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
     authResult.value = undefined
   })
 
+  /**
+   * google_oauth 凭据投影门（T258）：必填/条件必填/枚举只来自 connector-options，
+   * 投影加载中、失败或身份未命中时保存会按错误规则落库（例如 Code Assist 缺
+   * project_id、AI Studio 缺 client 对），因此返回非空文案即拦截提交。
+   */
+  function googleOAuthCredentialProjectionMessage(): string {
+    if (options.form.type !== 'google_oauth') return ''
+    if (options.connectorCredentialFieldsError.value) {
+      return '连接器凭据规则加载失败，无法确定 Google OAuth 必填项；请先在凭据区重试'
+    }
+    if (options.connectorCredentialFieldsLoading.value) {
+      return '连接器凭据规则加载中，请稍后重试保存'
+    }
+    if (!options.connectorCredentialFieldsLoaded.value) {
+      return '连接器凭据规则不可用（未匹配到当前连接器），无法保存 Google OAuth 账户'
+    }
+    return ''
+  }
+
   const saveAccount = submitAction('accounts.save', async () => {
     if (pendingCreatedLock.value) {
       await retryPendingCreatedLock()
+      return
+    }
+
+    const credentialProjectionMessage = googleOAuthCredentialProjectionMessage()
+    if (credentialProjectionMessage) {
+      message.warning(credentialProjectionMessage)
       return
     }
 

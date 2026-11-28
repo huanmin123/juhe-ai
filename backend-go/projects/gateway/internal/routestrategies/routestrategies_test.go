@@ -91,9 +91,6 @@ func newTestEnv(t *testing.T) *testEnv {
 func newTestEnvFull(t *testing.T, facade SpeedFirstRuntimeFacade) *testEnv {
 	t.Helper()
 	db := newRouteStrategiesPGDatabase(t)
-	if _, err := db.Exec(`INSERT INTO juhe_business.providers (id, code, enabled) VALUES ('prov_openai', 'openai', 1), ('prov_anthropic', 'anthropic', 1)`); err != nil {
-		t.Fatal(err)
-	}
 	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
 	if err != nil {
 		t.Fatal(err)

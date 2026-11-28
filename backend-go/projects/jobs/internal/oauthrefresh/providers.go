@@ -9,33 +9,48 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 )
 
 // Provider constants mirror the four Node OAuth services
 // (openai-oauth.service.ts, anthropic-oauth.service.ts, gemini-oauth.service.ts,
 // grok-oauth.service.ts) and the M17 gateway port of the same protocols.
+// 授权/刷新端点由 shared/contracts registry 派生（唯一真源）。
 const (
 	OpenAIOAuthClientID      = "app_EMoamEEZ73f0CkXaXp7hrann"
-	OpenAIOAuthTokenURL      = "https://auth.openai.com/oauth/token"
 	OpenAIOAuthRefreshScopes = "openid profile email"
 	openAIOAuthBaseURL       = "https://api.openai.com/v1"
 
 	AnthropicOAuthClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
-	AnthropicOAuthTokenURL = "https://platform.claude.com/v1/oauth/token"
 	anthropicOAuthBaseURL  = "https://api.anthropic.com/v1"
 
-	GeminiOAuthTokenURL        = "https://oauth2.googleapis.com/token"
 	GeminiCLIOAuthClientID     = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com"
 	GeminiCLIOAuthClientSecret = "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"
 	geminiOAuthDefaultBaseURL  = "https://generativelanguage.googleapis.com"
 	geminiCLIDefaultBaseURL    = "https://cloudcode-pa.googleapis.com"
 
-	GrokOAuthTokenURL   = "https://auth.x.ai/oauth2/token"
 	GrokOAuthClientID   = "b1a00492-073a-47ea-816f-4c329264a828"
 	GrokOAuthBaseURL    = "https://cli-chat-proxy.grok.com/v1"
 	grokDefaultTokenTTL = 6 * 60 * 60 // seconds
 )
+
+var (
+	OpenAIOAuthTokenURL    = mustOAuthRefreshEndpoint("gpt").RefreshURL
+	AnthropicOAuthTokenURL = mustOAuthRefreshEndpoint("anthropic").RefreshURL
+	GeminiOAuthTokenURL    = mustOAuthRefreshEndpoint("gemini").RefreshURL
+	GrokOAuthTokenURL      = mustOAuthRefreshEndpoint("xai").RefreshURL
+)
+
+// mustOAuthRefreshEndpoint 返回 registry 的刷新端点；缺失即包初始化 panic，
+// 避免 jobs 运行到刷新批次才暴露数据缺口。
+func mustOAuthRefreshEndpoint(driver string) contracts.ConnectorOAuthInfo {
+	info, ok := contracts.ConnectorOAuthEndpoints(driver)
+	if !ok {
+		panic("oauthrefresh: registry 缺少 driver " + driver + " 的 OAuth 端点")
+	}
+	return info
+}
 
 // Provider codes mirror domain/provider-protocol.ts. 供应商解耦后（设计 §9.11）
 // profile 词表退役，OAuth 候选身份 = (vendor_code, type)。
@@ -419,7 +434,6 @@ func CanonicalGeminiTierID(oauthType, raw string) string {
 		return ""
 	}
 }
-
 
 // GeminiCredentialFallback mirrors the stored-credential bundle the Node
 // dispatch preparation passes into refreshGeminiAuthToken/buildGeminiOAuth

@@ -143,7 +143,7 @@ func TestDirectInputNormalizesGPTProviderToOpenAIProtocol(t *testing.T) {
 	}
 }
 
-func TestDirectInputRejectsIncompleteAuthorization(t *testing.T) {
+func TestDirectInputRejectsInactiveAuthorization(t *testing.T) {
 	secret := "j1-direct-input-secret"
 	credentials, err := EncryptV1Envelope(secret, []byte(`{"api_key":"key"}`))
 	if err != nil {
@@ -152,13 +152,13 @@ func TestDirectInputRejectsIncompleteAuthorization(t *testing.T) {
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
 	_, err = (DirectInput{
 		Account:       DirectAccount{ID: "account-1", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
-		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active", QuotaEligible: false},
+		Authorization: &DirectAuthorization{ID: "auth-1", Status: "inactive"},
 		Source:        &DirectSource{ID: "source-1", ConfigRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
 	}).ToInput(secret, now)
 	if err == nil {
-		t.Fatal("expected authorization quota failure")
+		t.Fatal("expected authorization inactive failure")
 	}
 }
 
@@ -220,7 +220,7 @@ func TestDirectInputAllowsAuthorizedCooldownFenceWithSourceRevision(t *testing.T
 	fence := &CooldownFence{ObservationStartedAt: now.Add(-time.Minute), Generation: "authorized-generation", SourceConfigRevision: &sourceRevision}
 	input, err := (DirectInput{
 		Account:       DirectAccount{ID: "authorized-cooldown", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "temporary_unavailable", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1", CooldownUntil: &cooldownUntil, Cooldown: fence},
-		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active", QuotaEligible: true},
+		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active"},
 		Source:        &DirectSource{ID: "source-1", ConfigRevision: sourceRevision, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
@@ -299,7 +299,7 @@ func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) 
 	}
 	qwen, err := (DirectInput{
 		Account:       DirectAccount{ID: "qwen-instance", ConfigRevision: 2, DispatchRevision: 3, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "chat_sse", HealthModel: "qwen-test", CredentialsEncrypted: credentials},
-		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active", QuotaEligible: true},
+		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active"},
 		Source:        &DirectSource{ID: "qwen-source", ConfigRevision: 7, Provider: "qwen", ProtocolProfileID: "profile_qwen_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", Type: "api_key", ConnectionPresetCode: "qwen_dashscope", ConnectionBaseURL: "https://dashscope.aliyuncs.com", Status: "active", Schedulable: true, CredentialsEncrypted: qwenCredential},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: schedule,

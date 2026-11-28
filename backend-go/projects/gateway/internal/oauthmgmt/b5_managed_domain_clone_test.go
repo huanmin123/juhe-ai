@@ -162,28 +162,16 @@ func TestB5ManagedOAuthMediaDomains(t *testing.T) {
 	if row := b5ReadAccountRow(t, env, videoID); row.domain != "video" || row.healthMode != "video_create" || row.healthModel != "gemini-media-video" {
 		t.Fatalf("video row: %+v", row)
 	}
-	if modes := b5ConnectionModes(t, env, videoID); b5JoinModes(modes) != "video_cancel,video_content,video_create,video_get" {
-		t.Fatalf("video derived modes: %v", modes)
+	// 五域声明面退役：媒体连接不落 endpoint modes，凭据也不保留声明键；
+	// 可用模式由 registry 在派发时按能力域推导。
+	if modes := b5ConnectionModes(t, env, videoID); len(modes) != 0 {
+		t.Fatalf("video connection must not declare modes: %v", modes)
 	}
-	videoCredentials := env.accountCredentials(t, videoID)
-	videoDeclared, ok := videoCredentials["supported_endpoint_modes"].([]any)
-	if !ok || len(videoDeclared) != 4 {
-		t.Fatalf("video declared modes: %v", videoCredentials["supported_endpoint_modes"])
-	}
-	for _, mode := range []string{"video_create", "video_get", "video_content", "video_cancel"} {
-		found := false
-		for _, declared := range videoDeclared {
-			if declared == mode {
-				found = true
-				break
-			}
-		}
-		if !found {
-			t.Fatalf("video declared modes missing %s: %v", mode, videoDeclared)
-		}
+	if declared := env.accountCredentials(t, videoID)["supported_endpoint_modes"]; declared != nil {
+		t.Fatalf("video credentials must not carry supported_endpoint_modes: %v", declared)
 	}
 
-	// audio 域：201，健康检查形态 audio_speech（域缺省值 ∈ 派生启用 modes）。
+	// audio 域：201，健康检查形态 audio_speech（域缺省值，连接不声明 modes）。
 	code, audio := env.do(t, http.MethodPost, "/__aisys__/api/gemini-oauth/create-from-refresh-token",
 		`{"refreshToken":"b5-gem-audio","projectId":"proj-b5","name":"B5 Gemini Audio","capabilityDomain":"audio","supportedModels":["gemini-media-audio"]}`)
 	if code != http.StatusCreated {
@@ -193,12 +181,11 @@ func TestB5ManagedOAuthMediaDomains(t *testing.T) {
 	if row := b5ReadAccountRow(t, env, audioID); row.domain != "audio" || row.healthMode != "audio_speech" || row.healthModel != "gemini-media-audio" {
 		t.Fatalf("audio row: %+v", row)
 	}
-	if modes := b5ConnectionModes(t, env, audioID); b5JoinModes(modes) != "audio_speech" {
-		t.Fatalf("audio derived modes: %v", modes)
+	if modes := b5ConnectionModes(t, env, audioID); len(modes) != 0 {
+		t.Fatalf("audio connection must not declare modes: %v", modes)
 	}
-	audioDeclared, ok := env.accountCredentials(t, audioID)["supported_endpoint_modes"].([]any)
-	if !ok || len(audioDeclared) != 1 || audioDeclared[0] != "audio_speech" {
-		t.Fatalf("audio declared modes: %v", audioDeclared)
+	if declared := env.accountCredentials(t, audioID)["supported_endpoint_modes"]; declared != nil {
+		t.Fatalf("audio credentials must not carry supported_endpoint_modes: %v", declared)
 	}
 }
 

@@ -914,7 +914,7 @@ func TestWCEmptyTargets(t *testing.T) {
 // TestWCSanitizeProjections：公开 DTO 只投影白名单字段。
 func TestWCSanitizeProjections(t *testing.T) {
 	description := "d"
-	group := sanitizeGroup(&groups.Detail{ID: "g1", Name: "n", ProviderCode: "gpt", Description: &description, Enabled: true, GroupType: "personal", IsDefault: true})
+	group := sanitizeGroup(&groups.Detail{ID: "g1", Name: "n", Description: &description, Enabled: true, GroupType: "personal", IsDefault: true})
 	if group.ID != "g1" || group.Description == nil || *group.Description != "d" || !group.IsDefault {
 		t.Fatalf("sanitizeGroup: %+v", group)
 	}

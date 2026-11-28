@@ -337,7 +337,7 @@ func requestFastExhaustSeedAccount(t *testing.T, fixture *chainFixture, accountI
 		"supported_endpoint_modes": []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}}
 	// vendor_code='gpt' 是账户 API Key 池隔离的供应商支持门
 	//（isAccountAPIKeyPoolProviderSupported）：缺失时兄弟 Key 不轮换。
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES (?, ?, 'gpt', 'prof_1', 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, 'gpt-test')`),
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES (?, ?, 'gpt', 'prof_1', 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`),
 		accountID, fixture.systemAccount, "账户-"+accountID, mustEncryptCredentials(t, credentials)); err != nil {
 		t.Fatalf("seed account %s: %v", accountID, err)
 	}

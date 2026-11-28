@@ -13,26 +13,25 @@ import (
 )
 
 // cleanuprepo_pgkit_test.go 是真实建库测试迁 PG 的共享基建
-// （PLAN-20261024T051925945Z B1 POC#2）：对「双方言单入口」的测试
-// （deleteRowsBefore 家族 / execChanged 家族 / UpsertAccountUsageSnapshots 等，
-// 生产代码按 DB.Postgres 内部分派），建库改走 pgtestkit 隔离 PG 测试库，
-// DDL/种子/断言 SQL 与生产 PG 臂精确对齐（schema 限定 juhe_*、$n 占位符、
+// （PLAN-20261024T051925945Z B1 POC#2）：对清理仓储单入口的测试
+// （deleteRowsBefore 家族 / execChanged 家族 / UpsertAccountUsageSnapshots 等），
+// 建库走 pgtestkit 隔离 PG 测试库，
+// DDL/种子/断言 SQL 与生产 PG 形态精确对齐（schema 限定 juhe_*、$n 占位符、
 // bigint/double precision/text 列类型，对照 maintenance pg_schema_stats.go）。
-// 被测对象为 SQLite-only 生产臂的测试（分片/镜像半区/codex 分片/SQLite 结算
-// 链/SQLite 错误注入臂）不在本迁移面，其 sqlite 建库设施保持原状，随
-// PLAN B3/B6 删生产 sqlite 臂批次一并退役。
+// 原 SQLite-only 生产臂的测试组（分片/镜像半区/codex 分片/SQLite 结算
+// 链/SQLite 错误注入臂）已随删臂批次退役。
 //
 // scripted 假驱动（pgRecorder / kitFailingPGConn / w13e 装饰句柄）不依赖真库，
 // 保持原状（PLAN §3 非目标）。
 
 const kitPGSchemaStats = "juhe_stats"
 
-// openKitPostgres 打开 pgtestkit 隔离 PG 测试库并返回 PG 方言句柄；prepare
-// 回调内建该测试所需的最小 schema（生产 PG 臂按 schema 限定访问，DDL 与
+// openKitPostgres 打开 pgtestkit 隔离 PG 测试库并返回句柄；prepare
+// 回调内建该测试所需的最小 schema（生产语句按 schema 限定访问，DDL 与
 // 生产 schema 名一一对应）。测试结束自动删库。
 func openKitPostgres(t *testing.T, prepare func(ctx context.Context, db *sql.DB) error) *DB {
 	t.Helper()
-	return &DB{DB: pgtestkit.New(t, prepare), Postgres: true}
+	return &DB{DB: pgtestkit.New(t, prepare)}
 }
 
 // kitPGSchemaStats 是 stats 家族表的生产 PG schema（deleteRowsBefore /
@@ -79,7 +78,7 @@ func (c kitFailingPGConnector) Driver() driver.Driver { return recorderDriver{re
 
 // openKitFailingRecorderPG 打开命中 failOn 子串即报错的 PG 录制句柄。
 func openKitFailingRecorderPG(rec *pgRecorder, failOn ...string) *DB {
-	return &DB{DB: sql.OpenDB(kitFailingPGConnector{rec: rec, failOn: failOn}), Postgres: true}
+	return &DB{DB: sql.OpenDB(kitFailingPGConnector{rec: rec, failOn: failOn})}
 }
 
 func oneLineSQL(query string) string {

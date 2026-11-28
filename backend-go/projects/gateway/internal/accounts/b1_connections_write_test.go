@@ -22,7 +22,7 @@ import (
 
 // b1CreatePayload 构造携连接集合 + 入口映射 + 健康检查三件套的 gpt 创建载荷。
 func b1CreatePayload(name string) string {
-	return `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"` + name +
+	return `{"providerCode":"gpt","name":"` + name +
 		`","type":"api_key","credentials":{"api_key":"sk-b1-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"status":"active",` +
 		`"connections":[{"connectionPresetCode":"gpt_openai_v1","protocolSurfaceCode":"openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
@@ -35,15 +35,15 @@ func b1CreatePayload(name string) string {
 func b1CloneAccountPayload(t *testing.T, name, domain, sourceID string, supportedModels []string, credentials map[string]any, connections []any) string {
 	t.Helper()
 	body := map[string]any{
-		"providerCode":              "gpt",
-		"providerProtocolProfileId": "prof-gpt",
-		"name":                      name,
-		"type":                      "api_key",
-		"capabilityDomain":          domain,
-		"credentials":               credentials,
-		"supportedModels":           supportedModels,
-		"status":                    "active",
-		"cloneSourceId":             sourceID,
+		"providerCode": "gpt",
+
+		"name":             name,
+		"type":             "api_key",
+		"capabilityDomain": domain,
+		"credentials":      credentials,
+		"supportedModels":  supportedModels,
+		"status":           "active",
+		"cloneSourceId":    sourceID,
 	}
 	if connections != nil {
 		body["connections"] = connections
@@ -126,18 +126,18 @@ func TestB1CreateRequiresConnectionsAndHealthTrio(t *testing.T) {
 		body    string
 		message string
 	}{
-		{"缺 connections", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-missing-conn","type":"api_key",
+		{"缺 connections", `{"providerCode":"gpt","name":"b1-missing-conn","type":"api_key",
 			"credentials":{"api_key":"sk-b1-secret-1234567890","base_url":"https://api.openai.com/v1"},
 			"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active",
 			"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`,
 			"创建载荷缺少 connections"},
-		{"缺 healthCheckConnectionPresetCode", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-missing-preset","type":"api_key",
+		{"缺 healthCheckConnectionPresetCode", `{"providerCode":"gpt","name":"b1-missing-preset","type":"api_key",
 			"credentials":{"api_key":"sk-b1-secret-1234567890","base_url":"https://api.openai.com/v1"},
 			"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active",
 			"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
 			"healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`,
 			"创建载荷缺少 healthCheckConnectionPresetCode"},
-		{"缺 healthCheckEndpointMode", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-missing-mode","type":"api_key",
+		{"缺 healthCheckEndpointMode", `{"providerCode":"gpt","name":"b1-missing-mode","type":"api_key",
 			"credentials":{"api_key":"sk-b1-secret-1234567890","base_url":"https://api.openai.com/v1"},
 			"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active",
 			"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
@@ -153,7 +153,7 @@ func TestB1CreateRequiresConnectionsAndHealthTrio(t *testing.T) {
 
 	// v27 检查模型派生（自定义模型与模型映射设计 §5.4）：healthCheckModel
 	// 未提交不再是 400，在最终 exact 支持项中派生首个并落支持项引用。
-	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-derive-check-model","type":"api_key",
+	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","name":"b1-derive-check-model","type":"api_key",
 		"credentials":{"api_key":"sk-b1-derive-secret-123456","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"status":"active",
 		"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
@@ -253,7 +253,7 @@ func TestB1CreateRejectsInvalidConnections(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	base := `"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"NAME","type":"api_key",
+	base := `"providerCode":"gpt","name":"NAME","type":"api_key",
 		"credentials":{"api_key":"sk-b1-secret-1234567890","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active",
 		"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"`
@@ -292,11 +292,11 @@ func TestB1CreateRejectsInvalidConnections(t *testing.T) {
 	healthModel := "gpt-4o-mini"
 	healthMode := "chat_json"
 	_, err := env.store.Create(context.Background(), CreateInput{
-		ProviderCode: "gpt", ProviderProtocolProfileID: "prof-gpt", Name: "b1-health-preset-out",
-		AccountType:     "api_key",
-		Credentials:     Credentials{"api_key": "sk-b1-secret-1234567890", "base_url": "https://api.openai.com/v1"},
+		ProviderCode: "gpt", Name: "b1-health-preset-out",
+		AccountType:         "api_key",
+		Credentials:         Credentials{"api_key": "sk-b1-secret-1234567890", "base_url": "https://api.openai.com/v1"},
 		SupportedModelItems: testExactSupportItems("gpt-4o-mini"),
-		Status:          CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
+		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: "gpt_openai_v1",
 			BaseURL:              "https://api.openai.com/v1",
@@ -448,7 +448,7 @@ func TestB1CloneCopiesConnectionRows(t *testing.T) {
 	sourceID := dataMap(t, payload)["id"].(string)
 	sourceConnectionID := env.queryCell(t, `SELECT id FROM account_connections WHERE account_id = ?`, sourceID)
 
-	cloneBody := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-clone-copy","type":"api_key",
+	cloneBody := `{"providerCode":"gpt","name":"b1-clone-copy","type":"api_key",
 		"capabilityDomain":"chat","credentials":{"api_key":"sk-b1-clone-secret-123456","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","cloneSourceId":"` + sourceID + `"}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", cloneBody)
@@ -501,7 +501,7 @@ func TestB1CloneAdoptsExplicitConnections(t *testing.T) {
 
 	// 臂 1：显式 connections 改 baseUrl → 克隆连接域 = 表单值，凭据域同步。
 	editBaseURL := "https://clone-edit.example.com/v1"
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-t99-adopt","type":"api_key",
+	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","name":"b1-t99-adopt","type":"api_key",
 		"capabilityDomain":"chat","credentials":{"api_key":"sk-t99-adopt-secret-123456","base_url":"`+editBaseURL+`"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","cloneSourceId":"`+sourceID+`",
 		"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"`+editBaseURL+`","endpointModes":["chat_json","chat_sse"],"enabled":true}]}`)
@@ -543,7 +543,7 @@ func TestB1CloneAdoptsExplicitConnections(t *testing.T) {
 
 	// 臂 2：空数组 connections → 回落源连接原样重建（与未提交同一路径；
 	// 未提交臂由 TestB1CloneCopiesConnectionRows 覆盖）。
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-t99-fallback","type":"api_key",
+	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","name":"b1-t99-fallback","type":"api_key",
 		"capabilityDomain":"chat","credentials":{"api_key":"sk-t99-fallback-secret-123","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","cloneSourceId":"`+sourceID+`","connections":[]}`)
 	if code != http.StatusCreated {
@@ -556,7 +556,7 @@ func TestB1CloneAdoptsExplicitConnections(t *testing.T) {
 
 	// 臂 3：显式多连接（重复 preset）→ 400 且不产生克隆体；单账户单连接
 	// 契约先于 preset 唯一性生效。
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"b1-t99-invalid","type":"api_key",
+	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{"providerCode":"gpt","name":"b1-t99-invalid","type":"api_key",
 		"capabilityDomain":"chat","credentials":{"api_key":"sk-t99-invalid-secret-12","base_url":"https://api.openai.com/v1"},
 		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","cloneSourceId":"`+sourceID+`",
 		"connections":[
@@ -794,7 +794,6 @@ func TestB1CloneModelTestRequiresSourceHealthTrio(t *testing.T) {
 // 计划层按 per-account message 显式失败（CanImport=false），不造兼容层。
 func TestB1ImportLegacyFormatFailsExplicitly(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	legacy := `{"data":{"type":"juhe-ai-account-import","version":1,"proxies":[],
@@ -832,7 +831,6 @@ func TestB1ImportLegacyFormatFailsExplicitly(t *testing.T) {
 // 层显式失败，不进入执行链，也不落任何账户行。
 func TestB1ImportMultipleConnectionsFailsExplicitly(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	env.login(t, "root", "root-pass", "super_admin")
 
 	multi := `{"data":{"type":"juhe-ai-account-import","version":1,"proxies":[],

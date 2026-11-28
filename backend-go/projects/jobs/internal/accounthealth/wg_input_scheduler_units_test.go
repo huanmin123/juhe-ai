@@ -15,8 +15,6 @@ func TestLoadConfigErrorMatrix(t *testing.T) {
 			"JUHE_AI_POSTGRES_URL":                      "postgres://wg-input.invalid/jobs",
 			"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://wg-input.invalid/business",
 			"JUHE_AI_ACCOUNT_HEALTH_DATABASE_PATH":      "/tmp/wg/j1.sqlite3",
-			"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    "/tmp/wg/inputs",
-			"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0",
 			"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET":  "secret",
 		}
 	}
@@ -27,7 +25,6 @@ func TestLoadConfigErrorMatrix(t *testing.T) {
 		{"缺 owner 声明", func(env map[string]string) { env["JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER"] = "node" }},
 		{"PG 缺 URL", func(env map[string]string) { delete(env, "JUHE_AI_POSTGRES_URL") }},
 		{"input 直读缺 URL", func(env map[string]string) { delete(env, "JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL") }},
-		{"签名键过短", func(env map[string]string) { env["JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY"] = "AAAA" }},
 		// 「缺凭据 secret」非生产臂已随 2026-09-19 零配置决策回退开发密钥；
 		// production 下缺凭据 secret 仍 fail closed。
 		{"production 缺凭据 secret", func(env map[string]string) {

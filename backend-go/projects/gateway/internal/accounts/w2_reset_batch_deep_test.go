@@ -130,7 +130,7 @@ func TestW2RuntimeResetOwnerDeepBranches(t *testing.T) {
 	})
 	t.Run("多 Key 池瞬态清理", func(t *testing.T) {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", `{
-			"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"多Key重置",
+			"providerCode":"gpt","name":"多Key重置",
 			"type":"api_key","credentials":{"api_key":"sk-pool-1","api_keys":["sk-pool-1","sk-pool-2"],
 			"api_key_strategy":"failover","base_url":"https://api.openai.com/v1"},
 			"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)

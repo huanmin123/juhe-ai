@@ -43,7 +43,7 @@ func TestExpirySweepsFireExpiredFanout(t *testing.T) {
 		f.now.UTC().Format(time.RFC3339Nano), 10); err != nil {
 		t.Fatal(err)
 	}
-	assertNoFanout(t, stats, bus, 1, 3)
+	assertNoFanout(t, stats, bus, 1, 2)
 
 	// Age the grant past its expiry so the sweep materializes the flip.
 	past := f.now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
@@ -55,7 +55,7 @@ func TestExpirySweepsFireExpiredFanout(t *testing.T) {
 	if err != nil || swept.GrantsExpired != 1 {
 		t.Fatalf("ExpireDueOffers = %+v, %v", swept, err)
 	}
-	assertOneFanout(t, stats, bus, 1, 3, invalidationReasonExpired)
+	assertOneFanout(t, stats, bus, 1, 2, invalidationReasonExpired)
 	var grantStatus, endedReason string
 	if err := f.db.QueryRow(fixtureBind(`SELECT status, COALESCE(ended_reason,'') FROM resource_authorization_grants WHERE id = ?`), created.GrantID).Scan(&grantStatus, &endedReason); err != nil || grantStatus != StatusExpired {
 		t.Fatalf("grant status = %q/%q, %v", grantStatus, endedReason, err)
@@ -67,7 +67,7 @@ func TestExpirySweepsFireExpiredFanout(t *testing.T) {
 	if err != nil || reconciled != 1 {
 		t.Fatalf("ReconcileExpiredGrants = %d, %v", reconciled, err)
 	}
-	assertOneFanout(t, stats, bus, 2, 6, invalidationReasonExpired)
+	assertOneFanout(t, stats, bus, 2, 4, invalidationReasonExpired)
 }
 
 // TestTeamCascadeStandaloneWrappersFireFanout pins the own-transaction
@@ -130,7 +130,7 @@ func TestTeamCascadeStandaloneWrappersFireFanout(t *testing.T) {
 	if err := f.store.RevokeTeamSourcesForMember(context.Background(), "team_1", "member", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	assertOneFanout(t, stats, bus, 1, 3, invalidationReasonRevoked)
+	assertOneFanout(t, stats, bus, 1, 2, invalidationReasonRevoked)
 
 	// ReactivateTeamGrants is an intentional no-op under send-and-claim: a
 	// disabled team cannot resurrect old member consents. Re-enabling must go
@@ -139,7 +139,7 @@ func TestTeamCascadeStandaloneWrappersFireFanout(t *testing.T) {
 	if err := f.store.ReactivateTeamGrants(context.Background(), "team_1", "owner"); err != nil {
 		t.Fatal(err)
 	}
-	assertNoFanout(t, stats, bus, 2, 6)
+	assertNoFanout(t, stats, bus, 2, 4)
 	var reactivated string
 	if err := f.db.QueryRow(`SELECT status FROM resource_authorizations WHERE id = 'rauth_m'`).Scan(&reactivated); err != nil || reactivated != StatusRevoked {
 		t.Fatalf("runtime status after no-op reactivate = %q, %v", reactivated, err)

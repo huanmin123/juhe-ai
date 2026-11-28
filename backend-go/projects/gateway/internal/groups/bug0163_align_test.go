@@ -137,7 +137,7 @@ func TestGroupPatchPolicyDeepEqualityNoop(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t, "root", "root-pass", "super_admin")
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/groups",
-		`{"name":"deep-eq","providerCode":"openai","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":100}}`)
+		`{"name":"deep-eq","groupType":"personal","schedulingPolicy":{"defaultSoftConcurrency":100}}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
 	}
@@ -222,18 +222,17 @@ func TestGroupAvailabilityGuardCountsAuthorizedGroups(t *testing.T) {
 		t.Fatalf("authorized remainder must unblock the disable: %d %v", code, payload)
 	}
 
-	// Re-enable, then break the authorized remainder: a disabled settings row
-	// drops the count back to zero and the guard fires again.
+	// Re-enable, then break the authorized remainder: removing the recipient
+	// settings row drops the count back to zero and the guard fires again.
 	env.exec(t, `UPDATE groups SET enabled = 1 WHERE id = 'grp-alice'`)
 	env.exec(t, `UPDATE groups SET updated_at = ? WHERE id = 'grp-alice'`, later)
-	env.exec(t, `UPDATE group_authorization_settings SET enabled = 0 WHERE authorization_id = 'authz-guard'`)
+	env.exec(t, `DELETE FROM group_authorization_settings WHERE authorization_id = 'authz-guard'`)
 	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/my-groups/grp-alice",
 		`{"expectedUpdatedAt":"`+later+`","enabled":false}`)
 	if code != http.StatusBadRequest || !strings.Contains(payload["message"].(string), "唯一可用启用分组") {
-		t.Fatalf("disabled authorized settings must restore the guard: %d %v", code, payload)
+		t.Fatalf("missing authorized settings must restore the guard: %d %v", code, payload)
 	}
 	// An expired grant counts for nothing either.
-	env.exec(t, `DELETE FROM group_authorization_settings WHERE authorization_id = 'authz-guard'`)
 	env.exec(t, `UPDATE resource_authorizations SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = 'authz-guard'`)
 	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/my-groups/grp-alice",
 		`{"expectedUpdatedAt":"`+later+`","enabled":false}`)
@@ -342,10 +341,6 @@ func TestGroupAuthorizedListAndDetailAndOptionEndpoints(t *testing.T) {
 	if len(sources) != 1 || sources[0].(map[string]any)["createdBy"] != "" {
 		t.Fatalf("sanitized sources mismatch: %v", sources)
 	}
-	limits := detail["authorizationLimits"].(map[string]any)
-	if limits["total"].(map[string]any)["limit"].(float64) != 5 {
-		t.Fatalf("authorization limits mismatch: %v", limits)
-	}
 
 	// authorization-options projects {id,name,canAuthorize}.
 	code, payload = env.do(t, http.MethodGet, "/__aisys__/api/my-groups/authorization-options", "")
@@ -382,11 +377,11 @@ func TestGroupAuthorizedListAndDetailAndOptionEndpoints(t *testing.T) {
 		t.Fatalf("owner account-options must list member accounts: %v", ownerRows[0])
 	}
 
-	// route-strategy-options reflects the settings override of enabled.
+	// route-strategy-options reflects the current group enabled state.
 	// Switch the shared jar back to the grantee first.
 	env.do(t, http.MethodPost, "/__aisys__/api/auth/login", `{"username":"alice","password":"alice-pass"}`)
-	env.exec(t, `INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id, enabled, group_type, created_at, updated_at)
-		VALUES ('authz-view', ?, 'grp-visible', 0, 'personal', ?, ?)`, granteeID, now, now)
+	env.exec(t, `INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id, group_type, created_at, updated_at)
+		VALUES ('authz-view', ?, 'grp-visible', 'personal', ?, ?)`, granteeID, now, now)
 	code, payload = env.do(t, http.MethodGet, "/__aisys__/api/my-groups/route-strategy-options", "")
 	if code != http.StatusOK {
 		t.Fatalf("route-strategy-options: %d %v", code, payload)
@@ -396,8 +391,8 @@ func TestGroupAuthorizedListAndDetailAndOptionEndpoints(t *testing.T) {
 		t.Fatalf("route-strategy-options rows: %v", payload)
 	}
 	row := strategyRows[0].(map[string]any)
-	if row["id"] != "grp-visible" || row["groupKind"] != "standard" || row["enabled"] != false {
-		t.Fatalf("route-strategy-options override mismatch: %v", row)
+	if row["id"] != "grp-visible" || row["groupKind"] != "standard" || row["enabled"] != true {
+		t.Fatalf("route-strategy-options mismatch: %v", row)
 	}
 	if _, hasProviderCode := row["providerCode"]; hasProviderCode {
 		t.Fatalf("route-strategy-options must not return providerCode: %v", row)

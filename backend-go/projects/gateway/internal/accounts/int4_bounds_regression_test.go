@@ -12,7 +12,6 @@ import (
 // 按 0..2147483647（并发 1..2147483647）返回 400，不能落到数据库变成 500。
 func TestConcurrencyAndPriorityInt4Bounds(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}

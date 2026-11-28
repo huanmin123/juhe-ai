@@ -186,7 +186,7 @@ func w16fSource(t *testing.T, provider, profile, code string) *DirectSource {
 // base_url」失败臂随 base_url 退出凭据契约退役，缺失已在连接解析层 fail closed）。
 func TestW16fToInputSourceMetadataArms(t *testing.T) {
 	direct, now := w16fDirectFixture(t)
-	direct.Authorization = &DirectAuthorization{ID: "w16f-auth", Status: "active", QuotaEligible: true}
+	direct.Authorization = &DirectAuthorization{ID: "w16f-auth", Status: "active"}
 	direct.Binding.AuthorizationBindingID = "w16f-auth"
 	direct.Source = w16fSource(t, "gpt", "profile_gpt_openai_v1", "anthropic")
 	if _, err := direct.ToInput("w16f-secret", now); err == nil || !strings.Contains(err.Error(), "protocol_code") {
@@ -246,15 +246,15 @@ func TestW16fDirectProfileAndBaseURLArms(t *testing.T) {
 	if profile, ok := ConnectionPresetProfileID("anthropic_v1"); !ok || profile != "profile_anthropic_anthropic_v1" {
 		t.Fatalf("anthropic_v1 必须字面映射 profile_anthropic_anthropic_v1，got %q %v", profile, ok)
 	}
-	// 双射护栏：正向与反向映射必须共用同一张表且逐对可往返。
-	for _, item := range connectionPresetProfiles {
-		profile, ok := ConnectionPresetProfileID(item.preset)
-		if !ok || profile != item.profile {
-			t.Fatalf("preset %q forward = %q/%v, want %q", item.preset, profile, ok, item.profile)
+	// 双射护栏：正向与反向映射经 registry 同一 ProfileID 登记往返一致。
+	for _, preset := range directProbePresets {
+		profile, ok := ConnectionPresetProfileID(preset)
+		if !ok {
+			t.Fatalf("preset %q 缺少 registry profile 映射", preset)
 		}
-		preset, ok := ConnectionPresetForProfileID(item.profile)
-		if !ok || preset != item.preset {
-			t.Fatalf("profile %q reverse = %q/%v, want %q", item.profile, preset, ok, item.preset)
+		reverse, ok := ConnectionPresetForProfileID(profile)
+		if !ok || reverse != preset {
+			t.Fatalf("preset %q → profile %q 反向 = %q/%v, want %q", preset, profile, reverse, ok, preset)
 		}
 	}
 	if _, ok := ConnectionPresetForProfileID("profile_unregistered_v1"); ok {

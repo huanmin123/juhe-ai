@@ -83,8 +83,6 @@ const projectNames = project === 'jobs'
       // 前缀拒转清单剥离。
       'JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID',
       'JUHE_AI_ACCOUNT_HEALTH_POSTGRES_URL',
-      'JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY', 'JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY',
-      'JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID',
       'JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL', 'JUHE_AI_ACCOUNT_HEALTH_DIRECT_INPUT_LIMIT',
       'JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET', 'JUHE_AI_ACCOUNT_HEALTH_SCAN_INTERVAL',
       'JUHE_AI_ACCOUNT_HEALTH_OWNER_LEASE', 'JUHE_AI_ACCOUNT_HEALTH_PROBE_TIMEOUT',
@@ -249,6 +247,16 @@ for (const prefix of removedSqliteModeEnvPrefixes) {
     if (name.startsWith(prefix)) delete env[name]
   }
 }
+
+// 2026-11-28 A02：J1 账户健康签名文件输入通道退役（输入目录、HMAC 签名键与
+// key ID）。J1 输入唯一来源为 PG 直读（JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL），
+// 历史 .env 或父进程环境中的残留值不得进入 jobs 子进程。
+const removedAccountHealthFileInputEnvNames = [
+  'JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY',
+  'JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY',
+  'JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID'
+]
+for (const name of removedAccountHealthFileInputEnvNames) delete env[name]
 
 // 2026-09-30 Node→Go 切流完成时整体退役的切流门禁 env 家族（基线 §6）：残留值
 // 即使在历史 .env 或父进程环境中也不得进入 Go 子进程。

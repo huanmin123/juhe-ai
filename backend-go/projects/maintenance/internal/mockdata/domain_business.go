@@ -1366,7 +1366,7 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 		if err != nil {
 			return nil, err
 		}
-		credentials, fingerprint, mask, err := w.accountCredentials(seed, accountModesDeclaration(plans))
+		credentials, fingerprint, mask, err := w.accountCredentials(seed, accountModesDeclaration(plans), plans[0].baseURL)
 		if err != nil {
 			return nil, err
 		}
@@ -1633,7 +1633,7 @@ func mockModelID(name string) string {
 // accountModesDeclaration 返回 mock 账户凭据的「上游接口能力」声明键值
 // （AI账户上游接口能力设计 §3，2026-11-21 五域退役后 chat 域专用）：仅 chat
 // 域账户持有 supported_endpoint_modes，值取首个 chat 连接 plan 的形态集
-//（⊆ chat 域词表、v2 推导落 chat，不与向量/重排混合）；五域退役域恒 nil，
+// （⊆ chat 域词表、v2 推导落 chat，不与向量/重排混合）；五域退役域恒 nil，
 // 凭据不落键——m2/v2 迁移核验对 chat 行凭据缺键判 modes_missing、对五域行
 // 缺键按退役终态放行，mock 造数必须与两侧契约一致。
 func accountModesDeclaration(plans []accountConnectorPlan) []string {
@@ -1649,7 +1649,7 @@ func accountModesDeclaration(plans []accountConnectorPlan) []string {
 // credential 键（api_key / OAuth token 形态与 key 池运维配置）与 chat 域
 // supported_endpoint_modes 声明键（declaration 非空时；五域退役域不落键）；
 // base_url 与 endpoint mode 已随连接面拆到 account_connections 行，不再进凭据。
-func (w *businessWriter) accountCredentials(seed *mockAccountSeed, declaration []string) (string, any, string, error) {
+func (w *businessWriter) accountCredentials(seed *mockAccountSeed, declaration []string, primaryBaseURL string) (string, any, string, error) {
 	if seed.typ == contracts.AccountTypeOAuth {
 		accessToken := "mockdata-oauth-access-" + seed.slug + "-" + strings.Repeat("a", 32)
 		payload := map[string]any{
@@ -1671,6 +1671,12 @@ func (w *businessWriter) accountCredentials(seed *mockAccountSeed, declaration [
 	primary := "sk-mockdata-admin-" + seed.slug + "-" + strings.Repeat("x", 24)
 	payload := map[string]any{
 		"api_key": primary,
+	}
+	// 凭据信封携带 base_url（生产双源事实源之一，BUG-0366 同口径）：
+	// J2 余额候选（balance=true 样本）直接读信封 base_url，缺失会在
+	// jobs 日志恒定刷「缺少 Base URL」告警（W56）。
+	if strings.TrimSpace(primaryBaseURL) != "" {
+		payload["base_url"] = primaryBaseURL
 	}
 	if len(declaration) > 0 {
 		payload["supported_endpoint_modes"] = declaration
@@ -1927,6 +1933,9 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		return err
 	}
 	keyFingerprint := secretHash(keys[1])
+	// evidence key 契约是 SHA256 hex（circuitstore parseEvidenceKeys 强校验，
+	// 非法值会让孤儿 incident 结清扫描每轮失败，T228）：样本用确定性
+	// SHA256 占位而非可读字符串。
 	if err := w.put(tx, "account_circuit_incidents", map[string]any{
 		"circuit_scope_key":                       CleanupIDPrefix + "circuit_key_multikey",
 		"account_id":                              multiKey.id,
@@ -1951,7 +1960,7 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		"upstream_attempt_observed":               1,
 		"consecutive_failures":                    1,
 		"confirmation_failures_required":          1,
-		"confirmation_failure_evidence_keys_json": `["mockdata_key_failure"]`,
+		"confirmation_failure_evidence_keys_json": `["` + secretHash("mockdata_key_failure") + `"]`,
 		"child_incident_ids_json":                 "[]",
 		"recovering_successes":                    1,
 		"last_failure_class":                      "explicit_policy",
@@ -2279,7 +2288,7 @@ func (w *businessWriter) seedTeams(tx *sql.Tx, guard businessGuard, users []mock
 			if err := w.put(tx, "system_team_members", map[string]any{
 				"id":      fmt.Sprintf("%steam_member_%s_%d", CleanupIDPrefix, seed.id, index),
 				"team_id": seed.id, "system_account_id": member, "member_role": "member",
-				"joined_at": w.at(-30 * 24 * time.Hour),
+				"joined_at":  w.at(-30 * 24 * time.Hour),
 				"created_by": guard.adminID, "created_at": w.at(-30 * 24 * time.Hour),
 				"updated_at": now,
 			}); err != nil {
@@ -2646,7 +2655,7 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 				"effective_source_team_id": effectiveTeam, "activated_at": activatedAt,
 				"last_source_changed_at": w.at(-20 * 24 * time.Hour), "remark": seed.remark,
 				"grantee_paused_at": granteePausedAt,
-				"expires_at": expiresAt, "created_by": guard.adminID,
+				"expires_at":        expiresAt, "created_by": guard.adminID,
 				"created_at": w.at(-20 * 24 * time.Hour), "revoked_by": runtimeRevokedBy,
 				"revoked_at": runtimeRevokedAt, "revoked_reason": runtimeRevokedReason,
 				"updated_at": updatedAtFor(runtimeRevokedAt, now),
@@ -3122,7 +3131,7 @@ func (w *businessWriter) seedApiKeys(tx *sql.Tx, guard businessGuard, users []mo
 		columns := map[string]any{
 			"id": keyID, "system_account_id": seed.owner, "route_strategy_id": strategyID,
 			"scheduling_preference_id": schedPreferenceID,
-			"name": seed.name, "description": seed.desc, "key_hash": secretHash(plaintext),
+			"name":                     seed.name, "description": seed.desc, "key_hash": secretHash(plaintext),
 			"key_prefix": plaintext[:8], "key_suffix": plaintext[len(plaintext)-8:],
 			"key_secret_encrypted": sealed, "status": seed.status,
 			"is_default": boolInt(seed.isDefault), "purpose": purpose,

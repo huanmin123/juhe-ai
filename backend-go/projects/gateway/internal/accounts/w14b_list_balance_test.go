@@ -15,7 +15,6 @@ func TestW14BListPageProjectionArms(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	now := "2026-09-17T00:00:00.000Z"
-	seedOpenAICompatibleProvider(t, env)
 
 	// 代理可用 + 代理停用（绑定仍指向停用代理）两组。
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
@@ -122,7 +121,6 @@ func TestW14BBalanceDetailsAndSnapshotArms(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
-	seedOpenAICompatibleProvider(t, env)
 	ctx := context.Background()
 
 	// 端口访问器（零覆盖函数）。
@@ -223,7 +221,6 @@ func TestW14BBalanceDetailsAndSnapshotArms(t *testing.T) {
 
 func TestW14BForceActivateSummaryArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	// 不存在的账户 → nil, nil。

@@ -50,6 +50,8 @@ export interface ConnectorOption {
   accountType: string
   oauthType: string
   protocolProfileId: string
+  /** preset 对应的历史档案 id（registry ProfileID 投影；管理面表单身份）。 */
+  providerProtocolProfileId: string
   /** 该连接器所属 preset 是其 vendor 的新建默认协议档案（每 vendor 恰一个 preset）。 */
   defaultProtocolProfile: boolean
   protocolSurfaceCode: string | null

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 )
 
@@ -480,15 +481,10 @@ func modelCheckProfilePredicate(vendorColumn, presetColumn string) string {
 	return "(" + strings.Join(clauses, " OR ") + ")"
 }
 
-// businessCheckPresetForProfileID 反查 businessCheckProfileIDByPreset；
-// 供 SQL 谓词生成使用，保持谓词与解析同一映射源。
+// businessCheckPresetForProfileID 反查 registry 的 preset↔profile 唯一映射
+// （T254）；供 SQL 谓词生成使用，保持谓词与解析同一映射源。
 func businessCheckPresetForProfileID(profileID string) (string, bool) {
-	for preset, candidate := range businessCheckProfileIDByPreset {
-		if candidate == profileID {
-			return preset, true
-		}
-	}
-	return "", false
+	return contracts.PresetForProfileID(profileID)
 }
 
 func escapeSQLLiteral(value string) string {

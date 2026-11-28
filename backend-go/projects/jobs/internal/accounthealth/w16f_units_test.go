@@ -1,8 +1,7 @@
 package accounthealth
 
 // w16f_units_test.go 波次 w16f 第一批：纯函数未覆盖臂（无 DB、无网络）：
-//   - config.go：LoadConfig 的连接池参数、INPUT pool 校验、PROBE_TIMEOUT
-//     解析失败臂，以及 Windows 跨盘符 input 目录 Rel 失败臂；
+//   - config.go：LoadConfig 的连接池参数与 PROBE_TIMEOUT 解析失败臂；
 //   - probe.go：validateInput 的 OAuth 到期 / Code Assist 缺 project 臂、
 //     buildProbeRequest 的未知 endpoint mode 与 codeAssist 包装臂、
 //     probeTransport 的代理凭据失败臂、verifyResponse 的 profile images /
@@ -20,9 +19,7 @@ package accounthealth
 
 import (
 	"context"
-	"encoding/base64"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -31,10 +28,6 @@ import (
 // w16fConfigEnv 构造 LoadConfig 的可覆盖 getenv。
 func w16fConfigEnv(base map[string]string) func(string) string {
 	return func(key string) string { return base[key] }
-}
-
-func w16fSigningKey() string {
-	return base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 }
 
 func w16fMergeEnv(base, overlay map[string]string) map[string]string {
@@ -57,32 +50,12 @@ func TestW16fLoadConfigPoolArms(t *testing.T) {
 		"JUHE_AI_POSTGRES_URL":               "postgres://w16f.invalid:5432/db",
 		// D12：InputSource 恒 postgres 直读（INPUT_POSTGRES_URL 必填）。
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL": "postgres://w16f.invalid:5432/business",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":    `C:\w16f\inputs`,
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY":  w16fSigningKey(),
 		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET":  "w16f-secret",
 	}
 	// 清理批次 C4（2026-09-30）：连接池 env 校验臂已随收编退役。
 	// PROBE_TIMEOUT 非法 → configDuration 失败臂。
 	if _, err := LoadConfig(w16fConfigEnv(w16fMergeEnv(base, map[string]string{"JUHE_AI_ACCOUNT_HEALTH_PROBE_TIMEOUT": "w16f"}))); err == nil || !strings.Contains(err.Error(), "duration") {
 		t.Fatalf("probe timeout 非法必须报错: %v", err)
-	}
-}
-
-// TestW16fLoadConfigCrossDriveInputRel 覆盖 Windows 跨盘符 input 目录的
-// filepath.Rel 失败臂（非 Windows 跳过）。
-func TestW16fLoadConfigCrossDriveInputRel(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("Rel 跨盘符失败臂只在 Windows 可达")
-	}
-	cfg := map[string]string{
-		"JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER":        "go",
-		"JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID":       "w16f-instance",
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY":   `Q:\w16f-inputs`,
-		"JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY": w16fSigningKey(),
-		"JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET": "w16f-secret",
-	}
-	if _, err := LoadConfig(w16fConfigEnv(cfg)); err == nil {
-		t.Fatal("跨盘符 input 目录必须报 Rel 错误")
 	}
 }
 

@@ -70,7 +70,6 @@ func (w14bBoomConnector) Driver() driver.Driver                        { return 
 
 func TestW14BFaultInjectedStoreArms(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w14b-fi", adminID, "w14b-fi", "active")
 	_ = w14bBoomRows{}
@@ -136,7 +135,7 @@ func TestW14BFaultInjectedStoreArms(t *testing.T) {
 	if _, err := store.findImportProxyByID(ctx, "proxy-x"); err == nil {
 		t.Fatal("findImportProxyByID 应传播错误")
 	}
-	if _, _, err := store.createImportGroup(ctx, importGroupCreatePlan{Name: "w14b", ProviderCode: "gpt"}, adminID, "2026-09-17T00:00:00.000Z"); err == nil {
+	if _, _, err := store.createImportGroup(ctx, importGroupCreatePlan{Name: "w14b"}, adminID, "2026-09-17T00:00:00.000Z"); err == nil {
 		t.Fatal("createImportGroup 应传播错误")
 	}
 	// 导出链。

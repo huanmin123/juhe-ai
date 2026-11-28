@@ -25,10 +25,32 @@ func w17eOpenBusinessPostgres(t *testing.T) *sql.DB {
 	// sys_admin；connection_driver_code/protocol_code/protocol_version/
 	// credentials_encrypted/created_at/updated_at 生产 NOT NULL，
 	// dispatch_revision=1 与下方 ledger 行的围栏一致）。
-	if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, credential_mask, created_at, updated_at, deleted_at)
+	// v27 创建事务顺序：资源账户先以 NULL 检查模型落行，再补支持项并在同事务
+	// 回填 health_check_supported_model_id；延迟触发器在提交时校验终态。
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin account seed: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, credential_mask, created_at, updated_at, deleted_at)
 		VALUES ('acc', 'sys_admin', 'gpt', 'gpt', 'openai', 'v1', 'acc', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, '', '', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z', NULL)
 		ON CONFLICT (id) DO NOTHING`); err != nil {
+		_ = tx.Rollback()
 		t.Fatalf("seed account row: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO juhe_business.account_supported_models
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acc', 'asm_acc', 'acc', 'exact', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z')
+		ON CONFLICT DO NOTHING`); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("seed account support row: %v", err)
+	}
+	if _, err := tx.Exec(`UPDATE juhe_business.accounts
+		SET health_check_supported_model_id = 'asm_acc' WHERE id = 'acc'`); err != nil {
+		_ = tx.Rollback()
+		t.Fatalf("bind account health support: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit account seed: %v", err)
 	}
 	return db
 }

@@ -12,6 +12,9 @@ assert.doesNotMatch(accountListSource, /statusSnapshot|loadCurrentPageStatusSnap
 assert.doesNotMatch(accountListSource, /mergeAccountStatusSnapshot/, '账户列表不得在首包后合并动态快照')
 assert.doesNotMatch(accountsViewSource, /statusSnapshot|动态状态|状态快照/, '账户页不得显示状态快照横幅')
 assert.match(accountsViewSource, /connectorCatalogError[\s\S]*?<a-alert/, '连接器目录投影失败必须在账户页可见并提供重试')
+const batchEditGate = accountsViewSource.match(/const batchEditDisabled = computed[\s\S]*?\n\)\)/)?.[0] ?? ''
+assert.ok(batchEditGate, '必须能定位批量编辑禁用判定')
+assert.match(batchEditGate, /connectorCatalogError/, '连接器目录投影失败时必须禁止批量编辑（T258）')
 assert.doesNotMatch(accountListSource, /dynamicSnapshot/, '账户列表不得保留动态快照补齐状态')
 assert.doesNotMatch(accountListSource, /loadDynamicSnapshotsInBatches/, '账户列表不得保留分批快照请求')
 assert.match(accountListSource, /useResponsivePagedList<AccountListItem,/, '账户列表状态必须使用轻量 AccountListItem DTO')

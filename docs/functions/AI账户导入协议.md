@@ -21,7 +21,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 - 字段名严格使用本协议定义，不要把 `providerCode` 改成 `provider_code`，也不要把 `api_key` 改成 `apiKey`。
 - 顶层 `type` 固定为 `juhe-ai-account-import`；切换前 `version` 固定为数字 `1`，目标 v2 固定为数字 `2`。
 - `accounts` 至少 1 条；每个账户必须显式填写 `name`、`providerCode`、`providerProtocolProfileId`、`type`、`status`、`credentials`，以及 `groupId` 或 `groupName`。
-- 每个账户必须显式提交恰好一条 `connections` 数组和 `healthCheckConnectionPresetCode`、`healthCheckEndpointMode`；`healthCheckModel` 在 v1 原生导入中必须显式提交，在 v2 原生导入中可省略（省略时由导入事务在最终 `exact` 支持项中按 registry 默认具体名、再退到首个 exact 项派生，无 exact 项该账户在预览中失败，整份导入不可确认）。`supportedModels` 在 v1 省略时按供应商默认支持模型回填，在 v2 省略时按 registry `connector × domain` 默认 exact 具体名回填一次；无默认时该账户在预览中失败，整份导入不可确认。`native` 导入不补齐 `connections` 与健康检查连接/形态缺省，`connections` 与其余必填键缺任一该账户在预览中标记失败（`sub2api` 等非原生来源由适配器按契约补齐，但 `connections` 仍必须由来源包显式携带且恰好一条）。
+- 每个账户必须显式提交恰好一条 `connections` 数组和 `healthCheckConnectionPresetCode`、`healthCheckEndpointMode`；`healthCheckModel` 在 v1 原生导入中必须显式提交，在 v2 原生导入中可省略（省略时由导入事务在最终 `exact` 支持项中按 registry 默认具体名、再退到首个 exact 项派生，无 exact 项该账户在预览中失败，整份导入不可确认）。`supportedModels` 在 v1 省略时按供应商默认支持模型回填，在 v2 省略时按 registry `vendor × domain` 默认 exact 具体名回填一次；无默认时该账户在预览中失败，整份导入不可确认。`native` 导入不补齐 `connections` 与健康检查连接/形态缺省，`connections` 与其余必填键缺任一该账户在预览中标记失败（`sub2api` 等非原生来源由适配器按契约补齐，但 `connections` 仍必须由来源包显式携带且恰好一条）。
 - `providerCode` 只能是九家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 退役，提交这些值会返回「不支持的供应商」。`gpt` 支持 `api_key|oauth`；`xai` 支持官方 API Key 与 Responses-only Grok `oauth`；`anthropic` 支持 API Key 与官方 `oauth`；`gemini` native 支持 API Key 与 `google_oauth`，后者必须保存 `code_assist|google_one|ai_studio` 模式，OpenAI Chat 档案只支持 API Key；其余厂商按各自档案与账户类型约束。
 - `providerProtocolProfileId` 是协议档案唯一入口；导入协议不接收旧接入类型别名，也不按 `base_url`、供应商默认值或历史字段猜测档案。
 - 来源模式没有可信厂商时（Sub2API/NewAPI/One-API/CLIProxyAPI），适配器按来源账户模型名/前缀推断九家厂商：所有模型必须收敛到同一厂商，缺模型、零命中或跨厂商冲突一律跳过该来源记录并写入预览报告；不提供通用连接器兜底。
@@ -119,7 +119,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
       "providerProtocolProfileId": "profile_gpt_openai_v1",
       "type": "oauth",
       "status": "active",
-      "groupName": "默认 GPT 分组",
+      "groupName": "默认分组",
       "concurrencyLimit": 3,
       "rpmLimit": 0,
       "priority": 50,
@@ -321,7 +321,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 | `ref` | 否 | 导入预览和错误定位用，不写入数据库。 |
 | `name` | 是 | 账户名称，同一系统账户下不能重复。 |
 | `providerCode` | 是 | 只能是九家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`。`openai`、`hybrid` 与 `generic_http` 已退役，提交即失败。 |
-| `providerProtocolProfileId` | 是 | 显式供应商协议档案。可用值：`profile_gpt_openai_v1`、`profile_xai_openai_v1`、`profile_anthropic_anthropic_v1`、`profile_glm_general_openai_v1`、`profile_glm_coding_openai_v1`、`profile_glm_coding_anthropic_v1`、`profile_deepseek_openai_v1`、`profile_deepseek_anthropic_v1`、`profile_gemini_native_v1beta`、`profile_gemini_openai_chat_v1beta`、`profile_minimax_openai_v1`、`profile_volcengine_openai_v1`、`profile_qwen_openai_v1`。 |
+| `providerProtocolProfileId` | 是 | 显式供应商协议档案。可用值：`profile_gpt_openai_v1`、`profile_xai_openai_v1`、`profile_anthropic_anthropic_v1`、`profile_glm_general_openai_v1`、`profile_glm_coding_openai_v1`、`profile_glm_coding_anthropic_v1`、`profile_deepseek_openai_v1`、`profile_deepseek_anthropic_v1`、`profile_gemini_native_v1beta`、`profile_gemini_openai_chat_v1beta`、`profile_minimax_openai_v1`、`profile_volcengine_openai_v1`、`profile_volcengine_openspeech_v1`、`profile_qwen_openai_v1`。档案必须属于 `providerCode` 的 registry 连接组合；`connections[].connectionPresetCode` 与 `healthCheckConnectionPresetCode` 必须等于该档案在 registry 的唯一 preset，不一致按账户逐项报错。 |
 | `type` | 是 | `api_key`、`oauth` 或 `google_oauth`，具体可用值受供应商协议档案约束。 |
 | `status` | 是 | `active`、`pending_test` 或 `disabled`；导入创建时 `active` 会转为 `pending_test`。 |
 | `groupId` | 二选一 | 绑定已有分组 ID；优先级高于 `groupName`。 |
@@ -335,7 +335,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 | `priority` | 否 | 调度优先级；非负整数且不超过 `2147483647`（int4 上限）。 |
 | `superPriorityEnabled` | 否 | 超级优先开关。 |
 | `fallbackEnabled` | 否 | 降级备用开关。 |
-| `supportedModels` | 否 | v1：字符串数组；省略时按供应商默认支持模型回填，最终必须非空。目标 v2：每项 `{ model, matchMode }`，允许目录外原名与末尾单星；v1 字符串项读取时默认 `exact`。v2 省略时按 registry `connector × domain` 默认 exact 具体名回填一次，无默认该账户失败、整份导入不可确认；`healthCheckModel` 显式提交时必须是其中 `matchMode=exact` 的具体名，省略时按最终 exact 集合派生。 |
+| `supportedModels` | 否 | v1：字符串数组；省略时按供应商默认支持模型回填，最终必须非空。目标 v2：每项 `{ model, matchMode }`，允许目录外原名与末尾单星；v1 字符串项读取时默认 `exact`。v2 省略时按 registry `vendor × domain` 默认 exact 具体名回填一次，无默认该账户失败、整份导入不可确认；`healthCheckModel` 显式提交时必须是其中 `matchMode=exact` 的具体名，省略时按最终 exact 集合派生。 |
 | `connections` | 是 | 连接集合，必须恰好一条；描述该账户唯一的上游连接（见下文「connections 条目字段」）。多个 API Key 放在 `credentials` 中，不支持多条连接。 |
 | `healthCheckConnectionPresetCode` | 是 | 健康检查三件套之一；必须等于本账户唯一一条 `enabled: true` 连接的 `connectionPresetCode`，落库时同事务解析为 `health_check_connection_id`。 |
 | `healthCheckModel` | v1 是；v2 否 | v1 口径：账户级检查模型，必须属于账户 `supportedModels`（含供应商默认回填后的集合），`native` 必须显式提交。目标 v2：可省略，省略时由导入事务在最终 exact 支持项中派生（registry 默认具体名优先，否则首个 exact 项；无 exact 项该账户失败、整份导入不可确认）；显式提交时必须引用账户最终具体支持项（`matchMode=exact`），允许目录外，禁止通配。 |

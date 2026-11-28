@@ -25,7 +25,7 @@ func mediaCreatePayload(name, domain, status string) string {
 	healthMode := map[string]string{
 		"chat": "chat_json", "image": "images_json", "video": "video_create", "audio": "audio_speech",
 	}[domain]
-	body := `{"providerCode":"gpt","providerProtocolProfileId":"prof-gpt","name":"` + name +
+	body := `{"providerCode":"gpt","name":"` + name +
 		`","type":"api_key","capabilityDomain":"` + domain +
 		`","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]` +

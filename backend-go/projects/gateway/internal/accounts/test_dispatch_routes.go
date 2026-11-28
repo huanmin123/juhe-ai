@@ -742,8 +742,7 @@ func (d *Deps) writeTestError(w http.ResponseWriter, err error) {
 
 // TestDraftAccountInput mirrors accountDraftTestAccountSchema.parse output.
 type TestDraftAccountInput struct {
-	ProviderCode              string
-	ProviderProtocolProfileID string
+	ProviderCode string
 	// CapabilityDomain 是草稿账户的能力域（五域退役修订，AI账户上游接口能力
 	// 设计 §3/§5）：创建/编辑表单经 draft payload 透传 form.capabilityDomain；
 	// saved 账户草稿由 savedAccountDraftTestSnapshot 以账户行 capability_domain
@@ -846,7 +845,7 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	input := &TestDraftAccountInput{}
 	for key := range record {
 		switch key {
-		case "providerCode", "providerProtocolProfileId", "connectionPresetCode", "name", "type", "credentials",
+		case "providerCode", "connectionPresetCode", "name", "type", "credentials",
 			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
 			"concurrencyLimit", "priority", "superPriorityEnabled", "fallbackEnabled",
 			"proxyProfileId", "proxyPoolId", "groupId", "accountExpiresAt", "availabilitySchedule", "notes",
@@ -867,7 +866,6 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		return strings.TrimSpace(read), true
 	}
 	input.ProviderCode, _ = text("providerCode")
-	input.ProviderProtocolProfileID, _ = text("providerProtocolProfileId")
 	input.ConnectionPresetCode, _ = text("connectionPresetCode")
 	input.Name, _ = text("name")
 	input.Type, _ = text("type")
@@ -891,9 +889,6 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		}
 		input.HealthCheckEndpointMode = strings.TrimSpace(mode)
 	}
-	// providerProtocolProfileId 是过渡入参：profile 行已随目标 schema 退役
-	//（§9.3），协议上下文由 vendor 语义推导供给，字段保持接受但忽略（前端
-	// 仍在发送；字段删除归前端切片）。
 	if input.ProviderCode == "" || input.Name == "" || input.Type == "" {
 		return nil, "账户测试参数无效"
 	}

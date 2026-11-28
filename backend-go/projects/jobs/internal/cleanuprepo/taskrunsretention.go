@@ -16,19 +16,14 @@ import "context"
 //     窗口外的行删除；临时任务租约按 run_id 逐行增长，同样靠本窗口收敛）。
 //
 // 表归属与 taskruns.Store 的 runsTable/leasesTable 一致：PG schema
-// juhe_stats；SQLite 模式在独立的 task-runs 库（裸表名），由组合根以
-// TaskRunsSQLitePath 句柄接入本 store，不走 stats 库句柄（SQLite standalone
-// 的 stats 库没有这两张表，故不能并入 nonBusinessStatsCleanupTables 清单）。
+// juhe_stats。
 type TaskRunsRetentionStore struct {
 	DB *DB
 }
 
-// schema 返回 PG 方言的 schema 限定（SQLite 为空，走裸表名）。
+// schema 返回两张运行历史表的 PG schema 限定。
 func (s *TaskRunsRetentionStore) schema() string {
-	if s.DB.Postgres {
-		return "juhe_stats"
-	}
-	return ""
+	return "juhe_stats"
 }
 
 // CleanupRunsBefore 删除 created_at 严格早于 cutoff 的运行历史行，最旧优先，

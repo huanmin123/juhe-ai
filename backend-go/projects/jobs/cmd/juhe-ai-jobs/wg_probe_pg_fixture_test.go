@@ -79,7 +79,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.models (
   public_model TEXT NOT NULL,
   upstream_model TEXT NOT NULL,
   scope TEXT NOT NULL DEFAULT 'global',
-  system_account_id TEXT,
   status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL DEFAULT ''
 );
@@ -88,7 +87,9 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   id TEXT NOT NULL,
   upstream_model TEXT NOT NULL,
   match_mode TEXT NOT NULL DEFAULT 'exact',
+  catalog_model_id TEXT,
   created_at TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (account_id, id)
 );
 CREATE TABLE IF NOT EXISTS juhe_business.account_connections (

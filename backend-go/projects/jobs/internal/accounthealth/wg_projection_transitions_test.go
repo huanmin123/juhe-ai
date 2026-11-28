@@ -71,32 +71,6 @@ func TestCooldownDeferBounds(t *testing.T) {
 	}
 }
 
-// TestSignedPayloadVerificationBranches 覆盖签名载荷校验的损坏分支。
-func TestSignedPayloadVerificationBranches(t *testing.T) {
-	keys := map[string][]byte{"runtime-v1": []byte("0123456789abcdef0123456789abcdef")}
-	if _, err := VerifySignedPayload([]byte("not-json"), keys); err == nil {
-		t.Fatal("非法 envelope 必须报错")
-	}
-	if _, err := VerifySignedPayload([]byte(`{"algorithm":"hs256_v1","key_id":"","payload":"","signature":""}`), keys); err == nil {
-		t.Fatal("缺 key ID 必须报错")
-	}
-	if _, err := VerifySignedPayload([]byte(`{"algorithm":"hs256_v1","key_id":"runtime-v1","payload":"!!!","signature":""}`), keys); err == nil {
-		t.Fatal("非法 payload 编码必须报错")
-	}
-	if _, err := VerifySignedPayload([]byte(`{"algorithm":"hs256_v1","key_id":"runtime-v1","payload":"e30","signature":"!!!"}`), keys); err == nil {
-		t.Fatal("非法 signature 编码必须报错")
-	}
-	if _, err := VerifySignedPayload([]byte(`{"algorithm":"rs256","key_id":"runtime-v1","payload":"e30","signature":"AA"}`), keys); err == nil {
-		t.Fatal("不支持算法必须报错")
-	}
-	if _, err := VerifySignedPayload([]byte(`{"algorithm":"hs256_v1","key_id":"missing","payload":"e30","signature":"AA"}`), keys); err == nil {
-		t.Fatal("未知 key 必须报错")
-	}
-	if _, err := VerifySignedPayload([]byte(`{"algorithm":"hs256_v1","key_id":"runtime-v1","payload":"e30","signature":"AA"}`), keys); err == nil {
-		t.Fatal("签名不匹配必须报错")
-	}
-}
-
 // TestLegacyFramingCompleteNeutralNormalizesToHTTPFailure 锁定历史存量兼容：
 // 2026-11-04 前写入的 payload（outcome=framing_complete_neutral，
 // transition_kind=cooldown_defer）经 payload 解码与 normalizeStoredOutcome 后

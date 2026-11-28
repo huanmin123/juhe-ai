@@ -33,6 +33,7 @@ const connectorOption = (overrides: Partial<ConnectorOption> = {}): ConnectorOpt
   accountType: 'google_oauth',
   oauthType: 'code_assist',
   protocolProfileId: 'gemini_native_v1beta',
+  providerProtocolProfileId: 'profile_gemini_native_v1beta',
 
   defaultProtocolProfile: false,
   protocolSurfaceCode: 'gemini_native',

@@ -73,7 +73,7 @@ func TestListPageHydratesUsageSummaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("usage-group"), ProviderCode: ptrString("openai"),
+		Name: ptrString("usage-group"),
 	}, AccessScope{ViewerID: "owner-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestFindDetailHydratesUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("usage-detail"), ProviderCode: ptrString("openai"),
+		Name: ptrString("usage-detail"),
 	}, AccessScope{ViewerID: "owner-1"})
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +170,7 @@ func TestListPageUsageNilSourceKeepsEmptyShape(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("usage-nil"), ProviderCode: ptrString("openai"),
+		Name: ptrString("usage-nil"),
 	}, AccessScope{ViewerID: "owner-1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestListPageUsageSourceErrorDegrades(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.Create(context.Background(), MutationInput{
-		Name: ptrString("usage-err"), ProviderCode: ptrString("openai"),
+		Name: ptrString("usage-err"),
 	}, AccessScope{ViewerID: "owner-1"}); err != nil {
 		t.Fatal(err)
 	}

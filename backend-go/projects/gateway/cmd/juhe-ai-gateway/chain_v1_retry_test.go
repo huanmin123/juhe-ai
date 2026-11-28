@@ -180,7 +180,7 @@ func newInspectionRetryChain(t *testing.T, fixture *chainFixture, badSSE string,
 		}
 	}
 	credentials := mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": goodUpstream.URL})
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_model) VALUES ('acc_good', ?, 'prof_1', 'openai', 'v1', '备用账户', 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_good', ?, 'prof_1', 'openai', 'v1', '备用账户', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, 'acc_good', 1, ?)`,
 		fixture.groupID, fixture.systemAccount, now)

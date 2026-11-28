@@ -20,6 +20,7 @@ import (
 
 	platformmock "github.com/huanminabc/juhe-ai/backend-go-platform/mockupstream"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -157,7 +158,7 @@ func e2eDropTempDatabase(t *testing.T) {
 	t.Log("e2e 临时子库已删除:", dbName)
 }
 
-// e2eCreateRealAccount 创建真实上游账户（OpenAI-compatible chat）。
+// e2eCreateRealAccount 创建真实上游账户（gpt OpenAI-compatible chat）。
 func (f *fullchainFixture) e2eCreateRealAccount(name, groupID, baseURL, apiKey, model string, extraCreds ...map[string]any) string {
 	f.t.Helper()
 	credentials := map[string]any{"api_key": apiKey, "base_url": baseURL}
@@ -167,15 +168,22 @@ func (f *fullchainFixture) e2eCreateRealAccount(name, groupID, baseURL, apiKey, 
 		}
 	}
 	payload := map[string]any{
-		"providerCode":              "openai",
-		"providerProtocolProfileId": "profile_openai_openai_v1",
-		"name":                      name,
-		"type":                      "api_key",
-		"credentials":               credentials,
-		"supportedModels":           acceptanceExactModels(model),
-		"healthCheckModel":          model,
-		"status":                    "active",
-		"groupId":                   groupID,
+		"providerCode":    "gpt",
+		"name":            name,
+		"type":            "api_key",
+		"credentials":     credentials,
+		"supportedModels": acceptanceExactModels(model),
+		"healthCheckModel": model,
+		"connections": []map[string]any{{
+			"connectionPresetCode": contracts.PresetGPTOpenAIV1,
+			"baseUrl":              baseURL,
+			"endpointModes":        []string{"chat_sse", "chat_json"},
+			"enabled":              true,
+		}},
+		"healthCheckConnectionPresetCode": contracts.PresetGPTOpenAIV1,
+		"healthCheckEndpointMode":         "chat_sse",
+		"status":                          "active",
+		"groupId":                         groupID,
 	}
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", payload, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
@@ -210,18 +218,12 @@ func TestE2EManualRealMix(t *testing.T) {
 	})
 	// J1 进程配置必须在 startFullchainJobsWorker 之前导出（jobs 启动即校验）。
 	// CREDENTIAL_SECRET 必须等于 gateway fixture 的随机 secret——J1 复测探针
-	// 需要用它解密账户上游密钥。
-	inputDir, err := os.MkdirTemp("", "e2e-j1-input")
-	if err != nil {
-		t.Fatalf("J1 input dir: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(inputDir) })
-	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY", inputDir)
+	// 需要用它解密账户上游密钥。签名文件输入通道已退役（A02），不再需要
+	// input 目录与签名键。
 	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID", "e2e0919-j1")
 	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SOURCE", "postgres")
 	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL", appDSN)
 	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_TTL_MS", "600000")
-	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY", "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh")
 	os.Setenv("JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET", gw.secret)
 	admin := &acceptanceClient{t: t, http: gw.admin, baseURL: gw.baseURL}
 	jobs := startFullchainJobsWorker(t, gw)
@@ -454,125 +456,4 @@ func TestE2EManualRealMix(t *testing.T) {
 			_ = os.WriteFile(`F:/sub2api-lite/.local/project-resources/dev/logs/e2e-jobs.log`, data, 0o600)
 		}
 	}
-}
-
-// TestE2EManualRealResponsesBridge BUG-0178 真机验收：真实 chat 上游账户 +
-// 显式 responses -> chat_completions 模型映射，网关 /v1/responses 端到端桥
-// 转换（真实上游兼容性 + 真实 SSE 回转），并以无映射账户做负对照。
-func TestE2EManualRealResponsesBridge(t *testing.T) {
-	if !e2eManualEnabled() {
-		t.Skip("手工 E2E：设置 JUHE_AI_E2E_MANUAL=1 运行")
-	}
-	realBaseURL := e2eRequireEnv("E2E_REAL_BASE_URL")
-	realKey := e2eRequireEnv("E2E_REAL_KEY")
-	appDSN := e2eEnsureTempDatabase(t)
-	t.Cleanup(func() { e2eDropTempDatabase(t) })
-
-	gw := startGateway(t, gatewayEnvOptions{ChainEnabled: true, PGDSN: appDSN})
-	// LIFO：本 cleanup 在 harness TempDir 清理前运行，抢出进程完整日志。
-	t.Cleanup(func() {
-		if gw.process != nil && gw.process.logPath != "" {
-			if data, err := os.ReadFile(gw.process.logPath); err == nil {
-				_ = os.WriteFile(`F:/sub2api-lite/.local/project-resources/dev/logs/e2e-bridge-gateway.log`, data, 0o600)
-			}
-		}
-	})
-	admin := &acceptanceClient{t: t, http: gw.admin, baseURL: gw.baseURL}
-	fixture := &fullchainFixture{t: t, gw: gw, admin: admin}
-	fixture.raiseSystemAPIRateLimits()
-	f := fixture
-
-	bridgeGroup := f.createGroupWithProvider("e2e-桥接组", "openai")
-	bridgeAccount := f.e2eCreateRealAccount("e2e-真号-桥接", bridgeGroup, realBaseURL, realKey, e2eRealModel)
-	// modelMappings 不在创建契约内（bug0162：PATCH 扩展字段），创建后 PATCH。
-	_, patched := admin.do(http.MethodPatch, "/__aisys__/api/accounts/"+bridgeAccount, map[string]any{
-		"expectedConfigRevision": 1,
-		"modelMappings": []map[string]any{{
-			"sourceModel":            e2eRealModel,
-			"sourceEndpointFamily":   "responses",
-			"upstreamModel":          e2eRealModel,
-			"upstreamEndpointFamily": "chat_completions",
-		}},
-	}, wantStatus(http.StatusOK))
-	t.Logf("bridge account id=%s patched=%v", bridgeAccount, patched != nil)
-
-	bridgeStrategy := f.createStrategy("e2e-bridge", "normal", []map[string]any{{"groupId": bridgeGroup, "priority": 1, "weight": 100}}, nil)
-	bridgeKey := f.createAPIKey("e2e-bridge-key", bridgeStrategy)
-
-	// B0 对照：chat 直连必须可用（上游健康基线）。
-	t.Run("B0_chat_baseline", func(t *testing.T) {
-		response := f.chatT(t, bridgeKey, fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"只回复两个字:成功"}],"max_tokens":512}`, e2eRealModel))
-		if response.Status != http.StatusOK {
-			t.Fatalf("B0 status=%d body=%.300s", response.Status, response.Body)
-		}
-		t.Logf("B0 chat reply: %.160s", response.Body)
-	})
-
-	// B1 非流式：/v1/responses 经桥转换打到 chat 上游并回转 Responses JSON。
-	t.Run("B1_responses_buffered", func(t *testing.T) {
-		request, err := http.NewRequest(http.MethodPost, gw.baseURL+"/v1/responses",
-			strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"只回复两个字:成功","stream":false,"max_output_tokens":512}`, e2eRealModel)))
-		if err != nil {
-			t.Fatalf("build request: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+bridgeKey)
-		request.Header.Set("Content-Type", "application/json")
-		response := f.doRawT(t, request)
-		if response.Status != http.StatusOK {
-			t.Fatalf("B1 status=%d body=%.400s", response.Status, response.Body)
-		}
-		if !strings.Contains(response.Body, `"object":"response"`) && !strings.Contains(response.Body, `"object": "response"`) {
-			t.Fatalf("B1 缺少 Responses 对象语义: %.400s", response.Body)
-		}
-		if strings.Contains(response.Body, `"choices"`) {
-			t.Fatalf("B1 响应仍携带 chat completions 特征字段 choices: %.400s", response.Body)
-		}
-		t.Logf("B1 responses reply: %.300s", response.Body)
-	})
-
-	// B2 流式：chat SSE 上游经桥回转 Responses SSE 事件流。
-	t.Run("B2_responses_stream", func(t *testing.T) {
-		request, err := http.NewRequest(http.MethodPost, gw.baseURL+"/v1/responses",
-			strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"只回复两个字:成功","stream":true,"max_output_tokens":512}`, e2eRealModel)))
-		if err != nil {
-			t.Fatalf("build request: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+bridgeKey)
-		request.Header.Set("Content-Type", "application/json")
-		response := f.doRawT(t, request)
-		if response.Status != http.StatusOK {
-			t.Fatalf("B2 status=%d body=%.400s", response.Status, response.Body)
-		}
-		if !strings.Contains(response.ContentType, "text/event-stream") {
-			t.Fatalf("B2 Content-Type=%q 非 SSE", response.ContentType)
-		}
-		if !strings.Contains(response.Body, `"type":"response.`) && !strings.Contains(response.Body, `response.`) {
-			t.Fatalf("B2 缺少 Responses SSE 事件: %.400s", response.Body)
-		}
-		if strings.Contains(response.Body, `"choices"`) {
-			t.Fatalf("B2 流式响应仍携带 chat completions 特征字段 choices: %.400s", response.Body)
-		}
-		t.Logf("B2 stream head: %.300s", response.Body)
-	})
-
-	// B3 负对照：同上游账户不带映射时，/v1/responses 不得以 chat 透传方式
-	// "意外成功"（端点模式闸应淘汰或显式报错）。
-	t.Run("B3_negative_plain_account", func(t *testing.T) {
-		plainGroup := f.createGroupWithProvider("e2e-裸号组", "openai")
-		f.e2eCreateRealAccount("e2e-真号-裸", plainGroup, realBaseURL, realKey, e2eRealModel)
-		strategy := f.createStrategy("e2e-plain", "normal", []map[string]any{{"groupId": plainGroup, "priority": 1, "weight": 100}}, nil)
-		apiKey := f.createAPIKey("e2e-plain-key", strategy)
-		request, err := http.NewRequest(http.MethodPost, gw.baseURL+"/v1/responses",
-			strings.NewReader(fmt.Sprintf(`{"model":%q,"input":"只回复两个字:成功","stream":false}`, e2eRealModel)))
-		if err != nil {
-			t.Fatalf("build request: %v", err)
-		}
-		request.Header.Set("Authorization", "Bearer "+apiKey)
-		request.Header.Set("Content-Type", "application/json")
-		response := f.doRawT(t, request)
-		if response.Status == http.StatusOK && strings.Contains(response.Body, `"choices"`) {
-			t.Fatalf("B3 无映射账户以 chat 透传形态意外成功: %.300s", response.Body)
-		}
-		t.Logf("B3 无映射行为: status=%d body=%.200s", response.Status, response.Body)
-	})
 }

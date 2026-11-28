@@ -26,7 +26,7 @@ func newVideoWorkbenchFlowPG(t *testing.T) *sql.DB {
 		statements := []string{
 			`CREATE SCHEMA IF NOT EXISTS juhe_business`,
 			`CREATE TABLE juhe_business.playground_video_sets (system_account_id text NOT NULL,id text NOT NULL,name text NOT NULL,brief text NOT NULL DEFAULT '',script text NOT NULL DEFAULT '',api_key_id text NOT NULL DEFAULT '',generation_settings jsonb,created_at bigint NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(system_account_id,id))`,
-			`CREATE TABLE juhe_business.playground_video_assets (system_account_id text NOT NULL,id text NOT NULL,set_id text NOT NULL,category text NOT NULL,label text NOT NULL,description text NOT NULL DEFAULT '',archived boolean NOT NULL DEFAULT false,mime_type text NOT NULL,data bytea NOT NULL,byte_size bigint NOT NULL,checksum text NOT NULL,duration_ms bigint NOT NULL DEFAULT 0,created_at bigint NOT NULL,PRIMARY KEY(system_account_id,id),FOREIGN KEY(system_account_id,set_id) REFERENCES juhe_business.playground_video_sets(system_account_id,id) ON DELETE CASCADE)`,
+			`CREATE TABLE juhe_business.playground_video_assets (system_account_id text NOT NULL,id text NOT NULL,set_id text NOT NULL,category text NOT NULL,label text NOT NULL,description text NOT NULL DEFAULT '',archived boolean NOT NULL DEFAULT false,mime_type text NOT NULL,data bytea NOT NULL,byte_size bigint NOT NULL,checksum text NOT NULL,duration_ms bigint NOT NULL DEFAULT 0,created_at bigint NOT NULL,external_url text NOT NULL DEFAULT '',PRIMARY KEY(system_account_id,id),FOREIGN KEY(system_account_id,set_id) REFERENCES juhe_business.playground_video_sets(system_account_id,id) ON DELETE CASCADE)`,
 			`CREATE TABLE juhe_business.playground_video_shots (system_account_id text NOT NULL,id text NOT NULL,set_id text NOT NULL,sort_index integer NOT NULL,title text NOT NULL DEFAULT '',script_excerpt text NOT NULL DEFAULT '',draft_input jsonb NOT NULL,latest_generation_id text NOT NULL DEFAULT '',preferred_generation_id text NOT NULL DEFAULT '',created_at bigint NOT NULL,updated_at bigint NOT NULL,PRIMARY KEY(system_account_id,id),FOREIGN KEY(system_account_id,set_id) REFERENCES juhe_business.playground_video_sets(system_account_id,id) ON DELETE CASCADE)`,
 			`CREATE TABLE juhe_business.playground_video_generations (system_account_id text NOT NULL,id text NOT NULL,set_id text NOT NULL,shot_id text NOT NULL,attempt_no integer NOT NULL,request_id text NOT NULL,request_hash text NOT NULL,request_snapshot_json jsonb NOT NULL,status text NOT NULL,media_job_id text NOT NULL DEFAULT '',error_message text NOT NULL DEFAULT '',last_known_status text NOT NULL DEFAULT '',tracking_state text NOT NULL DEFAULT 'available',tracking_error text NOT NULL DEFAULT '',input_tail_mime text NOT NULL DEFAULT '',input_tail_data bytea NOT NULL DEFAULT ''::bytea,created_at bigint NOT NULL,updated_at bigint NOT NULL,completed_at bigint NOT NULL DEFAULT 0,PRIMARY KEY(system_account_id,id),UNIQUE(system_account_id,shot_id,attempt_no),FOREIGN KEY(system_account_id,shot_id) REFERENCES juhe_business.playground_video_shots(system_account_id,id) ON DELETE CASCADE,FOREIGN KEY(system_account_id,set_id) REFERENCES juhe_business.playground_video_sets(system_account_id,id) ON DELETE CASCADE)`,
 			`CREATE TABLE juhe_business.playground_video_request_dedup (system_account_id text NOT NULL,request_id text NOT NULL,request_hash text NOT NULL,target_set_id text NOT NULL,target_shot_id text NOT NULL,generation_id text NOT NULL,deleted boolean NOT NULL DEFAULT false,created_at bigint NOT NULL,PRIMARY KEY(system_account_id,request_id))`,
@@ -118,7 +118,10 @@ func TestVideoWorkbenchHTTPPromptLifecycleAndIdempotencyPG(t *testing.T) {
 	if err := json.Unmarshal(dispatch.calls[0].Request.Body, &outbound); err != nil {
 		t.Fatal(err)
 	}
-	if outbound["prompt"] != "海边日出" || outbound["model"] != "doubao-seedance-2-0-260128" || dispatch.calls[0].Request.APIKeyID != "key_1" || dispatch.calls[0].Request.OwnerID != "sys_user_1" {
+	// 出站 prompt 是编译对象（workbenchCompiledPrompt：Text + 各引用 ID/URL
+	// 列表），纯文本请求只落 Text，引用列表为 null。
+	promptObject, _ := outbound["prompt"].(map[string]any)
+	if promptObject == nil || promptObject["Text"] != "海边日出" || promptObject["ImageIDs"] != nil || promptObject["AudioIDs"] != nil || promptObject["VideoIDs"] != nil || promptObject["VideoURLs"] != nil || outbound["model"] != "doubao-seedance-2-0-260128" || dispatch.calls[0].Request.APIKeyID != "key_1" || dispatch.calls[0].Request.OwnerID != "sys_user_1" {
 		t.Fatalf("outbound: %+v", dispatch.calls[0].Request)
 	}
 	if _, ok := outbound["input_images"]; ok || outbound["return_last_frame"] != true {
@@ -259,28 +262,38 @@ func TestVideoWorkbenchHTTPImageReferencePG(t *testing.T) {
 	if err := json.Unmarshal(created.Body.Bytes(), &generationEnvelope); err != nil || generationEnvelope.Data.GenerationID == "" {
 		t.Fatalf("reference receipt: %s, %v", created.Body.String(), err)
 	}
+	// 出站 prompt 是编译对象（workbenchCompiledPrompt）：Text 落 @ImageN 编
+	// 译文，ImageIDs 绑定素材稳定 ID，未引用的音频/视频列表为空。
 	var outbound struct {
-		Prompt  string                       `json:"prompt"`
+		Prompt struct {
+			Text      string   `json:"Text"`
+			ImageIDs  []string `json:"ImageIDs"`
+			AudioIDs  []string `json:"AudioIDs"`
+			VideoIDs  []string `json:"VideoIDs"`
+			VideoURLs []string `json:"VideoURLs"`
+		} `json:"prompt"`
 		Images  []struct{ Role, URL string } `json:"input_images"`
 		Seconds int                          `json:"seconds"`
 	}
 	if err := json.Unmarshal(dispatch.calls[0].Request.Body, &outbound); err != nil {
 		t.Fatal(err)
 	}
-	if outbound.Prompt != "让 @Image1 转身" || outbound.Seconds != 10 || len(outbound.Images) != 1 || outbound.Images[0].Role != "reference_image" || !strings.HasPrefix(outbound.Images[0].URL, "data:image/png;base64,") {
+	if outbound.Prompt.Text != "让 @Image1 转身" || len(outbound.Prompt.ImageIDs) != 1 || outbound.Prompt.ImageIDs[0] != assetID || len(outbound.Prompt.AudioIDs) != 0 || len(outbound.Prompt.VideoIDs) != 0 || len(outbound.Prompt.VideoURLs) != 0 || outbound.Seconds != 10 || len(outbound.Images) != 1 || outbound.Images[0].Role != "reference_image" || !strings.HasPrefix(outbound.Images[0].URL, "data:image/png;base64,") {
 		t.Fatalf("reference dispatch: %+v", outbound)
 	}
 	blocked := doJSON(mux, http.MethodDelete, prefix+"/sets/"+setID+"/assets/"+assetID, nil)
 	if blocked.Code != http.StatusConflict {
 		t.Fatalf("active asset deletion: %d %s", blocked.Code, blocked.Body.String())
 	}
+	// abandon 只收敛本地跟踪（设计 §素材生命周期：任何版本引用存在即 409），
+	// abandoned 的 V1 快照仍占用素材，不得静默解除版本引用。
 	abandoned := doJSON(mux, http.MethodPost, prefix+"/generations/"+generationEnvelope.Data.GenerationID+"/abandon", nil)
 	if abandoned.Code != http.StatusOK {
 		t.Fatalf("abandon: %d %s", abandoned.Code, abandoned.Body.String())
 	}
-	deleted := doJSON(mux, http.MethodDelete, prefix+"/sets/"+setID+"/assets/"+assetID, nil)
-	if deleted.Code != http.StatusNoContent {
-		t.Fatalf("terminal asset deletion: %d %s", deleted.Code, deleted.Body.String())
+	stillBlocked := doJSON(mux, http.MethodDelete, prefix+"/sets/"+setID+"/assets/"+assetID, nil)
+	if stillBlocked.Code != http.StatusConflict || !strings.Contains(stillBlocked.Body.String(), "V1") {
+		t.Fatalf("abandoned generation must keep the version reference: %d %s", stillBlocked.Code, stillBlocked.Body.String())
 	}
 	history := doJSON(mux, http.MethodGet, prefix+"/generations/"+generationEnvelope.Data.GenerationID+"/input-snapshot", nil)
 	var snapshotEnvelope struct {

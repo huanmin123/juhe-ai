@@ -281,7 +281,10 @@ func nullFloatPtr(value sql.NullFloat64) *float64 {
 
 // usageCatalogModeFromEndpointModes 从 models.supported_endpoint_modes_json 反推
 // 旧目录行 mode（与 gateway chain_catalog.go catalogDeriveLegacyModeAndProtocols
-// 同优先级：video > audio > image_generation > embedding > responses > chat）。
+// 同优先级：rerank > video > audio > image_generation > embedding > responses >
+// chat）。计数辅助 mode message_token_counting / count_tokens 是对话族附属接口，
+// 不参与行主 mode 竞争，仅纯辅助行回落 embedding（2026-11-21 模型广场向量分类
+// 复查定案；T244 口径对齐补 rerank/embeddings 分支与辅助拆分）。
 func usageCatalogModeFromEndpointModes(raw string) string {
 	var modes []string
 	if strings.TrimSpace(raw) == "" || json.Unmarshal([]byte(raw), &modes) != nil {
@@ -298,16 +301,26 @@ func usageCatalogModeFromEndpointModes(raw string) string {
 		return false
 	}
 	switch {
+	case has("rerank_json"):
+		return "rerank"
 	case has("video_create", "video_get", "video_content", "video_cancel"):
 		return "video"
 	case has("audio_speech", "audio_transcription_json", "realtime_session"):
 		return "audio"
 	case has("images_json"):
 		return "image_generation"
-	case has("message_token_counting", "count_tokens", "embed_content"):
+	case has("embeddings_json", "embed_content"):
 		return "embedding"
 	case has("responses_json", "responses_sse"):
 		return "responses"
+	case has("chat_json", "chat_sse", "messages_json", "messages_sse",
+		"generate_content_json", "generate_content_sse",
+		"interactions_json", "interactions_sse"):
+		return "chat"
+	case has("message_token_counting", "count_tokens"):
+		// 纯辅助计数行（无任何主 mode 声明）回落 embedding；chat 行附属计数
+		// 协议已在上方命中 chat，不改变行主类别。
+		return "embedding"
 	default:
 		return "chat"
 	}

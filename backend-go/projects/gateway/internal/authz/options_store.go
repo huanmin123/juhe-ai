@@ -210,8 +210,8 @@ func (s *Store) ListAuthorizationGranteeGroups(ctx context.Context, options auth
 		clauses = append(clauses, "groups.id IN ("+placeholders(len(ids))+")")
 		params = append(params, idsToAny(ids)...)
 	}
-	// groups.provider_code 已随供应商解耦退役（设计 §8）：providerCode 仅作为
-	// 公开 API 兼容入参接受，不参与分组过滤。
+	// 组无 provider 维度（设计 §8）：providerCode 查询参数在路由层直接 400，
+	// 不进入本查询。
 	if keyword := strings.TrimSpace(options.Keyword); keyword != "" {
 		clauses = append(clauses, "(groups.name >= ? AND groups.name < ?)")
 		params = append(params, keyword, textPrefixUpperBound(keyword))

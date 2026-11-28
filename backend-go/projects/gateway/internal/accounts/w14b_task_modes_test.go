@@ -14,7 +14,6 @@ import (
 func TestW14BTestTaskCancelFailArms(t *testing.T) {
 	env := newTestEnv(t)
 	env.exec(t, w14bTestSessionDDL)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()
@@ -74,7 +73,6 @@ func TestW14BTestTaskCancelFailArms(t *testing.T) {
 
 func TestW14BTargetModelModesWithMapping(t *testing.T) {
 	env := newTestEnv(t)
-	seedOpenAICompatibleProvider(t, env)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 	ctx := context.Background()
@@ -92,7 +90,7 @@ func TestW14BTargetModelModesWithMapping(t *testing.T) {
 			'["chat_json","chat_sse","responses_json","responses_sse"]', '2024-07-18', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
 		       ('mod-fixture-custom-a-gpt', 'gpt', 'custom-a', 'custom-a', 'builtin', 'active',
 			'["chat_json","chat_sse"]', '2024-06-01', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
-			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, system_account_id = EXCLUDED.system_account_id, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
+			ON CONFLICT (id) DO UPDATE SET vendor_code = EXCLUDED.vendor_code, public_model = EXCLUDED.public_model, upstream_model = EXCLUDED.upstream_model, scope = EXCLUDED.scope, status = EXCLUDED.status, supported_endpoint_modes_json = EXCLUDED.supported_endpoint_modes_json, release_date = EXCLUDED.release_date, shutdown_date = EXCLUDED.shutdown_date, catalog_visible = EXCLUDED.catalog_visible, catalog_order = EXCLUDED.catalog_order, created_at = EXCLUDED.created_at, updated_at = EXCLUDED.updated_at`)
 	// 账户模型映射：gpt-4o-mini → custom-a（触发映射解析 + 目录缓存臂）；
 	// B4 W2 目标形态直插。
 	env.seedEntryMapping(t, "acc-w14b-map", "gpt_openai_v1", "gpt-4o-mini", "chat_completions", "custom-a", "chat_completions", 1)

@@ -7,16 +7,20 @@ import (
 	"strings"
 )
 
-// Grok OAuth constants mirror grok-oauth.service.ts.
+// Grok OAuth constants mirror grok-oauth.service.ts. 授权/刷新端点由
+// shared/contracts registry 派生（oauth_endpoints.go）。
 const (
-	GrokOAuthAuthorizeURL = "https://auth.x.ai/oauth2/authorize"
-	GrokOAuthTokenURL     = "https://auth.x.ai/oauth2/token"
-	GrokOAuthClientID     = "b1a00492-073a-47ea-816f-4c329264a828"
-	GrokOAuthScope        = "openid profile email offline_access grok-cli:access api:access"
-	GrokOAuthRedirectURI  = "http://127.0.0.1:56121/callback"
-	GrokOAuthBaseURL      = "https://cli-chat-proxy.grok.com/v1"
-	grokSessionNamespace  = "grok-oauth:sessions"
-	grokDefaultTokenTTL   = 6 * 60 * 60 // seconds
+	GrokOAuthClientID    = "b1a00492-073a-47ea-816f-4c329264a828"
+	GrokOAuthScope       = "openid profile email offline_access grok-cli:access api:access"
+	GrokOAuthRedirectURI = "http://127.0.0.1:56121/callback"
+	GrokOAuthBaseURL     = "https://cli-chat-proxy.grok.com/v1"
+	grokSessionNamespace = "grok-oauth:sessions"
+	grokDefaultTokenTTL  = 6 * 60 * 60 // seconds
+)
+
+var (
+	GrokOAuthAuthorizeURL = mustOAuthEndpoints("xai").AuthorizationURL
+	GrokOAuthTokenURL     = mustOAuthEndpoints("xai").RefreshURL
 )
 
 // grokOAuthSession mirrors GrokOAuthSession.

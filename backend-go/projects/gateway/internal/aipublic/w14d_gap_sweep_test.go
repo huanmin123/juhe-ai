@@ -175,7 +175,7 @@ func TestW14dAccountGapSweep(t *testing.T) {
 	for _, body := range []string{
 		`{"accountId":"` + accountA + `","foo":1}`,
 		`{"accountId":"` + accountA + `","supportedModels":["   "]}`,
-		`{"accountId":"` + accountA + `","supportedModels":["` + strings.Repeat("m", 121) + `"]}`,
+		`{"accountId":"` + accountA + `","supportedModels":["` + strings.Repeat("m", 201) + `"]}`,
 		`{"accountId":"` + accountA + `","notes":"` + strings.Repeat("n", 1001) + `"}`,
 	} {
 		status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/update", body, token)

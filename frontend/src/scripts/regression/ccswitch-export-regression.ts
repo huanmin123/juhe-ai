@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 
-import type { ProviderDefinition, RouteStrategyGroupBindingSummary } from '../../types/domain'
+import type { RouteStrategyGroupBindingSummary } from '../../types/domain'
 import {
   buildCcSwitchExportModelOptions,
   buildCcSwitchExportGroupOptions,
@@ -58,10 +58,9 @@ assert.deepEqual(ccswitchClientOptions, [
 ])
 const groups = buildCcSwitchExportGroupOptions([
   {
-    id: 'binding-openai',
-    groupId: 'group-openai',
-    groupName: 'OpenAI 分组',
-    providerCode: 'gpt',
+    id: 'binding-gpt',
+    groupId: 'group-gpt',
+    groupName: 'GPT 分组',
     priority: 10,
     weight: 1,
     status: 'active',
@@ -71,7 +70,6 @@ const groups = buildCcSwitchExportGroupOptions([
     id: 'binding-disabled',
     groupId: 'group-disabled',
     groupName: '停用分组',
-    providerCode: 'gemini',
     priority: 10,
     weight: 1,
     status: 'disabled',
@@ -81,34 +79,17 @@ const groups = buildCcSwitchExportGroupOptions([
     id: 'binding-group-disabled',
     groupId: 'group-unavailable',
     groupName: '不可用分组',
-    providerCode: 'gpt',
     priority: 10,
     weight: 1,
     status: 'active',
     groupEnabled: false
   }
-] satisfies RouteStrategyGroupBindingSummary[], [
-  {
-    id: 'gpt',
-    code: 'gpt',
-    name: 'GPT',
-    enabled: true,
-    defaultProtocolProfileId: 'profile_gpt_openai_v1',
-    protocolCode: 'openai',
-    protocolVersion: 'v1',
-    baseUrl: 'https://api.openai.com/v1',
-    defaultHealthCheckModel: 'gpt-5.4-mini',
-    defaultSupportedModels: [],
-    accountTypes: ['api_key'],
-    capabilities: [],
-    protocolProfiles: []
-  }
-] satisfies ProviderDefinition[])
+] satisfies RouteStrategyGroupBindingSummary[])
+// 组无 provider 维度（供应商解耦设计 §8）：导出分组选项不再携带
+// providerCode/providerName，标签只显示分组名。
 assert.deepEqual(groups, [{
-  groupId: 'group-openai',
-  groupName: 'OpenAI 分组',
-  providerCode: 'gpt',
-  providerName: 'GPT',
+  groupId: 'group-gpt',
+  groupName: 'GPT 分组',
   defaultModel: ''
 }])
 assert.deepEqual(buildCcSwitchExportModelOptions([
@@ -126,25 +107,25 @@ assert.equal(isCcSwitchExportModelSelectionValid([
 assert.equal(isCcSwitchExportModelSelectionValid([
   { label: 'GPT 5.4 Mini', value: 'gpt-5.4-mini' }
 ], 'gpt-5.4'), false)
-assert.equal(shouldLoadCcSwitchExportModelOptions({ groupId: 'group-openai' }), true)
+assert.equal(shouldLoadCcSwitchExportModelOptions({ groupId: 'group-gpt' }), true)
 assert.equal(shouldLoadCcSwitchExportModelOptions({
-  groupId: 'group-openai',
-  catalogGroupId: 'group-openai',
+  groupId: 'group-gpt',
+  catalogGroupId: 'group-gpt',
   modelsReady: true
 }), false)
 assert.equal(shouldLoadCcSwitchExportModelOptions({
-  groupId: 'group-openai',
-  catalogGroupId: 'group-openai',
+  groupId: 'group-gpt',
+  catalogGroupId: 'group-gpt',
   modelsLoading: true
 }), false)
 assert.equal(shouldLoadCcSwitchExportModelOptions({
   groupId: 'group-gemini',
-  catalogGroupId: 'group-openai',
+  catalogGroupId: 'group-gpt',
   modelsReady: true
 }), true)
 assert.equal(shouldLoadCcSwitchExportModelOptions({
   groupId: 'group-gemini',
-  catalogGroupId: 'group-openai',
+  catalogGroupId: 'group-gpt',
   modelsLoading: true
 }), true)
 

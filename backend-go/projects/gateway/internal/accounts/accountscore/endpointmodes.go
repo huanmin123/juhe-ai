@@ -48,7 +48,11 @@ const (
 	GeminiOpenAIChatV1BetaProfileID = "profile_gemini_openai_chat_v1beta"
 	MinimaxOpenAIV1ProfileID        = "profile_minimax_openai_v1"
 	VolcengineOpenAIV1ProfileID     = "profile_volcengine_openai_v1"
-	QwenOpenAIV1ProfileID           = "profile_qwen_openai_v1"
+	// VolcengineOpenSpeechProfileID 是 volcengine_openspeech preset 的档案 ID
+	// （registry ProfileID）。与 ark 档案同属 volcengine openai 协议族，媒体
+	// 写侧与能力矩阵按同一族放行。
+	VolcengineOpenSpeechProfileID = "profile_volcengine_openspeech_v1"
+	QwenOpenAIV1ProfileID         = "profile_qwen_openai_v1"
 )
 
 // AnthropicMessagesEndpointModeValues 是 anthropic 族 pin 档案（deepseek/glm

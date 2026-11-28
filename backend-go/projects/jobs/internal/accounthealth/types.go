@@ -46,7 +46,6 @@ type ProbeRequest struct {
 	MutateAccount bool           `json:"mutate_account"`
 	SourceFence   *SourceFence   `json:"source_fence,omitempty"`
 	KeyModelFence *KeyModelFence `json:"key_model_fence,omitempty"`
-	sourcePath    string         `json:"-"`
 }
 
 type Projection struct {

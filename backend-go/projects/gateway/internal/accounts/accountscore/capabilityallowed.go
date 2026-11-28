@@ -230,7 +230,8 @@ func resolveCapabilityWriteContext(providerCode, accountType string, profile Pro
 		return capabilityMatrixGlmOpenAI, glmOpenAIVocabulary()
 	case IsMinimaxProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, MinimaxOpenAIV1ProfileID):
 		return capabilityMatrixMinimax, append([]string{}, MinimaxMediaEndpointModeValues...)
-	case IsVolcengineProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, VolcengineOpenAIV1ProfileID):
+	case IsVolcengineProviderCodeToken(providerCode) && openaiProtocol &&
+		profileUnpinnedMatches(profileID, VolcengineOpenAIV1ProfileID, VolcengineOpenSpeechProfileID):
 		return capabilityMatrixVolcengine, append([]string{}, VolcengineEndpointModeValues...)
 	case IsQwenProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, QwenOpenAIV1ProfileID):
 		return capabilityMatrixQwen, append([]string{}, QwenEndpointModeValues...)
@@ -278,7 +279,8 @@ func legacyDefaultEndpointModes(providerCode, accountType string, profile Protoc
 		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: GlmProviderCode, AccountType: accountType})
 	case IsMinimaxProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, MinimaxOpenAIV1ProfileID):
 		return []string{"audio_speech"}
-	case IsVolcengineProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, VolcengineOpenAIV1ProfileID):
+	case IsVolcengineProviderCodeToken(providerCode) && openaiProtocol &&
+		profileUnpinnedMatches(profileID, VolcengineOpenAIV1ProfileID, VolcengineOpenSpeechProfileID):
 		return []string{"video_get"}
 	case IsQwenProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, QwenOpenAIV1ProfileID):
 		return []string{"video_get"}

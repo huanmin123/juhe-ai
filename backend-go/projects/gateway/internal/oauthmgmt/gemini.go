@@ -13,10 +13,9 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 )
 
-// Gemini OAuth constants mirror gemini-oauth.service.ts.
+// Gemini OAuth constants mirror gemini-oauth.service.ts. 授权/刷新端点由
+// shared/contracts registry 派生（oauth_endpoints.go）。
 const (
-	GeminiOAuthAuthorizeURL    = "https://accounts.google.com/o/oauth2/v2/auth"
-	GeminiOAuthTokenURL        = "https://oauth2.googleapis.com/token"
 	GeminiOAuthRedirectURI     = "http://localhost:1455/auth/callback"
 	GeminiCLIOAuthRedirectURI  = "https://codeassist.google.com/authcode"
 	GeminiCLIOAuthClientID     = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com"
@@ -26,6 +25,11 @@ const (
 	geminiOAuthDefaultBaseURL  = "https://generativelanguage.googleapis.com"
 	geminiCLIDefaultBaseURL    = "https://cloudcode-pa.googleapis.com"
 	geminiSessionNamespace     = "gemini-oauth:sessions"
+)
+
+var (
+	GeminiOAuthAuthorizeURL = mustOAuthEndpoints("gemini").AuthorizationURL
+	GeminiOAuthTokenURL     = mustOAuthEndpoints("gemini").RefreshURL
 )
 
 // geminiCLIEndpointModes mirrors geminiCliEndpointModes.

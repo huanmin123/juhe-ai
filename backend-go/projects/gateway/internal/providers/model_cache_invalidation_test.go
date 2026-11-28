@@ -265,8 +265,8 @@ func TestProvidersModelCacheInvalidationDelete(t *testing.T) {
 
 	// The bound delete commits and publishes the deleted reason（绑定守卫已删）.
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, name) VALUES ('acc-inv', 'sys-inv', 'A1')`)
-	env.exec(t, `INSERT INTO account_supported_models (account_id, model_id)
-		SELECT 'acc-inv', id FROM models WHERE id = 'cu-2'`)
+	env.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, catalog_model_id)
+		SELECT 'acc-inv', 'asm_acc-inv', upstream_model, 'exact', id FROM models WHERE id = 'cu-2'`)
 	code, bound := env.do(t, http.MethodDelete, "/__aisys__/api/providers/gpt/models/cu-2", "")
 	if code != http.StatusOK {
 		t.Fatalf("bound delete: %d %v", code, bound)

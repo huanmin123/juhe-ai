@@ -26,10 +26,7 @@ type ModelCheckRetentionStore struct {
 }
 
 func (s *ModelCheckRetentionStore) schema() string {
-	if s.DB.Postgres {
-		return "juhe_j3b"
-	}
-	return ""
+	return "juhe_j3b"
 }
 
 func (s *ModelCheckRetentionStore) table(name string) string {

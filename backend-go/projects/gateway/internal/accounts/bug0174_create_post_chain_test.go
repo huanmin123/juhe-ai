@@ -29,13 +29,12 @@ func bug0174CreateInput(name string) CreateInput {
 	healthMode := "chat_json"
 	healthPreset := "gpt_openai_v1"
 	return CreateInput{
-		ProviderCode:              "gpt",
-		ProviderProtocolProfileID: "prof-gpt",
-		Name:                      name,
-		AccountType:               "api_key",
-		Credentials:               Credentials{"api_key": "sk-live-secret-1234567890", "base_url": "https://api.openai.com/v1"},
-		SupportedModelItems:           testExactSupportItems("gpt-4o-mini"),
-		Status:                    CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
+		ProviderCode:        "gpt",
+		Name:                name,
+		AccountType:         "api_key",
+		Credentials:         Credentials{"api_key": "sk-live-secret-1234567890", "base_url": "https://api.openai.com/v1"},
+		SupportedModelItems: testExactSupportItems("gpt-4o-mini"),
+		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
 			BaseURL:              "https://api.openai.com/v1",
@@ -83,10 +82,12 @@ func TestCreateHealthInputSnapshotAndRevisionAdvance(t *testing.T) {
 	if got := env.queryCell(t, `SELECT dispatch_revision FROM accounts WHERE id = ?`, result.ID); got != "2" {
 		t.Fatalf("persisted dispatch_revision = %q, want 2", got)
 	}
-	// dispatch_revision_changed circuit outbox row.
+	// dispatch_revision_changed circuit outbox row（outbox 投影隔离 8fd452145：
+	// 主投影恰一行，J3b 投影孪生行由批量族全表计数钉住）.
 	if got := env.count(t, `SELECT COUNT(*) FROM account_circuit_outbox
 		WHERE account_id = ? AND event_type = 'dispatch_revision_changed'
-			AND dispatch_revision = 2 AND dedupe_key LIKE 'dispatch:%'`, result.ID); got != 1 {
+			AND dispatch_revision = 2 AND dedupe_key LIKE 'dispatch:%'
+			AND projection_key = 'account_circuit_runtime_v1'`, result.ID); got != 1 {
 		t.Fatalf("circuit outbox dispatch rows = %d, want 1", got)
 	}
 	// The probe-candidate version row (direct_input_reader hard JOINs this
@@ -115,18 +116,11 @@ func TestCreateSnapshotSkipsNonHealthCapable(t *testing.T) {
 	env.seedOwnerWithLimit(t, owner, nil)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	// B1 断点批：registry 中 google_oauth 仅注册于 gemini driver，本用例补
-	// gemini vendors 行（vendor 归属校验，设计 §9.1）、供应商行与 owner 默认
-	// 分组（组合前提）。
+	// gemini vendors 行（vendor 归属校验，设计 §9.1）与 owner 默认分组（组合
+	// 前提）。
 	env.seedVendor(t, "gemini")
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-gemini', 'gemini', 'Gemini', 1, ?, ?)`, now, now)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
 		VALUES ('grp-gemini-default', ?, 'gemini-default', 1, 1, 'personal', ?, ?)`, owner, now, now)
-	env.exec(t, `INSERT INTO provider_protocol_profiles (id, provider_code, name, enabled,
-		protocol_code, protocol_version, base_url, default_health_check_model, account_types_json,
-		capabilities_json, created_at, updated_at)
-		VALUES ('prof-gemini-goog', 'gemini', 'Gemini Google OAuth', 1, 'gemini', 'v1beta', 'https://generativelanguage.googleapis.com',
-		'gpt-4o-mini', '["google_oauth"]', '[]', ?, ?)`, now, now)
 
 	// B1 断点批（设计 §1.1/§8）：registry 中 google_oauth 仅注册于 gemini
 	// driver；连接集合与健康检查三件套按 gemini_native_v1beta 形态显式提交
@@ -136,10 +130,9 @@ func TestCreateSnapshotSkipsNonHealthCapable(t *testing.T) {
 	healthMode := "generate_content_json"
 	healthPreset := "gemini_native_v1beta"
 	input := CreateInput{
-		ProviderCode:              "gemini",
-		ProviderProtocolProfileID: "prof-gemini-goog",
-		Name:                      "chain-b",
-		AccountType:               "google_oauth",
+		ProviderCode: "gemini",
+		Name:         "chain-b",
+		AccountType:  "google_oauth",
 		Credentials: Credentials{
 			"refresh_token": "rt-secret-1234567890",
 			"client_id":     "cid-secret-1234567890",
@@ -148,7 +141,7 @@ func TestCreateSnapshotSkipsNonHealthCapable(t *testing.T) {
 			"base_url":      "https://generativelanguage.googleapis.com",
 		},
 		SupportedModelItems: testExactSupportItems("gpt-4o-mini"),
-		Status:          CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
+		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
 			BaseURL:              "https://generativelanguage.googleapis.com",
@@ -388,9 +381,6 @@ func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, owner)
 	env.seedOwnerWithLimit(t, owner, nil)
 	env.seedVendor(t, "deepseek")
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO providers (id, code, name, enabled, created_at, updated_at)
-		VALUES ('prov-deepseek', 'deepseek', 'DeepSeek', 1, ?, ?)`, now, now)
 	// 绑定断言要求目标行可计价（BUG-0344），夹具补 input/output 直价。
 	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
 		supported_endpoint_modes_json, catalog_visible, input_usd_per_1m, output_usd_per_1m, created_at, updated_at)
@@ -402,13 +392,12 @@ func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 	healthMode := "chat_sse"
 	healthPreset := "deepseek_openai_v1"
 	input := CreateInput{
-		ProviderCode:              "deepseek",
-		ProviderProtocolProfileID: "prof-deepseek",
-		Name:                      "chain-d",
-		AccountType:               "api_key",
-		Credentials:               Credentials{"api_key": "sk-deepseek-secret-1234567890", "base_url": "https://api.deepseek.com"},
-		SupportedModelItems:           testExactSupportItems(healthModel),
-		Status:                    CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
+		ProviderCode:        "deepseek",
+		Name:                "chain-d",
+		AccountType:         "api_key",
+		Credentials:         Credentials{"api_key": "sk-deepseek-secret-1234567890", "base_url": "https://api.deepseek.com"},
+		SupportedModelItems: testExactSupportItems(healthModel),
+		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
 		Connections: []ConnectionInput{{
 			ConnectionPresetCode: healthPreset,
 			BaseURL:              "https://api.deepseek.com",

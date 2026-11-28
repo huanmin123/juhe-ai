@@ -339,7 +339,7 @@ func TestW11AExpiryForWriteArms(t *testing.T) {
 }
 
 func TestW11ACascadeLimitsAndSprintf(t *testing.T) {
-	if cascadeTeamMemberLimit() <= 0 || cascadeTeamGrantLimit() <= 0 || cascadeFanoutLimit() <= 0 {
+	if cascadeTeamGrantLimit() <= 0 || cascadeFanoutLimit() <= 0 {
 		t.Fatal("cascade limits must be positive")
 	}
 	if got := failf("x %s", "y").Error(); got != "x y" {

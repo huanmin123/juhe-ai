@@ -11,7 +11,6 @@ const launcherPath = join(repoRoot, 'scripts', 'start-go-project.mjs')
 const launcherSource = readFileSync(launcherPath, 'utf8')
 const powershellSource = readFileSync(join(repoRoot, 'deploy', 'start.ps1'), 'utf8')
 const shellSource = readFileSync(join(repoRoot, 'deploy', 'start.sh'), 'utf8')
-const j1InputSigningKey = Buffer.alloc(32, 17).toString('base64url')
 
 for (const source of [powershellSource, shellSource]) {
   assert.match(source, /juhe-ai-gateway/u, 'release startup must run Go gateway')
@@ -95,10 +94,11 @@ function assertLauncherRejectsJ1WithoutGoOwner() {
   }
 }
 
-// 2026-10-24/25 存储收口：J1 的 INSTANCE_ID 缺省主机名、INPUT_DIRECTORY 自动
-// 创建、SIGNING_KEY 自动生成并持久化、CREDENTIAL_SECRET 缺省取 JUHE_AI_SECRET、
-// 输入源恒 PG 直读——launcher 不注入、不硬校验，缺省启动必须成功；已退役的
-// J1 STORE/DATABASE_PATH/INPUT_SOURCE 即使显式注入也必须被 drop。
+// 2026-10-24/25 存储收口：J1 的 INSTANCE_ID 缺省主机名、CREDENTIAL_SECRET
+// 缺省取 JUHE_AI_SECRET、输入源恒 PG 直读——launcher 不注入、不硬校验，缺省
+// 启动必须成功；已退役的 J1 STORE/DATABASE_PATH/INPUT_SOURCE 即使显式注入也
+// 必须被 drop。签名文件输入通道（输入目录/签名键/密钥 ID）已随 A02 退役，
+// 其回归断言见 assertLauncherForwardsProjectScopedPaths。
 function assertLauncherLeavesJ1IdentityToGoDefaults() {
   const result = runLauncher('jobs', {
     JUHE_AI_ACCOUNT_HEALTH_STORE: 'sqlite',
@@ -109,8 +109,6 @@ function assertLauncherLeavesJ1IdentityToGoDefaults() {
     assert.equal(result.status, 0, `J1 must start without launcher-provided identity env: ${result.output}`)
     for (const name of [
       'JUHE_AI_ACCOUNT_HEALTH_INSTANCE_ID',
-      'JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY',
-      'JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY',
       'JUHE_AI_ACCOUNT_HEALTH_CREDENTIAL_SECRET',
       // 2026-10-24/25 存储收口：J1 store 选择族与 sqlite 路径族退役，注入值不得进入子进程。
       'JUHE_AI_ACCOUNT_HEALTH_STORE',
@@ -128,9 +126,11 @@ function assertLauncherLeavesJ1IdentityToGoDefaults() {
 function assertLauncherForwardsProjectScopedPaths() {
   const jobs = runLauncher('jobs', {
     // 2026-09-19 零配置收口：J1 显式输入面配置原样透传；2026-10-25 起 J1 输入
-    // 源恒 PG 直读，POSTGRES_URL 为存储面透传样例。
+    // 源恒 PG 直读，POSTGRES_URL 为存储面透传样例。2026-11-28 A02：签名文件
+    // 输入通道退役，目录/签名键/密钥 ID 即使显式注入也必须被 drop。
     JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY: './data/account-health-inputs',
-    JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY: j1InputSigningKey,
+    JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY: Buffer.alloc(32, 17).toString('base64url'),
+    JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID: 'retired-key-id',
     JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL: 'postgres://j1-direct-input',
     // J1/worker 强制常开后无 ENABLED 开关：以下历史开关残留必须被 launcher
     // 显式 drop，不得进入 jobs 子进程（开关移除回归注入）。
@@ -194,8 +194,12 @@ function assertLauncherForwardsProjectScopedPaths() {
     }
     assert.equal(jobs.childEnvironment.JUHE_AI_TABLE_MONITOR_DATABASE_PATH, undefined,
       'the retired JUHE_AI_TABLE_MONITOR_DATABASE_PATH must not be forwarded to the jobs child')
-    assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY, './data/account-health-inputs')
-    assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY, j1InputSigningKey)
+    assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_INPUT_DIRECTORY, undefined,
+      'the retired J1 signed-file input directory must not be forwarded to the jobs child')
+    assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY, undefined,
+      'the retired J1 signed-file input signing key must not be forwarded to the jobs child')
+    assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_INPUT_SIGNING_KEY_ID, undefined,
+      'the retired J1 signed-file input key ID must not be forwarded to the jobs child')
     assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL, 'postgres://j1-direct-input')
     assert.equal(jobs.childEnvironment.JUHE_AI_ACCOUNT_HEALTH_JOBS_OWNER, 'go')
     assert.equal(jobs.childEnvironment.JUHE_AI_JOBS_HEALTH_LISTEN_ADDRESS, '127.0.0.1:3305')
