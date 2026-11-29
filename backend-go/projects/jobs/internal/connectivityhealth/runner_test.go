@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-// TestShouldScheduleBalanceProbe 锁定余额自动探测意图条件（T260：《AI账户
-// 上游余额查询设计》§7 契约在连通性通道的镜像）：非授权实例、api_key、
-// 未开启（enabled=0 且 config='{}'）、首次成功（pre last_health_success_at
-// 为空）。激活/恢复场景的恒写语义在 processCandidate 的 success 分支
-// （restore || shouldScheduleBalanceProbe），不在本函数。
-func TestShouldScheduleBalanceProbe(t *testing.T) {
+// TestBalanceProbeIntent 锁定余额自动探测意图条件（T260：《AI账户上游余额
+// 查询设计》§7 契约在连通性通道的镜像）：资格硬条件（非授权实例、api_key、
+// 未开启 enabled=0 且 config='{}'）照常生效，激活/恢复也不豁免；机会条件为
+// 首次成功（pre last_health_success_at 为空）或激活/恢复场景（restore=true）
+// 其一成立，后者豁免「从未成功」判定（对齐标准链 activation_success 语义）。
+func TestBalanceProbeIntent(t *testing.T) {
 	base := candidate{
 		ID:                     "acct-1",
 		AccountType:            "api_key",
@@ -20,38 +20,44 @@ func TestShouldScheduleBalanceProbe(t *testing.T) {
 		BalanceQueryConfigJSON: "{}",
 		NonAuthorizedInstance:  true,
 	}
-	if !shouldScheduleBalanceProbe(base) {
+	if !balanceProbeIntent(base, false) {
 		t.Fatalf("首次成功的未开启 api_key 账户必须写探测意图")
+	}
+	if !balanceProbeIntent(base, true) {
+		t.Fatalf("激活场景的首次成功必须写探测意图")
 	}
 	authorized := base
 	authorized.NonAuthorizedInstance = false
-	if shouldScheduleBalanceProbe(authorized) {
-		t.Fatalf("授权实例不得写探测意图")
+	if balanceProbeIntent(authorized, true) {
+		t.Fatalf("授权实例不得写探测意图（restore 不得绕过硬条件）")
 	}
 	oauth := base
 	oauth.AccountType = "oauth"
-	if shouldScheduleBalanceProbe(oauth) {
-		t.Fatalf("oauth 账户不参与余额自动探测")
+	if balanceProbeIntent(oauth, true) {
+		t.Fatalf("oauth 账户不参与余额自动探测（restore 不得绕过硬条件）")
 	}
 	enabled := base
 	enabled.BalanceQueryEnabled = 1
-	if shouldScheduleBalanceProbe(enabled) {
-		t.Fatalf("用户已开启的账户不得重复写意图")
+	if balanceProbeIntent(enabled, true) {
+		t.Fatalf("用户已开启的账户不得重复写意图（restore 不得绕过硬条件）")
 	}
 	configured := base
 	configured.BalanceQueryConfigJSON = `{"adapter":"custom"}`
-	if shouldScheduleBalanceProbe(configured) {
-		t.Fatalf("已有探测配置的账户不得写意图")
+	if balanceProbeIntent(configured, true) {
+		t.Fatalf("已有探测配置的账户不得写意图（restore 不得绕过硬条件）")
 	}
 	emptyConfig := base
 	emptyConfig.BalanceQueryConfigJSON = ""
-	if !shouldScheduleBalanceProbe(emptyConfig) {
+	if !balanceProbeIntent(emptyConfig, false) {
 		t.Fatalf("空串配置按空对象口径放行")
 	}
 	experienced := base
 	experienced.LastHealthSuccessAt = sql.NullString{String: "2026-11-29T00:00:00Z", Valid: true}
-	if shouldScheduleBalanceProbe(experienced) {
+	if balanceProbeIntent(experienced, false) {
 		t.Fatalf("已有成功记录的周期成功不得重复写意图（T110 口径）")
+	}
+	if !balanceProbeIntent(experienced, true) {
+		t.Fatalf("认证失败恢复场景豁免「从未成功」判定，必须写意图")
 	}
 }
 
@@ -93,6 +99,24 @@ func TestBuildHealthUpdateSchedulesBalanceProbe(t *testing.T) {
 	})
 	if strings.Contains(failQuery, "balance_query_next_refresh_at") {
 		t.Fatalf("失败路径永不写意图: %s", failQuery)
+	}
+	// 「意图 + 恢复」组合（新账户 pending_test 首次成功的常态路径）：意图列
+	// 动态追加在 status 之前，status 参数号必须动态顺延为 $12。
+	restoreQuery, restoreParams := buildHealthUpdate("acct-4", healthUpdate{
+		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		currentStatus: "pending_test", configRevision: 1, dispatchRevision: 1,
+		success:              true,
+		restore:              true,
+		scheduleBalanceProbe: true,
+	})
+	if !strings.Contains(restoreQuery, "balance_query_next_refresh_at = $11") {
+		t.Fatalf("组合场景意图列必须紧跟 last_health_success_at: %s", restoreQuery)
+	}
+	if !strings.Contains(restoreQuery, "status = $12") {
+		t.Fatalf("组合场景 status 参数号必须动态顺延为 $12: %s", restoreQuery)
+	}
+	if len(restoreParams) != 16 || restoreParams[11] != "active" {
+		t.Fatalf("组合场景参数数与 status 值应正确: %#v", restoreParams)
 	}
 }
 

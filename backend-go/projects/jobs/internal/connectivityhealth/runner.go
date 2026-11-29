@@ -484,9 +484,10 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 		update.success = true
 		update.restore = item.Status == "pending_test" ||
 			(item.Status == "error" && isConnectivityAuthError(item.LastErrorCode))
-		// 余额自动探测意图：首次成功（pre last_health_success_at 为空）或
-		// 激活/恢复场景恒写（对齐标准投影链 activation_success 恒写语义）。
-		update.scheduleBalanceProbe = update.restore || shouldScheduleBalanceProbe(item)
+		// 余额自动探测意图：资格硬条件照常生效，首次成功（pre
+		// last_health_success_at 为空）或激活/恢复场景（豁免「从未成功」判定）
+		// 其一成立即写——与标准投影链 activation_success / health_success 语义对齐。
+		update.scheduleBalanceProbe = balanceProbeIntent(item, update.restore)
 	case authFailure:
 		update.authFailure = true
 		update.errorCode = firstNonEmpty(update.errorCode, "connectivity_auth_failed")
@@ -568,34 +569,27 @@ type healthUpdate struct {
 	scheduleBalanceProbe bool
 }
 
-// shouldScheduleBalanceProbe 镜像 accounthealth 投影链的意图写入条件
-// （projection.go shouldScheduleBalanceAutoDetection 的可适用子集）：非授权
-// 实例、物理 API Key 账户、用户未开启余额查询（enabled=0 且配置为空对象）。
-// 激活/恢复场景（pending_test 激活、认证失败恢复）对应标准链 activation_success
-// 恒写语义；普通周期成功对应 T110 补齐的「从未成功健康检查补写一次」——以
-// pre-update 的 last_health_success_at 为空判定。探针成功本身已隐含凭据可
-// 解密且存在可用 Key（探测请求已发出），无需重复解密校验；无 Key/不支持
-// 上游的收口由 balance-detect worker 执行核（ExecuteAccountBalanceQuery）
-// 兜底。
-func shouldScheduleBalanceProbe(item candidate) bool {
-	if !item.NonAuthorizedInstance {
+// balanceProbeIntent 判定成功结果是否附带余额自动探测意图，镜像 accounthealth
+// 投影链 shouldScheduleBalanceAutoDetection 的完整条件（《AI账户上游余额查询
+// 设计》§7）：资格硬条件——非授权实例、物理 API Key 账户、用户未开启余额查询
+// （enabled=0 且配置为空对象；空串与 '{}' 同为「未配置」口径，候选 SQL 已
+// COALESCE(NULLIF…)，函数层再兜一次）——照常生效，激活/恢复也必须满足；
+// 机会条件——首次成功（pre-update last_health_success_at 为空）或激活/恢复
+// 场景（pending_test 激活、认证失败恢复）其一成立，后者豁免「从未成功」判定、
+// 对齐标准链 activation_success 的既有语义。探针成功本身已隐含凭据可解密且
+// 存在可用 Key（探测请求已发出），无需重复解密校验；无 Key/不支持上游的收口
+// 由 balance-detect worker 执行核（ExecuteAccountBalanceQuery）兜底。
+func balanceProbeIntent(item candidate, restore bool) bool {
+	if !item.NonAuthorizedInstance || item.AccountType != "api_key" || item.BalanceQueryEnabled != 0 {
 		return false
 	}
-	if item.AccountType != "api_key" {
-		return false
-	}
-	if item.BalanceQueryEnabled != 0 {
-		return false
-	}
-	// 空串与 '{}' 同为「未配置」口径（候选 SQL 已 COALESCE(NULLIF…)，此处
-	// 函数层再兜一次，防历史空串行与直接构造调用漏网）。
 	if cfg := strings.TrimSpace(item.BalanceQueryConfigJSON); cfg != "" && cfg != "{}" {
 		return false
 	}
-	if strings.TrimSpace(item.LastHealthSuccessAt.String) != "" {
-		return false
+	if strings.TrimSpace(item.LastHealthSuccessAt.String) == "" {
+		return true
 	}
-	return true
+	return restore
 }
 
 func (r *Runner) applyUpdate(ctx context.Context, accountID string, update healthUpdate) (int64, error) {
@@ -644,8 +638,11 @@ func buildHealthUpdate(accountID string, update healthUpdate) (string, []any) {
 			params = append(params, nowText)
 		}
 		if update.currentStatus == "pending_test" || update.restore || isConnectivityAuthError(update.currentLastError) {
+			// status 参数号必须动态：意图列在前面按 len(params)+1 追加，硬编码
+			// 会在「意图 + 恢复」组合（新账户 pending_test 首次成功的常态路径）
+			// 下参数错位。
 			sets = append(sets,
-				"status = $11",
+				"status = "+fmt.Sprint("$", len(params)+1),
 				"schedulable = 1",
 				"cooldown_until = NULL",
 				"last_error_code = NULL",
