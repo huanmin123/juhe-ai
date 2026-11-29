@@ -255,19 +255,23 @@ func checkHealthCheckResolvable(ctx context.Context, db *sql.DB, results *[]pref
 			check.Skipped = fmt.Sprintf("计数失败: %v", err)
 			return
 		}
+		// rev37 起检查模型列存的是支持项 ID：复合外键
+		// (id, health_check_supported_model_id) → account_supported_models
+		// (id, upstream_model)（运行时读侧同款 join 见 mockdata/domain_usage.go
+		// 与 gateway 账户投影），悬空引用会在下次账户 UPDATE 时经
+		// accounts_health_check_supported_model_guard 复核与复合外键暴露。
 		rows, err := db.QueryContext(ctx, `SELECT a.id FROM juhe_business.accounts a
 			WHERE a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL
 			  AND a.health_check_supported_model_id IS NOT NULL AND a.health_check_supported_model_id <> ''
 			  AND NOT EXISTS (
 			    SELECT 1 FROM juhe_business.account_supported_models s
-			    WHERE s.account_id = a.id AND s.upstream_model = a.health_check_supported_model_id)`)
+			    WHERE s.account_id = a.id AND s.id = a.health_check_supported_model_id)`)
 		if err != nil {
 			check.Skipped = fmt.Sprintf("扫描失败: %v", err)
 			return
 		}
-		collectIssueIDs(rows, &check, "资源账户检查模型无法解析到支持项（存在性口径，exact 由守卫触发器兜底）")
-		if check.Skipped != "" {
-			return
+		if n := collectIssueIDs(rows, &check); n > 0 {
+			check.Detail = joinDetail(check.Detail, "资源账户检查模型支持项引用悬空（应指向本账户 account_supported_models.id）")
 		}
 		authorizedRows, err := db.QueryContext(ctx, `SELECT a.id FROM juhe_business.accounts a
 			WHERE a.authorization_instance_authorization_id IS NOT NULL
@@ -276,7 +280,9 @@ func checkHealthCheckResolvable(ctx context.Context, db *sql.DB, results *[]pref
 			check.Skipped = fmt.Sprintf("扫描失败: %v", err)
 			return
 		}
-		collectIssueIDs(authorizedRows, &check, "授权实例不得携带检查模型")
+		if n := collectIssueIDs(authorizedRows, &check); n > 0 {
+			check.Detail = joinDetail(check.Detail, "授权实例不得携带检查模型")
+		}
 		return
 	}
 	if hasOld {
@@ -317,29 +323,44 @@ func checkHealthCheckResolvable(ctx context.Context, db *sql.DB, results *[]pref
 			check.Skipped = fmt.Sprintf("扫描失败: %v", err)
 			return
 		}
-		collectIssueIDs(rows, &check, "资源账户检查模型在支持项绑定与模型目录中均无精确匹配")
+		if n := collectIssueIDs(rows, &check); n > 0 {
+			check.Detail = joinDetail(check.Detail, "资源账户检查模型在支持项绑定与模型目录中均无精确匹配")
+		}
 		return
 	}
 	check.Skipped = "accounts 无检查模型列（早于该特性的形状）"
 }
 
-func collectIssueIDs(rows *sql.Rows, check *preflightCheck, detail string) {
+// collectIssueIDs 排干游标并收集问题 ID，返回收集数；读侧错误把检查置为
+// Skipped（fail-visible）并清空已收集项。
+func collectIssueIDs(rows *sql.Rows, check *preflightCheck) int {
 	defer rows.Close()
+	count := 0
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			check.Skipped = fmt.Sprintf("行读取失败: %v", err)
 			check.Issues = nil
-			return
+			return 0
 		}
 		check.Issues = append(check.Issues, id)
+		count++
 	}
 	if err := rows.Err(); err != nil {
 		check.Skipped = fmt.Sprintf("游标错误: %v", err)
 		check.Issues = nil
-		return
+		return 0
 	}
-	check.Detail = detail
+	return count
+}
+
+// joinDetail 拼接同一条检查多个子臂的问题说明（各臂独立标注，避免后者覆盖
+// 前者导致的问题臂误读）。
+func joinDetail(existing, addition string) string {
+	if existing == "" {
+		return addition
+	}
+	return existing + "；" + addition
 }
 
 // pgTableExists / pgColumnExists 是 preflight-data 的形状自适应判据（只读）。
