@@ -460,10 +460,15 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
       fi
       ;;
     t)
-      CURRENT_REVISION=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc 'select schema_revision from juhe_business.schema_state where id = 1'" 2>/dev/null | tr -d '[:space:]' || true)
+      # 闸门 revision 读数以逐 revision 账本（schema_migrations applied 最高值）与
+      # schema_state 投影取最大值：投影仅在 phase 收尾写入，升级窗中途以 Preflight
+      # 失败退出时投影滞后（2026-11-29 生产实证：账本 36、投影 26，旧读数假性
+      # <36 中止一轮）。相邻两版兼容政策下断点续跑是常态路径，闸门必须读真实进度。
+      # $$ 为 psql dollar-quote 字面量（本地双引号内转义，远端单引号内不被展开）。
+      CURRENT_REVISION=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc 'select greatest((select schema_revision from juhe_business.schema_state where id = 1), (select coalesce(max(revision), 0) from juhe_business.schema_migrations where status = \$\$applied\$\$))'" 2>/dev/null | tr -d '[:space:]' || true)
       case "$CURRENT_REVISION" in
         ''|*[!0-9]*)
-          echo "[FAIL] 无法读取当前 schema revision（juhe_business.schema_state 存在但查询失败：'${CURRENT_REVISION:-<empty>}'）；未停写。" >&2
+          echo "[FAIL] 无法读取当前 schema revision（schema_state/schema_migrations 查询失败：'${CURRENT_REVISION:-<empty>}'）；未停写。" >&2
           exit 1
           ;;
       esac
