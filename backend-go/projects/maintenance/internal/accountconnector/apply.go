@@ -227,17 +227,16 @@ const mediaSnapshotBackfillSQL = `UPDATE juhe_business.media_jobs
 
 // ---------- 步骤 5：改写可用性触发器函数 + 删旧形状 ----------
 
-// swapStepDropOldShape 先以 fresh DDL 同文改写
-// account_list_availability_accounts_update_dirty_statement_trigger（单源取自
-// schema.SchemaStatementSQLBySource("account-list-projection-pg-dirty-triggers")，
-// ROW 比较引用 health_check_supported_model_id——不能先用 to_jsonb(NEW) 读待删
-// 列），再删旧映射表、旧支持表、旧 health_check_model 列。
+// swapStepDropOldShape 先以 revision 37 时点形状的冻结语句改写
+// account_list_availability_accounts_update_dirty_statement_trigger（
+// dirtyTriggersStatementRev37SQL，ROW 比较引用 health_check_supported_model_id
+// ——不能先用 to_jsonb(NEW) 读待删列；且引用 type/protocol_code/
+// protocol_version，本步骤执行时三列仍在），再删旧映射表、旧支持表、旧
+// health_check_model 列。不得单源 fresh：revision 38 已把该语句改写为
+// account_type 并删协议两列，本步骤（rev38 更名前执行）执行 fresh 文本会在
+// 8-trigger-smoke 的 0 行 UPDATE 触发语句级触发器时报 42703。
 func swapStepDropOldShape(ctx context.Context, tx *sql.Tx) error {
-	dirtyTriggersStatement := schema.SchemaStatementSQLBySource("account-list-projection-pg-dirty-triggers")
-	if dirtyTriggersStatement == "" {
-		return fmt.Errorf("fresh DDL 清单缺少 account-list-projection-pg-dirty-triggers 语句")
-	}
-	if err := execTx(ctx, tx, "5-replace-dirty-triggers", dirtyTriggersStatement); err != nil {
+	if err := execTx(ctx, tx, "5-replace-dirty-triggers", dirtyTriggersStatementRev37SQL); err != nil {
 		return err
 	}
 	if err := execTx(ctx, tx, "5-drop-old-mappings",

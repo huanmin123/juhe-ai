@@ -105,9 +105,13 @@ func Statements() []string {
 }
 
 // SchemaStatementSQLBySource 按 Source 标记返回 DDL 清单语句原文（找不到返回
-// 空串）。revision 37 迁移步骤以本函数单源提取 fresh 触发器/函数定义（
-// account-list-projection-pg-dirty-triggers、accounts-health-check-supported-
-// model-guard 及其触发器 DO 块），保证迁移改写与 fresh 定义同文不漂移。
+// 空串）。迁移步骤以本函数单源提取 fresh 触发器/函数定义，保证迁移改写与
+// fresh 定义同文不漂移；前提是 fresh 形状与迁移执行时点形状一致——revision 37
+// 的 account-list-projection-pg-dirty-triggers 语句因 revision 38 更名
+// type→account_type 已不满足该前提，revision 37 第 5 步改用冻结副本
+// accountconnector.dirtyTriggersStatementRev37SQL（升级矩阵旧形状夹具钉住），
+// 其余消费点（revision 38 触发器刷新、guard 函数/触发器、运行时收敛语句）
+// 形状不受影响，继续单源。
 func SchemaStatementSQLBySource(source string) string {
 	for _, statement := range postgresSchemaStatements {
 		if statement.Source == source {
