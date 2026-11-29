@@ -211,7 +211,9 @@ func collectEvidence(ctx context.Context, tx *sql.Tx) (evidence, error) {
 		{"/my-authorization-user-usage", "SELECT DISTINCT resource_owner_system_account_id FROM juhe_business.resource_authorizations"},
 		{"/my-teams", "SELECT DISTINCT system_account_id FROM juhe_business.system_team_members UNION SELECT DISTINCT created_by FROM juhe_business.system_teams"},
 		{"/my-model-checks", "SELECT DISTINCT created_by FROM juhe_business.model_check_question_bank UNION SELECT DISTINCT created_by FROM juhe_business.model_check_question_tests"},
-		{"/my-groups", "SELECT DISTINCT system_account_id FROM juhe_business.groups UNION SELECT DISTINCT system_account_id FROM juhe_business.route_strategies"},
+		// 建户链自动创建的默认分组/默认路由（is_default=1）不算使用记录
+		// （2026-11-30 用户裁决）；只有用户主动创建的非默认行才点亮合并开关。
+		{"/my-groups", "SELECT DISTINCT system_account_id FROM juhe_business.groups WHERE is_default = 0 UNION SELECT DISTINCT system_account_id FROM juhe_business.route_strategies WHERE is_default = 0"},
 		{"/my-scheduling-preferences", "SELECT DISTINCT system_account_id FROM juhe_business.scheduling_preferences WHERE system_account_id IS NOT NULL"},
 		{"/my-security-policies", "SELECT DISTINCT system_account_id FROM juhe_business.security_policies WHERE system_account_id IS NOT NULL"},
 	}

@@ -42,9 +42,9 @@ CREATE TABLE juhe_business.model_check_question_bank (
 CREATE TABLE juhe_business.model_check_question_tests (
   id TEXT PRIMARY KEY, created_by TEXT NOT NULL);
 CREATE TABLE juhe_business.groups (
-  id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL);
+  id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE juhe_business.route_strategies (
-  id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL);
+  id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE juhe_business.scheduling_preferences (
   id TEXT PRIMARY KEY, system_account_id TEXT);
 CREATE TABLE juhe_business.security_policies (
@@ -130,6 +130,14 @@ func TestSeedEnablesByUsage(t *testing.T) {
 	execFixture(t, db, `INSERT INTO juhe_business.accounts (id, system_account_id, capability_domain) VALUES ('acc_v', 'u_video', 'video')`)
 	execFixture(t, db, `INSERT INTO juhe_business.playground_artifacts (system_account_id, id, kind) VALUES ('u_video', 'art1', 'speech')`)
 	execFixture(t, db, `INSERT INTO juhe_business.route_strategies (id, system_account_id) VALUES ('rs1', 'u_group')`)
+	// 默认链自动创建行（is_default=1）单独存在不点亮合并开关（2026-11-30 用户裁决）。
+	insertAccount(t, db, "u_defaultonly")
+	execFixture(t, db, `INSERT INTO juhe_business.groups (id, system_account_id, is_default) VALUES ('g_def', 'u_defaultonly', 1)`)
+	execFixture(t, db, `INSERT INTO juhe_business.route_strategies (id, system_account_id, is_default) VALUES ('rs_def', 'u_defaultonly', 1)`)
+	// 默认分组 + 用户自建路由：非默认行点亮。
+	insertAccount(t, db, "u_mixed")
+	execFixture(t, db, `INSERT INTO juhe_business.groups (id, system_account_id, is_default) VALUES ('g_mix_def', 'u_mixed', 1)`)
+	execFixture(t, db, `INSERT INTO juhe_business.route_strategies (id, system_account_id, is_default) VALUES ('rs_mix_own', 'u_mixed', 0)`)
 	// 内置安全策略行与内置调度偏好行：owner 为 NULL，不构成任何账户的证据。
 	execFixture(t, db, `INSERT INTO juhe_business.security_policies (id, system_account_id) VALUES ('sp_builtin', NULL)`)
 	execFixture(t, db, `INSERT INTO juhe_business.scheduling_preferences (id, system_account_id) VALUES ('schp_builtin', NULL)`)
@@ -138,14 +146,14 @@ func TestSeedEnablesByUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Seed: %v", err)
 	}
-	if report.AccountsTotal != 3 || report.RowsExisting != 0 || report.Candidates != 3 {
+	if report.AccountsTotal != 5 || report.RowsExisting != 0 || report.Candidates != 5 {
 		t.Fatalf("盘点计数不符: %+v", report)
 	}
-	if report.Written != 2 || report.SkippedNoUsage != 1 || len(report.Accounts) != 2 {
+	if report.Written != 3 || report.SkippedNoUsage != 2 || len(report.Accounts) != 3 {
 		t.Fatalf("写入计数不符: %+v", report)
 	}
-	if countSettingsRows(t, db) != 2 {
-		t.Fatalf("system_settings 行数应为 2")
+	if countSettingsRows(t, db) != 3 {
+		t.Fatalf("system_settings 行数应为 3")
 	}
 
 	byAccount := map[string]AccountPlan{}
@@ -164,12 +172,20 @@ func TestSeedEnablesByUsage(t *testing.T) {
 	valueJSON, _ = readRow(t, db, "u_group")
 	assertHiddenEquals(t, mustHidden(t, valueJSON), hiddenWithout([]string{"/my-groups"})...)
 
-	if report.EnabledCounts["/my-accounts/video"] != 1 || report.EnabledCounts["/playground/speech"] != 1 || report.EnabledCounts["/my-groups"] != 1 {
+	// 默认分组 + 用户自建路由：非默认路由点亮合并开关。
+	mixedPlan := byAccount["u_mixed"]
+	assertHiddenEquals(t, mixedPlan.Enabled, "/my-groups")
+
+	if report.EnabledCounts["/my-accounts/video"] != 1 || report.EnabledCounts["/playground/speech"] != 1 || report.EnabledCounts["/my-groups"] != 2 {
 		t.Fatalf("逐开关点亮计数不符: %v", report.EnabledCounts)
 	}
-	// 无证据账户保持无行（「未定制」语义），演练场向量生成/重排测试永不点亮。
+	// 无证据账户与仅默认链自动行的账户保持无行（「未定制」语义），
+	// 演练场向量生成/重排测试永不点亮。
 	if _, ok := byAccount["u_plain"]; ok {
 		t.Fatalf("无使用记录账户不应出现在计划中")
+	}
+	if _, ok := byAccount["u_defaultonly"]; ok {
+		t.Fatalf("仅默认链自动行（is_default=1）不应点亮：不应出现在计划中")
 	}
 	for _, path := range []string{"/playground/embeddings", "/playground/rerank"} {
 		if report.EnabledCounts[path] != 0 {
