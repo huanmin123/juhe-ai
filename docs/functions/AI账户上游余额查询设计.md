@@ -303,6 +303,8 @@ POST /__aisys__/api/accounts/balance/test-draft
 
 2026-11-03 T110 补齐上述两条路径的失联情形：`active` 账户的 activation 首探失败，或其结果因期间配置变更被判 `stale` 时，首次成功会来自周期健康检查（`health_success`）或冷却恢复（`cooldown_success`）。投影以 pre-update 的 `last_health_success_at` 为 NULL/空识别「从未成功健康检查」，在这两类成功分支同样写一次探测意图。该回退只对从未成功过的账户生效：已有成功记录的周期检查、旧账户和普通编辑不写；`unsupported` 清除意图后账户已有成功记录，周期/冷却路径不会重复创建意图（`pending_test` 重置与连接身份重置是下述明示的重新获得机会）。自动探测面向「有至少一个有效 API Key 的物理 API Key 账户」：创建期的「单 Key」只是 activation 首探的派发条件，不是自动探测的限制，多 Key 账户首次成功同样写一次意图，执行面按逐 Key 查询。授权实例在投影侧直接跳过（`authorization_instance_source_account_id` 或 `authorization_instance_authorization_id` 任一有值即在 transition 判断与凭据解密之前返回），与规则 2 的「非授权实例」一致。连接身份变更导致健康成功记录被清空（如 Base URL / 代理变化，或 Key 池变更后无活跃 Key；需后台探测开启且非 audio/video 域）或恢复到 `pending_test` 时，下一次成功检查重新获得一次自动探测机会——这是有意的余额身份变化行为；名称、优先级、备注等普通编辑不清空健康成功记录，也不会写意图。2026-11-03 T110 修复前该路径的探测意图永久丢失。
 
+2026-11-29 T260 补齐媒体域通道的同款缺口：2026-11-21 起媒体域与只声明输入型形态的 chat 账户由连通性健康检查通道（jobs `connectivityhealth`）承载，该通道此前只写健康事实、不写探测意图——非对话域新建账户（图像/音频/视频/向量/重排）的自动探测意图永不写入，余额永不自动开启（生产实证：图像域 xAI 账户健康成功后 `balance_query_next_refresh_at` 恒空）。连通性通道的成功分支现按同款契约写意图：非授权实例、`api_key`、未开启（`enabled=0` 且配置为空对象，空串按未配置口径归一）、首次成功（pre-update `last_health_success_at` 为空）或激活/恢复场景（`pending_test` 激活、认证失败恢复，对齐标准链 `activation_success` 恒写语义）。探针成功本身已隐含凭据可解密且存在可用 Key，无需重复解密校验；无 Key/不支持上游的收口由 balance-detect worker 执行核兜底。
+
 探测规则：
 
 1. 内存队列低并发、按账户 ID 去重以降低首次等待；ops-worker 每分钟再按持久到期意图有界扫描最多固定小批量，补偿进程重启、队列异常和临时上游失败。补偿只处理已有意图，不扫描所有旧账户或普通编辑账户。

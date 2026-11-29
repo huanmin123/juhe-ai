@@ -248,15 +248,20 @@ func (r *Runner) Run(ctx context.Context) (CycleResult, error) {
 }
 
 type candidate struct {
-	ID                string
-	CapabilityDomain  string
-	Status            string
-	LastErrorCode     string
-	ConfigRevision    int64
-	DispatchRevision  int64
-	FailureCount      int
-	FailureStartedAt  sql.NullString
-	NextHealthCheckAt sql.NullString
+	ID                     string
+	CapabilityDomain       string
+	Status                 string
+	LastErrorCode          string
+	ConfigRevision         int64
+	DispatchRevision       int64
+	FailureCount           int
+	FailureStartedAt       sql.NullString
+	NextHealthCheckAt      sql.NullString
+	AccountType            string
+	BalanceQueryEnabled    int
+	BalanceQueryConfigJSON string
+	LastHealthSuccessAt    sql.NullString
+	NonAuthorizedInstance  bool
 }
 
 func (r *Runner) loadCandidates(ctx context.Context, now time.Time) ([]candidate, error) {
@@ -273,6 +278,8 @@ func (r *Runner) loadCandidates(ctx context.Context, now time.Time) ([]candidate
 			&item.ID, &item.CapabilityDomain, &item.Status, &item.LastErrorCode,
 			&item.ConfigRevision, &item.DispatchRevision,
 			&item.FailureCount, &item.FailureStartedAt, &item.NextHealthCheckAt,
+			&item.AccountType, &item.BalanceQueryEnabled, &item.BalanceQueryConfigJSON,
+			&item.LastHealthSuccessAt, &item.NonAuthorizedInstance,
 		); err != nil {
 			return nil, fmt.Errorf("解码非对话账户连通性健康候选失败: %w", err)
 		}
@@ -291,7 +298,10 @@ const connectivityCandidateSQL = `
 SELECT a.id, a.capability_domain, a.status, COALESCE(a.last_error_code, ''),
   a.config_revision, a.dispatch_revision,
   a.health_check_failure_count, a.health_check_failure_started_at,
-  a.next_health_check_at
+  a.next_health_check_at,
+  a.account_type, a.balance_query_enabled, COALESCE(NULLIF(a.balance_query_config_json, ''), '{}'),
+  a.last_health_success_at,
+  (a.authorization_instance_authorization_id IS NULL AND a.authorization_instance_source_account_id IS NULL) AS non_authorized
 FROM juhe_business.accounts a
 WHERE a.deleted_at IS NULL
   AND a.background_probe_enabled = 1
@@ -474,6 +484,9 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 		update.success = true
 		update.restore = item.Status == "pending_test" ||
 			(item.Status == "error" && isConnectivityAuthError(item.LastErrorCode))
+		// 余额自动探测意图：首次成功（pre last_health_success_at 为空）或
+		// 激活/恢复场景恒写（对齐标准投影链 activation_success 恒写语义）。
+		update.scheduleBalanceProbe = update.restore || shouldScheduleBalanceProbe(item)
 	case authFailure:
 		update.authFailure = true
 		update.errorCode = firstNonEmpty(update.errorCode, "connectivity_auth_failed")
@@ -549,6 +562,40 @@ type healthUpdate struct {
 	authFailure      bool
 	transient        bool
 	restore          bool
+	// scheduleBalanceProbe 是成功结果附带写出的余额自动探测意图
+	//（《AI账户上游余额查询设计》§7 规则 1：首次成功健康检查在同一条件写入
+	// 保存 balance_query_next_refresh_at）。只在 success 分支生效。
+	scheduleBalanceProbe bool
+}
+
+// shouldScheduleBalanceProbe 镜像 accounthealth 投影链的意图写入条件
+// （projection.go shouldScheduleBalanceAutoDetection 的可适用子集）：非授权
+// 实例、物理 API Key 账户、用户未开启余额查询（enabled=0 且配置为空对象）。
+// 激活/恢复场景（pending_test 激活、认证失败恢复）对应标准链 activation_success
+// 恒写语义；普通周期成功对应 T110 补齐的「从未成功健康检查补写一次」——以
+// pre-update 的 last_health_success_at 为空判定。探针成功本身已隐含凭据可
+// 解密且存在可用 Key（探测请求已发出），无需重复解密校验；无 Key/不支持
+// 上游的收口由 balance-detect worker 执行核（ExecuteAccountBalanceQuery）
+// 兜底。
+func shouldScheduleBalanceProbe(item candidate) bool {
+	if !item.NonAuthorizedInstance {
+		return false
+	}
+	if item.AccountType != "api_key" {
+		return false
+	}
+	if item.BalanceQueryEnabled != 0 {
+		return false
+	}
+	// 空串与 '{}' 同为「未配置」口径（候选 SQL 已 COALESCE(NULLIF…)，此处
+	// 函数层再兜一次，防历史空串行与直接构造调用漏网）。
+	if cfg := strings.TrimSpace(item.BalanceQueryConfigJSON); cfg != "" && cfg != "{}" {
+		return false
+	}
+	if strings.TrimSpace(item.LastHealthSuccessAt.String) != "" {
+		return false
+	}
+	return true
 }
 
 func (r *Runner) applyUpdate(ctx context.Context, accountID string, update healthUpdate) (int64, error) {
@@ -592,6 +639,10 @@ func buildHealthUpdate(accountID string, update healthUpdate) (string, []any) {
 	if update.success {
 		sets = append(sets, "last_health_success_at = $10")
 		params = append(params, nowText)
+		if update.scheduleBalanceProbe {
+			sets = append(sets, "balance_query_next_refresh_at = "+fmt.Sprint("$", len(params)+1))
+			params = append(params, nowText)
+		}
 		if update.currentStatus == "pending_test" || update.restore || isConnectivityAuthError(update.currentLastError) {
 			sets = append(sets,
 				"status = $11",

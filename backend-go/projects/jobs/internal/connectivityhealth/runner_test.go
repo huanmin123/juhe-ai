@@ -7,6 +7,95 @@ import (
 	"time"
 )
 
+// TestShouldScheduleBalanceProbe 锁定余额自动探测意图条件（T260：《AI账户
+// 上游余额查询设计》§7 契约在连通性通道的镜像）：非授权实例、api_key、
+// 未开启（enabled=0 且 config='{}'）、首次成功（pre last_health_success_at
+// 为空）。激活/恢复场景的恒写语义在 processCandidate 的 success 分支
+// （restore || shouldScheduleBalanceProbe），不在本函数。
+func TestShouldScheduleBalanceProbe(t *testing.T) {
+	base := candidate{
+		ID:                     "acct-1",
+		AccountType:            "api_key",
+		BalanceQueryEnabled:    0,
+		BalanceQueryConfigJSON: "{}",
+		NonAuthorizedInstance:  true,
+	}
+	if !shouldScheduleBalanceProbe(base) {
+		t.Fatalf("首次成功的未开启 api_key 账户必须写探测意图")
+	}
+	authorized := base
+	authorized.NonAuthorizedInstance = false
+	if shouldScheduleBalanceProbe(authorized) {
+		t.Fatalf("授权实例不得写探测意图")
+	}
+	oauth := base
+	oauth.AccountType = "oauth"
+	if shouldScheduleBalanceProbe(oauth) {
+		t.Fatalf("oauth 账户不参与余额自动探测")
+	}
+	enabled := base
+	enabled.BalanceQueryEnabled = 1
+	if shouldScheduleBalanceProbe(enabled) {
+		t.Fatalf("用户已开启的账户不得重复写意图")
+	}
+	configured := base
+	configured.BalanceQueryConfigJSON = `{"adapter":"custom"}`
+	if shouldScheduleBalanceProbe(configured) {
+		t.Fatalf("已有探测配置的账户不得写意图")
+	}
+	emptyConfig := base
+	emptyConfig.BalanceQueryConfigJSON = ""
+	if !shouldScheduleBalanceProbe(emptyConfig) {
+		t.Fatalf("空串配置按空对象口径放行")
+	}
+	experienced := base
+	experienced.LastHealthSuccessAt = sql.NullString{String: "2026-11-29T00:00:00Z", Valid: true}
+	if shouldScheduleBalanceProbe(experienced) {
+		t.Fatalf("已有成功记录的周期成功不得重复写意图（T110 口径）")
+	}
+}
+
+// TestBuildHealthUpdateSchedulesBalanceProbe 锁定意图列写入：成功 + 意图
+// 标记时追加 balance_query_next_refresh_at；无标记不追加；失败路径永不写。
+func TestBuildHealthUpdateSchedulesBalanceProbe(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	query, params := buildHealthUpdate("acct-1", healthUpdate{
+		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 400,
+		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
+		success:              true,
+		scheduleBalanceProbe: true,
+	})
+	if !strings.Contains(query, "balance_query_next_refresh_at = $11") {
+		t.Fatalf("意图列必须在 success 分支追加: %s", query)
+	}
+	if len(params) != 15 || params[10] != now.Format(time.RFC3339Nano) {
+		t.Fatalf("意图值参数应紧跟 last_health_success_at: %#v", params)
+	}
+	if !strings.Contains(query, "WHERE id = $12") {
+		t.Fatalf("CAS guard 序号必须顺延: %s", query)
+	}
+	plainQuery, plainParams := buildHealthUpdate("acct-2", healthUpdate{
+		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
+		success: true,
+	})
+	if strings.Contains(plainQuery, "balance_query_next_refresh_at") {
+		t.Fatalf("无意图标记不得追加意图列: %s", plainQuery)
+	}
+	if len(plainParams) != 14 {
+		t.Fatalf("无意图标记参数数不变: %#v", plainParams)
+	}
+	failQuery, _ := buildHealthUpdate("acct-3", healthUpdate{
+		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 401,
+		currentStatus: "active", configRevision: 1, dispatchRevision: 1,
+		authFailure:          true,
+		scheduleBalanceProbe: true,
+	})
+	if strings.Contains(failQuery, "balance_query_next_refresh_at") {
+		t.Fatalf("失败路径永不写意图: %s", failQuery)
+	}
+}
+
 // TestCandidateSQLOnlyConnectionTestAccounts 锁定候选口径：媒体域与向量/
 // 重排域全部 + chat 域只声明非对话形态的账户；J1 的对话生成形态不得出现
 // 在本通道，本通道也不得再出现图像真实生图形态。
