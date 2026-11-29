@@ -363,6 +363,17 @@ docker compose run --rm maintenance --ensure-account-default-resources --backup-
 # 幂等自证：同命令重跑应得全零报告
 ```
 
+**用户菜单显隐上线播种维护窗口（2026-11-30 起，一次性子命令）**：「功能管理」（用户菜单显隐偏好，[用户菜单功能管理设计](../../docs/functions/用户菜单功能管理设计.md)）上线时，对**不存在** `menuVisibility` 偏好行的存量系统账户按名下使用记录点亮对应功能菜单（证据谓词：账户能力域归属、`media_jobs`/演练场作业产物归属、授权关系、自有分组/策略路由/调度偏好/安全策略等；无任何使用记录的账户跳过不写，保持前端内置默认渲染；已有偏好行——含已定制与「恢复默认」行——一律不动），由一次性显式子命令 `seed-menu-visibility` 幂等播种（`maintenance/internal/menuseed`，其默认隐藏清单是前端 `menuCatalog.ts` 的同序镜像，菜单键增删两处同改）。**在线可执行、无需停写**（纯加法 INSERT + `ON CONFLICT DO NOTHING`，不触碰存量行；与用户首次保存并发时用户端按既有 409 刷新语义继续），但必须 `--backup-confirmed`；不需要 `--secret`（值不加密）。先 `--dry-run --manifest-out` 产出可审阅 manifest（dry-run 唯一写入），再正式执行；usage 错误 exit 2、运行失败 exit 1，stdout JSON 报告逐账户 hidden 明细与逐开关点亮计数，重跑零写入即幂等自证。
+
+```sh
+cd /opt/juhe-ai
+# 只读盘点：审阅计划（哪个账户点亮哪些菜单）
+docker compose run --rm maintenance seed-menu-visibility --dry-run --manifest-out /tmp/menu-visibility-plan.json --dsn "$JUHE_AI_POSTGRES_URL"
+# 在线播种（无需停写；--backup-confirmed 的前提是已完成当日可恢复备份确认）
+docker compose run --rm maintenance seed-menu-visibility --backup-confirmed --dsn "$JUHE_AI_POSTGRES_URL"
+# 幂等自证：同命令重跑应得 written=0
+```
+
 
 ## .env 契约（模板见同目录 `.env.example`；当前实例全集见服务器 /opt/juhe-ai/.env）
 
