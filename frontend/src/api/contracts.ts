@@ -256,7 +256,8 @@ export interface AccountDraftTestAccountPayload {
 
 export interface AccountModelCatalogDiscoveryAccountPayload {
   providerCode: string
-  providerProtocolProfileId: string
+  /** 连接 preset（revision 38 过渡入参收口）：协议上下文按 registry 唯一推导；缺省由后端按 vendor 默认回落（volcengine 等共用 vendor 档案需显式提交）。 */
+  connectionPresetCode?: string
   type: string
   credentials: Record<string, unknown>
   name?: string

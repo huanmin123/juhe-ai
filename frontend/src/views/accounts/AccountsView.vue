@@ -1149,7 +1149,10 @@ function cancelAccountModelCatalogSync(): void {
 }
 
 function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDiscoveryAccountPayload } | undefined {
-  if (!form.providerCode || !form.providerProtocolProfileId || !form.type) return undefined
+  // revision 38 过渡入参收口：目录同步草稿改发 connectionPresetCode（registry
+  // 唯一推导协议上下文）；后端严格拒绝 providerProtocolProfileId。表单默认值
+  // 把 presetCode 与协议档案一并写入，guard 校验 preset 非空。
+  if (!form.providerCode || !form.connectionPresetCode || !form.type) return undefined
   if (form.type === 'api_key' && (!form.baseUrl.trim() || !normalizedAccountApiKeys(form).length)) return undefined
   const credentials = buildAccountCredentials({
     form,
@@ -1160,7 +1163,7 @@ function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDi
   return {
     account: {
       providerCode: form.providerCode,
-      providerProtocolProfileId: form.providerProtocolProfileId,
+      connectionPresetCode: form.connectionPresetCode,
       type: form.type,
       credentials,
       name: form.name.trim() || undefined,

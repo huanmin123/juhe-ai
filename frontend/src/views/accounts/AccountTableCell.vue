@@ -36,7 +36,7 @@
   <AccountConcurrencyEditor
     v-else-if="columnKey === 'concurrency'"
     :current-concurrency="account.currentConcurrency"
-    :editable="canEdit(account) && !isAuthorizedAccount(account)"
+    :editable="canEdit(account)"
     :editing="concurrencyEditing"
     :limit="account.concurrencyLimit"
     :rpm-current="account.rpmCurrent"

@@ -55,7 +55,7 @@
         <span>限频</span>
         <AccountConcurrencyEditor
           :current-concurrency="account.currentConcurrency"
-          :editable="canEdit && !isAuthorizedAccount(account)"
+          :editable="canEdit"
           :editing="concurrencyEditing"
           :limit="account.concurrencyLimit"
           :rpm-current="account.rpmCurrent"
