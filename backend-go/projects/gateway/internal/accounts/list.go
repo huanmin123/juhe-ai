@@ -10,6 +10,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
@@ -673,11 +674,13 @@ func listItemColumns(alias string) []string {
 		"COALESCE(" + alias + ".vendor_code, '') AS provider_code",
 		"vendors.name AS provider_name",
 		"'' AS provider_protocol_profile_id",
-		alias + ".protocol_code",
-		alias + ".protocol_version",
+		// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface
+		// 派生（实例投影到来源账户连接）。
+		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL(alias)) + " AS protocol_code",
+		accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL(alias)) + " AS protocol_version",
 		alias + ".name",
 		alias + ".notes",
-		alias + ".type",
+		alias + ".account_type AS type",
 		// capability_domain（AI 账户能力域拆分 M1 读通道）：列 NOT NULL
 		// DEFAULT 'chat'，直接读列回显（授权实例域恒等于源域，D3 继承由
 		// 写路径保证，读侧不做 source 替换）。
@@ -753,9 +756,14 @@ func listItemColumns(alias string) []string {
 		"COALESCE(source_accounts.vendor_code, '') AS source_provider_code",
 		"source_vendors.name AS source_provider_name",
 		"'' AS source_provider_protocol_profile_id",
-		"source_accounts.protocol_code AS source_protocol_code",
-		"source_accounts.protocol_version AS source_protocol_version",
-		"source_accounts.type AS source_type",
+		// revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
+		// 'openai'/'v1'，直连账户（LEFT JOIN source_accounts 为 NULL）会被误兜成
+		// openai 族，覆盖消费侧「source 非空才优先」的回退语义（列表协议身份
+		// 把 gemini 等账户误标 openai）；source 行缺席时保持 NULL，与
+		// source_vendor_code 等普通列同形状。
+		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolCodeSQL("source_accounts.id") + " END AS source_protocol_code",
+		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolVersionSQL("source_accounts.id") + " END AS source_protocol_version",
+		"source_accounts.account_type AS source_type",
 		"source_accounts.proxy_profile_id AS source_proxy_profile_id",
 		"source_accounts.concurrency_limit AS source_concurrency_limit",
 		// 每分钟请求上限来源投影（AI账户每分钟请求上限设计 §6.1）：授权实例行的
@@ -1036,7 +1044,7 @@ func (s *Store) listFilters(options NormalizedListOptions, scoped, now string, a
 		*args = append(*args, anySlice(options.TagIDs)...)
 	}
 	if options.Type != "" && options.Type != "all" {
-		clauses = append(clauses, "accounts.type = ?")
+		clauses = append(clauses, "accounts.account_type = ?")
 		*args = append(*args, options.Type)
 	}
 	// domain 过滤（M1 读通道）：normalizeListOptions 已把非法值归一为空串。
@@ -1105,7 +1113,7 @@ func listSortColumn(field, nowLiteral string) string {
 	case "name":
 		return "accounts.name"
 	case "type":
-		return "accounts.type"
+		return "accounts.account_type"
 	case "providerCode":
 		// B4 W2 行为键排序（与过滤列 :763 同口径）。
 		return "COALESCE(accounts.vendor_code, '')"
@@ -1842,7 +1850,7 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 		args = append(args, anySlice(normalized.TagIDs)...)
 	}
 	if normalized.Type != "" && normalized.Type != "all" {
-		clauses = append(clauses, "accounts.type = ?")
+		clauses = append(clauses, "accounts.account_type = ?")
 		args = append(args, normalized.Type)
 	}
 	effective := ownerEffectiveStatusSQL("accounts", sqlQuoteISO(now))
@@ -1874,8 +1882,10 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT accounts.id, accounts.system_account_id,
 			COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, accounts.system_account_id) AS system_account_name,
 			COALESCE(accounts.vendor_code, '') AS provider_code,
-			'' AS provider_protocol_profile_id, accounts.protocol_code,
-			accounts.protocol_version, accounts.name, accounts.type,
+			'' AS provider_protocol_profile_id,
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+			accounts.name, accounts.account_type AS type,
 			`+effective+` AS effective_status, accounts.account_expires_at,
 			COALESCE((SELECT option_profile_connection.connection_preset_code
 				FROM `+s.table("account_connections")+` option_profile_connection
@@ -2030,8 +2040,10 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	err := s.db.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
 			accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code,
 			'' AS provider_protocol_profile_id,
-			accounts.protocol_code, accounts.protocol_version, accounts.name, accounts.notes,
-			accounts.type, accounts.capability_domain, accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+			accounts.name, accounts.notes,
+			accounts.account_type AS type, accounts.capability_domain, accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
 			'' AS client_compatibility,

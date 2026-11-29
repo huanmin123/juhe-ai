@@ -14,6 +14,7 @@ import (
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstransfer"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
 
@@ -366,7 +367,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		capabilityDomain          string
 	}
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, accounts.name, accounts.notes, accounts.type,
+			accounts.system_account_id, accounts.name, accounts.notes, accounts.account_type,
 			accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
@@ -394,8 +395,8 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			-- 不存在旧列回落（vendor 值域与旧 providerCode 同名，NULL 归一空串）。
 			COALESCE(accounts.vendor_code, '') AS provider_code,
 			COALESCE(accounts.connection_driver_code, '') AS connection_driver_code,
-			accounts.protocol_code,
-			accounts.protocol_version, '' AS client_compatibility,
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version, '' AS client_compatibility,
 			-- oauth_type 物理列（设计 §2.1）：registry 判定读列优先、credentials
 			-- 回落（兼容存量行）。
 			COALESCE(accounts.oauth_type, '') AS oauth_type, accounts.proxy_profile_id,

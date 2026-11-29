@@ -128,14 +128,9 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 		}
 	}
 
-	// 非网关协议供应商 → 400 协议文案（账户行以 vendor/protocol 列表达协议面，
-	// 旧 providers/profile 壳表已退役）。
-	env.seedAccount(t, "acc-w13g-tx", adminID, "w13g-tx", "active")
-	env.exec(t, `UPDATE accounts SET vendor_code = 'wx', connection_driver_code = 'wx',
-		protocol_code = 'wxp' WHERE id = 'acc-w13g-tx'`)
-	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13g-tx/test", `{}`); code != http.StatusBadRequest || payload["message"] != unsupportedGatewayProtocolTestMessage {
-		t.Fatalf("协议拒绝：%d %v", code, payload)
-	}
+	// revision 38（设计 §9.11）：protocol_code 列退役后协议身份由连接行 surface
+	// 派生且词表封闭，测试路由协议 gate 不再可能因存量协议列拒绝——旧「非网关
+	// 协议供应商 wxp → 400」臂随列删除；未知厂商拒绝收敛到账户创建 registry。
 
 	// 草稿保存路径(saved form)：授权实例走授权环境（m10 端口装配）。
 	// 详见 TestW13GTestAccountAuthorizedGates。
@@ -164,8 +159,9 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 	draftInput, message := parseTestDraftAccountInput(map[string]any{
 		"providerCode": "gpt", "name": "x", "type": "api_key",
 		"healthCheckModel": "gpt-4o-mini", "healthCheckEndpointMode": "chat_json",
-		"groupId":         "grp-default-" + adminID,
-		"supportedModels": []any{"gpt-4o-mini"},
+		"groupId": "grp-default-" + adminID,
+		// supportedModels v2 对象数组（73b1cb8b1 契约；草稿通道解析器已统一）。
+		"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
 		"credentials":     map[string]any{"api_key": "sk-x", "base_url": "https://api.openai.com/v1"},
 	})
 	if message != "" {
@@ -337,12 +333,15 @@ func TestW13GParseTestBodies(t *testing.T) {
 			t.Fatalf("草稿字段应拒绝：%v", override)
 		}
 	}
-	// 可选字段合法值与空值清空。
+	// 可选字段合法值与空值清空。supportedModels v2 对象数组（73b1cb8b1 契约）。
 	full := map[string]any{
 		"providerCode": "gpt", "name": " n ", "type": "api_key",
 		"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json", "groupId": " g1 ",
-		"credentials":      map[string]any{"api_key": "sk"},
-		"supportedModels":  []any{" a ", "a"},
+		"credentials": map[string]any{"api_key": "sk"},
+		"supportedModels": []any{
+			map[string]any{"model": " a ", "matchMode": "exact"},
+			map[string]any{"model": "a", "matchMode": "exact"},
+		},
 		"modelMappings":    []any{},
 		"concurrencyLimit": float64(5), "priority": float64(2),
 		"superPriorityEnabled": true, "fallbackEnabled": false,
@@ -557,8 +556,9 @@ func TestW13GDraftOAuthAndHelpers(t *testing.T) {
 	record := map[string]any{
 		"providerCode": "gpt", "name": "o1", "type": "oauth",
 		"healthCheckModel": "gpt-4o-mini", "healthCheckEndpointMode": "responses_json", "groupId": groupID,
-		"credentials":     map[string]any{"refresh_token": "r"},
-		"supportedModels": []any{"gpt-4o-mini"},
+		"credentials": map[string]any{"refresh_token": "r"},
+		// supportedModels v2 对象数组（73b1cb8b1 契约；字符串数组已退役）。
+		"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
 	}
 	input, message := parseTestDraftAccountInput(record)
 	if message != "" {
@@ -595,9 +595,10 @@ func TestW13GDraftOAuthAndHelpers(t *testing.T) {
 		vendorRecord := map[string]any{
 			"providerCode": vendorCase.providerCode, "name": vendorCase.name, "type": "oauth",
 			"healthCheckModel": vendorCase.model, "healthCheckEndpointMode": vendorCase.endpointMode,
-			"groupId":         groupID,
-			"credentials":     credentials,
-			"supportedModels": []any{vendorCase.model},
+			"groupId":     groupID,
+			"credentials": credentials,
+			// supportedModels v2 对象数组（73b1cb8b1 契约；字符串数组已退役）。
+			"supportedModels": []any{map[string]any{"model": vendorCase.model, "matchMode": "exact"}},
 		}
 		vendorInput, message := parseTestDraftAccountInput(vendorRecord)
 		if message != "" {

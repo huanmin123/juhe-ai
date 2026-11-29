@@ -35,7 +35,7 @@ func w16kInsertProbeAccount(t *testing.T, db *sql.DB, expiresAt string) {
 		t.Fatalf("构造 w16k 凭据封套失败: %v", err)
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, type, status, account_expires_at, credentials_encrypted)
+		(id, system_account_id, name, account_type, status, account_expires_at, credentials_encrypted)
 		VALUES ('w16k-acc', 'w16k-sys', 'w16k-账户', 'api_key', 'active', ?, ?)`, expiresAt, envelope); err != nil {
 		t.Fatalf("插入 w16k 账户行失败: %v", err)
 	}

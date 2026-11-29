@@ -30,7 +30,7 @@ func b4SeedGoogleOAuthAccount(t *testing.T, env *testEnv, id, ownerID, envelopeO
 	if columnOAuthType == "" {
 		column = nil
 	}
-	env.exec(t, `UPDATE accounts SET type = 'google_oauth', vendor_code = 'gemini',
+	env.exec(t, `UPDATE accounts SET account_type = 'google_oauth', vendor_code = 'gemini',
 		connection_driver_code = 'gemini', credentials_encrypted = ?, oauth_type = ? WHERE id = ?`,
 		sealed, column, id)
 }

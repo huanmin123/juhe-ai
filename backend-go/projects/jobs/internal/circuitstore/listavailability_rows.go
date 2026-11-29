@@ -12,7 +12,9 @@ import (
 	"encoding/json"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // managementRow 是列表行原始列（base item + status seed + 授权实例来源）。
@@ -217,6 +219,12 @@ const managementRowColumns = `
 `
 
 // managementAccountRowsCTE 对齐 Node account_rows CTE。
+// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列已
+// 退役，CTE 改由 accountidentity 派生片段投影（实例投影到来源账户连接；
+// 授权实例无自身连接行）；type 列已更名 account_type。
+// provider_protocol_profile_id / source_provider_protocol_profile_id 不再恒空：
+// 投影健康检查连接的 connection_preset_code（T254 与 gateway 列表同源），
+// 扫描侧经 contracts.PresetProfileID 反解为历史 profile ID（未注册回落空串）。
 func managementAccountRowsCTE(table func(string) string) string {
 	return `
     WITH account_rows AS (
@@ -225,12 +233,12 @@ func managementAccountRowsCTE(table func(string) string) string {
         accounts.config_revision,
         accounts.system_account_id,
         COALESCE(accounts.vendor_code, '') AS provider_code,
-        '' AS provider_protocol_profile_id,
-        accounts.protocol_code,
-        accounts.protocol_version,
+        ` + accountidentity.HealthCheckPresetCodeSQL("accounts.health_check_connection_id") + ` AS provider_protocol_profile_id,
+        ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
+        ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
         accounts.name,
         accounts.notes,
-        accounts.type,
+        accounts.account_type AS type,
         accounts.status,
         accounts.concurrency_limit,
         accounts.priority,
@@ -278,10 +286,14 @@ func managementAccountRowsCTE(table func(string) string) string {
         authorizations.effective_source_team_id AS authorization_effective_source_team_id,
         authorizations.resource_owner_system_account_id AS authorization_resource_owner_system_account_id,
         COALESCE(source_accounts.vendor_code, '') AS source_provider_code,
-        '' AS source_provider_protocol_profile_id,
-        source_accounts.protocol_code AS source_protocol_code,
-        source_accounts.protocol_version AS source_protocol_version,
-        source_accounts.type AS source_type,
+        ` + accountidentity.HealthCheckPresetCodeSQL("source_accounts.health_check_connection_id") + ` AS source_provider_protocol_profile_id,
+        -- revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
+        -- 'openai'/'v1'，直连账户（LEFT JOIN source_accounts 为 NULL）会被误兜成
+        -- openai 族，覆盖消费侧「source 非空才优先」的回退语义；source 行缺席
+        -- 时保持 NULL，与 source_vendor_code 等普通列同形状。
+        CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolCodeSQL("source_accounts.id") + ` END AS source_protocol_code,
+        CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolVersionSQL("source_accounts.id") + ` END AS source_protocol_version,
+        source_accounts.account_type AS source_type,
         source_accounts.status AS source_status,
         source_accounts.schedulable AS source_schedulable,
         source_accounts.availability_schedule_json AS source_availability_schedule_json,
@@ -556,7 +568,23 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.leaseMemberPoolHealthStatus,
 		&row.leaseMemberPoolHealthStreak,
 	)
-	return row, err
+	if err != nil {
+		return row, err
+	}
+	// 投影列携带健康检查连接的 connection_preset_code（见
+	// managementAccountRowsCTE 注释），此处经 registry 反解为历史 profile ID；
+	// 未注册 preset / 连接行缺失回落空串，与 gateway 列表 T254 同语义。
+	if profileID, ok := contracts.PresetProfileID(row.providerProtocolProfileID); ok {
+		row.providerProtocolProfileID = profileID
+	} else {
+		row.providerProtocolProfileID = ""
+	}
+	if profileID, ok := contracts.PresetProfileID(row.sourceProviderProfileID.String); ok {
+		row.sourceProviderProfileID = sql.NullString{String: profileID, Valid: true}
+	} else {
+		row.sourceProviderProfileID = sql.NullString{}
+	}
+	return row, nil
 }
 
 // ---- base item 映射（accountManagementListItemFromRow）----

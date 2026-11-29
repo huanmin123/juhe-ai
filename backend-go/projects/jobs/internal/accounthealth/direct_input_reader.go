@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	"strconv"
@@ -599,12 +600,16 @@ func directInputScanCap(limit int) int {
 //     与 13 个 preset 一一对应）。J1 专用映射在共享 10 对对话 preset 之上
 //     追加 volcengine_ark / qwen_dashscope（仅 chat 生成形态），final
 //     fail-closed 仍由 exactkeyprobe 的 profile 门禁承担。
-//   - protocol_code/protocol_version 列本批保留，语义不变。
-const directInputCandidatesSQL = `
+//   - protocol_code/protocol_version 已随 revision 38 退役（设计 §9.11），
+//     读取面改由 accountidentity 派生片段投影（实例投影到来源账户连接），
+//     type 列已更名 account_type。
+var directInputCandidatesSQL = `
 SELECT
   a.id, iv.current_version, a.config_revision, a.dispatch_revision, a.vendor_code,
   CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.oauth_type ELSE source.oauth_type END,
-  a.protocol_code, a.protocol_version, a.type, a.status, a.schedulable,
+  ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
+  ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_version,
+  a.account_type, a.status, a.schedulable,
   CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END,
   COALESCE(a_check.upstream_model, source_check.upstream_model),
   hc.connection_preset_code, hc.base_url,
@@ -612,7 +617,10 @@ SELECT
   a.cooldown_retest_observation_started_at, a.cooldown_retest_generation,
   a.system_account_id, a.background_probe_enabled,
   ra.id, ra.status, ra.expires_at, ra.resource_id, ra.resource_owner_system_account_id,
-  source.id, source.config_revision, source.vendor_code, source.oauth_type, source.protocol_code, source.protocol_version, source.type,
+  source.id, source.config_revision, source.vendor_code, source.oauth_type,
+  ` + accountidentity.ProtocolCodeSQL("source.id") + ` AS source_protocol_code,
+  ` + accountidentity.ProtocolVersionSQL("source.id") + ` AS source_protocol_version,
+  source.account_type,
   source_hc.connection_preset_code, source_hc.base_url,
   source.status, source.schedulable,
   source.account_expires_at, source.cooldown_until, source.last_error_code, source.credentials_encrypted,
@@ -650,7 +658,7 @@ LEFT JOIN LATERAL (
 LEFT JOIN juhe_business.proxy_profiles proxy ON proxy.id = CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.proxy_profile_id ELSE source.proxy_profile_id END
 WHERE a.deleted_at IS NULL
   AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'volcengine_ark', 'qwen_dashscope')
-  AND a.type IN ('api_key', 'oauth', 'google_oauth')
+  AND a.account_type IN ('api_key', 'oauth', 'google_oauth')
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END) IN ('chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse')
   AND a.status IN ('active', 'pending_test', 'temporary_unavailable', 'rate_limited')
   -- Background auto-probe master switch (设计 §3 候选筛选): instance rows take
@@ -670,7 +678,7 @@ WHERE a.deleted_at IS NULL
     ra.id IS NOT NULL AND ra.status = 'active' AND (ra.expires_at IS NULL OR ra.expires_at > $1)
     AND ra.resource_type = 'account' AND ra.resource_id = source.id
     AND ra.resource_owner_system_account_id = source.system_account_id AND ra.grantee_system_account_id = a.system_account_id
-    AND source_hc.connection_preset_code IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'volcengine_ark', 'qwen_dashscope') AND source.type IN ('api_key', 'oauth', 'google_oauth') AND source.status = 'active' AND source.schedulable = 1 AND (source.availability_schedule_gate IS NULL OR source.availability_schedule_gate = 1)
+    AND source_hc.connection_preset_code IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'volcengine_ark', 'qwen_dashscope') AND source.account_type IN ('api_key', 'oauth', 'google_oauth') AND source.status = 'active' AND source.schedulable = 1 AND (source.availability_schedule_gate IS NULL OR source.availability_schedule_gate = 1)
     AND source.deleted_at IS NULL AND source.last_error_code IS DISTINCT FROM 'account_expired'
     AND (source.account_expires_at IS NULL OR source.account_expires_at > $1)
     AND (source.cooldown_until IS NULL OR source.cooldown_until <= $1)

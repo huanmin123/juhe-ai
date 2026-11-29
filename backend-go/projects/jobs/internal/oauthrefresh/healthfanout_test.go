@@ -22,8 +22,8 @@ func seedInstanceAccount(t *testing.T, db *sql.DB, id, providerCode, accountType
 	if providerCode != "" {
 		vendorArg = providerCode
 	}
-	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, config_revision, dispatch_revision, authorization_instance_source_account_id, deleted_at, updated_at, created_at)
-		VALUES ($1, 'sys_admin', $2, 'gpt', 'openai', 'v1', $3, $4, 'active', 'enc', 3, 5, $5, $6, '', '')`,
+	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, config_revision, dispatch_revision, authorization_instance_source_account_id, deleted_at, updated_at, created_at)
+		VALUES ($1, 'sys_admin', $2, 'gpt', $3, $4, 'active', 'enc', 3, 5, $5, $6, '', '')`,
 		id, vendorArg, id, accountType, sourceAccountID, deletedArg)
 	if err != nil {
 		t.Fatal(err)

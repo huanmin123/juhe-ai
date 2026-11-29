@@ -331,7 +331,7 @@ func (r *xaiGrokUsageRuntime) listCandidates(ctx context.Context) ([]xaiGrokUsag
         ON source_account.id = a.authorization_instance_source_account_id
        AND source_account.deleted_at IS NULL
       WHERE COALESCE(a.vendor_code, '') = ?
-        AND a.type = 'oauth'
+        AND a.account_type = 'oauth'
         AND a.status = 'active'
         AND a.deleted_at IS NULL
       ORDER BY a.id ASC

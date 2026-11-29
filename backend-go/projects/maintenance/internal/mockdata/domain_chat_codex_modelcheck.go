@@ -219,9 +219,14 @@ func loadChatCodexResources(ctx context.Context, e *env) (chatCodexResources, er
 		return resources, nil
 	}
 
-	accountRows, err := e.db.QueryContext(ctx, `SELECT id, name, system_account_id, COALESCE(vendor_code, ''),
-		protocol_code, COALESCE(health_check_endpoint_mode, '')
-		FROM `+bt("accounts")+` WHERE id LIKE $1 ORDER BY id`, CleanupIDPrefix+"%")
+	// revision 38（设计 §9.11）：accounts.protocol_code 列已退役，协议身份由
+	// 连接行 registry surface 派生（shared/platform/accountidentity 同口径）。
+	accountRows, err := e.db.QueryContext(ctx, `SELECT accounts.id, accounts.name, accounts.system_account_id, COALESCE(accounts.vendor_code, ''),
+		COALESCE((SELECT CASE protocol_surface_conn.protocol_surface_code WHEN 'anthropic_v1' THEN 'anthropic' WHEN 'gemini_v1beta' THEN 'gemini' ELSE 'openai' END
+		  FROM `+"juhe_business.account_connections"+` protocol_surface_conn
+		  WHERE protocol_surface_conn.account_id = accounts.id ORDER BY protocol_surface_conn.id ASC LIMIT 1), 'openai'),
+		COALESCE(accounts.health_check_endpoint_mode, '')
+		FROM `+bt("accounts")+` WHERE accounts.id LIKE $1 ORDER BY accounts.id`, CleanupIDPrefix+"%")
 	if err != nil {
 		return resources, fmt.Errorf("读取 mock AI 账户: %w", err)
 	}

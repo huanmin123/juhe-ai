@@ -889,7 +889,8 @@ type projectionAccountFence struct {
 }
 
 func (p *OutcomeProjector) findAccountFence(ctx context.Context, tx *sql.Tx, accountID string) (*projectionAccountFence, error) {
-	query := p.business.bind(`SELECT id, status, config_revision, dispatch_revision, authorization_instance_source_account_id, authorization_instance_authorization_id, cooldown_retest_observation_started_at, cooldown_retest_generation, type, credentials_encrypted, balance_query_enabled, balance_query_config_json, last_health_success_at, availability_schedule_json FROM ` + p.business.table("accounts") + ` WHERE id = ? AND deleted_at IS NULL` + p.forUpdate())
+	// revision 38（设计 §9.11）：旧 type 列已更名 account_type。
+	query := p.business.bind(`SELECT id, status, config_revision, dispatch_revision, authorization_instance_source_account_id, authorization_instance_authorization_id, cooldown_retest_observation_started_at, cooldown_retest_generation, account_type, credentials_encrypted, balance_query_enabled, balance_query_config_json, last_health_success_at, availability_schedule_json FROM ` + p.business.table("accounts") + ` WHERE id = ? AND deleted_at IS NULL` + p.forUpdate())
 	var account projectionAccountFence
 	err := tx.QueryRowContext(ctx, query, accountID).Scan(&account.id, &account.status, &account.configRevision, &account.dispatchRevision, &account.authorizationInstanceSourceID, &account.authorizationInstanceAuthID, &account.cooldownRetestObservation, &account.cooldownRetestGeneration, &account.accountType, &account.credentialsEncrypted, &account.balanceQueryEnabled, &account.balanceQueryConfigJSON, &account.lastHealthSuccessAt, &account.availabilityScheduleJSON)
 	if errors.Is(err, sql.ErrNoRows) {

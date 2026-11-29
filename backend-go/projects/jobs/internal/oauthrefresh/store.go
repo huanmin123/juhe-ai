@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
 
@@ -208,7 +209,12 @@ func (c RefreshCandidate) IsDecryptFailure() bool { return c.Account == nil }
 func (s *Store) ListDueOpenAIRefreshAccounts(ctx context.Context, leadSeconds int, limit int, stoppedErrorCode string, now time.Time) ([]RefreshCandidate, error) {
 	dueBefore := isoMillis(now.Add(time.Duration(leadSeconds) * time.Second))
 	limit = clampInt(limit, 1, 500)
-	query := `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code, ''), a.protocol_code, a.protocol_version, a.name, a.type, a.status, a.credentials_encrypted,
+	// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface 派生
+	// （实例投影到来源账户连接）；type 列已更名 account_type。
+	query := `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code, ''),
+		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
+		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_version,
+		a.name, a.account_type AS type, a.status, a.credentials_encrypted,
 		a.proxy_profile_id, COALESCE(a.proxy_pool_id, ''),
 		a.authorization_instance_source_account_id,
 		COALESCE(source_account.proxy_profile_id, ''), COALESCE(source_account.proxy_pool_id, ''),
@@ -222,7 +228,7 @@ func (s *Store) ListDueOpenAIRefreshAccounts(ctx context.Context, leadSeconds in
 	WHERE a.authorization_instance_authorization_id IS NULL
 		AND a.deleted_at IS NULL
 		AND COALESCE(a.vendor_code, '') = ?
-		AND a.type = 'oauth'
+		AND a.account_type = 'oauth'
 		AND (a.status <> 'error' OR a.last_error_code IS NULL OR a.last_error_code <> ?)
 		AND (a.oauth_access_token_expires_at IS NULL OR a.oauth_access_token_expires_at <= ?)
 	ORDER BY a.oauth_refresh_token_present ASC,
@@ -378,8 +384,11 @@ func (s *Store) FindRotationAccount(ctx context.Context, accountID string) (*Rot
 	)
 	// 身份读键 = COALESCE(vendor_code,'')（§9.11 目标列集无 provider_code /
 	// provider_protocol_profile_id；与 gateway oauthmgmt T30 轮换读面同口径）。
+	// revision 38：protocol 两列退役，由连接 registry surface 派生。
 	err := s.db.QueryRowContext(ctx, s.bind(`SELECT a.id, a.system_account_id, COALESCE(a.vendor_code, ''),
-			a.protocol_code, a.protocol_version, a.name, a.type, a.status,
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
+			a.name, a.account_type AS type, a.status,
 			a.last_error_code, a.proxy_profile_id, COALESCE(a.proxy_pool_id, ''),
 			a.authorization_instance_source_account_id,
 			COALESCE(source_account.proxy_profile_id, ''), COALESCE(source_account.proxy_pool_id, ''),
@@ -526,7 +535,8 @@ func (s *Store) RotateCredentials(ctx context.Context, input RotateCredentialsIn
 		encrypted      string
 		configRevision int64
 	)
-	err = tx.QueryRowContext(ctx, s.bind(`SELECT id, COALESCE(vendor_code, ''), type, credentials_encrypted, config_revision
+	// revision 38（设计 §9.11）：旧 type 列已更名 account_type。
+	err = tx.QueryRowContext(ctx, s.bind(`SELECT id, COALESCE(vendor_code, ''), account_type, credentials_encrypted, config_revision
 		FROM `+s.table("accounts")+`
 		WHERE id = ?
 			AND deleted_at IS NULL
@@ -578,7 +588,7 @@ func (s *Store) RotateCredentials(ctx context.Context, input RotateCredentialsIn
 		SET credentials_encrypted = ?, credential_fingerprint = ?, credential_mask = ?,
 			oauth_access_token_expires_at = ?, oauth_refresh_token_present = ?,
 			config_revision = config_revision + 1, updated_at = ?
-		WHERE id = ? AND COALESCE(vendor_code, '') = ? AND type = ?
+		WHERE id = ? AND COALESCE(vendor_code, '') = ? AND account_type = ?
 			AND config_revision = ?
 			AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL`),
 		sealed, hashSecret(source), maskSecret(source), expiresAt, refreshPresent, updatedAt,
@@ -758,7 +768,10 @@ type KeepaliveCandidate struct {
 func (s *Store) ListDueKeepaliveAccounts(ctx context.Context, providerCode, accountType string, lead time.Duration, limit int, now time.Time) ([]KeepaliveCandidate, error) {
 	dueBefore := isoMillis(now.Add(lead))
 	limit = clampInt(limit, 1, 500)
-	query := `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code, ''), a.protocol_code, a.protocol_version, a.name, a.type, a.status, a.credentials_encrypted,
+	query := `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code, ''),
+		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
+		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_version,
+		a.name, a.account_type AS type, a.status, a.credentials_encrypted,
 		a.proxy_profile_id, COALESCE(a.proxy_pool_id, ''),
 		a.authorization_instance_source_account_id,
 		COALESCE(source_account.proxy_profile_id, ''), COALESCE(source_account.proxy_pool_id, ''),
@@ -770,7 +783,7 @@ func (s *Store) ListDueKeepaliveAccounts(ctx context.Context, providerCode, acco
 	WHERE a.authorization_instance_authorization_id IS NULL
 		AND a.deleted_at IS NULL
 		AND COALESCE(a.vendor_code, '') = ?
-		AND a.type = ?
+		AND a.account_type = ?
 		AND (a.status <> 'error' OR a.last_error_code IS NULL OR a.last_error_code NOT IN ('oauth_token_refresh_failed', 'oauth_token_refresh_local_configuration_invalid'))
 		AND (a.oauth_access_token_expires_at IS NULL OR a.oauth_access_token_expires_at <= ?)
 		AND a.oauth_refresh_token_present = 1`

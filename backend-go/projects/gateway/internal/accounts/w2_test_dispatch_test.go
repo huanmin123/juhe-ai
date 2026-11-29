@@ -21,12 +21,13 @@ func w2DispatchEnv(t *testing.T, accept bool) (*testEnv, string, string) {
 	return env, adminID, accountID
 }
 
-// w2DraftAccountBody 构造与 acc-test-1 一致的草稿账户配置。
+// w2DraftAccountBody 构造与 acc-test-1 一致的草稿账户配置。supportedModels
+// 走 v2 对象数组（73b1cb8b1 契约；草稿通道解析器已随创建/更新面统一）。
 func w2DraftAccountBody(groupID string) string {
 	return `"account":{"providerCode":"gpt",` +
 		`"name":"测试草稿","type":"api_key","groupId":"` + groupID + `",` +
 		`"credentials":{"api_key":"sk-draft-123456","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}`
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}`
 }
 
 func TestW2TestOptionsRoutes(t *testing.T) {
@@ -153,14 +154,10 @@ func TestW2TestAccountDispatch(t *testing.T) {
 			}
 		}
 	})
-	t.Run("不支持协议", func(t *testing.T) {
-		env.exec(t, `UPDATE accounts SET protocol_code = 'grpc', protocol_version = 'v9' WHERE id = ?`, accountID)
-		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/"+accountID+"/test", `{}`)
-		if code != http.StatusBadRequest || payload["message"] != unsupportedGatewayProtocolTestMessage {
-			t.Fatalf("协议 gate 不一致：%d %v", code, payload)
-		}
-		env.exec(t, `UPDATE accounts SET protocol_code = 'openai', protocol_version = 'v1' WHERE id = ?`, accountID)
-	})
+	// revision 38（设计 §9.11）：protocol_code/protocol_version 存量列退役后，
+	// 协议身份由连接行 surface 派生且词表封闭（openai/anthropic/gemini 三族），
+	// 测试路由的协议 gate 不再可能因账户行数据拒绝——旧「不支持协议」400 臂
+	// 随列删除，无现行对应断言（协议门禁收敛到账户创建的厂商 registry）。
 	t.Run("会话关联投递", func(t *testing.T) {
 		code, sessionPayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/test-sessions", "")
 		if code != http.StatusCreated {
@@ -232,12 +229,12 @@ func TestW2TestDraftRoute(t *testing.T) {
 		}{
 			{"分组无效", strings.Replace(w2DraftAccountBody(groupID), groupID, "grp-missing", 1), "账户分组无效"},
 			{"真实厂商缺 vendors 行", strings.Replace(w2DraftAccountBody(groupID), `"providerCode":"gpt"`, `"providerCode":"xai"`, 1), "不支持的供应商：xai"},
-			{"检查模型不在支持列表", strings.Replace(w2DraftAccountBody(groupID), `"supportedModels":["gpt-4o-mini"]`, `"supportedModels":["other-model"]`, 1), "账户检查模型必须属于账户支持模型"},
+			{"检查模型不在支持列表", strings.Replace(w2DraftAccountBody(groupID), `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]`, `"supportedModels":[{"model":"other-model","matchMode":"exact"}]`, 1), "账户检查模型必须属于账户支持模型"},
 			{"时间计划无效", strings.Replace(w2DraftAccountBody(groupID), `"healthCheckEndpointMode":"chat_json"`,
 				`"healthCheckEndpointMode":"chat_json","availabilitySchedule":{"enabled":true,"mode":"weird"}`, 1), "时间计划"},
 			{"images 形态缺目录证据", strings.Replace(w2DraftAccountBody(groupID), `"healthCheckEndpointMode":"chat_json"`, `"healthCheckEndpointMode":"images_json"`, 1), "Images API"},
-			{"映射目标不在支持列表", strings.Replace(w2DraftAccountBody(groupID), `"supportedModels":["gpt-4o-mini"]`,
-				`"supportedModels":["gpt-4o-mini"],"modelMappings":[{"sourceModel":"alias-x","sourceEndpointFamily":"chat_completions","targetSupportedModel":"secret-model","targetEndpointFamily":"responses"}]`, 1), "映射上游模型只能选择账户支持模型"},
+			{"映射目标不在支持列表", strings.Replace(w2DraftAccountBody(groupID), `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]`,
+				`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"modelMappings":[{"sourceModel":"alias-x","sourceEndpointFamily":"chat_completions","targetSupportedModel":"secret-model","targetEndpointFamily":"responses"}]`, 1), "映射上游模型只能选择账户支持模型"},
 		}
 		for _, testCase := range cases {
 			code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/test-draft", `{`+testCase.body+`}`)

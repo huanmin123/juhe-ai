@@ -228,8 +228,8 @@ func TestRefreshJobTableDriven(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, type, status, credentials_encrypted, config_revision, updated_at, system_account_id, protocol_code, protocol_version, created_at)
-					VALUES ('acc-decrypt', 'gpt', 'gpt', '账户-decrypt', 'oauth', 'active', $1, 1, $2, 'sys_admin', 'openai', 'v1', $2)`,
+				if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, config_revision, updated_at, system_account_id, created_at)
+					VALUES ('acc-decrypt', 'gpt', 'gpt', '账户-decrypt', 'oauth', 'active', $1, 1, $2, 'sys_admin', $2)`,
 					foreign, isoMillis(clock.Now())); err != nil {
 					t.Fatal(err)
 				}
@@ -261,8 +261,8 @@ func TestRefreshJobTableDriven(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, type, status, credentials_encrypted, config_revision, updated_at, system_account_id, protocol_code, protocol_version, created_at)
-					VALUES ('acc-decrypt-sibling', 'gpt', 'gpt', '账户-decrypt-sibling', 'oauth', 'active', $1, 1, $2, 'sys_admin', 'openai', 'v1', $2)`,
+				if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, config_revision, updated_at, system_account_id, created_at)
+					VALUES ('acc-decrypt-sibling', 'gpt', 'gpt', '账户-decrypt-sibling', 'oauth', 'active', $1, 1, $2, 'sys_admin', $2)`,
 					foreign, isoMillis(clock.Now())); err != nil {
 					t.Fatal(err)
 				}

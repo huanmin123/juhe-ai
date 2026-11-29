@@ -52,6 +52,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/playground"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing"
@@ -1051,8 +1052,8 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 	// （实例自身 proxy_pool_id 恒不参与；租约键 = source account）。
 	row := m.db.QueryRowContext(ctx, `SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, ''),
 		COALESCE(conn.connection_preset_code, ''), COALESCE(conn.base_url, ''),
-		COALESCE(accounts.protocol_code, ''), COALESCE(accounts.protocol_version, ''),
-		accounts.type, accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
+		`+accountidentity.SurfaceProtocolCodeCaseExpr("conn")+`, `+accountidentity.SurfaceProtocolVersionCaseExpr("conn")+`,
+		accounts.account_type AS type, accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
 		COALESCE(accounts.cooldown_until, ''), COALESCE(accounts.credentials_encrypted, ''), COALESCE(accounts.deleted_at, ''),
 		COALESCE(accounts.proxy_profile_id, ''),
 		COALESCE(accounts.authorization_instance_source_account_id, ''),
@@ -1062,7 +1063,9 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 		COALESCE(src.proxy_pool_id, '')
 		FROM `+m.mediaAccountsTable()+` accounts
 		LEFT JOIN LATERAL (
-			SELECT c.connection_preset_code, c.base_url
+			-- revision 38：protocol_surface_code 需随 LATERAL 投影带出，外层
+			-- surface CASE（SurfaceProtocolCodeCaseExpr("conn")）才能引用。
+			SELECT c.connection_preset_code, c.protocol_surface_code, c.base_url
 			FROM `+m.mediaConnectionsTable()+` c
 			WHERE c.account_id = accounts.id AND c.enabled = 1
 			ORDER BY (c.id = accounts.health_check_connection_id) DESC, c.id ASC

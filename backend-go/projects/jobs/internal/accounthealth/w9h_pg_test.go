@@ -169,29 +169,27 @@ func w9hSeedBusinessAccount(t *testing.T, db *sql.DB, id, provider, profile, acc
 	isInstance := sourceID.Valid && sourceID.String != ""
 	if isInstance {
 		w9hMustExec(t, db, `INSERT INTO juhe_business.accounts (
-			id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+			id, system_account_id, vendor_code, connection_driver_code,
+			name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 			schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 			authorization_instance_source_account_id, authorization_instance_authorization_id,
 			created_at, updated_at, config_revision, dispatch_revision
 		) VALUES (
-			$1, 'sys_admin', $2, $2, 'openai', 'v1',
-			$3, $4, $5, $6, 'w9h-fp', 'w9h-mask',
+			$1, 'sys_admin', $2, $2, 			$3, $4, $5, $6, 'w9h-fp', 'w9h-mask',
 			1, 0, 0, 0, 0,
 			$7, $8,
 			$9, $10, 1, 1
 		)`, id, provider, "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow)
 	} else {
 		w9hMustExec(t, db, `INSERT INTO juhe_business.accounts (
-			id, system_account_id, vendor_code, connection_driver_code, oauth_type, protocol_code, protocol_version,
-			name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+			id, system_account_id, vendor_code, connection_driver_code, oauth_type,
+			name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 			schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 			health_check_supported_model_id, health_check_endpoint_mode,
 			authorization_instance_source_account_id, authorization_instance_authorization_id,
 			created_at, updated_at, config_revision, dispatch_revision
 		) VALUES (
-			$1, 'sys_admin', $2, $2, $3, 'openai', 'v1',
-			$4, $5, $6, $7, 'w9h-fp', 'w9h-mask',
+			$1, 'sys_admin', $2, $2, $3, 			$4, $5, $6, $7, 'w9h-fp', 'w9h-mask',
 			1, 0, 0, 0, 0,
 			'w9h-sm-' || $1, $8,
 			$9, $10,

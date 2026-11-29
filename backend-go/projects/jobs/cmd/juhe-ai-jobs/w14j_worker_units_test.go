@@ -96,7 +96,7 @@ func TestW14JEstimateJobBytes(t *testing.T) {
 }
 
 // TestW14JScanNullTime 覆盖 PG 形态与空值、文本（text 列读回）、错误值分支
-//（原 sqlite 参数分叉已随 sqlite 形态退役删除）。
+// （原 sqlite 参数分叉已随 sqlite 形态退役删除）。
 func TestW14JScanNullTime(t *testing.T) {
 	if value, err := scanNullTime(nil); err != nil || value != nil {
 		t.Fatalf("nil 必须 nil: %v %v", value, err)

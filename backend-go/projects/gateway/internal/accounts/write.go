@@ -1075,9 +1075,12 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 三值 = 创建载荷凭据推导的既有判定值；其他账户恒 SQL NULL）。
 	oauthType := accountOAuthTypeForRegistry(accountType, "", credentials)
 
+	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
+	// 已退役，INSERT 不再写协议列——协议身份由连接行 registry surface 派生
+	// （读面经 shared/platform/accountidentity）；`type` 列已更名 account_type。
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
-		(id, system_account_id, protocol_code, protocol_version,
-		 name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+		(id, system_account_id,
+		 name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		 oauth_type,
 		 oauth_access_token_expires_at, oauth_refresh_token_present, proxy_profile_id, proxy_pool_id,
 		 concurrency_limit,
@@ -1091,8 +1094,8 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		 expedited_recovery_enabled, capability_domain, vendor_code, connection_driver_code,
 		 stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		id, systemAccountID, protocol.protocolCode, protocol.protocolVersion,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		id, systemAccountID,
 		strings.TrimSpace(input.Name), accountType, nextStatus, sealed, fingerprint, mask,
 		nullStringForOAuthType(oauthType),
 		accessTokenExpiresAt, refreshTokenPresent, proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // 本文件移植 Node loadAccountApiKeyRuntimeSummariesByAccountIds(Async)：
@@ -165,13 +167,15 @@ func latestFailureBefore(candidate, current summaryDetailRow) bool {
 // loadSummarySourceRows 等价 accountApiKeyRuntimeSummaryRows(Async)：账户行
 // LEFT JOIN 授权实例来源账户（provider/protocol/type/credentials 回落来源行）。
 func (s *Store) loadSummarySourceRows(ctx context.Context, ids []string) ([]summarySourceRow, error) {
+	// revision 38（设计 §9.11）：protocol 两列退役，统一由 accountidentity
+	// 派生片段投影（实例经来源账户连接；普通账户经自身连接）。
 	queryTemplate := `
     SELECT accounts.id AS view_account_id,
       COALESCE(source_accounts.id, accounts.id) AS source_account_id,
       COALESCE(source_accounts.vendor_code, accounts.vendor_code, '') AS provider_code,
-      COALESCE(source_accounts.protocol_code, accounts.protocol_code) AS protocol_code,
-      COALESCE(source_accounts.protocol_version, accounts.protocol_version) AS protocol_version,
-      COALESCE(source_accounts.type, accounts.type) AS type,
+      ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
+      ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
+      COALESCE(source_accounts.account_type, accounts.account_type) AS type,
       COALESCE(source_accounts.credentials_encrypted, accounts.credentials_encrypted) AS credentials_encrypted
     FROM %s accounts
     LEFT JOIN %s source_accounts ON source_accounts.id = accounts.authorization_instance_source_account_id

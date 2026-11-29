@@ -165,26 +165,31 @@ func (s *chainCatalogSource) ListProviderModelCatalog(ctx context.Context, input
 	items := []gatewayruntimecache.ProviderModelCatalogItem{}
 	builtinRows := []gatewayruntimecache.ProviderModelCatalogItem{}
 
-	if len(sourceCodes) > 0 {
-		builtInQuery, builtInArgs := s.builtinCatalogQuery(input, now, sourceCodes)
-		rows, err := s.db.QueryContext(ctx, s.bind(builtInQuery), builtInArgs...)
-		if err != nil {
-			return nil, err
-		}
-		scanned, err := scanCatalogRows(rows, chainCatalogColumns, decorateBuiltinCatalogRow)
-		if err != nil {
-			return nil, err
-		}
-		builtinRows = append(builtinRows, scanned...)
-		items = append(items, scanned...)
-	}
-
-	customQuery, customArgs := s.customCatalogQuery(input, now, sourceCodes)
-	rows, err := s.db.QueryContext(ctx, s.bind(customQuery), customArgs...)
+	// builtin 分支与 custom 分支同语义：无条件执行，vendor 窗口由
+	// builtinCatalogQuery 按 !AllVendors 自行决定。AllVendors（跨 vendor 计价
+	// 目录，见 ModelCatalogListOptions.AllVendors 契约）必须含 scope='builtin'
+	// 行；旧 `len(sourceCodes) > 0` 守卫是 openai 兼容目标「无自有内置目录」
+	// （892cd3de6 前 builtInCodes 空表跳过）的残留，73b1cb8b1 起 AllVendors
+	// 路径 sourceCodes 恒空，会把 builtin 分支整段跳过（builtin 模型全部
+	// unpriced）。!AllVendors 空源已被入口提前返回拦截，无 `IN ()` 风险。
+	builtInQuery, builtInArgs := s.builtinCatalogQuery(input, now, sourceCodes)
+	rows, err := s.db.QueryContext(ctx, s.bind(builtInQuery), builtInArgs...)
 	if err != nil {
 		return nil, err
 	}
-	scanned, err := scanCatalogRows(rows, chainCatalogColumns, decorateCustomCatalogRow)
+	scanned, err := scanCatalogRows(rows, chainCatalogColumns, decorateBuiltinCatalogRow)
+	if err != nil {
+		return nil, err
+	}
+	builtinRows = append(builtinRows, scanned...)
+	items = append(items, scanned...)
+
+	customQuery, customArgs := s.customCatalogQuery(input, now, sourceCodes)
+	rows, err = s.db.QueryContext(ctx, s.bind(customQuery), customArgs...)
+	if err != nil {
+		return nil, err
+	}
+	scanned, err = scanCatalogRows(rows, chainCatalogColumns, decorateCustomCatalogRow)
 	if err != nil {
 		return nil, err
 	}

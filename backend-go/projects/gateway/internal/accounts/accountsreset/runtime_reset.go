@@ -13,6 +13,7 @@ import (
 	"time"
 
 	circuitcontrolplane "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/circuit_control_plane"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
@@ -1530,9 +1531,11 @@ func (s *Service) findOwnerResetSummary(ctx context.Context, id, scoped string) 
 	var schedulable int64
 	var credentialsEncrypted sql.NullString
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.dispatch_revision,
-			accounts.name, accounts.type, accounts.status, accounts.schedulable,
-			COALESCE(accounts.vendor_code, ''), accounts.protocol_code,
-			accounts.protocol_version, accounts.system_account_id,
+			accounts.name, accounts.account_type AS type, accounts.status, accounts.schedulable,
+			COALESCE(accounts.vendor_code, ''),
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+			accounts.system_account_id,
 			accounts.credentials_encrypted, accounts.account_expires_at, accounts.cooldown_until,
 			accounts.last_error_code, accounts.last_error_message, accounts.last_error_trace_id,
 			accounts.last_health_check_at, accounts.last_health_check_error_code,
@@ -1590,9 +1593,11 @@ func (s *Service) findAuthorizedResetSummary(ctx context.Context, id, scoped str
 	var schedulable int64
 	var credentialsEncrypted sql.NullString
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.dispatch_revision,
-			accounts.name, accounts.type, accounts.status, accounts.schedulable,
-			COALESCE(accounts.vendor_code, ''), accounts.protocol_code,
-			accounts.protocol_version, accounts.system_account_id,
+			accounts.name, accounts.account_type AS type, accounts.status, accounts.schedulable,
+			COALESCE(accounts.vendor_code, ''),
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+			accounts.system_account_id,
 			accounts.credentials_encrypted, accounts.account_expires_at, accounts.cooldown_until,
 			accounts.last_error_code, accounts.last_error_message, accounts.last_error_trace_id,
 			accounts.last_health_check_at, accounts.last_health_check_error_code,

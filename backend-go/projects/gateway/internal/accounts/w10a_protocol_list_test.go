@@ -222,7 +222,7 @@ func TestW10AListSortAndAvailability(t *testing.T) {
 		"superPriority":    "(CASE WHEN COALESCE(group_bindings.local_super_priority_enabled, 0) = 1 OR COALESCE(accounts.super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END)",
 		"fallback":         "(CASE WHEN COALESCE(group_bindings.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)",
 		"name":             "accounts.name",
-		"type":             "accounts.type",
+		"type":             "accounts.account_type",
 		"providerCode":     "COALESCE(accounts.vendor_code, '')",
 		"systemAccount":    "COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, accounts.system_account_id)",
 		"concurrency":      "accounts.concurrency_limit",

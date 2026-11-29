@@ -251,8 +251,8 @@ func (s *w9hFailingFailureStore) CleanupBackoff(now int64) { s.memory.CleanupBac
 
 func seedUndecryptableAccount(t *testing.T, db *sql.DB, id string) {
 	t.Helper()
-	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, config_revision, updated_at, system_account_id, created_at)
-		VALUES ($1, 'gpt', 'gpt', 'openai', 'v1', $2, 'oauth', 'active', 'not-a-valid-envelope', 1, $3, 'sys_admin', $2)`,
+	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, config_revision, updated_at, system_account_id, created_at)
+		VALUES ($1, 'gpt', 'gpt', $2, 'oauth', 'active', 'not-a-valid-envelope', 1, $3, 'sys_admin', $2)`,
 		id, "账户-"+id, isoMillis(defaultNow()))
 	if err != nil {
 		t.Fatal(err)
@@ -543,8 +543,8 @@ func TestW9HListDueKeepaliveAccountsSkipsUndecryptable(t *testing.T) {
 
 func seedUndecryptableKeepaliveRow(t *testing.T, db *sql.DB, id string) {
 	t.Helper()
-	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, oauth_refresh_token_present, config_revision, updated_at, system_account_id, created_at)
-		VALUES ($1, 'anthropic', 'anthropic', 'openai', 'v1', $2, 'oauth', 'active', 'garbage-envelope', 1, 1, $3, 'sys_admin', $2)`,
+	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, oauth_refresh_token_present, config_revision, updated_at, system_account_id, created_at)
+		VALUES ($1, 'anthropic', 'anthropic', $2, 'oauth', 'active', 'garbage-envelope', 1, 1, $3, 'sys_admin', $2)`,
 		id, "账户-"+id, isoMillis(defaultNow()))
 	if err != nil {
 		t.Fatal(err)

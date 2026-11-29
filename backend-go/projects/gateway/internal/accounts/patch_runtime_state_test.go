@@ -41,9 +41,9 @@ func seedPoolAccount(t *testing.T, env *testEnv, ownerID, id, name string, keys 
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
+		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
 		id, ownerID, name, sealed, checkModelID, now, now)
 	for index, key := range keys {
 		env.exec(t, `INSERT INTO account_api_key_runtime_states (id, system_account_id, account_id, key_fingerprint, key_index, status, updated_at)

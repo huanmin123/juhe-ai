@@ -240,7 +240,7 @@ func balanceDetectionCandidateWhere() string {
 	return `
     status = 'active'
     AND schedulable = ` + boolLit(true) + `
-    AND type = 'api_key'
+    AND account_type = 'api_key'
     AND balance_query_enabled = ` + boolLit(false) + `
     AND balance_query_config_json = '{}'
     AND deleted_at IS NULL

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // ---- 通用 helpers ----
@@ -411,10 +412,13 @@ func (l *ProjectionItemLoader) loadAPIKeyRuntimeSummaries(ctx context.Context, a
 			protocolVersion      string
 			accountType          string
 		)
+		// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface
+		// 派生（实例投影到来源账户连接）；type 列已更名 account_type。
 		err := l.db.QueryRowContext(ctx, `
         SELECT a.credentials_encrypted, COALESCE(src.vendor_code, a.vendor_code, ''),
-          COALESCE(src.protocol_code, a.protocol_code), COALESCE(src.protocol_version, a.protocol_version),
-          COALESCE(src.type, a.type)
+          `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
+          `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
+          COALESCE(src.account_type, a.account_type) AS type
         FROM `+l.table("accounts")+` a
         LEFT JOIN `+l.table("accounts")+` src ON src.id = a.authorization_instance_source_account_id AND src.deleted_at IS NULL
         WHERE a.id = ? AND a.deleted_at IS NULL`, accountID).Scan(

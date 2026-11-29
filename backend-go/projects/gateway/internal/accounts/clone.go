@@ -9,6 +9,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // M09 clone-context slice: GET /accounts/{id}/clone-context ported from
@@ -216,9 +217,11 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 			COALESCE((SELECT account_connections.connection_preset_code
 				FROM `+s.table("account_connections")+` account_connections
 				WHERE account_connections.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
-			accounts.protocol_code, accounts.protocol_version, accounts.capability_domain,
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+			accounts.capability_domain,
 			accounts.name, accounts.notes,
-			accounts.type, accounts.status, accounts.credentials_encrypted,
+			accounts.account_type AS type, accounts.status, accounts.credentials_encrypted,
 			COALESCE(accounts.oauth_type, '') AS oauth_type, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,

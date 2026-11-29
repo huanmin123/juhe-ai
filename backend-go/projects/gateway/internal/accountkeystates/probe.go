@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
@@ -238,11 +239,15 @@ func (s *Store) ClaimDueForProbe(ctx context.Context, limit int) ([]ProbeCandida
 		limit = 100
 	}
 	now := s.nowISO()
+	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
+	// 已退役，改由 accountidentity 派生片段投影（实例投影到来源账户连接）。
 	query := s.bind(fmt.Sprintf(`
     SELECT states.account_id, states.key_fingerprint, states.key_index, states.status, states.next_probe_at,
       states.updated_at, states.recovery_started_at, states.last_error_code,
-      accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.protocol_code, accounts.protocol_version,
-      accounts.type, accounts.credentials_encrypted, accounts.config_revision,
+      accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code,
+      `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+      `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+      accounts.account_type AS type, accounts.credentials_encrypted, accounts.config_revision,
       states.probe_claim_token, states.probe_claimed_until
     FROM %s states
     JOIN %s accounts ON accounts.id = states.account_id

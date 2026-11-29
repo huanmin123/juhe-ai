@@ -251,9 +251,11 @@ func TestPatchBackgroundProbeDisableNormalizesStatuses(t *testing.T) {
 }
 
 // TestPatchBackgroundProbeMediaDomainIdempotentIgnore 钉住媒体域 PATCH 幂等
-// 忽略分支（总开关设计 §2：创建/编辑拒绝，PATCH 幂等忽略）：media 域账户
-// 提交 backgroundProbeEnabled 不产生变更、不翻转开关、不递增 revision。
-func TestPatchBackgroundProbeMediaDomainIdempotentIgnore(t *testing.T) {
+// TestPatchBackgroundProbeMediaDomainAppliesSwitch：2026-11-21 起图像/音频/
+// 视频统一适用后台探测开关（patch.go 媒体域适用注释：媒体域由连通性健康检查
+// 通道执行自动探测），原「media 域 PATCH 幂等忽略」分支退役——media 域账户
+// 提交 backgroundProbeEnabled 正常翻转开关并递增 revision。
+func TestPatchBackgroundProbeMediaDomainAppliesSwitch(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
@@ -265,13 +267,16 @@ func TestPatchBackgroundProbeMediaDomainIdempotentIgnore(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("media patch: %d %v", code, payload)
 	}
-	changed, _ := dataMap(t, payload)["changedFields"].([]any)
-	if len(changed) != 0 {
-		t.Fatalf("media domain must ignore backgroundProbeEnabled, changedFields=%v", changed)
+	changed := map[string]bool{}
+	for _, field := range dataMap(t, payload)["changedFields"].([]any) {
+		changed[field.(string)] = true
 	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND background_probe_enabled = 1
-		AND config_revision = ?`, id, revision) != 1 {
-		t.Fatal("media domain must keep the switch on and the revision unchanged")
+	if !changed["backgroundProbeEnabled"] {
+		t.Fatalf("media domain must apply the backgroundProbeEnabled switch, changedFields=%v", changed)
+	}
+	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND background_probe_enabled = 0
+		AND config_revision = ?`, id, revision+1) != 1 {
+		t.Fatal("media domain must flip the switch off and advance the revision")
 	}
 }
 

@@ -736,9 +736,9 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	// 授权 ID 列（实例类），检查模型引用保持 NULL。
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
-		VALUES ('acc-authz', ?, 'gpt', 'gpt', 'openai', 'v1', '授权实例', 'api_key', 'active',
+		VALUES ('acc-authz', ?, 'gpt', 'gpt', '授权实例', 'api_key', 'active',
 		'sealed', 'masked', 'authz-m09-exp', 'acc-owner', ?, ?)`, adminID, now, now)
 
 	byIDs := `{"accountIds":["` + alphaID + `","` + bravoID + `","` + pendingID + `","acc-authz","acc-missing"]}`

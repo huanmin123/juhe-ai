@@ -32,17 +32,17 @@ func TestW13ANormalizeModelMappingBodyArms(t *testing.T) {
 		t.Fatalf("sourceMatchMode 缺省应回落 exact：%+v ok=%v", mapping, ok)
 	}
 	for name, mutate := range map[string]func(map[string]any){
-		"空 sourceModel":       func(m map[string]any) { m["sourceModel"] = " " },
-		"空 target 支持项":       func(m map[string]any) { m["targetSupportedModel"] = "" },
-		"空 source 族":          func(m map[string]any) { m["sourceEndpointFamily"] = "" },
-		"空 target 族":          func(m map[string]any) { m["targetEndpointFamily"] = "" },
-		"非法 source 族":         func(m map[string]any) { m["sourceEndpointFamily"] = "bogus" },
-		"非法 target 族":         func(m map[string]any) { m["targetEndpointFamily"] = "stream_generate_content" },
-		"enabled 非布尔":         func(m map[string]any) { m["enabled"] = 3 },
-		"未知键":                 func(m map[string]any) { m["bogus"] = 1 },
-		"退役键 upstreamModel":   func(m map[string]any) { m["upstreamModel"] = "u" },
-		"退役键 targetPreset":    func(m map[string]any) { m["targetConnectionPresetCode"] = "gpt_openai_v1" },
-	}{
+		"空 sourceModel":     func(m map[string]any) { m["sourceModel"] = " " },
+		"空 target 支持项":      func(m map[string]any) { m["targetSupportedModel"] = "" },
+		"空 source 族":        func(m map[string]any) { m["sourceEndpointFamily"] = "" },
+		"空 target 族":        func(m map[string]any) { m["targetEndpointFamily"] = "" },
+		"非法 source 族":       func(m map[string]any) { m["sourceEndpointFamily"] = "bogus" },
+		"非法 target 族":       func(m map[string]any) { m["targetEndpointFamily"] = "stream_generate_content" },
+		"enabled 非布尔":       func(m map[string]any) { m["enabled"] = 3 },
+		"未知键":               func(m map[string]any) { m["bogus"] = 1 },
+		"退役键 upstreamModel": func(m map[string]any) { m["upstreamModel"] = "u" },
+		"退役键 targetPreset":  func(m map[string]any) { m["targetConnectionPresetCode"] = "gpt_openai_v1" },
+	} {
 		caseBody := map[string]any{}
 		for key, value := range valid {
 			caseBody[key] = value

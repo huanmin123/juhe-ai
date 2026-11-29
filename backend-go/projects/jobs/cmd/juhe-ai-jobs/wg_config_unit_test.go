@@ -42,8 +42,8 @@ func TestLoadWorkerConfigEmptyEnvZeroConfig(t *testing.T) {
 		t.Fatalf("非生产空 SECRET 应回退开发密钥: %q", config.Secret)
 	}
 	if _, err := loadWorkerConfig(getenvFrom(map[string]string{"JUHE_AI_POSTGRES_URL": "postgres://smoke-test.invalid/juhe_ai_smoke",
-		"JUHE_AI_REDIS_URL":    "redis://smoke-test.invalid:6379/0",
-		"NODE_ENV": "production",
+		"JUHE_AI_REDIS_URL": "redis://smoke-test.invalid:6379/0",
+		"NODE_ENV":          "production",
 	})); err == nil || !strings.Contains(err.Error(), "JUHE_AI_SECRET") {
 		t.Fatalf("production 空 SECRET 必须 fail-fast: %v", err)
 	}

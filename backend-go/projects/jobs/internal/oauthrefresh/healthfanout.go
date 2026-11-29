@@ -57,12 +57,13 @@ func (s *Store) EnqueueAccountHealthInputsForAuthorizationSourceTx(ctx context.C
 	lockSuffix := ""
 	lockSuffix = `
 		FOR UPDATE`
+	// revision 38（设计 §9.11）：旧 type 列已更名 account_type。
 	query := fmt.Sprintf(`SELECT id, config_revision, dispatch_revision
 		FROM %s
 		WHERE authorization_instance_source_account_id = ?
 			AND deleted_at IS NULL
 			AND (vendor_code IS NULL OR COALESCE(vendor_code, '') IN (%s))
-			AND type IN (%s)
+			AND account_type IN (%s)
 		ORDER BY id ASC%s`, s.table("accounts"),
 		sqlPlaceholders(len(authorizationFanoutVendorCodes)),
 		sqlPlaceholders(len(authorizationFanoutAccountTypes)), lockSuffix)

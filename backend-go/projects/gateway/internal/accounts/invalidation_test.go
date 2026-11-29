@@ -14,7 +14,6 @@ type recordingInvalidator struct {
 	runtimeReasons  []string
 	groupIdsFlushes int
 	authzLookups    int
-	quotaReasons    []string
 }
 
 func (r *recordingInvalidator) InvalidateAccountLookup(accountID string) error {
@@ -45,23 +44,16 @@ func (r *recordingInvalidator) ClearResourceAuthorizationLookupCaches() error {
 	return nil
 }
 
-func (r *recordingInvalidator) InvalidateAuthorizationQuota(reason string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.quotaReasons = append(r.quotaReasons, reason)
-	return nil
-}
-
 func (r *recordingInvalidator) snapshot() (lookups []string, reasons []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]string{}, r.lookups...), append([]string{}, r.runtimeReasons...)
 }
 
-func (r *recordingInvalidator) deleteSnapshot() (groupIdsFlushes, authzLookups int, quotaReasons []string) {
+func (r *recordingInvalidator) deleteSnapshot() (groupIdsFlushes, authzLookups int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.groupIdsFlushes, r.authzLookups, append([]string{}, r.quotaReasons...)
+	return r.groupIdsFlushes, r.authzLookups
 }
 
 func stringPtr(value string) *string { return &value }
@@ -142,8 +134,9 @@ func TestPatchInvalidationChannels(t *testing.T) {
 // (account-delete-cleanup.repository.ts:149-158): the SQLite arm's __all__
 // group stats dirty marker, one lookup flush per soft deleted account (parent
 // + authorization instances), the group-account-ids and resource-authorization
-// lookup flushes, plus one whole-surface runtime invalidation and the
-// authorization quota invalidation, both with the 'account_deleted' reason.
+// lookup flushes, plus one whole-surface runtime invalidation with the
+// 'account_deleted' reason。授权配额失效通道已随配额域退役（revision 31，
+// CacheInvalidator 接口注释），不再断言 quota 失效。
 func TestDeleteInvalidationChannels(t *testing.T) {
 	env := newTestEnv(t)
 	invalidator := &recordingInvalidator{}
@@ -163,15 +156,12 @@ func TestDeleteInvalidationChannels(t *testing.T) {
 	if len(reasons) != 1 || reasons[0] != "account_deleted" {
 		t.Fatalf("runtime reasons = %v, want [account_deleted]", reasons)
 	}
-	groupIdsFlushes, authzLookups, quotaReasons := invalidator.deleteSnapshot()
+	groupIdsFlushes, authzLookups := invalidator.deleteSnapshot()
 	if groupIdsFlushes != 1 {
 		t.Fatalf("group-account-ids flushes = %d, want 1", groupIdsFlushes)
 	}
 	if authzLookups != 1 {
 		t.Fatalf("resource-authorization lookup clears = %d, want 1", authzLookups)
-	}
-	if len(quotaReasons) != 1 || quotaReasons[0] != "account_deleted" {
-		t.Fatalf("quota reasons = %v, want [account_deleted]", quotaReasons)
 	}
 	// refreshGroupAccountStatsAfterWrite({all:true, reason:'account_deleted'})
 	// 的 __all__ 脏行只走 SQLite 臂（markAllGroupStatsDirty 的 if !s.pg 门控；

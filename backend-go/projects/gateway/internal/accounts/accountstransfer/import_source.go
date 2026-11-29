@@ -401,9 +401,21 @@ func AdaptSub2APIAccount(value any, index int, state *AdapterState) {
 // native 导入文档记录（export.go ExportAccount 的同名键；键名与 JSON 形态
 // 保持原样，由 import.go 的 ImportOptionalStringArrayField /
 // ImportModelMappingsField 等解析器按 native 文档同一形态解析）。键缺失或
-// 值为空时不写入，保持回退供应商默认支持模型的现状路径。
+// 值为空时不写入，保持回退供应商默认支持模型的现状路径。supportedModels
+// 例外：73b1cb8b1 起来源记录可为 v2 {model, matchMode} 对象数组，而合成
+// 文档钉在协议版本 1（§11.5，字符串支持项逐项 exact），对象原样透传会被
+// v1 读取器拒绝——统一按名字投影为字符串数组（matchMode 随 v1 语义取 exact）。
 func passthroughSub2APIModelFields(account map[string]any, record map[string]any) {
-	for _, key := range []string{"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings"} {
+	if value, exists := record["supportedModels"]; exists && sourceNonEmptyValue(value) {
+		if names := sourceModelStrings(value); len(names) > 0 {
+			list := make([]any, 0, len(names))
+			for _, name := range names {
+				list = append(list, name)
+			}
+			account["supportedModels"] = list
+		}
+	}
+	for _, key := range []string{"healthCheckModel", "healthCheckEndpointMode", "modelMappings"} {
 		if value, exists := record[key]; exists && sourceNonEmptyValue(value) {
 			account[key] = value
 		}
@@ -1143,9 +1155,11 @@ func isSourceModelsShaped(value any) bool {
 }
 
 // sourceModelList 把 channel 的 models 字段归一为模型列表：字符串输入按 ASCII
-// 逗号、中文逗号、分号（含中文分号）与换行拆分，数组输入只取字符串元素；
-// 每项 TrimSpace、丢弃空串并按首次出现顺序去重，空结果返回 nil（调用方据此
-// 不写入 supportedModels）。
+// 逗号、中文逗号、分号（含中文分号）与换行拆分，数组输入取字符串元素与
+// {model, matchMode} 对象条目的名字投影（73b1cb8b1 起 supportedModels 为 v2
+// 对象数组，来源适配器按名字推断厂商并投影为 v1 合成文档；matchMode 不参与
+// 来源推断）；每项 TrimSpace、丢弃空串并按首次出现顺序去重，空结果返回 nil
+// （调用方据此不写入 supportedModels）。
 func sourceModelList(value any) []any {
 	var items []string
 	switch typed := value.(type) {
@@ -1157,6 +1171,12 @@ func sourceModelList(value any) []any {
 		for _, item := range typed {
 			if text, ok := item.(string); ok {
 				items = append(items, text)
+				continue
+			}
+			if object, ok := item.(map[string]any); ok {
+				if text, ok := object["model"].(string); ok {
+					items = append(items, text)
+				}
 			}
 		}
 	default:

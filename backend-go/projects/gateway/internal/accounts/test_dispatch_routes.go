@@ -917,9 +917,25 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		if !ok || len(list) < 1 || len(list) > 500 {
 			return nil, "账户测试参数无效"
 		}
+		// supportedModels v2 对象数组（自定义模型与模型映射设计 §11.2）：73b1cb8b1
+		// 把管理写面统一为 {model, matchMode} 对象形态（创建/更新链经
+		// normalizeSupportedModelItemsInput 只收对象），草稿测试通道漏迁仍收
+		// 字符串数组导致对象载荷 400（小缺陷收口）；草稿链只消费模型名，
+		// matchMode 在此不透传，字符串数组按退役形态拒绝。
 		models := []string{}
 		for _, item := range list {
-			text, ok := item.(string)
+			object, ok := item.(map[string]any)
+			if !ok {
+				return nil, "账户测试参数无效"
+			}
+			for key := range object {
+				switch key {
+				case "model", "matchMode":
+				default:
+					return nil, "账户测试参数无效"
+				}
+			}
+			text, ok := object["model"].(string)
 			if !ok || strings.TrimSpace(text) == "" {
 				return nil, "账户测试参数无效"
 			}

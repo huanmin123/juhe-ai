@@ -259,17 +259,24 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 
 	// 支持模型变化（L482 臂；v27 目录不是门禁 §3）：目录外名字放行——批量只做
 	// 语法/exact 锚点校验（现检查模型 gpt-4o-mini 保留在集合内作锚点）。
+	// supportedModels 为 v2 对象数组（73b1cb8b1 §11.5；字符串数组批量 wire 已退役）。
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
-		Updates: map[string]BatchUpdateField{"supportedModels": field("supportedModels", []any{"gpt-4o-mini", "gpt-4.1-mini"})},
+		Updates: map[string]BatchUpdateField{"supportedModels": field("supportedModels", []any{
+			map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+			map[string]any{"model": "gpt-4.1-mini", "matchMode": "exact"},
+		})},
 	}, scope); err != nil {
 		t.Fatalf("目录外模型在 v27 批量不再门禁，应可保存：%v", err)
 	}
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
-		Updates: map[string]BatchUpdateField{"supportedModels": field("supportedModels", []any{"gpt-4o-mini", "gpt-4o-mini-2"})},
+		Updates: map[string]BatchUpdateField{"supportedModels": field("supportedModels", []any{
+			map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+			map[string]any{"model": "gpt-4o-mini-2", "matchMode": "exact"},
+		})},
 	}, scope); err != nil {
 		t.Fatalf("目录内模型应成功：%v", err)
 	}

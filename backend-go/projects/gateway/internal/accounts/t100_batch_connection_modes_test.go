@@ -12,6 +12,7 @@ package accounts
 //     为准——连接行未声明的显式检查形态响亮拒绝，不再按新凭据集静默放行。
 
 import (
+	"net/http"
 	"sort"
 	"testing"
 )
@@ -121,10 +122,11 @@ func t100AssertModes(t *testing.T, got []string, want ...string) {
 // 内 preset，连接行 schema 与写入面同形。
 func t100SeedExtraConnection(t *testing.T, env *testEnv, accountID string) {
 	t.Helper()
+	// 连接 ID 按账户后缀区分：两档跳过臂各需一对多连接账户，固定 ID 会主键冲突。
 	env.exec(t, `INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
-		VALUES ('conn-t100-extra', ?, 'xai_openai_v1', 'openai_v1', 'https://relay.example.com/v1', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`, accountID)
+		VALUES ('conn-t100-extra-'||?, ?, 'xai_openai_v1', 'openai_v1', 'https://relay.example.com/v1', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`, accountID, accountID)
 	env.exec(t, `INSERT INTO account_endpoint_modes (connection_id, endpoint_mode)
-		SELECT 'conn-t100-extra', m.mode FROM (VALUES ('chat_json'), ('chat_sse')) AS m(mode)`)
+		SELECT 'conn-t100-extra-'||?, m.mode FROM (VALUES ('chat_json'), ('chat_sse')) AS m(mode)`, accountID)
 }
 
 // TestT100BatchEndpointModesSyncSingleConnection 钉单连接账户三件事：连接行
@@ -239,24 +241,34 @@ func TestT100BatchEndpointModesSkipsMultiAndNoConnection(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	first, second, rev1, rev2 := w2BatchAccounts(t, env, adminID)
-	// first → 多连接（直插第二条连接行）；second → 无连接行（先解健康检查
-	// 引用再删连接行，RESTRICT 语义）。
+	// 追加两账户：批量下限 2 目标，两档跳过臂各需一对同签名账户成批。
+	third, fourth := t100CreateBatchAccount(t, env, "批量丙"), t100CreateBatchAccount(t, env, "批量丁")
+	// first/third → 多连接（直插第二条连接行）；second/fourth → 无连接行
+	// （先解健康检查引用再删连接行，RESTRICT 语义）。
 	t100SeedExtraConnection(t, env, first)
-	env.exec(t, `UPDATE accounts SET health_check_connection_id = NULL WHERE id = ?`, second)
-	env.exec(t, `DELETE FROM account_endpoint_modes WHERE connection_id IN
-		(SELECT id FROM account_connections WHERE account_id = ?)`, second)
-	env.exec(t, `DELETE FROM account_connections WHERE account_id = ?`, second)
+	t100SeedExtraConnection(t, env, third)
+	for _, accountID := range []string{second, fourth} {
+		env.exec(t, `UPDATE accounts SET health_check_connection_id = NULL WHERE id = ?`, accountID)
+		env.exec(t, `DELETE FROM account_endpoint_modes WHERE connection_id IN
+			(SELECT id FROM account_connections WHERE account_id = ?)`, accountID)
+		env.exec(t, `DELETE FROM account_connections WHERE account_id = ?`, accountID)
+	}
+	thirdRev := t100Revision(t, env, third)
+	fourthRev := t100Revision(t, env, fourth)
 
 	modesBefore := map[string]map[string][]string{
 		first: t100ConnectionModes(t, env, first),
 	}
 	factsBefore := t100ConnectionFacts(t, env, first)
 
+	// T254 档案身份投影（8497bdd54）：模型协议字段的同域签名闸按健康检查连接
+	// preset 派生 profile——多连接账户（有健康连接）与无连接行账户（身份不可
+	// 派生）不再同签名，混批会被同域闸整批拒绝。两档跳过臂语义不变（逐账户
+	// notice + 凭据副本照写 + 连接行不动），改用各自同签名成对成批验证。
+	modes := []any{"chat_json", "chat_sse", "responses_json"}
 	input := BatchUpdateInput{
-		Targets: []BatchUpdateTarget{{AccountID: first, ConfigRevision: rev1}, {AccountID: second, ConfigRevision: rev2}},
-		Updates: w2EnabledFields(map[string]any{
-			"supportedEndpointModes": []any{"chat_json", "chat_sse", "responses_json"},
-		}),
+		Targets: []BatchUpdateTarget{{AccountID: first, ConfigRevision: rev1}, {AccountID: third, ConfigRevision: thirdRev}},
+		Updates: w2EnabledFields(map[string]any{"supportedEndpointModes": modes}),
 	}
 	result, err := w2BatchUpdate(t, env, adminID, input)
 	if err != nil {
@@ -272,8 +284,28 @@ func TestT100BatchEndpointModesSkipsMultiAndNoConnection(t *testing.T) {
 	if notices[first] != "多连接，未改能力，请单独编辑" {
 		t.Fatalf("多连接账户报告不一致：%q", notices[first])
 	}
+	if notices[third] != "多连接，未改能力，请单独编辑" {
+		t.Fatalf("多连接账户（丙）报告不一致：%q", notices[third])
+	}
+	secondInput := BatchUpdateInput{
+		Targets: []BatchUpdateTarget{{AccountID: second, ConfigRevision: rev2}, {AccountID: fourth, ConfigRevision: fourthRev}},
+		Updates: w2EnabledFields(map[string]any{"supportedEndpointModes": modes}),
+	}
+	secondResult, err := w2BatchUpdate(t, env, adminID, secondInput)
+	if err != nil {
+		t.Fatalf("无连接行 BatchUpdate 错误：%v", err)
+	}
+	for _, item := range secondResult.Items {
+		notices[item.ID] = item.Notice
+		if !containsChangeField(item.ChangedFields, "supportedEndpointModes") {
+			t.Fatalf("凭据域副本变化应披露变更字段：%+v", item)
+		}
+	}
 	if notices[second] != "无连接行，未改能力，请单独编辑" {
 		t.Fatalf("无连接行账户报告不一致：%q", notices[second])
+	}
+	if notices[fourth] != "无连接行，未改能力，请单独编辑" {
+		t.Fatalf("无连接行账户（丁）报告不一致：%q", notices[fourth])
 	}
 	// 连接行事实源三档中跳过的两档保持原样。
 	if after := t100ConnectionModes(t, env, first); !t100ModesMapsEqual(modesBefore[first], after) {
@@ -282,14 +314,37 @@ func TestT100BatchEndpointModesSkipsMultiAndNoConnection(t *testing.T) {
 	if after := t100ConnectionFacts(t, env, first); after != factsBefore {
 		t.Fatalf("多连接账户连接行快照被改动：before=%s after=%s", factsBefore, after)
 	}
-	if modes := t100ConnectionModes(t, env, second); len(modes) != 0 {
-		t.Fatalf("无连接行账户应无连接行：%v", modes)
+	for _, accountID := range []string{second, fourth} {
+		if modes := t100ConnectionModes(t, env, accountID); len(modes) != 0 {
+			t.Fatalf("无连接行账户应无连接行 %s：%v", accountID, modes)
+		}
 	}
 	// 凭据域副本照写（读面回落兜底）。
-	for _, accountID := range []string{first, second} {
+	for _, accountID := range []string{first, second, third, fourth} {
 		t100AssertModes(t, t100AnyToStrings(t100CredentialModes(t, env, accountID)),
 			"chat_json", "chat_sse", "responses_json")
 	}
+}
+
+// t100CreateBatchAccount 以 API 创建批量夹具账户（与 w2BatchAccounts 同款
+// createPayload 通道），返回账户 ID。
+func t100CreateBatchAccount(t *testing.T, env *testEnv, name string) string {
+	t.Helper()
+	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createPayload(name))
+	if code != http.StatusCreated {
+		t.Fatalf("create %s: %d %v", name, code, payload)
+	}
+	return dataMap(t, payload)["id"].(string)
+}
+
+// t100Revision 读账户当前修订号。
+func t100Revision(t *testing.T, env *testEnv, accountID string) int64 {
+	t.Helper()
+	var revision int64
+	if err := env.db.QueryRow(`SELECT config_revision FROM accounts WHERE id = $1`, accountID).Scan(&revision); err != nil {
+		t.Fatal(err)
+	}
+	return revision
 }
 
 // TestT100BatchHealthModeResolvesAgainstConnectionModes 钉检查形态解析口径：

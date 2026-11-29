@@ -58,7 +58,7 @@ func w14qSeedProbeHTTPAccount(t *testing.T, handle *proberepoStoreHandle, upstre
 		// 供应商解耦形态：身份 vendor_code + 健康检查连接行（探针 profile 由
 		// 连接 preset 派生，上游地址取连接 base_url）。检查模型按 v27 契约
 		// 落 exact 支持项（upstream_model='gpt-w14q'）并回填复合引用。
-		`INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, schedulable, vendor_code, connection_driver_code, health_check_supported_model_id, health_check_endpoint_mode, credentials_encrypted, config_revision, dispatch_revision)
+		`INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, schedulable, vendor_code, connection_driver_code, health_check_supported_model_id, health_check_endpoint_mode, credentials_encrypted, config_revision, dispatch_revision)
 		 VALUES ('acc-w14q', 'sys-w14q', 'w14q', 'api_key', 'active', 1, 'gpt', 'gpt', 'sm-w14q', 'chat_json', ?, 1, 2)`,
 		`INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-w14q', 'sm-w14q', 'gpt-w14q', 'exact', '')`,
 		`INSERT INTO juhe_business.account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)

@@ -56,10 +56,10 @@ func w13g8NewUnitAssembly(t *testing.T, patch func(*workerConfig)) *workerAssemb
 		PostgresURL:          "postgres://unit-test.invalid/juhe_ai_unit",
 		PostgresMaxOpenConns: 50,
 		PostgresMaxIdleConns: 10,
-		InstanceID:   "w13g8-units",
-		WorkerRole:   "ingest-worker",
-		Secret:       wgBalanceSecret,
-		DrainTimeout: time.Second,
+		InstanceID:           "w13g8-units",
+		WorkerRole:           "ingest-worker",
+		Secret:               wgBalanceSecret,
+		DrainTimeout:         time.Second,
 	}
 	if patch != nil {
 		patch(&config)

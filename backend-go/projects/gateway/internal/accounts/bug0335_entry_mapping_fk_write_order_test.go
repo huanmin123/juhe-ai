@@ -59,9 +59,9 @@ func bug0335SeedAccount(t *testing.T, db *sql.DB, accountID, owner, now string) 
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, capability_domain,
+		name, account_type, status, credentials_encrypted, capability_domain,
 		created_at, updated_at)
-		VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', 'active', 'sealed', 'chat', $4, $5)`,
+		VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', 'active', 'sealed', 'chat', $4, $5)`,
 		accountID, owner, accountID, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

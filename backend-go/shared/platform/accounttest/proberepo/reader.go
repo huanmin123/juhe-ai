@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
@@ -73,13 +74,18 @@ type AccountForTestView struct {
 // account_supported_models）读 upstream_model 具体名；授权实例自身引用为
 // NULL，运行时读来源账户的有效值。JOIN 缺失（引用悬空）时投影 NULL →
 // 扫描侧空串，由上层按检查模型缺失 fail-closed，不回退其他模型名。
-const accountRowSQL = `
+// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列已
+// 退役，改由 accountidentity 派生片段投影——资源账户按自身连接 surface 派生，
+// 授权实例按实例读口径投影到来源账户连接（无连接行兜底 openai 族，与写侧
+// deriveConnectionProtocolContext 媒体兜底一致）。
+var accountRowSQL = `
     SELECT a.id, a.system_account_id, a.name,
-      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.type ELSE COALESCE(src.type, a.type) END,
+      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.account_type ELSE COALESCE(src.account_type, a.account_type) END,
       a.status, a.schedulable,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.vendor_code ELSE COALESCE(src.vendor_code, a.vendor_code) END,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.oauth_type ELSE COALESCE(src.oauth_type, a.oauth_type) END,
-      a.protocol_code, a.protocol_version,
+      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN ` + accountidentity.ProtocolCodeSQL("a.id") + ` ELSE ` + accountidentity.ProtocolCodeSQL("src.id") + ` END,
+      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN ` + accountidentity.ProtocolVersionSQL("a.id") + ` ELSE ` + accountidentity.ProtocolVersionSQL("src.id") + ` END,
       COALESCE(a_check.upstream_model, src_check.upstream_model),
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE COALESCE(src.health_check_endpoint_mode, a.health_check_endpoint_mode) END,
       a.account_expires_at, a.cooldown_until,
@@ -585,15 +591,18 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		return nil, err
 	}
 	query := fmt.Sprintf(`
-    SELECT a.id, a.system_account_id, a.name, a.type, a.status, a.vendor_code, a.oauth_type,
-	  a.protocol_code, a.protocol_version,
+    SELECT a.id, a.system_account_id, a.name, a.account_type, a.status, a.vendor_code, a.oauth_type,
+	  `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
+	  `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
 	      a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.proxy_profile_id,
       a.availability_schedule_gate,
       a.authorization_instance_authorization_id, a.authorization_instance_source_account_id,
       a.authorization_instance_owner_system_account_id,
 	  src.id AS resource_account_id, src.vendor_code AS resource_vendor_code,
-	  src.oauth_type AS resource_oauth_type, src.protocol_code AS resource_protocol_code, src.protocol_version AS resource_protocol_version,
-      src.type AS resource_type, src.status AS resource_status,
+	  src.oauth_type AS resource_oauth_type,
+	  `+accountidentity.ProtocolCodeSQL("src.id")+` AS resource_protocol_code,
+	  `+accountidentity.ProtocolVersionSQL("src.id")+` AS resource_protocol_version,
+      src.account_type AS resource_type, src.status AS resource_status,
 	      src.credentials_encrypted AS resource_credentials_encrypted, src.proxy_profile_id AS resource_proxy_profile_id,
 	      COALESCE(a.proxy_pool_id, ''), COALESCE(src.proxy_pool_id, ''),
 	      pool.enabled, lease.proxy_profile_id,
@@ -996,7 +1005,9 @@ func (s *Store) HasAPIKeyEntry(ctx context.Context, candidate *accountquality.Op
 // LoadAccountForGroupFull 按账户 ID 重载候选凭据（HasAPIKeyEntry 使用）。
 func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (*CandidateAccount, error) {
 	query := fmt.Sprintf(`
-    SELECT a.id, a.name, a.type, a.status, a.vendor_code, a.protocol_code, a.protocol_version,
+    SELECT a.id, a.name, a.account_type, a.status, a.vendor_code,
+      `+accountidentity.ProtocolCodeSQL("a.id")+` AS protocol_code,
+      `+accountidentity.ProtocolVersionSQL("a.id")+` AS protocol_version,
       a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.system_account_id
     FROM %s a
     WHERE a.id = ? AND a.deleted_at IS NULL

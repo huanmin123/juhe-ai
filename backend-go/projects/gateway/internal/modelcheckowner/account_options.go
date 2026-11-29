@@ -10,6 +10,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // ModelCheckOptions returns the immutable catalog advertised by the Node
@@ -71,7 +72,7 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 		"a.deleted_at IS NULL",
 		"a.authorization_instance_authorization_id IS NULL",
 		"a.authorization_instance_source_account_id IS NULL",
-		"a.type IN ('api_key','oauth','google_oauth')",
+		"a.account_type IN ('api_key','oauth','google_oauth')",
 		// 设计 §8 去供应商化：档案启停门与 profile 谓词改由账户的健康检查连接
 		// 承载（hc = health_check_connection_id 精确行，探针执行面同一取法）。
 		"hc.enabled = " + "1",
@@ -110,7 +111,11 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 	// 设计 §8 去供应商化：账户探针身份 = (vendor_code, 健康检查连接
 	// preset)；hc 为 health_check_connection_id 精确行（INNER JOIN：缺连接行
 	// 的账户无法被探针解析，与旧档案行缺失同样失败关闭）。
-	query := "SELECT a.id,a.name,a.vendor_code,a.connection_driver_code,a.protocol_code,a.protocol_version,COALESCE(a.availability_schedule_json,''),hc.connection_preset_code FROM " + s.table("accounts") + " a JOIN " + s.table("account_connections") + " hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE " + strings.Join(where, " AND ") + " ORDER BY LOWER(a.name),a.id LIMIT " + s.placeholder(len(args)+1)
+	// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface 派生。
+	query := "SELECT a.id,a.name,a.vendor_code,a.connection_driver_code," +
+		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_code," +
+		accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_version," +
+		"COALESCE(a.availability_schedule_json,''),hc.connection_preset_code FROM " + s.table("accounts") + " a JOIN " + s.table("account_connections") + " hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE " + strings.Join(where, " AND ") + " ORDER BY LOWER(a.name),a.id LIMIT " + s.placeholder(len(args)+1)
 	args = append(args, queryLimit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -217,7 +222,7 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		"source_accounts.id IS NOT NULL",
 		"source_accounts.deleted_at IS NULL",
 		"source_accounts.system_account_id=ra.resource_owner_system_account_id",
-		"source_accounts.type IN ('api_key','oauth','google_oauth')",
+		"source_accounts.account_type IN ('api_key','oauth','google_oauth')",
 		// 设计 §8 去供应商化：授权实例的探针身份来自物理 source 账户的
 		// (vendor_code, 健康检查连接 preset)；INNER JOIN source_hc 取
 		// health_check_connection_id 精确行，缺连接行的 source 账户无法被
@@ -270,7 +275,7 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 			where = append(where, "("+strings.Join(search, " OR ")+")")
 		}
 	}
-	query := "SELECT options.id,options.name,options.vendor_code,options.preset,options.protocol_code,options.protocol_version,options.instance_schedule,options.source_schedule,options.source_id FROM (SELECT DISTINCT a.id AS id,COALESCE(source_accounts.name,a.name) AS name,COALESCE(source_accounts.vendor_code,a.vendor_code) AS vendor_code,source_hc.connection_preset_code AS preset,COALESCE(source_accounts.protocol_code,a.protocol_code) AS protocol_code,COALESCE(source_accounts.protocol_version,a.protocol_version) AS protocol_version,COALESCE(a.availability_schedule_json,'') AS instance_schedule,COALESCE(source_accounts.availability_schedule_json,'') AS source_schedule,source_accounts.id AS source_id FROM " + s.table("accounts") + " a JOIN " + s.table("resource_authorizations") + " ra ON ra.id=a.authorization_instance_authorization_id JOIN " + s.table("accounts") + " source_accounts ON source_accounts.id=a.authorization_instance_source_account_id JOIN " + s.table("account_connections") + " source_hc ON source_hc.account_id=source_accounts.id AND source_hc.id=source_accounts.health_check_connection_id LEFT JOIN " + s.table("group_accounts") + " bindings ON bindings.account_id=a.id AND " + bindingScope + " LEFT JOIN " + s.table("groups") + " groups ON groups.id=bindings.group_id WHERE " + strings.Join(where, " AND ") + ") AS options ORDER BY LOWER(options.name),options.id LIMIT "
+	query := "SELECT options.id,options.name,options.vendor_code,options.preset,options.protocol_code,options.protocol_version,options.instance_schedule,options.source_schedule,options.source_id FROM (SELECT DISTINCT a.id AS id,COALESCE(source_accounts.name,a.name) AS name,COALESCE(source_accounts.vendor_code,a.vendor_code) AS vendor_code,source_hc.connection_preset_code AS preset," + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_code," + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_version,COALESCE(a.availability_schedule_json,'') AS instance_schedule,COALESCE(source_accounts.availability_schedule_json,'') AS source_schedule,source_accounts.id AS source_id FROM " + s.table("accounts") + " a JOIN " + s.table("resource_authorizations") + " ra ON ra.id=a.authorization_instance_authorization_id JOIN " + s.table("accounts") + " source_accounts ON source_accounts.id=a.authorization_instance_source_account_id JOIN " + s.table("account_connections") + " source_hc ON source_hc.account_id=source_accounts.id AND source_hc.id=source_accounts.health_check_connection_id LEFT JOIN " + s.table("group_accounts") + " bindings ON bindings.account_id=a.id AND " + bindingScope + " LEFT JOIN " + s.table("groups") + " groups ON groups.id=bindings.group_id WHERE " + strings.Join(where, " AND ") + ") AS options ORDER BY LOWER(options.name),options.id LIMIT "
 	query += s.placeholder(len(args) + 1)
 	args = append(args, options.Limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)

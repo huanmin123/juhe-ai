@@ -20,7 +20,6 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	// 类型不支持（profile 行删除后由凭据归一化的类型词表拒绝，#B1 剩余①）。
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "bogus_type",
-
 	}, access); err == nil || !strings.Contains(err.Error(), "bogus_type") {
 		t.Fatalf("类型不支持：%v", err)
 	}
@@ -28,9 +27,9 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	row, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "oauth",
 
-		"credentials":               map[string]any{"access_token": "at", "account_id": "acc"},
-		"supportedModels":           []any{"gpt-4o-mini", " ", 1},
-		"proxyProfileId":            " proxy-w13g-x ",
+		"credentials":     map[string]any{"access_token": "at", "account_id": "acc"},
+		"supportedModels": []any{"gpt-4o-mini", " ", 1},
+		"proxyProfileId":  " proxy-w13g-x ",
 	}, access)
 	if err != nil || row == nil {
 		t.Fatalf("oauth 草稿：%v %v", row, err)
@@ -45,7 +44,7 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "api_key",
 
-		"credentials":               map[string]any{"api_key": " ", "base_url": "https://api.example.com"},
+		"credentials": map[string]any{"api_key": " ", "base_url": "https://api.example.com"},
 	}, access); err == nil || !strings.Contains(err.Error(), "API Key不能为空") {
 		t.Fatalf("坏凭据：%v", err)
 	}

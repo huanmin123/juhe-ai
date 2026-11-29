@@ -425,7 +425,9 @@ func (s *Store) beginAccountConnectionsReplacement(ctx context.Context, q querye
 // 连接行数三档决策；本端口写侧终裁连接行数 ≠ 1 即报错使整批回滚。
 func (s *Store) syncSingleConnectionEndpointModes(ctx context.Context, q queryer, accountID string, modes []string, nowISO string) error {
 	var accountType, providerCode, oauthTypeColumn, domain string
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT type, COALESCE(vendor_code, ''), COALESCE(oauth_type, ''), capability_domain
+	// revision 38：旧 type 列已更名 account_type（§9.11 收口批补漏，夹具清扫
+	// T246 验证发现的原 42703 缺陷）。
+	if err := q.QueryRowContext(ctx, s.bind(`SELECT account_type, COALESCE(vendor_code, ''), COALESCE(oauth_type, ''), capability_domain
 		FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&accountType, &providerCode, &oauthTypeColumn, &domain); err != nil {
 		return err
 	}

@@ -301,15 +301,21 @@ type balanceDraftRow struct {
 // prepareBalanceDraft mirrors prepareAccountDraftTestSnapshotAsync for the
 // balance probe: the group/owner contract checks plus the credentials
 // normalization. Errors carry the Node 400 copy. profile 行已随目标 schema
-// 退役（§9.3）：协议上下文由入参 providerProtocolProfileId 反查推导（#B4 ⑩，
-// draftProtocolContext），无入参回落 vendor 语义默认；provider 归属校验改为
-// vendors 表存在性（enabled，§2.1）。
+// 退役（§9.3），协议上下文自 revision 38（§9.11，T253 过渡入参收口）起由
+// 入参 connectionPresetCode 按 registry 唯一推导（protocolContextForPreset）：
+// 旧过渡入参 providerProtocolProfileId 严格拒绝（与 /accounts/test-draft 同
+// 口径，契约矩阵 §余额测试草稿行）；两键皆缺回落 vendor 语义默认（表单级
+// 必填约束保证正常链路恒带 preset）；provider 归属校验为 vendors 表存在性
+// （enabled，§2.1）。
 func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string]any, access AccessScope) (*balanceDraftRow, error) {
 	groupID := strings.TrimSpace(textString(accountInput["groupId"]))
 	providerCode := strings.TrimSpace(textString(accountInput["providerCode"]))
 	accountType := strings.TrimSpace(textString(accountInput["type"]))
 	if groupID == "" || providerCode == "" || accountType == "" {
 		return nil, &ValidationError{Message: "账户分组无效"}
+	}
+	if legacyProfileID := strings.TrimSpace(textString(accountInput["providerProtocolProfileId"])); legacyProfileID != "" {
+		return nil, &ValidationError{Message: "草稿链不再接受 providerProtocolProfileId 入参，请改用 connectionPresetCode"}
 	}
 	if err := s.assertVendorEnabled(ctx, s.db, providerCode); err != nil {
 		return nil, err
@@ -344,7 +350,10 @@ func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string
 		}
 		credentialsInput["base_url"] = baseURL
 	}
-	protocol := draftProtocolContext(providerCode, strings.TrimSpace(textString(accountInput["providerProtocolProfileId"])))
+	protocol, protocolErr := draftProtocolContextFromInput(providerCode, strings.TrimSpace(textString(accountInput["connectionPresetCode"])))
+	if protocolErr != nil {
+		return nil, protocolErr
+	}
 	credentials, err := NormalizeAccountCredentialsForWrite(accountType, Credentials(credentialsInput), &EndpointModeDefaultContext{
 		ProviderCode:              providerCode,
 		AccountType:               accountType,

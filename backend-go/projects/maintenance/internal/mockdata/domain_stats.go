@@ -973,7 +973,7 @@ var statsFallbackClientIPs = []string{"10.10.0.1", "10.10.0.2", "10.20.0.1"}
 func (w *statsWriter) oauthAccounts() ([]statsOAuthAccount, error) {
 	rows, err := w.env.db.QueryContext(w.ctx,
 		`SELECT id, system_account_id FROM `+bt("accounts")+`
-		 WHERE id LIKE $1 AND type = 'oauth' ORDER BY id`, CleanupIDPrefix+"%")
+		 WHERE id LIKE $1 AND account_type = 'oauth' ORDER BY id`, CleanupIDPrefix+"%")
 	if err != nil {
 		return nil, fmt.Errorf("读取 OAuth mock 账户: %w", err)
 	}

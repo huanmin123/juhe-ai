@@ -245,7 +245,7 @@ func seedProjectionSource(t *testing.T, db *sql.DB, accountID, systemAccountID s
 		deletedAt = "2026-09-01T00:00:00Z"
 	}
 	if _, err := db.Exec(`
-INSERT INTO juhe_business.accounts (id, system_account_id, type, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, updated_at, deleted_at)
+INSERT INTO juhe_business.accounts (id, system_account_id, account_type, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, updated_at, deleted_at)
 VALUES (?, ?, 'api_key', 'active', 1, '{"api_key":"sk-x"}', 1, '{"adapter":"builtin","intervalMinutes":5}', ?, ?, ?)
 `, accountID, systemAccountID, nextRefreshAt, nextRefreshAt, deletedAt); err != nil {
 		t.Fatal(err)

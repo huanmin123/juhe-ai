@@ -137,7 +137,7 @@ func TestW2RuntimeResetTimeAndBindingHelpers(t *testing.T) {
 
 func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 	valid := map[string]any{
-		"providerCode": "gpt",  "name": "n",
+		"providerCode": "gpt", "name": "n",
 		"type": "api_key", "healthCheckModel": "m", "healthCheckEndpointMode": "chat_json",
 		"groupId": "grp-1",
 	}
@@ -208,8 +208,10 @@ func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 			"proxyProfileId": nil, "accountExpiresAt": nil,
 			"concurrencyLimit": float64(20), "priority": float64(0),
 			"superPriorityEnabled": true, "fallbackEnabled": false,
-			"supportedModels": []any{"m"}, "modelMappings": []any{},
-			"notes": "备注", "credentials": map[string]any{"api_key": "sk-x"},
+			// supportedModels v2 对象数组（73b1cb8b1 契约；字符串数组已退役）。
+			"supportedModels": []any{map[string]any{"model": "m", "matchMode": "exact"}},
+			"modelMappings":   []any{},
+			"notes":           "备注", "credentials": map[string]any{"api_key": "sk-x"},
 			"availabilitySchedule": map[string]any{"enabled": true},
 		})); message != "" {
 			t.Fatalf("可选值组合应通过：%q", message)

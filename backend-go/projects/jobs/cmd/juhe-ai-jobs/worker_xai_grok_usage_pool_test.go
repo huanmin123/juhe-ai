@@ -36,7 +36,7 @@ func xaiGrokNewPoolRuntime(t *testing.T) *xaiGrokUsageRuntime {
 func xaiGrokSeedAccount(t *testing.T, rt *xaiGrokUsageRuntime, id string) {
 	t.Helper()
 	if _, err := rt.business.db.Exec(`INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, type, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, created_at, updated_at)
+		(id, system_account_id, vendor_code, connection_driver_code, account_type, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, created_at, updated_at)
 		VALUES (?, ?, 'xai', 'xai', 'oauth', 'active', 1, '{"access_token":"at","base_url":"http://127.0.0.1:1"}', 0, '{}', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		id, "sys-xai"); err != nil {
 		t.Fatal(err)

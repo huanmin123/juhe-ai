@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   system_account_id TEXT NOT NULL,
   vendor_code TEXT,
   connection_driver_code TEXT NOT NULL DEFAULT 'generic_http',
-  type TEXT NOT NULL,
+  -- revision 38：旧 type 列更名 account_type（协议列已退役）。
+  account_type TEXT NOT NULL,
   status TEXT NOT NULL,
   schedulable INTEGER NOT NULL DEFAULT 1,
       availability_schedule_gate INTEGER,
@@ -45,8 +46,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   balance_query_enabled INTEGER NOT NULL DEFAULT 0,
   balance_query_config_json TEXT NOT NULL DEFAULT '{}',
   name TEXT NOT NULL DEFAULT '',
-  protocol_code TEXT,
-  protocol_version TEXT,
   balance_query_next_refresh_at TEXT,
   created_at TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT ''
@@ -131,8 +130,8 @@ func seedBalanceDetectionAccount(t *testing.T, ctx context.Context, db *sql.DB, 
 	}
 	due := time.Now().UTC().Add(dueOffset).Format(time.RFC3339Nano)
 	if _, err := db.ExecContext(ctx, `
-INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, protocol_code, protocol_version, type, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, created_at, updated_at)
-VALUES ('acc-detect-1', 'sys_admin', 'gpt', 'gpt', 'acc-detect-1', 'gpt', '1', 'api_key', 'active', 1, ?, 0, '{}', ?, ?, ?)
+INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, created_at, updated_at)
+VALUES ('acc-detect-1', 'sys_admin', 'gpt', 'gpt', 'acc-detect-1', 'api_key', 'active', 1, ?, 0, '{}', ?, ?, ?)
 `, envelope, due, due, due); err != nil {
 		t.Fatal(err)
 	}

@@ -59,9 +59,9 @@ func m2SeedAccountWithModes(t *testing.T, env *testEnv, id, ownerID, name string
 	// v27：检查模型是支持项引用。
 	checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
+		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
 		id, ownerID, name, sealed, checkModelID, now, now)
 }
 
@@ -84,9 +84,9 @@ func m2SeedDomainAccountWithModes(t *testing.T, env *testEnv, id, ownerID, name,
 	vendor, driver := downstreamTestVendorIdentity(providerCode)
 	checkModelID := env.seedSupportItem(t, id, "m-default")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, capability_domain, created_at, updated_at)
-		VALUES (?, ?, ?, ?, 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?, ?)`,
 		id, ownerID, vendor, driver, name, sealed, checkModelID, domain, now, now)
 }
 
@@ -1029,9 +1029,14 @@ func TestM2BatchSameDomain(t *testing.T) {
 
 	// 严格声明校验（批量与 PATCH 同一规则）：直插带域外遗留值的存量行，
 	// 覆盖数组含越界值 → 整批 400 并列出越界值；只含域内值 → 200（缩小遗留
-	// 值退化为普通编辑，无特殊分支）。
+	// 值退化为普通编辑，无特殊分支）。存量行补健康检查连接（8497bdd54 连接
+	// 契约 + T254 档案身份投影：同域签名闸按健康检查连接 preset 派生
+	// profile，无连接行的直插行与 API 创建行签名不齐会被同域闸整批拒绝）。
 	m2SeedAccountWithModes(t, env, "acc-m2-batch-legacy", adminID, "m2-batch-legacy", []string{"chat_json", "video_create"})
 	env.seedSupportItem(t, "acc-m2-batch-legacy", "m-default")
+	env.seedAccountConnection(t, "acc-m2-batch-legacy", "gpt_openai_v1")
+	env.exec(t, `UPDATE accounts SET health_check_connection_id = 'conn-acc-m2-batch-legacy-gpt_openai_v1'
+		WHERE id = 'acc-m2-batch-legacy'`)
 
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		batchBody([]map[string]any{target(chatA, revisionA+1), target("acc-m2-batch-legacy", 1)},

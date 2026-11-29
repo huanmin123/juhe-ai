@@ -41,9 +41,9 @@ func TestListChatAccountOptionsAdminSeesAllUndeleted(t *testing.T) {
 			checkModel = env.seedSupportItem(t, row.id, "gpt-4o-mini")
 		}
 		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-				protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted,
+				name, account_type, status, schedulable, credentials_encrypted,
 				deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, created_at, updated_at)
-			VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
+			VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
 				'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization, checkModel); err != nil {
 			t.Fatal(err)
@@ -117,9 +117,9 @@ func TestChatAccountLookupViewerScope(t *testing.T) {
 			checkModel = env.seedSupportItem(t, row.id, "gpt-4o-mini")
 		}
 		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-				protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted,
+				name, account_type, status, schedulable, credentials_encrypted,
 				deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, created_at, updated_at)
-			VALUES ($1, $2, 'gpt', 'gpt', 'openai', 'v1', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
+			VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
 				'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization, checkModel); err != nil {
 			t.Fatal(err)

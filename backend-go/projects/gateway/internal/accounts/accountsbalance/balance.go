@@ -260,7 +260,7 @@ func (s *Service) FindBalanceDetails(ctx context.Context, accountID string, acce
 	}
 	var row balanceDetailsRow
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, accounts.type, accounts.credentials_encrypted,
+			accounts.system_account_id, accounts.account_type, accounts.credentials_encrypted,
 			accounts.authorization_instance_authorization_id,
 			accounts.authorization_instance_source_account_id,
 			accounts.balance_query_enabled, accounts.balance_query_next_refresh_at,
@@ -454,7 +454,7 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 	ctx = accountscore.EnsureCtx(ctx)
 	var row BalanceRefreshCandidate
 	var schedulable int
-	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.type, accounts.status, accounts.schedulable,
+	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.account_type, accounts.status, accounts.schedulable,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted, COALESCE(accounts.credential_fingerprint, ''),
 			accounts.balance_query_config_json, accounts.balance_query_next_refresh_at, accounts.proxy_profile_id,
 			accounts.proxy_pool_id, COALESCE(src.proxy_pool_id, '')
@@ -462,7 +462,7 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 		LEFT JOIN `+s.store.Table("accounts")+` src ON src.id = accounts.authorization_instance_source_account_id
 			AND src.deleted_at IS NULL
 		WHERE accounts.id = ?
-			AND accounts.type = 'api_key'
+			AND accounts.account_type = 'api_key'
 			AND accounts.balance_query_enabled = 1
 			AND accounts.deleted_at IS NULL
 			AND accounts.authorization_instance_authorization_id IS NULL

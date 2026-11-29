@@ -277,7 +277,7 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		args = append(args, scoped)
 	}
 	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, COALESCE(accounts.vendor_code, '') AS provider_code,
-			'' AS provider_protocol_profile_id, accounts.name, accounts.notes, accounts.type,
+			'' AS provider_protocol_profile_id, accounts.name, accounts.notes, accounts.account_type,
 			accounts.status, accounts.schedulable, accounts.credentials_encrypted,
 			COALESCE((SELECT check_model.upstream_model
 				FROM `+s.store.Table("account_supported_models")+` check_model

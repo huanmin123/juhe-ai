@@ -31,7 +31,9 @@ func b1CreatePayload(name string) string {
 }
 
 // b1CloneAccountPayload 构造克隆创建载荷：默认不携带健康检查三件套；
-// connections 为 nil 时不携带连接集合（走源连接回落臂）。
+// connections 为 nil 时不携带连接集合（走源连接回落臂）。supportedModels
+// 按 73b1cb8b1（账户模型候选窗口支持项匹配重构）契约转成 {model, matchMode}
+// 对象数组——createBody 入口已拒绝字符串数组（「账户参数无效」）。
 func b1CloneAccountPayload(t *testing.T, name, domain, sourceID string, supportedModels []string, credentials map[string]any, connections []any) string {
 	t.Helper()
 	body := map[string]any{
@@ -41,7 +43,7 @@ func b1CloneAccountPayload(t *testing.T, name, domain, sourceID string, supporte
 		"type":             "api_key",
 		"capabilityDomain": domain,
 		"credentials":      credentials,
-		"supportedModels":  supportedModels,
+		"supportedModels":  testSupportModelObjects(supportedModels...),
 		"status":           "active",
 		"cloneSourceId":    sourceID,
 	}

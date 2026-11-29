@@ -107,7 +107,7 @@ func TestTestDraftOptionsRoutes(t *testing.T) {
 			{"selectedIds 非数组", `{"selectedIds":"gpt",` + w2DraftAccountBody(groupID) + `}`, "账户草稿测试参数无效"},
 			{"selectedIds 成员非字符串", `{"selectedIds":[9],` + w2DraftAccountBody(groupID) + `}`, "账户草稿测试参数无效"},
 			{"检查模型越界", `{` + strings.Replace(w2DraftAccountBody(groupID),
-				`"supportedModels":["gpt-4o-mini"]`, `"supportedModels":["other-model"]`, 1) + `}`, "账户检查模型必须属于账户支持模型"},
+				`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]`, `"supportedModels":[{"model":"other-model","matchMode":"exact"}]`, 1) + `}`, "账户检查模型必须属于账户支持模型"},
 			{"分组无效", `{` + strings.Replace(w2DraftAccountBody(groupID), groupID, "grp-missing", 1) + `}`, "账户分组无效"},
 			{"退役 profile 键", `{` + strings.Replace(w2DraftAccountBody(groupID),
 				`"providerCode":"gpt"`, `"providerCode":"gpt","providerProtocolProfileId":"prof-missing"`, 1) + `}`, "账户草稿测试参数无效"},

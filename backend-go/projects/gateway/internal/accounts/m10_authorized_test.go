@@ -71,12 +71,13 @@ func (e *testEnv) seedAuthorizationInstance(t *testing.T, id, namespaceID, runti
 	if err != nil {
 		t.Fatalf("加密授权实例凭据失败: %v", err)
 	}
-	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
+	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。revision 38：协议身份
+	// 不再落库（无连接行时派生回落 openai/v1）。
 	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		authorization_instance_authorization_id, authorization_instance_source_account_id,
 		created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', 'active',
+		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', 'active',
 		?, 'masked', ?, ?, ?, ?)`, id, namespaceID, "授权实例-"+id, sealed, runtimeID, sourceID, now, now)
 }
 
@@ -385,8 +386,11 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	// provider_name 显示面 JOIN vendors；fixture 用 anthropic 承载跨厂商投影。
 	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
 		VALUES ('prov-anthropic', 'anthropic', 'Anthropic', 1, ?, ?)`, now, now)
+	// revision 38：protocol_code/protocol_version 列退役，跨厂商投影断言只依赖
+	// vendor_code/account_type，协议身份由连接行派生（夹具无连接行 → openai/v1
+	// 兜底），不再改写旧协议列。
 	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic', connection_driver_code = 'anthropic',
-		protocol_code = 'anthropic', protocol_version = 'v2', type = 'oauth',
+		account_type = 'oauth',
 		concurrency_limit = 1234
 		WHERE id = 'acc-proj-src'`)
 
@@ -394,7 +398,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	// codex_responses for the oauth type unconditionally, whatever the stored
 	// legacy value (Node account-client-compatibility.ts:42-45).
 	env.seedAccount(t, "acc-oauth-src", ownerID, "OAuth源账户", "active")
-	env.exec(t, `UPDATE accounts SET type = 'oauth' WHERE id = 'acc-oauth-src'`)
+	env.exec(t, `UPDATE accounts SET account_type = 'oauth' WHERE id = 'acc-oauth-src'`)
 	// gpt+api_key：client_compatibility 列已退役（设计 §9.11），显示值由
 	// vendor/type 派生——gpt+api_key 缺省即 codex_responses。
 	env.seedAccount(t, "acc-key-codex", ownerID, "Codex密钥账户", "active")
@@ -419,10 +423,12 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 		"providerCode":              "anthropic",
 		"providerName":              "Anthropic",
 		"providerProtocolProfileId": "",
-		"protocolCode":              "anthropic",
-		"protocolVersion":           "v2",
-		"type":                      "oauth",
-		"concurrencyLimit":          float64(1234),
+		// revision 38：协议身份由来源账户有效连接派生（夹具无连接行 → openai/v1
+		// 兜底），不再存在可改写的存量协议列。
+		"protocolCode":     "openai",
+		"protocolVersion":  "v1",
+		"type":             "oauth",
+		"concurrencyLimit": float64(1234),
 		// claude is not a gpt vendor: the stored codex_responses value must
 		// normalize to openai_standard (Node
 		// account-client-compatibility.ts:30-49, non-gpt branch).

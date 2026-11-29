@@ -74,7 +74,7 @@ func directInputBaselineSQL() string {
 SELECT a.id, 1, $1
 FROM ` + qualifier + `accounts a
 WHERE a.deleted_at IS NULL
-  AND a.type IN ('` + joinBaselineList(directInputBaselineAccountTypes[:]) + `')
+  AND a.account_type IN ('` + joinBaselineList(directInputBaselineAccountTypes[:]) + `')
   AND EXISTS (
     SELECT 1 FROM ` + qualifier + `account_connections c
     WHERE c.account_id = CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.id ELSE a.authorization_instance_source_account_id END

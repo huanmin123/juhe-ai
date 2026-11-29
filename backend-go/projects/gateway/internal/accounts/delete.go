@@ -268,7 +268,7 @@ func (s *Store) enqueueDeletedAccountHealthTombstones(ctx context.Context, tx *s
 			-- vendor_code 词表判定；provider_code 已停写，不得再作判定键；
 			-- generic_http 退场后不再有空 vendor 通配臂。
 			AND COALESCE(vendor_code, '') IN (`+providerClause+`)
-			AND type IN (`+typeClause+`)
+			AND account_type IN (`+typeClause+`)
 			ORDER BY id ASC`+lockSuffix), args...)
 	if err != nil {
 		return err

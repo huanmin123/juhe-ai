@@ -47,10 +47,11 @@ func createMediaAccount(t *testing.T, env *testEnv, name, domain, status string)
 	return dataMap(t, payload)["id"].(string)
 }
 
-// TestMediaDomainCreateDefaultsActive：audio/video 域创建默认落 active + 可调
-// 度（显式 disabled 仍 disabled；缺省 pending_test 哨兵与显式 active 同收敛
-// active，且不落「等待后台健康检查」提示）；chat/image 域行为不变（缺省
-// pending_test + 暂停调度 + 等待检查提示）。
+// TestMediaDomainCreateDefaultsActive：2026-11-21 起媒体域（图像/音频/视频）
+// 接入连通性健康检查，缺省创建与 chat 域一致落 pending_test 等待探测（四域
+// 统一，媒体生命周期 v7 定案）；显式 active（派生跳过首检 + 可调度）与显式
+// disabled 保持。媒体域为连接测试账户，创建不写 J1 快照；chat 域对照保留
+// J1 快照。
 func TestMediaDomainCreateDefaultsActive(t *testing.T) {
 	cases := []struct {
 		domain          string
@@ -59,12 +60,12 @@ func TestMediaDomainCreateDefaultsActive(t *testing.T) {
 		wantSchedulable int
 		wantNotice      bool
 	}{
-		{domain: "audio", statusField: "", wantStatus: "active", wantSchedulable: 1},
-		{domain: "video", statusField: "", wantStatus: "active", wantSchedulable: 1},
+		{domain: "audio", statusField: "", wantStatus: "pending_test", wantSchedulable: 0, wantNotice: true},
+		{domain: "video", statusField: "", wantStatus: "pending_test", wantSchedulable: 0, wantNotice: true},
 		{domain: "audio", statusField: "active", wantStatus: "active", wantSchedulable: 1},
 		{domain: "video", statusField: "active", wantStatus: "active", wantSchedulable: 1},
 		{domain: "audio", statusField: "disabled", wantStatus: "disabled", wantSchedulable: 0},
-		// 对照臂：chat/image 域行为不变。
+		// 对照臂：chat/image 域缺省行为不变。
 		{domain: "chat", statusField: "", wantStatus: "pending_test", wantSchedulable: 0, wantNotice: true},
 		{domain: "image", statusField: "", wantStatus: "pending_test", wantSchedulable: 0, wantNotice: true},
 	}
@@ -87,21 +88,22 @@ func TestMediaDomainCreateDefaultsActive(t *testing.T) {
 				t.Fatalf("%s 域 active 创建不应带等待检查提示", testCase.domain)
 			}
 			healthRows := env.count(t, `SELECT COUNT(*) FROM account_health_jobs_input_outbox WHERE account_id = ?`, id)
-			if testCase.domain == "audio" || testCase.domain == "video" {
-				if healthRows != 0 {
-					t.Fatalf("%s 域创建不应写入健康检查快照 outbox: got %d", testCase.domain, healthRows)
+			if testCase.domain == "chat" {
+				if healthRows == 0 {
+					t.Fatal("chat 域对照账户应保留健康检查快照")
 				}
-			} else if healthRows == 0 {
-				t.Fatalf("%s 域对照账户应保留健康检查快照", testCase.domain)
+			} else if healthRows != 0 {
+				t.Fatalf("%s 域为连接测试账户，创建不应写入 J1 健康检查快照 outbox: got %d", testCase.domain, healthRows)
 			}
 		})
 	}
 }
 
-// TestMediaDomainEditConnectionChangeStaysActive：audio/video 域账户编辑连接
-// 面（base_url 变化）不带显式 status 时保持 active，不落 pending_test；
-// chat 域对照行在同样编辑下降级 pending_test（既有语义）。
-func TestMediaDomainEditConnectionChangeStaysActive(t *testing.T) {
+// TestMediaDomainEditConnectionChangeLandsPendingTest：2026-11-21 起连接变化
+// 降级臂对媒体域同样适用（patch.go 连接变化降级臂注释）——开启后台探测时
+// base_url 编辑不带显式 status 一律落 pending_test，由连通性健康检查通道复检
+// （原「媒体域保持 active」分支退役）；chat 域行为不变（既有语义）。
+func TestMediaDomainEditConnectionChangeLandsPendingTest(t *testing.T) {
 	for _, domain := range []string{"audio", "video", "chat"} {
 		t.Run(domain, func(t *testing.T) {
 			env := newTestEnv(t)
@@ -114,15 +116,10 @@ func TestMediaDomainEditConnectionChangeStaysActive(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("patch %s: %d %v", domain, code, payload)
 			}
-			// chat 域降级 pending_test 并强制禁调度（既有语义）；媒体域保持
-			// active + 可调度。
-			wantStatus, wantSchedulable := "pending_test", 0
-			if domain != "chat" {
-				wantStatus, wantSchedulable = "active", 1
-			}
-			if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = ?
-				AND schedulable = ? AND cooldown_until IS NULL`, id, wantStatus, wantSchedulable) != 1 {
-				t.Fatalf("%s 域连接变化编辑后应保持 %s（schedulable=%d）", domain, wantStatus, wantSchedulable)
+			// 三域统一：连接变化编辑落 pending_test 并停调度。
+			if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = 'pending_test'
+				AND schedulable = 0 AND cooldown_until IS NULL`, id) != 1 {
+				t.Fatalf("%s 域连接变化编辑后应落 pending_test（schedulable=0）", domain)
 			}
 			if domain != "chat" && env.count(t, `SELECT COUNT(*) FROM account_health_jobs_input_outbox WHERE account_id = ?`, id) != 0 {
 				t.Fatalf("%s 域连接编辑不应排队健康快照", domain)
@@ -131,10 +128,12 @@ func TestMediaDomainEditConnectionChangeStaysActive(t *testing.T) {
 	}
 }
 
-// TestMediaDomainClearFailureStateErrorRestoresActive：audio/video 域 error 行
-// 人工恢复直达 active + 可调度（无探针复检，落 pending_test 会永久滞留）；
-// chat 域对照行维持 error → pending_test 既有语义。
-func TestMediaDomainClearFailureStateErrorRestoresActive(t *testing.T) {
+// TestMediaDomainClearFailureStateErrorLandsPendingTest：2026-11-21 起媒体域
+// 接入连通性健康检查，开启后台探测的账户（含媒体域）error 人工恢复落
+// pending_test 待复检（patch.go clearFailureRestoreTarget 注释）；直连 active
+// 的恢复只属于手动模式（覆盖见
+// TestPatchClearFailureStateManualModeErrorRestoresDirectlyToActive）。
+func TestMediaDomainClearFailureStateErrorLandsPendingTest(t *testing.T) {
 	for _, domain := range []string{"audio", "video", "chat"} {
 		t.Run(domain, func(t *testing.T) {
 			env := newTestEnv(t)
@@ -148,16 +147,10 @@ func TestMediaDomainClearFailureStateErrorRestoresActive(t *testing.T) {
 			if code != http.StatusOK {
 				t.Fatalf("clearFailureState %s: %d %v", domain, code, payload)
 			}
-			wantStatus := "pending_test"
-			wantSchedulable := 0
-			if domain != "chat" {
-				wantStatus = "active"
-				wantSchedulable = 1
-			}
-			if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = ?
-				AND schedulable = ? AND cooldown_until IS NULL
-				AND last_error_code IS NULL AND last_error_message IS NULL`, id, wantStatus, wantSchedulable) != 1 {
-				t.Fatalf("%s 域 error 人工恢复应落 %s（schedulable=%d）", domain, wantStatus, wantSchedulable)
+			if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = 'pending_test'
+				AND schedulable = 0 AND cooldown_until IS NULL
+				AND last_error_code IS NULL AND last_error_message IS NULL`, id) != 1 {
+				t.Fatalf("%s 域 error 人工恢复应落 pending_test（schedulable=0）", domain)
 			}
 		})
 	}

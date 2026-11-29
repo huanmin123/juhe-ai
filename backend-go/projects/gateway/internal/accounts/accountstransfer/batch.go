@@ -11,6 +11,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
 
@@ -115,7 +116,10 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 	// B4 W2 行为键过渡投影（同 patch.go）：行为键读 COALESCE(vendor, provider)。
 	columns := `id, config_revision, system_account_id,
 		COALESCE(vendor_code, '') AS provider_code,
-		'' AS provider_protocol_profile_id, protocol_code, protocol_version, type,
+		'' AS provider_protocol_profile_id,
+		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
+		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
+		account_type AS type,
 		COALESCE((SELECT batch_profile_connection.connection_preset_code
 			FROM ` + s.store.Table("account_connections") + ` batch_profile_connection
 			WHERE batch_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset`
@@ -420,7 +424,7 @@ type batchLockedAccount struct {
 	// currentHealthCheckPreset 是档案身份投影 T254 的派生输入；批量准备段与
 	// 写段的凭据归一、端点模式校验使用 registry 派生出的 profile ID。
 	currentHealthCheckPreset string
-	capabilityDomain        string
+	capabilityDomain         string
 	// supportedModelItems 是当前支持项（名字 + match_mode，v27）；批量 wire 的
 	// supportedModels 自 v2 起是 {model, matchMode} 对象数组（§11.5），准备段
 	// 的成员判定、变更比较与重派生都按它进行（prefix 项不能当检查模型锚点）。
@@ -764,8 +768,10 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 	}
 	rows, err := q.QueryContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.system_account_id,
 			COALESCE(accounts.vendor_code, '') AS provider_code,
-			'' AS provider_protocol_profile_id, accounts.protocol_code,
-			accounts.protocol_version, accounts.type, accounts.status, accounts.credentials_encrypted,
+			'' AS provider_protocol_profile_id,
+			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+			accounts.account_type AS type, accounts.status, accounts.credentials_encrypted,
 			accounts.proxy_profile_id, accounts.proxy_pool_id, accounts.balance_query_enabled, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,

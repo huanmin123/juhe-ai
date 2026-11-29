@@ -326,9 +326,9 @@ func (e *testEnv) seedAccount(t *testing.T, id, ownerID, name, status string) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', ?, ?, 'sk-see***'||?, 'supmdl-seed-'||?, ?, ?)`,
+		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', ?, ?, 'sk-see***'||?, 'supmdl-seed-'||?, ?, ?)`,
 		id, ownerID, name, status, sealed, id, id, now, now)
 	e.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
 		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', ?, ?)

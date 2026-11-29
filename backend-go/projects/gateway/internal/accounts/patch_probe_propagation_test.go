@@ -31,14 +31,14 @@ func (e *testEnv) seedProbePropagationInstance(t *testing.T, adminID, sourceID, 
 		VALUES ('ra-'||?, 'account', ?, ?, 'sys-grantee', 'active', 'sys-grantee', ?, ?)`, instanceID, sourceID, adminID, now, now)
 	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
 	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		config_revision,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
 		temporary_unavailable_continuous_probe_enabled,
 		cooldown_retest_failure_count, cooldown_retest_observation_started_at, cooldown_retest_generation,
 		cooldown_retest_last_at, cooldown_retest_last_status_code, cooldown_until,
 		created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', 'openai', 'v1', ?, 'api_key', ?, 'cipher', 'sk-***', 1,
+		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', ?, 'cipher', 'sk-***', 1,
 		?, 'ra-'||?, 1,
 		2, '2026-08-31T23:00:00.000Z', 'gen-old',
 		'2026-08-31T23:30:00.000Z', 429, '2026-09-01T00:05:00.000Z',

@@ -1,7 +1,7 @@
 package accounts
 
-// 账户级协议上下文推导（供应商与上游协议面重构设计 §1.1/§2.1/§9.3）。旧
-// requireEnabledProviderProtocolProfile 从 provider_protocol_profiles 行读取
+// 账户级协议上下文推导（供应商与上游协议面重构设计 §1.1/§2.1/§9.3/§9.11）。
+// 旧 requireEnabledProviderProtocolProfile 从 provider_protocol_profiles 行读取
 // (protocol_code, protocol_version, profile id)——该表已随目标 schema 退役
 // （§9.3），写链不再查库取协议身份。语义替代：connection_preset_code 是 §1.1
 // 编译期 registry 注册值，与旧 profile ID 一一对应（与 `legacybusinessimport`
@@ -9,19 +9,18 @@ package accounts
 // 即 (protocol_code, protocol_version)。
 //
 //   - 创建链（携 connections 载荷）：deriveConnectionProtocolContext 取载荷序
-//     第一个非纯媒体连接的 registry surface 组装账户级上下文（过渡期
-//     accounts.protocol_code / protocol_version 列与 legacy 写侧词表机器的
-//     喂参；多连接跨协议面账户以首个文本连接为准，连接行自身仍逐行携带
+//     第一个非纯媒体连接的 registry surface 组装账户级上下文（legacy 写侧词表
+//     机器的喂参；多连接跨协议面账户以首个文本连接为准，连接行自身仍逐行携带
 //     registry surface，协议事实归属连接行）。
 //   - 草稿/探针链（无 connections 载荷，model-catalog/refresh、balance/test-
-//     draft）：载荷显式携带 providerProtocolProfileId 时按入参 ID 反查协议
-//     上下文（draftProtocolContext，#B4 ⑩——gemini openai_chat 存量账户曾
-//     被 vendor 默认 native 归一、openai 族端点模式落词表外 400）；无入参
-//     或入参 ID 词表外回落 vendorDefaultProtocolContext（vendor 语义默认
-//     档案，与退役前各 vendor 的默认 profile 行一致）。
+//     draft）：自 revision 38 起由入参 connectionPresetCode 唯一推导
+//     （draftProtocolContextFromInput）；无入参回落 vendorDefaultProtocolContext
+//     （vendor 语义默认档案，与退役前各 vendor 的默认 profile 行一致）。
 //
-// 本推导是 protocol 列退役（§9.11 后续切片）前的过渡投影；纯媒体集合无 pin，
-// profileID 留空——媒体用 openai 族协议对（surface 为空时由媒体缺省兜底）。
+// 纯媒体集合无 pin，profileID 留空——媒体用 openai 族协议对（surface 为空时
+// 由媒体缺省兜底）。accounts.protocol_code / protocol_version 列已随 revision
+// 38 退役，读面协议身份由 shared/platform/accountidentity 按连接行 surface
+// 以同一映射派生。
 
 import (
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
@@ -120,20 +119,19 @@ func deriveConnectionProtocolContext(resolved []resolvedConnection) protocolCont
 }
 
 // draftProtocolContext 解析草稿链（model-catalog/refresh、balance/test-draft
-// 的 prepareBalanceDraft）协议上下文：载荷显式携带 providerProtocolProfileId
-// 时按 registry 的 profile↔preset 唯一映射反查（修复 #B4 ⑩：gemini
-// openai_chat 存量账户带 openai 族端点模式草稿，曾被 vendor 默认 native 上下
-// 文归一进 gemini 词表 → 组合词表外 400）；无入参或入参 ID 词表外回落 vendor
-// 默认——无入参路径行为不变，词表外 ID 无协议事实可推导，不新增 400 路径。
-func draftProtocolContext(providerCode, profileID string) protocolContext {
-	if profileID != "" {
-		if preset, ok := contracts.PresetForProfileID(profileID); ok {
-			if context, ok := protocolContextForPreset(preset); ok {
-				return context
-			}
+// 的 prepareBalanceDraft）协议上下文。revision 38（§9.11，T253 过渡入参收口）
+// 起入参收敛为 connectionPresetCode：preset 按 registry 唯一定协议对与档案
+// pin；registry 未注册的 preset 显式拒绝（400），不静默回落 vendor 默认；无
+// 入参回落 vendor 默认（与连接 preset 表单必填约束互补）。
+func draftProtocolContextFromInput(providerCode, preset string) (protocolContext, error) {
+	if preset != "" {
+		context, ok := protocolContextForPreset(preset)
+		if !ok {
+			return protocolContext{}, &ValidationError{Message: "连接预设无效：" + preset}
 		}
+		return context, nil
 	}
-	return vendorDefaultProtocolContext(providerCode)
+	return vendorDefaultProtocolContext(providerCode), nil
 }
 
 // vendorDefaultProtocolContext 是草稿/探针链（无 connections 载荷）的 vendor

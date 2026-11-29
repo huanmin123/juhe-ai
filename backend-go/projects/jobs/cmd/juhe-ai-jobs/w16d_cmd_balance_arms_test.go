@@ -57,7 +57,7 @@ func w16dNewBalanceFixture(t *testing.T, withSnapshots bool) *w16dBalanceFixture
 func (f *w16dBalanceFixture) insertDueAccount(t *testing.T, id string, dispatch any, due any, credentials string) {
 	t.Helper()
 	if _, err := f.business.Exec(`INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, type, status, schedulable, credentials_encrypted,
+		(id, system_account_id, name, account_type, status, schedulable, credentials_encrypted,
 		 config_revision, dispatch_revision, deleted_at, balance_query_enabled,
 		 balance_query_config_json, balance_query_next_refresh_at)
 		VALUES (?, 'sys-w16d', ?, 'api_key', 'active', 1, ?, 1, ?, NULL, 0, '{}', ?)`,
@@ -217,7 +217,7 @@ func TestW16DWireBalanceDetectFamilyArms(t *testing.T) {
 	ctx := context.Background()
 	// openBusinessDB 失败臂（postgres 坏 URL；791-793）。需先过 secret 与
 	// 租约存储门禁才能触达业务库打开。
-	pgAssembly := newWorkerAssembly(workerConfig{ PostgresURL: "pgx://w16d-invalid",
+	pgAssembly := newWorkerAssembly(workerConfig{PostgresURL: "pgx://w16d-invalid",
 		Secret: "0123456789abcdef0123456789abcdef",
 	}, slog.Default())
 	pgAssembly.taskRunsStore = w16dOpenTaskRunsStore(t)

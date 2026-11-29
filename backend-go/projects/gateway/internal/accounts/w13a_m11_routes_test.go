@@ -48,7 +48,7 @@ func TestW13AM11ReadRoutesForbiddenArms(t *testing.T) {
 		adminID, adminID, adminID, "2026-09-17T00:00:00.000Z", "2026-09-17T00:00:00.000Z")
 	// gemini/google_oauth 账户（重授权上下文只读取该供应商/类型组合）。
 	env.seedAccount(t, "acc-w13a-m11g", adminID, "w13a-m11g", "active")
-	env.exec(t, `UPDATE accounts SET vendor_code = 'gemini', connection_driver_code = 'gemini', type = 'google_oauth' WHERE id = 'acc-w13a-m11g'`)
+	env.exec(t, `UPDATE accounts SET vendor_code = 'gemini', connection_driver_code = 'gemini', account_type = 'google_oauth' WHERE id = 'acc-w13a-m11g'`)
 	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-m11a',
 		authorization_instance_authorization_id = 'authz-w13a-2',
 		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-m11g'`)
@@ -175,13 +175,16 @@ func TestW13AM11WriteRoutesValidationArms(t *testing.T) {
 		t.Fatalf("坏 JSON traffic 应 400：%d", code)
 	}
 	// return-authorization：整单归还路由随授权大简化卸载 → 内核 404（管理面
-	// 404 断言保留；原"非授权实例 404 / 空白作用域 400"两臂合并为路由退役钉值，
-	// 新契约归还走 authz 域 my-authorization-sources/{sourceId}/return）。
+	// 404 断言保留；新契约归还走 authz 域
+	// my-authorization-sources/{sourceId}/return）。空白作用域臂：accounts 面
+	// 的测试诊断族子树处理器（POST /accounts/）先过 scopeQueryOK 闸再派发
+	// 形状（eb38f7792 起的现行契约），未知叶子携空白 systemAccountId 亦 400
+	// ——0c2bcd43c 把该臂改为「亦应 404」误判了闸序，回正为 400。
 	if code, payload := env.do(t, http.MethodPost, base+"/return-authorization", ""); code != http.StatusNotFound {
 		t.Fatalf("退役归还应 404：%d %v", code, payload)
 	}
-	if code, _ := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-w13a-m11c/return-authorization?systemAccountId=", ""); code != http.StatusNotFound {
-		t.Fatalf("空白作用域 return 亦应 404（路由已卸载）：%d", code)
+	if code, _ := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-w13a-m11c/return-authorization?systemAccountId=", ""); code != http.StatusBadRequest {
+		t.Fatalf("空白作用域 return 应 400（子树 scope 闸先行）：%d", code)
 	}
 	// authorized-dispatch：空白作用域（673-676）、坏 JSON（683-685）。
 	if code, payload := env.do(t, http.MethodPatch, base+"/authorized-dispatch?systemAccountId=", `{}`); code != http.StatusBadRequest {

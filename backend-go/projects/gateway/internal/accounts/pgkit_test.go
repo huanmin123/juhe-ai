@@ -165,10 +165,11 @@ const accountsPGFixtureSchema = `
       vendor_code text,
       connection_driver_code text,
       oauth_type text,
-      protocol_code text NOT NULL,
-      protocol_version text NOT NULL,
       name text NOT NULL,
-      type text NOT NULL,
+      -- revision 38：旧 protocol_code/protocol_version 列退役，协议身份由
+      -- account_connections.protocol_surface_code 经 registry 派生；旧 type
+      -- 列更名 account_type（pg_schema_business_tables.go accounts DDL 同源）。
+      account_type text NOT NULL,
       status text NOT NULL DEFAULT 'pending_test',
       credentials_encrypted text NOT NULL,
       credential_fingerprint text,

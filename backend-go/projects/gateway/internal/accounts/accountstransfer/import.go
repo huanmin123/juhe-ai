@@ -2194,9 +2194,9 @@ func (s *Service) executeImportPlan(ctx context.Context, plan *ImportPlan, acces
 			plan.result.Summary.Groups.Failed++
 			for index := range plan.accounts {
 				account := &plan.accounts[index]
-			if account.source.groupName != "" &&
-				accountImportGroupKey(account.source.groupName) == key &&
-				account.item.Action == ImportActionCreate {
+				if account.source.groupName != "" &&
+					accountImportGroupKey(account.source.groupName) == key &&
+					account.item.Action == ImportActionCreate {
 					account.item.Action = ImportActionFailed
 					account.item.Messages = []string{err.Error()}
 					plan.result.Summary.Accounts.Create--

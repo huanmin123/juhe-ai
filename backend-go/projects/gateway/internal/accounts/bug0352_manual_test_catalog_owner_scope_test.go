@@ -8,6 +8,7 @@ package accounts
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -38,7 +39,7 @@ func TestBug0352ManualTestCatalogGlobalScopeWins(t *testing.T) {
 	env.exec(t, w14bTestCatalogRows)
 	ownerID := w14bSeedTestAccount(t, env, "acc-bug0352-oauth", "bug0352-oauth")
 	// 生产账户为 OAuth（凭证无 supported_endpoint_modes，默认集为 responses 双形态）。
-	env.exec(t, `UPDATE accounts SET type = 'oauth' WHERE id = 'acc-bug0352-oauth'`)
+	env.exec(t, `UPDATE accounts SET account_type = 'oauth' WHERE id = 'acc-bug0352-oauth'`)
 
 	ctx := context.Background()
 	scope := AccessScope{ViewerID: ownerID, IsAdmin: true}
@@ -59,31 +60,21 @@ func TestBug0352ManualTestCatalogGlobalScopeWins(t *testing.T) {
 		t.Fatalf("builtin 行解析不符：%+v", *item)
 	}
 
-	// 同名 global 行：只有 chat 双形态，status active、catalog_visible=false
-	// （custom 目录臂沿旧表语义不看可见性）。global 优先级高于 builtin，且不再
-	// 按 system_account_id 过滤——不同用户看到同一结果。
-	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
-		supported_endpoint_modes_json, release_date, catalog_visible, created_at, updated_at)
-		VALUES ('mdl-bug0352-global', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'global', 'active',
-			'["chat_json","chat_sse"]', '2026-01-01', false, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
-
-	item, err = env.store.findTestCatalogItem(ctx, "gpt", "gpt-4o-mini")
-	if err != nil || item == nil {
-		t.Fatalf("全局目录解析应返回 global 行：%v %v", item, err)
-	}
-	if item.Mode != "chat" || len(item.SupportedAPIProtocols) != 1 ||
-		item.SupportedAPIProtocols[0] != "chat_completions" {
-		t.Fatalf("global 行应按优先级胜出：%+v", *item)
-	}
-
 	// 列表路径与能力路径共用单一 loader：选项形态必须与能力解析一致。
+	// OAuth 形态契约未变（AccountTestEndpointModeOrder /
+	// DefaultOpenAIEndpointModes 对 oauth 只产出 responses 双形态）：能力断言
+	// 只能落在 builtin 四形态行下取 responses 双形态。73b1cb8b1 P5c1 重写把该
+	// 断言移到 global chat-only 行胜出之后并改为 chat 双形态，与 OAuth 形态
+	// 契约冲突（收口欠账），此处按生产行为回正：chat-only 目录行对 OAuth 账户
+	// 本就无可测形态（BUG-0352 生产现象在 P5c1 语义下的保留臂——行对所有人
+	// 可见，但仍不可测）。
 	capabilities, err := env.store.AccountManualTestModelCapabilities(ctx, got, "gpt-4o-mini")
 	if err != nil {
 		t.Fatalf("账户能力查询应成功：%v", err)
 	}
-	if !bug0352Contains(capabilities.TestEndpointModes, "chat_json") ||
-		!bug0352Contains(capabilities.TestEndpointModes, "chat_sse") {
-		t.Fatalf("global 目录的 chat 形态应进入账户能力：%+v", capabilities)
+	if !bug0352Contains(capabilities.TestEndpointModes, "responses_sse") ||
+		!bug0352Contains(capabilities.TestEndpointModes, "responses_json") {
+		t.Fatalf("builtin 目录下 OAuth 测试形态应为 responses 双形态：%+v", capabilities)
 	}
 	options, err := env.store.AccountManualTestOptions(ctx, got, ManualTestOptionsQuery{Limit: 50})
 	if err != nil {
@@ -102,6 +93,40 @@ func TestBug0352ManualTestCatalogGlobalScopeWins(t *testing.T) {
 	if !bug0352SameModes(optionModes, capabilities.TestEndpointModes) {
 		t.Fatalf("列表形态与能力形态应一致：options=%v capabilities=%v",
 			optionModes, capabilities.TestEndpointModes)
+	}
+
+	// 同名 global 行：只有 chat 双形态，status active、catalog_visible=false
+	// （custom 目录臂沿旧表语义不看可见性）。global 优先级高于 builtin，且不再
+	// 按 system_account_id 过滤——不同用户看到同一结果。
+	env.exec(t, `INSERT INTO models (id, vendor_code, public_model, upstream_model, scope, status,
+		supported_endpoint_modes_json, release_date, catalog_visible, created_at, updated_at)
+		VALUES ('mdl-bug0352-global', 'gpt', 'gpt-4o-mini', 'gpt-4o-mini', 'global', 'active',
+			'["chat_json","chat_sse"]', '2026-01-01', false, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
+
+	item, err = env.store.findTestCatalogItem(ctx, "gpt", "gpt-4o-mini")
+	if err != nil || item == nil {
+		t.Fatalf("全局目录解析应返回 global 行：%v %v", item, err)
+	}
+	if item.Mode != "chat" || len(item.SupportedAPIProtocols) != 1 ||
+		item.SupportedAPIProtocols[0] != "chat_completions" {
+		t.Fatalf("global 行应按优先级胜出：%+v", *item)
+	}
+
+	// global chat-only 行胜出后：OAuth 账户形态集（responses 双形态）与目录
+	// 协议（chat_completions）无交集，能力查询显式 400，选项列表同步剔除该
+	// 模型（空形态不进候选——列表可见 = 能力可测）。
+	_, err = env.store.AccountManualTestModelCapabilities(ctx, got, "gpt-4o-mini")
+	if err == nil || !strings.Contains(err.Error(), "没有可用于连接测试的请求形态") {
+		t.Fatalf("chat-only global 行对 OAuth 账户应无可测形态 400：%v", err)
+	}
+	options, err = env.store.AccountManualTestOptions(ctx, got, ManualTestOptionsQuery{Limit: 50})
+	if err != nil {
+		t.Fatalf("测试选项列表应成功：%v", err)
+	}
+	for _, option := range options {
+		if option.ID == "gpt-4o-mini" {
+			t.Fatalf("无可测形态的模型不应进选项列表：%+v", option)
+		}
 	}
 }
 

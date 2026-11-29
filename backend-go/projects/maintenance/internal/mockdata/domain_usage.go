@@ -293,7 +293,7 @@ func loadUsageResources(ctx context.Context, e *env) (usageResources, error) {
 	// 账户检查模型是支持项引用（v27 不再保存自由文本列）：经本账户支持项取
 	// 上游原名，供未命中目录的场景作为 requested model 默认值。
 	accountRows, err := e.db.QueryContext(ctx, `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code,''),
-		COALESCE(s.upstream_model,''), COALESCE(a.type,'')
+		COALESCE(s.upstream_model,''), COALESCE(a.account_type,'')
 		FROM `+bt("accounts")+` a
 		LEFT JOIN `+bt("account_supported_models")+` s ON s.account_id = a.id AND s.id = a.health_check_supported_model_id
 		WHERE a.id LIKE $1 ORDER BY a.id`, CleanupIDPrefix+"%")

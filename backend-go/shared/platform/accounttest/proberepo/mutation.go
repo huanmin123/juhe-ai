@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
@@ -195,11 +196,15 @@ func (s *Store) ListDueForProbe(ctx context.Context, limit int) ([]accountqualit
 	// probe_claimed_until/account_expires_at 均为 text 列（存量 RFC3339 文本），
 	// 直接文本绑定只对同格式行成立，转型对格式差异稳健且杜绝 pgx 对 time.Time
 	// 参数的 Go time.String() 文本编码回退（候选扫描恒空的根因）。
+	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
+	// 已退役，改由 accountidentity 派生片段投影（实例投影到来源账户连接）。
 	query := fmt.Sprintf(`
     SELECT states.account_id, states.key_fingerprint, states.key_index, states.status, states.next_probe_at,
       states.updated_at, states.recovery_started_at, states.last_error_code,
-      accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.protocol_code, accounts.protocol_version,
-      accounts.type, accounts.credentials_encrypted, accounts.config_revision,
+      accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code,
+      `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+      `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+      accounts.account_type, accounts.credentials_encrypted, accounts.config_revision,
       states.probe_claim_token, states.probe_claimed_until
     FROM %s states
     JOIN %s accounts ON accounts.id = states.account_id

@@ -391,12 +391,12 @@ func (d *Deps) modelCatalogRefresh(selfOnly bool) http.HandlerFunc {
 		result, err := refresher.RefreshDraftModelCatalog(r.Context(), ModelCatalogDiscoveryInput{
 			ProviderCode:      draft.providerCode,
 			ProviderProfileID: draft.providerProfile.id,
-			ProtocolCode:         draft.providerProfile.protocolCode,
-			AccountType:          textString(accountInput["type"]),
-			Credentials:          draft.credentials,
-			ProxyProfileID:       draft.proxyProfileID,
-			HealthCheckModel:     draft.healthCheckModel,
-			SupportedModels:      draft.supportedModels,
+			ProtocolCode:      draft.providerProfile.protocolCode,
+			AccountType:       textString(accountInput["type"]),
+			Credentials:       draft.credentials,
+			ProxyProfileID:    draft.proxyProfileID,
+			HealthCheckModel:  draft.healthCheckModel,
+			SupportedModels:   draft.supportedModels,
 		})
 		if err != nil {
 			kernel.WriteBadRequest(w, pipelineErrorMessage(err, "获取上游模型目录失败"))

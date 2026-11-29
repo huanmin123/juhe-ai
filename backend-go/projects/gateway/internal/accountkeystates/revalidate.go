@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // 本文件移植 Node revalidateAccountApiKeyRuntimePoolAsync（runtime-reset 端口
@@ -119,7 +121,10 @@ func (s *Store) loadRevalidateAccountRow(ctx context.Context, accountID string) 
 	// 列退役，连接身份读 vendor_code（值域与旧 providerCode 同名，NULL 归一
 	// 空串）；COALESCE 别名保持行投影字段名不变。时间计划闸门
 	// （availability_schedule_gate）同列读取，时段外按不可调度拒绝。
-	query := s.bind(fmt.Sprintf(`SELECT COALESCE(vendor_code, '') AS provider_code, protocol_code, protocol_version, type, status, schedulable, availability_schedule_gate, config_revision, credentials_encrypted
+	query := s.bind(fmt.Sprintf(`SELECT COALESCE(vendor_code, '') AS provider_code,
+      `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
+      `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
+      account_type AS type, status, schedulable, availability_schedule_gate, config_revision, credentials_encrypted
       FROM %s WHERE id = ? AND deleted_at IS NULL`, s.businessTable("accounts")))
 	var row revalidateAccountRow
 	var credentials sql.NullString

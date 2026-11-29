@@ -45,10 +45,11 @@ const oauthRefreshFixtureSchema = `CREATE TABLE juhe_business.accounts (
 	vendor_code text,
 	connection_driver_code text NOT NULL,
 	oauth_type text,
-	protocol_code text NOT NULL,
-	protocol_version text NOT NULL,
+	-- revision 38：旧 protocol_code/protocol_version 列退役（协议身份由连接行
+	-- surface 经 accountidentity 派生，读面兜底 openai/v1），旧 type 列更名
+	-- account_type。
+	account_type text NOT NULL,
 	name text NOT NULL,
-	type text NOT NULL,
 	status text NOT NULL DEFAULT 'pending_test',
 	credentials_encrypted text NOT NULL,
 	credential_fingerprint text,
@@ -104,6 +105,16 @@ const oauthRefreshFixtureSchema = `CREATE TABLE juhe_business.accounts (
 	deleted_by text,
 	created_at text NOT NULL,
 	updated_at text NOT NULL
+);
+CREATE TABLE juhe_business.account_connections (
+	id text PRIMARY KEY,
+	account_id text NOT NULL,
+	connection_preset_code text NOT NULL DEFAULT '',
+	protocol_surface_code text,
+	base_url text NOT NULL DEFAULT '',
+	enabled integer NOT NULL DEFAULT 1,
+	created_at text NOT NULL DEFAULT '',
+	updated_at text NOT NULL DEFAULT ''
 );
 
 CREATE TABLE juhe_business.api_keys (
@@ -307,9 +318,10 @@ func seedAccountRow(t *testing.T, db *sql.DB, seed accountRowSeed) {
 	if seed.LastErrorCode != "" {
 		lastErrorCode = sql.NullString{String: seed.LastErrorCode, Valid: true}
 	}
-	_, err = db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_fingerprint, credential_mask, oauth_access_token_expires_at, oauth_refresh_token_present, last_error_code, config_revision, updated_at, system_account_id, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 1, $15, 'sys_admin', $15)`,
-		seed.ID, seed.ProviderCode, seed.ProviderCode, "openai", "v1", "账户-"+seed.ID, seed.Type, seed.Status,
+	// revision 38：协议身份不落库（派生兜底 openai/v1）。
+	_, err = db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask, oauth_access_token_expires_at, oauth_refresh_token_present, last_error_code, config_revision, updated_at, system_account_id, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, 'sys_admin', $13)`,
+		seed.ID, seed.ProviderCode, seed.ProviderCode, "账户-"+seed.ID, seed.Type, seed.Status,
 		sealed, hashSecret(source), maskSecret(source), expiresAt, refreshPresent,
 		lastErrorCode, isoMillis(seed.Now))
 	if err != nil {

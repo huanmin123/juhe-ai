@@ -95,7 +95,7 @@ func TestW2M11ReadGates(t *testing.T) {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/model-catalog/refresh",
 			`{"account":{"providerCode":"gpt","name":"草稿","type":"api_key",
 			"credentials":{"api_key":"sk-draft-catalog","base_url":"https://api.openai.com/v1"},
-			"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-x"}}`)
+			"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-x"}}`)
 		if code != http.StatusBadRequest {
 			t.Fatalf("未接线端口应 400：%d %v", code, payload)
 		}

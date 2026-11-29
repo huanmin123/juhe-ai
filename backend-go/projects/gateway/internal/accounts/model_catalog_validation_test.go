@@ -538,10 +538,14 @@ func TestBatchUpdateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 		{AccountID: second.ID, ConfigRevision: 1},
 	}
 	// 支持模型未变化（重复项/空白归一化后相同集合）→ 不变更（revision 不递增）。
+	// supportedModels 批量 wire 为 v2 对象数组（73b1cb8b1 §11.5，字符串数组已退役）。
 	if _, err := store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
-			"supportedModels": {Enabled: true, Value: []any{" gpt-4o-mini ", "gpt-4o-mini"}},
+			"supportedModels": {Enabled: true, Value: []any{
+				map[string]any{"model": " gpt-4o-mini ", "matchMode": "exact"},
+				map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+			}},
 		},
 	}, scope); err != nil {
 		t.Fatal(err)
@@ -566,7 +570,10 @@ func TestBatchUpdateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 	if _, err := store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
-			"supportedModels": {Enabled: true, Value: []any{"gpt-o1", "gpt-4o-mini"}},
+			"supportedModels": {Enabled: true, Value: []any{
+				map[string]any{"model": "gpt-o1", "matchMode": "exact"},
+				map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+			}},
 		},
 	}, scope); err != nil {
 		t.Fatalf("目录外支持模型在 v27 批量不再门禁，应可保存：%v", err)
@@ -582,7 +589,9 @@ func TestBatchUpdateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 			"supportedModels": {Enabled: true, Value: []any{}},
 		},
 	}, scope)
-	assertValidationError(t, err, "账户支持模型不能为空，请至少选择一个该 Base URL 支持的模型")
+	// 空集合文案走批量链 supported_models.go 的 AssertSupportedModelsRequired
+	// 端口拷贝（73b1cb8b1 重写；创建链 write.go 仍是 Base URL 旧拷贝）。
+	assertValidationError(t, err, "账户支持模型不能为空，请至少提交一个该账户支持的上游模型")
 }
 func TestGenericNullVendorAccountWriteChecksModelsIdentityAndMappingGate(t *testing.T) {
 	env := newTestEnv(t)

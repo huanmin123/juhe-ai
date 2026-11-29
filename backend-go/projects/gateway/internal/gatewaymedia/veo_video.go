@@ -287,7 +287,9 @@ type veoOperationError struct {
 //
 // usage：Veo operation 响应不回报输出秒数，且 seconds 属 ignored 参数
 // （Capabilities）不构成计量基源——不填 OutputVideoSeconds，终态计费由
-// 链上按契约 §2.8 兜底（0 计费 + usage_missing 标记，不猜测）。
+// 链上按适配器声明默认时长兜底（非对话媒体统一计费设计 AC-027：声明默认
+// 的 Veo 3.0/3.1 系按 8s 计费，quantity_source=default；未声明默认的模型
+// 才 usage_missing，不猜测）。
 func (veoVideoAdapter) ParsePollResponse(statusCode int, body []byte) (*MediaJobIR, error) {
 	if statusCode < 200 || statusCode >= 300 {
 		return nil, &UpstreamStatusError{StatusCode: statusCode, Body: string(body)}

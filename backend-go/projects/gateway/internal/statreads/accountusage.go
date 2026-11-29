@@ -577,7 +577,7 @@ func (d *Deps) queryAccountUsageOptionRows(r *http.Request, scope AccessScope, k
 			COALESCE(accounts.vendor_code, '') AS provider_code,
 			COALESCE(vendors.name, accounts.vendor_code, '') AS provider_name,
 			accounts.name,
-			accounts.type,
+			accounts.account_type,
 			accounts.status,
 			CASE WHEN accounts.authorization_instance_authorization_id IS NULL THEN 'owner' ELSE 'authorized' END AS access_type
 		FROM `+d.businessTable("accounts")+` accounts
@@ -1012,7 +1012,7 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 	base := `(
 		(instr(accounts.name, ?) > 0)
 		OR (instr(COALESCE(accounts.vendor_code, ''), ?) > 0)
-		OR (instr(accounts.type, ?) > 0)
+		OR (instr(accounts.account_type, ?) > 0)
 		OR EXISTS (
 			SELECT 1
 			FROM ` + d.businessTable("group_accounts") + ` group_accounts
@@ -1133,7 +1133,7 @@ func (d *Deps) loadAccountUsageMetadataRows(r *http.Request, scope AccessScope, 
 				COALESCE(system_accounts.display_name, system_accounts.username, accounts.system_account_id) AS system_account_name,
 				COALESCE(accounts.vendor_code, '') AS provider_code,
 				accounts.name,
-				accounts.type,
+				accounts.account_type,
 				accounts.status,
 				`+accessTypeExpr+` AS access_type,
 				`+authorizationIDExpr+` AS authorization_id

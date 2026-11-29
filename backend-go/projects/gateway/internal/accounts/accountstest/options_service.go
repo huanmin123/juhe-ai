@@ -11,6 +11,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
@@ -203,9 +204,9 @@ func (s *Service) FindManualTestContextRow(ctx context.Context, accountID string
 		COALESCE(source_accounts.system_account_id, accounts.system_account_id),
 		COALESCE(source_accounts.vendor_code, accounts.vendor_code, ''),
 		'',
-		COALESCE(source_accounts.protocol_code, accounts.protocol_code),
-		COALESCE(source_accounts.protocol_version, accounts.protocol_version),
-		COALESCE(source_accounts.type, accounts.type),
+		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + `,
+		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + `,
+		COALESCE(source_accounts.account_type, accounts.account_type),
 		'' /* client_compatibility 列已退役（设计 §9.11）：显示值按 vendor/type 派生 */,
 		-- 检查模型是支持项引用（自定义模型与模型映射设计 §5.4）：名字经支持项
 		-- JOIN 反解；授权实例跟随来源账户（引用取来源列，COALESCE 臂保留）。

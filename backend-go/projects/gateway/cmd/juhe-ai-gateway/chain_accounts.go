@@ -39,6 +39,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayscheduling"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
 
@@ -269,12 +270,17 @@ type chainCandidateRow struct {
 // 留后续批，本批同账户仍单候选。端点模式集合经 hydration 批装载
 // （loadConnectionEndpointModesByAccountIds，同一选择口径）带出，不在本投影
 // 内做方言相关的聚合拼接。
-const chainCandidateColumns = `group_accounts.account_id,
+// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列已
+// 退役，候选投影改由 accountidentity 派生片段投影（授权实例经来源账户连接；
+// 直连账户经自身连接）；type 列已更名 account_type。
+var chainCandidateColumns = `group_accounts.account_id,
 			group_accounts.system_account_id AS binding_system_account_id,
 			group_accounts.group_id, group_accounts.account_authorization_id,
 			group_accounts.local_priority, group_accounts.local_super_priority_enabled, group_accounts.local_fallback_enabled,
 			accounts.id, accounts.system_account_id, accounts.vendor_code, accounts.connection_driver_code,
-			accounts.protocol_code, accounts.protocol_version, accounts.name, accounts.type, accounts.status,
+			` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
+			` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
+			accounts.name, accounts.account_type AS type, accounts.status,
 			accounts.schedulable, accounts.concurrency_limit, accounts.rpm_limit, accounts.priority, accounts.super_priority_enabled,
 			accounts.fallback_enabled,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted,
@@ -300,9 +306,15 @@ const chainCandidateColumns = `group_accounts.account_id,
 				LIMIT 1) AS connection_preset_code,
 			source_accounts.vendor_code AS resource_vendor_code,
 			source_accounts.connection_driver_code AS resource_connection_driver_code,
-			source_accounts.protocol_code AS resource_protocol_code,
-			source_accounts.protocol_version AS resource_protocol_version,
-			source_accounts.type AS resource_type,
+			-- revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
+			-- 'openai'/'v1'，直连账户（无授权实例）的 source_accounts 行为 NULL
+			-- 时会把 resource_protocol_code/version 误兜成 openai 族，覆盖 Go 侧
+			-- resourceProtocolCode() 的自身派生回退（gemini 账户出站被当 openai
+			-- 拼接 /v1beta/v1beta 双拼）。source 行缺席时保持 NULL，让 Go 侧
+			-- 回退自身账户派生——与 resource_vendor_code 等普通列同形状。
+			CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolCodeSQL("source_accounts.id") + ` END AS resource_protocol_code,
+			CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolVersionSQL("source_accounts.id") + ` END AS resource_protocol_version,
+			source_accounts.account_type AS resource_type,
 			source_accounts.status AS resource_status,
 			source_accounts.schedulable AS resource_schedulable,
 			source_accounts.account_expires_at AS resource_account_expires_at,
@@ -337,11 +349,11 @@ const chainCandidateWhere = `WHERE group_accounts.group_id = ?
 			AND (accounts.availability_schedule_gate IS NULL OR accounts.availability_schedule_gate = 1)
 			AND ((? = 1 OR accounts.cooldown_until IS NULL OR accounts.cooldown_until <= ?){mediaCooldownArm})
 			AND (
-				(accounts.authorization_instance_authorization_id IS NULL AND accounts.type IN ('api_key', 'oauth', 'google_oauth'))
+				(accounts.authorization_instance_authorization_id IS NULL AND accounts.account_type IN ('api_key', 'oauth', 'google_oauth'))
 				OR (
 					accounts.authorization_instance_authorization_id IS NOT NULL
 					AND source_accounts.deleted_at IS NULL
-					AND source_accounts.type IN ('api_key', 'oauth', 'google_oauth')
+					AND source_accounts.account_type IN ('api_key', 'oauth', 'google_oauth')
 					AND source_accounts.status IN ({statusSet})
 					AND source_accounts.schedulable = 1
 					-- 授权实例不复制来源计划，按来源账户的闸门判定（设计 §2.2/§5.1）。
@@ -671,7 +683,7 @@ func (s *chainAccountsSelector) listChatPinnedCandidateRows(ctx context.Context,
 				AND accounts.deleted_at IS NULL
 				AND accounts.id = ?
 				AND accounts.authorization_instance_authorization_id IS NULL
-				AND accounts.type IN ('api_key', 'oauth', 'google_oauth')
+				AND accounts.account_type IN ('api_key', 'oauth', 'google_oauth')
 			ORDER BY group_accounts.created_at ASC, group_accounts.account_id ASC
 			LIMIT 1`))
 	rows, err := s.db.QueryContext(ctx, s.bind(query), groupID, groupOwnerSystemAccountID, accountID)

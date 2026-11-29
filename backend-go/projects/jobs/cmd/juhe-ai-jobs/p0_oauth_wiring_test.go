@@ -89,7 +89,8 @@ CREATE TABLE juhe_business.accounts (
 	authorization_instance_source_account_id TEXT,
 	cooldown_retest_observation_started_at TEXT,
 	cooldown_retest_generation BIGINT,
-	type TEXT NOT NULL DEFAULT 'api_key',
+	-- revision 38：旧 type 列更名 account_type（协议列已退役）。
+	account_type TEXT NOT NULL DEFAULT 'api_key',
 	credentials_encrypted TEXT NOT NULL DEFAULT '',
 	balance_query_enabled INTEGER NOT NULL DEFAULT 0,
 	balance_query_config_json TEXT NOT NULL DEFAULT '{}'

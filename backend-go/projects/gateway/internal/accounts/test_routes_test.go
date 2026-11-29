@@ -531,7 +531,7 @@ func TestCreateTestTaskDraftSnapshot(t *testing.T) {
 
 	body := `{"model":"gpt-4o-mini","account":{"providerCode":"gpt",
 		"name":"草稿测试","type":"api_key","credentials":{"api_key":"sk-draft","base_url":"https://api.openai.com/v1"},
-		"supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini",
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini",
 		"healthCheckEndpointMode":"chat_json","groupId":"grp-default-` + admin + `"}}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/acc-test-1/test", body)
 	if code != http.StatusAccepted {

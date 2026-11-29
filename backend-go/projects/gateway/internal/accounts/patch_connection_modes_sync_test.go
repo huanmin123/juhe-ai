@@ -84,96 +84,109 @@ func assertCredentialAndConnectionModes(t *testing.T, env *testEnv, accountID st
 	}
 }
 
-// TestPatchConnectionsOnlySyncsMediaCredentialModes 覆盖视频/音频/图片媒体账户：
-// 仅提交 connections 后连接 modes 与凭据 modes 一致、test-options 判连接测试、
-// changedFields 同时披露 connections/credentials、revision +1。
-func TestPatchConnectionsOnlySyncsMediaCredentialModes(t *testing.T) {
+// TestPatchConnectionsOnlyMediaDeclarationRetired：五域声明面退役（2026-11-21
+// 五域退役设计 §3）后媒体域凭据不再承载 supported_endpoint_modes 声明键、连接
+// 行不落 mode 行，connections-only PATCH 不再同步影子副本（patch.go 影子副本
+// 臂 !patchDeclarationRetired 收窄；原「凭据 modes 收敛」契约退役）：
+//   - 同 URL connections 载荷为 no-op（changedFields 空、revision 不变）；
+//   - base_url 变化按连接变化降级臂落 pending_test（connections/status/
+//     schedulable 三字段披露）；
+//   - test-options 按域判连接测试。
+func TestPatchConnectionsOnlyMediaDeclarationRetired(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	cases := []struct {
-		name       string
-		domain     string
-		initial    []string
-		patched    []string
-		driftSet   []string
-		patchedURL string
-	}{
-		{
-			name: "video", domain: "video",
-			initial: []string{"video_create", "video_get", "video_content", "video_cancel"},
-			patched: []string{"video_create", "video_get"},
-		},
-		{
-			name: "audio", domain: "audio",
-			initial: []string{"audio_speech", "audio_transcription_json"},
-			patched: []string{"audio_speech"},
-		},
-		{
-			// image 域 lane 只有 images_json：连接侧以 base_url 变化制造连接变更，
-			// 凭据侧先制造历史漂移，再验证同集合同步自愈。
-			name: "image", domain: "image",
-			initial:    []string{"images_json"},
-			patched:    []string{"images_json"},
-			driftSet:   []string{"chat_json"},
-			patchedURL: "https://api.openai.com/v2",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, domain := range []string{"video", "audio"} {
+		t.Run("noop/"+domain, func(t *testing.T) {
 			code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-				m2CreateBody("media-sync-"+tc.name, "gpt", "prof-gpt", "api_key", tc.domain,
-					map[string]any{"api_key": "sk-media-sync-" + tc.name, "base_url": "https://api.openai.com/v1"},
-					tc.initial))
+				m2CreateBody("media-sync-"+domain, "gpt", "prof-gpt", "api_key", domain,
+					map[string]any{"api_key": "sk-media-sync-" + domain, "base_url": "https://api.openai.com/v1"}, nil))
 			if code != http.StatusCreated {
 				t.Fatalf("创建媒体账户应 201：%d %v", code, payload)
 			}
 			id := dataMap(t, payload)["id"].(string)
-			if tc.driftSet != nil {
-				setCredentialEndpointModesForTest(t, env, id, tc.driftSet)
+			// 创建即剥声明键：凭据无声明键、连接行无 mode 行。
+			if modes := m2AccountModes(t, env, id); len(modes) != 0 {
+				t.Fatalf("退役域凭据不应承载 supported_endpoint_modes：%v", modes)
+			}
+			if modes := accountConnectionModesForTest(t, env, id); len(modes) != 0 {
+				t.Fatalf("退役域连接行不应落 mode 行：%v", modes)
 			}
 			revision := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id)
-			revisionNumber, err := strconv.Atoi(revision)
-			if err != nil {
-				t.Fatal(err)
-			}
 
-			patchedURL := tc.patchedURL
-			if patchedURL == "" {
-				patchedURL = "https://api.openai.com/v1"
-			}
 			code, payload = w2PatchBody(t, env, id,
-				`"connections":`+connectionsPayloadForTest(patchedURL, tc.patched))
+				`"connections":`+connectionsPayloadForTest("https://api.openai.com/v1", []string{"video_create", "video_get"}))
 			if code != http.StatusOK {
 				t.Fatalf("connections-only PATCH 应 200：%d %v", code, payload)
 			}
-			fields := dataMap(t, payload)["changedFields"]
-			if !containsChange(fields, "connections") || !containsChange(fields, "credentials") {
-				t.Fatalf("changedFields 应同时含 connections/credentials：%v", fields)
+			if fields := dataMap(t, payload)["changedFields"].([]any); len(fields) != 0 {
+				t.Fatalf("退役域同 URL connections 载荷应为 no-op：%v", fields)
 			}
-			if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != itoa64(int64(revisionNumber+1)) {
-				t.Fatalf("revision 应 +1：%s -> %s", revision, got)
-			}
-			assertCredentialAndConnectionModes(t, env, id, tc.patched)
-
-			code, payload = env.do(t, http.MethodGet, "/__aisys__/api/accounts/"+id+"/test-options", "")
-			if code != http.StatusOK {
-				opts, optErr := env.store.FindManualTestOptionsContext(context.Background(), id,
-					&AccessScope{ViewerID: adminID, IsAdmin: true})
-				t.Fatalf("test-options 应 200：%d %v（直接调用 err=%v opts=%+v）", code, payload, optErr, opts)
-			}
-			if kind, _ := payload["testKind"].(string); kind != "connection" {
-				t.Fatalf("媒体账户 test-options 应判连接测试：%v", payload)
+			if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != revision {
+				t.Fatalf("no-op 不应递增 revision：%s -> %s", revision, got)
 			}
 		})
 	}
+	t.Run("url-change/image", func(t *testing.T) {
+		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+			m2CreateBody("media-sync-image", "gpt", "prof-gpt", "api_key", "image",
+				map[string]any{"api_key": "sk-media-sync-image", "base_url": "https://api.openai.com/v1"}, nil))
+		if code != http.StatusCreated {
+			t.Fatalf("创建图片账户应 201：%d %v", code, payload)
+		}
+		id := dataMap(t, payload)["id"].(string)
+		revision := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id)
+		revisionNumber, err := strconv.Atoi(revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		code, payload = w2PatchBody(t, env, id,
+			`"connections":`+connectionsPayloadForTest("https://api.openai.com/v2", []string{"images_json"}))
+		if code != http.StatusOK {
+			t.Fatalf("connections-only base_url 变化应 200：%d %v", code, payload)
+		}
+		fields := dataMap(t, payload)["changedFields"]
+		if !containsChange(fields, "connections") || !containsChange(fields, "status") || !containsChange(fields, "schedulable") {
+			t.Fatalf("base_url 变化应披露 connections/status/schedulable：%v", fields)
+		}
+		if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != itoa64(int64(revisionNumber+1)) {
+			t.Fatalf("revision 应 +1：%s -> %s", revision, got)
+		}
+		if got := env.queryCell(t, `SELECT status FROM accounts WHERE id = ?`, id); got != "pending_test" {
+			t.Fatalf("连接变化应落 pending_test：%s", got)
+		}
+		if modes := m2AccountModes(t, env, id); len(modes) != 0 {
+			t.Fatalf("连接编辑不得回写凭据声明键：%v", modes)
+		}
+	})
+	t.Run("connection-kind", func(t *testing.T) {
+		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+			m2CreateBody("media-sync-kind", "gpt", "prof-gpt", "api_key", "video",
+				map[string]any{"api_key": "sk-media-sync-kind", "base_url": "https://api.openai.com/v1"}, nil))
+		if code != http.StatusCreated {
+			t.Fatalf("创建视频账户应 201：%d %v", code, payload)
+		}
+		id := dataMap(t, payload)["id"].(string)
+		code, payload = env.do(t, http.MethodGet, "/__aisys__/api/accounts/"+id+"/test-options", "")
+		if code != http.StatusOK {
+			opts, optErr := env.store.FindManualTestOptionsContext(context.Background(), id,
+				&AccessScope{ViewerID: adminID, IsAdmin: true})
+			t.Fatalf("test-options 应 200：%d %v（直接调用 err=%v opts=%+v）", code, payload, optErr, opts)
+		}
+		if kind, _ := payload["testKind"].(string); kind != "connection" {
+			t.Fatalf("媒体账户 test-options 应判连接测试：%v", payload)
+		}
+	})
 }
 
-// TestPatchConnectionsOnlyHealsCredentialModeDriftIdempotently 覆盖历史漂移自愈
-// 与幂等：手工改旧 modes 后提交相同 connections 仍同步并 +1；第二次相同请求
-// 无变更、revision 不变、密文不重封。
-func TestPatchConnectionsOnlyHealsCredentialModeDriftIdempotently(t *testing.T) {
+// TestPatchConnectionsOnlyMediaDriftKeyRetiredByExplicitCredentials：五域声明
+// 面退役后媒体域不再做「漂移自愈」——connections-only PATCH 不回写影子副本
+// （历史残留声明键原样保留、密文不重封、revision 不变）；残留键只由显式凭据
+// 臂的域上下文归一化剥离（patch.go 五域退役剥键注释：显式提交与存量残留一并
+// 清除）。
+func TestPatchConnectionsOnlyMediaDriftKeyRetiredByExplicitCredentials(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
@@ -188,44 +201,44 @@ func TestPatchConnectionsOnlyHealsCredentialModeDriftIdempotently(t *testing.T) 
 	id := dataMap(t, payload)["id"].(string)
 	setCredentialEndpointModesForTest(t, env, id, []string{"video_get"})
 	sealedBefore := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
+	revision := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id)
 
+	// connections-only PATCH（同 URL）：不再自愈影子副本——no-op。
 	code, payload = w2PatchBody(t, env, id,
 		`"connections":`+connectionsPayloadForTest("https://api.openai.com/v1", modes))
 	if code != http.StatusOK {
-		t.Fatalf("漂移自愈 PATCH 应 200：%d %v", code, payload)
-	}
-	if !containsChange(dataMap(t, payload)["changedFields"], "credentials") {
-		t.Fatalf("漂移自愈应披露 credentials 变更：%v", dataMap(t, payload)["changedFields"])
-	}
-	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != "2" {
-		t.Fatalf("漂移自愈后 revision 应为 2：%s", got)
-	}
-	assertCredentialAndConnectionModes(t, env, id, modes)
-	sealedAfter := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
-	if sealedAfter == sealedBefore {
-		t.Fatal("漂移自愈应重封凭据密文")
-	}
-
-	// 幂等：第二次相同请求无变更、revision 不变、密文不重封。
-	code, payload = w2PatchBody(t, env, id,
-		`"connections":`+connectionsPayloadForTest("https://api.openai.com/v1", modes))
-	if code != http.StatusOK {
-		t.Fatalf("幂等 PATCH 应 200：%d %v", code, payload)
+		t.Fatalf("connections-only PATCH 应 200：%d %v", code, payload)
 	}
 	if fields := dataMap(t, payload)["changedFields"].([]any); len(fields) != 0 {
-		t.Fatalf("幂等 PATCH 不应产生变更：%v", fields)
+		t.Fatalf("退役域 connections-only PATCH 不应产生变更：%v", fields)
 	}
-	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != "2" {
-		t.Fatalf("幂等 PATCH 不应递增 revision：%s", got)
+	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != revision {
+		t.Fatalf("不应递增 revision：%s -> %s", revision, got)
 	}
-	if got := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id); got != sealedAfter {
-		t.Fatal("幂等 PATCH 不应重封凭据密文")
+	sealedAfter := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
+	if sealedAfter != sealedBefore {
+		t.Fatal("connections-only PATCH 不应重封凭据密文")
+	}
+	if modes := m2AccountModes(t, env, id); !unorderedStringListEqual(modes, []string{"video_get"}) {
+		t.Fatalf("历史残留声明键应原样保留：%v", modes)
+	}
+
+	// 显式凭据臂：凭据输入（credentialsPatch 合并）触发域上下文归一化，残留
+	// 声明键一并剥除并披露 credentials 变更。
+	code, payload = w2PatchBody(t, env, id, `"credentialsPatch":{"base_url":"https://api.openai.com/v1"}`)
+	if code != http.StatusOK {
+		t.Fatalf("credentialsPatch 应 200：%d %v", code, payload)
+	}
+	if modes := m2AccountModes(t, env, id); len(modes) != 0 {
+		t.Fatalf("显式凭据臂应剥除残留声明键：%v", modes)
 	}
 }
 
-// TestPatchConnectionsOnlyDoesNotOverrideExplicitCredentials 锁定显式凭据优先：
-// 同一请求同时提交 connections 与 credentials 时不同步覆盖凭据 modes。
-func TestPatchConnectionsOnlyDoesNotOverrideExplicitCredentials(t *testing.T) {
+// TestPatchConnectionsOnlyExplicitDeclarationKeyIgnored：五域声明面退役后媒体
+// 域显式提交 supported_endpoint_modes 按忽略处理（patch.go 五域退役剥键注释：
+// 合并结果统一剥键、幂等不报错）——声明键-only 的显式凭据在合并剥键后与现值
+// 一致，为 no-op；凭据 api_key 保持、连接行不落 mode 行。
+func TestPatchConnectionsOnlyExplicitDeclarationKeyIgnored(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
@@ -238,6 +251,8 @@ func TestPatchConnectionsOnlyDoesNotOverrideExplicitCredentials(t *testing.T) {
 		t.Fatalf("创建视频账户应 201：%d %v", code, payload)
 	}
 	id := dataMap(t, payload)["id"].(string)
+	revision := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id)
+	sealedBefore := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
 
 	code, payload = w2PatchBody(t, env, id,
 		`"connections":`+connectionsPayloadForTest("https://api.openai.com/v1", []string{"video_create", "video_get"})+
@@ -245,21 +260,35 @@ func TestPatchConnectionsOnlyDoesNotOverrideExplicitCredentials(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("显式凭据 + connections PATCH 应 200：%d %v", code, payload)
 	}
-	fields := dataMap(t, payload)["changedFields"]
-	if !containsChange(fields, "connections") || !containsChange(fields, "credentials") {
-		t.Fatalf("changedFields 应含 connections/credentials：%v", fields)
+	if fields := dataMap(t, payload)["changedFields"].([]any); len(fields) != 0 {
+		t.Fatalf("退役域声明键提交应被忽略（no-op）：%v", fields)
 	}
-	if got := m2AccountModes(t, env, id); !unorderedStringListEqual(got, []string{"video_get"}) {
-		t.Fatalf("显式凭据 modes 不得被连接集合同步覆盖：%v", got)
+	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id); got != revision {
+		t.Fatalf("no-op 不应递增 revision：%s -> %s", revision, got)
 	}
-	if got := accountConnectionModesForTest(t, env, id); !unorderedStringListEqual(got, []string{"video_create", "video_get"}) {
-		t.Fatalf("连接 modes 应按请求落库：%v", got)
+	if got := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id); got != sealedBefore {
+		t.Fatal("声明键-only 提交不应重封凭据密文")
+	}
+	if modes := m2AccountModes(t, env, id); len(modes) != 0 {
+		t.Fatalf("退役域凭据不应承载声明键：%v", modes)
+	}
+	if modes := accountConnectionModesForTest(t, env, id); len(modes) != 0 {
+		t.Fatalf("退役域连接行不应落 mode 行：%v", modes)
+	}
+	sealed := Credentials{}
+	if err := DecryptJSON(testSecret, env.queryCell(t,
+		`SELECT credentials_encrypted FROM accounts WHERE id = ?`, id), &sealed); err != nil {
+		t.Fatal(err)
+	}
+	if sealed["api_key"] != "sk-explicit-priority" {
+		t.Fatalf("凭据 api_key 应保持不变：%v", sealed["api_key"])
 	}
 }
 
-// TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields 锁定 google_oauth：
-// connections-only PATCH 重封凭据影子副本时 token/client_secret 与
-// oauth_type/到期时间/refresh 标记三个派生列保持不变。
+// TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields 锁定 google_oauth
+// 媒体域：五域声明面退役后 connections-only PATCH（同 URL）不回写影子副本、
+// 不重封凭据封套——token/client_secret、封套 oauth_type 与 oauth_type/到期
+// 时间/refresh 标记三个派生列全部保持不变，连接行不落 mode 行。
 func TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -283,7 +312,7 @@ func TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields(t *testing.T) {
 	}
 	id := dataMap(t, payload)["id"].(string)
 	// 创建链只在 gpt oauth 派生到期/refresh 列；google_oauth 由轮换/迁移写入。
-	// 显式落三个派生列，锁定 connections-only 重封不改写它们。
+	// 显式落三个派生列，锁定 connections-only PATCH 不改写它们。
 	env.exec(t, `UPDATE accounts SET oauth_type = 'code_assist',
 		oauth_access_token_expires_at = '2030-01-01T00:00:00Z',
 		oauth_refresh_token_present = 1 WHERE id = ?`, id)
@@ -299,9 +328,9 @@ func TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields(t *testing.T) {
 		expiresAt:      env.queryCell(t, `SELECT COALESCE(oauth_access_token_expires_at,'') FROM accounts WHERE id = ?`, id),
 		refreshPresent: env.queryCell(t, `SELECT oauth_refresh_token_present FROM accounts WHERE id = ?`, id),
 	}
+	sealedBefore := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
 	stored := Credentials{}
-	if err := DecryptJSON(testSecret, env.queryCell(t,
-		`SELECT credentials_encrypted FROM accounts WHERE id = ?`, id), &stored); err != nil {
+	if err := DecryptJSON(testSecret, sealedBefore, &stored); err != nil {
 		t.Fatal(err)
 	}
 	before.accessToken, _ = stored["access_token"].(string)
@@ -314,7 +343,18 @@ func TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("google_oauth connections-only PATCH 应 200：%d %v", code, payload)
 	}
-	assertCredentialAndConnectionModes(t, env, id, nextModes)
+	// 退役契约：同 URL connections-only PATCH 为 no-op——凭据封套整体不动
+	// （密文逐字节一致），连接行不落 mode 行。
+	if fields := dataMap(t, payload)["changedFields"].([]any); len(fields) != 0 {
+		t.Fatalf("退役域同 URL connections-only PATCH 应为 no-op：%v", fields)
+	}
+	sealedAfter := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
+	if sealedAfter != sealedBefore {
+		t.Fatal("connections-only PATCH 不应重封凭据密文")
+	}
+	if modes := accountConnectionModesForTest(t, env, id); len(modes) != 0 {
+		t.Fatalf("退役域连接行不应落 mode 行：%v", modes)
+	}
 
 	after := struct {
 		oauthType      string
@@ -328,8 +368,7 @@ func TestPatchConnectionsOnlyPreservesGoogleOAuthDerivedFields(t *testing.T) {
 		refreshPresent: env.queryCell(t, `SELECT oauth_refresh_token_present FROM accounts WHERE id = ?`, id),
 	}
 	patched := Credentials{}
-	if err := DecryptJSON(testSecret, env.queryCell(t,
-		`SELECT credentials_encrypted FROM accounts WHERE id = ?`, id), &patched); err != nil {
+	if err := DecryptJSON(testSecret, sealedAfter, &patched); err != nil {
 		t.Fatal(err)
 	}
 	after.accessToken, _ = patched["access_token"].(string)
@@ -420,15 +459,18 @@ func TestPatchConnectionsOnlyConnectionChangeResetsHealth(t *testing.T) {
 }
 
 // TestPatchConnectionsOnlyModeSyncMappingFailureRollsBack 锁定事务回滚语义：
-// connections-only 同步触发 endpointModesChanged 后，既有映射目录断言失败必须
-// 整体回滚（连接、凭据影子副本、映射与 revision 均保持原值），不得放宽断言。
+// 连接切换 + 映射同请求提交时，映射写面校验（10 pair 矩阵 + 文本族目标连接
+// mode 门）对最终连接 modes 失败必须整体回滚（连接、凭据影子副本、映射与
+// revision 均保持原值），不得放宽断言。（原 endpointModesChanged 触发映射目
+// 录重校验的机制已随目录门退役——自定义模型与模型映射设计 §3/§6.2，
+// 2026-11-26；现行等价触发器是映射写面的族连接门。）
 func TestPatchConnectionsOnlyModeSyncMappingFailureRollsBack(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	id := w2PatchAccount(t, env, "连接同步映射回滚")
 
-	// 先建立 responses-only 连接与一条 responses→responses 映射。
+	// 先建立 responses-only 连接与一条 responses→responses 别名映射。
 	code, payload := w2PatchBody(t, env, id,
 		`"connections":`+connectionsPayloadForTest("https://api.openai.com/v1",
 			[]string{"responses_json", "responses_sse"})+
@@ -436,23 +478,26 @@ func TestPatchConnectionsOnlyModeSyncMappingFailureRollsBack(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("建立 responses-only 连接应 200：%d %v", code, payload)
 	}
+	// 别名源（不在直连集合内）：直连同名源会撞「映射遮蔽直连」409（连接器批
+	// 次守卫），别名是响应族映射的合法形态。
 	code, payload = w2PatchBody(t, env, id,
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
-		"modelMappings":[{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"responses","upstreamModel":"gpt-4o","upstreamEndpointFamily":"responses"}]`)
+		"modelMappings":[{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}]`)
 	if code != http.StatusOK {
 		t.Fatalf("建立 responses 映射应 200：%d %v", code, payload)
 	}
 	revision := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = ?`, id)
 	sealed := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
 
-	// 连接切到 chat-only，并显式提交同一条 responses 映射（连接段因此跳过既有
-	// 映射预校验），由凭据同步后的 endpointModesChanged 触发目录断言失败。
+	// 连接切到 chat-only 并显式提交一条「不同」的 responses 映射（映射集合有
+	// diff 才进入写面校验，恒等集合走幂等捷径不重校验）：映射写面的族连接门
+	// 对最终连接 modes（chat_json/chat_sse）校验失败 → 整体回滚。
 	code, payload = w2PatchBody(t, env, id,
 		`"connections":`+connectionsPayloadForTest("https://api.openai.com/v1", []string{"chat_json", "chat_sse"})+
 			`,"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini",
-			"modelMappings":[{"sourceModel":"gpt-4o-mini","sourceEndpointFamily":"responses","upstreamModel":"gpt-4o","upstreamEndpointFamily":"responses"}]`)
+			"modelMappings":[{"sourceModel":"responses-alias-2","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}]`)
 	if code != http.StatusBadRequest {
-		t.Fatalf("映射目录断言失败应 400：%d %v", code, payload)
+		t.Fatalf("映射族连接门失败应 400：%d %v", code, payload)
 	}
 	if message, _ := payload["message"].(string); !strings.Contains(message, "Responses") {
 		t.Fatalf("拒绝文案应点名 Responses：%v", payload)

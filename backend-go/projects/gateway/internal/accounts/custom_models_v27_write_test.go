@@ -321,15 +321,15 @@ func TestV27CloneCarriesItemsAndMappings(t *testing.T) {
 	// 克隆载荷复刻 clone-context 回显形态：支持项对象数组 + 映射对象数组
 	//（目标连接无载荷维度，§6 单连接契约）。
 	cloneBody := map[string]any{
-		"providerCode":              "gpt",
+		"providerCode": "gpt",
 
-		"name":                      "v27 克隆体",
-		"type":                      "api_key",
-		"capabilityDomain":          "chat",
-		"credentials":               cloneCredentials,
-		"supportedModels":           testSupportModelObjects("gpt-4o-mini", "gpt-4.1"),
-		"status":                    "active",
-		"cloneSourceId":             sourceID,
+		"name":             "v27 克隆体",
+		"type":             "api_key",
+		"capabilityDomain": "chat",
+		"credentials":      cloneCredentials,
+		"supportedModels":  testSupportModelObjects("gpt-4o-mini", "gpt-4.1"),
+		"status":           "active",
+		"cloneSourceId":    sourceID,
 		"modelMappings": []any{map[string]any{
 			"sourceModel":          "v27-clone-alias",
 			"sourceEndpointFamily": "chat_completions",

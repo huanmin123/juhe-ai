@@ -691,7 +691,7 @@ func (s *Store) FindOAuthReauthorizationContext(ctx context.Context, accountID s
 		WHERE accounts.id = ?
 			AND accounts.deleted_at IS NULL
 			AND accounts.vendor_code = 'gemini'
-			AND accounts.type = 'google_oauth'`+scopeClause+`
+			AND accounts.account_type = 'google_oauth'`+scopeClause+`
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.credentials,
 		&row.oauthType, &row.authorizationID, &row.sourceAccountID)

@@ -40,6 +40,7 @@ import (
 	"time"
 
 	circuitcontrolplane "github.com/huanminabc/juhe-ai/backend-go-gateway/internal/business/circuit_control_plane"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // queryer is the transaction/database subset the provisioning helpers need.
@@ -68,12 +69,15 @@ type authorizedInstanceProvision struct {
 // 恢复臂都从源行直读（列 NOT NULL DEFAULT 'chat'，无空值臂）。
 // 供应商解耦（设计 §2.1/§9.11）：账户身份改为 vendor_code +
 // connection_driver_code，provider_protocol_profile_id 列已删除。
-const sourceAccountColumns = `COALESCE(vendor_code, '') AS vendor_code,
+// revision 38（§9.11 收口批）：accounts.protocol_code / protocol_version 列
+// 已退役，来源账户协议身份改由连接 registry surface 派生（来源账户必为资源
+// 账户，派生锚 source 账户自身的有效连接）；type 列已更名 account_type。
+var sourceAccountColumns = `COALESCE(vendor_code, '') AS vendor_code,
 		COALESCE(connection_driver_code, '') AS connection_driver_code,
-		COALESCE(protocol_code, '') AS protocol_code,
-		COALESCE(protocol_version, '') AS protocol_version,
+		` + accountidentity.ProtocolCodeSQL("accounts.id") + ` AS protocol_code,
+		` + accountidentity.ProtocolVersionSQL("accounts.id") + ` AS protocol_version,
 		COALESCE(name, '') AS name,
-		COALESCE(type, '') AS type,
+		COALESCE(account_type, '') AS type,
 		COALESCE(concurrency_limit, 0) AS concurrency_limit,
 		COALESCE(rpm_limit, 0) AS rpm_limit,
 		COALESCE(background_probe_enabled, 1) AS background_probe_enabled,
@@ -154,10 +158,8 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
 			SET vendor_code = NULLIF(?, ''),
 				connection_driver_code = ?,
-				protocol_code = ?,
-				protocol_version = ?,
 				name = ?,
-				type = ?,
+				account_type = ?,
 				status = 'active',
 				schedulable = 1,
 				cooldown_until = NULL,
@@ -179,8 +181,8 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 				deleted_by = NULL,
 				updated_at = ?
 			WHERE id = ?`),
-			source.vendorCode, source.connectionDriverCode, source.protocolCode,
-			source.protocolVersion, restoredName, source.accountType,
+			source.vendorCode, source.connectionDriverCode,
+			restoredName, source.accountType,
 			source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
 			source.capabilityDomain,
 			in.SourceAccountID, in.OwnerID, now, deletedID); err != nil {
@@ -200,8 +202,8 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
-		(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-		 name, type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+		(id, system_account_id, vendor_code, connection_driver_code,
+		 name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		 proxy_profile_id, concurrency_limit, rpm_limit,
 		 priority, super_priority_enabled, fallback_enabled, schedulable, notes, account_expires_at,
 		 cooldown_until, last_error_code, last_error_message,
@@ -211,9 +213,9 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		 authorization_instance_source_account_id, authorization_instance_authorization_id,
 		 authorization_instance_owner_system_account_id,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		id, in.GranteeID, nullableVendorCode(source.vendorCode), source.connectionDriverCode, source.protocolCode,
-		source.protocolVersion, name, source.accountType, instanceEmptyCredentials, "",
+		VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		id, in.GranteeID, nullableVendorCode(source.vendorCode), source.connectionDriverCode,
+		name, source.accountType, instanceEmptyCredentials, "",
 		source.concurrencyLimit, source.rpmLimit, 0, 0, 0,
 		source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
 		source.capabilityDomain,

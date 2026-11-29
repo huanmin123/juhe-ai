@@ -408,7 +408,9 @@ func TestProxyPoolExportImportRoundTrip(t *testing.T) {
 		"proxyPools": []any{pool},
 		"accounts": []any{map[string]any{
 			"name": "imported-pool-account", "providerCode": "gpt",
-			"providerProtocolProfileId": "prof-gpt", "type": "api_key", "status": "active",
+			// providerProtocolProfileId 必填且须为 registry 档案字面量（8497bdd54
+			// 连接器契约：profile 由 preset 派生，占位 prof-gpt 已退役）。
+			"providerProtocolProfileId": openAICompatibleProfileID, "type": "api_key", "status": "active",
 			"credentials": map[string]any{"api_key": "sk-import-pool-1234567890",
 				"base_url":                 "https://api.openai.com/v1",
 				"supported_endpoint_modes": []any{"chat_json", "chat_sse"}},
@@ -443,7 +445,9 @@ func TestProxyPoolExportImportRoundTrip(t *testing.T) {
 		"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion),
 		"accounts": []any{map[string]any{
 			"name": "imported-missing-pool", "providerCode": "gpt",
-			"providerProtocolProfileId": "prof-gpt", "type": "api_key", "status": "active",
+			// providerProtocolProfileId 必填且须为 registry 档案字面量（8497bdd54
+			// 连接器契约：profile 由 preset 派生，占位 prof-gpt 已退役）。
+			"providerProtocolProfileId": openAICompatibleProfileID, "type": "api_key", "status": "active",
 			"credentials": map[string]any{"api_key": "sk-import-pool-2", "base_url": "https://api.openai.com/v1",
 				"supported_endpoint_modes": []any{"chat_json", "chat_sse"}},
 			"groupName":                       "默认分组",

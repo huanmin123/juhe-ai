@@ -44,8 +44,8 @@ func seedAccountWithSchedule(t *testing.T, db *sql.DB, id, scheduleJSON, nextChe
 	if deleted {
 		deletedArg = isoMillis(defaultNow())
 	}
-	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, type, status, credentials_encrypted, availability_schedule_json, availability_schedule_next_check_at, deleted_at, updated_at, system_account_id, protocol_code, protocol_version, created_at)
-		VALUES ($1, 'gpt', 'gpt', $2, 'api_key', $3, '{}', $4, $5, $6, $7, 'sys_admin', 'openai', 'v1', $7)`,
+	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, availability_schedule_json, availability_schedule_next_check_at, deleted_at, updated_at, system_account_id, created_at)
+		VALUES ($1, 'gpt', 'gpt', $2, 'api_key', $3, '{}', $4, $5, $6, $7, 'sys_admin', $7)`,
 		id, "账户-"+id, status, scheduleArg, nextArg, deletedArg, isoMillis(defaultNow()))
 	if err != nil {
 		t.Fatal(err)

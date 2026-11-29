@@ -215,7 +215,9 @@ func TestOAuthManagedDefaultsCreateWritesConnectionRows(t *testing.T) {
 			credentials: Credentials{"access_token": "at-gemini-video", "oauth_type": "code_assist", "base_url": "https://generativelanguage.googleapis.com"},
 			model:       "gemini-media-video", modelModes: `["video_create","video_get","video_content","video_cancel"]`,
 			wantPreset: "gemini_native_v1beta", wantBaseURL: "https://generativelanguage.googleapis.com/v1beta", wantSurface: "gemini_v1beta",
-			wantModes: []string{"video_cancel", "video_content", "video_create", "video_get"},
+			// 五域声明面退役：video 域 modes 不落 endpoint mode 行（resolveConnectionSet
+			// DeclarationRetired 臂），空集即钉住退役契约。
+			wantModes: nil,
 		},
 	}
 	for _, testCase := range cases {
@@ -286,7 +288,10 @@ func TestOAuthManagedDefaultsCreateWritesConnectionRows(t *testing.T) {
 			if got := env.count(t, `SELECT COUNT(*) FROM account_connections WHERE account_id = ? AND enabled = 1`, result.ID); got != 1 {
 				t.Fatalf("enabled 连接行数：%d", got)
 			}
-			// endpoint mode 行：派生词表全集逐行落库。
+			// endpoint mode 行：chat 域派生词表全集逐行落库；五域声明面退役
+			// （connections.go resolveConnectionSet DeclarationRetired 臂）后
+			// video 域 modes 仅作载荷形状入口、不落连接行——video 臂
+			// wantModes 为空集即钉住退役契约。
 			if got := env.count(t, `SELECT COUNT(*) FROM account_endpoint_modes WHERE connection_id = ?`, connectionID); got != len(testCase.wantModes) {
 				t.Fatalf("endpoint mode 行数：%d（want %d）", got, len(testCase.wantModes))
 			}

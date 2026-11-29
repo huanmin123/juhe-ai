@@ -353,9 +353,17 @@ func TestDirectInputCandidatesIncludeResponsesSSE(t *testing.T) {
 	// 供应商解耦：health-check mode 单源账户/来源账户行（mapping LATERAL 随
 	// account_model_mappings 退役，stream_generate_content 家族映射一并删除），
 	// 探针身份由健康检查连接 preset 派生。
-	for _, column := range []string{"protocol_code", "protocol_version"} {
-		if !strings.Contains(directInputCandidatesSQL, "a."+column) || !strings.Contains(directInputCandidatesSQL, "source."+column) {
-			t.Fatalf("PG direct input 查询必须冻结账户和来源的 %s", column)
+	// revision 38（设计 §9.11）：accounts.protocol_code/protocol_version 列已
+	// 退役，账户/来源协议身份改由 accountidentity 派生投影冻结（别名保留
+	// protocol_code/protocol_version 语义）。
+	for _, alias := range []string{"AS protocol_code", "AS protocol_version", "AS source_protocol_code", "AS source_protocol_version"} {
+		if !strings.Contains(directInputCandidatesSQL, alias) {
+			t.Fatalf("PG direct input 查询必须保留派生投影 %s", alias)
+		}
+	}
+	for _, column := range []string{"a.protocol_code", "a.protocol_version", "source.protocol_code", "source.protocol_version"} {
+		if strings.Contains(directInputCandidatesSQL, column) {
+			t.Fatalf("PG direct input 查询不得再读取已删除的 accounts 列 %s", column)
 		}
 	}
 	if strings.Contains(directInputCandidatesSQL, "provider_protocol_profile_id") || strings.Contains(directInputCandidatesSQL, "account_model_mappings") {

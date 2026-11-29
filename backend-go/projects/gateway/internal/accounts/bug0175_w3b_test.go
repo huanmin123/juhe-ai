@@ -188,9 +188,9 @@ func TestListOauthUsageProjection(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	checkModelID := env.seedSupportItem(t, "acc-codex", "gpt-4o-mini")
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, credential_mask,
+		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, created_at, updated_at)
-		VALUES ('acc-codex', ?, 'gpt', 'gpt', 'openai', 'v1', 'Codex 账户', 'oauth', 'active', ?, 'oa***en', ?, ?, ?)`,
+		VALUES ('acc-codex', ?, 'gpt', 'gpt', 'Codex 账户', 'oauth', 'active', ?, 'oa***en', ?, ?, ?)`,
 		adminID, sealed, checkModelID, now, now)
 	// An api_key account must not carry the projection (type gate).
 	env.seedAccount(t, "acc-apikey", adminID, "Key 账户", "active")

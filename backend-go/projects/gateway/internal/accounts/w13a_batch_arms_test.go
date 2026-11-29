@@ -180,12 +180,16 @@ func TestW13ABatchUpdateFieldMatrix(t *testing.T) {
 		t.Fatalf("检查模型越界应拒绝：%v", err)
 	}
 
-	// 凭据覆盖：支持模型 + 端点能力 + 服务分层 + 推理力度。
+	// 凭据覆盖：支持模型 + 端点能力 + 服务分层 + 推理力度。supportedModels
+	// 为 v2 对象数组（73b1cb8b1 §11.5；字符串数组批量 wire 已退役）。
 	refresh()
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{
-			"supportedModels":         field("supportedModels", []any{"gpt-4o-mini", "gpt-4.1"}),
+			"supportedModels": field("supportedModels", []any{
+				map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+				map[string]any{"model": "gpt-4.1", "matchMode": "exact"},
+			}),
 			"healthCheckModel":        field("healthCheckModel", "gpt-4.1"),
 			"supportedEndpointModes":  field("supportedEndpointModes", []any{"chat_json"}),
 			"serviceTierOverride":     field("serviceTierOverride", "flex"),

@@ -40,9 +40,9 @@ func TestB4ListProviderNameJoinsVendors(t *testing.T) {
 		t.Helper()
 		checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
 		env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-			protocol_code, protocol_version, name, type, status,
+			name, account_type, status,
 			credentials_encrypted, credential_mask, health_check_supported_model_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, 'openai', 'v1', ?, 'api_key', 'active', ?, 'sk-see***', ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, 'api_key', 'active', ?, 'sk-see***', ?, ?, ?)`,
 			id, adminID, vendorCode, driver, name, sealed(t, id), checkModelID, now, now)
 	}
 	seed(t, "acc-b4-vendor", "b4-vendor", "gpt", "gpt")

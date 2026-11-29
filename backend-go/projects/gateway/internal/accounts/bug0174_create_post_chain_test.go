@@ -311,12 +311,12 @@ func TestCreateInvalidationChannels(t *testing.T) {
 	if len(reasons) != 1 || reasons[0] != "account_created" {
 		t.Fatalf("runtime reasons = %v, want [account_created]", reasons)
 	}
-	groupIdsFlushes, authzLookups, quotaReasons := invalidator.deleteSnapshot()
+	groupIdsFlushes, authzLookups := invalidator.deleteSnapshot()
 	if groupIdsFlushes != 1 {
 		t.Fatalf("group-account-ids flushes = %d, want 1", groupIdsFlushes)
 	}
-	if authzLookups != 0 || len(quotaReasons) != 0 {
-		t.Fatalf("create must not touch the delete-only channels: authz=%d quota=%v", authzLookups, quotaReasons)
+	if authzLookups != 0 {
+		t.Fatalf("create must not touch the delete-only channels: authz=%d", authzLookups)
 	}
 	// The bound-group dirty marker rides the SQLite arm only
 	// （invalidation.go finishCreateSideEffects 的 if !s.pg 门控；PG 由 compose

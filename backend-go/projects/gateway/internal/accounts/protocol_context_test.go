@@ -112,71 +112,80 @@ func TestVendorDefaultProtocolContext(t *testing.T) {
 }
 
 func TestDraftProtocolContext(t *testing.T) {
-	// 草稿链入参推导（#B4 ⑩）：显式 profileId 按反查表落上下文；无入参或
-	// 词表外 ID 回落 vendor 默认（gemini → native）。
-	if got := draftProtocolContext("gemini", accountscore.GeminiOpenAIChatV1BetaProfileID); got != (protocolContext{
+	// 草稿链入参推导（revision 38 过渡入参收口，契约矩阵 §余额测试草稿行）：
+	// 入参收敛为 connectionPresetCode，按 registry 唯一推导；registry 外
+	// preset 显式拒绝；无入参回落 vendor 默认（gemini → native）。
+	if got, err := draftProtocolContextFromInput("gemini", contracts.PresetGeminiOpenAIChatV1Beta); err != nil || got != (protocolContext{
 		protocolCode:    accountscore.OpenAIProtocolCode,
 		protocolVersion: accountscore.OpenAIProtocolVersion,
 		profileID:       accountscore.GeminiOpenAIChatV1BetaProfileID,
 	}) {
-		t.Fatalf("openai_chat 入参应落 openai 族上下文：%+v", got)
+		t.Fatalf("openai_chat preset 应落 openai 族上下文：%+v, %v", got, err)
 	}
-	if got := draftProtocolContext("gemini", geminiNativeV1BetaProfileID); got.profileID != geminiNativeV1BetaProfileID ||
+	if got, err := draftProtocolContextFromInput("gemini", contracts.PresetGeminiNativeV1Beta); err != nil ||
+		got.profileID != geminiNativeV1BetaProfileID ||
 		got.protocolCode != accountscore.GeminiProtocolCode {
-		t.Fatalf("native 入参应落 gemini 上下文：%+v", got)
+		t.Fatalf("native preset 应落 gemini 上下文：%+v, %v", got, err)
 	}
-	if got := draftProtocolContext("deepseek", accountscore.DeepSeekAnthropicV1ProfileID); got.protocolCode != accountscore.AnthropicProtocolCode {
-		t.Fatalf("anthropic 档案入参应落 anthropic 上下文：%+v", got)
+	if got, err := draftProtocolContextFromInput("deepseek", contracts.PresetDeepSeekAnthropicV1); err != nil ||
+		got.protocolCode != accountscore.AnthropicProtocolCode {
+		t.Fatalf("anthropic preset 入参应落 anthropic 上下文：%+v, %v", got, err)
 	}
 	// 无入参 = vendor 默认（现状不变）。
-	if got, want := draftProtocolContext("gemini", ""), vendorDefaultProtocolContext("gemini"); got != want {
+	if got, err := draftProtocolContextFromInput("gemini", ""); err != nil {
+		t.Fatalf("无入参不应报错：%v", err)
+	} else if want := vendorDefaultProtocolContext("gemini"); got != want {
 		t.Fatalf("无入参应回落 vendor 默认：%+v != %+v", got, want)
 	}
-	// 词表外 ID 无协议事实，回落 vendor 默认（不新增 400 路径）。
-	if got, want := draftProtocolContext("gemini", "profile-bogus"), vendorDefaultProtocolContext("gemini"); got != want {
-		t.Fatalf("词表外入参应回落 vendor 默认：%+v != %+v", got, want)
+	// registry 外 preset 无协议事实，显式拒绝（不静默回落 vendor 默认）。
+	if _, err := draftProtocolContextFromInput("gemini", "preset-bogus"); err == nil {
+		t.Fatalf("registry 外 preset 应显式拒绝")
 	}
 }
 
-func TestDraftProtocolContextResolvesRegistryProfileIDs(t *testing.T) {
-	// 草稿链入参 → 协议上下文的映射只读 registry：14 个 preset 的 ProfileID
-	// 都能反查，纯媒体 profile 与文本 profile 一样落 pin；未知 ID 才回落
-	// vendor 默认。
+func TestDraftProtocolContextResolvesRegistryPresets(t *testing.T) {
+	// 草稿链入参 → 协议上下文的映射只读 registry：preset 唯一定协议对与档案
+	// pin，纯媒体 preset（surface 空）与文本 preset 一样落 pin。
 	pairs := map[string]protocolContext{
-		accountscore.GeminiOpenAIChatV1BetaProfileID: {
+		contracts.PresetGeminiOpenAIChatV1Beta: {
 			protocolCode: accountscore.OpenAIProtocolCode, protocolVersion: accountscore.OpenAIProtocolVersion,
 			profileID: accountscore.GeminiOpenAIChatV1BetaProfileID,
 		},
-		geminiNativeV1BetaProfileID: {
+		contracts.PresetGeminiNativeV1Beta: {
 			protocolCode: accountscore.GeminiProtocolCode, protocolVersion: accountscore.GeminiProtocolVersion,
 			profileID: geminiNativeV1BetaProfileID,
 		},
-		accountscore.DeepSeekAnthropicV1ProfileID: {
+		contracts.PresetDeepSeekAnthropicV1: {
 			protocolCode: accountscore.AnthropicProtocolCode, protocolVersion: accountscore.AnthropicProtocolVersion,
 			profileID: accountscore.DeepSeekAnthropicV1ProfileID,
 		},
-		accountscore.GlmCodingAnthropicV1ProfileID: {
+		contracts.PresetGLMCodingAnthropicV1: {
 			protocolCode: accountscore.AnthropicProtocolCode, protocolVersion: accountscore.AnthropicProtocolVersion,
 			profileID: accountscore.GlmCodingAnthropicV1ProfileID,
 		},
-		accountscore.GptOpenAIV1ProfileID: {
+		contracts.PresetGPTOpenAIV1: {
 			protocolCode: accountscore.OpenAIProtocolCode, protocolVersion: accountscore.OpenAIProtocolVersion,
 			profileID: accountscore.GptOpenAIV1ProfileID,
 		},
-		accountscore.VolcengineOpenSpeechProfileID: {
+		contracts.PresetVolcengineOpenSpeech: {
 			protocolCode: accountscore.OpenAIProtocolCode, protocolVersion: accountscore.OpenAIProtocolVersion,
 			profileID: accountscore.VolcengineOpenSpeechProfileID,
 		},
 	}
-	for id, want := range pairs {
-		if got := draftProtocolContext("", id); got != want {
-			t.Errorf("draft(%q) = %+v, want %+v", id, got, want)
+	for preset, want := range pairs {
+		got, err := draftProtocolContextFromInput("", preset)
+		if err != nil {
+			t.Errorf("draft(%q) 意外报错: %v", preset, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("draft(%q) = %+v, want %+v", preset, got, want)
 		}
 	}
-	// 每个 profile 都必须能在 registry 反查到 preset（单点登记约束）。
-	for id := range pairs {
-		if _, ok := contracts.PresetForProfileID(id); !ok {
-			t.Errorf("profile %q 不在 registry 映射中", id)
+	// 每个 preset 都必须注册 ProfileID（单点登记约束）。
+	for preset := range pairs {
+		if _, ok := contracts.PresetProfileID(preset); !ok {
+			t.Errorf("preset %q 不在 registry ProfileID 映射中", preset)
 		}
 	}
 }
@@ -191,23 +200,34 @@ func TestB4DraftBalanceRespectsInputProfileID(t *testing.T) {
 	access := AccessScope{ViewerID: adminID}
 	groupID := "grp-default-" + adminID
 
-	// 带入参（#B4 ⑩）：gemini openai_chat 存量账户的 openai 族端点模式草稿
-	// 不再被 vendor 默认 native 上下文归一进 gemini 词表 → 不再 400。
-	row, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
+	// revision 38（§9.11 T253 过渡入参收口）：旧 providerProtocolProfileId 入参
+	// 严格拒绝（与 /accounts/test-draft 同口径），openai_chat 协议上下文改由
+	// connectionPresetCode=gemini_openai_chat_v1beta 唯一推导。
+	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": groupID, "providerCode": "gemini", "type": "api_key",
 		"providerProtocolProfileId": accountscore.GeminiOpenAIChatV1BetaProfileID,
 		"credentials": map[string]any{
 			"api_key": "sk-gemini-chat", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
 			"supported_endpoint_modes": []any{"chat_json", "chat_sse"},
 		},
+	}, access); err == nil || !strings.Contains(err.Error(), "providerProtocolProfileId") {
+		t.Fatalf("旧 providerProtocolProfileId 入参应严格拒绝：%v", err)
+	}
+	row, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
+		"groupId": groupID, "providerCode": "gemini", "type": "api_key",
+		"connectionPresetCode": "gemini_openai_chat_v1beta",
+		"credentials": map[string]any{
+			"api_key": "sk-gemini-chat", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+			"supported_endpoint_modes": []any{"chat_json", "chat_sse"},
+		},
 	}, access)
 	if err != nil || row == nil {
-		t.Fatalf("openai_chat 入参草稿应通过：%v", err)
+		t.Fatalf("openai_chat preset 草稿应通过：%v", err)
 	}
 	if row.providerProfile == nil ||
 		row.providerProfile.id != accountscore.GeminiOpenAIChatV1BetaProfileID ||
 		row.providerProfile.protocolCode != accountscore.OpenAIProtocolCode {
-		t.Fatalf("草稿档案应按入参落 openai_chat/openai：%+v", row.providerProfile)
+		t.Fatalf("草稿档案应按 preset 落 openai_chat/openai：%+v", row.providerProfile)
 	}
 
 	// 无入参 + gemini 族模式：回落 vendor 默认 native，现状通过路径不变。
@@ -237,7 +257,7 @@ func TestB4DraftBalanceRespectsInputProfileID(t *testing.T) {
 		t.Fatalf("无入参 openai 族模式应保持现状 400：%v", err)
 	}
 
-	// 词表外入参 ID：回落 vendor 默认（与无入参同败），不新增 400 之外的路径。
+	// 词表外入参 ID：同样命中旧入参严格拒绝（revision 38 收口后不存在回落臂）。
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
 		"groupId": groupID, "providerCode": "gemini", "type": "api_key",
 		"providerProtocolProfileId": "profile-bogus",
@@ -245,8 +265,8 @@ func TestB4DraftBalanceRespectsInputProfileID(t *testing.T) {
 			"api_key": "sk-gemini-chat", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
 			"supported_endpoint_modes": []any{"chat_json", "chat_sse"},
 		},
-	}, access); err == nil || !strings.Contains(err.Error(), "上游接口能力包含不支持的能力") {
-		t.Fatalf("词表外入参应回落 vendor 默认（同败）：%v", err)
+	}, access); err == nil || !strings.Contains(err.Error(), "providerProtocolProfileId") {
+		t.Fatalf("词表外旧入参应严格拒绝：%v", err)
 	}
 }
 

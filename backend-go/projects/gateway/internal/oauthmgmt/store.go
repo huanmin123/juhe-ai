@@ -28,6 +28,7 @@ import (
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // ConflictError maps to the route family 409 paths (owner-scoped duplicate
@@ -806,8 +807,12 @@ func (s *Store) findRotationAccount(ctx context.Context, accountID string, acces
 	// 身份键按目标 schema（供应商与上游协议面重构设计 §2.1/§9.11）：真实厂商
 	// vendor_code == provider_code，行读以 COALESCE(vendor_code,'') 承载既有
 	// ProviderCode 语义；provider_protocol_profile_id 列已随目标列集删除。
+	// revision 38（设计 §9.11）：protocol 两列退役，改由连接 registry surface
+	// 派生；type 列已更名 account_type。
 	err := s.db.QueryRowContext(ensureContext(ctx), s.bind(`SELECT id, system_account_id, COALESCE(vendor_code, ''),
-			protocol_code, protocol_version, COALESCE(oauth_type, ''), name, type, status,
+			`+accountidentity.ProtocolCodeSQL("accounts.id")+` AS protocol_code,
+			`+accountidentity.ProtocolVersionSQL("accounts.id")+` AS protocol_version,
+			COALESCE(oauth_type, ''), name, account_type AS type, status,
 			last_error_code, proxy_profile_id, credentials_encrypted, credential_fingerprint,
 			account_expires_at, config_revision, updated_at
 		FROM `+s.table("accounts")+`
@@ -904,8 +909,9 @@ func (s *Store) RotateCredentials(ctx context.Context, input RotateCredentialsIn
 	}
 	// 身份读键 = vendor_code（§2.1 行为键，真实厂商 == provider_code；
 	// §9.11 目标列集无 provider_code / provider_protocol_profile_id）。
+	// revision 38（设计 §9.11）：旧 type 列已更名 account_type。
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, COALESCE(vendor_code, ''),
-			type, credentials_encrypted, config_revision
+			account_type, credentials_encrypted, config_revision
 		FROM `+s.table("accounts")+`
 		WHERE id = ?
 			AND deleted_at IS NULL
@@ -971,7 +977,7 @@ func (s *Store) RotateCredentials(ctx context.Context, input RotateCredentialsIn
 			oauth_access_token_expires_at = ?, oauth_refresh_token_present = ?,
 			config_revision = config_revision + 1, updated_at = ?
 		WHERE id = ? AND system_account_id = ? AND COALESCE(vendor_code, '') = ?
-			AND type = ? AND config_revision = ?
+			AND account_type = ? AND config_revision = ?
 			AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL`),
 		sealed, hashSecret(source), maskSecret(source), expiresAt, refreshPresent, updatedAt,
 		row.id, row.systemAccountID, row.providerCode, row.accountType, row.configRevision)

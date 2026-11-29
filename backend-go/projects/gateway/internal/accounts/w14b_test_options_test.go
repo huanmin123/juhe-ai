@@ -80,7 +80,7 @@ func w14bSeedTestAccount(t *testing.T, env *testEnv, id, name string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.exec(t, `UPDATE accounts SET credentials_encrypted = ?, protocol_code = 'openai', protocol_version = 'v1' WHERE id = ?`, sealed, id)
+	env.exec(t, `UPDATE accounts SET credentials_encrypted = ? WHERE id = ?`, sealed, id)
 	return adminID
 }
 

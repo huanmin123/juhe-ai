@@ -19,6 +19,7 @@ import (
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/circuitstate"
 )
 
 // seedBusiness 是 business 域的造数实现（juhe_business 单 schema）：系统账户
@@ -1148,8 +1149,9 @@ func connectorPresetSurface(preset string) (string, bool) {
 	return "", false
 }
 
-// protocolForSurface 把协议面映射到 accounts.protocol_code / protocol_version
-// （protocols seed 的三行词表）。
+// protocolForSurface 把协议面映射到 (protocol_code, protocol_version) 二元组
+// （protocols seed 词表退役后仅用于 account_test_tasks 快照列种子；accounts
+// 协议身份已随 revision 38 改由连接行 registry surface 派生）。
 func protocolForSurface(surface string) (string, string) {
 	switch surface {
 	case contracts.SurfaceAnthropicV1:
@@ -1374,15 +1376,15 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 		if err != nil {
 			return nil, err
 		}
-		protocolCode, protocolVersion := protocolForSurface(plans[0].surface)
+		// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version
+		// 列已退役，协议身份由连接行 registry surface 派生，种子不再写。
 		vendorCode, _ := mockConnectorIdentity(seed)
 		columns := map[string]any{
 			"id": seed.id, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0,
 			"system_account_id":           seed.owner, "vendor_code": nullString(vendorCode),
 			"connection_driver_code": connectorDriverFor(seed), "oauth_type": nil,
-			"protocol_code": protocolCode, "protocol_version": protocolVersion,
-			"name": seed.name, "type": seed.typ,
+			"name": seed.name, "account_type": seed.typ,
 			"status": seed.status, "credentials_encrypted": credentials,
 			"credential_fingerprint": fingerprint, "credential_mask": mask,
 			"oauth_refresh_token_present": 0, "proxy_profile_id": nullString(seed.proxy),
@@ -1503,7 +1505,20 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 		for mappingIndex, mapping := range seed.mappings {
 			source := mapping.sourceModel
 			if source == "" {
-				source = guard.catalog.modelAt(0).name
+				// shadow 契约（revision 37 Satisfied）：入口映射 source 不得与
+				// 本账户支持项重叠——回落模型撞车时取目录中第一个不在支持项
+				// 集合里的模型（目录恒有多个文本模型，必然存在）。
+				supported := make(map[string]bool, len(models))
+				for _, model := range models {
+					supported[model.name] = true
+				}
+				for index := 0; index < 64; index++ {
+					candidate := guard.catalog.modelAt(index)
+					if !supported[candidate.name] {
+						source = candidate.name
+						break
+					}
+				}
 			}
 			// target 复合外键 (account_id, target_supported_model_id) 锁定本账户
 			// 支持项集合：目标取已写入支持项 id，不是 models 行 id。
@@ -1901,9 +1916,15 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 	}
 
 	// 熔断事件：账户级 OPEN、Key 级 HALF_OPEN、账户级 CLOSED（含保留窗口）。
+	// circuit_scope_key 契约：运行时（gatewaycircuit.ScopeKey）按作用域字段
+	// 经共享包 circuitstate.EncodedScopeKey 派生格式重建并与落库值逐字节断言，
+	// 手写普通 ID 会让孤儿 incident 结清扫描每轮跳过并循环 WARN。
+	temporaryRuntimeKey := CleanupIDPrefix + "runtime_" + temporary.id
+	multiKeyRuntimeKey := CleanupIDPrefix + "runtime_" + multiKey.id
+	rateLimitedRuntimeKey := CleanupIDPrefix + "runtime_" + rateLimited.id
 	openUntil := w.now.Add(10 * time.Minute).UnixMilli()
 	if err := w.put(tx, "account_circuit_incidents", map[string]any{
-		"circuit_scope_key":                       CleanupIDPrefix + "circuit_account_temporary",
+		"circuit_scope_key":                       circuitstate.EncodedScopeKey("account", temporaryRuntimeKey),
 		"account_id":                              temporary.id,
 		"account_runtime_key":                     CleanupIDPrefix + "runtime_" + temporary.id,
 		"scope_kind":                              "account",
@@ -1937,7 +1958,7 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 	// 非法值会让孤儿 incident 结清扫描每轮失败，T228）：样本用确定性
 	// SHA256 占位而非可读字符串。
 	if err := w.put(tx, "account_circuit_incidents", map[string]any{
-		"circuit_scope_key":                       CleanupIDPrefix + "circuit_key_multikey",
+		"circuit_scope_key":                       circuitstate.EncodedScopeKey("key", multiKeyRuntimeKey, keyFingerprint),
 		"account_id":                              multiKey.id,
 		"account_runtime_key":                     CleanupIDPrefix + "runtime_" + multiKey.id,
 		"scope_kind":                              "key",
@@ -1970,7 +1991,7 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		return err
 	}
 	if err := w.put(tx, "account_circuit_incidents", map[string]any{
-		"circuit_scope_key":              CleanupIDPrefix + "circuit_account_rate_limited",
+		"circuit_scope_key":              circuitstate.EncodedScopeKey("account", rateLimitedRuntimeKey),
 		"account_id":                     rateLimited.id,
 		"account_runtime_key":            CleanupIDPrefix + "runtime_" + rateLimited.id,
 		"scope_kind":                     "account",
@@ -2009,8 +2030,8 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		"projection_key": "mockdata_circuit_projection",
 		"dedupe_key":     CleanupTracePrefix + "incident-open-2",
 		"event_type":     "incident_changed",
-		"account_id":     temporary.id, "account_runtime_key": CleanupIDPrefix + "runtime_" + temporary.id,
-		"circuit_scope_key": CleanupIDPrefix + "circuit_account_temporary",
+		"account_id":     temporary.id, "account_runtime_key": temporaryRuntimeKey,
+		"circuit_scope_key": circuitstate.EncodedScopeKey("account", temporaryRuntimeKey),
 		"incident_id":       CleanupIDPrefix + "incident_open",
 		"transition_id":     CleanupIDPrefix + "transition_open",
 		"dispatch_revision": 1, "generation": 2, "ledger_revision": 3,
@@ -2784,8 +2805,8 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 			"id": instanceID, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0, "system_account_id": instance.grantee,
 			"vendor_code": nullString(sourceVendor), "connection_driver_code": connectorDriverFor(&source),
-			"oauth_type": nil, "protocol_code": "openai", "protocol_version": "v1",
-			"name": instanceName, "type": source.typ, "status": instanceStatus,
+			"oauth_type": nil,
+			"name":       instanceName, "account_type": source.typ, "status": instanceStatus,
 			"credentials_encrypted": sealed, "credential_mask": maskSecret("sk-mockdata-instance-" + userSlug(instance.grantee)),
 			"oauth_refresh_token_present": 0, "concurrency_limit": source.concurrency,
 			"rpm_limit": source.rpm,
@@ -3392,7 +3413,9 @@ func (w *businessWriter) seedMediaJobs(tx *sql.Tx, guard businessGuard, accounts
 	insertMediaJob := func(rowAPIKeyID, id, kind, model, prompt, status string, ageHours int, snapshotExtras, artifact, jobError, usage map[string]any, cost float64, applied, ignored []string) error {
 		createdAt := w.at(-time.Duration(ageHours) * time.Hour)
 		updatedAt := w.at(-time.Duration(ageHours-1) * time.Hour)
-		snapshot := map[string]any{"model": model, "prompt": prompt}
+		// 生产写面对新建任务恒写 target_upstream_model（出站具体模型名）；
+		// revision 37 media-snapshot-target 数据契约对 queued/in_progress 行强制非空。
+		snapshot := map[string]any{"model": model, "prompt": prompt, "target_upstream_model": model}
 		for key, value := range snapshotExtras {
 			snapshot[key] = value
 		}

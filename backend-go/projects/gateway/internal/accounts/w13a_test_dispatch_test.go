@@ -73,7 +73,11 @@ func TestW13ATestSessionAndTaskMissingResources(t *testing.T) {
 }
 
 func TestW13ATestAccountAndDraftGates(t *testing.T) {
-	env := newTestEnv(t)
+	// POST /test 的可达臂最终落 CreateTestTask（CleanupExpiredTestTasks 先行
+	// 查任务表）：诊断家族表由 testFamilySchema 承载（test_routes_test.go），
+	// 裸 newTestEnv 无该表会把入队臂打成 500（SQLSTATE 42P01），这里用家族
+	// 环境承载任务表与派发端口。
+	env := newTestFamilyEnv(t, &fakeTestEffects{accept: true})
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	env.seedAccount(t, "acc-w13a-ta", adminID, "w13a-ta", "active")
@@ -91,10 +95,14 @@ func TestW13ATestAccountAndDraftGates(t *testing.T) {
 	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13a-none/test", `{}`); code != http.StatusNotFound {
 		t.Fatalf("缺失账户 test 应 404：%d %v", code, payload)
 	}
-	// 停用账户 → 400 不可用。
+	// 停用账户：可用性闸只管授权实例（accountTestUnavailableMessage 自
+	// eb38f7792 起 authorized-only）；94c5d6011 能力域闸门接管 testKind 后
+	// 普通账户不再有独立停用 400——人工测试是诊断通道，`disabled` 只收背景
+	// 探测（AI账户检查模型与人工测试设计 §状态表）。裸种子账户无声明形态
+	// → 连接测试通道 → 任务照常入队派发（202）。
 	env.seedAccount(t, "acc-w13a-tad", adminID, "w13a-tad", "disabled")
-	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13a-tad/test", `{}`); code != http.StatusBadRequest {
-		t.Fatalf("停用账户 test 应 400：%d %v", code, payload)
+	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13a-tad/test", `{}`); code != http.StatusAccepted {
+		t.Fatalf("停用账户连接测试应照常入队 202：%d %v", code, payload)
 	}
 	// 会话缺失引用 → 400/404（assertUsableTestSession 拒绝）。
 	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13a-ta/test", `{"testSessionId":"sess-w13a-none"}`); code >= http.StatusInternalServerError {
