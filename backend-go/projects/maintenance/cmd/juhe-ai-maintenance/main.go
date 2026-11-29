@@ -58,6 +58,9 @@ func runMaintenance(argv []string) int {
 	if len(argv) > 0 && argv[0] == "migrate-account-connector" {
 		return runMigrateAccountConnectorCommand(argv[1:])
 	}
+	if len(argv) > 0 && argv[0] == "preflight-data" {
+		return runPreflightDataCommand(argv[1:])
+	}
 	if len(argv) > 0 && argv[0] == "check-config" {
 		return runCheckConfigCommand(argv[1:])
 	}

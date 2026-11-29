@@ -547,6 +547,7 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
         if [ "$BLOCKING_COUNT" -ne 0 ]; then
           echo "[FAIL] dry-run 存在 $BLOCKING_COUNT 条阻塞差异，必须人工逐项决策后才能进入停写窗口；未停写。" >&2
           echo "       1) 在服务器编辑 $SERVER_DIR/data/app/data/$CONNECTOR_MANIFEST_NAME：把 block 项改为 map_to/set_prefix/add_exact_anchor/discard/keep_existing/replace_target" >&2
+          echo "       1b) 批量决策（T255）：cd $SERVER_DIR && docker compose --profile tool run --rm --no-deps maintenance migrate-account-connector --decide-manifest --manifest-in /app/backend/data/$CONNECTOR_MANIFEST_NAME --decision entry-map=discard（批量允许表：entry-map/public-map=discard、nk-conflict=keep_existing；其余 kind 按 1) 逐项编辑）" >&2
           echo "       2) 重新执行：JUHE_AI_DEPLOY_CONNECTOR_MANIFEST=$CONNECTOR_MANIFEST_NAME ./deploy.sh upgrade" >&2
           exit 1
         fi
