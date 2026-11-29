@@ -20,7 +20,7 @@ import { firstModelIdOf, resolveModelsForKind } from '../../views/playground/use
 
 // —— 1) 路由与菜单注册 ——
 const routerSource = readFileSync(new URL('../../router/index.ts', import.meta.url), 'utf8')
-const layoutSource = readFileSync(new URL('../../layouts/AppLayout.vue', import.meta.url), 'utf8')
+const menuIconsSource = readFileSync(new URL('../../layouts/menuIcons.ts', import.meta.url), 'utf8')
 
 const playgroundRoutes = [
   ['/playground/chat', '对话试玩'],
@@ -48,11 +48,11 @@ for (const [path, icon] of [
   ['/playground/embeddings', 'ClusterOutlined'],
   ['/playground/rerank', 'SortAscendingOutlined']
 ] as const) {
-  assert.match(layoutSource, new RegExp(`'${path}':\\s*${icon}`), `演练场菜单项 ${path} 必须配置图标 ${icon}`)
+  assert.match(menuIconsSource, new RegExp(`'${path}':\\s*${icon}`), `演练场菜单项 ${path} 必须配置图标 ${icon}`)
 }
-assert.match(layoutSource, /AudioOutlined,/, '演练场语音菜单图标依赖 AudioOutlined 导入')
-assert.match(layoutSource, /ClusterOutlined,/, '演练场向量菜单图标依赖 ClusterOutlined 导入')
-assert.match(layoutSource, /SortAscendingOutlined,/, '演练场重排菜单图标依赖 SortAscendingOutlined 导入')
+assert.match(menuIconsSource, /AudioOutlined,/, '演练场语音菜单图标依赖 AudioOutlined 导入')
+assert.match(menuIconsSource, /ClusterOutlined,/, '演练场向量菜单图标依赖 ClusterOutlined 导入')
+assert.match(menuIconsSource, /SortAscendingOutlined,/, '演练场重排菜单图标依赖 SortAscendingOutlined 导入')
 
 // —— 2) 零持久化与零会话 API 断言（六个演练场页一律不落盘、不触会话面）——
 const viewFileByPath: Record<(typeof playgroundRoutes)[number][0], string> = {

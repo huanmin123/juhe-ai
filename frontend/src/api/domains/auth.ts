@@ -1,4 +1,10 @@
-import type { CaptchaChallengeSummary, CurrentUserProfile, CurrentUserSummary } from '@/types/domain'
+import type {
+  CaptchaChallengeSummary,
+  CurrentUserProfile,
+  CurrentUserSummary,
+  MenuVisibilitySummary,
+  MenuVisibilityUpdatePayload
+} from '@/types/domain'
 import { http, unwrap } from '../http'
 
 export const authApi = {
@@ -8,5 +14,7 @@ export const authApi = {
   me: () => unwrap<CurrentUserSummary>(http.get('/auth/me')),
   profile: () => unwrap<CurrentUserProfile>(http.get('/auth/profile')),
   updateProfile: (payload: { displayName: string }) => unwrap<CurrentUserSummary>(http.patch('/auth/me', payload)),
-  changePassword: (payload: { oldPassword?: string; newPassword: string }) => unwrap<CurrentUserSummary>(http.post('/auth/change-password', payload))
+  changePassword: (payload: { oldPassword?: string; newPassword: string }) => unwrap<CurrentUserSummary>(http.post('/auth/change-password', payload)),
+  menuVisibility: () => unwrap<MenuVisibilitySummary>(http.get('/auth/menu-visibility')),
+  updateMenuVisibility: (payload: MenuVisibilityUpdatePayload) => unwrap<MenuVisibilitySummary>(http.put('/auth/menu-visibility', payload))
 }

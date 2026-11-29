@@ -21,6 +21,22 @@ export interface CaptchaChallengeSummary {
   expiresAt?: string
 }
 
+/**
+ * 用户模式菜单显隐偏好（docs/functions/用户菜单功能管理设计.md §7）。
+ * updatedAt 只作为 CAS 令牌，前端不解析、不展示。
+ */
+export interface MenuVisibilitySummary {
+  customized: boolean
+  hidden: string[]
+  updatedAt: string | null
+}
+
+export interface MenuVisibilityUpdatePayload {
+  hidden: string[]
+  /** 首次写入不带；已有记录必须带上一次响应的 updatedAt。 */
+  expectedUpdatedAt?: string
+}
+
 export interface SystemAccountSummary {
   id: string
   username: string

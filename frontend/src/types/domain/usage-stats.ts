@@ -1,3 +1,4 @@
+import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'
 import type { AccountStatus, ProviderCode, ResourceAccessType } from './base'
 
 export interface AccountUsageSummary {
@@ -136,6 +137,8 @@ export interface AiHealthAccountRow {
   name: string
   providerCode: ProviderCode
   status: AccountStatus
+  /** 能力域（chat/embedding/rerank/video/audio/image）：行内类型标签，与 domain 筛选同源。 */
+  capabilityDomain?: AccountCapabilityDomain
   /** 后台自动探测总开关（总开关设计 §9 健康页）：缺省视作开启。 */
   backgroundProbeEnabled?: boolean
   systemAccountName?: string

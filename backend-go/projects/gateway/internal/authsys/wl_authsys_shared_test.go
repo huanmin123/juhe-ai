@@ -491,6 +491,16 @@ func (s *wlFakeSettings) GetSystem(_ context.Context, _, key string) (businessse
 	return businesssettings.Setting{Key: key, ValueJSON: value}, true, nil
 }
 
+// PutSystem 仅满足 SystemSettingReader 的写入面；本 fake 以单账户键值覆盖，
+// 菜单可见性测试使用独立的 CAS fake，不复用这里的简化语义。
+func (s *wlFakeSettings) PutSystem(_ context.Context, _, key, valueJSON, _ string) (businesssettings.Setting, error) {
+	if s.values == nil {
+		s.values = map[string]string{}
+	}
+	s.values[key] = valueJSON
+	return businesssettings.Setting{Key: key, ValueJSON: valueJSON, UpdatedAt: "2026-09-10T12:00:00Z"}, nil
+}
+
 func wlLimitSettings() map[string]string {
 	return map[string]string{
 		"gatewayUserRequestLimitPerMinute": "60",

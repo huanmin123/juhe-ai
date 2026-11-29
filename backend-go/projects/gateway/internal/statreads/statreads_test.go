@@ -736,6 +736,10 @@ func TestAiHealthListReadsHourlyStrip(t *testing.T) {
 	if account["healthRate"] != float64(50) {
 		t.Fatalf("ai-health rate wrong: %#v", account["healthRate"])
 	}
+	// 行内能力域标签数据源：缺省列为 chat（生产列 NOT NULL DEFAULT 'chat'）。
+	if account["capabilityDomain"] != "chat" {
+		t.Fatalf("ai-health capabilityDomain wrong: %#v", account["capabilityDomain"])
+	}
 	hours := account["hours"].([]any)
 	if len(hours) != 24 {
 		t.Fatalf("ai-health hour strip wrong: %d", len(hours))

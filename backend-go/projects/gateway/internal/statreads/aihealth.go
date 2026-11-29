@@ -67,7 +67,7 @@ func (d *Deps) aiHealthListHandler(selfOnly bool) http.HandlerFunc {
 			kernel.WriteBadRequest(w, "AI 健康监控参数不合法")
 			return
 		}
-		// M3 域筛选（计划 §M3 配套适配）：可选 domain 四枚举；缺省/"all" =
+		// M3 域筛选（计划 §M3 配套适配）：可选 domain 六枚举；缺省/"all" =
 		// 不过滤（默认行为零变化），非法值 400。
 		capabilityDomain, domainOK := optionalCapabilityDomainFilter(values.Get(capabilityDomainFilterParam))
 		if !domainOK {
@@ -311,6 +311,8 @@ func (d *Deps) loadAiHealthAccountPage(r *http.Request, scope AccessScope, optio
 			`+systemAccountExpr+` AS system_account_name,
 			COALESCE(source_accounts.vendor_code, accounts.vendor_code, '') AS provider_code,
 			accounts.name,
+			-- 能力域：行内类型标签与 domain 筛选同源（授权实例域恒等于源域）。
+			accounts.capability_domain,
 			CASE
 				WHEN accounts.authorization_instance_authorization_id IS NOT NULL
 					AND (
@@ -358,6 +360,7 @@ func (d *Deps) loadAiHealthAccountPage(r *http.Request, scope AccessScope, optio
 			SystemAccountName:      row.nullText("system_account_name"),
 			ProviderCode:           row.text("provider_code"),
 			Name:                   row.text("name"),
+			CapabilityDomain:       row.text("capability_domain"),
 			Status:                 row.text("status"),
 			LastHealthCheckAt:      row.nullText("last_health_check_at"),
 			LastHealthSuccessAt:    row.nullText("last_health_success_at"),
@@ -1258,6 +1261,7 @@ func mapAiHealthAccount(account aiHealthAccount, hourBuckets []string, rowsByAcc
 		ID:                     account.ID,
 		Name:                   account.Name,
 		ProviderCode:           account.ProviderCode,
+		CapabilityDomain:       account.CapabilityDomain,
 		Status:                 account.Status,
 		SystemAccountName:      account.SystemAccountName,
 		LatestStatus:           latestStatus,
@@ -1323,6 +1327,7 @@ type aiHealthAccount struct {
 	SystemAccountName      *string `json:"-"`
 	ProviderCode           string  `json:"-"`
 	Name                   string  `json:"-"`
+	CapabilityDomain       string  `json:"-"`
 	Status                 string  `json:"-"`
 	LastHealthCheckAt      *string `json:"-"`
 	LastHealthSuccessAt    *string `json:"-"`
@@ -1331,9 +1336,12 @@ type aiHealthAccount struct {
 }
 
 type aiHealthAccountRow struct {
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	ProviderCode        string   `json:"providerCode"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	ProviderCode string `json:"providerCode"`
+	// CapabilityDomain 回显 accounts.capability_domain 六值（chat/embedding/
+	// rerank/video/audio/image），供健康页行内能力域标签；与 domain 筛选同源。
+	CapabilityDomain    string   `json:"capabilityDomain"`
 	Status              string   `json:"status"`
 	SystemAccountName   *string  `json:"systemAccountName,omitempty"`
 	LastHealthCheckAt   *string  `json:"lastHealthCheckAt,omitempty"`
