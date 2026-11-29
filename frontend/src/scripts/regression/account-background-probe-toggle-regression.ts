@@ -249,7 +249,8 @@ assert.match(healthTypesSource, /backgroundProbeEnabled\?: boolean/, '健康监�
 assert.match(healthViewSource, /probeDisabled\(account\)/, '健康页必须按后台自动探测字段判定手动模式')
 assert.match(healthViewSource, /<a-tag v-if="probeDisabled\(account\)" color="default">手动<\/a-tag>/, '健康页账户卡片必须显示灰色手动标签')
 assert.match(healthViewSource, /最近独立检查（关闭前）/, '健康页历史检查必须标注关闭前')
-assert.match(healthViewSource, /主动探测：已关闭/, '健康页手动账户必须显示主动探测已关闭')
+assert.match(healthViewSource, /'主动探测' : '下次独立检查'/, '健康页手动账户必须显示主动探测标签')
+assert.match(healthViewSource, /'已关闭' : formatDateTime\(account\.nextHealthCheckAt\)/, '健康页手动账户必须显示主动探测已关闭')
 assert.match(healthViewSource, /if \(status === 'active'\) return '正常'/, '健康页手动账户状态必须显示正常')
 
 // ---- 列表操作断言（总开关设计 §7 功能可用性）----

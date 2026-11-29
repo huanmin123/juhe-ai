@@ -35,7 +35,7 @@
         </button>
       </a-tooltip>
       <a-dropdown :trigger="['click']">
-        <button class="user-trigger" type="button" aria-label="打开用户菜单">
+        <button ref="userTrigger" class="user-trigger" type="button" aria-label="打开用户菜单">
           <span class="user-avatar">{{ userAvatarText }}</span>
           <span class="user-meta">
             <span class="user-name">{{ userDisplayName }}</span>
@@ -46,6 +46,7 @@
         <template #overlay>
           <a-menu @click="$emit('user-menu-click', $event)">
             <a-menu-item key="profile">个人信息</a-menu-item>
+            <a-menu-item v-if="showFeatureManagement" key="feature-management">功能管理</a-menu-item>
             <a-menu-divider />
             <a-menu-item v-if="canSwitchMenuMode" key="switch-mode">
               {{ switchMenuModeLabel }}
@@ -62,6 +63,7 @@
 <script setup lang="ts">
 import { BellOutlined, DownOutlined, MenuOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { MenuProps } from 'ant-design-vue'
+import { ref } from 'vue'
 
 defineProps<{
   announcementBellShaking: boolean
@@ -69,6 +71,7 @@ defineProps<{
   description: string
   hasNewAnnouncements: boolean
   isMobile: boolean
+  showFeatureManagement: boolean
   switchMenuModeLabel: string
   title: string
   userAvatarText: string
@@ -82,6 +85,15 @@ defineEmits<{
   (event: 'open-sidebar'): void
   (event: 'user-menu-click', menuEvent: Parameters<NonNullable<MenuProps['onClick']>>[0]): void
 }>()
+
+const userTrigger = ref<HTMLButtonElement>()
+
+// 「功能管理」抽屉关闭后把焦点还给头像触发按钮（抽屉内焦点陷阱随之结束）。
+function focusUserTrigger(): void {
+  userTrigger.value?.focus()
+}
+
+defineExpose({ focusUserTrigger })
 </script>
 
 <style scoped>

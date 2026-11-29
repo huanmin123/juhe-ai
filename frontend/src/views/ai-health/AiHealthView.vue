@@ -33,9 +33,43 @@
               <div class="ai-health-account-title">
                 <strong>{{ account.name }}</strong>
                 <a-tag><ProviderIcon :provider-code="account.providerCode" :name="providerDisplayName(account.providerCode)" :size="14" /> {{ providerDisplayName(account.providerCode) }}</a-tag>
+                <a-tag v-if="account.capabilityDomain" color="geekblue" title="账户能力域">{{ capabilityDomainLabel(account.capabilityDomain) }}</a-tag>
                 <a-tag :color="accountStatusColor(account)">{{ accountStatusLabel(account) }}</a-tag>
                 <a-tag v-if="probeDisabled(account)" color="default">手动</a-tag>
                 <a-tag :color="healthStatusColor(account.latestStatus)">{{ healthStatusLabel(account.latestStatus) }}</a-tag>
+                <a-popover
+                  placement="bottomLeft"
+                  :open="openMetaAccountId === account.id"
+                  :trigger="['hover', 'click']"
+                  @update:open="setMetaOpen(account.id, $event)"
+                >
+                  <template #content>
+                    <div role="dialog" aria-label="账户检查信息">
+                      <a-descriptions class="ai-health-meta-descriptions" size="small" :column="1">
+                        <a-descriptions-item v-if="isManagementView && account.systemAccountName" label="所属用户">{{ account.systemAccountName }}</a-descriptions-item>
+                        <a-descriptions-item v-if="account.lastHealthCheckAt" :label="probeDisabled(account) ? '最近独立检查（关闭前）' : '最近独立检查'">{{ formatDateTime(account.lastHealthCheckAt) }}</a-descriptions-item>
+                        <a-descriptions-item v-if="account.lastHealthSuccessAt" label="最近健康成功信号">{{ formatDateTime(account.lastHealthSuccessAt) }}</a-descriptions-item>
+                        <a-descriptions-item v-if="probeDisabled(account) || account.nextHealthCheckAt" :label="probeDisabled(account) ? '主动探测' : '下次独立检查'">{{ probeDisabled(account) ? '已关闭' : formatDateTime(account.nextHealthCheckAt) }}</a-descriptions-item>
+                        <a-descriptions-item label="小时统计">
+                          <span class="ai-health-meta-counts">
+                            <span class="success-text">可用 {{ account.successHours }}</span>
+                            <span class="failure-text">不可用 {{ account.failureHours }}</span>
+                            <span class="unknown-text">无记录 {{ account.unknownHours }}</span>
+                          </span>
+                        </a-descriptions-item>
+                      </a-descriptions>
+                    </div>
+                  </template>
+                  <button
+                    type="button"
+                    class="ai-health-meta-button"
+                    aria-label="查看账户检查信息"
+                    aria-haspopup="dialog"
+                    :aria-expanded="openMetaAccountId === account.id"
+                  >
+                    <ExclamationCircleOutlined />
+                  </button>
+                </a-popover>
               </div>
               <div class="ai-health-account-rate">
                 <strong>{{ formatHealthRate(account.healthRate) }}</strong>
@@ -43,23 +77,7 @@
               </div>
             </header>
 
-            <div class="ai-health-account-meta">
-              <span v-if="isManagementView && account.systemAccountName">所属用户：{{ account.systemAccountName }}</span>
-              <span v-if="probeDisabled(account) && account.lastHealthCheckAt">最近独立检查（关闭前）：{{ formatDateTime(account.lastHealthCheckAt) }}</span>
-              <span v-else-if="!probeDisabled(account)">最近独立检查：{{ formatDateTime(account.lastHealthCheckAt) }}</span>
-              <span v-if="account.lastHealthSuccessAt">最近健康成功信号：{{ formatDateTime(account.lastHealthSuccessAt) }}</span>
-              <span v-if="probeDisabled(account)">主动探测：已关闭</span>
-              <span v-else>下次独立检查：{{ formatDateTime(account.nextHealthCheckAt) }}</span>
-              <span class="success-text">可用 {{ account.successHours }}</span>
-              <span class="failure-text">不可用 {{ account.failureHours }}</span>
-              <span class="unknown-text">无记录 {{ account.unknownHours }}</span>
-            </div>
-
-            <AiHealthStatusBar :account-name="account.name" :hours="account.hours" @select="openHourDetail(account, $event)" />
-            <div class="ai-health-range-labels">
-              <span>{{ formatHour(account.hours[0]?.statHour) }}</span>
-              <span>{{ formatHour(account.hours[account.hours.length - 1]?.statHour) }}</span>
-            </div>
+            <AiHealthStatusBar class="ai-health-account-status" :account-name="account.name" :hours="account.hours" @select="openHourDetail(account, $event)" />
           </article>
         </div>
         <a-empty v-else-if="!loading" class="page-empty-card" description="没有匹配的 AI 账户" />
@@ -94,6 +112,7 @@
 </template>
 
 <script setup lang="ts">
+import { ExclamationCircleOutlined } from '@ant-design/icons-vue'
 import { message } from '@/lib/antd'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 
@@ -126,6 +145,8 @@ const selectedDetail = ref<{ accountId: string; accountName: string; point: AiHe
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detailError = ref('')
+// 账户检查明细悬浮描述的当前账户（同屏只保留一个），用于 aria-expanded。
+const openMetaAccountId = ref('')
 const requestCoordinator = createAiHealthRequestCoordinator()
 let initialVisibleLoadStarted = false
 let initialVisibleLoadCompleted = false
@@ -226,6 +247,19 @@ function scrollContentToTop(): void {
 function refreshData(): void {
   closeDetail()
   if (pageActive && document.visibilityState === 'visible') void loadData()
+}
+
+// 能力域标签与筛选器同源：默认「全部」筛选下仍可直接区分账户类型。
+function capabilityDomainLabel(domain?: AccountCapabilityDomain): string {
+  return domain ? ACCOUNT_CAPABILITY_DOMAIN_LABELS[domain] : ''
+}
+
+function setMetaOpen(accountId: string, open: boolean): void {
+  if (open) {
+    openMetaAccountId.value = accountId
+  } else if (openMetaAccountId.value === accountId) {
+    openMetaAccountId.value = ''
+  }
 }
 
 function healthStatusLabel(status: AiHealthHourStatus): string {
@@ -441,13 +475,20 @@ onBeforeUnmount(() => {
 .ai-health-account-rate { display: grid; flex: 0 0 auto; justify-items: end; }
 .ai-health-account-rate strong { color: var(--juhe-fg); font-size: 20px; line-height: 1.1; }
 .ai-health-account-rate span { margin-top: 3px; color: var(--juhe-faint); font-size: 12px; }
-.ai-health-account-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 9px; color: var(--juhe-muted); font-size: 13px; }
+.ai-health-account-status { margin-top: 10px; }
+.ai-health-meta-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; color: var(--juhe-faint); font-size: 15px; background: none; border: 0; border-radius: 4px; cursor: pointer; }
+.ai-health-meta-button:hover { color: var(--juhe-fg); }
+.ai-health-meta-descriptions { width: 320px; max-width: calc(100vw - 32px); }
+.ai-health-meta-counts { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
 .success-text { color: var(--juhe-ok); }
 .failure-text { color: var(--juhe-danger); }
 .unknown-text { color: var(--juhe-faint); }
 .ai-health-detail-error { margin-bottom: 12px; }
-.ai-health-range-labels { display: flex; justify-content: space-between; margin-top: 3px; color: var(--juhe-faint); font-size: 11px; }
 .ai-health-pagination { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; gap: 16px; margin-top: 14px; padding-top: 14px; color: var(--juhe-muted); border-top: 1px solid var(--juhe-border); }
+
+@media (pointer: coarse) {
+  .ai-health-meta-button { width: 44px; height: 44px; }
+}
 
 @media (max-width: 720px) {
   .ai-health-account { padding: 13px; }

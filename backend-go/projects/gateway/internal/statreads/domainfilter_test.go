@@ -1,7 +1,7 @@
 package statreads
 
 // AI 账户能力域拆分 M3 配套适配（计划 §M3 配套适配）：统计读面可选 `domain`
-// 筛选的行为级测试。默认（不带参 / "all"）与现状逐项一致；`domain` 四枚举
+// 筛选的行为级测试。默认（不带参 / "all"）与现状逐项一致；`domain` 六枚举
 // 在服务端收敛（ai-health 列表、ai-performance 账户水合、account-usage 列表
 // 与候选）；非法值 400。
 
@@ -34,9 +34,9 @@ func TestOptionalCapabilityDomainFilter(t *testing.T) {
 	if value, ok := optionalCapabilityDomainFilter("all"); !ok || value != "" {
 		t.Fatalf("all 应归一为不过滤：%v %v", value, ok)
 	}
-	for _, domain := range []string{"chat", "video", "audio", "image"} {
+	for _, domain := range []string{"chat", "embedding", "rerank", "video", "audio", "image"} {
 		if value, ok := optionalCapabilityDomainFilter(domain); !ok || value != domain {
-			t.Fatalf("四枚举应放行：%s → %v %v", domain, value, ok)
+			t.Fatalf("六枚举应放行：%s → %v %v", domain, value, ok)
 		}
 	}
 	if _, ok := optionalCapabilityDomainFilter("bogus"); ok {
@@ -64,10 +64,19 @@ func TestWdAiHealthDomainFilter(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("默认应返回全部账户：%#v", items)
 	}
+	// 行内能力域标签：默认列表也要能区分账户类型（不能只靠筛选器）。
+	domains := map[string]string{}
+	for _, item := range items {
+		row := item.(map[string]any)
+		domains[row["id"].(string)] = row["capabilityDomain"].(string)
+	}
+	if domains["acct-chat"] != "chat" || domains["acct-video"] != "video" {
+		t.Fatalf("列表行应回显各自能力域：%#v", domains)
+	}
 	// domain=video 只返回视频域。
 	items = wdJSONArray(t, wdData(t, wdGet(t, handler, "/?hours=24&page=1&pageSize=10&domain=video", adminAuth("")))["items"], "items")
-	if len(items) != 1 || items[0].(map[string]any)["id"] != "acct-video" {
-		t.Fatalf("video 域应只含视频账户：%#v", items)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != "acct-video" || items[0].(map[string]any)["capabilityDomain"] != "video" {
+		t.Fatalf("video 域应只含视频账户且回显域值：%#v", items)
 	}
 	// domain=all 等价默认。
 	items = wdJSONArray(t, wdData(t, wdGet(t, handler, "/?hours=24&page=1&pageSize=10&domain=all", adminAuth("")))["items"], "items")

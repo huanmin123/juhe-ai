@@ -24,7 +24,9 @@ func (d *Deps) MountAuth(k *kernel.Kernel, cookieSameSite string, cookieSecure b
 	// can still read /me and clear the flag via /change-password.
 	k.Register("GET "+prefix+"/me", d.RequireSessionForAuthRoutes(false)(http.HandlerFunc(d.getMe)))
 	k.Register("GET "+prefix+"/profile", d.RequireSessionForAuthRoutes(false)(http.HandlerFunc(d.getProfile)))
+	k.Register("GET "+prefix+"/menu-visibility", d.RequireSessionForAuthRoutes(false)(http.HandlerFunc(d.getMenuVisibility)))
 	k.Register("PATCH "+prefix+"/me", d.RequireSessionForAuthRoutes(true)(http.HandlerFunc(d.patchMe)))
+	k.Register("PUT "+prefix+"/menu-visibility", d.RequireSessionForAuthRoutes(true)(http.HandlerFunc(d.putMenuVisibility)))
 	k.Register("POST "+prefix+"/change-password", d.RequireSessionForAuthRoutes(true)(http.HandlerFunc(d.postChangePassword)))
 	k.RegisterFunc("POST "+prefix+"/temporary-access-tokens", d.postTemporaryAccessToken)
 	k.Register("POST "+prefix+"/temporary-access-tokens/revoke", d.RequireSessionForAuthRoutes(true)(http.HandlerFunc(d.postTemporaryAccessTokenRevoke)))

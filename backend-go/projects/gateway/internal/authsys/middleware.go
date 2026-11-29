@@ -69,10 +69,12 @@ func secretHash(token string) string {
 
 type authContextKey struct{}
 
-// SystemSettingReader is the narrow settings boundary needed by profile. It
-// keeps auth HTTP tests independent from a concrete settings store.
+// SystemSettingReader is the narrow settings boundary needed by profile and
+// the self-service menu visibility preference. It keeps auth HTTP tests
+// independent from a concrete settings store.
 type SystemSettingReader interface {
 	GetSystem(context.Context, string, string) (businesssettings.Setting, bool, error)
+	PutSystem(context.Context, string, string, string, string) (businesssettings.Setting, error)
 }
 
 // AuthContext mirrors RequestAuthContext.
