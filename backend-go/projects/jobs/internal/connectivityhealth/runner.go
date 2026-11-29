@@ -305,7 +305,13 @@ SELECT a.id, a.capability_domain, a.status, COALESCE(a.last_error_code, ''),
 FROM juhe_business.accounts a
 WHERE a.deleted_at IS NULL
   AND a.background_probe_enabled = 1
-  AND a.status IN ('active', 'pending_test', 'error')
+  -- 恢复态（T261）：J1 冷却候选的形态白名单只含 chat 形态，形态归位的非
+  -- 对话账户进入 temporary_unavailable / rate_limited 后 J1 不再圈定，恢复
+  -- 探测由本通道承担；缺失会让恢复态账户既不自动恢复、也等不到 J1 的 7 天
+  -- 观察终态，永久滞留。
+  AND a.status IN ('active', 'pending_test', 'error', 'temporary_unavailable', 'rate_limited')
+  -- J1 冷却栅栏期内不打（fence 未到期的恢复态账户仍归 J1 节奏，J2 不抢跑）。
+  AND (a.cooldown_until IS NULL OR a.cooldown_until <= $1)
   AND (a.availability_schedule_gate IS NULL OR a.availability_schedule_gate = 1)
   AND (a.account_expires_at IS NULL OR a.account_expires_at > $1)
   AND (a.next_health_check_at IS NULL OR a.next_health_check_at <= $1
@@ -462,9 +468,12 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 		statusCode = *observation.Result.StatusCode
 	}
 	authFailure := statusCode == 401 || statusCode == 403
+	// 恢复态（T261）的认证失败不降级：不写 error、不按认证失败 24h 顺延，
+	// 与瞬态失败同样按 5 分钟节奏复测——状态机归 J1，本通道只代跑探测。
+	effectiveAuthFailure := authFailure && !isRecoveryCandidateStatus(item.Status)
 	success := observation.Result.Success
 	failureCount, failureStartedAt := nextFailureState(item, now, success)
-	nextDue := nextHealthCheckAt(now, schedule, success, authFailure)
+	nextDue := nextHealthCheckAt(now, schedule, success, effectiveAuthFailure)
 	update := healthUpdate{
 		now:              now,
 		nextDue:          nextDue,
@@ -483,12 +492,13 @@ func (r *Runner) processCandidate(ctx context.Context, item candidate, schedule 
 	case success:
 		update.success = true
 		update.restore = item.Status == "pending_test" ||
-			(item.Status == "error" && isConnectivityAuthError(item.LastErrorCode))
+			(item.Status == "error" && isConnectivityAuthError(item.LastErrorCode)) ||
+			isRecoveryCandidateStatus(item.Status)
 		// 余额自动探测意图：资格硬条件照常生效，首次成功（pre
 		// last_health_success_at 为空）或激活/恢复场景（豁免「从未成功」判定）
 		// 其一成立即写——与标准投影链 activation_success / health_success 语义对齐。
 		update.scheduleBalanceProbe = balanceProbeIntent(item, update.restore)
-	case authFailure:
+	case effectiveAuthFailure:
 		update.authFailure = true
 		update.errorCode = firstNonEmpty(update.errorCode, "connectivity_auth_failed")
 	case probeErr != nil || statusCode >= 500 || statusCode == 0:
@@ -544,6 +554,13 @@ func nextFailureState(item candidate, now time.Time, success bool) (int, any) {
 		return count, item.FailureStartedAt.String
 	}
 	return count, now.Format(time.RFC3339Nano)
+}
+
+// isRecoveryCandidateStatus 判定恢复态（T261）：temporary_unavailable /
+// rate_limited 的状态机归 J1 冷却体系，本通道对其只代跑探测——成功写恢复、
+// 失败（含 401/403）只记健康事实 + 5 分钟复测，不改写状态机。
+func isRecoveryCandidateStatus(status string) bool {
+	return status == "temporary_unavailable" || status == "rate_limited"
 }
 
 type healthUpdate struct {
@@ -650,6 +667,18 @@ func buildHealthUpdate(accountID string, update healthUpdate) (string, []any) {
 				"last_error_trace_id = NULL",
 			)
 			params = append(params, "active")
+			if isRecoveryCandidateStatus(update.currentStatus) {
+				// 恢复态（T261）恢复成功时同步清 J1 冷却复测观察窗残留，避免
+				// 页面展示陈旧失败计数、以及日后状态再入 J1 体系时 fence 混入
+				// 旧 generation。
+				sets = append(sets,
+					"cooldown_retest_failure_count = 0",
+					"cooldown_retest_observation_started_at = NULL",
+					"cooldown_retest_generation = NULL",
+					"cooldown_retest_last_at = NULL",
+					"cooldown_retest_last_status_code = NULL",
+				)
+			}
 		}
 	} else if update.authFailure {
 		sets = append(sets,

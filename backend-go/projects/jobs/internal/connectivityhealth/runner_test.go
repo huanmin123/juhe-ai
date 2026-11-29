@@ -139,6 +139,12 @@ func TestCandidateSQLOnlyConnectionTestAccounts(t *testing.T) {
 	if !strings.Contains(connectivityCandidateSQL, "a.background_probe_enabled = 1") {
 		t.Fatal("候选 SQL 必须尊重后台自动探测总开关")
 	}
+	if !strings.Contains(connectivityCandidateSQL, "a.status IN ('active', 'pending_test', 'error', 'temporary_unavailable', 'rate_limited')") {
+		t.Fatal("恢复态必须纳入连通性通道候选（T261：J1 冷却候选形态白名单排除非对话形态，恢复探测归本通道，缺失则恢复态永久滞留）")
+	}
+	if !strings.Contains(connectivityCandidateSQL, "(a.cooldown_until IS NULL OR a.cooldown_until <= $1)") {
+		t.Fatal("恢复态候选必须尊重 J1 冷却栅栏（fence 未到期不打，避免绕过冷却复测节奏）")
+	}
 	if !strings.Contains(connectivityCandidateSQL, "LIMIT $2") {
 		t.Fatal("候选 SQL 必须保持批量上限")
 	}
@@ -282,6 +288,67 @@ func TestBuildHealthUpdateSuccessWithoutRestoreKeepsStatus(t *testing.T) {
 	if len(params) != 14 || params[10] != "acct-2" {
 		// base 9 + last_health_success_at 1 = 10，再加 4 个 CAS 参数。
 		t.Fatalf("params = %#v", params)
+	}
+}
+
+// TestBuildHealthUpdateRestoresRecoveryStateClearsRetestWindow 锁定恢复态
+// （T261）恢复成功语义：恢复 active / 可调度之外，还必须同步清 J1 冷却复测
+// 观察窗残留（失败计数、观察起点、generation、最近复测时间与状态码），
+// 避免页面展示陈旧失败计数与日后 fence 混入旧 generation。参数号验证覆盖
+// 「意图 + 恢复 + 观察窗清理」全组合的动态顺延。
+func TestBuildHealthUpdateRestoresRecoveryStateClearsRetestWindow(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	query, params := buildHealthUpdate("acct-9", healthUpdate{
+		now: now, nextDue: now.Add(24 * time.Hour), statusCode: 200,
+		currentStatus: "temporary_unavailable", configRevision: 4, dispatchRevision: 2,
+		success:              true,
+		restore:              true,
+		scheduleBalanceProbe: true,
+	})
+	for _, cleared := range []string{
+		"cooldown_retest_failure_count = 0",
+		"cooldown_retest_observation_started_at = NULL",
+		"cooldown_retest_generation = NULL",
+		"cooldown_retest_last_at = NULL",
+		"cooldown_retest_last_status_code = NULL",
+	} {
+		if !strings.Contains(query, cleared) {
+			t.Fatalf("恢复态恢复成功必须清观察窗残留（%s）: %s", cleared, query)
+		}
+	}
+	// base 9 + last_health_success_at + 意图 + status = 12，CAS 4 个 = 16。
+	if len(params) != 16 {
+		t.Fatalf("params len = %d, want 16: %#v", len(params), params)
+	}
+	if !strings.Contains(query, "balance_query_next_refresh_at = $11") ||
+		!strings.Contains(query, "status = $12") {
+		t.Fatalf("意图与 status 参数号必须动态顺延: %s", query)
+	}
+	if params[10] != now.Format(time.RFC3339Nano) || params[11] != "active" {
+		t.Fatalf("意图值与 status 参数错位: %#v", params[10:12])
+	}
+}
+
+// TestRecoveryStateFailureKeepsStateMachineAndRetriesFast 锁定恢复态失败语义
+// （T261）：temporary_unavailable / rate_limited 的状态机归 J1 冷却体系，
+// 401/403 在恢复态不降级为 authFailure（不写 error、不按 24h 顺延），统一走
+// 瞬态 5 分钟复测节奏。
+func TestRecoveryStateFailureKeepsStateMachineAndRetriesFast(t *testing.T) {
+	if !isRecoveryCandidateStatus("temporary_unavailable") || !isRecoveryCandidateStatus("rate_limited") {
+		t.Fatal("恢复态判定必须覆盖 temporary_unavailable 与 rate_limited")
+	}
+	if isRecoveryCandidateStatus("active") || isRecoveryCandidateStatus("pending_test") || isRecoveryCandidateStatus("error") {
+		t.Fatal("非恢复态不得误判为恢复态")
+	}
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	schedule := healthSchedule{Interval: 24 * time.Hour}
+	retried := nextHealthCheckAt(now, schedule, false, false)
+	if retried.Sub(now) > 5*time.Minute {
+		t.Fatalf("恢复态失败（含 401/403 降权后）必须按瞬态 5 分钟节奏复测，got %s", retried.Sub(now))
+	}
+	authDemoted := nextHealthCheckAt(now, schedule, false, true)
+	if authDemoted.Sub(now) <= 5*time.Minute {
+		t.Fatalf("active 态认证失败应保持认证失败节奏（对照组）: %s", authDemoted.Sub(now))
 	}
 }
 
