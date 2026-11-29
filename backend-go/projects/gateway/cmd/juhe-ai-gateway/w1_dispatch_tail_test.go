@@ -594,6 +594,7 @@ func TestW1XAccountAvailabilityGatesArms(t *testing.T) {
 }
 
 // w1xSelectorAuthzFixture 建一个带 groups / resource_authorizations /
+// resource_authorization_sources / resource_authorization_grants /
 // group_authorization_settings 的最小选择器库（pgtestkit 隔离 PG + search_path
 // 连接池，夹具裸表名经 search_path 落 juhe_business，与生产限定名同 schema）。
 func w1xSelectorAuthzFixture(t *testing.T) (*chainAccountsSelector, *sql.DB) {
@@ -605,6 +606,21 @@ func w1xSelectorAuthzFixture(t *testing.T) (*chainAccountsSelector, *sql.DB) {
 			id TEXT PRIMARY KEY, resource_type TEXT, resource_id TEXT,
 			resource_owner_system_account_id TEXT, grantee_system_account_id TEXT,
 			status TEXT, expires_at TEXT, effective_source_type TEXT, effective_source_team_id TEXT)`,
+		// send-and-claim 来源门（runtimeSourceRevisionOK）JOIN 的两张表：列集
+		// 与 authz pgkit 夹具同源（maintenance 权威 DDL 去索引/约束形状）。
+		`CREATE TABLE resource_authorization_sources (
+			id TEXT PRIMARY KEY, authorization_id TEXT, source_type TEXT, source_team_id TEXT,
+			status TEXT, activated_at TEXT, ended_at TEXT, ended_reason TEXT,
+			created_by TEXT, created_at TEXT, revoked_by TEXT, revoked_at TEXT,
+			grant_id TEXT, accepted_at TEXT, accepted_by TEXT, declined_at TEXT, declined_by TEXT,
+			expiry_cycle INTEGER, updated_at TEXT)`,
+		`CREATE TABLE resource_authorization_grants (
+			id TEXT PRIMARY KEY, resource_type TEXT, resource_id TEXT,
+			resource_owner_system_account_id TEXT, grantee_type TEXT,
+			grantee_system_account_id TEXT, grantee_team_id TEXT, scope TEXT,
+			status TEXT, remark TEXT, expires_at TEXT, created_by TEXT, created_at TEXT,
+			revoked_by TEXT, revoked_at TEXT, source_revision TEXT, expiry_cycle INTEGER,
+			ended_at TEXT, ended_reason TEXT, updated_at TEXT)`,
 		//（limits_json / enabled 列随授权额度域退役摘除。）
 		`CREATE TABLE group_authorization_settings (
 			authorization_id TEXT, system_account_id TEXT, group_id TEXT,
@@ -622,14 +638,36 @@ func w1xSelectorAuthzFixture(t *testing.T) (*chainAccountsSelector, *sql.DB) {
 	return selector, db
 }
 
+// w1xSeedAuthzRow 种一条 active 授权行及其 send-and-claim 来源事实：
+// effective_source_type 用 manual（生产 gate 只接受 manual/team），来源行
+// （active + grant_id 指向 active 未过期 grant）满足 runtimeSourceRevisionOK
+// 的三表 JOIN 谓词。
 func w1xSeedAuthzRow(t *testing.T, db *sql.DB, resourceType, id, resourceID, grantee string) {
 	t.Helper()
-	_, err := db.Exec(fixtureBind(`INSERT INTO resource_authorizations (id, resource_type, resource_id,
-		resource_owner_system_account_id, grantee_system_account_id, status, expires_at,
-		effective_source_type, effective_source_team_id)
-		VALUES (?, ?, ?, 'sys_owner', ?, 'active', NULL, 'direct', NULL)`), id, resourceType, resourceID, grantee)
-	if err != nil {
-		t.Fatalf("seed authorization: %v", err)
+	for _, seed := range []struct {
+		query string
+		args  []any
+	}{
+		{fixtureBind(`INSERT INTO resource_authorizations (id, resource_type, resource_id,
+			resource_owner_system_account_id, grantee_system_account_id, status, expires_at,
+			effective_source_type, effective_source_team_id)
+			VALUES (?, ?, ?, 'sys_owner', ?, 'active', NULL, 'manual', NULL)`),
+			[]any{id, resourceType, resourceID, grantee}},
+		{fixtureBind(`INSERT INTO resource_authorization_grants (id, resource_type, resource_id,
+			resource_owner_system_account_id, grantee_type, grantee_system_account_id, scope,
+			status, created_by, created_at, updated_at)
+			VALUES (?, ?, ?, 'sys_owner', 'system_account', ?, 'use', 'active', 'sys_owner',
+			'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`),
+			[]any{"grant_" + id, resourceType, resourceID, grantee}},
+		{fixtureBind(`INSERT INTO resource_authorization_sources (id, authorization_id, grant_id,
+			source_type, status, created_by, created_at, updated_at)
+			VALUES (?, ?, ?, 'manual', 'active', 'sys_owner',
+			'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`),
+			[]any{"src_" + id, id, "grant_" + id}},
+	} {
+		if _, err := db.Exec(seed.query, seed.args...); err != nil {
+			t.Fatalf("seed authorization row: %v", err)
+		}
 	}
 }
 
@@ -674,7 +712,9 @@ func TestW1XResolveGroupAccessArms(t *testing.T) {
 	// 授权组：本地设置里的旧类型/策略列已退役，非法 JSON 不再读取。
 	fixture, _ = w1xSelectorAuthzFixture(t)
 	w1xSeedAuthzRow(t, fixture.db, "group", "w1x-authz", "w1x-grp", "sys_other")
-	if _, err := fixture.db.Exec(`INSERT INTO group_authorization_settings VALUES ('w1x-authz', 'sys_other', 'w1x-grp', 1, 'high_concurrency', 'not-json')`); err != nil {
+	//（settings 表 enabled 位已随授权额度域退役，列集 5 列；旧类型/策略值
+	// 仅作为不再读取的落库残留存在。）
+	if _, err := fixture.db.Exec(`INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id, group_type, scheduling_policy_json) VALUES ('w1x-authz', 'sys_other', 'w1x-grp', 'high_concurrency', 'not-json')`); err != nil {
 		t.Fatalf("seed settings: %v", err)
 	}
 	meta, err = fixture.resolveGroupAccess(ctx, "w1x-grp", "sys_other")
@@ -683,9 +723,13 @@ func TestW1XResolveGroupAccessArms(t *testing.T) {
 	}
 
 	// 授权组：本地旧策略列合法也不参与运行 -> 授权元数据仍带来源，策略来自来源分组
-	//（额度受限位与 enabled settings 行已随授权额度域退役，7 列 settings 表不再参与）。
+	//（额度受限位与 enabled settings 行已随授权额度域退役；settings claim 行
+	// fail-closed，缺行即拒绝，须随领取事务落场——生产语义）。
 	fixture, _ = w1xSelectorAuthzFixture(t)
 	w1xSeedAuthzRow(t, fixture.db, "group", "w1x-authz", "w1x-grp", "sys_other")
+	if _, err := fixture.db.Exec(`INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id) VALUES ('w1x-authz', 'sys_other', 'w1x-grp')`); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
 	meta, err = fixture.resolveGroupAccess(ctx, "w1x-grp", "sys_other")
 	if err != nil || meta == nil || meta.SchedulingPolicy != nil {
 		t.Fatalf("授权组元数据 = (%+v, %v)", meta, err)
@@ -746,14 +790,19 @@ func TestW1XActiveResourceAuthorizationArms(t *testing.T) {
 func TestW1XResolveChainAccountAccessArms(t *testing.T) {
 	ctx := context.Background()
 	ownerAccess := &gatewayruntimecache.GroupUsageAccessMetadata{GroupAccessType: gatewayruntimecache.GroupAccessTypeOwner, GroupOwnerSystemAccountID: "sys_owner"}
-	authorizedAccess := &gatewayruntimecache.GroupUsageAccessMetadata{GroupAccessType: gatewayruntimecache.GroupAccessTypeAuthorized, GroupOwnerSystemAccountID: "sys_owner"}
+	// 授权组访问元数据与生产投影同形（resolveGroupAccess 恒带授权 ID 与
+	// send-and-claim 来源类型；来源门空类型 fail-closed 拒绝）。
+	authorizedAccess := &gatewayruntimecache.GroupUsageAccessMetadata{GroupAccessType: gatewayruntimecache.GroupAccessTypeAuthorized, GroupOwnerSystemAccountID: "sys_owner",
+		GroupAuthorizationID: strPtr("authz-1"), GroupAuthorizationSourceType: strPtr("manual")}
 
 	// 授权实例路径：authorizations 预取 map 命中。
 	fixture, _ := w1xSelectorAuthzFixture(t)
 	w1xSeedAuthzRow(t, fixture.db, "account", "authz-1", "res-1", "sys_other")
 	row := &chainCandidateRow{ID: "acc-1", SystemAccountID: "sys_other",
 		AuthorizationInstanceAuthorizationID: sql.NullString{String: "authz-1", Valid: true}}
-	prefetched := map[string]*chainAuthorizationRow{"authz-1": {id: "authz-1", resourceOwnerID: "sys_owner"}}
+	// 预取行须带 send-and-claim 来源类型（runtimeSourceRevisionOK 只接受
+	// manual/team，空类型 fail-closed 拒绝）。
+	prefetched := map[string]*chainAuthorizationRow{"authz-1": {id: "authz-1", resourceOwnerID: "sys_owner", effectiveSourceType: strPtr("manual")}}
 	access, err := fixture.resolveChainAccountAccess(ctx, row, "sys_other", ownerAccess, "authz-1", prefetched)
 	if err != nil || access == nil || access.accountAccessType != chainAccountAccessAuthorized {
 		t.Fatalf("预取 map 命中 = (%+v, %v)", access, err)
@@ -779,6 +828,11 @@ func TestW1XResolveChainAccountAccessArms(t *testing.T) {
 	}
 	fixture, _ = w1xSelectorAuthzFixture(t)
 	w1xSeedAuthzRow(t, fixture.db, "account", "authz-1", "res-1", "sys_other")
+	// 授权组回退臂的 claim 行：settings fail-closed，缺行即拒绝，须随领取
+	// 事务落场（生产语义）。
+	if _, err := fixture.db.Exec(`INSERT INTO group_authorization_settings (authorization_id, system_account_id, group_id) VALUES ('authz-1', 'sys_other', 'w1x-grp')`); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
 	if access, err := fixture.resolveChainAccountAccess(ctx, row, "sys_other", ownerAccess, "authz-other", nil); access != nil || err != nil {
 		t.Fatalf("绑定不匹配 = (%+v, %v), want (nil, nil)", access, err)
 	}
@@ -806,7 +860,7 @@ func TestW1XResolveChainAccountAccessArms(t *testing.T) {
 	// owner 组：bound 为空时按 row.ID 查预取 map。
 	fixture, _ = w1xSelectorAuthzFixture(t)
 	w1xSeedAuthzRow(t, fixture.db, "account", "authz-acc5", "acc-5", "sys_other")
-	prefetchByID := map[string]*chainAuthorizationRow{"acc-5": {id: "authz-acc5"}}
+	prefetchByID := map[string]*chainAuthorizationRow{"acc-5": {id: "authz-acc5", effectiveSourceType: strPtr("manual")}}
 	access, err = fixture.resolveChainAccountAccess(ctx, stranger, "sys_other", ownerAccess, "", prefetchByID)
 	if err != nil || access == nil || access.accountAccessType != chainAccountAccessAuthorized {
 		t.Fatalf("row.ID 预取命中 = (%+v, %v)", access, err)
@@ -906,7 +960,7 @@ func TestW1XListAccountsForGroupEligibilityArms(t *testing.T) {
 			authorization_instance_source_account_id = 'w1x-src-1' WHERE id = 'a-limit-acc'`); err != nil {
 			t.Fatalf("bind authz instance: %v", err)
 		}
-		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
 			t.Fatalf("seed source account: %v", err)
 		}
 		selector, err := newChainAccountsSelectorWithStats(db, db, "secret", time.Now, 20)
@@ -927,7 +981,7 @@ func TestW1XListAccountsForGroupEligibilityArms(t *testing.T) {
 			authorization_instance_source_account_id = 'w1x-src-1' WHERE id = 'a-limit-acc'`); err != nil {
 			t.Fatalf("bind authz instance: %v", err)
 		}
-		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
 			t.Fatalf("seed source account: %v", err)
 		}
 		selector, err := newChainAccountsSelectorWithStats(db, db, "secret", time.Now, 20)
@@ -970,10 +1024,31 @@ func TestW1XListAccountsForGroupEligibilityArms(t *testing.T) {
 					id TEXT PRIMARY KEY, resource_type TEXT, resource_id TEXT,
 					resource_owner_system_account_id TEXT, grantee_system_account_id TEXT,
 					status TEXT, expires_at TEXT, effective_source_type TEXT, effective_source_team_id TEXT)`,
-				`INSERT INTO resource_authorizations VALUES ('w1x-authz-1', 'account', 'w1x-src-1', 'sys_admin', 'sys_admin', 'active', NULL, NULL, NULL)`,
+				// send-and-claim 来源门（runtimeSourceRevisionOK）JOIN 的两张表，
+				// 列集与 authz pgkit 夹具同源。
+				`CREATE TABLE resource_authorization_sources (
+					id TEXT PRIMARY KEY, authorization_id TEXT, source_type TEXT, source_team_id TEXT,
+					status TEXT, activated_at TEXT, ended_at TEXT, ended_reason TEXT,
+					created_by TEXT, created_at TEXT, revoked_by TEXT, revoked_at TEXT,
+					grant_id TEXT, accepted_at TEXT, accepted_by TEXT, declined_at TEXT, declined_by TEXT,
+					expiry_cycle INTEGER, updated_at TEXT)`,
+				`CREATE TABLE resource_authorization_grants (
+					id TEXT PRIMARY KEY, resource_type TEXT, resource_id TEXT,
+					resource_owner_system_account_id TEXT, grantee_type TEXT,
+					grantee_system_account_id TEXT, grantee_team_id TEXT, scope TEXT,
+					status TEXT, remark TEXT, expires_at TEXT, created_by TEXT, created_at TEXT,
+					revoked_by TEXT, revoked_at TEXT, source_revision TEXT, expiry_cycle INTEGER,
+					ended_at TEXT, ended_reason TEXT, updated_at TEXT)`,
+				// 授权行带 manual 来源事实（gate 只接受 manual/team）：
+				// active source 行 + active 未过期 grant 行。
+				`INSERT INTO resource_authorizations VALUES ('w1x-authz-1', 'account', 'w1x-src-1', 'sys_admin', 'sys_admin', 'active', NULL, 'manual', NULL)`,
+				`INSERT INTO resource_authorization_grants (id, resource_type, resource_id, resource_owner_system_account_id, grantee_type, grantee_system_account_id, scope, status, created_by, created_at, updated_at)
+					VALUES ('grant_w1x-authz-1', 'account', 'w1x-src-1', 'sys_admin', 'system_account', 'sys_admin', 'use', 'active', 'sys_admin', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+				`INSERT INTO resource_authorization_sources (id, authorization_id, grant_id, source_type, status, created_by, created_at, updated_at)
+					VALUES ('src_w1x-authz-1', 'w1x-authz-1', 'grant_w1x-authz-1', 'manual', 'active', 'sys_admin', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 				`UPDATE accounts SET authorization_instance_authorization_id = 'w1x-authz-1',
 					authorization_instance_source_account_id = 'w1x-src-1' WHERE id = 'a-limit-acc'`,
-				`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, '` + sealed + `', NULL)`,
+				`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, '` + sealed + `', NULL)`,
 				// B4 第一批单连接事实源：模型事实主体（来源账户）需要 enabled
 				// 连接行，实例账户水合才不丢弃。
 				`INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled, created_at, updated_at)

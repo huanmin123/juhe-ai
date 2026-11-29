@@ -470,7 +470,7 @@ func TestOpenAIOAuthFamily(t *testing.T) {
 	var configRevision int64
 	// 行身份键 = vendor_code（§2.1：真实厂商 == provider_code）；profile 归属
 	// 由路由层 resolveProviderProfile 校验，目标列集已无该列（§9.11）。
-	if err := env.db.QueryRow(fixtureBind(`SELECT vendor_code, type, name, system_account_id, config_revision
+	if err := env.db.QueryRow(fixtureBind(`SELECT vendor_code, account_type, name, system_account_id, config_revision
 		FROM accounts WHERE id = ?`), accountID).Scan(&vendorCode, &accountType, &name, &ownerID, &configRevision); err != nil {
 		t.Fatal(err)
 	}

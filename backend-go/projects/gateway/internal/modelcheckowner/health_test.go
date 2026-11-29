@@ -607,8 +607,16 @@ func TestQualityProjectorUnavailableWithoutTimeoutNeverEnforces(t *testing.T) {
 	projector := &QualityProjector{Store: &Store{schema: j3bTestSchema, db: db}, Enforcement: recorder}
 	base := HealthFact{SystemAccountID: "sys", ProviderCode: "openai", Model: "gpt-5.6", Profile: "quick", Threshold: 70, Level: "unavailable", PenaltyAction: "quality_isolate", EnforcementAllowed: true, ObservedAt: time.Date(2026, 8, 27, 10, 1, 0, 0, time.UTC), StatHour: "2026-08-27T10:00:00Z"}
 	for _, fact := range []HealthFact{
-		func() HealthFact { fact := base; fact.AccountID, fact.RunID, fact.Score = "acct-low", "run-unavailable-low", 30; return fact }(),
-		func() HealthFact { fact := base; fact.AccountID, fact.RunID, fact.Score = "acct-full", "run-unavailable-full", 100; return fact }(),
+		func() HealthFact {
+			fact := base
+			fact.AccountID, fact.RunID, fact.Score = "acct-low", "run-unavailable-low", 30
+			return fact
+		}(),
+		func() HealthFact {
+			fact := base
+			fact.AccountID, fact.RunID, fact.Score = "acct-full", "run-unavailable-full", 100
+			return fact
+		}(),
 	} {
 		if err := projector.Project(context.Background(), fact.RunID, EvidenceAggregate{Formed: true, TrustFormed: true}, fact); err != nil {
 			t.Fatal(err)

@@ -177,7 +177,12 @@ func TestW11DResolveGroupUsageAccessArms(t *testing.T) {
 		`INSERT INTO juhe_business.groups (id, system_account_id, enabled, group_type, scheduling_policy_json) VALUES ('g_high_badpolicy', 'sys_owner', 1, 'high_concurrency', 'not-json')`,
 		`INSERT INTO juhe_business.groups (id, system_account_id, enabled, group_type, scheduling_policy_json) VALUES ('g_high', 'sys_owner', 1, 'high_concurrency', '{"defaultSoftConcurrency":5,"clientIpConcurrencyLimit":2}')`,
 		`INSERT INTO juhe_business.groups (id, system_account_id, enabled, group_type, scheduling_policy_json) VALUES ('g_authorized', 'sys_owner', 1, 'high_concurrency', '{"maxConcurrency":5}')`,
-		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status) VALUES ('auth1', 'group', 'g_authorized', 'sys_other', 'active')`,
+		// 生产 activeGroupAuthorization 要求 effective_source_type 非空且存在
+		// 匹配的 active source 行，手动授权用 manual 来源即可命中。
+		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status, effective_source_type) VALUES ('auth1', 'group', 'g_authorized', 'sys_other', 'active', 'manual')`,
+		`INSERT INTO juhe_business.resource_authorization_sources (id, authorization_id, grant_id, source_type, status, created_by, created_at, updated_at) VALUES ('src_auth1', 'auth1', 'grant_auth1', 'manual', 'active', 'sys_owner', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+		// Fail closed（§4.6）：settings 行在领取事务内落场，行缺失即拒绝。
+		`INSERT INTO juhe_business.group_authorization_settings (authorization_id, system_account_id, group_id, enabled) VALUES ('auth1', 'sys_other', 'g_authorized', 1)`,
 	}
 	for _, statement := range seed {
 		if _, err := db.Exec(statement); err != nil {

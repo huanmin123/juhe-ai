@@ -62,18 +62,29 @@ const accountKeyStatesPGFixtureSchema = `
       id TEXT PRIMARY KEY,
       system_account_id TEXT NOT NULL,
       name TEXT NOT NULL DEFAULT '',
-      type TEXT NOT NULL DEFAULT 'api_key',
+      -- revision 38：旧 type 列更名 account_type；protocol_code/protocol_version
+      -- 列退役，协议身份由 account_connections.protocol_surface_code 经
+      -- accountidentity 派生（本夹具的派生兜底即 openai/v1）。
+      account_type TEXT NOT NULL DEFAULT 'api_key',
       status TEXT NOT NULL DEFAULT 'active',
       schedulable INTEGER NOT NULL DEFAULT 1,
       availability_schedule_gate INTEGER,
       vendor_code TEXT,
-      protocol_code TEXT,
-      protocol_version TEXT,
       config_revision INTEGER NOT NULL DEFAULT 1,
       account_expires_at TEXT,
       credentials_encrypted TEXT NOT NULL DEFAULT '{}',
       authorization_instance_source_account_id TEXT,
       deleted_at TEXT
+    );
+	CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      connection_preset_code TEXT NOT NULL DEFAULT '',
+      protocol_surface_code TEXT,
+      base_url TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT ''
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_api_key_runtime_states (
       id TEXT PRIMARY KEY,
@@ -155,8 +166,6 @@ func (h *testDB) seedAccount(t *testing.T, input struct {
 	schedulable  int
 	configRev    int64
 	providerCode string
-	protocolCode string
-	protocolVer  string
 	fingerprints *[]string
 }) {
 	t.Helper()
@@ -174,12 +183,14 @@ func (h *testDB) seedAccount(t *testing.T, input struct {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// revision 38：协议身份不落库，读面由 account_connections 派生（夹具无连接
+	// 行 → openai/v1 兜底，与原 protocolCode='openai'/protocolVer='v1' 等价）。
 	h.exec(t, `
-    INSERT INTO accounts (id, system_account_id, name, type, status, schedulable,
-      vendor_code, protocol_code, protocol_version, config_revision, credentials_encrypted)
-    VALUES (?, 'sys-owner', ?, 'api_key', ?, ?, ?, ?, ?, ?, ?)`,
+    INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
+      vendor_code, config_revision, credentials_encrypted)
+    VALUES (?, 'sys-owner', ?, 'api_key', ?, ?, ?, ?, ?)`,
 		input.id, "account-"+input.id, input.status, input.schedulable,
-		input.providerCode, input.protocolCode, input.protocolVer, input.configRev, sealed)
+		input.providerCode, input.configRev, sealed)
 }
 
 func (h *testDB) seedState(t *testing.T, accountID, fingerprint string, overrides map[string]any) {
@@ -281,11 +292,9 @@ func TestRevalidatePoolGates(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc-1", keyCount: 2, status: "active", schedulable: 1, configRev: 2,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 
 	if result, err := h.store.RevalidatePool(context.Background(), "missing", 1); err != nil || result.Reason != ReasonAccountNotFound {
 		t.Fatalf("not found: %+v %v", result, err)
@@ -324,11 +333,9 @@ func TestRevalidatePoolReactivatesEligibleKeys(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 3, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	// f1: rate_limited 带冷却与恢复窗口 → 重置到期。
 	h.seedState(t, "acc", fps[0], map[string]any{
 		"status": "rate_limited", "cooldown_until": plusMillis(3_600_000),
@@ -411,11 +418,9 @@ func TestSummariesAndAllUnavailable(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 3, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	// 双 Key 池账户用于摘要计数（第三把 Key 保持 active 以区分）。
 	h.seedState(t, "acc", fps[0], map[string]any{
 		"status": "rate_limited", "next_probe_at": plusMillis(120_000),
@@ -479,11 +484,9 @@ func TestSummariesAndAllUnavailable(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "single", keyCount: 1, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1"})
+		providerCode: "gpt"})
 	if allUnavailable, err := h.store.AllUnavailable(context.Background(), "single"); err != nil || allUnavailable {
 		t.Fatalf("single-key account: %v %v", allUnavailable, err)
 	}
@@ -526,11 +529,9 @@ func TestRecordFailureSuccessDefer(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	account := TargetInput{
 		AccountID:                 "acc",
 		SystemAccountID:           "sys-owner",
@@ -665,11 +666,9 @@ func TestLoadSelectionStatesByAccountIds(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	h.seedState(t, "acc", fps[0], map[string]any{"status": "rate_limited", "cooldown_until": plusMillis(1_000)})
 	h.seedState(t, "acc", fps[1], map[string]any{"status": "active"})
 

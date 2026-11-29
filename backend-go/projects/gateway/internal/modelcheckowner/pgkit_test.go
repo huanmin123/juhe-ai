@@ -121,9 +121,9 @@ var (
 		"model_check_runs", "model_check_items",
 	}
 	j3bTableNameAlternation = strings.Join(j3bFixtureTableNames, "|")
-	j3bCreateTablePattern  = regexp.MustCompile(`(?i)(\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(` + j3bTableNameAlternation + `)\b`)
-	j3bAlterTablePattern   = regexp.MustCompile(`(?i)(\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?)(` + j3bTableNameAlternation + `)\b`)
-	j3bOnTablePattern      = regexp.MustCompile(`(?i)(\bON\s+)(` + j3bTableNameAlternation + `)\b`)
+	j3bCreateTablePattern   = regexp.MustCompile(`(?i)(\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?)(` + j3bTableNameAlternation + `)\b`)
+	j3bAlterTablePattern    = regexp.MustCompile(`(?i)(\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?)(` + j3bTableNameAlternation + `)\b`)
+	j3bOnTablePattern       = regexp.MustCompile(`(?i)(\bON\s+)(` + j3bTableNameAlternation + `)\b`)
 )
 
 func j3bQualifyDDL(statement string) string {
@@ -209,4 +209,3 @@ func j3bSchedulerTasksProdDDL() string {
 func j3bSchedulerTasksTextPayloadDDL() string {
 	return `CREATE TABLE ` + j3bTestSchema + `.model_check_scheduler_tasks (id TEXT PRIMARY KEY,kind TEXT NOT NULL,due_at TIMESTAMPTZ NOT NULL,claim_owner TEXT,claim_until TIMESTAMPTZ,fence_token BIGINT NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'pending',last_error TEXT,completed_at TIMESTAMPTZ,payload TEXT NOT NULL,updated_at TIMESTAMPTZ NOT NULL)`
 }
-

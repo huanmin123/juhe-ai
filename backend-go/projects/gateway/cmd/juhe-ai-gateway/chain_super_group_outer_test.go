@@ -42,7 +42,7 @@ func seedSuperOuterFixture(t *testing.T, mode string, targets ...superOuterTarge
 	addAccount := func(groupID, accountID string) {
 		seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES (?, ?, 1, 'personal')`,
 			groupID, fixture.systemAccount)
-		seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at) VALUES (?, ?, 'prof_1', 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL)`,
+		seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at) VALUES (?, ?, ?, 'api_key', 'active', 1, ?, NULL)`,
 			accountID, fixture.systemAccount, accountID, w1vEncrypt(t, map[string]any{"api_key": "sk-outer-" + accountID}))
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 			groupID, fixture.systemAccount, accountID, now)
@@ -129,8 +129,11 @@ func TestSuperGroupOuterFixtures(t *testing.T) {
 		chain, _, shutdown := composeChainWithSpool(t, fixture, nil)
 		defer shutdown()
 		status, body := w1vServeV1(t, chain, fixture.apiKeySecret, `{"model":"gpt-test","messages":[{"role":"user","content":"你好"}]}`, nil)
-		if status != http.StatusServiceUnavailable || !strings.Contains(body, "model_target_group_unavailable") {
-			t.Fatalf("want 503 model_target_group_unavailable, got %d %s", status, body)
+		// §8 声明可见性终态二分（revision 38）：成员支持模型删光且无映射 →
+		// 无可见声明 → 404 model_not_found；目标级 503 聚合只在「选中目标后
+		// 成员被剔空」路径可达，本场景首轮解析即无候选。
+		if status != http.StatusNotFound || !strings.Contains(body, "model_not_found") {
+			t.Fatalf("want 404 model_not_found, got %d %s", status, body)
 		}
 	})
 

@@ -261,11 +261,9 @@ func TestW11EStoreWriteSkipArms(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "w11e-acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	valid := w9dPoolAccount("w11e-acc", fps)
 	ctx := context.Background()
 

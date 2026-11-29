@@ -95,11 +95,17 @@ func TestChainCostEstimatorEstimateVectors(t *testing.T) {
 	}{
 		{"standard-rate", "gpt-est", "default", 10_000, 10_000, 0.125, true},
 		{"priority-tier", "gpt-est", "priority", 10_000, 10_000, 0.2, true},
-		// T93-3（C3-H4）：未知档位回退标准档单价，不再整单落 NULL。
-		{"unknown-tier", "gpt-est", "flex", 10_000, 10_000, 0.125, true},
+		// 现行契约（resolver.go rowProvidesServiceTier）：非 default 档位必须
+		// 提供同档位价，不回退 standard——flex 不在 supported 列表且
+		// serviceTierPrices 缺键 → 行不相容（service_tier_unavailable）→
+		// 不建立预留（ok=false）。T93-3 的「未知档位回退标准档」语义已废止。
+		{"unknown-tier", "gpt-est", "flex", 10_000, 10_000, 0, false},
 		{"long-context", "gpt-est", "default", 200_000, 200_000, 2*2.5*0.2 + 1.5*10*0.2, true},
 		{"below-threshold", "gpt-est", "default", 100_000, 100_000, 1.25, true},
-		{"unknown-model", "gpt-missing", "default", 1_000, 1_000, 0, false},
+		// 现行四级契约（resolver.go）：exact/series/brand 任一级命中即估价；
+		// 「gpt-missing」这类带品牌词的名字会走品牌级借价（设计内行为），
+		// 钉「完全未定价不建立预留」出口须用品牌推断也不命中的名字。
+		{"unknown-model", "totally-unknown-widget", "default", 1_000, 1_000, 0, false},
 		{"unpriced-input", "gpt-est", "default", 0, 1_000_000, 10.0, true},
 	}
 	for _, testCase := range cases {

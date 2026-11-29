@@ -59,7 +59,7 @@ func newJ1Fixture(t *testing.T) *testFixture {
 func TestAiHealthListUsesHourlyPrimaryAndJ1Gap(t *testing.T) {
 	fixture := newJ1Fixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status, last_used_at, last_health_check_at) VALUES
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at, last_health_check_at) VALUES
 			('acct-a', '账户A', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T11:00:00.000Z', NULL),
 			('acct-b', '账户B', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T10:00:00.000Z', NULL),
 			('acct-c', '账户C', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T09:00:00.000Z', '2026-09-04T09:30:00.000Z'),
@@ -142,7 +142,7 @@ func TestAiHealthListUsesHourlyPrimaryAndJ1Gap(t *testing.T) {
 func TestAiHealthListLatestQualityProbeSpansCoveredHours(t *testing.T) {
 	fixture := newJ1Fixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status, last_used_at) VALUES
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at) VALUES
 			('acct-f', '账户F', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T11:00:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, system_account_id, provider_code, stat_hour, status, last_observed_at, last_record_id, updated_at) VALUES
 			('acct-f', 'sys-user-1', 'openai', '2026-09-04T08', 'success', '2026-09-04T08:10:00.000Z', 'hour-f-08', '2026-09-04T08:11:00.000Z'),
@@ -191,7 +191,7 @@ func TestAiHealthListLatestQualityProbeSpansCoveredHours(t *testing.T) {
 func TestAiHealthHourDetailReadsOnlyTargetHour(t *testing.T) {
 	fixture := newJ1Fixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status, last_used_at) VALUES
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at) VALUES
 			('acct-d', '账户D', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T11:00:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, system_account_id, provider_code, stat_hour, status, last_observed_at, last_record_id, updated_at) VALUES
 			('acct-d', 'sys-user-1', 'openai', '2026-09-04T10', 'failure', '2026-09-04T10:05:00.000Z', 'hour-d-10', '2026-09-04T10:06:00.000Z')`,

@@ -825,7 +825,12 @@ func TestW11DSQLAuthorizationFailureArms(t *testing.T) {
 	if _, err := db.Exec(`DROP TABLE juhe_business.group_authorization_settings`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status) VALUES ('auth1', 'group', 'g1', 'sys_other', 'active')`); err != nil {
+	// 本地设置查询失败臂：授权行须带 effective_source_type 并有匹配的 active
+	// source 行（生产 JOIN 谓词），授权才能命中并走到 settings 查询。
+	if _, err := db.Exec(`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status, effective_source_type) VALUES ('auth1', 'group', 'g1', 'sys_other', 'active', 'manual')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO juhe_business.resource_authorization_sources (id, authorization_id, grant_id, source_type, status, created_by, created_at, updated_at) VALUES ('src_auth1', 'auth1', 'grant_auth1', 'manual', 'active', 'sys_owner', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := models.ResolveGroupUsageAccessMetadata(ctx, "g1", "sys_other"); err == nil {
@@ -844,7 +849,10 @@ func TestW11DSQLLocalAuthorizationOverrideRetired(t *testing.T) {
 	seed := []string{
 		`INSERT INTO juhe_business.system_accounts (id, status) VALUES ('sys_owner', 'active')`,
 		`INSERT INTO juhe_business.groups (id, system_account_id, enabled, group_type, scheduling_policy_json) VALUES ('g1', 'sys_owner', 1, 'high_concurrency', '{"maxConcurrency":5}')`,
-		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status) VALUES ('auth1', 'group', 'g1', 'sys_other', 'active')`,
+		// 生产 activeGroupAuthorization 要求 effective_source_type 非空且存在
+		// 匹配的 active source 行，手动授权用 manual 来源即可命中。
+		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status, effective_source_type) VALUES ('auth1', 'group', 'g1', 'sys_other', 'active', 'manual')`,
+		`INSERT INTO juhe_business.resource_authorization_sources (id, authorization_id, grant_id, source_type, status, created_by, created_at, updated_at) VALUES ('src_auth1', 'auth1', 'grant_auth1', 'manual', 'active', 'sys_owner', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 		`INSERT INTO juhe_business.group_authorization_settings (authorization_id, system_account_id, group_id, enabled, group_type) VALUES ('auth1', 'sys_other', 'g1', 1, 'weird')`,
 	}
 	for _, statement := range seed {

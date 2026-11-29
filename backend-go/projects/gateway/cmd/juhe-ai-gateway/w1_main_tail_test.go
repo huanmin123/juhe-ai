@@ -337,12 +337,12 @@ func TestW1WOwnerFullBootTailArms(t *testing.T) {
 	nowText := time.Now().UTC().Format(time.RFC3339Nano)
 	pastText := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	seedStatements := []string{
-		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,protocol_version,name,type,status,credentials_encrypted,health_check_endpoint_mode,config_revision,dispatch_revision,created_at,updated_at)
-			VALUES ('w1w-acc','sys_admin','gpt','gpt','openai','v1','w1w-account','api_key','active','w1w-encrypted','chat_json',42,7,'` + nowText + `','` + nowText + `')`,
-		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,protocol_version,name,type,status,credentials_encrypted,health_check_endpoint_mode,config_revision,dispatch_revision,created_at,updated_at)
-			VALUES ('w1w-acc-iso','sys_admin','gpt','gpt','openai','v1','w1w-account-isolated','api_key','quality_isolated','w1w-encrypted','chat_json',11,3,'` + nowText + `','` + nowText + `')`,
-		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,protocol_version,name,type,status,credentials_encrypted,health_check_endpoint_mode,config_revision,dispatch_revision,created_at,updated_at)
-			VALUES ('w1w-acc-bad','sys_admin','gpt','gpt','openai','v1','w1w-account-bad','api_key','active','w1w-encrypted','chat_json',13,2,'` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,config_revision,dispatch_revision,created_at,updated_at)
+			VALUES ('w1w-acc','sys_admin','gpt','gpt','w1w-account','api_key','active','w1w-encrypted','chat_json',42,7,'` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,config_revision,dispatch_revision,created_at,updated_at)
+			VALUES ('w1w-acc-iso','sys_admin','gpt','gpt','w1w-account-isolated','api_key','quality_isolated','w1w-encrypted','chat_json',11,3,'` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,config_revision,dispatch_revision,created_at,updated_at)
+			VALUES ('w1w-acc-bad','sys_admin','gpt','gpt','w1w-account-bad','api_key','active','w1w-encrypted','chat_json',13,2,'` + nowText + `','` + nowText + `')`,
 		// v27 支持项 + 检查模型引用（同一事务内在提交点满足延迟约束触发器）。
 		`INSERT INTO juhe_business.account_supported_models (account_id,id,upstream_model,match_mode,created_at,updated_at)
 			VALUES ('w1w-acc','asm_w1w_acc','gpt-4o','exact','` + nowText + `','` + nowText + `'),

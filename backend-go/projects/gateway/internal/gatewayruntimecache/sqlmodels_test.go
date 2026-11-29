@@ -33,6 +33,13 @@ const gatewayRuntimeCacheFixtureSchema = `
 	CREATE TABLE juhe_business.groups (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, enabled INTEGER NOT NULL, group_type TEXT NOT NULL DEFAULT 'personal', group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT);
 	CREATE TABLE juhe_business.super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 	CREATE TABLE juhe_business.resource_authorizations (id TEXT PRIMARY KEY, resource_type TEXT NOT NULL, resource_id TEXT NOT NULL, grantee_system_account_id TEXT NOT NULL, status TEXT NOT NULL, effective_source_type TEXT, effective_source_team_id TEXT, expires_at TEXT);
+	-- 授权来源行（authz 治理域）：生产 activeGroupAuthorization 要求
+	-- EXISTS resource_authorization_sources（status='active' 且 source_type 与
+	-- effective_source_type 匹配）。列集与 authz pgkit 夹具 / maintenance 权威
+	-- DDL 同构去 FK，测试按生产写面语义（offers.go appendManualPendingSource /
+	-- appendTeamPendingSource：grant_id + authorization_id + source_type 维度）
+	-- 补 seed 行。
+	CREATE TABLE juhe_business.resource_authorization_sources (id TEXT PRIMARY KEY, authorization_id TEXT NOT NULL, source_type TEXT NOT NULL, source_team_id TEXT, status TEXT NOT NULL, activated_at TEXT, ended_at TEXT, ended_reason TEXT, created_by TEXT NOT NULL, created_at TEXT NOT NULL, revoked_by TEXT, revoked_at TEXT, grant_id TEXT, accepted_at TEXT, accepted_by TEXT, declined_at TEXT, declined_by TEXT, expiry_cycle INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);
 	CREATE TABLE juhe_business.group_authorization_settings (authorization_id TEXT NOT NULL, system_account_id TEXT NOT NULL, group_id TEXT NOT NULL, enabled INTEGER NOT NULL, group_type TEXT NOT NULL DEFAULT 'personal', scheduling_policy_json TEXT);
 	CREATE TABLE juhe_business.response_inspection_policies (id TEXT PRIMARY KEY, name TEXT NOT NULL, enabled INTEGER NOT NULL, priority INTEGER NOT NULL, scope_type TEXT NOT NULL, protocol_code TEXT NOT NULL, provider_code TEXT, match_json TEXT NOT NULL, action TEXT NOT NULL, notes TEXT, created_at TEXT, updated_at TEXT)
 `
@@ -334,6 +341,12 @@ func TestSQLGroupUsageAccessOwnerAuthorizedAndDisabled(t *testing.T) {
 		`INSERT INTO juhe_business.groups (id, system_account_id, enabled, group_type) VALUES ('g_off', 'sys_owner', 0, 'personal')`,
 		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, status, effective_source_type, effective_source_team_id, expires_at)
 			VALUES ('auth1', 'group', 'g1', 'sys_peer', 'active', 'team', 'team1', '2099-01-01T00:00:00.000Z')`,
+		// 生产 activeGroupAuthorization 的 JOIN 谓词：team 授权须有同 grant 的
+		// active team source 行（source_team_id 与 effective_source_team_id 一致）。
+		`INSERT INTO juhe_business.resource_authorization_sources (id, authorization_id, grant_id, source_type, source_team_id, status, created_by, created_at, updated_at)
+			VALUES ('src_auth1', 'auth1', 'grant_auth1', 'team', 'team1', 'active', 'sys_owner', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+		// Fail closed（§4.6）：settings 行在领取事务内落场，行缺失即拒绝。
+		`INSERT INTO juhe_business.group_authorization_settings (authorization_id, system_account_id, group_id, enabled) VALUES ('auth1', 'sys_peer', 'g1', 1)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {

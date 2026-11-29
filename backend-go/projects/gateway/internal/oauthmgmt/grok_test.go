@@ -118,7 +118,7 @@ func TestGrokSSOToDeviceFlow(t *testing.T) {
 	// 行身份键 = vendor_code（§2.1：真实厂商 == provider_code）；xai profile pin
 	// 由 requiredProfileForProvider 在路由层校验，目标列集已无 profile 列（§9.11）。
 	var vendorCode, accountType, name string
-	if err := env.db.QueryRow(fixtureBind(`SELECT vendor_code, type, name
+	if err := env.db.QueryRow(fixtureBind(`SELECT vendor_code, account_type, name
 		FROM accounts WHERE id = ?`), accountID).Scan(&vendorCode, &accountType, &name); err != nil {
 		t.Fatal(err)
 	}
@@ -251,8 +251,9 @@ func TestGrokCodeAndRefreshFamily(t *testing.T) {
 	}
 
 	// 行级身份守卫：协议族不符的 xai 行不可经 grok 轮换（profile 维度已随
-	// §9.11 目标列集删除，pin 由 §2 组合表 + 入口校验承载）。
-	env.exec(t, `UPDATE accounts SET protocol_code = 'gemini', protocol_version = 'v1beta' WHERE id = ?`, strippedID)
+	// §9.11 目标列集删除，pin 由 §2 组合表 + 入口校验承载）。revision 38：协议
+	// 身份由账户有效连接的 surface 派生——把唯一连接行改到 gemini_v1beta 面。
+	env.exec(t, `UPDATE account_connections SET protocol_surface_code = 'gemini_v1beta' WHERE account_id = ?`, strippedID)
 	code, unrotatable := env.do(t, http.MethodPost, "/__aisys__/api/grok-oauth/accounts/"+strippedID+"/refresh-token", `{"expectedConfigRevision":1}`)
 	if code != http.StatusNotFound || unrotatable["message"] != "Grok OAuth 账户不存在或无权操作" {
 		t.Fatalf("grok unrotatable protocol family: %d %v", code, unrotatable)

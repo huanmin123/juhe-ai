@@ -165,12 +165,11 @@ func seedChainBusinessSchema(t *testing.T, db *sql.DB) {
 		`CREATE TABLE accounts (
 			id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL,
 			vendor_code TEXT, connection_driver_code TEXT, oauth_type TEXT, health_check_connection_id TEXT,
-			provider_protocol_profile_id TEXT, protocol_code TEXT, protocol_version TEXT,
-			name TEXT NOT NULL, type TEXT NOT NULL, status TEXT NOT NULL,
+			name TEXT NOT NULL, account_type TEXT NOT NULL, status TEXT NOT NULL,
 			capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER NOT NULL DEFAULT 1,
 			concurrency_limit INTEGER NOT NULL DEFAULT 0, rpm_limit INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0,
 			super_priority_enabled INTEGER NOT NULL DEFAULT 0, fallback_enabled INTEGER NOT NULL DEFAULT 0,
-			client_compatibility TEXT, config_revision INTEGER, dispatch_revision INTEGER,
+			config_revision INTEGER, dispatch_revision INTEGER,
 			circuit_projection_revision INTEGER,
 			credentials_encrypted TEXT, credential_fingerprint TEXT, credential_mask TEXT,
 			oauth_access_token_expires_at TEXT, oauth_refresh_token_present INTEGER NOT NULL DEFAULT 0,
@@ -413,13 +412,22 @@ func chainPointAccountAtUpstream(t *testing.T, db *sql.DB, accountID, baseURL st
 // chainSeedAccountConnection 为夹具账户补一条 enabled 连接行（B4 第一批：单
 // 连接事实源 fail closed——无连接行账户在 hydration 丢弃）。modes 供连接行
 // 预置 account_endpoint_modes；省略时 secret 端点模式投影回落既有 vendor 默认
-// 分支（老数据兼容语义）。
+// 分支（老数据兼容语义）。默认连接面为 openai 族（gpt_openai_v1 /
+// openai_v1）；gemini 族账户用 chainSeedAccountConnectionSurface。
 func chainSeedAccountConnection(t *testing.T, db *sql.DB, accountID, baseURL string, modes ...string) {
+	t.Helper()
+	chainSeedAccountConnectionSurface(t, db, accountID, "gpt_openai_v1", "openai_v1", baseURL, modes...)
+}
+
+// chainSeedAccountConnectionSurface 同上，但显式指定连接 preset 与 registry
+// surface（gemini 族账户 interactions/视频链必须写 gemini_v1beta，派生协议
+// 身份才落在 gemini/v1beta）。
+func chainSeedAccountConnectionSurface(t *testing.T, db *sql.DB, accountID, preset, surface, baseURL string, modes ...string) {
 	t.Helper()
 	now := "2026-09-04T00:00:00.000Z"
 	connectionID := "conn_" + accountID
 	if _, err := db.Exec(fixtureBind(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
-		VALUES (?, ?, 'gpt_openai_v1', 'openai_v1', ?, 1, ?, ?)`), connectionID, accountID, baseURL, now, now); err != nil {
+		VALUES (?, ?, ?, ?, ?, 1, ?, ?)`), connectionID, accountID, preset, surface, baseURL, now, now); err != nil {
 		t.Fatalf("seed account connection (%s): %v", accountID, err)
 	}
 	for _, mode := range modes {
@@ -520,9 +528,9 @@ func seedChainRuntimeRows(t *testing.T, db *sql.DB, fixture *chainFixture) strin
 		t.Fatalf("encrypt credentials: %v", err)
 	}
 	seed(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, protocol_code, protocol_version,
-			name, type, status, schedulable, credentials_encrypted, deleted_at
-		) VALUES (?, ?, 'openai', 'openai', 'v1', '账户一', 'api_key', 'active', 1, ?, NULL)`,
+			id, system_account_id, vendor_code,
+			name, account_type, status, schedulable, credentials_encrypted, deleted_at
+		) VALUES (?, ?, 'openai', '账户一', 'api_key', 'active', 1, ?, NULL)`,
 		fixture.accountID, fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		fixture.groupID, fixture.systemAccount, fixture.accountID, now)
@@ -1368,9 +1376,9 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 		}
 	}
 	txSeed(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			name, type, status, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at
-		) VALUES ('acc_real_ddl', 'sys_admin', 'gpt', 'gpt', 'openai', 'v1',
+			id, system_account_id, vendor_code, connection_driver_code,
+			name, account_type, status, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at
+		) VALUES ('acc_real_ddl', 'sys_admin', 'gpt', 'gpt',
 			'真实 DDL 账户', 'api_key', 'active', 'envelope', 'chat_json', ?, ?)`, now, now)
 	txSeed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_real_ddl', 'acc_real_ddl', 'gpt_openai_v1', 'openai_v1', 'https://real-ddl.example.invalid/v1', 1, ?, ?)`, now, now)
@@ -1535,7 +1543,7 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 	statements := []string{
 		`CREATE TABLE groups (id TEXT PRIMARY KEY, system_account_id TEXT, enabled INTEGER, group_type TEXT, group_kind TEXT NOT NULL DEFAULT 'standard', scheduling_policy_json TEXT)`,
 		`CREATE TABLE super_group_members (id TEXT PRIMARY KEY, super_group_id TEXT NOT NULL, member_group_id TEXT NOT NULL, priority INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, vendor_code TEXT, connection_driver_code TEXT, protocol_code TEXT, protocol_version TEXT, name TEXT, type TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT, vendor_code TEXT, connection_driver_code TEXT, name TEXT, account_type TEXT, status TEXT, capability_domain TEXT NOT NULL DEFAULT 'chat', schedulable INTEGER, availability_schedule_gate INTEGER, concurrency_limit INTEGER, rpm_limit INTEGER, priority INTEGER, super_priority_enabled INTEGER, fallback_enabled INTEGER, config_revision INTEGER, dispatch_revision INTEGER, last_health_success_at TEXT, credentials_encrypted TEXT, proxy_profile_id TEXT, proxy_pool_id TEXT, cooldown_until TEXT, last_error_message TEXT, last_error_code TEXT, stream_failure_count INTEGER, stream_failure_window_started_at TEXT, account_expires_at TEXT, health_check_supported_model_id TEXT, health_check_endpoint_mode TEXT, health_check_connection_id TEXT, authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT, authorization_instance_owner_system_account_id TEXT, deleted_at TEXT)`,
 		`CREATE TABLE group_accounts (account_id TEXT, system_account_id TEXT, group_id TEXT, account_authorization_id TEXT, local_priority INTEGER, local_super_priority_enabled INTEGER, local_fallback_enabled INTEGER, enabled INTEGER, created_at TEXT)`,
 		// v27 单形状夹具（同 seedChainBusinessSchema，列保持宽松：毒行用例需
 		// 能插入 NULL upstream_model 以触发装载器扫描失败）：catalog_model_id /
@@ -1556,7 +1564,7 @@ func seedChainSelectorDB(t *testing.T) *sql.DB {
 	for i := 0; i < 9; i++ {
 		id := string(rune('a'+i)) + "-limit-acc"
 		statements = append(statements,
-			`INSERT INTO accounts (id, system_account_id, vendor_code, name, type, status, schedulable, concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('`+id+`', 'sys_admin', 'openai', '`+id+`', 'api_key', 'active', 1, 0, 0, 0, 0, 0, 1, 1, NULL)`,
+			`INSERT INTO accounts (id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, rpm_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('`+id+`', 'sys_admin', 'openai', '`+id+`', 'api_key', 'active', 1, 0, 0, 0, 0, 0, 1, 1, NULL)`,
 			`INSERT INTO group_accounts VALUES ('`+id+`', 'sys_admin', 'grp-limit', NULL, 0, 0, 0, 1, '`+now+`')`,
 			`INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled, created_at, updated_at) VALUES ('conn-limit-`+id+`', '`+id+`', 'gpt_openai_v1', 'https://`+id+`.example.invalid/v1', 1, '`+now+`', '`+now+`')`)
 	}

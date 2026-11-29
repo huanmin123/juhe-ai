@@ -230,7 +230,7 @@ CREATE TABLE juhe_business.accounts (
   config_revision bigint NOT NULL,
   status text NOT NULL,
   schedulable integer NOT NULL,
-  type text NOT NULL,
+  account_type text NOT NULL,
   balance_query_enabled integer NOT NULL,
   balance_query_next_refresh_at text,
   deleted_at timestamptz,
@@ -256,7 +256,7 @@ CREATE TABLE juhe_business.accounts (
 			dueValue = *due
 		}
 		if _, err := store.db.ExecContext(ctx, `INSERT INTO juhe_business.accounts
-(id, config_revision, status, schedulable, type, balance_query_enabled, balance_query_next_refresh_at, deleted_at, authorization_instance_authorization_id, updated_at)
+(id, config_revision, status, schedulable, account_type, balance_query_enabled, balance_query_next_refresh_at, deleted_at, authorization_instance_authorization_id, updated_at)
 VALUES ($1, 7, $2, 1, 'api_key', $3, $4, NULL, NULL, '')`, id, status, enabled, dueValue); err != nil {
 			t.Fatal(err)
 		}

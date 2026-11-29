@@ -206,16 +206,42 @@ func (env *testEnv) w14dSeedRotatableAccountWithCreds(t *testing.T, id, provider
 	// provider_protocol_profile_id 迁移壳列已随生产 accounts 退役，PG 载具
 	// 不再插（profileID 形参保留以维持既有调用点）。
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted, oauth_refresh_token_present,
+		name, account_type, status, credentials_encrypted, oauth_refresh_token_present,
 		config_revision, health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'oauth', 'active', ?, ?, 1, 'supmdl-seed-'||?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
-		id, adminID, provider, protocol, version, "w14d-acc-"+id, sealed, refreshFlag, id)
+		VALUES (?, ?, ?, ?, 'oauth', 'active', ?, ?, 1, 'supmdl-seed-'||?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+		id, adminID, provider, "w14d-acc-"+id, sealed, refreshFlag, id)
+	// revision 38：协议身份由账户有效连接行的 surface 派生（无连接行回落
+	// openai 族，会把 anthropic/gemini 账户误挂 openai 轮换计划——非 openai
+	// 刷新面 404「账户不存在」）。按既有 protocol/version 形参补唯一连接行，
+	// surface/preset 映射与 contracts 注册表词表一致。
+	w14dSeedAccountConnection(t, env, id, provider, protocol, version)
 	// v27 守卫：资源账户终态必须带检查模型支持项引用。
 	env.exec(t, `INSERT INTO account_supported_models
 		(account_id, id, upstream_model, match_mode, created_at, updated_at)
 		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
 		ON CONFLICT DO NOTHING`, id, id)
 	return adminID
+}
+
+// w14dSeedAccountConnection 按协议族插入账户唯一启用连接行（revision 38 派生
+// 事实源）。surface 词表：openai_v1 / anthropic_v1 / gemini_v1beta；preset 与
+// contracts 注册表 14 个连接预设同码。
+func w14dSeedAccountConnection(t *testing.T, env *testEnv, accountID, provider, protocol, version string) {
+	t.Helper()
+	surface := protocol + "_" + version
+	preset := provider + "_openai_v1"
+	switch protocol {
+	case "anthropic":
+		surface = "anthropic_v1"
+		preset = "anthropic_v1"
+	case "gemini":
+		surface = "gemini_v1beta"
+		preset = "gemini_native_v1beta"
+	}
+	env.exec(t, `INSERT INTO account_connections
+		(id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 'https://oauth-seed.invalid', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')
+		ON CONFLICT DO NOTHING`, "conn-"+accountID, accountID, preset, surface)
 }
 
 func TestW14dRotationValidationAndConflicts(t *testing.T) {

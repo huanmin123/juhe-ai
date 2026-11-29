@@ -17,17 +17,17 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	ctx := context.Background()
 
 	// 实例行：凭据 "{}" 占位、health/身份列 NULL、无自身连接行（生产实例同形）。
+	// revision 38：协议身份不落库（来源账户连接行 surface 派生）。
 	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, type, status, credentials_encrypted, connection_driver_code,
-		 protocol_code, protocol_version,
+		(id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code,
 		 authorization_instance_authorization_id, authorization_instance_source_account_id,
 		 authorization_instance_owner_system_account_id, created_at, updated_at)
-		VALUES ('inst-health', 'sys-grantee', '实例', 'api_key', 'active', '{}', 'gpt', 'openai', 'v1',
+		VALUES ('inst-health', 'sys-grantee', '实例', 'api_key', 'active', '{}', 'gpt',
 		 'authz-health', 'src-health', 'sys-owner', $1, $1)`, nowMillisText())
 	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, type, status, credentials_encrypted, vendor_code, connection_driver_code,
-		 protocol_code, protocol_version, health_check_endpoint_mode, created_at, updated_at)
-		VALUES ('src-health', 'sys-owner', '来源', 'api_key', 'active', $1, 'gpt', 'gpt', 'openai', 'v1',
+		(id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, connection_driver_code,
+		 health_check_endpoint_mode, created_at, updated_at)
+		VALUES ('src-health', 'sys-owner', '来源', 'api_key', 'active', $1, 'gpt', 'gpt',
 		 'embeddings_json', $2, $2)`,
 		h.sealCredentials(t, map[string]any{"api_keys": []any{"sk-src-one", "sk-src-two"}}), nowMillisText())
 	// v27 契约：检查模型是支持项引用（实例行自身为 NULL，读取来源账户的有效值）。
@@ -102,18 +102,18 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 		t.Fatalf("实例连接行数 = %d", ownConnections)
 	}
 
-	// OAuth 来源：实例行 type/oauth_type 与来源不同，视图必须投影来源。
+	// OAuth 来源：实例行 account_type/oauth_type 与来源不同，视图必须投影来源。
 	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, type, status, credentials_encrypted, connection_driver_code,
-		 protocol_code, protocol_version, authorization_instance_authorization_id,
+		(id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code,
+		 authorization_instance_authorization_id,
 		 authorization_instance_source_account_id, created_at, updated_at)
-		VALUES ('inst-oauth', 'sys-grantee', '实例OAuth', 'api_key', 'active', '{}', 'gpt', 'openai', 'v1',
+		VALUES ('inst-oauth', 'sys-grantee', '实例OAuth', 'api_key', 'active', '{}', 'gpt',
 		 'authz-oauth', 'src-oauth', $1, $1)`, nowMillisText())
 	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, type, status, credentials_encrypted, vendor_code, oauth_type, connection_driver_code,
-		 protocol_code, protocol_version, created_at, updated_at)
+		(id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, oauth_type, connection_driver_code,
+		 created_at, updated_at)
 		VALUES ('src-oauth', 'sys-owner', '来源OAuth', 'oauth', 'active', $1, 'gpt', 'openai_oauth', 'gpt',
-		 'openai', 'v1', $2, $2)`,
+		 $2, $2)`,
 		h.sealCredentials(t, map[string]any{"access_token": "tok-src"}), nowMillisText())
 	oauthView, err := h.store.LoadAccountForTest(ctx, "inst-oauth")
 	if err != nil || oauthView == nil {

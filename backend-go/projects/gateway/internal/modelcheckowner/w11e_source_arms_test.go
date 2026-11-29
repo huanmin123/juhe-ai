@@ -46,7 +46,7 @@ func w11eSeedAccount(t *testing.T, db *sql.DB, id string) string {
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES (?,'sys-1','group-1', 1)`, id); err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES (?,'sys-1','gpt','gpt','openai','api_key',3,7,'active', 1,'responses_sse',?,?,'Account '||?)`, id, "conn-"+id, envelope, id)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES (?,'sys-1','gpt','gpt','api_key',3,7,'active', 1,'responses_sse',?,?,'Account '||?)`, id, "conn-"+id, envelope, id)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES (?,?,'gpt_openai_v1','https://example.invalid/v1', 1)`, "conn-"+id, id)
 	seedMappingSupported(t, db, id, "gpt-5.6-sol")
 	if _, err := db.Exec(`INSERT INTO model_quality_policies(system_account_id,revision,profile,manual_enforcement_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,timeout_penalty_enabled,custom_question_ids) VALUES ('sys-1',4,'quick',1,82,'fallback',15, FALSE,NULL) ON CONFLICT DO NOTHING`); err != nil {
@@ -152,7 +152,7 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	baseline := w11eAccountField(t, db, "credentials_encrypted")
 	reset := func(t *testing.T) {
 		t.Helper()
-		w11eExec(t, db, `UPDATE accounts SET vendor_code='gpt',connection_driver_code='gpt',type='api_key',credentials_encrypted=?,dispatch_revision=7,status='active' WHERE id='acct-1'`, baseline)
+		w11eExec(t, db, `UPDATE accounts SET vendor_code='gpt',connection_driver_code='gpt',account_type='api_key',credentials_encrypted=?,dispatch_revision=7,status='active' WHERE id='acct-1'`, baseline)
 	}
 	assertResolveFailure := func(t *testing.T, want string) {
 		t.Helper()
@@ -165,7 +165,7 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	assertResolveFailure(t, "provider profile does not support model")
 	reset(t)
 	// 凭据类型不支持。
-	w11eExec(t, db, `UPDATE accounts SET type='w11e-weird' WHERE id='acct-1'`)
+	w11eExec(t, db, `UPDATE accounts SET account_type='w11e-weird' WHERE id='acct-1'`)
 	assertResolveFailure(t, "credential type is unsupported")
 	reset(t)
 	// 凭据信封损坏。
@@ -180,7 +180,7 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	// Codex 适配器，不再触发该错误臂；chat mode 与 deepseek 目录协议对齐，
 	// 让失败命中介配器门而非 mode 门）。种子账户自带 gpt-5.6-sol exact 锚点
 	//（deepseek 目录外准入），失败命中适配器 OAuth 门而不是未声明门。
-	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',type='oauth',health_check_endpoint_mode='chat_json',credentials_encrypted=? WHERE id='acct-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["chat_json"]}`))
+	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',account_type='oauth',health_check_endpoint_mode='chat_json',credentials_encrypted=? WHERE id='acct-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["chat_json"]}`))
 	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='deepseek_openai_v1' WHERE id='conn-acct-1'`)
 	assertResolveFailure(t, "OAuth credential is incompatible with OpenAI provider profile")
 	reset(t)
@@ -221,7 +221,7 @@ func w11eSeedVariant(t *testing.T, db *sql.DB, id, vendor, preset, mode, credent
 	if strings.Contains(credentialJSON, "access_token") {
 		credentialType = "oauth"
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES (?,'sys-1',?,?,'openai',?,3,7,'active', 1,?,?,?,'Account '||?)`, id, vendor, vendor, credentialType, mode, "conn-"+id, testCredentialEnvelope(t, "secret", credentialJSON), id)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES (?,'sys-1',?,?,?,3,7,'active', 1,?,?,?,'Account '||?)`, id, vendor, vendor, credentialType, mode, "conn-"+id, testCredentialEnvelope(t, "secret", credentialJSON), id)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES (?,?,?,'https://w11e.invalid/v1', 1)`, "conn-"+id, id, preset)
 }
 
@@ -238,11 +238,11 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	db := w11eOpenBusinessDB(t)
 	envelope := w11eSeedAccount(t, db, "seed-acct")
 	sourceEnvelope := testCredentialEnvelope(t, "secret", `{"api_key":"source-key","supported_endpoint_modes":["responses_sse"]}`)
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('acct-auth','sys-1','gpt','gpt','openai','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth',?,'grant-1','source-1','Authorized')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('acct-auth','sys-1','gpt','gpt','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth',?,'grant-1','source-1','Authorized')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-auth','acct-auth','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	w11eExec(t, db, `INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('acct-auth','sys-1','group-1','grant-1', 1)`)
 	w11eExec(t, db, `INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('grant-1','account','source-1','sys-1','sys-1','use','active',NULL)`)
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('source-1','sys-1','gpt','gpt','openai','api_key',3,8,'active', 1,'responses_sse','conn-source-1',?,'Source')`, sourceEnvelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('source-1','sys-1','gpt','gpt','api_key',3,8,'active', 1,'responses_sse','conn-source-1',?,'Source')`, sourceEnvelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-source-1','source-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	// v27：授权链的探针身份与支持模型都读物理 source 账户，补 exact 锚点。
 	seedMappingSupported(t, db, "source-1", "gpt-5.6-sol")
@@ -297,7 +297,7 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	// 来源 OAuth 与拒绝 OAuth 的 deepseek OpenAI chat preset 不兼容（同 owner
 	// 分支：gpt OAuth 已改走 Codex 适配器）。source-1 自带 gpt-5.6-sol exact
 	// 锚点（deepseek 目录外准入），失败命中适配器 OAuth 门而不是未声明门。
-	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',type='oauth',credentials_encrypted=? WHERE id='source-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["responses_sse"]}`))
+	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',account_type='oauth',credentials_encrypted=? WHERE id='source-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["responses_sse"]}`))
 	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='deepseek_openai_v1' WHERE id='conn-source-1'`)
 	assertFailure(t, "OAuth credential is incompatible with OpenAI provider profile")
 	reset(t)
@@ -327,7 +327,7 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 
 func w11eAccountFields(t *testing.T, db *sql.DB, id string) map[string]any {
 	t.Helper()
-	rows, err := db.Query(`SELECT vendor_code,connection_driver_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,account_expires_at,cooldown_until,last_error_code,availability_schedule_json,credentials_encrypted,proxy_profile_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at,name FROM accounts WHERE id=?`, id)
+	rows, err := db.Query(`SELECT vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,account_expires_at,cooldown_until,last_error_code,availability_schedule_json,credentials_encrypted,proxy_profile_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at,name FROM accounts WHERE id=?`, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,8 +356,8 @@ func w11eAccountFields(t *testing.T, db *sql.DB, id string) map[string]any {
 
 func w11eRestoreAccount(t *testing.T, db *sql.DB, id string, fields map[string]any) {
 	t.Helper()
-	w11eExec(t, db, `UPDATE accounts SET vendor_code=?,connection_driver_code=?,type=?,config_revision=?,dispatch_revision=?,status=?,schedulable=?,health_check_endpoint_mode=?,account_expires_at=?,cooldown_until=?,last_error_code=?,availability_schedule_json=?,credentials_encrypted=?,proxy_profile_id=?,authorization_instance_authorization_id=?,authorization_instance_source_account_id=?,deleted_at=?,name=? WHERE id=?`,
-		fields["vendor_code"], fields["connection_driver_code"], fields["type"], fields["config_revision"], fields["dispatch_revision"], fields["status"], fields["schedulable"], fields["health_check_endpoint_mode"], fields["account_expires_at"], fields["cooldown_until"], fields["last_error_code"], fields["availability_schedule_json"], fields["credentials_encrypted"], fields["proxy_profile_id"], fields["authorization_instance_authorization_id"], fields["authorization_instance_source_account_id"], fields["deleted_at"], fields["name"], id)
+	w11eExec(t, db, `UPDATE accounts SET vendor_code=?,connection_driver_code=?,account_type=?,config_revision=?,dispatch_revision=?,status=?,schedulable=?,health_check_endpoint_mode=?,account_expires_at=?,cooldown_until=?,last_error_code=?,availability_schedule_json=?,credentials_encrypted=?,proxy_profile_id=?,authorization_instance_authorization_id=?,authorization_instance_source_account_id=?,deleted_at=?,name=? WHERE id=?`,
+		fields["vendor_code"], fields["connection_driver_code"], fields["account_type"], fields["config_revision"], fields["dispatch_revision"], fields["status"], fields["schedulable"], fields["health_check_endpoint_mode"], fields["account_expires_at"], fields["cooldown_until"], fields["last_error_code"], fields["availability_schedule_json"], fields["credentials_encrypted"], fields["proxy_profile_id"], fields["authorization_instance_authorization_id"], fields["authorization_instance_source_account_id"], fields["deleted_at"], fields["name"], id)
 }
 
 func TestW11ESourceBuildRequestValidationArms(t *testing.T) {

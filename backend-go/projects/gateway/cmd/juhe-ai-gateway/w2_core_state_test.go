@@ -803,9 +803,9 @@ func TestW2AErrorPolicyApplyDecisionErrorArms(t *testing.T) {
 func TestW2AErrorPolicyMarkCooldownHardUnavailable(t *testing.T) {
 	db, _ := w2aFixtureDatabases(t)
 	now := "2026-09-14T00:00:00.000Z"
-	if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, concurrency_limit, deleted_at) VALUES ('w2a-hard', 'sys_owner', 'W2A', 'api_key', 'error', 1, 1, NULL)`, now); err != nil {
+	if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, deleted_at) VALUES ('w2a-hard', 'sys_owner', 'W2A', 'api_key', 'error', 1, 1, NULL)`, now); err != nil {
 		// 参数个数不匹配时退回无参插列。
-		if _, err2 := db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, concurrency_limit, deleted_at) VALUES ('w2a-hard', 'sys_owner', 'W2A', 'api_key', 'error', 1, 1, NULL)`); err2 != nil {
+		if _, err2 := db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, deleted_at) VALUES ('w2a-hard', 'sys_owner', 'W2A', 'api_key', 'error', 1, 1, NULL)`); err2 != nil {
 			t.Fatalf("seed hard account: %v / %v", err, err2)
 		}
 	}

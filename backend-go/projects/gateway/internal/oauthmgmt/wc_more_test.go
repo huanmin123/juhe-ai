@@ -71,7 +71,6 @@ func TestWCSmallZeroFunctions(t *testing.T) {
 	}
 }
 
-
 // TestB4GeminiRotationAccountOAuthTypeColumnFirst：只读判定列（#B4 ⑨，B01
 // 收口：缺列即数据不完整，返回空串，不再按凭据推断）。
 func TestB4GeminiRotationAccountOAuthTypeColumnFirst(t *testing.T) {

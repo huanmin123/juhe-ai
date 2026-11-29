@@ -157,9 +157,9 @@ func TestF8DirtyCoversAuthorizationInstanceFamily(t *testing.T) {
 	h := openTestDBPostgres(t)
 	_, _ = h.seedPoolAccount(t, "acc-src")
 	h.exec(t, `
-    INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, credentials_encrypted, connection_driver_code, protocol_code, protocol_version, created_at, updated_at,
+    INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code, created_at, updated_at,
       authorization_instance_source_account_id)
-    VALUES ('acc-inst', 'sys-1', '实例', 'api_key', 'active', $1, 'gpt', 'openai', 'v1', $2, $2, 'acc-src')
+    VALUES ('acc-inst', 'sys-1', '实例', 'api_key', 'active', $1, 'gpt', $2, $2, 'acc-src')
   `, h.sealCredentials(t, map[string]any{"base_url": "https://upstream.example.com/v1", "api_keys": []any{"sk-i1", "sk-i2"}}), nowMillisText())
 	h.seedModel(t, "acc-inst", "gpt-test")
 	h.exec(t, `INSERT INTO juhe_business.groups (id, system_account_id, name, enabled, created_at, updated_at) VALUES ('group-2', 'sys-1', 'g', 1, $1, $1)`, nowMillisText())
@@ -191,9 +191,9 @@ func TestF8DirtyCoversAuthorizationInstanceFamily(t *testing.T) {
 	h2 := openTestDBPostgres(t)
 	_, _ = h2.seedPoolAccount(t, "acc-src")
 	h2.exec(t, `
-    INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, credentials_encrypted, connection_driver_code, protocol_code, protocol_version, created_at, updated_at,
+    INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code, created_at, updated_at,
       authorization_instance_source_account_id)
-    VALUES ('acc-inst', 'sys-1', '实例', 'api_key', 'active', $1, 'gpt', 'openai', 'v1', $2, $2, 'acc-src')
+    VALUES ('acc-inst', 'sys-1', '实例', 'api_key', 'active', $1, 'gpt', $2, $2, 'acc-src')
   `, h2.sealCredentials(t, map[string]any{"base_url": "https://upstream.example.com/v1", "api_keys": []any{"sk-i1", "sk-i2"}}), nowMillisText())
 	h2.seedModel(t, "acc-inst", "gpt-test")
 	h2.exec(t, `INSERT INTO juhe_business.groups (id, system_account_id, name, enabled, created_at, updated_at) VALUES ('group-2', 'sys-1', 'g', 1, $1, $1)`, nowMillisText())

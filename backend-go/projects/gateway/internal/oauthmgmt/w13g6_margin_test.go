@@ -436,12 +436,16 @@ func w13g6SeedOAuthAccount(t *testing.T, env *testEnv, id, owner, provider, prof
 	// provider_protocol_profile_id 迁移壳列已随生产 accounts 退役，PG 载具
 	// 不再插（profile 形参保留以维持既有调用点）。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts (id, config_revision, system_account_id, vendor_code,
-		protocol_code, protocol_version, name, type, status,
+		name, account_type, status,
 		credentials_encrypted, credential_mask, health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, '', 'supmdl-seed-'||?, ?, ?)`),
-		id, revision, owner, provider, protocol, version, "w13g6-"+id, accountType, creds, id, now, now); err != nil {
+		VALUES (?, ?, ?, ?, ?, ?, 'active', ?, '', 'supmdl-seed-'||?, ?, ?)`),
+		id, revision, owner, provider, "w13g6-"+id, accountType, creds, id, now, now); err != nil {
 		t.Fatalf("seed account %s: %v", id, err)
 	}
+	// revision 38：协议身份由账户有效连接行的 surface 派生（无连接行回落
+	// openai 族会误挂 openai 计划面，gemini 重授权臂 404）；按既有
+	// protocol/version 形参补唯一连接行（注册表同码 surface/preset）。
+	w14dSeedAccountConnection(t, env, id, provider, protocol, version)
 	// v27 守卫：资源账户终态必须带检查模型支持项引用。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO account_supported_models
 		(account_id, id, upstream_model, match_mode, created_at, updated_at)

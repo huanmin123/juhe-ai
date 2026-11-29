@@ -73,9 +73,8 @@ func seedMediaVideoAccount(t *testing.T, db *sql.DB, fixture *chainFixture, id, 
 		}
 	}
 	seed(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version,
-			name, type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at
-		) VALUES (?, ?, 'gpt', 'prof_1', 'openai', 'v1', ?, 'api_key', 'active', 1, 0, ?, 'video', ?, NULL)`,
+			id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at
+		) VALUES (?, ?, 'gpt', ?, 'api_key', 'active', 1, 0, ?, 'video', ?, NULL)`,
 		id, fixture.systemAccount, id, priority, mustEncryptCredentials(t, credentials))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		fixture.groupID, fixture.systemAccount, id, "2026-10-04T00:00:00.000Z")
@@ -215,11 +214,14 @@ func TestChainMediaVideoFullFlowLifecycle(t *testing.T) {
 	if providerJobID, _ := job["provider_job_id"].(string); upstreamJobID != providerJobID {
 		t.Fatalf("media_jobs upstream_job_id = %s, want %s", upstreamJobID, providerJobID)
 	}
-	// 终态计费回填（媒体设计 §10）：sora-2 / sora-2-pro 已于 2026-09-24
-	// 官方关停（目录行保留 ShutdownDate），运行时目录查找未命中 → cost_usd
-	// 落 0（usage_missing 语义，不虚计）；秒计量列不受影响照抽。
-	if costUsd != 0 {
-		t.Fatalf("media_jobs cost_usd = %v, want 0（sora-2 已 shutdown，目录未命中不虚计）", costUsd)
+	// 终态计费回填（现行契约 = 模型价格与用量统计口径 §解析约束 / 目标 §4.2，
+	// 2026-11-26）：shutdown_date 不参与计价候选过滤，媒体静态补齐层
+	// （billing.FindProviderModelMediaPricing）同样不按 shutdown 过滤——
+	// sora-2 已于 2026-09-24 官方关停但仍照常计价：静态媒体秒价 0.1 USD/s
+	//（720p base，1280x720 → 720p 档 multiplier 1.0），4s → 0.4。
+	// 「目录未命中不虚计落 0」是旧媒体设计 §10 语义，已废止。
+	if costUsd != 0.4 {
+		t.Fatalf("media_jobs cost_usd = %v, want 0.4（shutdown 不参与计价过滤，sora-2 4s × 0.1/s）", costUsd)
 	}
 
 	// content 下载：流式转发 mp4（ftyp magic bytes + video/mp4）。

@@ -78,8 +78,8 @@ func (h *testDB) sealCredentials(t *testing.T, credentials map[string]any) strin
 
 // seedPoolAccount 写入一个双 Key 池账户（gpt api_key、active、可调度、绑定
 // 分组，连接面 gpt_openai_v1 + chat 双模式）。connection_driver_code/
-// protocol_code/protocol_version/created_at 为生产 NOT NULL 无默认列，两种
-// 夹具统一补齐。
+// created_at 为生产 NOT NULL 无默认列，两种夹具统一补齐；revision 38 起协议
+// 身份不落库（连接行 surface 派生）。
 func (h *testDB) seedPoolAccount(t *testing.T, accountID string) (key1, key2 string) {
 	t.Helper()
 	key1, key2 = "sk-key-one", "sk-key-two"
@@ -88,8 +88,8 @@ func (h *testDB) seedPoolAccount(t *testing.T, accountID string) (key1, key2 str
 		"quota_recovery_policy": map[string]any{"windowHours": float64(24)},
 	}
 	h.exec(t, h.store.bind(`
-    INSERT INTO `+h.store.table("accounts")+` (id, system_account_id, name, type, status, schedulable, vendor_code, connection_driver_code, protocol_code, protocol_version, health_check_endpoint_mode, credentials_encrypted, dispatch_revision, created_at, updated_at)
-    VALUES (?, 'sys-1', '池账户', 'api_key', 'active', 1, 'gpt', 'gpt', 'openai', 'v1', 'chat_json', ?, 3, ?, ?)`),
+    INSERT INTO `+h.store.table("accounts")+` (id, system_account_id, name, account_type, status, schedulable, vendor_code, connection_driver_code, health_check_endpoint_mode, credentials_encrypted, dispatch_revision, created_at, updated_at)
+    VALUES (?, 'sys-1', '池账户', 'api_key', 'active', 1, 'gpt', 'gpt', 'chat_json', ?, 3, ?, ?)`),
 		accountID, h.sealCredentials(t, credentials), nowMillisText(), nowMillisText())
 	// v27 契约：检查模型是支持项引用，账户行的 health_check_supported_model_id
 	// 指向刚种入的 exact 支持项（探针读支持项 upstream_model 具体名）。

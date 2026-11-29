@@ -33,9 +33,10 @@ func TestChainCatalogCustomModelOrderDualDialect(t *testing.T) {
 	}
 }
 
-// TestChainCatalogCustomModelNOCASEOrdering proves the SQLite arm returns the
-// case-insensitive Node order over mixed-case custom rows (alpha < beta <
-// Gamma in NOCASE order while a binary order would interleave them).
+// TestChainCatalogCustomModelNOCASEOrdering proves the catalog read chain
+// returns the case-insensitive Node order over mixed-case custom rows
+// (alpha < beta < Gamma < gpt-test in lower(public_model) NOCASE order while
+// a binary order would put Gamma first).
 func TestChainCatalogCustomModelNOCASEOrdering(t *testing.T) {
 	fixture := newChainFixture(t)
 	now := "2026-09-04T00:00:00.000Z"
@@ -62,7 +63,11 @@ func TestChainCatalogCustomModelNOCASEOrdering(t *testing.T) {
 			ordered = append(ordered, item.Model)
 		}
 	}
-	if len(ordered) != 3 || ordered[0] != "alpha" || ordered[1] != "beta" || ordered[2] != "Gamma" {
-		t.Fatalf("custom order = %v, want NOCASE alpha/beta/Gamma", ordered)
+	// 2026-11-28 归因：73b1cb8b1 将本用例种子行 personal→global 后，fixture
+	// 基础 seed 的 gpt-test（scope='global'）同入 custom 窗口；观察序
+	// [alpha beta Gamma gpt-test] 恰为 lower(public_model) 的 NOCASE 序
+	//（二进序会把 Gamma 排首），排序语义未变，断言对齐 4 行窗口。
+	if len(ordered) != 4 || ordered[0] != "alpha" || ordered[1] != "beta" || ordered[2] != "Gamma" || ordered[3] != "gpt-test" {
+		t.Fatalf("custom order = %v, want NOCASE alpha/beta/Gamma/gpt-test", ordered)
 	}
 }

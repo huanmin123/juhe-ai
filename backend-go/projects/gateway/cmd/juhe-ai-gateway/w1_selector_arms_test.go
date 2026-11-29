@@ -170,7 +170,7 @@ func TestW1ResolveGroupAccessAuthorizedGroupClaimRowFailClosed(t *testing.T) {
 // 授权实例存在但 owner 与 caller 不匹配时，该账户被过滤。
 func TestW1ResolveChainAccountAccessAuthorizationInstanceOwnerMismatch(t *testing.T) {
 	fixture := newChainFixture(t)
-	if _, err := fixture.db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, authorization_instance_source_account_id, authorization_instance_authorization_id, authorization_instance_owner_system_account_id, deleted_at) VALUES ('acc_authz_inst', 'sys_owner', '授权实例账户', 'api_key', 'active', 1, 'src_acc', 'authz_id_1', 'other_owner', NULL)`); err != nil {
+	if _, err := fixture.db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, authorization_instance_source_account_id, authorization_instance_authorization_id, authorization_instance_owner_system_account_id, deleted_at) VALUES ('acc_authz_inst', 'sys_owner', '授权实例账户', 'api_key', 'active', 1, 'src_acc', 'authz_id_1', 'other_owner', NULL)`); err != nil {
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
@@ -239,7 +239,7 @@ func TestW1ResolveChainAccountAccessAuthorizedGroupNonOwnerFiltered(t *testing.T
 	if err != nil {
 		t.Fatalf("encrypt: %v", err)
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_other_owner', 'sys_other', '第三方账户', 'api_key', 'active', 1, ?, NULL)`), credentials); err != nil {
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_other_owner', 'sys_other', '第三方账户', 'api_key', 'active', 1, ?, NULL)`), credentials); err != nil {
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
@@ -368,7 +368,7 @@ func TestW1LoadAccountAuthorizationsForSelectionAuthorizedGroupReturnsNil(t *tes
 // TestW1ListAccountsHydrationDroppedCount 覆盖：无凭据账户被丢弃并计数。
 func TestW1ListAccountsHydrationDroppedCount(t *testing.T) {
 	fixture := newChainFixture(t)
-	if _, err := fixture.db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_no_creds', 'sys_owner', '无凭据账户', 'api_key', 'active', 1, NULL, NULL)`); err != nil {
+	if _, err := fixture.db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_no_creds', 'sys_owner', '无凭据账户', 'api_key', 'active', 1, NULL, NULL)`); err != nil {
 		t.Fatalf("insert account: %v", err)
 	}
 	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)

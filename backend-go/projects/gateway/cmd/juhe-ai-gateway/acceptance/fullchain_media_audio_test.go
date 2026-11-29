@@ -32,9 +32,10 @@ const fullchainQwenASRCreateBody = `{"model":"paraformer-v2","input_url":"https:
 // audio_job_create 消费；qwen 档案 Capabilities 声明 video_generation +
 // audio_transcription，本用例同时覆盖长转写端点模式的写侧门禁）。
 // fullchainEnsureQwenASRCatalogModel 保障 paraformer-v2 在管理面供应商模型
-// 目录中（账户创建校验 supportedModels ⊆ 目录）：paraformer-v2 静态目录行已
-// 随 2025 前模型清理批移除，此处种零价自定义行（秒价 0 → 成本 0、计量照落，
-// 与链级断言同口径）。
+// 目录中（账户创建校验 supportedModels ⊆ 目录）：2026-11-20 校准批后 seed
+// 静态目录行已在（秒价见 media_pricing_json），本 helper 通常直接命中返回；
+// 兜底路径仍种零价自定义行（秒价 0 → 成本 0、计量照落），仅供 seed 行缺失
+// 时维持账户创建可行。
 func (f *fullchainFixture) fullchainEnsureQwenASRCatalogModel(model string) {
 	f.t.Helper()
 	_, payload := f.admin.do(http.MethodGet,
@@ -100,8 +101,8 @@ func (f *fullchainFixture) fullchainCreateQwenASRAccount(name, upstreamKey, grou
 // model/input_url/language、metadata_applied 含 parameters）→ 轮询
 // 三态推进 → content 下载转写结果 JSON（application/json + transcripts
 // 字段）→ 管理面 media-jobs 行 kind=audio_transcription 终态（时长计量
-// 62.5s 照落；paraformer-v2 目录行已随 2025 前模型清理批移除 → 无秒价
-// 成本 0 不虚计）→ 账户亲和（创建 1 次 + 轮询 3 次，
+// 62.5s 照落；按秒计费 cost=roundCost(62.5×$1.1428571e-5)=0.0007142857，
+// 2026-11-20 校准后 seed 目录行已在）→ 账户亲和（创建 1 次 + 轮询 3 次，
 // content 直连无 Authorization）。
 func TestFullchainMediaAudioJobParaformer(t *testing.T) {
 	requireFullchainGate(t)
@@ -183,9 +184,10 @@ func TestFullchainMediaAudioJobParaformer(t *testing.T) {
 
 	// 管理面 media-jobs：行终态 completed、kind=audio_transcription、归因
 	// qwen 账户；usage JSON 字符串解析出 62.5 秒时长计量照落（链级测试断言
-	// audioInputSeconds=62.5 的 spool 记录）。paraformer-v2 目录行已随 2025
-	// 前模型清理批移除 → 无秒价 → 成本 0 不虚计（计量与成本解耦语义，
-	// 契约 §2.8 兜底；与链级 chain_media_audio_test.go 同口径）。
+	// audioInputSeconds=62.5 的 spool 记录）。按秒计费（2026-11-20 统一媒体
+	// 计价批 616fece76：权威价迁 seed media_pricing_json 按秒自算）：2026-11-20
+	// 校准后 paraformer-v2 seed 目录行已在（$0.00008 元/秒 ÷7.0 ≈
+	// $1.1428571e-5/s）→ 62.5s × $1.1428571e-5/s（契约 §2.8 按秒自算）。
 	row := f.waitMediaJobRow(t, apiKeyID, jobID, func(row fullchainMediaJobRow) bool {
 		return row.Status == "completed"
 	}, "completed")
@@ -195,8 +197,8 @@ func TestFullchainMediaAudioJobParaformer(t *testing.T) {
 	if row.Kind != "audio_transcription" {
 		t.Fatalf("MV qwen asr row kind=%s, want audio_transcription", row.Kind)
 	}
-	if row.CostUsd != 0 {
-		t.Fatalf("MV qwen asr row costUsd=%v, want 0（paraformer-v2 目录行已移除：无秒价成本 0、计量照落）", row.CostUsd)
+	if row.CostUsd != 0.0007142857 {
+		t.Fatalf("MV qwen asr row costUsd=%v, want 0.0007142857（62.5s × $1.1428571e-5/s，按秒计费、计量照落）", row.CostUsd)
 	}
 
 	// 账户亲和 + 出站形态：qwen key 命中创建（POST /api/v1/services/audio/

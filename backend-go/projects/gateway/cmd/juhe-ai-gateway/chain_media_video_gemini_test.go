@@ -5,7 +5,8 @@ package main
 // mockupstream media_gemini_video_* 场景。覆盖三条链路：
 //  1. 创建（predictLongRunning 改写 + X-Goog-Api-Key 认证 + params 回显）→
 //     轮询 queued → completed（uri 冻结进 artifact）→ content 经绝对签名
-//     URL 无凭据直连下载 mp4 + 终态 usage spool（usage_missing 口径，不虚计）；
+//     URL 无凭据直连下载 mp4 + 终态 usage spool（AC-027 默认 8s 计费口径：
+//     seconds 属 ignored 不构成计量基源，按适配器默认时长计费）；
 //  2. done:true + error → failed 终态（error 摘要 + cost 0）；
 //  3. DELETE 取消（:cancel 转发 → 上游 2xx → 本地 cancelled）。
 //
@@ -106,7 +107,7 @@ func seedMediaGeminiVideoAccount(t *testing.T, fixture *chainFixture, id, baseUR
 		},
 	}
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES ('group_gem_video', ?, 1, 'personal')`, fixture.systemAccount)
-	seed(`INSERT INTO accounts (id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'gemini', 'profile_gemini_native_v1beta', 'gemini', 'v1beta', ?, 'api_key', 'active', 1, 0, 0, 'video', ?, NULL)`,
+	seed(`INSERT INTO accounts (id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'gemini', ?, 'api_key', 'active', 1, 0, 0, 'video', ?, NULL)`,
 		id, fixture.systemAccount, id, mustEncryptCredentials(t, credentials))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 		VALUES ('group_gem_video', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
@@ -114,8 +115,8 @@ func seedMediaGeminiVideoAccount(t *testing.T, fixture *chainFixture, id, baseUR
 		VALUES ('mdl_gem_veo', 'gemini', 'veo-3.0-generate-preview', 'veo-3.0-generate-preview', 'global', 'active', '["generate_content_json","video_create","video_get","video_content","video_cancel"]', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z') ON CONFLICT (id) DO NOTHING`)
 	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
 		VALUES (?, 'mdl_gem_veo', 'veo-3.0-generate-preview', 'exact', '2026-10-04T00:00:00.000Z')`, id)
-	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行。
-	chainSeedAccountConnection(t, fixture.db, id, baseURL, "generate_content_json", "video_create", "video_get", "video_content", "video_cancel")
+	// B4 第一批单连接事实源：BaseURL 与 mode 集改连接行（gemini 原生 surface）。
+	chainSeedAccountConnectionSurface(t, fixture.db, id, "gemini_native_v1beta", "gemini_v1beta", baseURL, "generate_content_json", "video_create", "video_get", "video_content", "video_cancel")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
 		VALUES ('rs_gem_video', ?, 'gemini视频', 'normal', NULL, 'active')`, fixture.systemAccount)
 	seed(`INSERT INTO route_strategy_groups (id, route_strategy_id, system_account_id, group_id, priority, weight, status, created_at)
@@ -128,8 +129,8 @@ func seedMediaGeminiVideoAccount(t *testing.T, fixture *chainFixture, id, baseUR
 
 // TestChainMediaGeminiVideoFullFlowLifecycle 覆盖链路 1：创建（predictLongRunning
 // 改写 + gemini 认证头 + ignored 回显）→ 轮询 queued → completed（uri 进
-// artifact）→ content 绝对 URL 无凭据直连 mp4 → 终态 usage（usage_missing，
-// 契约 §2.8 不虚计）。
+// artifact）→ content 绝对 URL 无凭据直连 mp4 → 终态 usage（AC-027 默认 8s
+// 计费：quantity_source=default，非 2026-11-20 前的 usage_missing 旧口径）。
 func TestChainMediaGeminiVideoFullFlowLifecycle(t *testing.T) {
 	fixture := newChainFixture(t)
 	recorder, mock, upstreamURL := newGeminiRecordedUpstream(t)
@@ -214,7 +215,7 @@ func TestChainMediaGeminiVideoFullFlowLifecycle(t *testing.T) {
 		}
 	}
 
-	// media_jobs 行终态 completed + operation 名回填 + 无秒计量不虚计（0）。
+	// media_jobs 行终态 completed + operation 名回填 + 默认时长计费（AC-027）。
 	var status, upstreamJobID string
 	var costUsd float64
 	if err := fixture.db.QueryRow(`SELECT status, upstream_job_id, cost_usd FROM media_jobs WHERE id = ?`, jobID).Scan(&status, &upstreamJobID, &costUsd); err != nil {
@@ -223,8 +224,14 @@ func TestChainMediaGeminiVideoFullFlowLifecycle(t *testing.T) {
 	if status != "completed" || upstreamJobID != providerJobID {
 		t.Fatalf("media_jobs = %s/%s, want completed/%s", status, upstreamJobID, providerJobID)
 	}
-	if costUsd != 0 {
-		t.Fatalf("veo 无输出秒回报（seconds 属 ignored），cost_usd = %v, want 0（usage_missing 不虚计）", costUsd)
+	// 计量与计费（非对话媒体统一计费设计 D5/§7.3/AC-027，2026-11-20 口径
+	// 接管音频视频模型接入与统一媒体网关设计 §2.8）：veo completed 无
+	// duration 且 seconds 属 ignored（非生效计量基源）→ 按适配器声明默认
+	// 8s 计费，quantity_source=default；8s × $0.40/s（720p 基档 ×1.0，
+	// legacy 静态秒价经 resolver priceableRows 补齐）= $3.2。0 计费 +
+	// usage_missing 仅适用于未声明默认时长的模型。
+	if costUsd != 3.2 {
+		t.Fatalf("veo 无输出秒回报（seconds 属 ignored）cost_usd = %v, want 3.2（AC-027：默认 8s × $0.40/s）", costUsd)
 	}
 
 	// content 下载：completed 的 uri 是引擎渲染的绝对 URL（不经记录层），
@@ -248,12 +255,15 @@ func TestChainMediaGeminiVideoFullFlowLifecycle(t *testing.T) {
 		}
 	}
 
-	// 终态 usage：spool 链异步落盘，completed 无秒计量 → usageMissing 标记
-	//（契约 §2.8：上游不回报且请求参数非计量基源 → 0 计费 + usage_missing，
-	// 不猜测）。
+	// 终态 usage：spool 链异步落盘，completed 无上游秒回报 → 默认 8s 计量
+	//（quantity_source=default，AC-027）随 $3.2 成本照落，不打 usage_missing。
 	waitGeminiSpoolRecord(t, spoolDir, func(text string) bool {
-		return strings.Contains(text, `"usageMissing":true`) && strings.Contains(text, `"endpoint":"/v1/video/generations"`)
-	}, "gemini completed usage_missing 终态记录")
+		return strings.Contains(text, `"endpoint":"/v1/video/generations"`) &&
+			strings.Contains(text, `"outputVideoSeconds":8`) &&
+			strings.Contains(text, `"quantitySource":"default"`) &&
+			strings.Contains(text, `"costUsd":3.2`) &&
+			!strings.Contains(text, "usageMissing")
+	}, "gemini completed 默认时长计费终态记录")
 }
 
 // TestChainMediaGeminiVideoFailedTerminal 覆盖链路 2：done:true + error →

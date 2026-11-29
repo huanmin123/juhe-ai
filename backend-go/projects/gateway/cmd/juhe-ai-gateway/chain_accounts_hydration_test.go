@@ -47,7 +47,7 @@ func TestChainAccountsSelectorHydratesFullSecret(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encrypt credentials: %v", err)
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, credentials_encrypted, proxy_profile_id, cooldown_until, last_error_message, stream_failure_count, stream_failure_window_started_at, deleted_at, health_check_endpoint_mode) VALUES ('acc_pool', ?, 'openai', 'v1', '池化账户', 'api_key', 'active', 1, 7, 3, ?, 'proxy_1', '2020-01-01T00:00:00.000Z', '上游已限流', 4, '2026-09-03T10:00:00.000Z', NULL, 'chat_json')`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, credentials_encrypted, proxy_profile_id, cooldown_until, last_error_message, stream_failure_count, stream_failure_window_started_at, deleted_at, health_check_endpoint_mode) VALUES ('acc_pool', ?, '池化账户', 'api_key', 'active', 1, 7, 3, ?, 'proxy_1', '2020-01-01T00:00:00.000Z', '上游已限流', 4, '2026-09-03T10:00:00.000Z', NULL, 'chat_json')`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, local_priority, created_at)
 		VALUES (?, ?, 'acc_pool', 1, 2, ?)`, fixture.groupID, fixture.systemAccount, now)
@@ -203,7 +203,7 @@ func TestChainAccountsSelectorModelRankWindow(t *testing.T) {
 	// 目标形态：映射行走 account_entry_mappings（target_supported_model_id 复合
 	// 外键锁定同一账户的支持项，装载器 JOIN account_supported_models 取
 	// upstream_model），账户带 enabled 连接行以通过 secret 单连接事实源水合。
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_mapped', ?, 'openai', 'v1', '映射账户', 'api_key', 'active', 1, ?, NULL)`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at) VALUES ('acc_mapped', ?, '映射账户', 'api_key', 'active', 1, ?, NULL)`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 		VALUES (?, ?, 'acc_mapped', 1, ?)`, fixture.groupID, fixture.systemAccount, now)

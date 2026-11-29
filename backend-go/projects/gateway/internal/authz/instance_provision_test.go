@@ -20,14 +20,16 @@ import (
 func (f *fixture) seedProvisionSource(t *testing.T, id, ownerID, name, providerCode string) {
 	t.Helper()
 	// vendor_code 由 providerCode 参数承载（generic 语义落 NULL + generic_http）。
+	// revision 38：协议身份不落库（provision 派生锚 source 有效连接，夹具无连接
+	// 行 → openai/v1 兜底）。
 	vendor, driver := provisionVendorIdentity(providerCode)
 	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, status,
 		vendor_code,
-		connection_driver_code, protocol_code, protocol_version, type,
+		connection_driver_code, account_type,
 		credentials_encrypted, credential_mask, concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, health_check_supported_model_id, health_check_endpoint_mode,
 		schedulable, created_at, updated_at)
-		VALUES (?, ?, ?, 'active', ?, ?, 'chat_json', 'v1', 'oauth',
+		VALUES (?, ?, ?, 'active', ?, ?, 'oauth',
 		?, 'sk-****cret', 7000,
 		1, NULL, 'chat_json', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`),
 		id, ownerID, name, vendor, driver,
@@ -78,8 +80,6 @@ type provisionInstanceRow struct {
 	credentialFingerprint       *string
 	providerCode                string
 	providerProtocolProfile     string
-	protocolCode                string
-	protocolVersion             string
 	accountType                 string
 	concurrencyLimit            int
 	continuousProbeEnabled      int
@@ -102,7 +102,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 	row := &provisionInstanceRow{}
 	err := f.db.QueryRow(fixtureBind(`SELECT id, system_account_id, name, status, schedulable,
 		credentials_encrypted, credential_fingerprint, COALESCE(vendor_code, '') AS provider_code, '' AS provider_protocol_profile_id,
-		protocol_code, protocol_version, type, concurrency_limit,
+		account_type AS type, concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, COALESCE(health_check_supported_model_id, ''), health_check_endpoint_mode,
 		capability_domain,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
@@ -110,7 +110,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 		FROM accounts WHERE authorization_instance_authorization_id = ?`), runtimeID).
 		Scan(&row.id, &row.systemAccountID, &row.name, &row.status, &row.schedulable,
 			&row.credentialsEncrypted, &row.credentialFingerprint, &row.providerCode, &row.providerProtocolProfile,
-			&row.protocolCode, &row.protocolVersion, &row.accountType, &row.concurrencyLimit,
+			&row.accountType, &row.concurrencyLimit,
 			&row.continuousProbeEnabled, &row.healthCheckSupportedModelID, &row.healthCheckEndpointMode,
 			&row.capabilityDomain,
 			&row.sourceAccountID, &row.authorizationID, &row.ownerSystemAccountID,
@@ -159,8 +159,10 @@ func TestProvisionInstanceOnClaimWithTargetGroup(t *testing.T) {
 		t.Fatalf("instance credentials must stay empty: %q %v", row.credentialsEncrypted, row.credentialFingerprint)
 	}
 	// 供应商解耦（设计 §9.11）：provider 身份取 vendor_code，档案列已退役。
+	// revision 38：协议身份不落库，实例行无协议列可断言（来源协议派生锚其有效
+	// 连接，读面在查询时现算），继承断言收敛到 vendor_code/account_type。
 	if row.providerCode != "gpt" || row.providerProtocolProfile != "" ||
-		row.protocolCode != "chat_json" || row.protocolVersion != "v1" || row.accountType != "oauth" {
+		row.accountType != "oauth" {
 		t.Fatalf("provider inheritance: %+v", row)
 	}
 	if row.concurrencyLimit != 7000 || row.continuousProbeEnabled != 1 ||

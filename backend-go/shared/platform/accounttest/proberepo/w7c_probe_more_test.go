@@ -176,12 +176,12 @@ func TestW7CListDueForProbeFiltersBrokenCandidates(t *testing.T) {
 	h := openTestDBPostgres(t)
 	credentials := h.sealCredentials(t, map[string]any{"base_url": "https://x", "api_keys": []any{"a", "b"}})
 	single := h.sealCredentials(t, map[string]any{"api_key": "solo"})
-	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, type, status, credentials_encrypted, connection_driver_code, protocol_code, protocol_version, config_revision, created_at, updated_at)
+	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code, config_revision, created_at, updated_at)
 	    VALUES
-	      ('bad-cred', 'sys-1', 'n', 'api_key', 'active', 'garbage', 'gpt', 'openai', 'v1', 1, $1, $1),
-	      ('solo-acct', 'sys-1', 'n', 'api_key', 'active', $2, 'gpt', 'openai', 'v1', 1, $1, $1),
-	      ('rotated', 'sys-1', 'n', 'api_key', 'active', $3, 'gpt', 'openai', 'v1', 1, $1, $1),
-	      ('rev-zero', 'sys-1', 'n', 'api_key', 'active', $3, 'gpt', 'openai', 'v1', 0, $1, $1)`,
+	      ('bad-cred', 'sys-1', 'n', 'api_key', 'active', 'garbage', 'gpt', 1, $1, $1),
+	      ('solo-acct', 'sys-1', 'n', 'api_key', 'active', $2, 'gpt', 1, $1, $1),
+	      ('rotated', 'sys-1', 'n', 'api_key', 'active', $3, 'gpt', 1, $1, $1),
+	      ('rev-zero', 'sys-1', 'n', 'api_key', 'active', $3, 'gpt', 0, $1, $1)`,
 		nowMillisText(), single, credentials)
 	h.exec(t, `INSERT INTO juhe_business.account_api_key_runtime_states (id, system_account_id, account_id, key_fingerprint, key_index, status, next_probe_at, created_at, updated_at)
 	    VALUES

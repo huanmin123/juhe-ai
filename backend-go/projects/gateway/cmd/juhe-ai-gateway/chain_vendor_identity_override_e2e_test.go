@@ -101,9 +101,8 @@ func TestChainVendorIdentityFromSeedToOverrideBody(t *testing.T) {
 			vendorColumn = spec.vendorCode
 		}
 		seed(`INSERT INTO accounts (
-				id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-				name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
-			) VALUES (?, ?, ?, ?, 'openai', 'v1', ?, 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
+				id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
+			) VALUES (?, ?, ?, ?, ?, 'api_key', 'active', 1, ?, NULL, 'gpt-test')`,
 			id, fixture.systemAccount, vendorColumn, spec.vendorCode,
 			"账户 "+id, encrypt(spec.credentials))
 		chainSeedHealthCheckSupportModel(t, db, id, "gpt-test")

@@ -168,11 +168,11 @@ func (f *fullchainFixture) e2eCreateRealAccount(name, groupID, baseURL, apiKey, 
 		}
 	}
 	payload := map[string]any{
-		"providerCode":    "gpt",
-		"name":            name,
-		"type":            "api_key",
-		"credentials":     credentials,
-		"supportedModels": acceptanceExactModels(model),
+		"providerCode":     "gpt",
+		"name":             name,
+		"type":             "api_key",
+		"credentials":      credentials,
+		"supportedModels":  acceptanceExactModels(model),
 		"healthCheckModel": model,
 		"connections": []map[string]any{{
 			"connectionPresetCode": contracts.PresetGPTOpenAIV1,

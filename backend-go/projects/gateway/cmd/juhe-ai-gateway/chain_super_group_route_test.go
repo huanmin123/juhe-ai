@@ -38,7 +38,7 @@ func superSeedFixture(t *testing.T, second superMemberGroup) *chainFixture {
 	}
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES (?, ?, 1, 'personal')`,
 		second.groupID, fixture.systemAccount)
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at) VALUES (?, ?, 'prof_1', 'openai', 'v1', '超级成员账户', 'api_key', 'active', 1, ?, NULL)`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at) VALUES (?, ?, '超级成员账户', 'api_key', 'active', 1, ?, NULL)`,
 		second.accountID, fixture.systemAccount, w1vEncrypt(t, map[string]any{"api_key": "sk-super-member-key"}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		second.groupID, fixture.systemAccount, second.accountID, now)
@@ -197,6 +197,8 @@ func TestSuperGroupChainFixtures(t *testing.T) {
 		}
 		fixture.cache = w1FreshCacheFor(t, fixture)
 		normal := gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{})
+		// §8 声明可见性端口与生产组合根同形（chain_compose.go）。
+		normal.SetDeclarationVisibility(chainModelDeclarationVisibility{selector: fixture.selector})
 		record := &gatewayruntimecache.GatewayAPIKeyRow{
 			ID: "key_1", SystemAccountID: fixture.systemAccount,
 			RouteStrategyID: "rs_outer", RouteStrategyMode: gatewayruntimecache.RouteStrategyModeWeighted,
@@ -215,12 +217,15 @@ func TestSuperGroupChainFixtures(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve: %v", err)
 		}
-		if result.Outcome != gatewaypreauth.NormalRouteOutcomeFailed || result.StatusCode != http.StatusServiceUnavailable ||
-			result.Code != "model_target_group_unavailable" {
-			t.Fatalf("outer all-no-candidate = %+v", result)
+		// §8 声明可见性终态二分（revision 38）：成员支持模型已删光且无映射 →
+		// 首轮目标解析即无候选，落 404 model_not_found（无可见声明臂）；目标级
+		// 503 聚合只在「选中目标后成员被剔空」路径可达，本场景不可达。
+		if result.Outcome != gatewaypreauth.NormalRouteOutcomeFailed || result.StatusCode != http.StatusNotFound ||
+			result.Code != "model_not_found" {
+			t.Fatalf("outer all-no-candidate = %+v, want 404 model_not_found", result)
 		}
 		// 预选外层聚合失败不投影 TargetOutcomes（skippedSuperTargetOutcomes
-		// 只挂在 selected 通道）；HTTP 可观察面即 503 终态三键。
+		// 只挂在 selected 通道）；声明终态同样不投影。
 		if len(result.TargetOutcomes) != 0 {
 			t.Fatalf("target outcomes = %+v, want empty on pre-selection outer failure", result.TargetOutcomes)
 		}
@@ -279,22 +284,26 @@ func TestSuperGroupChainFixtures(t *testing.T) {
 			t.Fatalf("model filter must not disable member account: %s/%d", status, schedulable)
 		}
 
-		// 两个成员都无候选 → 全 no_candidate → 503 model_target_group_unavailable，
-		// 成员跳过明细保留两条。
+		// 两个成员都无候选（§8 声明可见性终态二分，revision 38）：成员支持
+		// 模型删光且无映射 → 无可见声明 → 404 model_not_found；目标级 503 聚合
+		// 只在「选中目标后成员被剔空」路径可达，本场景首轮解析即无候选。
 		if _, err := fixture.db.Exec(fixtureBind(`DELETE FROM account_supported_models WHERE account_id = ?`), second.accountID); err != nil {
 			t.Fatal(err)
 		}
 		fixture.cache = w1FreshCacheFor(t, fixture)
-		allGone := &chainRouteResolver{cache: fixture.cache, normal: gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{})}
+		allGoneNormal := gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{})
+		// §8 声明可见性端口与生产组合根同形（chain_compose.go）。
+		allGoneNormal.SetDeclarationVisibility(chainModelDeclarationVisibility{selector: fixture.selector})
+		allGone := &chainRouteResolver{cache: fixture.cache, normal: allGoneNormal}
 		denied, err := allGone.ResolveNormalGatewayModelRoute(context.Background(), gatewaypreauth.NormalRouteInput{
 			Req: routeRequest("gpt-test"), APIKeyRecord: record,
 		})
 		if err != nil {
 			t.Fatalf("resolve all-no-candidate: %v", err)
 		}
-		if denied.Outcome != gatewaypreauth.NormalRouteOutcomeFailed || denied.StatusCode != http.StatusServiceUnavailable ||
-			denied.Code != "model_target_group_unavailable" {
-			t.Fatalf("all members no-candidate = %+v, want 503 model_target_group_unavailable", denied)
+		if denied.Outcome != gatewaypreauth.NormalRouteOutcomeFailed || denied.StatusCode != http.StatusNotFound ||
+			denied.Code != "model_not_found" {
+			t.Fatalf("all members no-candidate = %+v, want 404 model_not_found", denied)
 		}
 		// 预选外层聚合失败不投影成员明细（成员跳过留证由 selected 通道的
 		// MemberSkips 承载，上一段已钉值）。

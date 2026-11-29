@@ -505,10 +505,10 @@ func w14mSeedAuthorizedFixture(t *testing.T, db *sql.DB, sourceEnvelope string) 
 		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`,
 		`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('grant-1','account','acct-source','sys-1','sys-1','use','active',NULL)`,
 		`INSERT INTO account_connections(id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-source','acct-source','gpt_openai_v1','https://example.invalid/v1', 1)`,
-		`INSERT INTO accounts(id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-source','sys-1','gpt','gpt','openai','api_key',3,8,'active',1,'responses_sse','conn-source','` + sourceEnvelope + `')`,
+		`INSERT INTO accounts(id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-source','sys-1','gpt','gpt','api_key',3,8,'active',1,'responses_sse','conn-source','` + sourceEnvelope + `')`,
 		`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-source','sys-1','group-1', 1)`,
 		`INSERT INTO account_connections(id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-virtual','acct-virtual','gpt_openai_v1','https://example.invalid/v1', 1)`,
-		`INSERT INTO accounts(id,system_account_id,vendor_code,connection_driver_code,protocol_code,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id) VALUES ('acct-virtual','sys-1','gpt','gpt','openai','api_key',5,6,'active',1,'responses_sse','conn-virtual','` + sourceEnvelope + `','grant-1','acct-source')`,
+		`INSERT INTO accounts(id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id) VALUES ('acct-virtual','sys-1','gpt','gpt','api_key',5,6,'active',1,'responses_sse','conn-virtual','` + sourceEnvelope + `','grant-1','acct-source')`,
 		`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('acct-virtual','sys-1','group-1','grant-1', 1)`,
 	}
 	for _, statement := range statements {
@@ -568,7 +568,7 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 	t.Run("unsupportedCredentialType", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
 		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
-		if _, err := db.Exec(`UPDATE accounts SET type='sso' WHERE id='acct-source'`); err != nil {
+		if _, err := db.Exec(`UPDATE accounts SET account_type='sso' WHERE id='acct-source'`); err != nil {
 			t.Fatal(err)
 		}
 		source := w11eNewSource(t, db)

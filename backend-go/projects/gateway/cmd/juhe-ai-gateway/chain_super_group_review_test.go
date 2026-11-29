@@ -119,20 +119,25 @@ func TestSuperGroupOuterTerminalClassification(t *testing.T) {
 		t.Fatalf("no-candidate terminal = %+v", allNoCandidate)
 	}
 
-	// 普通分组目标也没有模型能力 → 全 no_candidate。
+	// 普通分组目标也没有模型能力（§8 声明可见性终态二分，revision 38）：
+	// 成员支持模型删光且无映射 → 无可见声明 → 404 model_not_found；目标级
+	// 503 聚合只在「选中目标后成员被剔空」路径可达，本场景首轮解析即无候选。
 	if _, err := fixture.db.Exec(`DELETE FROM account_supported_models WHERE account_id IN ('acc_sa1','acc_sa2','acc_sb1','acc_sb2')`); err != nil {
 		t.Fatal(err)
 	}
 	fixture.cache = w1FreshCacheFor(t, fixture)
-	noCandidate := (&chainRouteResolver{cache: fixture.cache, normal: gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{})})
+	noCandidateNormal := gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{})
+	// §8 声明可见性端口与生产组合根同形（chain_compose.go）。
+	noCandidateNormal.SetDeclarationVisibility(chainModelDeclarationVisibility{selector: fixture.selector})
+	noCandidate := (&chainRouteResolver{cache: fixture.cache, normal: noCandidateNormal})
 	noCandidateResult, err := noCandidate.ResolveNormalGatewayModelRoute(t.Context(), gatewaypreauth.NormalRouteInput{
 		Req: superReviewRouteRequest("gpt-test"), APIKeyRecord: record,
 	})
 	if err != nil {
 		t.Fatalf("resolve no-candidate: %v", err)
 	}
-	if noCandidateResult.StatusCode != http.StatusServiceUnavailable || noCandidateResult.Code != "model_target_group_unavailable" {
-		t.Fatalf("no-candidate terminal = %+v", noCandidateResult)
+	if noCandidateResult.StatusCode != http.StatusNotFound || noCandidateResult.Code != "model_not_found" {
+		t.Fatalf("no-candidate terminal = %+v, want 404 model_not_found", noCandidateResult)
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 
 // ---- OpenStore / CheckSchema ----
 
-
 func TestW14fOwnerCheckSchemaArms(t *testing.T) {
 	// 缺表 → 报错。
 	store := &Store{schema: j3bTestSchema, db: wbOpenPGDB(t, nil)}

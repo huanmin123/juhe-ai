@@ -234,7 +234,9 @@ func TestAutoRefreshBlockedAccountGuardArm(t *testing.T) {
 func TestAutoRefreshRotatableGateArm(t *testing.T) {
 	env := newTestEnv(t)
 	accountID := createAutoRefreshGPTAccount(t, env, "自动刷新协议族不符")
-	if _, err := env.db.Exec(fixtureBind(`UPDATE accounts SET protocol_code = 'unknown_proto', protocol_version = 'v9' WHERE id = ?`), accountID); err != nil {
+	// revision 38：协议身份由账户有效连接的 surface 派生——把唯一连接行改到
+	// gemini_v1beta 面，使派生协议族脱离 openai 轮换计划。
+	if _, err := env.db.Exec(fixtureBind(`UPDATE account_connections SET protocol_surface_code = 'gemini_v1beta' WHERE account_id = ?`), accountID); err != nil {
 		t.Fatalf("corrupt protocol family: %v", err)
 	}
 	baseline := len(env.exchanger.recorded())
@@ -259,9 +261,9 @@ func TestAutoRefreshTypeGateAndMissingAccount(t *testing.T) {
 		t.Fatalf("seal credentials: %v", err)
 	}
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
-		(id, system_account_id, vendor_code, protocol_code, protocol_version, name, type, status, credentials_encrypted,
+		(id, system_account_id, vendor_code, name, account_type, status, credentials_encrypted,
 			health_check_supported_model_id, created_at, updated_at)
-		VALUES ('acc-apikey', 'root-id', 'gpt', 'openai', 'v1', 'APIKey 账户', 'api_key', 'active', ?, 'supmdl-seed-acc-apikey', ?, ?)`),
+		VALUES ('acc-apikey', 'root-id', 'gpt', 'APIKey 账户', 'api_key', 'active', ?, 'supmdl-seed-acc-apikey', ?, ?)`),
 		sealed, time.Now().UTC().Format(time.RFC3339), time.Now().UTC().Format(time.RFC3339)); err != nil {
 		t.Fatalf("seed api_key account: %v", err)
 	}

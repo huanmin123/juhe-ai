@@ -734,10 +734,11 @@ func TestW14fSummaryErrorArms(t *testing.T) {
 func TestW14fSummaryDecryptFailureSkipsRow(t *testing.T) {
 	h := openTestDB(t)
 	h.seedSchema(t)
-	// 池账户但凭据信封损坏 → 解密失败 continue（渲染空摘要）。
-	h.exec(t, `INSERT INTO accounts (id, system_account_id, name, type, status, schedulable,
-      vendor_code, protocol_code, protocol_version, config_revision, credentials_encrypted)
-    VALUES ('w14f-bad', 'sys-owner', 'w14f-bad', 'api_key', 'active', 1, 'openai', 'openai', 'v1', 1, 'w14f-broken-envelope')`)
+	// 池账户但凭据信封损坏 → 解密失败 continue（渲染空摘要）。revision 38：
+	// 协议身份不落库（读面派生回落 openai/v1）。
+	h.exec(t, `INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
+      vendor_code, config_revision, credentials_encrypted)
+    VALUES ('w14f-bad', 'sys-owner', 'w14f-bad', 'api_key', 'active', 1, 'openai', 1, 'w14f-broken-envelope')`)
 	h.exec(t, `INSERT INTO group_accounts (group_id, account_id) VALUES ('w14f-group', 'w14f-bad')`)
 	summaries, err := h.store.LoadSummariesByAccountIds(context.Background(), []string{"w14f-bad"})
 	if err != nil {

@@ -302,10 +302,10 @@ const aipublicPGFixtureSchema = `
       vendor_code text,
       connection_driver_code text,
       oauth_type text,
-      protocol_code text NOT NULL,
-      protocol_version text NOT NULL,
+      -- revision 38：旧 protocol_code/protocol_version 列退役（协议身份由连接行
+      -- surface 经 accountidentity 派生），旧 type 列更名 account_type。
+      account_type text NOT NULL,
       name text NOT NULL,
-      type text NOT NULL,
       status text NOT NULL DEFAULT 'pending_test',
       credentials_encrypted text NOT NULL,
       credential_fingerprint text,

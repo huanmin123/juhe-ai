@@ -920,7 +920,7 @@ func TestGatewayChain5xxFailsOverToNextCandidate(t *testing.T) {
 			t.Fatalf("seed: %v: %v", query, err)
 		}
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_2', ?, 'prof_1', 'openai', 'v1', '账户二', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_2', ?, '账户二', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
 		fixture.systemAccount, mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key-2", "base_url": secondUpstream.URL}))
 	// local_priority 把首候选固定为 acc_1（chainPriorityRank 先读
 	// group_accounts.local_priority，低值在前，避免依赖 CJK 名称 collator）。
@@ -978,7 +978,7 @@ func TestGatewayChainAllUpstreamHTTPFailuresRenderExhaustion(t *testing.T) {
 			t.Fatalf("seed: %v: %v", query, err)
 		}
 	}
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_2', ?, 'prof_1', 'openai', 'v1', '账户二', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_2', ?, '账户二', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
 		fixture.systemAccount, mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key-2", "base_url": upstream.URL}))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, 'acc_2', 1, ?)`,
 		fixture.groupID, fixture.systemAccount, now)
@@ -1382,8 +1382,7 @@ func newErrorPolicyEffectsFixture(t *testing.T) *errorPolicyEffectsFixture {
 	statements := []string{
 		`CREATE TABLE accounts (
 			id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL DEFAULT 'sys_owner',
-			protocol_code TEXT, protocol_version TEXT,
-			name TEXT NOT NULL DEFAULT '账户', type TEXT NOT NULL DEFAULT 'api_key',
+			name TEXT NOT NULL DEFAULT '账户', account_type TEXT NOT NULL DEFAULT 'api_key',
 			status TEXT NOT NULL DEFAULT 'active', schedulable INTEGER NOT NULL DEFAULT 1, availability_schedule_gate INTEGER,
 			config_revision INTEGER NOT NULL DEFAULT 1,
 			dispatch_revision INTEGER NOT NULL DEFAULT 1, last_health_success_at TEXT,
@@ -1396,6 +1395,11 @@ func newErrorPolicyEffectsFixture(t *testing.T) *errorPolicyEffectsFixture {
 			account_expires_at TEXT, deleted_at TEXT, updated_at TEXT NOT NULL DEFAULT '',
 			authorization_instance_source_account_id TEXT,
 			authorization_instance_authorization_id TEXT)`,
+		// revision 38：协议身份派生读 account_connections（无行回落 openai/v1）。
+		`CREATE TABLE account_connections (
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, connection_preset_code TEXT NOT NULL DEFAULT '',
+			protocol_surface_code TEXT, base_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE group_accounts (
 			group_id TEXT NOT NULL, system_account_id TEXT NOT NULL, account_id TEXT NOT NULL,
 			enabled INTEGER NOT NULL, account_authorization_id TEXT)`,

@@ -155,7 +155,7 @@ func TestGatewayChainGroupFallbackAfterFirstGroupExhausted(t *testing.T) {
 	// fallback 分组 + 账户 + 绑定 + 模型 + 策略第二跳。
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES ('group_fb', ?, 1, 'personal')`, fixture.systemAccount)
 	fallbackCredentials := mustEncryptCredentials(t, map[string]any{"api_key": "sk-upstream-account-key", "base_url": fallbackUpstream.URL})
-	seed(`INSERT INTO accounts (id, system_account_id, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_fb', ?, 'prof_1', 'openai', 'v1', 'fallback 账户', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id) VALUES ('acc_fb', ?, 'fallback 账户', 'api_key', 'active', 1, ?, NULL, 'mdl_gpt-test')`,
 		fixture.systemAccount, fallbackCredentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES ('group_fb', ?, 'acc_fb', 1, ?)`,
 		fixture.systemAccount, now)

@@ -759,6 +759,9 @@ func TestW1OwnerListSchedulesPagingAndScoreReaderErrors(t *testing.T) {
 		if account == "acct-2" {
 			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,health_check_connection_id,status) VALUES ('acct-2','sys','Second account','gpt','gpt','conn-acct-2','active')`)
 			w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
+			// v27 数据契约：每个资源账户至少一个 exact 支持锚点，否则
+			// CreateSchedule 的上游映射解析 fail closed（无锚点→不支持拒绝）。
+			w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct-2','asm-acct-2-sol','gpt-5.6-sol','exact')`)
 		}
 		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: account, Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err != nil {
 			t.Fatal(err)

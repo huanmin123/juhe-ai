@@ -246,6 +246,8 @@ func TestChainCatalogBuiltinStaticDerivedCapabilitiesSurviveCacheHit(t *testing.
 // TestChainCatalogBuiltinStaticDerivedParityWithAdminFace: 同一组样本模型
 // （至少含 gpt-5.6-terra）在 chat 面（真实读取链）与管理面
 // （providers.ApplyBuiltInStaticDerivedFields）解析出完全相同的能力集合。
+// gpt-5.6-sol 的 chat 面胜出行是 global custom 覆盖行（BUG-0229 只继承三个
+// 能力键、GenParams 保持空），其三键继承值仍须与静态解析器输出同值。
 func TestChainCatalogBuiltinStaticDerivedParityWithAdminFace(t *testing.T) {
 	fixture := newChainFixture(t)
 	seedBuiltinStaticDerivedRows(t, fixture)
@@ -302,13 +304,24 @@ func TestChainCatalogBuiltinStaticDerivedParityWithAdminFace(t *testing.T) {
 		}
 		// 生成参数能力：管理面 map 与 chat 面 RawMessage 序列化为同一 JSON
 		// （两侧同源解析器，map 键序由编码器归一）。
-		adminRaw, err := json.Marshal(admin.GenerationParameterCapabilities)
-		if err != nil {
-			t.Fatalf("marshal admin capabilities: %v", err)
-		}
-		if string(chatItem.GenerationParameterCapabilities) != string(adminRaw) {
-			t.Fatalf("%s generationParameterCapabilities chat=%s admin=%s",
-				sample.model, chatItem.GenerationParameterCapabilities, adminRaw)
+		// 2026-11-28 归因：73b1cb8b1 把 sol 的覆盖行 personal→global（personal
+		// 随 P5c1 退役）后，chat 面 gpt-5.6-sol 的胜出行从 builtin 行变为
+		// custom global 行；BUG-0229 契约 custom 行只继承三个能力键、不做静态
+		// GenParams 兜底（管理面 custom 读臂同样不套
+		// ApplyBuiltInStaticDerivedFields，两面同构），故仅 built_in 胜出行与
+		// 静态解析器比对 GenParams，custom 胜出行断言保持为空。
+		if chatItem.Scope == "built_in" {
+			adminRaw, err := json.Marshal(admin.GenerationParameterCapabilities)
+			if err != nil {
+				t.Fatalf("marshal admin capabilities: %v", err)
+			}
+			if string(chatItem.GenerationParameterCapabilities) != string(adminRaw) {
+				t.Fatalf("%s generationParameterCapabilities chat=%s admin=%s",
+					sample.model, chatItem.GenerationParameterCapabilities, adminRaw)
+			}
+		} else if len(chatItem.GenerationParameterCapabilities) != 0 {
+			t.Fatalf("%s custom-won row generationParameterCapabilities must stay empty（BUG-0229：custom 行不做静态 GenParams 兜底）: %s",
+				sample.model, chatItem.GenerationParameterCapabilities)
 		}
 	}
 }

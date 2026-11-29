@@ -22,11 +22,9 @@ func TestLoadAPIKeyRuntimeDetails(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1",
+		providerCode: "gpt",
 		fingerprints: &fingerprints})
 	// Key #1（索引 0）进入 error 态并带计数；Key #2 无运行态行 → active 兜底。
 	h.seedState(t, "acc", fingerprints[0], map[string]any{
@@ -89,11 +87,9 @@ func TestLoadAPIKeyRuntimeDetails(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc-single", keyCount: 1, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1"})
+		providerCode: "gpt"})
 	if items, err := h.store.LoadAPIKeyRuntimeDetails(context.Background(), "acc-single"); err != nil || len(items) != 0 {
 		t.Fatalf("single key pool must render empty: %v %v", items, err)
 	}
@@ -108,9 +104,9 @@ func TestLoadAPIKeyRuntimeDetailsDecryptFailure(t *testing.T) {
 	h := openTestDB(t)
 	h.seedSchema(t)
 	h.exec(t, `
-    INSERT INTO accounts (id, system_account_id, name, type, status, schedulable,
-      vendor_code, protocol_code, protocol_version, config_revision, credentials_encrypted)
-    VALUES ('acc-bad', 'sys-owner', 'bad', 'api_key', 'active', 1, 'openai', 'openai', 'v1', 1, 'not-an-envelope')`)
+    INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
+      vendor_code, config_revision, credentials_encrypted)
+    VALUES ('acc-bad', 'sys-owner', 'bad', 'api_key', 'active', 1, 'openai', 1, 'not-an-envelope')`)
 	items, err := h.store.LoadAPIKeyRuntimeDetails(context.Background(), "acc-bad")
 	if err != nil {
 		t.Fatalf("decrypt failure must not propagate: %v", err)

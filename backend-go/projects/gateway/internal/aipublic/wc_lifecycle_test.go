@@ -613,8 +613,8 @@ func TestWCAccountUpdateDeleteBranches(t *testing.T) {
 func TestWCAccountRejectsNonAPIKeyRow(t *testing.T) {
 	env := newWCLifeEnv(t)
 	accountID := wcAddAccount(t, env, wcAccountBase)
-	// 直接改行类型模拟存量 oauth 账号。
-	if _, err := env.db.Exec(fixtureBind(`UPDATE accounts SET type = 'oauth' WHERE id = ?`), accountID); err != nil {
+	// 直接改行类型模拟存量 oauth 账号（revision 38：type 列已更名 account_type）。
+	if _, err := env.db.Exec(fixtureBind(`UPDATE accounts SET account_type = 'oauth' WHERE id = ?`), accountID); err != nil {
 		t.Fatal(err)
 	}
 	status, payload, _ := env.doAuth(http.MethodPost, Prefix+"/account/update", `{"accountId":"`+accountID+`","name":"x"}`, wcLifeToken)

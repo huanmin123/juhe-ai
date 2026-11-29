@@ -6,8 +6,8 @@ package main
 //  1. 创建（videos/generations 报文改写 + Bearer 认证 + /api/paas/v4 服务根
 //     URL 归一 + params 回显）→ 轮询 in_progress → completed（url 冻结进
 //     artifact）→ content 经绝对 URL 无凭据直连下载 mp4 + 终态 usage spool
-//    （按次计费口径：成本 = VideoOutputCostPerCall × 1 = 1 元/次 ÷7.0，usage 行不落
-//    秒计量也不打 usage_missing，2026-10-05 按次计费批）；
+//    （cogvideox-3 无价：统一 resolver unpriced 显式落 0 + 请求自算秒计量
+//    照落，不打 usage_missing；非对话媒体统一计费设计 §152）；
 //  2. task_status=FAIL → failed 终态（task_status 摘要 code + cost 0）；
 //  3. DELETE 取消（glm 无上游取消 API → 不发上游请求，本地收敛 cancelled）。
 //
@@ -104,7 +104,7 @@ func seedMediaGlmVideoAccount(t *testing.T, fixture *chainFixture, id, baseURL, 
 		},
 	}
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES ('group_glm_video', ?, 1, 'personal')`, fixture.systemAccount)
-	seed(`INSERT INTO accounts (id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'glm', 'profile_glm_general_openai_v1', 'openai', 'v1', ?, 'api_key', 'active', 1, 0, 0, 'video', ?, NULL)`,
+	seed(`INSERT INTO accounts (id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'glm', ?, 'api_key', 'active', 1, 0, 0, 'video', ?, NULL)`,
 		id, fixture.systemAccount, id, mustEncryptCredentials(t, credentials))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 		VALUES ('group_glm_video', ?, ?, 1, '2026-10-04T00:00:00.000Z')`, fixture.systemAccount, id)
@@ -217,10 +217,11 @@ func TestChainMediaGlmVideoFullFlowLifecycle(t *testing.T) {
 		}
 	}
 
-	// media_jobs 行终态 completed + 任务 id 回填（2026-10-05 按次计费批）。
-	// cogvideox-3 目录行已随 2025 前模型清理批移除：glm 视频面无按次价 →
-	// cost 0，请求自算秒计量照落 usage 行（契约 §2.8：计量照落成本不虚计；
-	// glm 现役视频模型收录后恢复按次计费）。
+	// media_jobs 行终态 completed + 任务 id 回填。cogvideox-3 目录行已随
+	// 2025 前模型清理批移除，静态媒体层亦无该行 → 统一 resolver 无候选
+	// 记 unpriced（本 fixture 精确行无媒体价，落 ambiguous_numeric_suffix），
+	// cost 0；请求自算秒计量照落 usage 行（非对话媒体统一计费设计 §152：
+	// unpriced 显式落 0，不用 NULL 表达缺价，也不打 usage_missing）。
 	var status, upstreamJobID string
 	var costUsd float64
 	if err := fixture.db.QueryRow(`SELECT status, upstream_job_id, cost_usd FROM media_jobs WHERE id = ?`, jobID).Scan(&status, &upstreamJobID, &costUsd); err != nil {
@@ -230,7 +231,7 @@ func TestChainMediaGlmVideoFullFlowLifecycle(t *testing.T) {
 		t.Fatalf("media_jobs = %s/%s, want completed/%s", status, upstreamJobID, providerJobID)
 	}
 	if costUsd != 0 {
-		t.Fatalf("glm 无目录价 cost_usd = %v, want 0（2025 前模型清理批后兜底）", costUsd)
+		t.Fatalf("glm 无目录价 cost_usd = %v, want 0（unpriced 显式 0，§152）", costUsd)
 	}
 
 	// content 下载：completed 的 url 是引擎渲染的绝对 URL（不经记录层），
@@ -255,18 +256,19 @@ func TestChainMediaGlmVideoFullFlowLifecycle(t *testing.T) {
 	}
 
 	// 终态 usage：spool 链异步落盘，completed 有请求自算秒计量但目录无价
-	// （2025 前模型清理批移除 cogvideox 行）：usage 行计量照落、无 costUsd、
-	// 不打 usage_missing（契约 §2.8：计量照落成本不虚计）。请求 seconds=6
-	// 经 GLM adapter 档位量化（P1，glmDurationSecondsOf 就近取档）折到 5s
-	// 档出站口径，快照与计量按量化后的 5 落行。
+	// （2025 前模型清理批移除 cogvideox 行）：usage 行计量照落、成本显式落
+	// 0 + unpriced（非对话媒体统一计费设计 §152/无价 video 行口径：unpriced
+	// 记 0，不用 NULL 表达缺价）、不打 usage_missing。请求 seconds=6 经 GLM
+	// adapter 档位量化（P1，glmDurationSecondsOf 就近取档）折到 5s 档出站
+	// 口径，快照与计量按量化后的 5 落行。
 	record := waitGlmSpoolRecord(t, spoolDir, func(text string) bool {
 		return strings.Contains(text, `"endpoint":"/v1/video/generations"`) && strings.Contains(text, `"model":"cogvideox-3"`)
 	}, "glm completed 无价兜底终态记录")
 	if !strings.Contains(record, `"outputVideoSeconds":5`) {
 		t.Fatalf("glm 无价 usage 行缺少 outputVideoSeconds=5（seconds=6 档位量化）: %s", record)
 	}
-	if strings.Contains(record, `"costUsd"`) {
-		t.Fatalf("glm 无价 usage 行不得落 costUsd: %s", record)
+	if !strings.Contains(record, `"costUsd":0`) {
+		t.Fatalf("glm unpriced usage 行应显式落 costUsd=0（§152，不用 NULL 表达缺价）: %s", record)
 	}
 	if strings.Contains(record, "usageMissing") {
 		t.Fatalf("glm 无价但有计量 usage 行不得打 usage_missing: %s", record)

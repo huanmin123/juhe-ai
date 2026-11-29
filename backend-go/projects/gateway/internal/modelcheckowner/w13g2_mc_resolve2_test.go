@@ -19,11 +19,11 @@ func w13g2McResolveBase(t *testing.T, db *sql.DB) *BusinessTargetSource {
 	for _, stmt := range []string{
 		// v16 契约：探针身份 = (vendor_code, 健康检查连接 preset)。
 		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`,
-		`INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,protocol_version,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-1','sys-1','gpt','gpt','openai','1','api_key',3,7,'active', 1,'responses_sse','conn-acct-1',?,'Account 1')`,
+		`INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-1','sys-1','gpt','gpt','api_key',3,7,'active', 1,'responses_sse','conn-acct-1',?,'Account 1')`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.invalid/v1', 1)`,
 		`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-1','sys-1','group-1', 1)`,
 		`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('auth-1','account','acct-1','sys-1','sys-1','use','active','2027-01-01T00:00:00Z')`,
-		`INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,protocol_code,protocol_version,type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,account_expires_at,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('inst-1','sys-1','gpt','gpt','openai','1','api_key',3,7,'disabled', 1,'responses_sse','conn-inst-1',?,'2027-01-01T00:00:00Z','auth-1','acct-1','Instance 1')`,
+		`INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,account_expires_at,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('inst-1','sys-1','gpt','gpt','api_key',3,7,'disabled', 1,'responses_sse','conn-inst-1',?,'2027-01-01T00:00:00Z','auth-1','acct-1','Instance 1')`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-inst-1','inst-1','gpt_openai_v1','https://example.invalid/v1', 1)`,
 		`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('inst-1','sys-1','group-1','auth-1', 1)`,
 	} {
@@ -102,13 +102,13 @@ func TestW13g2McResolveDataBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 凭据类型不支持。
-	if _, err := db.Exec(`UPDATE accounts SET type='legacy' WHERE id='acct-1'`); err != nil {
+	if _, err := db.Exec(`UPDATE accounts SET account_type='legacy' WHERE id='acct-1'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := source.Resolve(ctx, runReq()); err == nil {
 		t.Fatalf("凭据类型不支持应拒绝")
 	}
-	if _, err := db.Exec(`UPDATE accounts SET type='api_key' WHERE id='acct-1'`); err != nil {
+	if _, err := db.Exec(`UPDATE accounts SET account_type='api_key' WHERE id='acct-1'`); err != nil {
 		t.Fatal(err)
 	}
 	_ = base

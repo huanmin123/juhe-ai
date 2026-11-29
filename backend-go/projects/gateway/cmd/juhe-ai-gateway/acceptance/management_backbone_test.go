@@ -75,8 +75,10 @@ func TestAcceptanceManagementBackbone(t *testing.T) {
 	})
 
 	t.Run("groups_and_route_strategies", func(t *testing.T) {
+		// 分组供应商维度已退役（groups.provider_code 2026-11-05 退役，创建面
+		// providerCode 入参被 createBody 白名单拒绝）：创建载荷不再携带该键。
 		_, created := client.do(http.MethodPost, "/__aisys__/api/groups", map[string]any{
-			"name": "验收分组" + runTag, "providerCode": "openai", "groupType": "personal",
+			"name": "验收分组" + runTag, "groupType": "personal",
 		}, wantStatus(http.StatusCreated))
 		group := data(created)
 		groupID := str(group["id"])

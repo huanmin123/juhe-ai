@@ -9,7 +9,6 @@ import (
 	"context"
 	"testing"
 	"time"
-
 )
 
 func TestBusinessEnforcementFallbackSyncsBindingLocalSnapshot(t *testing.T) {

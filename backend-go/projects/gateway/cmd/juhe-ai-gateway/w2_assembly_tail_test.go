@@ -657,10 +657,9 @@ func w2cSeedChainRows(t *testing.T, db *sql.DB, upstreamBaseURL string) {
 		}
 	}
 	seedTxExec(`INSERT INTO juhe_business.accounts (
-			id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			name, type, status, schedulable, credentials_encrypted, health_check_endpoint_mode,
+			id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, schedulable, credentials_encrypted, health_check_endpoint_mode,
 			created_at, updated_at
-		) VALUES ('w2c_acc', 'sys_admin', 'gpt', 'gpt', 'openai', 'v1',
+		) VALUES ('w2c_acc', 'sys_admin', 'gpt', 'gpt',
 			'W2C 账户', 'api_key', 'active', 1, $1, 'chat_json', $2, $3)`,
 		sealed, now, now)
 	seedTxExec(`INSERT INTO juhe_business.group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at)

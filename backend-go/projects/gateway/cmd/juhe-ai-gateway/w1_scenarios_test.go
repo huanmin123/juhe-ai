@@ -148,9 +148,12 @@ func TestW1ScenarioInvalidJSONBody(t *testing.T) {
 func TestW1ScenarioMissingModel(t *testing.T) {
 	scenario := newW1ScenarioChain(t, w1UpstreamChat("不应被调用"))
 	status, body := chainV1ChatRequest(t, scenario.serverURL, scenario.apiKey, `{"messages":[]}`)
-	// 当前实现契约（BUG-0325 修复批）：模型过滤层无法按支持模型匹配调度时
-	// 404 + model_not_found（客户端参数错误语义，不可重试）。
-	if status != http.StatusNotFound || !strings.Contains(body, "model_not_found") || !strings.Contains(body, "请求缺少 model") {
+	// §8 落地后的现行契约（revision 38，candidatefilter.go 派发层耗尽注释）：
+	// 缺 model 在路由层按 missing_requested_model 跳过（不进声明终态二分），
+	// 派发层模型过滤耗尽统一 503 model_target_group_unavailable；404
+	// model_not_found 由路由声明可见性快照独占。文案保留「请求缺少 model」
+	// （BUG-0325 修复批文案不变语义）。
+	if status != http.StatusServiceUnavailable || !strings.Contains(body, "model_target_group_unavailable") || !strings.Contains(body, "请求缺少 model") {
 		t.Fatalf("缺 model = %d body=%s", status, body)
 	}
 }

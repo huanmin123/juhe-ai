@@ -935,17 +935,22 @@ func acceptanceChatConnectionModes(preset string) ([]string, string) {
 	}
 }
 
-// createGroup 创建 personal 分组（默认 gpt 供应商）。
+// createGroup 创建 personal 分组。
 func (f *fullchainFixture) createGroup(name string) string {
 	f.t.Helper()
 	return f.createGroupWithProvider(name, "gpt")
 }
 
-// createGroupWithProvider 创建指定供应商的 personal 分组。
+// createGroupWithProvider 创建 personal 分组。分组供应商维度已退役
+// （groups.provider_code 2026-11-05 起退役，创建面 providerCode 入参被
+// internal/groups createBody 白名单拒绝——「分组参数无效」；2026-11-28
+// 8497bdd54 创建面收口后 harness 同批跟进）：providerCode 参数降级为调用点
+// 可读性标签，不再进入创建载荷（分组不绑定供应商，普通分组可混编九家账户）。
 func (f *fullchainFixture) createGroupWithProvider(name, providerCode string) string {
 	f.t.Helper()
+	_ = providerCode
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/groups", map[string]any{
-		"name": name, "providerCode": providerCode, "groupType": "personal",
+		"name": name, "groupType": "personal",
 	}, wantStatus(http.StatusCreated))
 	groupID := str(data(created)["id"])
 	if groupID == "" {
@@ -957,7 +962,7 @@ func (f *fullchainFixture) createGroupWithProvider(name, providerCode string) st
 // createGroupWithType 创建分组；写面只接受 personal（退役类型由调用方断言 400）。
 func (f *fullchainFixture) createGroupWithType(name, groupType string, schedulingPolicy map[string]any) string {
 	f.t.Helper()
-	payload := map[string]any{"name": name, "providerCode": "gpt", "groupType": groupType}
+	payload := map[string]any{"name": name, "groupType": groupType}
 	if schedulingPolicy != nil {
 		payload["schedulingPolicy"] = schedulingPolicy
 	}

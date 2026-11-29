@@ -143,7 +143,7 @@ func TestT65GeminiCreateFromCodeDetectsProject(t *testing.T) {
 	if credentials["tier_id"] != "gcp_standard" {
 		t.Fatalf("tier_id: %v", credentials["tier_id"])
 	}
-	if owner := env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND system_account_id = ? AND vendor_code = 'gemini' AND type = 'google_oauth'`, accountID, adminID); owner != 1 {
+	if owner := env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND system_account_id = ? AND vendor_code = 'gemini' AND account_type = 'google_oauth'`, accountID, adminID); owner != 1 {
 		t.Fatalf("account row: %d", owner)
 	}
 

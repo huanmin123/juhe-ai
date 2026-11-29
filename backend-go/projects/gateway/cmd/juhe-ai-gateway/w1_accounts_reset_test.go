@@ -45,6 +45,13 @@ func w1sEnsureBusinessSchema(t *testing.T, db *sql.DB) {
 		`CREATE TABLE IF NOT EXISTS juhe_business.accounts (
 			id TEXT PRIMARY KEY, authorization_instance_authorization_id TEXT,
 			deleted_at TEXT)`,
+		// revision 38：协议身份派生读面（ProtocolCodeSQL/ProtocolVersionSQL）
+		// LEFT JOIN account_connections，缺表在 plan 阶段即 42P01；无行回落
+		// openai/v1，夹具只需表存在。
+		`CREATE TABLE IF NOT EXISTS juhe_business.account_connections (
+			id TEXT PRIMARY KEY, account_id TEXT NOT NULL, connection_preset_code TEXT NOT NULL DEFAULT '',
+			protocol_surface_code TEXT, base_url TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1,
+			created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')`,
 		`CREATE TABLE IF NOT EXISTS juhe_business.account_api_key_runtime_states (
 			id TEXT PRIMARY KEY, system_account_id TEXT, account_id TEXT,
 			key_fingerprint TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unverified',

@@ -32,7 +32,7 @@ func w13g2McSeedAccounts(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, row := range []string{
 		// v16 契约：探针身份 = (vendor_code, 健康检查连接 preset)。
-		`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code, protocol_code, type, config_revision, dispatch_revision, status, schedulable, health_check_connection_id) VALUES ('acct-1','sys-1','gpt','gpt','responses','api_key',3,7,'active', 1,'conn-acct-1')`,
+		`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code, account_type, config_revision, dispatch_revision, status, schedulable, health_check_connection_id) VALUES ('acct-1','sys-1','gpt','gpt','api_key',3,7,'active', 1,'conn-acct-1')`,
 		`INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.test', 1)`,
 		`INSERT INTO groups (id, system_account_id, enabled) VALUES ('grp-1','sys-1', 1)`,
 		`INSERT INTO group_accounts (account_id, system_account_id, group_id, enabled) VALUES ('acct-1','sys-1','grp-1', 1)`,
@@ -56,7 +56,7 @@ func TestW13g2McBusinessArms(t *testing.T) {
 	t.Run("claimSchedulesSelect", func(t *testing.T) {
 		fp.arm("FROM model_quality_schedules mqs JOIN")
 		defer fp.disarm()
-		src := &BusinessSchedulerSource{Business: s.db, OwnerID: "owner-1", }
+		src := &BusinessSchedulerSource{Business: s.db, OwnerID: "owner-1"}
 		if _, err := src.Claim(ctx, SchedulerScheduled, time.Now(), 5); err == nil {
 			t.Fatalf("应失败")
 		}
@@ -68,7 +68,7 @@ func TestW13g2McBusinessArms(t *testing.T) {
 		}
 		fp.arm("SET lease_owner=?,lease_until=?")
 		defer fp.disarm()
-		src := &BusinessSchedulerSource{Business: s.db, OwnerID: "owner-1", }
+		src := &BusinessSchedulerSource{Business: s.db, OwnerID: "owner-1"}
 		if _, err := src.Claim(ctx, SchedulerScheduled, time.Now(), 5); err == nil {
 			t.Fatalf("应失败")
 		}
@@ -76,7 +76,7 @@ func TestW13g2McBusinessArms(t *testing.T) {
 	t.Run("completeScheduled", func(t *testing.T) {
 		fp.arm("SET last_run_id=?,last_run_at=?")
 		defer fp.disarm()
-		src := &BusinessSchedulerSource{Business: s.db, OwnerID: "owner-1", }
+		src := &BusinessSchedulerSource{Business: s.db, OwnerID: "owner-1"}
 		err := src.CompleteScheduled(ctx, ScheduledPayload{ScheduleID: "sched-1", ScheduleRevision: 1, OwnerID: "owner-1"},
 			RunResult{RunID: "run-x", Status: "passed"})
 		if err == nil {

@@ -154,10 +154,11 @@ const authzPGFixtureSchema = `
       vendor_code text,
       connection_driver_code text DEFAULT '',
       oauth_type text,
-      protocol_code text DEFAULT '',
-      protocol_version text DEFAULT '',
+      -- revision 38：旧 protocol_code/protocol_version 列退役（协议身份由
+      -- account_connections.protocol_surface_code 经 accountidentity 派生），
+      -- 旧 type 列更名 account_type；protocols 旧表已删，不在夹具重建。
+      account_type text DEFAULT '',
       name text DEFAULT '',
-      type text DEFAULT '',
       status text DEFAULT 'pending_test',
       credentials_encrypted text DEFAULT '',
       credential_fingerprint text,
@@ -338,17 +339,6 @@ const authzPGFixtureSchema = `
       audio_output_usd_per_1m double precision,
       output_usd_per_image double precision,
       currency text DEFAULT 'USD'
-    );
-	CREATE TABLE IF NOT EXISTS juhe_business.protocols (
-      id text PRIMARY KEY,
-      code text DEFAULT '',
-      version text DEFAULT '',
-      name text DEFAULT '',
-      description text,
-      enabled integer DEFAULT 1,
-      created_at text DEFAULT '',
-      updated_at text DEFAULT '',
-      UNIQUE (code, version)
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
       account_id text DEFAULT '',

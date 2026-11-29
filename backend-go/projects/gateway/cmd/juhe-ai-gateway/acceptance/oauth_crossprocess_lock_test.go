@@ -64,10 +64,10 @@ func TestAcceptanceOAuthRefreshCrossProcessLock(t *testing.T) {
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO juhe_business.accounts
 		(id, config_revision, system_account_id, vendor_code, connection_driver_code,
-		 protocol_code, protocol_version, name, type, status, credentials_encrypted,
+		 name, account_type, status, credentials_encrypted,
 		 credential_mask, oauth_access_token_expires_at, oauth_refresh_token_present,
 		 proxy_profile_id, created_at, updated_at)
-		VALUES ($1, 1, 'sys_admin', 'gpt', 'gpt', 'openai', 'v1', '锁 E2E 账户', 'oauth',
+		VALUES ($1, 1, 'sys_admin', 'gpt', 'gpt', '锁 E2E 账户', 'oauth',
 		 'active', $2, '', $3, 1, $4, $5, $5)`,
 		accountID, sealed, expiredText, proxyID, nowText); err != nil {
 		t.Fatalf("seed oauth account: %v", err)

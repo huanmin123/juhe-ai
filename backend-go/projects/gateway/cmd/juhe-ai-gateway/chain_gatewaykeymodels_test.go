@@ -92,13 +92,13 @@ func gkmSeedAccount(t *testing.T, db *sql.DB, a gkmAccountSeed) {
 	}
 	// 供应商解耦（设计 §2.1）：vendor_code 是并集装载器 factProvider 的事实
 	// 来源；provider_code 旧列已随存储迁移退役，夹具只写 vendor_code。
+	// revision 38：protocol 两列退役（协议身份由连接行派生，无连接行兜底
+	// openai/v1，与 seed 默认 protocol/version 同值），a.profile 转账户名。
 	_, err := db.Exec(fixtureBind(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version,
-			name, type, status, capability_domain, schedulable, deleted_at, account_expires_at, cooldown_until,
+			id, system_account_id, vendor_code, name, account_type, status, capability_domain, schedulable, deleted_at, account_expires_at, cooldown_until,
 			authorization_instance_source_account_id, authorization_instance_authorization_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		a.id, a.owner, a.provider, a.profile, a.protocol, a.version,
-		a.id, a.accountType, a.status, a.capabilityDomain, schedulable, deletedAt, expiresAt, cooldownUntil,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		a.id, a.owner, a.provider, a.id, a.accountType, a.status, a.capabilityDomain, schedulable, deletedAt, expiresAt, cooldownUntil,
 		sourceID, instanceAuthz)
 	if err != nil {
 		t.Fatalf("seed account %s: %v", a.id, err)

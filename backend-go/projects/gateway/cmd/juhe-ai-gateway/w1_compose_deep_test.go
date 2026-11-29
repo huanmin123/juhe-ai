@@ -220,10 +220,12 @@ func w1qNewResetFixture(t *testing.T) *w1qResetFixture {
 	// loadRevalidateAccountRow 的列清单补齐（PG ADD COLUMN；供应商解耦后
 	// 连接身份列是 vendor_code，设计 §2.1）。
 	for _, column := range []string{
-		"vendor_code TEXT", "protocol_code TEXT", "protocol_version TEXT",
-		"type TEXT", "status TEXT", "schedulable INTEGER DEFAULT 1",
+		"vendor_code TEXT",
+		"account_type TEXT", "status TEXT", "schedulable INTEGER DEFAULT 1",
 		"config_revision INTEGER DEFAULT 1", "credentials_encrypted TEXT",
 		"availability_schedule_gate INTEGER",
+		// revision 38：协议身份派生锚 EffectiveAccountIDSQL 读该列。
+		"authorization_instance_source_account_id TEXT",
 	} {
 		if _, err := db.Exec("ALTER TABLE juhe_business.accounts ADD COLUMN " + column); err != nil {
 			t.Fatalf("补齐 accounts 列 %s: %v", column, err)

@@ -84,7 +84,7 @@ func seedInteractionGeminiAccount(t *testing.T, fixture *chainFixture, id, baseU
 		"supported_endpoint_modes": []string{"interactions_json", "interactions_sse"},
 	}
 	seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES ('group_gem_int', ?, 1, 'personal')`, fixture.systemAccount)
-	seed(`INSERT INTO accounts (id, system_account_id, vendor_code, provider_protocol_profile_id, protocol_code, protocol_version, name, type, status, schedulable, concurrency_limit, priority, credentials_encrypted, deleted_at) VALUES (?, ?, 'gemini', 'profile_gemini_native_v1beta', 'gemini', 'v1beta', ?, 'api_key', 'active', 1, 0, 0, ?, NULL)`,
+	seed(`INSERT INTO accounts (id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, priority, credentials_encrypted, deleted_at) VALUES (?, ?, 'gemini', ?, 'api_key', 'active', 1, 0, 0, ?, NULL)`,
 		id, fixture.systemAccount, id, mustEncryptCredentials(t, credentials))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 		VALUES ('group_gem_int', ?, ?, 1, '2026-10-14T00:00:00.000Z')`, fixture.systemAccount, id)
@@ -93,7 +93,11 @@ func seedInteractionGeminiAccount(t *testing.T, fixture *chainFixture, id, baseU
 	seed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
 		VALUES (?, 'mdl_gem_int', 'gemini-3-pro', 'exact', '2026-10-14T00:00:00.000Z')`, id)
 	// B4 第一批单连接事实源：BaseURL 改连接行（credentials.base_url 不再消费）。
-	chainSeedAccountConnection(t, fixture.db, id, baseURL)
+	// gemini interactions 走 gemini 原生 surface（派生协议身份 gemini/v1beta）；
+	// v2 契约版本根由 base_url 承载（gatewaygemini.BuildUpstreamURL 剥 opPath
+	// 的 /v1beta 后与 base 版本根直拼）。
+	chainSeedAccountConnectionSurface(t, fixture.db, id, "gemini_native_v1beta", "gemini_v1beta", strings.TrimRight(baseURL, "/")+"/v1beta",
+		"interactions_json", "interactions_sse")
 	seed(`INSERT INTO route_strategies (id, system_account_id, name, mode, config_json, status)
 		VALUES ('rs_gem_int', ?, 'gemini交互', 'normal', NULL, 'active')`, fixture.systemAccount)
 	seed(`INSERT INTO route_strategy_groups (id, route_strategy_id, system_account_id, group_id, priority, weight, status, created_at)
@@ -133,8 +137,8 @@ func TestChainInteractionAffinityLifecycle(t *testing.T) {
 	fixture := newChainFixture(t)
 	recorder := &interactionUpstreamRecorder{}
 	upstream := newInteractionsUpstream(t, recorder)
-	// v2 直拼契约：gemini base_url 是版本根（/v1beta），入站 /v1beta 已剥除。
-	keySecret := seedInteractionGeminiAccount(t, fixture, "acc_gem_int", upstream.URL+"/v1beta")
+	// v2 直拼契约：连接行 base_url 承载版本根（出站 /v1beta/interactions）。
+	keySecret := seedInteractionGeminiAccount(t, fixture, "acc_gem_int", upstream.URL)
 
 	chain, shutdown, err := composeGatewayChain(chainSmokeDeps(t, fixture, gatewaypreauth.SystemClock{}, filepath.Join(t.TempDir(), "spool")))
 	if err != nil {
@@ -202,8 +206,8 @@ func TestChainInteractionAffinityWriteFailure503(t *testing.T) {
 	fixture := newChainFixture(t)
 	recorder := &interactionUpstreamRecorder{}
 	upstream := newInteractionsUpstream(t, recorder)
-	// v2 直拼契约：gemini base_url 是版本根（/v1beta），入站 /v1beta 已剥除。
-	keySecret := seedInteractionGeminiAccount(t, fixture, "acc_gem_int", upstream.URL+"/v1beta")
+	// v2 直拼契约：连接行 base_url 承载版本根（出站 /v1beta/interactions）。
+	keySecret := seedInteractionGeminiAccount(t, fixture, "acc_gem_int", upstream.URL)
 
 	deps := chainSmokeDeps(t, fixture, gatewaypreauth.SystemClock{}, filepath.Join(t.TempDir(), "spool"))
 	deps.Affinity = gatewaygemini.NewInteractionAffinity(interactionAffinityFailingStore{})
@@ -299,8 +303,8 @@ func newInteractionDeleteBodyUpstream(t *testing.T) *httptest.Server {
 func TestChainInteractionAffinityDeleteFailureReleasesGlobalSlot(t *testing.T) {
 	fixture := newChainFixture(t)
 	upstream := newInteractionDeleteBodyUpstream(t)
-	// v2 直拼契约：gemini base_url 是版本根（/v1beta），入站 /v1beta 已剥除。
-	keySecret := seedInteractionGeminiAccount(t, fixture, "acc_gem_int_slot", upstream.URL+"/v1beta")
+	// v2 直拼契约：连接行 base_url 承载版本根（出站 /v1beta/interactions）。
+	keySecret := seedInteractionGeminiAccount(t, fixture, "acc_gem_int_slot", upstream.URL)
 
 	deps := chainSmokeDeps(t, fixture, gatewaypreauth.SystemClock{}, filepath.Join(t.TempDir(), "spool"))
 	deps.Affinity = gatewaygemini.NewInteractionAffinity(&interactionAffinityDeleteFailingStore{})

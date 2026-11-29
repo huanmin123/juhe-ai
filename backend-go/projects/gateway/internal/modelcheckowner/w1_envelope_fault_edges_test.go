@@ -458,7 +458,7 @@ func TestW1HTTPRunNowFaultEdges(t *testing.T) {
 		if _, err := db.Exec(`UPDATE accounts SET system_account_id='sys-1' WHERE id='acct'`); err != nil {
 			t.Fatal(err)
 		}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,'quick',70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,'quick',70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 		response = request(handler, "/quality-schedules/sch/run-now?systemAccountId=sys-1", `{"revision":0}`)
@@ -485,7 +485,7 @@ func TestW1HTTPRunNowFaultEdges(t *testing.T) {
 		if _, err := db.Exec(`UPDATE accounts SET system_account_id='sys-1' WHERE id='acct'`); err != nil {
 			t.Fatal(err)
 		}
-	if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,'quick',70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		if _, err := db.Exec(`INSERT INTO model_quality_schedules (id,revision,system_account_id,account_id,model,interval_minutes,profile,penalty_threshold,penalty_action,recovery_interval_minutes,enabled,next_run_at) VALUES ('sch',1,'sys-1','acct','gpt-6-luna',30,'quick',70,'fallback',10, 1,?)`, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			t.Fatal(err)
 		}
 		handle, acquired, _ := handler.RunNow.Active.TryStart(context.Background(), scheduleRunNowTargetKey("acct"), modelcheckactive.Summary{RunID: "existing", TargetID: "acct", Model: "gpt-6-luna"})

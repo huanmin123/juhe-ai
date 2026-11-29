@@ -60,11 +60,9 @@ func TestW9DStatesReaderArms(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	h.seedState(t, "acc", fps[0], map[string]any{"status": "rate_limited", "next_probe_at": plusMillis(-1_000)})
 	// 空归一化入参。
 	if states, err := h.store.LoadSelectionStatesByAccountIds(ctx, nil); err != nil || len(states) != 0 {
@@ -101,11 +99,9 @@ func TestW9DSummaryArms(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	h.seedState(t, "acc", fps[0], map[string]any{"status": "rate_limited", "next_probe_at": plusMillis(-1_000), "last_failure_at": plusMillis(-500)})
 	// 空 ids。
 	if out, err := h.store.LoadSummariesByAccountIds(ctx, nil); err != nil || len(out) != 0 {
@@ -122,8 +118,8 @@ func TestW9DSummaryArms(t *testing.T) {
 		t.Fatal("details missing accounts relation must fail")
 	}
 	db := h.db
-	db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT 'api_key', status TEXT NOT NULL DEFAULT 'active', schedulable INTEGER NOT NULL DEFAULT 1, availability_schedule_gate INTEGER, vendor_code TEXT, protocol_code TEXT, protocol_version TEXT, config_revision INTEGER NOT NULL DEFAULT 1, account_expires_at TEXT, credentials_encrypted TEXT NOT NULL DEFAULT '{}', authorization_instance_source_account_id TEXT, deleted_at TEXT)`)
-	db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, vendor_code, protocol_code, protocol_version, config_revision, credentials_encrypted) VALUES ('acc', 'sys-owner', 'account-acc', 'api_key', 'active', 1, 'openai', 'openai', 'v1', 1, '{}')`)
+	db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', account_type TEXT NOT NULL DEFAULT 'api_key', status TEXT NOT NULL DEFAULT 'active', schedulable INTEGER NOT NULL DEFAULT 1, availability_schedule_gate INTEGER, vendor_code TEXT, config_revision INTEGER NOT NULL DEFAULT 1, account_expires_at TEXT, credentials_encrypted TEXT NOT NULL DEFAULT '{}', authorization_instance_source_account_id TEXT, deleted_at TEXT)`)
+	db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, vendor_code, config_revision, credentials_encrypted) VALUES ('acc', 'sys-owner', 'account-acc', 'api_key', 'active', 1, 'openai', 1, '{}')`)
 	// detail rows err。
 	if _, err := db.Exec(`DROP TABLE account_api_key_runtime_states`); err != nil {
 		t.Fatal(err)
@@ -135,8 +131,8 @@ func TestW9DSummaryArms(t *testing.T) {
 		t.Fatal("details missing states relation must fail")
 	}
 	db.Exec(`DROP TABLE accounts`)
-	db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT 'api_key', status TEXT NOT NULL DEFAULT 'active', schedulable INTEGER NOT NULL DEFAULT 1, availability_schedule_gate INTEGER, vendor_code TEXT, protocol_code TEXT, protocol_version TEXT, config_revision INTEGER NOT NULL DEFAULT 1, account_expires_at TEXT, credentials_encrypted TEXT NOT NULL DEFAULT '{}', authorization_instance_source_account_id TEXT, deleted_at TEXT)`)
-	db.Exec(`INSERT INTO accounts (id, system_account_id, name, type, status, schedulable, vendor_code, protocol_code, protocol_version, config_revision, credentials_encrypted) VALUES ('acc', 'sys-owner', 'account-acc', 'api_key', 'active', 1, 'openai', 'openai', 'v1', 1, '{}')`)
+	db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', account_type TEXT NOT NULL DEFAULT 'api_key', status TEXT NOT NULL DEFAULT 'active', schedulable INTEGER NOT NULL DEFAULT 1, availability_schedule_gate INTEGER, vendor_code TEXT, config_revision INTEGER NOT NULL DEFAULT 1, account_expires_at TEXT, credentials_encrypted TEXT NOT NULL DEFAULT '{}', authorization_instance_source_account_id TEXT, deleted_at TEXT)`)
+	db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, vendor_code, config_revision, credentials_encrypted) VALUES ('acc', 'sys-owner', 'account-acc', 'api_key', 'active', 1, 'openai', 1, '{}')`)
 	db.Exec(`CREATE TABLE account_api_key_runtime_states (id TEXT PRIMARY KEY, system_account_id TEXT NOT NULL, account_id TEXT NOT NULL, key_fingerprint TEXT NOT NULL, key_index INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, failure_count INTEGER NOT NULL DEFAULT 0, consecutive_failures INTEGER NOT NULL DEFAULT 0, success_count INTEGER NOT NULL DEFAULT 0, cooldown_until TEXT, next_probe_at TEXT, probe_backoff_seconds INTEGER NOT NULL DEFAULT 0, recovery_started_at TEXT, last_attempt_at TEXT, last_success_at TEXT, last_failure_at TEXT, last_error_code TEXT, last_error_message TEXT, last_trace_id TEXT, last_probe_at TEXT, probe_claim_token TEXT, probe_claimed_until TEXT, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', UNIQUE(account_id, key_fingerprint))`)
 	// 解密失败 continue（summary）与空列表（details）。
 	h.exec(t, `UPDATE accounts SET credentials_encrypted='broken-envelope' WHERE id='acc'`)
@@ -160,11 +156,9 @@ func TestW9DDetailsArms(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	// 空 id 归一化。
 	if items, err := h.store.LoadAPIKeyRuntimeDetails(ctx, "  "); err != nil || len(items) != 0 {
 		t.Fatalf("empty id items=%v err=%v", items, err)
@@ -186,11 +180,9 @@ func TestW9DDetailsArms(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "src", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1"})
+		providerCode: "gpt"})
 	h.exec(t, `UPDATE accounts SET authorization_instance_source_account_id=NULL WHERE id='src'`)
 	// 来源账户视角：视图账户 acc 的明细取自 src 凭据池。
 	items, err := h.store.LoadAPIKeyRuntimeDetails(ctx, "acc")
@@ -220,11 +212,9 @@ func TestW9DRevalidateArms(t *testing.T) {
 		schedulable  int
 		configRev    int64
 		providerCode string
-		protocolCode string
-		protocolVer  string
 		fingerprints *[]string
 	}{id: "acc", keyCount: 2, status: "active", schedulable: 1, configRev: 1,
-		providerCode: "gpt", protocolCode: "openai", protocolVer: "v1", fingerprints: &fps})
+		providerCode: "gpt", fingerprints: &fps})
 	// 参数臂。
 	if _, err := h.store.RevalidatePool(ctx, "  ", 1); err == nil {
 		t.Fatal("blank account must fail")
@@ -250,11 +240,11 @@ func TestW9DRevalidateArms(t *testing.T) {
 	}
 	h.exec(t, `UPDATE accounts SET schedulable=1 WHERE id='acc'`)
 	// 不支持（oauth）。
-	h.exec(t, `UPDATE accounts SET type='oauth' WHERE id='acc'`)
+	h.exec(t, `UPDATE accounts SET account_type='oauth' WHERE id='acc'`)
 	if r, err := h.store.RevalidatePool(ctx, "acc", 1); err != nil || r.Reason != ReasonNotSupported {
 		t.Fatalf("unsupported reason=%q err=%v", r.Reason, err)
 	}
-	h.exec(t, `UPDATE accounts SET type='api_key' WHERE id='acc'`)
+	h.exec(t, `UPDATE accounts SET account_type='api_key' WHERE id='acc'`)
 	// changed==0：两个 key 均 active → 无可重试候选。
 	if r, err := h.store.RevalidatePool(ctx, "acc", 1); err != nil || r.Reason != ReasonNoRevalidatableKey {
 		t.Fatalf("no candidate reason=%q err=%v", r.Reason, err)

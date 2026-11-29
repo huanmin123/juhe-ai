@@ -188,10 +188,10 @@ func TestW14dSSOImportDuplicateNameFails(t *testing.T) {
 	// provider_protocol_profile_id 迁移壳列已随生产 accounts 退役，PG 载具不再插。
 	// v27 守卫：资源账户 INSERT 内联检查模型支持项引用并落锚点行。
 	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code,
-		protocol_code, protocol_version, name, type, status, credentials_encrypted,
+		name, account_type, status, credentials_encrypted,
 		health_check_supported_model_id, created_at, updated_at)
 		VALUES ('w14d-sso-dup', (SELECT id FROM system_accounts WHERE username='root'), 'xai',
-		'openai', 'v1', 'w14d-sso-name', 'oauth', 'active', '{}', 'supmdl-seed-w14d-sso-dup',
+		'w14d-sso-name', 'oauth', 'active', '{}', 'supmdl-seed-w14d-sso-dup',
 		'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`)
 	env.exec(t, `INSERT INTO account_supported_models
 		(account_id, id, upstream_model, match_mode, created_at, updated_at)

@@ -148,7 +148,7 @@ func (f *fixture) exec(t *testing.T, query string) {
 func seedPhysicalAccount(t *testing.T, f *fixture, id, ownerID string) {
 	t.Helper()
 	vendor, driver := provisionVendorIdentity("minimax")
-	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code, type, status,
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code, account_type, status,
 		config_revision, dispatch_revision, deleted_at)
 		VALUES (?, ?, ?, ?, 'oauth', 'active', 1, 1, NULL)`), id, ownerID, vendor, driver); err != nil {
 		t.Fatal(err)

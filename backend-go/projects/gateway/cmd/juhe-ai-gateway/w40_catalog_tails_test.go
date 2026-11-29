@@ -223,7 +223,7 @@ func ptrString(v string) *string { return &v }
 
 func TestChainMergeCatalogItemsIdentityAndEmpty(t *testing.T) {
 	items := []gatewayruntimecache.ProviderModelCatalogItem{
-		{ProviderCode: "a", Model: "  ", Scope: "global"},  // 空 model 直接跳过（388 臂）
+		{ProviderCode: "a", Model: "  ", Scope: "global"},   // 空 model 直接跳过（388 臂）
 		{ProviderCode: "A", Model: "m1", Scope: "built_in"}, // 身份键 a/m1
 		{ProviderCode: "b", Model: "m1", Scope: "global"},   // 身份键 b/m1（hybrid 身份保真，392 臂）
 		{ProviderCode: "a", Model: "m1", Scope: "global"},   // 同键更高优先级替换

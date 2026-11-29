@@ -565,7 +565,6 @@ func TestResolveConfiguredUpstreamModelMappingPostgresQueryUsesIntegerEnabledLit
 	}
 }
 
-
 // TestBusinessReadPathsContainNoLegacyModelColumns 锁定 v27 读路径契约：解析
 // 器、supportedModels、target fence 与 Business 双方 CheckContract 的
 // account_supported_models / account_entry_mappings / accounts 查询都不得

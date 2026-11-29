@@ -138,7 +138,7 @@ func TestWdAccountUsageHandlerGuardsAndSelectedAccounts(t *testing.T) {
 	fixture.exec(t,
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd)
 			VALUES ('global', 'account', 'acct-sel', '2026-09-04', 3, 30, 20, 0.3)`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-sel', '选中账户', 'sys-owner-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-sel', '选中账户', 'sys-owner-1', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 		`INSERT INTO juhe_business.vendors (code, name) VALUES ('openai', 'OpenAI')`,
 	)
@@ -196,8 +196,8 @@ func TestWdAccountUsageOptionsContract(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
 		`INSERT INTO juhe_business.vendors (code, name) VALUES ('openai', 'OpenAI')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-a', 'Alpha', 'sys-owner-1', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status, authorization_instance_authorization_id, authorization_instance_source_account_id, authorization_instance_owner_system_account_id) VALUES ('acct-inst', 'Alpha 实例', 'sys-grantee', 'api_key', 'openai', 'active', 'ra-1', 'acct-a', 'sys-owner-1')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-a', 'Alpha', 'sys-owner-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status, authorization_instance_authorization_id, authorization_instance_source_account_id, authorization_instance_owner_system_account_id) VALUES ('acct-inst', 'Alpha 实例', 'sys-grantee', 'api_key', 'openai', 'active', 'ra-1', 'acct-a', 'sys-owner-1')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-grantee', 'grantee', NULL)`,
 	)
@@ -260,10 +260,10 @@ func TestWdAccountUsageKeywordCallerAccountScope(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
 		// 过滤后的 admin（systemAccountId=sys-f）以 caller_account 视角检索。
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-own', 'AlphaOwn', 'sys-f', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-foreign', 'AlphaForeign', 'sys-other', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status, authorization_instance_authorization_id, authorization_instance_source_account_id) VALUES ('acct-inst', 'InstanceB', 'sys-f', 'api_key', 'openai', 'active', 'ra-2', 'acct-src')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-src', 'AlphaSource', 'sys-other', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-own', 'AlphaOwn', 'sys-f', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-foreign', 'AlphaForeign', 'sys-other', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status, authorization_instance_authorization_id, authorization_instance_source_account_id) VALUES ('acct-inst', 'InstanceB', 'sys-f', 'api_key', 'openai', 'active', 'ra-2', 'acct-src')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-src', 'AlphaSource', 'sys-other', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_business.groups (id, name, system_account_id) VALUES ('g-1', 'AlphaGroup', 'sys-f')`,
 		`INSERT INTO juhe_business.group_accounts (account_id, group_id, system_account_id, enabled) VALUES ('acct-foreign', 'g-1', 'sys-f', 1)`,
 		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, status, created_at, updated_at)
@@ -304,7 +304,7 @@ func TestWdAccountUsageKeywordCallerAccountScope(t *testing.T) {
 func TestWdAccountUsageTrendDailySeries(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-t', 'TrendAccount', 'sys-owner-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-t', 'TrendAccount', 'sys-owner-1', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd, cache_read_tokens, cache_write_tokens, thinking_tokens, last_used_at)
 			VALUES ('global', 'account', 'acct-t', '2026-09-04', 7, 70, 35, 0.7, 1, 2, 3, '2026-09-04T10:00:00.000Z')`,
@@ -373,7 +373,7 @@ func TestWdAccountUsageSummaryAdminScoped(t *testing.T) {
 func TestWdAiPerformanceBaseHandler(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-p1', 'PerfAccount', 'sys-owner-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-p1', 'PerfAccount', 'sys-owner-1', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 		`INSERT INTO juhe_stats.usage_rank_snapshots (system_account_id, scope_type, window_key, metric, snapshot_at, rank, scope_id, metric_value)
 			VALUES ('global', 'account', 'last7d', 'request_count', '2026-09-04T00:00:00.000Z', 1, 'acct-p1', 42)`,
@@ -422,9 +422,9 @@ func TestWdAiPerformanceBaseHandler(t *testing.T) {
 func TestWdAiPerformanceAccountsOptionsKeyword(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-k1', 'KeyAccount', 'sys-f', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-k2', 'OtherAccount', 'sys-f', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status, deleted_at) VALUES ('acct-k3', 'KeyAccount', 'sys-f', 'api_key', 'openai', 'active', '2026-01-01T00:00:00.000Z')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-k1', 'KeyAccount', 'sys-f', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-k2', 'OtherAccount', 'sys-f', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status, deleted_at) VALUES ('acct-k3', 'KeyAccount', 'sys-f', 'api_key', 'openai', 'active', '2026-01-01T00:00:00.000Z')`,
 	)
 	handler := fixture.deps.aiPerformanceAccountsHandler(false)
 	if recorder := wdGet(t, handler, "/?limit=51", adminAuth("")); recorder.Code != http.StatusBadRequest {
@@ -447,7 +447,7 @@ func TestWdAiPerformanceAccountsOptionsKeyword(t *testing.T) {
 func TestWdAiPerformanceScopedKeywordGroupVisibility(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-vis', 'VisibleAccount', 'sys-other', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-vis', 'VisibleAccount', 'sys-other', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_business.groups (id, name, system_account_id) VALUES ('g-v', 'VGroup', 'sys-f')`,
 		`INSERT INTO juhe_business.group_accounts (account_id, group_id, system_account_id, enabled) VALUES ('acct-vis', 'g-v', 'sys-f', 1)`,
 		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, status, expires_at, created_at, updated_at)
@@ -501,11 +501,11 @@ func TestWdUsageOverviewModelDistributionAndErrors(t *testing.T) {
 func TestWdAiHealthKeywordMatchesAccountNameDirectly(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-hit', 'k40 林夕', 'sys-user-1', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-miss', 'Unrelated', 'sys-user-1', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-special', 'rate 50%_off', 'sys-user-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-hit', 'k40 林夕', 'sys-user-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-miss', 'Unrelated', 'sys-user-1', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-special', 'rate 50%_off', 'sys-user-1', 'api_key', 'openai', 'active')`,
 		// 其他 system_account 的同名账户：作用域过滤必须把它挡在外面。
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-other', 'k40 林夕', 'sys-other', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-other', 'k40 林夕', 'sys-other', 'api_key', 'openai', 'active')`,
 	)
 	handler := fixture.deps.aiHealthListHandler(false)
 	itemIDs := func(target string) []string {
@@ -606,8 +606,8 @@ func TestWdAccountUsageOptionsIncludesAccountAuthorizations(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
 		`INSERT INTO juhe_business.vendors (code, name) VALUES ('openai', 'OpenAI')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-granted', 'Granted Alpha', 'sys-other', 'api_key', 'openai', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-stranger', 'Stranger Beta', 'sys-other-2', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-granted', 'Granted Alpha', 'sys-other', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-stranger', 'Stranger Beta', 'sys-other-2', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-other', 'other', 'Other Owner')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-other-2', 'other2', 'Other Two')`,
 		`INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, status, created_at, updated_at)
@@ -649,7 +649,7 @@ func TestWdAccountUsageKeepsRowsForDeletedAccounts(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
 		`INSERT INTO juhe_business.vendors (code, name) VALUES ('openai', 'OpenAI')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, type, vendor_code, status) VALUES ('acct-live', 'Live Account', 'sys-f', 'api_key', 'openai', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, account_type, vendor_code, status) VALUES ('acct-live', 'Live Account', 'sys-f', 'api_key', 'openai', 'active')`,
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd)
 			VALUES ('sys-f', 'caller_account', 'acct-live', '2026-09-04', 5, 50, 25, 0.5)`,
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd)

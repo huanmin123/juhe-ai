@@ -92,9 +92,13 @@ func w1kNormalRouteKeyRow(fixture *chainFixture, mode string, providers ...strin
 
 // w1kNormalResolver 装配带真实 normal 路由核心的 chainRouteResolver。
 func w1kNormalResolver(fixture *chainFixture) *chainRouteResolver {
+	normal := gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{})
+	// §8 声明可见性端口与生产组合根同形（chain_compose.go：与 /v1/models
+	// 并集装载共用同一 selector）；缺装配时终态判定显式报错。
+	normal.SetDeclarationVisibility(chainModelDeclarationVisibility{selector: fixture.selector})
 	return &chainRouteResolver{
 		cache:  fixture.cache,
-		normal: gatewayrouting.NewNormalModelRouteService(chainRoutingCache{cache: fixture.cache}, chainCapabilityFilter{}),
+		normal: normal,
 	}
 }
 

@@ -84,10 +84,10 @@ func TestW0219ListAvailabilityDirtyMarkerPostgres(t *testing.T) {
 		if _, err := tx.ExecContext(ctx, `
 	INSERT INTO juhe_business.accounts (
 	  id, system_account_id, vendor_code, connection_driver_code,
-	  protocol_code, protocol_version, name, type, credentials_encrypted,
+	  name, account_type, credentials_encrypted,
 	  health_check_endpoint_mode, authorization_instance_source_account_id,
 	  authorization_instance_authorization_id, created_at, updated_at
-	) VALUES ($1, 'w0219-sys', 'gpt', 'gpt', 'openai', 'v1', $1, 'api_key', 'w0219-creds', 'chat_json', $2, $3,
+	) VALUES ($1, 'w0219-sys', 'gpt', 'gpt', $1, 'api_key', 'w0219-creds', 'chat_json', $2, $3,
 	  '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')
 	ON CONFLICT (id) DO NOTHING`,
 			id, source, authorization); err != nil {

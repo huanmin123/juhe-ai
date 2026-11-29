@@ -793,7 +793,7 @@ func TestW2BChainAccountsSelectionArms(t *testing.T) {
 	seed(`INSERT INTO resource_authorizations (id, resource_type, resource_id, resource_owner_system_account_id,
 			grantee_system_account_id, status) VALUES ('auth-w2b', 'account', 'acc_inst', ?, ?, 'active')`,
 		fixture.systemAccount, fixture.systemAccount)
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable, credentials_encrypted, authorization_instance_authorization_id, authorization_instance_source_account_id) VALUES ('acc_inst', ?, 'openai', 'v1', '授权实例', 'api_key', 'active', 1, ?, 'auth-w2b', ?)`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, authorization_instance_authorization_id, authorization_instance_source_account_id) VALUES ('acc_inst', ?, '授权实例', 'api_key', 'active', 1, ?, 'auth-w2b', ?)`,
 		fixture.systemAccount, credentials, fixture.accountID)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 			VALUES (?, ?, 'acc_inst', 1, ?)`, fixture.groupID, fixture.systemAccount, now)
@@ -819,7 +819,7 @@ func TestW2BChainAccountsSelectionArms(t *testing.T) {
 
 	// 649：空 account_id 的绑定（accounts.id 也为空，INNER JOIN 成立）在模型
 	// 窗口去重处回退 row.ID。
-	seed(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable) VALUES ('', ?, 'openai', 'v1', '空ID账户', 'api_key', 'active', 1)`,
+	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable) VALUES ('', ?, '空ID账户', 'api_key', 'active', 1)`,
 		fixture.systemAccount)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 			VALUES (?, ?, '', 1, ?)`, fixture.groupID, fixture.systemAccount, now)
@@ -851,7 +851,7 @@ func TestW2BChainAccountsScanFaultArms(t *testing.T) {
 	seedChainBusinessSchema(t, plain)
 	seedChainStatsSchema(t, plain)
 	now := "2026-09-04T00:00:00.000Z"
-	if _, err := plain.Exec(`INSERT INTO accounts (id, system_account_id, protocol_code, protocol_version, name, type, status, schedulable) VALUES ('acc-w2b', 'sys-owner', 'openai', 'v1', 'W2B 账户', 'api_key', 'active', 1)`); err != nil {
+	if _, err := plain.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable) VALUES ('acc-w2b', 'sys-owner', 'W2B 账户', 'api_key', 'active', 1)`); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := plain.Exec(fixtureBind(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)

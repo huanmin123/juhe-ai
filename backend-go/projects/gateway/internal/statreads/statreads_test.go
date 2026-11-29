@@ -131,7 +131,8 @@ const pgTestSchema = `
 		system_account_id TEXT, key TEXT, value_json TEXT, updated_at TEXT);
 	CREATE TABLE juhe_business.accounts (
 		id TEXT PRIMARY KEY, name TEXT, system_account_id TEXT, vendor_code TEXT,
-		type TEXT, status TEXT, deleted_at TEXT, proxy_profile_id TEXT,
+		-- revision 38：旧 type 列更名 account_type（协议列已退役）。
+		account_type TEXT, status TEXT, deleted_at TEXT, proxy_profile_id TEXT,
 		capability_domain TEXT DEFAULT 'chat',
 		authorization_instance_source_account_id TEXT, authorization_instance_authorization_id TEXT,
 		authorization_instance_owner_system_account_id TEXT, last_used_at TEXT,
@@ -152,7 +153,10 @@ const pgTestSchema = `
 		client_ip TEXT, api_key_id TEXT, group_id TEXT, route_group_id TEXT,
 		compaction_expected INTEGER DEFAULT 0, security_policy_applied INTEGER DEFAULT 0,
 		pii_hits_json TEXT, account_id TEXT, provider_code TEXT, endpoint TEXT,
-		model TEXT, upstream_model TEXT, upstream_response_model TEXT, billed_service_tier TEXT,
+		model TEXT, upstream_model TEXT, upstream_response_model TEXT,
+		-- 以下四列对齐生产读面（usageRecordListSelectColumns）/ fresh DDL。
+		pricing_model TEXT, pricing_status TEXT, pricing_status_reason TEXT, model_match_mode TEXT,
+		billed_service_tier TEXT,
 		effective_reasoning_effort TEXT, model_mapping_applied INTEGER DEFAULT 0,
 		stream INTEGER DEFAULT 0, status_code INTEGER, success INTEGER DEFAULT 0,
 		failure_attribution TEXT, error_code TEXT, error_message TEXT,
@@ -651,8 +655,8 @@ func TestAccountUsagePageAggregatesAndPaginates(t *testing.T) {
 			VALUES ('global', 'account', 'acct-b', '2026-09-04', 30, 300, 200, 3.5, '2026-09-04T11:00:00.000Z')`,
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd)
 			VALUES ('global', 'account', 'acct-a', '2026-09-04', 10, 100, 50, 1)`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status) VALUES ('acct-b', '账户B', 'sys-owner-2', 'openai', 'api_key', 'active')`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status) VALUES ('acct-a', '账户A', 'sys-owner-1', 'openai', 'api_key', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-b', '账户B', 'sys-owner-2', 'openai', 'api_key', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-a', '账户A', 'sys-owner-1', 'openai', 'api_key', 'active')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-2', 'owner2', 'Owner Two')`,
 	}
@@ -704,7 +708,7 @@ func TestAccountUsageSummaryScopedCaller(t *testing.T) {
 func TestAiHealthListReadsHourlyStrip(t *testing.T) {
 	fixture := newFixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status, last_used_at) VALUES ('acct-a', '账户A', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T10:00:00.000Z')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at) VALUES ('acct-a', '账户A', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T10:00:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at)
 			VALUES ('acct-a', '2026-09-04T10', 'success', '2026-09-04T10:30:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at)
@@ -756,7 +760,7 @@ func TestAiPerformanceSeriesReadsHourly(t *testing.T) {
 	seed := []string{
 		`INSERT INTO juhe_stats.usage_stats_hourly (system_account_id, scope_type, scope_id, stat_hour, request_count, duration_ms_sum, duration_ms_count, duration_ms_max, first_token_ms_sum, first_token_ms_count, first_token_ms_max)
 			VALUES ('global', 'account', 'acct-a', '2026-09-04T10', 4, 400, 4, 150, 800, 4, 300)`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status) VALUES ('acct-a', '账户A', 'sys-owner-1', 'openai', 'api_key', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-a', '账户A', 'sys-owner-1', 'openai', 'api_key', 'active')`,
 	}
 	for _, statement := range seed {
 		if _, err := fixture.db.Exec(statement); err != nil {
@@ -820,7 +824,7 @@ func TestAccountUsageRowAuthorizationProjectionAndNFKCKeyword(t *testing.T) {
 	seed := []string{
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd)
 			VALUES ('global', 'account', 'acct-nfkc', '2026-09-04', 7, 70, 35, 0.7)`,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, type, status) VALUES ('acct-nfkc', 'GPT账户', 'sys-owner-1', 'openai', 'api_key', 'active')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-nfkc', 'GPT账户', 'sys-owner-1', 'openai', 'api_key', 'active')`,
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 	}
 	for _, statement := range seed {

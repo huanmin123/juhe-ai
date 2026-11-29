@@ -513,8 +513,9 @@ func (f *fullchainFixture) fullchainCreateGeminiVideoAccount(name, upstreamKey, 
 // §5.2）：管理面配置（gemini 分组 + veo 模型账户）→ 创建（predictLongRunning
 // 改写、统一 job 对象、provider=gemini、params 回显 seconds 进 ignored）→
 // 轮询 queued → completed（operation done 归一 + uri 冻结）→ content 经绝对
-// 签名 URL 无凭据直连下载 mp4 → 管理面 media-jobs 行终态（usage_missing 口
-// 径 cost=0，不虚计）→ 账户亲和（上游命中只打 gemini 账户 key 的 veo 端点）。
+// 签名 URL 无凭据直连下载 mp4 → 管理面 media-jobs 行终态（无 usage 按请求
+// 参数自算：8s 请求秒 × seed 秒价 $0.1/s = 0.8，1d8780e29 既立契约）→ 账户
+// 亲和（上游命中只打 gemini 账户 key 的 veo 端点）。
 func TestFullchainMediaVideoGeminiVeo(t *testing.T) {
 	requireFullchainGate(t)
 	f := startFullchainFixture(t)
@@ -592,15 +593,16 @@ func TestFullchainMediaVideoGeminiVeo(t *testing.T) {
 	}
 
 	// 管理面 media-jobs：行终态 completed 归因 gemini 账户；veo 无输出秒
-	// 回报且 seconds 属 ignored → cost_usd=0（契约 §2.8 usage_missing 不虚计）。
+	// 回报且 seconds 属 ignored → 无 usage 按请求参数自算（1d8780e29 既立
+	// 契约）：8s 请求秒 × seed 秒价 $0.1/s（720p 基档 baseUsd）= 0.8。
 	row := f.waitMediaJobRow(t, apiKeyID, jobID, func(row fullchainMediaJobRow) bool {
 		return row.Status == "completed"
 	}, "completed")
 	if row.AccountID != accountID {
 		t.Fatalf("MV gemini row accountId=%s, want %s", row.AccountID, accountID)
 	}
-	if row.CostUsd != 0 {
-		t.Fatalf("MV gemini row costUsd=%v, want 0（usage_missing 不虚计）", row.CostUsd)
+	if row.CostUsd != 0.8 {
+		t.Fatalf("MV gemini row costUsd=%v, want 0.8（8s × $0.1/s，无 usage 按请求参数自算）", row.CostUsd)
 	}
 
 	// 账户亲和 + 出站形态：gemini key 命中创建（predictLongRunning）与两轮
@@ -676,7 +678,8 @@ func (f *fullchainFixture) fullchainCreateMinimaxVideoAccount(name, upstreamKey,
 // minimax、params 回显 seed 进 ignored / metadata_applied 命中）→
 // 轮询 queued → queued → completed（status 归一 + file_download_url 冻结）→
 // content 经绝对 URL 无凭据直连下载 mp4 → 管理面 media-jobs 行终态
-// （按次计费口径 cost=roundCost(2/7)=0.2857142857，2026-10-05 按次计费批）→ 账户亲和（上游命中
+// （按秒计费口径 cost=roundCost(6×$0.0571428571)=0.3428571429，2026-11-20
+// 统一媒体计价批）→ 账户亲和（上游命中
 // 只打 minimax 账户 key 的 video_generation/query/files 端点）。
 func TestFullchainMediaVideoMinimaxHailuo(t *testing.T) {
 	requireFullchainGate(t)
@@ -754,17 +757,19 @@ func TestFullchainMediaVideoMinimaxHailuo(t *testing.T) {
 		t.Fatalf("MV minimax content 非 mp4 载荷（ftyp magic bytes 缺失）: % x", payload[:min(12, len(payload))])
 	}
 
-	// 管理面 media-jobs：行终态 completed 归因 minimax 账户；按次计费
-	//（2026-10-05 按次计费批；2026-10-17 国内价回正）：Hailuo 目录行按条主档 768P-6s 2.00 元/次 ÷7.0，
-	// 一次任务 = 一次调用，无秒计量也按次计（契约 §2.8 按次计费）。
+	// 管理面 media-jobs：行终态 completed 归因 minimax 账户；按秒计费
+	//（2026-11-20 统一媒体计价批 616fece76：权威价迁 seed media_pricing_json
+	// 按秒/参数自算）：Hailuo seed 目录行 720p 基档 $0.0571428571/s
+	//（768P-10s 4.00 元/条 ÷7.0 ÷10s 折算），请求 seconds=6、无 size →
+	// 6s × $0.0571428571/s（契约 §2.8 按秒自算）。
 	row := f.waitMediaJobRow(t, apiKeyID, jobID, func(row fullchainMediaJobRow) bool {
 		return row.Status == "completed"
 	}, "completed")
 	if row.AccountID != accountID {
 		t.Fatalf("MV minimax row accountId=%s, want %s", row.AccountID, accountID)
 	}
-	if row.CostUsd != 0.2857142857 {
-		t.Fatalf("MV minimax row costUsd=%v, want 0.2857142857（roundCost(2/7)，按次计费 VideoOutputCostPerCall × 1）", row.CostUsd)
+	if row.CostUsd != 0.3428571429 {
+		t.Fatalf("MV minimax row costUsd=%v, want 0.3428571429（roundCost(6 × $0.0571428571/s)，按秒计费）", row.CostUsd)
 	}
 
 	// 账户亲和 + 出站形态：minimax key 命中创建（POST /v1/video_generation）
