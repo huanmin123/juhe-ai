@@ -174,17 +174,41 @@ func seedFixtures(t *testing.T, db *sql.DB, fixtures []accountFixture) {
 			domainColumn = ", capability_domain"
 			domainValues = ", '" + f.domain + "'"
 		}
+		// revision 38（设计 §9.11）：EnsurePostgres fresh 库 accounts 无
+		// protocol 两列、type 已更名 account_type（协议身份由连接行派生，与
+		// 迁移执行器读面无关）；openLegacyDB 夹具刻意保留「加列前」旧形状
+		// （protocol_code/protocol_version/type），种子按实际表形状投影。
+		identityColumns, identityValues := "", ""
+		typeColumn := "account_type"
+		if legacyAccountsShape(t, db) {
+			identityColumns = ", protocol_code, protocol_version"
+			identityValues = ", 'openai', 'v1'"
+			typeColumn = "type"
+		}
 		statement := `INSERT INTO "juhe_business"."accounts"
-			(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-			 name, type, credentials_encrypted,
+			(id, system_account_id, vendor_code, connection_driver_code` + identityColumns + `,
+			 name, ` + typeColumn + `, credentials_encrypted,
 			 authorization_instance_source_account_id, deleted_at, created_at, updated_at` + domainColumn + `)
-			VALUES ('` + f.id + `', 'sys-1', 'gpt', 'gpt', 'openai', 'v1',
+			VALUES ('` + f.id + `', 'sys-1', 'gpt', 'gpt'` + identityValues + `,
 			 '` + f.id + `', 'api_key', '` + fixtureCredentials(t, f) + `',
 			 ` + source + `, ` + deletedAt + `, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z'` + domainValues + `)`
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("seed account %s: %v", f.id, err)
 		}
 	}
+}
+
+// legacyAccountsShape 报告库中 accounts 是否仍是「加列前」旧形状（存在
+// protocol_code 列）：openLegacyDB 夹具为 true，EnsurePostgres fresh 库为
+// false。只用于种子投影，不改迁移执行器行为。
+func legacyAccountsShape(t *testing.T, db *sql.DB) bool {
+	t.Helper()
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = 'protocol_code'`).Scan(&count); err != nil {
+		t.Fatalf("probe accounts shape: %v", err)
+	}
+	return count > 0
 }
 
 // accountDomain 读单个账户的落库域。

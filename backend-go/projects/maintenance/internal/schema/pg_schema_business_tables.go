@@ -171,38 +171,6 @@ var postgresSchemaBusinessTables = []PGStatement{
 	{
 		SchemaName: "juhe_business",
 		Source:     "business",
-		SQL: `CREATE TABLE IF NOT EXISTS protocols (
-      id text PRIMARY KEY,
-      code text NOT NULL,
-      version text NOT NULL,
-      name text NOT NULL,
-      description text,
-      enabled integer NOT NULL DEFAULT 1,
-      created_at text NOT NULL,
-      updated_at text NOT NULL,
-      UNIQUE (code, version)
-    )`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE TABLE IF NOT EXISTS protocol_endpoint_families (
-      id text PRIMARY KEY,
-      protocol_code text NOT NULL,
-      protocol_version text NOT NULL,
-      family_code text NOT NULL,
-      name text NOT NULL,
-      description text,
-      enabled integer NOT NULL DEFAULT 1,
-      created_at text NOT NULL,
-      updated_at text NOT NULL,
-      UNIQUE (protocol_code, protocol_version, family_code),
-      FOREIGN KEY (protocol_code, protocol_version) REFERENCES protocols(code, version)
-    )`,
-	},
-	{
-		SchemaName: "juhe_business",
-		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS proxy_profiles (
       id text PRIMARY KEY,
       system_account_id text NOT NULL,
@@ -646,20 +614,21 @@ END
 $$`,
 	},
 	{
-		// accounts 目标形态（设计 §2.1，迁移窗口 shim 已按 A 路线一次性收敛
-		// 撤除）：无 provider_code / provider_protocol_profile_id /
-		// client_compatibility；vendor_code / connection_driver_code NOT NULL 且
-		// 由 accounts_vendor_driver_consistency_check 强制相等（授权实例创建时
-		// 继承来源账户同值；generic_http / vendor NULL 账户已于 2026-11-05 退役）、
-		// oauth_type nullable。health_check_connection_id /
+		// accounts 目标形态（设计 §2.1/§9.11，revision 38 已完成最后一批收敛）：
+		// 无 provider_code / provider_protocol_profile_id / client_compatibility /
+		// protocol_code / protocol_version；vendor_code / connection_driver_code
+		// NOT NULL 且由 accounts_vendor_driver_consistency_check 强制相等（授权
+		// 实例创建时继承来源账户同值；generic_http / vendor NULL 账户已于
+		// 2026-11-05 退役）、oauth_type nullable。账户类型列名为 account_type
+		// （revision 38 由旧 `type` 列 RENAME 而来）；协议身份不再落库，读写面
+		// 由连接 preset registry surface 派生（shared/platform/accountidentity）。
+		// health_check_connection_id /
 		// health_check_endpoint_mode / health_check_supported_model_id 三列
 		// nullable（设计 §10 硬规则：不得 NOT NULL，创建事务先插 accounts（三字段
 		// 暂 NULL）、再写 connection/mode/support 关系，最后同一条 UPDATE 补齐——NOT NULL +
 		// 复合外键会让 fresh 库任何插入顺序都无法创建账户）；
 		// health_check_endpoint_mode CHECK 固定 §2.2 的 27 值（不得沿用旧
-		// 25 值）。type 列名与 protocol_code / protocol_version 列的最终收敛
-		// （account_type 重命名、protocol 列退役）按设计 §9 后续切片处理；
-		// 存量库的删列/改由迁移命令处理，ensure 不写 DROP。
+		// 25 值）。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS accounts (
@@ -672,10 +641,8 @@ $$`,
       connection_driver_code text NOT NULL,
       CONSTRAINT accounts_vendor_driver_consistency_check CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code),
       oauth_type text,
-      protocol_code text NOT NULL,
-      protocol_version text NOT NULL,
       name text NOT NULL,
-      type text NOT NULL,
+      account_type text NOT NULL,
       status text NOT NULL DEFAULT 'pending_test',
       credentials_encrypted text NOT NULL,
       credential_fingerprint text,
@@ -2175,10 +2142,8 @@ BEGIN
     new_accounts.vendor_code,
     new_accounts.connection_driver_code,
     new_accounts.oauth_type,
-    new_accounts.protocol_code,
-    new_accounts.protocol_version,
     new_accounts.name,
-    new_accounts.type,
+    new_accounts.account_type,
     new_accounts.status,
     new_accounts.proxy_profile_id,
     new_accounts.proxy_pool_id,
@@ -2229,10 +2194,8 @@ BEGIN
     old_accounts.vendor_code,
     old_accounts.connection_driver_code,
     old_accounts.oauth_type,
-    old_accounts.protocol_code,
-    old_accounts.protocol_version,
     old_accounts.name,
-    old_accounts.type,
+    old_accounts.account_type,
     old_accounts.status,
     old_accounts.proxy_profile_id,
     old_accounts.proxy_pool_id,

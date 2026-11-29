@@ -142,16 +142,8 @@ func seedPostgresDefaults(ctx context.Context, client postgresSeedClient, option
 	}
 	result.SchedulingPreferenceMigrationSealed = sealed
 
-	for _, protocol := range pgSeedProtocols {
-		if err := exec(pgSeedProtocolInsert, protocol.ID, protocol.Code, protocol.Version, protocol.Name, protocol.Description, protocol.Enabled, now, now); err != nil {
-			return PGSeedResult{}, err
-		}
-	}
-	for _, family := range pgSeedEndpointFamilies {
-		if err := exec(pgSeedEndpointFamilyInsert, family.ID, family.ProtocolCode, family.ProtocolVersion, family.Code, family.Name, family.Description, family.Enabled, now, now); err != nil {
-			return PGSeedResult{}, err
-		}
-	}
+	// protocols / protocol_endpoint_families seed 已随 revision 38 退役（旧表
+	// 删除，协议身份由 registry surface 派生）。
 
 	for _, group := range pgSeedGroups {
 		if err := exec(pgSeedGroupDefaultRepair, group.SystemAccountID, group.ID); err != nil {

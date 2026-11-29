@@ -25,6 +25,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // DefaultBatchSize 是分批只读扫描的批大小（schedprefmigration 同纪律：批间
@@ -139,7 +140,10 @@ type connectionRow struct {
 	BaseURL   string
 }
 
-// accountRow 是 accounts 的扫描投影（Envelope = credentials_encrypted 原文）。
+// accountRow 是 accounts 的扫描投影（Envelope = credentials_encrypted 原文；
+// Protocol 为 legacy accounts.protocol_code 值的派生投影——revision 38 起该
+// 列已退役，按 account_connections.protocol_surface_code 经 accountidentity
+// 同源 CASE 派生，无连接行回落 'openai'）。
 type accountRow struct {
 	ID       string
 	Vendor   string
@@ -189,10 +193,15 @@ func scanConnections(ctx context.Context, db *sql.DB, batchSize int) ([]connecti
 }
 
 // scanAccounts 分批只读扫描未删除账户（软删除账户的凭据不再被运行时消费，
-// 不进迁移面；连接行无删除语义，全量扫描）。
+// 不进迁移面；连接行无删除语义，全量扫描）。revision 38（设计 §9.11）：
+// accounts.protocol_code 列已退役，协议家族改由 accountidentity 从账户连接行
+// protocol_surface_code 派生（授权实例投影到来源账户连接；无连接行回落
+// 'openai'，与退役列的运行时值域一致）。
 func scanAccounts(ctx context.Context, db *sql.DB, batchSize int) ([]accountRow, error) {
-	query := `SELECT id, COALESCE(vendor_code, ''), protocol_code, credentials_encrypted FROM "juhe_business"."accounts"
-		WHERE deleted_at IS NULL AND ($1 = '' OR id > $1) ORDER BY id LIMIT $2`
+	query := `SELECT a.id, COALESCE(a.vendor_code, ''), ` +
+		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + `, a.credentials_encrypted
+		FROM "juhe_business"."accounts" a
+		WHERE a.deleted_at IS NULL AND ($1 = '' OR a.id > $1) ORDER BY a.id LIMIT $2`
 	after := ""
 	var rows []accountRow
 	for {
@@ -269,7 +278,7 @@ func planFromRows(rows planRows, secret string, now time.Time) *planOutput {
 		BalanceImpactNote: BalanceImpactNote,
 		Notes: []string{
 			"分类规则：空值按 registry 默认回填（generic 三 preset 无默认 → 复核桶）；裸 origin 补版本根；已合规（版本根后缀 / registry 默认值）不变；其余非空值进人工复核桶，不改数据。",
-			"家族判定：连接行按 connection_preset_code；账户凭据按 vendor_code + protocol_code 合成 preset 提示（glm 的 openai 协议账户按 general 档案根 /api/paas/v4，coding 连接根由各连接行 preset 承载）。",
+			"家族判定：连接行按 connection_preset_code；账户凭据按 vendor_code + 派生协议家族（revision 38 起 protocol_code 由连接行 protocol_surface_code 派生）合成 preset 提示（glm 的 openai 协议账户按 general 档案根 /api/paas/v4，coding 连接根由各连接行 preset 承载）。",
 			"qwen 口径：base_url 语义是 origin（v2 R6）——/compatible-mode/v1 后缀剥回 origin，裸根不变，空值不变，其余复核。",
 			"volcengine_openspeech 不在版本根词表内：registry 默认值原样保留，其余值复核。",
 			"凭据键缺失（oauth 等无 base_url 语义的凭据）原样跳过，不注入 base_url 键。",

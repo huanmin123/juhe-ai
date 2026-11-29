@@ -358,22 +358,6 @@ const pgSeedProviderInsert = `
         ON CONFLICT DO NOTHING
       `
 
-// pgSeedProtocolInsert seeds one protocols row.
-const pgSeedProtocolInsert = `
-        INSERT INTO "juhe_business"."protocols" (
-          id, code, version, name, description, enabled, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-        ON CONFLICT DO NOTHING
-      `
-
-// pgSeedEndpointFamilyInsert seeds one protocol_endpoint_families row.
-const pgSeedEndpointFamilyInsert = `
-        INSERT INTO "juhe_business"."protocol_endpoint_families" (
-          id, protocol_code, protocol_version, family_code, name, description, enabled, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-        ON CONFLICT DO NOTHING
-      `
-
 // pgSeedGroupDefaultRepair marks the built-in default group when its owner has
 // no default group yet（设计 §8：每 system_account_id 至多一个 is_default=1，
 // 唯一索引 idx_groups_owner_default_unique；判定只按 owner，无供应商维度）。
@@ -602,51 +586,10 @@ var pgSeedProviders = []pgSeedProvider{
 	},
 }
 
-// pgSeedProtocol mirrors DEFAULT_PROTOCOL_SEEDS.
-type pgSeedProtocol struct {
-	ID, Code, Version, Name, Description string
-	Enabled                              int
-}
-
-var pgSeedProtocols = []pgSeedProtocol{
-	{ID: "openai_v1", Code: "openai", Version: "v1", Name: "OpenAI v1", Description: "OpenAI-compatible v1 协议；接口族包含 Chat Completions 与 Responses", Enabled: 1},
-	{ID: "anthropic_v1", Code: "anthropic", Version: "v1", Name: "Anthropic v1", Description: "Anthropic 官方 v1 协议；接口族包含 Messages、Models 与 Message Token Counting", Enabled: 1},
-	{ID: "gemini_v1beta", Code: "gemini", Version: "v1beta", Name: "Gemini v1beta", Description: "Google Gemini v1beta 原生协议；接口族包含 Models、generateContent、streamGenerateContent、countTokens 与 embedContent", Enabled: 1},
-}
-
-// pgSeedEndpointFamily mirrors DEFAULT_PROTOCOL_ENDPOINT_FAMILY_SEEDS.
-type pgSeedEndpointFamily struct {
-	ID, ProtocolCode, ProtocolVersion, Code, Name, Description string
-	Enabled                                                    int
-}
-
-var pgSeedEndpointFamilies = []pgSeedEndpointFamily{
-	{ID: "openai_v1_chat_completions", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "chat_completions", Name: "Chat Completions", Description: "OpenAI v1 /chat/completions 接口族", Enabled: 1},
-	{ID: "openai_v1_responses", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "responses", Name: "Responses", Description: "OpenAI v1 /responses 接口族", Enabled: 1},
-	{ID: "anthropic_v1_messages", ProtocolCode: "anthropic", ProtocolVersion: "v1", Code: "messages", Name: "Messages", Description: "Anthropic v1 /messages 接口族", Enabled: 1},
-	{ID: "anthropic_v1_models", ProtocolCode: "anthropic", ProtocolVersion: "v1", Code: "models", Name: "Models", Description: "Anthropic v1 /models 接口族", Enabled: 1},
-	{ID: "anthropic_v1_message_token_counting", ProtocolCode: "anthropic", ProtocolVersion: "v1", Code: "message_token_counting", Name: "Message Token Counting", Description: "Anthropic v1 /messages/count_tokens 接口族", Enabled: 1},
-	{ID: "gemini_v1beta_models", ProtocolCode: "gemini", ProtocolVersion: "v1beta", Code: "models", Name: "Models", Description: "Gemini v1beta /models 接口族", Enabled: 1},
-	{ID: "gemini_v1beta_generate_content", ProtocolCode: "gemini", ProtocolVersion: "v1beta", Code: "generate_content", Name: "generateContent", Description: "Gemini v1beta :generateContent 接口族", Enabled: 1},
-	{ID: "gemini_v1beta_stream_generate_content", ProtocolCode: "gemini", ProtocolVersion: "v1beta", Code: "stream_generate_content", Name: "streamGenerateContent", Description: "Gemini v1beta :streamGenerateContent SSE 接口族", Enabled: 1},
-	{ID: "gemini_v1beta_count_tokens", ProtocolCode: "gemini", ProtocolVersion: "v1beta", Code: "count_tokens", Name: "countTokens", Description: "Gemini v1beta :countTokens 接口族", Enabled: 1},
-	{ID: "gemini_v1beta_embed_content", ProtocolCode: "gemini", ProtocolVersion: "v1beta", Code: "embed_content", Name: "embedContent", Description: "Gemini v1beta :embedContent 接口族", Enabled: 1},
-	// M3 媒体新增（媒体设计 §9/§11.2）：openai 协议族的厂商原生媒体端点族——
-	// 统一 /v1/video/generations、/v1/audio/speech 面承载，厂商原生报文经媒体 adapter
-	// 改写（minimax video_generation / t2a_v2，契约 §8）。
-	{ID: "openai_v1_video_generation", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "video_generation", Name: "Video Generation", Description: "OpenAI v1 统一 /videos 面承载的厂商原生视频生成任务形态", Enabled: 1},
-	{ID: "openai_v1_tts", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "tts", Name: "TTS", Description: "OpenAI v1 统一 /audio/speech 面承载的厂商原生语音合成形态", Enabled: 1},
-	// M3f 长音频任务族（媒体设计 §4.2，契约 §10.2）：openai 协议族的厂商
-	// 原生长转写端点族——统一 /v1/audio/jobs 面承载，厂商原生报文经长转写
-	// adapter 改写（首个上游 qwen paraformer 录音文件识别；沿 video_generation
-	// family 先例）。
-	{ID: "openai_v1_audio_transcription", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "audio_transcription", Name: "Audio Transcription", Description: "OpenAI v1 统一 /audio/jobs 面承载的厂商原生长音频转写任务形态", Enabled: 1},
-	// 2026-11-26 账户连接器/自由模型名改造：images/embeddings/rerank 同族
-	// 改名的协议族，供迁移生成同域 mapping 与请求侧 family 取值。
-	{ID: "openai_v1_images", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "images", Name: "Images", Description: "OpenAI v1 /images 接口族（同域改名，不做跨协议转换）", Enabled: 1},
-	{ID: "openai_v1_embeddings", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "embeddings", Name: "Embeddings", Description: "OpenAI v1 /embeddings 接口族（同域改名，不做跨协议转换）", Enabled: 1},
-	{ID: "openai_v1_rerank", ProtocolCode: "openai", ProtocolVersion: "v1", Code: "rerank", Name: "Rerank", Description: "OpenAI v1 /rerank 接口族（同域改名，不做跨协议转换）", Enabled: 1},
-}
+// revision 38（设计 §9.11）：protocols / protocol_endpoint_families 两张无读方
+// 旧表与其 seed（DEFAULT_PROTOCOL_SEEDS /
+// DEFAULT_PROTOCOL_ENDPOINT_FAMILY_SEEDS 的移植形态）已整包退役；协议身份由
+// connection preset registry surface 派生，不再落库。
 
 // pgSeedGroup mirrors the narrowed default-resource family (2026-10-07 默认
 // 资源收口): sys_admin seeds exactly one built-in default group. 供应商与上游
@@ -767,9 +710,9 @@ type pgSeedKeyValue struct {
 
 // EnsurePostgresSeeds applies the portable subset of seedPostgresDefaults in
 // Node statement order: default admin account, global settings, quota window
-// configs, quota scope binding backfills, vendors, protocols, endpoint
-// families, built-in groups, the external integration source row and system
-// settings. Every INSERT uses ON CONFLICT DO NOTHING and every UPDATE is a
+// configs, quota scope binding backfills, vendors, built-in groups, the
+// external integration source row and system settings.（protocols/endpoint
+// families seed 已随 revision 38 旧表退役删除。） Every INSERT uses ON CONFLICT DO NOTHING and every UPDATE is a
 // guarded repair, so repeated calls are idempotent. See the file header for
 // the seed statements that are intentionally not ported yet.
 func EnsurePostgresSeeds(ctx context.Context, db *sql.DB) (PGSeedResult, error) {
@@ -812,16 +755,8 @@ func EnsurePostgresSeeds(ctx context.Context, db *sql.DB) (PGSeedResult, error) 
 			return PGSeedResult{}, err
 		}
 	}
-	for _, protocol := range pgSeedProtocols {
-		if err := exec(pgSeedProtocolInsert, protocol.ID, protocol.Code, protocol.Version, protocol.Name, protocol.Description, protocol.Enabled, now, now); err != nil {
-			return PGSeedResult{}, err
-		}
-	}
-	for _, family := range pgSeedEndpointFamilies {
-		if err := exec(pgSeedEndpointFamilyInsert, family.ID, family.ProtocolCode, family.ProtocolVersion, family.Code, family.Name, family.Description, family.Enabled, now, now); err != nil {
-			return PGSeedResult{}, err
-		}
-	}
+	// protocols / protocol_endpoint_families seed 已随 revision 38 退役（旧表
+	// 删除，协议身份由 registry surface 派生）。
 	for _, group := range pgSeedGroups {
 		if err := exec(pgSeedGroupDefaultRepair, group.SystemAccountID, group.ID); err != nil {
 			return PGSeedResult{}, err

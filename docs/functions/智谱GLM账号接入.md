@@ -27,7 +27,7 @@
 
 - 智谱官方已公布三种 Coding Plan 接入端点；仓库当前只落地其中 Chat Completions 和 Anthropic Messages，Responses 端点进入“待实现的独立原生档案”，不能把官网事实误写成当前代码已支持。
 - Codex / OpenAI 客户端必须使用 Responses 协议时，适配目标是独立 `profile_glm_coding_openai_responses_v1` 直连 `/api/v1/responses`。原 `responses -> chat_completions` Chat-only 显式 bridge 已随 2026-11-07 跨协议映射退役删除；GLM Chat 账户不再承接 Responses 请求。
-- 通用 GLM API、GLM Coding Plan OpenAI Chat 和 GLM Coding Plan Anthropic v1 都用 API Key 鉴权，不是 OAuth；创建账户时应像 GPT 一样先区分接入类型，但底层 `accounts.type` 仍保存为 `api_key`。
+- 通用 GLM API、GLM Coding Plan OpenAI Chat 和 GLM Coding Plan Anthropic v1 都用 API Key 鉴权，不是 OAuth；创建账户时应像 GPT 一样先区分接入类型，但底层 `accounts.account_type`（revision 38 起由 `type` 更名）仍保存为 `api_key`。
 - 通用 GLM API、GLM Coding Plan OpenAI Chat、GLM Coding Plan Anthropic v1 和目标 Responses 档案必须使用不同 `provider_protocol_profile_id`，不能只靠同一个 `glm` 供应商和不同 `base_url` 混用，否则分组、额度、模型目录、账号测试和排障都会混在一起。
 
 ## 供应商与协议档案
@@ -65,7 +65,7 @@ OpenAI Chat 两套现有档案的账户真实能力仍只声明 `chat_completion
 
 当前选择 `智谱 GLM` 后展示三个已落地接入类型；Responses 目标档案在代码实施完成前不得出现在可提交导入枚举中：
 
-| 页面接入类型 | 底层 `accounts.type` | 协议档案 | 下游客户端画像 | 凭据字段 | 默认检查模型 |
+| 页面接入类型 | 底层 `accounts.account_type` | 协议档案 | 下游客户端画像 | 凭据字段 | 默认检查模型 |
 | --- | --- | --- | --- | --- | --- |
 | Chat API Key（通用 GLM） | `api_key` | `profile_glm_general_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.4` |
 | Coding API Key（GLM Coding Plan） | `api_key` | `profile_glm_coding_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.4` |
@@ -270,7 +270,7 @@ GLM 账户测试必须复用真实网关链路：
 | Schema（PostgreSQL） | `provider_protocol_profiles` 必须支持同一 `provider_code + protocol_code + protocol_version` 下多条档案，或新增 `connection_type/profile_kind` 参与业务唯一约束。 | 现有唯一约束如果只按供应商和协议版本，会阻止 `profile_glm_general_openai_v1` 与 `profile_glm_coding_openai_v1` 同时 seed；Anthropic Messages 档案也必须独立保存。（原"SQLite schema"口径为双方言时期表述，已随 2026-10-25 存储收口退役。） |
 | 供应商档案 | 在现有三个档案外新增目标 `profile_glm_coding_openai_responses_v1`、Responses profile family 和单个默认 GLM 分组，不复用 GPT 或官方 Anthropic 档案。 | 只靠 `base_url` 区分会导致模型目录、价格、账号测试和错误排障混用。 |
 | Driver 注册 | 新增 GLM provider driver、credential driver、model pricing/catalog driver 和前端 provider capability，不只新增数据库 seed。 | 未注册 driver 时会在凭据归一化、上游 URL 构造、模型目录或价格查找处失败。 |
-| 账户创建 | 前端、后端写接口、导入协议和外部推送接口都要显式接收 `providerProtocolProfileId`，编辑时默认不允许原地切换接入类型。 | 只保存 `accounts.type = api_key` 无法区分通用 API Key、Coding Plan Key 与 Coding Anthropic Key，后续无法判断额度、默认模型和测试入口。 |
+| 账户创建 | 前端、后端写接口、导入协议和外部推送接口都要显式接收 `providerProtocolProfileId`，编辑时默认不允许原地切换接入类型。 | 只保存 `accounts.account_type = api_key`（revision 38 起列名由 `type` 更名）无法区分通用 API Key、Coding Plan Key 与 Coding Anthropic Key，后续无法判断额度、默认模型和测试入口。 |
 | 导入导出 | GLM 导出必须输出可 round-trip 的 `providerProtocolProfileId`，导入预览、确认导入和导出 JSON 的字段白名单保持一致。 | 如果导出只保留 `providerCode/type/base_url`，重新导入时只能猜档案，容易把 Coding Key 导成通用账号。 |
 | Base URL | 通用档案默认 `https://open.bigmodel.cn/api/paas/v4`，Coding Chat 档案默认 `https://open.bigmodel.cn/api/coding/paas/v4`，Coding Anthropic 档案默认 `https://open.bigmodel.cn/api/anthropic/v1`，目标 Responses 档案默认 `https://open.bigmodel.cn/api/v1`；均为版本根语义（含服务/版本前缀），操作路径不含版本前缀，直拼不得生成重复 `/v1`、漏掉 `/chat/completions`、`/responses` 或误拼 Anthropic `/messages`。 | OpenAI SDK 的 `base_url` 语义与上游 HTTP API 原始路径容易混淆；Chat 与 Responses 根地址不同，错误复用 helper 会导致错端点。 |
 | Endpoint mode | 现有 GLM Chat 档案默认仅 `chat_json/chat_sse`，Anthropic 档案仅 Messages；目标 Responses 档案单独允许 `responses_json/responses_sse`。**（已随 2026-11-07 退役）** 原 Chat-only 账号的 `responses -> chat_completions` 显式 bridge 已删除，不再可用。 | 如果沿用 GPT API Key 默认四项能力，Responses 请求可能被误认为上游原生支持；跨协议 bridge 退役后，GLM Chat 账户不承接 Responses 入站，原生 Responses 需独立档案。 |
@@ -311,7 +311,7 @@ GLM 账户测试必须复用真实网关链路：
 }
 ```
 
-`providerProtocolProfileId` 是导入协议层用于区分同供应商多 API Key 接入类型的唯一字段。后端落库时以 `providerCode + providerProtocolProfileId` 校验目标档案，再保存 `accounts.type = api_key`；不能只靠用户手填 `base_url` 推断档案。
+`providerProtocolProfileId` 是导入协议层用于区分同供应商多 API Key 接入类型的唯一字段。后端落库时以 `providerCode + providerProtocolProfileId` 校验目标档案，再保存 `accounts.account_type = api_key`（revision 38 起列名由 `type` 更名）；不能只靠用户手填 `base_url` 推断档案。
 
 导出 GLM 账户时也必须写回 `providerProtocolProfileId`，保证“导出 JSON -> 导入预览 -> 确认导入”能还原到原 `provider_protocol_profile_id`。
 

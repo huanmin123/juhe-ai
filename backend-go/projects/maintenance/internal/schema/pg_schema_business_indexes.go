@@ -281,14 +281,34 @@ $$`,
       WHERE next_reconcile_at IS NOT NULL`,
 	},
 	{
+		// revision 38 起账户类型列固定为 account_type（旧 type 列由 revision 38
+		// 步骤 RENAME 收敛）。列守卫 DO 块让加法相在 rev37 旧形状库（列仍叫
+		// type）上跳过建索引；旧库同名索引在 RENAME 后由 PG 自动改写列引用，
+		// revision 38 步骤内按本 Source 单源补建兜底（upstream-base-url 同法）。
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_accounts_type_lookup ON accounts(type, id)`,
+		Source:     "accounts-account-type-lookup-index",
+		SQL: `DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+               AND column_name = 'account_type') THEN
+    CREATE INDEX IF NOT EXISTS idx_accounts_type_lookup ON accounts(account_type, id);
+  END IF;
+END
+$do$`,
 	},
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_accounts_system_account_type_lookup ON accounts(system_account_id, type, id)`,
+		Source:     "accounts-system-account-type-lookup-index",
+		SQL: `DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+               AND column_name = 'account_type') THEN
+    CREATE INDEX IF NOT EXISTS idx_accounts_system_account_type_lookup ON accounts(system_account_id, account_type, id);
+  END IF;
+END
+$do$`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -364,8 +384,13 @@ $$`,
 	},
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_accounts_health_check_candidate_order
+		Source:     "accounts-health-check-candidate-order-index",
+		SQL: `DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+               AND column_name = 'account_type') THEN
+    CREATE INDEX IF NOT EXISTS idx_accounts_health_check_candidate_order
       ON accounts(
         (CASE WHEN status = 'pending_test' THEN 0 ELSE 1 END) ASC,
         (CASE WHEN status = 'pending_test' THEN updated_at END) DESC,
@@ -378,7 +403,10 @@ $$`,
       WHERE deleted_at IS NULL
         AND status IN ('active', 'pending_test')
         AND (status = 'pending_test' OR schedulable = 1)
-        AND type IN ('api_key', 'oauth', 'google_oauth')`,
+        AND account_type IN ('api_key', 'oauth', 'google_oauth');
+  END IF;
+END
+$do$`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -406,24 +434,40 @@ $$`,
 	},
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_retest_candidate_order
+		Source:     "accounts-cooldown-retest-candidate-order-index",
+		SQL: `DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+               AND column_name = 'account_type') THEN
+    CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_retest_candidate_order
       ON accounts(cooldown_until ASC, priority ASC, created_at ASC, id ASC, health_check_endpoint_mode)
       WHERE deleted_at IS NULL
         AND cooldown_until IS NOT NULL
         AND schedulable = 1
-        AND type IN ('api_key', 'oauth', 'google_oauth')
-        AND status IN ('temporary_unavailable', 'rate_limited')`,
+        AND account_type IN ('api_key', 'oauth', 'google_oauth')
+        AND status IN ('temporary_unavailable', 'rate_limited');
+  END IF;
+END
+$do$`,
 	},
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_retest_legacy_repair_order
+		Source:     "accounts-cooldown-retest-legacy-repair-order-index",
+		SQL: `DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+               AND column_name = 'account_type') THEN
+    CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_retest_legacy_repair_order
       ON accounts(cooldown_until ASC, priority ASC, created_at ASC, id ASC)
       WHERE deleted_at IS NULL
         AND cooldown_until IS NOT NULL
-        AND type IN ('api_key', 'oauth', 'google_oauth')
-        AND status IN ('temporary_unavailable', 'rate_limited')`,
+        AND account_type IN ('api_key', 'oauth', 'google_oauth')
+        AND status IN ('temporary_unavailable', 'rate_limited');
+  END IF;
+END
+$do$`,
 	},
 	{
 		SchemaName: "juhe_business",
@@ -461,16 +505,24 @@ $$`,
 	},
 	{
 		SchemaName: "juhe_business",
-		Source:     "business",
-		SQL: `CREATE INDEX IF NOT EXISTS idx_accounts_balance_auto_detect_due
+		Source:     "accounts-balance-auto-detect-due-index",
+		SQL: `DO $do$
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+               AND column_name = 'account_type') THEN
+    CREATE INDEX IF NOT EXISTS idx_accounts_balance_auto_detect_due
       ON accounts(balance_query_next_refresh_at ASC, id ASC)
       WHERE status = 'active'
         AND schedulable = 1
-        AND type = 'api_key'
+        AND account_type = 'api_key'
         AND balance_query_enabled = 0
         AND balance_query_config_json = '{}'
         AND deleted_at IS NULL
-        AND authorization_instance_authorization_id IS NULL`,
+        AND authorization_instance_authorization_id IS NULL;
+  END IF;
+END
+$do$`,
 	},
 	{
 		SchemaName: "juhe_business",

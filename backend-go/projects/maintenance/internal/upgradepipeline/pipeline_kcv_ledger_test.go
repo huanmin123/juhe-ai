@@ -31,14 +31,19 @@ func openPipelineTestDB(t *testing.T) *sql.DB {
 // 只建父行不建载体（无载体用例）。
 func insertKCVFixture(t *testing.T, db *sql.DB, envelope string) {
 	t.Helper()
+	// KCV 只验 accounts/api_keys 密文载体，不写账户支持项；v27 检查模型守卫
+	// 属账户写路径契约，夹具库停用（capabilitydomain 包夹具同一先例）。
+	if _, err := db.Exec(`ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
+		t.Fatalf("停用检查模型守卫触发器失败: %v", err)
+	}
 	for _, seed := range []string{
 		`INSERT INTO "juhe_business"."system_accounts"
 			(id, username, display_name, description, role, status, password_hash, created_at, updated_at)
 			VALUES ('sys-kcv', 'sys-kcv', 'sys-kcv', NULL, 'user', 'active', 'hash', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')
 			ON CONFLICT (id) DO NOTHING`,
 		`INSERT INTO "juhe_business"."vendors"
-			(id, code, name, default_supported_models_json, enabled, created_at, updated_at)
-			VALUES ('vendor-kcv-gpt', 'gpt', 'gpt', '[]', 1, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')
+			(id, code, name, enabled, created_at, updated_at)
+			VALUES ('vendor-kcv-gpt', 'gpt', 'gpt', 1, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')
 			ON CONFLICT (code) DO NOTHING`,
 	} {
 		if _, err := db.Exec(seed); err != nil {
@@ -49,9 +54,8 @@ func insertKCVFixture(t *testing.T, db *sql.DB, envelope string) {
 		return
 	}
 	_, err := db.Exec(`INSERT INTO "juhe_business"."accounts"
-		(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-		 name, type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-kcv', 'sys-kcv', 'gpt', 'gpt', 'chat_completions', 'v1',
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, created_at, updated_at)
+		VALUES ('acc-kcv', 'sys-kcv', 'gpt', 'gpt',
 		 'kcv-fixture', 'api_key', 'active', $1, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`, envelope)
 	if err != nil {
 		t.Fatalf("预置 KCV 载体行失败: %v", err)

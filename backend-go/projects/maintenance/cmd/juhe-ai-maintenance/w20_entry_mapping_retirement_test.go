@@ -27,10 +27,16 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// revision 38/v27：资源账户守卫触发器要求检查模型支持项引用；本测只验
+	// 入口映射退役步，夹具统一停用守卫（pipeline_kcv_ledger 先例）。
+	if _, err := db.ExecContext(ctx, `ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
+		t.Fatalf("停用检查模型守卫触发器失败: %v", err)
+	}
 	// accounts.vendor_code 外键指向 vendors.code，先播 gpt vendor。
+	// revision 38：vendors.default_supported_models_json 列已退役，不再插。
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.vendors
-		(id, code, name, enabled, default_supported_models_json, created_at, updated_at)
-		VALUES ('gpt', 'gpt', 'OpenAI', 1, '[]', $1, $1)
+		(id, code, name, enabled, created_at, updated_at)
+		VALUES ('gpt', 'gpt', 'OpenAI', 1, $1, $1)
 		ON CONFLICT (code) DO NOTHING`, now); err != nil {
 		t.Fatalf("seed vendor: %v", err)
 	}
@@ -41,8 +47,8 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 		t.Fatalf("seed system account: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-w20', 'sys-w20', 'gpt', 'gpt', 'openai', 'v1', 'acc-w20', 'api_key', 'active', 'sealed', $1, $1)`, now); err != nil {
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, created_at, updated_at)
+		VALUES ('acc-w20', 'sys-w20', 'gpt', 'gpt', 'acc-w20', 'api_key', 'active', 'sealed', $1, $1)`, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.account_connections
@@ -55,8 +61,11 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 		VALUES ('mdl-w20', 'gpt', 'w20-model', 'w20-model', 'builtin', 'active', $1, $1)`, now); err != nil {
 		t.Fatalf("seed model: %v", err)
 	}
+	// revision 38：支持项目标列集 (account_id, id, upstream_model, match_mode,
+	// updated_at)，旧 model_id 单列形态已退役。
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.account_supported_models
-		(account_id, model_id, created_at) VALUES ('acc-w20', 'mdl-w20', $1)`, now); err != nil {
+		(account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ('acc-w20', 'mdl-w20', 'm1', 'exact', $1, $1)`, now); err != nil {
 		t.Fatalf("seed supported model: %v", err)
 	}
 	for _, row := range []struct{ id, sourceModel, sourceFamily, targetFamily string }{
@@ -73,7 +82,7 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 		{"map-w20-11", "m9", "gemini_stream_generate", "gemini_generate_content"},
 	} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.account_entry_mappings
-			(id, account_id, source_model, source_endpoint_family, target_connection_id, target_model_id, target_endpoint_family, enabled, created_at, updated_at)
+			(id, account_id, source_model, source_endpoint_family, target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
 			VALUES ($1, 'acc-w20', $2, $3, 'conn-acc-w20', 'mdl-w20', $4, 1, $5, $5)`,
 			row.id, row.sourceModel, row.sourceFamily, row.targetFamily, now); err != nil {
 			t.Fatalf("seed mapping %s: %v", row.id, err)

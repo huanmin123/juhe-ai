@@ -71,7 +71,7 @@ Gemini 的 “Google OAuth” 必须继续区分三种模式：
 
 ### 账户类型
 
-- OpenAI、Anthropic、Grok 复用 `accounts.type = 'oauth'`；Gemini 保持 `accounts.type = 'google_oauth'`。
+- OpenAI、Anthropic、Grok 复用 `accounts.account_type = 'oauth'`；Gemini 保持 `accounts.account_type = 'google_oauth'`（revision 38 起物理列由 `type` 更名 `account_type`）。
 - 具体是管理式还是导入型，由 `provider_protocol_profile_id` 和供应商能力矩阵决定。
 - `oauth` 不再隐含“必然是 OpenAI Responses/Chat 兼容账户”。
 

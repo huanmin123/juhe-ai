@@ -321,7 +321,7 @@ func TestWMEnsurePostgresSeedsRunsPortableSubset(t *testing.T) {
 		`INSERT INTO "juhe_business"."system_accounts"`,
 		`INSERT INTO "juhe_business"."global_settings"`,
 		`INSERT INTO "juhe_business"."vendors"`,
-		`INSERT INTO "juhe_business"."protocols"`,
+		// protocols / protocol_endpoint_families seed 已随 revision 38 退役。
 		`INSERT INTO "juhe_business"."external_integration_sources"`,
 		`INSERT INTO "juhe_business"."system_settings"`,
 	} {

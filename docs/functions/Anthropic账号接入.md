@@ -118,7 +118,7 @@ type AnthropicAccountType = 'api_key' | 'oauth'
 
 选择 `Anthropic Claude` 后当前展示 API Key 与 OAuth 两种接入类型：
 
-| 页面接入类型 | 底层 `accounts.type` | 协议档案 | 凭据字段 | 默认检查模型 |
+| 页面接入类型 | 底层 `accounts.account_type`（revision 38 起由 `type` 更名） | 协议档案 | 凭据字段 | 默认检查模型 |
 | --- | --- | --- | --- | --- |
 | Anthropic API Key | `api_key` | `profile_anthropic_anthropic_v1` | `api_key`、`base_url`、`supported_endpoint_modes` | `claude-opus-5` |
 | Anthropic OAuth | `oauth` | `profile_anthropic_anthropic_v1` | 站内授权回调 URL、`refresh_token` 或 `access_token`，以及 `base_url`、`supported_endpoint_modes` | `claude-opus-5` |

@@ -131,7 +131,13 @@ const ArchitectureVersion = "go-projects-v1"
 // Revision 37 is the account connector/free-model-name migration: support items
 // become identity + match mode, mappings point at support items, check models
 // reference support items, personal catalog and vendors default models retire.
-const SchemaRevision int64 = 37
+// Revision 38 is the final target-schema convergence (供应商与上游协议面重构设计
+// §9.11): accounts.protocol_code / protocol_version columns retire (account
+// protocol identity derives from the connection preset registry surface),
+// accounts.type renames to account_type, and the reader-less protocols /
+// protocol_endpoint_families tables plus their seeds are dropped. Registered
+// account-schema-final-convergence step (Destructive, RequiredBeforeStartup).
+const SchemaRevision int64 = 38
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

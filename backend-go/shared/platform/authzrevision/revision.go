@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountcrypto"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
 // Version is the fingerprint algorithm version. Increment it when the
@@ -134,10 +135,14 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	snap.SchemaVersion = Version
 	var proxyProfileID, proxyPoolID sql.NullString
 	var credentialsEncrypted string
+	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
+	// 已退役，快照的协议身份改由连接 registry surface 派生（授权实例投影到
+	// 来源账户连接）；type 列已更名 account_type。
 	err := db.QueryRowContext(ctx, `SELECT
 		COALESCE(vendor_code, ''), COALESCE(connection_driver_code, ''),
-		COALESCE(protocol_code, ''), COALESCE(protocol_version, ''),
-		COALESCE(type, ''), COALESCE(capability_domain, 'chat'),
+		`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
+		`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
+		COALESCE(account_type, ''), COALESCE(capability_domain, 'chat'),
 		COALESCE(oauth_type, ''),
 		credentials_encrypted, proxy_profile_id, proxy_pool_id
 		FROM juhe_business.accounts WHERE id = $1`, accountID).Scan(

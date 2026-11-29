@@ -95,9 +95,10 @@ func FamilyForPreset(preset string) Family {
 	}
 }
 
-// accountDefaultPreset 是账户级 (vendor_code, protocol_code) → registry preset
+// accountDefaultPreset 是账户级 (vendor_code, 派生协议家族) → registry preset
 // 提示的固定表（账户行不存 preset；凭据 base_url 的家族与空值回填按供应商与
-// 协议档案推导。glm 的 openai 协议账户按 general 档案根 /api/paas/v4 处理，
+// 协议档案推导，protocol_code 列自 revision 38 起由连接行 surface 派生。
+// glm 的 openai 协议账户按 general 档案根 /api/paas/v4 处理，
 // coding 连接的根由连接行各自的 preset 承载）。generic_http 已随通用连接器
 // 退役，空 vendor 不再有默认 preset。
 var accountDefaultPreset = map[string]map[string]string{

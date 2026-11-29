@@ -50,6 +50,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{23, "retire-usage-shard-catalog", 1},
 		{25, "migrate-key-client-ip-limit", 1},
 		{37, "account-connector-free-model-names", 1},
+		{38, "account-schema-final-convergence", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -77,7 +78,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence"} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}

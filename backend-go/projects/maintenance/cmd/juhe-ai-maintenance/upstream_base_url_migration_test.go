@@ -183,6 +183,9 @@ func TestUpstreamBaseURLVerifyMatchesDryRunClassification(t *testing.T) {
 		t.Fatalf("封夹具凭据失败: %v", err)
 	}
 	fixtures := []string{
+		// revision 38/v27：资源账户守卫触发器要求检查模型支持项引用；本测只验
+		// base_url 迁移分类，夹具统一停用守卫（pipeline_kcv_ledger 先例）。
+		`ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`,
 		`INSERT INTO "juhe_business"."system_accounts" (id, username, display_name, password_hash, created_at, updated_at)
 		 VALUES ('sys-fixture', 'fixture-upstream-base-url', '上游 Base URL 迁移夹具', 'fixture-not-a-real-hash',
 		  '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
@@ -191,9 +194,8 @@ func TestUpstreamBaseURLVerifyMatchesDryRunClassification(t *testing.T) {
 		 VALUES ('ven-fixture-deepseek', 'deepseek', 'DeepSeek', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
 		 ON CONFLICT (code) DO NOTHING`,
 		`INSERT INTO "juhe_business"."accounts"
-		 (id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-		  name, type, credentials_encrypted, created_at, updated_at)
-		 VALUES ('acc-fixture', 'sys-fixture', 'deepseek', 'deepseek', 'openai', 'v1',
+		 (id, system_account_id, vendor_code, connection_driver_code, name, account_type, credentials_encrypted, created_at, updated_at)
+		 VALUES ('acc-fixture', 'sys-fixture', 'deepseek', 'deepseek',
 		  'fixture', 'api_key', $1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO "juhe_business"."account_connections"
 		 (id, account_id, connection_preset_code, base_url, created_at, updated_at)

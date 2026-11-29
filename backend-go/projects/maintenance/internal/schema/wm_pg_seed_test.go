@@ -159,4 +159,3 @@ func TestWMHashSeedPasswordIsNodeVerifiableEnvelope(t *testing.T) {
 		}
 	}
 }
-

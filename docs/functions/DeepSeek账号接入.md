@@ -65,7 +65,7 @@ DeepSeek Anthropic-compatible 必须保留 `providerCode=deepseek`、独立 Base
 
 选择 `DeepSeek` 后展示 Chat API Key 和 Claude API Key 两个接入类型（协议短词；2026-10-17 前分别显示为「DeepSeek OpenAI-compatible API Key」「DeepSeek Claude Code API Key」）：
 
-| 页面接入类型 | 底层 `accounts.type` | 协议档案 | 凭据字段 | 默认检查模型 | 下游客户端画像 |
+| 页面接入类型 | 底层 `accounts.account_type`（revision 38 起由 `type` 更名） | 协议档案 | 凭据字段 | 默认检查模型 | 下游客户端画像 |
 | --- | --- | --- | --- | --- | --- |
 | Chat API Key | `api_key` | `profile_deepseek_openai_v1` | `api_key`、`base_url` | `deepseek-v4-flash` | 由 API Key / 请求识别 |
 | Claude API Key | `api_key` | `profile_deepseek_anthropic_v1` | `api_key`、`base_url` | `deepseek-v4-flash` | Anthropic API / Claude Code |

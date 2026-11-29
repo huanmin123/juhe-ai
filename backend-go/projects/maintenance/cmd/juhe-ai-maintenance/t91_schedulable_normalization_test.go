@@ -18,6 +18,11 @@ import (
 func t91SeedSchedulableAccount(t *testing.T, db *sql.DB, id, status string, schedulable int) {
 	t.Helper()
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// revision 38/v27：资源账户守卫触发器要求检查模型支持项引用；T91 只验
+	// schedulable 归一步，夹具统一停用守卫（pipeline_kcv_ledger 先例）。
+	if _, err := db.ExecContext(context.Background(), `ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
+		t.Fatalf("停用检查模型守卫触发器失败: %v", err)
+	}
 	// accounts 写入触发器会按 system_account_id 写 account_list_availability_dirty
 	// （外键指向 system_accounts），先播系统账户。
 	if _, err := db.ExecContext(context.Background(), `INSERT INTO juhe_business.system_accounts
@@ -33,9 +38,9 @@ func t91SeedSchedulableAccount(t *testing.T, db *sql.DB, id, status string, sche
 		t.Fatalf("seed vendor: %v", err)
 	}
 	if _, err := db.ExecContext(context.Background(), `INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version, name, type,
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type,
 		 status, schedulable, credentials_encrypted, created_at, updated_at)
-		VALUES ($1, 'sys-t91', 'gpt', 'gpt', 'openai', 'v1', $1, 'api_key', $2, $3, 'sealed', $4, $4)`,
+		VALUES ($1, 'sys-t91', 'gpt', 'gpt', $1, 'api_key', $2, $3, 'sealed', $4, $4)`,
 		id, status, schedulable, now); err != nil {
 		t.Fatalf("seed %s: %v", id, err)
 	}

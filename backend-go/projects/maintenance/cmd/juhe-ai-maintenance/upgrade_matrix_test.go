@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,8 +116,16 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 	// 正式升级：upgraded/0，postflight 通过。
 	out = upgradepipeline.Run(context.Background(), opts, steps())
 	if out.ExitCode != upgradepipeline.ExitOK || out.Report == nil || out.Report.Result != upgradepipeline.ResultUpgraded {
-		t.Fatalf("[%s] 升级应 upgraded/0，got code=%d result=%v stderr=%s",
-			ref, out.ExitCode, reportResult(out.Report), out.Stderr)
+		failedChecks := make([]string, 0)
+		if out.Report != nil && out.Report.Postflight != nil {
+			for _, check := range out.Report.Postflight.Checks {
+				if !check.OK {
+					failedChecks = append(failedChecks, check.Name)
+				}
+			}
+		}
+		t.Fatalf("[%s] 升级应 upgraded/0，got code=%d result=%v postflight 失败项=%v stderr=%s",
+			ref, out.ExitCode, reportResult(out.Report), failedChecks, out.Stderr)
 	}
 
 	// 账本与状态版本。
@@ -131,13 +140,15 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 读 schema_state 失败: %v", ref, err)
 	}
 	// applied 是「注册表步骤数」而非 SchemaRevision：revision 序列有断号
-	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 23 步
+	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 24 步
 	//（revision 28 authz-recipient-consent-governance 为第 17 个注册步骤，
 	// revision 37 account-connector-free-model-names 为第 23 个，PLAN
-	// PLAN-20261125T134956381Z P1/P6）；schema_state 才按最高 revision 落值。
-	// 与 upgrade_registry_golden 是两处独立计数，改任一处必须同步另一处。
-	if applied != 23 || stateRevision != contracts.SchemaRevision {
-		t.Fatalf("[%s] 账本 applied=%d（want 23 步）/ state revision=%d（want %d）",
+	// PLAN-20261125T134956381Z P1/P6；revision 38
+	// account-schema-final-convergence 为第 24 个）；schema_state 才按最高
+	// revision 落值。与 upgrade_registry_golden 是两处独立计数，改任一处必须
+	// 同步另一处。
+	if applied != 24 || stateRevision != contracts.SchemaRevision {
+		t.Fatalf("[%s] 账本 applied=%d（want 24 步）/ state revision=%d（want %d）",
 			ref, applied, stateRevision, contracts.SchemaRevision)
 	}
 	// 迁移交换表的 _next NOT NULL 约束必须在第 7 步改名为 fresh 同名；
@@ -176,14 +187,42 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 计算 fresh 形状摘要失败: %v", ref, err)
 	}
 	if migratedDigest != freshDigest {
+		// 差异行对称差集（列/索引/约束三类，逐行点名）：失败报告必须可直接
+		// 归因到对象，不给二次取证留负担。
+		migratedLines := shapeDigestLines(t, td.DB)
+		freshLines := shapeDigestLines(t, fresh.DB)
+		freshSet := make(map[string]bool, len(freshLines))
+		for _, line := range freshLines {
+			freshSet[line] = true
+		}
+		migratedSet := make(map[string]bool, len(migratedLines))
+		for _, line := range migratedLines {
+			migratedSet[line] = true
+		}
+		diff := []string{}
+		for _, line := range migratedLines {
+			if !freshSet[line] {
+				diff = append(diff, "仅迁移库: "+line)
+			}
+		}
+		for _, line := range freshLines {
+			if !migratedSet[line] {
+				diff = append(diff, "仅fresh库: "+line)
+			}
+		}
+		if len(diff) > 40 {
+			diff = append(diff[:40], fmt.Sprintf("...（共 %d 行差异，已截断）", len(diff)))
+		}
 		// HEAD 自检的旧夹具是 canonical revision 36 形状，必须硬对齐。
 		// 历史 tag 可能带 revision 37 之前就存在的存量漂移（T248：T117c/T119
 		// 退役对象、运行时自建表、旧索引/约束定义），在 T248 收敛前不让它
 		// 阻断矩阵的升级/账本断言；差异仍显式记录供发布前复核。
 		if ref == "HEAD" {
-			t.Fatalf("[%s] 迁移后形状摘要 %s 与 fresh %s 不一致", ref, migratedDigest, freshDigest)
+			t.Fatalf("[%s] 迁移后形状摘要 %s 与 fresh %s 不一致\n%s",
+				ref, migratedDigest, freshDigest, strings.Join(diff, "\n"))
 		}
-		t.Logf("[%s] 迁移后形状摘要 %s 与 fresh %s 不一致（历史存量漂移见 T248）", ref, migratedDigest, freshDigest)
+		t.Logf("[%s] 迁移后形状摘要 %s 与 fresh %s 不一致（历史存量漂移见 T248）\n%s",
+			ref, migratedDigest, freshDigest, strings.Join(diff, "\n"))
 	}
 
 	// 重跑短路：up-to-date/0。
@@ -192,6 +231,46 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 重跑应 up-to-date/0，got code=%d result=%v",
 			ref, out.ExitCode, reportResult(out.Report))
 	}
+}
+
+// shapeDigestLines 返回库内形状指纹的三类标准化行（与
+// schema.PostgresActualShapeDigest 的序列化口径逐行同文），供摘要不一致时
+// 输出对称差集。
+func shapeDigestLines(t *testing.T, db *sql.DB) []string {
+	t.Helper()
+	rows, err := db.QueryContext(context.Background(), `
+SELECT line FROM (
+  SELECT 'C|' || table_name || '|' || column_name || '|' || data_type || '|'
+         || is_nullable || '|' || COALESCE(column_default, '') AS line
+    FROM information_schema.columns
+   WHERE table_schema = 'juhe_business'
+  UNION ALL
+  SELECT 'I|' || tablename || '|' || indexname || '|'
+         || regexp_replace(indexdef, E'\\s+', ' ', 'g') AS line
+    FROM pg_indexes
+   WHERE schemaname = 'juhe_business'
+  UNION ALL
+  SELECT 'K|' || conrelid::regclass::text || '|' || conname || '|'
+         || pg_get_constraintdef(oid) AS line
+    FROM pg_constraint
+   WHERE connamespace = 'juhe_business'::regnamespace
+) s`)
+	if err != nil {
+		t.Fatalf("读取形状行失败: %v", err)
+	}
+	defer rows.Close()
+	lines := []string{}
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("读取形状行失败: %v", err)
+		}
+		lines = append(lines, line)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("遍历形状行失败: %v", err)
+	}
+	return lines
 }
 
 // repoRootForMatrix 从包目录向上定位仓库根（.git）。

@@ -30,7 +30,7 @@
 
 - 新增供应商：`gemini`。
 - 新增原生协议：`gemini/v1beta`，优先支持 Gemini API Developer API 的 REST / SSE 形态。
-- 默认账户类型：Gemini API Key，底层仍为 `accounts.type = api_key`；另外支持托管 Google OAuth，底层为 `accounts.type = google_oauth`，授权模式为 `code_assist`、`google_one` 或 `ai_studio`。
+- 默认账户类型：Gemini API Key，底层仍为 `accounts.account_type = api_key`；另外支持托管 Google OAuth，底层为 `accounts.account_type = google_oauth`（revision 38 起物理列由 `type` 更名 `account_type`），授权模式为 `code_assist`、`google_one` 或 `ai_studio`。
 - 默认协议档案：`profile_gemini_native_v1beta`。
 - API Key / AI Studio 默认 Base URL 为 `https://generativelanguage.googleapis.com`；Code Assist / Google One 默认 Base URL 为 `https://cloudcode-pa.googleapis.com`。
 - 默认本地调用路径支持 `/v1beta/models/{model}:generateContent`、`/v1beta/models/{model}:streamGenerateContent`、`/v1beta/models/{model}:countTokens`、`/v1beta/models/{model}:embedContent`、`/v1beta/interactions`、`/v1beta/interactions/{id}`、`/v1beta/interactions/{id}/cancel`、`/v1beta/models`。
@@ -101,7 +101,7 @@ type GeminiAccountType = 'api_key' | 'google_oauth'
 
 前端创建流程仍按“供应商 -> 接入类型 -> 凭据与调度配置”展开。页面接入类型自 2026-10-17 起展示为协议短词：`Gemini API Key`（原生）、`Chat API Key`（OpenAI Chat 兼容）、`Gemini OAuth`（三种 OAuth 模式在凭据表单内区分，不再逐模式单列接入类型）。
 
-| 页面接入类型 | 底层 `accounts.type` | 协议档案 | 凭据字段 | 默认检查模型 |
+| 页面接入类型 | 底层 `accounts.account_type` | 协议档案 | 凭据字段 | 默认检查模型 |
 | --- | --- | --- | --- | --- |
 | Gemini API Key | `api_key` | `profile_gemini_native_v1beta` | `api_key`、`base_url`、`supported_endpoint_modes` | `gemini-3.5-flash` |
 | Gemini Code Assist OAuth | `google_oauth` | `profile_gemini_native_v1beta` | 内置 CLI client；`oauth_type=code_assist`、token、`project_id`（缺省时探测链自动开通，见「Google OAuth 认证边界」）、`tier_id`、`base_url` | `gemini-3.5-flash` |

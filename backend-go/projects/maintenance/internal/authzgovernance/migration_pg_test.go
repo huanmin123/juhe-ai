@@ -195,9 +195,8 @@ func seedAuthzFixtures(ctx context.Context, t *testing.T, db *sql.DB) {
 		t.Fatalf("seal fixture credentials: %v", err)
 	}
 	exec(`INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, protocol_code, protocol_version,
-		 name, type, status, credentials_encrypted, capability_domain, created_at, updated_at)
-		VALUES ('acc-owner', 'sys-owner', 'gpt', 'gpt', 'openai', 'v1',
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, capability_domain, created_at, updated_at)
+		VALUES ('acc-owner', 'sys-owner', 'gpt', 'gpt',
 		 'owner account', 'api_key', 'active', $2, 'chat', $1, $1)`, testCreatedAt, sealedCredentials)
 	exec(`INSERT INTO juhe_business.groups
 		(id, system_account_id, name, enabled, group_kind, created_at, updated_at)

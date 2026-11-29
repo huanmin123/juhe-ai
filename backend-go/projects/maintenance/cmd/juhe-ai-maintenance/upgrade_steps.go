@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 23 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 24 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -30,7 +30,10 @@
 // 授权团队历史成员退役：DELETE 历史成员行 + 成员表支撑两列 DROP + 索引族
 // 重建。revision 33（authz-return-retirement，2026-11-23 归还退役裁决）是
 // 授权归还退役：三表存量 returned 归并 paused、sources 归还时间/归还人两列
-// DROP、status 词表原位收敛为 6 值。
+// DROP、status 词表原位收敛为 6 值。revision 38（account-schema-final-
+// convergence，2026-11-28 收口批）是目标 schema 最后一批收敛：accounts.type
+// 重命名 account_type、protocol 两列与 protocols/protocol_endpoint_families
+// 两旧表退役、fresh DDL 同文刷新可用性 dirty 触发器。
 package main
 
 import (
@@ -52,6 +55,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/keyipmigration"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/schema"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/upgradepipeline"
 )
 
@@ -1657,7 +1661,228 @@ func verifyAuthzReturnRetirement(ctx context.Context, dsn string) error {
 	return nil
 }
 
-// upgradeSteps 返回 23 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// ---------- revision 38：目标 schema 最后一批字段/旧表收敛 ----------
+//
+// 供应商与上游协议面重构设计 §9.11/§9.4（2026-11-28 收口批，T253）。单事务
+// 在停写窗口内完成五步（顺序固定）：
+//  1. ALTER TABLE accounts RENAME COLUMN type TO account_type（§9.4 权威
+//     口径：物理列直接重命名，NOT NULL 数据随列保留；旧索引
+//     idx_accounts_system_account_type_lookup 的列引用由 PG 随 RENAME 自动
+//     改写，索引名不变、形状摘要与 fresh 相等）；
+//  1b. accounts_type_not_null 命名约束条件 RENAME 为
+//     accounts_account_type_not_null（RENAME COLUMN 不改写 PG 自动 NOT NULL
+//     约束名，不改会让形状摘要与 fresh 不等，HEAD 矩阵自检实锤；约束缺席时
+//     跳过）；
+//  2. ALTER TABLE accounts DROP COLUMN IF EXISTS protocol_code /
+//     protocol_version（协议身份由连接 preset registry surface 派生，
+//     gateway/jobs/shared 读写面已随同批二进制切换为
+//     shared/platform/accountidentity 派生投影）；
+//  3. DROP TABLE IF EXISTS protocol_endpoint_families / protocols（无读方
+//     旧表；families 先删以满足其对 protocols 的复合外键依赖）；
+//  4. 单源补建六条引用 account_type 的索引（fresh DDL 加法相的列守卫 DO 块
+//     在旧形状库上跳过它们；RENAME 后同名旧索引已被 PG 自动改写，IF NOT
+//     EXISTS no-op，仅兜底历史缺失）；
+//  5. 以 fresh DDL 同文改写 account-list-projection-pg-dirty-triggers（单源
+//     schema.SchemaStatementSQLBySource，与 revision 37 第 5 步同法）——旧
+//     函数体 ROW 比较引用三个退役列名，DROP 后不刷新会让下一次账户 UPDATE
+//     的语句级触发器执行报 42703。
+//
+// Destructive=true、RequiredBeforeStartup=true：新二进制读写 account_type 并
+// 由 registry 派生协议身份，expand 相 blocked（T213 先例，必须 --phase=all
+// 停写窗口执行）；DROP 不可回滚，执行前必须完成可恢复备份。fresh 库 ensure
+// 即目标形状，Satisfied 即刻为真。Satisfied/Verify 同源（type 列缺席 +
+// account_type 在位 + protocol 两列缺席 + 两旧表缺席）。
+
+func accountFinalConvergenceSatisfied(ctx context.Context, dsn string) (bool, error) {
+	// 旧 type 列必须已重命名（缺席）。
+	typeColumn, err := columnExists(ctx, dsn, "juhe_business", "accounts", "type")
+	if err != nil {
+		return false, err
+	}
+	if typeColumn {
+		return false, nil
+	}
+	// 新 account_type 列必须在位（防形状漂移，与 revision 33 grantee_paused_at
+	// 判据同款）。
+	accountTypeColumn, err := columnExists(ctx, dsn, "juhe_business", "accounts", "account_type")
+	if err != nil {
+		return false, err
+	}
+	if !accountTypeColumn {
+		return false, nil
+	}
+	// protocol 两列必须缺席。
+	for _, column := range []string{"protocol_code", "protocol_version"} {
+		exists, err := columnExists(ctx, dsn, "juhe_business", "accounts", column)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return false, nil
+		}
+	}
+	// 两旧表必须缺席。
+	for _, table := range []string{"protocols", "protocol_endpoint_families"} {
+		exists, err := tableExists(ctx, dsn, "juhe_business", table)
+		if err != nil {
+			return false, err
+		}
+		if exists {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func applyAccountFinalConvergence(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	satisfied, err := accountFinalConvergenceSatisfied(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if satisfied {
+		return upgradepipeline.Detail{"renamedTypeColumn": false, "droppedColumns": 0, "droppedTables": 0, "alreadyRetired": true}, nil
+	}
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// fresh DDL 的函数/触发器语句按 schema 内未限定名书写（步骤 (4) 的 dirty
+	// 触发器同文，EnsurePostgres 以 SET search_path 前缀执行）；迁移事务必须
+	// 复现该前置条件，否则 CREATE FUNCTION 阶段函数体校验会报
+	// relation "accounts" does not exist（revision 37 apply.go 同款前置，
+	// HEAD 矩阵自检真实 PG 实锤）。
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO juhe_business, public`); err != nil {
+		return nil, fmt.Errorf("设置 search_path 失败: %w", err)
+	}
+
+	// (1) type → account_type 重命名（fresh 形状库此列已缺席，直接跳过）。
+	renamed := false
+	var typeColumn int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM information_schema.columns
+		 WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = 'type'`).
+		Scan(&typeColumn); err != nil {
+		return nil, err
+	}
+	if typeColumn > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_business.accounts RENAME COLUMN type TO account_type`); err != nil {
+			return upgradepipeline.Detail{"renamedTypeColumn": false}, fmt.Errorf("重命名 accounts.type 失败: %w", err)
+		}
+		renamed = true
+	}
+
+	// (1b) NOT NULL 命名约束随列更名：RENAME COLUMN 不改写 PG 自动命名的
+	// accounts_type_not_null（旧列 NOT NULL 的自动约束名），会让形状摘要与
+	// fresh（accounts_account_type_not_null）不等（HEAD 矩阵自检实锤）。条件
+	// RENAME，约束缺席（PG<14 不落 NOT NULL 约束行）时跳过。
+	renamedNotNullConstraint := false
+	var oldNotNull int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM pg_constraint
+		 WHERE conrelid = 'juhe_business.accounts'::regclass AND conname = 'accounts_type_not_null'`).
+		Scan(&oldNotNull); err != nil {
+		return nil, err
+	}
+	if oldNotNull > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_business.accounts RENAME CONSTRAINT accounts_type_not_null TO accounts_account_type_not_null`); err != nil {
+			return upgradepipeline.Detail{"renamedTypeColumn": renamed}, fmt.Errorf("重命名 accounts_type_not_null 约束失败: %w", err)
+		}
+		renamedNotNullConstraint = true
+	}
+
+	// (2) protocol 两列退役（IF EXISTS 幂等；引用它们的 CHECK/索引随列自动删除）。
+	droppedColumns := 0
+	for _, column := range []string{"protocol_code", "protocol_version"} {
+		var exists int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM information_schema.columns
+			 WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = $1`, column).
+			Scan(&exists); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_business.accounts DROP COLUMN IF EXISTS `+column); err != nil {
+			return upgradepipeline.Detail{"renamedTypeColumn": renamed, "droppedColumns": droppedColumns, "failedColumn": column}, err
+		}
+		droppedColumns += exists
+	}
+
+	// (3) 两旧表退役（families 先删满足复合外键依赖；IF EXISTS 幂等）。
+	droppedTables := 0
+	for _, table := range []string{"protocol_endpoint_families", "protocols"} {
+		var exists int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT count(*) FROM information_schema.tables WHERE table_schema = 'juhe_business' AND table_name = $1`, table).
+			Scan(&exists); err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE IF EXISTS juhe_business.`+table); err != nil {
+			return upgradepipeline.Detail{"renamedTypeColumn": renamed, "droppedColumns": droppedColumns, "droppedTables": droppedTables, "failedTable": table}, err
+		}
+		droppedTables += exists
+	}
+
+	// (4) fresh DDL 单源补建六条引用 account_type 的索引（加法相的列守卫 DO 块
+	// 在旧形状库上会跳过它们；RENAME 后同名旧索引已被 PG 自动改写列引用，
+	// IF NOT EXISTS 对其 no-op，仅补建历史上缺失的索引，保证形状摘要与 fresh
+	// 相等）。 DO 块内含列守卫，此时列必已存在（(1) 完成重命名），创建臂生效。
+	ensureIndexes := []string{
+		"accounts-account-type-lookup-index",
+		"accounts-system-account-type-lookup-index",
+		"accounts-health-check-candidate-order-index",
+		"accounts-cooldown-retest-candidate-order-index",
+		"accounts-cooldown-retest-legacy-repair-order-index",
+		"accounts-balance-auto-detect-due-index",
+	}
+	for _, source := range ensureIndexes {
+		statement := schema.SchemaStatementSQLBySource(source)
+		if statement == "" {
+			return upgradepipeline.Detail{"renamedTypeColumn": renamed, "renamedNotNullConstraint": renamedNotNullConstraint, "droppedColumns": droppedColumns, "droppedTables": droppedTables},
+				fmt.Errorf("fresh DDL 清单缺少 %s 语句", source)
+		}
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return upgradepipeline.Detail{"renamedTypeColumn": renamed, "renamedNotNullConstraint": renamedNotNullConstraint, "droppedColumns": droppedColumns, "droppedTables": droppedTables},
+				fmt.Errorf("补建 %s 失败: %w", source, err)
+		}
+	}
+
+	// (5) fresh DDL 同文刷新可用性 dirty 触发器函数（ROW 比较改用
+	// account_type、去掉 protocol 两列；CREATE OR REPLACE 幂等）。
+	dirtyTriggersStatement := schema.SchemaStatementSQLBySource("account-list-projection-pg-dirty-triggers")
+	if dirtyTriggersStatement == "" {
+		return upgradepipeline.Detail{"renamedTypeColumn": renamed, "droppedColumns": droppedColumns, "droppedTables": droppedTables},
+			errors.New("fresh DDL 清单缺少 account-list-projection-pg-dirty-triggers 语句")
+	}
+	if _, err := tx.ExecContext(ctx, dirtyTriggersStatement); err != nil {
+		return upgradepipeline.Detail{"renamedTypeColumn": renamed, "renamedNotNullConstraint": renamedNotNullConstraint, "droppedColumns": droppedColumns, "droppedTables": droppedTables},
+			fmt.Errorf("刷新 account-list-projection dirty 触发器失败: %w", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return upgradepipeline.Detail{"renamedTypeColumn": renamed, "renamedNotNullConstraint": renamedNotNullConstraint, "droppedColumns": droppedColumns, "droppedTables": droppedTables}, err
+	}
+	fmt.Fprintf(os.Stderr, "revision 38 目标 schema 收敛：type→account_type 重命名 %v（NOT NULL 约束 %v），DROP protocol 列 %d，DROP 旧表 %d，account_type 索引与 dirty 触发器已刷新\n",
+		renamed, renamedNotNullConstraint, droppedColumns, droppedTables)
+	return upgradepipeline.Detail{
+		"renamedTypeColumn":        renamed,
+		"renamedNotNullConstraint": renamedNotNullConstraint,
+		"droppedColumns":           droppedColumns,
+		"droppedTables":            droppedTables,
+		"ensuredIndexes":           len(ensureIndexes),
+		"alreadyRetired":           false,
+	}, nil
+}
+
+// upgradeSteps 返回 24 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -2646,6 +2871,63 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				}
 				defer db.Close()
 				return accountconnector.Verify(ctx, db)
+			},
+		},
+		{
+			// 供应商与上游协议面重构设计 §9.11/§9.4（2026-11-28 收口批，T253）。
+			// Destructive=true：单事务五步——accounts.type 重命名 account_type（含 NOT NULL 约束随列更名）、
+			// DROP protocol_code/protocol_version 两列、DROP protocols/
+			// protocol_endpoint_families 两旧表、fresh DDL 同文刷新可用性 dirty
+			// 触发器函数。RequiredBeforeStartup=true：新二进制读 account_type 并由
+			// registry surface 派生协议身份，expand blocked，必须 --phase=all 停写
+			// 窗口执行。Satisfied/Verify 同源（type 缺席 + account_type 在位 +
+			// protocol 两列缺席 + 两旧表缺席）；fresh 库 ensure 即目标形状。
+			// DROP 不可回滚，执行前必须完成可恢复备份。
+			Revision: 38, ID: "account-schema-final-convergence",
+			Title:                 "目标 schema 最后一批收敛：accounts.type 重命名 account_type、protocol 两列与 protocols/protocol_endpoint_families 旧表退役",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return accountFinalConvergenceSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyAccountFinalConvergence(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				satisfied, err := accountFinalConvergenceSatisfied(ctx, primaryDSN)
+				if err != nil {
+					return err
+				}
+				if satisfied {
+					return nil
+				}
+				// 逐项给出可归因失败（与 Satisfied 同一谓词来源）。
+				for _, column := range []string{"type", "protocol_code", "protocol_version"} {
+					exists, err := columnExists(ctx, primaryDSN, "juhe_business", "accounts", column)
+					if err != nil {
+						return err
+					}
+					if exists {
+						return fmt.Errorf("revision 38 收敛未完成：accounts.%s 列仍存在", column)
+					}
+				}
+				if exists, err := columnExists(ctx, primaryDSN, "juhe_business", "accounts", "account_type"); err != nil {
+					return err
+				} else if !exists {
+					return errors.New("revision 38 收敛未完成：accounts.account_type 列缺失")
+				}
+				for _, table := range []string{"protocols", "protocol_endpoint_families"} {
+					exists, err := tableExists(ctx, primaryDSN, "juhe_business", table)
+					if err != nil {
+						return err
+					}
+					if exists {
+						return fmt.Errorf("revision 38 收敛未完成：juhe_business.%s 表仍存在", table)
+					}
+				}
+				return errors.New("revision 38 完成态谓词未满足")
 			},
 		},
 	}

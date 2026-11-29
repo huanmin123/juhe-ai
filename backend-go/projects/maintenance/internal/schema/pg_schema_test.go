@@ -214,7 +214,10 @@ import (
 // 692→694：2026-11-28 视频素材 URL 批——juhe_business +2
 // （playground_video_assets.external_url 幂等 ADD COLUMN + category CHECK
 // 重建 DO 块；参考视频作为集内素材只保存公网 URL）。
-const goldenPostgresSchemaStatementCount = 694
+// 694→692：revision 38 目标 schema 最后一批收敛（设计 §9.11）——
+// juhe_business -2（protocols / protocol_endpoint_families 两张旧表各一条
+// CREATE 删除；accounts 列收敛是 CREATE TABLE 文本原位改写不另计语句）。
+const goldenPostgresSchemaStatementCount = 692
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -302,7 +305,9 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// pending 索引；fresh 与生产存量同形）。
 	// 402→404：2026-11-28 视频素材 URL 批 +2（external_url 幂等 ADD COLUMN
 	// 与 category CHECK 重建 DO 块）。
-	"juhe_business": 404,
+	// 404→402：revision 38 收敛批 -2（protocols / protocol_endpoint_families
+	// 两张旧表 CREATE 删除）。
+	"juhe_business": 402,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -508,8 +513,11 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 退役 CHECK DO 块删除；三个 status CHECK DO 块原位改写 7 值词表不改
 	// 计数，存量 dev 库旧约束由 revision 31 步骤重建）。
 	// 20→21：2026-11-28 playground_video_assets category CHECK 重建 DO 块。
-	if doBlocks != 21 {
-		t.Fatalf("DO block count = %d, want 21", doBlocks)
+	// 21→27：revision 38 账户协议身份收敛批 +6（六条引用 account_type 的
+	// accounts 索引语句改为列守卫 DO 块，使加法相在 rev37 旧形状库（列仍叫
+	// type）上跳过、RENAME 后由 revision 38 步骤单源补建）。
+	if doBlocks != 27 {
+		t.Fatalf("DO block count = %d, want 27", doBlocks)
 	}
 	if extensions != 1 {
 		t.Fatalf("CREATE EXTENSION count = %d, want 1", extensions)
@@ -817,12 +825,8 @@ func TestPostgresSeedDataParity(t *testing.T) {
 	if len(seenVendors) != len(wantVendors) {
 		t.Fatalf("vendor seeds %v miss §1.1 codes", seenVendors)
 	}
-	if len(pgSeedProtocols) != 3 {
-		t.Fatalf("protocol seeds = %d, want 3", len(pgSeedProtocols))
-	}
-	if len(pgSeedEndpointFamilies) != 16 {
-		t.Fatalf("endpoint family seeds = %d, want 16", len(pgSeedEndpointFamilies))
-	}
+	// revision 38（设计 §9.11）：protocols / protocol_endpoint_families 旧表
+	// 与 seed 已整包退役，协议身份由 registry surface 派生，无 seed 计数断言。
 	// 2026-10-07 默认资源收口：默认分组 seed 收敛为一项；供应商维度删除后
 	// 组名收敛为「默认分组」。
 	if len(pgSeedGroups) != 1 {

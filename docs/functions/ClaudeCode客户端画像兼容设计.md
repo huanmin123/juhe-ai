@@ -144,7 +144,7 @@ Claude Code 当前沿用 Anthropic native 响应透传：
 
 ## 禁止项
 
-- 禁止新增 `accounts.type = claude_code`。
+- 禁止新增 `accounts.account_type = claude_code`（revision 38 起 `accounts.type` 已更名 `account_type`）。
 - 禁止把 Claude Code OAuth access token 当作 Anthropic API Key 保存。
 - 禁止把 Claude Code 画像写入 `clientCompatibility`。
 - 禁止根据 `authentication_error`、`rate_limit_error`、HTTP 429 / 5xx 或错误文案临时切到 Claude Code 行为。
