@@ -240,7 +240,8 @@ export interface AccountDraftTestAccountPayload {
   credentials: Record<string, unknown>
   concurrencyLimit: number
   priority: number
-  supportedModels: string[]
+  /** 支持项对象数组（后端 test-dispatch 契约只收 {model, matchMode}；字符串数组已退役按 400 拒绝）。 */
+  supportedModels: import('@/types/domain').AccountSupportedModelInput[]
   /** 连接测试草稿可省略；模型测试草稿必填。 */
   healthCheckModel?: string
   /** 连接测试草稿可省略；模型测试草稿必填。 */

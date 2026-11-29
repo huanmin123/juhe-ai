@@ -76,6 +76,12 @@ export function exactSupportedModelNames(items: readonly AccountSupportedModelIn
     .map((item) => item.model)
 }
 
+/** exact 支持项对象（后端 test-dispatch 草稿载荷契约形态：{model, matchMode} 对象数组）。 */
+export function exactSupportedModelItems(items: readonly AccountSupportedModelInput[] | undefined): AccountSupportedModelInput[] {
+  return normalizeSupportedModelInputs(items)
+    .filter((item) => item.matchMode === ACCOUNT_SUPPORT_MATCH_EXACT)
+}
+
 /** 支持项与目录建议的交集：名字集合按「模式 + 原名」对齐。 */
 export function intersectSupportedModelInputs(
   left: readonly AccountSupportedModelInput[] | undefined,

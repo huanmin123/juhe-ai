@@ -46,7 +46,7 @@ function draftPayloadFixture(): AccountDraftTestPayload['account'] {
     credentials: {},
     concurrencyLimit: 5,
     priority: 0,
-    supportedModels: ['gpt-5.6-sol'],
+    supportedModels: [{ model: 'gpt-5.6-sol', matchMode: 'exact' }],
     healthCheckModel: 'gpt-5.6-sol',
     healthCheckEndpointMode: 'chat_json',
     modelMappings: [],

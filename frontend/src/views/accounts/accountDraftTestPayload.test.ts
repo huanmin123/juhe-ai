@@ -89,6 +89,24 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
     expect(payload.credentials.base_url).toBe('https://api.openai.com/v1')
   })
 
+  it('api_key：载荷 supportedModels 按 test-dispatch 契约发 exact 支持项对象数组', () => {
+    const form = apiKeyDraftForm(['sk-stored'])
+    form.supportedModels = [
+      { model: 'gpt-5.6-sol', matchMode: 'exact' },
+      { model: 'grok-image-*', matchMode: 'prefix' }
+    ]
+    const payload = buildAccountDraftTestPayload({
+      accounts: [],
+      accountDetail: editDetail({ api_key: 'sk-stored', base_url: 'https://api.openai.com/v1' }, 'api_key'),
+      editingId: 'acc-1',
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      form,
+      providers: providers
+    })
+    expect(payload.supportedModels).toEqual([{ model: 'gpt-5.6-sol', matchMode: 'exact' }])
+  })
+
   it('oauth：已存 token 为真实明文时保留回填', () => {
     const payload = buildAccountDraftTestPayload({
       accounts: [],

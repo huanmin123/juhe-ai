@@ -15,7 +15,7 @@ import { buildAccountSavePayload, resolveFormProviderProfile, validateAccountSav
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { canCreateOAuthAccount } from './accountProviderCapabilities'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
-import { exactSupportedModelNames } from './accountSupportedModels'
+import { exactSupportedModelItems, exactSupportedModelNames } from './accountSupportedModels'
 
 interface AccountDraftTestPayloadInput {
   accountDetail?: AccountEditBasicDetail | AccountSummary
@@ -78,9 +78,11 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     credentials,
     concurrencyLimit: payload.concurrencyLimit,
     priority: payload.priority,
-    // 草稿测试载荷仍以具体名清单表达（后端 test-dispatch 契约）：通配支持项
-    // 不是可测试的具体模型，按 exact 支持项投影，检查模型必在其中有锚点。
-    supportedModels: exactSupportedModelNames(payload.supportedModels),
+    // 草稿测试载荷与保存载荷同形（后端 test-dispatch 契约只收 {model,
+    // matchMode} 对象数组，73b1cb8b1 起，字符串数组是退役形态、按 400 拒绝）：
+    // 通配支持项不是可测试的具体模型，按 exact 支持项对象投影，检查模型必在
+    // 其中有锚点。
+    supportedModels: exactSupportedModelItems(payload.supportedModels),
     ...(payload.healthCheckModel ? { healthCheckModel: payload.healthCheckModel } : {}),
     ...(payload.healthCheckEndpointMode ? { healthCheckEndpointMode: payload.healthCheckEndpointMode } : {}),
     modelMappings: payload.modelMappings,
@@ -117,7 +119,9 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
     superPriorityEnabled: input.accountDetail?.superPriorityEnabled ?? false,
     fallbackEnabled: input.accountDetail?.fallbackEnabled ?? false,
     clientCompatibility: input.accountDetail?.clientCompatibility ?? draftAccountClientCompatibility(input),
-    supportedModels: input.draftPayload.supportedModels,
+    // 摘要的 supportedModels 是本地展示投影（string[]，AccountSummary 契约），
+    // 载荷对象数组在此回退为 exact 名字清单。
+    supportedModels: exactSupportedModelNames(input.draftPayload.supportedModels),
     // 连接测试草稿不携带检查模型/形态；摘要类型要求非空，仅作占位，
     // 测试弹窗按 testKind=connection 隐藏这两项，不参与请求。
     healthCheckModel: input.draftPayload.healthCheckModel ?? '',
