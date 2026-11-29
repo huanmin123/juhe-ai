@@ -1,26 +1,30 @@
 package schema
 
 // 本文件承载 account-list-projection 脏标记触发器组语句的形状自适应机制与
-// revision 38 之前旧形状的冻结文本（单源）。
+// revision 37 时点冻结文本（单源）。
 //
-// 背景：fresh DDL 的 account-list-projection-pg-dirty-triggers 语句自
-// revision 38 起引用 account_type 且不再引用 protocol_code/protocol_version；
-// 语句级触发器对 0 行 UPDATE 也会执行函数体，因此把 fresh 形状函数装到
-// rev37 之前的旧形状库（列仍叫 type、协议两列还在）上，后续任何一次
-// accounts UPDATE 都会报 42703（生产 rev26 升级窗 rev30 回写步骤命中，
-// 升级矩阵旧形状夹具同证）。
+// 用户裁决（2026-11-29，生产升级窗）：放弃 rev26→38 全途经的旧形状触发器
+// 兼容，以当前 fresh 形状为基准。依据：语句级触发器对 0 行 UPDATE 也执行
+// 函数体，「列集超出当前库」的任何形状文本装入旧形状库都是毒——生产实证
+// 两次（fresh 文本缺 type 列、rev37-era 文本缺 rev37 才加的
+// health_check_supported_model_id，均在 rev30 回写步骤 42703 中断），而
+// 为每个途经时点冻结一层文本不可维护。
 //
-// 形状自适应（pg_schema_business_tables.go 该语句的 DO 包装）：加法相执行时
-// 按 accounts.account_type 列是否在位二选一——
-//   - account_type 在位（fresh 库、revision 38 更名之后）：执行 fresh 原文
-//     （在语句内 verbatim 保留，fresh 库最终形状与 digest 不变）；
-//   - account_type 缺席（rev37 及更早旧形状库，含已装入 fresh 毒函数的库）：
-//     执行本文件冻结的旧形状文本，把毒函数替换回旧形状函数；rev37 第 5 步
-//     （本常量同文）与 rev38 第 5 步（fresh 单源，此时更名已完成）随后按
-//     各自时点接管，最终形状收敛不变。
+// 落地：pg_schema_business_tables.go 该语句的 DO 包装按 accounts.account_type
+// 列在位与否二选一——
+//   - 在位（fresh 库、revision 38 更名后）：执行 fresh 原文（语句内
+//     verbatim 保留，fresh 库最终形状与 digest 不变）；
+//   - 缺席（rev37 及更早旧形状库加法相）：只执行 dirtyTriggersShapeGuardMid
+//     的触发器卸载 DROP 清单，不安装任何旧形状函数——升级停写窗内无业务
+//     写入，触发器唯一受益者是增量投影；rev37 第 5 步（36→37 时点列集
+//     自洽）与 rev38 第 5 步（fresh 单源）按各自时点重装；卸载期间 dirty
+//     行缺失由发布窗尾灌全量 dirty 行兜底（投影管线按 dirty 行重算，现有
+//     机制，见 jobs circuitstore listavailability 维护循环）。
 //
-// 旧形状文本逐字冻结自 revision 37 交付时点（提交 73b1cb8b1）的 fresh DDL。
-// 它同时是 revision 37 迁移第 5 步的权威文本
+// DirtyTriggersStatementLegacySQL 逐字冻结自 revision 37 交付时点（提交
+// 73b1cb8b1）的 fresh DDL：ROW 比较引用 type 与 protocol_code/protocol_version，
+// 该列集在 36→37 时点自洽（health_check_supported_model_id 等 rev37 新列由
+// rev37 步骤先行加列）。它同时是 revision 37 迁移第 5 步的权威文本
 // （accountconnector.dirtyTriggersStatementRev37SQL 单源指向本常量）；
 // revision 38 起 fresh 文本与本常量保持有意分叉，不得互相同步。
 const DirtyTriggersStatementLegacySQL = `
@@ -617,8 +621,9 @@ DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy
 
 // DO 包装头尾：外层标签用 $shape_guard$，避免与语句体内 $function$ 嵌套冲突。
 // plpgsql 对分支内 utility 语句不做先行动语义校验，未走分支引用的函数/表
-// 不阻止块编译；分支内语句运行时按序执行（IF 分支由 fresh 库覆盖、ELSE
-// 分支由 rev37 旧形状夹具升级路径覆盖，升级矩阵钉住两条路径）。
+// 不阻止块编译；分支内语句运行时按序执行（IF 分支由 fresh 库与更名后升级
+// 路径覆盖；ELSE 卸载分支由 rev26→36 途经路径覆盖，升级矩阵以 616fece76
+// rev26 形状夹具与 HEAD fresh 夹具钉住两条路径）。
 const dirtyTriggersShapeGuardHead = `DO $shape_guard$
 BEGIN
   IF EXISTS (
@@ -628,8 +633,27 @@ BEGIN
   ) THEN
 `
 
+// ELSE 分支 = 旧形状库触发器卸载清单（放弃途经兼容，见文件头用户裁决）。
+// 只 DROP 触发器、不 DROP 函数：卸载后旧形状函数体成为死代码（无触发器
+// 引用即不会被执行），由 rev37 第 5 步 / rev38 第 5 步以自洽形状覆盖；
+// 全部 IF EXISTS 幂等，重复执行零副作用。
 const dirtyTriggersShapeGuardMid = `
   ELSE
+    DROP TRIGGER IF EXISTS account_list_availability_accounts_insert ON accounts;
+    DROP TRIGGER IF EXISTS account_list_availability_accounts_update ON accounts;
+    DROP TRIGGER IF EXISTS account_list_availability_accounts_last_used ON accounts;
+    DROP TRIGGER IF EXISTS account_list_availability_authorizations ON resource_authorizations;
+    DROP TRIGGER IF EXISTS account_list_availability_authorization_sources ON resource_authorization_sources;
+    DROP TRIGGER IF EXISTS account_list_availability_authorization_grants ON resource_authorization_grants;
+    DROP TRIGGER IF EXISTS account_list_availability_group_accounts ON group_accounts;
+    DROP TRIGGER IF EXISTS account_list_availability_groups ON groups;
+    DROP TRIGGER IF EXISTS account_list_availability_tag_bindings ON account_tag_bindings;
+    DROP TRIGGER IF EXISTS account_list_availability_tags ON account_tags;
+    DROP TRIGGER IF EXISTS account_list_availability_api_key_runtime ON account_api_key_runtime_states;
+    DROP TRIGGER IF EXISTS account_list_availability_circuits ON account_circuit_incidents;
+    DROP TRIGGER IF EXISTS account_list_availability_system_account_health ON system_accounts;
+    DROP TRIGGER IF EXISTS account_list_availability_projection_delete_health ON account_list_availability_projections;
+    DROP TRIGGER IF EXISTS account_list_availability_proxies ON proxy_profiles;
 `
 
 const dirtyTriggersShapeGuardTail = `

@@ -110,12 +110,13 @@ func Statements() []string {
 // 两类例外均有记载：
 //   - revision 37 的 account-list-projection-pg-dirty-triggers 语句因
 //     revision 38 更名 type→account_type 不满足前提，revision 37 第 5 步改用
-//     schema.DirtyTriggersStatementLegacySQL（冻结文本，同文本也是加法相
-//     语句形状自适应的旧形状分支，见 pg_schema_dirty_triggers_shape.go）；
+//     schema.DirtyTriggersStatementLegacySQL（rev37 时点冻结文本，见
+//     pg_schema_dirty_triggers_shape.go 的三层时点形状说明）；
 //   - 该语句本体已是形状自适应 DO 复合体：在更名前执行（旧形状库加法相）
-//     走旧形状分支、在更名后执行（revision 38 第 5 步、fresh 库）走 fresh
-//     分支——单源消费点拿到的是包装后的整段文本，分支选择由库内实际形状
-//     决定，无需消费方判断。
+//     只走触发器卸载分支（2026-11-29 用户裁决放弃途经兼容，见
+//     pg_schema_dirty_triggers_shape.go）、在更名后执行（revision 38 第 5
+//     步、fresh 库）走 fresh 分支——单源消费点拿到的是包装后的整段文本，
+//     分支选择由库内实际形状决定，无需消费方判断。
 //
 // 其余消费点（guard 函数/触发器、运行时收敛语句）形状不受影响，继续单源。
 func SchemaStatementSQLBySource(source string) string {

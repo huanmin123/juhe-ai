@@ -1931,15 +1931,15 @@ $$`,
 		SQL:        `CREATE EXTENSION IF NOT EXISTS pg_trgm`,
 	},
 	{
-		// 形状自适应（机制与旧形状分支文本见 pg_schema_dirty_triggers_shape.go）：
-		// 加法相在 rev37 及更早的旧形状库上不能安装 fresh 形状触发器函数——
-		// 函数体 ROW 比较引用 account_type，语句级触发器 0 行 UPDATE 也执行，
-		// 装入即毒（后续任何 accounts UPDATE 报 42703；生产 rev26 升级窗
-		// rev30 回写步骤实证）。DO 包装按 accounts.account_type 列在位与否
-		// 二选一：在位走 fresh 原文（下方 verbatim 保留，fresh 库最终形状
-		// 与 digest 不变），缺席走 schema.DirtyTriggersStatementLegacySQL
-		// （旧形状冻结文本，同时替换已装入的毒函数）；rev37/rev38 迁移步骤
-		// 随后按各自时点接管，最终形状收敛不变。
+		// 形状自适应（机制与卸载分支见 pg_schema_dirty_triggers_shape.go；
+		// 2026-11-29 用户裁决：放弃 rev26→38 途经的旧形状触发器兼容，以
+		// fresh 形状为基准）——任何「列集超出当前库」形状的触发器函数装入
+		// 旧形状库都是毒（语句级触发器 0 行 UPDATE 也执行，生产两次 42703
+		// 实证）。DO 包装按 accounts.account_type 列在位与否二选一：在位走
+		// fresh 原文（下方 verbatim 保留，fresh 库最终形状与 digest 不变），
+		// 缺席只执行触发器卸载 DROP 清单、不装任何旧形状函数；rev37 第 5 步
+		// （36→37 时点自洽）与 rev38 第 5 步（fresh 单源）随后按各自时点
+		// 重装，卸载期间 dirty 缺失由发布窗尾灌全量 dirty 行兜底。
 		SchemaName: "juhe_business",
 		Source:     "account-list-projection-pg-dirty-triggers",
 		SQL: dirtyTriggersShapeGuardHead +
@@ -2531,7 +2531,6 @@ DROP FUNCTION IF EXISTS juhe_business.account_list_availability_proxy_dirty_trig
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy(text, text);
 ` +
 			dirtyTriggersShapeGuardMid +
-			DirtyTriggersStatementLegacySQL +
 			dirtyTriggersShapeGuardTail,
 	},
 	{
