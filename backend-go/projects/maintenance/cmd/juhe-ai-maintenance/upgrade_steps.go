@@ -1683,9 +1683,10 @@ func verifyAuthzReturnRetirement(ctx context.Context, dsn string) error {
 //     在旧形状库上跳过它们；RENAME 后同名旧索引已被 PG 自动改写，IF NOT
 //     EXISTS no-op，仅兜底历史缺失）；
 //  5. 以 fresh DDL 同文改写 account-list-projection-pg-dirty-triggers（单源
-//     schema.SchemaStatementSQLBySource；本步骤已先完成更名/删列，形状与
-//     fresh 一致，故可单源——rev37 第 5 步执行时旧列仍在，用冻结副本
-//     accountconnector.dirtyTriggersStatementRev37SQL，两处有意分叉）——旧
+//     schema.SchemaStatementSQLBySource；该语句本体是形状自适应 DO 复合体，
+//     本步骤已先完成更名/删列，account_type 在位故走 fresh 分支，行为与
+//     fresh 原文等价——rev37 第 5 步执行时旧列仍在，走同一冻结文本
+//     schema.DirtyTriggersStatementLegacySQL，两处有意分叉）——旧
 //     函数体 ROW 比较引用三个退役列名，DROP 后不刷新会让下一次账户 UPDATE
 //     的语句级触发器执行报 42703。
 //
@@ -1859,9 +1860,9 @@ func applyAccountFinalConvergence(ctx context.Context, dsn string) (upgradepipel
 
 	// (5) fresh DDL 同文刷新可用性 dirty 触发器函数（ROW 比较改用
 	// account_type、去掉 protocol 两列；CREATE OR REPLACE 幂等）。此处单源
-	// fresh 成立：本步骤已先完成更名/删列，形状与 fresh 一致；rev37 第 5 步
-	// 与此不同，用的是冻结副本 accountconnector.dirtyTriggersStatementRev37SQL
-	//（rev37 执行时旧列仍在）。
+	// fresh 成立：本步骤已先完成更名/删列，语句（形状自适应 DO 复合体）走
+	// fresh 分支，行为与 fresh 原文等价；rev37 第 5 步与此不同，走的是同一
+	// 冻结文本 schema.DirtyTriggersStatementLegacySQL（rev37 执行时旧列仍在）。
 	dirtyTriggersStatement := schema.SchemaStatementSQLBySource("account-list-projection-pg-dirty-triggers")
 	if dirtyTriggersStatement == "" {
 		return upgradepipeline.Detail{"renamedTypeColumn": renamed, "droppedColumns": droppedColumns, "droppedTables": droppedTables},

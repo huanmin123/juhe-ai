@@ -1931,9 +1931,19 @@ $$`,
 		SQL:        `CREATE EXTENSION IF NOT EXISTS pg_trgm`,
 	},
 	{
+		// 形状自适应（机制与旧形状分支文本见 pg_schema_dirty_triggers_shape.go）：
+		// 加法相在 rev37 及更早的旧形状库上不能安装 fresh 形状触发器函数——
+		// 函数体 ROW 比较引用 account_type，语句级触发器 0 行 UPDATE 也执行，
+		// 装入即毒（后续任何 accounts UPDATE 报 42703；生产 rev26 升级窗
+		// rev30 回写步骤实证）。DO 包装按 accounts.account_type 列在位与否
+		// 二选一：在位走 fresh 原文（下方 verbatim 保留，fresh 库最终形状
+		// 与 digest 不变），缺席走 schema.DirtyTriggersStatementLegacySQL
+		// （旧形状冻结文本，同时替换已装入的毒函数）；rev37/rev38 迁移步骤
+		// 随后按各自时点接管，最终形状收敛不变。
 		SchemaName: "juhe_business",
 		Source:     "account-list-projection-pg-dirty-triggers",
-		SQL: `
+		SQL: dirtyTriggersShapeGuardHead +
+			`
 CREATE OR REPLACE FUNCTION account_list_availability_mark_dirty_accounts(
   p_account_ids text[],
   p_reason text
@@ -2519,7 +2529,10 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_projection_delete_health
 DROP TRIGGER IF EXISTS account_list_availability_proxies ON proxy_profiles;
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_proxy_dirty_trigger();
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy(text, text);
-`,
+` +
+			dirtyTriggersShapeGuardMid +
+			DirtyTriggersStatementLegacySQL +
+			dirtyTriggersShapeGuardTail,
 	},
 	{
 		// 代理池投影 dirty 扇出（代理池设计 §4.5）：池/成员/租约/代理展示列

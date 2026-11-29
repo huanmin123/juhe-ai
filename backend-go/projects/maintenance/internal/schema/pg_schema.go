@@ -106,12 +106,18 @@ func Statements() []string {
 
 // SchemaStatementSQLBySource 按 Source 标记返回 DDL 清单语句原文（找不到返回
 // 空串）。迁移步骤以本函数单源提取 fresh 触发器/函数定义，保证迁移改写与
-// fresh 定义同文不漂移；前提是 fresh 形状与迁移执行时点形状一致——revision 37
-// 的 account-list-projection-pg-dirty-triggers 语句因 revision 38 更名
-// type→account_type 已不满足该前提，revision 37 第 5 步改用冻结副本
-// accountconnector.dirtyTriggersStatementRev37SQL（升级矩阵旧形状夹具钉住），
-// 其余消费点（revision 38 触发器刷新、guard 函数/触发器、运行时收敛语句）
-// 形状不受影响，继续单源。
+// fresh 定义同文不漂移；前提是 fresh 形状与迁移执行时点形状一致。该前提的
+// 两类例外均有记载：
+//   - revision 37 的 account-list-projection-pg-dirty-triggers 语句因
+//     revision 38 更名 type→account_type 不满足前提，revision 37 第 5 步改用
+//     schema.DirtyTriggersStatementLegacySQL（冻结文本，同文本也是加法相
+//     语句形状自适应的旧形状分支，见 pg_schema_dirty_triggers_shape.go）；
+//   - 该语句本体已是形状自适应 DO 复合体：在更名前执行（旧形状库加法相）
+//     走旧形状分支、在更名后执行（revision 38 第 5 步、fresh 库）走 fresh
+//     分支——单源消费点拿到的是包装后的整段文本，分支选择由库内实际形状
+//     决定，无需消费方判断。
+//
+// 其余消费点（guard 函数/触发器、运行时收敛语句）形状不受影响，继续单源。
 func SchemaStatementSQLBySource(source string) string {
 	for _, statement := range postgresSchemaStatements {
 		if statement.Source == source {

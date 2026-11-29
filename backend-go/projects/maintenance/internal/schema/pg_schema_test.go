@@ -516,8 +516,12 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 21→27：revision 38 账户协议身份收敛批 +6（六条引用 account_type 的
 	// accounts 索引语句改为列守卫 DO 块，使加法相在 rev37 旧形状库（列仍叫
 	// type）上跳过、RENAME 后由 revision 38 步骤单源补建）。
-	if doBlocks != 27 {
-		t.Fatalf("DO block count = %d, want 27", doBlocks)
+	// 27→28：2026-11-29 account-list-projection-pg-dirty-triggers 改为形状
+	// 自适应 DO 复合体（按 accounts.account_type 列在位与否在 fresh 原文与
+	// DirtyTriggersStatementLegacySQL 旧形状冻结文本间二选一；加法相装 fresh
+	// 毒函数导致旧形状库 42703 的根治，见 pg_schema_dirty_triggers_shape.go）。
+	if doBlocks != 28 {
+		t.Fatalf("DO block count = %d, want 28", doBlocks)
 	}
 	if extensions != 1 {
 		t.Fatalf("CREATE EXTENSION count = %d, want 1", extensions)
