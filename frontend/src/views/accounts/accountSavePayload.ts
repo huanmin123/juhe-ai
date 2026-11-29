@@ -1,5 +1,5 @@
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
-import { accountUsesConnectionTest, capabilityDomainIsMedia, capabilityDomainSupportsDeclaration } from './accountCapabilityDomains'
+import { accountUsesConnectionTest, capabilityDomainIsMedia, capabilityDomainSupportsDeclaration, defaultHealthCheckEndpointModeForCapabilityDomain } from './accountCapabilityDomains'
 import type {
   AccountEditBasicDetail,
   AccountListItem,
@@ -358,6 +358,24 @@ export function resolveFormProviderProfile(form: AccountFormModel, providers: Pr
   return { provider, profile }
 }
 
+/**
+ * 载荷出口的检查形态域契约（唯一出口，保存创建与草稿测试/目录发现共用）：
+ * 非对话域恒回退域常量（image→images_json、video→video_create、audio→
+ * audio_speech、embedding→embeddings_json、rerank→rerank_json）。表单可能
+ * 携带 provider 语义残留（如 xAI→chat_sse，27 值白名单内仍「合法」），UI 层
+ * 归位（useAccountEditForm 域切换侦听）之外这里兜底，防止残留值进载荷被后端
+ * 按账户形态集拒绝（图像域 xAI 生图账户实测 400「请求形态 chat_sse 未启用」）。
+ * chat 域维持 provider 语义（chat_sse/messages_sse/responses_sse 本就是对话
+ * 形态集成员），原样透传。
+ */
+function payloadHealthCheckEndpointMode(form: AccountFormModel): AccountFormModel['healthCheckEndpointMode'] | undefined {
+  if (!form.healthCheckEndpointMode) return undefined
+  if (form.capabilityDomain && form.capabilityDomain !== 'chat') {
+    return defaultHealthCheckEndpointModeForCapabilityDomain({ capabilityDomain: form.capabilityDomain })
+  }
+  return form.healthCheckEndpointMode
+}
+
 export function buildAccountSavePayload(input: {
   accounts: AccountListItem[]
   accountDetail?: AccountEditBasicDetail | AccountSummary
@@ -397,7 +415,9 @@ export function buildAccountSavePayload(input: {
     fallbackEnabled: input.form.privilege === 'fallback',
     supportedModels: normalizeSupportedModelInputs(input.form.supportedModels),
     ...(input.form.healthCheckModel.trim() ? { healthCheckModel: input.form.healthCheckModel.trim() } : {}),
-    ...(input.form.healthCheckEndpointMode ? { healthCheckEndpointMode: input.form.healthCheckEndpointMode } : {}),
+    ...(payloadHealthCheckEndpointMode(input.form)
+      ? { healthCheckEndpointMode: payloadHealthCheckEndpointMode(input.form)! }
+      : {}),
     temporaryUnavailableContinuousProbeEnabled: input.form.temporaryUnavailableContinuousProbeEnabled,
     // 后台自动探测总开关（总开关设计 §2）：2026-11-21 起图像/音频/视频统一适用，
     // 所有域都携带该键。
@@ -484,7 +504,9 @@ export function buildOAuthCreateCommonPayload(input: {
     fallbackEnabled: input.form.privilege === 'fallback',
     supportedModels: normalizeSupportedModelInputs(input.form.supportedModels),
     ...(input.form.healthCheckModel.trim() ? { healthCheckModel: input.form.healthCheckModel.trim() } : {}),
-    ...(input.form.healthCheckEndpointMode ? { healthCheckEndpointMode: input.form.healthCheckEndpointMode } : {}),
+    ...(payloadHealthCheckEndpointMode(input.form)
+      ? { healthCheckEndpointMode: payloadHealthCheckEndpointMode(input.form)! }
+      : {}),
     temporaryUnavailableContinuousProbeEnabled: input.form.temporaryUnavailableContinuousProbeEnabled,
     // 后台自动探测总开关（总开关设计 §2）：OAuth 创建同样适用全部域。
     backgroundProbeEnabled: input.form.backgroundProbeEnabled,

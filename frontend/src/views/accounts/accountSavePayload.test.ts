@@ -223,6 +223,69 @@ describe('validateAccountSaveForm oauthDefaultsAllowed（access_token 直录无�
   })
 })
 
+describe('payloadHealthCheckEndpointMode 载荷出口域契约（T259 链路收口）', () => {
+  function baseForm(providerCode: string): AccountFormModel {
+    const form = defaultAccountForm(providerCode, 'api_key', providers)
+    form.name = '域契约单测账户'
+    form.groupId = 'group-domain-contract'
+    form.apiKey = 'sk-domain-contract'
+    form.apiKeys = ['sk-domain-contract']
+    form.baseUrl = 'https://api.example.com/v1'
+    form.supportedModels = supportedModels('grok-imagine-image-2.0')
+    form.healthCheckModel = 'grok-imagine-image-2.0'
+    return form
+  }
+
+  it('图像域账户残留 chat_sse 在载荷出口回退域常量 images_json', () => {
+    const form = baseForm('xai')
+    form.capabilityDomain = 'image'
+    // 模拟 provider 语义残留：defaultAccountForm 初始化（xAI→chat_sse）在
+    // 27 值白名单内合法，UI 归位漏网时载荷出口必须兜底。
+    form.healthCheckEndpointMode = 'chat_sse'
+    const payload = buildAccountSavePayload({
+      accounts: [],
+      form,
+      errorPolicyRules: [],
+      responseInspectionRules: []
+    })
+    expect(payload.healthCheckEndpointMode).toBe('images_json')
+  })
+
+  it('非对话域逐域常量回退（video/audio/embedding/rerank）', () => {
+    const cases: Array<[AccountFormModel['capabilityDomain'], string]> = [
+      ['video', 'video_create'],
+      ['audio', 'audio_speech'],
+      ['embedding', 'embeddings_json'],
+      ['rerank', 'rerank_json']
+    ]
+    for (const [domain, expected] of cases) {
+      const form = baseForm('xai')
+      form.capabilityDomain = domain
+      form.healthCheckEndpointMode = 'chat_sse'
+      const payload = buildAccountSavePayload({
+        accounts: [],
+        form,
+        errorPolicyRules: [],
+        responseInspectionRules: []
+      })
+      expect(payload.healthCheckEndpointMode).toBe(expected)
+    }
+  })
+
+  it('chat 域维持 provider 语义原样透传', () => {
+    const form = baseForm('xai')
+    form.capabilityDomain = 'chat'
+    form.healthCheckEndpointMode = 'chat_sse'
+    const payload = buildAccountSavePayload({
+      accounts: [],
+      form,
+      errorPolicyRules: [],
+      responseInspectionRules: []
+    })
+    expect(payload.healthCheckEndpointMode).toBe('chat_sse')
+  })
+})
+
 describe('backgroundProbeEnabled 手动模式（AI账户后台自动探测总开关设计 §2/§4）', () => {
   function manualModeForm(): AccountFormModel {
     const form = defaultAccountForm('gpt', 'api_key', providers)
