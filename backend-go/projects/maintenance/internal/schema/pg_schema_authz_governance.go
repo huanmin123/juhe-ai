@@ -88,8 +88,11 @@ $$`,
 	{
 		// revision 31 授权治理简化：grants status 词表收敛为 7 值；
 		// revision 33 归还退役批原位收敛为 6 值
-		//（pending/active/paused/expired/revoked/declined）。存量 dev 库的
-		// 旧约束由 revision 31/33 步骤先收敛数据后重建。
+		//（pending/active/paused/expired/revoked/declined）。存量库的旧
+		// 数据由 revision 31/33 步骤先收敛再重建同名约束；本语句为加法相
+		// 语句，必须行安全——带行守卫（存量行有词表外状态时跳过建约束，
+		// 否则 ADD CONSTRAINT 全表校验直接 23514，2026-11-29 生产
+		// rev26 升级窗实证），fresh 库空表照常建，最终形状不变。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-grants-status-check",
 		SQL: `DO $$
@@ -100,6 +103,9 @@ BEGIN
     JOIN pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'juhe_business' AND r.relname = 'resource_authorization_grants'
       AND c.conname = 'resource_authorization_grants_status_check'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM juhe_business.resource_authorization_grants
+      WHERE status NOT IN ('pending','active','paused','expired','revoked','declined')
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_grants
       ADD CONSTRAINT resource_authorization_grants_status_check
@@ -109,6 +115,9 @@ END
 $$`,
 	},
 	{
+		// 行守卫语义同上（authz-governance-grants-status-check 注释）：存量
+		// 终态行 ended_at 缺失时跳过，由 revision 31/33 步骤补齐数据后重建。
+		// 生产 rev26 库实证：唯一 revoked grant 无 ended_at，无守卫即 23514。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-grants-ended-at-check",
 		SQL: `DO $$
@@ -119,6 +128,9 @@ BEGIN
     JOIN pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'juhe_business' AND r.relname = 'resource_authorization_grants'
       AND c.conname = 'resource_authorization_grants_ended_at_check'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM juhe_business.resource_authorization_grants
+      WHERE status IN ('expired','revoked','declined') AND ended_at IS NULL
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_grants
       ADD CONSTRAINT resource_authorization_grants_ended_at_check
@@ -132,8 +144,7 @@ $$`,
 	{
 		// revision 31 授权治理简化：runtime status 词表收敛为 7 值（删
 		// needs_review）；revision 33 归还退役批原位收敛为 6 值（删
-		// 归还态）。存量 dev 库的旧约束由 revision 31/33 步骤先收敛
-		// 数据后重建。
+		// 归还态）。行守卫语义见 authz-governance-grants-status-check 注释。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-runtime-status-check",
 		SQL: `DO $$
@@ -144,6 +155,9 @@ BEGIN
     JOIN pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'juhe_business' AND r.relname = 'resource_authorizations'
       AND c.conname = 'resource_authorizations_status_check'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM juhe_business.resource_authorizations
+      WHERE status NOT IN ('pending','active','paused','expired','revoked','declined')
   ) THEN
     ALTER TABLE juhe_business.resource_authorizations
       ADD CONSTRAINT resource_authorizations_status_check
@@ -190,8 +204,8 @@ $$`,
 	{
 		// revision 31 授权治理简化：sources status 词表收敛为 7 值（删
 		// dormant/needs_review/superseded）；revision 33 归还退役批原位收敛
-		// 为 6 值（删归还态）。存量 dev 库的旧约束由 revision 31/33 步骤
-		// 先收敛数据后重建。
+		// 为 6 值（删归还态）。行守卫语义见
+		// authz-governance-grants-status-check 注释。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-sources-status-check",
 		SQL: `DO $$
@@ -202,6 +216,9 @@ BEGIN
     JOIN pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'juhe_business' AND r.relname = 'resource_authorization_sources'
       AND c.conname = 'resource_authorization_sources_status_check'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM juhe_business.resource_authorization_sources
+      WHERE status NOT IN ('pending','active','paused','expired','revoked','declined')
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_sources
       ADD CONSTRAINT resource_authorization_sources_status_check
@@ -230,6 +247,7 @@ END
 $$`,
 	},
 	{
+		// 行守卫语义见 authz-governance-grants-status-check 注释。
 		SchemaName: "juhe_business",
 		Source:     "authz-governance-sources-ended-at-check",
 		SQL: `DO $$
@@ -240,6 +258,9 @@ BEGIN
     JOIN pg_namespace n ON n.oid = r.relnamespace
     WHERE n.nspname = 'juhe_business' AND r.relname = 'resource_authorization_sources'
       AND c.conname = 'resource_authorization_sources_ended_at_check'
+  ) AND NOT EXISTS (
+    SELECT 1 FROM juhe_business.resource_authorization_sources
+      WHERE status IN ('revoked','declined','expired') AND ended_at IS NULL
   ) THEN
     ALTER TABLE juhe_business.resource_authorization_sources
       ADD CONSTRAINT resource_authorization_sources_ended_at_check
