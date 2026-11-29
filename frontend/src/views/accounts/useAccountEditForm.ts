@@ -506,13 +506,18 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       // 五域退役（AI账户上游接口能力设计 §5）：非对话域声明集已不存在，
       // 「检查请求形态」按域默认常量派生展示；存量合法记录值（27 值白名单内，
       // 如旧 qwen 音频的 audio_job_create）在编辑态原样保留，不强制归位。
+      // 新建/克隆态必须归位本域常量：defaultAccountForm 以 provider 语义初始
+      // （xAI→chat_sse 等），chat_sse 在白名单内仍「合法」，切域后残留进载荷
+      // 会被后端按账户形态集拒绝（图像域 xAI 生图账户实测 400「请求形态
+      // chat_sse 未启用」）。
       if (capabilityDomainIsMedia(form.capabilityDomain)
         || form.capabilityDomain === 'embedding'
         || form.capabilityDomain === 'rerank') {
-        if (!isAccountHealthCheckEndpointMode(form.healthCheckEndpointMode)) {
-          form.healthCheckEndpointMode = defaultHealthCheckEndpointModeForCapabilityDomain({
-            capabilityDomain: form.capabilityDomain
-          })
+        const domainDefault = defaultHealthCheckEndpointModeForCapabilityDomain({
+          capabilityDomain: form.capabilityDomain
+        })
+        if (!editingId.value || !isAccountHealthCheckEndpointMode(form.healthCheckEndpointMode)) {
+          form.healthCheckEndpointMode = domainDefault
         }
         return
       }
