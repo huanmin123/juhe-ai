@@ -182,7 +182,6 @@
             </a-tag>
           </div>
         </div>
-        <div class="profile-limit-hint">AI 账户数量 0 表示不限制；特供账户名额 0 表示禁止新增或重新启用特供。名额由管理员配置，如需调整请联系管理员。</div>
       </a-card>
 
       <div ref="securitySection">
@@ -576,12 +575,6 @@ async function focusRequestedSection(): Promise<void> {
 
 .profile-account-limit-grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.profile-limit-hint {
-  margin-top: 14px;
-  color: var(--juhe-muted);
-  font-size: 12px;
 }
 
 .profile-limit-item {
