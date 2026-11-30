@@ -169,7 +169,6 @@ const managementRowColumns = `
       account_rows.source_provider_protocol_profile_id,
       account_rows.source_protocol_code,
       account_rows.source_protocol_version,
-      account_rows.source_type,
       account_rows.source_status,
       account_rows.source_schedulable,
       account_rows.source_availability_schedule_json,
@@ -218,7 +217,8 @@ const managementRowColumns = `
 // managementAccountRowsCTE 对齐 Node account_rows CTE。
 // revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列已
 // 退役，CTE 改由 accountidentity 派生片段投影（实例投影到来源账户连接；
-// 授权实例无自身连接行）；type 列已更名 account_type。
+// 授权实例无自身连接行）；revision 39 起账户类型维度整体退役，
+// 来源连接的 type/source_type 投影列一并移除。
 // provider_protocol_profile_id / source_provider_protocol_profile_id 不再恒空：
 // 投影健康检查连接的 connection_preset_code（T254 与 gateway 列表同源），
 // 扫描侧经 contracts.PresetProfileID 反解为历史 profile ID（未注册回落空串）。
