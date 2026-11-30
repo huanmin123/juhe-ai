@@ -352,16 +352,24 @@
                       <section v-if="!isMediaDomain" class="form-section lock-config-row">
                         <div class="probe-toggle-label">
                           <span>账户锁死</span>
+                          <a-tooltip placement="topLeft">
+                            <template #title>
+                              <div
+                                v-for="(line, index) in lockTooltipLines"
+                                :key="index"
+                                :style="{ marginTop: index ? '4px' : undefined }"
+                              >
+                                {{ line }}
+                              </div>
+                            </template>
+                            <QuestionCircleOutlined class="probe-toggle-help" />
+                          </a-tooltip>
                         </div>
                         <div v-if="manualProbeMode" class="lock-runtime-state">
                           <span>手动模式不适用锁死</span>
                           <small>锁死配置已停用；重新开启后台自动探测后恢复。</small>
                         </div>
                         <template v-else>
-                          <div v-if="lockRuntimeStateText" class="lock-runtime-state">
-                            <span>当前状态：{{ lockRuntimeStateText }}</span>
-                            <small>锁死启停请在列表操作菜单执行。</small>
-                          </div>
                           <div class="lock-config-fields">
                             <span class="lock-config-field">
                               <span class="lock-config-field-name">死期（秒）</span>
@@ -552,16 +560,24 @@
                     <section v-if="!isMediaDomain" class="form-section lock-config-row">
                       <div class="probe-toggle-label">
                         <span>账户锁死</span>
+                        <a-tooltip placement="topLeft">
+                          <template #title>
+                            <div
+                              v-for="(line, index) in lockTooltipLines"
+                              :key="index"
+                              :style="{ marginTop: index ? '4px' : undefined }"
+                            >
+                              {{ line }}
+                            </div>
+                          </template>
+                          <QuestionCircleOutlined class="probe-toggle-help" />
+                        </a-tooltip>
                       </div>
                       <div v-if="manualProbeMode" class="lock-runtime-state">
                         <span>手动模式不适用锁死</span>
                         <small>锁死配置已停用；重新开启后台自动探测后恢复。</small>
                       </div>
                       <template v-else>
-                        <div v-if="lockRuntimeStateText" class="lock-runtime-state">
-                          <span>当前状态：{{ lockRuntimeStateText }}</span>
-                          <small>锁死启停请在列表操作菜单执行。</small>
-                        </div>
                         <div class="lock-config-fields">
                           <span class="lock-config-field">
                             <span class="lock-config-field-name">死期（秒）</span>
@@ -1033,6 +1049,14 @@ const lockRuntimeStateText = computed(() => {
   if (lockState === 'DEAD_CONFIRMED') return '锁死待恢复（判死结算后等待探针恢复）'
   return undefined
 })
+
+// 账户锁死「?」说明（锁死调度机制设计 §1/§3.5）：机制 + 两个配置项 + 启停入口。
+const lockTooltipLines = [
+  '在列表操作菜单执行「锁死」后：只要账号未被判定不可用，请求恢复、速度切换、分组回退都不切换账号，坚持用本账号按账号内重试继续。',
+  '死期（默认 300 秒）：真实流量形成失败窗口后，窗口内没有任何一次有效成功的最长坚持时长，到点判死并恢复常规调度；没有真实流量不启动计时（状态显示「等待真实流量」）。',
+  '重试间隔（默认 5 秒，范围 5–30）：锁死窗口内两次真实尝试之间的基准等待，按基准附带 ±2/±5 秒随机抖动。',
+  '锁死 / 解除锁死的唯一入口在列表操作菜单；此处只调整死期与重试间隔配置。'
+]
 
 // 特供恢复只读摘要：来自高级详情投影，不进入任何保存 payload；只表达恢复道加速节奏。
 const expeditedRecoveryNote = computed(() => {
