@@ -14,6 +14,7 @@ import {
 import { defaultAccountForm } from './accountFormDefaults'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountSupportedModelInput } from '@/types/domain'
+import { accountModelMappingOutboundPreview } from './accountModelMappingInput'
 import { testProfileById, testProviderDefinitions, TEST_PROFILE_IDS } from './__testkit__/providerFixtures'
 
 const providers = testProviderDefinitions()
@@ -97,6 +98,18 @@ describe('validateAccountModelMappings 支持项目标与通配矩阵', () => {
       ['chat_json'],
       openAIProfile
     )).toBeUndefined()
+  })
+
+  it('出站预览：仅通配→通配展示前缀替换说明，固定转发行不展示预览（2026-11-30 裁决）', () => {
+    expect(accountModelMappingOutboundPreview(
+      mappingRow({ sourceModel: 'deepseek-v4.1-flash', targetSupportedModel: 'deepseek-flash' })
+    )).toBe('')
+    expect(accountModelMappingOutboundPreview(
+      mappingRow({ sourceModel: 'claude-*', sourceMatchMode: 'prefix', targetSupportedModel: 'gpt-5.6-sol' })
+    )).toBe('')
+    expect(accountModelMappingOutboundPreview(
+      mappingRow({ sourceModel: 'claude-*', sourceMatchMode: 'prefix', targetSupportedModel: 'gpt-*' })
+    )).toBe('前缀替换：claude-{后缀} → gpt-{后缀}')
   })
 
   it('协议结构校验不因目录/支持项目标而豁免（Responses → Chat 仍拒绝）', () => {

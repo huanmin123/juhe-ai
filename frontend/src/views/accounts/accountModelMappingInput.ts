@@ -81,8 +81,9 @@ export function accountModelMappingOverlapsSupportItems(
 }
 
 /**
- * 实际出站名预览（§6.3）：精确源固定转发；通配源与通配目标做前缀替换，
- * 通配源 + 精确目标固定转发到目标原名。
+ * 实际出站名预览（§6.3）：仅通配源 + 通配目标展示前缀替换说明；固定转发
+ * 行（精确→精确、通配→精确）返回空串不展示预览——行内目标支持项已自明
+ * 出站名（2026-11-30 用户裁决，去掉固定转发描述行）。
  */
 export function accountModelMappingOutboundPreview(mapping: AccountModelMapping): string {
   const sourceModel = mapping.sourceModel.trim()
@@ -95,5 +96,5 @@ export function accountModelMappingOutboundPreview(mapping: AccountModelMapping)
     const targetPrefix = targetSupportedModel.slice(0, -1)
     return `前缀替换：${sourcePrefix}{后缀} → ${targetPrefix}{后缀}`
   }
-  return `出站固定为 ${targetSupportedModel}`
+  return ''
 }

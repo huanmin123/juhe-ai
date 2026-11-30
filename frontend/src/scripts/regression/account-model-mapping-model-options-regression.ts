@@ -25,6 +25,7 @@ const accountsViewSource = readFileSync(new URL('../../views/accounts/AccountsVi
 const accountEditFormSource = readFileSync(new URL('../../views/accounts/useAccountEditForm.ts', import.meta.url), 'utf8')
 const accountSavePayloadSource = readFileSync(new URL('../../views/accounts/accountSavePayload.ts', import.meta.url), 'utf8')
 const accountStrategySectionSource = readFileSync(new URL('../../views/accounts/AccountStrategySection.vue', import.meta.url), 'utf8')
+const accountModelMappingInputSource = readFileSync(new URL('../../views/accounts/accountModelMappingInput.ts', import.meta.url), 'utf8')
 // 在线帮助自 9268cb4df 起重构为 Markdown 文档站（public/help/docs/**，render-help-docs 渲染管线的唯一人工维护层）；
 // 账户配置语义（模型映射 / 接口能力）迁入 admin 篇，消费语义在 user 篇，断言以各篇全部 md 合集为源。
 function readHelpDocsSource(section: 'user' | 'admin'): string {
@@ -436,7 +437,8 @@ assertIncludes(
   'const mappingTargetOptions = computed(() => normalizeSupportedModelInputs(',
   '上游支持项候选必须从账户最终支持项投影（含未保存项），不按目录协议过滤'
 )
-assertIncludes(accountStrategySectionSource, 'accountModelMappingOutboundPreview(mapping)', '映射行必须展示实际出站名预览')
+assertIncludes(accountStrategySectionSource, 'accountModelMappingOutboundPreview(mapping)', '映射行必须保留出站预览挂点（仅通配→通配展示前缀替换说明）')
+assertNotIncludes(accountModelMappingInputSource, '出站固定为', '固定转发行不得再展示「出站固定为 …」描述行（2026-11-30 用户裁决）')
 assertNotIncludes(accountStrategySectionSource, "mapping.sourceModel = ''", '模型目录异步刷新不得静默清空来源模型')
 assertNotIncludes(accountStrategySectionSource, "mapping.targetSupportedModel = ''", '模型目录异步刷新不得静默清空上游支持项')
 assertNotIncludes(accountStrategySectionSource, 'sourceModelOptionsFingerprint', '协议结构 watcher 不应订阅异步模型目录指纹')
