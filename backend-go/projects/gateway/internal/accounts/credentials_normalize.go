@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/requestoverride"
 )
@@ -37,28 +38,6 @@ var apiKeyAccountCredentialKeys = map[string]bool{
 	"speech_appid": true, "speech_token": true,
 }
 
-var oauthAccountCredentialKeys = map[string]bool{
-	"access_token": true, "refresh_token": true, "expires_at": true, "client_id": true,
-	"id_token": true, "token_type": true, "scope": true, "email": true, "account_id": true,
-	"chatgpt_account_id": true, "organization_id": true, "chatgpt_user_id": true,
-	"plan_type": true, "sub": true, "team_id": true, "subscription_tier": true,
-	"entitlement_status": true, "base_url": true, "supported_endpoint_modes": true,
-	"service_tier_override": true, "reasoning_effort_override": true,
-	"error_handling_rules": true, "error_handling_rule_overrides": true,
-	"response_inspection_rules": true, "quota_recovery_policy": true,
-}
-
-var googleOAuthAccountCredentialKeys = map[string]bool{
-	"access_token": true, "refresh_token": true, "expires_at": true, "client_id": true,
-	"client_secret": true, "quota_project_id": true, "oauth_type": true, "project_id": true,
-	"tier_id": true, "scope": true, "token_type": true, "drive_storage_limit": true,
-	"drive_storage_usage": true, "drive_tier_updated_at": true, "base_url": true,
-	"supported_endpoint_modes": true, "service_tier_override": true,
-	"reasoning_effort_override": true, "error_handling_rules": true,
-	"error_handling_rule_overrides": true, "response_inspection_rules": true,
-	"quota_recovery_policy": true,
-}
-
 var deprecatedAccountCredentialKeys = map[string]bool{
 	"codex_responses_safe_repair_enabled":      true,
 	"codex_responses_strict_intercept_enabled": true,
@@ -69,40 +48,27 @@ var deprecatedAccountCredentialKeys = map[string]bool{
 // （Go 不允许在别名上定义方法），行为逐字节一致。
 type EndpointModeDefaultContext = accountscore.EndpointModeDefaultContext
 
-// endpointModeContextOf mirrors the original modeContext method: the
-// facade-private endpoint-mode context projection.
+// endpointModeContextOf 把写入上下文投影为门面私有形态：协议 code/version
+// 与档案 ID 一律由 preset 派生（协议族单选后 preset 是唯一协议事实来源）。
 func endpointModeContextOf(c EndpointModeDefaultContext) endpointModeDefaultContext {
+	predicate := accountscore.ProtocolPredicateForPreset(c.Preset)
 	return endpointModeDefaultContext{
 		providerCode:              c.ProviderCode,
-		accountType:               c.AccountType,
-		protocolCode:              c.ProtocolCode,
-		protocolVersion:           c.ProtocolVersion,
-		providerProtocolProfileID: c.ProviderProtocolProfileID,
-		clientCompatibility:       c.ClientCompatibility,
+		protocolCode:              predicate.ProtocolCode,
+		protocolVersion:           predicate.ProtocolVersion,
+		providerProtocolProfileID: predicate.ProviderProtocolProfileID,
 	}
 }
 
-// endpointModeContextWithOf pins the account type exactly like the Node call
-// sites that spread `{ ...endpointModeDefaults, accountType: '<type>' }` into
-// the endpoint-mode defaults (原 modeContextWith 方法).
-func endpointModeContextWithOf(c EndpointModeDefaultContext, accountType string) endpointModeDefaultContext {
-	copied := endpointModeContextOf(c)
-	copied.accountType = accountType
-	return copied
-}
-
-// NormalizeAccountCredentialsForWrite mirrors normalizeAccountCredentialsForWrite.
-// A nil defaults context falls back to the gpt vendor's openai_v1 identity:
-// generic/openai-compatible driver routing was retired with the universal
-// connector, so there is no blank-provider fallback any more.
-func NormalizeAccountCredentialsForWrite(accountType string, value Credentials, defaults *EndpointModeDefaultContext) (Credentials, error) {
+// NormalizeAccountCredentialsForWrite 是账户凭据写入的唯一入口（API Key
+// 单形态）：未知键拒绝、API Key/Base URL 必填、chat 域端点形态按 preset
+// 派生（五域不落声明键）、策略与请求覆盖校验、整体 JSON 大小上限。OAuth
+// 凭据形态已随 OAuth 账户退场删除。
+func NormalizeAccountCredentialsForWrite(value Credentials, defaults *EndpointModeDefaultContext) (Credentials, error) {
 	if defaults == nil {
 		defaults = &EndpointModeDefaultContext{
-			ProviderCode:              accountscore.GptVendorCode,
-			AccountType:               accountType,
-			ProtocolCode:              accountscore.OpenAIProtocolCode,
-			ProtocolVersion:           accountscore.OpenAIProtocolVersion,
-			ProviderProtocolProfileID: accountscore.GptOpenAIV1ProfileID,
+			ProviderCode: accountscore.GptVendorCode,
+			Preset:       contracts.PresetGPTOpenAIV1,
 		}
 	}
 	input, err := accountCredentialsRecord(value)
@@ -117,34 +83,14 @@ func NormalizeAccountCredentialsForWrite(accountType string, value Credentials, 
 	if accountscore.EndpointModesDeclarationRetired(defaults.CapabilityDomain) {
 		delete(input, "supported_endpoint_modes")
 	}
-	allowedKeys, err := accountCredentialAllowedKeys(accountType)
+	if err := assertKnownInputKeys(input, apiKeyAccountCredentialKeys, "账户凭据"); err != nil {
+		return nil, err
+	}
+	normalized, err := normalizeAPIKeyAccountCredentials(input, *defaults)
 	if err != nil {
 		return nil, err
 	}
-	if err := assertKnownInputKeys(input, allowedKeys, "账户凭据"); err != nil {
-		return nil, err
-	}
-	switch accountType {
-	case "api_key":
-		normalized, err := normalizeAPIKeyAccountCredentials(input, *defaults)
-		if err != nil {
-			return nil, err
-		}
-		return canonicalizeNormalizedCredentials(normalized)
-	case "oauth":
-		normalized, err := normalizeOAuthAccountCredentials(input, *defaults)
-		if err != nil {
-			return nil, err
-		}
-		return canonicalizeNormalizedCredentials(normalized)
-	case "google_oauth":
-		normalized, err := normalizeGoogleOAuthAccountCredentials(input, *defaults)
-		if err != nil {
-			return nil, err
-		}
-		return canonicalizeNormalizedCredentials(normalized)
-	}
-	return nil, &ValidationError{Message: "账户类型 " + accountType + " 不支持凭据写入"}
+	return canonicalizeNormalizedCredentials(normalized)
 }
 
 func accountCredentialsRecord(value Credentials) (map[string]any, error) {
@@ -175,18 +121,6 @@ func stripDeprecatedAccountCredentialKeys(input map[string]any) map[string]any {
 	return sanitized
 }
 
-func accountCredentialAllowedKeys(accountType string) (map[string]bool, error) {
-	switch accountType {
-	case "api_key":
-		return apiKeyAccountCredentialKeys, nil
-	case "oauth":
-		return oauthAccountCredentialKeys, nil
-	case "google_oauth":
-		return googleOAuthAccountCredentialKeys, nil
-	}
-	return nil, &ValidationError{Message: "账户类型 " + accountType + " 不支持凭据写入"}
-}
-
 func normalizeAPIKeyAccountCredentials(input map[string]any, defaults EndpointModeDefaultContext) (Credentials, error) {
 	baseURL, err := requiredCredentialTextInput(input["base_url"], "Base URL", accountCredentialBaseURLMaxBytes)
 	if err != nil {
@@ -206,7 +140,7 @@ func normalizeAPIKeyAccountCredentials(input map[string]any, defaults EndpointMo
 	// 五域声明面退役（设计 §3）：五域账户不落 supported_endpoint_modes 键，
 	// 也不按 driver 缺省集播种；chat（含空串缺省）保持既有归一化。
 	if !accountscore.EndpointModesDeclarationRetired(defaults.CapabilityDomain) {
-		modes, err := normalizeEndpointModesForWrite(credentialField(input, "supported_endpoint_modes"), endpointModeContextWithOf(defaults, "api_key"))
+		modes, err := normalizeEndpointModesForWrite(credentialField(input, "supported_endpoint_modes"), endpointModeContextOf(defaults))
 		if err != nil {
 			return nil, err
 		}
@@ -267,12 +201,6 @@ func normalizeVolcengineSpeechCredentials(input map[string]any, credentials Cred
 func credentialField(input map[string]any, key string) optionalValue {
 	value, present := input[key]
 	return optionalValue{value: value, present: present}
-}
-
-func (c endpointModeDefaultContext) modeContextWith(accountType string) endpointModeDefaultContext {
-	copied := c
-	copied.accountType = accountType
-	return copied
 }
 
 func anyStrings(values []string) []any {
@@ -351,209 +279,6 @@ func normalizeAPIKeyWeight(list []any, index int) (float64, error) {
 	return number, nil
 }
 
-func normalizeOAuthAccountCredentials(input map[string]any, defaults EndpointModeDefaultContext) (Credentials, error) {
-	accessToken, err := optionalCredentialText(credentialField(input, "access_token"), "Access Token", accountCredentialSecretMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	refreshToken, err := optionalCredentialText(credentialField(input, "refresh_token"), "Refresh Token", accountCredentialSecretMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	anthropicProfile := isAnthropicProtocolProfileOf(endpointModeContextOf(defaults).predicate())
-	if anthropicProfile && accessToken == "" {
-		return nil, &ValidationError{Message: "Anthropic OAuth Access Token 不能为空"}
-	}
-	if !anthropicProfile && refreshToken == "" && accessToken == "" {
-		return nil, &ValidationError{Message: "OAuth 凭据不能为空"}
-	}
-	baseURL, err := requiredCredentialTextInput(input["base_url"], "Base URL", accountCredentialBaseURLMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	// 五域声明面退役（设计 §3）：与 api_key 臂同口径——五域账户不落
-	// supported_endpoint_modes 键，chat（含空串缺省）保持既有归一化。
-	credentials := Credentials{"base_url": baseURL}
-	if !accountscore.EndpointModesDeclarationRetired(defaults.CapabilityDomain) {
-		modes, err := normalizeEndpointModesForWrite(credentialField(input, "supported_endpoint_modes"), endpointModeContextWithOf(defaults, "oauth"))
-		if err != nil {
-			return nil, err
-		}
-		credentials["supported_endpoint_modes"] = modes
-	}
-	if err := assertSafeUpstreamBaseURL(baseURL); err != nil {
-		return nil, err
-	}
-	if accessToken != "" {
-		credentials["access_token"] = accessToken
-	}
-	if refreshToken != "" {
-		credentials["refresh_token"] = refreshToken
-	}
-	expiresAt, err := optionalCredentialDateTime(credentialField(input, "expires_at"), "Access Token 到期时间")
-	if err != nil {
-		return nil, err
-	}
-	if expiresAt != "" {
-		credentials["expires_at"] = expiresAt
-	}
-	if err := copyOptionalCredentialText(input, credentials, "client_id", "OAuth client_id", accountCredentialMetadataMaxBytes); err != nil {
-		return nil, err
-	}
-	if err := copyOptionalCredentialText(input, credentials, "id_token", "OAuth id_token", accountCredentialSecretMaxBytes); err != nil {
-		return nil, err
-	}
-	if err := copyOptionalCredentialText(input, credentials, "token_type", "OAuth token_type", accountCredentialMetadataMaxBytes); err != nil {
-		return nil, err
-	}
-	if err := copyOptionalCredentialText(input, credentials, "scope", "OAuth scope", accountCredentialMetadataMaxBytes); err != nil {
-		return nil, err
-	}
-	if err := copyOptionalCredentialText(input, credentials, "email", "OAuth email", accountCredentialMetadataMaxBytes); err != nil {
-		return nil, err
-	}
-	openAIAccountID, err := optionalCredentialText(credentialField(input, "account_id"), "OpenAI account_id", accountCredentialMetadataMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	if openAIAccountID == "" {
-		openAIAccountID, err = optionalCredentialText(credentialField(input, "chatgpt_account_id"), "OpenAI chatgpt_account_id", accountCredentialMetadataMaxBytes)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if defaults.ProviderCode == gptVendorCode && accessToken != "" && openAIAccountID == "" {
-		return nil, &ValidationError{Message: "OpenAI OAuth Access Token 缺少 account_id"}
-	}
-	if openAIAccountID != "" {
-		credentials["account_id"] = openAIAccountID
-	}
-	pairs := []struct {
-		key, label string
-		maxBytes   int
-	}{
-		{"organization_id", "Anthropic organization_id", accountCredentialMetadataMaxBytes},
-		{"chatgpt_user_id", "OpenAI chatgpt_user_id", accountCredentialMetadataMaxBytes},
-		{"plan_type", "OpenAI plan_type", accountCredentialMetadataMaxBytes},
-		{"sub", "xAI subject", accountCredentialMetadataMaxBytes},
-		{"team_id", "xAI team_id", accountCredentialMetadataMaxBytes},
-		{"subscription_tier", "xAI subscription_tier", accountCredentialMetadataMaxBytes},
-		{"entitlement_status", "xAI entitlement_status", accountCredentialMetadataMaxBytes},
-	}
-	for _, pair := range pairs {
-		if err := copyOptionalCredentialText(input, credentials, pair.key, pair.label, pair.maxBytes); err != nil {
-			return nil, err
-		}
-	}
-	if err := normalizeAccountCredentialPolicies(input, credentials); err != nil {
-		return nil, err
-	}
-	if err := normalizeGPTAccountRequestOverrides(input, credentials, defaults); err != nil {
-		return nil, err
-	}
-	if err := assertAccountCredentialsJSONSize(credentials); err != nil {
-		return nil, err
-	}
-	return credentials, nil
-}
-
-func normalizeGoogleOAuthAccountCredentials(input map[string]any, defaults EndpointModeDefaultContext) (Credentials, error) {
-	accessToken, err := optionalCredentialText(credentialField(input, "access_token"), "Google Access Token", accountCredentialSecretMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	refreshToken, err := optionalCredentialText(credentialField(input, "refresh_token"), "Google Refresh Token", accountCredentialSecretMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	if accessToken == "" && refreshToken == "" {
-		return nil, &ValidationError{Message: "Google OAuth 凭据不能为空"}
-	}
-	clientID, err := optionalCredentialText(credentialField(input, "client_id"), "Google OAuth Client ID", accountCredentialMetadataMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	clientSecret, err := optionalCredentialText(credentialField(input, "client_secret"), "Google OAuth Client Secret", accountCredentialSecretMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	if refreshToken != "" && (clientID == "" || clientSecret == "") {
-		return nil, &ValidationError{Message: "Google Refresh Token 需要同时配置 Client ID 和 Client Secret"}
-	}
-	baseURL, err := requiredCredentialTextInput(input["base_url"], "Base URL", accountCredentialBaseURLMaxBytes)
-	if err != nil {
-		return nil, err
-	}
-	// 五域声明面退役（设计 §3）：与 api_key/oauth 臂同口径——五域账户不落
-	// supported_endpoint_modes 键，chat（含空串缺省）保持既有归一化。
-	credentials := Credentials{"base_url": baseURL}
-	if !accountscore.EndpointModesDeclarationRetired(defaults.CapabilityDomain) {
-		modes, err := normalizeEndpointModesForWrite(credentialField(input, "supported_endpoint_modes"), endpointModeContextWithOf(defaults, "google_oauth"))
-		if err != nil {
-			return nil, err
-		}
-		credentials["supported_endpoint_modes"] = modes
-	}
-	if err := assertSafeUpstreamBaseURL(baseURL); err != nil {
-		return nil, err
-	}
-	if accessToken != "" {
-		credentials["access_token"] = accessToken
-	}
-	if refreshToken != "" {
-		credentials["refresh_token"] = refreshToken
-	}
-	if clientID != "" {
-		credentials["client_id"] = clientID
-	}
-	if clientSecret != "" {
-		credentials["client_secret"] = clientSecret
-	}
-	expiresAt, err := optionalCredentialDateTime(credentialField(input, "expires_at"), "Google Access Token 到期时间")
-	if err != nil {
-		return nil, err
-	}
-	if expiresAt != "" {
-		credentials["expires_at"] = expiresAt
-	}
-	textPairs := []struct {
-		key, label string
-		maxBytes   int
-	}{
-		{"quota_project_id", "Google Quota Project ID", accountCredentialMetadataMaxBytes},
-		{"oauth_type", "Gemini OAuth 类型", accountCredentialMetadataMaxBytes},
-		{"project_id", "Gemini Project ID", accountCredentialMetadataMaxBytes},
-		{"tier_id", "Gemini Tier ID", accountCredentialMetadataMaxBytes},
-		{"scope", "Google OAuth scope", accountCredentialMetadataMaxBytes},
-		{"token_type", "Google OAuth token_type", accountCredentialMetadataMaxBytes},
-		{"drive_tier_updated_at", "Google Drive tier 更新时间", accountCredentialMetadataMaxBytes},
-	}
-	for _, pair := range textPairs {
-		if err := copyOptionalCredentialText(input, credentials, pair.key, pair.label, pair.maxBytes); err != nil {
-			return nil, err
-		}
-	}
-	for _, pair := range []struct{ key, label string }{
-		{"drive_storage_limit", "Google Drive 存储上限"},
-		{"drive_storage_usage", "Google Drive 已用存储"},
-	} {
-		if err := copyOptionalCredentialNonNegativeInteger(input, credentials, pair.key, pair.label); err != nil {
-			return nil, err
-		}
-	}
-	if err := normalizeAccountCredentialPolicies(input, credentials); err != nil {
-		return nil, err
-	}
-	if err := normalizeGPTAccountRequestOverrides(input, credentials, defaults); err != nil {
-		return nil, err
-	}
-	if err := assertAccountCredentialsJSONSize(credentials); err != nil {
-		return nil, err
-	}
-	return credentials, nil
-}
-
-// normalizeAccountCredentialPolicies mirrors normalizeAccountCredentialPolicies.
 func normalizeAccountCredentialPolicies(input map[string]any, credentials Credentials) error {
 	var accountRuleCount int
 	if raw, present := input["error_handling_rules"]; present {
@@ -620,7 +345,7 @@ func normalizeGPTAccountRequestOverrides(input map[string]any, credentials Crede
 	if err != nil {
 		return err
 	}
-	family := requestoverride.FamilyOf(context.ProviderCode, context.ProtocolCode)
+	family := requestoverride.FamilyOf(context.ProviderCode, accountscore.ProtocolPredicateForPreset(context.Preset).ProtocolCode)
 	if serviceTier != "" && serviceTier != "default" && !requestoverride.SupportsServiceTier(family, serviceTier) {
 		return &ValidationError{Message: "服务等级覆盖无效"}
 	}

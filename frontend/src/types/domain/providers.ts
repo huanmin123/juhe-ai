@@ -1,5 +1,5 @@
 import type { AccountSupportedEndpointMode } from './accounts'
-import type { AccountType, ProviderCode } from './base'
+import type { AccountProtocolFamily, ProviderCode } from './base'
 
 /** 模型目录行作用域：个人目录退役后只保留内置与全局（模型广场页与供应商目录退役设计 §3.3）。 */
 export type ProviderModelScope = 'built_in' | 'global'
@@ -79,7 +79,6 @@ export interface ProviderDefinition {
   defaultHealthCheckModel: string
   systemDefaultHealthCheckModel?: string
   defaultSupportedModels: string[]
-  accountTypes: AccountType[]
   capabilities: string[]
   /** 供应商高峰时段目录定义（providers 包 peak_windows.go 单一数据源）：nil = 无高峰口径，时间计划快捷预设据此动态生成。 */
   peakWindows?: ProviderPeakWindows
@@ -103,7 +102,6 @@ export interface ProviderListItem {
   baseUrl: string
   defaultHealthCheckModel: string
   defaultSupportedModels: string[]
-  accountTypes: AccountType[]
   capabilities: string[]
   peakWindows?: ProviderPeakWindows
 }
@@ -128,12 +126,6 @@ export interface ProtocolEndpointFamilyDefinition {
  */
 export type ProviderConnectorCapabilityDomain = 'chat' | 'embedding' | 'rerank' | 'video' | 'audio' | 'image'
 
-/** 投影按账户类型聚合的可用域与 chat 可声明 modes（connector-options 的忠实缓存）。 */
-export interface ProviderProtocolProfileConnectorUsage {
-  domains: ProviderConnectorCapabilityDomain[]
-  chatEndpointModes: AccountSupportedEndpointMode[]
-}
-
 export interface ProviderProtocolProfileDefinition {
   id: string
   /** 该档案对应的 connection preset（connector-options 投影，保存链唯一来源）。 */
@@ -146,13 +138,14 @@ export interface ProviderProtocolProfileDefinition {
   protocolVersion: string
   baseUrl: string
   defaultHealthCheckModel: string
-  accountTypes: AccountType[]
+  /** 协议族（openai/anthropic/gemini/media），由 connector-options 投影带入。 */
+  protocolFamily: AccountProtocolFamily
   capabilities: string[]
   endpointFamilies: ProtocolEndpointFamilyDefinition[]
   /** 该档案（连接 preset）支持的连接器域并集；来自 connector-options 投影。 */
   capabilityDomains?: ProviderConnectorCapabilityDomain[]
-  /** 按账户类型聚合的投影事实：可用域与 chat endpoint modes（无第二份清单）。 */
-  connectorUsage?: Partial<Record<AccountType, ProviderProtocolProfileConnectorUsage>>
+  /** chat 域可声明 endpoint modes（connector-options 的 endpointModeCombos）。 */
+  chatEndpointModes?: AccountSupportedEndpointMode[]
 }
 
 /** 统一媒体计费模板（非对话媒体统一计费设计 §5.1）。 */

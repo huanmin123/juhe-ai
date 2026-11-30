@@ -4,14 +4,13 @@ export interface AccountUsagePageState {
 }
 
 export function accountUsageStatsTableScrollX(isManagementView: boolean): number {
-  return isManagementView ? 1650 : 1470
+  return isManagementView ? 1540 : 1360
 }
 
 export function accountUsageStatsTableColumns(isManagementView: boolean): Array<Record<string, unknown>> {
   const baseColumns: Array<Record<string, unknown>> = [
     { title: '排名', key: 'rank', width: 76 },
     { title: 'AI账户名称', dataIndex: 'name', key: 'name', width: 240 },
-    { title: '账户类型', dataIndex: 'type', key: 'type', width: 110 },
     { title: '供应商', dataIndex: 'providerCode', key: 'providerCode', width: 110 },
     { title: '状态', key: 'status', width: 110 }
   ]

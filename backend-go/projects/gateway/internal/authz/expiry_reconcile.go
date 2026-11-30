@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// T6d 登记缺口的 gateway 侧消费面：jobs oauthrefresh sweep
+// T6d 登记缺口的 gateway 侧消费面：jobs accountops sweep
 // （resource-authorization-expiry-sweep，GoWired）把到期的
 // resource_authorization_grants 翻转为 expired 并在事务内写健康任务输入
 // fanout（account_health_jobs_input_outbox）+ 全量统计脏标记；但 runtime

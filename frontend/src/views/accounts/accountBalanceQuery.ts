@@ -109,18 +109,18 @@ function transientFailureTooltip(snapshot: AccountBalanceSnapshot, preservesResu
 }
 
 export function buildAccountBalancePayload(form: Pick<AccountFormModel,
-  | 'type' | 'apiKeys' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
+  | 'apiKeys' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
   | 'balanceQueryPreferredBuiltinAdapter'
   | 'balanceQueryCustomPath' | 'balanceQueryRemainingPointer' | 'balanceQueryTotalPointer'
   | 'balanceQueryUsedPointer' | 'balanceQueryDivisor'
 >): { balanceQueryEnabled: boolean; balanceQueryConfig?: Record<string, unknown> } | undefined {
   const apiKeys = effectiveFormApiKeys(form.apiKeys)
-  if (form.type !== 'api_key' || apiKeys.length === 0) return undefined
+  if (apiKeys.length === 0) return undefined
   if (!form.balanceQueryEnabled) return { balanceQueryEnabled: false }
   return { balanceQueryEnabled: true, balanceQueryConfig: buildBalanceQueryConfig(form) }
 }
 
-export function accountBalanceWillAutoDisable(_form: Pick<AccountFormModel, 'type' | 'apiKeys' | 'balanceQueryEnabled'>): boolean {
+export function accountBalanceWillAutoDisable(_form: Pick<AccountFormModel, 'apiKeys' | 'balanceQueryEnabled'>): boolean {
   return false
 }
 
@@ -149,14 +149,13 @@ function buildBalanceQueryConfig(form: Pick<AccountFormModel,
 }
 
 export function validateAccountBalanceForm(form: Pick<AccountFormModel,
-  | 'type' | 'apiKeys' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
+  | 'apiKeys' | 'balanceQueryEnabled' | 'balanceQueryAdapter' | 'balanceQueryIntervalMinutes'
   | 'balanceQueryPreferredBuiltinAdapter'
   | 'balanceQueryCustomPath' | 'balanceQueryRemainingPointer' | 'balanceQueryTotalPointer'
   | 'balanceQueryUsedPointer' | 'balanceQueryDivisor'
 >): string | undefined {
   if (!form.balanceQueryEnabled) return undefined
   const apiKeys = effectiveFormApiKeys(form.apiKeys)
-  if (form.type !== 'api_key') return '上游余额查询仅支持 API Key 账户'
   if (apiKeys.length < 1) return '上游余额查询需要至少一个有效的 API Key'
   return validateBalanceQueryConfigForm(form)
 }

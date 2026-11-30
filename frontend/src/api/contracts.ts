@@ -166,7 +166,7 @@ export interface AiPerformanceAccountOptionsParams extends ListParams {
 }
 
 export type SortDirection = 'asc' | 'desc'
-export type AccountListSortField = 'priority' | 'superPriority' | 'fallback' | 'name' | 'type' | 'providerCode' | 'systemAccount' | 'concurrency' | 'status' | 'accountExpiresAt' | 'lastUsedAt'
+export type AccountListSortField = 'priority' | 'superPriority' | 'fallback' | 'name' | 'providerCode' | 'systemAccount' | 'concurrency' | 'status' | 'accountExpiresAt' | 'lastUsedAt'
 
 export interface AccountListSortParam {
   field: AccountListSortField
@@ -182,7 +182,6 @@ export interface AccountListParams extends ListParams {
   providerCode?: string
   groupId?: string
   tagIds?: string[]
-  type?: string
   status?: string | string[]
   /** 2026-11-07 裁决：enabled 包含时段外（gate=0），out_of_window 值已退役。 */
   schedulable?: 'all' | 'enabled' | 'disabled' | 'cooling'
@@ -203,7 +202,6 @@ export interface AccountOptionParams extends ListParams {
   providerCode?: string
   groupId?: string
   tagIds?: string[]
-  type?: string
   status?: string | string[]
   /** options API 只接受 all/enabled/disabled/cooling；out_of_window 于 2026-11-07 退役。 */
   schedulable?: 'all' | 'enabled' | 'disabled' | 'cooling'
@@ -231,6 +229,8 @@ export interface AccountTestPayload {
 
 export interface AccountDraftTestAccountPayload {
   providerCode: string
+  /** 账户唯一连接地址；与保存载荷同源，缺省由后端回退 preset 默认值。 */
+  baseUrl?: string
   /** 草稿能力域（五域退役修订，AI账户上游接口能力设计 §3/§5）：后端草稿链按入参域走退役臂并判定测试方式；chat 域行为不变。 */
   capabilityDomain?: AccountCapabilityDomain
   /** 连接测试规格查找所用连接 preset；连接测试草稿必填，模型测试草稿可省略。 */
@@ -257,6 +257,8 @@ export interface AccountDraftTestAccountPayload {
 
 export interface AccountModelCatalogDiscoveryAccountPayload {
   providerCode: string
+  /** 账户唯一连接地址；与保存载荷同源，缺省由后端回退 preset 默认值。 */
+  baseUrl?: string
   /** 连接 preset（revision 38 过渡入参收口）：协议上下文按 registry 唯一推导；缺省由后端按 vendor 默认回落（volcengine 等共用 vendor 档案需显式提交）。 */
   connectionPresetCode?: string
   type: string

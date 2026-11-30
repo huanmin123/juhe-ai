@@ -90,9 +90,6 @@ func TestW14BFaultInjectedStoreArms(t *testing.T) {
 	if err := store.hydrateLockStates(ctx, []ListItem{{ID: "acc-w14b-fi"}}, []string{"acc-w14b-fi"}); err == nil {
 		t.Fatal("hydrateLockStates 应传播错误")
 	}
-	if err := store.hydrateOAuthUsageSnapshots(ctx, []ListItem{{ID: "acc-w14b-fi", ProviderCode: "gpt", Type: "oauth"}}); err == nil {
-		t.Fatal("hydrateOAuthUsageSnapshots 应传播错误")
-	}
 	// 批量上下文与批量更新。
 	if _, err := store.LoadBatchEditContext(ctx, []string{"a", "b"}, nil, scope); err == nil {
 		t.Fatal("LoadBatchEditContext 应传播错误")

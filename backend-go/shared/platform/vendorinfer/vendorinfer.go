@@ -1,4 +1,4 @@
-// Package vendorinfer 按模型名推断九家真实厂商与连接 preset。
+// Package vendorinfer 按模型名推断十家真实厂商与连接 preset。
 //
 // 定位：纯函数包，不依赖数据库、HTTP 或任何运行时状态。调用方（如旧业务导入链）
 // 在来源账户没有可信 vendor 时，用来源模型列表推断唯一厂商；推断不出或互斥时
@@ -43,7 +43,7 @@ type Result struct {
 }
 
 // staticPrefix 是目录未命中时使用的通用模型名前缀表。
-// 只登记九家真实厂商可明确归属的前缀，未登记的名字一律视为无法判定。
+// 只登记十家真实厂商可明确归属的前缀，未登记的名字一律视为无法判定。
 type staticPrefix struct {
 	Prefix string
 	Vendor string
@@ -74,6 +74,8 @@ var staticPrefixes = []staticPrefix{
 	{"hailuo", contracts.VendorMiniMax},
 	{"abab", contracts.VendorMiniMax},
 	{"speech-2", contracts.VendorMiniMax},
+	{"kimi-", contracts.VendorMoonshot},
+	{"moonshot-", contracts.VendorMoonshot},
 }
 
 // Catalog 是只读的推断目录，由 NewCatalog 一次性构建。
@@ -266,6 +268,8 @@ func ConnectionPreset(vendor, protocolSurface string) (preset string, ok bool) {
 			candidate = contracts.PresetVolcengineArk
 		case contracts.VendorMiniMax:
 			candidate = contracts.PresetMiniMaxMedia
+		case contracts.VendorMoonshot:
+			candidate = contracts.PresetMoonshotOpenAIV1
 		}
 	case contracts.SurfaceAnthropicV1:
 		switch vendor {
@@ -275,6 +279,8 @@ func ConnectionPreset(vendor, protocolSurface string) (preset string, ok bool) {
 			candidate = contracts.PresetDeepSeekAnthropicV1
 		case contracts.VendorGLM:
 			candidate = contracts.PresetGLMCodingAnthropicV1
+		case contracts.VendorMoonshot:
+			candidate = contracts.PresetMoonshotAnthropicV1
 		}
 	case contracts.SurfaceGeminiV1Beta:
 		if vendor == contracts.VendorGemini {

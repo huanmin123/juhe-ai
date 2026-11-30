@@ -315,36 +315,24 @@ func TestCopySafeUpstreamRequestHeaders(t *testing.T) {
 	if copied.Get("Accept") != "text/event-stream" {
 		t.Fatalf("Accept = %q", copied.Get("Accept"))
 	}
-
-	// Codex OAuth allowlist keeps the attestation + subagent + lite marker.
-	preserved := CopySafeUpstreamRequestHeaders(input, CopySafeUpstreamHeadersOptions{PreserveOpenAIOAuthCodexClientHeaders: true})
-	if preserved.Get("X-Openai-Subagent") != "codex" {
-		t.Fatalf("codex allowlist should preserve x-openai-subagent")
-	}
 }
 
-func TestBuildUpstreamHeadersCodex(t *testing.T) {
+func TestBuildUpstreamHeadersAPIKeyBearer(t *testing.T) {
 	account := UpstreamHeaderAccount{
 		ID:          "acc-1",
-		APIKey:      "oauth-token",
-		Type:        "oauth",
+		APIKey:      "sk-token",
 		Credentials: map[string]any{"account_id": "chatgpt-account"},
 	}
 	headers := BuildUpstreamHeaders(http.Header{}, account)
-	if headers.Get("Authorization") != "Bearer oauth-token" {
+	if headers.Get("Authorization") != "Bearer sk-token" {
 		t.Fatalf("Authorization = %q", headers.Get("Authorization"))
 	}
-	if headers.Get("Accept") != "text/event-stream" {
-		t.Fatalf("codex accept = %q", headers.Get("Accept"))
-	}
-	if headers.Get("Content-Type") != "application/json" {
-		t.Fatalf("codex content-type = %q", headers.Get("Content-Type"))
-	}
-	if headers.Get("Originator") != OpenAICodexOriginator {
-		t.Fatalf("originator = %q", headers.Get("Originator"))
-	}
-	if headers.Get("Chatgpt-Account-Id") != "chatgpt-account" {
-		t.Fatalf("chatgpt-account-id = %q", headers.Get("Chatgpt-Account-Id"))
+	// OAuth codex 响应头装配已随 OAuth 账户退场：头构建只做 Bearer 注入，
+	// 不再按账户形态补 Accept/Content-Type/Originator/chatgpt-account-id。
+	for _, name := range []string{"Accept", "Content-Type", "Originator", "Chatgpt-Account-Id"} {
+		if headers.Get(name) != "" {
+			t.Fatalf("%s must not be synthesized, got %q", name, headers.Get(name))
+		}
 	}
 }
 

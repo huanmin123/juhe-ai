@@ -35,7 +35,7 @@ func w12hDirectInput(t *testing.T, preferred Adapter, proxy *CredentialEnvelope)
 	now := time.Now().UTC()
 	input := Input{
 		AccountID: "w12h-direct", SystemAccountID: "w12h-sys", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BaseURL: "https://w12h-upstream.invalid", Config: QueryConfig{Adapter: Adapter("builtin"), PreferredBuiltinAdapter: preferred, IntervalMinutes: 5},
 		APIKey: w12hDirectCredential(t), Proxy: proxy,
 		Trigger: TriggerPeriodic, IssuedAt: now, ExpiresAt: now.Add(time.Minute),
@@ -291,7 +291,7 @@ func TestW12HModelAndRuntimeArms(t *testing.T) {
 	}
 	// keyCount 密文回退 + interval 缺省 + ExpiresAt 缺省。
 	fallback := Candidate{AccountID: "w12h-m2", SystemAccountID: "sys", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", BaseURL: "https://w12h.invalid",
+		Provider: "openai", BaseURL: "https://w12h.invalid",
 		Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 0},
 		APIKey: CredentialEnvelope{Kind: "api_key", Ciphertext: "cipher"}, IssuedAt: now}
 	input, err := fallback.ToInput(TriggerPeriodic, now, time.Minute)

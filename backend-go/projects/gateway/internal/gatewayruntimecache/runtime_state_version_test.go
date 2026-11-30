@@ -1,7 +1,7 @@
 package gatewayruntimecache
 
-// B3/B4 运行态版本栅栏：runtime 主路径一次 MGET 同时比较凭据版本、账户状态
-// 序号与 API Key 状态序号；任一变化即重载 PG 快照（复用既有 runtime 单飞）。
+// B3/B4 运行态版本栅栏：runtime 主路径一次 MGET 比较账户状态序号与 API Key
+// 状态序号；任一变化即重载 PG 快照（复用既有 runtime 单飞）。
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 
 type fakeRuntimeVersions struct {
 	mu        sync.Mutex
-	creds     map[string]int64
 	state     map[string]int64
 	apiKey    int64
 	err       error
@@ -21,23 +20,19 @@ type fakeRuntimeVersions struct {
 	lastKeyID string
 }
 
-func (f *fakeRuntimeVersions) RuntimeVersions(_ context.Context, credentialIDs, stateIDs []string, apiKeyID string) (map[string]int64, map[string]int64, int64, error) {
+func (f *fakeRuntimeVersions) RuntimeVersions(_ context.Context, stateIDs []string, apiKeyID string) (map[string]int64, int64, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.lastKeyID = apiKeyID
 	if f.err != nil {
-		return nil, nil, 0, f.err
-	}
-	credentials := make(map[string]int64, len(credentialIDs))
-	for _, id := range credentialIDs {
-		credentials[id] = f.creds[id]
+		return nil, 0, f.err
 	}
 	state := make(map[string]int64, len(stateIDs))
 	for _, id := range stateIDs {
 		state[id] = f.state[id]
 	}
-	return credentials, state, f.apiKey, nil
+	return state, f.apiKey, nil
 }
 
 func (f *fakeRuntimeVersions) setAccountState(id string, version int64) {
@@ -65,7 +60,7 @@ func TestRuntimeAccountStateVersionChangeReloads(t *testing.T) {
 	ctx := context.Background()
 	models := newFakeModels()
 	groupAccess := &GroupUsageAccessMetadata{GroupOwnerSystemAccountID: "sys_owner", GroupAccessType: GroupAccessTypeOwner}
-	account := testOAuthAccount("a1", "sys_owner")
+	account := testAccount("a1", "sys_owner")
 	models.runtimes["sk-state"] = staticRuntime(t, models, testAPIKeyRow("key_state", "normal", "g1"),
 		groupAccess, []OpenAIAccountSecret{account})
 	reader := &fakeRuntimeVersions{state: map[string]int64{"a1": 1}}
@@ -85,7 +80,7 @@ func TestRuntimeAccountStateVersionChangeReloads(t *testing.T) {
 	}
 	// jobs 写 temporary_unavailable / 关闸 → 状态序号变化 → 下一次读重载。
 	reader.setAccountState("a1", 2)
-	updated := testOAuthAccount("a1", "sys_owner")
+	updated := testAccount("a1", "sys_owner")
 	updated.Status = "temporary_unavailable"
 	models.runtimes["sk-state"] = staticRuntime(t, models, testAPIKeyRow("key_state", "normal", "g1"),
 		groupAccess, []OpenAIAccountSecret{updated})
@@ -102,7 +97,7 @@ func TestRuntimeAPIKeyStateVersionChangeReloads(t *testing.T) {
 	models := newFakeModels()
 	groupAccess := &GroupUsageAccessMetadata{GroupOwnerSystemAccountID: "sys_owner", GroupAccessType: GroupAccessTypeOwner}
 	models.runtimes["sk-key"] = staticRuntime(t, models, testAPIKeyRow("key_gate", "normal", "g1"),
-		groupAccess, []OpenAIAccountSecret{testOAuthAccount("a1", "sys_owner")})
+		groupAccess, []OpenAIAccountSecret{testAccount("a1", "sys_owner")})
 	reader := &fakeRuntimeVersions{apiKey: 1}
 	svc := newTestService(t, models, newManualClock(), func(opts *Options) { opts.RuntimeVersions = reader })
 
@@ -123,7 +118,7 @@ func TestRuntimeStateVersionReadErrorKeepsCache(t *testing.T) {
 	models := newFakeModels()
 	groupAccess := &GroupUsageAccessMetadata{GroupOwnerSystemAccountID: "sys_owner", GroupAccessType: GroupAccessTypeOwner}
 	models.runtimes["sk-state-err"] = staticRuntime(t, models, testAPIKeyRow("key_state_err", "normal", "g1"),
-		groupAccess, []OpenAIAccountSecret{testOAuthAccount("a1", "sys_owner")})
+		groupAccess, []OpenAIAccountSecret{testAccount("a1", "sys_owner")})
 	reader := &fakeRuntimeVersions{state: map[string]int64{"a1": 1}}
 	svc := newTestService(t, models, newManualClock(), func(opts *Options) { opts.RuntimeVersions = reader })
 	if _, err := svc.ReadCachedGatewayRuntimeAsync(ctx, "sk-state-err"); err != nil {

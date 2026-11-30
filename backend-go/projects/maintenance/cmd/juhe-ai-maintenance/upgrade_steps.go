@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 24 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 25 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -33,7 +33,13 @@
 // DROP、status 词表原位收敛为 6 值。revision 38（account-schema-final-
 // convergence，2026-11-28 收口批）是目标 schema 最后一批收敛：accounts.type
 // 重命名 account_type、protocol 两列与 protocols/protocol_endpoint_families
-// 两旧表退役、fresh DDL 同文刷新可用性 dirty 触发器。
+// 两旧表退役、fresh DDL 同文刷新可用性 dirty 触发器。revision 39
+// （account-type-dimension-retirement，2026-11-30 OAuth 账户退场裁决）是账户
+// 类型维度整体退役：删除非 API Key 测试任务与 OAuth 快照/设置残留、清空两张
+// 可用性投影缓存、DROP accounts 四列与 account_test_tasks/投影表的类型列、
+// DROP 两枚类型查找索引并重建四条去掉类型谓词的部分索引、收窄
+// account_usage_snapshots.kind CHECK，并在同事务把可用性 dirty 触发器函数
+// 替换为 rev39 最终文本。
 package main
 
 import (
@@ -1890,7 +1896,697 @@ func applyAccountFinalConvergence(ctx context.Context, dsn string) (upgradepipel
 	}, nil
 }
 
-// upgradeSteps 返回 24 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// ---------- revision 39：账户类型维度与 OAuth 列退役 ----------
+//
+// PLAN-20261130T030430596Z（2026-11-30 用户裁决）：项目只保留 API Key 接入，
+// OAuth / Google OAuth 账户整体退场，accounts.account_type 维度删除。单事务
+// 步骤，Destructive=true、RequiredBeforeStartup=true（新二进制读写面不再有
+// 类型/OAuth 列，expand 相跳过会在旧形状库上运行，必须 --phase=all 停写窗口
+// 执行）。顺序固定：
+//
+//	Preflight（MarkRunning 之前、零写入）：accounts.account_type 非 'api_key'
+//	  计数、OAuth 三列任一非空/非 0 计数、account_connections 引用
+//	  glm_coding_openai_v1 计数全部为 0，任一非零即中止（不做静默迁移，DROP
+//	  不可回滚）。
+//	Apply（单事务）：
+//	  1. 删除非 api_key 的 account_test_tasks 行、OAuth kind 的
+//	     account_usage_snapshots 行、juhe_dataset.record_maintenance_jobs 中
+//	     pending 的 account_usage_snapshot_upsert 行、system_settings 四个
+//	     oauthAccessTokenRefresh* 键；
+//	  2. TRUNCATE 两张可重建可用性投影缓存（projection_tags/index/projections
+//	     同一语句，满足外键依赖）；
+//	  3. DROP accounts 四列 account_type/oauth_type/
+//	     oauth_access_token_expires_at/oauth_refresh_token_present、DROP
+//	     account_test_tasks.account_type、DROP 两张投影表的 account_type 与
+//	     access_type_sort_key；DROP idx_accounts_type_lookup /
+//	     idx_accounts_system_account_type_lookup（不重建）；
+//	  4. 以 fresh DDL 单源重建健康检查/冷却重测×2/余额自动探测四条部分索引
+//	     （已去掉 account_type 谓词）；
+//	  5. account_usage_snapshots.kind CHECK 收窄为 ('relay_balance')（先删退役
+//	     kind 行，再重建同名约束）；
+//	  6. 同事务执行形状自适应 dirty 触发器语句：account_type 已缺席 +
+//	     health_check_supported_model_id 在位 → 第二臂安装
+//	     schema.DirtyTriggersStatementRev39SQL（ROW 比较不再引用退役列），否则
+//	     DROP 列后任何账户 UPDATE 都会因函数体引用旧列报 42703。
+//
+// fresh DDL 保留 revision 38 形状（accounts 四列、两枚类型索引）作为
+// bootstrap：revision 38 的 Satisfied/Verify 依赖 account_type 列在位，fresh
+// 库同样由本步骤收敛到目标形状。Satisfied/Verify 同源
+// （accountTypeRetirementProblems：列/索引/CHECK/函数体 + 残留数据全部目标态）。
+const (
+	accountTypeRetirementStepID = "account-type-dimension-retirement"
+	// accountTypeRetirementGLMCodingOpenAIPreset 是 2026-11-30 批已删除的 GLM
+	// Coding OpenAI 档案（registry 不再登记）；存量连接行硬阻断，不做迁移。
+	accountTypeRetirementGLMCodingOpenAIPreset = "glm_coding_openai_v1"
+)
+
+var (
+	// accountTypeRetirementAccountColumns 是 accounts 上由 revision 39 DROP 的
+	// 四列（account_type 为 revision 38 由 type 重命名而来）。
+	accountTypeRetirementAccountColumns = []string{
+		"account_type",
+		"oauth_type",
+		"oauth_access_token_expires_at",
+		"oauth_refresh_token_present",
+	}
+	// accountTypeRetirementOAuthPredicates 是 OAuth 残留判定谓词（列缺席的
+	// 旧/新形状按在位列动态拼接，缺列不参与判定）。
+	accountTypeRetirementOAuthPredicates = []struct{ column, predicate string }{
+		{"oauth_type", "oauth_type IS NOT NULL"},
+		{"oauth_refresh_token_present", "oauth_refresh_token_present <> 0"},
+		{"oauth_access_token_expires_at", "oauth_access_token_expires_at IS NOT NULL"},
+	}
+	// accountTypeRetirementProjectionColumns / ...IndexColumns 是两张可重建
+	// 可用性投影缓存上的类型列（先 TRUNCATE 再 DROP，列只承载列表排序投影）。
+	accountTypeRetirementProjectionColumns      = []string{"account_type"}
+	accountTypeRetirementProjectionIndexColumns = []string{"account_type", "access_type_sort_key"}
+	// accountTypeRetirementProjectionTables 按外键依赖反序排列：tags / index
+	// 引用 projections，必须同一 TRUNCATE 语句处理。
+	accountTypeRetirementProjectionTables = []string{
+		"account_list_availability_projection_tags",
+		"account_list_availability_projection_index",
+		"account_list_availability_projections",
+	}
+	// accountTypeRetirementDroppedIndexes 是类型查找索引：目标形状不重建。
+	accountTypeRetirementDroppedIndexes = []string{
+		"idx_accounts_type_lookup",
+		"idx_accounts_system_account_type_lookup",
+	}
+	// accountTypeRetirementRebuiltIndexes 是去掉 account_type 谓词后重建的
+	// 四条部分索引（source 单源 fresh DDL，索引名与 fresh 一致）。
+	accountTypeRetirementRebuiltIndexes = []struct{ source, index string }{
+		{"accounts-health-check-candidate-order-index", "idx_accounts_health_check_candidate_order"},
+		{"accounts-cooldown-retest-candidate-order-index", "idx_accounts_cooldown_retest_candidate_order"},
+		{"accounts-cooldown-retest-legacy-repair-order-index", "idx_accounts_cooldown_retest_legacy_repair_order"},
+		{"accounts-balance-auto-detect-due-index", "idx_accounts_balance_auto_detect_due"},
+	}
+	// accountTypeRetirementOAuthSettingsKeys 是 OAuth access token 刷新四键
+	//（system_settings 中全部归属行删除，fresh seed 已同步移除）。
+	accountTypeRetirementOAuthSettingsKeys = []string{
+		"oauthAccessTokenRefreshIntervalSeconds",
+		"oauthAccessTokenRefreshLeadSeconds",
+		"oauthAccessTokenRefreshBatchSize",
+		"oauthAccessTokenRefreshRetryBackoffSeconds",
+	}
+	// accountTypeRetirementRetiredSnapshotKinds 是随 OAuth 退场的三种用量快照
+	// kind；目标词表只剩 relay_balance。
+	accountTypeRetirementRetiredSnapshotKinds = []string{
+		"openai_codex",
+		"xai_grok",
+		"anthropic_claude",
+	}
+)
+
+// quotedSQLList 把包内固定 token 列表拼成 SQL IN 列表（单引号转义；无外部
+// 输入面）。
+func quotedSQLList(values []string) string {
+	quoted := make([]string, len(values))
+	for index, value := range values {
+		quoted[index] = "'" + strings.ReplaceAll(value, "'", "''") + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// pgIndexExists 探测 juhe_business 下的索引是否存在。
+func pgIndexExists(ctx context.Context, dsn, schemaName, indexName string) (bool, error) {
+	value, err := sqlScalar(ctx, dsn,
+		`SELECT count(*) FROM pg_indexes WHERE schemaname = $1 AND indexname = $2`,
+		schemaName, indexName)
+	return value > 0, err
+}
+
+// accountTypeRetirementProblems 返回目标态偏差清单；空切片即达成。Satisfied
+// 与 Verify 共用本函数（结构 + 数据残留），确保两处判据不漂移。
+func accountTypeRetirementProblems(ctx context.Context, dsn string) ([]string, error) {
+	problems := []string{}
+
+	// 结构：accounts 四列、account_test_tasks.account_type、两张投影表类型列。
+	for _, column := range accountTypeRetirementAccountColumns {
+		present, err := columnExists(ctx, dsn, "juhe_business", "accounts", column)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			problems = append(problems, "accounts."+column+" 列仍存在")
+		}
+	}
+	present, err := columnExists(ctx, dsn, "juhe_business", "account_test_tasks", "account_type")
+	if err != nil {
+		return nil, err
+	}
+	if present {
+		problems = append(problems, "account_test_tasks.account_type 列仍存在")
+	}
+	for _, column := range accountTypeRetirementProjectionColumns {
+		present, err := columnExists(ctx, dsn, "juhe_business", "account_list_availability_projections", column)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			problems = append(problems, "account_list_availability_projections."+column+" 列仍存在")
+		}
+	}
+	for _, column := range accountTypeRetirementProjectionIndexColumns {
+		present, err := columnExists(ctx, dsn, "juhe_business", "account_list_availability_projection_index", column)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			problems = append(problems, "account_list_availability_projection_index."+column+" 列仍存在")
+		}
+	}
+
+	// 结构：两枚类型查找索引缺席 + 四条重建索引在位。
+	for _, index := range accountTypeRetirementDroppedIndexes {
+		exists, err := pgIndexExists(ctx, dsn, "juhe_business", index)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			problems = append(problems, "索引 "+index+" 仍存在")
+		}
+	}
+	for _, target := range accountTypeRetirementRebuiltIndexes {
+		exists, err := pgIndexExists(ctx, dsn, "juhe_business", target.index)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			problems = append(problems, "索引 "+target.index+" 缺失")
+		}
+	}
+
+	// 结构：account_usage_snapshots.kind CHECK 只剩 relay_balance。表缺席
+	//（空库）视为已达成，由 EnsurePostgres 建表时落最终 DDL。
+	snapshotTableExists, err := tableExists(ctx, dsn, "juhe_stats", "account_usage_snapshots")
+	if err != nil {
+		return nil, err
+	}
+	if snapshotTableExists {
+		retiredRows, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_stats.account_usage_snapshots WHERE kind IN (`+
+				quotedSQLList(accountTypeRetirementRetiredSnapshotKinds)+`)`)
+		if err != nil {
+			return nil, err
+		}
+		if retiredRows > 0 {
+			problems = append(problems, fmt.Sprintf("account_usage_snapshots 仍有 %d 行退役 kind", retiredRows))
+		}
+		retiredChecks, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM pg_constraint c
+			 JOIN pg_class r ON r.oid = c.conrelid
+			 JOIN pg_namespace n ON n.oid = r.relnamespace
+			 WHERE n.nspname = 'juhe_stats' AND r.relname = 'account_usage_snapshots'
+			   AND c.contype = 'c' AND (
+			     pg_get_constraintdef(c.oid) LIKE '%openai_codex%'
+			     OR pg_get_constraintdef(c.oid) LIKE '%xai_grok%'
+			     OR pg_get_constraintdef(c.oid) LIKE '%anthropic_claude%')`)
+		if err != nil {
+			return nil, err
+		}
+		if retiredChecks > 0 {
+			problems = append(problems, "account_usage_snapshots.kind CHECK 仍含退役 OAuth kind")
+		}
+		finalChecks, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM pg_constraint c
+			 JOIN pg_class r ON r.oid = c.conrelid
+			 JOIN pg_namespace n ON n.oid = r.relnamespace
+			 WHERE n.nspname = 'juhe_stats' AND r.relname = 'account_usage_snapshots'
+			   AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%relay_balance%'`)
+		if err != nil {
+			return nil, err
+		}
+		if finalChecks == 0 {
+			problems = append(problems, "account_usage_snapshots.kind CHECK 未收窄为 relay_balance")
+		}
+	}
+
+	// 结构：dirty 触发器函数体不得再引用退役列（缺失视为未安装，由 Apply
+	// 的触发器语句补齐；此处只在函数存在且引用旧列时报偏差）。
+	retiredTriggerRefs, err := sqlScalar(ctx, dsn,
+		`SELECT count(*) FROM pg_proc p
+		 JOIN pg_namespace n ON n.oid = p.pronamespace
+		 WHERE n.nspname = 'juhe_business'
+		   AND p.proname = 'account_list_availability_accounts_update_dirty_statement_trigger'
+		   AND (p.prosrc LIKE '%account_type%' OR p.prosrc LIKE '%oauth_type%')`)
+	if err != nil {
+		return nil, err
+	}
+	if retiredTriggerRefs > 0 {
+		problems = append(problems, "可用性 dirty 触发器函数仍引用 account_type/oauth_type")
+	}
+
+	// 数据残留：非 API Key 账户、OAuth 三列、GLM Coding OpenAI 连接行。
+	accountTypePresent, err := columnExists(ctx, dsn, "juhe_business", "accounts", "account_type")
+	if err != nil {
+		return nil, err
+	}
+	if accountTypePresent {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.accounts WHERE account_type <> 'api_key'`)
+		if err != nil {
+			return nil, err
+		}
+		if value > 0 {
+			problems = append(problems, fmt.Sprintf("accounts 仍有 %d 行 account_type <> 'api_key'", value))
+		}
+	}
+	oauthPredicates := []string{}
+	for _, item := range accountTypeRetirementOAuthPredicates {
+		present, err := columnExists(ctx, dsn, "juhe_business", "accounts", item.column)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			oauthPredicates = append(oauthPredicates, item.predicate)
+		}
+	}
+	if len(oauthPredicates) > 0 {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.accounts WHERE `+strings.Join(oauthPredicates, " OR "))
+		if err != nil {
+			return nil, err
+		}
+		if value > 0 {
+			problems = append(problems, fmt.Sprintf("accounts 仍有 %d 行 OAuth 残留", value))
+		}
+	}
+	connectionsTableExists, err := tableExists(ctx, dsn, "juhe_business", "account_connections")
+	if err != nil {
+		return nil, err
+	}
+	if connectionsTableExists {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.account_connections WHERE connection_preset_code = $1`,
+			accountTypeRetirementGLMCodingOpenAIPreset)
+		if err != nil {
+			return nil, err
+		}
+		if value > 0 {
+			problems = append(problems, fmt.Sprintf("account_connections 仍有 %d 行 glm_coding_openai_v1", value))
+		}
+	}
+
+	// 数据残留：OAuth 刷新设置键、pending 快照 upsert 队列行。
+	settingsTableExists, err := tableExists(ctx, dsn, "juhe_business", "system_settings")
+	if err != nil {
+		return nil, err
+	}
+	if settingsTableExists {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.system_settings WHERE key IN (`+
+				quotedSQLList(accountTypeRetirementOAuthSettingsKeys)+`)`)
+		if err != nil {
+			return nil, err
+		}
+		if value > 0 {
+			problems = append(problems, fmt.Sprintf("system_settings 仍有 %d 行 oauthAccessTokenRefresh* 键", value))
+		}
+	}
+	maintenanceTableExists, err := tableExists(ctx, dsn, "juhe_dataset", "record_maintenance_jobs")
+	if err != nil {
+		return nil, err
+	}
+	if maintenanceTableExists {
+		// status 列是 T207 C1 队列语义列；极旧库可能尚未补列，此时表内所有
+		// 行都等价于 pending，不做过滤。
+		pendingFilter := ""
+		statusColumnPresent, err := columnExists(ctx, dsn, "juhe_dataset", "record_maintenance_jobs", "status")
+		if err != nil {
+			return nil, err
+		}
+		if statusColumnPresent {
+			pendingFilter = " AND status = 'pending'"
+		}
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_dataset.record_maintenance_jobs WHERE type = 'account_usage_snapshot_upsert'`+pendingFilter)
+		if err != nil {
+			return nil, err
+		}
+		if value > 0 {
+			problems = append(problems, fmt.Sprintf("record_maintenance_jobs 仍有 %d 行 pending account_usage_snapshot_upsert", value))
+		}
+	}
+	return problems, nil
+}
+
+func accountTypeRetirementSatisfied(ctx context.Context, dsn string) (bool, error) {
+	problems, err := accountTypeRetirementProblems(ctx, dsn)
+	if err != nil {
+		return false, err
+	}
+	return len(problems) == 0, nil
+}
+
+// accountTypeRetirementPreflight 只读硬校验（零写入）：任一非零即中止，且不
+// 进入 MarkRunning。列缺席（空库/已升级库）不参与判定。
+func accountTypeRetirementPreflight(ctx context.Context, dsn string) error {
+	violations := []string{}
+
+	accountTypePresent, err := columnExists(ctx, dsn, "juhe_business", "accounts", "account_type")
+	if err != nil {
+		return err
+	}
+	if accountTypePresent {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.accounts WHERE account_type <> 'api_key'`)
+		if err != nil {
+			return err
+		}
+		if value > 0 {
+			violations = append(violations, fmt.Sprintf("accounts.account_type <> 'api_key' 计数=%d", value))
+		}
+	}
+	oauthPredicates := []string{}
+	for _, item := range accountTypeRetirementOAuthPredicates {
+		present, err := columnExists(ctx, dsn, "juhe_business", "accounts", item.column)
+		if err != nil {
+			return err
+		}
+		if present {
+			oauthPredicates = append(oauthPredicates, item.predicate)
+		}
+	}
+	if len(oauthPredicates) > 0 {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.accounts WHERE `+strings.Join(oauthPredicates, " OR "))
+		if err != nil {
+			return err
+		}
+		if value > 0 {
+			violations = append(violations, fmt.Sprintf("accounts OAuth 三列残留计数=%d", value))
+		}
+	}
+	connectionsTableExists, err := tableExists(ctx, dsn, "juhe_business", "account_connections")
+	if err != nil {
+		return err
+	}
+	if connectionsTableExists {
+		value, err := sqlScalar(ctx, dsn,
+			`SELECT count(*) FROM juhe_business.account_connections WHERE connection_preset_code = $1`,
+			accountTypeRetirementGLMCodingOpenAIPreset)
+		if err != nil {
+			return err
+		}
+		if value > 0 {
+			violations = append(violations, fmt.Sprintf("account_connections.connection_preset_code = 'glm_coding_openai_v1' 计数=%d", value))
+		}
+	}
+	if len(violations) > 0 {
+		return fmt.Errorf("revision 39 预检未通过（未写账本、零写入，须人工处置后重跑）：%s", strings.Join(violations, "；"))
+	}
+	return nil
+}
+
+// execCountTx 执行写语句并返回受影响行数；关系/schema 不存在（42P01/3F000）
+// 按 0 行处理（空库或运行时表尚未建立）。语句在 SAVEPOINT 内执行：Postgres
+// 的语句一旦报错整个事务即进入 aborted 态，仅忽略 Go 侧错误会让后续语句全部
+// 以 25P02 失败，必须显式回滚到保存点才能继续事务。
+func execCountTx(ctx context.Context, tx *sql.Tx, statement string) (int, error) {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT exec_count_tx`); err != nil {
+		return 0, err
+	}
+	result, err := tx.ExecContext(ctx, statement)
+	if err != nil {
+		if isUndefinedRelationOrSchema(err) {
+			if _, rollbackErr := tx.ExecContext(ctx, `ROLLBACK TO SAVEPOINT exec_count_tx`); rollbackErr != nil {
+				return 0, rollbackErr
+			}
+			return 0, nil
+		}
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `RELEASE SAVEPOINT exec_count_tx`); err != nil {
+		return 0, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(affected), nil
+}
+
+// snapshotKindConstraintNames 返回 account_usage_snapshots 上引用 kind 的 CHECK
+// 约束名（同名/异名都覆盖，重命名场景不遗漏）。
+func snapshotKindConstraintNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT c.conname FROM pg_constraint c
+		 JOIN pg_class r ON r.oid = c.conrelid
+		 JOIN pg_namespace n ON n.oid = r.relnamespace
+		 WHERE n.nspname = 'juhe_stats' AND r.relname = 'account_usage_snapshots'
+		   AND c.contype = 'c' AND pg_get_constraintdef(c.oid) LIKE '%kind%'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
+}
+
+// applyAccountTypeDimensionRetirement 在单事务内完成 revision 39 的全部数据
+// 清理与结构收敛；中断即整体回滚，重跑幂等。
+func applyAccountTypeDimensionRetirement(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	problems, err := accountTypeRetirementProblems(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if len(problems) == 0 {
+		return upgradepipeline.Detail{"alreadyRetired": true}, nil
+	}
+
+	// 事务外先固化形状元数据（避免在持有 DDL 锁的事务内另开连接探测）。
+	testTaskColumnPresent, err := columnExists(ctx, dsn, "juhe_business", "account_test_tasks", "account_type")
+	if err != nil {
+		return nil, err
+	}
+	snapshotTableExists, err := tableExists(ctx, dsn, "juhe_stats", "account_usage_snapshots")
+	if err != nil {
+		return nil, err
+	}
+	settingsTableExists, err := tableExists(ctx, dsn, "juhe_business", "system_settings")
+	if err != nil {
+		return nil, err
+	}
+	maintenanceTableExists, err := tableExists(ctx, dsn, "juhe_dataset", "record_maintenance_jobs")
+	if err != nil {
+		return nil, err
+	}
+	maintenancePendingFilter := ""
+	if maintenanceTableExists {
+		statusColumnPresent, err := columnExists(ctx, dsn, "juhe_dataset", "record_maintenance_jobs", "status")
+		if err != nil {
+			return nil, err
+		}
+		if statusColumnPresent {
+			maintenancePendingFilter = " AND status = 'pending'"
+		}
+	}
+	truncateTables := []string{}
+	for _, table := range accountTypeRetirementProjectionTables {
+		exists, err := tableExists(ctx, dsn, "juhe_business", table)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			truncateTables = append(truncateTables, "juhe_business."+table)
+		}
+	}
+	droppedIndexExistence := make([]bool, len(accountTypeRetirementDroppedIndexes))
+	for index, name := range accountTypeRetirementDroppedIndexes {
+		existed, err := pgIndexExists(ctx, dsn, "juhe_business", name)
+		if err != nil {
+			return nil, err
+		}
+		droppedIndexExistence[index] = existed
+	}
+	type columnTarget struct {
+		table, column string
+		existed       bool
+	}
+	columnTargets := []columnTarget{}
+	appendColumnTargets := func(table string, columns []string) error {
+		for _, column := range columns {
+			existed, err := columnExists(ctx, dsn, "juhe_business", table, column)
+			if err != nil {
+				return err
+			}
+			columnTargets = append(columnTargets, columnTarget{table: table, column: column, existed: existed})
+		}
+		return nil
+	}
+	if err := appendColumnTargets("accounts", accountTypeRetirementAccountColumns); err != nil {
+		return nil, err
+	}
+	columnTargets = append(columnTargets, columnTarget{table: "account_test_tasks", column: "account_type", existed: testTaskColumnPresent})
+	if err := appendColumnTargets("account_list_availability_projections", accountTypeRetirementProjectionColumns); err != nil {
+		return nil, err
+	}
+	if err := appendColumnTargets("account_list_availability_projection_index", accountTypeRetirementProjectionIndexColumns); err != nil {
+		return nil, err
+	}
+
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// fresh DDL 的函数/触发器/索引语句按 schema 内未限定名书写，迁移事务必须
+	// 复现 EnsurePostgres 的 search_path 前置（revision 38 同款）。
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO juhe_business, public`); err != nil {
+		return nil, fmt.Errorf("设置 search_path 失败: %w", err)
+	}
+
+	detail := upgradepipeline.Detail{"alreadyRetired": false}
+
+	// (1) 数据残留清理（必须在 DROP 列与收窄 CHECK 之前）。
+	if testTaskColumnPresent {
+		deleted, err := execCountTx(ctx, tx,
+			`DELETE FROM juhe_business.account_test_tasks WHERE account_type IS NOT NULL AND account_type <> 'api_key'`)
+		if err != nil {
+			return nil, fmt.Errorf("删除非 API Key 账户测试任务失败: %w", err)
+		}
+		detail["deletedTestTasks"] = deleted
+	}
+	if snapshotTableExists {
+		deleted, err := execCountTx(ctx, tx,
+			`DELETE FROM juhe_stats.account_usage_snapshots WHERE kind IN (`+
+				quotedSQLList(accountTypeRetirementRetiredSnapshotKinds)+`)`)
+		if err != nil {
+			return nil, fmt.Errorf("删除 OAuth 用量快照失败: %w", err)
+		}
+		detail["deletedSnapshotRows"] = deleted
+	}
+	if maintenanceTableExists {
+		deletedJobs, err := execCountTx(ctx, tx,
+			`DELETE FROM juhe_dataset.record_maintenance_jobs WHERE type = 'account_usage_snapshot_upsert'`+maintenancePendingFilter)
+		if err != nil {
+			return nil, fmt.Errorf("删除 pending 快照维护队列失败: %w", err)
+		}
+		detail["deletedMaintenanceJobs"] = deletedJobs
+	}
+	if settingsTableExists {
+		deleted, err := execCountTx(ctx, tx,
+			`DELETE FROM juhe_business.system_settings WHERE key IN (`+
+				quotedSQLList(accountTypeRetirementOAuthSettingsKeys)+`)`)
+		if err != nil {
+			return nil, fmt.Errorf("删除 OAuth 刷新设置键失败: %w", err)
+		}
+		detail["deletedSettings"] = deleted
+	}
+
+	// (2) 清空可重建可用性投影缓存（同语句覆盖外键依赖）。
+	if len(truncateTables) > 0 {
+		if _, err := tx.ExecContext(ctx, `TRUNCATE TABLE `+strings.Join(truncateTables, ", ")); err != nil {
+			return nil, fmt.Errorf("清空可用性投影缓存失败: %w", err)
+		}
+	}
+	detail["truncatedProjectionTables"] = len(truncateTables)
+
+	// (3) DROP 两枚类型查找索引（不重建）与账户类型列。
+	droppedIndexes := 0
+	for index, name := range accountTypeRetirementDroppedIndexes {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS juhe_business.`+name); err != nil {
+			return nil, fmt.Errorf("DROP INDEX %s 失败: %w", name, err)
+		}
+		if droppedIndexExistence[index] {
+			droppedIndexes++
+		}
+	}
+	detail["droppedIndexes"] = droppedIndexes
+	droppedColumns := 0
+	for _, target := range columnTargets {
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_business.`+target.table+` DROP COLUMN IF EXISTS `+target.column); err != nil {
+			return nil, fmt.Errorf("DROP COLUMN %s.%s 失败: %w", target.table, target.column, err)
+		}
+		if target.existed {
+			droppedColumns++
+		}
+	}
+	detail["droppedColumns"] = droppedColumns
+
+	// (4) 以 fresh DDL 单源重建四条去掉 account_type 谓词的部分索引。
+	for _, target := range accountTypeRetirementRebuiltIndexes {
+		if _, err := tx.ExecContext(ctx, `DROP INDEX IF EXISTS juhe_business.`+target.index); err != nil {
+			return nil, fmt.Errorf("DROP INDEX %s 失败: %w", target.index, err)
+		}
+		statement := schema.SchemaStatementSQLBySource(target.source)
+		if statement == "" {
+			return nil, fmt.Errorf("fresh DDL 清单缺少 %s 语句", target.source)
+		}
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return nil, fmt.Errorf("重建 %s 失败: %w", target.index, err)
+		}
+	}
+	detail["rebuiltIndexes"] = len(accountTypeRetirementRebuiltIndexes)
+
+	// (5) account_usage_snapshots.kind CHECK 收窄为 relay_balance（先删引用
+	// kind 的旧 CHECK，再以 fresh 同名约束重建；表缺席时跳过）。
+	if snapshotTableExists {
+		names, err := snapshotKindConstraintNames(ctx, tx)
+		if err != nil {
+			return nil, fmt.Errorf("读取 account_usage_snapshots kind CHECK 失败: %w", err)
+		}
+		for _, name := range names {
+			quoted := `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+			if _, err := tx.ExecContext(ctx,
+				`ALTER TABLE juhe_stats.account_usage_snapshots DROP CONSTRAINT IF EXISTS `+quoted); err != nil {
+				return nil, fmt.Errorf("DROP 旧 kind CHECK %s 失败: %w", name, err)
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`ALTER TABLE juhe_stats.account_usage_snapshots
+			 ADD CONSTRAINT account_usage_snapshots_kind_check CHECK (kind IN ('relay_balance'))`); err != nil {
+			return nil, fmt.Errorf("重建 account_usage_snapshots_kind_check 失败: %w", err)
+		}
+		detail["kindCheckRebuilt"] = true
+	}
+
+	// (6) 同事务替换可用性 dirty 触发器函数为 rev39 最终文本（DROP 列后旧函数
+	// 体引用退役列会让下一次账户 UPDATE 报 42703）。
+	triggerStatement := schema.SchemaStatementSQLBySource("account-list-projection-pg-dirty-triggers")
+	if triggerStatement == "" {
+		return nil, errors.New("fresh DDL 清单缺少 account-list-projection-pg-dirty-triggers 语句")
+	}
+	if _, err := tx.ExecContext(ctx, triggerStatement); err != nil {
+		return nil, fmt.Errorf("刷新 account-list-projection dirty 触发器失败: %w", err)
+	}
+	detail["dirtyTriggersRefreshed"] = true
+
+	if err := tx.Commit(); err != nil {
+		return detail, err
+	}
+	fmt.Fprintf(os.Stderr, "revision 39 账户类型维度退役：删除测试任务 %v、OAuth 快照 %v、维护队列 %v、设置 %v；清空投影缓存 %d 表；DROP 索引 %d / 列 %d；重建部分索引 %d；kind CHECK 收窄 %v；dirty 触发器已刷新\n",
+		detail["deletedTestTasks"], detail["deletedSnapshotRows"], detail["deletedMaintenanceJobs"], detail["deletedSettings"],
+		detail["truncatedProjectionTables"], detail["droppedIndexes"], detail["droppedColumns"], detail["rebuiltIndexes"], snapshotTableExists)
+	return detail, nil
+}
+
+// verifyAccountTypeDimensionRetirement 逐项给出可归因偏差（与 Satisfied 同源）。
+func verifyAccountTypeDimensionRetirement(ctx context.Context, dsn string) error {
+	problems, err := accountTypeRetirementProblems(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("revision 39 账户类型维度退役核验未通过：%s", strings.Join(problems, "；"))
+	}
+	return nil
+}
+
+// upgradeSteps 返回 25 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -2924,7 +3620,13 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				if exists, err := columnExists(ctx, primaryDSN, "juhe_business", "accounts", "account_type"); err != nil {
 					return err
 				} else if !exists {
-					return errors.New("revision 38 收敛未完成：accounts.account_type 列缺失")
+					// revision 39 已把 account_type 与 OAuth 三列一并退役。postflight
+					// 在 rev39 之后仍会逐个 Verify 历史步骤，此时按 rev39 终态谓词
+					// 核验（同一事务内后续 revision 取代前序完成态，属预期形态）。
+					if verifyErr := verifyAccountTypeDimensionRetirement(ctx, primaryDSN); verifyErr != nil {
+						return fmt.Errorf("revision 38 在 revision 39 终态下核验失败: %w", verifyErr)
+					}
+					return nil
 				}
 				for _, table := range []string{"protocols", "protocol_endpoint_families"} {
 					exists, err := tableExists(ctx, primaryDSN, "juhe_business", table)
@@ -2936,6 +3638,38 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 					}
 				}
 				return errors.New("revision 38 完成态谓词未满足")
+			},
+		},
+		{
+			// PLAN-20261130T030430596Z（2026-11-30 用户裁决）：OAuth 账户退场、
+			// account_type 维度删除。Destructive=true：单事务删除非 API Key 测试
+			// 任务与 OAuth 快照/设置残留、清空两张可重建可用性投影缓存、DROP
+			// accounts 四列 + account_test_tasks/投影表类型列、DROP 两枚类型查找
+			// 索引、重建四条去谓词部分索引、收窄 account_usage_snapshots.kind
+			// CHECK，并同事务替换可用性 dirty 触发器函数。RequiredBeforeStartup=
+			// true：新二进制读写面不再认识类型/OAuth 列，expand blocked，必须
+			// --phase=all 停写窗口执行。Preflight 对非 API Key 账户、OAuth 残留
+			// 与 glm_coding_openai_v1 连接行硬阻断（零写入）；DROP 不可回滚，
+			// 执行前必须完成可恢复备份。Satisfied/Verify 同源
+			//（accountTypeRetirementProblems）；fresh 库 bootstrap 保留 rev38
+			// 形状，由本步骤收敛。
+			Revision: 39, ID: accountTypeRetirementStepID,
+			Title:                 "账户类型维度与 OAuth 列退役",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			Preflight: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return accountTypeRetirementPreflight(ctx, primaryDSN)
+			},
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return accountTypeRetirementSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyAccountTypeDimensionRetirement(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyAccountTypeDimensionRetirement(ctx, primaryDSN)
 			},
 		},
 	}

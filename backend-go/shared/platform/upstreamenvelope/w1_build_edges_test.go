@@ -201,17 +201,6 @@ func TestPublicURLHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("UpstreamURL Codex adapter 使用固定上游", func(t *testing.T) {
-		// R2：Codex 固定 path /responses（调用方传去版本前缀路径）。
-		got, err := UpstreamURL("https://ignored.example.com", ModeResponsesJSON, "", AdapterOpenAIOAuthCodex, "/responses")
-		if err != nil {
-			t.Fatalf("UpstreamURL err=%v", err)
-		}
-		if want := CodexBaseURL + "/responses"; got != want {
-			t.Fatalf("UpstreamURL = %q，期望 %q", got, want)
-		}
-	})
-
 	t.Run("Gemini v1beta base 保留无版本前缀的 suffix", func(t *testing.T) {
 		got, err := UpstreamURL(testGeminiBase+"/v1beta", ModeGenerateContentJSON, "", AdapterNone, "/models/gemini-pro:generateContent")
 		if err != nil {
@@ -255,7 +244,7 @@ func TestPublicURLHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("AcceptHeader 按 encoding 和 OAuth 策略选择", func(t *testing.T) {
+	t.Run("AcceptHeader 按 encoding 和认证策略选择", func(t *testing.T) {
 		cases := []struct {
 			name     string
 			mode     EndpointMode
@@ -263,7 +252,6 @@ func TestPublicURLHelpers(t *testing.T) {
 			want     string
 		}{
 			{name: "JSON", mode: ModeChatJSON, strategy: AuthBearer, want: "application/json"},
-			{name: "SSE OAuth", mode: ModeChatSSE, strategy: AuthOAuth, want: "text/event-stream"},
 			{name: "SSE API key", mode: ModeChatSSE, strategy: AuthBearer, want: "application/json, text/event-stream"},
 		}
 		for _, item := range cases {
@@ -348,38 +336,6 @@ func TestBuildAdapterMalformedBodyEdges(t *testing.T) {
 		TurnID:         "turn-probe",
 		WindowID:       "window-probe",
 	}
-	cases := []struct {
-		name string
-		spec Spec
-		want string
-	}{
-		{
-			name: "Codex Responses model 必须为非空字符串",
-			spec: Spec{
-				BaseURL: testOpenAIBase, EndpointMode: ModeResponsesJSON,
-				Adapter: AdapterOpenAIOAuthCodex, CodexIdentity: identity,
-				Auth: Auth{Strategy: AuthOAuth, Token: testBearerToken}, Budget: BudgetNone,
-				BodyFields: []BodyField{{Key: "model", Value: 42}, {Key: "input", Value: "ok"}},
-			},
-			want: "model 缺失或非法",
-		},
-		{
-			name: "Gemini Code Assist 拒绝非 generateContent 端点",
-			spec: Spec{
-				BaseURL: testGeminiBase, EndpointMode: ModeInteractionsJSON,
-				Adapter: AdapterGeminiCodeAssist, Project: "project-probe",
-				Auth: Auth{Strategy: AuthOAuth, Token: testBearerToken}, Budget: BudgetNone,
-				BodyFields: []BodyField{{Key: "input", Value: "ok"}},
-			},
-			want: "仅支持 generate_content_json/generate_content_sse",
-		},
-	}
-	for _, item := range cases {
-		t.Run(item.name, func(t *testing.T) {
-			assertBuildError(t, context.Background(), item.spec, item.want)
-		})
-	}
-
 	t.Run("Codex compatibility 覆盖调用方错误类型的专属字段", func(t *testing.T) {
 		request, err := Build(context.Background(), Spec{
 			BaseURL: testOpenAIBase, EndpointMode: ModeResponsesJSON,
@@ -419,20 +375,6 @@ func TestAdapterWrapHookInputValidation(t *testing.T) {
 		want string
 	}{
 		{
-			name: "Codex OAuth 坏 JSON",
-			call: func() (string, []byte, error) {
-				return wrapCodexResponses(Spec{EndpointMode: ModeResponsesJSON, Budget: BudgetNone}, "/responses", []byte("{"))
-			},
-			want: "Codex 请求 body 无效",
-		},
-		{
-			name: "Codex OAuth JSON null",
-			call: func() (string, []byte, error) {
-				return wrapCodexResponses(Spec{EndpointMode: ModeResponsesJSON, Budget: BudgetNone}, "/responses", []byte("null"))
-			},
-			want: "Codex 请求 body 无效",
-		},
-		{
 			name: "Codex compatibility 坏 JSON",
 			call: func() (string, []byte, error) {
 				return wrapCodexCompatibilityProfile(Spec{EndpointMode: ModeResponsesJSON, CodexIdentity: identity}, "/responses", []byte("{"))
@@ -445,13 +387,6 @@ func TestAdapterWrapHookInputValidation(t *testing.T) {
 				return wrapCodexCompatibilityProfile(Spec{EndpointMode: ModeResponsesJSON, CodexIdentity: identity}, "/responses", []byte("null"))
 			},
 			want: "Responses body 无效",
-		},
-		{
-			name: "Gemini Code Assist 坏 JSON",
-			call: func() (string, []byte, error) {
-				return wrapGeminiCodeAssist(Spec{EndpointMode: ModeGenerateContentJSON, Model: testGeminiModel, Project: "project-probe"}, "/v1beta/models/gemini-pro:generateContent", []byte("{"))
-			},
-			want: "解码 generateContent body 失败",
 		},
 	}
 	for _, item := range cases {

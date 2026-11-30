@@ -1,18 +1,15 @@
 <template>
   <a-form-item
     class="account-proxy-field"
-    :required="oauthProxyRequired"
-    :label="oauthProxyRequired ? '代理（必选）' : '代理'"
-    :tooltip="oauthProxyRequired
-      ? '该供应商的 OAuth 账户上游必须经代理访问：不绑定代理或代理池时后端会拒绝创建、刷新和重新授权。'
-      : '仅影响这个账号访问上游供应商时使用的代理；选择代理池后每次请求按池策略分配成员。不使用代理时直接按 Base URL 访问上游。'"
+    label="代理"
+    tooltip="仅影响这个账号访问上游供应商时使用的代理；选择代理池后每次请求按池策略分配成员。不使用代理时直接按 Base URL 访问上游。"
   >
     <ProxySelect
       v-model:value="proxyTargetValue"
       allow-clear
       :disabled="authorizedEditing"
       :loading="proxyOptionsLoading"
-      :placeholder="oauthProxyRequired ? '必须选择出海代理或代理池' : '不使用代理'"
+      placeholder="不使用代理"
       :options="proxyOptions"
       :pools="proxyPools"
       @dropdown-visible-change="$emit('proxyOptionsDropdown', $event)"
@@ -33,7 +30,6 @@ import type { AccountFormModel } from './accountFormTypes'
 const props = defineProps<{
   authorizedEditing: boolean
   form: AccountFormModel
-  isOAuthForm: boolean
   proxyOptions: SelectOption[]
   proxyPools?: ProxyPoolOptionSummary[]
   proxyOptionsLoading?: boolean
@@ -55,13 +51,6 @@ const proxyTargetValue = computed<string | undefined>({
     props.form.proxyPoolId = poolId
   }
 })
-
-// 国外 OAuth 供应商（Grok/GPT/Anthropic/Gemini）的上游必须经代理可达：
-// 与后端 oauthmgmt requiresProxy 拦截和 accountSavePayload 校验保持一致；
-// 代理池与代理等价（profile 或 pool 至少一个）。
-const oauthProxyRequired = computed(() =>
-  props.isOAuthForm
-  && ['gpt', 'anthropic', 'gemini', 'xai'].includes(props.form.providerCode))
 </script>
 
 <style scoped>

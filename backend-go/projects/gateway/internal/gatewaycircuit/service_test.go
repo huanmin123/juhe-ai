@@ -48,7 +48,6 @@ func testAccount() gatewayruntimecache.OpenAIAccountSecret {
 		ProviderProtocolProfileID: "openai_profile",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		Type:                      "api_key",
 		APIKey:                    "sk-test",
 	}
 }

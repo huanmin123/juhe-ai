@@ -51,7 +51,6 @@ type DirectAccount struct {
 	ProtocolProfileID                          string
 	ProtocolCode                               string
 	ProtocolVersion                            string
-	Type                                       string
 	ClientCompatibility                        string
 	Status                                     string
 	Schedulable                                bool
@@ -66,10 +65,8 @@ type DirectAccount struct {
 	TemporaryUnavailableContinuousProbeEnabled bool
 	// 供应商解耦（设计 §2.1）：Provider 读取侧由 vendor_code 投影，
 	// ProtocolProfileID 由健康检查连接的 connection_preset_code 经
-	// ConnectionPresetProfileID 派生；OAuthType 是 accounts.oauth_type 列
-	// （OAuth 分流的唯一运行时来源，凭据 JSON 不再携带）；探针上游地址是
-	// 健康检查连接行的 base_url（凭据 JSON 不再携带 base_url）。
-	OAuthType            string
+	// ConnectionPresetProfileID 派生；探针上游地址是健康检查连接行的
+	// base_url（凭据 JSON 不再携带 base_url）。
 	ConnectionPresetCode string
 	ConnectionBaseURL    string
 }
@@ -81,7 +78,6 @@ type DirectSource struct {
 	ProtocolProfileID    string
 	ProtocolCode         string
 	ProtocolVersion      string
-	Type                 string
 	ClientCompatibility  string
 	Status               string
 	Schedulable          bool
@@ -90,7 +86,6 @@ type DirectSource struct {
 	LastErrorCode        string
 	CredentialsEncrypted string
 	// 与 DirectAccount 同构的新身份/连接投影（授权实例的资源事实按来源账户读）。
-	OAuthType            string
 	ConnectionPresetCode string
 	ConnectionBaseURL    string
 }
@@ -143,17 +138,15 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 		effective.ProtocolProfileID = d.Source.ProtocolProfileID
 		effective.ProtocolCode = d.Source.ProtocolCode
 		effective.ProtocolVersion = d.Source.ProtocolVersion
-		effective.Type = d.Source.Type
 		effective.ClientCompatibility = d.Source.ClientCompatibility
 		effective.CredentialsEncrypted = d.Source.CredentialsEncrypted
 		// 新身份/连接面事实归来源资源账户（设计 §2.1 资源事实投影语义）。
-		effective.OAuthType = d.Source.OAuthType
 		effective.ConnectionPresetCode = d.Source.ConnectionPresetCode
 		effective.ConnectionBaseURL = d.Source.ConnectionBaseURL
 		sourceRevision = int64Pointer(d.Source.ConfigRevision)
 	}
-	if !isSupportedDirectProfile(effective.ProtocolProfileID, effective.Provider, effective.Type, d.Account.EndpointMode) || effective.Type != d.Account.Type {
-		return Input{}, fmt.Errorf("PG direct input 的有效来源 provider/type 不受 J1 支持")
+	if !isSupportedDirectProfile(effective.ProtocolProfileID, effective.Provider, d.Account.EndpointMode) {
+		return Input{}, fmt.Errorf("PG direct input 的有效来源 provider/profile 不受 J1 支持")
 	}
 	if err := validateDirectProtocolMetadata(effective.ProtocolProfileID, effective.ProtocolCode, effective.ProtocolVersion); err != nil {
 		return Input{}, err
@@ -163,7 +156,6 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 	probeAccount.ProtocolProfileID = effective.ProtocolProfileID
 	probeAccount.ProtocolCode = effective.ProtocolCode
 	probeAccount.ProtocolVersion = effective.ProtocolVersion
-	probeAccount.Type = effective.Type
 	probeMode, probeModel, err := directProbeTarget(probeAccount)
 	if err != nil {
 		return Input{}, err
@@ -181,7 +173,6 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 		ProtocolProfileID:   effective.ProtocolProfileID,
 		ProtocolCode:        effective.ProtocolCode,
 		ProtocolVersion:     effective.ProtocolVersion,
-		Type:                d.Account.Type,
 		ClientCompatibility: effective.ClientCompatibility,
 		EndpointMode:        probeMode,
 		HealthModel:         probeModel,
@@ -203,14 +194,6 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 	if err != nil {
 		return Input{}, err
 	}
-	if effective.Type == "google_oauth" {
-		// oauth_type 的运行时唯一来源是 accounts.oauth_type 列（设计 §2.1：
-		// 凭据重加密事务已删除 oauth_type 键，凭据 JSON 不再承载）。
-		oauthType := effective.OAuthType
-		if (oauthType == "code_assist" || oauthType == "google_one") && (probeMode != "generate_content_json" && probeMode != "generate_content_sse") {
-			return Input{}, fmt.Errorf("J1 Gemini Code Assist / Google One 只支持 GenerateContent 探活")
-		}
-	}
 	if d.Proxy != nil {
 		proxy, err := directProxyEnvelope(secret, *d.Proxy)
 		if err != nil {
@@ -218,57 +201,26 @@ func (d DirectInput) ToInput(secret string, now time.Time) (Input, error) {
 		}
 		result.Proxy = &proxy
 	}
-	if result.Type == "api_key" {
-		keys := directAPIKeys(credentials)
-		if len(keys) == 0 {
-			return Input{}, fmt.Errorf("PG direct input 的 API Key pool 为空")
+	keys := directAPIKeys(credentials)
+	if len(keys) == 0 {
+		return Input{}, fmt.Errorf("PG direct input 的 API Key pool 为空")
+	}
+	disabled := directDisabledFingerprintSet(d.DisabledKeyFingerprints)
+	for index, key := range keys {
+		fingerprint := directKeyFingerprint(secret, key)
+		if _, blocked := disabled[fingerprint]; blocked {
+			continue
 		}
-		disabled := directDisabledFingerprintSet(d.DisabledKeyFingerprints)
-		for index, key := range keys {
-			fingerprint := directKeyFingerprint(secret, key)
-			if _, blocked := disabled[fingerprint]; blocked {
-				continue
-			}
-			ciphertext, err := EncryptV1Envelope(secret, []byte(`{"api_key":`+mustJSON(key)+`}`))
-			if err != nil {
-				return Input{}, err
-			}
-			result.APIKeys = append(result.APIKeys, APIKeyInput{Index: index, Fingerprint: fingerprint, Credential: CredentialEnvelope{Kind: "api_key", Ciphertext: ciphertext}})
+		ciphertext, err := EncryptV1Envelope(secret, []byte(`{"api_key":`+mustJSON(key)+`}`))
+		if err != nil {
+			return Input{}, err
 		}
-		if len(result.APIKeys) == 0 {
-			return Input{}, fmt.Errorf("%w（全部 Key 为 disabled）", ErrNoAvailableAPIKey)
-		}
-		result.KeySetFingerprint = directKeySetFingerprint(result.APIKeys)
-		return result, nil
+		result.APIKeys = append(result.APIKeys, APIKeyInput{Index: index, Fingerprint: fingerprint, Credential: CredentialEnvelope{Kind: "api_key", Ciphertext: ciphertext}})
 	}
-	accessToken, ok := directString(credentials, "access_token")
-	if !ok {
-		return Input{}, fmt.Errorf("PG direct input 的 OAuth access token 缺失")
+	if len(result.APIKeys) == 0 {
+		return Input{}, fmt.Errorf("%w（全部 Key 为 disabled）", ErrNoAvailableAPIKey)
 	}
-	expiresAt, ok := directTime(credentials, "expires_at")
-	if !ok || !expiresAt.After(now.Add(time.Minute)) {
-		return Input{}, fmt.Errorf("PG direct input 的 OAuth access token 已到期或接近到期")
-	}
-	ciphertext, err := EncryptV1Envelope(secret, []byte(`{"access_token":`+mustJSON(accessToken)+`}`))
-	if err != nil {
-		return Input{}, err
-	}
-	result.OAuthAccess = &CredentialEnvelope{Kind: "oauth_access", Ciphertext: ciphertext}
-	result.OAuthExpiresAt = &expiresAt
-	if accountID, found := directString(credentials, "account_id"); found {
-		result.OAuthAccountID = accountID
-	} else if accountID, found := directString(credentials, "chatgpt_user_id"); found {
-		result.OAuthAccountID = accountID
-	}
-	if quotaProject, found := directString(credentials, "quota_project_id"); found {
-		result.OAuthQuotaProjectID = quotaProject
-	}
-	if oauthType := effective.OAuthType; oauthType != "" {
-		result.OAuthType = oauthType
-	}
-	if projectID, found := directString(credentials, "project_id"); found {
-		result.OAuthProjectID = projectID
-	}
+	result.KeySetFingerprint = directKeySetFingerprint(result.APIKeys)
 	return result, nil
 }
 
@@ -281,9 +233,6 @@ func directProbeTarget(account DirectAccount) (string, string, error) {
 func validateDirectAccount(account DirectAccount, now time.Time) error {
 	if strings.TrimSpace(account.ID) == "" || account.ConfigRevision < 1 || account.DispatchRevision < 1 {
 		return fmt.Errorf("PG direct input 的账户或 revision 无效")
-	}
-	if account.Type != "api_key" && account.Type != "oauth" && account.Type != "google_oauth" {
-		return fmt.Errorf("PG direct input 的 provider/type 不受 J1 支持")
 	}
 	// 供应商解耦：profile/provider 协议元数据校验移到 ToInput 的 effective
 	// （授权实例按来源账户投影）之后统一执行；实例行在新 schema 不再冗余
@@ -359,13 +308,15 @@ func probeProfileVendor(profile string) (string, bool) {
 // ConnectionPresetProfileID 把 account_connections.connection_preset_code 派生
 // 为探针 profile ID（供应商解耦 §8 去供应商化）：preset→profile 映射读
 // shared/contracts registry 的唯一 ProfileID 登记，本包只维护探针 target 集
-// （10 个对话 preset；J3a 代理延迟与代理档案读面/账户投影共用，不得因 J1
+// （11 个对话 preset；J3a 代理延迟与代理档案读面/账户投影共用，不得因 J1
 // 扩面而改变）。jobs accounthealth 的 J1 对话账户在自己的 target 集上追加
 // volcengine_ark / qwen_dashscope；minimax_media 等纯媒体 preset 没有已注册的
 // J1 探针协议目录，共享映射返回 false 并由上层 fail closed。
-// directProbePresets 是探针目录支持的 10 个对话 preset（J3a 代理延迟、代理
-// 档案读面与账户投影共用，刻意不含纯媒体 preset）。preset→profile 的档案
-// 映射只在 shared/contracts registry 维护；本表仅是探针 target 集。
+// directProbePresets 是探针目录支持的 11 个对话 preset（J3a 代理延迟、代理
+// 档案读面与账户投影共用）。Kimi（moonshot）两个对话档案 2026-11-30 作为
+// 第十家真实厂商接入，进共享表（其 Anthropic 面 Bearer 认证依赖账户投影派生
+// 的 profile）；volcengine/qwen 仍是 J1-only 扩展，不在本表。preset→profile
+// 的档案映射只在 shared/contracts registry 维护；本表仅是探针 target 集。
 var directProbePresets = []string{
 	"gpt_openai_v1",
 	"xai_openai_v1",
@@ -373,10 +324,11 @@ var directProbePresets = []string{
 	"deepseek_anthropic_v1",
 	"anthropic_v1",
 	"glm_general_openai_v1",
-	"glm_coding_openai_v1",
 	"glm_coding_anthropic_v1",
 	"gemini_openai_chat_v1beta",
 	"gemini_native_v1beta",
+	"moonshot_openai_v1",
+	"moonshot_anthropic_v1",
 }
 
 func ConnectionPresetProfileID(preset string) (string, bool) {
@@ -444,7 +396,7 @@ func validateDirectAuthorization(input DirectInput, now time.Time) error {
 	if input.Binding.AuthorizationBindingID != authorization.ID {
 		return fmt.Errorf("PG direct input 的授权 group binding 不匹配")
 	}
-	if strings.TrimSpace(source.ID) == "" || source.ConfigRevision < 1 || !isSupportedDirectProfile(source.ProtocolProfileID, source.Provider, source.Type, input.Account.EndpointMode) || source.Type != input.Account.Type || source.Status != "active" || !source.Schedulable || source.LastErrorCode == "account_expired" || strings.TrimSpace(source.CredentialsEncrypted) == "" {
+	if strings.TrimSpace(source.ID) == "" || source.ConfigRevision < 1 || !isSupportedDirectProfile(source.ProtocolProfileID, source.Provider, input.Account.EndpointMode) || source.Status != "active" || !source.Schedulable || source.LastErrorCode == "account_expired" || strings.TrimSpace(source.CredentialsEncrypted) == "" {
 		return fmt.Errorf("PG direct input 的物理来源账户不可用")
 	}
 	if source.AccountExpiresAt != nil && !source.AccountExpiresAt.After(now) {
@@ -460,13 +412,10 @@ func isDirectOpenAIProvider(value string) bool {
 	return value == "gpt"
 }
 
-func isSupportedDirectProfile(profile, provider, accountType, mode string) bool {
+func isSupportedDirectProfile(profile, provider, mode string) bool {
 	if profile == "" {
-		if !isDirectOpenAIProvider(provider) || (accountType != "api_key" && accountType != "oauth") {
+		if !isDirectOpenAIProvider(provider) {
 			return false
-		}
-		if accountType == "oauth" {
-			return mode == "responses_json" || mode == "responses_sse"
 		}
 		return mode == "chat_json" || mode == "chat_sse" || mode == "responses_json" || mode == "responses_sse" || mode == "images_json"
 	}
@@ -475,45 +424,42 @@ func isSupportedDirectProfile(profile, provider, accountType, mode string) bool 
 		if provider != "gpt" {
 			return false
 		}
-		return openAIProfileMode(accountType, mode, true)
+		return openAIChatOrResponseMode(mode, true)
 	case "profile_xai_openai_v1":
 		if provider != "xai" {
 			return false
 		}
-		return openAIProfileMode(accountType, mode, true)
+		return openAIChatOrResponseMode(mode, true)
 	case "profile_deepseek_openai_v1":
-		return provider == "deepseek" && accountType == "api_key" && openAIChatOrResponseMode(mode, true)
-	case "profile_glm_general_openai_v1", "profile_glm_coding_openai_v1":
-		return provider == "glm" && accountType == "api_key" && (mode == "chat_json" || mode == "chat_sse")
+		return provider == "deepseek" && openAIChatOrResponseMode(mode, true)
+	case "profile_glm_general_openai_v1":
+		return provider == "glm" && (mode == "chat_json" || mode == "chat_sse")
 	// volcengine/qwen 的 J1 目录只登记对话生成形态（preset 词表的 chat 子集）；
 	// images/video/audio/embeddings 等非对话形态不进入 J1（由连通性/媒体通道承载）。
 	case "profile_volcengine_openai_v1":
-		return provider == "volcengine" && accountType == "api_key" && (mode == "chat_json" || mode == "chat_sse")
+		return provider == "volcengine" && (mode == "chat_json" || mode == "chat_sse")
 	case "profile_qwen_openai_v1":
-		return provider == "qwen" && accountType == "api_key" && (mode == "chat_json" || mode == "chat_sse")
+		return provider == "qwen" && (mode == "chat_json" || mode == "chat_sse")
 	case "profile_gemini_openai_chat_v1beta":
-		return provider == "gemini" && accountType == "api_key" && (mode == "chat_json" || mode == "chat_sse")
+		return provider == "gemini" && (mode == "chat_json" || mode == "chat_sse")
 	case "profile_anthropic_anthropic_v1":
-		return provider == "anthropic" && (accountType == "api_key" || accountType == "oauth") && (mode == "messages_json" || mode == "messages_sse")
+		return provider == "anthropic" && (mode == "messages_json" || mode == "messages_sse")
 	case "profile_deepseek_anthropic_v1":
-		return provider == "deepseek" && accountType == "api_key" && (mode == "messages_json" || mode == "messages_sse")
+		return provider == "deepseek" && (mode == "messages_json" || mode == "messages_sse")
 	case "profile_glm_coding_anthropic_v1":
-		return provider == "glm" && accountType == "api_key" && (mode == "messages_json" || mode == "messages_sse")
+		return provider == "glm" && (mode == "messages_json" || mode == "messages_sse")
+	// Kimi（moonshot）两个对话档案（2026-11-30 接入批）：OpenAI 面只支持
+	// chat 对 + responses 对（无 images），Anthropic 面只支持 Messages 两值
+	//（无 count_tokens）。
+	case "profile_moonshot_openai_v1":
+		return provider == "moonshot" && openAIChatOrResponseMode(mode, false)
+	case "profile_moonshot_anthropic_v1":
+		return provider == "moonshot" && (mode == "messages_json" || mode == "messages_sse")
 	case "profile_gemini_native_v1beta":
-		return provider == "gemini" && (accountType == "api_key" || accountType == "google_oauth") && geminiProfileMode(mode)
+		return provider == "gemini" && geminiProfileMode(mode)
 	default:
 		return false
 	}
-}
-
-func openAIProfileMode(accountType, mode string, allowImages bool) bool {
-	if accountType != "api_key" && accountType != "oauth" {
-		return false
-	}
-	if accountType == "oauth" {
-		return mode == "responses_json" || mode == "responses_sse"
-	}
-	return openAIChatOrResponseMode(mode, allowImages)
 }
 
 func openAIChatOrResponseMode(mode string, allowImages bool) bool {

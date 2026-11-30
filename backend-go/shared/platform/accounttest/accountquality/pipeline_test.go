@@ -165,7 +165,7 @@ func (m *mockCooldownMutation) deferSnapshot() *KeyDeferInput {
 
 func baseAccount(id string) *AccountForTest {
 	return &AccountForTest{
-		ID: id, Name: "账户-" + id, Type: "api_key", Status: AccountStatusActive, Schedulable: true,
+		ID: id, Name: "账户-" + id, Status: AccountStatusActive, Schedulable: true,
 		BoundGroupID: "group-1", SystemAccountID: "sys-1",
 	}
 }
@@ -189,7 +189,7 @@ func precheckCandidate(accountID string) FailurePrecheckCandidate {
 }
 
 func dispatchCandidate(accountID string) *OpenAIAccountCandidate {
-	return &OpenAIAccountCandidate{ID: accountID, Name: "账户-" + accountID, Type: "api_key", Status: AccountStatusActive, DispatchRevision: 7, HasDispatchRevision: true}
+	return &OpenAIAccountCandidate{ID: accountID, Name: "账户-" + accountID, Status: AccountStatusActive, DispatchRevision: 7, HasDispatchRevision: true}
 }
 
 // drainWait drains a queue with timeout.
@@ -472,7 +472,7 @@ func TestCooldownDiscardPaths(t *testing.T) {
 	})
 	t.Run("账户已失效", func(t *testing.T) {
 		logger := &fakeLogger{}
-		reader := &mockReader{accounts: map[string]*AccountForTest{"acc-1": {ID: "acc-1", Type: "api_key", Status: AccountStatusError, Schedulable: false}}}
+		reader := &mockReader{accounts: map[string]*AccountForTest{"acc-1": {ID: "acc-1", Status: AccountStatusError, Schedulable: false}}}
 		runner := NewCooldownRetestRunner(CooldownDeps{
 			Logger: logger, Reader: reader, Prober: &mockProber{}, Mutation: &mockCooldownMutation{},
 			Settings: func(string, int, int) int { return 24 }, Concurrency: func() int { return 4 }, QueueWorkers: 1,

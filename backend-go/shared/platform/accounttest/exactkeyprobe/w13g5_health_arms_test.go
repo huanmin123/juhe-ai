@@ -56,8 +56,8 @@ func TestW13g5HealthDirectProbeTargetArms(t *testing.T) {
 	if err := validateDirectAccount(DirectAccount{ID: ""}, time.Now()); err == nil {
 		t.Fatal("空 ID 必须报错")
 	}
-	if err := validateDirectAccount(DirectAccount{ID: "w13g5", ConfigRevision: 1, DispatchRevision: 1, Type: "w13g5-type"}, time.Now()); err == nil {
-		t.Fatal("未知 type 必须报错")
+	if err := validateDirectAccount(DirectAccount{ID: "w13g5", ConfigRevision: 1, DispatchRevision: 1, Status: "w13g5-status"}, time.Now()); err == nil {
+		t.Fatal("未知状态必须报错")
 	}
 }
 
@@ -68,19 +68,10 @@ func TestW13g5HealthDirectTimeArms(t *testing.T) {
 }
 
 // TestW13g5HealthDirectHelpers 是 jobs accounthealth 同名测试的成对拆分：
-// 承载随 direct_input.go 下沉的 openAIProfileMode/mustJSON/directTime 臂；
+// 承载随 direct_input.go 下沉的 mustJSON/directTime 臂；openAIProfileMode 已随
+// 账户类型维度退场删除（PLAN-20261130T030430596Z），
 // directInputScanCap/directSettingInt 臂留守 jobs 包内，两侧不重复、不丢失。
 func TestW13g5HealthDirectHelpers(t *testing.T) {
-	// openAIProfileMode。
-	if !openAIProfileMode("api_key", "images_json", true) {
-		t.Fatal("api_key images 模式必须允许")
-	}
-	if openAIProfileMode("w13g5-type", "chat_json", true) {
-		t.Fatal("未知账户类型必须拒绝")
-	}
-	if !openAIProfileMode("oauth", "responses_sse", false) {
-		t.Fatal("oauth responses 模式必须允许")
-	}
 	// mustJSON。
 	if got := mustJSON("w13g5"); got != `"w13g5"` {
 		t.Fatalf("文本必须 JSON 编码: %s", got)

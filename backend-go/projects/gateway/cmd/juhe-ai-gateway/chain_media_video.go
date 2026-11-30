@@ -1053,7 +1053,7 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 	row := m.db.QueryRowContext(ctx, `SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, ''),
 		COALESCE(conn.connection_preset_code, ''), COALESCE(conn.base_url, ''),
 		`+accountidentity.SurfaceProtocolCodeCaseExpr("conn")+`, `+accountidentity.SurfaceProtocolVersionCaseExpr("conn")+`,
-		accounts.account_type AS type, accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
+		accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
 		COALESCE(accounts.cooldown_until, ''), COALESCE(accounts.credentials_encrypted, ''), COALESCE(accounts.deleted_at, ''),
 		COALESCE(accounts.proxy_profile_id, ''),
 		COALESCE(accounts.authorization_instance_source_account_id, ''),
@@ -1076,7 +1076,7 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 		WHERE accounts.id = ?`, accountID)
 	if err := row.Scan(&account.ID, &account.OwnerSystemAccountID, &account.ProviderCode,
 		&healthCheckPreset, &account.BaseURL, &account.ProtocolCode, &account.ProtocolVersion,
-		&account.Type, &account.Status, &account.CapabilityDomain, &account.HealthCheckEndpointMode,
+		&account.Status, &account.CapabilityDomain, &account.HealthCheckEndpointMode,
 		&account.CooldownUntil, &credentialsEncrypted, &deletedAt, &account.ProxyProfileID,
 		&account.SourceAccountID, &account.AuthorizationID, &account.ProxyPoolID, &account.SourceProfileID, &account.SourcePoolID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1097,7 +1097,7 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 		}
 	}
 	entries := chainAccountAPIKeyEntries(m.secret, credentials)
-	account.Credential = chainRuntimeCredentialSource(account.Type, credentials, chainAPIKeyEntriesFirstKey(entries))
+	account.Credential = chainAPIKeyEntriesFirstKey(entries)
 	account.Credentials = credentials
 	return &account, nil
 }
@@ -2468,7 +2468,6 @@ func (c *gatewayChain) mediaJobRequestUpstream(ctx context.Context, account *cha
 	headers := http.Header{}
 	if chainIsGeminiProtocolProfile(account.ProtocolCode, account.ProtocolVersion) {
 		applyGeminiUpstreamAuthHeaders(headers, gatewaydispatch.AccountCandidate{
-			Type:        account.Type,
 			Credentials: account.Credentials,
 		}, account.Credential)
 	} else if isVolcengineASR {

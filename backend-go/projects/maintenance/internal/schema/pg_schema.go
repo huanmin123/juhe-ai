@@ -486,7 +486,7 @@ var pgSeedGlobalSettings = []pgSeedKeyValue{
 var pgSeedRequestQuotaHourlyWindowHours = []int{1, 3, 6, 12, 24, 72, 168, 720}
 
 // pgSeedProvider mirrors the §1.1 vendor registry seed (设计 §9 迁移第 1 步:
-// providers 表由 vendors 取代，只保留 9 个真实厂商；parent_code 列与 openai/
+// providers 表由 vendors 取代，只保留 10 个真实厂商；parent_code 列与 openai/
 // hybrid 行随旧表退役)。
 type pgSeedProvider struct {
 	ID                         string
@@ -497,7 +497,7 @@ type pgSeedProvider struct {
 	DefaultSupportedModelsJSON string
 }
 
-// pgSeedProviders 恰为设计 §1.1 的 9 个真实厂商；generic_http 连接不建
+// pgSeedProviders 恰为设计 §1.1 的 10 个真实厂商；generic_http 连接不建
 // vendor 行（账户 vendor_code 为 NULL）。openai（通用兼容）与 hybrid（混合）
 // 两行随旧供应商维度删除，分组无供应商维度由 groups seed 收敛承担。
 var pgSeedProviders = []pgSeedProvider{
@@ -505,7 +505,7 @@ var pgSeedProviders = []pgSeedProvider{
 		ID:                         "gpt",
 		Code:                       "gpt",
 		Name:                       "GPT",
-		Description:                "GPT 官方供应商，继承通用 OpenAI-compatible 能力，并启用 OAuth、Codex Responses 等 GPT 专属能力",
+		Description:                "GPT 官方供应商，继承通用 OpenAI-compatible 能力，并启用 API Key、Codex Responses 等 GPT 专属能力",
 		Enabled:                    1,
 		DefaultSupportedModelsJSON: "[\"gpt-6.2-sol\",\"gpt-6.2-astra\",\"gpt-6.1-terra\",\"gpt-6.1-sol\",\"gpt-6-sol\",\"gpt-6-luna\",\"gpt-6-astra\",\"gpt-5.6-terra\",\"gpt-5.6-sol\"]",
 	},
@@ -513,7 +513,7 @@ var pgSeedProviders = []pgSeedProvider{
 		ID:                         "xai",
 		Code:                       "xai",
 		Name:                       "xAI / Grok",
-		Description:                "xAI 官方供应商，支持 API Key 与 Grok OAuth 接入 OpenAI v1 文本协议；媒体面支持 Grok Imagine Video 视频（契约 §6.1）",
+		Description:                "xAI 官方供应商，支持 API Key 接入 OpenAI v1 文本协议；媒体面支持 Grok Imagine Video 视频（契约 §6.1）",
 		Enabled:                    1,
 		DefaultSupportedModelsJSON: "[\"grok-4.7\",\"grok-4.6\",\"grok-4.5\",\"grok-imagine-video-1.5\"]",
 	},
@@ -529,7 +529,7 @@ var pgSeedProviders = []pgSeedProvider{
 		ID:                         "anthropic",
 		Code:                       "anthropic",
 		Name:                       "Anthropic",
-		Description:                "Anthropic 官方供应商，支持 API Key 或 OAuth Access Token（Bearer）接入 Anthropic Messages 原生协议",
+		Description:                "Anthropic 官方供应商，支持 API Key 接入 Anthropic Messages 原生协议",
 		Enabled:                    1,
 		DefaultSupportedModelsJSON: "[\"claude-opus-5-5\",\"claude-fable-5-1\",\"claude-opus-5\",\"claude-sonnet-5\"]",
 	},
@@ -537,7 +537,7 @@ var pgSeedProviders = []pgSeedProvider{
 		ID:                         "gemini",
 		Code:                       "gemini",
 		Name:                       "Gemini",
-		Description:                "Google Gemini 官方供应商，支持 API Key 或 Google OAuth 接入 Gemini v1beta Generate Content 与 Interactions；OpenAI 客户端可使用兼容档案",
+		Description:                "Google Gemini 官方供应商，支持 API Key 接入 Gemini v1beta Generate Content 与 Interactions；OpenAI 客户端可使用兼容档案",
 		Enabled:                    1,
 		DefaultSupportedModelsJSON: "[\"gemini-3.8-flash\",\"gemini-3.7-flash\",\"gemini-3.6-flash\",\"gemini-3.5-flash-lite\"]",
 	},
@@ -594,6 +594,17 @@ var pgSeedProviders = []pgSeedProvider{
 		Description:                "通义百炼（阿里云 DashScope）官方供应商，支持 API Key 接入对话（qwen 系 OpenAI 兼容模式）、视频生成（万相 wan 系 video-synthesis 异步任务）与长音频转写（paraformer 系录音文件识别）能力",
 		Enabled:                    1,
 		DefaultSupportedModelsJSON: "[\"wan2.2-t2v-plus\"]",
+	},
+	{
+		// 2026-11-30 Kimi（moonshot）接入批：只注册 chat 能力域，API Key
+		// 两档（OpenAI v1 Chat/Responses 与 Anthropic v1 Messages）；不接
+		// OAuth，官方文档索引无 embedding/rerank/媒体生成面。
+		ID:                         "moonshot",
+		Code:                       "moonshot",
+		Name:                       "Kimi",
+		Description:                "Kimi（月之暗面）官方供应商，支持 API Key 接入 OpenAI Chat/Responses 与 Anthropic Messages 两档",
+		Enabled:                    1,
+		DefaultSupportedModelsJSON: "[\"kimi-k3.1-pro\",\"kimi-k3.1-pro-highspeed\",\"kimi-k3\"]",
 	},
 }
 
@@ -693,10 +704,8 @@ var pgSeedSystemSettings = []pgSeedKeyValue{
 	{Key: "accountHealthCheckFailureThreshold", ValueJSON: "3"},
 	{Key: "cooldownAccountRetestIntervalSeconds", ValueJSON: "3"},
 	{Key: "cooldownAccountRetestMaxBackoffHours", ValueJSON: "12"},
-	{Key: "oauthAccessTokenRefreshIntervalSeconds", ValueJSON: "60"},
-	{Key: "oauthAccessTokenRefreshLeadSeconds", ValueJSON: "300"},
-	{Key: "oauthAccessTokenRefreshBatchSize", ValueJSON: "20"},
-	{Key: "oauthAccessTokenRefreshRetryBackoffSeconds", ValueJSON: "300"},
+	// revision 39 起 OAuth 账户退场：oauthAccessTokenRefresh* 四键不再 seed
+	// （存量值由 revision 39 步骤从 system_settings 删除）。
 	{Key: "modelCheckRetentionDays", ValueJSON: "30"},
 	{Key: "publicApiLogRetentionDays", ValueJSON: "30"},
 	{Key: "usageRecordRetentionDays", ValueJSON: "30"},

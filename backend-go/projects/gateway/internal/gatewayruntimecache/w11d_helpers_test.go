@@ -263,7 +263,6 @@ func TestW11DRuntimeCacheTTLAndCandidates(t *testing.T) {
 	groupExpires := expires
 	account := testAccount("a_ttl", "sys_owner")
 	account.AccountExpiresAt = &expires
-	account.ExpiresAt = &expires
 	account.AccountAuthorizationExpiresAt = &expires
 	account.GroupAuthorizationExpiresAt = &expires
 	groupAccess := &GroupUsageAccessMetadata{
@@ -272,7 +271,7 @@ func TestW11DRuntimeCacheTTLAndCandidates(t *testing.T) {
 	}
 	runtime := GatewayRuntime{APIKey: row, GroupAccess: groupAccess, Accounts: []OpenAIAccountSecret{account}}
 	candidates := runtimeCacheExpiryCandidates(runtime)
-	if len(candidates) != 6 {
+	if len(candidates) != 5 {
 		t.Fatalf("过期候选 = %d", len(candidates))
 	}
 	ttl, err := gatewayRuntimeCacheTTL(runtime, now)
@@ -352,11 +351,11 @@ func TestW11DUsabilityChecks(t *testing.T) {
 		t.Fatalf("非活跃账户 = %v %v", ok, err)
 	}
 	account.Status = AccountStatusActive
-	account.ExpiresAt = &past
+	account.AccountExpiresAt = &past
 	if ok, err := isOpenAIAccountRuntimeUsableAt(&account, now); err != nil || ok {
 		t.Fatalf("过期账户 = %v %v", ok, err)
 	}
-	account.ExpiresAt = &bad
+	account.AccountExpiresAt = &bad
 	if _, err := isOpenAIAccountRuntimeUsableAt(&account, now); err == nil {
 		t.Fatal("坏账户 expiresAt 必须报错")
 	}

@@ -310,6 +310,9 @@ func priceQueryFromCostInput(input gatewayusagePricingCostInput) usagepricing.Pr
 			VideoCalls:         input.VideoCalls,
 			ResolutionTier:     input.ResolutionTier,
 			QuantitySource:     input.QuantitySource,
+			// 请求级缓存计入语义覆盖（Kimi Anthropic Messages 面 excluded）；
+			// 空串跟随 provider policy。
+			CacheAccounting: pricing.CacheAccounting(input.CacheAccounting),
 		},
 	}
 }

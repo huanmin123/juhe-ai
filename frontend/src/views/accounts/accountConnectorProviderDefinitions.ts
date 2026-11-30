@@ -1,20 +1,16 @@
 import { api } from '@/api/client'
-import type { ConnectorOption } from '@/api/domains/connectorOptions'
+import type { ConnectorOption, ConnectorProtocolFamily } from '@/api/domains/connectorOptions'
 import { normalizeProviderToken } from '@/shared/providerProtocol'
-import type {
-  AccountSupportedEndpointMode,
-  AccountType,
-  ProviderDefinition,
-  ProviderProtocolProfileConnectorUsage,
-  ProviderProtocolProfileDefinition
-} from '@/types/domain'
+import type { AccountProtocolFamily, AccountSupportedEndpointMode, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 
-// 账户表单供应商/协议档案的投影装配（自定义模型与模型映射设计 §302/§304，
-// 2026-11-27 P5c2）：`GET /accounts/connector-options` 是连接器身份、能力域、
-// 可声明 endpoint modes 与默认上游的唯一来源。本模块只做投影的读取与聚合，
-// 不维护任何供应商清单、域矩阵或 profile_* 常量；表单、创建墙、保存校验与
-// 模型下拉都消费装配后的 `ProviderDefinition`。
+// 账户表单供应商/协议档案的投影装配（自定义模型与模型映射设计 §302/§304）：
+// `GET /accounts/connector-options` 是连接器身份、能力域、协议族、默认 Base URL
+// 与 chat endpoint modes 的唯一来源。本模块只做投影的读取与聚合，不维护任何
+// 供应商清单、协议族常量或 preset 字典。
+//
+// OAuth 账户退场后一个连接器 = 一个 (vendor, preset)；账户表单按
+// vendorCode + capabilityDomain + protocolFamily 选取唯一 profile。
 //
 // 失败语义：投影读取失败不缓存、不回落本地常量，由调用方（账户列表装载）
 // 置错误态并阻止创建/编辑；此时 `providers` 保持 `/providers/*` 的
@@ -38,12 +34,9 @@ export interface AccountConnectorCatalogEntry {
   connectorId: string
   displayName: string
   vendorCode: string
-  accountType: AccountType
-  oauthType: string
+  protocolFamily: AccountProtocolFamily
   /** registry 连接预设 code（`protocolProfileId` 字段原值）。 */
   presetCode: string
-  /** preset 对应的历史档案 id（`providerProtocolProfileId` 字段原值）。 */
-  providerProfileId: string
   /** 该连接器所属 preset 是其 vendor 的新建默认协议档案（每 vendor 恰一个 preset）。 */
   defaultProtocolProfile: boolean
   protocolSurfaceCode: string
@@ -81,7 +74,7 @@ export function resetAccountConnectorCatalogCache(): void {
 /**
  * 把投影装配到 `/providers/*` 的供应商清单上：
  * - 按 vendorCode 生成该 vendor 全部连接 preset 的 `protocolProfiles`；
- * - 补齐 provider 级 `accountTypes` / `capabilities` 与默认档案身份；
+ * - 补齐默认档案身份；
  * - id/code/name/enabled/peakWindows/defaultHealthCheckModel/defaultSupportedModels
  *   等供应商元数据保持调用方传入值（仍来自 `/providers/*`）。
  *
@@ -113,11 +106,10 @@ export function buildConnectorProfiles(
     if (bucket) bucket.push(connector)
     else grouped.set(preset, [connector])
   }
-  // 排序稳定：preset 字典序；同一 preset 内 api_key 先于 oauth/google_oauth，
-  // 再按 oauthType、connectorId 收敛，保证同一投影输入得到同一表单结构。
+  // 排序稳定：preset 字典序；每个 preset 一个协议族，不再有账户类型排序。
   return [...grouped.keys()]
     .sort(compareText)
-    .map((preset) => buildConnectorProfile(preset, [...(grouped.get(preset) ?? [])].sort(compareConnectorRows), provider))
+    .map((preset) => buildConnectorProfile(preset, [...(grouped.get(preset) ?? [])], provider))
 }
 
 function buildConnectorProfile(
@@ -126,23 +118,13 @@ function buildConnectorProfile(
   provider: ProviderDefinition
 ): ProviderProtocolProfileDefinition {
   const surface = protocolSurfaceFor(connectors[0]?.protocolSurfaceCode, preset)
-  const accountTypes = uniqueText(connectors.map((connector) => connector.accountType))
   const domains = uniqueDomains(connectors.flatMap((connector) => connector.domains))
   const chatEndpointModes = uniqueModes(connectors.flatMap((connector) => connector.chatEndpointModes))
   const endpointFamilies = endpointFamiliesFor(chatEndpointModes, domains)
-  const connectorUsage: Partial<Record<AccountType, ProviderProtocolProfileConnectorUsage>> = {}
-  for (const connector of connectors) {
-    const type = connector.accountType.trim()
-    if (!type) continue
-    const usage = connectorUsage[type] ?? { domains: [], chatEndpointModes: [] }
-    usage.domains = uniqueDomains([...usage.domains, ...connector.domains])
-    usage.chatEndpointModes = uniqueModes([...usage.chatEndpointModes, ...connector.chatEndpointModes])
-    connectorUsage[type] = usage
-  }
   return {
-    // 表单仍以 profile_* 作内部身份；该 id 随 connector-options 投影下发
-    // （registry ProfileID），前端不再维护翻译表。
-    id: profileIdForConnector(connectors[0], preset),
+    // 档案身份即 registry 连接 preset：创建载荷只用 protocolFamily，preset 仅作
+    // 前端查表身份（模型下拉/批量编辑上下文），不再作为写入入参。
+    id: preset,
     presetCode: preset,
     providerCode: provider.code,
     name: connectors[0]?.displayName?.trim() || provider.name,
@@ -151,11 +133,11 @@ function buildConnectorProfile(
     protocolVersion: surface.protocolVersion,
     baseUrl: connectors.find((connector) => connector.defaultBaseUrl.trim())?.defaultBaseUrl.trim() ?? provider.baseUrl,
     defaultHealthCheckModel: provider.defaultHealthCheckModel,
-    accountTypes,
+    protocolFamily: connectors[0]?.protocolFamily ?? 'media',
     capabilities: endpointFamilies.map((family) => family.code),
     endpointFamilies,
     capabilityDomains: domains,
-    connectorUsage
+    chatEndpointModes
   }
 }
 
@@ -177,13 +159,11 @@ export function assembleProviderDefinition(
     ? profiles.find((profile) => profile.presetCode === defaultPreset)
     : undefined
   const primary = defaultProfile ?? profiles[0]
-  const accountTypes = uniqueText(profiles.flatMap((profile) => profile.accountTypes))
   return {
     ...provider,
     defaultProtocolProfileId: primary.id,
     protocolCode: primary.protocolCode,
     protocolVersion: primary.protocolVersion,
-    accountTypes: accountTypes.length ? accountTypes : provider.accountTypes,
     // capabilities 是服务端 /providers/* 的协议并集事实（models 内置目录派生），
     // 不是连接器域；投影装配不得覆盖。
     protocolProfiles: profiles
@@ -206,10 +186,8 @@ function mergeConnectorOptions(
           connectorId,
           displayName: String(option.displayName ?? '').trim(),
           vendorCode: String(option.vendorCode ?? '').trim(),
-          accountType: String(option.accountType ?? '').trim(),
-          oauthType: String(option.oauthType ?? '').trim(),
+          protocolFamily: normalizeProtocolFamily(option.protocolFamily),
           presetCode: String(option.protocolProfileId ?? '').trim(),
-          providerProfileId: String(option.providerProtocolProfileId ?? '').trim(),
           defaultProtocolProfile: option.defaultProtocolProfile === true,
           protocolSurfaceCode: String(option.protocolSurfaceCode ?? '').trim(),
           defaultBaseUrl: String(option.defaultBaseUrl ?? '').trim(),
@@ -226,15 +204,19 @@ function mergeConnectorOptions(
   return [...merged.values()].sort((left, right) => compareText(left.connectorId, right.connectorId))
 }
 
+const PROTOCOL_FAMILIES: readonly AccountProtocolFamily[] = ['openai', 'anthropic', 'gemini', 'media']
+
+function normalizeProtocolFamily(value: ConnectorProtocolFamily | string | null | undefined): AccountProtocolFamily {
+  const text = String(value ?? '').trim()
+  return (PROTOCOL_FAMILIES as readonly string[]).includes(text)
+    ? text as AccountProtocolFamily
+    : 'media'
+}
+
 const PROTOCOL_SURFACES: Record<string, { protocolCode: string; protocolVersion: string }> = {
   openai_v1: { protocolCode: 'openai', protocolVersion: 'v1' },
   anthropic_v1: { protocolCode: 'anthropic', protocolVersion: 'v1' },
   gemini_v1beta: { protocolCode: 'gemini', protocolVersion: 'v1beta' }
-}
-
-/** preset 的显示/表单档案 id 由投影携带，前端不再维护 profile↔preset 翻译。 */
-function profileIdForConnector(connector: AccountConnectorCatalogEntry | undefined, preset: string): string {
-  return connector?.providerProfileId || preset
 }
 
 /**
@@ -355,28 +337,6 @@ function uniqueModes(modes: readonly string[]): AccountSupportedEndpointMode[] {
     output.push(value as AccountSupportedEndpointMode)
   }
   return output
-}
-
-function uniqueText(values: string[]): string[] {
-  const output: string[] = []
-  for (const value of values) {
-    const text = value.trim()
-    if (!text || output.includes(text)) continue
-    output.push(text)
-  }
-  return output
-}
-
-const ACCOUNT_TYPE_ORDER: Record<string, number> = {
-  api_key: 0,
-  oauth: 1,
-  google_oauth: 2
-}
-
-function compareConnectorRows(left: AccountConnectorCatalogEntry, right: AccountConnectorCatalogEntry): number {
-  return (ACCOUNT_TYPE_ORDER[left.accountType] ?? 9) - (ACCOUNT_TYPE_ORDER[right.accountType] ?? 9)
-    || compareText(left.oauthType, right.oauthType)
-    || compareText(left.connectorId, right.connectorId)
 }
 
 function compareText(left: string, right: string): number {

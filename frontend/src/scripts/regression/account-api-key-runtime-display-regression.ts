@@ -58,7 +58,7 @@ const defaultsSource = readFileSync('../frontend/src/views/accounts/accountFormD
 assert.match(defaultsSource, /apiKeyStrategy: 'failover'/, '新建多 Key 表单默认策略必须是主备')
 assert.match(sectionSource, /Base URL 填写说明/, 'Base URL 必须提供独立填写说明入口')
 assert.match(sectionSource, /<strong>不要填写<\/strong>/, 'Base URL 说明必须强调不能填写具体接口路径')
-assert.match(sectionSource, /<strong>本地联调<\/strong>/, 'Base URL 说明必须包含本地联调写法')
+assert.match(sectionSource, /providerBaseUrlNote/, 'Base URL 说明必须按供应商提供补充注记')
 assert.match(sectionSource, /<template[^>]*#prefix>/, 'Key 运行态必须放入密码输入框前缀')
 assert.match(sectionSource, /runtimeDetailForIndex\(index\)/, '状态标签必须按当前 Key 身份与上游运行态明细对应')
 assert.match(sectionSource, /value="failover"/, '多 Key 表单必须提供主备模式')

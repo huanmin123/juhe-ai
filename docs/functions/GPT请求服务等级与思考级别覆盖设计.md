@@ -8,11 +8,11 @@
 >
 > **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）：** 请求覆盖的配置校验不依赖账户支持项目录成员资格；运行时仍按映射后的最终出站具体名与其目录能力执行降级/写入。映射目标字段在目标态为 `targetSupportedModel`（账户支持项名），不再使用 `upstreamModel`；支持项允许目录外名，目录缺失只影响能力声明，不阻断覆盖保存。
 
-> `2026-07-19` 语义更新：账户选项按已选模型能力并集展示；API Key 与 OAuth 对 `service_tier` / reasoning effort 使用同一能力规则；覆盖在最终上游模型不支持时只跳过对应字段并保留客户端原值，不再因为模型能力交集为空而隐藏整块配置或让请求失败。
+> `2026-07-19` 语义更新（历史口径，OAuth 账户已于 2026-11-30 退场）：账户选项按已选模型能力并集展示；API Key 与当时的 OAuth 账户对 `service_tier` / reasoning effort 使用同一能力规则；覆盖在最终上游模型不支持时只跳过对应字段并保留客户端原值，不再因为模型能力交集为空而隐藏整块配置或让请求失败。
 >
 > `2026-10-17` 语义更新：两个字段覆盖的配置面按模型目录能力驱动，供应商白名单移除（此前只放行 `gpt`/`openai`/`anthropic`/`gemini` 四个供应商码）。保存校验要求所选支持模型中至少一个模型在当前供应商模型目录声明该精确值（服务等级看 `supportedServiceTiers`，思考级别看 `supportedReasoningEfforts`）；`service_tier_override=default` 需至少一个支持模型声明任何服务等级能力。保留 Gemini Interactions-only 守卫（`supported_endpoint_modes` 只含 `interactions_*` 的账户不能配置 GenerateContent 请求覆盖）与 `gpt` 供应商专属值域（`default|priority|flex` 与 `none|minimal|low|medium|high|xhigh|max`，`ultra` 仍不进入下拉）；非 `gpt` 供应商的覆盖值域是其目录声明的供应商原生字符串。运行时语义不变：按最终上游模型能力逐字段判断，命中才写入 wire，未声明或未知时保留客户端原值、不降级、不报错。
 >
-> `2026-10-18` 语义更新（取代上一条的目录断言与运行时口径）：两个字段的值域改为按协议族全集，单一真源在 Go `backend-go/shared/platform/requestoverride`，前端镜像 `frontend/src/views/accounts/accountRequestOverrideVocab.ts` 同源维护。openai 族（gpt/openai/deepseek/glm/xai/volcengine/qwen/minimax 与自定义 OpenAI 兼容供应商）思考级别为 `none|minimal|low|medium|high|xhigh|max`（不含 `ultra`）、服务等级为 `default|priority|flex`；anthropic 族思考级别为 `low|medium|high|xhigh|max`、不提供服务等级选项（空集）；gemini 族思考级别为 `minimal|low|medium|high`、服务等级为 `default|priority|flex`。值域不再按账户已选模型或供应商模型目录实时过滤；模型目录只在运行时决定降级。显示按供应商级能力：账户编辑与批量编辑的「上游请求覆盖」区块按该供应商是否存在声明对应能力的模型决定是否显示，不再与账户已选模型绑定，不再出现「当前配置不受已选模型支持」警告；存量值不在族集内时保留并可改选或清除；Gemini Interactions-only 账户仍不显示该区块。保存校验只做 token 形状与族集校验，`service_tier_override=default` 恒可保存（不再要求任何档位声明），删除「所选支持模型至少一个声明该值」的目录断言与批量 / OAuth 的重复值预检层；`gpt` 仍只接受既有 OpenAI 值（`ultra`/`fast`/`auto` 仍被拒）。运行时语义：思考级别向下兼容降级——最终上游模型不支持配置值时，取该模型声明值中档位序（`none<minimal<low<medium<high<xhigh<max`）不高于配置值的最高档，无可用档位则不改写该字段、保留客户端原值、不报错；服务等级不降级——`default` 恒删除客户端 `service_tier`，`priority`/`flex` 仅在最终模型声明支持时写入，否则保留客户端原值；compact 请求仍不注入 reasoning 覆盖。
+> `2026-10-18` 语义更新（取代上一条的目录断言与运行时口径）：两个字段的值域改为按协议族全集，单一真源在 Go `backend-go/shared/platform/requestoverride`，前端镜像 `frontend/src/views/accounts/accountRequestOverrideVocab.ts` 同源维护。openai 族（gpt/openai/deepseek/glm/xai/volcengine/qwen/minimax 与自定义 OpenAI 兼容供应商）思考级别为 `none|minimal|low|medium|high|xhigh|max`（不含 `ultra`）、服务等级为 `default|priority|flex`；anthropic 族思考级别为 `low|medium|high|xhigh|max`、不提供服务等级选项（空集）；gemini 族思考级别为 `minimal|low|medium|high`、服务等级为 `default|priority|flex`。值域不再按账户已选模型或供应商模型目录实时过滤；模型目录只在运行时决定降级。显示按供应商级能力：账户编辑与批量编辑的「上游请求覆盖」区块按该供应商是否存在声明对应能力的模型决定是否显示，不再与账户已选模型绑定，不再出现「当前配置不受已选模型支持」警告；存量值不在族集内时保留并可改选或清除；Gemini Interactions-only 账户仍不显示该区块。保存校验只做 token 形状与族集校验，`service_tier_override=default` 恒可保存（不再要求任何档位声明），删除「所选支持模型至少一个声明该值」的目录断言与批量 / OAuth 的重复值预检层（其中 OAuth 部分已于 2026-11-30 随账户退场删除）；`gpt` 仍只接受既有 OpenAI 值（`ultra`/`fast`/`auto` 仍被拒）。运行时语义：思考级别向下兼容降级——最终上游模型不支持配置值时，取该模型声明值中档位序（`none<minimal<low<medium<high<xhigh<max`）不高于配置值的最高档，无可用档位则不改写该字段、保留客户端原值、不报错；服务等级不降级——`default` 恒删除客户端 `service_tier`，`priority`/`flex` 仅在最终模型声明支持时写入，否则保留客户端原值；compact 请求仍不注入 reasoning 覆盖。
 
 ## 1. 结论摘要
 
@@ -68,11 +68,11 @@
 
 因此：
 
-| 能力 | 上游请求值 | 是否能做账户覆盖 | 是否依赖 OAuth |
+| 能力 | 上游请求值 | 是否能做账户覆盖 | 认证方式说明 |
 | --- | --- | --- | --- |
-| Fast / Priority | `service_tier=priority` | 可以 | API Key 与 OAuth 使用同一账户覆盖规则 |
-| Max | reasoning effort `max` | 可以 | 不依赖，取决于模型和账户链路 |
-| Ultra | 上游发送 `max`，客户端同时主动创建子代理 | 不可以作为单一请求字段覆盖 | 不依赖 OAuth；取决于 Codex 客户端、模型目录和多代理兼容 |
+| Fast / Priority | `service_tier=priority` | 可以 | 适用于 API Key 账户；OAuth 账户已退场 |
+| Max | reasoning effort `max` | 可以 | 不依赖认证方式，取决于模型和账户链路 |
+| Ultra | 上游发送 `max`，客户端同时主动创建子代理 | 不可以作为单一请求字段覆盖 | 不依赖认证方式；取决于 Codex 客户端、模型目录和多代理兼容 |
 | Responses Multi-agent Beta | `multi_agent.enabled=true`，并带 Beta 请求头 | 不属于本次两个覆盖字段；后续可设计独立开关 | 公共 API Key 能力，当前适用于全部 GPT-5.6 |
 
 ## 3. 目标与非目标
@@ -84,7 +84,7 @@
 - 默认不覆盖，保持客户端原始行为。
 - 按供应商级能力展示覆盖选项：该供应商存在声明对应能力的模型即显示字段，选项值域取账户协议族全集，允许配置统一请求覆盖值。
 - 前端和后端使用同一模型能力事实，后端负责最终校验。
-- API Key、OAuth、普通 JSON 和大 JSON 请求使用一致语义。
+- API Key 账户的普通 JSON 和大 JSON 请求使用一致语义。
 - Codex `/models` 返回真实模型能力，不再统一伪造 `minimal|low|medium|high` 和空服务等级。
 
 ### 3.2 非目标
@@ -185,7 +185,7 @@ interface CodexModelCapabilities {
 - Codex `/models` 只消费 Codex 专用字段。
 - `ultra` 只能出现在 `codexSupportedReasoningLevels`。
 - 当前 Sol、Terra 可配置 `ultra`；Luna 不配置。
-- Codex API 登录可见性按 `supported_in_api` 决定，不能再把 Ultra 理解为 OAuth 专属。
+- Codex API 登录可见性按 `supported_in_api` 决定，不能把 Ultra 理解为某类认证方式专属。
 
 ### 4.4 自定义模型
 
@@ -234,7 +234,7 @@ interface CodexModelCapabilities {
 
 ### 5.2 Codex attestation 边界
 
-- `x-oai-attestation` 只允许 GPT OAuth Codex 适配链路透传客户端当前请求原值。
+- `x-oai-attestation` 只允许 GPT API Key Codex 适配链路透传客户端当前请求原值。
 - 服务端不生成、不缓存、不跨请求复用该值；包含换行、空字符或超过 32 KiB 时拒绝请求。
 - GPT API Key 和其他通用上游链路必须过滤该头。
 - 审计请求头、usage 快照和诊断捕获直接忽略该头，不写明文，也不写脱敏占位符。
@@ -245,8 +245,8 @@ interface CodexModelCapabilities {
 
 在 AI 账户编辑弹窗“高级配置”中新增 `AccountGptRequestOverridesSection.vue`：
 
-- 按协议面与供应商级能力参与渲染：具备账户请求覆盖协议面且该供应商存在声明对应能力的模型时显示该区块，不再按供应商白名单或账户已选模型过滤；GPT API Key 与 OAuth 不区分服务等级能力。
-- API Key 和 OAuth 账户都可以显示。
+- 按协议面与供应商级能力参与渲染：具备账户请求覆盖协议面且该供应商存在声明对应能力的模型时显示该区块，不再按供应商白名单或账户已选模型过滤。
+- API Key 账户可以显示。
 - 授权账户只读展示来源账户的有效覆盖值。
 - 字段按供应商级声明能力分别显示：该供应商存在声明对应能力的模型时显示对应字段（目录加载中按未知处理、先显示），或账户已有存量覆盖值时保留该字段供改选/清除；该供应商无任何模型声明对应能力且无存量值时该字段不显示，区块在任一字段可见时显示。
 - 配置任一字段后，“高级配置”已配置项计数增加。
@@ -267,7 +267,7 @@ interface CodexModelCapabilities {
 
 1. 按账户协议族取服务等级全集：openai 族与 gemini 族为 `default|priority|flex`，anthropic 族不提供服务等级选项。
 2. 字段显示按供应商级能力：该供应商存在声明服务等级能力的模型即显示字段并可选项全集，不与账户已选模型绑定。
-3. API Key 与 OAuth 使用相同的服务等级集合，`flex` 两种账户都可以选择。
+3. API Key 账户使用该服务等级集合，`flex` 可选择。
 4. 该供应商没有任何模型声明服务等级能力且账户无存量服务等级值时，服务等级字段不显示；思考级别字段仍按自身声明独立显示，区块是否出现由仍可见的字段决定。
 5. `default` 恒可保存；运行时 `default` 恒删除客户端 `service_tier`，`priority` / `flex` 仅在最终模型声明支持时写入，否则保留客户端原值。
 
@@ -323,9 +323,6 @@ interface CodexModelCapabilities {
 - API Key：
   - `service_tier_override`
   - `reasoning_effort_override`
-- OAuth：
-  - `service_tier_override`
-  - `reasoning_effort_override`
 
 归一化规则：
 
@@ -338,29 +335,27 @@ interface CodexModelCapabilities {
 保存账户时必须同时取得：
 
 - `providerCode` 与账户协议族
-- `type`
+- `protocolFamily`
 - 覆盖字段
 
 校验规则：
 
 - 校验只做 token 形状与族集校验，不再读取供应商模型目录，也不要求任何已选模型声明该值；模型目录只在运行时决定降级。
-- reasoning 覆盖值必须属于账户协议族的思考级别全集；`priority|flex` 必须属于该族服务等级全集，API Key 与 OAuth 不因认证方式分叉。
+- reasoning 覆盖值必须属于账户协议族的思考级别全集；`priority|flex` 必须属于该族服务等级全集，API Key 账户按协议族校验，不引入认证方式分叉。
 - `service_tier_override=default` 恒可保存，不再要求任何档位声明。
-- 删除「所选支持模型至少一个声明该值」的目录断言与批量编辑 / OAuth 创建的重复值预检层，单次族集校验即最终结论。
+- 删除「所选支持模型至少一个声明该值」的目录断言与批量编辑的重复值预检层，单次族集校验即最终结论。
 - 保留 Gemini Interactions-only 守卫：`supported_endpoint_modes` 只含 `interactions_*` 的账户不能配置 GenerateContent 请求覆盖。
 - `gpt` 供应商沿用专属值域限定：`ultra`、`fast`、`auto` 不作为持久化合法值。
-- 轮换与重授权（`oauthmgmt.Store.RotateCredentials`，refreshToken / reauthorizeFromCode / reauthorizeFromRefreshToken 共用入口）落库前执行同一 token 形状与族集校验：非法值在事务内先拒绝、不写库；合法存量值按原样保留。存量非法值在下次轮换/重授权保存时同样被拒，与 §6.4 一致。
+- 凭据轮换与重新授权入口已随 OAuth 退场删除；API Key 账户只在创建 / 编辑保存时执行同一 token 形状与族集校验，非法值整次拒绝、不写库。
 
 建议错误：
 
 - `服务等级覆盖无效`（值不在协议族服务等级全集内）
 - `思考级别覆盖无效`（值不在协议族思考级别全集内）
 
-### 7.3 OAuth 创建与重新授权
+### 7.3 OAuth 创建与重新授权（已退役）
 
-OAuth 创建流程的 `credentialsPatch` 必须允许携带两个覆盖字段。重新授权只刷新 token 和 OAuth 元数据，不清除既有覆盖配置。
-
-后台自动刷新（jobs `oauthrefresh` 的镜像落库入口）只做 token 轮换与保活，不承担覆盖字段值域守门：其合并写入保留存量值、不执行族集校验。值域的拒绝与修正由创建/编辑写入面（账户凭据归一化）与管理面轮换/重授权入口（`oauthmgmt.Store.RotateCredentials`）负责，存量非法值按 §6.4 在下次保存时被拒绝。
+OAuth / Google OAuth 账户创建、`credentialsPatch`、重新授权与 jobs `oauthrefresh` 刷新 / 保活链路已于 2026-11-30 全量退场，相关代码、表列与设置键均已删除。当前只在 API Key 账户的创建 / 编辑保存面校验两个覆盖字段，不存在 OAuth 创建 patch 或后台刷新写入面。
 
 ## 8. 网关运行时覆盖
 
@@ -430,14 +425,14 @@ Chat Completions：
 - 写面按最终 endpoint family 分支：跨协议映射目标为 `anthropic_messages` 时该族原生 wire 无 `service_tier` 字段（requestoverride 中 anthropic 族服务等级值域为空集），覆盖不写也不删；`gemini_*` 族词表非空（`default|priority|flex`），与 OpenAI 两族同样按能力门写入。判定只用最终 family，与账户 vendor 无关。
 - 能力解析的模型判定与 endpoint family 同口径：命中模型映射时按映射右侧 `UpstreamModel` 的目录行解析（真实上游模型），未命中映射时按请求模型（账户 canonical 拼写优先）；无映射账户行为不变。
 
-### 8.4 OAuth Codex
+### 8.4 Codex 请求覆盖边界
 
-OAuth 与 API Key 对本期两个覆盖字段使用同一模型能力规则：
+GPT API Key 账户对本期两个覆盖字段使用同一模型能力规则：
 
-- `priority`、`flex` 和 `default` 只由最终模型能力与账户覆盖值决定，不因认证方式隐藏或拒绝。
+- `priority`、`flex` 和 `default` 只由最终模型能力与账户覆盖值决定，不因入口形态隐藏或拒绝。
 - 普通 `/responses` 在最终模型支持时应用服务等级和 reasoning 覆盖。
 - `/responses/compact` 保留客户端合法的 service tier 与 reasoning 字段；账户覆盖仍按该路径明确支持的字段边界执行，不能以 compact 为由静默过滤客户端字段。
-- 如果 OAuth 上游实际返回参数不支持错误，应按上游真实错误处理；本地代码不能把未公开的认证差异写死成“OAuth 禁止 Flex”。
+- 上游返回参数不支持错误时按上游真实错误处理，本地代码不能把认证方式差异写死成“禁止 Flex”。OAuth 账户已退场，不再有按 OAuth 认证方式分叉的覆盖规则。
 
 ### 8.5 API Key 大请求体
 
@@ -487,10 +482,10 @@ OAuth 与 API Key 对本期两个覆盖字段使用同一模型能力规则：
 
 当前 CLI 本地网关回归显式禁用了 `multi_agent` 和 `multi_agent_v2`，因此现有测试不能证明 Ultra 全链路可用。启用 Codex `/models` Ultra 前必须验证：
 
-- API Key 登录可以看到 Sol / Terra Ultra，证明不受 OAuth 过滤。
+- API Key 登录可以看到 Sol / Terra Ultra，证明不受已退场的 OAuth 过滤影响。
 - Codex 选择 Ultra 后，上游请求 reasoning effort 为 `max`，不是 `ultra`。
 - Codex 实际创建子代理任务。
-- `x-openai-subagent` 等 Codex 子代理元数据在 GPT API Key 与 OAuth 适配器中的处理符合上游要求。
+- `x-openai-subagent` 等 Codex 子代理元数据在 GPT API Key 适配器中的处理符合上游要求。
 - 多代理请求继续经过 API Key、路由策略、分组、账户调度、额度、并发、审计和使用统计。
 - Luna 不显示 Ultra。
 
@@ -551,7 +546,7 @@ defaultReasoningEffort?: GptWireReasoningEffort
 
 ### 10.2 账户接口
 
-账户创建、更新、OAuth 创建 patch、草稿测试、导入和导出使用同一凭据字段：
+账户创建、更新、草稿测试、导入和导出使用同一凭据字段：
 
 ```json
 {
@@ -598,7 +593,7 @@ defaultReasoningEffort?: GptWireReasoningEffort
 - 供应商整体没有声明能力的模型且账户无存量值时，该字段不显示（不渲染禁用态）；任一字段仍可见时区块保持显示。
 - 修改已选模型不再触发覆盖字段联动或警告；存量值不在族集内时保留并可改选或清除。
 - Ultra 不出现在账户 reasoning 下拉。
-- API Key 与 OAuth 都可显示 Priority / Flex；anthropic 族不显示服务等级字段。
+- API Key 账户可显示 Priority / Flex；anthropic 族不显示服务等级字段。
 - 授权账户只读展示来源覆盖值。
 
 ### 11.3 保存校验
@@ -609,7 +604,6 @@ defaultReasoningEffort?: GptWireReasoningEffort
 - 保存校验只做 token 形状与族集校验：值属于账户协议族全集即接受，不再要求已选模型在目录声明该值。
 - `service_tier_override=default` 恒可保存。
 - 族集外的值被拒绝；anthropic 族提交服务等级覆盖被拒绝。
-- OAuth `flex` 与 API Key 使用相同族集校验。
 
 ### 11.4 网关
 
@@ -619,8 +613,6 @@ defaultReasoningEffort?: GptWireReasoningEffort
 - `default` 删除客户端 `priority`。
 - `none` 显式覆盖客户端 `high`。
 - reasoning 覆盖保留 Responses `reasoning.summary`。
-- OAuth `/responses` Priority 和 reasoning 覆盖生效。
-- OAuth `/responses/compact` Priority 生效、reasoning 标记不适用。
 - 模型映射后按实际上游模型和 endpoint family 应用。
 - 最终模型不支持思考级别配置值时按档位序降级到不高于配置值的最高可用档；无可用档位时保留客户端字段。服务等级不支持时保留客户端字段；另一个字段仍可独立应用。
 - 大请求体走 JSON worker。

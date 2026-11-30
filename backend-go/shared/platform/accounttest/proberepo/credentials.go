@@ -108,11 +108,8 @@ func (s *Store) DecryptCredentials(envelope string) (map[string]any, error) {
 }
 
 // IsAccountAPIKeyPoolIsolationEnabled 等价 isAccountApiKeyPoolIsolationEnabled：
-// 仅 api_key 类型 + 支持的 provider/protocol + 池内 Key 数 > 1。
-func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, protocolVersion, accountType string, credentials map[string]any) bool {
-	if accountType != "api_key" {
-		return false
-	}
+// 支持的 provider/protocol + 池内 Key 数 > 1（OAuth 退场后账户只剩 API Key）。
+func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if !isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVersion) {
 		return false
 	}
@@ -120,16 +117,16 @@ func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, 
 }
 
 // isAccountAPIKeyPoolProviderSupported 供应商解耦后的等价词表：vendor_code 直取
-// 旧支持集里的真实厂商（gpt/deepseek/glm/gemini/anthropic）；空 vendor（历史
-// generic_http 形态）已退役，一律不支持；其余真实厂商沿用协议面 anthropic
-// 兜底（GLM anthropic profile 等）。
+// 旧支持集里的真实厂商（gpt/deepseek/glm/gemini/anthropic/moonshot）；空 vendor
+//（历史 generic_http 形态）已退役，一律不支持；其余真实厂商沿用协议面
+// anthropic 兜底（GLM anthropic profile 等）。
 func isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVersion string) bool {
 	code := normalizeProviderToken(providerCode)
 	if code == "" {
 		return false
 	}
 	switch code {
-	case "gpt", "deepseek", "glm", "gemini", "anthropic":
+	case "gpt", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
 	return normalizeProviderToken(protocolCode) == "anthropic"

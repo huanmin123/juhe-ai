@@ -260,7 +260,8 @@ func EndpointModeOrderOpenAI() []EndpointMode {
 	return []EndpointMode{ModeChatSSE, ModeResponsesSSE, ModeChatJSON, ModeResponsesJSON, ModeAudioSpeech, ModeAudioTranscriptionJSON}
 }
 
-// EndpointModeOrderAnthropic / Gemini / OAuth 对齐 Node 其余分支（流式优先）。
+// EndpointModeOrderAnthropic / Gemini 对齐 Node 其余分支（流式优先）。
+// OAuth 专用形态顺序已随账户类型维度退场删除（PLAN-20261130T030430596Z）。
 func EndpointModeOrderAnthropic() []EndpointMode {
 	return []EndpointMode{ModeMessagesSSE, ModeMessagesJSON}
 }
@@ -269,10 +270,6 @@ func EndpointModeOrderGemini() []EndpointMode {
 	// M1：gemini 族的 audio_speech 探针形态在尾部（TTS adapter 承载；
 	// gemini 无 /v1/audio/transcriptions 直连形态，不列 transcription）。
 	return []EndpointMode{ModeInteractionsSSE, ModeGenerateContentSSE, ModeInteractionsJSON, ModeGenerateContentJSON, ModeAudioSpeech}
-}
-
-func EndpointModeOrderOAuth() []EndpointMode {
-	return []EndpointMode{ModeResponsesSSE, ModeResponsesJSON}
 }
 
 // protocolFamilyForMode 等价 accountTestEndpointModeSourceFamily（模型映射

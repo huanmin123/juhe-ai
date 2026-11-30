@@ -109,7 +109,6 @@ func TestShouldScheduleBalanceAutoDetectionFirstSuccess(t *testing.T) {
 		name        string
 		transition  string
 		lastSuccess sql.NullString
-		accountType string
 		enabled     int64
 		configJSON  string
 		credentials string
@@ -128,7 +127,6 @@ func TestShouldScheduleBalanceAutoDetectionFirstSuccess(t *testing.T) {
 		{name: "health_failure + 从未成功", transition: "health_failure", lastSuccess: neverSucceeded, want: false},
 		{name: "health_success + 从未成功但余额查询已开启", transition: "health_success", lastSuccess: neverSucceeded, enabled: 1, want: false},
 		{name: "health_success + 从未成功但配置非空", transition: "health_success", lastSuccess: neverSucceeded, configJSON: `{"adapter":"builtin"}`, want: false},
-		{name: "health_success + 从未成功但类型非 api_key", transition: "health_success", lastSuccess: neverSucceeded, accountType: "oauth", want: false},
 		{name: "health_success + 从未成功但凭据无有效 Key", transition: "health_success", lastSuccess: neverSucceeded, credentials: noKeyEnvelope, want: false},
 		{name: "health_success + 从未成功但计划未判 active", transition: "health_success", lastSuccess: neverSucceeded, planStatus: "temporary_unavailable", want: false},
 		// B1：授权实例的 credentials_encrypted 生产为占位 "{}"，必须在解密前跳过，
@@ -146,10 +144,6 @@ func TestShouldScheduleBalanceAutoDetectionFirstSuccess(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			accountType := testCase.accountType
-			if accountType == "" {
-				accountType = "api_key"
-			}
 			configJSON := testCase.configJSON
 			if configJSON == "" {
 				configJSON = "{}"
@@ -163,7 +157,6 @@ func TestShouldScheduleBalanceAutoDetectionFirstSuccess(t *testing.T) {
 				planStatus = "active"
 			}
 			account := &projectionAccountFence{
-				accountType:                   accountType,
 				credentialsEncrypted:          credentials,
 				balanceQueryEnabled:           sql.NullInt64{Int64: testCase.enabled, Valid: true},
 				balanceQueryConfigJSON:        configJSON,

@@ -188,7 +188,7 @@ func TestW18Sub2APIModelFieldsPersist(t *testing.T) {
 		Scan(&healthModel, &healthMode); err != nil {
 		t.Fatalf("账户未落库：%v", err)
 	}
-	if healthModel != "gpt-w18-pass" || healthMode != "chat_json" {
+	if healthModel != "gpt-w18-pass" || healthMode != "chat_sse" {
 		t.Fatalf("健康检查字段不一致：%q %q", healthModel, healthMode)
 	}
 	// B4 W2：映射条目随连接面迁移暂不随导入落库（见上方 document 注释）。

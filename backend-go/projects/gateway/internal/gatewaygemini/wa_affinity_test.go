@@ -68,7 +68,7 @@ func (s *waAffinityStore) Delete(_ context.Context, key string) error {
 var waFixedNow = time.Date(2025, 6, 1, 12, 0, 0, 0, time.UTC)
 
 func waGeminiAccount() UpstreamAccount {
-	return UpstreamAccount{ID: "acc-1", Type: "api_key", BaseURL: "", ProviderCode: ProviderCode, ProviderProtocolProfileID: "profile-1"}
+	return UpstreamAccount{ID: "acc-1", BaseURL: "", ProviderCode: ProviderCode, ProviderProtocolProfileID: "profile-1"}
 }
 
 // Resolve/Remember/Delete 与续期语义（Redis store 注入）。

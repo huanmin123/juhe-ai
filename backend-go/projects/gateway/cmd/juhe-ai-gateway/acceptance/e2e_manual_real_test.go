@@ -20,7 +20,6 @@ import (
 
 	platformmock "github.com/huanminabc/juhe-ai/backend-go-platform/mockupstream"
 
-	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
@@ -170,20 +169,13 @@ func (f *fullchainFixture) e2eCreateRealAccount(name, groupID, baseURL, apiKey, 
 	payload := map[string]any{
 		"providerCode":     "gpt",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
+		"baseUrl":          baseURL,
 		"credentials":      credentials,
 		"supportedModels":  acceptanceExactModels(model),
 		"healthCheckModel": model,
-		"connections": []map[string]any{{
-			"connectionPresetCode": contracts.PresetGPTOpenAIV1,
-			"baseUrl":              baseURL,
-			"endpointModes":        []string{"chat_sse", "chat_json"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": contracts.PresetGPTOpenAIV1,
-		"healthCheckEndpointMode":         "chat_sse",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"status":           "active",
+		"groupId":          groupID,
 	}
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", payload, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])

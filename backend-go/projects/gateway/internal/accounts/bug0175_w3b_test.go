@@ -5,12 +5,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // BUG-0175 W3-B regressions: D-164 credentialsPatch null=delete, D-165 single
-// api_key pool replacement, D-170 POST /accounts/test-draft, D-206 oauthUsage
-// read projection.
+// api_key pool replacement and D-170 POST /accounts/test-draft draft route.
 
 func TestCredentialsPatchNullDeletesKeys(t *testing.T) {
 	env := newTestEnv(t)
@@ -19,9 +17,9 @@ func TestCredentialsPatchNullDeletesKeys(t *testing.T) {
 
 	// Create with an optional override the edit form later clears.
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"patch-null","type":"api_key",
+		`{"providerCode":"gpt","name":"patch-null","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",
 		"credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1","service_tier_override":"priority"},
-		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
 	}
@@ -65,10 +63,10 @@ func TestCredentialsSingleKeyReplacesPool(t *testing.T) {
 
 	// Create with a three-Key weighted pool (D-165 setup).
 	code, created := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"pool","type":"api_key",
+		`{"providerCode":"gpt","name":"pool","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",
 		"credentials":{"api_keys":["sk-pool-1","sk-pool-2","sk-pool-3"],"api_key_strategy":"weighted_round_robin",
 		"api_key_weights":[1,2,3],"base_url":"https://api.openai.com/v1"},
-		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, created)
 	}
@@ -172,83 +170,6 @@ func TestAccountTestDraftRoute(t *testing.T) {
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/test-draft", body)
 	if code != http.StatusServiceUnavailable || payload["message"] != testDraftWorkerUnavailableMessage {
 		t.Fatalf("worker unavailable = %d %v", code, payload)
-	}
-}
-
-func TestListOauthUsageProjection(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-
-	// gpt oauth account (seeded directly: reads do not normalize credentials).
-	sealed, err := EncryptJSON(testSecret, Credentials{"access_token": "oauth-token"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	checkModelID := env.seedSupportItem(t, "acc-codex", "gpt-4o-mini")
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		name, account_type, status, credentials_encrypted, credential_mask,
-		health_check_supported_model_id, created_at, updated_at)
-		VALUES ('acc-codex', ?, 'gpt', 'gpt', 'Codex 账户', 'oauth', 'active', ?, 'oa***en', ?, ?, ?)`,
-		adminID, sealed, checkModelID, now, now)
-	// An api_key account must not carry the projection (type gate).
-	env.seedAccount(t, "acc-apikey", adminID, "Key 账户", "active")
-
-	future := time.Now().Add(10 * time.Hour).UTC().Format("2006-01-02T15:04:05.000Z07:00")
-	expired := time.Now().Add(-1 * time.Hour).UTC().Format("2006-01-02T15:04:05.000Z07:00")
-	updated := time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
-	env.exec(t, `INSERT INTO account_usage_snapshots (system_account_id, account_id, kind, source, snapshot_json,
-		refresh_status, updated_at, created_at) VALUES (?, 'acc-codex', 'openai_codex', 'codex', ?, 'ok', ?, ?)`,
-		adminID, `{"codex_5h_used_percent":42.5,"codex_5h_reset_at":"`+future+`","codex_5h_window_minutes":300,
-		"codex_7d_used_percent":7.5,"codex_7d_reset_at":"`+expired+`","codex_7d_window_minutes":10080}`, updated, now)
-
-	code, list := env.do(t, http.MethodGet, "/__aisys__/api/accounts", "")
-	if code != http.StatusOK {
-		t.Fatalf("list: %d %v", code, list)
-	}
-	items := dataMap(t, list)["items"].([]any)
-	if len(items) != 2 {
-		t.Fatalf("items = %v", items)
-	}
-	var codex map[string]any
-	var apiKeyItem map[string]any
-	for _, entry := range items {
-		item := entry.(map[string]any)
-		if item["id"] == "acc-codex" {
-			codex = item
-		}
-		if item["id"] == "acc-apikey" {
-			apiKeyItem = item
-		}
-	}
-	if codex == nil || apiKeyItem == nil {
-		t.Fatalf("fixture items missing: %v", items)
-	}
-	if _, has := apiKeyItem["oauthUsage"]; has {
-		t.Fatal("api_key account must not carry oauthUsage")
-	}
-	usage, ok := codex["oauthUsage"].(map[string]any)
-	if !ok {
-		t.Fatalf("oauthUsage missing on codex account: %v", codex)
-	}
-	if usage["kind"] != "openai_codex" || usage["source"] != "codex" || usage["refreshStatus"] != "ok" {
-		t.Fatalf("oauthUsage header = %v", usage)
-	}
-	fiveHour := usage["fiveHour"].(map[string]any)
-	if fiveHour["utilization"] != 42.5 {
-		t.Fatalf("fiveHour utilization = %v", fiveHour["utilization"])
-	}
-	if remaining, ok := fiveHour["remainingSeconds"].(float64); !ok || remaining <= 0 {
-		t.Fatalf("fiveHour remainingSeconds = %v", fiveHour["remainingSeconds"])
-	}
-	if fiveHour["windowMinutes"] != 300.0 {
-		t.Fatalf("fiveHour windowMinutes = %v", fiveHour["windowMinutes"])
-	}
-	// An elapsed reset collapses utilization to 0 with remainingSeconds 0.
-	sevenDay := usage["sevenDay"].(map[string]any)
-	if sevenDay["utilization"] != 0.0 || sevenDay["remainingSeconds"] != 0.0 {
-		t.Fatalf("sevenDay expired window = %v", sevenDay)
 	}
 }
 

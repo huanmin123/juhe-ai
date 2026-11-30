@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 type w1ResponsesSSETransport func(*http.Request) (*http.Response, error)
@@ -82,20 +81,16 @@ func TestW1ResponsesSSEFailureEvidenceThroughProbe(t *testing.T) {
 		{name: "completion_without_challenge", body: completed, outcome: OutcomeHTTPFailure, code: "upstream_protocol_invalid", message: "上游响应未满足探活语义"},
 		{name: "completion_body_limit", body: delta + completed + strings.Repeat(" ", 20), limit: int64(len(delta + completed)), outcome: OutcomeUpstreamFailed, code: "upstream_read_incomplete", message: "上游响应读取未完成"},
 	}
-	for _, shape := range []string{"A", "B", "C"} {
+	// A 形态（OAuth Codex）已随账户类型维度退场（PLAN-20261130T030430596Z），
+	// 只保留 B（codex_responses 兼容画像）与 C（普通 API Key）形态。
+	for _, shape := range []string{"B", "C"} {
 		for _, test := range cases {
 			t.Run(shape+"/"+test.name, func(t *testing.T) {
 				input := testInput("https://f4-probe.invalid", "responses_sse")
 				input.ProtocolProfileID = "profile_gpt_openai_v1"
 				input.ProtocolCode = "openai"
 				credentialJSON, credentialKind := `{"api_key":"w1-mock-key"}`, "api_key"
-				if shape == "A" {
-					input.Type = "oauth"
-					input.ProtocolProfileID = "profile_gpt_openai_v1"
-					expires := time.Now().Add(time.Hour)
-					input.OAuthExpiresAt = &expires
-					credentialJSON, credentialKind = `{"access_token":"w1-mock-token"}`, "oauth_access"
-				} else if shape == "B" {
+				if shape == "B" {
 					input.ClientCompatibility = "codex_responses"
 				}
 				var body *w1ResponsesSSEBody

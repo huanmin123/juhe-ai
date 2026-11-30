@@ -19,17 +19,14 @@
 package gatewaycodex
 
 import (
-	"context"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
 func TestW14dStrategyProtocolArms(t *testing.T) {
@@ -128,35 +125,6 @@ func TestW14dStrategyStreamArms(t *testing.T) {
 	if values["a"] != "1" || values["b"] != "2" || len(values) != 2 {
 		t.Fatalf("values = %v", values)
 	}
-}
-
-func TestW14dCodexHeaderTails(t *testing.T) {
-	now := time.Date(2026, 9, 10, 8, 0, 0, 0, time.UTC)
-	if ParseOpenAICodexUsageHeaders(nil, now) != nil {
-		t.Fatal("nil headers must read as undefined")
-	}
-	headers := http.Header{}
-	headers.Set("x-codex-primary-used-percent", "42.5")
-	headers.Set("x-codex-secondary-reset-after-seconds", "30.9")
-	headers.Set("x-codex-secondary-window-minutes", "  ")
-	snapshot := ParseOpenAICodexUsageHeaders(headers, now)
-	if snapshot == nil || snapshot.SecondaryResetAfterSeconds == nil || *snapshot.SecondaryResetAfterSeconds != 30 {
-		t.Fatalf("snapshot = %+v", snapshot)
-	}
-	// Whitespace-only numbers read as missing (L79).
-	empty := http.Header{}
-	empty.Set("x-codex-primary-used-percent", "   ")
-	if got := ParseOpenAICodexUsageHeaders(empty, now); got != nil {
-		t.Fatalf("whitespace-only header must read as undefined, got %+v", got)
-	}
-	// Non-oauth accounts skip the persistence (L112 side of the guard).
-	PersistOpenAICodexHeadersIfNeeded(context.Background(),
-		gatewayruntimecache.OpenAIAccountSecret{ID: "acc", Type: "api_key", ProtocolCode: "openai"},
-		headers, "probe", SystemClock{}, nil)
-	// OAuth account with a nil dispatcher also skips.
-	PersistOpenAICodexHeadersIfNeeded(context.Background(),
-		gatewayruntimecache.OpenAIAccountSecret{ID: "acc", Type: "oauth", ProtocolCode: "openai", ProtocolVersion: "v1"},
-		headers, "probe", SystemClock{}, nil)
 }
 
 func TestW14dEncryptedContentSanitizerArms(t *testing.T) {

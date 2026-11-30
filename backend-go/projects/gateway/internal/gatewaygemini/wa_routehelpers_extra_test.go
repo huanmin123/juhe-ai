@@ -194,34 +194,23 @@ func TestWABuildUpstreamURLsForAccountGemini(t *testing.T) {
 	generate := httptest.NewRequest("POST", "/v1beta/models/gemini-2:generatecontent", nil)
 	t.Run("api_key 账户", func(t *testing.T) {
 		// 动机（v2 直拼契约）：裸域 base 不再插 /v1beta，直拼 opPath。
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://proxy.example"}, generate, false)
+		urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://proxy.example"}, generate, false)
 		if len(urls) != 1 || !strings.HasPrefix(urls[0], "https://proxy.example/models/gemini-2:generatecontent") {
 			t.Fatalf("api_key = %v", urls)
 		}
 	})
-	t.Run("google_oauth 账户", func(t *testing.T) {
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "google_oauth", BaseURL: ""}, generate, false)
-		if len(urls) != 1 {
-			t.Fatalf("google_oauth = %v", urls)
-		}
-	})
-	t.Run("非支持账户类型", func(t *testing.T) {
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key_oauth"}, generate, false); urls != nil {
-			t.Fatalf("非支持类型应 nil: %v", urls)
-		}
-	})
 	t.Run("非原生请求", func(t *testing.T) {
 		other := httptest.NewRequest("GET", "/v1beta/other", nil)
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://p.example"}, other, false); urls != nil {
+		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://p.example"}, other, false); urls != nil {
 			t.Fatalf("非原生应 nil: %v", urls)
 		}
 	})
 	t.Run("models 仅探测请求放行", func(t *testing.T) {
 		models := httptest.NewRequest("GET", "/v1beta/models", nil)
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://p.example"}, models, false); urls != nil {
+		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://p.example"}, models, false); urls != nil {
 			t.Fatalf("非探测 models 应 nil: %v", urls)
 		}
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://p.example"}, models, true)
+		urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://p.example"}, models, true)
 		// 动机（v2 直拼契约）：裸域 base 不再插 /v1beta，直拼 opPath。
 		if len(urls) != 1 || urls[0] != "https://p.example/models" {
 			t.Fatalf("探测 models = %v", urls)
@@ -229,13 +218,13 @@ func TestWABuildUpstreamURLsForAccountGemini(t *testing.T) {
 	})
 	t.Run("interactions query stream=true 判定流式", func(t *testing.T) {
 		sse := httptest.NewRequest("POST", "/v1beta/interactions?stream=true", nil)
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://p.example"}, sse, false)
+		urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://p.example"}, sse, false)
 		if len(urls) != 1 || !strings.Contains(urls[0], "alt=sse") {
 			t.Fatalf("interactions SSE = %v", urls)
 		}
 	})
 	t.Run("非法 base", func(t *testing.T) {
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "://bad"}, generate, false); urls != nil {
+		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "://bad"}, generate, false); urls != nil {
 			t.Fatalf("非法 base 应 nil: %v", urls)
 		}
 	})

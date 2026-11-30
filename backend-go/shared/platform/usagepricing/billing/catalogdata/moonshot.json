@@ -1,0 +1,164 @@
+{
+  "models": [
+    {
+      "cacheCreationInputTokenCost": 1.8571428571428573e-06,
+      "cacheCreationInputTokenCostAbove1hr": 3.7142857142857146e-06,
+      "cacheReadInputTokenCost": 1.8571428571428572e-07,
+      "catalogOrder": 0,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1048576,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 1.8571428571428573e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 1048576,
+      "maxOutputTokens": 1048576,
+      "mode": "chat",
+      "model": "kimi-k3.1-pro",
+      "outputCostPerToken": 9.714285714285713e-06,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-11-30",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价（platform.kimi.com/docs/pricing/chat 2026-11-30 浏览器渲染取证）：输入 13 / 输出 68 / 缓存命中 1.30 / 缓存写 5m 13 / 缓存写 1h 26 元每百万 tokens，按约定汇率 7.0 换算；缓存命中价为未命中价 1/10；Batch 标准价 60%（不在网关侧建模）。",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses",
+        "messages"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "messages": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 3.7142857142857146e-06,
+      "cacheCreationInputTokenCostAbove1hr": 7.428571428571429e-06,
+      "cacheReadInputTokenCost": 1.8571428571428572e-07,
+      "catalogOrder": 10,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1048576,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 3.7142857142857146e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 1048576,
+      "maxOutputTokens": 1048576,
+      "mode": "chat",
+      "model": "kimi-k3.1-pro-highspeed",
+      "outputCostPerToken": 1.9428571428571427e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-11-30",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价（platform.kimi.com/docs/pricing/chat 2026-11-30 浏览器渲染取证）：输入 26 / 输出 136 / 缓存命中 1.30 / 缓存写 5m 26 / 缓存写 1h 52 元每百万 tokens，按约定汇率 7.0 换算；缓存命中价为未命中价 1/10；Batch 标准价 60%，该型号不支持 Batch（不在网关侧建模）。",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses",
+        "messages"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "messages": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    },
+    {
+      "cacheCreationInputTokenCost": 2.8571428571428573e-06,
+      "cacheCreationInputTokenCostAbove1hr": 5.7142857142857145e-06,
+      "cacheReadInputTokenCost": 2.857142857142857e-07,
+      "catalogOrder": 20,
+      "codexDefaultReasoningLevel": "",
+      "codexMultiAgentVersion": "",
+      "contextWindowTokens": 1048576,
+      "defaultReasoningEffort": "max",
+      "inputCostPerToken": 2.8571428571428573e-06,
+      "inputModalities": [
+        "text",
+        "image",
+        "video"
+      ],
+      "longContextInputTokenThresholdInclusive": false,
+      "maxInputTokens": 1048576,
+      "maxOutputTokens": 1048576,
+      "mode": "chat",
+      "model": "kimi-k3",
+      "outputCostPerToken": 1.4285714285714287e-05,
+      "outputModalities": [
+        "text"
+      ],
+      "releaseDate": "",
+      "shutdownDate": "",
+      "sourceExchangeRateDate": "2026-11-30",
+      "sourceExchangeRateToUsd": 7,
+      "sourcePricingCurrency": "CNY",
+      "sourcePricingNote": "官方人民币价（platform.kimi.com/docs/pricing/chat 2026-11-30 浏览器渲染取证）：输入 20 / 输出 100 / 缓存命中 2.00 / 缓存写 5m 20 / 缓存写 1h 40 元每百万 tokens，按约定汇率 7.0 换算；缓存命中价为未命中价 1/10；Batch 标准价 60%（不在网关侧建模）。",
+      "supportedAPIProtocols": [
+        "chat_completions",
+        "responses",
+        "messages"
+      ],
+      "supportedReasoningEfforts": [
+        "low",
+        "high",
+        "max"
+      ],
+      "supportedToolsByProtocol": {
+        "chat_completions": [
+          "function_calling"
+        ],
+        "messages": [
+          "function_calling"
+        ],
+        "responses": [
+          "function_calling"
+        ]
+      },
+      "supportsPromptCaching": true
+    }
+  ],
+  "provider": "moonshot"
+}

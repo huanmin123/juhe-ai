@@ -39,7 +39,7 @@ func TestAuthNoneIsNotADefaultOrFallback(t *testing.T) {
 		t.Fatalf("失败路径不得写头: %v", header)
 	}
 	// 其余全部带凭据策略：空 token 仍无条件 fail-closed。
-	for _, strategy := range []AuthStrategy{AuthBearer, AuthOAuth, AuthAnthropicAPIKey, AuthGeminiAPIKey} {
+	for _, strategy := range []AuthStrategy{AuthBearer, AuthAnthropicAPIKey, AuthGeminiAPIKey} {
 		header := http.Header{}
 		err := (Auth{Strategy: strategy}).Apply(header)
 		if err == nil || !strings.Contains(err.Error(), "认证凭据为空") {

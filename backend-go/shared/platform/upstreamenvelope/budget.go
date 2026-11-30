@@ -42,23 +42,18 @@ func (p BudgetPolicy) IsNone() bool { return p.name == BudgetNone.name }
 func (p BudgetPolicy) unspecified() bool { return p.name == "" }
 
 // ResolveBudgetPolicy 按 endpointMode + probe family + adapter 解析命名预算
-// 策略（§4.3）。M1 只落两类：
-//   - Codex 适配器（F5）→ BudgetNone：Codex 归一化会移除其不接受的 tuning
-//     字段，策略必须表达"无预算字段"，不能要求与普通 Responses 请求字面
-//     相同；
-//   - 其余 → BudgetBounded(DefaultProbeOutputTokens)（F2/F4 既有语义）。
+// 策略（§4.3）：非 Codex 端点按 catalog 预算字段解析为
+// BudgetBounded(DefaultProbeOutputTokens)（F2/F4 既有语义），无预算字段的
+// 端点恒 BudgetNone。
 //
 // 契约无预算字段的端点（images/audio/interactions）恒返回 BudgetNone，
 // 不套用文本输出预算（§1 端点表）。probeFamily 是解析键的组成部分；M1 不
 // 按 family 细分，M2 起按 §4.4 盘点的探针族预算声明扩展。
 func ResolveBudgetPolicy(mode EndpointMode, probeFamily string, adapter Adapter) (BudgetPolicy, error) {
 	if adapter != AdapterNone {
-		def, ok := adapters[adapter]
+		_, ok := adapters[adapter]
 		if !ok {
 			return BudgetPolicy{}, fmt.Errorf("upstreamenvelope: 适配器 %q 未在适配器登记表登记（设计文档 §4.2）", adapter)
-		}
-		if def.budget != nil {
-			return *def.budget, nil
 		}
 	}
 	entry, err := Lookup(mode)

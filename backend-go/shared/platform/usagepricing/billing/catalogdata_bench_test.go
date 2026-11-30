@@ -20,7 +20,7 @@ func BenchmarkCatalogDataLoadOnce(b *testing.B) {
 	}
 }
 
-// BenchmarkCatalogDataLoadAll 量化九家全量加载（最坏启动成本上界）。
+// BenchmarkCatalogDataLoadAll 量化十家全量加载（最坏启动成本上界）。
 func BenchmarkCatalogDataLoadAll(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		for _, provider := range seedGenProviders {
@@ -49,7 +49,7 @@ func BenchmarkListProviderModelPricing(b *testing.B) {
 	}
 }
 
-// BenchmarkProjectAllCatalogRows 目录 API 最重路径：九家全行投影
+// BenchmarkProjectAllCatalogRows 目录 API 最重路径：十家全行投影
 // （providers 目录页按行调 buildProviderCatalogDisplay 前的 Pricing 构建）。
 func BenchmarkProjectAllCatalogRows(b *testing.B) {
 	for i := 0; i < b.N; i++ {

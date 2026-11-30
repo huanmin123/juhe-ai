@@ -68,7 +68,6 @@ func (f accountFixture) build() gatewayruntimecache.OpenAIAccountSecret {
 		ProtocolCode:                f.protocolCode,
 		ProtocolVersion:             f.protocolVersion,
 		BaseURL:                     f.baseURL,
-		Type:                        f.accountType,
 		ProxyProfileID:              f.proxyProfileID,
 		ProxyURL:                    f.proxyURL,
 		CredentialSourceAccountID:   f.credentialSourceID,

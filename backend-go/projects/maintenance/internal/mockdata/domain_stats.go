@@ -13,13 +13,10 @@ package mockdata
 //   - background_task_runs：后台任务运行历史样本（completed / failed / running /
 //     queued 四态；running 行心跳贴近 now，避免被 background-task-run-reconcile
 //     立刻改判 failed）；
-//   - account_usage_snapshots：三个 kind 的读面样本——openai_codex（OAuth mock
-//     账户的 5h / 7d 用量窗口，键名对齐 gateway
-//     BuildOpenAICodexUsageSnapshotPayload / OAuthUsageWindowFromSnapshot）、
-//     relay_balance（多 Key 余额账户的余额快照，键名对齐 jobs
-//     balanceSnapshotPersist 与 shared accountbalance.Snapshot）、xai_grok（
-//     Grok 用量快照形状，键名对齐 jobs xaiGrokSnapshotPayload；business 域没有
-//     xai 账户，样本宿主是 OAuth 主力账户，网关按供应商取 kind，不会读它）。
+//   - account_usage_snapshots：relay_balance 单一 kind 的余额快照样本（多 Key
+//     余额账户；键名对齐 jobs balanceSnapshotPersist 与 shared
+//     accountbalance.Snapshot）。revision 39 OAuth 账户退场后 openai_codex /
+//     xai_grok 两种 OAuth 快照不再写入，kind CHECK 只剩 relay_balance。
 //     timestamptz 列（last_attempt_at / last_success_at / next_refresh_after /
 //     updated_at / created_at）写 time.Time；
 //   - client_ip_registry / client_ip_policies / client_ip_policy_hits：IP 登记、
@@ -59,11 +56,9 @@ func st(table string) string { return qualified(SchemaStats, table) }
 
 // stats 域常量：kind 词表（DDL CHECK）、IP 登记分桶与样本上限、样本宿主账户。
 const (
-	// statsSnapshotKindCodex / RelayBalance / XAIGrok 是 account_usage_snapshots
-	// 的三个 kind 样本（DDL CHECK 值域中的三档）。
-	statsSnapshotKindCodex        = "openai_codex"
+	// statsSnapshotKindRelayBalance 是 account_usage_snapshots 的唯一 kind
+	// （revision 39 收窄 CHECK 后只剩余额快照一档）。
 	statsSnapshotKindRelayBalance = "relay_balance"
-	statsSnapshotKindXAIGrok      = "xai_grok"
 	// statsClientIPRegistryBucketCount 与 jobs statsverify / gateway
 	// gatewayclientip 的 ClientIPRegistryBucketCount 同值：bucket_no 由 ip_hash
 	// 前 8 位十六进制取模。
@@ -75,10 +70,6 @@ const (
 	// statsBalanceAccountID 是 relay_balance 快照的宿主（business 域开启了余额
 	// 查询的多 Key 账户）。
 	statsBalanceAccountID = CleanupIDPrefix + "acc_multikey"
-	// statsXAIGrokHostAccountID 是 xai_grok 快照的宿主：business 域没有 xai
-	// 账户，样本落在 OAuth 主力账户上（网关按账户供应商取 kind，gpt 账户不会
-	// 读 grok 行；该行只用于快照表形状 / 页面词表验收）。
-	statsXAIGrokHostAccountID = CleanupIDPrefix + "acc_oauth"
 )
 
 // statsBackgroundTaskSample 是一条后台任务运行样本。job_name / job_type /
@@ -106,16 +97,9 @@ var statsBackgroundTaskSamples = []statsBackgroundTaskSample{
 	{jobName: "background-task-run-reconcile", jobType: "maintenance", workerRole: "stats-worker", status: "completed", attempt: 1, durationMs: 260, ageMinutes: 150},
 	{jobName: "data-retention-cleanup", jobType: "maintenance", workerRole: "ingest-worker", status: "failed", attempt: 1, durationMs: 5400, errorText: "Mockdata 模拟分片清理失败", ageMinutes: 300},
 	{jobName: "account-balance-refresh", jobType: "probe", workerRole: "ops-worker", status: "running", attempt: 1, ageMinutes: 4},
-	{jobName: "oauth-keepalive-token-refresh", jobType: "probe", workerRole: "ops-worker", status: "running", attempt: 2, ageMinutes: 8},
+	{jobName: "account-connectivity-health", jobType: "probe", workerRole: "ops-worker", status: "running", attempt: 2, ageMinutes: 8},
 	{jobName: "account-quality-refresh", jobType: "stats", workerRole: "stats-worker", status: "queued", attempt: 1, ageMinutes: 2},
 	{jobName: "chat-retention-cleanup", jobType: "maintenance", workerRole: "ingest-worker", status: "skipped", attempt: 1, durationMs: 300, ageMinutes: 180},
-}
-
-// statsOAuthAccount 是一条 juhe_business 里的 OAuth mock 账户（codex 快照宿主）。
-type statsOAuthAccount struct {
-	id        string
-	owner     string
-	updatedAt time.Time
 }
 
 // statsWriter 承载一次 stats 域写入：统一时钟、计数与从 usage 明细读到的 IP 集合。
@@ -562,9 +546,9 @@ func (w *statsWriter) seedBackgroundTaskRuns(tx *sql.Tx) error {
 	return nil
 }
 
-// seedAccountUsageSnapshots 写三个 kind 的账户用量快照样本（timestamptz 列写
-// time.Time）。业务库缺 accounts 表时跳过该样本并留痕（business 域未执行的
-// 数据根上 stats 域仍写 background_task_runs 与脏标记）。
+// seedAccountUsageSnapshots 写 relay_balance 单一 kind 的账户用量快照样本
+// （timestamptz 列写 time.Time）。业务库缺 accounts 表时跳过该样本并留痕
+// （business 域未执行的数据根上 stats 域仍写 background_task_runs 与脏标记）。
 func (w *statsWriter) seedAccountUsageSnapshots(tx *sql.Tx) error {
 	accountsTableExists, err := tableExists(w.ctx, w.env.db, SchemaBusiness, "accounts")
 	if err != nil {
@@ -574,61 +558,10 @@ func (w *statsWriter) seedAccountUsageSnapshots(tx *sql.Tx) error {
 		w.env.logger.Info("mockdata stats 域跳过账户用量快照", "reason", "juhe_business 缺少表 accounts")
 		return nil
 	}
-	oauthAccounts, err := w.oauthAccounts()
-	if err != nil {
-		return err
-	}
-	for index, account := range oauthAccounts {
-		if err := w.putCodexSnapshot(tx, account, index); err != nil {
-			return err
-		}
-	}
-	// relay_balance / xai_grok 样本宿主缺失时留痕跳过（业务 seed 漂移会先由
-	// business 域的覆盖断言暴露）。
-	if err := w.putRelayBalanceSnapshot(tx); err != nil {
-		return err
-	}
-	return w.putXAIGrokSnapshot(tx)
-}
-
-// putCodexSnapshot 给一个 OAuth mock 账户写一条 kind='openai_codex' 的 5h / 7d
-// 用量快照（键名对齐 gateway BuildOpenAICodexUsageSnapshotPayload 的归一化键，
-// refresh_status 对齐 UpsertAccountUsageSnapshots 的 'fresh'）。
-func (w *statsWriter) putCodexSnapshot(tx *sql.Tx, account statsOAuthAccount, index int) error {
-	updatedAt := account.updatedAt
-	fiveHourReset := updatedAt.Add(2 * time.Hour).Add(time.Duration(index) * 37 * time.Minute)
-	sevenDayReset := updatedAt.Add(3 * 24 * time.Hour).Add(time.Duration(index) * 5 * time.Hour)
-	payload, err := w.putJSON(map[string]any{
-		// 键名与读面 OAuthUsageWindowFromSnapshot 的 codex_<窗口>_* 前缀一致。
-		"codex_usage_updated_at":       updatedAt.Format(isoMillisLayout),
-		"source":                       "codex",
-		"seed":                         CleanupIDPrefix + "stats",
-		"codex_5h_used_percent":        42.5 + float64(index)*23,
-		"codex_5h_reset_after_seconds": int(fiveHourReset.Sub(updatedAt).Seconds()),
-		"codex_5h_window_minutes":      300,
-		"codex_5h_reset_at":            fiveHourReset.Format(isoMillisLayout),
-		"codex_7d_used_percent":        61 - float64(index)*15.5,
-		"codex_7d_reset_after_seconds": int(sevenDayReset.Sub(updatedAt).Seconds()),
-		"codex_7d_window_minutes":      10080,
-		"codex_7d_reset_at":            sevenDayReset.Format(isoMillisLayout),
-	})
-	if err != nil {
-		return err
-	}
-	return w.put(tx, st("account_usage_snapshots"), map[string]any{
-		"system_account_id":  account.owner,
-		"account_id":         account.id,
-		"kind":               statsSnapshotKindCodex,
-		"source":             "codex",
-		"snapshot_json":      payload,
-		"refresh_status":     "fresh",
-		"last_attempt_at":    updatedAt,
-		"last_success_at":    updatedAt,
-		"next_refresh_after": updatedAt.Add(5 * time.Minute),
-		"last_error_message": nil,
-		"updated_at":         updatedAt,
-		"created_at":         updatedAt,
-	})
+	// revision 39：OAuth 账户退场，codex / xai_grok 快照样本一并退役，只保留
+	// relay_balance；宿主缺失时留痕跳过（业务 seed 漂移会先由 business 域的
+	// 覆盖断言暴露）。
+	return w.putRelayBalanceSnapshot(tx)
 }
 
 // putRelayBalanceSnapshot 给多 Key 余额账户写一条 kind='relay_balance' 的余额
@@ -689,46 +622,6 @@ func (w *statsWriter) putRelayBalanceSnapshot(tx *sql.Tx) error {
 		"last_error_message": nil,
 		"updated_at":         w.ts(-2 * time.Minute),
 		"created_at":         w.ts(-2 * time.Minute),
-	})
-}
-
-// putXAIGrokSnapshot 写一条 kind='xai_grok' 的 Grok 用量快照形状样本（键名对齐
-// jobs xaiGrokSnapshotPayload，source/refresh_status 对齐 upsertSuccess）。
-func (w *statsWriter) putXAIGrokSnapshot(tx *sql.Tx) error {
-	account, ok, err := w.mockAccount(statsXAIGrokHostAccountID)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		w.env.logger.Info("mockdata stats 域跳过 xai_grok 快照：business 域没有宿主账户", "account", statsXAIGrokHostAccountID)
-		return nil
-	}
-	payload, err := w.putJSON(map[string]any{
-		"grok_credit_used_percent":    37.5,
-		"grok_period_type":            "monthly",
-		"grok_period_start":           w.at(-10 * 24 * time.Hour),
-		"grok_period_end":             w.at(20 * 24 * time.Hour),
-		"grok_subscription_tier":      "SuperGrok",
-		"grok_product_usage_json":     `{"grok_code":{"creditsUsed":120,"creditsLimit":1000}}`,
-		"grok_on_demand_used_percent": 12.5,
-		"seed":                        CleanupIDPrefix + "stats",
-	})
-	if err != nil {
-		return err
-	}
-	return w.put(tx, st("account_usage_snapshots"), map[string]any{
-		"system_account_id":  account.owner,
-		"account_id":         account.id,
-		"kind":               statsSnapshotKindXAIGrok,
-		"source":             "xai_grok_billing",
-		"snapshot_json":      payload,
-		"refresh_status":     "ok",
-		"last_attempt_at":    w.ts(-3 * time.Minute),
-		"last_success_at":    w.ts(-3 * time.Minute),
-		"next_refresh_after": w.ts(5 * time.Minute),
-		"last_error_message": nil,
-		"updated_at":         w.ts(-3 * time.Minute),
-		"created_at":         w.ts(-3 * time.Minute),
 	})
 }
 
@@ -967,33 +860,6 @@ func (w *statsWriter) loadClientIPs() ([]string, error) {
 // statsFallbackClientIPs 是 usage 明细为空时的 IP 样本兜底：取值落在使用记录的
 // 10.10.x.x / 10.20.x.x 网段内，保证 IP 页面样本与用量记录的客户端 IP 家族一致。
 var statsFallbackClientIPs = []string{"10.10.0.1", "10.10.0.2", "10.20.0.1"}
-
-// oauthAccounts 读取 juhe_business 的 OAuth mock 账户；快照时间按账户错开，
-// 页面上的「最近刷新」不是同一时刻。
-func (w *statsWriter) oauthAccounts() ([]statsOAuthAccount, error) {
-	rows, err := w.env.db.QueryContext(w.ctx,
-		`SELECT id, system_account_id FROM `+bt("accounts")+`
-		 WHERE id LIKE $1 AND account_type = 'oauth' ORDER BY id`, CleanupIDPrefix+"%")
-	if err != nil {
-		return nil, fmt.Errorf("读取 OAuth mock 账户: %w", err)
-	}
-	defer rows.Close()
-	var accounts []statsOAuthAccount
-	for rows.Next() {
-		var account statsOAuthAccount
-		if err := rows.Scan(&account.id, &account.owner); err != nil {
-			return nil, err
-		}
-		accounts = append(accounts, account)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for index := range accounts {
-		accounts[index].updatedAt = w.ts(-time.Duration(3+index*4) * time.Minute)
-	}
-	return accounts, nil
-}
 
 // statsMockAccount 是 mock 账户的最小读投影（ID + 归属）。
 type statsMockAccount struct {

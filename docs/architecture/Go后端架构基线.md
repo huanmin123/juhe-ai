@@ -116,7 +116,7 @@ Go 目标不是复制当前 Node 进程树。
 | `juhe-ai server` | HTTP API、静态资源、公开接口、网关入口、轻量 supervisor 和 readiness；W1b `/__aipublic__` 仅在 `JUHE_AI_PUBLIC_API_ENABLED=true` 时 opt-in 挂载，W2 管理端辅助、标签和 operation log 读路径以及 W3 `auth/captcha`、`auth/login`、`auth/me`、`auth/change-password`、`auth/logout`、`POST system-accounts`、`PATCH system-accounts/{id}` 完整 mixed PATCH 仅在 `JUHE_AI_MANAGEMENT_API_ENABLED=true` 时 opt-in 挂载；登录会话列表和按 ID 撤销不注册；系统账户列表 / options 保持非敏感字段白名单，完整 PATCH 已覆盖 `super_admin` 权限、Node 兼容密码 hash、session 撤销、最后一个启用 `super_admin` 保护、gateway runtime cache / API Key validation cache 清理和密码日志脱敏；相关开关默认关闭，不代表生产接管 | HTTP health、PG/Redis 基础连通、网关运行态只读检查；W1b 开启时检查 Redis cache/state/queue 和 `JUHE_AI_SECRET`；W2/W3 全量管理开关开启时检查管理端会话 store、session schema、Redis cache/state/queue 和稳定 `JUHE_AI_SECRET`，任一缺失或不可用均在监听前 fail-fast；已删除登录会话专用窄开关及其专用依赖分支 | 优雅关闭 HTTP、取消请求 context，不吞 worker 失败；W1b / W2 / W3 回滚优先关闭开关并恢复路径 owner |
 | `juhe-ai-worker ingest` | 已完整接管的记录型功能的独立命令 | 直接异步运行数、写入延迟、游标推进、失败与重启恢复 | 取消正在运行的 context；未完成工作从功能自身持久事实重新发现 |
 | `juhe-ai-worker stats` | 统计窗口、额度窗口、TopN、趋势（原"系统监控和表监控"职责已于 2026-10-14 下线，监控收敛 Prometheus，见 [Prometheus 指标暴露设计](../functions/Prometheus指标暴露设计.md)） | job state、统计滞后、PG 写入延迟 | 持有租约或单 owner，退出时释放租约 |
-| `juhe-ai-worker ops` | 账号测试、健康检测、OAuth token 保活、授权到期扫描 | 任务队列、租约、外部 I/O 并发和错误率 | 取消外部请求，记录未完成任务，等待下轮重试；J3a 代理延迟检测不在此表的 Node 迁移目标内，已由 `juhe-ai-jobs` 独占 |
+| `juhe-ai-worker ops` | 账号测试、健康检测、授权到期扫描 | 任务队列、租约、外部 I/O 并发和错误率 | 取消外部请求，记录未完成任务，等待下轮重试；J3a 代理延迟检测不在此表的 Node 迁移目标内，已由 `juhe-ai-jobs` 独占；OAuth token 保活已随 2026-11-30 账户退场删除 |
 | `juhe-ai-maintenance` | 离线导出、导入、重建、清理和诊断 | 一次性命令退出码和报告文件 | 必须支持 dry run 或明确影响范围 |
 
 如果后续为了轻量部署把 worker 由 server 看护启动，也只能作为进程生命周期管理方式，不能改变完整功能边界、SQLite 单 writer、连接池预算、取消和重启恢复语义。
@@ -171,7 +171,7 @@ Go 解决的是 Node 单事件循环问题。迁移默认使用 Go 原生 gorout
 
 ## 5. 内存与大数据边界
 
-- 请求体、响应体、OAuth token 响应、审计 payload、日志文件、导入导出文件继续使用大小上限、stream、cursor、offset 或窗口读取。
+- 请求体、响应体、审计 payload、日志文件、导入导出文件继续使用大小上限、stream、cursor、offset 或窗口读取；OAuth token 响应已随 2026-11-30 账户退场不存在。
 - SSE 解析必须增量处理，不为了常规判断拼接完整流。
 - 管理列表、日志、审计、使用记录和统计页面不得把全量数据读入内存分页。
 - 统计、额度、趋势、TopN 和摘要继续读取 worker 生成的窗口表、summary 表或缓存，不在 API 请求里实时扫描明细。
@@ -185,7 +185,7 @@ Go 运行边界矩阵：
 | 网关 raw body | 有上限读取，必要时分 lane 识别 | 继承当前 `64mb` 入口硬上限和文本 lane `16mb` 业务上限；认证前可拒绝的请求不得先读大 body |
 | 大 JSON 请求 | 有界扫描或流式解析 | 不在请求路径构造无界对象；需要改写时才进入完整解析 |
 | SSE | 增量解析和 flush | 不拼接完整流；处理慢客户端 backpressure、半帧事件、客户端断开和上游 cancel |
-| OAuth token 响应 | 固定字节上限 | 超限主动中断，错误摘要不得包含敏感 token |
+| 上游凭据/错误响应 | 固定字节上限 | 超限主动中断，错误摘要不得包含敏感凭据或 token；原 OAuth token 响应分支已随 2026-11-30 账户退场删除 |
 | 审计 payload / 日志文件 | offset / cursor / stream / window | 不完整读入内存分页；只在完整行或完整窗口后推进游标 |
 | 导入导出 / 离线迁移 | 离线批处理 | 明确 dry run、批量窗口、失败续跑和报告位置 |
 

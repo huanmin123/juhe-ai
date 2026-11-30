@@ -29,17 +29,17 @@ assert.match(cardGridSource, /@click="handleProviderCardClick\(provider\.code\)"
 assert.match(cardGridSource, /accountCountText\(provider\.code\)/, '卡片必须渲染账户计数文案')
 assert.match(cardGridSource, /没有匹配的供应商/, '搜索无结果必须给空态文案')
 
-// 横向卡片解剖：左 logo 块（ProviderIcon），右侧 名称→支持的账户类型→账户数 纵向排列
+// 横向卡片解剖：左 logo 块（ProviderIcon），右侧 名称→协议→账户数 纵向排列
 const cardItemSource = sourceBetween(cardGridSource, '<button', '</button>')
 assert.match(cardItemSource, /class="provider-card-logo"[\s\S]*?<ProviderIcon[\s\S]*?:size="26"/, '左侧 logo 块必须承载 ProviderIcon（size 26）')
-assert.match(cardItemSource, /class="provider-card-body"[\s\S]*?provider-card-name[\s\S]*?provider-card-types[\s\S]*?provider-card-count/, '卡片主体必须按 名称→账户类型→账户数 排列')
+assert.match(cardItemSource, /class="provider-card-body"[\s\S]*?provider-card-name[\s\S]*?provider-card-types[\s\S]*?provider-card-count/, '卡片主体必须按 名称→协议→账户数 排列')
 assert.doesNotMatch(cardItemSource, /provider\.description/, '卡片按新设计不再渲染供应商描述')
 
 const countTextSource = sourceBetween(selectorSource, 'function accountCountText(', '</script>')
 assert.match(countTextSource, /个账户/, '有账户的卡片必须显示「N 个账户」')
 assert.match(countTextSource, /还没有账户/, '零账户卡片必须显示「还没有账户」')
 
-const visibleProvidersSource = sourceBetween(selectorScript, 'const visibleProviders = computed', '// 选项只展示接入方式短码')
+const visibleProvidersSource = sourceBetween(selectorScript, 'const visibleProviders = computed', '// 选项只展示协议短名')
 assert.match(selectorScript, /const enabledProviders = computed\(\(\) => props\.providers\.filter\(\(provider\) => provider\.enabled\)\)/, '卡片墙只展示 enabled 供应商')
 assert.match(visibleProvidersSource, /provider\.name\.toLowerCase\(\)\.includes\(keyword\)[\s\S]*?provider\.code\.toLowerCase\(\)\.includes\(keyword\)/, '搜索必须按名称与 code 不区分大小写过滤')
 assert.match(visibleProvidersSource, /\.sort\(\(a, b\) => b\.count - a\.count \|\| a\.index - b\.index\)/, '有账户必须在前按数量降序')
@@ -52,16 +52,15 @@ assert.match(cardClickSource, /pickerExpanded\.value = false/, '卡片点击后�
 assert.doesNotMatch(cardClickSource, /loadCurrentProviderModelOptions|providers\.definitions|api\./, '卡片点击不得预取模型目录或全量 definitions')
 
 const typeTagsSource = sourceBetween(selectorScript, 'function providerAccountTypeTags(', 'function accountCountText(')
-assert.match(typeTagsSource, /provider\.protocolProfiles\.flatMap\(\(profile\) => profile\.accountTypes\)/, '接入方式标签必须来自 protocolProfiles.accountTypes')
-assert.match(typeTagsSource, /: provider\.accountTypes/, '接入方式标签必须回退 provider.accountTypes')
-assert.match(typeTagsSource, /accountTypeText\(type\)/, '接入方式标签文案必须复用既有 accountTypeText')
+assert.match(typeTagsSource, /provider\.protocolProfiles[\s\S]*?filter\(\(profile\) => profile\.enabled\)[\s\S]*?map\(\(profile\) => profile\.protocolFamily\)/, '卡片标签必须来自启用档案的协议族')
+assert.match(typeTagsSource, /accountProtocolFamilyText\(family\)/, '卡片标签文案必须复用协议族文案')
+assert.doesNotMatch(typeTagsSource, /accountTypes|accountTypeText/, '卡片标签不得再读取账户类型')
 
-// ---- ② 编辑/克隆态分支不含卡片墙，结构与重构前一致 ----
+// ---- ② 编辑/克隆态分支不含卡片墙，协议只读 ----
 
 const editingBranchSource = sourceBetween(selectorTemplate, '<template v-if="editing">', '<template v-else>')
-assert.match(editingBranchSource, /:disabled="editing"/, '编辑态接入方式 segmented 必须保持 disabled')
-assert.match(editingBranchSource, /<a-tag color="blue">/, '编辑态必须保留供应商徽标 tag')
-assert.doesNotMatch(editingBranchSource, /provider-card|ProviderIcon|provider-summary|searchKeyword/, '编辑/克隆态不得出现卡片墙、摘要条或搜索框')
+assert.match(editingBranchSource, /class="protocol-readonly"/, '编辑态协议必须只读展示')
+assert.doesNotMatch(editingBranchSource, /a-segmented|accountType|provider-card|ProviderIcon|provider-summary|searchKeyword/, '编辑/克隆态不得出现协议改选、卡片墙、摘要条或搜索框')
 
 // ---- 展开状态：弹窗每次打开复位为展开，「更换」重新展开 ----
 
@@ -82,8 +81,8 @@ assert.match(cardClickPhaseSource, /emit\('picker-expanded-change', false\)/, '�
 // ---- 对外契约：props 与事件名不变，切换下拉被卡片墙替代 ----
 
 for (const prop of [
-  'accountType: AccountType',
-  'accountTypeChoices: AccountTypeChoice[]',
+  'protocolChoices: AccountProtocolChoice[]',
+  'protocolFamily: AccountProtocolFamily',
   'editing: boolean',
   'providerCode: string',
   'providers: ProviderDefinition[]',
@@ -93,8 +92,9 @@ for (const prop of [
   assert.ok(selectorScript.includes(prop), `AccountFormSelector 既有 prop 不得缺失或改名：${prop}`)
 }
 assert.match(selectorScript, /\(event: 'select-provider', providerCode: string\): void/, 'select-provider 事件名不得变化')
-assert.match(selectorScript, /\(event: 'select-type-choice', value: string\): void/, 'select-type-choice 事件名不得变化')
+assert.match(selectorScript, /\(event: 'select-protocol', value: string\): void/, 'select-protocol 事件名不得变化')
 assert.doesNotMatch(selectorSource, /a-dropdown|a-menu|handleProviderMenuClick|providerAccountTypeCount/, '切换下拉必须被卡片墙替代且不留死代码')
+assert.doesNotMatch(selectorSource, /accountTypeChoices|select-type-choice|accountTypeText/, '账户类型选择契约必须整体退场')
 
 // ---- ③ AccountEditModal：计数改读时聚合 prop，卡片相关处理无预取调用 ----
 
@@ -107,7 +107,7 @@ const modalSelectorSlice = sourceBetween(modalSource, '<AccountFormSelector', '/
 assert.match(modalSelectorSlice, /:account-counts="accountCounts"/, '统一 AccountFormSelector 必须接收 accountCounts')
 assert.match(modalSelectorSlice, /:open="open"/, '统一 AccountFormSelector 必须接收 open 以复位展开状态')
 assert.match(modalSelectorSlice, /@select-provider="\$emit\('select-provider', \$event\)"/, 'select-provider 事件必须原样上抛')
-assert.match(modalSelectorSlice, /@select-type-choice="\$emit\('select-type-choice', \$event\)"/, 'select-type-choice 事件必须原样上抛')
+assert.match(modalSelectorSlice, /@select-protocol="\$emit\('select-protocol', \$event\)"/, 'select-protocol 事件必须原样上抛')
 assert.doesNotMatch(modalSource, /<AccountMediaForm|AccountMediaForm\.vue/, '媒体域独立表单已退役，所有域共用三步向导')
 
 // 既有 open-watch 默认名逻辑与第 3 步探活文案不受影响
@@ -149,7 +149,7 @@ assert.match(modalSource, /cloning\?: boolean/, 'AccountEditModal 必须声明 c
 assert.match(modalSelectorSlice, /:cloning="cloning"/, '统一 AccountFormSelector 必须接收 cloning')
 assert.match(accountsViewModalSlice, /:cloning="Boolean\(cloningSourceId\)"/, 'AccountsView 必须以 cloningSourceId 驱动弹窗克隆态')
 
-console.log('账户供应商卡片墙回归通过：阶段一弹窗只呈现供应商卡片（中性标题/无向导/无凭据头/无底部按钮）+ 横向卡片（logo/名称/账户类型/账户数）+ 全量计数读时聚合（provider-counts 双面接口，不受分页筛选影响）+ 搜索/排序 + 编辑态零卡片墙 + 克隆态豁免阶段一（打开即阶段二，更换仅在表单内展开）+ 卡片点击零预取 + 媒体域复用统一向导（AccountMediaForm 已退役）')
+console.log('账户供应商卡片墙回归通过：阶段一弹窗只呈现供应商卡片（中性标题/无向导/无凭据头/无底部按钮）+ 横向卡片（logo/名称/协议族/账户数）+ 全量计数读时聚合（provider-counts 双面接口，不受分页筛选影响）+ 搜索/排序 + 编辑态零卡片墙且协议只读 + 克隆态豁免阶段一（打开即阶段二，更换仅在表单内展开）+ 卡片点击零预取 + 媒体域复用统一向导（AccountMediaForm 已退役）')
 
 function componentTemplate(source: string): string {
   return source.slice(source.indexOf('<template>'), source.lastIndexOf('</template>'))

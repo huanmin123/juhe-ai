@@ -101,16 +101,6 @@ func TestW13g2McResolveDataBranches(t *testing.T) {
 	if _, err := db.Exec(`UPDATE resource_authorizations SET expires_at='2027-01-01T00:00:00Z' WHERE id='auth-1'`); err != nil {
 		t.Fatal(err)
 	}
-	// 凭据类型不支持。
-	if _, err := db.Exec(`UPDATE accounts SET account_type='legacy' WHERE id='acct-1'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := source.Resolve(ctx, runReq()); err == nil {
-		t.Fatalf("凭据类型不支持应拒绝")
-	}
-	if _, err := db.Exec(`UPDATE accounts SET account_type='api_key' WHERE id='acct-1'`); err != nil {
-		t.Fatal(err)
-	}
 	_ = base
 	_ = stale
 }

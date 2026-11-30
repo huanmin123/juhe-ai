@@ -21,7 +21,6 @@ func TestChainDriverGeminiSpeechAdapterDispatch(t *testing.T) {
 		ID:           "acc_gem_tts",
 		VendorCode:   "gemini",
 		ProtocolCode: "gemini",
-		Type:         "api_key",
 		// 五域退役修订：gemini TTS 账户落 audio 域（域闸门按域放行语音请求）。
 		CapabilityDomain: "audio",
 		// 动机（v2 直拼契约）：gemini native lane 的 base_url 即版本根，自带
@@ -68,7 +67,7 @@ func TestChainDriverGeminiSpeechFormatGate(t *testing.T) {
 	driver := newChainProviderDriver()
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_gem_tts", VendorCode: "gemini", ProtocolCode: "gemini",
-		Type: "api_key", BaseURL: "https://gem.example", APIKey: "gk-1",
+		BaseURL: "https://gem.example", APIKey: "gk-1",
 	}
 	req := mappedURLTestRequest(t, http.MethodPost, "/v1/audio/speech",
 		`{"model":"gemini-2.5-flash-preview-tts","input":"hi","voice":"Kore","response_format":"mp3"}`)
@@ -84,7 +83,7 @@ func TestChainDriverGeminiTranscriptionStillNativeGated(t *testing.T) {
 	driver := newChainProviderDriver()
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_gem", VendorCode: "gemini", ProtocolCode: "gemini",
-		Type: "api_key", BaseURL: "https://gem.example", APIKey: "gk-1",
+		BaseURL: "https://gem.example", APIKey: "gk-1",
 	}
 	req := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions", nil))
 	if reason := driver.gatewayRequestCapabilityMismatchReasonFor(req, account, ""); reason != "gemini_native_unsupported" {
@@ -98,7 +97,7 @@ func TestChainDriverOpenAISpeechStaysPassthrough(t *testing.T) {
 	driver := newChainProviderDriver()
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_oai", VendorCode: "gpt", ProtocolCode: "openai",
-		Type: "api_key", BaseURL: "https://api.openai.example/v1", APIKey: "sk-1",
+		BaseURL: "https://api.openai.example/v1", APIKey: "sk-1",
 	}
 	body := `{"model":"tts-1","input":"hi","voice":"alloy","response_format":"wav"}`
 	req := mappedURLTestRequest(t, http.MethodPost, "/v1/audio/speech", body)

@@ -301,28 +301,22 @@ func TestEvaluateSamplingStatisticsComparisonAnomalyRecorded(t *testing.T) {
 	}
 }
 
-// 终审 CONCERN-A 回归：温度可控性判定——只有 Codex 适配与 Anthropic 协议
-// 两条路径温度不可送达（与 tunedBasic 的实际请求构造一致）。
+// 终审 CONCERN-A 回归：温度可控性判定——API Key 探针下只有 Anthropic
+// 协议这条路径温度不可送达（与 tunedBasic 的实际请求构造一致）。
 func TestSamplingTemperatureControlled(t *testing.T) {
-	if samplingTemperatureControlled(AdapterOpenAIOAuthCodex, modelcheckprofile.ProtocolOpenAIResponses) {
-		t.Fatal("Codex 适配：tunedBasic 不应用温度且协议层 delete temperature，不可控")
-	}
-	if samplingTemperatureControlled("", modelcheckprofile.ProtocolAnthropic) {
+	if samplingTemperatureControlled(modelcheckprofile.ProtocolAnthropic) {
 		t.Fatal("Anthropic 协议：buildBasicWithTunings 只写 max_tokens 不送温度，不可控")
 	}
 	for _, protocol := range []modelcheckprofile.Protocol{modelcheckprofile.ProtocolOpenAIResponses, modelcheckprofile.ProtocolOpenAIChat, modelcheckprofile.ProtocolGeminiNative} {
-		if !samplingTemperatureControlled("", protocol) {
+		if !samplingTemperatureControlled(protocol) {
 			t.Fatalf("%s 显式写 temperature，应可控", protocol)
 		}
 	}
 }
 
 // Suite 侧判定的协议解析与 tunedBasic 同源：UpstreamProtocol 优先、回落
-// Protocol；Codex 适配不看协议直接不可控。
+// Protocol。
 func TestSuiteSamplingTemperatureReachable(t *testing.T) {
-	if (Suite{Adapter: AdapterOpenAIOAuthCodex, Protocol: modelcheckprofile.ProtocolOpenAIResponses}).samplingTemperatureReachable() {
-		t.Fatal("Codex 适配温度不可达")
-	}
 	if (Suite{Protocol: modelcheckprofile.ProtocolAnthropic}).samplingTemperatureReachable() {
 		t.Fatal("Anthropic 协议温度不可达")
 	}

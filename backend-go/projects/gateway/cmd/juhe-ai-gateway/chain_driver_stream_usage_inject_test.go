@@ -26,7 +26,6 @@ func streamUsageInjectAccount() gatewaydispatch.AccountCandidate {
 		ID:           "acc_chat_usage_inject",
 		VendorCode:   "openai",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		// 动机（v2 直拼契约）：openai 族 base_url 即版本根（/v1 结尾）。
 		BaseURL: "https://api.example/v1",
 		APIKey:  "gk-1",
@@ -170,7 +169,7 @@ func TestChainDriverSkipsInjectForNonOpenAIProtocol(t *testing.T) {
 	req := mappedURLTestRequest(t, http.MethodPost, "/v1/chat/completions", clientBody)
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_anthropic", VendorCode: "anthropic", ProtocolCode: "anthropic",
-		Type: "api_key", BaseURL: "https://ant.example", APIKey: "gk-2",
+		BaseURL: "https://ant.example", APIKey: "gk-2",
 	}
 	parts, err := driver.buildGatewayUpstreamRequestParts(context.Background(), req, account, gatewaydispatch.UsageIdentity{}, "")
 	if err != nil {
@@ -189,7 +188,7 @@ func TestChainDriverVolcengineSpeechMissingCredentialsIsLocal400(t *testing.T) {
 	driver := newChainProviderDriver()
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_vol_tts_nocred", VendorCode: "volcengine", ProtocolCode: "openai",
-		Type: "api_key", BaseURL: "https://ark.example", APIKey: "ark-key",
+		BaseURL: "https://ark.example", APIKey: "ark-key",
 	}
 	req := mappedURLTestRequest(t, http.MethodPost, "/v1/audio/speech",
 		`{"model":"doubao-tts","input":"hi","voice":"BV700_streaming"}`)
@@ -227,7 +226,7 @@ func TestChainDriverVolcengineSpeechCredentialsRoundTrip(t *testing.T) {
 	driver := newChainProviderDriver()
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_vol_tts_ok", VendorCode: "volcengine", ProtocolCode: "openai",
-		Type: "api_key", BaseURL: "https://ark.example", APIKey: "ark-key",
+		BaseURL: "https://ark.example", APIKey: "ark-key",
 		Credentials: map[string]any{"speech_token": "volc-tts-token-1"},
 	}
 	req := mappedURLTestRequest(t, http.MethodPost, "/v1/audio/speech",

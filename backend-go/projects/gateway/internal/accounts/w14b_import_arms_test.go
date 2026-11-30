@@ -15,7 +15,8 @@ func TestW14BImportAccountValidationArms(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
 
-	// 空协议档案 + 非法状态/并发/过期 + 非法凭据：各消息臂逐条命中。
+	// 协议档案已由 provider × capabilityDomain 派生（v3 不再要求
+	// providerProtocolProfileId）；非法状态/并发/过期 + 非法凭据：各消息臂逐条命中。
 	result, err := env.store.PreviewImport(context.Background(), w13aRawDoc(
 		[]any{
 			map[string]any{"name": "w14b-i1", "providerCode": "gpt", "type": "api_key",
@@ -40,8 +41,8 @@ func TestW14BImportAccountValidationArms(t *testing.T) {
 	messagesOf := func(index int) string {
 		return strings.Join(items[index].Messages, "|")
 	}
-	if !strings.Contains(messagesOf(0), "providerProtocolProfileId 不能为空") {
-		t.Fatalf("空协议档案应推送消息：%s", messagesOf(0))
+	if strings.Contains(messagesOf(0), "providerProtocolProfileId") {
+		t.Fatalf("协议档案已由 vendor × 域派生，不应再要求 providerProtocolProfileId：%s", messagesOf(0))
 	}
 	for _, want := range []string{"账户状态不支持：bogus", "concurrencyLimit", "accountExpiresAt"} {
 		if !strings.Contains(messagesOf(1), want) {
@@ -67,12 +68,11 @@ func TestW14BImportProxyCache(t *testing.T) {
 		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套；
 		// supportedModels 显式携带（省略时按 §11.5 走 registry 默认回填，
 		// gpt chat 默认名不含 gpt-4o-mini，会使显式检查模型成员校验失败）。
-		return map[string]any{"name": name, "providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID,
-			"type": "api_key", "status": "active", "groupName": "w14b-gc", "proxyRef": "p1",
-			"credentials":                     map[string]any{"api_key": "sk-" + name, "base_url": "https://api.openai.com/v1"},
-			"supportedModels":                 []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
-			"connections":                     []any{map[string]any{"connectionPresetCode": "gpt_openai_v1", "baseUrl": "https://api.openai.com/v1", "endpointModes": []any{"chat_json", "chat_sse"}, "enabled": true}},
-			"healthCheckConnectionPresetCode": "gpt_openai_v1", "healthCheckEndpointMode": "chat_json", "healthCheckModel": "gpt-4o-mini"}
+		return map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "baseUrl": "https://api.openai.com/v1",
+			"status": "active", "groupName": "w14b-gc", "proxyRef": "p1",
+			"credentials":     map[string]any{"api_key": "sk-" + name},
+			"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
+			"healthCheckModel": "gpt-4o-mini"}
 	}
 	result, err := env.store.PreviewImport(context.Background(), w13aRawDoc(
 		[]any{account("w14b-pa"), account("w14b-pb")}, []any{sharedProxy},
@@ -98,11 +98,10 @@ func TestW14BImportModelCatalogValidationArms(t *testing.T) {
 
 	account := func(name string, extra map[string]any) map[string]any {
 		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套。
-		base := map[string]any{"name": name, "providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID,
-			"type": "api_key", "status": "active", "groupName": "w14b-cat",
-			"credentials":                     map[string]any{"api_key": "sk-" + name, "base_url": "https://api.openai.com/v1"},
-			"connections":                     []any{map[string]any{"connectionPresetCode": "gpt_openai_v1", "baseUrl": "https://api.openai.com/v1", "endpointModes": []any{"chat_json", "chat_sse"}, "enabled": true}},
-			"healthCheckConnectionPresetCode": "gpt_openai_v1", "healthCheckEndpointMode": "chat_json", "healthCheckModel": "gpt-4o-mini"}
+		base := map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "baseUrl": "https://api.openai.com/v1",
+			"status": "active", "groupName": "w14b-cat",
+			"credentials":      map[string]any{"api_key": "sk-" + name},
+			"healthCheckModel": "gpt-4o-mini"}
 		for key, value := range extra {
 			base[key] = value
 		}

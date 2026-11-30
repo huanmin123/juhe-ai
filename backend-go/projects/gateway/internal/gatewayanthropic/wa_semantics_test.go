@@ -457,7 +457,7 @@ func TestWABuildUpstreamURLsForAccount(t *testing.T) {
 	t.Run("api_key 账户", func(t *testing.T) {
 		// 动机（v2 直拼契约）：base_url 即版本根，裸域不再补 /v1，期望值改为
 		// 直拼形态（含 /messages）。
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://up.example"}, request)
+		urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://up.example"}, request)
 		if len(urls) != 1 || !strings.HasSuffix(urls[0], "/messages?beta=true") {
 			t.Fatalf("api_key URL = %v", urls)
 		}
@@ -466,31 +466,26 @@ func TestWABuildUpstreamURLsForAccount(t *testing.T) {
 	t.Run("oauth 账户画像头触发补 beta", func(t *testing.T) {
 		plain := httptest.NewRequest("POST", "/v1/messages", nil)
 		plain.Header.Set(GatewayClientProfileHeader, "claude_code")
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "oauth", BaseURL: "https://up.example"}, plain)
+		urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://up.example"}, plain)
 		if len(urls) != 1 || !strings.HasSuffix(urls[0], "/messages?beta=true") {
 			t.Fatalf("oauth URL = %v，期望补 beta=true", urls)
 		}
 	})
 	t.Run("无兼容信号不补 beta", func(t *testing.T) {
 		plain := httptest.NewRequest("POST", "/v1/messages", nil)
-		urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "oauth", BaseURL: "https://up.example"}, plain)
+		urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://up.example"}, plain)
 		if len(urls) != 1 || strings.Contains(urls[0], "beta=") {
 			t.Fatalf("无兼容信号 URL = %v，不应追加 beta", urls)
 		}
 	})
-	t.Run("非支持账户类型", func(t *testing.T) {
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "gemini_key", BaseURL: "https://up.example"}, request); urls != nil {
-			t.Fatalf("非 anthropic 账户类型应返回 nil: %v", urls)
-		}
-	})
 	t.Run("非原生请求", func(t *testing.T) {
 		other := httptest.NewRequest("GET", "/v1/other", nil)
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "https://up.example"}, other); urls != nil {
+		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "https://up.example"}, other); urls != nil {
 			t.Fatalf("非原生请求应返回 nil: %v", urls)
 		}
 	})
 	t.Run("非法 base URL", func(t *testing.T) {
-		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{Type: "api_key", BaseURL: "  "}, request); urls != nil {
+		if urls := BuildUpstreamURLsForAccount(UpstreamAccount{BaseURL: "  "}, request); urls != nil {
 			t.Fatalf("空 base URL 应返回 nil: %v", urls)
 		}
 	})

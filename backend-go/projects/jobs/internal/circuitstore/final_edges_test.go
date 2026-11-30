@@ -28,7 +28,6 @@ func TestComposeEntryAuthorizedFullChain(t *testing.T) {
 	row.protocolCode = "openai"
 	row.protocolVersion = "v1"
 	row.name = "授权实例"
-	row.accountType = "api_key"
 	row.schedulable = 1
 	row.concurrencyLimit = 2
 	row.priority = 1
@@ -40,7 +39,6 @@ func TestComposeEntryAuthorizedFullChain(t *testing.T) {
 	row.sourceStatus = sql.NullString{String: "active", Valid: true}
 	row.sourceProviderCode = sql.NullString{String: "gpt", Valid: true}
 	row.sourceProviderProfileID = sql.NullString{String: "src-profile", Valid: true}
-	row.sourceType = sql.NullString{String: "api_key", Valid: true}
 	row.sourceConcurrencyLimit = 30
 	row.boundGroupID = sql.NullString{String: "group-1", Valid: true}
 	row.bindingSystemAccountID = sql.NullString{String: "sys-1", Valid: true}
@@ -79,10 +77,7 @@ func TestComposeEntryAuthorizedFullChain(t *testing.T) {
 	if entry.payload["authorizationStatus"] != "active" || entry.payload["authorizationExpiresAt"] != effFuture {
 		t.Fatalf("授权键不符: %v %v", entry.payload["authorizationStatus"], entry.payload["authorizationExpiresAt"])
 	}
-	// 授权实例投影列取来源值与 group local 排序值。
-	if entry.accountType != "api_key" {
-		t.Fatalf("authorized 投影列应取来源: %+v", entry)
-	}
+	// 授权实例投影排序值取 group local 值。
 	if entry.priority != 9 || entry.concurrencyLimit != 30 || !entry.fallback || entry.superPriority {
 		t.Fatalf("authorized 排序键取 group local 值: %+v", entry)
 	}

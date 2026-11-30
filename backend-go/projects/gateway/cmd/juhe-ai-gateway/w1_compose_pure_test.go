@@ -472,6 +472,7 @@ func TestW1CChainAccountAPIKeyPoolProviderSupported(t *testing.T) {
 		{"gemini", "Gemini", "", "", true},
 		{"hybrid已退役", "Hybrid", "", "", false},
 		{"anthropic供应商", "Anthropic", "", "", true},
+		{"moonshot供应商", "moonshot", "", "", true},
 		{"未知供应商", "mystery", "", "", false},
 		{"anthropic协议v1", "", "anthropic", "v1", true},
 		{"anthropic协议带空白", "", " Anthropic ", " V1 ", true},
@@ -494,20 +495,18 @@ func TestW1CChainAccountAPIKeyPoolIsolationEnabled(t *testing.T) {
 		providerCode    string
 		protocolCode    string
 		protocolVersion string
-		accountType     string
 		credentials     map[string]any
 		want            bool
 	}{
-		{"oauth账户直接排除", "gpt", "", "", "oauth", map[string]any{"api_keys": []any{"a", "b"}}, false},
-		{"双键池启用", "GPT", "", "", "api_key", map[string]any{"api_keys": []any{"a", "b"}}, true},
-		{"供应商不支持", "mystery", "", "", "api_key", map[string]any{"api_keys": []any{"a", "b"}}, false},
-		{"anthropic协议支持", "", "anthropic", "v1", "api_key", map[string]any{"api_keys": []any{"a", "b"}}, true},
-		{"单键不启用", "gpt", "", "", "api_key", map[string]any{"api_key": "a"}, false},
-		{"重复键坍缩后不启用", "gpt", "", "", "api_key", map[string]any{"api_keys": []any{"a", " a "}}, false},
+		{"双键池启用", "GPT", "", "", map[string]any{"api_keys": []any{"a", "b"}}, true},
+		{"供应商不支持", "mystery", "", "", map[string]any{"api_keys": []any{"a", "b"}}, false},
+		{"anthropic协议支持", "", "anthropic", "v1", map[string]any{"api_keys": []any{"a", "b"}}, true},
+		{"单键不启用", "gpt", "", "", map[string]any{"api_key": "a"}, false},
+		{"重复键坍缩后不启用", "gpt", "", "", map[string]any{"api_keys": []any{"a", " a "}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := chainAccountAPIKeyPoolIsolationEnabled(tc.providerCode, "", tc.protocolCode, tc.protocolVersion, tc.accountType, tc.credentials)
+			got := chainAccountAPIKeyPoolIsolationEnabled(tc.providerCode, "", tc.protocolCode, tc.protocolVersion, tc.credentials)
 			if got != tc.want {
 				t.Fatalf("期望 %v 实际 %v", tc.want, got)
 			}
@@ -527,25 +526,25 @@ func TestW1CChainNormalizeGatewayEndpointModesForRuntime(t *testing.T) {
 		name          string
 		value         []any
 		providerCode  string
-		accountType   string
 		compatibility string
 		profileID     string
 		protocolCode  string
 		protocolVer   string
 		want          []string
 	}{
-		{"anthropic默认", []any{"messages_json", "chat_json", "bogus"}, "", "", "", "", "anthropic", "v1", []string{"messages_json"}},
-		{"anthropic deepseek profile", []any{"messages_json", "messages_sse", "message_token_counting"}, "", "", "", "profile_deepseek_anthropic_v1", "anthropic", "v1", []string{"messages_json", "messages_sse"}},
-		{"anthropic glm coding profile", []any{"messages_json", "messages_sse", "message_token_counting"}, "", "", "", "profile_glm_coding_anthropic_v1", "anthropic", "v1", []string{"messages_json", "messages_sse"}},
-		{"gemini过滤", []any{"generate_content_json", "chat_json"}, "", "", "", "", "gemini", "v1beta", []string{"generate_content_json"}},
-		{"gemini保留native向量", []any{"generate_content_json", "embed_content", "chat_json"}, "", "", "", "", "gemini", "v1beta", []string{"generate_content_json", "embed_content"}},
-		{"gemini仅向量不落空集", []any{"embed_content", "chat_json"}, "", "", "", "", "gemini", "v1beta", []string{"embed_content"}},
-		{"默认走openai分支", []any{"chat_json"}, "gpt", "api_key", "", "", "", "", []string{"chat_json"}},
-		{"qwen保留向量与重排", []any{"chat_json", "embeddings_json", "rerank_json", "responses_json"}, "qwen", "api_key", "", "", "openai", "v1", []string{"chat_json", "embeddings_json", "rerank_json"}},
+		{"anthropic默认", []any{"messages_json", "chat_json", "bogus"}, "", "", "", "anthropic", "v1", []string{"messages_json"}},
+		{"anthropic deepseek profile", []any{"messages_json", "messages_sse", "message_token_counting"}, "", "", "profile_deepseek_anthropic_v1", "anthropic", "v1", []string{"messages_json", "messages_sse"}},
+		{"anthropic glm coding profile", []any{"messages_json", "messages_sse", "message_token_counting"}, "", "", "profile_glm_coding_anthropic_v1", "anthropic", "v1", []string{"messages_json", "messages_sse"}},
+		{"anthropic moonshot profile", []any{"messages_json", "messages_sse", "message_token_counting"}, "", "", "profile_moonshot_anthropic_v1", "anthropic", "v1", []string{"messages_json", "messages_sse"}},
+		{"gemini过滤", []any{"generate_content_json", "chat_json"}, "", "", "", "gemini", "v1beta", []string{"generate_content_json"}},
+		{"gemini保留native向量", []any{"generate_content_json", "embed_content", "chat_json"}, "", "", "", "gemini", "v1beta", []string{"generate_content_json", "embed_content"}},
+		{"gemini仅向量不落空集", []any{"embed_content", "chat_json"}, "", "", "", "gemini", "v1beta", []string{"embed_content"}},
+		{"默认走openai分支", []any{"chat_json"}, "gpt", "", "", "", "", []string{"chat_json"}},
+		{"qwen保留向量与重排", []any{"chat_json", "embeddings_json", "rerank_json", "responses_json"}, "qwen", "", "", "openai", "v1", []string{"chat_json", "embeddings_json", "rerank_json"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := chainNormalizeGatewayEndpointModesForRuntime(tc.value, tc.providerCode, tc.accountType, tc.compatibility, tc.profileID, tc.protocolCode, tc.protocolVer)
+			got := chainNormalizeGatewayEndpointModesForRuntime(tc.value, tc.providerCode, tc.compatibility, tc.profileID, tc.protocolCode, tc.protocolVer)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("期望 %#v 实际 %#v", tc.want, got)
 			}
@@ -568,24 +567,21 @@ func TestW1CChainNormalizeOpenAIEndpointModesForRuntime(t *testing.T) {
 		name          string
 		value         []any
 		providerCode  string
-		accountType   string
 		compatibility string
 		want          []string
 	}{
-		{"显式模式过滤去重", []any{"chat_sse", "bogus", "responses_json", "chat_sse"}, "", "api_key", "", []string{"chat_sse", "responses_json"}},
-		{"oauth回落responses", nil, "", "oauth", "", []string{"responses_json", "responses_sse"}},
-		{"oauth收窄chat", []any{"chat_json", "chat_sse"}, "", "oauth", "", []string{"responses_json", "responses_sse"}},
-		{"gpt全模式", nil, "GPT", "api_key", "", allModes},
-		{"deepseek全模式", []any{}, "deepseek", "api_key", "", allModes},
-		{"glm聊天模式", nil, " GLM ", "api_key", "", chatModes},
-		{"qwen空集回落chat", nil, "qwen", "api_key", "", chatModes},
-		{"volcengine空集回落chat", []any{}, "volcengine", "api_key", "", chatModes},
-		{"codex兼容全模式", nil, "unknown", "api_key", "codex_responses", allModes},
-		{"默认全模式", nil, "unknown", "api_key", "", allModes},
+		{"显式模式过滤去重", []any{"chat_sse", "bogus", "responses_json", "chat_sse"}, "", "", []string{"chat_sse", "responses_json"}},
+		{"gpt全模式", nil, "GPT", "", allModes},
+		{"deepseek全模式", []any{}, "deepseek", "", allModes},
+		{"glm聊天模式", nil, " GLM ", "", chatModes},
+		{"qwen空集回落chat", nil, "qwen", "", chatModes},
+		{"volcengine空集回落chat", []any{}, "volcengine", "", chatModes},
+		{"codex兼容全模式", nil, "unknown", "codex_responses", allModes},
+		{"默认全模式", nil, "unknown", "", allModes},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := chainNormalizeOpenAIEndpointModesForRuntime(tc.value, tc.providerCode, tc.accountType, tc.compatibility)
+			got := chainNormalizeOpenAIEndpointModesForRuntime(tc.value, tc.providerCode, tc.compatibility)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("期望 %#v 实际 %#v", tc.want, got)
 			}

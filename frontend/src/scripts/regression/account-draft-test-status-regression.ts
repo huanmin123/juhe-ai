@@ -6,7 +6,7 @@ import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
 import { statusAfterDraftTestSuccess } from '../../views/accounts/accountDraftTestStatus'
 import { buildAccountSavePayload, buildAccountUpdatePayload } from '../../views/accounts/accountSavePayload'
 
-const form = defaultAccountForm('gpt', 'api_key')
+const form = defaultAccountForm('gpt', 'openai')
 assert.equal(form.status, 'pending_test', '新账户未选择可调用时必须默认待检查')
 assert.equal(statusAfterDraftTestSuccess('pending_test'), 'active', '草稿测试成功后必须将待检查预选为可调度')
 assert.equal(statusAfterDraftTestSuccess('active'), 'active', '草稿测试成功不应改变已选可调度')

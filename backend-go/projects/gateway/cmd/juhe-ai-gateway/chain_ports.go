@@ -335,24 +335,9 @@ type chainFailureDispatcher struct {
 	// chainRuntimeServices.AccountAPIKeyGuard。nil 时挂起失败不带代际——
 	// 记录侧 guard 会把空代际按 stale 观察拒绝，不会误占 fence。
 	apiKeyObservation chainAPIKeyObservationPort
-	// codexUsageHeaders 是 codex 用量响应头的失败面持久化窄口（Node
-	// persistOpenAICodexHeadersIfNeeded，failure-dispatch.ts:340-344）。
-	// gatewaycodex.PersistOpenAICodexHeadersIfNeeded 对 nil 派发器静默返回
-	// （gatewaycodex 包契约：不合格账户与无 codex 头静默跳过）；生产装配为
-	// compose_codex_usage_headers.go 的 record_maintenance_jobs 快照通道。
-	codexUsageHeaders gatewaycodex.CodexUsageHeadersDispatcher
-	// anthropicUsageHeaders 是 anthropic（Claude OAuth）unified rate limit
-	// 响应头的失败面持久化窄口（AI账户Grok用量快照设计 §8.2）；nil 派发器
-	// 在 gatewaycodex 资格门后静默跳过，生产装配与 codex 同一通道适配器。
-	anthropicUsageHeaders gatewaycodex.AnthropicUsageHeadersDispatcher
 	// negativeCache 是 L2 请求负面缓存的进程内运行态（请求级提前耗尽与负面
 	// 缓存设计 §5）：nil 保持 L2 关闭（仅 L1 兜底），生产组合根恒装配。
 	negativeCache *chainRequestNegativeCache
-	// oauthRefresh 是 OAuth 401 自动刷新协调器（T65-①，chain_oauth_refresh.go）：
-	// 上游 401 + OAuth 账户 + decision == nil + 自动轮换同资格时单飞刷新一次并
-	// 重新水合候选，返回非 nil 即同账户新凭据重试一次。nil（组合测试）保持
-	// 现状 SkipAccount，刷新整体缺席。
-	oauthRefresh *chainOAuthRefreshCoordinator
 }
 
 // chainAPIKeyObservationPort 是 AccountAPIKeyFailureGuard.CaptureFailureObservation
@@ -437,7 +422,6 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 		"event", "gateway_upstream_response_failed",
 		"traceId", input.UsageContext.TraceID,
 		"accountId", input.Account.ID,
-		"accountType", input.Account.Type,
 		"upstreamUrl", chainSanitizedUpstreamURL(input.UpstreamURL),
 		"attemptIndex", input.AttemptIndex,
 		"auditAttemptIndex", input.AuditAttemptIndex,
@@ -633,24 +617,6 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 		input.AuditCapture.AddGatewayMetadata("codex_encrypted_content_recovery_skipped", skipped)
 	}
 
-	// failure-dispatch.ts:339-344: the codex usage headers persist on the
-	// failure face too — an eligible OAuth codex account with codex headers
-	// dispatches the side effect with the gateway_error source rewrite. nil
-	// dispatcher stays silent inside the helper (gatewaycodex contract).
-	// AI账户Grok用量快照设计 §8.2：anthropic OAuth 账户的 unified rate limit
-	// 头在同一位置对称挂载；source 按规格固定为 anthropic_unified_headers
-	// （不做 codex 的 gateway_error 失败面重写）。
-	if input.AccountStateMutationEnabled {
-		codexHeadersSource := trafficSource
-		if trafficSource == gatewayTrafficSource {
-			codexHeadersSource = "gateway_error"
-		}
-		gatewaycodex.PersistOpenAICodexHeadersIfNeeded(ctx, input.Account, policyHeader,
-			codexHeadersSource, gatewaycodex.SystemClock{}, d.codexUsageHeaders)
-		gatewaycodex.PersistAnthropicUsageHeadersIfNeeded(ctx, input.Account, policyHeader,
-			gatewaycodex.AnthropicUsageSnapshotSource, d.anthropicUsageHeaders)
-	}
-
 	// failure-dispatch.ts:346: forget the session affinity before the policy
 	// branches — the failed account leaves this conversation's ordering.
 	d.forgetSessionAffinity(ctx, input.SessionAffinityKey, input.Account.ID)
@@ -744,27 +710,6 @@ func (d *chainFailureDispatcher) HandleFailedUpstreamResponse(ctx context.Contex
 	// ——探针只由文本域失败、显式策略与后台探针编排触发。
 	if !mediaDispatchRequest && (decision == nil || decision.RuleSource != chainErrorPolicyRuleSourceSystem) {
 		d.dispatchRequestFailureHealthCheck(ctx, input.Req, input.UsageContext.TrafficSource, input.Account.ID)
-	}
-	// T65-①（网关上游 401 自动刷新）：显式用户规则未命中（decision == nil）且
-	// 自动轮换资格成立（automaticRotation 已含非媒体域与非 Defer 排除）时，
-	// OAuth 账户的上游 401 走进程内单飞刷新一次 + 同账户新凭据重试一次。用户
-	// 显式 401 规则命中（decision != nil）完全维持现状，不让位给自动刷新。
-	// 协调器返回 nil（节流中 / 刷新失败 / 水合缺席 / 非 OAuth）一律落回下方
-	// 既有 SkipAccount 面，账户状态与终态写法不变。
-	if hasStatus && statusCode == 401 && decision == nil && automaticRotation {
-		if refreshed := d.oauthRefresh.refreshForRetry(ctx, input); refreshed != nil {
-			input.AuditCapture.AddGatewayMetadata("oauth_token_auto_refresh_retry", map[string]any{
-				"accountId": input.Account.ID,
-				"vendor":    input.Account.VendorCode,
-			})
-			return gatewaydispatch.FailedUpstreamResponseResult{
-				Action:                gatewaydispatch.FailedResponseActionRetryRefreshedSameAccount,
-				FailureKind:           chainFailureKindOpaqueHTTP,
-				LastAttempt:           lastAttempt,
-				RefreshedAccount:      refreshed,
-				UpstreamStageRecorded: true,
-			}, nil
-		}
 	}
 	result := gatewaydispatch.FailedUpstreamResponseResult{
 		Action:           gatewaydispatch.FailedResponseActionSkipAccount,
@@ -1013,7 +958,6 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		"event", "gateway_upstream_request_failed",
 		"traceId", input.UsageContext.TraceID,
 		"accountId", input.Account.ID,
-		"accountType", input.Account.Type,
 		"upstreamUrl", chainSanitizedUpstreamURL(input.UpstreamURL),
 		"attemptIndex", input.AttemptIndex,
 		"auditAttemptIndex", input.AuditAttemptIndex,
@@ -1293,7 +1237,6 @@ func chainUpstreamHeaderAccountOf(account gatewaydispatch.AccountCandidate) *gat
 	return &gatewaydispatch.UpstreamHeaderAccount{
 		ID:                        account.ID,
 		APIKey:                    account.APIKey,
-		Type:                      account.Type,
 		ProviderCode:              account.VendorCode,
 		ProviderProtocolProfileID: account.ProviderProtocolProfileID,
 		ProtocolCode:              account.ProtocolCode,

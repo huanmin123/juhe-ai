@@ -19,9 +19,8 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 
 	body := `{
 		"providerCode":"gpt","name":"全字段账户",
-		"type":"api_key","credentials":{"api_key":"sk-full-field-123456","base_url":"https://api.openai.com/v1"},
-		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"healthCheckModel":"gpt-4.1","healthCheckEndpointMode":"chat_json",
-		"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1",
+		"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-full-field-123456","base_url":"https://api.openai.com/v1"},
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"healthCheckModel":"gpt-4.1",
 		"tags":["全字段","测试"],"status":"active","skipInitialHealthCheck":true,
 		"concurrencyLimit":42,"priority":9,"superPriorityEnabled":true,"fallbackEnabled":false,
 		"proxyProfileId":"pp-create","groupId":"grp-default-` + adminID + `",
@@ -95,14 +94,6 @@ func TestW2CreateFullFieldSuccess(t *testing.T) {
 		t.Fatalf("映射 enabled 标志不一致：%d", enabled)
 	}
 
-	// 余额查询能力边界：oauth 账户开启余额查询被拒（上游能力不支持）。
-	oauthBody := strings.Replace(body, "全字段账户", "oauth 余额", 1)
-	oauthBody = strings.Replace(oauthBody, `"type":"api_key","credentials":{"api_key":"sk-full-field-123456","base_url":"https://api.openai.com/v1"}`,
-		`"type":"oauth","credentials":{"refresh_token":"rt-w2","account_id":"acc-w2"}`, 1)
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", oauthBody)
-	if code != http.StatusBadRequest {
-		t.Fatalf("oauth 余额查询应被能力边界拒绝：%d %v", code, payload)
-	}
 	// 开启余额但缺配置。
 	missing := strings.Replace(body, `"balanceQueryConfig":{"adapter":"builtin","intervalMinutes":10},`, "", 1)
 	missing = strings.Replace(missing, "全字段账户", "缺配置账户", 1)
@@ -163,7 +154,7 @@ func TestW2ImportDeepValidationBranches(t *testing.T) {
 			"proxyRef":         "p9",
 			"concurrencyLimit": float64(33), "priority": float64(4),
 			"superPriorityEnabled": true, "fallbackEnabled": false,
-			"healthCheckEndpointMode": "chat_sse", "notes": "导入备注",
+			"notes":            "导入备注",
 			"accountExpiresAt": "2031-01-01T00:00:00Z",
 		})}, []map[string]any{w2Proxy("p9", "执行代理")})
 		result, err := env.store.ExecuteImport(context.Background(), doc, "", ImportOptions{},
@@ -175,9 +166,12 @@ func TestW2ImportDeepValidationBranches(t *testing.T) {
 			t.Fatalf("执行汇总不一致：%+v", result.Summary)
 		}
 		id := *result.Accounts[0].AccountID
-		row := env.queryCell(t, `SELECT concurrency_limit || '|' || priority || '|' || super_priority_enabled || '|' || health_check_endpoint_mode || '|' || COALESCE(notes,'') FROM accounts WHERE id = ?`, id)
-		if row != "33|4|1|chat_sse|导入备注" {
+		row := env.queryCell(t, `SELECT concurrency_limit || '|' || priority || '|' || super_priority_enabled || '|' || COALESCE(notes,'') FROM accounts WHERE id = ?`, id)
+		if row != "33|4|1|导入备注" {
 			t.Fatalf("执行字段透传不一致：%s", row)
+		}
+		if got := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, id); got == "" {
+			t.Fatal("检查形态未由协议派生落库")
 		}
 		if got := env.queryCell(t, `SELECT COALESCE(account_expires_at,'') FROM accounts WHERE id = ?`, id); got == "" {
 			t.Fatal("到期时间未透传")

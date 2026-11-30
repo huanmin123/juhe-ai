@@ -32,7 +32,6 @@ func w9dPoolAccount(id string, fps []string) TargetInput {
 		ProviderCode:              "gpt",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		AccountType:               "api_key",
 		APIKey:                    keys[0],
 		APIKeys:                   keys,
 	}
@@ -97,7 +96,6 @@ func TestW9DResolveTargetArms(t *testing.T) {
 		t.Fatal("blank fingerprint must resolve nil")
 	}
 	oauth := valid
-	oauth.AccountType = "oauth"
 	if h.store.ResolveTarget(oauth) != nil {
 		t.Fatal("oauth account must resolve nil")
 	}

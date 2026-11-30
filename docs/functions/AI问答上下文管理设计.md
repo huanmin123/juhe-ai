@@ -299,7 +299,7 @@ canonical instructions
 
 ### 8.2 Capability-aware opaque key
 
-- cache key 由服务端对固定版本、本地系统账户、API Key 和会话 ID 做 SHA-256 base64url 摘要；不得暴露标题、用户正文、凭据或可读用户标识，也不得混入具体上游账户、账户类型或分组。
+- cache key 由服务端对固定版本、本地系统账户、API Key 和会话 ID 做 SHA-256 base64url 摘要；不得暴露标题、用户正文、凭据或可读用户标识，也不得混入具体上游账户、协议族或分组。
 - 普通消息追加不改变 key；`turnId`、`traceId`、时间戳和每轮递增的 `context_revision` 不能进入 key。
 - 只有全部候选目录能力都明确声明 `supportsPromptCaching=true` 时才发送 `prompt_cache_key`；能力未知或不一致时不猜测注入。
 - Responses 显式映射到 Chat Completions 时，桥接层校验并原样保留非空字符串 `prompt_cache_key`；协议转换不能让账户亲和与上游缓存键出现语义分叉。
@@ -313,7 +313,7 @@ AI 问答不新建一套缓存路由。稳定 `prompt_cache_key` 进入现有网
 - 亲和只调整候选顺序，不跳过授权、分组、模型/协议能力、账户代理、状态、冷却、到期、额度、并发和错误策略。
 - 亲和账户不可用、请求失败或短暂等待后仍没有容量时，立即按现有网关规则回退其他账户。可用性和正确性优先于缓存命中，禁止硬绑定账户或无限等待。
 - 上游缓存可能按组织、项目、区域、账户或供应商节点隔离，本地只能通过稳定 key + 软亲和提高连续性，不能承诺切号后仍命中。
-- OAuth adapter 对 key 的多租户隔离继续生效，且不能混入具体上游账号 ID；否则每次故障切号都会主动制造新 key。
+- 各协议 adapter（现行仅有 API Key 路径）对 key 的多租户隔离继续生效，且不能混入具体上游账号 ID；否则每次故障切号都会主动制造新 key。
 
 ### 8.4 Usage、成本与验收
 

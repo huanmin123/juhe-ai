@@ -1,6 +1,5 @@
 import type { AccountDraftTestAccountPayload } from '@/api/client'
 import { groupLabelForId } from '@/shared/groupLabelCache'
-import { isGptVendorCode, isOpenAIProtocolProfile } from '@/shared/providerProtocol'
 import type {
   AccountEditBasicDetail,
   AccountListItem,
@@ -11,9 +10,8 @@ import type {
 import type { AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
 import type { AccountFormModel } from './accountFormTypes'
-import { buildAccountSavePayload, resolveFormProviderProfile, validateAccountSaveForm } from './accountSavePayload'
+import { buildAccountSavePayload, validateAccountSaveForm } from './accountSavePayload'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
-import { canCreateOAuthAccount } from './accountProviderCapabilities'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
 import { exactSupportedModelItems, exactSupportedModelNames } from './accountSupportedModels'
 
@@ -39,18 +37,7 @@ interface AccountDraftTestSummaryInput {
 
 export function validateAccountDraftTestForm(input: AccountDraftTestPayloadInput & { hasAuthSession: boolean }): string | undefined {
   if (!input.form.providerProtocolProfileId) return '当前供应商配置不完整，请刷新后重试'
-  if (!input.editingId
-    && input.form.type === 'oauth'
-    && input.form.oauthMode === 'manual'
-    && canCreateOAuthAccount(resolveFormProviderProfile(input.form, input.providers ?? []))) {
-    return '手动授权创建需先保存账户，完成换取 Token 后再测试'
-  }
-  const validationMessage = validateAccountSaveForm(input)
-  if (validationMessage) return validationMessage
-  if (input.form.type === 'oauth' && !hasOAuthTestCredential(input)) {
-    return '请填写 Access Token 或 Refresh Token 后再测试'
-  }
-  return undefined
+  return validateAccountSaveForm(input)
 }
 
 export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput): AccountDraftTestAccountPayload {
@@ -61,6 +48,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
   const connectionPresetCode = input.form.connectionPresetCode.trim() || undefined
   return {
     providerCode: payload.providerCode,
+    // 唯一连接地址：草稿测试与保存同源，缺失会让自定义中转地址打到 preset
+    // 默认域名（后端连接解析以本字段为权威）。
+    baseUrl: payload.baseUrl,
     // capabilityDomain 是草稿能力域通道（五域退役修订，设计 §3/§5）：后端
     // 草稿链按入参域走写面退役臂（凭据剥声明键、不播种默认集）并判定测试
     // 方式——缺失会被按 chat 缺省误播默认集，五域草稿恒 400；chat 域透传
@@ -74,7 +64,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     // 的档案，缺失会让草稿连接测试直接报“没有可用请求形态”。
     ...(connectionPresetCode ? { connectionPresetCode } : {}),
     name: payload.name ?? input.accountDetail?.name ?? input.form.name.trim(),
-    type: payload.type,
+    // 草稿测试 wire 契约仍以 type 标记账户形态（已保存账户均 API Key）；
+    // 这是测试信封兼容字段，不是账户配置维度，保存载荷不再携带。
+    type: 'api_key',
     credentials,
     concurrencyLimit: payload.concurrencyLimit,
     priority: payload.priority,
@@ -84,7 +76,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     // 其中有锚点。
     supportedModels: exactSupportedModelItems(payload.supportedModels),
     ...(payload.healthCheckModel ? { healthCheckModel: payload.healthCheckModel } : {}),
-    ...(payload.healthCheckEndpointMode ? { healthCheckEndpointMode: payload.healthCheckEndpointMode } : {}),
+    // 检查请求形态不再由用户选择；草稿测试仍按后端草稿契约透传派生值，
+    // 已保存账户 PATCH 不再携带该键。
+    ...(input.form.healthCheckEndpointMode ? { healthCheckEndpointMode: input.form.healthCheckEndpointMode } : {}),
     modelMappings: payload.modelMappings,
     proxyProfileId: payload.proxyProfileId,
     proxyPoolId: payload.proxyPoolId,
@@ -106,9 +100,9 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
     providerProtocolProfileId: input.accountDetail?.providerProtocolProfileId ?? input.protocolProfile?.id ?? '',
     protocolCode: input.accountDetail?.protocolCode ?? input.protocolProfile?.protocolCode,
     protocolVersion: input.accountDetail?.protocolVersion ?? input.protocolProfile?.protocolVersion,
+    protocolFamily: input.accountDetail?.protocolFamily ?? input.protocolProfile?.protocolFamily,
     name: input.draftPayload.name || input.accountDetail?.name || '未命名账户',
     notes: input.draftPayload.notes,
-    type: input.draftPayload.type,
     credentials: input.draftPayload.credentials,
     status: 'active',
     concurrencyLimit: input.draftPayload.concurrencyLimit,
@@ -118,7 +112,7 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
     priority: input.draftPayload.priority,
     superPriorityEnabled: input.accountDetail?.superPriorityEnabled ?? false,
     fallbackEnabled: input.accountDetail?.fallbackEnabled ?? false,
-    clientCompatibility: input.accountDetail?.clientCompatibility ?? draftAccountClientCompatibility(input),
+    clientCompatibility: input.accountDetail?.clientCompatibility ?? 'openai_standard',
     // 摘要的 supportedModels 是本地展示投影（string[]，AccountSummary 契约），
     // 载荷对象数组在此回退为 exact 名字清单。
     supportedModels: exactSupportedModelNames(input.draftPayload.supportedModels),
@@ -155,48 +149,15 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
   }
 }
 
-function draftAccountClientCompatibility(input: AccountDraftTestSummaryInput): AccountSummary['clientCompatibility'] {
-  if (input.draftPayload.type === 'oauth'
-    && isGptVendorCode(input.draftPayload.providerCode)
-    && isOpenAIProtocolProfile(input.accountDetail ?? input.protocolProfile)) {
-    return 'codex_responses'
-  }
-  return 'openai_standard'
-}
-
 function accountDraftTestCredentials(
   credentials: Record<string, unknown>,
   accountDetail?: AccountEditBasicDetail | AccountSummary
 ): Record<string, unknown> {
   if (!accountDetail) return credentials
   const output = { ...credentials }
-  preserveCredentialText(output, accountDetail.credentials, 'base_url')
-  if (accountDetail.type === 'api_key') {
-    preserveCredentialText(output, accountDetail.credentials, 'api_key')
-    return output
-  }
-  for (const key of accountDetail.type === 'google_oauth'
-    ? ['access_token', 'refresh_token', 'expires_at', 'client_id', 'client_secret', 'quota_project_id']
-    : [
-    'access_token',
-    'refresh_token',
-    'expires_at',
-    'client_id',
-    'id_token',
-    'email',
-    'account_id',
-    'chatgpt_user_id',
-    'plan_type'
-        ]) {
-    preserveCredentialText(output, accountDetail.credentials, key)
-  }
+  preserveCredentialText(output, accountDetail.credentials, 'api_key')
+  preserveCredentialText(output, accountDetail.credentials, 'api_keys')
   return output
-}
-
-function hasOAuthTestCredential(input: AccountDraftTestPayloadInput): boolean {
-  if (input.form.accessToken.trim() || input.form.refreshToken.trim()) return true
-  const credentials = input.accountDetail?.credentials
-  return hasCredentialText(credentials?.access_token) || hasCredentialText(credentials?.refresh_token)
 }
 
 function preserveCredentialText(output: Record<string, unknown>, source: Record<string, unknown>, key: string): void {

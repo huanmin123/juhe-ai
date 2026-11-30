@@ -4,18 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 )
-
-func validSnapshotJob(now time.Time) RecordMaintenanceJob {
-	return RecordMaintenanceJob{
-		Type:      JobTypeAccountUsageSnapshotUpsert,
-		AccountID: "acc-1",
-		Kind:      AccountUsageSnapshotKindOpenAICodex,
-		Snapshot:  map[string]any{"status": "ok"},
-		UpdatedAt: ISOString(now),
-	}
-}
 
 func TestNormalizeRecordMaintenanceJob(t *testing.T) {
 	now := fixedNow()
@@ -49,11 +38,6 @@ func TestNormalizeRecordMaintenanceJob(t *testing.T) {
 			name:    "non business job requires cutoffAt",
 			input:   RecordMaintenanceJob{Type: JobTypeNonBusinessDataCleanup, CutoffAt: "2026-09-04T12:00:00"},
 			wantErr: "数据维护清理 cutoffAt必须是带 Z 或数值 offset 的 RFC3339 时间",
-		},
-		{
-			name:    "snapshot job requires updatedAt",
-			input:   RecordMaintenanceJob{Type: JobTypeAccountUsageSnapshotUpsert, UpdatedAt: "nope"},
-			wantErr: "账号用量快照 updatedAt必须是带 Z 或数值 offset 的 RFC3339 时间",
 		},
 		{
 			name:    "unknown type rejected",
@@ -179,13 +163,6 @@ func TestDecodeRecordMaintenanceJob(t *testing.T) {
 			name:    "usage records job needs cutoffAt",
 			payload: map[string]any{"type": JobTypeUsageRecordsCleanup, "batchSize": 1000, "maxBatches": 5},
 			wantErr: "Redis Stream 数据维护消息格式无效",
-		},
-		{
-			name: "valid snapshot job",
-			payload: map[string]any{
-				"type": JobTypeAccountUsageSnapshotUpsert, "accountId": "a", "kind": "openai_codex",
-				"snapshot": map[string]any{"status": "ok"}, "updatedAt": "2026-09-04T20:30:00Z",
-			},
 		},
 	}
 	for _, tt := range tests {

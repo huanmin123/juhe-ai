@@ -8,8 +8,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	platformrecordmaintenance "github.com/huanminabc/juhe-ai/backend-go-platform/recordmaintenance"
 )
 
 // Record-maintenance job family, ported from
@@ -26,16 +24,9 @@ const (
 	JobTypeUsageRecordsCleanup   = "usage_records_cleanup"
 	// JobTypeNonBusinessDataCleanup mirrors non_business_data_cleanup.
 	JobTypeNonBusinessDataCleanup = "non_business_data_cleanup"
-	// JobTypeAccountUsageSnapshotUpsert mirrors account_usage_snapshot_upsert.
-	JobTypeAccountUsageSnapshotUpsert = "account_usage_snapshot_upsert"
-	// 快照行 kind 白名单的唯一事实源在 shared/platform/recordmaintenance
-	// （gateway 投递端与 jobs 消费端共用，T207 C1 去重）；这里保持别名导出，
-	// 既有引用面不动。
-	AccountUsageSnapshotKindOpenAICodex = platformrecordmaintenance.SnapshotKindOpenAICodex
-	// AccountUsageSnapshotKindAnthropicClaude 是 anthropic（Claude OAuth）
-	// unified rate limit 头快照行 kind（AI账户Grok用量快照设计 §8.2，
-	// gateway 失败面/成功面被动采集 → record_maintenance_jobs → 本执行器）。
-	AccountUsageSnapshotKindAnthropicClaude = platformrecordmaintenance.SnapshotKindAnthropicClaude
+	// JobTypeAccountUsageSnapshotUpsert 已随 OAuth 退场删除
+	//（PLAN-20261130T030430596Z）：OAuth 用量快照投递通道不再有生产者，
+	// 存量 pending 行由 drain 的未知 type 确定性拒绝置 failed 隔离。
 )
 
 // RecordMaintenanceJob mirrors the Node RecordMaintenanceJob union as one
@@ -127,13 +118,6 @@ func NormalizeRecordMaintenanceJob(input RecordMaintenanceJob, now time.Time) (R
 		}
 		job.CutoffAt = cutoffAt
 		return job, nil
-	case JobTypeAccountUsageSnapshotUpsert:
-		updatedAt, err := requiredRfc3339Instant(job.UpdatedAt, "账号用量快照 updatedAt")
-		if err != nil {
-			return RecordMaintenanceJob{}, err
-		}
-		job.UpdatedAt = updatedAt
-		return job, nil
 	default:
 		return RecordMaintenanceJob{}, fmt.Errorf("未知数据维护任务：%s", job.Type)
 	}
@@ -158,32 +142,10 @@ func ValidateRecordMaintenanceJob(job RecordMaintenanceJob) error {
 		if job.BatchSize == 0 && job.MaxBatches == 0 {
 			return errors.New("Redis Stream 数据维护消息格式无效")
 		}
-	case JobTypeAccountUsageSnapshotUpsert:
-		// kind 是采集侧的快照族判别（openai_codex / anthropic_claude）；
-		// 执行器按 kind 透传 upsert，未知 kind 拒绝以防脏行进队头。
-		if job.AccountID == "" || job.Snapshot == nil || !isValidAccountUsageSnapshotKind(job.Kind) {
-			return errors.New("Redis Stream 数据维护消息格式无效")
-		}
-		if _, ok := parseRfc3339Instant(job.UpdatedAt); !ok {
-			return errors.New("Redis Stream 数据维护消息格式无效")
-		}
 	default:
 		return errors.New("Redis Stream 数据维护消息格式无效")
 	}
 	return nil
-}
-
-// isValidAccountUsageSnapshotKind 收敛快照行的合法 kind 集合：新采集族
-// （anthropic_claude，AI账户Grok用量快照设计 §8.2）与既有 openai_codex。
-// 集合事实源已提为共享包（T207 C1），gateway 投递端同用一份白名单。
-func isValidAccountUsageSnapshotKind(kind string) bool {
-	return platformrecordmaintenance.IsValidAccountUsageSnapshotKind(kind)
-}
-
-// IsValidAccountUsageSnapshotKind 是快照行 kind 白名单的导出校验（drain 消费
-// 侧毒丸分类用），实现与执行器校验同一集合。
-func IsValidAccountUsageSnapshotKind(kind string) bool {
-	return isValidAccountUsageSnapshotKind(kind)
 }
 
 // UsageRecordsCleanupJob builds a normalized usage_records_cleanup job (the
@@ -319,34 +281,9 @@ func (r *RecordMaintenanceRunner) RunOnce(ctx context.Context, input RecordMaint
 			"tableRows":    result.TableRows,
 			"fileDeletes":  result.FileDeletes,
 		}, nil
-	case JobTypeAccountUsageSnapshotUpsert:
-		if err := r.processAccountUsageSnapshotUpsertJobs(ctx, []RecordMaintenanceJob{job}); err != nil {
-			return nil, err
-		}
-		return map[string]any{"upsertedCount": 1}, nil
 	default:
 		return nil, fmt.Errorf("未知数据维护任务：%s", job.Type)
 	}
-}
-
-// RunAccountUsageSnapshotUpserts executes a consecutive
-// account_usage_snapshot_upsert run with ONE stats-writer round trip (Node
-// record-maintenance-queue.service.ts:846-868, the flush loop's
-// collectAccountUsageSnapshotJobs + processAccountUsageSnapshotUpsertJobs
-// pairing; D5). Every job of the run is normalized exactly like RunOnce.
-func (r *RecordMaintenanceRunner) RunAccountUsageSnapshotUpserts(ctx context.Context, jobs []RecordMaintenanceJob) (map[string]any, error) {
-	normalized := make([]RecordMaintenanceJob, 0, len(jobs))
-	for _, job := range jobs {
-		item, err := NormalizeRecordMaintenanceJob(job, clockNow(r.Clock))
-		if err != nil {
-			return nil, err
-		}
-		normalized = append(normalized, item)
-	}
-	if err := r.processAccountUsageSnapshotUpsertJobs(ctx, normalized); err != nil {
-		return nil, err
-	}
-	return map[string]any{"upsertedCount": len(normalized)}, nil
 }
 
 func (r *RecordMaintenanceRunner) relatedRecords() RelatedRecordCleaner {
@@ -497,41 +434,6 @@ func (r *RecordMaintenanceRunner) statsWriterForNonBusiness() StatsWriter {
 		return missingStatsWriter{}
 	}
 	return r.Executor.StatsWriter
-}
-
-// processAccountUsageSnapshotUpsertJobs mirrors
-// processAccountUsageSnapshotUpsertJobs: one stats-writer round trip per
-// consecutive job batch.
-func (r *RecordMaintenanceRunner) processAccountUsageSnapshotUpsertJobs(ctx context.Context, jobs []RecordMaintenanceJob) error {
-	if r.Executor.StatsWriter == nil {
-		return errors.New("retention stats writer 未初始化")
-	}
-	inputs := make([]AccountUsageSnapshotUpsertInput, 0, len(jobs))
-	for _, job := range jobs {
-		inputs = append(inputs, AccountUsageSnapshotUpsertInput{
-			AccountID: job.AccountID,
-			Kind:      job.Kind,
-			Source:    job.Source,
-			Snapshot:  job.Snapshot,
-			UpdatedAt: job.UpdatedAt,
-		})
-	}
-	if err := r.Executor.StatsWriter.UpsertAccountUsageSnapshots(ctx, inputs); err != nil {
-		return err
-	}
-	accountIDs := make([]string, 0, len(jobs))
-	jobIDs := make([]string, 0, len(jobs))
-	for _, job := range jobs {
-		accountIDs = append(accountIDs, job.AccountID)
-		jobIDs = append(jobIDs, job.ID)
-	}
-	r.logger().Info("账号用量快照后台批量写入完成",
-		"event", "record_maintenance_account_usage_snapshots_upserted",
-		"jobCount", len(jobs),
-		"jobIds", jobIDs,
-		"accountIds", accountIDs,
-	)
-	return nil
 }
 
 func mergeNonBusinessCleanupResult(current, batch NonBusinessDataCleanupCounts) NonBusinessDataCleanupCounts {

@@ -120,11 +120,8 @@ func (s *Store) DecryptCredentials(envelope string) (map[string]any, error) {
 }
 
 // IsAccountAPIKeyPoolIsolationEnabled 等价 isAccountApiKeyPoolIsolationEnabled：
-// 仅 api_key 类型 + 受支持 provider/protocol + 池内 Key 数 > 1。
-func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, protocolVersion, accountType string, credentials map[string]any) bool {
-	if accountType != "api_key" {
-		return false
-	}
+// 仅受支持 provider/protocol + 池内 Key 数 > 1（OAuth 退场后全部为 API Key）。
+func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if !isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVersion) {
 		return false
 	}
@@ -132,13 +129,13 @@ func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, 
 }
 
 // isAccountAPIKeyPoolProviderSupported 对齐归档 Node
-// isAccountApiKeyPoolProviderSupported：gpt、deepseek、glm、gemini、anthropic
-// 真实厂商，或 anthropic 协议 profile（protocolCode=anthropic 且
-// protocolVersion=v1）。openai 兼容供应商已退役，不再放行。
+// isAccountApiKeyPoolProviderSupported：gpt、deepseek、glm、gemini、anthropic、
+// moonshot（Kimi 接入批）真实厂商，或 anthropic 协议 profile（protocolCode=
+// anthropic 且 protocolVersion=v1）。openai 兼容供应商已退役，不再放行。
 func isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVersion string) bool {
 	code := normalizeProviderToken(providerCode)
 	switch code {
-	case "gpt", "deepseek", "glm", "gemini", "anthropic":
+	case "gpt", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
 	return normalizeProviderToken(protocolCode) == "anthropic" &&

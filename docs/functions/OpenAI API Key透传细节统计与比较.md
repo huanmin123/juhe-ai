@@ -96,7 +96,7 @@ OpenAI OpenAPI spec 当前公开 base URL 是 `https://api.openai.com/v1`；`POS
 - 代理链路：`x-forwarded-*`（按前缀）、`x-real-ip`、`forwarded`、`via`、`cf-connecting-ip`
 - tracing / 部署平台：`traceparent`、`tracestate`、`baggage`、`x-amzn-trace-id`、`x-cloud-trace-context`、`x-request-id`、`x-vercel-*`
 - SDK / 内部实现噪声：`x-stainless-*`、`x-openai-*`。**例外**：承载 Codex / Claude Code 客户端身份的字段（如 `originator`、`session-id`、`x-openai-subagent`、`X-Stainless-Runtime`）必须保留，不能按通用 SDK 噪声删除；本项目内部 `x-juhe-client-profile` 不属于例外，必须过滤。
-- Codex / ChatGPT OAuth 专用：`chatgpt-account-id`
+- （历史）Codex / ChatGPT OAuth 专用 `chatgpt-account-id`：OAuth 账户已于 2026-11-30 退场，当前 API Key 链路不注入该头；它仍作为账号上下文头被过滤，避免客户端伪造。
 
 ### 默认不信客户端的 OpenAI 账号头
 
@@ -141,7 +141,6 @@ OpenAI API Key 账号凭据只保留当前必要字段：
 | Body 透传 | 多数成熟网关会读取和转换 body | 我们的 API Key raw body 更接近真透传 | 保持原始字节透传，不重序列化 |
 | 账号池隔离 | Portkey / LiteLLM 的企业治理更成熟 | 我们轻量、直接，适合本地账号调度 | 当前版本不引入重型策略，但关键边界要有 |
 | 前端复杂度 | 企业网关配置更多 | 我们只保留 API Key 和 Base URL，不暴露用户难以判断的 OpenAI 账号上下文字段 | 保持轻量，把复杂边界留在后端策略里 |
-| OAuth / API Key 分层 | `new-api`、`sub2api_source` 对 Codex / OAuth 分层更明确 | 已通过 PLAN-0012 拆出 OAuth Codex adapter | API Key 和 OAuth 必须继续分开看 |
 
 总体评价：API Key body 透传是当前优势；Header 策略按成熟网关的克制边界收敛。当前应把两者合起来：保持 raw body 优势，使用清晰的 Header 边界。
 
@@ -151,7 +150,7 @@ OpenAI API Key 账号凭据只保留当前必要字段：
 - `OpenAI-Beta` 保留客户端显式语义，但账号凭据不能覆盖。
 - API Key 账号表单撤回 `OpenAI 组织`、`OpenAI 项目`、`OpenAI Beta` 三个可选字段，只保留用户明确知道的 API Key 和 Base URL。
 - API Key 回归脚本覆盖 raw body 字节级保留、危险头过滤、残留账号凭据不生效和 `Idempotency-Key` 保留。
-- 文档明确 API Key 透传边界，避免把 OAuth Codex adapter 的策略误套到公开 API Key 链路。
+- 文档明确 API Key 透传边界，避免把已退场 OAuth Codex adapter 的历史策略误套到公开 API Key 链路。
 
 ## 后续打磨建议
 
@@ -173,7 +172,7 @@ OpenAI API Key 账号凭据只保留当前必要字段：
 | 单元 / 脚本 | 客户端带 `OpenAI-Beta`，账号未配置 | 上游保留客户端值 |
 | 单元 / 脚本 | 客户端带 `OpenAI-Beta`，账号凭据不包含 header 覆盖字段 | 上游仍使用客户端值，不被账号凭据覆盖 |
 | 单元 / 脚本 | 客户端带 `Idempotency-Key` | 上游保留 |
-| 回归 | OAuth 账号请求 | 仍走 `openai_oauth_codex` adapter，不受 API Key Header 策略影响 |
+| 回归 | Codex API Key 请求 | 走 Codex Responses 适配链路，不受普通 API Key Header 策略影响；原 OAuth 专用分支已随 2026-11-30 账户退场删除 |
 | 类型检查 | 前后端类型 | TypeScript 通过 |
 
 ## 结论

@@ -16,16 +16,14 @@ export interface MediaCreateDefaultsContext {
   capabilityDomain: AccountCapabilityDomain
   providerCode: string
   profile?: ProviderProtocolProfileDefinition
-  type: AccountFormModel['type']
 }
 
 /**
  * 新建态域默认值（2026-11-21 五域退役修订，AI账户上游接口能力设计 §3/§5）：
- * 打开弹窗或切换供应商/类型时重放。
+ * 打开弹窗或切换供应商/协议时重放。
  *
  * - **声明集不再播种**：五域账户不配置「上游接口能力」，表单恒清空
- *   `supportedEndpointModes`（创建墙与可建类型仍由 `capabilityDomainAccountTypes`
- *   的域×供应商矩阵承担，与本函数无关）。
+ *   `supportedEndpointModes`（可建协议由 connector options 的域过滤承担）。
  * - `healthCheckEndpointMode` 是连接测试记录值，按域默认常量落值
  *   （video→video_create、audio→audio_speech、image→images_json、
  *   embedding→embeddings_json、rerank→rerank_json）。

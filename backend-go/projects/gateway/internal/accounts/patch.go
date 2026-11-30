@@ -102,7 +102,6 @@ type PatchInput struct {
 	// 拒绝）不变。
 	HealthCheckRederiveOnShrink      bool
 	HealthCheckRegistryDefaultModels []string
-	HealthCheckEndpointMode          *string
 	Tags                             []string
 	TagsPresent                      bool
 	AccountExpiresAt                 *string
@@ -113,15 +112,14 @@ type PatchInput struct {
 	// ModelMappings mirrors input.modelMappings (accountUpdateSchema).
 	ModelMappings        []ModelMapping
 	ModelMappingsPresent bool
-	// Connections（B1 断点批，设计 §8）是连接集合整替换入参：保留仍存在 preset
-	// 的 DB id、新 preset 服务端生成 id、删除未提交 preset；禁用连接时引用它的
-	// enabled 映射在同一事务内禁用（§5.1），删除仍被映射引用的连接按 RESTRICT
-	// 语义 400（connection_mapping_conflict）。
-	Connections        []ConnectionInput
-	ConnectionsPresent bool
-	// HealthCheckConnectionPresetCode（设计 §8）是健康检查三件套的连接维度
-	// 入参：必须解析到补丁后最终连接集合中一行 enabled 连接。
-	HealthCheckConnectionPresetCode *string
+	// BaseURL 是账户唯一连接的上游版本根（协议单选改造，camelCase baseUrl）：
+	// 显式提交时校验该账户 preset 的连接域 URL 契约并写连接行；协议族
+	// （preset）不可变，编辑不接受 protocolFamily/connections/端点形态。
+	BaseURL *string
+	// ProtocolFamily 是协议单选的编辑回显校验入参：携带且 ≠ 行现值 →
+	// 400「协议不可更改」；不携带 = 无操作。
+	ProtocolFamily        *string
+	ProtocolFamilyPresent bool
 	// ProxyProfileID mirrors input.proxyProfileId (nullable id tri-state).
 	ProxyProfileID        *string
 	ProxyProfileIDPresent bool
@@ -165,13 +163,13 @@ func authorizedInstanceSourceFieldMessage(input PatchInput) string {
 	switch {
 	case input.CredentialsPresent:
 		return "授权实例的凭据只读跟随来源账户"
-	case input.ConnectionsPresent:
+	case input.BaseURL != nil:
 		return "授权实例的连接配置只读跟随来源账户"
 	case input.SupportedModelsPresent:
 		return "授权实例的支持模型只读跟随来源账户"
 	case input.ModelMappingsPresent:
 		return "授权实例的模型映射只读跟随来源账户"
-	case input.HealthCheckModel != nil || input.HealthCheckEndpointMode != nil || input.HealthCheckConnectionPresetCode != nil:
+	case input.HealthCheckModel != nil:
 		return "授权实例的健康检查配置只读跟随来源账户"
 	case input.ProxyProfileIDPresent || input.ProxyPoolIDPresent:
 		return "授权实例的代理配置只读跟随来源账户"
@@ -307,7 +305,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		systemAccountID           string
 		name                      string
 		notes                     sql.NullString
-		accountType               string
 		credentialsEncrypted      string
 		status                    string
 		concurrencyLimit          int
@@ -339,13 +336,13 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		// 连接维度现值）。
 		healthCheckConnectionID   sql.NullString
 		currentHealthCheckPreset  string
+		currentBaseURL            string
 		providerCode              string
 		connectionDriverCode      string
 		providerProtocolProfileID string
 		protocolCode              string
 		protocolVersion           string
 		clientCompatibility       string
-		oauthType                 string
 		proxyProfileID            sql.NullString
 		proxyPoolID               sql.NullString
 		balanceQueryEnabled       int
@@ -367,7 +364,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		capabilityDomain          string
 	}
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, accounts.name, accounts.notes, accounts.account_type,
+			accounts.system_account_id, accounts.name, accounts.notes,
 			accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
@@ -391,15 +388,18 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			COALESCE((SELECT account_connections.connection_preset_code
 				FROM `+s.table("account_connections")+` account_connections
 				WHERE account_connections.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
+			COALESCE((SELECT account_connections.base_url
+				FROM `+s.table("account_connections")+` account_connections
+				WHERE account_connections.account_id = accounts.id
+				ORDER BY account_connections.id
+				LIMIT 1), '') AS current_base_url,
 			-- B4 W2 行为键投影：行为键只读 vendor_code；provider_code 已退役，
 			-- 不存在旧列回落（vendor 值域与旧 providerCode 同名，NULL 归一空串）。
 			COALESCE(accounts.vendor_code, '') AS provider_code,
 			COALESCE(accounts.connection_driver_code, '') AS connection_driver_code,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version, '' AS client_compatibility,
-			-- oauth_type 物理列（设计 §2.1）：registry 判定读列优先、credentials
-			-- 回落（兼容存量行）。
-			COALESCE(accounts.oauth_type, '') AS oauth_type, accounts.proxy_profile_id,
+			accounts.proxy_profile_id,
 			accounts.proxy_pool_id,
 			accounts.balance_query_enabled, accounts.balance_query_config_json,
 			accounts.balance_query_next_refresh_at,
@@ -415,7 +415,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			AND accounts.deleted_at IS NULL`+scopeClause+`
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.name, &row.notes,
-		&row.accountType, &row.credentialsEncrypted, &row.status, &row.concurrencyLimit,
+		&row.credentialsEncrypted, &row.status, &row.concurrencyLimit,
 		&row.rpmLimit,
 		&row.priority, &row.superPriorityEnabled, &row.fallbackEnabled, &row.schedulable,
 		&row.availabilitySchedule, &row.availabilityScheduleGate, &row.accountExpiresAt, &row.lastErrorCode,
@@ -423,10 +423,10 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		&row.cooldownRetestCount, &row.cooldownRetestObservation, &row.cooldownRetestGeneration,
 		&row.cooldownRetestLastAt, &row.cooldownRetestLastCode,
 		&row.healthCheckModelID, &row.healthCheckModel, &row.healthCheckEndpointMode,
-		&row.healthCheckConnectionID, &row.currentHealthCheckPreset, &row.providerCode,
+		&row.healthCheckConnectionID, &row.currentHealthCheckPreset, &row.currentBaseURL, &row.providerCode,
 		&row.connectionDriverCode,
 		&row.protocolCode, &row.protocolVersion,
-		&row.clientCompatibility, &row.oauthType, &row.proxyProfileID, &row.proxyPoolID, &row.balanceQueryEnabled,
+		&row.clientCompatibility, &row.proxyProfileID, &row.proxyPoolID, &row.balanceQueryEnabled,
 		&row.balanceQueryConfigJSON, &row.balanceQueryNextRefreshAt, &row.temporaryProbeEnabled,
 		&row.nextHealthCheckAt,
 		&row.lastHealthCheckAt, &row.lastHealthSuccessAt, &row.healthCheckFailureCount,
@@ -440,7 +440,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		return nil, err
 	}
 	// 供应商解耦（设计 §2.1）：provider_protocol_profile_id 列已退役，协议档案
-	// 由账户健康检查连接的 preset 按 registry 唯一映射派生（14 preset 全覆盖）。
+	// 由账户健康检查连接的 preset 按 registry 唯一映射派生（15 preset 全覆盖）。
 	if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
 		row.providerProtocolProfileID = profileID
 	}
@@ -480,14 +480,8 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	if input.ClearFailureState && patchHasMixedEditField(input) {
 		return nil, &ValidationError{Message: "重新检查或异常恢复不能与账户字段修改同时提交"}
 	}
-	// 健康检查三件套同现同省（供应商与上游协议面重构设计 §8）：healthCheck
-	// ConnectionPresetCode / healthCheckEndpointMode / healthCheckModel 必须
-	// 同时出现或同时省略，部分提交按 400 拒绝（ValidationError，风格对齐
-	// 既有编辑面文案）。出现时的归属/词表校验与完整三字段改选由下方健康检查
-	// 块在同一事务执行。
-	if healthTrioFields := healthCheckTrioPresentFields(input); healthTrioFields != 0 && healthTrioFields != 3 {
-		return nil, &ValidationError{Message: "健康检查三件套（healthCheckConnectionPresetCode、healthCheckEndpointMode、healthCheckModel）必须同时出现或同时省略"}
-	}
+	// 健康检查仅保留单一检查模型（协议单选改造）：连接与端点形态由账户唯一
+	// 连接派生，PATCH 只接受 healthCheckModel，不再要求旧三件套同现。
 	// M2 域不可变（D3，计划 §服务端统一校验）：body 携带 capabilityDomain 且
 	// ≠ 行现值 → 400；不携带 = 无操作。域创建后不可更改，编辑面没有改域路径。
 	if input.CapabilityDomainPresent {
@@ -497,6 +491,18 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		}
 		if requested != row.capabilityDomain {
 			return nil, &ValidationError{Message: "能力域不可更改"}
+		}
+	}
+	// 协议不可变（协议单选改造）：编辑面协议只读，携带 protocolFamily 必须与
+	// 账户唯一连接的 preset 派生值一致；不一致 400，不提供改协议路径。
+	if input.ProtocolFamilyPresent {
+		currentFamily, ok := contracts.ProtocolFamilyForPreset(row.currentHealthCheckPreset)
+		requested := ""
+		if input.ProtocolFamily != nil {
+			requested = strings.ToLower(strings.TrimSpace(*input.ProtocolFamily))
+		}
+		if !ok || requested != currentFamily {
+			return nil, &ValidationError{Message: "协议不可更改"}
 		}
 	}
 
@@ -581,8 +587,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	// (apiKeyMembershipChanged && !retainedActiveAPIKey) 组装，见下方状态机
 	// 分支。connections 整替换同样是连接事实变化，必须并入终值；resolvedPatchConnections
 	// 保留到凭据段外层，供 connections-only 请求同步凭据影子副本。
-	resolvedPatchConnections := []resolvedConnection{}
-	connectionsChanged := false
 	proxyChanged := false
 	baseURLChanged := false
 	apiKeyMembershipChanged := false
@@ -591,7 +595,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	supportedModelsChanged := false
 	modelMappingsChanged := false
 	healthCheckModelChanged := false
-	healthCheckEndpointModeChanged := false
 
 	// 运行态列族单赋值通道：Node 的 mainColumns Map 对同一列后写覆盖先写
 	// （runtime-state 归一化先落，bounded recovery 臂随后覆盖）。Go 的
@@ -949,18 +952,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 				creds[key] = value
 			}
 		}
-		// 连接集合整替换是最终形态事实：API 调用方只提交 connections 时，
-		// credentials.supported_endpoint_modes 可能仍是旧集合，测试方式判定
-		// 必须用最终连接 modes，否则模型/连接测试会判错。
-		if input.ConnectionsPresent {
-			modes := make([]string, 0, len(input.Connections))
-			for _, connection := range input.Connections {
-				modes = append(modes, connection.EndpointModes...)
-			}
-			if len(modes) > 0 {
-				creds["supported_endpoint_modes"] = modes
-			}
-		}
 		return accountscore.UsesConnectionHealthCheck(row.capabilityDomain, credentialEndpointModes(creds)), nil
 	}
 
@@ -977,13 +968,14 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	// patchFinalItems 是本补丁生效后的最终支持项集合（未提交收缩时为库中现
 	// 集合），供映射校验与检查模型成员校验共用；patchCascadedMappings 承载
 	// 级联删除的映射源披露。
+	patchDeclarationRetired := accountscore.EndpointModesDeclarationRetired(row.capabilityDomain)
 	patchFinalItems := []accountscore.SupportedModelInput{}
 	patchCascadedMappings := []string{}
 	// 消费方前置加载：支持项/检查模型块、既有映射的连接替换重校验（§11.6）
 	// 与映射单独保存共用 patchFinalItems——三者任一出现都要先载入库中现集合
 	//（SupportedModelsPresent 分支随后覆盖为 next；成本一次 SELECT）。
-	if input.HealthCheckModel != nil || input.HealthCheckEndpointMode != nil ||
-		input.SupportedModelsPresent || input.ModelMappingsPresent || input.ConnectionsPresent {
+	if input.HealthCheckModel != nil ||
+		input.SupportedModelsPresent || input.ModelMappingsPresent {
 		currentItems, err := s.currentAccountSupportedItems(ctx, tx, row.id)
 		if err != nil {
 			return nil, err
@@ -1039,7 +1031,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 				if len(cascaded) > 0 {
 					patchCascadedMappings = cascaded
 				}
-				_ = removedItems
 				patchFinalItems = next
 				supportedModelsChanged = true
 				// 收缩路三：检查模型引用被删。显式提交新检查模型由下方
@@ -1104,67 +1095,127 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 				healthCheckModelChanged = true
 			}
 		}
-		if input.HealthCheckEndpointMode != nil {
-			if !accountHealthCheckEndpointModes[*input.HealthCheckEndpointMode] {
-				return nil, &ValidationError{Message: "账户参数无效"}
-			}
-			if *input.HealthCheckEndpointMode != row.healthCheckEndpointMode {
-				addChange("healthCheckEndpointMode", row.healthCheckEndpointMode, *input.HealthCheckEndpointMode)
-				sets = append(sets, "health_check_endpoint_mode = ?")
-				setArgs = append(setArgs, *input.HealthCheckEndpointMode)
-				healthCheckEndpointModeChanged = true
-			}
+	}
+
+	// 连接维度（协议单选改造）：账户唯一连接的 preset 由协议族派生且不可变，
+	// PATCH 只允许改 Base URL。显式 baseUrl 先校验该 preset 的连接域 URL 契约
+	// 并写连接行；凭据层 base_url 与连接行同源，由下方凭据块统一回写，避免
+	// 「改地址 + 改 Key」同单时被旧凭据地址覆盖。
+	patchBaseURL := ""
+	if input.BaseURL != nil {
+		nextBaseURL := strings.TrimSpace(*input.BaseURL)
+		templates, ok := connectionURLContract(row.connectionDriverCode, row.currentHealthCheckPreset, row.capabilityDomain)
+		if !ok {
+			return nil, &ValidationError{Message: "connection_capability_unsupported: 账户连接预设缺少 registry URL 契约"}
+		}
+		if err := validateConnectionBaseURL(templates, nextBaseURL); err != nil {
+			return nil, err
+		}
+		if nextBaseURL != strings.TrimSpace(row.currentBaseURL) {
+			patchBaseURL = nextBaseURL
+			addChange("baseUrl", row.currentBaseURL, nextBaseURL)
+			baseURLChanged = true
 		}
 	}
 
-	// 连接集合整替换（B1 断点批，设计 §8）第一阶段：先于 modelMappings 落地，
-	// 保证映射写入/校验面对的是最终连接集合。registry/validator 校验
-	// （§2.1/§2.2）→ 整替换 upsert（保留存量 preset 的 DB id）→ §5.1 禁用
-	// 级联；待删除 preset 登记到 removedPatchConnections，删除终裁在映射整
-	// 替换之后（finishAccountConnectionsReplacement，支持同事务改指向）。
-	// 五域声明面退役：resolveConnectionSet 对五域连接不做 modes 组合校验、
-	// resolved modes 恒空（连接行 modes 不写/清理旧行）。
-	patchDeclarationRetired := accountscore.EndpointModesDeclarationRetired(row.capabilityDomain)
-	removedPatchConnections := []removedConnection{}
-	if input.ConnectionsPresent {
-		patchCredentials := Credentials{}
-		if err := DecryptJSON(s.secret, row.credentialsEncrypted, &patchCredentials); err != nil {
+	// Credentials: editable-key merge into the decrypted record, normalize
+	// through the ported normalizeAccountCredentialsForWrite family, then
+	// re-seal with fresh fingerprint/mask columns when the deep-equal
+	// comparison reports a change (Node account-management-patch.repository.ts
+	// :336-360). A base URL change or a Key pool membership rotation counts as
+	// a connection change; a supported_endpoint_modes change feeds the health
+	// reset below.
+	var currentCredentials, nextCredentials Credentials
+	haveCredentials := false
+	if input.CredentialsPresent || patchBaseURL != "" {
+		current := Credentials{}
+		if err := DecryptJSON(s.secret, row.credentialsEncrypted, &current); err != nil {
 			return nil, err
 		}
-		_, patchDriver, err := accountVendorIdentity(row.providerCode)
+		// credentialsPatch 删键（present-null）的按域默认集收敛（M2 严格不变
+		// 式，2026-11-21 五域退役后收窄为 chat 域不变式）：删键若直通归一化，
+		// 会落入写侧供应商缺省默认集，而该缺省集对多个合法组合并不 ⊆ 域允许集
+		// （minimax 缺省 audio_speech 对 video 域越界；volcengine/qwen 缺省
+		// video_get 对 chat/audio 域越界），D6 域外遗留兼容废除后曾是静默击穿
+		// 口。这里在合并前就地把它替换为 DefaultEndpointModesForDomain 的按域
+		// 默认集数组（谓词与下方 allowedModes 计算同源，与新建缺省播种
+		// write.go 同一收敛点），后续流程把它当显式数组走严格 ⊆ allowed 校验
+		// 与持久化，越界组合自然 400 响亮拒绝。legacy credentials 的显式 null
+		// （恢复现值语义）不在此列，键缺省（absent）不重置声明集。
+		// 五域声明面退役：删键收敛不需要（声明面退役）——合并后统一剥键即可。
+		// 归档 patchOwnerAccountInTransaction（account-management-patch
+		// .repository.ts:338-345）：credentialsPatch 走 null=删键合并，
+		// legacy credentials 走 mergeAccountCredentialsForUpdate 预合并
+		// （api_key 单 Key 替换清空旧池，BUG-0175 D-164/D-165）。
+		var next Credentials
+		if input.CredentialsPresent {
+			requested := input.Credentials
+			if input.CredentialsPatch {
+				next = applyAccountCredentialsPatch(current, requested)
+			} else {
+				next = mergeAccountCredentialsForUpdate(current, requested)
+			}
+		} else {
+			// 仅改顶层 baseUrl：以现值凭据为底，只刷新地址。
+			next = Credentials{}
+			for key, value := range current {
+				next[key] = value
+			}
+		}
+		if patchBaseURL != "" {
+			// 顶层 baseUrl 是连接地址的唯一权威输入（与创建链同源）。
+			next["base_url"] = patchBaseURL
+		}
+		// 五域声明面退役（AI账户上游接口能力设计 §3）：五域 PATCH 对
+		// supported_endpoint_modes 键提交按忽略处理——合并结果统一剥键（显式
+		// 提交与存量残留一并清除），幂等不报错；落库干净由归一化域上下文兜底
+		// （归一化器对五域同样剥键且不播种默认集）。
+		if patchDeclarationRetired {
+			delete(next, "supported_endpoint_modes")
+		} else {
+			// 端点形态自动派生：协议不可变，声明集恒取该账户 preset 的允许集，
+			// 不接收调用方提交的 supported_endpoint_modes。
+			next["supported_endpoint_modes"] = anyStrings(accountscore.AllowedEndpointModes(
+				row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset))
+		}
+		normalized, err := NormalizeAccountCredentialsForWrite(next, &EndpointModeDefaultContext{
+			ProviderCode:     row.providerCode,
+			Preset:           row.currentHealthCheckPreset,
+			CapabilityDomain: row.capabilityDomain,
+		})
 		if err != nil {
 			return nil, err
 		}
-		resolvedPatchConnections, err = resolveConnectionSet(row.capabilityDomain, patchDriver, row.accountType,
-			accountOAuthTypeForRegistry(row.accountType, row.oauthType, patchCredentials), input.Connections)
-		if err != nil {
-			return nil, err
-		}
-		removed, replacementChanged, err := s.beginAccountConnectionsReplacement(ctx, tx, row.id, resolvedPatchConnections, nowISO)
-		if err != nil {
-			return nil, err
-		}
-		removedPatchConnections = removed
-		if replacementChanged {
-			connectionsChanged = true
-			addChange("connections", "连接集合", "已更新")
-			// 既有映射对最终连接 mode 集合重校验（自定义模型与模型映射设计
-			// §6.2：文本族映射可执行性依赖目标连接启用对应 mode；modelMappings
-			// 显式提交时由下方映射块的整替换校验覆盖，此处只补「仅连接参与」
-			// 的臂）。五域映射不做 mode 门（capability_domain 门在保存时已判）。
-			if !input.ModelMappingsPresent {
-				currentMappings, err := s.loadAccountModelMappings(ctx, tx, row.id)
-				if err != nil {
+		currentCredentials = current
+		haveCredentials = true
+		if !credentialsDeepEqual(current, normalized) {
+			credentialsChanged = true
+			nextCredentials = normalized
+			if credentialValueJSONText(current["base_url"]) != credentialValueJSONText(normalized["base_url"]) {
+				baseURLChanged = true
+			}
+			if !accountApiKeyPoolMembershipEqual(current, normalized) {
+				apiKeyMembershipChanged = true
+			}
+			if credentialValueJSONText(current["supported_endpoint_modes"]) != credentialValueJSONText(normalized["supported_endpoint_modes"]) {
+				endpointModesChanged = true
+			}
+			source, err := requiredAccountCredentialSource(normalized)
+			if err != nil {
+				return nil, err
+			}
+			sealed, err := EncryptJSON(s.secret, map[string]any(normalized))
+			if err != nil {
+				return nil, err
+			}
+			fingerprint := accountCredentialFingerprint(source)
+			addChange("credentials", "已设置", "已变更")
+			sets = append(sets, "credentials_encrypted = ?", "credential_fingerprint = ?", "credential_mask = ?")
+			setArgs = append(setArgs, sealed, fingerprint, MaskSecret(source))
+			if baseURLChanged {
+				baseURL, _ := normalized["base_url"].(string)
+				if err := s.updateAccountConnectionBaseURL(ctx, tx, row.id, baseURL, nowISO); err != nil {
 					return nil, err
-				}
-				if len(currentMappings) > 0 {
-					_, finalConnectionModes, err := s.resolveAccountEntryConnectionID(ctx, tx, row.id)
-					if err != nil {
-						return nil, err
-					}
-					if _, err := validateAndResolveModelMappings(currentMappings, patchFinalItems, row.capabilityDomain, finalConnectionModes); err != nil {
-						return nil, err
-					}
 				}
 			}
 		}
@@ -1209,286 +1260,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		modelMappingsChanged = true
 	}
 
-	// 连接集合整替换第二阶段（映射整替换之后）：删除终裁。仍被映射引用 →
-	// connection_mapping_conflict；仍被 health-check 引用且未改选 →
-	// health_check_connection_conflict（改选 preset 由下方健康检查块解析，
-	// healthKeepPreset 即显式入参）。
-	healthKeepPreset := ""
-	if input.HealthCheckConnectionPresetCode != nil {
-		healthKeepPreset = strings.TrimSpace(*input.HealthCheckConnectionPresetCode)
-	}
-	if err := s.finishAccountConnectionsReplacement(ctx, tx, row.id, removedPatchConnections, healthKeepPreset); err != nil {
-		return nil, err
-	}
-
-	// Health-check 连接预设（B1 断点批，设计 §8）：显式提交时必须解析到最终
-	// 连接集合中一行 enabled 连接；未显式提交但连接集合被整替换时，现值也必须
-	// 仍解析到 enabled 行（§2.1：健康检查引用必须在同一事务中改选完整三字段，
-	// 否则 health_check_connection_conflict）。
-	if input.HealthCheckConnectionPresetCode != nil || input.ConnectionsPresent || input.HealthCheckEndpointMode != nil {
-		healthPreset := strings.TrimSpace(row.currentHealthCheckPreset)
-		if input.HealthCheckConnectionPresetCode != nil {
-			healthPreset = strings.TrimSpace(*input.HealthCheckConnectionPresetCode)
-		}
-		if healthPreset == "" {
-			return nil, &ValidationError{Message: "health_check_connection_conflict: 账户没有健康检查连接"}
-		}
-		var healthConnectionID string
-		if err := tx.QueryRowContext(ctx, s.bind(`SELECT id FROM `+s.table("account_connections")+`
-			WHERE account_id = ? AND connection_preset_code = ? AND enabled = 1`), row.id, healthPreset).Scan(&healthConnectionID); err != nil {
-			return nil, &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: connection preset %q resolves to no enabled account connection", healthPreset)}
-		}
-		effectiveMode := row.healthCheckEndpointMode
-		if input.HealthCheckEndpointMode != nil {
-			effectiveMode = strings.TrimSpace(*input.HealthCheckEndpointMode)
-		}
-		// 五域声明面退役（2026-11-21 五域退役设计 §3/§5）：五域连接行无 modes，
-		// 「检查形态属于连接已启用 mode」的成员校验按域跳过——检查形态只是记录
-		// 值（显式提交已过白名单校验，未提交保持行内域默认值）。
-		if !patchDeclarationRetired {
-			connectionModes, err := s.entryConnectionEndpointModes(ctx, tx, healthConnectionID)
-			if err != nil {
-				return nil, err
-			}
-			if !entryModeSet(connectionModes)[effectiveMode] {
-				connectionTest, connErr := patchAccountUsesConnectionTest()
-				if connErr != nil {
-					return nil, connErr
-				}
-				// 连接测试账户的健康形态只是记录值：连接集合变化导致旧值失效且
-				// 客户端未显式提交时，按最终连接 modes 重新派生；显式提交无效值
-				// 或模型测试账户仍按冲突拒绝。
-				if connectionTest && input.HealthCheckEndpointMode == nil {
-					derived, derr := resolveDefaultHealthCheckEndpointMode(row.providerCode, row.providerProtocolProfileID, connectionModes)
-					if derr != nil {
-						return nil, derr
-					}
-					effectiveMode = derived
-					addChange("healthCheckEndpointMode", row.healthCheckEndpointMode, effectiveMode)
-					sets = append(sets, "health_check_endpoint_mode = ?")
-					setArgs = append(setArgs, effectiveMode)
-					healthCheckEndpointModeChanged = true
-				} else {
-					return nil, &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查形态 %s 不在健康检查连接已启用 mode 内", effectiveMode)}
-				}
-			}
-		}
-		effectiveModel := strings.TrimSpace(row.healthCheckModel)
-		if input.HealthCheckModel != nil {
-			effectiveModel = strings.TrimSpace(*input.HealthCheckModel)
-		}
-		if input.HealthCheckModel == nil {
-			connectionTest, connErr := patchAccountUsesConnectionTest()
-			if connErr != nil {
-				return nil, connErr
-			}
-			// 连接测试账户的检查模型只是记录值：历史空值或出集值（如 legacy
-			// 媒体账户）在连接/形态变更时按首个 exact 支持项收敛，避免隐藏字段
-			// 阻塞保存；显式提交仍走严格成员校验（§5.4）。
-			if connectionTest {
-				found := false
-				for _, item := range patchFinalItems {
-					if item.MatchMode == supportMatchModeExact && item.Model == effectiveModel {
-						found = true
-						break
-					}
-				}
-				if !found {
-					effectiveModel = firstExactSupportModel(patchFinalItems)
-					nextID, idErr := s.resolveHealthCheckSupportModelID(ctx, tx, row.id, effectiveModel)
-					if idErr != nil {
-						return nil, idErr
-					}
-					addChange("healthCheckModel", row.healthCheckModel, effectiveModel)
-					sets = append(sets, "health_check_supported_model_id = ?")
-					setArgs = append(setArgs, nextID)
-					healthCheckModelChanged = true
-				}
-			}
-		}
-		// 检查模型成员校验（§5.4）：必须是最终支持项集合中的 exact 项。
-		_, err := s.resolveHealthCheckSupportModelID(ctx, tx, row.id, effectiveModel)
-		if err != nil {
-			return nil, &ValidationError{Message: fmt.Sprintf("health_check_connection_conflict: 检查模型 %s 不在本账户支持模型集合内，或不是精确（exact）项", effectiveModel)}
-		}
-		// 连接测试账户的检查模型仅是记录值，不参与上游调用；与创建链
-		// finalizeAccountHealthCheckTrio(connectionTest=true) 同口径，跳过
-		// 「检查模型声明该形态」的成员校验（支持项不携带目录 modes，§5.4）。
-		connectionTest, err := patchAccountUsesConnectionTest()
-		if err != nil {
-			return nil, err
-		}
-		// 模型测试账户的检查形态必须是真实对话生成形态：与创建链
-		// finalizeAccountHealthCheckTrio 同口径，避免两条自动检查通道都不选。
-		if err := validateModelTestHealthEndpointMode(effectiveMode, connectionTest); err != nil {
-			return nil, err
-		}
-		if healthConnectionID != row.healthCheckConnectionID.String {
-			addChange("healthCheckConnectionPresetCode", row.currentHealthCheckPreset, healthPreset)
-			sets = append(sets, "health_check_connection_id = ?")
-			setArgs = append(setArgs, healthConnectionID)
-		}
-	}
-
-	// Credentials: editable-key merge into the decrypted record, normalize
-	// through the ported normalizeAccountCredentialsForWrite family, then
-	// re-seal with fresh fingerprint/mask columns when the deep-equal
-	// comparison reports a change (Node account-management-patch.repository.ts
-	// :336-360). A base URL change or a Key pool membership rotation counts as
-	// a connection change; a supported_endpoint_modes change feeds the health
-	// reset below.
-	var currentCredentials, nextCredentials Credentials
-	haveCredentials := false
-	// 仅提交 connections 时同步凭据影子副本：连接集合整替换是最终连接事实，
-	// credentials.supported_endpoint_modes 必须随之收敛（API 调用方只提交
-	// connections 时旧集合会残留，导致映射/兼容校验与运行时读到过期声明）。
-	// 显式凭据提交优先（含 credentialsPatch），本臂只在凭据输入缺席时执行；
-	// 仅集合真实变化（忽略顺序）才重封并披露 credentials 变更，幂等请求不写
-	// 不回版本。显式凭据路径的归一化/指纹/mask/OAuth 派生列完全保持原样。
-	// 五域声明面退役（2026-11-21 五域退役设计 §3）：五域账户不回写影子副本
-	// （连接行无 modes、凭据无键；历史残留键由显式凭据臂的域上下文归一化剥离）。
-	if input.ConnectionsPresent && !input.CredentialsPresent && !patchDeclarationRetired {
-		connectionModes := []string{}
-		for _, connection := range resolvedPatchConnections {
-			if connection.enabled {
-				connectionModes = append(connectionModes, connection.modes...)
-			}
-		}
-		if len(connectionModes) > 0 {
-			current := Credentials{}
-			if err := DecryptJSON(s.secret, row.credentialsEncrypted, &current); err != nil {
-				return nil, err
-			}
-			if !unorderedStringListEqual(credentialEndpointModes(current), connectionModes) {
-				next := Credentials{}
-				for key, value := range current {
-					next[key] = value
-				}
-				next["supported_endpoint_modes"] = anyStrings(connectionModes)
-				sealed, err := EncryptJSON(s.secret, map[string]any(next))
-				if err != nil {
-					return nil, err
-				}
-				currentCredentials = current
-				nextCredentials = next
-				haveCredentials = true
-				credentialModesSynced = true
-				endpointModesChanged = true
-				addChange("credentials", "已设置", "已变更")
-				sets = append(sets, "credentials_encrypted = ?")
-				setArgs = append(setArgs, sealed)
-			}
-		}
-	}
-	if input.CredentialsPresent {
-		current := Credentials{}
-		if err := DecryptJSON(s.secret, row.credentialsEncrypted, &current); err != nil {
-			return nil, err
-		}
-		// credentialsPatch 删键（present-null）的按域默认集收敛（M2 严格不变
-		// 式，2026-11-21 五域退役后收窄为 chat 域不变式）：删键若直通归一化，
-		// 会落入写侧供应商缺省默认集，而该缺省集对多个合法组合并不 ⊆ 域允许集
-		// （minimax 缺省 audio_speech 对 video 域越界；volcengine/qwen 缺省
-		// video_get 对 chat/audio 域越界），D6 域外遗留兼容废除后曾是静默击穿
-		// 口。这里在合并前就地把它替换为 DefaultEndpointModesForDomain 的按域
-		// 默认集数组（谓词与下方 allowedModes 计算同源，与新建缺省播种
-		// write.go 同一收敛点），后续流程把它当显式数组走严格 ⊆ allowed 校验
-		// 与持久化，越界组合自然 400 响亮拒绝。legacy credentials 的显式 null
-		// （恢复现值语义）不在此列，键缺省（absent）不重置声明集。
-		// 五域声明面退役：删键收敛不需要（声明面退役）——合并后统一剥键即可。
-		if input.CredentialsPatch && !patchDeclarationRetired {
-			if raw, present := input.Credentials["supported_endpoint_modes"]; present && raw == nil {
-				input.Credentials["supported_endpoint_modes"] = anyStrings(accountscore.DefaultEndpointModesForDomain(
-					row.capabilityDomain, row.providerCode, row.accountType,
-					accountscore.ProtocolPredicate{
-						ProviderCode:              row.providerCode,
-						ProtocolCode:              row.protocolCode,
-						ProtocolVersion:           row.protocolVersion,
-						ProviderProtocolProfileID: row.providerProtocolProfileID,
-					}))
-			}
-		}
-		// 归档 patchOwnerAccountInTransaction（account-management-patch
-		// .repository.ts:338-345）：credentialsPatch 走 null=删键合并，
-		// legacy credentials 走 mergeAccountCredentialsForUpdate 预合并
-		// （api_key 单 Key 替换清空旧池，BUG-0175 D-164/D-165）。
-		requested := input.Credentials
-		var next Credentials
-		if input.CredentialsPatch {
-			next = applyAccountCredentialsPatch(current, requested)
-		} else {
-			next = mergeAccountCredentialsForUpdate(row.accountType, row.oauthType, current, requested)
-		}
-		// 五域声明面退役（AI账户上游接口能力设计 §3）：五域 PATCH 对
-		// supported_endpoint_modes 键提交按忽略处理——合并结果统一剥键（显式
-		// 提交与存量残留一并清除），幂等不报错；落库干净由归一化域上下文兜底
-		// （归一化器对五域同样剥键且不播种默认集）。
-		if patchDeclarationRetired {
-			delete(next, "supported_endpoint_modes")
-		}
-		normalized, err := NormalizeAccountCredentialsForWrite(row.accountType, next, &EndpointModeDefaultContext{
-			ProviderCode:              row.providerCode,
-			AccountType:               row.accountType,
-			ClientCompatibility:       row.clientCompatibility,
-			ProviderProtocolProfileID: row.providerProtocolProfileID,
-			ProtocolCode:              row.protocolCode,
-			ProtocolVersion:           row.protocolVersion,
-			CapabilityDomain:          row.capabilityDomain,
-		})
-		if err != nil {
-			return nil, err
-		}
-		currentCredentials = current
-		haveCredentials = true
-		if !credentialsDeepEqual(current, normalized) {
-			credentialsChanged = true
-			nextCredentials = normalized
-			if credentialValueJSONText(current["base_url"]) != credentialValueJSONText(normalized["base_url"]) {
-				baseURLChanged = true
-			}
-			if !accountApiKeyPoolMembershipEqual(current, normalized) {
-				apiKeyMembershipChanged = true
-			}
-			if credentialValueJSONText(current["supported_endpoint_modes"]) != credentialValueJSONText(normalized["supported_endpoint_modes"]) {
-				endpointModesChanged = true
-			}
-			source, err := requiredAccountCredentialSource(row.accountType, normalized)
-			if err != nil {
-				return nil, err
-			}
-			sealed, err := EncryptJSON(s.secret, map[string]any(normalized))
-			if err != nil {
-				return nil, err
-			}
-			fingerprint := accountCredentialFingerprint(source)
-			addChange("credentials", "已设置", "已变更")
-			// oauth_type 物理列跟随凭据重封（设计 §2.1：仅 account_type=
-			// google_oauth 时非 NULL，三值 = 判定值；读列优先、credentials 回落
-			// 兼容存量行）。变化伴随 credentials 变更项披露，不单列 changedField。
-			nextOAuthType := nullStringForOAuthType(accountOAuthTypeForRegistry(row.accountType, row.oauthType, normalized))
-			// T96-③：重封同步 OAuth 派生列（与 jobs 轮换 store.go、创建
-			// write.go 同口径）——刷新调度按 oauth_access_token_expires_at 列
-			// 扫描（jobs store.go:115-118），缺列使编辑后的新过期时间对调度
-			// 不可见。normalize 管线已把 expires_at 规范化为 canonical RFC3339，
-			// 此处无效值落 NULL 不报错。
-			nextOAuthExpiresAt := sql.NullString{}
-			if value, exists := normalized["expires_at"]; exists {
-				if text, ok := value.(string); ok {
-					if canonical, valid := canonicalRFC3339(strings.TrimSpace(text)); valid {
-						nextOAuthExpiresAt = sql.NullString{String: canonical, Valid: true}
-					}
-				}
-			}
-			nextRefreshTokenPresent := 0
-			if text, ok := normalized["refresh_token"].(string); ok && strings.TrimSpace(text) != "" {
-				nextRefreshTokenPresent = 1
-			}
-			sets = append(sets, "credentials_encrypted = ?", "credential_fingerprint = ?", "credential_mask = ?", "oauth_type = ?",
-				"oauth_access_token_expires_at = ?", "oauth_refresh_token_present = ?")
-			setArgs = append(setArgs, sealed, fingerprint, MaskSecret(source), nextOAuthType, nextOAuthExpiresAt, nextRefreshTokenPresent)
-		}
-	}
-
 	// 严格声明校验（账户能力域不变式；2026-11-21 五域退役后为 chat 域不变式）：
 	// chat 请求显式携带 supported_endpoint_modes 数组时，归一化后的最终声明集
 	// 必须 ⊆ 域允许集（allowed 按库中行现值 capability_domain/provider/type/
@@ -1503,12 +1274,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		if credentialsChanged {
 			declared = credentialEndpointModes(nextCredentials)
 		}
-		allowedModes := accountscore.AllowedEndpointModes(row.capabilityDomain, row.providerCode, row.accountType, accountscore.ProtocolPredicate{
-			ProviderCode:              row.providerCode,
-			ProtocolCode:              row.protocolCode,
-			ProtocolVersion:           row.protocolVersion,
-			ProviderProtocolProfileID: row.providerProtocolProfileID,
-		})
+		allowedModes := accountscore.AllowedEndpointModes(row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset)
 		if outliers := accountscore.OutOfDomainModes(declared, allowedModes); len(outliers) > 0 {
 			return nil, accountscore.CapabilityDomainOutlierError(row.capabilityDomain, outliers)
 		}
@@ -1570,7 +1336,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			if err != nil {
 				return nil, err
 			}
-			if err := assertGeminiEndpointModesCompatible(credentialEndpointModes(finalCreds), row.accountType); err != nil {
+			if err := assertGeminiEndpointModesCompatible(credentialEndpointModes(finalCreds)); err != nil {
 				// 断言族返回普通 error；编辑链按 ValidationError 渲染 400，
 				// 文案保持断言族原文。
 				return nil, &ValidationError{Message: err.Error()}
@@ -1596,7 +1362,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			poolCredentials = nextCredentials
 		}
 		if isAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.connectionDriverCode,
-			row.protocolCode, row.protocolVersion, row.accountType, poolCredentials) {
+			row.protocolCode, row.protocolVersion, poolCredentials) {
 			retained, err := s.hasRetainedActiveAccountAPIKeyState(ctx, tx, row.id,
 				currentCredentials, poolCredentials)
 			if err != nil {
@@ -1605,7 +1371,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			retainedActiveAPIKey = retained
 		}
 	}
-	connectionChanged = connectionsChanged || proxyChanged || baseURLChanged ||
+	connectionChanged = proxyChanged || baseURLChanged ||
 		(apiKeyMembershipChanged && !retainedActiveAPIKey)
 
 	hasStatusInput := input.Status != nil
@@ -1882,7 +1648,6 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		}
 		authorizedInstance := row.authorizationID.Valid && strings.TrimSpace(row.authorizationID.String) != ""
 		enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{
-			AccountType:        row.accountType,
 			Credentials:        currentCredentialsForBalance,
 			AuthorizedInstance: authorizedInstance,
 		}, requestedEnabled)
@@ -1932,9 +1697,9 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		}
 		identityChanged := !balanceIdentityEqual(
 			s.balanceIdentityValue(row.balanceQueryEnabled == 1, currentBalanceConfig, row.providerCode,
-				row.accountType, currentCredentialsForBalance, row.proxyProfileID.String, row.proxyPoolID.String),
+				currentCredentialsForBalance, row.proxyProfileID.String, row.proxyPoolID.String),
 			s.balanceIdentityValue(enabled, nextBalanceConfig, row.providerCode,
-				row.accountType, currentCredentialsForBalance, nextProxyValue, nextProxyPoolValue),
+				currentCredentialsForBalance, nextProxyValue, nextProxyPoolValue),
 		)
 		if identityChanged {
 			balanceIdentityChangedFlag = true
@@ -2049,7 +1814,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	// 不清投影。
 	healthCheckRequired := backgroundProbeNext != 0 &&
 		(connectionChanged || supportedModelsChanged || modelMappingsChanged ||
-			healthCheckModelChanged || healthCheckEndpointModeChanged || endpointModesChanged)
+			healthCheckModelChanged || endpointModesChanged)
 	if healthCheckRequired {
 		sets = append(sets, "next_health_check_at = NULL")
 	}
@@ -2861,7 +2626,7 @@ func parseStoredBalanceConfig(raw string) (map[string]any, error) {
 // proxyPoolID 是代理池设计 §10.3 的池绑定维度：池绑定/改绑改变有效出口，
 // 身份比较必须包含配置池 ID（租约成员迁移的代次重置由余额读面承载，本写面
 // 以配置绑定参与身份，任何池列变化都会重置刷新代次）。
-func (s *Store) balanceIdentityValue(enabled bool, config map[string]any, providerCode, accountType string, credentials Credentials, proxyProfileID any, proxyPoolID any) map[string]any {
+func (s *Store) balanceIdentityValue(enabled bool, config map[string]any, providerCode string, credentials Credentials, proxyProfileID any, proxyPoolID any) map[string]any {
 	fingerprints := []any{}
 	for _, key := range EffectiveAccountApiKeys(credentials) {
 		fingerprints = append(fingerprints, s.balanceAPIKeyFingerprint(key))
@@ -2869,7 +2634,6 @@ func (s *Store) balanceIdentityValue(enabled bool, config map[string]any, provid
 	identity := map[string]any{
 		"enabled":                     enabled,
 		"providerCode":                providerCode,
-		"accountType":                 accountType,
 		"effectiveApiKeyFingerprints": fingerprints,
 	}
 	if config != nil {
@@ -2902,22 +2666,8 @@ func credentialValueJSONText(value any) string {
 	return string(raw)
 }
 
-// healthCheckTrioPresentFields 统计健康检查三件套在补丁载荷中的出现字段数
-// （§8 同现同省契约的判据）。
-func healthCheckTrioPresentFields(input PatchInput) int {
-	fields := 0
-	if input.HealthCheckConnectionPresetCode != nil {
-		fields++
-	}
-	if input.HealthCheckEndpointMode != nil {
-		fields++
-	}
-	if input.HealthCheckModel != nil {
-		fields++
-	}
-	return fields
-}
-
+// healthCheckTrioPresentFields 统计健康检查配置在补丁载荷中的出现字段数
+// （协议单选改造后只剩检查模型一个可编辑字段；连接与形态自动派生）。
 // patchHasMixedEditField mirrors the archive mixed-commit allowlist
 // (account-management-patch.repository.ts:1116-1119): every editable field
 // beyond expectedConfigRevision/clearFailureState counts as a mixed commit.
@@ -2935,9 +2685,7 @@ func patchHasMixedEditField(input PatchInput) bool {
 		input.FallbackEnabled != nil ||
 		input.CredentialsPresent ||
 		input.SupportedModelsPresent ||
-		input.HealthCheckConnectionPresetCode != nil ||
 		input.HealthCheckModel != nil ||
-		input.HealthCheckEndpointMode != nil ||
 		input.TagsPresent ||
 		input.AccountExpiresAtPresent ||
 		input.AvailabilitySchedulePresent ||

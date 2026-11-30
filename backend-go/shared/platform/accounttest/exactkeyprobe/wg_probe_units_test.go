@@ -171,13 +171,8 @@ func TestVerifyResponseJSONDispatch(t *testing.T) {
 	if err := verifyResponse(wgSSEInput("chat_json", "gpt", "profile_gpt_openai_v1"), testChallenge, []byte("<html>")); err == nil {
 		t.Fatal("非 JSON 响应必须报错")
 	}
-	// codeAssist 分支（gemini oauth → verifyGeminiSSE）。
-	codeAssist := wgSSEInput("generate_content_json", "gemini", "profile_gemini_native_v1beta")
-	codeAssist.Type = "google_oauth"
-	codeAssist.OAuthType = "code_assist"
-	if err := verifyResponse(codeAssist, testChallenge, []byte("data: {\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"46\"}]}}]}\n\n")); err != nil {
-		t.Fatalf("codeAssist 分支必须走 Gemini SSE 验证: %v", err)
-	}
+	// Code Assist 分支已随 OAuth 账户形态退场删除
+	//（PLAN-20261130T030430596Z）。
 }
 
 // TestChatCompletedAndGeminiCandidateHelpers 覆盖完成判定助手的边界。
@@ -227,13 +222,8 @@ func TestProbeExactKeyModelRoutesToSelectedKey(t *testing.T) {
 	if result.ErrorCode != "key_model_route_invalid" {
 		t.Fatalf("缺模型必须报 key_model_route_invalid: %#v", result)
 	}
-	// 非 API Key 凭据 → 不支持。
-	oauthInput := input
-	oauthInput.Type = "oauth"
-	result = ProbeExactKeyModel(context.Background(), oauthInput, "fp-a", "gpt-test", "responses_json", ProbeOptions{Secret: secret})
-	if result.ErrorCode != "key_model_credential_type_unsupported" {
-		t.Fatalf("非 API Key 必须报不支持: %#v", result)
-	}
+	// 非 API Key 凭据拒绝臂已随 OAuth 账户形态退场删除
+	//（PLAN-20261130T030430596Z）。
 }
 
 // TestTransportFailureClassification 表驱动覆盖传输失败分类。

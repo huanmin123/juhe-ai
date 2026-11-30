@@ -11,7 +11,6 @@ package accounts
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 )
 
@@ -36,49 +35,3 @@ func TestBug0337EmptyPresetMappingDefaultsToSingleEnabledConnection(t *testing.T
 	}
 }
 
-// TestBug0337EmptyPresetMappingWithMultipleConnectionsRejectedInChinese：多个
-// 启用连接时映射目标无法无歧义默认，必须中文 400 并列出全部候选 preset——
-// 中文文案过 kernel localize 不被改写为「请求参数无效」，用户可归因。
-func TestBug0337EmptyPresetMappingWithMultipleConnectionsRejectedInChinese(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	id := w2PatchAccount(t, env, "BUG-0337 多连接歧义")
-	env.seedAccountConnection(t, id, "xai_openai_v1", "gpt-4o-mini", "gpt-4.1")
-
-	code, payload := w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
-		"modelMappings":[{"sourceModel":"bug0337-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o","targetEndpointFamily":"chat_completions"}]`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("多启用连接映射应 400：%d %v", code, payload)
-	}
-	message, _ := payload["message"].(string)
-	if !strings.Contains(message, "多个启用的上游连接") ||
-		!strings.Contains(message, "gpt_openai_v1") ||
-		!strings.Contains(message, "xai_openai_v1") {
-		t.Fatalf("应中文列出候选 preset（localize 不改写）：%v", payload["message"])
-	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ?`, id); got != 0 {
-		t.Fatalf("被拒 PATCH 不应落映射行：%d", got)
-	}
-}
-
-// TestBug0337ZeroEnabledConnectionsRejectedInChinese：零启用连接时映射目标
-// 无可回退，中文 400 可归因。
-func TestBug0337ZeroEnabledConnectionsRejectedInChinese(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	id := w2PatchAccount(t, env, "BUG-0337 零连接")
-	// createPayload 自带一条启用连接；停用后构成零启用连接形态。
-	env.exec(t, `UPDATE account_connections SET enabled = 0 WHERE account_id = ?`, id)
-
-	// target 取支持集合内的 gpt-4.1，避免 T52 门（支持集合校验）先于连接解析拒绝。
-	code, payload := w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"bug0337-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4.1","targetEndpointFamily":"chat_completions"}]`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("零启用连接映射应 400：%d %v", code, payload)
-	}
-	message, _ := payload["message"].(string)
-	if !strings.Contains(message, "没有启用的上游连接") {
-		t.Fatalf("应中文提示无启用连接（localize 不改写）：%v", payload["message"])
-	}
-}

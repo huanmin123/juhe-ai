@@ -22,7 +22,6 @@ import {
   DOMAIN_MODEL_MODES,
   accountCapabilityDomainLabel,
   allowedEndpointModesFor,
-  capabilityDomainAccountTypes,
   capabilityDomainIsMedia,
   capabilityDomainSupportsDeclaration,
   defaultEndpointModesForCapabilityDomain,
@@ -304,9 +303,9 @@ const volcengineProfile = testProfileById(TEST_PROFILE_IDS.volcengineArk)
 const volcengineOpenSpeechProfile = testProfileById(TEST_PROFILE_IDS.volcengineOpenSpeech)
 const qwenProfile = testProfileById(TEST_PROFILE_IDS.qwen)
 
-describe('allowedEndpointModesFor：chat 域允许集 = 13 值对话锚集合 ∩ 供应商词表（v8-A + 向量/重排拆分）', () => {
-  it('gpt：chat×2+responses×2（embeddings_json 已随向量域拆分退出 chat 域）', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: gptProfile, accountType: 'api_key' })).toEqual([
+describe('allowedEndpointModesFor：chat 域允许集 = 投影 chat modes ∩ 域锚集合', () => {
+  it('gpt：chat×2 + responses×2（embeddings_json 已随向量域拆分退出 chat 域）', () => {
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: gptProfile })).toEqual([
       'chat_json',
       'chat_sse',
       'responses_json',
@@ -314,69 +313,43 @@ describe('allowedEndpointModesFor：chat 域允许集 = 13 值对话锚集合 �
     ])
   })
 
-  it('anthropic：仅 messages 对 + token counting，无协议面可选项', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: anthropicProfile, accountType: 'api_key' })).toEqual([
+  it('anthropic：仅 messages 对 + token counting', () => {
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: anthropicProfile })).toEqual([
       'messages_json',
       'messages_sse',
       'message_token_counting'
     ])
   })
 
-  it('deepseek / glm / xai / gemini OpenAI Chat：v8-A 后收敛对话族，向量/重排 mode 不再出现在任何 chat 词表', () => {
-    const deepseekAllowed = allowedEndpointModesFor({ capabilityDomain: 'chat', profile: deepseekProfile, accountType: 'api_key' })
+  it('deepseek / glm / xai / gemini OpenAI Chat：对话族内按投影词表收敛', () => {
+    const deepseekAllowed = allowedEndpointModesFor({ capabilityDomain: 'chat', profile: deepseekProfile })
     expect(deepseekAllowed).toContain('responses_json')
     expect(deepseekAllowed).not.toContain('images_json')
-    expect(deepseekAllowed).not.toContain('audio_transcription_json')
-    expect(deepseekAllowed).not.toContain('realtime_session')
-    expect(deepseekAllowed).not.toContain('video_create')
     expect(deepseekAllowed).not.toContain('embeddings_json')
     expect(deepseekAllowed).not.toContain('rerank_json')
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: glmProfile, accountType: 'api_key' })).toEqual([
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: glmProfile })).toEqual([
       'chat_json',
       'chat_sse'
     ])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: xaiProfile, accountType: 'api_key' })).toContain('responses_sse')
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiOpenAIChatProfile, accountType: 'api_key' })).toEqual([
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: xaiProfile })).toContain('responses_sse')
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiOpenAIChatProfile })).toEqual([
       'chat_json',
       'chat_sse'
     ])
-    expect(endpointModesForProfile(geminiOpenAIChatProfile)).toEqual(['chat_json', 'chat_sse'])
-    // OpenAI/OAuth 与后端 openAIFamilyVocabulary(oauth) 对齐：只允许 responses
-    // 对，不得因共用 profile 展示 chat 或 embeddings。
-    expect(endpointModesForProfile(gptProfile, 'oauth')).toEqual(['responses_json', 'responses_sse'])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: gptProfile, accountType: 'oauth' })).toEqual([
-      'responses_json',
-      'responses_sse'
-    ])
-    // 拆分后缺省域参数按 chat 收敛：词表不再含 embeddings_json / rerank_json。
-    expect(endpointModesForProfile(gptProfile)).not.toContain('embeddings_json')
-    expect(endpointModesForProfile(qwenProfile)).not.toContain('embeddings_json')
-    expect(endpointModesForProfile(qwenProfile)).not.toContain('rerank_json')
+    expect(endpointModesForProfile(geminiOpenAIChatProfile, 'chat')).toEqual(['chat_json', 'chat_sse'])
+    expect(endpointModesForProfile(gptProfile, 'chat')).not.toContain('embeddings_json')
+    expect(endpointModesForProfile(qwenProfile, 'chat')).not.toContain('rerank_json')
   })
 
-  it('向量/重排独立域：五域退役后允许集恒为空集（声明集仅 chat 持有）', () => {
-    // 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：embedding/rerank 域不再
-    // 有「允许集」概念，任何供应商×账户类型组合都返回空集；创建墙类型判定由
-    // capabilityDomainAccountTypes 承担（见下方用例）。
+  it('向量/重排独立域：声明面退役后允许集恒为空集', () => {
     for (const profile of [gptProfile, qwenProfile, glmProfile, volcengineProfile, xaiProfile, deepseekProfile, anthropicProfile, geminiNativeProfile, geminiOpenAIChatProfile, minimaxProfile]) {
-      expect(allowedEndpointModesFor({ capabilityDomain: 'embedding', profile, accountType: 'api_key' })).toEqual([])
-      expect(allowedEndpointModesFor({ capabilityDomain: 'rerank', profile, accountType: 'api_key' })).toEqual([])
-      expect(allowedEndpointModesFor({ capabilityDomain: 'embedding', profile, accountType: 'oauth' })).toEqual([])
-      expect(allowedEndpointModesFor({ capabilityDomain: 'rerank', profile, accountType: 'oauth' })).toEqual([])
+      expect(allowedEndpointModesFor({ capabilityDomain: 'embedding', profile })).toEqual([])
+      expect(allowedEndpointModesFor({ capabilityDomain: 'rerank', profile })).toEqual([])
     }
   })
 
-  it('向量/重排域可建账户类型：api_key 按词表求交非空保留，oauth 自然被过滤', () => {
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'embedding', providerCode: 'gpt', profile: gptProfile })).toEqual(['api_key'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'embedding', providerCode: 'qwen', profile: qwenProfile })).toEqual(['api_key'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'rerank', providerCode: 'qwen', profile: qwenProfile })).toEqual(['api_key'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'embedding', providerCode: 'glm', profile: glmProfile })).toEqual([])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'rerank', providerCode: 'gpt', profile: gptProfile })).toEqual([])
-  })
-
   it('gemini native：generateContent/interactions/countTokens/embedContent，images_json 不在词表', () => {
-    // 顺序直接来自 registry chat endpointModeCombos（mode 字典序），不再由前端族规则重排。
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiNativeProfile, accountType: 'api_key' })).toEqual([
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiNativeProfile })).toEqual([
       'count_tokens',
       'embed_content',
       'generate_content_json',
@@ -387,7 +360,7 @@ describe('allowedEndpointModesFor：chat 域允许集 = 13 值对话锚集合 �
   })
 
   it('minimax 纯媒体词表与 chat 域求交为空集（无 chat 域）', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxProfile, accountType: 'api_key' })).toEqual([])
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxProfile })).toEqual([])
   })
 
   it('允许集是词表与域集合的子集：任何域结果都不含词表外值', () => {
@@ -395,188 +368,54 @@ describe('allowedEndpointModesFor：chat 域允许集 = 13 值对话锚集合 �
     const vocabulary = new Set<string>(allAccountEndpointModes)
     for (const profile of profiles) {
       for (const domain of ACCOUNT_CAPABILITY_DOMAINS) {
-        for (const mode of allowedEndpointModesFor({ capabilityDomain: domain, profile, accountType: 'api_key' })) {
+        for (const mode of allowedEndpointModesFor({ capabilityDomain: domain, profile })) {
           expect(vocabulary.has(mode), `${profile.providerCode}/${profile.id} 域 ${domain} 出现词表外值 ${mode}`).toBe(true)
         }
       }
     }
   })
-
-  it('自定义向量/重排模型按域参数化的档案可声明 mode 进入账户模型下拉', () => {
-    const models = [
-      { label: 'custom-embed', value: 'custom-embed', supportedApiProtocols: ['embeddings' as const] },
-      { label: 'custom-rerank', value: 'custom-rerank', supportedApiProtocols: ['rerank' as const] },
-      { label: 'custom-chat', value: 'custom-chat', supportedApiProtocols: ['chat_completions' as const] }
-    ]
-    // chat 域（缺省）：拆分后 chat 词表不含 embeddings_json / rerank_json，
-    // embedding/rerank 模型不再进入对话账户模型下拉（域 mode 白名单同步收窄）。
-    const gptValues = providerModelsForProtocolProfile(models, gptProfile as unknown as ProviderProtocolProfileDefinition).map((model) => model.value)
-    expect(gptValues).toContain('custom-chat')
-    expect(gptValues).not.toContain('custom-embed')
-    expect(gptValues).not.toContain('custom-rerank')
-    // embedding 域：gpt/qwen 词表放行 embeddings 协议；rerank 协议不进 gpt。
-    const gptEmbeddingValues = providerModelsForProtocolProfile(
-      models,
-      gptProfile as unknown as ProviderProtocolProfileDefinition,
-      'api_key',
-      'embedding'
-    ).map((model) => model.value)
-    expect(gptEmbeddingValues).toContain('custom-embed')
-    expect(gptEmbeddingValues).toContain('custom-chat')
-    expect(gptEmbeddingValues).not.toContain('custom-rerank')
-    // rerank 域：仅 qwen 词表放行 rerank 协议；embeddings 协议不随 rerank 域放行。
-    const qwenRerankValues = providerModelsForProtocolProfile(
-      models,
-      qwenProfile as unknown as ProviderProtocolProfileDefinition,
-      'api_key',
-      'rerank'
-    ).map((model) => model.value)
-    expect(qwenRerankValues).toContain('custom-rerank')
-    expect(qwenRerankValues).not.toContain('custom-embed')
-    const qwenEmbeddingValues = providerModelsForProtocolProfile(
-      models,
-      qwenProfile as unknown as ProviderProtocolProfileDefinition,
-      'api_key',
-      'embedding'
-    ).map((model) => model.value)
-    expect(qwenEmbeddingValues).toContain('custom-embed')
-    expect(qwenEmbeddingValues).not.toContain('custom-rerank')
-    // volcengine 现役向量面报 400（词表无 embeddings_json）：embedding 域不放行。
-    const volcValues = providerModelsForProtocolProfile(
-      models,
-      volcengineProfile as unknown as ProviderProtocolProfileDefinition,
-      'api_key',
-      'embedding'
-    ).map((model) => model.value)
-    expect(volcValues).not.toContain('custom-embed')
-    // glm 的 OpenAI 收窄词表不含 embeddings_json（后端 glmOpenAINarrowedVocabulary），
-    // embedding 域也不得把 embedding 模型展示成可绑定。
-    const glmValues = providerModelsForProtocolProfile(
-      models,
-      glmProfile as unknown as ProviderProtocolProfileDefinition,
-      'api_key',
-      'embedding'
-    ).map((model) => model.value)
-    expect(glmValues).not.toContain('custom-embed')
-    expect(glmValues).not.toContain('custom-rerank')
-    // OpenAI OAuth 写侧只保留 Responses 对：模型下拉必须收敛到 responses，
-    // 不能展示 chat-only/embedding/rerank 模型（后端 openAIFamilyVocabulary("oauth")）。
-    const oauthModels = [
-      ...models,
-      { label: 'custom-responses', value: 'custom-responses', supportedApiProtocols: ['responses' as const] }
-    ]
-    const oauthValues = providerModelsForProtocolProfile(
-      oauthModels,
-      gptProfile as unknown as ProviderProtocolProfileDefinition,
-      'oauth'
-    ).map((model) => model.value)
-    expect(oauthValues).toContain('custom-responses')
-    expect(oauthValues).not.toContain('custom-chat')
-    expect(oauthValues).not.toContain('custom-embed')
-    expect(oauthValues).not.toContain('custom-rerank')
-  })
 })
 
-describe('allowedEndpointModesFor：媒体域五域退役（允许集恒空，矩阵语义由创建墙承担）', () => {
-  // 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：图像/音频/视频域不再有
-  // 「允许集」；域×供应商矩阵只服务创建墙（capabilityDomainAccountTypes）与
-  // 域默认检查形态，声明面恒为空集。
+describe('allowedEndpointModesFor：媒体域声明面退役（允许集恒空）', () => {
   const mediaProfiles = [gptProfile, xaiProfile, glmProfile, geminiNativeProfile, minimaxProfile, volcengineProfile, volcengineOpenSpeechProfile, qwenProfile, deepseekProfile, anthropicProfile, geminiOpenAIChatProfile]
 
-  it('媒体域（video/audio/image）任何供应商×账户类型组合都返回空集', () => {
+  it('媒体域（video/audio/image）任何供应商×协议都返回空集', () => {
     for (const profile of mediaProfiles) {
-      for (const accountType of ['api_key', 'oauth', 'google_oauth'] as const) {
-        expect(allowedEndpointModesFor({ capabilityDomain: 'video', profile, accountType })).toEqual([])
-        expect(allowedEndpointModesFor({ capabilityDomain: 'audio', profile, accountType })).toEqual([])
-        expect(allowedEndpointModesFor({ capabilityDomain: 'image', profile, accountType })).toEqual([])
-      }
+      expect(allowedEndpointModesFor({ capabilityDomain: 'video', profile })).toEqual([])
+      expect(allowedEndpointModesFor({ capabilityDomain: 'audio', profile })).toEqual([])
+      expect(allowedEndpointModesFor({ capabilityDomain: 'image', profile })).toEqual([])
     }
-  })
-
-  it('volcengine 档案×音频域创建墙：Ark 无可创建类型，OpenSpeech 可建 api_key（声明集仍为空）', () => {
-    expect(capabilityDomainAccountTypes({
-      capabilityDomain: 'audio',
-      providerCode: 'volcengine',
-      profile: volcengineProfile
-    })).toEqual([])
-    expect(allowedEndpointModesFor({
-      capabilityDomain: 'audio',
-      profile: volcengineProfile,
-      accountType: 'api_key'
-    })).toEqual([])
-    expect(capabilityDomainAccountTypes({
-      capabilityDomain: 'audio',
-      providerCode: 'volcengine',
-      profile: volcengineOpenSpeechProfile
-    })).toEqual(['api_key'])
-    expect(allowedEndpointModesFor({
-      capabilityDomain: 'audio',
-      profile: volcengineOpenSpeechProfile,
-      accountType: 'api_key'
-    })).toEqual([])
-  })
-})
-
-describe('allowedEndpointModesFor：账户类型门与五域退役空集（清单表：媒体域 = api_key ∪ gemini native google_oauth）', () => {
-  it('gpt/xai/anthropic 系 oauth 不可媒体：允许集为空（五域退役后全域空集）', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'video', profile: gptProfile, accountType: 'oauth' })).toEqual([])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'audio', profile: xaiProfile, accountType: 'oauth' })).toEqual([])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'image', profile: gptProfile, accountType: 'oauth' })).toEqual([])
-  })
-
-  it('gemini native google_oauth 媒体域允许集同为空集（声明面退役），类型判定仍放行', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'video', profile: geminiNativeProfile, accountType: 'google_oauth' })).toEqual([])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'audio', profile: geminiNativeProfile, accountType: 'google_oauth' })).toEqual([])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'video', providerCode: 'gemini', profile: geminiNativeProfile })).toEqual(['api_key', 'google_oauth'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'audio', providerCode: 'gemini', profile: geminiNativeProfile })).toEqual(['api_key', 'google_oauth'])
-  })
-
-  it('google_oauth 非 gemini native（无矩阵行）媒体域为空', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'video', profile: gptProfile, accountType: 'google_oauth' })).toEqual([])
-  })
-
-  it('capabilityDomainAccountTypes：媒体域 api_key 全量、google_oauth 仅 gemini native；gemini 图像域为空（另行立项）；chat 域返回空（不裁剪现行类型选择）', () => {
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'image', providerCode: 'gemini', profile: geminiNativeProfile })).toEqual([])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'video', providerCode: 'volcengine', profile: volcengineProfile })).toEqual(['api_key'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'audio', providerCode: 'volcengine', profile: volcengineProfile })).toEqual([])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'audio', providerCode: 'volcengine', profile: volcengineOpenSpeechProfile })).toEqual(['api_key'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'chat', profile: gptProfile })).toEqual([])
   })
 })
 
 describe('defaultEndpointModesForCapabilityDomain：默认集按域收窄', () => {
-  it('chat 域默认集：现行默认本就域内的供应商与 defaultEndpointModesForAccount 逐项一致（BUG-0323 根治 I3 新口径）', () => {
-    const cases: Array<{ profile: AccountProviderProfileLike; type: 'api_key' | 'oauth' | 'google_oauth' }> = [
-      { profile: gptProfile, type: 'api_key' },
-      { profile: gptProfile, type: 'oauth' },
-      { profile: glmProfile, type: 'api_key' },
-      { profile: anthropicProfile, type: 'api_key' },
-      { profile: geminiNativeProfile, type: 'api_key' },
-      { profile: geminiNativeProfile, type: 'google_oauth' },
-      { profile: minimaxProfile, type: 'api_key' }
+  it('chat 域默认集与 defaultEndpointModesForAccount 逐项一致（BUG-0323 根治 I3 新口径）', () => {
+    const cases: AccountProviderProfileLike[] = [
+      gptProfile,
+      glmProfile,
+      anthropicProfile,
+      geminiNativeProfile,
+      minimaxProfile
     ]
-    for (const item of cases) {
-      expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: item.profile, type: item.type }))
-        .toEqual(defaultEndpointModesForAccount({ profile: item.profile, type: item.type }))
+    for (const profile of cases) {
+      expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile }))
+        .toEqual(defaultEndpointModesForAccount({ profile }))
     }
   })
 
   it('chat 域默认集：现行默认不含对话值的供应商落词表内基础对话对', () => {
-    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: volcengineProfile, type: 'api_key' }))
+    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: volcengineProfile }))
       .toEqual(['chat_json', 'chat_sse'])
-    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: qwenProfile, type: 'api_key' }))
+    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: qwenProfile }))
       .toEqual(['chat_json', 'chat_sse'])
   })
 
   it('五域退役：五域默认集恒为空集（创建不播种声明集）', () => {
-    // 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：任何供应商×类型组合
-    // 都不播种默认集。
     for (const profile of [gptProfile, qwenProfile, glmProfile, volcengineProfile, volcengineOpenSpeechProfile, xaiProfile, geminiNativeProfile, minimaxProfile]) {
       for (const domain of ['video', 'audio', 'image', 'embedding', 'rerank'] as const) {
-        expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: domain, profile, type: 'api_key' })).toEqual([])
+        expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: domain, profile })).toEqual([])
       }
     }
-    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'video', profile: geminiNativeProfile, type: 'google_oauth' })).toEqual([])
   })
 })
 
@@ -708,43 +547,5 @@ describe('preferredMediaDomainProviderCode：媒体域新建默认供应商收�
       providers: [geminiNative],
       providerCodesWithDomainModels: new Set(['gemini'])
     })).toBe('gemini')
-  })
-})
-
-describe('connectorUsage 驱动的媒体域创建墙（P5c2：投影唯一来源）', () => {
-  it.each([
-    ['minimax', TEST_PROFILE_IDS.minimax, ['video', 'audio']],
-    // volcengine 的媒体域按档案拆分：Ark 承接 chat/video/image，OpenSpeech 承接 audio。
-    ['volcengine', TEST_PROFILE_IDS.volcengineArk, ['video', 'image']],
-    ['volcengine', TEST_PROFILE_IDS.volcengineOpenSpeech, ['audio']],
-    ['qwen', TEST_PROFILE_IDS.qwen, ['video', 'audio', 'embedding', 'rerank']]
-  ] as const)('%s/%s 按档案×域可建户', (code, profileId, domains) => {
-    const profile = testProfileById(profileId)
-    for (const domain of ['video', 'audio', 'image'] as const) {
-      expect(capabilityDomainAccountTypes({
-        capabilityDomain: domain,
-        providerCode: code,
-        profile
-      }), `${code}/${profileId} 域 ${domain} 可建户判定不符`).toEqual((domains as readonly string[]).includes(domain) ? ['api_key'] : [])
-    }
-  })
-
-  it('gpt：api_key 支持全部五个媒体/向量域，oauth 仅 chat（qwen 承载向量/重排）', () => {
-    const gpt = testProviderByCode('gpt')
-    const apiKeyProfile = gpt.protocolProfiles[0]
-    const oauthProfile = gpt.protocolProfiles[0]
-    expect(apiKeyProfile.connectorUsage?.api_key?.domains).toEqual(['chat', 'video', 'audio', 'image', 'embedding'])
-    expect(oauthProfile.connectorUsage?.oauth?.domains).toEqual(['chat'])
-    for (const domain of ['video', 'audio', 'image', 'embedding'] as const) {
-      expect(capabilityDomainAccountTypes({ capabilityDomain: domain, providerCode: 'gpt', profile: apiKeyProfile })).toEqual(['api_key'])
-    }
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'rerank', providerCode: 'gpt', profile: apiKeyProfile })).toEqual([])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'embedding', providerCode: 'qwen', profile: testProfileById(TEST_PROFILE_IDS.qwen) })).toEqual(['api_key'])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'rerank', providerCode: 'qwen', profile: testProfileById(TEST_PROFILE_IDS.qwen) })).toEqual(['api_key'])
-  })
-
-  it('minimax 纯媒体投影无 chat 域（chat 允许集为空）', () => {
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxProfile, accountType: 'api_key' })).toEqual([])
-    expect(capabilityDomainAccountTypes({ capabilityDomain: 'chat', profile: minimaxProfile })).toEqual([])
   })
 })

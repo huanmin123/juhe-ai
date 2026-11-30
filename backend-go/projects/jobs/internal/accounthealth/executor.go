@@ -30,12 +30,6 @@ func ExecuteInputProbe(ctx context.Context, store *Store, lease OwnerLease, inpu
 	if !request.Deadline.IsZero() && !request.Deadline.After(now(options)) {
 		return newOutcome(input, request, exactkeyprobe.ProbeResult{Outcome: exactkeyprobe.OutcomeTaskFailed, ErrorCode: "request_deadline_elapsed", ErrorMessage: "探活请求已过期"}, nil, now(options)), nil
 	}
-	if input.Type == "oauth" || input.Type == "google_oauth" {
-		if input.OAuthAccess == nil {
-			return newOutcome(input, request, exactkeyprobe.ProbeResult{Outcome: exactkeyprobe.OutcomeTaskFailed, ErrorCode: "oauth_access_missing", ErrorMessage: "OAuth access token 缺失"}, nil, now(options)), nil
-		}
-		return newOutcome(input, request, exactkeyprobe.ProbeOpenAI(ctx, input, *input.OAuthAccess, options), nil, now(options)), nil
-	}
 	if len(input.APIKeys) == 0 || strings.TrimSpace(input.KeySetFingerprint) == "" {
 		return newOutcome(input, request, exactkeyprobe.ProbeResult{Outcome: exactkeyprobe.OutcomeTaskFailed, ErrorCode: "api_key_pool_missing", ErrorMessage: "API Key pool 缺失"}, nil, now(options)), nil
 	}

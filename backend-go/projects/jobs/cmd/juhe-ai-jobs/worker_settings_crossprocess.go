@@ -18,7 +18,7 @@ import (
 // settingsCrossProcessState 在已缓存的 OAuth 跨进程 Redis 客户端上派生独立
 // settings 域客户端：版本键与 OAuth 锁/凭据/状态域隔离，但不额外开连接池。
 func (a *workerAssembly) settingsCrossProcessState() (*crossprocessstate.Client, error) {
-	_, redisClient, err := a.oauthCrossProcessState()
+	_, redisClient, err := a.crossProcessState()
 	if err != nil || redisClient == nil {
 		return nil, err
 	}
@@ -29,11 +29,11 @@ func (a *workerAssembly) settingsCrossProcessState() (*crossprocessstate.Client,
 // accountStateVersionBumper 返回 proberepo 可用的账户状态版本端口；未配置
 // Redis 时 nil（保持既有窗口）。
 func (a *workerAssembly) accountStateVersionBumper() proberepo.AccountStateVersionBumper {
-	client, _, err := a.oauthCrossProcessState()
+	client, _, err := a.crossProcessState()
 	if err != nil || client == nil {
 		return nil
 	}
-	return oauthRuntimeStateBumper{client: client}
+	return runtimeStateBumper{client: client}
 }
 
 // settingsVersionReader 返回读取 system_settings 版本的函数；nil 表示未接线。

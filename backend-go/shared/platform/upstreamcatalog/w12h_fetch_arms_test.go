@@ -1,8 +1,9 @@
 package upstreamcatalog
 
 // w12h 补充 arms：共享 client 直连/代理错误分类、请求构造失败、空响应、
-// 有界读取错误、gemini google_oauth 头、非对象 payload 与条目过滤、
-// IntersectModelIDs 的空串/去重与提前收口。
+// 有界读取错误、非对象 payload 与条目过滤、IntersectModelIDs 的空串/去重
+// 与提前收口。gemini google_oauth 头分支已随 OAuth 账户形态退场删除
+//（PLAN-20261130T030430596Z）。
 
 import (
 	"context"
@@ -13,42 +14,6 @@ import (
 	"strings"
 	"testing"
 )
-
-func TestW12HGeminiOAuthHeaders(t *testing.T) {
-	var gotHeader http.Header
-	doer := &stubDoer{handler: func(r *http.Request) (*http.Response, error) {
-		gotHeader = r.Header.Clone()
-		return jsonResponse(http.StatusOK, `{"models":[{"name":"models/gemini-pro"}]}`)
-	}}
-	ids, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
-		BaseURL: "https://w12h.invalid", ProtocolCode: "gemini", Credential: "w12h-token",
-		CredentialType: "google_oauth", OAuthQuotaProjectID: "w12h-project", Doer: doer,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotHeader.Get("Authorization") != "Bearer w12h-token" || gotHeader.Get("x-goog-user-project") != "w12h-project" || gotHeader.Get("x-goog-api-key") != "" {
-		t.Fatalf("google_oauth 头不符: %v", gotHeader)
-	}
-	if len(ids) != 1 || ids[0] != "gemini-pro" {
-		t.Fatalf("gemini 目录解析不符: %v", ids)
-	}
-
-	// 无 quota project 时不写 x-goog-user-project。
-	doer.handler = func(r *http.Request) (*http.Response, error) {
-		gotHeader = r.Header.Clone()
-		return jsonResponse(http.StatusOK, `{"models":[]}`)
-	}
-	if _, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
-		BaseURL: "https://w12h.invalid", ProtocolCode: "gemini", Credential: "w12h-token",
-		CredentialType: "google_oauth", Doer: doer,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if gotHeader.Get("Authorization") != "Bearer w12h-token" || gotHeader.Get("x-goog-user-project") != "" {
-		t.Fatalf("无 project 的 google_oauth 头不符: %v", gotHeader)
-	}
-}
 
 func TestW12HSharedClientAndProxyErrorClassification(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

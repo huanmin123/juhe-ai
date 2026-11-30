@@ -1,16 +1,10 @@
 <template>
   <section class="account-entry-section" :class="{ 'pick-mode': !editing }">
-    <!-- 编辑/克隆态：维持既有结构（disabled 接入方式 segmented + 供应商徽标），不渲染卡片墙 -->
+    <!-- 编辑态：协议只读展示（协议由 connector options 唯一派生，不允许改选） -->
     <template v-if="editing">
-      <div v-if="showAccountTypePicker" class="account-entry-head">
-        <span class="entry-label">账户类型</span>
-        <!-- 不用 block：block 会撑满容器并均分列宽，长接入方式名（如 Grok OAuth）被省略截断 -->
-        <a-segmented
-          :value="selectedAccountTypeChoiceValue"
-          :disabled="editing"
-          :options="segmentedTypeOptions"
-          @change="handleTypeChange"
-        />
+      <div class="account-entry-head">
+        <span class="entry-label">协议</span>
+        <span class="protocol-readonly">{{ selectedProtocolLabel }}</span>
       </div>
       <div class="account-entry-meta">
         <a-tag color="blue">{{ selectedProvider?.name || providerCode || '未选择' }}</a-tag>
@@ -52,14 +46,14 @@
           <span class="provider-summary-name">{{ selectedProvider?.name || providerCode || '未选择' }}</span>
           <a-button size="small" @click="handlePickerExpand">更换</a-button>
         </div>
-        <div v-if="showAccountTypePicker" class="account-entry-head">
-          <span class="entry-label">账户类型</span>
-          <!-- 不用 block：block 会撑满容器并均分列宽，长接入方式名（如 Grok OAuth）被省略截断 -->
+        <div class="account-entry-head">
+          <span class="entry-label">协议</span>
+          <span v-if="!showProtocolPicker" class="protocol-readonly">{{ selectedProtocolLabel || '暂无可用协议' }}</span>
           <a-segmented
-            :value="selectedAccountTypeChoiceValue"
-            :disabled="editing"
-            :options="segmentedTypeOptions"
-            @change="handleTypeChange"
+            v-else
+            :value="selectedProtocolValue"
+            :options="segmentedProtocolOptions"
+            @change="handleProtocolChange"
           />
         </div>
       </template>
@@ -69,15 +63,14 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { AccountType, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountProtocolFamily, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import ProviderIcon from '@/components/ProviderIcon.vue'
-import { accountTypeText } from './accountBasicFormatters'
-import type { AccountTypeChoice } from './accountEditFormDisplay'
+import { accountProtocolFamilyText, type AccountProtocolChoice } from './accountEditFormDisplay'
 
 const props = withDefaults(defineProps<{
-  accountType: AccountType
-  accountTypeChoices: AccountTypeChoice[]
   editing: boolean
+  protocolChoices: AccountProtocolChoice[]
+  protocolFamily: AccountProtocolFamily
   providerCode: string
   providers: ProviderDefinition[]
   selectedProtocolProfile?: ProviderProtocolProfileDefinition
@@ -96,7 +89,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'select-provider', providerCode: string): void
-  (event: 'select-type-choice', value: string): void
+  (event: 'select-protocol', value: string): void
   (event: 'picker-expanded-change', expanded: boolean): void
 }>()
 
@@ -134,23 +127,29 @@ const visibleProviders = computed(() => {
   return [...withAccounts, ...withoutAccounts].map((item) => item.provider)
 })
 
-// 选项只展示接入方式短码（tag），供应商名由下方供应商徽标承载，避免多类型供应商逐项重复前缀；
-// 完整「供应商 + 接入方式」全称由弹框标题（typeTitle = label）呈现。
-const segmentedTypeOptions = computed(() => props.accountTypeChoices.map((item) => ({
+// 选项只展示协议短名（OpenAI/Anthropic/Gemini/媒体）；供应商名由上方摘要承载。
+const segmentedProtocolOptions = computed(() => props.protocolChoices.map((item) => ({
   label: item.tag,
   value: item.value
 })))
 
-const selectedAccountTypeChoiceValue = computed(() => {
+const selectedProtocolChoice = computed(() => {
   const selectedProfileId = props.selectedProtocolProfile?.id ?? ''
-  return props.accountTypeChoices.find((item) => item.type === props.accountType && item.providerProtocolProfileId === selectedProfileId)?.value
-    ?? props.accountTypeChoices.find((item) => item.type === props.accountType)?.value
-    ?? ''
+  return props.protocolChoices.find((item) => item.providerProtocolProfileId === selectedProfileId)
+    ?? props.protocolChoices.find((item) => item.protocolFamily === props.protocolFamily)
+    ?? props.protocolChoices[0]
 })
-const showAccountTypePicker = computed(() => props.accountTypeChoices.length > 1)
+const selectedProtocolValue = computed(() => selectedProtocolChoice.value?.value ?? '')
+const selectedProtocolLabel = computed(() => {
+  const choice = selectedProtocolChoice.value
+  if (choice) return choice.tag
+  return props.protocolFamily ? accountProtocolFamilyText(props.protocolFamily) : ''
+})
+// 只有一个协议时显示静态协议名；多协议才渲染单选控件（编辑态恒只读）。
+const showProtocolPicker = computed(() => !props.editing && props.protocolChoices.length > 1)
 
-function handleTypeChange(value: string | number): void {
-  emit('select-type-choice', String(value))
+function handleProtocolChange(value: string | number): void {
+  emit('select-protocol', String(value))
 }
 
 // 点选卡片只上报既有 select-provider 事件并进入阶段二（配置）；表单重置仍由上层 selectProvider 链完成。
@@ -166,10 +165,10 @@ function handlePickerExpand(): void {
 }
 
 function providerAccountTypeTags(provider: ProviderDefinition): string[] {
-  const types = provider.protocolProfiles.length
-    ? provider.protocolProfiles.flatMap((profile) => profile.accountTypes)
-    : provider.accountTypes
-  return [...new Set(types)].map((type) => accountTypeText(type))
+  const families = provider.protocolProfiles
+    .filter((profile) => profile.enabled)
+    .map((profile) => profile.protocolFamily)
+  return [...new Set(families)].map((family) => accountProtocolFamilyText(family))
 }
 
 function accountCountText(providerCode: string): string {
@@ -202,6 +201,12 @@ function accountCountText(providerCode: string): string {
 
 .entry-label {
   color: var(--juhe-fg-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.protocol-readonly {
+  color: var(--juhe-fg);
   font-size: 13px;
   font-weight: 600;
 }

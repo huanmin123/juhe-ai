@@ -27,15 +27,5 @@ func createLegacyRecordMaintenanceTable(t *testing.T, db *sql.DB) {
 	}
 }
 
-// seedGatewaySnapshotRow 按 gateway internal/recordmaintenance
-// DurableDispatch.EnqueueAccountUsageSnapshotUpsert 的落行形状逐列写入
-// （同列集、同哨兵值、同规范化 updatedAt），作为消费侧契约的输入。
-func seedGatewaySnapshotRow(t *testing.T, db *sql.DB, id, accountID, snapshotJSON, updatedAt string) {
-	t.Helper()
-	if _, err := db.Exec(`INSERT INTO record_maintenance_jobs
-		(id, type, cutoff_at, batch_size, max_batches, created_at, account_id, kind, source, snapshot_json, updated_at)
-		VALUES (?, 'account_usage_snapshot_upsert', '', 0, 0, ?, ?, 'openai_codex', 'gateway_error', ?, ?)`,
-		id, updatedAt, accountID, snapshotJSON, updatedAt); err != nil {
-		t.Fatalf("seed gateway snapshot row: %v", err)
-	}
-}
+// seedGatewaySnapshotRow 已随 OAuth 用量快照通道退场删除
+//（PLAN-20261130T030430596Z）。

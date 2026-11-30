@@ -84,7 +84,7 @@ func TestW11DAccountsCacheErrorArms(t *testing.T) {
 	// 坏账户过期时间：缓存条目构建报错。
 	expiredBad := "bad-expiry"
 	account2 := testAccount("a_bad_exp", "sys")
-	account2.ExpiresAt = &expiredBad
+	account2.AccountExpiresAt = &expiredBad
 	models.accounts["gexp"] = OpenAIAccountsForGroupResult{Accounts: []OpenAIAccountSecret{account2}}
 	if _, err := svc2.ListCachedOpenAIAccountsForGroup(ctx, "gexp", "sys", CachedOpenAIAccountsForGroupOptions{}); err == nil {
 		t.Fatal("坏 expiresAt 必须拒绝缓存")
@@ -92,7 +92,7 @@ func TestW11DAccountsCacheErrorArms(t *testing.T) {
 	// 覆盖层：不可用账户被剔除。
 	past := w11dClock.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano)
 	account3 := testAccount("a_past", "sys")
-	account3.ExpiresAt = &past
+	account3.AccountExpiresAt = &past
 	models.accounts["gdrop"] = OpenAIAccountsForGroupResult{Accounts: []OpenAIAccountSecret{account3, testAccount("a_ok", "sys")}}
 	got, err := svc2.ListCachedOpenAIAccountsForGroup(ctx, "gdrop", "sys", CachedOpenAIAccountsForGroupOptions{})
 	if err != nil || len(got) != 1 || got[0].ID != "a_ok" {
@@ -515,12 +515,12 @@ func TestW11DRuntimeSanitizeAndDispatchArms(t *testing.T) {
 	}
 	// 账户坏 expiresAt → 报错；过期账户剔除 + 诊断/策略克隆。
 	accountBad := testAccount("a_bad", "sys")
-	accountBad.ExpiresAt = &bad
+	accountBad.AccountExpiresAt = &bad
 	if _, err := svc.dispatchGatewayRuntimeForSend(ctx, GatewayRuntime{APIKey: rowOK, Accounts: []OpenAIAccountSecret{accountBad}, Settings: models.settings}); err == nil {
 		t.Fatal("坏账户 expiresAt 必须报错")
 	}
 	accountPast := testAccount("a_past", "sys")
-	accountPast.ExpiresAt = &past
+	accountPast.AccountExpiresAt = &past
 	diagnostics := &OpenAIAccountsForGroupDiagnostics{ScanLimit: 5}
 	policies := []ResponseInspectionPolicySummary{{
 		ID: "p1", Name: "n", Enabled: true, Priority: 1, ScopeType: "protocol",

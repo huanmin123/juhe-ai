@@ -24,7 +24,7 @@ func (a *workerAssembly) wirePoolHealthFamily(_ context.Context) error {
 	prober := poolhealth.NewHTTPProber(a.config.Secret, poolhealth.DefaultEndpoint, poolhealth.DefaultProbeTimeout)
 	var healthWriter poolhealth.HealthWriter
 	if a.config.RedisURL != "" {
-		if _, client, redisErr := a.oauthCrossProcessState(); redisErr == nil && client != nil {
+		if _, client, redisErr := a.crossProcessState(); redisErr == nil && client != nil {
 			writer, writerErr := poolhealth.NewRedisHealthWriter(client, a.config.RedisNamespace)
 			if writerErr != nil {
 				a.logger.Warn("代理池健康 Redis 投影未装配，gateway 将回退 PG", "error", writerErr)

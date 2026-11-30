@@ -1,24 +1,5 @@
 <template>
   <section class="form-section">
-    <!-- 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：「上游接口能力」仅对话域
-         账户渲染；图像/音频/视频/向量/重排无此配置，上游不支持时返回上游原始错误。 -->
-    <a-form-item
-      v-if="declarationConfigVisible"
-      label="上游接口能力"
-      tooltip="声明这个账号真实上游支持的接口形态。未勾选的上游请求不会进入该账号候选；OAuth 账号按来源能力只读。"
-    >
-      <div class="endpoint-mode-grid">
-        <a-checkbox
-          v-for="option in endpointModeOptions"
-          :key="option.value"
-          :checked="form.supportedEndpointModes.includes(option.value)"
-          :disabled="endpointModesDisabled"
-          @change="setModeEnabled(option.value, $event.target.checked)"
-        >
-          {{ option.label }}
-        </a-checkbox>
-      </div>
-    </a-form-item>
     <a-form-item label="账号模型别名" :tooltip="modelMappingTooltip">
       <div v-if="form.modelMappings.length" class="model-mapping-list">
         <div v-for="(mapping, index) in form.modelMappings" :key="index" class="model-mapping-item">
@@ -90,11 +71,6 @@ import {
   accountModelMappingOutboundPreview
 } from './accountModelMappingInput'
 import { normalizeSupportedModelInputs, supportModelMatchModeOf } from './accountSupportedModels'
-import { accountEndpointModeOptionsForProfile } from './accountEndpointModes'
-import {
-  allowedEndpointModesFor,
-  capabilityDomainSupportsDeclaration
-} from './accountCapabilityDomains'
 import {
   accountModelMappingProtocolOptions,
   accountModelMappingTargetForSource,
@@ -105,7 +81,6 @@ import {
 const props = defineProps<{
   authorizedEditing: boolean
   form: AccountFormModel
-  isOAuthForm: boolean
   isManagementView: boolean
   /** 映射客户端模型候选：跨供应商全量目录（仅作输入建议，不参与保存门禁）。 */
   mappingSourceModelOptions: ModelMappingSourceModelOption[]
@@ -121,31 +96,9 @@ const emit = defineEmits<{
 
 type ModelMappingSourceModelOption = AccountModelMappingModelOption
 
-const activeProfile = computed(() => props.selectedProtocolProfile ?? props.form)
 const modelMappingTooltip = computed(() => (
   '客户端协议与上游协议强制一致（含 Gemini 流式归一）；客户端模型可输入目录外名字，末尾单星表示前缀通配；上游支持项只能从本账户支持模型中选择，并预览实际出站名。'
 ))
-const endpointModeOptions = computed(() => {
-  // 2026-11-21 五域退役：勾选区仅对话域渲染（对话锚集合 ∩ 供应商词表）。
-  const allowedModes = new Set(allowedEndpointModesFor({
-    capabilityDomain: props.form.capabilityDomain,
-    providerCode: props.form.providerCode,
-    profile: activeProfile.value,
-    accountType: props.form.type
-  }))
-  return accountEndpointModeOptionsForProfile(activeProfile.value).filter((option) => allowedModes.has(option.value))
-})
-
-// 「上游接口能力」勾选区仅对话域可见（五域声明集退役，设计 §3）。
-const declarationConfigVisible = computed(() => capabilityDomainSupportsDeclaration(props.form.capabilityDomain))
-
-const endpointModesDisabled = computed(() => props.authorizedEditing || props.isOAuthForm)
-
-function setModeEnabled(mode: AccountFormModel['supportedEndpointModes'][number], enabled: boolean): void {
-  props.form.supportedEndpointModes = enabled
-    ? [...new Set([...props.form.supportedEndpointModes, mode])]
-    : props.form.supportedEndpointModes.filter((item) => item !== mode)
-}
 
 // 单协议下拉（10 个协议等价选项）：按协议档案、能力域与账户实际 endpoint modes 过滤。
 const protocolOptions = computed(() => (

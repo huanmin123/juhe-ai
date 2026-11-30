@@ -103,8 +103,8 @@ func TestVendorDefaultProtocolContext(t *testing.T) {
 	if got := vendorDefaultProtocolContext("gpt"); got.profileID != accountscore.GptOpenAIV1ProfileID {
 		t.Fatalf("gpt 默认 = %+v", got)
 	}
-	if got := vendorDefaultProtocolContext("glm"); got.profileID != accountscore.GlmCodingOpenAIV1ProfileID {
-		t.Fatalf("glm 默认档案必须与 registry 默认 coding 档一致：%+v", got)
+	if got := vendorDefaultProtocolContext("glm"); got.profileID != accountscore.GlmGeneralOpenAIV1ProfileID {
+		t.Fatalf("glm 默认档案必须与 registry 默认 openai 档一致：%+v", got)
 	}
 	if got := vendorDefaultProtocolContext("openai"); got != (protocolContext{}) {
 		t.Fatalf("非九家 provider 无默认档案，应为空上下文：%+v", got)
@@ -285,7 +285,7 @@ func TestVendorDefaultBaseURL(t *testing.T) {
 		{"gpt", "https://api.openai.com/v1"},
 		{"deepseek", "https://api.deepseek.com/v1"},
 		{"gemini", "https://generativelanguage.googleapis.com/v1beta"},
-		{"glm", "https://open.bigmodel.cn/api/coding/paas/v4"},
+		{"glm", "https://open.bigmodel.cn/api/paas/v4"},
 		{"openai", ""},
 		{"hybrid", ""},
 		{"nope", ""},
@@ -304,7 +304,7 @@ func TestVendorDefaultPresetPairsWithProtocolContext(t *testing.T) {
 	presets := map[string]bool{
 		contracts.PresetGPTOpenAIV1: true, contracts.PresetXAIOpenAIV1: true,
 		contracts.PresetDeepSeekOpenAIV1: true, contracts.PresetAnthropicV1: true,
-		contracts.PresetGeminiNativeV1Beta: true, contracts.PresetGLMCodingOpenAIV1: true,
+		contracts.PresetGeminiNativeV1Beta: true, contracts.PresetGLMGeneralOpenAIV1: true,
 		contracts.PresetMiniMaxMedia: true, contracts.PresetVolcengineArk: true,
 		contracts.PresetQwenDashScope: true,
 	}

@@ -43,37 +43,27 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// 向量 / 重排域账户创建助手（账户写侧六域契约：capabilityDomain 显式声明，
-// 域 lane 单值端点模式，健康检查三件套显式提交；支持模型 ⊆ 供应商目录——
+// 向量 / 重排域账户创建助手（v3 单协议：capabilityDomain 显式声明，
+// protocolFamily + 顶层 baseUrl；支持模型 ⊆ 供应商目录——
 // text-embedding-v4 / gte-rerank-v2 均为现行启用态内置目录行，无需回种）。
 // ---------------------------------------------------------------------------
 
 // fullchainCreateQwenEmbeddingAccount 经管理面创建指向 mock 上游的 qwen 向量域
-// 账户（embedding 域 lanes = embeddings_json 单值；健康检查形态 embeddings_json，
-// 探针出站 /compatible-mode/v1/embeddings 由 mock 罐头响应承接）。
+// 账户（embedding 域 lanes = embeddings_json 单值；探针出站
+// /compatible-mode/v1/embeddings 由 mock 罐头响应承接）。
 func (f *fullchainFixture) fullchainCreateQwenEmbeddingAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "qwen",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "embedding",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL,
-		},
-		"supportedModels": acceptanceExactModels("text-embedding-v4"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "qwen_dashscope",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"embeddings_json"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "qwen_dashscope",
-		"healthCheckEndpointMode":         "embeddings_json",
-		"healthCheckModel":                "text-embedding-v4",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("text-embedding-v4"),
+		"healthCheckModel": "text-embedding-v4",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -90,24 +80,14 @@ func (f *fullchainFixture) fullchainCreateQwenRerankAccount(name, upstreamKey, g
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "qwen",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "rerank",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL,
-		},
-		"supportedModels": acceptanceExactModels("gte-rerank-v2"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "qwen_dashscope",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"rerank_json"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "qwen_dashscope",
-		"healthCheckEndpointMode":         "rerank_json",
-		"healthCheckModel":                "gte-rerank-v2",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("gte-rerank-v2"),
+		"healthCheckModel": "gte-rerank-v2",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {

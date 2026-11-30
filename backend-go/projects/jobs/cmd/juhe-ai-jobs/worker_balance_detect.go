@@ -240,7 +240,6 @@ func balanceDetectionCandidateWhere() string {
 	return `
     status = 'active'
     AND schedulable = ` + boolLit(true) + `
-    AND account_type = 'api_key'
     AND balance_query_enabled = ` + boolLit(false) + `
     AND balance_query_config_json = '{}'
     AND deleted_at IS NULL
@@ -904,7 +903,6 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 		InputVersion:    inputVersion,
 		ConfigRevision:  candidate.ConfigRevision,
 		Provider:        providerCode,
-		Type:            "api_key",
 		Status:          "active",
 		Schedulable:     true,
 		BaseURL:         baseURL,

@@ -327,7 +327,7 @@ var j3aVendorProbePresets = []struct{ vendor, preset string }{
 	{"deepseek", contracts.PresetDeepSeekOpenAIV1},
 	{"anthropic", contracts.PresetAnthropicV1},
 	{"gemini", contracts.PresetGeminiNativeV1Beta},
-	{"glm", contracts.PresetGLMCodingOpenAIV1},
+	{"glm", contracts.PresetGLMGeneralOpenAIV1},
 	{"minimax", contracts.PresetMiniMaxMedia},
 	{"volcengine", contracts.PresetVolcengineArk},
 	{"qwen", contracts.PresetQwenDashScope},

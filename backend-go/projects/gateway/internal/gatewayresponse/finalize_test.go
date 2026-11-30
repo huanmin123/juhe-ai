@@ -23,7 +23,6 @@ func gatewayAccountFixtureValue() gatewayruntimecache.OpenAIAccountSecret {
 		VendorCode:          "openai",
 		ProtocolCode:        "openai",
 		ProtocolVersion:     "v1",
-		Type:                "api_key",
 		ClientCompatibility: "",
 	}
 }

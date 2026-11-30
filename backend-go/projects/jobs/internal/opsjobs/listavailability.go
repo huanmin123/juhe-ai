@@ -92,7 +92,6 @@ type ProjectionItem struct {
 	CurrentConcurrency   int
 	SourceAccountID      string // authorization instance source account
 	AuthorizationID      string
-	AccountType          string
 	BoundGroupID         string
 	Name                 string
 	Priority             int

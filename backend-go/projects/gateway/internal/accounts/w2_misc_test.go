@@ -138,7 +138,7 @@ func TestW2RuntimeResetTimeAndBindingHelpers(t *testing.T) {
 func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 	valid := map[string]any{
 		"providerCode": "gpt", "name": "n",
-		"type": "api_key", "healthCheckModel": "m", "healthCheckEndpointMode": "chat_json",
+		"healthCheckModel": "m", "healthCheckEndpointMode": "chat_json",
 		"groupId": "grp-1",
 	}
 	parse := func(record map[string]any) string {
@@ -149,6 +149,12 @@ func TestW2ParseTestDraftAccountInputMatrix(t *testing.T) {
 	t.Run("完整合法输入", func(t *testing.T) {
 		if message := parse(valid); message != "" {
 			t.Fatalf("合法输入应通过：%q", message)
+		}
+	})
+	t.Run("旧 type 字段兼容接收", func(t *testing.T) {
+		// OAuth 退场后 type 仅作旧客户端兼容接收，协议以 protocolFamily 为准。
+		if message := parse(w2Merge(valid, map[string]any{"type": "api_key"})); message != "" {
+			t.Fatalf("旧 type 字段应兼容接收：%q", message)
 		}
 	})
 	t.Run("必填缺失", func(t *testing.T) {

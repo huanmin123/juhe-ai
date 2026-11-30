@@ -2,7 +2,6 @@ import type { AccountListItem, ResourcePermissions } from '@/types/domain'
 import { serverDateTimeTimestamp } from '@/shared/formatters'
 import type { AccountMenuItem } from './accountActionTypes'
 import {
-  canManageNativeOAuthAccount,
   isGatewayTestableAccountProfile
 } from './accountProviderCapabilities'
 import {
@@ -250,12 +249,6 @@ export function canUseAsTrafficMigrationTarget(source: AccountListItem, target: 
   return target.status === 'active' && target.schedulable && !isTemporaryAccountStatus(target) && !hasAccountRuntimeRecoveryState(target)
 }
 
-export function canManageOAuthAccount(account: AccountListItem): boolean {
-  return canUseAccountActions(account)
-    && (account.type === 'oauth' || account.type === 'google_oauth')
-    && canManageNativeOAuthAccount({ profile: account })
-}
-
 export function accountMenuItems(account: AccountListItem): AccountMenuItem[] {
   const items: AccountMenuItem[] = []
   if (isAuthorizedAccount(account)) {
@@ -301,7 +294,6 @@ export function accountMenuItems(account: AccountListItem): AccountMenuItem[] {
   }
   if (canEditAccount(account)
     && !isAuthorizedAccount(account)
-    && account.type === 'api_key'
     && account.status === 'active'
     && account.schedulable
     && ((account.apiKeyRuntime?.unavailable ?? 0) - (account.apiKeyRuntime?.disabled ?? 0)) > 0) {
@@ -323,10 +315,6 @@ export function accountMenuItems(account: AccountListItem): AccountMenuItem[] {
     items.push({ key: 'recheck-health', label: '重新检查' })
   }
   if (canUseAccountActions(account)) {
-    if (canManageOAuthAccount(account)) {
-      items.push({ key: 'refresh-oauth-token', label: '刷新令牌' })
-      items.push({ key: 'reauthorize-oauth', label: '重新授权' })
-    }
     if (account.status === 'pending_test' || hasAccountRuntimeRecoveryState(account) || isTemporaryAccountStatus(account)) {
       items.push({ key: 'restore-normal', label: '恢复可调度' })
     }
@@ -443,8 +431,6 @@ function pushAccountLockItems(items: AccountMenuItem[], account: AccountListItem
 function normalizeAccountMenuItem(item: AccountMenuItem): AccountMenuItem {
   if (item.icon || item.tone) return item
   if (item.key === 'test') return { ...item, icon: 'test', tone: 'info' }
-  if (item.key === 'refresh-oauth-token') return { ...item, icon: 'refresh', tone: 'info' }
-  if (item.key === 'reauthorize-oauth') return { ...item, icon: 'reset', tone: 'warning' }
   if (item.key === 'restore-normal') return { ...item, icon: 'restore', tone: 'success' }
   if (item.key === 'recheck-health') return { ...item, icon: 'refresh', tone: 'info' }
   if (item.key === 'revalidate-api-key-runtime') return { ...item, icon: 'refresh', tone: 'info' }

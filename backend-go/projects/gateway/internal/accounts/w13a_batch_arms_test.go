@@ -21,13 +21,16 @@ func w13aBatchAccounts(t *testing.T, env *testEnv, suffix string) (adminID strin
 	env.seedAccount(t, "acc-w13a-b2"+suffix, adminID, "w13a-b2"+suffix, "active")
 	env.seedSupportItem(t, "acc-w13a-b1"+suffix, "gpt-4o-mini")
 	env.seedSupportItem(t, "acc-w13a-b2"+suffix, "gpt-4o-mini")
-	// 凭据覆盖批次的归一化要求 base_url，种子里补全。
+	// 凭据覆盖批次的归一化要求 base_url 与账户唯一连接事实，种子里补全。
 	for _, id := range []string{"acc-w13a-b1" + suffix, "acc-w13a-b2" + suffix} {
 		sealed, err := EncryptJSON(testSecret, Credentials{"api_key": "sk-w13a-" + id, "base_url": "https://api.openai.com/v1"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		env.exec(t, `UPDATE accounts SET credentials_encrypted = ? WHERE id = ?`, sealed, id)
+		env.seedAccountConnection(t, id, "gpt_openai_v1")
+		env.exec(t, `UPDATE accounts SET health_check_connection_id = ? WHERE id = ?`,
+			"conn-"+id+"-gpt_openai_v1", id)
 	}
 	revision := func(id string) int64 {
 		var revision int64
@@ -180,8 +183,9 @@ func TestW13ABatchUpdateFieldMatrix(t *testing.T) {
 		t.Fatalf("检查模型越界应拒绝：%v", err)
 	}
 
-	// 凭据覆盖：支持模型 + 端点能力 + 服务分层 + 推理力度。supportedModels
-	// 为 v2 对象数组（73b1cb8b1 §11.5；字符串数组批量 wire 已退役）。
+	// 凭据覆盖：支持模型 + 服务分层 + 推理力度。supportedModels 为 v2 对象
+	// 数组（73b1cb8b1 §11.5；字符串数组批量 wire 已退役）；端点形态自动派生，
+	// 不再是批量可编辑字段。
 	refresh()
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
@@ -191,7 +195,6 @@ func TestW13ABatchUpdateFieldMatrix(t *testing.T) {
 				map[string]any{"model": "gpt-4.1", "matchMode": "exact"},
 			}),
 			"healthCheckModel":        field("healthCheckModel", "gpt-4.1"),
-			"supportedEndpointModes":  field("supportedEndpointModes", []any{"chat_json"}),
 			"serviceTierOverride":     field("serviceTierOverride", "flex"),
 			"reasoningEffortOverride": field("reasoningEffortOverride", "high"),
 		},
@@ -364,9 +367,7 @@ func TestW13ABatchUpdateBodyAndValueValidation(t *testing.T) {
 		{"supportedModels", []any{}, false}, {"supportedModels", []any{" m "}, false},
 		{"supportedModels", []any{map[string]any{"model": "m", "matchMode": "exact"}}, true},
 		{"healthCheckModel", " ", false}, {"healthCheckModel", "m", true},
-		{"healthCheckEndpointMode", "bogus", false}, {"healthCheckEndpointMode", "chat_sse", true},
 		{"modelMappings", "x", false}, {"modelMappings", []any{}, true},
-		{"supportedEndpointModes", []any{}, false}, {"supportedEndpointModes", []any{"x"}, true},
 		// 覆盖字段自 2026-10-18 简化定案起无预检臂：非字符串、首部空白与
 		// 形状合法的非枚举值全部在预检放行，形状与值域由写侧归一化
 		// （NormalizeCredentialsForWrite）判定。

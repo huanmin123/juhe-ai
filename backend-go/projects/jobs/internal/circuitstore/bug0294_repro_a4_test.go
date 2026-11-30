@@ -35,7 +35,6 @@ func TestBug0294A4ConfigRevisionNullInt64PassesThrough(t *testing.T) {
 		id:             "acc-bug0294-a4",
 		name:           "A4 回归账户",
 		providerCode:   "openai",
-		accountType:    "api_key",
 		configRevision: sql.NullInt64{Int64: 4, Valid: true},
 	}
 	payload := buildBasePayload(row, nil, nil)

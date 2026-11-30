@@ -72,7 +72,6 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 		"a.deleted_at IS NULL",
 		"a.authorization_instance_authorization_id IS NULL",
 		"a.authorization_instance_source_account_id IS NULL",
-		"a.account_type IN ('api_key','oauth','google_oauth')",
 		// 设计 §8 去供应商化：档案启停门与 profile 谓词改由账户的健康检查连接
 		// 承载（hc = health_check_connection_id 精确行，探针执行面同一取法）。
 		"hc.enabled = " + "1",
@@ -222,7 +221,6 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		"source_accounts.id IS NOT NULL",
 		"source_accounts.deleted_at IS NULL",
 		"source_accounts.system_account_id=ra.resource_owner_system_account_id",
-		"source_accounts.account_type IN ('api_key','oauth','google_oauth')",
 		// 设计 §8 去供应商化：授权实例的探针身份来自物理 source 账户的
 		// (vendor_code, 健康检查连接 preset)；INNER JOIN source_hc 取
 		// health_check_connection_id 精确行，缺连接行的 source 账户无法被

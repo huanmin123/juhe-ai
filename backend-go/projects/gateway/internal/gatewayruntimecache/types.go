@@ -348,7 +348,6 @@ type OpenAIAccountSecret struct {
 	GroupAuthorizationSourceType     *string `json:"groupAuthorizationSourceType,omitempty"`
 	GroupAuthorizationSourceTeamID   *string `json:"groupAuthorizationSourceTeamId,omitempty"`
 	Name                             string  `json:"name"`
-	Type                             string  `json:"type"`
 	Status                           string  `json:"status"`
 	ConcurrencyLimit                 int     `json:"concurrencyLimit"`
 	// RPMLimit 是账户每分钟请求上限（AI 账户每分钟请求上限设计 §3，0 视为不
@@ -386,8 +385,6 @@ type OpenAIAccountSecret struct {
 	SelectedAPIKeyTransientGeneration *string                              `json:"selectedApiKeyTransientGeneration,omitempty"`
 	SelectedAPIKeyRecoveryStartedAt   *string                              `json:"selectedApiKeyRecoveryStartedAt,omitempty"`
 	APIKeyRuntimeStateDisabled        bool                                 `json:"apiKeyRuntimeStateDisabled,omitempty"`
-	RefreshToken                      *string                              `json:"refreshToken,omitempty"`
-	ClientID                          *string                              `json:"clientId,omitempty"`
 	CredentialSourceAccountID         *string                              `json:"credentialSourceAccountId,omitempty"`
 	ProxyProfileID                    *string                              `json:"proxyProfileId,omitempty"`
 	// ProxyPoolID / ProxyMemberProfileID 是池绑定账户的运行态判别与有效成员
@@ -404,7 +401,6 @@ type OpenAIAccountSecret struct {
 	StreamFailureCount           int            `json:"streamFailureCount"`
 	StreamFailureWindowStartedAt *string        `json:"streamFailureWindowStartedAt,omitempty"`
 	AccountExpiresAt             *string        `json:"accountExpiresAt,omitempty"`
-	ExpiresAt                    *string        `json:"expiresAt,omitempty"`
 	Credentials                  map[string]any `json:"credentials"`
 
 	// VendorCode / ConnectionDriverCode 是供应商解耦后的账户连接身份（供应商

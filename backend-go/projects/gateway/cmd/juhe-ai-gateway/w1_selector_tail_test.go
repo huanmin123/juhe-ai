@@ -45,7 +45,6 @@ func w1nSecretRow(id, accountType, providerCode, encrypted string) *chainCandida
 		ProtocolCode:         sql.NullString{String: "openai", Valid: true},
 		ProtocolVersion:      sql.NullString{String: "v1", Valid: true},
 		Name:                 "行-" + id,
-		Type:                 accountType,
 		Status:               "active",
 		Schedulable:          1,
 		CredentialsEncrypted: sql.NullString{String: encrypted, Valid: encrypted != ""},

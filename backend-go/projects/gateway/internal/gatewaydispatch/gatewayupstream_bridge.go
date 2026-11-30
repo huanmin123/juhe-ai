@@ -119,7 +119,18 @@ func isOpenAIProtocolProfileWith(protocolCode, protocolVersion string) bool {
 	return gatewayupstream.IsOpenAIProtocolProfileWith(protocolCode, protocolVersion)
 }
 
-func parseIsoDate(value string) *time.Time { return gatewayupstream.ParseIsoDate(value) }
+func parseIsoDate(value string) *time.Time {
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		// Node Date.parse also accepts loose ISO forms; try a second layout.
+		loose, looseErr := time.Parse("2006-01-02T15:04:05.999Z0700", value)
+		if looseErr != nil {
+			return nil
+		}
+		return &loose
+	}
+	return &parsed
+}
 
 var IsOpenAIOAuthCodexCompactRequest = gatewayupstream.IsOpenAIOAuthCodexCompactRequest
 
@@ -169,8 +180,6 @@ func waitForDelayMs(ctx context.Context, delayMs int64) error {
 
 var (
 	ApplyOpenAICodexHeaders                   = gatewayupstream.ApplyOpenAICodexHeaders
-	BuildAnthropicUsageRecordMaintenanceJob   = gatewayupstream.BuildAnthropicUsageRecordMaintenanceJob
-	BuildOpenAICodexUsageRecordMaintenanceJob = gatewayupstream.BuildOpenAICodexUsageRecordMaintenanceJob
 	BuildUpstreamHeaders                      = gatewayupstream.BuildUpstreamHeaders
 	CopyOfficialOAuthClientRequestHeaders     = gatewayupstream.CopyOfficialOAuthClientRequestHeaders
 	CopyResponseHeaders                       = gatewayupstream.CopyResponseHeaders
@@ -187,10 +196,6 @@ var (
 	NewResolvedUpstreamURLPolicy              = gatewayupstream.NewResolvedUpstreamURLPolicy
 	NormalizeOpenAICodexClientHeaders         = gatewayupstream.NormalizeOpenAICodexClientHeaders
 	NormalizeOpenAICodexResponsesLiteBody     = gatewayupstream.NormalizeOpenAICodexResponsesLiteBody
-	ParseAnthropicUsageHeaders                = gatewayupstream.ParseAnthropicUsageHeaders
-	ParseOpenAICodexUsageHeaders              = gatewayupstream.ParseOpenAICodexUsageHeaders
-	PersistAnthropicUsageHeaders              = gatewayupstream.PersistAnthropicUsageHeaders
-	PersistOpenAICodexUsageHeaders            = gatewayupstream.PersistOpenAICodexUsageHeaders
 	ReadStreamChunkWithAbort                  = gatewayupstream.ReadStreamChunkWithAbort
 	ReadStreamChunkWithIdleTimeout            = gatewayupstream.ReadStreamChunkWithIdleTimeout
 	ReadUpstreamBodyLimited                   = gatewayupstream.ReadUpstreamBodyLimited
@@ -245,11 +250,6 @@ var (
 
 func firstNonEmpty(values ...string) string { return gatewayupstream.FirstNonEmpty(values...) }
 
-// RecordMaintenanceJob mirrors the job envelope the queue port receives
-// (原 usageheaders.go 类型).
-type OpenAICodexUsageSnapshot = gatewayupstream.OpenAICodexUsageSnapshot
-
-type RecordMaintenanceJob = gatewayupstream.RecordMaintenanceJob
 
 // --- 传输族内部结构的测试可见面（原私有名，测试原位保留所需的桥接） ---
 
@@ -306,8 +306,6 @@ func setHeaderIfMissing(headers http.Header, name, value string) {
 	gatewayupstream.SetHeaderIfMissing(headers, name, value)
 }
 
-var buildOpenAICodexUsageSnapshotPayload = gatewayupstream.BuildOpenAICodexUsageSnapshotPayload
-
 func normalizeTransportError(err error) error {
 	return gatewayupstream.NormalizeTransportError(err)
 }
@@ -340,18 +338,3 @@ func isAllowedOfficialOAuthClientHeader(name string, profile OfficialOAuthClient
 	return gatewayupstream.IsAllowedOfficialOAuthClientHeader(name, profile)
 }
 
-func numberValueOf(value string) *float64 {
-	return gatewayupstream.NumberValueOf(value)
-}
-
-func resetAtFromSeconds(baseTime time.Time, seconds *int64) string {
-	return gatewayupstream.ResetAtFromSeconds(baseTime, seconds)
-}
-
-type NormalizedCodexLimits = gatewayupstream.NormalizedCodexLimits
-
-type codexWindowCandidate = gatewayupstream.CodexWindowCandidate
-
-func assignNormalizedWindow(normalized *NormalizedCodexLimits, key string, candidate codexWindowCandidate) {
-	gatewayupstream.AssignNormalizedWindow(normalized, key, candidate)
-}

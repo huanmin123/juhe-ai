@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayoauthcodex"
@@ -164,19 +163,6 @@ func TestPreparedUpstreamBodyMetadata(t *testing.T) {
 // accountpreparation.go
 // ---------------------------------------------------------------------------
 
-func TestSelectAccountApiKeyForDispatchNonAPIKeyPassthrough(t *testing.T) {
-	engine, _, _ := newTestEngine(t)
-	account := testAccounts("a-1")[0]
-	account.Type = "oauth"
-	selected, ok, err := engine.SelectAccountApiKeyForDispatch(context.Background(), account, SelectApiKeyOptions{})
-	if err != nil || !ok {
-		t.Fatalf("non api_key 透传: %v %v", ok, err)
-	}
-	if selected.ID != "a-1" {
-		t.Fatalf("selected = %s", selected.ID)
-	}
-}
-
 func TestSelectAccountApiKeyForDispatchFixedFingerprintExcluded(t *testing.T) {
 	engine, _, _ := newTestEngine(t)
 	account := multiKeyTestAccount("a-1", "key-a", "key-b")
@@ -275,25 +261,13 @@ func TestWrapCodexPreparationErrorRecordsUsage(t *testing.T) {
 	if got := engine.wrapCodexPreparationError(context.Background(), req, usageContext, testAccounts("a-1")[0], plain); got != plain {
 		t.Fatal("非 adapter 错误应透传")
 	}
-	// adapter 错误 + oauth openai 画像 → openai-oauth 上游 URL。
+	// adapter 错误 → 统一 gateway 本地校验上上游 URL。
 	adapter := NewOpenAIOAuthCodexAdapterError("请求无效", WithCodexAdapterStatus(400))
-	oauthAccount := testAccounts("a-1")[0]
-	oauthAccount.Type = "oauth"
-	oauthAccount.VendorCode = "gpt"
-	oauthAccount.ProtocolCode = "openai"
-	oauthAccount.ProtocolVersion = "v1"
-	if got := engine.wrapCodexPreparationError(context.Background(), req, usageContext, oauthAccount, adapter); got != adapter {
-		t.Fatal("adapter 错误应透传")
-	}
-	if len(usage.records) != 1 || usage.records[0].UpstreamURL != "openai-oauth-codex:local-validation" {
-		t.Fatalf("records = %#v", usage.records)
-	}
-	// 非 oauth 账户 → gateway 本地校验 URL。
 	if got := engine.wrapCodexPreparationError(context.Background(), req, usageContext, testAccounts("a-1")[0], adapter); got != adapter {
 		t.Fatal("adapter 错误应透传")
 	}
-	if usage.records[1].UpstreamURL != "gateway:local-validation" {
-		t.Fatalf("第二记录 URL = %q", usage.records[1].UpstreamURL)
+	if len(usage.records) != 1 || usage.records[0].UpstreamURL != "gateway:local-validation" {
+		t.Fatalf("records = %#v", usage.records)
 	}
 }
 
@@ -637,49 +611,15 @@ func TestNormalizeOpenAICodexBuiltinToolsVariants(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// usageheaders.go
+// date parsing helpers
 // ---------------------------------------------------------------------------
 
-func TestBuildOpenAICodexUsageSnapshotPayloadNormalization(t *testing.T) {
-	snapshot := OpenAICodexUsageSnapshot{
-		PrimaryUsedPercent:         ptrFloat64(41.5),
-		PrimaryResetAfterSeconds:   ptrInt64V(3600),
-		PrimaryWindowMinutes:       ptrInt64V(300),
-		SecondaryUsedPercent:       ptrFloat64(12.5),
-		SecondaryResetAfterSeconds: ptrInt64V(604800),
-		SecondaryWindowMinutes:     ptrInt64V(10080),
-	}
-	payload := buildOpenAICodexUsageSnapshotPayload(snapshot, time.UnixMilli(1_000), "test-source")
-	if payload["codex_5h_used_percent"] != 41.5 {
-		t.Fatalf("5h = %#v", payload["codex_5h_used_percent"])
-	}
-	if payload["codex_7d_reset_after_seconds"] != int64(604800) {
-		t.Fatalf("7d = %#v", payload["codex_7d_reset_after_seconds"])
-	}
-	if payload["source"] != "test-source" {
-		t.Fatalf("source = %#v", payload["source"])
-	}
-	if _, ok := payload["codex_5h_reset_at"]; !ok {
-		t.Fatal("5h reset_at 缺失")
-	}
-	// 无窗口数据时只有基础字段。
-	empty := buildOpenAICodexUsageSnapshotPayload(OpenAICodexUsageSnapshot{UpdatedAt: "1970-01-01T00:00:01Z"}, time.UnixMilli(1_000), "")
-	if _, ok := empty["codex_5h_used_percent"]; ok {
-		t.Fatal("空窗口不应有 5h 字段")
-	}
-	// 无 codex 头 → 无任务。
-	if BuildOpenAICodexUsageRecordMaintenanceJob("a-1", http.Header{}, "test") != nil {
-		t.Fatal("无 codex 头不生成任务")
-	}
+func TestParseIsoDateLooseForm(t *testing.T) {
 	// loose ISO 解析（毫秒格式）。
 	if parseIsoDate("2026-01-02T03:04:05.999Z") == nil {
 		t.Fatal("loose ISO 解析失败")
 	}
 }
-
-func ptrFloat64(value float64) *float64 { return &value }
-
-func ptrInt64V(value int64) *int64 { return &value }
 
 // ---------------------------------------------------------------------------
 // headerpolicy.go
@@ -750,20 +690,19 @@ func TestUpstreamTimeoutHelpers(t *testing.T) {
 	if got := UpstreamRequestTimeoutMs(streamReq, nil, profile); got == nil || *got != 30_000 {
 		t.Fatalf("stream request timeout = %#v", got)
 	}
-	// oauth compact 规则：compact 请求非流式。
-	compactAccount := &UpstreamHeaderAccount{Type: "oauth"}
+	// compact 请求未带 body stream → 非流式。
 	compactReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil))
-	if IsEffectiveOpenAIStreamRequest(compactReq, compactAccount) {
+	if IsEffectiveOpenAIStreamRequest(compactReq, nil) {
 		t.Fatal("compact 请求非流式")
 	}
 	if !IsEffectiveOpenAIStreamRequest(newTestRequest(t, `{"model":"gpt-test","stream":true}`), nil) {
 		t.Fatal("普通流式请求识别")
 	}
-	// 非 oauth 账户不触发 compact 规则：按 body stream 判定。
+	// 账户形态已不再参与流式判定：仅按请求 body 的 stream 字段。
 	streamCompact := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil))
 	streamCompact.Body = newTestRequestBody(t, `{"model":"gpt-test","stream":true}`)
-	if !IsEffectiveOpenAIStreamRequest(streamCompact, &UpstreamHeaderAccount{Type: "api_key"}) {
-		t.Fatal("非 oauth 账户按 body stream 判定")
+	if !IsEffectiveOpenAIStreamRequest(streamCompact, &UpstreamHeaderAccount{}) {
+		t.Fatal("body stream=true 必须判为流式")
 	}
 }
 

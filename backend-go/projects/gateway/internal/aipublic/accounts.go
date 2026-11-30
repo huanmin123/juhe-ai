@@ -13,7 +13,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
@@ -35,8 +34,6 @@ type accountListQuery struct {
 	HasGroupID      bool
 	Keyword         string
 	HasKeyword      bool
-	Type            string
-	HasType         bool
 	Status          string
 	HasStatus       bool
 	Schedulable     string
@@ -52,7 +49,7 @@ var accountSchedulableOptions = []string{"all", "enabled", "disabled", "cooling"
 func parseAccountListQuery(values url.Values) (*accountListQuery, string) {
 	unknown := strictObjectKeys(valuesAsMap(values),
 		"targetUsername", "targetGroupName", "providerCode", "providerProtocolProfileId",
-		"groupId", "keyword", "type", "status", "schedulable", "page", "pageSize")
+		"groupId", "keyword", "status", "schedulable", "page", "pageSize")
 	if unknown != nil {
 		return nil, zodUnrecognizedKeys(unknown...)
 	}
@@ -87,11 +84,6 @@ func parseAccountListQuery(values url.Values) (*accountListQuery, string) {
 		return nil, issue
 	}
 	query.Keyword, query.HasKeyword = keyword, has
-	accountType, has, issue := parseOptionalQueryString(values, "type", 0, 60)
-	if issue != "" {
-		return nil, issue
-	}
-	query.Type, query.HasType = accountType, has
 	status, has, issue := parseOptionalQueryString(values, "status", 0, 200)
 	if issue != "" {
 		return nil, issue
@@ -161,9 +153,6 @@ func (d *Deps) listAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	if profileFilter != nil {
 		options.ProviderProtocolProfileID = *profileFilter
-	}
-	if query.HasType {
-		options.Type = query.Type
 	}
 	if query.HasStatus {
 		options.Status = query.Status
@@ -347,9 +336,14 @@ type accountAddBody struct {
 	TargetDisplayName *string
 	TargetGroupName   string
 	ProviderCode      string
-	ProfileID         string
+	// ProfileID 是公开 API 的历史档案身份入参，仅作兼容别名：解析为协议族后
+	// 与 protocolFamily 同义（档案 ID 不再落库）。
+	ProfileID string
+	// ProtocolFamily 是协议单选（openai/anthropic/gemini/media）；空串取该
+	// vendor × chat 域 registry 首个协议族。
+	ProtocolFamily    string
+	HasProtocolFamily bool
 	Name              string
-	AccountType       string
 	BaseURL           string
 	APIKey            string
 	SupportedModels   *[]string
@@ -366,12 +360,9 @@ type accountAddBody struct {
 	AvailabilitySchedule any
 	HasSchedule          bool
 	Notes                *string
-	// B1 断点批（设计 §8）：连接集合与健康检查三件套直通管理面创建写链
-	// （Store.Create 强校验，缺失由写链按 400 文案列明缺失字段）。
-	Connections                     []accounts.ConnectionInput
-	HealthCheckConnectionPresetCode *string
-	HealthCheckEndpointMode         *string
-	HealthCheckModel                *string
+	// 检查模型：省略时取支持模型首个 exact 项；端点形态由协议 preset 自动
+	// 派生，公开面不接收任何形态入参。
+	HealthCheckModel *string
 	// BackgroundProbeEnabled 是公开 API 的后台自动探测总开关入参（总开关设计
 	// §2）：nil = 未提交（缺省开启）；手动模式状态派生（非 disabled 提交收敛
 	// active，不落 pending_test）由 accounts 写面统一承载。
@@ -380,11 +371,10 @@ type accountAddBody struct {
 
 func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 	allowed := []string{"targetUsername", "targetDisplayName", "targetGroupName", "providerCode",
-		"providerProtocolProfileId", "name", "type", "baseUrl", "apiKey", "supportedModels",
+		"providerProtocolProfileId", "protocolFamily", "name", "baseUrl", "apiKey", "supportedModels",
 		"supportedPatterns",
 		"status", "concurrencyLimit", "rpmLimit", "priority", "availabilitySchedule", "notes",
-		"connections", "healthCheckConnectionPresetCode", "healthCheckEndpointMode", "healthCheckModel",
-		"backgroundProbeEnabled"}
+		"healthCheckModel", "backgroundProbeEnabled"}
 	unknown := strictObjectKeys(body, allowed...)
 	if unknown != nil {
 		return nil, zodUnrecognizedKeys(unknown...)
@@ -412,27 +402,29 @@ func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 		return nil, issue
 	}
 	parsed.ProviderCode = providerCode
-	profileID, issue := requiredTrimmedBody(body, "providerProtocolProfileId", 1, 120)
-	if issue != "" {
-		return nil, issue
+	if bodyHas(body, "providerProtocolProfileId") {
+		profileID, issue := optionalTrimmedBody(body, "providerProtocolProfileId", 1, 120)
+		if issue != "" {
+			return nil, issue
+		}
+		if profileID != nil {
+			parsed.ProfileID = *profileID
+		}
 	}
-	parsed.ProfileID = profileID
+	if bodyHas(body, "protocolFamily") {
+		family, issue := optionalTrimmedBody(body, "protocolFamily", 1, 40)
+		if issue != "" {
+			return nil, issue
+		}
+		if family != nil {
+			parsed.ProtocolFamily, parsed.HasProtocolFamily = strings.ToLower(*family), true
+		}
+	}
 	name, issue := requiredTrimmedBody(body, "name", 1, 120)
 	if issue != "" {
 		return nil, issue
 	}
 	parsed.Name = name
-	if bodyHas(body, "type") {
-		value, present := body["type"]
-		if !present || value == nil {
-			return nil, "公开账号接口仅支持 API Key 账户"
-		}
-		text, isString := value.(string)
-		if !isString || text != "api_key" {
-			return nil, "公开账号接口仅支持 API Key 账户"
-		}
-		parsed.AccountType = text
-	}
 	baseURL, issue := requiredTrimmedBody(body, "baseUrl", 1, 500)
 	if issue != "" {
 		return nil, issue
@@ -525,40 +517,6 @@ func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 		}
 		parsed.Notes = notes
 	}
-	// B1 断点批（设计 §8）：connections 元素契约与管理面同款（复用
-	// accounts.NormalizeConnectionBody，不造第二份解析器）。
-	if bodyHas(body, "connections") {
-		raw := body["connections"]
-		items, isList := raw.([]any)
-		if !isList {
-			return nil, zodInvalidType("array", raw)
-		}
-		for _, item := range items {
-			object, isObject := item.(map[string]any)
-			if !isObject {
-				return nil, zodInvalidType("object", item)
-			}
-			connection, ok := accounts.NormalizeConnectionBody(object)
-			if !ok {
-				return nil, "connections 条目必须包含 connectionPresetCode、baseUrl、非空 endpointModes 和显式 enabled"
-			}
-			parsed.Connections = append(parsed.Connections, connection)
-		}
-	}
-	if bodyHas(body, "healthCheckConnectionPresetCode") {
-		preset, issue := optionalTrimmedBody(body, "healthCheckConnectionPresetCode", 1, 120)
-		if issue != "" {
-			return nil, issue
-		}
-		parsed.HealthCheckConnectionPresetCode = preset
-	}
-	if bodyHas(body, "healthCheckEndpointMode") {
-		mode, issue := optionalTrimmedBody(body, "healthCheckEndpointMode", 1, 60)
-		if issue != "" {
-			return nil, issue
-		}
-		parsed.HealthCheckEndpointMode = mode
-	}
 	if bodyHas(body, "healthCheckModel") {
 		model, issue := optionalTrimmedBody(body, "healthCheckModel", 1, 200)
 		if issue != "" {
@@ -600,13 +558,15 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		d.mockAccountPush(w, body)
 		return
 	}
-	// Node order: provider + profile + type validation before any write.
-	profile, err := d.requireProviderProfile(r.Context(), parsed.ProviderCode, parsed.ProfileID)
-	if err != nil {
+	// 供应商与协议族校验先于任何写入：公开推送账户固定 chat 能力域，协议族
+	// （openai/anthropic/gemini/media）单选；providerProtocolProfileId 仅作为
+	// 历史档案身份别名映射到协议族，不再落库。
+	if _, err := d.loadProvider(r.Context(), parsed.ProviderCode); err != nil {
 		kernel.WriteBadRequest(w, err.Error())
 		return
 	}
-	if err := assertSupportedPushAccountType(parsed.AccountType, profile); err != nil {
+	family, err := publicResolveProtocolFamily(parsed.ProviderCode, parsed.ProtocolFamily, parsed.ProfileID)
+	if err != nil {
 		kernel.WriteBadRequest(w, err.Error())
 		return
 	}
@@ -632,7 +592,7 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, serviceMessage(err, "账号新增失败"))
 		return
 	}
-	// Duplicate check: same owner + provider + profile + group + name.
+	// Duplicate check: same owner + provider + group + name.
 	if existing := d.findDuplicateAccount(r.Context(), target.SystemAccountID, parsed.ProviderCode, group.ID, parsed.Name); existing {
 		kernelWriteError(w, http.StatusConflict, "账号已存在："+parsed.Name)
 		return
@@ -640,69 +600,22 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 	input := accounts.CreateInput{
 		ProviderCode:         parsed.ProviderCode,
 		Name:                 parsed.Name,
-		AccountType:          "api_key",
+		ProtocolFamily:       family,
+		BaseURL:              parsed.BaseURL,
+		CapabilityDomain:     accountscore.CapabilityDomainChat,
 		Credentials:          accounts.Credentials{"api_key": parsed.APIKey, "base_url": parsed.BaseURL},
 		GroupID:              strPtr(group.ID),
 		AvailabilitySchedule: nil,
 	}
-	// B1 断点批（设计 §8）：显式提交的连接集合与健康检查三件套直通创建写链；
-	// 公开 API 的外部契约不要求提交 connections，缺省按 vendor + api_key +
-	// chat 域从 §1.1/§2 registry 派生（与 OAuth 管理式建户同口径），派生载荷
-	// 仍进入 Store.Create 全量校验。
-	connections := parsed.Connections
-	healthPreset := parsed.HealthCheckConnectionPresetCode
-	healthMode := parsed.HealthCheckEndpointMode
+	// 检查模型缺省取首个支持模型 exact 项；端点形态由协议 preset 自动派生，
+	// 公开面不提交任何形态/连接载荷。
 	healthModel := parsed.HealthCheckModel
-	if len(connections) == 0 {
-		baseURL := parsed.BaseURL
-		model := ""
-		if parsed.SupportedModels != nil {
-			if models := normalizedStringList(*parsed.SupportedModels); len(models) > 0 {
-				model = models[0]
-			}
-		}
-		defaults, ok := DefaultPublicConnections(parsed.ProviderCode, parsed.ProfileID, baseURL, model)
-		if !ok {
-			kernel.WriteBadRequest(w, "connection_capability_unsupported: 无法为供应商 "+parsed.ProviderCode+" 派生连接")
-			return
-		}
-		connections = defaults.Connections
-		if healthPreset == nil {
-			preset := defaults.HealthCheckConnectionPresetCode
-			healthPreset = &preset
-		}
-		if healthMode == nil {
-			mode := defaults.HealthCheckEndpointMode
-			healthMode = &mode
-		}
-		if healthModel == nil && model != "" {
+	if healthModel == nil {
+		if models := normalizedStringList(*parsed.SupportedModels); len(models) > 0 {
+			model := models[0]
 			healthModel = &model
 		}
 	}
-	// 档案是唯一入口（与导入链同口径，导入协议 §2）：显式提交的连接与健康
-	// 检查连接 preset 必须等于档案在 registry 的唯一 preset，避免「提交
-	// general 档案、落 coding 连接」的静默身份错配（缺省派生分支天然同源）。
-	expectedPreset, presetOK := publicChatPresetForProfile(parsed.ProviderCode, parsed.ProfileID)
-	if !presetOK {
-		kernel.WriteBadRequest(w, "供应商未配置协议档案："+parsed.ProviderCode)
-		return
-	}
-	for index, connection := range connections {
-		if connection.ConnectionPresetCode != expectedPreset {
-			kernel.WriteBadRequest(w, "connections["+strconv.Itoa(index)+"].connectionPresetCode="+
-				connection.ConnectionPresetCode+" 与 providerProtocolProfileId="+parsed.ProfileID+
-				" 的 preset="+expectedPreset+" 不一致")
-			return
-		}
-	}
-	if healthPreset != nil && *healthPreset != expectedPreset {
-		kernel.WriteBadRequest(w, "healthCheckConnectionPresetCode="+*healthPreset+
-			" 与 providerProtocolProfileId="+parsed.ProfileID+" 的 preset="+expectedPreset+" 不一致")
-		return
-	}
-	input.Connections = connections
-	input.HealthCheckConnectionPresetCode = healthPreset
-	input.HealthCheckEndpointMode = healthMode
 	input.HealthCheckModel = healthModel
 	// 支持项 v27（§11.5 公开兼容形状）：supportedModels（exact 字符串）+
 	// supportedPatterns（prefix 带星原名）合并为支持项对象集合进创建链
@@ -794,19 +707,21 @@ func (d *Deps) readAccountItem(r *http.Request, accountID, ownerID string) *acco
 
 // accountUpdateBody mirrors accountUpdateSchema (strict + refine).
 type accountUpdateBody struct {
-	AccountID          string
-	TargetUsername     string
-	HasTarget          bool
-	TargetGroupName    string
-	HasGroupName       bool
-	ProviderCode       string
-	HasProvider        bool
+	AccountID       string
+	TargetUsername  string
+	HasTarget       bool
+	TargetGroupName string
+	HasGroupName    bool
+	ProviderCode    string
+	HasProvider     bool
+	// ProfileID 是历史档案身份入参的兼容别名（映射到协议族）；ProtocolFamily
+	// 是协议单选，编辑只允许回显校验，不允许修改。
 	ProfileID          string
 	HasProfileID       bool
+	ProtocolFamily     string
+	HasProtocolFamily  bool
 	Name               *string
 	HasName            bool
-	AccountType        string
-	HasType            bool
 	BaseURL            *string
 	HasBaseURL         bool
 	APIKey             *string
@@ -849,7 +764,7 @@ var accountUpdateMutableFields = []string{"name", "baseUrl", "apiKey", "supporte
 
 func parseAccountUpdateBody(body map[string]any) (*accountUpdateBody, string) {
 	allowed := []string{"accountId", "targetUsername", "targetGroupName", "providerCode",
-		"providerProtocolProfileId", "name", "type", "baseUrl", "apiKey", "supportedModels",
+		"providerProtocolProfileId", "protocolFamily", "name", "baseUrl", "apiKey", "supportedModels",
 		"supportedPatterns", "healthCheckModel",
 		"status", "backgroundProbeEnabled", "concurrencyLimit", "rpmLimit", "priority", "availabilitySchedule", "notes"}
 	unknown := strictObjectKeys(body, allowed...)
@@ -903,13 +818,14 @@ func parseAccountUpdateBody(body map[string]any) (*accountUpdateBody, string) {
 		}
 		parsed.Name, parsed.HasName = name, true
 	}
-	if bodyHas(body, "type") {
-		value := body["type"]
-		text, isString := value.(string)
-		if !isString || text != "api_key" {
-			return nil, "公开账号接口仅支持 API Key 账户"
+	if bodyHas(body, "protocolFamily") {
+		family, issue := optionalTrimmedBody(body, "protocolFamily", 1, 40)
+		if issue != "" {
+			return nil, issue
 		}
-		parsed.AccountType, parsed.HasType = text, true
+		if family != nil {
+			parsed.ProtocolFamily, parsed.HasProtocolFamily = strings.ToLower(*family), true
+		}
 	}
 	if bodyHas(body, "baseUrl") {
 		baseURL, issue := optionalTrimmedBody(body, "baseUrl", 1, 500)
@@ -1079,23 +995,24 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		d.writeNotFoundEnvelope(w, "账号不存在")
 		return
 	}
-	if basic.Type != "api_key" {
-		kernel.WriteBadRequest(w, "公开账号修改仅支持 API Key 账户")
-		return
-	}
-	// 目标 schema（§2.1）accounts 不再持久化档案 ID：档案身份由该账户健康检查
-	// 连接的 preset 派生（FindEditBasicDetail），update 的类型校验按账户真实档案
-	// 进行，不再用 vendor 默认档案，避免 coding/anthropic 档账户被误判。仅当
-	// 提交 type 需要类型校验时才解析档案：存量行可能没有健康检查连接（档案
-	// 空串），普通字段更新不得因此被拒绝。
-	if parsed.HasType {
-		profile, err := d.requireProviderProfile(r.Context(), basic.ProviderCode, basic.ProviderProtocolProfileID)
-		if err != nil {
-			kernel.WriteBadRequest(w, err.Error())
-			return
+	// 协议族编辑只读（账户 = 单协议）：显式 protocolFamily 或历史档案别名
+	// 必须等于行现值，不做静默切换。
+	if parsed.HasProtocolFamily || parsed.HasProfileID {
+		family := parsed.ProtocolFamily
+		if parsed.HasProfileID {
+			resolved, err := publicFamilyForProfile(basic.ProviderCode, parsed.ProfileID)
+			if err != nil {
+				kernel.WriteBadRequest(w, err.Error())
+				return
+			}
+			if family != "" && family != resolved {
+				kernel.WriteBadRequest(w, "protocolFamily 与 providerProtocolProfileId 不一致")
+				return
+			}
+			family = resolved
 		}
-		if err := assertSupportedPushAccountType(parsed.AccountType, profile); err != nil {
-			kernel.WriteBadRequest(w, err.Error())
+		if family != basic.ProtocolFamily {
+			kernel.WriteBadRequest(w, "账户协议不可更改")
 			return
 		}
 	}
@@ -1127,22 +1044,12 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 		credentials["base_url"] = baseURL
 		input.Credentials = credentials
 		input.CredentialsPresent = true
-		// T96-①：公开 API 改 baseUrl 必须整集合提交连接行（网关拨号事实源 =
-		// account_connections.base_url）——否则凭据域与连接域分叉，健康检查与
-		// 网关继续拨旧域名（BUG-0341 同型）。preset/modes 沿用账户现有连接行，
-		// 不做缺省派生（避免重置用户定制的请求形态）；仅改 apiKey 时同值幂等。
-		// 无连接行的异常存量账户 fail closed。
-		if basic.ConnectionPresetCode == "" || len(basic.ConnectionEndpointModes) == 0 {
-			kernel.WriteBadRequest(w, "账户缺少连接事实，无法更新 Base URL；请改用管理面编辑或先补建连接")
-			return
+		// Base URL 是账户唯一连接的拨号事实源（PatchInput.BaseURL）：保持凭据
+		// 与连接同源，协议 preset/端点形态不可经公开面修改。
+		if parsed.HasBaseURL {
+			baseURLValue := baseURL
+			input.BaseURL = &baseURLValue
 		}
-		input.Connections = []accounts.ConnectionInput{{
-			ConnectionPresetCode: basic.ConnectionPresetCode,
-			BaseURL:              baseURL,
-			EndpointModes:        append([]string(nil), basic.ConnectionEndpointModes...),
-			Enabled:              true,
-		}}
-		input.ConnectionsPresent = true
 	}
 	if parsed.HasSupportedModels || parsed.HasSupportedPatterns {
 		// 支持项 v27（§11.5 公开兼容形状）：supportedModels 替换 exact 子集、
@@ -1283,14 +1190,18 @@ func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateB
 		profileCode = parsed.ProviderCode
 	}
 	if parsed.HasProfileID && parsed.ProfileID != "" {
-		if _, err := d.requireProviderProfile(r.Context(), profileCode, parsed.ProfileID); err != nil {
+		family, err := publicFamilyForProfile(profileCode, parsed.ProfileID)
+		if err != nil {
 			return nil, err
 		}
-		// accounts 不再持久化档案 ID：请求档案必须等于该账户健康检查连接派生的
-		// 真实档案身份，否则视为找不到该账户（保持公开 API 防误删/防误改语义）。
-		if parsed.ProfileID != basic.ProviderProtocolProfileID {
+		// 档案是历史别名：映射后的协议族必须等于账户现值，否则视为找不到该
+		// 账户（保持公开 API 防误删/防误改语义）。
+		if family != basic.ProtocolFamily {
 			return nil, errors.New("账号不存在")
 		}
+	}
+	if parsed.HasProtocolFamily && parsed.ProtocolFamily != basic.ProtocolFamily {
+		return nil, errors.New("账号不存在")
 	}
 	if !parsed.HasGroupName || parsed.TargetGroupName == "" {
 		if basic.BoundGroupID == nil {
@@ -1456,10 +1367,6 @@ func (d *Deps) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		d.writeAccountNotFoundDelete(w, parsed)
 		return
 	}
-	if basic.Type != "api_key" {
-		kernel.WriteBadRequest(w, "公开账号删除仅支持 API Key 账户")
-		return
-	}
 	if _, err := d.resolveAccountGroupFilter(r, &accountUpdateBody{
 		TargetUsername: parsed.TargetUsername, HasTarget: parsed.HasTarget,
 		TargetGroupName: parsed.TargetGroupName, HasGroupName: parsed.HasGroupName,
@@ -1483,7 +1390,7 @@ func (d *Deps) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		ID: basic.ID, Name: basic.Name, ProviderCode: basic.ProviderCode,
 		ProviderProtocolProfileID: basic.ProviderProtocolProfileID,
 		ProtocolCode:              basic.ProtocolCode, ProtocolVersion: basic.ProtocolVersion,
-		Type: basic.Type, ClientCompatibility: basic.ClientCompatibility,
+		ProtocolFamily: basic.ProtocolFamily, ClientCompatibility: basic.ClientCompatibility,
 		Status: basic.Status, BoundGroupID: basic.BoundGroupID, BoundGroupName: basic.BoundGroupName,
 	}, models[parsed.AccountID]).PublicAccountSummary
 	d.recordAccountDeleteLog(r, context, summary.ID, summary.Name, target, parsed)

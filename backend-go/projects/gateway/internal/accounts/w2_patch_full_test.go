@@ -269,7 +269,7 @@ func TestW2PatchSupportedModelsAndMappings(t *testing.T) {
 	env.seedAccountConnection(t, id, "gpt_openai_v1", "gpt-4o-mini")
 
 	code, payload := env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+id,
-		`{"expectedConfigRevision":1,"supportedModels":[{"model":"gpt-4.1","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"},{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4.1",
+		`{"expectedConfigRevision":1,"supportedModels":[{"model":"gpt-4.1","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"},{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4.1",
 		"modelMappings":[{"sourceModel":"alias-41","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"chat_completions","enabled":false}]}`)
 	if code != http.StatusOK {
 		t.Fatalf("模型补丁: %d %v", code, payload)
@@ -294,15 +294,8 @@ func TestW2PatchSupportedModelsAndMappings(t *testing.T) {
 	}
 
 	// PATCH 面不重复支持模型池断言（目录端口直通）：替换映射并以落库为准。
-	// v27 §6.2 文本族可执行性依赖目标连接启用对应 mode：账户连接只有
-	// chat_json/chat_sse，先扩 responses 两 mode（既有 chat 映射重校验仍通过）
-	// 再替换为 responses 源族同族改名映射（v27 矩阵：同族 responses 对）。
-	code, payload = w2PatchBody(t, env, id,
-		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1",`+
-			`"endpointModes":["chat_json","chat_sse","responses_json","responses_sse"],"enabled":true}]`)
-	if code != http.StatusOK {
-		t.Fatalf("连接 modes 扩展: %d %v", code, payload)
-	}
+	// v27 §6.2 文本族可执行性依赖目标连接启用对应 mode：协议单选后 gpt chat
+	// 账户默认四形态（含 responses），直接替换为 responses 源族同族改名映射。
 	code, payload = w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"alias-41","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"responses"}]`)
 	if code != http.StatusOK {
 		t.Fatalf("映射替换: %d %v", code, payload)

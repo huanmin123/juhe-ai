@@ -265,7 +265,6 @@ func (r *gatewayManualBalanceRefresher) buildManualInput(ctx context.Context, ca
 		InputVersion:    inputVersion,
 		ConfigRevision:  candidate.ConfigRevision,
 		Provider:        provider,
-		Type:            "api_key",
 		Status:          status,
 		Schedulable:     candidate.Schedulable,
 		BaseURL:         baseURL,
@@ -365,7 +364,6 @@ func (r *gatewayManualBalanceRefresher) TestDraft(ctx context.Context, input acc
 		InputVersion:    1,
 		ConfigRevision:  1,
 		Provider:        "openai",
-		Type:            "api_key",
 		Status:          "active",
 		Schedulable:     true,
 		BaseURL:         baseURL,
@@ -404,18 +402,10 @@ func (r *gatewayModelCatalogRefresher) RefreshDraftModelCatalog(ctx context.Cont
 	if baseURL == "" {
 		return nil, errors.New("获取上游模型目录失败：账户缺少 base_url")
 	}
-	// BUG-0175 D-169: OAuth 账户没有 api_key 池，凭据解封后直接携带
-	// access_token（accounts normalizeOAuthAccountCredentials 契约）。归档
-	// discoverAccountUpstreamModels 对 OAuth candidate 用该 access token 直连
-	// 上游 /models（Bearer 语义，upstreamcatalog requestHeadersForProtocol 的
-	// openai 分支），api_key 池路径保持不变。
+	// OAuth 账户退场后模型目录发现只走 API Key 池。
 	apiKeys := accounts.EffectiveAccountApiKeys(input.Credentials)
 	if len(apiKeys) == 0 {
-		if accessToken := strings.TrimSpace(textFromCredentials(input.Credentials["access_token"])); accessToken != "" {
-			apiKeys = []string{accessToken}
-		} else {
-			return nil, errors.New("获取上游模型目录失败：账户缺少 API Key")
-		}
+		return nil, errors.New("获取上游模型目录失败：账户缺少 API Key")
 	}
 	proxyURL, err := r.resolveProxyURL(ctx, input.ProxyProfileID)
 	if err != nil {
@@ -429,9 +419,6 @@ func (r *gatewayModelCatalogRefresher) RefreshDraftModelCatalog(ctx context.Cont
 			Credential:                key,
 			ProviderCode:              input.ProviderCode,
 			ProviderProtocolProfileID: input.ProviderProfileID,
-			CredentialType:            input.AccountType,
-			OAuthType:                 textFromCredentials(input.Credentials["oauth_type"]),
-			OAuthQuotaProjectID:       textFromCredentials(input.Credentials["quota_project_id"]),
 			ProxyURL:                  proxyURL,
 			DialGuard:                 r.guard,
 		})

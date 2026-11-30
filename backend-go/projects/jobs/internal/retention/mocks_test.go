@@ -107,10 +107,6 @@ func (f *fakeStatsWriter) CleanupNonBusinessStatsData(_ context.Context, cutoffA
 	return NonBusinessDataCleanupCounts{CutoffAt: cutoffAt, TableRows: map[string]int64{}, FileDeletes: map[string]int64{}}, nil
 }
 
-func (f *fakeStatsWriter) UpsertAccountUsageSnapshots(context.Context, []AccountUsageSnapshotUpsertInput) error {
-	return nil
-}
-
 type fakeDbService struct {
 	mutex           sync.Mutex
 	sessionsScript  []int64

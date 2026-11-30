@@ -11,7 +11,6 @@
       </a-tooltip>
     </span>
   </div>
-  <a-tag v-else-if="columnKey === 'type'" :class="`type-tag type-tag-${account.type}`">{{ accountTypeText(account.type) }}</a-tag>
   <a-tag v-else-if="columnKey === 'providerCode'" color="geekblue">
     <ProviderIcon class="provider-tag-icon" :name="account.providerName || providerName(account.providerCode)" :provider-code="account.providerCode" :size="14" />
     {{ account.providerName || providerName(account.providerCode) }}
@@ -114,7 +113,6 @@ import {
   accountDisplayName,
   accountLastUsedAt,
   accountDisplayExpiresAt,
-  accountTypeText,
   isAccountDisplayExpired
 } from './accountBasicFormatters'
 import { formatDateTime, isAuthorizedAccount } from './accountFormatters'

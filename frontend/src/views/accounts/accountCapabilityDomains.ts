@@ -1,4 +1,4 @@
-import type { AccountSupportedEndpointMode, AccountType, ProviderDefinition } from '@/types/domain'
+import type { AccountProtocolFamily, AccountSupportedEndpointMode, ProviderDefinition } from '@/types/domain'
 import type { AccountFormModel } from './accountFormTypes'
 import { defaultEndpointModesForAccount, endpointModesForProfile, type AccountProviderProfileLike } from './accountProviderCapabilities'
 
@@ -170,7 +170,6 @@ export type AccountCapabilityAllowedSet = {
   capabilityDomain: AccountCapabilityDomain
   providerCode?: string
   providerProtocolProfileId?: string
-  accountType?: AccountType
   modes: readonly AccountSupportedEndpointMode[]
 }
 
@@ -189,37 +188,33 @@ export type AccountCapabilityDeclaredSet = {
 // ---- 档案×域判定（2026-11-27 P5c2：唯一来源为 connector-options 投影） ----
 //
 // 域归属不再由前端矩阵/供应商词表求交推导：`ProviderProtocolProfileDefinition`
-// 的 `connectorUsage`（按账户类型聚合的投影事实）直接给出「该档案 × 该账户类型
-// 支持哪些域」。容器类（创建墙、媒体默认供应商收敛、档案回退）只读这份缓存，
-// 新增/删除连接器组合不需要改前端。chat 域不在此判定（类型选择走统一向导的
-// chat 分支），与五域退役后的声明面口径一致。
+// 的 `capabilityDomains`（连接器投影事实）直接给出「该档案支持哪些域」。
+// 容器类（创建墙、媒体默认供应商收敛、档案回退）只读这份缓存，新增/删除
+// 连接器组合不需要改前端。chat 域不在此判定（协议单选走统一向导的 chat 分支），
+// 与五域退役后的声明面口径一致。
 
-/** 账户类型展示顺序（创建墙候选顺序稳定）。 */
-const ACCOUNT_TYPE_ORDER: Record<string, number> = {
-  api_key: 0,
-  oauth: 1,
-  google_oauth: 2
+/** 档案是否承接指定能力域（chat 恒 true；五域读投影 capabilityDomains）。 */
+export function profileSupportsCapabilityDomain(
+  profile: AccountProviderProfileLike | undefined,
+  capabilityDomain: AccountCapabilityDomain
+): boolean {
+  if (capabilityDomain === 'chat') return true
+  return Boolean(profile?.capabilityDomains?.includes(capabilityDomain))
 }
 
 /**
- * 域可选账户类型：读取档案投影聚合，`usage.domains` 含目标域即计入该账户类型。
- * chat 域恒返回空（不裁剪现行 chat 类型选择）；无投影（identity-only 供应商）
- * 时返回空——由页面错误态承担，不做本地回退。
+ * 域可选协议族：按档案投影 capabilityDomains 过滤；chat 域恒返回空（不裁剪
+ * 现行 chat 协议选择）；无投影（identity-only 供应商）时返回空——由页面错误态
+ * 承担，不做本地回退。
  */
-export function capabilityDomainAccountTypes(input: {
+export function capabilityDomainProtocolFamilies(input: {
   capabilityDomain: AccountCapabilityDomain
   providerCode?: string
   profile?: AccountProviderProfileLike
-}): AccountType[] {
+}): AccountProtocolFamily[] {
   if (input.capabilityDomain === 'chat') return []
-  const usage = input.profile?.connectorUsage
-  if (!usage) return []
-  const types = Object.entries(usage)
-    .filter(([, entry]) => Boolean(entry?.domains?.includes(input.capabilityDomain)))
-    .map(([type]) => type)
-    .sort((left, right) => (ACCOUNT_TYPE_ORDER[left] ?? 9) - (ACCOUNT_TYPE_ORDER[right] ?? 9)
-      || (left < right ? -1 : left > right ? 1 : 0))
-  return types
+  if (!profileSupportsCapabilityDomain(input.profile, input.capabilityDomain)) return []
+  return input.profile?.protocolFamily ? [input.profile.protocolFamily] : []
 }
 
 /**
@@ -231,10 +226,9 @@ export function allowedEndpointModesFor(input: {
   capabilityDomain: AccountCapabilityDomain
   providerCode?: string
   profile?: AccountProviderProfileLike
-  accountType?: AccountType
 }): AccountSupportedEndpointMode[] {
   if (input.capabilityDomain !== 'chat') return []
-  return endpointModesForProfile(input.profile, input.accountType, 'chat')
+  return endpointModesForProfile(input.profile, 'chat')
 }
 
 /**
@@ -246,7 +240,6 @@ export function defaultEndpointModesForCapabilityDomain(input: {
   capabilityDomain: AccountCapabilityDomain
   providerCode?: string
   profile?: AccountProviderProfileLike
-  type: AccountType
 }): AccountSupportedEndpointMode[] {
   // 五域退役：创建不播种默认集。
   if (input.capabilityDomain !== 'chat') return []
@@ -257,13 +250,11 @@ export function defaultEndpointModesForCapabilityDomain(input: {
   const allowed = allowedEndpointModesFor({
     capabilityDomain: 'chat',
     providerCode: input.providerCode,
-    profile: input.profile,
-    accountType: input.type
+    profile: input.profile
   })
   const inDomain = defaultEndpointModesForAccount({
     provider: undefined,
-    profile: input.profile,
-    type: input.type
+    profile: input.profile
   }).filter((mode) => allowed.includes(mode))
   if (inDomain.length > 0) return inDomain
   return allowed.filter((mode) => mode === 'chat_json' || mode === 'chat_sse')
@@ -387,11 +378,7 @@ export function preferredMediaDomainProviderCode(input: {
     if (!provider.enabled) continue
     if (!input.providerCodesWithDomainModels.has(provider.code)) continue
     const inDomain = provider.protocolProfiles.some((profile) => (
-      capabilityDomainAccountTypes({
-        capabilityDomain: input.capabilityDomain,
-        providerCode: provider.code,
-        profile
-      }).length > 0
+      profileSupportsCapabilityDomain(profile, input.capabilityDomain)
     ))
     if (inDomain) return provider.code
   }

@@ -49,7 +49,6 @@ func (c *gatewayChain) interactionAffinityRememberBeforeCommit(
 	}
 	account := gatewaygemini.UpstreamAccount{
 		ID:                        dispatched.Account.ID,
-		Type:                      dispatched.Account.Type,
 		ProviderCode:              dispatched.Account.VendorCode,
 		ProviderProtocolProfileID: dispatched.Account.ProviderProtocolProfileID,
 	}

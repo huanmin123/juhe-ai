@@ -5,16 +5,13 @@ package main
 
 import (
 	"database/sql"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
@@ -220,30 +217,4 @@ func TestW1RequestDispatchMarksPerRequest(t *testing.T) {
 	if other.RequestFailureHealthCheckDispatched() {
 		t.Fatal("其他请求不得共享标记")
 	}
-}
-
-func TestW1BridgePathAndPrevID(t *testing.T) {
-	// gemini 流式路径探测。
-	if isGeminiStreamGenerateContentRequestPath(nil) {
-		t.Fatal("nil 请求必须 false")
-	}
-	plain := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini:generateContent", nil))
-	if isGeminiStreamGenerateContentRequestPath(plain) {
-		t.Fatal("非流式路径必须 false")
-	}
-	streaming := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1beta/models/gemini:streamGenerateContent", nil))
-	if !isGeminiStreamGenerateContentRequestPath(streaming) {
-		t.Fatal("流式路径必须命中")
-	}
-	// 映射缺席 → 路径探测；chat_completions 源映射 → 请求流式位。
-	if geminiCodeAssistDownstreamStreamForMapping(plain, nil) {
-		t.Fatal("非流式路径不得判流式")
-	}
-	streamReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil))
-	streamReq.Body = &gatewaybody.Request{State: &gatewaybody.BodyState{Stream: boolPtr(true)}}
-	mappingFamily := gatewayproto.ResolvedModelMapping{SourceEndpointFamily: "chat_completions"}
-	if !geminiCodeAssistDownstreamStreamForMapping(streamReq, &mappingFamily) {
-		t.Fatal("chat 源映射必须跟随请求流式位")
-	}
-	_ = errors.New
 }

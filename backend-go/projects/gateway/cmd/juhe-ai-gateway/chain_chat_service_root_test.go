@@ -232,7 +232,6 @@ func TestChainDriverChatURLForVolcengineQwenAccounts(t *testing.T) {
 		VendorCode:      "volcengine",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		Type:            "api_key",
 		BaseURL:         "https://ark.cn-beijing.volces.com/api/v3",
 		APIKey:          "vk-1",
 	}
@@ -250,7 +249,6 @@ func TestChainDriverChatURLForVolcengineQwenAccounts(t *testing.T) {
 		VendorCode:      "qwen",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		Type:            "api_key",
 		BaseURL:         "https://dashscope.aliyuncs.com",
 		APIKey:          "qk-1",
 	}
@@ -273,7 +271,6 @@ func TestChainDriverChatURLForVolcengineQwenAccounts(t *testing.T) {
 		VendorCode:      "volcengine",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		Type:            "api_key",
 		BaseURL:         "https://ark.cn-beijing.volces.com/api/v3",
 		APIKey:          "vk-1",
 	}

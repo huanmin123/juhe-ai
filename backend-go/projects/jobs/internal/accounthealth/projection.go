@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/circuitstate"
@@ -171,7 +171,7 @@ ON CONFLICT(group_id) DO UPDATE SET reason = excluded.reason, updated_at = exclu
 // GroupStatsDirtyMarker 是 statsverify.Store 全量脏标记的窄 port（可 Mock）。
 // 归档对 availability 变化投影按 accountId 标脏
 // （markGroupAccountStatsDirtyByAccountIds）；Go jobs stats 家族当前只提供全量
-// 标脏能力，按现有 oauth sweep 先例采用全量语义（仅统计新鲜度窗口差异，不
+// 标脏能力，按现有授权过期 sweep 先例采用全量语义（仅统计新鲜度窗口差异，不
 // 影响探活恢复闭环），marker 缺席时由装配方显式 warn、运行期跳过。
 type GroupStatsDirtyMarker interface {
 	MarkAllGroupAccountStatsDirty(ctx context.Context, reason string, now time.Time) error
@@ -880,7 +880,6 @@ type projectionAccountFence struct {
 	authorizationInstanceAuthID   sql.NullString
 	cooldownRetestObservation     projectionDBTime
 	cooldownRetestGeneration      sql.NullString
-	accountType                   string
 	credentialsEncrypted          string
 	balanceQueryEnabled           sql.NullInt64
 	balanceQueryConfigJSON        string
@@ -889,10 +888,9 @@ type projectionAccountFence struct {
 }
 
 func (p *OutcomeProjector) findAccountFence(ctx context.Context, tx *sql.Tx, accountID string) (*projectionAccountFence, error) {
-	// revision 38（设计 §9.11）：旧 type 列已更名 account_type。
-	query := p.business.bind(`SELECT id, status, config_revision, dispatch_revision, authorization_instance_source_account_id, authorization_instance_authorization_id, cooldown_retest_observation_started_at, cooldown_retest_generation, account_type, credentials_encrypted, balance_query_enabled, balance_query_config_json, last_health_success_at, availability_schedule_json FROM ` + p.business.table("accounts") + ` WHERE id = ? AND deleted_at IS NULL` + p.forUpdate())
+	query := p.business.bind(`SELECT id, status, config_revision, dispatch_revision, authorization_instance_source_account_id, authorization_instance_authorization_id, cooldown_retest_observation_started_at, cooldown_retest_generation, credentials_encrypted, balance_query_enabled, balance_query_config_json, last_health_success_at, availability_schedule_json FROM ` + p.business.table("accounts") + ` WHERE id = ? AND deleted_at IS NULL` + p.forUpdate())
 	var account projectionAccountFence
-	err := tx.QueryRowContext(ctx, query, accountID).Scan(&account.id, &account.status, &account.configRevision, &account.dispatchRevision, &account.authorizationInstanceSourceID, &account.authorizationInstanceAuthID, &account.cooldownRetestObservation, &account.cooldownRetestGeneration, &account.accountType, &account.credentialsEncrypted, &account.balanceQueryEnabled, &account.balanceQueryConfigJSON, &account.lastHealthSuccessAt, &account.availabilityScheduleJSON)
+	err := tx.QueryRowContext(ctx, query, accountID).Scan(&account.id, &account.status, &account.configRevision, &account.dispatchRevision, &account.authorizationInstanceSourceID, &account.authorizationInstanceAuthID, &account.cooldownRetestObservation, &account.cooldownRetestGeneration, &account.credentialsEncrypted, &account.balanceQueryEnabled, &account.balanceQueryConfigJSON, &account.lastHealthSuccessAt, &account.availabilityScheduleJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -974,17 +972,17 @@ func (p *OutcomeProjector) activationPlanForProjection(account *projectionAccoun
 	if transition != "activation_success" && transition != "cooldown_success" {
 		return activationProjectionPlan{status: "active", restoresDispatch: false}, nil
 	}
-	schedule, err := oauthrefresh.ParseScheduleJSON(account.availabilityScheduleJSON.String)
+	schedule, err := accountops.ParseScheduleJSON(account.availabilityScheduleJSON.String)
 	if err != nil {
 		// 解析失败：关闸（不恢复 dispatch），但账户本身按健康事实恢复为 active。
 		return activationProjectionPlan{status: "active", scheduleGate: gateValue(0), restoresDispatch: false}, nil
 	}
-	status, ok := oauthrefresh.ScheduleStatus(schedule, p.now().UTC())
+	status, ok := accountops.ScheduleStatus(schedule, p.now().UTC())
 	if !ok {
 		// 无计划文档：闸门为 NULL（恒开）。
 		return activationProjectionPlan{status: "active", restoresDispatch: true}, nil
 	}
-	nextCheckAt, _ := oauthrefresh.NextScheduleCheckAt(schedule, p.now().UTC())
+	nextCheckAt, _ := accountops.NextScheduleCheckAt(schedule, p.now().UTC())
 	gate := 0
 	if status == "active" {
 		gate = 1
@@ -1235,7 +1233,7 @@ func (p *OutcomeProjector) shouldScheduleBalanceAutoDetection(account *projectio
 	if plan.status != "active" {
 		return false, nil
 	}
-	if account.accountType != "api_key" || account.balanceQueryEnabled.Int64 != 0 || account.balanceQueryConfigJSON != "{}" {
+	if account.balanceQueryEnabled.Int64 != 0 || account.balanceQueryConfigJSON != "{}" {
 		return false, nil
 	}
 	plaintext, err := exactkeyprobe.DecryptV1Envelope(p.secret, account.credentialsEncrypted)

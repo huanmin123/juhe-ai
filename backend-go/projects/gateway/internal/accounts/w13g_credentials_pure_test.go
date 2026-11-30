@@ -34,6 +34,7 @@ import (
 	"strings"
 	"testing"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
@@ -47,27 +48,23 @@ func w13gPrivateUpstreamAllowed() bool {
 	return true
 }
 
-// w13gOpenAIContext 构造已注册 gpt/openai-compatible 驱动的默认上下文。
+// w13gOpenAIContext 构造已注册 openai 协议族 gpt preset 的默认上下文
+// （协议 code/version 与档案由 preset 派生）。
 func w13gOpenAIContext(provider string) *EndpointModeDefaultContext {
 	return &EndpointModeDefaultContext{
-		ProviderCode: provider, ProtocolCode: "openai", ProtocolVersion: "v1",
+		ProviderCode: provider, Preset: contracts.PresetGPTOpenAIV1,
 	}
 }
 
 func TestW13GCredentialsNormalizeTypeAndKeyGates(t *testing.T) {
-	// 未知账户类型。
-	if _, err := NormalizeAccountCredentialsForWrite("bogus", Credentials{"api_key": "sk"}, nil); err == nil ||
-		!strings.Contains(err.Error(), "不支持凭据写入") {
-		t.Fatalf("未知账户类型：%v", err)
-	}
 	// 未知字段。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com", "bogus_key": 1,
 	}, nil); err == nil || !strings.Contains(err.Error(), "不支持的字段") {
 		t.Fatalf("未知字段：%v", err)
 	}
 	// 废弃键被剥离后不再拒绝。
-	normalized, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com",
 		"codex_responses_safe_repair_enabled": true,
 	}, nil)
@@ -78,34 +75,34 @@ func TestW13GCredentialsNormalizeTypeAndKeyGates(t *testing.T) {
 		t.Fatal("废弃键应被剥离")
 	}
 	// api_keys 与 api_key 均缺失 → 列表回落 nil 元素 → "API Key不能为空"。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"base_url": "https://api.example.com",
 	}, nil); err == nil || !strings.Contains(err.Error(), "API Key不能为空") {
 		t.Fatalf("缺 key 回落：%v", err)
 	}
 	// 超长的 base_url 触发字节上限。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com/" + strings.Repeat("p", 2048),
 	}, nil); err == nil || !strings.Contains(err.Error(), "不能超过") {
 		t.Fatalf("超长 base_url：%v", err)
 	}
 	// 私网上游拒绝（环境显式放行时跳过）。
 	if !w13gPrivateUpstreamAllowed() {
-		if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+		if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 			"api_key": "sk", "base_url": "http://127.0.0.1:8080/v1",
 		}, nil); err == nil || !strings.Contains(err.Error(), "本机、内网") {
 			t.Fatalf("私网 base_url：%v", err)
 		}
 	}
 	// 非法 supported_endpoint_modes。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com",
 		"supported_endpoint_modes": "chat_json",
 	}, nil); err == nil || !strings.Contains(err.Error(), "必须是数组") {
 		t.Fatalf("modes 非数组：%v", err)
 	}
 	// 多 key 加权策略：权重非法。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_keys": []any{"sk-a", "sk-b"}, "api_key_strategy": "weighted_round_robin",
 		"api_key_weights": []any{float64(1), float64(101)},
 		"base_url":        "https://api.example.com",
@@ -117,173 +114,9 @@ func TestW13GCredentialsNormalizeTypeAndKeyGates(t *testing.T) {
 	for index := 0; index < 10; index++ {
 		oversize["api_keys"] = append(oversize["api_keys"].([]any), "sk-"+strings.Repeat("k", 4096)+"-"+string(rune('a'+index)))
 	}
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", oversize, nil); err == nil ||
+	if _, err := NormalizeAccountCredentialsForWrite(oversize, nil); err == nil ||
 		!strings.Contains(err.Error(), "整体大小") {
 		t.Fatalf("凭据整体超限：%v", err)
-	}
-}
-
-func TestW13GOAuthCredentialArms(t *testing.T) {
-	base := func(extra Credentials) Credentials {
-		credentials := Credentials{"base_url": "https://api.example.com"}
-		for key, value := range extra {
-			credentials[key] = value
-		}
-		return credentials
-	}
-	cases := []struct {
-		name  string
-		input Credentials
-		want  string
-	}{
-		{"access_token 非字符串", base(Credentials{"access_token": 1}), "Access Token不能为空"},
-		{"refresh_token 非布尔", base(Credentials{"refresh_token": false}), "Refresh Token不能为空"},
-		{"expires_at 坏时间", base(Credentials{"access_token": "at", "expires_at": "bad"}), "必须是有效时间字符串"},
-		{"expires_at 空白", base(Credentials{"access_token": "at", "expires_at": "  "}), "必须是有效时间字符串"},
-		{"client_id 非字符串", base(Credentials{"access_token": "at", "client_id": 1}), "OAuth client_id不能为空"},
-		{"id_token 非字符串", base(Credentials{"access_token": "at", "id_token": 1}), "OAuth id_token不能为空"},
-		{"token_type 非字符串", base(Credentials{"access_token": "at", "token_type": 1}), "OAuth token_type不能为空"},
-		{"scope 非字符串", base(Credentials{"access_token": "at", "scope": 1}), "OAuth scope不能为空"},
-		{"email 非字符串", base(Credentials{"access_token": "at", "email": 1}), "OAuth email不能为空"},
-		{"account_id 非字符串", base(Credentials{"access_token": "at", "account_id": 1}), "OpenAI account_id不能为空"},
-		{"chatgpt_account_id 非字符串", base(Credentials{"access_token": "at", "chatgpt_account_id": 1}), "OpenAI chatgpt_account_id不能为空"},
-		{"organization_id 非字符串", base(Credentials{"access_token": "at", "organization_id": 1}), "Anthropic organization_id不能为空"},
-	}
-	// 逐字段类型校验使用非 gpt/anthropic 的真实厂商上下文，避免 gpt 的
-	// account_id 要求或 anthropic 的 token 要求抢先命中。
-	fieldContext := &EndpointModeDefaultContext{ProviderCode: "deepseek", ProtocolCode: "openai",
-		ProtocolVersion: "v1", ProviderProtocolProfileID: "profile_deepseek_openai_v1"}
-	for _, c := range cases {
-		if _, err := NormalizeAccountCredentialsForWrite("oauth", c.input, fieldContext); err == nil ||
-			!strings.Contains(err.Error(), c.want) {
-			t.Fatalf("%s：%v", c.name, err)
-		}
-	}
-	// base_url 缺失。
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", Credentials{"access_token": "at"}, fieldContext); err == nil ||
-		!strings.Contains(err.Error(), "Base URL不能为空") {
-		t.Fatalf("缺 base_url：%v", err)
-	}
-	// Anthropic profile：access_token 必填。
-	anthropic := &EndpointModeDefaultContext{ProviderCode: "anthropic", ProtocolCode: "anthropic", ProtocolVersion: "v1"}
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(nil), anthropic); err == nil ||
-		!strings.Contains(err.Error(), "Anthropic OAuth Access Token 不能为空") {
-		t.Fatalf("anthropic token 必填：%v", err)
-	}
-	// gpt profile：access_token 必须带 account_id。
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{"access_token": "at"}),
-		w13gOpenAIContext("gpt")); err == nil || !strings.Contains(err.Error(), "缺少 account_id") {
-		t.Fatalf("gpt account_id 必填：%v", err)
-	}
-	// 未注册驱动的上下文 → modes 归一化报错。
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{"access_token": "at"}),
-		&EndpointModeDefaultContext{ProviderCode: "bogus", ProtocolCode: "bogus", ProtocolVersion: "v1"}); err == nil ||
-		!strings.Contains(err.Error(), "未注册接口能力归一化") {
-		t.Fatalf("未注册驱动：%v", err)
-	}
-	// gpt 覆盖字段非法枚举。
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{
-		"access_token": "at", "account_id": "acc", "service_tier_override": "bogus",
-	}), w13gOpenAIContext("gpt")); err == nil || !strings.Contains(err.Error(), "服务等级覆盖无效") {
-		t.Fatalf("gpt 服务等级枚举：%v", err)
-	}
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{
-		"access_token": "at", "account_id": "acc", "reasoning_effort_override": "bogus",
-	}), w13gOpenAIContext("gpt")); err == nil || !strings.Contains(err.Error(), "思考级别覆盖无效") {
-		t.Fatalf("gpt 思考级别枚举：%v", err)
-	}
-	// 覆盖字段非字符串（任意已注册上下文都会在 token 形状检查处失败）。
-	// 使用非 gpt 真实厂商上下文，避免 gpt 的 account_id 必填抢先命中。
-	overrideContext := w13gOpenAIContext("deepseek")
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{
-		"access_token": "at", "service_tier_override": 1,
-	}), overrideContext); err == nil || !strings.Contains(err.Error(), "服务等级覆盖无效") {
-		t.Fatalf("服务等级类型：%v", err)
-	}
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{
-		"access_token": "at", "reasoning_effort_override": 1,
-	}), overrideContext); err == nil || !strings.Contains(err.Error(), "思考级别覆盖无效") {
-		t.Fatalf("思考级别类型：%v", err)
-	}
-	// 凭据整体超限：三个 16KB 级字段相加。
-	huge := base(Credentials{
-		"access_token":  strings.Repeat("a", 16*1024),
-		"refresh_token": strings.Repeat("r", 16*1024),
-		"id_token":      strings.Repeat("i", 16*1024),
-	})
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", huge, overrideContext); err == nil ||
-		!strings.Contains(err.Error(), "整体大小") {
-		t.Fatalf("oauth 整体超限：%v", err)
-	}
-	// 合法 oauth 全字段透传。
-	normalized, err := NormalizeAccountCredentialsForWrite("oauth", base(Credentials{
-		"access_token": " at ", "refresh_token": " rt ", "expires_at": "2026-01-01T00:00:00Z",
-		"client_id": "cid", "id_token": "idt", "token_type": "bearer", "scope": "s",
-		"email": "e", "account_id": " acc ", "chatgpt_user_id": "u", "plan_type": "plus",
-	}), w13gOpenAIContext("gpt"))
-	if err != nil {
-		t.Fatalf("合法 oauth：%v", err)
-	}
-	if normalized["account_id"] != "acc" || normalized["access_token"] != "at" {
-		t.Fatalf("oauth 归一化：%v", normalized)
-	}
-}
-
-func TestW13GGoogleOAuthCredentialArms(t *testing.T) {
-	base := func(extra Credentials) Credentials {
-		credentials := Credentials{"base_url": "https://api.example.com"}
-		for key, value := range extra {
-			credentials[key] = value
-		}
-		return credentials
-	}
-	cases := []struct {
-		name  string
-		input Credentials
-		want  string
-	}{
-		{"access_token 非字符串", base(Credentials{"access_token": 1}), "Google Access Token不能为空"},
-		{"refresh_token 非字符串", base(Credentials{"refresh_token": 1}), "Google Refresh Token不能为空"},
-		{"两者皆空", base(nil), "Google OAuth 凭据不能为空"},
-		{"refresh 缺 client", base(Credentials{"refresh_token": "rt"}), "Client ID 和 Client Secret"},
-		{"expires_at 坏时间", base(Credentials{"access_token": "at", "expires_at": "x"}), "必须是有效时间字符串"},
-		{"quota_project_id 非字符串", base(Credentials{"access_token": "at", "quota_project_id": 1}), "Google Quota Project ID不能为空"},
-		{"drive_storage_limit 非法", base(Credentials{"access_token": "at", "drive_storage_limit": "abc"}), "必须是非负整数"},
-		{"service_tier 非字符串", base(Credentials{"access_token": "at", "service_tier_override": 1}), "服务等级覆盖无效"},
-	}
-	for _, c := range cases {
-		if _, err := NormalizeAccountCredentialsForWrite("google_oauth", c.input, nil); err == nil ||
-			!strings.Contains(err.Error(), c.want) {
-			t.Fatalf("%s：%v", c.name, err)
-		}
-	}
-	// base_url 缺失。
-	if _, err := NormalizeAccountCredentialsForWrite("google_oauth", Credentials{"access_token": "at"}, nil); err == nil ||
-		!strings.Contains(err.Error(), "Base URL不能为空") {
-		t.Fatalf("google 缺 base_url：%v", err)
-	}
-	// 整体超限（须带 client，避免 refresh 约束先行失败）。
-	huge := base(Credentials{
-		"access_token":  strings.Repeat("a", 16*1024),
-		"refresh_token": strings.Repeat("r", 16*1024),
-		"client_id":     "cid",
-		"client_secret": strings.Repeat("c", 16*1024),
-	})
-	if _, err := NormalizeAccountCredentialsForWrite("google_oauth", huge, nil); err == nil ||
-		!strings.Contains(err.Error(), "整体大小") {
-		t.Fatalf("google 整体超限：%v", err)
-	}
-	// 合法：drive 数值接受 float 与全数字字符串。
-	normalized, err := NormalizeAccountCredentialsForWrite("google_oauth", base(Credentials{
-		"access_token": "at", "client_id": "cid", "client_secret": "sec",
-		"drive_storage_limit": float64(15), "drive_storage_usage": " 7 ",
-		"project_id": "p", "oauth_type": "gemini",
-	}), nil)
-	if err != nil {
-		t.Fatalf("合法 google：%v", err)
-	}
-	if normalized["drive_storage_limit"] != float64(15) || normalized["drive_storage_usage"] != "7" {
-		t.Fatalf("google 归一化：%v", normalized)
 	}
 }
 
@@ -534,8 +367,8 @@ func TestW13GQuotaRecoveryPolicyArms(t *testing.T) {
 		{"schedule 非对象", map[string]any{"api_key": "x"}, "必须是对象"},
 		{"strategy 非法", map[string]any{"api_key": map[string]any{"reset_strategy": "bogus"}}, "duration、daily 或 weekly"},
 		{"duration 越界", map[string]any{"api_key": schedule(map[string]any{"duration_minutes": float64(10)})}, "30-10080 的整数"},
-		{"daily 小时越界", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(24)}}, "0-23 的整数"},
-		{"weekly 日越界", map[string]any{"google_oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(7)}}, "0-6 的整数"},
+		{"daily 小时越界", map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(24)}}, "0-23 的整数"},
+		{"weekly 日越界", map[string]any{"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(7)}}, "0-6 的整数"},
 		{"weekly 小时越界", map[string]any{"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": -1}}, "0-23 的整数"},
 		{"jitter 非法", map[string]any{"api_key": schedule(map[string]any{"jitter_minutes": float64(10)})}, "jitter_minutes固定15"},
 		{"timezone 空白", map[string]any{"api_key": schedule(map[string]any{"timezone": "  "})}, "timezone 无效"},
@@ -547,17 +380,27 @@ func TestW13GQuotaRecoveryPolicyArms(t *testing.T) {
 			t.Fatalf("%s：%v", c.name, err)
 		}
 	}
-	// 合法：三类 schedule + UTC 偏移时区 + 显式 jitter 15。
-	normalized, err := normalizeQuotaRecoveryPolicy(map[string]any{
-		"api_key":      schedule(nil),
-		"oauth":        map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(6), "timezone": "utc+05:30"},
-		"google_oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(2), "jitter_minutes": float64(15)},
+	// 合法：三类 schedule 各自通过（OAuth 退场后策略键只剩 api_key）。
+	normalized, err := normalizeQuotaRecoveryPolicy(map[string]any{"api_key": schedule(nil)})
+	if err != nil {
+		t.Fatalf("duration 策略：%v", err)
+	}
+	if normalized["api_key"].(map[string]any)["jitter_minutes"] != float64(15) {
+		t.Fatalf("duration 策略默认 jitter：%v", normalized["api_key"])
+	}
+	dailyPolicy, err := normalizeQuotaRecoveryPolicy(map[string]any{
+		"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(6), "timezone": "utc+05:30"},
 	})
 	if err != nil {
-		t.Fatalf("合法策略：%v", err)
+		t.Fatalf("daily 策略：%v", err)
 	}
-	if normalized["oauth"].(map[string]any)["timezone"] != "utc+05:30" {
-		t.Fatalf("偏移时区：%v", normalized["oauth"])
+	if dailyPolicy["api_key"].(map[string]any)["timezone"] != "utc+05:30" {
+		t.Fatalf("偏移时区：%v", dailyPolicy["api_key"])
+	}
+	if _, err := normalizeQuotaRecoveryPolicy(map[string]any{
+		"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(2), "jitter_minutes": float64(15)},
+	}); err != nil {
+		t.Fatalf("weekly 策略：%v", err)
 	}
 	// 偏移时区形状矩阵。
 	for name, valid := range map[string]bool{
@@ -570,20 +413,20 @@ func TestW13GQuotaRecoveryPolicyArms(t *testing.T) {
 		}
 	}
 	// 通过凭据写入附带策略：非法策略错误传播。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com",
 		"quota_recovery_policy": "x",
 	}, nil); err == nil || !strings.Contains(err.Error(), "必须是对象") {
 		t.Fatalf("策略经凭据传播：%v", err)
 	}
 	// response_inspection 与 overrides 经凭据写入的错误传播。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com",
 		"response_inspection_rules": "x",
 	}, nil); err == nil || !strings.Contains(err.Error(), "必须是数组") {
 		t.Fatalf("响应检查经凭据传播：%v", err)
 	}
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk", "base_url": "https://api.example.com",
 		"error_handling_rule_overrides": "x",
 	}, nil); err == nil || !strings.Contains(err.Error(), "覆盖格式无效") {
@@ -593,7 +436,7 @@ func TestW13GQuotaRecoveryPolicyArms(t *testing.T) {
 
 func TestW13GEndpointModeDriverArms(t *testing.T) {
 	// xai 驱动：pinned 上下文非法 modes。
-	xai := endpointModeDefaultContext{providerCode: "xai", accountType: "api_key",
+	xai := endpointModeDefaultContext{providerCode: "xai", 
 		protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: xaiOpenAIV1ProfileID}
 	if _, err := normalizeEndpointModesForWrite(opt("x"), xai); err == nil ||
 		!strings.Contains(err.Error(), "必须是数组") {
@@ -779,7 +622,7 @@ func TestW13GEndpointModesDeclarationRetirement(t *testing.T) {
 		accountscore.CapabilityDomainRerank,
 	}
 	for _, domain := range fiveDomains {
-		normalized, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+		normalized, err := NormalizeAccountCredentialsForWrite(Credentials{
 			"api_key":                  "sk-retire",
 			"base_url":                 "https://api.example.com",
 			"supported_endpoint_modes": []any{"audio_speech", "video_create"},
@@ -795,7 +638,7 @@ func TestW13GEndpointModesDeclarationRetirement(t *testing.T) {
 	// 驱动词表，走 w13gOpenAIContext 的 gpt 驱动上下文）。
 	chatContext := w13gOpenAIContext("gpt")
 	chatContext.CapabilityDomain = accountscore.CapabilityDomainChat
-	normalized, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key":                  "sk-chat",
 		"base_url":                 "https://api.example.com",
 		"supported_endpoint_modes": []any{"chat_json"},
@@ -813,7 +656,7 @@ func TestW13GEndpointModesDeclarationRetirement(t *testing.T) {
 	assertChatJSONSingle("chat 上下文", normalized["supported_endpoint_modes"])
 	// nil 上下文（余额/手工测试草稿调用方）：行为不变（modes 归一化同样
 	// 需要 driver 词表，走 gpt 驱动上下文且不携带域）。
-	normalized, err = NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key":                  "sk-default",
 		"base_url":                 "https://api.example.com",
 		"supported_endpoint_modes": []any{"chat_json"},
@@ -823,7 +666,7 @@ func TestW13GEndpointModesDeclarationRetirement(t *testing.T) {
 	}
 	assertChatJSONSingle("nil 上下文", normalized["supported_endpoint_modes"])
 	// 五域缺省不播种：不带 modes 的五域上下文归一化后无键。
-	normalized, err = NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key":  "sk-seed",
 		"base_url": "https://api.example.com",
 	}, &EndpointModeDefaultContext{CapabilityDomain: accountscore.CapabilityDomainVideo})

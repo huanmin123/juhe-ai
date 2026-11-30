@@ -227,9 +227,9 @@ func TestWCParseAccountListQuery(t *testing.T) {
 		t.Fatalf("schedulable 非法: %q", issue)
 	}
 	query, issue := parseAccountListQuery(mustParseQuery(t,
-		"targetUsername=ab&targetGroupName=福利&providerCode=gpt&providerProtocolProfileId=p&groupId=g&keyword=k&type=api_key&status=active&schedulable=cooling&page=4&pageSize=8"))
+		"targetUsername=ab&targetGroupName=福利&providerCode=gpt&providerProtocolProfileId=p&groupId=g&keyword=k&status=active&schedulable=cooling&page=4&pageSize=8"))
 	if issue != "" || !query.HasGroupName || !query.HasProvider || !query.HasProfileID || !query.HasGroupID ||
-		!query.HasKeyword || !query.HasType || !query.HasStatus || !query.HasSchedulable ||
+		!query.HasKeyword || !query.HasStatus || !query.HasSchedulable ||
 		query.Page != 4 || query.PageSize != 8 || query.Schedulable != "cooling" {
 		t.Fatalf("list 全量: %+v %q", query, issue)
 	}
@@ -239,43 +239,44 @@ func TestWCParseAccountListQuery(t *testing.T) {
 func TestWCParseAccountMutationBodies(t *testing.T) {
 	add, issue := parseAccountAddBody(map[string]any{
 		"targetUsername": "ab", "targetGroupName": " g ", "providerCode": " p ",
-		"providerProtocolProfileId": " pf ", "name": " n ", "type": "api_key", "baseUrl": " u ", "apiKey": " k ",
+		"providerProtocolProfileId": " pf ", "protocolFamily": " OpenAI ", "name": " n ", "baseUrl": " u ", "apiKey": " k ",
 		"supportedModels": []any{" a "}, "status": "disabled", "concurrencyLimit": 5.0, "priority": 0.0,
 		"availabilitySchedule": map[string]any{}, "notes": " x ",
 	})
-	if issue != "" || add.TargetDisplayName != nil || add.TargetGroupName != "g" || add.AccountType != "api_key" ||
+	if issue != "" || add.TargetDisplayName != nil || add.TargetGroupName != "g" || !add.HasProtocolFamily || add.ProtocolFamily != "openai" ||
 		add.SupportedModels == nil || len(*add.SupportedModels) != 1 || (*add.SupportedModels)[0] != "a" ||
 		add.Status != "disabled" || add.ConcurrencyLimit == nil || add.Priority == nil || !add.HasSchedule || add.Notes == nil {
 		t.Fatalf("add 全字段: %+v %q", add, issue)
 	}
 	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p",
-		"providerProtocolProfileId": "pf", "name": "n", "type": nil}); issue != "公开账号接口仅支持 API Key 账户" {
-		t.Fatalf("type null: %q", issue)
+		"providerProtocolProfileId": "pf", "name": "n", "type": "api_key"}); issue != "Unrecognized key(s) in object: type" {
+		t.Fatalf("type 维度已删除，必须按未知键拒绝: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{1.5}}); issue != zodInvalidType("string", 1.5) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{1.5}}); issue != zodInvalidType("string", 1.5) {
 		t.Fatalf("模型非字符串: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{strings.Repeat("m", 201)}}); issue != zodStringMax(200) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{strings.Repeat("m", 201)}}); issue != zodStringMax(200) {
 		t.Fatalf("模型过长: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{""}}); issue != zodStringMin(1) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{""}}); issue != zodStringMin(1) {
 		t.Fatalf("模型空白: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "notes": ""}); issue != "" {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "notes": ""}); issue != "" {
 		t.Fatalf("notes 空白合法（min 0）: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k", "notes": strings.Repeat("n", 1001)}); issue != zodStringMax(1000) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "notes": strings.Repeat("n", 1001)}); issue != zodStringMax(1000) {
 		t.Fatalf("notes 过长: %q", issue)
 	}
 
 	update, issue := parseAccountUpdateBody(map[string]any{
 		"accountId": " a1 ", "targetUsername": "ab", "targetGroupName": " g ", "providerCode": " p ",
-		"providerProtocolProfileId": " pf ", "name": " n ", "type": "api_key", "baseUrl": " u ", "apiKey": " k ",
+		"providerProtocolProfileId": " pf ", "protocolFamily": " Anthropic ", "name": " n ", "baseUrl": " u ", "apiKey": " k ",
 		"supportedModels": []any{" m "}, "status": "active", "concurrencyLimit": 5.0, "priority": 1.0,
 		"availabilitySchedule": map[string]any{}, "notes": " x ",
 	})
 	if issue != "" || update.AccountID != "a1" || !update.HasGroupName || !update.HasProvider ||
-		!update.HasProfileID || !update.HasName || !update.HasType || !update.HasBaseURL || !update.HasAPIKey ||
+		!update.HasProfileID || !update.HasProtocolFamily || update.ProtocolFamily != "anthropic" ||
+		!update.HasName || !update.HasBaseURL || !update.HasAPIKey ||
 		!update.HasSupportedModels || update.Status != "active" || !update.HasConcurrencyLimit ||
 		update.Priority == nil || !update.HasSchedule || !update.HasNotes {
 		t.Fatalf("update 全字段: %+v %q", update, issue)

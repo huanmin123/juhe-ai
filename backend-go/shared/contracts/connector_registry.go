@@ -12,7 +12,10 @@
 //     持有，五域（image/audio/video/embedding/rerank）账户彻底去除声明/校验/
 //     过滤；五域连接组合保留（账户仍按六域创建），五域 lane 降格为域探测
 //     形态集（健康检查默认形态与连通性探测规格选型，不再是账户声明校验
-//     依据）；
+//     依据）；2026-11-30 Kimi（moonshot）接入批新增第十家厂商与两个窄词表
+//     preset；同批 OAuth 退场与账户类型维度删除批（PLAN-20261130T030430596Z）
+//     删除全部 OAuth 连接行与 `glm_coding_openai_v1`，连接组合收敛为
+//     32、chat 域单 mode 组合收敛为 39（派生计数由本文件单一来源生成）；
 //   - §1（:95）的公共协议面 upstream operation template 清单（OpenAI 16 条、Anthropic 2 条、Gemini native 8 条）；
 //   - §2.2 的域 lane（chat 13、embedding 1、rerank 1、video 4、audio 7、
 //     image 1）、preset 词表（8 行）与 driver 收窄规则。2026-11-20 向量/重排
@@ -20,13 +23,13 @@
 //     （qwen 两项、OpenAI 族一项）；volcengine ark 标准 /api/v3/embeddings
 //     对其现役向量行不可用，词表不扩。
 //
-// 45 连接组合与 60 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
+// 47 连接组合与 66 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
 // 收窄规则推导，禁止另建第二份手写清单互相对账（设计 §1.1「计数来源和阻断
 // 规则」）。
 //
-// 2026-11 裁决：registry 只注册九家真实厂商（gpt/xai/deepseek/anthropic/gemini/
-// glm/minimax/volcengine/qwen），不再提供 generic_http 通用连接器与三条 generic
-// preset；vendor_code 在所有注册行均为非 NULL。
+// 2026-11 裁决：registry 只注册真实厂商（2026-11-30 起十家：gpt/xai/deepseek/
+// anthropic/gemini/glm/minimax/volcengine/qwen/moonshot），不再提供 generic_http
+// 通用连接器与三条 generic preset；vendor_code 在所有注册行均为非 NULL。
 
 package contracts
 
@@ -43,7 +46,7 @@ import (
 // 枚举常量（设计 §1 与 §2.2 的完整取值空间）
 // ---------------------------------------------------------------------------
 
-// 真实厂商标识（设计 §1 身份表，恰好 9 个值；未知厂商在数据库中为 SQL NULL）。
+// 真实厂商标识（设计 §1 身份表，恰好 10 个值；未知厂商在数据库中为 SQL NULL）。
 const (
 	VendorGPT        = "gpt"
 	VendorXAI        = "xai"
@@ -54,10 +57,11 @@ const (
 	VendorMiniMax    = "minimax"
 	VendorVolcengine = "volcengine"
 	VendorQwen       = "qwen"
+	VendorMoonshot   = "moonshot"
 )
 
 // 连接 driver 标识（connection_driver_code，设计 §1 身份表）：
-// 恰好 9 个真实厂商 driver，与 vendors 表一一对应。
+// 恰好 10 个真实厂商 driver，与 vendors 表一一对应。
 const (
 	DriverGPT        = "gpt"
 	DriverXAI        = "xai"
@@ -68,6 +72,7 @@ const (
 	DriverMiniMax    = "minimax"
 	DriverVolcengine = "volcengine"
 	DriverQwen       = "qwen"
+	DriverMoonshot   = "moonshot"
 )
 
 // 协议面标识（protocol_surface_code，设计 §1 身份表，恰好 3 个值）。
@@ -77,24 +82,24 @@ const (
 	SurfaceGeminiV1Beta = "gemini_v1beta"
 )
 
-// 账户类型（设计 §1.1 注册表 account type 列，恰好 3 个值）。
+// 协议族（账户唯一的协议选择维度；由 preset 的 Surface 派生）。
+//   - openai：OpenAI Chat/Responses 兼容面；
+//   - anthropic：Anthropic Messages 面；
+//   - gemini：Gemini 原生 generateContent 面；
+//   - media：纯媒体连接（视频/音频/图像，preset Surface 为空）。
+// 协议族不是协议面（surface）：同一协议族可包含多个 preset（如 DeepSeek 的
+// OpenAI 与 Anthropic 两档分属两个族），但同一 (vendor, domain, family)
+// 必须唯一确定一个 preset。
 const (
-	AccountTypeAPIKey      = "api_key"
-	AccountTypeOAuth       = "oauth"
-	AccountTypeGoogleOAuth = "google_oauth"
-)
-
-// OAuth type（设计 §1.1 注册表 OAuth type 列与附加规则 4，恰好 3 个值）。
-// 注册表中 oauth_type 为 “—” 的行 registry 内以空字符串表达，数据库侧必须为 SQL NULL。
-const (
-	OAuthTypeCodeAssist = "code_assist"
-	OAuthTypeGoogleOne  = "google_one"
-	OAuthTypeAIStudio   = "ai_studio"
+	ProtocolFamilyOpenAI    = "openai"
+	ProtocolFamilyAnthropic = "anthropic"
+	ProtocolFamilyGemini    = "gemini"
+	ProtocolFamilyMedia     = "media"
 )
 
 // 认证策略引用键（设计 §1.1 :58 preset record 的认证策略引用）。
-// 真实厂商 preset 不重复定义认证，由各自 driver 实现（含 gpt/xai 的 oauth 行），
-// 因此全部 preset 统一引用 driver_defined。
+// 真实厂商 preset 不重复定义认证，由各自 driver 实现，因此全部 preset 统一
+// 引用 driver_defined。
 const (
 	AuthStrategyDriverDefined = "driver_defined"
 )
@@ -109,7 +114,9 @@ const (
 	DomainRerank    = "rerank"
 )
 
-// 连接预设标识（connection_preset_code，设计 §1.1 注册表，恰好 14 个值）。
+// 连接预设标识（connection_preset_code，设计 §1.1 注册表，2026-11-30 起
+// 恰好 15 个值：Kimi/moonshot 接入新增两档；OAuth 退场批删除
+// glm_coding_openai_v1）。
 const (
 	PresetGPTOpenAIV1            = "gpt_openai_v1"
 	PresetXAIOpenAIV1            = "xai_openai_v1"
@@ -119,12 +126,13 @@ const (
 	PresetGeminiOpenAIChatV1Beta = "gemini_openai_chat_v1beta"
 	PresetGeminiNativeV1Beta     = "gemini_native_v1beta"
 	PresetGLMGeneralOpenAIV1     = "glm_general_openai_v1"
-	PresetGLMCodingOpenAIV1      = "glm_coding_openai_v1"
 	PresetGLMCodingAnthropicV1   = "glm_coding_anthropic_v1"
 	PresetMiniMaxMedia           = "minimax_media"
 	PresetVolcengineArk          = "volcengine_ark"
 	PresetVolcengineOpenSpeech   = "volcengine_openspeech"
 	PresetQwenDashScope          = "qwen_dashscope"
+	PresetMoonshotOpenAIV1       = "moonshot_openai_v1"
+	PresetMoonshotAnthropicV1    = "moonshot_anthropic_v1"
 )
 
 // endpoint mode（设计 §2.2 域 lane 的并集，恰好 27 个值）。
@@ -244,6 +252,21 @@ var (
 		"POST /messages/count_tokens",
 	}
 
+	// moonshotOpenAIOperationTemplates 是 moonshot_openai_v1 的窄模板清单
+	//（Kimi OpenAI 兼容面只承接 chat 与 native responses；不复用 16 条公共
+	// OpenAI 清单，避免把未取证/未授权的媒体与 embeddings 路径登记进来）。
+	moonshotOpenAIOperationTemplates = []string{
+		"POST /chat/completions",
+		"POST /responses",
+	}
+
+	// moonshotAnthropicOperationTemplates 是 moonshot_anthropic_v1 的窄模板
+	// 清单：官方 Messages 文档未列 count_tokens，Kimi 不登记
+	// POST /messages/count_tokens。
+	moonshotAnthropicOperationTemplates = []string{
+		"POST /messages",
+	}
+
 	// geminiNativeOperationTemplates 是 gemini_v1beta 公共清单（8 条）。
 	geminiNativeOperationTemplates = []string{
 		"POST /models/{model}:generateContent",
@@ -348,14 +371,25 @@ var (
 		ModeAudioJobCreate, ModeAudioJobGet, ModeAudioJobContent, ModeAudioJobCancel,
 		ModeEmbeddingsJSON, ModeRerankJSON,
 	}
+
+	// moonshotOpenAIVocabulary / moonshotAnthropicVocabulary 是 Kimi 两条
+	// preset 的窄词表（docs/functions/Kimi账号接入.md §连接预设）：OpenAI 面
+	// 只承接 chat_json/chat_sse/responses_json/responses_sse；Anthropic 面只
+	// 承接 messages_json/messages_sse，不给 message_token_counting（官方
+	// Messages 文档未列 count_tokens，是否可用待真实 Key 取证）。词表本身已
+	// 窄，presetVocabulary 不需要新增收窄分支。
+	moonshotOpenAIVocabulary = []string{
+		ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE,
+	}
+	moonshotAnthropicVocabulary = []string{
+		ModeMessagesJSON, ModeMessagesSSE,
+	}
 )
 
-// driver 收窄词表（设计 §2.2 收窄规则）。
+// driver 收窄词表（设计 §2.2 收窄规则）。OAuth 退场后不再有 responses-only
+// 收窄；保留的收窄只服务 API Key preset 的窄词表。
 var (
-	// responsesOnlyVocabulary：gpt.oauth 与 xai.oauth 的 OpenAI 词表收窄。
-	responsesOnlyVocabulary = []string{ModeResponsesJSON, ModeResponsesSSE}
-
-	// glmOpenAINarrowedVocabulary：glm 两个 OpenAI 预设的收窄词表。
+	// glmOpenAINarrowedVocabulary：glm_general_openai_v1 的收窄词表。
 	glmOpenAINarrowedVocabulary = []string{
 		ModeChatJSON, ModeChatSSE,
 		ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel,
@@ -374,38 +408,23 @@ var (
 type connectorDriverRecord struct {
 	// Code 是 connection_driver_code。
 	Code string
-	// Vendor 是 driver 绑定的真实厂商；registry 只注册九家真实厂商，恒为非空。
+	// Vendor 是 driver 绑定的真实厂商；registry 只注册真实厂商，恒为非空。
 	Vendor string
-	// AccountTypes 是该 driver 允许的 account type 集合。
-	AccountTypes []string
-	// OAuthTypes 是 account_type=google_oauth 时允许的 oauth type 集合；
-	// 其余 driver 行为空，表示 oauth_type 必须为 SQL NULL。
-	OAuthTypes []string
-	// CredentialSchemaKeys 按 account type 给出现有凭据校验器的稳定键，
-	// 键格式固定为 driver + "." + account_type（如 gpt.oauth）。
-	CredentialSchemaKeys map[string]string
+	// CredentialSchemaKey 是 API Key 凭据校验器的稳定键（driver + ".api_key"）。
+	CredentialSchemaKey string
 }
 
 var connectorDriverRecords = []connectorDriverRecord{
-	{Code: DriverGPT, Vendor: VendorGPT, AccountTypes: []string{AccountTypeAPIKey, AccountTypeOAuth},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "gpt.api_key", AccountTypeOAuth: "gpt.oauth"}},
-	{Code: DriverXAI, Vendor: VendorXAI, AccountTypes: []string{AccountTypeAPIKey, AccountTypeOAuth},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "xai.api_key", AccountTypeOAuth: "xai.oauth"}},
-	{Code: DriverDeepSeek, Vendor: VendorDeepSeek, AccountTypes: []string{AccountTypeAPIKey},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "deepseek.api_key"}},
-	{Code: DriverAnthropic, Vendor: VendorAnthropic, AccountTypes: []string{AccountTypeAPIKey, AccountTypeOAuth},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "anthropic.api_key", AccountTypeOAuth: "anthropic.oauth"}},
-	{Code: DriverGemini, Vendor: VendorGemini, AccountTypes: []string{AccountTypeAPIKey, AccountTypeGoogleOAuth},
-		OAuthTypes:           []string{OAuthTypeCodeAssist, OAuthTypeGoogleOne, OAuthTypeAIStudio},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "gemini.api_key", AccountTypeGoogleOAuth: "gemini.google_oauth"}},
-	{Code: DriverGLM, Vendor: VendorGLM, AccountTypes: []string{AccountTypeAPIKey},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "glm.api_key"}},
-	{Code: DriverMiniMax, Vendor: VendorMiniMax, AccountTypes: []string{AccountTypeAPIKey},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "minimax.api_key"}},
-	{Code: DriverVolcengine, Vendor: VendorVolcengine, AccountTypes: []string{AccountTypeAPIKey},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "volcengine.api_key"}},
-	{Code: DriverQwen, Vendor: VendorQwen, AccountTypes: []string{AccountTypeAPIKey},
-		CredentialSchemaKeys: map[string]string{AccountTypeAPIKey: "qwen.api_key"}},
+	{Code: DriverGPT, Vendor: VendorGPT, CredentialSchemaKey: "gpt.api_key"},
+	{Code: DriverXAI, Vendor: VendorXAI, CredentialSchemaKey: "xai.api_key"},
+	{Code: DriverDeepSeek, Vendor: VendorDeepSeek, CredentialSchemaKey: "deepseek.api_key"},
+	{Code: DriverAnthropic, Vendor: VendorAnthropic, CredentialSchemaKey: "anthropic.api_key"},
+	{Code: DriverGemini, Vendor: VendorGemini, CredentialSchemaKey: "gemini.api_key"},
+	{Code: DriverGLM, Vendor: VendorGLM, CredentialSchemaKey: "glm.api_key"},
+	{Code: DriverMiniMax, Vendor: VendorMiniMax, CredentialSchemaKey: "minimax.api_key"},
+	{Code: DriverVolcengine, Vendor: VendorVolcengine, CredentialSchemaKey: "volcengine.api_key"},
+	{Code: DriverQwen, Vendor: VendorQwen, CredentialSchemaKey: "qwen.api_key"},
+	{Code: DriverMoonshot, Vendor: VendorMoonshot, CredentialSchemaKey: "moonshot.api_key"},
 }
 
 // ---------------------------------------------------------------------------
@@ -415,7 +434,7 @@ var connectorDriverRecords = []connectorDriverRecord{
 // connectorPresetRecord 描述一个 connection preset 的协议、URL、认证与词表注册事实
 // （设计 §1.1 :58：每个 preset record 必须同时包含 operation_path_templates[]、
 // allowed_base_path_suffixes[]、认证策略引用、URL builder key、协议面和完整 mode 集合，
-// 以及 nullable default_base_url，见设计 :58-80 的 14 值表）。
+// 以及 nullable default_base_url，见设计 :58-80 的 15 值表）。
 type connectorPresetRecord struct {
 	// Code 是 connection_preset_code。
 	Code string
@@ -431,8 +450,8 @@ type connectorPresetRecord struct {
 	// Surface 是绑定的协议面；空字符串表达纯媒体连接（SQL NULL，设计 §1.1 表）。
 	Surface string
 	// DefaultBaseURL 是 nullable default_base_url（设计 :58-80）：只用于迁移
-	// fallback、seed 和 UI 初始值，不覆盖 API 明确提交的 baseUrl；九家真实厂商的
-	// 14 个 preset 均有固定上游地址，请求方未提交 baseUrl 时按此回退。
+	// fallback、seed 和 UI 初始值，不覆盖 API 明确提交的 baseUrl；十家真实厂商的
+	// 16 个 preset 均有固定上游地址，请求方未提交 baseUrl 时按此回退。
 	DefaultBaseURL string
 	// AllowedBasePathSuffixes 是允许的 service/version 前缀后缀集合；
 	// 空字符串表示根路径（设计 §2.1 base_url 约束）。
@@ -484,11 +503,6 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  openAIOperationTemplates,
 		Vocabulary:              openAIVocabulary},
-	{Code: PresetGLMCodingOpenAIV1, ProfileID: "profile_glm_coding_openai_v1", URLBuilderKey: PresetGLMCodingOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
-		DefaultBaseURL:          "https://open.bigmodel.cn/api/coding/paas/v4",
-		AllowedBasePathSuffixes: []string{"", "/v1"},
-		OperationPathTemplates:  openAIOperationTemplates,
-		Vocabulary:              openAIVocabulary},
 	{Code: PresetGLMCodingAnthropicV1, ProfileID: "profile_glm_coding_anthropic_v1", URLBuilderKey: PresetGLMCodingAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
 		DefaultBaseURL:          "https://open.bigmodel.cn/api/anthropic/v1",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
@@ -514,6 +528,19 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{"", "/compatible-mode/v1"},
 		OperationPathTemplates:  qwenDashScopeOperationTemplates,
 		Vocabulary:              qwenDashScopeVocabulary},
+	// Kimi（moonshot）两档均同族直连，只承接 chat 域；OpenAI 面 base_url 为
+	// 版本根 https://api.moonshot.cn/v1，Anthropic 面为
+	// https://api.moonshot.cn/anthropic/v1（认证为 Bearer，由 driver 实现）。
+	{Code: PresetMoonshotOpenAIV1, ProfileID: "profile_moonshot_openai_v1", URLBuilderKey: PresetMoonshotOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+		DefaultBaseURL:          "https://api.moonshot.cn/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  moonshotOpenAIOperationTemplates,
+		Vocabulary:              moonshotOpenAIVocabulary},
+	{Code: PresetMoonshotAnthropicV1, ProfileID: "profile_moonshot_anthropic_v1", URLBuilderKey: PresetMoonshotAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+		DefaultBaseURL:          "https://api.moonshot.cn/anthropic/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  moonshotAnthropicOperationTemplates,
+		Vocabulary:              moonshotAnthropicVocabulary},
 }
 
 // ---------------------------------------------------------------------------
@@ -702,12 +729,16 @@ var connectivityProbesByPreset = map[string][]ConnectorConnectivityProbe{
 	PresetGeminiOpenAIChatV1Beta: nil,
 	PresetGeminiNativeV1Beta:     geminiNativeConnectivityProbes,
 	PresetGLMGeneralOpenAIV1:     openAIConnectivityProbes,
-	PresetGLMCodingOpenAIV1:      openAIConnectivityProbes,
 	PresetGLMCodingAnthropicV1:   nil,
 	PresetMiniMaxMedia:           miniMaxConnectivityProbes,
 	PresetVolcengineArk:          volcengineArkConnectivityProbes,
 	PresetVolcengineOpenSpeech:   volcengineOpenSpeechConnectivityProbes,
 	PresetQwenDashScope:          qwenConnectivityProbes,
+	// Kimi 两条 preset 均为 chat 域，人工测试与健康检查走真实模型探针（J1），
+	// 与 glm_coding_anthropic_v1 / gemini_openai_chat_v1beta 同形态，不登记
+	// 连通性探测规格。
+	PresetMoonshotOpenAIV1:    nil,
+	PresetMoonshotAnthropicV1: nil,
 }
 
 // ConnectivityProbeForPreset 返回 preset × endpoint mode 的连通性探测规格。
@@ -757,97 +788,87 @@ func ConnectivityProbeModesForPreset(preset string) []string {
 // ---------------------------------------------------------------------------
 
 // connectorComboRow 是注册表的一行：driver 凭据行 × preset × 允许的 capability domain。
-// AccountTypes/OAuthTypes 为多值时按笛卡尔积展开；OAuthTypes 为空表示该行
-// oauth_type 必须为 SQL NULL（设计 §1.1 :52）。
+// OAuth 退场与账户类型维度删除后，组合只由 driver、preset、domain 三个维度
+// 决定；每个 driver 只有一个 API Key 凭据行。
 type connectorComboRow struct {
-	Driver       string
-	AccountTypes []string
-	OAuthTypes   []string
-	Preset       string
-	Domains      []string
+	Driver  string
+	Preset  string
+	Domains []string
 }
 
 var connectorComboRows = []connectorComboRow{
-	// gpt API Key 行 2026-11-21 增 DomainEmbedding（向量/重排拆分设计 §5：
-	// OpenAI 族词表含 embeddings_json）。
-	{Driver: DriverGPT, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetGPTOpenAIV1,
+	// gpt 2026-11-21 增 DomainEmbedding（向量/重排拆分设计 §5：OpenAI 族
+	// 词表含 embeddings_json）。
+	{Driver: DriverGPT, Preset: PresetGPTOpenAIV1,
 		Domains: []string{DomainChat, DomainVideo, DomainAudio, DomainImage, DomainEmbedding}},
-	{Driver: DriverGPT, AccountTypes: []string{AccountTypeOAuth}, Preset: PresetGPTOpenAIV1,
-		Domains: []string{DomainChat}},
-	{Driver: DriverXAI, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetXAIOpenAIV1,
+	{Driver: DriverXAI, Preset: PresetXAIOpenAIV1,
 		Domains: []string{DomainChat, DomainVideo, DomainImage}},
-	{Driver: DriverXAI, AccountTypes: []string{AccountTypeOAuth}, Preset: PresetXAIOpenAIV1,
+	{Driver: DriverDeepSeek, Preset: PresetDeepSeekOpenAIV1,
 		Domains: []string{DomainChat}},
-	{Driver: DriverDeepSeek, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetDeepSeekOpenAIV1,
+	{Driver: DriverDeepSeek, Preset: PresetDeepSeekAnthropicV1,
 		Domains: []string{DomainChat}},
-	{Driver: DriverDeepSeek, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetDeepSeekAnthropicV1,
+	{Driver: DriverAnthropic, Preset: PresetAnthropicV1,
 		Domains: []string{DomainChat}},
-	{Driver: DriverAnthropic, AccountTypes: []string{AccountTypeAPIKey, AccountTypeOAuth}, Preset: PresetAnthropicV1,
+	{Driver: DriverGemini, Preset: PresetGeminiOpenAIChatV1Beta,
 		Domains: []string{DomainChat}},
-	{Driver: DriverGemini, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetGeminiOpenAIChatV1Beta,
-		Domains: []string{DomainChat}},
-	{Driver: DriverGemini, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetGeminiNativeV1Beta,
+	{Driver: DriverGemini, Preset: PresetGeminiNativeV1Beta,
 		Domains: []string{DomainChat, DomainVideo, DomainAudio}},
-	{Driver: DriverGemini, AccountTypes: []string{AccountTypeGoogleOAuth},
-		OAuthTypes: []string{OAuthTypeCodeAssist, OAuthTypeGoogleOne, OAuthTypeAIStudio},
-		Preset:     PresetGeminiNativeV1Beta,
-		Domains:    []string{DomainChat, DomainVideo, DomainAudio}},
-	{Driver: DriverGLM, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetGLMGeneralOpenAIV1,
+	{Driver: DriverGLM, Preset: PresetGLMGeneralOpenAIV1,
 		Domains: []string{DomainChat, DomainVideo, DomainAudio}},
-	{Driver: DriverGLM, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetGLMCodingOpenAIV1,
-		Domains: []string{DomainChat, DomainVideo, DomainAudio}},
-	{Driver: DriverGLM, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetGLMCodingAnthropicV1,
+	{Driver: DriverGLM, Preset: PresetGLMCodingAnthropicV1,
 		Domains: []string{DomainChat}},
-	{Driver: DriverMiniMax, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetMiniMaxMedia,
+	{Driver: DriverMiniMax, Preset: PresetMiniMaxMedia,
 		Domains: []string{DomainVideo, DomainAudio}},
-	{Driver: DriverVolcengine, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetVolcengineArk,
+	{Driver: DriverVolcengine, Preset: PresetVolcengineArk,
 		Domains: []string{DomainChat, DomainVideo, DomainImage}},
-	{Driver: DriverVolcengine, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetVolcengineOpenSpeech,
+	{Driver: DriverVolcengine, Preset: PresetVolcengineOpenSpeech,
 		Domains: []string{DomainAudio}},
-	// qwen DashScope 行 2026-11-21 增 DomainEmbedding / DomainRerank（向量/
-	// 重排拆分设计 §5：qwenDashScopeVocabulary 含 embeddings_json 与
-	// rerank_json；rerank 全平台仅此一行）。
-	{Driver: DriverQwen, AccountTypes: []string{AccountTypeAPIKey}, Preset: PresetQwenDashScope,
+	// qwen DashScope 2026-11-21 增 DomainEmbedding / DomainRerank（向量/重排
+	// 拆分设计 §5：qwenDashScopeVocabulary 含 embeddings_json 与 rerank_json；
+	// rerank 全平台仅此一行）。
+	{Driver: DriverQwen, Preset: PresetQwenDashScope,
 		Domains: []string{DomainChat, DomainVideo, DomainAudio, DomainEmbedding, DomainRerank}},
+	// Kimi（moonshot）只注册 chat 域，两条 preset 各一行。
+	{Driver: DriverMoonshot, Preset: PresetMoonshotOpenAIV1,
+		Domains: []string{DomainChat}},
+	{Driver: DriverMoonshot, Preset: PresetMoonshotAnthropicV1,
+		Domains: []string{DomainChat}},
 }
 
 // ---------------------------------------------------------------------------
-// 派生数据（45 连接组合与 60 chat 域单 mode 组合的唯一来源）
+// 派生数据（32 连接组合与 39 chat 域单 mode 组合的唯一来源）
 // ---------------------------------------------------------------------------
 
-// ConnectorCombo 是一个允许的连接组合（设计 §1.1 五元组 + driver/preset 投影字段）。
-// OAuthType/Surface 为空字符串时等价于数据库 SQL NULL；Vendor 恒为非空（registry
-// 只注册九家真实厂商）。
+// ConnectorCombo 是一个允许的连接组合（driver × preset × domain）。
+// Surface/ProtocolFamily 由 preset 派生；Vendor 恒为非空（registry 只注册
+// 真实厂商）。
 type ConnectorCombo struct {
 	// Driver 是 connection_driver_code。
 	Driver string
 	// Vendor 是 driver 绑定的真实厂商，恒为非空。
 	Vendor string
-	// AccountType 是账户类型。
-	AccountType string
-	// OAuthType 是 google_oauth 行的 oauth type；其余行为空字符串（SQL NULL）。
-	OAuthType string
 	// Preset 是 connection_preset_code。
 	Preset string
 	// Surface 是 preset 绑定的协议面；纯媒体 preset 为空字符串（SQL NULL）。
 	Surface string
+	// ProtocolFamily 是由 Surface 派生的协议族（openai/anthropic/gemini/media）。
+	ProtocolFamily string
 	// Domain 是 capability domain。
 	Domain string
 }
 
 // EndpointModeCombo 是 ConnectorCombo 的单 mode 展开：一个连接组合允许的每个
 // endpoint mode 各一条。2026-11-21 五域退役批起只展开 chat 域连接组合
-// （声明面收窄为 chat 域，60 条）；五域连接组合保留在 ConnectorCombo 清单，
+// （声明面收窄为 chat 域，39 条）；五域连接组合保留在 ConnectorCombo 清单，
 // 其探测形态集见 capabilityDomainLanes 五域 lane。
 type EndpointModeCombo struct {
-	// Driver/Vendor/AccountType/OAuthType/Preset/Surface/Domain 语义与 ConnectorCombo 相同。
-	Driver      string
-	Vendor      string
-	AccountType string
-	OAuthType   string
-	Preset      string
-	Surface     string
-	Domain      string
+	// Driver/Vendor/Preset/Surface/ProtocolFamily/Domain 语义与 ConnectorCombo 相同。
+	Driver         string
+	Vendor         string
+	Preset         string
+	Surface        string
+	ProtocolFamily string
+	Domain         string
 	// Mode 是该组合允许的单个 endpoint mode。
 	Mode string
 	// AllowedBaseSuffixes 是 preset 注册的 base path suffix 集合副本。
@@ -865,13 +886,16 @@ var (
 )
 
 var (
-	// connectorCombos 是 45 条允许连接组合的排序稳定清单。
+	// connectorCombos 是 32 条允许连接组合的排序稳定清单。
 	connectorCombos = buildConnectorCombos()
-	// endpointModeCombos 是 60 条 chat 域单 mode 组合的排序稳定清单
+	// endpointModeCombos 是 39 条 chat 域单 mode 组合的排序稳定清单
 	//（五域退役批起声明面仅 chat 域）。
 	endpointModeCombos = buildEndpointModeCombos()
-	// connectorComboIndex 是五元组判定索引。
+	// connectorComboIndex 是三元组判定索引。
 	connectorComboIndex = buildConnectorComboIndex(connectorCombos)
+	// connectorProtocolFamilyIndex 是 (driver, domain, family) → preset 的
+	// 唯一性索引；协议单选据此派生 preset。
+	connectorProtocolFamilyIndex = buildProtocolFamilyIndex(connectorCombos)
 	// registryCanonicalJSON 是 fingerprint 的 canonical 输入（设计 §1.1 :56）。
 	registryCanonicalJSON = buildRegistryCanonicalJSON(endpointModeCombos)
 )
@@ -907,7 +931,7 @@ func buildPresetProfileIndex(records []connectorPresetRecord) map[string]connect
 }
 
 // PresetDefaultBaseURL 返回 preset 注册的 nullable default_base_url（设计
-// :58-80 的 14 值表）。语义与 record 字段一致：只用于草稿缺省回退、迁移
+// :58-80 的 16 值表）。语义与 record 字段一致：只用于草稿缺省回退、迁移
 // fallback、seed 和 UI 初始值，不覆盖 API 明确提交的 baseUrl；未知 preset
 // 返回空串。
 func PresetDefaultBaseURL(preset string) string {
@@ -967,16 +991,10 @@ func BasePathValidationTemplates() []string {
 	return union
 }
 
-// connectorComboLess 按 driver、account type、oauth type、preset、domain 字典序比较。
+// connectorComboLess 按 driver、preset、domain 字典序比较。
 func connectorComboLess(a, b ConnectorCombo) bool {
 	if a.Driver != b.Driver {
 		return a.Driver < b.Driver
-	}
-	if a.AccountType != b.AccountType {
-		return a.AccountType < b.AccountType
-	}
-	if a.OAuthType != b.OAuthType {
-		return a.OAuthType < b.OAuthType
 	}
 	if a.Preset != b.Preset {
 		return a.Preset < b.Preset
@@ -988,12 +1006,6 @@ func connectorComboLess(a, b ConnectorCombo) bool {
 func endpointModeComboLess(a, b EndpointModeCombo) bool {
 	if a.Driver != b.Driver {
 		return a.Driver < b.Driver
-	}
-	if a.AccountType != b.AccountType {
-		return a.AccountType < b.AccountType
-	}
-	if a.OAuthType != b.OAuthType {
-		return a.OAuthType < b.OAuthType
 	}
 	if a.Preset != b.Preset {
 		return a.Preset < b.Preset
@@ -1015,24 +1027,16 @@ func buildConnectorCombos() []ConnectorCombo {
 		if !ok {
 			panic("connector registry: 组合行引用了未注册 preset " + row.Preset)
 		}
-		for _, accountType := range row.AccountTypes {
-			oauthTypes := row.OAuthTypes
-			if len(oauthTypes) == 0 {
-				oauthTypes = []string{""}
-			}
-			for _, oauthType := range oauthTypes {
-				for _, domain := range row.Domains {
-					combos = append(combos, ConnectorCombo{
-						Driver:      row.Driver,
-						Vendor:      driver.Vendor,
-						AccountType: accountType,
-						OAuthType:   oauthType,
-						Preset:      row.Preset,
-						Surface:     preset.Surface,
-						Domain:      domain,
-					})
-				}
-			}
+		family := ProtocolFamilyForSurface(preset.Surface)
+		for _, domain := range row.Domains {
+			combos = append(combos, ConnectorCombo{
+				Driver:         row.Driver,
+				Vendor:         driver.Vendor,
+				Preset:         row.Preset,
+				Surface:        preset.Surface,
+				ProtocolFamily: family,
+				Domain:         domain,
+			})
 		}
 	}
 	sort.Slice(combos, func(i, j int) bool { return connectorComboLess(combos[i], combos[j]) })
@@ -1049,14 +1053,13 @@ func buildEndpointModeCombos() []EndpointModeCombo {
 			continue
 		}
 		preset := connectorPresetRecordIndex[combo.Preset]
-		for _, mode := range AllowedModes(combo.Domain, combo.Preset, combo.AccountType, combo.OAuthType) {
+		for _, mode := range AllowedModes(combo.Domain, combo.Preset) {
 			combos = append(combos, EndpointModeCombo{
 				Driver:              combo.Driver,
 				Vendor:              combo.Vendor,
-				AccountType:         combo.AccountType,
-				OAuthType:           combo.OAuthType,
 				Preset:              combo.Preset,
 				Surface:             combo.Surface,
+				ProtocolFamily:      combo.ProtocolFamily,
 				Domain:              combo.Domain,
 				Mode:                mode,
 				AllowedBaseSuffixes: append([]string(nil), preset.AllowedBasePathSuffixes...),
@@ -1068,41 +1071,113 @@ func buildEndpointModeCombos() []EndpointModeCombo {
 	return combos
 }
 
-func connectorComboKey(driver, accountType, oauthType, preset, domain string) string {
-	return driver + "\x00" + accountType + "\x00" + oauthType + "\x00" + preset + "\x00" + domain
+func connectorComboKey(driver, preset, domain string) string {
+	return driver + "\x00" + preset + "\x00" + domain
 }
 
 func buildConnectorComboIndex(combos []ConnectorCombo) map[string]struct{} {
 	index := make(map[string]struct{}, len(combos))
 	for _, combo := range combos {
-		index[connectorComboKey(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset, combo.Domain)] = struct{}{}
+		index[connectorComboKey(combo.Driver, combo.Preset, combo.Domain)] = struct{}{}
 	}
 	return index
+}
+
+// buildProtocolFamilyIndex 建立 (driver, domain, protocolFamily) → preset 的
+// 唯一索引。同一 vendor+domain 下同一协议族出现两个 preset 属于注册表歧义，
+// 包初始化直接 panic；协议单选的 preset 派生只读本索引。
+func buildProtocolFamilyIndex(combos []ConnectorCombo) map[string]string {
+	index := make(map[string]string, len(combos))
+	for _, combo := range combos {
+		key := combo.Driver + "\x00" + combo.Domain + "\x00" + combo.ProtocolFamily
+		if existing, ok := index[key]; ok && existing != combo.Preset {
+			panic("connector registry: (" + combo.Driver + ", " + combo.Domain + ", " + combo.ProtocolFamily +
+				") 同时解析到 preset " + existing + " 与 " + combo.Preset)
+		}
+		index[key] = combo.Preset
+	}
+	return index
+}
+
+// ProtocolFamilyForSurface 把协议面映射为协议族；纯媒体（空 surface）映射为
+// media。未知 surface 返回空串，调用方必须 fail closed。
+func ProtocolFamilyForSurface(surface string) string {
+	switch surface {
+	case SurfaceOpenAIV1:
+		return ProtocolFamilyOpenAI
+	case SurfaceAnthropicV1:
+		return ProtocolFamilyAnthropic
+	case SurfaceGeminiV1Beta:
+		return ProtocolFamilyGemini
+	case "":
+		return ProtocolFamilyMedia
+	default:
+		return ""
+	}
+}
+
+// ProtocolFamilyForPreset 返回 preset 的协议族；未知 preset 返回 false。
+func ProtocolFamilyForPreset(preset string) (string, bool) {
+	record, ok := connectorPresetRecordIndex[strings.TrimSpace(preset)]
+	if !ok {
+		return "", false
+	}
+	family := ProtocolFamilyForSurface(record.Surface)
+	if family == "" {
+		return "", false
+	}
+	return family, true
+}
+
+// ProtocolFamiliesForDriverDomain 返回该 driver × domain 允许的协议族（按
+// registry 组合顺序去重）。前端协议单选直接消费本函数，禁止另建清单。
+func ProtocolFamiliesForDriverDomain(driver, domain string) []string {
+	families := []string{}
+	seen := map[string]bool{}
+	for _, combo := range connectorCombos {
+		if combo.Driver != driver || combo.Domain != domain {
+			continue
+		}
+		if combo.ProtocolFamily == "" || seen[combo.ProtocolFamily] {
+			continue
+		}
+		seen[combo.ProtocolFamily] = true
+		families = append(families, combo.ProtocolFamily)
+	}
+	return families
+}
+
+// PresetForDriverDomainFamily 返回 (driver, domain, protocolFamily) 唯一确定
+// 的 preset；未注册组合返回 false。调用方不得自行按 surface 猜测 preset。
+func PresetForDriverDomainFamily(driver, domain, family string) (string, bool) {
+	preset, ok := connectorProtocolFamilyIndex[driver+"\x00"+domain+"\x00"+family]
+	return preset, ok
+}
+
+// IsAllowedProtocolFamily 判定协议族是否为该 driver × domain 的注册组合。
+func IsAllowedProtocolFamily(driver, domain, family string) bool {
+	_, ok := PresetForDriverDomainFamily(driver, domain, family)
+	return ok
 }
 
 // ---------------------------------------------------------------------------
 // 收窄规则与 AllowedModes（设计 §2.2）
 // ---------------------------------------------------------------------------
 
-// presetVocabulary 返回 preset 在指定 account type / oauth type 下收窄后的 mode 词表
-// （设计 §2.2：AllowedModes = DomainLane(capability_domain) ∩ PresetVocabulary(...)）。
-// 收窄只作用于真实 driver 的注册行：gpt.oauth 与 xai.oauth 收窄为 responses 双 mode；
-// glm 两个 OpenAI 预设与 deepseek_anthropic_v1、glm_coding_anthropic_v1 各自收窄；
-// gemini google_oauth 三种 oauth type 与 api_key 同词表，不按 oauth_type 再收窄。
-// oauthType 参数当前不产生额外收窄，保留以对齐设计公式的入参形状。
-func presetVocabulary(preset, accountType, oauthType string) map[string]struct{} {
-	_ = oauthType
+// presetVocabulary 返回 preset 收窄后的 mode 词表
+// （设计 §2.2：AllowedModes = DomainLane(capability_domain) ∩ PresetVocabulary(preset)）。
+// OAuth 退场后不再有账户类型维度；收窄只按 preset 的窄词表：
+// glm_general_openai_v1、deepseek_anthropic_v1、glm_coding_anthropic_v1。
+func presetVocabulary(preset string) map[string]struct{} {
 	record, ok := connectorPresetRecordIndex[preset]
 	if !ok {
 		return map[string]struct{}{}
 	}
 	vocabulary := record.Vocabulary
-	switch {
-	case accountType == AccountTypeOAuth && (preset == PresetGPTOpenAIV1 || preset == PresetXAIOpenAIV1):
-		vocabulary = responsesOnlyVocabulary
-	case preset == PresetGLMGeneralOpenAIV1 || preset == PresetGLMCodingOpenAIV1:
+	switch preset {
+	case PresetGLMGeneralOpenAIV1:
 		vocabulary = glmOpenAINarrowedVocabulary
-	case preset == PresetDeepSeekAnthropicV1 || preset == PresetGLMCodingAnthropicV1:
+	case PresetDeepSeekAnthropicV1, PresetGLMCodingAnthropicV1:
 		vocabulary = messagesOnlyVocabulary
 	}
 	set := make(map[string]struct{}, len(vocabulary))
@@ -1112,18 +1187,18 @@ func presetVocabulary(preset, accountType, oauthType string) map[string]struct{}
 	return set
 }
 
-// AllowedModes 返回 DomainLane(domain) ∩ PresetVocabulary(preset, accountType, oauthType)，
+// AllowedModes 返回 DomainLane(domain) ∩ PresetVocabulary(preset)，
 // 按 ASCII 升序排序；未知域、未知 preset 或空交集返回空切片（设计 §2.2）。
 // 2026-11-21 五域退役批起，声明校验入口仅 chat 域：写侧（创建播种/PATCH
 // 严格校验/批量编辑/连接 preset modes 组合校验）与导入只对 chat 域账户消费
 // 本函数；五域账户不声明 endpoint modes（revision 30 清洗存量），其域 lane
 // 交集仅作为域探测形态集（健康检查/连通性探测选型）保留，本函数逻辑不变。
-func AllowedModes(domain, preset, accountType, oauthType string) []string {
+func AllowedModes(domain, preset string) []string {
 	lane, ok := capabilityDomainLanes[domain]
 	if !ok {
 		return []string{}
 	}
-	vocabulary := presetVocabulary(preset, accountType, oauthType)
+	vocabulary := presetVocabulary(preset)
 	modes := make([]string, 0, len(lane))
 	for _, mode := range lane {
 		if _, ok := vocabulary[mode]; ok {
@@ -1138,35 +1213,34 @@ func AllowedModes(domain, preset, accountType, oauthType string) []string {
 // 公开 API（设计 §1.1：三个项目绑定同一 tuple，不得复制允许集合）
 // ---------------------------------------------------------------------------
 
-// AllowedConnectorCombos 返回全部 45 个允许连接组合，
-// 按 driver、account type、oauth type、preset、domain 的字典序稳定排序。
+// AllowedConnectorCombos 返回全部 32 个允许连接组合，
+// 按 driver、preset、domain 的字典序稳定排序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedConnectorCombos() []ConnectorCombo {
 	return connectorCombos
 }
 
-// AllowedEndpointModeCombos 返回全部 60 个 chat 域单 mode 组合，
+// AllowedEndpointModeCombos 返回全部 39 个 chat 域单 mode 组合，
 // 按 connectorCombos 同一排序规则追加 mode 字典序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedEndpointModeCombos() []EndpointModeCombo {
 	return endpointModeCombos
 }
 
-// IsAllowedConnectorCombo 判定五元组是否为 registry 允许的连接组合；
-// oauthType 为空字符串表示 SQL NULL，未注册组合一律拒绝（设计 §1.1）。
-func IsAllowedConnectorCombo(driver, accountType, oauthType, preset, domain string) bool {
-	_, ok := connectorComboIndex[connectorComboKey(driver, accountType, oauthType, preset, domain)]
+// IsAllowedConnectorCombo 判定三元组是否为 registry 允许的连接组合；
+// 未注册组合一律拒绝（设计 §1.1）。
+func IsAllowedConnectorCombo(driver, preset, domain string) bool {
+	_, ok := connectorComboIndex[connectorComboKey(driver, preset, domain)]
 	return ok
 }
 
 // ConnectorComboVerdict 是笛卡尔积判定辅助，语义与 IsAllowedConnectorCombo 相同，
-// 供外部遍历全组合空间（9 driver × 3 account type × 4 oauth 值 × 14 preset × 6 domain
-// = 9072）时统计允许/拒绝结论。
-func ConnectorComboVerdict(driver, accountType, oauthType, preset, domain string) (allowed bool) {
-	return IsAllowedConnectorCombo(driver, accountType, oauthType, preset, domain)
+// 供外部遍历全组合空间（10 driver × 15 preset × 6 domain = 900）时统计允许/拒绝结论。
+func ConnectorComboVerdict(driver, preset, domain string) (allowed bool) {
+	return IsAllowedConnectorCombo(driver, preset, domain)
 }
 
-// ComboDriverCounts 返回 45 条连接组合按 driver 的计数。
+// ComboDriverCounts 返回 32 条连接组合按 driver 的计数。
 func ComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(connectorCombos))
 	for _, combo := range connectorCombos {
@@ -1175,7 +1249,7 @@ func ComboDriverCounts() map[string]int {
 	return counts
 }
 
-// ModeComboDriverCounts 返回 60 条 chat 域单 mode 组合按 driver 的计数。
+// ModeComboDriverCounts 返回 39 条 chat 域单 mode 组合按 driver 的计数。
 func ModeComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(endpointModeCombos))
 	for _, combo := range endpointModeCombos {
@@ -1185,11 +1259,11 @@ func ModeComboDriverCounts() map[string]int {
 }
 
 // RegistryFingerprint 返回 registry 的 SHA-256 指纹（64 位小写 hex）。
-// 计算方式（设计 §1.1 :56）：对 60 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
+// 计算方式（设计 §1.1 :56）：对 39 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
 // 原始 bytes 计算 SHA-256；数组元素按 ASCII 字典序排序；每个元素字段顺序固定为
-// driver、vendor、accountType、oauthType、preset、surface、domain、mode、
-// allowedBaseSuffixes、operationTemplates、defaultBaseUrl；oauthType/surface
-// 为空时输出 JSON null（九家真实厂商使 vendor 恒非空）；allowedBaseSuffixes 与
+// driver、vendor、preset、surface、protocolFamily、domain、mode、
+// allowedBaseSuffixes、operationTemplates、defaultBaseUrl；surface 为空时输出
+// JSON null（真实厂商使 vendor 恒非空）；allowedBaseSuffixes 与
 // operationTemplates 按 ASCII 排序；defaultBaseUrl 是标量，按注册表 canonical
 // bytes 原样写入，不参与排序，空串输出 JSON null（设计 :81）；分隔紧凑（无空格、无缩进）。
 func RegistryFingerprint() string {
@@ -1199,13 +1273,14 @@ func RegistryFingerprint() string {
 
 // registryFingerprintElement 是 canonical JSON 的单元素 struct；
 // 字段声明顺序即序列化顺序，必须与设计 §1.1 :56 固定格式逐字段一致。
+// OAuth 退场与账户类型维度删除后，accountType/oauthType 两字段从指纹契约中
+// 移除；protocolFamily 是 surface 的派生值，单列以显式钉住协议维度。
 type registryFingerprintElement struct {
 	Driver              string   `json:"driver"`
 	Vendor              *string  `json:"vendor"`
-	AccountType         string   `json:"accountType"`
-	OAuthType           *string  `json:"oauthType"`
 	Preset              string   `json:"preset"`
 	Surface             *string  `json:"surface"`
+	ProtocolFamily      string   `json:"protocolFamily"`
 	Domain              string   `json:"domain"`
 	Mode                string   `json:"mode"`
 	AllowedBaseSuffixes []string `json:"allowedBaseSuffixes"`
@@ -1234,10 +1309,9 @@ func buildRegistryCanonicalJSON(modeCombos []EndpointModeCombo) string {
 		raw, err := json.Marshal(registryFingerprintElement{
 			Driver:              combo.Driver,
 			Vendor:              nullableJSONString(combo.Vendor),
-			AccountType:         combo.AccountType,
-			OAuthType:           nullableJSONString(combo.OAuthType),
 			Preset:              combo.Preset,
 			Surface:             nullableJSONString(combo.Surface),
+			ProtocolFamily:      combo.ProtocolFamily,
 			Domain:              combo.Domain,
 			Mode:                combo.Mode,
 			AllowedBaseSuffixes: suffixes,

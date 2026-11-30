@@ -79,9 +79,6 @@ func TestW14BFaultInjectedRowsArms(t *testing.T) {
 	if err := store.hydrateLockStates(ctx, []ListItem{{ID: "acc-w14b-rb"}}, []string{"acc-w14b-rb"}); err == nil {
 		t.Fatal("hydrateLockStates rows.Err 应传播")
 	}
-	if err := store.hydrateOAuthUsageSnapshots(ctx, []ListItem{{ID: "acc-w14b-rb", ProviderCode: "gpt", Type: "oauth"}}); err == nil {
-		t.Fatal("hydrateOAuthUsageSnapshots rows.Err 应传播")
-	}
 	if err := store.markBatchGroupStatsDirty(ctx, []string{"a"}, "w14b"); err == nil {
 		t.Fatal("markBatchGroupStatsDirty rows.Err 应传播")
 	}

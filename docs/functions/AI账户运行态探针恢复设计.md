@@ -37,7 +37,7 @@
 | `precheck_pending` | memory / Redis 运行态快照 | 软阻断普通候选；后台探针、主动健康检查和 generation 租约半开可访问 | 首次有效独立后台探针形成 `transport_failed` | 只有匹配 generation / provenance 的 `complete_success` 或专属人工出口恢复；`framing_complete_neutral` 只保留 transport 怀疑并顺延，transport failure 释放租约并继续后台确认，unknown 只退避 |
 | `temporary_unavailable` | `accounts.status` / `cooldown_until` | 不参与调度 | 后台多轮独立 transport failure 确认不可用，或用户显式策略 | 系统自动传输态只由匹配来源的 `complete_success` 冷却复测恢复；显式策略按自身 TTL/匹配恢复/人工动作清理 |
 | `rate_limited` | `accounts.status` / `cooldown_until` | 不参与调度 | 用户显式账户错误策略或明确后台任务 | 配置 TTL、匹配来源后台任务或人工恢复；无关 transport 成功不得清理 |
-| `error` | `accounts.status = error` | 不参与调度 | 本地可验证硬异常或用户显式策略/人工操作 | 可自动恢复的同来源本地异常由对应任务恢复；远端 OAuth token endpoint 失败只诊断和退避，不写账户 `error`；显式硬异常需要用户修配置或手动恢复 |
+| `error` | `accounts.status = error` | 不参与调度 | 本地可验证硬异常或用户显式策略/人工操作 | 可自动恢复的同来源本地异常由对应任务恢复；远端上游失败只诊断和退避，不写账户 `error`；显式硬异常需要用户修配置或手动恢复 |
 
 `failure_observed` 是内部观察态，不作为前端状态标签展示；`latency_degraded` 只表示当前普通路由速度优先偏好下近期首字慢，不表示账号不可用，也不能升级为持久账号状态。它是路由策略目标对账户偏好的短 TTL 覆盖层，不改写超级优先、账号优先级、备用层、会话亲和或质量排序；恢复清理后，后续请求必须重新回到账户配置排序。`latency_degraded` 必须在策略路由的速度状态中按策略和分组展示，不能混入 AI 账户列表的全局主状态；页面可以展示降级保留时间、下次探针和两类恢复进度，但没有稳定 `probeRunning` 契约时不得宣称“正在恢复中”。
 
@@ -170,7 +170,7 @@ performance 模式默认可能有多个 server 节点，同一账号的运行态
 - server 进程启动后会启动 Redis due sweep，周期读取 due 索引并执行到期探针；worker 和 DB service 不执行运行态恢复探针。（2026-11-22 回正：本句为 Node 历史截面，Go 现状相反——运行态恢复探针由 jobs 承载：传输电路恢复 `account-circuit-recovery`（5s/轮）与速度优先首字慢恢复 `normal-route-speed-first-recovery-probe`（5s/轮）均注册在 jobs（`jobregistry/schedule.go`，`worker_circuit_jobs.go` 接线）；gateway 侧 `gatewaycircuit/recovery.go` 为同契约镜像但组合根未装配（`NewRecoveryService` 无 cmd 引用）；`RuntimeProbeStateStore` 的 Redis 驱动尚未迁移（`chain_turn_probe_store.go` 自述），现网仅 memory 版服务 codex turn 探测。）
 - 调度过滤在 Redis runtime state 下读取共享探针状态，但使用 `1s` 正向缓存和 `500ms` 负向缓存降低热路径 Redis 读放大；后台探针或主动健康检查形成匹配来源的 `framing_complete_neutral` 时，只按 generation 清理轻量 transport 怀疑并更新诊断，普通请求完整响应不能清理账户级运行态；`complete_success`、专属 TTL 或人工恢复才可清理对应运行态或持久业务状态。
 - Redis 探针状态只保存非敏感元数据：`runtimeKey`、`accountId`、账号展示名、供应商、系统账户 / 分组 ID、设置快照、失败计数、观察时间、下一次探针时间、原因和 generation。
-- Redis 探针状态不保存账号凭据、API Key、OAuth token、代理密码、完整请求 / 响应正文、失败请求 model、endpoint、stream 或用户 payload。执行探针前必须通过 DB service 按 `accountId + groupId + systemAccountId` 重载账号凭据，并允许读取当前不可用账号用于恢复验证。
+- Redis 探针状态不保存账号凭据、API Key、代理密码、完整请求 / 响应正文、失败请求 model、endpoint、stream 或用户 payload。执行探针前必须通过 DB service 按 `accountId + groupId + systemAccountId` 重载账号凭据，并允许读取当前不可用账号用于恢复验证。
 
 ## 系统账户检查探针
 
@@ -182,7 +182,7 @@ performance 模式默认可能有多个 server 节点，同一账号的运行态
 - 探针模型严格读取账户 `healthCheckModel`，必须属于账户 `supportedModels` 并能按协议档案发起最小文本请求。
 - 探针请求使用协议档案、endpoint modes 和模型协议能力解析出的最小 payload 与 endpoint。
 - 探针链路仍走账号自己的供应商、协议档案、Base URL、代理和凭据。
-- 探针属于系统主动请求，没有真实下游客户端画像；请求构造必须按精确 `provider_protocol_profile_id` 应用渠道身份。GLM Coding 两个档案使用 ZCode 的已确认静态头，Anthropic OAuth、Gemini Code Assist、Grok OAuth 和 GPT/Codex 在各自支持的请求形态使用已有官方客户端适配器。其余没有精确客户端身份的 API Key 请求，在没有已有 `User-Agent` 时只补已从 OpenCode 1.18.5 观测到的静态 `User-Agent: opencode/1.18.5` 作为兼容兜底；这不是完整 OpenCode 身份。动态签名、设备、会话、项目、请求和 PoW 字段不得凭空生成。
+- 探针属于系统主动请求，没有真实下游客户端画像；请求构造必须按精确 `provider_protocol_profile_id` 应用渠道身份。GLM Coding 两个档案使用 ZCode 的已确认静态头，GPT/Codex 在各自支持的请求形态使用已有官方客户端适配器。其余没有精确客户端身份的 API Key 请求，在没有已有 `User-Agent` 时只补已从 OpenCode 1.18.5 观测到的静态 `User-Agent: opencode/1.18.5` 作为兼容兜底；这不是完整 OpenCode 身份。动态签名、设备、会话、项目、请求和 PoW 字段不得凭空生成。
 - 人工测试、J1 探活和 J3b 模型检测共享该身份策略；模型目录刷新只复用适用于 `GET /models` 的静态身份与鉴权。GPT/Codex Responses 身份不套用到模型目录，因为该接口不走 Codex Responses 适配。所有这些规则只补系统请求，不覆盖普通网关转发中的真实下游 `User-Agent`；本地 `x-juhe-client-profile` 等内部标记不得泄漏到上游。
 - 探针使用 `traffic_source = runtime_recovery_probe`；执行器不自行修改状态，由运行态恢复策略根据 `purpose` 和 generation 决定是否清理或升级。
 - 检查模型缺失、不可见、不属于支持模型或请求形态不匹配时，记录“检查模型配置异常”并停止本轮，不猜测其他模型，也不把该配置错误升级为账户不可用。
@@ -275,7 +275,7 @@ opaque HTTP、精确客户端协议失败和路由配置截止只允许按端点
 
 `error` 只用于有明确本地来源或用户明确授权的硬异常：
 
-- OAuth token endpoint 的非 `2xx`、畸形响应、超时、代理或读取异常只记录诊断并退避；只有独立可验证的本地凭据缺失、解密或装配异常才可进入带 provenance 的本地配置异常路径，并由对应维护动作恢复。
+- 远端 HTTP、transport、超时、代理或响应解析异常只记录诊断并退避，不直接进入账户 `error`；只有独立可验证的本地凭据缺失、解密或装配异常才可进入带 provenance 的本地配置异常路径，并由对应维护动作恢复。
 - 本地凭据无法解密、配置结构损坏等可验证异常需要用户修配置；“账号被封禁”“凭据无效”等上游文案只有命中用户显式策略时才可写对应状态。
 - 错误态必须保留动作来源和本地错误码/说明，不能只写模糊“上游失败”，也不能把上游状态码或正文伪装成本地硬证据。
 
@@ -313,7 +313,7 @@ opaque HTTP、精确客户端协议失败和路由配置截止只允许按端点
 | `precheck_pending` | 后台探针或匹配 generation 的半开形成 `complete_success`；中性 framing 只清理 transport 怀疑 | 手动恢复正常 |
 | 系统自动 transport 来源的 `temporary_unavailable` | 后台冷却复测形成匹配来源的 `complete_success` | 手动恢复正常 |
 | 用户显式 `temporary_unavailable / rate_limited` | 配置 TTL、匹配的策略恢复动作 | 手动恢复正常 |
-| `error` | 同来源本地配置维护成功或匹配来源的 `complete_success`；远端 OAuth 失败不进入此状态 | 人工“异常恢复”只进入 `pending_test` 并立即投递后台复检 |
+| `error` | 同来源本地配置维护成功或匹配来源的 `complete_success`；远端上游失败不进入此状态 | 人工“异常恢复”只进入 `pending_test` 并立即投递后台复检 |
 
 ## 日志和排障
 

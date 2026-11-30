@@ -26,7 +26,7 @@ func TestW14BTestTaskCancelFailArms(t *testing.T) {
 	task, err := env.store.CreateTestTask(ctx, TestTaskCreateInput{
 		AccountID: "acc-w14b-tc", AccountName: "w14b-tc",
 		ProtocolCode: "openai", ProtocolVersion: "v1",
-		AccountType: "api_key", Access: scope, Diagnostics: "full", SessionID: session.ID,
+		Access: scope, Diagnostics: "full", SessionID: session.ID,
 	})
 	if err != nil || task == nil {
 		t.Fatalf("任务创建应成功：%v %v", task, err)
@@ -117,12 +117,6 @@ func TestW14BTargetModelModesWithMapping(t *testing.T) {
 	// 纯函数臂。
 	if rulePriority(map[string]any{"priority": float64(7)}) != 7 || rulePriority(map[string]any{}) != 0 {
 		t.Fatal("rulePriority 分支不符")
-	}
-	if text := stringContextField("  value  "); text == nil || *text != "value" {
-		t.Fatalf("stringContextField 值不符：%v", text)
-	}
-	if text := stringContextField(3); text != nil {
-		t.Fatalf("非字符串应返回 nil：%v", text)
 	}
 	observed := cooldownRetestObservationStartedAtForStatus("temporary_unavailable", time.Date(2026, 9, 18, 0, 0, 0, 0, time.UTC))
 	if !observed.Valid {

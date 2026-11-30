@@ -46,7 +46,7 @@ func TestEndpointModeMismatchReasonConsumesSupportedEndpointModes(t *testing.T) 
 	responsesReq := newEndpointGateRequest(t, http.MethodPost, "/v1/responses", `{"model":"gpt-5.3","input":"hi"}`)
 
 	t.Run("no constraint keeps account eligible", func(t *testing.T) {
-		account := gatewaydispatch.AccountCandidate{ID: "a1", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key"}
+		account := gatewaydispatch.AccountCandidate{ID: "a1", ProtocolCode: "openai", VendorCode: "glm",}
 		if reason := driver.endpointModeMismatchReason(chatReq, account, ""); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
@@ -54,7 +54,7 @@ func TestEndpointModeMismatchReasonConsumesSupportedEndpointModes(t *testing.T) 
 
 	t.Run("chat account rejected on responses shape", func(t *testing.T) {
 		account := gatewaydispatch.AccountCandidate{
-			ID: "a2", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
+			ID: "a2", ProtocolCode: "openai", VendorCode: "glm",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
 		}
 		if reason := driver.endpointModeMismatchReason(responsesReq, account, ""); reason != "endpoint_mode_unsupported" {
@@ -67,14 +67,14 @@ func TestEndpointModeMismatchReasonConsumesSupportedEndpointModes(t *testing.T) 
 
 	t.Run("codex responses client forces responses_sse", func(t *testing.T) {
 		account := gatewaydispatch.AccountCandidate{
-			ID: "a3", ProtocolCode: "openai", VendorCode: "gpt", Type: "api_key",
+			ID: "a3", ProtocolCode: "openai", VendorCode: "gpt",
 			SupportedEndpointModes: []string{"responses_sse"},
 		}
 		if reason := driver.endpointModeMismatchReason(responsesReq, account, "codex_responses"); reason != "" {
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		chatOnly := gatewaydispatch.AccountCandidate{
-			ID: "a4", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
+			ID: "a4", ProtocolCode: "openai", VendorCode: "glm",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
 		}
 		if reason := driver.endpointModeMismatchReason(responsesReq, chatOnly, "codex_responses"); reason != "endpoint_mode_unsupported" {
@@ -84,7 +84,7 @@ func TestEndpointModeMismatchReasonConsumesSupportedEndpointModes(t *testing.T) 
 
 	t.Run("oauth gpt account eliminated on chat shape", func(t *testing.T) {
 		account := gatewaydispatch.AccountCandidate{
-			ID: "a5", ProtocolCode: "openai", VendorCode: "gpt", Type: "oauth",
+			ID: "a5", ProtocolCode: "openai", VendorCode: "gpt",
 			SupportedEndpointModes: []string{"responses_json", "responses_sse"},
 		}
 		// Node accountSupportsOpenAIEndpointMode：chat 形态对 responses-only
@@ -103,7 +103,7 @@ func TestEndpointModeMismatchReasonConsumesSupportedEndpointModes(t *testing.T) 
 		// 行的组合），要求 chat_json 模式。
 		messagesReq := newEndpointGateRequest(t, http.MethodPost, "/v1/messages", `{"model":"claude-x","max_tokens":128}`)
 		anthropicUpstream := gatewaydispatch.AccountCandidate{
-			ID: "a6", ProtocolCode: "openai", VendorCode: "hybrid", Type: "api_key",
+			ID: "a6", ProtocolCode: "openai", VendorCode: "hybrid",
 			CapabilityDomain:       "chat",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse", "messages_json", "messages_sse"},
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{
@@ -114,7 +114,7 @@ func TestEndpointModeMismatchReasonConsumesSupportedEndpointModes(t *testing.T) 
 			t.Fatalf("reason = %q, want empty", reason)
 		}
 		messagesOnly := gatewaydispatch.AccountCandidate{
-			ID: "a7", ProtocolCode: "anthropic", VendorCode: "anthropic", Type: "api_key",
+			ID: "a7", ProtocolCode: "anthropic", VendorCode: "anthropic",
 			CapabilityDomain:       "chat",
 			SupportedEndpointModes: []string{"messages_json", "messages_sse"},
 		}
@@ -142,7 +142,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 	t.Run("empty declaration five-domain account serves same-domain request", func(t *testing.T) {
 		// 五域账户声明投影恒空（revision 30 清洗后 / 双保险投影）：同域请求放行。
 		account := gatewaydispatch.AccountCandidate{
-			ID: "img-1", ProtocolCode: "openai", VendorCode: "volcengine", Type: "api_key",
+			ID: "img-1", ProtocolCode: "openai", VendorCode: "volcengine",
 			CapabilityDomain: "image",
 			// v27 每账户至少一个 exact 支持项；合成账户补锚点，避免被
 			// 「空支持项不匹配任意模型」淘汰（§5.3/§8）。
@@ -157,7 +157,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 		// revision 30 清洗前的存量声明不参与派发（运行时投影恒空双保险在
 		// openAIAccountSecretFromRow；driver 域闸门只看能力域）。
 		account := gatewaydispatch.AccountCandidate{
-			ID: "vid-1", ProtocolCode: "openai", VendorCode: "qwen", Type: "api_key",
+			ID: "vid-1", ProtocolCode: "openai", VendorCode: "qwen",
 			CapabilityDomain:       "video",
 			SupportedEndpointModes: []string{"video_create", "video_get", "video_content", "video_cancel"},
 			SupportedModels:        []string{"wan2.2"},
@@ -169,7 +169,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 
 	t.Run("chat request rejected on media account with domain reason", func(t *testing.T) {
 		account := gatewaydispatch.AccountCandidate{
-			ID: "img-2", ProtocolCode: "openai", VendorCode: "volcengine", Type: "api_key",
+			ID: "img-2", ProtocolCode: "openai", VendorCode: "volcengine",
 			CapabilityDomain: "image",
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(chatReq, account, ""); reason != "capability_domain_mismatch" {
@@ -179,7 +179,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 
 	t.Run("media requests rejected on chat account with domain reason", func(t *testing.T) {
 		chatAccount := gatewaydispatch.AccountCandidate{
-			ID: "chat-1", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
+			ID: "chat-1", ProtocolCode: "openai", VendorCode: "glm",
 			CapabilityDomain:       "chat",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
 		}
@@ -207,7 +207,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 
 	t.Run("cross media domain requests rejected", func(t *testing.T) {
 		audioAccount := gatewaydispatch.AccountCandidate{
-			ID: "aud-1", ProtocolCode: "openai", VendorCode: "minimax", Type: "api_key",
+			ID: "aud-1", ProtocolCode: "openai", VendorCode: "minimax",
 			CapabilityDomain: "audio",
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(imagesReq, audioAccount, ""); reason != "capability_domain_mismatch" {
@@ -217,7 +217,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 			t.Fatalf("video request on audio account reason = %q", reason)
 		}
 		embeddingAccount := gatewaydispatch.AccountCandidate{
-			ID: "emb-1", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
+			ID: "emb-1", ProtocolCode: "openai", VendorCode: "glm",
 			CapabilityDomain: "embedding",
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(rerankReq, embeddingAccount, ""); reason != "capability_domain_mismatch" {
@@ -229,7 +229,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 		// 请求形态无法派生域（/models、空族）：域闸门不参与，保持放行。
 		modelsReq := newEndpointGateRequest(t, http.MethodGet, "/v1/models", "")
 		account := gatewaydispatch.AccountCandidate{
-			ID: "vid-2", ProtocolCode: "openai", VendorCode: "qwen", Type: "api_key",
+			ID: "vid-2", ProtocolCode: "openai", VendorCode: "qwen",
 			CapabilityDomain: "video",
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(modelsReq, account, ""); reason != "" {
@@ -241,7 +241,7 @@ func TestCapabilityDomainGateRejectsCrossDomainRequests(t *testing.T) {
 		// chat 账户声明过滤保留：同域内未启用目标 mode 仍按既有 reason 拒绝，
 		// 域闸门不改变 chat 域语义。
 		account := gatewaydispatch.AccountCandidate{
-			ID: "chat-3", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
+			ID: "chat-3", ProtocolCode: "openai", VendorCode: "glm",
 			CapabilityDomain:       "chat",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
 			SupportedModels:        []string{"glm-4.6"},
@@ -288,7 +288,7 @@ func TestEndpointModeGeminiStreamMappingBranch(t *testing.T) {
 		// 主回归：pair 5 映射账户按目标族要求 generate_content_sse，不被
 		// 既有 modes 淘汰（映射分支保留的唯一形态）。
 		account := gatewaydispatch.AccountCandidate{
-			ID: "pair5-1", ProtocolCode: "gemini", VendorCode: "gemini", Type: "api_key",
+			ID: "pair5-1", ProtocolCode: "gemini", VendorCode: "gemini",
 			SupportedEndpointModes: []string{"generate_content_json", "generate_content_sse"},
 			ModelMappings:          pair5Mapping,
 		}
@@ -307,7 +307,7 @@ func TestEndpointModeGeminiStreamMappingBranch(t *testing.T) {
 		// 被淘汰（不再有「改闸 chat_sse 放行」的桥语义）。
 		responsesReq := newEndpointGateRequest(t, http.MethodPost, "/v1/responses", `{"model":"glm-4.6","input":"hi"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "retired-1", ProtocolCode: "openai", ProtocolVersion: "v1", VendorCode: "glm", Type: "api_key",
+			ID: "retired-1", ProtocolCode: "openai", ProtocolVersion: "v1", VendorCode: "glm",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
 			ModelMappings:          responsesToChatMapping,
 		}
@@ -325,7 +325,7 @@ func TestEndpointModeGeminiStreamMappingBranch(t *testing.T) {
 		// 保留）。
 		responsesReq := newEndpointGateRequest(t, http.MethodPost, "/v1/responses", `{"model":"glm-4.6","input":"hi"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "retired-2", ProtocolCode: "openai", VendorCode: "glm", Type: "api_key",
+			ID: "retired-2", ProtocolCode: "openai", VendorCode: "glm",
 			SupportedEndpointModes: []string{"chat_json", "chat_sse"},
 		}
 		mode, required := driver.requiredSupportedEndpointMode(responsesReq, account, "codex_responses")
@@ -337,49 +337,49 @@ func TestEndpointModeGeminiStreamMappingBranch(t *testing.T) {
 		}
 	})
 
-	t.Run("oauth account keeps codex_responses force despite mapping", func(t *testing.T) {
-		// Node gpt driver account.type !== 'oauth' 守卫：OAuth + 映射不走映射
-		// 分支，裁决来自 codex_responses 强制分支。
+	t.Run("codex_responses force applies despite mapping", func(t *testing.T) {
+		// 账户类型维度删除后映射分支只保留 Gemini 同族归一；codex_responses
+		// 的 /responses POST 仍强制 responses_sse，与 mapping 无关。
 		responsesReq := newEndpointGateRequest(t, http.MethodPost, "/v1/responses", `{"model":"glm-4.6","input":"hi"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "retired-3", ProtocolCode: "openai", ProtocolVersion: "v1", VendorCode: "gpt", Type: "oauth",
+			ID: "retired-3", ProtocolCode: "openai", ProtocolVersion: "v1", VendorCode: "gpt",
 			SupportedEndpointModes: []string{"responses_json", "responses_sse"},
 			ModelMappings:          responsesToChatMapping,
 		}
 		mode, required := driver.requiredSupportedEndpointMode(responsesReq, account, "codex_responses")
 		if !required || mode != gatewaypreauth.EndpointModeResponsesSSE {
-			t.Fatalf("mode=%q required=%v, want responses_sse (oauth guard keeps force branch)", mode, required)
+			t.Fatalf("mode=%q required=%v, want responses_sse (force branch)", mode, required)
 		}
 		if reason := driver.endpointModeMismatchReason(responsesReq, account, "codex_responses"); reason != "" {
-			t.Fatalf("reason = %q, want empty for responses-mode oauth account", reason)
+			t.Fatalf("reason = %q, want empty for responses-mode account", reason)
 		}
-		// 守卫判别：同账户若只持 chat 模式集，codex_responses 下必须被淘汰
+		// 强制分支判别：同账户若只持 chat 模式集，codex_responses 下必须被淘汰
 		//（证明要求的是 responses_sse 而非映射分支的 chat_sse）。
-		chatOnlyOAuth := account
-		chatOnlyOAuth.ID = "retired-3b"
-		chatOnlyOAuth.SupportedEndpointModes = []string{"chat_json", "chat_sse"}
-		if reason := driver.endpointModeMismatchReason(responsesReq, chatOnlyOAuth, "codex_responses"); reason != "endpoint_mode_unsupported" {
-			t.Fatalf("chat-only oauth reason = %q, want endpoint_mode_unsupported", reason)
+		chatOnlyAccount := account
+		chatOnlyAccount.ID = "retired-3b"
+		chatOnlyAccount.SupportedEndpointModes = []string{"chat_json", "chat_sse"}
+		if reason := driver.endpointModeMismatchReason(responsesReq, chatOnlyAccount, "codex_responses"); reason != "endpoint_mode_unsupported" {
+			t.Fatalf("chat-only reason = %q, want endpoint_mode_unsupported", reason)
 		}
 	})
 }
 
 func TestGatewayRequestCapabilityMismatchReasonForClientCompatibility(t *testing.T) {
 	driver := newChainProviderDriver()
-	oauthReq := newEndpointGateRequest(t, http.MethodPost, "/v1/responses", `{"model":"gpt-5.3","input":"hi"}`)
-	oauthAccount := gatewaydispatch.AccountCandidate{
-		ID: "oauth-1", ProtocolCode: "openai", VendorCode: "gpt", Type: "oauth",
+	responsesReq := newEndpointGateRequest(t, http.MethodPost, "/v1/responses", `{"model":"gpt-5.3","input":"hi"}`)
+	responsesAccount := gatewaydispatch.AccountCandidate{
+		ID: "responses-1", ProtocolCode: "openai", VendorCode: "gpt",
 		SupportedEndpointModes: []string{"responses_json", "responses_sse"},
 		// §6.4 解析以支持项为锚点：无支持项的账户不再接受任意模型（P3 起
 		// 删除「空支持项接受一切」兜底），夹具必须声明请求模型。
 		SupportedModels: []string{"gpt-5.3"},
 	}
-	// D-99 eliminated 裁决：oauth 账户不服务非 codex_responses 客户端形态。
-	if reason := driver.gatewayRequestCapabilityMismatchReasonFor(oauthReq, oauthAccount, "openai_standard"); reason == "" {
-		t.Fatal("oauth account must be eliminated for openai_standard compatibility")
-	}
-	if reason := driver.gatewayRequestCapabilityMismatchReasonFor(oauthReq, oauthAccount, "codex_responses"); reason != "" {
-		t.Fatalf("codex_responses reason = %q, want empty", reason)
+	// 账户类型维度删除后兼容列不再产生淘汰：客户端兼容只影响出站改写，
+	// 调度作用由端点模式与模型门承接，两种兼容形态都不得因兼容列被拒。
+	for _, compat := range []string{"openai_standard", "codex_responses"} {
+		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(responsesReq, responsesAccount, compat); reason != "" {
+			t.Fatalf("%s reason = %q, want empty（兼容列不再淘汰账户）", compat, reason)
+		}
 	}
 }
 

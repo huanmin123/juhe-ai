@@ -68,7 +68,7 @@ func (s *Store) LoadAPIKeyRuntimeDetails(ctx context.Context, accountID string) 
 			// Node：解密失败按账户缺失处理（continue 渲染空列表）。
 			return []map[string]any{}, nil
 		}
-		if !s.IsAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.protocolCode, row.protocolVersion, row.accountType, credentials) {
+		if !s.IsAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.protocolCode, row.protocolVersion, credentials) {
 			return []map[string]any{}, nil
 		}
 		entries := s.AccountAPIKeyEntries(credentials)

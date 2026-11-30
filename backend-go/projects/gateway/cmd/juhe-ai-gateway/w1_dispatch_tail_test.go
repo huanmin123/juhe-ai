@@ -398,14 +398,12 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 		ID:                           "w1x-row",
 		ProtocolCode:                 sql.NullString{String: "chat", Valid: true},
 		ProtocolVersion:              sql.NullString{String: "v1", Valid: true},
-		Type:                         "api_key",
 		CredentialsEncrypted:         sql.NullString{String: "creds", Valid: true},
 		ConcurrencyLimit:             7,
 		ProxyProfileID:               sql.NullString{String: "px-1", Valid: true},
 		ResourceAccountID:            sql.NullString{String: "w1x-res", Valid: true},
 		ResourceProtocolCode:         sql.NullString{String: "responses", Valid: true},
 		ResourceProtocolVersion:      sql.NullString{String: "v2", Valid: true},
-		ResourceType:                 sql.NullString{String: "oauth", Valid: true},
 		ResourceCredentialsEncrypted: sql.NullString{String: "res-creds", Valid: true},
 		ResourceProxyProfileID:       sql.NullString{String: "px-res", Valid: true},
 		ResourceConcurrencyLimit:     sql.NullInt64{Int64: 3, Valid: true},
@@ -426,9 +424,6 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 	if got := row.resourceProtocolVersion(); got != "v2" {
 		t.Fatalf("resourceProtocolVersion = %q", got)
 	}
-	if got := row.resourceType(); got != "oauth" {
-		t.Fatalf("resourceType = %q", got)
-	}
 	if got := row.resourceCredentialsEncrypted(); got != "res-creds" {
 		t.Fatalf("resourceCredentialsEncrypted = %q", got)
 	}
@@ -437,7 +432,7 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 	}
 
 	// 资源列缺失时逐列回退到物理账户值。
-	fallback := &chainCandidateRow{ID: "w1x-fb", Type: "api_key", ConcurrencyLimit: 9,
+	fallback := &chainCandidateRow{ID: "w1x-fb", ConcurrencyLimit: 9,
 		ProtocolCode:         sql.NullString{String: "chat", Valid: true},
 		ProtocolVersion:      sql.NullString{String: "v1", Valid: true},
 		CredentialsEncrypted: sql.NullString{String: "creds", Valid: true},
@@ -453,9 +448,6 @@ func TestW1XSelectorResourceAccessorsTable(t *testing.T) {
 	}
 	if got := fallback.resourceProtocolVersion(); got != "v1" {
 		t.Fatalf("回退 resourceProtocolVersion = %q", got)
-	}
-	if got := fallback.resourceType(); got != "api_key" {
-		t.Fatalf("回退 resourceType = %q", got)
 	}
 	if got := fallback.resourceCredentialsEncrypted(); got != "creds" {
 		t.Fatalf("回退 resourceCredentialsEncrypted = %q", got)

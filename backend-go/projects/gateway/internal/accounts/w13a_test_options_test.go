@@ -10,7 +10,7 @@ import (
 )
 
 func TestW13ATestEndpointModeRuntimeHelpers(t *testing.T) {
-	defaults := endpointModeDefaultContext{providerCode: "openai", accountType: "api_key"}
+	defaults := endpointModeDefaultContext{providerCode: "openai"}
 	// OpenAI：未知值丢弃、去重、空集回退默认。
 	got := normalizeOpenAIEndpointModesForRuntime([]string{"chat_json", "chat_json", "bogus", "chat_sse"}, defaults)
 	if !reflect.DeepEqual(got, []string{"chat_json", "chat_sse"}) {
@@ -20,7 +20,7 @@ func TestW13ATestEndpointModeRuntimeHelpers(t *testing.T) {
 		t.Fatal("空集应回退默认")
 	}
 	// Anthropic / Gemini。
-	anthropicDefaults := endpointModeDefaultContext{providerCode: "anthropic", accountType: "api_key", protocolCode: "anthropic", protocolVersion: "v1"}
+	anthropicDefaults := endpointModeDefaultContext{providerCode: "anthropic", protocolCode: "anthropic", protocolVersion: "v1"}
 	got = normalizeAnthropicEndpointModesForRuntime([]string{"messages_json", "bogus"}, anthropicDefaults)
 	if !reflect.DeepEqual(got, []string{"messages_json"}) {
 		t.Fatalf("Anthropic 归一不一致：%v", got)
@@ -29,7 +29,7 @@ func TestW13ATestEndpointModeRuntimeHelpers(t *testing.T) {
 	if len(got) == 0 || got[0] != "messages_json" {
 		t.Fatalf("Anthropic 默认应 messages_json：%v", got)
 	}
-	geminiDefaults := endpointModeDefaultContext{providerCode: "gemini", accountType: "api_key", protocolCode: "gemini", protocolVersion: "v1beta"}
+	geminiDefaults := endpointModeDefaultContext{providerCode: "gemini", protocolCode: "gemini", protocolVersion: "v1beta"}
 	got = normalizeGeminiEndpointModesForRuntime([]string{"generate_content_json"}, geminiDefaults)
 	if !reflect.DeepEqual(got, []string{"generate_content_json"}) {
 		t.Fatalf("Gemini 归一不一致：%v", got)
@@ -47,7 +47,7 @@ func TestW13AAccountManualTestEndpointModes(t *testing.T) {
 	// OpenAI api_key：chat 族默认在前，health 模式优先。
 	source := manualTestModeSource{
 		ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1",
-		ProtocolCode: "openai", ProtocolVersion: "v1", AccountType: "api_key",
+		ProtocolCode: "openai", ProtocolVersion: "v1", 
 		HealthCheckEndpointMode: "chat_sse",
 	}
 	modes := accountManualTestEndpointModes(source)
@@ -57,7 +57,7 @@ func TestW13AAccountManualTestEndpointModes(t *testing.T) {
 	// Anthropic 协议只保留 messages 族（流式优先：messages_sse 在前）。
 	anthropic := manualTestModeSource{
 		ProviderCode: "anthropic", ProviderProtocolProfileID: "profile_anthropic_anthropic_v1",
-		ProtocolCode: "anthropic", ProtocolVersion: "v1", AccountType: "api_key",
+		ProtocolCode: "anthropic", ProtocolVersion: "v1", 
 	}
 	if modes = accountManualTestEndpointModes(anthropic); len(modes) == 0 || modes[0] != "messages_sse" {
 		t.Fatalf("Anthropic 顺序不一致（流式优先）：%v", modes)
@@ -65,7 +65,7 @@ func TestW13AAccountManualTestEndpointModes(t *testing.T) {
 	// Gemini 协议。
 	gemini := manualTestModeSource{
 		ProviderCode: "gemini", ProviderProtocolProfileID: "profile_gemini_native_v1beta",
-		ProtocolCode: "gemini", ProtocolVersion: "v1beta", AccountType: "api_key",
+		ProtocolCode: "gemini", ProtocolVersion: "v1beta", 
 	}
 	if modes = accountManualTestEndpointModes(gemini); len(modes) == 0 {
 		t.Fatal("Gemini 模式不应为空")
@@ -73,13 +73,13 @@ func TestW13AAccountManualTestEndpointModes(t *testing.T) {
 	// legacy hybrid token（无协议面）：与未知供应商同类，终态为空（B4④ 残留
 	// 门拆除，hybrid 分支退役）。
 	hybrid := manualTestModeSource{
-		ProviderCode: "hybrid", AccountType: "api_key",
+		ProviderCode: "hybrid", 
 	}
 	if modes = accountManualTestEndpointModes(hybrid); len(modes) != 0 {
 		t.Fatalf("hybrid token 未注册上下文应为空：%v", modes)
 	}
 	// 未知供应商：空。
-	unknown := manualTestModeSource{ProviderCode: "bogus", AccountType: "api_key"}
+	unknown := manualTestModeSource{ProviderCode: "bogus"}
 	if modes = accountManualTestEndpointModes(unknown); len(modes) != 0 {
 		t.Fatalf("未知供应商应为空：%v", modes)
 	}

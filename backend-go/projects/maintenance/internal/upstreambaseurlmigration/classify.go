@@ -79,7 +79,7 @@ func FamilyForPreset(preset string) Family {
 	switch preset {
 	case contracts.PresetGPTOpenAIV1, contracts.PresetXAIOpenAIV1, contracts.PresetDeepSeekOpenAIV1,
 		contracts.PresetMiniMaxMedia, contracts.PresetGLMGeneralOpenAIV1,
-		contracts.PresetGLMCodingOpenAIV1, contracts.PresetGeminiOpenAIChatV1Beta:
+		contracts.PresetGeminiOpenAIChatV1Beta:
 		return FamilyOpenAI
 	case contracts.PresetAnthropicV1, contracts.PresetDeepSeekAnthropicV1,
 		contracts.PresetGLMCodingAnthropicV1:
@@ -138,8 +138,6 @@ func bareOriginRoot(family Family, preset string) string {
 		switch preset {
 		case contracts.PresetGLMGeneralOpenAIV1:
 			return "/api/paas/v4"
-		case contracts.PresetGLMCodingOpenAIV1:
-			return "/api/coding/paas/v4"
 		case contracts.PresetGeminiOpenAIChatV1Beta:
 			return "/v1beta/openai"
 		default:

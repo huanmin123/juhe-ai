@@ -56,7 +56,6 @@ type TargetInput struct {
 	ProviderCode              string
 	ProtocolCode              string
 	ProtocolVersion           string
-	AccountType               string
 	APIKey                    string
 	APIKeys                   []string
 	Credentials               map[string]any
@@ -87,7 +86,7 @@ func (s *Store) ResolveTarget(input TargetInput) *Target {
 		}
 		credentials["api_keys"] = list
 	}
-	if !s.IsAccountAPIKeyPoolIsolationEnabled(input.ProviderCode, input.ProtocolCode, input.ProtocolVersion, input.AccountType, credentials) {
+	if !s.IsAccountAPIKeyPoolIsolationEnabled(input.ProviderCode, input.ProtocolCode, input.ProtocolVersion, credentials) {
 		return nil
 	}
 	found := false
@@ -247,7 +246,7 @@ func (s *Store) ClaimDueForProbe(ctx context.Context, limit int) ([]ProbeCandida
       accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code,
       `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
-      accounts.account_type AS type, accounts.credentials_encrypted, accounts.config_revision,
+      accounts.credentials_encrypted, accounts.config_revision,
       states.probe_claim_token, states.probe_claimed_until
     FROM %s states
     JOIN %s accounts ON accounts.id = states.account_id
@@ -276,14 +275,14 @@ func (s *Store) ClaimDueForProbe(ctx context.Context, limit int) ([]ProbeCandida
 			keyIndex                                                       sql.NullInt64
 			recoveryStartedAt, lastErrorCode                               sql.NullString
 			accountName, providerCode, protocolCode, protocolVersion       sql.NullString
-			accountType, credentialsEncrypted                              sql.NullString
+			credentialsEncrypted                                           sql.NullString
 			configRevision                                                 sql.NullInt64
 			probeClaimToken, probeClaimedUntil                             sql.NullString
 		)
 		if err := rows.Scan(&accountID, &keyFingerprint, &keyIndex, &status, &nextProbeAt,
 			&stateUpdatedAt, &recoveryStartedAt, &lastErrorCode,
 			&accountName, &providerCode, &protocolCode, &protocolVersion,
-			&accountType, &credentialsEncrypted, &configRevision,
+			&credentialsEncrypted, &configRevision,
 			&probeClaimToken, &probeClaimedUntil); err != nil {
 			rows.Close()
 			return nil, err
@@ -293,7 +292,7 @@ func (s *Store) ClaimDueForProbe(ctx context.Context, limit int) ([]ProbeCandida
 			// Node：解密失败按候选缺失处理。
 			continue
 		}
-		if !s.IsAccountAPIKeyPoolIsolationEnabled(providerCode.String, protocolCode.String, protocolVersion.String, accountType.String, credentials) {
+		if !s.IsAccountAPIKeyPoolIsolationEnabled(providerCode.String, protocolCode.String, protocolVersion.String, credentials) {
 			continue
 		}
 		var matched *KeyEntry

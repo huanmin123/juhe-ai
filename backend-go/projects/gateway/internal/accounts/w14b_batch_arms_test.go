@@ -22,7 +22,7 @@ func w14bBatchSetup(t *testing.T, env *testEnv, suffix string) (string, []BatchU
 	for _, name := range []string{"w14b-x1" + suffix, "w14b-x2" + suffix} {
 		// v27 守卫触发器：资源账户检查模型引用必须非 NULL（seedAccount 的
 		// 资源形态种子自带支持项 + 引用）。
-		env.seedAccount(t, "acc-"+name, adminID, name, "active")
+		env.seedExportableAccount(t, "acc-"+name, adminID, name, "active")
 	}
 	revision := func(id string) int64 {
 		var revision int64
@@ -80,7 +80,7 @@ func TestW14BBatchEditContextArms(t *testing.T) {
 	env.seedSupportItem(t, ids[0], "gpt-4o-mini")
 	// B4 W2 目标形态直插（连接 preset + upstream 支持成员 + 入口映射行）。
 	env.seedEntryMapping(t, ids[0], "gpt_openai_v1", "gpt-4o-mini", "chat_completions", "up-mini", "chat_completions", 1)
-	items, err := env.store.LoadBatchEditContext(ctx, ids, []string{"supportedModels", "modelMappings", "supportedEndpointModes"}, scope)
+	items, err := env.store.LoadBatchEditContext(ctx, ids, []string{"supportedModels", "modelMappings"}, scope)
 	if err != nil {
 		t.Fatalf("批量上下文应成功：%v", err)
 	}
@@ -98,11 +98,8 @@ func TestW14BBatchEditContextArms(t *testing.T) {
 	} else if items[1].SupportedModels == nil || len(*items[1].SupportedModels) != 0 {
 		t.Fatalf("未配置账户支持模型应为空数组：%+v", items[1])
 	}
-	// 损坏的凭据密文触发解密失败臂。
-	env.exec(t, `UPDATE accounts SET credentials_encrypted = 'not-sealed' WHERE id = ?`, ids[0])
-	if _, err := env.store.LoadBatchEditContext(ctx, ids, []string{"supportedEndpointModes"}, scope); err == nil {
-		t.Fatal("损坏密文应报错")
-	}
+	// 凭据密文解密已不在批量上下文读取路径内（credentials 非上下文字段），
+	// 原损坏密文报错臂随该读取路径退役。
 	// 非 owner 视角走 scoped 子句臂。
 	userID := env.login(t, "alice-w14b-ctx", "alice-pass", "user")
 	if _, err := env.store.LoadBatchEditContext(ctx, ids, nil, AccessScope{ViewerID: userID}); err == nil || !strings.Contains(err.Error(), "不属于同一作用域") {
@@ -163,7 +160,7 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		checkModelID := env.seedSupportItem(t, target.AccountID, "gpt-4o-mini")
 		env.exec(t, `UPDATE accounts SET health_check_supported_model_id = ? WHERE id = ?`, checkModelID, target.AccountID)
 	}
-	// 凭据覆盖：错误处理规则 + 响应检查规则 + 端点形态 + 服务等级清除。
+	// 凭据覆盖：错误处理规则 + 响应检查规则 + 服务等级清除。
 	w14bRefreshTargets(t, env, targets)
 	result, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
@@ -176,7 +173,6 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 				"enabled": true, "name": "r", "priority": float64(1), "action": "observe",
 				"match": map[string]any{"outputTextIncludes": []any{"err"}},
 			}}),
-			"supportedEndpointModes": field("supportedEndpointModes", []any{"chat_json"}),
 			"serviceTierOverride":    field("serviceTierOverride", nil),
 			"notes":                  field("notes", nil),
 			"accountExpiresAt":       field("accountExpiresAt", "2027-01-01T00:00:00Z"),
@@ -211,8 +207,10 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		if _, ok := credentials["response_inspection_rules"].([]any); !ok {
 			t.Fatalf("响应检查规则应写入凭据：%+v", credentials)
 		}
-		if modes, _ := credentials["supported_endpoint_modes"].([]any); len(modes) != 1 || modes[0] != "chat_json" {
-			t.Fatalf("端点形态应写入凭据：%+v", credentials)
+		// 端点形态自动派生：批量不再接受覆盖，chat 域按 preset 允许集重新播种。
+		if modes, _ := credentials["supported_endpoint_modes"].([]any); len(modes) != 4 ||
+			modes[0] != "chat_json" || modes[1] != "chat_sse" {
+			t.Fatalf("端点形态应按 preset 允许集播种：%+v", credentials)
 		}
 	}
 
@@ -241,14 +239,7 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 	}
 	env.exec(t, `UPDATE proxy_profiles SET enabled = true WHERE id = 'proxy-w14b'`)
 
-	// 凭据覆盖字段传空白/非法值臂。
-	w14bRefreshTargets(t, env, targets)
-	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
-		Targets: targets,
-		Updates: map[string]BatchUpdateField{"supportedEndpointModes": field("supportedEndpointModes", []any{"chat_json", "bogus_mode"})},
-	}, scope); err == nil {
-		t.Fatal("非法端点形态应拒绝")
-	}
+	// 凭据覆盖字段传非法值臂（端点形态已自动派生，不再作为批量覆盖字段）。
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
@@ -315,20 +306,13 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		t.Fatalf("标签绑定应批量落库：%d", got)
 	}
 
-	// 健康检查模型空值拒绝 + 非法形态拒绝。
+	// 健康检查模型空值拒绝（检查形态随协议单选自动派生，不再是覆盖字段）。
 	w14bRefreshTargets(t, env, targets)
 	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: targets,
 		Updates: map[string]BatchUpdateField{"healthCheckModel": field("healthCheckModel", "  ")},
 	}, scope); err == nil || !strings.Contains(err.Error(), "账户检查模型不能为空") {
 		t.Fatalf("空检查模型应拒绝：%v", err)
-	}
-	w14bRefreshTargets(t, env, targets)
-	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
-		Targets: targets,
-		Updates: map[string]BatchUpdateField{"healthCheckEndpointMode": field("healthCheckEndpointMode", "images_json")},
-	}, scope); err == nil {
-		t.Fatal("未启用的检查形态应拒绝")
 	}
 
 	// 时间计划清除 + 优先级/超级优先让位。
@@ -455,8 +439,8 @@ func TestW14BBatchUpdateParseArms(t *testing.T) {
 		t.Fatalf("合法批量体应通过：%+v %q", input, prompt)
 	}
 	for field, value := range map[string]any{
-		"tags": 3, "healthCheckModel": " ", "healthCheckEndpointMode": "bogus",
-		"modelMappings": 3, "supportedEndpointModes": []any{3},
+		"tags": 3, "healthCheckModel": " ",
+		"modelMappings": 3,
 	} {
 		if validateBatchUpdateValue(field, value) == "" {
 			t.Fatalf("字段 %s 非法值应拒绝", field)

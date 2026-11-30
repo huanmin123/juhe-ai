@@ -247,8 +247,7 @@ func TestListAvailabilityClaimProjectRefresh(t *testing.T) {
 			Item: opsjobs.ProjectionItem{
 				AccountID:       claims[0].AccountID,
 				EffectiveStatus: "rate_limited",
-				AccountType:     "api_key",
-				Name:            "账户甲",
+					Name:            "账户甲",
 				Payload:         map[string]any{"id": claims[0].AccountID, "accessType": "owner"},
 				TagIDs:          []string{"tag-b", "tag-a"},
 			},
@@ -260,8 +259,7 @@ func TestListAvailabilityClaimProjectRefresh(t *testing.T) {
 			Item: opsjobs.ProjectionItem{
 				AccountID:       claims[1].AccountID,
 				EffectiveStatus: "active",
-				AccountType:     "api_key",
-				Name:            "账户乙",
+					Name:            "账户乙",
 				Payload:         map[string]any{"id": claims[1].AccountID},
 			},
 			Now: now,

@@ -120,7 +120,7 @@ func TestW13g5HealthSchedulerPureArms(t *testing.T) {
 }
 
 func TestW13g5HealthExecutorRequestFenceArms(t *testing.T) {
-	input := exactkeyprobe.Input{AccountID: "w13g5-acc", InputVersion: 1, ConfigRevision: 1, DispatchRevision: 1, Type: "api_key"}
+	input := exactkeyprobe.Input{AccountID: "w13g5-acc", InputVersion: 1, ConfigRevision: 1, DispatchRevision: 1}
 	request := ProbeRequest{RequestID: "w13g5-req", AccountID: "w13g5-other", InputVersion: 1, ConfigRevision: 1, DispatchRevision: 1, Deadline: time.Now().Add(time.Hour)}
 	// fence 不匹配臂。
 	outcome, err := ExecuteInputProbe(context.Background(), nil, OwnerLease{}, input, request, exactkeyprobe.ProbeOptions{})
@@ -134,15 +134,8 @@ func TestW13g5HealthExecutorRequestFenceArms(t *testing.T) {
 	if err != nil || outcome.ErrorCode != "request_deadline_elapsed" {
 		t.Fatalf("过期必须失败: %+v %v", outcome, err)
 	}
-	// oauth 缺 access 臂。
+	// api key pool 缺失臂：先恢复未过期的 deadline，避免命中前序时间门。
 	request.Deadline = time.Now().Add(time.Hour)
-	oauthInput := input
-	oauthInput.Type = "oauth"
-	outcome, err = ExecuteInputProbe(context.Background(), nil, OwnerLease{}, oauthInput, request, exactkeyprobe.ProbeOptions{})
-	if err != nil || outcome.ErrorCode != "oauth_access_missing" {
-		t.Fatalf("OAuth access 缺失必须失败: %+v %v", outcome, err)
-	}
-	// api key pool 缺失臂。
 	outcome, err = ExecuteInputProbe(context.Background(), nil, OwnerLease{}, input, request, exactkeyprobe.ProbeOptions{})
 	if err != nil || outcome.ErrorCode != "api_key_pool_missing" {
 		t.Fatalf("API Key pool 缺失必须失败: %+v %v", outcome, err)

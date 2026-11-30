@@ -20,7 +20,6 @@ export interface AccountErrorPolicyGuideSource {
 const emptyErrorPolicyRulesDescription = '未配置账号专属规则；需要特殊处理时再添加'
 
 export function resolveAccountErrorPolicyContextGuide(_input: {
-  accountType?: string
   baseUrl?: string
   providerCode?: string
 }): AccountErrorPolicyContextGuide {

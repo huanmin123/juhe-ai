@@ -7,7 +7,6 @@ import type {
   AccountEditBasicDetail,
   AccountListItem,
   AccountMutationResult,
-  OAuthAuthURLResult,
   ProviderDefinition
 } from '@/types/domain'
 import { ref, watch, type ComputedRef, type Ref } from 'vue'
@@ -15,14 +14,11 @@ import { ref, watch, type ComputedRef, type Ref } from 'vue'
 import type { AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
-import { buildOAuthCreatePayload, openAIOAuthClientPayload } from './accountOAuthPayload'
 import type { AccountScopeParams } from './accountOperationScope'
 import { exactSupportedModelNames, normalizeSupportedModelInputs, validateSupportedModelInputs } from './accountSupportedModels'
 import {
   ACCOUNT_API_KEY_BATCH_CREATE_LIMIT,
   buildAccountSavePayload,
-  buildOAuthCreateCommonPayload,
-  resolveFormProviderProfile,
   validateAccountLockConfigForm,
   validateAccountSaveForm,
   type AccountSavePayload
@@ -30,8 +26,6 @@ import {
 import { validateOpenAICompatibleBaseUrl } from './accountBaseUrlValidation'
 import { capabilityDomainIsMedia } from './accountCapabilityDomains'
 import { normalizedAccountApiKeys } from './accountCredentials'
-import { managedOAuthProviderKind, type ManagedOAuthProviderKind } from './accountProviderCapabilities'
-import { normalizeGrokSsoTokens } from './grokSsoTokens'
 import {
   normalizeFormTagNames,
   type AccountModelSelectOption
@@ -52,10 +46,6 @@ interface UseAccountEditSaveFlowOptions {
   accountErrorPolicyRules: Ref<AccountErrorPolicyRuleForm[]>
   accountResponseInspectionRules: Ref<AccountResponseInspectionRuleForm[]>
   accounts: ReadonlyValue<AccountListItem[]>
-  /** google_oauth 凭据字段投影状态（T258 保存门）：加载中/失败/未命中时不可保存。 */
-  connectorCredentialFieldsError: ReadonlyValue<unknown>
-  connectorCredentialFieldsLoaded: ReadonlyValue<boolean>
-  connectorCredentialFieldsLoading: ReadonlyValue<boolean>
   createScopeParams: ComputedRef<AccountScopeParams>
   cloningSourceId?: ReadonlyValue<string | undefined>
   editingAccountDetail: Ref<AccountEditBasicDetail | undefined>
@@ -72,15 +62,11 @@ interface UseAccountEditSaveFlowOptions {
   providerModelOptions: ReadonlyValue<AccountModelSelectOption[]>
   modalOpen: Ref<boolean>
   providers: ReadonlyValue<ProviderDefinition[]>
-  /** 方案 B：托管 OAuth 单账户创建成功且锁死配置保存成功后，以新账户 id 转入编辑态（弹窗保持打开）。 */
-  reopenCreatedAccountForEdit?: (accountId: string) => Promise<void>
 }
 
 export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
   const { submitAction, submittingRef } = useSubmitAction('accounts')
   const saving = submittingRef('accounts.save')
-  const authLoading = ref(false)
-  const authResult = ref<OAuthAuthURLResult>()
   const pendingCreatedLock = ref<{ accountIds: string[] }>()
   // 表单校验失败信号（at 为单调递增序号）：向导形态据此把用户带回出错步骤。
   const lastValidationFailure = ref<{ message: string; seq: number }>()
@@ -96,38 +82,9 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
     if (!open) pendingCreatedLock.value = undefined
   })
 
-  watch(() => options.form.oauthType, () => {
-    authResult.value = undefined
-  })
-
-  /**
-   * google_oauth 凭据投影门（T258）：必填/条件必填/枚举只来自 connector-options，
-   * 投影加载中、失败或身份未命中时保存会按错误规则落库（例如 Code Assist 缺
-   * project_id、AI Studio 缺 client 对），因此返回非空文案即拦截提交。
-   */
-  function googleOAuthCredentialProjectionMessage(): string {
-    if (options.form.type !== 'google_oauth') return ''
-    if (options.connectorCredentialFieldsError.value) {
-      return '连接器凭据规则加载失败，无法确定 Google OAuth 必填项；请先在凭据区重试'
-    }
-    if (options.connectorCredentialFieldsLoading.value) {
-      return '连接器凭据规则加载中，请稍后重试保存'
-    }
-    if (!options.connectorCredentialFieldsLoaded.value) {
-      return '连接器凭据规则不可用（未匹配到当前连接器），无法保存 Google OAuth 账户'
-    }
-    return ''
-  }
-
   const saveAccount = submitAction('accounts.save', async () => {
     if (pendingCreatedLock.value) {
       await retryPendingCreatedLock()
-      return
-    }
-
-    const credentialProjectionMessage = googleOAuthCredentialProjectionMessage()
-    if (credentialProjectionMessage) {
-      message.warning(credentialProjectionMessage)
       return
     }
 
@@ -147,7 +104,7 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
     const validationMessage = validateAccountSaveForm({
       editingId: options.editingId.value,
       form: options.form,
-      hasAuthSession: Boolean(authResult.value?.sessionId),
+      hasAuthSession: false,
       errorPolicyRules: options.accountErrorPolicyRules.value,
       responseInspectionRules: options.accountResponseInspectionRules.value,
       providers: options.providers.value
@@ -225,39 +182,6 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
         message.success('账户已更新')
         options.modalOpen.value = false
         return
-      } else if (options.form.type === 'oauth' || options.form.type === 'google_oauth') {
-        if (options.form.oauthMode === 'sso_cookie') {
-          const importComplete = await importGrokSsoAccounts()
-          if (!importComplete) {
-            await options.loadData()
-            return
-          }
-        } else {
-          const managedCreate = usesManagedOAuthCreateFlow(options.form, options.providers.value) && options.form.oauthMode !== 'access_token'
-          const created = managedCreate
-            ? await createOAuthAccountFromUnifiedForm()
-            : await createApiKeyAccount(payload)
-          await saveCreatedAccountLockConfig(created)
-          // 方案 B：托管 OAuth 创建成功且锁死配置已保存（或本就无需保存）时不关弹窗，
-          // 先刷新列表再转入该账户编辑态——支持模型/检查模型/连接已由后端
-          // CreateOAuthAccount 自动派生，编辑态供用户继续调整。转编辑仅限 chat 域：
-          // managedCreate 同时决定创建路由（媒体域 gemini google_oauth 依赖托管路由
-          // 换取凭据），域排除必须落在转编辑判定上，媒体域创建成功仍走既有路径关
-          // 弹窗、用旧文案。锁死保存失败在上一步抛错走 catch，保持创建态由
-          // pendingCreatedLock 重试，不进入转编辑。
-          if (
-            managedCreate
-            && !capabilityDomainIsMedia(options.form.capabilityDomain)
-            && created.id
-            && options.reopenCreatedAccountForEdit
-          ) {
-            message.success(managedOAuthCreatedAccountText())
-            await options.loadData()
-            await options.reopenCreatedAccountForEdit(created.id)
-            return
-          }
-          message.success(accountCreatedSuccessText('OAuth 账户', created?.status === 'active'))
-        }
       } else {
         const created = await createApiKeyAccount(payload)
         await saveCreatedAccountLockConfig(created)
@@ -270,30 +194,6 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       message.error(options.extractApiErrorMessage(error, '保存账户失败'))
     }
   })
-
-  async function generateOAuthUrl() {
-    if (!usesManagedOAuthCreateFlow(options.form, options.providers.value)) {
-      message.warning('当前供应商 OAuth 使用直接录入 Access Token，不提供站内授权链接')
-      return
-    }
-    const providerKind = resolveManagedOAuthProvider(options.form, options.providers.value)
-    if (providerKind === 'gemini'
-      && options.form.oauthType === 'ai_studio'
-      && (!options.form.googleClientId.trim() || !options.form.googleClientSecret.trim())) {
-      message.warning('请先填写 Google OAuth Client ID 和 Client Secret')
-      return
-    }
-    authLoading.value = true
-    try {
-      authResult.value = await requestManagedOAuthAuthUrl(options.form, options.providers.value, options.isManagementView.value)
-      message.success('授权链接已生成')
-    } catch (error) {
-      console.error(error)
-      message.error(options.extractApiErrorMessage(error, '生成授权链接失败'))
-    } finally {
-      authLoading.value = false
-    }
-  }
 
   async function saveBasicAccountEdit(): Promise<void> {
     if (!options.editingId.value) return
@@ -520,76 +420,13 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
     }
   }
 
-  async function createOAuthAccountFromUnifiedForm(): Promise<AccountCreateResult> {
-    const commonPayload = buildOAuthCreateCommonPayload({
-      accounts: options.accounts.value,
-      cloningSourceId: options.cloningSourceId?.value,
-      editingId: options.editingId.value,
-      form: options.form,
-      errorPolicyRules: options.accountErrorPolicyRules.value,
-      responseInspectionRules: options.accountResponseInspectionRules.value
-    })
-
-    const payload = buildOAuthCreatePayload({
-      commonPayload,
-      form: options.form,
-      sessionId: authResult.value?.sessionId
-    })
-
-    if (options.form.oauthMode === 'manual') {
-      return await createManagedOAuthAccountFromCode(options.form, options.providers.value, payload, options.createScopeParams.value, options.isManagementView.value)
-    }
-    if (options.form.oauthMode === 'refresh_token') {
-      return await createManagedOAuthAccountFromRefreshToken(options.form, options.providers.value, payload, options.createScopeParams.value, options.isManagementView.value)
-    }
-
-    throw new Error('当前授权方式不应走托管 OAuth 创建流程')
-  }
-
   async function createApiKeyAccount(payload: AccountSavePayload): Promise<AccountCreateResult> {
     return options.isManagementView.value
       ? api.accounts.create(payload, options.createScopeParams.value)
       : api.myAccounts.create(payload)
   }
 
-  async function importGrokSsoAccounts(): Promise<boolean> {
-    if (resolveManagedOAuthProvider(options.form, options.providers.value) !== 'grok') {
-      throw new Error('SSO Cookie 导入仅支持 Grok OAuth')
-    }
-    const ssoTokens = normalizeGrokSsoTokens(options.form.ssoTokens)
-    const commonPayload = buildOAuthCreateCommonPayload({
-      accounts: options.accounts.value,
-      cloningSourceId: options.cloningSourceId?.value,
-      editingId: options.editingId.value,
-      form: options.form,
-      errorPolicyRules: options.accountErrorPolicyRules.value,
-      responseInspectionRules: options.accountResponseInspectionRules.value
-    })
-    const result = options.isManagementView.value
-      ? await api.grokOAuth.ssoToOAuth({ ...commonPayload, ssoTokens }, options.createScopeParams.value)
-      : await api.myGrokOAuth.ssoToOAuth({ ...commonPayload, ssoTokens })
-    if (accountLockConfigDiffersFromDefaults() && !Array.isArray(result.createdIds)) {
-      message.warning('Grok SSO 批量导入未返回创建账户 ID，锁死配置未应用，请导入后逐个编辑账户')
-      return false
-    }
-    if (Array.isArray(result.createdIds)) await saveCreatedAccountLockConfigs(result.createdIds)
-    if (!result.failed.length) {
-      message.success(`Grok SSO 导入完成：成功 ${result.createdCount} 个`)
-      return true
-    }
-    const failedTokens = result.failed
-      .map((item) => ssoTokens[item.index - 1])
-      .filter((token): token is string => Boolean(token))
-    options.form.ssoTokens = failedTokens.join('\n')
-    const detail = result.failed.slice(0, 3).map((item) => `第 ${item.index} 项：${item.error}`).join('；')
-    message.warning(`Grok SSO 导入完成：成功 ${result.createdCount} 个，失败 ${result.failed.length} 个。${detail}`)
-    return false
-  }
-
   return {
-    authLoading,
-    authResult,
-    generateOAuthUrl,
     lastValidationFailure,
     saveAccount,
     saving
@@ -597,19 +434,11 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
 }
 
 export function validateBasicEditCredentialFields(form: AccountFormModel): string | undefined {
-  if (form.type === 'api_key') {
-    if (!form.baseUrl.trim()) return '请填写 Base URL'
-    const baseUrlValidation = validateOpenAICompatibleBaseUrl(form.baseUrl)
-    if (baseUrlValidation) return baseUrlValidation
-    const apiKeyCount = normalizedAccountApiKeys(form).length
-    if (apiKeyCount > ACCOUNT_API_KEY_BATCH_CREATE_LIMIT) return `单个账户最多配置 ${ACCOUNT_API_KEY_BATCH_CREATE_LIMIT} 个 API Key`
-  }
-  if (form.type === 'oauth') {
-    if (!form.baseUrl.trim()) return '请填写 Base URL'
-  }
-  if (form.type === 'google_oauth') {
-    if (!form.baseUrl.trim()) return '请填写 Base URL'
-  }
+  if (!form.baseUrl.trim()) return '请填写 Base URL'
+  const baseUrlValidation = validateOpenAICompatibleBaseUrl(form.baseUrl)
+  if (baseUrlValidation) return baseUrlValidation
+  const apiKeyCount = normalizedAccountApiKeys(form).length
+  if (apiKeyCount > ACCOUNT_API_KEY_BATCH_CREATE_LIMIT) return `单个账户最多配置 ${ACCOUNT_API_KEY_BATCH_CREATE_LIMIT} 个 API Key`
   return undefined
 }
 
@@ -633,113 +462,7 @@ function requiredAccountConfigRevision(account: { configRevision?: number }): nu
   return undefined
 }
 
-function usesManagedOAuthCreateFlow(form: AccountFormModel, providers: readonly ProviderDefinition[]): boolean {
-  return resolveManagedOAuthProvider(form, providers) !== undefined
-}
-
-function resolveManagedOAuthProvider(
-  form: AccountFormModel,
-  providers: readonly ProviderDefinition[]
-): ManagedOAuthProviderKind | undefined {
-  // P5c2：档案身份唯一来源是投影装配后的 providers，不再有本地回退调用点。
-  return managedOAuthProviderKind(resolveFormProviderProfile(form, [...providers]))
-}
-
-async function requestManagedOAuthAuthUrl(
-  form: AccountFormModel,
-  providers: readonly ProviderDefinition[],
-  isManagementView: boolean
-): Promise<OAuthAuthURLResult> {
-  const providerKind = resolveManagedOAuthProvider(form, providers)
-  if (providerKind === 'anthropic') return isManagementView ? api.anthropicOAuth.authUrl({}) : api.myAnthropicOAuth.authUrl({})
-  if (providerKind === 'gemini') {
-    const payload = geminiOAuthClientPayload(form)
-    return isManagementView ? api.geminiOAuth.authUrl(payload) : api.myGeminiOAuth.authUrl(payload)
-  }
-  if (providerKind === 'grok') return isManagementView ? api.grokOAuth.authUrl({}) : api.myGrokOAuth.authUrl({})
-  return isManagementView ? api.openaiOAuth.authUrl({}) : api.myOpenaiOAuth.authUrl({})
-}
-
-async function createManagedOAuthAccountFromCode(
-  form: AccountFormModel,
-  providers: readonly ProviderDefinition[],
-  payload: Record<string, unknown>,
-  scopeParams: AccountScopeParams,
-  isManagementView: boolean
-): Promise<AccountCreateResult> {
-  const providerKind = resolveManagedOAuthProvider(form, providers)
-  if (providerKind === 'anthropic') {
-    return isManagementView
-      ? api.anthropicOAuth.createFromCode(payload, scopeParams)
-      : api.myAnthropicOAuth.createFromCode(payload)
-  }
-  if (providerKind === 'gemini') {
-    const geminiPayload = { ...payload, ...geminiOAuthClientPayload(form) }
-    return isManagementView
-      ? api.geminiOAuth.createFromCode(geminiPayload, scopeParams)
-      : api.myGeminiOAuth.createFromCode(geminiPayload)
-  }
-  if (providerKind === 'grok') {
-    return isManagementView
-      ? api.grokOAuth.createFromCode(payload, scopeParams)
-      : api.myGrokOAuth.createFromCode(payload)
-  }
-  return isManagementView
-    ? api.openaiOAuth.createFromCode(payload, scopeParams)
-    : api.myOpenaiOAuth.createFromCode(payload)
-}
-
-async function createManagedOAuthAccountFromRefreshToken(
-  form: AccountFormModel,
-  providers: readonly ProviderDefinition[],
-  payload: Record<string, unknown>,
-  scopeParams: AccountScopeParams,
-  isManagementView: boolean
-): Promise<AccountCreateResult> {
-  const providerKind = resolveManagedOAuthProvider(form, providers)
-  if (providerKind === 'anthropic') {
-    return isManagementView
-      ? api.anthropicOAuth.createFromRefreshToken(payload, scopeParams)
-      : api.myAnthropicOAuth.createFromRefreshToken(payload)
-  }
-  if (providerKind === 'gemini') {
-    const geminiPayload = { ...payload, ...geminiOAuthClientPayload(form) }
-    return isManagementView
-      ? api.geminiOAuth.createFromRefreshToken(geminiPayload, scopeParams)
-      : api.myGeminiOAuth.createFromRefreshToken(geminiPayload)
-  }
-  if (providerKind === 'grok') {
-    return isManagementView
-      ? api.grokOAuth.createFromRefreshToken(payload, scopeParams)
-      : api.myGrokOAuth.createFromRefreshToken(payload)
-  }
-  const openAIPayload = { ...payload, ...openAIOAuthClientPayload(form) }
-  return isManagementView
-    ? api.openaiOAuth.createFromRefreshToken(openAIPayload, scopeParams)
-    : api.myOpenaiOAuth.createFromRefreshToken(openAIPayload)
-}
-
-function geminiOAuthClientPayload(form: AccountFormModel): Record<string, unknown> {
-  return {
-    oauthType: form.oauthType,
-    tierId: form.tierId.trim(),
-    ...(form.projectId.trim() ? { projectId: form.projectId.trim() } : {}),
-    ...(form.oauthType === 'ai_studio' ? {
-      clientId: form.googleClientId.trim(),
-      clientSecret: form.googleClientSecret.trim()
-    } : {}),
-    ...(form.googleQuotaProjectId.trim() ? { quotaProjectId: form.googleQuotaProjectId.trim() } : {}),
-    ...(form.baseUrl.trim() ? { baseUrl: form.baseUrl.trim() } : {})
-  }
-}
-
 // 创建成功提示：加入分组为必选项（validateAccountSaveForm 创建/编辑一致强校验），不存在未分组分支。
 export function accountCreatedSuccessText(label: string, active: boolean): string {
   return active ? `${label}已创建并启用` : `${label}已创建，等待后台检查`
-}
-
-// 方案 B 转编辑提示：托管 OAuth 创建成功后弹窗转入该账户编辑态，支持模型与检查模型
-// 已由后端自动派生，不再使用「已创建并启用/等待后台检查」的关弹窗文案。
-export function managedOAuthCreatedAccountText(): string {
-  return '账户已创建，支持模型与检查项已自动配置，可继续调整'
 }

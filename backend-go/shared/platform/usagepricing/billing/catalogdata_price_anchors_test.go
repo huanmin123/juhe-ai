@@ -1,6 +1,7 @@
 package billing
 
-// 五家落值锚点（2026-10-17 全供应商口径核对批）：catalogdata/*.json 是唯一
+// 五家落值锚点（2026-10-17 全供应商口径核对批）与 Kimi（moonshot）新增批：
+// catalogdata/*.json 是唯一
 // 数据源（go:embed 运行时加载 + maintenance DB 种子双通道），本测试锁住
 // 2026-10-17 官方页核对后的关键回正值——防后续 JSON 编辑静默丢失、国际站
 // 直落口径静默回归、或官方改价后无人察觉。口径裁决（provider_protocol_
@@ -240,6 +241,36 @@ func TestDomesticProviderCatalogPriceAnchors(t *testing.T) {
 		}
 		if got := floatOf(row.OutputCostPerToken); got != wants[2] {
 			t.Fatalf("deepseek %s OutputCostPerToken = %v, want %v", model, got, wants[2])
+		}
+	}
+
+	// ---- moonshot（platform.kimi.com/docs/pricing/chat 人民币价 ÷7.0，2026-11-30 渲染取证）----
+	// 输入/输出/缓存命中/缓存写 5m/缓存写 1h 顺序；highspeed 缓存命中与
+	// k3.1-pro 同价（1.30 元），Batch 60% 不在网关建模。
+	ms := rowsFor(moonshotModelPricingData)
+	for model, wants := range map[string][5]float64{
+		"kimi-k3.1-pro":           {1.8571428571428573e-06, 9.714285714285713e-06, 1.8571428571428572e-07, 1.8571428571428573e-06, 3.7142857142857146e-06},
+		"kimi-k3.1-pro-highspeed": {3.7142857142857146e-06, 1.9428571428571427e-05, 1.8571428571428572e-07, 3.7142857142857146e-06, 7.428571428571429e-06},
+		"kimi-k3":                 {2.8571428571428573e-06, 1.4285714285714287e-05, 2.857142857142857e-07, 2.8571428571428573e-06, 5.7142857142857145e-06},
+	} {
+		row, ok := ms[model]
+		if !ok {
+			t.Fatalf("moonshot %s row missing", model)
+		}
+		if got := floatOf(row.InputCostPerToken); got != wants[0] {
+			t.Fatalf("moonshot %s InputCostPerToken = %v, want %v", model, got, wants[0])
+		}
+		if got := floatOf(row.OutputCostPerToken); got != wants[1] {
+			t.Fatalf("moonshot %s OutputCostPerToken = %v, want %v", model, got, wants[1])
+		}
+		if got := floatOf(row.CacheReadInputTokenCost); got != wants[2] {
+			t.Fatalf("moonshot %s CacheReadInputTokenCost = %v, want %v", model, got, wants[2])
+		}
+		if got := floatOf(row.CacheCreationInputTokenCost); got != wants[3] {
+			t.Fatalf("moonshot %s CacheCreationInputTokenCost = %v, want %v", model, got, wants[3])
+		}
+		if got := floatOf(row.CacheCreationInputTokenCostAbove1hr); got != wants[4] {
+			t.Fatalf("moonshot %s CacheCreationInputTokenCostAbove1hr = %v, want %v", model, got, wants[4])
 		}
 	}
 

@@ -106,22 +106,15 @@ func TestChainSlowFailDirectSwitchAvoidanceSinkAndWallBudgetTerminal(t *testing.
 
 	createChannelAccount := func(name, upstreamKey string) string {
 		_, created := admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-			"providerCode": "gpt",
-			"name":         name,
-			"type":         "api_key",
-			"credentials":  map[string]any{"api_key": upstreamKey, "base_url": upstreamServer.URL + "/v1"},
-			"connections": []map[string]any{{
-				"connectionPresetCode": "gpt_openai_v1",
-				"baseUrl":              upstreamServer.URL + "/v1",
-				"endpointModes":        []string{"chat_json", "chat_sse"},
-				"enabled":              true,
-			}},
-			"healthCheckConnectionPresetCode": "gpt_openai_v1",
-			"healthCheckEndpointMode":         "chat_json",
-			"healthCheckModel":                acceptanceModel,
-			"supportedModels":                 acceptanceExactModels(acceptanceModel),
-			"status":                          "active",
-			"groupId":                         "grp_default_gpt_sys_admin",
+			"providerCode":     "gpt",
+			"name":             name,
+			"protocolFamily":   "openai",
+			"baseUrl":          upstreamServer.URL + "/v1",
+			"credentials":      map[string]any{"api_key": upstreamKey},
+			"healthCheckModel": acceptanceModel,
+			"supportedModels":  acceptanceExactModels(acceptanceModel),
+			"status":           "active",
+			"groupId":          "grp_default_gpt_sys_admin",
 		}, wantStatus(http.StatusCreated))
 		accountID := str(data(created)["id"])
 		if accountID == "" {

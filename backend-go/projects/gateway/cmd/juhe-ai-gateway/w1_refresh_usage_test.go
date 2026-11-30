@@ -133,7 +133,7 @@ func w1zSealedCandidate(t *testing.T, credentials accounts.Credentials) accounts
 		t.Fatalf("加密候选凭据失败: %v", err)
 	}
 	return accounts.BalanceRefreshCandidate{
-		ID: "acct-w1z", SystemAccountID: "sys-w1z", ProviderCode: "openai", Type: "api_key",
+		ID: "acct-w1z", SystemAccountID: "sys-w1z", ProviderCode: "openai",
 		Status: "active", Schedulable: true, ConfigRevision: 1, DispatchRevision: 1,
 		CredentialsEnvelope: envelope, ConfigJSON: `{"adapter":"builtin","intervalMinutes":5}`,
 	}
@@ -464,13 +464,13 @@ func TestW1ZRefreshDraftModelCatalogErrorArms(t *testing.T) {
 	refresher := &gatewayModelCatalogRefresher{db: nil, secret: w1zRefreshSecret, catalog: nil, now: time.Now}
 	discovery := func(baseURL string) accounts.ModelCatalogDiscoveryInput {
 		return accounts.ModelCatalogDiscoveryInput{
-			ProviderCode: "gpt", ProtocolCode: "openai", AccountType: "api_key",
+			ProviderCode: "gpt", ProtocolCode: "openai",
 			Credentials: accounts.Credentials{"api_key": "sk-w1z", "base_url": baseURL},
 		}
 	}
 
 	if _, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
-		ProviderCode: "gpt", ProtocolCode: "openai", AccountType: "api_key",
+		ProviderCode: "gpt", ProtocolCode: "openai",
 		Credentials: accounts.Credentials{"api_key": "sk-w1z"},
 	}); err == nil || !strings.Contains(err.Error(), "账户缺少 base_url") {
 		t.Fatalf("缺 base_url err = %v", err)

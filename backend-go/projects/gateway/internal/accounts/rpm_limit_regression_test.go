@@ -434,9 +434,9 @@ func TestRPMLimitImportExportRoundTrip(t *testing.T) {
 	}
 
 	// 导出：仅 >0 输出。
-	env.seedAccount(t, "acc-rpm-exp-50", adminID, "rpm-exp-50", "active")
+	env.seedExportableAccount(t, "acc-rpm-exp-50", adminID, "rpm-exp-50", "active")
 	env.exec(t, `UPDATE accounts SET rpm_limit = 50 WHERE id = 'acc-rpm-exp-50'`)
-	env.seedAccount(t, "acc-rpm-exp-0", adminID, "rpm-exp-0", "active")
+	env.seedExportableAccount(t, "acc-rpm-exp-0", adminID, "rpm-exp-0", "active")
 	export, err := env.store.ExportAccounts(context.Background(), ExportOptions{AccountIDs: []string{"acc-rpm-exp-50", "acc-rpm-exp-0"}}, scope)
 	if err != nil {
 		t.Fatal(err)

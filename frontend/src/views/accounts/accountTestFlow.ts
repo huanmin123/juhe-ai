@@ -61,7 +61,6 @@ export function failedAccountTestResult(input: {
     accountId: input.account.id,
     accountName: input.account.name,
     providerCode: input.account.providerCode,
-    type: input.account.type,
     success: false,
     message: fallbackMessage,
     model: input.model,

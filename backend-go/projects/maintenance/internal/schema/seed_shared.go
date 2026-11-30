@@ -34,7 +34,7 @@ const seedDefaultRuntimeSecret = "juhe-ai-dev-secret-change-me"
 // Provider and external integration constants mirrored from Node
 // src/domain/provider-protocol.ts and
 // src/storage/external-integration-source-constants.ts. 供应商与上游协议面
-// 重构后 vendors 只保留 9 个真实厂商（hybrid 随旧供应商维度退役）。
+// 重构后 vendors 只保留 10 个真实厂商（hybrid 随旧供应商维度退役）。
 const (
 	externalIntegrationTestTokenID   = "exttok_builtin_test"
 	externalIntegrationTestTokenName = "内置测试 Token"

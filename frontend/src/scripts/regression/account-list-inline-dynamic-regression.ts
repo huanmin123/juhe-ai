@@ -23,9 +23,10 @@ assert.match(accountTypesSource, /export interface AccountListResult \{[\s\S]*?i
 const listItemContract = accountTypesSource.match(/export interface AccountListItem[\s\S]*?\n\}\n\nexport interface AccountEditBasicDetail/)?.[0] ?? ''
 assert.ok(listItemContract, '必须能定位 AccountListItem 契约')
 assert.doesNotMatch(listItemContract, /\| 'credentials'|\| 'authorizationSources'|\| 'usage'/, '列表 DTO 不得暴露凭据、授权来源数组或完整用量对象')
-assert.match(listItemContract, /oauthUsage\?: AccountOAuthUsageSnapshot/, '列表 DTO 必须携带网关注入的 OAuth 用量只读投影')
+assert.match(listItemContract, /protocolFamily\?: AccountProtocolFamily/, '列表 DTO 必须携带协议族只读字段（表单/详情展示用，不新增筛选维度）')
+assert.doesNotMatch(listItemContract, /oauthUsage|type: AccountType|accountType/, '列表 DTO 不得再携带 OAuth 用量或账户类型字段')
 assert.doesNotMatch(accountRulesSource, /authorizationSources/, '列表规则不得读取授权来源完整数组')
-assert.match(accountUsageCellSource, /oauthUsageBars/, '列表用量单元格必须渲染 OAuth 用量条（GPT 窗口条与 Grok 周期条）')
+assert.doesNotMatch(accountUsageCellSource, /oauthUsageBars|oauthUsage/, '列表用量单元格不得再渲染 OAuth 用量条')
 assert.doesNotMatch(accountUsageCellSource, /credentials|authorizationSources/, '列表用量单元格不得读取凭据或授权来源数组')
 
-console.log('账户列表轻量 DTO 回归通过：列表直接消费 AccountListItem，OAuth 用量以只读投影注入，且不读取凭据或授权来源数组')
+console.log('账户列表轻量 DTO 回归通过：列表直接消费 AccountListItem，协议族只读投影随行返回，OAuth 用量与账户类型字段已退场，且不读取凭据或授权来源数组')

@@ -17,13 +17,11 @@ import (
 
 func TestW1QuestionRunnerPreservesEnvelopeSource(t *testing.T) {
 	tests := []struct {
-		name           string
-		provider       string
-		profile        string
-		credentialType string
+		name     string
+		provider string
+		profile  string
 	}{
-		{name: "glm profile", provider: "glm", profile: "profile_glm_general_openai_v1", credentialType: "api_key"},
-		{name: "google oauth credential", provider: "gemini", profile: "profile_gemini_openai_chat_v1beta", credentialType: "google_oauth"},
+		{name: "glm profile", provider: "glm", profile: "profile_glm_general_openai_v1"},
 	}
 	input := modelcheckquestionbank.TestQuestionInput{Model: "public-model"}
 	for _, test := range tests {
@@ -31,13 +29,12 @@ func TestW1QuestionRunnerPreservesEnvelopeSource(t *testing.T) {
 			target := Target{
 				ProviderCode:              test.provider,
 				ProviderProtocolProfileID: test.profile,
-				CredentialType:            test.credentialType,
 				UpstreamModel:             "upstream-model",
 				Protocol:                  modelcheckprofile.ProtocolOpenAIChat,
 			}
 			suite := (&questionTestRunner{}).suiteFor(target, input)
-			if suite.ProviderProtocolProfileID != test.profile || suite.CredentialType != test.credentialType {
-				t.Fatalf("suite envelope source profile=%q credential=%q; want %q/%q", suite.ProviderProtocolProfileID, suite.CredentialType, test.profile, test.credentialType)
+			if suite.ProviderProtocolProfileID != test.profile {
+				t.Fatalf("suite envelope source profile=%q; want %q", suite.ProviderProtocolProfileID, test.profile)
 			}
 		})
 	}
@@ -90,37 +87,6 @@ func (transport *w1OwnerEnvelopeTransport) captured() []w1OwnerEnvelopeRequest {
 	return append([]w1OwnerEnvelopeRequest(nil), transport.requests...)
 }
 
-func TestW1QuestionRunnerUsesOAuthProfileAtTransport(t *testing.T) {
-	transport := &w1OwnerEnvelopeTransport{model: "gemini-3.5-flash"}
-	target := Target{
-		Endpoint:                  "https://generativelanguage.googleapis.com/v1beta/openai",
-		ProviderCode:              "gemini",
-		ProviderProtocolProfileID: "profile_gemini_openai_chat_v1beta",
-		CredentialType:            "google_oauth",
-		UpstreamModel:             "gemini-3.5-flash",
-		Protocol:                  modelcheckprofile.ProtocolOpenAIChat,
-		EndpointMode:              modelcheckprofile.EndpointModeChatSSE,
-		Headers:                   http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
-		Client:                    &http.Client{Transport: transport},
-	}
-	resolver := &fakeQuestionTestResolver{target: target}
-	_, err := NewQuestionTestRunner(resolver.Resolve, nil).TestQuestion(context.Background(), modelcheckquestionbank.TestQuestionInput{
-		SystemAccountID: "sys", AccountID: "acct", Model: "gemini-3.5-flash", QuestionText: "question", ReferenceAnswer: "answer",
-	})
-	if err != nil {
-		t.Fatalf("question diagnostic: %v", err)
-	}
-	requests := transport.captured()
-	if len(requests) != 2 {
-		t.Fatalf("question diagnostic requests=%+v; want two isolated hops", requests)
-	}
-	for _, request := range requests {
-		if request.url != "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions" || request.accept != "text/event-stream" || request.authorization != "Bearer synthetic-test-token" {
-			t.Fatalf("question diagnostic envelope=%+v", request)
-		}
-	}
-}
-
 func TestW1QuestionRunnerReturnsSuiteModeError(t *testing.T) {
 	target := Target{Endpoint: "https://target.invalid", UpstreamModel: "model", Protocol: modelcheckprofile.ProtocolOpenAIChat, EndpointMode: "responses_json"}
 	resolver := &fakeQuestionTestResolver{target: target}
@@ -137,7 +103,6 @@ func TestW1RuntimeResolvedEnvelopeReachesTargetAndComparison(t *testing.T) {
 		name              string
 		provider          string
 		profile           string
-		credentialType    string
 		model             string
 		baseURL           string
 		comparisonBaseURL string
@@ -148,17 +113,10 @@ func TestW1RuntimeResolvedEnvelopeReachesTargetAndComparison(t *testing.T) {
 	}{
 		{
 			name:     "GLM official version root",
-			provider: "glm", profile: "profile_glm_general_openai_v1", credentialType: "api_key",
+			provider: "glm", profile: "profile_glm_general_openai_v1",
 			model: "glm-5.2", baseURL: "https://open.bigmodel.cn/api/paas/v4", comparisonBaseURL: "https://comparison.invalid/api/paas/v4",
 			mode:    modelcheckprofile.EndpointModeChatJSON,
 			wantURL: "https://open.bigmodel.cn/api/paas/v4/chat/completions", wantComparisonURL: "https://comparison.invalid/api/paas/v4/chat/completions", wantAccept: "application/json",
-		},
-		{
-			name:     "Gemini OpenAI OAuth SSE",
-			provider: "gemini", profile: "profile_gemini_openai_chat_v1beta", credentialType: "google_oauth",
-			model: "gemini-3.5-flash", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai", comparisonBaseURL: "https://comparison.invalid/v1beta/openai",
-			mode:    modelcheckprofile.EndpointModeChatSSE,
-			wantURL: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", wantComparisonURL: "https://comparison.invalid/v1beta/openai/chat/completions", wantAccept: "text/event-stream",
 		},
 	}
 	for _, test := range tests {
@@ -223,7 +181,6 @@ func w1RuntimeEnvelopeTarget(test struct {
 	name              string
 	provider          string
 	profile           string
-	credentialType    string
 	model             string
 	baseURL           string
 	comparisonBaseURL string
@@ -233,8 +190,7 @@ func w1RuntimeEnvelopeTarget(test struct {
 	wantAccept        string
 }, endpoint string, dispatchRevision int64, revisionPrefix string) Target {
 	return Target{
-		Endpoint: endpoint, ProviderCode: test.provider, ProviderProtocolProfileID: test.profile, CredentialType: test.credentialType,
-		ConfigRevision: revisionPrefix + "-config", SourceConfigRevision: revisionPrefix + "-source-config",
+		Endpoint: endpoint, ProviderCode: test.provider, ProviderProtocolProfileID: test.profile, ConfigRevision: revisionPrefix + "-config", SourceConfigRevision: revisionPrefix + "-source-config",
 		DispatchRevision: dispatchRevision, SourceDispatchRevision: dispatchRevision,
 		UpstreamModel: test.model, Protocol: modelcheckprofile.ProtocolOpenAIChat, EndpointMode: test.mode,
 		Prompt: "Reply with exactly: OK-MODEL-CHECK", Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
@@ -446,7 +402,7 @@ func TestW1RuntimeCancellationBeforeOutcomeFinalization(t *testing.T) {
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{
 				Endpoint: "https://unused.invalid", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",
-				CredentialType: "api_key", UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIChat,
+				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIChat,
 				EndpointMode: modelcheckprofile.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
 				Client: &http.Client{Transport: transport}, Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 			}, nil
@@ -549,7 +505,7 @@ func TestW1RuntimeHealthProjectionFailureRemainsRetryable(t *testing.T) {
 		Resolve: func(context.Context, RunRequest) (Target, error) {
 			return Target{
 				Endpoint: "https://unused.invalid", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1",
-				CredentialType: "api_key", UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIChat,
+				UpstreamModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIChat,
 				EndpointMode: modelcheckprofile.EndpointModeChatJSON, Prompt: "Reply with exactly: OK-MODEL-CHECK", DispatchRevision: 1,
 				Client: &http.Client{Transport: transport}, Headers: http.Header{"Authorization": []string{"Bearer synthetic-test-token"}},
 			}, nil

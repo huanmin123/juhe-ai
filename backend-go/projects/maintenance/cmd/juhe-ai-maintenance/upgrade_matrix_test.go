@@ -140,15 +140,16 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 读 schema_state 失败: %v", ref, err)
 	}
 	// applied 是「注册表步骤数」而非 SchemaRevision：revision 序列有断号
-	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 24 步
+	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 25 步
 	//（revision 28 authz-recipient-consent-governance 为第 17 个注册步骤，
 	// revision 37 account-connector-free-model-names 为第 23 个，PLAN
 	// PLAN-20261125T134956381Z P1/P6；revision 38
-	// account-schema-final-convergence 为第 24 个）；schema_state 才按最高
+	// account-schema-final-convergence 为第 24 个，revision 39
+	// account-type-dimension-retirement 为第 25 个）；schema_state 才按最高
 	// revision 落值。与 upgrade_registry_golden 是两处独立计数，改任一处必须
 	// 同步另一处。
-	if applied != 24 || stateRevision != contracts.SchemaRevision {
-		t.Fatalf("[%s] 账本 applied=%d（want 24 步）/ state revision=%d（want %d）",
+	if applied != 25 || stateRevision != contracts.SchemaRevision {
+		t.Fatalf("[%s] 账本 applied=%d（want 25 步）/ state revision=%d（want %d）",
 			ref, applied, stateRevision, contracts.SchemaRevision)
 	}
 	// 迁移交换表的 _next NOT NULL 约束必须在第 7 步改名为 fresh 同名；
@@ -176,11 +177,22 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 计算迁移库形状摘要失败: %v", ref, err)
 	}
 	fresh := pgtestkit.NewTestDatabase(t)
+	// fresh 参照库也走与部署一致的完整 upgrade 编排：EnsurePostgres 只装
+	// bootstrap 形状（revision 38 收尾态，accounts 四列仍在），revision 39 的
+	// DROP COLUMN / 索引重建 / dirty 触发器换版由 upgrade 步骤落地；直接用
+	// EnsurePostgres 的形状摘要会把 bootstrap 与迁移终态误判为不一致。
 	if _, err := schema.EnsurePostgres(context.Background(), fresh.DB); err != nil {
 		t.Fatalf("[%s] 建 fresh 形状库失败: %v", ref, err)
 	}
 	if err := schema.EnsureUpgradeLedger(context.Background(), fresh.DB); err != nil {
 		t.Fatalf("[%s] 建 fresh 账本失败: %v", ref, err)
+	}
+	freshOpts := opts
+	freshOpts.PrimaryDSN = fresh.DSN
+	freshOpts.ManifestPath = ""
+	if out := upgradepipeline.Run(context.Background(), freshOpts, upgradeSteps(fresh.DSN, matrixSecret)); out.ExitCode != upgradepipeline.ExitOK {
+		t.Fatalf("[%s] fresh 参照库 upgrade 应成功，got code=%d result=%v stderr=%s",
+			ref, out.ExitCode, reportResult(out.Report), out.Stderr)
 	}
 	freshDigest, err := schema.PostgresActualShapeDigest(context.Background(), fresh.DB)
 	if err != nil {

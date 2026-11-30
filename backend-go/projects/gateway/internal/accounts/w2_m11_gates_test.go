@@ -52,7 +52,6 @@ func TestW2M11ReadGates(t *testing.T) {
 			method string
 			path   string
 		}{
-			{http.MethodGet, "/__aisys__/api/accounts/acc-missing/oauth-reauthorization-context"},
 			{http.MethodGet, "/__aisys__/api/accounts/acc-missing/api-key-runtime"},
 			{http.MethodGet, "/__aisys__/api/accounts/acc-missing/balance/details"},
 			{http.MethodGet, "/__aisys__/api/accounts/acc-missing/advanced"},

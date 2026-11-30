@@ -15,7 +15,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/jobregistry"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/jobsched"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/jobssettings"
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/pgpool"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
@@ -56,21 +56,16 @@ type workerAssembly struct {
 	statsStore    *statsverify.Store
 	aggregator    *statsagg.Aggregator
 	windows       *statsagg.WindowRefresher
-	oauthStore    *oauthrefresh.Store
-	// oauthFailures 是 OAuth 刷新失败状态存储的装配分支记录：nil = refresh
-	// job 内存版默认（无 redis-state 的部署）；redis-state 部署为 Redis 版
-	//（worker_oauth_failurestate.go），供装配分支测试断言。
-	oauthFailures oauthrefresh.FailureStateStore
-	writer        *usagewriter.Writer
+	accountOpsStore *accountops.Store
+	writer          *usagewriter.Writer
 	// usageOverflowReplay 是 writer 溢出 spool 的回放 drain（统计链路排查
 	// B②：队列满时记录先落盘溢出 spool，再由本 drain 幂等回放入队；未消费
 	// 文件的队头水位并入 ingestgate 多源积压）。2026-11-09 T188 起 gateway
 	// 用量记录直投 PG，本 drain 只服务 jobs 自身 writer 的溢出补偿。
 	usageOverflowReplay *usagespooldrain.Drainer
 	// upstreamClientVersionRefresh 是 upstream-client-version-refresh 的单轮
-	// 刷新入口（wireVersionTrackingFamily 装配期赋值）。Grok 426 版本门触发
-	// 器（worker_xai_grok_usage.go）运行期经它即时触发一次跟版刷新；nil =
-	// 家族未接线（登记 disabled），消费方必须 nil 安全跳过。
+	// 刷新入口（wireVersionTrackingFamily 装配期赋值）；nil = 家族未接线
+	//（登记 disabled），消费方必须 nil 安全跳过。
 	upstreamClientVersionRefresh func(ctx context.Context) error
 
 	settings workerSettingsSource
@@ -92,12 +87,12 @@ type workerAssembly struct {
 	poolRegistry *pgpool.Registry
 	closers      []func() error
 
-	// oauthCrossProcess* 缓存 OAuth 跨进程状态客户端：OAuth 家族、健康投影、
+	// crossProcess* 缓存跨进程状态客户端：账户操作、健康投影、settings、
 	// retention 孤儿删除共用同一 Redis 客户端，避免每个家族各开一个池。
-	oauthCrossProcessResolved bool
-	oauthCrossProcessClient   *crossprocessstate.Client
-	oauthCrossProcessRedis    redis.UniversalClient
-	oauthCrossProcessErr      error
+	crossProcessResolved bool
+	crossProcessClient   *crossprocessstate.Client
+	crossProcessRedis    redis.UniversalClient
+	crossProcessErr      error
 
 	wiredJobs []string
 	// wiringErr 是装配期第一条结构性错误（当前仅重名注册，缺陷4修复）：
@@ -232,7 +227,7 @@ func (a *workerAssembly) wireFamilies(ctx context.Context) error {
 	if err := a.wireStatsFamily(ctx); err != nil {
 		return err
 	}
-	if err := a.wireOAuthFamily(ctx); err != nil {
+	if err := a.wireAccountOpsFamily(ctx); err != nil {
 		return err
 	}
 	if err := a.wireUsageWriterFamily(ctx); err != nil {
@@ -242,9 +237,6 @@ func (a *workerAssembly) wireFamilies(ctx context.Context) error {
 		return err
 	}
 	if err := a.wireBalanceStatsProjectionFamily(ctx); err != nil {
-		return err
-	}
-	if err := a.wireXAIGrokUsageFamily(ctx); err != nil {
 		return err
 	}
 	if err := a.wireVersionTrackingFamily(ctx); err != nil {
@@ -609,121 +601,36 @@ func hotUsageWindowStages() []statsagg.WindowStageName {
 	return []statsagg.WindowStageName{statsagg.StageUsageScopeRangeWindows}
 }
 
-// wireOAuthFamily：J4 家族（OpenAI OAuth 刷新、anthropic/gemini/grok
-// keepalive 刷新、两类可用性排期同步、授权过期 sweep）。
-func (a *workerAssembly) wireOAuthFamily(ctx context.Context) error {
-	handle, err := a.acquirePool(a.config.PostgresURL, "oauth-refresh")
+// wireAccountOpsFamily：账户操作家族（两类可用性排期同步、授权过期 sweep）。
+// OAuth 凭据刷新/保活已随 OAuth 退场删除（PLAN-20261130T030430596Z）。
+func (a *workerAssembly) wireAccountOpsFamily(ctx context.Context) error {
+	handle, err := a.acquirePool(a.config.PostgresURL, "account-ops")
 	if err != nil {
 		return err
 	}
 	db := handle.DB()
-	store, err := oauthrefresh.OpenStore(db, a.config.Secret)
+	store, err := accountops.OpenStore(db)
 	if err != nil {
-		return fmt.Errorf("open oauth-refresh store: %w", err)
+		return fmt.Errorf("open account-ops store: %w", err)
 	}
-	a.oauthStore = store
+	a.accountOpsStore = store
 
-	// B1/B2（跨进程共享状态改造 Tier 1）：OAuth 域共享锁 + 凭据版本投影。
-	// redis-state 部署注入；Store 的凭据写事务提交后 bump 版本，gateway 运行态
-	// 账号缓存下一次读即可重载。未配置 Redis 时保持既有进程内锁/60s 窗口。
-	crossProcess, _, crossProcessErr := a.oauthCrossProcessState()
+	// B3/B4（跨进程共享状态改造 Tier 2/3）：闸门事务提交后递增账户/API Key
+	// 运行态版本，gateway runtime 缓存下一次读即可重载。未配置 Redis 时保持
+	// 既有 60s 缓存窗口。
+	crossProcess, _, crossProcessErr := a.crossProcessState()
 	if crossProcessErr != nil {
 		return crossProcessErr
 	}
 	if crossProcess != nil {
-		store.SetCredentialVersionBumper(oauthCredentialVersionBumper{client: crossProcess})
-		store.SetStateVersionBumpers(oauthRuntimeStateBumper{client: crossProcess}, oauthRuntimeStateBumper{client: crossProcess})
-		a.logger.Info("OAuth 凭据版本投影已接入 Redis 运行态",
-			"event", "oauth_credential_version_projection_redis")
+		store.SetStateVersionBumpers(runtimeStateBumper{client: crossProcess}, runtimeStateBumper{client: crossProcess})
+		a.logger.Info("账户运行态版本栅栏已接入 Redis 运行态",
+			"event", "account_ops_state_version_projection_redis")
 	} else {
-		a.logger.Info("OAuth 跨进程锁/凭据版本未接入（未配置 Redis），保持进程内锁与 60s 缓存窗口",
-			"event", "oauth_cross_process_state_disabled")
+		a.logger.Info("账户操作跨进程状态未接入（未配置 Redis），保持 60s 缓存窗口",
+			"event", "account_ops_cross_process_state_disabled")
 	}
 
-	// P0 修复：OAuth 刷新失败状态存储按运行态部署注入。缺省（无
-	// JUHE_AI_REDIS_URL）保持各 job 的内存版默认；redis-state 部署注入
-	// Redis 版（refresh 注入 OpenAI 族既有 key 前缀、keepalive 注入独立
-	// oauth-keepalive-failure 前缀，共用同一客户端），退避状态跨重启与多副本
-	// 共享（refresh.go / keepalive.go 注释声明的装配约定）。Redis 读取失败由
-	// 两个任务保守跳过该账户，不静默当“无退避”。
-	refreshFailures, keepaliveFailures, closeFailures, failureStoreErr := a.oauthFailureStateStores()
-	if failureStoreErr != nil {
-		return failureStoreErr
-	}
-	if closeFailures != nil {
-		a.addCloser(closeFailures)
-	}
-	a.oauthFailures = refreshFailures
-	var refreshOptions []func(*oauthrefresh.RefreshJob)
-	if refreshFailures != nil {
-		refreshOptions = append(refreshOptions, oauthrefresh.WithFailureStateStore(refreshFailures))
-		a.logger.Info("OAuth 刷新失败状态存储已接入 Redis 运行态",
-			"event", "oauth_refresh_failure_state_store_redis")
-	}
-	refreshOptions = append(refreshOptions, oauthrefresh.WithLogger(a.logger))
-	if crossProcess != nil {
-		refreshOptions = append(refreshOptions, oauthrefresh.WithCrossProcessLock(oauthCrossProcessLock{client: crossProcess}))
-	}
-	refreshJob := oauthrefresh.NewRefreshJob(store, oauthrefresh.NewHTTPTokenExchanger(), refreshOptions...)
-	a.scheduleWiredJob("openai-oauth-access-token-refresh", func(taskCtx context.Context, _ jobsched.TaskContext) (jobsched.TaskResult, error) {
-		started := time.Now()
-		result, err := refreshJob.RunOnce(taskCtx, oauthrefresh.RefreshOptions{})
-		if err != nil {
-			return jobsched.TaskResult{}, err
-		}
-		logOAuthRefreshRound(a.logger, result, time.Since(started))
-		return jobsched.TaskResult{}, nil
-	})
-	// P0 修复：anthropic/gemini/grok OAuth keepalive 接入生产驱动。此前
-	// NewKeepaliveJob 零生产调用、注册表无条目、/health 不可见。复用本族
-	// 既有 store（候选查询 ListDueKeepaliveAccounts）与 TokenExchanger
-	// （NewHTTPTokenExchanger，与 refresh job 同一换发实现）；keepalive 只
-	// 处理 anthropic/gemini/grok 三族计划（oauthrefresh.KeepalivePlans），
-	// openai 族仍归 openai-oauth-access-token-refresh，互不重叠。
-	// T65-③：keepalive 与 OpenAI 族对齐接入失败记账——redis-state 部署经
-	// WithKeepaliveFailureStateStore 注入族隔离前缀的 Redis 存储，失败退避
-	// 与本地配置终态口径与 openai-oauth-access-token-refresh 一致。
-	keepaliveOptions := []func(*oauthrefresh.KeepaliveJob){oauthrefresh.WithKeepaliveLogger(a.logger)}
-	if crossProcess != nil {
-		keepaliveOptions = append(keepaliveOptions, oauthrefresh.WithKeepaliveCrossProcessLock(oauthCrossProcessLock{client: crossProcess}))
-	}
-	if keepaliveFailures != nil {
-		keepaliveOptions = append(keepaliveOptions, oauthrefresh.WithKeepaliveFailureStateStore(keepaliveFailures))
-		a.logger.Info("OAuth keepalive 失败状态存储已接入 Redis 运行态",
-			"event", "oauth_keepalive_failure_state_store_redis")
-	}
-	keepaliveJob := oauthrefresh.NewKeepaliveJob(store, oauthrefresh.NewHTTPTokenExchanger(), keepaliveOptions...)
-	a.scheduleWiredJob("oauth-keepalive-token-refresh", func(taskCtx context.Context, _ jobsched.TaskContext) (jobsched.TaskResult, error) {
-		for _, plan := range oauthrefresh.KeepalivePlans() {
-			if taskCtx.Err() != nil {
-				break
-			}
-			planStart := time.Now()
-			result, err := keepaliveJob.RunOnce(taskCtx, plan, 0)
-			if err != nil {
-				return jobsched.TaskResult{}, err
-			}
-			keepaliveFields := []any{
-				"event", "oauth_keepalive_plan_completed",
-				"job", "oauth-keepalive-token-refresh",
-				"provider", result.Provider,
-				"scanned", result.Scanned,
-				"due", result.Due,
-				"refreshed", result.Refreshed,
-				"failed", result.Failed,
-				"skippedLocked", result.SkippedLocked,
-				"skippedFresh", result.SkippedFresh,
-				"skippedBackoff", result.SkippedBackoff,
-				"durationMs", time.Since(planStart).Milliseconds(),
-			}
-			if result.Scanned+result.Due+result.Refreshed+result.Failed+result.SkippedLocked+result.SkippedFresh+result.SkippedBackoff > 0 {
-				a.logger.Info("oauth keepalive 计划执行完成", keepaliveFields...)
-				continue
-			}
-			a.logger.Debug("oauth keepalive 计划无待处理账户", keepaliveFields...)
-		}
-		return jobsched.TaskResult{}, nil
-	})
 	// B3-H11 修复：API Key 排期激活必须重建小时额度窗口绑定。此前本任务以
 	// 无 hook 调用，只翻状态；绑定表是 statsagg 生成 usage_quota_hourly_windows
 	// 的唯一来源，计划启用的 Key 小时额度因此静默 fail-open。hook 在同步事务
@@ -744,7 +651,7 @@ func (a *workerAssembly) wireOAuthFamily(ctx context.Context) error {
 	// 只翻状态、不推进 circuit dispatch revision 家族，网关 dispatch revision
 	// 门控不解除。hook 复用本族已获取的业务库句柄做方言渲染（同步事务本身
 	// 经 hook 传入，不新建连接池）；推进失败 best-effort 只记 warn（见
-	// worker_oauth_activation.go）。
+	// worker_account_schedule_activation.go）。
 	activationBusiness, activationBusinessErr := accounthealth.NewProjectionBusinessDB(db)
 	if activationBusinessErr != nil {
 		return activationBusinessErr
@@ -766,7 +673,7 @@ func (a *workerAssembly) wireOAuthFamily(ctx context.Context) error {
 		// T6d：GrantFinalizer 装配注入——事务内的健康任务输入 fanout 是
 		// Node syncResourceAuthorizationGrantRuntimeAsync 中可移植的下游
 		// 副作用；runtime 投影/quota scope bindings 属 gateway authz 域，
-		// 由 durable handoff 登记承接（见 worker_oauth_sweep.go）。
+		// 由 durable handoff 登记承接（见 worker_authz_expiry_sweep.go）。
 		result, err := store.RunAuthorizationExpirySweep(taskCtx, authorizationGrantHealthFanout{store: store}, 0)
 		if err != nil {
 			return jobsched.TaskResult{}, err
@@ -793,30 +700,6 @@ func (a *workerAssembly) wireOAuthFamily(ctx context.Context) error {
 	return nil
 }
 
-// logOAuthRefreshRound 输出 openai-oauth-access-token-refresh 单轮结果汇总：
-// 结果对象任一计数非零打 Info，全零打 Debug；字段全为计数与 durationMs。
-func logOAuthRefreshRound(logger *slog.Logger, result oauthrefresh.RefreshResult, elapsed time.Duration) {
-	fields := []any{
-		"event", "oauth_refresh_round_completed",
-		"scanned", result.Scanned,
-		"due", result.Due,
-		"refreshed", result.Refreshed,
-		"failed", result.Failed,
-		"exceptioned", result.Exceptioned,
-		"cooldowned", result.Cooldowned,
-		"skippedBackoff", result.SkippedBackoff,
-		"startedCount", result.Started,
-		"skippedLocked", result.SkippedLocked,
-		"deferredBudget", result.DeferredBudget,
-		"durationMs", elapsed.Milliseconds(),
-	}
-	if result.Scanned+result.Due+result.Refreshed+result.Failed+result.Exceptioned+result.Cooldowned+result.SkippedBackoff+result.Started+result.SkippedLocked+result.DeferredBudget > 0 {
-		logger.Info("OAuth 刷新轮执行完成", fields...)
-		return
-	}
-	logger.Debug("OAuth 刷新轮无到期账户", fields...)
-}
-
 // logStatsRound 输出统计族任务（usage/client-ip 聚合、group stats 刷新）
 // 的单轮汇总：processed+refreshed 非零打 Info，全零打 Debug。
 func (a *workerAssembly) logStatsRound(event, activeMsg, idleMsg string, processed, batches, refreshed int, elapsed time.Duration) {
@@ -837,7 +720,7 @@ func (a *workerAssembly) logStatsRound(event, activeMsg, idleMsg string, process
 // logScheduleStatusSync 输出可用性排期同步单轮汇总：翻转（activated/
 // disabled）或无效行非零打 Info，全零打 Debug；ChangedIDs/InvalidIDs 只打
 // 计数不打对象。
-func logScheduleStatusSync(logger *slog.Logger, event, activeMsg, idleMsg string, result oauthrefresh.ScheduleStatusSyncResult, elapsed time.Duration) {
+func logScheduleStatusSync(logger *slog.Logger, event, activeMsg, idleMsg string, result accountops.ScheduleStatusSyncResult, elapsed time.Duration) {
 	fields := []any{
 		"event", event,
 		"scanned", result.Scanned,

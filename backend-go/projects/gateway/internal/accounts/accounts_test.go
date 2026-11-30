@@ -310,6 +310,15 @@ func (e *testEnv) seedAccountConnection(t *testing.T, accountID, preset string, 
 	}
 }
 
+// seedExportableAccount 是导出链直插夹具：seedAccount + 唯一连接行 + 健康检查
+// 连接引用（导出按 health_check_connection_id 的 preset 解析协议族）。
+func (e *testEnv) seedExportableAccount(t *testing.T, id, ownerID, name, status string) {
+	t.Helper()
+	e.seedAccount(t, id, ownerID, name, status)
+	e.seedAccountConnection(t, id, "gpt_openai_v1")
+	e.exec(t, `UPDATE accounts SET health_check_connection_id = ? WHERE id = ?`, "conn-"+id+"-gpt_openai_v1", id)
+}
+
 // seedAccount is the minimal direct row for read-path fixtures. v27：检查模型
 // 是支持项引用——同步落一行 exact 支持项并把 health_check_supported_model_id
 // 指向它（延迟守卫触发器要求资源账户终态非 NULL）。
@@ -404,37 +413,31 @@ func dataArray(t *testing.T, payload map[string]any) []any {
 }
 
 func createPayload(name string) string {
-	// B1 断点批（设计 §8）：连接集合与健康检查三件套显式提交——gpt/gpt_openai_v1
-	// 形态，检查模型取支持模型首个。
+	// 账户唯一形态（OAuth 退场与协议单选改造）：provider + capabilityDomain +
+	// protocolFamily + 单连接 baseUrl + API Key；端点形态与健康检查三件套由
+	// 服务端按 preset/域自动派生，载荷不再提交 type/connections/health 形态。
 	return `{"providerCode":"gpt","name":"` + name +
-		`","type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
+		`","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",` +
+		`"credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],"status":"active","tags":["生产","主力"],` +
-		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
-		`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`
+		`"healthCheckModel":"gpt-4o-mini"}`
 }
 
-// b1GPTFragment 是 B1 断点批夹具的 §8 连接 + 健康检查三件套 JSON 片段
-// （gpt/gpt_openai_v1/chat_json 形态；healthCheckModel 必须属于载荷
-// supportedModels），供内联创建载荷拼接。
-const b1GPTFragment = `"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
-	`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"`
+// b1GPTFragment 是创建载荷的协议/连接片段（gpt/openai 单连接 +
+// healthCheckModel；检查形态由服务端按域默认派生），供内联创建载荷拼接。
+const b1GPTFragment = `"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",` +
+	`"healthCheckModel":"gpt-4o-mini"`
 
-// b1GenericGPTFragment 是 generic（openai 兼容）语义 provider 的连接片段
-// （generic_http driver 只允许 generic_* 预设，§1.1 组合表）。
-const b1GenericGPTFragment = `"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
-	`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"`
+// b1GenericGPTFragment 与 b1GPTFragment 同形：generic（openai 兼容）语义
+// provider 已随通用连接器退场，测试仍按 gpt 真实厂商的 OpenAI 协议面构造。
+const b1GenericGPTFragment = `"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",` +
+	`"healthCheckModel":"gpt-4o-mini"`
 
-// b1ConnectionsJSON 是 B1 断点批夹具的 §8 connections 片段构造器：单连接
-// gpt_openai_v1 形态（endpointModes 可变），供域感知媒体夹具复用。
+// b1ConnectionsJSON 保留给域感知媒体夹具的协议/连接片段构造器：单连接
+// gpt_openai_v1 形态由 protocolFamily + baseUrl 派生，endpointModes 入参
+// 已无载荷语义（端点形态由 preset 自动派生），只为保持调用点不变。
 func b1ConnectionsJSON(endpointModes ...string) string {
-	list := ""
-	for index, mode := range endpointModes {
-		if index > 0 {
-			list += ","
-		}
-		list += `"` + mode + `"`
-	}
-	return `[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":[` + list + `],"enabled":true}]`
+	return `"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1"`
 }
 
 func TestAccountCreateLifecycleAndSealedCredentials(t *testing.T) {
@@ -680,21 +683,19 @@ func TestAccountCreateValidation(t *testing.T) {
 		status  int
 		message string
 	}{
-		{"unknown field", `{"providerCode":"gpt","name":"x1","type":"api_key","bogus":1}`, 400, "账户参数无效"},
-		{"missing provider", `{"name":"x2","type":"api_key"}`, 400, "账户参数无效"},
-		{"unknown provider", `{"providerCode":"anthropic","name":"x3","type":"api_key"}`, 400, "不支持的供应商：anthropic"},
-		// B1 剩余①：账户类型合法性由 registry 组合门承载（google_oauth 与
-		// gpt_openai_v1 组合不在 §1.1 表内）；载荷未携连接时先触发
-		// connections 必填校验（§8 连接集合前置）。
-		{"bad account type", `{"providerCode":"gpt","name":"x4","type":"google_oauth"}`, 400, "创建载荷缺少 connections：必须显式提交非空连接集合（connectionPresetCode/baseUrl/endpointModes/enabled）"},
-		// B1 剩余①：connections 必填校验（§8 连接集合前置）先于凭据归一化触发。
-		{"missing credentials", `{"providerCode":"gpt","name":"x5","type":"api_key","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]}`, 400, "创建载荷缺少 connections：必须显式提交非空连接集合（connectionPresetCode/baseUrl/endpointModes/enabled）"},
+		{"unknown field", `{"providerCode":"gpt","name":"x1","bogus":1}`, 400, "账户参数无效"},
+		{"missing provider", `{"name":"x2","protocolFamily":"openai"}`, 400, "账户参数无效"},
+		{"unknown provider", `{"providerCode":"anthropic","name":"x3","protocolFamily":"openai"}`, 400, "不支持的供应商：anthropic"},
+		// 协议族合法性由 registry 组合门承载：gpt×chat 不接受 google_oauth 形态。
+		{"bad protocol family", `{"providerCode":"gpt","name":"x4","protocolFamily":"google_oauth"}`, 400, "协议无效：google_oauth"},
+		// 凭据必填（API Key 单形态）：顶层 baseUrl 已提供，缺 API Key 在凭据归一化显式拒绝。
+		{"missing credentials", `{"providerCode":"gpt","name":"x5","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]}`, 400, "API Key不能为空"},
 		// 非九家真实厂商在写入面直接拒绝，不再回落 generic 账户。
-		{"unknown provider", `{"providerCode":"provider-zzz","name":"g2","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]}`, 400, "不支持的供应商：provider-zzz"},
+		{"unknown provider", `{"providerCode":"provider-zzz","name":"g2","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}]}`, 400, "不支持的供应商：provider-zzz"},
 		// 检查模型越界（b1GPTFragment 连接合法 + 检查模型不在支持集合）。
-		{"unsupported health model", `{"providerCode":"gpt","name":"h1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"claude-3"}`, 400, "账户检查模型 claude-3 必须是本账户 match_mode=exact 的支持模型（禁止通配项与集合外名字）"},
-		{"super and fallback", `{"providerCode":"gpt","name":"sf1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],` + b1GPTFragment + `,"superPriorityEnabled":true,"fallbackEnabled":true}`, 400, "超级优先和降级备用不能同时开启"},
-		{"bad expires", `{"providerCode":"gpt","name":"e1","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"accountExpiresAt":"yesterday",` + b1GPTFragment + `}`, 400, "账户套餐到期时间必须是有效时间字符串"},
+		{"unsupported health model", `{"providerCode":"gpt","name":"h1","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"claude-3"}`, 400, "账户检查模型 claude-3 必须是本账户 match_mode=exact 的支持模型（禁止通配项与集合外名字）"},
+		{"super and fallback", `{"providerCode":"gpt","name":"sf1","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],` + b1GPTFragment + `,"superPriorityEnabled":true,"fallbackEnabled":true}`, 400, "超级优先和降级备用不能同时开启"},
+		{"bad expires", `{"providerCode":"gpt","name":"e1","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"accountExpiresAt":"yesterday",` + b1GPTFragment + `}`, 400, "账户套餐到期时间必须是有效时间字符串"},
 	}
 	// B1 断点批：分组缺失臂先于三件套校验触发（分组解析在前），无需携带连接；
 	// 下方成功路径载荷统一补 b1GPTFragment。
@@ -711,7 +712,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	// 后续写段；generic 片段用 gpt_openai_v1——generic_http driver 组合表）。
 	env.exec(t, `UPDATE groups SET enabled = 0 WHERE id = ?`, "grp-default-"+adminID)
 	code, missingGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"g3","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GenericGPTFragment+`}`)
+		`{"providerCode":"gpt","name":"g3","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GenericGPTFragment+`}`)
 	if code != 400 || missingGroup["message"] != "当前用户缺少启用的默认分组" {
 		t.Fatalf("missing default group: %d %v", code, missingGroup)
 	}
@@ -720,7 +721,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	// Explicit group bound to another provider is rejected; same-provider
 	// explicit groups are honored.
 	code, wrongGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"wg","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`,"groupId":"grp-missing"}`)
+		`{"providerCode":"gpt","name":"wg","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`,"groupId":"grp-missing"}`)
 	if code != 400 || wrongGroup["message"] != "账户分组无效" {
 		t.Fatalf("wrong group: %d %v", code, wrongGroup)
 	}
@@ -728,7 +729,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
 		VALUES ('grp-extra', ?, '扩展分组', 1, 0, 'personal', ?, ?)`, adminID, now, now)
 	code, okGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"okgroup","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`,"groupId":"grp-extra"}`)
+		`{"providerCode":"gpt","name":"okgroup","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`,"groupId":"grp-extra"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("explicit group create: %d %v", code, okGroup)
 	}
@@ -750,7 +751,7 @@ func TestAccountCreateValidation(t *testing.T) {
 	// Default creation status: pending_test + health-check notice + paused
 	// scheduling (Node's accountCreationStatusInput derivation).
 	code, pending := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"pending","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`}`)
+		`{"providerCode":"gpt","name":"pending","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],`+b1GPTFragment+`}`)
 	if code != http.StatusCreated {
 		t.Fatalf("pending create: %d %v", code, pending)
 	}
@@ -765,7 +766,7 @@ func TestAccountCreateValidation(t *testing.T) {
 
 	// Expired package disables at creation with the account_expired marker.
 	code, expired := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"expired","type":"api_key","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","accountExpiresAt":"2000-01-01T00:00:00Z",`+b1GPTFragment+`}`)
+		`{"providerCode":"gpt","name":"expired","credentials":{"api_key":"sk-1","base_url":"https://api.openai.com/v1"},"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"status":"active","accountExpiresAt":"2000-01-01T00:00:00Z",`+b1GPTFragment+`}`)
 	if code != http.StatusCreated {
 		t.Fatalf("expired create: %d %v", code, expired)
 	}

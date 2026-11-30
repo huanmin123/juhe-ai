@@ -33,6 +33,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	platformmock "github.com/huanminabc/juhe-ai/backend-go-platform/mockupstream"
 )
 
@@ -804,7 +805,6 @@ func (f *fullchainFixture) createAccount(name, upstreamKey, groupID string, extr
 	payload := map[string]any{
 		"providerCode":    "gpt",
 		"name":            name,
-		"type":            "api_key",
 		"credentials":     credentials,
 		"supportedModels": acceptanceExactModels(acceptanceModel, fullchainProbeModel),
 		"status":          "active",
@@ -820,50 +820,20 @@ func (f *fullchainFixture) createAccount(name, upstreamKey, groupID string, extr
 		}
 		payload[key] = value
 	}
-	// §8 连接集合 + 健康检查三件套显式提交（写链必填）：mock 账户按
-	// provider 派生连接 preset，base URL 跟随 credentials 的 mock 地址。
-	// 媒体域连接模式必须落在域 lane 内（chat 模式与 video/audio/image 账户
-	// 不相交），健康检查形态与模型也按域选取。
+	// v3 单协议：账户行只提交 protocolFamily + 顶层 baseUrl；连接 preset/
+	// 端点形态由 registry 按 vendor × 域 × 协议族派生。
 	providerCode := str(payload["providerCode"])
 	preset := presetForProvider(providerCode)
-	baseURL := str(credentials["base_url"])
-	connectionModes, healthMode := acceptanceChatConnectionModes(preset)
+	protocolFamily, familyOK := contracts.ProtocolFamilyForPreset(preset)
+	if !familyOK {
+		f.t.Fatalf("provider %s 的 preset %s 未注册协议族", providerCode, preset)
+	}
 	healthModel := fullchainProbeModel
-	supported := stringSliceOfAny(payload["supportedModels"])
-	if len(supported) > 0 {
+	if supported := stringSliceOfAny(payload["supportedModels"]); len(supported) > 0 {
 		healthModel = supported[0]
 	}
-	switch str(payload["capabilityDomain"]) {
-	case "video":
-		connectionModes = []string{"video_create", "video_get", "video_content", "video_cancel"}
-		healthMode = "video_create"
-	case "audio":
-		modes := stringSliceOfAny(credentials["supported_endpoint_modes"])
-		if len(modes) > 0 {
-			connectionModes = modes
-		}
-		switch {
-		case containsString(connectionModes, "audio_speech"):
-			healthMode = "audio_speech"
-		case containsString(connectionModes, "audio_job_create"):
-			healthMode = "audio_job_create"
-		case containsString(connectionModes, "realtime_session"):
-			healthMode = "realtime_session"
-		default:
-			healthMode = "audio_transcription_json"
-		}
-	case "image":
-		connectionModes = []string{"images_json"}
-		healthMode = "images_json"
-	}
-	payload["connections"] = []map[string]any{{
-		"connectionPresetCode": preset,
-		"baseUrl":              baseURL,
-		"endpointModes":        connectionModes,
-		"enabled":              true,
-	}}
-	payload["healthCheckConnectionPresetCode"] = preset
-	payload["healthCheckEndpointMode"] = healthMode
+	payload["protocolFamily"] = protocolFamily
+	payload["baseUrl"] = str(credentials["base_url"])
 	payload["healthCheckModel"] = healthModel
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", payload, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
@@ -922,17 +892,6 @@ func presetForProvider(providerCode string) string {
 		return "qwen_dashscope"
 	}
 	return "gpt_openai_v1"
-}
-
-// acceptanceChatConnectionModes 返回 preset 对应的 chat 端点模式与健康检查
-// 模式（健康检查模式必须落在连接的 endpointModes 内）。
-func acceptanceChatConnectionModes(preset string) ([]string, string) {
-	switch preset {
-	case "anthropic_v1", "deepseek_anthropic_v1", "glm_coding_anthropic_v1":
-		return []string{"messages_json", "messages_sse"}, "messages_json"
-	default:
-		return []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}, "chat_json"
-	}
 }
 
 // createGroup 创建 personal 分组。

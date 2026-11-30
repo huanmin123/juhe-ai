@@ -1303,11 +1303,9 @@ func AccountCircuitDispatchRevision(account gatewayruntimecache.OpenAIAccountSec
 		return fmt.Sprintf("%d", *account.DispatchRevision), nil
 	}
 	credentialMaterialDigest := sha256Hex(stableSerialize(map[string]any{
-		"apiKey":       account.APIKey,
-		"apiKeys":      anySlice(account.APIKeys),
-		"refreshToken": nilOrString(account.RefreshToken),
-		"clientId":     nilOrString(account.ClientID),
-		"credentials":  accountCircuitCredentialOwnerIdentity(account.Credentials),
+		"apiKey":      account.APIKey,
+		"apiKeys":     anySlice(account.APIKeys),
+		"credentials": accountCircuitCredentialOwnerIdentity(account.Credentials),
 	}))
 	revisionPayload := map[string]any{
 		"accountRuntimeKey":         account.ID,
@@ -1316,7 +1314,6 @@ func AccountCircuitDispatchRevision(account gatewayruntimecache.OpenAIAccountSec
 		"providerProtocolProfileId": account.ProviderProtocolProfileID,
 		"protocolCode":              account.ProtocolCode,
 		"protocolVersion":           account.ProtocolVersion,
-		"accountType":               account.Type,
 		"baseUrl":                   account.BaseURL,
 		"proxyProfileId":            nilOrString(account.ProxyProfileID),
 		"proxyUrl":                  nilOrString(account.ProxyURL),
@@ -1583,14 +1580,6 @@ func accountCircuitCredentialOwnerIdentity(credentials map[string]any) map[strin
 	identityKeys := []string{
 		"api_key",
 		"api_keys",
-		"access_token",
-		"refresh_token",
-		"client_id",
-		"client_secret",
-		"id_token",
-		"account_id",
-		"chatgpt_user_id",
-		"quota_project_id",
 		"base_url",
 		"supported_endpoint_modes",
 	}

@@ -22,28 +22,19 @@ func sqlNullInt64NonValid() sql.NullInt64 { return sql.NullInt64{} }
 // 三路缓存失效与组统计脏标记（:2440-2443）、事务回滚不残留后链。
 
 // bug0174CreateInput is the minimal health-capable create payload (gpt +
-// api_key, the archive's J1 snapshot condition branch). B1 断点批（设计 §8）：
-// 连接集合与健康检查三件套显式提交。
+// api_key, the archive's J1 snapshot condition branch). 协议单选契约：唯一
+// 连接由 protocolFamily + baseUrl 派生，端点形态与健康检查形态自动派生。
 func bug0174CreateInput(name string) CreateInput {
 	healthModel := "gpt-4o-mini"
-	healthMode := "chat_json"
-	healthPreset := "gpt_openai_v1"
 	return CreateInput{
 		ProviderCode:        "gpt",
 		Name:                name,
-		AccountType:         "api_key",
+		ProtocolFamily:      "openai",
+		BaseURL:             "https://api.openai.com/v1",
 		Credentials:         Credentials{"api_key": "sk-live-secret-1234567890", "base_url": "https://api.openai.com/v1"},
 		SupportedModelItems: testExactSupportItems("gpt-4o-mini"),
 		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
-		Connections: []ConnectionInput{{
-			ConnectionPresetCode: healthPreset,
-			BaseURL:              "https://api.openai.com/v1",
-			EndpointModes:        []string{"chat_json", "chat_sse"},
-			Enabled:              true,
-		}},
-		HealthCheckConnectionPresetCode: &healthPreset,
-		HealthCheckEndpointMode:         &healthMode,
-		HealthCheckModel:                &healthModel,
+		HealthCheckModel:    &healthModel,
 	}
 }
 
@@ -105,52 +96,27 @@ func TestCreateHealthInputSnapshotAndRevisionAdvance(t *testing.T) {
 }
 
 // TestCreateSnapshotSkipsNonHealthCapable mirrors the archive condition
-// (repositories.ts:2418): only gpt/openai api_key/oauth accounts reserve the
-// snapshot; the dispatch family advance still applies to every create. The
-// non-health-capable arm rides a google_oauth account (a registered
-// credential driver outside the api_key/oauth snapshot condition).
+// (repositories.ts:2418): only model-test (non-connection-test) accounts reserve
+// the J1 snapshot; the dispatch family advance still applies to every create.
+// 连接测试账户（媒体域）由 jobs 连通性通道接管，不写 J1 input outbox。
 func TestCreateSnapshotSkipsNonHealthCapable(t *testing.T) {
 	env := newTestEnv(t)
 	owner := "owner-0174b"
 	env.seedProviderAndDefaultGroup(t, owner)
 	env.seedOwnerWithLimit(t, owner, nil)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	// B1 断点批：registry 中 google_oauth 仅注册于 gemini driver，本用例补
-	// gemini vendors 行（vendor 归属校验，设计 §9.1）与 owner 默认分组（组合
-	// 前提）。
-	env.seedVendor(t, "gemini")
-	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, is_default, group_type, created_at, updated_at)
-		VALUES ('grp-gemini-default', ?, 'gemini-default', 1, 1, 'personal', ?, ?)`, owner, now, now)
 
-	// B1 断点批（设计 §1.1/§8）：registry 中 google_oauth 仅注册于 gemini
-	// driver；连接集合与健康检查三件套按 gemini_native_v1beta 形态显式提交
-	//（providerCode gemini 不在 J1 snapshot 的 gpt/openai 条件内，非健康型臂
-	// 语义不变）。
-	healthModel := "gpt-4o-mini"
-	healthMode := "generate_content_json"
-	healthPreset := "gemini_native_v1beta"
+	// gpt video 域账户：连接测试账户（不进入 J1 模型探针）。
+	healthModel := "sora-2"
 	input := CreateInput{
-		ProviderCode: "gemini",
-		Name:         "chain-b",
-		AccountType:  "google_oauth",
-		Credentials: Credentials{
-			"refresh_token": "rt-secret-1234567890",
-			"client_id":     "cid-secret-1234567890",
-			"client_secret": "cs-secret-1234567890",
-			"oauth_type":    "ai_studio",
-			"base_url":      "https://generativelanguage.googleapis.com",
-		},
-		SupportedModelItems: testExactSupportItems("gpt-4o-mini"),
+		ProviderCode:        "gpt",
+		Name:                "chain-b",
+		CapabilityDomain:    "video",
+		ProtocolFamily:      "openai",
+		BaseURL:             "https://api.openai.com/v1",
+		Credentials:         Credentials{"api_key": "sk-video-secret-1234567890", "base_url": "https://api.openai.com/v1"},
+		SupportedModelItems: testExactSupportItems(healthModel),
 		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
-		Connections: []ConnectionInput{{
-			ConnectionPresetCode: healthPreset,
-			BaseURL:              "https://generativelanguage.googleapis.com",
-			EndpointModes:        []string{"generate_content_json", "generate_content_sse"},
-			Enabled:              true,
-		}},
-		HealthCheckConnectionPresetCode: &healthPreset,
-		HealthCheckEndpointMode:         &healthMode,
-		HealthCheckModel:                &healthModel,
+		HealthCheckModel:    &healthModel,
 	}
 	result, err := env.store.Create(context.Background(), input, AccessScope{ViewerID: owner})
 	if err != nil {
@@ -389,24 +355,15 @@ func TestCreateDeepseekApiKeyReservesHealthInputSnapshot(t *testing.T) {
 		ON CONFLICT DO NOTHING`)
 
 	healthModel := "deepseek-v4.1-flash"
-	healthMode := "chat_sse"
-	healthPreset := "deepseek_openai_v1"
 	input := CreateInput{
 		ProviderCode:        "deepseek",
 		Name:                "chain-d",
-		AccountType:         "api_key",
+		ProtocolFamily:      "openai",
+		BaseURL:             "https://api.deepseek.com",
 		Credentials:         Credentials{"api_key": "sk-deepseek-secret-1234567890", "base_url": "https://api.deepseek.com"},
 		SupportedModelItems: testExactSupportItems(healthModel),
 		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
-		Connections: []ConnectionInput{{
-			ConnectionPresetCode: healthPreset,
-			BaseURL:              "https://api.deepseek.com",
-			EndpointModes:        []string{"chat_json", "chat_sse"},
-			Enabled:              true,
-		}},
-		HealthCheckConnectionPresetCode: &healthPreset,
-		HealthCheckEndpointMode:         &healthMode,
-		HealthCheckModel:                &healthModel,
+		HealthCheckModel:    &healthModel,
 	}
 	result, err := env.store.Create(context.Background(), input, AccessScope{ViewerID: owner})
 	if err != nil {

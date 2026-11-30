@@ -181,49 +181,6 @@ func TestT207BackoffLadderCapsAtOneHour(t *testing.T) {
 	}
 }
 
-// TestT207SnapshotCorruptRowIsolatedInDequeue：snapshot_json 损坏（确定性缺陷）
-// 在读面置 failed 隔离，同批后续行照常读出。
-func TestT207SnapshotCorruptRowIsolatedInDequeue(t *testing.T) {
-	db, store := newQueuePG(t)
-	t207SeedRow(t, db, "t207-corrupt", "account_usage_snapshot_upsert", "", 0, 0, "2026-11-13T00:00:00.000Z", "openai_codex", "{not-json")
-	t207SeedRow(t, db, "t207-valid", "account_usage_snapshot_upsert", "", 0, 0, "2026-11-13T00:01:00.000Z", "openai_codex", `{"codex_usage_updated_at":"2026-11-13T00:00:00.000Z"}`)
-	jobs, err := store.Dequeue(context.Background(), 10)
-	if err != nil {
-		t.Fatalf("dequeue: %v", err)
-	}
-	if len(jobs) != 1 || jobs[0].ID != "t207-valid" {
-		t.Fatalf("损坏行应被隔离，仅读出合法行: %+v", jobs)
-	}
-	status, _, _ := t207RowStatus(t, db, "t207-corrupt")
-	if status != "failed" {
-		t.Fatalf("损坏行 status = %q want failed", status)
-	}
-}
-
-// TestT207SnapshotPoisonKindIsolated：未知 kind 的快照行在执行前置 failed，
-// 段内合法行照常执行删行。
-func TestT207SnapshotPoisonKindIsolated(t *testing.T) {
-	db, store := newQueuePG(t)
-	t207SeedRow(t, db, "t207-bad-kind", "account_usage_snapshot_upsert", "", 0, 0, "2026-11-13T00:00:00.000Z", "future_kind", `{"k":"v"}`)
-	t207SeedRow(t, db, "t207-ok-kind", "account_usage_snapshot_upsert", "", 0, 0, "2026-11-13T00:01:00.000Z", "openai_codex", `{"k":"v"}`)
-	runner := &mockRunner{}
-	drainer := &Drainer{Store: store, Runner: runner, Logger: discardLogger()}
-	processed, err := drainer.DrainOnce(context.Background())
-	if err != nil {
-		t.Fatalf("drain once: %v", err)
-	}
-	if processed != 1 {
-		t.Fatalf("processed = %d want 1（毒丸 kind 不阻塞段内合法行）", processed)
-	}
-	status, _, _ := t207RowStatus(t, db, "t207-bad-kind")
-	if status != "failed" {
-		t.Fatalf("未知 kind 行 status = %q want failed", status)
-	}
-	if ran := runner.ranIDs(); len(ran) != 1 || ran[0] != "t207-ok-kind" {
-		t.Fatalf("执行器应只执行合法 kind 行: %v", ran)
-	}
-}
-
 // TestT207RetentionCleanupJobsBefore：保留清理按 created_at 删超龄行
 //（含 pending/failed），窗口内行保留。
 func TestT207RetentionCleanupJobsBefore(t *testing.T) {

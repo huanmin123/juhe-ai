@@ -701,6 +701,24 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 			t.Fatalf("accounts update dirty trigger ROW() comparison must include %s", fragment)
 		}
 	}
+	// revision 39 终态（第三臂/换版文本）：账户类型维度与 OAuth 列退役后，
+	// ROW() 比较不得再引用 account_type / oauth_type，但健康检查连接列保留。
+	for _, fragment := range []string{
+		"new_accounts.account_type", "old_accounts.account_type",
+		"new_accounts.oauth_type", "old_accounts.oauth_type",
+	} {
+		if strings.Contains(DirtyTriggersStatementRev39SQL, fragment) {
+			t.Fatalf("revision 39 dirty trigger text must not reference %s", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"new_accounts.health_check_connection_id", "old_accounts.health_check_connection_id",
+		"new_accounts.health_check_supported_model_id", "old_accounts.health_check_supported_model_id",
+	} {
+		if !strings.Contains(DirtyTriggersStatementRev39SQL, fragment) {
+			t.Fatalf("revision 39 dirty trigger text must keep %s", fragment)
+		}
+	}
 }
 
 // sqliteHealthCheckEndpointModeVocabulary 是设计 §2.2 的 27 值全词表
@@ -805,16 +823,16 @@ func TestSeedPasswordHashMatchesNodeVerifySemantics(t *testing.T) {
 
 func TestPostgresSeedDataParity(t *testing.T) {
 	// The default seed data must stay aligned with the schema objects it feeds.
-	// 供应商与上游协议面重构（设计 §1.1/§8/§9）：vendors 恰为 9 个真实厂商
-	//（openai 兼容行与 hybrid 行随旧供应商维度删除）；provider_protocol_
-	// profiles 及其 family 绑定 seed 随旧表退役；默认分组无供应商维度，组名
-	// 收敛为「默认分组」。
-	if len(pgSeedProviders) != 9 {
-		t.Fatalf("vendor seeds = %d, want 9", len(pgSeedProviders))
+	// 供应商与上游协议面重构（设计 §1.1/§8/§9）：vendors 恰为 10 个真实厂商
+	//（openai 兼容行与 hybrid 行随旧供应商维度删除；2026-11-30 增 moonshot）；
+	// provider_protocol_profiles 及其 family 绑定 seed 随旧表退役；默认分组无
+	// 供应商维度，组名收敛为「默认分组」。
+	if len(pgSeedProviders) != 10 {
+		t.Fatalf("vendor seeds = %d, want 10", len(pgSeedProviders))
 	}
 	wantVendors := map[string]bool{
 		"gpt": true, "xai": true, "deepseek": true, "anthropic": true, "gemini": true,
-		"glm": true, "minimax": true, "volcengine": true, "qwen": true,
+		"glm": true, "minimax": true, "volcengine": true, "qwen": true, "moonshot": true,
 	}
 	seenVendors := map[string]bool{}
 	for _, vendor := range pgSeedProviders {
@@ -823,7 +841,7 @@ func TestPostgresSeedDataParity(t *testing.T) {
 		}
 		seenVendors[vendor.Code] = true
 		if !wantVendors[vendor.Code] {
-			t.Fatalf("unexpected vendor seed %q (must be one of the §1.1 nine)", vendor.Code)
+			t.Fatalf("unexpected vendor seed %q (must be one of the §1.1 ten)", vendor.Code)
 		}
 	}
 	if len(seenVendors) != len(wantVendors) {
@@ -854,8 +872,11 @@ func TestPostgresSeedDataParity(t *testing.T) {
 	// 67→69：+2 来自调度慢失败直切与墙钟收尾修复设计 §5（快速失败耗时门槛
 	// 与尝试启动最小剩余窗口两键，与 sqlite 侧钉值同源）。
 	// 69→68：-1 来自 2026-11-09 T187 运行日志索引保留期键随 F1 下架退场。
-	if len(pgSeedSystemSettings) != 68 {
-		t.Fatalf("system settings = %d, want 68", len(pgSeedSystemSettings))
+	// 68→64：-4 来自 revision 39 OAuth 账户退场批——oauthAccessTokenRefresh
+	// IntervalSeconds / LeadSeconds / BatchSize / RetryBackoffSeconds 四键随
+	// OAuth 刷新链路退场。
+	if len(pgSeedSystemSettings) != 64 {
+		t.Fatalf("system settings = %d, want 64", len(pgSeedSystemSettings))
 	}
 	for _, key := range []string{"appName", "appIcon"} {
 		found := false

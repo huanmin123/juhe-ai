@@ -60,7 +60,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 
 	// batch-edit-context: field payload per account, owner fields stripped.
 	code, context := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-edit-context",
-		`{"accountIds":["`+ids[0]+`","`+ids[1]+`"],"fields":["supportedModels","modelMappings","supportedEndpointModes"]}`)
+		`{"accountIds":["`+ids[0]+`","`+ids[1]+`"],"fields":["supportedModels","modelMappings"]}`)
 	if code != http.StatusOK {
 		t.Fatalf("batch-edit-context: %d %v", code, context)
 	}
@@ -74,7 +74,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 	// （T254），不再读已退役的 accounts 列。
 	if first["id"] != ids[0] || first["configRevision"] != float64(1) ||
 		first["providerCode"] != "gpt" || first["providerProtocolProfileId"] != "profile_gpt_openai_v1" ||
-		first["protocolCode"] != "openai" || first["protocolVersion"] != "v1" || first["type"] != "api_key" {
+		first["protocolCode"] != "openai" || first["protocolVersion"] != "v1" {
 		t.Fatalf("context item contract: %v", first)
 	}
 	models := first["supportedModels"].([]any)
@@ -92,12 +92,9 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 	if mappings := first["modelMappings"].([]any); len(mappings) != 0 {
 		t.Fatalf("context modelMappings: %v", mappings)
 	}
-	// Credentials normalization (第 1 段) pins the endpoint-mode defaults on
-	// every write: the gpt api_key account carries the four OpenAI modes.
-	modes := first["supportedEndpointModes"].([]any)
-	if len(modes) != 4 || modes[0] != "chat_json" || modes[1] != "chat_sse" ||
-		modes[2] != "responses_json" || modes[3] != "responses_sse" {
-		t.Fatalf("context supportedEndpointModes: %v", modes)
+	// 协议单选后端点形态自动派生，批量上下文不再投影该可编辑字段。
+	if modes, presented := first["supportedEndpointModes"]; presented {
+		t.Fatalf("批量上下文不应投影端点形态：%v", modes)
 	}
 	if _, leaked := first["ownerSystemAccountId"]; leaked {
 		t.Fatal("context items must not leak the owner field")
@@ -167,7 +164,6 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 				{"model":"gpt-4.1","matchMode":"exact"},
 				{"model":"o3-mini","matchMode":"exact"}]},
 			"healthCheckModel":{"enabled":true,"value":"gpt-4o-mini"},
-			"healthCheckEndpointMode":{"enabled":true,"value":"chat_sse"},
 			"modelMappings":{"enabled":true,"value":[{"sourceModel":"o3-mini-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"chat_completions","enabled":true}]},
 			"serviceTierOverride":{"enabled":false}}}`
 	// B4 W2（设计 §8）：批量前为两个目标种连接 + 双 chat 形态（target upstream
@@ -186,7 +182,7 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 	}
 	wantChanged := map[string]bool{
 		"accountExpiresAt": true, "availabilitySchedule": true, "concurrencyLimit": true,
-		"healthCheckEndpointMode": true, "modelMappings": true, "notes": true, "priority": true,
+		"modelMappings": true, "notes": true, "priority": true,
 		"proxyProfileId": true, "superPriorityEnabled": true, "supportedModels": true, "tags": true,
 	}
 	changed := changedFieldSet(t, updated)
@@ -431,7 +427,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	planItems := plan["accounts"].([]any)
 	first := planItems[0].(map[string]any)
 	if first["action"] != "create" || first["ref"] != "a1" || first["name"] != "导入一号" ||
-		first["providerProtocolProfileId"] != "profile_gpt_openai_v1" || first["accountType"] != "api_key" {
+		first["protocolFamily"] != "openai" {
 		t.Fatalf("preview item a1: %v", first)
 	}
 	if planItems[2].(map[string]any)["action"] != "skip" {
@@ -572,7 +568,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 		"type":"juhe-ai-account-import","version":1,"proxies":[],
 		"accounts":[{"name":"导入三号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key",
 			"status":"active","credentials":{"api_key":"sk-import-secret-4","base_url":"https://api.openai.com/v1"},
-			"groupName":"导入分组","supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}]}}`)
+			"groupName":"导入分组","supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini"}]}}`)
 	if code != http.StatusOK {
 		t.Fatalf("reuse confirm: %d %v", code, reuse)
 	}
@@ -589,7 +585,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	code, noGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/preview", `{"data":{
 		"type":"juhe-ai-account-import","version":1,
 		"accounts":[{"name":"导入四号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key",
-			"status":"active","credentials":{"api_key":"sk-import-secret-5","base_url":"https://api.openai.com/v1"},"groupName":"缺失分组","supportedModels":["gpt-4o-mini"],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}]},
+			"status":"active","credentials":{"api_key":"sk-import-secret-5","base_url":"https://api.openai.com/v1"},"groupName":"缺失分组","supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini"}]},
 		"options":{"createMissingGroups":false}}`)
 	if code != http.StatusOK || dataMap(t, noGroup)["canImport"] != false {
 		t.Fatalf("no-group preview: %d %v", code, noGroup)
@@ -622,7 +618,7 @@ func TestAccountImportSourceModesAndConfirm(t *testing.T) {
 	}
 	item := plan["accounts"].([]any)[0].(map[string]any)
 	if item["action"] != "create" || item["name"] != "s2-一号" ||
-		item["providerCode"] != "gpt" || item["providerProtocolProfileId"] != "profile_gpt_openai_v1" {
+		item["providerCode"] != "gpt" || item["protocolFamily"] != "openai" {
 		t.Fatalf("sub2api planned item: %v", item)
 	}
 	if plan["summary"].(map[string]any)["accounts"].(map[string]any)["create"] != float64(1) {
@@ -721,9 +717,9 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	bravoID := dataMap(t, bravo)["id"].(string)
 	env.exec(t, `UPDATE accounts SET status = 'disabled' WHERE id = ?`, bravoID)
 	code, pending := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"charlie","type":"api_key",
+		`{"providerCode":"gpt","name":"charlie","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1",
 		"credentials":{"api_key":"sk-pending-secret","base_url":"https://api.openai.com/v1"},
-		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`)
+		"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create charlie: %d %v", code, pending)
 	}
@@ -748,8 +744,9 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	}
 	result := dataMap(t, exported)
 	document := result["document"].(map[string]any)
-	// P2b2：导出协议版本升为 2（supportedModels {model, matchMode} 对象数组）。
-	if document["type"] != "juhe-ai-account-import" || document["version"] != float64(2) {
+	// P2b2：导出协议版本升为 3（协议族 + baseUrl 表达唯一连接；
+	// supportedModels 为 {model, matchMode} 对象数组）。
+	if document["type"] != "juhe-ai-account-import" || document["version"] != float64(3) {
 		t.Fatalf("export document envelope: %v", document)
 	}
 	accounts := document["accounts"].([]any)
@@ -767,9 +764,15 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 
 	alphaDoc := accounts[0].(map[string]any)
 	// 供应商解耦（设计 §9.11）：导出 providerCode 取 vendor_code（gpt）。
-	if alphaDoc["name"] != "alpha" || alphaDoc["providerCode"] != "gpt" || alphaDoc["type"] != "api_key" ||
-		alphaDoc["status"] != "active" || alphaDoc["healthCheckEndpointMode"] != "chat_json" {
+	if alphaDoc["name"] != "alpha" || alphaDoc["providerCode"] != "gpt" ||
+		alphaDoc["protocolFamily"] != "openai" || alphaDoc["baseUrl"] != "https://api.openai.com/v1" ||
+		alphaDoc["status"] != "active" {
 		t.Fatalf("alpha export: %v", alphaDoc)
+	}
+	for _, retired := range []string{"type", "providerProtocolProfileId", "connections", "healthCheckEndpointMode"} {
+		if value, exists := alphaDoc[retired]; exists {
+			t.Fatalf("v3 导出不应携带退役字段 %s：%v", retired, value)
+		}
 	}
 	credentials := alphaDoc["credentials"].(map[string]any)
 	if credentials["api_key"] != "sk-live-secret-1234567890" || credentials["base_url"] != "https://api.openai.com/v1" {

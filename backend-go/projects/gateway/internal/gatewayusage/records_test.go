@@ -251,7 +251,6 @@ func TestFailedUpstreamAttemptAttribution(t *testing.T) {
 		{"concurrency:limit", "", FailureAttributionGatewayCapacity},
 		{"proxy:http://proxy:8080", "", FailureAttributionAccountDependency},
 		{"account:preparation", "", FailureAttributionAccountDependency},
-		{"openai-oauth-codex:local-validation", "", FailureAttributionAccountDependency},
 		{"gateway:local-validation", "", FailureAttributionAccountDependency},
 		{"gateway:policy-rejected", "", FailureAttributionGatewayPolicy},
 		{"account:unschedulable", "", FailureAttributionGatewayPolicy},

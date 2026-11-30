@@ -189,37 +189,3 @@ func TestT161RPMCountsKeyRotation(t *testing.T) {
 	}
 }
 
-func TestT161RPMCountsOAuthRefreshRetry(t *testing.T) {
-	var calls atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if calls.Add(1) == 1 {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"error":{"message":"invalid token"}}`))
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"chatcmpl-ok"}`))
-	}))
-	t.Cleanup(server.Close)
-
-	dispatcher := &refreshScriptedDispatcher{refreshed: refreshRetryAccount("a-1", "new-access-token")}
-	driver := &refreshDriver{}
-	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
-	engine := newRefreshRetryEngine(driver, dispatcher)
-	store := &t161RPMCountingStore{}
-	engine.Concurrency = store
-	account := refreshRetryAccount("a-1", "old-access-token")
-	account.RPMLimit = 10
-	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
-	result, err := engine.FetchFirstAvailableUpstream(context.Background(), dispatchArgs(t, req, []AccountCandidate{account}))
-	if err != nil || !result.Response.OK() {
-		t.Fatalf("OAuth 刷新重试应成功：err=%v", err)
-	}
-	acquires, consumes := store.counts()
-	if got := store.total(); got != int(calls.Load()) {
-		t.Fatalf("RPM 计数 = %d（acquire %d + consume %d），实际出站 = %d", got, acquires, consumes, calls.Load())
-	}
-	if calls.Load() != 2 || acquires != 1 || consumes != 1 {
-		t.Fatalf("OAuth 刷新应 1 次占位 + 1 次消费 = 2 次出站：出站=%d acquire=%d consume=%d", calls.Load(), acquires, consumes)
-	}
-}

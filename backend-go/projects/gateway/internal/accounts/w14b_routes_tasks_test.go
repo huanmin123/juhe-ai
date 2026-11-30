@@ -82,7 +82,7 @@ func TestW14BTestTaskAndCancelChain(t *testing.T) {
 	task, err := env.store.CreateTestTask(ctx, TestTaskCreateInput{
 		AccountID: "acc-w14b-task", AccountName: "w14b-task",
 		ProtocolCode: "openai", ProtocolVersion: "v1",
-		AccountType: "api_key", Access: scope, Diagnostics: "full",
+		Access: scope, Diagnostics: "full",
 		SessionID: session.ID, Model: "gpt-4o-mini", TestEndpointMode: "chat_json", Draft: draft,
 	})
 	if err != nil || task == nil {
@@ -137,7 +137,7 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		env.seedAccount(t, item.id, adminID, item.name, "active")
+		env.seedExportableAccount(t, item.id, adminID, item.name, "active")
 		env.exec(t, `UPDATE accounts SET credentials_encrypted = ? WHERE id = ?`, sealed, item.id)
 	}
 	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-sh' WHERE id IN ('acc-w14b-e1','acc-w14b-e2')`)

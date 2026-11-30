@@ -124,7 +124,6 @@ func TestT226SchedulerIOWorkerReleasesSlotAfterPrepareReturns(t *testing.T) {
 		ConfigRevision:   1,
 		DispatchRevision: 1,
 		Provider:         "gpt",
-		Type:             "api_key",
 		EndpointMode:     "chat_json",
 		HealthModel:      "gpt-test",
 		BaseURL:          baseURL,

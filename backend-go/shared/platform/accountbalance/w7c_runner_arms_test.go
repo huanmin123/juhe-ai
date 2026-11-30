@@ -41,7 +41,7 @@ func w7cBalanceCandidate(t *testing.T, store *Store, accountID string, mutate fu
 	due := now.Add(-time.Minute)
 	candidate := Candidate{
 		AccountID: accountID, SystemAccountID: "w7c-sys-" + accountID, InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BalanceEnabled: true, APIKeyCount: 1, APIKey: credential, BaseURL: "https://example.test",
 		Config:   QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &due,
@@ -88,7 +88,6 @@ func TestW7CCandidateEligibilityMatrix(t *testing.T) {
 		w7cBalanceCandidate(t, store, "", nil),                                                         // empty id
 		w7cBalanceCandidate(t, store, "w7c-del", func(c *Candidate) { c.Deleted = true }),              // deleted
 		w7cBalanceCandidate(t, store, "w7c-auth", func(c *Candidate) { c.Authorized = true }),          // authorized
-		w7cBalanceCandidate(t, store, "w7c-type", func(c *Candidate) { c.Type = "oauth" }),             // wrong type
 		w7cBalanceCandidate(t, store, "w7c-off", func(c *Candidate) { c.BalanceEnabled = false }),      // periodic disabled
 		w7cBalanceCandidate(t, store, "w7c-pending", func(c *Candidate) { c.Status = "pending_test" }), // not active
 		w7cBalanceCandidate(t, store, "w7c-unsched", func(c *Candidate) { c.Schedulable = false }),     // not schedulable
@@ -96,7 +95,7 @@ func TestW7CCandidateEligibilityMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Seen != 7 || report.Executed != 0 || len(report.Errors) != 7 {
+	if report.Seen != 6 || report.Executed != 0 || len(report.Errors) != 6 {
 		t.Fatalf("eligibility report: %#v", report)
 	}
 

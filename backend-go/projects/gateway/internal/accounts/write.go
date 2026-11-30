@@ -9,6 +9,7 @@ import (
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -82,38 +83,46 @@ func normalizeModelMappingBody(object map[string]any) (ModelMapping, bool) {
 	return mapping, true
 }
 
-// normalizeConnectionBody mirrors the §8 connections[] element contract: the
-// required connectionPresetCode / baseUrl / endpointModes（非空字符串数组）/
-// enabled（必须显式布尔，§2.1）plus the optional protocolSurfaceCode echo;
-// unknown keys fail the parse (strict()). 解析器实现下沉 accountscore
-// （ParseConnectionInput），门面/导入/公开面共用同一份。
-func normalizeConnectionBody(object map[string]any) (ConnectionInput, bool) {
-	return accountscore.ParseConnectionInput(object)
-}
+// normalizeConnectionBody 已随 connections[] 载荷退役删除：创建/PATCH 不再
+// 接收连接集合，连接由 vendor + capabilityDomain + protocolFamily 派生。
 
-// NormalizeConnectionBody 是 normalizeConnectionBody 的导出门面（aipublic 公开
-// 面入参解析复用同一 §8 元素契约，避免第二份解析器）。
-func NormalizeConnectionBody(object map[string]any) (ConnectionInput, bool) {
-	return normalizeConnectionBody(object)
+// requiredAccountCredentialSource 返回账户凭据中用于指纹/掩码列的密钥源
+// （API Key 单形态：多 Key 取首个，单 Key 取 api_key）。
+func requiredAccountCredentialSource(credentials Credentials) (string, error) {
+	text := func(value any) string {
+		if text, ok := value.(string); ok {
+			return strings.TrimSpace(text)
+		}
+		return ""
+	}
+	if list, ok := credentials["api_keys"].([]any); ok {
+		for _, item := range list {
+			if value := text(item); value != "" {
+				return value, nil
+			}
+		}
+	}
+	if value := text(credentials["api_key"]); value != "" {
+		return value, nil
+	}
+	return "", &ValidationError{Message: "API Key 不能为空"}
 }
 
 // accountHealthCheckEndpointModes 阶段 C 下沉 accountscore（导入域字段解析器
 // 共用），门面保留同名别名.
 var accountHealthCheckEndpointModes = accountscore.AccountHealthCheckEndpointModes
 
-// realVendorCodes 是供应商与上游协议面重构设计 §1.1 注册表的 9 个真实厂商值域
-// （与历史 provider connection migration 的 realVendorCodes 同词表）。
+// realVendorCodes 是供应商与上游协议面重构设计 §1.1 注册表的十个真实厂商值域
+// （含 2026-11-30 接入的 Kimi/moonshot）。
 //
 // vendor_code / connection_driver_code 推导规则（写入面唯一来源，创建请求体
-// 当前不携带 vendor/driver 字段）：provider_code 必须命中九家真实厂商，
+// 当前不携带 vendor/driver 字段）：provider_code 必须命中十家真实厂商，
 // vendor_code = provider_code、connection_driver_code = provider_code
-// （§1.1 注册表 driver 名与 vendor 同名；oauth 账户同规则，OpenAI OAuth 账户
-// 以 provider gpt 创建，天然落 vendor gpt）。generic 语义 provider（openai /
-// hybrid / generic_http 等）已随通用连接器退场，写入面直接按不支持拒绝，
-// 不再落 vendor NULL + generic_http 兜底行。
+// （§1.1 注册表 driver 名与 vendor 同名）。generic 语义 provider（openai /
+// hybrid / generic_http 等）已随通用连接器退场，写入面直接按不支持拒绝。
 var realVendorCodes = map[string]bool{
 	"gpt": true, "xai": true, "deepseek": true, "anthropic": true, "gemini": true,
-	"glm": true, "minimax": true, "volcengine": true, "qwen": true,
+	"glm": true, "minimax": true, "volcengine": true, "qwen": true, "moonshot": true,
 }
 
 // accountVendorIdentity 把 provider 语义推导为账户行 (vendor_code,
@@ -144,9 +153,6 @@ type (
 	CreationStatus = accountscore.CreationStatus
 	// CreateInput mirrors accountscore.CreateInput.
 	CreateInput = accountscore.CreateInput
-	// ConnectionInput mirrors accountscore.ConnectionInput（§8 连接行载荷，B1
-	// 断点批；门面别名保持 route/import/测试原调用形态）。
-	ConnectionInput = accountscore.ConnectionInput
 )
 
 // AccountCreationStatusInput mirrors accountCreationStatusInput（accountscore
@@ -160,8 +166,8 @@ func AccountCreationStatusInput(value any) CreationStatus {
 // （阶段 C 起定义为 accountscore.CreateInput 别名，见上方别名块。）
 
 // assertVendorEnabled 是 profile 行删除后的 vendor 归属校验（供应商与上游协
-// 议面重构设计 §2.1/§9.1）：vendor_code 只允许 §1.1 九个真实厂商且外键引用
-// vendors.code，创建必须在 vendors 表存在且 enabled；非九家 provider 一律
+// 议面重构设计 §2.1/§9.1）：vendor_code 只允许 §1.1 十个真实厂商且外键引用
+// vendors.code，创建必须在 vendors 表存在且 enabled；非十家 provider 一律
 // 按不支持拒绝，不再跳过校验去落 vendor NULL 行。
 func (s *Store) assertVendorEnabled(ctx context.Context, q queryer, providerCode string) error {
 	if !realVendorCodes[strings.TrimSpace(providerCode)] {
@@ -181,58 +187,6 @@ func (s *Store) assertVendorEnabled(ctx context.Context, q queryer, providerCode
 		return &ValidationError{Message: "供应商已停用：" + providerCode}
 	}
 	return nil
-}
-
-// requiredAccountCredentialSource mirrors requiredAccountCredentialSource
-// (account-credentials-normalization.ts): the secret field that backs the
-// fingerprint/mask columns per account type.
-func requiredAccountCredentialSource(accountType string, credentials Credentials) (string, error) {
-	text := func(value any) string {
-		if text, ok := value.(string); ok {
-			return strings.TrimSpace(text)
-		}
-		return ""
-	}
-	pick := func(keys ...string) string {
-		for _, key := range keys {
-			if value := text(credentials[key]); value != "" {
-				return value
-			}
-		}
-		return ""
-	}
-	apiKeys := func() string {
-		if list, ok := credentials["api_keys"].([]any); ok {
-			for _, item := range list {
-				if value := text(item); value != "" {
-					return value
-				}
-			}
-		}
-		return text(credentials["api_key"])
-	}
-	switch accountType {
-	case "oauth":
-		if value := pick("refresh_token", "access_token"); value != "" {
-			return value, nil
-		}
-		return "", &ValidationError{Message: "OAuth 凭据不能为空"}
-	case "api_key":
-		if value := apiKeys(); value != "" {
-			return value, nil
-		}
-		return "", &ValidationError{Message: "API Key 不能为空"}
-	case "google_oauth":
-		if value := pick("refresh_token", "access_token"); value != "" {
-			return value, nil
-		}
-		return "", &ValidationError{Message: "Google OAuth 凭据不能为空"}
-	default:
-		if value := pick("api_key", "refresh_token", "access_token"); value != "" {
-			return value, nil
-		}
-		return "", &ValidationError{Message: "账户凭据不能为空"}
-	}
 }
 
 // accountCredentialFingerprint mirrors account-identity.ts: sha256 hex of the
@@ -331,29 +285,40 @@ func normalizedHealthCheckModel(value string, supportedModels []string) (string,
 	return "", &ValidationError{Message: "账户检查模型必须属于账户支持模型"}
 }
 
-// deriveConnectionHealthCheckTrio 为连接测试账户派生健康检查三件套：
-//   - preset：连接集合唯一（resolveConnectionSet 已限制单连接）；
+// deriveConnectionHealthCheckTrio 为账户派生健康检查三件套（账户唯一连接）：
+//   - preset：账户唯一连接（resolveCreateConnection 已派生）；
 //   - model：检查模型缺省派生（自定义模型与模型映射设计 §11.5）：registry
-//     vendor × domain 默认 exact 具体名与最终集合的交集优先，否则首个
-//     exact 项（检查模型锚点；连接测试本身不使用，仅满足资源账户检查模型
-//     非 NULL 的延迟约束触发器终态）；
-//   - mode：优先域默认检查形态；否则取连接已启用且注册表具备连通性规格的
-//     形态（按规格优先级）；再否则取连接首个形态。连接测试执行侧不会依赖
-//     该记录值，它只保证三字段完整落库与删除连接时的归属一致。
-func deriveConnectionHealthCheckTrio(vendorCode, domain string, connections []resolvedConnection, supportedModels []accountscore.SupportedModelInput) (preset, mode, model string) {
+//     vendor × domain 默认 exact 具体名与最终集合的交集优先，否则首个 exact
+//     项（检查模型锚点）。
+//   - mode：优先域默认检查形态；五域声明面退役后直接落域默认（记录值）；
+//     chat 域优先连接允许集内的域默认形态，否则取注册表具备连通性规格的
+//     形态（按规格优先级），再否则取首个允许形态。
+func deriveConnectionHealthCheckTrio(vendorCode, domain string, connection resolvedConnection, supportedModels []accountscore.SupportedModelInput) (preset, mode, model string) {
 	model = registryDefaultHealthCheckModel(vendorCode, domain, supportedModels)
-	if len(connections) == 0 {
-		return "", accountscore.DefaultHealthCheckEndpointModeForDomain(domain), model
-	}
-	connection := connections[0]
 	preset = strings.TrimSpace(connection.preset)
+	preferred := accountscore.DefaultHealthCheckEndpointModeForDomain(domain)
+	if accountscore.EndpointModesDeclarationRetired(domain) {
+		return preset, preferred, model
+	}
 	enabledModes := map[string]bool{}
 	for _, candidate := range connection.modes {
 		enabledModes[strings.TrimSpace(candidate)] = true
 	}
-	preferred := accountscore.DefaultHealthCheckEndpointModeForDomain(domain)
 	if enabledModes[preferred] {
 		return preset, preferred, model
+	}
+	// chat 域模型测试账户的检查形态必须是真实对话生成形态
+	// （validateModelTestHealthEndpointMode 硬门）。连通性探测规格里的
+	// embed_content / count_tokens 只用于连接探测，不能作为检查形态；在
+	// 域的允许集内优先取首个对话生成形态，避免 Gemini native 等
+	// preset 回落到 embed_content 后被写侧校验拒绝。
+	if strings.TrimSpace(domain) == accountscore.CapabilityDomainChat {
+		for _, candidate := range connection.modes {
+			trimmed := strings.TrimSpace(candidate)
+			if trimmed != "" && capabilitydomain.IsModelTestEndpointMode(trimmed) {
+				return preset, trimmed, model
+			}
+		}
 	}
 	if probeMode, _, ok := contracts.ConnectivityProbeForModes(preset, connection.modes); ok {
 		return preset, probeMode, model
@@ -367,64 +332,30 @@ func deriveConnectionHealthCheckTrio(vendorCode, domain string, connections []re
 }
 
 // resolveCreateHealthCheckTrio 收敛创建链健康检查三件套（供应商与上游协议面
-// 重构设计 §8 + 自定义模型与模型映射设计 §5.4/§11.5）：
-//   - 连接测试账户：preset/mode 显式提交的非空字段优先，缺失/空串按最终目标
-//     连接与域默认派生；检查模型显式提交优先，未提交按 registry 默认 exact
-//     具体名 ∩ 最终集合、再退首个 exact 派生。
-//   - 模型测试账户：克隆载荷缺省/空串时回填源账户 preset/mode（源缺失按显式
-//     错误拒绝）；检查模型显式提交优先，未提交（含克隆未携带源名字）按
-//     registry 默认 exact ∩ 最终集合、再退首个 exact 派生；preset/mode 缺失
-//     按显式错误拒绝。
-//   - 检查模型名字的 exact 成员校验由调用方 resolveHealthCheckSupportModelName
-//     在最终集合上执行（本函数只做派生与 preset/mode 完整性）。
+// 重构设计 §8 + 自定义模型与模型映射设计 §5.4/§11.5）：preset/mode 由账户
+// 唯一连接与能力域派生，请求不再提交；检查模型显式提交优先，未提交按克隆源
+// 名字回填，再按 registry 默认 exact ∩ 最终集合、再退首个 exact 派生。
+// 检查模型名字的 exact 成员校验由调用方 resolveHealthCheckSupportModelName
+// 在最终集合上执行（本函数只做派生与完整性）。
 func resolveCreateHealthCheckTrio(
-	connectionTest bool,
 	vendorCode, domain string,
-	connections []resolvedConnection,
+	connection resolvedConnection,
 	supportedModels []accountscore.SupportedModelInput,
-	submittedPreset, submittedMode, submittedModel *string,
-	cloneSourceID, sourcePreset, sourceMode, sourceModel string,
+	submittedModel *string,
+	sourceModel string,
 ) (preset, mode, model string, err error) {
-	pick := func(submitted *string, fallback string) string {
-		if submitted != nil {
-			if trimmed := strings.TrimSpace(*submitted); trimmed != "" {
-				return trimmed
-			}
-		}
-		return fallback
-	}
-	if connectionTest {
-		derivedPreset, derivedMode, derivedModel := deriveConnectionHealthCheckTrio(vendorCode, domain, connections, supportedModels)
-		return pick(submittedPreset, derivedPreset), pick(submittedMode, derivedMode), pick(submittedModel, derivedModel), nil
-	}
-	cloneSourceID = strings.TrimSpace(cloneSourceID)
-	if cloneSourceID != "" {
-		if pick(submittedPreset, strings.TrimSpace(sourcePreset)) == "" {
-			return "", "", "", &ValidationError{Message: "克隆源账户健康检查连接缺失，无法克隆：" + cloneSourceID}
-		}
-		sourceMode = strings.TrimSpace(sourceMode)
-		sourceModel = strings.TrimSpace(sourceModel)
-	} else {
-		// 非克隆载荷没有源事实可回填，只做完整性校验。
-		sourcePreset, sourceMode, sourceModel = "", "", ""
-	}
-	preset = pick(submittedPreset, strings.TrimSpace(sourcePreset))
-	mode = pick(submittedMode, sourceMode)
-	// 检查模型（§5.4/§11.5）：显式提交优先；克隆载荷未提交时沿用源账户名字
-	// （克隆是配置复制，源名字不在克隆体最终支持项集合内由 exact 成员校验
-	// 拒绝）；其余情况按 registry 默认 exact ∩ 最终集合、再退首个 exact 派生。
-	model = strings.TrimSpace(sourceModel)
+	preset, mode, derivedModel := deriveConnectionHealthCheckTrio(vendorCode, domain, connection, supportedModels)
+	model = strings.TrimSpace(derivedModel)
 	if submittedModel != nil && strings.TrimSpace(*submittedModel) != "" {
 		model = strings.TrimSpace(*submittedModel)
-	}
-	if model == "" {
-		model = registryDefaultHealthCheckModel(vendorCode, domain, supportedModels)
-	}
-	if mode == "" {
-		return "", "", "", &ValidationError{Message: "创建载荷缺少 healthCheckEndpointMode：健康检查三件套（healthCheckConnectionPresetCode、healthCheckEndpointMode、healthCheckModel）必须显式提交"}
+	} else if strings.TrimSpace(sourceModel) != "" {
+		model = strings.TrimSpace(sourceModel)
 	}
 	if preset == "" {
-		return "", "", "", &ValidationError{Message: "创建载荷缺少 healthCheckConnectionPresetCode：健康检查三件套（healthCheckConnectionPresetCode、healthCheckEndpointMode、healthCheckModel）必须显式提交"}
+		return "", "", "", &ValidationError{Message: "账户连接缺失，无法派生健康检查三件套"}
+	}
+	if mode == "" {
+		return "", "", "", &ValidationError{Message: "账户至少需要启用一个可用于健康检查的请求形态"}
 	}
 	if model == "" {
 		return "", "", "", &ValidationError{Message: "账户支持模型必须至少包含一个精确（exact）模型作为检查模型锚点，无法派生检查模型"}
@@ -438,15 +369,6 @@ type groupReference struct {
 	id              string
 	systemAccountID string
 	name            sql.NullString
-}
-
-// nullStringForOAuthType 把空串 oauth_type 判定值落 SQL NULL（§2.1：非
-// google_oauth 账户与未携带 oauth_type 的 google_oauth 存量形态均 NULL）。
-func nullStringForOAuthType(value string) sql.NullString {
-	if strings.TrimSpace(value) == "" {
-		return sql.NullString{}
-	}
-	return sql.NullString{String: strings.TrimSpace(value), Valid: true}
 }
 
 // Create mirrors createAccountInClientAsync (owner-mode core): provider
@@ -548,10 +470,6 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	if err := s.assertVendorEnabled(ctx, tx, providerCode); err != nil {
 		return nil, err
 	}
-	// accountType 非空由 createBody 保证（routes.go）；aipublic 固定写入
-	// "api_key"。此处不再重复空值校验。
-	accountType := strings.TrimSpace(input.AccountType)
-
 	// 能力域保存规则（计划 §服务端统一校验）：域由请求显式
 	// 携带（camelCase capabilityDomain，缺省 chat，创建后不可更改 D3）。
 	// 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：「上游接口能力」声明
@@ -593,33 +511,40 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		}
 	}
 
-	// 克隆综合（§2）：克隆载荷不携带健康检查三件套时由源账户 health 三字段反
-	// 解综合（按 preset 重新解析复制）；源无连接行按显式错误拒绝，不做跨形态
-	// 兼容层。连接集合按 T99（2026-11-02 用户裁决 B 案）条件采纳：调用方显式
-	// 提交非空 connections（克隆表单 Base URL 可编辑，前端从表单构造连接载
-	// 荷）时按表单整集合重建，preset 唯一性等既有 resolveConnectionSet 校验
-	// 照走；未提交/空数组时按源账户连接行原样重建（原克隆综合行为）。源账户
-	// 连接事实仍无条件读取：回落臂需要连接行；健康三件套事实只暂存供健康分
-	// 支按测试方式回填/派生，不在此写入 input（连接测试源账户可能没有三件套，
-	// 如迁移前数据）。
+	// 账户形态（OAuth 退场与协议单选改造）：provider + capabilityDomain +
+	// protocolFamily + 单连接 baseUrl + API Key。克隆载荷缺省协议族/baseUrl 时
+	// 继承源账户连接事实（克隆是配置复制）；健康检查模型未显式提交时沿用源
+	// 账户检查模型名字。
 	cloneSourceID := ""
-	cloneHealthPreset := ""
-	cloneHealthMode := ""
-	cloneHealthModel := ""
+	cloneSourceModel := ""
 	if input.CloneSourceID != nil {
 		cloneSourceID = strings.TrimSpace(*input.CloneSourceID)
 	}
 	if cloneSourceID != "" {
-		cloneConnections, sourceHealthPreset, sourceHealthMode, sourceHealthModel, err := s.loadAccountConnectionFacts(ctx, tx, cloneSourceID)
+		sourceFact, err := s.loadAccountConnectionFact(ctx, tx, cloneSourceID)
 		if err != nil {
 			return nil, err
 		}
-		if len(input.Connections) == 0 {
-			input.Connections = cloneConnections
+		if strings.TrimSpace(input.BaseURL) == "" {
+			input.BaseURL = sourceFact.baseURL
 		}
-		cloneHealthPreset = sourceHealthPreset
-		cloneHealthMode = sourceHealthMode
-		cloneHealthModel = sourceHealthModel
+		if strings.TrimSpace(input.ProtocolFamily) == "" {
+			family, ok := contracts.ProtocolFamilyForPreset(sourceFact.preset)
+			if !ok {
+				return nil, &ValidationError{Message: "克隆源账户连接协议缺失：" + cloneSourceID}
+			}
+			input.ProtocolFamily = family
+		}
+		var sourceHealthModel sql.NullString
+		if err := tx.QueryRowContext(ctx, s.bind(`SELECT check_model.upstream_model
+			FROM `+s.table("accounts")+` accounts
+			LEFT JOIN `+s.table("account_supported_models")+` check_model
+				ON check_model.account_id = accounts.id
+				AND check_model.id = accounts.health_check_supported_model_id
+			WHERE accounts.id = ?`), cloneSourceID).Scan(&sourceHealthModel); err != nil {
+			return nil, err
+		}
+		cloneSourceModel = sourceHealthModel.String
 		// 后台自动探测总开关克隆继承（总开关设计 §8）：载荷缺省时继承源账户
 		// 值（载荷显式提交时客户端选择优先），克隆体与源账户同入手动模式或
 		// 探测模式，不出现克隆后静默翻转。
@@ -633,54 +558,46 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			input.BackgroundProbeEnabled = &enabled
 		}
 	}
-	// 连接集合（§8）：非空必填 + registry 组合/mode 词表/base URL validator
-	// 全量校验（§2.1/§2.2）。账户类型合法性由同一 registry 组合门承载
-	// （IsAllowedConnectorCombo 五元组含 account_type/oauth_type），不再有
-	// profile 行的 accountTypes 成员校验。
+	// 账户唯一连接：由 (vendor, capabilityDomain, protocolFamily, baseUrl)
+	// 派生 preset / 协议面 / 端点形态。协议族与能力域共同解析 registry 唯一
+	// preset，端点形态自动取该 preset 的允许集（前端不提供形态选择）。
 	vendorCode, connectionDriverCode, err := accountVendorIdentity(providerCode)
 	if err != nil {
 		return nil, err
 	}
-	resolvedConnections, err := resolveConnectionSet(domain, connectionDriverCode, accountType,
-		accountOAuthTypeForRegistry(accountType, "", input.Credentials), input.Connections)
+	// 顶层 baseUrl 与 credentials.base_url 是同一连接事实：旧调用方只把
+	// 地址放在凭据里时回填顶层，随后统一以连接解析结果回写凭据，避免两处
+	// 地址分叉（前端只提交顶层 baseUrl）。
+	if strings.TrimSpace(input.BaseURL) == "" {
+		if credentialBaseURL, _ := input.Credentials["base_url"].(string); strings.TrimSpace(credentialBaseURL) != "" {
+			input.BaseURL = credentialBaseURL
+		}
+	}
+	connection, err := resolveCreateConnection(domain, connectionDriverCode, input.ProtocolFamily, input.BaseURL)
 	if err != nil {
 		return nil, err
 	}
 	// 账户级协议上下文（profile 行删除后的语义替代，protocol_context.go）：
-	// 由连接载荷的 registry preset/surface 确定性推导，喂给过渡期的
-	// protocol_code/protocol_version 列与 legacy 词表机器。
-	protocol := deriveConnectionProtocolContext(resolvedConnections)
-
-	// 能力域允许集（legacy 词表机器，矩阵门 × 域 lane × 写侧词表；喂参换成
-	// 推导上下文，行为不变）。矩阵门（空集 = 该供应商不支持该域账户）对全部
-	// 六域生效；声明集 ⊆ allowed 的严格校验自五域退役起仅 chat 域执行。
-	profilePredicate := protocol.predicate(providerCode)
-	allowedModes := accountscore.AllowedEndpointModes(domain, providerCode, accountType, toProtocolPredicate(profilePredicate))
-	if len(allowedModes) == 0 {
+	// 由连接 preset/surface 确定性推导，供支持项/映射与检查形态使用。
+	protocol := deriveConnectionProtocolContext([]resolvedConnection{connection})
+	allowedModes := connection.modes
+	if !declarationRetired && len(allowedModes) == 0 {
 		return nil, accountscore.CapabilityDomainUnsupportedError(providerCode, domain)
 	}
-
-	// Credentials: normalized through the ported
-	// normalizeAccountCredentialsForWrite family, then sealed with the shared
-	// AES-GCM envelope plus the fingerprint and mask columns.
-	// E2E-FINDING #7 修复：写账户时按 Node deriveOpenAIAccountClientCompatibility
-	// 派生并落列（openai/v1 协议下的 gpt api_key/oauth 账户为 codex_responses，
-	// 其余 openai_standard）；此前 INSERT 硬编码 openai_standard，导致
-	// codex_responses 请求类被调度侧 pinned 比较恒淘汰。
-	derivedClientCompatibility := deriveOpenAIAccountClientCompatibility(providerCode, accountType, protocolProfileRef{
-		ProviderCode:              providerCode,
-		ProtocolCode:              protocol.protocolCode,
-		ProtocolVersion:           protocol.protocolVersion,
-		ProviderProtocolProfileID: protocol.profileID,
-	})
-	// modes 缺省（键不存在）时按域落默认集（按域默认能力集；chat 域与现行
-	// 默认逐项一致——I3）。显式 null/非数组/空数组不注入，走既有归一化错误
-	// 文案（行为与现状一致）。显式提供的 modes 原样进入归一化，越界值由
-	// 归一化后的 ⊆ allowed 校验拒绝（新建不允许任何域外声明）。
-	// 五域退役（设计 §3）：创建不再按 DefaultEndpointModesForDomain 播种默认
-	// 集；显式提交的 supported_endpoint_modes 键入口剥离（忽略提交，不报错），
-	// 凭据归一化（下方域上下文）保证落库无键。
-	createCredentials := input.Credentials
+	// Credentials: normalized through the ported normalizeAccountCredentialsForWrite
+	// family, then sealed with the shared AES-GCM envelope plus the fingerprint and
+	// mask columns. E2E-FINDING #7：写账户时按 deriveOpenAIAccountClientCompatibility
+	// 派生并落列（openai/v1 协议下的 gpt 账户为 codex_responses，其余
+	// openai_standard）。
+	// 端点形态自动派生（协议单选改造）：chat 域一律以 registry 允许集落库，
+	// 不接收调用方提交的 supported_endpoint_modes；五域声明面退役，凭据不落键。
+	createCredentials := Credentials{}
+	for key, value := range input.Credentials {
+		createCredentials[key] = value
+	}
+	// 连接行与凭据内的 Base URL 同源：以 resolveCreateConnection 的最终
+	// 地址（显式顶层 / 凭据回填 / preset 默认）为准，前端无需重复提交。
+	createCredentials["base_url"] = connection.baseURL
 	if declarationRetired {
 		if _, present := createCredentials["supported_endpoint_modes"]; present {
 			stripped := Credentials{}
@@ -692,32 +609,23 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			}
 			createCredentials = stripped
 		}
-	} else if _, present := createCredentials["supported_endpoint_modes"]; !present {
-		defaultModes := accountscore.DefaultEndpointModesForDomain(domain, providerCode, accountType, toProtocolPredicate(profilePredicate))
-		if len(defaultModes) == 0 {
-			return nil, accountscore.CapabilityDomainUnsupportedError(providerCode, domain)
-		}
+	} else {
 		seeded := Credentials{}
 		for key, value := range createCredentials {
 			seeded[key] = value
 		}
-		seeded["supported_endpoint_modes"] = anyStrings(defaultModes)
+		seeded["supported_endpoint_modes"] = anyStrings(allowedModes)
 		createCredentials = seeded
 	}
-	credentials, err := NormalizeAccountCredentialsForWrite(accountType, createCredentials, &EndpointModeDefaultContext{
-		ProviderCode:              providerCode,
-		AccountType:               accountType,
-		ClientCompatibility:       derivedClientCompatibility,
-		ProviderProtocolProfileID: protocol.profileID,
-		ProtocolCode:              protocol.protocolCode,
-		ProtocolVersion:           protocol.protocolVersion,
-		CapabilityDomain:          domain,
+	credentials, err := NormalizeAccountCredentialsForWrite(createCredentials, &EndpointModeDefaultContext{
+		ProviderCode:     providerCode,
+		Preset:           connection.preset,
+		CapabilityDomain: domain,
 	})
 	if err != nil {
 		return nil, err
 	}
-	// 新建域内校验：归一化后的最终声明集必须 ⊆ allowed（列出越界值）。
-	// 五域声明面退役：不校验声明（归一化后凭据无键），域开通由上方矩阵门承担。
+	// 派生集必须 ⊆ 允许集（防御校验：正常路径由 AllowedEndpointModes 同源）。
 	declaredModes := credentialEndpointModes(credentials)
 	if !declarationRetired {
 		if outliers := accountscore.OutOfDomainModes(declaredModes, allowedModes); len(outliers) > 0 {
@@ -728,18 +636,17 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 健康检查由连接器注册表驱动的连通性探测承载；真实对话生成形态走模型
 	// 测试（J1）。
 	connectionHealthCheck := accountscore.UsesConnectionHealthCheck(domain, declaredModes)
-	// Gemini 兼容校验联动（计划 §服务端统一校验）：chat 域 gemini（native
-	// 档案，api_key/google_oauth）保持「至少一种对话能力」；媒体域 gemini
-	// 走 native 档案域内允许集，不适用对话能力要求；chat 域其他供应商不新增
-	// 任何既有校验之外的拒绝（I3）。
-	if domain == accountscore.CapabilityDomainChat && isGeminiProtocolProfileOf(profilePredicate) {
-		if err := assertGeminiEndpointModesCompatible(declaredModes, accountType); err != nil {
+	// Gemini 兼容校验联动（计划 §服务端统一校验）：chat 域 gemini native 档案
+	// 保持「至少一种对话能力」；媒体域 gemini 走 native 档案域内允许集，不适用
+	// 对话能力要求；chat 域其他供应商不新增任何既有校验之外的拒绝（I3）。
+	if domain == accountscore.CapabilityDomainChat && isGeminiProtocolProfileOf(protocol.predicate(providerCode)) {
+		if err := assertGeminiEndpointModesCompatible(declaredModes); err != nil {
 			// 断言族返回普通 error（既有批量/测试链原样透传）；创建链按
 			// ValidationError 渲染 400，文案保持断言族原文。
 			return nil, &ValidationError{Message: err.Error()}
 		}
 	}
-	source, err := requiredAccountCredentialSource(accountType, credentials)
+	source, err := requiredAccountCredentialSource(credentials)
 	if err != nil {
 		return nil, err
 	}
@@ -749,24 +656,6 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	}
 	fingerprint := accountCredentialFingerprint(source)
 	mask := MaskSecret(source)
-
-	// OAuth refresh metadata (gpt oauth only; generic openai oauth 已退场).
-	accessTokenExpiresAt := sql.NullString{}
-	refreshTokenPresent := 0
-	if accountType == "oauth" && providerCode == contracts.VendorGPT {
-		if accessToken, ok := credentials["access_token"].(string); ok && strings.TrimSpace(accessToken) != "" {
-			if expiresAt, ok := credentials["expires_at"].(string); ok && strings.TrimSpace(expiresAt) != "" {
-				if canonical, valid := canonicalRFC3339(expiresAt); valid {
-					accessTokenExpiresAt = sql.NullString{String: canonical, Valid: true}
-				} else {
-					return nil, &ValidationError{Message: "时间必须是有效时间字符串"}
-				}
-			}
-		}
-		if refreshToken, ok := credentials["refresh_token"].(string); ok && strings.TrimSpace(refreshToken) != "" {
-			refreshTokenPresent = 1
-		}
-	}
 
 	// Account expiry.
 	accountExpiresAt := sql.NullString{}
@@ -1045,44 +934,35 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 本函数）统一落 vendor_code / connection_driver_code 两列。
 
 	// 健康检查三件套（供应商与上游协议面重构设计 §8 + 自定义模型与模型映射
-	// 设计 §5.4/§11.5）：preset/mode 按测试方式显式提交或派生；检查模型按 §5.4
-	// 在最终支持项中解析——显式提交必须是最终集合中 match_mode=exact 的项（禁止
-	// 通配与悬空），未提交按 registry vendor × domain 默认 exact 具体名 ∩
-	// 最终集合、再退首个 exact 派生。连接测试账户（图像/音频/视频与只声明输入
-	// 型形态的 chat 账户）的检查模型/形态只是记录值，同样落 exact 锚点以满足
-	// 资源账户检查模型非 NULL 的延迟约束触发器终态。
+	// 设计 §5.4/§11.5）：preset/mode 由账户唯一连接与能力域自动派生（请求不再
+	// 提交）；检查模型按 §5.4 在最终支持项中解析——显式提交必须是最终集合中
+	// match_mode=exact 的项（禁止通配与悬空），未提交按克隆源名字回填，再按
+	// registry vendor × domain 默认 exact 具体名 ∩ 最终集合、再退首个 exact 派生。
+	// 连接测试账户的检查形态只是记录值，同样落 exact 锚点以满足资源账户检查
+	// 模型非 NULL 的延迟约束触发器终态。
 	healthCheckPresetValue, healthCheckModeValue, healthCheckModelValue, err := resolveCreateHealthCheckTrio(
-		connectionHealthCheck, input.ProviderCode, domain, resolvedConnections, supportedModels,
-		input.HealthCheckConnectionPresetCode, input.HealthCheckEndpointMode, input.HealthCheckModel,
-		cloneSourceID, cloneHealthPreset, cloneHealthMode, cloneHealthModel)
+		input.ProviderCode, domain, connection, supportedModels, input.HealthCheckModel, cloneSourceModel)
 	if err != nil {
 		return nil, err
 	}
-	input.HealthCheckConnectionPresetCode = &healthCheckPresetValue
-	input.HealthCheckEndpointMode = &healthCheckModeValue
-	input.HealthCheckModel = &healthCheckModelValue
-	if !accountHealthCheckEndpointModes[*input.HealthCheckEndpointMode] {
+	if !accountHealthCheckEndpointModes[healthCheckModeValue] {
 		return nil, &ValidationError{Message: "账户参数无效"}
 	}
-	healthCheckModel, err := resolveHealthCheckSupportModelName(*input.HealthCheckModel, supportedModels)
+	healthCheckModel, err := resolveHealthCheckSupportModelName(healthCheckModelValue, supportedModels)
 	if err != nil {
 		return nil, err
 	}
-	healthCheckEndpointMode := strings.TrimSpace(*input.HealthCheckEndpointMode)
-	healthCheckConnectionPresetCode := strings.TrimSpace(*input.HealthCheckConnectionPresetCode)
-
-	// oauth_type 物理列（设计 §2.1：仅 account_type=google_oauth 时非 NULL，
-	// 三值 = 创建载荷凭据推导的既有判定值；其他账户恒 SQL NULL）。
-	oauthType := accountOAuthTypeForRegistry(accountType, "", credentials)
+	healthCheckEndpointMode := strings.TrimSpace(healthCheckModeValue)
+	healthCheckConnectionPresetCode := strings.TrimSpace(healthCheckPresetValue)
 
 	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
 	// 已退役，INSERT 不再写协议列——协议身份由连接行 registry surface 派生
-	// （读面经 shared/platform/accountidentity）；`type` 列已更名 account_type。
+	// （读面经 shared/platform/accountidentity）。revision 39 起账户类型维度
+	// 与 OAuth 派生列整体删除，INSERT 只写 API Key 账户事实。
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
 		(id, system_account_id,
-		 name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
-		 oauth_type,
-		 oauth_access_token_expires_at, oauth_refresh_token_present, proxy_profile_id, proxy_pool_id,
+		 name, status, credentials_encrypted, credential_fingerprint, credential_mask,
+		 proxy_profile_id, proxy_pool_id,
 		 concurrency_limit,
 		 rpm_limit,
 		 priority, super_priority_enabled, fallback_enabled, schedulable,
@@ -1094,11 +974,10 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		 expedited_recovery_enabled, capability_domain, vendor_code, connection_driver_code,
 		 stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, systemAccountID,
-		strings.TrimSpace(input.Name), accountType, nextStatus, sealed, fingerprint, mask,
-		nullStringForOAuthType(oauthType),
-		accessTokenExpiresAt, refreshTokenPresent, proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,
+		strings.TrimSpace(input.Name), nextStatus, sealed, fingerprint, mask,
+		proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,
 		priority, boolInt(superPriorityEnabled), boolInt(fallbackEnabled), boolInt(schedulable),
 		scheduleJSONValue, nextCheckAt, scheduleGate, notes, accountExpiresAt,
 		sql.NullString{}, lastErrorCode, lastErrorMessage,
@@ -1132,7 +1011,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 连接行写入（§2.1 写入序第二、三步）：account_connections（确定性行 ID）
 	// + account_endpoint_modes——先于支持项与入口映射，映射目标连接（账户唯一
 	// 启用连接）与文本族 mode 门在本事务内即可命中刚写入的连接行。
-	if err := insertAccountConnections(ctx, tx, s, id, resolvedConnections, nowISO); err != nil {
+	if err := insertAccountConnections(ctx, tx, s, id, []resolvedConnection{connection}, nowISO); err != nil {
 		return nil, err
 	}
 	// 支持项同步（自定义模型与模型映射设计 §5.4 事务序第二步）：按名字
@@ -1194,16 +1073,10 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// the new account into the probe candidate join. 连接测试账户（媒体域与
 	// 非生成 chat 账户）不进入 J1 模型探针，改由 jobs 连通性健康检查通道按
 	// 周期调度，不写 J1 input outbox。API Key accounts reserve for every vendor:
-	// J1 direct reader covers all nine vendors (deepseek 等) — the legacy
-	// gpt/openai gate left non-GPT API Key accounts without an input-version
-	// row, so their creation probe was silently dropped by the jobs outbox
-	// drain (CurrentProbeInput !ok) and the balance detection intent never
-	// appeared (T56 第二层根因，2026-10-24)。OAuth 仅 gpt（generic openai oauth
-	// 已退场）。
+	// J1 direct reader covers all ten vendors (deepseek、moonshot 等)。
 	// 手动模式（background_probe_enabled=0，总开关设计 §8）跳过首次激活检查
 	// 意图：不写 J1 input outbox，账户直接以 active 可调度参与真实流量。
-	if backgroundProbeEnabled != 0 && !connectionHealthCheck &&
-		(accountType == "api_key" || (providerCode == contracts.VendorGPT && accountType == "oauth")) {
+	if backgroundProbeEnabled != 0 && !connectionHealthCheck {
 		if err := s.reserveAndEnqueueAccountHealthSnapshot(ctx, tx, id, configRevision, dispatchRevision, nowISO); err != nil {
 			return nil, err
 		}
@@ -1216,7 +1089,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 探测：不投递任何创建期检查（含单 Key 余额探测臂）。
 	initialHealthCheck := backgroundProbeEnabled != 0 && !connectionHealthCheck &&
 		(nextStatus == "pending_test" ||
-			(nextStatus == "active" && accountType == "api_key" &&
+			(nextStatus == "active" &&
 				EffectiveAccountApiKeyCount(credentials) == 1 &&
 				balanceQueryEnabledInt != 1 &&
 				balanceQueryConfigJSON == "{}"))

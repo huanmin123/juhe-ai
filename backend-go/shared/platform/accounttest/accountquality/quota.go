@@ -74,6 +74,10 @@ func init() {
 		"quota_exhausted",
 		"default_group_global_quota_exhausted",
 		"billing_hard_limit_reached",
+		// Kimi（moonshot）余额不足的官方稳定码：429 exceeded_current_quota_error
+		//（无 402）。普通限流 rate_limit_reached_error / 过载
+		// engine_overloaded_error 不得加入本表（2026-11-30 接入批）。
+		"exceeded_current_quota_error",
 		"wallet_balance_exhausted",
 		"pre_consume_token_quota_failed",
 		// 生产漏配的三类稳定额度码（按 normalizeErrorIdentifier 归一后的形态书写）：
@@ -488,11 +492,11 @@ type QuotaRecoverySchedule struct {
 	JitterMinutes   int
 }
 
-// QuotaRecoveryPolicy 等价 Node QuotaRecoveryPolicy。
+// QuotaRecoveryPolicy 等价 Node QuotaRecoveryPolicy。OAuth / Google OAuth
+// 策略项已随账户类型维度退场删除（PLAN-20261130T030430596Z）：账户只剩
+// API Key 一种形态，只保留 api_key 策略项。
 type QuotaRecoveryPolicy struct {
-	APIKey      *QuotaRecoverySchedule
-	OAuth       *QuotaRecoverySchedule
-	GoogleOAuth *QuotaRecoverySchedule
+	APIKey *QuotaRecoverySchedule
 }
 
 const fixedJitterMinutes = 15
@@ -510,7 +514,8 @@ func DefaultAPIKeyQuotaRecoverySchedule() QuotaRecoverySchedule {
 }
 
 // NormalizeQuotaRecoveryPolicy 是 normalizeQuotaRecoveryPolicy 的移植：
-// 仅接受 api_key/oauth/google_oauth 三个键，策略项按 Node 规则校验。
+// 只接受 api_key 键（OAuth 策略项已随账户类型维度退场），策略项按 Node
+// 规则校验。
 func NormalizeQuotaRecoveryPolicy(value map[string]any) (QuotaRecoveryPolicy, error) {
 	var out QuotaRecoveryPolicy
 	for key, raw := range value {
@@ -525,10 +530,6 @@ func NormalizeQuotaRecoveryPolicy(value map[string]any) (QuotaRecoveryPolicy, er
 		switch key {
 		case "api_key":
 			out.APIKey = &schedule
-		case "oauth":
-			out.OAuth = &schedule
-		case "google_oauth":
-			out.GoogleOAuth = &schedule
 		default:
 			return out, fmt.Errorf("额度恢复策略字段 %s 不受支持", key)
 		}
@@ -594,28 +595,14 @@ func integerInRange(value any, min, max int, label string) (*int, error) {
 	return &out, nil
 }
 
-// QuotaRecoveryScheduleForAccount 是 quotaRecoveryScheduleForAccount 的移植。
-func QuotaRecoveryScheduleForAccount(policy *QuotaRecoveryPolicy, accountType string) QuotaRecoverySchedule {
+// QuotaRecoveryScheduleForAccount 是 quotaRecoveryScheduleForAccount 的移植：
+// 账户只剩 API Key 一种形态，固定取 api_key 策略项。
+func QuotaRecoveryScheduleForAccount(policy *QuotaRecoveryPolicy) QuotaRecoverySchedule {
 	var configured *QuotaRecoverySchedule
-	fallback := DefaultOAuthQuotaRecoverySchedule()
-	if accountType == "api_key" {
-		fallback = DefaultAPIKeyQuotaRecoverySchedule()
+	if policy != nil {
+		configured = policy.APIKey
 	}
-	switch accountType {
-	case "api_key":
-		if policy != nil {
-			configured = policy.APIKey
-		}
-	case "google_oauth":
-		if policy != nil {
-			configured = policy.GoogleOAuth
-		}
-	default:
-		if policy != nil {
-			configured = policy.OAuth
-		}
-	}
-	merged := fallback
+	merged := DefaultAPIKeyQuotaRecoverySchedule()
 	if configured != nil {
 		if configured.DurationMinutes != nil {
 			merged.DurationMinutes = configured.DurationMinutes
@@ -638,21 +625,11 @@ func QuotaRecoveryScheduleForAccount(policy *QuotaRecoveryPolicy, accountType st
 	return merged
 }
 
-// DefaultOAuthQuotaRecoverySchedule 与 Node DEFAULT_OAUTH_QUOTA_RECOVERY_SCHEDULE 一致。
-func DefaultOAuthQuotaRecoverySchedule() QuotaRecoverySchedule {
-	hour := 0
-	return QuotaRecoverySchedule{
-		ResetStrategy:  StrategyDaily,
-		DailyResetHour: &hour,
-		JitterMinutes:  fixedJitterMinutes,
-		Timezone:       "UTC",
-	}
-}
-
 // QuotaRecoveryCooldownUntil 是 quotaRecoveryCooldownUntil 的移植：
-// 策略边界 + 稳定确定性偏移（被动调度窗口）。
-func QuotaRecoveryCooldownUntil(policy *QuotaRecoveryPolicy, accountType, seed string, now time.Time) string {
-	schedule := QuotaRecoveryScheduleForAccount(policy, accountType)
+// 策略边界 + 稳定确定性偏移（被动调度窗口）。OAuth 账户形态已退场，
+// accountType 参数随类型维度删除。
+func QuotaRecoveryCooldownUntil(policy *QuotaRecoveryPolicy, seed string, now time.Time) string {
+	schedule := QuotaRecoveryScheduleForAccount(policy)
 	boundary := scheduleBoundary(schedule, now)
 	intervalMs := boundary.Sub(now).Milliseconds()
 	if intervalMs < 1 {
@@ -776,5 +753,5 @@ func GenericAPIKeyQuotaCooldownUntil(policy *QuotaRecoveryPolicy, seed string, n
 	if seed == "" {
 		seed = "system:api_key:generic"
 	}
-	return QuotaRecoveryCooldownUntil(policy, "api_key", seed, now)
+	return QuotaRecoveryCooldownUntil(policy, seed, now)
 }

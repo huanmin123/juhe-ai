@@ -20,9 +20,9 @@ func TestW14dAccountUpdatePatchSurface(t *testing.T) {
 
 	status, payload, _ := env.doAuth(http.MethodPost, "/__aipublic__/account/add",
 		`{"targetUsername":"w14d_updater","targetGroupName":"更新组","name":"站点U","providerCode":"gpt",
-		"providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","baseUrl":"https://a.example",
+		"providerProtocolProfileId":"profile_gpt_openai_v1","baseUrl":"https://a.example",
 		"apiKey":"sk-a","supportedModels":["gpt-4o-mini"],"status":"disabled","concurrencyLimit":7,"priority":2,
-		"notes":"note","connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://a.example","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`, token)
+		"notes":"note","healthCheckModel":"gpt-4o-mini"}`, token)
 	if status != http.StatusCreated {
 		t.Fatalf("account add: %d %v", status, payload)
 	}
@@ -41,9 +41,9 @@ func TestW14dAccountUpdatePatchSurface(t *testing.T) {
 		t.Fatalf("update action: %v", payload)
 	}
 
-	// T96-①：公开 API 改 baseUrl 必须同步连接域（网关拨号事实源）——连接行
-	// base_url 跟随更新、preset/modes 保持创建面值，不得复现「保存成功、拨旧
-	// 域名」的分叉（BUG-0341 同型）。
+	// 公开 API 改 baseUrl 必须同步连接域（网关拨号事实源）——连接行
+	// base_url 跟随更新；端点形态自 OAuth 退场后由 registry 自动派生完整
+	// 允许集，不再保留创建面手选值。
 	var connBaseURL, connPreset, connModes string
 	if err := env.db.QueryRow(
 		`SELECT ac.base_url, ac.connection_preset_code,
@@ -52,7 +52,7 @@ func TestW14dAccountUpdatePatchSurface(t *testing.T) {
 		 FROM juhe_business.account_connections ac WHERE ac.account_id = $1`, accountID).Scan(&connBaseURL, &connPreset, &connModes); err != nil {
 		t.Fatalf("read connection row: %v", err)
 	}
-	if connBaseURL != "https://b.example" || connPreset != "gpt_openai_v1" || connModes != "chat_json,chat_sse" {
+	if connBaseURL != "https://b.example" || connPreset != "gpt_openai_v1" || connModes != "chat_json,chat_sse,responses_json,responses_sse" {
 		t.Fatalf("connection row after update: url=%q preset=%q modes=%q", connBaseURL, connPreset, connModes)
 	}
 
@@ -65,7 +65,7 @@ func TestW14dAccountUpdatePatchSurface(t *testing.T) {
 
 	// The validation arms of the update schema.
 	for _, body := range []string{
-		`{"accountId":"x","type":"image"}`,
+		`{"accountId":"x","healthCheckConnectionPresetCode":"gpt_openai_v1"}`,
 		`{"accountId":"x","supportedModels":"x"}`,
 		`{"accountId":"x","supportedModels":[7]}`,
 		`{"accountId":"x","concurrencyLimit":null}`,
@@ -95,6 +95,7 @@ func TestW14dAccountAddValidationArms(t *testing.T) {
 	env := newAIPublicEnv(t)
 	env.seedProvider("gpt", true)
 	env.seedTargetUser("w14d_validator", "w14dvalidator", "active")
+	env.seedTargetUser("w14d_off", "w14doff", "disabled")
 	scopes := []string{"juhe_ai_public:account_add:write"}
 	token := env.seedSource("w14d_ext", "w14d_tok9", "juis_token_v4l1d11111111",
 		"active", "active", scopes, "[]", "", "")
@@ -103,10 +104,10 @@ func TestW14dAccountAddValidationArms(t *testing.T) {
 		body    string
 		message string
 	}{
-		{`{"targetUsername":"w14dvalidator","targetGroupName":"g","name":"n","providerCode":"gpt","type":"image"}`, "请求参数无效"},
+		{`{"targetUsername":"w14dvalidator","targetGroupName":"g","name":"n","providerCode":"gpt","connections":[]}`, "请求参数无效"},
 		{`{"targetUsername":"w14dvalidator","targetGroupName":"g","name":"n","providerCode":"gpt","baseUrl":"https://x","apiKey":"k","supportedModels":"x"}`, "请求参数无效"},
 		{`{"targetUsername":"w14dvalidator","targetGroupName":"g","name":"n","providerCode":"gpt","baseUrl":"https://x","apiKey":"k","supportedModels":[1]}`, "请求参数无效"},
-		{`{"targetUsername":"w14dvalidator","targetGroupName":"g","name":"n","providerCode":"gpt","type":"api_key","baseUrl":"https://x","apiKey":"k","supportedModels":["m"],"notes":" "}`, "请求参数无效"},
+		{`{"targetUsername":"w14dvalidator","targetGroupName":"g","name":"n","providerCode":"gpt","baseUrl":"https://x","apiKey":"k","supportedModels":["m"],"healthCheckModel":" "}`, "请求参数无效"},
 	}
 	for _, testCase := range cases {
 		status, payload, _ := env.doAuth(http.MethodPost, "/__aipublic__/account/add", testCase.body, token)
@@ -117,7 +118,7 @@ func TestW14dAccountAddValidationArms(t *testing.T) {
 
 	// The disabled target renders the dedicated message.
 	status, payload, _ := env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14doff","targetGroupName":"g","name":"n","providerCode":"gpt","type":"api_key","baseUrl":"https://x","apiKey":"k","supportedModels":["m"]}`, token)
+		`{"targetUsername":"w14doff","targetGroupName":"g","name":"n","providerCode":"gpt","baseUrl":"https://x","apiKey":"k","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest || payload["message"] == "" {
 		t.Fatalf("disabled target add: %d %v", status, payload)
 	}

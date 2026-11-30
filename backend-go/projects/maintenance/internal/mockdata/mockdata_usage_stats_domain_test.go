@@ -165,25 +165,19 @@ func TestMockdataStatsDomainSeedsRawSamples(t *testing.T) {
 		t.Fatalf("background_task_runs 状态分布 = %d, want >= 5", n)
 	}
 
-	// 账户用量快照：三个 kind 齐全；relay_balance / xai_grok 的读面键对齐
-	// gateway / jobs 消费形状；timestamptz 列非空可读。
-	if n := count("SELECT COUNT(DISTINCT kind) FROM " + st("account_usage_snapshots")); n != 3 {
-		t.Fatalf("account_usage_snapshots kind 分布 = %d, want 3", n)
+	// 账户用量快照：revision 39 起 OAuth 退场，kind 只剩 relay_balance 一档；
+	// 读面键对齐 jobs 消费形状；timestamptz 列非空可读。
+	if n := count("SELECT COUNT(DISTINCT kind) FROM " + st("account_usage_snapshots")); n != 1 {
+		t.Fatalf("account_usage_snapshots kind 分布 = %d, want 1", n)
 	}
 	if n := count("SELECT COUNT(*) FROM " + st("account_usage_snapshots") + " WHERE kind = '" +
 		statsSnapshotKindRelayBalance + "' AND refresh_status = 'fresh' AND source = 'upstream_api' " +
 		"AND snapshot_json LIKE '%inputDigest%' AND next_refresh_after IS NOT NULL"); n != 1 {
 		t.Fatalf("relay_balance 快照形状不符: %d", n)
 	}
-	if n := count("SELECT COUNT(*) FROM " + st("account_usage_snapshots") + " WHERE kind = '" +
-		statsSnapshotKindXAIGrok + "' AND source = 'xai_grok_billing' AND refresh_status = 'ok' " +
-		"AND snapshot_json LIKE '%grok_credit_used_percent%'"); n != 1 {
-		t.Fatalf("xai_grok 快照形状不符: %d", n)
-	}
-	if n := count("SELECT COUNT(*) FROM " + st("account_usage_snapshots") + " WHERE kind = '" +
-		statsSnapshotKindCodex + "' AND refresh_status = 'fresh' " +
-		"AND snapshot_json LIKE '%codex_5h_used_percent%' AND snapshot_json LIKE '%codex_7d_used_percent%'"); n < 1 {
-		t.Fatalf("openai_codex 快照形状不符: %d", n)
+	if n := count("SELECT COUNT(*) FROM " + st("account_usage_snapshots") + " WHERE kind <> '" +
+		statsSnapshotKindRelayBalance + "'"); n != 0 {
+		t.Fatalf("退役 OAuth 快照 kind 不应再写入: %d", n)
 	}
 
 	// IP 样本与 usage 明细同一 IP 家族：登记行的 client_ip 至少一条能在明细里

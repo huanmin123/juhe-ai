@@ -69,14 +69,12 @@ describe('accountsApi 请求形状', () => {
     await accountsApi.editBasicDetail('a-1')
     await accountsApi.advancedDetail('a-1')
     await accountsApi.cloneContext('a-1')
-    await accountsApi.oauthReauthorizationContext('a-1')
     await accountsApi.apiKeyRuntime('a-1')
     await accountsApi.balanceDetails('a-1')
     expect(requestShapes()).toEqual([
       ['GET', '/accounts/a-1/edit-basic'],
       ['GET', '/accounts/a-1/advanced'],
       ['GET', '/accounts/a-1/clone-context'],
-      ['GET', '/accounts/a-1/oauth-reauthorization-context'],
       ['GET', '/accounts/a-1/api-key-runtime'],
       ['GET', '/accounts/a-1/balance/details']
     ])
@@ -237,7 +235,6 @@ describe('myAccountsApi 请求形状', () => {
     await myAccountsApi.options()
     await myAccountsApi.advancedDetail('a-1')
     await myAccountsApi.cloneContext('a-1')
-    await myAccountsApi.oauthReauthorizationContext('a-1')
     await myAccountsApi.apiKeyRuntime('a-1')
     await myAccountsApi.revalidateApiKeyRuntime('a-1', { expectedConfigRevision: 1 })
     await myAccountsApi.runtimeReset('a-1', { expectedConfigRevision: 1 })
@@ -270,7 +267,6 @@ describe('myAccountsApi 请求形状', () => {
       ['GET', '/my-accounts/options'],
       ['GET', '/my-accounts/a-1/advanced'],
       ['GET', '/my-accounts/a-1/clone-context'],
-      ['GET', '/my-accounts/a-1/oauth-reauthorization-context'],
       ['GET', '/my-accounts/a-1/api-key-runtime'],
       ['POST', '/my-accounts/a-1/api-key-runtime/revalidate'],
       ['POST', '/my-accounts/a-1/runtime-reset'],

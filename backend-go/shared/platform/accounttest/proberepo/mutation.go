@@ -204,7 +204,7 @@ func (s *Store) ListDueForProbe(ctx context.Context, limit int) ([]accountqualit
       accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code,
       `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
-      accounts.account_type, accounts.credentials_encrypted, accounts.config_revision,
+      accounts.credentials_encrypted, accounts.config_revision,
       states.probe_claim_token, states.probe_claimed_until
     FROM %s states
     JOIN %s accounts ON accounts.id = states.account_id
@@ -235,14 +235,14 @@ func (s *Store) ListDueForProbe(ctx context.Context, limit int) ([]accountqualit
 			keyIndex                                                       sql.NullInt64
 			recoveryStartedAt, lastErrorCode                               sql.NullString
 			accountName, providerCode, protocolCode, protocolVersion       sql.NullString
-			accountType, credentialsEncrypted                              sql.NullString
+			credentialsEncrypted                                           sql.NullString
 			configRevision                                                 sql.NullInt64
 			probeClaimToken, probeClaimedUntil                             sql.NullString
 		)
 		if err := rows.Scan(&accountID, &keyFingerprint, &keyIndex, &status, &nextProbeAt,
 			&stateUpdatedAt, &recoveryStartedAt, &lastErrorCode,
 			&accountName, &providerCode, &protocolCode, &protocolVersion,
-			&accountType, &credentialsEncrypted, &configRevision,
+			&credentialsEncrypted, &configRevision,
 			&probeClaimToken, &probeClaimedUntil); err != nil {
 			return nil, err
 		}
@@ -250,7 +250,7 @@ func (s *Store) ListDueForProbe(ctx context.Context, limit int) ([]accountqualit
 		if err != nil {
 			continue
 		}
-		if !s.IsAccountAPIKeyPoolIsolationEnabled(providerCode.String, protocolCode.String, protocolVersion.String, accountType.String, credentials) {
+		if !s.IsAccountAPIKeyPoolIsolationEnabled(providerCode.String, protocolCode.String, protocolVersion.String, credentials) {
 			continue
 		}
 		var matched *KeyEntry
@@ -737,7 +737,7 @@ func (s *Store) resolveTarget(ctx context.Context, accountID, keyFingerprint str
 	if err != nil {
 		return nil, fence, err
 	}
-	if row == nil || row.Type != "api_key" || len(row.APIKeyEntries) < 2 {
+	if row == nil || len(row.APIKeyEntries) < 2 {
 		return nil, fence, nil
 	}
 	foundIndex := -1
@@ -751,7 +751,7 @@ func (s *Store) resolveTarget(ctx context.Context, accountID, keyFingerprint str
 		return nil, fence, nil
 	}
 	resolvedIndex := foundIndex
-	if keyIndex >= 0 && row.Type == "api_key" {
+	if keyIndex >= 0 {
 		// Node：Number.isInteger(selectedApiKeyIndex) ? selectedApiKeyIndex : 0。
 		resolvedIndex = keyIndex
 	}

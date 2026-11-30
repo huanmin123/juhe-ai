@@ -262,7 +262,7 @@ Mock：`media_gemini_tts_ok`（inlineData base64 PCM 载荷）、`media_gemini_t
 
 ### 5.2 视频（Veo）：`POST /v1beta/models/{model}:predictLongRunning`
 
-**M3 已实施 adapter**（`backend-go/projects/gateway/internal/gatewaymedia/veo_video.go`，注册键 `gemini`；api_key 账户 `X-Goog-Api-Key`、google_oauth 账户 Bearer，沿 gemini 主链认权分支）。参数映射（§2.2/§2.4 裁决）：`size` WxH → `aspectRatio`（宽 ≥ 高 `16:9`、反之 `9:16`）+ `resolution`（短边 ≥1080 → `1080p`，否则 `720p`，两档取最近档）；`negative_prompt` → `parameters.negativePrompt` 原生支持；`input_reference` 仅支持 base64/data URL 直传 `instances[0].image.bytesBase64Encoded`（url 形态 400——网关零存储不代为下载）；`seconds`/`n`/`seed`/`audio` 请求面无对应字段 → 忽略 + 回显 `params_ignored`；但 adapter 默认时长表声明 Veo 3.0/3.1 系 8s，出站 `parameters.durationSeconds=8` 显式携带（2026-11-19 裁决），计费 `source=default`。
+**M3 已实施 adapter**（`backend-go/projects/gateway/internal/gatewaymedia/veo_video.go`，注册键 `gemini`；API Key 账户使用 `X-Goog-Api-Key`，原 `google_oauth` Bearer 分支已随 2026-11-30 OAuth 退场删除）。参数映射（§2.2/§2.4 裁决）：`size` WxH → `aspectRatio`（宽 ≥ 高 `16:9`、反之 `9:16`）+ `resolution`（短边 ≥1080 → `1080p`，否则 `720p`，两档取最近档）；`negative_prompt` → `parameters.negativePrompt` 原生支持；`input_reference` 仅支持 base64/data URL 直传 `instances[0].image.bytesBase64Encoded`（url 形态 400——网关零存储不代为下载）；`seconds`/`n`/`seed`/`audio` 请求面无对应字段 → 忽略 + 回显 `params_ignored`；但 adapter 默认时长表声明 Veo 3.0/3.1 系 8s，出站 `parameters.durationSeconds=8` 显式携带（2026-11-19 裁决），计费 `source=default`。
 
 请求：
 
@@ -283,7 +283,7 @@ Mock：`media_gemini_video_create_ok` / `media_gemini_video_poll_running` / `med
 
 ### 5.3 Live（实时语音，M6a；置信度 B：多源确认 2026-10-04）
 
-上游端点 `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`（API key 头；google_oauth 同面）。客户端消息：`setup{model,generationConfig}`（首帧，会话配置 voice/modalities/systemInstruction/tools）、`realtimeInput{audio}`（音频分块 base64）、`clientContent{turns,turnComplete}`（文本/轮次）、`toolResponse`。服务端事件：`setupComplete`、`serverContent`（modelTurn.inlineData 音频、outputTranscription、interrupted、turnComplete）、`toolCall`。**Live 无 usage 事件**（turnComplete 不携带计量）→ 网关终态 usage_missing（不估算）。事件映射矩阵与不映射面见《流式语音跨协议转换设计》§3（M6 实施契约唯一事实源）。Mock：`media_gemini_live_setup_audio_turn`（setup 断言/audio 回吐/turnComplete）等随 M6a 交付。
+上游端点 `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`（API Key 头；原 `google_oauth` Bearer 分支已随 2026-11-30 OAuth 退场删除）。客户端消息：`setup{model,generationConfig}`（首帧，会话配置 voice/modalities/systemInstruction/tools）、`realtimeInput{audio}`（音频分块 base64）、`clientContent{turns,turnComplete}`（文本/轮次）、`toolResponse`。服务端事件：`setupComplete`、`serverContent`（modelTurn.inlineData 音频、outputTranscription、interrupted、turnComplete）、`toolCall`。**Live 无 usage 事件**（turnComplete 不携带计量）→ 网关终态 usage_missing（不估算）。事件映射矩阵与不映射面见《流式语音跨协议转换设计》§3（M6 实施契约唯一事实源）。Mock：`media_gemini_live_setup_audio_turn`（setup 断言/audio 回吐/turnComplete）等随 M6a 交付。
 
 ## 6. xai（置信度 A：官方文档原文抓取 2026-10-04，经本地代理 web reader）
 

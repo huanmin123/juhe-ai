@@ -83,7 +83,7 @@ func kitValidBalanceInput(accountID string) Input {
 	}
 	return Input{
 		AccountID: accountID, SystemAccountID: "w7c-sys", InputVersion: 5, ConfigRevision: 5,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		APIKey: credential, Credential: credential,
 		Trigger: TriggerPeriodic, IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &due,

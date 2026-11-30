@@ -362,9 +362,9 @@ export const settingGroups: readonly SettingGroupDef[] = [
     fields: [
       { key: `${OVERRIDE_PREFIX}codex`, label: upstreamOverrideLabels.codex, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 GPT/Codex 家族系统请求的 codex exec 画像版本，如 0.162.0' },
       { key: `${OVERRIDE_PREFIX}claudeCode`, label: upstreamOverrideLabels.claudeCode, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 Anthropic 家族系统请求与网关画像补齐的 claude-cli 版本，如 2.1.295' },
-      { key: `${OVERRIDE_PREFIX}geminiCLI`, label: upstreamOverrideLabels.geminiCLI, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 Gemini OAuth（code_assist / google_one）系统请求的 GeminiCLI 画像版本，如 0.63.0' },
+      { key: `${OVERRIDE_PREFIX}geminiCLI`, label: upstreamOverrideLabels.geminiCLI, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 Gemini CLI 客户端画像版本（UA 同步），如 0.63.0' },
       { key: `${OVERRIDE_PREFIX}zcode`, label: upstreamOverrideLabels.zcode, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 GLM 家族系统请求的 ZCode 画像版本（UA 与 X-ZCode-App-Version 同步），如 3.14.3' },
-      { key: `${OVERRIDE_PREFIX}grokCLI`, label: upstreamOverrideLabels.grokCLI, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 Grok OAuth 上游的 Grok CLI 画像版本（x-grok-client-version 与 UA 同步），如 1.0.45' }
+      { key: `${OVERRIDE_PREFIX}grokCLI`, label: upstreamOverrideLabels.grokCLI, kind: 'text', placeholder: '留空用自动跟版值', tip: '覆盖 Grok CLI 客户端画像版本（x-grok-client-version 与 UA 同步），如 1.0.45' }
     ],
     viewRows: (access) => {
       const rows = upstreamOverrideFieldKeys.map((subKey) => {

@@ -9,36 +9,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 )
-
-func TestW1DriverCodexProjections(t *testing.T) {
-	boundGroup := "grp_1"
-	account := gatewaydispatch.AccountCandidate{
-		ID: "acc_1", APIKey: "sk-codex", SystemAccountID: "sys_1", BoundGroupID: &boundGroup,
-		VendorCode:  "gpt",
-		Credentials: map[string]any{"access_token": "tok"},
-	}
-	codex := codexAccountOf(account)
-	if codex.ID != "acc_1" || codex.APIKey != "sk-codex" || codex.Credentials == nil {
-		t.Fatalf("codex account = %+v", codex)
-	}
-	// VendorCode 必须从组合根账户候选透传到 codex 归一化输入：请求覆盖
-	// hook 依赖它区分 gpt 专属枚举与目录能力门（漏传即静默跳过 gpt 枚举）。
-	if codex.VendorCode != account.VendorCode {
-		t.Fatalf("codex VendorCode = %q, want %q", codex.VendorCode, account.VendorCode)
-	}
-	identity := codexIdentityOf(account)
-	if identity.SystemAccountID != "sys_1" || identity.APIKeyID != "acc_1" || identity.GroupID != "grp_1" {
-		t.Fatalf("codex identity = %+v", identity)
-	}
-	// 无绑定组：GroupID 空。
-	identity = codexIdentityOf(gatewaydispatch.AccountCandidate{ID: "acc_2", SystemAccountID: "sys_2"})
-	if identity.GroupID != "" {
-		t.Fatalf("nil 绑定组 = %q", identity.GroupID)
-	}
-}
 
 func TestW1ChainStripGatewayVersionPrefix(t *testing.T) {
 	cases := []struct{ in, want string }{

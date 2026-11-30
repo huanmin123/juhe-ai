@@ -9,9 +9,10 @@ import (
 
 // J1 专用 preset target 集（供应商解耦 §8 的 jobs 侧扩展）。
 //
-// 共享 exactkeyprobe.ConnectionPresetProfileID 刻意保持 10 个对话 preset：
-// J3a 代理延迟、代理档案读面与账户投影共用该 target 集，J1 扩面不得改变它。
-// J1 候选面需要额外覆盖 volcengine_ark / qwen_dashscope；preset→profile 的
+// 共享 exactkeyprobe.ConnectionPresetProfileID 维护对话 vendor 的共享 target
+// 集（11 个对话 preset；Kimi 两个档案随第十家厂商接入进共享表）：
+// J3a 代理延迟、代理档案读面与账户投影共用该集合，J1 不得因本表扩面而改变它。
+// J1 候选面还需要额外覆盖 volcengine_ark / qwen_dashscope；preset→profile 的
 // 档案映射只在 shared/contracts registry 维护，这里只登记 target preset。
 var directInputPresetAdditions = []string{
 	contracts.PresetVolcengineArk,

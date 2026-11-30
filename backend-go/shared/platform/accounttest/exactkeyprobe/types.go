@@ -43,19 +43,12 @@ type Input struct {
 	ProtocolProfileID    string              `json:"provider_protocol_profile_id,omitempty"`
 	ProtocolCode         string              `json:"protocol_code,omitempty"`
 	ProtocolVersion      string              `json:"protocol_version,omitempty"`
-	Type                 string              `json:"type"`
 	ClientCompatibility  string              `json:"client_compatibility,omitempty"`
 	EndpointMode         string              `json:"endpoint_mode"`
 	HealthModel          string              `json:"health_model"`
 	BaseURL              string              `json:"base_url"`
 	KeySetFingerprint    string              `json:"key_set_fingerprint,omitempty"`
 	APIKeys              []APIKeyInput       `json:"api_keys,omitempty"`
-	OAuthAccess          *CredentialEnvelope `json:"oauth_access,omitempty"`
-	OAuthExpiresAt       *time.Time          `json:"oauth_expires_at,omitempty"`
-	OAuthAccountID       string              `json:"oauth_account_id,omitempty"`
-	OAuthQuotaProjectID  string              `json:"oauth_quota_project_id,omitempty"`
-	OAuthType            string              `json:"oauth_type,omitempty"`
-	OAuthProjectID       string              `json:"oauth_project_id,omitempty"`
 	Proxy                *CredentialEnvelope `json:"proxy,omitempty"`
 	IssuedAt             time.Time           `json:"issued_at"`
 	ExpiresAt            time.Time           `json:"expires_at"`

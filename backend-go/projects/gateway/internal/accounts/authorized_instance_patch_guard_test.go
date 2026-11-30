@@ -22,12 +22,9 @@ func TestAuthorizedInstanceSourceFieldMessage(t *testing.T) {
 	}{
 		{"credentials", PatchInput{Credentials: Credentials{"api_key": "sk"}, CredentialsPresent: true}},
 		{"credentialsPatch", PatchInput{Credentials: Credentials{"api_key": nil}, CredentialsPresent: true, CredentialsPatch: true}},
-		{"connections", PatchInput{Connections: []ConnectionInput{{}}, ConnectionsPresent: true}},
 		{"supportedModels", PatchInput{SupportedModelItems: models, SupportedModelsPresent: true}},
 		{"modelMappings", PatchInput{ModelMappings: mappings, ModelMappingsPresent: true}},
 		{"healthCheckModel", PatchInput{HealthCheckModel: &text}},
-		{"healthCheckEndpointMode", PatchInput{HealthCheckEndpointMode: &text}},
-		{"healthCheckConnectionPresetCode", PatchInput{HealthCheckConnectionPresetCode: &text}},
 		{"proxyProfileId", PatchInput{ProxyProfileID: &text, ProxyProfileIDPresent: true}},
 		{"proxyPoolId", PatchInput{ProxyPoolID: &text, ProxyPoolIDPresent: true}},
 		{"accountExpiresAt", PatchInput{AccountExpiresAt: &text, AccountExpiresAtPresent: true}},

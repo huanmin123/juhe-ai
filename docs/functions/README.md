@@ -2,7 +2,7 @@
 
 > **实现归属（2026-09-05 起）。** Node 后端已完成全量清零迁移并归档（归档已移出仓库，git 历史可溯）；本文全部功能文档描述的能力，其实现在 `backend-go/projects/*`：管理域与公开面、`/v1` 网关链（gatewaypreauth/gatewaybody/gatewayquota/gatewayrouting/gatewaydispatch/gatewayresponse/gatewayusage/gatewayobs 及 openai/anthropic/gemini/codex 协议包）、chat、模型检测、aipublic 等在 `backend-go/projects/gateway/internal/`；后台任务与探针/统计/retention/usage writer 等 jobregistry 注册表（条数以 `backend-go/projects/jobs/internal/jobregistry/registry.go` 实际注册为准）在 `backend-go/projects/jobs/internal/`；schema/seed/owner manifest CLI 在 `backend-go/projects/maintenance/`。各文档内的历史 Node 路径（`backend/src/...`）只作为当时的对照证据保留，不是当前实现位置。挂载矩阵权威事实源：`backend-go/projects/gateway/cmd/juhe-ai-gateway/compose.go`。
 
-> **供应商/协议面重构目标（2026-10-17，2026-11-05 退役裁决）。** [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) 是供应商、协议档案、模型目录、账户映射和分组边界的唯一目标契约。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 全量退役，只保留九家真实厂商；本文及下列旧文档中与 `providerCode=openai`、`providerCode=hybrid`、混合供应商、自定义协议连接、普通账户/Hybrid 两套映射语义冲突的内容均标记为历史基线，不得当作新实现依据。
+> **供应商/协议面重构目标（2026-10-17，2026-11-05 退役裁决）。** [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) 是供应商、协议档案、模型目录、账户映射和分组边界的唯一目标契约。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 全量退役，只保留十家真实厂商（2026-11-30 增 Kimi/`moonshot`）；本文及下列旧文档中与 `providerCode=openai`、`providerCode=hybrid`、混合供应商、自定义协议连接、普通账户/Hybrid 两套映射语义冲突的内容均标记为历史基线，不得当作新实现依据。
 >
 > **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）。** 账户支持项改为 identity（上游原名 + `match_mode`），允许目录外手填与末尾单星通配，**每个账户至少保留一个 `exact` 具体项作为检查模型锚点，纯通配集合拒绝**；映射是唯一改名机制且禁止遮蔽直连，family pair 为 10 个（7 个文本/媒体协议等价 + `images`/`embeddings`/`rerank` 本域改名）；`/v1/models` 成员来自具体支持项与有效映射源，通配按平台目录 active 具体名投影（支持项按自身前缀匹配，映射源按目标前缀替换，目标 exact 无有限投影）；404/503 按可见性切分（不可见账户不参与声明判定）；计价按出站名走平台目录精确 → 系列 → 品牌 → 未定价；个人模型写面与存量行退役；停写窗口一次性迁移。本文及下列文档中与该口径冲突的“支持模型必须目录内/有价、个人模型维护、映射右侧必须目录模型、未定价不可绑定”等表述，均以[自定义模型与模型映射设计](自定义模型与模型映射设计.md)和[实施计划](../plans/计划-20261125T134956381Z-账户连接器与自由模型名改造.md)为准。
 
@@ -75,7 +75,6 @@
 - [运行日志热路径无损解耦设计](运行日志热路径无损解耦设计.md)（热路径追加 + 文件游标索引契约；2026-10-18 自 `docs/superpowers/specs/` 迁入）
 - [核心功能设计](核心功能设计.md)
 - [AI 账户错误语义与状态变更边界](AI账户错误语义与状态变更边界.md)
-- [Anthropic透传dateline隐写清洗设计](Anthropic透传dateline隐写清洗设计.md)（已实施 2026-11-06）：Claude Code 对非官方 base URL 在 system-reminder 日期句嵌入变体撇号/斜杠分隔隐写水印；Anthropic 家族 OAuth 转发在 attempt 层按句子规格归一化回 ASCII，无命中逐字节恒等；实现为 `shared/platform/anthropicfp`（行为规格佐证 sub2api anthropicfp 公开注释，独立实现不复制 LGPL 源码）。关联 [计划-20261106T150648000Z](../plans/计划-20261106T150648000Z-上游身份一致性与版本门槛诊断.md)。
 - [AI 账户锁死调度机制设计与实现前复审](AI账户锁死调度机制设计与实现前复审.md)（方案、实现与复审记录）
 - [上游额度不足继承错误策略设计](上游额度不足继承错误策略设计.md)
 - [AI 账户多模型能力健康与精确隔离设计](AI账户多模型能力健康与精确隔离设计.md)
@@ -153,21 +152,17 @@
 - [请求级提前耗尽与负面缓存设计](请求级提前耗尽与负面缓存设计.md)：上游对同一请求一致拒绝时的请求级快速失败——L1 dispatch 循环内计数（≥3 只同模型账户、合计 ≥5 次完整非 2xx 拒绝即提前进入既有耗尽出口；不解析状态码与错误码语义，纯循环内状态零写入），L2 以 `clientSourceKey`（会话级最小作用域，无证据按既有分层回退）+ 审计 `requestFingerprint` 做短 TTL 负面缓存（同会话重试秒级返回）；不写任何账户状态，与 IP 级熔断四层分层。
 - [AI 账户导入协议](AI账户导入协议.md)
 - [AI 账户检查模型与人工测试设计](AI账户检查模型与人工测试设计.md)
-- [AI 账户后台自动探测总开关设计](AI账户后台自动探测总开关设计.md)：账户级总开关——关闭后停止 J1 周期健康检查、首次激活、配置变更复检、请求失败二次确认、冷却复测、运行态/电路/Key/速度优先恢复、质量预检与 J3b 定时模型检测；真实请求、手动操作、余额/OAuth 刷新零影响；关闭时健康状态收敛为正常/异常二态并自动取消特供、解除锁死；候选筛选 + 派发前守卫双门禁。
+- [AI 账户后台自动探测总开关设计](AI账户后台自动探测总开关设计.md)：账户级总开关——关闭后停止 J1 周期健康检查、首次激活、配置变更复检、请求失败二次确认、冷却复测、运行态/电路/Key/速度优先恢复、质量预检与 J3b 定时模型检测；真实请求、手动操作、余额刷新零影响；关闭时健康状态收敛为正常/异常二态并自动取消特供、解除锁死；候选筛选 + 派发前守卫双门禁。
 - [AI 账户健康状态收敛设计](AI账户健康状态收敛设计.md)
 - [AI 账户上游接口能力设计](AI账户上游接口能力设计.md)：endpoint mode 声明仅 chat 域账户持有（2026-11-21 五域退役）；五域派发按域闸门（`capability_domain_mismatch`），词表 27 值保留为健康检查 / 连通性探测执行面。
 - [AI 账户批量编辑设计](AI账户批量编辑设计.md)
 - [供应商卡片选择与图标设计](供应商卡片选择与图标设计.md)：添加账户供应商卡片墙与 `ProviderIcon` 图标契约——本地内联 SVG 映射、字母圆标 fallback、卡片墙交互与接入面清单。
 - [AI 账户上游余额查询设计](AI账户上游余额查询设计.md)
-- [AI 账户 Grok 用量快照设计](AI账户Grok用量快照设计.md)
 - [OpenAI 账号接入](OpenAI账号接入.md)
-- [官方可落地 OAuth 账户接入设计](官方可落地OAuth账户接入设计.md)
 - [CLIProxyAPI 本地 Sidecar 接入](CLIProxyAPI本地Sidecar接入.md)
-- [供应商订阅认证接入安全设计](供应商订阅认证接入安全设计.md)
 - [xAI / Grok 账号接入](xAI账号接入.md)
 - [GPT 请求服务等级与思考级别覆盖设计](GPT请求服务等级与思考级别覆盖设计.md)
 - [Anthropic 账号接入](Anthropic账号接入.md)
-- [Anthropic 官方 OAuth 托管接入设计](Anthropic官方OAuth托管接入设计.md)
 - [Anthropic 与 GPT 全链路能力对比](Anthropic与GPT全链路能力对比.md)
 - [OpenAI 到 Anthropic Messages 协议桥接设计](OpenAI到Anthropic协议桥接设计.md)
 - [Anthropic Messages 转 Chat Completions 协议转换设计](AnthropicMessages转Chat协议转换设计.md)
@@ -182,6 +177,7 @@
 - [火山方舟 账号接入](火山方舟账号接入.md)：M3 媒体供应商、对话批补对话（豆包 Seedance 视频 + 豆包 TTS + ark OpenAI 兼容对话端点，API Key 单档案 `profile_volcengine_openai_v1`，chat 端点模式 opt-in）。
 - [通义百炼 账号接入](通义百炼账号接入.md)：M3 媒体供应商、对话批补对话（万相 wan 系视频，DashScope 异步任务 + `X-DashScope-Async` 创建头 + OpenAI 兼容模式对话端点，API Key 单档案 `profile_qwen_openai_v1`，chat 端点模式 opt-in，不承接 TTS）。
 - [DeepSeek 账号接入](DeepSeek账号接入.md)
+- [Kimi（moonshot）账号接入](Kimi账号接入.md)：已实施（2026-11-30 用户裁决：仅 API Key、OpenAI Chat + Responses + Anthropic Messages、`vendor_code=moonshot`）；registry/目录/seed/gateway 认证与计价/J1 探针/前端已落地，真实 Key 三协议面、余额与缓存 usage 冒烟通过；OAuth 退场批已于 2026-11-30 完成，合并树 32/39 计数与网关路径（两面账户创建、profile 派生、协议预筛、usage 落库）已验证，仅真实 Key 经网关的成功链路待补（凭据未持久化）。
 - [Gemini 账号接入](Gemini账号接入.md)
 - [Gemini 协议兼容设计](Gemini协议兼容设计.md)
 - [账户内 API Key 故障隔离设计](账户内APIKey故障隔离设计.md)
@@ -221,7 +217,7 @@
 
 - `docs/architecture/架构总览.md` 只保留产品目标、技术选型、模块边界和跨模块关系。
 - 具体页面字段、接口清单、默认参数、运行策略、功能流程和存储细节统一写入本目录。
-- GPT OAuth / API Key 账号接入要求优先看 [OpenAI 账号接入](OpenAI账号接入.md)，通用功能细节优先看 [核心功能设计](核心功能设计.md)。
+- GPT API Key 账号接入要求优先看 [OpenAI 账号接入](OpenAI账号接入.md)，通用功能细节优先看 [核心功能设计](核心功能设计.md)。
 - 新增或调整站内 AI 问答、会话、消息、聊天 SSE、动态虚拟列表、Markdown / LaTeX / Mermaid 渲染或后续 MCP / Skill 规划时，优先更新 [AI 问答设计](AI问答设计.md)；涉及上下文 checkpoint、主动压缩、图片资产、隐藏图片说明、token / 请求体预算时同步更新 [AI 问答上下文管理设计](AI问答上下文管理设计.md)；如果影响网关入口、API Key、审计或存储，再同步对应专题文档。
 - 新增或调整客户端网关入口、无 `/v1` 入口、系统后台前缀、Base URL 拼接或 OpenAI `/v1` 归一化时，优先更新 [客户端网关入口路径设计](客户端网关入口路径设计.md)。
 - 新增或调整客户端请求进入上游前的入口保护、认证预检、请求体保护、客户端画像、候选账号筛选、请求头过滤、请求体归一化、模型映射或上游请求准备时，优先更新 [请求处理分层设计](请求处理分层设计.md)；如果同时影响上游返回、SSE、流式事件或账号响应侧副作用，再同步返回侧相关文档。
@@ -238,15 +234,15 @@
 - 新增或调整添加账户的供应商卡片墙交互、供应商图标映射、`ProviderIcon` 组件或其接入面时，优先更新 [供应商卡片选择与图标设计](供应商卡片选择与图标设计.md)，再按影响同步 [客户端画像与混合供应商边界设计](客户端画像与混合路由设计.md) 和 [通用组件规范](../architecture/frontend/通用组件规范.md)；不得为图标引入运行时网络请求或数据库字段。
 - 新增或调整同一 API Key 账户内多个上游 Key 的轮询 / 权重、Key 级会话亲和、Key 级故障隔离、Key 冷却探测、Key 池派生可用性或 Key 状态展示时，优先更新 [OpenAI 账号接入](OpenAI账号接入.md)、[账户内 API Key 故障隔离设计](账户内APIKey故障隔离设计.md) 和 [账户内 API Key 会话亲和设计](账户内APIKey会话亲和设计.md)；如果影响切号、屏蔽、后台恢复或错误兜底，再同步 [网关错误处理完整链路](网关错误处理完整链路.md) 和 [网关异常重试与兜底策略](网关异常重试与兜底策略.md)。
 - 新增或调整 GPT 账户 `service_tier`、Fast / Priority / Flex、reasoning effort、协议族值域、供应商级显示、思考级别向下兼容降级、Codex Max / Ultra、Responses Multi-agent Beta、账户强制覆盖或 Codex `/models` reasoning / service tier 能力时，优先更新 [GPT 请求服务等级与思考级别覆盖设计](GPT请求服务等级与思考级别覆盖设计.md)，再按影响同步 [OpenAI 账号接入](OpenAI账号接入.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[账户模型限制设计](账户模型限制设计.md)、[自定义模型与模型映射设计](自定义模型与模型映射设计.md) 和 [请求处理分层设计](请求处理分层设计.md)。
-- 新增或调整 Anthropic 官方直连、API Key 账户类型、Workload Identity 官方能力调研及重新开放条件、Anthropic 订阅 OAuth / Claude Code token 真实验证结论、Claude Code 客户端画像、Anthropic Messages 协议档案、Anthropic 模型目录、Anthropic usage / prompt cache / thinking 统计、Anthropic 本地入口或 Anthropic 账户测试时，优先更新 [Anthropic 账号接入](Anthropic账号接入.md)、[Claude Code 客户端画像兼容设计](ClaudeCode客户端画像兼容设计.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md)、[响应语义检查管线设计](响应语义检查管线设计.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
+- 新增或调整 Anthropic 官方直连、API Key 账户、Claude Code 客户端画像、Anthropic Messages 协议族、Anthropic 模型目录、Anthropic usage / prompt cache / thinking 统计、Anthropic 本地入口或 Anthropic 账户测试时，优先更新 [Anthropic 账号接入](Anthropic账号接入.md)、[Claude Code 客户端画像兼容设计](ClaudeCode客户端画像兼容设计.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md)、[响应语义检查管线设计](响应语义检查管线设计.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。Anthropic 订阅 OAuth / Claude Code token 验证与 Workload Identity 均已于 2026-11-30 退场，不再作为现行能力入口。
 - 新增或调整 OpenAI Chat / Responses 下游请求到 Anthropic Messages 上游的协议桥接文档时，注意 `hybrid` 与 `openai` 兼容账户已随 2026-11-05 退役，且 2026-11-07 起跨协议模型映射整体退役：现行入口映射只保留同族 pair（7 个文本/媒体协议等价 pair + 2026-11-26 目标新增的 `images`/`embeddings`/`rerank` 本域改名，共 10 个），不含任何 Responses→Chat Completions bridge；历史桥接设计 [OpenAI 到 Anthropic Messages 协议桥接设计](OpenAI到Anthropic协议桥接设计.md) 仅作背景（与本次退役无关），如果涉及 hosted tools、thinking、图片文件、structured output、MCP、computer、code execution、image_generation 或 compact 高兼容能力，再同步 [OpenAI 到 Anthropic 高兼容能力矩阵](OpenAI到Anthropic高兼容能力矩阵.md)，并按影响同步 [Anthropic 账号接入](Anthropic账号接入.md)、[自定义模型与模型映射设计](自定义模型与模型映射设计.md) 和 [请求处理分层设计](请求处理分层设计.md)。如果涉及 OpenAI `file_id`、`/v1/files`、Vector Stores 或 Responses `file_search` 本地承接，还必须同步 [OpenAI 兼容 Files 与 File Search 本地运行时设计](OpenAI兼容Files与FileSearch本地运行时设计.md)；如果涉及 `code_interpreter`、`computer`、`mcp`、`shell`、`skills` 或 `tool_search` 真实执行器，还必须同步 [OpenAI 托管工具运行时设计](OpenAI托管工具运行时设计.md)。
 - 新增或调整 Anthropic Messages 下游请求到 OpenAI Chat Completions 上游的协议桥接文档时，注意 `hybrid`/`messages -> chat_completions` 入口映射已退役，历史设计 [Anthropic Messages 转 Chat Completions 协议转换设计](AnthropicMessages转Chat协议转换设计.md) 仅作背景，再按影响同步 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)、[AI 账户导入协议](AI账户导入协议.md) 和 [请求处理分层设计](请求处理分层设计.md)。
 - 新增或调整跨协议桥接框架、统一中间表示、协议能力矩阵、guidance-first 策略、新协议正反向接入模板或 OpenAI / Anthropic / Gemini native 之间新增互转方向时，优先更新 [协议桥接框架设计](协议桥接框架设计.md)（该文档已带 2026-11-07 退役标注：跨协议映射不得作为现行能力恢复，新方向须先经用户裁决），再同步 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)、对应供应商协议兼容文档、[请求处理分层设计](请求处理分层设计.md) 和相关计划。
 - （已随 2026-11-07 退役）Codex `/v1/responses` 到 OpenAI-compatible Chat Completions 的协议转换、Chat SSE 到 Responses SSE 事件映射、工具调用映射、reasoning 字段处理或供应商桥接启用条件不再是现行能力；[Codex Responses 转 Chat 协议转换设计](Codex%20Responses转Chat协议转换设计.md) 仅作历史截面保留，不再按其新增实现。
-- 新增或调整智谱 GLM 通用 API、GLM Coding Plan（三种官方端点及其独立 profile）、GLM OpenAI 兼容档案、GLM Anthropic / Claude Code 兼容档案、GLM 模型目录、GLM 价格口径或 GLM 账户测试时，优先更新 [智谱 GLM 账号接入](智谱GLM账号接入.md)、[GLM 三协议适配方案](../plans/计划-20260908T162203434Z-GLM三协议适配方案.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)（原 GLM Codex bridge 与 [Codex Responses 转 Chat 协议转换设计](Codex%20Responses转Chat协议转换设计.md) 引用已随 2026-11-07 bridge 退役，后者仅作历史截面）。
-- 新增或调整 DeepSeek OpenAI-compatible、DeepSeek Anthropic / Claude Code 兼容档案、DeepSeek 协议档案、DeepSeek 特殊参数、DeepSeek 模型目录、DeepSeek 价格口径或 DeepSeek 账户测试时，优先更新 [DeepSeek 账号接入](DeepSeek账号接入.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
-- 新增或调整 Gemini API Key、`code_assist|google_one|ai_studio` OAuth、Code Assist runtime、Gemini native GenerateContent / Count Tokens / Interactions、`gemini-cli` 网关兼容、Gemini OpenAI compatibility、模型目录、usage / price 或账户测试时，优先更新 [Gemini 账号接入](Gemini账号接入.md)、[官方可落地 OAuth 账户接入设计](官方可落地OAuth账户接入设计.md)、[Gemini 协议兼容设计](Gemini协议兼容设计.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
-- 新增或调整 xAI API Key、Grok OAuth / SSO device flow、Responses-only 能力、OpenAI Chat / Responses 档案、模型目录、usage / price 或账户测试时，优先更新 [xAI / Grok 账号接入](xAI账号接入.md)、[官方可落地 OAuth 账户接入设计](官方可落地OAuth账户接入设计.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md)、[AI 账户上游接口能力设计](AI账户上游接口能力设计.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
+- 新增或调整智谱 GLM 通用 API、GLM Coding Plan（两个官方 preset：`glm_general_openai_v1` 与 `glm_coding_anthropic_v1`）、GLM 模型目录、GLM 价格口径或 GLM 账户测试时，优先更新 [智谱 GLM 账号接入](智谱GLM账号接入.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)（原 GLM Codex bridge 与 [Codex Responses 转 Chat 协议转换设计](Codex%20Responses转Chat协议转换设计.md) 引用已随 2026-11-07 bridge 退役，后者仅作历史截面；`glm_coding_openai_v1` 已随 2026-11-30 账户退场删除）。
+- 新增或调整 DeepSeek OpenAI-compatible、DeepSeek Anthropic / Claude Code 兼容协议族、DeepSeek 特殊参数、DeepSeek 模型目录、DeepSeek 价格口径或 DeepSeek 账户测试时，优先更新 [DeepSeek 账号接入](DeepSeek账号接入.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
+- 新增或调整 Gemini API Key、Gemini native GenerateContent / Count Tokens / Interactions、`gemini-cli` 网关兼容、Gemini OpenAI compatibility、模型目录、usage / price 或账户测试时，优先更新 [Gemini 账号接入](Gemini账号接入.md)、[Gemini 协议兼容设计](Gemini协议兼容设计.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
+- 新增或调整 xAI API Key、Responses-only 能力、OpenAI Chat / Responses 档案、模型目录、usage / price 或账户测试时，优先更新 [xAI / Grok 账号接入](xAI账号接入.md)、[厂商模型目录更新与清洗指南](厂商模型目录更新与清洗指南.md)、[模型价格与用量统计口径](模型价格与用量统计口径.md)、[AI 账户上游接口能力设计](AI账户上游接口能力设计.md) 和 [自定义模型与模型映射设计](自定义模型与模型映射设计.md)。
 - 新增或调整正常账户周期健康检测、长期空闲账户探活、健康检测字段、后台检测队列、健康检测前端展示或与真实成功流量的健康信号关系时，优先更新 [账号健康检测设计](账号健康检测设计.md)，再按影响同步 [OpenAI 账号接入](OpenAI账号接入.md)、[网关异常重试与兜底策略](网关异常重试与兜底策略.md) 和 [接口契约与权限矩阵](接口契约与权限矩阵.md)。
 - 新增或调整管理 API、网关接口、响应结构、错误语义、分页筛选或权限摘要时，优先更新 [接口契约与权限矩阵](接口契约与权限矩阵.md)。
 - 新增或调整代理档案、代理池、池成员、账户代理绑定、代理健康参与分配或代理出口一致性时，优先更新 [代理池设计](代理池设计.md) 与 [核心功能设计](核心功能设计.md) §代理管理，再同步 [接口契约与权限矩阵](接口契约与权限矩阵.md)、[AI 账户导入协议](AI账户导入协议.md)、[AI 账户批量编辑设计](AI账户批量编辑设计.md)、[AI 账户上游余额查询设计](AI账户上游余额查询设计.md)、[AI 账户错误语义与状态变更边界](AI账户错误语义与状态变更边界.md) 和 [PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)。

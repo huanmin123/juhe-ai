@@ -232,6 +232,17 @@ var billingPolicies = []*billingPolicy{
 		cacheWriteIncludedInInput: true,
 		labels:                    defaultTokenBillingLabels,
 	},
+	{
+		// 2026-11-30 Kimi（moonshot）接入批：provider 级策略按 OpenAI 面语义
+		//（Chat/Responses 的 input 含缓存读/写，策略内扣除）。同一 vendor 的
+		// Anthropic Messages 面 input_tokens 不含缓存，由 gateway 请求级传
+		// CostInput.CacheAccounting=excluded 覆盖两个布尔（见
+		// BuildCostBreakdown 的请求级覆盖块）；全局策略不被改写。
+		id:                        "moonshot",
+		cacheReadIncludedInInput:  true,
+		cacheWriteIncludedInInput: true,
+		labels:                    defaultTokenBillingLabels,
+	},
 }
 
 // billingPolicyForProvider mirrors providerBillingPolicyForProvider
@@ -283,6 +294,22 @@ func BuildCostBreakdown(pricing *Pricing, input CostInput) *CostBreakdown {
 	policy := billingPolicyForProvider(pricing.ProviderCode)
 	if policy == nil {
 		return nil
+	}
+	// 请求级缓存计入语义覆盖（Kimi（moonshot）账号接入设计「计价」）：同一
+	// vendor 的 OpenAI 面 input 含缓存、Anthropic Messages 面 input 不含缓存，
+	// provider 级 policy 无法按协议面区分。显式 included/excluded 时拷贝
+	// policy 再覆盖两个布尔（不得修改全局 policy）；空值跟随 policy。
+	if input.CacheAccounting != "" {
+		overridden := *policy
+		switch input.CacheAccounting {
+		case CacheAccountingIncluded:
+			overridden.cacheReadIncludedInInput = true
+			overridden.cacheWriteIncludedInInput = true
+		case CacheAccountingExcluded:
+			overridden.cacheReadIncludedInInput = false
+			overridden.cacheWriteIncludedInInput = false
+		}
+		policy = &overridden
 	}
 	breakdown := policy.buildCostBreakdown(pricing, input)
 	if breakdown == nil {

@@ -1,13 +1,9 @@
 package recordmaintenance
 
 import (
-	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/retention"
 )
 
 // ---- OpenStore 与列探测 ----
@@ -24,7 +20,7 @@ func TestIsDuplicateColumnErrorVariants(t *testing.T) {
 	}
 }
 
-// ---- Drainer 配置回退与快照批量降级 ----
+// ---- Drainer 配置回退 ----
 
 func TestDrainerConfigFallbacks(t *testing.T) {
 	drainer := &Drainer{}
@@ -43,62 +39,5 @@ func TestDrainerConfigFallbacks(t *testing.T) {
 	custom := &Drainer{BatchSize: 7, FlushInterval: time.Second, RetryDelay: 2 * time.Second}
 	if custom.batchSize() != 7 || custom.flushInterval() != time.Second || custom.retryDelay() != 2*time.Second {
 		t.Fatalf("自定义配置应生效")
-	}
-}
-
-type woPlainRunner struct {
-	runs []retention.RecordMaintenanceJob
-	err  error
-}
-
-func (r *woPlainRunner) RunOnce(_ context.Context, job retention.RecordMaintenanceJob) (map[string]any, error) {
-	r.runs = append(r.runs, job)
-	return nil, r.err
-}
-
-type woBatchRunner struct {
-	woPlainRunner
-	batches int
-	err     error
-}
-
-func (r *woBatchRunner) RunAccountUsageSnapshotUpserts(_ context.Context, jobs []retention.RecordMaintenanceJob) (map[string]any, error) {
-	r.batches++
-	r.runs = append(r.runs, jobs...)
-	return nil, r.err
-}
-
-func TestRunSnapshotUpsertRunBatchAndFallback(t *testing.T) {
-	ctx := context.Background()
-	jobs := []retention.RecordMaintenanceJob{{Type: "account_usage_snapshot_upsert"}, {Type: "account_usage_snapshot_upsert"}}
-	// 未实现批量接口：逐行执行。
-	plain := &woPlainRunner{}
-	drainer := &Drainer{Runner: plain}
-	if err := drainer.runSnapshotUpsertRun(ctx, jobs); err != nil {
-		t.Fatalf("逐行执行不应报错: %v", err)
-	}
-	if len(plain.runs) != len(jobs) {
-		t.Fatalf("逐行应执行 %d 次: %d", len(jobs), len(plain.runs))
-	}
-	// 实现批量接口：合并为一次往返。
-	batch := &woBatchRunner{}
-	batchDrainer := &Drainer{Runner: batch}
-	if err := batchDrainer.runSnapshotUpsertRun(ctx, jobs); err != nil {
-		t.Fatalf("批量执行不应报错: %v", err)
-	}
-	if batch.batches != 1 || len(batch.runs) != len(jobs) {
-		t.Fatalf("批量应一次往返处理全部任务: %d %d", batch.batches, len(batch.runs))
-	}
-	// 批量失败错误上抛。
-	failing := &woBatchRunner{err: errors.New("batch failed")}
-	failingDrainer := &Drainer{Runner: failing}
-	if err := failingDrainer.runSnapshotUpsertRun(ctx, jobs); err == nil || !strings.Contains(err.Error(), "batch failed") {
-		t.Fatalf("批量失败应上抛: %v", err)
-	}
-	// 逐行失败错误上抛。
-	failingPlain := &woPlainRunner{err: errors.New("row failed")}
-	rowDrainer := &Drainer{Runner: failingPlain}
-	if err := rowDrainer.runSnapshotUpsertRun(ctx, jobs[:1]); err == nil || !strings.Contains(err.Error(), "row failed") {
-		t.Fatalf("逐行失败应上抛: %v", err)
 	}
 }

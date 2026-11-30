@@ -18,7 +18,7 @@ func wgValidDirectInput(t *testing.T, secret string) DirectInput {
 		Account: DirectAccount{
 			ID: "acct-in", ConfigRevision: 2, DispatchRevision: 3,
 			Provider: "gpt", ProtocolCode: "openai", ProtocolVersion: "v1",
-			Type: "api_key", Status: "active", Schedulable: true,
+			Status: "active", Schedulable: true,
 			EndpointMode: "chat_json", HealthModel: "gpt-test",
 			CredentialsEncrypted: credentials,
 			ConnectionBaseURL:    "https://api.test/v1",
@@ -31,7 +31,8 @@ func wgValidDirectInput(t *testing.T, secret string) DirectInput {
 	}
 }
 
-// TestToInputSuccessPaths 覆盖 api_key 与 OAuth 两条成功装配路径。
+// TestToInputSuccessPaths 覆盖 API Key 成功装配路径（OAuth 装配臂已随账户
+// 类型维度退场删除，PLAN-20261130T030430596Z）。
 func TestToInputSuccessPaths(t *testing.T) {
 	secret := "toinput-secret"
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
@@ -44,23 +45,6 @@ func TestToInputSuccessPaths(t *testing.T) {
 	}
 	if input.Provider != "gpt" || input.EndpointMode != "chat_json" || !input.Eligibility.BoundGroup {
 		t.Fatalf("输入协议/资格错误: %+v", input)
-	}
-	// OAuth 形态：access_token + expires_at + account_id + quota project。
-	oauth := wgValidDirectInput(t, secret)
-	oauth.Account.Type = "oauth"
-	oauth.Account.EndpointMode = "responses_sse"
-	oauth.Account.OAuthType = "chatgpt"
-	oauth.Account.CredentialsEncrypted = mustEnvelopeJSON(t, secret,
-		`{"access_token":"tok-1","expires_at":"2027-09-10T12:00:00Z","account_id":"chatgpt-1","quota_project_id":"qp","project_id":"pj"}`)
-	oauthInput, err := oauth.ToInput(secret, now)
-	if err != nil {
-		t.Fatalf("OAuth 装配必须成功: %v", err)
-	}
-	if oauthInput.OAuthAccess == nil || oauthInput.OAuthAccountID != "chatgpt-1" || oauthInput.OAuthQuotaProjectID != "qp" || oauthInput.OAuthType != "chatgpt" || oauthInput.OAuthProjectID != "pj" {
-		t.Fatalf("OAuth 附加字段错误: %+v", oauthInput)
-	}
-	if oauthInput.OAuthExpiresAt == nil || !oauthInput.OAuthExpiresAt.After(now) {
-		t.Fatalf("OAuth 过期时间必须保留: %v", oauthInput.OAuthExpiresAt)
 	}
 }
 
@@ -102,14 +86,14 @@ func TestToInputRejectsInvalidMutations(t *testing.T) {
 	// 授权可用但 binding id 不匹配（binding 校验先于 source 检查）。
 	fullSource := base
 	fullSource.Authorization = &DirectAuthorization{ID: "auth-2", Status: "active"}
-	fullSource.Source = &DirectSource{ID: "src-1", ConfigRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: mustEnvelopeJSON(t, secret, `{"api_key":"sk-2"}`)}
+	fullSource.Source = &DirectSource{ID: "src-1", ConfigRevision: 1, Provider: "gpt", Status: "active", Schedulable: true, CredentialsEncrypted: mustEnvelopeJSON(t, secret, `{"api_key":"sk-2"}`)}
 	if _, err := fullSource.ToInput(secret, now); err == nil || !strings.Contains(err.Error(), "不匹配") {
 		t.Fatalf("binding id 不匹配必须报错: %v", err)
 	}
 	// binding 匹配但物理来源 provider 不支持。
 	badSource := base
 	badSource.Authorization = &DirectAuthorization{ID: "auth-1", Status: "active"}
-	badSource.Source = &DirectSource{ID: "src-1", ConfigRevision: 1, Provider: "gopher", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: mustEnvelopeJSON(t, secret, `{"api_key":"sk-2"}`)}
+	badSource.Source = &DirectSource{ID: "src-1", ConfigRevision: 1, Provider: "gopher", Status: "active", Schedulable: true, CredentialsEncrypted: mustEnvelopeJSON(t, secret, `{"api_key":"sk-2"}`)}
 	if _, err := badSource.ToInput(secret, now); err == nil || !strings.Contains(err.Error(), "物理来源") {
 		t.Fatalf("不支持来源必须报错: %v", err)
 	}
@@ -119,21 +103,8 @@ func TestToInputRejectsInvalidMutations(t *testing.T) {
 	if _, err := cooldown.ToInput(secret, now); err == nil || !strings.Contains(err.Error(), "fence") {
 		t.Fatalf("冷却账户缺 fence 必须报错: %v", err)
 	}
-	// Google OAuth code_assist 只支持 GenerateContent（Interactions 形态先
-	// 通过资格校验，再在 base URL 之后被显式拒绝）。oauth_type 运行时来源是
-	// accounts.oauth_type 列。
-	gemini := base
-	gemini.Account.Type = "google_oauth"
-	gemini.Account.Provider = "gemini"
-	gemini.Account.ProtocolProfileID = "profile_gemini_native_v1beta"
-	gemini.Account.ProtocolCode = "gemini"
-	gemini.Account.ProtocolVersion = "v1beta"
-	gemini.Account.EndpointMode = "interactions_json"
-	gemini.Account.OAuthType = "code_assist"
-	gemini.Account.CredentialsEncrypted = mustEnvelopeJSON(t, secret, `{"access_token":"tok","expires_at":"2027-09-10T12:00:00Z"}`)
-	if _, err := gemini.ToInput(secret, now); err == nil || !strings.Contains(err.Error(), "GenerateContent") {
-		t.Fatalf("code_assist 必须限定 GenerateContent: %v", err)
-	}
+	// Google OAuth code_assist 的 GenerateContent 限定臂已随账户类型维度
+	// 退场删除（PLAN-20261130T030430596Z）。
 	// api_key 池为空。
 	emptyKeys := base
 	emptyKeys.Account.CredentialsEncrypted = mustEnvelopeJSON(t, secret, `{"base_url":"https://api.test"}`)
@@ -147,7 +118,7 @@ func TestValidateDirectAccountMatrix(t *testing.T) {
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
 	valid := DirectAccount{
 		ID: "acct", ConfigRevision: 1, DispatchRevision: 1,
-		Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "gpt", Status: "active", Schedulable: true,
 		EndpointMode: "chat_json", HealthModel: "gpt-x", CredentialsEncrypted: "envelope",
 	}
 	if err := validateDirectAccount(valid, now); err != nil {
@@ -159,7 +130,6 @@ func TestValidateDirectAccountMatrix(t *testing.T) {
 	}{
 		{"缺 ID", func(a *DirectAccount) { a.ID = " " }},
 		{"revision 0", func(a *DirectAccount) { a.ConfigRevision = 0 }},
-		{"type 不支持", func(a *DirectAccount) { a.Type = "gopher" }},
 		{"状态不可探活", func(a *DirectAccount) { a.Status = "disabled" }},
 		{"active 不可调度", func(a *DirectAccount) { a.Schedulable = false }},
 		{"已到期", func(a *DirectAccount) { expired := now.Add(-time.Hour); a.AccountExpiresAt = &expired }},

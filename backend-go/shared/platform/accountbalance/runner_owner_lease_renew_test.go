@@ -49,7 +49,7 @@ func renewManualInputs(t *testing.T, count int, issuedAt time.Time) []Input {
 		accountID := "acct-renew-" + strings.Repeat("x", index+1)
 		inputs = append(inputs, Input{
 			AccountID: accountID, SystemAccountID: "sys-renew", InputVersion: 1, ConfigRevision: 1,
-			Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+			Provider: "openai", Status: "active", Schedulable: true,
 			BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 			APIKey: credential, Trigger: TriggerManual, IssuedAt: issuedAt, ExpiresAt: issuedAt.Add(time.Minute),
 		})

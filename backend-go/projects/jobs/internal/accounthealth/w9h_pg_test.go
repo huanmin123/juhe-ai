@@ -501,7 +501,7 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 		effective_source_type, activated_at, created_by, created_at, updated_at
 	) VALUES ('w9h-auth-1', 'account', 'w9h-din-src', 'sys_admin', 'sys_admin', 'health_check', 'active',
 		'direct', $1, 'w9h', $2, $3)`, w9hFixtureNow, w9hFixtureNow, w9hFixtureNow)
-	w9hSeedBusinessAccount(t, db, "w9h-din-2", "gpt", "profile_gpt_openai_v1", "oauth", "active", "responses_json", sql.NullString{String: "w9h-din-src", Valid: true}, sql.NullString{String: "w9h-auth-1", Valid: true})
+	w9hSeedBusinessAccount(t, db, "w9h-din-2", "gpt", "profile_gpt_openai_v1", "api_key", "active", "responses_json", sql.NullString{String: "w9h-din-src", Valid: true}, sql.NullString{String: "w9h-auth-1", Valid: true})
 
 	w9hMustExec(t, db, `UPDATE juhe_business.group_accounts SET account_authorization_id = 'w9h-auth-1' WHERE account_id = 'w9h-din-2'`)
 
@@ -557,8 +557,8 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 			}
 			// DirectAccount.Provider 是账户 vendor（deepseek），不是 wire
 			// protocol；deepseek chat 的协议映射由 profile 决定（openai）。
-			if input.Type != "api_key" || input.Provider != "deepseek" {
-				t.Fatalf("provider=%q type=%q", input.Provider, input.Type)
+			if input.Provider != "deepseek" {
+				t.Fatalf("provider=%q", input.Provider)
 			}
 		}
 		if input.AccountID == "w9h-din-2" {
@@ -568,14 +568,11 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 			if input.Eligibility.SourceConfigRevision == nil || *input.Eligibility.SourceConfigRevision != 1 {
 				t.Fatalf("source revision=%v", input.Eligibility.SourceConfigRevision)
 			}
-			if input.OAuthAccess == nil {
-				t.Fatal("oauth access envelope missing")
+			if len(input.APIKeys) != 1 || input.APIKeys[0].Fingerprint == "" {
+				t.Fatalf("api keys=%+v", input.APIKeys)
 			}
 			if input.BaseURL != "https://chatgpt.com/backend-api/codex" {
 				t.Fatalf("codex base url=%q", input.BaseURL)
-			}
-			if input.OAuthExpiresAt == nil || !input.OAuthExpiresAt.After(time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)) {
-				t.Fatalf("oauth expires=%v", input.OAuthExpiresAt)
 			}
 		}
 	}

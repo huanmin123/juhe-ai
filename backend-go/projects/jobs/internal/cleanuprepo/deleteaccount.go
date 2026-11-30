@@ -809,14 +809,14 @@ func (s *DeletedAccountStore) logicallyDeleteAccountsTx(ctx context.Context, tx 
 		// 供应商身份按目标列集判定：generic_http / 空 vendor 账户已退役（DB
 		// CHECK 禁止），这里只需按真实厂商 vendor_code 筛选健康投影；纯媒体
 		// minimax 不参与 J1 对话健康投影，volcengine/qwen 的对话形态自本批起
-		// 进入 J1，删除时必须同样写 tombstone。
+		// 进入 J1，删除时必须同样写 tombstone。账户类型维度已随 revision 39
+		// DROP（PLAN-20261130T030430596Z），不再按 type 过滤。
 		tombstones, err := queryRows(ctx, tx, s.Business.Bind(fmt.Sprintf(`
 	      SELECT id, config_revision, dispatch_revision
 	      FROM %s
 	      WHERE deleted_at = ?
 	        AND id IN (%s)
 	        AND vendor_code IN ('gpt', 'xai', 'anthropic', 'deepseek', 'glm', 'gemini', 'volcengine', 'qwen')
-	        AND type IN ('api_key', 'oauth', 'google_oauth')
       ORDER BY id ASC%s
 		`, s.table("accounts"), placeholderList(len(deletedIDs)), lockSuffix)),
 			append([]any{deletedAt}, stringSliceToAny(deletedIDs)...)...)

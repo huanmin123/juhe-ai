@@ -19,31 +19,11 @@ func (w16fTimeoutNetError) Error() string   { return "w16f 网络超时" }
 func (w16fTimeoutNetError) Timeout() bool   { return true }
 func (w16fTimeoutNetError) Temporary() bool { return true }
 
-// TestW16fValidateInputOAuthArms 覆盖 validateInput 的 OAuth 到期与
-// Code Assist 缺 project_id 臂。
-func TestW16fValidateInputOAuthArms(t *testing.T) {
-	// OAuth access token 已到期。
-	expired := testInput("https://api.example.com", "responses_json")
-	expired.Type = "oauth"
-	expired.OAuthExpiresAt = ptrTime(time.Now().UTC().Add(-time.Minute))
-	if err := validateInput(expired, ProbeOptions{}); err == nil || !strings.Contains(err.Error(), "OAuth access token 已到期") {
-		t.Fatalf("OAuth 到期必须报错: %v", err)
-	}
-	// google_oauth + code_assist 缺 project_id。
-	assist := testInput("https://example.com", "generate_content_json")
-	assist.ProtocolProfileID = "profile_gemini_native_v1beta"
-	assist.Provider = "gemini"
-	assist.ProtocolVersion = "v1beta"
-	assist.Type = "google_oauth"
-	assist.OAuthType = "code_assist"
-	assist.OAuthExpiresAt = ptrTime(time.Now().UTC().Add(time.Hour))
-	if err := validateInput(assist, ProbeOptions{}); err == nil || !strings.Contains(err.Error(), "Code Assist") {
-		t.Fatalf("code_assist 缺 project_id 必须报错: %v", err)
-	}
-}
+// OAuth 到期与 Code Assist 缺 project_id 的 validateInput 臂已随账户类型
+// 维度退场删除（PLAN-20261130T030430596Z）。
 
 // TestW16fBuildProbeRequestArms 覆盖 buildProbeRequest 的未知 endpoint mode
-// 与 codeAssist 请求包装臂。
+// 臂。Code Assist 请求包装臂已随 OAuth 账户形态退场删除。
 func TestW16fBuildProbeRequestArms(t *testing.T) {
 	base, err := url.Parse("https://api.example.com")
 	if err != nil {
@@ -54,20 +34,6 @@ func TestW16fBuildProbeRequestArms(t *testing.T) {
 	unknown.EndpointMode = "w16f-unknown"
 	if _, err := buildProbeRequest(context.Background(), base, unknown, "token", testChallenge); err == nil || !strings.Contains(err.Error(), "未冻结的 endpoint mode") {
 		t.Fatalf("未知 mode 必须报错: %v", err)
-	}
-	// codeAssist 包装：gemini 协议 + google_oauth code_assist。
-	assist := testInput("https://cloudcode-pa.googleapis.com", "generate_content_json")
-	assist.ProtocolProfileID = "profile_gemini_native_v1beta"
-	assist.Provider = "gemini"
-	assist.Type = "google_oauth"
-	assist.OAuthType = "code_assist"
-	assist.OAuthProjectID = "w16f-project"
-	request, err := buildProbeRequest(context.Background(), base, assist, "token", testChallenge)
-	if err != nil {
-		t.Fatalf("codeAssist 请求必须构造成功: %v", err)
-	}
-	if !strings.Contains(request.URL.Path, "v1internal") {
-		t.Fatalf("codeAssist 必须改写路径: %s", request.URL.Path)
 	}
 }
 
@@ -154,7 +120,7 @@ func w16fDirectFixture(t *testing.T) (DirectInput, time.Time) {
 		Account: DirectAccount{
 			ID: "w16f-acc", ConfigRevision: 1, DispatchRevision: 1,
 			Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1",
-			Type: "api_key", Status: "active", Schedulable: true,
+			Status: "active", Schedulable: true,
 			EndpointMode: "chat_json", HealthModel: "w16f-model",
 			CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.aggregate.test/v1",
 		},
@@ -176,7 +142,7 @@ func w16fSource(t *testing.T, provider, profile, code string) *DirectSource {
 	return &DirectSource{
 		ID: "w16f-src", ConfigRevision: 1, Provider: provider,
 		ProtocolProfileID: profile, ProtocolCode: code, ProtocolVersion: "v1",
-		Type: "api_key", Status: "active", Schedulable: true,
+		Status: "active", Schedulable: true,
 		CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.aggregate.test/v1",
 	}
 }
@@ -194,50 +160,17 @@ func TestW16fToInputSourceMetadataArms(t *testing.T) {
 	}
 }
 
-// TestW16fToInputChatGPTUserIDFallback 覆盖 OAuth chatgpt_user_id 回退臂。
-func TestW16fToInputChatGPTUserIDFallback(t *testing.T) {
-	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
-	credentials, err := EncryptV1Envelope("w16f-secret", []byte(`{"access_token":"at-w16f","expires_at":"2027-01-01T00:00:00Z","chatgpt_user_id":"w16f-user"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	direct := DirectInput{
-		Account: DirectAccount{
-			ID: "w16f-oauth", ConfigRevision: 1, DispatchRevision: 1,
-			Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1",
-			Type: "oauth", Status: "active", Schedulable: true,
-			EndpointMode: "responses_json", HealthModel: "w16f-model",
-			CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.aggregate.test/v1",
-		},
-		Binding:      DirectBinding{GroupID: "w16f-group", Enabled: true},
-		InputVersion: 1,
-		IssuedAt:     now.Add(-time.Minute),
-		ExpiresAt:    now.Add(time.Hour),
-		TLSPolicy:    "j1-direct-upstream-v1",
-	}
-	input, err := direct.ToInput("w16f-secret", now)
-	if err != nil {
-		t.Fatalf("oauth ToInput 必须成功: %v", err)
-	}
-	if input.OAuthAccountID != "w16f-user" {
-		t.Fatalf("chatgpt_user_id 必须回退为账户 ID: %q", input.OAuthAccountID)
-	}
-}
-
-// TestW16fDirectProfileAndBaseURLArms 覆盖 isSupportedDirectProfile 的 xai
-// provider 不匹配臂与 generic/hybrid 档案退役事实（供应商解耦后 base_url 单源
-// 连接行，协议分叉不再在输入层承担）。
 func TestW16fDirectProfileAndBaseURLArms(t *testing.T) {
-	if isSupportedDirectProfile("profile_xai_openai_v1", "gpt", "api_key", "chat_json") {
+	if isSupportedDirectProfile("profile_xai_openai_v1", "gpt", "chat_json") {
 		t.Fatal("xai profile 配 gpt provider 必须不支持")
 	}
-	if isSupportedDirectProfile("profile_generic_openai_v1", "", "api_key", "chat_json") {
+	if isSupportedDirectProfile("profile_generic_openai_v1", "", "chat_json") {
 		t.Fatal("generic openai 档案已退役，必须不支持")
 	}
-	if isSupportedDirectProfile("profile_gpt_openai_v1", "openai", "api_key", "chat_json") {
+	if isSupportedDirectProfile("profile_gpt_openai_v1", "openai", "chat_json") {
 		t.Fatal("openai 兼容档案已退役，必须不支持")
 	}
-	if isSupportedDirectProfile("profile_hybrid_openai_chat_v1", "hybrid", "api_key", "chat_json") {
+	if isSupportedDirectProfile("profile_hybrid_openai_chat_v1", "hybrid", "chat_json") {
 		t.Fatal("hybrid 档案已退役，必须不支持")
 	}
 	if _, ok := ConnectionPresetProfileID("minimax_media"); ok {

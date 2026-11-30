@@ -37,7 +37,6 @@ type Candidate struct {
 	InputVersion          int64       `json:"input_version"`
 	ConfigRevision        int64       `json:"config_revision"`
 	Provider              string      `json:"provider"`
-	Type                  string      `json:"type"`
 	Status                string      `json:"status"`
 	Schedulable           bool        `json:"schedulable"`
 	CredentialFingerprint string      `json:"credential_fingerprint"`
@@ -75,7 +74,6 @@ type Input struct {
 	InputVersion    int64  `json:"input_version"`
 	ConfigRevision  int64  `json:"config_revision"`
 	Provider        string `json:"provider"`
-	Type            string `json:"type"`
 	Status          string `json:"status"`
 	// 与 Candidate 同名段同源；persistInput 据此落快照 inputDigest（BUG-0286）。
 	CredentialFingerprint string `json:"credential_fingerprint"`
@@ -120,7 +118,7 @@ func (c Candidate) ToInput(trigger Trigger, now time.Time, ttl time.Duration) (I
 	if c.Deleted || c.Authorized {
 		return Input{}, errors.New("account-balance candidate 不可执行")
 	}
-	if c.Provider == "" || c.Type != "api_key" {
+	if c.Provider == "" {
 		return Input{}, errors.New("account-balance 仅支持 API Key 账户")
 	}
 	keyCount := c.APIKeyCount
@@ -176,7 +174,7 @@ func (c Candidate) ToInput(trigger Trigger, now time.Time, ttl time.Duration) (I
 	}
 	return Input{
 		AccountID: c.AccountID, SystemAccountID: c.SystemAccountID, InputVersion: c.InputVersion, ConfigRevision: c.ConfigRevision,
-		Provider: c.Provider, Type: c.Type, Status: c.Status, Schedulable: c.Schedulable,
+		Provider: c.Provider, Status: c.Status, Schedulable: c.Schedulable,
 		CredentialFingerprint: c.CredentialFingerprint, ConfigJSON: c.ConfigJSON, ProxyProfileID: c.ProxyProfileID,
 		ProxyPoolID: c.ProxyPoolID, ProxyMemberProfileID: c.ProxyMemberProfileID,
 		BaseURL: strings.TrimRight(c.BaseURL, "/"), Config: c.Config, APIKey: credential, Credential: credential,
@@ -191,8 +189,8 @@ func (i Input) Validate(now time.Time) error {
 	if strings.TrimSpace(i.AccountID) == "" || strings.TrimSpace(i.SystemAccountID) == "" || i.InputVersion < 1 || i.ConfigRevision < 1 {
 		return errors.New("account-balance input 的账户或 revision 无效")
 	}
-	if i.Type != "api_key" || strings.TrimSpace(i.Provider) == "" {
-		return errors.New("account-balance input 的 provider/type 不受支持")
+	if strings.TrimSpace(i.Provider) == "" {
+		return errors.New("account-balance input 的 provider 不受支持")
 	}
 	if i.IssuedAt.IsZero() || i.ExpiresAt.IsZero() || !i.ExpiresAt.After(now.UTC()) {
 		return errors.New("account-balance input 已过期或缺少时间 fence")

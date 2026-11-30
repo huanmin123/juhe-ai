@@ -83,7 +83,7 @@ func w7cGoldenBusinessDDL(t *testing.T) []string {
 // w7cBusinessGoldenPrepare 返回注入 golden 业务 schema 的 prepare：执行模型
 // 与 schema.EnsurePostgres 相同（SET search_path + 原文语句，专用连接保证
 // search_path 生效），随后种子 'gpt' vendor——候选 SQL 以 vendor_code 过滤且
-// 权威 accounts.vendor_code 带 FK→vendors.code（契约来源：供应商注册表九家
+// 权威 accounts.vendor_code 带 FK→vendors.code（契约来源：供应商注册表十家
 // 真实厂商，'gpt' 保证候选通过 Input.Validate）。
 func w7cBusinessGoldenPrepare(statements []string) pgtestkit.PrepareFunc {
 	return func(ctx context.Context, db *sql.DB) error {
@@ -444,7 +444,7 @@ func TestW7CServiceComposeAndManualBridgeOnPostgres(t *testing.T) {
 	due := now.Add(-time.Minute)
 	manualInput := Input{
 		AccountID: "w7c-svc-manual", SystemAccountID: "w7c-sys", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BaseURL: upstream.URL, Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		APIKey: credential, Credential: credential, Trigger: TriggerManual,
 		IssuedAt: now, ExpiresAt: now.Add(5 * time.Minute), NextRefreshAt: &due,
@@ -671,7 +671,7 @@ func TestW7CBalancePostgresLeaseContextArms(t *testing.T) {
 	due := now.Add(-time.Minute)
 	first := Candidate{
 		AccountID: "w7c-run-first", SystemAccountID: "w7c-sys", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BalanceEnabled: false, FirstProbe: true, APIKeyCount: 1, APIKey: credential, BaseURL: "https://example.test",
 		Config: QueryConfig{}, IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &due,
 	}

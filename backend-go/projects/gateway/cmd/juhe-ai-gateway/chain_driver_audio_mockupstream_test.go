@@ -35,7 +35,6 @@ func TestChainDriverGeminiSpeechUpstreamRoundTrip(t *testing.T) {
 		ID:           "acc_gem_tts_live",
 		VendorCode:   "gemini",
 		ProtocolCode: "gemini",
-		Type:         "api_key",
 		// 动机（v2 直拼契约）：gemini native lane 的 base_url 即版本根，自带
 		// /v1beta；mock 上游 canonical 路径不变（R3），最终 URL 与旧形态一致。
 		BaseURL: mock.URL + "/v1beta",
@@ -146,7 +145,7 @@ func TestChainDriverGeminiSpeechFormatGateIsLocal400(t *testing.T) {
 	driver := newChainProviderDriver()
 	account := gatewaydispatch.AccountCandidate{
 		ID: "acc_gem_tts_400", VendorCode: "gemini", ProtocolCode: "gemini",
-		Type: "api_key", BaseURL: "https://gem.example", APIKey: "gk-1",
+		BaseURL: "https://gem.example", APIKey: "gk-1",
 	}
 	req := mappedURLTestRequest(t, http.MethodPost, "/v1/audio/speech",
 		`{"model":"gemini-2.5-flash-preview-tts","input":"hi","voice":"Kore","response_format":"mp3"}`)
@@ -184,7 +183,6 @@ func TestChainDriverGeminiSpeechMissingVoiceLocal400(t *testing.T) {
 		ID:           "acc_gem_tts_no_voice",
 		VendorCode:   "gemini",
 		ProtocolCode: "gemini",
-		Type:         "api_key",
 		BaseURL:      "https://generativelanguage.googleapis.invalid",
 		APIKey:       "gk-1",
 	}

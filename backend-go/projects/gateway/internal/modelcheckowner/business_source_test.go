@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 )
@@ -512,27 +511,20 @@ func TestBusinessTargetFenceDetectsMappingAndCredentialDrift(t *testing.T) {
 	}
 }
 
-func TestCredentialHeadersFollowProtocolAndType(t *testing.T) {
+func TestCredentialHeadersFollowProtocol(t *testing.T) {
 	cases := []struct {
 		name     string
 		protocol modelcheckprofile.Protocol
-		typeName string
-		wantAuth string
 		wantKey  string
 	}{
-		{name: "anthropic api key", protocol: modelcheckprofile.ProtocolAnthropic, typeName: "api_key", wantKey: "key"},
-		{name: "anthropic oauth", protocol: modelcheckprofile.ProtocolAnthropic, typeName: "oauth", wantAuth: "Bearer key"},
-		{name: "gemini api key", protocol: modelcheckprofile.ProtocolGeminiNative, typeName: "api_key", wantKey: "key"},
-		{name: "gemini oauth", protocol: modelcheckprofile.ProtocolGeminiNative, typeName: "google_oauth", wantAuth: "Bearer key"},
+		{name: "anthropic api key", protocol: modelcheckprofile.ProtocolAnthropic, wantKey: "key"},
+		{name: "gemini api key", protocol: modelcheckprofile.ProtocolGeminiNative, wantKey: "key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			headers, err := credentialHeaders("", "", tc.protocol, string(tc.protocol), tc.typeName, "key")
+			headers, err := credentialHeaders("", "", tc.protocol, string(tc.protocol), "key")
 			if err != nil {
 				t.Fatal(err)
-			}
-			if got := headers.Get("Authorization"); got != tc.wantAuth {
-				t.Fatalf("Authorization=%q want %q", got, tc.wantAuth)
 			}
 			keyHeader := "x-api-key"
 			if tc.protocol == modelcheckprofile.ProtocolGeminiNative {
@@ -541,43 +533,31 @@ func TestCredentialHeadersFollowProtocolAndType(t *testing.T) {
 			if got := headers.Get(keyHeader); got != tc.wantKey {
 				t.Fatalf("%s=%q want %q", keyHeader, got, tc.wantKey)
 			}
+			if got := headers.Get("Authorization"); got != "" {
+				t.Fatalf("Authorization=%q want empty for api-key protocol", got)
+			}
 		})
 	}
-	anthropicOAuthHeaders, err := credentialHeaders("anthropic", "profile_anthropic_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "oauth", "key")
-	applySystemIdentity(anthropicOAuthHeaders, "anthropic", "profile_anthropic_anthropic_v1", "oauth", "", "https://api.anthropic.com")
-	if err != nil || anthropicOAuthHeaders.Get("anthropic-beta") != "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14" {
-		t.Fatalf("Anthropic OAuth beta headers=%v err=%v", anthropicOAuthHeaders, err)
+	if _, err := credentialHeaders("glm", "profile_anthropic_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "key"); err == nil {
+		t.Fatal("Anthropic profile/provider mismatch must fail closed")
 	}
-	if anthropicOAuthHeaders.Get("user-agent") != upstreamidentity.ClaudeCodeUserAgent || anthropicOAuthHeaders.Get("x-stainless-runtime") != "node" {
-		t.Fatalf("Anthropic OAuth CLI identity headers=%v", anthropicOAuthHeaders)
-	}
-	if _, err := credentialHeaders("", "", modelcheckprofile.ProtocolOpenAIChat, "openai", "google_oauth", "key"); err == nil {
-		t.Fatal("google_oauth must be rejected for OpenAI-compatible protocol")
-	}
-	if _, err := credentialHeaders("", "", modelcheckprofile.ProtocolGeminiNative, "gemini", "oauth", "key"); err == nil {
-		t.Fatal("oauth must be rejected for Gemini native protocol")
-	}
-	if _, err := credentialHeaders("deepseek", "profile_deepseek_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "oauth", "key"); err == nil {
-		t.Fatal("DeepSeek Anthropic profile must reject OAuth")
-	}
-	if _, err := credentialHeaders("glm", "profile_glm_coding_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "oauth", "key"); err == nil {
-		t.Fatal("GLM Coding Anthropic profile must reject OAuth")
-	}
-	if _, err := credentialHeaders("", "", modelcheckprofile.ProtocolAnthropic, "anthropic", "google_oauth", "key"); err == nil {
-		t.Fatal("google_oauth must be rejected for Anthropic protocol")
-	}
-	glmHeaders, err := credentialHeaders("glm", "profile_glm_coding_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "api_key", "key")
-	applySystemIdentity(glmHeaders, "glm", "profile_glm_coding_anthropic_v1", "api_key", "", "https://open.bigmodel.cn/api/anthropic")
+	glmHeaders, err := credentialHeaders("glm", "profile_glm_coding_anthropic_v1", modelcheckprofile.ProtocolAnthropic, "anthropic", "key")
+	applySystemIdentity(glmHeaders, "glm", "profile_glm_coding_anthropic_v1", "https://open.bigmodel.cn/api/anthropic")
 	if err != nil || glmHeaders.Get("Authorization") != "Bearer key" || glmHeaders.Get("x-api-key") != "" {
 		t.Fatalf("GLM Coding Anthropic API key headers=%v err=%v", glmHeaders, err)
 	}
 	if glmHeaders.Get("anthropic-beta") != "" || glmHeaders.Get("user-agent") != "ZCode/"+upstreamidentity.ZCodeVersion || glmHeaders.Get("HTTP-Referer") != "https://zcode.z.ai" {
-		t.Fatalf("GLM Coding API key must use ZCode without Anthropic OAuth headers=%v", glmHeaders)
+		t.Fatalf("GLM Coding API key must use ZCode identity without Anthropic beta headers=%v", glmHeaders)
 	}
-	glmOpenAIHeaders, err := credentialHeaders("glm", "profile_glm_coding_openai_v1", modelcheckprofile.ProtocolOpenAIChat, "openai", "api_key", "key")
-	applySystemIdentity(glmOpenAIHeaders, "glm", "profile_glm_coding_openai_v1", "api_key", "", "https://open.bigmodel.cn/api/coding/paas/v4")
+	glmOpenAIHeaders, err := credentialHeaders("glm", "profile_glm_coding_openai_v1", modelcheckprofile.ProtocolOpenAIChat, "openai", "key")
+	applySystemIdentity(glmOpenAIHeaders, "glm", "profile_glm_coding_openai_v1", "https://open.bigmodel.cn/api/coding/paas/v4")
 	if err != nil || glmOpenAIHeaders.Get("Authorization") != "Bearer key" || glmOpenAIHeaders.Get("user-agent") != "ZCode/"+upstreamidentity.ZCodeVersion {
 		t.Fatalf("GLM Coding OpenAI headers=%v err=%v", glmOpenAIHeaders, err)
+	}
+	gptHeaders, err := credentialHeaders("gpt", "profile_gpt_openai_v1", modelcheckprofile.ProtocolOpenAIResponses, "openai", "key")
+	applySystemIdentity(gptHeaders, "gpt", "profile_gpt_openai_v1", "https://api.openai.com/v1")
+	if err != nil || gptHeaders.Get("Authorization") != "Bearer key" || gptHeaders.Get("user-agent") != upstreamidentity.EffectiveCodexUserAgent() {
+		t.Fatalf("GPT API key headers=%v err=%v", gptHeaders, err)
 	}
 	// 2026-11-05 退役裁决：hybrid 供应商已退役，不再有该档案的凭据头契约；
 	// BUG-0201 的 hybrid 桥接身份断言随契约一并删除，不得保留旧 fixture。
@@ -594,36 +574,17 @@ func TestDecryptProxyPasswordUsesPasswordField(t *testing.T) {
 	}
 }
 
-func TestDecryptAccountCredentialRejectsOAuthRefreshTokenWhenAccessTokenMissing(t *testing.T) {
-	refreshOnly := testCredentialEnvelope(t, "secret", `{"refresh_token":"refresh-secret"}`)
-	if token, err := decryptAccountCredential("secret", refreshOnly, "oauth"); err == nil || token != "" || !strings.Contains(err.Error(), "refresh_token only") {
-		t.Fatalf("refresh-only OAuth must fail closed: token=%q err=%v", token, err)
-	}
-	accessPreferred := testCredentialEnvelope(t, "secret", `{"access_token":"access-secret","refresh_token":"refresh-secret"}`)
-	token, err := decryptAccountCredential("secret", accessPreferred, "oauth")
-	if err != nil || token != "access-secret" {
-		t.Fatalf("access token must remain preferred: token=%q err=%v", token, err)
-	}
-	invalidJSON := testCredentialEnvelope(t, "secret", `{"metadata":"missing-token"}`)
-	if _, err := decryptAccountCredential("secret", invalidJSON, "google_oauth"); err == nil {
-		t.Fatal("OAuth credential without a usable token must fail closed")
-	}
-}
-
 func TestCredentialMaterialUsesCredentialBaseURLAndRejectsUnknownJSON(t *testing.T) {
 	envelope := testCredentialEnvelope(t, "secret", `{"api_key":"key","base_url":"https://custom.example/v1/"}`)
 	baseURL, err := decryptCredentialBaseURL("secret", envelope)
 	if err != nil || baseURL != "https://custom.example/v1" {
 		t.Fatalf("credential base_url=%q err=%v", baseURL, err)
 	}
-	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"metadata":"not-a-token"}`), "api_key"); err == nil {
+	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"metadata":"not-a-token"}`)); err == nil {
 		t.Fatal("unknown credential JSON must not become an API key")
 	}
-	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"api_key":"key","metadata":"unexpected"}`), "api_key"); err == nil || !strings.Contains(err.Error(), "unsupported") {
+	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"api_key":"key","metadata":"unexpected"}`)); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("unknown credential fields must fail closed: %v", err)
-	}
-	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"access_token":"access","client_id":"client","expires_at":"2030-01-01T00:00:00Z"}`), "oauth"); err != nil || token != "access" {
-		t.Fatalf("known OAuth metadata must remain accepted: token=%q err=%v", token, err)
 	}
 	if _, err := decryptCredentialBaseURL("secret", testCredentialEnvelope(t, "secret", `{"api_key":"key","base_url":"file:///tmp/secret"}`)); err == nil {
 		t.Fatal("credential base_url must require an HTTP(S) URL")
@@ -639,19 +600,19 @@ func TestCredentialMaterialUsesCredentialBaseURLAndRejectsUnknownJSON(t *testing
 // 报明确中文错误；单密钥行为不变。
 func TestAPIKeyCredentialAcceptsMultiKeyEnvelope(t *testing.T) {
 	multiKey := `{"api_key":"key-first","api_keys":["key-first","key-second"],"api_key_strategy":"failover","api_key_weights":[2,1],"base_url":"https://api.example/v1","supported_endpoint_modes":["chat_sse"]}`
-	if err := validateAccountCredentialFields(mustCredentialFields(t, multiKey), "api_key"); err != nil {
+	if err := validateAccountCredentialFields(mustCredentialFields(t, multiKey)); err != nil {
 		t.Fatalf("multi-key envelope must pass the whitelist: %v", err)
 	}
 	// normalize 写入的多密钥信封同时带首把 api_key：token 仍是该首选 key。
-	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", multiKey), "api_key"); err != nil || token != "key-first" {
+	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", multiKey)); err != nil || token != "key-first" {
 		t.Fatalf("multi-key token=%q err=%v, want key-first", token, err)
 	}
 	// 单把 api_key 缺失、仅有池：取池内第一把（与主链 failover 首选一致）。
 	poolOnly := `{"api_keys":["pool-first","pool-second"],"api_key_strategy":"weighted_round_robin","api_key_weights":[3,1],"base_url":"https://api.example/v1","supported_endpoint_modes":["chat_sse"]}`
-	if err := validateAccountCredentialFields(mustCredentialFields(t, poolOnly), "api_key"); err != nil {
+	if err := validateAccountCredentialFields(mustCredentialFields(t, poolOnly)); err != nil {
 		t.Fatalf("pool-only envelope must pass the whitelist: %v", err)
 	}
-	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", poolOnly), "api_key"); err != nil || token != "pool-first" {
+	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", poolOnly)); err != nil || token != "pool-first" {
 		t.Fatalf("pool-only token=%q err=%v, want pool-first", token, err)
 	}
 	// 池畸形：非数组 / 空数组 / 元素非字符串 / 全空白元素，均报中文错误。
@@ -661,24 +622,24 @@ func TestAPIKeyCredentialAcceptsMultiKeyEnvelope(t *testing.T) {
 		`{"api_keys":["key-first",42]}`,
 		`{"api_keys":["   "]}`,
 	} {
-		if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", malformed), "api_key"); err == nil || !strings.Contains(err.Error(), "api_keys 无效") {
+		if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", malformed)); err == nil || !strings.Contains(err.Error(), "api_keys 无效") {
 			t.Fatalf("malformed api_keys %s must fail with a Chinese error: %v", malformed, err)
 		}
 	}
 	// 单密钥行为不变：仅 api_key 时既过白名单也照常提取。
 	single := `{"api_key":"key-single","base_url":"https://api.example/v1","supported_endpoint_modes":["chat_sse"]}`
-	if err := validateAccountCredentialFields(mustCredentialFields(t, single), "api_key"); err != nil {
+	if err := validateAccountCredentialFields(mustCredentialFields(t, single)); err != nil {
 		t.Fatalf("single-key envelope must pass the whitelist: %v", err)
 	}
-	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", single), "api_key"); err != nil || token != "key-single" {
+	if token, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", single)); err != nil || token != "key-single" {
 		t.Fatalf("single-key token=%q err=%v", token, err)
 	}
 	// 无任何可用 key 的信封仍保持既有 fail-closed 行为。
-	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"base_url":"https://api.example/v1"}`), "api_key"); err == nil || !strings.Contains(err.Error(), "no usable token") {
+	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"base_url":"https://api.example/v1"}`)); err == nil || !strings.Contains(err.Error(), "no usable token") {
 		t.Fatalf("keyless envelope must fail closed: %v", err)
 	}
 	// 未知字段在 api_key 型下依旧拒绝（白名单只新增三个多密钥键）。
-	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","api_keys":["k"],"metadata":"x"}`), "api_key"); err == nil || !strings.Contains(err.Error(), "unsupported") {
+	if _, err := decryptAccountCredential("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","api_keys":["k"],"metadata":"x"}`)); err == nil || !strings.Contains(err.Error(), "unsupported") {
 		t.Fatalf("unknown field must still fail closed: %v", err)
 	}
 }
@@ -690,123 +651,6 @@ func mustCredentialFields(t *testing.T, plain string) map[string]any {
 		t.Fatalf("parse credential fixture: structured=%v err=%v", structured, err)
 	}
 	return fields
-}
-
-func TestBusinessTargetSourceUsesCredentialBaseURLAndGeminiOAuthHeaders(t *testing.T) {
-	db, err := openPGTestDB(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for _, ddl := range businessSourceContractDDL() {
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	credential := testCredentialEnvelope(t, "secret", `{"access_token":"google-access","refresh_token":"google-refresh","base_url":"https://credential.example/v1beta/","quota_project_id":"quota-project","supported_endpoint_modes":["generate_content_json"]}`)
-	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('gemini-1','sys-1','group-1', 1)`); err != nil {
-		t.Fatal(err)
-	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('gemini-1','sys-1','gemini','gemini','google_oauth',1,1,'active', 1,'generate_content_json','conn-gemini-1',?)`, credential)
-	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-gemini-1','gemini-1','gemini_native_v1beta','https://profile.example', 1)`)
-	seedMappingSupported(t, db, "gemini-1", "gemini-3.5-flash")
-	source, err := NewBusinessTargetSource(db, "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "gemini-1", Model: "gemini-3.5-flash"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if target.Endpoint != "https://credential.example/v1beta" {
-		t.Fatalf("credential base_url must override profile URL: %q", target.Endpoint)
-	}
-	if target.Headers.Get("Authorization") != "Bearer google-access" || target.Headers.Get("x-goog-api-key") != "" || target.Headers.Get("x-goog-user-project") != "quota-project" {
-		t.Fatalf("Gemini OAuth headers=%v", target.Headers)
-	}
-}
-
-func TestBusinessTargetSourceRoutesGPTOAuthThroughCodexAdapterIncludingAuthorizedSource(t *testing.T) {
-	db, err := openPGTestDB(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for _, ddl := range businessSourceContractDDL() {
-		if _, err := db.Exec(ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`); err != nil {
-		t.Fatal(err)
-	}
-	oauth := testCredentialEnvelope(t, "secret", `{"access_token":"oauth-access","account_id":"chatgpt-account","base_url":"https://custom.example/v1","supported_endpoint_modes":["responses_json","responses_sse"]}`)
-	apiKey := testCredentialEnvelope(t, "secret", `{"api_key":"api-key","base_url":"https://custom.example/v1","supported_endpoint_modes":["responses_json","responses_sse"]}`)
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('gpt-oauth','sys-1','gpt','gpt','oauth',1,1,'active', 1,'responses_json','conn-gpt-oauth',?)`, oauth)
-	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-gpt-oauth','gpt-oauth','gpt_openai_v1','https://profile.example/v1', 1)`)
-	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('gpt-oauth','sys-1','group-1', 1)`); err != nil {
-		t.Fatal(err)
-	}
-	seedMappingSupported(t, db, "gpt-oauth", "gpt-5.6-sol")
-	source, err := NewBusinessTargetSource(db, "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	target, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "gpt-oauth", Model: "gpt-5.6-sol"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if target.Endpoint != modelcheckprobe.OpenAIOAuthCodexBaseURL || target.UpstreamAdapter != modelcheckprobe.AdapterOpenAIOAuthCodex || target.Headers.Get("Authorization") != "Bearer oauth-access" || target.Headers.Get("chatgpt-account-id") != "chatgpt-account" {
-		t.Fatalf("OAuth target=%+v", target)
-	}
-	if _, err := db.Exec(`UPDATE accounts SET health_check_endpoint_mode='chat_json' WHERE id='gpt-oauth'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "gpt-oauth", Model: "gpt-5.6-sol"}); err == nil || !strings.Contains(err.Error(), "请将检查请求形态切换为 responses_json") {
-		t.Fatalf("OAuth chat mode must fail closed with the actionable hint, err=%v", err)
-	}
-	if _, err := db.Exec(`UPDATE accounts SET health_check_endpoint_mode='responses_sse' WHERE id='gpt-oauth'`); err != nil {
-		t.Fatal(err)
-	}
-	streamTarget, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "gpt-oauth", Model: "gpt-5.6-sol"})
-	if err != nil || streamTarget.UpstreamAdapter != modelcheckprobe.AdapterOpenAIOAuthCodex || streamTarget.Endpoint != modelcheckprobe.OpenAIOAuthCodexBaseURL {
-		t.Fatalf("OAuth SSE target=%+v err=%v", streamTarget, err)
-	}
-	if _, err := db.Exec(`UPDATE accounts SET account_type='api_key',credentials_encrypted=? WHERE id='gpt-oauth'`, apiKey); err != nil {
-		t.Fatal(err)
-	}
-	apiTarget, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "gpt-oauth", Model: "gpt-5.6-sol"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if apiTarget.Endpoint != "https://custom.example/v1" || apiTarget.UpstreamAdapter != "" || apiTarget.Headers.Get("Authorization") != "Bearer api-key" {
-		t.Fatalf("API-key target=%+v", apiTarget)
-	}
-
-	if _, err := db.Exec(`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('grant-1','account','gpt-source','sys-1','sys-1','use','active',NULL)`); err != nil {
-		t.Fatal(err)
-	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('gpt-source','sys-1','gpt','gpt','oauth',3,4,'active', 1,'responses_sse','conn-gpt-source',?)`, oauth)
-	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-gpt-source','gpt-source','gpt_openai_v1','https://profile.example/v1', 1)`)
-	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('gpt-source','sys-1','group-1', 1)`); err != nil {
-		t.Fatal(err)
-	}
-	seedMappingSupported(t, db, "gpt-source", "gpt-5.6-sol")
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id) VALUES ('gpt-virtual','sys-1','gpt','gpt','oauth',5,6,'active', 1,'responses_sse','conn-gpt-virtual',?,'grant-1','gpt-source')`, apiKey)
-	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-gpt-virtual','gpt-virtual','gpt_openai_v1','https://profile.example/v1', 1)`)
-	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('gpt-virtual','sys-1','group-1','grant-1', 1)`); err != nil {
-		t.Fatal(err)
-	}
-	virtual, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "gpt-virtual", Model: "gpt-5.6-sol"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if virtual.OwnPhysicalAccount || virtual.CredentialSourceAccountID != "gpt-source" || virtual.Endpoint != modelcheckprobe.OpenAIOAuthCodexBaseURL || virtual.UpstreamAdapter != modelcheckprobe.AdapterOpenAIOAuthCodex || virtual.Headers.Get("Authorization") != "Bearer oauth-access" {
-		t.Fatalf("authorized OAuth target=%+v", virtual)
-	}
 }
 
 func TestOpenBusinessTargetConnectionRejectsActiveNodeWriterAfterHandoff(t *testing.T) {

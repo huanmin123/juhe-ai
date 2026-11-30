@@ -168,10 +168,6 @@ func TestM11AdvancedDetailContract(t *testing.T) {
 	if apiKeySchedule["duration_minutes"] != float64(90) || apiKeySchedule["jitter_minutes"] != float64(15) {
 		t.Fatalf("configured api_key schedule: %v", apiKeySchedule)
 	}
-	oauthSchedule := policy["oauth"].(map[string]any)
-	if oauthSchedule["reset_strategy"] != "daily" || oauthSchedule["daily_reset_hour"] != float64(0) {
-		t.Fatalf("oauth fallback schedule: %v", oauthSchedule)
-	}
 	rules, ok := data["effectiveErrorHandlingRules"].([]any)
 	if !ok || len(rules) != 1 {
 		t.Fatalf("effectiveErrorHandlingRules: %v", data["effectiveErrorHandlingRules"])
@@ -204,46 +200,6 @@ func TestM11AdvancedDetailContract(t *testing.T) {
 	code, mine := env.do(t, http.MethodGet, "/__aisys__/api/my-accounts/acc-adv/advanced", "")
 	if code != http.StatusOK || dataMap(t, mine)["id"] != "acc-adv" {
 		t.Fatalf("my-accounts advanced: %d %v", code, mine)
-	}
-}
-
-func TestM11OAuthReauthorizationContext(t *testing.T) {
-	env, _ := newM11TestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	// 交互上下文按账户行 vendor/protocol 列过滤；旧 providers 壳表已退役。
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	sealed, err := EncryptJSON(testSecret, Credentials{
-		"oauth_type": "ai_studio", "client_id": "cid-1", "client_secret": "sec-1",
-		"quota_project_id": "qp-1", "project_id": "pj-1", "tier_id": "tier-1",
-		"base_url": "https://generativelanguage.googleapis.com",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gemCheckModelID := env.seedSupportItem(t, "acc-gem", "gemini-2.0-flash")
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		name, account_type, status, credentials_encrypted, credential_mask,
-		health_check_supported_model_id, created_at, updated_at)
-		VALUES ('acc-gem', ?, 'gemini', 'gemini', 'Gemini 账户', 'google_oauth', 'active',
-		?, '***', ?, ?, ?)`, adminID, sealed, gemCheckModelID, now, now)
-
-	code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-gem/oauth-reauthorization-context", "")
-	if code != http.StatusOK {
-		t.Fatalf("oauth context: %d %v", code, payload)
-	}
-	data := dataMap(t, payload)
-	if data["oauthType"] != "ai_studio" || data["clientId"] != "cid-1" || data["clientSecret"] != "sec-1" ||
-		data["quotaProjectId"] != "qp-1" || data["projectId"] != "pj-1" || data["tierId"] != "tier-1" {
-		t.Fatalf("oauth context projection: %v", data)
-	}
-	if data["baseUrl"] != "https://generativelanguage.googleapis.com" {
-		t.Fatalf("baseUrl: %v", data)
-	}
-
-	// Non-google_oauth rows stay invisible (404).
-	code, wrong := env.do(t, http.MethodGet, "/__aisys__/api/my-accounts/acc-adv/oauth-reauthorization-context", "")
-	if wrong == nil || code != http.StatusNotFound {
-		t.Fatalf("non-gemini context: %d %v", code, wrong)
 	}
 }
 

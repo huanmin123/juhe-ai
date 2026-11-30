@@ -45,7 +45,7 @@ func TestChainUpstreamURLV2Golden(t *testing.T) {
 				name: "volcengine /api/v3 版本根直拼",
 				account: gatewaydispatch.AccountCandidate{
 					ID: "acc_volc", VendorCode: "volcengine", ProtocolCode: "openai",
-					Type: "api_key", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: "ak",
+					BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: "ak",
 				},
 				target: "/v1/chat/completions",
 				want:   "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
@@ -56,7 +56,7 @@ func TestChainUpstreamURLV2Golden(t *testing.T) {
 				name: "glm /api/paas/v4 版本根直拼（旧行为多拼 /v1，此为行为修复）",
 				account: gatewaydispatch.AccountCandidate{
 					ID: "acc_glm", VendorCode: "glm", ProtocolCode: "openai",
-					Type: "api_key", BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIKey: "ak",
+					BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIKey: "ak",
 				},
 				target: "/v1/chat/completions",
 				want:   "https://open.bigmodel.cn/api/paas/v4/chat/completions",
@@ -67,7 +67,7 @@ func TestChainUpstreamURLV2Golden(t *testing.T) {
 				name: "qwen origin + compatible-mode/v1 前缀",
 				account: gatewaydispatch.AccountCandidate{
 					ID: "acc_qwen", VendorCode: "qwen", ProtocolCode: "openai",
-					Type: "api_key", BaseURL: "https://dashscope.aliyuncs.com", APIKey: "ak",
+					BaseURL: "https://dashscope.aliyuncs.com", APIKey: "ak",
 				},
 				target: "/v1/chat/completions",
 				want:   "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",

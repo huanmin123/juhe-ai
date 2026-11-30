@@ -314,10 +314,7 @@ func changesHaveField(changes []PatchChange, field string) bool {
 // isAccountAPIKeyPoolIsolationEnabled mirrors isAccountApiKeyPoolIsolationEnabled
 // (account-api-key-rotation.ts:141-155): api_key accounts on a supported
 // provider with more than one effective key run the isolated Key pool.
-func isAccountAPIKeyPoolIsolationEnabled(providerCode, connectionDriverCode, protocolCode, protocolVersion, accountType string, credentials Credentials) bool {
-	if accountType != "api_key" {
-		return false
-	}
+func isAccountAPIKeyPoolIsolationEnabled(providerCode, connectionDriverCode, protocolCode, protocolVersion string, credentials Credentials) bool {
 	if !isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion) {
 		return false
 	}

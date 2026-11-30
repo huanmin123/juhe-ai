@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 )
@@ -122,57 +121,6 @@ func TestProbeOpenAICodexResponsesMatchesManualCompatibilityContract(t *testing.
 	result := ProbeOpenAI(context.Background(), input, CredentialEnvelope{Kind: "api_key", Ciphertext: testEnvelope(t, secret, `{"api_key":"sk-test"}`)}, ProbeOptions{Secret: secret, Timeout: time.Second})
 	if result.Outcome != OutcomeSuccess || result.StatusCode != http.StatusOK {
 		t.Fatalf("unexpected Codex compatibility probe result: %#v", result)
-	}
-}
-
-// TestProbeGPTOAuthResponsesSSEUsesCodexShape 断言 A 形态（OAuth Codex）恒
-// SSE 形状（§9.1-A，W3 接线后由 Build 承担）。A 形态请求恒发信封固定上游
-// （账户 base 不参与寻址），httptest 回环不可达，请求形状经 buildProbeRequest
-// 单元捕获断言；评分承接以 verifyResponse 直调验证（跟随请求编码形态）。
-func TestProbeGPTOAuthResponsesSSEUsesCodexShape(t *testing.T) {
-	base, err := url.Parse("https://probe-a.test/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := testInput(base.String(), "responses_sse")
-	input.Type = "oauth"
-	input.ProtocolProfileID = "profile_gpt_openai_v1"
-	input.ProtocolCode = "openai"
-	request, err := buildProbeRequest(context.Background(), base, input, "oauth-token", testChallenge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if request.URL.String() != upstreamenvelope.CodexBaseURL+"/responses" {
-		t.Fatalf("GPT OAuth must use the frozen Codex upstream, got %s", request.URL)
-	}
-	if request.Header.Get("OpenAI-Beta") != "responses=experimental" {
-		t.Fatalf("missing Codex OpenAI-Beta header: %q", request.Header.Get("OpenAI-Beta"))
-	}
-	if request.Header.Get("Accept") != "text/event-stream" {
-		t.Fatalf("A 形态 Accept 恒 SSE, got %q", request.Header.Get("Accept"))
-	}
-	if got := request.Header.Get("Authorization"); got != "Bearer oauth-token" {
-		t.Fatalf("authorization=%q", got)
-	}
-	var body map[string]any
-	payload, err := io.ReadAll(request.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(payload, &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["stream"] != true || body["store"] != false {
-		t.Fatalf("A 形态恒 stream=true/store=false: %#v", body)
-	}
-	if _, exists := body["max_output_tokens"]; exists {
-		t.Fatalf("A 形态 BudgetNone 不得携带 max_output_tokens: %#v", body)
-	}
-	// 评分承接（§9.4 裁决）：响应按请求编码形态统一走 verifyResponsesSSE，
-	// SSE body 照旧 success。
-	sseBody := []byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"46\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
-	if err := verifyResponse(input, testChallenge, sseBody); err != nil {
-		t.Fatalf("A 形态 SSE 响应必须承接评分: %v", err)
 	}
 }
 
@@ -345,33 +293,6 @@ func TestProbeAnthropicMessagesUsesNativeHeadersAndCompletion(t *testing.T) {
 	}
 }
 
-func TestProbeGeminiNativeUsesGoogleOAuthHeadersAndCompletion(t *testing.T) {
-	secret := "test-secret"
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if request.URL.Path != "/v1beta/models/gemini-test:generateContent" || request.Header.Get("Authorization") != "Bearer google-token" || request.Header.Get("x-goog-user-project") != "quota-1" {
-			t.Fatalf("unexpected Gemini request: path=%s headers=%#v", request.URL.Path, request.Header)
-		}
-		writer.Header().Set("Content-Type", "application/json")
-		_, _ = writer.Write([]byte(`{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"` + challengeAnswerFromRequest(request) + `"}]}}]}`))
-	}))
-	defer server.Close()
-	// R3：base_url 携带 /v1beta 版本根（R1 删除运行时补根），mock 断言路径不变。
-	input := testInput(server.URL+"/v1beta", "generate_content_json")
-	input.Provider = "gemini"
-	input.ProtocolProfileID = "profile_gemini_native_v1beta"
-	input.ProtocolCode = "gemini"
-	input.ProtocolVersion = "v1beta"
-	input.HealthModel = "gemini-test"
-	input.Type = "google_oauth"
-	input.OAuthQuotaProjectID = "quota-1"
-	expiresAt := time.Now().UTC().Add(time.Hour)
-	input.OAuthExpiresAt = &expiresAt
-	result := ProbeOpenAI(context.Background(), input, CredentialEnvelope{Kind: "oauth_access", Ciphertext: testEnvelope(t, secret, `{"access_token":"google-token"}`)}, ProbeOptions{Secret: secret, Timeout: time.Second})
-	if result.Outcome != OutcomeSuccess {
-		t.Fatalf("unexpected Gemini result: %#v", result)
-	}
-}
-
 func TestProbeGeminiInteractionsSSERequiresCompletedEvent(t *testing.T) {
 	secret := "test-secret"
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -525,58 +446,6 @@ func TestProbeOpenAIClassifiesCompleteSemanticFailureAsHTTPFailure(t *testing.T)
 	}
 }
 
-// TestProbeOpenAIOAuthUsesCodexEndpointAndIdentity 断言 A 形态 responses_json
-// 接线后形状（§9.1-A 恒 SSE 裁决的显式 diff 臂）：请求恒发固定上游、恒 SSE
-// （账户配置模式名不再决定 Accept/编码）、BudgetNone、身份头集合，且评分
-// 跟随请求编码形态按 verifyResponsesSSE 承接（SSE body 照旧 success，JSON
-// body 不再满足探活语义——禁止 fallback，镜像 responses_sse 的 imposter 用例）。
-// A 形态 httptest 回环不可达，经 buildProbeRequest/verifyResponse 单元断言。
-func TestProbeOpenAIOAuthUsesCodexEndpointAndIdentity(t *testing.T) {
-	base, err := url.Parse("https://probe-a.test/backend-api/codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	input := testInput(base.String(), "responses_json")
-	input.Type = "oauth"
-	input.OAuthAccountID = "chatgpt-account-1"
-	request, err := buildProbeRequest(context.Background(), base, input, "oauth-token", testChallenge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if request.URL.String() != upstreamenvelope.CodexBaseURL+"/responses" {
-		t.Fatalf("unexpected OAuth upstream: %s", request.URL)
-	}
-	if request.Header.Get("OpenAI-Beta") != "responses=experimental" || request.Header.Get("ChatGPT-Account-Id") != "chatgpt-account-1" {
-		t.Fatalf("missing OAuth headers: %#v", request.Header)
-	}
-	if request.Header.Get("Accept") != "text/event-stream" {
-		t.Fatalf("A 形态 Accept 恒 SSE, got %q", request.Header.Get("Accept"))
-	}
-	payload, err := io.ReadAll(request.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(payload, &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["stream"] != true || body["store"] != false {
-		t.Fatalf("A 形态恒 stream=true/store=false: %#v", body)
-	}
-	if _, exists := body["max_output_tokens"]; exists {
-		t.Fatalf("A 形态 BudgetNone 不得携带 max_output_tokens: %#v", body)
-	}
-	// 评分承接：SSE body 照旧 success。
-	sseBody := []byte("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"46\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n")
-	if err := verifyResponse(input, testChallenge, sseBody); err != nil {
-		t.Fatalf("A 形态 SSE 响应必须承接评分: %v", err)
-	}
-	// JSON body 不再满足 A 形态探活语义（评分跟随请求编码形态，无 fallback）。
-	if err := verifyResponse(input, testChallenge, []byte(`{"status":"completed","object":"response","output":[{"content":[{"type":"output_text","text":"46"}]}]}`)); err == nil {
-		t.Fatal("A 形态请求发 SSE 后 JSON 响应不得被判 success")
-	}
-}
-
 func TestProbeOpenAIRejectsExpiredInputBeforeHTTP(t *testing.T) {
 	input := testInput("https://example.invalid", "chat_json")
 	input.ExpiresAt = time.Now().UTC().Add(-time.Second)
@@ -652,7 +521,6 @@ func testInput(baseURL, mode string) Input {
 		ConfigRevision:       1,
 		DispatchRevision:     1,
 		Provider:             "gpt",
-		Type:                 "api_key",
 		EndpointMode:         mode,
 		HealthModel:          "gpt-test",
 		BaseURL:              baseURL,
@@ -684,31 +552,18 @@ func testEnvelope(t *testing.T, secret, plaintext string) string {
 	return "v1:" + base64.RawURLEncoding.EncodeToString(iv) + ":" + base64.RawURLEncoding.EncodeToString(tag) + ":" + base64.RawURLEncoding.EncodeToString(ciphertext)
 }
 
-// 回归测试（审查发现 #2）：OAuth（含 codex responses 的 oauth 形态）探针保持
-// 官方客户端纯流式 Accept（memory-gateway-http.ts:56 isOAuth →
-// 'text/event-stream'）；API-key 探针走双 accept。
-func TestBuildProbeRequestOAuthAcceptHeader(t *testing.T) {
+// 回归测试（审查发现 #2）：API-key 探针的 responses 形态走双 accept。
+// OAuth 账户形态已随 PLAN-20261130T030430596Z 退场，原「OAuth 纯流式
+// text/event-stream」臂一并删除。
+func TestBuildProbeRequestAPIKeyAcceptHeader(t *testing.T) {
 	base, _ := url.Parse("https://upstream.test")
-	oauthInput := Input{
-		AccountID:           "acc-oauth",
-		Type:                "oauth",
-		Provider:            "gpt",
-		EndpointMode:        "responses_sse",
-		HealthModel:         "gpt-test",
-		ClientCompatibility: "codex_responses",
+	apiKeyInput := Input{
+		AccountID:    "acc-api-key",
+		Provider:     "gpt",
+		EndpointMode: "responses_sse",
+		HealthModel:  "gpt-test",
 	}
-	request, err := buildProbeRequest(context.Background(), base, oauthInput, "oauth-token", testChallenge)
-	if err != nil {
-		t.Fatalf("build oauth probe request: %v", err)
-	}
-	if got := request.Header.Get("Accept"); got != "text/event-stream" {
-		t.Fatalf("oauth codex responses accept = %q, want pure text/event-stream", got)
-	}
-
-	apiKeyInput := oauthInput
-	apiKeyInput.Type = "api_key"
-	apiKeyInput.ClientCompatibility = ""
-	request, err = buildProbeRequest(context.Background(), base, apiKeyInput, "sk-test", testChallenge)
+	request, err := buildProbeRequest(context.Background(), base, apiKeyInput, "sk-test", testChallenge)
 	if err != nil {
 		t.Fatalf("build api-key probe request: %v", err)
 	}
@@ -737,7 +592,7 @@ func TestBuildProbeRequestGLMCodingUsesZCodeIdentityForBothProtocols(t *testing.
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			input := Input{Type: "api_key", Provider: tc.provider, ProtocolProfileID: tc.profileID, EndpointMode: tc.mode, HealthModel: "glm-5.3"}
+			input := Input{Provider: tc.provider, ProtocolProfileID: tc.profileID, EndpointMode: tc.mode, HealthModel: "glm-5.3"}
 			request, err := buildProbeRequest(context.Background(), base, input, "glm-key", testChallenge)
 			if err != nil {
 				t.Fatal(err)
@@ -749,6 +604,29 @@ func TestBuildProbeRequestGLMCodingUsesZCodeIdentityForBothProtocols(t *testing.
 				t.Fatalf("ZCode identity headers=%v", request.Header)
 			}
 		})
+	}
+}
+
+// TestBuildProbeRequestMoonshotAnthropicUsesBearer 验证 Kimi（moonshot）
+// Anthropic Messages 兼容面探测请求的认证为 Bearer（profile_moonshot_
+// anthropic_v1 与 GLM anthropic 档案同形态），不写 x-api-key（Kimi 接入设计
+// §认证）。profile 协议元数据经 contracts registry 解析为 anthropic，确保请求
+// 确实进入 anthropic 分支而不是默认 Bearer 兜底。
+func TestBuildProbeRequestMoonshotAnthropicUsesBearer(t *testing.T) {
+	if protocol := directProbeProtocolForMode("profile_moonshot_anthropic_v1", "moonshot", "messages_json"); protocol != "anthropic" {
+		t.Fatalf("moonshot anthropic profile protocol = %q, want anthropic（registry 未派生协议面）", protocol)
+	}
+	base, _ := url.Parse("https://upstream.test")
+	input := Input{Provider: "moonshot", ProtocolProfileID: "profile_moonshot_anthropic_v1", EndpointMode: "messages_json", HealthModel: "kimi-k3.1-pro"}
+	request, err := buildProbeRequest(context.Background(), base, input, "kimi-key", testChallenge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := request.Header.Get("Authorization"); got != "Bearer kimi-key" {
+		t.Fatalf("moonshot anthropic Authorization = %q, want Bearer", got)
+	}
+	if got := request.Header.Get("x-api-key"); got != "" {
+		t.Fatalf("moonshot anthropic 不得写 x-api-key：%q", got)
 	}
 }
 

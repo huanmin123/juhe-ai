@@ -44,14 +44,13 @@ func TestValidateCapabilityNeverSelectsFirstKey(t *testing.T) {
 	if len(keys) != 2 || keys[0] != "first" || keys[1] != "second" {
 		t.Fatalf("unexpected key pool: %#v", keys)
 	}
-	decision, err := ValidateCapability(CapabilityInput{Type: "api_key", Credentials: credentials}, true)
+	decision, err := ValidateCapability(CapabilityInput{Credentials: credentials}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if decision.Enabled || !decision.AutoDisabledForMultipleKeys {
 		t.Fatalf("multi-key capability must auto-disable: %#v", decision)
 	}
-	if _, err := ValidateCapability(CapabilityInput{Type: "oauth", Credentials: map[string]any{"api_key": "x"}}, true); err == nil {
-		t.Fatal("oauth account must not enable balance query")
-	}
+	// OAuth 账户拒绝臂已随账户类型维度退场删除
+	//（PLAN-20261130T030430596Z）：只剩 API Key 一种账户形态。
 }

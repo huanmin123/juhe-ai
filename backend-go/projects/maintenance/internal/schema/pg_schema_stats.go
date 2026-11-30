@@ -122,12 +122,15 @@ var postgresSchemaStats = []PGStatement{
         )`,
 	},
 	{
+		// revision 39 起 OAuth 用量快照退役：kind 词表收窄为 relay_balance
+		// （openai_codex / xai_grok / anthropic_claude 三种 OAuth 快照不再写入）；
+		// 存量库由 revision 39 先 DELETE 退役行、再重建同名 CHECK。
 		SchemaName: "juhe_stats",
 		Source:     "stats",
 		SQL: `CREATE TABLE IF NOT EXISTS account_usage_snapshots (
           system_account_id text NOT NULL,
           account_id text NOT NULL,
-          kind text NOT NULL CHECK (kind IN ('openai_codex', 'relay_balance', 'xai_grok', 'anthropic_claude')),
+          kind text NOT NULL CHECK (kind IN ('relay_balance')),
           source text,
           snapshot_json text NOT NULL,
           refresh_status text,

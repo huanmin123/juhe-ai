@@ -328,7 +328,6 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 	superPriority := booleanValue(row.superPriorityEnabled)
 	fallback := booleanValue(row.fallbackEnabled)
 	concurrencyLimit := numberValue(row.concurrencyLimit)
-	accountType := row.accountType
 	if authorized {
 		// Node write 取 item（authorized 派生后的 base 值）。
 		priority = numberValue(coalesceAny(row.boundGroupLocalPriority, row.priority))
@@ -336,9 +335,6 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 		fallback = booleanValue(row.boundGroupLocalFallbackEnabled)
 		if row.sourceConcurrencyLimit != nil {
 			concurrencyLimit = numberValue(row.sourceConcurrencyLimit)
-		}
-		if row.sourceType.Valid && row.sourceType.String != "" {
-			accountType = row.sourceType.String
 		}
 	}
 	boundGroupID := ""
@@ -364,7 +360,6 @@ func (l *ProjectionItemLoader) composeEntry(input composeInput) (hydratedEntry, 
 		effectiveStatus:                statuses[0],
 		effectiveAvailable:             availability.available,
 		currentConcurrency:             maxInt(0, input.concurrency),
-		accountType:                    accountType,
 		boundGroupID:                   boundGroupID,
 		name:                           row.name,
 		priority:                       int(priority),

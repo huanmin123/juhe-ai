@@ -55,27 +55,18 @@ func TestW13ANormalizeModelMappingBodyArms(t *testing.T) {
 }
 
 func TestW13ARequiredCredentialSourceAndTags(t *testing.T) {
-	// requiredAccountCredentialSource 全分支。
-	if _, err := requiredAccountCredentialSource("oauth", Credentials{}); err == nil {
-		t.Fatal("空 OAuth 应拒绝")
-	}
-	if got, err := requiredAccountCredentialSource("oauth", Credentials{"access_token": " t "}); err != nil || got != "t" {
-		t.Fatalf("OAuth token 应去空白：%q %v", got, err)
-	}
-	if _, err := requiredAccountCredentialSource("api_key", Credentials{}); err == nil {
+	// requiredAccountCredentialSource 全分支（API Key 单形态）。
+	if _, err := requiredAccountCredentialSource(Credentials{}); err == nil {
 		t.Fatal("空 API Key 应拒绝")
 	}
-	if got, err := requiredAccountCredentialSource("api_key", Credentials{"api_keys": []any{"", "sk-b"}}); err != nil || got != "sk-b" {
+	if got, err := requiredAccountCredentialSource(Credentials{"api_keys": []any{"", "sk-b"}}); err != nil || got != "sk-b" {
 		t.Fatalf("池应取首个非空 Key：%q %v", got, err)
 	}
-	if _, err := requiredAccountCredentialSource("google_oauth", Credentials{}); err == nil {
-		t.Fatal("空 Google OAuth 应拒绝")
+	if got, err := requiredAccountCredentialSource(Credentials{"api_key": " sk "}); err != nil || got != "sk" {
+		t.Fatalf("单 Key 应去空白：%q %v", got, err)
 	}
-	if got, err := requiredAccountCredentialSource("bogus", Credentials{"refresh_token": "r"}); err != nil || got != "r" {
-		t.Fatalf("默认分支应回退多键：%q %v", got, err)
-	}
-	if _, err := requiredAccountCredentialSource("bogus", Credentials{}); err == nil {
-		t.Fatal("默认分支空凭据应拒绝")
+	if got, err := requiredAccountCredentialSource(Credentials{"api_keys": []any{3}, "api_key": "sk-a"}); err != nil || got != "sk-a" {
+		t.Fatalf("池无非字符串项应回落 api_key：%q %v", got, err)
 	}
 
 	// normalizeAccountTagNamesInput：nil / 非数组 / 非字符串项 / 空白跳过 / 去重 / 超量。
@@ -115,15 +106,8 @@ func TestW13ARequiredCredentialSourceAndTags(t *testing.T) {
 }
 
 func TestW13ACredentialsNormalizeArms(t *testing.T) {
-	defaults := EndpointModeDefaultContext{ProviderCode: "gpt", AccountType: "api_key"}
+	defaults := EndpointModeDefaultContext{ProviderCode: "gpt"}
 
-	// accountCredentialAllowedKeys。
-	if _, err := accountCredentialAllowedKeys("bogus"); err == nil {
-		t.Fatal("未知类型应拒绝")
-	}
-	if keys, err := accountCredentialAllowedKeys("oauth"); err != nil || keys["refresh_token"] != true {
-		t.Fatalf("OAuth 键集应包含 refresh_token：%v %v", keys, err)
-	}
 	// stripDeprecatedAccountCredentialKeys。
 	input := map[string]any{"api_key": "sk", "deprecated_field": 1}
 	if stripped := stripDeprecatedAccountCredentialKeys(input); len(stripped) != len(input) {
@@ -157,20 +141,8 @@ func TestW13ACredentialsNormalizeArms(t *testing.T) {
 		t.Fatal("非法权重应拒绝")
 	}
 
-	// OAuth 归一：缺 refresh/access 拒绝。
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", Credentials{}, &defaults); err == nil {
-		t.Fatal("空 OAuth 凭据应拒绝")
-	}
-	// google_oauth：缺 refresh 拒绝。
-	if _, err := NormalizeAccountCredentialsForWrite("google_oauth", Credentials{}, &defaults); err == nil {
-		t.Fatal("空 Google OAuth 凭据应拒绝")
-	}
-	// 未知类型拒绝。
-	if _, err := NormalizeAccountCredentialsForWrite("bogus", Credentials{}, &defaults); err == nil {
-		t.Fatal("未知类型应拒绝")
-	}
 	// api_key 缺 base URL。
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{"api_key": "sk"}, &defaults); err == nil {
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{"api_key": "sk"}, &defaults); err == nil {
 		t.Fatal("缺 Base URL 应拒绝")
 	}
 }
@@ -179,8 +151,8 @@ func TestW13AExportHelpers(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	env.seedAccount(t, "acc-w13a-ex1", adminID, "w13a-ex1", "active")
-	env.seedAccount(t, "acc-w13a-ex2", adminID, "w13a-ex2", "pending_test")
+	env.seedExportableAccount(t, "acc-w13a-ex1", adminID, "w13a-ex1", "active")
+	env.seedExportableAccount(t, "acc-w13a-ex2", adminID, "w13a-ex2", "pending_test")
 	now := "2026-09-17T00:00:00.000Z"
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, username, enabled, test_status, created_at, updated_at)
 		VALUES ('proxy-w13a-ex', ?, 'w13a-ex-proxy', 'socks5', 'h', 1080, 'user', true, 'unknown', ?, ?)`, adminID, now, now)
@@ -210,16 +182,12 @@ func TestW13AExportHelpers(t *testing.T) {
 		t.Fatal("全空白应为 nil")
 	}
 	// exportCredentials 白名单。
-	credentials := exportCredentials("api_key", Credentials{"api_key": "sk", "bogus": 1, "base_url": nil})
+	credentials := exportCredentials(Credentials{"api_key": "sk", "bogus": 1, "base_url": nil})
 	if credentials["api_key"] != "sk" {
 		t.Fatalf("api_key 白名单应保留键：%v", credentials)
 	}
 	if _, exists := credentials["bogus"]; exists {
 		t.Fatal("白名单外键不应导出")
-	}
-	other := exportCredentials("bogus", Credentials{"z": 1, "a": 2})
-	if len(other) != 2 {
-		t.Fatalf("未知类型应保留全部键：%v", other)
 	}
 	// strPtrOrNil。
 	if strPtrOrNil(" x ") == nil || *strPtrOrNil(" x ") != "x" {

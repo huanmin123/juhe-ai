@@ -5,7 +5,7 @@
 //     （w19d 先例），不经过 scheduler 循环。
 //
 // （wireMinimalOAuthRefresh 的 PG/SQLite 分支测试已随 worker_minimal_oauth.go
-// 移除：机制强制常开后由 worker 路径 wireOAuthFamily 恒装配。）
+// 移除：机制强制常开后由 worker 路径 wireAccountOpsFamily 恒装配。）
 package main
 
 import (

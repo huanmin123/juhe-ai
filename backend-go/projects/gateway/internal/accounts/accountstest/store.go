@@ -134,7 +134,6 @@ type TestDraftSnapshot struct {
 	ProtocolCode              *string        `json:"protocolCode,omitempty"`
 	ProtocolVersion           *string        `json:"protocolVersion,omitempty"`
 	Name                      string         `json:"name"`
-	Type                      string         `json:"type"`
 	Credentials               map[string]any `json:"credentials"`
 	ConcurrencyLimit          int            `json:"concurrencyLimit"`
 	Priority                  int            `json:"priority"`
@@ -171,7 +170,6 @@ type TestTaskCreateInput struct {
 	AccountName      string
 	ProtocolCode     string
 	ProtocolVersion  string
-	AccountType      string
 	Access           accountscore.AccessScope
 	Diagnostics      string // full | limited
 	SessionID        string
@@ -198,7 +196,6 @@ type TestTaskRow struct {
 	ProviderCode               string
 	ProtocolCode               string
 	ProtocolVersion            string
-	AccountType                string
 	RequestSystemAccountID     string
 	RequestRole                string
 	RequestSystemAccountFilter sql.NullString
@@ -218,7 +215,7 @@ type TestTaskRow struct {
 }
 
 const testTaskSelectColumns = `t.id, st.session_id, t.account_id, t.account_name, COALESCE(acc.vendor_code, '') AS provider_code,
-	t.protocol_code, t.protocol_version, t.account_type,
+	t.protocol_code, t.protocol_version,
 	t.request_system_account_id, t.request_role, t.request_system_account_filter_id,
 	t.status, t.status_message, t.model, t.test_endpoint_mode, t.result_json,
 	t.cancel_requested, t.created_at, t.queued_at, t.queued_deadline_at, t.started_at,
@@ -227,7 +224,7 @@ const testTaskSelectColumns = `t.id, st.session_id, t.account_id, t.account_name
 func (s *Service) scanTestTaskRow(scan func(...any) error) (*TestTaskRow, error) {
 	var row TestTaskRow
 	if err := scan(&row.ID, &row.SessionID, &row.AccountID, &row.AccountName, &row.ProviderCode,
-		&row.ProtocolCode, &row.ProtocolVersion, &row.AccountType,
+		&row.ProtocolCode, &row.ProtocolVersion,
 		&row.RequestSystemAccountID, &row.RequestRole, &row.RequestSystemAccountFilter,
 		&row.Status, &row.StatusMessage, &row.Model, &row.TestEndpointMode, &row.ResultJSON,
 		&row.CancelRequested, &row.CreatedAt, &row.QueuedAt, &row.QueuedDeadlineAt, &row.StartedAt,
@@ -253,7 +250,6 @@ func (r *TestTaskRow) ToTask() *AccountTestTask {
 		ProviderCode:     r.ProviderCode,
 		ProtocolCode:     r.ProtocolCode,
 		ProtocolVersion:  r.ProtocolVersion,
-		Type:             r.AccountType,
 		Status:           TestTaskStatus(r.Status),
 		Model:            accountscore.NullPtrString(r.Model),
 		TestEndpointMode: TestEndpointModeOrNull(r.TestEndpointMode),
@@ -701,13 +697,13 @@ func (s *Service) CreateTestTask(ctx context.Context, input TestTaskCreateInput)
 	}
 	if _, err := tx.ExecContext(ctx, s.store.Bind(`INSERT INTO `+s.store.Table("account_test_tasks")+`
 		(id, account_id, account_name,
-		 protocol_code, protocol_version, account_type,
+		 protocol_code, protocol_version,
 		 request_system_account_id, request_role, request_system_account_filter_id,
 		 diagnostics, model, test_endpoint_mode, draft_account_encrypted, status, status_message,
 		 cancel_requested, queued_at, queued_deadline_at, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '等待后台测试', `+s.store.BoolFalseLiteral()+`, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', '等待后台测试', `+s.store.BoolFalseLiteral()+`, ?, ?, ?, ?)`),
 		id, input.AccountID, input.AccountName,
-		input.ProtocolCode, input.ProtocolVersion, input.AccountType,
+		input.ProtocolCode, input.ProtocolVersion,
 		input.Access.ViewerID, TestRequestRole(input.Access), TestTrimmedOrNull(input.Access.FilterID),
 		input.Diagnostics, TestTrimmedOrNull(input.Model), TestTrimmedOrNull(input.TestEndpointMode),
 		draftEncrypted, now, deadline, now, now); err != nil {

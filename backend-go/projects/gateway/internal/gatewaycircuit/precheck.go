@@ -100,7 +100,6 @@ type PrecheckAccountSummary struct {
 	ProtocolCode                 string
 	ProtocolVersion              string
 	Name                         string
-	Type                         string
 	Credentials                  map[string]any
 	Status                       string
 	ConcurrencyLimit             int
@@ -160,7 +159,6 @@ func (m *PrecheckSummaryMapper) MapFromGatewayPrecheckAccount(
 		ProtocolCode:                 gatewayAccountSummaryProtocolCode(account),
 		ProtocolVersion:              gatewayAccountSummaryProtocolVersion(account),
 		Name:                         account.Name,
-		Type:                         account.Type,
 		Credentials:                  account.Credentials,
 		Status:                       account.Status,
 		ConcurrencyLimit:             account.ConcurrencyLimit,

@@ -107,7 +107,7 @@ type PublicAccountSummary struct {
 	ProviderProtocolProfileID *string `json:"providerProtocolProfileId,omitempty"`
 	ProtocolCode              *string `json:"protocolCode,omitempty"`
 	ProtocolVersion           *string `json:"protocolVersion,omitempty"`
-	Type                      string  `json:"type"`
+	ProtocolFamily            string  `json:"protocolFamily"`
 	ClientCompatibility       string  `json:"clientCompatibility"`
 	Status                    string  `json:"status"`
 	// SupportedModels 只承载 match_mode=exact 支持项名字；prefix 项按带星
@@ -285,7 +285,7 @@ func sanitizeAccountItem(item *accounts.ListItem, supportItems []accountscore.Su
 		ID:                  item.ID,
 		Name:                item.Name,
 		ProviderCode:        item.ProviderCode,
-		Type:                item.Type,
+		ProtocolFamily:      item.ProtocolFamily,
 		ClientCompatibility: item.ClientCompatibility,
 		Status:              item.Status,
 		Schedulable:         item.Schedulable,

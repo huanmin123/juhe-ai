@@ -32,12 +32,11 @@ const VIDEO_GROUP: AccountSupportedEndpointMode[] = ['video_create', 'video_get'
 // 空集；本 helper 保留 defaultEndpointModesForCapabilityDomain 调用以钉住
 // 「五域默认集恒空」契约。
 function mediaForm(capabilityDomain: AccountCapabilityDomain, patch: Partial<AccountFormModel> = {}): AccountFormModel {
-  const form = defaultAccountForm('gpt', 'api_key', testProviderDefinitions())
+  const form = defaultAccountForm('gpt', 'openai', testProviderDefinitions())
   form.capabilityDomain = capabilityDomain
   form.supportedEndpointModes = [...defaultEndpointModesForCapabilityDomain({
     capabilityDomain,
-    providerCode: form.providerCode,
-    type: form.type
+    providerCode: form.providerCode
   })]
   Object.assign(form, patch)
   return form
@@ -79,8 +78,6 @@ describe('buildAccountSavePayload 媒体创建（五域退役：payload 不携�
     // ① 上游接口能力：五域凭据归一化不落该键（设计 §3）
     expect(payload.capabilityDomain).toBe('video')
     expect(payload.credentials).not.toHaveProperty('supported_endpoint_modes')
-    // 连接载荷同样不携带 endpointModes（连接行不写 account_endpoint_modes）。
-    expect(payload.connections?.[0]).not.toHaveProperty('endpointModes')
     // ② 多 Key 策略缺省不产生池键
     expect(payload.credentials).not.toHaveProperty('api_key_strategy')
     // ③ 优先级/超级优先/降级备用（chat 同源默认）
@@ -216,7 +213,6 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
       protocolCode: 'openai',
       protocolVersion: 'v1',
       name: 'volcengine 媒体户',
-      type: 'api_key',
       credentials: input.credentials,
       status: 'active',
       concurrencyLimit: 4,
@@ -280,7 +276,7 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
       account,
       advanced,
       credentials: { ...account.credentials, ...advanced.credentials },
-      defaults: defaultAccountForm('volcengine', 'api_key'),
+      defaults: defaultAccountForm('volcengine', 'openai'),
       // 五域退役：按路由域裁剪——凭据残留键（revision 30 前存量）不读入表单。
       capabilityDomain: 'video'
     })
@@ -321,7 +317,7 @@ describe('AccountEditModal.vue 统一三步向导（源码级）', () => {
     expect(modalSource).not.toContain('AccountMediaForm.vue')
     expect(templateSource).toContain('<AccountFormSelector')
     expect(templateSource).toContain('wizardProviders')
-    expect(templateSource).toContain('wizardAccountTypeChoices')
+    expect(templateSource).toContain('wizardProtocolChoices')
   })
 
   it('支持模型、模型映射、优先级、时间计划、余额与错误策略对媒体域开放', () => {

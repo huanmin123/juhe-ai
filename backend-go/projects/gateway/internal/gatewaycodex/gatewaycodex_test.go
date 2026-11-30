@@ -3,11 +3,8 @@ package gatewaycodex
 import (
 	"context"
 	"encoding/json"
-	"net/http"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
@@ -289,143 +286,11 @@ func TestCodexCompactionExpectedRawBodyEdgeWindows(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// codex usage headers
-// ---------------------------------------------------------------------------
-
-func TestParseOpenAICodexUsageHeaders(t *testing.T) {
-	now := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
-	tests := []struct {
-		name          string
-		headers       map[string]string
-		wantNil       bool
-		wantPrimary   *float64
-		wantResetSec  *float64
-		wantWindowMin *float64
-	}{
-		{
-			name:    "no headers",
-			headers: map[string]string{},
-			wantNil: true,
-		},
-		{
-			name:    "unrelated header",
-			headers: map[string]string{"x-other": "1"},
-			wantNil: true,
-		},
-		{
-			name:          "primary window",
-			headers:       map[string]string{"x-codex-primary-used-percent": "12.5", "x-codex-primary-reset-after-seconds": "3600.7", "x-codex-primary-window-minutes": "300"},
-			wantPrimary:   floatPtr(12.5),
-			wantResetSec:  floatPtr(3600),
-			wantWindowMin: floatPtr(300),
-		},
-		{
-			name:        "secondary and over limit",
-			headers:     map[string]string{"x-codex-secondary-used-percent": "80", "x-codex-primary-over-secondary-limit-percent": "50"},
-			wantPrimary: nil,
-		},
-		{
-			name:    "invalid number ignored",
-			headers: map[string]string{"x-codex-primary-used-percent": "abc"},
-			wantNil: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			header := http.Header{}
-			for key, value := range tt.headers {
-				header.Set(key, value)
-			}
-			snapshot := ParseOpenAICodexUsageHeaders(header, now)
-			if tt.wantNil {
-				if snapshot != nil {
-					t.Fatalf("snapshot = %+v, want nil", snapshot)
-				}
-				return
-			}
-			if snapshot == nil {
-				t.Fatal("snapshot = nil, want data")
-			}
-			if snapshot.UpdatedAt != "2026-09-04T12:00:00.000Z" {
-				t.Errorf("updatedAt = %q", snapshot.UpdatedAt)
-			}
-			if tt.wantPrimary != nil && (snapshot.PrimaryUsedPercent == nil || *snapshot.PrimaryUsedPercent != *tt.wantPrimary) {
-				t.Errorf("primaryUsedPercent = %v, want %v", snapshot.PrimaryUsedPercent, tt.wantPrimary)
-			}
-			if tt.wantResetSec != nil && (snapshot.PrimaryResetAfterSeconds == nil || *snapshot.PrimaryResetAfterSeconds != *tt.wantResetSec) {
-				t.Errorf("primaryResetAfterSeconds = %v, want %v", snapshot.PrimaryResetAfterSeconds, tt.wantResetSec)
-			}
-		})
-	}
-}
-
-func floatPtr(value float64) *float64 { return &value }
-
-type fakeUsageDispatcher struct {
-	mu        sync.Mutex
-	calls     []string
-	accountID string
-	source    string
-}
-
-func (d *fakeUsageDispatcher) PersistOpenAICodexUsageHeaders(_ context.Context, accountID string, _ http.Header, source string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.calls = append(d.calls, accountID+"/"+source)
-	d.accountID = accountID
-	d.source = source
-}
-
-func TestPersistOpenAICodexHeadersIfNeeded(t *testing.T) {
-	oauthAccount := gatewayruntimecache.OpenAIAccountSecret{
-		ID:              "acc-1",
-		Type:            "oauth",
-		ProtocolCode:    "openai",
-		ProtocolVersion: "v1",
-	}
-	apiAccount := oauthAccount
-	apiAccount.Type = "api_key"
-	nonOpenAI := oauthAccount
-	nonOpenAI.ProtocolCode = "other"
-	codexHeaders := http.Header{}
-	codexHeaders.Set("x-codex-primary-used-percent", "10")
-	plainHeaders := http.Header{}
-	plainHeaders.Set("x-other", "1")
-
-	tests := []struct {
-		name     string
-		account  gatewayruntimecache.OpenAIAccountSecret
-		headers  http.Header
-		wantCall bool
-	}{
-		{name: "oauth codex dispatches", account: oauthAccount, headers: codexHeaders, wantCall: true},
-		{name: "api key account skipped", account: apiAccount, headers: codexHeaders},
-		{name: "non openai profile skipped", account: nonOpenAI, headers: codexHeaders},
-		{name: "no codex headers skipped", account: oauthAccount, headers: plainHeaders},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			dispatcher := &fakeUsageDispatcher{}
-			PersistOpenAICodexHeadersIfNeeded(context.Background(), tt.account, tt.headers, "gateway", SystemClock{}, dispatcher)
-			if tt.wantCall && len(dispatcher.calls) != 1 {
-				t.Fatalf("dispatch calls = %d, want 1", len(dispatcher.calls))
-			}
-			if !tt.wantCall && len(dispatcher.calls) != 0 {
-				t.Fatalf("dispatch calls = %d, want 0", len(dispatcher.calls))
-			}
-			if tt.wantCall && dispatcher.source != "gateway" {
-				t.Errorf("source = %q", dispatcher.source)
-			}
-		})
-	}
-}
-
-// ---------------------------------------------------------------------------
 // encrypted content recovery
 // ---------------------------------------------------------------------------
 
 func openAIAccount() gatewayruntimecache.OpenAIAccountSecret {
-	return gatewayruntimecache.OpenAIAccountSecret{ID: "acc", Type: "oauth", ProtocolCode: "openai", ProtocolVersion: "v1"}
+	return gatewayruntimecache.OpenAIAccountSecret{ID: "acc", ProtocolCode: "openai", ProtocolVersion: "v1"}
 }
 
 func TestClassifyCodexEncryptedContentRecoverySignal(t *testing.T) {

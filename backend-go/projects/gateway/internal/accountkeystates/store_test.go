@@ -248,18 +248,17 @@ func TestAccountAPIKeyEntriesAndIsolation(t *testing.T) {
 	cases := []struct {
 		name                    string
 		provider, protocol, ver string
-		accountType             string
 		keyCount                int
 		want                    bool
 	}{
-		{"openai retired", "openai", "openai", "v1", "api_key", 2, false},
-		{"gpt vendor", "GPT", "", "", "api_key", 2, true},
-		{"single key", "gpt", "openai", "v1", "api_key", 1, false},
-		{"oauth type", "gpt", "openai", "v1", "oauth", 2, false},
-		{"hybrid not supported", "hybrid", "openai", "v1", "api_key", 2, false},
-		{"anthropic provider", "anthropic", "anthropic", "v1", "api_key", 2, true},
-		{"anthropic profile v1", "xai", "anthropic", "v1", "api_key", 2, true},
-		{"anthropic profile v2", "xai", "anthropic", "v2", "api_key", 2, false},
+		{"openai retired", "openai", "openai", "v1", 2, false},
+		{"gpt vendor", "GPT", "", "", 2, true},
+		{"single key", "gpt", "openai", "v1", 1, false},
+		{"hybrid not supported", "hybrid", "openai", "v1", 2, false},
+		{"anthropic provider", "anthropic", "anthropic", "v1", 2, true},
+		{"moonshot provider", "moonshot", "openai", "v1", 2, true},
+		{"anthropic profile v1", "xai", "anthropic", "v1", 2, true},
+		{"anthropic profile v2", "xai", "anthropic", "v2", 2, false},
 	}
 	for _, item := range cases {
 		keys := make([]any, item.keyCount)
@@ -267,7 +266,7 @@ func TestAccountAPIKeyEntriesAndIsolation(t *testing.T) {
 			keys[index] = "k" + string(rune('1'+index))
 		}
 		pool := map[string]any{"api_keys": keys}
-		got := h.store.IsAccountAPIKeyPoolIsolationEnabled(item.provider, item.protocol, item.ver, item.accountType, pool)
+		got := h.store.IsAccountAPIKeyPoolIsolationEnabled(item.provider, item.protocol, item.ver, pool)
 		if got != item.want {
 			t.Fatalf("%s: got %v want %v", item.name, got, item.want)
 		}
@@ -541,18 +540,9 @@ func TestRecordFailureSuccessDefer(t *testing.T) {
 		ProviderCode:              "gpt",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		AccountType:               "api_key",
 		APIKey:                    "sk-test-acc-a",
 		APIKeys:                   []string{"sk-test-acc-a", "sk-test-acc-b"},
 	}
-	// 非池账户（oauth）→ not_api_key_pool_account。
-	oauthAccount := account
-	oauthAccount.AccountType = "oauth"
-	if result, err := h.store.RecordFailure(context.Background(), FailureInput{Account: oauthAccount}); err != nil ||
-		result.SkippedReason != "not_api_key_pool_account" {
-		t.Fatalf("oauth skip: %+v %v", result, err)
-	}
-
 	// 首次失败：插入 rate_limited 行，背期 3s。
 	result, err := h.store.RecordFailure(context.Background(), FailureInput{
 		Account:       account,

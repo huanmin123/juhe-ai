@@ -211,10 +211,11 @@ func coverageAssertions() []coverageAssertion {
 		{Name: "usage_records.traffic_source.gateway", Domain: DomainUsage, Table: qualified(SchemaUsage, "usage_records"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s WHERE traffic_source = 'gateway'", qualified(SchemaUsage, "usage_records")), Min: 1},
 		// 用量域：日分区存在且明细可读（退役的 shard 目录四表不再由造数写入）。
 		{Name: "usage_records.daily_partitions", Domain: DomainUsage, Table: qualified(SchemaUsage, "usage_records"), Query: "SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'juhe_usage' AND c.relkind = 'r' AND c.relispartition AND c.relname LIKE 'usage_records\\_%'", Min: 1},
-		// 统计域：后台任务运行样本、账户用量快照 kind 词表、IP 登记样本。
+		// 统计域：后台任务运行样本、账户用量快照 kind（revision 39 起只剩
+		// relay_balance）、IP 登记样本。
 		{Name: "background_task_runs", Domain: DomainStats, Table: qualified(SchemaStats, "background_task_runs"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s", qualified(SchemaStats, "background_task_runs")), Min: 1},
 		{Name: "background_task_runs.status_distribution", Domain: DomainStats, Table: qualified(SchemaStats, "background_task_runs"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT status) FROM %s", qualified(SchemaStats, "background_task_runs")), Min: 3},
-		{Name: "account_usage_snapshots.kind_distribution", Domain: DomainStats, Table: qualified(SchemaStats, "account_usage_snapshots"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT kind) FROM %s", qualified(SchemaStats, "account_usage_snapshots")), Min: 3},
+		{Name: "account_usage_snapshots.kind_distribution", Domain: DomainStats, Table: qualified(SchemaStats, "account_usage_snapshots"), Query: fmt.Sprintf("SELECT COUNT(DISTINCT kind) FROM %s", qualified(SchemaStats, "account_usage_snapshots")), Min: 1},
 		{Name: "client_ip_registry.mock_sample", Domain: DomainStats, Table: qualified(SchemaStats, "client_ip_registry"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s", qualified(SchemaStats, "client_ip_registry")), Min: 1},
 		// 可观测域：审计 / 操作（属主存储）、公开接口日志。
 		{Name: "audit_logs", Domain: DomainObservability, OwnerStore: "audit_log", Table: qualified(SchemaDataset, "audit_logs"), Query: fmt.Sprintf("SELECT COUNT(*) FROM %s", qualified(SchemaDataset, "audit_logs")), Min: 1},

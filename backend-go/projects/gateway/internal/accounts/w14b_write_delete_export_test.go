@@ -15,26 +15,17 @@ import (
 
 func w14bValidCreateInput() CreateInput {
 	healthModel := "gpt-4o-mini"
-	healthMode := "chat_json"
-	healthPreset := "gpt_openai_v1"
 	return CreateInput{
-		ProviderCode: "gpt",
-		Name:         "w14b-create", AccountType: "api_key",
-		Credentials: Credentials{"api_key": "sk-w14b-create-123", "base_url": "https://api.openai.com/v1"},
+		ProviderCode:   "gpt",
+		Name:           "w14b-create",
+		ProtocolFamily: "openai",
+		BaseURL:        "https://api.openai.com/v1",
+		Credentials:    Credentials{"api_key": "sk-w14b-create-123", "base_url": "https://api.openai.com/v1"},
 		// v27 支持项对象数组（§11.5）：Create 的 SupportedModelItems 是支持项载体。
 		SupportedModelItems: []accountscore.SupportedModelInput{
 			{Model: "gpt-4o-mini", MatchMode: accountscore.SupportMatchModeExact},
 		},
-		// B1 断点批（设计 §8）：连接集合与健康检查三件套显式提交。
-		Connections: []ConnectionInput{{
-			ConnectionPresetCode: healthPreset,
-			BaseURL:              "https://api.openai.com/v1",
-			EndpointModes:        []string{"chat_json", "chat_sse"},
-			Enabled:              true,
-		}},
-		HealthCheckConnectionPresetCode: &healthPreset,
-		HealthCheckEndpointMode:         &healthMode,
-		HealthCheckModel:                &healthModel,
+		HealthCheckModel: &healthModel,
 	}
 }
 
@@ -52,30 +43,23 @@ func TestW14BCreateValidationArms(t *testing.T) {
 	// 供应商不存在 / 停用（vendor 归属校验切 vendors 表，设计 §9.1）：
 	// deepseek 为 §1.1 真实厂商且夹具未预置 vendors 行 → 不支持；xai 预置
 	// enabled=0 行 → 停用。
-	if _, err := env.store.Create(ctx, CreateInput{ProviderCode: "deepseek", AccountType: "api_key"}, scope); err == nil || !strings.Contains(err.Error(), "不支持的供应商") {
+	if _, err := env.store.Create(ctx, CreateInput{ProviderCode: "deepseek"}, scope); err == nil || !strings.Contains(err.Error(), "不支持的供应商") {
 		t.Fatalf("未知供应商应拒绝：%v", err)
 	}
 	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
 		VALUES ('ven-w14b-xai-dis', 'xai', 'xAI', 0, ?, ?)`, nowSeed, nowSeed)
-	if _, err := env.store.Create(ctx, CreateInput{ProviderCode: "xai", AccountType: "api_key"}, scope); err == nil || !strings.Contains(err.Error(), "供应商已停用") {
+	if _, err := env.store.Create(ctx, CreateInput{ProviderCode: "xai"}, scope); err == nil || !strings.Contains(err.Error(), "供应商已停用") {
 		t.Fatalf("停用供应商应拒绝：%v", err)
 	}
 	// 档案校验随 profile 行退役拆除（#B1 剩余①）：profileID 不再是创建契约
 	// 入参，空/未知/停用档案臂不可达。
 	valid := w14bValidCreateInput()
 
-	// 账户类型合法性由 registry 组合门承载：google_oauth 与 gpt_openai_v1
-	// 组合不在 §1.1 表内 → connection_capability_unsupported。
-	badType := valid
-	badType.AccountType = "google_oauth"
-	if _, err := env.store.Create(ctx, badType, scope); err == nil || !strings.Contains(err.Error(), "connection_capability_unsupported") {
-		t.Fatalf("组合外账户类型应拒绝：%v", err)
-	}
-	badMode := "responses_bogus"
-	badModeInput := valid
-	badModeInput.HealthCheckEndpointMode = &badMode
-	if _, err := env.store.Create(ctx, badModeInput, scope); err == nil || !strings.Contains(err.Error(), "账户参数无效") {
-		t.Fatalf("非法检查形态应拒绝：%v", err)
+	// 协议族合法性由 registry 组合门承载：gpt×chat 不接受 media 协议族。
+	badFamily := valid
+	badFamily.ProtocolFamily = "media"
+	if _, err := env.store.Create(ctx, badFamily, scope); err == nil || !strings.Contains(err.Error(), "协议无效") {
+		t.Fatalf("组合外协议族应拒绝：%v", err)
 	}
 
 	// 凭据来源缺失（api_key 无 api_key）。
@@ -233,7 +217,7 @@ func TestW14BExportAccountsArms(t *testing.T) {
 	env.exec(t, `INSERT INTO proxy_profiles (id, system_account_id, name, type, host, port, enabled, created_at, updated_at)
 		VALUES ('proxy-w14b-exp', ?, 'w14b-exp-proxy', 'socks5', 'h', 1080, true, ?, ?)`, adminID, now, now)
 	// 正常账户：超级优先 + 降级备用 + 代理 + 分组绑定 + 备注。
-	env.seedAccount(t, "acc-w14b-exp-a", adminID, "w14b-exp-a", "active")
+	env.seedExportableAccount(t, "acc-w14b-exp-a", adminID, "w14b-exp-a", "active")
 	env.exec(t, `UPDATE accounts SET credentials_encrypted = ?, super_priority_enabled = 1, fallback_enabled = 1,
 		proxy_profile_id = 'proxy-w14b-exp', notes = 'w14b 导出备注', priority = 3 WHERE id = 'acc-w14b-exp-a'`, sealed)
 	env.exec(t, `INSERT INTO group_accounts (system_account_id, group_id, account_id, created_at, updated_at)

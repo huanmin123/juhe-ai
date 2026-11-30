@@ -10,7 +10,7 @@
 
 - 不做 HTTP 请求体压缩重发。`Content-Encoding: gzip` 只能减少传输字节，不减少模型上下文 token，不能解决 `context_length_exceeded`。
 - 不做上游已经返回 `context_length_exceeded` 后的自动 compact retry，不由网关捕获失败后 compact 并重发。
-- 不在原生 Responses passthrough 或 OAuth Codex adapter 中额外托管服务端会话状态；这两类路径仍以原生上游语义为准。
+- 不在原生 Responses passthrough 或 Codex adapter 中额外托管服务端会话状态；这两类路径仍以原生上游语义为准。
 - 不把 Chat 摘要宣称为上游原生 Responses opaque compact（Chat-only bridge 与其网关自有 compact envelope 已随 2026-11-07 bridge 退役删除，网关不再产生或消费自有 envelope）。
 - 不为未知 OpenAI-compatible 上游默认开启 compact。
 - 不在流式响应已经产生可见输出后静默重放或拼接第二条上游流。
@@ -58,9 +58,9 @@
 | 层级 | 判断项 | 当前策略 |
 | --- | --- | --- |
 | 协议层 | OpenAI Responses | 只在 `POST /responses`、`POST /v1/responses` 和 `/responses/compact` 相关路径内处理；`compaction_trigger` 仅作为 Codex client profile 能力处理 |
-| 供应商层 | `openai` / `gpt` 等 OpenAI v1 供应商 | 供应商层只表达候选范围，不单独决定可用 |
+| 供应商层 | `gpt` 等 OpenAI v1 供应商 | 供应商层只表达候选范围，不单独决定可用 |
 | 账户模式层 | API Key 原生 Responses 透传 | 主要支持对象 |
-| 账户模式层 | OAuth Codex adapter / Codex compatibility | 继续保持保守；Codex backend 已知会拒绝部分 Responses 字段，重点验证 `/responses/compact` 和 Codex V2 `compaction_trigger` |
+| 账户模式层 | Codex adapter / Codex compatibility（仅 GPT API Key 账户） | 继续保持保守；Codex backend 已知会拒绝部分 Responses 字段，重点验证 `/responses/compact` 和 Codex V2 `compaction_trigger` |
 | 客户端层 | Codex / Responses-aware 客户端 | 可以主动调用 `/responses/compact`、发送 Codex V2 `compaction_trigger` 或显式携带官方字段 |
 | 客户端层 | 普通 OpenAI-compatible 客户端 | 只透传客户端显式字段，不主动替它维护上下文 |
 | 运行阶段 | 请求前 | 原生 Responses 可透传官方字段 |
@@ -88,7 +88,7 @@
 
 适用条件：
 
-- 账户类型为 API Key。
+- 账户为 API Key。
 - 请求为 `POST /responses` 或 `POST /v1/responses`。
 - 当前请求体是 JSON 对象，或者走 raw passthrough 且不需要本地改写。
 
@@ -111,17 +111,9 @@
 - `compaction_trigger` 是 Codex Remote Compaction V2 入口；该特性在 Codex SDK 中标记为 under development 且默认关闭，当前只作为 client profile 识别和透传兼容项，不作为普通客户端能力开放。
 - 继续保留 `stream = true`、`store = false` 和 Codex 必需 include 的当前策略。
 
-### OAuth Codex adapter
+### OAuth Codex adapter（已退役）
 
-OAuth Codex adapter 面向 ChatGPT / Codex backend，不等价于公开 OpenAI API Key 透传。
-
-当前策略：
-
-- 不默认开放 `context_management` 或 `truncation`。
-- `/responses/compact` 保持现有可承接路径，并按账号 compact 能力单独筛选。
-- `compaction_trigger` 仅在明确识别为 Codex Remote Compaction V2 请求时承接；未知客户端发送同名 item 不触发额外本地语义。
-- 如果未来真实验证证明 Codex backend 支持 `context_management`，再以 OAuth Codex adapter 内部能力单独开启；开启前不得影响 API Key 原生 Responses 透传。
-- 不把 OAuth 验证结果反推到 API Key 或其他 OpenAI-compatible 上游。
+OAuth / Google OAuth 账户与 OAuth Codex adapter 已于 2026-11-30 全量退场，相关凭据列、刷新链路和独立 adapter 分支均已删除。现行 Codex adapter 只服务于 GPT API Key 账户，按本文「Codex Responses 请求形态」与「API Key 原生 Responses 透传」边界执行；不得据本节恢复 OAuth 账户、`context_management` / `truncation` 的 OAuth 专属开放策略或跨认证方式能力推断。
 
 ### 国内 Chat-only 上游压缩结论（2026-11-07 起仅作背景分析）
 
@@ -243,7 +235,7 @@ OAuth Codex adapter 面向 ChatGPT / Codex backend，不等价于公开 OpenAI A
 - `codex_responses` 请求形态：`compaction_trigger` 作为 Responses input item 透传，不被工具归一化或消息转换误删；`compaction_trigger` 请求只能落到原生 Responses 账户（Chat-only 账户无候选）。
 - Codex compact 响应契约：mock 上游返回 2 个非 compaction output item 时，网关不泄露坏 output，并切到下一个 Codex 兼容账号重试。
 - Codex compact 失败终态：暂存 output 后收到精确 `response.failed` 时零下游字节并进入通用 `upstream_protocol_failure`；不同 payload 形状以及普通 `data.error` / `metadata.error` 不得改变终态判定。
-- OAuth Codex adapter：默认仍按现有字段边界，不被 API Key 调整影响。
+- Codex adapter：仅 GPT API Key 账户，默认仍按现有字段边界，不被其他供应商调整影响。
 - 流式失败处理：`context_length_exceeded` 仍按现有客户端策略处理，不触发 compact。
 - 性能：大请求体在不需要改写时仍 raw passthrough，不新增主线程完整解析。
 - （已随 2026-11-07 退役）Chat-only bridge 状态生成 / 恢复、跨边界受控失败、内部摘要调度与 `juhecmp` envelope 回归项随 bridge 删除作废；新增回归：携带 `juhecmp.v1/v2` envelope 的请求按上游失败处理，不产生 compact envelope。

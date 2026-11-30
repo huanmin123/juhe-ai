@@ -776,9 +776,6 @@ func credentialGuardFingerprint(value any) string {
 		return ""
 	}
 	source := apiKeyCredentialFingerprintSource(record)
-	if source == "" {
-		source = firstNonEmptyText(record, "identity_token", "refresh_token", "access_token", "email", "account_id")
-	}
 	if strings.TrimSpace(source) == "" {
 		return ""
 	}
@@ -803,14 +800,6 @@ func apiKeyCredentialFingerprintSource(record map[string]any) string {
 	return ""
 }
 
-func firstNonEmptyText(record map[string]any, keys ...string) string {
-	for _, key := range keys {
-		if text, ok := record[key].(string); ok && strings.TrimSpace(text) != "" {
-			return text
-		}
-	}
-	return ""
-}
 
 // writeMutationError maps store errors onto the Node route family contract.
 func (d *Deps) writeError(w http.ResponseWriter, err error) {
@@ -990,32 +979,43 @@ func createBody(body map[string]any) (CreateInput, string) {
 	if name == "" {
 		return CreateInput{}, "账户参数无效"
 	}
-	accountType := strings.TrimSpace(textString(body["type"]))
-	if accountType == "" {
-		return CreateInput{}, "账户参数无效"
-	}
 	for key := range body {
 		switch key {
-		case "providerCode", "name", "type", "credentials",
-			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
+		case "providerCode", "name", "protocolFamily", "baseUrl", "credentials",
+			"supportedModels", "healthCheckModel", "modelMappings",
 			"tags", "status", "skipInitialHealthCheck", "concurrencyLimit", "rpmLimit", "priority",
 			"superPriorityEnabled", "fallbackEnabled", "proxyProfileId", "proxyPoolId",
 			"groupId", "accountExpiresAt", "availabilitySchedule", "balanceQueryEnabled",
 			"balanceQueryConfig", "temporaryUnavailableContinuousProbeEnabled",
 			"backgroundProbeEnabled",
 			"expeditedRecoveryEnabled", "notes",
-			// M2 能力域契约：capabilityDomain（缺省 chat，创建后不可更改）
-			// 与 cloneSourceId（可选克隆源账户）。
-			"capabilityDomain", "cloneSourceId",
-			// B1 断点批（设计 §8）：连接集合与健康检查三件套的连接维度入参。
-			"connections", "healthCheckConnectionPresetCode":
+			// 能力域契约：capabilityDomain（缺省 chat，创建后不可更改）与
+			// cloneSourceId（可选克隆源账户）。
+			"capabilityDomain", "cloneSourceId":
 		default:
 			return CreateInput{}, "账户参数无效"
 		}
 	}
 	input.ProviderCode = providerCode
 	input.Name = name
-	input.AccountType = accountType
+	// protocolFamily（协议族单选）：openai/anthropic/gemini/media；空串由服务端
+	// 按 vendor×domain 注册顺序取首个（公开面兼容）。协议与能力域共同解析唯一
+	// preset，端点形态自动派生。
+	if value, exists := body["protocolFamily"]; exists && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return CreateInput{}, "账户参数无效"
+		}
+		input.ProtocolFamily = strings.ToLower(strings.TrimSpace(text))
+	}
+	// baseUrl（唯一连接的上游版本根）：可编辑，缺省回退 preset 默认值。
+	if value, exists := body["baseUrl"]; exists && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return CreateInput{}, "账户参数无效"
+		}
+		input.BaseURL = strings.TrimSpace(text)
+	}
 	// capabilityDomain（M2）：缺省 chat；显式值必须是四枚举之一，否则 400
 	//「能力域无效」。
 	if value, exists := body["capabilityDomain"]; exists && value != nil {
@@ -1055,41 +1055,6 @@ func createBody(body map[string]any) (CreateInput, string) {
 			return CreateInput{}, "账户参数无效"
 		}
 		input.HealthCheckModel = &text
-	}
-	if value, exists := body["healthCheckEndpointMode"]; exists && value != nil {
-		text, ok := value.(string)
-		if !ok {
-			return CreateInput{}, "账户参数无效"
-		}
-		input.HealthCheckEndpointMode = &text
-	}
-	// B1 断点批（设计 §8）：connections 元素契约
-	// connectionPresetCode/baseUrl/endpointModes/enabled（enabled 必须显式提交，
-	// §2.1）+ 可选 protocolSurfaceCode 回显；未知键拒绝。registry 组合/mode/
-	// base URL 校验在写链 resolveConnectionSet 执行（服务端唯一事实源）。
-	if value, exists := body["connections"]; exists && value != nil {
-		list, ok := value.([]any)
-		if !ok {
-			return CreateInput{}, "账户参数无效"
-		}
-		for _, item := range list {
-			object, ok := item.(map[string]any)
-			if !ok {
-				return CreateInput{}, "账户参数无效"
-			}
-			connection, ok := normalizeConnectionBody(object)
-			if !ok {
-				return CreateInput{}, "账户参数无效"
-			}
-			input.Connections = append(input.Connections, connection)
-		}
-	}
-	if value, exists := body["healthCheckConnectionPresetCode"]; exists && value != nil {
-		text, ok := value.(string)
-		if !ok {
-			return CreateInput{}, "账户参数无效"
-		}
-		input.HealthCheckConnectionPresetCode = &text
 	}
 	if value, exists := body["modelMappings"]; exists && value != nil {
 		mappings, ok := value.([]any)
@@ -1234,7 +1199,6 @@ func createBody(body map[string]any) (CreateInput, string) {
 	}
 	if input.BalanceQueryEnabled {
 		enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{
-			AccountType: input.AccountType,
 			Credentials: input.Credentials,
 		}, input.BalanceQueryEnabled)
 		if err != nil {
@@ -1300,14 +1264,15 @@ func patchBody(body map[string]any) (PatchInput, string) {
 		case "expectedConfigRevision", "name", "notes", "status", "concurrencyLimit", "rpmLimit",
 			"priority", "superPriorityEnabled", "fallbackEnabled",
 			"credentials", "credentialsPatch", "supportedModels", "healthCheckModel",
-			"healthCheckEndpointMode", "modelMappings", "tags", "accountExpiresAt",
+			"baseUrl", "modelMappings", "tags", "accountExpiresAt",
 			"availabilitySchedule", "clearFailureState", "proxyProfileId", "proxyPoolId", "groupId",
 			"balanceQueryEnabled", "balanceQueryConfig",
 			"temporaryUnavailableContinuousProbeEnabled", "backgroundProbeEnabled", "expeditedRecoveryEnabled",
-			// M2 域不可变校验入参（携带即校验，≠ 行现值拒绝）。
+			// 域不可变校验入参（携带即校验，≠ 行现值拒绝）。
 			"capabilityDomain",
-			// B1 断点批（设计 §8）：连接集合整替换与健康检查连接预设。
-			"connections", "healthCheckConnectionPresetCode":
+			// 协议不可变校验入参（携带即校验，≠ 行现值拒绝）：编辑面协议只读，
+			// 只允许改 Base URL。
+			"protocolFamily":
 		default:
 			return PatchInput{}, "账户更新参数无效"
 		}
@@ -1416,39 +1381,23 @@ func patchBody(body map[string]any) (PatchInput, string) {
 		}
 		input.HealthCheckModel = &text
 	}
-	if value, exists := body["healthCheckEndpointMode"]; exists && value != nil {
+	// Base URL 是协议不可变前提下唯一可编辑的连接字段。
+	if value, exists := body["baseUrl"]; exists && value != nil {
 		text, ok := value.(string)
 		if !ok {
 			return PatchInput{}, "账户更新参数无效"
 		}
-		input.HealthCheckEndpointMode = &text
+		input.BaseURL = &text
 	}
-	// B1 断点批（设计 §8）：连接集合整替换（元素契约与创建同款）与健康检查
-	// 连接预设；registry/validator 校验在补丁事务内执行。
-	if value, exists := body["connections"]; exists && value != nil {
-		list, ok := value.([]any)
-		if !ok {
-			return PatchInput{}, "账户更新参数无效"
-		}
-		for _, item := range list {
-			object, ok := item.(map[string]any)
-			if !ok {
-				return PatchInput{}, "账户更新参数无效"
-			}
-			connection, ok := normalizeConnectionBody(object)
-			if !ok {
-				return PatchInput{}, "账户更新参数无效"
-			}
-			input.Connections = append(input.Connections, connection)
-		}
-		input.ConnectionsPresent = true
-	}
-	if value, exists := body["healthCheckConnectionPresetCode"]; exists && value != nil {
+	// 协议族编辑只读：携带即与行现值比较，不一致由补丁事务拒绝。
+	if value, exists := body["protocolFamily"]; exists && value != nil {
 		text, ok := value.(string)
 		if !ok {
 			return PatchInput{}, "账户更新参数无效"
 		}
-		input.HealthCheckConnectionPresetCode = &text
+		trimmed := strings.ToLower(strings.TrimSpace(text))
+		input.ProtocolFamily = &trimmed
+		input.ProtocolFamilyPresent = true
 	}
 	if value, exists := body["tags"]; exists && value != nil {
 		if _, ok := value.([]any); !ok {

@@ -33,15 +33,6 @@ type HistoryPrepPolicy struct {
 	SkipIfProcessed bool
 }
 
-// CodexOAuthVendorEligible 判定 openai 协议 OAuth 账户是否套用 GPT/Codex
-// 归一化：只有真实 gpt 供应商的 OAuth 账户套用 GPT/Codex 归一化（Codex 头
-// 装配与 sanitize 历史清理同理）；空 vendor 不是合法形态，不按 gpt 处理。
-// xAI（Grok）OAuth 等已知非 gpt 厂商一律排除，走「原样透传」口径，
-// docs/functions/xAI账号接入.md。
-func CodexOAuthVendorEligible(vendorCode string) bool {
-	return vendorCode == "gpt"
-}
-
 // HistoryPrepPolicyForRequest 由账户协议形态与请求 compat/endpoint family
 // 计算历史准备策略。纯函数：只读取入参，无副作用；compat/family 的画像
 // 字符串比较只允许出现在这里（内核其余文件不得再出现）。
@@ -60,25 +51,9 @@ func CodexOAuthVendorEligible(vendorCode string) bool {
 //     oauth）：生产被 chain_driver OAuth 能力门淘汰、静态不可达，防御性
 //     归入第 3 行同值。
 //
-// oauth 分支按 account.Type + CodexOAuthVendorEligible 收敛：gpt vendor
-// 的 oauth 账户走第 3/4 行（第 3 行 defer 判定的 vendor/profile 要素在
-// 生产 OpenAI OAuth 账户上全部满足）；已知非 gpt 供应商的 oauth 账户
-// （如 xAI Grok OAuth，本批起为真实生产形态）不再走 OAuth 特化行，落入
-// 与非 oauth 账户一致的判定路径（第 2 行或第 1 行）。这些行在 SanitizeCodex
-// History hook 生产恒 nil 下 Front/Post 均为 no-op，对原样透传 body 无实
-// 际改写；hook 非-nil 仅存在于测试注入形态。
+// 账户已收敛为 API Key 单形态：不再有 OAuth 特化行，历史清洗策略只按
+// 客户端兼容性与端点族判定。
 func HistoryPrepPolicyForRequest(account AccountCandidate, requestClientCompatibility, endpointFamily string) HistoryPrepPolicy {
-	if account.Type == "oauth" && CodexOAuthVendorEligible(account.VendorCode) {
-		// Codex→OAuth（defer 命中）及防御归并形态。适配器标记由 OAuth
-		// adapter 在 Adapter=sanitize 下写入，Post 依 SkipIfProcessed 语义
-		// 跳过，表达为 Post=preserve。
-		return HistoryPrepPolicy{
-			Front:           HistoryPrepStagePreserve,
-			Adapter:         HistoryPrepStageSanitize,
-			Post:            HistoryPrepStagePreserve,
-			SkipIfProcessed: true,
-		}
-	}
 	if requestClientCompatibility == "codex_responses" && endpointFamily == "responses" {
 		// Codex→API Key：Front 内联清理请求上下文；Post 在未带已处理标记时
 		// 清理序列化 body。

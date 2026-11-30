@@ -64,7 +64,7 @@ PostgreSQL + Redis 形态最初为高用户量、高请求量部署引入，用�
 | `postgres` | 主事实库 | `postgres:18-alpine`，单库 `juhe_ai` 多 schema，应用直连、无 PgBouncer；compose 预置 `shared_buffers=2GB`、`effective_cache_size=4GB`。 |
 | `redis` | 缓存 + 运行态 + J3b 电路 | 单 `redis:7.4-alpine` 容器，`appendonly yes`、`maxmemory-policy=noeviction`；cache / state / J3b circuit 以 DB 编号分离，state 与 J3b 电路键空间强制分离（见配置模型）。 |
 | `gateway` | 管理面、公开面与 `/v1` 网关链 | 进程内装配 F3 审计、F4 操作日志 owner 包与 usage 直投 PG 写侧。 |
-| `jobs` | 后台任务族 | jobregistry 注册的统计聚合、保留清理、探针、OAuth 刷新等任务族。 |
+| `jobs` | 后台任务族 | jobregistry 注册的统计聚合、保留清理、探针等任务族；OAuth 刷新/保活任务已随 2026-11-30 账户退场删除。 |
 | `maintenance` | schema / seed 一次性 CLI | `juhe-ai-maintenance --ensure-schema / --seed`（`--dsn` 单形态）幂等执行。 |
 | `caddy` | HTTPS 入口 | ACME 自动续期，反代管理 SPA 与 `/v1`。 |
 
@@ -138,7 +138,7 @@ schema 权威是 maintenance 的 Go DDL（`backend-go/projects/maintenance/inter
 
 - 进程本地缓存：进程内同步缓存，可存放不可序列化对象，例如 HTTP agent、临时近端只读结果和进程内 memoization；仍允许使用，但不能承载跨进程事实源。需要跨进程一致的缓存必须接入 Redis，进程本地缓存只能作为可丢弃本地 L1 或明确的进程内易失优化。
 - 跨进程可丢弃缓存：Redis `cache` 域（同一 `JUHE_AI_REDIS_URL`，键前缀 `juhe-ai:{<namespace>:cache}:`）。
-- 跨进程短 TTL 运行态：Redis 运行态各域（`session`/`runtimecache`/`ratelimit` 等）；硬并发槽、限流计数这类不能超卖的状态必须通过该层工具或封装后的专用原子操作访问。分布式锁只保留给明确需要单资源串行化且不可接受重复执行的基础设施保护，例如 OAuth access token 单账号刷新；网关调度、账号运行态探针、上游桶避让、IP 级账号回避、IP 错误熔断和 Codex turn retry 不允许在请求路径使用 Redis 分布式锁。
+- 跨进程短 TTL 运行态：Redis 运行态各域（`session`/`runtimecache`/`ratelimit` 等）；硬并发槽、限流计数这类不能超卖的状态必须通过该层工具或封装后的专用原子操作访问。分布式锁只保留给明确需要单资源串行化且不可接受重复执行的基础设施保护；网关调度、账号运行态探针、上游桶避让、IP 级账号回避、IP 错误熔断和 Codex turn retry 不允许在请求路径使用 Redis 分布式锁。
 
 Redis key 统一命名：
 
@@ -149,9 +149,8 @@ juhe-ai:{<namespace>:<域>}:{driver}:{cache-name}:v{version}:{scope}:{key}
 规则：
 
 - `{namespace}` 由 `JUHE_AI_REDIS_NAMESPACE` 决定；必填非空，生产必须显式配置并保持稳定。
-- `{<namespace>:<域>}` 是 Cluster hash tag：同一域的所有键固定同一 slot，域间可分布到不同 slot。域清单集中在 `shared/platform/rediscfg`（circuit、j3b、keymodel、hotquality、clientip、session、runtimecache、ratelimit、callertier、quota、obs、routestate、proxyhealth、inval、realtime、speedfirst、oauth、authstate、settings）。
-- `oauth` 域的跨进程刷新契约（2026-11-06，[网关与 jobs 跨进程共享状态改造计划](../plans/计划-20261106T024618000Z-网关与jobs跨进程共享状态改造.md) Tier 1）：账户锁 `juhe-ai:{<namespace>:oauth}:lock:oauth-refresh:<account_id>` 用 `SET NX PX 60s` + 随机 token + compare-delete 释放；凭据版本 `juhe-ai:{<namespace>:oauth}:version:account-credentials:<account_id>` 用 `SET max(config_revision)` + PEXPIRE（30 天）单调推进，并由读者批量 MGET。两者只存锁 token 与整型版本，不写 access/refresh token 或完整凭据；PG 仍是唯一凭据事实源，锁/版本后端不可用时回退既有进程内锁（jobs）、PG `config_revision` CAS（gateway/jobs）与 60s 缓存窗口。同域键同 slot，批量 MGET 在 Cluster 形态合法。B3/B4 再增加运行态序号 `juhe-ai:{<namespace>:oauth}:version:state:<account:<id>|apikey:<id>>`（INCR + PEXPIRE，30 天）：jobs 闸门/账户健康投影/J4 状态迁移/孤儿删除/冷却复测 Key 运行态/precheck 状态提交后递增，gateway runtime 缓存与凭据版本合并为一次 MGET，序号变化即重载 PG 快照（不复制状态字段，过滤语义与 PG 完全一致）。
-- `oauth` 刷新失败退避键（S13）：`juhe-ai:{<namespace>:oauth}:state:openai-oauth-refresh-failure:<base64url(sha256(account_id))>`，jobs 写、gateway 401 自动刷新只读；值为计数/退避截止/`configRevision` 的 JSON，不含 token。键形状与 revision 守卫固化在 `shared/platform/oauthfailure`，jobs 历史前缀逐字节兼容。
+- `{<namespace>:<域>}` 是 Cluster hash tag：同一域的所有键固定同一 slot，域间可分布到不同 slot。域清单集中在 `shared/platform/rediscfg`（circuit、j3b、keymodel、hotquality、clientip、session、runtimecache、ratelimit、callertier、quota、obs、routestate、proxyhealth、inval、realtime、speedfirst、oauth、authstate、settings）。其中 `oauth` 是历史命名空间名，当前承载通用跨进程锁与状态版本键；OAuth 账户、token 刷新与凭据轮换已于 2026-11-30 退场。
+- `oauth` 域的现行契约只保留通用跨进程锁与状态版本：锁键 `juhe-ai:{<namespace>:oauth}:lock:<entity>:<id>` 使用 `SET NX PX` + 随机 token + compare-delete 释放；状态版本键 `juhe-ai:{<namespace>:oauth}:version:state:<account:<id>|apikey:<id>>` 以 INCR + PEXPIRE 单调推进，由读者批量 MGET，序号变化即重载 PG 快照。两者只存锁 token 与整型版本，不写凭据或正文；PG 仍是唯一事实源。原 `lock:oauth-refresh`、`version:account-credentials` 与 OAuth 刷新退避键已随 2026-11-30 账户退场删除。
 - `settings` 域版本键（B5）：`juhe-ai:{<namespace>:settings}:version:settings:sys_admin`，gateway `Update`/`UpdateSection` system 提交后与 jobs 自动覆盖写后 INCR；jobs `jobssettings` 读前比较并清空 60s 键缓存。只存整型版本，不复制设置值；`global_settings` 品牌不纳入。
 - 代理池成员健康投影（C7-R，[代理池设计](代理池设计.md) §7.4）：`juhe-ai:{<namespace>}:proxy-pool:member-health:<proxy_profile_id>`，jobs `proxy-pool-health` 每完成一次可用性探测写 `healthy|degraded|dead`（TTL 5min，刷新覆盖），gateway 请求解析时批量 MGET；缺失/失败回退 PG `proxy_profiles.pool_health_status`。它是独立领域键，**不是** gateway `inval`/`runtimecache` 内部键；jobs 不发布 gateway 失效事件，gateway 也不写该键。代理档案连接变更、成员移除或池删除时 best-effort DEL（失败靠 TTL）。
 - `circuit` / `keymodel` / `hotquality` 三个域含全局索引与多键原子 Lua，必须单 slot；这是已知容量边界，热点域只能垂直扩容。
@@ -159,7 +158,7 @@ juhe-ai:{<namespace>:<域>}:{driver}:{cache-name}:v{version}:{scope}:{key}
 - 缓存失效优先递增 domain version，实现常量成本失效，不做全库 `SCAN + DEL`。
 - 所有 Redis cache / state key 必须有 TTL；确需长期保留的运行态要先证明不是持久业务事实。
 - Redis payload 使用 JSON，并带 `schemaVersion`；结构变化时递增 cache domain version。
-- API Key 明文、OAuth token、代理密码、完整请求 / 响应 payload、审计正文和可能造成越权的权限中间结果不得进入通用 Redis cache。
+- API Key 明文、代理密码、完整请求 / 响应 payload、审计正文和可能造成越权的权限中间结果不得进入通用 Redis cache。
 - 调度运行态、并发占用、IP 级错误熔断、登录失败窗口、验证码挑战、会话亲和和 cache invalidation index 进入 Redis state。
 - 账户页展示的当前并发是列表加载时的瞬时 in-flight 值，不是累计请求数。管理端和用户侧账户列表必须在列表响应中批量读取当前可见账户在 Redis state 中的并发槽；授权实例必须按来源账号 ID 读取同一个硬并发槽，不能按授权实例 ID 另算一份并发。没有占用或 Redis state 读取失败时当前并发返回 `0`；前端不得为账户当前并发额外请求快照或开启定时轮询。
 
@@ -185,7 +184,7 @@ AI 账户运行态探针的运行态必须跨进程可见（权威口径见 [AI 
 - due 索引必须跨节点可见，使用 Redis sorted set 或等价 Redis runtime state 结构保存 `runtimeKey -> dueAt`。任意 server 节点都可以 sweep due 任务；重复执行由 generation 条件写入和条件删除收敛。
 - 不使用 Redis 分布式锁、分布式全局预算锁、provider 锁、proxy 锁或 baseUrl 锁限制恢复探针预算；预算只做本机保护和 jitter，避免 Redis 锁残留导致恢复并发被误限制。
 - 探针结果回写和探针成功清理前必须校验 generation，避免旧探针覆盖或误删真实成功、手动恢复或后续状态转换产生的新状态。
-- Redis 探针状态只保存非敏感运行态元数据和 due 信息，不保存账号凭据、API Key、OAuth token、代理密码、失败请求 payload、失败请求 model 或 endpoint；执行探针前从业务库重载账号凭据。
+- Redis 探针状态只保存非敏感运行态元数据和 due 信息，不保存账号凭据、API Key、代理密码、失败请求 payload、失败请求 model 或 endpoint；执行探针前从业务库重载账号凭据。
 - 运行态恢复探针和持久健康 / 冷却探针严格使用重载账户的 `health_check_supported_model_id`；缺失、非法或指向非 `exact` 支持项时记录配置异常，不从个人默认、系统默认或支持项首项兜底。
 - 短 TTL 运行态探针的 due sweep 与执行、持久冷却复测由 gateway 运行态协调与 jobs 探针任务族按任务登记分工承接（任务条目以 `backend-go/projects/jobs/internal/jobregistry/registry.go` 为准）。
 - `runtime_recovery_probe` 只表示本地 / Redis 运行态恢复探针；持久 `temporary_unavailable / rate_limited` 冷却复测继续使用 `cooldown_retest`。两类探针都不写账号质量分钟样本，不保存完整请求 / 响应正文。
@@ -209,7 +208,7 @@ Go 三项目没有 Redis 任务队列（Node 时代的 Redis Streams consumer gr
 ## Go 三进程分工
 
 - `gateway`（`backend-go/projects/gateway`）：管理面、公开面与 `/v1` 网关链主入口；进程内装配 F3 原始审计、F4 操作日志 owner 包和 usage 直投 PG 写侧，owner lease 围栏下的审计 / 操作日志保留清理也在本进程执行。
-- `jobs`（`backend-go/projects/jobs`）：后台任务族执行进程，任务条目以 `internal/jobregistry/registry.go` 注册表为准（统计聚合、数据保留清理、探针任务族、OpenAI OAuth token 刷新等），每个任务显式登记 Go 绑定状态、不允许静默跳过。J3a 已由 Go `juhe-ai-jobs` 独占执行、结果投影和 `proxy_profiles` 写回。
+- `jobs`（`backend-go/projects/jobs`）：后台任务族执行进程，任务条目以 `internal/jobregistry/registry.go` 注册表为准（统计聚合、数据保留清理、探针任务族等），每个任务显式登记 Go 绑定状态、不允许静默跳过。J3a 已由 Go `juhe-ai-jobs` 独占执行、结果投影和 `proxy_profiles` 写回；OAuth token 刷新/保活任务已随 2026-11-30 账户退场删除。
 - `maintenance`（`backend-go/projects/maintenance`）：schema / seed 一次性 CLI，`--ensure-schema / --seed`（`--dsn` 单形态）幂等执行。
 
 人工账户测试是 gateway 进程内单持有者队列（共享 `backend-go-platform/accounttest`），仍保持独立单账户诊断语义：每次使用独立测试会话，A/B 互不阻塞，不建立用户级全局锁，也不提供多账户批量测试；测试结果只写任务、使用记录和审计，不修改账户配置或调度运行态。
@@ -321,7 +320,7 @@ schema 初始化与默认 seed 由 `juhe-ai-maintenance --ensure-schema / --seed
 
 敏感字段口径（必须加密存储）：
 
-- OpenAI OAuth token、OpenAI / Anthropic / 各厂商上游 API Key、代理密码。
+- OpenAI / Anthropic / 各厂商上游 API Key、代理密码。
 - 本地网关 API Key 经 `key_secret_encrypted` 密文保存，`key_hash` 用于网关校验，`key_prefix` / `key_suffix` 用于摘要展示；完整明文只在创建成功时返回或经单条完整密钥读取接口按资源权限返回，列表和更新响应只返回安全标识。授权账户和授权分组接口不能返回完整密钥。缺少密文或密文不可解的数据不进入运行时，应停机离线修复。
 - 操作日志非敏感字段、metadata 或 summary 中由调用方错误传入的敏感值：精确命中认证容器 allowlist（`credentials` / `credential` / `token` / `key` / `secret` / `password` 及 API Key、access / refresh / id / identity token、client secret、session token、proxy password 的 camelCase / snake_case 精确字段名）时只持久化状态摘要，不扫描普通文本或字段子串。
 - 外部来源系统 token 在创建响应中返回完整明文，也可按管理员权限经单条复制接口读取；`external_integration_source_tokens` 保存带用途前缀的 SHA-256 摘要 `token_hash`、完整 token 密文 `token_secret_encrypted`、展示用 `token_prefix` / `token_suffix`。默认种子写入固定来源 `extsrc_builtin_test` 与固定 token `exttok_builtin_test`（内置测试 Token，限频 `60s/10次`，只返回公开接口 mock 数据）。普通日志、运行日志、错误响应、操作记录和 demo 成功响应都不能输出真实明文 token 或 token hash。

@@ -513,7 +513,7 @@ func TestW11DRuntimePopulateAndIndexArms(t *testing.T) {
 	runtime2 := GatewayRuntime{
 		APIKey:      row2,
 		GroupAccess: &GroupUsageAccessMetadata{GroupOwnerSystemAccountID: "sys"},
-		Accounts:    []OpenAIAccountSecret{{ID: "a1", Status: AccountStatusActive, ExpiresAt: &bad}},
+		Accounts:    []OpenAIAccountSecret{{ID: "a1", Status: AccountStatusActive, AccountExpiresAt: &bad}},
 	}
 	if err := svc.populateGatewayRuntimeCaches(HashSecret("sk-a"), runtime2); err == nil {
 		t.Fatal("账户坏 expiresAt 必须报错")
@@ -727,7 +727,7 @@ func TestW11DAccountsOverlayDirectArms(t *testing.T) {
 	// applyConcurrencyOverlay 坏 expiresAt 臂。
 	bad := "bad-instant"
 	badAccount := testAccount("a_bad2", "sys")
-	badAccount.ExpiresAt = &bad
+	badAccount.AccountExpiresAt = &bad
 	if _, err := svc.applyConcurrencyOverlay([]OpenAIAccountSecret{badAccount}, map[string]int{}); err == nil {
 		t.Fatal("覆盖层坏 expiresAt 必须报错")
 	}

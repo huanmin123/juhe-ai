@@ -21,13 +21,13 @@ func seedDuplicateFixtureAccount(t *testing.T, env *aipublicEnv, id, ownerID, na
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	// v27 守卫：资源账户 INSERT 内联检查模型支持项引用并落锚点行。revision 38：
-	// 协议身份不落库（读面派生回落 openai/v1）。
+	// v27 守卫：资源账户 INSERT 内联检查模型支持项引用并落锚点行。revision 39：
+	// 协议身份与 OAuth/account_type 维度均不落库（读面派生回落 openai/v1）。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
 		(id, config_revision, dispatch_revision, system_account_id, vendor_code,
-		 connection_driver_code, name, account_type, status,
+		 connection_driver_code, name, status,
 		 credentials_encrypted, schedulable, priority, health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'api_key', 'active', ?, 1, ?, 'supmdl-seed-'||?, ?, ?)`),
+		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'active', ?, 1, ?, 'supmdl-seed-'||?, ?, ?)`),
 		id, ownerID, name, sealed, priority, id, now, now); err != nil {
 		t.Fatal(err)
 	}

@@ -394,7 +394,7 @@ func (r *CooldownRetestRunner) runQueueItem(ctx context.Context, runCtx QueueRun
 		}, "账户处于手动模式，账户内 API Key 复测任务跳过队列项")
 		return true, nil
 	}
-	if account == nil || account.Type != "api_key" || !isAccountStatusEligibleForRecoveryProbe(account.Status) || !account.Schedulable || account.BoundGroupID == "" {
+	if account == nil || !isAccountStatusEligibleForRecoveryProbe(account.Status) || !account.Schedulable || account.BoundGroupID == "" {
 		r.logger.Debug("background_account_api_key_cooldown_retest_discarded", map[string]any{
 			"accountId":      candidate.AccountID,
 			"accountName":    candidate.AccountName,
@@ -417,7 +417,7 @@ func (r *CooldownRetestRunner) runQueueItem(ctx context.Context, runCtx QueueRun
 	if err != nil {
 		return false, err
 	}
-	if candidateAccount == nil || candidateAccount.Type != "api_key" {
+	if candidateAccount == nil {
 		return true, nil
 	}
 	keyStillPresent, err := r.reader.HasAPIKeyEntry(ctx, candidateAccount, candidate.KeyFingerprint, candidate.APIKey)

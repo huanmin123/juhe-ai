@@ -111,7 +111,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pgpool"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/recordmaintenance"
 	platformaccountbalance "github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqldialect"
@@ -559,43 +558,6 @@ func TestW2BAccountBalanceHealthURLErrorArms(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// compose_codex_usage_headers.go：66
-// ---------------------------------------------------------------------------
-
-// TestW2BCodexUsageHeadersDispatchFailure 覆盖入队失败臂（66）：通道指向已
-// 关闭句柄 → Queued=false → catch-warn 契约（不静默）。
-func TestW2BCodexUsageHeadersDispatchFailure(t *testing.T) {
-	db := w2bOpenBarePG(t)
-	dispatch, err := recordmaintenance.NewDurableRecordMaintenanceDispatch(db, time.Now)
-	if err != nil {
-		t.Fatalf("create dispatch: %v", err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatalf("close db: %v", err)
-	}
-
-	var buf bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(previous)
-
-	adapter := codexUsageHeadersChannelDispatcher{dispatch: dispatch}
-	adapter.PersistOpenAICodexUsageHeaders(context.Background(), "acc-w2b", http.Header{
-		"X-Codex-Primary-Used-Percent":        []string{"42"},
-		"X-Codex-Primary-Reset-After-Seconds": []string{"3600"},
-		"X-Codex-Primary-Window-Minutes":      []string{"300"},
-	}, "gateway_error")
-
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(buf.String(), "gateway_codex_usage_snapshot_side_effect_failed") {
-		if time.Now().After(deadline) {
-			t.Fatalf("入队失败必须落告警，实际日志: %s", buf.String())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // chain_turn_retry_redis.go：137 / 167
 // ---------------------------------------------------------------------------
 
@@ -919,7 +881,7 @@ func TestW2BAccountSecretInstanceOwnerArms(t *testing.T) {
 	}
 	selector := &chainAccountsSelector{secret: secret}
 	row := &chainCandidateRow{
-		ID: "acc-w2b", SystemAccountID: "sys-owner", Name: "W2B 实例", Type: "api_key", Status: "active",
+		ID: "acc-w2b", SystemAccountID: "sys-owner", Name: "W2B 实例", Status: "active",
 		ResourceCredentialsEncrypted:             sql.NullString{String: credentials, Valid: true},
 		AuthorizationInstanceOwnerSystemAccountI: sql.NullString{String: "sys-instance-owner", Valid: true},
 		ResourceProviderProtocolProfileID:        sql.NullString{String: "profile_w2b_override", Valid: true},
@@ -1029,7 +991,6 @@ func TestW2BModelCatalogRefreshSecondListFailure(t *testing.T) {
 	if _, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
 		ProviderCode: "gpt",
 		ProtocolCode: "openai",
-		AccountType:  "api_key",
 		Credentials:  accounts.Credentials{"api_key": "sk-w2b", "base_url": upstream.URL + "/v1"},
 	}); err == nil || !strings.Contains(err.Error(), "w2b 第二次目录投影失败") {
 		t.Fatalf("第二次目录投影失败必须上抛: %v", err)
@@ -1053,7 +1014,7 @@ func w2bSealedRefreshCandidate(t *testing.T, baseURL string) accounts.BalanceRef
 		t.Fatalf("加密候选凭据失败: %v", err)
 	}
 	return accounts.BalanceRefreshCandidate{
-		ID: "acct-w2b", SystemAccountID: "sys-w2b", ProviderCode: "openai", Type: "api_key",
+		ID: "acct-w2b", SystemAccountID: "sys-w2b", ProviderCode: "openai",
 		Status: "active", Schedulable: true, ConfigRevision: 1, DispatchRevision: 1,
 		CredentialsEnvelope: envelope, ConfigJSON: `{"adapter":"builtin","intervalMinutes":5}`,
 	}

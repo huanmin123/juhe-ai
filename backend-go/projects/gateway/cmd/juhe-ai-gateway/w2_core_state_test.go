@@ -689,7 +689,7 @@ func TestW2APassiveJitterArms(t *testing.T) {
 func TestW2AQuotaRecoveryWeeklyScheduleRead(t *testing.T) {
 	// 960-961：weekly 策略项合法读取（day+hour 两行赋值）。
 	normalized, err := quotaRecoveryPolicyRead(map[string]any{
-		"oauth": map[string]any{
+		"api_key": map[string]any{
 			"reset_strategy":    "weekly",
 			"weekly_reset_day":  float64(2),
 			"weekly_reset_hour": float64(9),
@@ -698,7 +698,7 @@ func TestW2AQuotaRecoveryWeeklyScheduleRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("weekly policy: %v", err)
 	}
-	schedule := normalized["oauth"].(map[string]any)
+	schedule := normalized["api_key"].(map[string]any)
 	if schedule["weekly_reset_day"] != float64(2) || schedule["weekly_reset_hour"] != float64(9) {
 		t.Fatalf("weekly projection = %+v", schedule)
 	}
@@ -766,7 +766,6 @@ func TestW2AErrorPolicyEffectsBridgeClosures(t *testing.T) {
 		VendorCode:                "openai",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		Type:                      "api_key",
 		APIKeys:                   []string{"sk-w2a-a", "sk-w2a-b"},
 		SelectedAPIKeyFingerprint: &fingerprint,
 	}
@@ -1236,7 +1235,6 @@ func TestW2AComposeRuntimeInvalidationClosures(t *testing.T) {
 		VendorCode:                "openai",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		Type:                      "api_key",
 		APIKeys:                   []string{"sk-w2a-compose-a", "sk-w2a-compose-b"},
 		SelectedAPIKeyFingerprint: &fingerprint,
 	}

@@ -20,7 +20,6 @@ interface UseAccountEditTestActionOptions {
   accountAdvancedDetailLoaded: MaybeRefOrGetter<boolean>
   accountScopeParams: MaybeRefOrGetter<{ systemAccountId: string } | undefined>
   accounts: MaybeRefOrGetter<AccountListItem[]>
-  authSessionId: MaybeRefOrGetter<string | undefined>
   createScopeParams: MaybeRefOrGetter<{ systemAccountId: string } | undefined>
   editingAuthorizedAccount: MaybeRefOrGetter<boolean>
   editingId: MaybeRefOrGetter<string | undefined>
@@ -86,7 +85,7 @@ export function useAccountEditTestAction(options: UseAccountEditTestActionOption
         accountDetail,
         editingId: toValue(options.editingId),
         form: options.form,
-        hasAuthSession: Boolean(toValue(options.authSessionId)),
+        hasAuthSession: false,
         errorPolicyRules: toValue(options.errorPolicyRules),
         responseInspectionRules: toValue(options.responseInspectionRules),
         mappingSourceModelOptions: toValue(options.mappingSourceModelOptions),

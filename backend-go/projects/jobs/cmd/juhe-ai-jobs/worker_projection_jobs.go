@@ -53,9 +53,9 @@ func (a *workerAssembly) wireListProjectionFamily(ctx context.Context, business 
 			"探针族未装配（凭据解码器不可用），LoadItems 物化载荷缺 apiKeyRuntime 读面")
 		return nil
 	}
-	if a.oauthStore == nil {
+	if a.accountOpsStore == nil {
 		a.registerDisabledJob(jobName,
-			"OAuth 族未装配（account-availability-schedule 状态同步不可用），投影认领前无法应用调度边界转移")
+			"账户操作族未装配（account-availability-schedule 状态同步不可用），投影认领前无法应用调度边界转移")
 		return nil
 	}
 
@@ -102,7 +102,7 @@ func (a *workerAssembly) wireListProjectionFamily(ctx context.Context, business 
 	// 同缺陷——此前以空 hook 调用，定时窗口启用的账号只翻状态、不推进 circuit
 	// dispatch revision 家族，认领后仍被网关 dispatch revision 门控拒绝。复用
 	// 本族入参的既有业务库句柄做方言渲染（同步事务本身经 hook 传入，不新建
-	// 连接池）；推进失败 best-effort 只记 warn（见 worker_oauth_activation.go）。
+	// 连接池）；推进失败 best-effort 只记 warn（见 worker_account_schedule_activation.go）。
 	activationBusiness, activationBusinessErr := accounthealth.NewProjectionBusinessDB(business.db)
 	if activationBusinessErr != nil {
 		return activationBusinessErr
@@ -122,7 +122,7 @@ func (a *workerAssembly) wireListProjectionFamily(ctx context.Context, business 
 		SyncSchedules: func(syncCtx context.Context, nowMS int64) error {
 			// Node syncAccountAvailabilityScheduleStatusesAsync(now)：
 			// 投影认领前应用全部到期调度边界转移。
-			_, syncErr := a.oauthStore.SyncAccountScheduleStatuses(syncCtx, time.UnixMilli(nowMS).UTC(), 0, activationHook)
+			_, syncErr := a.accountOpsStore.SyncAccountScheduleStatuses(syncCtx, time.UnixMilli(nowMS).UTC(), 0, activationHook)
 			return syncErr
 		},
 	}

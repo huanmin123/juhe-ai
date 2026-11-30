@@ -13,7 +13,7 @@
     @cancel="$emit('cancel')"
   >
     <!-- 标题统一走 slot：不传 :title prop（antd-vue vc-dialog 中显式 title prop 会覆盖 #title slot）。
-         编辑态标题栏：静态标题 + 账户名行内编辑 + 类型徽章 + 三态状态；向导态与 basic 详情加载中显示纯标题文字。 -->
+         编辑态标题栏：静态标题 + 账户名行内编辑 + 协议徽章 + 三态状态；向导态与 basic 详情加载中显示纯标题文字。 -->
     <template #title>
       <span v-if="!editing || loading">{{ displayTitle }}</span>
       <div v-else class="modal-title-bar">
@@ -25,7 +25,7 @@
           :maxlength="128"
           placeholder="账户名称"
         />
-        <span class="modal-title-chip">{{ accountTypeBadgeText }}</span>
+        <span class="modal-title-chip">{{ protocolBadgeText }}</span>
         <a-segmented
           v-model:value="form.status"
           class="modal-title-status"
@@ -52,8 +52,8 @@
           <div class="wizard-step" :class="{ current: wizardStep === 1, done: wizardStep > 1 }">
             <span class="wizard-step-no">{{ wizardStep > 1 ? '✓' : '1' }}</span>
             <span class="wizard-step-text">
-              <span class="wizard-step-title">类型、分组与凭证</span>
-              <span class="wizard-step-sub">必填 · 分组与密钥或授权</span>
+              <span class="wizard-step-title">协议、分组与凭证</span>
+              <span class="wizard-step-sub">必填 · 分组与 API Key</span>
             </span>
           </div>
           <div class="wizard-step-bar" :class="{ done: wizardStep > 1 }" />
@@ -78,18 +78,18 @@
             <AccountFormSelector
               v-show="!editing && wizardStep === 1"
               :account-counts="accountCounts"
-              :account-type="form.type"
-              :account-type-choices="wizardAccountTypeChoices"
               :cloning="cloning"
               :editing="editing"
               :open="open"
+              :protocol-choices="wizardProtocolChoices"
+              :protocol-family="form.protocolFamily"
               :provider-code="form.providerCode"
               :providers="wizardProviders"
               :selected-protocol-profile="selectedProtocolProfile"
               :selected-provider="selectedProvider"
               @picker-expanded-change="providerPickerExpanded = $event"
               @select-provider="$emit('select-provider', $event)"
-              @select-type-choice="$emit('select-type-choice', $event)"
+              @select-protocol="$emit('select-protocol', $event)"
             />
 
             <div v-if="editing" class="bench-section-label">
@@ -126,42 +126,6 @@
                 @refresh-models="$emit('refresh-models')"
               />
 
-              <AccountOAuthSection
-                v-else-if="isTokenCredentialForm && !authorizedEditing"
-                :auth-loading="authLoading"
-                :auth-result="authResult"
-                :capability-domain="capabilityDomain"
-                :connector-fields="connectorCredentialFields"
-                :connector-fields-error="connectorCredentialFieldsError"
-                :connector-fields-loaded="connectorCredentialFieldsLoaded"
-                :connector-fields-loading="connectorCredentialFieldsLoading"
-                :editing="editing"
-                :form="form"
-                :is-anthropic-o-auth="isAnthropicOAuthForm"
-                :is-open-a-i="isOpenAIOAuthForm"
-                :is-google-o-auth="form.type === 'google_oauth'"
-                :is-management-view="isManagementView"
-                :model-options="modelOptions"
-                :models-loading="modelsLoading"
-                :models-settled="modelsSettled"
-                :models-truncated="modelsTruncated"
-                :model-syncing="modelSyncing"
-                :profile-default-endpoint-modes="defaultAccountEndpointModes(form.providerCode, form.type, undefined, {
-                  provider: selectedProvider,
-                  protocolProfile: selectedProtocolProfile
-                })"
-                :protocol-code="selectedProtocolProfile?.protocolCode"
-                :protocol-version="selectedProtocolProfile?.protocolVersion"
-                :retry-connector-fields="retryConnectorCredentialFields"
-                :title="credentialTitle"
-                @copy-auth-url="$emit('copy-auth-url', $event)"
-                @generate-auth-url="$emit('generate-auth-url')"
-                @open-auth-url="$emit('open-auth-url')"
-                @refresh-models="$emit('refresh-models')"
-                @model-options-open="$emit('model-options-open', $event)"
-                @model-options-search="$emit('model-options-search', $event)"
-              />
-
               <!-- 火山方舟音频域单值凭据（2026-10-17 TTS 迁移批定案）：
                    speech_token 承载 X-Api-Key；speech_appid 已退役，不再渲染或必填。 -->
               <a-form-item v-if="isVolcengineAudio && !authorizedEditing" required label="语音应用 Access Token">
@@ -169,11 +133,10 @@
               </a-form-item>
 
               <!-- 代理字段（原「策略与代理」高级卡内）：创建向导第 1 步与编辑态常用配置区共用同一处渲染；
-                   OAuth 四家（gpt / anthropic / gemini / xai）必选。 -->
+                   账户协议族（OpenAI / Anthropic / Gemini / 媒体）必选。 -->
               <AccountProxyField
                 :authorized-editing="authorizedEditing"
                 :form="form"
-                :is-o-auth-form="isOAuthForm"
                 :proxy-options="proxyOptions"
                 :proxy-pools="proxyPools"
                 :proxy-options-loading="proxyOptionsLoading"
@@ -194,7 +157,7 @@
             </section>
 
             <section
-              v-if="hasAccountType"
+              v-if="hasAccountIdentity"
               v-show="editing || wizardStep === 2"
               id="acct-sec-basic"
               class="form-part"
@@ -216,7 +179,7 @@
               />
             </section>
 
-            <template v-if="editing && hasAccountType">
+            <template v-if="editing && hasAccountIdentity">
               <div class="bench-section-label">
                 <span class="bench-section-name">高级配置</span>
                 <span class="bench-section-hint">折叠头部直接显示当前值摘要</span>
@@ -286,7 +249,6 @@
                       <AccountStrategySection
                         :form="form"
                         :is-management-view="isManagementView"
-                        :is-o-auth-form="isOAuthForm"
                         :mapping-source-model-options="mappingSourceModelOptions"
                         :mapping-upstream-model-options="mappingUpstreamModelOptions"
                         :selected-protocol-profile="selectedProtocolProfile"
@@ -472,7 +434,7 @@
             </template>
 
             <section
-              v-if="hasAccountType"
+              v-if="hasAccountIdentity"
               v-show="!editing && wizardStep === 3"
               id="acct-sec-advanced"
               class="form-part"
@@ -500,7 +462,6 @@
                     <AccountStrategySection
                       :form="form"
                       :is-management-view="isManagementView"
-                      :is-o-auth-form="isOAuthForm"
                       :mapping-source-model-options="mappingSourceModelOptions"
                       :mapping-upstream-model-options="mappingUpstreamModelOptions"
                       :selected-protocol-profile="selectedProtocolProfile"
@@ -670,7 +631,7 @@
 
     <template #footer>
       <div class="account-modal-footer">
-        <a-button v-if="!oauthCreateTestHidden" :disabled="testButtonDisabled" :loading="testLoading" @click="$emit('test')">测试</a-button>
+        <a-button :disabled="testButtonDisabled" :loading="testLoading" @click="$emit('test')">测试</a-button>
         <template v-if="!editing">
           <a-button v-if="wizardStep > 1" @click="wizardStep -= 1">上一步</a-button>
           <a-button v-if="wizardStep < 3" @click="goToNextWizardStep">下一步</a-button>
@@ -693,9 +654,8 @@ import { computed, ref, watch } from 'vue'
 import { message } from '@/lib/antd'
 import { formatDateTime } from '@/shared/formatters'
 import { api } from '@/api/client'
-import type { ConnectorCredentialField } from '@/api/domains/connectorOptions'
 import { defaultAccountNameFromBaseUrl } from './accountNameSuggestion'
-import type { AccountAdvancedDetail, AccountApiKeyRuntimeDetail, AccountEditBasicDetail, AccountTagSummary, AccountType, OAuthAuthURLResult, ProviderDefinition, ProviderModelApiProtocol, ProxyPoolOptionSummary, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountAdvancedDetail, AccountApiKeyRuntimeDetail, AccountEditBasicDetail, AccountTagSummary, ProviderDefinition, ProviderModelApiProtocol, ProxyPoolOptionSummary, ProviderProtocolProfileDefinition } from '@/types/domain'
 import AccountAvailabilityScheduleSection from './AccountAvailabilityScheduleSection.vue'
 import { peakWindowsToTimeSchedulePreset } from '@/views/shared/timeSchedule'
 import AccountApiKeySection from './AccountApiKeySection.vue'
@@ -707,7 +667,6 @@ import AccountBalanceQuerySection from './AccountBalanceQuerySection.vue'
 import AccountFormSelector from './AccountFormSelector.vue'
 import AccountGptRequestOverridesSection from './AccountGptRequestOverridesSection.vue'
 import AccountGroupField from './AccountGroupField.vue'
-import AccountOAuthSection from './AccountOAuthSection.vue'
 import AccountProxyField from './AccountProxyField.vue'
 import AccountResponseInspectionPolicyCard from './AccountResponseInspectionPolicyCard.vue'
 import AccountStrategySection from './AccountStrategySection.vue'
@@ -718,14 +677,14 @@ import {
 } from './accountEndpointModes'
 import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT } from './accountOptions'
 import { accountValidationErrorStep, validateAccountSaveForm } from './accountSavePayload'
-import { allowedEndpointModesFor, capabilityDomainAccountTypes, capabilityDomainIsMedia, capabilityDomainSupportsDeclaration } from './accountCapabilityDomains'
+import { capabilityDomainIsMedia, capabilityDomainSupportsDeclaration, profileSupportsCapabilityDomain } from './accountCapabilityDomains'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
 import { isVolcengineProviderCode } from '@/shared/providerProtocol'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountErrorPolicyInheritedRule, AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
-import type { AccountTypeChoice } from './accountEditFormDisplay'
+import { accountProtocolChoicesForProvider, type AccountProtocolChoice } from './accountEditFormDisplay'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { normalizeSupportedModelInputs } from './accountSupportedModels'
 
@@ -760,7 +719,8 @@ const modalFooter = computed(() => (providerSelectionStage.value || props.author
 const benchCardAllKeys = ['dispatch', 'strategy', 'stability', 'balance', 'schedule', 'policy']
 
 const props = withDefaults(defineProps<{
-  accountTypeChoices: AccountTypeChoice[]
+  // 协议族单选选项（connector options 按 vendor + capabilityDomain 过滤后的投影）。
+  protocolChoices: AccountProtocolChoice[]
   // 卡片墙账户计数（providerCode → 当前可见范围 + 当前域的全量计数）：
   // AccountsView 打开创建弹窗时经 provider-counts 读时聚合接口拉取。
   accountCounts?: Record<string, number>
@@ -773,8 +733,6 @@ const props = withDefaults(defineProps<{
   apiKeyTestDetails?: AccountApiKeyRuntimeDetail[]
   /** 授权实例详情态：复用编辑表单渲染，表单级只读、凭据区不渲染、无底部按钮。 */
   authorizedEditing: boolean
-  authLoading: boolean
-  authResult?: OAuthAuthURLResult
   baseUrlPlaceholder: string
   balanceQueryCanRun?: boolean
   balanceQueryLoading?: boolean
@@ -785,13 +743,6 @@ const props = withDefaults(defineProps<{
   // 来源供应商已预选；「更换」只在表单内展开卡片墙，弹窗标题与底部按钮不切换阶段一形态。
   cloning?: boolean
   confirmLoading: boolean
-  // google_oauth 凭据字段投影（connector-options）：唯一来源在 useAccountEditForm，
-  // 渲染与保存门共用，避免弹窗内二次请求产生不一致状态（T258）。
-  connectorCredentialFields: ConnectorCredentialField[]
-  connectorCredentialFieldsError?: unknown
-  connectorCredentialFieldsLoaded: boolean
-  connectorCredentialFieldsLoading: boolean
-  retryConnectorCredentialFields: () => Promise<void>
   credentialTitle: string
   editing: boolean
   form: AccountFormModel
@@ -800,13 +751,9 @@ const props = withDefaults(defineProps<{
   tagOptions: AccountTagSummary[]
   tagOptionsLoading: boolean
   deletingTagId?: string
-  hasAccountType: boolean
+  hasAccountIdentity: boolean
   isApiKeyForm: boolean
   isManagementView: boolean
-  isAnthropicOAuthForm: boolean
-  isOAuthForm: boolean
-  isTokenCredentialForm: boolean
-  isOpenAIOAuthForm: boolean
   loading?: boolean
   /** 映射客户端模型候选：跨供应商全量目录（按行协议过滤后供下拉使用）。 */
   mappingSourceModelOptions: SelectOption[]
@@ -894,73 +841,36 @@ const mediaProviders = computed(() => props.providers.map((provider) => {
 // （接口能力播种为空、对话域不渲染手动勾选区、保存校验必拦）。
 const wizardProviders = computed(() => {
   const domain = props.capabilityDomain
-  if (domain === 'chat') {
-    return mediaProviders.value.filter((provider) => {
-      const types: AccountType[] = provider.accountTypes.length ? provider.accountTypes : ['api_key']
-      return provider.protocolProfiles.some((profile) => (
-        types.some((type) => allowedEndpointModesFor({
-          capabilityDomain: 'chat',
-          providerCode: provider.code,
-          profile,
-          accountType: type
-        }).length > 0)
-      ))
-    })
-  }
   return mediaProviders.value.filter((provider) => provider.protocolProfiles.some((profile) => (
-    capabilityDomainAccountTypes({
-      capabilityDomain: domain,
-      providerCode: provider.code,
-      profile
-    }).length > 0
+    profile.enabled && profileSupportsCapabilityDomain(profile, domain)
   )))
 })
-const wizardAccountTypeChoices = computed(() => {
-  if (!isMediaDomain.value) return props.accountTypeChoices
-  const allowedTypes = capabilityDomainAccountTypes({
-    capabilityDomain: props.capabilityDomain,
-    providerCode: props.form.providerCode,
-    profile: props.selectedProtocolProfile
-  })
-  const profileId = props.selectedProtocolProfile?.id ?? ''
-  return props.accountTypeChoices.filter((choice) => (
-    allowedTypes.includes(choice.type)
-    && (!profileId || choice.providerProtocolProfileId === profileId)
-  ))
+const wizardProtocolChoices = computed(() => {
+  // 协议选项的唯一来源：connector options 投影 + 当前弹窗能力域。
+  return accountProtocolChoicesForProvider(props.selectedProvider, props.capabilityDomain)
 })
 const isVolcengineAudio = computed(() =>
   props.capabilityDomain === 'audio' && isVolcengineProviderCode(props.form.providerCode))
 
 // 媒体域「档案×域」回退：当前档案不承接本域时（如 volcengine 音频默认落 Ark），
-// 按供应商 protocolProfiles 顺序找第一个域内允许集非空的档案，返回对应类型 choice。
-// 由下方域默认 watch 在新建/克隆态消费；choice 与当前 type choice 相同时调用方不
-// 再 emit，避免 watch 自触发循环。
+// 按供应商 protocolProfiles 顺序找第一个域内支持的档案，返回对应协议 choice。
 function currentMediaProvider(): ProviderDefinition | undefined {
   return mediaProviders.value.find((item) => item.code === props.form.providerCode)
     ?? props.selectedProvider
 }
 
-function mediaDomainFallbackChoice(domain: AccountCapabilityDomain): AccountTypeChoice | undefined {
+function mediaDomainFallbackChoice(domain: AccountCapabilityDomain): AccountProtocolChoice | undefined {
   const provider = currentMediaProvider()
   if (!provider) return undefined
   for (const profile of provider.protocolProfiles) {
-    if (!profile.enabled) continue
-    const candidateTypes = capabilityDomainAccountTypes({
-      capabilityDomain: domain,
-      providerCode: provider.code,
-      profile
-    })
-    if (!candidateTypes.length) continue
-    const targetType = candidateTypes.includes(props.form.type) ? props.form.type : candidateTypes[0]
-    const choice = props.accountTypeChoices.find((item) => (
-      item.providerProtocolProfileId === profile.id && item.type === targetType
-    ))
+    if (!profile.enabled || !profileSupportsCapabilityDomain(profile, domain)) continue
+    const choice = props.protocolChoices.find((item) => item.providerProtocolProfileId === profile.id)
     if (choice) return choice
   }
   return undefined
 }
 
-// 新建态域默认值（统一向导）：媒体域与向量/重排域切换供应商/类型或打开弹窗时
+// 新建态域默认值（统一向导）：媒体域与向量/重排域切换供应商/协议或打开弹窗时
 // 重放域默认集（向量/重排域缺省=单值 lane 求交结果，与媒体域同一收敛点）；
 // 编辑态不重放，避免裁剪已存声明集。
 watch(
@@ -970,7 +880,7 @@ watch(
     props.editing,
     props.form.providerCode,
     props.form.providerProtocolProfileId,
-    props.form.type
+    props.form.protocolFamily
   ] as const,
   ([isOpen, domain, editing]) => {
     if (!isOpen || editing
@@ -980,33 +890,17 @@ watch(
     const provider = currentMediaProvider()
     const profile = provider?.protocolProfiles.find((item) => item.id === props.form.providerProtocolProfileId)
       ?? props.selectedProtocolProfile
-    const allowedTypes = capabilityDomainAccountTypes({
-      capabilityDomain: domain,
-      providerCode: props.form.providerCode,
-      profile
-    })
-    if (!allowedTypes.length) {
+    if (!profile || !profileSupportsCapabilityDomain(profile, domain)) {
       const fallback = mediaDomainFallbackChoice(domain)
-      if (fallback && fallback.value !== `${props.form.providerProtocolProfileId}:${props.form.type}`) {
-        emit('select-type-choice', fallback.value)
-        return
-      }
-    }
-    if (props.form.type && !allowedTypes.includes(props.form.type)) {
-      const fallback = props.accountTypeChoices.find((choice) => (
-        allowedTypes.includes(choice.type)
-        && choice.providerProtocolProfileId === (profile?.id ?? choice.providerProtocolProfileId)
-      ))
-      if (fallback && fallback.value !== `${props.form.providerProtocolProfileId}:${props.form.type}`) {
-        emit('select-type-choice', fallback.value)
+      if (fallback && fallback.value !== props.form.providerProtocolProfileId) {
+        emit('select-protocol', fallback.value)
         return
       }
     }
     applyMediaCreateDefaults(props.form, {
       capabilityDomain: domain,
       providerCode: props.form.providerCode,
-      profile,
-      type: props.form.type
+      profile
     })
   },
   { immediate: true }
@@ -1024,8 +918,7 @@ watch(
     () => props.loading,
     () => props.advancedLoading,
     () => props.form.providerCode,
-    () => props.form.providerProtocolProfileId,
-    () => props.form.type
+    () => props.form.providerProtocolProfileId
   ],
   () => {
     if (!open.value) return
@@ -1036,10 +929,6 @@ watch(
   },
   { immediate: true }
 )
-
-// OAuth 账户新建态没有可测凭据（授权码/token 一次性，落库后才能测）：
-// 隐藏底部测试按钮，编辑态（accountDetail 已加载）保留。
-const oauthCreateTestHidden = computed(() => props.isOAuthForm && !props.accountDetail?.id)
 
 // 锁死运行态只读展示：来自高级详情投影，不进入任何保存 payload。
 const lockRuntimeStateText = computed(() => {
@@ -1139,10 +1028,11 @@ const statusSegmentedOptions = computed<Array<{ label: string; value: string; di
   return options
 })
 
-const accountTypeBadgeText = computed(() => {
+const protocolBadgeText = computed(() => {
   const providerName = props.selectedProvider?.name || props.form.providerCode || '未选择'
-  const typeText = props.accountTypeChoices.find((item) => item.type === props.form.type)?.label ?? props.form.type
-  return `${providerName} · ${typeText}`
+  const protocolText = props.protocolChoices.find((item) => item.protocolFamily === props.form.protocolFamily)?.tag
+    ?? props.form.protocolFamily
+  return `${providerName} · ${protocolText}`
 })
 
 // ---- 折叠摘要卡的头部摘要与徽标计数（原 advancedConfiguredCount 的 13 项检查拆分归位到各卡） ----
@@ -1172,7 +1062,7 @@ const strategyCardCount = computed(() => [
   props.form.modelMappings.length > 0,
   // 五域退役：声明集不再是配置面，不参与摘要计数。
   capabilityDomainSupportsDeclaration(props.capabilityDomain)
-    && !endpointModesEqual(props.form.supportedEndpointModes, defaultAccountEndpointModes(props.form.providerCode, props.form.type, undefined, {
+    && !endpointModesEqual(props.form.supportedEndpointModes, defaultAccountEndpointModes(props.form.providerCode, undefined, {
       provider: props.selectedProvider,
       protocolProfile: props.selectedProtocolProfile
     })),
@@ -1262,7 +1152,7 @@ function goToNextWizardStep(): void {
   if (wizardStep.value === 1) {
     const failure = validateAccountSaveForm({
       form: props.form,
-      hasAuthSession: Boolean(props.authResult?.sessionId),
+      hasAuthSession: false,
       errorPolicyRules: errorPolicyRules.value,
       responseInspectionRules: responseInspectionRules.value,
       providers: props.providers
@@ -1279,10 +1169,8 @@ const emit = defineEmits<{
   (event: 'advanced-open'): void
   (event: 'balance-query'): void
   (event: 'cancel'): void
-  (event: 'copy-auth-url', value: string): void
   (event: 'delete-tag', tagId: string): void
   (event: 'load-api-key-runtime', force?: boolean): void
-  (event: 'generate-auth-url'): void
   (event: 'group-options-dropdown', open: boolean): void
   (event: 'group-options-search', value: string): void
   (event: 'model-options-open', open: boolean): void
@@ -1294,9 +1182,8 @@ const emit = defineEmits<{
   (event: 'proxyOptionsDropdown', open: boolean): void
   (event: 'proxyOptionsSearch', value: string): void
   (event: 'ok'): void
-  (event: 'open-auth-url'): void
   (event: 'select-provider', providerCode: string): void
-  (event: 'select-type-choice', value: string): void
+  (event: 'select-protocol', value: string): void
   (event: 'test'): void
 }>()
 </script>

@@ -8,9 +8,11 @@ import (
 )
 
 // TestImportProviderProfileDerivesFromRegistry 钉住 T254 导入链档案派生：
-// 协议码/版本与账户类型允许集由 registry preset↔profile 唯一映射决定，不再
-// 按 vendor 默认协议硬编码。覆盖文档中的 GLM Coding Anthropic、DeepSeek
-// Anthropic、Gemini OpenAI Chat、xAI API Key 与纯媒体 OpenSpeech 档案。
+// 协议码/版本由 registry preset↔profile 唯一映射决定，不再按 vendor 默认协议
+// 硬编码。OAuth 退场与账户类型维度删除后，档案不再携带账户类型允许集，
+// registry 组合表只约束协议面与 preset 归属。覆盖文档中的 GLM Coding
+// Anthropic、DeepSeek Anthropic、Gemini OpenAI Chat、xAI API Key 与纯媒体
+// OpenSpeech 档案。
 func TestImportProviderProfileDerivesFromRegistry(t *testing.T) {
 	providers := map[string]*ImportProvider{
 		"deepseek":   {code: "deepseek", enabled: true},
@@ -26,14 +28,13 @@ func TestImportProviderProfileDerivesFromRegistry(t *testing.T) {
 		wantCode    string
 		wantVersion string
 		wantPreset  string
-		wantTypes   []string
 	}{
-		{"deepseek anthropic", "deepseek", "profile_deepseek_anthropic_v1", "anthropic", "v1", "deepseek_anthropic_v1", []string{"api_key"}},
-		{"glm coding anthropic", "glm", "profile_glm_coding_anthropic_v1", "anthropic", "v1", "glm_coding_anthropic_v1", []string{"api_key"}},
-		{"gemini openai chat", "gemini", "profile_gemini_openai_chat_v1beta", "openai", "v1", "gemini_openai_chat_v1beta", []string{"api_key"}},
-		{"gemini native", "gemini", "profile_gemini_native_v1beta", "gemini", "v1beta", "gemini_native_v1beta", []string{"api_key", "google_oauth"}},
-		{"xai api key + oauth", "xai", "profile_xai_openai_v1", "openai", "v1", "xai_openai_v1", []string{"api_key", "oauth"}},
-		{"volcengine openspeech", "volcengine", "profile_volcengine_openspeech_v1", "openai", "v1", "volcengine_openspeech", []string{"api_key"}},
+		{"deepseek anthropic", "deepseek", "profile_deepseek_anthropic_v1", "anthropic", "v1", "deepseek_anthropic_v1"},
+		{"glm coding anthropic", "glm", "profile_glm_coding_anthropic_v1", "anthropic", "v1", "glm_coding_anthropic_v1"},
+		{"gemini openai chat", "gemini", "profile_gemini_openai_chat_v1beta", "openai", "v1", "gemini_openai_chat_v1beta"},
+		{"gemini native", "gemini", "profile_gemini_native_v1beta", "gemini", "v1beta", "gemini_native_v1beta"},
+		{"xai api key", "xai", "profile_xai_openai_v1", "openai", "v1", "xai_openai_v1"},
+		{"volcengine openspeech", "volcengine", "profile_volcengine_openspeech_v1", "openai", "v1", "volcengine_openspeech"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -46,9 +47,6 @@ func TestImportProviderProfileDerivesFromRegistry(t *testing.T) {
 			}
 			if profile.preset != testCase.wantPreset {
 				t.Fatalf("preset 必须读 registry：%s", profile.preset)
-			}
-			if strings.Join(profile.accountTypes, ",") != strings.Join(testCase.wantTypes, ",") {
-				t.Fatalf("账户类型允许集必须读 registry 组合表：%v", profile.accountTypes)
 			}
 		})
 	}
@@ -71,42 +69,88 @@ func TestImportProviderProfileDerivesFromRegistry(t *testing.T) {
 	}
 }
 
-// TestImportConnectionPresetMustMatchProfile 钉住「档案唯一入口」：显式
-// connections 与健康检查连接 preset 必须等于档案在 registry 的唯一 preset。
-func TestImportConnectionPresetMustMatchProfile(t *testing.T) {
-	messages := []string{}
-	source := &NormalizedImportAccount{
-		providerCode:                    "glm",
-		providerProtocolProfileID:       "profile_glm_coding_openai_v1",
-		healthCheckConnectionPresetCode: "glm_general_openai_v1",
-		connections: []accountscore.ConnectionInput{
-			{ConnectionPresetCode: "glm_general_openai_v1", BaseURL: "https://open.bigmodel.cn/api/paas/v4", Enabled: true},
-		},
-		Messages: &messages,
-	}
-	provider := &ImportProvider{code: "glm", enabled: true}
-	applyImportAccountProtocolProfileDefaults(source, map[string]*ImportProvider{"glm": provider})
-	if source.protocolCode != "openai" || source.protocolVersion != "v1" {
-		t.Fatalf("coding 档案协议对应为 openai/v1：%s/%s", source.protocolCode, source.protocolVersion)
-	}
-	joined := strings.Join(messages, "\n")
-	if !strings.Contains(joined, "connections[0].connectionPresetCode=glm_general_openai_v1") ||
-		!strings.Contains(joined, "healthCheckConnectionPresetCode=glm_general_openai_v1") {
-		t.Fatalf("连接 preset 与档案不一致必须逐项报错：%v", messages)
-	}
+// TestResolveImportAccountConnectionSinglePreset 钉住「协议唯一入口」：
+// v3 包由 protocolFamily + capabilityDomain 唯一解析 preset；旧包显式
+// connectionPresetCode 必须属于该供应商×能力域的 registry 组合，且协议族
+// 与 protocolFamily 一致——端点形态由 preset 自动派生，入参不再携带连接
+// 集合或健康检查连接。
+func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
+	providers := map[string]*ImportProvider{"glm": {code: "glm", enabled: true}}
 
-	matched := []string{}
-	matchedSource := &NormalizedImportAccount{
-		providerCode:                    "glm",
-		providerProtocolProfileID:       "profile_glm_coding_openai_v1",
-		healthCheckConnectionPresetCode: "glm_coding_openai_v1",
-		connections: []accountscore.ConnectionInput{
-			{ConnectionPresetCode: "glm_coding_openai_v1", BaseURL: "https://open.bigmodel.cn/api/coding/paas/v4", Enabled: true},
-		},
-		Messages: &matched,
-	}
-	applyImportAccountProtocolProfileDefaults(matchedSource, map[string]*ImportProvider{"glm": provider})
-	if len(matched) != 0 {
-		t.Fatalf("同 preset 不应产生错误：%v", matched)
-	}
+	t.Run("v3 protocolFamily 唯一解析 preset", func(t *testing.T) {
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFamily:   "anthropic",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+		}
+		resolveImportAccountConnection(source, providers)
+		if source.connectionPreset != "glm_coding_anthropic_v1" {
+			t.Fatalf("anthropic 面应解析 glm_coding_anthropic_v1：%q", source.connectionPreset)
+		}
+		if source.protocolCode != "anthropic" || source.protocolVersion != "v1" {
+			t.Fatalf("协议对应读 registry surface：%s/%s", source.protocolCode, source.protocolVersion)
+		}
+
+		openAI := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFamily:   "openai",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+		}
+		resolveImportAccountConnection(openAI, providers)
+		if openAI.connectionPreset != "glm_general_openai_v1" {
+			t.Fatalf("openai 面应解析 glm_general_openai_v1：%q", openAI.connectionPreset)
+		}
+		if openAI.protocolCode != "openai" || openAI.protocolVersion != "v1" {
+			t.Fatalf("协议对应读 registry surface：%s/%s", openAI.protocolCode, openAI.protocolVersion)
+		}
+	})
+
+	t.Run("旧包显式 preset 与 protocolFamily 不一致报错", func(t *testing.T) {
+		messages := []string{}
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFamily:   "anthropic",
+			connectionPreset: "glm_general_openai_v1",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(source, providers)
+		joined := strings.Join(messages, "\n")
+		if !strings.Contains(joined, "protocolFamily=anthropic") || !strings.Contains(joined, "glm_general_openai_v1") {
+			t.Fatalf("协议族与档案不一致必须报错：%v", messages)
+		}
+	})
+
+	t.Run("旧包 preset 不属于供应商×能力域报错", func(t *testing.T) {
+		messages := []string{}
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			connectionPreset: "gpt_openai_v1",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(source, providers)
+		if len(messages) != 1 || !strings.Contains(messages[0], "gpt_openai_v1") ||
+			!strings.Contains(messages[0], "不属于供应商 glm") {
+			t.Fatalf("跨供应商 preset 必须报错：%v", messages)
+		}
+	})
+
+	t.Run("同 preset 且同协议族不产生消息", func(t *testing.T) {
+		messages := []string{}
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFamily:   "anthropic",
+			connectionPreset: "glm_coding_anthropic_v1",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(source, providers)
+		if len(messages) != 0 {
+			t.Fatalf("同 preset 不应产生错误：%v", messages)
+		}
+		if source.protocolCode != "anthropic" || source.protocolVersion != "v1" {
+			t.Fatalf("协议对应读 registry surface：%s/%s", source.protocolCode, source.protocolVersion)
+		}
+	})
 }

@@ -35,9 +35,7 @@ export {
   accountDisplayExpiresAt,
   accountDisplayName,
   accountLastUsedAt,
-  accountTypeDescription,
-  accountTypeText,
-  accountTypeTitle,
+  accountProtocolFamilyTextForAccount,
   asString,
   compareAccountConcurrency,
   compareAccountExpiresAt,
@@ -46,19 +44,13 @@ export {
   normalizeKeyword
 } from './accountBasicFormatters'
 
+export { accountProtocolFamilyText } from './accountEditFormDisplay'
+
 export {
-  claudeOAuthUsageBars,
   formatAccountUsageSummary,
   formatCost,
-  formatGrokPeriodReset,
   formatRelativeReset,
-  formatUsageAmount,
-  grokOAuthUsageBar,
-  grokPeriodLabel,
-  grokProductUsageSummary,
-  oauthUsageBars,
-  type OAuthUsageBar,
-  type OAuthUsageDisplayAccount
+  formatUsageAmount
 } from './accountUsageFormatters'
 
 export interface AccountStatusTagInfo {
@@ -94,7 +86,6 @@ export function formatErrorPolicyAction(action: NonNullable<AccountTestResult['e
 }
 
 export function accountErrorCodeText(code?: string): string {
-  if (code === 'oauth_token_refresh_failed') return 'OAuth Token 刷新失败'
   if (code === 'upstream_failure') return '上游调用失败'
   if (code === 'account_expired') return '账户过期'
   if (code === 'cooldown_retest_failed') return '后台复测失败'

@@ -14,7 +14,7 @@
           </a-tooltip>
         </div>
         <div class="account-mobile-tags">
-          <a-tag :class="`type-tag type-tag-${account.type}`">{{ accountTypeText(account.type) }}</a-tag>
+          <a-tag :class="`type-tag type-tag-${account.protocolFamily ?? 'media'}`">{{ accountProtocolFamilyTextForAccount(account) || '协议未知' }}</a-tag>
           <a-tag color="geekblue">
             <ProviderIcon class="provider-tag-icon" :name="providerName" :provider-code="account.providerCode" :size="14" />
             {{ providerName }}
@@ -129,7 +129,7 @@ import type { AccountMenuItem } from './accountActionTypes'
 import {
   accountDisplayName,
   accountDisplayExpiresAt,
-  accountTypeText,
+  accountProtocolFamilyTextForAccount,
   isAccountDisplayExpired
 } from './accountBasicFormatters'
 import { formatDateTime, isAuthorizedAccount } from './accountFormatters'

@@ -1,4 +1,4 @@
-import type { AccountStatus, AccountType, AuthorizationResourceType, AuthorizationSourceType, AuthorizationStatus, ProviderCode, ResourceAccessType, TeamStatus } from './base'
+import type { AccountStatus, AuthorizationResourceType, AuthorizationSourceType, AuthorizationStatus, ProviderCode, ResourceAccessType, TeamStatus } from './base'
 import type { AccountUsageDailyPoint, AccountUsageStatsRange, AccountUsageSummary } from './usage-stats'
 
 export interface SystemTeamMemberSummary {
@@ -201,7 +201,6 @@ export interface AccountUsageStatsRow {
   ownerSystemAccountName?: string
   providerCode: ProviderCode
   name: string
-  type: AccountType
   status: AccountStatus
   accessType?: ResourceAccessType
   rangeUsage: AccountUsageSummary
@@ -219,7 +218,6 @@ export type AccountUsageStatsOption = Pick<AccountUsageStatsRow,
   | 'ownerSystemAccountName'
   | 'providerCode'
   | 'name'
-  | 'type'
   | 'status'
   | 'accessType'
 > & { providerName: string }

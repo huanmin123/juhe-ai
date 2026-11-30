@@ -63,12 +63,6 @@ type chainRuntimeServices struct {
 	// ProxyPoolTargets 是 dispatch 准备阶段的池绑定请求时健康门/租约修复
 	// （代理池设计 §10.1）。nil = 未装配（组合测试），直接代理不受影响。
 	ProxyPoolTargets *chainProxyPoolTargetResolver
-	// OAuthState 是 OAuth 域跨进程锁/凭据版本（crossprocessstate）：
-	// 独立客户端启用 ContextTimeoutEnabled，让 50ms 读预算真正约束命令执行。
-	OAuthState *crossprocessstate.Client
-	// OAuthStateClient 是 OAuthState 背后的 go-redis 客户端（同样开启
-	// ContextTimeoutEnabled）；S13 只读失败状态读取复用它。nil = 未配置 Redis。
-	OAuthStateClient redis.UniversalClient
 	// Identity carries the G14 session identity + affinity services (nil is
 	// rejected by the chain assembly: the preflight dereferences them).
 	Identity *sessionIdentityServices
@@ -306,13 +300,13 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 		return nil, fmt.Errorf("create oauth state redis client: %w", oauthStateErr)
 	}
 	services.closeFuncs = append(services.closeFuncs, func() { _ = oauthStateClient.Close() })
-	oauthCrossProcessState, oauthStateErr := crossprocessstate.NewRedis(oauthStateClient, rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainOAuth))
+	// 运行态版本键空间沿用历史 oauth 域（jobs 写端同域）：域名为兼容事实，
+	// 不代表 OAuth 账户能力仍在。
+	stateVersionStore, oauthStateErr := crossprocessstate.NewRedis(oauthStateClient, rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainOAuth))
 	if oauthStateErr != nil {
 		services.Close()
-		return nil, fmt.Errorf("create oauth credential version reader: %w", oauthStateErr)
+		return nil, fmt.Errorf("create runtime state version store: %w", oauthStateErr)
 	}
-	services.OAuthState = oauthCrossProcessState
-	services.OAuthStateClient = oauthStateClient
 	// B5：system_settings 提交后递增共享版本；jobs 以同一版本判断 60s 快照
 	// 是否需要重载。版本键落在独立 settings 域（与 OAuth 锁/凭据/状态域
 	// 隔离），但复用同一个开启 ContextTimeoutEnabled 的 Redis 客户端，不额外
@@ -457,10 +451,8 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 		},
 		// /v1/models 分组模型并集装载端口（chain_gatewaykeymodels.go）。
 		Union: unionLoader,
-		// B2：OAuth 凭据版本投影读取端口（jobs/gateway 写入后 bump）。
-		CredentialVersions: gatewayOAuthCredentialVersions{client: oauthCrossProcessState},
-		// B3/B4：runtime 合并版本读取（凭据版本 + 账户/API Key 运行态序号，一次 MGET）。
-		RuntimeVersions: gatewayRuntimeVersions{client: oauthCrossProcessState},
+		// B3/B4：runtime 合并版本读取（账户/API Key 运行态序号，一次 MGET）。
+		RuntimeVersions: gatewayRuntimeVersions{client: stateVersionStore},
 	}
 	// 模型目录 / 分组访问 / 响应检查策略的跨进程事实源固定为 Redis（PG+Redis
 	// 唯一形态）；进程内 LRU 只作易失 L1。Shared 为 nil 时 runtime cache 会把

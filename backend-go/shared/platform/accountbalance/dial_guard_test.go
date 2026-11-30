@@ -32,7 +32,6 @@ func dialGuardTestInput(t *testing.T, secret, baseURL string) Input {
 		InputVersion:    1,
 		ConfigRevision:  1,
 		Provider:        "openai",
-		Type:            "api_key",
 		Status:          "active",
 		Schedulable:     true,
 		BaseURL:         baseURL,

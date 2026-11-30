@@ -261,7 +261,7 @@ func TestWCMockAccountFamily(t *testing.T) {
 		t.Fatalf("mock add action: %v", data)
 	}
 	account := data["account"].(map[string]any)
-	if account["status"] != "active" || account["schedulable"] != true || account["providerCode"] != "gpt" || account["type"] != "api_key" {
+	if account["status"] != "active" || account["schedulable"] != true || account["providerCode"] != "gpt" || account["protocolFamily"] != "openai" || account["type"] != nil {
 		t.Fatalf("mock account add 默认: %v", account)
 	}
 	if models := account["supportedModels"].([]any); len(models) != 1 || models[0] != "m1" {

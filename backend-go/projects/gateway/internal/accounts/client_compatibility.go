@@ -42,12 +42,11 @@ func normalizeProviderToken(value string) string {
 	return accountscore.NormalizeProviderToken(value)
 }
 
-// deriveOpenAIAccountClientCompatibility mirrors
-// deriveOpenAIAccountClientCompatibility (account-client-compatibility.ts:50-66):
-// the stored-value-free derivation used when writing a new account — an
-// openai/v1 profile renders codex_responses for gpt vendor accounts of the
-// api_key/oauth types and openai_standard otherwise.
-func deriveOpenAIAccountClientCompatibility(providerCode, accountType string, profile protocolProfileRef) string {
+// deriveOpenAIAccountClientCompatibility 是新建账户的客户端兼容性派生：
+// openai/v1 协议面下 gpt 厂商账户落 codex_responses，其余落 openai_standard。
+// OAuth 退场后不再有账户类型分支（API Key gpt 账户同样按 Codex Responses
+// 兼容形态调度）。
+func deriveOpenAIAccountClientCompatibility(providerCode string, profile protocolProfileRef) string {
 	if !isOpenAIProtocolProfileOf(protocolPredicateInput{
 		providerCode:              profile.ProviderCode,
 		protocolCode:              profile.ProtocolCode,
@@ -56,7 +55,7 @@ func deriveOpenAIAccountClientCompatibility(providerCode, accountType string, pr
 	}) {
 		return "openai_standard"
 	}
-	if isGptVendorCodeToken(providerCode) && (accountType == "oauth" || accountType == "api_key") {
+	if isGptVendorCodeToken(providerCode) {
 		return "codex_responses"
 	}
 	return "openai_standard"
@@ -78,13 +77,10 @@ func deriveOpenAIAccountClientCompatibility(providerCode, accountType string, pr
 // remaining branch pins 'openai_standard'), so the Go port omits the dead
 // parameter; callers pass an empty value for SQL NULL, which behaves
 // identically to Node's null under the strict check.
-func normalizeOpenAIAccountClientCompatibility(providerCode, accountType, value string, profile protocolProfileRef) (string, error) {
+func normalizeOpenAIAccountClientCompatibility(providerCode, value string, profile protocolProfileRef) (string, error) {
 	if normalizeProviderToken(providerCode) == gptVendorCode &&
 		normalizeProviderToken(profile.ProtocolCode) == openAIProtocolCode &&
 		normalizeProviderToken(profile.ProtocolVersion) == openAIProtocolVersion {
-		if accountType == "oauth" {
-			return "codex_responses", nil
-		}
 		switch value {
 		case "":
 			return "codex_responses", nil

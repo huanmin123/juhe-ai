@@ -53,58 +53,49 @@ func TestCryptoEnvelopeRoundTripAndRejects(t *testing.T) {
 }
 
 // TestIsSupportedDirectProfileMatrix 表驱动锁定协议 profile 支持矩阵
-// （provider/type/mode 组合是 J1 的探活资格边界）。
+// （provider/mode 组合是 J1 的探活资格边界；账户类型维度已随
+// PLAN-20261130T030430596Z 退场，矩阵不再按 account type 分列）。
 func TestIsSupportedDirectProfileMatrix(t *testing.T) {
 	cases := []struct {
 		profile  string
 		provider string
-		typ      string
 		mode     string
 		want     bool
 	}{
-		{"", "gpt", "api_key", "chat_json", true},
-		{"", "openai", "api_key", "chat_json", false},
-		{"", "openai", "api_key", "generate_content_json", false},
-		{"", "gpt", "oauth", "responses_sse", true},
-		{"", "gpt", "oauth", "chat_json", false},
-		{"", "anthropic", "api_key", "chat_json", false},
-		{"profile_gpt_openai_v1", "gpt", "api_key", "chat_json", true},
-		{"profile_gpt_openai_v1", "gpt", "api_key", "images_json", true},
-		{"profile_gpt_openai_v1", "openai", "api_key", "chat_json", false},
-		{"profile_gpt_openai_v1", "openai", "api_key", "responses_json", false},
-		{"profile_xai_openai_v1", "xai", "api_key", "chat_sse", true},
-		{"profile_deepseek_openai_v1", "deepseek", "api_key", "chat_json", true},
-		{"profile_deepseek_openai_v1", "deepseek", "oauth", "chat_json", false},
-		{"profile_glm_general_openai_v1", "glm", "api_key", "chat_json", true},
-		{"profile_glm_general_openai_v1", "glm", "api_key", "responses_json", false},
-		{"profile_glm_coding_openai_v1", "glm", "api_key", "chat_sse", true},
-		{"profile_gemini_openai_chat_v1beta", "gemini", "api_key", "chat_json", true},
-		{"profile_hybrid_openai_chat_v1", "hybrid", "api_key", "messages_json", false},
-		{"profile_hybrid_anthropic_messages_v1", "hybrid", "api_key", "messages_sse", false},
-		{"profile_hybrid_gemini_native_v1beta", "hybrid", "api_key", "generate_content_json", false},
-		{"profile_anthropic_anthropic_v1", "anthropic", "oauth", "messages_json", true},
-		{"profile_anthropic_anthropic_v1", "anthropic", "api_key", "chat_json", false},
-		{"profile_deepseek_anthropic_v1", "deepseek", "api_key", "messages_json", true},
-		{"profile_glm_coding_anthropic_v1", "glm", "api_key", "messages_sse", true},
-		{"profile_gemini_native_v1beta", "gemini", "api_key", "generate_content_json", true},
-		{"profile_gemini_native_v1beta", "gemini", "google_oauth", "interactions_sse", true},
-		{"profile_gemini_native_v1beta", "gemini", "google_oauth", "chat_json", false},
-		{"profile_volcengine_openai_v1", "volcengine", "api_key", "chat_json", true},
-		{"profile_volcengine_openai_v1", "volcengine", "api_key", "chat_sse", true},
-		{"profile_volcengine_openai_v1", "volcengine", "oauth", "chat_json", false},
-		{"profile_volcengine_openai_v1", "volcengine", "api_key", "responses_json", false},
-		{"profile_volcengine_openai_v1", "volcengine", "api_key", "images_json", false},
-		{"profile_qwen_openai_v1", "qwen", "api_key", "chat_json", true},
-		{"profile_qwen_openai_v1", "qwen", "api_key", "chat_sse", true},
-		{"profile_qwen_openai_v1", "qwen", "oauth", "chat_sse", false},
-		{"profile_qwen_openai_v1", "qwen", "api_key", "responses_sse", false},
-		{"profile_qwen_openai_v1", "qwen", "api_key", "images_json", false},
-		{"profile_qwen_openai_v1", "volcengine", "api_key", "chat_json", false},
-		{"profile_unknown", "openai", "api_key", "chat_json", false},
+		{"", "gpt", "chat_json", true},
+		{"", "openai", "chat_json", false},
+		{"", "openai", "generate_content_json", false},
+		{"", "anthropic", "chat_json", false},
+		{"profile_gpt_openai_v1", "gpt", "chat_json", true},
+		{"profile_gpt_openai_v1", "gpt", "images_json", true},
+		{"profile_gpt_openai_v1", "openai", "chat_json", false},
+		{"profile_gpt_openai_v1", "openai", "responses_json", false},
+		{"profile_xai_openai_v1", "xai", "chat_sse", true},
+		{"profile_deepseek_openai_v1", "deepseek", "chat_json", true},
+		{"profile_glm_general_openai_v1", "glm", "chat_json", true},
+		{"profile_glm_general_openai_v1", "glm", "responses_json", false},
+		{"profile_gemini_openai_chat_v1beta", "gemini", "chat_json", true},
+		{"profile_hybrid_openai_chat_v1", "hybrid", "messages_json", false},
+		{"profile_hybrid_anthropic_messages_v1", "hybrid", "messages_sse", false},
+		{"profile_hybrid_gemini_native_v1beta", "hybrid", "generate_content_json", false},
+		{"profile_anthropic_anthropic_v1", "anthropic", "chat_json", false},
+		{"profile_deepseek_anthropic_v1", "deepseek", "messages_json", true},
+		{"profile_glm_coding_anthropic_v1", "glm", "messages_sse", true},
+		{"profile_gemini_native_v1beta", "gemini", "generate_content_json", true},
+		{"profile_volcengine_openai_v1", "volcengine", "chat_json", true},
+		{"profile_volcengine_openai_v1", "volcengine", "chat_sse", true},
+		{"profile_volcengine_openai_v1", "volcengine", "responses_json", false},
+		{"profile_volcengine_openai_v1", "volcengine", "images_json", false},
+		{"profile_qwen_openai_v1", "qwen", "chat_json", true},
+		{"profile_qwen_openai_v1", "qwen", "chat_sse", true},
+		{"profile_qwen_openai_v1", "qwen", "responses_sse", false},
+		{"profile_qwen_openai_v1", "qwen", "images_json", false},
+		{"profile_qwen_openai_v1", "volcengine", "chat_json", false},
+		{"profile_unknown", "openai", "chat_json", false},
 	}
 	for _, item := range cases {
-		if got := isSupportedDirectProfile(item.profile, item.provider, item.typ, item.mode); got != item.want {
-			t.Errorf("isSupportedDirectProfile(%q,%q,%q,%q)=%v 期望 %v", item.profile, item.provider, item.typ, item.mode, got, item.want)
+		if got := isSupportedDirectProfile(item.profile, item.provider, item.mode); got != item.want {
+			t.Errorf("isSupportedDirectProfile(%q,%q,%q)=%v 期望 %v", item.profile, item.provider, item.mode, got, item.want)
 		}
 	}
 }
@@ -189,7 +180,7 @@ func TestDirectBaseURLResolution(t *testing.T) {
 	if err != nil || base != "https://dashscope.aliyuncs.com/compatible-mode/v1" {
 		t.Fatalf("qwen 已带服务根时必须先剥再拼（与 gateway 同构）: %q %v", base, err)
 	}
-	if _, err := directBaseURL(DirectAccount{ProtocolProfileID: "profile_gpt_openai_v1", Type: "oauth"}); err == nil {
+	if _, err := directBaseURL(DirectAccount{ProtocolProfileID: "profile_gpt_openai_v1"}); err == nil {
 		t.Fatal("缺连接 base_url 必须 fail closed")
 	}
 }

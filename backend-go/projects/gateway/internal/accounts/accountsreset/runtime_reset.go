@@ -120,7 +120,6 @@ type ResetSummary struct {
 	ConfigRevision   int64
 	DispatchRevision sql.NullInt64
 	Name             string
-	AccountType      string
 	Credentials      accountscore.Credentials
 	Status           string
 	Schedulable      bool
@@ -436,7 +435,7 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 		status = current.Status
 		schedulable = current.Schedulable
 	}
-	if before.AccessType != "authorized" && before.AccountType == "api_key" {
+	if before.AccessType != "authorized" {
 		if effects != nil {
 			revalidated, err := effects.RevalidateAccountAPIKeyRuntimePool(ctx, id, configRevision)
 			if err != nil {
@@ -449,7 +448,7 @@ func (s *Service) ResetAccountRuntimeState(ctx context.Context, accountID string
 			}
 		}
 	}
-	if before.AccessType != "authorized" && before.AccountType == "api_key" {
+	if before.AccessType != "authorized" {
 		if effects != nil {
 			clearedCount, err := s.ClearResetAPIKeyTransientStates(ctx, effects, id, before.Credentials)
 			if err != nil {
@@ -1531,7 +1530,7 @@ func (s *Service) findOwnerResetSummary(ctx context.Context, id, scoped string) 
 	var schedulable int64
 	var credentialsEncrypted sql.NullString
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.dispatch_revision,
-			accounts.name, accounts.account_type AS type, accounts.status, accounts.schedulable,
+			accounts.name, accounts.status, accounts.schedulable,
 			COALESCE(accounts.vendor_code, ''),
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
@@ -1552,7 +1551,7 @@ func (s *Service) findOwnerResetSummary(ctx context.Context, id, scoped string) 
 			AND accounts.authorization_instance_authorization_id IS NULL`+scopeClause+`
 		LIMIT 1`), args...).Scan(
 		&row.ID, &row.ConfigRevision, &row.DispatchRevision,
-		&row.Name, &row.AccountType, &row.Status, &schedulable,
+		&row.Name, &row.Status, &schedulable,
 		&row.ProviderCode, &row.ProtocolCode,
 		&row.ProtocolVersion, &row.SystemAccountID,
 		&credentialsEncrypted, &row.AccountExpiresAt, &row.CooldownUntil,
@@ -1593,7 +1592,7 @@ func (s *Service) findAuthorizedResetSummary(ctx context.Context, id, scoped str
 	var schedulable int64
 	var credentialsEncrypted sql.NullString
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.dispatch_revision,
-			accounts.name, accounts.account_type AS type, accounts.status, accounts.schedulable,
+			accounts.name, accounts.status, accounts.schedulable,
 			COALESCE(accounts.vendor_code, ''),
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
@@ -1638,7 +1637,7 @@ func (s *Service) findAuthorizedResetSummary(ctx context.Context, id, scoped str
 		ORDER BY group_bindings.updated_at DESC
 		LIMIT 1`), args...).Scan(
 		&row.ID, &row.ConfigRevision, &row.DispatchRevision,
-		&row.Name, &row.AccountType, &row.Status, &schedulable,
+		&row.Name, &row.Status, &schedulable,
 		&row.ProviderCode, &row.ProtocolCode,
 		&row.ProtocolVersion, &row.SystemAccountID,
 		&credentialsEncrypted, &row.AccountExpiresAt, &row.CooldownUntil,
@@ -1759,7 +1758,7 @@ func (s *Service) ResetEffectiveAvailability(ctx context.Context, account *Reset
 		return false
 	}
 	// apiKeyPoolAvailability via the port (allUnavailable).
-	if account.AccessType != "authorized" && account.AccountType == "api_key" {
+	if account.AccessType != "authorized" {
 		if effects := s.effectsOrNil(); effects != nil {
 			if allUnavailable, err := effects.APIKeyPoolAllUnavailable(ctx, account.ID); err == nil && allUnavailable {
 				return false

@@ -65,32 +65,19 @@ func TestFullchainT5VolcengineSpeechMissingCredentials(t *testing.T) {
 	arkKey := fullchainUpstreamKey(t, "t5-vnc")
 	f.fullchainEnsureVolcengineTTSCatalogModel("doubao-tts")
 	groupID := f.createGroupWithProvider("T5火山凭据缺失组", "volcengine")
-	// 管理面创建：credentials 只带 api_key/base_url + audio_speech 端点模式，
-	// 不带 speech_token（写侧契约：单值可选，不在写入面强制）。
+	// 管理面创建：credentials 只带 api_key，不带 speech_token（写侧契约：
+	// 单值可选，不在写入面强制）；v3 单协议只提交 protocolFamily + baseUrl。
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "volcengine",
 		"name":             "全链路-T5火山缺凭据账户",
-		"type":             "api_key",
+		"protocolFamily":   "media",
 		"capabilityDomain": "audio",
-		"credentials": map[string]any{
-			"api_key":  arkKey,
-			"base_url": f.mock.server.URL,
-			"supported_endpoint_modes": []string{
-				"audio_speech",
-			},
-		},
-		"supportedModels": acceptanceExactModels("doubao-tts"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "volcengine_openspeech",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"audio_speech"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "volcengine_openspeech",
-		"healthCheckEndpointMode":         "audio_speech",
-		"healthCheckModel":                "doubao-tts",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": arkKey},
+		"supportedModels":  acceptanceExactModels("doubao-tts"),
+		"healthCheckModel": "doubao-tts",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	if str(data(created)["id"]) == "" {
 		t.Fatalf("T5 volcengine 缺凭据账户创建载荷异常: %#v", created)
@@ -184,36 +171,22 @@ func TestFullchainT5QwenAudioJobCancel(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // fullchainT5CreateImageOnlyAccount 经管理面创建 images_json-only 的图像
-// 账户（gpt 供应商 + 既有 profile_gpt_openai_v1；能力域显式 image——image
-// 域 lanes = images_json；模型约束种现行启用态内置行 gpt-image-2——
-// gpt-image-1 已于 2026-10-23 关停，目录行按 shutdown_date 投影为 disabled，
-// 不再回补停用模型）。健康检查三件套显式提交（与媒体账户同款创建形态）。
+// 账户（v3 单协议：gpt + openai 协议族 + image 域；模型约束种现行启用态
+// 内置行 gpt-image-2——gpt-image-1 已于 2026-10-23 关停，目录行按
+// shutdown_date 投影为 disabled，不再回补停用模型）。
 func (f *fullchainFixture) fullchainT5CreateImageOnlyAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "gpt",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "image",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL + "/v1",
-			"supported_endpoint_modes": []string{
-				"images_json",
-			},
-		},
-		"supportedModels": acceptanceExactModels("gpt-image-2"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "gpt_openai_v1",
-			"baseUrl":              f.mock.server.URL + "/v1",
-			"endpointModes":        []string{"images_json"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "gpt_openai_v1",
-		"healthCheckEndpointMode":         "images_json",
-		"healthCheckModel":                "gpt-image-2",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL + "/v1",
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("gpt-image-2"),
+		"healthCheckModel": "gpt-image-2",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {

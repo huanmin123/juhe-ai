@@ -19,7 +19,7 @@
 
 历史存量（2026-11-04 前写入的 `framing_complete_neutral` 行）在 outcome 投影 replay 与 current-state 读取时归一为 `upstream_http_failure`，新探针不再产生旧值。
 
-不得从上游 HTTP status/body 推断凭据失效、授权失败、限流、封禁或服务故障。本地可验证的配置、解密和 OAuth token 生命周期问题走独立路径。人工测试与模型检测始终无状态。（2026-11-22 回正：原「精确匹配保存检查配置的列表测试恢复例外」（§8 `account-test-local-restore-regression`）为 Node 时代设计，Go 未迁移——`manualtest` 执行链只写 `account_test_*` 结果表，无任何账户状态恢复 mutation，代码落在更严格读法；本文 §8 对应条目已同步注销，与《AI账户检查模型与人工测试设计》「人工测试没有任何状态恢复例外」口径归一。）
+不得从上游 HTTP status/body 推断凭据失效、授权失败、限流、封禁或服务故障。本地可验证的配置、解密和 API Key 凭据问题走独立路径；OAuth token 生命周期已于 2026-11-30 随账户退场删除，不再存在该分支。人工测试与模型检测始终无状态。（2026-11-22 回正：原「精确匹配保存检查配置的列表测试恢复例外」（§8 `account-test-local-restore-regression`）为 Node 时代设计，Go 未迁移——`manualtest` 执行链只写 `account_test_*` 结果表，无任何账户状态恢复 mutation，代码落在更严格读法；本文 §8 对应条目已同步注销，与《AI账户检查模型与人工测试设计》「人工测试没有任何状态恢复例外」口径归一。）
 
 ## 3. 待检查 transport 失败
 

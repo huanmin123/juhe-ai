@@ -700,7 +700,7 @@ func (w *businessWriter) seedProxies(tx *sql.Tx, guard businessGuard) (map[strin
 		},
 		{
 			id: CleanupIDPrefix + "proxy_socks", name: CleanupNamePrefix + "SOCKS 代理",
-			desc: "Mockdata SOCKS 代理，绑定到 OAuth 账户", typ: "socks5h",
+			desc: "Mockdata SOCKS 代理，用于代理档案与连通性展示", typ: "socks5h",
 			host: "127.0.0.1", port: 1080, enabled: true,
 		},
 		{
@@ -855,8 +855,6 @@ func (w *businessWriter) seedGroups(tx *sql.Tx, guard businessGuard, users []moc
 			policyOverride: thresholdPolicy},
 		{id: CleanupIDPrefix + "group_backup", name: CleanupNamePrefix + "备用分组", owner: guard.adminID,
 			desc: "备用调度分组，包含降级账户和冷却样例", enabled: true},
-		{id: CleanupIDPrefix + "group_oauth", name: CleanupNamePrefix + "OAuth 分组", owner: guard.adminID,
-			desc: "OAuth 账户分组，用于 Codex 额度快照展示", enabled: true},
 		{id: CleanupIDPrefix + "group_experiment", name: CleanupNamePrefix + "实验分组", owner: guard.adminID,
 			desc: "实验分组，用于授权、额度和模型策略演示", enabled: true},
 		{id: CleanupIDPrefix + "group_empty", name: CleanupNamePrefix + "空分组", owner: guard.adminID,
@@ -989,14 +987,14 @@ type mockMappingSeed struct {
 	enabled      bool
 }
 
-// mockAccountSeed 是一条 AI 账户样本。
+// mockAccountSeed 是一条 AI 账户样本。2026-11-30 OAuth 账户退场后账户只有
+// API Key 单形态：不再有账户类型/OAuth 标志，连接面固定为一个 preset。
 type mockAccountSeed struct {
 	id          string
 	name        string
 	owner       string
 	group       string
 	slug        string
-	typ         string
 	status      string
 	notes       string
 	priority    int
@@ -1025,18 +1023,14 @@ type mockAccountSeed struct {
 	keyPool     int
 	keyStrategy string
 	mappings    []mockMappingSeed
-	oauth       bool
 
-	// 连接计划（设计 §2.1）：vendor 为空表示 generic 账户（vendor_code SQL
-	// NULL + generic_http driver）。未显式声明的账户走默认组合
-	// gpt × api_key × gpt_openai_v1 × chat。extraPresets 为该账户追加的第二
-	// 连接 preset（每账户 (account_id, connection_preset_code) 唯一）。
-	domain       string
-	vendor       string
-	driver       string
-	preset       string
-	baseURL      string
-	extraPresets []string
+	// 连接计划（设计 §2.1）：vendor 为空表示默认 gpt × gpt_openai_v1 × chat。
+	// 2026-11-30 起一个账户只有一个连接 preset（OAuth 与多连接样本退役）。
+	domain  string
+	vendor  string
+	driver  string
+	preset  string
+	baseURL string
 
 	// 运行时投影：写入时回填，授权实例与账户测试任务样本复用同一连接事实，
 	// 不重新推导。
@@ -1049,8 +1043,8 @@ type mockAccountSeed struct {
 }
 
 // accountConnectorPlan 是一条账户连接的造数计划：连接器 registry 允许组合
-// （driver × account type × preset × domain）的投影，modes 是域 lane 与
-// preset 词表的交集（contracts.AllowedModes）。
+// （driver × preset × domain）的投影，modes 是域 lane 与 preset 词表的交集
+// （contracts.AllowedModes）。
 type accountConnectorPlan struct {
 	id      string
 	preset  string
@@ -1058,12 +1052,6 @@ type accountConnectorPlan struct {
 	baseURL string
 	domain  string
 	modes   []string
-}
-
-// mockExtraPresetDomains 是追加连接的 capability domain（acc_media 的第二连接
-// 承载音频域，volcengine_openspeech 组合的 registry 域）。
-var mockExtraPresetDomains = map[string]string{
-	contracts.PresetVolcengineOpenSpeech: contracts.DomainAudio,
 }
 
 // mockConnectorIdentity 解析账户的 vendor_code / connection_driver_code：
@@ -1079,9 +1067,10 @@ func mockConnectorIdentity(seed *mockAccountSeed) (string, string) {
 	return contracts.VendorGPT, contracts.DriverGPT
 }
 
-// connectorPlansFor 解析一条账户样本的连接计划：主连接 + 追加连接。组合不在
-// registry 允许清单或 mode 交集为空时直接报错——造数不允许写出 registry 外
-// 的组合（三层约束中的 registry 层在写入前失败，而不是撞库时 FK/CHECK 报错）。
+// connectorPlansFor 解析一条账户样本的连接计划：OAuth 退场后每个账户恰好
+// 一个连接（单协议）。组合不在 registry 允许清单或 mode 交集为空时直接报错
+// ——造数不允许写出 registry 外的组合（三层约束中的 registry 层在写入前失败，
+// 而不是撞库时 FK/CHECK 报错）。
 func connectorPlansFor(seed *mockAccountSeed) ([]accountConnectorPlan, error) {
 	preset := seed.preset
 	if preset == "" {
@@ -1096,57 +1085,33 @@ func connectorPlansFor(seed *mockAccountSeed) ([]accountConnectorPlan, error) {
 	if baseURL == "" {
 		baseURL = mockAccountBaseURL
 	}
-	oauthType := ""
-	presets := append([]string{preset}, seed.extraPresets...)
-	plans := make([]accountConnectorPlan, 0, len(presets))
-	for index, item := range presets {
-		planDomain := domain
-		if index > 0 {
-			extraDomain, ok := mockExtraPresetDomains[item]
-			if !ok {
-				return nil, fmt.Errorf("mockdata business 账户 %s 的追加 preset %s 没有登记 capability domain", seed.id, item)
-			}
-			planDomain = extraDomain
-		}
-		if !contracts.IsAllowedConnectorCombo(driver, seed.typ, oauthType, item, planDomain) {
-			return nil, fmt.Errorf("mockdata business 账户 %s 的连接组合不在 registry 允许清单: driver=%s type=%s preset=%s domain=%s",
-				seed.id, driver, seed.typ, item, planDomain)
-		}
-		modes := contracts.AllowedModes(planDomain, item, seed.typ, oauthType)
-		if len(modes) == 0 {
-			return nil, fmt.Errorf("mockdata business 账户 %s 的连接组合 mode 交集为空: preset=%s domain=%s", seed.id, item, planDomain)
-		}
-		// 五域退役（AI账户上游接口能力设计 §3.2，revision 30 清洗终态）：五域
-		// 连接 plan 不带 modes——五域账户不声明接口能力、连接行不写
-		// account_endpoint_modes，mock 造数后 upgrade 无可清洗行；空交集检查
-		// 保留在前，组合注册错误仍要暴露。
-		if planDomain != contracts.DomainChat {
-			modes = nil
-		}
-		record, ok := connectorPresetSurface(item)
-		if !ok {
-			return nil, fmt.Errorf("mockdata business 账户 %s 引用了未知 preset %s", seed.id, item)
-		}
-		plans = append(plans, accountConnectorPlan{
-			id:      fmt.Sprintf("%sconn_%s_%d", CleanupIDPrefix, seed.slug, index),
-			preset:  item,
-			surface: record,
-			baseURL: baseURL,
-			domain:  planDomain,
-			modes:   modes,
-		})
+	if !contracts.IsAllowedConnectorCombo(driver, preset, domain) {
+		return nil, fmt.Errorf("mockdata business 账户 %s 的连接组合不在 registry 允许清单: driver=%s preset=%s domain=%s",
+			seed.id, driver, preset, domain)
 	}
-	return plans, nil
-}
-
-// connectorPresetSurface 返回 preset 注册的协议面（纯媒体 preset 为空串）。
-func connectorPresetSurface(preset string) (string, bool) {
-	for _, combo := range contracts.AllowedConnectorCombos() {
-		if combo.Preset == preset {
-			return combo.Surface, true
-		}
+	modes := contracts.AllowedModes(domain, preset)
+	if len(modes) == 0 {
+		return nil, fmt.Errorf("mockdata business 账户 %s 的连接组合 mode 交集为空: preset=%s domain=%s", seed.id, preset, domain)
 	}
-	return "", false
+	// 五域退役（AI账户上游接口能力设计 §3.2，revision 30 清洗终态）：五域
+	// 连接 plan 不带 modes——五域账户不声明接口能力、连接行不写
+	// account_endpoint_modes，mock 造数后 upgrade 无可清洗行；空交集检查
+	// 保留在前，组合注册错误仍要暴露。
+	if domain != contracts.DomainChat {
+		modes = nil
+	}
+	surface, ok := contracts.PresetProtocolSurface(preset)
+	if !ok {
+		return nil, fmt.Errorf("mockdata business 账户 %s 引用了未知 preset %s", seed.id, preset)
+	}
+	return []accountConnectorPlan{{
+		id:      fmt.Sprintf("%sconn_%s_0", CleanupIDPrefix, seed.slug),
+		preset:  preset,
+		surface: surface,
+		baseURL: baseURL,
+		domain:  domain,
+		modes:   modes,
+	}}, nil
 }
 
 // protocolForSurface 把协议面映射到 (protocol_code, protocol_version) 二元组
@@ -1216,21 +1181,21 @@ func preferredHealthModeForPlan(plan accountConnectorPlan) string {
 func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []mockUserSeed, groups map[string]string, proxies map[string]string) ([]mockAccountSeed, error) {
 	seeds := []mockAccountSeed{
 		{id: CleanupIDPrefix + "acc_primary", name: CleanupNamePrefix + "主力 API Key 账户", owner: guard.adminID,
-			group: groups["main"], slug: "primary", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["main"], slug: "primary", status: mockAccountStatusActive,
 			priority: 0, concurrency: 80, super: true, proxy: proxies["http"], schedule: "active",
 			modelSlots: []int{0, 1, 2}, tags: []string{"主力", "超级优先"},
 			notes: "Mockdata 主力账号，超级优先"},
 		{id: CleanupIDPrefix + "acc_proxied", name: CleanupNamePrefix + "带代理 API Key 账户", owner: guard.adminID,
-			group: groups["main"], slug: "proxied", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["main"], slug: "proxied", status: mockAccountStatusActive,
 			priority: 10, concurrency: 45, proxyPool: proxies["pool_main"], proxyPoolKey: "pool_main",
 			modelSlots: []int{1, 2}, tags: []string{"代理", "代理池"},
 			notes: "Mockdata 代理池账号，池成员租约随账户写入，用于账户授权与池解析展示"},
 		{id: CleanupIDPrefix + "acc_normal", name: CleanupNamePrefix + "普通 API Key 账户", owner: guard.adminID,
-			group: groups["main"], slug: "normal", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["main"], slug: "normal", status: mockAccountStatusActive,
 			priority: 30, concurrency: 35, schedule: "inactive",
 			modelSlots: []int{2, 3}, notes: "Mockdata 普通账号"},
 		{id: CleanupIDPrefix + "acc_standard", name: CleanupNamePrefix + "OpenAI 标准兼容账户", owner: guard.adminID,
-			group: groups["main"], slug: "standard-client", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["main"], slug: "standard-client", status: mockAccountStatusActive,
 			priority: 35, concurrency: 30, modelSlots: []int{0, 1, 2},
 			tags: []string{"标准兼容", "模型映射"},
 			mappings: []mockMappingSeed{
@@ -1241,122 +1206,112 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			},
 			notes: "Mockdata OpenAI 标准兼容账号，用于客户端兼容、入口映射和标签展示"},
 		{id: CleanupIDPrefix + "acc_multikey", name: CleanupNamePrefix + "多 API Key 轮换账户", owner: guard.adminID,
-			group: groups["main"], slug: "multi-key-pool", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["main"], slug: "multi-key-pool", status: mockAccountStatusActive,
 			priority: 18, concurrency: 70, rpm: 30, balance: true,
 			modelSlots: []int{1, 2}, tags: []string{"多Key", "故障隔离", "余额自动关闭"},
 			keyPool: 4, keyStrategy: "weighted_round_robin",
 			notes: "Mockdata 账户内多 API Key；创建请求携带余额开启状态，最终应自动关闭并保留配置"},
 		{id: CleanupIDPrefix + "acc_image", name: CleanupNamePrefix + "图像生成账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "image", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["experiment"], slug: "image", status: mockAccountStatusActive,
 			priority: 50, concurrency: 18, domain: contracts.DomainImage, modelSlots: []int{2},
 			extraModels: []string{mockCustomModelImage}, tags: []string{"图像生成"},
 			notes: "Mockdata 图像生成账号，用于 Images API、图片 token 和系统账户图像权限展示"},
 		{id: CleanupIDPrefix + "acc_media", name: CleanupNamePrefix + "媒体生成账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "media", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["experiment"], slug: "media", status: mockAccountStatusActive,
 			priority: 55, concurrency: 16,
 			vendor: contracts.VendorVolcengine, preset: contracts.PresetVolcengineArk,
 			domain: contracts.DomainVideo, baseURL: "https://ark.cn-beijing.volces.com/api/v3",
-			extraPresets: []string{contracts.PresetVolcengineOpenSpeech},
-			modelSlots:   []int{2},
-			extraModels:  []string{mockCustomModelAudio}, mediaModels: true, tags: []string{"音频", "视频任务"},
-			notes: "Mockdata 媒体生成账号（volcengine_ark 主连接 + volcengine_openspeech 音频连接），引用目录 audio/video 分类模型（媒体契约 §3.4），media_jobs 任务行的账户亲和载体"},
+			modelSlots:  []int{2},
+			extraModels: []string{mockCustomModelAudio}, mediaModels: true, tags: []string{"音频", "视频任务"},
+			notes: "Mockdata 媒体生成账号（单连接 volcengine_ark，媒体协议族），引用目录 audio/video 分类模型（媒体契约 §3.4），media_jobs 任务行的账户亲和载体"},
 		{id: CleanupIDPrefix + "acc_burst_fast", name: CleanupNamePrefix + "高并发快响账户", owner: guard.adminID,
-			group: groups["high"], slug: "burst-fast", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["high"], slug: "burst-fast", status: mockAccountStatusActive,
 			priority: 2, concurrency: 180, rpm: 60, super: true,
 			modelSlots: []int{0, 1, 2}, tags: []string{"高并发"},
 			notes: "Mockdata 高并发分组快响账号，用于高并发调度策略展示"},
 		{id: CleanupIDPrefix + "acc_burst_image", name: CleanupNamePrefix + "高并发图像账户", owner: guard.adminID,
-			group: groups["high"], slug: "burst-image", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["high"], slug: "burst-image", status: mockAccountStatusActive,
 			priority: 12, concurrency: 120, modelSlots: []int{1, 2},
 			extraModels: []string{mockCustomModelImage},
 			notes:       "Mockdata 高并发分组图像 / 长请求账号，用于图像 lane 并发展示"},
 		{id: CleanupIDPrefix + "acc_burst_fallback", name: CleanupNamePrefix + "高并发备用账户", owner: guard.adminID,
-			group: groups["high"], slug: "burst-fallback", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["high"], slug: "burst-fallback", status: mockAccountStatusActive,
 			priority: 70, concurrency: 90, fallback: true, modelSlots: []int{1, 2},
 			notes: "Mockdata 高并发分组备用账号，用于软并发触发后的 fallback 展示"},
 		{id: CleanupIDPrefix + "acc_fallback", name: CleanupNamePrefix + "降级备用账户", owner: guard.adminID,
-			group: groups["backup"], slug: "fallback", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["backup"], slug: "fallback", status: mockAccountStatusActive,
 			priority: 80, concurrency: 25, fallback: true, modelSlots: []int{1, 3},
 			notes: "Mockdata 备用账号"},
-		{id: CleanupIDPrefix + "acc_oauth", name: CleanupNamePrefix + "OAuth 主力账户", owner: guard.adminID,
-			group: groups["oauth"], slug: "oauth-main", typ: contracts.AccountTypeOAuth, status: mockAccountStatusActive,
-			priority: 5, concurrency: 50, rpm: 30, proxy: proxies["socks"],
-			modelSlots: []int{0, 1}, oauth: true, tags: []string{"OAuth"},
-			notes: "Mockdata OAuth 主力账号，带 Codex 额度快照"},
-		{id: CleanupIDPrefix + "acc_oauth_backup", name: CleanupNamePrefix + "OAuth 备用账户", owner: guard.adminID,
-			group: groups["oauth"], slug: "oauth-backup", typ: contracts.AccountTypeOAuth, status: mockAccountStatusActive,
-			priority: 60, concurrency: 20, fallback: true,
-			modelSlots: []int{1, 2}, oauth: true, notes: "Mockdata OAuth 备用账号"},
 		{id: CleanupIDPrefix + "acc_pending", name: CleanupNamePrefix + "待检查账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "pending-test", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusPending,
+			group: groups["experiment"], slug: "pending-test", status: mockAccountStatusPending,
 			priority: 90, concurrency: 10, modelSlots: []int{2},
 			tags:  []string{"待检查"},
 			notes: "Mockdata 待检查账号，用于待检查状态、人工诊断入口和不可调度展示"},
 		{id: CleanupIDPrefix + "acc_disabled", name: CleanupNamePrefix + "手动停用账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "disabled", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusDisabled,
+			group: groups["experiment"], slug: "disabled", status: mockAccountStatusDisabled,
 			priority: 95, concurrency: 8, modelSlots: []int{2},
 			tags: []string{"停用"}, notes: "Mockdata 手动停用账号，用于停用状态和恢复入口展示"},
 		{id: CleanupIDPrefix + "acc_unschedulable", name: CleanupNamePrefix + "停调账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "unschedulable", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusDisabled,
+			group: groups["experiment"], slug: "unschedulable", status: mockAccountStatusDisabled,
 			priority: 98, concurrency: 8, unschedulable: true, modelSlots: []int{2},
 			tags:  []string{"停调"},
 			notes: "Mockdata 停调（disabled + schedulable=0）账号：T91-3 起调度开关由账户状态派生（active 必 schedulable=1），停调样本以 disabled 状态表达，满足 rev13 归一核验"},
 		{id: CleanupIDPrefix + "acc_scheduled", name: CleanupNamePrefix + "时间计划停调账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "scheduled-inactive", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive,
+			group: groups["experiment"], slug: "scheduled-inactive", status: mockAccountStatusActive,
 			priority: 100, concurrency: 8, schedule: "inactive",
 			modelSlots: []int{2}, tags: []string{"时间计划"},
 			notes: "Mockdata 当前不在允许时段内的账号，用于账户时间计划和调度过滤展示"},
 		{id: CleanupIDPrefix + "acc_rate_limited", name: CleanupNamePrefix + "限流中账户", owner: guard.adminID,
-			group: groups["backup"], slug: "rate-limited", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusRateLimit,
+			group: groups["backup"], slug: "rate-limited", status: mockAccountStatusRateLimit,
 			priority: 120, concurrency: 15, cooldownIn: 2 * time.Hour,
 			modelSlots: []int{2}, errorCode: "rate_limit_exceeded", errorMsg: "Mockdata 模拟上游日额度耗尽",
 			tags: []string{"限流"}, notes: "Mockdata 限流状态账号"},
 		{id: CleanupIDPrefix + "acc_temporary", name: CleanupNamePrefix + "临时不可调用账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "temporary", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusTemporary,
+			group: groups["experiment"], slug: "temporary", status: mockAccountStatusTemporary,
 			priority: 130, concurrency: 15, cooldownIn: 30 * time.Minute,
 			modelSlots: []int{1, 3}, errorCode: "service_unavailable", errorMsg: "Mockdata 模拟上游 503 维护",
 			notes: "Mockdata 临时不可调用状态账号"},
 		{id: CleanupIDPrefix + "acc_error", name: CleanupNamePrefix + "异常账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "error", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusError,
+			group: groups["experiment"], slug: "error", status: mockAccountStatusError,
 			priority: 160, concurrency: 10, modelSlots: []int{0},
 			errorCode: "invalid_api_key", errorMsg: "Mockdata 模拟 401 认证失败",
 			notes: "Mockdata 异常状态账号"},
 		{id: CleanupIDPrefix + "acc_expired", name: CleanupNamePrefix + "已到期账户", owner: guard.adminID,
-			group: groups["experiment"], slug: "expired", typ: contracts.AccountTypeAPIKey, status: mockAccountStatusExpired,
+			group: groups["experiment"], slug: "expired", status: mockAccountStatusExpired,
 			priority: 5, concurrency: 5, expiresIn: -24 * time.Hour,
 			modelSlots: []int{3}, notes: "Mockdata 已到期停用账号"},
 		{id: CleanupIDPrefix + "acc_manager_primary", name: CleanupNamePrefix + "管理员 API Key 账户",
 			owner: CleanupIDPrefix + "user_admin", group: groups["manager_main"], slug: "manager-primary",
-			typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive, priority: 8, concurrency: 48,
+			status: mockAccountStatusActive, priority: 8, concurrency: 48,
 			modelSlots: []int{1, 2, 3}, tags: []string{"管理自有"},
 			notes: "Mockdata 普通管理员自有账号，用于管理员模式资源归属验收"},
 		{id: CleanupIDPrefix + "acc_manager_burst", name: CleanupNamePrefix + "管理员高并发账户",
 			owner: CleanupIDPrefix + "user_admin", group: groups["manager_high"], slug: "manager-burst",
-			typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive, priority: 4, concurrency: 120, rpm: 60, super: true,
+			status: mockAccountStatusActive, priority: 4, concurrency: 120, rpm: 60, super: true,
 			schedule: "active", modelSlots: []int{0, 1, 2},
 			tags:  []string{"管理员高并发"},
 			notes: "Mockdata 普通管理员高并发账号，用于管理员角色高并发分组验收"},
 		{id: CleanupIDPrefix + "acc_dev_shared", name: CleanupNamePrefix + "研发共享给超级管理员账户",
 			owner: CleanupIDPrefix + "user_dev", group: groups["dev_granted"], slug: "dev-admin-grant",
-			typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive, priority: 20, concurrency: 24,
+			status: mockAccountStatusActive, priority: 20, concurrency: 24,
 			modelSlots: []int{2, 3},
 			tags:       []string{"授权共享"},
 			notes:      "Mockdata 研发用户自有账号，用于授权分组给超级管理员"},
 		{id: CleanupIDPrefix + "acc_ops_shared", name: CleanupNamePrefix + "运维共享给超级管理员账户",
 			owner: CleanupIDPrefix + "user_ops", group: groups["ops_granted"], slug: "ops-admin-grant",
-			typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive, priority: 15, concurrency: 40,
+			status: mockAccountStatusActive, priority: 15, concurrency: 40,
 			modelSlots: []int{1, 2},
 			tags:       []string{"授权共享"},
 			notes:      "Mockdata 运维用户自有账号，用于暂停授权分组展示"},
 		{id: CleanupIDPrefix + "acc_ops_invite", name: CleanupNamePrefix + "运维邀请共享账户",
 			owner: CleanupIDPrefix + "user_ops", group: groups["default_ops"], slug: "ops-invite",
-			typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive, priority: 16, concurrency: 30,
+			status: mockAccountStatusActive, priority: 16, concurrency: 30,
 			modelSlots: []int{1, 2},
 			tags:       []string{"授权共享"},
 			notes:      "Mockdata 运维用户自有账号，用于待领取直发授权样本（领取校验资源属主）"},
 		{id: CleanupIDPrefix + "acc_tester_shared", name: CleanupNamePrefix + "测试共享给超级管理员账户",
 			owner: CleanupIDPrefix + "user_tester", group: groups["tester_granted"], slug: "tester-admin-grant",
-			typ: contracts.AccountTypeAPIKey, status: mockAccountStatusActive, priority: 40, concurrency: 12,
+			status: mockAccountStatusActive, priority: 40, concurrency: 12,
 			modelSlots: []int{3},
 			notes:      "Mockdata 测试用户自有账号，用于过期授权分组展示"},
 	}
@@ -1383,11 +1338,12 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			"id": seed.id, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0,
 			"system_account_id":           seed.owner, "vendor_code": nullString(vendorCode),
-			"connection_driver_code": connectorDriverFor(seed), "oauth_type": nil,
-			"name": seed.name, "account_type": seed.typ,
-			"status": seed.status, "credentials_encrypted": credentials,
+			// revision 39：account_type 维度与四个 OAuth 列已退役，种子只写 API Key 单形态。
+			"connection_driver_code": connectorDriverFor(seed),
+			"name":                   seed.name,
+			"status":                 seed.status, "credentials_encrypted": credentials,
 			"credential_fingerprint": fingerprint, "credential_mask": mask,
-			"oauth_refresh_token_present": 0, "proxy_profile_id": nullString(seed.proxy),
+			"proxy_profile_id":  nullString(seed.proxy),
 			"proxy_pool_id":     nullString(seed.proxyPool),
 			"concurrency_limit": seed.concurrency, "rpm_limit": seed.rpm,
 			"priority":               seed.priority,
@@ -1410,10 +1366,6 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			"balance_query_config_json":     balanceConfig(seed.balance),
 			"balance_query_next_refresh_at": nullTime(w, refreshAfter(seed.balance)),
 			"deleted_at":                    nil, "deleted_by": nil, "created_at": now, "updated_at": now,
-		}
-		if seed.typ == contracts.AccountTypeOAuth {
-			columns["oauth_access_token_expires_at"] = w.at(6 * time.Hour)
-			columns["oauth_refresh_token_present"] = 1
 		}
 		if seed.status == mockAccountStatusError || seed.status == mockAccountStatusRateLimit ||
 			seed.status == mockAccountStatusTemporary {
@@ -1661,28 +1613,11 @@ func accountModesDeclaration(plans []accountConnectorPlan) []string {
 }
 
 // accountCredentials 生成账户凭据信封、指纹与掩码。凭据 JSON 含 driver
-// credential 键（api_key / OAuth token 形态与 key 池运维配置）与 chat 域
+// credential 键（api_key 与 key 池运维配置）与 chat 域
 // supported_endpoint_modes 声明键（declaration 非空时；五域退役域不落键）；
 // base_url 与 endpoint mode 已随连接面拆到 account_connections 行，不再进凭据。
+// revision 39 起 OAuth 账户已退场，凭据只落 API Key 形态。
 func (w *businessWriter) accountCredentials(seed *mockAccountSeed, declaration []string, primaryBaseURL string) (string, any, string, error) {
-	if seed.typ == contracts.AccountTypeOAuth {
-		accessToken := "mockdata-oauth-access-" + seed.slug + "-" + strings.Repeat("a", 32)
-		payload := map[string]any{
-			"access_token":  accessToken,
-			"refresh_token": "mockdata-oauth-refresh-" + seed.slug + "-" + strings.Repeat("r", 32),
-			"client_id":     "mockdata-openai-oauth-client",
-			"account_id":    "mockdata-openai-user-" + seed.slug,
-			"expires_at":    w.at(6 * time.Hour),
-		}
-		if len(declaration) > 0 {
-			payload["supported_endpoint_modes"] = declaration
-		}
-		sealed, err := w.seal(payload)
-		if err != nil {
-			return "", nil, "", err
-		}
-		return sealed, secretHash(accessToken), maskSecret(accessToken), nil
-	}
 	primary := "sk-mockdata-admin-" + seed.slug + "-" + strings.Repeat("x", 24)
 	payload := map[string]any{
 		"api_key": primary,
@@ -1845,7 +1780,6 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 	rateLimited := byID[CleanupIDPrefix+"acc_rate_limited"]
 	temporary := byID[CleanupIDPrefix+"acc_temporary"]
 	standard := byID[CleanupIDPrefix+"acc_standard"]
-	oauthAccount := byID[CleanupIDPrefix+"acc_oauth"]
 
 	now := w.stamp()
 	// Key 级运行态：temporary_unavailable / rate_limited / error 三种（覆盖断言
@@ -2145,16 +2079,16 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		if preset == "" {
 			preset = contracts.PresetGPTOpenAIV1
 		}
-		surface, surfaceOK := connectorPresetSurface(preset)
+		surface, surfaceOK := contracts.PresetProtocolSurface(preset)
 		if !surfaceOK {
 			surface = contracts.SurfaceOpenAIV1
 		}
 		protocolCode, protocolVersion := protocolForSurface(surface)
 		if err := w.put(tx, "account_test_tasks", map[string]any{
 			"id": CleanupIDPrefix + "test_task_" + seed.suffix, "account_id": seed.account.id,
-			"account_name":     seed.account.name,
-			"protocol_code":    protocolCode,
-			"protocol_version": protocolVersion, "account_type": seed.account.typ,
+			"account_name":              seed.account.name,
+			"protocol_code":             protocolCode,
+			"protocol_version":          protocolVersion,
 			"request_system_account_id": guard.adminID, "request_role": "super_admin",
 			"diagnostics": "full", "model": guard.catalog.modelAt(0).name,
 			"test_endpoint_mode": seed.account.healthMode, "status": seed.status,
@@ -2234,12 +2168,6 @@ func (w *businessWriter) seedAccountRuntimeSamples(tx *sql.Tx, guard businessGua
 		}); err != nil {
 			return err
 		}
-	}
-	if err := w.put(tx, "account_schedule_status_events", map[string]any{
-		"event_key":  CleanupIDPrefix + "account_schedule_oauth",
-		"account_id": oauthAccount.id, "status": "active", "executed_at": w.at(-2 * time.Hour),
-	}); err != nil {
-		return err
 	}
 	return nil
 }
@@ -2424,18 +2352,18 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 		{key: "experiment_group_tester", resourceType: "group", resourceID: groups["experiment"], owner: admin,
 			grantee: tester, status: mockAuthorizationActive, expiresIn: 14 * 24 * time.Hour,
 			remark: CleanupNamePrefix + "测试用户可调用实验分组"},
-		{key: "oauth_group_finance", resourceType: "group", resourceID: groups["oauth"], owner: admin,
+		{key: "backup_group_finance", resourceType: "group", resourceID: groups["backup"], owner: admin,
 			grantee: finance, status: mockAuthorizationActive,
-			remark: CleanupNamePrefix + "财务用户可调用 OAuth 分组"},
+			remark: CleanupNamePrefix + "财务用户可调用备用分组"},
 		// 混合领取样本：grant 处于 active，成员按 memberStatus 各自落在领取
 		// 状态上（dev/ops 已领取，tester 未领取），覆盖团队授权的成员扇出读语义。
 		{key: "backup_group_devteam", resourceType: "group", resourceID: groups["backup"], owner: admin,
 			team: devTeam, status: mockAuthorizationActive,
 			memberStatus: map[string]string{dev: mockAuthorizationActive, tester: mockAuthorizationPending, ops: mockAuthorizationActive},
 			remark:       CleanupNamePrefix + "研发团队可调用备用分组"},
-		{key: "oauth_group_opsteam", resourceType: "group", resourceID: groups["oauth"], owner: admin,
+		{key: "main_group_opsteam", resourceType: "group", resourceID: groups["main"], owner: admin,
 			team: opsTeam, status: mockAuthorizationActive,
-			remark: CleanupNamePrefix + "运维团队可调用 OAuth 分组"},
+			remark: CleanupNamePrefix + "运维团队可调用主力分组"},
 		// 全员未领取样本：grant 发出后团队无人领取（grant=pending），与
 		// backup_group_devteam 的混合领取互为对照。
 		{key: "high_group_devteam", resourceType: "group", resourceID: groups["high"], owner: admin,
@@ -2447,9 +2375,9 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 		{key: "burstfast_account_dev", resourceType: "account", resourceID: CleanupIDPrefix + "acc_burst_fast",
 			owner: admin, grantee: dev, status: mockAuthorizationActive,
 			remark: CleanupNamePrefix + "研发用户可调用高并发快响账户"},
-		{key: "oauth_account_finance", resourceType: "account", resourceID: CleanupIDPrefix + "acc_oauth",
+		{key: "burstfast_account_finance", resourceType: "account", resourceID: CleanupIDPrefix + "acc_burst_fast",
 			owner: admin, grantee: finance, status: mockAuthorizationActive,
-			remark: CleanupNamePrefix + "财务用户可调用 OAuth 主力账户"},
+			remark: CleanupNamePrefix + "财务用户可调用高并发快响账户"},
 		{key: "burstimage_account_viewer", resourceType: "account", resourceID: CleanupIDPrefix + "acc_burst_image",
 			owner: admin, grantee: viewer, status: mockAuthorizationActive,
 			remark: CleanupNamePrefix + "观察用户可调用高并发图像账户"},
@@ -2475,10 +2403,10 @@ func (w *businessWriter) seedAuthorizations(tx *sql.Tx, guard businessGuard, use
 			remark: CleanupNamePrefix + "观察用户已停用多 Key 账户授权（接收方停用）"},
 		// revision 33 归还退役：原归还样本归并为停用（接收方终止使用只有停用
 		// 一条路径），同时给 viewer 补一个账户授权 paused 形态样本。
-		{key: "oauthbackup_account_viewer_paused", resourceType: "account",
-			resourceID: CleanupIDPrefix + "acc_oauth_backup", owner: admin, grantee: viewer,
+		{key: "fallback_account_viewer_paused", resourceType: "account",
+			resourceID: CleanupIDPrefix + "acc_fallback", owner: admin, grantee: viewer,
 			status: mockAuthorizationPaused,
-			remark: CleanupNamePrefix + "观察用户已停用 OAuth 备用账户授权"},
+			remark: CleanupNamePrefix + "观察用户已停用备用账户授权"},
 		{key: "experiment_group_finance_paused", resourceType: "group", resourceID: groups["experiment"],
 			owner: admin, grantee: finance, status: mockAuthorizationPaused,
 			remark: CleanupNamePrefix + "财务用户已停用分组授权"},
@@ -2805,12 +2733,11 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 			"id": instanceID, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0, "system_account_id": instance.grantee,
 			"vendor_code": nullString(sourceVendor), "connection_driver_code": connectorDriverFor(&source),
-			"oauth_type": nil,
-			"name":       instanceName, "account_type": source.typ, "status": instanceStatus,
+			"name": instanceName, "status": instanceStatus,
 			"credentials_encrypted": sealed, "credential_mask": maskSecret("sk-mockdata-instance-" + userSlug(instance.grantee)),
-			"oauth_refresh_token_present": 0, "concurrency_limit": source.concurrency,
-			"rpm_limit": source.rpm,
-			"priority":  source.priority, "super_priority_enabled": 0, "fallback_enabled": 0,
+			"concurrency_limit": source.concurrency,
+			"rpm_limit":         source.rpm,
+			"priority":          source.priority, "super_priority_enabled": 0, "fallback_enabled": 0,
 			"schedulable":       instanceSchedulable,
 			"capability_domain": contracts.DomainChat,
 			"notes":             "Mockdata 授权账户实例，归属被授权人，用于" + "授权给我的账号" + "视图",
@@ -2836,7 +2763,7 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 		// 实例账户自己的连接行：复制源账户主连接的 preset/surface/base_url，
 		// mode 交集按源账户 capability domain 重新计算（同组合同交集）。
 		sourcePlans, err := connectorPlansFor(&mockAccountSeed{
-			id: instanceID, slug: source.slug, typ: source.typ,
+			id: instanceID, slug: source.slug,
 			vendor: source.vendor, driver: source.driver, preset: source.preset,
 			domain: contracts.DomainChat, baseURL: mockAccountBaseURL,
 		})
@@ -2966,7 +2893,7 @@ func (w *businessWriter) seedApiKeys(tx *sql.Tx, guard businessGuard, users []mo
 			bindings: []mockKeyBinding{
 				{group: groups["main"], priority: 1, weight: 6, status: "active"},
 				{group: groups["high"], priority: 2, weight: 3, status: "active"},
-				{group: groups["oauth"], priority: 3, weight: 1, status: "active"},
+				{group: groups["experiment"], priority: 3, weight: 1, status: "active"},
 			},
 			quota: map[string]any{
 				"hourly":  map[string]any{"enabled": true, "hours": 12, "limit": 260},
@@ -2985,13 +2912,13 @@ func (w *businessWriter) seedApiKeys(tx *sql.Tx, guard businessGuard, users []mo
 			mode: "failover",
 			bindings: []mockKeyBinding{
 				{group: groups["backup"], priority: 1, weight: 1, status: "active"},
-				{group: groups["oauth"], priority: 2, weight: 1, status: "active"},
+				{group: groups["experiment"], priority: 2, weight: 1, status: "active"},
 			},
 			quota: mockQuotaLimits(20, 120, 480), schedule: "inactive", lastUsed: -5 * time.Hour},
-		{slug: "oauth", name: CleanupNamePrefix + "OAuth 网关 Key",
-			desc: "Mockdata OAuth Key，绑定 OAuth 分组（聊天用途 Key 样本）", owner: admin,
+		{slug: "chat_purpose", name: CleanupNamePrefix + "对话用途网关 Key",
+			desc: "Mockdata 对话用途 Key，绑定实验分组（聊天用途 Key 样本）", owner: admin,
 			status: "active", mode: "normal", purpose: "chat",
-			bindings: []mockKeyBinding{{group: groups["oauth"], priority: 1, weight: 1, status: "active"}},
+			bindings: []mockKeyBinding{{group: groups["experiment"], priority: 1, weight: 1, status: "active"}},
 			quota:    mockQuotaLimits(18, 140, 520), lastUsed: -40 * time.Minute},
 		{slug: "authorized_groups", name: CleanupNamePrefix + "超级管理员授权分组 Key",
 			desc:  "Mockdata 超级管理员使用别人授权给自己的分组，验证 AI 分组管理和授权分组路由",
@@ -3052,7 +2979,7 @@ func (w *businessWriter) seedApiKeys(tx *sql.Tx, guard businessGuard, users []mo
 			owner: CleanupIDPrefix + "user_ops", status: "active", mode: "normal",
 			bindings: []mockKeyBinding{
 				{group: groups["high"], priority: 1, weight: 1, status: "active"},
-				{group: groups["oauth"], priority: 2, weight: 1, status: "active"},
+				{group: groups["backup"], priority: 2, weight: 1, status: "active"},
 				{group: groups["default_ops"], priority: 3, weight: 1, status: "active"},
 			},
 			quota: mockQuotaLimits(6, 36, 120), lastUsed: -100 * time.Minute},
@@ -3060,7 +2987,7 @@ func (w *businessWriter) seedApiKeys(tx *sql.Tx, guard businessGuard, users []mo
 			desc:  "Mockdata 财务用户使用授权分组和授权账户的 Key",
 			owner: CleanupIDPrefix + "user_finance", status: "active", mode: "normal",
 			bindings: []mockKeyBinding{
-				{group: groups["oauth"], priority: 1, weight: 1, status: "active"},
+				{group: groups["backup"], priority: 1, weight: 1, status: "active"},
 				{group: groups["default_finance"], priority: 2, weight: 1, status: "active"},
 			},
 			quota: mockQuotaLimits(5, 30, 100), lastUsed: -9 * time.Hour},
@@ -3069,8 +2996,7 @@ func (w *businessWriter) seedApiKeys(tx *sql.Tx, guard businessGuard, users []mo
 			owner: CleanupIDPrefix + "user_viewer", status: "active", mode: "normal",
 			bindings: []mockKeyBinding{
 				{group: groups["backup"], priority: 1, weight: 1, status: "active"},
-				{group: groups["oauth"], priority: 2, weight: 1, status: "active"},
-				{group: groups["default_viewer"], priority: 3, weight: 1, status: "active"},
+				{group: groups["default_viewer"], priority: 2, weight: 1, status: "active"},
 			},
 			quota: mockQuotaLimits(4, 24, 80), lastUsed: -11 * time.Hour},
 	}
@@ -3989,7 +3915,7 @@ func (w *businessWriter) seedGroupAuthorizationSettings(tx *sql.Tx, guard busine
 		{key: "high_group_ops", group: "manager_high", grantee: CleanupIDPrefix + "user_ops"},
 		{key: "backup_group_viewer", group: "backup", grantee: CleanupIDPrefix + "user_viewer"},
 		{key: "experiment_group_tester", group: "experiment", grantee: CleanupIDPrefix + "user_tester"},
-		{key: "oauth_group_finance", group: "oauth", grantee: CleanupIDPrefix + "user_finance"},
+		{key: "backup_group_finance", group: "backup", grantee: CleanupIDPrefix + "user_finance"},
 	}
 	now := w.stamp()
 	for _, seed := range seeds {

@@ -208,30 +208,27 @@ func TestW7CAllKeysUnavailableMatrix(t *testing.T) {
 }
 
 func TestW7CEndpointModeNormalization(t *testing.T) {
-	// anthropic / gemini / oauth / default fallbacks（空连接 modes 回落协议默认）。
-	anthropic := NormalizedEndpointModes("anthropic", "api_key", nil)
+	// anthropic / gemini / default fallbacks（空连接 modes 回落协议默认）；
+	// 账户类型维度已退场，不再有 oauth 专属形态集。
+	anthropic := NormalizedEndpointModes("anthropic", nil)
 	if !anthropic[accountprobe.ModeMessagesJSON] || !anthropic[accountprobe.ModeMessagesSSE] || len(anthropic) != 2 {
 		t.Fatalf("anthropic modes: %v", anthropic)
 	}
-	gemini := NormalizedEndpointModes(" Gemini ", "api_key", nil)
+	gemini := NormalizedEndpointModes(" Gemini ", nil)
 	if len(gemini) != 4 || !gemini[accountprobe.ModeInteractionsSSE] {
 		t.Fatalf("gemini modes: %v", gemini)
 	}
-	oauth := NormalizedEndpointModes("openai", "oauth", nil)
-	if len(oauth) != 2 || !oauth[accountprobe.ModeResponsesJSON] {
-		t.Fatalf("oauth modes: %v", oauth)
-	}
-	def := NormalizedEndpointModes("openai", "api_key", nil)
+	def := NormalizedEndpointModes("openai", nil)
 	if len(def) != 4 || !def[accountprobe.ModeChatSSE] {
 		t.Fatalf("default modes: %v", def)
 	}
 	// 连接声明优先（account_endpoint_modes 投影）；未知值跳过；全部无效回落
 	// 协议默认（含 images 形态）。
-	listed := NormalizedEndpointModes("openai", "api_key", []string{"chat_json", "images_json"})
+	listed := NormalizedEndpointModes("openai", []string{"chat_json", "images_json"})
 	if len(listed) != 2 || !listed[accountprobe.ModeImagesJSON] || listed[accountprobe.ModeChatSSE] {
 		t.Fatalf("listed modes: %v", listed)
 	}
-	invalid := NormalizedEndpointModes("openai", "api_key", []string{"nope"})
+	invalid := NormalizedEndpointModes("openai", []string{"nope"})
 	if len(invalid) != 4 {
 		t.Fatalf("invalid list fallback: %v", invalid)
 	}
@@ -329,10 +326,11 @@ func TestW7CAuthorizedInstanceGroupPath(t *testing.T) {
 	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code, authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
 	    VALUES ('inst-1', 'sys-grantee', '实例', 'api_key', 'active', $1, 'gpt', 'authz-1', 'src-1', $2, $2)`,
 		credentials, nowMillisText())
-	// Source account backing the authorization instance.
-	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, oauth_type, connection_driver_code, created_at, updated_at)
-	    VALUES ('src-1', 'sys-owner', '源账户', 'oauth', 'active', $1, 'gpt', NULL, 'gpt', $2, $2)`,
-		h.sealCredentials(t, map[string]any{"access_token": "tok-1"}), nowMillisText())
+	// Source account backing the authorization instance（OAuth 账户形态已
+	// 退场：来源账户固定为 API Key 形态）。
+	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, connection_driver_code, created_at, updated_at)
+	    VALUES ('src-1', 'sys-owner', '源账户', 'api_key', 'active', $1, 'gpt', 'gpt', $2, $2)`,
+		h.sealCredentials(t, map[string]any{"api_key": "sk-source"}), nowMillisText())
 	h.seedModel(t, "src-1", "gpt-test")
 	h.seedProbeConnection(t, "src-1", "gpt_openai_v1", "https://authorized.example.com", "chat_json", "chat_sse")
 	h.exec(t, `INSERT INTO juhe_business.resource_authorizations (id, resource_type, resource_id, grantee_system_account_id, resource_owner_system_account_id, status, created_by, created_at, updated_at)
@@ -360,7 +358,7 @@ func TestW7CAuthorizedInstanceGroupPath(t *testing.T) {
 	if candidate.AccountOwnerSystemAccountID != "sys-owner" {
 		t.Fatalf("access owner: %q", candidate.AccountOwnerSystemAccountID)
 	}
-	if candidate.CredentialSourceAccountID != "src-1" || candidate.Type != "oauth" || candidate.SelectedAPIKey != "tok-1" {
+	if candidate.CredentialSourceAccountID != "src-1" || candidate.SelectedAPIKey != "sk-source" {
 		t.Fatalf("source fallback: %+v", candidate.OpenAIAccountCandidate)
 	}
 	if candidate.ProviderCode != "gpt" || candidate.BaseURL != "https://authorized.example.com" {
@@ -386,13 +384,6 @@ func TestW7CAuthorizedInstanceGroupPath(t *testing.T) {
 		t.Fatalf("过期分组授权必须拒绝: %+v", candidate)
 	}
 	h.exec(t, `UPDATE juhe_business.resource_authorizations SET expires_at = NULL WHERE id = 'authz-grp'`)
-
-	// oauth with only a refresh token still selects a key.
-	h.exec(t, `UPDATE juhe_business.accounts SET credentials_encrypted = $1 WHERE id = 'src-1'`,
-		h.sealCredentials(t, map[string]any{"refresh_token": "refresh-1"}))
-	if _, err := h.store.LoadAccountForGroupFull(context.Background(), "inst-1"); err != nil {
-		t.Fatalf("full reload: %v", err)
-	}
 }
 func TestW7CSchemaAndStoreGuards(t *testing.T) {
 	h := openTestDBPostgres(t)

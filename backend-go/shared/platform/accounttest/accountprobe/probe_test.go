@@ -34,7 +34,6 @@ func probeView(baseURL string) *View {
 	return &View{
 		AccountID:               "acc-1",
 		AccountName:             "账户一",
-		Type:                    "api_key",
 		Status:                  "active",
 		ProviderCode:            "openai",
 		ProtocolCode:            "openai",
@@ -227,6 +226,37 @@ func TestProbeGLMCodingAnthropicUsesBearerAndZCodeIdentity(t *testing.T) {
 	}
 	if captured.Get(clientProfileHeader) != "" {
 		t.Fatalf("internal client profile leaked upstream: %v", captured)
+	}
+}
+
+// TestProbeMoonshotAnthropicUsesBearer 验证 Kimi（moonshot）Anthropic Messages
+// 兼容面探针使用 Authorization: Bearer 且不写 x-api-key（Kimi 接入设计
+// §认证：Messages 面认证是 Bearer，与官方 Anthropic 不同）。
+func TestProbeMoonshotAnthropicUsesBearer(t *testing.T) {
+	var captured http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured = r.Header.Clone()
+		w.Header().Set("content-type", "application/json")
+		_, _ = w.Write([]byte(`{"type":"message","role":"assistant","content":[{"type":"text","text":"` + challengeAnswerFromRequest(r) + `"}],"stop_reason":"end_turn"}`))
+	}))
+	defer server.Close()
+
+	view := probeView(server.URL)
+	view.ProviderCode = "moonshot"
+	view.ProtocolCode = "anthropic"
+	view.ProviderProtocolProfileID = "profile_moonshot_anthropic_v1"
+	view.HealthCheckModel = "kimi-k3.1-pro"
+	view.SupportedModels = []string{"kimi-k3.1-pro"}
+	view.HealthCheckEndpointMode = string(ModeMessagesJSON)
+	view.NormalizeEndpointModes = map[EndpointMode]bool{ModeMessagesJSON: true}
+	observation, err := newTestService(t, &fakeSource{view: view}).Probe(context.Background(), accountquality.ProbeRequest{
+		AccountID: "acc-1", GroupID: "group-1", SystemAccountID: "sys-1", Full: true,
+	})
+	if err != nil || !observation.Result.Success {
+		t.Fatalf("Moonshot Anthropic probe observation=%+v err=%v", observation, err)
+	}
+	if captured.Get("Authorization") != "Bearer sk-test" || captured.Get("x-api-key") != "" {
+		t.Fatalf("Moonshot Anthropic headers=%v", captured)
 	}
 }
 

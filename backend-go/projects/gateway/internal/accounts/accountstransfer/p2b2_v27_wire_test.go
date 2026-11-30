@@ -221,9 +221,11 @@ func TestP2B2ModelMappingsEqualV27Canonical(t *testing.T) {
 	}
 }
 
-func TestP2B2ExportV2Shapes(t *testing.T) {
-	if AccountImportProtocolVersion != 2 {
-		t.Fatalf("导出协议版本应为 2：%d", AccountImportProtocolVersion)
+func TestP2B2ExportV3Shapes(t *testing.T) {
+	// v3 协议：账户行携带 protocolFamily + baseUrl（唯一连接），OAuth/连接集合/
+	// 账户类型维度已退役；支持项对象数组形状与 v2 一致。
+	if AccountImportProtocolVersion != 3 {
+		t.Fatalf("导出协议版本应为 3：%d", AccountImportProtocolVersion)
 	}
 	exported := ExportAccount{
 		SupportedModels: []accountscore.SupportedModelInput{

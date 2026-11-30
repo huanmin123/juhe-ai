@@ -228,7 +228,6 @@ func validProjectionItem(accountID string) opsjobs.ProjectionItem {
 	return opsjobs.ProjectionItem{
 		AccountID:       accountID,
 		EffectiveStatus: "active",
-		AccountType:     "api_key",
 		Name:            "账户",
 		Payload:         map[string]any{"id": accountID},
 	}
@@ -347,7 +346,6 @@ func TestNormalizeProjectionWriteValidation(t *testing.T) {
 		{"空 viewer", func(w *opsjobs.ProjectionWrite) { w.Scope.ViewerSystemAccountID = " " }},
 		{"空 account", func(w *opsjobs.ProjectionWrite) { w.Item.AccountID = " " }},
 		{"超长 sourceAccount", func(w *opsjobs.ProjectionWrite) { w.Item.SourceAccountID = strings.Repeat("s", 300) }},
-		{"空 type", func(w *opsjobs.ProjectionWrite) { w.Item.AccountType = " " }},
 		{"空 name", func(w *opsjobs.ProjectionWrite) { w.Item.Name = "  " }},
 		{"缺 createdAt", func(w *opsjobs.ProjectionWrite) { w.Scope.CreatedAt = nil }},
 		{"负并发", func(w *opsjobs.ProjectionWrite) { w.Item.CurrentConcurrency = -1 }},

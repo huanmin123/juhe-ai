@@ -419,7 +419,7 @@ WHERE account_id=$8 AND input_version=$9 AND config_revision=$10 AND dispatch_re
 		return rows > 0, err
 	}
 	// A first scheduled probe can fail before any current-state row exists
-	// (for example, an OAuth access envelope is missing). Insert only the
+	// (for example, the credential envelope cannot be opened). Insert only the
 	// input's status and bounded due time so the same request ID is not
 	// permanently deduplicated. Never turn this bootstrap into an UPSERT: a
 	// concurrent state writer must win rather than be overwritten.

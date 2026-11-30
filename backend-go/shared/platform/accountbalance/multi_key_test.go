@@ -79,7 +79,7 @@ func mkInput(envelope CredentialEnvelope) Input {
 	now := time.Now().UTC()
 	return Input{
 		AccountID: "mk-acct", SystemAccountID: "mk-sys", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BaseURL: "https://mk-upstream.invalid", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		APIKey: envelope, Credential: envelope, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute),
 	}
@@ -317,7 +317,7 @@ func TestMultiKeyCandidateToInput(t *testing.T) {
 	now := time.Now().UTC()
 	candidate := Candidate{
 		AccountID: "mk-cand", SystemAccountID: "mk-sys", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BalanceEnabled: true, APIKeyCount: 2, APIKey: envelope, BaseURL: "https://mk-upstream.invalid",
 		Config:   QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &now,
@@ -424,7 +424,7 @@ func mkPeriodicCandidate(t *testing.T, envelope CredentialEnvelope, version int6
 	due := now.Add(-time.Minute)
 	return Candidate{
 		AccountID: "mk-periodic", SystemAccountID: "mk-sys", InputVersion: version, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BalanceEnabled: true, APIKeyCount: 2, APIKey: envelope, BaseURL: "https://mk-upstream.invalid",
 		Config:   QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &due,

@@ -24,7 +24,7 @@ func w1UpstreamFailure(status int, body string) *gatewaydispatch.GatewayUpstream
 func TestW1HandleFailedUpstreamResponseArms(t *testing.T) {
 	dispatcher := &chainFailureDispatcher{}
 	ctx := context.Background()
-	account := gatewaydispatch.AccountCandidate{ID: "acc_1", Type: "api_key"}
+	account := gatewaydispatch.AccountCandidate{ID: "acc_1",}
 	// 诊断流量：直返上游响应，不进候选切换。
 	diagnosticInput := gatewaydispatch.FailedUpstreamResponseInput{
 		Account: account, UpstreamURL: "https://u/v1/chat/completions",
@@ -81,7 +81,7 @@ func TestW1HandleUpstreamRequestErrorArms(t *testing.T) {
 	dispatcher := &chainFailureDispatcher{}
 	ctx := context.Background()
 	input := gatewaydispatch.UpstreamRequestErrorInput{
-		Account:     gatewaydispatch.AccountCandidate{ID: "acc_1", Type: "api_key"},
+		Account:     gatewaydispatch.AccountCandidate{ID: "acc_1",},
 		UpstreamURL: "https://u/v1/chat/completions", Error: context.DeadlineExceeded,
 		AuditAttemptIndex: 2,
 	}
@@ -116,7 +116,7 @@ func TestW1HandleFailedUpstreamResponsePolicyArms(t *testing.T) {
 		return input
 	}
 	// 系统配额规则命中（402 + 配额标记）→ 显式策略 + Key 级配额记录 + 冷却写。
-	quotaAccount := gatewaydispatch.AccountCandidate{ID: fixture.accountID, Type: "api_key"}
+	quotaAccount := gatewaydispatch.AccountCandidate{ID: fixture.accountID,}
 	result, err := dispatcher.HandleFailedUpstreamResponse(context.Background(),
 		gatewayInput(quotaAccount, http.StatusPaymentRequired,
 			`{"error":{"message":"insufficient quota remaining","code":"insufficient_quota"}}`))
@@ -128,7 +128,7 @@ func TestW1HandleFailedUpstreamResponsePolicyArms(t *testing.T) {
 	}
 	// 账户限流规则命中（429 + duration 策略）。
 	ruleAccount := gatewaydispatch.AccountCandidate{
-		ID: fixture.accountID, Type: "api_key",
+		ID: fixture.accountID,
 		Credentials: map[string]any{
 			"error_handling_rules": []any{map[string]any{
 				"enabled": true, "name": "限流", "priority": 1.0, "action": "rate_limited",
@@ -151,7 +151,7 @@ func TestW1HandleFailedUpstreamResponsePolicyArms(t *testing.T) {
 	}
 	// 停用规则（关键字命中）。
 	disableAccount := gatewaydispatch.AccountCandidate{
-		ID: fixture.accountID, Type: "api_key",
+		ID: fixture.accountID,
 		Credentials: map[string]any{
 			"error_handling_rules": []any{map[string]any{
 				"enabled": true, "name": "停用", "priority": 1.0, "action": "error_disabled",

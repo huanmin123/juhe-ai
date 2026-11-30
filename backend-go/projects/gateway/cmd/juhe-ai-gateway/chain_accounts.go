@@ -192,7 +192,6 @@ type chainCandidateRow struct {
 	ProtocolCode                             sql.NullString
 	ProtocolVersion                          sql.NullString
 	Name                                     string
-	Type                                     string
 	Status                                   string
 	Schedulable                              int
 	ConcurrencyLimit                         int
@@ -234,7 +233,6 @@ type chainCandidateRow struct {
 	ConnectionPresetCode         sql.NullString
 	ResourceProtocolCode         sql.NullString
 	ResourceProtocolVersion      sql.NullString
-	ResourceType                 sql.NullString
 	ResourceStatus               sql.NullString
 	ResourceSchedulable          sql.NullInt64
 	ResourceAccountExpiresAt     sql.NullString
@@ -272,7 +270,7 @@ type chainCandidateRow struct {
 // 内做方言相关的聚合拼接。
 // revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列已
 // 退役，候选投影改由 accountidentity 派生片段投影（授权实例经来源账户连接；
-// 直连账户经自身连接）；type 列已更名 account_type。
+// 直连账户经自身连接）；账户类型维度已随 revision 39 整体退场。
 var chainCandidateColumns = `group_accounts.account_id,
 			group_accounts.system_account_id AS binding_system_account_id,
 			group_accounts.group_id, group_accounts.account_authorization_id,
@@ -280,7 +278,7 @@ var chainCandidateColumns = `group_accounts.account_id,
 			accounts.id, accounts.system_account_id, accounts.vendor_code, accounts.connection_driver_code,
 			` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
 			` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
-			accounts.name, accounts.account_type AS type, accounts.status,
+			accounts.name, accounts.status,
 			accounts.schedulable, accounts.concurrency_limit, accounts.rpm_limit, accounts.priority, accounts.super_priority_enabled,
 			accounts.fallback_enabled,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted,
@@ -314,7 +312,6 @@ var chainCandidateColumns = `group_accounts.account_id,
 			-- 回退自身账户派生——与 resource_vendor_code 等普通列同形状。
 			CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolCodeSQL("source_accounts.id") + ` END AS resource_protocol_code,
 			CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolVersionSQL("source_accounts.id") + ` END AS resource_protocol_version,
-			source_accounts.account_type AS resource_type,
 			source_accounts.status AS resource_status,
 			source_accounts.schedulable AS resource_schedulable,
 			source_accounts.account_expires_at AS resource_account_expires_at,
@@ -349,11 +346,10 @@ const chainCandidateWhere = `WHERE group_accounts.group_id = ?
 			AND (accounts.availability_schedule_gate IS NULL OR accounts.availability_schedule_gate = 1)
 			AND ((? = 1 OR accounts.cooldown_until IS NULL OR accounts.cooldown_until <= ?){mediaCooldownArm})
 			AND (
-				(accounts.authorization_instance_authorization_id IS NULL AND accounts.account_type IN ('api_key', 'oauth', 'google_oauth'))
+				accounts.authorization_instance_authorization_id IS NULL
 				OR (
 					accounts.authorization_instance_authorization_id IS NOT NULL
 					AND source_accounts.deleted_at IS NULL
-					AND source_accounts.account_type IN ('api_key', 'oauth', 'google_oauth')
 					AND source_accounts.status IN ({statusSet})
 					AND source_accounts.schedulable = 1
 					-- 授权实例不复制来源计划，按来源账户的闸门判定（设计 §2.2/§5.1）。
@@ -683,7 +679,6 @@ func (s *chainAccountsSelector) listChatPinnedCandidateRows(ctx context.Context,
 				AND accounts.deleted_at IS NULL
 				AND accounts.id = ?
 				AND accounts.authorization_instance_authorization_id IS NULL
-				AND accounts.account_type IN ('api_key', 'oauth', 'google_oauth')
 			ORDER BY group_accounts.created_at ASC, group_accounts.account_id ASC
 			LIMIT 1`))
 	rows, err := s.db.QueryContext(ctx, s.bind(query), groupID, groupOwnerSystemAccountID, accountID)
@@ -723,7 +718,7 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.AccountID, &row.BindingSystemAccountID, &row.GroupID, &row.AccountAuthorizationID,
 		&row.LocalPriority, &row.LocalSuperPriority, &row.LocalFallback,
 		&row.ID, &row.SystemAccountID, &row.VendorCode, &row.ConnectionDriverCode,
-		&row.ProtocolCode, &row.ProtocolVersion, &row.Name, &row.Type, &row.Status,
+		&row.ProtocolCode, &row.ProtocolVersion, &row.Name, &row.Status,
 		&row.Schedulable, &row.ConcurrencyLimit, &row.RPMLimit, &row.Priority, &row.SuperPriorityEnabled,
 		&row.FallbackEnabled,
 		&row.ConfigRevision, &row.DispatchRevision, &row.CredentialsEncrypted,
@@ -739,7 +734,6 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.ResourceConnectionDriverCode,
 		&row.ResourceProtocolCode,
 		&row.ResourceProtocolVersion,
-		&row.ResourceType,
 		&row.ResourceStatus,
 		&row.ResourceSchedulable,
 		&row.ResourceAccountExpiresAt,
@@ -1641,13 +1635,6 @@ func (row *chainCandidateRow) resourceProtocolVersion() string {
 		return row.ResourceProtocolVersion.String
 	}
 	return row.ProtocolVersion.String
-}
-
-func (row *chainCandidateRow) resourceType() string {
-	if row.ResourceType.Valid && row.ResourceType.String != "" {
-		return row.ResourceType.String
-	}
-	return row.Type
 }
 
 func (row *chainCandidateRow) resourceCredentialsEncrypted() string {

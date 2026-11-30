@@ -39,8 +39,8 @@ func TestW16GPGBadURLWireFamilyArms(t *testing.T) {
 		{"stats", func(assembly *workerAssembly) error {
 			return assembly.wireStatsFamily(context.Background())
 		}},
-		{"oauth", func(assembly *workerAssembly) error {
-			return assembly.wireOAuthFamily(context.Background())
+		{"account-ops", func(assembly *workerAssembly) error {
+			return assembly.wireAccountOpsFamily(context.Background())
 		}},
 		{"usage-writer", func(assembly *workerAssembly) error {
 			return assembly.wireUsageWriterFamily(context.Background())

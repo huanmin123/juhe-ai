@@ -597,19 +597,19 @@ func directInputScanCap(limit int) int {
 //   - provider IN 白名单等价换轴：旧 IN ('gpt','openai','xai','anthropic',
 //     'deepseek','glm','gemini','hybrid') 逐值映射为 J1 可构造探针身份的
 //     preset 值域（旧 openai-compatible→generic_*，hybrid→generic_*；旧 8 值
-//     与 13 个 preset 一一对应）。J1 专用映射在共享 10 对对话 preset 之上
-//     追加 volcengine_ark / qwen_dashscope（仅 chat 生成形态），final
+//     与 preset 一一对应）。J1 专用映射在共享对话 preset（含 Kimi 两个档案）
+//     之上追加 volcengine_ark / qwen_dashscope（仅 chat 生成形态），final
 //     fail-closed 仍由 exactkeyprobe 的 profile 门禁承担。
 //   - protocol_code/protocol_version 已随 revision 38 退役（设计 §9.11），
-//     读取面改由 accountidentity 派生片段投影（实例投影到来源账户连接），
-//     type 列已更名 account_type。
+//     读取面改由 accountidentity 派生片段投影（实例投影到来源账户连接）。
+//   - revision 39：account_type / oauth_type 列已 DROP（账户只剩 API Key
+//     一种形态，PLAN-20261130T030430596Z），候选 SQL 只按 API Key 事实筛选。
 var directInputCandidatesSQL = `
 SELECT
   a.id, iv.current_version, a.config_revision, a.dispatch_revision, a.vendor_code,
-  CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.oauth_type ELSE source.oauth_type END,
   ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
   ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_version,
-  a.account_type, a.status, a.schedulable,
+  a.status, a.schedulable,
   CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END,
   COALESCE(a_check.upstream_model, source_check.upstream_model),
   hc.connection_preset_code, hc.base_url,
@@ -617,10 +617,9 @@ SELECT
   a.cooldown_retest_observation_started_at, a.cooldown_retest_generation,
   a.system_account_id, a.background_probe_enabled,
   ra.id, ra.status, ra.expires_at, ra.resource_id, ra.resource_owner_system_account_id,
-  source.id, source.config_revision, source.vendor_code, source.oauth_type,
+  source.id, source.config_revision, source.vendor_code,
   ` + accountidentity.ProtocolCodeSQL("source.id") + ` AS source_protocol_code,
   ` + accountidentity.ProtocolVersionSQL("source.id") + ` AS source_protocol_version,
-  source.account_type,
   source_hc.connection_preset_code, source_hc.base_url,
   source.status, source.schedulable,
   source.account_expires_at, source.cooldown_until, source.last_error_code, source.credentials_encrypted,
@@ -657,8 +656,7 @@ LEFT JOIN LATERAL (
 ) binding ON TRUE
 LEFT JOIN juhe_business.proxy_profiles proxy ON proxy.id = CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.proxy_profile_id ELSE source.proxy_profile_id END
 WHERE a.deleted_at IS NULL
-  AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'volcengine_ark', 'qwen_dashscope')
-  AND a.account_type IN ('api_key', 'oauth', 'google_oauth')
+  AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'qwen_dashscope')
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END) IN ('chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse')
   AND a.status IN ('active', 'pending_test', 'temporary_unavailable', 'rate_limited')
   -- Background auto-probe master switch (设计 §3 候选筛选): instance rows take
@@ -678,7 +676,7 @@ WHERE a.deleted_at IS NULL
     ra.id IS NOT NULL AND ra.status = 'active' AND (ra.expires_at IS NULL OR ra.expires_at > $1)
     AND ra.resource_type = 'account' AND ra.resource_id = source.id
     AND ra.resource_owner_system_account_id = source.system_account_id AND ra.grantee_system_account_id = a.system_account_id
-    AND source_hc.connection_preset_code IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'volcengine_ark', 'qwen_dashscope') AND source.account_type IN ('api_key', 'oauth', 'google_oauth') AND source.status = 'active' AND source.schedulable = 1 AND (source.availability_schedule_gate IS NULL OR source.availability_schedule_gate = 1)
+    AND source_hc.connection_preset_code IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'qwen_dashscope') AND source.status = 'active' AND source.schedulable = 1 AND (source.availability_schedule_gate IS NULL OR source.availability_schedule_gate = 1)
     AND source.deleted_at IS NULL AND source.last_error_code IS DISTINCT FROM 'account_expired'
     AND (source.account_expires_at IS NULL OR source.account_expires_at > $1)
     AND (source.cooldown_until IS NULL OR source.cooldown_until <= $1)
@@ -747,10 +745,10 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	var accountExpires, cooldownUntil, observationStarted, cooldownGeneration sql.NullString
 	var authorizationID, authorizationStatus, authorizationExpires sql.NullString
 	var authorizationResourceID, authorizationOwner sql.NullString
-	var accountVendor, accountOAuthType, accountProtocol, accountProtocolVersion sql.NullString
+	var accountVendor, accountProtocol, accountProtocolVersion sql.NullString
 	var accountEndpointMode, accountHealthModel sql.NullString
 	var accountPreset, accountBaseURL sql.NullString
-	var sourceID, sourceVendor, sourceOAuthType, sourceProtocol, sourceProtocolVersion, sourceType, sourceStatus, sourceExpires, sourceCooldown, sourceError, sourceCredentials sql.NullString
+	var sourceID, sourceVendor, sourceProtocol, sourceProtocolVersion, sourceStatus, sourceExpires, sourceCooldown, sourceError, sourceCredentials sql.NullString
 	var sourcePreset, sourceBaseURL sql.NullString
 	var sourceRevision sql.NullInt64
 	var accountBackgroundProbe, sourceBackgroundProbe sql.NullInt64
@@ -761,14 +759,13 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	var proxyPort sql.NullInt64
 	if err := rows.Scan(
 		&result.account.ID, &result.inputVersion, &result.account.ConfigRevision, &result.account.DispatchRevision, &accountVendor,
-		&accountOAuthType,
-		&accountProtocol, &accountProtocolVersion, &result.account.Type, &result.account.Status, &schedulable,
+		&accountProtocol, &accountProtocolVersion, &result.account.Status, &schedulable,
 		&accountEndpointMode, &accountHealthModel,
 		&accountPreset, &accountBaseURL,
 		&result.account.CredentialsEncrypted, &accountExpires, &cooldownUntil, &continuousProbe, &expeditedRecovery,
 		&observationStarted, &cooldownGeneration, &result.systemAccount, &accountBackgroundProbe,
 		&authorizationID, &authorizationStatus, &authorizationExpires, &authorizationResourceID, &authorizationOwner,
-		&sourceID, &sourceRevision, &sourceVendor, &sourceOAuthType, &sourceProtocol, &sourceProtocolVersion, &sourceType,
+		&sourceID, &sourceRevision, &sourceVendor, &sourceProtocol, &sourceProtocolVersion,
 		&sourcePreset, &sourceBaseURL,
 		&sourceStatus, &sourceSchedulable, &sourceExpires, &sourceCooldown, &sourceError, &sourceCredentials,
 		&sourceBackgroundProbe,
@@ -778,20 +775,19 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	); err != nil {
 		return directCandidate{}, fmt.Errorf("解码 PG direct input 候选失败: %w", err)
 	}
-	// vendor_code 恒为九家真实厂商（DB CHECK 保证非空）；Provider 直接投影，
+	// vendor_code 恒为十家真实厂商（DB CHECK 保证非空）；Provider 直接投影，
 	// 真实身份门禁由派生 profile 承担。
 	result.account.Provider = accountVendor.String
-	result.account.OAuthType = accountOAuthType.String
 	result.account.ProtocolCode = accountProtocol.String
 	result.account.ProtocolVersion = accountProtocolVersion.String
 	result.account.EndpointMode = accountEndpointMode.String
 	result.account.HealthModel = accountHealthModel.String
 	result.account.ConnectionPresetCode = accountPreset.String
 	result.account.ConnectionBaseURL = accountBaseURL.String
-	// profile 由健康检查连接 preset 确定性派生（J1 专用映射：共享 10 对对话
-	// preset + volcengine_ark/qwen_dashscope 扩展）；不在 J1 preset 值域的
-	// preset 派生为空，由 exactkeyprobe 的 profile 门禁 fail closed（隔离为
-	// 候选失败）。
+	// profile 由健康检查连接 preset 确定性派生（J1 专用映射：共享对话
+	// preset（含 Kimi 两个档案）+ volcengine_ark/qwen_dashscope 扩展）；不在
+	// J1 preset 值域的 preset 派生为空，由 exactkeyprobe 的 profile 门禁 fail
+	// closed（隔离为候选失败）。
 	result.account.ProtocolProfileID, _ = directInputProfileIDForPreset(accountPreset.String)
 	result.account.Schedulable = schedulable.Valid && schedulable.Int64 == 1
 	result.account.TemporaryUnavailableContinuousProbeEnabled = continuousProbe.Valid && continuousProbe.Bool
@@ -837,7 +833,7 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 			return result, err
 		}
 		sourceProfileID, _ := directInputProfileIDForPreset(sourcePreset.String)
-		result.source = &exactkeyprobe.DirectSource{ID: sourceID.String, ConfigRevision: sourceRevision.Int64, Provider: sourceVendor.String, OAuthType: sourceOAuthType.String, ProtocolProfileID: sourceProfileID, ProtocolCode: sourceProtocol.String, ProtocolVersion: sourceProtocolVersion.String, Type: sourceType.String, ConnectionPresetCode: sourcePreset.String, ConnectionBaseURL: sourceBaseURL.String, Status: sourceStatus.String, Schedulable: sourceSchedulable.Valid && sourceSchedulable.Int64 == 1, AccountExpiresAt: expiresAt, CooldownUntil: cooldownAt, LastErrorCode: sourceError.String, CredentialsEncrypted: sourceCredentials.String}
+		result.source = &exactkeyprobe.DirectSource{ID: sourceID.String, ConfigRevision: sourceRevision.Int64, Provider: sourceVendor.String, ProtocolProfileID: sourceProfileID, ProtocolCode: sourceProtocol.String, ProtocolVersion: sourceProtocolVersion.String, ConnectionPresetCode: sourcePreset.String, ConnectionBaseURL: sourceBaseURL.String, Status: sourceStatus.String, Schedulable: sourceSchedulable.Valid && sourceSchedulable.Int64 == 1, AccountExpiresAt: expiresAt, CooldownUntil: cooldownAt, LastErrorCode: sourceError.String, CredentialsEncrypted: sourceCredentials.String}
 		if result.account.Cooldown != nil {
 			value := result.source.ConfigRevision
 			result.account.Cooldown.SourceConfigRevision = &value

@@ -46,16 +46,13 @@ func renderLogicallyDeleteSelect(db *DB, count int, listFn func(int) string) str
 
 func renderLogicallyDeleteTombstone(db *DB, count int, listFn func(int) string) string {
 	lockSuffix := " FOR UPDATE"
+	// 账户类型谓词随 schema revision 39 退役；此夹具只验证前置 `?` 与 IN
+	// 列表的占位符编号，不再引用已删除列。
 	return db.Bind(fmt.Sprintf(`
       SELECT id, config_revision, dispatch_revision
       FROM %s
       WHERE deleted_at = ?
         AND id IN (%s)
-        AND (
-          vendor_code IN ('gpt', 'xai', 'anthropic', 'deepseek', 'glm', 'gemini')
-          OR (vendor_code IS NULL AND connection_driver_code = 'generic_http')
-        )
-        AND type IN ('api_key', 'oauth', 'google_oauth')
       ORDER BY id ASC%s
 		`, db.Table("juhe_business", "accounts"), listFn(count), lockSuffix))
 }

@@ -26,7 +26,6 @@ type DraftSnapshot struct {
 	ProtocolCode              string `json:"protocolCode,omitempty"`
 	ProtocolVersion           string `json:"protocolVersion,omitempty"`
 	Name                      string `json:"name"`
-	Type                      string `json:"type"`
 	// ProxyProfileID 是表单草稿绑定的代理档案：执行侧解析为出站 ProxyURL，
 	// 缺失时海外上游直连不可达（历史卡死根因）。
 	ProxyProfileID          string                      `json:"proxyProfileId,omitempty"`
@@ -112,7 +111,6 @@ func normalizeDraftSnapshot(value any) *DraftSnapshot {
 		ProtocolCode:              text("protocolCode"),
 		ProtocolVersion:           text("protocolVersion"),
 		Name:                      text("name"),
-		Type:                      text("type"),
 		ProxyProfileID:            text("proxyProfileId"),
 		ClientCompatibility:       text("clientCompatibility"),
 		SupportedModels:           stringListValue(record["supportedModels"]),
@@ -124,7 +122,7 @@ func normalizeDraftSnapshot(value any) *DraftSnapshot {
 		draft.Credentials = credentials
 	}
 	if draft.ID == "" || draft.OwnerSystemAccountID == "" || draft.GroupID == "" ||
-		draft.ProviderCode == "" || draft.Name == "" || draft.Type == "" ||
+		draft.ProviderCode == "" || draft.Name == "" ||
 		draft.Credentials == nil {
 		return nil
 	}
@@ -286,24 +284,13 @@ func fingerprintAPIKey(secret, key string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// selectedAPIKeyForDraft 等价 openAIDraftAccountSecret 的默认凭据分支：
-// oauth 取 access_token；google_oauth 取 access_token 回落 refresh_token；
-// api_key 取池首把 Key。
+// selectedAPIKeyForDraft 等价 openAIDraftAccountSecret 的 API Key 默认凭据
+// 分支（OAuth 账户形态已退场）：Key 池条目优先，否则凭据 api_key。
 func selectedAPIKeyForDraft(draft *DraftSnapshot, entries []accountprobe.KeyEntry) string {
-	switch draft.Type {
-	case "oauth":
-		return credentialText(draft.Credentials, "access_token")
-	case "google_oauth":
-		if token := credentialText(draft.Credentials, "access_token"); token != "" {
-			return token
-		}
-		return credentialText(draft.Credentials, "refresh_token")
-	default:
-		if len(entries) > 0 {
-			return entries[0].Key
-		}
-		return ""
+	if len(entries) > 0 {
+		return entries[0].Key
 	}
+	return credentialText(draft.Credentials, "api_key")
 }
 
 func credentialText(credentials map[string]any, key string) string {
@@ -349,7 +336,6 @@ func draftView(secret string, draft *DraftSnapshot, modelOverride, endpointModeO
 	return &accountprobe.View{
 		AccountID:                 draft.ID,
 		AccountName:               draft.Name,
-		Type:                      draft.Type,
 		Status:                    "active",
 		ProviderCode:              draft.ProviderCode,
 		ProtocolCode:              draft.ProtocolCode,

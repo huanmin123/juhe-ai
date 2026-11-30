@@ -47,7 +47,7 @@ type PublicProviderProtocolProfile struct {
 	ProtocolVersion         string                         `json:"protocolVersion"`
 	BaseURL                 string                         `json:"baseUrl"`
 	DefaultHealthCheckModel string                         `json:"defaultHealthCheckModel"`
-	AccountTypes            []string                       `json:"accountTypes"`
+	ProtocolFamily          string                         `json:"protocolFamily"`
 	Capabilities            []string                       `json:"capabilities"`
 	EndpointFamilies        []PublicProviderEndpointFamily `json:"endpointFamilies"`
 }
@@ -288,7 +288,7 @@ func (d *Deps) writeProviderBasicDetail(w http.ResponseWriter, definition *provi
 			ProtocolVersion:         profile.ProtocolVersion,
 			BaseURL:                 profile.BaseURL,
 			DefaultHealthCheckModel: profile.DefaultHealthCheckModel,
-			AccountTypes:            nonNilStrings(profile.AccountTypes),
+			ProtocolFamily:          profile.ProtocolFamily,
 			Capabilities:            nonNilStrings(profile.Capabilities),
 			EndpointFamilies:        families,
 		})

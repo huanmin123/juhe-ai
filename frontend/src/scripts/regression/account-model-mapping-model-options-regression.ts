@@ -120,7 +120,7 @@ assertMatch(accountEditFormSource, /function selectProvider[\s\S]*?resetForm\(pr
 assertNotIncludes(
   accountEditFormSource.slice(
     accountEditFormSource.indexOf('function selectProvider'),
-    accountEditFormSource.indexOf('function selectAccountType')
+    accountEditFormSource.indexOf('function selectProtocol')
   ),
   'loadCurrentProviderModelOptions()',
   '切换供应商的同步重置逻辑不得内联加载模型目录（目录加载统一由 useAccountEditForm 的供应商 watch 触发）'
@@ -146,15 +146,15 @@ assertMatch(
   '手动目录同步必须在响应返回时确认草稿没有变更'
 )
 assertIncludes(accountsViewSource, "message.error(extractApiErrorMessage(error, '同步上游模型失败'))", '手动同步失败必须保留可观察错误提示')
-assertIncludes(accountStrategySectionSource, 'label="上游接口能力"', '账户表单必须使用上游接口能力标签')
+assertIncludes(accountStrategySectionSource, 'label="账号模型别名"', '账户表单必须使用账号模型别名标签')
 assertIncludes(accountStrategySectionSource, 'placeholder="客户端模型（可输入，末尾 * 通配）"', '账户表单左侧必须明确使用客户端模型文案并提示通配')
 assertIncludes(accountStrategySectionSource, 'placeholder="账户支持项"', '账户表单右侧必须从账户支持项选择')
-assertIncludes(accountStrategySectionSource, '真实上游支持的接口形态', '账户表单提示必须解释真实上游能力语义')
+assertIncludes(accountStrategySectionSource, '客户端协议与上游协议强制一致', '账户表单提示必须解释协议一致语义')
 assertNotIncludes(accountStrategySectionSource, '接口能力限制', '账户表单不得继续展示旧接口能力限制文案')
 assertNotIncludes(accountStrategySectionSource, '可承接的接口形态', '账户表单不得把上游能力描述成客户端可承接请求')
 assertNotIncludes(publicHelpSource, '接口能力限制', '帮助不得继续展示接口能力限制旧文案')
 assertNotIncludes(publicHelpSource, '账号可承接的请求形态', '帮助不得展示派生的可承接请求形态')
-assertIncludes(adminHelpSource, '接口能力 / 模型别名', '帮助必须展示上游接口能力字段（模型别名配置说明）')
+assertIncludes(adminHelpSource, '模型别名', '帮助必须展示账号模型别名字段说明')
 
 // ---- 单协议下拉（2026-11-07 跨协议模型映射退役，批次 E 前端契约） ----
 
@@ -484,7 +484,7 @@ assertIncludes(accountSavePayloadTestSource, '映射源与本账户支持项同�
 assertIncludes(accountSavePayloadTestSource, '模型映射的上游支持项必须从账户支持模型中选择', '保存校验必须覆盖目标不在账户支持项集合的拒绝用例')
 
 assertIncludes(adminHelpSource, '只声明真实上游能处理的协议', '帮助必须解释上游接口能力边界')
-assertIncludes(adminHelpSource, '别名两端都受协议档案和支持模型限制', '帮助必须解释模型映射两端受支持模型与上游能力约束')
+assertIncludes(adminHelpSource, '别名两端都受协议和支持模型限制', '帮助必须解释模型映射两端受支持模型与协议约束')
 
 // T103 / BUG-0342 根因治理：账号模型别名 family pair 合法集合的四方一致性
 // golden 断言。唯一事实源 golden 是

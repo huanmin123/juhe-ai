@@ -28,7 +28,6 @@ type QueryConfig struct {
 }
 
 type CapabilityInput struct {
-	Type               string
 	Credentials        map[string]any
 	AuthorizedInstance bool
 }
@@ -149,11 +148,8 @@ func ValidateCapability(input CapabilityInput, enabled bool) (CapabilityDecision
 		}
 		return CapabilityDecision{}, nil
 	}
-	if enabled && input.Type != "api_key" {
-		return CapabilityDecision{}, fmt.Errorf("上游余额查询仅支持 API Key 账户")
-	}
 	keyCount := len(EffectiveAPIKeys(input.Credentials))
-	if input.Type == "api_key" && keyCount > 1 {
+	if keyCount > 1 {
 		return CapabilityDecision{AutoDisabledForMultipleKeys: true}, nil
 	}
 	if !enabled {

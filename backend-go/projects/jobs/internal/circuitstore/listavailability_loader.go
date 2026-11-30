@@ -32,7 +32,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
 )
 
@@ -152,7 +152,6 @@ type hydratedEntry struct {
 	effectiveStatus    string
 	effectiveAvailable bool
 	currentConcurrency int
-	accountType        string
 	boundGroupID       string
 	name               string
 	priority           int
@@ -256,7 +255,6 @@ func (l *ProjectionItemLoader) projectionItemFromEntry(entry hydratedEntry, now 
 		CurrentConcurrency:       entry.currentConcurrency,
 		SourceAccountID:          entry.sourceAccountID,
 		AuthorizationID:          entry.authorizationID,
-		AccountType:              entry.accountType,
 		BoundGroupID:             entry.boundGroupID,
 		Name:                     entry.name,
 		Priority:                 entry.priority,
@@ -295,11 +293,11 @@ func payloadTagIDs(payload map[string]any) []string {
 	return ids
 }
 
-func parseSchedulePtr(raw *string) *oauthrefresh.AvailabilitySchedule {
+func parseSchedulePtr(raw *string) *accountops.AvailabilitySchedule {
 	if raw == nil || *raw == "" {
 		return nil
 	}
-	schedule, err := oauthrefresh.ParseScheduleJSON(*raw)
+	schedule, err := accountops.ParseScheduleJSON(*raw)
 	if err != nil {
 		return nil
 	}
@@ -307,11 +305,11 @@ func parseSchedulePtr(raw *string) *oauthrefresh.AvailabilitySchedule {
 }
 
 // nextAvailabilityScheduleCheckAt 对齐 nextAccountAvailabilityScheduleCheckAt。
-func nextAvailabilityScheduleCheckAt(schedule *oauthrefresh.AvailabilitySchedule, now time.Time) string {
+func nextAvailabilityScheduleCheckAt(schedule *accountops.AvailabilitySchedule, now time.Time) string {
 	if schedule == nil {
 		return ""
 	}
-	value, ok := oauthrefresh.NextScheduleCheckAt(schedule, now)
+	value, ok := accountops.NextScheduleCheckAt(schedule, now)
 	if !ok {
 		return ""
 	}

@@ -65,7 +65,7 @@ func TestW2NormalizeManualTestOptionsQuery(t *testing.T) {
 }
 
 func TestW2RuntimeEndpointModeNormalizers(t *testing.T) {
-	context := endpointModeDefaultContext{providerCode: "gpt", accountType: "api_key",
+	context := endpointModeDefaultContext{providerCode: "gpt", 
 		protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion}
 
 	t.Run("anthropic 过滤未知并回退默认", func(t *testing.T) {
@@ -228,7 +228,7 @@ func TestW2IsAccountManualTestModel(t *testing.T) {
 		if isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"stream_generate_content"}}, hybrid) {
 			t.Fatal("hybrid token 未注册上下文不得放行流式协议")
 		}
-		if isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"images"}}, manualTestModeSource{ProviderCode: "hybrid", AccountType: "api_key"}) {
+		if isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"images"}}, manualTestModeSource{ProviderCode: "hybrid"}) {
 			t.Fatal("hybrid token api_key 不得放行 images")
 		}
 		if isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"embeddings"}}, hybrid) {
@@ -239,7 +239,7 @@ func TestW2IsAccountManualTestModel(t *testing.T) {
 		if !isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"responses"}}, openAI) {
 			t.Fatal("openai 支持 responses")
 		}
-		if !isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"images"}}, manualTestModeSource{ProviderCode: "gpt", ProtocolCode: openAIProtocolCode, ProtocolVersion: openAIProtocolVersion, AccountType: "api_key"}) {
+		if !isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"images"}}, manualTestModeSource{ProviderCode: "gpt", ProtocolCode: openAIProtocolCode, ProtocolVersion: openAIProtocolVersion}) {
 			t.Fatal("openai api_key 支持 images")
 		}
 		if isAccountManualTestModel(testCatalogItem{SupportedAPIProtocols: []string{"messages"}}, openAI) {
@@ -353,12 +353,7 @@ func TestW2AccountTestEndpointModeOrder(t *testing.T) {
 	if len(got) != 4 || got[0] != "chat_json" || got[1] != "chat_sse" {
 		t.Fatalf("hybrid token 应按默认协议族顺序（defaultMode 置顶）：%v", got)
 	}
-	oauth := manualTestModeSource{ProviderCode: "gpt", AccountType: "oauth", HealthCheckEndpointMode: "responses_sse"}
-	got = accountTestEndpointModeOrder(oauth)
-	if len(got) != 2 || got[0] != "responses_sse" || got[1] != "responses_json" {
-		t.Fatalf("oauth 顺序不一致：%v", got)
-	}
-	apiKey := manualTestModeSource{ProviderCode: "gpt", AccountType: "api_key", HealthCheckEndpointMode: "chat_sse"}
+	apiKey := manualTestModeSource{ProviderCode: "gpt", HealthCheckEndpointMode: "chat_sse"}
 	got = accountTestEndpointModeOrder(apiKey)
 	if len(got) != 4 || got[0] != "chat_sse" || got[3] != "responses_json" {
 		t.Fatalf("api_key 顺序不一致：%v", got)

@@ -138,21 +138,15 @@ func TestW12dProbeTransportAndVerifyArms(t *testing.T) {
 	}
 }
 
-// TestW12dProbeRequestValidationArms 覆盖 oauth 探活的到期守卫（校验在
-// buildProbeRequest 内联，通过 ProbeExactKeyModel / 构造请求路径验证）。
+// TestW12dProbeRequestValidationArms 覆盖 Key-model 恢复入口的 route 缺失
+// 守卫。OAuth 凭据类型拒绝臂已随账户类型维度退场删除
+// （PLAN-20261130T030430596Z）。
 func TestW12dProbeRequestValidationArms(t *testing.T) {
 	now := time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)
 	options := ProbeOptions{Now: func() time.Time { return now }}
-	// oauth 输入被 Key-model 恢复入口直接拒绝。
-	input := testInput("http://127.0.0.1:1", "responses_json")
-	input.Type = "oauth"
-	result := ProbeExactKeyModel(context.Background(), input, "fp", "m", "responses_json", options)
-	if result.Outcome != OutcomeTaskFailed || result.ErrorCode != "key_model_credential_type_unsupported" {
-		t.Fatalf("oauth reject: %+v", result)
-	}
-	// 空 route 在 api_key 输入下返回路由缺失。
+	// 空 route 返回路由缺失。
 	apiKey := testInput("http://127.0.0.1:1", "chat_json")
-	result = ProbeExactKeyModel(context.Background(), apiKey, "fp", " ", " ", options)
+	result := ProbeExactKeyModel(context.Background(), apiKey, "fp", " ", " ", options)
 	if result.Outcome != OutcomeTaskFailed || result.ErrorCode != "key_model_route_invalid" {
 		t.Fatalf("route missing: %+v", result)
 	}

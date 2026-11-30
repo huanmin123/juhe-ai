@@ -7,7 +7,7 @@ import { buildAccountSavePayload, buildAccountUpdatePayload } from '../../views/
 import { testProviderDefinitions } from '../../views/accounts/__testkit__/providerFixtures'
 
 const providers = testProviderDefinitions()
-const form = defaultAccountForm('gpt', 'api_key', providers)
+const form = defaultAccountForm('gpt', 'openai', providers)
 assert.equal(form.temporaryUnavailableContinuousProbeEnabled, true, '新账户持续恢复探活必须默认开启')
 assert.equal(form.privilege, 'normal', '新账户特权必须默认正常')
 assert.equal(form.status, 'pending_test', '新账户状态必须默认待检查，由后台激活检查成功后再转为正常')

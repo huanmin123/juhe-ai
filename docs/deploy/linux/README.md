@@ -2,7 +2,7 @@
 
 > 生产形态是 [部署指南](../部署指南.md) 的 Docker Compose；本页只说明**不用 Docker、直接在 Linux 上跑三个 Go 二进制**时的差异与等价操作。通用步骤（构建、配置、验证、升级、备份）以部署指南为准。
 
-启动当前版本前，按部署指南完成 revision 37 升级。生产必须先以独立窗口完成 revision 27-36 并验证到 36，再做 revision 37（账户连接器迁移：停写前 `migrate-account-connector --dry-run` 产出 manifest，`upgrade --manifest-in` 消费；不得与 27-36 同窗口叠加）。直跑形态将成片归档保存在 PostgreSQL。每个进行中的 ZIP 导出在 gateway 系统临时目录最多占用 1 GiB 加 16 MiB。
+启动当前版本前，按部署指南完成 revision 39 升级。revision 37 仍是前置基线：生产必须先以独立窗口完成 revision 27-36 并验证到 36，再做 revision 37（账户连接器迁移：停写前 `migrate-account-connector --dry-run` 产出 manifest，`upgrade --manifest-in` 消费；不得与 27-36 同窗口叠加）；revision 38 完成协议身份收敛；revision 39 为 OAuth 账户退场与协议单选改造（Destructive + RequiredBeforeStartup），必须停写 + 可恢复备份，`upgrade` 在写账本前零写入硬校验非 `api_key` 账户、OAuth 三列残留与 `glm_coding_openai_v1` 连接行计数，任一非零即中止。升级后旧 revision 38 二进制不可启动，回退 = 恢复停写备份 + 旧二进制。直跑形态将成片归档保存在 PostgreSQL。每个进行中的 ZIP 导出在 gateway 系统临时目录最多占用 1 GiB 加 16 MiB。
 
 ## 1. 适用与边界
 
@@ -127,10 +127,21 @@ systemctl stop juhe-ai-gateway juhe-ai-jobs
 # revision 37 为账户连接器与自由模型名改造（单事务九步：八步交换 + 存量形状收敛；支持项 identity、
 # 映射/检查模型外键化、个人模型与 models.system_account_id 退役），必须带上面
 # dry-run 产出的 --manifest-in，Preflight 在写账本前复算差异哈希。
+# revision 38 为账户协议身份最终收敛（type→account_type、protocol_code/version 与两张
+# 旧协议表退役；Destructive + RequiredBeforeStartup）。
+# revision 39 为 OAuth 账户退场与协议单选改造（account-type-dimension-retirement；
+# Destructive + RequiredBeforeStartup）：停写前用只读 SQL 确认三项计数全为 0——
+# accounts.account_type <> 'api_key'、OAuth 三列（oauth_type / oauth_refresh_token_present /
+# oauth_access_token_expires_at）任一残留、account_connections.connection_preset_code =
+# 'glm_coding_openai_v1'；upgrade 自身也会在写账本前做同一硬校验。本步骤删除账户类型列、
+# 类型索引/投影/触发器分支、三种 OAuth 用量快照 kind 与四个 oauthAccessTokenRefresh*
+# settings 键，并把 account_usage_snapshots.kind 收窄为 relay_balance；升级后旧 38
+# 二进制不可启动，回退 = 恢复停写备份 + 旧二进制。导入导出协议 v3 为破坏性变更。
 # 发布方式按库当前 revision 分流：
 #   库低于 revision 26 → 必须用 --phase=all（含 revision 25 启动前必需迁移；expand 会被 blocked）；
-#   库已在 26/27/28/29/30 且本批包含 revision 28-33/37 → 仍必须用 --phase=all 完成 RequiredBeforeStartup 步骤，
-#   不存在仅靠 expand 的回滚窗口；revision 37 另要求库先到 36。
+#   库已在 26/27/28/29/30 且本批包含 revision 28-33/37/38/39 → 仍必须用 --phase=all 完成
+#   RequiredBeforeStartup 步骤，不存在仅靠 expand 的回滚窗口；revision 37 另要求库先到 36；
+#   库已在 37 或 38 时不再传 --manifest-in，revision 39 本身不需要 manifest。
 /opt/juhe-ai/bin/juhe-ai-maintenance migrate-group-policy --dry-run \
   --manifest-out /opt/juhe-ai/data/group-policy-$(date +%Y%m%d-%H%M).json \
   --global-max "${JUHE_AI_CONCURRENCY_GLOBAL_MAX:-5000}" \
@@ -179,7 +190,7 @@ systemctl start juhe-ai-gateway juhe-ai-jobs
 ## 7. 升级门禁与回滚
 
 - gateway/jobs 启动时只读比对库 revision；落后于二进制认识的值会 fail-fast 并提示 `upgrade`。
-- 回滚二进制时若库 revision 高于旧二进制认识的值，启动门禁会拒绝：恢复升级前备份（当前合并基线 revision 37；revision 17 的清退与 accounts CHECK、revision 20 的映射/schema 删除、revision 22 的分组行迁移、revision 23 的四表 DROP、revision 25 的单键化与 Key 值迁移、revision 28 的来源确认/快照/约束收紧、revision 31 的四表与 29 列 DROP 及状态收敛、revision 32 的历史成员两列 DROP、revision 33 的 returned 归并与归还列 DROP、revision 37 的支持项/映射/检查模型交换与个人模型退役均不可逆或需前向修复，不支持只下调 revision 后启动旧二进制）。revision 26 的 `media_pricing_json` 为加法列：库在 25 时用 `--phase=expand`，minReadable 仍为 25，旧二进制可回退并忽略新列、按 legacy 价结算；观察稳定后执行 `upgrade --phase=contract --old-writers-drained --backup-confirmed` 关闭窗口，此后旧二进制不可启动。revision 27 的两个 CHECK 词表为旧词表超集、纯 DDL，但已并入合并基线，不单独提供 expand 回滚窗口；库在 26 也随合并基线的 `--phase=all` 执行，回滚只能恢复停写备份。**revision 28/29/30/31/32/33/37 不提供 expand 回滚窗口**：均 `RequiredBeforeStartup=true`（revision 28 数据回填和约束收紧、revision 29 阶段记录 ruleVersion 升级与存量重推导、revision 30 凭据/连接行清洗、revision 31 DROP 与状态收敛、revision 32/33 历史成员与归还退役、revision 37 单事务九步：八步交换 + 存量形状收敛），必须停写执行；一旦产生新版授权状态或相关 DROP 完成，禁止回滚旧二进制，只能前向修复或恢复停写备份；gateway/jobs/frontend 必须同批。
+- 回滚二进制时若库 revision 高于旧二进制认识的值，启动门禁会拒绝：恢复升级前备份（当前合并基线 revision 39；revision 17 的清退与 accounts CHECK、revision 20 的映射/schema 删除、revision 22 的分组行迁移、revision 23 的四表 DROP、revision 25 的单键化与 Key 值迁移、revision 28 的来源确认/快照/约束收紧、revision 31 的四表与 29 列 DROP 及状态收敛、revision 32 的历史成员两列 DROP、revision 33 的 returned 归并与归还列 DROP、revision 37 的支持项/映射/检查模型交换与个人模型退役、revision 38 的协议身份收敛（`type→account_type`、`protocol_code`/`protocol_version` 与两张旧协议表退役）、revision 39 的账户类型维度退场（OAuth 四列、测试任务类型列、类型投影/索引/触发器分支与退役用量快照 kind 删除）均不可逆或需前向修复，不支持只下调 revision 后启动旧二进制）。revision 26 的 `media_pricing_json` 为加法列：库在 25 时用 `--phase=expand`，minReadable 仍为 25，旧二进制可回退并忽略新列、按 legacy 价结算；观察稳定后执行 `upgrade --phase=contract --old-writers-drained --backup-confirmed` 关闭窗口，此后旧二进制不可启动。revision 27 的两个 CHECK 词表为旧词表超集、纯 DDL，但已并入合并基线，不单独提供 expand 回滚窗口；库在 26 也随合并基线的 `--phase=all` 执行，回滚只能恢复停写备份。**revision 28/29/30/31/32/33/37/38/39 不提供 expand 回滚窗口**：均 `RequiredBeforeStartup=true`（revision 28 数据回填和约束收紧、revision 29 阶段记录 ruleVersion 升级与存量重推导、revision 30 凭据/连接行清洗、revision 31 DROP 与状态收敛、revision 32/33 历史成员与归还退役、revision 37 单事务九步：八步交换 + 存量形状收敛、revision 38 协议身份收敛、revision 39 账户类型维度退场），必须停写执行；一旦产生新版授权状态或相关 DROP 完成，禁止回滚旧二进制，只能前向修复或恢复停写备份；gateway/jobs/frontend 必须同批。
 - 直跑没有 compose 的健康等待：升级失败保持两个 unit 停止，修复后重跑 `upgrade`（账本断点续跑）。
 
 ## 8. 日志与排障

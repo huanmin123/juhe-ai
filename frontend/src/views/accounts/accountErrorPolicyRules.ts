@@ -78,7 +78,7 @@ export const accountErrorPolicyPresets: AccountErrorPolicyPreset[] = [
   { key: 'quota_403', label: '403 额度不足', rule: upstreamQuota403Rule() },
   { key: 'balance_402', label: '402 余额不足', rule: balance402Rule() },
   { key: 'daily_429', label: '429 日额度', rule: dailyLimit429Rule() },
-  { key: 'auth_401', label: '401 认证失败', rule: makeAccountErrorPolicyRule({ name: '401 认证失败', priority: 4, status_codes: '401', action: 'error_disabled', description: '非 OAuth 账号认证失败时标记异常；OAuth 账号慎用，避免覆盖刷新逻辑' }) },
+  { key: 'auth_401', label: '401 认证失败', rule: makeAccountErrorPolicyRule({ name: '401 认证失败', priority: 4, status_codes: '401', action: 'error_disabled', description: '401 认证失败时标记账户异常，避免持续重试无效凭据' }) },
   { key: 'forbidden_403', label: '403 不可访问', rule: makeAccountErrorPolicyRule({ name: '403 不可访问', priority: 5, status_codes: '403', action: 'error_disabled', description: '权限不足、账号被禁用或供应商拒绝访问时标记异常' }) },
   { key: 'method_405', label: '405 不支持', rule: makeAccountErrorPolicyRule({ name: '405 方法不支持', priority: 6, status_codes: '405', action: 'error_disabled', description: '上游接口不支持当前请求方法或端点时标记异常' }) },
   { key: 'temporary_429', label: '429 临时限流', rule: tempRule('429 临时限流', 7, '429', '普通 429 进入临时不可调用统一恢复通道；如需保留响应头限流逻辑可不启用此规则') },

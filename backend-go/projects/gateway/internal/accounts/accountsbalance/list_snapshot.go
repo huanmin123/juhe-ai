@@ -21,6 +21,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"math"
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
@@ -153,4 +154,24 @@ func (s *Service) LoadRelayBalanceSnapshotRecords(ctx context.Context, accountID
 		rows.Close()
 	}
 	return result, nil
+}
+
+// OptionalSnapshotString 读取快照 JSON 的可选字符串字段（非字符串/缺席返回
+// 空串）。原实现随 OAuth 用量快照读取器删除，余额列表投影仍需要该基础helper。
+func OptionalSnapshotString(value any) string {
+	text, ok := value.(string)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(text)
+}
+
+// NumberFromSnapshot mirrors optionalNumber: only finite JSON numbers render a
+// value.
+func NumberFromSnapshot(value any) (*float64, bool) {
+	number, ok := value.(float64)
+	if !ok || math.IsNaN(number) || math.IsInf(number, 0) {
+		return nil, false
+	}
+	return &number, true
 }

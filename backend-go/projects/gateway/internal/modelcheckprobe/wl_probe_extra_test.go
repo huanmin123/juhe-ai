@@ -91,127 +91,6 @@ func (d *wlDispatcherWithClient) DispatchWithClient(_ context.Context, _ *http.R
 	return d.response, func(success bool) { d.settleCalls = append(d.settleCalls, success) }, nil
 }
 
-func TestWlBuildOpenAIOAuthCodexRequestShapes(t *testing.T) {
-	// 业务契约：OAuth Codex 走独立的 /responses 形态，不能继承 API-Key 请求字段。
-	basic, err := BuildOpenAIOAuthCodexBasic("gpt-5.6-sol", "hello", false)
-	if err != nil {
-		t.Fatalf("构造 Codex basic 失败: %v", err)
-	}
-	if basic.Path != "/responses" || basic.Protocol != modelcheckprofile.ProtocolOpenAIResponses || basic.EndpointMode != modelcheckprofile.EndpointModeResponsesJSON {
-		t.Fatalf("Codex basic 请求头不符: %#v", basic)
-	}
-	var basicPayload map[string]any
-	if err := json.Unmarshal(basic.Body, &basicPayload); err != nil {
-		t.Fatalf("Codex basic body 非法: %v", err)
-	}
-	if basicPayload["store"] != false || basicPayload["instructions"] != "" {
-		t.Fatalf("Codex basic 必须固定 store=false 且 instructions 为空: %#v", basicPayload)
-	}
-
-	structured, err := BuildOpenAIOAuthCodexStructured("gpt-5.6-sol", false)
-	if err != nil {
-		t.Fatalf("构造 Codex structured 失败: %v", err)
-	}
-	var structuredPayload map[string]any
-	if err := json.Unmarshal(structured.Body, &structuredPayload); err != nil {
-		t.Fatalf("Codex structured body 非法: %v", err)
-	}
-	text, ok := structuredPayload["text"].(map[string]any)
-	if !ok || text["format"] == nil {
-		t.Fatalf("Codex structured 缺少 json_schema text.format: %#v", structuredPayload)
-	}
-
-	tool, err := BuildOpenAIOAuthCodexTool("gpt-5.6-sol", true)
-	if err != nil {
-		t.Fatalf("构造 Codex tool 失败: %v", err)
-	}
-	var toolPayload map[string]any
-	if err := json.Unmarshal(tool.Body, &toolPayload); err != nil {
-		t.Fatalf("Codex tool body 非法: %v", err)
-	}
-	if toolPayload["tool_choice"] == nil {
-		t.Fatalf("Codex tool 缺少 tool_choice: %#v", toolPayload)
-	}
-	if tool.EndpointMode != modelcheckprofile.EndpointModeResponsesSSE {
-		t.Fatalf("Codex tool 流式模式应为 responses_sse: %#v", tool)
-	}
-
-	if _, err := BuildOpenAIOAuthCodexBasic("  ", "hello", false); err == nil {
-		t.Fatal("model 为空时必须拒绝构造 Codex 请求")
-	}
-	if _, err := BuildOpenAIOAuthCodexStructured(" ", false); err == nil {
-		// BuildOpenAIOAuthCodexStructured 内部使用固定 prompt，空 model 走 basic 校验。
-		t.Fatal("model 为空时 structured 构造必须失败")
-	}
-}
-
-func TestWlExecuteCodexAdapterNormalizesRequest(t *testing.T) {
-	// 业务契约：Codex 归一化必须剥离 tuning 字段并补齐桌面客户端身份头。
-	transport := &wlStubTransport{status: http.StatusOK, body: "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"model\":\"gpt-5.6-sol\",\"output_text\":\"OK-MODEL-CHECK\"}}\n\ndata: [DONE]\n"}
-	result, err := Execute(context.Background(), Request{Path: "/v1/responses", ExpectedModel: "gpt-5.6-sol", Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesJSON, Body: json.RawMessage(`{"model":"gpt-5.6-sol","input":"hello","instructions":"keep","max_output_tokens":64,"temperature":0.5}`)}, Options{Endpoint: "https://upstream.example", Headers: http.Header{"Authorization": []string{"Bearer codex"}}, Client: &http.Client{Transport: transport}, Adapter: AdapterOpenAIOAuthCodex})
-	if err != nil || !result.Success {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	if transport.seenReq == nil || transport.seenReq.URL.Host != "chatgpt.com" || !strings.HasSuffix(transport.seenReq.URL.Path, "/backend-api/codex/responses") {
-		t.Fatalf("Codex 请求路径必须固定官方基址 /responses: %v", transport.seenReq.URL)
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(transport.seenBody, &payload); err != nil {
-		t.Fatalf("转发 body 非法: %v", err)
-	}
-	for _, banned := range []string{"max_output_tokens", "temperature"} {
-		if _, ok := payload[banned]; ok {
-			t.Fatalf("Codex 归一化必须删除字段 %s: %#v", banned, payload)
-		}
-	}
-	if payload["store"] != false || payload["stream"] != true {
-		t.Fatalf("Codex 归一化必须固定 store=false stream=true: %#v", payload)
-	}
-	reasoning, _ := payload["reasoning"].(map[string]any)
-	if reasoning["context"] != "all_turns" || payload["parallel_tool_calls"] != false {
-		t.Fatalf("gpt-5.6 模型必须带 reasoning.context=all_turns: %#v", payload)
-	}
-	if transport.seenHdr.Get("originator") != "codex_exec" || transport.seenHdr.Get("session-id") == "" || transport.seenHdr.Get("x-codex-turn-metadata") == "" {
-		t.Fatalf("Codex 身份头缺失: %v", transport.seenHdr)
-	}
-	if transport.seenHdr.Get("thread-id") != transport.seenHdr.Get("session-id") || transport.seenHdr.Get("x-codex-window-id") != transport.seenHdr.Get("session-id")+":0" {
-		t.Fatalf("Codex 会话派生头不一致: %v", transport.seenHdr)
-	}
-}
-
-func TestWlExecuteCodexAdapterRejectsInvalidInputs(t *testing.T) {
-	tests := []struct {
-		name    string
-		request Request
-		wantErr string
-	}{
-		{"端点模式不受支持", Request{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeChatJSON, Body: json.RawMessage(`{}`)}, "endpoint mode is unsupported"},
-		// W2 F3 接线后 model/input/instructions 校验由信封 wrapCodexResponses
-		// 承担，失败文案为信封权威文案；mode/body/authorization 守卫保留本包。
-		{"body 非法", Request{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesJSON, Body: json.RawMessage(`not-json`)}, "body is invalid"},
-		{"model 缺失", Request{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesJSON, Body: json.RawMessage(`{"input":"hi"}`)}, "model 缺失或非法"},
-		{"input 非法", Request{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesJSON, Body: json.RawMessage(`{"model":"gpt-5.6-sol","input":123}`)}, "input 非法"},
-		{"instructions 非法", Request{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesJSON, Body: json.RawMessage(`{"model":"gpt-5.6-sol","input":"hi","instructions":123}`)}, "instructions 必须是字符串"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			result, err := Execute(context.Background(), test.request, Options{Endpoint: "https://upstream.example", Headers: http.Header{"Authorization": []string{"Bearer codex"}}, Client: &http.Client{Transport: &wlStubTransport{status: 200}}, Adapter: AdapterOpenAIOAuthCodex})
-			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("err=%v, 期望包含 %q", err, test.wantErr)
-			}
-			if result.ErrorMessage != err.Error() {
-				t.Fatalf("失败结果必须保留原始错误: result=%+v", result)
-			}
-		})
-	}
-	t.Run("缺少授权头", func(t *testing.T) {
-		_, err := Execute(context.Background(), Request{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesJSON, Body: json.RawMessage(`{"model":"m","input":"hi"}`)}, Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: &wlStubTransport{status: 200}}, Adapter: AdapterOpenAIOAuthCodex})
-		if err == nil || !strings.Contains(err.Error(), "authorization is missing") {
-			t.Fatalf("err=%v, 期望缺少授权被拒绝", err)
-		}
-	})
-}
-
 func TestWlExecuteTransportFailureBoundaries(t *testing.T) {
 	t.Run("超时", func(t *testing.T) {
 		result, err := Execute(context.Background(), mustWlBasicRequest(t), Options{Endpoint: "https://upstream.example", Client: &http.Client{Transport: &wlStubTransport{block: true}}, Timeout: time.Millisecond})
@@ -351,9 +230,8 @@ func TestWlExecuteDispatcherPaths(t *testing.T) {
 // TestWlBuildURLVariants 迁移（W2 F3 接线）：URL 归一化规则已由信封
 // upstreamenvelope.Build 统一承担（catalog/契约测试钉死），本包保留两端——
 // 端点 SSRF 安全校验（validateEndpointURL，原 buildURL 契约原样保留）与经
-// Execute Mock 捕获的出站 URL 形状锚定。原"codex 拒绝非 responses 路径"
-// 用例随路径守卫删除：旧 Execute 先改写 Path="/responses" 再校验，守卫实际
-// 不可达；路径现由信封 wrapCodexResponses 结构性固定。
+// Execute Mock 捕获的出站 URL 形状锚定（API Key 探针）。原 OAuth Codex
+// 固定基址用例随适配器删除。
 func TestWlBuildURLVariants(t *testing.T) {
 	t.Run("端点安全校验", func(t *testing.T) {
 		for _, endpoint := range []string{"https://api.example.com", "http://api.example.com/v1/", "https://api.example.com:8443/base"} {
@@ -380,8 +258,6 @@ func TestWlBuildURLVariants(t *testing.T) {
 			name     string
 			protocol modelcheckprofile.Protocol
 			stream   bool
-			adapter  string
-			headers  func() http.Header
 			endpoint string
 			wantURL  string
 		}{
@@ -391,11 +267,6 @@ func TestWlBuildURLVariants(t *testing.T) {
 			{name: "chat base 自带 /v1 版本根直拼", protocol: modelcheckprofile.ProtocolOpenAIChat, endpoint: "https://api.example.com/v1/", wantURL: "https://api.example.com/v1/chat/completions"},
 			{name: "gemini base 无版本根直拼", protocol: modelcheckprofile.ProtocolGeminiNative, endpoint: "https://api.example.com", wantURL: "https://api.example.com/models/m:generateContent"},
 			{name: "gemini sse 保留查询串", protocol: modelcheckprofile.ProtocolGeminiNative, stream: true, endpoint: "https://api.example.com", wantURL: "https://api.example.com/models/m:streamGenerateContent?alt=sse"},
-			{name: "codex 固定官方基址", protocol: modelcheckprofile.ProtocolOpenAIResponses, adapter: AdapterOpenAIOAuthCodex, headers: func() http.Header {
-				headers := http.Header{}
-				headers.Set("Authorization", "Bearer wl-codex")
-				return headers
-			}, endpoint: "https://anything.example", wantURL: OpenAIOAuthCodexBaseURL + "/responses"},
 		}
 		for _, test := range cases {
 			t.Run(test.name, func(t *testing.T) {
@@ -403,12 +274,8 @@ func TestWlBuildURLVariants(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				var headers http.Header
-				if test.headers != nil {
-					headers = test.headers()
-				}
 				capture := &w2f3Capture{}
-				_, err = Execute(context.Background(), request, Options{Adapter: test.adapter, Endpoint: test.endpoint, Headers: headers, Client: &http.Client{Transport: capture.transport()}, Timeout: time.Second})
+				_, err = Execute(context.Background(), request, Options{Endpoint: test.endpoint, Client: &http.Client{Transport: capture.transport()}, Timeout: time.Second})
 				if err != nil {
 					t.Fatalf("Execute err=%v", err)
 				}

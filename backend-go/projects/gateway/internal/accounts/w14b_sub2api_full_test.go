@@ -58,10 +58,9 @@ func TestW14BSub2APIFullFieldAdaptation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sub2api 预览应成功：%v", err)
 	}
-	// 2026-09-19 决策：私网 base_url 默认放行，原被 SSRF 策略拒绝的条目
-	// 现在被接受（2→3）。
-	if len(result.Accounts) != 3 {
-		t.Fatalf("应接受三条账户条目：%d", len(result.Accounts))
+	// OAuth 行已退役（跳过），私网 base_url 默认放行后接受 API Key 两条。
+	if len(result.Accounts) != 2 {
+		t.Fatalf("应接受两条 API Key 账户条目：%d", len(result.Accounts))
 	}
 	joined := ""
 	for _, item := range result.Accounts {
@@ -71,17 +70,20 @@ func TestW14BSub2APIFullFieldAdaptation(t *testing.T) {
 		}
 		joined += name + ":" + strings.Join(item.Messages, "|") + ";" + item.Action + "\n"
 	}
-	if !strings.Contains(joined, "w14b-full-key") || !strings.Contains(joined, "w14b-src-oauth") {
-		t.Fatalf("全字段账户应被接受：%s", joined)
+	if !strings.Contains(joined, "w14b-full-key") || strings.Contains(joined, "w14b-src-oauth") {
+		t.Fatalf("API Key 全字段账户应被接受、OAuth 行不应入列：%s", joined)
 	}
 	skipMessages := strings.Join(result.Source.Messages, "|")
 	// 2026-09-19 决策：私网 base_url 默认放行后，原「缺少可用 API Key 或
-	// Base URL」跳过臂不再触发（与上方 3 条接受一致）。
+	// Base URL」跳过臂不再触发（与上方 2 条接受一致）。
 	if strings.Contains(skipMessages, "缺少可用 API Key 或 Base URL") {
 		t.Fatalf("私网 base_url 记录应被接受而非跳过：%s", skipMessages)
 	}
 	if !strings.Contains(skipMessages, "只支持 OpenAI 平台账户") {
 		t.Fatalf("非 OpenAI 平台应跳过：%s", skipMessages)
+	}
+	if !strings.Contains(skipMessages, "OAuth 账户已退役") {
+		t.Fatalf("OAuth 行应记录退役跳过：%s", skipMessages)
 	}
 	if !strings.Contains(skipMessages, "类型不是可导入") {
 		t.Fatalf("未知类型应跳过：%s", skipMessages)

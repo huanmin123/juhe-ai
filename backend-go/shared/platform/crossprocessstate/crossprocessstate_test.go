@@ -114,6 +114,10 @@ func (f *fakeExecutor) MGet(_ context.Context, keys ...string) ([]any, error) {
 	return values, nil
 }
 
+// testLockEntity 是锁原语测试使用的伞形实体名。OAuth 刷新锁实体已随
+// OAuth 账户形态退场（PLAN-20261130T030430596Z），锁原语本身保留。
+const testLockEntity = "lock:test"
+
 func newTestClient(t *testing.T) (*Client, *fakeExecutor) {
 	t.Helper()
 	exec := newFakeExecutor()
@@ -126,15 +130,15 @@ func newTestClient(t *testing.T) (*Client, *fakeExecutor) {
 
 func TestKeyShapeIsClusterTaggedAndStable(t *testing.T) {
 	client, _ := newTestClient(t)
-	if got, want := client.LockKey(EntityOAuthRefreshLock, "acc-1"), "juhe-ai:{prod:oauth}:lock:oauth-refresh:acc-1"; got != want {
+	if got, want := client.LockKey(testLockEntity, "acc-1"), "juhe-ai:{prod:oauth}:lock:test:acc-1"; got != want {
 		t.Fatalf("LockKey = %q, want %q", got, want)
 	}
-	if got, want := client.VersionKey(EntityAccountCredentialsVersion, "acc-1"), "juhe-ai:{prod:oauth}:version:account-credentials:acc-1"; got != want {
+	if got, want := client.VersionKey(EntityGatewayStateVersion, "acc-1"), "juhe-ai:{prod:oauth}:version:state:acc-1"; got != want {
 		t.Fatalf("VersionKey = %q, want %q", got, want)
 	}
 	// 同一 namespace 下的所有键共享同一 hash tag（Cluster 同 slot）。
-	if !strings.Contains(client.Key(EntityOAuthRefreshLock, "acc-1"), "{prod:oauth}") {
-		t.Fatalf("key 缺少 hash tag: %q", client.Key(EntityOAuthRefreshLock, "acc-1"))
+	if !strings.Contains(client.Key(testLockEntity, "acc-1"), "{prod:oauth}") {
+		t.Fatalf("key 缺少 hash tag: %q", client.Key(testLockEntity, "acc-1"))
 	}
 }
 
@@ -179,22 +183,22 @@ func TestTryLockAcquireBusyAndRelease(t *testing.T) {
 	client, exec := newTestClient(t)
 	ctx := context.Background()
 
-	token, acquired, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-1", time.Minute)
+	token, acquired, err := client.TryLock(ctx, testLockEntity, "acc-1", time.Minute)
 	if err != nil || !acquired || token == "" {
 		t.Fatalf("首次 TryLock = (%q,%v,%v), want acquired with token", token, acquired, err)
 	}
-	if ttl := exec.ttls[client.LockKey(EntityOAuthRefreshLock, "acc-1")]; ttl != time.Minute {
+	if ttl := exec.ttls[client.LockKey(testLockEntity, "acc-1")]; ttl != time.Minute {
 		t.Fatalf("锁 TTL = %v, want 1m", ttl)
 	}
 
-	if second, acquired, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-1", time.Minute); err != nil || acquired || second != "" {
+	if second, acquired, err := client.TryLock(ctx, testLockEntity, "acc-1", time.Minute); err != nil || acquired || second != "" {
 		t.Fatalf("第二次 TryLock = (%q,%v,%v), want busy", second, acquired, err)
 	}
 
-	if err := client.Unlock(ctx, EntityOAuthRefreshLock, "acc-1", token); err != nil {
+	if err := client.Unlock(ctx, testLockEntity, "acc-1", token); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	if _, acquired, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-1", time.Minute); err != nil || !acquired {
+	if _, acquired, err := client.TryLock(ctx, testLockEntity, "acc-1", time.Minute); err != nil || !acquired {
 		t.Fatalf("释放后 TryLock = acquired %v err %v, want true", acquired, err)
 	}
 }
@@ -202,21 +206,21 @@ func TestTryLockAcquireBusyAndRelease(t *testing.T) {
 func TestUnlockWithWrongTokenKeepsLock(t *testing.T) {
 	client, _ := newTestClient(t)
 	ctx := context.Background()
-	token, acquired, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-2", time.Minute)
+	token, acquired, err := client.TryLock(ctx, testLockEntity, "acc-2", time.Minute)
 	if err != nil || !acquired {
 		t.Fatalf("TryLock: %v/%v", acquired, err)
 	}
-	if err := client.Unlock(ctx, EntityOAuthRefreshLock, "acc-2", token+"-stale"); err != nil {
+	if err := client.Unlock(ctx, testLockEntity, "acc-2", token+"-stale"); err != nil {
 		t.Fatalf("Unlock wrong token: %v", err)
 	}
-	if _, acquired, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-2", time.Minute); err != nil || acquired {
+	if _, acquired, err := client.TryLock(ctx, testLockEntity, "acc-2", time.Minute); err != nil || acquired {
 		t.Fatalf("错误 token 释放后仍应占用, acquired=%v err=%v", acquired, err)
 	}
 }
 
 func TestUnlockEmptyTokenIsNoop(t *testing.T) {
 	client, exec := newTestClient(t)
-	if err := client.Unlock(context.Background(), EntityOAuthRefreshLock, "acc-3", "  "); err != nil {
+	if err := client.Unlock(context.Background(), testLockEntity, "acc-3", "  "); err != nil {
 		t.Fatalf("Unlock empty: %v", err)
 	}
 	if exec.lastEval != "" {
@@ -230,32 +234,32 @@ func TestUnlockEmptyTokenIsNoop(t *testing.T) {
 func TestRenewExtendsOnlyOwnToken(t *testing.T) {
 	client, exec := newTestClient(t)
 	ctx := context.Background()
-	token, acquired, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-renew", time.Minute)
+	token, acquired, err := client.TryLock(ctx, testLockEntity, "acc-renew", time.Minute)
 	if err != nil || !acquired {
 		t.Fatalf("TryLock: %q/%v/%v", token, acquired, err)
 	}
-	renewed, err := client.Renew(ctx, EntityOAuthRefreshLock, "acc-renew", token, 2*time.Minute)
+	renewed, err := client.Renew(ctx, testLockEntity, "acc-renew", token, 2*time.Minute)
 	if err != nil || !renewed {
 		t.Fatalf("本进程 token 续租 = (%v,%v), want (true,nil)", renewed, err)
 	}
-	if ttl := exec.ttls[client.LockKey(EntityOAuthRefreshLock, "acc-renew")]; ttl != 2*time.Minute {
+	if ttl := exec.ttls[client.LockKey(testLockEntity, "acc-renew")]; ttl != 2*time.Minute {
 		t.Fatalf("续租后 TTL = %v, want 2m", ttl)
 	}
 
 	// token 不匹配（他人持有）：false 且 TTL 不被改写。
-	exec.ttls[client.LockKey(EntityOAuthRefreshLock, "acc-renew")] = time.Minute
-	if renewed, err := client.Renew(ctx, EntityOAuthRefreshLock, "acc-renew", token+"-stale", 2*time.Minute); err != nil || renewed {
+	exec.ttls[client.LockKey(testLockEntity, "acc-renew")] = time.Minute
+	if renewed, err := client.Renew(ctx, testLockEntity, "acc-renew", token+"-stale", 2*time.Minute); err != nil || renewed {
 		t.Fatalf("他人 token 续租 = (%v,%v), want (false,nil)", renewed, err)
 	}
-	if ttl := exec.ttls[client.LockKey(EntityOAuthRefreshLock, "acc-renew")]; ttl != time.Minute {
+	if ttl := exec.ttls[client.LockKey(testLockEntity, "acc-renew")]; ttl != time.Minute {
 		t.Fatalf("失配续租不得改写 TTL: %v", ttl)
 	}
 
 	// 释放后键不存在：false。
-	if err := client.Unlock(ctx, EntityOAuthRefreshLock, "acc-renew", token); err != nil {
+	if err := client.Unlock(ctx, testLockEntity, "acc-renew", token); err != nil {
 		t.Fatalf("Unlock: %v", err)
 	}
-	if renewed, err := client.Renew(ctx, EntityOAuthRefreshLock, "acc-renew", token, 2*time.Minute); err != nil || renewed {
+	if renewed, err := client.Renew(ctx, testLockEntity, "acc-renew", token, 2*time.Minute); err != nil || renewed {
 		t.Fatalf("键不存在续租 = (%v,%v), want (false,nil)", renewed, err)
 	}
 
@@ -263,7 +267,7 @@ func TestRenewExtendsOnlyOwnToken(t *testing.T) {
 	exec.mu.Lock()
 	lastEvalBefore := exec.lastEval
 	exec.mu.Unlock()
-	if renewed, err := client.Renew(ctx, EntityOAuthRefreshLock, "acc-renew", "  ", time.Minute); err != nil || renewed {
+	if renewed, err := client.Renew(ctx, testLockEntity, "acc-renew", "  ", time.Minute); err != nil || renewed {
 		t.Fatalf("空 token 续租 = (%v,%v), want (false,nil)", renewed, err)
 	}
 	exec.mu.Lock()
@@ -274,7 +278,7 @@ func TestRenewExtendsOnlyOwnToken(t *testing.T) {
 
 	// Redis 错误按错误返回，供调用方按 WARN 收敛。
 	exec.evalErr = errors.New("redis down")
-	if _, err := client.Renew(ctx, EntityOAuthRefreshLock, "acc-renew", token, time.Minute); err == nil {
+	if _, err := client.Renew(ctx, testLockEntity, "acc-renew", token, time.Minute); err == nil {
 		t.Fatal("Redis 错误应返回 error")
 	}
 }
@@ -283,7 +287,7 @@ func TestBumpVersionMonotonic(t *testing.T) {
 	client, _ := newTestClient(t)
 	ctx := context.Background()
 	for _, revision := range []int64{2, 3, 7} {
-		value, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-4", revision)
+		value, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-4", revision)
 		if err != nil {
 			t.Fatalf("BumpVersion: %v", err)
 		}
@@ -292,12 +296,12 @@ func TestBumpVersionMonotonic(t *testing.T) {
 		}
 	}
 	// 乱序回写（更小的 revision）不得让版本后退。
-	value, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-4", 5)
+	value, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-4", 5)
 	if err != nil || value != 7 {
 		t.Fatalf("回退写 = (%d,%v), want (7,nil)", value, err)
 	}
 	// 非正 revision 是调用方错误。
-	if _, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-4", 0); err == nil {
+	if _, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-4", 0); err == nil {
 		t.Fatalf("revision=0 应返回错误")
 	}
 }
@@ -316,16 +320,16 @@ func TestBumpSeqVersionMonotonic(t *testing.T) {
 func TestVersionsReadsOneBatchAndDefaultsMissingToZero(t *testing.T) {
 	client, exec := newTestClient(t)
 	ctx := context.Background()
-	if _, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-a", 4); err != nil {
+	if _, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-a", 4); err != nil {
 		t.Fatalf("BumpVersion: %v", err)
 	}
-	if _, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-b", 9); err != nil {
+	if _, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-b", 9); err != nil {
 		t.Fatalf("BumpVersion: %v", err)
 	}
 	// 非法值按“无版本”处理。
-	exec.values[client.Key(EntityAccountCredentialsVersion, "acc-bad")] = "not-a-number"
+	exec.values[client.Key(EntityGatewayStateVersion, "acc-bad")] = "not-a-number"
 
-	versions, err := client.Versions(ctx, EntityAccountCredentialsVersion, []string{"acc-a", "acc-b", "acc-bad", "missing", "acc-a", "  "})
+	versions, err := client.Versions(ctx, EntityGatewayStateVersion, []string{"acc-a", "acc-b", "acc-bad", "missing", "acc-a", "  "})
 	if err != nil {
 		t.Fatalf("Versions: %v", err)
 	}
@@ -346,7 +350,7 @@ func TestVersionsReadsOneBatchAndDefaultsMissingToZero(t *testing.T) {
 func TestVersionsMultiReadsOneBatchAcrossEntities(t *testing.T) {
 	client, exec := newTestClient(t)
 	ctx := context.Background()
-	if _, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-a", 3); err != nil {
+	if _, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-a", 3); err != nil {
 		t.Fatalf("BumpVersion: %v", err)
 	}
 	if _, err := client.BumpSeqVersion(ctx, EntityGatewayStateVersion, "account:acc-a"); err != nil {
@@ -356,7 +360,7 @@ func TestVersionsMultiReadsOneBatchAcrossEntities(t *testing.T) {
 		t.Fatalf("BumpSeqVersion: %v", err)
 	}
 	refs := []VersionRef{
-		{Entity: EntityAccountCredentialsVersion, ID: "acc-a"},
+		{Entity: EntityGatewayStateVersion, ID: "acc-a"},
 		{Entity: EntityGatewayStateVersion, ID: "account:acc-a"},
 		{Entity: EntityGatewayStateVersion, ID: "apikey:key-a"},
 		{Entity: EntityGatewayStateVersion, ID: "missing"},
@@ -370,7 +374,7 @@ func TestVersionsMultiReadsOneBatchAcrossEntities(t *testing.T) {
 		t.Fatalf("MGET calls=%d keys=%d, want 1/4（跨实体一次批量、去重）", exec.mgetCalls, len(exec.mgetKeys))
 	}
 	want := map[VersionRef]int64{
-		{Entity: EntityAccountCredentialsVersion, ID: "acc-a"}:   3,
+		{Entity: EntityGatewayStateVersion, ID: "acc-a"}:   3,
 		{Entity: EntityGatewayStateVersion, ID: "account:acc-a"}: 1,
 		{Entity: EntityGatewayStateVersion, ID: "apikey:key-a"}:  1,
 		{Entity: EntityGatewayStateVersion, ID: "missing"}:       0,
@@ -384,7 +388,7 @@ func TestVersionsMultiReadsOneBatchAcrossEntities(t *testing.T) {
 
 func TestVersionsEmptyInputSkipsRedis(t *testing.T) {
 	client, exec := newTestClient(t)
-	versions, err := client.Versions(context.Background(), EntityAccountCredentialsVersion, nil)
+	versions, err := client.Versions(context.Background(), EntityGatewayStateVersion, nil)
 	if err != nil {
 		t.Fatalf("Versions: %v", err)
 	}
@@ -397,15 +401,15 @@ func TestErrorsSurfaceForCallerFallback(t *testing.T) {
 	client, exec := newTestClient(t)
 	ctx := context.Background()
 	exec.setNXErr = errors.New("redis down")
-	if _, _, err := client.TryLock(ctx, EntityOAuthRefreshLock, "acc-5", time.Minute); err == nil {
+	if _, _, err := client.TryLock(ctx, testLockEntity, "acc-5", time.Minute); err == nil {
 		t.Fatalf("TryLock 应返回 Redis 错误")
 	}
 	exec.evalErr = errors.New("redis down")
-	if _, err := client.BumpVersion(ctx, EntityAccountCredentialsVersion, "acc-5", 1); err == nil {
+	if _, err := client.BumpVersion(ctx, EntityGatewayStateVersion, "acc-5", 1); err == nil {
 		t.Fatalf("BumpVersion 应返回 Redis 错误")
 	}
 	exec.mgetErr = errors.New("redis down")
-	if _, err := client.Versions(ctx, EntityAccountCredentialsVersion, []string{"acc-5"}); err == nil {
+	if _, err := client.Versions(ctx, EntityGatewayStateVersion, []string{"acc-5"}); err == nil {
 		t.Fatalf("Versions 应返回 Redis 错误")
 	}
 }

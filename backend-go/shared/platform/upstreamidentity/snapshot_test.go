@@ -1,7 +1,6 @@
 package upstreamidentity
 
 import (
-	"net/http"
 	"sync"
 	"testing"
 )
@@ -171,36 +170,5 @@ func TestSnapshotConsistentUnderConcurrentOverrideRefresh(t *testing.T) {
 	wg.Wait()
 }
 
-// OverwriteAnthropicOAuthUserAgent 接缝：命中 Anthropic 家族 OAuth 分支时
-// UA 改写为快照派生值；未命中分支与 nil headers 保持沉默。
-func TestSnapshotOverwriteAnthropicOAuthUserAgentSeam(t *testing.T) {
-	resetClientVersionOverrides(t)
-	resetClientVersionAutoOverrides(t)
-	SetClientVersionOverrides(map[string]string{"claudeCode": "2.2.0"})
-	snapshot := NewSnapshot()
-
-	headers := http.Header{}
-	snapshot.OverwriteAnthropicOAuthUserAgent(headers, Input{ProviderCode: "anthropic", CredentialType: "oauth"})
-	if got := headers.Get("User-Agent"); got != "claude-cli/2.2.0 (external, cli)" {
-		t.Fatalf("anthropic oauth UA=%q, want snapshot claude UA", got)
-	}
-
-	headers = http.Header{}
-	snapshot.OverwriteAnthropicOAuthUserAgent(headers, Input{ProviderProtocolProfileID: ProfileAnthropicAnthropicV1, CredentialType: "oauth"})
-	if got := headers.Get("User-Agent"); got != "claude-cli/2.2.0 (external, cli)" {
-		t.Fatalf("profile-matched UA=%q, want snapshot claude UA", got)
-	}
-
-	// api_key 不命中 OAuth 分支；GPT 家族不命中 Anthropic 分支：保持沉默。
-	for _, input := range []Input{
-		{ProviderCode: "anthropic", CredentialType: "api_key"},
-		{ProviderCode: "gpt", CredentialType: "oauth"},
-	} {
-		headers = http.Header{}
-		snapshot.OverwriteAnthropicOAuthUserAgent(headers, input)
-		if got := headers.Get("User-Agent"); got != "" {
-			t.Fatalf("non-matching input %v must stay silent, got UA %q", input, got)
-		}
-	}
-	snapshot.OverwriteAnthropicOAuthUserAgent(nil, Input{ProviderCode: "anthropic", CredentialType: "oauth"})
-}
+// OverwriteAnthropicOAuthUserAgent 接缝已随 OAuth 账户形态退场删除
+//（PLAN-20261130T030430596Z）：Anthropic 家族不再注入 Claude 客户端身份。

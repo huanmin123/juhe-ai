@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
@@ -410,19 +410,18 @@ func (l *ProjectionItemLoader) loadAPIKeyRuntimeSummaries(ctx context.Context, a
 			providerCode         string
 			protocolCode         string
 			protocolVersion      string
-			accountType          string
 		)
 		// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface
-		// 派生（实例投影到来源账户连接）；type 列已更名 account_type。
+		// 派生（实例投影到来源账户连接）；revision 39 起 account_type 列已 DROP
+		// （账户只剩 API Key 一种形态，PLAN-20261130T030430596Z）。
 		err := l.db.QueryRowContext(ctx, `
         SELECT a.credentials_encrypted, COALESCE(src.vendor_code, a.vendor_code, ''),
           `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
-          `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
-          COALESCE(src.account_type, a.account_type) AS type
+          `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version
         FROM `+l.table("accounts")+` a
         LEFT JOIN `+l.table("accounts")+` src ON src.id = a.authorization_instance_source_account_id AND src.deleted_at IS NULL
         WHERE a.id = ? AND a.deleted_at IS NULL`, accountID).Scan(
-			&credentialsEncrypted, &providerCode, &protocolCode, &protocolVersion, &accountType)
+			&credentialsEncrypted, &providerCode, &protocolCode, &protocolVersion)
 		if err != nil {
 			if err == sql.ErrNoRows {
 				continue
@@ -434,7 +433,7 @@ func (l *ProjectionItemLoader) loadAPIKeyRuntimeSummaries(ctx context.Context, a
 			// Node decryptJson 失败 continue（该账户无汇总）。
 			continue
 		}
-		if !apiKeyPoolIsolationEnabled(l.credentials, accountType, providerCode, protocolCode, protocolVersion, credentials) {
+		if !apiKeyPoolIsolationEnabled(l.credentials, providerCode, protocolCode, protocolVersion, credentials) {
 			continue
 		}
 		entries := l.credentials.AccountAPIKeyEntries(credentials)
@@ -556,10 +555,9 @@ func apiKeyRuntimeProbeCandidateStatus(status string) bool {
 
 // apiKeyPoolIsolationEnabled 对齐 isAccountApiKeyPoolIsolationEnabled（含
 // provider 支持面：openai/gpt、deepseek、glm、gemini、anthropic 协议或代码）。
-func apiKeyPoolIsolationEnabled(codec CredentialCodec, accountType, providerCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
-	if accountType != "api_key" {
-		return false
-	}
+// 账户只剩 API Key 一种形态，accountType 谓词随类型维度退场
+// （PLAN-20261130T030430596Z）。
+func apiKeyPoolIsolationEnabled(codec CredentialCodec, providerCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if len(codec.AccountAPIKeyEntries(credentials)) <= 1 {
 		return false
 	}
@@ -728,4 +726,4 @@ func millisToISO(value int64) string {
 	return time.UnixMilli(value).UTC().Format(millisISOLayout)
 }
 
-var _ = oauthrefresh.ParseScheduleJSON
+var _ = accountops.ParseScheduleJSON

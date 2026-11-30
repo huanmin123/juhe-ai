@@ -493,10 +493,8 @@ func TestW7CProtocolPayloadBuilders(t *testing.T) {
 		t.Fatalf("space escape: %q", got)
 	}
 
-	// Endpoint orders and mode families（流式优先：OAuth 的 SSE 形态在前）。
-	if len(EndpointModeOrderOAuth()) != 2 || EndpointModeOrderOAuth()[0] != ModeResponsesSSE {
-		t.Fatal("oauth order")
-	}
+	// Endpoint orders and mode families。OAuth 专属端点顺序（SSE 优先）已随
+	// 账户类型维度退场删除（PLAN-20261130T030430596Z）。
 	for mode, family := range map[EndpointMode]string{
 		ModeChatJSON: "openai_chat_completions", ModeResponsesSSE: "openai_responses",
 		ModeMessagesJSON: "anthropic_messages", ModeGenerateContentSSE: "gemini_stream_generate_content",

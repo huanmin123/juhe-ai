@@ -45,7 +45,6 @@ func w12bProbeInput(baseURL string) exactkeyprobe.Input {
 		ConfigRevision:       1,
 		DispatchRevision:     9,
 		Provider:             "gpt",
-		Type:                 "api_key",
 		EndpointMode:         "chat_json",
 		HealthModel:          "placeholder",
 		BaseURL:              baseURL,
@@ -121,13 +120,6 @@ func TestW12bDefaultProbeTaskFailureArms(t *testing.T) {
 	state.FinalUpstreamModel = " "
 	if got := defaultProbe(context.Background(), state, w12bProbeInput("http://127.0.0.1:1")); got != Unknown {
 		t.Fatalf("路由缺失应返回 unknown: %s", got)
-	}
-	// 非法凭据类型 → task failure。
-	input := w12bProbeInput("http://127.0.0.1:1")
-	input.Type = "oauth"
-	state2 := w12bProbeState()
-	if got := defaultProbe(context.Background(), state2, input); got != Unknown {
-		t.Fatalf("非 api_key 类型应返回 unknown: %s", got)
 	}
 	// 指纹未命中 → task failure。
 	input3 := w12bAPIKeyInput(t, "w12b-other-fingerprint")

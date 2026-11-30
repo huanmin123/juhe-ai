@@ -33,9 +33,9 @@ import (
 type AccountForTestView struct {
 	accountquality.AccountForTest
 	// ProviderCode 投影自 accounts.vendor_code（供应商解耦 §8：旧
-	// provider_code 身份列退役；generic_http 账户为空串）。
+	// provider_code 身份列退役）。account_type/oauth_type 列已随 revision 39
+	// DROP（PLAN-20261130T030430596Z）：账户只剩 API Key 一种形态。
 	ProviderCode              string
-	OAuthType                 string
 	ProviderProtocolProfileID string
 	ClientCompatibility       string
 	ProtocolVersion           string
@@ -64,10 +64,11 @@ type AccountForTestView struct {
 }
 
 // accountRowSQL 是账户主查询（owner + authorized instance 双路径合一）。
-// 供应商解耦读侧契约：身份列 vendor_code/oauth_type 替代
-// provider_code/client_compatibility；授权实例行不承载资源事实（设计 §2.1），
-// type/vendor_code/oauth_type/credentials_encrypted 均按来源账户 CASE 投影
-// （实例行的凭据只是 "{}" 占位，解密会失败）。
+// 供应商解耦读侧契约：身份列 vendor_code 替代 provider_code/client_compatibility；
+// 授权实例行不承载资源事实（设计 §2.1），vendor_code/credentials_encrypted
+// 均按来源账户 CASE 投影（实例行的凭据只是 "{}" 占位，解密会失败）。
+// revision 39 起 account_type/oauth_type 列已 DROP，不再出现在读侧
+// （PLAN-20261130T030430596Z）。
 // 健康检查模型读 v27 契约支持项（自定义模型设计 §5.4 / 检查模型设计 §2）：
 // health_check_model 文本列已随 revision 37 退役，改经
 // health_check_supported_model_id 复合引用（(account_id,id) →
@@ -80,10 +81,8 @@ type AccountForTestView struct {
 // deriveConnectionProtocolContext 媒体兜底一致）。
 var accountRowSQL = `
     SELECT a.id, a.system_account_id, a.name,
-      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.account_type ELSE COALESCE(src.account_type, a.account_type) END,
       a.status, a.schedulable,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.vendor_code ELSE COALESCE(src.vendor_code, a.vendor_code) END,
-      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.oauth_type ELSE COALESCE(src.oauth_type, a.oauth_type) END,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN ` + accountidentity.ProtocolCodeSQL("a.id") + ` ELSE ` + accountidentity.ProtocolCodeSQL("src.id") + ` END,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN ` + accountidentity.ProtocolVersionSQL("a.id") + ` ELSE ` + accountidentity.ProtocolVersionSQL("src.id") + ` END,
       COALESCE(a_check.upstream_model, src_check.upstream_model),
@@ -141,10 +140,10 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 		s.table("account_supported_models"), s.table("account_supported_models"))
 	var (
 		view                                 AccountForTestView
-		id, systemID, name, accountType      sql.NullString
+		id, systemID, name                   sql.NullString
 		status                               sql.NullString
 		schedulable                          any
-		vendorCode, oauthType                sql.NullString
+		vendorCode                           sql.NullString
 		protocolCode, protocolVersion        sql.NullString
 		healthModel, healthMode              sql.NullString
 		expiresAt, cooldownUntil             sql.NullString
@@ -163,8 +162,8 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 		capabilityDomain                     sql.NullString
 	)
 	row := s.db.QueryRowContext(ctx, s.bind(query), accountID)
-	if err := row.Scan(&id, &systemID, &name, &accountType, &status, &schedulable,
-		&vendorCode, &oauthType, &protocolCode, &protocolVersion,
+	if err := row.Scan(&id, &systemID, &name, &status, &schedulable,
+		&vendorCode, &protocolCode, &protocolVersion,
 		&healthModel, &healthMode, &expiresAt, &cooldownUntil,
 		&lastErrorCode, &lastErrorMessage, &credentials,
 		&authzID, &sourceID, &authzOwner,
@@ -238,7 +237,6 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 	view.AccountForTest = accountquality.AccountForTest{
 		ID:                     id.String,
 		Name:                   name.String,
-		Type:                   accountType.String,
 		Status:                 status.String,
 		Schedulable:            truthy(schedulable),
 		BoundGroupID:           boundGroupID.String,
@@ -252,7 +250,6 @@ func (s *Store) LoadAccountForTest(ctx context.Context, accountID string) (*Acco
 	}
 	view.AvailabilityScheduleGate = availabilityScheduleGatePtr
 	view.ProviderCode = vendorCode.String
-	view.OAuthType = oauthType.String
 	view.ProtocolVersion = protocolVersion.String
 	view.HealthCheckModel = healthModel.String
 	view.HealthCheckEndpointMode = healthMode.String
@@ -532,9 +529,9 @@ type CandidateAccount struct {
 	// ProviderProtocolProfileID 由资源账户健康检查连接的 connection_preset_code
 	// 经 exactkeyprobe.ConnectionPresetProfileID 派生（下游 profile_* 形状不变）；
 	// ClientCompatibility 随目标 schema 删除恒为空（codex_responses 兼容画像
-	// 形态按设计退役）。OAuthType 来自 accounts.oauth_type 列。
+	// 形态按设计退役）。account_type/oauth_type 列已随 revision 39 DROP
+	// （PLAN-20261130T030430596Z），账户只剩 API Key 一种形态。
 	ProviderCode              string
-	OAuthType                 string
 	ProviderProtocolProfileID string
 	ClientCompatibility       string
 	ProtocolCode              string
@@ -547,7 +544,7 @@ type CandidateAccount struct {
 	ConnectionModes      []string
 	Credentials          map[string]any
 	APIKeys              []string
-	// SelectedAPIKey 为默认凭据（oauth 取 access_token，api_key 取首把 Key）。
+	// SelectedAPIKey 为默认凭据（无 Key 池条目时使用；API Key 取首把 Key）。
 	SelectedAPIKey string
 	APIKeyEntries  []KeyEntry
 	// ModelMappings 仅用于 hybrid OpenAI 档案。完整载入后由 accountprobe
@@ -591,7 +588,7 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		return nil, err
 	}
 	query := fmt.Sprintf(`
-    SELECT a.id, a.system_account_id, a.name, a.account_type, a.status, a.vendor_code, a.oauth_type,
+    SELECT a.id, a.system_account_id, a.name, a.status, a.vendor_code,
 	  `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
 	  `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
 	      a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.proxy_profile_id,
@@ -599,10 +596,9 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
       a.authorization_instance_authorization_id, a.authorization_instance_source_account_id,
       a.authorization_instance_owner_system_account_id,
 	  src.id AS resource_account_id, src.vendor_code AS resource_vendor_code,
-	  src.oauth_type AS resource_oauth_type,
 	  `+accountidentity.ProtocolCodeSQL("src.id")+` AS resource_protocol_code,
 	  `+accountidentity.ProtocolVersionSQL("src.id")+` AS resource_protocol_version,
-      src.account_type AS resource_type, src.status AS resource_status,
+      src.status AS resource_status,
 	      src.credentials_encrypted AS resource_credentials_encrypted, src.proxy_profile_id AS resource_proxy_profile_id,
 	      COALESCE(a.proxy_pool_id, ''), COALESCE(src.proxy_pool_id, ''),
 	      pool.enabled, lease.proxy_profile_id,
@@ -624,33 +620,33 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
     LIMIT 1
   `, s.table("accounts"), s.table("accounts"), s.table("proxy_pools"), s.table("account_proxy_leases"), s.table("proxy_pool_members"), s.table("proxy_profiles"))
 	var (
-		id, systemID, name, accountType, status              sql.NullString
-		vendor, oauthType, protocolCode, protocolVersion     sql.NullString
-		credentials                                          sql.NullString
-		proxyProfileID                                       sql.NullString
-		availabilityScheduleGate                             sql.NullInt64
-		authzID, sourceID, authzOwner                        sql.NullString
-		resourceAccountID, resourceVendor, resourceOAuthType sql.NullString
-		resourceProtocol, resourceProtocolVersion            sql.NullString
-		resourceType, resourceStatus                         sql.NullString
-		resourceCredentials                                  sql.NullString
-		resourceProxyProfileID                               sql.NullString
-		proxyPoolID, resourceProxyPoolID                     sql.NullString
-		leaseProxyProfileID                                  sql.NullString
-		leaseProxyHealth                                     sql.NullString
-		proxyPoolEnabled, leaseProxyEnabled                  sql.NullBool
-		leaseMemberEnabled                                   sql.NullBool
-		leaseProxyStreak                                     sql.NullInt64
-		configRevision, dispatchRevision                     sql.NullInt64
+		id, systemID, name, status                        sql.NullString
+		vendor, protocolCode, protocolVersion             sql.NullString
+		credentials                                       sql.NullString
+		proxyProfileID                                    sql.NullString
+		availabilityScheduleGate                          sql.NullInt64
+		authzID, sourceID, authzOwner                     sql.NullString
+		resourceAccountID, resourceVendor                 sql.NullString
+		resourceProtocol, resourceProtocolVersion         sql.NullString
+		resourceStatus                                    sql.NullString
+		resourceCredentials                               sql.NullString
+		resourceProxyProfileID                            sql.NullString
+		proxyPoolID, resourceProxyPoolID                  sql.NullString
+		leaseProxyProfileID                               sql.NullString
+		leaseProxyHealth                                  sql.NullString
+		proxyPoolEnabled, leaseProxyEnabled               sql.NullBool
+		leaseMemberEnabled                                sql.NullBool
+		leaseProxyStreak                                   sql.NullInt64
+		configRevision, dispatchRevision                  sql.NullInt64
 	)
 	row := s.db.QueryRowContext(ctx, s.bind(query), accountID)
-	if err := row.Scan(&id, &systemID, &name, &accountType, &status, &vendor, &oauthType,
+	if err := row.Scan(&id, &systemID, &name, &status, &vendor,
 		&protocolCode, &protocolVersion,
 		&configRevision, &dispatchRevision, &credentials, &proxyProfileID, &availabilityScheduleGate,
 		&authzID, &sourceID, &authzOwner,
-		&resourceAccountID, &resourceVendor, &resourceOAuthType,
+		&resourceAccountID, &resourceVendor,
 		&resourceProtocol, &resourceProtocolVersion,
-		&resourceType, &resourceStatus,
+		&resourceStatus,
 		&resourceCredentials, &resourceProxyProfileID,
 		&proxyPoolID, &resourceProxyPoolID, &proxyPoolEnabled, &leaseProxyProfileID,
 		&leaseProxyEnabled, &leaseProxyHealth, &leaseMemberEnabled, &leaseProxyStreak); err != nil {
@@ -679,10 +675,6 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	default:
 		return nil, nil
 	}
-	resourceTypeValue := resourceType.String
-	if resourceTypeValue == "" {
-		resourceTypeValue = accountType.String
-	}
 	resourceCredentialsText := resourceCredentials.String
 	if resourceCredentialsText == "" {
 		resourceCredentialsText = credentials.String
@@ -690,10 +682,6 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	resourceVendorValue := resourceVendor.String
 	if resourceVendorValue == "" {
 		resourceVendorValue = vendor.String
-	}
-	resourceOAuthTypeValue := resourceOAuthType.String
-	if resourceOAuthTypeValue == "" {
-		resourceOAuthTypeValue = oauthType.String
 	}
 	resourceProtocolValue := resourceProtocol.String
 	if resourceProtocolValue == "" {
@@ -707,10 +695,6 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	if err != nil {
 		return nil, nil
 	}
-	// oauth_type 的运行时唯一来源是 accounts.oauth_type 列（设计 §2.1：凭据
-	// 重加密事务已删除 oauth_type 键）；探针请求构造从凭据投影读取该键，
-	// 这里把列值叠入凭据投影，探针侧取值形状保持不变。
-	credentialsMap["oauth_type"] = resourceOAuthTypeValue
 	// 有效代理目标（代理池设计 §5.2/§7.5）：source pool > source profile >
 	// 实例自身 direct profile；实例自身 pool 不参与。池绑定只使用已固化租约
 	// 成员；池停用/租约缺失/成员不可分配时该探针明确失败，不直连。
@@ -772,23 +756,15 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 	profileID, _ := exactkeyprobe.ConnectionPresetProfileID(connectionPreset)
 	entries := s.AccountAPIKeyEntries(credentialsMap)
 	selectedKey := ""
-	if resourceTypeValue == "oauth" || resourceTypeValue == "google_oauth" {
-		if token, _ := credentialsMap["access_token"].(string); token != "" {
-			selectedKey = token
-		} else if token, _ := credentialsMap["refresh_token"].(string); token != "" {
-			selectedKey = token
-		}
-	} else if len(entries) > 0 {
+	if len(entries) > 0 {
 		selectedKey = entries[0].Key
 	}
 	if selectedKey == "" {
 		return nil, nil
 	}
 	apiKeys := make([]string, 0, len(entries))
-	if resourceTypeValue == "api_key" {
-		for _, entry := range entries {
-			apiKeys = append(apiKeys, entry.Key)
-		}
+	for _, entry := range entries {
+		apiKeys = append(apiKeys, entry.Key)
 	}
 	var availabilityScheduleGatePtr *int
 	if availabilityScheduleGate.Valid {
@@ -799,7 +775,6 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		OpenAIAccountCandidate: accountquality.OpenAIAccountCandidate{
 			ID:                  id.String,
 			Name:                name.String,
-			Type:                resourceTypeValue,
 			Status:              status.String,
 			DispatchRevision:    dispatchRevision.Int64,
 			HasDispatchRevision: dispatchRevision.Valid,
@@ -808,7 +783,6 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		AccountOwnerSystemAccountID: accessOwner,
 		CredentialSourceAccountID:   resourceAccountID.String,
 		ProviderCode:                resourceVendorValue,
-		OAuthType:                   resourceOAuthTypeValue,
 		ProviderProtocolProfileID:   profileID,
 		ProtocolCode:                resourceProtocolValue,
 		ProtocolVersion:             resourceProtocolVersionValue,
@@ -1005,7 +979,7 @@ func (s *Store) HasAPIKeyEntry(ctx context.Context, candidate *accountquality.Op
 // LoadAccountForGroupFull 按账户 ID 重载候选凭据（HasAPIKeyEntry 使用）。
 func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (*CandidateAccount, error) {
 	query := fmt.Sprintf(`
-    SELECT a.id, a.name, a.account_type, a.status, a.vendor_code,
+    SELECT a.id, a.name, a.status, a.vendor_code,
       `+accountidentity.ProtocolCodeSQL("a.id")+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL("a.id")+` AS protocol_version,
       a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.system_account_id
@@ -1014,12 +988,12 @@ func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (
     LIMIT 1
   `, s.table("accounts"))
 	var (
-		id, name, accountType, status         sql.NullString
+		id, name, status                      sql.NullString
 		vendor, protocolCode, protocolVersion sql.NullString
 		credentials, systemID                 sql.NullString
 		configRevision, dispatchRevision      sql.NullInt64
 	)
-	if err := s.db.QueryRowContext(ctx, s.bind(query), accountID).Scan(&id, &name, &accountType, &status,
+	if err := s.db.QueryRowContext(ctx, s.bind(query), accountID).Scan(&id, &name, &status,
 		&vendor, &protocolCode, &protocolVersion,
 		&configRevision, &dispatchRevision, &credentials, &systemID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1033,18 +1007,13 @@ func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (
 	}
 	entries := s.AccountAPIKeyEntries(credentialsMap)
 	selectedKey := ""
-	if accountType.String == "oauth" || accountType.String == "google_oauth" {
-		if token, _ := credentialsMap["access_token"].(string); token != "" {
-			selectedKey = token
-		}
-	} else if len(entries) > 0 {
+	if len(entries) > 0 {
 		selectedKey = entries[0].Key
 	}
 	return &CandidateAccount{
 		OpenAIAccountCandidate: accountquality.OpenAIAccountCandidate{
 			ID:                  id.String,
 			Name:                name.String,
-			Type:                accountType.String,
 			Status:              status.String,
 			DispatchRevision:    dispatchRevision.Int64,
 			HasDispatchRevision: dispatchRevision.Valid,
@@ -1085,7 +1054,6 @@ func (s *Store) LoadProbeView(ctx context.Context, req accountquality.ProbeReque
 	view := &accountprobe.View{
 		AccountID:                 account.ID,
 		AccountName:               account.Name,
-		Type:                      candidate.Type,
 		Status:                    candidate.Status,
 		ProviderCode:              candidate.ProviderCode,
 		ProtocolCode:              candidate.ProtocolCode,
@@ -1103,7 +1071,7 @@ func (s *Store) LoadProbeView(ctx context.Context, req accountquality.ProbeReque
 		Credentials:            candidate.Credentials,
 		SelectedAPIKey:         candidate.SelectedAPIKey,
 		QuotaRecoveryPolicy:    candidate.QuotaRecoveryPolicy,
-		NormalizeEndpointModes: NormalizedEndpointModes(candidate.ProtocolCode, candidate.Type, candidate.ConnectionModes),
+		NormalizeEndpointModes: NormalizedEndpointModes(candidate.ProtocolCode, candidate.ConnectionModes),
 		ProxyURL:               candidate.ProxyURL,
 	}
 	entries := make([]accountprobe.KeyEntry, 0, len(candidate.APIKeyEntries))
@@ -1127,7 +1095,6 @@ func AssembleProbeView(account *AccountForTestView, candidate *CandidateAccount)
 	return &accountprobe.View{
 		AccountID:                 account.ID,
 		AccountName:               account.Name,
-		Type:                      candidate.Type,
 		Status:                    candidate.Status,
 		ProviderCode:              candidate.ProviderCode,
 		ProtocolCode:              candidate.ProtocolCode,
@@ -1145,7 +1112,7 @@ func AssembleProbeView(account *AccountForTestView, candidate *CandidateAccount)
 		Credentials:            candidate.Credentials,
 		SelectedAPIKey:         candidate.SelectedAPIKey,
 		QuotaRecoveryPolicy:    candidate.QuotaRecoveryPolicy,
-		NormalizeEndpointModes: NormalizedEndpointModes(candidate.ProtocolCode, candidate.Type, candidate.ConnectionModes),
+		NormalizeEndpointModes: NormalizedEndpointModes(candidate.ProtocolCode, candidate.ConnectionModes),
 		ProxyURL:               candidate.ProxyURL,
 		APIKeyEntries:          candidateKeyEntries(candidate),
 	}
@@ -1275,9 +1242,10 @@ func textCredential(credentials map[string]any, key string) string {
 
 // NormalizedEndpointModes 等价 normalizeGatewayEndpointModesForRuntime 的窄投影：
 // 连接声明的 endpoint modes（account_endpoint_modes，设计 §2.1）有效值过滤，
-// 空/无效回落协议默认（默认分支按探针视图的协议/类型；protocolCode 传候选凭据
-// 来源账户的协议）。旧 credentials.supported_endpoint_modes 输入随凭据契约删除。
-func NormalizedEndpointModes(protocolCode, accountType string, connectionModes []string) map[accountprobe.EndpointMode]bool {
+// 空/无效回落协议默认（默认分支按探针视图的协议；protocolCode 传候选凭据
+// 来源账户的协议）。旧 credentials.supported_endpoint_modes 输入随凭据契约删除，
+// OAuth 账户类型分支随类型维度退场（PLAN-20261130T030430596Z）。
+func NormalizedEndpointModes(protocolCode string, connectionModes []string) map[accountprobe.EndpointMode]bool {
 	modes := map[accountprobe.EndpointMode]bool{}
 	addDefaults := func() {
 		switch {
@@ -1289,9 +1257,6 @@ func NormalizedEndpointModes(protocolCode, accountType string, connectionModes [
 			modes[accountprobe.ModeGenerateContentSSE] = true
 			modes[accountprobe.ModeInteractionsJSON] = true
 			modes[accountprobe.ModeInteractionsSSE] = true
-		case accountType == "oauth":
-			modes[accountprobe.ModeResponsesJSON] = true
-			modes[accountprobe.ModeResponsesSSE] = true
 		default:
 			modes[accountprobe.ModeChatJSON] = true
 			modes[accountprobe.ModeChatSSE] = true

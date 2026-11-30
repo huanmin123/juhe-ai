@@ -6,6 +6,7 @@ import {
   GLM_PROVIDER_CODE,
   GPT_VENDOR_CODE,
   MINIMAX_PROVIDER_CODE,
+  MOONSHOT_PROVIDER_CODE,
   QWEN_PROVIDER_CODE,
   VOLCENGINE_PROVIDER_CODE,
   XAI_PROVIDER_CODE,
@@ -24,7 +25,8 @@ const builtinProviderNames = new Map<string, string>([
   [GEMINI_PROVIDER_CODE, 'Google Gemini'],
   [MINIMAX_PROVIDER_CODE, 'MiniMax'],
   [VOLCENGINE_PROVIDER_CODE, '火山引擎'],
-  [QWEN_PROVIDER_CODE, '通义千问']
+  [QWEN_PROVIDER_CODE, '通义千问'],
+  [MOONSHOT_PROVIDER_CODE, 'Kimi']
 ])
 
 type ProviderDisplaySource = Pick<ProviderDefinition, 'code' | 'name'>

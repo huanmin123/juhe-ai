@@ -31,35 +31,27 @@ func w2NativeDoc(accounts, proxies []map[string]any) map[string]any {
 	}
 }
 
-// w2APIKeyAccount 构造一条能通过全链路校验的 openai api_key 导入账户。
-// B1 断点批（设计 §8 wire schema）：连接集合与健康检查三件套显式提交。
+// w2APIKeyAccount 构造一条能通过全链路校验的 openai API Key 导入账户
+// （v3 单协议 + 顶层 baseUrl；旧 connections/档案键不再属于 v3 文档）。
 func w2APIKeyAccount(name, groupName string) map[string]any {
 	return map[string]any{
-		"ref":                       "acc-" + name,
-		"name":                      name,
-		"providerCode":              "gpt",
-		"providerProtocolProfileId": openAICompatibleProfileID,
-		"type":                      "api_key",
-		"status":                    "active",
-		"groupName":                 groupName,
-		"connections": []any{map[string]any{
-			"connectionPresetCode": "gpt_openai_v1",
-			"baseUrl":              "https://api.openai.com/v1",
-			"endpointModes":        []any{"chat_json", "chat_sse"},
-			"enabled":              true,
-		}},
+		"ref":              "acc-" + name,
+		"name":             name,
+		"providerCode":     "gpt",
+		"protocolFamily":   "openai",
+		"capabilityDomain": "chat",
+		"baseUrl":          "https://api.openai.com/v1",
+		"status":           "active",
+		"groupName":        groupName,
 		// P2b2 v2 wire：supportedModels 是 {model, matchMode} 对象数组；显式
 		// 提交使检查模型 gpt-4o-mini 仍是 exact 成员（缺省回填走 registry）。
 		"supportedModels": []any{
 			map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
 			map[string]any{"model": "gpt-4.1", "matchMode": "exact"},
 		},
-		"healthCheckConnectionPresetCode": "gpt_openai_v1",
-		"healthCheckEndpointMode":         "chat_json",
-		"healthCheckModel":                "gpt-4o-mini",
+		"healthCheckModel": "gpt-4o-mini",
 		"credentials": map[string]any{
-			"api_key":  "sk-import-" + name,
-			"base_url": "https://api.openai.com/v1",
+			"api_key": "sk-import-" + name,
 		},
 	}
 }
@@ -128,7 +120,7 @@ func TestW2ImportPreviewNativeSuccess(t *testing.T) {
 		t.Fatalf("账户项回显字段不一致：%+v", item)
 	}
 	if item.ProviderCode == nil || *item.ProviderCode != openAICompatibleProvider ||
-		item.ProviderProtocolProfileID == nil || *item.ProviderProtocolProfileID != openAICompatibleProfileID ||
+		item.ProtocolFamily == nil || *item.ProtocolFamily != "openai" ||
 		item.ProtocolCode == nil || *item.ProtocolCode != "openai" || item.ProtocolVersion == nil || *item.ProtocolVersion != "v1" {
 		t.Fatalf("协议档案回显不一致：%+v", item)
 	}
@@ -152,8 +144,8 @@ func TestW2ImportPreviewRootValidation(t *testing.T) {
 		{"非对象内容", "hello", "导入内容必须是 JSON 对象"},
 		{"未知字段", map[string]any{"type": accountImportProtocolType, "version": float64(1), "extra": 1, "accounts": []any{w2APIKeyAccount("a", "g")}}, "导入内容包含未知字段：extra"},
 		{"type 错误", map[string]any{"type": "other", "version": float64(1), "accounts": []any{}}, "type 必须是 " + accountImportProtocolType},
-		{"version 缺失", map[string]any{"type": accountImportProtocolType, "accounts": []any{}}, "version 必须是 1 或 2"},
-		{"version 越界", map[string]any{"type": accountImportProtocolType, "version": float64(3), "accounts": []any{}}, "version 必须是 1 或 2"},
+		{"version 缺失", map[string]any{"type": accountImportProtocolType, "accounts": []any{}}, "version 必须是 1、2 或 3"},
+		{"version 越界", map[string]any{"type": accountImportProtocolType, "version": float64(4), "accounts": []any{}}, "version 必须是 1、2 或 3"},
 		{"proxies 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(1), "proxies": "x", "accounts": []any{w2APIKeyAccount("a", "g")}}, "proxies 必须是数组"},
 		{"accounts 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(1), "accounts": 3}, "accounts 必须是数组"},
 		{"accounts 为空", map[string]any{"type": accountImportProtocolType, "version": float64(1)}, "accounts 至少需要 1 条账户"},
@@ -203,14 +195,12 @@ func TestW2ImportPreviewFieldValidation(t *testing.T) {
 		message string
 	}{
 		{"providerCode 缺失", map[string]any{"name": "a", "type": "api_key", "status": "active", "groupName": "g", "credentials": map[string]any{}}, "账户 providerCode 不能为空"},
-		{"type 缺失", map[string]any{"providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID, "name": "a", "status": "active", "groupName": "g"}, "账户 type 不能为空"},
 		{"status 不支持", w2WithField(w2APIKeyAccount("a", "g"), "status", "flying"), "账户状态不支持：flying"},
 		{"名称为空", w2WithField(w2APIKeyAccount("a", "g"), "name", "  "), "账户名称不能为空"},
 		{"concurrencyLimit 非整数", w2WithField(w2APIKeyAccount("a", "g"), "concurrencyLimit", "10"), "账户 concurrencyLimit必须是整数"},
 		{"concurrencyLimit 为零", w2WithField(w2APIKeyAccount("a", "g"), "concurrencyLimit", float64(0)), "账户 concurrencyLimit必须是大于 0 的整数"},
 		{"priority 为负", w2WithField(w2APIKeyAccount("a", "g"), "priority", float64(-1)), "账户 priority必须是大于等于 0 的整数"},
 		{"supportedModels 非数组", w2WithField(w2APIKeyAccount("a", "g"), "supportedModels", "gpt"), "账户 supportedModels必须是非空 { model, matchMode } 对象数组"},
-		{"healthCheckEndpointMode 不支持", w2WithField(w2APIKeyAccount("a", "g"), "healthCheckEndpointMode", "grpc"), "账户 healthCheckEndpointMode必须是支持的 JSON 或 Streaming 请求形态"},
 		{"tags 类型错误", w2WithField(w2APIKeyAccount("a", "g"), "tags", "tag"), "账户 tags必须是字符串数组"},
 		{"tags 超长", w2WithField(w2APIKeyAccount("a", "g"), "tags", []any{strings.Repeat("标", maxTagNameLength+1)}), "账户 tags单个标签不能超过 40 个字符"},
 		{"tags 超数量", w2WithField(w2APIKeyAccount("a", "g"), "tags", w2RepeatedTags(maxTagsPerAccount+1)), "账户 tags单个账户最多配置 24 个标签"},
@@ -291,7 +281,6 @@ func TestW2ImportPreviewProviderValidation(t *testing.T) {
 	}{
 		{"不支持的供应商", w2WithField(w2APIKeyAccount("a", "g"), "providerCode", "nope"), "不支持的供应商：nope"},
 		{"供应商停用", map[string]any{"providerCode": "offprov", "providerProtocolProfileId": "prof-off", "name": "a", "type": "api_key", "status": "active", "groupName": "g"}, "供应商已停用：offprov"},
-		{"profile 为空", w2WithField(w2APIKeyAccount("a", "g"), "providerProtocolProfileId", ""), "账户 providerProtocolProfileId 不能为空"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -304,6 +293,14 @@ func TestW2ImportPreviewProviderValidation(t *testing.T) {
 				t.Fatalf("消息缺少 %q：%s", testCase.message, w2Messages(item))
 			}
 		})
+	}
+
+	// v3：providerProtocolProfileId 可省略，协议族由 vendor × 域派生。
+	emptyProfile := w2WithField(w2APIKeyAccount("a", "g"), "providerProtocolProfileId", "")
+	result := w2Preview(t, env, w2NativeDoc([]map[string]any{emptyProfile}, nil), "", ImportOptions{}, adminID)
+	item := w2Item(t, result, 0)
+	if item.Action != importActionCreate {
+		t.Fatalf("省略协议档案应可创建：%s %s", item.Action, w2Messages(item))
 	}
 }
 

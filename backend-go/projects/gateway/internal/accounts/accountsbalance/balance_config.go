@@ -205,7 +205,6 @@ func EffectiveAccountApiKeyCount(credentials accountscore.Credentials) int {
 
 // BalanceCapabilityInput mirrors AccountBalanceCapabilityInput.
 type BalanceCapabilityInput struct {
-	AccountType        string
 	Credentials        accountscore.Credentials
 	AuthorizedInstance bool
 }
@@ -220,9 +219,6 @@ func ValidateAccountBalanceCapability(account BalanceCapabilityInput, enabled bo
 			return false, BalanceConfigError("授权实例不能配置上游余额查询")
 		}
 		return false, nil
-	}
-	if enabled && account.AccountType != "api_key" {
-		return false, BalanceConfigError("上游余额查询仅支持 API Key 账户")
 	}
 	if !enabled {
 		return false, nil

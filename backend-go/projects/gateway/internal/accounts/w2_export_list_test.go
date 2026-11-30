@@ -74,7 +74,7 @@ func TestW2ExportByIDAndFilters(t *testing.T) {
 		}
 	})
 	t.Run("按筛选导出与空结果", func(t *testing.T) {
-		body := `{"filters":{"keyword":"导出","providerCode":"gpt","type":"api_key","status":"active","schedulable":true}}`
+		body := `{"filters":{"keyword":"导出","providerCode":"gpt","status":"active","schedulable":true}}`
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/export", body)
 		if code != http.StatusOK {
 			t.Fatalf("筛选导出：%d %v", code, payload)

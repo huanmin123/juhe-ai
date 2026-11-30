@@ -72,7 +72,6 @@ describe('accountListParams', () => {
       providerCode: 'openai',
       groupId: 'g-1',
       tagIds: ['t-1', 't-2', 't-1'],
-      type: 'oauth',
       status: ['active', 'all', 'disabled', ' '],
       schedulable: 'enabled',
       sorts: [
@@ -89,7 +88,6 @@ describe('accountListParams', () => {
       providerCode: 'openai',
       groupId: 'g-1',
       tagIds: 't-1,t-2',
-      type: 'oauth',
       status: 'active,disabled',
       schedulable: 'enabled',
       sorts: 'name:desc,priority:asc'
@@ -97,7 +95,7 @@ describe('accountListParams', () => {
   })
 
   it('过滤 all 值与空串', () => {
-    expect(accountListParams({ providerCode: 'all', type: 'all', schedulable: 'all', status: 'all', keyword: '' })).toBeUndefined()
+    expect(accountListParams({ providerCode: 'all', schedulable: 'all', status: 'all', keyword: '' })).toBeUndefined()
   })
 
   it('includeSystemAccount=false 时剥离 systemAccountId', () => {
@@ -125,7 +123,6 @@ describe('accountOptionsParams', () => {
       keyword: 'k',
       limit: 20,
       providerCode: 'all',
-      type: 'oauth',
       schedulable: 'enabled'
     }
     expect(accountOptionsParams(params)).toEqual({
@@ -133,7 +130,6 @@ describe('accountOptionsParams', () => {
       ids: 'a-1',
       keyword: 'k',
       limit: 20,
-      type: 'oauth',
       schedulable: 'enabled'
     })
   })

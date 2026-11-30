@@ -1,12 +1,10 @@
 package cleanuprepo
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/retention"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 )
 
@@ -259,63 +257,10 @@ var (
 	}
 )
 
-// UpsertAccountUsageSnapshots 照 upsertAccountUsageSnapshots：owners 归属查自
-// business 库 accounts（Node loadAccountSystemAccountIds）。
-func (s *RecordCleanupStore) UpsertAccountUsageSnapshots(ctx context.Context, business *DB, inputs []retention.AccountUsageSnapshotUpsertInput) error {
-	if len(inputs) == 0 {
-		return nil
-	}
-	now := s.nowIso()
-	tx, err := s.Stats.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, input := range inputs {
-		updatedAt := input.UpdatedAt
-		if updatedAt == "" {
-			updatedAt = now
-		}
-		if _, ok := parseInstant(updatedAt); !ok {
-			return fmt.Errorf("账户用量快照 updatedAt必须是带 Z 或数值 offset 的 RFC3339 时间")
-		}
-		ownerRows, err := queryRows(ctx, business, business.Bind(fmt.Sprintf(
-			`SELECT system_account_id FROM %s WHERE id = ?`, business.Table("juhe_business", "accounts"))), input.AccountID)
-		if err != nil {
-			return err
-		}
-		if len(ownerRows) == 0 {
-			return fmt.Errorf("账户用量快照缺少账户归属：%s", input.AccountID)
-		}
-		systemAccountID := textOf(ownerRows[0]["system_account_id"])
-		snapshotJSON, err := jsonMarshal(input.Snapshot)
-		if err != nil {
-			return err
-		}
-		// 快照 upsert（account-usage-snapshot.repository.ts 的 PG 分支
-		// 逐字段对照；SQLite 裸表名分支已随 SQLite 形态退役删除）。
-		snapshotStatement := `
-      INSERT INTO juhe_stats.account_usage_snapshots (
-        system_account_id, account_id, kind, source, snapshot_json, refresh_status,
-        last_success_at, last_error_message, updated_at, created_at
-      )
-      VALUES (?, ?, ?, ?, ?, 'fresh', ?, NULL, ?, ?)
-      ON CONFLICT(system_account_id, account_id, kind) DO UPDATE SET
-        system_account_id = EXCLUDED.system_account_id,
-        source = EXCLUDED.source,
-        snapshot_json = EXCLUDED.snapshot_json,
-        refresh_status = 'fresh',
-        last_success_at = EXCLUDED.last_success_at,
-        last_error_message = NULL,
-        updated_at = EXCLUDED.updated_at
-		`
-		if _, err := tx.ExecContext(ctx, s.Stats.Bind(snapshotStatement),
-			systemAccountID, input.AccountID, input.Kind, input.Source, snapshotJSON, updatedAt, updatedAt, now); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
+// UpsertAccountUsageSnapshots 已随 OAuth 用量快照通道退场删除
+//（PLAN-20261130T030430596Z）：account_usage_snapshots.kind 收窄为
+// ('relay_balance')，jobs 侧不再接受 openai_codex/xai_grok/anthropic_claude
+// 快照写入；relay_balance 行由余额投影任务直接 UPSERT。
 
 // timeKeyValue 取 statsagg.UsageStatsTimeKeys 的 bucket valueKey 值
 // （statsagg 的 timeValue 为包内私有，这里按同一映射展开）。

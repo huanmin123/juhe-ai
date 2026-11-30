@@ -65,10 +65,9 @@ type ModelsListResponse struct {
 }
 
 // UpstreamAccount 是路由与亲和层需要的账户最小投影（对齐
-// DispatchAccountSecret；api_key 与 google_oauth 账户支持 Gemini 原生转发）。
+// DispatchAccountSecret；API Key 账户支持 Gemini 原生转发）。
 type UpstreamAccount struct {
 	ID                        string
-	Type                      string
 	BaseURL                   string
 	ProviderCode              string
 	ProviderProtocolProfileID string
@@ -228,9 +227,6 @@ func RequestIndicatesSSE(r *http.Request, bodyStream bool) bool {
 // BuildUpstreamURLsForAccount 对齐 buildGeminiUpstreamUrlsForAccount。
 // modelsProbe 对齐 isGatewayUpstreamModelsProbe（由编排层标记的模型探测请求）。
 func BuildUpstreamURLsForAccount(account UpstreamAccount, r *http.Request, modelsProbe bool) []string {
-	if account.Type != "api_key" && account.Type != "google_oauth" {
-		return nil
-	}
 	if !IsNativeRequest(r) {
 		return nil
 	}

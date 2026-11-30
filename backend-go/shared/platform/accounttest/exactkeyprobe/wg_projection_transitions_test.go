@@ -5,7 +5,6 @@ package exactkeyprobe
 
 import (
 	"testing"
-	"time"
 )
 
 // TestVerifyResponseSSEDispatch 覆盖 verifyResponse 的 SSE 分派（走顶层
@@ -32,11 +31,6 @@ func TestVerifyResponseSSEDispatch(t *testing.T) {
 	if err := verifyResponse(wgSSEInput("interactions_sse", "gemini", "profile_gemini_native_v1beta"), testChallenge, []byte(goodInteractions)); err != nil {
 		t.Fatalf("interactions_sse 分派: %v", err)
 	}
-	// OAuth 过期分支（validateInput）。
-	oauth := wgSSEInput("responses_sse", "gpt", "profile_gpt_openai_v1")
-	oauth.Type = "oauth"
-	oauth.OAuthExpiresAt = ptrTime(time.Now().Add(-time.Minute))
-	if err := validateInput(oauth, ProbeOptions{}); err == nil {
-		t.Fatal("OAuth token 过期必须报错")
-	}
+	// OAuth token 过期分支已随账户类型维度退场删除
+	//（PLAN-20261130T030430596Z）。
 }

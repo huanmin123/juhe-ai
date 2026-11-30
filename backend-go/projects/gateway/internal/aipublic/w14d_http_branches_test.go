@@ -77,7 +77,7 @@ func TestW14dAccountListValidationForks(t *testing.T) {
 		t.Fatalf("group sentinel: %d", status)
 	}
 	if status, _, _ := env.doAuth(http.MethodGet,
-		base+"?targetUsername=w14duser&type=chat&status=active&schedulable=disabled&keyword=k&page=2&pageSize=10", "", token); status != http.StatusOK {
+		base+"?targetUsername=w14duser&status=active&schedulable=disabled&keyword=k&page=2&pageSize=10", "", token); status != http.StatusOK {
 		t.Fatalf("filtered list: %d", status)
 	}
 }

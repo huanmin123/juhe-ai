@@ -143,6 +143,9 @@
                 </a-tooltip>
               </a-space>
             </template>
+            <template v-else-if="column.key === 'protocolFamily'">
+              <span>{{ importItemProtocolText(record) }}</span>
+            </template>
             <template v-else-if="column.key === 'action'">
               <a-tag :color="actionColor(record.action)">{{ actionText(record.action) }}</a-tag>
             </template>
@@ -212,6 +215,7 @@ import {
   type AccountCapabilityDomain
 } from './accountCapabilityDomains'
 import { accountImportProtocolMarkdown, aiConversionPrompt, importTemplate } from './accountImportProtocol'
+import { accountProtocolFamilyText } from './accountEditFormDisplay'
 
 const props = withDefaults(defineProps<{
   isManagementView: boolean
@@ -268,6 +272,10 @@ function importItemDomainTitle(item: AccountImportItem): string {
     : '服务端按导入包推导的能力域。'
 }
 
+function importItemProtocolText(item: AccountImportItem): string {
+  return item.protocolFamily ? accountProtocolFamilyText(item.protocolFamily) : '-'
+}
+
 // 非对话域账户（媒体域 + 向量/重排域）无后台激活检查途径（生命周期定案 v7）：
 // 导入创建后落 pending_test 需手动启用。按服务端回显的条目域追加提示；字段缺失
 // 或对话域不渲染（导入校验以服务端为准，前端不做域推导）。复用/跳过/失败条目
@@ -298,14 +306,14 @@ const sourceEditorTitle = computed(() => sourceMode.value === 'native' ? '导入
 const sourcePlaceholder = computed(() => sourceMode.value === 'cpa'
   ? '粘贴 CLIProxyAPI config.yaml 或 Codex auth JSON'
   : sourceMode.value === 'native'
-    ? '粘贴 juhe-ai-account-import v1 JSON'
+    ? '粘贴 juhe-ai-account-import v3 JSON'
     : `粘贴 ${sourceModeLabel(sourceMode.value)} 的 JSON 数据`)
 const sourceDescription = computed(() => sourceMode.value === 'native'
-  ? '原生模式只接受 juhe-ai-account-import v1 JSON，并保持严格字段校验。'
-  : `${sourceModeLabel(sourceMode.value)} 模式只提取可确认的 OpenAI 账户；不支持的供应商和非核心字段会在预览中跳过或计数忽略。`)
+  ? '原生模式只接受 juhe-ai-account-import v3 JSON，并保持严格字段校验；读取侧兼容 v1/v2 的 API Key 账户行。'
+  : `${sourceModeLabel(sourceMode.value)} 模式只提取可确认的 OpenAI API Key 账户；OAuth 账户已退役，不支持的供应商和非核心字段会在预览中跳过或计数忽略。`)
 const sourceGuide = computed(() => {
   if (sourceMode.value === 'native') return aiConversionPrompt
-  if (sourceMode.value === 'sub2api') return '支持 Sub2API sub2api-data / sub2api-bundle v1 的 accounts 与 proxies。仅导入 OpenAI API Key/OAuth。来源账户的 supportedModels、healthCheckModel、healthCheckEndpointMode、modelMappings 会透传为账户的支持模型 / 健康检查 / 模型映射配置；同时适用于账户声明的上游原名与末尾单星通配。'
+  if (sourceMode.value === 'sub2api') return '支持 Sub2API sub2api-data / sub2api-bundle v1 的 accounts 与 proxies。仅导入 OpenAI API Key 账户；OAuth 账户记录跳过并提示「OAuth 账户已退役」。来源账户的 supportedModels、healthCheckModel、modelMappings 会透传为账户的支持模型 / 健康检查 / 模型映射配置；同时适用于账户声明的上游原名与末尾单星通配。'
   if (sourceMode.value === 'newapi') return '支持 NewAPI Channel JSON。仅识别来源定义中明确的 OpenAI Channel，key 映射为 API Key。Channel 的 models 字段映射为账户 exact 支持项（去空白、去重、保序）；目录不参与导入门禁。'
   if (sourceMode.value === 'oneapi') return '支持 One-API Channel JSON。仅识别 OpenAI Channel，数字 type 不做跨项目猜测。Channel 的 models 字段映射为账户 exact 支持项（去空白、去重、保序）；目录不参与导入门禁。'
   return '支持 CLIProxyAPI config.yaml 中 codex-api-key、openai-compatibility，以及 type=codex 的 auth JSON。不读取来源模型列表。'
@@ -362,7 +370,7 @@ const accountColumns = [
   { title: '#', dataIndex: 'index', key: 'index', width: 64 },
   { title: '账户名称', dataIndex: 'name', key: 'name', width: 180 },
   { title: '供应商', dataIndex: 'providerCode', key: 'providerCode', width: 100 },
-  { title: '类型', dataIndex: 'accountType', key: 'accountType', width: 90 },
+  { title: '协议', dataIndex: 'protocolFamily', key: 'protocolFamily', width: 90 },
   { title: '分组', dataIndex: 'groupName', key: 'groupName', width: 140 },
   { title: '动作', key: 'action', width: 100 },
   { title: '提示', key: 'message', width: 260 }
@@ -408,7 +416,7 @@ async function copySourceExample() {
 
 function downloadProtocolMarkdown() {
   const timestamp = new Date().toISOString().slice(0, 10)
-  downloadTextFile(`juhe-ai-account-import-v1-${timestamp}.md`, accountImportProtocolMarkdown, 'text/markdown;charset=utf-8')
+  downloadTextFile(`juhe-ai-account-import-v3-${timestamp}.md`, accountImportProtocolMarkdown, 'text/markdown;charset=utf-8')
   message.success('协议说明 Markdown 已导出')
 }
 

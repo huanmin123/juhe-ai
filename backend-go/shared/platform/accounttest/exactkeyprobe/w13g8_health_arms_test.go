@@ -36,13 +36,13 @@ func TestW13G8DecryptJSONObjectArms(t *testing.T) {
 // 的全部校验失败臂。
 func TestW13G8ValidateDirectAuthorizationArms(t *testing.T) {
 	now := time.Date(2026, 9, 18, 12, 0, 0, 0, time.UTC)
-	validAccount := DirectAccount{ID: "w13g8-acc", ConfigRevision: 1, DispatchRevision: 1, Type: "api_key", Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", EndpointMode: "responses_json", Status: "active", Schedulable: true}
+	validAccount := DirectAccount{ID: "w13g8-acc", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", EndpointMode: "responses_json", Status: "active", Schedulable: true}
 	validSource := func() *DirectSource {
 		credentials, err := EncryptV1Envelope("w13g8-secret", []byte(`{"api_key":"sk-w13g8"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &DirectSource{ID: "w13g8-src", ConfigRevision: 1, Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: credentials}
+		return &DirectSource{ID: "w13g8-src", ConfigRevision: 1, Provider: "gpt", ProtocolProfileID: "profile_gpt_openai_v1", Status: "active", Schedulable: true, CredentialsEncrypted: credentials}
 	}
 	validAuthorization := func() *DirectAuthorization {
 		return &DirectAuthorization{ID: "w13g8-auth", Status: "active"}

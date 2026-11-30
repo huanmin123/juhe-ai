@@ -78,7 +78,7 @@ func TestWCParseAccountUpdateBodyErrors(t *testing.T) {
 		{"providerCode 过长", "providerCode", strings.Repeat("p", 61)},
 		{"profileId 过长", "providerProtocolProfileId", strings.Repeat("p", 121)},
 		{"name 非字符串", "name", 1.5},
-		{"type 非字符串", "type", 1.5},
+		{"protocolFamily 非字符串", "protocolFamily", 1.5},
 		{"baseUrl 非字符串", "baseUrl", 1.5},
 		{"apiKey 非字符串", "apiKey", 1.5},
 		{"status 非法", "status", "bogus"},
@@ -127,7 +127,7 @@ func TestWCParseAccountDeleteBodyErrors(t *testing.T) {
 // TestWCParseAccountAddLimits：account add 的并发/优先级边界。
 func TestWCParseAccountAddLimits(t *testing.T) {
 	base := map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p",
-		"providerProtocolProfileId": "pf", "name": "n", "type": "api_key", "baseUrl": "u", "apiKey": "k"}
+		"providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k"}
 	if _, issue := parseAccountAddBody(mergeBody(base, "priority", -1.0)); issue != zodNumberMin(0) {
 		t.Fatalf("priority 下限: %q", issue)
 	}

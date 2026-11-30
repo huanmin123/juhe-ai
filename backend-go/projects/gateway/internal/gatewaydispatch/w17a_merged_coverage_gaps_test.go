@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayoauthcodex"
@@ -359,14 +358,6 @@ func TestW17aGatewayUpstreamSmallGaps(t *testing.T) {
 	emptyPathReq := gatewaypreauth.NewGatewayRequest(&http.Request{Method: http.MethodPost, URL: &url.URL{}})
 	if gatewayupstream.IsOpenAIOAuthCodexCompactRequest(emptyPathReq) {
 		t.Fatal("空 path 不应判为 compact")
-	}
-	// usage snapshot：无归一化数据时提前返回。
-	payload := gatewayupstream.BuildOpenAICodexUsageSnapshotPayload(gatewayupstream.OpenAICodexUsageSnapshot{}, time.Now(), "w17a-unit")
-	if _, ok := payload["codex_usage_updated_at"]; !ok {
-		t.Fatal("payload 应包含更新时间")
-	}
-	if _, ok := payload["codex_5h_used_percent"]; ok {
-		t.Fatal("空 snapshot 不应产生 5h 指标")
 	}
 	// 全局并发 governor：容量 0 → nil；取消的 ctx → 错误。
 	if governor := gatewayupstream.NewBoundedConcurrencyGovernor(0); governor != nil {

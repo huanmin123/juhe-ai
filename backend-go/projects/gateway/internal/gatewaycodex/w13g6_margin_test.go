@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -230,15 +229,6 @@ func TestW13g6CompactionContractArms(t *testing.T) {
 	}
 	if !requestBodyHasCompactionTrigger(big) {
 		t.Fatal("prefix compaction trigger must be detected")
-	}
-}
-
-func TestW13g6CodexUsageHeadersSecondaryWindow(t *testing.T) {
-	headers := http.Header{}
-	headers.Set("x-codex-secondary-window-minutes", "321.7")
-	snapshot := ParseOpenAICodexUsageHeaders(headers, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	if snapshot == nil || snapshot.SecondaryWindowMinutes == nil || *snapshot.SecondaryWindowMinutes != 321 {
-		t.Fatalf("secondary window snapshot: %+v", snapshot)
 	}
 }
 

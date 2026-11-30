@@ -1,6 +1,5 @@
 import type {
   AccountSummary,
-  AccountType,
   ProviderProtocolProfileDefinition,
   ProviderModelApiProtocol,
   ProviderModelPricing,
@@ -8,7 +7,6 @@ import type {
   ProviderModelServiceTier
 } from '@/types/domain'
 import { asString } from './accountBasicFormatters'
-import { accountProviderProtocolKind } from './accountProviderCapabilities'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { AccountFormModel } from './accountFormTypes'
 import { normalizeAccountModelMappings } from './accountModelMappingInput'
@@ -56,13 +54,10 @@ export function providerModelsToOptions(models: ProviderModelPricing[]): Account
 export function providerModelsForProtocolProfile(
   models: AccountModelSelectOption[],
   profile?: ProviderProtocolProfileDefinition,
-  accountType?: AccountType,
   capabilityDomain?: AccountCapabilityDomain
 ): AccountModelSelectOption[] {
-  // v8-C：仅保留协议层过滤（域 mode 过滤之后的协议正确性）。gpt api_key 追加
-  // 'images' 的分支已随对话域纯粹化（v8-A）删除——对话账户不再经此放行
-  // image-only 模型，图像域账户由域 mode 过滤 + 媒体域 token 过滤承担。
-  const allowedProtocols = providerProfileModelProtocols(profile, accountType, capabilityDomain)
+  // v8-C：仅保留协议层过滤（域 mode 过滤之后的协议正确性）。
+  const allowedProtocols = providerProfileModelProtocols(profile, capabilityDomain)
   if (!allowedProtocols.size) return models
   return models.filter((item) => {
     const protocols = item.supportedApiProtocols ?? []
@@ -72,20 +67,12 @@ export function providerModelsForProtocolProfile(
 
 function providerProfileModelProtocols(
   profile?: ProviderProtocolProfileDefinition,
-  accountType?: AccountType,
   capabilityDomain?: AccountCapabilityDomain
 ): Set<ProviderModelApiProtocol> {
   const endpointProtocols = (profile?.endpointFamilies ?? [])
     .map((family) => typeof family === 'string' ? family : family.code)
     .filter((value): value is ProviderModelApiProtocol => Boolean(value))
   if (endpointProtocols.length) {
-    // OpenAI OAuth 的写侧词表只有 Responses 对（后端
-    // openAIFamilyVocabulary("oauth")）：共用 profile 的 endpointFamilies 仍含
-    // chat，但 OAuth 账户不能保存 chat mode，模型下拉也必须收敛到 responses，
-    // 避免把 chat-only 模型展示成可调度支持模型。
-    if (accountType === 'oauth' && accountProviderProtocolKind(profile) === 'openai_v1') {
-      return new Set(['responses'])
-    }
     // 2026-11-27 P5c2：档案 endpointFamilies 现在同时承载 chat 族与五域媒体族
     // （投影装配按域派生），模型下拉按当前域放行：chat 协议始终放行，五域协议
     // 只在其对应域放行（chat 域不出现媒体/向量/重排模型，embedding 域不出现
@@ -101,15 +88,8 @@ function providerProfileModelProtocols(
     }
     // 2026-11-20 向量/重排协议补齐批：endpointFamilies 只表达 chat/responses/
     // 媒体族，向量的 OpenAI 兼容面与 qwen 重排面不在族表内。2026-11-27 P5c2：
-    // 改读 connector-options 投影的 `connectorUsage`（域归属），不再按档案
-    // endpoint modes 反推；五域声明集退役后 endpointModesForProfile 对五域恒空，
-    // 不能再作为协议放行依据。glm / volcengine / xai / deepseek 的投影域不含
-    // embedding/rerank，自然不会放行对应协议。
-    const domains = new Set<string>()
-    for (const [type, usage] of Object.entries(profile?.connectorUsage ?? {})) {
-      if (accountType && type !== accountType) continue
-      for (const connectorDomain of usage?.domains ?? []) domains.add(connectorDomain)
-    }
+    // 改读 connector-options 投影的 `capabilityDomains`（域归属）。
+    const domains = new Set<string>(profile?.capabilityDomains ?? [])
     if (domain === 'embedding' && domains.has('embedding')) protocols.add('embeddings')
     if (domain === 'rerank' && domains.has('rerank')) protocols.add('rerank')
     return protocols

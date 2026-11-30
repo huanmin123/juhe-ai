@@ -133,6 +133,23 @@ type Pricing struct {
 	Source                  string
 }
 
+// CacheAccounting 是请求级的缓存计入语义覆盖（Kimi（moonshot）账号接入
+// 设计「计价」）：同一 vendor 的协议面可能对 InputTokens 是否包含缓存读/写
+// 给出不同事实——Kimi OpenAI 面（Chat/Responses）的 input 总额含缓存，缓存
+// 从普通输入行项扣除；Anthropic Messages 面的 input_tokens 不含缓存
+// （cache_read_input_tokens / cache_creation_input_tokens 独立），不得扣除。
+// provider 级 policy 无法按协议面区分，故由网关在请求维度显式覆盖。
+type CacheAccounting string
+
+const (
+	// CacheAccountingIncluded 表示 InputTokens 已包含缓存读取/写入 token，
+	// 普通输入行项扣除缓存部分（OpenAI 面语义）。
+	CacheAccountingIncluded CacheAccounting = "included"
+	// CacheAccountingExcluded 表示 InputTokens 不含缓存 token（Anthropic
+	// Messages 面语义），缓存读/写各自独立计价，不从输入中扣除。
+	CacheAccountingExcluded CacheAccounting = "excluded"
+)
+
 // CostInput mirrors ProviderBillingCostInput plus the costUsd override the
 // CostBreakdownInput extension carries. nil = Node undefined.
 // TtsInputChars / AudioInputSeconds 是 M1 同步音频计量维度（音频设计 §10）：
@@ -155,6 +172,11 @@ type CostInput struct {
 	ProviderCode string
 	Model        string
 	ServiceTier  string
+	// CacheAccounting 覆盖 provider policy 的缓存计入语义：included/excluded
+	// 在选定 policy 后按请求覆盖 cacheReadIncludedInInput 与
+	// cacheWriteIncludedInInput 两个布尔（拷贝 policy，不改全局）；
+	// 空值跟随 provider policy（其他供应商行为不变）。
+	CacheAccounting CacheAccounting
 
 	InputTokens        *float64
 	OutputTokens       *float64

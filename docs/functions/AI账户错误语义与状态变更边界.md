@@ -14,7 +14,7 @@ HTTP 状态码、错误码、错误类型和正文可以作为脱敏审计事实
 
 ## 2. 状态变更授权来源
 
-账户、Key、代理、模型和供应商的**具体业务语义状态**只能由用户显式配置的账户错误策略，或本文件明确的受控系统继承策略授权变更。账户 `credentials.error_handling_rules` 命中后，可以按用户配置执行切号、限流、临时不可调用或异常动作；这是执行用户意图，不是系统猜测上游语义。当前唯一系统继承例外是 `system.upstream_insufficient_quota`：仅 HTTP `402`/`403`（稳定额度错误码或高置信余额/额度文本），或带稳定额度错误码的 HTTP `429` 时，才进入额度恢复状态；429 不读文本、裸 429 与普通频控（`AccountRateLimitExceeded` 等）不得命中。对支持该语义的 API Key，优先遵守已校验的供应商恢复时间；没有可靠时间时使用账户 `quota_recovery_policy` 的 duration 策略，默认 60 分钟并由账户/Key canonical seed 在恢复间隔的全局窗口内稳定错峰。OAuth / Google OAuth 不消费 API Key reset 字段，默认使用 UTC 每日策略，也可在账户策略中选择受限的 duration、daily 或 weekly 模式和 IANA 时区。系统规则仍优先于账户自定义规则。多 Key 只写失败 fingerprint，通用模式连续确认 30 天后该 Key 进入人工恢复的 `error`。Key 级 `error` 与 `disabled` 都是人工终态：任何被动失败写入（Key 冷却失败登记、Key 级系统额度失败登记，含 UPDATE 与 INSERT ... ON CONFLICT 两条写臂）都必须以 `status NOT IN ('disabled','error')` 守卫跳过，不得把 `error` 改写回 `rate_limited`/`temporary_unavailable`；只有人工恢复动作或本文件授权的匹配恢复证据可以改变它。裸 `403`、泛化 `quota`、权限或内容策略语义不得命中。该规则不写入 `credentials.error_handling_rules`、`system_settings` 或静态 system registry；`quota_recovery_policy` 仅保存账户可配置的恢复参数，授权实例只读继承有效投影。系统还可以依据受控的独立可用性探针写入通用 `temporary_unavailable`，但不得把探针返回的状态码、错误码或正文解释成限流、凭据失效、永久异常等具体原因。
+账户、Key、代理、模型和供应商的**具体业务语义状态**只能由用户显式配置的账户错误策略，或本文件明确的受控系统继承策略授权变更。账户 `credentials.error_handling_rules` 命中后，可以按用户配置执行切号、限流、临时不可调用或异常动作；这是执行用户意图，不是系统猜测上游语义。当前唯一系统继承例外是 `system.upstream_insufficient_quota`：仅 HTTP `402`/`403`（稳定额度错误码或高置信余额/额度文本），或带稳定额度错误码的 HTTP `429` 时，才进入额度恢复状态；429 不读文本、裸 429 与普通频控（`AccountRateLimitExceeded` 等）不得命中。对 API Key，优先遵守已校验的供应商恢复时间；没有可靠时间时使用账户 `quota_recovery_policy` 的 duration 策略，默认 60 分钟并由账户/Key canonical seed 在恢复间隔的全局窗口内稳定错峰。系统规则仍优先于账户自定义规则。多 Key 只写失败 fingerprint，通用模式连续确认 30 天后该 Key 进入人工恢复的 `error`。Key 级 `error` 与 `disabled` 都是人工终态：任何被动失败写入（Key 冷却失败登记、Key 级系统额度失败登记，含 UPDATE 与 INSERT ... ON CONFLICT 两条写臂）都必须以 `status NOT IN ('disabled','error')` 守卫跳过，不得把 `error` 改写回 `rate_limited`/`temporary_unavailable`；只有人工恢复动作或本文件授权的匹配恢复证据可以改变它。裸 `403`、泛化 `quota`、权限或内容策略语义不得命中。该规则不写入 `credentials.error_handling_rules`、`system_settings` 或静态 system registry；`quota_recovery_policy` 仅保存账户可配置的恢复参数，授权实例只读继承有效投影。系统还可以依据受控的独立可用性探针写入通用 `temporary_unavailable`，但不得把探针返回的状态码、错误码或正文解释成限流、凭据失效、永久异常等具体原因。
 
 传输电路是独立的、非语义状态机，只能记录连接失败、响应头未到达、读取中断、超时或完整 framing 等可观察传输事实。业务请求的首个传输失败只能形成待确认事实；账户级升级必须使用隔离的独立证据、租约和 CAS / generation，恢复必须由独立后台传输探针确认。传输电路不得维护 HTTP 状态码、错误码、错误类型或正文关键词白名单。
 
@@ -39,13 +39,13 @@ HTTP 状态码、错误码、错误类型和正文可以作为脱敏审计事实
 
 任意完整 HTTP 响应可以恢复“传输是否可完成”的电路，但不能据此清除用户显式策略产生的业务状态。业务状态的恢复来源必须和其创建来源匹配，不能用另一个无 provenance 的后台任务覆盖。
 
-OAuth Access Token 刷新属于凭据生命周期，不是上游账户健康分类器。Token 端点返回任意非 `2xx`、错误正文、畸形 JSON、缺失字段，或发生网络、代理、timeout 等异常时，只能记录脱敏诊断并有界退避；不得按次数把账户写成 `error` 或永久退出刷新候选。本地可独立验证的凭据缺失、解密失败或配置无法装配可以进入各自明确的配置异常路径，但不能借远端返回内容推断账户死亡。刷新成功只能更新当前代 token，并按匹配 provenance 清理该刷新路径自己创建的状态，不能清理用户显式策略状态。
+OAuth Access Token 刷新链路已于 2026-11-30 随 OAuth 账户退场删除，不属于凭据生命周期、账户健康分类器或状态恢复来源。现行账户只有 API Key，不存在 token 端点错误、刷新成功清理状态或刷新失败降级路径。
 
 用户显式策略创建的 `temporary_unavailable`、`rate_limited` 或 `error` 必须持久保存创建来源、代次和观察边界。普通协议成功、后台健康成功、旧在途慢成功或没有匹配 provenance 的刷新成功都不得提前清除；只有 TTL 到期、同来源明确恢复动作、用户人工恢复，或该状态机文档明确授权的匹配恢复证据可以改变它。请求开始时间和完成时间都不能替代来源匹配，迟到结果必须受 generation / revision / observed-at fencing。
 
 代理连通性检测同样只观察 transport。任意状态码的完整 HTTP framing 都证明本次代理链路可达，状态码只作诊断；只有连接、DNS、TLS、代理隧道、绝对 hard timeout、响应中断或 EOF 前 framing 未完成才能写代理检测 `failed`。没有可测试供应商、worker / 配置异常或预算到期前未形成真实请求时写 `unknown`，不得伪装成代理故障。代理检测结果是诊断元数据，不得因单次状态更新刷新无关的全局选路配置；迟到检测写回必须受代理配置 revision / generation 约束。
 
-代理池（[代理池设计](代理池设计.md) §7.5/§7.6）：池停用、无可用成员、租约缺失/失效是 gateway/只读入口本地解析阶段可确认的 `proxy_pool_unavailable`，属于代理准备失败，不写 `accounts.status`、`cooldown_until`、`schedulable`、优先级、账户健康计数或 OAuth 终态停刷；实际请求已经出站后的 HTTP/transport/协议错误仍按原有账户错误策略执行，不因绑定池而豁免或新增处罚。单次出站失败不得立即改租约或下架成员，池健康只由 `proxy-pool-health` 的可用性探测投影（连续 3 次失败 dead、一次成功恢复）。
+代理池（[代理池设计](代理池设计.md) §7.5/§7.6）：池停用、无可用成员、租约缺失/失效是 gateway/只读入口本地解析阶段可确认的 `proxy_pool_unavailable`，属于代理准备失败，不写 `accounts.status`、`cooldown_until`、`schedulable`、优先级或账户健康计数；实际请求已经出站后的 HTTP/transport/协议错误仍按原有账户错误策略执行，不因绑定池而豁免或新增处罚。单次出站失败不得立即改租约或下架成员，池健康只由 `proxy-pool-health` 的可用性探测投影（连续 3 次失败 dead、一次成功恢复）。
 
 ## 3. 允许的请求侧动作
 
@@ -91,9 +91,9 @@ source-only owner 的 `complete_success` 只清该 generation 中完全匹配的
 
 同一账户的多个 Key 只有在实际命中 `retry_next` 后才能在本请求内继续按池顺序选择；未知失败不得轮换兄弟 Key。跨账户重复的同一物理凭据在一个请求内只允许命中一次；显式重试仍受总墙钟和 attempt 预算约束。安全预算截断与真实 Key 池穷尽必须使用不同审计结果，均不得写成 Key 或账户死亡。
 
-chat 域 `oauth` / `google_oauth` 账户收到完整上游 `401` 且未命中账户级 `error_handling_rules` 的 `401` 规则时，网关允许在当前请求内执行一次凭据生命周期自动刷新重试：进程内按账户单飞（per-account 锁 + 60 秒最小间隔）并与 jobs 定时刷新/保活共用跨进程账户锁（`juhe-ai:{<namespace>:oauth}:lock:oauth-refresh:<account_id>`，`SET NX PX 60s`）调用 `oauthmgmt` 就地刷新，提交使用 DB 现读 revision CAS，CAS 冲突视同刷新已被其他路径完成；锁被其他进程占用时本请求跳过自动刷新（不进入 5 分钟上游失败静默），锁后端不可用时回退既有 PG CAS，管理面手动 `refresh-token` 遇锁占用返回 409；成功后用新凭据在同一账户重试一次（该重试不占用既有同账户 Key 轮换的重试预算，仅受单次请求的总 attempt 预算约束），重试再次 `401` 不得二次刷新；上游换发失败（含 token 端点 `invalid_grant`）后 5 分钟内不再自动刷新并回落既有 `SkipAccount` 换账户行为，本地错误（代理缺失、plan 不支持等）仅本次跳过不进入节流。该路径只属于凭据生命周期，不构成上游语义分类：`401` 触发的是刷新与请求内重试，不写 `accounts.status`、不参与内部账户状态推断，上游响应不改变账户状态与终态的原则不变；账户级 `error_handling_rules` 命中时维持既有规则动作，规则优先于自动刷新；媒体域账户沿用既有自动轮换资格排除，不进入该路径；刷新成功按既有 `oauth_credentials_rotated` 失效面同步清除 runtime cache。
+OAuth / Google OAuth 账户及其 token 刷新、重新授权和 401 自动刷新重试链路已于 2026-11-30 全量退场；`oauthmgmt` 刷新实现、jobs `oauthrefresh` 刷新/保活任务、OAuth 账户锁与 `oauth_credentials_rotated` 失效面均已删除。现行 chat 域账户只有 API Key，完整上游 `401` 只按账户级 `error_handling_rules` 或既有候选切换处理，不存在网关内凭据自动刷新、刷新节流或刷新后同账户重试。
 
-jobs 写入账户 `status`、冷却时间或时间计划闸门后（含 J1 outcome 投影、J4 刷新失败的 error/恢复 active 迁移、cleanuprepo 孤儿账户逻辑删除，以及冷却复测 `account_api_key_runtime_states` 的 Key 成功/失败写和 precheck 账户状态写），在 PG 事务提交成功后按变更账户 ID bump 共享状态序号 `juhe-ai:{<namespace>:oauth}:version:state:account:<account_id>`（只增不减、带 TTL、不依赖时钟）；Key 运行态写按来源账户 + 授权实例展开，`DeferKeyProbe` 只推进 `next_probe_at`，不 bump。gateway `gatewayruntimecache` 每次命中 runtime 缓存时以单次 MGET 同时读取凭据版本与本次派发涉及账户/API Key 的状态序号，任一序号变化即重载 PG 快照，候选过滤仍由既有 SQL 完成。正常路径下一次请求即可见；若状态写入与快照装载并发，该次变化最坏退回既有 60 秒窗口。序号键缺失按 0 处理；Redis 不可用时回退既有 60 秒缓存 TTL，不阻塞请求。写入方不得在 PG 提交前 bump，也不得跳过 bump 后仍宣称跨进程可见；该机制只缩短“PG 已提交状态”的可见延迟，不复制状态机、不改变任何账户状态判定。
+jobs 写入账户 `status`、冷却时间或时间计划闸门后（含 J1 outcome 投影、cleanuprepo 孤儿账户逻辑删除，以及冷却复测 `account_api_key_runtime_states` 的 Key 成功/失败写和 precheck 账户状态写），在 PG 事务提交成功后按变更账户 ID bump 共享状态序号 `juhe-ai:{<namespace>:oauth}:version:state:account:<account_id>`（`oauth` 为历史命名空间名，只增不减、带 TTL、不依赖时钟）；Key 运行态写按来源账户 + 授权实例展开，`DeferKeyProbe` 只推进 `next_probe_at`，不 bump。gateway `gatewayruntimecache` 每次命中 runtime 缓存时以单次 MGET 同时读取凭据版本与本次派发涉及账户/API Key 的状态序号，任一序号变化即重载 PG 快照，候选过滤仍由既有 SQL 完成。正常路径下一次请求即可见；若状态写入与快照装载并发，该次变化最坏退回既有 60 秒窗口。序号键缺失按 0 处理；Redis 不可用时回退既有 60 秒缓存 TTL，不阻塞请求。写入方不得在 PG 提交前 bump，也不得跳过 bump 后仍宣称跨进程可见；该机制只缩短“PG 已提交状态”的可见延迟，不复制状态机、不改变任何账户状态判定。
 
 客户端重试是新的网关请求，不继承上次请求的失败游标。新请求必须基于当时的优先级、质量、速度、可用状态、全局轮换游标和恢复结果重新选择；因此高优先级账户已经恢复时可以重新选择高优先级账户，而不是机械延续到上次失败账户的下一个号码。
 
@@ -121,7 +121,6 @@ Key 冷却探针的 success、transport failure 和 neutral defer 都必须携�
 - 已经向客户端交付真实协议事件、正文或可见输出后，再切换候选并拼接第二份结果；
 - 把业务请求自身的 framing 完整失败直接写成账户/Key 不可用，或把独立探针的失败状态码解释成具体错误语义；
 - 把上游返回的任意错误类别传给客户端，要求客户端承担内部账户状态决策。
-- OAuth token 刷新连续收到远端异常后，把账户升级为永久 `error` 或停止所有自动恢复；
 - 用普通协议成功、低上下文探测或旧在途成功，清除用户显式或系统继承策略创建且 provenance 不匹配的冷却、限流或硬错误；
 - 把某个账户经同一代理发生的 request-local transport failure 写成代理级排除，连带跳过同代理的其他账户；
 
@@ -144,8 +143,8 @@ Key 冷却探针的 success、transport failure 和 neutral defer 都必须携�
 - 同一坏会话并发请求不会把多个正常账户或 Key 写成死亡；
 - 任意状态码互换（例如把 `400`、`401`、`429`、`500`、`503` 互换）不会改变 generic 请求的内部状态动作；
 - 用户显式策略或严格系统额度策略命中时，才会产生配置指定的持久状态；
-- 普通协议成功、低上下文探测、旧在途成功和 OAuth 刷新成功不能清理 provenance 不匹配的用户显式或系统额度硬错误；匹配来源恢复、TTL 和人工恢复分别有 PostgreSQL 并发 fencing 测试（历史双方言时期含 SQLite 对照，已随 2026-10-25 存储收口退役）；
-- OAuth token 端点的 `400/401/403/429/500/503`、错误正文、坏 JSON、缺字段、断连和 timeout 都只形成诊断与有界退避，不把账户写成永久 `error`；
+- 普通协议成功、低上下文探测或旧在途成功不能清理 provenance 不匹配的用户显式或系统额度硬错误；匹配来源恢复、TTL 和人工恢复分别有 PostgreSQL 并发 fencing 测试（历史双方言时期含 SQLite 对照，已随 2026-10-25 存储收口退役）；
+- 远端 HTTP / transport / 解析异常只形成诊断与有界退避，不把账户写成永久 `error`；OAuth token 刷新链路已随账户退场删除；
 - 代理检测对任意完整 HTTP 状态都只记录 transport reachable，连接/TLS/绝对 timeout/读取未完成才失败，无请求事实时为 `unknown`；
 - 同一代理下账户 A 的 request-local transport failure 不得让账户 B 在本请求内被代理级排除；
 - 请求内 Key 排除在新请求开始时清空，不跨请求污染；

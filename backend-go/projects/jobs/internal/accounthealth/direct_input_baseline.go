@@ -11,7 +11,7 @@ import (
 //
 // 直读候选 SQL（direct_input_reader.go）对 account_health_jobs_input_versions
 // 做 INNER JOIN；该表只在事件驱动路径上被惰性创建（gateway 账户写入/授权扇出、
-// jobs OAuth 刷新扇出），没有任何基线播种方。全新部署或整库迁移后的账户从不
+// jobs accountops 健康输入扇出），没有任何基线播种方。全新部署或整库迁移后的账户从不
 // 经过这些事件路径，versions 表恒空，INNER JOIN 把候选筛空，J1 永远无探针可发，
 // account_health_hourly 无源——AI 健康监控页恒为空。
 //
@@ -25,20 +25,21 @@ import (
 
 // directInputBaselineConnectionPresetCodes mirrors direct_input_reader.go 的
 // J1 preset 白名单（供应商解耦：旧 provider code 白名单换轴为健康检查连接的
-// connection_preset_code 值域，两处字面量必须同步演化）。J1 专用映射在共享
-// 10 对对话 preset 之上追加 volcengine_ark/qwen_dashscope（仅 chat 生成
+// connection_preset_code 值域，两处字面量必须同步演化）。共享对话 preset
+// （含 Kimi 两个档案）之上追加 volcengine_ark/qwen_dashscope（仅 chat 生成
 // 形态）。基线播种按 EXISTS 判定，比候选 SQL 的「health-check 优先」单连接
 // 解析略宽——设计上无害（为暂不符合条件的账户预置版本行免二次迁移），最终
 // 资格仍由读取器运行时过滤。
-var directInputBaselineConnectionPresetCodes = [12]string{
+var directInputBaselineConnectionPresetCodes = [13]string{
 	"gpt_openai_v1", "xai_openai_v1", "deepseek_openai_v1", "deepseek_anthropic_v1",
-	"anthropic_v1", "glm_general_openai_v1", "glm_coding_openai_v1", "glm_coding_anthropic_v1",
+	"anthropic_v1", "glm_general_openai_v1", "glm_coding_anthropic_v1",
 	"gemini_openai_chat_v1beta", "gemini_native_v1beta",
+	"moonshot_openai_v1", "moonshot_anthropic_v1",
 	"volcengine_ark", "qwen_dashscope",
 }
 
-// directInputBaselineAccountTypes mirrors direct_input_reader.go:452。
-var directInputBaselineAccountTypes = [3]string{"api_key", "oauth", "google_oauth"}
+// directInputBaselineAccountTypes 已随账户类型维度删除（PLAN-20261130T030430596Z）：
+// account_type 列已 DROP，基线播种只按 API Key 的账户/连接事实判定。
 
 // EnsurePostgresDirectInputBaseline 幂等播种 PG 直读输入基线，返回新插入行数。
 // 在 jobs 启动的直读 reader CheckContract 通过后调用；失败按启动契约 fail-fast。
@@ -74,7 +75,6 @@ func directInputBaselineSQL() string {
 SELECT a.id, 1, $1
 FROM ` + qualifier + `accounts a
 WHERE a.deleted_at IS NULL
-  AND a.account_type IN ('` + joinBaselineList(directInputBaselineAccountTypes[:]) + `')
   AND EXISTS (
     SELECT 1 FROM ` + qualifier + `account_connections c
     WHERE c.account_id = CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.id ELSE a.authorization_instance_source_account_id END

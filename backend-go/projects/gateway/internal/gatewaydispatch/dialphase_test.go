@@ -132,7 +132,6 @@ func newRecordingCircuitAttempt(t *testing.T, accountID string) (*gatewaycircuit
 			ProviderProtocolProfileID: "openai_profile",
 			ProtocolCode:              "openai",
 			ProtocolVersion:           "v1",
-			Type:                      "api_key",
 			APIKey:                    "sk-test",
 		},
 		RequestLane:                 gatewaycircuit.LaneText,

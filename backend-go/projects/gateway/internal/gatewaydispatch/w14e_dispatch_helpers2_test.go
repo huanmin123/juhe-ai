@@ -5,15 +5,11 @@ package gatewaydispatch
 
 import (
 	"context"
-	"net/http"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
-
-func int64PtrW14E(value int64) *int64 { return &value }
 
 func gatewayaccounteffectsCapabilityKeyForW14E() gatewayaccounteffects.CapabilityKey {
 	return gatewayaccounteffects.CapabilityKey{
@@ -27,24 +23,7 @@ func gatewayaccounteffectsCapabilityKeyForW14E() gatewayaccounteffects.Capabilit
 	}
 }
 
-func TestW14EUsageHeadersNumberAndResetArms(t *testing.T) {
-	if numberValueOf("not-a-number") != nil {
-		t.Fatal("invalid number must return nil")
-	}
-	if got := numberValueOf(" 42.5 "); got == nil || *got != 42.5 {
-		t.Fatalf("number value = %v", got)
-	}
-	if got := resetAtFromSeconds(time.UnixMilli(0), nil); got != "" {
-		t.Fatalf("nil seconds reset = %q", got)
-	}
-	negative := int64(-5)
-	if got := resetAtFromSeconds(time.UnixMilli(0), &negative); got == "" {
-		t.Fatal("negative seconds must clamp to zero")
-	}
-	seconds := int64(120)
-	if got := resetAtFromSeconds(time.UnixMilli(0), &seconds); got != "1970-01-01T00:02:00.000Z" {
-		t.Fatalf("reset = %q", got)
-	}
+func TestW14EParseIsoDateArms(t *testing.T) {
 	if parseIsoDate("not-a-date") != nil {
 		t.Fatal("invalid date must return nil")
 	}
@@ -53,46 +32,6 @@ func TestW14EUsageHeadersNumberAndResetArms(t *testing.T) {
 	}
 	if got := parseIsoDate("2026-01-02T03:04:05Z"); got == nil {
 		t.Fatal("strict ISO form must parse")
-	}
-	if got := ParseOpenAICodexUsageHeaders(nil); got != nil {
-		t.Fatal("nil headers must return nil snapshot")
-	}
-	if got := ParseOpenAICodexUsageHeaders(http.Header{"X-Other": {"1"}}); got != nil {
-		t.Fatal("headers without codex data must return nil")
-	}
-	snapshot := ParseOpenAICodexUsageHeaders(http.Header{
-		"X-Codex-Primary-Used-Percent":                 {"10.5"},
-		"X-Codex-Primary-Reset-After-Seconds":          {"3600"},
-		"X-Codex-Primary-Window-Minutes":               {"60"},
-		"X-Codex-Secondary-Used-Percent":               {"20"},
-		"X-Codex-Secondary-Reset-After-Seconds":        {"60"},
-		"X-Codex-Secondary-Window-Minutes":             {"5"},
-		"X-Codex-Primary-Over-Secondary-Limit-Percent": {"1.5"},
-	})
-	if snapshot == nil || snapshot.PrimaryUsedPercent == nil || snapshot.SecondaryWindowMinutes == nil {
-		t.Fatalf("snapshot = %+v", snapshot)
-	}
-	if PersistOpenAICodexUsageHeaders(nil, "acc", http.Header{}, "gateway") {
-		t.Fatal("persist without data must return false")
-	}
-}
-
-func TestW14EAssignNormalizedWindowArms(t *testing.T) {
-	normalized := &NormalizedCodexLimits{}
-	// 窗口分钟非法（<=0）直接跳过。
-	zeroMinutes := codexWindowCandidate{WindowMinutes: int64PtrW14E(0)}
-	assignNormalizedWindow(normalized, "5h", zeroMinutes)
-	// 全空候选跳过。
-	empty := codexWindowCandidate{}
-	assignNormalizedWindow(normalized, "5h", empty)
-	// 5h 与 weekly 各自落位。
-	used := 42.0
-	seconds := int64(3600)
-	minutes := int64(60)
-	assignNormalizedWindow(normalized, "5h", codexWindowCandidate{UsedPercent: &used, ResetAfterSeconds: &seconds, WindowMinutes: &minutes})
-	assignNormalizedWindow(normalized, "7d", codexWindowCandidate{UsedPercent: &used, ResetAfterSeconds: &seconds})
-	if normalized.Used5hPercent == nil || normalized.Used7dPercent == nil {
-		t.Fatalf("normalized = %+v", normalized)
 	}
 }
 

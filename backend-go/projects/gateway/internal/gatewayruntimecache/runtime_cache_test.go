@@ -255,7 +255,7 @@ func testAccount(id string, groupOwner string) OpenAIAccountSecret {
 		ProtocolCode: "openai", ProtocolVersion: "v1",
 		SystemAccountID: groupOwner, AccountOwnerSystemAccountID: groupOwner, GroupOwnerSystemAccountID: groupOwner,
 		AccountAccessType: AccountAccessTypeOwner, GroupAccessType: GroupAccessTypeOwner,
-		Name: "acc-" + id, Type: "api_key", Status: AccountStatusActive,
+		Name: "acc-" + id, Status: AccountStatusActive,
 		ConcurrencyLimit: 5, Priority: 1,
 		ClientCompatibility: "openai_standard", HealthCheckEndpointMode: "chat_json",
 		BaseURL: "https://upstream.test/v1", APIKey: "upstream-secret",

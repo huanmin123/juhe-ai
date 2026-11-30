@@ -31,6 +31,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // usageBridgeConfig carries the bridge budgets (Node record-queue.service.ts
@@ -503,6 +504,19 @@ func chainUsageRecordSnapshot(trafficSource string, snapshot any) any {
 	return snapshot
 }
 
+// chainUsageCacheAccounting 按账号协议档案给出请求级缓存计入语义覆盖
+// （Kimi（moonshot）账号接入设计「计价」）：同一 vendor 的 OpenAI 面
+// InputTokens 含缓存（provider policy 的 included 语义），Anthropic Messages
+// 面 input_tokens 不含缓存（cache_read_input_tokens /
+// cache_creation_input_tokens 独立），必须覆盖为 excluded，否则缓存读会被
+// 重复扣减。其余档案返回空串（跟随 provider policy）。
+func chainUsageCacheAccounting(providerProtocolProfileID string) string {
+	if providerProtocolProfileID == "profile_moonshot_anthropic_v1" {
+		return string(billing.CacheAccountingExcluded)
+	}
+	return ""
+}
+
 func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayresponse.CompletedAttemptInput) {
 	if u.recorder == nil {
 		return
@@ -652,6 +666,9 @@ func (u *chainFinalizationUsage) RecordCompletedUpstreamAttempt(input gatewayres
 		// 由请求 size 归桶，QuantitySource 区分上游 data[]/请求 n。
 		ResolutionTier: input.Usage.ResolutionTier,
 		QuantitySource: record.QuantitySource,
+		// 缓存计入语义按账号协议档案覆盖（Kimi Anthropic Messages 面
+		// excluded）；其余账户留空跟随 provider policy。
+		CacheAccounting: chainUsageCacheAccounting(providerProtocolProfileID),
 	}
 	pricingFacts := gatewayusage.PricingFacts{}
 	pricingResolved := false

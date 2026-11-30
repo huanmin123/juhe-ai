@@ -9,31 +9,6 @@ import (
 	"time"
 )
 
-func TestDirectInputAcceptsOAuthResponsesSSE(t *testing.T) {
-	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
-	err := validateDirectAccount(DirectAccount{
-		ID:                   "oauth-account",
-		ConfigRevision:       1,
-		DispatchRevision:     1,
-		Provider:             "gpt",
-		Type:                 "oauth",
-		Status:               "active",
-		Schedulable:          true,
-		EndpointMode:         "responses_sse",
-		HealthModel:          "gpt-test",
-		CredentialsEncrypted: "encrypted",
-	}, now)
-	if err != nil {
-		t.Fatalf("OAuth responses_sse must remain supported by the current J1 profile scope: %v", err)
-	}
-}
-
-func TestDirectInputRejectsOAuthForOpenAICompatibleProfile(t *testing.T) {
-	if isSupportedDirectProfile("profile_gpt_openai_v1", "openai", "oauth", "responses_json") {
-		t.Fatal("OpenAI-compatible profile must remain API-key-only")
-	}
-}
-
 func TestDirectInputRejectsProtocolMetadataMismatch(t *testing.T) {
 	if err := validateDirectProtocolMetadata("profile_gpt_openai_v1", "anthropic", "v1"); err == nil {
 		t.Fatal("profile/protocol mismatch must be rejected")
@@ -56,31 +31,6 @@ func TestDirectInputBaseURLFromConnection(t *testing.T) {
 	}
 }
 
-func TestDirectInputSupportsGeminiGoogleOAuthProfile(t *testing.T) {
-	secret := "j1-direct-input-secret"
-	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
-	credentials, err := EncryptV1Envelope(secret, []byte(`{"access_token":"google-token","expires_at":"2030-08-16T02:00:00Z","quota_project_id":"quota-1"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	input, err := (DirectInput{
-		Account:      DirectAccount{ID: "gemini-account", ConfigRevision: 1, DispatchRevision: 1, Provider: "gemini", ProtocolProfileID: "profile_gemini_native_v1beta", ProtocolCode: "gemini", ProtocolVersion: "v1beta", Type: "google_oauth", Status: "pending_test", EndpointMode: "generate_content_json", HealthModel: "gemini-test", CredentialsEncrypted: credentials, OAuthType: "ai_studio", ConnectionBaseURL: "https://generativelanguage.googleapis.com"},
-		Binding:      DirectBinding{GroupID: "group-1", Enabled: true},
-		InputVersion: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
-	}).ToInput(secret, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if input.Provider != "gemini" || input.OAuthAccess == nil || input.OAuthQuotaProjectID != "quota-1" || input.EndpointMode != "generate_content_json" {
-		t.Fatalf("mapped Gemini direct input = %#v", input)
-	}
-	// oauth_type 的运行时来源是 accounts.oauth_type 列（设计 §2.1），冻结进
-	// Input.OAuthType 供探针执行器分流 Code Assist 形态。
-	if input.OAuthType != "ai_studio" || input.BaseURL != "https://generativelanguage.googleapis.com" {
-		t.Fatalf("oauth type/base url = %q/%q", input.OAuthType, input.BaseURL)
-	}
-}
-
 func TestDirectInputToInputUsesEffectiveSourceAndProxy(t *testing.T) {
 	secret := "j1-direct-input-secret"
 	credentialCiphertext, err := EncryptV1Envelope(secret, []byte(`{"api_keys":["key-a","key-b"]}`))
@@ -93,7 +43,7 @@ func TestDirectInputToInputUsesEffectiveSourceAndProxy(t *testing.T) {
 	}
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
 	input, err := (DirectInput{
-		Account:      DirectAccount{ID: "account-1", ConfigRevision: 7, DispatchRevision: 9, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "responses_json", HealthModel: "gpt-test", CredentialsEncrypted: credentialCiphertext, ConnectionBaseURL: "https://upstream.example/"},
+		Account:      DirectAccount{ID: "account-1", ConfigRevision: 7, DispatchRevision: 9, Provider: "gpt", Status: "active", Schedulable: true, EndpointMode: "responses_json", HealthModel: "gpt-test", CredentialsEncrypted: credentialCiphertext, ConnectionBaseURL: "https://upstream.example/"},
 		Binding:      DirectBinding{GroupID: "group-1", Enabled: true},
 		Proxy:        &DirectProxy{ID: "proxy-1", Enabled: true, Type: "socks5", Host: "127.0.0.1", Port: 1080, Username: "user", PasswordEncrypted: passwordCiphertext},
 		InputVersion: 3, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1",
@@ -128,7 +78,7 @@ func TestDirectInputNormalizesGPTProviderToOpenAIProtocol(t *testing.T) {
 	}
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
 	input, err := (DirectInput{
-		Account:      DirectAccount{ID: "gpt-account", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "pending_test", EndpointMode: "responses_sse", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
+		Account:      DirectAccount{ID: "gpt-account", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Status: "pending_test", EndpointMode: "responses_sse", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Binding:      DirectBinding{GroupID: "group-1", Enabled: true},
 		InputVersion: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
 	}).ToInput(secret, now)
@@ -151,9 +101,9 @@ func TestDirectInputRejectsInactiveAuthorization(t *testing.T) {
 	}
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
 	_, err = (DirectInput{
-		Account:       DirectAccount{ID: "account-1", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
+		Account:       DirectAccount{ID: "account-1", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Status: "active", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Authorization: &DirectAuthorization{ID: "auth-1", Status: "inactive"},
-		Source:        &DirectSource{ID: "source-1", ConfigRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
+		Source:        &DirectSource{ID: "source-1", ConfigRevision: 1, Provider: "gpt", Status: "active", Schedulable: true, CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
 	}).ToInput(secret, now)
@@ -172,7 +122,7 @@ func TestDirectInputAllowsOwnerCooldownFenceWithoutSourceRevision(t *testing.T) 
 	fence := &CooldownFence{ObservationStartedAt: now.Add(-time.Minute), Generation: "owner-generation"}
 	cooldownUntil := now.Add(-time.Second)
 	input, err := (DirectInput{
-		Account:      DirectAccount{ID: "account-owner", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "temporary_unavailable", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1", CooldownUntil: &cooldownUntil, Cooldown: fence},
+		Account:      DirectAccount{ID: "account-owner", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Status: "temporary_unavailable", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1", CooldownUntil: &cooldownUntil, Cooldown: fence},
 		Binding:      DirectBinding{GroupID: "group-1", Enabled: true},
 		InputVersion: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
 	}).ToInput(secret, now)
@@ -192,7 +142,7 @@ func TestDirectInputRejectsUnavailableProxy(t *testing.T) {
 	}
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
 	base := DirectInput{
-		Account:      DirectAccount{ID: "account-proxy", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
+		Account:      DirectAccount{ID: "account-proxy", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Status: "active", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Binding:      DirectBinding{GroupID: "group-1", Enabled: true},
 		InputVersion: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
 	}
@@ -219,9 +169,9 @@ func TestDirectInputAllowsAuthorizedCooldownFenceWithSourceRevision(t *testing.T
 	cooldownUntil := now.Add(-time.Second)
 	fence := &CooldownFence{ObservationStartedAt: now.Add(-time.Minute), Generation: "authorized-generation", SourceConfigRevision: &sourceRevision}
 	input, err := (DirectInput{
-		Account:       DirectAccount{ID: "authorized-cooldown", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Type: "api_key", Status: "temporary_unavailable", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1", CooldownUntil: &cooldownUntil, Cooldown: fence},
+		Account:       DirectAccount{ID: "authorized-cooldown", ConfigRevision: 1, DispatchRevision: 1, Provider: "gpt", Status: "temporary_unavailable", Schedulable: true, EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1", CooldownUntil: &cooldownUntil, Cooldown: fence},
 		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active"},
-		Source:        &DirectSource{ID: "source-1", ConfigRevision: sourceRevision, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
+		Source:        &DirectSource{ID: "source-1", ConfigRevision: sourceRevision, Provider: "gpt", Status: "active", Schedulable: true, CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.openai.com/v1"},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1},
 	}).ToInput(secret, now)
@@ -281,7 +231,7 @@ func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) 
 	schedule := Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1}
 
 	volcengine, err := (DirectInput{
-		Account:      DirectAccount{ID: "volcengine-account", ConfigRevision: 1, DispatchRevision: 1, Provider: "volcengine", ProtocolProfileID: "profile_volcengine_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", Type: "api_key", Status: "pending_test", EndpointMode: "chat_json", HealthModel: "doubao-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://ark.cn-beijing.volces.com/api/v3/"},
+		Account:      DirectAccount{ID: "volcengine-account", ConfigRevision: 1, DispatchRevision: 1, Provider: "volcengine", ProtocolProfileID: "profile_volcengine_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", Status: "pending_test", EndpointMode: "chat_json", HealthModel: "doubao-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://ark.cn-beijing.volces.com/api/v3/"},
 		Binding:      DirectBinding{GroupID: "group-1", Enabled: true},
 		InputVersion: 1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: schedule,
 	}).ToInput(secret, now)
@@ -298,9 +248,9 @@ func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) 
 		t.Fatal(err)
 	}
 	qwen, err := (DirectInput{
-		Account:       DirectAccount{ID: "qwen-instance", ConfigRevision: 2, DispatchRevision: 3, Provider: "gpt", Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "chat_sse", HealthModel: "qwen-test", CredentialsEncrypted: credentials},
+		Account:       DirectAccount{ID: "qwen-instance", ConfigRevision: 2, DispatchRevision: 3, Provider: "gpt", Status: "active", Schedulable: true, EndpointMode: "chat_sse", HealthModel: "qwen-test", CredentialsEncrypted: credentials},
 		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active"},
-		Source:        &DirectSource{ID: "qwen-source", ConfigRevision: 7, Provider: "qwen", ProtocolProfileID: "profile_qwen_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", Type: "api_key", ConnectionPresetCode: "qwen_dashscope", ConnectionBaseURL: "https://dashscope.aliyuncs.com", Status: "active", Schedulable: true, CredentialsEncrypted: qwenCredential},
+		Source:        &DirectSource{ID: "qwen-source", ConfigRevision: 7, Provider: "qwen", ProtocolProfileID: "profile_qwen_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", ConnectionPresetCode: "qwen_dashscope", ConnectionBaseURL: "https://dashscope.aliyuncs.com", Status: "active", Schedulable: true, CredentialsEncrypted: qwenCredential},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: schedule,
 	}).ToInput(secret, now)

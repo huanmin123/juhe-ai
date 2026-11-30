@@ -76,7 +76,6 @@ func draftEnvelope(t *testing.T, credentials map[string]any) string {
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
 		Name:                      "草稿账户",
-		Type:                      "api_key",
 		Credentials:               credentials,
 		ClientCompatibility:       "openai_standard",
 		SupportedModels:           []string{"gpt-test"},
@@ -208,10 +207,13 @@ func TestExecutorDraftSuccessWritesEnvelope(t *testing.T) {
 	if envelope["accountId"] != "acct-draft-1" || envelope["accountName"] != "草稿账户" ||
 		envelope["providerCode"] != "gpt" || envelope["protocolCode"] != "openai" ||
 		envelope["providerProtocolProfileId"] != "profile_gpt_openai_v1" ||
-		envelope["type"] != "api_key" || envelope["success"] != true ||
+		envelope["success"] != true ||
 		envelope["model"] != "gpt-test" || envelope["testEndpointMode"] != "chat_json" ||
 		envelope["accountStatus"] != "active" {
 		t.Fatalf("信封字段不符: %v", envelope)
+	}
+	if _, exists := envelope["type"]; exists {
+		t.Fatalf("account_type 维度退场后信封不得再输出 type: %v", envelope)
 	}
 	if code, ok := envelope["statusCode"].(float64); !ok || int(code) != 200 {
 		t.Fatalf("statusCode = %v", envelope["statusCode"])
@@ -247,7 +249,7 @@ func TestExecutorDraftMappingRewritesUpstreamModel(t *testing.T) {
 	draft := DraftSnapshot{
 		ID: "acct-draft-mapping", OwnerSystemAccountID: "sys-1", GroupID: "grp-1",
 		ProviderCode: "gpt", ProviderProtocolProfileID: "profile_gpt_openai_v1",
-		ProtocolCode: "openai", ProtocolVersion: "v1", Name: "映射草稿", Type: "api_key",
+		ProtocolCode: "openai", ProtocolVersion: "v1", Name: "映射草稿",
 		Credentials: map[string]any{
 			"api_key": "sk-test-123456", "base_url": server.URL + "/v1",
 			"supported_endpoint_modes": []any{"chat_json"},
@@ -344,7 +346,7 @@ func TestExecutorUnsupportedProtocolFails(t *testing.T) {
 		ID: "acct-draft-1", OwnerSystemAccountID: "sys-1", GroupID: "grp-1",
 		ProviderCode: "coze", ProviderProtocolProfileID: "profile_coze_v1",
 		ProtocolCode: "coze", ProtocolVersion: "v1",
-		Name: "草稿", Type: "api_key",
+		Name:                    "草稿",
 		Credentials:             map[string]any{"api_key": "sk-1"},
 		ClientCompatibility:     "openai_standard",
 		SupportedModels:         []string{"gpt-test"},
@@ -455,7 +457,7 @@ func TestExecutorSavedAccountPath(t *testing.T) {
 	saved := &fakeSavedSource{
 		account: &proberepo.AccountForTestView{
 			AccountForTest: accountquality.AccountForTest{
-				ID: "acc-saved", Name: "保存账户", Type: "api_key", Status: "active",
+				ID: "acc-saved", Name: "保存账户", Status: "active",
 				BoundGroupID: "grp-1", OwnerSystemAccountID: "sys-1",
 			},
 			ProviderCode:              "gpt",
@@ -472,7 +474,6 @@ func TestExecutorSavedAccountPath(t *testing.T) {
 			OpenAIAccountCandidate: accountquality.OpenAIAccountCandidate{
 				ID:     "acc-saved",
 				Name:   "保存账户",
-				Type:   "api_key",
 				Status: "active",
 			},
 			ProviderCode:    "gpt",
@@ -527,7 +528,7 @@ func TestExecutorSavedAccountModelOutsideSupportedList(t *testing.T) {
 	saved := &fakeSavedSource{
 		account: &proberepo.AccountForTestView{
 			AccountForTest: accountquality.AccountForTest{
-				ID: "acc-saved", Name: "保存账户", Type: "api_key", Status: "active",
+				ID: "acc-saved", Name: "保存账户", Status: "active",
 				BoundGroupID: "grp-1", OwnerSystemAccountID: "sys-1",
 			},
 			ProviderCode:              "gpt",
@@ -540,7 +541,7 @@ func TestExecutorSavedAccountModelOutsideSupportedList(t *testing.T) {
 		},
 		candidate: &proberepo.CandidateAccount{
 			OpenAIAccountCandidate: accountquality.OpenAIAccountCandidate{
-				ID: "acc-saved", Name: "保存账户", Type: "api_key", Status: "active",
+				ID: "acc-saved", Name: "保存账户", Status: "active",
 			},
 			ProviderCode:    "gpt",
 			ProtocolCode:    "openai",
@@ -605,7 +606,6 @@ func TestExecutorDraftModelOutsideSupportedList(t *testing.T) {
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
 		Name:                      "草稿账户",
-		Type:                      "api_key",
 		Credentials: map[string]any{
 			"api_key":                  "sk-test-123456",
 			"base_url":                 server.URL + "/v1",
@@ -637,41 +637,5 @@ func TestExecutorDraftModelOutsideSupportedList(t *testing.T) {
 	}
 }
 
-// TestOverlayRotatedCredentials：OAuth 草稿快照的 token 在账户后台轮换后
-// 失效（上游报 no auth context）——组装视图前必须用账户行实时 token 覆盖；
-// api_key 类型不受影响。
-func TestOverlayRotatedCredentials(t *testing.T) {
-	executor, err := NewExecutor(ExecutorOptions{
-		Probe: &accountprobe.Service{},
-		SavedAccounts: &fakeSavedSource{account: &proberepo.AccountForTestView{
-			Credentials: map[string]any{"access_token": "token-new", "refresh_token": "refresh-new"},
-		}},
-		Secret: testSecret,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	draft := &DraftSnapshot{
-		ID:          "acct-draft-1",
-		Type:        "oauth",
-		Credentials: map[string]any{"access_token": "token-old", "refresh_token": "refresh-old", "base_url": "https://cli-chat-proxy.grok.com/v1"},
-	}
-	executor.overlayRotatedCredentials(context.Background(), accounttest.ManualTestTaskRecord{AccountID: "acct-draft-1"}, draft)
-	if draft.Credentials["access_token"] != "token-new" || draft.Credentials["refresh_token"] != "refresh-new" {
-		t.Fatalf("oauth token 覆盖: %v", draft.Credentials)
-	}
-	if draft.Credentials["base_url"] != "https://cli-chat-proxy.grok.com/v1" {
-		t.Fatalf("base_url 不应被覆盖: %v", draft.Credentials)
-	}
-
-	// api_key 草稿不覆盖（凭据即 Key，无轮换语义）。
-	apiKeyDraft := &DraftSnapshot{
-		ID:          "acct-draft-1",
-		Type:        "api_key",
-		Credentials: map[string]any{"api_key": "key-old"},
-	}
-	executor.overlayRotatedCredentials(context.Background(), accounttest.ManualTestTaskRecord{AccountID: "acct-draft-1"}, apiKeyDraft)
-	if apiKeyDraft.Credentials["api_key"] != "key-old" {
-		t.Fatalf("api_key 不应被覆盖: %v", apiKeyDraft.Credentials)
-	}
-}
+// TestOverlayRotatedCredentials 已随 OAuth 账户形态退场删除
+//（PLAN-20261130T030430596Z）：API Key 凭据即 Key，不存在 token 轮换覆盖。

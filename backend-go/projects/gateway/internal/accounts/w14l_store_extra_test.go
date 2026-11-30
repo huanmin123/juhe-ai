@@ -32,11 +32,11 @@ func TestW14LMiscPureArms2(t *testing.T) {
 	}
 	// 客户端兼容：codex 响应默认值与非法值（gpt + openai/v1 才走严格校验）。
 	profile := protocolProfileRef{ProviderCode: "gpt", ProtocolCode: "openai", ProtocolVersion: "v1"}
-	compat, err := normalizeOpenAIAccountClientCompatibility("gpt", "api_key", "", profile)
+	compat, err := normalizeOpenAIAccountClientCompatibility("gpt", "", profile)
 	if err != nil || compat == "" {
 		t.Fatalf("空值应有默认兼容形态：%q %v", compat, err)
 	}
-	if _, err := normalizeOpenAIAccountClientCompatibility("gpt", "api_key", "bogus-compat", profile); err == nil {
+	if _, err := normalizeOpenAIAccountClientCompatibility("gpt", "bogus-compat", profile); err == nil {
 		t.Fatal("非法兼容值应拒绝")
 	}
 	// 数字判定臂。

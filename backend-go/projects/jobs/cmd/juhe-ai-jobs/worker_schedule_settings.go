@@ -34,7 +34,6 @@ var jobsScheduleIntervalSpecs = map[string]struct {
 	"group-account-stats-refresh":       {Min: 5, Max: 3600},
 	"usage-hot-window-refresh":          {Min: 60, Max: 3600},
 	"account-api-key-cooldown-retest":   {Min: 1, Max: 3600},
-	"openai-oauth-access-token-refresh": {Min: 10, Max: 3600},
 	"account-quality-refresh":           {Min: 60, Max: 3600},
 }
 

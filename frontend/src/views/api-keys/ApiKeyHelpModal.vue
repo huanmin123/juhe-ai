@@ -20,7 +20,7 @@
         <span class="gateway-step-title">3. 填到客户端</span>
         <pre class="gateway-code">{{ gatewayClientExample }}</pre>
       </div>
-      <a-alert class="gateway-help-note" type="info" show-icon message="Responses 是连续会话入口；/chat/completions 按上游公开接口能力处理。统计、会话亲和和缓存不按 OAuth / API Key 类型拆分。" />
+      <a-alert class="gateway-help-note" type="info" show-icon message="Responses 是连续会话入口；/chat/completions 按上游公开接口能力处理。统计、会话亲和和缓存按账户协议族与分组口径聚合。" />
     </div>
   </a-modal>
 </template>

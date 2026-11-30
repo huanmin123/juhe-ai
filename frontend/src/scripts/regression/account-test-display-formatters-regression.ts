@@ -8,13 +8,12 @@ import {
 const apiKeyAccount = accountFixture({
   id: 'account_test_display_api_key',
   name: 'API Key 测试账户',
-  type: 'api_key',
   clientCompatibility: 'openai_standard'
 })
 const oauthAccount = accountFixture({
   id: 'account_test_display_oauth',
-  name: 'OAuth 测试账户',
-  type: 'oauth',
+  name: 'Codex 测试账户',
+  protocolFamily: 'openai',
   clientCompatibility: 'codex_responses'
 })
 const anthropicAccount = accountFixture({
@@ -24,7 +23,7 @@ const anthropicAccount = accountFixture({
   protocolCode: 'anthropic',
   protocolVersion: 'v1',
   name: 'Anthropic 测试账户',
-  type: 'api_key',
+  protocolFamily: 'anthropic',
   clientCompatibility: 'openai_standard'
 })
 
@@ -203,11 +202,10 @@ const runningLines = accountTestSingleOutputLines({
   providerLabel: () => 'OpenAI',
   running: true
 })
-assertLineIncludes(runningLines, '测试请求形态：Responses API (Streaming)', 'OAuth 账户应展示固定 endpoint mode')
+assertLineIncludes(runningLines, '测试请求形态：Responses API (Streaming)', '账户应展示固定 endpoint mode')
 assertLineIncludes(runningLines, '后台任务：task_account_test_display_oauth（测试中）', '运行输出应展示后台任务状态')
 // 非图像诊断时限阶梯为 [20s, 30s, 40s]（accountTestDisplayFormatters），输出只展示累加后的统一总时限 90s。
 assertLineIncludes(runningLines, '本次诊断最长等待 90s，超时会自动停止', '运行输出应只展示统一总时限，不展示内部重试阶梯')
-assertLineIncludes(runningLines, 'OAuth Token 刷新也包含在当前等待窗口内', 'OAuth 运行输出应展示 token 刷新提示')
 
 const imageRunningLines = accountTestSingleOutputLines({
   account: apiKeyAccount,
@@ -320,14 +318,14 @@ assertLineIncludes(failedLines, 'API 返回 HTTP 500', '失败输出应独立展
 assertLineIncludes(failedLines, 'upstream failed', '失败输出应展示诊断响应')
 assertLineExcludes(failedLines, '账号状态：', '人工测试结果不应展示或暗示账户状态变更')
 
-console.log('账户测试展示 formatter 回归通过：单账号输出、OAuth 运行窗口和零状态副作用展示均符合预期')
+console.log('账户测试展示 formatter 回归通过：单账号输出、运行窗口和零状态副作用展示均符合预期')
 
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     id: 'account_test_display',
     providerCode: 'openai',
     name: '测试账户',
-    type: 'api_key',
+    protocolFamily: 'openai',
     credentials: {},
     status: 'active',
     concurrencyLimit: 1,
@@ -403,12 +401,12 @@ function draftApiKeyPayload(apiKeys: string[]): AccountDraftTestAccountPayload {
     providerCode: 'openai',
     providerProtocolProfileId: 'profile_openai_openai_v1',
     name: '草稿 Key 池账户',
-    type: 'api_key',
+    protocolFamily: 'openai',
+    baseUrl: 'https://api.test/v1',
     credentials: {
       api_key: apiKeys[0],
       api_keys: apiKeys,
-      api_key_strategy: 'round_robin',
-      base_url: 'https://api.test/v1'
+      api_key_strategy: 'round_robin'
     },
     concurrencyLimit: 1,
     priority: 0,

@@ -26,7 +26,7 @@ const payloadSource = readFileSync(fileURLToPath(new URL('../../views/accounts/a
 
 // ---- 表单默认值与保存载荷（总开关设计 §2/§8）----
 
-const form = defaultAccountForm('gpt', 'api_key', providers)
+const form = defaultAccountForm('gpt', 'openai', providers)
 assert.equal(form.backgroundProbeEnabled, true, '新账户后台自动探测必须默认开启')
 assert.equal(form.status, 'pending_test', '开启后台探测的新账户保持默认待检查语义不变')
 
@@ -39,7 +39,7 @@ const savePayload = buildAccountSavePayload({
 assert.equal(savePayload.backgroundProbeEnabled, true, '创建 payload 必须携带后台自动探测开启值')
 assert.equal('backgroundProbeEnabled' in buildAccountUpdatePayload(savePayload), true, '编辑 payload 构造必须透传后台自动探测（PATCH delta 再按基线差量裁剪）')
 
-const manualForm = defaultAccountForm('gpt', 'api_key', providers)
+const manualForm = defaultAccountForm('gpt', 'openai', providers)
 manualForm.name = '手动模式载荷回归'
 manualForm.groupId = 'grp-test'
 manualForm.apiKey = 'sk-test'
@@ -61,7 +61,7 @@ assert.equal(buildAccountUpdatePayload(manualSavePayload).backgroundProbeEnabled
 // 2026-11-21 统一账户表单：后台自动探测总开关对非对话域统一适用（媒体域 +
 // 向量/重排域），六能力域的创建/编辑载荷都必须携带该键。
 for (const domain of ['audio', 'video', 'image', 'embedding', 'rerank'] as const) {
-  const mediaForm = defaultAccountForm('qwen', 'api_key', providers)
+  const mediaForm = defaultAccountForm('qwen', 'openai', providers)
   mediaForm.capabilityDomain = domain
   mediaForm.name = '媒体域载荷回归'
   mediaForm.groupId = 'grp-test'
@@ -83,7 +83,7 @@ for (const domain of ['audio', 'video', 'image', 'embedding', 'rerank'] as const
 
 // ---- 手动模式提交拦截（总开关设计 §4 二态状态门禁）----
 
-const pendingManualForm = defaultAccountForm('gpt', 'api_key', providers)
+const pendingManualForm = defaultAccountForm('gpt', 'openai', providers)
 pendingManualForm.name = '手动模式待检查拦截回归'
 pendingManualForm.groupId = 'grp-test'
 pendingManualForm.apiKey = 'sk-test'

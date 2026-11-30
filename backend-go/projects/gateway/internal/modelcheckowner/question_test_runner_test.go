@@ -27,7 +27,6 @@ func questionTestTarget() Target {
 		ProviderProtocolProfileID: "openai-chat",
 		TargetName:                "测试账户甲",
 		UpstreamModel:             "upstream-mapped-model",
-		UpstreamAdapter:           "",
 		Protocol:                  "openai_chat",
 		UpstreamProtocol:          "openai_chat",
 		EndpointMode:              "chat_json",

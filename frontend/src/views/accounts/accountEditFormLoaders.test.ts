@@ -22,7 +22,6 @@ function editDetail(partial: Partial<AccountEditBasicDetail>): AccountEditBasicD
     protocolCode: 'openai',
     protocolVersion: 'v1',
     name: 'T102 派生用例',
-    type: 'api_key',
     credentials: {},
     status: 'active',
     concurrencyLimit: 20,
@@ -45,7 +44,7 @@ function basicCredentials(baseUrl = 'https://api.minimax.chat/v1'): Record<strin
 
 describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）', () => {
   it('minimax 媒体账户：详情携带 registry 派生的档案与 preset → 原样装载', () => {
-    const defaults = defaultAccountForm('minimax', 'api_key', providers)
+    const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: 'minimax',
@@ -61,7 +60,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
   })
 
   it('volcengine OpenSpeech 音频账户：档案/preset 原样装载（保存链直用同一 preset）', () => {
-    const defaults = defaultAccountForm('volcengine', 'api_key', providers)
+    const defaults = defaultAccountForm('volcengine', 'media', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: 'volcengine',
@@ -80,7 +79,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
   })
 
   it('详情缺档案时不前端自造身份（不再有 preset 反查补偿），保持空值由保存校验拦下', () => {
-    const defaults = defaultAccountForm('minimax', 'api_key', providers)
+    const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
       credentials: basicCredentials(),
@@ -92,7 +91,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
   })
 
   it('已退役 generic_http 账户：编辑装载保持 fail-closed（providerCode 为空）', () => {
-    const defaults = defaultAccountForm('', 'api_key', providers)
+    const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: '',
@@ -106,7 +105,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
   })
 
   it('详情档案前端可识别时保持原值（已派生成功的探针表账户零回归）', () => {
-    const defaults = defaultAccountForm('deepseek', 'api_key', providers)
+    const defaults = defaultAccountForm('deepseek', 'openai', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: 'deepseek',
@@ -121,7 +120,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
   })
 
   it('未知 preset 且无供应商身份：fail-closed，providerCode 保持空由保存校验拦下', () => {
-    const defaults = defaultAccountForm('', 'api_key', providers)
+    const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
         providerCode: '',
@@ -145,7 +144,6 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
       protocolCode: 'openai',
       protocolVersion: 'v1',
       name: '克隆源',
-      type: 'api_key',
       status: 'active',
       credentialOptions: { base_url: 'https://api.minimax.chat/v1' },
       concurrencyLimit: 20,
@@ -167,7 +165,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   }
 
   it('minimax 克隆源：详情携带档案与 preset → 原样装载', () => {
-    const defaults = defaultAccountForm('minimax', 'api_key', providers)
+    const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({
         providerCode: 'minimax',
@@ -182,7 +180,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   })
 
   it('generic 克隆源（无 preset 字段、vendor 空）：fail-closed 保持 providerCode 空', () => {
-    const defaults = defaultAccountForm('', 'api_key', providers)
+    const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: '', providerProtocolProfileId: 'profile_generic_openai_v1' }),
       defaults
@@ -191,7 +189,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   })
 
   it('OpenSpeech 克隆源：按详情档案原样装载（不再落 vendor 默认 Ark）', () => {
-    const defaults = defaultAccountForm('volcengine', 'api_key', providers)
+    const defaults = defaultAccountForm('volcengine', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({
         providerCode: 'volcengine',
@@ -206,7 +204,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   })
 
   it('详情档案缺失时不前端补偿：档案保持空、preset 原样装载', () => {
-    const defaults = defaultAccountForm('minimax', 'api_key', providers)
+    const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
       defaults

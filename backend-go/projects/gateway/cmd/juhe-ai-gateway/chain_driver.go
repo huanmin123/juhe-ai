@@ -33,7 +33,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/openaicompatcore"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamidentity"
 	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
@@ -169,7 +168,6 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 	switch normalizeProtocol(account.ProtocolCode) {
 	case driverProtocolAnthropic:
 		urls := gatewayanthropic.BuildUpstreamURLsForAccount(gatewayanthropic.UpstreamAccount{
-			Type:    account.Type,
 			BaseURL: account.BaseURL,
 		}, req.HTTP)
 		if len(urls) == 0 {
@@ -205,15 +203,6 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 		} else if videoErr != nil {
 			return nil, videoErr
 		}
-		// Code Assist / Google One OAuth 运行时恒定走 /v1internal 流式包装端点
-		//（对齐 Node gemini/driver.ts:123-125 buildUpstreamUrls）；其余原生
-		// 请求维持 gemini 路由 helper 的 URL 构建。
-		if geminiAccountUsesCodeAssistRuntime(account) {
-			if !isGeminiCodeAssistGenerationRequest(req) {
-				return nil, fmt.Errorf("账户 %s 不支持当前 Gemini 请求路径", account.ID)
-			}
-			return []string{geminiCodeAssistUpstreamURL(account.BaseURL)}, nil
-		}
 		// B-4 model-mapped 桥（Node gemini/driver.ts:126-128
 		// buildUpstreamUrls）：解析到 gemini 目标 model mapping 的请求把
 		// 路径重写为 /v1beta/models/<upstreamModel>:<action>[?alt=sse]，
@@ -230,7 +219,6 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 		}
 		urls := gatewaygemini.BuildUpstreamURLsForAccount(gatewaygemini.UpstreamAccount{
 			ID:      account.ID,
-			Type:    account.Type,
 			BaseURL: account.BaseURL,
 		}, req.HTTP, gatewaypreauth.IsGatewayModelsRequest(req))
 		if len(urls) == 0 {
@@ -584,38 +572,6 @@ func (d *chainProviderDriver) buildGatewayUpstreamRequestParts(
 		}
 		return gatewaydispatch.PreparedRequestParts{Headers: headers, Body: body}, nil
 	}
-	if normalizeProtocol(account.ProtocolCode) == driverProtocolGemini && geminiAccountUsesCodeAssistRuntime(account) {
-		return d.buildGeminiCodeAssistRequestParts(req, account)
-	}
-	if isCodexOAuthAccount(account) {
-		modelOverride := canonicalAccountModel(req, account)
-		// D-151（BUG-0175）：请求期能力解析 + body 应用。Node
-		// gpt/driver.ts buildUpstreamRequestParts 的 oauth 分支在构造请求前
-		// 先 normalizeGptRequestOverrideCapabilitiesForGateway。目录端口与
-		// 候选展开器随 driver 显式传入（T15）。
-		requestOverrideCapabilities, err := gatewaydispatch.ResolveGptRequestOverrideModelCapabilities(ctx, account, modelOverride, d.gptRequestOverrideRuntime)
-		if err != nil {
-			return gatewaydispatch.PreparedRequestParts{}, err
-		}
-		// 调度内核通用化批次 3b：适配器历史清理选项改由通用 HistoryPrepPolicy
-		// 承载（单一来源为 gatewaydispatch.HistoryPrepPolicyForRequest 纯函数，
-		// 此处按链面已有信息重算）。isCodexOAuthAccount 分支的账户均为 oauth
-		// + eligible vendor（gpt）形态，策略 Adapter 恒为 sanitize，
-		// 选项取值与改造前常量 true 逐点一致（OAuth adapter 的已处理标记写入
-		// 不变）；非 gpt 供应商 oauth 账户在分支外走 preserve 口径。
-		historyPrepPolicy := gatewaydispatch.HistoryPrepPolicyForRequest(account, requestClientCompatibility, gatewaydispatch.GatewayRequestEndpointFamily(req))
-		parts, err := gatewaydispatch.BuildOpenAIOAuthCodexRequestParts(req, req.HTTP.Header, codexAccountOf(account), codexIdentityOf(account), gatewaydispatch.OpenAIOAuthCodexRequestOptions{
-			ModelOverride:                    modelOverride,
-			SanitizeCodexHistory:             historyPrepPolicy.Adapter == gatewaydispatch.HistoryPrepStageSanitize,
-			RequestOverrideModelCapabilities: requestOverrideCapabilities,
-			// T15：覆盖应用显式传参（取代进程级全局 hook 挂载）。
-			ApplyGptAccountRequestOverrides: gatewaydispatch.ApplyGptAccountRequestOverridesBody,
-		})
-		if err != nil {
-			return gatewaydispatch.PreparedRequestParts{}, err
-		}
-		return gatewaydispatch.PreparedRequestParts{Headers: parts.Headers, Body: parts.Body}, nil
-	}
 	// D-99（BUG-0175）：openai-v1 api-key-client-compatibility 组合入口。Node
 	// gpt / openai-compatible driver 的 api_key 分支在映射 body 之前先构造
 	// compatibilityBody（codex_responses 客户端 + POST /responses 时把上游
@@ -734,10 +690,6 @@ func (d *chainProviderDriver) buildGatewayUpstreamRequestParts(
 	// 注入发生在全部既有 body 组装/改写（兼容体、模型映射、gpt 覆盖、reasoning
 	// 归一）之后、发出之前，不回写请求级 body 缓存（候选轮换语义不变）。
 	body = chainMaybeInjectChatStreamUsageOption(req, account, modelMapping, body)
-	// xAI（Grok）OAuth 透传出站的 Grok CLI 身份三头（xAI 账号接入文档口径，
-	// 见 applyXaiGrokOAuthIdentityHeaders）：仅按账户与目标主机条件注入，
-	// body 不再改写。
-	applyXaiGrokOAuthIdentityHeaders(headers, account)
 	// 媒体创建面的扩展通道是网关私有：适配器分支已在构造时报文消费
 	// metadata，走到通用透传分支的（如 openai 账户的 speech 直连）必须
 	// 剥除该键，避免把网关私有字段发往上游（设计 §5.1）。
@@ -783,40 +735,6 @@ func chainStripMediaExtensionKeys(req *gatewaypreauth.GatewayRequest, body []byt
 		return body, nil
 	}
 	return encoded, nil
-}
-
-// xaiGrokCLIOAuthUpstreamHost 是 xAI Grok CLI OAuth 上游主机（xAI 账号接入
-// 文档：仅当目标主机精确为该主机时补充 CLI 身份头；api.x.ai 与自定义主机
-// 不得携带）。与 upstreamidentity.ApplySystemClientHeaders 的 xai oauth 分支
-// 同源（identity.go EqualFold 精确主机匹配）。
-const xaiGrokCLIOAuthUpstreamHost = "cli-chat-proxy.grok.com"
-
-// applyXaiGrokOAuthIdentityHeaders 对 xAI（Grok）OAuth 账户的通用透传出站
-// 补充 Grok CLI 身份三头（docs/functions/xAI账号接入.md「路由与身份」）：
-// X-XAI-Token-Auth: xai-grok-cli、x-grok-client-version 与
-// xai-grok-workspace/<version> User-Agent，版本取
-// upstreamidentity.EffectiveGrokCLIVersion()（内置锚点 + 手动/自动跟版覆盖
-// 同源）。触发条件：账户为 oauth 且 vendor 为 xai，目标主机（账户连接行
-// BaseURL）精确等于 xaiGrokCLIOAuthUpstreamHost；其余条件（api.x.ai、自定义
-// 主机、非 xai oauth 账户）一律不注入。
-//
-// 采用 Set（覆盖）而非「客户端未带 UA 才注入」：主链透传保留客户端原 UA，
-// 而上游对 cli-chat-proxy.grok.com 强制 Grok CLI 版本门槛（低于门槛返回
-// 426 Upgrade Required），客户端 UA 不满足门槛；覆盖语义对齐主链 anthropic
-// OAuth CLI 身份先例（applyAnthropicOAuthCliIdentityHeaders）。头名与
-// upstreamidentity 包 xai 分支一致；不复制版本字面量（版本守卫测试锁定）。
-func applyXaiGrokOAuthIdentityHeaders(headers http.Header, account gatewaydispatch.AccountCandidate) {
-	if headers == nil || account.Type != "oauth" || account.VendorCode != "xai" {
-		return
-	}
-	parsed, err := url.Parse(strings.TrimSpace(account.BaseURL))
-	if err != nil || !strings.EqualFold(parsed.Hostname(), xaiGrokCLIOAuthUpstreamHost) {
-		return
-	}
-	grokVersion := upstreamidentity.EffectiveGrokCLIVersion()
-	headers.Set("User-Agent", "xai-grok-workspace/"+grokVersion)
-	headers.Set("X-XAI-Token-Auth", "xai-grok-cli")
-	headers.Set("X-Grok-Client-Version", grokVersion)
 }
 
 // chainMaybeInjectChatStreamUsageOption 判定本次出站是否满足注入条件并注入
@@ -945,59 +863,6 @@ func chainMarshalUpstreamJSONBody(body map[string]any) []byte {
 	return gatewaybody.SerializeGatewayJSONObject(body).Raw
 }
 
-// buildGeminiCodeAssistRequestParts 对齐 Node buildGeminiCodeAssistRequestParts
-// （code-assist-runtime.ts:51-70；探针 probe.go:1005-1020 为流式参照）：上游
-// 恒定 /v1internal:streamGenerateContent?alt=sse 流式端点，请求体包装为
-// {model, project, request}，头部为全新集合（authorization + content-type +
-// GeminiCLI user-agent），不透传客户端其他头。model 优先取模型映射的上游
-// 拼写，否则用请求模型。
-func (d *chainProviderDriver) buildGeminiCodeAssistRequestParts(req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate) (gatewaydispatch.PreparedRequestParts, error) {
-	if !isGeminiCodeAssistGenerationRequest(req) {
-		return gatewaydispatch.PreparedRequestParts{}, fmt.Errorf("Gemini Code Assist / Google One OAuth 仅支持 generateContent 与 streamGenerateContent")
-	}
-	model := ""
-	if mapping := d.resolveAccountModelMapping(account, req, ""); mapping != nil {
-		model = strings.TrimSpace(mapping.UpstreamModel)
-	}
-	if model == "" {
-		if requested, ok := gatewaypreauth.RequestModel(req); ok {
-			model = strings.TrimSpace(requested)
-		}
-	}
-	if model == "" {
-		return gatewaydispatch.PreparedRequestParts{}, fmt.Errorf("Gemini Code Assist 请求缺少 model")
-	}
-	project := accountCredentialText(account, "project_id")
-	if project == "" {
-		return gatewaydispatch.PreparedRequestParts{}, fmt.Errorf("Gemini Code Assist / Google One OAuth 缺少 project_id")
-	}
-	raw := clientUpstreamBody(req)
-	if len(raw) == 0 {
-		return gatewaydispatch.PreparedRequestParts{}, fmt.Errorf("Gemini Code Assist 请求体不能为空")
-	}
-	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		return gatewaydispatch.PreparedRequestParts{}, fmt.Errorf("Gemini Code Assist 请求体必须是有效的 JSON 对象")
-	}
-	requestObject, ok := decoded.(map[string]any)
-	if !ok {
-		return gatewaydispatch.PreparedRequestParts{}, fmt.Errorf("Gemini Code Assist 请求体必须是 JSON 对象")
-	}
-	// 值全部来自 JSON 反序列化结果与字符串标量，Marshal 恒成功（w2 登记）。
-	body, _ := json.Marshal(map[string]any{"model": model, "project": project, "request": requestObject})
-	credential := account.APIKey
-	if credential == "" && len(account.APIKeys) > 0 {
-		credential = account.APIKeys[0]
-	}
-	headers := http.Header{}
-	if credential != "" {
-		headers.Set("Authorization", "Bearer "+credential)
-	}
-	headers.Set("Content-Type", "application/json")
-	headers.Set("User-Agent", upstreamidentity.EffectiveGeminiCLIUserAgent())
-	return gatewaydispatch.PreparedRequestParts{Headers: headers, Body: body}, nil
-}
-
 // canonicalAccountModel returns the configured account spelling for a
 // direct model match. An empty result means the account has
 // no explicit supported-model constraint or the request model was unavailable.
@@ -1057,11 +922,6 @@ func (d *chainProviderDriver) gatewayRequestCapabilityMismatchReasonFor(req *gat
 				if !chainIsVideoCreateRequest(req) && !gatewaygemini.IsNativeRequest(req.HTTP) {
 					return "gemini_native_unsupported"
 				}
-				// Code Assist / Google One OAuth 仅支持 generateContent 与
-				// streamGenerateContent（Node accountSupportsRequest 同门）。
-				if geminiAccountUsesCodeAssistRuntime(account) && !isGeminiCodeAssistGenerationRequest(req) {
-					return "gemini_code_assist_unsupported_endpoint"
-				}
 			}
 		}
 	}
@@ -1075,21 +935,6 @@ func (d *chainProviderDriver) gatewayRequestCapabilityMismatchReasonFor(req *gat
 	// 普通 chat 客户端（openai_standard 请求类）从 gpt+api_key 账户
 	//（codex_responses 列）上挤掉，或把 codex 客户端恒淘汰（列 openai_standard
 	// 的存量数据）——两个方向都与 Node 语义冲突，故不在此比较。
-	// D-99 eliminated 裁决（Node gpt/driver.ts accountSupportsRequest）：
-	// GPT/Codex 管理式 OAuth 只服务 codex_responses 客户端形态，其他客户端
-	// 兼容类直接淘汰。供应商边界：本门按
-	// gatewaydispatch.CodexOAuthVendorEligible 收窄到 gpt 的 oauth 账户
-	// （与 isCodexOAuthAccount 同判据）；xAI（Grok）OAuth 等已知
-	// 非 gpt 供应商的 oauth 账户不再被本门淘汰——普通 openai_standard 客户端
-	// 的 /v1/responses 由其承接（docs/functions/xAI账号接入.md 协议边界），
-	// /chat/completions 仍由账户 responses-only endpoint modes 阻断
-	//（endpointModeMismatchReason → endpoint_mode_unsupported），本门不承担
-	// 端点面职责。
-	if account.Type == "oauth" && gatewaydispatch.CodexOAuthVendorEligible(account.VendorCode) &&
-		requestClientCompatibility != "" &&
-		!strings.EqualFold(requestClientCompatibility, "codex_responses") {
-		return "oauth_account_client_compatibility_unsupported"
-	}
 	// D-155（BUG-0175）：SupportedEndpointModes 消费。此前派发链对账户端点
 	// 模式零消费，映射许可表成为唯一放行闸门。
 	// 域闸门（五域退役修订，AI 账户上游接口能力设计 §4）：mode 过滤前先按
@@ -1286,43 +1131,30 @@ func deleteHeadersWithPrefixFold(headers http.Header, prefix string) {
 	}
 }
 
-// anthropicOAuthBetaMergeValues 对齐 anthropicOAuthBetaHeaders
-// （anthropic/driver.ts:68-73；探针 probe.go:422 逐值一致）：oauth 账户在
-// 客户端 anthropic-beta 基础上合并的四个官方 CLI 标记。
-var anthropicOAuthBetaMergeValues = []string{
-	"claude-code-20250219",
-	"oauth-2025-04-20",
-	"interleaved-thinking-2025-05-14",
-	"fine-grained-tool-streaming-2025-05-14",
-}
-
-// anthropicVersionHeaderValue 对齐 defaultAnthropicVersion（driver.ts:67）。
-// gatewayanthropic.ProtocolVersion（"v1"）是 URL 协议段常量而非头值；
-// 主链头值此前误用该常量（BUG-0174 M-4）。
+// anthropicVersionHeaderValue 是 Anthropic API 缺省协议版本头值。
 const anthropicVersionHeaderValue = "2023-06-01"
 
-// Gemini CLI 主链身份经 upstreamidentity.EffectiveGeminiCLIUserAgent()
-// 运行时取（内置锚点与版本跟随说明见 upstreamidentity.GeminiCLIUserAgent；
-// 历史 GEMINI_CLI_USER_AGENT 对齐背景：code-assist-runtime.ts:8）。
-
-// glmCodingAnthropicProfileID 是 GLM Coding Anthropic 档案标识（Node
-// GLM_CODING_ANTHROPIC_V1_PROFILE_ID；探针 probe.go:416 同值判定）。
+// glmCodingAnthropicProfileID 是 GLM Coding Plan Anthropic 兼容档案标识
+// （探针 probe.go:416 同值判定）。
 const glmCodingAnthropicProfileID = "profile_glm_coding_anthropic_v1"
 
+// moonshotAnthropicProfileID 是 Kimi（moonshot）Anthropic 兼容档案标识
+// （contracts PresetMoonshotAnthropicV1 的 ProfileID）。Kimi 的 Anthropic
+// 兼容面要求 Bearer API Key，不接受 x-api-key。
+const moonshotAnthropicProfileID = "profile_moonshot_anthropic_v1"
+
 // applyAnthropicUpstreamAuthHeaders 对齐 Node applyAnthropicUpstreamAuthHeaders
-// + anthropicVersionHeader + anthropicBetaHeader + applyAnthropicOAuthCliIdentityHeaders
-// （anthropic/driver.ts:146-157/329-352/355-358/278-292；探针 probe.go:415-434
-// 为已对齐参照）：oauth 账户走 Bearer access_token + beta 四标记合并 +
-// CLI 身份头；GLM Coding 档案走 Bearer API Key；其余走 x-api-key；
-// anthropic-version 客户端显式携带时透传，否则默认 2023-06-01。
+// + anthropicVersionHeader + anthropicBetaHeader
+// （anthropic/driver.ts:146-157/329-352/355-358；探针 probe.go:415-434
+// 为已对齐参照）：GLM Coding 与 Kimi Anthropic 兼容档案走 Bearer API Key；
+// 其余走 x-api-key；anthropic-version 客户端显式携带时透传，否则默认 2023-06-01。
 func applyAnthropicUpstreamAuthHeaders(headers http.Header, account gatewaydispatch.AccountCandidate, credential string) {
-	isOAuth := account.Type == "oauth"
 	switch {
-	case isOAuth:
-		if token := accountCredentialText(account, "access_token"); token != "" {
-			headers.Set("Authorization", "Bearer "+token)
-		}
 	case account.ProviderProtocolProfileID == glmCodingAnthropicProfileID:
+		if credential != "" {
+			headers.Set("Authorization", "Bearer "+credential)
+		}
+	case account.ProviderProtocolProfileID == moonshotAnthropicProfileID:
 		if credential != "" {
 			headers.Set("Authorization", "Bearer "+credential)
 		}
@@ -1336,104 +1168,16 @@ func applyAnthropicUpstreamAuthHeaders(headers http.Header, account gatewaydispa
 		version = anthropicVersionHeaderValue
 	}
 	headers.Set("Anthropic-Version", version)
-	if beta := mergeAnthropicBetaHeader(headers.Get("Anthropic-Beta"), isOAuth); beta != "" {
+	if beta := strings.TrimSpace(headers.Get("Anthropic-Beta")); beta != "" {
 		headers.Set("Anthropic-Beta", beta)
 	}
-	if isOAuth {
-		applyAnthropicOAuthCliIdentityHeaders(headers)
-	}
-}
-
-// mergeAnthropicBetaHeader 对齐 anthropicBetaHeader（driver.ts:361-380）：
-// 客户端值在前、oauth 四标记在后，逗号切分、大小写不敏感去重、保留首次出现。
-func mergeAnthropicBetaHeader(clientBeta string, isOAuth bool) string {
-	values := make([]string, 0, len(anthropicOAuthBetaMergeValues)+1)
-	if strings.TrimSpace(clientBeta) != "" {
-		values = append(values, clientBeta)
-	}
-	if isOAuth {
-		values = append(values, anthropicOAuthBetaMergeValues...)
-	}
-	seen := make(map[string]struct{}, len(values))
-	merged := make([]string, 0, len(values))
-	for _, value := range values {
-		for _, item := range strings.Split(value, ",") {
-			item = strings.TrimSpace(item)
-			if item == "" {
-				continue
-			}
-			key := strings.ToLower(item)
-			if _, exists := seen[key]; exists {
-				continue
-			}
-			seen[key] = struct{}{}
-			merged = append(merged, item)
-		}
-	}
-	return strings.Join(merged, ",")
-}
-
-// applyAnthropicOAuthCliIdentityHeaders 对齐 applyAnthropicOAuthCliIdentityHeaders
-// （anthropic/driver.ts:278-292；探针 probe.go:423-433 逐值一致）。
-func applyAnthropicOAuthCliIdentityHeaders(headers http.Header) {
-	identityHeaders := []struct{ Name, Value string }{
-		{"User-Agent", upstreamidentity.EffectiveClaudeCodeUserAgent()},
-		{"X-Stainless-Lang", "js"},
-		{"X-Stainless-Package-Version", "0.94.0"},
-		{"X-Stainless-Os", "Linux"},
-		{"X-Stainless-Arch", "arm64"},
-		{"X-Stainless-Runtime", "node"},
-		{"X-Stainless-Runtime-Version", "v24.3.0"},
-		{"X-Stainless-Retry-Count", "0"},
-		{"X-Stainless-Timeout", "600"},
-		{"X-App", "cli"},
-		{"Anthropic-Dangerous-Direct-Browser-Access", "true"},
-	}
-	for _, header := range identityHeaders {
-		headers.Set(header.Name, header.Value)
-	}
-}
-
-// geminiOAuthClientHeaderAllowlist 对齐 commonOfficialOAuthHeaderNames +
-// geminiOAuthCliHeaderNames（header-policy.ts:80-108）：google_oauth 账户按
-// 'gemini_cli' 档案正向白名单复制客户端头（copyOfficialOAuthClientRequestHeaders）。
-var geminiOAuthClientHeaderAllowlist = []string{
-	"Accept", "Accept-Language", "Content-Type", "Idempotency-Key", "User-Agent",
-	"Api-Revision", "X-Gemini-Api-Privileged-User-Id", "X-Goog-Api-Client",
-	"X-Vertex-Ai-Llm-Request-Type", "X-Vertex-Ai-Llm-Shared-Request-Type",
 }
 
 // applyGeminiUpstreamAuthHeaders 对齐 Node gemini/driver.ts:164-174 +
-// 探针 probe.go:436-461：google_oauth 账户删 x-goog-api-key、改 Bearer 授权、
-// 可选 x-goog-user-project 并应用 gemini_cli 正向白名单；其余（api_key 等）
-// 维持 x-goog-api-key。
+// 探针 probe.go:436-461 的 API Key 形态：x-goog-api-key 单头。
 func applyGeminiUpstreamAuthHeaders(headers http.Header, account gatewaydispatch.AccountCandidate, credential string) {
-	if account.Type != "google_oauth" {
-		if credential != "" {
-			headers.Set("X-Goog-Api-Key", credential)
-		}
-		return
-	}
-	filterGeminiOAuthClientHeaders(headers)
 	if credential != "" {
-		headers.Set("Authorization", "Bearer "+credential)
-	}
-	if project := accountCredentialText(account, "quota_project_id"); project != "" {
-		headers.Set("X-Goog-User-Project", project)
-	}
-}
-
-// filterGeminiOAuthClientHeaders 对齐 copyOfficialOAuthClientRequestHeaders
-// （header-policy.ts:119-149）：仅保留白名单头。
-func filterGeminiOAuthClientHeaders(headers http.Header) {
-	allowed := make(map[string]struct{}, len(geminiOAuthClientHeaderAllowlist))
-	for _, name := range geminiOAuthClientHeaderAllowlist {
-		allowed[http.CanonicalHeaderKey(name)] = struct{}{}
-	}
-	for name := range headers {
-		if _, ok := allowed[name]; !ok {
-			headers.Del(name)
-		}
+		headers.Set("X-Goog-Api-Key", credential)
 	}
 }
 
@@ -1447,44 +1191,6 @@ func accountCredentialText(account gatewaydispatch.AccountCandidate, key string)
 		return ""
 	}
 	return strings.TrimSpace(value)
-}
-
-// geminiAccountUsesCodeAssistRuntime 对齐 usesGeminiCodeAssistRuntime
-// （code-assist-runtime.ts:40-48）：google_oauth 账户 oauth_type 为
-// code_assist / google_one，或 oauth_type 缺省但配置了 project_id（legacy
-// Code Assist 凭据）时走 Code Assist 包装运行时。
-func geminiAccountUsesCodeAssistRuntime(account gatewaydispatch.AccountCandidate) bool {
-	if account.Type != "google_oauth" {
-		return false
-	}
-	oauthType := strings.ToLower(accountCredentialText(account, "oauth_type"))
-	switch oauthType {
-	case "code_assist", "google_one":
-		return true
-	case "":
-		return accountCredentialText(account, "project_id") != ""
-	default:
-		return false
-	}
-}
-
-// isGeminiCodeAssistGenerationRequest 对齐 isGeminiCodeAssistGenerationRequest
-// （gemini/driver.ts，剔除跨协议 mapping 桥分支）：仅原生 generateContent 与
-// streamGenerateContent 请求可走 Code Assist 流式端点。
-func isGeminiCodeAssistGenerationRequest(req *gatewaypreauth.GatewayRequest) bool {
-	if req == nil || !gatewaygemini.IsNativeRequest(req.HTTP) {
-		return false
-	}
-	family := gatewaygemini.EndpointFamilyFromPath(gatewaygemini.RequestPathAndQuery(req.HTTP))
-	return family == gatewaygemini.EndpointFamilyGenerateContent ||
-		family == gatewaygemini.EndpointFamilyStreamGenerateContent
-}
-
-// geminiCodeAssistUpstreamURL 对齐 geminiCodeAssistStreamUrl
-// （code-assist-runtime.ts:16-18）：恒定 /v1internal:streamGenerateContent?alt=sse
-// 流式端点；base 取账户 base_url（探针 buildUpstreamURL 同一取值来源）。
-func geminiCodeAssistUpstreamURL(baseURL string) string {
-	return strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/v1internal:streamGenerateContent?alt=sse"
 }
 
 // geminiModelMappedUpstreamURL 对齐 buildGeminiUpstreamUrl +
@@ -1518,37 +1224,6 @@ func clientUpstreamBody(req *gatewaypreauth.GatewayRequest) []byte {
 		return req.Body.RawBody
 	}
 	return nil
-}
-
-// isCodexOAuthAccount 判定账户是否走 GPT/Codex OAuth 归一化装配：oauth +
-// openai 协议 + 供应商资格（gatewaydispatch.CodexOAuthVendorEligible）。
-// 供应商边界（xAI 账号接入文档口径）：已知非 gpt 供应商的 openai 协议
-// OAuth 账户（如 xAI Grok OAuth，协议码同为 openai）不得进入本分支的
-// Codex 头装配与 body 归一化，保持原样透传 + Grok CLI 身份头口径。
-func isCodexOAuthAccount(account gatewaydispatch.AccountCandidate) bool {
-	return account.Type == "oauth" &&
-		normalizeProtocol(account.ProtocolCode) == driverProtocolOpenAI &&
-		gatewaydispatch.CodexOAuthVendorEligible(account.VendorCode)
-}
-
-// codexAccountOf 裁剪运行时账户候选为 codex 归一化输入；VendorCode 随
-// 请求覆盖 hook 进入供应商感知值域断言（gpt 专属枚举只对 gpt 账户生效，
-// 其它供应商的值域由模型目录能力门决定）。
-func codexAccountOf(account gatewaydispatch.AccountCandidate) gatewaydispatch.OpenAIOAuthCodexAccount {
-	return gatewaydispatch.OpenAIOAuthCodexAccount{
-		ID:          account.ID,
-		APIKey:      account.APIKey,
-		VendorCode:  account.VendorCode,
-		Credentials: account.Credentials,
-	}
-}
-
-func codexIdentityOf(account gatewaydispatch.AccountCandidate) gatewaydispatch.OpenAIOAuthCodexIdentity {
-	return gatewaydispatch.OpenAIOAuthCodexIdentity{
-		SystemAccountID: account.SystemAccountID,
-		APIKeyID:        account.ID,
-		GroupID:         deref(account.BoundGroupID),
-	}
 }
 
 // requestEndpointFamilyOf derives the wire family for the gpt account override
@@ -1885,9 +1560,6 @@ func (d *chainProviderDriver) geminiSpeechRequest(req *gatewaypreauth.GatewayReq
 		return nil, gatewaymedia.SpeechRequest{}, false, nil
 	}
 	if normalizeProtocol(account.ProtocolCode) != driverProtocolGemini {
-		return nil, gatewaymedia.SpeechRequest{}, false, nil
-	}
-	if geminiAccountUsesCodeAssistRuntime(account) {
 		return nil, gatewaymedia.SpeechRequest{}, false, nil
 	}
 	if !gatewaymedia.IsSpeechPath(req.PathAndQuery()) {
@@ -2385,17 +2057,13 @@ func (d *chainProviderDriver) requiredSupportedEndpointMode(req *gatewaypreauth.
 	// （Node 各 bridge required-mode helper）随桥删除；唯一保留的跨族形态是
 	// Gemini 同族归一 pair 5（source=stream_generate_content →
 	// upstream=generate_content），账户按目标族要求 generate_content_sse/json。
-	// OAuth 账户不走映射分支（Node gpt driver 的 account.type !== 'oauth'
-	// 守卫），保持原生 Responses 语义。
-	if account.Type != "oauth" {
-		if mapping := d.resolveAccountModelMapping(account, req, requestClientCompatibility); mapping != nil &&
-			openaicompatcore.NormalizeEndpointFamily(mapping.SourceEndpointFamily) == openaicompatcore.FamilyGeminiStreamGenerate &&
-			openaicompatcore.NormalizeEndpointFamily(mapping.UpstreamEndpointFamily) == openaicompatcore.FamilyGeminiGenerateContent {
-			if stream {
-				return gatewaypreauth.EndpointModeGenerateContentSSE, true
-			}
-			return gatewaypreauth.EndpointModeGenerateContentJSON, true
+	if mapping := d.resolveAccountModelMapping(account, req, requestClientCompatibility); mapping != nil &&
+		openaicompatcore.NormalizeEndpointFamily(mapping.SourceEndpointFamily) == openaicompatcore.FamilyGeminiStreamGenerate &&
+		openaicompatcore.NormalizeEndpointFamily(mapping.UpstreamEndpointFamily) == openaicompatcore.FamilyGeminiGenerateContent {
+		if stream {
+			return gatewaypreauth.EndpointModeGenerateContentSSE, true
 		}
+		return gatewaypreauth.EndpointModeGenerateContentJSON, true
 	}
 	// codex_responses 客户端的 /responses POST 强制 SSE（D-99），账户必须持有
 	// responses_sse；仅无跨族映射账户（对齐 Node driver 映射分支先行语义，
@@ -2416,9 +2084,6 @@ func (d *chainProviderDriver) requiredSupportedEndpointMode(req *gatewaypreauth.
 			return "", false
 		}
 	case driverProtocolGemini:
-		if geminiAccountUsesCodeAssistRuntime(account) {
-			return gatewaypreauth.EndpointModeGenerateContentSSE, true
-		}
 		return gatewaypreauth.RequestSupportedEndpointMode(req), true
 	default:
 		// openai 协议面：mode 为空（/models 等未闸门形态）不过滤；oauth 账户

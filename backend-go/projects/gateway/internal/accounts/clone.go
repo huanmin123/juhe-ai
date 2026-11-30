@@ -25,11 +25,7 @@ type CloneCredentialOptions struct {
 	APIKeyWeights           []int          `json:"api_key_weights,omitempty"`
 	BaseURL                 *string        `json:"base_url,omitempty"`
 	SupportedEndpointModes  []string       `json:"supported_endpoint_modes,omitempty"`
-	ClientID                *string        `json:"client_id,omitempty"`
-	QuotaProjectID          *string        `json:"quota_project_id,omitempty"`
-	OAuthType               *string        `json:"oauth_type,omitempty"`
 	TierID                  *string        `json:"tier_id,omitempty"`
-	ProjectID               *string        `json:"project_id,omitempty"`
 	ServiceTierOverride     *string        `json:"service_tier_override,omitempty"`
 	ReasoningEffortOverride *string        `json:"reasoning_effort_override,omitempty"`
 	ErrorHandlingRules      []any          `json:"error_handling_rules,omitempty"`
@@ -47,11 +43,12 @@ type CloneContext struct {
 	ProtocolVersion           string `json:"protocolVersion"`
 	// CapabilityDomain 是源账户能力域（M2 克隆契约：正式克隆客户端按它锚定
 	// 目标 capabilityDomain；服务端在创建入口断言两者一致）。
-	CapabilityDomain  string                 `json:"capabilityDomain"`
-	Name              string                 `json:"name"`
-	Notes             *string                `json:"notes,omitempty"`
-	Type              string                 `json:"type"`
-	Status            string                 `json:"status"`
+	CapabilityDomain string                 `json:"capabilityDomain"`
+	Name             string                 `json:"name"`
+	Notes            *string                `json:"notes,omitempty"`
+	ProtocolFamily   string                 `json:"protocolFamily"`
+	BaseURL          string                 `json:"baseUrl"`
+	Status           string                 `json:"status"`
 	CredentialOptions CloneCredentialOptions `json:"credentialOptions"`
 	ConcurrencyLimit  int                    `json:"concurrencyLimit"`
 	// RPMLimit 是源账户每分钟请求上限配置值（AI账户每分钟请求上限设计 §3 克隆
@@ -177,10 +174,8 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		protocolVersion           string
 		name                      string
 		notes                     sql.NullString
-		accountType               string
 		status                    string
 		credentialsEncrypted      string
-		oauthType                 string
 		concurrencyLimit          int
 		rpmLimit                  int
 		priority                  int
@@ -193,6 +188,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		// 克隆面档案由健康检查连接的 preset 确定性派生（与编辑面读侧同源）。
 		healthCheckConnectionID  sql.NullString
 		currentHealthCheckPreset string
+		currentBaseURL           string
 		proxyProfileID           sql.NullString
 		proxyPoolID              sql.NullString
 		proxyPoolName            sql.NullString
@@ -217,12 +213,15 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 			COALESCE((SELECT account_connections.connection_preset_code
 				FROM `+s.table("account_connections")+` account_connections
 				WHERE account_connections.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
+			COALESCE((SELECT account_connections.base_url
+				FROM `+s.table("account_connections")+` account_connections
+				WHERE account_connections.id = accounts.health_check_connection_id), '') AS current_base_url,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.capability_domain,
 			accounts.name, accounts.notes,
-			accounts.account_type AS type, accounts.status, accounts.credentials_encrypted,
-			COALESCE(accounts.oauth_type, '') AS oauth_type, accounts.concurrency_limit,
+			accounts.status, accounts.credentials_encrypted,
+			accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
 			'' AS client_compatibility,
@@ -250,10 +249,11 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
 		&row.providerProtocolProfileID, &row.healthCheckConnectionID, &row.currentHealthCheckPreset,
+		&row.currentBaseURL,
 		&row.protocolCode, &row.protocolVersion, &row.capabilityDomain,
 		&row.name,
-		&row.notes, &row.accountType, &row.status, &row.credentialsEncrypted,
-		&row.oauthType, &row.concurrencyLimit, &row.rpmLimit,
+		&row.notes, &row.status, &row.credentialsEncrypted,
+		&row.concurrencyLimit, &row.rpmLimit,
 		&row.priority, &row.superPriorityEnabled, &row.fallbackEnabled,
 		&row.clientCompatibility, &row.healthCheckModel, &row.healthCheckEndpointMode,
 		&row.proxyProfileID, &row.proxyPoolID, &row.proxyPoolName,
@@ -405,9 +405,10 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		CapabilityDomain:          row.capabilityDomain,
 		Name:                      row.name,
 		Notes:                     nullPtrString(row.notes),
-		Type:                      row.accountType,
+		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
+		BaseURL:                   strings.TrimSpace(row.currentBaseURL),
 		Status:                    row.status,
-		CredentialOptions:         projectCloneCredentialOptions(row.capabilityDomain, row.oauthType, credentials),
+		CredentialOptions:         projectCloneCredentialOptions(row.capabilityDomain, credentials),
 		ConcurrencyLimit:          row.concurrencyLimit,
 		RPMLimit:                  row.rpmLimit,
 		Priority:                  row.priority,
@@ -438,14 +439,12 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 }
 
 // projectCloneCredentialOptions mirrors projectCloneCredentialOptions: counts
-// and configuration survive, secret material does not. oauth_type 判定只读
-// accounts.oauth_type 列（#B4 ⑪，judgmentGoogleOAuthType，B01 收口不回落凭据
-// 键，缺列即数据不完整）；「refresh 删键」切片删掉封套键后克隆预填仍按列取值
-// （丢值会让克隆体 google_oauth 组合门五元组缺 oauth_type → 400）。
+// and configuration survive, secret material does not. OAuth 专属字段已随
+// 账户形态退场删除。
 // capabilityDomain 用于五域退役分路（2026-11-21 五域退役设计 §3）：五域克隆
 // 不透传 supported_endpoint_modes（凭据现值键不进克隆预填，历史残留键一并
 // 忽略）；chat 保留凭据现值透传。
-func projectCloneCredentialOptions(capabilityDomain, oauthTypeColumn string, credentials Credentials) CloneCredentialOptions {
+func projectCloneCredentialOptions(capabilityDomain string, credentials Credentials) CloneCredentialOptions {
 	out := CloneCredentialOptions{}
 	if count := cloneCredentialAPIKeyCount(credentials); count > 0 {
 		out.APIKeyCount = &count
@@ -474,13 +473,6 @@ func projectCloneCredentialOptions(capabilityDomain, oauthTypeColumn string, cre
 			out.SupportedEndpointModes = modes
 		}
 	}
-	out.ClientID = credentialTextPointer(credentials, "client_id")
-	out.QuotaProjectID = credentialTextPointer(credentials, "quota_project_id")
-	if oauthType := judgmentGoogleOAuthType(oauthTypeColumn, credentials); oauthType != "" {
-		out.OAuthType = &oauthType
-	}
-	out.TierID = credentialTextPointer(credentials, "tier_id")
-	out.ProjectID = credentialTextPointer(credentials, "project_id")
 	out.ServiceTierOverride = credentialTextPointer(credentials, "service_tier_override")
 	out.ReasoningEffortOverride = credentialTextPointer(credentials, "reasoning_effort_override")
 	if list, ok := credentials["error_handling_rules"].([]any); ok {

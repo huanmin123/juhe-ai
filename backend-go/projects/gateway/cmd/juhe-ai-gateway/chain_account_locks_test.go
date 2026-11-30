@@ -102,7 +102,6 @@ func newAccountLocksFixture(t *testing.T) *lockFixture {
 			system_account_id TEXT NOT NULL,
 			vendor_code TEXT,
 			name TEXT NOT NULL,
-			account_type TEXT NOT NULL,
 			status TEXT NOT NULL,
 			schedulable INTEGER NOT NULL DEFAULT 1,
 			cooldown_until TEXT,
@@ -155,7 +154,7 @@ func (f *lockFixture) seedAccount(t *testing.T, id, status string, schedulable i
 	if deletedAt != "" {
 		deletedAtArg = deletedAt
 	}
-	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, updated_at, deleted_at) VALUES (?, 'sys_owner', ?, 'api_key', ?, ?, ?, ?)`),
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, updated_at, deleted_at) VALUES (?, 'sys_owner', ?, ?, ?, ?, ?)`),
 		id, nameOf(id), status, schedulable, isoMillisOf(f.clock.Now()), deletedAtArg); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

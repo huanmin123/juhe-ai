@@ -77,7 +77,6 @@ type ProbeRequest struct {
 type AccountForTest struct {
 	ID                   string
 	Name                 string
-	Type                 string // 'api_key' | ...
 	Status               string
 	Schedulable          bool
 	BoundGroupID         string
@@ -110,7 +109,6 @@ type AccountReader interface {
 type OpenAIAccountCandidate struct {
 	ID                  string
 	Name                string
-	Type                string
 	Status              string
 	DispatchRevision    int64
 	HasDispatchRevision bool

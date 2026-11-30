@@ -4,14 +4,14 @@
 
 **轻量 OpenAI 兼容中转与账号调度网关**：客户端长期固定一个本地入口和一个本地 API Key；账号凭据、模型能力、分组、路由、授权、用量与审计统一留在后台管理。
 
-一句话：**把上游账号池的波动（限流、OAuth 过期、流式中断、代理抖动）吸收在网关里，让 Codex、Claude Code、OpenAI SDK 和各类兼容客户端少换配置、少断流。**
+一句话：**把上游账号池的波动（限流、凭据失效、流式中断、代理抖动）吸收在网关里，让 Codex、Claude Code、OpenAI SDK 和各类兼容客户端少换配置、少断流。**
 
-> ⚠️ **合规提醒**：本项目的部分接入方式（订阅 OAuth / SSO Cookie 等）可能违反上游服务商服务条款，存在账号受限风险。请仅用于个人学习与研究，遵守所用账号与服务商的服务条款及当地法律法规；因使用方式产生的责任由使用者自行承担。
+> ⚠️ **合规提醒**：请仅使用你合法持有并获授权的 API Key，遵守所用账号与服务商的服务条款及当地法律法规；因使用方式产生的责任由使用者自行承担。
 
 ## 适用场景
 
-- 手里有多个上游账号（OAuth 订阅号、API Key、中转站），想给 Codex / Claude Code / OpenAI SDK 等客户端一个**稳定不变的入口**。
-- 上游限流、冷却、换号、重新授权频繁，不想每次都去改客户端 Base URL 和 Key。
+- 手里有多个上游 API Key（官方或合规中转），想给 Codex / Claude Code / OpenAI SDK 等客户端一个**稳定不变的入口**。
+- 上游限流、冷却、换号、Key 失效频繁，不想每次都去改客户端 Base URL 和 Key。
 - 需要把不同用户、团队的用量隔离，并给 API Key / 授权设置美元额度。
 - 需要看清每一次请求：命中了哪个账号、为什么选它、失败在链路哪一环。
 - 优先从单机轻量部署开始（PostgreSQL + Redis），配置面与依赖保持精简。
@@ -33,7 +33,7 @@
 
 - 要做平台、卖配额，需要支付和 Token 级计费 → Sub2API 或 New API 更完整。
 - 要多模型、多渠道的资产管理和最宽的格式转换 → New API。
-- 要一个轻代理吃多种 CLI OAuth、生态工具多 → CLIProxyAPI。
+- 要一个轻代理吃多种 CLI OAuth、生态工具多 → CLIProxyAPI（本项目不做 OAuth 代管）。
 - 要**少依赖、少配置**，客户端固定一个入口尽量不断，账号状态可解释、故障可回溯 → juhe-ai。
 
 更准确的自我定位：**比通用代理更可管理，比大型平台更轻量，比简单轮询更稳，比单纯转发更懂 OpenAI / Codex 流式失败边界。**逐项机制与源码级对比见 [客户端稳定性竞品对比](docs/functions/客户端稳定性竞品对比.md)（竞品事实以各项目当时 README / 源码为准）。
@@ -42,12 +42,12 @@
 
 稳定性不是口号，是可以逐条核对的设计（细节展开见上文对比文档）：
 
-1. **入口稳定**：客户端只配置本地 Base URL 和本地 API Key。上游换号、限流、冷却、停用、重新授权，都不要求客户端同步改任何配置。
+1. **入口稳定**：客户端只配置本地 Base URL 和本地 API Key。上游换号、限流、冷却、停用、Key 轮换，都不要求客户端同步改任何配置。
 2. **调度不是简单轮询**：选号同时考虑账号状态、冷却、到期、优先级、超级优先、降级备用、质量缓存和会话亲和；会话亲和只影响排序，不绕过授权、额度、状态和并发边界。
 3. **未知失败先吸收波动**：下游尚未收到可见输出时，按端点、墙钟和 attempt 预算做有界候选切换；无法确认归属的 opaque 上游错误不写 Key / IP / 账户的跨请求状态，避免一次网络抖动误伤整个账号池；全部候选耗尽时返回稳定的网关错误，不把上游私有错误和响应头原样透传。
 4. **流式按“可见输出”边界兜底**：SSE 按事件边界增量解析；`response.created`、心跳、metadata 不算可见输出，不会误触发账号流失败计数；**已写给客户端的内容绝不拼接第二个账号的第二次结果**，不制造重复工具调用和上下文分叉。
 5. **慢客户端不拖垮账号**：流式转发尊重 backpressure；客户端主动断开只记录 `downstream_closed` 并释放并发槽，不写账号失败状态。
-6. **后台自动恢复**：OAuth token 预刷新 + 请求前懒刷新、冷却账号复测、运行态探针恢复，把“坏一次”变成“可自动回池”，不靠人工频繁启停账号。
+6. **后台自动恢复**：冷却账号复测、运行态探针恢复、Key 级故障隔离，把“坏一次”变成“可自动回池”，不靠人工频繁启停账号。
 7. **审计排障闭环**：使用记录与原始审计分离；失败、中断、流式改写链路全量保留，流式改写同时保存上游原始失败与下游改写后事件——能解释“客户端看到的错误”和“上游真实发生了什么”为什么不同。
 
 ## 调度引擎：juhe-ai 的核心优势
@@ -104,16 +104,17 @@
 
 | 供应商 | 接入方式 |
 | --- | --- |
-| OpenAI（`gpt`） | API Key；ChatGPT / Codex OAuth（含 service tier、reasoning effort 受控覆盖） |
-| Anthropic（`anthropic`） | API Key；官方 OAuth |
-| Gemini（`gemini`） | API Key；AI Studio OAuth；Code Assist / Google One OAuth |
-| xAI / Grok（`xai`） | API Key；Grok OAuth；Grok Web SSO Cookie（受控 device flow 转换，不保存 Cookie） |
-| DeepSeek（`deepseek`） | API Key（OpenAI 兼容 / Anthropic 兼容双档案） |
-| 智谱 GLM（`glm`） | API Key（通用 OpenAI Chat；Coding Plan 的 OpenAI Chat / Anthropic Messages 兼容档案） |
+| OpenAI（`gpt`） | API Key（OpenAI 协议族） |
+| Anthropic（`anthropic`） | API Key（Anthropic 协议族） |
+| Gemini（`gemini`） | API Key（Gemini 原生 / OpenAI 兼容协议族） |
+| xAI / Grok（`xai`） | API Key（OpenAI 协议族） |
+| DeepSeek（`deepseek`） | API Key（OpenAI / Anthropic 协议族） |
+| 智谱 GLM（`glm`） | API Key（通用 OpenAI Chat；Coding Plan Anthropic Messages） |
+| Kimi（`moonshot`） | API Key（OpenAI Chat / Responses；Anthropic Messages） |
 
-只支持以上九家真实厂商。`openai` 兼容、混合供应商与 `generic_http` 通用连接器已于 2026-11-05 退役，不提供自定义协议连接；来源导入没有可信厂商时按模型名前缀推断，推断不出的记录跳过。
+只支持以上主要厂商与 MiniMax、火山方舟、通义百炼，共十家真实厂商。`openai` 兼容、混合供应商与 `generic_http` 通用连接器已于 2026-11-05 退役，不提供自定义协议连接；来源导入没有可信厂商时按模型名前缀推断，推断不出的记录跳过。
 
-每个账号支持代理绑定、并发上限、可用时间计划、模型限制、错误处理策略、必填检查模型与请求形态；账户激活、周期健康、冷却恢复全部由后台探针执行，人工测试只出诊断结果、零状态副作用。
+每个账号 = 一个厂商 + 一个协议族（OpenAI / Anthropic / Gemini / 媒体）+ 一个 Base URL + API Key + 支持模型 + 单一检查模型；请求形态（Chat JSON/SSE、Responses、Messages 等）由协议 preset 自动派生，不做手工选择。账号支持代理绑定、并发上限、可用时间计划、模型限制、错误处理策略；账户激活、周期健康、冷却恢复全部由后台探针执行，人工测试只出诊断结果、零状态副作用。
 
 ### 模型别名与协议映射
 
@@ -232,10 +233,10 @@ flowchart LR
         K --> S --> G --> A
     end
 
-    subgraph U["上游账号池（OAuth / API Key / 代理）"]
-        U1["OpenAI · GPT<br/>ChatGPT / Codex OAuth · API Key"]
-        U2["Anthropic · Gemini · Grok<br/>API Key · 官方 OAuth"]
-        U3["DeepSeek · GLM · MiniMax<br/>Volcengine · Qwen<br/>API Key"]
+    subgraph U["上游账号池（API Key / 代理）"]
+        U1["OpenAI · GPT<br/>API Key"]
+        U2["Anthropic · Gemini · Grok<br/>API Key"]
+        U3["DeepSeek · GLM · MiniMax<br/>Volcengine · Qwen · Kimi<br/>API Key"]
     end
 
     C -->|"一个 Base URL + 一个本地 Key"| K
@@ -283,7 +284,7 @@ flowchart LR
 
 - 默认目标是**可管理的单机 AI 网关**；分布式部署属于显式配置能力，不是默认形态。
 - 不做支付、充值、对外售卖；额度体系只用于用量治理与授权控制。
-- 只接入九家真实厂商；跨协议能力仅保留 OpenAI v1 Responses → Chat Completions 的账户级别名 bridge，不写成 API Key 或路由策略里的显式桥接规则；客户端画像由网关内部自动识别，不是用户配置项。
+- 只接入十家真实厂商；跨协议映射已退役（2026-11-07），不写成 API Key 或路由策略里的显式桥接规则；客户端画像由网关内部自动识别，不是用户配置项。
 - 默认情况下真实上游失败按有界预算切换候选，不做无限重试；`retry_next` 仅是同账户兄弟 Key 的显式重放授权。
 
 ## 交流与支持

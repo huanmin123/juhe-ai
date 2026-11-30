@@ -13,7 +13,7 @@
       data-1p-ignore="true"
       data-form-type="other"
       :maxlength="128"
-      :placeholder="['oauth', 'google_oauth'].includes(form.type) ? '凭据账户可使用授权信息作为名称' : '例如 openai-main'"
+      placeholder="例如 openai-main"
     />
   </a-form-item>
 </template>

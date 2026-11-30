@@ -240,6 +240,15 @@ var providerCatalog = []*providerEntry{
 		supports:      func(code string) bool { return normalizeProviderToken(code) == "qwen" },
 		rawModels:     qwenModelPricingData,
 	},
+	{
+		// 2026-11-30 Kimi（moonshot）接入批：K3 三款 chat 行，来源
+		// catalogdata/moonshot.json（官方人民币价 ÷7.0）。
+		providerID:    "moonshot",
+		pricingSource: "moonshot-pricing-snapshot",
+		billingPolicy: "moonshot",
+		supports:      func(code string) bool { return normalizeProviderToken(code) == "moonshot" },
+		rawModels:     moonshotModelPricingData,
+	},
 }
 
 // providerEntryFor mirrors modelPricingProviderDriverForProvider: the first

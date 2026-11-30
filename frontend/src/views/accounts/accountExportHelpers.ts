@@ -8,7 +8,6 @@ export const ACCOUNT_EXPORT_MAX_ACCOUNTS = 500
 export interface AccountExportFilterState {
   keyword: string
   providerCode: string
-  type: string
   groupId: string
   tagIds: string[]
   status: AccountStatusFilterValue[]
@@ -32,7 +31,6 @@ export function accountExportFiltersFromState(filters: AccountExportFilterState,
     sorts,
     keyword: filters.keyword.trim() || undefined,
     providerCode: filters.providerCode && filters.providerCode !== 'all' ? filters.providerCode : undefined,
-    type: filters.type && filters.type !== 'all' ? filters.type : undefined,
     groupId: filters.groupId || undefined,
     tagIds: filters.tagIds.length ? filters.tagIds : undefined,
     status: statusQuery.status

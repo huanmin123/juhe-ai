@@ -22,20 +22,20 @@ func TestListAccountOptionsFiltersAndFreezesCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	// v16 契约：探针身份 = (vendor_code, 健康检查连接 preset)；a5 的连接
-	// preset 不在目录映射内，对应旧 profile_unknown 拒绝臂。
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','gpt','api_key','active', 1,'conn-a1',NULL),('a2','sys-1','Beta','gpt','gpt','api_key','disabled', 1,'conn-a2',NULL),('a3','sys-2','Gamma','gpt','gpt','api_key','active', 1,'conn-a3',NULL),('a4','sys-1','Custom','gpt','gpt','custom','active', 1,'conn-a4',NULL),('a5','sys-1','Unsupported profile','gpt','gpt','api_key','active', 1,'conn-a5',NULL)`)
+	// preset 不在目录映射内，对应旧 profile_unknown 拒绝臂。revision 39：
+	// account_type 维度已删除，原 custom 账户用例不再存在。
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','gpt','api_key','active', 1,'conn-a1',NULL),('a2','sys-1','Beta','gpt','gpt','api_key','disabled', 1,'conn-a2',NULL),('a3','sys-2','Gamma','gpt','gpt','api_key','active', 1,'conn-a3',NULL),('a5','sys-1','Unsupported profile','gpt','gpt','api_key','active', 1,'conn-a5',NULL)`)
 	for _, row := range []string{
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a1','a1','gpt_openai_v1','https://options.invalid/v1', 1)`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a2','a2','gpt_openai_v1','https://options.invalid/v1', 1)`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a3','a3','gpt_openai_v1','https://options.invalid/v1', 1)`,
-		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a4','a4','gpt_openai_v1','https://options.invalid/v1', 1)`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a5','a5','preset_unknown','https://options.invalid/v1', 1)`,
 	} {
 		if _, err := db.Exec(row); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('a1','sys-1','g1',NULL, 1),('a2','sys-1','g1',NULL, 1),('a3','sys-2','g2',NULL, 1),('a4','sys-1','g1',NULL, 1),('a5','sys-1','g1',NULL, 1)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('a1','sys-1','g1',NULL, 1),('a2','sys-1','g1',NULL, 1),('a3','sys-2','g2',NULL, 1),('a5','sys-1','g1',NULL, 1)`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('authz-1','account','source-1','sys-2','sys-1','use','active',NULL)`); err != nil {

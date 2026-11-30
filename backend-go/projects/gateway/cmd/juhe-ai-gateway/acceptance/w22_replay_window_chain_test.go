@@ -97,22 +97,15 @@ func TestW22WindowFailureChainReplaysUntilCandidateSucceeds(t *testing.T) {
 	// 候选 2 / 候选 3：同一 mock 上游不同凭据，priority 升序分层（0 → 1 → 2）。
 	createCandidate := func(name, key string, priority int) {
 		_, created := admin.do("POST", "/__aisys__/api/accounts", map[string]any{
-			"providerCode": "gpt",
-			"name":         name,
-			"type":         "api_key",
-			"credentials":  map[string]any{"api_key": key, "base_url": upstream.upstream.URL + "/v1"},
-			"connections": []map[string]any{{
-				"connectionPresetCode": "gpt_openai_v1",
-				"baseUrl":              upstream.upstream.URL + "/v1",
-				"endpointModes":        []string{"chat_json", "chat_sse", "responses_json", "responses_sse"},
-				"enabled":              true,
-			}},
-			"healthCheckConnectionPresetCode": "gpt_openai_v1",
-			"healthCheckEndpointMode":         "chat_json",
-			"healthCheckModel":                acceptanceModel,
-			"supportedModels":                 acceptanceExactModels(acceptanceModel),
-			"status":                          "active",
-			"groupId":                         "grp_default_gpt_sys_admin",
+			"providerCode":     "gpt",
+			"name":             name,
+			"protocolFamily":   "openai",
+			"baseUrl":          upstream.upstream.URL + "/v1",
+			"credentials":      map[string]any{"api_key": key},
+			"healthCheckModel": acceptanceModel,
+			"supportedModels":  acceptanceExactModels(acceptanceModel),
+			"status":           "active",
+			"groupId":          "grp_default_gpt_sys_admin",
 		}, wantStatus(http.StatusCreated))
 		accountID := str(data(created)["id"])
 		if accountID == "" {

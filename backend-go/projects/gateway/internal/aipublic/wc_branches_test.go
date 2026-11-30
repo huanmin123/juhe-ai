@@ -87,9 +87,9 @@ func TestWCAccountUpdateTypeAndSchedule(t *testing.T) {
 		t.Fatalf("非法时间计划: %d %v", status, payload)
 	}
 
-	// type 显式 api_key + 状态回切 + 优先级归零。
+	// protocolFamily 回显 + 状态回切 + 优先级归零。
 	status, payload, _ = env.doAuth(http.MethodPost, Prefix+"/account/update",
-		`{"accountId":"`+accountID+`","type":"api_key","status":"active","priority":0}`, wcLifeToken)
+		`{"accountId":"`+accountID+`","protocolFamily":"openai","status":"active","priority":0}`, wcLifeToken)
 	if status != http.StatusOK {
 		t.Fatalf("回切: %d %v", status, payload)
 	}
@@ -214,7 +214,7 @@ func TestWCListQueryLongValues(t *testing.T) {
 	if _, issue := parseStrategyListQuery(mustParseQuery(t, "targetUsername=ab&status=bogus")); issue != zodEnumMessage(strategyStatusOptions, "bogus") {
 		t.Fatalf("strategy status 非法: %q", issue)
 	}
-	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&type="+strings.Repeat("t", 61))); issue != zodStringMax(60) {
-		t.Fatalf("type 过长: %q", issue)
+	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&providerProtocolProfileId="+strings.Repeat("t", 121))); issue != zodStringMax(120) {
+		t.Fatalf("providerProtocolProfileId 过长: %q", issue)
 	}
 }

@@ -117,7 +117,6 @@ export function accountListPageWindowChanged(
   const { filters } = context
   if (filters.keyword.trim() && previous.name !== updated.name) return true
   if (filters.providerCode !== 'all' && previous.providerCode !== updated.providerCode) return true
-  if (filters.type !== 'all' && previous.type !== updated.type) return true
   if (filters.groupId && previous.boundGroupId !== updated.boundGroupId) return true
   if (filters.tagIds.length > 0 && selectedTagMembershipChanged(previous, updated, filters.tagIds)) return true
   if (filters.status.length > 0 && accountStatusFilterFactsChanged(previous, updated)) return true
@@ -237,7 +236,6 @@ function accountListSortValue(account: AccountListItem, field: AccountListSortPa
   if (field === 'superPriority') return account.superPriorityEnabled
   if (field === 'fallback') return account.fallbackEnabled
   if (field === 'name') return account.name
-  if (field === 'type') return account.type
   if (field === 'providerCode') return account.providerCode
   if (field === 'systemAccount') return account.systemAccountName ?? account.systemAccountId
   if (field === 'concurrency') return account.concurrencyLimit

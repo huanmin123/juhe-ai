@@ -14,11 +14,11 @@
 
 ## 协议映射
 
-| CLIProxyAPI 暴露入口 | juhe-ai 账户类型 | Base URL | 凭据写法 |
+| CLIProxyAPI 暴露入口 | juhe-ai 账户形态 | Base URL | 凭据写法 |
 | --- | --- | --- | --- |
-| OpenAI-compatible `/v1/*` | `openai` / `gpt` / `xai` / 其他 OpenAI v1 `api_key` 账户 | `http://127.0.0.1:<port>/v1` | `credentials.api_key = <CLIProxyAPI access key>` |
-| Anthropic-compatible `/v1/messages*` | `anthropic` `api_key` 账户 | `http://127.0.0.1:<port>/v1` | `credentials.api_key = <CLIProxyAPI access key>` |
-| Gemini native `/v1beta/*` | `gemini` `api_key` 账户 | `http://127.0.0.1:<port>/v1beta` | `credentials.api_key = <CLIProxyAPI access key>` |
+| OpenAI-compatible `/v1/*` | `gpt` / `xai` / 其他 OpenAI v1 API Key 账户 | `http://127.0.0.1:<port>/v1` | `credentials.api_key = <CLIProxyAPI access key>` |
+| Anthropic-compatible `/v1/messages*` | `anthropic` API Key 账户 | `http://127.0.0.1:<port>/v1` | `credentials.api_key = <CLIProxyAPI access key>` |
+| Gemini native `/v1beta/*` | `gemini` API Key 账户 | `http://127.0.0.1:<port>/v1beta` | `credentials.api_key = <CLIProxyAPI access key>` |
 
 CLIProxyAPI 自身入口统一校验 `Authorization: Bearer <key>`。因此 juhe-ai 现有 `api_key` 账户模型可以直接对接，不需要新增 sidecar 专用凭据结构。
 
@@ -27,7 +27,7 @@ CLIProxyAPI 自身入口统一校验 `Authorization: Bearer <key>`。因此 juhe
 1. 启动 CLIProxyAPI，并确认：
    - 监听端口，例如 `3456`
    - 访问 key
-   - 需要的 OAuth 账户已经在 CLIProxyAPI 内完成授权
+   - CLIProxyAPI 自身需要的上游授权账户已在其内部完成配置（这些账户由 CLIProxyAPI 管理，juhe-ai 不创建也不感知 OAuth 凭据）
 
 2. 在 juhe-ai 后端环境显式放行该 loopback origin：
    - 推荐：`JUHE_AI_UPSTREAM_BASE_URL_PRIVATE_ALLOWLIST=http://127.0.0.1:3456`
@@ -51,11 +51,10 @@ CLIProxyAPI 自身入口统一校验 `Authorization: Bearer <key>`。因此 juhe
 
 - juhe-ai 只能把 sidecar 看作一个上游端点，不能直接感知 sidecar 内部每个真实 OAuth 账户的独立运行态。
 - CLIProxyAPI 的多账号轮询、冷却、刷新和供应商特定兼容逻辑都留在 sidecar 内部，不会自动下沉为 juhe-ai 的单账户可见明细。
-- 如果需要“juhe-ai 自己管理每一条 Claude/Codex OAuth 账户”，那是另一条实现路线，不属于本方案。
+- 如果需要“juhe-ai 自己管理每一条 Claude/Codex OAuth 账户”，该路线已于 2026-11-30 随 OAuth 账户整体退场删除，不再提供；juhe-ai 侧只支持 API Key 账户。
 
 ## 关联文档
 
-- [供应商订阅认证接入安全设计](供应商订阅认证接入安全设计.md)
 - [Anthropic 账号接入](Anthropic账号接入.md)
 - [OpenAI 账号接入](OpenAI账号接入.md)
 - [Gemini 账号接入](Gemini账号接入.md)

@@ -40,7 +40,7 @@ func t10FailedResponseInput(t *testing.T, response *gatewaydispatch.GatewayUpstr
 	input := gatewayFailedResponseInput(response, sink, "gateway")
 	input.RequestLane = lane
 	input.Req = gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "http://gateway.local/v1/chat/completions", nil))
-	input.Account = gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "账户一", Type: "api_key"}
+	input.Account = gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "账户一",}
 	fingerprint := "fp_key_1"
 	input.Account.SelectedAPIKeyFingerprint = &fingerprint
 	input.Account.APIKeys = []string{"fp_key_1", "fp_key_2"}

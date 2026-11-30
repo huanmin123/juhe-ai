@@ -130,16 +130,6 @@ assert.ok(
   '停用映射应允许在目标族能力交集为空时原样提交'
 )
 
-const overwrittenEndpointModeForm = createAccountBatchEditForm()
-overwrittenEndpointModeForm.enabled.modelMappings = true
-overwrittenEndpointModeForm.modelMappings = conflictingMappingForm.modelMappings.map((mapping) => ({ ...mapping }))
-overwrittenEndpointModeForm.enabled.supportedEndpointModes = true
-overwrittenEndpointModeForm.supportedEndpointModes = ['chat_json']
-assert.ok(
-  buildAccountBatchEditRequest(differingEndpointModeAccounts, overwrittenEndpointModeForm).payload,
-  '显式覆盖接口能力时，批量映射必须使用表单中的目标能力校验'
-)
-
 const structurallyInvalidDisabledMappingForm = createAccountBatchEditForm()
 structurallyInvalidDisabledMappingForm.enabled.modelMappings = true
 structurallyInvalidDisabledMappingForm.modelMappings = [{
@@ -237,25 +227,17 @@ const modelsTabSource = modalSource.match(/<a-tab-pane key="models"[\s\S]*?<\/a-
 assert.match(modalSource, /batchEditContext\(/, '批量编辑应提供字段级去敏上下文读取')
 assert.match(modalSource, /loadedModelContextFields/, '批量编辑必须记录已经按需加载的模型上下文字段')
 assert.doesNotMatch(formSource, /account\.credentials/, '批量编辑表单不得依赖完整 credentials')
-assert.match(modalSource, /label="上游接口能力"/, '批量编辑必须使用上游接口能力标签')
-// 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：声明集覆盖仅对话域渲染，
-// 非对话域（连接测试口径域）不出现该字段。
-assert.match(
-  modalSource,
-  /v-if="!connectionTestDomain"[\s\S]{0,160}v-model:checked="form\.enabled\.supportedEndpointModes"/,
-  '五域（连接测试口径域）批量编辑不得渲染上游接口能力覆盖字段'
-)
-assert.match(modalSource, /覆盖账户真实上游支持的接口形态/, '批量编辑说明必须表达真实上游能力')
-assert.doesNotMatch(modalSource, /接口能力限制|可承接的请求形态/, '批量编辑不得继续展示旧能力文案')
-assert.equal(accountBatchEditFieldLabels.supportedEndpointModes, '上游接口能力', '批量字段摘要必须使用上游接口能力')
-assert.equal(accountBatchEditFieldLabels.healthCheckEndpointMode, '检查请求形态', '批量确认摘要必须使用检查请求形态')
+assert.doesNotMatch(modalSource, /label="上游接口能力"/, '批量编辑不得再提供上游接口能力覆盖字段')
+assert.doesNotMatch(modalSource, /form\.enabled\.supportedEndpointModes|form\.enabled\.healthCheckEndpointMode/, '批量编辑不得再提供上游接口能力或检查请求形态覆盖')
+assert.doesNotMatch(modalSource, /healthCheckConnectionPresetCode/, '批量编辑不得提交健康检查连接 preset')
+assert.equal(accountBatchEditFieldLabels.supportedEndpointModes, undefined, '批量字段摘要不得再包含上游接口能力')
+assert.equal(accountBatchEditFieldLabels.healthCheckEndpointMode, undefined, '批量字段摘要不得再包含检查请求形态')
 assert.match(modalSource, /v-model:checked="form\.enabled\.rpmLimit"[\s\S]*label="每分钟请求上限"/, '批量弹窗必须提供 RPM 开关 + 标签')
 assert.match(modalSource, /v-model:value="form\.rpmLimit"[\s\S]*:min="0"[\s\S]*:precision="0"/, '批量 RPM 数值输入必须 min=0 且整数')
-assert.doesNotMatch(generalTabSource, /form\.enabled\.healthCheckEndpointMode/, '检查请求形态不得继续放在通用配置页签')
 assert.match(
   modelsTabSource,
-  /class="batch-edit-two-columns"[\s\S]*form\.enabled\.healthCheckModel[\s\S]*form\.enabled\.healthCheckEndpointMode/,
-  '检查模型与检查请求形态必须在模型与协议页签同一行，并分别保留覆盖复选框'
+  /form\.enabled\.healthCheckModel[\s\S]*检查请求形态由服务端按协议派生/,
+  '模型与协议页签必须保留检查模型覆盖，并说明请求形态由服务端派生'
 )
 assert.deepEqual({
   tags: accountBatchEditFieldLabels.tags,
@@ -451,17 +433,15 @@ function verifyModelContextFieldPlanning(): void {
   assert.deepEqual(contextFieldsFor([]), [], '首开没有启用模型字段时不得请求任何批量模型上下文')
   assert.deepEqual(contextFieldsFor(['supportedModels']), [], '覆盖支持模型不得读取旧支持模型关系')
   assert.deepEqual(contextFieldsFor(['healthCheckModel']), ['supportedModels'], '只覆盖检查模型时只能读取现有支持模型')
-  assert.deepEqual(contextFieldsFor(['healthCheckEndpointMode']), ['supportedEndpointModes'], '只覆盖检查请求形态时只能读取现有接口能力')
-  assert.deepEqual(contextFieldsFor(['supportedEndpointModes']), ['modelMappings'], '只覆盖接口能力时只能读取现有映射用于冲突校验')
   assert.deepEqual(
     contextFieldsFor(['modelMappings']),
     ['supportedModels', 'supportedEndpointModes'],
     '只覆盖模型别名时只能读取其两个现有校验依赖'
   )
   assert.deepEqual(
-    contextFieldsFor(['supportedModels', 'supportedEndpointModes', 'modelMappings']),
-    [],
-    '三个模型字段都显式覆盖时不得读取任何旧模型上下文'
+    contextFieldsFor(['supportedModels', 'modelMappings']),
+    ['supportedEndpointModes'],
+    '显式覆盖支持模型后，模型别名只需读取现有接口能力'
   )
   assert.deepEqual(contextFieldsFor(['serviceTierOverride']), [], '覆盖字段值域为协议族全集，不再读取现有支持模型')
   assert.deepEqual(

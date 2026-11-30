@@ -236,22 +236,28 @@ body {
   width: 100%;
 }
 
-.ant-tag.type-tag-oauth {
+.ant-tag.type-tag-openai {
   color: #2e6b66;
   background: rgba(46, 107, 102, 0.12);
   border-color: rgba(46, 107, 102, 0.26);
 }
 
-.ant-tag.type-tag-api_key {
+.ant-tag.type-tag-anthropic {
   color: #a6755e;
   background: rgba(166, 117, 94, 0.13);
   border-color: rgba(166, 117, 94, 0.26);
 }
 
-.ant-tag.type-tag-google_oauth {
+.ant-tag.type-tag-gemini {
   color: #9a7333;
   background: rgba(169, 133, 72, 0.14);
   border-color: rgba(169, 133, 72, 0.26);
+}
+
+.ant-tag.type-tag-media {
+  color: #5c5fa0;
+  background: rgba(92, 95, 160, 0.12);
+  border-color: rgba(92, 95, 160, 0.26);
 }
 
 /* 语义 tag 全站浅色化：App.vue 的纸墨 seed（低饱和）经 antd 色板派生出的

@@ -56,17 +56,16 @@ const (
 	// 0.63.0）。运行时可被 SetClientVersionOverrides 覆盖
 	//（EffectiveGeminiCLIUserAgent）。
 	GeminiCLIUserAgent = "GeminiCLI/" + builtInGeminiCLIVersion + " (Windows; AMD64)"
-	claudeCodeBeta     = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,fine-grained-tool-streaming-2025-05-14"
 )
 
 // Input identifies one system-generated upstream request. ProviderCode is
 // optional where the signed protocol profile already provides the provider
-// boundary (for example the jobs health-probe snapshot).
+// boundary (for example the jobs health-probe snapshot). 账户类型维度已随
+// PLAN-20261130T030430596Z 退场：系统请求只剩 API Key 一种账户形态，不再
+// 携带 CredentialType/OAuthType。
 type Input struct {
 	ProviderCode              string
 	ProviderProtocolProfileID string
-	CredentialType            string
-	OAuthType                 string
 	UpstreamHostname          string
 }
 
@@ -217,10 +216,11 @@ func isSemverVersion(version string) bool {
 // 请求选择静态身份（BUG-0201）：GLM 家族（provider glm、profile_glm_ 前缀、
 // 两个 hybrid 桥接档案）应用 ZCode 全套；GPT/Codex 家族（provider gpt/codex、
 // profile_gpt_/profile_codex_ 前缀）仅应用 Codex exec 静态 UA（源码锚定，
-// 客户端版本自动跟版设计 §8.1）；Anthropic
-// 家族 OAuth 应用完整 Claude Code 身份，API Key 不注入任何身份；Gemini/xai
-// 保持既有精确分支。provider openai 承载「通用 OpenAI-compatible 供应商」
-// 泛化档案（supeai 类第三方上游），不构成任何家族依据。
+// 客户端版本自动跟版设计 §8.1）。OAuth 账户形态已随
+// PLAN-20261130T030430596Z 退场：Anthropic 家族 API Key 不注入任何身份，
+// 原 Anthropic/Gemini/xai 的 OAuth 身份分支一并删除。provider openai 承载
+// 「通用 OpenAI-compatible 供应商」泛化档案（supeai 类第三方上游），不构成
+// 任何家族依据。
 //
 // 无法识别的上游与 Anthropic API Key 一律不注入身份、保持传输层默认 Go UA：
 // 实测 supeai.cc 会对已知代理客户端 UA（opencode/claude-cli）乃至空 UA 的
@@ -238,27 +238,12 @@ func ApplySystemClientHeaders(headers http.Header, input Input) {
 	}
 	provider := normalized(input.ProviderCode)
 	profileID := normalized(input.ProviderProtocolProfileID)
-	credentialType := normalized(input.CredentialType)
 
 	switch {
-	case credentialType == "api_key" && matchesGLMFamily(provider, profileID):
+	case matchesGLMFamily(provider, profileID):
 		applyZCode(headers)
-	case credentialType == "api_key" && matchesGPTFamily(provider, profileID):
+	case matchesGPTFamily(provider, profileID):
 		headers.Set("User-Agent", EffectiveCodexUserAgent())
-	case matchesAnthropicFamily(provider, profileID) && credentialType == "oauth":
-		applyClaudeCode(headers)
-	// Anthropic 家族 API Key 不注入任何身份：实测 supeai.cc 等上游对已知
-	// 客户端 UA（claude-cli/opencode）的 POST 做无响应挂起，而传输层默认
-	// Go UA 稳定放行（BUG-0201）。
-	case providerMatches(provider, "gemini") && profileID == ProfileGeminiNativeV1Beta && credentialType == "google_oauth" &&
-		(normalized(input.OAuthType) == "code_assist" || normalized(input.OAuthType) == "google_one"):
-		headers.Set("User-Agent", EffectiveGeminiCLIUserAgent())
-	case providerMatches(provider, "xai") && profileID == ProfileXAIOpenAIV1 && credentialType == "oauth" &&
-		strings.EqualFold(strings.TrimSpace(input.UpstreamHostname), "cli-chat-proxy.grok.com"):
-		grokVersion := EffectiveGrokCLIVersion()
-		headers.Set("User-Agent", "xai-grok-workspace/"+grokVersion)
-		headers.Set("x-xai-token-auth", "xai-grok-cli")
-		headers.Set("x-grok-client-version", grokVersion)
 	}
 }
 
@@ -281,12 +266,6 @@ func matchesGPTFamily(provider, profileID string) bool {
 	return strings.HasPrefix(profileID, "profile_gpt_") || strings.HasPrefix(profileID, "profile_codex_")
 }
 
-// matchesAnthropicFamily 判定 Anthropic 家族；OAuth 与 API Key 分别应用不同
-// 的身份子集。
-func matchesAnthropicFamily(provider, profileID string) bool {
-	return provider == "anthropic" || profileID == ProfileAnthropicAnthropicV1
-}
-
 func applyZCode(headers http.Header) {
 	// ZCode model requests use this static identity. Dynamic security
 	// fields (device/session/signature/nonce/PoW) are intentionally excluded.
@@ -297,28 +276,10 @@ func applyZCode(headers http.Header) {
 	headers.Set("X-Title", "Z Code@electron")
 }
 
-func applyClaudeCode(headers http.Header) {
-	headers.Set("anthropic-beta", claudeCodeBeta)
-	headers.Set("User-Agent", EffectiveClaudeCodeUserAgent())
-	headers.Set("x-stainless-lang", "js")
-	headers.Set("x-stainless-package-version", "0.94.0")
-	headers.Set("x-stainless-os", "Linux")
-	headers.Set("x-stainless-arch", "arm64")
-	headers.Set("x-stainless-runtime", "node")
-	headers.Set("x-stainless-runtime-version", "v24.3.0")
-	headers.Set("x-stainless-retry-count", "0")
-	headers.Set("x-stainless-timeout", "600")
-	headers.Set("x-app", "cli")
-	headers.Set("anthropic-dangerous-direct-browser-access", "true")
-}
-
 // applyClaudeCodeAPIKey 已删除：Anthropic 家族 API Key 系统请求不注入任何
 // Claude 客户端身份——实测 supeai.cc 对 claude-cli UA 的 POST 与 opencode UA
 // 一样做无响应挂起，仅传输层默认 Go UA 稳定放行（BUG-0201）。
-
-func providerMatches(actual, expected string) bool {
-	return actual == "" || actual == expected
-}
+// Anthropic OAuth 身份分支已随 PLAN-20261130T030430596Z 退场删除。
 
 func normalized(value string) string {
 	return strings.ToLower(strings.TrimSpace(value))

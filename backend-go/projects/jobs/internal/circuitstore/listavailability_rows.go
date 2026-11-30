@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 )
 
@@ -31,7 +31,6 @@ type managementRow struct {
 	protocolVersion                     string
 	name                                string
 	notes                               sql.NullString
-	accountType                         string
 	concurrencyLimit                    any
 	priority                            any
 	superPriorityEnabled                any
@@ -67,7 +66,6 @@ type managementRow struct {
 	sourceProviderProfileID             sql.NullString
 	sourceProtocolCode                  sql.NullString
 	sourceProtocolVersion               sql.NullString
-	sourceType                          sql.NullString
 	sourceStatus                        sql.NullString
 	sourceSchedulable                   any
 	sourceAvailabilityScheduleJSON      sql.NullString
@@ -136,7 +134,6 @@ const managementRowColumns = `
       account_rows.protocol_version,
       account_rows.name,
       account_rows.notes,
-      account_rows.type,
       account_rows.concurrency_limit,
       account_rows.priority,
       account_rows.super_priority_enabled,
@@ -238,7 +235,6 @@ func managementAccountRowsCTE(table func(string) string) string {
         ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
         accounts.name,
         accounts.notes,
-        accounts.account_type AS type,
         accounts.status,
         accounts.concurrency_limit,
         accounts.priority,
@@ -293,7 +289,6 @@ func managementAccountRowsCTE(table func(string) string) string {
         -- 时保持 NULL，与 source_vendor_code 等普通列同形状。
         CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolCodeSQL("source_accounts.id") + ` END AS source_protocol_code,
         CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolVersionSQL("source_accounts.id") + ` END AS source_protocol_version,
-        source_accounts.account_type AS source_type,
         source_accounts.status AS source_status,
         source_accounts.schedulable AS source_schedulable,
         source_accounts.availability_schedule_json AS source_availability_schedule_json,
@@ -486,7 +481,6 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.protocolVersion,
 		&row.name,
 		&row.notes,
-		&row.accountType,
 		&row.concurrencyLimit,
 		&row.priority,
 		&row.superPriorityEnabled,
@@ -522,7 +516,6 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.sourceProviderProfileID,
 		&row.sourceProtocolCode,
 		&row.sourceProtocolVersion,
-		&row.sourceType,
 		&row.sourceStatus,
 		&row.sourceSchedulable,
 		&row.sourceAvailabilityScheduleJSON,
@@ -599,7 +592,6 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 	profileID := row.providerProtocolProfileID
 	protocolCode := row.protocolCode
 	protocolVersion := row.protocolVersion
-	accountType := row.accountType
 	concurrencyLimit := numberValue(row.concurrencyLimit)
 	if authorized {
 		if row.sourceProviderCode.Valid && row.sourceProviderCode.String != "" {
@@ -614,9 +606,6 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 		if row.sourceProtocolVersion.Valid && row.sourceProtocolVersion.String != "" {
 			protocolVersion = row.sourceProtocolVersion.String
 		}
-		if row.sourceType.Valid && row.sourceType.String != "" {
-			accountType = row.sourceType.String
-		}
 		if row.sourceConcurrencyLimit != nil {
 			concurrencyLimit = numberValue(row.sourceConcurrencyLimit)
 		}
@@ -625,7 +614,7 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 	// 恒 nil，兼容键全量由派生函数回退（gpt+openai 协议 → codex_responses，
 	// 其余 openai_standard）。
 	compatibility := normalizeOpenAIAccountClientCompatibility(
-		providerCode, accountType,
+		providerCode,
 		nil,
 		protocolCode, protocolVersion, profileID,
 	)
@@ -638,7 +627,6 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 		"protocolCode":              protocolCode,
 		"protocolVersion":           protocolVersion,
 		"name":                      row.name,
-		"type":                      accountType,
 		"concurrencyLimit":          concurrencyLimit,
 		"clientCompatibility":       compatibility,
 		"tags":                      tags,
@@ -906,7 +894,7 @@ func parseScheduleText(raw string, valid bool) map[string]any {
 	if !valid || raw == "" {
 		return nil
 	}
-	schedule, err := oauthrefresh.ParseScheduleJSON(raw)
+	schedule, err := accountops.ParseScheduleJSON(raw)
 	if err != nil {
 		return nil
 	}
@@ -915,7 +903,7 @@ func parseScheduleText(raw string, valid bool) map[string]any {
 
 // schedulePayload 把规范化后的计划文档序列化为 payload 形状（Node
 // parseAccountAvailabilityScheduleJson 输出对象等价）。
-func schedulePayload(schedule *oauthrefresh.AvailabilitySchedule) map[string]any {
+func schedulePayload(schedule *accountops.AvailabilitySchedule) map[string]any {
 	if schedule == nil {
 		return nil
 	}
@@ -932,13 +920,10 @@ func schedulePayload(schedule *oauthrefresh.AvailabilitySchedule) map[string]any
 
 // normalizeOpenAIAccountClientCompatibility 对齐 Node 同名函数
 // （domain/account-client-compatibility.ts）：gpt vendor + openai 协议 profile
-// 时 oauth 固定 codex_responses、否则沿用配置并回退 codex_responses；
-// 其余一律 openai_standard。
-func normalizeOpenAIAccountClientCompatibility(providerCode, accountType string, configured any, protocolCode, protocolVersion, profileID string) string {
+// 时沿用配置并回退 codex_responses；其余一律 openai_standard。OAuth 账户形态
+// 已退场，原 oauth 固定 codex_responses 分支删除（PLAN-20261130T030430596Z）。
+func normalizeOpenAIAccountClientCompatibility(providerCode string, configured any, protocolCode, protocolVersion, profileID string) string {
 	if normalizeProviderToken(providerCode) == "gpt" && isOpenAIProtocolProfile(protocolCode, protocolVersion) {
-		if accountType == "oauth" {
-			return "codex_responses"
-		}
 		if text, ok := configured.(string); ok && isValidClientCompatibility(text) {
 			return text
 		}

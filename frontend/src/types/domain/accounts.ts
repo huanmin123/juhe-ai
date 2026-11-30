@@ -1,4 +1,4 @@
-import type { AccountGroupBindStatus, AccountStatus, AccountTrafficMigrationSourceStatus, AccountType, AuthorizationStatus, GroupType, ProviderCode, ResourceAccessType } from './base'
+import type { AccountGroupBindStatus, AccountProtocolFamily, AccountStatus, AccountTrafficMigrationSourceStatus, AuthorizationStatus, GroupType, ProviderCode, ResourceAccessType } from './base'
 import type { RequestQuotaLimits } from './access'
 import type { AuthorizationSourceSummary } from './authorizations'
 import type { AccountUsageSummary } from './usage-stats'
@@ -73,17 +73,10 @@ export interface AccountCredentials {
   api_keys?: string[]
   api_key_strategy?: 'round_robin' | 'weighted_round_robin' | 'failover'
   api_key_weights?: number[]
+  /** 旧版凭据副本中的 Base URL；v3 账户连接 Base URL 由账户顶层 baseUrl 承载。 */
   base_url?: string
+  /** 旧版凭据副本中的端点形态；端点形态已由 registry 自动派生，仅为兼容读取保留。 */
   supported_endpoint_modes?: AccountSupportedEndpointMode[]
-  access_token?: string
-  refresh_token?: string
-  client_id?: string
-  id_token?: string
-  email?: string
-  expires_at?: string
-  account_id?: string
-  chatgpt_user_id?: string
-  plan_type?: string
   service_tier_override?: Exclude<AccountGptServiceTierOverride, ''>
   reasoning_effort_override?: Exclude<AccountGptReasoningEffortOverride, ''>
   response_inspection_rules?: unknown[]
@@ -102,53 +95,6 @@ export interface ResourcePermissions {
   canLock?: boolean
 }
 
-export interface AccountOAuthUsageWindow {
-  utilization: number
-  resetsAt?: string
-  remainingSeconds: number
-  windowMinutes?: number
-}
-
-/** OpenAI Codex OAuth 窗口用量快照（被动响应头采集）。 */
-export interface AccountOpenAICodexUsageSnapshot {
-  kind: 'openai_codex'
-  source?: string
-  updatedAt?: string
-  refreshStatus?: string
-  lastAttemptAt?: string
-  lastSuccessAt?: string
-  nextRefreshAfter?: string
-  lastErrorMessage?: string
-  fiveHour?: AccountOAuthUsageWindow
-  sevenDay?: AccountOAuthUsageWindow
-}
-
-/** xAI Grok OAuth 订阅周期用量快照（billing/settings 主动查询）。 */
-export interface AccountXAIGrokUsageSnapshot {
-  kind: 'xai_grok'
-  usedPercent?: number
-  periodType?: string
-  periodStart?: string
-  periodEnd?: string
-  subscriptionTier?: string
-  /** productUsage[] 原样 JSON 字符串，可选展示分产品明细。 */
-  productUsage?: string
-}
-
-/** Anthropic Claude unified 窗口用量（unified rate limit 响应头被动采集）。窗口形状与 codex 共享投影结构：utilization 为已用百分比（0-100），resetsAt 为 RFC3339。 */
-export interface AccountAnthropicUsageWindow {
-  utilization?: number
-  resetsAt?: string
-}
-
-/** Anthropic（Claude OAuth）窗口用量快照（unified rate limit 响应头被动采集）。 */
-export interface AccountAnthropicUsageSnapshot {
-  kind: 'anthropic_claude'
-  fiveHour?: AccountAnthropicUsageWindow
-  sevenDay?: AccountAnthropicUsageWindow
-}
-
-export type AccountOAuthUsageSnapshot = AccountOpenAICodexUsageSnapshot | AccountXAIGrokUsageSnapshot | AccountAnthropicUsageSnapshot
 
 export type AccountRuntimeAvailabilityStatus = 'normal' | 'degraded' | 'local_suppressed' | 'half_open' | 'precheck_pending' | 'precheck_failed'
 
@@ -414,9 +360,10 @@ export interface AccountSummary {
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
+  /** 协议族单选（列表/详情只读展示；缺省时前端可按档案身份从连接器投影反查）。 */
+  protocolFamily?: AccountProtocolFamily
   name: string
   notes?: string
-  type: AccountType
   status: AccountStatus
   credentials: AccountCredentials
   concurrencyLimit: number
@@ -493,7 +440,6 @@ export interface AccountSummary {
   lastUsedAt?: string
   todayUsage: AccountUsageSummary
   usage: AccountUsageSummary
-  oauthUsage?: AccountOAuthUsageSnapshot
   accessType?: ResourceAccessType
   accountAuthorizationId?: string
   authorizationInstanceSourceAccountId?: string
@@ -533,9 +479,10 @@ export interface AccountListItem {
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
+  /** 协议族单选（列表/详情只读展示；缺省时前端可按档案身份从连接器投影反查）。 */
+  protocolFamily?: AccountProtocolFamily
   name: string
   notes?: string
-  type: AccountType
   /** 账户能力域（M1 读通道回显）：六域菜单按域请求，响应域与请求一致；缺省视作对话域。 */
   capabilityDomain?: AccountCapabilityDomain
   status: AccountStatus
@@ -608,8 +555,6 @@ export interface AccountListItem {
   balanceSnapshot?: AccountBalanceSnapshot
   lastUsedAt?: string
   todayUsage: AccountUsageListSummary
-  /** 网关列表投影按 provider 注入的 OAuth 用量只读快照（gpt→openai_codex，xai→xai_grok，anthropic→anthropic_claude）。 */
-  oauthUsage?: AccountOAuthUsageSnapshot
   accessType?: ResourceAccessType
   accountAuthorizationId?: string
   authorizationInstanceSourceAccountId?: string
@@ -659,9 +604,12 @@ export interface AccountEditBasicDetail {
   connectionPresetCode?: string
   protocolCode: string
   protocolVersion: string
+  /** 协议族单选（编辑表单回显；缺省时按 providerProtocolProfileId 从连接器投影反查）。 */
+  protocolFamily?: AccountProtocolFamily
+  /** 账户唯一连接的 Base URL（顶层字段；旧详情可能只带 credentials.base_url）。 */
+  baseUrl?: string
   name: string
   notes?: string
-  type: AccountType
   credentials: AccountCredentials
   status: AccountStatus
   concurrencyLimit: number
@@ -734,18 +682,6 @@ export interface AccountEffectiveErrorHandlingRule {
   description?: string
 }
 
-export interface AccountOAuthReauthorizationContext {
-  id: string
-  configRevision: number
-  oauthType: 'code_assist' | 'google_one' | 'ai_studio'
-  clientId?: string
-  clientSecret?: string
-  quotaProjectId?: string
-  projectId?: string
-  tierId?: string
-  baseUrl?: string
-}
-
 export interface AccountCloneContext {
   id: string
   configRevision: number
@@ -753,9 +689,12 @@ export interface AccountCloneContext {
   providerProtocolProfileId: string
   protocolCode: string
   protocolVersion: string
+  /** 协议族单选（克隆来源回显；缺省时按档案身份反查）。 */
+  protocolFamily?: AccountProtocolFamily
+  /** 来源账户唯一连接的 Base URL（顶层字段）。 */
+  baseUrl?: string
   name: string
   notes?: string
-  type: AccountType
   status: AccountStatus
   credentialOptions: AccountCloneCredentialOptions
   concurrencyLimit: number
@@ -796,11 +735,6 @@ export interface AccountCloneCredentialOptions {
   api_key_weights?: number[]
   base_url?: string
   supported_endpoint_modes?: AccountSupportedEndpointMode[]
-  client_id?: string
-  quota_project_id?: string
-  oauth_type?: 'code_assist' | 'google_one' | 'ai_studio'
-  tier_id?: string
-  project_id?: string
   service_tier_override?: AccountGptServiceTierOverride
   reasoning_effort_override?: AccountGptReasoningEffortOverride
   error_handling_rules?: unknown[]
@@ -813,16 +747,6 @@ export interface AccountMutationResult {
   configRevision: number
   changedFields: string[]
   authorizationInstancesAffected?: boolean
-}
-
-export type OAuthCredentialRotationPayload = Record<string, unknown> & {
-  expectedConfigRevision: number
-}
-
-export interface OAuthCredentialRotationResult {
-  id: string
-  configRevision: number
-  updatedAt: string
 }
 
 export interface AuthorizedAccountDispatchMutationPatch {
@@ -858,9 +782,12 @@ export interface AccountBatchEditContextItem {
   configRevision: number
   providerCode: ProviderCode
   providerProtocolProfileId: string
+  /** registry 连接 preset（协议单选后的档案身份）。 */
+  connectionPresetCode?: string
   protocolCode: string
   protocolVersion: string
-  type: AccountType
+  /** 协议族单选（批量编辑上下文回显）。 */
+  protocolFamily?: AccountProtocolFamily
   supportedModels?: AccountSupportedModelInput[]
   modelMappings?: AccountModelMapping[]
   supportedEndpointModes?: AccountSupportedEndpointMode[]
@@ -888,9 +815,7 @@ export interface AccountBatchEditUpdates {
   responseInspectionRules?: AccountBatchEditField<unknown[]>
   supportedModels?: AccountBatchEditField<AccountSupportedModelInput[]>
   healthCheckModel?: AccountBatchEditField<string>
-  healthCheckEndpointMode?: AccountBatchEditField<AccountHealthCheckEndpointMode>
   modelMappings?: AccountBatchEditField<AccountModelMapping[]>
-  supportedEndpointModes?: AccountBatchEditField<AccountSupportedEndpointMode[]>
   serviceTierOverride?: AccountBatchEditField<AccountGptServiceTierOverride | null>
   reasoningEffortOverride?: AccountBatchEditField<AccountGptReasoningEffortOverride | null>
 }
@@ -970,7 +895,6 @@ export type AccountOptionSummary = Pick<
   | 'protocolCode'
   | 'protocolVersion'
   | 'name'
-  | 'type'
   | 'status'
   | 'accessType'
   | 'accountAuthorizationId'
@@ -987,7 +911,7 @@ export interface AccountTestResult {
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
-  type: AccountType
+  protocolFamily?: AccountProtocolFamily
   traceId?: string
   success: boolean
   statusCode?: number
@@ -1067,7 +991,7 @@ export interface AccountTestTask {
   providerCode: ProviderCode
   protocolCode?: string
   protocolVersion?: string
-  type: AccountType
+  protocolFamily?: AccountProtocolFamily
   status: AccountTestTaskStatus
   message?: string
   model?: string
@@ -1136,7 +1060,7 @@ export interface AccountImportItem {
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
-  accountType?: AccountType
+  protocolFamily?: AccountProtocolFamily
   groupName?: string
   groupId?: string
   proxyRef?: string
@@ -1171,7 +1095,10 @@ export interface AccountExportAccount {
   ref: string
   name: string
   providerCode: ProviderCode
-  type: AccountType
+  /** 协议族单选（v3 导出账户行）。 */
+  protocolFamily: AccountProtocolFamily
+  /** 账户唯一连接的 Base URL（v3 导出账户行，替代旧 connections[]）。 */
+  baseUrl: string
   status: 'active' | 'pending_test' | 'disabled'
   groupId?: string
   groupName?: string
@@ -1193,7 +1120,8 @@ export interface AccountExportAccount {
 
 export interface AccountImportResult {
   type: 'juhe-ai-account-import'
-  version: 1
+  /** 导入协议版本：v3 为当前导出/读取格式，读取侧兼容 v1/v2 的 API Key 行。 */
+  version: number
   mode: 'preview' | 'import'
   canImport: boolean
   imported: boolean
@@ -1208,7 +1136,8 @@ export interface AccountImportResult {
 
 export interface AccountExportDocument {
   type: 'juhe-ai-account-import'
-  version: 1
+  /** v3：账户行使用 protocolFamily + baseUrl，不再导出 type / connections[]。 */
+  version: 3
   proxies?: Array<Record<string, unknown>>
   accounts: AccountExportAccount[]
 }

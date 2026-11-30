@@ -33,14 +33,14 @@ func NormalizeQuotaRecoveryPolicy(value any) (map[string]any, error) {
 	if !ok {
 		return nil, &accountscore.ValidationError{Message: "额度恢复策略必须是对象"}
 	}
-	allowed := map[string]bool{"api_key": true, "oauth": true, "google_oauth": true}
+	allowed := map[string]bool{"api_key": true}
 	for key := range input {
 		if !allowed[key] {
 			return nil, &accountscore.ValidationError{Message: "额度恢复策略字段 " + key + " 不受支持"}
 		}
 	}
 	output := map[string]any{}
-	for _, accountType := range []string{"api_key", "oauth", "google_oauth"} {
+	for _, accountType := range []string{"api_key"} {
 		schedule, exists := input[accountType]
 		if !exists {
 			continue

@@ -18,41 +18,6 @@ import (
 	"testing"
 )
 
-// TestResponsesIdentityMappingSavesWithResponsesOnlyConnection 锁定
-// Responses-only 账户（gpt.oauth / xai.oauth 的 responses_json/responses_sse
-// 词表）能保存同族改名映射——这是该形态账户唯一可用的映射方向。
-func TestResponsesIdentityMappingSavesWithResponsesOnlyConnection(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	id := w2PatchAccount(t, env, "responses 同族改名")
-
-	// Responses-only 连接 + 健康检查三件套同批切换（§8 同现契约）。
-	code, payload := w2PatchBody(t, env, id, `"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["responses_json","responses_sse"],"enabled":true}],
-		"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"responses_json","healthCheckModel":"gpt-4o-mini"`)
-	if code != http.StatusOK {
-		t.Fatalf("切换 Responses-only 连接应成功：%d %v", code, payload)
-	}
-	// connections-only 提交必须同步凭据影子副本，映射校验面对最终声明集。
-	if modes := m2AccountModes(t, env, id); !unorderedStringListEqual(modes, []string{"responses_json", "responses_sse"}) {
-		t.Fatalf("凭据 modes 应同步为连接集合：%v", modes)
-	}
-
-	code, payload = w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
-		"modelMappings":[{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}]`)
-	if code != http.StatusOK {
-		t.Fatalf("responses→responses 同族改名应保存成功：%d %v", code, payload)
-	}
-	if modes := m2AccountModes(t, env, id); !unorderedStringListEqual(modes, []string{"responses_json", "responses_sse"}) {
-		t.Fatalf("映射提交不应改写连接同步后的 modes：%v", modes)
-	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ?
-		AND source_endpoint_family = 'responses' AND target_endpoint_family = 'responses'
-		AND source_model = 'responses-alias'`, id); got != 1 {
-		t.Fatalf("responses→responses 映射未落库：%d", got)
-	}
-}
-
 // TestResponsesIdentityMappingCoexistsWithChatAliases 覆盖生产截图的混合载荷：
 // chat_completions→chat_completions 与 responses→responses 同账户共存时必须
 // 全部保存（修复前整批 400，chat 行也被连带拒绝）。
@@ -62,17 +27,13 @@ func TestResponsesIdentityMappingCoexistsWithChatAliases(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 	id := w2PatchAccount(t, env, "responses 混合载荷")
 
-	code, payload := w2PatchBody(t, env, id, `"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse","responses_json","responses_sse"],"enabled":true}],
-		"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"`)
-	if code != http.StatusOK {
-		t.Fatalf("四形态连接应成功：%d %v", code, payload)
-	}
+	// 协议单选后 gpt chat 账户默认即四形态（端点形态自动派生），无需连接覆盖。
 	if modes := m2AccountModes(t, env, id); !unorderedStringListEqual(modes,
 		[]string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
-		t.Fatalf("凭据 modes 应同步为四形态连接集合：%v", modes)
+		t.Fatalf("默认凭据 modes 应为四形态集合：%v", modes)
 	}
 
-	code, payload = w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
+	code, payload := w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
 		"modelMappings":[
 			{"sourceModel":"chat-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o","targetEndpointFamily":"chat_completions"},
 			{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}

@@ -101,7 +101,7 @@
     <a-modal v-model:open="modalOpen" :title="editingId ? '编辑代理' : '新建代理'" width="720px" :confirm-loading="proxySaving" :ok-button-props="{ type: 'primary', disabled: proxySaving }" @ok="saveProxy">
       <a-form layout="vertical" class="modal-form" autocomplete="off">
         <a-form-item label="名称" required>
-          <a-input v-model:value="form.name" placeholder="例如 OpenAI OAuth 本地代理" />
+          <a-input v-model:value="form.name" placeholder="例如 OpenAI 本地代理" />
         </a-form-item>
         <a-row :gutter="16">
           <a-col :span="12">

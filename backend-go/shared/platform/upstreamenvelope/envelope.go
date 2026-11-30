@@ -23,37 +23,17 @@ type Adapter string
 
 const (
 	AdapterNone Adapter = ""
-	// AdapterOpenAIOAuthCodex：OpenAI OAuth Codex 形态（A，§9.1-A）。上游
-	// 固定为 CodexBaseURL；Responses body 归一化删除 max_output_tokens 等不
-	// 接受的 tuning 字段，预算策略恒为 BudgetNone（§4.3 Codex 例外）。包装
-	// 钩子 wrapCodexResponses 逐行为对齐 modelcheckprobe
-	// normalizeOpenAIOAuthCodexRequest 的 body 改写。强制 SSE（Accept 恒
-	// text/event-stream）、openai-beta 缺省补齐与 Codex 身份头由 Build 按
-	// Spec 形态统一写入（§9.1/§9.3/§9.5）；身份值经 Spec.CodexIdentity 传入，
-	// 缺失显式失败。
-	AdapterOpenAIOAuthCodex Adapter = "openai_oauth_codex"
 	// AdapterOpenAICodexCompatibility：codex_responses 兼容画像形态（B，
 	// API Key + ClientCompatibility，§9.1-B）。不设固定上游：URL 走账户
 	// BaseURL + JoinUpstreamURL 直拼（R1/R3，base_url 携带版本根）；预算不
 	// 覆盖（B 保留档案/探针族预算字段，不继承 A 的 BudgetNone 例外）；包装
 	// 钩子 wrapCodexCompatibilityProfile 注入 store/include/reasoning/
 	// parallel_tool_calls/prompt_cache_key/client_metadata（与身份头共用
-	// Spec.CodexIdentity 一份身份，§9.3 单源）。身份头由 Build 统一写入
-	//（集合与 A 相同），Accept 按 endpointMode 走现行 acceptHeader 口径，
-	// 不强制 SSE、不补 openai-beta；Lite 头按 §9.5 模型条件与 A 同规。
+	// Spec.CodexIdentity 一份身份，§9.3 单源）。身份头由 Build 统一写入，
+	// Accept 按 endpointMode 走现行 acceptHeader 口径，不强制 SSE、不补
+	// openai-beta；Lite 头按 §9.5 模型条件。
 	AdapterOpenAICodexCompatibility Adapter = "openai_codex_compatibility"
-	// AdapterGeminiCodeAssist：Gemini Code Assist / Google One 形态。路径
-	// /v1internal:streamGenerateContent?alt=sse，body 包装为
-	// {model, project, request} 三字段（accountprobe buildTestRequest /
-	// exactkeyprobe buildProbeRequest 现状）；project 由 Spec.Project 传入。
-	// 包装钩子见 wrapGeminiCodeAssist（§6 M5）。
-	AdapterGeminiCodeAssist Adapter = "gemini_code_assist"
 )
-
-// CodexBaseURL 是 OpenAI OAuth Codex 形态的固定上游（accountprobe
-// buildUpstreamURL 的硬编码分支与 modelcheckprobe OpenAIOAuthCodexBaseURL
-// 同源）。
-const CodexBaseURL = "https://chatgpt.com/backend-api/codex"
 
 // wrapFunc 是适配器的 path/body 包装钩子（§6 M5，实现见 adapterwrap.go）：
 // 在 body 编码与预算字段注入之后应用，输入已编码 body 与 Spec，输出最终
@@ -62,22 +42,14 @@ const CodexBaseURL = "https://chatgpt.com/backend-api/codex"
 type wrapFunc func(spec Spec, path string, body []byte) (string, []byte, error)
 
 type adapterDef struct {
-	// budget 非空时覆盖 ResolveBudgetPolicy 的默认解析（Codex → BudgetNone）。
-	budget *BudgetPolicy
-	// fixedBaseURL 非空时替换调用方 base（Codex 固定上游）。
-	fixedBaseURL string
 	// wrap 是适配器包装钩子（登记项必填，见 wrapFunc）。
 	wrap wrapFunc
 }
 
 // adapters 是适配器登记表（§8.1：新增变体先登记再使用）。
 var adapters = map[Adapter]adapterDef{
-	AdapterOpenAIOAuthCodex:         {budget: budgetPtr(BudgetNone), fixedBaseURL: CodexBaseURL, wrap: wrapCodexResponses},
 	AdapterOpenAICodexCompatibility: {wrap: wrapCodexCompatibilityProfile},
-	AdapterGeminiCodeAssist:         {wrap: wrapGeminiCodeAssist},
 }
-
-func budgetPtr(value BudgetPolicy) *BudgetPolicy { return &value }
 
 // GLM 与 Gemini OpenAI 兼容档案（档案 ID 词表取证自 exactkeyprobe
 // buildProbeRequest / accountprobe buildUpstreamURL；URL 行为自版本根语义
@@ -153,15 +125,10 @@ type Spec struct {
 	// 其余端点的 model 属于 body 字段，由 BodyFields 承载。
 	// AdapterGeminiCodeAssist 例外：包装后的 {model, project, request} 顶层
 	// model 字段也取本值（accountprobe / exactkeyprobe 现状：取请求模型原名）。
-	// Codex 形态适配器（AdapterOpenAIOAuthCodex / AdapterOpenAICodex
-	// Compatibility）语义扩展：最终上游模型（模型映射后），Build 按 §9.5
-	// 以本值决定 X-OpenAI-Internal-Codex-Responses-Lite 是否发送。
+	// AdapterOpenAICodexCompatibility 语义扩展：最终上游模型（模型映射后），
+	// Build 按 §9.5 以本值决定 X-OpenAI-Internal-Codex-Responses-Lite 是否
+	// 发送。
 	Model string
-	// Project 仅 AdapterGeminiCodeAssist 使用：Code Assist / Google One 账户
-	// 凭据中的 project_id，包装为 body 顶层 project 字段（§6 M5，取证见
-	// wrapGeminiCodeAssist）。它是包装协议字段而非 HTTP 头，不经
-	// ExtraHeaders 传入；其他适配器忽略本字段。
-	Project string
 	// Auth 是策略与凭据（见 auth.go）。
 	Auth Auth
 	// Budget 是调用方解析后的预算策略（通常经 ResolveBudgetPolicy 得到）。
@@ -277,11 +244,6 @@ func Build(ctx context.Context, spec Spec) (*http.Request, error) {
 	}
 	header := httpReq.Header
 	header.Set("Accept", acceptHeader(entry, spec.Auth.Strategy))
-	if spec.Adapter == AdapterOpenAIOAuthCodex {
-		// A 形态强制 SSE（§9.1）：Accept 恒 text/event-stream，覆盖
-		// acceptHeader 结果；B/C 形态不强制，走现行 acceptHeader 口径。
-		header.Set("Accept", "text/event-stream")
-	}
 	header.Set("Content-Type", contentType)
 	for name, value := range entry.Headers {
 		header.Set(name, value)
@@ -298,23 +260,12 @@ func Build(ctx context.Context, spec Spec) (*http.Request, error) {
 	for name, value := range spec.ExtraHeaders {
 		header.Set(name, value)
 	}
-	if spec.Adapter == AdapterOpenAIOAuthCodex {
-		// OAuth Codex 的响应编码由适配器固定，附加头不能将它改回 JSON。
-		header.Set("Accept", "text/event-stream")
-	}
-	if spec.Adapter == AdapterOpenAIOAuthCodex && header.Get("OpenAI-Beta") == "" {
-		// A 形态 openai-beta 缺省补齐（§9.5）；ExtraHeaders 已带显式值时保留，
-		// 不覆盖（OpenAI账号接入 透传策略同源）。仅 A 形态执行；B/C 不补。
-		header.Set("OpenAI-Beta", "responses=experimental")
-	}
 	return httpReq, nil
 }
 
-// isCodexFormAdapter 报告适配器是否为 Codex 形态（A: OAuth Codex；B:
-// codex_responses 兼容画像）：两形态共享同一身份头集合与 §9.5 Lite 头模型
-// 条件；强制 SSE 与 openai-beta 缺省补齐仅 A 形态适用。
+// isCodexFormAdapter 报告适配器是否为 codex_responses 兼容画像形态（B）。
 func isCodexFormAdapter(adapter Adapter) bool {
-	return adapter == AdapterOpenAIOAuthCodex || adapter == AdapterOpenAICodexCompatibility
+	return adapter == AdapterOpenAICodexCompatibility
 }
 
 // applyCodexIdentityHeaders 写入 A/B 形态共享的身份头集合（§9.1；取证：
@@ -355,9 +306,6 @@ func codexLiteModel(model string) bool {
 func acceptHeader(entry Endpoint, strategy AuthStrategy) string {
 	if entry.Encoding != EncodingSSE {
 		return "application/json"
-	}
-	if strategy == AuthOAuth {
-		return "text/event-stream"
 	}
 	return "application/json, text/event-stream"
 }
@@ -509,15 +457,11 @@ func JoinUpstreamURL(baseURL, opPathWithQuery string) (string, error) {
 
 // buildUpstreamURL 按 R1 直拼生成最终 URL：catalog opPath 已不含版本前缀
 // （R2），版本段只随 base_url 版本根传入（R3），拼接规则见 JoinUpstreamURL。
-// 唯一分支是适配器 fixedBaseURL（Codex）：固定上游整体替换账户 base。运行时
-// 不对 base 或 opPath 补插、剥离、去重任何版本段（v2 契约删除了旧 Gemini
-// EscapedPath 重组、gemini-openai-chat 豁免、Anthropic/GLM/通用补 /v1 与剥
-// 前缀分支——{model} 展开值已由 geminiModelPath 按 encodeURIComponent 转义，
-// 直拼保持其转义形态，无需 url.URL 重组）。
+// 运行时不对 base 或 opPath 补插、剥离、去重任何版本段（v2 契约删除了旧
+// Gemini EscapedPath 重组、gemini-openai-chat 豁免、Anthropic/GLM/通用补
+// /v1 与剥前缀分支——{model} 展开值已由 geminiModelPath 按
+// encodeURIComponent 转义，直拼保持其转义形态，无需 url.URL 重组）。
 func buildUpstreamURL(spec Spec, entry Endpoint, def adapterDef, pathAndQuery string) (string, error) {
-	if def.fixedBaseURL != "" {
-		return JoinUpstreamURL(def.fixedBaseURL, pathAndQuery)
-	}
 	return JoinUpstreamURL(spec.BaseURL, pathAndQuery)
 }
 
@@ -543,7 +487,7 @@ func UpstreamURL(baseURL string, mode EndpointMode, protocolProfileID string, ad
 }
 
 // AcceptHeader 是端点的 Accept 标准头口径（§4.1 L1）：JSON 形态
-// application/json；SSE 形态 api-key 双 accept、OAuth/Code Assist 纯流式
+// application/json；SSE 形态 api-key 双 accept
 // （现状取证：accountprobe/exactkeyprobe；modelcheckprobe 已于 M2 收敛）。
 func AcceptHeader(mode EndpointMode, strategy AuthStrategy) (string, error) {
 	entry, err := Lookup(mode)

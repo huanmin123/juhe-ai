@@ -51,6 +51,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{25, "migrate-key-client-ip-limit", 1},
 		{37, "account-connector-free-model-names", 1},
 		{38, "account-schema-final-convergence", 1},
+		{39, "account-type-dimension-retirement", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -78,7 +79,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement"} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}
@@ -120,6 +121,12 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		}
 		if step.ID == "account-connector-free-model-names" && step.Preflight == nil {
 			t.Fatal("account-connector-free-model-names 应注册 Preflight（MarkRunning 前只读复算 manifest 哈希）")
+		}
+		if step.ID == "account-type-dimension-retirement" && !step.RequiredBeforeStartup {
+			t.Fatal("account-type-dimension-retirement 应标记 RequiredBeforeStartup（新 gateway/jobs 不再读写 account_type/OAuth 列）")
+		}
+		if step.ID == "account-type-dimension-retirement" && step.Preflight == nil {
+			t.Fatal("account-type-dimension-retirement 应注册 Preflight（零写入硬校验残留 OAuth 数据）")
 		}
 		if step.ID == "capability-domain-declaration-retirement" && step.Destructive {
 			t.Fatal("capability-domain-declaration-retirement 不应标记 destructive（清洗后状态向前兼容，旧二进制读空声明不受限）")

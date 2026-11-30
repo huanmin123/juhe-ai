@@ -24,7 +24,7 @@ import (
 	"testing"
 )
 
-var seedGenProviders = []string{"gpt", "deepseek", "anthropic", "gemini", "glm", "minimax", "volcengine", "qwen", "xai"}
+var seedGenProviders = []string{"gpt", "deepseek", "anthropic", "gemini", "glm", "minimax", "volcengine", "qwen", "xai", "moonshot"}
 
 // seedTierKeyOrder 固定 tier JSON 键序（手写种子 priority 在前的既有口径）。
 var seedTierKeyOrder = []string{"priority", "flex", "batch"}

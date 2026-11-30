@@ -195,21 +195,16 @@ func (s *chainErrorPolicyService) systemQuotaDecision(
 	header http.Header,
 	bodyText string,
 ) (*accountErrorPolicyDecision, error) {
-	apiKeyGenericRecovery := account.Type == "api_key"
 	var recoveryMode string
 	var hintSource string
 	var hintCooldownUntil string
 	seed := account.ID + ":" + seedKeyPart(account.SelectedAPIKeyFingerprint)
-	// Node：显式恢复 hint 只对 api_key 账户提取；api_key 无 hint 时回落
-	// generic 模式，非 api_key 账户的 recoveryMode 保持为空。
-	if apiKeyGenericRecovery {
-		if hint := extractAPIKeyQuotaRecoveryHint(bodyText, responseHeaderMapOf(header), s.now()); hint != nil {
-			recoveryMode = string(hint.Mode)
-			hintSource = hint.Source
-			hintCooldownUntil = hint.CooldownUntil
-		} else {
-			recoveryMode = string(quotaRecoveryModeGeneric)
-		}
+	if hint := extractAPIKeyQuotaRecoveryHint(bodyText, responseHeaderMapOf(header), s.now()); hint != nil {
+		recoveryMode = string(hint.Mode)
+		hintSource = hint.Source
+		hintCooldownUntil = hint.CooldownUntil
+	} else {
+		recoveryMode = string(quotaRecoveryModeGeneric)
 	}
 	keyScoped := s.pool(account)
 
@@ -226,14 +221,7 @@ func (s *chainErrorPolicyService) systemQuotaDecision(
 			}
 			policy = normalized
 		}
-		recoveryAccountType := "oauth"
-		switch account.Type {
-		case "api_key":
-			recoveryAccountType = "api_key"
-		case "google_oauth":
-			recoveryAccountType = "google_oauth"
-		}
-		until, err := quotaRecoveryCooldownUntil(policy, recoveryAccountType, seed, s.now())
+		until, err := quotaRecoveryCooldownUntil(policy, "api_key", seed, s.now())
 		if err != nil {
 			return nil, err
 		}
@@ -357,6 +345,9 @@ func init() {
 		"billing_hard_limit_reached",
 		"wallet_balance_exhausted",
 		"pre_consume_token_quota_failed",
+		// Kimi（moonshot）余额不足是 429 exceeded_current_quota_error（无 402）：
+		// 429 分支只认稳定码，纳入白名单才能命中系统额度规则。
+		"exceeded_current_quota_error",
 		// 生产漏配的三类稳定额度码（按 normalizeErrorIdentifier 归一后的形态书写）：
 		// 火山方舟 AccountQuotaExceeded / new-api 系 balance_exhausted /
 		// 分组免费额度 GROUP_FREEBALANCE_INSUFFICIENT。
@@ -976,21 +967,21 @@ func imul32(a, b int32) int32 {
 // 额度恢复策略与冷却边界（quota-recovery-policy.ts）
 // ---------------------------------------------------------------------------
 
-// quotaRecoveryPolicyRead 镜像读取侧 normalizeQuotaRecoveryPolicy：仅接受
-// api_key/oauth/google_oauth 三个键，策略项按 Node 规则严格校验。
+// quotaRecoveryPolicyRead 镜像读取侧 normalizeQuotaRecoveryPolicy：账户只剩
+// API Key 形态，仅接受 api_key 键，策略项按既有规则严格校验。
 func quotaRecoveryPolicyRead(value any) (map[string]any, error) {
 	input, ok := value.(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("额度恢复策略必须是对象")
 	}
-	allowed := map[string]bool{"api_key": true, "oauth": true, "google_oauth": true}
+	allowed := map[string]bool{"api_key": true}
 	for key := range input {
 		if !allowed[key] {
 			return nil, fmt.Errorf("额度恢复策略字段 %s 不受支持", key)
 		}
 	}
 	output := map[string]any{}
-	for _, accountType := range []string{"api_key", "oauth", "google_oauth"} {
+	for _, accountType := range []string{"api_key"} {
 		scheduleValue, exists := input[accountType]
 		if !exists {
 			continue
@@ -1083,19 +1074,15 @@ func quotaRecoveryCooldownUntil(policy map[string]any, accountType, seed string,
 }
 
 // quotaRecoveryScheduleForAccount 镜像 quotaRecoveryScheduleForAccount：
-// api_key 缺省 60 分钟 duration，其余缺省每日 0 点；配置项覆盖缺省项。
+// API Key 缺省 60 分钟 duration；配置项覆盖缺省项。
 func quotaRecoveryScheduleForAccount(policy map[string]any, accountType string) map[string]any {
 	defaultKey := accountType
-	if defaultKey != "api_key" && defaultKey != "oauth" && defaultKey != "google_oauth" {
-		defaultKey = "oauth"
+	if defaultKey != "api_key" {
+		defaultKey = "api_key"
 	}
-	schedule := map[string]any{}
-	if defaultKey == "api_key" {
-		schedule["reset_strategy"] = "duration"
-		schedule["duration_minutes"] = float64(60)
-	} else {
-		schedule["reset_strategy"] = "daily"
-		schedule["daily_reset_hour"] = float64(0)
+	schedule := map[string]any{
+		"reset_strategy":   "duration",
+		"duration_minutes": float64(60),
 	}
 	schedule["jitter_minutes"] = float64(15)
 	schedule["timezone"] = "UTC"

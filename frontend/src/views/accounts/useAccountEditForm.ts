@@ -13,9 +13,9 @@ import type {
   AccountEditBasicDetail,
   AccountListItem,
   AccountMutationResult,
+  AccountProtocolFamily,
   AccountSupportedModelInput,
   AccountSummary,
-  AccountType,
   GroupOptionSummary,
   ProviderDefinition,
   SystemAccountPrincipalSummary
@@ -45,11 +45,9 @@ import {
   type SavedAccountApiKeyRuntimeSnapshot
 } from './accountApiKeyRuntimeDisplay'
 import {
-  accountEditAccountTypeTitle,
   accountEditModalTitle,
   accountEditProviderName,
-  accountTypeChoiceValue,
-  accountTypeChoicesForProvider
+  accountProtocolChoicesForProvider
 } from './accountEditFormDisplay'
 import { defaultAccountForm } from './accountFormDefaults'
 import { isAuthorizationInstanceAccount, isAuthorizedAccount } from './accountFormatters'
@@ -59,9 +57,7 @@ import {
   normalizeSupportedModelInputs,
   supportModelInputFromText
 } from './accountSupportedModels'
-import { accountProviderProtocolKind, canCreateOAuthAccount, supportsOAuthAccountType } from './accountProviderCapabilities'
 import { rememberAccountProxyLabel } from './accountProxyDisplay'
-import { authUrl } from './accountOAuthPayload'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
 import { normalizedAccountApiKeys } from './accountCredentials'
 import { buildAccountDraftTestPayload } from './accountDraftTestPayload'
@@ -81,7 +77,6 @@ import {
 } from './accountEditPatch'
 import { buildAccountSavePayload, type AccountSavePayload } from './accountSavePayload'
 import { useAccountProviderModelOptions } from './useAccountProviderModelOptions'
-import { useConnectorCredentialFields } from './useConnectorCredentialFields'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import { DOMAIN_MODEL_MODES, capabilityDomainIsMedia, defaultHealthCheckEndpointModeForCapabilityDomain, mediaDomainModelProtocolTokens, preferredMediaDomainProviderCode, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { cachedMediaDomainModelAvailability } from './mediaDomainModelAvailability'
@@ -143,40 +138,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   const accountResponseInspectionRules = ref<AccountResponseInspectionRuleForm[]>(loadAccountResponseInspectionRules())
   let formOpenRequestToken = 0
 
-  // google_oauth 凭据字段形状投影（connector-options）：必填/条件必填/枚举只读
-  // registry。表单渲染与保存门共用同一状态——投影加载中/失败/未命中时既无法
-  // 确定必填规则（如 Code Assist 的 project_id、AI Studio 的 client 对），
-  // 保存会用错误规则落库，因此必须阻止提交（T258）。
-  const {
-    fields: connectorCredentialFields,
-    loaded: connectorCredentialFieldsLoaded,
-    loading: connectorCredentialFieldsLoading,
-    error: connectorCredentialFieldsError,
-    retry: retryConnectorCredentialFields
-  } = useConnectorCredentialFields({
-    domain: () => form.capabilityDomain,
-    enabled: () => form.type === 'google_oauth',
-    identityKey: () => [
-      form.providerCode,
-      form.type,
-      form.oauthType,
-      form.connectionPresetCode
-    ].join('\n'),
-    identity: () => ({
-      vendorCode: form.providerCode,
-      accountType: form.type,
-      oauthType: form.oauthType,
-      preset: form.connectionPresetCode
-    })
-  })
-  const googleOAuthCredentialProjectionBlocked = computed(() => (
-    form.type === 'google_oauth'
-    && (
-      connectorCredentialFieldsLoading.value
-      || !connectorCredentialFieldsLoaded.value
-    )
-  ))
-
+  // google_oauth 凭据字段投影已随 OAuth 账户退场删除（2026-11-30）。
   const createScopeParams = computed<AccountScopeParams>(() => creatingAccountScopeParams.value ?? options.accountScopeParams.value)
   const allProviderModelScopeParams = computed<AccountScopeParams>(() => editingId.value ? editingAccountScopeParams() : createScopeParams.value)
   const {
@@ -232,7 +194,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   const availableProviders = computed(mergedProviderDefinitions)
   const selectedProvider = computed(() => availableProviders.value.find((provider) => provider.code === form.providerCode))
   const selectedProtocolProfile = computed(() => selectedProvider.value
-    ? selectedProvider.value.protocolProfiles.find((profile) => profile.id === form.providerProtocolProfileId)
+    ? selectedProvider.value.protocolProfiles.find((profile) => profile.presetCode === form.connectionPresetCode)
+      ?? selectedProvider.value.protocolProfiles.find((profile) => profile.id === form.providerProtocolProfileId)
       ?? selectedProvider.value.protocolProfiles.find((profile) => profile.id === selectedProvider.value?.defaultProtocolProfileId)
       ?? selectedProvider.value.protocolProfiles[0]
     : undefined)
@@ -246,7 +209,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       return providerModelsForProtocolProfile(
         loadedProviderModelOptions.value,
         selectedProtocolProfile.value,
-        form.type,
         form.capabilityDomain
       )
     }
@@ -257,23 +219,19 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     return loadedProviderModelOptions.value.filter((option) =>
       option.supportedApiProtocols?.some((protocol) => tokens.has(protocol)))
   })
-  const accountTypeChoices = computed(() => accountTypeChoicesForProvider(selectedProvider.value, availableProviders.value))
-  const selectedAccountTypeChoice = computed(() => accountTypeChoices.value.find((choice) => choice.type === form.type && choice.providerProtocolProfileId === form.providerProtocolProfileId))
-  const hasAccountType = computed(() => Boolean(form.providerCode && form.providerProtocolProfileId && form.type))
-  const isApiKeyForm = computed(() => hasAccountType.value && form.type === 'api_key')
-  const isOAuthForm = computed(() => hasAccountType.value && form.type === 'oauth')
-  const isTokenCredentialForm = computed(() => hasAccountType.value && ['oauth', 'google_oauth'].includes(form.type))
-  const isSupportedOAuthForm = computed(() => form.type === 'oauth' && supportsOAuthAccountType({
-    provider: selectedProvider.value,
-    profile: selectedProtocolProfile.value
-  }))
-  const isOpenAIOAuthForm = computed(() => form.type === 'oauth' && canCreateOAuthAccount({
-    provider: selectedProvider.value,
-    profile: selectedProtocolProfile.value
-  }))
-  const isAnthropicOAuthForm = computed(() => isSupportedOAuthForm.value
-    && !isOpenAIOAuthForm.value
-    && accountProviderProtocolKind(selectedProtocolProfile.value) === 'anthropic_v1')
+  // 协议族单选（OAuth 账户退场与协议单选改造）：选项由 connector options 按
+  // 当前供应商 + 能力域过滤；编辑态只读展示。
+  const protocolChoices = computed(() => accountProtocolChoicesForProvider(selectedProvider.value, form.capabilityDomain))
+  const selectedProtocolChoice = computed(() => protocolChoices.value.find((choice) =>
+    choice.value === form.connectionPresetCode
+    && choice.protocolFamily === form.protocolFamily)
+    ?? protocolChoices.value.find((choice) =>
+      choice.providerProtocolProfileId === form.providerProtocolProfileId
+      && choice.protocolFamily === form.protocolFamily)
+    ?? protocolChoices.value.find((choice) => choice.protocolFamily === form.protocolFamily))
+  const hasAccountIdentity = computed(() => Boolean(form.providerCode && form.providerProtocolProfileId && form.protocolFamily))
+  // 账户唯一形态是 API Key；保留该 computed 供表单分支与测试状态使用。
+  const isApiKeyForm = computed(() => hasAccountIdentity.value)
   const editingAuthorizedAccount = computed(() => {
     const account = options.accounts.value.find((item) => item.id === editingId.value)
     // T229：管理视图实例行（accessType 非 'authorized'，按实例标记识别）与
@@ -285,9 +243,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     )
   })
   const {
-    authLoading,
-    authResult,
-    generateOAuthUrl,
     lastValidationFailure,
     saveAccount,
     saving
@@ -296,9 +251,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountErrorPolicyRules,
     accountResponseInspectionRules,
     accounts: options.accounts,
-    connectorCredentialFieldsError,
-    connectorCredentialFieldsLoaded,
-    connectorCredentialFieldsLoading,
     createScopeParams,
     cloningSourceId,
     editingAccountDetail,
@@ -314,8 +266,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     refreshAccountMutationRows: options.refreshAccountMutationRows,
     providerModelOptions,
     modalOpen,
-    providers: availableProviders,
-    reopenCreatedAccountForEdit
+    providers: availableProviders
   })
   const editingSystemAccountLabel = computed(() => {
     if (!options.isManagementView.value) return ''
@@ -336,22 +287,18 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     providerProtocolProfileId: form.providerProtocolProfileId,
     providers: availableProviders.value,
     targetSystemAccountLabel: targetSystemAccountLabel.value,
-    type: form.type,
-    typeTitle: selectedAccountTypeChoice.value?.label
+    protocolFamily: form.protocolFamily,
+    protocolTitle: selectedProtocolChoice.value?.label
   }))
   const modalConfirmLoading = computed(() => saving.value)
   const modalOkButtonProps = computed(() => ({
     type: 'primary' as const,
-    // google_oauth 的凭据必填规则只来自 connector-options 投影：投影加载中/失败/
-    // 未命中时按钮禁用，保存链再做一次同样判定（按钮禁用不能覆盖键盘提交）。
     disabled: accountEditDetailLoading.value
       || accountAdvancedDetailLoading.value
       || saving.value
-      || !hasAccountType.value
-      || (!editingId.value && isOAuthForm.value && !isSupportedOAuthForm.value)
-      || googleOAuthCredentialProjectionBlocked.value
+      || !hasAccountIdentity.value
   }))
-  const selectedAccountTypeTitle = computed(() => hasAccountType.value ? selectedAccountTypeChoice.value?.label ?? accountTypeTitle(form.providerCode, form.type) : '')
+  const selectedProtocolTitle = computed(() => hasAccountIdentity.value ? selectedProtocolChoice.value?.label ?? '' : '')
   const apiKeyTestDetails = computed<AccountApiKeyRuntimeDetail[] | undefined>(() => {
     if (!modalOpen.value || accountEditDetailLoading.value || !isApiKeyForm.value || editingAuthorizedAccount.value) return undefined
     return draftApiKeyTestRuntimeDetailsForPayload(options.draftApiKeyTestSnapshot?.value, currentDraftTestPayload())
@@ -360,8 +307,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     visibleSavedAccountApiKeyRuntimeDetails(savedApiKeyRuntimeSnapshot.value, form.apiKeys)
   ))
 
-  function defaultForm(providerCode = '', type: AccountType = '', providerProtocolProfileId = ''): AccountFormModel {
-    return defaultAccountForm(providerCode, type, mergedProviderDefinitions(), providerProtocolProfileId)
+  function defaultForm(providerCode = '', protocolFamily: AccountProtocolFamily | '' = '', providerProtocolProfileId = ''): AccountFormModel {
+    return defaultAccountForm(providerCode, protocolFamily, mergedProviderDefinitions(), providerProtocolProfileId)
   }
 
   function mergedProviderDefinitions(): ProviderDefinition[] {
@@ -393,7 +340,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     message.warning('连接器目录未就绪，请稍后重试')
   }
 
-  function resetForm(providerCode = '', type: AccountType = '') {
+  function resetForm(providerCode = '', protocolFamily: AccountProtocolFamily | '' = '') {
     accountEditDetailLoading.value = false
     accountAdvancedDetailLoading.value = false
     accountAdvancedDetailLoaded.value = false
@@ -406,18 +353,13 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
     clearDraftApiKeyTestSnapshot()
-    Object.assign(form, defaultForm(providerCode, type))
+    Object.assign(form, defaultForm(providerCode, protocolFamily))
     resetDeferredAccountOptionState()
     ensureDefaultGroupSelected(form.providerCode)
     accountErrorPolicyRules.value = loadAccountErrorPolicyRules()
     inheritedErrorPolicyRules.value = systemInheritedErrorPolicyRulesPreview()
     accountResponseInspectionRules.value = loadAccountResponseInspectionRules()
     form.quotaRecoveryPolicy = loadAccountQuotaRecoveryPolicy(undefined)
-    authResult.value = undefined
-  }
-
-  function accountTypeTitle(providerCode: string, type: AccountType) {
-    return accountEditAccountTypeTitle(providerCode, type, availableProviders.value)
   }
 
   function providerName(providerCode?: string) {
@@ -553,7 +495,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountAdvancedDetailLoading.value = false
     accountAdvancedDetailLoaded.value = false
     modalOpen.value = false
-    authResult.value = undefined
     clearDraftApiKeyTestSnapshot()
     savedApiKeyRuntimeSnapshot.value = undefined
     accountApiKeyRuntimeLoading.value = false
@@ -589,23 +530,16 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     })
   }
 
-  function selectAccountType(type: AccountType) {
-    const choice = accountTypeChoices.value.find((item) => item.value === accountTypeChoiceValue(form.providerProtocolProfileId, type))
-      ?? accountTypeChoices.value.find((item) => item.type === type)
-    if (!choice) return
-    selectAccountTypeChoice(choice.value)
-  }
-
-  function selectAccountTypeChoice(choiceValue: string) {
+  function selectProtocol(choiceValue: string) {
     if (editingId.value) return
-    const choice = accountTypeChoices.value.find((item) => item.value === choiceValue)
+    const choice = protocolChoices.value.find((item) => item.value === choiceValue)
     if (!choice) return
-    if (form.type === choice.type && form.providerProtocolProfileId === choice.providerProtocolProfileId) return
+    if (form.protocolFamily === choice.protocolFamily && form.providerProtocolProfileId === choice.providerProtocolProfileId) return
     cloningSourceId.value = undefined
     const providerCode = choice.providerCode || form.providerCode
     const providerProtocolProfileId = choice.providerProtocolProfileId
     const keepCurrentGroup = form.providerCode === providerCode
-    const defaults = defaultForm(providerCode, choice.type, providerProtocolProfileId)
+    const defaults = defaultForm(providerCode, choice.protocolFamily, providerProtocolProfileId)
     Object.assign(form, {
       ...defaults,
       groupId: keepCurrentGroup ? form.groupId : undefined,
@@ -627,7 +561,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       availabilitySchedule: form.availabilitySchedule
     })
     applyCachedDefaultGroup(providerCode)
-    authResult.value = undefined
   }
 
   function applyCachedDefaultGroup(providerCode = form.providerCode): void {
@@ -691,7 +624,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     cloningScheduleFingerprint.value = undefined
     creatingAccountScopeParams.value = undefined
     accountEditDetailLoading.value = false
-    authResult.value = undefined
     clearDraftApiKeyTestSnapshot()
     savedApiKeyRuntimeSnapshot.value = undefined
     accountApiKeyRuntimeLoading.value = false
@@ -765,14 +697,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountAdvancedDetailLoaded.value = false
     accountEditDetailLoading.value = false
     void loadAccountApiKeyRuntimeDetails()
-  }
-
-  // 方案 B（创建成功转编辑）：托管 OAuth 单账户创建成功后弹窗不关，直接转入该账户
-  // 编辑态（后端 CreateOAuthAccount 已派生支持模型、检查模型与连接）。创建场景没有
-  // 列表行，编辑 scope 用创建时的 createScopeParams 桥接——新账户就建在该
-  // systemAccount 下；openEditAtPath 会清掉 creatingAccountScopeParams，必须先取快照。
-  async function reopenCreatedAccountForEdit(accountId: string): Promise<void> {
-    await openEditAtPath(accountId, createScopeParams.value, undefined)
   }
 
   async function ensureAccountEditDetailLoaded(): Promise<boolean> {
@@ -869,9 +793,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     errorMessage: string,
     preserveBasicFields = false
   ): boolean {
-    const preserveTypedApiKeys = form.type === 'api_key' && normalizedAccountApiKeys(form).length > 0
-    const preserveTypedOAuthTokens = (form.type === 'oauth' || form.type === 'google_oauth')
-      && Boolean(form.accessToken.trim() || form.refreshToken.trim() || form.ssoTokens.trim())
+    const preserveTypedApiKeys = normalizedAccountApiKeys(form).length > 0
     const preservedBasic = preserveBasicFields
       ? {
           name: form.name,
@@ -897,23 +819,10 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
                 apiKeyStrategy: form.apiKeyStrategy,
                 apiKeyWeights: [...form.apiKeyWeights]
               }
-            : {}),
-          ...(preserveTypedOAuthTokens
-            ? {
-                accessToken: form.accessToken,
-                refreshToken: form.refreshToken,
-                ssoTokens: form.ssoTokens,
-                googleClientId: form.googleClientId,
-                googleClientSecret: form.googleClientSecret,
-                googleQuotaProjectId: form.googleQuotaProjectId,
-                oauthType: form.oauthType,
-                tierId: form.tierId,
-                projectId: form.projectId
-              }
             : {})
         }
       : undefined
-    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.type, sourceAccount.providerProtocolProfileId)
+    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId)
     const selectedGroup = sourceAccount.boundGroupId
       ? groupSelectionForId(sourceAccount.boundGroupId, sourceAccount.boundGroupName)
       : undefined
@@ -980,7 +889,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     inheritedErrorPolicyRules.value = advancedLoad?.inheritedErrorPolicyRules ?? []
     accountResponseInspectionRules.value = advancedLoad?.responseInspectionRules ?? loadAccountResponseInspectionRules()
     form.quotaRecoveryPolicy = advancedLoad?.patch.quotaRecoveryPolicy ?? loadAccountQuotaRecoveryPolicy(undefined)
-    authResult.value = undefined
     return true
   }
 
@@ -1020,7 +928,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingScheduleFingerprint.value = undefined
     cloningSourceId.value = sourceAccount.id
     creatingAccountScopeParams.value = cloneScopeParams
-    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.type, sourceAccount.providerProtocolProfileId)
+    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId)
     const sourceGroupId = sourceAccount.boundGroupId
       ?? options.groupIdForAccount(account.id)
       ?? account.boundGroupId
@@ -1047,7 +955,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     inheritedErrorPolicyRules.value = formLoad.inheritedErrorPolicyRules
     accountResponseInspectionRules.value = formLoad.responseInspectionRules
     form.quotaRecoveryPolicy = formLoad.patch.quotaRecoveryPolicy ?? loadAccountQuotaRecoveryPolicy(undefined)
-    authResult.value = undefined
     modalOpen.value = true
   }
 
@@ -1097,7 +1004,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   async function loadAccountApiKeyRuntimeDetails(force = false): Promise<void> {
     const account = editingAccountDetail.value
     const apiKeys = normalizedAccountApiKeys(form)
-    if (!account || form.type !== 'api_key' || apiKeys.length < 2 || accountApiKeyRuntimeLoading.value) return
+    if (!account || apiKeys.length < 2 || accountApiKeyRuntimeLoading.value) return
     if (!force && visibleSavedAccountApiKeyRuntimeDetails(savedApiKeyRuntimeSnapshot.value, apiKeys)) return
     const configRevision = account.configRevision
     if (typeof configRevision !== 'number' || !Number.isInteger(configRevision) || configRevision < 1) {
@@ -1148,12 +1055,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     resetAccountTagOptions()
   }
 
-  function openAuthUrl() {
-    const url = authUrl(authResult.value?.authUrl)
-    if (!url) return
-    window.open(url, '_blank', 'noopener,noreferrer')
-  }
-
   onBeforeUnmount(() => {
     nextFormOpenRequestToken()
     resetDeferredAccountOptionState()
@@ -1171,15 +1072,9 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     apiKeyTestDetails,
     accountTagOptions,
     accountTagOptionsLoading,
-    accountTypeChoices,
-    authLoading,
-    authResult,
+    protocolChoices,
     availableProviders,
     cloningSourceId,
-    connectorCredentialFields,
-    connectorCredentialFieldsError,
-    connectorCredentialFieldsLoaded,
-    connectorCredentialFieldsLoading,
     createScopeParams,
     allProviderModelScopeParams,
     lastValidationFailure,
@@ -1189,28 +1084,20 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingAuthorizedAccount,
     ensureDefaultGroupSelected,
     form,
-    generateOAuthUrl,
     deleteAccountTag,
     deletingAccountTagId,
     groupOptions,
     handleModalCancel,
-    hasAccountType,
+    hasAccountIdentity,
     isApiKeyForm,
-    isAnthropicOAuthForm,
-    isOAuthForm,
-    isOpenAIOAuthForm,
-    isSupportedOAuthForm,
-    isTokenCredentialForm,
     mappingSourceModelOptions,
     modalConfirmLoading,
     modalOkButtonProps,
     modalOpen,
     modalTitle,
-    openAuthUrl,
     openClone,
     openCreate,
     openEdit,
-    reopenCreatedAccountForEdit,
     ensureAccountEditDetailLoaded,
     loadAdvancedAccountDetail,
     loadAccountApiKeyRuntimeDetails,
@@ -1223,12 +1110,11 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     providerModelsLoading,
     providerModelOptionsSettled,
     providerModelOptionsTruncated,
-    retryConnectorCredentialFields,
     currentDraftTestPayload,
     saveAccount,
-    selectAccountType,
-    selectAccountTypeChoice,
-    selectedAccountTypeTitle,
+    selectProtocol,
+    selectedProtocolChoice,
+    selectedProtocolTitle,
     selectedProtocolProfile,
     selectedProvider,
     selectProvider,
@@ -1311,7 +1197,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
  * 结果，是连接器清单、协议档案与能力域的唯一来源；`loaded` 是
  * `/providers/:code` 的供应商级元数据。因此投影存在时：
  *
- * - `protocolProfiles` / `defaultProtocolProfileId` / `accountTypes` /
+ * - `protocolProfiles` / `defaultProtocolProfileId` / `capabilities` /
  *   `capabilities` / `protocolCode` / `protocolVersion` 始终取 fallback，
  *   loaded 的旧档案不得反超投影；
  * - loaded 只覆盖 provider 级元数据（name/enabled/baseUrl/
@@ -1335,7 +1221,6 @@ export function mergeProviderDefinition(
     defaultProtocolProfileId: fallback.defaultProtocolProfileId,
     protocolCode: fallback.protocolCode,
     protocolVersion: fallback.protocolVersion,
-    accountTypes: fallback.accountTypes,
     capabilities: fallback.capabilities,
     baseUrl: loaded.baseUrl || fallback.baseUrl,
     defaultHealthCheckModel: loaded.defaultHealthCheckModel || fallback.defaultHealthCheckModel,
@@ -1372,14 +1257,13 @@ export function mergeAccountProviderDefinitions(
 
 export type ProviderDefaultState = Pick<
   AccountFormModel,
+  | 'protocolFamily'
   | 'providerProtocolProfileId'
   | 'connectionPresetCode'
-  | 'type'
   | 'baseUrl'
   | 'clientCompatibility'
   | 'supportedEndpointModes'
   | 'healthCheckEndpointMode'
-  | 'oauthMode'
 >
 
 interface ApplyProviderDefinitionDefaultsInput {
@@ -1409,9 +1293,8 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
   // 替代旧的全量等值闸——同 flush 周期内域默认 watch 会改写个别字段，全量等值
   // 必然失败并静默跳过回填，权威默认值整体不落。
   const pristine = providerPristineFields(input.form, input.initialDefaults)
-  if (input.form.type === '' || pristine.has('type')) {
-    // type==='' 是重置占位而非用户选择，恒可回填。
-    input.form.type = resolved.type
+  if (pristine.has('protocolFamily')) {
+    input.form.protocolFamily = resolved.protocolFamily
   }
   if (pristine.has('providerProtocolProfileId')) {
     input.form.providerProtocolProfileId = resolved.providerProtocolProfileId
@@ -1425,7 +1308,6 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
   if (pristine.has('healthCheckEndpointMode') && resolved.supportedEndpointModes.length > 0) {
     input.form.healthCheckEndpointMode = resolved.healthCheckEndpointMode
   }
-  if (pristine.has('oauthMode')) input.form.oauthMode = resolved.oauthMode
   // 媒体供应商的协议档案默认集为空（媒体 modes 全部 opt-in，由域默认 watch
   // 按账户能力域落位）；此时空数组不是权威默认值，回填会清掉 watch 已选的
   // 视频/音频组。仅在解析出非空默认集时覆盖。
@@ -1436,14 +1318,13 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
 
 function providerDefaultState(form: ProviderDefaultState): ProviderDefaultState {
   return {
+    protocolFamily: form.protocolFamily,
     providerProtocolProfileId: form.providerProtocolProfileId,
     connectionPresetCode: form.connectionPresetCode,
-    type: form.type,
     baseUrl: form.baseUrl,
     clientCompatibility: form.clientCompatibility,
     supportedEndpointModes: [...form.supportedEndpointModes],
-    healthCheckEndpointMode: form.healthCheckEndpointMode,
-    oauthMode: form.oauthMode
+    healthCheckEndpointMode: form.healthCheckEndpointMode
   }
 }
 
@@ -1452,13 +1333,12 @@ function providerPristineFields(
   initialDefaults: ProviderDefaultState
 ): Set<keyof ProviderDefaultState> {
   const pristine = new Set<keyof ProviderDefaultState>()
+  if (form.protocolFamily === initialDefaults.protocolFamily) pristine.add('protocolFamily')
   if (form.providerProtocolProfileId === initialDefaults.providerProtocolProfileId) pristine.add('providerProtocolProfileId')
   if (form.connectionPresetCode === initialDefaults.connectionPresetCode) pristine.add('connectionPresetCode')
-  if (form.type === initialDefaults.type) pristine.add('type')
   if (form.baseUrl === initialDefaults.baseUrl) pristine.add('baseUrl')
   if (form.clientCompatibility === initialDefaults.clientCompatibility) pristine.add('clientCompatibility')
   if (form.healthCheckEndpointMode === initialDefaults.healthCheckEndpointMode) pristine.add('healthCheckEndpointMode')
-  if (form.oauthMode === initialDefaults.oauthMode) pristine.add('oauthMode')
   if (form.supportedEndpointModes.length === initialDefaults.supportedEndpointModes.length
     && form.supportedEndpointModes.every((mode, index) => mode === initialDefaults.supportedEndpointModes[index])) {
     pristine.add('supportedEndpointModes')
@@ -1490,9 +1370,9 @@ function authorizedAccountBasicDetail(
     providerProtocolProfileId: account.providerProtocolProfileId ?? '',
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',
+    protocolFamily: account.protocolFamily,
     name: account.name,
     notes: account.notes,
-    type: account.type,
     credentials: {},
     status: account.status,
     concurrencyLimit: account.concurrencyLimit,

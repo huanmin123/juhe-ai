@@ -42,7 +42,7 @@ func (b *businessDB) table(name string) string {
 	return "juhe_business." + name
 }
 
-// bind 把 ? 占位符改写为 $n（对齐 oauthrefresh.Store.bind 与被删
+// bind 把 ? 占位符改写为 $n（对齐 accountops.Store.bind 与被删
 // healthDispatchBoundary.bind 的约定）。
 func (b *businessDB) bind(query string) string {
 	var out strings.Builder

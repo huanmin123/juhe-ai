@@ -50,7 +50,6 @@ func gatewayruntimecacheAccountForCircuitAudit(id string) gatewayruntimecache.Op
 		VendorCode:      "openai",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		Type:            "api_key",
 		Status:          "active",
 		APIKey:          "sk-circuit-audit-" + id,
 	}

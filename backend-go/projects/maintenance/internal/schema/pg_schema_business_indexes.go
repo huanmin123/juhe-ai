@@ -285,6 +285,9 @@ $$`,
 		// 步骤 RENAME 收敛）。列守卫 DO 块让加法相在 rev37 旧形状库（列仍叫
 		// type）上跳过建索引；旧库同名索引在 RENAME 后由 PG 自动改写列引用，
 		// revision 38 步骤内按本 Source 单源补建兜底（upstream-base-url 同法）。
+		// revision 39 起账户类型维度退役：本索引目标形状不存在，仅作为
+		// revision 38 bootstrap 形状保留（rev38 步骤按 Source 依赖），由
+		// revision 39 步骤 DROP 且不重建（account_type 缺席后本块自然跳过）。
 		SchemaName: "juhe_business",
 		Source:     "accounts-account-type-lookup-index",
 		SQL: `DO $do$
@@ -383,13 +386,18 @@ $do$`,
       WHERE deleted_at IS NULL`,
 	},
 	{
+		// revision 39 起账户类型维度退役：四条健康检查/冷却重测/余额探测部分
+		// 索引不再带 account_type 谓词（全账户恒为 API Key）。列守卫改用
+		// health_check_supported_model_id（revision 37 起才存在），使 rev26..36
+		// 旧形状库加法相跳过、rev37+ 库按目标形状创建；revision 39 步骤先
+		// DROP INDEX 再以本 Source 单源重建，保证存量库同形。
 		SchemaName: "juhe_business",
 		Source:     "accounts-health-check-candidate-order-index",
 		SQL: `DO $do$
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
-               AND column_name = 'account_type') THEN
+               AND column_name = 'health_check_supported_model_id') THEN
     CREATE INDEX IF NOT EXISTS idx_accounts_health_check_candidate_order
       ON accounts(
         (CASE WHEN status = 'pending_test' THEN 0 ELSE 1 END) ASC,
@@ -402,8 +410,7 @@ BEGIN
       )
       WHERE deleted_at IS NULL
         AND status IN ('active', 'pending_test')
-        AND (status = 'pending_test' OR schedulable = 1)
-        AND account_type IN ('api_key', 'oauth', 'google_oauth');
+        AND (status = 'pending_test' OR schedulable = 1);
   END IF;
 END
 $do$`,
@@ -439,13 +446,12 @@ $do$`,
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
-               AND column_name = 'account_type') THEN
+               AND column_name = 'health_check_supported_model_id') THEN
     CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_retest_candidate_order
       ON accounts(cooldown_until ASC, priority ASC, created_at ASC, id ASC, health_check_endpoint_mode)
       WHERE deleted_at IS NULL
         AND cooldown_until IS NOT NULL
         AND schedulable = 1
-        AND account_type IN ('api_key', 'oauth', 'google_oauth')
         AND status IN ('temporary_unavailable', 'rate_limited');
   END IF;
 END
@@ -458,12 +464,11 @@ $do$`,
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
-               AND column_name = 'account_type') THEN
+               AND column_name = 'health_check_supported_model_id') THEN
     CREATE INDEX IF NOT EXISTS idx_accounts_cooldown_retest_legacy_repair_order
       ON accounts(cooldown_until ASC, priority ASC, created_at ASC, id ASC)
       WHERE deleted_at IS NULL
         AND cooldown_until IS NOT NULL
-        AND account_type IN ('api_key', 'oauth', 'google_oauth')
         AND status IN ('temporary_unavailable', 'rate_limited');
   END IF;
 END
@@ -510,12 +515,11 @@ $do$`,
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
              WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
-               AND column_name = 'account_type') THEN
+               AND column_name = 'health_check_supported_model_id') THEN
     CREATE INDEX IF NOT EXISTS idx_accounts_balance_auto_detect_due
       ON accounts(balance_query_next_refresh_at ASC, id ASC)
       WHERE status = 'active'
         AND schedulable = 1
-        AND account_type = 'api_key'
         AND balance_query_enabled = 0
         AND balance_query_config_json = '{}'
         AND deleted_at IS NULL

@@ -35,7 +35,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/logreads"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/mediajobsadmin"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckauth"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/oauthmgmt"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/operationlog"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/pgpool"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/policyreads"
@@ -44,7 +43,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/proxyprofiles"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/publicapilogs"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/ratelimit"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/recordmaintenance"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/routestrategies"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/schedulingpreferences"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/securitypolicies"
@@ -91,7 +89,6 @@ const (
 //	/__aisys__/api/accounts + /my-accounts         -> accounts.Deps.Mount
 //	/__aisys__/api/providers                      -> providers.Deps.Mount
 //	  （Node 无 /my-providers 面；早期 Go 镜像已移除，见 providers.Mount 注释）
-//	/__aisys__/api/{provider}-oauth + /my-*        -> oauthmgmt.Deps.Mount
 //	/__aisys__/api/response-inspection-policies    -> policyreads.InspectionDeps
 //	/__aisys__/api/operation-logs + /my-operation-logs -> logreads.Deps (F4)
 //	/__aisys__/api/{audit-logs,public-api-logs} -> logreads.ReadsDeps
@@ -611,17 +608,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	if err != nil {
 		return nil, fmt.Errorf("create external-integration store: %w", err)
 	}
-	oauthStore, err := oauthmgmt.NewStore(composed.db, cfg.Secret, accountStore, oauthmgmt.NewHTTPTokenExchanger(), time.Now, newCompositionID,
-		// T2 audit wiring: the rotation post-commit invalidation channels ride
-		// the same bus adapter as the accounts slice, and the in-transaction
-		// circuit dispatch-revision fence reuses the accounts family advance
-		// (Node oauth-credential-rotation.repository.ts:202-226).
-		oauthmgmt.WithCacheInvalidator(accountsBusInvalidator{bus: bus}),
-		oauthmgmt.WithDispatchRevisionAdvancer(accountStore))
-	if err != nil {
-		return nil, fmt.Errorf("create oauth management store: %w", err)
-	}
-
 	// F4 producer sink: every management mutation lands in the operation log
 	// through the in-process producer. The producer shares the process-wide
 	// LeaseKeeper with the F4 owner component (single owner_id/fence_token for
@@ -760,7 +746,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// 发布；*inval.Bus 的 Invalidate(topic, reason) 结构性满足 providers.RuntimeInvalidator，
 	// 无需适配器（与 apikeys.NewStore 的 apikeys.BusInvalidator 接法同理）。
 	(&providers.Deps{Store: providerStore, Auth: authDeps, Sink: sink, Inval: bus}).Mount(kern)
-	(&oauthmgmt.Deps{Store: oauthStore, Auth: authDeps, Sink: sink}).Mount(kern)
 	(&policyreads.InspectionDeps{Store: inspectionStore, Auth: authDeps, Sink: sink}).Mount(kern)
 	(&policyreads.ExternalDeps{Store: externalStore, Auth: authDeps, Sink: sink}).Mount(kern)
 	(&logreads.Deps{Reader: operationStore, Auth: authDeps}).Mount(kern)
@@ -833,13 +818,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	}
 	proxypools.Mount(kern, authDeps, poolStore, sink)
 	(&uibootstrap.Deps{DB: composed.db, Auth: authDeps}).Mount(kern)
-	// record_maintenance_jobs 持久交接通道（internal/recordmaintenance）：
-	// codex / anthropic 用量快照 job 由组合根写入业务库 juhe_dataset，
-	// jobs 侧 drain（表监控清理 POST 路由族已随其读面删除，通道仅承载快照行家族）。
-	recordMaintenanceDispatch, err := recordmaintenance.NewDurableRecordMaintenanceDispatch(composed.db, time.Now)
-	if err != nil {
-		return nil, fmt.Errorf("create record maintenance dispatch: %w", err)
-	}
 	var healthOutcomes *statreads.HealthOutcomeSource
 	// J1 durable outcomes live in the jobs Postgres database (juhe_jobs);
 	// mirrors Node readPostgresOutcomesForAccounts. 2026-10-24 存储形态收口：
@@ -919,21 +897,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			return nil, turnRetryStateErr
 		}
 		chainServices = services
-		// B1/B2（跨进程共享状态改造 Tier 1）：OAuth 刷新锁 + 凭据版本投影。
-		// services.OAuthState 由链运行态服务构造（独立 Redis 客户端 +
-		// ContextTimeoutEnabled），oauthStore 构造早于它，因此在此接线。
-		oauthStore.SetRefreshLock(gatewayOAuthRefreshLock{client: services.OAuthState})
-		oauthStore.SetCredentialVersionBumper(gatewayOAuthCredentialVersionBumper{client: services.OAuthState})
-		// 多节点 gateway：授权发起与回调可能落在不同实例，session 必须跨进程
-		// 共享；复用 OAuth 域的 Redis 客户端与 namespace，失败即启动失败，
-		// 不静默回退到进程内 map。
-		if err := oauthStore.UseRedisSessionStore(services.OAuthStateClient, cfg.RedisNamespace); err != nil {
-			services.Close()
-			return nil, fmt.Errorf("wire OAuth Redis session store: %w", err)
-		}
-		slog.Info("OAuth 跨进程刷新锁、凭据版本投影与会话已接入 Redis 运行态",
-			"event", "oauth_cross_process_state_redis",
-			"namespace", services.OAuthState.Namespace())
 		// 列表运行时并发 hydrate 装配（单机 go-only 进程内事实源）：分组列表
 		// accountStats.CurrentConcurrency 与账户列表 currentConcurrency 在列表
 		// 请求时按网关进程内 tracker 实时计数供給（jobs 写侧的 stats
@@ -1010,14 +973,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// 声明可见性终态判定与 /v1/models 并集装载复用 chain_runtime.go
 			// 装配的同一 selector（授权臂/分组访问/事实主体读取同源）。
 			Accounts: chainServices.Accounts,
-			// T65-①：OAuth 401 自动刷新协调器——刷新写侧是 :620 的 oauthStore
-			//（组合根唯一实例），重新水合读侧与引擎候选同源（chainServices.Cache，
-			// 轮换后 finishRotationSideEffects 同步清缓存，组级重读即新凭据）。
-			OAuthTokenRefresh: &chainOAuthRefreshCoordinator{
-				store:        oauthStore,
-				cache:        chainServices.Cache,
-				failureState: newGatewayOAuthRefreshFailureState(chainServices.OAuthStateClient, cfg.RedisNamespace),
-			},
 			Clock:           gatewaypreauth.SystemClock{},
 			AuditLogEnabled: func() bool { return cfg.AuditLogEnabled },
 			// E2E-FINDING #10：成功采样配置链接线（值源 auditlog.LoadConfig，与审计存储侧同源）。
@@ -1099,11 +1054,6 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// 键、刷写任务同一实例）。nil（链条关闭 / 组合测试）时终态计数整
 			// 体无操作。
 			SecurityPolicyProtection: securityPolicyProtection,
-			// Codex / Anthropic 用量响应头持久化（compose_codex_usage_headers.go）：
-			// fire-and-forget 派发到 record_maintenance_jobs 快照行通道
-			// （同一适配器实例同时实现 codex / anthropic 两个派发窄口）。
-			CodexUsageHeadersDispatcher:     newCodexUsageHeadersChannelDispatcher(recordMaintenanceDispatch),
-			AnthropicUsageHeadersDispatcher: newAnthropicUsageHeadersChannelDispatcher(recordMaintenanceDispatch),
 			// W2-C（BUG-0175）生产接线：D-109 client-IP 并发槽、D-131 账户
 			// 电路、D-133 key-model 前台准入存储、D-134 本地屏蔽端口 +
 			// 半开租约唤醒、D-136 上游桶健康、D-137 热质量排序与 attempt
@@ -1392,9 +1342,9 @@ func (a authsysBusInvalidator) InvalidateAPIKeyValidation(reason string) error {
 
 // accountsBusInvalidator adapts the K5 invalidation bus onto the AI-account
 // management write-path invalidation channels (T2 audit wiring): the
-// accounts.CacheInvalidator batch port (问题-0172 T1), the patch/delete
-// runtime channel and the oauthmgmt rotation ports all publish the Node
-// reason strings onto the shared topics. The per-account lookup channel stays
+// accounts.CacheInvalidator batch port (问题-0172 T1) and the patch/delete
+// runtime channel publish the Node reason strings onto the shared topics. The
+// per-account lookup channel stays
 // a documented no-op until the Go management slice grows a lookup cache (the
 // gateway runtime accountsCache is cleared wholesale by the runtime channel
 // that always follows in the same post-commit tail).
@@ -1435,7 +1385,7 @@ func (a accountsBusInvalidator) ClearResourceAuthorizationLookupCaches() error {
 }
 
 // InvalidateRuntime / InvalidateAPIKeyValidation mirror the authsys
-// double-channel shape for the oauthmgmt rotation (CacheInvalidator port).
+// double-channel shape for account credential writes (CacheInvalidator port).
 func (a accountsBusInvalidator) InvalidateRuntime(reason string) error {
 	return a.InvalidateGatewayRuntime(reason)
 }

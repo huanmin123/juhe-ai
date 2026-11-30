@@ -11,7 +11,6 @@ export function draftApiKeyTestRuntimeDetailsForPayload(
   currentPayload: AccountDraftTestAccountPayload | undefined
 ): AccountApiKeyRuntimeDetail[] | undefined {
   if (!snapshot || !currentPayload) return undefined
-  if (currentPayload.type !== 'api_key' || snapshot.account.type !== 'api_key') return undefined
   if (!sameDraftApiKeyTestTarget(snapshot.account, currentPayload)) return undefined
 
   const keys = draftPayloadApiKeys(currentPayload)
@@ -90,7 +89,7 @@ function sameDraftApiKeyTestTarget(left: AccountDraftTestAccountPayload, right: 
 function draftApiKeyTestTarget(payload: AccountDraftTestAccountPayload): Record<string, unknown> {
   return {
     providerCode: payload.providerCode,
-    type: payload.type,
+    capabilityDomain: payload.capabilityDomain,
     groupId: payload.groupId,
     proxyProfileId: payload.proxyProfileId,
     credentials: payload.credentials

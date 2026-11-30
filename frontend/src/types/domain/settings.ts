@@ -46,10 +46,6 @@ export interface SystemSettings {
   accountHealthCheckFailureThreshold: number
   cooldownAccountRetestIntervalSeconds: number
   cooldownAccountRetestMaxBackoffHours: number
-  oauthAccessTokenRefreshIntervalSeconds: number
-  oauthAccessTokenRefreshLeadSeconds: number
-  oauthAccessTokenRefreshBatchSize: number
-  oauthAccessTokenRefreshRetryBackoffSeconds: number
   modelCheckRetentionDays: number
   publicApiLogRetentionDays: number
   usageRecordRetentionDays: number

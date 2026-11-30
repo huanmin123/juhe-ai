@@ -1,7 +1,6 @@
 package accounts
 
-// w10a 第四批：m11 读取投影（valueOrSource / geminiOAuthContextType）、错误
-// 类型消息、Key 池供应商支持判定、授权调度不可用消息全分支、retryQueue 清理。
+// w10a 第四批：m11 读取投影（valueOrSource）、错误类型消息、Key 池供应商支持判定、授权调度不可用消息全分支、retryQueue 清理。
 
 import (
 	"context"
@@ -27,43 +26,7 @@ func TestW10AValueOrSource(t *testing.T) {
 	}
 }
 
-func TestW10AGeminiOAuthContextType(t *testing.T) {
-	base := "https://api.example.com"
-	// B01 收口：列空不回落凭据键——封套 oauth_type 键被忽略，直接走启发式
-	//（仅带 oauth_type 键时无 base_url/project_id/client_id → 默认 code_assist）。
-	if got := geminiOAuthContextType("", Credentials{"oauth_type": "google_one"}); got != "code_assist" {
-		t.Fatalf("列空不得回落凭据键 google_one：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"oauth_type": "ai_studio"}); got != "code_assist" {
-		t.Fatalf("列空不得回落凭据键 ai_studio：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"oauth_type": "code_assist"}); got != "code_assist" {
-		t.Fatalf("列空默认 code_assist：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"base_url": "https://generativelanguage.googleapis.com/v1"}); got != "ai_studio" {
-		t.Fatalf("generativelanguage 应 ai_studio：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"project_id": "proj-1", "base_url": base}); got != "code_assist" {
-		t.Fatalf("project_id 应 code_assist：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"base_url": "https://cloudcode-pa.googleapis.com"}); got != "code_assist" {
-		t.Fatalf("cloudcode-pa 应 code_assist：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"client_id": "custom-client", "base_url": base}); got != "ai_studio" {
-		t.Fatalf("自定义 client_id 应 ai_studio：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"client_id": geminiCLIOAuthClientID, "base_url": base}); got != "code_assist" {
-		t.Fatalf("CLI client_id 应 code_assist：%s", got)
-	}
-	if got := geminiOAuthContextType("", Credentials{"base_url": base}); got != "code_assist" {
-		t.Fatalf("默认应 code_assist：%s", got)
-	}
-}
-
 func TestW10AErrorTypeMessages(t *testing.T) {
-	if (&interactionContextForbiddenError{message: "授权实例不能克隆"}).Error() != "授权实例不能克隆" {
-		t.Fatal("interactionContextForbiddenError 消息不一致")
-	}
 	if (&AuthorizedDispatchRevisionConflictError{AccountID: "acc-1", ExpectedConfigRevision: 3}).Error() != "授权账户配置已发生并发变更，请重试：acc-1" {
 		t.Fatal("授权分发冲突消息不一致")
 	}

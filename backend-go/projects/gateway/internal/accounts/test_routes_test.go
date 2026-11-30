@@ -39,7 +39,7 @@ var testFamilySchema = []string{
 		account_name TEXT NOT NULL,
 		protocol_code TEXT NOT NULL DEFAULT '',
 		protocol_version TEXT NOT NULL DEFAULT '',
-		account_type TEXT NOT NULL,
+		account_type TEXT NOT NULL DEFAULT 'api_key',
 		request_system_account_id TEXT NOT NULL,
 		request_role TEXT NOT NULL,
 		request_system_account_filter_id TEXT,

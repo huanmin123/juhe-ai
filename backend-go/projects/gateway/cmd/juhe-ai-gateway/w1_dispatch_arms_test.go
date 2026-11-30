@@ -445,7 +445,6 @@ func TestW1FAccountAPIKeyWriterSQLite(t *testing.T) {
 		SystemAccountID:           "sys_owner",
 		VendorCode:                "gpt",
 		ProtocolCode:              "openai",
-		Type:                      "api_key",
 		APIKeys:                   []string{"sk-pool-1", "sk-pool-2"},
 		SelectedAPIKeyFingerprint: &fingerprint,
 	}

@@ -205,24 +205,6 @@ type chainRuntimeDeps struct {
 	// Key 失败不带代际）。生产装配为 chainRuntimeServices.AccountAPIKeyGuard。
 	AccountAPIKeyObservation chainAPIKeyObservationPort
 
-	// codex 用量响应头失败面派发（failure-dispatch.ts:340-344；optional：
-	// gateway→jobs record-maintenance 快照通道已接——compose.go 经
-	// newCodexUsageHeadersChannelDispatcher 把快照 job 落 record_maintenance_jobs
-	// v2 快照行；gatewaycodex 对 nil 派发器仍静默跳过，仅测试/降级装配传 nil）。
-	CodexUsageHeadersDispatcher gatewaycodex.CodexUsageHeadersDispatcher
-
-	// anthropic（Claude OAuth）unified rate limit 响应头派发（AI账户Grok用量
-	// 快照设计 §8.2；optional：nil 派发器在 gatewaycodex 资格门后静默跳过）。
-	// 与 codex 同一通道适配器（compose_codex_usage_headers.go 的
-	// record_maintenance_jobs 快照行，kind anthropic_claude）。
-	AnthropicUsageHeadersDispatcher gatewaycodex.AnthropicUsageHeadersDispatcher
-
-	// OAuthTokenRefresh 是 OAuth 401 自动刷新协调器（T65-①，
-	// chain_oauth_refresh.go；optional：nil 时派发器保持现状 SkipAccount，自动
-	// 刷新整体缺席——仅组合测试）。生产装配在 compose.go：oauthStore +
-	// chainServices.Cache 同源注入。
-	OAuthTokenRefresh *chainOAuthRefreshCoordinator
-
 	// 失败派发链装配（chain_request_failure_health.go / chain_turn_probe_store.go /
 	// chain_turn_retry_redis.go）：健康检查派发的进程内 outbox writer（常驻，
 	// 无 HTTP 目标）+ Redis 驱动的 turn-retry 状态存储（nil → memory 驱动，
@@ -531,10 +513,7 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		policy:                deps.AccountErrorPolicy,
 		effects:               deps.AccountErrorPolicyEffects,
 		apiKeyObservation:     deps.AccountAPIKeyObservation,
-		codexUsageHeaders:     deps.CodexUsageHeadersDispatcher,
-		anthropicUsageHeaders: deps.AnthropicUsageHeadersDispatcher,
 		negativeCache:         requestNegativeCache,
-		oauthRefresh:          deps.OAuthTokenRefresh,
 	}
 	engine := gatewaydispatch.NewEngine(newChainProviderDriverWithCache(deps.Cache, chainBodyParser), failureDispatcher)
 	// B-1（BUG-0174）波1遗留接线：dispatch 的 Key 指纹密钥与水合层同源
@@ -766,9 +745,6 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		},
 		auditDispatcher:    deps.AuditUsageDispatch,
 		usageModelResolver: usageModelResolverAdapter{},
-		// anthropic unified rate limit 头成功面派发（AI账户Grok用量快照设计
-		// §8.2；失败面对称口在 chainFailureDispatcher.anthropicUsageHeaders）。
-		anthropicUsageHeaders: deps.AnthropicUsageHeadersDispatcher,
 		// BUG-0298：流式换号的来源级避让入口，与 engine 失败派发器同一实例
 		//（见上方 failureDispatcher 注释）；nil = 未装配，换号仍执行、仅不记录。
 		streamFailureAvoidance: failureDispatcher,

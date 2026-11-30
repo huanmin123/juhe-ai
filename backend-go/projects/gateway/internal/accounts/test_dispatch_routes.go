@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstest"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
@@ -354,7 +355,6 @@ func (d *Deps) testAccount(w http.ResponseWriter, r *http.Request) {
 		AccountName:      view.item.Name,
 		ProtocolCode:     view.item.ProtocolCode,
 		ProtocolVersion:  view.item.ProtocolVersion,
-		AccountType:      view.item.Type,
 		Access:           access,
 		Diagnostics:      diagnostics,
 		SessionID:        parsed.TestSessionID,
@@ -454,7 +454,6 @@ func (d *Deps) testDraft(w http.ResponseWriter, r *http.Request, access AccessSc
 		AccountName:      draft.Name,
 		ProtocolCode:     protocolCode,
 		ProtocolVersion:  protocolVersion,
-		AccountType:      draft.Type,
 		Access:           access,
 		Diagnostics:      "full",
 		SessionID:        parsed.TestSessionID,
@@ -750,9 +749,13 @@ type TestDraftAccountInput struct {
 	CapabilityDomain string
 	// ConnectionPresetCode 是草稿测试所用连接 preset（连接测试规格查找）；
 	// 前端从表单连接载荷透传，缺失时连接测试 fail closed。
-	ConnectionPresetCode    string
+	ConnectionPresetCode string
+	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media）；与
+	// ConnectionPresetCode 二选一，同时提交时以 family 为准。
+	ProtocolFamily string
+	// BaseURL 是唯一连接的上游版本根（缺省取 preset 默认值）。
+	BaseURL                 string
 	Name                    string
-	Type                    string
 	Credentials             Credentials
 	SupportedModels         []string
 	HealthCheckModel        string
@@ -845,7 +848,7 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	input := &TestDraftAccountInput{}
 	for key := range record {
 		switch key {
-		case "providerCode", "connectionPresetCode", "name", "type", "credentials",
+		case "providerCode", "connectionPresetCode", "protocolFamily", "baseUrl", "name", "type", "credentials",
 			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
 			"concurrencyLimit", "priority", "superPriorityEnabled", "fallbackEnabled",
 			"proxyProfileId", "proxyPoolId", "groupId", "accountExpiresAt", "availabilitySchedule", "notes",
@@ -868,7 +871,10 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	input.ProviderCode, _ = text("providerCode")
 	input.ConnectionPresetCode, _ = text("connectionPresetCode")
 	input.Name, _ = text("name")
-	input.Type, _ = text("type")
+	// type 仅作旧客户端兼容接收（OAuth 已退役），协议以 protocolFamily 为准。
+	input.ProtocolFamily, _ = text("protocolFamily")
+	input.ProtocolFamily = strings.ToLower(input.ProtocolFamily)
+	input.BaseURL, _ = text("baseUrl")
 	input.HealthCheckModel, _ = text("healthCheckModel")
 	// capabilityDomain 是草稿能力域通道（五域退役修订，设计 §3/§5）：空串/
 	// 缺失按 chat 缺省；词表外值在解析层拒绝（fail closed），不静默折到 chat。
@@ -889,7 +895,7 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		}
 		input.HealthCheckEndpointMode = strings.TrimSpace(mode)
 	}
-	if input.ProviderCode == "" || input.Name == "" || input.Type == "" {
+	if input.ProviderCode == "" || input.Name == "" {
 		return nil, "账户测试参数无效"
 	}
 	// 健康检查模型/形态不再在解析层强制：连接测试草稿（媒体域与只声明输入型
@@ -1130,8 +1136,6 @@ func (v *AccountForTestView) manualContext() *ManualTestContext {
 		ProviderProtocolProfileID: v.item.ProviderProtocolProfileID,
 		ProtocolCode:              v.item.ProtocolCode,
 		ProtocolVersion:           v.item.ProtocolVersion,
-		Type:                      v.item.Type,
-		ClientCompatibility:       v.item.ClientCompatibility,
 		HealthCheckModel:          v.item.HealthCheckModel,
 		HealthCheckEndpointMode:   v.item.HealthCheckEndpointMode,
 		// CapabilityDomain 随列表行走读通道投影（五域退役修订：五域账户按域
@@ -1175,8 +1179,6 @@ func (s *Store) FindAccountForTestView(ctx context.Context, access AccessScope, 
 			ProviderProtocolProfileID: item.ProviderProtocolProfileID,
 			ProtocolCode:              item.ProtocolCode,
 			ProtocolVersion:           item.ProtocolVersion,
-			AccountType:               item.Type,
-			ClientCompatibility:       item.ClientCompatibility,
 			HealthCheckEndpointMode:   item.HealthCheckEndpointMode,
 		}
 	}
@@ -1220,8 +1222,6 @@ func manualTestCapabilitiesContextFromDraft(draft *TestDraftSnapshot) *ManualTes
 		ProviderProtocolProfileID: profileID,
 		ProtocolCode:              protocolCode,
 		ProtocolVersion:           protocolVersion,
-		Type:                      draft.Type,
-		ClientCompatibility:       draft.ClientCompatibility,
 		HealthCheckModel:          draft.HealthCheckModel,
 		HealthCheckEndpointMode:   draft.HealthCheckEndpointMode,
 		CapabilityDomain:          capabilityDomain,
@@ -1239,8 +1239,11 @@ func (s *Store) savedAccountDraftTestSnapshot(ctx context.Context, view *Account
 	if account.AccessType == "authorized" {
 		return nil, &ValidationError{Message: "授权账户测试不支持使用未保存表单配置"}
 	}
-	if input.ProviderCode != account.ProviderCode || input.Type != account.Type {
+	if input.ProviderCode != account.ProviderCode {
 		return nil, &ValidationError{Message: "账户测试草稿与当前账户不一致"}
+	}
+	if input.ProtocolFamily != "" && input.ProtocolFamily != account.ProtocolFamily {
+		return nil, &ValidationError{Message: "账户测试草稿与当前账户协议不一致"}
 	}
 	// saved 草稿以账户行 capability_domain 为权威（域创建时确定、不可更改 D3）：
 	// 编辑态表单域与账户行同源，覆写保证 prepare 链按行值落域——saved 账户的
@@ -1285,14 +1288,12 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	if group == nil {
 		return nil, &ValidationError{Message: "账户分组无效"}
 	}
-	// profile 行已随目标 schema 退役（§9.3）：草稿/探针链无 connections 载荷，
-	// 协议上下文按 vendor 语义推导（vendorDefaultProtocolContext，与 balance
-	// 草稿链同源，不再查 providers/provider_protocol_profiles）；provider 归属
-	// 校验改为 vendors 表存在性（assertVendorEnabled，§2.1）。
+	// profile 行已随目标 schema 退役（§9.3）：草稿链按协议族 + 能力域解析
+	// registry 唯一 preset（端点形态自动派生），provider 归属校验改为 vendors
+	// 表存在性（assertVendorEnabled，§2.1）。
 	if err := s.assertVendorEnabled(ctx, s.db, input.ProviderCode); err != nil {
 		return nil, err
 	}
-	profile := vendorDefaultProtocolContext(input.ProviderCode)
 	ownerSystemAccountID := group.ownerAccountID
 	if ownerSystemAccountID == "" {
 		ownerSystemAccountID = access.FilterID
@@ -1307,57 +1308,58 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		return nil, &ValidationError{Message: "账户分组缺少归属用户，无法测试"}
 	}
 
-	profileRef := protocolProfileRef{
-		ProviderCode:              input.ProviderCode,
-		ProtocolCode:              profile.protocolCode,
-		ProtocolVersion:           profile.protocolVersion,
-		ProviderProtocolProfileID: profile.profileID,
-	}
-	clientCompatibility := "openai_standard"
-	if !isAnthropicProtocolProfileOf(profile.predicate(input.ProviderCode)) {
-		normalized, err := normalizeOpenAIAccountClientCompatibility(input.ProviderCode, input.Type, "", profileRef)
-		if err != nil {
-			return nil, err
-		}
-		clientCompatibility = normalized
-	}
-	credentialsInput := Credentials{}
-	if input.Credentials != nil {
-		credentialsInput = input.Credentials
-	}
 	// 草稿能力域通道（五域退役修订，AI账户上游接口能力设计 §3/§5）：入参域
-	// 空/词表外按 chat 缺省（列 DEFAULT 'chat' 同义，与 dispatch 域归一同款）；
-	// 五域走写面退役臂（凭据剥声明键、不播种默认集），chat（含空串缺省）保持
-	// 既有归一化语义。
+	// 空/词表外按 chat 缺省（列 DEFAULT 'chat' 同义）。
 	draftDomain := capabilitydomain.DomainChat
 	if trimmed := strings.TrimSpace(input.CapabilityDomain); trimmed != "" {
 		if domain := capabilitydomain.Domain(strings.ToLower(trimmed)); domain.Valid() {
 			draftDomain = domain
 		}
 	}
-	if input.Type == "oauth" {
-		if _, hasBaseURL := credentialsInput["base_url"]; !hasBaseURL || !credentialTextPresent(credentialsInput["base_url"]) {
-			// draftAccountCredentials：oauth 草稿缺省 base_url 按 vendor 默认
-			// preset 的 registry default_base_url 落根（§1.1，与 balance 草稿链
-			// 同源）；九家之外的 provider 已在 assertVendorEnabled 拒绝，不再回落
-			// legacy OpenAI 官方根。
-			baseURL := vendorDefaultBaseURL(input.ProviderCode)
-			merged := Credentials{}
-			for key, value := range credentialsInput {
-				merged[key] = value
+	// 唯一连接：protocolFamily + domain 解析 preset；旧 connectionPresetCode
+	// 仍可接收（转 family 后走同一解析）。Base URL 缺省取 preset 默认值，
+	// 端点形态由 preset 自动派生。
+	if input.ProtocolFamily == "" {
+		if preset := strings.TrimSpace(input.ConnectionPresetCode); preset != "" {
+			if family, ok := contracts.ProtocolFamilyForPreset(preset); ok {
+				input.ProtocolFamily = family
 			}
-			merged["base_url"] = baseURL
-			credentialsInput = merged
 		}
 	}
-	credentials, err := NormalizeAccountCredentialsForWrite(input.Type, credentialsInput, &EndpointModeDefaultContext{
+	connection, err := resolveCreateConnection(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.BaseURL)
+	if err != nil {
+		return nil, err
+	}
+	protocol := deriveConnectionProtocolContext([]resolvedConnection{connection})
+	profileRef := protocolProfileRef{
 		ProviderCode:              input.ProviderCode,
-		AccountType:               input.Type,
-		ClientCompatibility:       clientCompatibility,
-		ProviderProtocolProfileID: profile.profileID,
-		ProtocolCode:              profile.protocolCode,
-		ProtocolVersion:           profile.protocolVersion,
-		CapabilityDomain:          string(draftDomain),
+		ProtocolCode:              protocol.protocolCode,
+		ProtocolVersion:           protocol.protocolVersion,
+		ProviderProtocolProfileID: protocol.profileID,
+	}
+	clientCompatibility := deriveOpenAIAccountClientCompatibility(input.ProviderCode, profileRef)
+	credentialsInput := Credentials{}
+	if input.Credentials != nil {
+		credentialsInput = input.Credentials
+	}
+	// 端点形态自动派生：chat 域按 registry 允许集播种，五域剥离声明键；
+	// base_url 与账户唯一连接同源。
+	seeded := Credentials{}
+	for key, value := range credentialsInput {
+		seeded[key] = value
+	}
+	if accountscore.EndpointModesDeclarationRetired(string(draftDomain)) {
+		delete(seeded, "supported_endpoint_modes")
+	} else {
+		seeded["supported_endpoint_modes"] = anyStrings(connection.modes)
+	}
+	if connection.baseURL != "" {
+		seeded["base_url"] = connection.baseURL
+	}
+	credentials, err := NormalizeAccountCredentialsForWrite(seeded, &EndpointModeDefaultContext{
+		ProviderCode:     input.ProviderCode,
+		Preset:           connection.preset,
+		CapabilityDomain: string(draftDomain),
 	})
 	if err != nil {
 		return nil, err
@@ -1433,7 +1435,7 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	// 既有语义）。
 	healthCheckEndpointMode := ""
 	if endpointModeValue != nil || draftDomain == capabilitydomain.DomainChat {
-		healthCheckEndpointMode, err = resolveHealthCheckEndpointMode(endpointModeValue, input.ProviderCode, profile.profileID, modeVocabulary, modelSupportsImages)
+		healthCheckEndpointMode, err = resolveHealthCheckEndpointMode(endpointModeValue, input.ProviderCode, protocol.profileID, modeVocabulary, modelSupportsImages)
 		if err != nil {
 			return nil, err
 		}
@@ -1453,7 +1455,7 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	// OAuth/Codex Responses 收窄断言不适用，按域跳过（与批量编辑
 	// batchDeclarationRetired 同口径）；chat 草稿保留既有断言。
 	if draftDomain == capabilitydomain.DomainChat {
-		if err := assertEndpointModesCompatible(input.ProviderCode, input.Type, clientCompatibility, profile.predicate(input.ProviderCode), enabledModes); err != nil {
+		if err := assertEndpointModesCompatible(input.ProviderCode, clientCompatibility, protocol.predicate(input.ProviderCode), enabledModes); err != nil {
 			return nil, err
 		}
 	}
@@ -1479,9 +1481,9 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		fallback = *input.FallbackEnabled
 	}
 	groupName := group.name
-	providerProfileID := profile.profileID
-	protocolCode := profile.protocolCode
-	protocolVersion := profile.protocolVersion
+	providerProfileID := protocol.profileID
+	protocolCode := protocol.protocolCode
+	protocolVersion := protocol.protocolVersion
 	availabilityScheduleMap := map[string]any(nil)
 	if typed, ok := schedule.(*AvailabilitySchedule); ok && typed != nil {
 		availabilityScheduleMap = scheduleToMap(typed)
@@ -1513,14 +1515,7 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		proxyPoolID = nil
 	}
 	notes := input.Notes
-	connectionPresetCode := strings.TrimSpace(input.ConnectionPresetCode)
-	if connectionPresetCode == "" {
-		// 前端创建/编辑草稿都会显式透传表单连接 preset；API 调用方省略时按
-		// vendor 默认 preset 兜底（与 vendorDefaultProtocolContext 同源），
-		// 保证连接测试仍能查到探测规格。volcengine 音频等非默认档案仍必须
-		// 显式提交（OpenSpeech 与 Ark 共用 vendor，无法从 vendor 唯一反推）。
-		connectionPresetCode = vendorDefaultPreset(input.ProviderCode)
-	}
+	connectionPresetCode := connection.preset
 	credentialsMap := map[string]any{}
 	for key, value := range credentials {
 		credentialsMap[key] = value
@@ -1535,9 +1530,8 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		ConnectionPresetCode:      nullableTrimmedString(connectionPresetCode),
 		ProtocolCode:              &protocolCode,
 		ProtocolVersion:           &protocolVersion,
-		Name:                      input.Name,
-		Type:                      input.Type,
-		Credentials:               credentialsMap,
+		Name:          input.Name,
+		Credentials:   credentialsMap,
 		ConcurrencyLimit:          concurrencyLimit,
 		Priority:                  priority,
 		SuperPriorityEnabled:      superPriority,

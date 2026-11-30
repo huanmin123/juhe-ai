@@ -158,58 +158,29 @@ func TestSetClientVersionOverridesCopiesInput(t *testing.T) {
 	}
 }
 
-// ApplySystemClientHeaders 各家族分支必须消费覆盖版本（-race 下并发读写
-// 不触发 data race）。
+// ApplySystemClientHeaders 当前仍在生效的 GLM / GPT 家族分支必须消费覆盖
+// 版本（-race 下并发读写不触发 data race）。Anthropic / Gemini / xai 的
+// OAuth 身份分支已随 PLAN-20261130T030430596Z 退场删除。
 func TestApplySystemClientHeadersUsesEffectiveOverriddenVersions(t *testing.T) {
 	resetClientVersionOverrides(t)
 	SetClientVersionOverrides(map[string]string{
-		"codex":      "0.200.0",
-		"claudeCode": "2.2.0",
-		"geminiCLI":  "0.70.1",
-		"zcode":      "3.9.9",
-		"grokCLI":    "1.0.14",
+		"codex": "0.200.0",
+		"zcode": "3.9.9",
 	})
 
 	headers := http.Header{}
-	ApplySystemClientHeaders(headers, Input{ProviderCode: "gpt", CredentialType: "api_key"})
+	ApplySystemClientHeaders(headers, Input{ProviderCode: "gpt"})
 	if got := headers.Get("User-Agent"); got != "codex_exec/0.200.0 (Windows 10.0.22621; x86_64) unknown" {
 		t.Fatalf("GPT family UA must use override, got %q", got)
 	}
 
 	headers = http.Header{}
-	ApplySystemClientHeaders(headers, Input{ProviderCode: "glm", CredentialType: "api_key"})
+	ApplySystemClientHeaders(headers, Input{ProviderCode: "glm"})
 	if got := headers.Get("User-Agent"); got != "ZCode/3.9.9" {
 		t.Fatalf("GLM family UA must use override, got %q", got)
 	}
 	if got := headers.Get("X-ZCode-App-Version"); got != "3.9.9" {
 		t.Fatalf("X-ZCode-App-Version must use override, got %q", got)
-	}
-
-	headers = http.Header{}
-	ApplySystemClientHeaders(headers, Input{ProviderCode: "anthropic", CredentialType: "oauth"})
-	if got := headers.Get("User-Agent"); got != "claude-cli/2.2.0 (external, cli)" {
-		t.Fatalf("Anthropic OAuth UA must use override, got %q", got)
-	}
-
-	headers = http.Header{}
-	ApplySystemClientHeaders(headers, Input{
-		ProviderCode: "gemini", ProviderProtocolProfileID: ProfileGeminiNativeV1Beta,
-		CredentialType: "google_oauth", OAuthType: "code_assist",
-	})
-	if got := headers.Get("User-Agent"); got != "GeminiCLI/0.70.1 (Windows; AMD64)" {
-		t.Fatalf("Gemini OAuth UA must use override, got %q", got)
-	}
-
-	headers = http.Header{}
-	ApplySystemClientHeaders(headers, Input{
-		ProviderCode: "xai", ProviderProtocolProfileID: ProfileXAIOpenAIV1,
-		CredentialType: "oauth", UpstreamHostname: "cli-chat-proxy.grok.com",
-	})
-	if got := headers.Get("User-Agent"); got != "xai-grok-workspace/1.0.14" {
-		t.Fatalf("Grok UA must use override, got %q", got)
-	}
-	if got := headers.Get("x-grok-client-version"); got != "1.0.14" {
-		t.Fatalf("x-grok-client-version must use override, got %q", got)
 	}
 }
 
@@ -249,8 +220,8 @@ func TestClientVersionOverridesConcurrentReadWrite(t *testing.T) {
 				_ = EffectiveClaudeCodeUserAgent()
 				_ = EffectiveGeminiCLIUserAgent()
 				headers := http.Header{}
-				ApplySystemClientHeaders(headers, Input{ProviderCode: "gpt", CredentialType: "api_key"})
-				ApplySystemClientHeaders(headers, Input{ProviderCode: "anthropic", CredentialType: "oauth"})
+				ApplySystemClientHeaders(headers, Input{ProviderCode: "gpt"})
+				ApplySystemClientHeaders(headers, Input{ProviderCode: "anthropic", ProviderProtocolProfileID: ProfileAnthropicAnthropicV1})
 			}
 		}()
 	}

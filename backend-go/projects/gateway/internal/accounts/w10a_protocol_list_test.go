@@ -207,12 +207,6 @@ func TestW10ASnapshotOptionalHelpers(t *testing.T) {
 	if optionalSnapshotString("abc") != "abc" || optionalSnapshotString(3) != "" {
 		t.Fatal("optionalSnapshotString 语义不一致")
 	}
-	if value, err := requiredRFC3339Instant("2026-09-16T00:00:00Z", "时间"); err != nil || value != "2026-09-16T00:00:00Z" {
-		t.Fatalf("合法时间应透传：%q %v", value, err)
-	}
-	if _, err := requiredRFC3339Instant("not-a-time", "时间"); err == nil {
-		t.Fatal("非法时间应拒绝")
-	}
 }
 
 func TestW10AListSortAndAvailability(t *testing.T) {
@@ -222,7 +216,6 @@ func TestW10AListSortAndAvailability(t *testing.T) {
 		"superPriority":    "(CASE WHEN COALESCE(group_bindings.local_super_priority_enabled, 0) = 1 OR COALESCE(accounts.super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END)",
 		"fallback":         "(CASE WHEN COALESCE(group_bindings.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)",
 		"name":             "accounts.name",
-		"type":             "accounts.account_type",
 		"providerCode":     "COALESCE(accounts.vendor_code, '')",
 		"systemAccount":    "COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, accounts.system_account_id)",
 		"concurrency":      "accounts.concurrency_limit",

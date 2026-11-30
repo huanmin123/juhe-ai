@@ -8,7 +8,7 @@
 
 - 一条命令在指定 PostgreSQL 库上生成完整业务闭环数据，覆盖管理端与公开面的全部页面数据来源。
 - 存储拓扑是**单库多 schema**（与生产一致）：business→`juhe_business`、usage→`juhe_usage`（`usage_records` 日分区；原 shard 目录四表已随 revision 23 删除）、stats→`juhe_stats`（含 `background_task_runs`）、dataset→`juhe_dataset`（公开接口日志与记录清理目标）、chat→`juhe_chat`（`chat_messages` 日分区，已随 AI 问答退役）、codex→`juhe_codex_context`（已随 2026-11-07 Chat bridge 退役删除，造数不再触达）、model-check→`juhe_j3b`（属主）、task-runs→`juhe_stats.background_task_runs`、account-health→`juhe_jobs`（属主）、audit/operation/runtime→`juhe_dataset` 属主表（gateway/jobs 运行时建）。
-- 覆盖 AI 账户的 OAuth / API Key / `openai_standard` 客户端 / 多上游 Key、图像生成、模型映射、标签、账号内 Key 运行态、待检查、停用、限流、冷却、错误、不可调度和时间计划等状态样本；覆盖 API Key 的优先级故障转移、轮询、加权轮询、绑定禁用、额度窗口、过期、停用和时间计划样本（business 域已全部交付）。
+- 覆盖 AI 账户（API Key 唯一形态，OAuth 已退场）/ `openai_standard` 客户端 / 多上游 Key、图像生成、模型映射、标签、账号内 Key 运行态、待检查、停用、限流、冷却、错误、不可调度和时间计划等状态样本；覆盖 API Key 的优先级故障转移、轮询、加权轮询、绑定禁用、额度窗口、过期、停用和时间计划样本（business 域已全部交付）。
 - 默认生成近 31 天明细与监控样本（明细面随 usage 域接线交付）；派生表（`usage_stats_*`、`*_windows`、排行、健康小时、账号质量等）不伪造，全部由 jobs 聚合 / 窗口任务重建；造数清理会整表重置派生面与游标。
 - 可重复执行：每次先按固定清理标识删除上一批数据，再重新插入；执行结束时可选写出摘要，`--verify-mockdata-coverage` 做严格只读覆盖校验。
 
@@ -17,7 +17,7 @@
 Mockdata 是项目里「可复用本地造数」的唯一职责入口：
 
 - 造数实现只存在于 `backend-go/projects/maintenance/internal/mockdata/`；不再新增独立的 `seed-*`、`demo-*`、`sample-*`、`fixture-*` 造数脚本。某段造数逻辑一旦需要被脚本、页面验收或人工联调复用，必须收口到 mockdata 包的对应域。
-- `maintenance --seed`（SeedPostgresDefaults）只负责系统启动所需的最小默认数据（默认超级管理员、九家厂商、协议与端点族、目录模型、默认分组和系统设置），不是业务演示 / 测试造数入口；`--mockdata` 的主流程会先 EnsurePostgres 再 SeedPostgresDefaults，造数行引用的 vendors / models / admin 全部来自 seed。
+- `maintenance --seed`（SeedPostgresDefaults）只负责系统启动所需的最小默认数据（默认超级管理员、十家厂商、协议与端点族、目录模型、默认分组和系统设置），不是业务演示 / 测试造数入口；`--mockdata` 的主流程会先 EnsurePostgres 再 SeedPostgresDefaults，造数行引用的 vendors / models / admin 全部来自 seed。
 - 造数写出的每一行都必须带稳定清理标识（见第 5 节）；派生表一律通过既有聚合器 / 窗口任务重建，不手工伪造。
 - 新增功能只要包含页面菜单、列表、筛选项、统计卡片、趋势图、日志、审计、后台任务状态、公开接口、运维监控或可视化表格，就必须同步扩展 Mockdata：补正向样本与不可调度 / 失败 / 停用类样本、扩展覆盖断言，并保证重复执行的清理收敛。
 - 新增表或统计窗口时，必须明确默认行数、状态分布、时间跨度、清理标识；页面依赖预聚合表时由 jobs 重建路径覆盖，Mockdata 不直接写派生表。
@@ -113,7 +113,7 @@ CoverageReport JSON（`--verify-mockdata-coverage` stdout）：`driver` / `dsn` 
 - 派生表不造假：`usage_stats_*`、各 `*_windows`、`usage_rank_snapshots`、`account_health_hourly`、`group_account_stats`、`client_ip_*`、`authorization_*_usage_*`、`account_quality_*` 的小时与趋势表，全部由 jobs 聚合 / 窗口任务重建；造数清理在删除上一批明细后整表重置派生面与 `stats_job_state` 游标。
 - 上游响应模型定向样本固定三条（usage 域交付）：trace 分别为 `mockdata-usage-coverage_upstream_response_model_match` / `..._mismatch` / `..._unmapped_mismatch`。
 - **与升级核验完成态判据对齐（2026-11-21 定案）**：`--mockdata` 重建后的行必须满足已 adopt 旧 revision 的 postflight 完成态判据，否则 dev 每次重建造数后 upgrade postflight 恒红、`schema_state` 无法收敛（pipeline 在 postflight 全绿后才写 `schema_state`）。已对齐的契约：① chat 域 mock 账户凭据落 `supported_endpoint_modes` 声明键（首个 chat plan 形态集，m2/v2 域迁移核验判 `modes_missing`）、五域退役域不落键（上游接口能力设计 §3）；② 停调样本以 `disabled` + `schedulable=0` 表达（rev13：active 必 schedulable=1，开关已由状态派生）；③ `purpose=general` 的 Key 绑定 `scheduling_preference_id` = 内置「对话·成本优先」确定性 ID（rev5 完成态无 NULL 残留）；④ 授权来源落当前 6 值状态词表（`pending`/`active`/`paused`/`expired`/`revoked`/`declined`；`returned` 随 rev33 归还退役、`superseded` 更早退役，均不再造）；`group_authorization_settings` 为 revision 31 后 7 列形态（无 `snapshot_revision` 快照列）、grant 无 `acceptance_mode`（rev31 退役）；paused 样本区分 grant 级（授权方停用）与 runtime 级 `grantee_paused_at`（接收方停用，rev33 推导步骤 0 形态，`mockAuthSeed.granteePaused`）。新增造数行为若与已 adopt revision 的判据冲突，必须同批对齐 fixture 或先改造判据。
-- 本地网关 Key、上游 API Key、OAuth Token 和代理密码均为模拟值，不会真实请求外部服务。mock 用户明文口令固定为 `mockdata123456`；摘要同时记录各 API Key 明文。
+- 本地网关 Key、上游 API Key 和代理密码均为模拟值，不会真实请求外部服务。mock 用户明文口令固定为 `mockdata123456`；摘要同时记录各 API Key 明文。
 - 身份归属：主数据归属 seed 超管 `admin`（`sys_admin`，账户/分组/API Key/标签的主体），免登录联调推荐 `JUHE_AI_DEV_AUTO_LOGIN_USERNAME=admin`；`mockdata_admin` 是普通管理员（admin 角色）视角样本，名下有自有账户、标签与团队成员。
 
 已知边界：

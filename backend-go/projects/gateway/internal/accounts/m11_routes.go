@@ -5,7 +5,6 @@ package accounts
 // /my-accounts surfaces both expose them):
 //
 //	GET  /{id}/advanced                      (account-detail.routes.ts)
-//	GET  /{id}/oauth-reauthorization-context (account-detail.routes.ts)
 //	GET  /{id}/api-key-runtime               (account-detail.routes.ts)
 //	GET  /{id}/balance/details               (account-balance.routes.ts)
 //	POST /{id}/balance/refresh               (account-balance.routes.ts)
@@ -36,7 +35,6 @@ func (d *Deps) mountM11Routes(k *kernel.Kernel, prefix string) {
 		self   http.Handler
 	}{
 		{"/accounts/{id}/advanced", "GET", admin(d.scoped(d.advanced(false))), self(d.scoped(d.advanced(true)))},
-		{"/accounts/{id}/oauth-reauthorization-context", "GET", admin(d.scoped(d.oauthReauthorizationContext(false))), self(d.scoped(d.oauthReauthorizationContext(true)))},
 		{"/accounts/{id}/api-key-runtime", "GET", admin(d.scoped(d.apiKeyRuntime(false))), self(d.scoped(d.apiKeyRuntime(true)))},
 		{"/accounts/{id}/balance/details", "GET", admin(d.scoped(d.balanceDetails(false))), self(d.scoped(d.balanceDetails(true)))},
 		{"/accounts/{id}/balance/refresh", "POST", admin(d.scoped(d.balanceRefresh(false))), self(d.scoped(d.balanceRefresh(true)))},
@@ -103,29 +101,6 @@ func (d *Deps) advanced(selfOnly bool) http.HandlerFunc {
 			return
 		}
 		kernel.WriteOK(w, detail, "")
-	}
-}
-
-// ---- GET /{id}/oauth-reauthorization-context ----
-
-func (d *Deps) oauthReauthorizationContext(selfOnly bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		setNoStoreHeaders(w)
-		context, err := d.Store.FindOAuthReauthorizationContext(r.Context(), r.PathValue("id"), d.m11Scope(r, selfOnly))
-		if err != nil {
-			var forbidden *interactionContextForbiddenError
-			if errors.As(err, &forbidden) {
-				kernel.WriteError(w, http.StatusForbidden, forbidden.message)
-				return
-			}
-			d.writeM11ReadError(w, err)
-			return
-		}
-		if context == nil {
-			kernel.WriteError(w, http.StatusNotFound, "账户不存在")
-			return
-		}
-		kernel.WriteOK(w, context, "")
 	}
 }
 
@@ -317,7 +292,6 @@ func (d *Deps) balanceTestDraft(selfOnly bool) http.HandlerFunc {
 		// multi-Key rejection happens inside the probe and resolves to the
 		// failed-snapshot shape.
 		if _, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{
-			AccountType: draft.accountType,
 			Credentials: draft.credentials,
 		}, true); err != nil {
 			kernel.WriteBadRequest(w, err.Error())
@@ -392,7 +366,6 @@ func (d *Deps) modelCatalogRefresh(selfOnly bool) http.HandlerFunc {
 			ProviderCode:      draft.providerCode,
 			ProviderProfileID: draft.providerProfile.id,
 			ProtocolCode:      draft.providerProfile.protocolCode,
-			AccountType:       textString(accountInput["type"]),
 			Credentials:       draft.credentials,
 			ProxyProfileID:    draft.proxyProfileID,
 			HealthCheckModel:  draft.healthCheckModel,

@@ -7,10 +7,10 @@ import type {
   AccountGptReasoningEffortOverride,
   AccountGptServiceTierOverride,
   AccountModelMapping,
+  AccountProtocolFamily,
   AccountStatus,
   AccountSupportedEndpointMode,
-  AccountSupportedModelInput,
-  AccountType
+  AccountSupportedModelInput
 } from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import type { GroupSelection } from '@/shared/groupLabelCache'
@@ -21,11 +21,13 @@ import type { AccountErrorPolicyRuleOverrideForm } from './accountErrorPolicyTyp
 
 export interface AccountFormModel {
   providerCode: string
+  /** registry 连接预设（前端查表身份；不作为创建/PATCH 入参）。 */
   providerProtocolProfileId: string
-  /** 当前档案对应的 connection preset；由 connector 投影/账户详情带入，保存链直用。 */
+  /** 当前档案对应的 connection preset；由 connector 投影/账户详情带入。 */
   connectionPresetCode: string
   name: string
-  type: AccountType
+  /** 协议族单选（openai/anthropic/gemini/media）；端点形态自动派生。 */
+  protocolFamily: AccountProtocolFamily
   groupId?: string
   group?: GroupSelection
   apiKey: string
@@ -33,17 +35,6 @@ export interface AccountFormModel {
   apiKeyStrategy: 'round_robin' | 'weighted_round_robin' | 'failover'
   apiKeyWeights: number[]
   baseUrl: string
-  accessToken: string
-  refreshToken: string
-  googleClientId: string
-  googleClientSecret: string
-  googleQuotaProjectId: string
-  oauthType: 'code_assist' | 'google_one' | 'ai_studio'
-  tierId: string
-  projectId: string
-  oauthMode: 'manual' | 'refresh_token' | 'access_token' | 'sso_cookie'
-  ssoTokens: string
-  callbackUrl: string
   accountExpiresAt?: Dayjs | null
   concurrencyLimit: number
   /** 每分钟请求上限（RPM 设计 §6.3）：0 表示不限制；授权实例只读，载荷不带该键。 */
@@ -53,9 +44,11 @@ export interface AccountFormModel {
   status: 'active' | 'pending_test' | 'disabled'
   statusSelectionExplicit: boolean
   clientCompatibility: AccountClientCompatibility
+  /** 内部派生值：档案 chat 可声明 modes，用于模型映射/测试形态；表单不渲染、不提交。 */
   supportedEndpointModes: AccountSupportedEndpointMode[]
   supportedModels: AccountSupportedModelInput[]
   healthCheckModel: string
+  /** 内部派生值：后台健康检查形态（按域/模型自动派生）；不渲染、不提交。 */
   healthCheckEndpointMode: AccountHealthCheckEndpointMode
   temporaryUnavailableContinuousProbeEnabled: boolean
   /** 后台自动探测总开关（总开关设计 §4）：关闭即手动模式；媒体域不适用，不渲染不提交。 */
@@ -95,22 +88,6 @@ export interface AccountFormModel {
   speechToken: string
 }
 
-export type AccountOAuthAuthorizeForm = Pick<
-  AccountFormModel,
-  | 'oauthMode'
-  | 'callbackUrl'
-  | 'refreshToken'
-  | 'accessToken'
-  | 'ssoTokens'
-  | 'googleClientId'
-  | 'googleClientSecret'
-  | 'googleQuotaProjectId'
-  | 'oauthType'
-  | 'tierId'
-  | 'projectId'
-  | 'baseUrl'
->
-
 /**
  * 账户列表状态筛选值：真实账户状态。时段外并入「可调度」子集（蓝色徽章区分子状态），
  * 不再设独立筛选值（时间计划闸门设计 §5.4，2026-11-07 裁决）。
@@ -120,7 +97,6 @@ export type AccountStatusFilterValue = AccountStatus
 export interface AccountFilters {
   keyword: string
   providerCode: string
-  type: string
   groupId: string
   group?: GroupSelection
   tagIds: string[]

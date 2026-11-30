@@ -105,7 +105,7 @@ func TestW10AResetEffectiveAvailability(t *testing.T) {
 	fake := &fakeRuntimeEffects{}
 	env.store.SetRuntimeResetEffects(fake)
 
-	ownerBase := resetSummary{AccessType: "owner", Status: "active", Schedulable: true, AccountType: "oauth"}
+	ownerBase := resetSummary{AccessType: "owner", Status: "active", Schedulable: true}
 	cases := []struct {
 		name string
 		make func() *resetSummary
@@ -152,11 +152,12 @@ func TestW10AResetEffectiveAvailability(t *testing.T) {
 		}
 	}
 
-	// owner api_key 池全不可用：端口 allUnavailable=true → false。
+	// owner Key 池全不可用：端口 allUnavailable=true → false（账户类型维度
+	// 退场后池可用性不再按类型分支）。
 	fake.poolAllUnavailable = true
 	if env.store.resetEffectiveAvailability(context.Background(),
-		w10aSummary(ownerBase, func(s *resetSummary) { s.AccountType = "api_key" }), now) {
-		t.Fatal("api_key 池全不可用应返回 false")
+		w10aSummary(ownerBase, nil), now) {
+		t.Fatal("Key 池全不可用应返回 false")
 	}
 	fake.poolAllUnavailable = false
 

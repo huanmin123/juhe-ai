@@ -77,7 +77,6 @@ func (r *GatewayUpstreamResponse) ContentType() string {
 type UpstreamHeaderAccount struct {
 	ID                        string
 	APIKey                    string
-	Type                      string
 	ProviderCode              string
 	ProviderProtocolProfileID string
 	ProtocolCode              string
@@ -828,20 +827,7 @@ func UpstreamRequestTimeoutMs(req *gatewaypreauth.GatewayRequest, account *Upstr
 
 // IsEffectiveOpenAIStreamRequest mirrors isEffectiveOpenAIStreamRequest.
 func IsEffectiveOpenAIStreamRequest(req *gatewaypreauth.GatewayRequest, account *UpstreamHeaderAccount) bool {
-	if usesOpenAIOAuthCompactStreamRules(account) {
-		return !IsOpenAIOAuthCodexCompactRequest(req)
-	}
 	return gatewaypreauth.RequestStream(req)
-}
-
-func usesOpenAIOAuthCompactStreamRules(account *UpstreamHeaderAccount) bool {
-	if account == nil || account.Type != "oauth" {
-		return false
-	}
-	if account.ProtocolCode == "" && account.ProtocolVersion == "" && account.ProviderProtocolProfileID == "" {
-		return true
-	}
-	return IsGptVendorCode(account.ProviderCode) && IsOpenAIProtocolProfileWith(account.ProtocolCode, account.ProtocolVersion)
 }
 
 // ---------------------------------------------------------------------------
@@ -850,21 +836,13 @@ func usesOpenAIOAuthCompactStreamRules(account *UpstreamHeaderAccount) bool {
 
 // BuildUpstreamHeaders mirrors buildUpstreamHeaders.
 func BuildUpstreamHeaders(inputHeaders http.Header, account UpstreamHeaderAccount) http.Header {
-	headers := CopySafeUpstreamRequestHeaders(inputHeaders, CopySafeUpstreamHeadersOptions{
-		PreserveOpenAIOAuthCodexClientHeaders: usesOpenAIOAuthCompactStreamRules(&account) &&
-			IsOpenAICodexClientHeaders(inputHeaders),
-	})
+	headers := CopySafeUpstreamRequestHeaders(inputHeaders, CopySafeUpstreamHeadersOptions{})
 	headers.Set("Authorization", "Bearer "+account.APIKey)
-	if usesOpenAIOAuthCompactStreamRules(&account) {
-		ApplyOpenAICodexHeaders(headers, account)
-	}
 	return headers
 }
 
 // CopySafeUpstreamHeadersOptions mirrors the options bag.
-type CopySafeUpstreamHeadersOptions struct {
-	PreserveOpenAIOAuthCodexClientHeaders bool
-}
+type CopySafeUpstreamHeadersOptions struct{}
 
 // CopySafeUpstreamRequestHeaders mirrors copySafeUpstreamRequestHeaders.
 func CopySafeUpstreamRequestHeaders(inputHeaders http.Header, options CopySafeUpstreamHeadersOptions) http.Header {
@@ -877,12 +855,6 @@ func CopySafeUpstreamRequestHeaders(inputHeaders http.Header, options CopySafeUp
 			continue
 		}
 		lowerName := strings.ToLower(name)
-		if options.PreserveOpenAIOAuthCodexClientHeaders {
-			if _, allowlisted := openAIOAuthCodexAllowlistedHeaders[lowerName]; allowlisted {
-				headers[name] = append([]string(nil), values...)
-				continue
-			}
-		}
 		if shouldSkipUpstreamRequestHeader(lowerName) {
 			continue
 		}
@@ -912,12 +884,6 @@ var skippedUpstreamRequestHeaders = map[string]struct{}{
 
 var skippedUpstreamRequestHeaderPrefixes = []string{
 	"x-forwarded-", "x-openai-", "x-stainless-", "x-vercel-",
-}
-
-var openAIOAuthCodexAllowlistedHeaders = map[string]struct{}{
-	"x-oai-attestation":            {},
-	"x-openai-subagent":            {},
-	OpenAICodexResponsesLiteHeader: {},
 }
 
 func shouldSkipUpstreamRequestHeader(lowerName string) bool {

@@ -136,7 +136,7 @@ func TestFilterCandidatesUnsupportedModelMessage(t *testing.T) {
 	input := candidateFilterInput(t, req, testAccounts("a-1"))
 	// Give the account a narrow supported-model list so the filter skips it.
 	input.RawCandidates = []AccountCandidate{{
-		ID: "a-1", Name: "a-1", Type: "api_key",
+		ID: "a-1", Name: "a-1",
 		SupportedModels: []string{"other-model"},
 	}}
 	input.RouteCoordinator = coordinator

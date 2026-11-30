@@ -36,7 +36,6 @@ type revalidateAccountRow struct {
 	providerCode    string
 	protocolCode    sql.NullString
 	protocolVersion sql.NullString
-	accountType     string
 	status          string
 	schedulable     int64
 	// scheduleGate 是时间计划闸门派生列（NULL=无计划 / 1=时段内 / 0=时段外）。
@@ -68,7 +67,7 @@ func (s *Store) RevalidatePool(ctx context.Context, accountID string, expectedCo
 		// Node：解密失败按空凭据处理（isolation 判定 → not_supported）。
 		credentials = map[string]any{}
 	}
-	eligible := s.IsAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.protocolCode.String, row.protocolVersion.String, row.accountType, credentials)
+	eligible := s.IsAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.protocolCode.String, row.protocolVersion.String, credentials)
 	fingerprints := make([]string, 0)
 	for _, entry := range s.AccountAPIKeyEntries(credentials) {
 		fingerprints = append(fingerprints, entry.Fingerprint)
@@ -124,12 +123,12 @@ func (s *Store) loadRevalidateAccountRow(ctx context.Context, accountID string) 
 	query := s.bind(fmt.Sprintf(`SELECT COALESCE(vendor_code, '') AS provider_code,
       `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
-      account_type AS type, status, schedulable, availability_schedule_gate, config_revision, credentials_encrypted
+      status, schedulable, availability_schedule_gate, config_revision, credentials_encrypted
       FROM %s WHERE id = ? AND deleted_at IS NULL`, s.businessTable("accounts")))
 	var row revalidateAccountRow
 	var credentials sql.NullString
 	if err := s.db.QueryRowContext(ctx, query, accountID).Scan(
-		&row.providerCode, &row.protocolCode, &row.protocolVersion, &row.accountType,
+		&row.providerCode, &row.protocolCode, &row.protocolVersion,
 		&row.status, &row.schedulable, &row.scheduleGate, &row.configRevision, &credentials); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil

@@ -18,7 +18,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
@@ -151,7 +150,7 @@ func (s *BusinessTargetSource) CheckContract(ctx context.Context) error {
 	// (upstream_model, match_mode)，映射 target 全 ID 化（target_supported_
 	// model_id 复合外键），账户健康检查模型改 health_check_supported_model_id；
 	// models 目录仅余 catalog_model_id 展示元数据引用，读路径不再 JOIN models。
-	contracts := map[string]string{"accounts": "id,name,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,profile,manual_enforcement_enabled,timeout_penalty_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
+	contracts := map[string]string{"accounts": "id,name,system_account_id,vendor_code,connection_driver_code,config_revision,dispatch_revision,status,schedulable,health_check_supported_model_id,health_check_endpoint_mode,health_check_connection_id,account_expires_at,cooldown_until,last_error_code,credentials_encrypted,proxy_profile_id,proxy_pool_id,availability_schedule_json,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at", "proxy_pools": "id,enabled,strategy", "proxy_pool_members": "pool_id,proxy_profile_id,enabled", "account_proxy_leases": "account_id,pool_id,proxy_profile_id,generation", "vendors": "id,code,enabled", "models": "id,vendor_code,public_model,upstream_model,scope,status,catalog_visible", "account_connections": "id,account_id,connection_preset_code,base_url,enabled", "account_entry_mappings": "id,account_id,source_model,source_match_mode,source_endpoint_family,target_connection_id,target_supported_model_id,target_endpoint_family,enabled", "proxy_profiles": "id,enabled,type,host,port,username,password_encrypted,pool_health_status,pool_health_failure_streak", "group_accounts": "account_id,system_account_id,group_id,account_authorization_id,enabled", "groups": "id,system_account_id,enabled", "resource_authorizations": "id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at", "model_quality_policies": "system_account_id,revision,profile,manual_enforcement_enabled,timeout_penalty_enabled,penalty_threshold,penalty_action,recovery_interval_minutes,custom_question_ids", "account_supported_models": "account_id,id,upstream_model,match_mode,catalog_model_id"}
 	for table, columns := range contracts {
 		if _, err := tx.ExecContext(ctx, "SELECT "+columns+" FROM "+s.table(table)+" LIMIT 0"); err != nil {
 			return fmt.Errorf("verify J3b Business source table %s: %w", table, err)
@@ -187,8 +186,8 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	// 保持一一对应；该读面排除授权实例行，派生锚账户自身连接）。
 	query := `SELECT a.vendor_code,a.connection_driver_code,
 		` + accountidentity.ProtocolCodeSQL("a.id") + ` AS protocol_code,
-		a.account_type AS type,a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.health_check_endpoint_mode,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),a.credentials_encrypted,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,hc.base_url,hc.enabled,hc.connection_preset_code,a.proxy_profile_id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted,a.name,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=a.system_account_id AND ga.enabled=` + "1" + ` JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(1) + ` AND a.system_account_id=` + s.placeholder(2) + ` AND a.deleted_at IS NULL AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
-	var vendor, driverCode, preset, protocolCode, credentialType, encrypted, baseURL, status, endpointMode string
+		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.health_check_endpoint_mode,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),a.credentials_encrypted,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,hc.base_url,hc.enabled,hc.connection_preset_code,a.proxy_profile_id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted,a.name,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=a.system_account_id AND ga.enabled=` + "1" + ` JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(1) + ` AND a.system_account_id=` + s.placeholder(2) + ` AND a.deleted_at IS NULL AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
+	var vendor, driverCode, preset, protocolCode, encrypted, baseURL, status, endpointMode string
 	var targetName, groupID sql.NullString
 	var accountExpiresAt, cooldownUntil, lastErrorCode, availabilitySchedule sql.NullString
 	var authorizationInstance, authorizationSource sql.NullString
@@ -197,7 +196,7 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 	var proxyPort sql.NullInt64
 	var revision, dispatchRevision int64
 	var schedulable, connectionEnabled bool
-	if err := tx.QueryRowContext(ctx, query, request.TargetID, request.SystemAccountID).Scan(&vendor, &driverCode, &protocolCode, &credentialType, &revision, &dispatchRevision, &status, &schedulable, &endpointMode, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &encrypted, &authorizationInstance, &authorizationSource, &baseURL, &connectionEnabled, &preset, &proxyProfileID, &proxyEnabled, &proxyType, &proxyHost, &proxyPort, &proxyUsername, &proxyPassword, &targetName, &groupID); err != nil {
+	if err := tx.QueryRowContext(ctx, query, request.TargetID, request.SystemAccountID).Scan(&vendor, &driverCode, &protocolCode, &revision, &dispatchRevision, &status, &schedulable, &endpointMode, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &encrypted, &authorizationInstance, &authorizationSource, &baseURL, &connectionEnabled, &preset, &proxyProfileID, &proxyEnabled, &proxyType, &proxyHost, &proxyPort, &proxyUsername, &proxyPassword, &targetName, &groupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Target{}, &RequestError{StatusCode: http.StatusNotFound, Message: "J3b Business account does not exist or is outside scope"}
 		}
@@ -296,47 +295,25 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		upstreamProtocol = targetProtocol
 		upstreamEndpointMode = endpointMode
 	}
-	credentialType = strings.TrimSpace(credentialType)
-	if credentialType != "api_key" && credentialType != "oauth" && credentialType != "google_oauth" {
-		return Target{}, errors.New("J3b Business account credential type is unsupported")
-	}
-	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted, credentialType)
+	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
 	if err != nil {
 		return Target{}, err
 	}
 	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, profile, material); err != nil {
 		return Target{}, err
 	}
-	adapter, err := openAIOAuthCodexAdapter(vendor, profileID, credentialType, profile.Protocol, endpointMode)
+	headers, err := credentialHeaders(vendor, profileID, profile.Protocol, protocolCode, material.Token)
 	if err != nil {
 		return Target{}, err
 	}
-	if adapter == modelcheckprobe.AdapterOpenAIOAuthCodex && upstreamProtocol != modelcheckprofile.ProtocolOpenAIResponses {
-		return Target{}, errors.New("J3b Business OpenAI OAuth Codex model mapping is unsupported")
-	}
-	headers, err := credentialHeaders(vendor, profileID, profile.Protocol, protocolCode, credentialType, material.Token)
-	if err != nil {
-		return Target{}, err
-	}
-	if material.BaseURL != "" && adapter == "" {
+	if material.BaseURL != "" {
 		baseURL = material.BaseURL
 	}
-	if adapter == modelcheckprobe.AdapterOpenAIOAuthCodex {
-		baseURL = modelcheckprobe.OpenAIOAuthCodexBaseURL
-		if material.ChatGPTAccountID != "" {
-			headers.Set("chatgpt-account-id", material.ChatGPTAccountID)
-		}
-	}
-	applySystemIdentity(headers, vendor, profileID, credentialType, material.OAuthType, baseURL)
-	if profile.Protocol == modelcheckprofile.ProtocolGeminiNative && credentialType == "google_oauth" {
-		if material.QuotaProjectID != "" {
-			headers.Set("x-goog-user-project", material.QuotaProjectID)
-		}
-	}
+	applySystemIdentity(headers, vendor, profileID, baseURL)
 	if dispatchRevision < 1 {
 		return Target{}, errors.New("J3b Business account dispatch revision is invalid")
 	}
-	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: request.SystemAccountID, GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, CredentialType: credentialType, UpstreamAdapter: adapter, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(revision, 10), CredentialSourceAccountID: request.TargetID, SourceDispatchRevision: dispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: true, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: endpointMode, UpstreamEndpointMode: upstreamEndpointMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
+	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: request.SystemAccountID, GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(revision, 10), CredentialSourceAccountID: request.TargetID, SourceDispatchRevision: dispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: true, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: endpointMode, UpstreamEndpointMode: upstreamEndpointMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
 }
 
 func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, request RunRequest) (Target, error) {
@@ -345,8 +322,8 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	// health_check_connection_id 精确行（与 owner 分支同一确定性取法）。
 	query := `SELECT a.config_revision,a.dispatch_revision,a.health_check_endpoint_mode,sa.config_revision,sa.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,COALESCE(a.availability_schedule_json,''),sa.id,sa.vendor_code,sa.connection_driver_code,shc.connection_preset_code,
 		` + accountidentity.ProtocolCodeSQL("sa.id") + ` AS protocol_code,
-		sa.account_type AS type,sa.credentials_encrypted,shc.base_url,shc.enabled,sa.status,sa.schedulable,sa.account_expires_at,sa.cooldown_until,sa.last_error_code,COALESCE(sa.availability_schedule_json,''),ra.status,ra.expires_at,a.proxy_profile_id,sa.proxy_profile_id,instance_proxy.enabled,instance_proxy.type,instance_proxy.host,instance_proxy.port,instance_proxy.username,instance_proxy.password_encrypted,source_proxy.enabled,source_proxy.type,source_proxy.host,source_proxy.port,source_proxy.username,source_proxy.password_encrypted,a.name,a.system_account_id,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("resource_authorizations") + ` ra ON ra.id=a.authorization_instance_authorization_id AND ra.resource_type='account' AND ra.resource_id=a.authorization_instance_source_account_id AND ra.grantee_system_account_id=` + s.placeholder(1) + ` AND ra.scope='use' JOIN ` + s.table("accounts") + ` sa ON sa.id=a.authorization_instance_source_account_id AND sa.system_account_id=ra.resource_owner_system_account_id AND sa.deleted_at IS NULL JOIN ` + s.table("account_connections") + ` shc ON shc.account_id=sa.id AND shc.id=sa.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` instance_proxy ON instance_proxy.id=a.proxy_profile_id LEFT JOIN ` + s.table("proxy_profiles") + ` source_proxy ON source_proxy.id=sa.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=` + s.placeholder(2) + ` AND ga.enabled=` + "1" + ` AND ga.account_authorization_id=ra.id JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(3) + ` AND a.system_account_id=` + s.placeholder(4) + ` AND a.deleted_at IS NULL AND a.authorization_instance_source_account_id IS NOT NULL AND ra.status='active' AND ` + s.expiryAfterNow("ra.expires_at") + ` AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
-	var sourceID, vendor, driverCode, preset, protocolCode, credentialType, encrypted, accountStatus, sourceStatus, authorizationStatus, endpointMode string
+		sa.credentials_encrypted,shc.base_url,shc.enabled,sa.status,sa.schedulable,sa.account_expires_at,sa.cooldown_until,sa.last_error_code,COALESCE(sa.availability_schedule_json,''),ra.status,ra.expires_at,a.proxy_profile_id,sa.proxy_profile_id,instance_proxy.enabled,instance_proxy.type,instance_proxy.host,instance_proxy.port,instance_proxy.username,instance_proxy.password_encrypted,source_proxy.enabled,source_proxy.type,source_proxy.host,source_proxy.port,source_proxy.username,source_proxy.password_encrypted,a.name,a.system_account_id,ga.group_id FROM ` + s.table("accounts") + ` a JOIN ` + s.table("resource_authorizations") + ` ra ON ra.id=a.authorization_instance_authorization_id AND ra.resource_type='account' AND ra.resource_id=a.authorization_instance_source_account_id AND ra.grantee_system_account_id=` + s.placeholder(1) + ` AND ra.scope='use' JOIN ` + s.table("accounts") + ` sa ON sa.id=a.authorization_instance_source_account_id AND sa.system_account_id=ra.resource_owner_system_account_id AND sa.deleted_at IS NULL JOIN ` + s.table("account_connections") + ` shc ON shc.account_id=sa.id AND shc.id=sa.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` instance_proxy ON instance_proxy.id=a.proxy_profile_id LEFT JOIN ` + s.table("proxy_profiles") + ` source_proxy ON source_proxy.id=sa.proxy_profile_id JOIN ` + s.table("group_accounts") + ` ga ON ga.account_id=a.id AND ga.system_account_id=` + s.placeholder(2) + ` AND ga.enabled=` + "1" + ` AND ga.account_authorization_id=ra.id JOIN ` + s.table("groups") + ` g ON g.id=ga.group_id AND g.enabled=` + "1" + ` WHERE a.id=` + s.placeholder(3) + ` AND a.system_account_id=` + s.placeholder(4) + ` AND a.deleted_at IS NULL AND a.authorization_instance_source_account_id IS NOT NULL AND ra.status='active' AND ` + s.expiryAfterNow("ra.expires_at") + ` AND (g.system_account_id=a.system_account_id OR EXISTS (SELECT 1 FROM ` + s.table("resource_authorizations") + ` group_auth WHERE group_auth.resource_type='group' AND group_auth.resource_id=g.id AND group_auth.resource_owner_system_account_id=g.system_account_id AND group_auth.grantee_system_account_id=a.system_account_id AND group_auth.scope='use' AND group_auth.status='active' AND ` + s.expiryAfterNow("group_auth.expires_at") + `))`
+	var sourceID, vendor, driverCode, preset, protocolCode, encrypted, accountStatus, sourceStatus, authorizationStatus, endpointMode string
 	var targetName, targetOwnerSystemAccountID, groupID sql.NullString
 	var accountExpiresAt, cooldownUntil, lastErrorCode, availabilitySchedule, sourceExpiresAt, sourceCooldownUntil, sourceLastErrorCode, sourceAvailabilitySchedule sql.NullString
 	var baseURL string
@@ -356,7 +333,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 	var instanceProxyProfileID, sourceProxyProfileID, instanceProxyType, instanceProxyHost, instanceProxyUsername, instanceProxyPassword, sourceProxyType, sourceProxyHost, sourceProxyUsername, sourceProxyPassword sql.NullString
 	var instanceProxyEnabled, sourceProxyEnabled sql.NullBool
 	var instanceProxyPort, sourceProxyPort sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, query, request.SystemAccountID, request.SystemAccountID, request.TargetID, request.SystemAccountID).Scan(&revision, &dispatchRevision, &endpointMode, &sourceRevision, &sourceDispatchRevision, &accountStatus, &schedulable, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &sourceID, &vendor, &driverCode, &preset, &protocolCode, &credentialType, &encrypted, &baseURL, &connectionEnabled, &sourceStatus, &sourceSchedulable, &sourceExpiresAt, &sourceCooldownUntil, &sourceLastErrorCode, &sourceAvailabilitySchedule, &authorizationStatus, &expiresAt, &instanceProxyProfileID, &sourceProxyProfileID, &instanceProxyEnabled, &instanceProxyType, &instanceProxyHost, &instanceProxyPort, &instanceProxyUsername, &instanceProxyPassword, &sourceProxyEnabled, &sourceProxyType, &sourceProxyHost, &sourceProxyPort, &sourceProxyUsername, &sourceProxyPassword, &targetName, &targetOwnerSystemAccountID, &groupID); err != nil {
+	if err := s.db.QueryRowContext(ctx, query, request.SystemAccountID, request.SystemAccountID, request.TargetID, request.SystemAccountID).Scan(&revision, &dispatchRevision, &endpointMode, &sourceRevision, &sourceDispatchRevision, &accountStatus, &schedulable, &accountExpiresAt, &cooldownUntil, &lastErrorCode, &availabilitySchedule, &sourceID, &vendor, &driverCode, &preset, &protocolCode, &encrypted, &baseURL, &connectionEnabled, &sourceStatus, &sourceSchedulable, &sourceExpiresAt, &sourceCooldownUntil, &sourceLastErrorCode, &sourceAvailabilitySchedule, &authorizationStatus, &expiresAt, &instanceProxyProfileID, &sourceProxyProfileID, &instanceProxyEnabled, &instanceProxyType, &instanceProxyHost, &instanceProxyPort, &instanceProxyUsername, &instanceProxyPassword, &sourceProxyEnabled, &sourceProxyType, &sourceProxyHost, &sourceProxyPort, &sourceProxyUsername, &sourceProxyPassword, &targetName, &targetOwnerSystemAccountID, &groupID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Target{}, &RequestError{StatusCode: http.StatusNotFound, Message: "J3b Business account does not exist or is outside scope"}
 		}
@@ -437,50 +414,28 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 		upstreamProtocol = targetProtocol
 		upstreamEndpointMode = endpointMode
 	}
-	credentialType = strings.TrimSpace(credentialType)
-	if credentialType != "api_key" && credentialType != "oauth" && credentialType != "google_oauth" {
-		return Target{}, errors.New("J3b Business account credential type is unsupported")
-	}
-	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted, credentialType)
+	material, err := decryptAccountCredentialMaterial(s.credentialSecret, encrypted)
 	if err != nil {
 		return Target{}, err
 	}
 	if err := validateCredentialEndpointMode(endpointMode, targetProtocol, profile, material); err != nil {
 		return Target{}, err
 	}
-	adapter, err := openAIOAuthCodexAdapter(vendor, profileID, credentialType, profile.Protocol, endpointMode)
+	headers, err := credentialHeaders(vendor, profileID, profile.Protocol, protocolCode, material.Token)
 	if err != nil {
 		return Target{}, err
 	}
-	if adapter == modelcheckprobe.AdapterOpenAIOAuthCodex && upstreamProtocol != modelcheckprofile.ProtocolOpenAIResponses {
-		return Target{}, errors.New("J3b Business OpenAI OAuth Codex model mapping is unsupported")
-	}
-	headers, err := credentialHeaders(vendor, profileID, profile.Protocol, protocolCode, credentialType, material.Token)
-	if err != nil {
-		return Target{}, err
-	}
-	if material.BaseURL != "" && adapter == "" {
+	if material.BaseURL != "" {
 		baseURL = material.BaseURL
 	}
-	if adapter == modelcheckprobe.AdapterOpenAIOAuthCodex {
-		baseURL = modelcheckprobe.OpenAIOAuthCodexBaseURL
-		if material.ChatGPTAccountID != "" {
-			headers.Set("chatgpt-account-id", material.ChatGPTAccountID)
-		}
-	}
-	applySystemIdentity(headers, vendor, profileID, credentialType, material.OAuthType, baseURL)
-	if profile.Protocol == modelcheckprofile.ProtocolGeminiNative && credentialType == "google_oauth" {
-		if material.QuotaProjectID != "" {
-			headers.Set("x-goog-user-project", material.QuotaProjectID)
-		}
-	}
+	applySystemIdentity(headers, vendor, profileID, baseURL)
 	if dispatchRevision < 1 {
 		return Target{}, errors.New("J3b Business account dispatch revision is invalid")
 	}
 	if sourceDispatchRevision < 1 {
 		return Target{}, errors.New("J3b Business source account dispatch revision is invalid")
 	}
-	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: strings.TrimSpace(targetOwnerSystemAccountID.String), GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, CredentialType: credentialType, UpstreamAdapter: adapter, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(sourceRevision, 10), CredentialSourceAccountID: sourceID, SourceDispatchRevision: sourceDispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: false, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: endpointMode, UpstreamEndpointMode: upstreamEndpointMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
+	return Target{Endpoint: strings.TrimRight(baseURL, "/"), TargetName: strings.TrimSpace(targetName.String), TargetOwnerSystemAccountID: strings.TrimSpace(targetOwnerSystemAccountID.String), GroupID: strings.TrimSpace(groupID.String), ProviderCode: vendor, ProviderProtocolProfileID: profileID, ConfigRevision: strconv.FormatInt(revision, 10), SourceConfigRevision: strconv.FormatInt(sourceRevision, 10), CredentialSourceAccountID: sourceID, SourceDispatchRevision: sourceDispatchRevision, DispatchRevision: dispatchRevision, OwnPhysicalAccount: false, Protocol: targetProtocol, SourceEndpointFamily: mapping.SourceEndpointFamily, UpstreamProtocol: upstreamProtocol, UpstreamEndpointFamily: mapping.UpstreamEndpointFamily, EndpointMode: endpointMode, UpstreamEndpointMode: upstreamEndpointMode, SupportedEndpointModes: append([]string(nil), material.SupportedEndpointModes...), SupportedModels: supportedModels, Headers: headers, Client: client, UpstreamModel: mapping.UpstreamModel, Prompt: "Reply with exactly: OK-MODEL-CHECK"}, nil
 }
 
 func (s *BusinessTargetSource) supportedModels(ctx context.Context, accountID string) ([]string, error) {
@@ -682,7 +637,7 @@ func (s *BusinessTargetSource) buildRequest(ctx context.Context, actorSystemAcco
 // additional fields close gaps where Business model mappings or source
 // credentials change without incrementing the virtual instance revision.
 func sameTargetFence(left, right Target) bool {
-	if left.Endpoint != right.Endpoint || left.ProviderCode != right.ProviderCode || left.ProviderProtocolProfileID != right.ProviderProtocolProfileID || left.ConfigRevision != right.ConfigRevision || left.SourceConfigRevision != right.SourceConfigRevision || left.SourceDispatchRevision != right.SourceDispatchRevision || left.UpstreamModel != right.UpstreamModel || left.CredentialType != right.CredentialType || left.UpstreamAdapter != right.UpstreamAdapter || left.CredentialSourceAccountID != right.CredentialSourceAccountID || left.DispatchRevision != right.DispatchRevision || left.OwnPhysicalAccount != right.OwnPhysicalAccount || left.Protocol != right.Protocol || left.SourceEndpointFamily != right.SourceEndpointFamily || left.UpstreamProtocol != right.UpstreamProtocol || left.UpstreamEndpointFamily != right.UpstreamEndpointFamily || left.EndpointMode != right.EndpointMode || left.UpstreamEndpointMode != right.UpstreamEndpointMode || left.Prompt != right.Prompt || !sameStringSet(left.SupportedEndpointModes, right.SupportedEndpointModes) || !sameStringSet(left.SupportedModels, right.SupportedModels) {
+	if left.Endpoint != right.Endpoint || left.ProviderCode != right.ProviderCode || left.ProviderProtocolProfileID != right.ProviderProtocolProfileID || left.ConfigRevision != right.ConfigRevision || left.SourceConfigRevision != right.SourceConfigRevision || left.SourceDispatchRevision != right.SourceDispatchRevision || left.UpstreamModel != right.UpstreamModel || left.CredentialSourceAccountID != right.CredentialSourceAccountID || left.DispatchRevision != right.DispatchRevision || left.OwnPhysicalAccount != right.OwnPhysicalAccount || left.Protocol != right.Protocol || left.SourceEndpointFamily != right.SourceEndpointFamily || left.UpstreamProtocol != right.UpstreamProtocol || left.UpstreamEndpointFamily != right.UpstreamEndpointFamily || left.EndpointMode != right.EndpointMode || left.UpstreamEndpointMode != right.UpstreamEndpointMode || left.Prompt != right.Prompt || !sameStringSet(left.SupportedEndpointModes, right.SupportedEndpointModes) || !sameStringSet(left.SupportedModels, right.SupportedModels) {
 		return false
 	}
 	if !sameHeaderValues(left.Headers, right.Headers) {
@@ -784,7 +739,7 @@ func (s *BusinessTargetSource) readTargetFence(ctx context.Context, actorSystemA
 	// 事实。
 	accountQuery := `SELECT a.id,a.system_account_id,a.vendor_code,a.connection_driver_code,
 		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
-		a.account_type AS type,a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,a.credentials_encrypted,a.proxy_profile_id,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,a.deleted_at,hc.id,hc.enabled,hc.base_url,hc.connection_preset_code,proxy.id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted FROM ` + s.table("accounts") + ` a LEFT JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id WHERE a.id=` + s.placeholder(1) + ` ORDER BY a.id`
+		a.config_revision,a.dispatch_revision,a.status,a.schedulable,a.account_expires_at,a.cooldown_until,a.last_error_code,a.credentials_encrypted,a.proxy_profile_id,a.authorization_instance_authorization_id,a.authorization_instance_source_account_id,a.deleted_at,hc.id,hc.enabled,hc.base_url,hc.connection_preset_code,proxy.id,proxy.enabled,proxy.type,proxy.host,proxy.port,proxy.username,proxy.password_encrypted FROM ` + s.table("accounts") + ` a LEFT JOIN ` + s.table("account_connections") + ` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id LEFT JOIN ` + s.table("proxy_profiles") + ` proxy ON proxy.id=a.proxy_profile_id WHERE a.id=` + s.placeholder(1) + ` ORDER BY a.id`
 	if err := appendRows("account:"+targetID, accountQuery, targetID); err != nil {
 		return "", fmt.Errorf("read J3b Business target fence account: %w", err)
 	}
@@ -953,11 +908,9 @@ func parseCredentialFields(plain string) (map[string]any, bool, error) {
 	return nil, false, nil
 }
 
-// decryptAccountCredential applies the account credential type after the
-// envelope has been authenticated. Refresh tokens are not access tokens: a
-// refresh-only OAuth snapshot cannot be dispatched by this read-only owner.
-func decryptAccountCredential(secret, envelope, credentialType string) (string, error) {
-	material, err := decryptAccountCredentialMaterial(secret, envelope, credentialType)
+// decryptAccountCredential 在凭据信封验签后解出 API Key。
+func decryptAccountCredential(secret, envelope string) (string, error) {
+	material, err := decryptAccountCredentialMaterial(secret, envelope)
 	if err != nil {
 		return "", err
 	}
@@ -967,14 +920,11 @@ func decryptAccountCredential(secret, envelope, credentialType string) (string, 
 type accountCredentialMaterial struct {
 	Token                  string
 	BaseURL                string
-	ChatGPTAccountID       string
-	QuotaProjectID         string
-	OAuthType              string
 	SupportedEndpointModes []string
 	EndpointModesPresent   bool
 }
 
-func decryptAccountCredentialMaterial(secret, envelope, credentialType string) (accountCredentialMaterial, error) {
+func decryptAccountCredentialMaterial(secret, envelope string) (accountCredentialMaterial, error) {
 	plain, err := decryptCredentialPlaintext(secret, envelope)
 	if err != nil {
 		return accountCredentialMaterial{}, err
@@ -986,26 +936,12 @@ func decryptAccountCredentialMaterial(secret, envelope, credentialType string) (
 	if !structured {
 		return accountCredentialMaterial{Token: plain}, nil
 	}
-	if err := validateAccountCredentialFields(fields, credentialType); err != nil {
+	if err := validateAccountCredentialFields(fields); err != nil {
 		return accountCredentialMaterial{}, err
 	}
-	var keys []string
-	switch credentialType {
-	case "api_key":
-		keys = []string{"api_key"}
-	case "oauth", "google_oauth":
-		keys = []string{"access_token"}
-	default:
-		return accountCredentialMaterial{}, errors.New("J3b Business account credential type is unsupported")
-	}
-	var token string
-	for _, key := range keys {
-		if value, ok := fields[key].(string); ok && strings.TrimSpace(value) != "" {
-			token = strings.TrimSpace(value)
-			break
-		}
-	}
-	if token == "" && credentialType == "api_key" {
+	token, _ := fields["api_key"].(string)
+	token = strings.TrimSpace(token)
+	if token == "" {
 		// 单把 api_key 缺失时回落多密钥池：模型检测是确定性诊断请求，取池中
 		// 第一把（首选 key），与主链 failover 策略的首选一致；不引入运行态轮转。
 		if _, present := fields["api_keys"]; present {
@@ -1014,11 +950,6 @@ func decryptAccountCredentialMaterial(secret, envelope, credentialType string) (
 				return accountCredentialMaterial{}, err
 			}
 			token = first
-		}
-	}
-	if token == "" && (credentialType == "oauth" || credentialType == "google_oauth") {
-		if refresh, ok := fields["refresh_token"].(string); ok && strings.TrimSpace(refresh) != "" {
-			return accountCredentialMaterial{}, errors.New("J3b Business OAuth credential has refresh_token only; access token refresh is required")
 		}
 	}
 	if token == "" {
@@ -1036,32 +967,6 @@ func decryptAccountCredentialMaterial(secret, envelope, credentialType string) (
 		}
 		material.BaseURL = baseURL
 	}
-	for _, key := range []string{"account_id", "chatgpt_account_id"} {
-		raw, present := fields[key]
-		if !present {
-			continue
-		}
-		value, ok := raw.(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return accountCredentialMaterial{}, errors.New("J3b Business credential ChatGPT account ID is invalid")
-		}
-		material.ChatGPTAccountID = strings.TrimSpace(value)
-		break
-	}
-	if raw, ok := fields["quota_project_id"]; ok {
-		value, ok := raw.(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return accountCredentialMaterial{}, errors.New("J3b Business credential quota_project_id is invalid")
-		}
-		material.QuotaProjectID = strings.TrimSpace(value)
-	}
-	if raw, ok := fields["oauth_type"]; ok {
-		value, ok := raw.(string)
-		if !ok || strings.TrimSpace(value) == "" {
-			return accountCredentialMaterial{}, errors.New("J3b Business credential oauth_type is invalid")
-		}
-		material.OAuthType = strings.TrimSpace(value)
-	}
 	if raw, ok := fields["supported_endpoint_modes"]; ok {
 		modes, err := parseCredentialEndpointModes(raw)
 		if err != nil {
@@ -1078,7 +983,7 @@ func decryptAccountCredentialMaterial(secret, envelope, credentialType string) (
 // fields, but known provider metadata may legitimately coexist with the
 // bearer token. Truly unknown fields must not be silently accepted and
 // ignored, because that would make the snapshot semantics ambiguous.
-func validateAccountCredentialFields(fields map[string]any, credentialType string) error {
+func validateAccountCredentialFields(fields map[string]any) error {
 	allowed := map[string]struct{}{}
 	add := func(values ...string) {
 		for _, value := range values {
@@ -1092,22 +997,10 @@ func validateAccountCredentialFields(fields map[string]any, credentialType strin
 	// 同步，否则存量账户在模型检测直接 unsupported field（BUG-0308 扩展
 	// 实测：worldclawpro terra 账户 2026-10-11）。
 	add("codex_responses_safe_repair_enabled", "codex_responses_strict_intercept_enabled")
-	switch credentialType {
-	case "api_key":
-		add(common...)
-		// 多密钥账户（≥2 把 key）由主链 normalize（accounts/credentials_normalize.go）
-		// 写入 api_keys/api_key_strategy/api_key_weights，与单把 api_key 并存；
-		// 白名单必须放行，否则多密钥账户在模型检测解密校验时直接报 unsupported field。
-		add("api_key", "api_keys", "api_key_strategy", "api_key_weights")
-	case "oauth":
-		add(common...)
-		add("access_token", "refresh_token", "expires_at", "client_id", "id_token", "token_type", "scope", "email", "account_id", "chatgpt_account_id", "organization_id", "chatgpt_user_id", "plan_type", "sub", "team_id", "subscription_tier", "entitlement_status")
-	case "google_oauth":
-		add(common...)
-		add("access_token", "refresh_token", "expires_at", "client_id", "client_secret", "quota_project_id", "oauth_type", "project_id", "tier_id", "scope", "token_type", "drive_storage_limit", "drive_storage_usage", "drive_tier_updated_at")
-	default:
-		return errors.New("J3b Business account credential type is unsupported")
-	}
+	add(common...)
+	// 多密钥账户（≥2 把 key）由主链 normalize 写入 api_keys/api_key_strategy/
+	// api_key_weights，与单把 api_key 并存；白名单必须放行。
+	add("api_key", "api_keys", "api_key_strategy", "api_key_weights")
 	for key := range fields {
 		if _, ok := allowed[key]; !ok {
 			return fmt.Errorf("J3b Business credential JSON field %q is unsupported", key)
@@ -1244,12 +1137,9 @@ func normalizeCredentialBaseURL(value string) (string, error) {
 	return strings.TrimRight(trimmed, "/"), nil
 }
 
-func credentialHeaders(providerCode, profileID string, protocol modelcheckprofile.Protocol, protocolCode, credentialType, token string) (http.Header, error) {
+func credentialHeaders(providerCode, profileID string, protocol modelcheckprofile.Protocol, protocolCode, token string) (http.Header, error) {
 	if strings.TrimSpace(token) == "" {
 		return nil, errors.New("J3b Business credential is empty")
-	}
-	if credentialType != "api_key" && credentialType != "oauth" && credentialType != "google_oauth" {
-		return nil, errors.New("J3b Business account credential type is unsupported")
 	}
 	headers := http.Header{}
 	switch protocol {
@@ -1260,18 +1150,15 @@ func credentialHeaders(providerCode, profileID string, protocol modelcheckprofil
 				return nil, errors.New("J3b Business Anthropic profile/provider mismatch")
 			}
 		case "profile_deepseek_anthropic_v1":
-			if (providerCode != "" && providerCode != "deepseek") || credentialType != "api_key" {
-				return nil, errors.New("J3b Business DeepSeek Anthropic profile requires api_key")
+			if providerCode != "" && providerCode != "deepseek" {
+				return nil, errors.New("J3b Business DeepSeek Anthropic profile/provider mismatch")
 			}
 		case "profile_glm_coding_anthropic_v1":
-			if (providerCode != "" && providerCode != "glm") || credentialType != "api_key" {
-				return nil, errors.New("J3b Business GLM Coding Anthropic profile requires api_key")
+			if providerCode != "" && providerCode != "glm" {
+				return nil, errors.New("J3b Business GLM Coding Anthropic profile/provider mismatch")
 			}
 		}
-		if credentialType == "google_oauth" {
-			return nil, errors.New("J3b Business google_oauth credential is incompatible with protocol " + protocolCode)
-		}
-		if credentialType == "api_key" && !(providerCode == "glm" && profileID == "profile_glm_coding_anthropic_v1") {
+		if !(providerCode == "glm" && profileID == "profile_glm_coding_anthropic_v1") {
 			headers.Set("x-api-key", token)
 		} else {
 			headers.Set("Authorization", "Bearer "+token)
@@ -1284,26 +1171,14 @@ func credentialHeaders(providerCode, profileID string, protocol modelcheckprofil
 		if providerCode != "" && providerCode != "gemini" {
 			return nil, errors.New("J3b Business Gemini profile/provider mismatch")
 		}
-		if credentialType == "oauth" {
-			return nil, errors.New("J3b Business oauth credential is incompatible with protocol " + protocolCode)
-		}
-		if credentialType == "api_key" {
-			headers.Set("x-goog-api-key", token)
-		} else {
-			headers.Set("Authorization", "Bearer "+token)
-		}
+		headers.Set("x-goog-api-key", token)
 	default:
-		// OpenAI-compatible profiles use Bearer for both API keys and OAuth.
-		// google_oauth is not a valid credential for these profiles.
-		if credentialType == "google_oauth" {
-			return nil, errors.New("J3b Business google_oauth credential is incompatible with protocol " + protocolCode)
-		}
 		headers.Set("Authorization", "Bearer "+token)
 	}
 	return headers, nil
 }
 
-func applySystemIdentity(headers http.Header, providerCode, profileID, credentialType, oauthType, baseURL string) {
+func applySystemIdentity(headers http.Header, providerCode, profileID, baseURL string) {
 	hostname := ""
 	if parsed, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
 		hostname = parsed.Hostname()
@@ -1311,26 +1186,8 @@ func applySystemIdentity(headers http.Header, providerCode, profileID, credentia
 	upstreamidentity.ApplySystemClientHeaders(headers, upstreamidentity.Input{
 		ProviderCode:              providerCode,
 		ProviderProtocolProfileID: profileID,
-		CredentialType:            credentialType,
-		OAuthType:                 oauthType,
 		UpstreamHostname:          hostname,
 	})
-}
-
-func openAIOAuthCodexAdapter(providerCode, profileID, credentialType string, protocol modelcheckprofile.Protocol, endpointMode string) (string, error) {
-	if credentialType != "oauth" {
-		return "", nil
-	}
-	if providerCode == "gpt" && profileID == "profile_gpt_openai_v1" {
-		if protocol != modelcheckprofile.ProtocolOpenAIResponses || (endpointMode != modelcheckprofile.EndpointModeResponsesJSON && endpointMode != modelcheckprofile.EndpointModeResponsesSSE) {
-			return "", errors.New("J3b Business OpenAI OAuth Codex endpoint mode is unsupported")
-		}
-		return modelcheckprobe.AdapterOpenAIOAuthCodex, nil
-	}
-	if protocol == modelcheckprofile.ProtocolOpenAIResponses || protocol == modelcheckprofile.ProtocolOpenAIChat {
-		return "", errors.New("J3b Business OAuth credential is incompatible with OpenAI provider profile")
-	}
-	return "", nil
 }
 
 // businessProxyDecrypter adapts the J3b password decryptor to proxyresolve.

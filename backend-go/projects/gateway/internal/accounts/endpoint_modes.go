@@ -30,12 +30,13 @@ const (
 	deepSeekOpenAIV1ProfileID        = accountscore.DeepSeekOpenAIV1ProfileID
 	deepSeekAnthropicV1ProfileID     = accountscore.DeepSeekAnthropicV1ProfileID
 	glmGeneralOpenAIV1ProfileID      = accountscore.GlmGeneralOpenAIV1ProfileID
-	glmCodingOpenAIV1ProfileID       = accountscore.GlmCodingOpenAIV1ProfileID
 	glmCodingAnthropicV1ProfileID    = accountscore.GlmCodingAnthropicV1ProfileID
 	geminiOpenAIChatV1BetaProfileID  = accountscore.GeminiOpenAIChatV1BetaProfileID
 	minimaxOpenAIV1ProfileID         = accountscore.MinimaxOpenAIV1ProfileID
 	volcengineOpenAIV1ProfileID      = accountscore.VolcengineOpenAIV1ProfileID
 	qwenOpenAIV1ProfileID            = accountscore.QwenOpenAIV1ProfileID
+	moonshotOpenAIV1ProfileID        = accountscore.MoonshotOpenAIV1ProfileID
+	moonshotAnthropicV1ProfileID     = accountscore.MoonshotAnthropicV1ProfileID
 	anthropicProviderCode            = accountscore.AnthropicProviderCode
 	geminiProviderCode               = accountscore.GeminiProviderCode
 	anthropicProtocolCodeConstant    = accountscore.AnthropicProtocolCode
@@ -47,6 +48,7 @@ const (
 	minimaxProviderCode              = accountscore.MinimaxProviderCode
 	volcengineProviderCode           = accountscore.VolcengineProviderCode
 	qwenProviderCode                 = accountscore.QwenProviderCode
+	moonshotProviderCode             = accountscore.MoonshotProviderCode
 	xaiProviderCode                  = accountscore.XaiProviderCode
 )
 
@@ -106,6 +108,12 @@ var volcengineEndpointModeSet = accountscore.StringSet(accountscore.VolcengineEn
 // 对仍需显式开启）。
 var qwenEndpointModeSet = accountscore.StringSet(accountscore.QwenEndpointModeValues)
 
+// moonshotOpenAIEndpointModeSet 是 Kimi OpenAI 协议档案可声明的全部端点模式
+// （Kimi 接入设计）：chat 对 + responses 对。Kimi 不提供 images/audio/video/
+// embedding/rerank 面，写侧越界门据此拒绝这些声明（同 minimax/volcengine/
+// qwen 结构先例）。
+var moonshotOpenAIEndpointModeSet = accountscore.StringSet(accountscore.MoonshotOpenAIEndpointModeValues)
+
 func stringSet(values []string) map[string]bool {
 	return accountscore.StringSet(values)
 }
@@ -142,6 +150,10 @@ func isVolcengineProviderCodeToken(value string) bool {
 
 func isQwenProviderCodeToken(value string) bool {
 	return accountscore.IsQwenProviderCodeToken(value)
+}
+
+func isMoonshotProviderCodeToken(value string) bool {
+	return accountscore.IsMoonshotProviderCodeToken(value)
 }
 
 func isGeminiProviderCodeToken(value string) bool {
@@ -187,7 +199,6 @@ func isGeminiProtocolProfileOf(input protocolPredicateInput) bool {
 // shared field set; unused fields stay empty per family).
 type endpointModeDefaultContext struct {
 	providerCode              string
-	accountType               string
 	protocolCode              string
 	protocolVersion           string
 	providerProtocolProfileID string
@@ -199,11 +210,9 @@ type endpointModeDefaultContext struct {
 func toModeDefaultContext(input endpointModeDefaultContext) accountscore.ModeDefaultContext {
 	return accountscore.ModeDefaultContext{
 		ProviderCode:              input.providerCode,
-		AccountType:               input.accountType,
 		ProtocolCode:              input.protocolCode,
 		ProtocolVersion:           input.protocolVersion,
 		ProviderProtocolProfileID: input.providerProtocolProfileID,
-		ClientCompatibility:       input.clientCompatibility,
 	}
 }
 
@@ -327,14 +336,13 @@ var providerAccountCredentialDrivers = []credentialDriver{
 			return normalizeOpenAIEndpointModesForWrite(value, c)
 		},
 	},
-	{
-		id: "xai",
-		supportsContext: func(c endpointModeDefaultContext) bool {
-			return (c.accountType == "api_key" || c.accountType == "oauth") &&
-				isXaiProviderCodeToken(c.providerCode) &&
-				isOpenAIProtocolProfileOf(c.predicate()) &&
-				profileMatches(c.providerProtocolProfileID, xaiOpenAIV1ProfileID)
-		},
+		{
+			id: "xai",
+			supportsContext: func(c endpointModeDefaultContext) bool {
+				return isXaiProviderCodeToken(c.providerCode) &&
+					isOpenAIProtocolProfileOf(c.predicate()) &&
+					profileMatches(c.providerProtocolProfileID, xaiOpenAIV1ProfileID)
+			},
 		normalizeForWrite: func(value optionalValue, c endpointModeDefaultContext) ([]string, error) {
 			pinned := c
 			pinned.providerCode = xaiProviderCode
@@ -382,7 +390,7 @@ var providerAccountCredentialDrivers = []credentialDriver{
 				return false
 			}
 			if isOpenAIProtocolProfileOf(c.predicate()) {
-				return profileUnpinnedMatches(c.providerProtocolProfileID, glmGeneralOpenAIV1ProfileID, glmCodingOpenAIV1ProfileID)
+				return profileUnpinnedMatches(c.providerProtocolProfileID, glmGeneralOpenAIV1ProfileID)
 			}
 			return isAnthropicProtocolProfileOf(c.predicate()) && profileUnpinnedMatches(c.providerProtocolProfileID, glmCodingAnthropicV1ProfileID)
 		},
@@ -427,6 +435,27 @@ var providerAccountCredentialDrivers = []credentialDriver{
 				profileUnpinnedMatches(c.providerProtocolProfileID, qwenOpenAIV1ProfileID)
 		},
 		normalizeForWrite: normalizeQwenEndpointModesForWrite,
+	},
+	{
+		// Kimi（moonshot，2026-11-30 第十家真实厂商接入批）：两个协议档案——
+		// OpenAI 面 profile_moonshot_openai_v1（chat 对 + responses 对）、
+		// Anthropic 兼容面 profile_moonshot_anthropic_v1（Messages 两值，不含
+		// message_token_counting）。词表收窄到 Kimi 真实能力，不承接
+		// images/audio/video/embeddings/rerank（同 minimax/volcengine/qwen
+		// 结构先例；词表缺失会让管理面账户创建报「供应商协议档案未注册接口
+		// 能力归一化：moonshot」）。
+		id: "moonshot",
+		supportsContext: func(c endpointModeDefaultContext) bool {
+			if !isMoonshotProviderCodeToken(c.providerCode) {
+				return false
+			}
+			if isOpenAIProtocolProfileOf(c.predicate()) {
+				return profileUnpinnedMatches(c.providerProtocolProfileID, moonshotOpenAIV1ProfileID)
+			}
+			return isAnthropicProtocolProfileOf(c.predicate()) &&
+				profileUnpinnedMatches(c.providerProtocolProfileID, moonshotAnthropicV1ProfileID)
+		},
+		normalizeForWrite: normalizeMoonshotEndpointModesForWrite,
 	},
 }
 
@@ -513,12 +542,8 @@ func normalizeGLMEndpointModesForWrite(value optionalValue, context endpointMode
 		}
 	}
 	if len(unsupported) > 0 {
-		chatCapabilityName := "对话补全"
-		if profileMatches(context.providerProtocolProfileID, glmCodingOpenAIV1ProfileID) {
-			chatCapabilityName = "OpenAI Chat Completions"
-		}
-		return nil, fmt.Errorf("智谱 GLM 账户上游接口能力只支持 %s (JSON)、%s (Streaming)、视频生成端点 (video_*) 或同步音频端点 (audio_speech/audio_transcription_json)：%s",
-			chatCapabilityName, chatCapabilityName, strings.Join(unsupported, ", "))
+		return nil, fmt.Errorf("智谱 GLM 账户上游接口能力只支持 对话补全 (JSON)、对话补全 (Streaming)、视频生成端点 (video_*) 或同步音频端点 (audio_speech/audio_transcription_json)：%s",
+			strings.Join(unsupported, ", "))
 	}
 	return modes, nil
 }
@@ -615,6 +640,52 @@ func normalizeQwenEndpointModesForWrite(value optionalValue, context endpointMod
 	return modes, nil
 }
 
+// normalizeMoonshotEndpointModesForWrite 是 Kimi（moonshot）两个协议档案的
+// 写侧归一化（2026-11-30 接入批；沿 deepseek/glm 的双面 driver 结构）：
+// Anthropic 面 pin 到 Messages 两值，OpenAI 面收敛到 chat 对 + responses 对。
+// 两面都必须先过家族词表、再过 Kimi 专属集——否则 images/audio/video/
+// embedding/rerank 等家族 token 会被静默接受，账户会声明不存在的上游能力。
+func normalizeMoonshotEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
+	if isAnthropicProtocolProfileOf(context.predicate()) || (normalizeProviderToken(context.protocolCode) == "" && profileMatches(context.providerProtocolProfileID, moonshotAnthropicV1ProfileID)) {
+		pinned := context
+		pinned.providerCode = moonshotProviderCode
+		pinned.providerProtocolProfileID = moonshotAnthropicV1ProfileID
+		modes, err := normalizeAnthropicEndpointModesForWrite(value, pinned)
+		if err != nil {
+			return nil, err
+		}
+		anthropicMessagesModes := accountscore.StringSet(accountscore.AnthropicMessagesEndpointModeValues)
+		unsupported := []string{}
+		for _, mode := range modes {
+			if !anthropicMessagesModes[mode] {
+				unsupported = append(unsupported, mode)
+			}
+		}
+		if len(unsupported) > 0 {
+			return nil, fmt.Errorf("Kimi Anthropic 账户上游接口能力只支持 Messages API (JSON) 或 Messages API (Streaming)：%s",
+				strings.Join(unsupported, ", "))
+		}
+		return modes, nil
+	}
+	pinned := context
+	pinned.providerCode = moonshotProviderCode
+	modes, err := normalizeOpenAIEndpointModesForWrite(value, pinned)
+	if err != nil {
+		return nil, err
+	}
+	unsupported := []string{}
+	for _, mode := range modes {
+		if !moonshotOpenAIEndpointModeSet[mode] {
+			unsupported = append(unsupported, mode)
+		}
+	}
+	if len(unsupported) > 0 {
+		return nil, fmt.Errorf("Kimi OpenAI 账户上游接口能力只支持 Chat Completions (JSON/Streaming) 或 Responses API (JSON/Streaming)：%s",
+			strings.Join(unsupported, ", "))
+	}
+	return modes, nil
+}
+
 // optOrDefault 把缺省（!present）的可选值替换为固定默认（minimax/volcengine
 // 写侧默认集不参与 DefaultOpenAIEndpointModes 的 chat 分支，单独承载）。默认
 // 值经 anyStrings 包成 []any——normalizeEndpointModeList 的数组断言只认
@@ -682,34 +753,18 @@ func normalizeEndpointModesForWrite(value optionalValue, context endpointModeDef
 
 // ---- compatibility asserts (batch + write paths) ----
 
-// assertOpenAIEndpointModesCompatible mirrors assertOpenAIEndpointModesCompatible.
-func assertOpenAIEndpointModesCompatible(modes []string, accountType, clientCompatibility string) error {
-	if accountType == "oauth" {
-		responsesModes := stringSet(openAIResponsesEndpointModes)
-		unsupported := []string{}
-		for _, mode := range modes {
-			if !responsesModes[mode] {
-				unsupported = append(unsupported, mode)
-			}
-		}
-		if len(unsupported) > 0 {
-			return fmt.Errorf("OAuth 账户上游接口能力只能选择 Responses API (JSON) 或 Responses API (Streaming)")
-		}
-		if !containsString(modes, "responses_sse") {
-			return errors.New("OAuth 账户上游接口能力必须启用 Responses API (Streaming)")
-		}
-	}
+// assertOpenAIEndpointModesCompatible 校验 openai 族声明集与客户端兼容性：
+// OAuth 退场后只剩 Codex Responses 兼容约束（Codex 账户必须启用
+// Responses Streaming）。
+func assertOpenAIEndpointModesCompatible(modes []string, clientCompatibility string) error {
 	if clientCompatibility == "codex_responses" && !containsString(modes, "responses_sse") {
 		return errors.New("Codex Responses 账户上游接口能力必须启用 Responses API (Streaming)")
 	}
 	return nil
 }
 
-// assertAnthropicEndpointModesCompatible mirrors assertAnthropicEndpointModesCompatible.
-func assertAnthropicEndpointModesCompatible(modes []string, accountType string) error {
-	if accountType != "api_key" && accountType != "oauth" {
-		return errors.New("Anthropic 当前仅支持 API Key 或 OAuth Access Token 账户")
-	}
+// assertAnthropicEndpointModesCompatible 校验 anthropic 族声明集。
+func assertAnthropicEndpointModesCompatible(modes []string) error {
 	known := stringSet(anthropicEndpointModeValues)
 	unsupported := []string{}
 	for _, mode := range modes {
@@ -726,11 +781,8 @@ func assertAnthropicEndpointModesCompatible(modes []string, accountType string) 
 	return nil
 }
 
-// assertGeminiEndpointModesCompatible mirrors assertGeminiEndpointModesCompatible.
-func assertGeminiEndpointModesCompatible(modes []string, accountType string) error {
-	if accountType != "api_key" && accountType != "google_oauth" {
-		return errors.New("Gemini 原生协议当前仅支持 API Key 或 Google OAuth 账户")
-	}
+// assertGeminiEndpointModesCompatible 校验 gemini 原生族声明集。
+func assertGeminiEndpointModesCompatible(modes []string) error {
 	known := stringSet(geminiEndpointModeValues)
 	unsupported := []string{}
 	for _, mode := range modes {
@@ -749,18 +801,17 @@ func assertGeminiEndpointModesCompatible(modes []string, accountType string) err
 	return errors.New("Gemini 账户上游接口能力必须至少启用 generateContent、streamGenerateContent 或 Interactions")
 }
 
-// assertEndpointModesCompatible mirrors account-batch-edit.service.ts
-// assertEndpointModesCompatible：按协议面分派的批量/写入兼容断言，未知协议
+// assertEndpointModesCompatible 按协议面分派的批量/写入兼容断言，未知协议
 // 族直通（legacy hybrid token 的整段豁免门已随 §555 终态扫描拆除）。
-func assertEndpointModesCompatible(providerCode, accountType, clientCompatibility string, profile protocolPredicateInput, modes []string) error {
+func assertEndpointModesCompatible(providerCode, clientCompatibility string, profile protocolPredicateInput, modes []string) error {
 	if isAnthropicProtocolProfileOf(profile) {
-		return assertAnthropicEndpointModesCompatible(modes, accountType)
+		return assertAnthropicEndpointModesCompatible(modes)
 	}
 	if isOpenAIProtocolProfileOf(profile) {
-		return assertOpenAIEndpointModesCompatible(modes, accountType, clientCompatibility)
+		return assertOpenAIEndpointModesCompatible(modes, clientCompatibility)
 	}
 	if isGeminiProtocolProfileOf(profile) {
-		return assertGeminiEndpointModesCompatible(modes, accountType)
+		return assertGeminiEndpointModesCompatible(modes)
 	}
 	return nil
 }

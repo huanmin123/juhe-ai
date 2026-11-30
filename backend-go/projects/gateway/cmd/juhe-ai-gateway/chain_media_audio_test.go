@@ -826,7 +826,6 @@ func TestChainDriverMinimaxSpeechMissingVoiceValidationError(t *testing.T) {
 		ID:           "acc_mnx_tts",
 		VendorCode:   "minimax",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://mnx.example",
 		APIKey:       "mk-1",
 	}
@@ -852,7 +851,6 @@ func TestChainDriverMinimaxSpeechMissingVoiceValidationError(t *testing.T) {
 		ID:           "acc_oai_tts",
 		VendorCode:   "gpt",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://api.openai.example",
 		APIKey:       "sk-1",
 	}
@@ -871,7 +869,6 @@ func TestChainDriverVolcengineSpeechMissingVoiceValidationError(t *testing.T) {
 		ID:           "acc_volc_tts",
 		VendorCode:   "volcengine",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://ark.cn-beijing.volces.com",
 		APIKey:       "ark-1",
 	}

@@ -36,7 +36,6 @@ type summarySourceRow struct {
 	providerCode         string
 	protocolCode         string
 	protocolVersion      string
-	accountType          string
 	credentialsEncrypted string
 }
 
@@ -83,7 +82,7 @@ func (s *Store) LoadSummariesByAccountIds(ctx context.Context, accountIds []stri
 			// Node：解密失败按账户缺失处理。
 			continue
 		}
-		if !s.IsAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.protocolCode, row.protocolVersion, row.accountType, credentials) {
+		if !s.IsAccountAPIKeyPoolIsolationEnabled(row.providerCode, row.protocolCode, row.protocolVersion, credentials) {
 			continue
 		}
 		entries := s.AccountAPIKeyEntries(credentials)
@@ -175,7 +174,6 @@ func (s *Store) loadSummarySourceRows(ctx context.Context, ids []string) ([]summ
       COALESCE(source_accounts.vendor_code, accounts.vendor_code, '') AS provider_code,
       ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
       ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
-      COALESCE(source_accounts.account_type, accounts.account_type) AS type,
       COALESCE(source_accounts.credentials_encrypted, accounts.credentials_encrypted) AS credentials_encrypted
     FROM %s accounts
     LEFT JOIN %s source_accounts ON source_accounts.id = accounts.authorization_instance_source_account_id
@@ -199,11 +197,11 @@ func (s *Store) loadSummarySourceRows(ctx context.Context, ids []string) ([]summ
 			var (
 				viewAccountID, sourceAccountID sql.NullString
 				providerCode, protocolCode     sql.NullString
-				protocolVersion, accountType   sql.NullString
-				credentialsEncrypted           sql.NullString
+				protocolVersion              sql.NullString
+				credentialsEncrypted         sql.NullString
 			)
 			if err := dbRows.Scan(&viewAccountID, &sourceAccountID, &providerCode, &protocolCode,
-				&protocolVersion, &accountType, &credentialsEncrypted); err != nil {
+				&protocolVersion, &credentialsEncrypted); err != nil {
 				dbRows.Close()
 				return nil, err
 			}
@@ -217,7 +215,6 @@ func (s *Store) loadSummarySourceRows(ctx context.Context, ids []string) ([]summ
 				providerCode:         providerCode.String,
 				protocolCode:         protocolCode.String,
 				protocolVersion:      protocolVersion.String,
-				accountType:          accountType.String,
 				credentialsEncrypted: credentialsEncrypted.String,
 			})
 		}

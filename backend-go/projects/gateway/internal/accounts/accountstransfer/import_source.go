@@ -54,7 +54,6 @@ const (
 	DefaultOpenAIBaseURL     = "https://api.openai.com/v1"
 	importSourceMessageLimit = 8
 	gptVendorCode            = accountscore.GptVendorCode
-	GptOpenAIV1ProfileID     = "profile_gpt_openai_v1"
 )
 
 // sourceAdapterEntries 是来源适配器的推断目录：适配器不读库，目录恒空，
@@ -64,9 +63,8 @@ var sourceAdapterCatalog = vendorinfer.NewCatalog(nil)
 
 // sourceVendorTarget 是一次来源 API Key 账户的厂商推断结果。
 type sourceVendorTarget struct {
-	Vendor    string
-	Preset    string
-	ProfileID string
+	Vendor string
+	Preset string
 }
 
 // sourceModelSample 归一模型样本（最多 5 个）用于跳过报告。
@@ -86,13 +84,6 @@ func sourceModelSample(models []string) string {
 		return "（空）"
 	}
 	return strings.Join(sample, "、")
-}
-
-// sourcePresetProfileID 返回 registry preset 对应的档案字面量；映射只在
-// shared/contracts 维护一份。
-func sourcePresetProfileID(preset string) string {
-	profileID, _ := contracts.PresetProfileID(preset)
-	return profileID
 }
 
 // resolveSourceVendor 解析来源账户的厂商并选 openai_v1 协议面的连接 preset。
@@ -120,15 +111,11 @@ func resolveSourceVendor(vendorHint string, models []string) (sourceVendorTarget
 	if !ok {
 		return sourceVendorTarget{}, "厂商 " + vendor + " 没有 openai_v1 协议面的连接预设"
 	}
-	modes := contracts.AllowedModes(contracts.DomainChat, preset, contracts.AccountTypeAPIKey, "")
+	modes := contracts.AllowedModes(contracts.DomainChat, preset)
 	if !containsSourceString(modes, "chat_sse") || !containsSourceString(modes, "chat_json") {
 		return sourceVendorTarget{}, "厂商 " + vendor + " 的连接预设 " + preset + " 不承载对话请求"
 	}
-	profileID := sourcePresetProfileID(preset)
-	if profileID == "" {
-		return sourceVendorTarget{}, "厂商 " + vendor + " 缺少可用的协议档案"
-	}
-	return sourceVendorTarget{Vendor: vendor, Preset: preset, ProfileID: profileID}, ""
+	return sourceVendorTarget{Vendor: vendor, Preset: preset}, ""
 }
 
 func containsSourceString(values []string, target string) bool {
@@ -353,7 +340,11 @@ func AdaptSub2APIAccount(value any, index int, state *AdapterState) {
 	}
 	sourceType := normalizeSub2APIAccountType(record["type"])
 	if sourceType == "" {
-		skipSourceRecord(state, index, "账户类型不是可导入的 API Key 或 OAuth")
+		skipSourceRecord(state, index, "账户类型不是可导入的 API Key")
+		return
+	}
+	if sourceType != "api_key" {
+		skipSourceRecord(state, index, "OAuth 账户已退役，仅支持 API Key")
 		return
 	}
 	credentials, ok := record["credentials"].(map[string]any)
@@ -380,15 +371,9 @@ func AdaptSub2APIAccount(value any, index int, state *AdapterState) {
 	if name := sourceText(record["name"]); name != "" {
 		input.name = name
 	} else {
-		input.name = fmt.Sprintf("Sub2API %s %d", map[string]string{"api_key": "API Key", "oauth": "OAuth"}[sourceType], index)
+		input.name = fmt.Sprintf("Sub2API API Key %d", index)
 	}
-	var account map[string]any
-	skipReason := "缺少可用 OAuth 凭据或 Base URL"
-	if sourceType == "api_key" {
-		account, skipReason = adaptAPIKeyAccount(input, state)
-	} else {
-		account = adaptOAuthAccount(input, state)
-	}
+	account, skipReason := adaptAPIKeyAccount(input, state)
 	if account == nil {
 		skipSourceRecord(state, index, skipReason)
 		return
@@ -415,7 +400,7 @@ func passthroughSub2APIModelFields(account map[string]any, record map[string]any
 			account["supportedModels"] = list
 		}
 	}
-	for _, key := range []string{"healthCheckModel", "healthCheckEndpointMode", "modelMappings"} {
+	for _, key := range []string{"healthCheckModel", "modelMappings"} {
 		if value, exists := record[key]; exists && sourceNonEmptyValue(value) {
 			account[key] = value
 		}
@@ -645,43 +630,7 @@ func AdaptCPAAPIKeyEntry(value any, index int, label, groupName, baseURL string,
 
 func AdaptCPACodexAuthFile(root map[string]any, state *AdapterState) {
 	state.Source.Records++
-	tokens := root
-	if tokenData, ok := root["token_data"].(map[string]any); ok {
-		merged := map[string]any{}
-		for key, value := range tokenData {
-			merged[key] = value
-		}
-		for key, value := range root {
-			merged[key] = value
-		}
-		tokens = merged
-	}
-	countIgnoredRecordKeys(root, map[string]bool{
-		"type": true, "provider": true, "metadata": true, "token_data": true,
-		"access_token": true, "accessToken": true, "refresh_token": true, "refreshToken": true,
-		"id_token": true, "idToken": true, "email": true, "account_id": true, "accountId": true,
-		"chatgpt_account_id": true, "expires_at": true, "expiresAt": true, "name": true, "id": true,
-	}, state)
-	credentials := sourceOAuthCredentials(tokens, state)
-	if credentials == nil {
-		skipSourceRecord(state, 1, "Codex auth-file 缺少可用 OAuth 凭据")
-		return
-	}
-	name := firstSourceText(tokens["email"], root["email"], root["name"], root["id"])
-	if name == "" {
-		name = "CLIProxyAPI Codex OAuth"
-	}
-	codexAccount := map[string]any{
-		"name":                      name,
-		"providerCode":              gptVendorCode,
-		"providerProtocolProfileId": GptOpenAIV1ProfileID,
-		"type":                      "oauth",
-		"status":                    "active",
-		"groupName":                 "CLIProxyAPI 导入",
-		"credentials":               credentials,
-	}
-	applySourceConnections(codexAccount, contracts.PresetDefaultBaseURL(contracts.PresetGPTOpenAIV1), contracts.PresetGPTOpenAIV1, true)
-	acceptAccount(state, 1, codexAccount)
+	skipSourceRecord(state, 1, "OAuth 账户已退役，仅支持 API Key；Codex auth-file 不再导入")
 }
 
 // adaptedAccountInput is the shared shape for the sub2api adapters.
@@ -720,70 +669,19 @@ func adaptAPIKeyAccount(input adaptedAccountInput, state *AdapterState) (map[str
 		input.models, "")
 }
 
-func adaptOAuthAccount(input adaptedAccountInput, state *AdapterState) map[string]any {
-	credentials := sourceOAuthCredentials(input.credentials, state)
-	if credentials == nil {
-		return nil
-	}
-	account := map[string]any{
-		"name":                      input.name,
-		"providerCode":              gptVendorCode,
-		"providerProtocolProfileId": GptOpenAIV1ProfileID,
-		"type":                      "oauth",
-		"status":                    input.status,
-		"groupName":                 input.groupName,
-		"credentials":               credentials,
-	}
-	applySourceConnections(account, contracts.PresetDefaultBaseURL(contracts.PresetGPTOpenAIV1), contracts.PresetGPTOpenAIV1, true)
-	if input.proxyRef != "" {
-		account["proxyRef"] = input.proxyRef
-	}
-	if input.concurrency > 0 {
-		account["concurrencyLimit"] = float64(input.concurrency)
-	}
-	// 每分钟请求上限（设计 §6.4）：源记录带 rpm 且 >0 才写 native 文档的
-	// rpmLimit，源无该键（哨兵 0）省略，导入缺省落 0。
-	if input.rpm > 0 {
-		account["rpmLimit"] = float64(input.rpm)
-	}
-	if input.priority >= 0 {
-		account["priority"] = float64(input.priority)
-	}
-	if input.accountExpires != "" {
-		account["accountExpiresAt"] = input.accountExpires
-	}
-	if input.notes != "" {
-		account["notes"] = input.notes
-	}
-	return account
-}
-
-// applySourceConnections 是来源适配器合成的 §8 连接集合（B1 断点批，设计 §8
-// wire schema）：连接 preset 由来源模型推断出的厂商决定（openai_v1 协议面），
-// OAuth 通道固定 gpt_openai_v1（gpt OAuth 收窄词表 responses 双形态）；健康检查
-// 连接维度随连接写入，模型维度由导入计划在 supportedModels 终值化后按非原生
-// 来源契约补齐（适配器不读库，无法预知供应商默认支持模型）。
-// 形态顺序与检查形态均流式优先（AI账户检查模型与人工测试设计 2026-10-19
-// 定案）：非原生导入的检查形态缺省取 connections[0].EndpointModes 首个可检查
-// 形态（import.go），故 endpointModes 自身必须 _sse 在前。
-func applySourceConnections(account map[string]any, baseURL, preset string, oauth bool) {
-	modes := []any{"chat_sse", "chat_json"}
-	healthMode := "chat_sse"
-	if oauth {
-		modes = []any{"responses_sse", "responses_json"}
-		healthMode = "responses_sse"
+// applySourceConnections 是来源适配器合成的 v3 连接字段：唯一连接的协议族
+// （由来源模型推断的 preset 派生）与 Base URL 写在账户行；端点形态由导入
+// 写面按 registry 自动派生，适配器不再合成 connections/健康检查形态。
+func applySourceConnections(account map[string]any, baseURL, preset string) {
+	if family, ok := contracts.ProtocolFamilyForPreset(preset); ok {
+		account["protocolFamily"] = family
 	}
 	if baseURL == "" {
 		baseURL = contracts.PresetDefaultBaseURL(preset)
 	}
-	account["connections"] = []any{map[string]any{
-		"connectionPresetCode": preset,
-		"baseUrl":              baseURL,
-		"endpointModes":        modes,
-		"enabled":              true,
-	}}
-	account["healthCheckConnectionPresetCode"] = preset
-	account["healthCheckEndpointMode"] = healthMode
+	if baseURL != "" {
+		account["baseUrl"] = baseURL
+	}
 }
 
 // buildSourceAPIKeyAccount mirrors buildApiKeyAccount: absent numeric fields
@@ -806,18 +704,16 @@ func buildSourceAPIKeyAccount(apiKeys []string, baseURL, name, groupName, status
 		return nil, "厂商 " + target.Vendor + " 的预设缺少默认上游地址"
 	}
 	account := map[string]any{
-		"name":                      name,
-		"providerCode":              target.Vendor,
-		"providerProtocolProfileId": target.ProfileID,
-		"type":                      "api_key",
-		"status":                    status,
+		"name":         name,
+		"providerCode": target.Vendor,
+		"status":       status,
 		"groupName":                 groupName,
 		"credentials": map[string]any{
 			"api_key":  apiKeys[0],
 			"base_url": baseURL,
 		},
 	}
-	applySourceConnections(account, baseURL, target.Preset, false)
+	applySourceConnections(account, baseURL, target.Preset)
 	if len(apiKeys) > 1 {
 		list := make([]any, 0, len(apiKeys))
 		for _, key := range apiKeys {
@@ -847,77 +743,6 @@ func buildSourceAPIKeyAccount(apiKeys []string, baseURL, name, groupName, status
 		account["notes"] = notes
 	}
 	return account, ""
-}
-
-// sourceOAuthCredentials mirrors oauthCredentials.
-func sourceOAuthCredentials(value map[string]any, state *AdapterState) map[string]any {
-	countIgnoredRecordKeys(value, map[string]bool{
-		"access_token": true, "accessToken": true, "refresh_token": true, "refreshToken": true,
-		"expires_at": true, "expiresAt": true, "client_id": true, "clientId": true,
-		"id_token": true, "idToken": true, "token_type": true, "tokenType": true, "scope": true,
-		"email": true, "account_id": true, "accountId": true, "chatgpt_account_id": true,
-		"chatgptAccountId": true, "chatgpt_user_id": true, "chatgptUserId": true,
-		"plan_type": true, "planType": true, "organization_id": true, "organizationId": true,
-		"base_url": true,
-	}, state)
-	refreshToken := firstSourceText(value["refresh_token"], value["refreshToken"])
-	accessToken := firstSourceText(value["access_token"], value["accessToken"])
-	accountID := firstSourceText(value["account_id"], value["accountId"], value["chatgpt_account_id"], value["chatgptAccountId"])
-	if refreshToken == "" && accessToken == "" {
-		return nil
-	}
-	if accessToken != "" && accountID == "" && refreshToken != "" {
-		accessToken = ""
-		state.Source.IgnoredFields++
-	}
-	if accessToken != "" && accountID == "" {
-		return nil
-	}
-	baseURL := sourceText(value["base_url"])
-	if baseURL == "" {
-		baseURL = DefaultOpenAIBaseURL
-	}
-	if !SafeSourceBaseURL(baseURL, state) {
-		return nil
-	}
-	credentials := map[string]any{"base_url": baseURL}
-	if refreshToken != "" {
-		credentials["refresh_token"] = refreshToken
-	}
-	if accessToken != "" {
-		credentials["access_token"] = accessToken
-	}
-	if text := isoDateString(firstPresent(value, "expires_at", "expiresAt")); text != "" {
-		credentials["expires_at"] = text
-	}
-	if text := firstSourceText(value["client_id"], value["clientId"]); text != "" {
-		credentials["client_id"] = text
-	}
-	if text := firstSourceText(value["id_token"], value["idToken"]); text != "" {
-		credentials["id_token"] = text
-	}
-	if text := firstSourceText(value["token_type"], value["tokenType"]); text != "" {
-		credentials["token_type"] = text
-	}
-	if text := sourceText(value["scope"]); text != "" {
-		credentials["scope"] = text
-	}
-	if text := sourceText(value["email"]); text != "" {
-		credentials["email"] = text
-	}
-	if accountID != "" {
-		credentials["account_id"] = accountID
-	}
-	if text := firstSourceText(value["organization_id"], value["organizationId"]); text != "" {
-		credentials["organization_id"] = text
-	}
-	if text := firstSourceText(value["chatgpt_user_id"], value["chatgptUserId"]); text != "" {
-		credentials["chatgpt_user_id"] = text
-	}
-	if text := firstSourceText(value["plan_type"], value["planType"]); text != "" {
-		credentials["plan_type"] = text
-	}
-	return credentials
 }
 
 func extractChannelRecords(value any) []any {

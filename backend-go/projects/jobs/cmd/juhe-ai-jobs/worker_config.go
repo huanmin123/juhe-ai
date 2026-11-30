@@ -23,7 +23,7 @@ const minimumProductionSecretLength = 32
 //   - JUHE_AI_POSTGRES_URL：PostgreSQL 连接（必填，缺失启动即失败）；
 //   - JUHE_AI_INSTANCE_ID / JUHE_AI_WORKER_ROLE：调度器 stable seed 与
 //     租约 owner 前缀（replica index 恒 0，见 loadWorkerConfig）；
-//   - JUHE_AI_SECRET：凭据封套密钥（oauthrefresh / internalapi 派发签名）。
+//   - JUHE_AI_SECRET：凭据封套密钥（internalapi 派发签名）。
 //
 // jobs 专属 env：
 //   - JUHE_AI_DATA_DIR（2026-09-19 零配置决策）：数据根目录，缺省 ./data

@@ -34,7 +34,7 @@ func TestRunManualSkipsWhenOwnerLeaseHeld(t *testing.T) {
 	now := time.Now().UTC()
 	input := Input{
 		AccountID: "acct-manual", SystemAccountID: "sys-manual", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		APIKey: credential, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute),
 	}
@@ -68,7 +68,7 @@ func TestRunManualStaleSnapshotReportsStale(t *testing.T) {
 	now := time.Now().UTC()
 	base := Input{
 		AccountID: "acct-stale", SystemAccountID: "sys-stale", InputVersion: 1, ConfigRevision: 1,
-		Provider: "openai", Type: "api_key", Status: "active", Schedulable: true,
+		Provider: "openai", Status: "active", Schedulable: true,
 		BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5},
 		APIKey: credential, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute),
 	}

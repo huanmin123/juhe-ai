@@ -7,25 +7,22 @@ import (
 	"testing"
 )
 
-// testDriverCodes 是全部 9 个真实厂商 connection driver。
+// testDriverCodes 是全部 10 个真实厂商 connection driver（2026-11-30 增
+// moonshot/Kimi）。
 var testDriverCodes = []string{
 	DriverGPT, DriverXAI, DriverDeepSeek, DriverAnthropic,
 	DriverGemini, DriverGLM, DriverMiniMax, DriverVolcengine, DriverQwen,
+	DriverMoonshot,
 }
 
-// testAccountTypes 是 3 个 account type；testOAuthTypes 是 4 个 oauth 取值
-// （空字符串表达 SQL NULL，加 3 个 google_oauth 值）。
-var (
-	testAccountTypes = []string{AccountTypeAPIKey, AccountTypeOAuth, AccountTypeGoogleOAuth}
-	testOAuthTypes   = []string{"", OAuthTypeCodeAssist, OAuthTypeGoogleOne, OAuthTypeAIStudio}
-)
-
-// testPresets 是全部 14 个真实厂商 connection preset。
+// testPresets 是全部 15 个真实厂商 connection preset（2026-11-30 moonshot
+// 接入后为 15：GLM Coding OpenAI 档案已随 OAuth/账户类型退场删除）。
 var testPresets = []string{
 	PresetGPTOpenAIV1, PresetXAIOpenAIV1, PresetDeepSeekOpenAIV1, PresetDeepSeekAnthropicV1,
 	PresetAnthropicV1, PresetGeminiOpenAIChatV1Beta, PresetGeminiNativeV1Beta,
-	PresetGLMGeneralOpenAIV1, PresetGLMCodingOpenAIV1, PresetGLMCodingAnthropicV1,
+	PresetGLMGeneralOpenAIV1, PresetGLMCodingAnthropicV1,
 	PresetMiniMaxMedia, PresetVolcengineArk, PresetVolcengineOpenSpeech, PresetQwenDashScope,
+	PresetMoonshotOpenAIV1, PresetMoonshotAnthropicV1,
 }
 
 // testDomains 是 6 个 capability domain（2026-11-21 向量/重排拆分批四值→六值）。
@@ -64,25 +61,25 @@ func stringSliceContains(values []string, target string) bool {
 	return false
 }
 
-// TestConnectorRegistryComboCounts 断言设计 §1.1 :52 去掉 generic_http 后的
-// 45 条（向量/重排拆分批：gpt API Key 行 +embedding、qwen 行 +embedding/rerank）
-// 与按 driver 计数。
+// TestConnectorRegistryComboCounts 断言 OAuth 账户退场后账户类型维度删除的
+// 32 条（driver × preset × domain）连接组合与按 driver 计数。
 func TestConnectorRegistryComboCounts(t *testing.T) {
 	combos := AllowedConnectorCombos()
-	if len(combos) != 45 {
-		t.Fatalf("AllowedConnectorCombos() = %d 条, want 45", len(combos))
+	if len(combos) != 32 {
+		t.Fatalf("AllowedConnectorCombos() = %d 条, want 32", len(combos))
 	}
 	counts := ComboDriverCounts()
 	expected := map[string]int{
-		DriverGPT:        6,
-		DriverXAI:        4,
+		DriverGPT:        5,
+		DriverXAI:        3,
 		DriverDeepSeek:   2,
-		DriverAnthropic:  2,
-		DriverGemini:     13,
-		DriverGLM:        7,
+		DriverAnthropic:  1,
+		DriverGemini:     4,
+		DriverGLM:        4,
 		DriverMiniMax:    2,
 		DriverVolcengine: 4,
 		DriverQwen:       5,
+		DriverMoonshot:   2,
 	}
 	if len(counts) != len(expected) {
 		t.Fatalf("ComboDriverCounts() 覆盖 %d 个 driver, want %d", len(counts), len(expected))
@@ -94,15 +91,13 @@ func TestConnectorRegistryComboCounts(t *testing.T) {
 	}
 }
 
-// TestConnectorRegistryModeComboCounts 断言 2026-11-21 五域退役批（《AI账户
-// 上游接口能力设计》§3）后的 60 条 chat 域单 mode 组合（向量/重排拆分批曾为
-// 136 条：chat 60 + 五域 76；五域退役后单 mode 清单只展开 chat 域连接组合，
-// 五域组合保留在连接组合清单）与按 driver 计数（minimax 无 chat 连接组合，
-// 不出现在计数中），并复核每条 chat mode combo 都来自同一份 AllowedModes 推导。
+// TestConnectorRegistryModeComboCounts 断言 chat 域单 mode 组合在账户类型维度
+// 删除后的 39 条与按 driver 计数（minimax 无 chat 连接组合，不出现在计数中），
+// 并复核每条 chat mode combo 都来自同一份 AllowedModes 推导。
 func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	modeCombos := AllowedEndpointModeCombos()
-	if len(modeCombos) != 60 {
-		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 60", len(modeCombos))
+	if len(modeCombos) != 39 {
+		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 39", len(modeCombos))
 	}
 	for _, modeCombo := range modeCombos {
 		if modeCombo.Domain != DomainChat {
@@ -111,14 +106,15 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	}
 	counts := ModeComboDriverCounts()
 	expected := map[string]int{
-		DriverGPT:        6,
-		DriverXAI:        6,
+		DriverGPT:        4,
+		DriverXAI:        4,
 		DriverDeepSeek:   6,
-		DriverAnthropic:  6,
-		DriverGemini:     26,
-		DriverGLM:        6,
+		DriverAnthropic:  3,
+		DriverGemini:     8,
+		DriverGLM:        4,
 		DriverVolcengine: 2,
 		DriverQwen:       2,
+		DriverMoonshot:   6,
 	}
 	if len(counts) != len(expected) {
 		t.Fatalf("ModeComboDriverCounts() 覆盖 %d 个 driver, want %d", len(counts), len(expected))
@@ -128,18 +124,18 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 			t.Errorf("driver %q 单 mode 组合数 = %d, want %d", driver, counts[driver], want)
 		}
 	}
-	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 60；
-	// 五域组合不展开（连接组合清单仍 45 条，五域 lane 只作域探测形态集）。
+	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 39；
+	// 五域组合不展开（连接组合清单仍 32 条，五域 lane 只作域探测形态集）。
 	chatModeKeys := make(map[string]struct{}, len(modeCombos))
 	for _, modeCombo := range modeCombos {
-		chatModeKeys[connectorComboKey(modeCombo.Driver, modeCombo.AccountType, modeCombo.OAuthType, modeCombo.Preset, modeCombo.Domain)+"\x00"+modeCombo.Mode] = struct{}{}
+		chatModeKeys[connectorComboKey(modeCombo.Driver, modeCombo.Preset, modeCombo.Domain)+"\x00"+modeCombo.Mode] = struct{}{}
 	}
 	sum := 0
 	for _, combo := range AllowedConnectorCombos() {
-		modes := AllowedModes(combo.Domain, combo.Preset, combo.AccountType, combo.OAuthType)
+		modes := AllowedModes(combo.Domain, combo.Preset)
 		if combo.Domain != DomainChat {
 			for _, mode := range modes {
-				key := connectorComboKey(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset, combo.Domain) + "\x00" + mode
+				key := connectorComboKey(combo.Driver, combo.Preset, combo.Domain) + "\x00" + mode
 				if _, ok := chatModeKeys[key]; ok {
 					t.Fatalf("五域组合 %s 的 mode %q 不应出现在单 mode 清单（五域退役后声明面仅 chat 域）", key, mode)
 				}
@@ -148,8 +144,8 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 		}
 		sum += len(modes)
 	}
-	if sum != 60 {
-		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 60", sum)
+	if sum != 39 {
+		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 39", sum)
 	}
 }
 
@@ -169,50 +165,46 @@ func TestConnectorRegistrySortedStable(t *testing.T) {
 	}
 }
 
-// TestConnectorRegistryCartesianProduct 遍历 9 driver × 3 account type × 4 oauth 值 ×
-// 14 preset × 6 domain = 9072 组合，断言恰 45 允许、9027 拒绝，且允许集合与
-// AllowedConnectorCombos() 精确一致。
+// TestConnectorRegistryCartesianProduct 遍历 10 driver × 15 preset × 6 domain =
+// 900 组合，断言恰 32 允许、868 拒绝，且允许集合与 AllowedConnectorCombos()
+// 精确一致。
 func TestConnectorRegistryCartesianProduct(t *testing.T) {
-	total := len(testDriverCodes) * len(testAccountTypes) * len(testOAuthTypes) * len(testPresets) * len(testDomains)
-	if total != 9072 {
-		t.Fatalf("笛卡尔积空间 = %d, want 9072", total)
+	total := len(testDriverCodes) * len(testPresets) * len(testDomains)
+	if total != 900 {
+		t.Fatalf("笛卡尔积空间 = %d, want 900", total)
 	}
-	allowedKeys := make(map[string]struct{}, 45)
+	allowedKeys := make(map[string]struct{}, 32)
 	for _, combo := range AllowedConnectorCombos() {
-		allowedKeys[connectorComboKey(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset, combo.Domain)] = struct{}{}
+		allowedKeys[connectorComboKey(combo.Driver, combo.Preset, combo.Domain)] = struct{}{}
 	}
 	allowed, rejected := 0, 0
 	for _, driver := range testDriverCodes {
-		for _, accountType := range testAccountTypes {
-			for _, oauthType := range testOAuthTypes {
-				for _, preset := range testPresets {
-					for _, domain := range testDomains {
-						verdict := ConnectorComboVerdict(driver, accountType, oauthType, preset, domain)
-						if verdict != IsAllowedConnectorCombo(driver, accountType, oauthType, preset, domain) {
-							t.Fatalf("ConnectorComboVerdict 与 IsAllowedConnectorCombo 不一致: %s/%s/%s/%s/%s",
-								driver, accountType, oauthType, preset, domain)
-						}
-						key := connectorComboKey(driver, accountType, oauthType, preset, domain)
-						_, registered := allowedKeys[key]
-						if verdict != registered {
-							t.Fatalf("判定结果与注册表清单不一致: %s/%s/%s/%s/%s",
-								driver, accountType, oauthType, preset, domain)
-						}
-						if verdict {
-							allowed++
-						} else {
-							rejected++
-						}
-					}
+		for _, preset := range testPresets {
+			for _, domain := range testDomains {
+				verdict := ConnectorComboVerdict(driver, preset, domain)
+				if verdict != IsAllowedConnectorCombo(driver, preset, domain) {
+					t.Fatalf("ConnectorComboVerdict 与 IsAllowedConnectorCombo 不一致: %s/%s/%s",
+						driver, preset, domain)
+				}
+				key := connectorComboKey(driver, preset, domain)
+				_, registered := allowedKeys[key]
+				if verdict != registered {
+					t.Fatalf("判定结果与注册表清单不一致: %s/%s/%s",
+						driver, preset, domain)
+				}
+				if verdict {
+					allowed++
+				} else {
+					rejected++
 				}
 			}
 		}
 	}
-	if allowed != 45 {
-		t.Fatalf("允许组合数 = %d, want 45", allowed)
+	if allowed != 32 {
+		t.Fatalf("允许组合数 = %d, want 32", allowed)
 	}
-	if rejected != 9027 {
-		t.Fatalf("拒绝组合数 = %d, want 9027", rejected)
+	if rejected != 868 {
+		t.Fatalf("拒绝组合数 = %d, want 868", rejected)
 	}
 }
 
@@ -273,7 +265,7 @@ func TestDomainLanes(t *testing.T) {
 	}
 }
 
-// TestPresetVocabularies 按设计 §2.2 的 8 行词表逐 preset 断言集合相等。
+// TestPresetVocabularies 按设计 §2.2 词表与 Kimi 接入设计逐 preset 断言集合相等。
 func TestPresetVocabularies(t *testing.T) {
 	expectedByPreset := map[string]map[string]struct{}{
 		// 行 1：*_openai_v1。
@@ -281,7 +273,6 @@ func TestPresetVocabularies(t *testing.T) {
 		PresetXAIOpenAIV1:        toSet(openAIVocabulary),
 		PresetDeepSeekOpenAIV1:   toSet(openAIVocabulary),
 		PresetGLMGeneralOpenAIV1: toSet(openAIVocabulary),
-		PresetGLMCodingOpenAIV1:  toSet(openAIVocabulary),
 		// 行 2：gemini_openai_chat_v1beta。
 		PresetGeminiOpenAIChatV1Beta: toSet(geminiOpenAIChatVocabulary),
 		// 行 3：*_anthropic_v1。
@@ -295,12 +286,15 @@ func TestPresetVocabularies(t *testing.T) {
 		PresetVolcengineArk:        toSet(volcengineArkVocabulary),
 		PresetVolcengineOpenSpeech: toSet(volcengineOpenSpeechVocabulary),
 		PresetQwenDashScope:        toSet(qwenDashScopeVocabulary),
+		// 2026-11-30 Kimi/moonshot：两条窄词表，不复用宽词表。
+		PresetMoonshotOpenAIV1:    toSet(moonshotOpenAIVocabulary),
+		PresetMoonshotAnthropicV1: toSet(moonshotAnthropicVocabulary),
 	}
-	if len(expectedByPreset) != 14 {
-		t.Fatalf("词表断言覆盖 %d 个 preset, want 14", len(expectedByPreset))
+	if len(expectedByPreset) != 15 {
+		t.Fatalf("词表断言覆盖 %d 个 preset, want 15", len(expectedByPreset))
 	}
-	if len(connectorPresetRecords) != 14 {
-		t.Fatalf("registry preset record 数 = %d, want 14", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 15 {
+		t.Fatalf("registry preset record 数 = %d, want 15", len(connectorPresetRecords))
 	}
 	for _, record := range connectorPresetRecords {
 		want, ok := expectedByPreset[record.Code]
@@ -328,11 +322,11 @@ func TestPresetVocabularies(t *testing.T) {
 }
 
 // TestPresetAuthStrategies 断言设计 §1.1 :58 的认证策略引用：
-// 14 个真实厂商 preset 的 AuthStrategyKey 非空且统一为 driver_defined
+// 15 个真实厂商 preset 的 AuthStrategyKey 非空且统一为 driver_defined
 // （认证由各厂商 driver 实现，registry 不再保留 generic 固定认证头策略）。
 func TestPresetAuthStrategies(t *testing.T) {
-	if len(connectorPresetRecords) != 14 {
-		t.Fatalf("registry preset record 数 = %d, want 14", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 15 {
+		t.Fatalf("registry preset record 数 = %d, want 15", len(connectorPresetRecords))
 	}
 	for _, record := range connectorPresetRecords {
 		if record.AuthStrategyKey == "" {
@@ -345,42 +339,27 @@ func TestPresetAuthStrategies(t *testing.T) {
 	}
 }
 
-// TestDriverNarrowingRules 断言设计 §2.2 收窄规则：gpt.oauth/xai.oauth、glm OpenAI、
-// deepseek/glm anthropic 收窄，官方 anthropic 完整词表，
-// gemini google_oauth 同词表不再收窄。
+// TestDriverNarrowingRules 断言收窄规则：glm OpenAI、deepseek/glm anthropic
+// 收窄，官方 anthropic 与 gemini native 保持完整词表；账户类型维度已删除，
+// 收窄只由 preset 决定。
 func TestDriverNarrowingRules(t *testing.T) {
 	cases := []struct {
-		name        string
-		preset      string
-		accountType string
-		oauthType   string
-		want        []string
+		name   string
+		preset string
+		want   []string
 	}{
-		{"gpt oauth 收窄为 responses 双 mode", PresetGPTOpenAIV1, AccountTypeOAuth, "", responsesOnlyVocabulary},
-		{"xai oauth 收窄为 responses 双 mode", PresetXAIOpenAIV1, AccountTypeOAuth, "", responsesOnlyVocabulary},
-		{"gpt api_key 不收窄", PresetGPTOpenAIV1, AccountTypeAPIKey, "", openAIVocabulary},
-		{"glm general OpenAI 收窄", PresetGLMGeneralOpenAIV1, AccountTypeAPIKey, "", glmOpenAINarrowedVocabulary},
-		{"glm coding OpenAI 收窄", PresetGLMCodingOpenAIV1, AccountTypeAPIKey, "", glmOpenAINarrowedVocabulary},
-		{"deepseek anthropic 收窄", PresetDeepSeekAnthropicV1, AccountTypeAPIKey, "", messagesOnlyVocabulary},
-		{"glm coding anthropic 收窄", PresetGLMCodingAnthropicV1, AccountTypeAPIKey, "", messagesOnlyVocabulary},
-		{"官方 anthropic api_key 完整词表", PresetAnthropicV1, AccountTypeAPIKey, "", anthropicVocabulary},
-		{"官方 anthropic oauth 完整词表", PresetAnthropicV1, AccountTypeOAuth, "", anthropicVocabulary},
-		{"gemini native api_key 不收窄", PresetGeminiNativeV1Beta, AccountTypeAPIKey, "", geminiNativeVocabulary},
+		{"glm general OpenAI 收窄", PresetGLMGeneralOpenAIV1, glmOpenAINarrowedVocabulary},
+		{"deepseek anthropic 收窄", PresetDeepSeekAnthropicV1, messagesOnlyVocabulary},
+		{"glm coding anthropic 收窄", PresetGLMCodingAnthropicV1, messagesOnlyVocabulary},
+		{"官方 anthropic 完整词表", PresetAnthropicV1, anthropicVocabulary},
+		{"gemini native 完整词表", PresetGeminiNativeV1Beta, geminiNativeVocabulary},
+		{"moonshot OpenAI 面窄词表", PresetMoonshotOpenAIV1, moonshotOpenAIVocabulary},
+		{"moonshot Anthropic 面窄词表", PresetMoonshotAnthropicV1, moonshotAnthropicVocabulary},
 	}
 	for _, tc := range cases {
-		got := presetVocabulary(tc.preset, tc.accountType, tc.oauthType)
+		got := presetVocabulary(tc.preset)
 		if !setsEqual(got, toSet(tc.want)) {
-			t.Errorf("%s: presetVocabulary(%q, %q, %q) 与期望词表不相等", tc.name, tc.preset, tc.accountType, tc.oauthType)
-		}
-	}
-	nativeSet := presetVocabulary(PresetGeminiNativeV1Beta, AccountTypeAPIKey, "")
-	for _, oauthType := range []string{OAuthTypeCodeAssist, OAuthTypeGoogleOne, OAuthTypeAIStudio} {
-		got := presetVocabulary(PresetGeminiNativeV1Beta, AccountTypeGoogleOAuth, oauthType)
-		if !setsEqual(got, nativeSet) {
-			t.Errorf("gemini google_oauth %q 应与 api_key 同词表（不再收窄）", oauthType)
-		}
-		if !setsEqual(got, toSet(geminiNativeVocabulary)) {
-			t.Errorf("gemini google_oauth %q 应保持 Gemini native 完整词表", oauthType)
+			t.Errorf("%s: presetVocabulary(%q) 与期望词表不相等", tc.name, tc.preset)
 		}
 	}
 }
@@ -388,42 +367,41 @@ func TestDriverNarrowingRules(t *testing.T) {
 // TestAllowedModesIntersections 断言交集语义、排序输出与空交集返回空。
 func TestAllowedModesIntersections(t *testing.T) {
 	emptyCases := []struct {
-		domain      string
-		preset      string
-		accountType string
-		oauthType   string
+		domain string
+		preset string
 	}{
-		{DomainImage, PresetAnthropicV1, AccountTypeAPIKey, ""},
-		{DomainChat, PresetMiniMaxMedia, AccountTypeAPIKey, ""},
-		{DomainImage, PresetVolcengineOpenSpeech, AccountTypeAPIKey, ""},
-		{DomainImage, PresetGeminiNativeV1Beta, AccountTypeAPIKey, ""},
-		{"unknown_domain", PresetGPTOpenAIV1, AccountTypeAPIKey, ""},
-		{DomainChat, "unknown_preset", AccountTypeAPIKey, ""},
+		{DomainImage, PresetAnthropicV1},
+		{DomainChat, PresetMiniMaxMedia},
+		{DomainImage, PresetVolcengineOpenSpeech},
+		{DomainImage, PresetGeminiNativeV1Beta},
+		{DomainImage, PresetMoonshotOpenAIV1},
+		{"unknown_domain", PresetGPTOpenAIV1},
+		{DomainChat, "unknown_preset"},
 	}
 	for _, tc := range emptyCases {
-		got := AllowedModes(tc.domain, tc.preset, tc.accountType, tc.oauthType)
+		got := AllowedModes(tc.domain, tc.preset)
 		if len(got) != 0 {
-			t.Errorf("AllowedModes(%q, %q, %q, %q) = %v, want 空", tc.domain, tc.preset, tc.accountType, tc.oauthType, got)
+			t.Errorf("AllowedModes(%q, %q) = %v, want 空", tc.domain, tc.preset, got)
 		}
 	}
 	positiveCases := []struct {
-		name        string
-		domain      string
-		preset      string
-		accountType string
-		oauthType   string
-		want        []string
+		name   string
+		domain string
+		preset string
+		want   []string
 	}{
-		{"gemini native audio 交集", DomainAudio, PresetGeminiNativeV1Beta, AccountTypeAPIKey, "", []string{ModeAudioSpeech}},
-		{"ark chat 交集", DomainChat, PresetVolcengineArk, AccountTypeAPIKey, "", []string{ModeChatJSON, ModeChatSSE}},
-		{"glm general chat 收窄后交集", DomainChat, PresetGLMGeneralOpenAIV1, AccountTypeAPIKey, "", []string{ModeChatJSON, ModeChatSSE}},
-		{"gpt oauth chat 交集", DomainChat, PresetGPTOpenAIV1, AccountTypeOAuth, "", []string{ModeResponsesJSON, ModeResponsesSSE}},
-		{"deepseek 两 preset 合计 6 mode", DomainChat, PresetDeepSeekAnthropicV1, AccountTypeAPIKey, "", []string{ModeMessagesJSON, ModeMessagesSSE}},
+		{"gemini native audio 交集", DomainAudio, PresetGeminiNativeV1Beta, []string{ModeAudioSpeech}},
+		{"ark chat 交集", DomainChat, PresetVolcengineArk, []string{ModeChatJSON, ModeChatSSE}},
+		{"glm general chat 收窄后交集", DomainChat, PresetGLMGeneralOpenAIV1, []string{ModeChatJSON, ModeChatSSE}},
+		{"gpt chat 交集", DomainChat, PresetGPTOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
+		{"deepseek anthropic 交集", DomainChat, PresetDeepSeekAnthropicV1, []string{ModeMessagesJSON, ModeMessagesSSE}},
+		{"moonshot OpenAI 面 4 mode", DomainChat, PresetMoonshotOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
+		{"moonshot Anthropic 面 2 mode", DomainChat, PresetMoonshotAnthropicV1, []string{ModeMessagesJSON, ModeMessagesSSE}},
 	}
 	for _, tc := range positiveCases {
-		got := AllowedModes(tc.domain, tc.preset, tc.accountType, tc.oauthType)
+		got := AllowedModes(tc.domain, tc.preset)
 		if !setsEqual(toSet(got), toSet(tc.want)) || len(got) != len(tc.want) {
-			t.Errorf("%s: AllowedModes(%q, %q, %q, %q) = %v, want %v", tc.name, tc.domain, tc.preset, tc.accountType, tc.oauthType, got, tc.want)
+			t.Errorf("%s: AllowedModes(%q, %q) = %v, want %v", tc.name, tc.domain, tc.preset, got, tc.want)
 			continue
 		}
 		for i := 1; i < len(got); i++ {
@@ -435,10 +413,10 @@ func TestAllowedModesIntersections(t *testing.T) {
 	}
 }
 
-// TestPresetDefaultBaseURLs 断言设计 :58-80 的 nullable default_base_url 14 值表：
-// preset record 字段逐值精确匹配；九家真实厂商的 14 个 preset 均有固定上游地址；
-// canonical JSON 中 14 个 preset 的 defaultBaseUrl 逐值精确匹配（标量按 canonical
-// bytes 原样写入，不参与排序）。
+// TestPresetDefaultBaseURLs 断言 nullable default_base_url 15 值表：
+// preset record 字段逐值精确匹配；十家真实厂商的 15 个 preset 均有固定上游地址；
+// canonical JSON 中 13 个 chat preset 的 defaultBaseUrl 逐值精确匹配（标量按
+// canonical bytes 原样写入，不参与排序）。
 func TestPresetDefaultBaseURLs(t *testing.T) {
 	// 2026-10 上游 Base URL 版本根语义 v2（R9）：default_base_url 一律是
 	// 版本根形态——deepseek_openai_v1（/v1）、deepseek_anthropic_v1
@@ -454,15 +432,16 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 		PresetGeminiOpenAIChatV1Beta: "https://generativelanguage.googleapis.com/v1beta/openai",
 		PresetGeminiNativeV1Beta:     "https://generativelanguage.googleapis.com/v1beta",
 		PresetGLMGeneralOpenAIV1:     "https://open.bigmodel.cn/api/paas/v4",
-		PresetGLMCodingOpenAIV1:      "https://open.bigmodel.cn/api/coding/paas/v4",
 		PresetGLMCodingAnthropicV1:   "https://open.bigmodel.cn/api/anthropic/v1",
 		PresetMiniMaxMedia:           "https://api.minimax.chat/v1",
 		PresetVolcengineArk:          "https://ark.cn-beijing.volces.com/api/v3",
 		PresetVolcengineOpenSpeech:   "https://openspeech.bytedance.com",
 		PresetQwenDashScope:          "https://dashscope.aliyuncs.com",
+		PresetMoonshotOpenAIV1:       "https://api.moonshot.cn/v1",
+		PresetMoonshotAnthropicV1:    "https://api.moonshot.cn/anthropic/v1",
 	}
-	if len(expected) != 14 {
-		t.Fatalf("default_base_url 断言覆盖 %d 个 preset, want 14", len(expected))
+	if len(expected) != 15 {
+		t.Fatalf("default_base_url 断言覆盖 %d 个 preset, want 15", len(expected))
 	}
 	for _, record := range connectorPresetRecords {
 		want, ok := expected[record.Code]
@@ -475,17 +454,17 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 	}
 
 	// canonical JSON 逐元素断言：defaultBaseUrl 按 preset 精确匹配且一律非 null
-	//（九家真实厂商均有固定上游地址）。2026-11-21 五域退役批起单 mode 清单只
+	//（十家真实厂商均有固定上游地址）。2026-11-21 五域退役批起单 mode 清单只
 	// 展开 chat 域组合：minimax_media 与 volcengine_openspeech 两个纯媒体
-	// preset 无 chat 连接组合，不再出现在 canonical JSON 中（12 个 preset）。
+	// preset 无 chat 连接组合，不再出现在 canonical JSON 中（14 个 preset）。
 	var elements []registryFingerprintElement
 	if err := json.Unmarshal([]byte(registryCanonicalJSON), &elements); err != nil {
 		t.Fatalf("canonical JSON 反序列化失败: %v", err)
 	}
-	if len(elements) != 60 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 60", len(elements))
+	if len(elements) != 39 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 39", len(elements))
 	}
-	checked := make(map[string]int, 14)
+	checked := make(map[string]int, 15)
 	for _, element := range elements {
 		want, ok := expected[element.Preset]
 		if !ok {
@@ -498,10 +477,10 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 		}
 		checked[element.Preset]++
 	}
-	if len(checked) != 12 {
-		t.Fatalf("canonical JSON 覆盖 %d 个 preset, want 12", len(checked))
+	if len(checked) != 13 {
+		t.Fatalf("canonical JSON 覆盖 %d 个 preset, want 13", len(checked))
 	}
-	// chat 域组合覆盖的 12 个 preset 必须全部出现在 canonical JSON；
+	// chat 域组合覆盖的 13 个 preset 必须全部出现在 canonical JSON；
 	// 纯媒体 preset（minimax_media / volcengine_openspeech）无 chat 组合，
 	// 不得再出现。
 	for _, preset := range testPresets {
@@ -522,15 +501,15 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 }
 
 // TestPresetDefaultBaseURLAccessor 断言导出访问器 PresetDefaultBaseURL 与
-// record 字段同源：14 个 preset 逐值一致，未知 preset 返回空串。
+// record 字段同源：15 个 preset 逐值一致，未知 preset 返回空串。
 func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 	for _, record := range connectorPresetRecords {
 		if got := PresetDefaultBaseURL(record.Code); got != record.DefaultBaseURL {
 			t.Errorf("PresetDefaultBaseURL(%q) = %q, want %q", record.Code, got, record.DefaultBaseURL)
 		}
 	}
-	if len(connectorPresetRecords) != 14 {
-		t.Fatalf("registry preset 数 = %d, want 14", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 15 {
+		t.Fatalf("registry preset 数 = %d, want 15", len(connectorPresetRecords))
 	}
 	if got := PresetDefaultBaseURL("no_such_preset"); got != "" {
 		t.Errorf("未知 preset 应返回空串, got %q", got)
@@ -538,7 +517,7 @@ func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 }
 
 // TestRegistryFingerprint 断言 fingerprint 稳定、64 位小写 hex，
-// 且 canonical JSON 为 60 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
+// 且 canonical JSON 为 39 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
 // 输出 JSON null。
 func TestRegistryFingerprint(t *testing.T) {
 	first := RegistryFingerprint()
@@ -552,6 +531,14 @@ func TestRegistryFingerprint(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
 		t.Fatalf("fingerprint 不是 64 位小写 hex: %q", first)
 	}
+	// 2026-11-30 OAuth 账户退场与账户类型维度删除（10 driver / 15 preset /
+	// 32 组合 / 39 mode 组合）后的钉值。registry tuple、词表、模板或
+	// default_base_url 任何变化都必须同次重算本值并同步设计文档，不得只改
+	// 期望值放行。
+	const expectedFingerprint = "c6dd6e358e2644e612cb5ec285d5809dd23f67f7423f37cbb26b2aac49823fa4"
+	if first != expectedFingerprint {
+		t.Fatalf("RegistryFingerprint() = %q, want %q", first, expectedFingerprint)
+	}
 	if !strings.HasPrefix(registryCanonicalJSON, `[{"driver":"`) {
 		t.Fatalf("canonical JSON 首元素字段顺序不符合设计固定格式: %q", registryCanonicalJSON[:min(len(registryCanonicalJSON), 32)])
 	}
@@ -562,15 +549,12 @@ func TestRegistryFingerprint(t *testing.T) {
 	if strings.Contains(registryCanonicalJSON, ", ") || strings.Contains(registryCanonicalJSON, ": ") {
 		t.Fatalf("canonical JSON 的结构分隔符后含空格，违反紧凑分隔要求")
 	}
-	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 60 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 60", got)
+	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 39 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 39", got)
 	}
-	// 九家真实厂商均有 vendor，删除 generic_http 后 canonical JSON 不得再出现 vendor null。
+	// 十家真实厂商均有 vendor，删除 generic_http 后 canonical JSON 不得再出现 vendor null。
 	if strings.Contains(registryCanonicalJSON, `"vendor":null`) {
 		t.Fatalf("canonical JSON 仍含 vendor null，说明 registry 混入未绑定真实厂商的行")
-	}
-	if !strings.Contains(registryCanonicalJSON, `"oauthType":null`) {
-		t.Fatalf("canonical JSON 缺少非 google_oauth 行的 oauthType null")
 	}
 	// 2026-11-21 五域退役批：单 mode 清单只含 chat 组合，全部挂在有协议面的
 	// preset 上（两个纯媒体 preset 无 chat 连接组合，不再进入 canonical JSON），
@@ -581,8 +565,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	// defaultBaseUrl 是标量尾字段：每元素恰一次且其后不得再有任何字段（设计
 	// :56/:81；不能按 } 切分——模板值含 {id}/{model} 占位符，故用正则断言尾位；
 	// generic 三 preset 输出 null，逐值精确断言见 TestPresetDefaultBaseURLs）。
-	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 60 {
-		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 60", got)
+	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 39 {
+		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 39", got)
 	}
 	if trailingFieldPattern.MatchString(registryCanonicalJSON) {
 		t.Fatalf("canonical JSON 存在 defaultBaseUrl 之后仍有字段或元素未以 defaultBaseUrl 收尾")
@@ -600,27 +584,16 @@ func TestRegistryInternalConsistency(t *testing.T) {
 		}
 		seenDrivers[record.Code] = true
 		if record.Vendor == "" {
-			t.Errorf("driver %q 的 vendor 不能为空（registry 只注册九家真实厂商）", record.Code)
+			t.Errorf("driver %q 的 vendor 不能为空（registry 只注册真实厂商）", record.Code)
 		}
-		if len(record.CredentialSchemaKeys) != len(record.AccountTypes) {
-			t.Errorf("driver %q 的凭据键与 account type 数量不一致", record.Code)
-		}
-		for accountType, key := range record.CredentialSchemaKeys {
-			if key != record.Code+"."+accountType {
-				t.Errorf("driver %q 凭据键 %q 不满足 driver.account_type 格式", record.Code, key)
-			}
-		}
-		for _, accountType := range record.AccountTypes {
-			if _, ok := record.CredentialSchemaKeys[accountType]; !ok {
-				t.Errorf("driver %q 的 account type %q 缺少凭据键", record.Code, accountType)
-			}
-		}
-		if len(record.OAuthTypes) > 0 && !stringSliceContains(record.AccountTypes, AccountTypeGoogleOAuth) {
-			t.Errorf("driver %q 声明了 OAuthTypes 但没有 google_oauth account type", record.Code)
+		if record.CredentialSchemaKey == "" {
+			t.Errorf("driver %q 的凭据键为空", record.Code)
+		} else if record.CredentialSchemaKey != record.Code+".api_key" {
+			t.Errorf("driver %q 凭据键 %q 不满足 driver.api_key 格式", record.Code, record.CredentialSchemaKey)
 		}
 	}
-	if len(seenDrivers) != 9 {
-		t.Fatalf("driver record 数 = %d, want 9", len(seenDrivers))
+	if len(seenDrivers) != 10 {
+		t.Fatalf("driver record 数 = %d, want 10", len(seenDrivers))
 	}
 
 	templatePattern := regexp.MustCompile(`^[A-Z]+ /`)
@@ -664,17 +637,16 @@ func TestRegistryInternalConsistency(t *testing.T) {
 			}
 		}
 	}
-	if len(seenPresets) != 14 {
-		t.Fatalf("preset record 数 = %d, want 14", len(seenPresets))
+	if len(seenPresets) != 15 {
+		t.Fatalf("preset record 数 = %d, want 15", len(seenPresets))
 	}
 
-	// 组合行引用闭合：driver/preset 无孤儿记录，account type 必须在 driver record 内注册，
-	// OAuthTypes 只允许出现在 google_oauth 行。
+	// 组合行引用闭合：driver/preset 无孤儿记录；组合只由 driver、preset、
+	// domain 三维决定，不再有账户类型/oauth 维度。
 	referencedDrivers := make(map[string]bool)
 	referencedPresets := make(map[string]bool)
 	for _, row := range connectorComboRows {
-		driver, ok := connectorDriverRecordIndex[row.Driver]
-		if !ok {
+		if _, ok := connectorDriverRecordIndex[row.Driver]; !ok {
 			t.Fatalf("组合行引用未注册 driver %q", row.Driver)
 		}
 		if _, ok := connectorPresetRecordIndex[row.Preset]; !ok {
@@ -682,18 +654,6 @@ func TestRegistryInternalConsistency(t *testing.T) {
 		}
 		referencedDrivers[row.Driver] = true
 		referencedPresets[row.Preset] = true
-		for _, accountType := range row.AccountTypes {
-			if _, ok := driver.CredentialSchemaKeys[accountType]; !ok {
-				t.Errorf("driver %q 组合行使用了未注册的 account type %q", row.Driver, accountType)
-			}
-		}
-		if len(row.OAuthTypes) > 0 {
-			for _, accountType := range row.AccountTypes {
-				if accountType != AccountTypeGoogleOAuth {
-					t.Errorf("driver %q 非 google_oauth 行声明了 OAuthTypes", row.Driver)
-				}
-			}
-		}
 	}
 	for _, driver := range testDriverCodes {
 		if !referencedDrivers[driver] {
@@ -706,10 +666,10 @@ func TestRegistryInternalConsistency(t *testing.T) {
 		}
 	}
 
-	// 组合清单：无重复、身份投影与 record 一致、oauth type 规则成立。
+	// 组合清单：无重复、身份投影与 record 一致、协议族由 preset 派生。
 	keySet := make(map[string]struct{})
 	for _, combo := range AllowedConnectorCombos() {
-		key := connectorComboKey(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset, combo.Domain)
+		key := connectorComboKey(combo.Driver, combo.Preset, combo.Domain)
 		if _, dup := keySet[key]; dup {
 			t.Fatalf("连接组合重复: %s", key)
 		}
@@ -722,17 +682,11 @@ func TestRegistryInternalConsistency(t *testing.T) {
 		if combo.Surface != preset.Surface {
 			t.Errorf("组合 %s 的 surface 投影与 preset record 不一致", key)
 		}
-		if combo.AccountType == AccountTypeGoogleOAuth {
-			if combo.OAuthType == "" {
-				t.Errorf("google_oauth 组合 %s 的 oauthType 不能为空", key)
-			}
-			if !stringSliceContains(driver.OAuthTypes, combo.OAuthType) {
-				t.Errorf("google_oauth 组合 %s 的 oauthType %q 未注册", key, combo.OAuthType)
-			}
-		} else if combo.OAuthType != "" {
-			t.Errorf("非 google_oauth 组合 %s 的 oauthType 必须为空（SQL NULL）", key)
+		wantFamily, ok := ProtocolFamilyForPreset(combo.Preset)
+		if !ok || combo.ProtocolFamily != wantFamily {
+			t.Errorf("组合 %s 的 protocolFamily = %q, want %q（由 preset Surface 派生）", key, combo.ProtocolFamily, wantFamily)
 		}
-		if !IsAllowedConnectorCombo(combo.Driver, combo.AccountType, combo.OAuthType, combo.Preset, combo.Domain) {
+		if !IsAllowedConnectorCombo(combo.Driver, combo.Preset, combo.Domain) {
 			t.Errorf("组合 %s 未通过判定索引", key)
 		}
 	}
@@ -740,7 +694,7 @@ func TestRegistryInternalConsistency(t *testing.T) {
 	// 单 mode 清单：无重复、mode 属于域 lane 且属于该组合的 AllowedModes。
 	modeKeySet := make(map[string]struct{})
 	for _, modeCombo := range AllowedEndpointModeCombos() {
-		modeKey := connectorComboKey(modeCombo.Driver, modeCombo.AccountType, modeCombo.OAuthType, modeCombo.Preset, modeCombo.Domain) + "\x00" + modeCombo.Mode
+		modeKey := connectorComboKey(modeCombo.Driver, modeCombo.Preset, modeCombo.Domain) + "\x00" + modeCombo.Mode
 		if _, dup := modeKeySet[modeKey]; dup {
 			t.Fatalf("单 mode 组合重复: %s", modeKey)
 		}
@@ -748,7 +702,7 @@ func TestRegistryInternalConsistency(t *testing.T) {
 		if !stringSliceContains(capabilityDomainLanes[modeCombo.Domain], modeCombo.Mode) {
 			t.Errorf("单 mode 组合 %s 的 mode %q 不属于域 lane", modeKey, modeCombo.Mode)
 		}
-		allowed := AllowedModes(modeCombo.Domain, modeCombo.Preset, modeCombo.AccountType, modeCombo.OAuthType)
+		allowed := AllowedModes(modeCombo.Domain, modeCombo.Preset)
 		if !stringSliceContains(allowed, modeCombo.Mode) {
 			t.Errorf("单 mode 组合 %s 不在 AllowedModes 结果中", modeKey)
 		}
@@ -770,7 +724,7 @@ func TestRegistryInternalConsistency(t *testing.T) {
 	openAITemplateSet := toSet(openAIOperationTemplates)
 	for _, preset := range []string{
 		PresetGPTOpenAIV1, PresetXAIOpenAIV1,
-		PresetDeepSeekOpenAIV1, PresetGLMGeneralOpenAIV1, PresetGLMCodingOpenAIV1,
+		PresetDeepSeekOpenAIV1, PresetGLMGeneralOpenAIV1,
 	} {
 		if !setsEqual(toSet(connectorPresetRecordIndex[preset].OperationPathTemplates), openAITemplateSet) {
 			t.Errorf("preset %q 必须精确使用 OpenAI 公共 16 条模板", preset)
@@ -792,6 +746,16 @@ func TestRegistryInternalConsistency(t *testing.T) {
 	}
 	if !setsEqual(toSet(connectorPresetRecordIndex[PresetGeminiOpenAIChatV1Beta].OperationPathTemplates), toSet([]string{"POST /chat/completions"})) {
 		t.Errorf("preset %q 只应注册 chat completions 模板", PresetGeminiOpenAIChatV1Beta)
+	}
+	// 2026-11-30 Kimi/moonshot：两条 preset 使用窄模板清单，不得复用公共宽
+	// 清单（OpenAI 16 条 / Anthropic 2 条），也不得登记 count_tokens。
+	moonshotOpenAITemplates := connectorPresetRecordIndex[PresetMoonshotOpenAIV1].OperationPathTemplates
+	if !setsEqual(toSet(moonshotOpenAITemplates), toSet(moonshotOpenAIOperationTemplates)) || len(moonshotOpenAITemplates) != 2 {
+		t.Errorf("preset %q 模板 = %v, want 窄清单 %v", PresetMoonshotOpenAIV1, moonshotOpenAITemplates, moonshotOpenAIOperationTemplates)
+	}
+	moonshotAnthropicTemplates := connectorPresetRecordIndex[PresetMoonshotAnthropicV1].OperationPathTemplates
+	if !setsEqual(toSet(moonshotAnthropicTemplates), toSet(moonshotAnthropicOperationTemplates)) || len(moonshotAnthropicTemplates) != 1 {
+		t.Errorf("preset %q 模板 = %v, want 窄清单 %v", PresetMoonshotAnthropicV1, moonshotAnthropicTemplates, moonshotAnthropicOperationTemplates)
 	}
 	// 媒体 preset 模板精确清单（docs/functions/媒体上游协议契约与Mock上游规格.md
 	// 章节逐条注明，版本前缀随 R2 归属 base_url 版本根）：minimax §8.1 视频 +
@@ -869,7 +833,7 @@ func TestConnectivityProbeCoverage(t *testing.T) {
 		"interactions_json": true, "interactions_sse": true,
 	}
 	for _, combo := range AllowedConnectorCombos() {
-		for _, mode := range AllowedModes(combo.Domain, combo.Preset, combo.AccountType, combo.OAuthType) {
+		for _, mode := range AllowedModes(combo.Domain, combo.Preset) {
 			if modelTestModes[mode] {
 				continue
 			}

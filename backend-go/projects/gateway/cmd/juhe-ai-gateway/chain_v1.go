@@ -83,10 +83,6 @@ type gatewayChain struct {
 	// responseAccountEffects 是 W4-B（BUG-0175 D-132）的响应层账户副作用
 	// 面（配置策略避让 / 桶避让写侧）；nil 保持 finalization 的缺席守卫。
 	responseAccountEffects gatewayresponse.AccountFailureEffects
-	// anthropicUsageHeaders 是 anthropic（Claude OAuth）unified rate limit
-	// 响应头的成功面持久化窄口（AI账户Grok用量快照设计 §8.2；失败面在
-	// chainFailureDispatcher.anthropicUsageHeaders）；nil 保持静默。
-	anthropicUsageHeaders gatewaycodex.AnthropicUsageHeadersDispatcher
 	// streamFailureAvoidance 是流式换号的来源级避让入口（BUG-0298）：与 engine
 	// 失败派发器同一 chainFailureDispatcher 实例，换号被接受时经它解除失败账户
 	// 的会话亲和并记录来源级短 TTL 避让（含后台探活）。nil = 未装配，换号仍
@@ -192,10 +188,6 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 	// 与 SwitchTarget 载体同点安装，随请求 ctx 传播到失败派发器；纯循环内
 	// 内存计数，请求结束即销毁。
 	ctx = withRequestFastExhaustState(ctx)
-	// T65-①：OAuth 401 自动刷新的请求级 once 标记——同一请求内同一账户至多
-	// 触发一次刷新（重试后的 401 不得再次触发刷新；与协调器 60s min-interval
-	// 双保险）。与 fast-exhaust 计数器同点安装，随请求 ctx 传播。
-	ctx = withChainOAuthRefreshOnceState(ctx)
 	startedAt := c.preauth.NowMs()
 	res := gatewaypreauth.NewTrackingWriter(w)
 	req.ClientIP = requestClientIP(req)
@@ -546,23 +538,6 @@ func (c *gatewayChain) recordUpstreamFetchHeadersStage(context *gatewaypreauth.D
 	}
 }
 
-// persistAnthropicUsageHeadersOnGatewayTraffic 是 anthropic 用量头成功面挂载
-// 的可测门：仅网关流量持久化 unified rate limit 头，其余流量静默；账户资格
-// 与头存在性门在 gatewaycodex.PersistAnthropicUsageHeadersIfNeeded 内。
-func persistAnthropicUsageHeadersOnGatewayTraffic(
-	ctx context.Context,
-	trafficSource string,
-	account gatewaydispatch.AccountCandidate,
-	headers http.Header,
-	dispatcher gatewaycodex.AnthropicUsageHeadersDispatcher,
-) {
-	if trafficSource != gatewayTrafficSource {
-		return
-	}
-	gatewaycodex.PersistAnthropicUsageHeadersIfNeeded(ctx, account, headers,
-		gatewaycodex.AnthropicUsageSnapshotSource, dispatcher)
-}
-
 // applyDispatchedEffectiveUsageFacts 把引擎带出的「最终出站体生效档位 /
 // 思考级别」回填到链面 usage 上下文。派发引擎只更新自己的值拷贝
 // （upstreamdispatch.go 的 usageContext := args.UsageContext），成功终局
@@ -634,13 +609,6 @@ func (c *gatewayChain) handleUpstreamResponse(
 	// text/event-stream content type) with a gateway event.
 	handleAsStream := shouldHandleOpenAIUpstreamResponseAsStreamWithStatus(
 		upstream.Status(), upstream.ContentType(), streamRequest)
-	// Node routes.ts:1554-1556 的 Go 成功面对称位（到达响应管道的 2xx 终态）：
-	// anthropic OAuth 账户的 unified rate limit 头在此 fire-and-forget 持久化
-	// （AI账户Grok用量快照设计 §8.2；非 2xx 终态走 chain_ports.go 失败面；
-	// source 按规格固定 anthropic_unified_headers，不分成功/失败来源）。
-	// nil 派发器与不合格账户在 helper 内静默。
-	persistAnthropicUsageHeadersOnGatewayTraffic(ctx, context.UsageContext.TrafficSource,
-		dispatched.Account, responseHTTPHeaderOf(upstream), c.anthropicUsageHeaders)
 	// D-97（BUG-0175）+ P2：上游响应模型归因。观察器已在 dispatch attempt 内、
 	// 桥转换之前挂到原始上游流（engine.ObserveUpstreamResponseModel 钩子，
 	// Node upstream-attempts.ts:180-210 观察先于 transform），归因的是上游

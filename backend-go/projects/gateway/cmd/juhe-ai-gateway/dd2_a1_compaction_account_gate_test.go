@@ -1,12 +1,11 @@
 package main
 
-// DD2-A1 预算豁免服务端账户锚闸的钉住测试：压缩豁免锚从「客户端自述
-// codexTurn 身份」收窄为「服务端认定的真实上游账户」（用户裁决选①，验收
-// 前提 = 不影响真实 Codex 功能）。验收面逐项钉住：
+// DD2-A1 预算豁免服务端账户锚闸的钉住测试。OAuth 账户退场后豁免已无服务端
+// 账户锚：任何压缩语义请求在 attempt 装配点都把 coordination 覆盖为常规预算。
+// 验收面逐项钉住：
 //
-//   ① 真 codex OAuth 账户压缩请求 → 豁免保持（不限时）；
-//   ② 非 codex 账户 + 伪造头（preflight 已按识别谓词 + codexTurn 辅助条件
-//      授予 Unbounded）→ attempt 覆盖为常规预算（到点掐断）；
+//   ① 任意候选窗（含历史 vendor=gpt 形态 / 钉住恢复轮）→ 常规预算（到点掐断）；
+//   ② 伪造头压缩语义请求 → attempt 覆盖为常规预算（到点掐断）；
 //   ③ T49 用量压缩标记（preflight 冻结）两场景不变；
 //   ④ keepalive 三重门（compactWaitKeepalive）行为不变、与新闸无相互覆盖；
 //   ⑤ 非压缩请求（有界预算）全不受影响；
@@ -50,69 +49,76 @@ func dd2a1PlainLoop(t *testing.T, traceID string) *v1DispatchLoop {
 	return loop
 }
 
-// TestDD2A1RealCodexOAuthWindowKeepsExemption（验收 ①）：真 codex OAuth 档案
-// 账户窗口（Type=oauth + vendor=gpt）压缩请求的豁免原样保持——TimeoutsDisabled
-// 置位、coordination 仍携带 loop.budgets.wall 同一 Unbounded 实例、总时间档位
-// 保持 extended。真 Codex Desktop 走的就是该档案，行为零变化。
-func TestDD2A1RealCodexOAuthWindowKeepsExemption(t *testing.T) {
+// TestDD2A1OAuthRetiredWindowGetsRegularBudget（验收 ①，OAuth 账户退场后口径）：
+// 压缩豁免不再有服务端账户锚——任何候选窗（含 vendor=gpt 历史形态）都必须把
+// coordination 换为常规 wall budget 并复位 TimeoutsDisabled；loop 级 Unbounded
+// 实例与总时间档位保持请求级豁免口径。
+func TestDD2A1OAuthRetiredWindowGetsRegularBudget(t *testing.T) {
 	loop := dd2a1UnboundedLoop(t, "trace_dd2a1_oauth")
 	coordination := loop.newRequestCoordination()
 	window := []gatewaydispatch.AccountCandidate{
-		{ID: "acc_oauth_1", Type: "oauth", VendorCode: "gpt"},
-		{ID: "acc_oauth_2", Type: "oauth", VendorCode: "gpt"},
+		{ID: "acc_oauth_1", VendorCode: "gpt"},
+		{ID: "acc_oauth_2", VendorCode: "gpt"},
 	}
 	loop.applyCompactionExemptionAccountGate(coordination, window)
-	if !coordination.TimeoutsDisabled {
-		t.Fatal("真 codex OAuth 账户窗口必须保持 TimeoutsDisabled=true（豁免不限时）")
+	if coordination.TimeoutsDisabled {
+		t.Fatal("OAuth 账户退场后任何窗口都必须复位 TimeoutsDisabled")
 	}
-	if coordination.GatewayRequestWallBudget != loop.budgets.wall {
-		t.Fatal("豁免保持时 coordination 必须仍携带 loop.budgets.wall 同一实例")
+	if coordination.GatewayRequestWallBudget == loop.budgets.wall || coordination.GatewayRequestWallBudget.Unbounded {
+		t.Fatal("coordination 必须换常规（非 Unbounded）wall budget 实例")
 	}
-	if !coordination.GatewayRequestWallBudget.Unbounded {
-		t.Fatal("豁免保持时 wall budget 必须仍是 Unbounded 实例")
+	if coordination.GatewayRequestWallBudget.BudgetMs != gatewayrouting.DefaultGatewayRequestWallBudgetMs {
+		t.Fatalf("常规预算必须取文本档默认值 %d, got %d",
+			gatewayrouting.DefaultGatewayRequestWallBudgetMs, coordination.GatewayRequestWallBudget.BudgetMs)
+	}
+	if !loop.budgets.wall.Unbounded {
+		t.Fatal("loop.budgets.wall 必须保持 preflight 授予的 Unbounded 实例（闸只覆盖 coordination）")
 	}
 	if coordination.TotalTimeLane != gatewaydispatch.TotalTimeLaneExtended {
 		t.Fatalf("总时间档位必须保持 extended, got %v", coordination.TotalTimeLane)
 	}
 }
 
-// TestDD2A1PinnedOAuthRecoveryReplayKeepsExemption（验收 ① 补充）：BUG-0289
-// 恢复重放轮把候选窗塌缩到钉住账户——钉住账户是真 codex OAuth 档案时，即使
-// 广义窗口混有 API Key 账户，豁免也按钉住账户保持。
-func TestDD2A1PinnedOAuthRecoveryReplayKeepsExemption(t *testing.T) {
+// TestDD2A1PinnedRecoveryReplayGetsRegularBudget（验收 ① 补充）：BUG-0289 恢复
+// 重放轮把候选窗塌缩到钉住账户——OAuth 账户退场后钉住账户也不再获得豁免，
+// coordination 同行走常规预算覆盖。
+func TestDD2A1PinnedRecoveryReplayGetsRegularBudget(t *testing.T) {
 	loop := dd2a1UnboundedLoop(t, "trace_dd2a1_pinned")
 	loop.current.Accounts = []gatewaydispatch.AccountCandidate{
-		{ID: "acc_key", Type: "api_key", VendorCode: "gpt"},
-		{ID: "acc_oauth", Type: "oauth", VendorCode: "gpt"},
+		{ID: "acc_key", VendorCode: "gpt"},
+		{ID: "acc_oauth", VendorCode: "gpt"},
 	}
 	loop.pendingCodexRecovery = &v1PendingCodexEncryptedContentRecovery{AccountID: "acc_oauth"}
 	coordination := loop.newRequestCoordination()
 	if coordination.SameAccountRetry == nil || coordination.SameAccountRetry.Account.ID != "acc_oauth" {
 		t.Fatalf("恢复重放轮必须钉住目标账户: %+v", coordination.SameAccountRetry)
 	}
-	// 广义窗口含非 OAuth 账户；引擎实际窗口已塌缩到钉住账户。
+	// 广义窗口含历史 OAuth 形态账户；引擎实际窗口已塌缩到钉住账户。
 	window := append([]gatewaydispatch.AccountCandidate(nil), loop.current.Accounts...)
 	loop.applyCompactionExemptionAccountGate(coordination, window)
-	if !coordination.TimeoutsDisabled {
-		t.Fatal("钉住真 codex OAuth 账户的重放轮必须保持豁免（TimeoutsDisabled=true）")
+	if coordination.TimeoutsDisabled {
+		t.Fatal("钉住账户重放轮也必须复位 TimeoutsDisabled")
 	}
-	if coordination.GatewayRequestWallBudget != loop.budgets.wall || !loop.budgets.wall.Unbounded {
-		t.Fatal("钉住豁免保持时预算实例必须原样（Unbounded）")
+	if coordination.GatewayRequestWallBudget == loop.budgets.wall || coordination.GatewayRequestWallBudget.Unbounded {
+		t.Fatal("钉住重放轮必须换常规（非 Unbounded）wall budget 实例")
+	}
+	if !loop.budgets.wall.Unbounded {
+		t.Fatal("loop.budgets.wall 必须保持 Unbounded 实例")
 	}
 }
 
 // TestDD2A1NonCodexAccountAttemptGetsRegularBudget（验收 ②）：压缩语义请求
-// （识别谓词 + codexTurn 辅助条件命中，伪造头即可达成）落到非「真实 codex
-// OAuth 档案」账户时，attempt 覆盖为常规预算——TimeoutsDisabled 复位、wall
-// budget 换常规实例（默认 270s，原请求起点起算），到点掐断恢复。
+// （识别谓词 + codexTurn 辅助条件命中，伪造头即可达成）落到任意账户形态时，
+// attempt 覆盖为常规预算——TimeoutsDisabled 复位、wall budget 换常规实例
+// （默认 270s，原请求起点起算），到点掐断恢复。
 func TestDD2A1NonCodexAccountAttemptGetsRegularBudget(t *testing.T) {
 	cases := []struct {
 		label   string
 		account gatewaydispatch.AccountCandidate
 	}{
-		{"gpt_api_key_account", gatewaydispatch.AccountCandidate{ID: "acc_key", Type: "api_key", VendorCode: "gpt"}},
-		{"non_gpt_vendor_oauth_account", gatewaydispatch.AccountCandidate{ID: "acc_xai", Type: "oauth", VendorCode: "xai"}},
-		{"empty_vendor_account", gatewaydispatch.AccountCandidate{ID: "acc_ghost", Type: "oauth", VendorCode: ""}},
+		{"gpt_api_key_account", gatewaydispatch.AccountCandidate{ID: "acc_key", VendorCode: "gpt"}},
+		{"non_gpt_vendor_oauth_account", gatewaydispatch.AccountCandidate{ID: "acc_xai", VendorCode: "xai"}},
+		{"empty_vendor_account", gatewaydispatch.AccountCandidate{ID: "acc_ghost", VendorCode: ""}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.label, func(t *testing.T) {
@@ -156,15 +162,15 @@ func TestDD2A1NonCodexAccountAttemptGetsRegularBudget(t *testing.T) {
 }
 
 // TestDD2A1UsageCompactionExpectedMarkerUntouched（验收 ③）：T49 用量压缩标
-// 记是 preflight 冻结的请求级用量上下文字段，闸触发（非 codex 账户）与不触
-// 发（codex OAuth 账户）两场景都必须原样保留。
+// 记是 preflight 冻结的请求级用量上下文字段，不同账户形态
+// 下都必须原样保留。
 func TestDD2A1UsageCompactionExpectedMarkerUntouched(t *testing.T) {
 	for _, testCase := range []struct {
 		label   string
 		account gatewaydispatch.AccountCandidate
 	}{
-		{"gate_fires_on_api_key_account", gatewaydispatch.AccountCandidate{ID: "acc_key", Type: "api_key", VendorCode: "gpt"}},
-		{"gate_kept_on_codex_oauth_account", gatewaydispatch.AccountCandidate{ID: "acc_oauth", Type: "oauth", VendorCode: "gpt"}},
+		{"gate_fires_on_api_key_account", gatewaydispatch.AccountCandidate{ID: "acc_key", VendorCode: "gpt"}},
+		{"gate_fires_on_gpt_vendor_account", gatewaydispatch.AccountCandidate{ID: "acc_oauth", VendorCode: "gpt"}},
 	} {
 		t.Run(testCase.label, func(t *testing.T) {
 			loop := dd2a1UnboundedLoop(t, "trace_dd2a1_t49")
@@ -203,7 +209,7 @@ func TestDD2A1KeepaliveTripleGateUntouchedByBudgetGate(t *testing.T) {
 	}
 	coordination := loop.newRequestCoordination()
 	loop.applyCompactionExemptionAccountGate(coordination, []gatewaydispatch.AccountCandidate{
-		{ID: "acc_key", Type: "api_key", VendorCode: "gpt"},
+		{ID: "acc_key", VendorCode: "gpt"},
 	})
 	if coordination.TimeoutsDisabled {
 		t.Fatal("前置失效：闸应已触发（TimeoutsDisabled 复位）")
@@ -223,8 +229,8 @@ func TestDD2A1PlainBoundedRequestIsNoop(t *testing.T) {
 		t.Fatal("前置：有界预算不得置位 TimeoutsDisabled")
 	}
 	loop.applyCompactionExemptionAccountGate(coordination, []gatewaydispatch.AccountCandidate{
-		{ID: "acc_key", Type: "api_key", VendorCode: "gpt"},
-		{ID: "acc_oauth", Type: "oauth", VendorCode: "gpt"},
+		{ID: "acc_key", VendorCode: "gpt"},
+		{ID: "acc_oauth", VendorCode: "gpt"},
 	})
 	if coordination.GatewayRequestWallBudget != loop.budgets.wall {
 		t.Fatal("有界预算请求的预算实例必须原样（闸零操作）")
@@ -245,7 +251,7 @@ func TestDD2A1MediaAndBridgeExclusionSurfacesUnchanged(t *testing.T) {
 		loop := dd2a1PlainLoop(t, "trace_dd2a1_media")
 		coordination := loop.newRequestCoordination()
 		loop.applyCompactionExemptionAccountGate(coordination, []gatewaydispatch.AccountCandidate{
-			{ID: "acc_key", Type: "api_key", VendorCode: "gpt"},
+			{ID: "acc_key", VendorCode: "gpt"},
 		})
 		if coordination.GatewayRequestWallBudget != loop.budgets.wall || coordination.TimeoutsDisabled {
 			t.Fatal("媒体 lane 有界预算请求闸必须零操作")

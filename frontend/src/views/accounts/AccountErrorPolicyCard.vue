@@ -214,13 +214,11 @@ type DisplayRule = {
 }
 
 const props = withDefaults(defineProps<{
-  accountType?: string
   baseUrl?: string
   providerCode?: string
   readonly?: boolean
   inheritedErrorPolicyRules?: AccountErrorPolicyInheritedRule[]
 }>(), {
-  accountType: '',
   baseUrl: '',
   providerCode: '',
   readonly: false,
@@ -247,7 +245,6 @@ const displayRules = computed<DisplayRule[]>(() => [
 ])
 const enabledRuleCount = computed(() => displayRules.value.filter((item) => item.rule.enabled !== false).length)
 const contextGuide = computed(() => resolveAccountErrorPolicyContextGuide({
-  accountType: props.accountType,
   baseUrl: props.baseUrl,
   providerCode: props.providerCode
 }))

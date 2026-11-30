@@ -222,7 +222,7 @@ func TestR7AProjectTrustFailureEntersHealthRetryChain(t *testing.T) {
 		// Target 形态与 TestRuntimeFullRunFormsUniversalEvidenceBothWays 一致：
 		// 携带 provider/profile 使目标落在目录内，full 运行执行完整探针族
 		// （catalog 外目标只跑 protocol_consistency 子集，证据不形成）。
-		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", CredentialType: "api_key", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
+		return Target{Endpoint: server.URL, TargetName: "Runtime Account", TargetOwnerSystemAccountID: "sys", GroupID: "group-runtime", Protocol: modelcheckprofile.ProtocolOpenAIResponses, Prompt: "hello", UpstreamModel: "gpt-5.6-sol", ProviderCode: "openai", ProviderProtocolProfileID: "profile_openai_openai_v1", ConfigRevision: "cfg-1", DispatchRevision: 3, SourceConfigRevision: "src-1", SourceDispatchRevision: 4}, nil
 	}}
 	request := w14mQuickRequest()
 	request.Profile = "full"

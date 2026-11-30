@@ -40,9 +40,6 @@ import (
 // ---- 探针构建器错误臂 ----
 
 func TestW14fProbeBuilderArms(t *testing.T) {
-	if _, err := BuildOpenAIOAuthCodexTool("", true); err == nil {
-		t.Fatalf("空模型的 Codex tool 构建应报错")
-	}
 	// 空 endpointMode 回落 BuildBasic（194）。
 	if _, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "w14f-m", "w14f-p", ""); err != nil {
 		t.Fatalf("空模式应回落基础构建: %v", err)
@@ -96,11 +93,6 @@ func TestW14fSuiteHelperArms(t *testing.T) {
 	// 空 Suite 的 probeMode → 无默认模式（549）。
 	if mode, stream, err := (Suite{}).probeMode(); err != nil || mode != "" || stream {
 		t.Fatalf("空 Suite probeMode: %q %v %v", mode, stream, err)
-	}
-	// Codex 适配器的 tunedBasic 直达基础形状（595）。
-	codex := Suite{Adapter: AdapterOpenAIOAuthCodex, Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-	if request, err := codex.tunedBasic("w14f-m", "w14f-p", "responses_json", false, 16, 0); err != nil || request.Path != "/responses" {
-		t.Fatalf("codex tunedBasic: %+v %v", request, err)
 	}
 }
 

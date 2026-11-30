@@ -65,7 +65,6 @@ type ModelMapping struct {
 type View struct {
 	AccountID       string
 	AccountName     string
-	Type            string // api_key | oauth | google_oauth
 	Status          string
 	ProviderCode    string
 	ProtocolCode    string
@@ -97,7 +96,7 @@ type View struct {
 	BaseURL             string
 	Credentials         map[string]any
 	APIKeyEntries       []KeyEntry
-	SelectedAPIKey      string // 默认凭据（oauth 取 access_token）
+	SelectedAPIKey      string // 默认凭据（无 Key 池条目时使用）
 	FixedKey            *KeyEntry
 	QuotaRecoveryPolicy map[string]any
 	// NormalizeEndpointModes 是 credentials.supported_endpoint_modes 归一化后的
@@ -245,19 +244,15 @@ func (s *Service) ManualDiagnostics(ctx context.Context, view *View, limited boo
 		return nil, nil, errors.New("探针视图缺失")
 	}
 	staged := s.withScheduleForView(view)
-	if view.Type == "api_key" && len(view.APIKeyEntries) > 1 {
+	if len(view.APIKeyEntries) > 1 {
 		return staged.probePoolDetailed(ctx, view, limited)
 	}
 	if len(view.APIKeyEntries) > 0 {
 		observation, err := staged.probeFixedKey(ctx, view, &view.APIKeyEntries[0], limited)
 		return observation, nil, err
 	}
-	// oauth / google_oauth：单凭据（SelectedAPIKey = access_token / refresh_token）。
-	// Node 等价：runAccountApiKeyPoolTestIfNeeded 对非 api_key 账户返回
-	// undefined（account-test-task-queue.service.ts type !== 'api_key'），
-	// 回落 testOpenAIAccountWithDiagnosticRetries 的单凭据分级臂，凭据由
-	// 网关按账户类型解析为 OAuth access token（didRefreshToken 比对的
-	// resolved.apiKey）。entry=nil 表示"使用 SelectedAPIKey"。
+	// 无 Key 池条目：回落到调用方给定的默认凭据（entry=nil 表示"使用
+	// SelectedAPIKey"）。
 	observation, err := staged.probeFixedKey(ctx, view, nil, limited)
 	return observation, nil, err
 }
@@ -493,20 +488,17 @@ func protocolCodeForView(view *View) string {
 
 // upstreamAuthStrategy 是账户视图到信封认证策略的映射（信封统一设计 §6 M4
 // 取证，W4 起经 Spec.Auth 供 Build 统一写入认证头），取证自原 executeAttempt
-// 的认证头分支与流式 accept 覆盖规则：
-//   - view.Type oauth（OpenAI OAuth，含 anthropic 协议账户）与 google_oauth：
-//     Bearer + 纯流式 accept，即 AuthOAuth 的信封语义（§4.1 口径：google_oauth
-//     非 Code Assist 同为纯流式，与 F4 W4 统一）；
-//   - anthropic api-key：x-api-key；GLM anthropic 档案改用 Bearer
-//     （AuthBearer，api-key 形态双 accept）；
+// 的认证头分支与流式 accept 覆盖规则（OAuth 账户形态已随
+// PLAN-20261130T030430596Z 退场，账户只剩 API Key 一种形态）：
+//   - anthropic api-key：x-api-key；GLM anthropic 与 Kimi（moonshot）
+//     anthropic 兼容档案改用 Bearer（AuthBearer，api-key 形态双 accept）；
 //   - gemini api-key：x-goog-api-key；
 //   - 其余 OpenAI 形态：Bearer。
 func upstreamAuthStrategy(view *View) upstreamenvelope.AuthStrategy {
 	switch {
-	case view.Type == "oauth" || view.Type == "google_oauth":
-		return upstreamenvelope.AuthOAuth
 	case isAnthropicProtocol(view):
-		if view.ProviderProtocolProfileID == "profile_glm_coding_anthropic_v1" {
+		switch view.ProviderProtocolProfileID {
+		case "profile_glm_coding_anthropic_v1", "profile_moonshot_anthropic_v1":
 			return upstreamenvelope.AuthBearer
 		}
 		return upstreamenvelope.AuthAnthropicAPIKey
@@ -553,24 +545,17 @@ func (s *Service) executeAttempt(ctx context.Context, view *View, entry *KeyEntr
 	// 系统客户端身份头保留调用方职责（§9.4：是否上收由 M2–M5 另行裁决）：
 	// 在 Build 之后应用；A/B 形态 Build 已写 Codex UA，本调用对已带 UA 的
 	// 请求保持沉默（upstreamidentity 契约），不会覆盖身份头。
-	applyProbeIdentityHeaders(httpReq.Header, probeIdentityInput(routedView, httpReq), identitySnapshot)
+	applyProbeIdentityHeaders(httpReq.Header, probeIdentityInput(routedView, httpReq))
 	// 发送前目标 URL 校验（SEC-03）：代理分支的 transport DialGuard 只校验
 	// 代理主机，目标由代理解析；strict 模式下只有解析结果全部命中内网/保留段
 	// 才在本地拒绝（混合解析放行），直连与 socks5 本地解析只使用校验通过的地址。
 	if targetErr := s.validateProbeTarget(ctx, httpReq); targetErr != nil {
 		return nil, targetErr
 	}
-	// 探针评分跟随请求编码形态（§9.4 2026-10-12 W3 裁决）：A 形态恒 SSE、
-	// Code Assist 线真相恒 SSE——responses_json / generate_content_json 只是
-	// 账户配置模式名，分类模式按请求形态钉住为对应 SSE 端点，禁止"先试
-	// JSON 失败再试 SSE"的 fallback；其余形态按账户配置模式分类。
+	// OAuth A 形态与 Gemini Code Assist 形态已随 PLAN-20261130T030430596Z
+	// 退场：账户只剩 API Key 一种形态，评分按账户配置模式分类（B 形态
+	// codex_responses 的 JSON/SSE 也由账户配置模式决定）。
 	classifyMode := endpointMode
-	switch {
-	case isOAuthCodexForm(routedView, endpointMode):
-		classifyMode = ModeResponsesSSE
-	case isCodeAssistForm(routedView, endpointMode):
-		classifyMode = ModeGenerateContentSSE
-	}
 
 	var firstByteAt time.Time
 	startedAt := s.now()
@@ -1147,9 +1132,6 @@ func endpointOrderForView(view *View) []EndpointMode {
 	if isGeminiProtocol(view) {
 		return EndpointModeOrderGemini()
 	}
-	if view.Type == "oauth" {
-		return EndpointModeOrderOAuth()
-	}
 	return EndpointModeOrderOpenAI()
 }
 
@@ -1309,31 +1291,11 @@ func resolveTestModel(view *View, explicitModel string) (string, error) {
 	return healthModel, nil
 }
 
-// isOAuthCodexForm 判定 A 形态账户视图（OAuth Codex，§9.1-A）：oauth +
-// profile_gpt_openai_v1 + responses 模式（固定上游 /responses 只在该档案下
-// 成立，与本包原 buildUpstreamURL / buildTestRequest 的路由分支同口径）。
-// 请求构造与响应评分（classifyMode）共用本判定。
-func isOAuthCodexForm(view *View, mode EndpointMode) bool {
-	return view.Type == "oauth" &&
-		view.ProviderProtocolProfileID == "profile_gpt_openai_v1" &&
-		(mode == ModeResponsesJSON || mode == ModeResponsesSSE)
-}
-
-// isCodeAssistForm 判定 Gemini Code Assist / Google One 形态（§9.1）：仅
-// generateContent 形态改道内部端点（与原 buildTestRequest 分支同口径：
-// interactions / audio_speech 不包装）。请求恒 SSE，响应评分共用本判定。
-func isCodeAssistForm(view *View, mode EndpointMode) bool {
-	return isGeminiProtocol(view) && view.Type == "google_oauth" &&
-		(mode == ModeGenerateContentJSON || mode == ModeGenerateContentSSE) &&
-		(credentialText(view.Credentials, "oauth_type") == "code_assist" || credentialText(view.Credentials, "oauth_type") == "google_one")
-}
-
 // isCodexCompatibilityForm 判定 B 形态（codex_responses 兼容画像，§9.1-B）：
-// API Key + ClientCompatibility + responses 模式。A 形态优先——oauth 账户即使
-// 携带 codex_responses 也按 A 处理（§9.1 矩阵无第四形态，W3 同规）。
+// API Key + ClientCompatibility + responses 模式。OAuth A 形态已随
+// PLAN-20261130T030430596Z 退场，本判定是唯一的 Codex 请求形态。
 func isCodexCompatibilityForm(view *View, mode EndpointMode) bool {
-	return !isOAuthCodexForm(view, mode) &&
-		view.ClientCompatibility == "codex_responses" &&
+	return view.ClientCompatibility == "codex_responses" &&
 		(mode == ModeResponsesJSON || mode == ModeResponsesSSE)
 }
 
@@ -1371,25 +1333,17 @@ func probeIdentityInput(view *View, request *http.Request) upstreamidentity.Inpu
 	return upstreamidentity.Input{
 		ProviderCode:              view.ProviderCode,
 		ProviderProtocolProfileID: view.ProviderProtocolProfileID,
-		CredentialType:            view.Type,
-		OAuthType:                 credentialText(view.Credentials, "oauth_type"),
 		UpstreamHostname:          request.URL.Hostname(),
 	}
 }
 
-// applyProbeIdentityHeaders 应用系统客户端身份头（请求内身份快照，2026-11-06）：
-// Anthropic 家族 OAuth 探针一次请求构造消费两个身份值——头 UA 与 body
-// cc_version。ApplySystemClientHeaders 先按既有语义落齐完整 Claude Code 头
-// 集合（UA 取 Effective*），随后用同一份请求内快照派生的 UA 原位覆盖，两处
-// 身份值不再被热刷新拆散；其余家族分支单值取值，继续走 Effective*，不在
-// 迁移范围。调用方已设置显式 User-Agent 时沉默语义保持不变（不覆盖，A/B
-// 形态 Build 已写 Codex UA 的请求不受影响）。
-func applyProbeIdentityHeaders(headers http.Header, input upstreamidentity.Input, identitySnapshot upstreamidentity.Snapshot) {
-	callerSetUserAgent := strings.TrimSpace(headers.Get("User-Agent")) != ""
+// applyProbeIdentityHeaders 应用系统客户端身份头。OAuth 账户形态已随
+// PLAN-20261130T030430596Z 退场：账户只剩 API Key 一种形态，Anthropic
+// 家族 API Key 按 BUG-0201 不注入任何 Claude 客户端身份，其余家族分支
+// 单值取值走 Effective*。调用方已设置显式 User-Agent 时沉默语义保持不变
+//（B 形态 Build 已写 Codex UA 的请求不受影响）。
+func applyProbeIdentityHeaders(headers http.Header, input upstreamidentity.Input) {
 	upstreamidentity.ApplySystemClientHeaders(headers, input)
-	if !callerSetUserAgent {
-		identitySnapshot.OverwriteAnthropicOAuthUserAgent(headers, input)
-	}
 }
 
 // buildProbeSpec 把账户视图与 endpoint 形态映射为信封 Spec 输入（§9.1 三形态
@@ -1397,8 +1351,6 @@ func applyProbeIdentityHeaders(headers http.Header, input upstreamidentity.Input
 // messages 形态 body 的 cc_version 消费（请求内身份快照：由调用方从同一份
 // Snapshot 派生传入）。
 func buildProbeSpec(view *View, mode EndpointMode, model string, challenge OutputChallenge, apiKey string, claudeCodeVersion string) (upstreamenvelope.Spec, error) {
-	oauthCodex := isOAuthCodexForm(view, mode)
-	codeAssist := isCodeAssistForm(view, mode)
 	codexCompatibility := isCodexCompatibilityForm(view, mode)
 	envelopeMode := upstreamenvelope.EndpointMode(mode)
 	// gemini 协议的 audio_speech 探针按 generateContent 形态承载（gemini 上游
@@ -1496,38 +1448,17 @@ func buildProbeSpec(view *View, mode EndpointMode, model string, challenge Outpu
 			{Key: "model", Value: model},
 			{Key: "input", Value: []map[string]any{{"role": "user", "content": []map[string]any{{"type": "input_text", "text": challenge.Prompt}}}}},
 			{Key: "instructions", Value: probeInstructions()},
-		}
-		// A 形态 stream 由 wrapCodexResponses 强制写 true（§9.1-A 恒 SSE，
-		// responses_json 只是账户配置模式名）。
-		if !oauthCodex {
-			fields = append(fields, upstreamenvelope.BodyField{Key: "stream", Value: mode.streaming()})
-		}
-		// C 形态 OAuth 账户的 responses 请求现状携带 store=false；A/B 形态
-		// 由适配器包装统一注入。
-		if view.Type == "oauth" && !oauthCodex && !codexCompatibility {
-			fields = append(fields, upstreamenvelope.BodyField{Key: "store", Value: false})
+			{Key: "stream", Value: mode.streaming()},
 		}
 		spec.BodyFields = fields
 	}
-	// 形态映射与预算（§9.1 矩阵）。
+	// 形态映射与预算（§9.1 矩阵；OAuth A 形态与 Gemini Code Assist 形态已随
+	// PLAN-20261130T030430596Z 退场，账户只剩 API Key 的 C/B 形态）。
 	switch {
-	case oauthCodex:
-		// A 形态（OAuth Codex）：固定上游 /responses、强制 SSE、openai-beta
-		// 缺省补齐、身份头集合与 Codex 归一化（删 tuning 字段、store=false、
-		// stream=true、gpt-5.6-* 修复）全部由 Build 承担；BudgetNone（§4.3
-		// Codex 例外，原 A 形态 body 的 max_output_tokens 随归一化删除）。
-		identity, err := newCodexIdentity()
-		if err != nil {
-			return upstreamenvelope.Spec{}, err
-		}
-		spec.Adapter = upstreamenvelope.AdapterOpenAIOAuthCodex
-		spec.CodexIdentity = identity
-		spec.Budget = upstreamenvelope.BudgetNone
-		spec.Auth.Strategy = upstreamenvelope.AuthOAuth
 	case codexCompatibility:
-		// B 形态（codex_responses 兼容画像）：保留档案预算字段（不继承 A 的
-		// BudgetNone 例外）；身份头/Lite 头/client_metadata/prompt_cache_key
-		// 全由 Build 依同一份 Spec.CodexIdentity 承担（§9.3 单源，替代原
+		// B 形态（codex_responses 兼容画像）：保留档案预算字段；身份头/Lite
+		// 头/client_metadata/prompt_cache_key 全由 Build 依同一份
+		// Spec.CodexIdentity 承担（§9.3 单源，替代原
 		// applyCodexCompatibilityPayload 的第二套身份）。
 		identity, err := newCodexIdentity()
 		if err != nil {
@@ -1538,45 +1469,18 @@ func buildProbeSpec(view *View, mode EndpointMode, model string, challenge Outpu
 		spec.Budget = upstreamenvelope.BudgetBounded(upstreamenvelope.DefaultProbeOutputTokens)
 		spec.Auth.Strategy = upstreamenvelope.AuthBearer
 	default:
-		// C 形态与 Code Assist：预算按 catalog 条目解析（文本 1024 既有语义；
+		// C 形态：预算按 catalog 条目解析（文本 1024 既有语义；
 		// images/audio/interactions 契约无预算字段返回 none，不伪造兜底；
 		// gemini audio_speech 已显式声明 none）。
 		spec.Auth.Strategy = upstreamAuthStrategy(view)
-		if codeAssist {
-			// Code Assist 线真相恒 SSE：改道 /v1internal:streamGenerateContent?alt=sse
-			//（wrapGeminiCodeAssist 承担路径与 {model, project, request} 三字段
-			// 包装，project 经 Spec.Project），Accept 按流式端点解析，不看账户
-			// 配置模式名（§9.2-7/§9.4 W3 裁决同规）。
-			spec.Adapter = upstreamenvelope.AdapterGeminiCodeAssist
-			spec.EndpointMode = upstreamenvelope.ModeGenerateContentSSE
-			project := credentialText(view.Credentials, "project_id")
-			if project == "" {
-				return upstreamenvelope.Spec{}, errors.New("Gemini Code Assist / Google One 缺少 project_id")
-			}
-			spec.Project = project
-		}
+		// 调用方已显式声明预算（gemini audio_speech 的 BudgetNone）时必须保留，
+		// 不得被 catalog 的 generate_content 文本预算覆盖。
 		if spec.Budget == (upstreamenvelope.BudgetPolicy{}) {
 			budget, err := upstreamenvelope.ResolveBudgetPolicy(spec.EndpointMode, "", spec.Adapter)
 			if err != nil {
 				return upstreamenvelope.Spec{}, err
 			}
 			spec.Budget = budget
-		}
-	}
-	// OAuth 伴随头（现状口径，与形态无关地保留）：
-	//   - chatgpt-account-id：openai 协议 OAuth 账户（空/gpt 档案）携带，值取
-	//     credentials account_id，回落 chatgpt_user_id；
-	//   - x-goog-user-project：gemini 协议 google_oauth 账户（含 Code Assist）
-	//     携带 quota_project_id。
-	if view.Type == "oauth" && !isAnthropicProtocol(view) && !isGeminiProtocol(view) &&
-		(view.ProviderProtocolProfileID == "" || view.ProviderProtocolProfileID == "profile_gpt_openai_v1") {
-		if accountID := firstNonEmpty(credentialText(view.Credentials, "account_id"), credentialText(view.Credentials, "chatgpt_user_id")); accountID != "" {
-			spec.Auth.ExtraHeaders["chatgpt-account-id"] = accountID
-		}
-	}
-	if isGeminiProtocol(view) && view.Type == "google_oauth" {
-		if quotaProject := credentialText(view.Credentials, "quota_project_id"); quotaProject != "" {
-			spec.Auth.ExtraHeaders["x-goog-user-project"] = quotaProject
 		}
 	}
 	return spec, nil

@@ -22,7 +22,7 @@ import (
 // SQL 改写为 `$n`，到达本层的 SQL 不含 `?`，驱动层无可改写、原样透传；遗漏
 // bind() 时由本层兜底改写。两层互不干扰，输出等价。已改写为 `$n` 的 SQL 不
 // 含 `?`，各局部改写实现（cleanuprepo 的 DB.Bind、circuitstore 的 boundDB、
-// accountquality 的 dollarize、oauthrefresh/recordmaintenance 的局部器）先于
+// accountquality 的 dollarize、accountops/recordmaintenance 的局部器）先于
 // 本层执行时两层同样互不干扰。
 //
 // 前置约束：本 driver 覆盖范围内的 SQL 不允许把 `?` 用作字符串字面量内容

@@ -80,7 +80,6 @@ type provisionInstanceRow struct {
 	credentialFingerprint       *string
 	providerCode                string
 	providerProtocolProfile     string
-	accountType                 string
 	concurrencyLimit            int
 	continuousProbeEnabled      int
 	healthCheckSupportedModelID string
@@ -102,7 +101,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 	row := &provisionInstanceRow{}
 	err := f.db.QueryRow(fixtureBind(`SELECT id, system_account_id, name, status, schedulable,
 		credentials_encrypted, credential_fingerprint, COALESCE(vendor_code, '') AS provider_code, '' AS provider_protocol_profile_id,
-		account_type AS type, concurrency_limit,
+		concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, COALESCE(health_check_supported_model_id, ''), health_check_endpoint_mode,
 		capability_domain,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
@@ -110,7 +109,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 		FROM accounts WHERE authorization_instance_authorization_id = ?`), runtimeID).
 		Scan(&row.id, &row.systemAccountID, &row.name, &row.status, &row.schedulable,
 			&row.credentialsEncrypted, &row.credentialFingerprint, &row.providerCode, &row.providerProtocolProfile,
-			&row.accountType, &row.concurrencyLimit,
+			&row.concurrencyLimit,
 			&row.continuousProbeEnabled, &row.healthCheckSupportedModelID, &row.healthCheckEndpointMode,
 			&row.capabilityDomain,
 			&row.sourceAccountID, &row.authorizationID, &row.ownerSystemAccountID,
@@ -160,9 +159,9 @@ func TestProvisionInstanceOnClaimWithTargetGroup(t *testing.T) {
 	}
 	// 供应商解耦（设计 §9.11）：provider 身份取 vendor_code，档案列已退役。
 	// revision 38：协议身份不落库，实例行无协议列可断言（来源协议派生锚其有效
-	// 连接，读面在查询时现算），继承断言收敛到 vendor_code/account_type。
-	if row.providerCode != "gpt" || row.providerProtocolProfile != "" ||
-		row.accountType != "oauth" {
+	// 连接，读面在查询时现算）；revision 39 删除 account_type 后继承断言只剩
+	// vendor_code 与空档案投影。
+	if row.providerCode != "gpt" || row.providerProtocolProfile != "" {
 		t.Fatalf("provider inheritance: %+v", row)
 	}
 	if row.concurrencyLimit != 7000 || row.continuousProbeEnabled != 1 ||

@@ -371,13 +371,13 @@
 
 | 项 | 理由 |
 | --- | --- |
-| `/v1/completions` | 遗留补全协议；我们九家供应商仅部分支持且已被 Chat/Responses 覆盖。按需以透传加法接入，不进入规范面 |
+| `/v1/completions` | 遗留补全协议；我们十家供应商仅部分支持且已被 Chat/Responses 覆盖。按需以透传加法接入，不进入规范面 |
 | `/v1/moderations` | 仅 OpenAI 有；平台侧内容安全由"安全策略"承担，重复建设 |
 | `/v1/images/variations` | 上游几乎无对应能力 |
 | `/v1/videos/{id}/remix` | 低频；且需引用原任务产物，零存储下语义复杂 |
 | `/v1/tasks/*` 插件任务面 | 依附 JS 插件体系；我们以 `/v1/video/generations` + content 覆盖同类需求 |
 | `/v1/tools/search|fetch`、`/v1/alpha/search` | 厂商私有能力（DeepSeek/Codex），不是可替换协议 |
-| `/mj/*`、Suno | 供应商不在注册表（九家真实厂商），接入即违背供应商边界 |
+| `/mj/*`、Suno | 供应商不在注册表（十家真实厂商），接入即违背供应商边界 |
 | `/v1/engines/{model}/embeddings` | Gemini 遗留形态，无客户端依赖 |
 | `vendorBody` | 绕过参数归一/审计/多厂商隔离（§5.2） |
 | JS 插件运行时 | 见 §5.3 |
@@ -409,7 +409,7 @@ new-api 用 JS 插件把"供应商协议"变成数据（`meta/routes/protocols`�
 | 测试 | 插件契约 + E2E | 纯函数单测 + Mock 上游 |
 | 风险面 | 脚本执行、热加载、跨版本兼容 | 无 |
 
-结论：不引入 JS 运行时（成本/风险远大于收益，且我们只服务九家固定厂商）。若未来厂商数量显著增长，再按"声明式协议描述符（数据，不是脚本）"单独立项，**不**直接搬 JS 引擎。
+结论：不引入 JS 运行时（成本/风险远大于收益，且我们只服务十家固定厂商）。若未来厂商数量显著增长，再按"声明式协议描述符（数据，不是脚本）"单独立项，**不**直接搬 JS 引擎。
 
 ### 5.4 新增一个协议面的接入清单（可重复流程）
 
@@ -532,7 +532,7 @@ new-api 用 JS 插件把"供应商协议"变成数据（`meta/routes/protocols`�
 - **Mock/测试**：mock 上游新增 `/v1/rerank`、`/compatible-mode/v1/embeddings`、qwen DashScope rerank 路径与响应；新增 `gatewayrerank` 单测、`chain_rerank_test.go`、`chain_embeddings_test.go`、能力/注册表/schema/种子钉值测试，并补安全策略、方法/路径门、qwen 词表归一、健康检查白名单、价格锚点、目录行输入 token 结算与前端能力域用例；测试夹具 CHECK 词表统一 25→27。
 - **复审收口（2026-11-21 第二轮独立复审）**：
   - Gemini OpenAI Chat 按窄 preset 收口：连接注册表与《Gemini账号接入》只开放 chat 对，后端 `geminiOpenAIChatVocabulary()` 与前端 `endpointModesForProfile` 同口径，不再放行 `embeddings_json`；Gemini 向量能力由 native 档案 `embed_content` 承载，未臆造上游 OpenAI 兼容 embeddings。
-  - OpenAI OAuth 写侧只保留 responses 对：前端端点模式与模型下拉同步收窄，chat-only 模型不再出现在 OAuth 下拉（回归脚本补断言）。
+  - （历史，2026-11-30 已退场）OpenAI OAuth 写侧只保留 responses 对：前端端点模式与模型下拉同步收窄，chat-only 模型不再出现在 OAuth 下拉（回归脚本补断言）。
   - `RequestSupportedEndpointMode` 路径统一小写后再匹配，`/v1/Embeddings`、`/v1/RERANK` 与协议门/链守卫行为一致；Gemini camelCase token 的匹配同步小写化。
   - 健康检查前端选项与后端 27 值白名单同集（含 `video_get`/`video_content`/`video_cancel`、`audio_job_*`、`count_tokens`/`embed_content`/`message_token_counting` 等记录型值）：本批新增 `embeddings_json`/`rerank_json` 可展示与选择，并补长音频任务与 realtime 默认回退用例。
   - 导入协议回归移除 `POST /rerank`（OpenAI 公共 operation templates 16 条），健康检查列表与计数改为动态断言；火山/通义接入文档的 embeddings 路径与默认健康检查集表述回正。
@@ -540,8 +540,8 @@ new-api 用 JS 插件把"供应商协议"变成数据（`meta/routes/protocols`�
 - **补充复审修复（2026-11-21）**：
   - Gemini native secret 投影词表补 `embed_content`，并新增与 `accountscore.GeminiEndpointModeValues` 的逐值一致性测试；避免 legacy credentials 回退静默丢向量声明，或仅声明 `embed_content` 时被过滤成空集后按“无约束”放行。
   - 输入-only 用量零计费：`gatewayopenai.ExtractUsage` 在输入、输出均为 0/缺失且 `total_tokens>0` 时把 total 回填为输入（输出非零时不回填，避免把 chat output 当输入）；rerank `normalizeUsage` 改为非零优先、全零保留，并补 `prompt_tokens:0`/`input_tokens:0`/仅 total/`total_tokens:0` 用例。
-  - 批量编辑健康检查白名单改为复用 `accountscore.AccountHealthCheckEndpointModes`（UI 可选即后端可存），`supportedEndpointModes` 上限 13→27；补批量校验测试。
-  - 运行时 endpoint mode 归一补两处：OAuth 对存量显式 chat 声明同样收窄为 Responses 对；qwen/volcengine 无 mode 事实时回落 chat 对，不再回落含 Responses 的 OpenAI 缺省集。
+  - （历史）批量编辑健康检查白名单改为复用 `accountscore.AccountHealthCheckEndpointModes`（UI 可选即后端可存），当时 `supportedEndpointModes` 上限 13→27；2026-11-30 协议单选改造后批量编辑不再接受 `supportedEndpointModes`，提交按「批量编辑参数无效」返回 400。
+  - （历史，OAuth 已退场）运行时 endpoint mode 归一补两处：OAuth 对存量显式 chat 声明同样收窄为 Responses 对；qwen/volcengine 无 mode 事实时回落 chat 对，不再回落含 Responses 的 OpenAI 缺省集。
   - rerank `return_documents=true` 时上游 `document:null`/空串/空对象按请求原文回填；`stream` 非布尔值（`"true"`/`1`）按非法流式 400；补用例。
 - **向量/重排独立域拆分（2026-11-21 后续变更，[AI账户能力域向量重排拆分设计](AI账户能力域向量重排拆分设计.md)）**：本批把 `embeddings_json`/`rerank_json` 写为 chat 域 lane 成员（15 值锚集）的形态升级为独立落库能力域——`accounts.capability_domain` 四值→六值（新增 `embedding`/`rerank`，schema revision 28→29）、chat 域锚集 15→13、两域 lane 各单值（embedding=`embeddings_json`、rerank=`rerank_json`），推导规则升级 ruleVersion 1→2（纯单值声明落新域、混合声明进迁移失败清单）；新域恒连接测试（不进 J1、无人工测试模板，延续本批边界），默认健康检查形态 embedding→`embeddings_json`、rerank→`rerank_json`；AI 账户菜单六项、模型广场分类六类、调度偏好新域「无调度偏好」占位；本端点候选账户相应收窄为对应域账户，`/v1` 派发链零改动。
 - **已知边界（本批未改）**：secret 投影以 `account_endpoint_modes` 为事实源（写入侧已按域∩preset 收窄），仅无 mode 行的 legacy 数据走 credentials 回退；GLM/Gemini OpenAI Chat 的 legacy 显式声明不做逐供应商二次收窄，避免部署后静默改变既有路由。`/v1/embeddings`、`/v1/rerank` 的模型目录 `mode` 校验尚未进入候选过滤，错误模型组合目前由上游 4xx 返回而非本地 404；列入 §7.3 后续项。
@@ -552,7 +552,7 @@ new-api 用 JS 插件把"供应商协议"变成数据（`meta/routes/protocols`�
 2. `go build ./projects/gateway/... ./projects/jobs/... ./projects/maintenance/... ./shared/contracts/... ./shared/platform/...` 通过。
 3. 前端 `pnpm typecheck`、`test:account-import-protocol`、`test:help-content`、`test:account-health-check-endpoint-mode`、`test:account-test-protocols`、`test:provider-model-formatters`、`test:xai-account-capability`、`test:provider-auth-account-capability` 与 `vitest accountCapabilityDomains`（72 项）通过。
 4. 候选按 `rerank_json`/`embeddings_json` 过滤（未声明账户 503）由 `RequestSupportedEndpointMode` + 既有 dispatch 候选过滤覆盖；完整 fullchain E2E 未在本批执行（需 dev PG/Redis 与验收窗口）。
-5. **并发边界（2026-11-21 复核）**：本批交付期间 schema 整包曾因并行 T215 revision 28 未完成而失败（718 vs 631、statement 346 未守卫）；最新复核 T215 已补齐 DDL golden 与守卫，`go test ./projects/maintenance/internal/schema/ -count=1` 整包通过（117s）。当前 `contracts.SchemaRevision=28`，发布基线已包含 T215；本批 revision 27 不再有单独发布窗口，须待 T215 按其设计完成验收后，以合并批次发布。本批定向用例与全模块 `go build` 均通过。
+5. **并发边界（2026-11-21 复核）**：本批交付期间 schema 整包曾因并行 T215 revision 28 未完成而失败（718 vs 631、statement 346 未守卫）；最新复核 T215 已补齐 DDL golden 与守卫，`go test ./projects/maintenance/internal/schema/ -count=1` 整包通过（117s）。该批复核时点 `contracts.SchemaRevision=28`（现行已推进至 39），发布基线已包含 T215；本批 revision 27 不再有单独发布窗口，须待 T215 按其设计完成验收后，以合并批次发布。本批定向用例与全模块 `go build` 均通过。
 
 ### 7.3 P2 剩余：图像/音频规范化与厂商 adapter
 

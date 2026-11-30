@@ -51,11 +51,10 @@ func TestFetchOpenAIModelsPathAndBearerHeader(t *testing.T) {
 	}))
 	defer server.Close()
 	ids, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
-		BaseURL:        server.URL + "/v1",
-		ProtocolCode:   "openai",
-		Credential:     "sk-test",
-		CredentialType: "api_key",
-		Doer:           server.Client(),
+		BaseURL:      server.URL + "/v1",
+		ProtocolCode: "openai",
+		Credential:   "sk-test",
+		Doer:         server.Client(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -93,11 +92,11 @@ func TestFetchAnthropicModelsUsesXAPIKeyHeader(t *testing.T) {
 	defer server.Close()
 	// R3：base 必须携带版本根（旧行为无根自动补 /v1 已随 R1 删除）。
 	ids, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
-		BaseURL:        server.URL + "/v1",
-		ProtocolCode:   "anthropic",
-		Credential:     "ak-key",
-		CredentialType: "api_key",
-		Doer:           server.Client(),
+		BaseURL:      server.URL + "/v1",
+		ProtocolCode: "anthropic",
+		Credential:   "ak-key",
+
+		Doer: server.Client(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,11 +129,11 @@ func TestFetchGeminiModelsUsesV1BetaAndGoogKeyHeader(t *testing.T) {
 	defer server.Close()
 	// R3：base 必须携带 /v1beta 版本根（旧行为无根自动补根已随 R1 删除）。
 	ids, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
-		BaseURL:        server.URL + "/v1beta",
-		ProtocolCode:   "gemini",
-		Credential:     "g-key",
-		CredentialType: "api_key",
-		Doer:           server.Client(),
+		BaseURL:      server.URL + "/v1beta",
+		ProtocolCode: "gemini",
+		Credential:   "g-key",
+
+		Doer: server.Client(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +209,6 @@ func TestUpstreamModelsURLVersionRootGolden(t *testing.T) {
 	}
 }
 
-
 func TestFetchGLMCodingModelsUsesProfileAuthAndZCodeIdentity(t *testing.T) {
 	cases := []struct {
 		name        string
@@ -237,7 +235,7 @@ func TestFetchGLMCodingModelsUsesProfileAuthAndZCodeIdentity(t *testing.T) {
 			defer server.Close()
 			ids, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
 				BaseURL: server.URL, ProtocolCode: tc.protocol, Credential: "glm-key", ProviderCode: "glm",
-				ProviderProtocolProfileID: tc.profileID, CredentialType: "api_key", Doer: server.Client(),
+				ProviderProtocolProfileID: tc.profileID, Doer: server.Client(),
 			})
 			if err != nil || len(ids) != 1 || ids[0] != "glm-5.3" {
 				t.Fatalf("ids=%v err=%v", ids, err)
@@ -261,7 +259,7 @@ func TestFetchGLMGeneralModelsUsesZCodeFamilyIdentity(t *testing.T) {
 	defer server.Close()
 	if _, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
 		BaseURL: server.URL, ProtocolCode: "openai", Credential: "glm-key", ProviderCode: "glm",
-		ProviderProtocolProfileID: "profile_glm_general_openai_v1", CredentialType: "api_key", Doer: server.Client(),
+		ProviderProtocolProfileID: "profile_glm_general_openai_v1", Doer: server.Client(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +282,7 @@ func TestFetchErrorClassification(t *testing.T) {
 	}
 	if _, err := FetchUpstreamModelIDs(context.Background(), FetchOptions{
 		BaseURL: " ", ProtocolCode: "openai", Credential: "sk",
-	// R7：缺 base_url 的错误由 JoinUpstreamURL 统一产生（文案随共享规则）。
+		// R7：缺 base_url 的错误由 JoinUpstreamURL 统一产生（文案随共享规则）。
 	}); err == nil || !strings.Contains(err.Error(), "缺少上游 base_url") {
 		t.Fatalf("want missing base_url error, got %v", err)
 	}

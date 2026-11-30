@@ -50,7 +50,7 @@ func TestPostgresDirectInputReaderSmoke(t *testing.T) {
 		if !inputEligible(input) || input.InputVersion < 1 || input.ConfigRevision < 1 || input.DispatchRevision < 1 {
 			t.Fatalf("fixture input is not a valid J1 candidate: %#v", input)
 		}
-		if len(input.APIKeys) != 1 || input.Type != "api_key" || input.Provider != "openai" {
+		if len(input.APIKeys) != 1 || input.Provider != "openai" {
 			t.Fatalf("fixture input was not decoded as the expected OpenAI API-key candidate")
 		}
 		if input.AccountID == wantAccountID {

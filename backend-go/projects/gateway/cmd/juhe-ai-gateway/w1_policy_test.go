@@ -225,16 +225,6 @@ func TestW1QuotaRecoveryCooldownUntil(t *testing.T) {
 	if elapsed := parsed.Sub(now); elapsed < 30*time.Minute || elapsed > 90*time.Minute+time.Minute {
 		t.Fatalf("api_key 跨度 = %v", elapsed)
 	}
-	// oauth 缺省：每日 0 点（UTC）→ 14 小时后 + 抖动。
-	until, err = quotaRecoveryCooldownUntil(map[string]any{}, "oauth", "seed", now)
-	if err != nil {
-		t.Fatalf("oauth 缺省: %v", err)
-	}
-	parsed, _ = time.Parse(time.RFC3339, until)
-	// 次日 0 点 UTC = 14h；窗口 ±30min。
-	if elapsed := parsed.Sub(now); elapsed < 13*time.Hour+30*time.Minute || elapsed > 14*time.Hour+31*time.Minute {
-		t.Fatalf("oauth 跨度 = %v", elapsed)
-	}
 	// 自定义 duration_minutes。
 	policy := map[string]any{"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": float64(30)}}
 	until, err = quotaRecoveryCooldownUntil(policy, "api_key", "seed", now)
@@ -352,16 +342,16 @@ func TestW1AccountsSecretHelpers(t *testing.T) {
 	}
 	// chainNormalizeGatewayEndpointModesForRuntime。
 	modes := []any{"chat_json", "bogus_mode"}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(modes, "hybrid", "api_key", "", "", "", ""); len(got) != 1 || got[0] != "chat_json" {
+	if got := chainNormalizeGatewayEndpointModesForRuntime(modes, "hybrid", "", "", "", ""); len(got) != 1 || got[0] != "chat_json" {
 		t.Fatalf("hybrid 过滤 = %v", got)
 	}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "oauth", "", "", "openai", "v1"); len(got) == 0 {
-		t.Fatal("oauth 缺省模式缺失")
+	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "", "", "openai", "v1"); len(got) == 0 {
+		t.Fatal("openai 协议档案缺省模式缺失")
 	}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "gpt", "api_key", "", "", "openai", "v1"); len(got) == 0 {
+	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "gpt", "", "", "openai", "v1"); len(got) == 0 {
 		t.Fatal("gpt 缺省模式缺失")
 	}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "api_key", "codex_responses", "", "openai", "v1"); len(got) == 0 {
+	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "codex_responses", "", "openai", "v1"); len(got) == 0 {
 		t.Fatal("codex 兼容缺省缺失")
 	}
 }

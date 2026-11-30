@@ -100,7 +100,6 @@ func TestW14JNormalizeProjectionWriteArms(t *testing.T) {
 		Item: opsjobs.ProjectionItem{
 			AccountID:       "w14j-acc",
 			EffectiveStatus: "active",
-			AccountType:     "api_key",
 			Name:            "w14j-账户",
 		},
 	}

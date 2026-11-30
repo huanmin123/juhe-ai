@@ -117,7 +117,6 @@ func TestW16BDriverUnknownUpstreamFamilyArms(t *testing.T) {
 		ID:           "w16b-acc",
 		ProtocolCode: "openai",
 		VendorCode:   "w16b-provider",
-		Type:         "api_key",
 		ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 			SourceModel:            "w16b-mapped",
 			SourceEndpointFamily:   "chat_completions",

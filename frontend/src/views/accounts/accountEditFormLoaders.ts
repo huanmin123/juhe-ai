@@ -27,7 +27,6 @@ import {
   normalizeAccountEndpointModes
 } from './accountEndpointModes'
 import { accountGptRequestOverridesForForm } from './accountGptRequestOverrides'
-import { inferGeminiOAuthType } from './geminiOAuthType'
 import { loadAccountQuotaRecoveryPolicy } from './accountQuotaRecoveryPolicyTypes'
 import { normalizeSupportedModelInputs } from './accountSupportedModels'
 
@@ -133,17 +132,19 @@ export function buildAccountBasicEditFormLoad(input: AccountBasicFormLoadInput):
 function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFormModel {
   const { account, credentials, defaults, fallbackGroupId, selectedGroup, capabilityDomain } = input
   // 详情身份（供应商/档案/连接 preset）由后端按 registry 唯一映射投影，前端
-  // 原样装载、不再做 preset 反查补偿；缺值保持空身份，由保存校验 fail-closed。
+  // 原样装载、不再做 preset 反查补偿；协议族优先读详情顶层字段（v3），缺省
+  // 回落到默认档案，由保存校验 fail-closed。
   const providerCode = String(account.providerCode ?? '').trim()
   const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
   const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
+  const protocolFamily = account.protocolFamily ?? defaults.protocolFamily
   return {
     ...defaults,
     providerCode,
     providerProtocolProfileId,
     connectionPresetCode,
+    protocolFamily,
     name: account.name,
-    type: account.type,
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,
     priority: account.priority,
@@ -166,15 +167,7 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
     // 火山方舟语音应用双值凭据（speech_appid/speech_token）：编辑装载原样回填，保存时仅 volcengine 提交。
     speechAppId: asString(credentials.speech_appid) ?? '',
     speechToken: asString(credentials.speech_token) ?? '',
-    baseUrl: credentialBaseUrlForForm(credentials, '账户详情凭据', input.allowMissingBaseUrl),
-    accessToken: asString(credentials.access_token) ?? '',
-    refreshToken: asString(credentials.refresh_token) ?? '',
-    googleClientId: asString(credentials.client_id) ?? '',
-    googleClientSecret: asString(credentials.client_secret) ?? '',
-    googleQuotaProjectId: asString(credentials.quota_project_id) ?? '',
-    oauthType: inferGeminiOAuthType(credentials),
-    tierId: asString(credentials.tier_id) ?? '',
-    projectId: asString(credentials.project_id) ?? '',
+    baseUrl: accountBaseUrlForForm(account, credentials, '账户详情凭据', input.allowMissingBaseUrl),
     supportedModels: normalizeSupportedModelInputs(account.supportedModels),
     healthCheckModel: account.healthCheckModel,
     healthCheckEndpointMode: account.healthCheckEndpointMode,
@@ -192,7 +185,7 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
   // account-level quota override. It will display the effective global policy
   // and only fork a local override after the user edits it.
   const quotaRecoveryPolicy = loadAccountQuotaRecoveryPolicy(undefined)
-  const baseUrl = credentialBaseUrlForForm(credentials, '克隆来源凭据')
+  const baseUrl = accountBaseUrlForForm(account, credentials, '克隆来源凭据')
   const { accountExpiresAt, availabilitySchedule } = parseAccountScheduleFields(
     account.accountExpiresAt,
     account.availabilitySchedule,
@@ -208,8 +201,8 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     providerCode,
     providerProtocolProfileId,
     connectionPresetCode,
+    protocolFamily: account.protocolFamily ?? defaults.protocolFamily,
     name: cloneAccountName(account.name),
-    type: account.type,
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,
     priority: account.priority,
@@ -234,16 +227,6 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     apiKeyStrategy: parseAccountApiKeyStrategy(credentials),
     apiKeyWeights: cloneAccountApiKeyWeights(credentials),
     baseUrl,
-    accessToken: '',
-    refreshToken: '',
-    googleClientId: asString(credentials.client_id) ?? '',
-    callbackUrl: '',
-    oauthMode: 'manual',
-    ssoTokens: '',
-    googleQuotaProjectId: asString(credentials.quota_project_id) ?? '',
-    oauthType: inferGeminiOAuthType(credentials),
-    tierId: asString(credentials.tier_id) ?? '',
-    projectId: asString(credentials.project_id) ?? '',
     supportedModels: normalizeSupportedModelInputs(account.supportedModels),
     healthCheckModel: account.healthCheckModel,
     temporaryUnavailableContinuousProbeEnabled: account.temporaryUnavailableContinuousProbeEnabled !== false,
@@ -329,7 +312,7 @@ function parseAccountApiKeyStrategy(credentials: { api_key_strategy?: unknown })
 }
 
 function accountEndpointModesForForm(
-  account: Pick<AccountEditBasicDetail, 'providerCode' | 'providerProtocolProfileId' | 'type'>
+  account: Pick<AccountEditBasicDetail, 'providerCode' | 'providerProtocolProfileId'>
     & Partial<Pick<AccountEditBasicDetail, 'protocolCode' | 'protocolVersion'>>,
   credentials: Pick<AccountCloneCredentialOptions, 'supported_endpoint_modes'>,
   capabilityDomain?: AccountCapabilityDomain
@@ -339,14 +322,19 @@ function accountEndpointModesForForm(
   if (!capabilityDomainSupportsDeclaration(capabilityDomain)) return []
   return normalizeAccountEndpointModes(
     credentials.supported_endpoint_modes,
-    defaultAccountEndpointModes(account.providerCode, account.type, undefined, {
+    defaultAccountEndpointModes(account.providerCode, undefined, {
       protocolProfile: account
     })
   )
 }
 
-function credentialBaseUrlForForm(credentials: { base_url?: unknown }, label: string, allowMissing = false): string {
-  const baseUrl = asString(credentials.base_url)
+function accountBaseUrlForForm(
+  account: Pick<AccountEditBasicDetail, 'baseUrl'>,
+  credentials: { base_url?: unknown },
+  label: string,
+  allowMissing = false
+): string {
+  const baseUrl = account.baseUrl?.trim() || asString(credentials.base_url).trim()
   if (!baseUrl && allowMissing) return ''
   if (!baseUrl) {
     throw new AccountEditFormLoadError(`${label}缺少 Base URL，请先修正账户凭据`)

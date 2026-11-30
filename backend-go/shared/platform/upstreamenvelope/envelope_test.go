@@ -490,14 +490,6 @@ func TestBuildURLVariantPathRules(t *testing.T) {
 			protocol: ProtocolOpenAI, pathAndQuery: "/chat/completions",
 			wantURL: "https://open.bigmodel.example/api/paas/v4/chat/completions",
 		},
-		{
-			// accountprobe 现状：codex 分支先校验并解析账户 base，再整体替换为
-			// 固定上游，因此 base 仍必填。
-			name:    "Codex 适配器固定上游 + /responses",
-			baseURL: "https://account.example.com/v1", adapter: AdapterOpenAIOAuthCodex,
-			protocol: ProtocolOpenAI, pathAndQuery: "/responses",
-			wantURL: CodexBaseURL + "/responses",
-		},
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {
@@ -653,14 +645,6 @@ func TestBuildAuthStrategies(t *testing.T) {
 		{name: "bearer", auth: Auth{Strategy: AuthBearer, Token: testBearerToken}, header: "Authorization", value: "Bearer " + testBearerToken},
 		{name: "anthropic_api_key", auth: Auth{Strategy: AuthAnthropicAPIKey, Token: testAnthropicToken}, header: "X-Api-Key", value: testAnthropicToken},
 		{name: "gemini_api_key", auth: Auth{Strategy: AuthGeminiAPIKey, Token: testGeminiToken}, header: "X-Goog-Api-Key", value: testGeminiToken},
-		{
-			name: "oauth Bearer + 附加头映射", auth: Auth{
-				Strategy: AuthOAuth, Token: testBearerToken,
-				ExtraHeaders: map[string]string{"chatgpt-account-id": "acct-1", "openai-beta": "responses=experimental"},
-			},
-			header: "Authorization", value: "Bearer " + testBearerToken,
-			extra: map[string]string{"Chatgpt-Account-Id": "acct-1", "Openai-Beta": "responses=experimental"},
-		},
 	}
 	for _, item := range cases {
 		t.Run(item.name, func(t *testing.T) {

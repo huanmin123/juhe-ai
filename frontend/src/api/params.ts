@@ -44,7 +44,6 @@ export function accountListParams(params?: AccountListParams, includeSystemAccou
   if (params.groupId) output.groupId = params.groupId
   const tagIds = joinedListParam(params.tagIds)
   if (tagIds) output.tagIds = tagIds
-  if (params.type && params.type !== 'all') output.type = params.type
   const status = joinedListParam(params.status)
   if (status) output.status = status
   if (params.schedulable && params.schedulable !== 'all') output.schedulable = params.schedulable
@@ -66,7 +65,6 @@ export function accountOptionsParams(params?: AccountOptionParams, includeSystem
   if (params.groupId) output.groupId = params.groupId
   const tagIds = joinedListParam(params.tagIds)
   if (tagIds) output.tagIds = tagIds
-  if (params.type && params.type !== 'all') output.type = params.type
   const status = joinedListParam(params.status)
   if (status) output.status = status
   if (params.schedulable && params.schedulable !== 'all') output.schedulable = params.schedulable

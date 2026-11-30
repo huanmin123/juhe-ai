@@ -523,7 +523,6 @@ func w14fMutationTarget(t *testing.T) TargetInput {
 		ProviderCode:              "gpt",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		AccountType:               "api_key",
 		APIKey:                    "w14f-key-b",
 		APIKeys:                   []string{"w14f-key-a", "w14f-key-b"},
 	}
@@ -788,7 +787,6 @@ func TestW14fResolveTargetMergesCredentials(t *testing.T) {
 		ProviderCode:              "gpt",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		AccountType:               "api_key",
 		APIKey:                    "w14f-key-b",
 		APIKeys:                   []string{"w14f-key-a", "w14f-key-b"},
 		Credentials:               credentials,
@@ -806,7 +804,6 @@ func TestW14fResolveTargetMergesCredentials(t *testing.T) {
 		ProviderCode:              "gpt",
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
-		AccountType:               "api_key",
 		APIKey:                    "w14f-key-b",
 		APIKeys:                   []string{"w14f-key-a", "w14f-key-b"},
 		Credentials:               credentials,

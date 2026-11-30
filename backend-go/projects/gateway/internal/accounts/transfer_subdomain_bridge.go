@@ -107,7 +107,6 @@ const (
 	importActionFailed           = accountstransfer.ImportActionFailed
 	maxImportedAccounts          = accountstransfer.MaxImportedAccounts
 	maxImportedProxies           = accountstransfer.MaxImportedProxies
-	gptOpenAIV1ProfileID         = accountstransfer.GptOpenAIV1ProfileID
 	batchAccessDefaultMessage    = accountstransfer.BatchAccessDefaultMessage
 	batchSameScopeMessage        = accountstransfer.BatchSameScopeMessage
 	batchRangeMessage            = accountstransfer.BatchRangeMessage
@@ -145,32 +144,6 @@ func (a transferWriterAdapter) ReplaceTags(ctx context.Context, q accountscore.Q
 	return err
 }
 
-func (a transferWriterAdapter) SyncSingleConnectionEndpointModes(ctx context.Context, q accountscore.Queryer, accountID string, modes []string, nowISO string) error {
-	return a.s.syncSingleConnectionEndpointModes(ctx, q, accountID, modes, nowISO)
-}
-
-// transferPredicateInput projects the accountscore predicate into the facade
-// protocolPredicateInput (field names are identical; visibility differs).
-func transferPredicateInput(predicate accountscore.ProtocolPredicate) protocolPredicateInput {
-	return protocolPredicateInput{
-		providerCode:              predicate.ProviderCode,
-		protocolCode:              predicate.ProtocolCode,
-		protocolVersion:           predicate.ProtocolVersion,
-		providerProtocolProfileID: predicate.ProviderProtocolProfileID,
-	}
-}
-
-// transferProfileRef projects the accountscore predicate into the facade
-// protocolProfileRef for normalizeOpenAIAccountClientCompatibility.
-func transferProfileRef(predicate accountscore.ProtocolPredicate) protocolProfileRef {
-	return protocolProfileRef{
-		ProviderCode:              predicate.ProviderCode,
-		ProtocolCode:              predicate.ProtocolCode,
-		ProtocolVersion:           predicate.ProtocolVersion,
-		ProviderProtocolProfileID: predicate.ProviderProtocolProfileID,
-	}
-}
-
 // transferService builds the import/export & batch-edit subdomain service over
 // the live Store fields (each call re-derives the ports, so composition-root
 // tests that clone a Store and swap fields keep observing the clone).
@@ -200,13 +173,6 @@ func (s *Store) transferService() *accountstransfer.Service {
 			return s.replaceAccountHealthCheckModel(ctx, q, accountID, modelName, nowISO)
 		},
 		NormalizeCredentialsForWrite: NormalizeAccountCredentialsForWrite,
-		NormalizeOpenAIAccountClientCompatibility: func(providerCode, accountType, value string, predicate accountscore.ProtocolPredicate) (string, error) {
-			return normalizeOpenAIAccountClientCompatibility(providerCode, accountType, value, transferProfileRef(predicate))
-		},
-		ResolveHealthCheckEndpointMode: resolveHealthCheckEndpointMode,
-		AssertEndpointModesCompatible: func(providerCode, accountType, clientCompatibility string, predicate accountscore.ProtocolPredicate, modes []string) error {
-			return assertEndpointModesCompatible(providerCode, accountType, clientCompatibility, transferPredicateInput(predicate), modes)
-		},
 		NormalizeErrorHandlingRules:      normalizeAccountErrorHandlingRules,
 		NormalizeResponseInspectionRules: normalizeAccountResponseInspectionRules,
 		NormalizeTagNames:                normalizeAccountTagNamesInput,
@@ -434,8 +400,8 @@ func strPtrOrNil(value string) *string { return accountstransfer.StrPtrOrNil(val
 
 func textPointerOrNil(value string) *string { return accountstransfer.TextPointerOrNil(value) }
 
-func exportCredentials(accountType string, credentials Credentials) Credentials {
-	return accountstransfer.ExportCredentials(accountType, credentials)
+func exportCredentials(credentials Credentials) Credentials {
+	return accountstransfer.ExportCredentials(credentials)
 }
 
 func normalizeExportAccountIDs(values []string) []string {

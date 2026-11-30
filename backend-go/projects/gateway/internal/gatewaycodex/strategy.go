@@ -40,7 +40,6 @@ const (
 // Upstream adapters.
 const (
 	UpstreamAdapterOpenAIAPIKey     = "openai_api_key"
-	UpstreamAdapterOpenAIOAuthCodex = "openai_oauth_codex"
 	UpstreamAdapterOpenAIMixed      = "openai_mixed"
 	UpstreamAdapterAnthropicAPIKey  = "anthropic_api_key"
 	UpstreamAdapterGeminiAPIKey     = "gemini_api_key"

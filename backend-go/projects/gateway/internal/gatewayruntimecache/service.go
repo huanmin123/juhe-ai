@@ -231,11 +231,8 @@ type Options struct {
 	// 数据面为聚合 SQL + 授权门 + 映射有效性过滤）。nil 合法：读取返回
 	// ErrGroupModelUnionLoaderUnavailable。
 	Union GroupModelUnionLoader
-	// CredentialVersions 是账户 OAuth 凭据版本的只读端口（跨进程共享 Redis
-	// 投影）。nil 合法：保持既有 60s revalidate 可见性窗口；生产组合根恒接线。
-	CredentialVersions CredentialVersionReader
-	// RuntimeVersions 是 runtime 缓存的合并版本读取端口（凭据版本 + 账户/
-	// API Key 运行态序号，一次 MGET）。nil 时退回 CredentialVersions。
+	// RuntimeVersions 是 runtime 缓存的账户/API Key 运行态序号读取端口
+	// （一次 MGET）。nil 合法：保持既有 60s revalidate 可见性窗口。
 	RuntimeVersions RuntimeVersionReader
 }
 
@@ -302,18 +299,15 @@ type Service struct {
 
 	// lastRuntimeSyncMs drives the SyncMinIntervalMs coalescing window.
 	lastRuntimeSyncMs atomic.Int64
-	// credentialVersionWarnAt 限制凭据版本读失败告警频率（Redis 故障时每请求
+	// runtimeVersionWarnAt 限制运行态版本读失败告警频率（Redis 故障时每请求
 	// 一次读，不能逐请求刷日志）。
-	credentialVersionWarnAt time.Time
+	runtimeVersionWarnAt time.Time
 }
 
 // gatewayRuntimeCacheEntry mirrors GatewayRuntimeCacheEntry.
 type gatewayRuntimeCacheEntry struct {
 	runtime        GatewayRuntime
 	revalidateAtMs int64
-	// credentialVersions 是运行时快照构建时的账户凭据版本（source account ID ->
-	// version）。nil 表示版本未知，条目退化为既有 60s revalidate 窗口。
-	credentialVersions map[string]int64
 	// stateVersionsKnown 表示条目记录了账户/API Key 运行态序号快照；false 时
 	// B3/B4 版本栅栏不生效（保持既有缓存窗口）。
 	stateVersionsKnown   bool
@@ -337,9 +331,6 @@ type groupUsageAccessCacheEntry struct {
 type openAIAccountsCacheEntry struct {
 	accounts       []OpenAIAccountSecret
 	revalidateAtMs int64
-	// credentialVersions 是条目构建时的账户凭据版本快照（accountID -> version）。
-	// nil 表示版本未知（未配置 reader 或读取失败），该条目退化为 60s 窗口。
-	credentialVersions map[string]int64
 }
 
 // responseInspectionPolicyCacheEntry mirrors ResponseInspectionPolicyCacheEntry.
@@ -655,7 +646,7 @@ func runtimeCacheExpiryCandidates(runtime GatewayRuntime) []string {
 	}
 	for i := range runtime.Accounts {
 		account := &runtime.Accounts[i]
-		for _, value := range []*string{account.AccountExpiresAt, account.ExpiresAt, account.AccountAuthorizationExpiresAt, account.GroupAuthorizationExpiresAt} {
+		for _, value := range []*string{account.AccountExpiresAt, account.AccountAuthorizationExpiresAt, account.GroupAuthorizationExpiresAt} {
 			if value != nil {
 				candidates = append(candidates, *value)
 			}
@@ -696,7 +687,7 @@ func openAIAccountsCacheTTL(accounts []OpenAIAccountSecret, now int64) (time.Dur
 	values := []string{}
 	for i := range accounts {
 		account := &accounts[i]
-		for _, value := range []*string{account.AccountExpiresAt, account.ExpiresAt, account.AccountAuthorizationExpiresAt, account.GroupAuthorizationExpiresAt} {
+		for _, value := range []*string{account.AccountExpiresAt, account.AccountAuthorizationExpiresAt, account.GroupAuthorizationExpiresAt} {
 			if value != nil {
 				values = append(values, *value)
 			}
@@ -753,7 +744,7 @@ func isOpenAIAccountRuntimeUsableAt(account *OpenAIAccountSecret, now int64) (bo
 	if account.Status != AccountStatusActive {
 		return false, nil
 	}
-	for _, value := range []*string{account.AccountExpiresAt, account.ExpiresAt, account.AccountAuthorizationExpiresAt, account.GroupAuthorizationExpiresAt} {
+	for _, value := range []*string{account.AccountExpiresAt, account.AccountAuthorizationExpiresAt, account.GroupAuthorizationExpiresAt} {
 		text := ""
 		if value != nil {
 			text = *value

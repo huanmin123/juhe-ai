@@ -4,8 +4,7 @@ import { applyMediaCreateDefaults, type MediaCreateDefaultsForm } from './accoun
 
 // 2026-11-21 五域退役（AI账户上游接口能力设计 §3/§5）修订后的新建态域默认值契约：
 // 五域不播种「上游接口能力」声明集，检查请求形态按域默认常量落值，
-// status 预选统一 pending_test。创建墙类型判定（capabilityDomainAccountTypes）
-// 与本函数无关，不再在此钉媒体供应商矩阵。
+// status 预选统一 pending_test。协议/类型不在本函数处理，不再在此钉媒体供应商矩阵。
 
 function cachedResetFormState(overrides: Partial<MediaCreateDefaultsForm> = {}): MediaCreateDefaultsForm {
   return {
@@ -25,8 +24,7 @@ describe('applyMediaCreateDefaults（五域退役：声明集清空 + 域默认�
     })
     applyMediaCreateDefaults(form, {
       capabilityDomain: 'video',
-      providerCode: 'volcengine',
-      type: 'api_key'
+      providerCode: 'volcengine'
     })
     expect(form.supportedEndpointModes).toEqual([])
     expect(form.healthCheckEndpointMode).toBe('video_create')
@@ -41,8 +39,7 @@ describe('applyMediaCreateDefaults（五域退役：声明集清空 + 域默认�
     })
     applyMediaCreateDefaults(form, {
       capabilityDomain: 'audio',
-      providerCode: 'qwen',
-      type: 'api_key'
+      providerCode: 'qwen'
     })
     expect(form.supportedEndpointModes).toEqual([])
     expect(form.healthCheckEndpointMode).toBe('audio_speech')
@@ -59,8 +56,7 @@ describe('applyMediaCreateDefaults（五域退役：声明集清空 + 域默认�
       const form = cachedResetFormState({ healthCheckEndpointMode: 'chat_json' })
       applyMediaCreateDefaults(form, {
         capabilityDomain: domain,
-        providerCode: 'gpt',
-        type: 'api_key'
+        providerCode: 'gpt'
       })
       expect(form.supportedEndpointModes).toEqual([])
       expect(form.healthCheckEndpointMode).toBe(expectedMode)
@@ -75,8 +71,7 @@ describe('applyMediaCreateDefaults（五域退役：声明集清空 + 域默认�
     })
     applyMediaCreateDefaults(form, {
       capabilityDomain: 'chat',
-      providerCode: 'gpt',
-      type: 'api_key'
+      providerCode: 'gpt'
     })
     expect(form.supportedEndpointModes).toEqual(['chat_json', 'chat_sse'])
     expect(form.healthCheckEndpointMode).toBe('responses_sse')

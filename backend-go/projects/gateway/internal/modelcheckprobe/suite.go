@@ -29,9 +29,7 @@ type Suite struct {
 	Prefix       string
 	Endpoint     string
 	ProviderCode string
-	// CredentialType preserves the resolved account type for profile-aware
-	// envelope authentication (for example google_oauth uses AuthOAuth).
-	CredentialType string
+	// envelope authentication.
 	// ProviderProtocolProfileID is the immutable Business profile identity.
 	// Trusted comparisons must use the exact same provider profile as target.
 	ProviderProtocolProfileID string
@@ -66,7 +64,6 @@ type Suite struct {
 	Capability  keymodelruntime.Capability
 	// Adapter is set only by the resolved source-account contract. The suite
 	// never infers a subscription lane from a generic OpenAI protocol.
-	Adapter string
 	Retry   RetryOptions
 	// QuizRequested marks that the owner resolved a custom quiz configuration.
 	// It stays true even when every configured id was filtered out, so the
@@ -622,9 +619,6 @@ func (s Suite) probeMode() (string, bool, error) {
 	if !modelcheckprofile.EndpointModeMatchesProtocol(s.Protocol, mode) {
 		return "", false, fmt.Errorf("J3b suite endpoint mode %q does not match protocol %q", mode, s.Protocol)
 	}
-	if s.Adapter == AdapterOpenAIOAuthCodex && (s.Protocol != modelcheckprofile.ProtocolOpenAIResponses || (mode != modelcheckprofile.EndpointModeResponsesJSON && mode != modelcheckprofile.EndpointModeResponsesSSE)) {
-		return "", false, fmt.Errorf("J3b OpenAI OAuth Codex endpoint mode %q is unsupported", mode)
-	}
 	if len(s.SupportedEndpointModes) > 0 {
 		found := false
 		for _, candidate := range s.SupportedEndpointModes {
@@ -645,9 +639,6 @@ func (s Suite) buildBasic(model, prompt, mode string, stream bool) (Request, err
 	if protocol == "" {
 		protocol = s.Protocol
 	}
-	if s.Adapter == AdapterOpenAIOAuthCodex {
-		return BuildOpenAIOAuthCodexBasic(model, prompt, stream)
-	}
 	if mode != "" {
 		return BuildBasicForEndpointMode(protocol, model, prompt, mode)
 	}
@@ -661,11 +652,6 @@ func (s Suite) tunedBasic(model, prompt, mode string, stream bool, maxOutputToke
 	if protocol == "" {
 		protocol = s.Protocol
 	}
-	if s.Adapter == AdapterOpenAIOAuthCodex {
-		// Codex normalization strips tuning fields anyway; keep the bounded
-		// basic shape so the adapter contract stays the single source.
-		return BuildOpenAIOAuthCodexBasic(model, prompt, stream)
-	}
 	return buildBasicWithTunings(protocol, model, prompt, mode, stream, maxOutputTokens, temperature)
 }
 
@@ -673,9 +659,6 @@ func (s Suite) buildStructured(model, mode string, stream bool) (Request, error)
 	protocol := s.UpstreamProtocol
 	if protocol == "" {
 		protocol = s.Protocol
-	}
-	if s.Adapter == AdapterOpenAIOAuthCodex {
-		return BuildOpenAIOAuthCodexStructured(model, stream)
 	}
 	if mode != "" {
 		return BuildStructuredForEndpointMode(protocol, model, mode)
@@ -688,9 +671,6 @@ func (s Suite) buildTool(model, mode string, stream bool) (Request, error) {
 	if protocol == "" {
 		protocol = s.Protocol
 	}
-	if s.Adapter == AdapterOpenAIOAuthCodex {
-		return BuildOpenAIOAuthCodexTool(model, stream)
-	}
 	if mode != "" {
 		return BuildToolForEndpointMode(protocol, model, mode)
 	}
@@ -700,8 +680,8 @@ func (s Suite) buildTool(model, mode string, stream bool) (Request, error) {
 func (s Suite) options(endpoint string, headers http.Header, timeout time.Duration) Options {
 	return Options{
 		Endpoint: endpoint, Headers: headers, Client: s.Client, Timeout: timeout,
-		Dispatcher: s.Dispatcher, Capability: s.Capability, Adapter: s.Adapter,
-		ProtocolProfileID: s.ProviderProtocolProfileID, CredentialType: s.CredentialType,
+		Dispatcher: s.Dispatcher, Capability: s.Capability,
+		ProtocolProfileID: s.ProviderProtocolProfileID,
 	}
 }
 

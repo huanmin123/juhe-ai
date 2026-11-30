@@ -25,7 +25,6 @@ func TestPrepareConnectionTestDraftOmitsHealthTrio(t *testing.T) {
 		CapabilityDomain:     "audio",
 		ConnectionPresetCode: "gpt_openai_v1",
 		Name:                 "连接测试草稿",
-		Type:                 "api_key",
 		GroupID:              "grp-default-" + adminID,
 		Credentials: Credentials{
 			"api_key":  "sk-connection-draft",
@@ -58,7 +57,6 @@ func TestPrepareModelTestDraftStillRequiresHealthTrio(t *testing.T) {
 	_, err := env.store.prepareAccountDraftTestSnapshot(context.Background(), &TestDraftAccountInput{
 		ProviderCode: "gpt",
 		Name:         "模型测试草稿",
-		Type:         "api_key",
 		GroupID:      "grp-default-" + adminID,
 		Credentials: Credentials{
 			"api_key":                  "sk-model-draft",
@@ -87,7 +85,6 @@ func TestPrepareRetiredDomainDraftConnectionTest(t *testing.T) {
 		ProviderCode:     "gpt",
 		CapabilityDomain: "image",
 		Name:             "图像域草稿",
-		Type:             "api_key",
 		GroupID:          "grp-default-" + adminID,
 		Credentials: Credentials{
 			"api_key":  "sk-image-draft",
@@ -124,7 +121,6 @@ func TestPrepareRetiredDomainDraftExplicitModeWithinLane(t *testing.T) {
 		ProviderCode:     "gpt",
 		CapabilityDomain: "audio",
 		Name:             "音频域草稿",
-		Type:             "api_key",
 		GroupID:          "grp-default-" + adminID,
 		Credentials: Credentials{
 			"api_key":  "sk-audio-draft",
@@ -161,7 +157,6 @@ func TestDraftOptionsContextForRetiredDomainIsConnectionKind(t *testing.T) {
 		GroupID:              "grp-1",
 		ProviderCode:         "gpt",
 		Name:                 "图像域草稿",
-		Type:                 "api_key",
 		Credentials:          map[string]any{},
 		CapabilityDomain:     "image",
 	})
@@ -178,7 +173,6 @@ func TestDraftOptionsContextForRetiredDomainIsConnectionKind(t *testing.T) {
 		GroupID:              "grp-1",
 		ProviderCode:         "gpt",
 		Name:                 "对话草稿",
-		Type:                 "api_key",
 		Credentials:          map[string]any{"supported_endpoint_modes": []any{"chat_json"}},
 	})
 	if legacy.CapabilityDomain != "chat" {
@@ -242,7 +236,6 @@ func TestSavedDraftTestSnapshotUsesAccountRowDomain(t *testing.T) {
 	draft, err := env.store.savedAccountDraftTestSnapshot(context.Background(), view, &TestDraftAccountInput{
 		ProviderCode: "gpt",
 		Name:         "音频域账户",
-		Type:         "api_key",
 		GroupID:      "grp-default-" + adminID,
 		Credentials: Credentials{
 			"api_key":  "sk-retired-domain",

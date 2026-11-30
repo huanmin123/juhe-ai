@@ -1,6 +1,6 @@
 # 网关 Body 解析性能治理设计
 
-> 本文是 Node 后端时代的一次 Body 解析治理记录与解析边界契约。治理原则、一次性解析复用与第 7 节解析边界清单已由 Go `backend-go/projects/gateway/internal/gatewaybody` 承接（该包逐文件镜像原管线，以有界 goroutine 池替代 worker_threads，见包 doc 注释）；文中 Express、worker_threads、V8 GC、IPC/Redis codec 等 Node 实现细节为历史截面。64mb 入口硬上限与 16mb 文本 lane 是现行边界（`backend-go/projects/gateway/internal/gatewaybody/body.go`）。
+> 本文是 Node 后端时代的一次 Body 解析治理记录与解析边界契约。治理原则、一次性解析复用与第 7 节解析边界清单已由 Go `backend-go/projects/gateway/internal/gatewaybody` 承接（该包逐文件镜像原管线，以有界 goroutine 池替代 worker_threads，见包 doc 注释）；文中 Express、worker_threads、V8 GC、IPC/Redis codec 等 Node 实现细节为历史截面。64mb 入口硬上限与 16mb 文本 lane 是现行边界（`backend-go/projects/gateway/internal/gatewaybody/body.go`）。OAuth normalizer、Codex OAuth 账户分支与相关解析行已随 2026-11-30 OAuth 账户退场删除，文中相关描述只作历史记录。
 
 ## 1. 目标
 

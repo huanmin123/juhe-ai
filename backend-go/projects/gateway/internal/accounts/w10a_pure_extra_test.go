@@ -202,19 +202,13 @@ func TestW10ACloneCredentialProjection(t *testing.T) {
 		"api_key_weights":           []any{float64(30), float64(0), float64(500), "x"},
 		"base_url":                  "https://api.example.com",
 		"supported_endpoint_modes":  []any{"chat_completions", "responses"},
-		"client_id":                 "client-1",
-		"quota_project_id":          "proj-q",
-		"oauth_type":                "code_assist",
-		"tier_id":                   "tier-1",
-		"project_id":                "proj-1",
 		"service_tier_override":     "flex",
 		"reasoning_effort_override": "high",
 		"error_handling_rules":      []any{map[string]any{"match": "429"}},
 		"response_inspection_rules": []any{map[string]any{"code": "5xx"}},
 		"quota_recovery_policy":     map[string]any{"enabled": true},
 	}
-	// B01 收口：oauth_type 判定只读列，列与封套对齐传值（code_assist）。
-	options := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, "code_assist", credentials)
+	options := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, credentials)
 	if options.APIKeyCount == nil || *options.APIKeyCount != 2 {
 		t.Fatalf("API Key 计数应跳过空白：%v", options.APIKeyCount)
 	}
@@ -230,8 +224,7 @@ func TestW10ACloneCredentialProjection(t *testing.T) {
 	if len(options.SupportedEndpointModes) != 2 {
 		t.Fatalf("端点能力应保留：%v", options.SupportedEndpointModes)
 	}
-	if options.ClientID == nil || options.QuotaProjectID == nil || options.OAuthType == nil ||
-		options.TierID == nil || options.ProjectID == nil || options.ServiceTierOverride == nil ||
+	if options.ServiceTierOverride == nil ||
 		options.ReasoningEffortOverride == nil {
 		t.Fatalf("可选投影应齐全：%+v", options)
 	}
@@ -241,12 +234,12 @@ func TestW10ACloneCredentialProjection(t *testing.T) {
 	if options.QuotaRecoveryPolicy == nil {
 		t.Fatal("额度恢复策略应保留")
 	}
-	// 未支持策略不投影；词表外判定列不投影（B01 收口：封套键不参与判定）。
-	minimal := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, "bogus", Credentials{
-		"api_key_strategy": "bogus", "oauth_type": "ai_studio",
+	// 未支持策略不投影（OAuth 类型维度已随 OAuth 账户退场删除）。
+	minimal := projectCloneCredentialOptions(accountscore.CapabilityDomainChat, Credentials{
+		"api_key_strategy": "bogus",
 	})
-	if minimal.APIKeyStrategy != nil || minimal.OAuthType != nil {
-		t.Fatalf("未知枚举不应投影：%v %v", minimal.APIKeyStrategy, minimal.OAuthType)
+	if minimal.APIKeyStrategy != nil {
+		t.Fatalf("未知枚举不应投影：%v", minimal.APIKeyStrategy)
 	}
 	if minimal.APIKeyCount != nil {
 		t.Fatalf("无 Key 记录计数应为 nil：%v", minimal.APIKeyCount)
@@ -388,7 +381,7 @@ func TestW10ATestSessionCancelReasonAndTask(t *testing.T) {
 		ID: "task-1", SessionID: sql.NullString{String: "sess-1", Valid: true},
 		AccountID: "acc-1", AccountName: "账户", ProviderCode: "gpt",
 		ProtocolCode: "openai", ProtocolVersion: "v1",
-		AccountType: "api_key", Status: TestTaskSuccess,
+		Status: TestTaskSuccess,
 		Model:            sql.NullString{String: "gpt-4o-mini", Valid: true},
 		TestEndpointMode: sql.NullString{String: "chat_json", Valid: true},
 		CreatedAt:        "2026-09-16T00:00:00.000Z", QueuedAt: "2026-09-16T00:00:00.000Z",

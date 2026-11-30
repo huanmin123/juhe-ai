@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 // 第 1-3 段对齐测试：凭据规范化域、批量 5 凭据字段、runtime-reset 端点。
@@ -86,7 +86,7 @@ func (f *fakeRuntimeEffects) APIKeyPoolAllUnavailable(context.Context, string) (
 func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 	// Node openai-endpoint-modes defaultOpenAIEndpointModes: the gpt vendor
 	// carries all four OpenAI modes, unknown providers carry them too.
-	normalized, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key":  "sk-abc",
 		"base_url": "https://api.openai.com/v1",
 	}, nil)
@@ -106,7 +106,7 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 
 	// Multi-key pool: strategy defaults to failover, weights only for the
 	// weighted strategy (normalizeApiKeyAccountCredentials).
-	normalized, err = NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
 		"api_keys":         []any{"sk-b", "sk-a", "sk-b"},
 		"base_url":         "https://api.openai.com/v1",
 		"api_key_strategy": "weighted_round_robin",
@@ -128,7 +128,7 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 		t.Fatalf("weights fallback: %v", weights)
 	}
 	// Blank entries throw like Node requiredTextInput (normalizeApiKeyCredentialList).
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_keys": []any{"sk-b", "  "},
 		"base_url": "https://api.openai.com/v1",
 	}, nil); err == nil || err.Error() != "API Key不能为空" {
@@ -136,7 +136,7 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 	}
 
 	// Weight outside 1-100 is rejected (normalizeApiKeyWeight).
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_keys":         []any{"sk-b", "sk-a"},
 		"base_url":         "https://api.openai.com/v1",
 		"api_key_strategy": "weighted_round_robin",
@@ -146,14 +146,14 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 	}
 
 	// Unknown keys are rejected with the Node copy.
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1", "bogus": 1,
 	}, nil); err == nil || err.Error() != "账户凭据包含不支持的字段：bogus" {
 		t.Fatalf("unknown key: %v", err)
 	}
 
 	// Deprecated codex repair keys are stripped silently.
-	normalized, err = NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"codex_responses_safe_repair_enabled": true,
 	}, nil)
@@ -165,12 +165,10 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 	}
 
 	// gemini 的 OpenAI 兼容子面（gemini_openai_chat_v1beta）只默认 chat 对。
-	normalized, err = NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
 	}, &EndpointModeDefaultContext{
-		ProviderCode: "gemini", AccountType: "api_key",
-		ProtocolCode: "openai", ProtocolVersion: "v1",
-		ProviderProtocolProfileID: accountscore.GeminiOpenAIChatV1BetaProfileID,
+		ProviderCode: "gemini", Preset: contracts.PresetGeminiOpenAIChatV1Beta,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,55 +179,9 @@ func TestNormalizeAPIKeyCredentialsForWrite(t *testing.T) {
 	}
 }
 
-func TestNormalizeOAuthCredentialsForWrite(t *testing.T) {
-	// Non-anthropic OAuth requires one token (normalizeOAuthAccountCredentials).
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", Credentials{
-		"base_url": "https://api.openai.com/v1",
-	}, nil); err == nil || err.Error() != "OAuth 凭据不能为空" {
-		t.Fatalf("oauth empty: %v", err)
-	}
-
-	// gpt vendor OAuth requires the account id.
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", Credentials{
-		"access_token": "tok", "base_url": "https://api.openai.com/v1",
-	}, &EndpointModeDefaultContext{ProviderCode: gptVendorCode, AccountType: "oauth",
-		ProtocolCode: "openai", ProtocolVersion: "v1", ProviderProtocolProfileID: gptOpenAIV1ProfileIDConstant}); err == nil ||
-		err.Error() != "OpenAI OAuth Access Token 缺少 account_id" {
-		t.Fatalf("gpt oauth account_id: %v", err)
-	}
-
-	// Anthropic protocol profile requires the access token.
-	if _, err := NormalizeAccountCredentialsForWrite("oauth", Credentials{
-		"refresh_token": "r", "base_url": "https://api.anthropic.com/v1",
-	}, &EndpointModeDefaultContext{ProviderCode: "anthropic", ProtocolCode: "anthropic",
-		ProtocolVersion: "v1", AccountType: "oauth"}); err == nil ||
-		err.Error() != "Anthropic OAuth Access Token 不能为空" {
-		t.Fatalf("anthropic oauth: %v", err)
-	}
-
-	// OAuth defaults to the responses pair (defaultOpenAIEndpointModes oauth).
-	normalized, err := NormalizeAccountCredentialsForWrite("oauth", Credentials{
-		"refresh_token": "r", "base_url": "https://api.openai.com/v1",
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	modes := normalized["supported_endpoint_modes"].([]any)
-	if len(modes) != 2 || modes[0] != "responses_json" || modes[1] != "responses_sse" {
-		t.Fatalf("oauth mode defaults: %v", modes)
-	}
-
-	// google_oauth: refresh token requires client id + secret.
-	if _, err := NormalizeAccountCredentialsForWrite("google_oauth", Credentials{
-		"refresh_token": "r", "base_url": "https://generativelanguage.googleapis.com",
-	}, nil); err == nil || err.Error() != "Google Refresh Token 需要同时配置 Client ID 和 Client Secret" {
-		t.Fatalf("google oauth pair: %v", err)
-	}
-}
-
 func TestNormalizeCredentialPolicies(t *testing.T) {
 	// error_handling_rules: system rules cannot be written.
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"error_handling_rules": []any{map[string]any{"source": "system", "enabled": true, "name": "x", "priority": float64(1), "action": "retry_next"}},
 	}, nil); err == nil || err.Error() != "第 1 条错误处理策略规则不能写入系统继承规则" {
@@ -237,7 +189,7 @@ func TestNormalizeCredentialPolicies(t *testing.T) {
 	}
 
 	// 2xx status codes are rejected.
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"error_handling_rules": []any{map[string]any{
 			"enabled": true, "name": "限流", "priority": float64(1), "action": "rate_limited",
@@ -248,7 +200,7 @@ func TestNormalizeCredentialPolicies(t *testing.T) {
 	}
 
 	// rate_limited requires the reset strategy fields.
-	normalized, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"error_handling_rules": []any{map[string]any{
 			"enabled": true, "name": "限流", "priority": float64(1), "action": "rate_limited",
@@ -265,27 +217,27 @@ func TestNormalizeCredentialPolicies(t *testing.T) {
 	}
 
 	// quota_recovery_policy: fixed jitter + invalid strategy copy.
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"quota_recovery_policy": map[string]any{"api_key": map[string]any{"reset_strategy": "hourly"}},
 	}, nil); err == nil || err.Error() != "额度恢复策略 reset_strategy 必须是 duration、daily 或 weekly" {
 		t.Fatalf("quota strategy: %v", err)
 	}
-	normalized, err = NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	normalized, err = NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
-		"quota_recovery_policy": map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(5)}},
+		"quota_recovery_policy": map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(5)}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	policy := normalized["quota_recovery_policy"].(map[string]any)
-	schedule := policy["oauth"].(map[string]any)
+	schedule := policy["api_key"].(map[string]any)
 	if schedule["jitter_minutes"] != float64(15) || schedule["timezone"] != "UTC" {
 		t.Fatalf("quota schedule defaults: %v", schedule)
 	}
 
 	// response_inspection_rules: matcher required.
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"response_inspection_rules": []any{map[string]any{
 			"enabled": true, "name": "空规则", "priority": float64(1),
@@ -296,11 +248,10 @@ func TestNormalizeCredentialPolicies(t *testing.T) {
 	}
 
 	// gpt request override enum (normalizeGptAccountRequestOverrides).
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1",
 		"service_tier_override": "wild",
-	}, &EndpointModeDefaultContext{ProviderCode: gptVendorCode, AccountType: "api_key",
-		ProtocolCode: "openai", ProtocolVersion: "v1", ProviderProtocolProfileID: gptOpenAIV1ProfileIDConstant}); err == nil ||
+	}, &EndpointModeDefaultContext{ProviderCode: gptVendorCode, Preset: contracts.PresetGPTOpenAIV1}); err == nil ||
 		err.Error() != "服务等级覆盖无效" {
 		t.Fatalf("service tier enum: %v", err)
 	}
@@ -318,24 +269,24 @@ func TestUnsafeUpstreamBaseURLRejected(t *testing.T) {
 	if strings.TrimSpace(envOrEmpty("JUHE_AI_ALLOW_PRIVATE_UPSTREAM_BASE_URLS")) != "" {
 		t.Skip("private upstream base URLs allowed by environment")
 	}
-	_, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	_, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "http://localhost:9000/v1",
 	}, nil)
 	if err == nil || !strings.Contains(err.Error(), "上游 Base URL 不能指向本机") {
 		t.Fatalf("localhost reject: %v", err)
 	}
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://192.168.1.10/v1",
 	}, nil); err == nil || !strings.Contains(err.Error(), "上游 Base URL 不能指向本机") {
 		t.Fatalf("private ip reject: %v", err)
 	}
 	// Format validations keep their own copies.
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1/chat/completions",
 	}, nil); err == nil || err.Error() != "上游 Base URL 不能包含 /v1 后的具体接口路径" {
 		t.Fatalf("endpoint path reject: %v", err)
 	}
-	if _, err := NormalizeAccountCredentialsForWrite("api_key", Credentials{
+	if _, err := NormalizeAccountCredentialsForWrite(Credentials{
 		"api_key": "sk-abc", "base_url": "https://api.openai.com/v1?api=1",
 	}, nil); err == nil || err.Error() != "上游 Base URL 不能包含查询参数" {
 		t.Fatalf("query reject: %v", err)
@@ -421,24 +372,13 @@ func TestBatchUpdateCredentialConfigFields(t *testing.T) {
 		t.Fatalf("stale credential batch: %d %v", code, conflict)
 	}
 
-	// supportedEndpointModes override: 扩展 chat 能力；gpt api_key 账户按
-	// derive 落列为 codex_responses（E2E-FINDING #7 修复后的写侧语义），
-	// 兼容断言不允许移除 responses_sse，因此集合必须保留它。
-	code, modesPayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update", `{"targets":[
-			{"accountId":"`+ids[0]+`","configRevision":2},{"accountId":"`+ids[1]+`","configRevision":2}],
-		"updates":{"supportedEndpointModes":{"enabled":true,"value":["chat_json","chat_sse","responses_sse"]}}}`)
-	if code != http.StatusOK {
-		t.Fatalf("modes batch: %d %v", code, modesPayload)
-	}
-	if fields := changedFieldSet(t, modesPayload); len(fields) != 1 || !fields["supportedEndpointModes"] {
-		t.Fatalf("modes changedFields: %v", dataMap(t, modesPayload)["changedFields"])
-	}
-
+	// 端点形态自动派生，不再是批量可编辑字段；凭据配置直接进入
+	// serviceTierOverride 臂。
 	// serviceTierOverride null clears the key through
 	// applyNullableCredentialOverride; the normalized record drops the key so
 	// a rerun is a no-op.
 	code, tierPayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update", `{"targets":[
-			{"accountId":"`+ids[0]+`","configRevision":3},{"accountId":"`+ids[1]+`","configRevision":3}],
+			{"accountId":"`+ids[0]+`","configRevision":2},{"accountId":"`+ids[1]+`","configRevision":2}],
 		"updates":{"serviceTierOverride":{"enabled":true,"value":"priority"}}}`)
 	if code != http.StatusOK {
 		t.Fatalf("tier batch: %d %v", code, tierPayload)
@@ -460,7 +400,7 @@ func TestBatchUpdateCredentialConfigFields(t *testing.T) {
 
 	// Invalid rule payloads fail the account (400 via normalization message).
 	code, badRules := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update", `{"targets":[
-			{"accountId":"`+ids[0]+`","configRevision":4},{"accountId":"`+ids[1]+`","configRevision":4}],
+			{"accountId":"`+ids[0]+`","configRevision":3},{"accountId":"`+ids[1]+`","configRevision":3}],
 		"updates":{"errorHandlingRules":{"enabled":true,"value":[{"enabled":true}]}}}`)
 	if code != http.StatusBadRequest || badRules["message"] != "第 1 条规则名称不能为空" {
 		t.Fatalf("bad rules batch: %d %v", code, badRules)

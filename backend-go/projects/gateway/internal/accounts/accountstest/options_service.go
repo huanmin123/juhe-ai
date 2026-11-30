@@ -37,8 +37,6 @@ type ManualTestContext struct {
 	ProviderProtocolProfileID string
 	ProtocolCode              string
 	ProtocolVersion           string
-	Type                      string
-	ClientCompatibility       string
 	HealthCheckModel          string
 	// capabilities-context fields
 	HealthCheckEndpointMode string
@@ -149,8 +147,6 @@ type ManualTestContextRow struct {
 	providerProtocolProfileID sql.NullString
 	protocolCode              sql.NullString
 	protocolVersion           sql.NullString
-	accountType               string
-	clientCompatibility       string
 	healthCheckModel          string
 	healthCheckEndpointMode   sql.NullString
 	capabilityDomain          string
@@ -206,8 +202,6 @@ func (s *Service) FindManualTestContextRow(ctx context.Context, accountID string
 		'',
 		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + `,
 		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + `,
-		COALESCE(source_accounts.account_type, accounts.account_type),
-		'' /* client_compatibility 列已退役（设计 §9.11）：显示值按 vendor/type 派生 */,
 		-- 检查模型是支持项引用（自定义模型与模型映射设计 §5.4）：名字经支持项
 		-- JOIN 反解；授权实例跟随来源账户（引用取来源列，COALESCE 臂保留）。
 		COALESCE(
@@ -249,13 +243,13 @@ func (s *Service) FindManualTestContextRow(ctx context.Context, accountID string
 	var err error
 	if includeCredentials {
 		err = scan(&row.viewAccountID, &row.factAccountID, &row.ownerSystemAccountID, &row.providerCode,
-			&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion, &row.accountType,
-			&row.clientCompatibility, &row.healthCheckModel, &row.healthCheckEndpointMode,
+			&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion,
+			&row.healthCheckModel, &row.healthCheckEndpointMode,
 			&row.capabilityDomain, &row.endpointModesRaw, &row.credentialsEncrypted)
 	} else {
 		err = scan(&row.viewAccountID, &row.factAccountID, &row.ownerSystemAccountID, &row.providerCode,
-			&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion, &row.accountType,
-			&row.clientCompatibility, &row.healthCheckModel, &row.healthCheckEndpointMode,
+			&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion,
+			&row.healthCheckModel, &row.healthCheckEndpointMode,
 			&row.capabilityDomain, &row.endpointModesRaw)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -350,8 +344,6 @@ func (s *Service) manualTestContextFromRow(row *ManualTestContextRow, credential
 		ProviderProtocolProfileID: row.providerProtocolProfileID.String,
 		ProtocolCode:              row.protocolCode.String,
 		ProtocolVersion:           row.protocolVersion.String,
-		Type:                      row.accountType,
-		ClientCompatibility:       row.clientCompatibility,
 		HealthCheckModel:          row.healthCheckModel,
 		HealthCheckEndpointMode:   row.healthCheckEndpointMode.String,
 		CapabilityDomain:          row.capabilityDomain,
@@ -456,8 +448,6 @@ type ManualTestModeSource struct {
 	ProviderProtocolProfileID string
 	ProtocolCode              string
 	ProtocolVersion           string
-	AccountType               string
-	ClientCompatibility       string
 	HealthCheckEndpointMode   string
 	SupportedEndpointModes    []string
 	ModelMappings             []accountscore.ModelMapping
@@ -475,11 +465,9 @@ func (m ManualTestModeSource) predicate() accountscore.ProtocolPredicate {
 func (m ManualTestModeSource) defaultContext() accountscore.ModeDefaultContext {
 	return accountscore.ModeDefaultContext{
 		ProviderCode:              m.ProviderCode,
-		AccountType:               m.AccountType,
 		ProtocolCode:              m.ProtocolCode,
 		ProtocolVersion:           m.ProtocolVersion,
 		ProviderProtocolProfileID: m.ProviderProtocolProfileID,
-		ClientCompatibility:       m.ClientCompatibility,
 	}
 }
 
@@ -605,8 +593,6 @@ func AccountTestEndpointModeOrder(source ManualTestModeSource) []string {
 		return unique(defaultMode, "messages_sse", "messages_json")
 	case accountscore.IsGeminiProtocolProfileOf(source.predicate()):
 		return unique(defaultMode, "interactions_sse", "generate_content_sse", "interactions_json", "generate_content_json")
-	case source.AccountType == "oauth":
-		return unique(defaultMode, "responses_sse", "responses_json")
 	default:
 		return unique(defaultMode, "chat_sse", "responses_sse", "chat_json", "responses_json")
 	}
@@ -1086,8 +1072,6 @@ func (a *ManualTestContext) ModeSource() ManualTestModeSource {
 		ProviderProtocolProfileID: a.ProviderProtocolProfileID,
 		ProtocolCode:              a.ProtocolCode,
 		ProtocolVersion:           a.ProtocolVersion,
-		AccountType:               a.Type,
-		ClientCompatibility:       a.ClientCompatibility,
 		HealthCheckEndpointMode:   a.HealthCheckEndpointMode,
 		SupportedEndpointModes:    a.SupportedEndpointModes,
 		ModelMappings:             a.ModelMappings,
@@ -1350,8 +1334,7 @@ func testModelSupportsProtocol(item TestCatalogItem, protocol string) bool {
 }
 
 func testModelSupportsImagesProtocol(item TestCatalogItem, source ManualTestModeSource) bool {
-	return source.AccountType == "api_key" &&
-		accountscore.IsOpenAIProtocolProfileOf(source.predicate()) &&
+	return accountscore.IsOpenAIProtocolProfileOf(source.predicate()) &&
 		accountscore.ContainsString(item.SupportedAPIProtocols, "images")
 }
 
@@ -1360,8 +1343,7 @@ func testModelSupportsImagesProtocol(item TestCatalogItem, source ManualTestMode
 // 行经 video_create 连通性探测保持可测。gemini 原生 google_oauth 视频账户
 // 不在本裁决放开面（其上游视频任务寻址非 /contents/generations/tasks 形态）。
 func testModelSupportsVideoProtocol(item TestCatalogItem, source ManualTestModeSource) bool {
-	return source.AccountType == "api_key" &&
-		accountscore.IsOpenAIProtocolProfileOf(source.predicate()) &&
+	return accountscore.IsOpenAIProtocolProfileOf(source.predicate()) &&
 		accountscore.ContainsString(item.SupportedAPIProtocols, "video")
 }
 
@@ -1396,9 +1378,7 @@ func IsAccountManualTestModel(item TestCatalogItem, source ManualTestModeSource)
 					return true
 				}
 			case "images", "video":
-				if source.AccountType == "api_key" {
-					return true
-				}
+				return true
 			}
 		}
 		return false

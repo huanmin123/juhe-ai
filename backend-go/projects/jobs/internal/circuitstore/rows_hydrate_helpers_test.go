@@ -15,7 +15,7 @@ import (
 )
 
 func validScheduleJSON() string {
-	// oauthrefresh.ParseScheduleJSON 接受的规范形状（与生产 availability_schedule_json 同构）。
+	// accountops.ParseScheduleJSON 接受的规范形状（与生产 availability_schedule_json 同构）。
 	return `{"enabled":true,"timezone":"UTC","mode":"allow_windows","windows":[{"daysOfWeek":[1,2,3],"start":"01:00","end":"02:00"}]}`
 }
 
@@ -26,8 +26,7 @@ func TestBuildBasePayloadOwnerRow(t *testing.T) {
 		configRevision: sql.NullInt64{Int64: 4, Valid: true},
 		providerCode:   "openai", providerName: sql.NullString{String: "OpenAI", Valid: true},
 		providerProtocolProfileID: "profile-1", protocolCode: "openai", protocolVersion: "v1",
-		name: "账户甲", accountType: "api_key",
-		concurrencyLimit: 10, priority: 5,
+		name: "账户甲", 		concurrencyLimit: 10, priority: 5,
 		superPriorityEnabled: 1, fallbackEnabled: 0,
 		status: "active", schedulable: 1,
 		healthCheckModel: " gpt-4o-mini ", healthCheckEndpointMode: "chat_completions",
@@ -104,13 +103,11 @@ func TestBuildBasePayloadAuthorizedRow(t *testing.T) {
 		id: "acc-2", systemAccountID: "sys-2", ownerSystemAccountID: "sys-owner",
 		providerCode: "openai", providerName: sql.NullString{String: "OpenAI", Valid: true},
 		providerProtocolProfileID: "local-profile", protocolCode: "openai", protocolVersion: "v1",
-		name: "授权实例", accountType: "api_key",
-		concurrencyLimit: 2, priority: 1,
+		name: "授权实例", concurrencyLimit: 2, priority: 1,
 		status: "active", schedulable: 1,
 		authorizationID:                     sql.NullString{String: "auth-1", Valid: true},
 		sourceProviderCode:                  sql.NullString{String: "gpt", Valid: true},
 		sourceProviderProfileID:             sql.NullString{String: "src-profile", Valid: true},
-		sourceType:                          sql.NullString{String: "oauth", Valid: true},
 		sourceConcurrencyLimit:              42,
 		sourceProxyProfileID:                sql.NullString{String: "src-proxy", Valid: true},
 		resolvedProxyProfileID:              sql.NullString{String: "src-proxy", Valid: true},
@@ -128,14 +125,17 @@ func TestBuildBasePayloadAuthorizedRow(t *testing.T) {
 	if payload["accessType"] != "authorized" {
 		t.Fatalf("authorized 行 accessType 不符: %v", payload)
 	}
-	if payload["providerCode"] != "gpt" || payload["type"] != "oauth" || payload["providerProtocolProfileId"] != "src-profile" {
+	if payload["providerCode"] != "gpt" || payload["providerProtocolProfileId"] != "src-profile" {
 		t.Fatalf("authorized 行应取来源列: %v", payload)
+	}
+	if _, exists := payload["type"]; exists {
+		t.Fatalf("account_type 维度退场后投影不得再输出 type: %v", payload)
 	}
 	if payload["concurrencyLimit"] != float64(42) || payload["priority"] != float64(7) {
 		t.Fatalf("authorized 行排序键取 group local 值: %v %v", payload["concurrencyLimit"], payload["priority"])
 	}
 	if payload["clientCompatibility"] != "codex_responses" {
-		t.Fatalf("gpt + oauth 固定 codex_responses: %v", payload["clientCompatibility"])
+		t.Fatalf("gpt + openai 协议固定 codex_responses: %v", payload["clientCompatibility"])
 	}
 	permissions, ok := payload["permissions"].(map[string]any)
 	if !ok || permissions["canEdit"] != false {
@@ -246,16 +246,13 @@ func TestRowMappingHelpers(t *testing.T) {
 		t.Fatal("nil 计划返回 nil")
 	}
 	// normalizeOpenAIAccountClientCompatibility。
-	if got := normalizeOpenAIAccountClientCompatibility("gpt", "oauth", "openai_standard", "openai", "v1", "p"); got != "codex_responses" {
-		t.Fatalf("gpt oauth 固定 codex_responses: %s", got)
-	}
-	if got := normalizeOpenAIAccountClientCompatibility("gpt", "api_key", "anthropic_native", "openai", "v1", "p"); got != "anthropic_native" {
+	if got := normalizeOpenAIAccountClientCompatibility("gpt", "anthropic_native", "openai", "v1", "p"); got != "anthropic_native" {
 		t.Fatalf("合法配置沿用: %s", got)
 	}
-	if got := normalizeOpenAIAccountClientCompatibility("gpt", "api_key", "bogus", "openai", "v1", "p"); got != "codex_responses" {
+	if got := normalizeOpenAIAccountClientCompatibility("gpt", "bogus", "openai", "v1", "p"); got != "codex_responses" {
 		t.Fatalf("非法配置回退 codex_responses: %s", got)
 	}
-	if got := normalizeOpenAIAccountClientCompatibility("openai", "oauth", nil, "openai", "v1", "p"); got != "openai_standard" {
+	if got := normalizeOpenAIAccountClientCompatibility("openai", nil, "openai", "v1", "p"); got != "openai_standard" {
 		t.Fatalf("非 gpt 固定 openai_standard: %s", got)
 	}
 	if !isOpenAIProtocolProfile("OpenAI", "V1") || isOpenAIProtocolProfile("openai", "v2") {
@@ -459,7 +456,6 @@ func TestComposeEntrySynthesis(t *testing.T) {
 	row.protocolCode = "openai"
 	row.protocolVersion = "v1"
 	row.name = "账户甲"
-	row.accountType = "api_key"
 	row.schedulable = 1
 	row.concurrencyLimit = 10
 	row.priority = 5
@@ -524,8 +520,7 @@ func TestBuildBasePayloadOmitsNullProviderName(t *testing.T) {
 	row := managementRow{
 		id: "acc-generic", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
 		providerCode: "", providerName: sql.NullString{},
-		status: "active", schedulable: 1, accountType: "api_key",
-	}
+		status: "active", schedulable: 1, 	}
 	payload := buildBasePayload(row, nil, nil)
 	if _, exists := payload["providerName"]; exists {
 		t.Fatalf("NULL provider_name 不得写入 providerName: %v", payload["providerName"])

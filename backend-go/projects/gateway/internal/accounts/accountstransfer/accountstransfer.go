@@ -58,16 +58,7 @@ type Deps struct {
 	// (credentials_normalize.go stays a facade surface per 设计 v2). 请求覆盖
 	// 两字段的值域校验（token 形状 + 协议族全集）在其内部执行，批量域不再有
 	// 独立的覆盖断言端口（2026-10-18 简化定案）。
-	NormalizeCredentialsForWrite func(accountType string, value accountscore.Credentials, defaults *accountscore.EndpointModeDefaultContext) (accountscore.Credentials, error)
-	// NormalizeOpenAIAccountClientCompatibility mirrors
-	// normalizeOpenAIAccountClientCompatibility (client_compatibility.go).
-	NormalizeOpenAIAccountClientCompatibility func(providerCode, accountType, value string, profile accountscore.ProtocolPredicate) (string, error)
-	// ResolveHealthCheckEndpointMode mirrors resolveHealthCheckEndpointMode
-	// (endpoint_modes.go).
-	ResolveHealthCheckEndpointMode func(value *string, providerCode, providerProtocolProfileID string, enabledModes []string, modelSupportsImages *bool) (string, error)
-	// AssertEndpointModesCompatible mirrors assertEndpointModesCompatible
-	// (endpoint_modes.go).
-	AssertEndpointModesCompatible func(providerCode, accountType, clientCompatibility string, predicate accountscore.ProtocolPredicate, modes []string) error
+	NormalizeCredentialsForWrite func(value accountscore.Credentials, defaults *accountscore.EndpointModeDefaultContext) (accountscore.Credentials, error)
 	// NormalizeErrorHandlingRules mirrors normalizeAccountErrorHandlingRules
 	// (error_policy.go).
 	NormalizeErrorHandlingRules func(value any) ([]any, error)
@@ -141,15 +132,6 @@ type AccountWriter interface {
 	// ReplaceTags mirrors Store.replaceAccountTags (tags.go); the batch call
 	// site ignores the returned tag summaries.
 	ReplaceTags(ctx context.Context, q accountscore.Queryer, accountID, systemAccountID string, tagNames []string, nowISO string) error
-	// SyncSingleConnectionEndpointModes 是 T100 批量改上游接口能力的连接行写
-	// 端口（待办 #T100）：单连接账户在同一事务内把请求 modes 同步进
-	// account_endpoint_modes，复用单账户编辑连接集合臂的同一套写函数
-	// （resolveConnectionSet registry 校验 + beginAccountConnectionsReplacement
-	// 整替换，同 preset 保留 DB 行 id，幂等不落写）。调用方（batch.go）已在
-	// 准备段按连接行数三档决策；本端口写侧终裁连接行数 ≠ 1 即报错使整批
-	// 回滚（与准备段决策矛盾即并发漂移，all-or-nothing 下显式失败而非静默
-	// 跳过）。
-	SyncSingleConnectionEndpointModes(ctx context.Context, q accountscore.Queryer, accountID string, modes []string, nowISO string) error
 }
 
 // Service carries the import/export & batch-edit subdomain state: the injected

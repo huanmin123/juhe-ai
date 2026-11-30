@@ -13,6 +13,7 @@ import {
   GLM_PROVIDER_CODE,
   GPT_VENDOR_CODE,
   MINIMAX_PROVIDER_CODE,
+  MOONSHOT_PROVIDER_CODE,
   QWEN_PROVIDER_CODE,
   VOLCENGINE_PROVIDER_CODE,
   XAI_PROVIDER_CODE
@@ -115,8 +116,8 @@ export const providerIconPaths: Record<string, ProviderIconPaths> = {
       }
     ]
   },
-  // Kimi：预留 code（providerProtocol.ts 尚无常量）；与登录页同源（黑底 3 path）
-  'moonshot': {
+  // Kimi：与登录页同源（黑底 3 path）
+  [MOONSHOT_PROVIDER_CODE]: {
     viewBox: '0 0 512 512',
     paths: [
       {

@@ -20,7 +20,7 @@ import (
 
 // EncryptJSON delegates to the shared platform accountcrypto envelope (the
 // single AES-256-GCM v1 copy shared with the accounts slice and jobs
-// oauthrefresh). Existing Node rows decrypt byte-for-byte through DecryptJSON.
+// accountops). Existing Node rows decrypt byte-for-byte through DecryptJSON.
 func EncryptJSON(secret string, value any) (string, error) {
 	return accountcrypto.EncryptJSON(secret, value)
 }

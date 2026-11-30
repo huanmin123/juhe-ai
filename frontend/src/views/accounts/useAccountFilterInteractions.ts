@@ -50,21 +50,7 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
       filters.groupId = ''
       filters.group = undefined
     }
-    const provider = filters.providerCode === 'all'
-      ? undefined
-      : toValue(options.availableProviders).find((item) => item.code === filters.providerCode)
-    const providerAccountTypes = provider?.protocolProfiles.length
-      ? provider.protocolProfiles.flatMap((profile) => profile.accountTypes)
-      : provider?.accountTypes ?? []
-    if (provider && filters.type !== 'all' && !providerAccountTypes.includes(filters.type)) {
-      filters.type = 'all'
-    }
     options.resetFilterGroupOptionsSearch()
-    options.applyFilters()
-  }
-
-  function handleAccountTypeFilterChange(value: string): void {
-    options.filters.type = value || 'all'
     options.applyFilters()
   }
 
@@ -92,7 +78,6 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
   }
 
   return {
-    handleAccountTypeFilterChange,
     handleProviderFilterChange,
     handleSystemAccountFilterChange,
     rememberAccountGroupLabels,

@@ -47,9 +47,8 @@ type ModelsListResponse struct {
 }
 
 // UpstreamAccount 是路由层需要的账户最小投影（对齐 OpenAIAccountSecret 的
-// type/baseUrl；api_key 与 oauth 账户支持 Anthropic 原生转发）。
+// baseUrl；API Key 账户支持 Anthropic 原生转发）。
 type UpstreamAccount struct {
-	Type    string
 	BaseURL string
 }
 
@@ -163,9 +162,6 @@ func BuildUpstreamURL(baseURL, pathAndQuery string) (string, error) {
 
 // BuildUpstreamURLsForAccount 对齐 buildAnthropicUpstreamUrlsForAccount。
 func BuildUpstreamURLsForAccount(account UpstreamAccount, r *http.Request) []string {
-	if account.Type != "api_key" && account.Type != "oauth" {
-		return nil
-	}
 	if !IsNativeRequest(r) {
 		return nil
 	}

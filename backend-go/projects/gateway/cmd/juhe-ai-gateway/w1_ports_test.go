@@ -289,7 +289,7 @@ func (s w1ObservationPortStub) CaptureFailureObservation(gatewayruntimecache.Ope
 }
 
 func TestW1ObservationEpochAndHeaderAccount(t *testing.T) {
-	candidate := gatewaydispatch.AccountCandidate{ID: "acc_1", APIKey: "sk-x", Type: "api_key", VendorCode: "openai"}
+	candidate := gatewaydispatch.AccountCandidate{ID: "acc_1", APIKey: "sk-x", VendorCode: "openai"}
 	// 观察纪元：缺席端口 / 空纪元 / 有纪元（十进制字符串）。
 	if got := chainObservationEpochOf(nil, candidate); got != "" {
 		t.Fatalf("nil port = %q", got)
@@ -303,7 +303,7 @@ func TestW1ObservationEpochAndHeaderAccount(t *testing.T) {
 	}
 	// 头部账户投影：派发候选字段逐一映射。
 	headerAccount := chainUpstreamHeaderAccountOf(candidate)
-	if headerAccount.ID != "acc_1" || headerAccount.APIKey != "sk-x" || headerAccount.Type != "api_key" || headerAccount.ProviderCode != "openai" {
+	if headerAccount.ID != "acc_1" || headerAccount.APIKey != "sk-x" || headerAccount.ProviderCode != "openai" {
 		t.Fatalf("header account = %+v", headerAccount)
 	}
 }

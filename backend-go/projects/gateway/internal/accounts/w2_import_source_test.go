@@ -79,10 +79,11 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 	if first.Name == nil || *first.Name != "密钥账户" || first.Action != importActionCreate {
 		t.Fatalf("第一个账户项不一致：%+v", first)
 	}
-	// Sub2API 的 OpenAI 平台账户落到 openai 兼容供应商与协议档案。
+	// Sub2API 的 OpenAI 平台账户落到 gpt 真实厂商的 OpenAI 协议面（协议族由
+	// 档案派生回显；OAuth 退场后账户类型维度不再回显）。
 	if first.ProviderCode == nil || *first.ProviderCode != openAICompatibleProvider ||
-		first.ProviderProtocolProfileID == nil || *first.ProviderProtocolProfileID != openAICompatibleProfileID {
-		t.Fatalf("供应商映射不一致：%+v", first)
+		first.ProtocolFamily == nil || *first.ProtocolFamily != "openai" {
+		t.Fatalf("供应商/协议族映射不一致：%+v", first)
 	}
 	if first.ProxyRef == nil || *first.ProxyRef != "sub2api-proxy-1" {
 		t.Fatalf("代理引用映射不一致：%+v", first)
@@ -103,7 +104,7 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 		"引用的来源代理不存在",
 		"引用的来源代理不可用或超过本次导入上限",
 		"只支持 OpenAI 平台账户",
-		"账户类型不是可导入的 API Key 或 OAuth",
+		"账户类型不是可导入的 API Key",
 		"缺少 credentials",
 	} {
 		if !strings.Contains(text, expected) {
@@ -137,58 +138,6 @@ func TestW2Sub2APIAdapterAPIKeyAccounts(t *testing.T) {
 	}
 	if credentials["api_key_strategy"] != "failover" {
 		t.Fatalf("密钥策略不一致：%v", credentials["api_key_strategy"])
-	}
-}
-
-func TestW2Sub2APIAdapterOAuthAccounts(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	// OAuth 账户固定映射 gpt 供应商的 profile_gpt_openai_v1 档案身份；档案由
-	// registry 派生，不再需要 providers/profile 壳表种子。
-
-	document := map[string]any{"accounts": []any{
-		map[string]any{"name": "OAuth 账户", "platform": "chatgpt", "type": "OAuth",
-			"credentials": map[string]any{"refresh_token": "rt-1", "access_token": "at-1",
-				"account_id": "acc-1", "expires_at": "2026-06-01T00:00:00Z", "client_id": "cid",
-				"id_token": "it", "token_type": "Bearer", "scope": "openid", "email": "a@b.c",
-				"organization_id": "org", "chatgpt_user_id": "cu", "plan_type": "pro",
-				"base_url": "https://api.openai.com/v1"}},
-		map[string]any{"name": "缺 account_id 的 OAuth", "platform": "openai", "type": "oauth",
-			"credentials": map[string]any{"access_token": "at-2"}},
-		map[string]any{"name": "仅 refresh", "platform": "openai", "type": "oauth",
-			"credentials": map[string]any{"refresh_token": "rt-3", "access_token": "orphan"}},
-	}}
-	result := w2PreviewSource(t, env, document, importSourceSub2Api, adminID)
-	if result.Source.Records != 3 || result.Source.Accepted != 2 || result.Source.Skipped != 1 {
-		t.Fatalf("来源摘要不一致：%+v", result.Source)
-	}
-	first := result.Accounts[0]
-	// OAuth 账户固定映射到 gpt 供应商的 OpenAI v1 档案。
-	if first.ProviderCode == nil || *first.ProviderCode != gptVendorCode ||
-		first.ProviderProtocolProfileID == nil || *first.ProviderProtocolProfileID != gptOpenAIV1ProfileID ||
-		first.AccountType == nil || *first.AccountType != "oauth" {
-		t.Fatalf("OAuth 供应商映射不一致：%+v", first)
-	}
-
-	// 执行落库后校验凭据细节（仅 refresh 时 access_token 被丢弃）。
-	_, err := env.store.ExecuteImport(context.Background(), document, importSourceSub2Api, ImportOptions{},
-		AccessScope{ViewerID: adminID, IsAdmin: true})
-	if err != nil {
-		t.Fatalf("ExecuteImport 错误：%v", err)
-	}
-	var sealed string
-	if err := env.db.QueryRow(`SELECT credentials_encrypted FROM accounts WHERE name = '仅 refresh'`).Scan(&sealed); err != nil {
-		t.Fatalf("账户未落库：%v", err)
-	}
-	var credentials Credentials
-	if err := DecryptJSON(testSecret, sealed, &credentials); err != nil {
-		t.Fatalf("凭据解密失败：%v", err)
-	}
-	if _, exists := credentials["access_token"]; exists {
-		t.Fatalf("无 account_id 时 access_token 应被丢弃：%v", credentials)
-	}
-	if credentials["refresh_token"] != "rt-3" {
-		t.Fatalf("refresh_token 不一致：%v", credentials)
 	}
 }
 

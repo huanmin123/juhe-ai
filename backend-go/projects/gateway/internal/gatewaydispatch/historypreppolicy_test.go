@@ -5,30 +5,25 @@ import (
 )
 
 // HistoryPrepPolicyForRequest 取值表测试（调度内核通用化批次 3b，
-// docs/functions/调度内核通用化设计.md §5.4；xAI 供应商边界批按
-// CodexOAuthVendorEligible 口径补 xAI Grok OAuth 形态）。
-// 原 TestDefersCodexResponsesHistorySanitization 的四个场景已并入本表：
-// defer 判定被策略计算取代，判定口径见 historypreppolicy.go 注释。
+// docs/functions/调度内核通用化设计.md §5.4）。OAuth 账户退场后账户已收敛为
+// API Key 单形态，策略只按请求 compat / endpoint family 计算；本表保留不同
+// 供应商/profile 形状作为「账户形状不影响判定」的负例。
 func TestHistoryPrepPolicyForRequest(t *testing.T) {
 	apiKey := testAccounts("prep-policy-a")[0]
-	oauthGPTShape := testAccounts("prep-policy-o")[0]
-	oauthGPTShape.Type = "oauth"
-	oauthGPTShape.VendorCode = "gpt"
-	oauthGPTShape.VendorCode = "gpt"
-	oauthGPTShape.ProtocolCode = "openai"
-	oauthGPTShape.ProtocolVersion = "v1"
-	oauthGPTShape.ProviderProtocolProfileID = GPTOpenAIV1ProfileID
-	// B06 收口负例：空 vendor oauth 不再按 gpt，落到与非 oauth 一致的
-	// 判定路径（见 CodexOAuthVendorEligible）。
-	oauthEmptyVendorShape := oauthGPTShape
-	oauthEmptyVendorShape.ID = "prep-policy-o-empty"
-	oauthEmptyVendorShape.VendorCode = ""
-	// 本批起为真实生产形态：xAI（Grok）OAuth 账户，协议码同为 openai。
-	oauthXaiShape := oauthGPTShape
-	oauthXaiShape.ID = "prep-policy-o-xai"
-	oauthXaiShape.VendorCode = "xai"
-	oauthXaiShape.VendorCode = "xai"
-	oauthXaiShape.ProviderProtocolProfileID = "profile_xai_openai_v1"
+	gptShape := testAccounts("prep-policy-o")[0]
+	gptShape.VendorCode = "gpt"
+	gptShape.ProtocolCode = "openai"
+	gptShape.ProtocolVersion = "v1"
+	gptShape.ProviderProtocolProfileID = GPTOpenAIV1ProfileID
+	// 空 vendor 形状：与其它形状同值（不再有 OAuth 供应商资格分支）。
+	emptyVendorShape := gptShape
+	emptyVendorShape.ID = "prep-policy-o-empty"
+	emptyVendorShape.VendorCode = ""
+	// xAI（Grok）形状：协议码同为 openai，判定仍与形状无关。
+	xaiShape := gptShape
+	xaiShape.ID = "prep-policy-o-xai"
+	xaiShape.VendorCode = "xai"
+	xaiShape.ProviderProtocolProfileID = "profile_xai_openai_v1"
 
 	cases := []struct {
 		name    string
@@ -53,43 +48,43 @@ func TestHistoryPrepPolicyForRequest(t *testing.T) {
 			want: HistoryPrepPolicy{Front: HistoryPrepStageSanitizeInline, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStageSanitize, SkipIfProcessed: true},
 		},
 		{
-			name:    "Codex→OAuth：defer 条件命中",
-			account: oauthGPTShape, compat: "codex_responses", family: "responses",
-			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStageSanitize, Post: HistoryPrepStagePreserve, SkipIfProcessed: true},
+			name:    "Codex（gpt 形状）：codex_responses + responses 族同 Codex→API Key 行",
+			account: gptShape, compat: "codex_responses", family: "responses",
+			want: HistoryPrepPolicy{Front: HistoryPrepStageSanitizeInline, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStageSanitize, SkipIfProcessed: true},
 		},
 		{
-			name:    "SDK→OAuth：OAuth 能力门拒绝组合（compat 非空非 codex_responses）防御归并 defer 同值",
-			account: oauthGPTShape, compat: "openai_standard", family: "responses",
-			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStageSanitize, Post: HistoryPrepStagePreserve, SkipIfProcessed: true},
+			name:    "gpt 形状：compat 非空非 codex_responses → 全 preserve",
+			account: gptShape, compat: "openai_standard", family: "responses",
+			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStagePreserve, SkipIfProcessed: false},
 		},
 		{
-			name:    "SDK→OAuth：compat 为空（能力门放行面）同归并，适配器 sanitize 保持",
-			account: oauthGPTShape, compat: "", family: "chat",
-			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStageSanitize, Post: HistoryPrepStagePreserve, SkipIfProcessed: true},
+			name:    "gpt 形状：compat 为空 → 全 preserve",
+			account: gptShape, compat: "", family: "chat",
+			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStagePreserve, SkipIfProcessed: false},
 		},
 		{
-			name:    "Chat bridge 形态：codex_responses compat 但非 responses 族 → API Key 全 preserve",
+			name:    "Chat bridge 形态：codex_responses compat 但非 responses 族 → 全 preserve",
 			account: apiKey, compat: "codex_responses", family: "chat",
 			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStagePreserve, SkipIfProcessed: false},
 		},
 		{
-			name:    "Chat bridge 形态：codex_responses compat 但非 responses 族 → OAuth 归并值（适配器 sanitize 保持）",
-			account: oauthGPTShape, compat: "codex_responses", family: "chat",
-			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStageSanitize, Post: HistoryPrepStagePreserve, SkipIfProcessed: true},
+			name:    "gpt 形状：codex_responses compat 但非 responses 族 → 全 preserve",
+			account: gptShape, compat: "codex_responses", family: "chat",
+			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStagePreserve, SkipIfProcessed: false},
 		},
 		{
-			name:    "空 vendor oauth 不再按 gpt，落到 Codex→API Key 行",
-			account: oauthEmptyVendorShape, compat: "codex_responses", family: "responses",
+			name:    "空 vendor 形状：codex_responses + responses 族同 Codex→API Key 行",
+			account: emptyVendorShape, compat: "codex_responses", family: "responses",
 			want: HistoryPrepPolicy{Front: HistoryPrepStageSanitizeInline, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStageSanitize, SkipIfProcessed: true},
 		},
 		{
-			name:    "xAI Grok OAuth：codex_responses + responses 族落到与非 oauth 一致的 Codex→API Key 行（hook 生产恒 nil 为 no-op）",
-			account: oauthXaiShape, compat: "codex_responses", family: "responses",
+			name:    "xAI 形状：codex_responses + responses 族同 Codex→API Key 行",
+			account: xaiShape, compat: "codex_responses", family: "responses",
 			want: HistoryPrepPolicy{Front: HistoryPrepStageSanitizeInline, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStageSanitize, SkipIfProcessed: true},
 		},
 		{
-			name:    "xAI Grok OAuth：compat 为空落到与非 oauth 一致的全 preserve",
-			account: oauthXaiShape, compat: "", family: "chat",
+			name:    "xAI 形状：compat 为空 → 全 preserve",
+			account: xaiShape, compat: "", family: "chat",
 			want: HistoryPrepPolicy{Front: HistoryPrepStagePreserve, Adapter: HistoryPrepStagePreserve, Post: HistoryPrepStagePreserve, SkipIfProcessed: false},
 		},
 	}

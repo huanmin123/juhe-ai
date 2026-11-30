@@ -40,7 +40,7 @@
 | Job / queue | 本轮不引入 | 直接异步工作必须直接提交 Store，并从持久事实重新发现未完成工作 | Asynq / Redis Streams 仅是 Node 历史实现或历史规划，不能作为新 Go 功能依赖 |
 | 指标 | `github.com/prometheus/client_golang v1.23.2` | Go runtime（`go_*` / `process_*` 默认收集器）、HTTP、网关上游失败、jobs 任务指标 | 已引入；只允许 `backend-go/shared/platform/prommetrics` 包 import client_golang，业务模块不得直接依赖；`/metrics` 走 gateway/jobs 健康监听 pull 暴露并受部署边界（回环发布 + SSH 隧道）保护，契约见 `docs/functions/Prometheus指标暴露设计.md`；不引入 Pushgateway 与 Prometheus API client |
 | pprof | 标准库 `net/http/pprof` | CPU、heap、goroutine、block profile | 只能挂在受保护的 debug/admin 入口 |
-| OAuth | `golang.org/x/oauth2` | OpenAI OAuth token 交换 / 刷新辅助 | HTTP client、代理、超时和响应上限仍由项目封装控制 |
+| OAuth（已退役） | `golang.org/x/oauth2` | 原 OpenAI OAuth token 交换 / 刷新辅助；2026-11-30 OAuth 账户退场后不再使用 | 不得为已退场的 OAuth 账户恢复依赖；HTTP client、代理、超时和响应上限仍由项目封装控制 |
 | 测试断言 | `github.com/stretchr/testify/require` | 测试断言和失败中止 | 不默认使用 testify mock；优先手写 fake / testkit |
 | 集成测试容器 | `github.com/testcontainers/testcontainers-go` | PostgreSQL、Redis、mock dependency 的集成测试环境 | 只在 `-tags=integration` 或专项 smoke 中使用 |
 | Goroutine 泄漏检查 | `go.uber.org/goleak` | worker、网关、SSE 和取消测试的泄漏检查 | 只在适合的包测试中启用，必须排除标准库已知后台 goroutine |
@@ -123,7 +123,7 @@ B0 不能只创建空 Go 工程，必须证明两个 profile 的 adapter 能在�
 | Lint | `golangci-lint 2.12.2` | `0 issues` |
 | 安全扫描 | `govulncheck v1.5.0` | 无已调用漏洞 |
 
-当前目标依赖中，`validator`、`oauth2` 和 `goleak` 仍未进入实际代码路径；等对应 DTO 校验、OAuth 或 goroutine 泄漏测试落地时再加入 `go.mod` 并更新本表。
+当前目标依赖中，`validator` 和 `goleak` 仍未进入实际代码路径；等对应 DTO 校验或 goroutine 泄漏测试落地时再加入 `go.mod` 并更新本表。`oauth2` 随 OAuth 账户退场不再纳入目标依赖。
 
 ## 8. 参考源
 

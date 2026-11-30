@@ -218,17 +218,12 @@ type SamplingObservations struct {
 	TemperatureUncontrolled bool
 }
 
-// samplingTemperatureControlled 判定采样温度能否实际送达上游（纯函数）。
-// 两条不可控路径（与 tunedBasic 的实际请求构造一致）：
-//   - Adapter == AdapterOpenAIOAuthCodex：tunedBasic 走 BuildOpenAIOAuthCodexBasic
-//     不应用温度，且信封 wrapCodexResponses 在协议层 delete temperature；
-//   - Protocol == anthropic：buildBasicWithTunings 对 Anthropic 只写 max_tokens，
-//     不送温度字段（§4.2 既定避 400 约束）。
-//
-// openai_chat / openai_responses 直连与 gemini_native 均显式写 temperature，
-// 温度可控。
-func samplingTemperatureControlled(adapter string, protocol modelcheckprofile.Protocol) bool {
-	return adapter != AdapterOpenAIOAuthCodex && protocol != modelcheckprofile.ProtocolAnthropic
+// samplingTemperatureControlled 判定采样温度能否实际送达上游（纯函数）：
+// Anthropic 协议的 buildBasicWithTunings 只写 max_tokens，不送温度字段
+// （§4.2 既定避 400 约束）；openai_chat / openai_responses 直连与
+// gemini_native 均显式写 temperature，温度可控。
+func samplingTemperatureControlled(protocol modelcheckprofile.Protocol) bool {
+	return protocol != modelcheckprofile.ProtocolAnthropic
 }
 
 // samplingTemperatureReachable 报告本套件（目标侧）的采样温度是否可送达
@@ -238,7 +233,7 @@ func (s Suite) samplingTemperatureReachable() bool {
 	if protocol == "" {
 		protocol = s.Protocol
 	}
-	return samplingTemperatureControlled(s.Adapter, protocol)
+	return samplingTemperatureControlled(protocol)
 }
 
 // RunSamplingStatistics 执行 §17 采样统计族并返回家族证据项；第二个返回值

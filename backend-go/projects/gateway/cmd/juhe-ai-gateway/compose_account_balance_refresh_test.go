@@ -290,9 +290,9 @@ func TestModelCatalogRefreshHandlerClosedLoop(t *testing.T) {
 	refresh := func() map[string]any {
 		t.Helper()
 		body := fmt.Sprintf(`{"account":{"providerCode":"gpt","name":"目录闭环",`+
-			`"type":"api_key","groupId":%q,"credentials":{"api_key":"sk-catalog-e2e","base_url":%q},`+
+			`"protocolFamily":"openai","baseUrl":%q,"groupId":%q,"credentials":{"api_key":"sk-catalog-e2e"},`+
 			`"supportedModels":["mock-model-configured"],`+
-			`"healthCheckModel":"mock-model-configured","healthCheckEndpointMode":"chat_json"}}`, groupID, upstream.URL+"/v1")
+			`"healthCheckModel":"mock-model-configured"}}`, upstream.URL+"/v1", groupID)
 		request, err := http.NewRequest(http.MethodPost, server.URL+"/__aisys__/api/accounts/model-catalog/refresh",
 			strings.NewReader(body))
 		if err != nil {
@@ -437,7 +437,7 @@ func adapterCandidate(t *testing.T, secret, baseURL string, dispatchRevision int
 		t.Fatal(err)
 	}
 	return accounts.BalanceRefreshCandidate{
-		ID: "acct-adapter", SystemAccountID: "sys-adapter", ProviderCode: "openai", Type: "api_key",
+		ID: "acct-adapter", SystemAccountID: "sys-adapter", ProviderCode: "openai",
 		Status: "active", Schedulable: true, ConfigRevision: 1, DispatchRevision: dispatchRevision,
 		CredentialsEnvelope: envelope, ConfigJSON: `{"adapter":"builtin","intervalMinutes":5}`,
 	}
@@ -576,7 +576,7 @@ func multiKeyCandidate(t *testing.T, secret, baseURL string, keys ...string) acc
 		t.Fatal(err)
 	}
 	return accounts.BalanceRefreshCandidate{
-		ID: "acct-adapter", SystemAccountID: "sys-adapter", ProviderCode: "openai", Type: "api_key",
+		ID: "acct-adapter", SystemAccountID: "sys-adapter", ProviderCode: "openai",
 		Status: "active", Schedulable: true, ConfigRevision: 1, DispatchRevision: 1,
 		CredentialsEnvelope: envelope, ConfigJSON: `{"adapter":"builtin","intervalMinutes":5}`,
 	}
@@ -591,7 +591,7 @@ func zeroKeyCandidate(t *testing.T, secret, baseURL string) accounts.BalanceRefr
 		t.Fatal(err)
 	}
 	return accounts.BalanceRefreshCandidate{
-		ID: "acct-zero", SystemAccountID: "sys-zero", ProviderCode: "openai", Type: "api_key",
+		ID: "acct-zero", SystemAccountID: "sys-zero", ProviderCode: "openai",
 		Status: "active", Schedulable: true, ConfigRevision: 1, DispatchRevision: 1,
 		CredentialsEnvelope: envelope, ConfigJSON: `{"adapter":"builtin","intervalMinutes":5}`,
 	}
@@ -617,7 +617,6 @@ func TestGatewayManualBalanceRefresherSingleKeyInputShapePinned(t *testing.T) {
 		InputVersion:    1,
 		ConfigRevision:  1,
 		Provider:        "openai",
-		Type:            "api_key",
 		Status:          "active",
 		Schedulable:     true,
 		BaseURL:         "https://upstream.example/v1",
@@ -678,91 +677,6 @@ func TestGatewayManualBalanceRefresherMultiKeyManualRefresh(t *testing.T) {
 	// 0 Key 候选仍拒绝（保留既有错误文案）。
 	if _, err := refresher.RefreshManual(context.Background(), zeroKeyCandidate(t, "gateway-adapter-secret", upstream.URL)); err == nil || err.Error() != "余额手动刷新输入必须包含一个有效的 API Key" {
 		t.Fatalf("zero-key manual refresh must still reject with the existing message, got %v", err)
-	}
-}
-
-// TestModelCatalogRefreshOAuthAccountDiscovery drives the wired catalog
-// refresher port with OAuth draft credentials（BUG-0175 D-169）：api_key 池为空
-// 时 access_token 直连上游 /models（Bearer 语义），api_key 路径由
-// TestModelCatalogRefreshHandlerClosedLoop 保持不回归。
-func TestModelCatalogRefreshOAuthAccountDiscovery(t *testing.T) {
-	if testing.Short() {
-		t.Skip("composition closed-loop test skipped in -short mode")
-	}
-	_, composed, accountStore, _ := composeBalanceRefreshFixture(t)
-	seedSystemSettings(t, composed.DB)
-	db := composed.DB
-
-	var bearerAuthorization, requestPath string
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		bearerAuthorization = r.Header.Get("Authorization")
-		requestPath = r.URL.Path
-		if r.URL.Path != "/v1/models" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"mock-model-a"},{"id":"mock-model-a"},{"id":"mock-model-b"}]}`))
-	}))
-	t.Cleanup(upstream.Close)
-
-	adminID := createComposeSessionAdmin(t, composed)
-	seedCatalogRefreshDraftFixtures(t, db, adminID)
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := db.Exec(`INSERT INTO juhe_business.models (id, vendor_code, public_model, upstream_model, scope,
-			status, supported_endpoint_modes_json, supported_service_tiers_json, supported_reasoning_efforts_json,
-			created_by, created_at, updated_at)
-			VALUES ($1, 'gpt', $2, $3, 'global', 'active', '["chat_json","chat_sse"]', '[]', '[]', 'catalog-admin', $4, $5)`,
-		"cpm-oauth", "mock-model-a", "mock-model-a", now, now); err != nil {
-		t.Fatalf("seed custom model: %v", err)
-	}
-
-	refresher := accountStore.ModelCatalogRefresherPort()
-	if refresher == nil {
-		t.Fatal("模型目录刷新端口未装配")
-	}
-	result, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
-		ProviderCode: "gpt",
-		ProtocolCode: "openai",
-		AccountType:  "oauth",
-		Credentials: accounts.Credentials{
-			"access_token": "oauth-access-token-catalog",
-			"base_url":     upstream.URL + "/v1",
-		},
-		HealthCheckModel: "mock-model-configured",
-		SupportedModels:  []string{"mock-model-configured"},
-	})
-	if err != nil {
-		t.Fatalf("oauth catalog refresh: %v", err)
-	}
-	if bearerAuthorization != "Bearer oauth-access-token-catalog" {
-		t.Fatalf("upstream authorization = %q, want the OAuth access token bearer", bearerAuthorization)
-	}
-	if requestPath != "/v1/models" {
-		t.Fatalf("upstream path = %q, want /v1/models", requestPath)
-	}
-	added, _ := result["addedModels"].([]string)
-	if len(added) != 1 || added[0] != "mock-model-a" {
-		providerStore, providerErr := providers.NewStore(db, time.Now)
-		if providerErr == nil {
-			items, listErr := providerStore.ListProviderModelsForRequest(context.Background(), "gpt", false, true)
-			t.Fatalf("addedModels = %v result=%v localProjection=%v listErr=%v", added, result, items, listErr)
-		}
-		t.Fatalf("addedModels = %v result=%v (provider store error %v)", added, result, providerErr)
-	}
-	// 直接调用端口返回 Go 原生类型：推荐模型落在候选中即保持配置值。
-	if recommended, _ := result["recommendedHealthCheckModel"].(string); recommended != "mock-model-a" {
-		t.Fatalf("recommendedHealthCheckModel = %v, want mock-model-a", result["recommendedHealthCheckModel"])
-	}
-
-	// 无 api_key 且无 access_token → 保留既有 400 文案契约。
-	if _, err := refresher.RefreshDraftModelCatalog(context.Background(), accounts.ModelCatalogDiscoveryInput{
-		ProviderCode: "gpt",
-		ProtocolCode: "openai",
-		AccountType:  "oauth",
-		Credentials:  accounts.Credentials{"base_url": upstream.URL + "/v1"},
-	}); err == nil || !strings.Contains(err.Error(), "账户缺少 API Key") {
-		t.Fatalf("missing credential error = %v, want 账户缺少 API Key", err)
 	}
 }
 

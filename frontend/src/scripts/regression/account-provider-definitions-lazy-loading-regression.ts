@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import type { ProviderDefinition } from '@/types/domain'
 import { applyProviderDefinitionDefaultsAfterLoad, mergeAccountProviderDefinitions } from '../../views/accounts/useAccountEditForm'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
-import { TEST_PROFILE_IDS, testProviderByCode } from '../../views/accounts/__testkit__/providerFixtures'
+import { testProviderByCode } from '../../views/accounts/__testkit__/providerFixtures'
 
 const accountListDataSource = readFileSync(
   fileURLToPath(new URL('../../views/accounts/useAccountListData.ts', import.meta.url)),
@@ -77,7 +77,7 @@ assert.match(scopeKeySource, /options\.isManagementView\.value/, 'definitions �
 assert.match(scopeKeySource, /systemAccountId \?\? 'all'/, '管理视图 definitions 作用域必须区分目标系统账户')
 
 const openCreateSource = sourceBetween(accountEditFormSource, 'async function openCreate()', 'watch(')
-const providerSelectSource = sourceBetween(accountEditFormSource, 'function selectProvider(', 'function selectAccountType(')
+const providerSelectSource = sourceBetween(accountEditFormSource, 'function selectProvider(', 'function selectProtocol(')
 const defaultFormSource = sourceBetween(accountEditFormSource, 'function defaultForm(', 'function resetForm(')
 const mergedDefinitionsSource = sourceBetween(accountEditFormSource, 'export function mergeProviderDefinition(', 'function authorizedAccountBasicDetail(')
 assert.doesNotMatch(openCreateSource, /ensureProviderDefinition|providers\.detail|providers\.definitions/, '打开新增弹窗不得加载供应商详情')
@@ -90,7 +90,7 @@ assert.match(accountListDataSource, /enrichProviderDefinitionsWithConnectors\(/,
 assert.doesNotMatch(accountListDataSource, /FALLBACK_PROVIDERS/, '账户列表装载不得回落本地供应商常量')
 assert.doesNotMatch(accountEditFormSource, /FALLBACK_PROVIDERS/, '编辑表单不得回落本地供应商常量')
 assert.match(accountEditFormSource, /const availableProviders = computed\(mergedProviderDefinitions\)/, '表单展示与默认值必须共用同一套供应商定义合并逻辑')
-assert.match(defaultFormSource, /defaultAccountForm\(providerCode, type, mergedProviderDefinitions\(\), providerProtocolProfileId\)/, '表单默认值必须使用已合并的完整供应商定义')
+assert.match(defaultFormSource, /defaultAccountForm\(providerCode, protocolFamily, mergedProviderDefinitions\(\), providerProtocolProfileId\)/, '表单默认值必须使用已合并的完整供应商定义')
 assert.doesNotMatch(defaultFormSource, /defaultAccountForm\([^\n]*options\.providers\.value/, '表单默认值不得直接使用缺少协议档案的轻量供应商 options')
 assert.match(mergedDefinitionsSource, /mergeProviderDefinition\(provider, loadedByCode\.get/, '合并必须以投影装配的基座定义为主')
 assert.doesNotMatch(mergedDefinitionsSource, /loaded\.protocolProfiles\.length > 0/, '服务端旧档案存在时不得整体反超投影')
@@ -120,16 +120,15 @@ function verifyRetiredProtocolShapeMerge(): void {
     baseUrl: '',
     defaultHealthCheckModel: '',
     defaultSupportedModels: [],
-    accountTypes: [],
     capabilities: [],
     protocolProfiles: []
   } as ProviderDefinition
   const projectedDeepSeek = testProviderByCode('deepseek')
   const merged = mergeAccountProviderDefinitions([projectedDeepSeek], [retiredDeepSeek])
   const form = defaultAccountForm('deepseek', '', merged)
-  assert.equal(form.type, 'api_key', '投影装配必须持续提供账户类型（否则凭证区整块不渲染）')
-  assert.equal(merged[0].defaultProtocolProfileId, TEST_PROFILE_IDS.deepseekOpenAI, '投影默认档案取 registry 默认标记（OpenAI 档），不是字典序第一的 Anthropic 档')
-  assert.equal(form.providerProtocolProfileId, TEST_PROFILE_IDS.deepseekOpenAI, '详情未加载时表单必须使用投影默认档案')
+  assert.equal(form.protocolFamily, 'openai', '投影装配必须持续提供账户协议族（否则协议只读展示为空）')
+  assert.equal(merged[0].defaultProtocolProfileId, 'deepseek_openai_v1', '投影默认档案取 registry 默认标记（OpenAI 档），不是字典序第一的 Anthropic 档')
+  assert.equal(form.providerProtocolProfileId, 'deepseek_openai_v1', '详情未加载时表单必须使用投影默认档案')
   assert.equal(merged[0].protocolProfiles.length, 2, '投影装配的 DeepSeek 两个协议档案不得被空的服务端定义覆盖')
 
   const staleDefinition = {
@@ -139,7 +138,6 @@ function verifyRetiredProtocolShapeMerge(): void {
     protocolVersion: 'v1',
     baseUrl: 'https://server.example/v1',
     defaultSupportedModels: ['server-model'],
-    accountTypes: ['api_key'],
     capabilities: ['chat'],
     protocolProfiles: [{
       id: 'profile_server_v1',
@@ -150,7 +148,7 @@ function verifyRetiredProtocolShapeMerge(): void {
       protocolVersion: 'v1',
       baseUrl: 'https://server.example/v1',
       defaultHealthCheckModel: 'deepseek-v4-flash',
-      accountTypes: ['api_key'],
+      protocolFamily: 'openai',
       capabilities: ['chat'],
       endpointFamilies: []
     }]
@@ -206,22 +204,20 @@ async function verifyAsyncProviderDefinitionDefaults(): Promise<void> {
 function providerDefaults(overrides: Partial<{
   providerProtocolProfileId: string
   connectionPresetCode: string
-  type: 'api_key'
+  protocolFamily: 'openai'
   baseUrl: string
   clientCompatibility: 'openai_standard'
   supportedEndpointModes: ['chat_json']
   healthCheckEndpointMode: 'chat_json'
-  oauthMode: 'manual'
 }> = {}) {
   return {
     providerProtocolProfileId: 'fallback-profile',
     connectionPresetCode: 'fallback-preset',
-    type: 'api_key' as const,
+    protocolFamily: 'openai' as const,
     baseUrl: 'https://fallback.example/v1',
     clientCompatibility: 'openai_standard' as const,
     supportedEndpointModes: ['chat_json'] as ['chat_json'],
     healthCheckEndpointMode: 'chat_json' as const,
-    oauthMode: 'manual' as const,
     ...overrides
   }
 }

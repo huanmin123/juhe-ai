@@ -74,11 +74,10 @@ type ImportItem struct {
 	Index                     int     `json:"index"`
 	Ref                       *string `json:"ref,omitempty"`
 	Name                      *string `json:"name,omitempty"`
-	ProviderCode              *string `json:"providerCode,omitempty"`
-	ProviderProtocolProfileID *string `json:"providerProtocolProfileId,omitempty"`
-	ProtocolCode              *string `json:"protocolCode,omitempty"`
-	ProtocolVersion           *string `json:"protocolVersion,omitempty"`
-	AccountType               *string `json:"accountType,omitempty"`
+	ProviderCode    *string `json:"providerCode,omitempty"`
+	ProtocolFamily  *string `json:"protocolFamily,omitempty"`
+	ProtocolCode    *string `json:"protocolCode,omitempty"`
+	ProtocolVersion *string `json:"protocolVersion,omitempty"`
 	// CapabilityDomain 是包内账户的推导域回显（M2 导入严格校验）：凭据声明
 	// 经共享包 ParseEndpointModes + DeriveDomain 推导；声明缺失按 chat；声明
 	// 缺失/空/null/非数组/含未知值等无法推导的形态不回显（由既有归一化错误
@@ -200,10 +199,8 @@ type importProviderProfile struct {
 	enabled         bool
 	protocolCode    string
 	protocolVersion string
-	// preset 是该档案在 registry 中唯一对应的 connection preset（T254），
-	// 供导入校验 connections 与档案同源。
-	preset       string
-	accountTypes []string
+	// preset 是该档案在 registry 中唯一对应的 connection preset（T254）。
+	preset string
 }
 
 type ImportProvider struct {
@@ -231,26 +228,6 @@ func importProtocolForPreset(preset string) (string, string, bool) {
 	}
 }
 
-// importAccountTypesForPreset 从 registry 连接组合表派生该 vendor + preset
-// 允许的账户类型集合（api_key / oauth / google_oauth）。按 combo.Vendor 匹配
-// （与探针 probeProfileVendor 同口径）。空集合表示档案不属于该 vendor，由调用方
-// fail closed。
-func importAccountTypesForPreset(vendorCode, preset string) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	for _, combo := range contracts.AllowedConnectorCombos() {
-		if combo.Vendor != vendorCode || combo.Preset != preset {
-			continue
-		}
-		if seen[combo.AccountType] {
-			continue
-		}
-		seen[combo.AccountType] = true
-		out = append(out, combo.AccountType)
-	}
-	return out
-}
-
 // importProviderProfileFor 按 registry 的 preset↔profile 唯一映射合成导入
 // 档案身份：档案必须已登记、属于该 vendor 的对话/媒体连接组合，协议码/版本
 // 与账户类型允许集均由 registry 派生。未知或跨 vendor 档案返回 nil，由调用方
@@ -271,8 +248,7 @@ func importProviderProfileFor(provider *ImportProvider, requestedProfileID strin
 	if !ok {
 		return nil
 	}
-	accountTypes := importAccountTypesForPreset(provider.code, preset)
-	if len(accountTypes) == 0 {
+	if !importPresetBelongsToVendor(provider.code, preset) {
 		return nil
 	}
 	return &importProviderProfile{
@@ -280,8 +256,18 @@ func importProviderProfileFor(provider *ImportProvider, requestedProfileID strin
 		enabled:      provider.enabled,
 		protocolCode: protocolCode, protocolVersion: protocolVersion,
 		preset:       preset,
-		accountTypes: accountTypes,
 	}
+}
+
+// importPresetBelongsToVendor 判定 preset 是否在 vendor 的连接组合中登记
+//（导入档案兼容路径的归属校验）。
+func importPresetBelongsToVendor(vendorCode, preset string) bool {
+	for _, combo := range contracts.AllowedConnectorCombos() {
+		if combo.Vendor == vendorCode && combo.Preset == preset {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) LoadImportProviders(ctx context.Context) (map[string]*ImportProvider, error) {
@@ -346,12 +332,18 @@ type NormalizedImportAccount struct {
 	index                     int
 	ref                       string
 	name                      string
-	providerCode              string
-	providerProtocolProfileID string
-	protocolCode              string
-	protocolVersion           string
-	accountType               string
-	status                    string
+	providerCode    string
+	protocolFamily  string
+	protocolCode    string
+	protocolVersion string
+	status          string
+	// connectionPreset 是账户唯一连接解析出的 registry preset；由
+	// protocolFamily + capabilityDomain 唯一派生（v1/v2 旧包可按
+	// providerProtocolProfileId 或 connections[0].connectionPresetCode 回落）。
+	connectionPreset string
+	// baseURL 是账户唯一连接的上游版本根（v3 baseUrl；旧包取
+	// connections[0].baseUrl 或凭据 base_url）。
+	baseURL string
 	credentials               accountscore.Credentials
 	groupID                   string
 	groupName                 string
@@ -375,7 +367,6 @@ type NormalizedImportAccount struct {
 	// 消息文案与适配器分支消费。
 	supportedModelItems     []accountscore.SupportedModelInput
 	healthCheckModel        string
-	healthCheckEndpointMode string
 	modelMappings           []accountscore.ModelMapping
 	tags                    []string
 	accountExpiresAt        string
@@ -384,13 +375,6 @@ type NormalizedImportAccount struct {
 	// capabilityDomain 是包内账户的推导域（M2 导入严格校验）：随创建负载
 	// 写入 accounts.capability_domain，执行链经 Store.Create 重验 ⊆ allowed。
 	capabilityDomain string
-
-	// connections / healthCheckConnectionPresetCode 是 §8 wire schema 的连接
-	// 集合与健康检查连接维度入参（B1 断点批）：载荷携带则随 ImportCreateInput
-	// 进 Store.Create 全流程落库；旧格式缺省按 per-account message 显式失败，
-	// 不造兼容层。
-	connections                     []accountscore.ConnectionInput
-	healthCheckConnectionPresetCode string
 
 	// backgroundProbeEnabled 是导入包的后台自动探测总开关（总开关设计 §8）：
 	// nil = 未提交（缺省开启，行为零变化）；显式关闭落手动模式导入语义。
@@ -610,12 +594,15 @@ func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies [
 	}
 	version := 0
 	if rawVersion, isNumber := record["version"].(float64); isNumber {
-		if candidate := int(rawVersion); candidate == 1 || candidate == AccountImportProtocolVersion {
+		candidate := int(rawVersion)
+		// 读取侧兼容 v1（字符串支持项）、v2（对象支持项）的 API Key 旧包；
+		// 写出侧固定 v3。
+		if candidate == 1 || candidate == 2 || candidate == AccountImportProtocolVersion {
 			version = candidate
 		}
 	}
 	if version == 0 {
-		*messages = append(*messages, fmt.Sprintf("version 必须是 1 或 %d", AccountImportProtocolVersion))
+		*messages = append(*messages, fmt.Sprintf("version 必须是 1、2 或 %d", AccountImportProtocolVersion))
 	}
 	if len(*messages) > 0 {
 		return nil, nil, 0, false
@@ -953,11 +940,18 @@ func ImportModelMappingsField(record map[string]any, key, label string, messages
 	return output
 }
 
-// ImportConnectionsField 解析导入包账户的 connections 数组（§8 wire schema）：
-// 缺省/非数组返回 nil（由调用方按「旧格式无 connections」显式失败），元素
-// 经共享 accountscore.ParseConnectionInput 严格解析（未知键/缺失必填键报
-// message），不造兼容层。
-func ImportConnectionsField(record map[string]any, key, label string, messages *[]string) []accountscore.ConnectionInput {
+// importLegacyConnection 是 v1/v2 导入包的连接线索（v3 已改为账户行
+// protocolFamily + baseUrl）。旧包只含 API Key 账户；OAuth 行在解析层已被
+// 明确拒绝。
+type importLegacyConnection struct {
+	preset  string
+	baseURL string
+}
+
+// ImportLegacyConnectionsField 解析旧包的 connections 数组：只读取
+// connectionPresetCode 与 baseUrl 两项作为协议/地址线索，其余连接维度
+// （endpointModes/enabled）由服务端按协议族自动派生，不再信任包内声明。
+func ImportLegacyConnectionsField(record map[string]any, key, label string, messages *[]string) []importLegacyConnection {
 	value, exists := record[key]
 	if !exists || value == nil {
 		return nil
@@ -967,19 +961,22 @@ func ImportConnectionsField(record map[string]any, key, label string, messages *
 		*messages = append(*messages, label+"必须是连接对象数组")
 		return nil
 	}
-	output := []accountscore.ConnectionInput{}
+	output := []importLegacyConnection{}
 	for _, item := range list {
 		entry, ok := item.(map[string]any)
 		if !ok {
 			*messages = append(*messages, label+"条目必须是对象")
 			return nil
 		}
-		connection, ok := accountscore.ParseConnectionInput(entry)
-		if !ok {
-			*messages = append(*messages, label+"条目必须包含 connectionPresetCode、baseUrl、非空 endpointModes 和显式 enabled")
+		preset, _ := entry["connectionPresetCode"].(string)
+		baseURL, _ := entry["baseUrl"].(string)
+		preset = strings.TrimSpace(preset)
+		baseURL = strings.TrimSpace(baseURL)
+		if preset == "" || baseURL == "" {
+			*messages = append(*messages, label+"条目必须包含 connectionPresetCode 与 baseUrl")
 			return nil
 		}
-		output = append(output, connection)
+		output = append(output, importLegacyConnection{preset: preset, baseURL: baseURL})
 	}
 	return output
 }
@@ -1249,8 +1246,15 @@ func importProxyPoolRefID(ref string) string {
 // ---- account planning (account-import-account-plan.ts) ----
 
 var importAccountKeys = map[string]bool{
-	"ref": true, "name": true, "providerCode": true, "providerProtocolProfileId": true,
-	"type": true, "status": true, "credentials": true, "groupId": true, "groupName": true,
+	"ref": true, "name": true, "providerCode": true,
+	// v3 契约：协议族单选 + 唯一连接 baseUrl + 能力域。
+	"protocolFamily": true, "baseUrl": true, "capabilityDomain": true,
+	// v1/v2 兼容键：type 仅接受 api_key（OAuth 行明确拒绝）；
+	// providerProtocolProfileId / connections / healthCheckConnectionPresetCode /
+	// healthCheckEndpointMode 只作为旧包连接与检查形态线索读取，端点形态最终由
+	// registry 自动派生。
+	"providerProtocolProfileId": true,
+	"type":                      true, "status": true, "credentials": true, "groupId": true, "groupName": true,
 	"proxyRef": true, "proxyProfileId": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
 	"superPriorityEnabled": true, "fallbackEnabled": true, "supportedModels": true,
 	"healthCheckModel": true, "healthCheckEndpointMode": true,
@@ -1273,7 +1277,6 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	}
 	source := &plan.source
 	source.index = index
-	source.accountType = "api_key"
 	source.status = "active"
 	source.credentials = accountscore.Credentials{}
 	source.priority = -1
@@ -1290,14 +1293,14 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	source.ref = ImportOptionalTextField(record, "ref", "账户 ref", messages)
 	source.name = ImportOptionalTextField(record, "name", "账户名称", messages)
 	source.providerCode = ImportOptionalTextField(record, "providerCode", "账户 providerCode", messages)
-	source.providerProtocolProfileID = ImportOptionalTextField(record, "providerProtocolProfileId", "账户 providerProtocolProfileId", messages)
 	if source.providerCode == "" {
 		source.Push("账户 providerCode 不能为空")
 	}
-	if typeInput := ImportOptionalTextField(record, "type", "账户 type", messages); typeInput != "" {
-		source.accountType = typeInput
-	} else {
-		source.Push("账户 type 不能为空")
+	// v3 协议族单选；大小写归一由 resolveImportAccountConnection 统一校验。
+	source.protocolFamily = strings.ToLower(ImportOptionalTextField(record, "protocolFamily", "账户 protocolFamily", messages))
+	// v1/v2 兼容：OAuth 账户已退役，仅接受 API Key 行；缺省 type 视为 v3。
+	if typeInput := ImportOptionalTextField(record, "type", "账户 type", messages); typeInput != "" && typeInput != "api_key" {
+		source.Push("OAuth 账户已退役：导入包仅支持 API Key 账户（type=api_key）")
 	}
 	if rawStatus := ImportOptionalTextField(record, "status", "账户 status", messages); rawStatus != "" {
 		if normalized := NormalizeImportStatus(rawStatus); normalized != "" {
@@ -1348,7 +1351,74 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 		}
 	}
 	source.healthCheckModel = ImportOptionalTextField(record, "healthCheckModel", "账户 healthCheckModel", messages)
-	source.healthCheckEndpointMode = ImportOptionalHealthCheckEndpointModeField(record, "healthCheckEndpointMode", "账户 healthCheckEndpointMode", messages)
+	// v3：baseUrl 位于账户行（唯一连接）。旧包兼容：connections[0].baseUrl，
+	// 再退凭据 base_url（历史导入包把连接写在 connections 与 credentials 两处）。
+	source.baseURL = ImportOptionalTextField(record, "baseUrl", "账户 baseUrl", messages)
+	legacyProfileID := ImportOptionalTextField(record, "providerProtocolProfileId", "账户 providerProtocolProfileId", messages)
+	// v3 的账户行只允许 protocolFamily + baseUrl；旧连接/档案键在 v3 明确拒绝，
+	// v1/v2 为 API Key 旧包保留读取兼容。
+	if planCtx.documentVersion >= 3 {
+		for _, retiredKey := range []string{"providerProtocolProfileId", "connections", "healthCheckConnectionPresetCode", "healthCheckEndpointMode"} {
+			value, exists := record[retiredKey]
+			if !exists || value == nil {
+				continue
+			}
+			switch typed := value.(type) {
+			case string:
+				if strings.TrimSpace(typed) == "" {
+					continue
+				}
+			case []any:
+				if len(typed) == 0 {
+					continue
+				}
+			}
+			source.Push("账户导入 v3 不再接收 " + retiredKey + "：请改用 protocolFamily + baseUrl")
+		}
+	}
+	legacyConnections := ImportLegacyConnectionsField(record, "connections", "账户 connections", messages)
+	if len(legacyConnections) > 1 {
+		source.Push("账户 connections 必须恰好一条：账户只支持一个上游连接（一个 Base URL）")
+	}
+	if len(legacyConnections) == 1 {
+		if source.connectionPreset == "" {
+			source.connectionPreset = legacyConnections[0].preset
+		}
+		if source.baseURL == "" {
+			source.baseURL = legacyConnections[0].baseURL
+		}
+	}
+	if strings.TrimSpace(legacyProfileID) != "" {
+		profilePreset, ok := contracts.PresetForProfileID(strings.TrimSpace(legacyProfileID))
+		if !ok {
+			// 已退役档案（如 profile_glm_coding_openai_v1）不能静默回落到通用
+			// 端点：Coding Plan Key 与通用端点语义不同，必须由用户显式改包。
+			source.Push("账户 providerProtocolProfileId 无法识别或已退役：" + legacyProfileID)
+		} else {
+			if source.connectionPreset != "" && source.connectionPreset != profilePreset {
+				source.Push("账户 providerProtocolProfileId 与 connections[0].connectionPresetCode 的协议档案不一致")
+			}
+			if source.connectionPreset == "" {
+				source.connectionPreset = profilePreset
+			}
+		}
+	}
+	if source.baseURL == "" {
+		if credentials, ok := record["credentials"].(map[string]any); ok {
+			if text, ok := credentials["base_url"].(string); ok {
+				source.baseURL = strings.TrimSpace(text)
+			}
+		}
+	}
+	// capabilityDomain（v3）：缺省由凭据声明/chat 推导；显式值必须在词表内。
+	if rawDomain := ImportOptionalTextField(record, "capabilityDomain", "账户 capabilityDomain", messages); rawDomain != "" {
+		normalized, ok := accountscore.NormalizeAccountCapabilityDomain(rawDomain)
+		if !ok {
+			source.Push("能力域无效：" + rawDomain)
+		} else {
+			source.capabilityDomain = normalized
+		}
+	}
 	// Parsed for validation parity only; the column default owns the effective
 	// value in this slice.
 	ImportOptionalBooleanField(record, "temporaryUnavailableContinuousProbeEnabled", "账户 temporaryUnavailableContinuousProbeEnabled", messages)
@@ -1357,11 +1427,8 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	// 状态仅允许 active / error / disabled，不产生 pending_test。
 	source.backgroundProbeEnabled = ImportOptionalBooleanField(record, "backgroundProbeEnabled", "账户 backgroundProbeEnabled", messages)
 	source.modelMappings = ImportModelMappingsField(record, "modelMappings", "账户 modelMappings", messages, planCtx.documentVersion)
-	// B1 断点批（设计 §8）：connections 元素契约与管理面同款（共享
-	// accountscore.ParseConnectionInput）；健康检查三件套缺失的显式失败在
-	// supportedModels 终值化之后统一裁定（见 planImportAccount 尾段）。
-	source.connections = ImportConnectionsField(record, "connections", "账户 connections", messages)
-	source.healthCheckConnectionPresetCode = ImportOptionalTextField(record, "healthCheckConnectionPresetCode", "账户 healthCheckConnectionPresetCode", messages)
+	// 旧包健康检查连接维度入参仅做键兼容（端点形态与连接由协议单选自动派生）。
+	_ = ImportOptionalTextField(record, "healthCheckConnectionPresetCode", "账户 healthCheckConnectionPresetCode", messages)
 	source.tags = ImportOptionalTagsField(record, "tags", "账户 tags", messages)
 	source.accountExpiresAt = ImportOptionalDateTimeField(record, "accountExpiresAt", "账户 accountExpiresAt", messages)
 	if rawSchedule, exists := record["availabilitySchedule"]; exists {
@@ -1375,8 +1442,6 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 		source.credentials = accountscore.Credentials(credentials)
 	}
 
-	applyImportAccountProtocolProfileDefaults(source, planCtx.providers)
-
 	plan.item.Ref = TextPointerOrNil(source.ref)
 	plan.item.Name = TextPointerOrNil(source.name)
 	plan.item.ProviderCode = TextPointerOrNil(source.providerCode)
@@ -1385,17 +1450,13 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	plan.item.ProxyRef = TextPointerOrNil(source.proxyRef)
 	plan.item.ProxyPoolRef = TextPointerOrNil(source.proxyPoolRef)
 
+	// 能力域先定（显式或旧包凭据声明推导），再由协议族 + 域解析唯一 preset。
+	applyImportCapabilityDomain(source)
+	resolveImportAccountConnection(source, planCtx.providers)
 	validateImportProviderAndBasics(source, planCtx.providers)
-	plan.item.ProviderProtocolProfileID = TextPointerOrNil(source.providerProtocolProfileID)
+	plan.item.ProtocolFamily = TextPointerOrNil(source.protocolFamily)
 	plan.item.ProtocolCode = TextPointerOrNil(source.protocolCode)
 	plan.item.ProtocolVersion = TextPointerOrNil(source.protocolVersion)
-	plan.item.AccountType = TextPointerOrNil(source.accountType)
-
-	// M2 导入严格校验（计划 §服务端统一校验）：包内账户用共享包
-	// ParseEndpointModes + DeriveDomain 推导域并在预览条目回显；modes 缺省
-	// 按推导域默认集补齐（同创建第 2 条规则）；声明无法推导的形态（空/null/
-	// 非数组/未知值）不猜域，由既有凭据归一化错误报失败。
-	applyImportCapabilityDomain(source, planCtx.providers)
 	plan.item.CapabilityDomain = TextPointerOrNil(source.capabilityDomain)
 
 	// Credential normalization (account-import-account-plan.ts:257-277): the
@@ -1407,7 +1468,7 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	//（含混合能力包）——冲突以 per-account message 呈现并置 failed
 	//（CanImport=false），不静默裁剪；预览与执行共用本计划函数，执行链经
 	// Store.Create 重验。
-	assertImportCapabilityDomainBounds(source, planCtx.providers)
+	assertImportCapabilityDomainBounds(source)
 
 	// The endpoint-mode compatibility asserts stay with the model-validation
 	// companion slice; the mapping catalog checks landed with the
@@ -1420,53 +1481,17 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	if err := s.validateImportModelCatalogFields(ctx, source, planCtx); err != nil {
 		return plan, err
 	}
-	// B1 断点批（设计 §8 wire schema）：连接集合与健康检查三件套缺省按
-	// per-account message 显式失败（旧格式导入包报错清单，不造兼容层）。
 	// 非原生来源（sub2api/cpa/channel 等适配器合成）按适配器契约在
-	// supportedModels 终值化后补齐健康检查模型维度——适配器不读库，无法预知
-	// 供应商默认支持模型；连接 preset 与检查形态由适配器写入。
-	if planCtx.sourceMode != ImportSourceNative && len(source.connections) > 0 {
-		if source.healthCheckModel == "" && len(source.supportedModels) > 0 {
-			source.healthCheckModel = source.supportedModels[0]
-		}
-		if source.healthCheckConnectionPresetCode == "" {
-			source.healthCheckConnectionPresetCode = source.connections[0].ConnectionPresetCode
-		}
-		if source.healthCheckEndpointMode == "" {
-			// 检查形态缺省流式优先（AI账户检查模型与人工测试设计 2026-10-19
-			// 定案）：先取首个可检查 _sse 形态，再退回连接声明顺序首个可检查
-			// 形态。适配器合成的连接已按 _sse 在前排列，此分支兜住上游包内
-			// endpointModes 顺序不规范的来源。
-			for _, mode := range source.connections[0].EndpointModes {
-				if accountscore.AccountHealthCheckEndpointModes[mode] && strings.HasSuffix(mode, "_sse") {
-					source.healthCheckEndpointMode = mode
-					break
-				}
-			}
-			if source.healthCheckEndpointMode == "" {
-				for _, mode := range source.connections[0].EndpointModes {
-					if accountscore.AccountHealthCheckEndpointModes[mode] {
-						source.healthCheckEndpointMode = mode
-						break
-					}
-				}
-			}
-		}
+	// supportedModels 终值化后补齐检查模型维度——适配器不读库，无法预知
+	// 供应商默认支持模型；连接 preset 与检查形态由协议族/域自动派生。
+	if planCtx.sourceMode != ImportSourceNative && len(source.supportedModels) > 0 && source.healthCheckModel == "" {
+		source.healthCheckModel = source.supportedModels[0]
 	}
-	if len(source.connections) == 0 {
-		source.Push("账户 connections 不能为空：导入包必须显式提交非空 connections 数组（connectionPresetCode/baseUrl/endpointModes/enabled）")
-	}
-	if len(source.connections) > 1 {
-		source.Push("账户 connections 必须恰好一条：账户只支持一个上游连接（一个 Base URL）；多个 API Key 请在 credentials 中配置，不支持多连接")
-	}
-	if source.healthCheckConnectionPresetCode == "" {
-		source.Push("账户 healthCheckConnectionPresetCode 不能为空：健康检查三件套必须显式提交")
+	if source.connectionPreset == "" && source.protocolFamily == "" {
+		source.Push("账户协议不能为空：请提交 protocolFamily（openai/anthropic/gemini/media）或旧版 connections")
 	}
 	if source.healthCheckModel == "" {
 		source.Push("账户 healthCheckModel 不能为空：健康检查三件套必须显式提交")
-	}
-	if source.healthCheckEndpointMode == "" {
-		source.Push("账户 healthCheckEndpointMode 不能为空：健康检查三件套必须显式提交")
 	}
 	if err := s.resolveImportAccountGroup(ctx, &plan, planCtx, groupIDsByKey, groupNamesToCreate); err != nil {
 		return plan, err
@@ -1480,70 +1505,115 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	return plan, nil
 }
 
-// applyImportAccountProtocolProfileDefaults mirrors
-// applyImportAccountProtocolProfileDefaults: the requested profile is resolved
-// against the provider and the protocol columns are pinned.
-func applyImportAccountProtocolProfileDefaults(source *NormalizedImportAccount, providers map[string]*ImportProvider) {
+// resolveImportAccountConnection 解析账户唯一连接：v3 的 protocolFamily +
+// capabilityDomain 唯一确定 registry preset；v1/v2 旧包可按
+// providerProtocolProfileId 或 connections[0].connectionPresetCode 明确指定。
+// 结果写回 protocolFamily/connectionPreset/protocolCode/protocolVersion，供
+// 凭据归一化、映射校验与创建链使用。端点形态不在这里选择——由 preset 在写
+// 面自动派生。
+func resolveImportAccountConnection(source *NormalizedImportAccount, providers map[string]*ImportProvider) {
 	provider := providers[source.providerCode]
-	if provider == nil {
+	if provider == nil || !provider.enabled {
 		return
 	}
-	requestedProfileID := strings.TrimSpace(source.providerProtocolProfileID)
-	if requestedProfileID == "" {
-		source.Push("账户 providerProtocolProfileId 不能为空")
-		return
+	domain := source.capabilityDomain
+	if domain == "" {
+		domain = accountscore.CapabilityDomainChat
+		source.capabilityDomain = domain
 	}
-	profile := importProviderProfileFor(provider, requestedProfileID)
-	if profile == nil || profile.providerCode != source.providerCode {
-		return
-	}
-	source.providerProtocolProfileID = profile.id
-	source.protocolCode = profile.protocolCode
-	source.protocolVersion = profile.protocolVersion
-	// 档案是唯一入口（导入协议 §2）：preset↔profile 在 registry 一一对应，
-	// 显式 connections 与健康检查连接必须与档案同 preset，避免「提交 general
-	// 档案、落 coding 连接」的静默身份错配。
-	for index, connection := range source.connections {
-		if connection.ConnectionPresetCode != profile.preset {
-			source.Push(fmt.Sprintf("账户 connections[%d].connectionPresetCode=%s 与 providerProtocolProfileId=%s 的 preset=%s 不一致",
-				index, connection.ConnectionPresetCode, profile.id, profile.preset))
+	driver := source.providerCode
+	preset := source.connectionPreset
+	if preset != "" {
+		// 旧包显式连接：必须与供应商/能力域矩阵匹配。
+		if !contracts.IsAllowedConnectorCombo(driver, preset, domain) {
+			source.Push("账户连接协议 " + preset + " 不属于供应商 " + source.providerCode + " 的 " + domain + " 能力域")
+			source.connectionPreset = ""
+			return
 		}
+		family, ok := contracts.ProtocolFamilyForPreset(preset)
+		if !ok {
+			source.Push("账户连接协议无法识别：" + preset)
+			source.connectionPreset = ""
+			return
+		}
+		if source.protocolFamily != "" && source.protocolFamily != family {
+			source.Push("账户 protocolFamily=" + source.protocolFamily + " 与连接协议档案 " + preset + "（" + family + "）不一致")
+			return
+		}
+		source.protocolFamily = family
+	} else {
+		family := source.protocolFamily
+		if family == "" {
+			// 缺省协议族取 vendor 新建默认连接 preset 的族，不能按 registry
+			// 字典序取首族（DeepSeek / GLM / Moonshot 的 Anthropic 档在前）。
+			if defaultPreset := contracts.DefaultProtocolProfileForVendor(source.providerCode); defaultPreset != "" {
+				if defaultFamily, ok := contracts.ProtocolFamilyForPreset(defaultPreset); ok &&
+					contracts.IsAllowedProtocolFamily(driver, domain, defaultFamily) {
+					family = defaultFamily
+				}
+			}
+		}
+		if family == "" {
+			families := contracts.ProtocolFamiliesForDriverDomain(driver, domain)
+			if len(families) == 0 {
+				source.Push(accountscore.CapabilityDomainUnsupportedError(source.providerCode, domain).Error())
+				return
+			}
+			family = families[0]
+		}
+		resolved, ok := contracts.PresetForDriverDomainFamily(driver, domain, family)
+		if !ok {
+			source.Push("协议 " + family + " 在供应商 " + source.providerCode + " 的 " + domain + " 能力域不可用")
+			return
+		}
+		source.protocolFamily = family
+		preset = resolved
 	}
-	if source.healthCheckConnectionPresetCode != "" && source.healthCheckConnectionPresetCode != profile.preset {
-		source.Push(fmt.Sprintf("账户 healthCheckConnectionPresetCode=%s 与 providerProtocolProfileId=%s 的 preset=%s 不一致",
-			source.healthCheckConnectionPresetCode, profile.id, profile.preset))
+	code, version, ok := importProtocolForPreset(preset)
+	if !ok {
+		source.Push("账户连接协议无法识别：" + preset)
+		return
 	}
+	source.connectionPreset = preset
+	source.protocolCode = code
+	source.protocolVersion = version
 }
 
 // normalizeImportAccountCredentials mirrors the credential normalization block
 // of account-import-account-plan.ts: normalize the raw credentials with the
-// resolved provider profile context, push the failure as a per-account message
-// and keep the raw record untouched (Store.Create re-normalizes for the write).
+// resolved preset context, push the failure as a per-account message and keep
+// the raw record untouched (Store.Create re-normalizes for the write).
+// 端点形态自动派生：chat 域一律以 registry 允许集落库（与创建链同源），不
+// 信任导入包内的 supported_endpoint_modes；五域不落该键。
 func (s *Service) normalizeImportAccountCredentials(source *NormalizedImportAccount) {
-	clientCompatibility, err := s.deps.NormalizeOpenAIAccountClientCompatibility(
-		source.providerCode,
-		source.accountType,
-		"",
-		accountscore.ProtocolPredicate{
-			ProviderCode:              source.providerCode,
-			ProtocolCode:              source.protocolCode,
-			ProtocolVersion:           source.protocolVersion,
-			ProviderProtocolProfileID: source.providerProtocolProfileID,
-		},
-	)
-	if err != nil {
-		source.Push(err.Error())
+	if source.connectionPreset == "" || source.capabilityDomain == "" {
 		return
 	}
-	normalized, err := s.deps.NormalizeCredentialsForWrite(source.accountType, source.credentials, &accountscore.EndpointModeDefaultContext{
-		ProviderCode:              source.providerCode,
-		AccountType:               source.accountType,
-		ClientCompatibility:       clientCompatibility,
-		ProviderProtocolProfileID: source.providerProtocolProfileID,
-		ProtocolCode:              source.protocolCode,
-		ProtocolVersion:           source.protocolVersion,
-		// 推导域（applyImportCapabilityDomain 已按五域退役口径剥离凭据键）：
-		// 五域不播种默认集、不落 supported_endpoint_modes；chat 缺省语义不变。
+	seeded := source.credentials
+	if !accountscore.EndpointModesDeclarationRetired(source.capabilityDomain) {
+		allowed := accountscore.AllowedEndpointModes(source.capabilityDomain, source.providerCode, source.connectionPreset)
+		if len(allowed) == 0 {
+			source.Push(accountscore.CapabilityDomainUnsupportedError(source.providerCode, source.capabilityDomain).Error())
+			return
+		}
+		copied := accountscore.Credentials{}
+		for key, value := range source.credentials {
+			copied[key] = value
+		}
+		copied["supported_endpoint_modes"] = accountscore.AnySlice(allowed)
+		seeded = copied
+	}
+	if source.baseURL != "" {
+		copied := accountscore.Credentials{}
+		for key, value := range seeded {
+			copied[key] = value
+		}
+		copied["base_url"] = source.baseURL
+		seeded = copied
+	}
+	normalized, err := s.deps.NormalizeCredentialsForWrite(seeded, &accountscore.EndpointModeDefaultContext{
+		ProviderCode:     source.providerCode,
+		Preset:           source.connectionPreset,
 		CapabilityDomain: source.capabilityDomain,
 	})
 	if err != nil {
@@ -1553,18 +1623,13 @@ func (s *Service) normalizeImportAccountCredentials(source *NormalizedImportAcco
 	source.credentials = normalized
 }
 
-// applyImportCapabilityDomain 是 M2 导入严格校验的第一段：解析包内凭据的
-// supported_endpoint_modes 声明（共享包 ParseEndpointModes），ModesOK 用
-// DeriveDomain 推导域、缺失视为 chat；modes 缺省（键不存在）时按推导域默认
-// 集补齐（DefaultEndpointModesForDomain，空集 = 该供应商不支持该域，直接报
-// 失败）。声明存在但无法证明与运行时口径一致（空数组/null/非数组/未知值）
-// 时不推导、不回显，交给既有凭据归一化错误路径（六态分类不动，既有失败清单
-// 语义沿用）。
-// 2026-11-21 五域退役（AI账户上游接口能力设计 §3.3）：包内 modes 仅用于推域
-// （历史导入文件兼容）——推导域为五域时落库剥离凭据键、不补缺省、不做 ⊆
-// allowed 校验（见 assertImportCapabilityDomainBounds 分路）；chat 导入校验保留。
-func applyImportCapabilityDomain(source *NormalizedImportAccount, providers map[string]*ImportProvider) {
-	if !importCapabilityContextResolvable(source, providers) {
+// applyImportCapabilityDomain 解析包内账户能力域：v3 显式 capabilityDomain
+// 优先；v1/v2 旧包按凭据 supported_endpoint_modes 声明推导（ModesOK 用
+// DeriveDomain，缺失视为 chat）。五域声明面退役：推导为五域时仅保留域，
+// 落库凭据剥离 supported_endpoint_modes 键（历史/混合输入一并清理）。
+func applyImportCapabilityDomain(source *NormalizedImportAccount) {
+	if source.capabilityDomain != "" {
+		stripRetiredImportEndpointModes(source)
 		return
 	}
 	reading := capabilitydomain.ParseEndpointModes(map[string]any(source.credentials))
@@ -1578,45 +1643,32 @@ func applyImportCapabilityDomain(source *NormalizedImportAccount, providers map[
 		return
 	}
 	source.capabilityDomain = string(derived)
-	if accountscore.EndpointModesDeclarationRetired(string(derived)) {
-		// 五域声明面退役：modes 仅用于推域，落库剥离凭据键（历史/混合输入一并
-		// 清理；后续 normalizeImportAccountCredentials 按域上下文剥键且不播种）。
-		stripped := accountscore.Credentials{}
-		for key, value := range source.credentials {
-			if key == "supported_endpoint_modes" {
-				continue
-			}
-			stripped[key] = value
-		}
-		source.credentials = stripped
-		return
-	}
-	if reading.Status == capabilitydomain.ModesMissing {
-		defaults := accountscore.DefaultEndpointModesForDomain(string(derived), source.providerCode, source.accountType, importCapabilityPredicate(source))
-		if len(defaults) == 0 {
-			source.Push(accountscore.CapabilityDomainUnsupportedError(source.providerCode, string(derived)).Error())
-			return
-		}
-		seeded := accountscore.Credentials{}
-		for key, value := range source.credentials {
-			seeded[key] = value
-		}
-		seeded["supported_endpoint_modes"] = accountscore.AnySlice(defaults)
-		source.credentials = seeded
-	}
+	stripRetiredImportEndpointModes(source)
 }
 
-// assertImportCapabilityDomainBounds 是 M2 导入严格校验的第二段：归一化后的
-// 最终声明集 ⊆ 推导域允许集，越界（含混合能力包）以 per-account message 报
-// 冲突（item failed → CanImport=false），不静默裁剪。五域声明面退役：五域
-// 不做 ⊆ allowed 校验（含「该供应商不支持该域」空集臂——域开通由执行链
-// Store.Create 的矩阵门承担）。
-func assertImportCapabilityDomainBounds(source *NormalizedImportAccount, providers map[string]*ImportProvider) {
-	if source.capabilityDomain == "" || !importCapabilityContextResolvable(source, providers) ||
+func stripRetiredImportEndpointModes(source *NormalizedImportAccount) {
+	if !accountscore.EndpointModesDeclarationRetired(source.capabilityDomain) {
+		return
+	}
+	stripped := accountscore.Credentials{}
+	for key, value := range source.credentials {
+		if key == "supported_endpoint_modes" {
+			continue
+		}
+		stripped[key] = value
+	}
+	source.credentials = stripped
+}
+
+// assertImportCapabilityDomainBounds 校验归一化后的最终声明集 ⊆ 该 preset 的
+// 允许集（越界以 per-account message 报冲突，不静默裁剪）。五域不落声明集，
+// 域开通由执行链 Store.Create 的矩阵门承担。
+func assertImportCapabilityDomainBounds(source *NormalizedImportAccount) {
+	if source.capabilityDomain == "" || source.connectionPreset == "" ||
 		accountscore.EndpointModesDeclarationRetired(source.capabilityDomain) {
 		return
 	}
-	allowed := accountscore.AllowedEndpointModes(source.capabilityDomain, source.providerCode, source.accountType, importCapabilityPredicate(source))
+	allowed := accountscore.AllowedEndpointModes(source.capabilityDomain, source.providerCode, source.connectionPreset)
 	if len(allowed) == 0 {
 		source.Push(accountscore.CapabilityDomainUnsupportedError(source.providerCode, source.capabilityDomain).Error())
 		return
@@ -1624,28 +1676,6 @@ func assertImportCapabilityDomainBounds(source *NormalizedImportAccount, provide
 	declared := StoredEndpointModes(source.credentials["supported_endpoint_modes"])
 	if outliers := accountscore.OutOfDomainModes(declared, allowed); len(outliers) > 0 {
 		source.Push(accountscore.CapabilityDomainOutlierError(source.capabilityDomain, outliers).Error())
-	}
-}
-
-// importCapabilityContextResolvable 判定推导所需的 provider/协议档案上下文
-// 是否已落定（applyImportAccountProtocolProfileDefaults 之后）；供应商未知或
-// 档案未落定时跳过域校验（validateImportProviderAndBasics 已按既有文案报
-// 失败）。
-func importCapabilityContextResolvable(source *NormalizedImportAccount, providers map[string]*ImportProvider) bool {
-	provider, ok := providers[source.providerCode]
-	if !ok || provider == nil {
-		return false
-	}
-	profile := importProviderProfileFor(provider, source.providerProtocolProfileID)
-	return profile != nil && profile.providerCode == source.providerCode && profile.enabled
-}
-
-func importCapabilityPredicate(source *NormalizedImportAccount) accountscore.ProtocolPredicate {
-	return accountscore.ProtocolPredicate{
-		ProviderCode:              source.providerCode,
-		ProtocolCode:              source.protocolCode,
-		ProtocolVersion:           source.protocolVersion,
-		ProviderProtocolProfileID: source.providerProtocolProfileID,
 	}
 }
 
@@ -1659,8 +1689,6 @@ func validateImportProviderAndBasics(source *NormalizedImportAccount, providers 
 		source.Push("不支持的供应商：" + source.providerCode)
 	} else if !provider.enabled {
 		source.Push("供应商已停用：" + source.providerCode)
-	} else if profile := resolveImportAccountProtocolProfile(source, provider); profile != nil && !accountscore.ContainsString(profile.accountTypes, source.accountType) {
-		source.Push("供应商协议档案 " + profile.name + " 不支持账户类型 " + source.accountType)
 	}
 	if source.status != "active" && source.status != "pending_test" && source.status != "disabled" {
 		source.Push("账户状态仅支持 active、pending_test 或 disabled")
@@ -1681,32 +1709,6 @@ func validateImportProviderAndBasics(source *NormalizedImportAccount, providers 
 			source.Push("accountExpiresAt 必须是有效时间字符串")
 		}
 	}
-}
-
-// resolveImportAccountProtocolProfile mirrors resolveImportAccountProtocolProfile.
-func resolveImportAccountProtocolProfile(source *NormalizedImportAccount, provider *ImportProvider) *importProviderProfile {
-	requestedProfileID := strings.TrimSpace(source.providerProtocolProfileID)
-	if requestedProfileID == "" {
-		source.Push("账户 providerProtocolProfileId 不能为空")
-		return nil
-	}
-	profile := importProviderProfileFor(provider, requestedProfileID)
-	if profile == nil {
-		source.Push("供应商 " + source.providerCode + " 未配置协议档案")
-		return nil
-	}
-	if profile.providerCode != source.providerCode {
-		source.Push("协议档案 " + profile.id + " 不属于供应商 " + source.providerCode)
-		return nil
-	}
-	if !profile.enabled {
-		source.Push("供应商协议档案已停用：" + profile.name)
-		return nil
-	}
-	source.providerProtocolProfileID = profile.id
-	source.protocolCode = profile.protocolCode
-	source.protocolVersion = profile.protocolVersion
-	return profile
 }
 
 // validateImportModelCatalogFields 是导入计划的支持项/检查模型/映射统一校验
@@ -1762,10 +1764,15 @@ func (s *Service) validateImportModelCatalogFields(ctx context.Context, source *
 			source.healthCheckModel = derived
 		}
 	}
-	// 映射校验（矩阵/遮蔽/目标支持项/自然键）：包内恰好一条连接时以它的
-	// endpointModes 喂参；否则由尾段连接校验失败，此处不猜连接事实。
-	if len(source.modelMappings) > 0 && len(source.connections) == 1 {
-		if err := s.deps.ValidateModelMappings(source.modelMappings, source.supportedModelItems, source.capabilityDomain, source.connections[0].EndpointModes); err != nil {
+	// 映射校验（矩阵/遮蔽/目标支持项/自然键）：连接源一律取解析后的唯一
+	// preset 允许集（端点形态自动派生，不读导入包声明）；解析失败时上面的
+	// per-account message 已置 failed，此处跳过。
+	if len(source.modelMappings) > 0 && source.connectionPreset != "" {
+		modes := []string(nil)
+		if !accountscore.EndpointModesDeclarationRetired(source.capabilityDomain) {
+			modes = accountscore.AllowedEndpointModes(source.capabilityDomain, source.providerCode, source.connectionPreset)
+		}
+		if err := s.deps.ValidateModelMappings(source.modelMappings, source.supportedModelItems, source.capabilityDomain, modes); err != nil {
 			source.Push(err.Error())
 		}
 	}
@@ -2337,23 +2344,16 @@ func (s *Service) CreateImportGroup(ctx context.Context, group ImportGroupCreate
 // 创建事务按池策略分配粘性租约（reason=initial）。
 func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID, proxyPoolID string) accountscore.CreateInput {
 	input := accountscore.CreateInput{
-		ProviderCode: source.providerCode,
-		Name:         source.name,
-		AccountType:  source.accountType,
-		Credentials:  source.credentials,
+		ProviderCode:   source.providerCode,
+		Name:           source.name,
+		ProtocolFamily: source.protocolFamily,
+		BaseURL:        source.baseURL,
+		Credentials:    source.credentials,
 		// v27（设计 §11.5）：支持项走对象载体（名字 + matchMode）进创建链的
 		// buildSupportModelSet；字符串载体仅作程序化兜底，两者不同时提交。
 		SupportedModelItems: source.supportedModelItems,
 		ModelMappings:       source.modelMappings,
 		Tags:                source.tags,
-	}
-	// B1 断点批（设计 §8 wire schema）：连接集合与健康检查三件套的连接维度
-	// 入参随导入负载进 Store.Create 全流程落库（计划层已把缺省报为
-	// per-account message，缺省值不会到达执行链）。
-	input.Connections = source.connections
-	if source.healthCheckConnectionPresetCode != "" {
-		preset := source.healthCheckConnectionPresetCode
-		input.HealthCheckConnectionPresetCode = &preset
 	}
 	// M2 导入严格校验：包内推导域随创建负载落列，执行链经 Store.Create 对
 	// ⊆ allowed 重验（不信任预览结果）。
@@ -2403,10 +2403,6 @@ func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID,
 	if source.healthCheckModel != "" {
 		text := source.healthCheckModel
 		input.HealthCheckModel = &text
-	}
-	if source.healthCheckEndpointMode != "" {
-		text := source.healthCheckEndpointMode
-		input.HealthCheckEndpointMode = &text
 	}
 	if groupID != "" {
 		input.GroupID = &groupID

@@ -352,8 +352,8 @@ func TestExpeditedRecoveryOverLimitDisplayAfterReduction(t *testing.T) {
 	eveID := env.login(t, "eve", "eve-pass", "user")
 	env.seedProviderAndDefaultGroup(t, eveID)
 	createBody := `{"providerCode":"gpt","name":"归属人特供",` +
-		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
+		`"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/my-accounts", createBody)
 	if code != http.StatusCreated {
 		t.Fatalf("my-accounts create: %d %v", code, payload)
@@ -478,8 +478,8 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 
 	createBody := `{"providerCode":"gpt","name":"特供克隆源",` +
-		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
+		`"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active","expeditedRecoveryEnabled":true}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", createBody)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, payload)
@@ -504,8 +504,8 @@ func TestExpeditedRecoveryCloneExportImportBatchDoNotCarry(t *testing.T) {
 	zero := int64(0)
 	expeditedSetOwnerLimit(t, env, adminID, &zero)
 	cloneBody := `{"providerCode":"gpt","name":"特供克隆源-副本",` +
-		`"type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
-		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","status":"active"}`
+		`"protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini","status":"active"}`
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts", cloneBody)
 	if code != http.StatusCreated {
 		t.Fatalf("clone create: %d %v", code, payload)

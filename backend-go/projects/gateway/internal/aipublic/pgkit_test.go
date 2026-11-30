@@ -301,17 +301,13 @@ const aipublicPGFixtureSchema = `
       system_account_id text NOT NULL,
       vendor_code text,
       connection_driver_code text,
-      oauth_type text,
-      -- revision 38：旧 protocol_code/protocol_version 列退役（协议身份由连接行
-      -- surface 经 accountidentity 派生），旧 type 列更名 account_type。
-      account_type text NOT NULL,
+      -- revision 39：OAuth 账户退场，oauth_type / account_type 及 OAuth
+      -- 过期/refresh 列已 DROP（账户只剩 API Key 一种形态）。
       name text NOT NULL,
       status text NOT NULL DEFAULT 'pending_test',
       credentials_encrypted text NOT NULL,
       credential_fingerprint text,
       credential_mask text NOT NULL DEFAULT '',
-      oauth_access_token_expires_at text,
-      oauth_refresh_token_present integer NOT NULL DEFAULT 0,
       proxy_profile_id text,
       proxy_pool_id text,
       concurrency_limit integer NOT NULL DEFAULT 5000,

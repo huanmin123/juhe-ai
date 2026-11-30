@@ -333,8 +333,8 @@ func TestW13AImportPlanValidationArms(t *testing.T) {
 			t.Fatalf("消息缺 %q：%s", want, joined)
 		}
 	}
-	if !strings.Contains(strings.Join(result.Accounts[3].Messages, "|"), "不支持账户类型") {
-		t.Fatalf("账户类型不支持应记消息：%v", result.Accounts[3].Messages)
+	if !strings.Contains(strings.Join(result.Accounts[3].Messages, "|"), "OAuth 账户已退役") {
+		t.Fatalf("OAuth 账户应记退役消息：%v", result.Accounts[3].Messages)
 	}
 	if result.CanImport {
 		t.Fatal("全部失败时不可导入")
@@ -512,7 +512,6 @@ func TestW13AImportCreateInputAndFullExecute(t *testing.T) {
 		"priority":                float64(2),
 		"superPriorityEnabled":    true,
 		"healthCheckModel":        "gpt-4o-mini",
-		"healthCheckEndpointMode": "chat_json",
 		"accountExpiresAt":        "2027-01-01T00:00:00Z",
 		"notes":                   "w13a 备注创建",
 		"tags":                    []any{"w13a-tag-a", " w13a-tag-a "},
@@ -535,8 +534,8 @@ func TestW13AImportCreateInputAndFullExecute(t *testing.T) {
 	if env.count(t, `SELECT concurrency_limit FROM accounts WHERE id = ?`, created) != 7 {
 		t.Fatal("并发限制应落库")
 	}
-	if got := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, created); got != "chat_json" {
-		t.Fatalf("检查形态应落库：%q", got)
+	if got := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, created); got != "chat_sse" {
+		t.Fatalf("检查形态应按域默认落库：%q", got)
 	}
 	if got := env.queryCell(t, `SELECT notes FROM accounts WHERE id = ?`, created); got != "w13a 备注创建" {
 		t.Fatalf("备注应落库：%q", got)

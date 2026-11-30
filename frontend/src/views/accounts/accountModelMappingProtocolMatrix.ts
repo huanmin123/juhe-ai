@@ -7,8 +7,6 @@ import {
 import {
   ANTHROPIC_MESSAGES_FAMILY,
   GEMINI_GENERATE_CONTENT_FAMILY,
-  GEMINI_NATIVE_V1BETA_PROFILE_ID,
-  GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
   GEMINI_STREAM_GENERATE_CONTENT_FAMILY,
   OPENAI_CHAT_COMPLETIONS_FAMILY,
   OPENAI_EMBEDDINGS_FAMILY,
@@ -21,12 +19,18 @@ import {
   isGeminiProtocolProfile,
   isOpenAIProtocolProfile
 } from '@/shared/providerProtocol'
+
+// 档案身份以 registry preset 为准（connector 投影的 presetCode）；后端详情
+// 的 providerProtocolProfileId 是历史 profile_* 别名，不能用于协议形状比较。
+const GEMINI_NATIVE_V1BETA_PRESET = 'gemini_native_v1beta'
+const GEMINI_OPENAI_CHAT_V1BETA_PRESET = 'gemini_openai_chat_v1beta'
 import type { AccountFormModel } from './accountFormTypes'
 
 export type AccountModelMappingSourceEndpointFamily = AccountFormModel['modelMappings'][number]['sourceEndpointFamily']
 export type AccountModelMappingUpstreamEndpointFamily = AccountFormModel['modelMappings'][number]['targetEndpointFamily']
 export type AccountModelMappingProviderProfile = ProviderDefinition | ProviderDefinition['protocolProfiles'][number] | {
   id?: string
+  presetCode?: string
   providerCode?: string
   providerProtocolProfileId?: string
   protocolCode?: string
@@ -212,8 +216,8 @@ function accountModelMappingProtocolStructureValidationMessage(
   const anthropicProfile = isAnthropicProtocolProfile(providerProfile)
   const geminiProfile = isGeminiProtocolProfile(providerProfile)
   const profileId = accountModelMappingProviderProfileId(providerProfile)
-  const geminiOpenAIChatProfile = profileId === GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID
-  const geminiNativeProfile = profileId === GEMINI_NATIVE_V1BETA_PROFILE_ID
+  const geminiOpenAIChatProfile = profileId === GEMINI_OPENAI_CHAT_V1BETA_PRESET
+  const geminiNativeProfile = profileId === GEMINI_NATIVE_V1BETA_PRESET
 
   if (!openAIProfile && !anthropicProfile && !geminiProfile) {
     return '当前供应商协议不支持模型映射'
@@ -326,11 +330,17 @@ export function hasAccountModelMappingUpstreamEndpointFamilyCapability(
 }
 
 function accountModelMappingProviderProfileId(providerProfile?: AccountModelMappingProviderProfile): string | undefined {
+  // connector 投影档案优先用 presetCode；详情/批量上下文只带历史 profile_*
+  // 时剥前缀后仍可按 Gemini preset 比较。
+  if (providerProfile && 'presetCode' in providerProfile && typeof providerProfile.presetCode === 'string') {
+    const preset = providerProfile.presetCode.trim()
+    if (preset) return preset
+  }
   if (providerProfile && 'id' in providerProfile && typeof providerProfile.id === 'string') {
-    return providerProfile.id
+    return providerProfile.id.trim().replace(/^profile_/, '')
   }
   if (providerProfile && 'providerProtocolProfileId' in providerProfile && typeof providerProfile.providerProtocolProfileId === 'string') {
-    return providerProfile.providerProtocolProfileId
+    return providerProfile.providerProtocolProfileId.trim().replace(/^profile_/, '')
   }
   return undefined
 }

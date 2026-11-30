@@ -1,7 +1,5 @@
 package accountscore
 
-import "strings"
-
 // Write-path input contracts shared between the facade write surface and the
 // accountstransfer subdomain (REFACTOR-0005 阶段 C 下沉). These are pure DTO
 // definitions — the normalization/validation logic that consumes them stays in
@@ -64,98 +62,34 @@ func ManualModeCreationStatus(status string) CreationStatus {
 	}
 }
 
-// ConnectionInput 是创建/PATCH/导入共享的连接行载荷（供应商与上游协议面重构
-// 设计 §8）：connectionPresetCode 是账户内自然键（连接 ID 永不由客户端提交，
-// 服务端确定性生成），baseUrl 走 §2.1 registry 数据驱动 validator，
-// endpointModes 对话域连接必须非空且 ⊆ AllowedModes(domain, preset,
-// account_type, oauth_type)，五域（上游接口能力设计 §3）缺省（nil）合法，
-// enabled 必须显式提交。ProtocolSurfaceCode 是 §8 的可选回显字段（纯媒体连接
-// 为空）；非空时必须等于 registry preset surface。
-type ConnectionInput struct {
-	ConnectionPresetCode string
-	ProtocolSurfaceCode  string
-	BaseURL              string
-	EndpointModes        []string
-	Enabled              bool
-}
-
-// ParseConnectionInput 解析 §8 connections[] 元素（camelCase 键集：必填
-// connectionPresetCode/baseUrl/enabled + 可选 protocolSurfaceCode 回显 +
-// endpointModes（上游接口能力设计 §3 五域退役：键缺失放行为 nil，对话域连接
-// 的非空与组合校验由 resolveConnectionSet 分域承担；键存在时仍必须是非空字符
-// 串数组）；未知键拒绝）。管理面路由、导入计划与公开面共用本解析器，不造
-// 第二份。
-func ParseConnectionInput(object map[string]any) (ConnectionInput, bool) {
-	text := func(value any) string {
-		if text, ok := value.(string); ok {
-			return strings.TrimSpace(text)
-		}
-		return ""
-	}
-	connection := ConnectionInput{
-		ConnectionPresetCode: text(object["connectionPresetCode"]),
-		ProtocolSurfaceCode:  text(object["protocolSurfaceCode"]),
-		BaseURL:              text(object["baseUrl"]),
-	}
-	if connection.ConnectionPresetCode == "" || connection.BaseURL == "" {
-		return ConnectionInput{}, false
-	}
-	enabled, ok := object["enabled"].(bool)
-	if !ok {
-		return ConnectionInput{}, false
-	}
-	connection.Enabled = enabled
-	rawModes, present := object["endpointModes"]
-	if present {
-		list, ok := rawModes.([]any)
-		if !ok || len(list) == 0 {
-			return ConnectionInput{}, false
-		}
-		for _, mode := range list {
-			modeText := text(mode)
-			if modeText == "" {
-				return ConnectionInput{}, false
-			}
-			connection.EndpointModes = append(connection.EndpointModes, modeText)
-		}
-	}
-	for key := range object {
-		switch key {
-		case "connectionPresetCode", "protocolSurfaceCode", "baseUrl", "endpointModes", "enabled":
-		default:
-			return ConnectionInput{}, false
-		}
-	}
-	return connection, true
-}
-
 // CreateInput is the validated create payload (accountCreateSchema subset the
 // store consumes); nil pointers mean the field was absent.
+//
+// 账户唯一形态（OAuth 退场与协议单选改造）：providerCode + capabilityDomain +
+// protocolFamily + 单个 baseUrl + API Key 凭据 + supportedModels[] +
+// healthCheckModel。连接 preset、端点形态与健康检查形态全部由服务端按
+// registry 派生，创建载荷不再携带 connections[]/endpointModes/
+// healthCheckConnectionPresetCode/healthCheckEndpointMode。
 type CreateInput struct {
 	ProviderCode string
 	Name         string
-	AccountType  string
-	Credentials  Credentials
+	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media）。与
+	// CapabilityDomain 一起解析唯一 preset；空串按该 vendor×domain 的注册
+	// 顺序取首个协议族（公开面等未显式选择的调用方兼容路径）。
+	ProtocolFamily string
+	// BaseURL 是账户唯一连接的上游版本根；空串回退 registry preset 的
+	// default_base_url。服务端只接受绝对 http/https URL。
+	BaseURL     string
+	Credentials Credentials
 	// SupportedModelItems 是管理 API / 导入 / 克隆统一的支持项载荷（自定义模型
 	// 与模型映射设计 §11.2，camelCase supportedModels 对象数组
 	// {model, matchMode}）；nil 或空 = 创建拒绝（创建表单必须显式提交至少一项）。
 	// 旧的字符串载体已随 P5 前端切换删除，本字段是唯一支持项入参。
-	SupportedModelItems     []SupportedModelInput
-	HealthCheckModel        *string
-	HealthCheckEndpointMode *string
-	// HealthCheckConnectionPresetCode 是 §8 健康检查三件套的连接维度入参
-	//（camelCase healthCheckConnectionPresetCode）：必须解析到最终连接集合中
-	// 一行 enabled 连接（服务端同事务解析为 health_check_connection_id）。
-	// 克隆上下文由源账户 health_check_connection_id 反解 preset 注入。
-	HealthCheckConnectionPresetCode *string
-	// Connections 是 §8 创建载荷的连接集合（camelCase connections）：非空必填
-	// （克隆载荷由源账户连接行综合）；写入序 accounts → account_connections →
-	// account_endpoint_modes → … → UPDATE health 三字段（§2.1 复合外键事务
-	// 闭环）。
-	Connections   []ConnectionInput
-	ModelMappings []ModelMapping
-	Tags          []string
-	Status        CreationStatus
+	SupportedModelItems []SupportedModelInput
+	HealthCheckModel    *string
+	ModelMappings       []ModelMapping
+	Tags                []string
+	Status              CreationStatus
 	// RawCreationStatus 是哨兵归一化前的原始状态词（camelCase status 原文）：
 	// AccountCreationStatusInput 把未知值折叠成 pending_test，手动模式词表
 	// （active/error/disabled）需要显式值时读本字段；body 解析器填写，
@@ -215,24 +149,15 @@ type CreateInput struct {
 	CloneSourceID *string
 }
 
-// EndpointModeDefaultContext mirrors the exported credential write context
-// (credentials_normalize.go): the resolved provider/protocol identity the
-// write-side normalization resolves endpoint modes against. A nil context at
-// the facade entry means Node's `{ accountType }` fallback.
-//
-// CapabilityDomain 是写路径的能力域（camelCase capabilityDomain 解析值；五域
-// 退役设计 §3）：凭据归一化按它分路——五域（image/audio/video/embedding/
-// rerank）剥离 supported_endpoint_modes 键且不播种默认集，chat（含空串缺省）
-// 保持既有归一化语义。草稿类调用方（余额草稿/手工测试草稿）不携带域，按
-// chat 缺省处理，行为不变。
+// EndpointModeDefaultContext 是凭据写入的端点形态派生上下文：协议族单选后
+// 端点形态由 preset 唯一派生，上下文只携带 provider、preset 与能力域。
+// CapabilityDomain 是写路径的能力域（五域退役设计 §3）：五域（image/audio/
+// video/embedding/rerank）剥离 supported_endpoint_modes 键且不播种默认集，
+// chat（含空串缺省）保持既有归一化语义。
 type EndpointModeDefaultContext struct {
-	ProviderCode              string
-	AccountType               string
-	ClientCompatibility       string
-	ProtocolCode              string
-	ProtocolVersion           string
-	ProviderProtocolProfileID string
-	CapabilityDomain          string
+	ProviderCode     string
+	Preset           string
+	CapabilityDomain string
 }
 
 // Tag validation limits（原门面 store.go maxTagNameLength/maxTagsPerAccount，

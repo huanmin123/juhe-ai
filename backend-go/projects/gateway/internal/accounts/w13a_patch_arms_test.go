@@ -154,35 +154,16 @@ func TestW13APatchValidationArms(t *testing.T) {
 		`{"expectedConfigRevision":2,"healthCheckModel":"gpt-x"}`); code != http.StatusBadRequest {
 		t.Fatalf("检查模型越界应 400：%d %v", code, payload)
 	}
-	// 检查协议非法（577-580）：词表外值 400（§8 三件套同现同省契约先行 400，
-	// 单字段词表臂不再单独可达，状态码语义不变）。
-	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":2,"healthCheckEndpointMode":"bogus"}`); code != http.StatusBadRequest {
-		t.Fatalf("非法检查协议应 400：%d %v", code, payload)
-	}
-	// 三件套同现同省（设计 §8）：单字段提交 400。
-	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":2,"healthCheckEndpointMode":"responses_json"}`); code != http.StatusBadRequest {
-		t.Fatalf("三件套单字段提交应 400：%d %v", code, payload)
-	}
-	// 合法三件套改选（581-586）：连接行 + 支持模型前置事实落库后，三字段同时
-	// 提交并完整改选（preset → enabled 连接行，mode ∈ 连接 modes，model ∈
-	// 支持模型且声明该 mode）。
+	// 检查形态入参已退役（协议单选后由连接/域派生）：PATCH 携带即按未知键
+	// 400，不再是可改选字段。
 	env.seedAccountConnection(t, "acc-w13a-a", "gpt_openai_v1", "gpt-4o-mini")
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":2,"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_sse","healthCheckModel":"gpt-4o-mini"}`); code != http.StatusOK {
-		t.Fatalf("合法三件套应 200：%d %v", code, payload)
-	}
-	if env.count(t, `SELECT COUNT(*) FROM accounts LEFT JOIN account_supported_models check_model
-		ON check_model.account_id = accounts.id AND check_model.id = accounts.health_check_supported_model_id
-		WHERE accounts.id = 'acc-w13a-a'
-		AND accounts.health_check_connection_id = (SELECT id FROM account_connections WHERE account_id = 'acc-w13a-a' AND connection_preset_code = 'gpt_openai_v1')
-		AND accounts.health_check_endpoint_mode = 'chat_sse' AND check_model.upstream_model = 'gpt-4o-mini'`) != 1 {
-		t.Fatal("三件套应完整改选落库")
+		`{"expectedConfigRevision":2,"healthCheckEndpointMode":"bogus"}`); code != http.StatusBadRequest {
+		t.Fatalf("已退役检查形态键应 400：%d %v", code, payload)
 	}
 	// 支持模型变化成功路径（变化臂 + 最终凭据断言入口）。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":3,"supportedModels":[{"model":"gpt-4o","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}]}`); code != http.StatusOK {
+		`{"expectedConfigRevision":2,"supportedModels":[{"model":"gpt-4o","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}]}`); code != http.StatusOK {
 		t.Fatalf("支持模型更新应 200：%d %v", code, payload)
 	}
 	if env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = 'acc-w13a-a'`) != 2 {
@@ -190,21 +171,21 @@ func TestW13APatchValidationArms(t *testing.T) {
 	}
 	// 分组绑定：空白（1086-1088）与未知分组（assertGroupCanBind ErrNoRows）。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":4,"groupId":"   "}`); code != http.StatusBadRequest {
+		`{"expectedConfigRevision":3,"groupId":"   "}`); code != http.StatusBadRequest {
 		t.Fatalf("空白分组应 400：%d %v", code, payload)
 	}
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":4,"groupId":"grp-w13a-missing"}`); code != http.StatusBadRequest {
+		`{"expectedConfigRevision":3,"groupId":"grp-w13a-missing"}`); code != http.StatusBadRequest {
 		t.Fatalf("缺失分组应 400：%d %v", code, payload)
 	}
 	// 标签超长（1044-1046）。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":4,"tags":["`+strings.Repeat("签", 41)+`"]}`); code != http.StatusBadRequest {
+		`{"expectedConfigRevision":3,"tags":["`+strings.Repeat("签", 41)+`"]}`); code != http.StatusBadRequest {
 		t.Fatalf("超长标签应 400：%d %v", code, payload)
 	}
 	// credentialsPatch null 删键后凭据归一化拒绝（644-646）。
 	if code, payload := env.do(t, http.MethodPatch, path,
-		`{"expectedConfigRevision":4,"credentialsPatch":{"api_key":null}}`); code != http.StatusBadRequest {
+		`{"expectedConfigRevision":3,"credentialsPatch":{"api_key":null}}`); code != http.StatusBadRequest {
 		t.Fatalf("删空 api_key 应 400：%d %v", code, payload)
 	}
 }

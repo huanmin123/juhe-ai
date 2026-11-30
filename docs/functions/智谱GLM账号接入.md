@@ -6,87 +6,67 @@
 > 2026-06-27 路由分层更新：本文旧段落里提到的 API Key 默认客户端画像和显式桥接配置只作为历史背景；当时目标是客户端画像由网关内部识别，API Key 只绑定策略路由，OpenAI v1 Responses 到 Chat Completions 可由普通 GLM 账号模型别名显式声明，其他跨协议转换落到混合供应商账户。
 > 当前代码已移除 API Key / 策略路由层的显式跨协议桥接入口；本文后续如果仍出现“API Key 默认客户端画像”或“API Key 显式混合路由”，均表示待迁移历史设计，不得作为新增实现、测试断言或页面配置依据。
 
-> 2026-09-09 三协议复核（方案阶段）：智谱官方现已在 Coding Plan 接入工具表中明确列出 OpenAI Response 协议及独立端点 `https://open.bigmodel.cn/api/v1`。当前 Go/前端仍只实现下方三个历史档案，尚未注册原生 GLM Responses；本次先固化新增独立 Responses 档案的方案，代码、seed、模型白名单和导入枚举均待后续实施与验证。本文旧段落中“没有原生 Responses”的表述仅代表复核前的实现事实，不能继续作为官网能力结论。
+> **2026-11-30 现行契约（OAuth 退场与协议单选，schema revision 39）：** GLM 账户唯一形态为 API Key；`glm_coding_openai_v1` preset 已删除，页面不再出现「Chat API Key / Coding API Key / Claude API Key」接入类型或 Coding OpenAI 档案。当前 registry 仅保留两个 GLM preset：`glm_general_openai_v1`（`protocolFamily=openai`，支持对话 / 视频 / 音频域）与 `glm_coding_anthropic_v1`（`protocolFamily=anthropic`，对话域）。`account_type` / `oauth_type` / `oauth_*` 列、账户类型维度与 OAuth 字段已删除。
 
 ## 范围
 
 > 目录同步边界：GLM 的上游模型目录只由用户手动刷新账户草稿调用，内部标记仅保护该受控转发。账户弹框打开、字段变更、取消以及测试或确认不会自动同步；测试或确认遇到缺少支持模型或检查模型时只提示并中止。人工 / 草稿测试、激活、健康、恢复和调度直接验证 Chat 或 Messages endpoint；目录 `404` 或未开放不能阻断已配置完整模型账户的使用，客户端模型目录仍由本地返回。
 
-本文记录智谱 GLM 供应商的接入结论、账户创建类型、协议档案、网关透传边界、模型目录和后续实现注意事项。当前代码已落地 `glm` 供应商、通用 GLM API Key、GLM Coding Plan OpenAI Chat 和 GLM Coding Plan Anthropic v1 三个协议档案；官网新增的 OpenAI Responses 端点尚未进入运行代码。计划新增独立 `profile_glm_coding_openai_responses_v1`（原 Chat-only bridge 已随 2026-11-07 跨协议映射退役删除，不再保留）。运行事实以“当前实现”与“方案阶段目标”两栏区分。
+本文记录智谱 GLM 供应商的接入结论、协议族、API Key 账户创建、网关透传边界、模型目录和后续实现注意事项。当前代码已落地 `glm` 供应商与两个 preset：`glm_general_openai_v1`（OpenAI 兼容 Chat，含视频 / 音频域）和 `glm_coding_anthropic_v1`（Anthropic Messages）。历史 `glm_coding_openai_v1`（Coding Plan OpenAI Chat）已删除；官网的 GLM Coding Plan OpenAI Responses 端点从未在本项目落地，不得写成当前能力。
 
-官方资料显示，智谱当前面向本项目最相关的接入形态有三类：
+官方资料显示，智谱面向本项目最相关的接入形态：
 
 - 通用 GLM API：支持 OpenAI API 兼容调用，OpenAI SDK 只需要替换 API Key 和 `base_url`，默认地址为 `https://open.bigmodel.cn/api/paas/v4/`。参考 [OpenAI API 兼容](https://docs.bigmodel.cn/cn/guide/develop/openai/introduction) 和 [HTTP API](https://docs.bigmodel.cn/cn/guide/develop/http/introduction)。
-- GLM Coding Plan 的 OpenAI Chat Completions 端点：官方文档明确给出 `OpenAI Chat Completions` 协议端点 `https://open.bigmodel.cn/api/coding/paas/v4`，用于支持 OpenAI Compatible 的编程工具。参考 [GLM Coding Plan 接入工具](https://docs.bigmodel.cn/cn/coding-plan/tool/others)。
-- GLM Coding Plan 的 Anthropic Messages 端点：官方文档给出 `Anthropic Messages` 协议端点根 `https://open.bigmodel.cn/api/anthropic`；该端点已落地为独立 Anthropic v1 协议档案，不混入 OpenAI v1 档案。网关默认版本根为其官方形式 + `/v1`（`https://open.bigmodel.cn/api/anthropic/v1`），操作路径不含 `/v1` 前缀（`/messages` 直拼），最终上游 URL 不变。
-- GLM Coding Plan 的 OpenAI Responses 端点：官方同一张协议表给出 `OpenAI Response` 协议端点 `https://open.bigmodel.cn/api/v1`；[Codex 接入文档](https://docs.bigmodel.cn/cn/coding-plan/tool/codex)进一步要求 `wire_api = "responses"`。官网尚未在接入工具页展开完整 Responses 字段、事件和模型白名单，需按标准协议做 Mock 与最小真实请求核验。
-
-上述三端点证据属于 GLM Coding Plan；不能把 `/api/v1` 反推为通用 GLM API `https://open.bigmodel.cn/api/paas/v4/` 也支持原生 Responses。通用 GLM 档案继续按已验证的 Chat 能力运行，除非智谱另行提供对应官方资料。
+- GLM Coding Plan 的 Anthropic Messages 端点：官方文档给出 `Anthropic Messages` 协议端点根 `https://open.bigmodel.cn/api/anthropic`；该端点落地为 `glm_coding_anthropic_v1` preset，不混入 OpenAI 兼容 preset。网关默认版本根为官方形式 + `/v1`（`https://open.bigmodel.cn/api/anthropic/v1`），操作路径不含 `/v1` 前缀（`/messages` 直拼）。
+- GLM Coding Plan 的 OpenAI Chat Completions 端点 `https://open.bigmodel.cn/api/coding/paas/v4` 与 OpenAI Responses 端点 `https://open.bigmodel.cn/api/v1` 仅保留为官方资料事实；本项目没有对应可创建 preset，旧 `glm_coding_openai_v1` 已删除，不得通过手填 Base URL 伪装为 Coding OpenAI 账户。
 
 结论：
 
-- 智谱官方已公布三种 Coding Plan 接入端点；仓库当前只落地其中 Chat Completions 和 Anthropic Messages，Responses 端点进入“待实现的独立原生档案”，不能把官网事实误写成当前代码已支持。
-- Codex / OpenAI 客户端必须使用 Responses 协议时，适配目标是独立 `profile_glm_coding_openai_responses_v1` 直连 `/api/v1/responses`。原 `responses -> chat_completions` Chat-only 显式 bridge 已随 2026-11-07 跨协议映射退役删除；GLM Chat 账户不再承接 Responses 请求。
-- 通用 GLM API、GLM Coding Plan OpenAI Chat 和 GLM Coding Plan Anthropic v1 都用 API Key 鉴权，不是 OAuth；创建账户时应像 GPT 一样先区分接入类型，但底层 `accounts.account_type`（revision 38 起由 `type` 更名）仍保存为 `api_key`。
-- 通用 GLM API、GLM Coding Plan OpenAI Chat、GLM Coding Plan Anthropic v1 和目标 Responses 档案必须使用不同 `provider_protocol_profile_id`，不能只靠同一个 `glm` 供应商和不同 `base_url` 混用，否则分组、额度、模型目录、账号测试和排障都会混在一起。
+- GLM 账户唯一形态为 API Key，创建时只选择协议族 `openai` 或 `anthropic`；底层 `account_type` / `oauth_type` 维度已由 revision 39 删除。
+- `openai` 协议族唯一解析为 `glm_general_openai_v1`（默认 Base URL `https://open.bigmodel.cn/api/paas/v4`）；`anthropic` 协议族唯一解析为 `glm_coding_anthropic_v1`（默认 Base URL `https://open.bigmodel.cn/api/anthropic/v1`）。
+- 创建 / 编辑 / 导入只提交 `protocolFamily` 与 `baseUrl`，不接受 `type`、`accountType`、`connections[]`、`providerProtocolProfileId`、`endpointModes`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`；公开 API `/__aipublic__/account/add|update` 兼容旧 `providerProtocolProfileId` 作为 `protocolFamily` 的历史档案别名（映射到该 vendor 的 chat 协议族、须与显式协议族一致，OAuth 档案别名拒绝）。端点形态由 registry 自动派生。
+- GLM Coding Plan Key 与通用 GLM API Key 不通用；把 Key 填错协议族或 Base URL 会表现为测试失败或额度不可用，前端只通过测试结果提示，不再用账户类型分段区分。
 
-## 供应商与协议档案
+## 供应商与协议族
 
 新增供应商：
 
 ```ts
 type ProviderCode = 'glm'
+type ProtocolFamily = 'openai' | 'anthropic'
+type ProviderProtocolProfileId = 'profile_glm_general_openai_v1' | 'profile_glm_coding_anthropic_v1' // 仅历史兼容展示
 ```
 
 建议显示名称为 `智谱 GLM`。`glm` 是独立供应商，不能复用 `gpt` 供应商、`profile_gpt_openai_v1` 或 GPT / Codex 客户端策略。通用 `openai` 兼容供应商已于 2026-11-05 退役，不存在 `openai` 聚合目录；GLM 自身账号池、分组、模型价格和响应策略归属于 `glm`。
 
-目标协议档案：
+目标协议族与 preset：
 
-| 档案 | 供应商 | 协议 | 默认 Base URL（版本根） | 账户创建类型 | 客户端画像 | 真实 endpoint mode | 跨协议转换 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `profile_glm_general_openai_v1` | `glm` | `openai/v1` | `https://open.bigmodel.cn/api/paas/v4` | Chat API Key | 网关内部识别 | `chat_json`、`chat_sse` | 不启用 |
-| `profile_glm_coding_openai_v1` | `glm` | `openai/v1` | `https://open.bigmodel.cn/api/coding/paas/v4` | Coding API Key | 网关内部识别 | `chat_json`、`chat_sse` | （已随 2026-11-07 退役）原普通账户可显式配置 Responses -> Chat |
-| `profile_glm_coding_anthropic_v1` | `glm` | `anthropic/v1` | `https://open.bigmodel.cn/api/anthropic/v1` | Claude API Key | Anthropic API / Claude Code | `messages_json`、`messages_sse` | 不启用 |
-| `profile_glm_coding_openai_responses_v1`（方案目标，待实现） | `glm` | `openai/v1` | `https://open.bigmodel.cn/api/v1` | Coding API Key（Responses 档案，落地时以描述文案区分） | OpenAI Responses / Codex | `responses_json`、`responses_sse` | 不启用隐式 bridge |
-
-OpenAI Chat 两套现有档案的账户真实能力仍只声明 `chat_completions`；Anthropic v1 档案只声明 Messages / Models，不默认写入 `message_token_counting`。Responses 档案只有在代码落地且通过 Mock + 最小真实请求后，才可写入 `responses_json/responses_sse`。2026-11-07 跨协议映射退役后，GLM Chat 账户不再承接 Responses / Codex Responses 请求（原“账号模型别名显式声明 `responses -> chat_completions`”的入口已删除）。
-
-存储实现必须允许同一供应商在同一协议版本下存在多条协议档案。协议档案身份由 `shared/contracts` 连接器 registry 的 preset↔profile 唯一映射承载（历史 `provider_protocol_profiles` 表已删除）；GLM 的 `glm_general_openai_v1` 与 `glm_coding_openai_v1` 两条 OpenAI/v1 档案按 preset 独立登记、互不冲突。分组名称唯一约束为 `(system_account_id, name)`、每个系统账户作用域最多一个默认分组；分组实体的 `provider_code` 供应商维度已退役，账户加入分组不再按 `provider_code` 校验（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)）。
-
-`https://open.bigmodel.cn/api/anthropic` 已接入为独立 Anthropic v1 档案：
-
-- 已新增 `protocolCode=anthropic`、对应协议版本、`messages` 端点族和 Anthropic adapter。
-- Anthropic Messages 请求不再塞进 OpenAI v1 Chat Completions 档案。
-- 网关仍不把 OpenAI Chat Completions 自动翻译为 Anthropic Messages；两个档案是并列协议入口，而不是互相隐式翻译。
-
-## 创建账户类型
-
-前端创建流程仍按“供应商 -> 接入类型 -> 凭据与调度配置”展开。
-
-当前选择 `智谱 GLM` 后展示三个已落地接入类型；Responses 目标档案在代码实施完成前不得出现在可提交导入枚举中：
-
-| 页面接入类型 | 底层 `accounts.account_type` | 协议档案 | 下游客户端画像 | 凭据字段 | 默认检查模型 |
+| preset | 协议 | 默认 Base URL（版本根） | 协议族 | 支持能力域 | 真实 endpoint mode |
 | --- | --- | --- | --- | --- | --- |
-| Chat API Key（通用 GLM） | `api_key` | `profile_glm_general_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.4` |
-| Coding API Key（GLM Coding Plan） | `api_key` | `profile_glm_coding_openai_v1` | 由 API Key / 请求识别 | `api_key`、`base_url` | `glm-5.4` |
-| Claude API Key（GLM Coding Anthropic） | `api_key` | `profile_glm_coding_anthropic_v1` | Anthropic API / Claude Code | `api_key`、`base_url` | `glm-5.4` |
-| GLM Coding Plan OpenAI Responses Key（方案目标，待实现） | `api_key` | `profile_glm_coding_openai_responses_v1` | OpenAI Responses / Codex | `api_key`、`base_url` | 待模型白名单验证 |
+| `glm_general_openai_v1` | `openai/v1` | `https://open.bigmodel.cn/api/paas/v4` | `openai` | chat / video / audio | chat 域 `chat_json`、`chat_sse` |
+| `glm_coding_anthropic_v1` | `anthropic/v1` | `https://open.bigmodel.cn/api/anthropic/v1` | `anthropic` | chat | `messages_json`、`messages_sse`（不含 Count Tokens） |
 
-这里的“接入类型”是产品表单概念，不是新增 OAuth 类型。后端保存时仍加密保存 `credentials.api_key`，并通过 `provider_protocol_profile_id` 区分通用 GLM API 与 GLM Coding Plan。
+协议族身份由 `shared/contracts` 连接器 registry 的 preset↔profile 唯一映射承载（历史 `provider_protocol_profiles` 表已删除）。分组名称唯一约束为 `(system_account_id, name)`、每个系统账户作用域最多一个默认分组；分组实体的 `provider_code` 供应商维度已退役，账户加入分组不再按 `provider_code` 校验（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md)）。
+
+## 创建账户
+
+前端创建流程为“供应商 -> 协议族 -> 凭据与调度配置”。选择 `智谱 GLM` 后只展示协议族选择：`openai`（通用 GLM OpenAI 兼容）或 `anthropic`（GLM Coding Anthropic Messages）。
+
+| 协议族 | preset | 凭据字段 | 默认检查模型 |
+| --- | --- | --- | --- |
+| `openai` | `glm_general_openai_v1` | `api_key`、`base_url` | `glm-5.4` |
+| `anthropic` | `glm_coding_anthropic_v1` | `api_key`、`base_url` | `glm-5.4` |
 
 保存规则：
 
 - 新建 GLM 账户默认写入 `pending_test`，测试通过后才允许正常调度。
-- `base_url` 默认按所选接入类型填充，允许用户修改为同协议的代理地址或专属部署地址，但必须继续通过 SSRF 防护和 OpenAI-compatible base URL 校验。
-- `credentials.supported_endpoint_modes` 省略时，当前两种 GLM OpenAI Chat 接入类型默认 `['chat_json', 'chat_sse']`；目标 Responses 档案实施后单独默认 `['responses_json', 'responses_sse']`，不得按 `glm` 供应商统一回填。
-- `profile_glm_coding_anthropic_v1` 的 `credentials.supported_endpoint_modes` 省略时默认 `['messages_json', 'messages_sse']`，不默认启用 `message_token_counting`。
-- GLM 账号不再保存账户级客户端兼容开关；当前通用 GLM 和 GLM Coding OpenAI Chat 档案只保存真实 `chat_json/chat_sse` 上游能力。Responses 目标档案实施后才保存真实 `responses_json/responses_sse`，Codex 客户端画像仍由网关内部识别。
-- 管理 API、导入协议和公开外部账号推送当前只接收 `providerProtocolProfileId = profile_glm_general_openai_v1 | profile_glm_coding_openai_v1 | profile_glm_coding_anthropic_v1`。代码实施完成并通过验收后，才将 `profile_glm_coding_openai_responses_v1` 加入契约；旧接入类型别名不能解析。
-- 已保存 GLM 账户不建议在编辑时切换通用 / Coding OpenAI / Coding Anthropic 接入类型；如果后续允许切换，必须要求账户未绑定分组、无授权实例或完成独立清理计划，不能在已有调度和统计归属上原地改档案。
-- GLM 账户不显示 GPT OAuth 字段，不显示 Refresh Token、Access Token 或 ChatGPT Account ID。
-- 通用 GLM 账户和 GLM Coding OpenAI Chat 档案只具备 Chat Completions 请求能力。目标 Responses 档案直连 GLM `/api/v1/responses`；（已随 2026-11-07 退役）Chat-only 账号原通过显式声明 `responses -> chat_completions` 承接 Responses / Codex Responses 的入口已删除。
-- GLM Coding Anthropic 账户只具备 Anthropic v1 Messages 请求能力，不承接 Codex Responses。
-- Coding Plan Key 与平台其他 API Key 不通用；如果用户把通用 API Key 填到 Coding Plan 档案，可能无法使用 Coding 套餐额度，应通过表单提示和测试结果提示区分。
+- `base_url` 默认按协议族填充，允许用户修改为同协议的代理地址或专属部署地址，但必须继续通过 SSRF 防护和对应协议 base URL 校验。
+- 端点形态由 registry 自动派生：`openai` 协议族 chat 域播种 `chat_json` / `chat_sse`；`anthropic` 协议族播种 `messages_json` / `messages_sse`，不默认启用 `message_token_counting`。创建 / 编辑不接受 `supported_endpoint_modes` 或 `endpointModes` 显式覆盖。
+- GLM 账号不保存账户级客户端兼容开关；Codex / Claude Code 等客户端画像仍由网关内部识别。
+- 编辑允许切换协议族；服务端按 `(vendor=glm, domain, protocolFamily)` 重算 preset、连接行与端点形态，但不会迁移既有分组、授权实例或历史统计归属，用户需自行确认模型与调度兼容性。
+- GLM 账户不显示 OAuth 字段；OAuth 账户、刷新任务与设置键已于 2026-11-30 全量退场。
+- 通用 GLM OpenAI 账户只具备 Chat Completions 请求能力（视频 / 音频域按 registry 能力另计）；Anthropic 账户只具备 Anthropic v1 Messages 请求能力，不承接 Codex Responses。原有的 Responses -> Chat bridge 已随 2026-11-07 跨协议映射退役删除。
+- Coding Plan Key 与平台其他 API Key 不通用；如果用户把通用 API Key 与 Coding Plan Base URL 混配，可能无法使用 Coding 套餐额度，应通过表单提示和测试结果提示区分。
 
 ## 网关请求边界
 
@@ -124,7 +104,7 @@ Responses 模型能力必须独立于 Chat 能力维护。当前目录所有 GLM
 请求体：
 
 - 默认保持 raw body passthrough，保留智谱扩展字段，例如 `thinking`、`reasoning_effort`、`tool_stream`、`do_sample` 等官方支持字段。
-- 账户测试请求必须使用 Chat Completions 形态，避免沿用 GPT OAuth / Responses 测试路径。
+- 账户测试请求必须使用 Chat Completions 形态，避免沿用 GPT / Responses 测试路径。
 - GLM 对 Chat Completions `messages[].role` 的支持应以官方文档和真实测试为准。若客户端传入 OpenAI 新式 `developer` role，GLM 可能返回角色错误；应在 GLM 供应商兼容层中把 `developer` 限定性降级为 `system`，或在本地提前返回清晰错误，不能把该规则写进全局 OpenAI v1 协议层。
 - 一些 OpenAI 客户端允许 `temperature` 大于 `1`，而 GLM 可能只接受更窄范围。默认透传时让上游返回真实错误；如果后续需要本地纠偏，应作为 GLM 供应商兼容规则配置，不能影响 GPT 或其他 OpenAI-compatible 供应商。
 
@@ -135,9 +115,9 @@ Responses 模型能力必须独立于 Chat 能力维护。当前目录所有 GLM
 - 不从账号配置生成 `OpenAI-Organization`、`OpenAI-Project` 或 GPT / Codex 专属 header。
 - Coding Plan 面向指定工具和产品环境；网关不应无故覆盖客户端 `User-Agent`。在安全过滤之后，尽量保留工具侧用于官方识别的普通请求形态，避免影响套餐额度识别。
 
-系统主动请求（人工账户测试、J1 后台探活、J3b 主动模型检测和受控模型目录刷新）与普通网关转发是两个边界：系统请求没有真实下游客户端画像，因此由 `provider_protocol_profile_id` 选择最小的静态渠道身份。`profile_glm_coding_openai_v1` 和 `profile_glm_coding_anthropic_v1` 使用从 ZCode 模型请求确认的静态头（版本跟随 zcode.z.ai 官方 changelog 最新稳定维护，`upstreamidentity.ZCodeVersion`，2026-10-02 锚点 3.14.3）：`User-Agent: ZCode/3.14.3`、`HTTP-Referer: https://zcode.z.ai`、`X-ZCode-App-Version: 3.14.3`、`X-Title: Z Code@electron`。无法识别上游家族的 API Key 系统请求不注入任何客户端身份，保持传输层默认 Go User-Agent（BUG-0201：实测 supeai.cc 等第三方上游对已知代理客户端 UA 挂起，OpenCode UA-only 兜底已删除）。不生成 ZCode 的 `X-Client-Ts`、`X-Client-Sig`、`X-Client-Nonce`、`X-Device-Mid`、`X-Session-Id`、`X-Client-Pow` 等动态安全字段，也不把 ZCode 身份应用到 `profile_glm_general_openai_v1`。ZCode 版本可经系统设置 `upstreamClientVersionOverrides` 的 zcode 键热覆盖，见[上游客户端身份版本覆盖](上游客户端身份版本覆盖.md)。
+系统主动请求（人工账户测试、J1 后台探活、J3b 主动模型检测和受控模型目录刷新）与普通网关转发是两个边界：系统请求没有真实下游客户端画像，因此由 vendor + 连接 preset 选择最小的静态渠道身份。`glm_coding_anthropic_v1` 使用从 ZCode 模型请求确认的静态头（版本跟随 zcode.z.ai 官方 changelog 最新稳定维护，`upstreamidentity.ZCodeVersion`，2026-10-02 锚点 3.14.3）：`User-Agent: ZCode/3.14.3`、`HTTP-Referer: https://zcode.z.ai`、`X-ZCode-App-Version: 3.14.3`、`X-Title: Z Code@electron`。无法识别上游家族的 API Key 系统请求不注入任何客户端身份，保持传输层默认 Go User-Agent（BUG-0201：实测 supeai.cc 等第三方上游对已知代理客户端 UA 挂起，OpenCode UA-only 兜底已删除）。不生成 ZCode 的 `X-Client-Ts`、`X-Client-Sig`、`X-Client-Nonce`、`X-Device-Mid`、`X-Session-Id`、`X-Client-Pow` 等动态安全字段，也不把 ZCode 身份应用到 `glm_general_openai_v1`。ZCode 版本可经系统设置 `upstreamClientVersionOverrides` 的 zcode 键热覆盖，见[上游客户端身份版本覆盖](上游客户端身份版本覆盖.md)。
 
-普通网关请求仍保留真实调用方的客户端身份，不能全局覆盖成 ZCode 或其他客户端；探针使用的内部 `x-juhe-client-profile` 只用于本地构造，不得发送到智谱上游。其他已有精确客户端绑定档案（GPT/Codex、Anthropic OAuth、Gemini Code Assist、Grok OAuth）只在各自支持的请求形态沿用适配器身份；例如 GPT/Codex Responses 身份不套用到 `GET /models`。
+普通网关请求仍保留真实调用方的客户端身份，不能全局覆盖成 ZCode 或其他客户端；探针使用的内部 `x-juhe-client-profile` 只用于本地构造，不得发送到智谱上游。其他已有精确客户端绑定档案（GPT/Codex、GLM Coding Anthropic / ZCode 等）只在各自支持的请求形态沿用适配器身份；例如 GPT/Codex Responses 身份不套用到 `GET /models`。Anthropic OAuth、Gemini Code Assist 与 Grok OAuth 身份已随 2026-11-30 OAuth 账户退场删除，不再存在于系统请求构造面。
 
 ## Codex Responses 到 Chat 桥接（已随 2026-11-07 跨协议映射退役删除）
 
@@ -240,11 +220,11 @@ GLM 模型目录必须单独维护在 `glm` 供应商下，不要混进 GPT 价�
 
 ## 分组、授权与 API Key 路由
 
-GLM 默认只创建一个默认分组：默认 GLM 分组（按供应商命名，不绑定供应商）。通用 GLM API、GLM Coding OpenAI Chat、目标 Responses 和 GLM Coding Anthropic Messages 的差异由 AI 账户 `connection_preset_code`（`providerProtocolProfileId` 由其派生）和接入类型表达，不再拆成多个默认分组。
+GLM 默认只创建一个默认分组：默认 GLM 分组（按供应商命名，不绑定供应商）。OpenAI 兼容与 Anthropic Messages 的差异由 AI 账户 `connection_preset_code`（由 `protocolFamily` 派生）表达，不再拆成多个默认分组。
 
-账户加入分组不再按 `providerCode` 校验（分组实体的供应商维度已退役）。分组只负责调度、并发、排序和 API Key 号池，不承接通用 / Coding / Anthropic 的协议语义。
+账户加入分组不再按 `providerCode` 校验（分组实体的供应商维度已退役）。分组只负责调度、并发、排序和 API Key 号池，不承接 OpenAI / Anthropic 的协议语义。
 
-API Key 绑定的路由策略允许跨供应商；一个本地 API Key 可以通过策略路由同时使用 GPT、GLM、DeepSeek 等账户所在的分组。请求进入网关后先按模型和账户能力筛选目标供应商，再在已绑定的分组内按账户自身接入类型、endpoint mode、支持模型和模型映射过滤候选账户。跨供应商路由详见 [自定义模型与模型映射设计](自定义模型与模型映射设计.md) 和 [策略路由设计](策略路由设计.md)。
+API Key 绑定的路由策略允许跨供应商；一个本地 API Key 可以通过策略路由同时使用 GPT、GLM、DeepSeek 等账户所在的分组。请求进入网关后先按模型和账户能力筛选目标供应商，再在已绑定的分组内按账户自身协议族、endpoint mode、支持模型和模型映射过滤候选账户。跨供应商路由详见 [自定义模型与模型映射设计](自定义模型与模型映射设计.md) 和 [策略路由设计](策略路由设计.md)。
 
 ## 账号测试
 
@@ -260,7 +240,7 @@ GLM 账户测试必须复用真实网关链路：
 
 ## 接入前缺口审计
 
-> 历史截面：以下为 GLM 正式接入前的缺口审计表。其中 Codex bridge / Responses → Chat 转换相关行已随 2026-11-07 跨协议映射退役删除；保留原表仅作实施过程溯源，现行能力以本文其余章节和 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2 为准。
+> 历史截面：以下为 GLM 正式接入前的缺口审计表。其中 Codex bridge / Responses → Chat 转换相关行已随 2026-11-07 跨协议映射退役删除；账户类型 / 接入类型分段与 `providerProtocolProfileId` 相关行已随 2026-11-30 OAuth 账户退场与协议单选改造失效（现行只选协议族，统一 API Key 形态）。保留原表仅作实施过程溯源，现行能力以本文其余章节和 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2 为准。
 
 下列事项是正式实现前必须补齐或明确的缺口，避免把 GLM 当成 GPT API Key 的简单换壳：
 
@@ -297,45 +277,41 @@ GLM 账户测试必须复用真实网关链路：
 
 ```json
 {
-  "name": "智谱 GLM Coding 账号 1",
+  "name": "智谱 GLM 账号 1",
   "providerCode": "glm",
-  "providerProtocolProfileId": "profile_glm_coding_openai_v1",
-  "type": "api_key",
+  "protocolFamily": "openai",
+  "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
   "status": "pending_test",
   "groupName": "默认 GLM 分组",
   "credentials": {
-    "api_key": "zhipu-api-key",
-    "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
-    "supported_endpoint_modes": ["chat_json", "chat_sse"]
+    "api_key": "zhipu-api-key"
   }
 }
 ```
 
-`providerProtocolProfileId` 是导入协议层用于区分同供应商多 API Key 接入类型的唯一字段。后端落库时以 `providerCode + providerProtocolProfileId` 校验目标档案，再保存 `accounts.account_type = api_key`（revision 38 起列名由 `type` 更名）；不能只靠用户手填 `base_url` 推断档案。
-
-导出 GLM 账户时也必须写回 `providerProtocolProfileId`，保证“导出 JSON -> 导入预览 -> 确认导入”能还原到原 `provider_protocol_profile_id`。
+导入导出协议 v3 以 `protocolFamily` + 顶层 `baseUrl` 表达唯一连接，preset 由 `(providerCode=glm, capabilityDomain, protocolFamily)` 唯一解析。`type`、`accountType`、`connections[]`、`providerProtocolProfileId`、`supportedEndpointModes` / `healthCheckConnectionPresetCode` 均不再接受；v1 / v2 包的 API Key 行兼容导入，OAuth 行按「OAuth 账户已退役」拒绝。`glm_coding_openai_v1` 已删除，导入或公开推送提交该 preset / Coding OpenAI 类型一律拒绝。
 
 ## 实施清单
 
 - [x] 新增 `glm` 供应商种子、供应商常量和 profile family。
-- [x] 调整 `provider_protocol_profiles` 唯一约束，允许同一 `glm + openai/v1` 下存在通用和 Coding 两套档案。
-- [x] 新增 `profile_glm_general_openai_v1` 和 `profile_glm_coding_openai_v1`。
-- [x] 新增 `profile_glm_coding_anthropic_v1`。
-- [x] 新增单个默认 GLM 分组，账户按接入类型区分协议档案。
+- [x] registry 登记 `glm_general_openai_v1` 与 `glm_coding_anthropic_v1` 两个 preset；历史 `glm_coding_openai_v1` 已删除。
+- [x] 新增 `glm_general_openai_v1`。
+- [x] 新增 `glm_coding_anthropic_v1`。
+- [x] 新增单个默认 GLM 分组，账户按协议族区分连接 preset。
 - [x] 新增 GLM provider driver、credential driver、模型价格 / 目录 driver 和前端 provider capability。
-- [x] 前端账户创建在选择 `智谱 GLM` 后展示“Chat API Key”“Coding API Key”“Claude API Key”（2026-10-17 起的协议短词展示名；原名分别为“通用 GLM API Key”“GLM Coding Plan Key”“GLM Coding Anthropic Key”）。
-- [x] 后端账户创建、编辑、导入、导出和公开推送接口按 `providerProtocolProfileId` 校验 GLM 协议档案，并保证导出导入 round-trip。
-- [x] GLM 默认 `supported_endpoint_modes` 只启用 Chat JSON/SSE。
-- [x] GLM Coding Anthropic 默认 `supported_endpoint_modes` 只启用 Messages JSON/SSE。
+- [x] 前端账户创建在选择 `智谱 GLM` 后只展示协议族 `openai` / `anthropic` 与 API Key；不再出现 Chat / Coding / Claude API Key 接入类型。
+- [x] 后端账户创建、编辑、导入、导出和公开推送接口按 `providerCode=glm + protocolFamily` 校验，端点形态自动派生，导出导入使用 v3 协议。
+- [x] GLM OpenAI 协议族 chat 域默认端点形态为 Chat JSON/SSE。
+- [x] GLM Coding Anthropic 默认端点形态为 Messages JSON/SSE（不含 Count Tokens）。
 - [x] （已随 2026-11-07 退役）普通 GLM OpenAI v1 账号模型别名不再可承接 `responses -> chat_completions`；Anthropic / Gemini native 等其他跨协议桥接同样不存在账户载体。
-- [x] GLM 上游 URL 构造按版本根语义：base 携带 `/api/paas/v4`、`/api/coding/paas/v4` 等版本根，操作路径不含版本前缀，无 `/v1` 补插（openai 档案文本面旧多拼 `/v1` 形态已回正）。
-- [x] GLM Anthropic v1 档案复用共享 Anthropic adapter，但保持独立供应商 / 分组 / 统计语义。
-- [x] 抽出通用 `Codex Responses -> Chat Completions` bridge；普通 GLM Coding 档案不再隐式启用，由账号模型别名显式复用。
-- [x] Mock 回归覆盖普通 GLM Coding OpenAI 标准账号拒绝 Codex / Responses，避免把 Chat-only 账号误认为原生 Responses 上游。
-- [x] 账号测试、手动诊断、健康检测和冷却复测默认走 Chat Completions。
+- [x] GLM 上游 URL 构造按版本根语义：openai 协议族 base 携带 `/api/paas/v4`，anthropic 协议族 base 携带 `/api/anthropic/v1`，操作路径不含版本前缀，无 `/v1` 补插。
+- [x] GLM Anthropic v1 协议族复用共享 Anthropic adapter，但保持独立供应商 / 分组 / 统计语义。
+- [x] 通用 `Codex Responses -> Chat Completions` bridge 与 GLM Coding OpenAI 显式映射均已随 2026-11-07 跨协议映射退役删除；GLM Chat 账户不承接 Responses。
+- [x] Mock 回归覆盖 GLM OpenAI 账户拒绝 Codex / Responses，避免把 Chat-only 账号误认为原生 Responses 上游。
+- [x] 账号测试、手动诊断、健康检测和冷却复测按协议族走 Chat Completions 或 Messages，不使用已删除的 Coding OpenAI 档案。
 - [x] GLM 模型目录和价格目录单独建文件，成本估算按 `providerCode=glm` 查找。
-- [x] 模型映射和账号支持模型限制按 GLM 目录校验，并能把下游模型路由到正确 GLM 档案。
-- [x] 使用记录、审计尝试、错误处理、冷却恢复和统计链路复用现有 provider / profile / model 维度。
+- [x] 模型映射和账号支持模型限制按 GLM 目录校验，并能把下游模型路由到正确 GLM 协议族。
+- [x] 使用记录、审计尝试、错误处理、冷却恢复和统计链路复用现有 provider / preset / model 维度。
 - [x] 导入示例、mock AI 回归脚本、真实烟测脚本和测试说明同步更新。
 - [x] 文档、导入协议、接口契约、[PostgreSQL 与 Redis 高性能模式设计](PostgreSQL与Redis高性能模式设计.md)（原 SQLite 存储说明，已随 2026-10-25 存储收口退役）、模型目录清洗和测试说明同步更新。
 
@@ -365,16 +341,15 @@ GLM 账户测试必须复用真实网关链路：
 
 当前代码落地后至少覆盖：
 
-- 创建 Chat API Key（通用 GLM）账户，保存后落到 `profile_glm_general_openai_v1`。
-- 创建 Coding API Key（GLM Coding Plan）账户，保存后落到 `connection_preset_code=glm_coding_openai_v1`（`providerProtocolProfileId=profile_glm_coding_openai_v1`）。
-- 两类账户的连接行默认 endpoint mode 均为 `chat_json/chat_sse`；（已随 2026-11-07 退役）原“显式 `responses -> chat_completions` 模型别名命中时通过 bridge 承接流式 Responses”的分支已删除。
-- 两类账户可加入同一普通分组（分组不绑定供应商），账户协议档案由账户接入类型区分。
-- OpenAI 标准账户测试使用 `/v1/chat/completions`；GLM Coding 普通账户测试也使用 `/v1/chat/completions`；通用 GLM API 默认模型为 `glm-5.2`，GLM Coding Plan 默认模型为 `glm-5.2`。
-- 网关请求通用 GLM API 时命中 `https://open.bigmodel.cn/api/paas/v4/chat/completions`。
-- 网关请求 GLM Coding Plan 时命中 `https://open.bigmodel.cn/api/coding/paas/v4/chat/completions`。
-- Codex 客户端请求 GLM Coding 普通账户 `/v1/responses` 时一律无候选（跳过该账户）——原 `responses -> chat_completions` 显式映射分支已随 2026-11-07 跨协议映射退役删除，不再存在“命中映射后本地改写”的路径。
-- GLM Coding bridge 不向下游泄露 `chat.completion.chunk`，也不把 `reasoning_content` 作为普通 `output_text`。
-- 客户端 `GET /v1/models` 返回本地可见 GLM 模型，不请求智谱上游。服务端受控目录探针带内部标记时，通用 GLM / GLM Coding OpenAI API Key 才会转发到账户自身 Base URL 下的 `.../models`；必须保留 `/api/paas/v4` 或 `/api/coding/paas/v4` 路径，不能错误拼成通用 `/v1/models`。
+- 创建 `protocolFamily=openai` 的 GLM API Key 账户，保存后落到 `glm_general_openai_v1` preset。
+- 创建 `protocolFamily=anthropic` 的 GLM API Key 账户，保存后落到 `glm_coding_anthropic_v1` preset；`glm_coding_openai_v1` 提交一律拒绝。
+- OpenAI 协议族 chat 域连接行默认端点形态为 `chat_json/chat_sse`；Anthropic 协议族为 `messages_json/messages_sse`。（已随 2026-11-07 退役）原“显式 `responses -> chat_completions` 模型别名命中时通过 bridge 承接流式 Responses”的分支已删除。
+- 两类账户可加入同一普通分组（分组不绑定供应商），账户协议族由创建时单选决定。
+- GLM OpenAI 账户测试使用 `/v1/chat/completions`；Anthropic 账户测试使用 `/v1/messages`；默认模型以账户支持项为准。
+- 网关请求 GLM OpenAI 协议族时命中 `https://open.bigmodel.cn/api/paas/v4/chat/completions`。
+- 网关请求 GLM Anthropic 协议族时命中 `https://open.bigmodel.cn/api/anthropic/v1/messages`。
+- Codex 客户端请求 GLM OpenAI 账户 `/v1/responses` 时一律无候选（跳过该账户）——原 `responses -> chat_completions` 显式映射分支已随 2026-11-07 跨协议映射退役删除。
+- 客户端 `GET /v1/models` 返回本地可见 GLM 模型，不请求智谱上游。服务端受控目录探针带内部标记时，GLM OpenAI API Key 才会转发到账户自身 Base URL 下的 `.../models`；必须保留 `/api/paas/v4` 路径，不能错误拼成通用 `/v1/models`。
 - GLM 响应 usage 能写入使用记录；无 usage 的流式可见输出按现有估算兜底。
-- Coding Plan Key 错填到通用档案或通用 Key 错填到 Coding 档案时，测试失败信息能让用户区分接入类型错误。
-- 方案目标的 `profile_glm_coding_openai_responses_v1` 仅在模型目录声明 `responses` 且探针确认 `/api/v1/responses` 后可启用；其 JSON/SSE 测试、usage/reasoning/tool 语义和不透明状态换号防火墙必须与 Chat bridge 分开验收。
+- Coding Plan Key 与通用 API Key / Base URL 错配时，测试失败信息能让用户区分凭据与端点错误；不再通过账户类型枚举判断。
+- 方案目标 `glm_coding_openai_responses_v1` 未落地，不得出现在可提交枚举或验收清单中；如果未来重启，必须作为独立 preset 重新立项并完成模型白名单与真实探针验证。

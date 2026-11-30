@@ -36,140 +36,100 @@ type resolvedConnection struct {
 	enabled bool
 }
 
-// accountOAuthTypeForRegistry 按 §1.1 提取 registry 判定所需的 oauth_type：
-// 仅 google_oauth 账户携带（∈ {code_assist, google_one, ai_studio}），其余账户
-// registry 行固定 SQL NULL（空串）。已有行读 accounts.oauth_type 物理列（设计
-// §2.1 的运行时唯一来源）；创建链无行可读，从请求 credentials 取 oauth_type
-// 用于 registry 判定并随创建事务写入列。
-func accountOAuthTypeForRegistry(accountType, oauthTypeColumn string, credentials Credentials) string {
-	if accountType != contracts.AccountTypeGoogleOAuth {
-		return ""
-	}
-	if text := strings.TrimSpace(oauthTypeColumn); text != "" {
-		return text
-	}
-	if text, ok := credentials["oauth_type"].(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return ""
-}
-
-// googleOAuthTypeValues 是 §1.1 registry 的 oauth_type 三值集（判定值域，
-// 与 contracts OAuth type 常量同源）。
-var googleOAuthTypeValues = map[string]bool{
-	contracts.OAuthTypeCodeAssist: true,
-	contracts.OAuthTypeGoogleOne:  true,
-	contracts.OAuthTypeAIStudio:   true,
-}
-
-// judgmentGoogleOAuthType 提取 google_oauth 判定值（#B4 ⑪ 读面切列，B01 收口）：
-// 只读 accounts.oauth_type 判定列，它是唯一来源；空值或词表外值返回空串，由
-// 调用方按各自启发式兜底。不再回落 credentials["oauth_type"] 封套键，也不服务
-// 迁移窗口存量行（缺列即数据不完整）。第二参数已退役，保留占位避免调整调用方。
-func judgmentGoogleOAuthType(oauthTypeColumn string, _ Credentials) string {
-	if text := strings.TrimSpace(oauthTypeColumn); googleOAuthTypeValues[text] {
-		return text
-	}
-	return ""
-}
-
-// connectorComboSurface 返回五元组在 registry 的协议面（纯媒体为空串）；
-// 未注册组合 ok=false。
-func connectorComboSurface(driver, accountType, oauthType, preset, domain string) (string, bool) {
+// connectorComboSurface 返回 (driver, preset, domain) 在 registry 的协议面
+// （纯媒体为空串）；未注册组合 ok=false。
+func connectorComboSurface(driver, preset, domain string) (string, bool) {
 	for _, combo := range contracts.AllowedConnectorCombos() {
-		if combo.Driver == driver && combo.AccountType == accountType &&
-			combo.OAuthType == oauthType && combo.Preset == preset && combo.Domain == domain {
+		if combo.Driver == driver && combo.Preset == preset && combo.Domain == domain {
 			return combo.Surface, true
 		}
 	}
 	return "", false
 }
 
-// resolveConnectionSet 执行连接集合的全量校验并解析为写入形态。产品契约
-// （2026-11-07 用户裁决）：一个账户只能有一条上游连接（一个 Base URL）；
-// 多 API Key 放在同一凭据 JSON 中，不支持多连接。
-//   - 恰好一条（缺失/空数组 400；多于一条 400 并提示多 Key 走凭据）；
-//   - preset 非空（账户内唯一约束由单连接自然满足，保留防御校验）；
-//   - preset 必须与账户 (driver, account_type, oauth_type, domain) 组合在
-//     registry 允许（IsAllowedConnectorCombo）；
-//   - protocolSurfaceCode 回显非空时必须等于 registry surface；
-//   - chat 域：endpointModes 非空、无重复、∈ AllowedModes(domain, preset,
-//     account_type, oauth_type)（服务端不补齐、不去重、不裁剪，§2.2）；
-//   - 五域（image/audio/video/embedding/rerank，2026-11-21 五域退役设计 §3）：
-//     preset modes 组合校验退役——endpointModes 载荷仅作形状入口，不做词表
-//     组合校验，resolved modes 恒空（连接行不写 account_endpoint_modes）；
-//   - baseUrl 走 §2.1 registry 数据驱动 validator（invalid_connection_base_url）。
-func resolveConnectionSet(domain, driver, accountType, oauthType string, connections []accountscore.ConnectionInput) ([]resolvedConnection, error) {
-	if len(connections) == 0 {
-		return nil, &ValidationError{Message: "创建载荷缺少 connections：必须显式提交非空连接集合（connectionPresetCode/baseUrl/endpointModes/enabled）"}
-	}
-	if len(connections) > 1 {
-		return nil, &ValidationError{Message: "账户只支持一个上游连接（一个 Base URL）；多个 API Key 请在账户凭据中配置，不支持多连接"}
-	}
-	declarationRetired := accountscore.EndpointModesDeclarationRetired(domain)
-	resolved := make([]resolvedConnection, 0, len(connections))
-	seenPresets := map[string]bool{}
-	for index, connection := range connections {
-		preset := strings.TrimSpace(connection.ConnectionPresetCode)
-		if preset == "" {
-			return nil, &ValidationError{Message: fmt.Sprintf("connections[%d] 缺少 connectionPresetCode", index)}
-		}
-		if seenPresets[preset] {
-			return nil, &ValidationError{Message: "connection_capability_unsupported: 同一连接预设重复提交：" + preset}
-		}
-		seenPresets[preset] = true
-		if !contracts.IsAllowedConnectorCombo(driver, accountType, oauthType, preset, domain) {
-			return nil, &ValidationError{Message: fmt.Sprintf("connection_capability_unsupported: 连接预设 %s 不允许用于账户组合（driver=%s, accountType=%s, oauthType=%s, domain=%s）", preset, driver, accountType, oauthType, domain)}
-		}
-		surface, _ := connectorComboSurface(driver, accountType, oauthType, preset, domain)
-		if echo := strings.TrimSpace(connection.ProtocolSurfaceCode); echo != "" && echo != surface {
-			return nil, &ValidationError{Message: fmt.Sprintf("connection_capability_unsupported: connections[%d] protocolSurfaceCode %q 与 registry 预设 %q 的协议面不一致", index, echo, preset)}
-		}
-		var modes []string
-		if declarationRetired {
-			// 五域声明面退役：modes 仅作载荷形状入口，不做组合校验、不落连接行
-			// （insertAccountConnections / beginAccountConnectionsReplacement 按
-			// 空 modes 集自然不写/清理旧行）。
-		} else {
-			if len(connection.EndpointModes) == 0 {
-				return nil, &ValidationError{Message: fmt.Sprintf("connection_capability_unsupported: connections[%d]（%s）endpointModes 不能为空", index, preset)}
-			}
-			allowed := contracts.AllowedModes(domain, preset, accountType, oauthType)
-			allowedSet := map[string]bool{}
-			for _, mode := range allowed {
-				allowedSet[mode] = true
-			}
-			seenModes := map[string]bool{}
-			modes = make([]string, 0, len(connection.EndpointModes))
-			for _, rawMode := range connection.EndpointModes {
-				mode := strings.TrimSpace(rawMode)
-				if mode == "" || seenModes[mode] {
-					return nil, &ValidationError{Message: fmt.Sprintf("connection_capability_unsupported: connections[%d]（%s）endpointModes 存在空值或重复值", index, preset)}
-				}
-				if !allowedSet[mode] {
-					return nil, &ValidationError{Message: fmt.Sprintf("connection_capability_unsupported: connections[%d]（%s）endpoint mode %s 不在该组合允许集合内", index, preset, mode)}
-				}
-				seenModes[mode] = true
-				modes = append(modes, mode)
+// resolveProtocolFamily 解析协议族单选：显式值必须是该 driver×domain 的注册
+// 组合；空串优先取 vendor 的新建默认连接 preset 的协议族（DeepSeek / GLM /
+// Moonshot 的 Anthropic 档在注册顺序中先于 OpenAI 档，不能按字典序猜），
+// 默认 preset 不支持该域时再回落该 driver×domain 的首个注册族。
+func resolveProtocolFamily(driver, domain, requested string) (string, error) {
+	family := strings.ToLower(strings.TrimSpace(requested))
+	if family == "" {
+		if defaultPreset := contracts.DefaultProtocolProfileForVendor(driver); defaultPreset != "" {
+			if defaultFamily, ok := contracts.ProtocolFamilyForPreset(defaultPreset); ok &&
+				contracts.IsAllowedProtocolFamily(driver, domain, defaultFamily) {
+				return defaultFamily, nil
 			}
 		}
-		baseURL := strings.TrimSpace(connection.BaseURL)
-		templates, ok := connectionURLContract(driver, accountType, oauthType, preset, domain)
-		if !ok {
-			return nil, &ValidationError{Message: "connection_capability_unsupported: 连接预设 " + preset + " 缺少 registry URL 契约"}
+		families := contracts.ProtocolFamiliesForDriverDomain(driver, domain)
+		if len(families) == 0 {
+			return "", accountscore.CapabilityDomainUnsupportedError(driver, domain)
 		}
-		if err := validateConnectionBaseURL(templates, baseURL); err != nil {
-			return nil, err
-		}
-		resolved = append(resolved, resolvedConnection{
-			preset:  preset,
-			surface: surface,
-			baseURL: baseURL,
-			modes:   modes,
-			enabled: connection.Enabled,
-		})
+		return families[0], nil
 	}
-	return resolved, nil
+	if !contracts.IsAllowedProtocolFamily(driver, domain, family) {
+		return "", &ValidationError{Message: "协议无效：" + family}
+	}
+	return family, nil
+}
+
+// resolveCreateConnection 由 (driver, domain, protocolFamily, baseUrl) 派生账户
+// 唯一连接：preset 来自 registry 唯一索引；chat 域端点形态取 preset 允许集
+// （五域声明面退役，modes 恒空）；baseUrl 缺省回退 preset 默认值并走连接域
+// URL 契约校验。一个账户只有一条上游连接，多 API Key 放在凭据 JSON 中。
+func resolveCreateConnection(domain, driver, protocolFamily, baseURL string) (resolvedConnection, error) {
+	family, err := resolveProtocolFamily(driver, domain, protocolFamily)
+	if err != nil {
+		return resolvedConnection{}, err
+	}
+	preset, ok := contracts.PresetForDriverDomainFamily(driver, domain, family)
+	if !ok {
+		return resolvedConnection{}, &ValidationError{Message: "协议无效：" + family}
+	}
+	surface, _ := connectorComboSurface(driver, preset, domain)
+	var modes []string
+	if !accountscore.EndpointModesDeclarationRetired(domain) {
+		modes = accountscore.AllowedEndpointModes(domain, driver, preset)
+		if len(modes) == 0 {
+			return resolvedConnection{}, accountscore.CapabilityDomainUnsupportedError(driver, domain)
+		}
+	}
+	trimmedBaseURL := strings.TrimSpace(baseURL)
+	if trimmedBaseURL == "" {
+		trimmedBaseURL = strings.TrimSpace(contracts.PresetDefaultBaseURL(preset))
+	}
+	templates, ok := connectionURLContract(driver, preset, domain)
+	if !ok {
+		return resolvedConnection{}, &ValidationError{Message: "connection_capability_unsupported: 连接预设 " + preset + " 缺少 registry URL 契约"}
+	}
+	if err := validateConnectionBaseURL(templates, trimmedBaseURL); err != nil {
+		return resolvedConnection{}, err
+	}
+	return resolvedConnection{preset: preset, surface: surface, baseURL: trimmedBaseURL, modes: modes, enabled: true}, nil
+}
+
+// accountConnectionFact 是克隆读取的账户唯一连接事实。
+type accountConnectionFact struct {
+	preset  string
+	baseURL string
+	enabled bool
+}
+
+// updateAccountConnectionBaseURL 是 PATCH 连接维度唯一可变字段：协议（preset）
+// 不可变，只允许改 Base URL；连接行缺失或非唯一即显式失败。
+func (s *Store) updateAccountConnectionBaseURL(ctx context.Context, q queryer, accountID, baseURL string, nowISO string) error {
+	result, err := q.ExecContext(ctx, s.bind(`UPDATE `+s.table("account_connections")+`
+		SET base_url = ?, updated_at = ? WHERE account_id = ?`), strings.TrimSpace(baseURL), nowISO, accountID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return &ValidationError{Message: fmt.Sprintf("连接行更新失败：账户 %s 连接行数 %d ≠ 1", accountID, affected)}
+	}
+	return nil
 }
 
 // connectionRowID 按 (账户, preset) 生成确定性行 ID（entryMappingRowID 同款
@@ -207,86 +167,22 @@ func insertAccountConnections(ctx context.Context, q queryer, s *Store, accountI
 	return nil
 }
 
-// loadAccountConnectionFacts 读取一个已存在账户的连接事实（克隆综合，§2：
-// 连接按 preset/Base URL/endpoint modes/enabled 原样重建、health-check 三字段
-// 按 preset 重新解析复制）。源账户没有任何连接行时返回显式错误（不做跨形态
-// 兼容层）。
-func (s *Store) loadAccountConnectionFacts(ctx context.Context, q queryer, accountID string) ([]accountscore.ConnectionInput, string, string, string, error) {
-	rows, err := q.QueryContext(ctx, s.bind(`SELECT connection_preset_code, base_url, enabled
-		FROM `+s.table("account_connections")+` WHERE account_id = ? ORDER BY connection_preset_code`), accountID)
+// loadAccountConnectionFact 读取一个已存在账户的唯一连接事实（克隆综合）。
+// 源账户没有连接行时返回显式错误（不做跨形态兼容层）。
+func (s *Store) loadAccountConnectionFact(ctx context.Context, q queryer, accountID string) (accountConnectionFact, error) {
+	var fact accountConnectionFact
+	var enabled int64
+	err := q.QueryRowContext(ctx, s.bind(`SELECT connection_preset_code, base_url, enabled
+		FROM `+s.table("account_connections")+` WHERE account_id = ? ORDER BY connection_preset_code LIMIT 1`), accountID).
+		Scan(&fact.preset, &fact.baseURL, &enabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return accountConnectionFact{}, &ValidationError{Message: "克隆源账户没有连接行，无法克隆：" + accountID}
+	}
 	if err != nil {
-		return nil, "", "", "", err
+		return accountConnectionFact{}, err
 	}
-	defer rows.Close()
-	connections := []accountscore.ConnectionInput{}
-	for rows.Next() {
-		var preset, baseURL string
-		var enabled int64
-		if err := rows.Scan(&preset, &baseURL, &enabled); err != nil {
-			return nil, "", "", "", err
-		}
-		connections = append(connections, accountscore.ConnectionInput{
-			ConnectionPresetCode: preset,
-			BaseURL:              baseURL,
-			Enabled:              enabled == 1,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, "", "", "", err
-	}
-	if len(connections) == 0 {
-		return nil, "", "", "", &ValidationError{Message: "克隆源账户没有连接行，无法克隆：" + accountID}
-	}
-	// 每个连接的 endpoint modes。
-	modeRows, err := q.QueryContext(ctx, s.bind(`SELECT account_connections.connection_preset_code, account_endpoint_modes.endpoint_mode
-		FROM `+s.table("account_endpoint_modes")+` account_endpoint_modes
-		INNER JOIN `+s.table("account_connections")+` account_connections
-			ON account_connections.id = account_endpoint_modes.connection_id
-		WHERE account_connections.account_id = ?
-		ORDER BY account_connections.connection_preset_code, account_endpoint_modes.endpoint_mode`), accountID)
-	if err != nil {
-		return nil, "", "", "", err
-	}
-	defer modeRows.Close()
-	modesByPreset := map[string][]string{}
-	for modeRows.Next() {
-		var preset, mode string
-		if err := modeRows.Scan(&preset, &mode); err != nil {
-			return nil, "", "", "", err
-		}
-		modesByPreset[preset] = append(modesByPreset[preset], mode)
-	}
-	if err := modeRows.Err(); err != nil {
-		return nil, "", "", "", err
-	}
-	for index := range connections {
-		connections[index].EndpointModes = append([]string(nil), modesByPreset[connections[index].ConnectionPresetCode]...)
-	}
-	// health-check 三字段反解：connection id → 账户内 preset；检查模型列是
-	// 支持项引用（自定义模型与模型映射设计 §5.4），名字经支持项 JOIN 反解。
-	var healthConnectionID, healthMode, healthModel sql.NullString
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT accounts.health_check_connection_id, accounts.health_check_endpoint_mode,
-			check_model.upstream_model
-		FROM `+s.table("accounts")+` accounts
-		LEFT JOIN `+s.table("account_supported_models")+` check_model
-			ON check_model.account_id = accounts.id
-			AND check_model.id = accounts.health_check_supported_model_id
-		WHERE accounts.id = ?`), accountID).Scan(&healthConnectionID, &healthMode, &healthModel); err != nil {
-		return nil, "", "", "", err
-	}
-	healthPreset := ""
-	if healthConnectionID.Valid && strings.TrimSpace(healthConnectionID.String) != "" {
-		var preset string
-		if err := q.QueryRowContext(ctx, s.bind(`SELECT connection_preset_code FROM `+s.table("account_connections")+`
-			WHERE account_id = ? AND id = ?`), accountID, strings.TrimSpace(healthConnectionID.String)).Scan(&preset); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil, "", "", "", &ValidationError{Message: "克隆源账户健康检查连接不存在：" + accountID}
-			}
-			return nil, "", "", "", err
-		}
-		healthPreset = preset
-	}
-	return connections, healthPreset, healthMode.String, healthModel.String, nil
+	fact.enabled = enabled == 1
+	return fact, nil
 }
 
 // removedConnection 是整替换中待删除的存量连接（删除动作推迟到映射整替换之后
@@ -412,100 +308,6 @@ func (s *Store) beginAccountConnectionsReplacement(ctx context.Context, q querye
 		}
 	}
 	return removed, changed, nil
-}
-
-// syncSingleConnectionEndpointModes 是批量编辑连接行 modes 写面（待办 #T100）：
-// 批量改 supportedEndpointModes 时，单连接账户在同一事务内把请求 modes 同步进
-// account_endpoint_modes，与单账户编辑连接集合臂（PATCH connections）复用同一
-// 套写函数——resolveConnectionSet（registry combo/词表/URL 契约校验，§2.2 不
-// 补齐不裁剪）+ beginAccountConnectionsReplacement（同 preset 保留 DB 行 id，
-// modes 集合差异 DELETE+INSERT，幂等不落写）。registry 判定身份与 PATCH 同源：
-// capability_domain 行内现值、driver 经 accountVendorIdentity 推导、oauth 判定
-// 值经 accountOAuthTypeForRegistry（列优先、凭据回落）。调用方在批量准备段已按
-// 连接行数三档决策；本端口写侧终裁连接行数 ≠ 1 即报错使整批回滚。
-func (s *Store) syncSingleConnectionEndpointModes(ctx context.Context, q queryer, accountID string, modes []string, nowISO string) error {
-	var accountType, providerCode, oauthTypeColumn, domain string
-	// revision 38：旧 type 列已更名 account_type（§9.11 收口批补漏，夹具清扫
-	// T246 验证发现的原 42703 缺陷）。
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT account_type, COALESCE(vendor_code, ''), COALESCE(oauth_type, ''), capability_domain
-		FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&accountType, &providerCode, &oauthTypeColumn, &domain); err != nil {
-		return err
-	}
-	// 五域声明面退役（2026-11-21 五域退役设计 §3）：五域账户连接行不写
-	// account_endpoint_modes，批量编辑的连接行三档同步对五域整体跳过（批量
-	// 准备段已按域退役该字段；此处兜底直调路径，幂等 no-op）。
-	if accountscore.EndpointModesDeclarationRetired(domain) {
-		return nil
-	}
-	// oauth 判定值的凭据回落（PATCH 连接臂同款 accountOAuthTypeForRegistry）：
-	// 仅 google_oauth 账户携带，列缺失时解密现凭据兜底；其余类型恒空串。
-	oauthType := ""
-	if accountType == contracts.AccountTypeGoogleOAuth {
-		if text := strings.TrimSpace(oauthTypeColumn); text != "" {
-			oauthType = text
-		} else {
-			credentials := Credentials{}
-			var sealed string
-			if err := q.QueryRowContext(ctx, s.bind(`SELECT credentials_encrypted FROM `+s.table("accounts")+`
-				WHERE id = ?`), accountID).Scan(&sealed); err != nil {
-				return err
-			}
-			if strings.TrimSpace(sealed) != "" {
-				if err := DecryptJSON(s.secret, sealed, &credentials); err != nil {
-					return err
-				}
-			}
-			oauthType = accountOAuthTypeForRegistry(accountType, oauthTypeColumn, credentials)
-		}
-	}
-	type connectionRow struct {
-		preset  string
-		baseURL string
-		enabled int64
-	}
-	rows, err := q.QueryContext(ctx, s.bind(`SELECT connection_preset_code, base_url, enabled
-		FROM `+s.table("account_connections")+` WHERE account_id = ? ORDER BY connection_preset_code`), accountID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	connections := []accountscore.ConnectionInput{}
-	for rows.Next() {
-		var row connectionRow
-		if err := rows.Scan(&row.preset, &row.baseURL, &row.enabled); err != nil {
-			return err
-		}
-		connections = append(connections, accountscore.ConnectionInput{
-			ConnectionPresetCode: row.preset,
-			BaseURL:              row.baseURL,
-			EndpointModes:        append([]string(nil), modes...),
-			Enabled:              row.enabled == 1,
-		})
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(connections) != 1 {
-		return &ValidationError{Message: fmt.Sprintf("批量编辑连接行同步：账户 %s 连接行数 %d ≠ 1，与批量准备决策矛盾", accountID, len(connections))}
-	}
-	_, driver, err := accountVendorIdentity(providerCode)
-	if err != nil {
-		return err
-	}
-	resolved, err := resolveConnectionSet(domain, driver, accountType, oauthType, connections)
-	if err != nil {
-		return err
-	}
-	removed, _, err := s.beginAccountConnectionsReplacement(ctx, q, accountID, resolved, nowISO)
-	if err != nil {
-		return err
-	}
-	// 单连接账户的唯一 preset 必在保留集，整替换不应产生待删行；非零即行
-	// 为漂移，显式失败而非静默删除连接。
-	if len(removed) != 0 {
-		return &ValidationError{Message: fmt.Sprintf("批量编辑连接行同步：账户 %s 单连接整替换出现待删集合 %d", accountID, len(removed))}
-	}
-	return nil
 }
 
 // finishAccountConnectionsReplacement 是 §8 整替换的第二阶段（映射整替换之后）：

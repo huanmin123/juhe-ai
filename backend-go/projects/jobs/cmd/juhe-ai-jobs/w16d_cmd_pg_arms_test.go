@@ -27,7 +27,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/cleanuprepo"
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/oauthrefresh"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/proxylatency"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/retention"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsverify"
@@ -200,11 +200,11 @@ func TestW16DPGWireListProjectionArms(t *testing.T) {
 		t.Fatalf("stats PG schema 初始化失败: %v", err)
 	}
 	// OAuth 族 store（投影 SyncSchedules 依赖）。
-	oauthStore, err := oauthrefresh.OpenStore(pgDB, w16dSecret)
+	accountOpsStore, err := accountops.OpenStore(pgDB)
 	if err != nil {
 		t.Fatalf("oauth store: %v", err)
 	}
-	assembly.oauthStore = oauthStore
+	assembly.accountOpsStore = accountOpsStore
 	probeStore, err := proberepo.NewStore(proberepo.Config{DB: pgDB, Secret: w16dSecret})
 	if err != nil {
 		t.Fatalf("probe store: %v", err)

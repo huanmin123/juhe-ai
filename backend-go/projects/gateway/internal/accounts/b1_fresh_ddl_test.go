@@ -77,17 +77,13 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 		t.Fatalf("seed account tx（延迟守卫触发器终态）: %v", err)
 	}
 
-	// 连接行 + mode 行写入（B1 写入序第二、三步原语）。
-	resolved, err := resolveConnectionSet("chat", "gpt", "api_key", "", []ConnectionInput{{
-		ConnectionPresetCode: "gpt_openai_v1",
-		BaseURL:              "https://api.openai.com/v1",
-		EndpointModes:        []string{"chat_json", "chat_sse"},
-		Enabled:              true,
-	}})
+	// 连接行 + mode 行写入（B1 写入序第二、三步原语）：唯一连接由协议族 +
+	// baseUrl 派生，chat 域端点形态取 preset 允许集。
+	resolved, err := resolveCreateConnection(accountscore.CapabilityDomainChat, "gpt", "openai", "https://api.openai.com/v1")
 	if err != nil {
-		t.Fatalf("resolveConnectionSet: %v", err)
+		t.Fatalf("resolveCreateConnection: %v", err)
 	}
-	if err := insertAccountConnections(ctx, db, store, "acc-b1-fresh", resolved, now); err != nil {
+	if err := insertAccountConnections(ctx, db, store, "acc-b1-fresh", []resolvedConnection{resolved}, now); err != nil {
 		t.Fatalf("insertAccountConnections on fresh DDL: %v", err)
 	}
 
@@ -110,7 +106,7 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 	if err := db.QueryRow(`SELECT COUNT(*) FROM account_endpoint_modes WHERE connection_id = $1`, connectionID).Scan(&modeCount); err != nil {
 		t.Fatal(err)
 	}
-	if modeCount != 2 {
+	if modeCount != 4 {
 		t.Fatalf("fresh endpoint mode 行数：%d", modeCount)
 	}
 	var healthConnection, healthMode, healthModel string
@@ -237,7 +233,7 @@ func TestB1FreshMaintenanceDDLDraftTestSnapshot(t *testing.T) {
 	// api_key 草稿：协议上下文由 vendor 默认推导（gpt → openai/v1 +
 	// profile_gpt_openai_v1 pin）；入参不再携带 providerProtocolProfileId。
 	draft, err := store.prepareAccountDraftTestSnapshot(ctx, &TestDraftAccountInput{
-		ProviderCode: "gpt", Name: "d1", Type: "api_key",
+		ProviderCode: "gpt", Name: "d1", 
 		HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "chat_json", GroupID: "grp-b1-draft",
 		Credentials:     Credentials{"api_key": "sk-b1-draft", "base_url": "https://api.openai.com/v1"},
 		SupportedModels: []string{"gpt-4o-mini"},
@@ -252,21 +248,18 @@ func TestB1FreshMaintenanceDDLDraftTestSnapshot(t *testing.T) {
 			draft.ProviderProtocolProfileID, draft.ProtocolCode, draft.ProtocolVersion)
 	}
 
-	// oauth 草稿：缺省 base_url 按 §1.1 default_base_url 表落 anthropic 上游根
-	//（anthropic 协议 oauth 凭据要求 access_token）。
-	oauthDraft, err := store.prepareAccountDraftTestSnapshot(ctx, &TestDraftAccountInput{
-		ProviderCode: "anthropic", Name: "d2", Type: "oauth",
+	// anthropic 草稿（API Key 单形态）：协议族缺省按 vendor×domain 注册顺序取
+	// anthropic 面，协议上下文由 registry 派生；OAuth 草稿臂随 OAuth 退场删除。
+	anthropicDraft, err := store.prepareAccountDraftTestSnapshot(ctx, &TestDraftAccountInput{
+		ProviderCode: "anthropic", Name: "d2",
 		HealthCheckModel: "claude-sonnet", HealthCheckEndpointMode: "messages_json", GroupID: "grp-b1-draft",
-		Credentials:     Credentials{"access_token": "t", "refresh_token": "r"},
+		Credentials:     Credentials{"api_key": "sk-ant-b1-draft", "base_url": "https://api.anthropic.com/v1"},
 		SupportedModels: []string{"claude-sonnet"},
 	}, access, "")
 	if err != nil {
-		t.Fatalf("fresh DDL oauth 草稿快照链: %v", err)
+		t.Fatalf("fresh DDL anthropic 草稿快照链: %v", err)
 	}
-	if oauthDraft.Credentials["base_url"] != "https://api.anthropic.com/v1" {
-		t.Fatalf("fresh oauth 缺省 base_url：%v", oauthDraft.Credentials["base_url"])
-	}
-	if oauthDraft.ProtocolCode == nil || *oauthDraft.ProtocolCode != accountscore.AnthropicProtocolCode {
-		t.Fatalf("fresh anthropic 推导协议：%v", oauthDraft.ProtocolCode)
+	if anthropicDraft.ProtocolCode == nil || *anthropicDraft.ProtocolCode != accountscore.AnthropicProtocolCode {
+		t.Fatalf("fresh anthropic 推导协议：%v", anthropicDraft.ProtocolCode)
 	}
 }

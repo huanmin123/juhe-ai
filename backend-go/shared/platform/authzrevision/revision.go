@@ -41,29 +41,26 @@ type Queryer interface {
 
 // Snapshot is the canonical material-change input. Exporting it keeps the
 // migration/verification tooling able to report field-level differences.
+// 账户类型维度已随 PLAN-20261130T030430596Z 退场：账户只剩 API Key 一种形态，
+// account_type / oauth_type 与 OAuth subject 指纹不再参与 canonical input。
 type Snapshot struct {
 	AccountID            string `json:"accountId"`
 	VendorCode           string `json:"vendorCode"`
 	ConnectionDriverCode string `json:"connectionDriverCode"`
 	ProtocolCode         string `json:"protocolCode"`
 	ProtocolVersion      string `json:"protocolVersion"`
-	AccountType          string `json:"accountType"`
 	CapabilityDomain     string `json:"capabilityDomain"`
-	OAuthType            string `json:"oauthType"`
-	// APIKeyPoolFingerprint and OAuthSubjectFingerprint are derived inside
-	// Load from the decrypted credential payload. They are HMACs (never the
-	// material itself). The accounts.credential_fingerprint column is
-	// deliberately not part of the canonical input: for OAuth accounts it
-	// hashes the rotating refresh token, and design §4.5 says token rotation
-	// with an unchanged subject is not a material change.
-	APIKeyPoolFingerprint   string           `json:"apiKeyPoolFingerprint,omitempty"`
-	OAuthSubjectFingerprint string           `json:"oauthSubjectFingerprint,omitempty"`
-	ProxyProfile            *ProxyProfile    `json:"proxyProfile,omitempty"`
-	ProxyPool               *ProxyPool       `json:"proxyPool,omitempty"`
-	Connections             []Connection     `json:"connections"`
-	SupportedModels         []SupportedModel `json:"supportedModels"`
-	EntryMappings           []EntryMapping   `json:"entryMappings"`
-	SchemaVersion           int              `json:"schemaVersion"`
+	// APIKeyPoolFingerprint is derived inside Load from the decrypted
+	// credential payload. It is an HMAC (never the material itself). The
+	// accounts.credential_fingerprint column is deliberately not part of the
+	// canonical input.
+	APIKeyPoolFingerprint string           `json:"apiKeyPoolFingerprint,omitempty"`
+	ProxyProfile          *ProxyProfile    `json:"proxyProfile,omitempty"`
+	ProxyPool             *ProxyPool       `json:"proxyPool,omitempty"`
+	Connections           []Connection     `json:"connections"`
+	SupportedModels       []SupportedModel `json:"supportedModels"`
+	EntryMappings         []EntryMapping   `json:"entryMappings"`
+	SchemaVersion         int              `json:"schemaVersion"`
 }
 
 // Connection is one enabled account_connections row and its endpoint modes.
@@ -122,9 +119,9 @@ type EntryMapping struct {
 
 // Load reads the canonical snapshot for accountID. A missing account returns
 // sql.ErrNoRows (callers decide whether that is a terminal resource deletion).
-// secret is the runtime credential/revision key: the OAuth subject and the
-// full API-key pool are only available after opening the AES envelope, and an
-// unreadable envelope fails closed instead of silently skipping material.
+// secret is the runtime credential/revision key: the full API-key pool is only
+// available after opening the AES envelope, and an unreadable envelope fails
+// closed instead of silently skipping material.
 func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, error) {
 	secret = strings.TrimSpace(secret)
 	if secret == "" {
@@ -137,19 +134,18 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	var credentialsEncrypted string
 	// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version 列
 	// 已退役，快照的协议身份改由连接 registry surface 派生（授权实例投影到
-	// 来源账户连接）；type 列已更名 account_type。
+	// 来源账户连接）。revision 39 起 account_type / oauth_type 列已 DROP，
+	// 不再参与快照（PLAN-20261130T030430596Z）。
 	err := db.QueryRowContext(ctx, `SELECT
 		COALESCE(vendor_code, ''), COALESCE(connection_driver_code, ''),
 		`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
 		`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
-		COALESCE(account_type, ''), COALESCE(capability_domain, 'chat'),
-		COALESCE(oauth_type, ''),
+		COALESCE(capability_domain, 'chat'),
 		credentials_encrypted, proxy_profile_id, proxy_pool_id
 		FROM juhe_business.accounts WHERE id = $1`, accountID).Scan(
 		&snap.VendorCode, &snap.ConnectionDriverCode,
 		&snap.ProtocolCode, &snap.ProtocolVersion,
-		&snap.AccountType, &snap.CapabilityDomain,
-		&snap.OAuthType,
+		&snap.CapabilityDomain,
 		&credentialsEncrypted, &proxyProfileID, &proxyPoolID)
 	if err != nil {
 		return Snapshot{}, err
@@ -158,7 +154,7 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	if err := accountcrypto.DecryptJSON(secret, credentialsEncrypted, &credentials); err != nil {
 		return Snapshot{}, fmt.Errorf("解密账户 %s 凭据失败: %w", accountID, err)
 	}
-	snap.APIKeyPoolFingerprint, snap.OAuthSubjectFingerprint = credentialMaterialFingerprints(secret, credentials)
+	snap.APIKeyPoolFingerprint = apiKeyPoolFingerprint(secret, credentials)
 
 	if proxyProfileID.Valid && strings.TrimSpace(proxyProfileID.String) != "" {
 		profile, err := loadProxyProfile(ctx, db, proxyProfileID.String)
@@ -327,19 +323,15 @@ func decodeEndpointModes(raw string) ([]string, error) {
 	return modes, nil
 }
 
-// credentialMaterialFingerprints derives the two credential-identity HMACs
-// from the decrypted payload:
+// apiKeyPoolFingerprint derives the credential-identity HMAC from the
+// decrypted payload: the full effective key list in stored order, not only the
+// first key that accounts.credential_fingerprint covers. Replacing, adding,
+// removing or reordering a pool member is a material change. OAuth subject
+// 指纹已随 OAuth 账户形态退场删除（PLAN-20261130T030430596Z）。
 //
-//   - API-key pool: the full effective key list in stored order, not only the
-//     first key that accounts.credential_fingerprint covers. Replacing,
-//     adding, removing or reordering a pool member is a material change.
-//   - OAuth subject: sub / account_id / chatgpt_account_id / organization_id /
-//     email. Token rotation with an unchanged subject leaves it stable, per
-//     design §4.5.
-//
-// Both values are HMAC-SHA256 with the runtime secret; raw material never
-// reaches the snapshot, stored revisions or logs.
-func credentialMaterialFingerprints(secret string, credentials map[string]any) (pool, subject string) {
+// The value is HMAC-SHA256 with the runtime secret; raw material never reaches
+// the snapshot, stored revisions or logs.
+func apiKeyPoolFingerprint(secret string, credentials map[string]any) string {
 	trimmed := func(value any) string {
 		text, ok := value.(string)
 		if !ok {
@@ -366,19 +358,10 @@ func credentialMaterialFingerprints(secret string, credentials map[string]any) (
 			keys = append(keys, value)
 		}
 	}
-	if len(keys) > 0 {
-		pool = credentialIdentityHMAC(secret, "api_key_pool\x00"+strings.Join(keys, "\x1f"))
+	if len(keys) == 0 {
+		return ""
 	}
-	subjectParts := []string{}
-	for _, field := range []string{"sub", "account_id", "chatgpt_account_id", "organization_id", "email"} {
-		if value := trimmed(credentials[field]); value != "" {
-			subjectParts = append(subjectParts, field+"="+value)
-		}
-	}
-	if len(subjectParts) > 0 {
-		subject = credentialIdentityHMAC(secret, "oauth_subject\x00"+strings.Join(subjectParts, "\x1f"))
-	}
-	return pool, subject
+	return credentialIdentityHMAC(secret, "api_key_pool\x00"+strings.Join(keys, "\x1f"))
 }
 
 func credentialIdentityHMAC(secret, canonical string) string {

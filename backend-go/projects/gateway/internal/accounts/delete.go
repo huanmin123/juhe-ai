@@ -236,14 +236,13 @@ func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Contex
 	return err
 }
 
-// accountHealthTombstoneProviderCodes / Types carry the health-capable vendor
+// accountHealthTombstoneProviderCodes carries the health-capable vendor
 // vocabulary of logicallyDeleteAccounts：健康能力按 vendor_code IN 词表判定；
 // 空 vendor（generic_http 历史形态）与纯媒体厂商（minimax）不参与对话健康
 // 投影，不再有独立连接器分支。volcengine/qwen 的对话形态自本批起进入 J1，
 // 删除时必须同样写 tombstone。
 var (
 	accountHealthTombstoneProviderCodes = []string{"gpt", "xai", "anthropic", "deepseek", "glm", "gemini", "volcengine", "qwen"}
-	accountHealthTombstoneAccountTypes  = []string{"api_key", "oauth", "google_oauth"}
 )
 
 // enqueueDeletedAccountHealthTombstones mirrors the tombstone arm of
@@ -254,12 +253,10 @@ var (
 func (s *Store) enqueueDeletedAccountHealthTombstones(ctx context.Context, tx *sql.Tx, accountIDs []string, deletedAt string) error {
 	idsClause := strings.TrimRight(strings.Repeat("?, ", len(accountIDs)), ", ")
 	providerClause := strings.TrimRight(strings.Repeat("?, ", len(accountHealthTombstoneProviderCodes)), ", ")
-	typeClause := strings.TrimRight(strings.Repeat("?, ", len(accountHealthTombstoneAccountTypes)), ", ")
 	lockSuffix := " FOR UPDATE"
 	args := []any{deletedAt}
 	args = append(args, stringSliceToAny(accountIDs)...)
 	args = append(args, stringSliceToAny(accountHealthTombstoneProviderCodes)...)
-	args = append(args, stringSliceToAny(accountHealthTombstoneAccountTypes)...)
 	rows, err := tx.QueryContext(ctx, s.bind(`SELECT id, config_revision, dispatch_revision
 		FROM `+s.table("accounts")+`
 		WHERE deleted_at = ?
@@ -268,7 +265,6 @@ func (s *Store) enqueueDeletedAccountHealthTombstones(ctx context.Context, tx *s
 			-- vendor_code 词表判定；provider_code 已停写，不得再作判定键；
 			-- generic_http 退场后不再有空 vendor 通配臂。
 			AND COALESCE(vendor_code, '') IN (`+providerClause+`)
-			AND account_type IN (`+typeClause+`)
 			ORDER BY id ASC`+lockSuffix), args...)
 	if err != nil {
 		return err

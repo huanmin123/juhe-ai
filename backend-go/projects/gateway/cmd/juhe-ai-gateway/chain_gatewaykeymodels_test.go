@@ -36,7 +36,6 @@ type gkmAccountSeed struct {
 	profile          string
 	protocol         string
 	version          string
-	accountType      string
 	status           string
 	capabilityDomain string
 	schedDisabled    bool
@@ -63,9 +62,6 @@ func gkmSeedAccount(t *testing.T, db *sql.DB, a gkmAccountSeed) {
 	}
 	if a.version == "" {
 		a.version = "v1"
-	}
-	if a.accountType == "" {
-		a.accountType = "api_key"
 	}
 	if a.capabilityDomain == "" {
 		a.capabilityDomain = "chat"
@@ -95,10 +91,10 @@ func gkmSeedAccount(t *testing.T, db *sql.DB, a gkmAccountSeed) {
 	// revision 38：protocol 两列退役（协议身份由连接行派生，无连接行兜底
 	// openai/v1，与 seed 默认 protocol/version 同值），a.profile 转账户名。
 	_, err := db.Exec(fixtureBind(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, name, account_type, status, capability_domain, schedulable, deleted_at, account_expires_at, cooldown_until,
+			id, system_account_id, vendor_code, name, status, capability_domain, schedulable, deleted_at, account_expires_at, cooldown_until,
 			authorization_instance_source_account_id, authorization_instance_authorization_id)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		a.id, a.owner, a.provider, a.id, a.accountType, a.status, a.capabilityDomain, schedulable, deletedAt, expiresAt, cooldownUntil,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		a.id, a.owner, a.provider, a.id, a.status, a.capabilityDomain, schedulable, deletedAt, expiresAt, cooldownUntil,
 		sourceID, instanceAuthz)
 	if err != nil {
 		t.Fatalf("seed account %s: %v", a.id, err)
@@ -413,7 +409,7 @@ func TestGKMUnionLoaderInstanceFactSubjectAndBindingGate(t *testing.T) {
 	// 绑定一致：可见，模型取自来源账户。
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "src_ok", owner: "sys_owner"})
 	gkmSeedSupportedModel(t, db, "src_ok", "openai", "m-ok")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_ok", owner: "sys_owner", accountType: "oauth", sourceID: "src_ok", instanceAuthz: "authz_ok"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_ok", owner: "sys_owner", sourceID: "src_ok", instanceAuthz: "authz_ok"})
 	gkmSeedSupportedModel(t, db, "inst_ok", "openai", "m-own-ignored")
 	gkmSeedAuthorization(t, db, "authz_ok", "account", "src_ok", "sys_owner", "sys_owner", "active", time.Time{})
 	gkmSeedBinding(t, db, "gkm_inst", "sys_owner", "inst_ok", "authz_ok", 1)
@@ -421,14 +417,14 @@ func TestGKMUnionLoaderInstanceFactSubjectAndBindingGate(t *testing.T) {
 	// 绑定授权为空：拒绝。
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "src_empty", owner: "sys_owner"})
 	gkmSeedSupportedModel(t, db, "src_empty", "openai", "m-empty")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_empty", owner: "sys_owner", accountType: "oauth", sourceID: "src_empty", instanceAuthz: "authz_empty"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_empty", owner: "sys_owner", sourceID: "src_empty", instanceAuthz: "authz_empty"})
 	gkmSeedAuthorization(t, db, "authz_empty", "account", "src_empty", "sys_owner", "sys_owner", "active", time.Time{})
 	gkmSeedBinding(t, db, "gkm_inst", "sys_owner", "inst_empty", "", 1)
 
 	// 绑定授权不一致：拒绝。
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "src_mismatch", owner: "sys_owner"})
 	gkmSeedSupportedModel(t, db, "src_mismatch", "openai", "m-mismatch")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_mismatch", owner: "sys_owner", accountType: "oauth", sourceID: "src_mismatch", instanceAuthz: "authz_mismatch"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_mismatch", owner: "sys_owner", sourceID: "src_mismatch", instanceAuthz: "authz_mismatch"})
 	gkmSeedAuthorization(t, db, "authz_mismatch", "account", "src_mismatch", "sys_owner", "sys_owner", "active", time.Time{})
 	gkmSeedBinding(t, db, "gkm_inst", "sys_owner", "inst_mismatch", "authz_other", 1)
 
@@ -446,7 +442,7 @@ func TestGKMUnionLoaderInstanceArmExclusivity(t *testing.T) {
 	gkmSeedGroup(t, db, "gkm_excl", "sys_A", 1)
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "acc16src", owner: "sys_A"})
 	gkmSeedSupportedModel(t, db, "acc16src", "openai", "m16inst")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "acc16inst", owner: "sys_B", accountType: "oauth", sourceID: "acc16src", instanceAuthz: "authz16"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "acc16inst", owner: "sys_B", sourceID: "acc16src", instanceAuthz: "authz16"})
 	gkmSeedAuthorization(t, db, "authz16", "account", "acc16src", "sys_A", "sys_B", "active", time.Time{})
 	gkmSeedBinding(t, db, "gkm_excl", "sys_A", "acc16inst", "authz16", 1)
 
@@ -474,7 +470,7 @@ func TestGKMUnionLoaderAuthorizationRevocation(t *testing.T) {
 	gkmSeedGroup(t, db, "gkm_acc_authz", "sys_owner", 1)
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "src_foreign", owner: "sys_other"})
 	gkmSeedSupportedModel(t, db, "src_foreign", "openai", "m-foreign")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_foreign", owner: "sys_owner", accountType: "oauth", sourceID: "src_foreign", instanceAuthz: "authz_acc"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_foreign", owner: "sys_owner", sourceID: "src_foreign", instanceAuthz: "authz_acc"})
 	gkmSeedAuthorization(t, db, "authz_acc", "account", "src_foreign", "sys_other", "sys_owner", "active", time.Time{})
 	gkmSeedBinding(t, db, "gkm_acc_authz", "sys_owner", "inst_foreign", "authz_acc", 1)
 	entry := gkmLoad(t, loader, "sys_owner", "gkm_acc_authz")
@@ -627,7 +623,7 @@ func TestGKMUnionLoaderValidUntil(t *testing.T) {
 	gkmSeedGroup(t, db, "gkm_v_src", "sys_owner", 1)
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "src_v", owner: "sys_owner", expiresAt: gkmBase.Add(20 * time.Minute)})
 	gkmSeedSupportedModel(t, db, "src_v", "openai", "m-src")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_v", owner: "sys_owner", accountType: "oauth", sourceID: "src_v", instanceAuthz: "authz_v"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_v", owner: "sys_owner", sourceID: "src_v", instanceAuthz: "authz_v"})
 	gkmSeedAuthorization(t, db, "authz_v", "account", "src_v", "sys_owner", "sys_owner", "active", time.Time{})
 	gkmSeedBinding(t, db, "gkm_v_src", "sys_owner", "inst_v", "authz_v", 1)
 	assertValidUntil("来源账户到期", gkmLoad(t, loader, "sys_owner", "gkm_v_src"), gkmBase.Add(20*time.Minute))
@@ -645,7 +641,7 @@ func TestGKMUnionLoaderValidUntil(t *testing.T) {
 	gkmSeedGroup(t, db, "gkm_v_accauthz", "sys_owner", 1)
 	gkmSeedAccount(t, db, gkmAccountSeed{id: "src_va", owner: "sys_other"})
 	gkmSeedSupportedModel(t, db, "src_va", "openai", "m-va")
-	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_va", owner: "sys_owner", accountType: "oauth", sourceID: "src_va", instanceAuthz: "authz_va"})
+	gkmSeedAccount(t, db, gkmAccountSeed{id: "inst_va", owner: "sys_owner", sourceID: "src_va", instanceAuthz: "authz_va"})
 	gkmSeedAuthorization(t, db, "authz_va", "account", "src_va", "sys_other", "sys_owner", "active", gkmBase.Add(5*time.Minute))
 	gkmSeedBinding(t, db, "gkm_v_accauthz", "sys_owner", "inst_va", "authz_va", 1)
 	assertValidUntil("账户级授权到期", gkmLoad(t, loader, "sys_owner", "gkm_v_accauthz"), gkmBase.Add(5*time.Minute))

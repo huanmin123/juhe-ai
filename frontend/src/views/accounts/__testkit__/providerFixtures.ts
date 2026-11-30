@@ -1,4 +1,5 @@
 import type { AccountSupportedEndpointMode, ProviderDefinition } from '@/types/domain'
+import type { AccountProtocolFamily } from '@/types/domain'
 import {
   ANTHROPIC_ANTHROPIC_V1_PROFILE_ID,
   DEEPSEEK_ANTHROPIC_V1_PROFILE_ID,
@@ -10,6 +11,8 @@ import {
   GLM_GENERAL_OPENAI_V1_PROFILE_ID,
   GPT_OPENAI_V1_PROFILE_ID,
   MINIMAX_OPENAI_V1_PROFILE_ID,
+  MOONSHOT_ANTHROPIC_V1_PROFILE_ID,
+  MOONSHOT_OPENAI_V1_PROFILE_ID,
   QWEN_OPENAI_V1_PROFILE_ID,
   VOLCENGINE_OPENAI_V1_PROFILE_ID,
   VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
@@ -17,7 +20,6 @@ import {
 } from '@/shared/providerProtocol'
 import {
   assembleProviderDefinition,
-  buildConnectorProfiles,
   type AccountConnectorCatalogEntry
 } from '../accountConnectorProviderDefinitions'
 import type { AccountCapabilityDomain } from '../accountCapabilityDomains'
@@ -29,10 +31,7 @@ import type { AccountCapabilityDomain } from '../accountCapabilityDomains'
 export interface TestConnectorInput {
   vendorCode: string
   presetCode: string
-  /** preset 的历史档案 id；缺省沿用 preset 值（测试夹具便利，生产投影必填）。 */
-  providerProfileId?: string
-  accountType: string
-  oauthType?: string
+  protocolFamily?: AccountProtocolFamily
   domains: AccountCapabilityDomain[]
   chatEndpointModes?: AccountSupportedEndpointMode[]
   protocolSurfaceCode?: string
@@ -43,15 +42,12 @@ export interface TestConnectorInput {
 }
 
 export function testConnector(input: TestConnectorInput): AccountConnectorCatalogEntry {
-  const oauthType = input.oauthType ?? ''
   return {
-    connectorId: [input.vendorCode, input.accountType, oauthType, input.presetCode].filter(Boolean).join('.'),
-    displayName: input.displayName ?? `${input.vendorCode} · ${input.presetCode} · ${input.accountType}`,
+    connectorId: `${input.vendorCode}.${input.presetCode}`,
+    displayName: input.displayName ?? `${input.vendorCode} · ${input.presetCode}`,
     vendorCode: input.vendorCode,
-    accountType: input.accountType,
-    oauthType,
+    protocolFamily: input.protocolFamily ?? 'openai',
     presetCode: input.presetCode,
-    providerProfileId: input.providerProfileId ?? input.presetCode,
     defaultProtocolProfile: input.defaultProtocolProfile ?? false,
     protocolSurfaceCode: input.protocolSurfaceCode ?? 'openai_v1',
     defaultBaseUrl: input.defaultBaseUrl ?? '',
@@ -81,7 +77,6 @@ export function testProvider(input: {
     baseUrl: input.baseUrl ?? '',
     defaultHealthCheckModel: input.defaultHealthCheckModel ?? '',
     defaultSupportedModels: input.defaultSupportedModels ?? [],
-    accountTypes: [],
     capabilities: [],
     peakWindows: input.peakWindows,
     protocolProfiles: []
@@ -94,10 +89,18 @@ const CHAT_PAIR: AccountSupportedEndpointMode[] = ['chat_json', 'chat_sse']
 const RESPONSES_PAIR: AccountSupportedEndpointMode[] = ['responses_json', 'responses_sse']
 const CHAT_AND_RESPONSES: AccountSupportedEndpointMode[] = [...CHAT_PAIR, ...RESPONSES_PAIR]
 const MESSAGES_MODES: AccountSupportedEndpointMode[] = ['messages_json', 'messages_sse', 'message_token_counting']
+const GEMINI_NATIVE_MODES: AccountSupportedEndpointMode[] = [
+  'count_tokens',
+  'embed_content',
+  'generate_content_json',
+  'generate_content_sse',
+  'interactions_json',
+  'interactions_sse'
+]
 
 let cachedTestProviders: ProviderDefinition[] | undefined
 
-/** 九家真实厂商的投影夹具（与 registry 允许组合一致，仅覆盖被测事实）。 */
+/** 十家真实厂商的投影夹具（与 registry 允许组合一致，仅覆盖被测事实）。 */
 export function testProviderDefinitions(): ProviderDefinition[] {
   cachedTestProviders ??= buildTestProviderDefinitions()
   return cachedTestProviders
@@ -113,21 +116,11 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gpt',
         presetCode: 'gpt_openai_v1',
-        providerProfileId: 'profile_gpt_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio', 'image', 'embedding'],
         chatEndpointModes: CHAT_AND_RESPONSES,
         defaultBaseUrl: 'https://api.openai.com/v1'
-      }),
-      testConnector({
-        vendorCode: 'gpt',
-        presetCode: 'gpt_openai_v1',
-        providerProfileId: 'profile_gpt_openai_v1',
-        defaultProtocolProfile: true,
-        accountType: 'oauth',
-        domains: ['chat'],
-        chatEndpointModes: RESPONSES_PAIR
       })
     ]
   })
@@ -139,21 +132,11 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'xai',
         presetCode: 'xai_openai_v1',
-        providerProfileId: 'profile_xai_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat', 'video', 'image'],
         chatEndpointModes: CHAT_AND_RESPONSES,
         defaultBaseUrl: 'https://api.x.ai/v1'
-      }),
-      testConnector({
-        vendorCode: 'xai',
-        presetCode: 'xai_openai_v1',
-        providerProfileId: 'profile_xai_openai_v1',
-        defaultProtocolProfile: true,
-        accountType: 'oauth',
-        domains: ['chat'],
-        chatEndpointModes: RESPONSES_PAIR
       })
     ]
   })
@@ -165,9 +148,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'deepseek',
         presetCode: 'deepseek_openai_v1',
-        providerProfileId: 'profile_deepseek_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat'],
         chatEndpointModes: CHAT_AND_RESPONSES,
         defaultBaseUrl: 'https://api.deepseek.com/v1'
@@ -175,8 +157,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'deepseek',
         presetCode: 'deepseek_anthropic_v1',
-        providerProfileId: 'profile_deepseek_anthropic_v1',
-        accountType: 'api_key',
+        protocolFamily: 'anthropic',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
         protocolSurfaceCode: 'anthropic_v1',
@@ -188,17 +169,18 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
     code: 'anthropic',
     name: 'Anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
-    connectors: ['api_key', 'oauth'].map((accountType) => testConnector({
-      vendorCode: 'anthropic',
-      presetCode: 'anthropic_v1',
-      providerProfileId: 'profile_anthropic_anthropic_v1',
-      defaultProtocolProfile: true,
-      accountType,
-      domains: ['chat'],
-      chatEndpointModes: MESSAGES_MODES,
-      protocolSurfaceCode: 'anthropic_v1',
-      defaultBaseUrl: 'https://api.anthropic.com/v1'
-    }))
+    connectors: [
+      testConnector({
+        vendorCode: 'anthropic',
+        presetCode: 'anthropic_v1',
+        defaultProtocolProfile: true,
+        protocolFamily: 'anthropic',
+        domains: ['chat'],
+        chatEndpointModes: MESSAGES_MODES,
+        protocolSurfaceCode: 'anthropic_v1',
+        defaultBaseUrl: 'https://api.anthropic.com/v1'
+      })
+    ]
   })
   const gemini = testProvider({
     code: 'gemini',
@@ -208,8 +190,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gemini',
         presetCode: 'gemini_openai_chat_v1beta',
-        providerProfileId: 'profile_gemini_openai_chat_v1beta',
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat'],
         chatEndpointModes: CHAT_PAIR,
         defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai'
@@ -217,39 +198,13 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'gemini',
         presetCode: 'gemini_native_v1beta',
-        providerProfileId: 'profile_gemini_native_v1beta',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'gemini',
         domains: ['chat', 'video', 'audio'],
-        chatEndpointModes: [
-          'count_tokens',
-          'embed_content',
-          'generate_content_json',
-          'generate_content_sse',
-          'interactions_json',
-          'interactions_sse'
-        ],
+        chatEndpointModes: GEMINI_NATIVE_MODES,
         protocolSurfaceCode: 'gemini_v1beta',
         defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta'
-      }),
-      ...['code_assist', 'google_one', 'ai_studio'].map((oauthType) => testConnector({
-        vendorCode: 'gemini',
-        presetCode: 'gemini_native_v1beta',
-        providerProfileId: 'profile_gemini_native_v1beta',
-        defaultProtocolProfile: true,
-        accountType: 'google_oauth',
-        oauthType,
-        domains: ['chat', 'video', 'audio'],
-        chatEndpointModes: [
-          'count_tokens',
-          'embed_content',
-          'generate_content_json',
-          'generate_content_sse',
-          'interactions_json',
-          'interactions_sse'
-        ],
-        protocolSurfaceCode: 'gemini_v1beta'
-      }))
+      })
     ]
   })
   const glm = testProvider({
@@ -260,8 +215,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'glm',
         presetCode: 'glm_general_openai_v1',
-        providerProfileId: 'profile_glm_general_openai_v1',
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio'],
         chatEndpointModes: CHAT_PAIR,
         defaultBaseUrl: 'https://open.bigmodel.cn/api/paas/v4'
@@ -269,9 +223,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'glm',
         presetCode: 'glm_coding_openai_v1',
-        providerProfileId: 'profile_glm_coding_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio'],
         chatEndpointModes: CHAT_PAIR,
         defaultBaseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4'
@@ -279,8 +232,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'glm',
         presetCode: 'glm_coding_anthropic_v1',
-        providerProfileId: 'profile_glm_coding_anthropic_v1',
-        accountType: 'api_key',
+        protocolFamily: 'anthropic',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
         protocolSurfaceCode: 'anthropic_v1',
@@ -297,10 +249,10 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'minimax',
         presetCode: 'minimax_media',
-        providerProfileId: 'profile_minimax_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'media',
         domains: ['video', 'audio'],
+        protocolSurfaceCode: '',
         defaultBaseUrl: 'https://api.minimax.chat/v1'
       })
     ]
@@ -313,9 +265,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'volcengine',
         presetCode: 'volcengine_ark',
-        providerProfileId: 'profile_volcengine_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat', 'video', 'image'],
         chatEndpointModes: CHAT_PAIR,
         defaultBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
@@ -323,8 +274,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'volcengine',
         presetCode: 'volcengine_openspeech',
-        providerProfileId: 'profile_volcengine_openspeech_v1',
-        accountType: 'api_key',
+        protocolFamily: 'media',
         domains: ['audio'],
         protocolSurfaceCode: '',
         defaultBaseUrl: 'https://openspeech.bytedance.com'
@@ -339,16 +289,40 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
       testConnector({
         vendorCode: 'qwen',
         presetCode: 'qwen_dashscope',
-        providerProfileId: 'profile_qwen_openai_v1',
         defaultProtocolProfile: true,
-        accountType: 'api_key',
+        protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio', 'embedding', 'rerank'],
         chatEndpointModes: CHAT_PAIR,
         defaultBaseUrl: 'https://dashscope.aliyuncs.com'
       })
     ]
   })
-  return [gpt, xai, anthropic, gemini, deepseek, glm, minimax, volcengine, qwen]
+  const moonshot = testProvider({
+    code: 'moonshot',
+    name: 'Kimi',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    connectors: [
+      testConnector({
+        vendorCode: 'moonshot',
+        presetCode: 'moonshot_openai_v1',
+        defaultProtocolProfile: true,
+        protocolFamily: 'openai',
+        domains: ['chat'],
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        defaultBaseUrl: 'https://api.moonshot.cn/v1'
+      }),
+      testConnector({
+        vendorCode: 'moonshot',
+        presetCode: 'moonshot_anthropic_v1',
+        protocolFamily: 'anthropic',
+        domains: ['chat'],
+        chatEndpointModes: ['messages_json', 'messages_sse'],
+        protocolSurfaceCode: 'anthropic_v1',
+        defaultBaseUrl: 'https://api.moonshot.cn/anthropic/v1'
+      })
+    ]
+  })
+  return [gpt, xai, anthropic, gemini, deepseek, glm, minimax, volcengine, qwen, moonshot]
 }
 
 export function testProviderByCode(code: string): ProviderDefinition {
@@ -360,7 +334,21 @@ export function testProviderByCode(code: string): ProviderDefinition {
 /** 档案 id → 夹具档案（测试按 id 取 profile 时使用）。 */
 export function testProfileById(id: string) {
   for (const provider of testProviderDefinitions()) {
-    const profile = provider.protocolProfiles.find((item) => item.id === id)
+    const profile = provider.protocolProfiles.find((item) => item.id === id || item.presetCode === id)
+    if (profile) return profile
+  }
+  // 历史 profile_* 常量与 preset 名的兼容映射（详情接口仍返回 profile_* 身份，
+  // 夹具按 preset 建档；测试复用同一批常量时不重复维护两份清单）。
+  const presetAlias: Record<string, string> = {
+    profile_anthropic_anthropic_v1: 'anthropic_v1',
+    profile_minimax_openai_v1: 'minimax_media',
+    profile_volcengine_openspeech_v1: 'volcengine_openspeech',
+    profile_volcengine_openai_v1: 'volcengine_ark',
+    profile_qwen_openai_v1: 'qwen_dashscope'
+  }
+  const candidate = presetAlias[id] ?? id.replace(/^profile_/, '')
+  for (const provider of testProviderDefinitions()) {
+    const profile = provider.protocolProfiles.find((item) => item.presetCode === candidate)
     if (profile) return profile
   }
   throw new Error(`测试夹具缺少档案 ${id}`)
@@ -381,5 +369,7 @@ export const TEST_PROFILE_IDS = {
   minimax: MINIMAX_OPENAI_V1_PROFILE_ID,
   volcengineArk: VOLCENGINE_OPENAI_V1_PROFILE_ID,
   volcengineOpenSpeech: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
-  qwen: QWEN_OPENAI_V1_PROFILE_ID
+  qwen: QWEN_OPENAI_V1_PROFILE_ID,
+  moonshotOpenAI: MOONSHOT_OPENAI_V1_PROFILE_ID,
+  moonshotAnthropic: MOONSHOT_ANTHROPIC_V1_PROFILE_ID
 } as const

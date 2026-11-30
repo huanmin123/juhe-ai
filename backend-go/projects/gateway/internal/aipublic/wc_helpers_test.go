@@ -763,26 +763,6 @@ func TestWCWriteServiceError(t *testing.T) {
 	}
 }
 
-// TestWCAssertSupportedPushAccountType：公开推送只允许 api_key 账户。
-func TestWCAssertSupportedPushAccountType(t *testing.T) {
-	profile := &providerProfile{AccountTypes: []string{"api_key"}}
-	if err := assertSupportedPushAccountType("", profile); err == nil || err.Error() != "账号类型不能为空" {
-		t.Fatalf("空类型: %v", err)
-	}
-	if err := assertSupportedPushAccountType("oauth", profile); err == nil || err.Error() != "账号新增仅支持 API Key 账户" {
-		t.Fatalf("非 api_key: %v", err)
-	}
-	if err := assertSupportedPushAccountType("api_key", &providerProfile{AccountTypes: []string{"oauth"}}); err == nil || err.Error() != "当前供应商不支持 API Key 账户" {
-		t.Fatalf("档案不支持: %v", err)
-	}
-	if err := assertSupportedPushAccountType("api_key", profile); err != nil {
-		t.Fatalf("合法组合: %v", err)
-	}
-	if err := assertSupportedPushAccountType("api_key", nil); err != nil {
-		t.Fatalf("nil 档案跳过档案检查: %v", err)
-	}
-}
-
 // TestWCRandomSecret：随机密钥为 18 字节 base64url。
 func TestWCRandomSecret(t *testing.T) {
 	secret, err := randomSecret()
@@ -941,14 +921,14 @@ func TestWCSanitizeProjections(t *testing.T) {
 	}
 	account := sanitizeAccountItem(&accounts.ListItem{
 		ID: "a1", Name: "acc", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
-		ProtocolCode: "openai", ProtocolVersion: "v1", Type: "api_key",
+		ProtocolCode: "openai", ProtocolVersion: "v1", ProtocolFamily: "openai",
 		ClientCompatibility: "openai_standard", Status: "active", Schedulable: true,
 		ConcurrencyLimit: 9, Priority: 4,
 	}, []accountscore.SupportedModelInput{{Model: "gpt-4o", MatchMode: "exact"}})
-	if account.ID != "a1" || account.ProviderProtocolProfileID == nil || len(account.SupportedModels) != 1 || account.ConcurrencyLimit != 9 || account.Priority != 4 {
+	if account.ID != "a1" || account.ProtocolFamily != "openai" || account.ProviderProtocolProfileID == nil || len(account.SupportedModels) != 1 || account.ConcurrencyLimit != 9 || account.Priority != 4 {
 		t.Fatalf("sanitizeAccountItem: %+v", account)
 	}
-	bare := sanitizeAccountItem(&accounts.ListItem{ID: "a2", Type: "api_key"}, nil)
+	bare := sanitizeAccountItem(&accounts.ListItem{ID: "a2"}, nil)
 	if bare.ProviderProtocolProfileID != nil || bare.SupportedModels != nil {
 		t.Fatalf("空档案/模型字段必须省略: %+v", bare)
 	}

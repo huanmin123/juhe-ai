@@ -189,7 +189,7 @@ func (a *workerAssembly) wireProbeFamily(ctx context.Context) error {
 	}
 
 	// 账户列表可用性投影族（LoadItems 物化载荷 + 投影维护；依赖探针族
-	// 凭据解码与 OAuth 族 schedule 同步）。
+	// 凭据解码与账户可用性排期同步族）。
 	if err := a.wireListProjectionFamily(ctx, business, store); err != nil {
 		return err
 	}

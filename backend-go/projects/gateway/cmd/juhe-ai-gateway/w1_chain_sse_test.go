@@ -168,7 +168,6 @@ func (s *w1vChainCandidatePipeline) ResolveNextGroupFallbackCandidate(ctx contex
 			ID:              accountID,
 			VendorCode:      "openai",
 			ProtocolCode:    "openai",
-			Type:            "api_key",
 			APIKey:          "sk-upstream-account-key",
 			BaseURL:         step.baseURL,
 			SupportedModels: models,

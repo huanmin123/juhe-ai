@@ -117,8 +117,8 @@ func TestBug0325AllModelUnsupportedExhaustionReturns503(t *testing.T) {
 	}}
 	req := newTestRequest(t, `{"model":"not-a-real-model","stream":true}`)
 	accounts := []AccountCandidate{
-		{ID: "chat-a", Name: "chat-a", Type: "api_key", SupportedModels: []string{"gpt-x"}},
-		{ID: "other-b", Name: "other-b", Type: "api_key", SupportedModels: []string{"other-model"}},
+		{ID: "chat-a", Name: "chat-a", SupportedModels: []string{"gpt-x"}},
+		{ID: "other-b", Name: "other-b", SupportedModels: []string{"other-model"}},
 	}
 	coordinator := &capturingCoordinator{}
 	args := bug0325CandidateArgs(req, accounts, coordinator)
@@ -164,8 +164,8 @@ func TestBug0325MixedRejectionKeeps503PathProtocolContract(t *testing.T) {
 	// 解析的可见性快照判 404，派发层不得用当前候选集反推。
 	req := bug0325Request(t, "/v1/audio/speech", `{"model":"not-a-real-model","input":"hi"}`)
 	accounts := []AccountCandidate{
-		{ID: "chat-a", Name: "chat-a", Type: "api_key", SupportedModels: []string{"not-a-real-model"}},
-		{ID: "other-b", Name: "other-b", Type: "api_key", SupportedModels: []string{"other-model"}},
+		{ID: "chat-a", Name: "chat-a", SupportedModels: []string{"not-a-real-model"}},
+		{ID: "other-b", Name: "other-b", SupportedModels: []string{"other-model"}},
 	}
 	coordinator := &capturingCoordinator{}
 	args := bug0325CandidateArgs(req, accounts, coordinator)
@@ -205,8 +205,8 @@ func TestBug0325MixedRejectionModelUndeclaredReturns503(t *testing.T) {
 	}}
 	req := bug0325Request(t, "/v1/chat/completions", `{"model":"gpt-never","messages":[]}`)
 	accounts := []AccountCandidate{
-		{ID: "chat-a", Name: "chat-a", Type: "api_key", SupportedModels: []string{"doubao-seed-2-0-mini-260428"}},
-		{ID: "video-b", Name: "video-b", Type: "api_key", SupportedModels: []string{"doubao-seedance-2-0-mini-260615"}},
+		{ID: "chat-a", Name: "chat-a", SupportedModels: []string{"doubao-seed-2-0-mini-260428"}},
+		{ID: "video-b", Name: "video-b", SupportedModels: []string{"doubao-seedance-2-0-mini-260615"}},
 	}
 	coordinator := &capturingCoordinator{}
 	args := bug0325CandidateArgs(req, accounts, coordinator)
@@ -278,7 +278,7 @@ func TestSpeechCredentialsMissingExhaustionReturns400(t *testing.T) {
 	}}
 	req := newTestRequest(t, `{"model":"volc.seedasr.auc"}`)
 	accounts := []AccountCandidate{
-		{ID: "bad-speech", Name: "bad-speech", Type: "api_key", SupportedModels: []string{"volc.seedasr.auc"}},
+		{ID: "bad-speech", Name: "bad-speech", SupportedModels: []string{"volc.seedasr.auc"}},
 	}
 	coordinator := &capturingCoordinator{}
 	args := bug0325CandidateArgs(req, accounts, coordinator)
@@ -317,7 +317,7 @@ func TestNativeProtocolMismatchExhaustionReturns400(t *testing.T) {
 			}}
 			req := newTestRequest(t, `{"model":"`+tc.model+`"}`)
 			accounts := []AccountCandidate{
-				{ID: "native", Name: "native", Type: "api_key", SupportedModels: []string{tc.model}},
+				{ID: "native", Name: "native", SupportedModels: []string{tc.model}},
 			}
 			coordinator := &capturingCoordinator{}
 			args := bug0325CandidateArgs(req, accounts, coordinator)

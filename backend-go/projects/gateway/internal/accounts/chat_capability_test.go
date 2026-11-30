@@ -23,7 +23,6 @@ func TestChatCapabilityVolcengineQwenEndpointModeNormalization(t *testing.T) {
 	newContext := func(providerCode, profileID string) endpointModeDefaultContext {
 		return endpointModeDefaultContext{
 			providerCode:              providerCode,
-			accountType:               "api_key",
 			protocolCode:              openAIProtocolCode,
 			protocolVersion:           openAIProtocolVersion,
 			providerProtocolProfileID: profileID,

@@ -84,7 +84,6 @@ func (c *w9gCancelAfterStats) CleanupUsageStatsRetention(ctx context.Context, in
 type w9gFailingStats struct {
 	*fakeStatsWriter
 	usageErr  error
-	upsertErr error
 	nonBizErr error
 }
 
@@ -93,13 +92,6 @@ func (f *w9gFailingStats) CleanupUsageStatsRetention(ctx context.Context, input 
 		return UsageStatsRetentionCounts{}, f.usageErr
 	}
 	return f.fakeStatsWriter.CleanupUsageStatsRetention(ctx, input)
-}
-
-func (f *w9gFailingStats) UpsertAccountUsageSnapshots(ctx context.Context, inputs []AccountUsageSnapshotUpsertInput) error {
-	if f.upsertErr != nil {
-		return f.upsertErr
-	}
-	return f.fakeStatsWriter.UpsertAccountUsageSnapshots(ctx, inputs)
 }
 
 func (f *w9gFailingStats) CleanupNonBusinessStatsData(ctx context.Context, cutoffAt string, limit int) (NonBusinessDataCleanupCounts, error) {
@@ -142,9 +134,6 @@ func TestW9GMissingPortsFailClosed(t *testing.T) {
 	}
 	if _, err := job.stats().CleanupNonBusinessStatsData(ctx, "c", 1); err == nil {
 		t.Fatal("missingStatsWriter.CleanupNonBusinessStatsData 必须 fail-closed")
-	}
-	if err := job.stats().UpsertAccountUsageSnapshots(ctx, nil); err == nil {
-		t.Fatal("missingStatsWriter.UpsertAccountUsageSnapshots 必须 fail-closed")
 	}
 	if _, err := job.publicApiLogs().CleanupBefore(ctx, "c", 1); err == nil {
 		t.Fatal("missingPublicApiLogs.CleanupBefore 必须 fail-closed")
@@ -531,9 +520,6 @@ func TestW9GRunnerExecutorGuards(t *testing.T) {
 	if _, err := bare.RunOnce(ctx, nbJob); err == nil {
 		t.Fatal("missing nonBusinessData 必须 fail-closed")
 	}
-	if _, err := bare.RunOnce(ctx, validSnapshotJob(now)); err == nil {
-		t.Fatal("missing statsWriter 必须 fail-closed")
-	}
 
 	// 非业务数据 stats 批失败上抛。
 	statsDown := &RecordMaintenanceRunner{Clock: fixedClock(now), Logger: discardLogger()}
@@ -542,13 +528,6 @@ func TestW9GRunnerExecutorGuards(t *testing.T) {
 		StatsWriter:     &w9gFailingStats{fakeStatsWriter: &fakeStatsWriter{}, nonBizErr: errors.New("nb stats down")},
 	}
 	if _, err := statsDown.RunOnce(ctx, nbJob); err == nil || err.Error() != "nb stats down" {
-		t.Fatalf("err = %v", err)
-	}
-
-	// 快照 Upsert 失败上抛。
-	upsertDown := &RecordMaintenanceRunner{Clock: fixedClock(now), Logger: discardLogger()}
-	upsertDown.Executor = RecordMaintenanceExecutor{StatsWriter: &w9gFailingStats{fakeStatsWriter: &fakeStatsWriter{}, upsertErr: errors.New("upsert down")}}
-	if _, err := upsertDown.RunOnce(ctx, validSnapshotJob(now)); err == nil || err.Error() != "upsert down" {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -584,20 +563,6 @@ func TestW9GJobValidation(t *testing.T) {
 		"type": JobTypeUsageRecordsCleanup, "cutoffAt": "2026-09-04T20:30:00Z",
 	})); err == nil {
 		t.Fatal("usage 清理缺 batch 配置必须拒绝")
-	}
-
-	// Decode 校验：快照缺字段/非法 updatedAt。
-	if _, err := DecodeRecordMaintenanceJob(mustJobJSON(t, map[string]any{
-		"type": JobTypeAccountUsageSnapshotUpsert, "kind": "openai_codex",
-		"snapshot": map[string]any{}, "updatedAt": "2026-09-04T20:30:00Z",
-	})); err == nil {
-		t.Fatal("快照缺 accountId 必须拒绝")
-	}
-	if _, err := DecodeRecordMaintenanceJob(mustJobJSON(t, map[string]any{
-		"type": JobTypeAccountUsageSnapshotUpsert, "accountId": "a", "kind": "openai_codex",
-		"snapshot": map[string]any{}, "updatedAt": "nope",
-	})); err == nil {
-		t.Fatal("快照非法 updatedAt 必须拒绝")
 	}
 
 	// APIKeyRelatedCleanupJob 构造器。

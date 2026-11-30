@@ -1,4 +1,4 @@
-import type { AccountClientCompatibility, AccountHealthCheckEndpointMode, AccountSupportedEndpointMode, AccountType, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountClientCompatibility, AccountHealthCheckEndpointMode, AccountSupportedEndpointMode, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import {
   DEEPSEEK_OPENAI_V1_PROFILE_ID,
   DEEPSEEK_PROVIDER_CODE,
@@ -10,12 +10,8 @@ import {
 import {
   type AccountProviderProfileLike,
   allAccountEndpointModes,
-  anthropicAccountEndpointModes,
   accountProviderProtocolKind,
-  defaultEndpointModesForAccount,
-  geminiAccountEndpointModes,
-  openAIEndpointModes,
-  responsesEndpointModes
+  defaultEndpointModesForAccount
 } from './accountProviderCapabilities'
 
 export type AccountEndpointModeLabelContext = AccountProviderProfileLike | ProviderProtocolProfileDefinition | ProviderDefinition | undefined
@@ -28,7 +24,6 @@ export type AccountTestEndpointModeDraftSource = {
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
-  type?: unknown
   credentials?: Record<string, unknown>
   clientCompatibility?: AccountClientCompatibility
   healthCheckEndpointMode?: AccountHealthCheckEndpointMode
@@ -66,7 +61,6 @@ export const accountEndpointModeOptions: Array<{ label: string; value: AccountSu
 
 export function defaultAccountEndpointModes(
   providerCode: string,
-  type: AccountType,
   clientCompatibility?: AccountClientCompatibility,
   context: {
     provider?: ProviderDefinition
@@ -83,7 +77,6 @@ export function defaultAccountEndpointModes(
   return defaultEndpointModesForAccount({
     provider,
     profile: protocolProfile ?? provider,
-    type,
     clientCompatibility
   })
 }
@@ -102,53 +95,6 @@ export function normalizeAccountEndpointModes(
     output.push(item)
   }
   return output.length ? output : [...fallback]
-}
-
-export function validateAccountEndpointModes(input: {
-  modes: AccountSupportedEndpointMode[]
-  type: AccountType
-  allowedModes?: AccountSupportedEndpointMode[]
-  profile?: AccountProviderProfileLike
-}): string | undefined {
-  if (!input.modes.length) return '请至少选择一项上游接口能力'
-  if (input.allowedModes?.length) {
-    const allowedModes = new Set(input.allowedModes)
-    const unsupportedModes = input.modes.filter((mode) => !allowedModes.has(mode))
-    if (unsupportedModes.length) {
-      return `当前供应商协议不支持上游接口能力：${unsupportedModes.map((mode) => accountEndpointModeLabel(mode, input.profile)).join('、')}`
-    }
-  }
-  // audio_speech 与 video_* 是跨协议共享 token（同时属于 openai/gemini 词表，
-  // M3 起 gemini 族经 veo adapter 承载视频），协议归属只由各自专属 token
-  // 判定，避免共享 token 同时触发两个归属而误报混选。
-  const hasAnthropicMode = input.modes.some((mode) => anthropicAccountEndpointModes.includes(mode))
-  const hasGeminiMode = input.modes.some((mode) => geminiAccountEndpointModes.includes(mode) && !openAIEndpointModes.includes(mode))
-  const hasOpenAIMode = input.modes.some((mode) => openAIEndpointModes.includes(mode) && !geminiAccountEndpointModes.includes(mode))
-  const protocolModeCount = [hasOpenAIMode, hasAnthropicMode, hasGeminiMode].filter(Boolean).length
-  if (protocolModeCount > 1) {
-    return '不同协议的上游接口能力不能混选'
-  }
-  if (hasAnthropicMode && !input.modes.includes('messages_json') && !input.modes.includes('messages_sse')) {
-    return `Anthropic 账户上游接口能力至少需要启用 ${accountEndpointModeLabel('messages_json', input.profile)} 或 ${accountEndpointModeLabel('messages_sse', input.profile)}`
-  }
-  if (hasGeminiMode) {
-    if (input.type !== 'api_key' && input.type !== 'google_oauth') return 'Gemini 原生协议当前仅支持 API Key 或 Google OAuth 账户'
-    if (!input.modes.includes('generate_content_json') && !input.modes.includes('generate_content_sse')
-      && !input.modes.includes('interactions_json') && !input.modes.includes('interactions_sse')) {
-      return `Gemini 上游接口能力至少需要启用 ${accountEndpointModeLabel('generate_content_json', input.profile)}、${accountEndpointModeLabel('generate_content_sse', input.profile)} 或 Interactions`
-    }
-    return undefined
-  }
-  if (input.type === 'oauth' && hasOpenAIMode) {
-    if (input.modes.some((mode) => !responsesEndpointModes.includes(mode))) {
-      return `OAuth 账户上游接口能力只能选择 ${accountEndpointModeLabel('responses_json', input.profile)} 或 ${accountEndpointModeLabel('responses_sse', input.profile)}`
-    }
-    if (!input.modes.includes('responses_sse')) {
-      return `OAuth 账户上游接口能力必须启用 ${accountEndpointModeLabel('responses_sse', input.profile)}`
-    }
-  }
-  if (!hasOpenAIMode) return undefined
-  return undefined
 }
 
 export function endpointModesEqual(left: AccountSupportedEndpointMode[], right: AccountSupportedEndpointMode[]): boolean {
@@ -233,14 +179,11 @@ export function accountTestEndpointModesForAccount(
   const source = {
     ...(account ?? {}),
     ...(draftAccount ?? {}),
-    type: normalizedAccountType(draftAccount?.type ?? account?.type),
     credentials: draftAccount?.credentials ?? account?.credentials
   }
-  const type = normalizedAccountType(source.type)
   const ordered = accountTestEndpointModeOrder(source)
   const fallback = defaultAccountEndpointModes(
     source.providerCode ?? source.code ?? '',
-    type,
     source.clientCompatibility,
     { protocolProfile: source }
   )
@@ -264,15 +207,13 @@ export function accountTestEndpointModesForModel(
   capabilities?: { supportedApiProtocols?: readonly string[] }
 ): AccountSupportedEndpointMode[] {
   const source = { ...account, ...(draftAccount ?? {}) }
-  const type = normalizedAccountType(source.type)
   const accountModes = accountTestEndpointModesForAccount(account, draftAccount)
   const protocols = capabilities?.supportedApiProtocols ?? []
   if (!protocols.length) return accountModes
   const output = accountModes.filter((mode) => protocols.includes(testEndpointModeProtocol(mode)))
   if (
     protocols.includes('images')
-    && type === 'api_key'
-    && accountProviderProtocolKind({ ...source, type }) === 'openai_v1'
+    && accountProviderProtocolKind(source) === 'openai_v1'
   ) {
     output.push('images_json')
   }
@@ -324,7 +265,6 @@ export function accountTestEndpointModeOrder(account?: AccountProviderProfileLik
   const protocolKind = accountProviderProtocolKind(account)
   if (protocolKind === 'anthropic_v1') return ['messages_sse', 'messages_json']
   if (protocolKind === 'gemini_v1beta') return ['interactions_sse', 'generate_content_sse', 'interactions_json', 'generate_content_json']
-  if (account?.type === 'oauth') return ['responses_sse', 'responses_json']
   return ['chat_sse', 'responses_sse', 'chat_json', 'responses_json']
 }
 
@@ -352,10 +292,6 @@ function contextProfileId(context?: AccountEndpointModeLabelContext): string | u
   if ('providerProtocolProfileId' in context) return context.providerProtocolProfileId
   if ('id' in context) return context.id
   return undefined
-}
-
-function normalizedAccountType(value: unknown): AccountType {
-  return typeof value === 'string' && value.trim() ? value.trim() : 'api_key'
 }
 
 function stableEndpointModeKey(value: AccountSupportedEndpointMode[]): string {

@@ -1,5 +1,9 @@
 export type ProviderCode = string
-export type AccountType = string
+/**
+ * 账户协议族单选（OAuth 账户退场与协议单选改造）：由连接器 preset 的协议面
+ * 派生；端点形态由 registry 自动派生，不再是账户配置维度。
+ */
+export type AccountProtocolFamily = 'openai' | 'anthropic' | 'gemini' | 'media'
 export type AccountStatus = 'active' | 'pending_test' | 'disabled' | 'error' | 'rate_limited' | 'temporary_unavailable' | 'quality_isolated'
 export type AccountTrafficMigrationSourceStatus = 'temporary_unavailable' | 'disabled' | 'unchanged'
 export type SystemAccountRole = 'super_admin' | 'admin' | 'user'

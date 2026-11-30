@@ -342,7 +342,7 @@ func TestW7CDeferAndHelperArms(t *testing.T) {
 	}
 	// Provider pool isolation support matrix（供应商解耦等价词表：真实厂商直取；
 	// 空 vendor 的旧 openai-compatible/hybrid 泛化身份已退役，协议面不能兜底）。
-	for _, provider := range []string{"GPT", "gpt", "deepseek", "glm", "gemini", "anthropic"} {
+	for _, provider := range []string{"GPT", "gpt", "deepseek", "glm", "gemini", "anthropic", "moonshot"} {
 		if !isAccountAPIKeyPoolProviderSupported(provider, "", "") {
 			t.Fatalf("provider %s must be supported", provider)
 		}
@@ -358,11 +358,7 @@ func TestW7CDeferAndHelperArms(t *testing.T) {
 	if isAccountAPIKeyPoolProviderSupported("unknown", "openai", "") {
 		t.Fatal("unknown provider/protocol must not be supported")
 	}
-	if got := IsolationEnabledForTest(h.store, "gpt", "openai", "v1", "oauth", nil); got {
-		t.Fatal("oauth accounts have no pool isolation")
+	if got := h.store.IsAccountAPIKeyPoolIsolationEnabled("gpt", "openai", "v1", nil); got {
+		t.Fatal("credential-less accounts have no pool isolation")
 	}
-}
-
-func IsolationEnabledForTest(s *Store, provider, protocol, version, accountType string, credentials map[string]any) bool {
-	return s.IsAccountAPIKeyPoolIsolationEnabled(provider, protocol, version, accountType, credentials)
 }

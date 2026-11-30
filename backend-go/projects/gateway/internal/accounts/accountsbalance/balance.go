@@ -54,7 +54,6 @@ type balanceDetailsRow struct {
 	id                  string
 	configRevision      int64
 	systemAccountID     string
-	accountType         string
 	credentialsEncryped string
 	authorizationID     sql.NullString
 	sourceAccountID     sql.NullString
@@ -260,7 +259,7 @@ func (s *Service) FindBalanceDetails(ctx context.Context, accountID string, acce
 	}
 	var row balanceDetailsRow
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, accounts.account_type, accounts.credentials_encrypted,
+			accounts.system_account_id, accounts.credentials_encrypted,
 			accounts.authorization_instance_authorization_id,
 			accounts.authorization_instance_source_account_id,
 			accounts.balance_query_enabled, accounts.balance_query_next_refresh_at,
@@ -269,7 +268,7 @@ func (s *Service) FindBalanceDetails(ctx context.Context, accountID string, acce
 		WHERE accounts.id = ?
 			AND accounts.deleted_at IS NULL`+scopeClause+`
 		LIMIT 1`), args...).Scan(
-		&row.id, &row.configRevision, &row.systemAccountID, &row.accountType,
+		&row.id, &row.configRevision, &row.systemAccountID,
 		&row.credentialsEncryped, &row.authorizationID, &row.sourceAccountID,
 		&row.balanceQueryEnabled, &row.nextRefreshAt, &row.balanceConfigJSON)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -426,7 +425,6 @@ type BalanceRefreshCandidate struct {
 	ID                  string
 	SystemAccountID     string
 	ProviderCode        string
-	Type                string
 	Status              string
 	Schedulable         bool
 	ConfigRevision      int64
@@ -454,7 +452,7 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 	ctx = accountscore.EnsureCtx(ctx)
 	var row BalanceRefreshCandidate
 	var schedulable int
-	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.account_type, accounts.status, accounts.schedulable,
+	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.status, accounts.schedulable,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted, COALESCE(accounts.credential_fingerprint, ''),
 			accounts.balance_query_config_json, accounts.balance_query_next_refresh_at, accounts.proxy_profile_id,
 			accounts.proxy_pool_id, COALESCE(src.proxy_pool_id, '')
@@ -462,12 +460,11 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 		LEFT JOIN `+s.store.Table("accounts")+` src ON src.id = accounts.authorization_instance_source_account_id
 			AND src.deleted_at IS NULL
 		WHERE accounts.id = ?
-			AND accounts.account_type = 'api_key'
 			AND accounts.balance_query_enabled = 1
 			AND accounts.deleted_at IS NULL
 			AND accounts.authorization_instance_authorization_id IS NULL
 		LIMIT 1`), strings.TrimSpace(accountID)).Scan(
-		&row.ID, &row.SystemAccountID, &row.ProviderCode, &row.Type, &row.Status, &schedulable,
+		&row.ID, &row.SystemAccountID, &row.ProviderCode, &row.Status, &schedulable,
 		&row.ConfigRevision, &row.DispatchRevision, &row.CredentialsEnvelope, &row.CredentialFingerprint,
 		&row.ConfigJSON, &row.NextRefreshAt, &row.ProxyProfileID,
 		&row.ProxyPoolID, &row.SourcePoolID)
@@ -537,7 +534,6 @@ type ModelCatalogDiscoveryInput struct {
 	// ProtocolCode is the provider protocol profile protocol the upstream
 	// models request rides (openai / anthropic / gemini path + header shape).
 	ProtocolCode     string
-	AccountType      string
 	Credentials      accountscore.Credentials
 	ProxyProfileID   *string
 	HealthCheckModel string

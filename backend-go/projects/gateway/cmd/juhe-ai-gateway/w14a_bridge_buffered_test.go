@@ -1,12 +1,11 @@
 package main
 
-// w14a（单元层）：2026-11-05 协议面收窄后，跨协议映射只保留 OpenAI v1
-// Responses -> Chat Completions（流式）；本文件只保留仍然可达的非桥守卫、
-// 同族 mapping 透传与 Code Assist 解包/读错误臂。已退役的 chat↔anthropic/
-// gemini 缓冲转换用例删除，不再以测试固化旧行为。
+// w14a（单元层）：跨协议桥与 Gemini Code Assist 响应解包均已退役（2026-11-05
+// 协议面收窄、2026-11 OAuth 账户退场）；本文件只保留仍然可达的非桥守卫与
+// 同族 mapping 透传。已退役的 chat↔anthropic/gemini 缓冲转换与 Code Assist
+// 解包/读错误用例删除，不再以测试固化旧行为。
 
 import (
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -53,6 +52,14 @@ func w14aReadAll(t *testing.T, body io.Reader) string {
 		t.Fatalf("read transformed body: %v", err)
 	}
 	return string(data)
+}
+
+// newBridgeUpstreamResponse 构造带 Content-Type 的成功上游响应，供响应透传
+// 用例复用。
+func newBridgeUpstreamResponse(contentType string, body io.ReadCloser) *gatewaydispatch.GatewayUpstreamResponse {
+	header := http.Header{}
+	header.Set("Content-Type", contentType)
+	return gatewaydispatch.NewGatewayUpstreamResponseForTransform(http.StatusOK, header, body)
 }
 
 // TestW14aBridgeGuardsAndPassthrough 钉住入口守卫：非 OK 响应、无 mapping、
@@ -137,51 +144,5 @@ func TestW14aRetiredCrossProtocolMappingDoesNotBridge(t *testing.T) {
 	}
 	if text := w14aReadAll(t, got.Body); text != payload {
 		t.Fatalf("矩阵外 mapping 不得执行旧跨协议 bridge，应逐字节透传, got %s", text)
-	}
-}
-
-// TestW14aBridgeReadErrorPropagates 覆盖 Code Assist 非流式收集的 ReadAll
-// 错误传播（与已退役跨协议缓冲桥无关）。
-func TestW14aBridgeReadErrorPropagates(t *testing.T) {
-	transformer := newChainBridgeResponseTransformer()
-	readErr := errors.New("w14a read failure")
-	input := w14aBridgeInput(t, "/v1beta/models/gem-1:generateContent", `{"contents":[]}`,
-		codeAssistAccount(), newBridgeUpstreamResponse("text/event-stream", io.NopCloser(errReader{err: readErr})))
-	if _, err := transformer.TransformUpstreamResponseForAccount(input); !errors.Is(err, readErr) {
-		t.Fatalf("Code Assist 收集读取错误必须原样传播, got %v", err)
-	}
-}
-
-type errReader struct{ err error }
-
-func (r errReader) Read(p []byte) (int, error) { return 0, r.err }
-func (r errReader) Close() error               { return nil }
-
-// TestW14aBridgeCodeAssistWithSameFamilyMapping 覆盖带同族 mapping 的 Code
-// Assist 账户：解包走 mapping!=nil 的流式判定臂与 JSON Content-Type 收集臂。
-func TestW14aBridgeCodeAssistWithSameFamilyMapping(t *testing.T) {
-	transformer := newChainBridgeResponseTransformer()
-	sse := "data: " + `{"response":{"candidates":[{"content":{"parts":[{"text":"collected"}]}}]}}` + "\n\n"
-	response := newBridgeUpstreamResponse("application/json", io.NopCloser(strings.NewReader(sse)))
-	account := codeAssistAccount()
-	account.ModelMappings = []gatewayruntimecache.AccountModelMapping{{
-		SourceModel:            "gem-1",
-		SourceEndpointFamily:   "generate_content",
-		UpstreamModel:          "gem-1",
-		UpstreamEndpointFamily: "generate_content",
-		Enabled:                true,
-	}}
-	input := w14aBridgeInput(t, "/v1beta/models/gem-1:generateContent", `{"contents":[]}`, account, response)
-
-	got, err := transformer.TransformUpstreamResponseForAccount(input)
-	if err != nil {
-		t.Fatalf("transform: %v", err)
-	}
-	text := w14aReadAll(t, got.Body)
-	if strings.Contains(text, `"response":`) || !strings.Contains(text, "collected") {
-		t.Fatalf("Code Assist 解包必须去 {response:...} 包装, got %s", text)
-	}
-	if ct := got.Header.Get("Content-Type"); !strings.Contains(strings.ToLower(ct), "json") {
-		t.Fatalf("json Content-Type 分支必须保留原头, got %q", ct)
 	}
 }

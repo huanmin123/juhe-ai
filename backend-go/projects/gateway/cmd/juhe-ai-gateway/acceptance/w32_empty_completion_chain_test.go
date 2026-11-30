@@ -61,22 +61,15 @@ func TestW32EmptyCompletionShellStreamBeforeCommitSwitchesCandidate(t *testing.T
 
 	// 候选 2：同一 mock 上游、OK 凭据，绑定同一 seed 默认分组（w31 场景 B 同款）。
 	_, created := admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
-		"providerCode": "gpt",
-		"name":         "W32 正常候选账户",
-		"type":         "api_key",
-		"credentials":  map[string]any{"api_key": w32OKUpstreamKey, "base_url": upstream.upstream.URL + "/v1"},
-		"connections": []map[string]any{{
-			"connectionPresetCode": "gpt_openai_v1",
-			"baseUrl":              upstream.upstream.URL + "/v1",
-			"endpointModes":        []string{"chat_json", "chat_sse", "responses_json", "responses_sse"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "gpt_openai_v1",
-		"healthCheckEndpointMode":         "chat_json",
-		"healthCheckModel":                acceptanceModel,
-		"supportedModels":                 acceptanceExactModels(acceptanceModel),
-		"status":                          "active",
-		"groupId":                         "grp_default_gpt_sys_admin",
+		"providerCode":     "gpt",
+		"name":             "W32 正常候选账户",
+		"protocolFamily":   "openai",
+		"baseUrl":          upstream.upstream.URL + "/v1",
+		"credentials":      map[string]any{"api_key": w32OKUpstreamKey},
+		"healthCheckModel": acceptanceModel,
+		"supportedModels":  acceptanceExactModels(acceptanceModel),
+		"status":           "active",
+		"groupId":          "grp_default_gpt_sys_admin",
 	}, wantStatus(http.StatusCreated))
 	okAccountID := str(data(created)["id"])
 	if okAccountID == "" {

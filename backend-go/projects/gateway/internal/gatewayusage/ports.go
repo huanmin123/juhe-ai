@@ -212,6 +212,12 @@ type PricingCostInput struct {
 	VideoCalls         *float64
 	ResolutionTier     string
 	QuantitySource     string
+	// CacheAccounting 是请求级缓存计入语义覆盖（"included"/"excluded"，
+	// 空=跟随 provider policy）：来源是账号协议档案——Kimi 同一 vendor 的
+	// OpenAI 面 input 含缓存、Anthropic Messages 面 input 不含缓存，gateway
+	// 在 chain_usage.go 按 providerProtocolProfileID 赋值（Kimi账号接入设计
+	// 「计价」）。
+	CacheAccounting string
 }
 
 // UpstreamFailureMetricRecorder ports recordGatewayUpstreamFailureMetric

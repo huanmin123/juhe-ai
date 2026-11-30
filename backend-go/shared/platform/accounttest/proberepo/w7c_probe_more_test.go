@@ -58,19 +58,17 @@ func TestW7CCredentialHelperMatrix(t *testing.T) {
 	pool := map[string]any{"api_keys": []any{"a", "b"}}
 	// 供应商解耦后的等价词表：真实 vendor 直取；空 vendor（旧 generic_http /
 	// openai 兼容形态）已退役，即使协议面是 openai 也不支持 Key 池隔离。
-	if h.store.IsAccountAPIKeyPoolIsolationEnabled("gpt", "openai", "v1", "oauth", pool) {
-		t.Fatal("oauth accounts are excluded")
-	}
-	if h.store.IsAccountAPIKeyPoolIsolationEnabled("gpt", "openai", "v1", "api_key", map[string]any{"api_key": "only"}) {
+	// 账户类型维度已退场：不再有 oauth 排除分支。
+	if h.store.IsAccountAPIKeyPoolIsolationEnabled("gpt", "openai", "v1", map[string]any{"api_key": "only"}) {
 		t.Fatal("single-key accounts are excluded")
 	}
-	if !h.store.IsAccountAPIKeyPoolIsolationEnabled("gpt", "openai", "v1", "api_key", pool) {
+	if !h.store.IsAccountAPIKeyPoolIsolationEnabled("gpt", "openai", "v1", pool) {
 		t.Fatal("gpt pool accounts qualify")
 	}
-	if h.store.IsAccountAPIKeyPoolIsolationEnabled("", "openai", "v1", "api_key", pool) {
+	if h.store.IsAccountAPIKeyPoolIsolationEnabled("", "openai", "v1", pool) {
 		t.Fatal("retired generic openai-compatible pool accounts must be excluded")
 	}
-	if h.store.IsAccountAPIKeyPoolIsolationEnabled("xai", "openai", "v1", "api_key", pool) {
+	if h.store.IsAccountAPIKeyPoolIsolationEnabled("xai", "openai", "v1", pool) {
 		t.Fatal("unsupported providers are excluded")
 	}
 }

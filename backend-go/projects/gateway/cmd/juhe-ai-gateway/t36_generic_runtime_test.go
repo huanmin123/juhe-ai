@@ -49,14 +49,11 @@ func TestChainVideoAdapterRetiredGenericVendorRejected(t *testing.T) {
 // 即使多 Key 也不得启用池隔离；空 vendor 不得作为通配符。
 func TestChainAccountAPIKeyPoolRetiredGenericVendorRejected(t *testing.T) {
 	credentials := map[string]any{"api_keys": []any{"a", "b"}}
-	if chainAccountAPIKeyPoolIsolationEnabled("", "generic_http", "openai", "v1", "api_key", credentials) {
+	if chainAccountAPIKeyPoolIsolationEnabled("", "generic_http", "openai", "v1", credentials) {
 		t.Fatal("generic_http 已退役，不得启用池隔离")
 	}
-	if chainAccountAPIKeyPoolIsolationEnabled("", "", "openai", "v1", "api_key", credentials) {
+	if chainAccountAPIKeyPoolIsolationEnabled("", "", "openai", "v1", credentials) {
 		t.Fatal("空 driver + 空 vendor 不得启用池隔离")
-	}
-	if chainAccountAPIKeyPoolIsolationEnabled("", "generic_http", "openai", "v1", "oauth", credentials) {
-		t.Fatal("oauth 账户不得启用池隔离")
 	}
 }
 

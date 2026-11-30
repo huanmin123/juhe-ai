@@ -27,7 +27,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -283,7 +282,7 @@ func TestChainFailureDispatcherSystemQuota429GenericType(t *testing.T) {
 	input := gatewayFailedResponseInput(response, sink, "gateway")
 	input.AuditCapture = gatewaydispatch.AuditCapture{Context: sink, Sink: sink}
 	input.Account = gatewaydispatch.AccountCandidate{
-		ID: "acc_quota", Name: "火山-ds", Type: "api_key",
+		ID: "acc_quota", Name: "火山-ds",
 		Credentials: map[string]any{"api_key": "sk-test"},
 	}
 	input.AccountStateMutationEnabled = true
@@ -1139,7 +1138,7 @@ func errorPolicyAccount(credentials map[string]any) gatewaydispatch.AccountCandi
 	if credentials == nil {
 		credentials = map[string]any{}
 	}
-	return gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "账户一", Type: "api_key", VendorCode: "gpt", Credentials: credentials}
+	return gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "账户一", VendorCode: "gpt", Credentials: credentials}
 }
 
 // errorPolicyDecide 便捷入口：status + 失败体 → 决策。失败体事实与生产面
@@ -2002,7 +2001,7 @@ func errorPolicyRuleAccount(rules ...map[string]any) gatewaydispatch.AccountCand
 		list = append(list, rule)
 	}
 	return gatewaydispatch.AccountCandidate{
-		ID: "acc_1", Name: "账户一", Type: "api_key", VendorCode: "openai",
+		ID: "acc_1", Name: "账户一", VendorCode: "openai",
 		Credentials: map[string]any{"error_handling_rules": list},
 	}
 }
@@ -2180,47 +2179,6 @@ func (unavailableChainAPIKeyObservation) CaptureFailureObservation(gatewayruntim
 	return nil
 }
 
-// fakeChainCodexHeadersDispatcher captures the codex usage-header dispatch.
-type fakeChainCodexHeadersDispatcher struct {
-	mu         sync.Mutex
-	accountIDs []string
-	sources    []string
-}
-
-func (d *fakeChainCodexHeadersDispatcher) PersistOpenAICodexUsageHeaders(_ context.Context, accountID string, _ http.Header, source string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.accountIDs = append(d.accountIDs, accountID)
-	d.sources = append(d.sources, source)
-}
-
-// failureDispatchUpstreamResponseWithHeaders performs the in-process upstream
-// request with extra response headers (the codex usage headers ride here).
-func failureDispatchUpstreamResponseWithHeaders(t *testing.T, status int, contentType, body string, extra http.Header) *gatewaydispatch.GatewayUpstreamResponse {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for name, values := range extra {
-			for _, value := range values {
-				w.Header().Add(name, value)
-			}
-		}
-		w.Header().Set("Content-Type", contentType)
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(server.Close)
-	response, err := gatewaydispatch.RequestUpstream(context.Background(), server.URL+"/v1/chat/completions",
-		gatewaydispatch.UpstreamRequestOptions{
-			Method: http.MethodPost,
-			Header: http.Header{"Content-Type": []string{"application/json"}},
-			Body:   []byte(`{}`),
-		}, gatewaydispatch.TransportDeps{})
-	if err != nil {
-		t.Fatalf("request upstream: %v", err)
-	}
-	return response
-}
-
 // TestChainFailureDispatcherPendingFailureObservationEpoch（缺口 B，归档
 // failure-dispatch.ts:421-434）：确认换 Key 的挂起失败必须携带失败时刻捕获的
 // 进程内观察代际；端口缺席或代际不可用时留空（记录侧 guard 按 stale 拒绝，
@@ -2275,79 +2233,6 @@ func TestChainFailureDispatcherPendingFailureObservationEpoch(t *testing.T) {
 	}
 	if unavailableResult.PendingApiKeyFailure == nil || unavailableResult.PendingApiKeyFailure.ObservationEpoch != "" {
 		t.Fatalf("unavailable-epoch pending failure wrong: %+v", unavailableResult.PendingApiKeyFailure)
-	}
-}
-
-// TestChainFailureDispatcherCodexUsageHeadersFailureFace（缺口 C，归档
-// failure-dispatch.ts:340-344）：失败面在 mutationEnabled ≠ false 时对
-// OAuth codex 账户派发用量响应头持久化；非 codex 账户与状态变更关闭的
-// 请求保持静默。
-func TestChainFailureDispatcherCodexUsageHeadersFailureFace(t *testing.T) {
-	codexHeaders := http.Header{
-		"X-Codex-Primary-Used-Percent": []string{"37"},
-	}
-	response := failureDispatchUpstreamResponseWithHeaders(t, http.StatusTooManyRequests, "application/json",
-		`{"error":{"message":"rate limited"}}`, codexHeaders)
-	sink := &failureDispatchAuditSink{}
-	codexDispatcher := &fakeChainCodexHeadersDispatcher{}
-	dispatcher := newFailureDispatcherForTest(nil)
-	dispatcher.codexUsageHeaders = codexDispatcher
-
-	input := gatewayFailedResponseInput(response, sink, "gateway")
-	input.Account = gatewaydispatch.AccountCandidate{
-		ID: "acc_codex", Name: "codex 账户",
-		Type: "oauth", ProtocolCode: "openai", ProtocolVersion: "v1",
-	}
-	input.AccountStateMutationEnabled = true
-	if _, err := dispatcher.HandleFailedUpstreamResponse(context.Background(), input); err != nil {
-		t.Fatalf("handle failed upstream response: %v", err)
-	}
-	codexDispatcher.mu.Lock()
-	calls := len(codexDispatcher.accountIDs)
-	sources := append([]string{}, codexDispatcher.sources...)
-	codexDispatcher.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("codex header dispatch calls = %d want 1", calls)
-	}
-	if sources[0] != "gateway_error" {
-		t.Fatalf("codex header source = %q want gateway_error", sources[0])
-	}
-
-	// 状态变更关闭：失败面不派发。
-	codexDispatcher2 := &fakeChainCodexHeadersDispatcher{}
-	dispatcher2 := newFailureDispatcherForTest(nil)
-	dispatcher2.codexUsageHeaders = codexDispatcher2
-	input2 := gatewayFailedResponseInput(response, sink, "gateway")
-	input2.Account = input.Account
-	input2.AccountStateMutationEnabled = false
-	if _, err := dispatcher2.HandleFailedUpstreamResponse(context.Background(), input2); err != nil {
-		t.Fatalf("handle mutation-disabled failure: %v", err)
-	}
-	codexDispatcher2.mu.Lock()
-	disabledCalls := len(codexDispatcher2.accountIDs)
-	codexDispatcher2.mu.Unlock()
-	if disabledCalls != 0 {
-		t.Fatalf("mutation-disabled failure must not dispatch codex headers, got %d", disabledCalls)
-	}
-
-	// 非 OAuth 账户：不派发（gatewaycodex 账户资格门）。
-	codexDispatcher3 := &fakeChainCodexHeadersDispatcher{}
-	dispatcher3 := newFailureDispatcherForTest(nil)
-	dispatcher3.codexUsageHeaders = codexDispatcher3
-	input3 := gatewayFailedResponseInput(response, sink, "gateway")
-	input3.Account = gatewaydispatch.AccountCandidate{
-		ID: "acc_apikey", Name: "api key 账户",
-		Type: "api_key", ProtocolCode: "openai", ProtocolVersion: "v1",
-	}
-	input3.AccountStateMutationEnabled = true
-	if _, err := dispatcher3.HandleFailedUpstreamResponse(context.Background(), input3); err != nil {
-		t.Fatalf("handle api-key failure: %v", err)
-	}
-	codexDispatcher3.mu.Lock()
-	apiKeyCalls := len(codexDispatcher3.accountIDs)
-	codexDispatcher3.mu.Unlock()
-	if apiKeyCalls != 0 {
-		t.Fatalf("api-key account must not dispatch codex headers, got %d", apiKeyCalls)
 	}
 }
 
@@ -2426,7 +2311,7 @@ func TestChainFailureDispatcherKeyScopedMutationDisabledSkipsBothWrites(t *testi
 
 	input := gatewayFailedResponseInput(response, sink, "gateway")
 	input.Account = gatewaydispatch.AccountCandidate{
-		ID: "acc_neg", Name: "账户负例", Type: "api_key", VendorCode: "openai",
+		ID: "acc_neg", Name: "账户负例", VendorCode: "openai",
 		APIKeys:                   []string{"key-a", "key-b"},
 		SelectedAPIKeyFingerprint: &fingerprint,
 	}

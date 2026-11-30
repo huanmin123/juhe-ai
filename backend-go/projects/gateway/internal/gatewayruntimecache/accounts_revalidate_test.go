@@ -105,7 +105,7 @@ func TestAccountsExpiryTightenedRevalidate(t *testing.T) {
 	models := newFakeModels()
 	expiresAt := newManualClock().Now().Add(30 * time.Second).UTC().Format(time.RFC3339Nano)
 	account := testAccount("a_expiring", "sys")
-	account.ExpiresAt = &expiresAt
+	account.AccountExpiresAt = &expiresAt
 	models.accounts["g1"] = OpenAIAccountsForGroupResult{Accounts: []OpenAIAccountSecret{account}}
 	counter := &whCountingModels{fakeModels: models}
 	clock := newManualClock()

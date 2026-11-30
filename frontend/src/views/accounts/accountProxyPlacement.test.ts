@@ -48,8 +48,9 @@ describe('AccountStrategySection.vue 代理字段移除（源码级）', () => {
 })
 
 describe('AccountProxyField.vue 共用组件契约（源码级）', () => {
-  it('保留 OAuth 四家必选代理判断与 ProxySelect 渲染', () => {
-    expect(proxyFieldSource).toContain("['gpt', 'anthropic', 'gemini', 'xai']")
+  it('保留 ProxySelect 渲染且不再包含 OAuth 专用必选代理判断', () => {
     expect(proxyFieldSource).toContain('<ProxySelect')
+    expect(proxyFieldSource).not.toContain("['gpt', 'anthropic', 'gemini', 'xai']")
+    expect(proxyFieldSource).not.toContain('oauth')
   })
 })

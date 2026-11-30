@@ -11,7 +11,7 @@
 | 项目 | 运行形态 | 负责 | 不负责 |
 | --- | --- | --- | --- |
 | `gateway` | 长驻 HTTP 服务 | 管理 API、公开 API、AI 接口桥接上游、请求鉴权、请求级业务处理；方案 A 下承载 J3b 完整 runtime/scheduler/projector | 一般定时扫描、统计批处理、离线迁移和历史回填 |
-| `jobs` | 可独立部署的长驻定时服务 | 账号复制/探活、除 J3b 外的模型质量任务（明确不含 J3b）、OAuth 保活、统计聚合、定时保留清理及其他周期任务 | 对外业务 HTTP、AI 请求代理、一次性人工维护命令；J3b runtime、scheduler、listener、store 和 projector |
+| `jobs` | 可独立部署的长驻定时服务 | 账号复制/探活、除 J3b 外的模型质量任务（明确不含 J3b）、统计聚合、定时保留清理及其他周期任务 | 对外业务 HTTP、AI 请求代理、一次性人工维护命令；J3b runtime、scheduler、listener、store 和 projector；OAuth 保活已随 2026-11-30 账户退场删除 |
 | `maintenance` | 独立执行的一次性命令 | schema 校验/迁移、历史数据回填、重建索引、诊断、人工触发的清理和导出 | 常驻调度、对外 HTTP、请求链路业务逻辑 |
 
 项目3按当前 Go 基线定义为 `maintenance` 控制面。它是一次性运维与数据工具，不是第三个常驻 worker；如果后续确认项目3需要承载其他长期职责，必须先修改本基线和模块边界，再迁移业务。
@@ -103,7 +103,7 @@ Go 不复刻 Node 的事件循环、worker thread 或低并发队列。goroutine
 | 优先级 | 当前 Node 角色/任务域 | 目标项目 | 迁移要求 |
 | --- | --- | --- | --- |
 | P0 实时 | `ops-worker` 账号复制、账号健康探活、冷却复测 | `jobs` | 先冻结状态机、lease、取消和上游超时；按账户/上游直接 fan-out，单账户失败隔离。模型检测按 J3b 方案 A 由 gateway 单进程 owner 承担 |
-| P0 实时 | OAuth token 保活、授权到期扫描 | `jobs` | token/授权事实必须幂等；外部 I/O 与数据库写入分 lane，不能阻塞探活 |
+| P0 实时 | 授权到期扫描（OAuth token 保活已随 2026-11-30 账户退场删除） | `jobs` | 授权事实必须幂等；外部 I/O 与数据库写入分 lane，不能阻塞探活 |
 | P1 批处理 | `stats-worker` 用量聚合、IP/分组统计、趋势和窗口刷新 | `jobs` | 以 cursor/window 增量读取，统计写入独立 owner；按窗口并发，不回请求路径实时汇总 |
 | P2 冷任务 | retention、历史扫描、索引/派生数据重建 | `jobs` 或 `maintenance` | 周期清理进入 jobs；一次性重建/回填进入 maintenance；大批次可慢但必须可恢复、可报告 |
 

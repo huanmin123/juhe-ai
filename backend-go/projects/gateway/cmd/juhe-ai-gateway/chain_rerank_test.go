@@ -114,7 +114,6 @@ func TestChainRerankRequestPartsQwen(t *testing.T) {
 	account := gatewaydispatch.AccountCandidate{
 		VendorCode:   "qwen",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://dashscope.aliyuncs.com",
 		APIKey:       "sk-test",
 	}
@@ -168,7 +167,6 @@ func TestChainRerankRequestPartsGenericPassThrough(t *testing.T) {
 	account := gatewaydispatch.AccountCandidate{
 		VendorCode:   "jina",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://api.jina.ai/v1",
 		APIKey:       "jina-key",
 	}
@@ -192,7 +190,7 @@ func TestChainRerankRequestPartsGenericPassThrough(t *testing.T) {
 
 func TestChainRerankRequestPartsValidation(t *testing.T) {
 	driver := newChainProviderDriver()
-	account := gatewaydispatch.AccountCandidate{VendorCode: "qwen", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://dashscope.aliyuncs.com", APIKey: "sk-test"}
+	account := gatewaydispatch.AccountCandidate{VendorCode: "qwen", ProtocolCode: "openai", BaseURL: "https://dashscope.aliyuncs.com", APIKey: "sk-test"}
 	req := newRerankTestRequest(t, `{"model":"gte-rerank-v2","documents":["a"]}`)
 	_, ok, err := driver.chainRerankRequestParts(req, account)
 	if !ok || err == nil {

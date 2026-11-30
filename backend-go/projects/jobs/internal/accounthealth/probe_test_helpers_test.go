@@ -48,7 +48,6 @@ func testInput(baseURL, mode string) exactkeyprobe.Input {
 		ConfigRevision:       1,
 		DispatchRevision:     1,
 		Provider:             "gpt",
-		Type:                 "api_key",
 		EndpointMode:         mode,
 		HealthModel:          "gpt-test",
 		BaseURL:              baseURL,

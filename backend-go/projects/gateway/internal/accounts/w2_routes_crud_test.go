@@ -111,13 +111,12 @@ func TestW2RoutesCreateValidation(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 
 	cases := map[string]string{
-		"缺 providerCode":        `{"name":"w2c1","type":"api_key"}`,
-		"缺 name":                `{"providerCode":"gpt","type":"api_key"}`,
-		"缺 type":                `{"providerCode":"gpt","name":"w2c3"}`,
-		"未知键":                   `{"providerCode":"gpt","name":"w2c4","type":"api_key","bogus":1}`,
-		"空支持模型":                 `{"providerCode":"gpt","name":"w2c5","type":"api_key","supportedModels":[]}`,
-		"healthCheckModel 非字符串": `{"providerCode":"gpt","name":"w2c6","type":"api_key","healthCheckModel":3}`,
-		"并发非法":                  `{"providerCode":"gpt","name":"w2c7","type":"api_key","concurrencyLimit":"x"}`,
+		"缺 providerCode":        `{"name":"w2c1","protocolFamily":"openai"}`,
+		"缺 name":                `{"providerCode":"gpt","protocolFamily":"openai"}`,
+		"未知键":                   `{"providerCode":"gpt","name":"w2c4","bogus":1}`,
+		"空支持模型":                 `{"providerCode":"gpt","name":"w2c5","supportedModels":[]}`,
+		"healthCheckModel 非字符串": `{"providerCode":"gpt","name":"w2c6","healthCheckModel":3}`,
+		"并发非法":                  `{"providerCode":"gpt","name":"w2c7","concurrencyLimit":"x"}`,
 	}
 	for name, body := range cases {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", body)
@@ -125,14 +124,13 @@ func TestW2RoutesCreateValidation(t *testing.T) {
 			t.Fatalf("%s：期望 400 账户参数无效，实际 %d %v", name, code, payload)
 		}
 	}
-	// providerProtocolProfileId 是过渡 DTO：接受但忽略（§9.3 退役；移除归组合根
-	// 收口），缺省不再报「账户参数无效」，载荷落到创建链下一道门——connections
-	// 必填（§8 连接面）。
+	// 旧 providerProtocolProfileId 不再参与创建身份；缺省时协议族与连接由
+	// vendor/域派生、Base URL 回落 preset 默认值，载荷落到凭据门——API Key 必填。
 	missingProfileCode, missingProfilePayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"w2c2","type":"api_key"}`)
+		`{"providerCode":"gpt","name":"w2c2"}`)
 	if missingProfileCode != http.StatusBadRequest ||
-		!strings.Contains(missingProfilePayload["message"].(string), "创建载荷缺少 connections") {
-		t.Fatalf("缺 profile 应落到 connections 门：%d %v", missingProfileCode, missingProfilePayload)
+		!strings.Contains(missingProfilePayload["message"].(string), "API Key不能为空") {
+		t.Fatalf("缺 profile 应落到凭据 API Key 门：%d %v", missingProfileCode, missingProfilePayload)
 	}
 	// my-accounts 面创建（用户身份）走同一 body 解析。
 	env.login(t, "self-user", "self-pass", "user")

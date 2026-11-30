@@ -72,11 +72,12 @@ func (s *BusinessDueStore) AdvancePeriodicDue(ctx context.Context, accountID str
 		fence = `AND balance_query_next_refresh_at::timestamptz = $5::timestamptz`
 		args = append(args, expected.UTC().Format(time.RFC3339Nano))
 	}
-	// revision 38（设计 §9.11）：旧 type 列已更名 account_type。
+	// revision 39：account_type 列已 DROP（账户只剩 API Key 一种形态），
+	// 调度围栏只按 API Key 事实列判定（PLAN-20261130T030430596Z）。
 	query := `UPDATE juhe_business.accounts
 SET balance_query_next_refresh_at = $1, updated_at = $2
 WHERE id = $3 AND config_revision = $4
-  AND status = 'active' AND schedulable = 1 AND account_type = 'api_key'
+  AND status = 'active' AND schedulable = 1
   AND balance_query_enabled = 1
   AND deleted_at IS NULL AND authorization_instance_authorization_id IS NULL
   ` + fence

@@ -84,21 +84,12 @@ type UsageStatsRetentionInput struct {
 	Limit                            int
 }
 
-// AccountUsageSnapshotUpsertInput mirrors AccountUsageSnapshotUpsertInput.
-type AccountUsageSnapshotUpsertInput struct {
-	AccountID string
-	Kind      string
-	Source    string
-	Snapshot  map[string]any
-	UpdatedAt string
-}
-
 // StatsWriter mirrors the background stats-writer operations used by the
-// retention family.
+// retention family. account_usage_snapshot_upsert 通道已随 OAuth 退场删除
+//（PLAN-20261130T030430596Z），stat 侧快照写入只剩 relay_balance 投影任务。
 type StatsWriter interface {
 	CleanupUsageStatsRetention(ctx context.Context, input UsageStatsRetentionInput) (UsageStatsRetentionCounts, error)
 	CleanupNonBusinessStatsData(ctx context.Context, cutoffAt string, limit int) (NonBusinessDataCleanupCounts, error)
-	UpsertAccountUsageSnapshots(ctx context.Context, inputs []AccountUsageSnapshotUpsertInput) error
 }
 
 // ScheduledLeaseFence mirrors ScheduledJobLeaseFence.

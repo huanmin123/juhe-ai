@@ -64,33 +64,9 @@
                 </template>
               </AccountBatchEditField>
 
-              <!-- 2026-11-21 五域退役：声明集覆盖仅对话域开放；非对话域（图像/音频/
-                   视频/向量/重排）无此配置（连接测试口径域同门）。 -->
-              <AccountBatchEditField
-                v-if="!connectionTestDomain"
-                v-model:checked="form.enabled.supportedEndpointModes"
-                :disabled="!homogeneousModelConfiguration"
-                label="上游接口能力"
-                description="直接覆盖账户真实上游支持的接口形态。"
-              >
-                <template #default="{ disabled }">
-                  <a-checkbox-group
-                    v-model:value="form.supportedEndpointModes"
-                    :disabled="disabled"
-                  >
-                    <div class="endpoint-mode-grid">
-                      <a-checkbox
-                        v-for="option in endpointModeOptions"
-                        :key="option.value"
-                        :value="option.value"
-                      >
-                        {{ option.label }}
-                      </a-checkbox>
-                    </div>
-                  </a-checkbox-group>
-                </template>
-              </AccountBatchEditField>
-
+              <!-- 2026-11-30 OAuth 账户退场：端点形态不再是账户配置项，批量编辑
+                   不再提供「上游接口能力 / 检查请求形态」覆盖入口；形态由服务端
+                   按供应商 + 能力域 + 协议族派生。 -->
               <div class="batch-edit-two-columns">
                 <AccountBatchEditField
                   v-model:checked="form.enabled.concurrencyLimit"
@@ -216,7 +192,6 @@
                 <template #default="{ disabled }">
                   <AccountErrorPolicyCard
                     v-model:rules="form.errorHandlingRules"
-                    :account-type="homogeneousAccount?.type"
                     :provider-code="homogeneousAccount?.providerCode"
                     :readonly="disabled"
                   />
@@ -269,44 +244,26 @@
                 </template>
               </AccountBatchEditField>
 
-              <div v-if="!connectionTestDomain" class="batch-edit-two-columns">
-                <AccountBatchEditField
-                  v-model:checked="form.enabled.healthCheckModel"
-                  :disabled="!homogeneousModelConfiguration"
-                  label="检查模型"
-                  description="后台激活、周期检查和恢复探测统一使用该模型。"
-                >
-                  <template #default="{ disabled }">
-                    <a-select
-                      v-model:value="form.healthCheckModel"
-                      show-search
-                      option-filter-prop="label"
-                      :disabled="disabled || modelContextLoading || !healthCheckModelOptions.length"
-                      :loading="modelContextLoading"
-                      :options="healthCheckModelOptions"
-                      placeholder="选择检查模型"
-                      @dropdown-visible-change="handleHealthCheckModelOptionsOpen"
-                    />
-                  </template>
-                </AccountBatchEditField>
-
-                <AccountBatchEditField
-                  v-model:checked="form.enabled.healthCheckEndpointMode"
-                  :disabled="!homogeneousModelConfiguration"
-                  label="检查请求形态"
-                  description="后台检查直接使用所选请求形态；GPT 建议使用 Responses API（Streaming）。"
-                >
-                  <template #default="{ disabled }">
-                    <a-select
-                      v-model:value="form.healthCheckEndpointMode"
-                      :disabled="disabled || modelContextLoading || !healthCheckEndpointModeOptions.length"
-                      :loading="modelContextLoading"
-                      :options="healthCheckEndpointModeOptions"
-                      placeholder="选择检查请求形态"
-                    />
-                  </template>
-                </AccountBatchEditField>
-              </div>
+              <AccountBatchEditField
+                v-if="!connectionTestDomain"
+                v-model:checked="form.enabled.healthCheckModel"
+                :disabled="!homogeneousModelConfiguration"
+                label="检查模型"
+                description="后台激活、周期检查和恢复探测统一使用该模型；检查请求形态由服务端按协议派生。"
+              >
+                <template #default="{ disabled }">
+                  <a-select
+                    v-model:value="form.healthCheckModel"
+                    show-search
+                    option-filter-prop="label"
+                    :disabled="disabled || modelContextLoading || !healthCheckModelOptions.length"
+                    :loading="modelContextLoading"
+                    :options="healthCheckModelOptions"
+                    placeholder="选择检查模型"
+                    @dropdown-visible-change="handleHealthCheckModelOptionsOpen"
+                  />
+                </template>
+              </AccountBatchEditField>
 
               <AccountBatchEditField
                 v-model:checked="form.enabled.modelMappings"
@@ -473,9 +430,7 @@ import {
   intersectAccountSupportedEndpointModes,
   type AccountBatchEditForm
 } from './accountBatchEditForm'
-import { accountEndpointModeOptionsForProfile } from './accountEndpointModes'
-import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpointMode'
-import { DOMAIN_MODEL_MODES, allowedEndpointModesFor, capabilityDomainIsMedia, type AccountCapabilityDomain } from './accountCapabilityDomains'
+import { DOMAIN_MODEL_MODES, capabilityDomainIsMedia, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { providerModelsForProtocolProfile, type AccountModelSelectOption } from './accountEditFormPayload'
 import {
   accountModelMappingSourceModelOptions
@@ -573,8 +528,9 @@ const homogeneousModelConfiguration = computed(() => {
   if (!accountDetails.value.length) return false
   const signatures = new Set(accountDetails.value.map((account) => [
     account.providerCode,
+    account.connectionPresetCode ?? '',
     account.providerProtocolProfileId ?? '',
-    account.type
+    account.protocolFamily ?? ''
   ].join('\u0000')))
   return signatures.size === 1
 })
@@ -583,7 +539,8 @@ const selectedProvider = computed(() => props.providers.find((provider) => provi
 const selectedProtocolProfile = computed(() => {
   const account = homogeneousAccount.value
   const provider = selectedProvider.value
-  return provider?.protocolProfiles.find((profile) => profile.id === account?.providerProtocolProfileId)
+  return provider?.protocolProfiles.find((profile) => profile.presetCode === account?.connectionPresetCode)
+    ?? provider?.protocolProfiles.find((profile) => profile.id === account?.providerProtocolProfileId)
     ?? provider?.protocolProfiles.find((profile) => profile.enabled)
     ?? provider?.protocolProfiles[0]
 })
@@ -617,32 +574,17 @@ const healthCheckModelOptions = computed(() => (
   exactSupportedModelNames(effectiveBatchModels.value).map((model) => ({ label: model, value: model }))
 ))
 const effectiveBatchEndpointModes = computed(() => (
-  form.enabled.supportedEndpointModes
-    ? form.supportedEndpointModes
-    : intersectAccountSupportedEndpointModes(accountDetails.value)
+  intersectAccountSupportedEndpointModes(accountDetails.value)
 ))
-const healthCheckEndpointModeOptions = computed(() => accountHealthCheckEndpointModeOptions(effectiveBatchEndpointModes.value))
 // 目标支持项候选（含未保存项）：不按目录协议过滤，资格由账户域/连接与映射矩阵决定。
 const mappingTargetOptions = computed(() => effectiveBatchModels.value.map((item) => ({
   label: item.model,
   value: item.model
 })))
-const endpointModeOptions = computed(() => {
-  const profile = selectedProtocolProfile.value ?? homogeneousAccount.value
-  // 批量编辑对六域开放，接口能力候选必须按当前能力域收窄，不能沿用协议族
-  // 全集（否则媒体批量会出现 chat 形态，向量/重排批量会出现对话形态，反之亦然）。
-  const allowed = new Set(allowedEndpointModesFor({
-    capabilityDomain: props.capabilityDomain ?? 'chat',
-    providerCode: homogeneousAccount.value?.providerCode,
-    profile,
-    accountType: homogeneousAccount.value?.type
-  }))
-  return accountEndpointModeOptionsForProfile(profile).filter((option) => allowed.has(option.value))
-})
 // Gemini Interactions-only 守卫的接口能力输入：尚未按需加载时传 undefined
 //（「未加载」不得当作「确认不支持」），加载后用全部账户交集。
 const requestOverrideGuardModes = computed(() => (
-  form.enabled.supportedEndpointModes || loadedModelContextFields.has('supportedEndpointModes')
+  loadedModelContextFields.has('supportedEndpointModes')
     ? effectiveBatchEndpointModes.value
     : undefined
 ))
@@ -831,7 +773,7 @@ async function loadModelOptions(token: number, keyword = ''): Promise<void> {
     })
     if (token !== loadToken || requestId !== modelOptionsRequestId || !open.value) return
     currentProviderModelOptions.value = models.data
-    modelOptions.value = providerModelsForProtocolProfile(models.data, selectedProtocolProfile.value, homogeneousAccount.value?.type, props.capabilityDomain)
+    modelOptions.value = providerModelsForProtocolProfile(models.data, selectedProtocolProfile.value, props.capabilityDomain)
     // 截断判定与账户编辑表单同口径（T25）：以服务端 hasMore 元数据为准——
     // 非搜索取数（浏览或纯 selectedIds 单批次补拉）都判定，编辑态恒带
     // selectedIds 的取数也能正确提示；带 keyword 的搜索与多批次补拉不改写。
@@ -1005,9 +947,8 @@ function mappingSourceModelOptionsFor(mapping: AccountModelMapping): AccountMode
 function mappingContext() {
   return {
     providerProfile: selectedProtocolProfile.value ?? homogeneousAccount.value,
-    supportedEndpointModes: form.enabled.supportedEndpointModes
-      ? form.supportedEndpointModes
-      : intersectAccountSupportedEndpointModes(accountDetails.value),
+    // 端点形态只读上下文：由账户现有配置派生，批量编辑不覆盖。
+    supportedEndpointModes: intersectAccountSupportedEndpointModes(accountDetails.value),
     // 五域映射不做声明集目标族能力门（结构门保留，设计 §6.2）。
     capabilityDomain: props.capabilityDomain
   }
@@ -1031,7 +972,7 @@ function accountBatchEditContextFromListItem(account: AccountListItem): AccountB
     providerProtocolProfileId: account.providerProtocolProfileId ?? '',
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',
-    type: account.type
+    protocolFamily: account.protocolFamily
   }
 }
 

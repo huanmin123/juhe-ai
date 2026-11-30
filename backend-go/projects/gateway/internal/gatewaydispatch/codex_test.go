@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -315,70 +314,6 @@ func newCodexRequest(t *testing.T, target string) *gatewaypreauth.GatewayRequest
 		State:   &gatewaybody.BodyState{JSONParseStatus: gatewaybody.JSONParseStatusParsed},
 	}
 	return request
-}
-
-func TestParseOpenAICodexUsageHeaders(t *testing.T) {
-	t.Run("full snapshot", func(t *testing.T) {
-		headers := http.Header{}
-		headers.Set("X-Codex-Primary-Used-Percent", "12.5")
-		headers.Set("X-Codex-Primary-Reset-After-Seconds", "7200.9")
-		headers.Set("X-Codex-Primary-Window-Minutes", "300")
-		headers.Set("X-Codex-Secondary-Used-Percent", "80")
-		headers.Set("X-Codex-Secondary-Reset-After-Seconds", "500000")
-		headers.Set("X-Codex-Secondary-Window-Minutes", "10080")
-		snapshot := ParseOpenAICodexUsageHeaders(headers)
-		if snapshot == nil {
-			t.Fatal("expected snapshot")
-		}
-		if snapshot.PrimaryUsedPercent == nil || *snapshot.PrimaryUsedPercent != 12.5 {
-			t.Fatalf("primary used = %v", snapshot.PrimaryUsedPercent)
-		}
-		if snapshot.PrimaryResetAfterSeconds == nil || *snapshot.PrimaryResetAfterSeconds != 7200 {
-			t.Fatalf("primary reset truncation = %v", snapshot.PrimaryResetAfterSeconds)
-		}
-		queue := &collectorQueue{}
-		if !PersistOpenAICodexUsageHeaders(queue, "acc-1", headers, "gateway") {
-			t.Fatal("expected persisted job")
-		}
-		if len(queue.jobs) != 1 {
-			t.Fatalf("jobs = %d", len(queue.jobs))
-		}
-		job := queue.jobs[0]
-		if job.Type != "account_usage_snapshot_upsert" || job.Kind != "openai_codex" || job.AccountID != "acc-1" {
-			t.Fatalf("job = %#v", job)
-		}
-		if job.Snapshot["codex_5h_used_percent"] != 12.5 {
-			t.Fatalf("5h payload = %#v", job.Snapshot)
-		}
-		if job.Snapshot["codex_7d_used_percent"] != float64(80) {
-			t.Fatalf("7d payload = %#v", job.Snapshot)
-		}
-		updatedAt, ok := job.Snapshot["codex_usage_updated_at"].(string)
-		if !ok {
-			t.Fatalf("updatedAt = %#v, want Node toISOString string", job.Snapshot["codex_usage_updated_at"])
-		}
-		if _, err := time.Parse("2006-01-02T15:04:05.000Z", updatedAt); err != nil {
-			t.Fatalf("updatedAt = %q, want Node toISOString millisecond shape", updatedAt)
-		}
-		resetAt, ok := job.Snapshot["codex_5h_reset_at"].(string)
-		if !ok {
-			t.Fatalf("5h resetAt = %#v, want Node toISOString string", job.Snapshot["codex_5h_reset_at"])
-		}
-		if _, err := time.Parse("2006-01-02T15:04:05.000Z", resetAt); err != nil {
-			t.Fatalf("5h resetAt = %q, want Node toISOString millisecond shape", resetAt)
-		}
-	})
-	t.Run("no data", func(t *testing.T) {
-		if snapshot := ParseOpenAICodexUsageHeaders(http.Header{}); snapshot != nil {
-			t.Fatalf("unexpected snapshot %#v", snapshot)
-		}
-	})
-}
-
-type collectorQueue struct{ jobs []RecordMaintenanceJob }
-
-func (q *collectorQueue) EnqueueRecordMaintenanceJob(job RecordMaintenanceJob) {
-	q.jobs = append(q.jobs, job)
 }
 
 func TestHeaderPolicyStripping(t *testing.T) {

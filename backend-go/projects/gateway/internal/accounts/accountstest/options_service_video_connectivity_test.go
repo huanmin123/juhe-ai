@@ -16,7 +16,6 @@ func TestVideoConnectivityManualTestOptions(t *testing.T) {
 		ProviderCode:    "volcengine",
 		ProtocolCode:    accountscore.OpenAIProtocolCode,
 		ProtocolVersion: "v1",
-		AccountType:     "api_key",
 	}
 	ctx := context.Background()
 	cache := map[string]*TestCatalogItem{}

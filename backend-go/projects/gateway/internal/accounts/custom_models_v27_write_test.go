@@ -34,34 +34,6 @@ func v27SetupMappedAccount(t *testing.T, env *testEnv, name, alias string) strin
 	return id
 }
 
-// TestV27PatchConnectionsOnlyKeepsExistingMappings 钉住「仅提交 connections」
-// 的 PATCH：patchFinalItems 必须前置加载库中现支持项集合（§11.6 既有映射对
-// 最终连接 modes 重校验），不得因载荷缺支持项块而误拒；重校验通过后既有映射
-// 原样保留。
-func TestV27PatchConnectionsOnlyKeepsExistingMappings(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	id := v27SetupMappedAccount(t, env, "v27 仅连接补丁", "v27-conn-only-alias")
-
-	code, payload := w2PatchBody(t, env, id,
-		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1",`+
-			`"endpointModes":["chat_json","chat_sse"],"enabled":true}]`)
-	if code != http.StatusOK {
-		t.Fatalf("仅连接 PATCH 应放行（既有映射重校验通过）：%d %v", code, payload)
-	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings em
-		INNER JOIN account_supported_models sm ON sm.account_id = em.account_id
-			AND sm.id = em.target_supported_model_id
-		WHERE em.account_id = ? AND em.source_model = 'v27-conn-only-alias'
-			AND sm.upstream_model = 'gpt-4.1'`, id); got != 1 {
-		t.Fatalf("仅连接 PATCH 后既有映射应原样保留：%d", got)
-	}
-	if got := env.count(t, `SELECT COUNT(*) FROM account_supported_models WHERE account_id = ?`, id); got != 2 {
-		t.Fatalf("仅连接 PATCH 不得改动支持项集合：%d", got)
-	}
-}
-
 // TestV27PatchMappingsOnlyWithDiffSaves 钉住「仅提交 modelMappings（与现值有
 // 差异）」的 PATCH：映射单独保存对照库中现集合 diff（相等则幂等跳过），校验
 // 面是库中现支持项集合 + 最终连接 modes——载荷不带支持项块也必须放行。
@@ -324,7 +296,6 @@ func TestV27CloneCarriesItemsAndMappings(t *testing.T) {
 		"providerCode": "gpt",
 
 		"name":             "v27 克隆体",
-		"type":             "api_key",
 		"capabilityDomain": "chat",
 		"credentials":      cloneCredentials,
 		"supportedModels":  testSupportModelObjects("gpt-4o-mini", "gpt-4.1"),

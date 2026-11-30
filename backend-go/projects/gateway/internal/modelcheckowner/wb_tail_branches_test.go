@@ -10,8 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 )
 
 // 游标比较契约：时间优先、ID 决胜，畸形时间必须给出确定性的排序。
@@ -401,17 +399,6 @@ func TestWBProxyAndAdapterBranches(t *testing.T) {
 	t.Run("no proxy configured", func(t *testing.T) {
 		if client, err := buildProxyClient("secret", sql.NullString{}, sql.NullBool{}, sql.NullString{}, sql.NullString{}, sql.NullInt64{}, sql.NullString{}, sql.NullString{}); err != nil || client != nil {
 			t.Fatalf("未配置代理必须返回 nil client: %v %v", client, err)
-		}
-	})
-	t.Run("codex adapter contracts", func(t *testing.T) {
-		if adapter, err := openAIOAuthCodexAdapter("openai", "profile_other", "oauth", modelcheckprofile.ProtocolAnthropic, "messages_json"); err != nil || adapter != "" {
-			t.Fatalf("非 OpenAI profile 的 OAuth 必须走普通通道: adapter=%q err=%v", adapter, err)
-		}
-		if _, err := openAIOAuthCodexAdapter("openai", "profile_other", "oauth", modelcheckprofile.ProtocolOpenAIChat, "chat_json"); err == nil {
-			t.Fatal("OpenAI 兼容 profile 的 OAuth 必须报错")
-		}
-		if _, err := openAIOAuthCodexAdapter("gpt", "profile_gpt_openai_v1", "oauth", modelcheckprofile.ProtocolOpenAIResponses, "chat_json"); err == nil {
-			t.Fatal("Codex 不支持的端点模式必须报错")
 		}
 	})
 }

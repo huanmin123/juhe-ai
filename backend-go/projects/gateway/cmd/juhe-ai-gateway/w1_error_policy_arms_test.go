@@ -482,7 +482,7 @@ func TestW1EQuotaRecoveryPolicyArms(t *testing.T) {
 	if _, err := quotaRecoveryPolicyRead(map[string]any{"api_key": 42}); err == nil || !strings.Contains(err.Error(), "策略项必须是对象") {
 		t.Fatalf("非对象策略项 = %v", err)
 	}
-	if _, err := quotaRecoveryPolicyRead(map[string]any{"oauth": map[string]any{"reset_strategy": "monthly"}}); err == nil || !strings.Contains(err.Error(), "duration、daily 或 weekly") {
+	if _, err := quotaRecoveryPolicyRead(map[string]any{"api_key": map[string]any{"reset_strategy": "monthly"}}); err == nil || !strings.Contains(err.Error(), "duration、daily 或 weekly") {
 		t.Fatalf("无效策略 = %v", err)
 	}
 
@@ -498,13 +498,13 @@ func TestW1EQuotaRecoveryPolicyArms(t *testing.T) {
 	}
 
 	// daily / weekly 边界。
-	if _, err := quotaRecoveryPolicyRead(map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(24)}}); err == nil || !strings.Contains(err.Error(), "daily_reset_hour") {
+	if _, err := quotaRecoveryPolicyRead(map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(24)}}); err == nil || !strings.Contains(err.Error(), "daily_reset_hour") {
 		t.Fatalf("daily 上界 = %v", err)
 	}
-	if _, err := quotaRecoveryPolicyRead(map[string]any{"oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(-1), "weekly_reset_hour": float64(0)}}); err == nil || !strings.Contains(err.Error(), "weekly_reset_day") {
+	if _, err := quotaRecoveryPolicyRead(map[string]any{"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(-1), "weekly_reset_hour": float64(0)}}); err == nil || !strings.Contains(err.Error(), "weekly_reset_day") {
 		t.Fatalf("weekly 下界 = %v", err)
 	}
-	if _, err := quotaRecoveryPolicyRead(map[string]any{"oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(99)}}); err == nil || !strings.Contains(err.Error(), "weekly_reset_hour") {
+	if _, err := quotaRecoveryPolicyRead(map[string]any{"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(99)}}); err == nil || !strings.Contains(err.Error(), "weekly_reset_hour") {
 		t.Fatalf("weekly 小时 = %v", err)
 	}
 
@@ -527,27 +527,27 @@ func TestW1EQuotaRecoveryPolicyArms(t *testing.T) {
 	}
 
 	// timezone：非字符串、空白、非法值均报错。
-	badTz := map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": 42}}
+	badTz := map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": 42}}
 	if _, err := quotaRecoveryPolicyRead(badTz); err == nil || !strings.Contains(err.Error(), "timezone 无效") {
 		t.Fatalf("timezone 非字符串 = %v", err)
 	}
-	blankTz := map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "   "}}
+	blankTz := map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "   "}}
 	if _, err := quotaRecoveryPolicyRead(blankTz); err == nil {
 		t.Fatal("timezone 空白必须报错")
 	}
-	unknownTz := map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "Mars/Olympus"}}
+	unknownTz := map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "Mars/Olympus"}}
 	if _, err := quotaRecoveryPolicyRead(unknownTz); err == nil || !strings.Contains(err.Error(), "timezone 无效") {
 		t.Fatalf("未知 timezone = %v", err)
 	}
 
 	// 缺省 jitter/timezone 兜底。
-	defaulted, err := quotaRecoveryPolicyRead(map[string]any{"google_oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(6)}})
+	defaulted, err := quotaRecoveryPolicyRead(map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(6)}})
 	if err != nil {
 		t.Fatalf("缺省字段策略 = %v", err)
 	}
-	googleSchedule := defaulted["google_oauth"].(map[string]any)
-	if googleSchedule["timezone"] != "UTC" || googleSchedule["jitter_minutes"] != float64(15) || googleSchedule["daily_reset_hour"] != float64(6) {
-		t.Fatalf("缺省归一 = %+v", googleSchedule)
+	schedule = defaulted["api_key"].(map[string]any)
+	if schedule["timezone"] != "UTC" || schedule["jitter_minutes"] != float64(15) || schedule["daily_reset_hour"] != float64(6) {
+		t.Fatalf("缺省归一 = %+v", schedule)
 	}
 }
 
@@ -556,18 +556,15 @@ func TestW1EQuotaRecoveryPolicyArms(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestW1EQuotaRecoveryScheduleArms(t *testing.T) {
-	// ForAccount 缺省：api_key 60 分钟 duration，oauth/google_oauth 每日 0 点。
+	// ForAccount 缺省：api_key 60 分钟 duration；账户类型维度删除后非
+	// api_key 入参统一回落 api_key 缺省。
 	apiDefault := quotaRecoveryScheduleForAccount(nil, "api_key")
 	if apiDefault["reset_strategy"] != "duration" || apiDefault["duration_minutes"] != float64(60) {
 		t.Fatalf("api_key 缺省 = %+v", apiDefault)
 	}
-	oauthDefault := quotaRecoveryScheduleForAccount(nil, "oauth")
-	if oauthDefault["reset_strategy"] != "daily" || oauthDefault["daily_reset_hour"] != float64(0) {
-		t.Fatalf("oauth 缺省 = %+v", oauthDefault)
-	}
-	unknownType := quotaRecoveryScheduleForAccount(nil, "weird_type")
-	if unknownType["reset_strategy"] != "daily" {
-		t.Fatalf("未知类型回落 oauth = %+v", unknownType)
+	legacyType := quotaRecoveryScheduleForAccount(nil, "weird_type")
+	if legacyType["reset_strategy"] != "duration" || legacyType["duration_minutes"] != float64(60) {
+		t.Fatalf("非 api_key 类型回落 api_key 缺省 = %+v", legacyType)
 	}
 
 	// 配置项覆盖缺省（含 reset_strategy 切换）。
@@ -578,7 +575,9 @@ func TestW1EQuotaRecoveryScheduleArms(t *testing.T) {
 	if overridden["reset_strategy"] != "daily" || overridden["daily_reset_hour"] != float64(5) || overridden["timezone"] != "Asia/Shanghai" {
 		t.Fatalf("配置覆盖 = %+v", overridden)
 	}
-	partial := quotaRecoveryScheduleForAccount(map[string]any{"oauth": map[string]any{"daily_reset_hour": float64(3)}}, "oauth")
+	partial := quotaRecoveryScheduleForAccount(map[string]any{"api_key": map[string]any{
+		"reset_strategy": "daily", "daily_reset_hour": float64(3),
+	}}, "api_key")
 	if partial["daily_reset_hour"] != float64(3) || partial["timezone"] != "UTC" || partial["reset_strategy"] != "daily" {
 		t.Fatalf("部分覆盖 = %+v", partial)
 	}
@@ -624,8 +623,10 @@ func TestW1EQuotaRecoveryScheduleArms(t *testing.T) {
 		t.Fatalf("非法时区 = %v", err)
 	}
 
-	// CooldownUntil：默认 oauth 每日 0 点 ± 30 分钟；duration 90 ± 30 分钟。
-	untilDefault, err := quotaRecoveryCooldownUntil(nil, "oauth", "seed-a", now)
+	// CooldownUntil：daily 每日 0 点 ± 30 分钟；duration 90 ± 30 分钟。
+	untilDefault, err := quotaRecoveryCooldownUntil(
+		map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0)}},
+		"api_key", "seed-a", now)
 	if err != nil {
 		t.Fatalf("默认冷却 = %v", err)
 	}
@@ -638,8 +639,8 @@ func TestW1EQuotaRecoveryScheduleArms(t *testing.T) {
 	}
 	w1eAssertWithin(t, untilDuration, now.Add(90*time.Minute), 30*time.Minute)
 	if _, err := quotaRecoveryCooldownUntil(
-		map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "Mars/Olympus"}},
-		"oauth", "seed-c", now); err == nil || !strings.Contains(err.Error(), "timezone 无效") {
+		map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "Mars/Olympus"}},
+		"api_key", "seed-c", now); err == nil || !strings.Contains(err.Error(), "timezone 无效") {
 		t.Fatalf("非法时区冷却 = %v", err)
 	}
 }
@@ -905,6 +906,21 @@ func TestW1ESystemQuotaRuleTextArms(t *testing.T) {
 	}
 }
 
+// TestW1ESystemQuotaRateLimitedStableCodes 钉住 Kimi 的 429 语义：余额不足是
+// 429 exceeded_current_quota_error（稳定额度码命中）；普通限流 rate_limit_reached_error
+// 与服务端过载 engine_overloaded_error 不得命中额度不足规则。
+func TestW1ESystemQuotaRateLimitedStableCodes(t *testing.T) {
+	if !systemInsufficientQuotaRuleMatches(http.StatusTooManyRequests, "exceeded_current_quota_error", "", "") {
+		t.Fatal("429 exceeded_current_quota_error 必须命中额度不足规则")
+	}
+	if systemInsufficientQuotaRuleMatches(http.StatusTooManyRequests, "rate_limit_reached_error", "", "") {
+		t.Fatal("429 rate_limit_reached_error 是普通限流，不得命中额度不足规则")
+	}
+	if systemInsufficientQuotaRuleMatches(http.StatusTooManyRequests, "engine_overloaded_error", "", "") {
+		t.Fatal("429 engine_overloaded_error 是过载，不得命中额度不足规则")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // 载荷摘要与诊断脱敏
 // ---------------------------------------------------------------------------
@@ -1075,31 +1091,15 @@ func TestW1EDecideArms(t *testing.T) {
 	}
 	w1eAssertWithin(t, decision.CooldownUntil, w1ePolicyClock().Add(90*time.Minute), 30*time.Minute)
 
-	// oauth 账户：不提取 hint（模式为空），默认每日 0 点边界。
-	oauth := errorPolicyAccount(nil)
-	oauth.Type = "oauth"
-	hintBody := `{"error":{"code":"insufficient_quota","reset_at":1790000000}}`
-	decision, err = service.Decide(oauth, http.StatusPaymentRequired, nil, hintBody, w1eParsedBody(t, hintBody), settings)
-	if err != nil || decision == nil {
-		t.Fatalf("oauth 系统决策 = %+v/%v", decision, err)
-	}
-	if decision.QuotaRecoveryMode != "" || decision.QuotaRecoveryHintSource != "" {
-		t.Fatalf("oauth 不得提取 hint：%+v", decision)
-	}
-	if !w1eParseUntil(t, decision.CooldownUntil).After(w1ePolicyClock()) {
-		t.Fatalf("oauth 冷却必须在未来：%s", decision.CooldownUntil)
-	}
-
-	// google_oauth + google_oauth daily 5 点策略：边界 9 月 2 日 05:00 ± 30 分钟。
-	google := errorPolicyAccount(map[string]any{"quota_recovery_policy": map[string]any{
+	// 账户类型维度删除：quota_recovery_policy 只接受 api_key；残留的
+	// oauth/google_oauth 键按未知字段拒绝（写入侧 NormalizeQuotaRecoveryPolicy
+	// 同一校验）。
+	legacyTypePolicy := errorPolicyAccount(map[string]any{"quota_recovery_policy": map[string]any{
 		"google_oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(5)},
 	}})
-	google.Type = "google_oauth"
-	decision, err = service.Decide(google, http.StatusPaymentRequired, nil, quotaBody, w1eParsedBody(t, quotaBody), settings)
-	if err != nil || decision == nil {
-		t.Fatalf("google_oauth 系统决策 = %+v/%v", decision, err)
+	if _, err := service.Decide(legacyTypePolicy, http.StatusPaymentRequired, nil, quotaBody, w1eParsedBody(t, quotaBody), settings); err == nil || !strings.Contains(err.Error(), "google_oauth 不受支持") {
+		t.Fatalf("legacy 类型键策略决策 = %v, want google_oauth 不受支持", err)
 	}
-	w1eAssertWithin(t, decision.CooldownUntil, time.Date(2026, 9, 2, 5, 0, 0, 0, time.UTC), 30*time.Minute)
 
 	// 403 + 供应商 reset 头：hint 来源 provider_header。
 	resetHeader := http.Header{"X-Quota-Reset-At": []string{"1790000000"}}

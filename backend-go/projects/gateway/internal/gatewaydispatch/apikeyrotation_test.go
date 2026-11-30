@@ -54,7 +54,6 @@ func poolAccount(id, providerCode, protocolCode, protocolVersion string, credent
 	account := AccountCandidate{
 		ID:              id,
 		Name:            "账号 " + id,
-		Type:            "api_key",
 		Status:          "active",
 		VendorCode:      providerCode,
 		ProtocolCode:    protocolCode,
@@ -369,30 +368,27 @@ func TestAccountAPIKeyPoolIsolationMatrix(t *testing.T) {
 	twoKeys := []string{"k0", "k1"}
 	cases := []struct {
 		name            string
-		accountType     string
 		providerCode    string
 		protocolCode    string
 		protocolVersion string
 		keys            []string
 		want            bool
 	}{
-		{name: "openai api_key 池", accountType: "api_key", providerCode: "gpt", keys: twoKeys, want: true},
-		{name: "gpt api_key 池", accountType: "api_key", providerCode: "GPT", keys: twoKeys, want: true},
-		{name: "deepseek 池（修复前不隔离）", accountType: "api_key", providerCode: "deepseek", keys: twoKeys, want: true},
-		{name: "glm 池（修复前不隔离）", accountType: "api_key", providerCode: "glm", keys: twoKeys, want: true},
-		{name: "gemini 池（修复前不隔离）", accountType: "api_key", providerCode: "gemini", keys: twoKeys, want: true},
-		{name: "anthropic 供应商池（修复前不隔离）", accountType: "api_key", providerCode: "anthropic", keys: twoKeys, want: true},
-		{name: "anthropic 协议 profile 池（修复前不隔离）", accountType: "api_key", providerCode: "vendor-x", protocolCode: "anthropic", protocolVersion: "v1", keys: twoKeys, want: true},
-		{name: "anthropic 协议版本不符", accountType: "api_key", providerCode: "vendor-x", protocolCode: "anthropic", protocolVersion: "v2", keys: twoKeys, want: false},
-		{name: "不受支持供应商", accountType: "api_key", providerCode: "unknown-vendor", keys: twoKeys, want: false},
-		{name: "单 Key 不隔离", accountType: "api_key", providerCode: "deepseek", keys: []string{"k0"}, want: false},
-		{name: "oauth 类型不入池判定（旧 gpt+openai+OAuth 分支废弃）", accountType: "oauth", providerCode: "gpt", protocolCode: "openai", protocolVersion: "v1", keys: twoKeys, want: false},
-		{name: "去重后单 Key 不隔离", accountType: "api_key", providerCode: "gpt", keys: []string{" k1 ", "k1"}, want: false},
+		{name: "openai api_key 池", providerCode: "gpt", keys: twoKeys, want: true},
+		{name: "gpt api_key 池", providerCode: "GPT", keys: twoKeys, want: true},
+		{name: "deepseek 池（修复前不隔离）", providerCode: "deepseek", keys: twoKeys, want: true},
+		{name: "glm 池（修复前不隔离）", providerCode: "glm", keys: twoKeys, want: true},
+		{name: "gemini 池（修复前不隔离）", providerCode: "gemini", keys: twoKeys, want: true},
+		{name: "anthropic 供应商池（修复前不隔离）", providerCode: "anthropic", keys: twoKeys, want: true},
+		{name: "anthropic 协议 profile 池（修复前不隔离）", providerCode: "vendor-x", protocolCode: "anthropic", protocolVersion: "v1", keys: twoKeys, want: true},
+		{name: "anthropic 协议版本不符", providerCode: "vendor-x", protocolCode: "anthropic", protocolVersion: "v2", keys: twoKeys, want: false},
+		{name: "不受支持供应商", providerCode: "unknown-vendor", keys: twoKeys, want: false},
+		{name: "单 Key 不隔离", providerCode: "deepseek", keys: []string{"k0"}, want: false},
+		{name: "去重后单 Key 不隔离", providerCode: "gpt", keys: []string{" k1 ", "k1"}, want: false},
 	}
 	for _, testCase := range cases {
 		credentials := poolCredentials(testCase.keys, "", nil)
 		account := poolAccount("acc-matrix", testCase.providerCode, testCase.protocolCode, testCase.protocolVersion, credentials)
-		account.Type = testCase.accountType
 		entries := accountApiKeyEntries(testRotationSecret, credentials)
 		if got := isAccountApiKeyPoolIsolationEnabled(account, entries); got != testCase.want {
 			t.Fatalf("%s: isAccountApiKeyPoolIsolationEnabled = %v，期望 %v", testCase.name, got, testCase.want)

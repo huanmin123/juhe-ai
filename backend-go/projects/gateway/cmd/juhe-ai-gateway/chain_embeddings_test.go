@@ -109,7 +109,6 @@ func TestChainEmbeddingsRequestPartsPassThrough(t *testing.T) {
 	account := gatewaydispatch.AccountCandidate{
 		VendorCode:   "openai",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://api.openai.com/v1",
 		APIKey:       "sk-test",
 	}
@@ -129,7 +128,7 @@ func TestChainEmbeddingsRequestPartsPassThrough(t *testing.T) {
 
 func TestChainEmbeddingsRequestPartsEmptyBody(t *testing.T) {
 	driver := newChainProviderDriver()
-	account := gatewaydispatch.AccountCandidate{VendorCode: "openai", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://api.openai.com/v1", APIKey: "sk-test"}
+	account := gatewaydispatch.AccountCandidate{VendorCode: "openai", ProtocolCode: "openai", BaseURL: "https://api.openai.com/v1", APIKey: "sk-test"}
 	req := newEmbeddingsTestRequest(t, "/v1/embeddings", "")
 	_, ok, err := driver.chainEmbeddingsRequestParts(req, account)
 	if !ok || err == nil {
@@ -139,7 +138,7 @@ func TestChainEmbeddingsRequestPartsEmptyBody(t *testing.T) {
 
 func TestChainEmbeddingsMultimodalNotIntercepted(t *testing.T) {
 	driver := newChainProviderDriver()
-	account := gatewaydispatch.AccountCandidate{VendorCode: "volcengine", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: "vk"}
+	account := gatewaydispatch.AccountCandidate{VendorCode: "volcengine", ProtocolCode: "openai", BaseURL: "https://ark.cn-beijing.volces.com/api/v3", APIKey: "vk"}
 	req := newEmbeddingsTestRequest(t, "/v1/embeddings/multimodal", `{"model":"doubao-embedding-vision-251215","input":[]}`)
 	_, ok, err := driver.chainEmbeddingsRequestParts(req, account)
 	if err != nil || ok {

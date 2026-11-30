@@ -41,6 +41,7 @@ assert.match(viewSource, /aria-haspopup="dialog"[\s\S]*:aria-expanded="openMetaA
 assert.match(viewSource, /<\/header>\s*<AiHealthStatusBar class="ai-health-account-status"/, '单张账户卡片必须固定两行：标题行后直接是状态条')
 assert.doesNotMatch(viewSource, /ai-health-account-meta/, '检查明细不得再占用独立信息行')
 assert.doesNotMatch(viewSource, /ai-health-range-labels/, '状态条下方不得再展示起止日期')
+assert.match(viewSource, /\.ai-health-meta-descriptions\s*\{[^}]*width:\s*320px;[^}]*max-width:\s*calc\(100vw - 32px\);/, '悬浮描述必须限制宽度，避免 descriptions 百分比宽度撑满视口')
 assert.match(viewSource, /status === 'quality_isolated'\) return '质量隔离'/, '健康监控必须使用标准质量隔离文案')
 assert.match(viewSource, /\.ai-health-content\s*\{[^}]*min-height:\s*0;[^}]*flex:\s*1 1 auto;[^}]*overflow-y:\s*auto;/, '账户列表必须自适应剩余高度并内部滚动')
 assert.doesNotMatch(viewSource, /\.ai-health-page-card\s*\{[^}]*min-height:/, '页面不得覆盖通用响应式卡片高度')

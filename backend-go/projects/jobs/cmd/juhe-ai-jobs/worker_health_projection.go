@@ -87,7 +87,7 @@ func (a *workerAssembly) wireHealthOutcomeProjector(getenv func(string) string, 
 	}
 	// B4：账户运行态版本栅栏（状态 PG 提交后递增共享序号）。未配置 Redis
 	// 时保持既有 60s 可见性窗口。
-	stateClient, _, stateErr := a.oauthCrossProcessState()
+	stateClient, _, stateErr := a.crossProcessState()
 	if stateErr != nil {
 		_ = business.close()
 		_ = hourly.close()
@@ -149,5 +149,5 @@ func accountStateVersionBumperOrNil(client *crossprocessstate.Client) accounthea
 	if client == nil {
 		return nil
 	}
-	return oauthRuntimeStateBumper{client: client}
+	return runtimeStateBumper{client: client}
 }

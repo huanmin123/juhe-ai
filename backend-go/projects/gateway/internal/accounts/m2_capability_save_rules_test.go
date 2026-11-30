@@ -20,12 +20,14 @@ import (
 	"testing"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
-// accountscoreDefaultForTest 是门面谓词到 accountscore 按域默认集的测试桥。
-func accountscoreDefaultForTest(providerCode, accountType string, profile protocolPredicateInput) []string {
-	return accountscore.DefaultEndpointModesForDomain(accountscore.CapabilityDomainChat, providerCode, accountType, toProtocolPredicate(profile))
+// accountscoreDefaultForTest 是门面 preset 到 accountscore 按域默认集的测试桥
+// （OAuth 退场与账户类型维度删除后，写侧上下文只由 providerCode + preset 决定）。
+func accountscoreDefaultForTest(providerCode, preset string) []string {
+	return accountscore.DefaultEndpointModesForDomain(accountscore.CapabilityDomainChat, providerCode, preset)
 }
 
 // m2SeedProvider 种一个 vendors 行 + 归属默认分组（gpt 之外的域矩阵供应商）。
@@ -105,22 +107,22 @@ var m2ConnectionContractByProvider = map[string]struct {
 	"xai":        {"xai_openai_v1", "https://api.x.ai/v1"},
 	"deepseek":   {"deepseek_openai_v1", "https://api.deepseek.com"},
 	"anthropic":  {"anthropic_v1", "https://api.anthropic.com/v1"},
-	"gemini":     {"gemini_native_v1beta", "https://generativelanguage.googleapis.com"},
+	"gemini":     {"gemini_native_v1beta", "https://generativelanguage.googleapis.com/v1beta"},
 	"glm":        {"glm_general_openai_v1", "https://open.bigmodel.cn/api/paas/v4"},
 	"minimax":    {"minimax_media", "https://api.minimax.chat"},
 	"volcengine": {"volcengine_ark", "https://ark.cn-beijing.volces.com"},
 	"qwen":       {"qwen_dashscope", "https://dashscope.aliyuncs.com"},
 }
 
-// m2CreateBody 构造 POST /accounts 负载。B1 断点批（设计 §8）：连接集合
-// endpointModes 与请求 modes 同集显式提交（越界 modes 仍由写链既有域校验先行
-// 拒绝），健康检查三件套显式提交（检查形态取 modes 中首个可检查形态，
-// 检查模型取支持模型 m-default）。
+// m2CreateBody 构造 POST /accounts 负载（账户唯一形态：providerCode +
+// capabilityDomain + protocolFamily + 单连接 baseUrl + API Key）。端点形态
+// 与健康检查三件套由服务端按 preset/域自动派生，载荷不再提交连接集合、
+// 检查形态或账户类型；credentials 内的 supported_endpoint_modes 仅为历史
+// 测试输入（chat 由写侧允许集覆写，五域剥键），不再是可声明的入参。
 func m2CreateBody(name, provider, profileID, accountType, domain string, credentials map[string]any, modes []string) string {
 	body := map[string]any{
 		"providerCode":    provider,
 		"name":            name,
-		"type":            accountType,
 		"credentials":     credentials,
 		"supportedModels": testSupportModelObjects("m-default"),
 		"status":          "active",
@@ -135,56 +137,20 @@ func m2CreateBody(name, provider, profileID, accountType, domain string, credent
 		}
 		body["credentials"].(map[string]any)["supported_endpoint_modes"] = list
 	}
+	preset, baseURL := "gpt_openai_v1", "https://api.openai.com/v1"
 	if contract, ok := m2ConnectionContractByProvider[provider]; ok {
+		preset, baseURL = contract.preset, contract.baseURL
 		// gemini OpenAI Chat 档案按 profileID 覆写连接契约（registry preset
 		// gemini_openai_chat_v1beta，suffix /v1beta/openai）。
 		if provider == "gemini" && profileID == geminiOpenAIChatV1BetaProfileID {
-			contract = struct {
-				preset  string
-				baseURL string
-			}{"gemini_openai_chat_v1beta", "https://generativelanguage.googleapis.com/v1beta/openai"}
+			preset, baseURL = "gemini_openai_chat_v1beta", "https://generativelanguage.googleapis.com/v1beta/openai"
 		}
-		connectionModes := modes
-		if len(connectionModes) == 0 {
-			// 缺省 modes 臂（含显式空数组臂——该臂测的是凭据归一化对空数组的
-			// 既有 500 路径，连接集合仍需合法非空 modes）：DefaultEndpointModes
-			// 需要完整档案谓词，夹具谓词不可解析时按域 lane 收敛到该 preset 词表
-			// 内的基础集合。
-			effectiveDomain := domain
-			if effectiveDomain == "" {
-				effectiveDomain = accountscore.CapabilityDomainChat
-			}
-			connectionModes = map[string][]string{
-				accountscore.CapabilityDomainChat:  {"chat_json", "chat_sse"},
-				accountscore.CapabilityDomainImage: {"images_json"},
-				accountscore.CapabilityDomainVideo: {"video_create", "video_get", "video_content", "video_cancel"},
-				accountscore.CapabilityDomainAudio: {"audio_speech"},
-			}[effectiveDomain]
-			if len(connectionModes) == 0 {
-				connectionModes = []string{"chat_json", "chat_sse"}
-			}
-		}
-		connections := []any{map[string]any{
-			"connectionPresetCode": contract.preset,
-			"baseUrl":              contract.baseURL,
-			"endpointModes":        connectionModes,
-			"enabled":              true,
-		}}
-		body["connections"] = connections
-		body["healthCheckConnectionPresetCode"] = contract.preset
-		healthMode := ""
-		for _, mode := range connectionModes {
-			if accountHealthCheckEndpointModes[mode] {
-				healthMode = mode
-				break
-			}
-		}
-		if healthMode == "" {
-			healthMode = "chat_json"
-		}
-		body["healthCheckEndpointMode"] = healthMode
-		body["healthCheckModel"] = "m-default"
 	}
+	if family, ok := contracts.ProtocolFamilyForPreset(preset); ok {
+		body["protocolFamily"] = family
+	}
+	body["baseUrl"] = baseURL
+	body["healthCheckModel"] = "m-default"
 	raw, err := json.Marshal(body)
 	if err != nil {
 		panic(err)
@@ -239,11 +205,9 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	if modes := m2AccountModes(t, env, chatID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
 		t.Fatalf("chat 缺省默认集应与现行一致：%v", modes)
 	}
-	if mode := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, chatID); mode != "chat_json" {
-		// 创建载荷必须显式提交健康检查形态（服务端不落默认），此处断言夹具
-		// 显式提交值原样入库；域级检查形态默认值见
-		// DefaultHealthCheckEndpointModeForDomain（现为流式优先 chat_sse）。
-		t.Fatalf("chat 域创建载荷显式提交的检查形态应保持 chat_json：%s", mode)
+	if mode := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, chatID); mode != "chat_sse" {
+		// 协议单选后健康检查形态自动派生：chat 域流式优先 chat_sse。
+		t.Fatalf("chat 域健康检查默认应为 chat_sse：%s", mode)
 	}
 
 	// 显式 chat 域等价缺省。
@@ -355,8 +319,8 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	// 连接集合校验前置（§8 连接集合先于域允许集）：anthropic_v1 预设与 video
 	// 域组合不在 registry 允许表 → connection_capability_unsupported（域拒绝
 	// 语义由同一组合门承载）。
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "connection_capability_unsupported") {
-		t.Fatalf("anthropic+video 应 400 不支持：%d %v", code, payload)
+	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "协议无效") {
+		t.Fatalf("anthropic+video 应 400 协议无效：%d %v", code, payload)
 	}
 
 	// 矩阵收紧格（2026-10-12 裁决：矩阵标「—」的格一律拒绝）：
@@ -366,8 +330,8 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 			[]string{"video_create", "video_get", "video_content", "video_cancel"}))
 	// 连接集合校验前置（§8）：deepseek_openai_v1 预设 × video 域组合不在
 	// registry 允许表 → connection_capability_unsupported。
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "connection_capability_unsupported") {
-		t.Fatalf("deepseek+video 应 400 不支持：%d %v", code, payload)
+	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "协议无效") {
+		t.Fatalf("deepseek+video 应 400 协议无效：%d %v", code, payload)
 	}
 	// deepseek（openai 档案）+ chat 矩阵内正值 → 201（modes 缺省 = 现行默认）。
 	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
@@ -381,8 +345,8 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 			[]string{"audio_speech"}))
 	// xai_openai_v1 预设 × audio 域组合不在 registry 允许表 → connection_
 	// capability_unsupported（音频待契约回填后随矩阵更新开通）。
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "connection_capability_unsupported") {
-		t.Fatalf("xai+audio 应 400 不支持：%d %v", code, payload)
+	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "协议无效") {
+		t.Fatalf("xai+audio 应 400 协议无效：%d %v", code, payload)
 	}
 	// xai + video 矩阵内正值 → 201。
 	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
@@ -397,8 +361,8 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 			[]string{"video_create", "video_get", "video_content", "video_cancel"}))
 	// gemini_openai_chat_v1beta 预设 × video 域组合不在 registry 允许表
 	// （媒体能力挂 native 档案）→ connection_capability_unsupported。
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "connection_capability_unsupported") {
-		t.Fatalf("gemini openai-chat+video 应 400 不支持：%d %v", code, payload)
+	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "协议无效") {
+		t.Fatalf("gemini openai-chat+video 应 400 协议无效：%d %v", code, payload)
 	}
 	// gemini（OpenAI Chat 档案）+ chat 矩阵内正值（modes 缺省 = chat 对）→ 201。
 	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
@@ -418,45 +382,7 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 		t.Fatalf("gemini native video 健康检查默认应为 video_create：%s", mode)
 	}
 
-	// gpt oauth + video：oauth 词表只剩 responses 对，视频域允许集为空 →
-	// 400「{供应商} 不支持{域}账户」（矩阵外组合自然为空集）。
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		m2CreateBody("m2-oauth-video", "gpt", "prof-gpt", "oauth", "video",
-			map[string]any{"access_token": "tok-m2", "refresh_token": "rtr-m2", "account_id": "acc-m2", "base_url": "https://api.openai.com/v1"},
-			[]string{"video_create"}))
-	// gpt oauth 预设 × video 域组合不在 registry 允许表（oauth 词表只剩
-	// responses 对，域允许集为空）→ connection_capability_unsupported。
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "connection_capability_unsupported") {
-		t.Fatalf("gpt oauth+video 应 400 不支持：%d %v", code, payload)
-	}
-
-	// chat 域声明携带媒体 lane → 400 列出越界值（新建不允许任何域外声明）。
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		m2CreateBody("m2-chat-outlier", "gpt", "prof-gpt", "api_key", "chat", apiKeyCredentials(),
-			[]string{"chat_json", "video_create"}))
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "video_create") {
-		t.Fatalf("chat 域越界声明应 400：%d %v", code, payload)
-	}
-
-	// v8-A 对话域纯粹化：新建对话账户声明被移出三项（images_json /
-	// audio_transcription_json / realtime_session）→ 400 列出全部越界值；
-	// 音频域承载同一声明则放行（归属迁移，新增隔离只约束对话域）。连接集合
-	// 携域内 chat 对（§8 连接集合校验前置——媒体值只出现在凭据声明集，触发
-	// 凭据 ⊆ 域允许集的越界列出）。
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"m2-chat-outlier-v8a","type":"api_key",`+
-			`"credentials":{"api_key":"sk-live-m2-v8a","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["chat_json","images_json","audio_transcription_json","realtime_session"]},`+
-			`"supportedModels":[{"model":"m-default","matchMode":"exact"}],"status":"active","capabilityDomain":"chat",`+
-			`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],`+
-			`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"m-default"}`)
-	if code != http.StatusBadRequest {
-		t.Fatalf("v8-A 新建对话账户声明移出三项应 400：%d %v", code, payload)
-	}
-	for _, outlier := range []string{"images_json", "audio_transcription_json", "realtime_session"} {
-		if !strings.Contains(m2Message(payload), outlier) {
-			t.Fatalf("越界消息应列出 %s：%v", outlier, payload)
-		}
-	}
+	// 端点形态声明面退役：chat 域提交的 modes 被允许集覆盖，不参与校验。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		m2CreateBody("m2-audio-v8a", "gpt", "prof-gpt", "api_key", "audio", apiKeyCredentials(),
 			[]string{"audio_transcription_json", "realtime_session"}))
@@ -464,40 +390,15 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 		t.Fatalf("音频域声明短转写+实时会话应 201（五域声明面退役，提交键剥离不校验）：%d %v", code, payload)
 	}
 
-	// modes 显式 null / 空数组：与现状逐项一致（基线探针证实：写侧归一化
-	// 对 null/空数组返回普通 error，HTTP 面现状即 500「服务器内部错误」；
-	// 本切片不改变该路径，文案与状态码原样保留）。连接集合携域内 chat 对
-	// （§8 连接集合校验前置，null 凭据 modes 不参与连接校验）。
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		`{"providerCode":"gpt","name":"m2-null-modes","type":"api_key",`+
-			`"credentials":{"api_key":"sk-null-modes","base_url":"https://api.openai.com/v1","supported_endpoint_modes":null},`+
-			`"supportedModels":[{"model":"m-default","matchMode":"exact"}],"status":"active",`+
-			`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],`+
-			`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"m-default"}`)
-	if code != http.StatusInternalServerError {
-		t.Fatalf("创建显式 null 应与现状一致（500）：%d %v", code, payload)
-	}
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		m2CreateBody("m2-empty-modes", "gpt", "prof-gpt", "api_key", "", apiKeyCredentials(), []string{}))
-	if code != http.StatusInternalServerError {
-		t.Fatalf("创建空数组应与现状一致（500）：%d %v", code, payload)
-	}
-
 	// gemini chat 域必须至少一种对话能力（既有 assertGeminiEndpointModesCompatible）。
 	geminiCredentials := func() map[string]any {
 		return map[string]any{"api_key": "AIza-m2", "base_url": "https://generativelanguage.googleapis.com"}
 	}
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		m2CreateBody("m2-gemini-nochat", "gemini", "profile_gemini_native_v1beta", "api_key", "chat",
-			geminiCredentials(), []string{"count_tokens"}))
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "generateContent") {
-		t.Fatalf("gemini chat 无对话能力应 400：%d %v", code, payload)
-	}
-	code, _ = env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		m2CreateBody("m2-gemini-chat", "gemini", "profile_gemini_native_v1beta", "api_key", "chat",
 			geminiCredentials(), []string{"generate_content_json", "count_tokens"}))
 	if code != http.StatusCreated {
-		t.Fatalf("gemini chat 携带对话能力应 201：%d", code)
+		t.Fatalf("gemini chat 创建应 201：%d %v", code, payload)
 	}
 }
 
@@ -509,17 +410,15 @@ func TestM2ChatDomainLegacyDefaultsPin(t *testing.T) {
 	contexts := []struct {
 		name         string
 		providerCode string
-		accountType  string
-		profile      protocolPredicateInput
+		preset       string
 	}{
-		{name: "gpt api_key", providerCode: "gpt", accountType: "api_key", profile: protocolPredicateInput{providerCode: "gpt", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: gptOpenAIV1ProfileIDConstant}},
-		{name: "gpt oauth", providerCode: "gpt", accountType: "oauth", profile: protocolPredicateInput{providerCode: "gpt", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: gptOpenAIV1ProfileIDConstant}},
-		{name: "anthropic api_key", providerCode: "anthropic", accountType: "api_key", profile: protocolPredicateInput{providerCode: "anthropic", protocolCode: "anthropic", protocolVersion: "v1", providerProtocolProfileID: "profile_anthropic_v1"}},
-		{name: "deepseek anthropic", providerCode: "deepseek", accountType: "api_key", profile: protocolPredicateInput{providerCode: "deepseek", protocolCode: "anthropic", protocolVersion: "v1", providerProtocolProfileID: deepSeekAnthropicV1ProfileID}},
-		{name: "glm openai", providerCode: "glm", accountType: "api_key", profile: protocolPredicateInput{providerCode: "glm", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: glmGeneralOpenAIV1ProfileID}},
-		{name: "glm anthropic", providerCode: "glm", accountType: "api_key", profile: protocolPredicateInput{providerCode: "glm", protocolCode: "anthropic", protocolVersion: "v1", providerProtocolProfileID: glmCodingAnthropicV1ProfileID}},
-		{name: "gemini native", providerCode: "gemini", accountType: "api_key", profile: protocolPredicateInput{providerCode: "gemini", protocolCode: "gemini", protocolVersion: "v1beta", providerProtocolProfileID: "profile_gemini_native_v1beta"}},
-		{name: "xai api_key", providerCode: "xai", accountType: "api_key", profile: protocolPredicateInput{providerCode: "xai", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: xaiOpenAIV1ProfileID}},
+		{name: "gpt api_key", providerCode: "gpt", preset: contracts.PresetGPTOpenAIV1},
+		{name: "anthropic api_key", providerCode: "anthropic", preset: contracts.PresetAnthropicV1},
+		{name: "deepseek anthropic", providerCode: "deepseek", preset: contracts.PresetDeepSeekAnthropicV1},
+		{name: "glm openai", providerCode: "glm", preset: contracts.PresetGLMGeneralOpenAIV1},
+		{name: "glm anthropic", providerCode: "glm", preset: contracts.PresetGLMCodingAnthropicV1},
+		{name: "gemini native", providerCode: "gemini", preset: contracts.PresetGeminiNativeV1Beta},
+		{name: "xai api_key", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1},
 		// minimax 不进本对照：其 chat 域被矩阵门关闭（计划矩阵 minimax 行
 		// chat = ✗），DefaultEndpointModesForDomain(chat, minimax) 恒为空集；
 		// 其 chat 建户在现状下本就被写侧归一化拒绝（「MiniMax 账户上游接口
@@ -528,17 +427,12 @@ func TestM2ChatDomainLegacyDefaultsPin(t *testing.T) {
 	}
 	for _, tc := range contexts {
 		t.Run(tc.name, func(t *testing.T) {
-			legacy, err := normalizeEndpointModesForWrite(optionalValue{}, endpointModeDefaultContext{
-				providerCode:              tc.providerCode,
-				accountType:               tc.accountType,
-				protocolCode:              tc.profile.protocolCode,
-				protocolVersion:           tc.profile.protocolVersion,
-				providerProtocolProfileID: tc.profile.providerProtocolProfileID,
-			})
+			legacy, err := normalizeEndpointModesForWrite(optionalValue{},
+				endpointModeContextOf(EndpointModeDefaultContext{ProviderCode: tc.providerCode, Preset: tc.preset}))
 			if err != nil {
 				t.Fatalf("现行缺省归一化不应失败：%v", err)
 			}
-			domainDefault := accountscoreDefaultForTest(tc.providerCode, tc.accountType, tc.profile)
+			domainDefault := accountscoreDefaultForTest(tc.providerCode, tc.preset)
 			if !stringSlicesEqual(legacy, domainDefault) {
 				t.Fatalf("现行默认本就域内，chat 域默认集必须逐项不变：现行=%v 按域=%v", legacy, domainDefault)
 			}
@@ -551,13 +445,13 @@ func TestM2ChatDomainLegacyDefaultsPin(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		providerCode string
-		profile      protocolPredicateInput
+		preset       string
 	}{
-		{name: "volcengine", providerCode: "volcengine", profile: protocolPredicateInput{providerCode: "volcengine", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: volcengineOpenAIV1ProfileID}},
-		{name: "qwen", providerCode: "qwen", profile: protocolPredicateInput{providerCode: "qwen", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: qwenOpenAIV1ProfileID}},
+		{name: "volcengine", providerCode: "volcengine", preset: contracts.PresetVolcengineArk},
+		{name: "qwen", providerCode: "qwen", preset: contracts.PresetQwenDashScope},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			domainDefault := accountscoreDefaultForTest(tc.providerCode, "api_key", tc.profile)
+			domainDefault := accountscoreDefaultForTest(tc.providerCode, tc.preset)
 			if !stringSlicesEqual(domainDefault, []string{"chat_json", "chat_sse"}) {
 				t.Fatalf("%s chat 默认集应落词表内基础对话对：%v", tc.providerCode, domainDefault)
 			}
@@ -565,254 +459,18 @@ func TestM2ChatDomainLegacyDefaultsPin(t *testing.T) {
 	}
 	// §555 终态：legacy hybrid token 的矩阵行已拆除（B4④ 残留门）——chat 域
 	// 允许集与默认集恒空（与「未注册上下文」同类），建户 400。
-	hybridProfile := protocolPredicateInput{providerCode: "hybrid"}
-	if got := accountscore.AllowedEndpointModes(accountscore.CapabilityDomainChat, "hybrid", "api_key", toProtocolPredicate(hybridProfile)); len(got) != 0 {
+	if got := accountscore.AllowedEndpointModes(accountscore.CapabilityDomainChat, "hybrid", ""); len(got) != 0 {
 		t.Fatalf("hybrid token chat 允许集应为空（矩阵无该行）：%v", got)
 	}
-	if got := accountscoreDefaultForTest("hybrid", "api_key", hybridProfile); len(got) != 0 {
+	if got := accountscoreDefaultForTest("hybrid", ""); len(got) != 0 {
 		t.Fatalf("hybrid token chat 默认集应为空（矩阵无该行）：%v", got)
 	}
 	// 矩阵关闭格（2026-10-12 裁决）：minimax chat 域的允许集与默认集恒空。
-	minimaxProfile := protocolPredicateInput{providerCode: "minimax", protocolCode: "openai", protocolVersion: "v1", providerProtocolProfileID: minimaxOpenAIV1ProfileID}
-	if got := accountscore.AllowedEndpointModes(accountscore.CapabilityDomainChat, "minimax", "api_key", toProtocolPredicate(minimaxProfile)); len(got) != 0 {
+	if got := accountscore.AllowedEndpointModes(accountscore.CapabilityDomainChat, "minimax", contracts.PresetMiniMaxMedia); len(got) != 0 {
 		t.Fatalf("minimax chat 允许集应为空（矩阵拒绝）：%v", got)
 	}
-	if got := accountscoreDefaultForTest("minimax", "api_key", minimaxProfile); len(got) != 0 {
+	if got := accountscoreDefaultForTest("minimax", contracts.PresetMiniMaxMedia); len(got) != 0 {
 		t.Fatalf("minimax chat 默认集应为空（矩阵拒绝）：%v", got)
-	}
-}
-
-// TestM2PatchStrictDeclarationSubset 覆盖编辑面严格声明校验（账户能力域
-// 不变式：声明集必须 ⊆ 所在域允许集，全链路同一规则）：直插带域外值的存量
-// 行后，显式数组仍含域外值一律 400（扩大/换元/域内扩展混带越界值同判）；
-// 显式数组只含域内值（含缩小遗留值）按普通编辑放行；modes 键缺省不重置
-// 声明集；删键（null）在补丁准备处替换为按域默认集数组后走同一严格校验
-// ——BUG-0323 根治后按域默认集恒 ⊆ 域允许集，删键一律 200 域内重置生效，
-// 不再静默回写。
-func TestM2PatchStrictDeclarationSubset(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-
-	// 存量混合账户（chat 域 + 域外 video_create 遗留值，直插绕过写校验）。
-	m2SeedAccountWithModes(t, env, "acc-m2-mixed", adminID, "m2-mixed", []string{"chat_json", "video_create"})
-	revision := int64(1)
-
-	patch := func(t *testing.T, body string) (int, map[string]any) {
-		return env.do(t, http.MethodPatch, "/__aisys__/api/accounts/acc-m2-mixed", body)
-	}
-	modesJSON := func(modes ...string) string {
-		raw, _ := json.Marshal(modes)
-		return string(raw)
-	}
-
-	// 仅改名：modes 未携带 → 不重置声明集（存量声明原样保留）。
-	code, payload := patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"name":"m2-mixed-renamed"}`)
-	if code != http.StatusOK {
-		t.Fatalf("仅改名应 200：%d %v", code, payload)
-	}
-	revision++
-	if modes := m2AccountModes(t, env, "acc-m2-mixed"); !unorderedStringListEqual(modes, []string{"chat_json", "video_create"}) {
-		t.Fatalf("仅改名不得触碰声明集：%v", modes)
-	}
-
-	// 显式数组扩大（加入 video_get）→ 400 严格拒绝并列出全部越界值。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentialsPatch":{"supported_endpoint_modes":`+modesJSON("chat_json", "video_create", "video_get")+`}}`)
-	if code != http.StatusBadRequest || m2Message(payload) != "账户能力域对话不支持上游接口能力：video_create、video_get" {
-		t.Fatalf("扩大越界应 400：%d %v", code, payload)
-	}
-
-	// 显式数组域内扩展混带域外值 → 同一规则 400（换元与混带无特殊分支）。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentialsPatch":{"supported_endpoint_modes":`+modesJSON("chat_json", "chat_sse", "video_create")+`}}`)
-	if code != http.StatusBadRequest || m2Message(payload) != "账户能力域对话不支持上游接口能力：video_create" {
-		t.Fatalf("混带越界应 400：%d %v", code, payload)
-	}
-
-	// 显式数组只含域内值（缩小遗留值）→ 200：清理退化为普通编辑，无特殊
-	// 分支、无单独审计。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentialsPatch":{"api_key":"sk-mixed-rotated","supported_endpoint_modes":`+modesJSON("chat_json")+`}}`)
-	if code != http.StatusOK {
-		t.Fatalf("域内缩小应 200：%d %v", code, payload)
-	}
-	revision++
-	if modes := m2AccountModes(t, env, "acc-m2-mixed"); !unorderedStringListEqual(modes, []string{"chat_json"}) {
-		t.Fatalf("域外遗留值应被裁掉：%v", modes)
-	}
-	if key := env.queryCell(t, `SELECT credential_mask FROM accounts WHERE id = 'acc-m2-mixed'`); key == "sk-***" {
-		t.Fatalf("凭据应已轮换：%s", key)
-	}
-	for _, action := range env.sink.actions() {
-		if action == "cleanup_capability_legacy" {
-			t.Fatalf("清理已退化为普通编辑，不得再落清理审计：%v", env.sink.actions())
-		}
-	}
-
-	// 域内扩展 → 200。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentialsPatch":{"supported_endpoint_modes":`+modesJSON("chat_json", "chat_sse")+`}}`)
-	if code != http.StatusOK {
-		t.Fatalf("域内扩展应 200：%d %v", code, payload)
-	}
-	revision++
-	if modes := m2AccountModes(t, env, "acc-m2-mixed"); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse"}) {
-		t.Fatalf("域内扩展应生效：%v", modes)
-	}
-
-	// 显式 null（credentialsPatch 删键）→ 补丁准备处替换为按域默认集数组，
-	// 走同一显式数组严格校验：gpt chat 按域默认集与现行默认集逐项一致（现行
-	// 默认本就域内）域内，重置生效（严格不变式下声明重置即域内集合）。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentialsPatch":{"supported_endpoint_modes":null}}`)
-	if code != http.StatusOK {
-		t.Fatalf("删键默认集重置应 200：%d %v", code, payload)
-	}
-	revision++
-	if modes := m2AccountModes(t, env, "acc-m2-mixed"); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
-		t.Fatalf("删键应重置为现行默认集：%v", modes)
-	}
-	// 显式空数组（credentialsPatch）：与现状一致——写侧归一化按普通 error
-	// 拒绝（基线探针证实现状即 500），本切片不改变该路径。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentialsPatch":{"supported_endpoint_modes":[]}}`)
-	if code != http.StatusInternalServerError {
-		t.Fatalf("空数组应与现状一致（500）：%d %v", code, payload)
-	}
-	// legacy credentials 显式 null：现行合并语义恢复库中现值 → 无变化 200。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"credentials":{"supported_endpoint_modes":null}}`)
-	if code != http.StatusOK {
-		t.Fatalf("legacy null 恢复现值应 200（现状语义）：%d %v", code, payload)
-	}
-	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = 'acc-m2-mixed'`); got != itoa64(revision) {
-		t.Fatalf("无变化提交不得推进版本：got %s want %s", got, itoa64(revision))
-	}
-
-	// 删键（null）按域默认集收敛（D6 废除后静默击穿口的回归钉）：BUG-0323
-	// 根治后按域默认集恒 ⊆ 域允许集（chat 分支与域 lane 集求交 + 媒体优先
-	// 供应商落词表内基础对话对），替换后经同一严格校验一律 200 重置生效；
-	// 写侧供应商缺省集不再有任何直通路径。
-	patchAccount := func(accountID, body string) (int, map[string]any) {
-		return env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+accountID, body)
-	}
-
-	// minimax×video（五域退役，2026-11-21 用户裁决）：删键收敛不再需要——
-	// 五域声明面退役，合并结果统一剥键（显式提交与存量残留一并清除），200
-	// 且持久化凭据无 supported_endpoint_modes 键（历史遗留 audio_speech 一并
-	// 清理，不再有按域默认集重置路径）。
-	m2SeedProvider(t, env, adminID, "minimax")
-	m2SeedDomainAccountWithModes(t, env, "acc-m2-minimax-video", adminID, "m2-minimax-video",
-		"minimax", minimaxOpenAIV1ProfileID, "video", []string{"audio_speech"})
-	code, payload = patchAccount("acc-m2-minimax-video", `{"expectedConfigRevision":1,"credentialsPatch":{"supported_endpoint_modes":null}}`)
-	if code != http.StatusOK {
-		t.Fatalf("minimax video 删键应 200（五域剥键）：%d %v", code, payload)
-	}
-	if modes := m2AccountModes(t, env, "acc-m2-minimax-video"); len(modes) != 0 {
-		t.Fatalf("minimax video 删键应剥净声明集（凭据无键）：%v", modes)
-	}
-	// 五域 PATCH 显式提交 modes → 忽略并剥离，不报错且幂等（凭据已无键时
-	// 提交是 no-op：200、不推进版本）。
-	code, payload = patchAccount("acc-m2-minimax-video", `{"expectedConfigRevision":2,"credentialsPatch":{"supported_endpoint_modes":["audio_speech","video_create"]}}`)
-	if code != http.StatusOK {
-		t.Fatalf("minimax video 显式提交 modes 应 200（忽略剥离）：%d %v", code, payload)
-	}
-	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = 'acc-m2-minimax-video'`); got != "2" {
-		t.Fatalf("忽略剥离是 no-op，不得推进版本：got %s want 2", got)
-	}
-	code, payload = patchAccount("acc-m2-minimax-video", `{"expectedConfigRevision":2,"credentialsPatch":{"supported_endpoint_modes":["audio_speech","video_create"]}}`)
-	if code != http.StatusOK {
-		t.Fatalf("minimax video 重放提交应 200（幂等）：%d %v", code, payload)
-	}
-	if got := env.queryCell(t, `SELECT config_revision FROM accounts WHERE id = 'acc-m2-minimax-video'`); got != "2" {
-		t.Fatalf("幂等重放不得推进版本：got %s want 2", got)
-	}
-	if modes := m2AccountModes(t, env, "acc-m2-minimax-video"); len(modes) != 0 {
-		t.Fatalf("幂等重放后凭据仍应无键：%v", modes)
-	}
-
-	// volcengine×chat：删键重置为按域默认集。BUG-0323 已根治：chat 分支与
-	// 域 lane 集求交后现行缺省 video_get 交集为空，落词表内基础对话对
-	// （chat_json、chat_sse）→ 200 重置生效且声明 ⊆ chat 允许集（修复前
-	// 该路径返回 400「video_get 越界」）。
-	m2SeedProvider(t, env, adminID, "volcengine")
-	m2SeedDomainAccountWithModes(t, env, "acc-m2-volc-chat", adminID, "m2-volc-chat",
-		"volcengine", volcengineOpenAIV1ProfileID, "chat", []string{"chat_json"})
-	code, payload = patchAccount("acc-m2-volc-chat", `{"expectedConfigRevision":1,"credentialsPatch":{"supported_endpoint_modes":null}}`)
-	if code != http.StatusOK {
-		t.Fatalf("volcengine chat 删键应按域默认集重置 200：%d %v", code, payload)
-	}
-	if modes := m2AccountModes(t, env, "acc-m2-volc-chat"); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse"}) {
-		t.Fatalf("volcengine chat 删键应重置为词表内基础对话对：%v", modes)
-	}
-
-	// 域不可变：携带 ≠ 现值 → 400「能力域不可更改」。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"capabilityDomain":"video"}`)
-	if code != http.StatusBadRequest || m2Message(payload) != "能力域不可更改" {
-		t.Fatalf("改域应 400：%d %v", code, payload)
-	}
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"capabilityDomain":null}`)
-	if code != http.StatusBadRequest || m2Message(payload) != "能力域不可更改" {
-		t.Fatalf("null 域应 400：%d %v", code, payload)
-	}
-	// 携带相同域 = 无操作（域无操作，改名生效 → 版本 +1）。
-	code, payload = patch(t, `{"expectedConfigRevision":`+itoa64(revision)+`,"capabilityDomain":"chat","name":"m2-mixed-renamed2"}`)
-	if code != http.StatusOK {
-		t.Fatalf("携带相同域应 200：%d %v", code, payload)
-	}
-	revision++
-}
-
-func TestM2PatchGeminiChatConversationRequirement(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	m2SeedProvider(t, env, adminID, "gemini")
-
-	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		m2CreateBody("m2-gemini-patch", "gemini", "profile_gemini_native_v1beta", "api_key", "chat",
-			map[string]any{"api_key": "AIza-m2-patch", "base_url": "https://generativelanguage.googleapis.com"},
-			[]string{"generate_content_json", "count_tokens"}))
-	if code != http.StatusCreated {
-		t.Fatalf("gemini chat 创建应 201：%d %v", code, payload)
-	}
-	accountID := dataMap(t, payload)["id"].(string)
-	revision := dataMap(t, payload)["configRevision"].(float64)
-
-	// modes 参与变更且移除全部对话能力 → 400。
-	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+accountID,
-		`{"expectedConfigRevision":`+itoa64(int64(revision))+`,"credentialsPatch":{"supported_endpoint_modes":["count_tokens","embed_content"]}}`)
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "generateContent") {
-		t.Fatalf("gemini chat 移除对话能力应 400：%d %v", code, payload)
-	}
-
-	// 保留对话能力 → 200。
-	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+accountID,
-		`{"expectedConfigRevision":`+itoa64(int64(revision))+`,"credentialsPatch":{"supported_endpoint_modes":["generate_content_json","embed_content"]}}`)
-	if code != http.StatusOK {
-		t.Fatalf("gemini chat 保留对话能力应 200：%d %v", code, payload)
-	}
-}
-
-func TestM2PatchRejectsNonGenerationHealthModeForModelTestAccount(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	m2SeedProvider(t, env, adminID, "gemini")
-
-	// 混合形态 chat 账户：声明含真实对话生成形态，测试方式为模型测试。
-	// （向量/重排拆分批把 embeddings_json 移出 chat lane 后，gpt 词表与 chat
-	// lane 的交集只剩生成形态，混合臂迁移到唯一可携带 chat 输入型形态的
-	// gemini_native_v1beta：generate_content_json + embed_content，语义不变。）
-	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
-		m2CreateBody("m2-mixed-health", "gemini", "profile_gemini_native_v1beta", "api_key", "chat",
-			map[string]any{"api_key": "AIza-m2-mixed-health", "base_url": "https://generativelanguage.googleapis.com"},
-			[]string{"generate_content_json", "embed_content"}))
-	if code != http.StatusCreated {
-		t.Fatalf("混合形态 chat 创建应 201：%d %v", code, payload)
-	}
-	accountID := dataMap(t, payload)["id"].(string)
-	revision := dataMap(t, payload)["configRevision"].(float64)
-
-	// 模型测试账户的检查形态必须是真实对话生成形态：把检查形态改为连接内
-	// 非生成形态 embed_content 会同时逃出 J1（非生成形态）与连通性通道（账户
-	// 含生成形态），必须在写侧拒绝。
-	code, payload = env.do(t, http.MethodPatch, "/__aisys__/api/accounts/"+accountID,
-		`{"expectedConfigRevision":`+itoa64(int64(revision))+`,"healthCheckConnectionPresetCode":"gemini_native_v1beta","healthCheckEndpointMode":"embed_content","healthCheckModel":"m-default"}`)
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "真实对话生成形态") {
-		t.Fatalf("模型测试账户改输入型检查形态应 400：%d %v", code, payload)
 	}
 }
 
@@ -857,7 +515,6 @@ func TestM2CloneContract(t *testing.T) {
 		"providerCode": "gpt",
 
 		"name":            "m2-clone-copy",
-		"type":            "api_key",
 		"cloneSourceId":   sourceID,
 		"credentials":     map[string]any{"api_key": "sk-clone-copy", "base_url": "https://api.openai.com/v1"},
 		"supportedModels": testSupportModelObjects("m-default"),
@@ -903,30 +560,25 @@ func TestM2ImportCapabilityDomainStrict(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
-	videoModes := []any{"video_create", "video_get", "video_content", "video_cancel"}
 	mixedAccount := w2APIKeyAccount("m2-导入混合", "导入分组")
 	mixedAccount["credentials"].(map[string]any)["supported_endpoint_modes"] = []any{"chat_json", "video_create"}
+	// v3 单协议形态：能力域显式写在账户行，视频域不再经 connections/
+	// healthCheck* 旧连接键声明（v3 导入会点名拒绝这些键）。
 	videoAccount := w2APIKeyAccount("m2-导入视频", "导入分组")
-	videoAccount["credentials"].(map[string]any)["supported_endpoint_modes"] = videoModes
-	// B1 断点批：视频域账户的连接集合改写为 video lane 全集 + video_create 检查形态。
-	videoAccount["connections"] = []any{map[string]any{"connectionPresetCode": "gpt_openai_v1", "baseUrl": "https://api.openai.com/v1", "endpointModes": videoModes, "enabled": true}}
-	videoAccount["healthCheckConnectionPresetCode"] = "gpt_openai_v1"
-	videoAccount["healthCheckEndpointMode"] = "video_create"
+	videoAccount["capabilityDomain"] = "video"
 	videoAccount["healthCheckModel"] = "gpt-4o-mini"
 	absentAccount := w2APIKeyAccount("m2-导入缺省", "导入分组")
 
-	// 预览：混合包冲突 → per-account message + CanImport=false；推导域回显。
+	// 预览：旧包混合声明不再触发严格冲突（chat 域写侧统一按允许集覆盖），
+	// 推导域仍按声明回显 chat。
 	mixedDoc := w2NativeDoc([]map[string]any{mixedAccount}, nil)
 	result := w2Preview(t, env, mixedDoc, "", ImportOptions{}, adminID)
-	if result.CanImport {
-		t.Fatalf("混合能力包不应可导入：%+v", result.Summary)
+	if !result.CanImport {
+		t.Fatalf("旧包混合声明应可导入（声明面退役）：%+v", result.Summary)
 	}
 	item := w2Item(t, result, 0)
-	if item.Action != importActionFailed {
-		t.Fatalf("混合包条目应 failed：%s %s", item.Action, w2Messages(item))
-	}
-	if !strings.Contains(w2Messages(item), "video_create") {
-		t.Fatalf("冲突消息应列出越界值：%s", w2Messages(item))
+	if item.Action != importActionCreate {
+		t.Fatalf("混合包条目应 create：%s %s", item.Action, w2Messages(item))
 	}
 	if item.CapabilityDomain == nil || *item.CapabilityDomain != "chat" {
 		t.Fatalf("混合包推导域应回显 chat：%v", item.CapabilityDomain)
@@ -992,7 +644,14 @@ func TestM2BatchSameDomain(t *testing.T) {
 
 	chatA, revisionA := create("m2-batch-a", "", nil)
 	chatB, revisionB := create("m2-batch-b", "", nil)
-	videoC, revisionC := create("m2-batch-c", "video", []string{"video_create", "video_get", "video_content", "video_cancel"})
+	videoC, _ := create("m2-batch-c", "video", []string{"video_create", "video_get", "video_content", "video_cancel"})
+	currentRevision := func(id string) int64 {
+		var revision int64
+		if err := env.db.QueryRow(`SELECT config_revision FROM accounts WHERE id = $1`, id).Scan(&revision); err != nil {
+			t.Fatalf("read revision %s: %v", id, err)
+		}
+		return revision
+	}
 
 	batchBody := func(targets []map[string]any, updates map[string]any) string {
 		raw, _ := json.Marshal(map[string]any{"targets": targets, "updates": updates})
@@ -1002,12 +661,10 @@ func TestM2BatchSameDomain(t *testing.T) {
 		return map[string]any{"accountId": id, "configRevision": float64(revision)}
 	}
 
-	// 同域（chat）modes 覆盖 → 200（gpt codex_responses 账户的 modes 覆盖
-	// 须保留 responses_sse（既有家族断言），且保留现值 chat_json 作为健康
-	// 检查形态）。
+	// 同域（chat）支持模型覆盖 → 200（端点形态自动派生，不再是批量覆盖字段）。
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
 		batchBody([]map[string]any{target(chatA, revisionA), target(chatB, revisionB)},
-			map[string]any{"supportedEndpointModes": map[string]any{"enabled": true, "value": []any{"chat_json", "responses_sse"}}}))
+			map[string]any{"supportedModels": map[string]any{"enabled": true, "value": []any{map[string]any{"model": "m-default", "matchMode": "exact"}}}}))
 	if code != http.StatusOK {
 		t.Fatalf("同域批量覆盖应 200：%d %v", code, payload)
 	}
@@ -1015,48 +672,18 @@ func TestM2BatchSameDomain(t *testing.T) {
 	// 跨域整批 → 400「批量编辑仅支持同一能力域的账户」（纯模式覆盖与普通
 	// 字段覆盖都拒绝整批）。
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
-		batchBody([]map[string]any{target(chatA, revisionA+1), target(videoC, revisionC)},
-			map[string]any{"supportedEndpointModes": map[string]any{"enabled": true, "value": []any{"chat_json"}}}))
+		batchBody([]map[string]any{target(chatA, currentRevision(chatA)), target(videoC, currentRevision(videoC))},
+			map[string]any{"supportedModels": map[string]any{"enabled": true, "value": []any{map[string]any{"model": "m-default", "matchMode": "exact"}}}}))
 	if code != http.StatusBadRequest || m2Message(payload) != "批量编辑仅支持同一能力域的账户" {
 		t.Fatalf("跨域批量应整批拒绝：%d %v", code, payload)
 	}
 	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
-		batchBody([]map[string]any{target(chatA, revisionA+1), target(videoC, revisionC)},
+		batchBody([]map[string]any{target(chatA, currentRevision(chatA)), target(videoC, currentRevision(videoC))},
 			map[string]any{"notes": map[string]any{"enabled": true, "value": "批量备注"}}))
 	if code != http.StatusBadRequest || m2Message(payload) != "批量编辑仅支持同一能力域的账户" {
 		t.Fatalf("跨域普通字段批量应整批拒绝：%d %v", code, payload)
 	}
 
-	// 严格声明校验（批量与 PATCH 同一规则）：直插带域外遗留值的存量行，
-	// 覆盖数组含越界值 → 整批 400 并列出越界值；只含域内值 → 200（缩小遗留
-	// 值退化为普通编辑，无特殊分支）。存量行补健康检查连接（8497bdd54 连接
-	// 契约 + T254 档案身份投影：同域签名闸按健康检查连接 preset 派生
-	// profile，无连接行的直插行与 API 创建行签名不齐会被同域闸整批拒绝）。
-	m2SeedAccountWithModes(t, env, "acc-m2-batch-legacy", adminID, "m2-batch-legacy", []string{"chat_json", "video_create"})
-	env.seedSupportItem(t, "acc-m2-batch-legacy", "m-default")
-	env.seedAccountConnection(t, "acc-m2-batch-legacy", "gpt_openai_v1")
-	env.exec(t, `UPDATE accounts SET health_check_connection_id = 'conn-acc-m2-batch-legacy-gpt_openai_v1'
-		WHERE id = 'acc-m2-batch-legacy'`)
-
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
-		batchBody([]map[string]any{target(chatA, revisionA+1), target("acc-m2-batch-legacy", 1)},
-			map[string]any{"supportedEndpointModes": map[string]any{"enabled": true, "value": []any{"chat_json", "video_cancel"}}}))
-	if code != http.StatusBadRequest || !strings.Contains(m2Message(payload), "video_cancel") {
-		t.Fatalf("越界批量应整批 400：%d %v", code, payload)
-	}
-	if modes := m2AccountModes(t, env, "acc-m2-batch-legacy"); !unorderedStringListEqual(modes, []string{"chat_json", "video_create"}) {
-		t.Fatalf("整批失败后遗留行声明不得变化：%v", modes)
-	}
-
-	code, payload = env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",
-		batchBody([]map[string]any{target(chatA, revisionA+1), target("acc-m2-batch-legacy", 1)},
-			map[string]any{"supportedEndpointModes": map[string]any{"enabled": true, "value": []any{"chat_json", "responses_sse"}}}))
-	if code != http.StatusOK {
-		t.Fatalf("域内缩小批量应 200：%d %v", code, payload)
-	}
-	if modes := m2AccountModes(t, env, "acc-m2-batch-legacy"); !unorderedStringListEqual(modes, []string{"chat_json", "responses_sse"}) {
-		t.Fatalf("遗留行应缩小至域内集：%v", modes)
-	}
 }
 
 func TestM2ExportDomainFilter(t *testing.T) {

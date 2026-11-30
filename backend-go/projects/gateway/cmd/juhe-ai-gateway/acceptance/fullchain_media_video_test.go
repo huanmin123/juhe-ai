@@ -472,35 +472,21 @@ func TestFullchainMediaVideoArtifactExpired(t *testing.T) {
 const fullchainGeminiVideoCreateBody = `{"model":"veo-3.1-fast-generate-preview","prompt":"一只猫在弹钢琴","size":"1280x720","negative_prompt":"低清画质","seconds":"8"}`
 
 // fullchainCreateGeminiVideoAccount 经管理面创建指向 mock 上游的 gemini
-// api_key 账户并绑定分组（gemini 供应商 + 原生 v1beta 档案；目录 seed 预置
-// veo-3.1-fast-generate-preview 行）；凭据显式声明 gemini 词表的 video_* 端点
-// 模式（opt-in，与 openai 族同语义）。
+// API Key 账户并绑定分组（v3 单协议：gemini + video 域 + 顶层 baseUrl；
+// 目录 seed 预置 veo-3.1-fast-generate-preview 行）。
 func (f *fullchainFixture) fullchainCreateGeminiVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "gemini",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "gemini",
 		"capabilityDomain": "video",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL + "/v1beta",
-			"supported_endpoint_modes": []string{
-				"video_create", "video_get", "video_content", "video_cancel",
-			},
-		},
-		"supportedModels": acceptanceExactModels("veo-3.1-fast-generate-preview"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "gemini_native_v1beta",
-			"baseUrl":              f.mock.server.URL + "/v1beta",
-			"endpointModes":        []string{"video_create", "video_get", "video_content", "video_cancel"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "gemini_native_v1beta",
-		"healthCheckEndpointMode":         "video_create",
-		"healthCheckModel":                "veo-3.1-fast-generate-preview",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL + "/v1beta",
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("veo-3.1-fast-generate-preview"),
+		"healthCheckModel": "veo-3.1-fast-generate-preview",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -634,36 +620,21 @@ func TestFullchainMediaVideoGeminiVeo(t *testing.T) {
 const fullchainMinimaxVideoCreateBody = `{"model":"MiniMax-Hailuo-2.3","prompt":"一只猫在弹钢琴","seconds":"6","input_reference":"data:image/png;base64,aGVsbG8=","seed":42,"metadata":{"prompt_optimizer":true}}`
 
 // fullchainCreateMinimaxVideoAccount 经管理面创建指向 mock 上游的 minimax
-// api_key 账户并绑定分组（minimax 供应商 + 媒体档案 profile_minimax_openai_
-// v1；目录 seed 预置 MiniMax-Hailuo-2.3 行）；凭据显式声明 openai 族词表的
-// video_* 端点模式（opt-in，minimax 档案 Capabilities 只声明媒体——无 chat
-// 模式，本用例同时覆盖该写侧门禁）。
+// API Key 账户并绑定分组（v3 单协议：minimax + media 协议族 + video 域；
+// 目录 seed 预置 MiniMax-Hailuo-2.3 行）。
 func (f *fullchainFixture) fullchainCreateMinimaxVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "minimax",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "media",
 		"capabilityDomain": "video",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL + "/v1",
-			"supported_endpoint_modes": []string{
-				"video_create", "video_get", "video_content", "video_cancel",
-			},
-		},
-		"supportedModels": acceptanceExactModels("MiniMax-Hailuo-2.3"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "minimax_media",
-			"baseUrl":              f.mock.server.URL + "/v1",
-			"endpointModes":        []string{"video_create", "video_get", "video_content", "video_cancel"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "minimax_media",
-		"healthCheckEndpointMode":         "video_create",
-		"healthCheckModel":                "MiniMax-Hailuo-2.3",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL + "/v1",
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("MiniMax-Hailuo-2.3"),
+		"healthCheckModel": "MiniMax-Hailuo-2.3",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -804,37 +775,22 @@ func TestFullchainMediaVideoMinimaxHailuo(t *testing.T) {
 // 命中 → metadata_applied 回显。
 const fullchainQwenVideoCreateBody = `{"model":"wan2.2-t2v-plus","prompt":"一只猫在弹钢琴","seconds":5,"size":"1920x1080","seed":42,"input_reference":"data:image/png;base64,aGVsbG8=","negative_prompt":"模糊","audio":false,"metadata":{"parameters":{"prompt_extend":true}}}`
 
-// fullchainCreateQwenVideoAccount 经管理面创建指向 mock 上游的 qwen api_key
-// 账户并绑定分组（qwen 供应商 + 媒体档案 profile_qwen_openai_v1；目录 seed
-// 预置 wan2.2-t2v-plus 行）；凭据显式声明 openai 族词表的 video_* 端点模式
-// （opt-in，qwen 档案 Capabilities 只声明视频——无 chat/audio 模式，本用例
-// 同时覆盖该写侧门禁）。
+// fullchainCreateQwenVideoAccount 经管理面创建指向 mock 上游的 qwen API Key
+// 账户并绑定分组（v3 单协议：qwen + openai 协议族 + video 域；目录 seed 预置
+// wan2.2-t2v-plus 行）。
 func (f *fullchainFixture) fullchainCreateQwenVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "qwen",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "video",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL,
-			"supported_endpoint_modes": []string{
-				"video_create", "video_get", "video_content", "video_cancel",
-			},
-		},
-		"supportedModels": acceptanceExactModels("wan2.2-t2v-plus"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "qwen_dashscope",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"video_create", "video_get", "video_content", "video_cancel"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "qwen_dashscope",
-		"healthCheckEndpointMode":         "video_create",
-		"healthCheckModel":                "wan2.2-t2v-plus",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("wan2.2-t2v-plus"),
+		"healthCheckModel": "wan2.2-t2v-plus",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -978,38 +934,22 @@ func TestFullchainMediaVideoQwenWanx(t *testing.T) {
 // applied 回显（契约 §6.1 范围外能力经 L3 通道可达）。
 const fullchainXaiVideoCreateBody = `{"model":"grok-imagine-video-1.5","prompt":"一只猫在弹钢琴","seconds":6,"size":"1280x720","input_reference":"data:image/png;base64,aGVsbG8=","negative_prompt":"模糊","seed":42,"audio":false,"metadata":{"reference_audios":["voice-1"]}}`
 
-// fullchainCreateXaiVideoAccount 经管理面创建指向 mock 上游的 xai api_key
-// 账户并绑定分组（xai 供应商 + 既有文本档案 profile_xai_openai_v1——与
-// volcengine/qwen 专属媒体档案不同，xai 是既有综合供应商，视频能力沿
-// openai 族写侧归一 opt-in，无需新档案；目录 seed 预置 grok-imagine-video-1.5
-// 行）；凭据显式声明 openai 族词表的 video_* 端点模式（opt-in，写侧门禁
-// 沿 xai 的 openai 族归一分支）。
+// fullchainCreateXaiVideoAccount 经管理面创建指向 mock 上游的 xai API Key
+// 账户并绑定分组（v3 单协议：xai + openai 协议族 + video 域，视频能力沿
+// openai 族写侧归一；目录 seed 预置 grok-imagine-video-1.5 行）。
 func (f *fullchainFixture) fullchainCreateXaiVideoAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "xai",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "video",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL + "/v1",
-			"supported_endpoint_modes": []string{
-				"video_create", "video_get", "video_content", "video_cancel",
-			},
-		},
-		"supportedModels": acceptanceExactModels("grok-imagine-video-1.5"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "xai_openai_v1",
-			"baseUrl":              f.mock.server.URL + "/v1",
-			"endpointModes":        []string{"video_create", "video_get", "video_content", "video_cancel"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "xai_openai_v1",
-		"healthCheckEndpointMode":         "video_create",
-		"healthCheckModel":                "grok-imagine-video-1.5",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL + "/v1",
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("grok-imagine-video-1.5"),
+		"healthCheckModel": "grok-imagine-video-1.5",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {

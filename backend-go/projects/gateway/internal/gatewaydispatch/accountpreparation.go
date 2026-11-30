@@ -151,10 +151,6 @@ func (e *Engine) PrepareUpstreamAccount(ctx context.Context, account AccountCand
 
 // SelectAccountApiKeyForDispatch mirrors selectAccountApiKeyForDispatch.
 func (e *Engine) SelectAccountApiKeyForDispatch(ctx context.Context, account AccountCandidate, options SelectApiKeyOptions) (AccountCandidate, bool, error) {
-	if account.Type != "api_key" {
-		return account, true, nil
-	}
-
 	accountID := account.ID
 	if account.CredentialSourceAccountID != nil && trimString(*account.CredentialSourceAccountID) != "" {
 		accountID = trimString(*account.CredentialSourceAccountID)
@@ -369,9 +365,6 @@ func accountApiKeySelectionCredentials(account AccountCandidate) map[string]any 
 // xai 与混合供应商码，偏差披露见该文件）。三处为同源副本，未抽公共函数的原因：
 // 允许修改面仅 gatewaydispatch（accounts/cmd/shared 均在本波边界外）。
 func isAccountApiKeyPoolIsolationEnabled(account AccountCandidate, entries []apiKeyEntry) bool {
-	if account.Type != "api_key" {
-		return false
-	}
 	if !isAccountAPIKeyPoolProviderSupported(account.VendorCode, account.ConnectionDriverCode, account.ProtocolCode, account.ProtocolVersion) {
 		return false
 	}
@@ -511,9 +504,6 @@ func (e *Engine) wrapCodexPreparationError(
 		serialized = []byte("{}")
 	}
 	upstreamURL := "gateway:local-validation"
-	if account.Type == "oauth" && isOpenAIProtocolProfileWith(account.ProtocolCode, account.ProtocolVersion) {
-		upstreamURL = "openai-oauth-codex:local-validation"
-	}
 	if e.Usage != nil {
 		_ = e.Usage.RecordFailedUpstreamAttempt(ctx, req, usageContext, account, FailedAttemptRecord{
 			UpstreamURL:   upstreamURL,

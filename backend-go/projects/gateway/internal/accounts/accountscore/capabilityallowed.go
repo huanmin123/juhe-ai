@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
@@ -88,13 +89,10 @@ func domainLaneModes(domain string) []string {
 	return nil
 }
 
-// openAIFamilyVocabulary 是 openai 族上下文（openai-compatible/gpt/xai/
-// deepseek-openai）的写侧词表：oauth 账户按既有
-// assertOpenAIEndpointModesCompatible 收窄为 Responses 对，其余为全词表。
-func openAIFamilyVocabulary(accountType string) []string {
-	if accountType == "oauth" {
-		return append([]string{}, OpenAIResponsesEndpointModes...)
-	}
+// openAIFamilyVocabulary 是 openai 族上下文（gpt/xai/deepseek-openai）的写侧
+// 词表。OAuth 退场后不再有账户类型收窄（原 oauth 账户的 Responses 词表已随
+// OAuth 能力删除）。
+func openAIFamilyVocabulary() []string {
 	return append([]string{}, OpenAIEndpointModeValues...)
 }
 
@@ -127,6 +125,10 @@ const (
 	capabilityMatrixMinimax          = "minimax"              // 「minimax」行
 	capabilityMatrixVolcengine       = "volcengine"           // 「volcengine」行
 	capabilityMatrixQwen             = "qwen"                 // 「qwen」行
+	// capabilityMatrixMoonshot 是 Kimi（moonshot）行（2026-11-30 接入批）：
+	// 仅对话域（OpenAI Chat + Responses / Anthropic Messages 两个档案面），
+	// 图像/音频/视频/向量/重排五域一律拒绝。
+	capabilityMatrixMoonshot = "moonshot"
 )
 
 // capabilityDomainMatrix 是域 × 供应商合法矩阵的显式常量表（计划《域 × 供应
@@ -161,6 +163,9 @@ var capabilityDomainMatrix = map[string]map[string]bool{
 	// qwenDashScopeVocabulary 含 embeddings_json 与 rerank_json，rerank 行
 	// 全平台唯一）。
 	capabilityMatrixQwen: {CapabilityDomainChat: true, CapabilityDomainVideo: true, CapabilityDomainAudio: true, CapabilityDomainImage: false, CapabilityDomainEmbedding: true, CapabilityDomainRerank: true},
+	// moonshot 行（Kimi 接入设计）：只有对话域；图像/音频/视频/向量/重排格
+	// 一律拒绝（Kimi 不提供对应上游面）。
+	capabilityMatrixMoonshot: {CapabilityDomainChat: true, CapabilityDomainVideo: false, CapabilityDomainAudio: false, CapabilityDomainImage: false, CapabilityDomainEmbedding: false, CapabilityDomainRerank: false},
 }
 
 // capabilityDomainMatrixAllows 查矩阵门：行未列出（未知上下文）默认拒绝，
@@ -191,110 +196,138 @@ func profileUnpinnedMatches(profileID string, expected ...string) bool {
 	return profileID == "" || profileMatches(profileID, expected...)
 }
 
-// resolveCapabilityWriteContext 解析上下文（provider×type×协议档案）对应的
-// 矩阵行与既有写侧词表——词表即当前归一化路径（providerAccountCredentialDrivers
-// 逐个 driver 的 normalizeForWrite 值域校验 + 类型断言）可接受的全部模式值，
-// 矩阵行即 capabilityDomainMatrix 的键。路由顺序镜像门面 driver 注册表；
-// 未注册上下文返回空行与 nil 词表（允许集为空 = 该上下文不支持任何域的
-// 账户声明）。
-func resolveCapabilityWriteContext(providerCode, accountType string, profile ProtocolPredicate) (string, []string) {
-	provider := NormalizeProviderToken(providerCode)
-	protocol := NormalizeProviderToken(profile.ProtocolCode)
-	profileID := profile.ProviderProtocolProfileID
-	openaiProtocol := IsOpenAIProtocolProfileOf(profile)
-	anthropicProtocol := IsAnthropicProtocolProfileOf(profile)
-	switch {
-	case provider == GeminiProviderCode && profileUnpinnedMatches(profileID, GeminiOpenAIChatV1BetaProfileID) && openaiProtocol:
+// ProtocolPredicateForPreset 由 registry preset 派生写侧协议谓词（协议面 →
+// 协议 code/version，preset → 历史档案 ID）。协议族单选后 preset 是唯一协议
+// 事实来源：端点形态、能力矩阵与词表都从 preset 派生，写侧不再接受独立的
+// protocolCode / profile 入参。
+func ProtocolPredicateForPreset(preset string) ProtocolPredicate {
+	predicate := ProtocolPredicate{}
+	if profileID, ok := contracts.PresetProfileID(preset); ok {
+		predicate.ProviderProtocolProfileID = profileID
+	}
+	surface, ok := contracts.PresetProtocolSurface(preset)
+	if !ok {
+		return predicate
+	}
+	switch surface {
+	case contracts.SurfaceOpenAIV1:
+		predicate.ProtocolCode = OpenAIProtocolCode
+		predicate.ProtocolVersion = OpenAIProtocolVersion
+	case contracts.SurfaceAnthropicV1:
+		predicate.ProtocolCode = AnthropicProtocolCode
+		predicate.ProtocolVersion = AnthropicProtocolVersion
+	case contracts.SurfaceGeminiV1Beta:
+		predicate.ProtocolCode = GeminiProtocolCode
+		predicate.ProtocolVersion = GeminiProtocolVersion
+	}
+	return predicate
+}
+
+// presetBelongsToVendor 校验 preset 的注册厂商与请求 provider 一致。正常链路
+// 由 (vendor, domain, protocolFamily) 解析 preset，不会出现错配；这里兜住
+// 程序化调用方传入交叉组合。
+func presetBelongsToVendor(preset, vendor string) bool {
+	for _, combo := range contracts.AllowedConnectorCombos() {
+		if combo.Preset == preset {
+			return combo.Vendor == NormalizeProviderToken(vendor)
+		}
+	}
+	return false
+}
+
+// resolveCapabilityWriteContext 解析 preset 对应的矩阵行与写侧词表。OAuth
+// 退场与账户类型维度删除后，上下文只由 preset 决定：preset 唯一绑定
+// 厂商、协议面与域组合，矩阵行按 preset 直接取值，词表即该 preset 的
+// 已登记写侧词表。未注册 preset 或厂商错配返回空行与 nil 词表（允许集为空
+// = 该上下文不支持任何域的账户声明）。
+func resolveCapabilityWriteContext(providerCode, preset string) (string, []string) {
+	if !presetBelongsToVendor(preset, providerCode) {
+		return "", nil
+	}
+	switch preset {
+	case contracts.PresetGeminiOpenAIChatV1Beta:
 		return capabilityMatrixGeminiOpenAIChat, geminiOpenAIChatVocabulary()
-	case provider == GptVendorCode && openaiProtocol:
-		return capabilityMatrixOpenAI, openAIFamilyVocabulary(accountType)
-	case (accountType == "api_key" || accountType == "oauth") &&
-		provider == XaiProviderCode && openaiProtocol && profileUnpinnedMatches(profileID, XaiOpenAIV1ProfileID):
-		return capabilityMatrixXai, openAIFamilyVocabulary(accountType)
-	case IsDeepSeekProviderCodeToken(providerCode) &&
-		(anthropicProtocol || (protocol == "" && profileMatches(profileID, DeepSeekAnthropicV1ProfileID))):
-		// deepseek anthropic 档案 pin：normalizeDeepSeekEndpointModesForWrite
-		// 收敛为 Messages 对；矩阵按「anthropic / deepseek-anthropic」行收紧。
+	case contracts.PresetGPTOpenAIV1:
+		return capabilityMatrixOpenAI, openAIFamilyVocabulary()
+	case contracts.PresetXAIOpenAIV1:
+		return capabilityMatrixXai, openAIFamilyVocabulary()
+	case contracts.PresetDeepSeekAnthropicV1:
 		return capabilityMatrixAnthropic, append([]string{}, AnthropicMessagesEndpointModeValues...)
-	case IsDeepSeekProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, DeepSeekOpenAIV1ProfileID):
-		return capabilityMatrixDeepSeekOpenAI, openAIFamilyVocabulary(accountType)
-	case provider == AnthropicProviderCode && anthropicProtocol:
+	case contracts.PresetDeepSeekOpenAIV1:
+		return capabilityMatrixDeepSeekOpenAI, openAIFamilyVocabulary()
+	case contracts.PresetMoonshotAnthropicV1:
+		return capabilityMatrixMoonshot, append([]string{}, AnthropicMessagesEndpointModeValues...)
+	case contracts.PresetMoonshotOpenAIV1:
+		return capabilityMatrixMoonshot, append([]string{}, MoonshotOpenAIEndpointModeValues...)
+	case contracts.PresetAnthropicV1:
 		return capabilityMatrixAnthropic, append([]string{}, AnthropicEndpointModeValues...)
-	case provider == GeminiProviderCode && IsGeminiProtocolProfileOf(profile):
+	case contracts.PresetGeminiNativeV1Beta:
 		return capabilityMatrixGeminiNative, append([]string{}, GeminiEndpointModeValues...)
-	case IsGlmProviderCodeToken(providerCode) &&
-		(anthropicProtocol || (protocol == "" && profileMatches(profileID, GlmCodingAnthropicV1ProfileID))):
+	case contracts.PresetGLMCodingAnthropicV1:
 		return capabilityMatrixGlmAnthropic, append([]string{}, AnthropicMessagesEndpointModeValues...)
-	case IsGlmProviderCodeToken(providerCode) && openaiProtocol &&
-		profileUnpinnedMatches(profileID, GlmGeneralOpenAIV1ProfileID, GlmCodingOpenAIV1ProfileID):
+	case contracts.PresetGLMGeneralOpenAIV1:
 		return capabilityMatrixGlmOpenAI, glmOpenAIVocabulary()
-	case IsMinimaxProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, MinimaxOpenAIV1ProfileID):
+	case contracts.PresetMiniMaxMedia:
 		return capabilityMatrixMinimax, append([]string{}, MinimaxMediaEndpointModeValues...)
-	case IsVolcengineProviderCodeToken(providerCode) && openaiProtocol &&
-		profileUnpinnedMatches(profileID, VolcengineOpenAIV1ProfileID, VolcengineOpenSpeechProfileID):
+	case contracts.PresetVolcengineArk, contracts.PresetVolcengineOpenSpeech:
 		return capabilityMatrixVolcengine, append([]string{}, VolcengineEndpointModeValues...)
-	case IsQwenProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, QwenOpenAIV1ProfileID):
+	case contracts.PresetQwenDashScope:
 		return capabilityMatrixQwen, append([]string{}, QwenEndpointModeValues...)
 	}
 	return "", nil
 }
 
-// legacyDefaultEndpointModes 返回上下文的现行（chat 时代）写侧默认集——
-// 即 modes 键缺省时各 driver 归一化落下的集合。路由与集合全部复用既有
-// 默认解析（DefaultOpenAI/Anthropic/GeminiEndpointModes + 门面
-// minimax/volcengine/qwen 的固定默认），逐项不改（I3）。
-func legacyDefaultEndpointModes(providerCode, accountType string, profile ProtocolPredicate) []string {
-	provider := NormalizeProviderToken(providerCode)
-	protocol := NormalizeProviderToken(profile.ProtocolCode)
-	profileID := profile.ProviderProtocolProfileID
-	openaiProtocol := IsOpenAIProtocolProfileOf(profile)
-	anthropicProtocol := IsAnthropicProtocolProfileOf(profile)
-	openAIDefaults := func() []string {
-		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: provider, AccountType: accountType})
-	}
-	switch {
-	case provider == GeminiProviderCode && profileUnpinnedMatches(profileID, GeminiOpenAIChatV1BetaProfileID) && openaiProtocol:
-		return openAIDefaults()
-	case provider == GptVendorCode && openaiProtocol:
-		return openAIDefaults()
-	case (accountType == "api_key" || accountType == "oauth") &&
-		provider == XaiProviderCode && openaiProtocol && profileUnpinnedMatches(profileID, XaiOpenAIV1ProfileID):
-		// xai driver pin：normalizeOpenAIEndpointModesForWrite 按 xai 档案取
-		// 默认（DefaultOpenAIEndpointModes 只看 provider+type，xai 落四值）。
-		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: XaiProviderCode, AccountType: accountType})
-	case IsDeepSeekProviderCodeToken(providerCode) &&
-		(anthropicProtocol || (protocol == "" && profileMatches(profileID, DeepSeekAnthropicV1ProfileID))):
-		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: DeepSeekAnthropicV1ProfileID})
-	case IsDeepSeekProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, DeepSeekOpenAIV1ProfileID):
-		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: DeepSeekProviderCode, AccountType: accountType})
-	case provider == AnthropicProviderCode && anthropicProtocol:
+// legacyDefaultEndpointModes 返回 preset 的现行写侧默认集（chat 域 modes
+// 缺省时落下的集合）。路由与集合复用既有默认解析（DefaultOpenAI /
+// Anthropic / GeminiEndpointModes + minimax/volcengine/qwen 的固定默认），
+// 逐项不改（I3）；preset 是唯一入参。
+func legacyDefaultEndpointModes(preset string) []string {
+	switch preset {
+	case contracts.PresetGPTOpenAIV1, contracts.PresetXAIOpenAIV1, contracts.PresetDeepSeekOpenAIV1:
+		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: providerCodeForPreset(preset)})
+	case contracts.PresetGLMGeneralOpenAIV1, contracts.PresetGeminiOpenAIChatV1Beta:
+		return append([]string{}, OpenAIChatEndpointModes...)
+	case contracts.PresetAnthropicV1:
+		profileID, _ := contracts.PresetProfileID(preset)
 		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: profileID})
-	case provider == GeminiProviderCode && IsGeminiProtocolProfileOf(profile):
-		return DefaultGeminiEndpointModes(ModeDefaultContext{})
-	case IsGlmProviderCodeToken(providerCode) &&
-		(anthropicProtocol || (protocol == "" && profileMatches(profileID, GlmCodingAnthropicV1ProfileID))):
+	case contracts.PresetDeepSeekAnthropicV1:
+		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: DeepSeekAnthropicV1ProfileID})
+	case contracts.PresetGLMCodingAnthropicV1:
 		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: GlmCodingAnthropicV1ProfileID})
-	case IsGlmProviderCodeToken(providerCode) && openaiProtocol &&
-		profileUnpinnedMatches(profileID, GlmGeneralOpenAIV1ProfileID, GlmCodingOpenAIV1ProfileID):
-		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: GlmProviderCode, AccountType: accountType})
-	case IsMinimaxProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, MinimaxOpenAIV1ProfileID):
+	case contracts.PresetMoonshotOpenAIV1:
+		return append([]string{}, MoonshotOpenAIEndpointModeValues...)
+	case contracts.PresetMoonshotAnthropicV1:
+		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: MoonshotAnthropicV1ProfileID})
+	case contracts.PresetGeminiNativeV1Beta:
+		return DefaultGeminiEndpointModes(ModeDefaultContext{})
+	case contracts.PresetMiniMaxMedia:
 		return []string{"audio_speech"}
-	case IsVolcengineProviderCodeToken(providerCode) && openaiProtocol &&
-		profileUnpinnedMatches(profileID, VolcengineOpenAIV1ProfileID, VolcengineOpenSpeechProfileID):
-		return []string{"video_get"}
-	case IsQwenProviderCodeToken(providerCode) && openaiProtocol && profileUnpinnedMatches(profileID, QwenOpenAIV1ProfileID):
+	case contracts.PresetVolcengineArk, contracts.PresetVolcengineOpenSpeech, contracts.PresetQwenDashScope:
 		return []string{"video_get"}
 	}
 	return nil
 }
 
-// AllowedEndpointModes 返回上下文的允许能力集：显式供应商矩阵门 × 域 lane
-// 集 × 既有写侧词表。矩阵标「—」的格（如 anthropic+video、xai+audio、
-// deepseek+video、gemini OpenAI Chat 档案+video、glm+image、minimax+chat）
-// 与词表交集为空的组合（gpt oauth+video、qwen audio 的 audio_speech）、
-// 域非法与未注册上下文一律返回空集——调用方把空集视为「该供应商不支持该域」。
-func AllowedEndpointModes(domain, providerCode, accountType string, profile ProtocolPredicate) []string {
-	row, vocabulary := resolveCapabilityWriteContext(providerCode, accountType, profile)
+// providerCodeForPreset 返回 openai 族默认集分流所需的厂商 token（只有
+// gpt/deepseek 落四值，其余 openai 族落 chat 对）。
+func providerCodeForPreset(preset string) string {
+	switch preset {
+	case contracts.PresetGPTOpenAIV1:
+		return GptVendorCode
+	case contracts.PresetXAIOpenAIV1:
+		return XaiProviderCode
+	case contracts.PresetDeepSeekOpenAIV1:
+		return DeepSeekProviderCode
+	}
+	return ""
+}
+
+// AllowedEndpointModes 返回 preset 上下文的允许能力集：显式供应商矩阵门 ×
+// 域 lane 集 × preset 写侧词表。矩阵标「—」的格（如 anthropic+video、
+// xai+audio、minimax+chat）与词表交集为空的组合、域非法与未注册 preset
+// 一律返回空集——调用方把空集视为「该供应商不支持该域」。
+func AllowedEndpointModes(domain, providerCode, preset string) []string {
+	row, vocabulary := resolveCapabilityWriteContext(providerCode, preset)
 	if len(vocabulary) == 0 {
 		return []string{}
 	}
@@ -320,8 +353,8 @@ func AllowedEndpointModes(domain, providerCode, accountType string, profile Prot
 // 默认集维持现状语义，不含新移入的 audio_transcription_json /
 // realtime_session（默认集不收，显式勾选承担，契约 §媒体域表单完整性升级
 // v8-B 联动明文），纯转写账户显式选 audio_transcription_json。
-func DefaultEndpointModesForDomain(domain, providerCode, accountType string, profile ProtocolPredicate) []string {
-	row, vocabulary := resolveCapabilityWriteContext(providerCode, accountType, profile)
+func DefaultEndpointModesForDomain(domain, providerCode, preset string) []string {
+	row, vocabulary := resolveCapabilityWriteContext(providerCode, preset)
 	if len(vocabulary) == 0 {
 		return []string{}
 	}
@@ -330,7 +363,7 @@ func DefaultEndpointModesForDomain(domain, providerCode, accountType string, pro
 	}
 	switch domain {
 	case CapabilityDomainChat:
-		inDomain := intersectLaneModes(intersectLaneModes(legacyDefaultEndpointModes(providerCode, accountType, profile), vocabulary), chatDomainLaneModes())
+		inDomain := intersectLaneModes(intersectLaneModes(legacyDefaultEndpointModes(preset), vocabulary), chatDomainLaneModes())
 		if len(inDomain) > 0 {
 			return inDomain
 		}

@@ -53,7 +53,7 @@ type AuthorizedAccountReader interface {
 
 // EncryptJSON delegates to the shared platform accountcrypto envelope (the
 // single AES-256-GCM v1 copy shared with the apikeys slice and jobs
-// oauthrefresh). Existing Node accounts.credentials_encrypted rows decrypt
+// accountops). Existing Node accounts.credentials_encrypted rows decrypt
 // byte-for-byte through DecryptJSON.
 func EncryptJSON(secret string, value any) (string, error) {
 	return accountcrypto.EncryptJSON(secret, value)

@@ -194,52 +194,6 @@ func TestBuildAndExecuteOpenAIProbe(t *testing.T) {
 	}
 }
 
-func TestExecuteOpenAIOAuthCodexAdapterUsesFixedCodexResponsesSSE(t *testing.T) {
-	var captured *http.Request
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
-		captured = request
-		body, _ := io.ReadAll(request.Body)
-		request.Body = io.NopCloser(strings.NewReader(string(body)))
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5.6-sol\",\"output_text\":\"OK-MODEL-CHECK\"}}\n\ndata: [DONE]\n")), Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Request: request}, nil
-	})
-	request, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIResponses, "gpt-5.6-sol", "hello", modelcheckprofile.EndpointModeResponsesJSON)
-	if err != nil {
-		t.Fatal(err)
-	}
-	result, err := Execute(context.Background(), request, Options{Adapter: AdapterOpenAIOAuthCodex, Endpoint: "https://custom.example/v1", Headers: http.Header{"Authorization": []string{"Bearer access-token"}, "chatgpt-account-id": []string{"acct"}}, Client: &http.Client{Transport: transport}, Timeout: time.Second})
-	if err != nil || !result.Success || result.Output != "OK-MODEL-CHECK" || result.ObservedModel != "gpt-5.6-sol" {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	if captured == nil || captured.URL.String() != OpenAIOAuthCodexBaseURL+"/responses" {
-		t.Fatalf("OAuth Codex URL=%v", captured)
-	}
-	if captured.Header.Get("Authorization") != "Bearer access-token" || captured.Header.Get("Accept") != "text/event-stream" || captured.Header.Get("Originator") != "codex_exec" || captured.Header.Get("Openai-Beta") != "responses=experimental" {
-		t.Fatalf("OAuth Codex headers=%v", captured.Header)
-	}
-	body, _ := io.ReadAll(captured.Body)
-	var payload map[string]any
-	if err := json.Unmarshal(body, &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload["stream"] != true || payload["store"] != false || payload["max_output_tokens"] != nil {
-		t.Fatalf("OAuth Codex body=%#v", payload)
-	}
-	if _, ok := payload["input"].([]any); !ok {
-		t.Fatalf("OAuth Codex input was not normalized: %#v", payload["input"])
-	}
-}
-
-func TestExecuteOpenAIOAuthCodexAdapterRejectsChatModes(t *testing.T) {
-	request, err := BuildBasicForEndpointMode(modelcheckprofile.ProtocolOpenAIChat, "model", "hello", modelcheckprofile.EndpointModeChatSSE)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = Execute(context.Background(), request, Options{Adapter: AdapterOpenAIOAuthCodex, Endpoint: "https://custom.example", Headers: http.Header{"Authorization": []string{"Bearer access"}}, Timeout: time.Second})
-	if err == nil || !strings.Contains(err.Error(), "endpoint mode is unsupported") {
-		t.Fatalf("OAuth Codex chat mode must fail closed, err=%v", err)
-	}
-}
-
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {

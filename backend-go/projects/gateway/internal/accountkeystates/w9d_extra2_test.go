@@ -239,12 +239,17 @@ func TestW9DRevalidateArms(t *testing.T) {
 		t.Fatalf("unschedulable reason=%q err=%v", r.Reason, err)
 	}
 	h.exec(t, `UPDATE accounts SET schedulable=1 WHERE id='acc'`)
-	// 不支持（oauth）。
-	h.exec(t, `UPDATE accounts SET account_type='oauth' WHERE id='acc'`)
+	// 不支持：凭据不可解出 Key 池（账户类型维度已于 revision 39 删除，
+	// 不再以 account_type 模拟 OAuth 分支）。
+	var sealedCredentials string
+	if err := h.db.QueryRow(`SELECT credentials_encrypted FROM accounts WHERE id = ?`, "acc").Scan(&sealedCredentials); err != nil {
+		t.Fatalf("read sealed credentials: %v", err)
+	}
+	h.exec(t, `UPDATE accounts SET credentials_encrypted='not-a-valid-envelope' WHERE id='acc'`)
 	if r, err := h.store.RevalidatePool(ctx, "acc", 1); err != nil || r.Reason != ReasonNotSupported {
 		t.Fatalf("unsupported reason=%q err=%v", r.Reason, err)
 	}
-	h.exec(t, `UPDATE accounts SET account_type='api_key' WHERE id='acc'`)
+	h.exec(t, `UPDATE accounts SET credentials_encrypted=? WHERE id='acc'`, sealedCredentials)
 	// changed==0：两个 key 均 active → 无可重试候选。
 	if r, err := h.store.RevalidatePool(ctx, "acc", 1); err != nil || r.Reason != ReasonNoRevalidatableKey {
 		t.Fatalf("no candidate reason=%q err=%v", r.Reason, err)

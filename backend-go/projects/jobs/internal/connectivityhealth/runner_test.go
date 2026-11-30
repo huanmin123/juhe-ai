@@ -8,20 +8,20 @@ import (
 )
 
 // TestBalanceProbeIntent 锁定余额自动探测意图条件（T260：《AI账户上游余额
-// 查询设计》§7 契约在连通性通道的镜像）：资格硬条件（非授权实例、api_key、
-// 未开启 enabled=0 且 config='{}'）照常生效，激活/恢复也不豁免；机会条件为
-// 首次成功（pre last_health_success_at 为空）或激活/恢复场景（restore=true）
-// 其一成立，后者豁免「从未成功」判定（对齐标准链 activation_success 语义）。
+// 查询设计》§7 契约在连通性通道的镜像）：账户只剩 API Key 一种形态
+//（PLAN-20261130T030430596Z），资格硬条件为「非授权实例、未开启 enabled=0
+// 且 config='{}'」，激活/恢复也不豁免；机会条件为首次成功（pre
+// last_health_success_at 为空）或激活/恢复场景（restore=true）其一成立，后者
+// 豁免「从未成功」判定（对齐标准链 activation_success 语义）。
 func TestBalanceProbeIntent(t *testing.T) {
 	base := candidate{
 		ID:                     "acct-1",
-		AccountType:            "api_key",
 		BalanceQueryEnabled:    0,
 		BalanceQueryConfigJSON: "{}",
 		NonAuthorizedInstance:  true,
 	}
 	if !balanceProbeIntent(base, false) {
-		t.Fatalf("首次成功的未开启 api_key 账户必须写探测意图")
+		t.Fatalf("首次成功的未开启账户必须写探测意图")
 	}
 	if !balanceProbeIntent(base, true) {
 		t.Fatalf("激活场景的首次成功必须写探测意图")
@@ -30,11 +30,6 @@ func TestBalanceProbeIntent(t *testing.T) {
 	authorized.NonAuthorizedInstance = false
 	if balanceProbeIntent(authorized, true) {
 		t.Fatalf("授权实例不得写探测意图（restore 不得绕过硬条件）")
-	}
-	oauth := base
-	oauth.AccountType = "oauth"
-	if balanceProbeIntent(oauth, true) {
-		t.Fatalf("oauth 账户不参与余额自动探测（restore 不得绕过硬条件）")
 	}
 	enabled := base
 	enabled.BalanceQueryEnabled = 1

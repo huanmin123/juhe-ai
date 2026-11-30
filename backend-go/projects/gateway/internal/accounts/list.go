@@ -54,7 +54,6 @@ type NormalizedListOptions struct {
 	ProviderProtocolProfileID string
 	GroupID                   string
 	TagIDs                    []string
-	Type                      string
 	Status                    string
 	Schedulable               string
 	Domain                    string
@@ -131,7 +130,6 @@ func normalizeListOptions(options ListOptions) NormalizedListOptions {
 		ProviderProtocolProfileID: strings.TrimSpace(options.ProviderProtocolProfileID),
 		GroupID:                   strings.TrimSpace(options.GroupID),
 		TagIDs:                    normalizeTextList(options.TagIDs, maxAccountListTagFilters),
-		Type:                      strings.TrimSpace(options.Type),
 		Status:                    strings.TrimSpace(options.Status),
 		Schedulable:               schedulable,
 		Domain:                    domain,
@@ -232,7 +230,7 @@ type ListItem struct {
 	ProtocolVersion           string  `json:"protocolVersion"`
 	Name                      string  `json:"name"`
 	Notes                     *string `json:"notes,omitempty"`
-	Type                      string  `json:"type"`
+	ProtocolFamily            string  `json:"protocolFamily"`
 	// CapabilityDomain 回显 accounts.capability_domain（AI 账户能力域拆分
 	// M1 读通道）：域创建时确定、不可更改（D3），授权实例域恒等于源域，读
 	// 自身行列即可。
@@ -300,11 +298,6 @@ type ListItem struct {
 	EffectiveAvailability           EffectiveAvailability `json:"effectiveAvailability"`
 	TodayUsage                      TodayUsageSummary     `json:"todayUsage"`
 	Usage                           UsageSummary          `json:"usage"`
-	// OAuthUsage mirrors the AccountSummary.oauthUsage read projection
-	// (account-summary.repository.ts:1452,1575, BUG-0175 D-206): populated
-	// only for gpt-provider oauth accounts from the stats-side Codex
-	// snapshot rows.
-	OAuthUsage                           *OAuthUsageSnapshot `json:"oauthUsage,omitempty"`
 	AccessType                           string              `json:"accessType"`
 	AccountAuthorizationID               *string             `json:"accountAuthorizationId,omitempty"`
 	AuthorizationInstanceSourceAccountID *string             `json:"authorizationInstanceSourceAccountId,omitempty"`
@@ -549,7 +542,6 @@ type listRow struct {
 	protocolVersion           string
 	name                      string
 	notes                     sql.NullString
-	accountType               string
 	capabilityDomain          string
 	status                    string
 	concurrencyLimit          int
@@ -633,7 +625,6 @@ type listRow struct {
 	sourceProviderProtocolProfileID     sql.NullString
 	sourceProtocolCode                  sql.NullString
 	sourceProtocolVersion               sql.NullString
-	sourceAccountType                   sql.NullString
 	sourceProxyProfileID                sql.NullString
 	sourceConcurrencyLimit              sql.NullInt64
 	sourceRPMLimit                      sql.NullInt64
@@ -680,7 +671,6 @@ func listItemColumns(alias string) []string {
 		accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL(alias)) + " AS protocol_version",
 		alias + ".name",
 		alias + ".notes",
-		alias + ".account_type AS type",
 		// capability_domain（AI 账户能力域拆分 M1 读通道）：列 NOT NULL
 		// DEFAULT 'chat'，直接读列回显（授权实例域恒等于源域，D3 继承由
 		// 写路径保证，读侧不做 source 替换）。
@@ -763,7 +753,6 @@ func listItemColumns(alias string) []string {
 		// source_vendor_code 等普通列同形状。
 		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolCodeSQL("source_accounts.id") + " END AS source_protocol_code",
 		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolVersionSQL("source_accounts.id") + " END AS source_protocol_version",
-		"source_accounts.account_type AS source_type",
 		"source_accounts.proxy_profile_id AS source_proxy_profile_id",
 		"source_accounts.concurrency_limit AS source_concurrency_limit",
 		// 每分钟请求上限来源投影（AI账户每分钟请求上限设计 §6.1）：授权实例行的
@@ -903,7 +892,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.id, &row.configRevision, &row.systemAccountID, &row.systemAccountName,
 		&row.providerCode, &row.providerName, &row.providerProtocolProfileID,
 		&row.protocolCode, &row.protocolVersion, &row.name, &row.notes,
-		&row.accountType, &row.capabilityDomain, &row.status, &row.concurrencyLimit, &row.rpmLimit,
+		&row.capabilityDomain, &row.status, &row.concurrencyLimit, &row.rpmLimit,
 		&row.priority,
 		&row.superPriorityEnabled, &row.fallbackEnabled, &row.clientCompatibility,
 		&row.schedulable, &row.availabilityScheduleJSON, &row.availabilityScheduleGate,
@@ -925,7 +914,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.bindingSystemAccountID, &row.boundGroupID, &row.boundGroupName,
 		&row.authorizationID, &row.sourceAccountID, &row.authorizationEffectiveSourceType,
 		&row.sourceProviderCode, &row.sourceProviderName, &row.sourceProviderProtocolProfileID,
-		&row.sourceProtocolCode, &row.sourceProtocolVersion, &row.sourceAccountType,
+		&row.sourceProtocolCode, &row.sourceProtocolVersion,
 		&row.sourceProxyProfileID, &row.sourceConcurrencyLimit, &row.sourceRPMLimit,
 		&row.sourceClientCompatibility,
 		&row.resolvedSourceProxyProfileID, &row.sourceProxyProfileName,
@@ -1043,10 +1032,6 @@ func (s *Store) listFilters(options NormalizedListOptions, scoped, now string, a
 				AND tag_filter.tag_id IN (`+placeholders(len(options.TagIDs))+`))`)
 		*args = append(*args, anySlice(options.TagIDs)...)
 	}
-	if options.Type != "" && options.Type != "all" {
-		clauses = append(clauses, "accounts.account_type = ?")
-		*args = append(*args, options.Type)
-	}
 	// domain 过滤（M1 读通道）：normalizeListOptions 已把非法值归一为空串。
 	if options.Domain != "" {
 		clauses = append(clauses, "accounts.capability_domain = ?")
@@ -1112,8 +1097,6 @@ func listSortColumn(field, nowLiteral string) string {
 		return "(CASE WHEN COALESCE(group_bindings.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)"
 	case "name":
 		return "accounts.name"
-	case "type":
-		return "accounts.account_type"
 	case "providerCode":
 		// B4 W2 行为键排序（与过滤列 :763 同口径）。
 		return "COALESCE(accounts.vendor_code, '')"
@@ -1187,9 +1170,6 @@ func (s *Store) ListPage(ctx context.Context, access AccessScope, options ListOp
 		return nil, err
 	}
 	if err := s.hydrateLockStates(ctx, items, ids); err != nil {
-		return nil, err
-	}
-	if err := s.hydrateOAuthUsageSnapshots(ctx, items); err != nil {
 		return nil, err
 	}
 	// 余额快照叠加（Node account-status-snapshot.service.ts 列表余额投影）：
@@ -1277,7 +1257,7 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		ProtocolVersion:           row.protocolVersion,
 		Name:                      row.name,
 		Notes:                     nullPtrString(row.notes),
-		Type:                      row.accountType,
+		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
 		CapabilityDomain:          row.capabilityDomain,
 		TestKind:                  listItemTestKind(row),
 		Status:                    row.status,
@@ -1333,9 +1313,6 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		if row.sourceProtocolVersion.Valid && row.sourceProtocolVersion.String != "" {
 			item.ProtocolVersion = row.sourceProtocolVersion.String
 		}
-		if row.sourceAccountType.Valid && row.sourceAccountType.String != "" {
-			item.Type = row.sourceAccountType.String
-		}
 		if row.sourceConcurrencyLimit.Valid {
 			item.ConcurrencyLimit = int(row.sourceConcurrencyLimit.Int64)
 		}
@@ -1363,7 +1340,7 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		clientValue = row.sourceClientCompatibility.String
 	}
 	clientCompatibility, err := normalizeOpenAIAccountClientCompatibility(
-		item.ProviderCode, item.Type, clientValue, protocolProfileRef{
+		item.ProviderCode, clientValue, protocolProfileRef{
 			ProviderCode:              item.ProviderCode,
 			ProtocolCode:              item.ProtocolCode,
 			ProtocolVersion:           item.ProtocolVersion,
@@ -1767,7 +1744,7 @@ type OptionSummary struct {
 	ProtocolCode              string      `json:"protocolCode"`
 	ProtocolVersion           string      `json:"protocolVersion"`
 	Name                      string      `json:"name"`
-	Type                      string      `json:"type"`
+	ProtocolFamily            string      `json:"protocolFamily"`
 	Status                    string      `json:"status"`
 	AccessType                string      `json:"accessType"`
 	AccountExpiresAt          *string     `json:"accountExpiresAt,omitempty"`
@@ -1849,10 +1826,6 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 				AND option_tag_bindings.tag_id IN (`+placeholders(len(normalized.TagIDs))+`))`)
 		args = append(args, anySlice(normalized.TagIDs)...)
 	}
-	if normalized.Type != "" && normalized.Type != "all" {
-		clauses = append(clauses, "accounts.account_type = ?")
-		args = append(args, normalized.Type)
-	}
 	effective := ownerEffectiveStatusSQL("accounts", sqlQuoteISO(now))
 	statuses := expandScheduleOutOfWindowStatuses(accountStatusFilterValues(normalized.Status))
 	if len(statuses) > 0 {
@@ -1885,7 +1858,7 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 			'' AS provider_protocol_profile_id,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
-			accounts.name, accounts.account_type AS type,
+			accounts.name,
 			`+effective+` AS effective_status, accounts.account_expires_at,
 			COALESCE((SELECT option_profile_connection.connection_preset_code
 				FROM `+s.table("account_connections")+` option_profile_connection
@@ -1907,13 +1880,14 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 		var systemAccountName, accountExpiresAt, currentHealthCheckPreset sql.NullString
 		if err := rows.Scan(&summary.ID, &systemAccountID, &systemAccountName,
 			&summary.ProviderCode, &summary.ProviderProtocolProfileID, &summary.ProtocolCode,
-			&summary.ProtocolVersion, &summary.Name, &summary.Type,
+			&summary.ProtocolVersion, &summary.Name,
 			&effectiveStatus, &accountExpiresAt, &currentHealthCheckPreset); err != nil {
 			return nil, err
 		}
 		if profileID, ok := contracts.PresetProfileID(currentHealthCheckPreset.String); ok {
 			summary.ProviderProtocolProfileID = profileID
 		}
+		summary.ProtocolFamily = listProtocolFamily(currentHealthCheckPreset.String)
 		summary.OwnerSystemAccountID = systemAccountID
 		summary.OwnerSystemAccountName = nullPtrString(systemAccountName)
 		summary.Status = effectiveStatus
@@ -1944,7 +1918,8 @@ type EditBasicDetail struct {
 	ProtocolVersion           string  `json:"protocolVersion"`
 	Name                      string  `json:"name"`
 	Notes                     *string `json:"notes,omitempty"`
-	Type                      string  `json:"type"`
+	ProtocolFamily            string  `json:"protocolFamily"`
+	BaseURL                   string  `json:"baseUrl"`
 	// CapabilityDomain 回显 accounts.capability_domain（M1 读通道，域不可变）。
 	CapabilityDomain string      `json:"capabilityDomain"`
 	Credentials      Credentials `json:"credentials"`
@@ -2015,7 +1990,6 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		protocolVersion           string
 		name                      string
 		notes                     sql.NullString
-		accountType               string
 		capabilityDomain          string
 		credentialsEncrypted      string
 		status                    string
@@ -2031,6 +2005,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		// 编辑面档案由健康检查连接的 preset 确定性派生（与 patch 读侧同源）。
 		healthCheckConnectionID  sql.NullString
 		currentHealthCheckPreset string
+		currentBaseURL           string
 		authorizationID          sql.NullString
 		sourceAccountID          sql.NullString
 		boundGroupID             sql.NullString
@@ -2043,7 +2018,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.name, accounts.notes,
-			accounts.account_type AS type, accounts.capability_domain, accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
+			accounts.capability_domain, accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
 			'' AS client_compatibility,
@@ -2056,6 +2031,9 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 			COALESCE((SELECT account_connections.connection_preset_code
 				FROM `+s.table("account_connections")+` account_connections
 				WHERE account_connections.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
+			COALESCE((SELECT account_connections.base_url
+				FROM `+s.table("account_connections")+` account_connections
+				WHERE account_connections.id = accounts.health_check_connection_id), '') AS current_base_url,
 			accounts.authorization_instance_authorization_id, accounts.authorization_instance_source_account_id,
 			accounts.background_probe_enabled,
 			(
@@ -2084,10 +2062,11 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
 		&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion,
-		&row.name, &row.notes, &row.accountType, &row.capabilityDomain, &row.credentialsEncrypted,
+		&row.name, &row.notes, &row.capabilityDomain, &row.credentialsEncrypted,
 		&row.status, &row.concurrencyLimit, &row.rpmLimit, &row.priority, &row.superPriorityEnabled,
 		&row.fallbackEnabled, &row.clientCompatibility, &row.healthCheckModel,
 		&row.healthCheckEndpointMode, &row.healthCheckConnectionID, &row.currentHealthCheckPreset,
+		&row.currentBaseURL,
 		&row.authorizationID, &row.sourceAccountID,
 		&row.backgroundProbeEnabled,
 		&row.boundGroupID, &row.boundGroupName)
@@ -2180,11 +2159,19 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	if err := DecryptJSON(s.secret, row.credentialsEncrypted, &credentials); err != nil {
 		return nil, err
 	}
+	// 连接行是 Base URL 的权威事实：历史凭据里可能仍存旧地址，编辑面统一
+	// 回显连接行地址，避免改地址后重新打开编辑看到旧值。
+	if strings.TrimSpace(row.currentBaseURL) != "" {
+		if credentials == nil {
+			credentials = Credentials{}
+		}
+		credentials["base_url"] = strings.TrimSpace(row.currentBaseURL)
+	}
 	// The edit surface renders client compatibility through the same strict
 	// vendor/profile normalizer as the list (owner rows only — instance rows
 	// return 403 above).
 	clientCompatibility, err := normalizeOpenAIAccountClientCompatibility(
-		row.providerCode, row.accountType, row.clientCompatibility, protocolProfileRef{
+		row.providerCode, row.clientCompatibility, protocolProfileRef{
 			ProviderCode:              row.providerCode,
 			ProtocolCode:              row.protocolCode,
 			ProtocolVersion:           row.protocolVersion,
@@ -2203,9 +2190,10 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		ProtocolVersion:           row.protocolVersion,
 		Name:                      row.name,
 		Notes:                     nullPtrString(row.notes),
-		Type:                      row.accountType,
+		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
+		BaseURL:                   strings.TrimSpace(row.currentBaseURL),
 		CapabilityDomain:          row.capabilityDomain,
-		Credentials:               projectEditableCredentials(row.accountType, credentials),
+		Credentials:               projectEditableCredentials(credentials),
 		Status:                    row.status,
 		ConcurrencyLimit:          row.concurrencyLimit,
 		RPMLimit:                  row.rpmLimit,
@@ -2229,28 +2217,31 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	return detail, nil
 }
 
-// basicEditableCredentialKeys and editableCredentialKeysByAccountType mirror
-// account-edit-basic.repository.ts: only these keys surface for editing.
+// basicEditableCredentialKeys and apiKeyEditableCredentialKeys mirror
+// account-edit-basic.repository.ts: only these keys surface for editing
+//（OAuth 账户退场后只剩 API Key 账户）。
 var basicEditableCredentialKeys = []string{"base_url", "supported_endpoint_modes"}
 
-var editableCredentialKeysByAccountType = map[string][]string{
-	"api_key":      {"api_key", "api_keys", "api_key_strategy", "api_key_weights"},
-	"oauth":        {"access_token", "refresh_token"},
-	"google_oauth": {"access_token", "refresh_token", "client_id", "client_secret", "quota_project_id", "oauth_type", "project_id", "tier_id"},
-}
+var apiKeyEditableCredentialKeys = []string{"api_key", "api_keys", "api_key_strategy", "api_key_weights"}
 
 // projectEditableCredentials mirrors projectEditableCredentials: the
 // whitelisted editable credential keys surface unmasked on the edit-basic
 // detail, matching the management contract that editing reads full
 // credentials. Masking is a list/storage concern only (credential_mask).
-func projectEditableCredentials(accountType string, credentials Credentials) Credentials {
+func projectEditableCredentials(credentials Credentials) Credentials {
 	output := Credentials{}
-	for _, key := range append(append([]string{}, basicEditableCredentialKeys...), editableCredentialKeysByAccountType[accountType]...) {
+	for _, key := range append(append([]string{}, basicEditableCredentialKeys...), apiKeyEditableCredentialKeys...) {
 		if value, ok := credentials[key]; ok {
 			output[key] = value
 		}
 	}
 	return output
+}
+
+// listProtocolFamily 由账户健康检查连接的 preset 派生协议族（只读投影）。
+func listProtocolFamily(preset string) string {
+	family, _ := contracts.ProtocolFamilyForPreset(preset)
+	return family
 }
 
 // credentialScopeArgs renders the owner scope clause + bind args shared by the

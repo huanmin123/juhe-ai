@@ -171,10 +171,6 @@ func (missingStatsWriter) CleanupNonBusinessStatsData(context.Context, string, i
 	return NonBusinessDataCleanupCounts{}, errors.New("retention stats writer 未初始化")
 }
 
-func (missingStatsWriter) UpsertAccountUsageSnapshots(context.Context, []AccountUsageSnapshotUpsertInput) error {
-	return errors.New("retention stats writer 未初始化")
-}
-
 type missingDbService struct{}
 
 func (missingDbService) CleanupExpiredSystemSessions(context.Context, string, int) (int64, error) {

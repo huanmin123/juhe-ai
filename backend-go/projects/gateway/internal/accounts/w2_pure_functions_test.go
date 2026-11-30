@@ -38,15 +38,15 @@ func TestW2OpenAIImagesEndpointMode(t *testing.T) {
 	})
 	t.Run("显式启用可写入", func(t *testing.T) {
 		modes, err := normalizeOpenAIEndpointModesForWrite(opt([]any{"images_json", "chat_json"}),
-			endpointModeDefaultContext{providerCode: gptVendorCode, accountType: "api_key",
+			endpointModeDefaultContext{providerCode: gptVendorCode, 
 				protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion})
 		if err != nil || len(modes) != 2 || modes[0] != "images_json" || modes[1] != "chat_json" {
 			t.Fatalf("images_json 显式启用应保留：%v %v", modes, err)
 		}
 	})
 	t.Run("默认集不含 images_json", func(t *testing.T) {
-		gpt := defaultOpenAIEndpointModes(endpointModeDefaultContext{providerCode: gptVendorCode, accountType: "api_key"})
-		fallback := defaultOpenAIEndpointModes(endpointModeDefaultContext{accountType: "api_key"})
+		gpt := defaultOpenAIEndpointModes(endpointModeDefaultContext{providerCode: gptVendorCode})
+		fallback := defaultOpenAIEndpointModes(endpointModeDefaultContext{})
 		for label, defaults := range map[string][]string{"gpt": gpt, "fallback": fallback} {
 			if len(defaults) != 4 || containsString(defaults, "images_json") {
 				t.Fatalf("%s 新账户默认集不得包含 images_json（应保持四个 chat/responses 模式）：%v", label, defaults)
@@ -160,13 +160,6 @@ func TestW2EndpointModeWriteDrivers(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "智谱 GLM Coding Anthropic") {
 			t.Fatalf("glm anthropic 限制错误不一致：%v", err)
 		}
-		codingOpenAI := endpointModeDefaultContext{providerCode: glmProviderCode,
-			providerProtocolProfileID: glmCodingOpenAIV1ProfileID,
-			protocolCode:              openAIProtocolCode, protocolVersion: openAIProtocolVersion}
-		_, err = normalizeGLMEndpointModesForWrite(opt([]any{"responses_json"}), codingOpenAI)
-		if err == nil || !strings.Contains(err.Error(), "OpenAI Chat Completions") {
-			t.Fatalf("glm coding openai 限制错误不一致：%v", err)
-		}
 		generalOpenAI := endpointModeDefaultContext{providerCode: glmProviderCode,
 			providerProtocolProfileID: glmGeneralOpenAIV1ProfileID,
 			protocolCode:              openAIProtocolCode, protocolVersion: openAIProtocolVersion}
@@ -179,72 +172,96 @@ func TestW2EndpointModeWriteDrivers(t *testing.T) {
 			t.Fatalf("glm chat 应通过：%v %v", got, err)
 		}
 	})
+	t.Run("moonshot 双面 driver", func(t *testing.T) {
+		openAIContext := endpointModeDefaultContext{providerCode: moonshotProviderCode,
+			protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion}
+		got, err := normalizeEndpointModesForWrite(optionalValue{}, openAIContext)
+		if err != nil {
+			t.Fatalf("moonshot openai 缺省归一失败：%v", err)
+		}
+		if len(got) != 4 || got[0] != "chat_json" || got[3] != "responses_sse" {
+			t.Fatalf("moonshot openai 缺省集不一致：%v", got)
+		}
+		got, err = normalizeEndpointModesForWrite(opt([]any{"chat_json", "responses_sse"}), openAIContext)
+		if err != nil || len(got) != 2 {
+			t.Fatalf("moonshot openai 合法值不一致：%v %v", got, err)
+		}
+		_, err = normalizeEndpointModesForWrite(opt([]any{"images_json"}), openAIContext)
+		if err == nil || !strings.Contains(err.Error(), "Kimi OpenAI 账户上游接口能力只支持") {
+			t.Fatalf("moonshot openai 越界值应拒绝：%v", err)
+		}
+
+		anthropicContext := endpointModeDefaultContext{providerCode: moonshotProviderCode,
+			protocolCode: anthropicProtocolCodeConstant, protocolVersion: anthropicProtocolVersionConstant}
+		got, err = normalizeEndpointModesForWrite(optionalValue{}, anthropicContext)
+		if err != nil {
+			t.Fatalf("moonshot anthropic 缺省归一失败：%v", err)
+		}
+		if len(got) != 2 || got[0] != "messages_json" || got[1] != "messages_sse" {
+			t.Fatalf("moonshot anthropic 缺省集不一致：%v", got)
+		}
+		got, err = normalizeEndpointModesForWrite(opt([]any{"messages_sse"}), anthropicContext)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("moonshot anthropic 合法值不一致：%v %v", got, err)
+		}
+		_, err = normalizeEndpointModesForWrite(opt([]any{"message_token_counting"}), anthropicContext)
+		if err == nil || !strings.Contains(err.Error(), "Kimi Anthropic 账户上游接口能力只支持") {
+			t.Fatalf("moonshot anthropic count_token 应拒绝：%v", err)
+		}
+
+		// 档案本身不选 driver：非 moonshot 厂商不得命中 moonshot 驱动（fail closed，
+		// 不静默落到其他驱动）。
+		mismatch := endpointModeDefaultContext{providerCode: "nosuch",
+			protocolCode:              openAIProtocolCode,
+			protocolVersion:           openAIProtocolVersion,
+			providerProtocolProfileID: moonshotOpenAIV1ProfileID}
+		if driver, err := providerAccountCredentialDriverForContext(mismatch); err != nil || driver != nil {
+			t.Fatalf("moonshot 档案配未知厂商不得命中 driver：%v %v", driver, err)
+		}
+	})
 	t.Run("未注册驱动报错", func(t *testing.T) {
 		_, err := normalizeEndpointModesForWrite(opt([]any{}), endpointModeDefaultContext{providerCode: "nosuch"})
 		if err == nil || !strings.Contains(err.Error(), "供应商协议档案未注册接口能力归一化") {
 			t.Fatalf("未注册驱动错误不一致：%v", err)
 		}
 	})
-	t.Run("modeContextWith 固定账户类型", func(t *testing.T) {
-		context := endpointModeDefaultContext{providerCode: "gpt", accountType: "api_key"}
-		pinned := context.modeContextWith("oauth")
-		if pinned.accountType != "oauth" || pinned.providerCode != "gpt" {
-			t.Fatalf("modeContextWith 不一致：%+v", pinned)
-		}
-	})
 }
 
 func TestW2AssertEndpointModesCompatible(t *testing.T) {
-	t.Run("openai oauth", func(t *testing.T) {
-		if err := assertOpenAIEndpointModesCompatible([]string{"responses_json", "responses_sse"}, "oauth", ""); err != nil {
-			t.Fatalf("oauth 合法组合应通过：%v", err)
+	t.Run("openai codex", func(t *testing.T) {
+		if err := assertOpenAIEndpointModesCompatible([]string{"responses_json", "responses_sse"}, ""); err != nil {
+			t.Fatalf("无 clientCompatibility 约束应通过：%v", err)
 		}
-		err := assertOpenAIEndpointModesCompatible([]string{"chat_json"}, "oauth", "")
-		if err == nil || !strings.Contains(err.Error(), "OAuth 账户上游接口能力只能选择") {
-			t.Fatalf("oauth 非法模式应拒绝：%v", err)
-		}
-		err = assertOpenAIEndpointModesCompatible([]string{"responses_json"}, "oauth", "")
-		if err == nil || !strings.Contains(err.Error(), "必须启用 Responses API (Streaming)") {
-			t.Fatalf("缺 sse 应拒绝：%v", err)
-		}
-		err = assertOpenAIEndpointModesCompatible([]string{"chat_json"}, "api_key", "codex_responses")
+		err := assertOpenAIEndpointModesCompatible([]string{"chat_json"}, "codex_responses")
 		if err == nil || !strings.Contains(err.Error(), "Codex Responses") {
 			t.Fatalf("codex_responses 缺 sse 应拒绝：%v", err)
 		}
 	})
 	t.Run("anthropic", func(t *testing.T) {
-		if err := assertAnthropicEndpointModesCompatible([]string{"messages_json"}, "api_key"); err != nil {
+		if err := assertAnthropicEndpointModesCompatible([]string{"messages_json"}); err != nil {
 			t.Fatalf("合法组合应通过：%v", err)
 		}
-		err := assertAnthropicEndpointModesCompatible([]string{"messages_json"}, "vertex")
-		if err == nil || !strings.Contains(err.Error(), "仅支持 API Key 或 OAuth") {
-			t.Fatalf("非法类型应拒绝：%v", err)
-		}
-		err = assertAnthropicEndpointModesCompatible([]string{"chat_json"}, "api_key")
+		err := assertAnthropicEndpointModesCompatible([]string{"chat_json"})
 		if err == nil || !strings.Contains(err.Error(), "Anthropic 账户上游接口能力不支持") {
 			t.Fatalf("不支持模式应拒绝：%v", err)
 		}
-		err = assertAnthropicEndpointModesCompatible([]string{"message_token_counting"}, "api_key")
+		err = assertAnthropicEndpointModesCompatible([]string{"message_token_counting"})
 		if err == nil || !strings.Contains(err.Error(), "必须至少启用 Messages API") {
 			t.Fatalf("缺 messages 应拒绝：%v", err)
 		}
 	})
 	t.Run("gemini", func(t *testing.T) {
-		if err := assertGeminiEndpointModesCompatible([]string{"generate_content_json"}, "api_key"); err != nil {
+		if err := assertGeminiEndpointModesCompatible([]string{"generate_content_json"}); err != nil {
 			t.Fatalf("合法组合应通过：%v", err)
 		}
-		if err := assertGeminiEndpointModesCompatible([]string{"interactions_sse"}, "google_oauth"); err != nil {
-			t.Fatalf("google_oauth 合法组合应通过：%v", err)
+		if err := assertGeminiEndpointModesCompatible([]string{"interactions_sse"}); err != nil {
+			t.Fatalf("interactions 合法组合应通过：%v", err)
 		}
-		err := assertGeminiEndpointModesCompatible([]string{"generate_content_json"}, "oauth")
-		if err == nil || !strings.Contains(err.Error(), "仅支持 API Key 或 Google OAuth") {
-			t.Fatalf("非法类型应拒绝：%v", err)
-		}
-		err = assertGeminiEndpointModesCompatible([]string{"chat_json"}, "api_key")
+		err := assertGeminiEndpointModesCompatible([]string{"chat_json"})
 		if err == nil || !strings.Contains(err.Error(), "Gemini 账户上游接口能力不支持") {
 			t.Fatalf("不支持模式应拒绝：%v", err)
 		}
-		err = assertGeminiEndpointModesCompatible([]string{"count_tokens"}, "api_key")
+		err = assertGeminiEndpointModesCompatible([]string{"count_tokens"})
 		if err == nil || !strings.Contains(err.Error(), "必须至少启用 generateContent") {
 			t.Fatalf("缺核心模式应拒绝：%v", err)
 		}
@@ -252,20 +269,24 @@ func TestW2AssertEndpointModesCompatible(t *testing.T) {
 	t.Run("分发", func(t *testing.T) {
 		// legacy hybrid token 直通门已随 §555 终态扫描拆除（B4④）：空 profile
 		// 谓词不命中任何协议族分支，按未知协议族直通（行为与拆除前一致）。
-		if err := assertEndpointModesCompatible("hybrid", "oauth", "", protocolPredicateInput{}, nil); err != nil {
+		if err := assertEndpointModesCompatible("hybrid", "", protocolPredicateInput{}, nil); err != nil {
 			t.Fatalf("hybrid token 空谓词应按未知协议族直通：%v", err)
 		}
-		if err := assertEndpointModesCompatible("gpt", "oauth", "", protocolPredicateInput{protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion}, []string{"chat_json"}); err == nil {
-			t.Fatal("openai 分发应拒绝 oauth+chat")
+		if err := assertEndpointModesCompatible("gpt", "codex_responses",
+			protocolPredicateInput{protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion}, []string{"chat_json"}); err == nil {
+			t.Fatal("openai 分发应拒绝 codex 缺 responses_sse")
 		}
-		if err := assertEndpointModesCompatible("anthropic", "vertex", "", protocolPredicateInput{protocolCode: anthropicProtocolCodeConstant, protocolVersion: anthropicProtocolVersionConstant}, nil); err == nil {
-			t.Fatal("anthropic 分发应拒绝 vertex")
+		if err := assertEndpointModesCompatible("anthropic", "",
+			protocolPredicateInput{protocolCode: anthropicProtocolCodeConstant, protocolVersion: anthropicProtocolVersionConstant}, nil); err == nil {
+			t.Fatal("anthropic 分发应拒绝空声明集")
 		}
-		if err := assertEndpointModesCompatible("gemini", "oauth", "", protocolPredicateInput{protocolCode: geminiProtocolCodeConstant, protocolVersion: geminiProtocolVersionConstant}, nil); err == nil {
-			t.Fatal("gemini 分发应拒绝 oauth")
+		if err := assertEndpointModesCompatible("gemini", "",
+			protocolPredicateInput{protocolCode: geminiProtocolCodeConstant, protocolVersion: geminiProtocolVersionConstant}, nil); err == nil {
+			t.Fatal("gemini 分发应拒绝空声明集")
 		}
 		// 未知协议族直通。
-		if err := assertEndpointModesCompatible("custom", "x", "", protocolPredicateInput{protocolCode: "grpc", protocolVersion: "v9"}, nil); err != nil {
+		if err := assertEndpointModesCompatible("custom", "",
+			protocolPredicateInput{protocolCode: "grpc", protocolVersion: "v9"}, nil); err != nil {
 			t.Fatalf("未知协议族应直通：%v", err)
 		}
 	})

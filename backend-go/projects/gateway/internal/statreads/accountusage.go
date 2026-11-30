@@ -465,7 +465,6 @@ func buildAccountUsageOverviewRows(access AccessScope, sourceRows []Row, metadat
 			OwnerSystemAccountName: metadata.nullText("system_account_name"),
 			ProviderCode:           metadata.text("provider_code"),
 			Name:                   metadata.text("name"),
-			Type:                   metadata.text("type"),
 			Status:                 metadata.text("status"),
 			AccessType:             metadata.text("access_type"),
 			RangeUsage:             mapUsageSummaryAggregate(row),
@@ -519,7 +518,6 @@ func (d *Deps) accountUsageOptions(r *http.Request, scope AccessScope, keyword s
 			ProviderCode:           row.text("provider_code"),
 			ProviderName:           row.text("provider_name"),
 			Name:                   row.text("name"),
-			Type:                   row.text("type"),
 			Status:                 row.text("status"),
 			AccessType:             row.text("access_type"),
 		}
@@ -577,7 +575,6 @@ func (d *Deps) queryAccountUsageOptionRows(r *http.Request, scope AccessScope, k
 			COALESCE(accounts.vendor_code, '') AS provider_code,
 			COALESCE(vendors.name, accounts.vendor_code, '') AS provider_name,
 			accounts.name,
-			accounts.account_type,
 			accounts.status,
 			CASE WHEN accounts.authorization_instance_authorization_id IS NULL THEN 'owner' ELSE 'authorized' END AS access_type
 		FROM `+d.businessTable("accounts")+` accounts
@@ -1012,7 +1009,6 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 	base := `(
 		(instr(accounts.name, ?) > 0)
 		OR (instr(COALESCE(accounts.vendor_code, ''), ?) > 0)
-		OR (instr(accounts.account_type, ?) > 0)
 		OR EXISTS (
 			SELECT 1
 			FROM ` + d.businessTable("group_accounts") + ` group_accounts
@@ -1023,7 +1019,7 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 				AND instr(groups.name, ?) > 0
 		)
 	)`
-	baseParams := []any{keyword, keyword, keyword, viewerID, keyword}
+	baseParams := []any{keyword, keyword, viewerID, keyword}
 	clauses := []string{base}
 	params := append([]any{}, baseParams...)
 	if scopeType == "caller_account" {
@@ -1133,7 +1129,6 @@ func (d *Deps) loadAccountUsageMetadataRows(r *http.Request, scope AccessScope, 
 				COALESCE(system_accounts.display_name, system_accounts.username, accounts.system_account_id) AS system_account_name,
 				COALESCE(accounts.vendor_code, '') AS provider_code,
 				accounts.name,
-				accounts.account_type,
 				accounts.status,
 				`+accessTypeExpr+` AS access_type,
 				`+authorizationIDExpr+` AS authorization_id
@@ -1256,7 +1251,6 @@ type accountUsageStatsRow struct {
 	OwnerSystemAccountName *string                  `json:"ownerSystemAccountName,omitempty"`
 	ProviderCode           string                   `json:"providerCode"`
 	Name                   string                   `json:"name"`
-	Type                   string                   `json:"type"`
 	Status                 string                   `json:"status"`
 	AccessType             string                   `json:"accessType"`
 	RangeUsage             accountUsageSummary      `json:"rangeUsage"`
@@ -1299,7 +1293,6 @@ type accountUsageStatsOption struct {
 	ProviderCode           string  `json:"providerCode"`
 	ProviderName           string  `json:"providerName"`
 	Name                   string  `json:"name"`
-	Type                   string  `json:"type"`
 	Status                 string  `json:"status"`
 	AccessType             string  `json:"accessType"`
 }

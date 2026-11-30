@@ -18,7 +18,7 @@ import (
 // 支持项 upstream_model 原样输出）；两集合各自为空时字段省略。
 func TestP2B2SanitizeAccountItemExactPatternSplit(t *testing.T) {
 	item := sanitizeAccountItem(&accounts.ListItem{
-		ID: "a1", Name: "acc", ProviderCode: "gpt", Type: "api_key", Status: "active",
+		ID: "a1", Name: "acc", ProviderCode: "gpt", ProtocolFamily: "openai", Status: "active",
 	}, []accountscore.SupportedModelInput{
 		{Model: "gpt-4o-mini", MatchMode: accountscore.SupportMatchModeExact},
 		{Model: "gpt-4*", MatchMode: accountscore.SupportMatchModePrefix},
@@ -32,12 +32,12 @@ func TestP2B2SanitizeAccountItemExactPatternSplit(t *testing.T) {
 		t.Fatalf("supportedPatterns 应为带星原名且不得重复补星：%v", item.SupportedPatterns)
 	}
 
-	onlyExact := sanitizeAccountItem(&accounts.ListItem{ID: "a2", Type: "api_key"},
+	onlyExact := sanitizeAccountItem(&accounts.ListItem{ID: "a2"},
 		[]accountscore.SupportedModelInput{{Model: "m1", MatchMode: accountscore.SupportMatchModeExact}})
 	if onlyExact.SupportedPatterns != nil {
 		t.Fatalf("无 prefix 项应省略 supportedPatterns：%v", onlyExact.SupportedPatterns)
 	}
-	onlyPrefix := sanitizeAccountItem(&accounts.ListItem{ID: "a3", Type: "api_key"},
+	onlyPrefix := sanitizeAccountItem(&accounts.ListItem{ID: "a3"},
 		[]accountscore.SupportedModelInput{{Model: "m2*", MatchMode: accountscore.SupportMatchModePrefix}})
 	if onlyPrefix.SupportedModels != nil || len(onlyPrefix.SupportedPatterns) != 1 ||
 		onlyPrefix.SupportedPatterns[0] != "m2*" {

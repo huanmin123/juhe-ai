@@ -89,7 +89,8 @@ func TestConnectorOptionsRejectsUnknownDomain(t *testing.T) {
 }
 
 // TestConnectorOptionsChatDomainProjection chat 域：登录用户可读、连接器数
-// 18、API Key/OAuth 行不混淆、modes 非空、载荷键集固定且不含内部字段。
+// 13（OAuth/账户类型维度退场后每个 driver×preset 仅一行）、modes 非空、
+// 载荷键集固定且不含内部字段。
 func TestConnectorOptionsChatDomainProjection(t *testing.T) {
 	recorder := connectorOptionsRequest(t, contracts.DomainChat, connectorOptionsUserAuth)
 	if recorder.Code != http.StatusOK {
@@ -99,12 +100,12 @@ func TestConnectorOptionsChatDomainProjection(t *testing.T) {
 		t.Fatalf("chat 域响应缺少 no-store 头")
 	}
 	items := decodeConnectorOptionsEnvelope(t, recorder)
-	if len(items) != 18 {
-		t.Fatalf("chat 域连接器数 = %d, want 18（%v）", len(items), connectorIDs(items))
+	if len(items) != 13 {
+		t.Fatalf("chat 域连接器数 = %d, want 13（%v）", len(items), connectorIDs(items))
 	}
-	// 同一 vendor 的 API Key/OAuth 行不可混淆：gpt 两行并列且 ID 不同。
+	// connectorId = driver.preset（账户类型维度退场后不再有类型分段）。
 	ids := connectorIDs(items)
-	for _, want := range []string{"gpt.api_key.gpt_openai_v1", "gpt.oauth.gpt_openai_v1"} {
+	for _, want := range []string{"gpt.gpt_openai_v1", "moonshot.moonshot_openai_v1"} {
 		if !slices.Contains(ids, want) {
 			t.Fatalf("chat 域缺少连接器 %s（%v）", want, ids)
 		}
@@ -139,11 +140,11 @@ func TestConnectorOptionsFiveDomainsHaveNoModes(t *testing.T) {
 		wantCount   int
 		mustContain string
 	}{
-		{domain: contracts.DomainVideo, wantCount: 11, mustContain: "minimax.api_key.minimax_media"},
-		{domain: contracts.DomainAudio, wantCount: 10, mustContain: "volcengine.api_key.volcengine_openspeech"},
-		{domain: contracts.DomainImage, wantCount: 3, mustContain: "xai.api_key.xai_openai_v1"},
-		{domain: contracts.DomainEmbedding, wantCount: 2, mustContain: "qwen.api_key.qwen_dashscope"},
-		{domain: contracts.DomainRerank, wantCount: 1, mustContain: "qwen.api_key.qwen_dashscope"},
+		{domain: contracts.DomainVideo, wantCount: 7, mustContain: "minimax.minimax_media"},
+		{domain: contracts.DomainAudio, wantCount: 6, mustContain: "volcengine.volcengine_openspeech"},
+		{domain: contracts.DomainImage, wantCount: 3, mustContain: "xai.xai_openai_v1"},
+		{domain: contracts.DomainEmbedding, wantCount: 2, mustContain: "qwen.qwen_dashscope"},
+		{domain: contracts.DomainRerank, wantCount: 1, mustContain: "qwen.qwen_dashscope"},
 	}
 	for _, testCase := range cases {
 		recorder := connectorOptionsRequest(t, testCase.domain, connectorOptionsUserAuth)
@@ -197,9 +198,9 @@ func assertConnectorOptionsFixedShape(t *testing.T, body string) {
 	t.Helper()
 	wantKeys := []string{
 		"connectorId", "displayName", "domains", "vendorCode", "driverCode",
-		"accountType", "oauthType", "protocolProfileId", "providerProtocolProfileId",
-		"defaultProtocolProfile", "protocolSurfaceCode", "credentialFields",
-		"defaultBaseUrl", "oauth", "defaultSupportedModels", "endpointModeCombos",
+		"protocolFamily", "protocolProfileId", "defaultProtocolProfile",
+		"protocolSurfaceCode", "credentialFields", "defaultBaseUrl",
+		"defaultSupportedModels", "endpointModeCombos",
 	}
 	var envelope struct {
 		Data []map[string]any `json:"data"`
@@ -248,7 +249,7 @@ func (connectorOptionsAuthPort) Authenticate(context.Context, string, bool, bool
 // TestConnectorOptionsMountedRoutePrecedence 通过真实 kernel 路由与
 // RequireSession 中间件断言三件事：
 //   - 未登录 401「请先登录」（路由确实挂载在登录门后）；
-//   - 普通用户（role=user）?domain=chat 得 200 + 18 项（管理面/个人面共用）；
+//   - 普通用户（role=user）?domain=chat 得 200 + 13 项（管理面/个人面共用）；
 //   - 缺 domain 得 400「连接器域参数无效」，而不是被 GET /accounts/{id}
 //     吞成 404「账户不存在」（ServeMux 字面量优先，不依赖注册顺序）。
 func TestConnectorOptionsMountedRoutePrecedence(t *testing.T) {
@@ -301,8 +302,8 @@ func TestConnectorOptionsMountedRoutePrecedence(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
 		t.Fatalf("200 响应不是合法 JSON 信封：%v", err)
 	}
-	if len(envelope.Data) != 18 {
-		t.Fatalf("普通用户 chat 连接器数 = %d, want 18", len(envelope.Data))
+	if len(envelope.Data) != 13 {
+		t.Fatalf("普通用户 chat 连接器数 = %d, want 13", len(envelope.Data))
 	}
 
 	status, body = do(t, "/__aisys__/api/accounts/connector-options", true)

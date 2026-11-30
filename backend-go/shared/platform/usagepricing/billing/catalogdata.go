@@ -55,7 +55,7 @@ func loadProviderCatalogModels(provider string) ([]rawModel, error) {
 	return models, nil
 }
 
-// mustLoadProviderCatalogModels 是数据 var 的包级初始化入口（九家快照
+// mustLoadProviderCatalogModels 是数据 var 的包级初始化入口（十家快照
 // data_*.go 统一改为 JSON 加载）：embed 读取或校验失败在启动期 panic——
 // 目录数据是编译期事实，坏数据不应静默降级为空目录。
 func mustLoadProviderCatalogModels(provider string) []rawModel {

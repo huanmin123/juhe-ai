@@ -88,7 +88,6 @@ func w4bAccount() gatewaydispatch.AccountCandidate {
 	fingerprint := "fp-1"
 	return gatewaydispatch.AccountCandidate{
 		ID:                        "acc-1",
-		Type:                      "api_key",
 		SelectedAPIKeyFingerprint: &fingerprint,
 	}
 }

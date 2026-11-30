@@ -26,6 +26,10 @@ const (
 	MinimaxProviderCode    = "minimax"
 	VolcengineProviderCode = "volcengine"
 	QwenProviderCode       = "qwen"
+	// MoonshotProviderCode 是 Kimi（moonshot）vendor token（2026-11-30 第十家
+	// 真实厂商接入批）：OpenAI 面 Chat + Responses、Anthropic Messages 面；
+	// 不提供图像/音频/视频/向量/重排能力。
+	MoonshotProviderCode = "moonshot"
 	// Protocol code/version pairs mirror provider-protocol.ts:1-2 and the
 	// anthropic/gemini protocol constants.
 	OpenAIProtocolCode       = "openai"
@@ -37,6 +41,10 @@ const (
 	// Profile IDs the runtime default resolution pins against.
 	DeepSeekAnthropicV1ProfileID  = "profile_deepseek_anthropic_v1"
 	GlmCodingAnthropicV1ProfileID = "profile_glm_coding_anthropic_v1"
+	// MoonshotAnthropicV1ProfileID 是 Kimi Anthropic Messages 兼容面的档案
+	//（2026-11-30 Kimi 接入批）：默认集 pin 到 Messages 两值
+	//（AnthropicMessagesEndpointModeValues，不含 message_token_counting）。
+	MoonshotAnthropicV1ProfileID = "profile_moonshot_anthropic_v1"
 	// M2 能力域允许集（capabilityallowed.go）复用的档案 ID：与写侧 driver
 	// 路由（门面 endpoint_modes.go providerAccountCredentialDrivers）同一批
 	// 常量下沉，门面保留同名别名，不新增第二处字面量。
@@ -44,7 +52,6 @@ const (
 	XaiOpenAIV1ProfileID            = "profile_xai_openai_v1"
 	DeepSeekOpenAIV1ProfileID       = "profile_deepseek_openai_v1"
 	GlmGeneralOpenAIV1ProfileID     = "profile_glm_general_openai_v1"
-	GlmCodingOpenAIV1ProfileID      = "profile_glm_coding_openai_v1"
 	GeminiOpenAIChatV1BetaProfileID = "profile_gemini_openai_chat_v1beta"
 	MinimaxOpenAIV1ProfileID        = "profile_minimax_openai_v1"
 	VolcengineOpenAIV1ProfileID     = "profile_volcengine_openai_v1"
@@ -53,6 +60,9 @@ const (
 	// 写侧与能力矩阵按同一族放行。
 	VolcengineOpenSpeechProfileID = "profile_volcengine_openspeech_v1"
 	QwenOpenAIV1ProfileID         = "profile_qwen_openai_v1"
+	// MoonshotOpenAIV1ProfileID 是 Kimi OpenAI Chat + Responses 面的档案
+	//（2026-11-30 Kimi 接入批，capabilityallowed.go 能力矩阵复用）。
+	MoonshotOpenAIV1ProfileID = "profile_moonshot_openai_v1"
 )
 
 // AnthropicMessagesEndpointModeValues 是 anthropic 族 pin 档案（deepseek/glm
@@ -108,6 +118,13 @@ var (
 		"video_create", "video_get", "video_content", "video_cancel",
 		"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel",
 		"embeddings_json", "rerank_json",
+	}
+	// MoonshotOpenAIEndpointModeValues 是 moonshot OpenAI 协议档案（Kimi
+	// OpenAI 面）可声明的全部端点模式（Kimi（moonshot）账号接入设计）：chat
+	// 对 + responses 对。Kimi 不提供 images/audio/video/embedding 面，词表
+	// 不得含对应 token——写侧越界门据此拒绝这些声明。
+	MoonshotOpenAIEndpointModeValues = []string{
+		"chat_json", "chat_sse", "responses_json", "responses_sse",
 	}
 )
 
@@ -210,6 +227,12 @@ func IsQwenProviderCodeToken(value string) bool {
 	return NormalizeProviderToken(value) == QwenProviderCode
 }
 
+// IsMoonshotProviderCodeToken 是 moonshot vendor token 的归一化判定（Kimi
+// 接入批）：写侧 credential driver 路由与能力矩阵共用，禁止两处字面量。
+func IsMoonshotProviderCodeToken(value string) bool {
+	return NormalizeProviderToken(value) == MoonshotProviderCode
+}
+
 // IsGeminiProviderCodeToken mirrors isGeminiProviderCodeToken.
 func IsGeminiProviderCodeToken(value string) bool {
 	return NormalizeProviderToken(value) == GeminiProviderCode
@@ -247,20 +270,15 @@ func IsGeminiProtocolProfileOf(input ProtocolPredicate) bool {
 // shared field set; unused fields stay empty per family).
 type ModeDefaultContext struct {
 	ProviderCode              string
-	AccountType               string
 	ProtocolCode              string
 	ProtocolVersion           string
 	ProviderProtocolProfileID string
-	ClientCompatibility       string
 }
 
-// DefaultOpenAIEndpointModes mirrors defaultOpenAIEndpointModes. The api_key
+// DefaultOpenAIEndpointModes mirrors defaultOpenAIEndpointModes. API Key
 // defaults stay the four chat/responses modes (OpenAIDefaultEndpointModes) —
 // images_json is expressible but opt-in, never a default.
 func DefaultOpenAIEndpointModes(input ModeDefaultContext) []string {
-	if input.AccountType == "oauth" {
-		return append([]string{}, OpenAIResponsesEndpointModes...)
-	}
 	providerCode := NormalizeProviderToken(input.ProviderCode)
 	switch providerCode {
 	case GptVendorCode, DeepSeekProviderCode:
@@ -274,7 +292,8 @@ func DefaultOpenAIEndpointModes(input ModeDefaultContext) []string {
 // DefaultAnthropicEndpointModes mirrors defaultAnthropicEndpointModes.
 func DefaultAnthropicEndpointModes(input ModeDefaultContext) []string {
 	if input.ProviderProtocolProfileID == DeepSeekAnthropicV1ProfileID ||
-		input.ProviderProtocolProfileID == GlmCodingAnthropicV1ProfileID {
+		input.ProviderProtocolProfileID == GlmCodingAnthropicV1ProfileID ||
+		input.ProviderProtocolProfileID == MoonshotAnthropicV1ProfileID {
 		return append([]string{}, AnthropicMessagesEndpointModeValues...)
 	}
 	return append([]string{}, AnthropicEndpointModeValues...)

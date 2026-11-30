@@ -79,7 +79,6 @@ func TestExecutorConnectionTaskProgressUsesConnectivityBudget(t *testing.T) {
 		ProtocolCode:              "openai",
 		ProtocolVersion:           "v1",
 		Name:                      "连接测试草稿",
-		Type:                      "api_key",
 		Credentials: map[string]any{
 			"api_key":                  "sk-conn-123456",
 			"base_url":                 server.URL + "/v1",

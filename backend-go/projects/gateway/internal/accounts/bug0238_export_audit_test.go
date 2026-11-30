@@ -82,7 +82,7 @@ func TestBug0238ExportOperationLogAudit(t *testing.T) {
 
 	// Self surface: a regular user exports their own single account.
 	userID := env.login(t, "eve", "eve-pass", "user")
-	env.seedAccount(t, "acc-eve", userID, "eve-账户", "active")
+	env.seedExportableAccount(t, "acc-eve", userID, "eve-账户", "active")
 	code, selfExported := env.do(t, http.MethodPost, "/__aisys__/api/my-accounts/export",
 		`{"accountIds":["acc-eve"]}`)
 	if code != http.StatusOK {

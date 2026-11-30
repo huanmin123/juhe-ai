@@ -96,16 +96,13 @@ func TestW9DBalanceConfigArms(t *testing.T) {
 	if enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{AuthorizedInstance: true}, false); err != nil || enabled {
 		t.Fatalf("authorized disabled enabled=%v err=%v", enabled, err)
 	}
-	if _, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{AccountType: "oauth"}, true); err == nil {
-		t.Fatal("oauth must reject enabled query")
-	}
-	if _, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{AccountType: "api_key"}, true); err == nil {
+	if _, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{}, true); err == nil {
 		t.Fatal("no keys must reject enabled query")
 	}
-	if enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{AccountType: "api_key", Credentials: creds}, true); err != nil || !enabled {
+	if enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{Credentials: creds}, true); err != nil || !enabled {
 		t.Fatalf("valid capability enabled=%v err=%v", enabled, err)
 	}
-	if enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{AccountType: "api_key"}, false); err != nil || enabled {
+	if enabled, err := ValidateAccountBalanceCapability(BalanceCapabilityInput{}, false); err != nil || enabled {
 		t.Fatalf("disabled passthrough enabled=%v err=%v", enabled, err)
 	}
 }

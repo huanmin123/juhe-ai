@@ -9,10 +9,11 @@ import (
 // nodeScheduledJobNames 是 Node background-job-registry.entries.ts 的
 // backgroundScheduledJobs 全量名单（31 项）扣除已按设计消灭的
 // authorization-usage-range-windows-refresh（授权消耗明细改为日摘要表现场
-// 聚合，范围窗口表不再刷新）与 system-metrics-sample /
+// 聚合，范围窗口表不再刷新）、system-metrics-sample /
 // system-metrics-trend-windows-refresh（表监控/系统指标子系统 2026-10-14
-// 下线）后的 28 项，顺序一致。注册表覆盖测试保证 Go 侧登记不缺项：缺失即
-// 测试失败，不允许静默跳过。
+// 下线）与 openai-oauth-access-token-refresh（OAuth 账户退场，
+// PLAN-20261130T030430596Z）后的 27 项，顺序一致。注册表覆盖测试保证 Go 侧
+// 登记不缺项：缺失即测试失败，不允许静默跳过。
 var nodeScheduledJobNames = []string{
 	"usage-stats-aggregation",
 	"usage-hot-window-refresh",
@@ -31,7 +32,6 @@ var nodeScheduledJobNames = []string{
 	"account-quality-refresh",
 	"account-balance-refresh",
 	"account-balance-auto-detect-recovery",
-	"openai-oauth-access-token-refresh",
 	"account-api-key-cooldown-retest",
 	"normal-route-speed-first-recovery-probe",
 	"account-circuit-control-plane-maintenance",
@@ -51,18 +51,11 @@ var goAddedScheduledJobNames = []string{
 	"usage-quota-hourly-windows-refresh",
 }
 
-// goAddedAfterOAuthRefreshJobNames 是插在 openai-oauth-access-token-refresh
-// 登记位置之后的 Go 附加条目（与该 OAuth 邻居同族登记）。
-var goAddedAfterOAuthRefreshJobNames = []string{
-	"oauth-keepalive-token-refresh",
-}
-
 // goAddedAfterBalanceDetectJobNames 是插在 account-balance-auto-detect-recovery
 // 登记位置之后的 Go 附加条目（与该余额任务族同族登记：external-account-maintenance
-// 侧账户快照维护与 jobs→stats 余额投影；AI 账户 Grok 用量快照设计 §4 与归档
-// account-balance-jobs-projector 的 Go 等价任务，归档无对应 scheduled job）。
+// 侧 jobs→stats 余额投影、客户端版本跟版；归档无对应 scheduled job）。
+// xai-grok-usage-refresh 已随 OAuth 退场删除（PLAN-20261130T030430596Z）。
 var goAddedAfterBalanceDetectJobNames = []string{
-	"xai-grok-usage-refresh",
 	"upstream-client-version-refresh",
 	"account-balance-stats-projection",
 }
@@ -93,12 +86,11 @@ var goAddedAfterAccountQualityJobNames = []string{
 
 // expectedScheduledOrder 合并 Node 名单与 Go 附加任务：配额小时窗刷新插在
 // usage-overview-windows-refresh 之后（原锚点 usage-scope-range-windows-
-// refresh 已随 D13 sqlite-only 行删除），keepalive 刷新插在 openai-oauth-
-// access-token-refresh 之后，grok 用量快照刷新插在 account-balance-auto-
-// detect-recovery 之后（客户端版本自动跟版紧随 grok 用量快照），与
-// ScheduledEntries 的登记位置一致。
+// refresh 已随 D13 sqlite-only 行删除），客户端版本自动跟版/余额投影插在
+// account-balance-auto-detect-recovery 之后，与 ScheduledEntries 的登记位置
+// 一致。
 func expectedScheduledOrder() []string {
-	result := make([]string, 0, len(nodeScheduledJobNames)+len(goAddedScheduledJobNames)+len(goAddedAfterOAuthRefreshJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedBeforeAccountListAvailabilityProjectionJobNames)+len(goAddedAfterAccountQualityJobNames))
+	result := make([]string, 0, len(nodeScheduledJobNames)+len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedBeforeAccountListAvailabilityProjectionJobNames)+len(goAddedAfterAccountQualityJobNames))
 	for _, name := range nodeScheduledJobNames {
 		result = append(result, name)
 		if name == "account-circuit-control-plane-maintenance" {
@@ -109,9 +101,6 @@ func expectedScheduledOrder() []string {
 		}
 		if name == "account-balance-auto-detect-recovery" {
 			result = append(result, goAddedAfterBalanceDetectJobNames...)
-		}
-		if name == "openai-oauth-access-token-refresh" {
-			result = append(result, goAddedAfterOAuthRefreshJobNames...)
 		}
 		if name == "expired-deleted-account-cleanup" {
 			result = append(result, goAddedAfterRetentionJobNames...)
@@ -129,7 +118,7 @@ func TestScheduledRegistryCoversAllNodeJobs(t *testing.T) {
 	if len(entries) != len(want) {
 		t.Fatalf("scheduled entries=%d want=%d（Node %d 项 + Go 附加 %d 项）",
 			len(entries), len(want), len(nodeScheduledJobNames),
-			len(goAddedScheduledJobNames)+len(goAddedAfterOAuthRefreshJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedBeforeAccountListAvailabilityProjectionJobNames)+len(goAddedAfterAccountQualityJobNames))
+			len(goAddedScheduledJobNames)+len(goAddedAfterBalanceDetectJobNames)+len(goAddedAfterRetentionJobNames)+len(goAddedBeforeAccountListAvailabilityProjectionJobNames)+len(goAddedAfterAccountQualityJobNames))
 	}
 	for index, name := range want {
 		if entries[index].JobName != name {

@@ -7,7 +7,7 @@ import {
   buildAccountBasicUpdatePatch
 } from '../../src/views/accounts/accountEditPatch'
 
-const baselineForm = defaultAccountForm('gpt', 'api_key', testProviderDefinitions())
+const baselineForm = defaultAccountForm('gpt', 'openai', testProviderDefinitions())
 baselineForm.name = '账户说明 PATCH 回归'
 baselineForm.notes = '原说明'
 

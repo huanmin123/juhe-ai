@@ -11,7 +11,7 @@ Codex Responses 的历史 `input` 可能包含只属于原上游账户、旧会�
 1. 请求 preflight 恢复网关保存的 `previous_response_id` 上下文状态，并判断候选账户能否承接该状态。
 2. 账户派发前，`prepareCodexResponsesContextForAccount` 根据目标账户准备上下文。
 3. `sanitizeCodexResponseHistoryItems` 清理不能转发到目标账户的历史 item `id`。
-4. 账户适配和 OAuth normalizer 完成后，`sanitizePreparedCodexResponsesHistoryForAccount` 对最终 outbound JSON 再做一次兜底清理，防止后续适配器重新写入不可信 ID。
+4. 账户适配完成后，`sanitizePreparedCodexResponsesHistoryForAccount` 对最终 outbound JSON 再做一次兜底清理，防止后续适配器重新写入不可信 ID。
 
 这两次清理复用结构化请求体；仅在适配器产生未绑定字符串或 Buffer 时才重新解析 JSON。
 

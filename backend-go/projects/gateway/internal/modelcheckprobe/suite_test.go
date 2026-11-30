@@ -82,22 +82,6 @@ func TestSuiteEndpointModeMustBeEnabledByTarget(t *testing.T) {
 	}
 }
 
-func TestSuiteOpenAIOAuthCodexSupportsResponsesJSONAndSSEOnly(t *testing.T) {
-	for _, mode := range []string{modelcheckprofile.EndpointModeResponsesJSON, modelcheckprofile.EndpointModeResponsesSSE} {
-		suite := Suite{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: mode, SupportedEndpointModes: []string{mode}, Adapter: AdapterOpenAIOAuthCodex}
-		gotMode, _, err := suite.probeMode()
-		if err != nil || gotMode != mode {
-			t.Fatalf("mode=%q got=%q err=%v", mode, gotMode, err)
-		}
-	}
-	for _, mode := range []string{modelcheckprofile.EndpointModeChatJSON, modelcheckprofile.EndpointModeChatSSE, "images_json", "interactions_json"} {
-		suite := Suite{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: mode, SupportedEndpointModes: []string{mode}, Adapter: AdapterOpenAIOAuthCodex}
-		if _, _, err := suite.probeMode(); err == nil {
-			t.Fatalf("OAuth Codex mode %q must fail closed", mode)
-		}
-	}
-}
-
 func TestRunSuitePropagatesStreamingEndpointModeToCoreRequests(t *testing.T) {
 	transport := &streamModeTransport{}
 	items, err := RunSuite(context.Background(), Suite{

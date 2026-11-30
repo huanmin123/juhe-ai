@@ -314,9 +314,10 @@ func TestW12HCooldownFinalFailureErrorAndDelayHelpers(t *testing.T) {
 		t.Fatalf("非法策略顺延不符: %d", got)
 	}
 
-	// 策略非空但对应槽位为空 → 沿用默认（ForAccount 的 configured==nil 分支）。
-	onlyOAuth := &QuotaRecoveryPolicy{OAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(3)}}
-	merged := QuotaRecoveryScheduleForAccount(onlyOAuth, "api_key")
+	// 策略对象存在但 API Key 槽位为空 → 沿用默认（ForAccount 的
+	// configured==nil 分支）。
+	emptyPolicy := &QuotaRecoveryPolicy{}
+	merged := QuotaRecoveryScheduleForAccount(emptyPolicy)
 	if merged.ResetStrategy != StrategyDuration || merged.DurationMinutes == nil || *merged.DurationMinutes != 60 {
 		t.Fatalf("空槽位应沿用 api_key 默认: %+v", merged)
 	}

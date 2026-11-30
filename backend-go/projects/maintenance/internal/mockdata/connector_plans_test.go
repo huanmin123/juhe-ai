@@ -15,8 +15,7 @@ func connectorPlansTestSeed(id, slug, domain string) *mockAccountSeed {
 	seed := &mockAccountSeed{
 		id:   id,
 		slug: slug,
-		typ:  contracts.AccountTypeAPIKey,
-		// preset/vendor 留空走默认组合 gpt × api_key × gpt_openai_v1（registry
+		// preset/vendor 留空走默认组合 gpt × gpt_openai_v1（registry
 		// 对 chat/video/audio/image/embedding 域均有注册行）。
 		domain: domain,
 	}

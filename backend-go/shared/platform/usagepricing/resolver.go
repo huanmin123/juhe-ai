@@ -94,6 +94,9 @@ type PriceUsage struct {
 	VideoCalls         *float64
 	ResolutionTier     string
 	QuantitySource     string
+	// CacheAccounting 是请求级缓存计入语义覆盖（Kimi Anthropic Messages 面
+	// 用 excluded）；空值跟随 provider policy。
+	CacheAccounting billing.CacheAccounting
 }
 
 // PriceQuery 是一次计价请求。
@@ -151,6 +154,7 @@ func (u PriceUsage) CostInput(providerCode string, serviceTier string) billing.C
 		VideoCalls:         u.VideoCalls,
 		ResolutionTier:     u.ResolutionTier,
 		QuantitySource:     u.QuantitySource,
+		CacheAccounting:    u.CacheAccounting,
 	}
 }
 

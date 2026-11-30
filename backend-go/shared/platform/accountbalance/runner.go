@@ -260,7 +260,7 @@ func candidateEligible(candidate Candidate, trigger Trigger) error {
 	// 资格放宽（设计 docs/functions/AI账户上游余额查询设计.md §3.4）：多 Key
 	// 账户不再被单 Key 硬门禁拒绝，逐 Key 执行与安全合计由执行核心承担；
 	// 这里只要求至少一个有效 Key。
-	if candidate.Type != "api_key" || keyCount < 1 {
+	if keyCount < 1 {
 		return errors.New("account-balance candidate 必须至少包含一个 API Key 物理账户")
 	}
 	switch trigger {

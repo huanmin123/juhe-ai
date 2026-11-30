@@ -30,7 +30,7 @@ import {
 
 // ---- 夹具：基座外媒体供应商（投影装配结果之外的受控 detail 定义） ----
 
-function mediaProfile(input: { id: string; presetCode?: string; providerCode: string; baseUrl: string; families: Array<{ code: string; name: string }> }): ProviderProtocolProfileDefinition {
+function mediaProfile(input: { id: string; presetCode?: string; providerCode: string; baseUrl: string; families: Array<{ code: string; name: string }>; protocolFamily?: ProviderProtocolProfileDefinition['protocolFamily'] }): ProviderProtocolProfileDefinition {
   return {
     id: input.id,
     presetCode: input.presetCode ?? '',
@@ -41,7 +41,7 @@ function mediaProfile(input: { id: string; presetCode?: string; providerCode: st
     protocolVersion: 'v1',
     baseUrl: input.baseUrl,
     defaultHealthCheckModel: '',
-    accountTypes: ['api_key'],
+    protocolFamily: input.protocolFamily ?? 'openai',
     capabilities: [],
     endpointFamilies: input.families
   }
@@ -60,7 +60,6 @@ function mediaProviderDefinition(input: Parameters<typeof mediaProfile>[0]): Pro
     baseUrl: profile.baseUrl,
     defaultHealthCheckModel: '',
     defaultSupportedModels: [],
-    accountTypes: profile.accountTypes,
     capabilities: [],
     protocolProfiles: [profile]
   }
@@ -80,6 +79,7 @@ const volcengineDefinition = mediaProviderDefinition({
 const minimaxDefinition = mediaProviderDefinition({
   id: MINIMAX_OPENAI_V1_PROFILE_ID,
   providerCode: 'minimax',
+  protocolFamily: 'media',
   baseUrl: 'https://api.minimaxi.chat/v1',
   families: [
     { code: OPENAI_VIDEO_GENERATION_FAMILY, name: 'Video Generation' },
@@ -171,16 +171,15 @@ function mountMediaEditForm(
       //（真实同步在 AccountEditModal 的域 watch），此处与域默认落位同一
       // 触发源补齐，避免 resetForm 重置后被内部 watch 按 chat 分支归位。
       watch(
-        [context.modalOpen, context.editingId, () => context!.form.providerCode, () => context!.form.providerProtocolProfileId, () => context!.form.type],
+        [context.modalOpen, context.editingId, () => context!.form.providerCode, () => context!.form.providerProtocolProfileId, () => context!.form.protocolFamily],
         () => {
           if (!context!.modalOpen.value || context!.editingId.value) return
-          if (context!.form.type && context!.form.type !== 'api_key') return
+          if (!context!.form.protocolFamily) return
           context!.form.capabilityDomain = capabilityDomain.value
           applyMediaCreateDefaults(context!.form, {
             capabilityDomain: capabilityDomain.value,
             providerCode: context!.form.providerCode,
-            profile: context!.selectedProtocolProfile.value,
-            type: context!.form.type
+            profile: context!.selectedProtocolProfile.value
           })
         }
       )
@@ -227,7 +226,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
       loader.settle('volcengine')
       await flushTicks()
       expect(ctx.form.providerCode).toBe('volcengine')
-      expect(ctx.form.type).toBe('api_key')
+      expect(ctx.form.protocolFamily).toBe('openai')
       expect(ctx.form.providerProtocolProfileId).toBe(VOLCENGINE_OPENAI_V1_PROFILE_ID)
       expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
       // 五域退役：媒体表单不持有声明集，检查形态按域默认落值。
@@ -255,7 +254,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
       loader.settle('volcengine')
       await flushTicks()
       expect(ctx.form.baseUrl).toBe('https://user.example/v1')
-      expect(ctx.form.type).toBe('api_key')
+      expect(ctx.form.protocolFamily).toBe('openai')
       expect(ctx.form.providerProtocolProfileId).toBe(VOLCENGINE_OPENAI_V1_PROFILE_ID)
       expect(ctx.form.healthCheckEndpointMode).toBe('video_create')
       expect(ctx.isApiKeyForm.value).toBe(true)
@@ -282,7 +281,7 @@ describe('useAccountEditForm.selectProvider（B3：媒体供应商默认值落�
       loader.settle('minimax')
       await flushTicks()
       expect(ctx.form.providerCode).toBe('minimax')
-      expect(ctx.form.type).toBe('api_key')
+      expect(ctx.form.protocolFamily).toBe('media')
       expect(ctx.form.providerProtocolProfileId).toBe(MINIMAX_OPENAI_V1_PROFILE_ID)
       expect(ctx.form.baseUrl).toBe('https://api.minimaxi.chat/v1')
       expect(ctx.form.supportedEndpointModes).toEqual([])
@@ -299,12 +298,11 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
   const initialDefaults: ProviderDefaultState = {
     providerProtocolProfileId: '',
     connectionPresetCode: '',
-    type: '',
+    protocolFamily: 'openai',
     baseUrl: '',
     clientCompatibility: 'openai_standard',
     supportedEndpointModes: ['chat_json'],
-    healthCheckEndpointMode: 'chat_json',
-    oauthMode: 'manual'
+    healthCheckEndpointMode: 'chat_json'
   }
 
   it('isCurrent 成立且首拍为空：重试一次后按权威默认值回填', async () => {
@@ -321,16 +319,15 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
       resolvedDefaults: () => ({
         providerProtocolProfileId: VOLCENGINE_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'volcengine_ark',
-        type: 'api_key',
+        protocolFamily: 'openai',
         baseUrl: volcengineDefinition.baseUrl,
         clientCompatibility: 'openai_standard',
         supportedEndpointModes: [],
-        healthCheckEndpointMode: 'chat_json',
-        oauthMode: 'manual'
+        healthCheckEndpointMode: 'chat_json'
       })
     })
     expect(calls).toBe(2)
-    expect(form.type).toBe('api_key')
+    expect(form.protocolFamily).toBe('openai')
     expect(form.providerProtocolProfileId).toBe(VOLCENGINE_OPENAI_V1_PROFILE_ID)
     expect(form.baseUrl).toBe(volcengineDefinition.baseUrl)
   })
@@ -360,11 +357,11 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
       resolvedDefaults: () => ({
         ...initialDefaults,
         providerProtocolProfileId: 'should-not-apply',
-        type: 'api_key'
+        protocolFamily: 'openai'
       })
     })
     expect(calls).toBe(1)
-    expect(form.type).toBe('')
+    expect(form.protocolFamily).toBe('openai')
     expect(form.providerProtocolProfileId).toBe('')
   })
 })
@@ -416,21 +413,21 @@ describe('useAccountEditForm.openCreate（v8-D：媒体域新建默认供应商�
   })
 })
 
-// ---- 方案 B：托管 OAuth 创建成功后转编辑（reopenCreatedAccountForEdit） ----
+// ---- 列表编辑：冷会话打开编辑弹窗时的代理标签回填 ----
 
-const createdOAuthDetail: AccountEditBasicDetail = {
+const createdAccountDetail: AccountEditBasicDetail = {
   id: 'account-created-new',
   configRevision: 3,
   ownerSystemAccountId: '',
   providerCode: 'gpt',
   providerProtocolProfileId: 'gpt_openai_v1',
+  connectionPresetCode: 'gpt_openai_v1',
   protocolCode: 'openai',
   protocolVersion: 'v1',
-  name: '后端派生的 OAuth 账户',
-  type: 'oauth',
-  // 后端 CreateOAuthAccount 派生连接时会写入 base_url；edit-basic 装配按 openEdit
-  // 既有契约要求该凭据存在，缺失即装配失败（openEditAtPath 复位并关闭弹窗）。
-  credentials: { base_url: 'https://api.openai.com/v1' },
+  protocolFamily: 'openai',
+  baseUrl: 'https://api.openai.com/v1',
+  name: '后端派生的 API Key 账户',
+  credentials: { api_key: 'sk-created' },
   status: 'pending_test',
   concurrencyLimit: 20,
   rpmLimit: 0,
@@ -449,84 +446,12 @@ const createdOAuthDetail: AccountEditBasicDetail = {
   boundGroupName: '默认分组'
 }
 
-describe('useAccountEditForm.reopenCreatedAccountForEdit（方案 B：创建成功转编辑）', () => {
-  it('创建态转编辑：弹窗保持打开，editingId 与表单按 edit-basic 详情装配，派生模型回填', async () => {
-    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(createdOAuthDetail)
-    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
-    try {
-      await ctx.openCreate()
-      // 创建表单残留：用户已输入的名称与派生值不同，转编辑后必须被详情整体覆盖。
-      ctx.form.name = '待创建账户'
-      const loadingTransitions: Array<[boolean, boolean]> = []
-      watch(ctx.accountEditDetailLoading, (next, prev) => { loadingTransitions.push([prev, next]) })
-      await ctx.reopenCreatedAccountForEdit(createdOAuthDetail.id)
-      await flushTicks()
-      expect(detailSpy).toHaveBeenCalledWith(createdOAuthDetail.id)
-      // 弹窗不关闭（坑 a：open 保持 true，不触发 open watch 重置）。
-      expect(ctx.modalOpen.value).toBe(true)
-      expect(ctx.editingId.value).toBe(createdOAuthDetail.id)
-      expect(ctx.form.name).toBe(createdOAuthDetail.name)
-      expect(ctx.form.supportedModels).toEqual([
-        { model: 'gpt-5.5', matchMode: 'exact' },
-        { model: 'gpt-5.4', matchMode: 'exact' }
-      ])
-      expect(ctx.form.healthCheckModel).toBe('gpt-5.4')
-      expect(ctx.cloningSourceId.value).toBeUndefined()
-      expect(ctx.authResult.value).toBeUndefined()
-      // 坑 b：loading 必须 true→false 跳变（编辑态 advanced 自动加载依赖该跳变）。
-      expect(loadingTransitions).toContainEqual([true, false])
-      expect(ctx.accountEditDetailLoading.value).toBe(false)
-    } finally {
-      unmount()
-      detailSpy.mockRestore()
-    }
-  })
-
-  it('edit-basic 详情加载失败：沿用 openEdit 失败行为，关闭弹窗并复位编辑态', async () => {
-    // 真实失败路径是请求异常：loadAccountDetailForForm catch 后提示并返回 undefined。
-    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockRejectedValue(new Error('网络失败'))
-    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
-    try {
-      await ctx.openCreate()
-      await ctx.reopenCreatedAccountForEdit('account-missing')
-      await flushTicks()
-      expect(ctx.modalOpen.value).toBe(false)
-      expect(ctx.editingId.value).toBeUndefined()
-      expect(ctx.accountEditDetailLoading.value).toBe(false)
-    } finally {
-      unmount()
-      detailSpy.mockRestore()
-    }
-  })
-
-  it('管理视图转编辑：无列表行时编辑 scope 用创建时 accountScopeParams 桥接 systemAccountId', async () => {
-    const adminDetailSpy = vi.spyOn(api.accounts, 'editBasicDetail').mockResolvedValue(createdOAuthDetail)
-    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined, ref('chat'), {
-      isManagementView: computed(() => true),
-      accountScopeParams: computed(() => ({ systemAccountId: 'sys-1' }))
-    })
-    try {
-      await ctx.openCreate()
-      await ctx.reopenCreatedAccountForEdit(createdOAuthDetail.id)
-      await flushTicks()
-      expect(adminDetailSpy).toHaveBeenCalledWith(createdOAuthDetail.id, { systemAccountId: 'sys-1' })
-      expect(ctx.editingId.value).toBe(createdOAuthDetail.id)
-      expect(ctx.modalOpen.value).toBe(true)
-    } finally {
-      unmount()
-      adminDetailSpy.mockRestore()
-    }
-  })
-})
-
-// ---- 列表编辑：冷会话打开编辑弹窗时的代理标签回填 ----
-
 function accountListRow(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
     id: 'account-open-edit-proxy',
     providerCode: 'gpt',
     name: '代理回填账户',
-    type: 'api_key',
+    protocolFamily: 'openai',
     credentials: {},
     status: 'active',
     concurrencyLimit: 1,
@@ -543,19 +468,19 @@ function accountListRow(overrides: Partial<AccountListItem> = {}): AccountListIt
 
 describe('useAccountEditForm.openEdit（代理标签回填）', () => {
   it('冷缓存打开编辑：用列表行的代理展示字段回填标签，不依赖下拉候选加载', async () => {
-    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(createdOAuthDetail)
+    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(createdAccountDetail)
     const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
     try {
       await ctx.openEdit(accountListRow({
-        id: createdOAuthDetail.id,
+        id: createdAccountDetail.id,
         proxyProfileId: 'proxy-cold-open-edit',
         proxyProfileName: '出海代理',
         proxyProfileType: 'socks5h',
         proxyProfileEnabled: true
       }))
       await flushTicks()
-      expect(detailSpy).toHaveBeenCalledWith(createdOAuthDetail.id)
-      expect(ctx.editingId.value).toBe(createdOAuthDetail.id)
+      expect(detailSpy).toHaveBeenCalledWith(createdAccountDetail.id)
+      expect(ctx.editingId.value).toBe(createdAccountDetail.id)
       // 代理候选尚未加载（未展开下拉）时，编辑框也必须拿到名称而不是裸 ID。
       expect(proxyLabelForId('proxy-cold-open-edit')).toBe('出海代理（socks5h）')
     } finally {

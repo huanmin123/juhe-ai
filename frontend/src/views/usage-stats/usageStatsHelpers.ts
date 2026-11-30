@@ -105,7 +105,7 @@ export function placeholderTrendRow(id: string, options: {
   dateKeys: string[]
 }): AccountUsageStatsRow | undefined {
   const option = options.accountOptionById.get(id)
-  if (!option?.name?.trim() || !option.providerCode || !option.type || !option.status) return undefined
+  if (!option?.name?.trim() || !option.providerCode || !option.status) return undefined
   const ownerSystemAccountId = option.ownerSystemAccountId ?? option.systemAccountId
   if (!ownerSystemAccountId) return undefined
   const selection = options.addedTrendSelectionById.get(id)
@@ -117,7 +117,6 @@ export function placeholderTrendRow(id: string, options: {
     ownerSystemAccountName: option.ownerSystemAccountName ?? selection?.ownerSystemAccountName,
     providerCode: option.providerCode,
     name: option.name.trim(),
-    type: option.type,
     status: option.status,
     accessType: option.accessType ?? selection?.accessType,
     rangeUsage: zeroUsageSummary(),

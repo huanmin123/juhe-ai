@@ -17,33 +17,29 @@ func TestW13GPrepareBalanceDraftFullFlow(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 	access := AccessScope{ViewerID: adminID}
 
-	// 类型不支持（profile 行删除后由凭据归一化的类型词表拒绝，#B1 剩余①）。
-	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
-		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "bogus_type",
-	}, access); err == nil || !strings.Contains(err.Error(), "bogus_type") {
-		t.Fatalf("类型不支持：%v", err)
-	}
-	// oauth 缺 base_url → 回落 profile base_url。
+	// API Key 草稿：唯一连接由 vendor 默认 preset 派生；supportedModels 混合
+	// 数组只保留非空字符串；代理指针原样回传。
 	row, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
-		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "oauth",
-
-		"credentials":     map[string]any{"access_token": "at", "account_id": "acc"},
+		"groupId": "grp-default-" + adminID, "providerCode": "gpt",
+		"credentials":     map[string]any{"api_key": "sk-w13g-x", "base_url": "https://api.openai.com/v1"},
 		"supportedModels": []any{"gpt-4o-mini", " ", 1},
 		"proxyProfileId":  " proxy-w13g-x ",
 	}, access)
 	if err != nil || row == nil {
-		t.Fatalf("oauth 草稿：%v %v", row, err)
+		t.Fatalf("API Key 草稿：%v %v", row, err)
 	}
-	if row.credentials["base_url"] != "https://api.openai.com/v1" || len(row.supportedModels) != 1 {
-		t.Fatalf("草稿回落：%+v", row)
+	if len(row.supportedModels) != 1 || row.supportedModels[0] != "gpt-4o-mini" {
+		t.Fatalf("草稿支持模型归一：%+v", row.supportedModels)
+	}
+	if row.credentials["base_url"] != "https://api.openai.com/v1" {
+		t.Fatalf("草稿 base_url：%v", row.credentials["base_url"])
 	}
 	if row.proxyProfileID == nil {
 		t.Fatal("代理指针应存在")
 	}
 	// api_key 坏凭据传播。
 	if _, err := env.store.prepareBalanceDraft(context.Background(), map[string]any{
-		"groupId": "grp-default-" + adminID, "providerCode": "gpt", "type": "api_key",
-
+		"groupId": "grp-default-" + adminID, "providerCode": "gpt",
 		"credentials": map[string]any{"api_key": " ", "base_url": "https://api.example.com"},
 	}, access); err == nil || !strings.Contains(err.Error(), "API Key不能为空") {
 		t.Fatalf("坏凭据：%v", err)

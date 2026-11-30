@@ -65,8 +65,8 @@ func (conn *directInputRowsLifecycleConn) QueryContext(_ context.Context, query 
 			case 0:
 				malformed := directInputLifecycleCandidateValues()
 				malformed[0] = "account-malformed-fence"
-				malformed[20] = "2030-08-16T11:00:00Z"
-				malformed[21] = nil
+				malformed[18] = "2030-08-16T11:00:00Z"
+				malformed[19] = nil
 				values = [][]driver.Value{malformed}
 			case 1:
 				values = [][]driver.Value{directInputLifecycleCandidateValues()}
@@ -79,30 +79,28 @@ func (conn *directInputRowsLifecycleConn) QueryContext(_ context.Context, query 
 			values = [][]driver.Value{invalid}
 		} else if conn.mode == "qwen-authorized" {
 			qwen := directInputLifecycleCandidateValues()
-			qwen[31] = "qwen"
-			qwen[33] = "openai"
-			qwen[34] = "v1"
-			qwen[35] = "api_key"
-			qwen[36] = "qwen_dashscope"
-			qwen[37] = "https://dashscope.aliyuncs.com"
+			qwen[29] = "qwen"
+			qwen[30] = "openai"
+			qwen[31] = "v1"
+			qwen[32] = "qwen_dashscope"
+			qwen[33] = "https://dashscope.aliyuncs.com"
 			values = [][]driver.Value{qwen}
 		} else if conn.mode == "volcengine-own" {
 			volcengine := directInputLifecycleCandidateValues()
-			// 自有账户臂：清空授权（24..28）/来源（29、30）投影，走账户自身
+			// 自有账户臂：清空授权（22..26）/来源（27、28）投影，走账户自身
 			// 身份与健康检查连接。
-			for index := 24; index <= 30; index++ {
+			for index := 22; index <= 28; index++ {
 				volcengine[index] = nil
 			}
-			volcengine[46] = nil
+			volcengine[42] = nil
 			volcengine[4] = "volcengine"
-			volcengine[6] = "openai"
-			volcengine[7] = "v1"
-			volcengine[8] = "api_key"
-			volcengine[9] = "active"
-			volcengine[11] = "chat_json"
-			volcengine[12] = "doubao-test"
-			volcengine[13] = "volcengine_ark"
-			volcengine[14] = "https://ark.cn-beijing.volces.com/api/v3"
+			volcengine[5] = "openai"
+			volcengine[6] = "v1"
+			volcengine[7] = "active"
+			volcengine[9] = "chat_json"
+			volcengine[10] = "doubao-test"
+			volcengine[11] = "volcengine_ark"
+			volcengine[12] = "https://ark.cn-beijing.volces.com/api/v3"
 			values = [][]driver.Value{volcengine}
 		}
 		return &directInputRowsLifecycleRows{conn: conn, candidate: true, columns: directInputLifecycleCandidateColumns(), values: values}, nil
@@ -158,7 +156,7 @@ func (rows *directInputRowsLifecycleRows) Next(dest []driver.Value) error {
 }
 
 func directInputLifecycleCandidateColumns() []string {
-	columns := make([]string, 56)
+	columns := make([]string, 52)
 	for index := range columns {
 		columns[index] = fmt.Sprintf("c%d", index)
 	}
@@ -170,65 +168,63 @@ func directInputLifecycleCandidateValues() []driver.Value {
 }
 
 // directInputLifecycleCandidateValuesFor 的列序与 directInputCandidatesSQL 的
-// SELECT 投影逐列对齐（供应商解耦形态 + 后台探测开关两列）：身份
-// vendor_code/preset，连接面 preset/base_url 位于 13/14，expedited_recovery_enabled
-// 位于 index 19，cooldown fence 位于 20/21，a.background_probe_enabled 位于 23，
-// 授权实例五列位于 24..28（limits_json 与 effective_source_team_id 随授权额度
-// 域退役摘除），source 身份九列位于 29..37，source 状态七列位于 38..44（44 为
-// COALESCE 的 source_background_probe_enabled），binding 两列 45/46，proxy 七列
-// 47..53，池绑定两列（a.proxy_pool_id/source.proxy_pool_id）位于 54/55（共 56
-// 列；本夹具为直接代理候选，池列为 NULL，不触发池解析路径）。
+// SELECT 投影逐列对齐（revision 39 已删除 account_type/oauth_type，共 52 列）：
+// 身份 vendor_code 位于 index 4，派生 protocol_code/version 位于 5/6，状态与
+// schedulable 位于 7/8，健康检查 mode/model 位于 9/10，连接面 preset/base_url
+// 位于 11/12，expedited_recovery_enabled 位于 17，cooldown fence 位于 18/19，
+// a.background_probe_enabled 位于 21；授权实例五列位于 22..26；source 身份七列
+// 位于 27..33（id/config_revision/vendor/protocol/version/preset/base_url），
+// source 状态七列位于 34..40（40 为 COALESCE 的 source_background_probe_enabled），
+// binding 两列 41/42，proxy 七列 43..49，池绑定两列（a.proxy_pool_id/
+// source.proxy_pool_id）位于 50/51（本夹具为直接代理候选，池列为 NULL，不触发
+// 池解析路径）。
 func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	secret := "direct-input-rows-lifecycle-secret"
 	credentials, err := exactkeyprobe.EncryptV1Envelope(secret, []byte(`{"api_keys":["sk-test"]}`))
 	if err != nil {
 		panic(err)
 	}
-	values := make([]driver.Value, 56)
+	values := make([]driver.Value, 52)
 	values[0] = accountID
 	values[1] = int64(1)
 	values[2] = int64(2)
 	values[3] = int64(3)
 	values[4] = "gpt" // a.vendor_code
-	values[5] = nil   // 有效 oauth_type（CASE 投影）
-	values[6] = "openai"
-	values[7] = "v1"
-	values[8] = "api_key"
-	values[9] = "active"
-	values[10] = int64(1)
-	values[11] = "chat_json" // 健康检查 mode（CASE 投影）
-	values[12] = "gpt-test"  // 健康检查模型（CASE 投影）
-	values[13] = "gpt_openai_v1"
-	values[14] = "https://api.example.com"
-	values[15] = credentials
-	values[18] = false
-	values[19] = int64(0)
-	values[22] = "system-account"
-	values[23] = int64(1) // a.background_probe_enabled
-	values[24] = "authorization-1"
-	values[25] = "active"
-	values[27] = "source-account" // ra.resource_id
-	values[28] = "owner-account"  // ra.resource_owner_system_account_id
-	values[29] = "source-account" // source.id
-	values[30] = int64(4)         // source.config_revision
-	values[31] = "gpt"            // source.vendor_code
-	values[32] = nil              // source.oauth_type
-	values[33] = "openai"
-	values[34] = "v1"
-	values[35] = "api_key"
-	values[36] = "gpt_openai_v1"
-	values[37] = "https://source.example.com"
-	values[38] = "active"
-	values[39] = int64(1)
-	values[43] = credentials
-	values[44] = int64(1) // source_background_probe_enabled（COALESCE 投影）
-	values[45] = "group-1"
-	values[46] = "authorization-1"
-	values[47] = "proxy-1"
-	values[48] = true
-	values[49] = "http"
-	values[50] = "127.0.0.1"
-	values[51] = int64(8080)
+	values[5] = "openai"
+	values[6] = "v1"
+	values[7] = "active"
+	values[8] = int64(1)
+	values[9] = "chat_json" // 健康检查 mode（CASE 投影）
+	values[10] = "gpt-test" // 健康检查模型（CASE 投影）
+	values[11] = "gpt_openai_v1"
+	values[12] = "https://api.example.com"
+	values[13] = credentials
+	values[16] = false
+	values[17] = int64(0)
+	values[20] = "system-account"
+	values[21] = int64(1) // a.background_probe_enabled
+	values[22] = "authorization-1"
+	values[23] = "active"
+	values[25] = "source-account" // ra.resource_id
+	values[26] = "owner-account"  // ra.resource_owner_system_account_id
+	values[27] = "source-account" // source.id
+	values[28] = int64(4)         // source.config_revision
+	values[29] = "gpt"            // source.vendor_code
+	values[30] = "openai"
+	values[31] = "v1"
+	values[32] = "gpt_openai_v1"
+	values[33] = "https://source.example.com"
+	values[34] = "active"
+	values[35] = int64(1)
+	values[39] = credentials
+	values[40] = int64(1) // source_background_probe_enabled（COALESCE 投影）
+	values[41] = "group-1"
+	values[42] = "authorization-1"
+	values[43] = "proxy-1"
+	values[44] = true
+	values[45] = "http"
+	values[46] = "127.0.0.1"
+	values[47] = int64(8080)
 	return values
 }
 
@@ -372,9 +368,12 @@ func TestDirectInputCandidatesIncludeResponsesSSE(t *testing.T) {
 	if !strings.Contains(directInputCandidatesSQL, "hc.connection_preset_code") || !strings.Contains(directInputCandidatesSQL, "source_hc.connection_preset_code") {
 		t.Fatal("探针身份必须来自健康检查连接 preset（含授权实例来源投影）")
 	}
-	for _, column := range []string{"vendor_code", "oauth_type"} {
-		if !strings.Contains(directInputCandidatesSQL, "a."+column) || !strings.Contains(directInputCandidatesSQL, "source."+column) {
-			t.Fatalf("PG direct input 查询必须冻结账户和来源的 %s", column)
+	if !strings.Contains(directInputCandidatesSQL, "a.vendor_code") || !strings.Contains(directInputCandidatesSQL, "source.vendor_code") {
+		t.Fatal("PG direct input 查询必须冻结账户和来源的 vendor_code")
+	}
+	for _, column := range []string{"account_type", "oauth_type"} {
+		if strings.Contains(directInputCandidatesSQL, column) {
+			t.Fatalf("PG direct input 查询不得再引用已删除的账户类型列 %s", column)
 		}
 	}
 }
@@ -575,7 +574,7 @@ func TestBuildDirectCandidateInputIsolatesBadProxyWithoutLeakingSecrets(t *testi
 		t.Fatal(err)
 	}
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
-	base := exactkeyprobe.DirectInput{Account: exactkeyprobe.DirectAccount{ID: "bad-proxy-account", ConfigRevision: 2, DispatchRevision: 3, Provider: "gpt", Type: "api_key", Status: "pending_test", EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.example.com/v1"}, Binding: exactkeyprobe.DirectBinding{GroupID: "group-1", Enabled: true}, InputVersion: 4, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: exactkeyprobe.Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1}}
+	base := exactkeyprobe.DirectInput{Account: exactkeyprobe.DirectAccount{ID: "bad-proxy-account", ConfigRevision: 2, DispatchRevision: 3, Provider: "gpt", Status: "pending_test", EndpointMode: "chat_json", HealthModel: "gpt-test", CredentialsEncrypted: credentials, ConnectionBaseURL: "https://api.example.com/v1"}, Binding: exactkeyprobe.DirectBinding{GroupID: "group-1", Enabled: true}, InputVersion: 4, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: exactkeyprobe.Schedule{HealthIntervalMS: 1, FailureThreshold: 1, FailureRetryMS: 1, CooldownNeutralBaseMS: 1, CooldownNeutralMaxMS: 1, CooldownFailureBackoffMS: 1}}
 	bad := base
 	bad.Proxy = &exactkeyprobe.DirectProxy{ID: "bad-proxy", Enabled: false, Type: "http", Host: "127.0.0.1", Port: 8080, PasswordEncrypted: "must-not-escape"}
 	candidate := directCandidate{account: bad.Account, inputVersion: bad.InputVersion}
@@ -592,7 +591,7 @@ func TestBuildDirectCandidateInputIsolatesBadProxyWithoutLeakingSecrets(t *testi
 }
 
 // TestDirectInputJ1MappingCoversConversationVendors 锁定 J1 专用
-// preset→profile 映射：共享 10 对对话 preset 原样覆盖，并新增
+// preset→profile 映射：共享对话 preset（含 Kimi 两个档案）原样覆盖，并新增
 // volcengine_ark/qwen_dashscope 扩展对；正反向一致，共享映射口径不变。
 func TestDirectInputJ1MappingCoversConversationVendors(t *testing.T) {
 	expected := []struct{ preset, profile string }{
@@ -602,10 +601,11 @@ func TestDirectInputJ1MappingCoversConversationVendors(t *testing.T) {
 		{"deepseek_anthropic_v1", "profile_deepseek_anthropic_v1"},
 		{"anthropic_v1", "profile_anthropic_anthropic_v1"},
 		{"glm_general_openai_v1", "profile_glm_general_openai_v1"},
-		{"glm_coding_openai_v1", "profile_glm_coding_openai_v1"},
 		{"glm_coding_anthropic_v1", "profile_glm_coding_anthropic_v1"},
 		{"gemini_openai_chat_v1beta", "profile_gemini_openai_chat_v1beta"},
 		{"gemini_native_v1beta", "profile_gemini_native_v1beta"},
+		{"moonshot_openai_v1", "profile_moonshot_openai_v1"},
+		{"moonshot_anthropic_v1", "profile_moonshot_anthropic_v1"},
 		{"volcengine_ark", "profile_volcengine_openai_v1"},
 		{"qwen_dashscope", "profile_qwen_openai_v1"},
 	}
@@ -622,7 +622,7 @@ func TestDirectInputJ1MappingCoversConversationVendors(t *testing.T) {
 	if _, ok := directInputProfileIDForPreset("minimax_media"); ok {
 		t.Fatal("纯媒体 preset 不得进入 J1 映射")
 	}
-	// J3a/读面共享映射必须保持 10 对：J1 扩展不得写回共享表。
+	// volcengine/qwen 仍是 J1-only 扩展：不得写回 J3a/读面共享表。
 	if _, ok := exactkeyprobe.ConnectionPresetProfileID("volcengine_ark"); ok {
 		t.Fatal("共享映射不得因 J1 扩面而派生 volcengine_ark")
 	}
@@ -654,11 +654,11 @@ func TestDirectInputCandidatesCoverVolcengineAndQwen(t *testing.T) {
 }
 
 // TestDirectInputBaselineCoversConversationVendorsAndInstanceSource 锁定基线
-// 播种：preset 数组含两个新增对话 preset，连接 EXISTS 按资源账户回退
-// （授权实例取 source，普通账户取自身；source 为空时 NULL 不匹配）。
+// 播种：preset 数组含 Kimi 两个新增对话 preset 与 J1 扩展，连接 EXISTS 按
+// 资源账户回退（授权实例取 source，普通账户取自身；source 为空时 NULL 不匹配）。
 func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testing.T) {
-	if len(directInputBaselineConnectionPresetCodes) != 12 {
-		t.Fatalf("基线 preset 数组长度 = %d, want 12（共享 10 对 + 2 个 J1 扩展）", len(directInputBaselineConnectionPresetCodes))
+	if len(directInputBaselineConnectionPresetCodes) != 13 {
+		t.Fatalf("基线 preset 数组长度 = %d, want 13（共享 11 对 + 2 个 J1 扩展）", len(directInputBaselineConnectionPresetCodes))
 	}
 	presets := make(map[string]bool, len(directInputBaselineConnectionPresetCodes))
 	for _, preset := range directInputBaselineConnectionPresetCodes {
@@ -667,7 +667,7 @@ func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testin
 			t.Fatalf("基线 preset %q 不在候选 SQL 白名单中（两处白名单必须同步）", preset)
 		}
 	}
-	for _, preset := range []string{"volcengine_ark", "qwen_dashscope"} {
+	for _, preset := range []string{"moonshot_openai_v1", "moonshot_anthropic_v1", "volcengine_ark", "qwen_dashscope"} {
 		if !presets[preset] {
 			t.Fatalf("基线 preset 数组缺少 %q", preset)
 		}

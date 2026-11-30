@@ -16,6 +16,7 @@ describe('providerDisplayName', () => {
     expect(providerDisplayName('glm')).toBe('智谱 GLM')
     expect(providerDisplayName('anthropic')).toBe('Anthropic')
     expect(providerDisplayName('gemini')).toBe('Google Gemini')
+    expect(providerDisplayName('moonshot')).toBe('Kimi')
   })
 
   it('已退役的 openai/hybrid code 回落未知供应商', () => {

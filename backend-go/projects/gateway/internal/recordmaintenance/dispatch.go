@@ -37,16 +37,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	platformrecordmaintenance "github.com/huanminabc/juhe-ai/backend-go-platform/recordmaintenance"
 )
 
 // RecordMaintenanceJobTypeNonBusinessDataCleanup 与 Node job.type 一致
@@ -212,56 +209,6 @@ func (d *DurableDispatch) existingColumns(ctx context.Context) (map[string]bool,
 // isDuplicateColumnError 容错并发双写方同时补列的竞态。
 func isDuplicateColumnError(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate column")
-}
-
-// RecordMaintenanceSnapshotJob mirrors the normalized Node
-// account_usage_snapshot_upsert job payload（gatewaycodex usage headers
-// persist 的产出形状）；id/createdAt/updatedAt 由 enqueue 按
-// normalizeRecordMaintenanceJob 语义填充/规范化。
-type RecordMaintenanceSnapshotJob struct {
-	AccountID string
-	Kind      string
-	Source    string
-	Snapshot  map[string]any
-	UpdatedAt string
-}
-
-// EnqueueAccountUsageSnapshotUpsert writes the account_usage_snapshot_upsert
-// job row（Node enqueueRecordMaintenanceJob 对该 job 的规范化 + 投递等价）。
-// kind 在投递前经共享白名单校验（T207 C1）：非法 kind ERROR 拒绝，不落行——
-// 消费端 retention 执行器会以同一集合拒绝同类行，投递端拦截阻止毒丸入库。
-// updatedAt 规范化为 UTC ISO（jobs 执行器会再次校验，无效值在通道口拒绝，
-// 避免毒化队头）；快照序列化失败同样回 worker_dispatch_failed，调用面
-// 保持 fire-and-forget 契约。
-func (d *DurableDispatch) EnqueueAccountUsageSnapshotUpsert(ctx context.Context, job RecordMaintenanceSnapshotJob) DispatchResult {
-	if !platformrecordmaintenance.IsValidAccountUsageSnapshotKind(job.Kind) {
-		slog.Error("账号用量快照 kind 非法，拒绝投递 record_maintenance_jobs",
-			"event", "record_maintenance_snapshot_kind_rejected",
-			"accountId", job.AccountID, "kind", job.Kind, "source", job.Source)
-		return DispatchResult{Queued: false, DroppedReason: "worker_dispatch_failed"}
-	}
-	updatedAt, ok := canonicalInstant(job.UpdatedAt)
-	if !ok {
-		return DispatchResult{Queued: false, DroppedReason: "worker_dispatch_failed"}
-	}
-	snapshotJSON, err := json.Marshal(job.Snapshot)
-	if err != nil {
-		return DispatchResult{Queued: false, DroppedReason: "worker_dispatch_failed"}
-	}
-	if err := d.ensureSchema(ctx); err != nil {
-		return DispatchResult{Queued: false, DroppedReason: "worker_dispatch_failed"}
-	}
-	now := d.now()
-	_, err = d.db.ExecContext(ctx, d.bind(`INSERT INTO `+d.table()+`
-		(id, type, cutoff_at, batch_size, max_batches, created_at, account_id, kind, source, snapshot_json, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		newRecordMaintenanceJobID(now), RecordMaintenanceJobTypeAccountUsageSnapshotUpsert, "",
-		0, 0, now.UTC().Format("2006-01-02T15:04:05.000Z"),
-		job.AccountID, job.Kind, job.Source, string(snapshotJSON), updatedAt)
-	if err != nil {
-		return DispatchResult{Queued: false, DroppedReason: "worker_dispatch_failed"}
-	}
-	return DispatchResult{Queued: true}
 }
 
 // newRecordMaintenanceJobID mirrors newId('recmaint'):

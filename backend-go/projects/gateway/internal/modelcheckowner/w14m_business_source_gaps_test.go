@@ -565,19 +565,6 @@ func TestW14MAuthorizedTargetErrorArms(t *testing.T) {
 		}
 	})
 
-	t.Run("unsupportedCredentialType", func(t *testing.T) {
-		db, fp := w14mBusinessDB(t)
-		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["responses_sse"]}`))
-		if _, err := db.Exec(`UPDATE accounts SET account_type='sso' WHERE id='acct-source'`); err != nil {
-			t.Fatal(err)
-		}
-		source := w11eNewSource(t, db)
-		defer fp.disarm()
-		if _, err := source.Resolve(ctx, request); err == nil || !strings.Contains(err.Error(), "credential type is unsupported") {
-			t.Fatalf("err = %v", err)
-		}
-	})
-
 	t.Run("endpointModeMismatch", func(t *testing.T) {
 		db, fp := w14mBusinessDB(t)
 		w14mSeedAuthorizedFixture(t, db, testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["chat_json"]}`))

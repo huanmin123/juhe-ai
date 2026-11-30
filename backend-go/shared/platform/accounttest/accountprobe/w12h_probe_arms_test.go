@@ -101,7 +101,8 @@ func TestW12HExecuteAttemptArms(t *testing.T) {
 	}
 }
 
-// 请求头捕获：oauth 账户头、codex 兼容头、流式 accept。
+// 请求头捕获：codex 兼容头、流式 accept。OAuth 账户头（chatgpt-account-id）
+// 臂已随账户类型维度退场删除（PLAN-20261130T030430596Z）。
 func TestW12HProbeHeaderArms(t *testing.T) {
 	var seen map[string]string
 	var seenPath string
@@ -115,21 +116,6 @@ func TestW12HProbeHeaderArms(t *testing.T) {
 	}))
 	defer server.Close()
 	ctx := context.Background()
-
-	// oauth 账户头（account_id 凭据 + 默认 profile）。
-	oauthView := probeView(server.URL)
-	oauthView.Type = "oauth"
-	oauthView.ProviderProtocolProfileID = ""
-	oauthView.Credentials = map[string]any{"account_id": "w12h-acct-id"}
-	oauthView.SelectedAPIKey = "oauth-token"
-	oauthView.APIKeyEntries = nil
-	service := w7cService(t, &fakeSource{view: oauthView}, nil, 0)
-	if _, err := service.Probe(ctx, accountquality.ProbeRequest{AccountID: oauthView.AccountID}); err != nil {
-		t.Fatal(err)
-	}
-	if seen["chatgpt-account-id"] != "w12h-acct-id" {
-		t.Fatalf("chatgpt-account-id 未携带: %v", seen)
-	}
 
 	// codex_responses 兼容头（responses 模式）。
 	codexView := probeView(server.URL)
@@ -147,19 +133,16 @@ func TestW12HProbeHeaderArms(t *testing.T) {
 		t.Fatalf("codex User-Agent=%q, want CodexExecUserAgent", seen["user-agent"])
 	}
 
-	// oauth 流式 accept 头。
-	oauthStream := probeView(server.URL)
-	oauthStream.Type = "oauth"
-	oauthStream.ProviderProtocolProfileID = ""
-	oauthStream.HealthCheckEndpointMode = string(ModeChatSSE)
-	oauthStream.APIKeyEntries = nil
-	oauthStream.SelectedAPIKey = "oauth-token"
-	streamService := w7cService(t, &fakeSource{view: oauthStream}, nil, 0)
-	if _, err := streamService.Probe(ctx, accountquality.ProbeRequest{AccountID: oauthStream.AccountID}); err != nil {
+	// API Key 流式 accept：双 accept（原生 SSE 形态）。
+	sseView := probeView(server.URL)
+	sseView.ProviderProtocolProfileID = ""
+	sseView.HealthCheckEndpointMode = string(ModeChatSSE)
+	streamService := w7cService(t, &fakeSource{view: sseView}, nil, 0)
+	if _, err := streamService.Probe(ctx, accountquality.ProbeRequest{AccountID: sseView.AccountID}); err != nil {
 		t.Fatal(err)
 	}
-	if seen["accept"] != "text/event-stream" {
-		t.Fatalf("oauth 流式 accept 不符: %v", seen)
+	if seen["accept"] != "application/json, text/event-stream" {
+		t.Fatalf("api key 流式 accept 不符: %v", seen)
 	}
 
 	// 代理指向拒绝端口 → 传输失败分类。

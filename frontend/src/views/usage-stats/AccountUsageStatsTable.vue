@@ -3,7 +3,7 @@
     <div class="usage-stats-table-head">
       <div>
         <h3>账户统计明细</h3>
-        <p>账户类型仅作运行态参考；统计、会话亲和和缓存按本地 API Key 与分组连续。</p>
+        <p>统计、会话亲和和缓存按本地 API Key 与分组连续。</p>
       </div>
     </div>
     <ResponsiveDataList
@@ -42,9 +42,6 @@
             </span>
             <span class="usage-account-meta">{{ statusText(record.status) }}</span>
           </div>
-        </template>
-        <template v-else-if="column.key === 'type'">
-          <a-tag :class="`type-tag type-tag-${record.type}`">{{ accountTypeText(record.type) }}</a-tag>
         </template>
         <template v-else-if="column.key === 'providerCode'">
           <a-tag color="geekblue"><ProviderIcon :provider-code="record.providerCode" :name="providerName(record.providerCode)" :size="14" /> {{ providerName(record.providerCode) }}</a-tag>
@@ -91,7 +88,6 @@
                 <span>{{ record.name }}</span>
               </div>
               <div class="usage-mobile-subtitle">
-                <a-tag :class="`type-tag type-tag-${record.type}`">{{ accountTypeText(record.type) }}</a-tag>
                 <a-tag color="geekblue"><ProviderIcon :provider-code="record.providerCode" :name="providerName(record.providerCode)" :size="14" /> {{ providerName(record.providerCode) }}</a-tag>
                 <a-tag :color="statusColor(record.status)">{{ statusText(record.status) }}</a-tag>
                 <a-tag v-if="record.accessType === 'authorized'" color="blue">{{ authorizationAccountTagText(record) }}</a-tag>
@@ -135,7 +131,6 @@ import ProviderIcon from '@/components/ProviderIcon.vue'
 import ResponsiveDataList from '@/components/ResponsiveDataList.vue'
 import { formatDateTime } from '@/shared/formatters'
 import type { AccountUsageStatsRow, AccountUsageSummary } from '@/types/domain'
-import { accountTypeText } from '@/views/accounts/accountBasicFormatters'
 import { statusColor, statusText } from '@/views/accounts/accountFormatters'
 import { formatCompactInteger, formatCost, formatInteger, formatPercent } from '@/views/stats/statsFormatters'
 import { usageRecordHasMediaMetering, usageRecordMediaParts } from '@/views/usage-records/usageRecordFormatters'

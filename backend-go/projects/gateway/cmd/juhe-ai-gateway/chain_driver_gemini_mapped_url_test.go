@@ -30,7 +30,7 @@ func TestChainDriverGeminiNativePathUnmappedKeepsRouteHelper(t *testing.T) {
 	account := gatewaydispatch.AccountCandidate{
 		// 动机（v2 直拼契约）：base_url 即版本根（自带 /v1beta）。
 		ID: "acc_gem_native", VendorCode: "google", ProtocolCode: "gemini",
-		Type: "api_key", BaseURL: "https://gem.example/v1beta", APIKey: "gk-1",
+		BaseURL: "https://gem.example/v1beta", APIKey: "gk-1",
 	}
 	request := httptest.NewRequest(http.MethodPost, "/v1beta/models/gem-1:generateContent",
 		strings.NewReader(`{"contents":[{"parts":[{"text":"hi"}]}]}`))

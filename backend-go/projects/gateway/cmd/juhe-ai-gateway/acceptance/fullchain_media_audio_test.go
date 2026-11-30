@@ -66,27 +66,14 @@ func (f *fullchainFixture) fullchainCreateQwenASRAccount(name, upstreamKey, grou
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "qwen",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "audio",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL,
-			"supported_endpoint_modes": []string{
-				"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel",
-			},
-		},
-		"supportedModels": acceptanceExactModels("paraformer-v2"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "qwen_dashscope",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "qwen_dashscope",
-		"healthCheckEndpointMode":         "audio_job_create",
-		"healthCheckModel":                "paraformer-v2",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("paraformer-v2"),
+		"healthCheckModel": "paraformer-v2",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -224,37 +211,22 @@ func TestFullchainMediaAudioJobParaformer(t *testing.T) {
 // M6 同步语音 E2E（契约 §7.2 glm 透传 / §9.2 火山 TTS adapter）
 // ---------------------------------------------------------------------------
 
-// fullchainCreateGlmSpeechAccount 经管理面创建指向 mock 上游的 glm api_key
-// 语音账户并绑定分组（glm 供应商 + 通用档案 profile_glm_general_openai_v1；
-// 目录 seed 预置 cogtts 行）；能力域显式 audio（M2 写侧域规则）；凭据显式
-// 声明 openai 族词表的 audio_speech 端点模式（opt-in；M6 起 glm 写侧词表
-// 放行同步音频 token）。
+// fullchainCreateGlmSpeechAccount 经管理面创建指向 mock 上游的 glm API Key
+// 语音账户并绑定分组（v3 单协议：glm + openai 协议族 + audio 域；目录 seed
+// 预置 cogtts 行）。
 func (f *fullchainFixture) fullchainCreateGlmSpeechAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "glm",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "openai",
 		"capabilityDomain": "audio",
-		"credentials": map[string]any{
-			"api_key":  upstreamKey,
-			"base_url": f.mock.server.URL,
-			"supported_endpoint_modes": []string{
-				"audio_speech",
-			},
-		},
-		"supportedModels": acceptanceExactModels("cogtts"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "glm_general_openai_v1",
-			"baseUrl":              f.mock.server.URL + "/api/paas/v4",
-			"endpointModes":        []string{"audio_speech"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "glm_general_openai_v1",
-		"healthCheckEndpointMode":         "audio_speech",
-		"healthCheckModel":                "cogtts",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL + "/api/paas/v4",
+		"credentials":      map[string]any{"api_key": upstreamKey},
+		"supportedModels":  acceptanceExactModels("cogtts"),
+		"healthCheckModel": "cogtts",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -357,39 +329,22 @@ func (f *fullchainFixture) fullchainEnsureVolcengineTTSCatalogModel(model string
 }
 
 // fullchainCreateVolcengineSpeechAccount 经管理面创建指向 mock 上游的
-// volcengine api_key 语音账户并绑定分组（volcengine 供应商 + 媒体档案
-// profile_volcengine_openai_v1，M6 起声明 tts family）；凭据显式声明
-// audio_speech 端点模式 + **单值 speech_token**（2026-10-17 TTS 迁移批
-// 语义 = 新版语音控制台 API Key；语音 token 是上游鉴权 key——mock 上游
-// 按它归因）。模型约束种统一面占位名（自定义目录行，见
-// fullchainEnsureVolcengineTTSCatalogModel）。
+// volcengine API Key 语音账户并绑定分组（v3 单协议：volcengine + media
+// 协议族 + audio 域）；凭据含 **单值 speech_token**（新版语音控制台
+// API Key，mock 上游按它归因）。模型约束种统一面占位名（自定义目录行）。
 func (f *fullchainFixture) fullchainCreateVolcengineSpeechAccount(name, arkKey, speechToken, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "volcengine",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "media",
 		"capabilityDomain": "audio",
-		"credentials": map[string]any{
-			"api_key":      arkKey,
-			"base_url":     f.mock.server.URL,
-			"speech_token": speechToken,
-			"supported_endpoint_modes": []string{
-				"audio_speech",
-			},
-		},
-		"supportedModels": acceptanceExactModels("doubao-tts"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "volcengine_openspeech",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"audio_speech"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "volcengine_openspeech",
-		"healthCheckEndpointMode":         "audio_speech",
-		"healthCheckModel":                "doubao-tts",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": arkKey, "speech_token": speechToken},
+		"supportedModels":  acceptanceExactModels("doubao-tts"),
+		"healthCheckModel": "doubao-tts",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {
@@ -489,39 +444,23 @@ func TestFullchainMediaSpeechVolcengineTTS(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // fullchainCreateVolcengineASRAccount 经管理面创建指向 mock 上游的
-// volcengine api_key 长转写账户并绑定分组（volcengine 供应商 + 媒体档案
-// profile_volcengine_openai_v1，承接批起声明 audio_transcription family）；
-// 凭据显式声明 audio_job_* 四端点模式（opt-in，/v1/audio/jobs 创建链按
-// audio_job_create 候选过滤）+ **单值 speech_token**（语音识别与 TTS 共用
+// volcengine API Key 长转写账户并绑定分组（v3 单协议：volcengine + media
+// 协议族 + audio 域）；凭据含 **单值 speech_token**（语音识别与 TTS 共用
 // 新版语音控制台 API Key——上游鉴权 key，mock 上游按它归因）。模型约束种
-// volc.seedasr.auc（目录现役行随静态层编译生效，无需自定义目录行）。
+// volc.seedasr.auc（目录现役行随静态层编译生效）。
 func (f *fullchainFixture) fullchainCreateVolcengineASRAccount(name, arkKey, speechToken, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
 		"providerCode":     "volcengine",
 		"name":             name,
-		"type":             "api_key",
+		"protocolFamily":   "media",
 		"capabilityDomain": "audio",
-		"credentials": map[string]any{
-			"api_key":      arkKey,
-			"base_url":     f.mock.server.URL,
-			"speech_token": speechToken,
-			"supported_endpoint_modes": []string{
-				"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel",
-			},
-		},
-		"supportedModels": acceptanceExactModels("volc.seedasr.auc"),
-		"connections": []map[string]any{{
-			"connectionPresetCode": "volcengine_openspeech",
-			"baseUrl":              f.mock.server.URL,
-			"endpointModes":        []string{"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel"},
-			"enabled":              true,
-		}},
-		"healthCheckConnectionPresetCode": "volcengine_openspeech",
-		"healthCheckEndpointMode":         "audio_job_create",
-		"healthCheckModel":                "volc.seedasr.auc",
-		"status":                          "active",
-		"groupId":                         groupID,
+		"baseUrl":          f.mock.server.URL,
+		"credentials":      map[string]any{"api_key": arkKey, "speech_token": speechToken},
+		"supportedModels":  acceptanceExactModels("volc.seedasr.auc"),
+		"healthCheckModel": "volc.seedasr.auc",
+		"status":           "active",
+		"groupId":          groupID,
 	}, wantStatus(http.StatusCreated))
 	accountID := str(data(created)["id"])
 	if accountID == "" {

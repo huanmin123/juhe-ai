@@ -120,7 +120,6 @@ type ProtocolProfile struct {
 	ProtocolVersion         string           `json:"protocolVersion"`
 	BaseURL                 string           `json:"baseUrl"`
 	DefaultHealthCheckModel string           `json:"defaultHealthCheckModel"`
-	AccountTypes            []string         `json:"accountTypes"`
 	Capabilities            []string         `json:"capabilities"`
 	EndpointFamilies        []EndpointFamily `json:"endpointFamilies"`
 }
@@ -152,7 +151,6 @@ type ProviderDefinition struct {
 	DefaultHealthCheckModel       string   `json:"defaultHealthCheckModel"`
 	SystemDefaultHealthCheckModel *string  `json:"systemDefaultHealthCheckModel,omitempty"`
 	DefaultSupportedModels        []string `json:"defaultSupportedModels"`
-	AccountTypes                  []string `json:"accountTypes"`
 	Capabilities                  []string `json:"capabilities"`
 	// PeakWindows 是目录级供应商高峰时段定义（peak_windows.go 单一数据源）：
 	// 时间计划前端快捷预设据此动态生成，nil = 该供应商无高峰口径。
@@ -174,7 +172,6 @@ type ProviderListItem struct {
 	BaseURL                 string               `json:"baseUrl"`
 	DefaultHealthCheckModel string               `json:"defaultHealthCheckModel"`
 	DefaultSupportedModels  []string             `json:"defaultSupportedModels"`
-	AccountTypes            []string             `json:"accountTypes"`
 	Capabilities            []string             `json:"capabilities"`
 	PeakWindows             *ProviderPeakWindows `json:"peakWindows,omitempty"`
 }
@@ -249,7 +246,6 @@ func scanVendorListItem(scan func(...any) error) (ProviderListItem, error) {
 	item.Enabled = enabled == 1
 	item.Description = nullPtrString(description)
 	item.DefaultSupportedModels = connectorVendorDefaultModels(item.Code)
-	item.AccountTypes = []string{}
 	item.Capabilities = []string{}
 	item.PeakWindows = peakWindowsForProvider(item.Code)
 	return item, nil
@@ -339,7 +335,6 @@ func scanVendorDefinition(scan func(...any) error) (ProviderDefinition, error) {
 	definition.Enabled = enabled == 1
 	definition.Description = nullPtrString(description)
 	definition.DefaultSupportedModels = connectorVendorDefaultModels(definition.Code)
-	definition.AccountTypes = []string{}
 	definition.Capabilities = []string{}
 	definition.PeakWindows = peakWindowsForProvider(definition.Code)
 	definition.ProtocolProfiles = []ProtocolProfile{}

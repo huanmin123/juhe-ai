@@ -7,7 +7,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
-// testCatalogEntries 是覆盖九家厂商的推断目录样本，字段形式与导入链一致
+// testCatalogEntries 是覆盖十家厂商的推断目录样本，字段形式与导入链一致
 // （公开名与上游名可能不同）。
 var testCatalogEntries = []Entry{
 	{Vendor: contracts.VendorGPT, PublicModel: "gpt-4o", UpstreamModel: "gpt-4o-2024-08-06"},
@@ -20,6 +20,7 @@ var testCatalogEntries = []Entry{
 	{Vendor: contracts.VendorMiniMax, PublicModel: "minimax-video-01", UpstreamModel: "MiniMax-Hailuo-02"},
 	{Vendor: contracts.VendorVolcengine, PublicModel: "doubao-seed-1.6", UpstreamModel: "doubao-1.5-pro-32k"},
 	{Vendor: contracts.VendorQwen, PublicModel: "qwen3-max", UpstreamModel: "qwen-max"},
+	{Vendor: contracts.VendorMoonshot, PublicModel: "kimi-k3.1-pro", UpstreamModel: "kimi-k3.1-pro"},
 }
 
 func newTestCatalog() *Catalog {
@@ -80,7 +81,7 @@ func TestInferCatalogLongestPrefix(t *testing.T) {
 	}
 }
 
-// TestInferStaticPrefixes 覆盖目录未命中时按静态前缀表判定九家厂商。
+// TestInferStaticPrefixes 覆盖目录未命中时按静态前缀表判定十家厂商。
 func TestInferStaticPrefixes(t *testing.T) {
 	catalog := NewCatalog(nil)
 	cases := []struct {
@@ -110,6 +111,9 @@ func TestInferStaticPrefixes(t *testing.T) {
 		{"hailuo 前缀", "hailuo-02", contracts.VendorMiniMax},
 		{"abab 前缀", "abab6.5s", contracts.VendorMiniMax},
 		{"speech-2 前缀", "speech-2.5-hd", contracts.VendorMiniMax},
+		{"kimi 前缀", "kimi-k3.1-pro", contracts.VendorMoonshot},
+		{"kimi 前缀 k3", "kimi-k3", contracts.VendorMoonshot},
+		{"moonshot 前缀", "moonshot-v1-8k", contracts.VendorMoonshot},
 	}
 	for _, tc := range cases {
 		result := catalog.Infer([]string{tc.model})
@@ -223,8 +227,8 @@ func TestInferEmptyCatalog(t *testing.T) {
 	}
 }
 
-// TestConnectionPresetOpenAISurface 覆盖 openai_v1 协议面的八家厂商 preset
-// （minimax 在 openai_v1 落下媒体 preset）。
+// TestConnectionPresetOpenAISurface 覆盖有 openai_v1 协议面的九家厂商 preset
+// （十家真实厂商中 anthropic 只有 anthropic_v1；minimax 在 openai_v1 落下媒体 preset）。
 func TestConnectionPresetOpenAISurface(t *testing.T) {
 	cases := []struct {
 		vendor string
@@ -238,6 +242,7 @@ func TestConnectionPresetOpenAISurface(t *testing.T) {
 		{contracts.VendorQwen, contracts.PresetQwenDashScope},
 		{contracts.VendorVolcengine, contracts.PresetVolcengineArk},
 		{contracts.VendorMiniMax, contracts.PresetMiniMaxMedia},
+		{contracts.VendorMoonshot, contracts.PresetMoonshotOpenAIV1},
 	}
 	for _, tc := range cases {
 		got, ok := ConnectionPreset(tc.vendor, contracts.SurfaceOpenAIV1)
@@ -259,6 +264,7 @@ func TestConnectionPresetAnthropicSurface(t *testing.T) {
 		{contracts.VendorAnthropic, contracts.PresetAnthropicV1},
 		{contracts.VendorDeepSeek, contracts.PresetDeepSeekAnthropicV1},
 		{contracts.VendorGLM, contracts.PresetGLMCodingAnthropicV1},
+		{contracts.VendorMoonshot, contracts.PresetMoonshotAnthropicV1},
 	}
 	for _, tc := range cases {
 		got, ok := ConnectionPreset(tc.vendor, contracts.SurfaceAnthropicV1)
@@ -279,7 +285,7 @@ func TestConnectionPresetGeminiSurface(t *testing.T) {
 	if !ok || got != contracts.PresetGeminiNativeV1Beta {
 		t.Fatalf("ConnectionPreset(gemini, gemini_v1beta) = (%q, %v), want (%q, true)", got, ok, contracts.PresetGeminiNativeV1Beta)
 	}
-	for _, vendor := range []string{contracts.VendorGPT, contracts.VendorXAI, contracts.VendorDeepSeek, contracts.VendorAnthropic, contracts.VendorGLM, contracts.VendorMiniMax, contracts.VendorVolcengine, contracts.VendorQwen} {
+	for _, vendor := range []string{contracts.VendorGPT, contracts.VendorXAI, contracts.VendorDeepSeek, contracts.VendorAnthropic, contracts.VendorGLM, contracts.VendorMiniMax, contracts.VendorVolcengine, contracts.VendorQwen, contracts.VendorMoonshot} {
 		if _, ok := ConnectionPreset(vendor, contracts.SurfaceGeminiV1Beta); ok {
 			t.Errorf("%s 没有 gemini_v1beta 连接，必须返回 ok=false", vendor)
 		}
@@ -309,6 +315,7 @@ func TestConnectionPresetEveryPresetRegistered(t *testing.T) {
 		contracts.VendorGPT, contracts.VendorXAI, contracts.VendorDeepSeek,
 		contracts.VendorAnthropic, contracts.VendorGemini, contracts.VendorGLM,
 		contracts.VendorMiniMax, contracts.VendorVolcengine, contracts.VendorQwen,
+		contracts.VendorMoonshot,
 	}
 	surfaces := []string{contracts.SurfaceOpenAIV1, contracts.SurfaceAnthropicV1, contracts.SurfaceGeminiV1Beta}
 	for _, vendor := range vendors {

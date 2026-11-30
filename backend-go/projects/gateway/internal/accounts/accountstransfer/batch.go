@@ -52,9 +52,8 @@ func (e *BatchVersionConflictError) Error() string {
 
 // BatchEditContextField is one AccountBatchEditContextField.
 var batchEditContextFields = map[string]bool{
-	"supportedModels":        true,
-	"modelMappings":          true,
-	"supportedEndpointModes": true,
+	"supportedModels": true,
+	"modelMappings":   true,
 }
 
 // BatchEditContextItem mirrors AccountBatchEditContextItem. Requested fields
@@ -65,15 +64,17 @@ type BatchEditContextItem struct {
 	ConfigRevision            int64  `json:"configRevision"`
 	ProviderCode              string `json:"providerCode"`
 	ProviderProtocolProfileID string `json:"providerProtocolProfileId"`
-	ProtocolCode              string `json:"protocolCode"`
-	ProtocolVersion           string `json:"protocolVersion"`
-	Type                      string `json:"type"`
+	// ConnectionPresetCode / ProtocolFamily 是协议单选改造后的连接身份：
+	// 前端按 preset 查协议档案，不再依赖历史 profile_* 别名。
+	ConnectionPresetCode string `json:"connectionPresetCode"`
+	ProtocolFamily      string `json:"protocolFamily"`
+	ProtocolCode        string `json:"protocolCode"`
+	ProtocolVersion     string `json:"protocolVersion"`
 	// SupportedModels 是 v2 支持项对象数组（{model, matchMode}，自定义模型与
 	// 模型映射设计 §11.5/§11.6：管理 API、批量、克隆与导入 v2 统一对象数组，
 	// 不再以字符串数组承载 exact-only 子集）。
-	SupportedModels        *[]accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
-	ModelMappings          *[]accountscore.ModelMapping        `json:"modelMappings,omitempty"`
-	SupportedEndpointModes *[]string                           `json:"supportedEndpointModes,omitempty"`
+	SupportedModels *[]accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
+	ModelMappings   *[]accountscore.ModelMapping        `json:"modelMappings,omitempty"`
 }
 
 // LoadBatchEditContext mirrors loadAccountBatchEditContextAsync: the trimmed
@@ -119,13 +120,9 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 		'' AS provider_protocol_profile_id,
 		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
 		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
-		account_type AS type,
 		COALESCE((SELECT batch_profile_connection.connection_preset_code
 			FROM ` + s.store.Table("account_connections") + ` batch_profile_connection
 			WHERE batch_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset`
-	if fieldSet["supportedEndpointModes"] {
-		columns += ", credentials_encrypted"
-	}
 	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT `+columns+` FROM `+s.store.Table("accounts")+` accounts
 		WHERE id IN (`+accountscore.Placeholders(len(ids))+`)
 			AND deleted_at IS NULL
@@ -141,27 +138,26 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 		systemAccountID          string
 		providerCode             string
 		profileID                string
+		protocolFamily           string
 		protocolCode             string
 		protocolVersion          string
-		accountType              string
 		currentHealthCheckPreset string
-		credentials              sql.NullString
 	}
 	records := map[string]*contextRow{}
 	for rows.Next() {
 		row := &contextRow{}
 		targets := []any{&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
-			&row.profileID, &row.protocolCode, &row.protocolVersion, &row.accountType,
+			&row.profileID, &row.protocolCode, &row.protocolVersion,
 			&row.currentHealthCheckPreset}
-		if fieldSet["supportedEndpointModes"] {
-			targets = append(targets, &row.credentials)
-		}
 		if err := rows.Scan(targets...); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
 			row.profileID = profileID
+		}
+		if family, ok := contracts.ProtocolFamilyForPreset(row.currentHealthCheckPreset); ok {
+			row.protocolFamily = family
 		}
 		records[row.id] = row
 	}
@@ -193,12 +189,12 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 			continue
 		}
 		owners[row.systemAccountID] = true
-		item := BatchEditContextItem{
-			ID: row.id, ConfigRevision: row.configRevision,
-			ProviderCode: row.providerCode, ProviderProtocolProfileID: row.profileID,
-			ProtocolCode: row.protocolCode, ProtocolVersion: row.protocolVersion,
-			Type: row.accountType,
-		}
+			item := BatchEditContextItem{
+				ID: row.id, ConfigRevision: row.configRevision,
+				ProviderCode: row.providerCode, ProviderProtocolProfileID: row.profileID,
+				ConnectionPresetCode: row.currentHealthCheckPreset, ProtocolFamily: row.protocolFamily,
+				ProtocolCode: row.protocolCode, ProtocolVersion: row.protocolVersion,
+			}
 		if fieldSet["supportedModels"] {
 			fields := supports[row.id]
 			if fields == nil {
@@ -212,16 +208,6 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 				relations = []accountscore.ModelMapping{}
 			}
 			item.ModelMappings = &relations
-		}
-		if fieldSet["supportedEndpointModes"] {
-			var credentials accountscore.Credentials
-			if row.credentials.Valid && strings.TrimSpace(row.credentials.String) != "" {
-				if err := accountscore.DecryptJSON(s.store.Secret(), row.credentials.String, &credentials); err != nil {
-					return nil, err
-				}
-			}
-			modes := StoredEndpointModes(credentials["supported_endpoint_modes"])
-			item.SupportedEndpointModes = &modes
 		}
 		items = append(items, item)
 	}
@@ -364,10 +350,6 @@ type BatchUpdateItem struct {
 	ID             string   `json:"id"`
 	ConfigRevision int64    `json:"configRevision"`
 	ChangedFields  []string `json:"changedFields"`
-	// Notice 是 T100 连接行同步的逐账户报告：批量改 supportedEndpointModes 时
-	// 多连接/无连接行账户跳过连接行写面（凭据域副本照常写，读面回落兜底），
-	// 此处披露跳过原因与动作；其余场景恒空（omitempty，响应形状不变）。
-	Notice string `json:"notice,omitempty"`
 }
 
 // BatchUpdateResult mirrors the route response payload (the owner scope stays
@@ -391,7 +373,6 @@ type batchLockedAccount struct {
 	providerProtocolProfileID          string
 	protocolCode                       string
 	protocolVersion                    string
-	accountType                        string
 	status                             string
 	credentials                        accountscore.Credentials
 	proxyProfileID                     sql.NullString
@@ -402,7 +383,6 @@ type batchLockedAccount struct {
 	priority                           int
 	superPriorityEnabled               bool
 	fallbackEnabled                    bool
-	clientCompatibility                string
 	schedulable                        bool
 	availabilitySchedule               *accountscore.AvailabilitySchedule
 	accountExpiresAt                   sql.NullString
@@ -415,12 +395,6 @@ type batchLockedAccount struct {
 	cooldownRetestLastAt               sql.NullString
 	cooldownRetestLastStatusCode       sql.NullInt64
 	healthCheckModel                   string
-	healthCheckEndpointMode            string
-	// healthCheckConnectionID 是 T100 检查形态解析口径的选定连接判定输入：
-	// 运行时端点模式事实源按「健康检查连接优先，否则 enabled 连接 id 升序
-	// 首个」选定单连接（chain_accounts_secret.go 单连接事实源），多连接账户
-	// 跳过连接行写面时以其现行 modes 为解析基准。
-	healthCheckConnectionID sql.NullString
 	// currentHealthCheckPreset 是档案身份投影 T254 的派生输入；批量准备段与
 	// 写段的凭据归一、端点模式校验使用 registry 派生出的 profile ID。
 	currentHealthCheckPreset string
@@ -456,10 +430,6 @@ type batchPreparedAccount struct {
 	gatewayRuntimeAffected  bool
 	// connectionModesSync 非空 = 单连接账户且请求 modes 与连接行现行集合存在
 	// 差异，execute 段经 AccountWriter 端口同事务同步（T100）；nil = 无需写。
-	connectionModesSync *batchConnectionModesSync
-	// connectionModesNotice 是多连接/无连接行账户的逐账户跳过报告（T100）：
-	// 凭据域副本照常写，连接行不动，结果项携带原因与动作。
-	connectionModesNotice string
 	// 代理池租约动作（代理池设计 §8.4）：prepared 段记录目标绑定，execute 段
 	// 在账户 CAS UPDATE 之后同事务执行（每账户独立租约）。
 	//   leaseAction "assign" = 绑定/改绑池（resolvedProxyPool 非空 + 成员已选）
@@ -469,18 +439,11 @@ type batchPreparedAccount struct {
 	leaseMemberProfile string
 }
 
-// batchConnectionModesSync 携带单连接账户待同步的请求 modes（已过凭据域词表
-// 归一化的声明集；registry preset×域词表终裁在门面写端口内执行）。
-type batchConnectionModesSync struct {
-	modes []string
-}
-
 // batchCredentialFieldMap mirrors the Node credentialFieldMap: batch update
 // key → credentials record key for the five credential-config overrides.
 var batchCredentialFieldMap = [][2]string{
 	{"errorHandlingRules", "error_handling_rules"},
 	{"responseInspectionRules", "response_inspection_rules"},
-	{"supportedEndpointModes", "supported_endpoint_modes"},
 	{"serviceTierOverride", "service_tier_override"},
 	{"reasoningEffortOverride", "reasoning_effort_override"},
 }
@@ -575,7 +538,7 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 			return nil, &BatchVersionConflictError{AccountID: account.accountID}
 		}
 		if len(account.changedFields) == 0 {
-			items = append(items, BatchUpdateItem{ID: account.accountID, ConfigRevision: current.configRevision, ChangedFields: []string{}, Notice: account.connectionModesNotice})
+			items = append(items, BatchUpdateItem{ID: account.accountID, ConfigRevision: current.configRevision, ChangedFields: []string{}})
 			continue
 		}
 		if err := s.executeBatchCasUpdate(ctx, tx, &account, current.systemAccountID, nowISO); err != nil {
@@ -627,14 +590,6 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 				return nil, err
 			}
 		}
-		if account.connectionModesSync != nil {
-			// T100 连接行 modes 同事务同步（单连接账户）：与单账户编辑同一套
-			// 连接写函数；端口写侧终裁连接行数，与准备段决策矛盾即整批回滚
-			// （all-or-nothing）。
-			if err := s.deps.Writer.SyncSingleConnectionEndpointModes(ctx, tx, account.accountID, account.connectionModesSync.modes, nowISO); err != nil {
-				return nil, err
-			}
-		}
 		if account.dispatchRevisionChanged {
 			// In-transaction dispatch family advance (Node
 			// account-batch-update.repository.ts:167-174): any error aborts
@@ -657,7 +612,7 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 				return nil, err
 			}
 		}
-		item := BatchUpdateItem{ID: account.accountID, ConfigRevision: account.expectedConfigRevision + 1, ChangedFields: []string{}, Notice: account.connectionModesNotice}
+		item := BatchUpdateItem{ID: account.accountID, ConfigRevision: account.expectedConfigRevision + 1, ChangedFields: []string{}}
 		for _, field := range account.changedFields {
 			item.ChangedFields = append(item.ChangedFields, field)
 			changedFields[field] = true
@@ -727,8 +682,8 @@ func (s *Service) loadBatchLockedAccounts(ctx context.Context, q accountscore.Qu
 		fields[field] = true
 	}
 	needModels := fields["supportedModels"] || fields["healthCheckModel"] || fields["modelMappings"] ||
-		fields["supportedEndpointModes"] || fields["serviceTierOverride"] || fields["reasoningEffortOverride"]
-	needMappings := fields["modelMappings"] || fields["supportedModels"] || fields["supportedEndpointModes"]
+		fields["serviceTierOverride"] || fields["reasoningEffortOverride"]
+	needMappings := fields["modelMappings"] || fields["supportedModels"]
 	needTags := fields["tags"]
 	items := map[string][]accountscore.SupportedModelInput{}
 	mappings := map[string][]accountscore.ModelMapping{}
@@ -771,11 +726,11 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			'' AS provider_protocol_profile_id,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
-			accounts.account_type AS type, accounts.status, accounts.credentials_encrypted,
+			accounts.status, accounts.credentials_encrypted,
 			accounts.proxy_profile_id, accounts.proxy_pool_id, accounts.balance_query_enabled, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
-			'' AS client_compatibility, accounts.schedulable, accounts.availability_schedule_json,
+			accounts.schedulable, accounts.availability_schedule_json,
 			accounts.account_expires_at, accounts.notes, accounts.cooldown_until, accounts.last_error_code,
 			accounts.last_error_message, accounts.cooldown_retest_failure_count,
 			accounts.cooldown_retest_observation_started_at, accounts.cooldown_retest_last_at,
@@ -784,8 +739,7 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 				FROM `+s.store.Table("account_supported_models")+` check_model
 				WHERE check_model.account_id = accounts.id
 					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
-			accounts.health_check_endpoint_mode, accounts.capability_domain,
-			accounts.health_check_connection_id,
+			accounts.capability_domain,
 			COALESCE((SELECT batch_lock_profile_connection.connection_preset_code
 				FROM `+s.store.Table("account_connections")+` batch_lock_profile_connection
 				WHERE batch_lock_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset
@@ -807,17 +761,15 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 		var scheduleJSON sql.NullString
 		if err := rows.Scan(&account.id, &account.configRevision, &account.systemAccountID,
 			&account.providerCode, &account.providerProtocolProfileID, &account.protocolCode,
-			&account.protocolVersion, &account.accountType, &account.status, &credentialsEncrypted,
+			&account.protocolVersion, &account.status, &credentialsEncrypted,
 			&account.proxyProfileID, &account.proxyPoolID, &balanceEnabled, &account.concurrencyLimit,
 			&account.rpmLimit,
-			&account.priority, &superPriority, &fallback,
-			&account.clientCompatibility, &schedulable, &scheduleJSON,
+			&account.priority, &superPriority, &fallback, &schedulable, &scheduleJSON,
 			&account.accountExpiresAt, &account.notes, &account.cooldownUntil, &account.lastErrorCode,
 			&account.lastErrorMessage, &account.cooldownRetestFailureCount,
 			&account.cooldownRetestObservationStartedAt, &account.cooldownRetestLastAt,
 			&account.cooldownRetestLastStatusCode, &account.healthCheckModel,
-			&account.healthCheckEndpointMode, &account.capabilityDomain,
-			&account.healthCheckConnectionID, &account.currentHealthCheckPreset); err != nil {
+			&account.capabilityDomain, &account.currentHealthCheckPreset); err != nil {
 			return nil, err
 		}
 		if profileID, ok := contracts.PresetProfileID(account.currentHealthCheckPreset); ok {
@@ -926,8 +878,8 @@ func assertPreparedAccountsMatchTargets(prepared []batchPreparedAccount, targets
 
 // batchModelConfigurationFields mirrors modelConfigurationFields.
 var batchModelConfigurationFields = map[string]bool{
-	"supportedModels": true, "healthCheckModel": true, "healthCheckEndpointMode": true,
-	"modelMappings": true, "supportedEndpointModes": true,
+	"supportedModels": true, "healthCheckModel": true,
+	"modelMappings": true,
 	"serviceTierOverride": true, "reasoningEffortOverride": true,
 }
 
@@ -948,10 +900,10 @@ func (s *Service) prepareBatchUpdates(ctx context.Context, q accountscore.Querye
 	if homogeneous {
 		signatures := map[string]bool{}
 		for _, account := range accounts {
-			signatures[strings.Join([]string{account.providerCode, account.providerProtocolProfileID, account.accountType}, "\x00")] = true
+			signatures[strings.Join([]string{account.providerCode, account.capabilityDomain, account.currentHealthCheckPreset}, "\x00")] = true
 		}
 		if len(signatures) > 1 {
-			return nil, &accountscore.ValidationError{Message: "模型与协议配置只能批量覆盖到相同供应商、协议档案和账户类型的账户"}
+			return nil, &accountscore.ValidationError{Message: "模型与协议配置只能批量覆盖到相同供应商、能力域和协议的账户"}
 		}
 	}
 	resolvedProxy := ""
@@ -1077,12 +1029,10 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	}
 
 	// Credential-config overrides (account-batch-edit.service.ts:139-183):
-	// merge the five fields into the decrypted credentials record, normalize
-	// through NormalizeAccountCredentialsForWrite and re-seal on change.
-	// 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：supportedEndpointModes
-	// 覆盖字段对五域账户按忽略处理（merged 不吃该字段，归一化按域上下文剥键且
-	// 不播种）；历史残留键随归一化剥离并按凭据变更披露。chat 语义不变。
-	batchDeclarationRetired := accountscore.EndpointModesDeclarationRetired(account.capabilityDomain)
+	// merge the credential-config fields into the decrypted credentials record,
+	// normalize through NormalizeCredentialsForWrite and re-seal on change.
+	// 端点形态自动派生（协议单选改造）：不接受 supportedEndpointModes 覆盖，
+	// chat 域一律按账户当前 preset 的允许集重新播种，五域剥离该键。
 	nextCredentials := account.credentials
 	credentialsChangedFields := map[string]bool{}
 	credentialsChanged := false
@@ -1112,19 +1062,18 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 			}
 			merged["response_inspection_rules"] = rules
 		}
-		if hasOwn("supportedEndpointModes") && !batchDeclarationRetired {
-			merged["supported_endpoint_modes"] = fieldValue("supportedEndpointModes")
-		}
 		ApplyNullableCredentialOverride(merged, updates, "serviceTierOverride", "service_tier_override")
 		ApplyNullableCredentialOverride(merged, updates, "reasoningEffortOverride", "reasoning_effort_override")
-		normalized, err := s.deps.NormalizeCredentialsForWrite(account.accountType, merged, &accountscore.EndpointModeDefaultContext{
-			ProviderCode:              account.providerCode,
-			AccountType:               account.accountType,
-			ClientCompatibility:       account.clientCompatibility,
-			ProviderProtocolProfileID: account.providerProtocolProfileID,
-			ProtocolCode:              account.protocolCode,
-			ProtocolVersion:           account.protocolVersion,
-			CapabilityDomain:          account.capabilityDomain,
+		if accountscore.EndpointModesDeclarationRetired(account.capabilityDomain) {
+			delete(merged, "supported_endpoint_modes")
+		} else {
+			merged["supported_endpoint_modes"] = accountscore.AnySlice(accountscore.AllowedEndpointModes(
+				account.capabilityDomain, account.providerCode, account.currentHealthCheckPreset))
+		}
+		normalized, err := s.deps.NormalizeCredentialsForWrite(merged, &accountscore.EndpointModeDefaultContext{
+			ProviderCode:     account.providerCode,
+			Preset:           account.currentHealthCheckPreset,
+			CapabilityDomain: account.capabilityDomain,
 		})
 		if err != nil {
 			return result, err
@@ -1146,132 +1095,6 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 			}
 			setColumn("credentials_encrypted", sealed)
 		}
-		// 严格声明校验（账户能力域不变式；2026-11-21 五域退役后为 chat 域不变
-		// 式，与单账户 PATCH 同一规则，逐账户以各自库中现值为基准）：
-		// supportedEndpointModes 参与覆盖时，归一化后的最终声明集必须 ⊆ 该账户
-		// 域允许集（按行内 capability_domain/provider/type/协议档案现算），任一
-		// 账户越界即整批 400（批量原子语义）。唯一触发路径是显式数组提交越界值；
-		// 删键（present-null）不重置默认集——merged 记录携带显式 null 进入写侧
-		// 归一化时即被「上游接口能力必须是数组」拒绝（normalizeEndpointModeList
-		// 的数组断言），到不了本校验；域内值增减照常。五域声明面退役：不校验
-		// 声明（键已剥，凭据无键）。
-		if hasOwn("supportedEndpointModes") && !batchDeclarationRetired {
-			allowedModes := accountscore.AllowedEndpointModes(account.capabilityDomain, account.providerCode, account.accountType, accountscore.ProtocolPredicate{
-				ProviderCode:              account.providerCode,
-				ProtocolCode:              account.protocolCode,
-				ProtocolVersion:           account.protocolVersion,
-				ProviderProtocolProfileID: account.providerProtocolProfileID,
-			})
-			if outliers := accountscore.OutOfDomainModes(StoredEndpointModes(nextCredentials["supported_endpoint_modes"]), allowedModes); len(outliers) > 0 {
-				return result, accountscore.CapabilityDomainOutlierError(account.capabilityDomain, outliers)
-			}
-		}
-	}
-
-	// T100 连接行同步决策（运行时事实源，设计 §2.1）：批量改
-	// supportedEndpointModes 时，凭据域副本之外的连接行事实源按账户连接行数
-	// 三档处理——单连接在事务内同步（execute 段经 AccountWriter 端口复用单
-	// 账户编辑的同一套连接写函数 resolveConnectionSet +
-	// beginAccountConnectionsReplacement）；多连接与无连接行账户跳过并逐账户
-	// 报告（不做猜默认的隐式行为）；凭据域副本三档照旧写（读面回落兜底）。
-	// 仅凭据副本同值而连接行漂移（本缺陷遗留状态）的再运行同样命中差异臂：
-	// supportedEndpointModes 仍按变更披露，CAS + 运行时失效链照走，漂移自愈。
-	// 五域声明面退役（2026-11-21 五域退役设计 §3）：五域连接行不写
-	// account_endpoint_modes，连接行三档同步整体退役（不同步、不报告）。
-	var (
-		connectionModesSync    *batchConnectionModesSync
-		connectionModesNotice  string
-		healthModesOverride    []string
-		connectionModesChanged bool
-	)
-	if hasOwn("supportedEndpointModes") && !batchDeclarationRetired {
-		requestedModes := StoredEndpointModes(nextCredentials["supported_endpoint_modes"])
-		type connectionFact struct {
-			id      string
-			enabled bool
-		}
-		factRows, err := q.QueryContext(ctx, s.store.Bind(`SELECT id, enabled FROM `+s.store.Table("account_connections")+`
-			WHERE account_id = ? ORDER BY id ASC`), account.id)
-		if err != nil {
-			return result, err
-		}
-		facts := []connectionFact{}
-		for factRows.Next() {
-			var fact connectionFact
-			var enabled int64
-			if err := factRows.Scan(&fact.id, &enabled); err != nil {
-				factRows.Close()
-				return result, err
-			}
-			fact.enabled = enabled == 1
-			facts = append(facts, fact)
-		}
-		if err := factRows.Err(); err != nil {
-			factRows.Close()
-			return result, err
-		}
-		factRows.Close()
-		modesByConnection := map[string][]string{}
-		if len(facts) > 0 {
-			modeRows, err := q.QueryContext(ctx, s.store.Bind(`SELECT account_endpoint_modes.connection_id, account_endpoint_modes.endpoint_mode
-				FROM `+s.store.Table("account_endpoint_modes")+` account_endpoint_modes
-				INNER JOIN `+s.store.Table("account_connections")+` account_connections
-					ON account_connections.id = account_endpoint_modes.connection_id
-				WHERE account_connections.account_id = ?
-				ORDER BY account_endpoint_modes.connection_id ASC, account_endpoint_modes.endpoint_mode ASC`), account.id)
-			if err != nil {
-				return result, err
-			}
-			for modeRows.Next() {
-				var connectionID, mode string
-				if err := modeRows.Scan(&connectionID, &mode); err != nil {
-					modeRows.Close()
-					return result, err
-				}
-				modesByConnection[connectionID] = append(modesByConnection[connectionID], mode)
-			}
-			if err := modeRows.Err(); err != nil {
-				modeRows.Close()
-				return result, err
-			}
-			modeRows.Close()
-		}
-		switch {
-		case len(facts) == 1:
-			if !UnorderedStringListEqual(modesByConnection[facts[0].id], requestedModes) {
-				connectionModesChanged = true
-				connectionModesSync = &batchConnectionModesSync{modes: append([]string(nil), requestedModes...)}
-			}
-		case len(facts) == 0:
-			connectionModesNotice = "无连接行，未改能力，请单独编辑"
-		default:
-			connectionModesNotice = "多连接，未改能力，请单独编辑"
-			// 检查形态解析口径切运行时事实源：选定连接（健康检查连接优先，
-			// 否则 enabled 连接 id 升序首个）现行 modes 非空时以其为准——运行时
-			// 桶非空即独占生效（chain_accounts_secret.go 单连接事实源），避免
-			// 按新凭据集放行连接行未声明的检查形态、探针侧 fail closed。modes
-			// 为空（迁移窗口老行）回落凭据集，与运行时回落同口径。
-			selectedID := ""
-			if healthID := strings.TrimSpace(account.healthCheckConnectionID.String); healthID != "" {
-				for _, fact := range facts {
-					if fact.enabled && fact.id == healthID {
-						selectedID = healthID
-						break
-					}
-				}
-			}
-			if selectedID == "" {
-				for _, fact := range facts {
-					if fact.enabled {
-						selectedID = fact.id
-						break
-					}
-				}
-			}
-			if len(modesByConnection[selectedID]) > 0 {
-				healthModesOverride = modesByConnection[selectedID]
-			}
-		}
 	}
 
 	// supportedModels.
@@ -1290,7 +1113,7 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// Node asserts the required supported-model set only when a model
 	// configuration field participates in the batch.
 	modelConfigurationRelevant := hasOwn("supportedModels") || hasOwn("healthCheckModel") ||
-		hasOwn("modelMappings") || hasOwn("supportedEndpointModes") ||
+		hasOwn("modelMappings") ||
 		hasOwn("serviceTierOverride") || hasOwn("reasoningEffortOverride")
 	if modelConfigurationRelevant {
 		if err := s.deps.AssertSupportedModelsRequired(supportModelNames(account.supportedModelItems)); err != nil {
@@ -1364,61 +1187,9 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		result.healthCheckModelSync = nextHealthCheckModel
 	}
 
-	// healthCheckEndpointMode (account-batch-edit.service.ts:223-253): the
-	// explicit value resolves against the final enabled endpoint modes. The
-	// images_json model-catalog confirmation stays with the model-validation
-	// companion slice, so the pre-slice fallback
-	// (account.healthCheckEndpointMode === 'images_json') stands in.
-	nextHealthCheckEndpointMode := account.healthCheckEndpointMode
-	// 五域声明面退役（2026-11-21 五域退役设计 §3/§5）：supportedEndpointModes
-	// 不再触发检查形态解析（无声明集可派生）；显式提交的 healthCheckEndpointMode
-	// 只是记录值，白名单校验保留、不做声明集成员解析。
-	resolveHealthMode := hasOwn("healthCheckEndpointMode") || (hasOwn("supportedEndpointModes") && !batchDeclarationRetired)
-	if hasOwn("healthCheckEndpointMode") {
-		nextHealthCheckEndpointMode = textString(fieldValue("healthCheckEndpointMode"))
-	}
-	if resolveHealthMode {
-		if batchDeclarationRetired {
-			if !accountscore.AccountHealthCheckEndpointModes[nextHealthCheckEndpointMode] {
-				return result, &accountscore.ValidationError{Message: "账户健康检查请求形态无效"}
-			}
-		} else {
-			// T100 解析口径：默认仍以归一化凭据集为源（单连接更新后集合与凭据集
-			// 一致、无连接行运行时本就回落凭据）；多连接跳过臂以选定连接现行
-			// modes 覆写（见上方 T100 决策块）。
-			healthModesSource := StoredEndpointModes(nextCredentials["supported_endpoint_modes"])
-			if len(healthModesOverride) > 0 {
-				healthModesSource = healthModesOverride
-			}
-			modeInput := &nextHealthCheckEndpointMode
-			// 连接测试账户未显式提交检查形态时，按最终 modes 重新派生：批量修改
-			// supportedEndpointModes 后旧记录值可能已失效（qwen 音频取消
-			// audio_speech、仅转写账户等），隐藏字段不得整批 400。
-			if !hasOwn("healthCheckEndpointMode") &&
-				accountscore.UsesConnectionHealthCheck(account.capabilityDomain, healthModesSource) {
-				modeInput = nil
-			}
-			resolved, err := s.deps.ResolveHealthCheckEndpointMode(
-				modeInput,
-				account.providerCode,
-				account.providerProtocolProfileID,
-				healthModesSource,
-				BoolPtr(account.healthCheckEndpointMode == "images_json"),
-			)
-			if err != nil {
-				return result, err
-			}
-			nextHealthCheckEndpointMode = resolved
-		}
-	}
-	if nextHealthCheckEndpointMode != account.healthCheckEndpointMode {
-		addChange("healthCheckEndpointMode")
-		setColumn("health_check_endpoint_mode", nextHealthCheckEndpointMode)
-	}
-
 	// modelMappings.
 	nextModelMappings := account.modelMappings
-	shouldValidateMappings := hasOwn("modelMappings") || hasOwn("supportedEndpointModes")
+	shouldValidateMappings := hasOwn("modelMappings")
 	if hasOwn("modelMappings") {
 		mappings, err := NormalizeBatchModelMappings(fieldValue("modelMappings"))
 		if err != nil {
@@ -1435,18 +1206,6 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// Node also runs assertEndpointModesCompatible here against the final
 	// credential endpoint modes. 五域声明面退役：声明兼容断言按域跳过
 	// （五域凭据无声明集，OAuth/Codex Responses 收窄不适用）。
-	if (shouldValidateMappings || hasOwn("healthCheckEndpointMode")) && !batchDeclarationRetired {
-		if err := s.deps.AssertEndpointModesCompatible(account.providerCode, account.accountType, account.clientCompatibility,
-			accountscore.ProtocolPredicate{
-				ProviderCode:              account.providerCode,
-				ProtocolCode:              account.protocolCode,
-				ProtocolVersion:           account.protocolVersion,
-				ProviderProtocolProfileID: account.providerProtocolProfileID,
-			},
-			StoredEndpointModes(nextCredentials["supported_endpoint_modes"])); err != nil {
-			return result, err
-		}
-	}
 	modelMappingsChanged := shouldValidateMappings && !ModelMappingsEqual(account.modelMappings, nextModelMappings)
 	if modelMappingsChanged {
 		addChange("modelMappings")
@@ -1716,8 +1475,7 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// T100：连接行 modes 变化同样改变运行时能力面，与凭据域变更同臂清排期。
 	// 五域声明面退役：supportedEndpointModes 对五域按忽略处理，不触发清排期。
 	shouldScheduleHealthCheck := proxyChanged || supportedModelsChanged || healthCheckModelChanged ||
-		nextHealthCheckEndpointMode != account.healthCheckEndpointMode || modelMappingsChanged ||
-		((credentialsChanged || connectionModesChanged) && hasOwn("supportedEndpointModes") && !batchDeclarationRetired)
+		modelMappingsChanged
 	if shouldScheduleHealthCheck && nextStatus != "disabled" {
 		setColumn("next_health_check_at", nil)
 	}
@@ -1726,7 +1484,7 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// so changedFields stay sorted with the rest (Node collects into a Set and
 	// sorts at the end).
 	for _, pair := range batchCredentialFieldMap {
-		if credentialsChangedFields[pair[0]] || (pair[0] == "supportedEndpointModes" && connectionModesChanged) {
+		if credentialsChangedFields[pair[0]] {
 			addChange(pair[0])
 		}
 	}
@@ -1738,8 +1496,8 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		"status": true, "schedulable": true, "concurrencyLimit": true, "rpmLimit": true, "priority": true,
 		"superPriorityEnabled": true, "fallbackEnabled": true, "proxyProfileId": true, "proxyPoolId": true,
 		"supportedModels": true, "modelMappings": true, "healthCheckModel": true,
-		"healthCheckEndpointMode": true, "availabilitySchedule": true, "accountExpiresAt": true,
-		"errorHandlingRules": true, "responseInspectionRules": true, "supportedEndpointModes": true,
+		"availabilitySchedule": true, "accountExpiresAt": true,
+		"errorHandlingRules": true, "responseInspectionRules": true,
 		"serviceTierOverride": true, "reasoningEffortOverride": true,
 	}
 	for _, field := range result.changedFields {
@@ -1750,8 +1508,6 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 			result.gatewayRuntimeAffected = true
 		}
 	}
-	result.connectionModesSync = connectionModesSync
-	result.connectionModesNotice = connectionModesNotice
 	return result, nil
 }
 
@@ -2095,7 +1851,7 @@ var BatchUpdateFields = map[string]bool{
 	"superPriorityEnabled": true, "fallbackEnabled": true, "accountExpiresAt": true,
 	"availabilitySchedule": true, "notes": true, "errorHandlingRules": true,
 	"responseInspectionRules": true, "supportedModels": true, "healthCheckModel": true,
-	"healthCheckEndpointMode": true, "modelMappings": true, "supportedEndpointModes": true,
+	"modelMappings": true,
 	"serviceTierOverride": true, "reasoningEffortOverride": true,
 }
 
@@ -2195,27 +1951,9 @@ func ValidateBatchUpdateValue(field string, value any) string {
 		if !ok || strings.TrimSpace(text) == "" {
 			return BatchFieldsPrompt
 		}
-	case "healthCheckEndpointMode":
-		text, ok := value.(string)
-		if !ok || !accountscore.AccountHealthCheckEndpointModes[text] {
-			return BatchFieldsPrompt
-		}
 	case "modelMappings":
 		if _, ok := value.([]any); !ok {
 			return BatchFieldsPrompt
-		}
-	case "supportedEndpointModes":
-		list, ok := value.([]any)
-		// 27 是 schema CHECK 的全量 endpoint mode 词表（含 2026-11-20 新增
-		// embeddings_json/rerank_json）；上限随词表扩容同步，避免合法的多能力
-		// 账户在批量编辑时被旧 13 值上限拒绝。
-		if !ok || len(list) < 1 || len(list) > 27 {
-			return BatchFieldsPrompt
-		}
-		for _, item := range list {
-			if _, ok := item.(string); !ok {
-				return BatchFieldsPrompt
-			}
 		}
 	}
 	// serviceTierOverride / reasoningEffortOverride 无字段预检臂（2026-10-18

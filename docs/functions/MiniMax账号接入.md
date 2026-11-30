@@ -15,7 +15,7 @@
 
 ## 凭据与 base_url
 
-- 账户类型只有 `api_key`（MiniMax 无 OAuth 面向 API 接入，媒体设计 §9）。
+- 账户唯一形态为 API Key（MiniMax 无 OAuth 接入面，媒体设计 §9）。
 - 凭据字段：`api_key`（必填）、`base_url`（可选覆盖）。
 - 默认 `base_url` 为 `https://api.minimax.chat/v1`（国内官方根 + 版本根，seed 档案值；v2 迁移后版本段由 base_url 承载）；海外账户显式覆盖为 `https://api.minimaxi.com/v1`。
 - 出站 URL 构造：minimax 出站路径（`/video_generation`、`/t2a_v2`、`/query/video_generation` 等 openai 族路径，版本段已并入 base_url 版本根）走 `gatewayopenai.BuildUpstreamURL` 版本根直拼（`upstreamenvelope.JoinUpstreamURL`：出站 URL = 版本根 + 路径，运行时不补插、剥离、去重任何版本段）——base_url 必须填到版本根（含 `/v1`），无专用归一函数（glm 的 `/api/paas/v4` 服务根同样由 base_url 承载，历史专用归一 `chainGlmVideoUpstreamURL` 已随 v2 退役）。

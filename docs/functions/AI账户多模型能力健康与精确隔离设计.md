@@ -78,7 +78,7 @@ upstreamEndpointMode
 
 `CapabilityAttemptKey = CapabilityRouteKey + credentialScopeKey`。
 
-`credentialScopeKey` 使用现有凭据槽位的稳定非敏感标识或内部指纹，不保存 API Key 或 OAuth token。API Key-1 的失败不能阻断同账户的 API Key-2。
+`credentialScopeKey` 使用现有凭据槽位的稳定非敏感标识或内部指纹，不保存 API Key 或任何上游明文凭据。API Key-1 的失败不能阻断同账户的 API Key-2。
 
 ### 4.3 revision
 

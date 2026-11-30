@@ -188,21 +188,11 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	driver := newChainProviderDriver()
 	ctx := context.Background()
 
-	t.Run("gemini 非法账户类型 URL 为空报错", func(t *testing.T) {
-		req := w1tNewRequest(t, http.MethodPost, "/v1beta/models/gem-x:generateContent", `{}`)
-		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_gem", ProtocolCode: "gemini", Type: "weird_type", BaseURL: "https://gem.example",
-		}
-		_, err := driver.BuildGatewayUpstreamURLsForAccount(ctx, account, req)
-		if err == nil || !strings.Contains(err.Error(), "不支持当前 Gemini 请求路径") {
-			t.Fatalf("err = %v, want 不支持当前 Gemini 请求路径", err)
-		}
-	})
 
 	t.Run("codex oauth 请求覆盖凭据非法报错", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/responses", `{"model":"gpt-x"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_codex", ProtocolCode: "openai", Type: "oauth", BaseURL: "https://up.example",
+			ID: "acc_w1t_codex", ProtocolCode: "openai", BaseURL: "https://up.example",
 			// SupportedModels 命中请求模型 → canonicalAccountModel 非空 →
 			// ResolveGptRequestOverrideModelCapabilities 真正读取覆盖凭据。
 			SupportedModels: []string{"gpt-x"},
@@ -216,7 +206,7 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	t.Run("api_key 请求覆盖应用报错", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/chat/completions", `{"model":"m"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_apikey", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			ID: "acc_w1t_apikey", ProtocolCode: "openai", BaseURL: "https://up.example",
 			Credentials: map[string]any{"reasoning_effort_override": true},
 		}
 		if _, err := driver.BuildGatewayUpstreamRequestParts(ctx, req, account, gatewaydispatch.UsageIdentity{}, ""); err == nil {
@@ -229,7 +219,7 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 		req := gatewaypreauth.NewGatewayRequest(request)
 		req.Body = &gatewaybody.Request{RawBody: []byte("not-json")}
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_compat_bad", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			ID: "acc_w1t_compat_bad", ProtocolCode: "openai", BaseURL: "https://up.example",
 		}
 		_, err := driver.BuildGatewayUpstreamRequestParts(ctx, req, account, gatewaydispatch.UsageIdentity{}, "codex_responses")
 		if err == nil || !strings.Contains(err.Error(), "有效的 JSON 对象") {
@@ -240,7 +230,7 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	t.Run("codex_responses 兼容体 + 模型映射覆写", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/responses", `{"model":"src","input":"hi"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_compat", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			ID: "acc_w1t_compat", ProtocolCode: "openai", BaseURL: "https://up.example",
 			ModelMappings: []gatewayruntimecache.AccountModelMapping{{
 				SourceModel: "src", SourceEndpointFamily: "responses",
 				UpstreamModel: "up", UpstreamEndpointFamily: "responses", Enabled: true,
@@ -267,7 +257,7 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	t.Run("codex_responses 兼容体 + 无映射时回落请求模型", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/responses", `{"model":"src","input":"hi"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_compat_nomap", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			ID: "acc_w1t_compat_nomap", ProtocolCode: "openai", BaseURL: "https://up.example",
 			SupportedModels: []string{"src"},
 		}
 		parts, err := driver.BuildGatewayUpstreamRequestParts(ctx, req, account, gatewaydispatch.UsageIdentity{}, "codex_responses")
@@ -286,7 +276,7 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	t.Run("codex_responses 兼容体 + canonical 未命中回落请求模型", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/responses", `{"model":"src","input":"hi"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_compat_miss", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			ID: "acc_w1t_compat_miss", ProtocolCode: "openai", BaseURL: "https://up.example",
 			SupportedModels: []string{"other-model"},
 		}
 		parts, err := driver.BuildGatewayUpstreamRequestParts(ctx, req, account, gatewaydispatch.UsageIdentity{}, "codex_responses")
@@ -305,7 +295,7 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 	t.Run("模型映射转换 + 强制 SSE 头", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/chat/completions", `{"model":"src","stream":true}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_map", ProtocolCode: "openai", Type: "api_key", BaseURL: "https://up.example",
+			ID: "acc_w1t_map", ProtocolCode: "openai", BaseURL: "https://up.example",
 			// §6.2/§8：映射目标必须是支持项，账户需 exact 锚点（纯映射账户
 			// 属数据异常，accountmodel.Resolve 入口守卫拒绝）。
 			SupportedModels: []string{"up"},
@@ -326,17 +316,6 @@ func TestW1TDriverRequestPartsTailArms(t *testing.T) {
 		}
 	})
 
-	t.Run("gemini code assist 非生成端点报错", func(t *testing.T) {
-		req := w1tNewRequest(t, http.MethodPost, "/v1beta/models/gem-x:countTokens", `{}`)
-		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_ca", ProtocolCode: "gemini", Type: "google_oauth", BaseURL: "https://gem.example",
-			Credentials: map[string]any{"oauth_type": "code_assist", "project_id": "proj-1"},
-		}
-		_, err := driver.BuildGatewayUpstreamRequestParts(ctx, req, account, gatewaydispatch.UsageIdentity{}, "")
-		if err == nil || !strings.Contains(err.Error(), "仅支持 generateContent") {
-			t.Fatalf("err = %v, want 仅支持 generateContent", err)
-		}
-	})
 }
 
 func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
@@ -369,7 +348,7 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 		for _, testCase := range cases {
 			req := w1tNewRequest(t, http.MethodPost, testCase.path, testCase.body)
 			account := gatewaydispatch.AccountCandidate{
-				ID: "acc_w1t_bridge", ProtocolCode: "openai", VendorCode: "gpt", Type: "api_key", BaseURL: "https://up.example",
+				ID: "acc_w1t_bridge", ProtocolCode: "openai", VendorCode: "gpt", BaseURL: "https://up.example",
 				SupportedEndpointModes: testCase.modes, SupportedModels: []string{"up"},
 				ModelMappings: mapping(testCase.source, testCase.upstream),
 			}
@@ -382,7 +361,7 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 	t.Run("端点模式不匹配淘汰", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/chat/completions", `{"model":"m"}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_mode", ProtocolCode: "openai", Type: "api_key",
+			ID: "acc_w1t_mode", ProtocolCode: "openai",
 			SupportedEndpointModes: []string{"responses_json"},
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(req, account, ""); reason != "endpoint_mode_unsupported" {
@@ -393,7 +372,7 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 	t.Run("无闸门形态不淘汰", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodGet, "/v1/models", "")
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_models", ProtocolCode: "openai", Type: "api_key",
+			ID: "acc_w1t_models", ProtocolCode: "openai",
 			SupportedEndpointModes: []string{"chat_json"},
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(req, account, ""); reason != "" {
@@ -403,7 +382,7 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 
 	t.Run("nil 请求不设闸", func(t *testing.T) {
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_nil", ProtocolCode: "openai", Type: "api_key",
+			ID: "acc_w1t_nil", ProtocolCode: "openai",
 			SupportedEndpointModes: []string{"chat_json"},
 		}
 		if reason := driver.gatewayRequestCapabilityMismatchReasonFor(nil, account, ""); reason != "" {
@@ -414,7 +393,7 @@ func TestW1TDriverEndpointModeBridgeArms(t *testing.T) {
 	t.Run("anthropic 账户非 messages 形态无额外闸", func(t *testing.T) {
 		req := w1tNewRequest(t, http.MethodPost, "/v1/messages", `{"model":"claude-x","max_tokens":8}`)
 		account := gatewaydispatch.AccountCandidate{
-			ID: "acc_w1t_ant", ProtocolCode: "anthropic", Type: "api_key", BaseURL: "https://ant.example",
+			ID: "acc_w1t_ant", ProtocolCode: "anthropic", BaseURL: "https://ant.example",
 			SupportedEndpointModes: []string{"chat_json"},
 		}
 		_ = driver.gatewayRequestCapabilityMismatchReasonFor(req, account, "")
@@ -432,19 +411,6 @@ func TestW1TDriverHeaderAndCompatHelpers(t *testing.T) {
 		}
 	})
 
-	t.Run("beta 合并去重与空段", func(t *testing.T) {
-		merged := mergeAnthropicBetaHeader("OAUTH-2025-04-20, a,,b", true)
-		parts := strings.Split(merged, ",")
-		if parts[0] != "OAUTH-2025-04-20" {
-			t.Fatalf("首次出现应保留原大小写: %q", merged)
-		}
-		if strings.Contains(merged, "oauth-2025-04-20") {
-			t.Fatalf("大小写不敏感去重失败: %q", merged)
-		}
-		if len(parts) != 6 {
-			t.Fatalf("合并值数量 = %d (%q), want 6（2 客户端 + 4 CLI）", len(parts), merged)
-		}
-	})
 
 	t.Run("兼容 model override 缺省为空", func(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"input":"x"}`))
@@ -664,7 +630,7 @@ func TestW1TModelCatalogRefresherTails(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	input := accounts.ModelCatalogDiscoveryInput{
-		ProviderCode: "gpt", ProtocolCode: "openai", AccountType: "api_key",
+		ProviderCode: "gpt", ProtocolCode: "openai",
 		Credentials: accounts.Credentials{"api_key": "sk-w1t", "base_url": upstream.URL},
 	}
 

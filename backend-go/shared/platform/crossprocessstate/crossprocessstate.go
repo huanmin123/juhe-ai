@@ -49,12 +49,6 @@ const (
 //
 // entity 自带类型前缀（lock/version），避免不同原语共用一个键。
 const (
-	// EntityOAuthRefreshLock 是 OAuth 账户级刷新互斥锁（gateway 手动/401 自动
-	// 刷新与 jobs 定时 refresh/keepalive 共用）。
-	EntityOAuthRefreshLock = "lock:oauth-refresh"
-	// EntityAccountCredentialsVersion 是账户 OAuth 凭据版本：每次 PG 凭据提交
-	// 后递增，gateway 运行态账号缓存据此提前重载（不必等 60s revalidate）。
-	EntityAccountCredentialsVersion = "version:account-credentials"
 	// EntityGatewayStateVersion 是账户/API Key 运行态变化序号（B3/B4 状态版本
 	// 栅栏）：id 约定为 `account:<account_id>` / `apikey:<api_key_id>`。写方在
 	// 状态 PG 提交后 INCR；读者比较序号变化后重载 PG 快照，不复制状态字段。

@@ -47,7 +47,7 @@ func TestW27PostStageSkipIfProcessedMarkDedup(t *testing.T) {
 	t.Cleanup(shutdown)
 	account := gatewayruntimecache.OpenAIAccountSecret{
 		ID: "acc-w27-dedup", ProtocolCode: "openai", ProtocolVersion: "v1",
-		Type: "api_key", BaseURL: "https://w27-upstream.invalid/v1", APIKey: "sk-w27-dedup",
+		BaseURL: "https://w27-upstream.invalid/v1", APIKey: "sk-w27-dedup",
 	}
 	policy := gatewaydispatch.HistoryPrepPolicyForRequest(account, "codex_responses", "responses")
 	if policy.Post != gatewaydispatch.HistoryPrepStageSanitize || !policy.SkipIfProcessed {

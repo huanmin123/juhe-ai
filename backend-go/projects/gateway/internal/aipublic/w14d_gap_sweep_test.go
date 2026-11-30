@@ -37,14 +37,14 @@ func w14dSeedRawAccount(t *testing.T, env *aipublicEnv, id, ownerID, profileID s
 	// 目标 schema（§2.1）：身份键为 vendor_code；provider_code /
 	// provider_protocol_profile_id 迁移壳列已随生产 accounts 退役，PG 载具
 	// 不再插这两列（profileID 形参保留以维持既有调用点）。v27 守卫：资源账户
-	// INSERT 内联检查模型支持项引用并落锚点行。revision 38：协议身份不落库
-	// （读面派生回落 openai/v1）。
+	// INSERT 内联检查模型支持项引用并落锚点行。revision 39：协议身份与
+	// OAuth/account_type 维度均不落库（读面派生回落 openai/v1）。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
 		(id, config_revision, dispatch_revision, system_account_id, vendor_code,
 		 connection_driver_code,
-		 name, account_type, status, credentials_encrypted, schedulable,
+		 name, status, credentials_encrypted, schedulable,
 		 health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'api_key', 'active', ?, 1, 'supmdl-seed-'||?, ?, ?)`),
+		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'active', ?, 1, 'supmdl-seed-'||?, ?, ?)`),
 		id, ownerID, "raw-"+id, sealed, id, now, now); err != nil {
 		t.Fatal(err)
 	}
@@ -80,12 +80,13 @@ func TestW14dAccountGapSweep(t *testing.T) {
 	}
 
 	// Add body parse arms: over-long targetDisplayName, missing
-	// targetGroupName, missing providerProtocolProfileId, missing name,
-	// missing baseUrl, missing apiKey.
+	// targetGroupName, missing supportedModels, missing name, missing baseUrl,
+	// missing apiKey. revision 39：providerProtocolProfileId 降为可选历史别名，
+	// 缺省不再属于拒绝臂；缺失支持模型由创建链拒绝（至少一个 exact 锚点）。
 	for _, body := range []string{
 		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","targetDisplayName":"` + strings.Repeat("d", 81) + `","providerProtocolProfileId":"p","name":"n","baseUrl":"https://x","apiKey":"sk"}`,
 		`{"targetUsername":"w14downer","providerProtocolProfileId":"p","name":"n","baseUrl":"https://x","apiKey":"sk"}`,
-		`{"targetUsername":"w14downer","targetGroupName":"福利","name":"n","providerCode":"gpt","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"]}`,
+		`{"targetUsername":"w14downer","targetGroupName":"福利","name":"n","providerCode":"gpt","baseUrl":"https://x","apiKey":"sk"}`,
 		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"p","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"]}`,
 		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"p","name":"n","apiKey":"sk","supportedModels":["m"]}`,
 		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"p","name":"n","baseUrl":"https://x","supportedModels":["m"]}`,
@@ -108,14 +109,14 @@ func TestW14dAccountGapSweep(t *testing.T) {
 
 	// Unknown profile id (L475) and profile without api_key support (L484).
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_ghost","name":"n","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"],"type":"api_key"}`, token)
+		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_ghost","name":"n","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest {
 		t.Fatalf("ghost profile: %d %v", status, payload)
 	}
 	// 目标 schema 无档案表（§9.3）：档案身份按 vendor 派生，非本 vendor 的
 	// 档案 ID 按「未配置协议档案」拒绝（原「仅 oauth 档案」语义随表删除）。
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_oauth_v1","name":"n","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"],"type":"api_key"}`, token)
+		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_oauth_v1","name":"n","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest || payload["message"] != "供应商未配置协议档案：gpt" {
 		t.Fatalf("unknown profile id: %d %v", status, payload)
 	}
@@ -123,12 +124,12 @@ func TestW14dAccountGapSweep(t *testing.T) {
 	// Disabled push target (L519 of the flow) and a store-level schedule
 	// validation failure inside AiAccounts.Create.
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"frozen2","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"n","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"],"type":"api_key"}`, token)
+		`{"targetUsername":"frozen2","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"n","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest || payload["message"] != "目标用户已停用：frozen2" {
 		t.Fatalf("disabled target: %d %v", status, payload)
 	}
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"坏计划","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"],"availabilitySchedule":{"bogus":true},"type":"api_key"}`, token)
+		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"坏计划","baseUrl":"https://x","apiKey":"sk","supportedModels":["m"],"availabilitySchedule":{"bogus":true}}`, token)
 	if status != http.StatusBadRequest || payload["message"] == "" {
 		t.Fatalf("bad schedule: %d %v", status, payload)
 	}
@@ -136,13 +137,13 @@ func TestW14dAccountGapSweep(t *testing.T) {
 	// Two successful pushes (the second carries availabilitySchedule, L514)
 	// give the list two ids (L261).
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点A","baseUrl":"https://a.example","apiKey":"sk-a","supportedModels":["gpt-4o-mini"],"type":"api_key","connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://a.example","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`, token)
+		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点A","baseUrl":"https://a.example","apiKey":"sk-a","supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini"}`, token)
 	if status != http.StatusCreated {
 		t.Fatalf("account A: %d %v", status, payload)
 	}
 	groupA := payload["data"].(map[string]any)["target"].(map[string]any)["groupId"]
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14downer","targetGroupName":"福利2","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点B","baseUrl":"https://b.example","apiKey":"sk-b","supportedModels":["gpt-4o-mini"],"availabilitySchedule":{"enabled":true,"mode":"allow_windows","windows":[{"daysOfWeek":[1],"start":"09:00","end":"18:00"}]},"type":"api_key","connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://b.example","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`, token)
+		`{"targetUsername":"w14downer","targetGroupName":"福利2","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点B","baseUrl":"https://b.example","apiKey":"sk-b","supportedModels":["gpt-4o-mini"],"availabilitySchedule":{"enabled":true,"mode":"allow_windows","windows":[{"daysOfWeek":[1],"start":"09:00","end":"18:00"}]},"healthCheckModel":"gpt-4o-mini"}`, token)
 	if status != http.StatusCreated {
 		t.Fatalf("account B: %d %v", status, payload)
 	}
@@ -265,7 +266,7 @@ func TestW14dAccountGapSweep(t *testing.T) {
 	}
 	w14dDropTable(t, env, "accounts")
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点C","baseUrl":"https://c.example","apiKey":"sk-c","supportedModels":["m"],"type":"api_key"}`, token)
+		`{"targetUsername":"w14downer","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点C","baseUrl":"https://c.example","apiKey":"sk-c","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest {
 		t.Fatalf("dropped accounts add: %d %v", status, payload)
 	}

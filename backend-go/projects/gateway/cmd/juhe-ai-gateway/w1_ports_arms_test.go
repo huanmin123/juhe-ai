@@ -252,7 +252,6 @@ func TestW1PChainUpstreamHeaderAccountOf(t *testing.T) {
 	account := gatewaydispatch.AccountCandidate{
 		ID:                        "acc-1",
 		APIKey:                    "sk-up",
-		Type:                      "oauth",
 		VendorCode:                "openai",
 		ProviderProtocolProfileID: "profile-7",
 		ProtocolCode:              "openai",
@@ -263,7 +262,7 @@ func TestW1PChainUpstreamHeaderAccountOf(t *testing.T) {
 	if projected == nil {
 		t.Fatal("chainUpstreamHeaderAccountOf 返回 nil")
 	}
-	if projected.ID != "acc-1" || projected.APIKey != "sk-up" || projected.Type != "oauth" ||
+	if projected.ID != "acc-1" || projected.APIKey != "sk-up" ||
 		projected.ProviderCode != "openai" || projected.ProviderProtocolProfileID != "profile-7" ||
 		projected.ProtocolCode != "openai" || projected.ProtocolVersion != "2025-01" {
 		t.Fatalf("投影字段不匹配：%+v", projected)

@@ -46,17 +46,6 @@ func TestW13AM11ReadRoutesForbiddenArms(t *testing.T) {
 		resource_owner_system_account_id, grantee_system_account_id, scope, status, created_by,
 		created_at, updated_at) VALUES ('authz-w13a-1', 'account', 'acc-w13a-m11a', ?, ?, 'use', 'active', ?, ?, ?)`,
 		adminID, adminID, adminID, "2026-09-17T00:00:00.000Z", "2026-09-17T00:00:00.000Z")
-	// gemini/google_oauth 账户（重授权上下文只读取该供应商/类型组合）。
-	env.seedAccount(t, "acc-w13a-m11g", adminID, "w13a-m11g", "active")
-	env.exec(t, `UPDATE accounts SET vendor_code = 'gemini', connection_driver_code = 'gemini', account_type = 'google_oauth' WHERE id = 'acc-w13a-m11g'`)
-	env.exec(t, `UPDATE accounts SET authorization_instance_source_account_id = 'acc-w13a-m11a',
-		authorization_instance_authorization_id = 'authz-w13a-2',
-		health_check_supported_model_id = NULL WHERE id = 'acc-w13a-m11g'`)
-
-	// 授权实例不能克隆来源账户上下文 → 403（123-125）。
-	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-w13a-m11g/oauth-reauthorization-context", ""); code != http.StatusForbidden {
-		t.Fatalf("实例重授权上下文应 403：%d %v", code, payload)
-	}
 	// 授权实例不能查看 API Key 运行明细 → 403（154-157）。
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-w13a-m11i/api-key-runtime", ""); code != http.StatusForbidden {
 		t.Fatalf("实例 Key 运行明细应 403：%d %v", code, payload)

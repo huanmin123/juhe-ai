@@ -140,7 +140,7 @@ func TestW12HPrecheckRunnerArms(t *testing.T) {
 	logger := &fakeLogger{}
 	reader := &mockReader{
 		accounts: map[string]*AccountForTest{"acc-1": baseAccount("acc-1")},
-		group:    map[string]*OpenAIAccountCandidate{"acc-1": {ID: "acc-1", Type: "api_key", Status: AccountStatusError, DispatchRevision: 7, HasDispatchRevision: true}},
+		group:    map[string]*OpenAIAccountCandidate{"acc-1": {ID: "acc-1", Status: AccountStatusError, DispatchRevision: 7, HasDispatchRevision: true}},
 	}
 	runner3 := NewPrecheckRunner(PrecheckDeps{Logger: logger, Reader: reader, Prober: &mockProber{}, Mutation: &mockPrecheckMutation{}, Concurrency: 1})
 	runner3.Enqueue(precheckCandidate("acc-1"))
@@ -215,7 +215,7 @@ func TestW12HResolveDecisionValidPolicyQuotaArms(t *testing.T) {
 func TestW12HQuotaBoundaryHelpers(t *testing.T) {
 	// 极近边界：intervalMs<1 钳制为 1（schedule 边界等于 now）。
 	durationOne := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(0)}}
-	schedule := QuotaRecoveryScheduleForAccount(durationOne, "api_key")
+	schedule := QuotaRecoveryScheduleForAccount(durationOne)
 	if schedule.DurationMinutes == nil || *schedule.DurationMinutes != 0 {
 		t.Fatalf("零 duration 应合并: %+v", schedule)
 	}
@@ -237,11 +237,11 @@ func TestW12HQuotaBoundaryHelpers(t *testing.T) {
 	if !boundary.Equal(time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)) {
 		t.Fatalf("weekly 默认周日 0 点边界不符: %v", boundary)
 	}
-	// google_oauth 走专用槽位。
-	policy := &QuotaRecoveryPolicy{GoogleOAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(5)}}
-	merged := QuotaRecoveryScheduleForAccount(policy, "google_oauth")
+	// api_key 槽位（唯一保留的策略项）逐字段合并。
+	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(5)}}
+	merged := QuotaRecoveryScheduleForAccount(policy)
 	if merged.DailyResetHour == nil || *merged.DailyResetHour != 5 {
-		t.Fatalf("google_oauth 槽位不符: %+v", merged)
+		t.Fatalf("api_key 槽位不符: %+v", merged)
 	}
 }
 
@@ -345,13 +345,13 @@ func TestW12HQuotaRemainingDirectArms(t *testing.T) {
 	}
 	// 槽位配置带时区覆盖（ForAccount 的 timezone 合并分支）。
 	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(45), Timezone: "Europe/Berlin"}}
-	merged := QuotaRecoveryScheduleForAccount(policy, "api_key")
+	merged := QuotaRecoveryScheduleForAccount(policy)
 	if merged.Timezone != "Europe/Berlin" {
 		t.Fatalf("时区合并不符: %+v", merged)
 	}
 	// 零时长策略：边界=now → intervalMs<1 钳制。
 	zeroDuration := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(0)}}
-	until := QuotaRecoveryCooldownUntil(zeroDuration, "api_key", "seed-9", time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC))
+	until := QuotaRecoveryCooldownUntil(zeroDuration, "seed-9", time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC))
 	if _, err := time.Parse(time.RFC3339, until); err != nil {
 		t.Fatalf("零时长冷却时间不可解析: %v", err)
 	}
@@ -508,12 +508,12 @@ func TestW12HSmallHelperArms(t *testing.T) {
 	}
 	// 时区覆盖合并分支。
 	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(45), Timezone: "Europe/Berlin"}}
-	if merged := QuotaRecoveryScheduleForAccount(policy, "api_key"); merged.Timezone != "Europe/Berlin" {
+	if merged := QuotaRecoveryScheduleForAccount(policy); merged.Timezone != "Europe/Berlin" {
 		t.Fatalf("时区合并不符: %+v", merged)
 	}
 	// 零时长冷却（intervalMs<1 钳制分支）。
 	zeroPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(0)}}
-	if until := QuotaRecoveryCooldownUntil(zeroPolicy, "api_key", "seed", now); until == "" {
+	if until := QuotaRecoveryCooldownUntil(zeroPolicy, "seed", now); until == "" {
 		t.Fatal("零时长冷却应产出时间")
 	}
 }

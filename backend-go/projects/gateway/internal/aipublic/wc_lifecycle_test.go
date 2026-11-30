@@ -85,7 +85,7 @@ func wcAddAccount(t *testing.T, env *aipublicEnv, body string) string {
 
 // wcAccountBase 是公开账号新增的最小合法载荷（%s 供名称/密钥插值）。
 const wcAccountBase = `{"targetUsername":"pusher","targetGroupName":"福利","providerCode":"gpt",` +
-	`"providerProtocolProfileId":"profile_gpt_openai_v1","name":"%s","type":"api_key",` +
+	`"providerProtocolProfileId":"profile_gpt_openai_v1","name":"%s",` +
 	`"baseUrl":"https://a.example","apiKey":"sk-%s","supportedModels":["gpt-4o-mini"]}`
 
 // wcAccountBody 在 base 上追加尾部字段（替换最后的 "]}")。
@@ -437,10 +437,8 @@ func TestWCAccountValidation(t *testing.T) {
 		{"缺 providerCode", strings.Replace(wcAccountBase, `"providerCode":"gpt",`, ``, 1), "", true},
 		{"未知供应商", strings.Replace(wcAccountBase, `"providerCode":"gpt"`, `"providerCode":"claude"`, 1), "不支持的供应商：claude", false},
 		{"停用供应商", strings.Replace(wcAccountBase, `"providerCode":"gpt"`, `"providerCode":"anthropic"`, 1), "供应商已停用：anthropic", false},
-		{"缺 profile", strings.Replace(wcAccountBase, `"providerProtocolProfileId":"profile_gpt_openai_v1",`, ``, 1), "", true},
 		{"profile 不存在", strings.Replace(wcAccountBase, `"providerProtocolProfileId":"profile_gpt_openai_v1"`, `"providerProtocolProfileId":"profile_missing"`, 1), "供应商未配置协议档案：gpt", false},
-		{"缺 type", strings.Replace(wcAccountBase, `"type":"api_key",`, ``, 1), "账号类型不能为空", false},
-		{"type 非 api_key", strings.Replace(wcAccountBase, `"type":"api_key"`, `"type":"oauth"`, 1), "公开账号接口仅支持 API Key 账户", false},
+		{"type 维度已删除", strings.Replace(wcAccountBase, `"baseUrl"`, `"type":"api_key","baseUrl"`, 1), "", true},
 		{"模型为空", strings.Replace(wcAccountBase, `"supportedModels":["gpt-4o-mini"]`, `"supportedModels":[]`, 1), "账户支持模型不能为空，请至少选择一个该 Base URL 支持的模型", false},
 		{"模型非数组", strings.Replace(wcAccountBase, `"supportedModels":["gpt-4o-mini"]`, `"supportedModels":"m"`, 1), "", true},
 		{"并发下限", wcAccountBody(`"concurrencyLimit":0`), "", true},
@@ -507,7 +505,7 @@ func TestWCAccountListFilters(t *testing.T) {
 
 	// type/status/schedulable 过滤：active 账号在 pending_test 之下不被
 	// status=active 命中？行为存疑见报告；这里只锁定 schedulable=disabled 过滤。
-	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&type=api_key&status=active&schedulable=disabled", "", wcLifeToken)
+	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&status=active&schedulable=disabled", "", wcLifeToken)
 	if status != http.StatusOK {
 		t.Fatalf("过滤: %d %v", status, payload)
 	}
@@ -560,11 +558,11 @@ func TestWCAccountUpdateDeleteBranches(t *testing.T) {
 		t.Fatalf("分组不符 update: %d %v", status, payload)
 	}
 
-	// update：type 显式给出且非 api_key。
+	// update：已删除的 type 维度按未知键拒绝。
 	status, payload, _ = env.doAuth(http.MethodPost, Prefix+"/account/update",
 		`{"accountId":"`+accountID+`","type":"oauth"}`, wcLifeToken)
-	if status != http.StatusBadRequest || payload["message"] != "公开账号接口仅支持 API Key 账户" {
-		t.Fatalf("type 校验: %d %v", status, payload)
+	if status != http.StatusBadRequest || payload["message"] != "请求参数无效" {
+		t.Fatalf("type 未知键: %d %v", status, payload)
 	}
 
 	// update：并发下限。
@@ -605,25 +603,6 @@ func TestWCAccountUpdateDeleteBranches(t *testing.T) {
 	}
 	if group := payload["data"].(map[string]any)["target"].(map[string]any); group["groupName"] != "福利" {
 		t.Fatalf("del 分组投影: %v", group)
-	}
-}
-
-// TestWCAccountRejectsNonAPIKeyRow：oauth 类型存量账号在公开修改/删除面
-// 被拒（公开接口仅支持 API Key 账户维护）。
-func TestWCAccountRejectsNonAPIKeyRow(t *testing.T) {
-	env := newWCLifeEnv(t)
-	accountID := wcAddAccount(t, env, wcAccountBase)
-	// 直接改行类型模拟存量 oauth 账号（revision 38：type 列已更名 account_type）。
-	if _, err := env.db.Exec(fixtureBind(`UPDATE accounts SET account_type = 'oauth' WHERE id = ?`), accountID); err != nil {
-		t.Fatal(err)
-	}
-	status, payload, _ := env.doAuth(http.MethodPost, Prefix+"/account/update", `{"accountId":"`+accountID+`","name":"x"}`, wcLifeToken)
-	if status != http.StatusBadRequest || payload["message"] != "公开账号修改仅支持 API Key 账户" {
-		t.Fatalf("update oauth 行: %d %v", status, payload)
-	}
-	status, payload, _ = env.doAuth(http.MethodPost, Prefix+"/account/del", `{"accountId":"`+accountID+`"}`, wcLifeToken)
-	if status != http.StatusBadRequest || payload["message"] != "公开账号删除仅支持 API Key 账户" {
-		t.Fatalf("del oauth 行: %d %v", status, payload)
 	}
 }
 

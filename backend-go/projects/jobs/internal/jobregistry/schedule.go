@@ -61,7 +61,6 @@ func SettingsIntervalJobNames() map[string]string {
 		"group-account-stats-refresh":       "groupAccountStatsRefreshIntervalSeconds",
 		"usage-hot-window-refresh":          "usageHotWindowRefreshIntervalSeconds",
 		"account-api-key-cooldown-retest":   "cooldownAccountRetestIntervalSeconds",
-		"openai-oauth-access-token-refresh": "oauthAccessTokenRefreshIntervalSeconds",
 		"account-quality-refresh":           "accountQualityRefreshIntervalSeconds",
 	}
 }
@@ -195,19 +194,6 @@ func schedules() map[string]Schedule {
 			PassiveJitter: true, OverlapCoalesce: true, Lane: "external-account-maintenance", Timeout: 45 * second,
 			BackoffBase: 10 * second, BackoffMax: 5 * minute,
 		},
-		// xai-grok-usage-refresh：Go 新增任务（AI 账户 Grok 用量快照设计 §4，
-		// 归档 Node 无对应 scheduled job 可对照）。每轮全量扫描 provider_code='xai'
-		// 且 type='oauth' 的账户（数量少，无租约/游标），调上游 billing/settings
-		// 落 stats 库 account_usage_snapshots kind='xai_grok' 快照；interval
-		// 10 分钟（用量百分比变化粒度低）、timeout 60s、OverlapCoalesce 同
-		// account-balance-refresh 惯例，lane 对齐 external-account-maintenance；
-		// initial delay 30s 与余额族（20s/25s）错峰，LeaseTTL 2 分钟同 OAuth
-		// 家族（PG 调度租约 + 运行历史）。
-		"xai-grok-usage-refresh": {
-			Interval: 10 * minute, InitialDelay: 30 * second, StablePhaseWindow: 5 * second,
-			PassiveJitter: true, OverlapCoalesce: true, Lane: "external-account-maintenance", Timeout: 60 * second,
-			BackoffBase: 10 * second, BackoffMax: 5 * minute, LeaseTTL: 2 * minute,
-		},
 		// upstream-client-version-refresh：Go 新增任务（客户端版本自动跟版设计
 		// §6）。日频串行拉五族官方发布源，幂等 upsert 自动键；InitialDelay 37min
 		// 避让现有 31min 档内时隙；PassiveJitter 走 DayWindow ±1h。
@@ -224,7 +210,7 @@ func schedules() map[string]Schedule {
 		// 独立 lane=balance-projection，不与 external-account-maintenance 的
 		// 余额族互相争抢 lane 并发槽；initial delay 47s 与余额族
 		// （20s/25s/30s/35s/40s）错峰；timeout 45s、OverlapCoalesce 同余额族
-		// 惯例；LeaseTTL 2 分钟同 OAuth/xai 家族（PG 调度租约 + 运行历史）。
+		// 惯例；LeaseTTL 2 分钟同余额族（PG 调度租约 + 运行历史）。
 		"account-balance-stats-projection": {
 			Interval: minute, InitialDelay: 47 * second, StablePhaseWindow: 5 * second,
 			PassiveJitter: true, OverlapCoalesce: true, Lane: "balance-projection", Timeout: 45 * second,
@@ -257,23 +243,6 @@ func schedules() map[string]Schedule {
 			OverlapCoalesce: true, Lane: "external-account-maintenance", Timeout: 45 * second,
 			BackoffBase: second, BackoffMax: 5 * second,
 		},
-		"openai-oauth-access-token-refresh": {
-			Interval: OAuthTokenRefreshInterval, InitialDelay: 35 * second, StablePhaseWindow: 5 * second,
-			PassiveJitter: true, OverlapCoalesce: true, Lane: "external-account-maintenance", Timeout: 90 * second,
-			BackoffBase: 10 * second, BackoffMax: 5 * minute, LeaseTTL: 2 * minute,
-		},
-		// oauth-keepalive-token-refresh：归档未保留 Node keepalive 周期（该任务
-		// 族语义源自 dispatch-preparation 换发窗口，无既有 scheduler.schedule
-		// 实参可对照），按注册表约定取保守值并注明来源：interval 对齐相邻
-		// OAuth 条目 openai-oauth-access-token-refresh 的 60s 节拍
-		// （OAuthTokenRefreshInterval，覆盖最小 60s keepalive lead 窗口）；
-		// 候选查询批量受限（默认 20/族）且到点前不产生写，上游无额外压力；
-		// initial delay 40s 与 openai 刷新（35s）错峰。
-		"oauth-keepalive-token-refresh": {
-			Interval: OAuthTokenRefreshInterval, InitialDelay: 40 * second, StablePhaseWindow: 5 * second,
-			PassiveJitter: true, OverlapCoalesce: true, Lane: "external-account-maintenance", Timeout: 90 * second,
-			BackoffBase: 10 * second, BackoffMax: 5 * minute, LeaseTTL: 2 * minute,
-		},
 
 		// stats-worker（账户质量）
 		"account-quality-refresh": {
@@ -287,7 +256,7 @@ func schedules() map[string]Schedule {
 		// 512 候选全同上游 = ceil(512/60)=9 波 × 60s = 540s，叠加每波写库 ≈
 		// 567s，小于本任务 15 分钟 timeout，LeaseTTL 同步 15 分钟保持租约 ≥
 		// 任务时长），上游请求预算沿用 accountprobe 连接测试专用分级超时
-		// [10s,20s,30s]。external-account-maintenance lane 与余额/OAuth 探针族
+		// [10s,20s,30s]。external-account-maintenance lane 与余额/连通性探针族
 		// 同槽，initial delay 65s 与同 lane 的 60s 族错峰。
 		"account-connectivity-health": {
 			Interval: minute, InitialDelay: 65 * second, StablePhaseWindow: 5 * second,

@@ -17,8 +17,10 @@ import (
 func TestW13ACreateBodyValidationArms(t *testing.T) {
 	valid := func(overrides map[string]any) map[string]any {
 		body := map[string]any{
-			"providerCode": "gpt",
-			"name":         "w13a", "type": "api_key",
+			"providerCode":   "gpt",
+			"protocolFamily": "openai",
+			"baseUrl":        "https://api.openai.com/v1",
+			"name":           "w13a",
 		}
 		for key, value := range overrides {
 			if value == nil {
@@ -42,12 +44,10 @@ func TestW13ACreateBodyValidationArms(t *testing.T) {
 	}{
 		{"缺失 providerCode", map[string]any{"providerCode": nil}},
 		{"缺失名称", map[string]any{"name": nil}},
-		{"缺失类型", map[string]any{"type": nil}},
 		{"未知键", map[string]any{"bogus": 1}},
 		{"supportedModels 非数组", map[string]any{"supportedModels": "x"}},
 		{"supportedModels 空数组", map[string]any{"supportedModels": []any{}}},
 		{"healthCheckModel 非字符串", map[string]any{"healthCheckModel": 3}},
-		{"healthCheckEndpointMode 非字符串", map[string]any{"healthCheckEndpointMode": 3}},
 		{"modelMappings 非数组", map[string]any{"modelMappings": "x"}},
 		{"modelMappings 项非对象", map[string]any{"modelMappings": []any{"x"}}},
 		{"tags 非数组", map[string]any{"tags": "x"}},
@@ -318,7 +318,8 @@ func TestW13AGuardFingerprintArms(t *testing.T) {
 	if fingerprint = guardFingerprint(request, "accounts.lock"); fingerprint["accountId"] != "" {
 		t.Fatalf("lock 指纹应含账户占位：%v", fingerprint)
 	}
-	// credentialGuardFingerprint：api_keys 池、单 api_key、身份字段回退、空记录。
+	// credentialGuardFingerprint：api_keys 池、单 api_key、空记录；OAuth 身份
+	// 字段已随账户形态退场，不再参与指纹。
 	pool := credentialGuardFingerprint(map[string]any{"api_keys": []any{" sk-a ", 3, ""}})
 	if pool == "" {
 		t.Fatal("api_keys 池应产出指纹")
@@ -327,22 +328,14 @@ func TestW13AGuardFingerprintArms(t *testing.T) {
 	if single == "" || single == pool {
 		t.Fatal("单 Key 应产出不同指纹")
 	}
-	identity := credentialGuardFingerprint(map[string]any{"identity_token": "tok-1"})
-	if identity == "" {
-		t.Fatal("身份回退应产出指纹")
+	if identity := credentialGuardFingerprint(map[string]any{"identity_token": "tok-1"}); identity != "" {
+		t.Fatalf("已退役 OAuth 身份字段不得产出指纹：%q", identity)
 	}
 	if credentialGuardFingerprint(map[string]any{"api_keys": []any{}}) != "" {
 		t.Fatal("空池应无指纹")
 	}
 	if credentialGuardFingerprint("not-a-record") != "" {
 		t.Fatal("非对象应无指纹")
-	}
-	// firstNonEmptyText：跳过非字符串与空白。
-	if got := firstNonEmptyText(map[string]any{"a": 1, "b": "  ", "c": "v"}, "a", "b", "c"); got != "v" {
-		t.Fatalf("firstNonEmptyText 应跳过空白：%q", got)
-	}
-	if got := firstNonEmptyText(map[string]any{}, "a"); got != "" {
-		t.Fatalf("全缺失应为空：%q", got)
 	}
 }
 

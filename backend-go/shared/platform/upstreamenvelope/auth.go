@@ -12,18 +12,14 @@ import (
 type AuthStrategy string
 
 const (
-	// AuthBearer：OpenAI 系 Bearer（API Key 与 OpenAI OAuth 均为此形态）。
+	// AuthBearer：OpenAI 系 Bearer（API Key 形态）。
 	AuthBearer AuthStrategy = "bearer"
-	// AuthAnthropicAPIKey：Anthropic x-api-key。OpenAI 式 oauth 账户与
-	// GLM anthropic 档案（profile_glm_coding_anthropic_v1）改用 AuthBearer
+	// AuthAnthropicAPIKey：Anthropic x-api-key。GLM anthropic 档案
+	// （profile_glm_coding_anthropic_v1）改用 AuthBearer
 	// （accountprobe executeAttempt / exactkeyprobe buildProbeRequest 现状）。
 	AuthAnthropicAPIKey AuthStrategy = "anthropic_api_key"
-	// AuthGeminiAPIKey：Gemini x-goog-api-key。google_oauth 账户改用
-	// AuthOAuth。
+	// AuthGeminiAPIKey：Gemini x-goog-api-key。
 	AuthGeminiAPIKey AuthStrategy = "gemini_api_key"
-	// AuthOAuth：Bearer + 调用方附加头映射（chatgpt-account-id、
-	// x-goog-user-project 等供应商专用头经 Auth.ExtraHeaders 注入）。
-	AuthOAuth AuthStrategy = "oauth"
 	// AuthNone 是显式无认证策略，供已解析为"本请求不携带凭据"的调用方
 	// 显式选择（现行取证：F3 modelcheckprobe C 形态 Options.Headers 直通，
 	// 凭据头缺失时请求照发且不写认证头；W2 接线裁决 2026-10-12）。它不是
@@ -38,7 +34,7 @@ const (
 type Auth struct {
 	Strategy AuthStrategy
 	Token    string
-	// ExtraHeaders 是认证伴随的调用方附加头映射（oauth 策略的组成部件）。
+	// ExtraHeaders 是认证伴随的调用方附加头映射。
 	ExtraHeaders map[string]string
 }
 
@@ -57,7 +53,7 @@ func (a Auth) Apply(header http.Header) error {
 		return errors.New("upstreamenvelope: 认证凭据为空（凭据由调用方解析后传入，缺失必须显式失败）")
 	}
 	switch a.Strategy {
-	case AuthBearer, AuthOAuth:
+	case AuthBearer:
 		header.Set("Authorization", "Bearer "+a.Token)
 	case AuthAnthropicAPIKey:
 		header.Set("X-Api-Key", a.Token)

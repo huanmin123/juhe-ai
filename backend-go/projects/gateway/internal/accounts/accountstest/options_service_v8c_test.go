@@ -17,7 +17,6 @@ func TestV8CManualTestModelChatFaceExcludesImageVideoRows(t *testing.T) {
 		ProtocolCode: accountscore.OpenAIProtocolCode,
 		// OpenAI v1 档案（IsOpenAIProtocolProfileOf 按 code+version 判定）。
 		ProtocolVersion: "v1",
-		AccountType:     "api_key",
 	}
 	ctx := context.Background()
 	cache := map[string]*TestCatalogItem{}
@@ -63,13 +62,8 @@ func TestV8CManualTestModelChatFaceExcludesImageVideoRows(t *testing.T) {
 		if IsAccountManualTestModel(TestCatalogItem{Model: "sora-2", Mode: "video"}, openAIAPIKey) {
 			t.Fatal("video 行空协议默认放行必须排除")
 		}
-		// 非开放组合保持排除：google_oauth 与 anthropic 无 video_create 连通性面。
-		googleOAuth := openAIAPIKey
-		googleOAuth.AccountType = "google_oauth"
-		if IsAccountManualTestModel(video, googleOAuth) {
-			t.Fatal("google_oauth 视频行不得进入人工测试候选")
-		}
-		anthropicSource := ManualTestModeSource{ProviderCode: "anthropic", ProtocolCode: accountscore.AnthropicProtocolCode, ProtocolVersion: "v1", AccountType: "api_key"}
+		// 非开放组合保持排除：anthropic 无 video_create 连通性面。
+		anthropicSource := ManualTestModeSource{ProviderCode: "anthropic", ProtocolCode: accountscore.AnthropicProtocolCode, ProtocolVersion: "v1"}
 		if IsAccountManualTestModel(video, anthropicSource) {
 			t.Fatal("anthropic 视频行不得进入人工测试候选")
 		}
@@ -114,7 +108,6 @@ func TestQwenRerankEndpointModeSurvivesRuntimeNormalization(t *testing.T) {
 		ProviderCode:    "qwen",
 		ProtocolCode:    accountscore.OpenAIProtocolCode,
 		ProtocolVersion: "v1",
-		AccountType:     "api_key",
 	}
 	got := NormalizeOpenAIEndpointModesForRuntime(
 		[]string{"chat_json", "embeddings_json", "rerank_json", "responses_json"},
@@ -134,7 +127,6 @@ func TestQwenRerankEndpointModeSurvivesRuntimeNormalization(t *testing.T) {
 		ProviderCode:    "gpt",
 		ProtocolCode:    accountscore.OpenAIProtocolCode,
 		ProtocolVersion: "v1",
-		AccountType:     "api_key",
 	})
 	if len(gpt) != 1 || gpt[0] != "chat_json" {
 		t.Fatalf("gpt modes = %v, want [chat_json]", gpt)
@@ -145,7 +137,6 @@ func TestQwenRerankEndpointModeSurvivesRuntimeNormalization(t *testing.T) {
 		ProviderCode:            "qwen",
 		ProtocolCode:            accountscore.OpenAIProtocolCode,
 		ProtocolVersion:         "v1",
-		AccountType:             "api_key",
 		SupportedEndpointModes:  []string{"rerank_json"},
 		HealthCheckEndpointMode: "rerank_json",
 	})

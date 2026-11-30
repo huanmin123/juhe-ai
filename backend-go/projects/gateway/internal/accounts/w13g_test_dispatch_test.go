@@ -135,7 +135,7 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 	// 草稿保存路径(saved form)：授权实例走授权环境（m10 端口装配）。
 	// 详见 TestW13GTestAccountAuthorizedGates。
 
-	// owner 账户草稿与当前账户不一致（provider/type）→ 400。
+	// owner 账户草稿 provider 与当前账户不一致 → 400（type 维度已退役）。
 	env.login(t, "root", "root-pass", "super_admin")
 	env.seedAccount(t, "acc-w13g-tb", adminID, "w13g-tb", "active")
 	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13g-tb/test", `{"account":{
@@ -143,13 +143,8 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 		"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-`+adminID+`"}}`); code != http.StatusBadRequest || payload["message"] != "账户测试草稿与当前账户不一致" {
 		t.Fatalf("provider 不一致：%d %v", code, payload)
 	}
-	if code, payload := env.do(t, http.MethodPost, base+"/acc-w13g-tb/test", `{"account":{
-		"providerCode":"gpt","name":"x","type":"oauth",
-		"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json","groupId":"grp-default-`+adminID+`"}}`); code != http.StatusBadRequest || payload["message"] != "账户测试草稿与当前账户不一致" {
-		t.Fatalf("type 不一致：%d %v", code, payload)
-	}
 	// profile 键已随目标 schema 退役（§9.3）：草稿解析层拒绝该键，一致性契约
-	// 由 providerCode/type 相等断言承载（上方两臂）；以下验证不带该键的 saved
+	// 由 providerCode 相等断言承载（上方单臂）；以下验证不带该键的 saved
 	// 草稿仍可生成快照。
 	access := AccessScope{ViewerID: adminID, IsAdmin: true}
 	view, err := env.store.FindAccountForTestView(context.Background(), access, "acc-w13g-tb")
@@ -157,7 +152,7 @@ func TestW13GTestAccountAuthAndDraftGates(t *testing.T) {
 		t.Fatalf("测试视图加载：%v %v", view, err)
 	}
 	draftInput, message := parseTestDraftAccountInput(map[string]any{
-		"providerCode": "gpt", "name": "x", "type": "api_key",
+		"providerCode": "gpt", "name": "x",
 		"healthCheckModel": "gpt-4o-mini", "healthCheckEndpointMode": "chat_json",
 		"groupId": "grp-default-" + adminID,
 		// supportedModels v2 对象数组（73b1cb8b1 契约；草稿通道解析器已统一）。
@@ -391,7 +386,7 @@ func TestW13GDraftSnapshotPreparationArms(t *testing.T) {
 		input := &TestDraftAccountInput{
 			// providerProtocolProfileId 已不是入参契约（§9.3 推导供给）：
 			// 恒空提交，协议上下文由 vendor 语义推导。
-			ProviderCode: "gpt", Name: "d1", Type: "api_key",
+			ProviderCode: "gpt", Name: "d1", 
 			HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "chat_json", GroupID: groupID,
 			Credentials:     Credentials{"api_key": "sk-w13g-d", "base_url": "https://api.openai.com/v1"},
 			SupportedModels: []string{"gpt-4o-mini"},
@@ -514,7 +509,7 @@ func TestW13GDraftVendorGateArms(t *testing.T) {
 	access := AccessScope{ViewerID: adminID, IsAdmin: true}
 	build := func(providerCode string) *TestDraftAccountInput {
 		return &TestDraftAccountInput{
-			ProviderCode: providerCode, Name: "d1", Type: "api_key",
+			ProviderCode: providerCode, Name: "d1", 
 			HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "chat_json", GroupID: groupID,
 			Credentials:     Credentials{"api_key": "sk-w13g-v", "base_url": "https://api.openai.com/v1"},
 			SupportedModels: []string{"gpt-4o-mini"},
@@ -544,76 +539,7 @@ func TestW13GDraftVendorGateArms(t *testing.T) {
 	}
 }
 
-func TestW13GDraftOAuthAndHelpers(t *testing.T) {
-	env := newTestEnv(t)
-	adminID := env.login(t, "root", "root-pass", "super_admin")
-	env.seedProviderAndDefaultGroup(t, adminID)
-	groupID := "grp-default-" + adminID
-	access := AccessScope{ViewerID: adminID, IsAdmin: true}
-
-	// oauth 草稿无 base_url → 合并 vendor 默认 preset 的 registry 根（§1.1）。
-	// gpt → OpenAI 官方根。
-	record := map[string]any{
-		"providerCode": "gpt", "name": "o1", "type": "oauth",
-		"healthCheckModel": "gpt-4o-mini", "healthCheckEndpointMode": "responses_json", "groupId": groupID,
-		"credentials": map[string]any{"refresh_token": "r"},
-		// supportedModels v2 对象数组（73b1cb8b1 契约；字符串数组已退役）。
-		"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
-	}
-	input, message := parseTestDraftAccountInput(record)
-	if message != "" {
-		t.Fatalf("oauth 构造：%q", message)
-	}
-	draft, err := env.store.prepareAccountDraftTestSnapshot(context.Background(), input, access, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if draft.Credentials["base_url"] != "https://api.openai.com/v1" {
-		t.Fatalf("oauth base_url 合并：%v", draft.Credentials["base_url"])
-	}
-
-	// 问题 B：anthropic / xai OAuth 草稿缺省 base_url 得到各自上游根（不再是
-	// 恒 OpenAI 官方根）。两例均不带 providerProtocolProfileId（入参已非契约）。
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
-		VALUES ('ven-w13g-anthropic', 'anthropic', 'Anthropic', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
-		ON CONFLICT DO NOTHING`)
-	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
-		VALUES ('ven-w13g-xai', 'xai', 'xAI', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
-		ON CONFLICT DO NOTHING`)
-	vendorCases := []struct {
-		providerCode, name, model, endpointMode, wantBaseURL string
-	}{
-		{"anthropic", "o-anthropic", "claude-fixture", "messages_json", "https://api.anthropic.com/v1"},
-		{"xai", "o-xai", "grok-fixture", "responses_json", "https://api.x.ai/v1"},
-	}
-	for _, vendorCase := range vendorCases {
-		credentials := map[string]any{"refresh_token": "r"}
-		if vendorCase.providerCode == "anthropic" {
-			// anthropic 协议 oauth 凭据校验要求 access_token（credentials_normalize.go）。
-			credentials["access_token"] = "t"
-		}
-		vendorRecord := map[string]any{
-			"providerCode": vendorCase.providerCode, "name": vendorCase.name, "type": "oauth",
-			"healthCheckModel": vendorCase.model, "healthCheckEndpointMode": vendorCase.endpointMode,
-			"groupId":     groupID,
-			"credentials": credentials,
-			// supportedModels v2 对象数组（73b1cb8b1 契约；字符串数组已退役）。
-			"supportedModels": []any{map[string]any{"model": vendorCase.model, "matchMode": "exact"}},
-		}
-		vendorInput, message := parseTestDraftAccountInput(vendorRecord)
-		if message != "" {
-			t.Fatalf("%s oauth 构造：%q", vendorCase.providerCode, message)
-		}
-		vendorDraft, err := env.store.prepareAccountDraftTestSnapshot(context.Background(), vendorInput, access, "")
-		if err != nil {
-			t.Fatalf("%s oauth 草稿：%v", vendorCase.providerCode, err)
-		}
-		if vendorDraft.Credentials["base_url"] != vendorCase.wantBaseURL {
-			t.Fatalf("%s oauth 缺省 base_url = %v, want %v", vendorCase.providerCode,
-				vendorDraft.Credentials["base_url"], vendorCase.wantBaseURL)
-		}
-	}
-
+func TestW13GDraftHelpersPure(t *testing.T) {
 	// 纯函数：scheduleToMap / scheduleToJSONString / normalizeDraftTextList /
 	// credentialTextPresent。
 	schedule := &AvailabilitySchedule{Enabled: true, Timezone: "UTC", Mode: scheduleModeAllowWindows,

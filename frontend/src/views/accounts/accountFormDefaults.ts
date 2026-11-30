@@ -1,9 +1,9 @@
-import type { AccountType, ProviderDefinition } from '@/types/domain'
+import type { AccountProtocolFamily, ProviderDefinition } from '@/types/domain'
 import { defaultProviderProtocolProfileId, preferredDefaultProviderCode } from '@/shared/providerProtocol'
 import { createAccountAvailabilityScheduleForm } from './accountAvailabilitySchedule'
 import { defaultAccountEndpointModes } from './accountEndpointModes'
 import { defaultAccountHealthCheckEndpointMode } from './accountHealthCheckEndpointMode'
-import { accountProviderProtocolKind, defaultAccountClientCompatibilityForProvider } from './accountProviderCapabilities'
+import { defaultAccountClientCompatibilityForProvider } from './accountProviderCapabilities'
 import type { AccountFormModel } from './accountFormTypes'
 import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT } from './accountOptions'
 
@@ -21,33 +21,30 @@ export function defaultAccountClientCompatibility(
 
 export function defaultAccountForm(
   providerCode = '',
-  type: AccountType = '',
+  protocolFamily: AccountProtocolFamily | '' = '',
   providers: ProviderDefinition[] = [],
   providerProtocolProfileId = ''
 ): AccountFormModel {
   // P5c2：供应商/档案清单唯一来源是 connector-options 投影装配后的 providers。
-  // 无供应商或供应商无投影档案时保持空身份（type/profile 为空），由保存门禁
+  // 无供应商或供应商无投影档案时保持空身份（protocol/profile 为空），由保存门禁
   // 与页面错误态拦截；不做本地回退。
   const providerList = providers
   const resolvedProviderCode = providerCode || preferredDefaultProviderCode(providerList)
   const provider = providerList.find((item) => item.code === resolvedProviderCode)
   const profile = provider?.protocolProfiles.find((item) => item.id === (providerProtocolProfileId || provider.defaultProtocolProfileId))
+    ?? provider?.protocolProfiles.find((item) => protocolFamily && item.protocolFamily === protocolFamily)
     ?? provider?.protocolProfiles.find((item) => item.enabled)
     ?? provider?.protocolProfiles[0]
-  const accountTypes = profile?.accountTypes ?? provider?.accountTypes ?? []
-  const resolvedType = type || (accountTypes.includes('api_key') ? 'api_key' : accountTypes[0] ?? '')
+  const resolvedFamily: AccountProtocolFamily | '' = protocolFamily || profile?.protocolFamily || ''
   const clientCompatibility = defaultAccountClientCompatibility(resolvedProviderCode, providerList, profile?.id)
   const supportedModels: AccountFormModel['supportedModels'] = []
-  const supportedEndpointModes = defaultAccountEndpointModes(resolvedProviderCode, resolvedType, undefined, { provider, protocolProfile: profile })
-  const defaultOAuthMode = resolvedType === 'oauth' && accountProviderProtocolKind(profile) === 'anthropic_v1'
-    ? 'access_token'
-    : 'manual'
+  const supportedEndpointModes = defaultAccountEndpointModes(resolvedProviderCode, undefined, { provider, protocolProfile: profile })
   return {
     providerCode: resolvedProviderCode,
     providerProtocolProfileId: profile?.id || providerProtocolProfileId || defaultProviderProtocolProfileId(provider),
     connectionPresetCode: profile?.presetCode ?? '',
     name: '',
-    type: resolvedType,
+    protocolFamily: resolvedFamily || 'openai',
     groupId: undefined,
     group: undefined,
     apiKey: '',
@@ -55,17 +52,6 @@ export function defaultAccountForm(
     apiKeyStrategy: 'failover',
     apiKeyWeights: [1],
     baseUrl: profile?.baseUrl ?? provider?.baseUrl ?? '',
-    accessToken: '',
-    refreshToken: '',
-    googleClientId: '',
-    googleClientSecret: '',
-    googleQuotaProjectId: '',
-    oauthType: 'code_assist',
-    tierId: '',
-    projectId: '',
-    oauthMode: defaultOAuthMode,
-    ssoTokens: '',
-    callbackUrl: '',
     accountExpiresAt: undefined,
     concurrencyLimit: DEFAULT_ACCOUNT_CONCURRENCY_LIMIT,
     // RPM 默认 0（不限制）——不套用并发默认值，避免对未配置上游配额的账户产生无依据限流（RPM 设计 §3）。

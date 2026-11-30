@@ -257,7 +257,6 @@ type candidate struct {
 	FailureCount           int
 	FailureStartedAt       sql.NullString
 	NextHealthCheckAt      sql.NullString
-	AccountType            string
 	BalanceQueryEnabled    int
 	BalanceQueryConfigJSON string
 	LastHealthSuccessAt    sql.NullString
@@ -278,7 +277,7 @@ func (r *Runner) loadCandidates(ctx context.Context, now time.Time) ([]candidate
 			&item.ID, &item.CapabilityDomain, &item.Status, &item.LastErrorCode,
 			&item.ConfigRevision, &item.DispatchRevision,
 			&item.FailureCount, &item.FailureStartedAt, &item.NextHealthCheckAt,
-			&item.AccountType, &item.BalanceQueryEnabled, &item.BalanceQueryConfigJSON,
+			&item.BalanceQueryEnabled, &item.BalanceQueryConfigJSON,
 			&item.LastHealthSuccessAt, &item.NonAuthorizedInstance,
 		); err != nil {
 			return nil, fmt.Errorf("解码非对话账户连通性健康候选失败: %w", err)
@@ -299,7 +298,7 @@ SELECT a.id, a.capability_domain, a.status, COALESCE(a.last_error_code, ''),
   a.config_revision, a.dispatch_revision,
   a.health_check_failure_count, a.health_check_failure_started_at,
   a.next_health_check_at,
-  a.account_type, a.balance_query_enabled, COALESCE(NULLIF(a.balance_query_config_json, ''), '{}'),
+  a.balance_query_enabled, COALESCE(NULLIF(a.balance_query_config_json, ''), '{}'),
   a.last_health_success_at,
   (a.authorization_instance_authorization_id IS NULL AND a.authorization_instance_source_account_id IS NULL) AS non_authorized
 FROM juhe_business.accounts a
@@ -588,7 +587,7 @@ type healthUpdate struct {
 
 // balanceProbeIntent 判定成功结果是否附带余额自动探测意图，镜像 accounthealth
 // 投影链 shouldScheduleBalanceAutoDetection 的完整条件（《AI账户上游余额查询
-// 设计》§7）：资格硬条件——非授权实例、物理 API Key 账户、用户未开启余额查询
+// 设计》§7）：资格硬条件——非授权实例（账户唯一形态即 API Key）、用户未开启余额查询
 // （enabled=0 且配置为空对象；空串与 '{}' 同为「未配置」口径，候选 SQL 已
 // COALESCE(NULLIF…)，函数层再兜一次）——照常生效，激活/恢复也必须满足；
 // 机会条件——首次成功（pre-update last_health_success_at 为空）或激活/恢复
@@ -597,7 +596,7 @@ type healthUpdate struct {
 // 存在可用 Key（探测请求已发出），无需重复解密校验；无 Key/不支持上游的收口
 // 由 balance-detect worker 执行核（ExecuteAccountBalanceQuery）兜底。
 func balanceProbeIntent(item candidate, restore bool) bool {
-	if !item.NonAuthorizedInstance || item.AccountType != "api_key" || item.BalanceQueryEnabled != 0 {
+	if !item.NonAuthorizedInstance || item.BalanceQueryEnabled != 0 {
 		return false
 	}
 	if cfg := strings.TrimSpace(item.BalanceQueryConfigJSON); cfg != "" && cfg != "{}" {

@@ -22,7 +22,6 @@ import {
   createSavedAccountApiKeyRuntimeSnapshot,
   visibleSavedAccountApiKeyRuntimeDetails
 } from '../../src/views/accounts/accountApiKeyRuntimeDisplay'
-import { openAIOAuthClientPayload } from '../../src/views/accounts/accountOAuthPayload'
 import { accountListParams } from '../../src/api/params'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
@@ -48,18 +47,9 @@ const apiKeySectionSource = readSource('src/views/accounts/AccountApiKeySection.
 const supportedModelsSelectSource = readSource('src/views/accounts/AccountSupportedModelsSelect.vue')
 const healthCheckModelFieldSource = readSource('src/views/accounts/AccountHealthCheckModelField.vue')
 const tagSelectSource = readSource('src/views/accounts/AccountTagSelect.vue')
-const oauthSectionSource = readSource('src/views/accounts/AccountOAuthSection.vue')
-const reauthorizeSource = readSource('src/views/accounts/useAccountReauthorize.ts')
-const reauthorizeModalSource = readSource('src/views/accounts/AccountReauthorizeModal.vue')
 const accountApiSource = readSource('src/api/domains/accounts.ts')
 const accountMenuActionsSource = readSource('src/views/accounts/useAccountMenuActions.ts')
 const batchEditModalSource = readSource('src/views/accounts/AccountBatchEditModal.vue')
-const oauthDomainSources = [
-  ['OpenAI', readSource('src/api/domains/openaiOAuth.ts')],
-  ['Anthropic', readSource('src/api/domains/anthropicOAuth.ts')],
-  ['Gemini', readSource('src/api/domains/geminiOAuth.ts')],
-  ['Grok', readSource('src/api/domains/grokOAuth.ts')]
-] as const
 const packageJson = JSON.parse(readSource('package.json')) as { scripts?: Record<string, string> }
 
 assert.doesNotMatch(
@@ -74,15 +64,15 @@ assert.doesNotMatch(
 )
 
 const createOpenSource = sourceBetween(editFormSource, 'async function openCreate()', 'watch(')
-const providerSelectSource = sourceBetween(editFormSource, 'function selectProvider(', 'function selectAccountType(')
-const typeSelectSource = sourceBetween(editFormSource, 'function selectAccountTypeChoice(', 'function applyCachedDefaultGroup(')
+const providerSelectSource = sourceBetween(editFormSource, 'function selectProvider(', 'function selectProtocol(')
+const typeSelectSource = sourceBetween(editFormSource, 'function selectProtocol(', 'function applyCachedDefaultGroup(')
 const cachedDefaultGroupSource = sourceBetween(editFormSource, 'function applyCachedDefaultGroup(', 'async function openEdit(')
 const editOpenSource = sourceBetween(editFormSource, 'async function openEdit(', 'async function ensureAccountEditDetailLoaded(')
 const cloneOpenSource = sourceBetween(editFormSource, 'async function openClone(', 'async function loadAccountDetailForForm(')
 for (const [flow, source] of [
   ['新增弹窗', createOpenSource],
   ['切换供应商', providerSelectSource],
-  ['切换账户类型', typeSelectSource],
+  ['切换协议', typeSelectSource],
   ['编辑弹窗', editOpenSource],
   ['克隆弹窗', cloneOpenSource]
 ] as const) {
@@ -96,12 +86,7 @@ assert.match(editOpenSource, /'edit-basic'/, '普通编辑弹窗首开只允许�
 assert.match(basicInfoSource, /<a-form-item class="dispatch-status-field" label="状态">/, '新增和编辑必须展示同一组三态状态选择')
 assert.match(basicInfoSource, /@change="form\.statusSelectionExplicit = true"/, '手动切换状态必须标记为显式选择')
 assert.doesNotMatch(healthCheckModelFieldSource, /allow-clear/, '必填检查模型不得暴露清空入口并生成后端不接受的 null PATCH')
-assert.match(savePayloadSource, /if \(!healthCheckModel && !oauthDefaultsAllowed\) return '请选择检查模型'/, '保存前必须在前端拦截空检查模型（国外 OAuth 供应商创建留空时由后端默认模型兜底）')
-assert.match(
-  savePayloadSource,
-  /const oauthDefaultsAllowed = !editingId[\s\S]*?includes\(form\.providerCode\)\s*&& form\.oauthMode !== 'access_token'/,
-  'access_token 直录创建走普通 create 端点且后端硬拒绝空支持模型，前端派生放行必须排除该形态'
-)
+assert.match(savePayloadSource, /if \(!healthCheckModel\) return '请选择检查模型'/, '保存前必须在前端拦截空检查模型')
 assert.match(editFormSource, /supportedModels\[0\] \?\? ''/, '已选检查模型离开支持模型集合时应回落到首个可用模型')
 assert.match(cachedDefaultGroupSource, /getCachedUserReferenceData\(referenceParams\)/, '新增表单应直接读取登录后预热的默认分组缓存')
 assert.doesNotMatch(cachedDefaultGroupSource, /loadUserReferenceData|api\./, '默认分组缓存缺失时弹窗不得补发网络请求')
@@ -204,9 +189,6 @@ assert.match(saveFlowSource, /saveCreatedAccountLockConfig\(created\)/, '账户�
 assert.match(saveFlowSource, /loadCreatedAccountConfigRevision\((?:created\.id|accountId)\)/, '账户锁死配置保存必须读取创建账户的配置修订号')
 assert.match(saveFlowSource, /pendingCreatedLock\.value/, '账户锁死配置保存失败必须保留可重试状态，不能再次创建账户')
 assert.match(saveFlowSource, /账户已创建，但锁死配置保存失败/, '账户创建和锁死配置两步保存失败必须向用户显式暴露')
-assert.match(saveFlowSource, /Array\.isArray\(result\.createdIds\)/, 'Grok SSO 批量创建必须检查后端返回的账户 ID')
-assert.match(saveFlowSource, /saveCreatedAccountLockConfigs\(result\.createdIds\)/, 'Grok SSO 批量创建成功后必须逐账户补保存锁死配置')
-assert.match(saveFlowSource, /未返回创建账户 ID，锁死配置未应用/, '旧版 SSO 响应缺少账户 ID 时必须显式提示锁死配置未应用')
 assert.match(
   accountsViewSource,
   /markAccountMutation\(mutation\)[\s\S]*mutation\.authorizationInstancesAffected[\s\S]*await reloadAccountPageAfterMutation\(\)[\s\S]*return/,
@@ -315,17 +297,6 @@ assert.match(
   '管理视图选定目标用户后应异步预热其默认分组与路由引用'
 )
 assert.match(
-  reauthorizeSource,
-  /async function openReauthorizeModal[\s\S]*providerKind === 'gemini'[\s\S]*oauthReauthorizationContext[\s\S]*reauthorizeModalOpen\.value = true/,
-  '重新授权只能在 Gemini 用户点击后读取窄 OAuth 元数据上下文，其他供应商直接使用列表版本'
-)
-assert.doesNotMatch(reauthorizeSource, /editBasicDetail/, '重新授权不得读取包含凭据和模型关系的 edit-basic')
-assert.doesNotMatch(
-  reauthorizeSource,
-  /account\.credentials/,
-  '重新授权不得从列表行读取凭据'
-)
-assert.match(
   editFormSource,
   /async function openClone[\s\S]*cloneContext\(account\.id[\s\S]*buildAccountCloneFormLoad/,
   '克隆只能通过单次 clone-context 请求加载同版本的窄表单上下文'
@@ -344,44 +315,6 @@ assert.match(
 assert.match(cloneOpenSource, /buildAccountCloneFormLoad\(\{[\s\S]*account: sourceAccount/, '克隆表单只能消费专用上下文')
 assert.doesNotMatch(cloneOpenSource, /sourceAccount\.credentials|credentials:/, '克隆表单不得读取或清空建号秘密凭据容器')
 assert.match(accountApiSource, /cloneContext:[\s\S]*\/clone-context/, '账户 API 必须提供专用 clone-context 契约')
-assert.match(accountApiSource, /oauthReauthorizationContext:[\s\S]*\/oauth-reauthorization-context/, '账户 API 必须提供专用 OAuth 重授权上下文契约')
-assert.match(oauthSectionSource, /isOpenAI[\s\S]*form\.oauthMode === 'refresh_token'[\s\S]*form\.googleClientId/, 'OpenAI Refresh Token 建号必须提供可选 Client ID 输入')
-assert.match(reauthorizeModalSource, /providerKind === 'openai' && form\.oauthMode === 'refresh_token'[\s\S]*form\.googleClientId/, 'OpenAI Refresh Token 重授权必须提供可选 Client ID 输入')
-assert.match(saveFlowSource, /openAIOAuthClientPayload\(form\)[\s\S]*openaiOAuth\.createFromRefreshToken\(openAIPayload/, 'OpenAI Refresh Token 建号必须单独附加 clientId，不能污染其他供应商 payload')
-assert.match(reauthorizeSource, /providerKind === 'openai'[\s\S]*openAIOAuthClientPayload\(reauthorizeForm\)/, 'OpenAI Refresh Token 重授权必须附加 clientId')
-
-for (const [providerName, source] of oauthDomainSources) {
-  assert.doesNotMatch(source, /unwrap<AccountSummary>/, `${providerName} OAuth 凭据轮换接口不得再接收完整账户响应`)
-  assert.match(
-    source,
-    /refreshToken: \(id: string, payload: OAuthCredentialRotationPayload[\s\S]*unwrap<OAuthCredentialRotationResult>/,
-    `${providerName} 主动刷新令牌必须携带配置版本并接收最小轮换回执`
-  )
-  assert.equal(
-    [...source.matchAll(/reauthorizeFrom(?:Code|RefreshToken):[\s\S]*?unwrap<OAuthCredentialRotationResult>/g)].length,
-    4,
-    `${providerName} 管理端和用户端重新授权接口都必须接收最小轮换回执`
-  )
-}
-
-const saveReauthorizeSource = sourceBetween(reauthorizeSource, 'async function saveReauthorize()', '\n  return {')
-const reauthorizeSuccessSource = sourceBetween(saveReauthorizeSource, 'options.updateLoadedAccountRevision', '} catch (error) {')
-assert.match(saveReauthorizeSource, /expectedConfigRevision/, '重新授权请求必须携带当前账户配置版本')
-assert.match(saveReauthorizeSource, /updateLoadedAccountRevision\(account\.id, updated\.configRevision\)/, '重新授权成功后必须只推进列表行配置版本')
-assert.doesNotMatch(reauthorizeSuccessSource, /options\.loadData\(/, '重新授权成功后不得刷新完整账户列表')
-assert.match(saveReauthorizeSource, /isOAuthConfigRevisionConflict\(error\)[\s\S]*options\.loadData\(\)/, '重新授权只有版本冲突时才刷新账户列表')
-
-const refreshOAuthTokenSource = sourceBetween(accountMenuActionsSource, 'async function refreshOAuthToken(', 'async function updateAccountState(')
-const refreshOAuthSuccessSource = sourceBetween(refreshOAuthTokenSource, 'options.updateLoadedAccountRevision', '} catch (error) {')
-assert.match(refreshOAuthTokenSource, /payload = \{ expectedConfigRevision \}/, '主动刷新令牌请求必须携带当前账户配置版本')
-assert.match(refreshOAuthTokenSource, /updateLoadedAccountRevision\(account\.id, updated\.configRevision\)/, '主动刷新令牌成功后必须只推进列表行配置版本')
-assert.doesNotMatch(refreshOAuthSuccessSource, /options\.loadData\(/, '主动刷新令牌成功后不得刷新完整账户列表')
-assert.match(refreshOAuthTokenSource, /isOAuthConfigRevisionConflict\(error\)[\s\S]*options\.loadData\(\)/, '主动刷新令牌只有版本冲突时才刷新账户列表')
-
-const openAIOAuthForm = defaultAccountForm('gpt', 'oauth', providers)
-assert.deepEqual(openAIOAuthClientPayload(openAIOAuthForm), {}, 'OpenAI Client ID 留空时必须由后端使用内置默认值')
-openAIOAuthForm.googleClientId = '  app_custom_mobile  '
-assert.deepEqual(openAIOAuthClientPayload(openAIOAuthForm), { clientId: 'app_custom_mobile' }, 'OpenAI 自定义 Client ID 必须去除首尾空白后进入 payload')
 const accountPageMountedSource = sourceBetween(accountsViewSource, 'onMounted(() => {', '})\n</script>')
 assert.doesNotMatch(
   accountPageMountedSource,
@@ -409,7 +342,7 @@ assert.match(
   /onBeforeUnmount\(\(\) => \{[\s\S]*?clearAccountModelOptionsSearchTimer\(\)[\s\S]*?cancelAccountModelCatalogSync\(\)/,
   '离开账户页面时必须清理模型候选延迟任务与上游模型同步请求'
 )
-for (const [sectionName, source] of [['API Key', apiKeySectionSource], ['OAuth', oauthSectionSource]] as const) {
+for (const [sectionName, source] of [['API Key', apiKeySectionSource]] as const) {
   assert.doesNotMatch(source, /<a-form-item required tooltip=/, `${sectionName} 支持模型说明不得由表单标签尾部自动渲染`)
   // 「可留空/自动推荐」注记 span（e28fb5719 起仅在 OAuth 侧存在）是标题与说明图标之间的合法节点
   assert.match(source, /<span>支持模型<\/span>(?:\s*<span[^>]*class="supported-models-auto-hint"[^>]*>[\s\S]*?<\/span>)?\s*<a-tooltip[^>]*>\s*<QuestionCircleOutlined class="supported-models-help"/s, `${sectionName} 支持模型说明图标必须紧跟标题（注记 span 可选）`)
@@ -468,7 +401,7 @@ assert.equal(createSavedAccountApiKeyRuntimeSnapshot({
   response: savedRuntimeResponse
 }), undefined, '配置版本不一致时不得接受并行返回的旧运行状态')
 
-const form = defaultAccountForm('gpt', 'api_key', providers)
+const form = defaultAccountForm('gpt', 'openai', providers)
 const createInheritedRules = systemInheritedErrorPolicyRulesPreview()
 assert.deepEqual(
   createInheritedRules.map((rule) => ({ id: rule.id, source: rule.source, inherited: rule.inherited, editable: rule.editable })),
@@ -535,34 +468,19 @@ assert.deepEqual(
   ],
   '账户保存必须保留支持项对象数组'
 )
-assert.deepEqual(
-  savePayload.connections,
-  [{
-    connectionPresetCode: 'gpt_openai_v1',
-    baseUrl: form.baseUrl,
-    endpointModes: [...form.supportedEndpointModes],
-    enabled: true
-  }],
-  '创建载荷必须显式提交 connections：协议档案映射到连接预设，Base URL 与接口能力取当前表单'
-)
-assert.equal(savePayload.healthCheckConnectionPresetCode, 'gpt_openai_v1', '创建载荷必须显式提交健康检查连接 preset')
-assert.deepEqual(
-  buildAccountUpdatePayload(savePayload).connections,
-  savePayload.connections,
-  '编辑链构造必须与创建链同构携带连接集合（T94：否则网关拨号的连接域只在创建时写入，编辑 Base URL 永不生效）'
-)
+assert.equal(savePayload.protocolFamily, 'openai', '创建载荷必须提交协议族单选')
+assert.equal(savePayload.baseUrl, form.baseUrl, '创建载荷必须提交账户顶层 Base URL')
+assert.equal('connections' in savePayload, false, '创建载荷不得再提交 connections')
+assert.equal('healthCheckConnectionPresetCode' in savePayload, false, '创建载荷不得再提交健康检查连接 preset')
+assert.equal('type' in savePayload, false, '创建载荷不得再提交账户类型')
+const updatePayload = buildAccountUpdatePayload(savePayload)
+assert.equal(updatePayload.protocolFamily, savePayload.protocolFamily, '编辑链构造必须保持协议族')
+assert.equal(updatePayload.baseUrl, savePayload.baseUrl, '编辑链构造必须保持账户顶层 Base URL')
 
 const basicBaseline = buildAccountBasicEditSnapshot(form, {
   api_key: form.apiKey,
-  base_url: form.baseUrl,
-  supported_endpoint_modes: form.supportedEndpointModes,
   service_tier_override: 'priority'
 })
-assert.equal(
-  basicBaseline.values.healthCheckConnectionPresetCode,
-  'gpt_openai_v1',
-  '基础编辑快照必须补齐健康检查连接 preset，PATCH 三件套才能同现'
-)
 assert.equal(
   buildAccountBasicUpdatePatch(basicBaseline, basicBaseline, 7),
   undefined,
@@ -576,11 +494,11 @@ assert.deepEqual(
   '基础编辑单字段变化时只能提交该字段和并发修订号'
 )
 const changedCredential = structuredClone(basicBaseline)
-changedCredential.credentials.base_url = 'https://changed.example.com/v1'
+changedCredential.credentials.api_key = 'sk-changed'
 assert.deepEqual(
   buildAccountBasicUpdatePatch(changedCredential, basicBaseline, 7),
   {
-    credentialsPatch: { base_url: 'https://changed.example.com/v1' },
+    credentialsPatch: { api_key: 'sk-changed' },
     expectedConfigRevision: 7
   },
   '凭据变化必须使用 credentialsPatch 浅增量，不能回传完整 credentials'
@@ -595,22 +513,15 @@ assert.deepEqual(
   },
   '删除基础凭据字段必须显式发送 null，不能全量覆盖凭据对象'
 )
-const changedBasicConnection = structuredClone(basicBaseline)
-changedBasicConnection.credentials.base_url = 'https://switched.example.com/v1'
-changedBasicConnection.values.connections = [
-  { connectionPresetCode: 'gpt_openai_v1', baseUrl: 'https://switched.example.com/v1', endpointModes: [...form.supportedEndpointModes], enabled: true }
-]
-const changedBasicConnectionDelta = buildAccountBasicUpdatePatch(changedBasicConnection, basicBaseline, 7)
+const changedBasicBaseUrl = structuredClone(basicBaseline)
+changedBasicBaseUrl.values.baseUrl = 'https://switched.example.com/v1'
+const changedBasicBaseUrlDelta = buildAccountBasicUpdatePatch(changedBasicBaseUrl, basicBaseline, 7)
 assert.deepEqual(
-  changedBasicConnectionDelta?.connections,
-  changedBasicConnection.values.connections,
-  '基础编辑改 Base URL 必须同步提交连接集合：连接域是网关拨号事实源（T94）'
+  changedBasicBaseUrlDelta,
+  { baseUrl: 'https://switched.example.com/v1', expectedConfigRevision: 7 },
+  '基础编辑改 Base URL 必须在账户顶层字段提交'
 )
-assert.equal(
-  changedBasicConnectionDelta?.credentialsPatch?.base_url,
-  'https://switched.example.com/v1',
-  '基础编辑改 Base URL 时凭据域与连接域必须同源同值'
-)
+assert.equal('credentialsPatch' in (changedBasicBaseUrlDelta ?? {}), false, 'Base URL 不再写入 creditsPatch')
 assert.throws(
   () => buildAccountBasicUpdatePatch(renamedBasic, basicBaseline, 0),
   /账户配置版本无效/,
@@ -637,31 +548,24 @@ assert.deepEqual(
   { healthCheckModel: null, expectedConfigRevision: 11 },
   '清空高级字段必须发送 null，不能回传整份账户配置'
 )
-const advancedConnectionChanged = structuredClone(advancedBaseline)
-advancedConnectionChanged.connections = [
-  { ...advancedBaseline.connections![0], baseUrl: 'https://switched.example.com/v1' }
-]
+const advancedBaseUrlChanged = structuredClone(advancedBaseline)
+advancedBaseUrlChanged.baseUrl = 'https://switched.example.com/v1'
 assert.deepEqual(
-  buildAccountAdvancedUpdatePatch(advancedConnectionChanged, advancedBaseline, 11),
+  buildAccountAdvancedUpdatePatch(advancedBaseUrlChanged, advancedBaseline, 11),
   {
-    connections: advancedConnectionChanged.connections,
+    baseUrl: 'https://switched.example.com/v1',
     expectedConfigRevision: 11
   },
-  '高级编辑改 Base URL 必须整集合提交 connections（T94：连接域随编辑同步，健康检查三件套未变不误发）'
+  '高级编辑改 Base URL 必须在账户顶层字段提交'
 )
-const advancedConnectionsRemoved = structuredClone(advancedBaseline)
-delete advancedConnectionsRemoved.connections
-advancedConnectionsRemoved.priority += 1
-const advancedRemovedDelta = buildAccountAdvancedUpdatePatch(advancedConnectionsRemoved, advancedBaseline, 11)
-assert.equal(
-  'connections' in advancedRemovedDelta,
-  false,
-  'current 无连接集合时不得回发 connections null：后端整集合替换不接受空集合'
-)
+const advancedBaseUrlRemoved = structuredClone(advancedBaseline)
+advancedBaseUrlRemoved.baseUrl = ''
+advancedBaseUrlRemoved.priority += 1
+const advancedRemovedDelta = buildAccountAdvancedUpdatePatch(advancedBaseUrlRemoved, advancedBaseline, 11)
 assert.equal(
   advancedRemovedDelta?.priority,
-  advancedConnectionsRemoved.priority,
-  'connections 缺席不得影响其余字段正常进差量'
+  advancedBaseUrlRemoved.priority,
+  '其余字段变化不得影响 Base URL 之外的差量'
 )
 assert.throws(
   () => buildAccountAdvancedUpdatePatch(advancedPriorityChanged, advancedBaseline, Number.NaN),
@@ -706,45 +610,24 @@ assert.equal(
   '检查模型不属于精确支持模型时必须拒绝保存'
 )
 
-// access_token 直录形态没有后端派生兜底（accounts/routes.go create → Store.Create
-// 硬拒绝空支持模型）：空模型必须在提交前被前端校验拦截，与必填星号和后端对齐。
-const directTokenForm = defaultAccountForm('gpt', 'oauth', providers)
-directTokenForm.oauthMode = 'access_token'
-directTokenForm.name = '直录 Token 回归账户'
-directTokenForm.groupId = 'group_direct_token'
-directTokenForm.group = { id: directTokenForm.groupId, name: '直录 Token 回归分组' }
-directTokenForm.baseUrl = 'https://api.openai.com/v1'
-directTokenForm.accessToken = 'at-direct-token-regression'
+// API Key 是账户唯一形态：空支持模型在提交前必须被前端校验拦截。
+const emptyModelsForm = defaultAccountForm('gpt', 'openai', providers)
+emptyModelsForm.name = '空模型回归账户'
+emptyModelsForm.groupId = 'group_empty_models'
+emptyModelsForm.group = { id: emptyModelsForm.groupId, name: '空模型回归分组' }
+emptyModelsForm.baseUrl = 'https://api.openai.com/v1'
+emptyModelsForm.apiKey = 'sk-empty-models'
+emptyModelsForm.apiKeys = ['sk-empty-models']
 assert.equal(
   validateAccountSaveForm({
-    form: directTokenForm,
+    form: emptyModelsForm,
     hasAuthSession: false,
     errorPolicyRules: [],
     responseInspectionRules: [],
     providers: providers
   }),
   '请选择或输入至少一个支持模型',
-  'access_token 直录创建空支持模型必须在提交前被前端校验拦截'
-)
-// 托管授权形态（refresh_token）空模型仍放行：oauthmgmt CreateOAuthAccount 派生兜底。
-const managedRefreshForm = defaultAccountForm('gpt', 'oauth', providers)
-managedRefreshForm.oauthMode = 'refresh_token'
-managedRefreshForm.name = '托管创建回归账户'
-managedRefreshForm.groupId = 'group_managed_create'
-managedRefreshForm.group = { id: managedRefreshForm.groupId, name: '托管创建回归分组' }
-managedRefreshForm.baseUrl = 'https://api.openai.com/v1'
-managedRefreshForm.refreshToken = 'rt-managed-regression'
-managedRefreshForm.proxyProfileId = 'proxy-managed-regression'
-assert.equal(
-  validateAccountSaveForm({
-    form: managedRefreshForm,
-    hasAuthSession: false,
-    errorPolicyRules: [],
-    responseInspectionRules: [],
-    providers: providers
-  }),
-  undefined,
-  '托管授权形态创建留空支持模型仍由后端派生兜底，前端不得拦截'
+  'API Key 创建空支持模型必须在提交前被前端校验拦截'
 )
 
 assert.equal(

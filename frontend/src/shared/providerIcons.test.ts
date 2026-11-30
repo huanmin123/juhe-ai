@@ -7,14 +7,14 @@ import {
   DEEPSEEK_PROVIDER_CODE,
   GEMINI_PROVIDER_CODE,
   MINIMAX_PROVIDER_CODE,
+  MOONSHOT_PROVIDER_CODE,
   QWEN_PROVIDER_CODE,
   VOLCENGINE_PROVIDER_CODE,
   XAI_PROVIDER_CODE
 } from '@/shared/providerProtocol'
 import { providerIconFallbackChar, providerIconPaths } from '@/shared/providerIcons'
 
-// 九家真实厂商 + 预留 moonshot 的 providerCode（共 10 个）。
-// moonshot 为预留 code，providerProtocol.ts 尚无对应常量，此处按字面量列出。
+// 十家真实厂商的 providerCode（2026-11-30 Kimi/moonshot 接入后）。
 const DESIGN_PROVIDER_ICON_CODES = [
   GPT_VENDOR_CODE,
   ANTHROPIC_PROVIDER_CODE,
@@ -23,7 +23,7 @@ const DESIGN_PROVIDER_ICON_CODES = [
   GLM_PROVIDER_CODE,
   QWEN_PROVIDER_CODE,
   VOLCENGINE_PROVIDER_CODE,
-  'moonshot',
+  MOONSHOT_PROVIDER_CODE,
   MINIMAX_PROVIDER_CODE,
   XAI_PROVIDER_CODE
 ]

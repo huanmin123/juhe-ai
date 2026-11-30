@@ -137,7 +137,12 @@ const ArchitectureVersion = "go-projects-v1"
 // accounts.type renames to account_type, and the reader-less protocols /
 // protocol_endpoint_families tables plus their seeds are dropped. Registered
 // account-schema-final-convergence step (Destructive, RequiredBeforeStartup).
-const SchemaRevision int64 = 38
+// Revision 39 is the account-type dimension retirement: accounts.account_type /
+// oauth_type / oauth_access_token_expires_at / oauth_refresh_token_present,
+// account_test_tasks.account_type and every projection/index/trigger branch
+// carrying the type dimension are dropped. Registered
+// account-type-dimension-retirement step (Destructive, RequiredBeforeStartup).
+const SchemaRevision int64 = 39
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

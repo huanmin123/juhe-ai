@@ -14,12 +14,11 @@ export function filterAccounts(input: {
     const normalizedName = normalizeKeyword(account.name)
     const keywordMatched = !keyword || normalizedName.includes(keyword)
     const providerMatched = !input.filters.providerCode || input.filters.providerCode === 'all' || account.providerCode === input.filters.providerCode
-    const typeMatched = !input.filters.type || input.filters.type === 'all' || account.type === input.filters.type
     const statusMatched = input.filters.status.length === 0 || input.filters.status.some((status) => accountMatchesStatusFilter(account, status))
     const groupMatched = !input.filters.groupId || account.boundGroupId === input.filters.groupId
     const tagMatched = input.filters.tagIds.length === 0 || (account.tags ?? []).some((tag) => input.filters.tagIds.includes(tag.id))
     const systemAccountMatched = matchesSystemAccountFilter(account, input.filters.systemAccountId, input.isManagementView)
-    return keywordMatched && providerMatched && typeMatched && statusMatched && groupMatched && tagMatched && systemAccountMatched
+    return keywordMatched && providerMatched && statusMatched && groupMatched && tagMatched && systemAccountMatched
   })
 }
 
@@ -115,7 +114,6 @@ export function accountStatusFilterQuery(values: AccountStatusFilterValue[]): {
 export function countActiveAccountFilters(filters: AccountFilters, isManagementView: boolean, allSystemAccountsValue: string): number {
   return [
     Boolean(filters.providerCode && filters.providerCode !== 'all'),
-    Boolean(filters.type && filters.type !== 'all'),
     filters.status.length > 0,
     Boolean(filters.groupId),
     filters.tagIds.length > 0,

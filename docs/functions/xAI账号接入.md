@@ -6,55 +6,38 @@
 
 ## 范围与结论
 
-本文记录 xAI 官方 API Key、Grok OAuth、Grok Web SSO 转 OAuth、协议档案、Grok 模型目录、usage / 计价口径和当前限制。xAI 与 OpenAI-compatible 只是接口形态复用关系，供应商、凭据、模型目录和价格必须保持独立。
+本文记录 xAI 官方 API Key、Grok 模型目录、usage / 计价口径和当前限制。xAI 与 OpenAI-compatible 只是接口形态复用关系，供应商、凭据、模型目录和价格必须保持独立。Grok OAuth 与 Web SSO 转 OAuth 已于 2026-11-30 全量退场，`account_type` / `oauth_type` / `oauth_*` 列由 schema revision 39 删除。
 
 当前结论：
 
-- xAI 作为独立 `providerCode = xai` 接入，默认档案为 `profile_xai_openai_v1`。
-- 当前同时接入官方 xAI API Key 和 Grok OAuth。API Key 复用 OpenAI v1 Chat Completions / Responses；OAuth 使用 Grok CLI OAuth 上游，只承接 Responses JSON / SSE。
-- Grok OAuth 支持浏览器 PKCE 回调、Refresh Token、直接 Access Token 和 Grok Web SSO Cookie 转 device flow；SSO Cookie 只用于换取 OAuth token，不作为网关长期认证凭据。
-- API Key 默认 Base URL 为 `https://api.x.ai/v1`，OAuth 默认 Base URL 为 `https://cli-chat-proxy.grok.com/v1`；两类账户都使用 `Authorization: Bearer`，但能力和请求准备语义按账户类型分开。
+- xAI 作为独立 `providerCode = xai` 接入，唯一 preset 为 `xai_openai_v1`，协议族固定 `openai`。
+- 账户唯一形态为官方 xAI API Key，复用 OpenAI v1 Chat Completions / Responses；视频能力由独立 `capabilityDomain=video` 账户承接。
+- Grok OAuth 浏览器 PKCE、Refresh Token、Access Token 与 Grok Web SSO Cookie 转 device flow 均已删除；SSO key 不再有任何受理入口。
+- API Key 默认 Base URL 为 `https://api.x.ai/v1`，上游认证使用 `Authorization: Bearer`；不存在 `cli-chat-proxy.grok.com` OAuth 上游或按账户类型分叉的请求准备语义。
 
-## 供应商与账户类型
+## 供应商与协议族
 
 ```ts
 type ProviderCode = 'xai'
 type ProtocolCode = 'openai'
 type ProtocolVersion = 'v1'
-type ProviderProtocolProfileId = 'profile_xai_openai_v1'
-type XaiAccountType = 'api_key' | 'oauth'
+type ProtocolFamily = 'openai'
+type ProviderProtocolProfileId = 'profile_xai_openai_v1' // 仅历史兼容展示，运行时 preset 为 xai_openai_v1
 type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'responses_json' | 'responses_sse' | 'video_create' | 'video_get' | 'video_content' | 'video_cancel'
 ```
 
-| 档案 | 默认 Base URL | 账户类型 | 默认模型 | 默认能力 |
+| preset | 默认 Base URL | 协议族 | 默认模型 | 默认能力 |
 | --- | --- | --- | --- | --- |
-| `profile_xai_openai_v1` | `https://api.x.ai/v1` | xAI API Key (`api_key`) | `grok-4.7` | Chat JSON/SSE、Responses JSON/SSE |
-| `profile_xai_openai_v1` | `https://cli-chat-proxy.grok.com/v1` | Grok OAuth (`oauth`) | `grok-4.7` | Responses JSON/SSE |
+| `xai_openai_v1` | `https://api.x.ai/v1` | `openai` | `grok-4.7` | Chat JSON/SSE、Responses JSON/SSE；视频域账户按 registry 播种 `video_*` 四值 |
 
 账户保存规则：
 
 - `credentials.api_key` 加密保存，列表和导入回显不得暴露完整值；账户测试与网关都从命中账户替换本地认证头。
-- OAuth 凭据保存 `access_token`、`refresh_token`、`id_token`、`token_type`、`expires_at`、`client_id`、`scope` 及可取得的 `email`、`sub`、`team_id`、`subscription_tier`、`entitlement_status`；刷新响应未轮换 Refresh Token 时保留旧值。
-- API Key 的 `credentials.supported_endpoint_modes` 省略时默认四种 JSON / SSE 能力；OAuth 固定为 `responses_json`、`responses_sse`，不能通过表单扩展到 Chat。
-- API Key 账户可显式 opt-in 视频四值（`video_create` / `video_get` / `video_content` / `video_cancel`，openai 族统一词表）承接 `/v1/video/generations` 媒体链（2026-10-04 M3 回填批，契约 §6.1）：`supportedModels` 声明 `grok-imagine-video-1.5`（目录协议 `video`，经 xai openai 档案协议白名单放行）；取消为本地收敛（上游无取消端点）。
+- 端点形态由 `(providerCode=xai, capabilityDomain, protocolFamily=openai)` 解析的 preset 自动派生：chat 域播种 `chat_json` / `chat_sse` / `responses_json` / `responses_sse`；视频域播种 `video_create` / `video_get` / `video_content` / `video_cancel`。创建 / 编辑不接受 `supported_endpoint_modes`、`endpointModes`、`connections`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
+- 视频能力由 `capabilityDomain=video` 的独立账户承接 `/v1/video/generations` 媒体链（2026-10-04 M3 回填批，契约 §6.1）：`supportedModels` 声明 `grok-imagine-video-1.5`；取消为本地收敛（上游无取消端点）。
 - xAI API Key 账户默认写入 `pending_test`，由后台检查通过后才允许调度；人工测试只生成诊断、使用记录和审计，不改变账户健康事实。
-- Grok OAuth 创建也写入 `pending_test`，默认并发为 1；请求前按到期时间单飞刷新并持久化轮换后的 token，自定义 `base_url` 在刷新和重新授权后继续保留。
 - 默认数据初始化和系统账户创建都会在每个系统账户缺少默认分组时，幂等创建启用的默认分组（`is_default = 1`，不绑定供应商）；已有默认分组不改变其启停状态。分组不绑定供应商（`groups.provider_code` 已删除），xAI 账户可加入任意普通分组；分组只负责调度、并发、排序与 API Key 号池。API Key / 路由策略只负责入口和分组调度，不保存 xAI 专属客户端画像或跨协议转换规则。
-
-## Grok OAuth 创建与维护
-
-- 浏览器授权使用 xAI OAuth authorization code + PKCE S256，会话保存 `state`、`nonce`、verifier、client、scope 和回调地址，30 分钟内一次性消费。
-- 前端可以粘贴完整 callback URL、裸 query、`code#state` 或 Refresh Token 创建账户，也可直接录入当前可用的 Access Token；已有 OAuth 账户支持手动刷新和两种重新授权入口。
-- 管理端使用 `/grok-oauth/*`，个人端使用 `/my-grok-oauth/*`；创建、刷新和重新授权都复用账户绑定代理。
-- OAuth 上游返回 403 且响应体（完整读取上限 64 KiB，检查超时 5 秒）包含 `access denied` 时，网关会剥离 CLI 专用头（`x-xai-token-auth` / `x-grok-client-version` / `x-grok-client-surface` / `x-userid` / `x-email` / `User-Agent`）改用官方 `https://api.x.ai` 重试一次；重试非 2xx 或请求失败时保留原始 403 响应与可重放正文。非 `xai-grok-cli` 头、非 `Bearer` 鉴权、非 `cli-chat-proxy.grok.com` 主机或正文不含 `access denied` 的 403 不触发回退。
-- OAuth 上游只在目标主机精确为 `cli-chat-proxy.grok.com` 时补充 `X-XAI-Token-Auth: xai-grok-cli`、`x-grok-client-version: 1.0.45` 和 `xai-grok-workspace/1.0.45` User-Agent；`api.x.ai` 与自定义主机不得携带这些 CLI 身份头。它不继承 GPT/Codex OAuth 的 compact、attestation、Chat 兼容或账户请求覆盖规则。账户请求覆盖两字段 `service_tier_override` / `reasoning_effort_override` 属 openai 协议族（思考级别 `none|minimal|low|medium|high|xhigh|max`，服务等级 `default|priority|flex`），保存只做 token 形状与族集校验，不再要求模型目录声明；运行时思考级别向下兼容降级到最终模型不高于配置值的最高档，服务等级仅在最终模型声明支持时写入。CLI 版本号跟随 xAI grok-build 官方最新维护（与自动跟版同源；2026-10-10 锚点 1.0.45）：2026-10 起上游强制 CLI 版本门槛（首见 ≥ 1.0.13），低于门槛的 CLI 画像返回 426 Upgrade Required（错误体 "Grok CLI version ... outdated"），版本常量 `upstreamidentity.GrokCLIClientVersion`，升级时同步该常量与本文。版本可经系统设置 `upstreamClientVersionOverrides` 的 grokCLI 键热覆盖，见[上游客户端身份版本覆盖](上游客户端身份版本覆盖.md)。
-
-### Grok Web SSO 转 OAuth
-
-- `POST /grok-oauth/sso-to-oauth` 与 `POST /my-grok-oauth/sso-to-oauth` 接受 `ssoTokens: string[]` 和可选单值 `ssoToken`。每项可为裸 SSO key、`Cookie: ...`、`sso=...` 或 `sso-rw=...`，逗号和换行输入会归一化、去空并去重。
-- 后端先访问 `accounts.x.ai` 校验 SSO，再调用 xAI device code、verify、approve 和 token polling；device scope 在普通 OAuth scope 上增加 `conversations:read conversations:write`。只信任 HTTPS `x.ai` 及其子域，响应上限 2 MiB，重定向最多 8 次。
-- 批量导入最多 3 路并发并保持输入顺序，返回 `created` 与 `failed` 两组逐项结果。代理作用于完整 device flow 和创建后的账户；单项失败不回滚其他成功项。
-- SSO key 不写入账户凭据、响应或操作日志。成功后只保存标准 Grok OAuth token；如果 token 没有 Refresh Token，账户到期时间会收紧到 token 到期时间或用户配置的更早时间。
+- Grok OAuth、Grok Web SSO 转 OAuth、`/grok-oauth/*` / `/my-grok-oauth/*` 路由、OAuth 凭据列与刷新/重新授权链路已于 2026-11-30 全量退场；SSO key 不再有任何受理入口。
 
 ## 协议边界
 
@@ -62,26 +45,24 @@ type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'responses_json' 
 | --- | --- | --- |
 | API Key：`/v1/chat/completions`、`/chat/completions` | `<base_url>/chat/completions` | OpenAI Chat Completions 直连 |
 | API Key：`/v1/responses`、`/responses` | `<base_url>/responses` | OpenAI Responses 直连 |
-| OAuth：`/v1/responses`、`/responses` | `<base_url>/responses` | Grok CLI Responses 直连 |
-| API Key：`/v1/video/generations` 族（创建/轮询/产物） | `<base_url>/videos/generations` 创建 + `<base_url>/videos/{request_id}` 轮询/产物 | Grok Imagine Video 异步视频（opt-in `video_*` 端点模式；契约 §6.1；统一参数经媒体 adapter 改写，受理凭据 = `request_id`） |
+| API Key：`/v1/video/generations` 族（创建/轮询/产物） | `<base_url>/videos/generations` 创建 + `<base_url>/videos/{request_id}` 轮询/产物 | Grok Imagine Video 异步视频（video 能力域账户由 registry 播种 `video_*` 端点模式；契约 §6.1；统一参数经媒体 adapter 改写，受理凭据 = `request_id`） |
 
-请求体默认 raw passthrough；只在账户模型映射、Codex 客户端兼容或 GPT 受控参数覆盖明确命中时做最小 JSON 改写。Chat / Responses 的 usage 复用 OpenAI 语义，`providerCode`、`providerProtocolProfileId` 和真实上游模型仍记录为 xAI 事实。
+请求体默认 raw passthrough；只在账户模型映射、Codex 客户端兼容或 GPT 受控参数覆盖明确命中时做最小 JSON 改写。Chat / Responses 的 usage 复用 OpenAI 语义，`providerCode`、`protocolFamily`、连接 preset 和真实上游模型仍记录为 xAI 事实。
 
 当前禁止：
 
 - xAI 账号承接 Anthropic Messages、Gemini native、Gemini Interactions 或其他非 OpenAI v1 原生请求。
 - 通过模型名把 OpenAI Chat / Responses 自动转换为另一协议。跨协议承接已整体退役（2026-11-07）：模型映射协议强制同族，且混合供应商账户已于 2026-11-05 退役——不存在任何可表达跨协议映射的账户载体。
-- 让 Grok OAuth 承接 `/chat/completions`，或把它当成 GPT/Codex OAuth 套用 compact、attestation 和客户端兼容逻辑。
-- 把 xAI API Key / Grok OAuth 作为 GPT OAuth、Claude 订阅 OAuth 或 Gemini Google OAuth 凭据处理。
+- 把任何 OAuth / SSO 凭据当作 xAI API Key 或 GPT / Claude / Gemini OAuth 凭据处理；OAuth 与 SSO 入口已退场，不存在 Grok OAuth 账户或 `grok-oauth/*` 路由。
 
 ## 模型目录与价格快照
 
-- 账户模型同步和人工测试的模型目录检查会在服务端以内部标记发起受控 `GET /v1/models`。仅 `api_key` 账户可将该检查转发至其 `base_url`，用于读取账户可用模型；未标记的客户端 `GET /v1/models` 仍不是 xAI 网关路由，Grok OAuth 始终不承接此检查，也不因此扩展其 Responses-only 边界。
+- 账户模型同步和人工测试的模型目录检查会在服务端以内部标记发起受控 `GET /v1/models`。仅 API Key 账户可将该检查转发至其 `base_url`，用于读取账户可用模型；未标记的客户端 `GET /v1/models` 仍不是 xAI 网关路由。
 本地内置目录按 `2026-07-18` xAI 官方模型页和价格页快照基线维护（2026-10 补全/复核/核对批逐项以官方页面原文回正与扩充；**2026-10-17 口径核对批：chat 8 行与 image 三行复核一致，video-1.5 确认 720p 主档，voice-agent 按官方现价回正，全行补 `sourcePricingNote` 取证注记；同日缺口补录批 +2：`grok-imagine-video-1.5-lite` 与 `grok-tts` 占位行**，见 `data_xai.go` 行注释与《模型价格数据源与取证指南》台账），当前包含：
 
 - 文本模型：`grok-4.7`、`grok-4.6`、`grok-4.5`、`grok-4.3`、`grok-4.20-0309-reasoning`、`grok-4.20-0309-non-reasoning`、`grok-build-0.1`、`grok-4.20-multi-agent-0309`。官方模型页均记录 `Text, Image -> Text`，本地目录按模型保留图片输入能力。`grok-4.7`（2026-09-21 发布公告日）与 `grok-4.6`（2026-08-12）为补全批收录；`grok-4.3` 于复核批确认现售后收录（官方模型页无首发日明文，按首发报道锚定 2026-05-01，行注释登记）。`grok-4.20` 系与 `grok-build-0.1` 官方 may-15-retirement 明文 2026-05-15 退役，目录行保留 shutdown 日期。
 - 图片模型计价项：`grok-imagine-image-2.0` 每张 0.04 USD（2026-08-07 发布）、`grok-imagine-image` 每张 0.02 USD、`grok-imagine-image-quality` 每张 0.05 USD（官方 60 天通知期 2026-09-02 起，到期后 slug 由 `grok-imagine-image-2.0` quality=low 承接）。图片专用模型按 images 协议可过目录协议校验，但网关当前无 xAI Images 出站 driver，实际使用图片模型前需补专用 Images driver / 回归。
-- 视频模型：`grok-imagine-video-1.5`（2026-10-04 M3 回填批收录，mode=video、目录协议 `video`，1–15 秒 / 七档宽高比 / 480p–1080p / 音轨默认开启，契约 §6.1）。账户声明该模型即可经 opt-in `video_*` 端点模式承接 `/v1/video/generations` 链；官方 USD 秒价已核实并落静态层——三档明文 480p $0.08 / 720p $0.14 / 1080p $0.25 per sec，目录单槽位沿「非最低档主档」先例落 720p **$0.14/s**（2026-10-05 核对批回正）；done 的 `video.duration` 秒计量照抽并按目录秒价计费（0 计费兜底已解除，链级/全链路断言钉 6s = $0.84）。`grok-imagine-video-1.5-lite`（2026-10-17 缺口补录批，Text/Image→Video）同规则落 720p 主档 **$0.03/s**（480p $0.02 / 1080p $0.14 留注记；输入 $0.01/img 留档）；旧版 `grok-imagine-video`（2026-10-17 缺口补录第二批，Text/Image/Video→Video）同规则落 720p 主档 **$0.07/s**（480p $0.05 留注记；输入 $0.002/img、视频输入 $0.01/sec 留档；官方页无发布日期，公开发布时间线 2025-10 Imagine 上线满足收录下限）。
+- 视频模型：`grok-imagine-video-1.5`（2026-10-04 M3 回填批收录，mode=video、目录协议 `video`，1–15 秒 / 七档宽高比 / 480p–1080p / 音轨默认开启，契约 §6.1）。`capabilityDomain=video` 的账户声明该模型即可承接 `/v1/video/generations` 链；端点形态由 registry 自动播种。官方 USD 秒价已核实并落静态层——三档明文 480p $0.08 / 720p $0.14 / 1080p $0.25 per sec，目录单槽位沿「非最低档主档」先例落 720p **$0.14/s**（2026-10-05 核对批回正）；done 的 `video.duration` 秒计量照抽并按目录秒价计费（0 计费兜底已解除，链级/全链路断言钉 6s = $0.84）。`grok-imagine-video-1.5-lite`（2026-10-17 缺口补录批，Text/Image→Video）同规则落 720p 主档 **$0.03/s**（480p $0.02 / 1080p $0.14 留注记；输入 $0.01/img 留档）；旧版 `grok-imagine-video`（2026-10-17 缺口补录第二批，Text/Image/Video→Video）同规则落 720p 主档 **$0.07/s**（480p $0.05 留注记；输入 $0.002/img、视频输入 $0.01/sec 留档；官方页无发布日期，公开发布时间线 2025-10 Imagine 上线满足收录下限）。
 - 语音模型：`grok-voice-transcribe-2.0`（录音转写，官方 REST 批量面 $0.10/hr 明文直除落每秒价；上一轮误按 Streaming $0.20/hr 换算已回正）与 `grok-voice-agent`（实时语音对话；**2026-10-17 口径批回正：官方现役 STS grok-voice-3.0 $0.08/分钟（$4.80/小时）+ $0.004/文本输入，折秒 0.08÷60 落每秒价，另加文本输入费无槽位留注记；此前落 $0.05/分钟（$3/小时）为 grok-voice-2.0 时代旧价**；grok-voice-2.0 官方已标 deprecated，官方 `-latest` 别名当前指向本行，别名不落目录行、由行注释登记）。**`grok-tts`（2026-10-17 缺口补录批）为占位行**：官方 Text to Speech `POST /v1/tts` 请求体无 model 字段（`text`/`voice_id`/`language`），端点级定价 $15.00/1M chars 折 `TtsInputCostPerChar` $1.5e-05/字符——行名仅作统一面路由与计价载体（doubao-tts 占位先例），非官方模型 ID；网关当前无 xAI TTS 出站 adapter，承接前请求不路由。计价与秒计量事实见 `data_xai.go`。
 - 思考档位：`grok-4.7`/`grok-4.6`/`grok-4.5` 目录行带 `reasoning_effort` 枚举 `low/medium/high/xhigh`（默认 `high`）；`grok-4.3` 为 `none/low/medium/high`（默认 `low`）；`grok-4.20-multi-agent-0309` 的 effort 官方语义是协作 agent 数量（low/medium = 4，high/xhigh = 16），不是推理深度；`grok-4.20-0309` 基础行无官方枚举，目录保持空数组。模型名中的 reasoning / non-reasoning 事实不等于可任意猜测请求参数。
 
@@ -103,12 +84,9 @@ xAI 官方价格页列出的 Web Search、X Search 和 Code Execution 均按 5 U
 ## usage 与验证
 
 - Chat Completions 使用 `prompt_tokens`、`completion_tokens`、`prompt_tokens_details.cached_tokens`；Responses 使用 `input_tokens`、`output_tokens` 及缓存细分，统一写入 OpenAI usage semantic。
-- `pnpm --filter juhe-ai-backend test:xai-provider` 覆盖 seed、API Key / OAuth 凭据、Chat / Responses URL、Grok OAuth Responses-only、Bearer / CLI header 和跨协议拒绝。
-- `pnpm --filter juhe-ai-backend test:grok-oauth-protocol-contract` 覆盖 OAuth 端点、PKCE、凭据构建、刷新保留与管理 / 个人路由挂载。
-- `pnpm --filter juhe-ai-backend test:grok-sso-device-flow` 覆盖 SSO 归一化、device flow、轮询、批量 3 并发和逐项结果契约。
-- `pnpm --filter juhe-ai-backend test:provider-oauth-mock-upstream-e2e` 离线覆盖 Grok authorize、nonce/PKCE、回调换票、刷新轮换和 System API 建号落库；它不证明真实 xAI 订阅资格或线上风控状态。
-- `pnpm --filter juhe-ai-frontend test:xai-account-capability` 覆盖 API Key / OAuth 创建类型、默认 Base URL、Responses-only、SSO Cookie 输入和中文文案。
-- `pnpm --filter juhe-ai-backend test:model-catalog` 覆盖 xAI 模型目录、价格来源和默认模型；真实 xAI E2E 需要用户提供临时 API Key，不能把密钥写入文档、日志或提交。
+- `pnpm --filter juhe-ai-backend test:xai-provider` 覆盖 seed、API Key 凭据、Chat / Responses URL、Bearer 头、视频链和跨协议拒绝。
+- `pnpm --filter juhe-ai-frontend test:xai-account-capability` 覆盖 API Key 创建、协议族 `openai`、默认 Base URL 和中文文案。
+- `pnpm --filter juhe-ai-backend test:model-catalog` 覆盖 xAI 模型目录、价格来源和默认模型；真实 xAI E2E 需要用户提供临时 API Key，不能把密钥写入文档、日志或提交。Grok OAuth / SSO 专项测试已随 2026-11-30 功能退场删除。
 
 ## 官方资料
 

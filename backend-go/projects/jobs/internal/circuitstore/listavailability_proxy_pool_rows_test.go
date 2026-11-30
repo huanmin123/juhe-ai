@@ -262,8 +262,7 @@ func TestResolvedProxyProfileIDInstanceFallback(t *testing.T) {
 func TestBuildBasePayloadDirectTargetType(t *testing.T) {
 	direct := managementRow{
 		id: "acc-direct", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
-		providerCode: "openai", status: "active", schedulable: 1, accountType: "api_key",
-		configuredProxyProfileID: mustNullString("proxy-1"),
+		providerCode: "openai", status: "active", schedulable: 1, 		configuredProxyProfileID: mustNullString("proxy-1"),
 		resolvedProxyProfileID:   mustNullString("proxy-1"),
 		proxyProfileName:         mustNullString("主代理"),
 		proxyProfileType:         mustNullString("http"),
@@ -277,7 +276,7 @@ func TestBuildBasePayloadDirectTargetType(t *testing.T) {
 		t.Fatalf("启用直接代理不得标记不可用: %v", payload)
 	}
 	empty := managementRow{id: "acc-none", systemAccountID: "sys-1", ownerSystemAccountID: "sys-1",
-		status: "active", schedulable: 1, accountType: "api_key"}
+		status: "active", schedulable: 1}
 	payload = buildBasePayload(empty, nil, nil)
 	if _, exists := payload["proxyTargetType"]; exists {
 		t.Fatalf("无池无直接代理不得写 proxyTargetType: %v", payload)

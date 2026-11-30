@@ -67,7 +67,7 @@ func TestStoreLeaseFenceAndSnapshotCAS(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	input := Input{AccountID: "acct-1", SystemAccountID: "sys-1", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Type: "api_key", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerPeriodic, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+	input := Input{AccountID: "acct-1", SystemAccountID: "sys-1", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerPeriodic, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
 	snapshot := Snapshot{Status: StatusFresh, RemainingUSD: "1.25", LastSuccessAt: now.Format(time.RFC3339Nano)}
 	inserted, err := store.AppendOutcome(ctx, OwnerLeaseKeyPeriodic, owner, account, Outcome{OutcomeID: "outcome-1", RequestID: "request-1", AccountID: "acct-1", InputVersion: 1, ConfigRevision: 1, Trigger: TriggerPeriodic, ObservedAt: now, Snapshot: snapshot})
 	if err != nil || !inserted {
@@ -180,7 +180,7 @@ func TestRunnerPeriodicDirectHTTPAndFirstProbe(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	due := now.Add(-time.Minute)
-	candidate := Candidate{AccountID: "acct-periodic", SystemAccountID: "sys-periodic", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Type: "api_key", Status: "active", Schedulable: true, BalanceEnabled: true, APIKeyCount: 1, APIKey: credential, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &due}
+	candidate := Candidate{AccountID: "acct-periodic", SystemAccountID: "sys-periodic", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Status: "active", Schedulable: true, BalanceEnabled: true, APIKeyCount: 1, APIKey: credential, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, IssuedAt: now, ExpiresAt: now.Add(time.Minute), NextRefreshAt: &due}
 	report, err := runner.RunPeriodic(context.Background(), []Candidate{candidate})
 	if err != nil || report.Executed != 1 || len(report.Errors) != 0 {
 		t.Fatalf("periodic report: %#v %v", report, err)
@@ -301,7 +301,7 @@ func TestPrepareInputSkipsHeldLeaseWithoutError(t *testing.T) {
 		t.Fatalf("pre-hold account lease: acquired=%t err=%v", acquired, err)
 	}
 	now := time.Now().UTC()
-	input := Input{AccountID: "acct-held", SystemAccountID: "sys-held", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Type: "api_key", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
+	input := Input{AccountID: "acct-held", SystemAccountID: "sys-held", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}
 	state, _, query, itemErr := runner.prepareInput(context.Background(), OwnerLeaseKeyPeriodic, owner, input)
 	if state != runStateSkipped || query != nil || itemErr != nil {
 		t.Fatalf("held lease must return (skipped, nil query, nil error), got state=%v queryNil=%t err=%v", state, query == nil, itemErr)
@@ -324,7 +324,7 @@ func TestRunManualValidateFailureSurfacesOriginalError(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	input := Input{AccountID: "acct-validate-err", SystemAccountID: "sys-validate-err", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Type: "api_key", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerManual, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(-30 * time.Second)}
+	input := Input{AccountID: "acct-validate-err", SystemAccountID: "sys-validate-err", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerManual, IssuedAt: now.Add(-time.Minute), ExpiresAt: now.Add(-30 * time.Second)}
 	report, err := runner.RunManual(context.Background(), input)
 	if err != nil {
 		t.Fatalf("RunManual: %v", err)
@@ -372,7 +372,7 @@ func TestRunInputsAllHeldLeasesDrainWithoutWorkerLoss(t *testing.T) {
 		if _, acquired, err := store.AcquireAccountLease(context.Background(), OwnerLeaseKeyPeriodic, owner, id, time.Minute); err != nil || !acquired {
 			t.Fatalf("pre-hold %s: acquired=%t err=%v", id, acquired, err)
 		}
-		inputs = append(inputs, Input{AccountID: id, SystemAccountID: "sys-held", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Type: "api_key", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute)})
+		inputs = append(inputs, Input{AccountID: id, SystemAccountID: "sys-held", InputVersion: 1, ConfigRevision: 1, Provider: "openai", Status: "active", Schedulable: true, BaseURL: "https://example.test", Config: QueryConfig{Adapter: Adapter("builtin"), IntervalMinutes: 5}, APIKey: credential, Trigger: TriggerManual, IssuedAt: now, ExpiresAt: now.Add(time.Minute)})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

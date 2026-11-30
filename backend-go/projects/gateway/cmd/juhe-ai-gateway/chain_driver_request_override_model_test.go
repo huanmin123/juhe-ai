@@ -62,7 +62,6 @@ func TestChainDriverOverrideDegradesByMappedUpstreamModel(t *testing.T) {
 		ID:           "acc_override_map",
 		VendorCode:   "gpt",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://api.example/v1",
 		APIKey:       "gk-1",
 		Credentials: map[string]any{
@@ -106,7 +105,6 @@ func TestChainDriverOverrideWithoutMappingKeepsRequestModel(t *testing.T) {
 		ID:           "acc_override_nomap",
 		VendorCode:   "gpt",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://api.example/v1",
 		APIKey:       "gk-1",
 		Credentials: map[string]any{
@@ -139,7 +137,6 @@ func TestChainDriverServiceTierKeptForOpenAIDirect(t *testing.T) {
 		ID:           "acc_override_direct",
 		VendorCode:   "gpt",
 		ProtocolCode: "openai",
-		Type:         "api_key",
 		BaseURL:      "https://api.example/v1",
 		APIKey:       "gk-1",
 		Credentials: map[string]any{

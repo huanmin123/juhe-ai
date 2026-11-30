@@ -238,9 +238,6 @@ func (d *Deps) ensureTargetGroup(ctx context.Context, ownerID, groupName string)
 type providerProfile struct {
 	ID           string
 	ProviderCode string
-	Name         string
-	Enabled      bool
-	AccountTypes []string
 }
 
 // assertProviderCodeEnabled mirrors assertProviderCodeEnabledAsync.
@@ -269,11 +266,8 @@ func (d *Deps) loadProvider(ctx context.Context, providerCode string) (enabled b
 }
 
 // requireProviderProfile mirrors requireProviderProtocolProfile. 目标 schema
-// （§9.3）已删除 provider_protocol_profiles：档案身份按 vendor 的
-// chat + api_key 连接组合校验（registry 单一映射），公开推送因此可以用同一
-// vendor 的任一已登记对话档案（如 GLM general/coding、DeepSeek anthropic），
-// 不再只接受 vendor 首档。账户类型允许集由 §1.1 registry 派生（与 oauthmgmt /
-// 导入链同口径）。
+// （§9.3）已删除 provider_protocol_profiles：历史档案 ID 按 registry 映射为
+// vendor × chat 的协议族，账户类型维度已随 OAuth 退场删除。
 func (d *Deps) requireProviderProfile(ctx context.Context, providerCode string, profileID string) (*providerProfile, error) {
 	if profileID == "" {
 		return nil, errors.New("providerProtocolProfileId 不能为空")
@@ -281,28 +275,10 @@ func (d *Deps) requireProviderProfile(ctx context.Context, providerCode string, 
 	if _, err := d.loadProvider(ctx, providerCode); err != nil {
 		return nil, err
 	}
-	if _, ok := publicChatPresetForProfile(providerCode, profileID); !ok {
-		return nil, errors.New("供应商未配置协议档案：" + providerCode)
+	if _, err := publicFamilyForProfile(providerCode, profileID); err != nil {
+		return nil, err
 	}
-	types := []string{"api_key", "oauth"}
-	if providerCode == "gemini" {
-		types = []string{"api_key", "google_oauth"}
-	}
-	return &providerProfile{ID: profileID, ProviderCode: providerCode, Name: profileID, Enabled: true, AccountTypes: types}, nil
-}
-
-// assertSupportedPushAccountType mirrors assertSupportedPushAccountType.
-func assertSupportedPushAccountType(accountType string, profile *providerProfile) error {
-	if accountType == "" {
-		return errors.New("账号类型不能为空")
-	}
-	if accountType != "api_key" {
-		return errors.New("账号新增仅支持 API Key 账户")
-	}
-	if profile != nil && !containsString(profile.AccountTypes, "api_key") {
-		return errors.New("当前供应商不支持 API Key 账户")
-	}
-	return nil
+	return &providerProfile{ID: profileID, ProviderCode: providerCode}, nil
 }
 
 // ---------------------------------------------------------------------------

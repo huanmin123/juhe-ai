@@ -67,7 +67,6 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 			"supportedModels":         testSupportModelObjects("gpt-4o-mini", "gpt-4.1"),
 			"tags":                    []any{"新标签"},
 			"accountExpiresAt":        "2030-01-01T00:00:00Z",
-			"supportedEndpointModes":  []any{"chat_json", "chat_sse", "responses_sse"},
 			"serviceTierOverride":     "priority",
 			"reasoningEffortOverride": "high",
 		}),
@@ -78,7 +77,7 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 	}
 	changed := strings.Join(result.ChangedFields, ",")
 	for _, expected := range []string{"concurrencyLimit", "priority", "superPriorityEnabled", "proxyProfileId",
-		"notes", "healthCheckModel", "tags", "accountExpiresAt", "supportedEndpointModes",
+		"notes", "healthCheckModel", "tags", "accountExpiresAt",
 		"serviceTierOverride", "reasoningEffortOverride"} {
 		if !strings.Contains(changed, expected) {
 			t.Fatalf("变更字段缺少 %s：%v", expected, result.ChangedFields)
@@ -124,9 +123,10 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 	if credentials["service_tier_override"] != "priority" || credentials["reasoning_effort_override"] != "high" {
 		t.Fatalf("覆盖字段未写入凭据：%v", credentials)
 	}
+	// 端点形态自动派生：批量不再接受覆盖，chat 域按 preset 允许集重新播种。
 	modes, ok := credentials["supported_endpoint_modes"].([]any)
-	if !ok || len(modes) != 3 || modes[0] != "chat_json" || modes[1] != "chat_sse" || modes[2] != "responses_sse" {
-		t.Fatalf("端点形态未写入凭据：%v", credentials["supported_endpoint_modes"])
+	if !ok || len(modes) != 4 || modes[0] != "chat_json" || modes[1] != "chat_sse" {
+		t.Fatalf("端点形态应按 preset 允许集播种：%v", credentials["supported_endpoint_modes"])
 	}
 }
 
@@ -339,7 +339,6 @@ func TestW2ValidateBatchUpdateValueMatrix(t *testing.T) {
 		{"supportedModels 空数组", "supportedModels", []any{}, true},
 		{"supportedModels 空白项", "supportedModels", []any{"  "}, true},
 		{"healthCheckModel 空白", "healthCheckModel", "  ", true},
-		{"healthCheckEndpointMode 非法", "healthCheckEndpointMode", "grpc", true},
 		{"modelMappings 非数组", "modelMappings", "x", true},
 		// 覆盖字段自 2026-10-18 简化定案起无预检臂：形状与值域全部由写入面
 		// 归一化（NormalizeCredentialsForWrite，token 形状 + 协议族值域全集）
@@ -350,7 +349,6 @@ func TestW2ValidateBatchUpdateValueMatrix(t *testing.T) {
 		{"reasoningEffortOverride 形状非法延后", "reasoningEffortOverride", "ultra ", false},
 		{"serviceTierOverride 非字符串延后", "serviceTierOverride", 3, false},
 		{"未知字段直通", "mystery", 1, false},
-		{"supportedEndpointModes 值合法性延后", "supportedEndpointModes", []any{"grpc"}, false},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -372,7 +370,7 @@ func TestW2ValidateBatchUpdateValueMatrix(t *testing.T) {
 	}
 	for _, field := range []string{"tags", "concurrencyLimit", "priority", "superPriorityEnabled",
 		"notes", "errorHandlingRules", "responseInspectionRules", "supportedModels",
-		"healthCheckModel", "healthCheckEndpointMode", "modelMappings"} {
+		"healthCheckModel", "modelMappings"} {
 		if message := validateBatchUpdateValue(field, nil); message != batchFieldsPrompt {
 			t.Fatalf("必填字段 nil 应拒绝：%s -> %q", field, message)
 		}
@@ -383,9 +381,6 @@ func TestW2ValidateBatchUpdateValueMatrix(t *testing.T) {
 	}
 	if message := validateBatchUpdateValue("reasoningEffortOverride", "xhigh"); message != "" {
 		t.Fatalf("合法推理力度应放行：%q", message)
-	}
-	if message := validateBatchUpdateValue("healthCheckEndpointMode", "chat_sse"); message != "" {
-		t.Fatalf("合法检查形态应放行：%q", message)
 	}
 }
 

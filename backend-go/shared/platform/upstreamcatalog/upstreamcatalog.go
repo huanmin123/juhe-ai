@@ -60,13 +60,10 @@ type FetchOptions struct {
 	// Credential is the plaintext upstream API key or access token.
 	Credential string
 	// ProviderCode and ProviderProtocolProfileID select an exact system-request
-	// identity. Empty values mean no exact profile identity; API-key requests may
-	// still receive the shared static fallback User-Agent.
+	// identity. Empty values mean no exact profile identity. OAuth 账户形态已随
+	// PLAN-20261130T030430596Z 退场，目录请求只剩 API Key 凭据。
 	ProviderCode              string
 	ProviderProtocolProfileID string
-	CredentialType            string
-	OAuthType                 string
-	OAuthQuotaProjectID       string
 	// ProxyURL is the optional raw proxy URL ("" = direct).
 	ProxyURL string
 	// Doer overrides the shared HTTP client (tests).
@@ -129,29 +126,22 @@ func validateCatalogTarget(ctx context.Context, guard *upstreamhttp.DialGuard, e
 
 // requestHeadersForProtocol mirrors the upstream auth conventions the gateway
 // adapters apply: Bearer for OpenAI-compatible bases, x-api-key +
-// anthropic-version for anthropic, x-goog-api-key for gemini.
+// anthropic-version for anthropic, x-goog-api-key for gemini. OAuth 凭据分支
+// 已随 PLAN-20261130T030430596Z 退场，只剩 API Key 形态。
 func requestHeadersForProtocol(options FetchOptions, credential string) http.Header {
 	header := http.Header{}
 	header.Set("Accept", "application/json")
 	switch strings.ToLower(strings.TrimSpace(options.ProtocolCode)) {
 	case "anthropic":
 		providerCode := strings.ToLower(strings.TrimSpace(options.ProviderCode))
-		if strings.EqualFold(strings.TrimSpace(options.CredentialType), "oauth") ||
-			((providerCode == "" || providerCode == "glm") && options.ProviderProtocolProfileID == upstreamidentity.ProfileGLMCodingAnthropicV1) {
+		if (providerCode == "" || providerCode == "glm") && options.ProviderProtocolProfileID == upstreamidentity.ProfileGLMCodingAnthropicV1 {
 			header.Set("Authorization", "Bearer "+credential)
 		} else {
 			header.Set("x-api-key", credential)
 		}
 		header.Set("anthropic-version", "2023-06-01")
 	case "gemini":
-		if strings.EqualFold(strings.TrimSpace(options.CredentialType), "google_oauth") {
-			header.Set("Authorization", "Bearer "+credential)
-			if project := strings.TrimSpace(options.OAuthQuotaProjectID); project != "" {
-				header.Set("x-goog-user-project", project)
-			}
-		} else {
-			header.Set("x-goog-api-key", credential)
-		}
+		header.Set("x-goog-api-key", credential)
 	default:
 		header.Set("Authorization", "Bearer "+credential)
 	}
@@ -162,8 +152,6 @@ func requestHeadersForProtocol(options FetchOptions, credential string) http.Hea
 	upstreamidentity.ApplySystemClientHeaders(header, upstreamidentity.Input{
 		ProviderCode:              options.ProviderCode,
 		ProviderProtocolProfileID: options.ProviderProtocolProfileID,
-		CredentialType:            options.CredentialType,
-		OAuthType:                 options.OAuthType,
 		UpstreamHostname:          hostname,
 	})
 	return header

@@ -491,7 +491,6 @@ func testAccounts(ids ...string) []AccountCandidate {
 		accounts = append(accounts, AccountCandidate{
 			ID:               id,
 			Name:             "账号 " + id,
-			Type:             "api_key",
 			Status:           "active",
 			ConcurrencyLimit: 4,
 			Priority:         1,

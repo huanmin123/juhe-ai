@@ -79,7 +79,6 @@ func w13g3PoolAccount(id string) AccountCandidate {
 	return AccountCandidate{
 		ID:               id,
 		Name:             "账号 " + id,
-		Type:             "api_key",
 		Status:           "active",
 		ConcurrencyLimit: 4,
 		Priority:         1,

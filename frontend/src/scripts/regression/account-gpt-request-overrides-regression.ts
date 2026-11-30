@@ -13,7 +13,6 @@ import { buildAccountCredentials } from '../../views/accounts/accountCredentials
 import { buildAccountDraftTestPayload } from '../../views/accounts/accountDraftTestPayload'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
 import {
-  buildOAuthCreateCommonPayload,
   validateAccountSaveForm
 } from '../../views/accounts/accountSavePayload'
 import {
@@ -295,7 +294,7 @@ assert.deepEqual(
   '族集内存量值不再追加「当前配置」项'
 )
 
-const apiKeyForm = gptForm('api_key')
+const apiKeyForm = gptForm()
 apiKeyForm.serviceTierOverride = 'priority'
 apiKeyForm.reasoningEffortOverride = 'high'
 const apiKeyCredentials = buildAccountCredentials({
@@ -322,29 +321,13 @@ const draftPayload = buildAccountDraftTestPayload({
 assert.equal(draftPayload.credentials.service_tier_override, 'priority', '草稿测试必须保留服务等级覆盖')
 assert.equal(draftPayload.credentials.reasoning_effort_override, 'high', '草稿测试必须保留思考级别覆盖')
 
-const oauthForm = gptForm('oauth')
-oauthForm.oauthMode = 'refresh_token'
-oauthForm.refreshToken = 'refresh-regression'
-oauthForm.serviceTierOverride = 'priority'
-oauthForm.reasoningEffortOverride = 'max'
-const oauthPayload = buildOAuthCreateCommonPayload({
-  accounts: [],
-  form: oauthForm,
-  errorPolicyRules: [],
-  responseInspectionRules: []
-})
-assert.equal(oauthPayload.credentialsPatch?.service_tier_override, 'priority', 'OAuth credentialsPatch 必须保留服务等级覆盖')
-assert.equal(oauthPayload.credentialsPatch?.reasoning_effort_override, 'max', 'OAuth credentialsPatch 必须保留思考级别覆盖')
-
 // 保存校验（2026-10-18 简化定案）：前端不再做覆盖字段能力/值域校验，
 // 族内值与族外存量值都放行，值域由后端族集校验负责
-oauthForm.serviceTierOverride = 'flex'
-oauthForm.reasoningEffortOverride = 'max'
-// 国外 OAuth 供应商（gpt 等）的 refresh_token 表单必须绑定出海代理后才能保存，与后端创建拦截一致
-oauthForm.proxyProfileId = 'proxy-overseas-regression'
+apiKeyForm.serviceTierOverride = 'flex'
+apiKeyForm.reasoningEffortOverride = 'max'
 assert.equal(
   validateAccountSaveForm({
-    form: oauthForm,
+    form: apiKeyForm,
     hasAuthSession: true,
     errorPolicyRules: [],
     responseInspectionRules: [],
@@ -352,13 +335,13 @@ assert.equal(
     providers: providers
   }),
   undefined,
-  'OAuth 保存必须接受族内 Flex/Max 覆盖'
+  'API Key 保存必须接受族内 Flex/Max 覆盖'
 )
-oauthForm.serviceTierOverride = 'auto'
-oauthForm.reasoningEffortOverride = 'ultra'
+apiKeyForm.serviceTierOverride = 'auto'
+apiKeyForm.reasoningEffortOverride = 'ultra'
 assert.equal(
   validateAccountSaveForm({
-    form: oauthForm,
+    form: apiKeyForm,
     hasAuthSession: true,
     errorPolicyRules: [],
     responseInspectionRules: [],
@@ -463,15 +446,15 @@ assert.doesNotMatch(
 
 console.log('GPT 请求覆盖前端回归通过：协议族全集选项、供应商级显示、Interactions-only 守卫、存量值保留和持久化均符合契约')
 
-function gptForm(type: 'api_key' | 'oauth'): AccountFormModel {
-  const form = defaultAccountForm('gpt', type, providers)
+function gptForm(): AccountFormModel {
+  const form = defaultAccountForm('gpt', 'openai', providers)
   form.name = 'GPT 覆盖回归账户'
   form.groupId = 'grp_gpt_override'
   form.group = { id: 'grp_gpt_override', name: 'GPT 覆盖回归分组' }
   form.supportedModels = [{ model: 'gpt-5.6-sol', matchMode: 'exact' }]
   form.healthCheckModel = 'gpt-5.6-sol'
-  form.apiKeys = type === 'api_key' ? ['sk-regression-gpt-override'] : ['']
-  form.apiKey = type === 'api_key' ? 'sk-regression-gpt-override' : ''
+  form.apiKeys = ['sk-regression-gpt-override']
+  form.apiKey = 'sk-regression-gpt-override'
   return form
 }
 

@@ -237,16 +237,6 @@ func TestW1ChainCandidateResourceProjections(t *testing.T) {
 	if got := row.resourceProtocolCode(); got != "openai" {
 		t.Fatalf("protocol = %q", got)
 	}
-	accountType := sql.NullString{String: "api_key", Valid: true}
-	row.ResourceType = accountType
-	if got := row.resourceType(); got != "api_key" {
-		t.Fatalf("resource type = %q", got)
-	}
-	row.ResourceType = plainID
-	row.Type = "oauth"
-	if got := row.resourceType(); got != "oauth" {
-		t.Fatalf("回退 type = %q", got)
-	}
 	limit := sql.NullInt64{Int64: 9, Valid: true}
 	row.ResourceConcurrencyLimit = limit
 	row.ConcurrencyLimit = 4

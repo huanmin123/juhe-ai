@@ -13,16 +13,13 @@ export const moduleOptions = [
   { label: '系统团队', value: 'system_teams' },
   { label: '代理', value: 'proxies' },
   { label: '系统设置', value: 'settings' },
-  { label: '公告中心', value: 'announcements' },
-  { label: 'OpenAI OAuth', value: 'openai_oauth' }
+  { label: '公告中心', value: 'announcements' }
 ]
 
 export const actionOptions = [
   { label: '全部动作', value: 'all' },
   { label: '创建', value: 'create' },
   { label: '创建账户', value: 'create_account' },
-  { label: '授权码创建账户', value: 'create_from_code' },
-  { label: 'Refresh Token 创建账户', value: 'create_from_refresh_token' },
   { label: '更新', value: 'update' },
   { label: '更新有效期', value: 'update_expire' },
   { label: '更新全局设置', value: 'update_global' },
@@ -39,9 +36,6 @@ export const actionOptions = [
   { label: '移除成员', value: 'remove_member' },
   { label: '发布', value: 'publish' },
   { label: '下线', value: 'unpublish' },
-  { label: '刷新 Token', value: 'refresh_token' },
-  { label: '重新授权（授权码）', value: 'reauthorize_from_code' },
-  { label: '重新授权（Refresh Token）', value: 'reauthorize_from_refresh_token' },
   { label: '恢复', value: 'restore' },
   { label: '修改登录密码', value: 'change_password' },
   { label: '重置密码', value: 'reset_password' },

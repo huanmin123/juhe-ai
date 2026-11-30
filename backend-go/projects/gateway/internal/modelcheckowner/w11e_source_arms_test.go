@@ -164,10 +164,6 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	w11eExec(t, db, `UPDATE accounts SET vendor_code='w11e-unknown' WHERE id='acct-1'`)
 	assertResolveFailure(t, "provider profile does not support model")
 	reset(t)
-	// 凭据类型不支持。
-	w11eExec(t, db, `UPDATE accounts SET account_type='w11e-weird' WHERE id='acct-1'`)
-	assertResolveFailure(t, "credential type is unsupported")
-	reset(t)
 	// 凭据信封损坏。
 	w11eExec(t, db, `UPDATE accounts SET credentials_encrypted='v1:not:base64:!' WHERE id='acct-1'`)
 	assertResolveFailure(t, "envelope is invalid")
@@ -176,16 +172,6 @@ func TestW11ESourceResolveDataDrivenFailures(t *testing.T) {
 	w11eExec(t, db, `UPDATE accounts SET dispatch_revision=0 WHERE id='acct-1'`)
 	assertResolveFailure(t, "dispatch revision is invalid")
 	reset(t)
-	// OAuth 凭据落在拒绝 OAuth 的 deepseek OpenAI chat preset（gpt OAuth 走
-	// Codex 适配器，不再触发该错误臂；chat mode 与 deepseek 目录协议对齐，
-	// 让失败命中介配器门而非 mode 门）。种子账户自带 gpt-5.6-sol exact 锚点
-	//（deepseek 目录外准入），失败命中适配器 OAuth 门而不是未声明门。
-	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',account_type='oauth',health_check_endpoint_mode='chat_json',credentials_encrypted=? WHERE id='acct-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["chat_json"]}`))
-	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='deepseek_openai_v1' WHERE id='conn-acct-1'`)
-	assertResolveFailure(t, "OAuth credential is incompatible with OpenAI provider profile")
-	reset(t)
-	w11eExec(t, db, `UPDATE accounts SET health_check_endpoint_mode='responses_sse' WHERE id='acct-1'`)
-	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='gpt_openai_v1' WHERE id='conn-acct-1'`)
 	// 模型映射表读取失败。
 	w11eExec(t, db, `DROP TABLE account_entry_mappings`)
 	assertResolveFailure(t, "model mapping")
@@ -294,14 +280,6 @@ func TestW11ESourceAuthorizedTargetArms(t *testing.T) {
 	w11eExec(t, db, `UPDATE accounts SET credentials_encrypted='v1:bad:bad:bad' WHERE id='source-1'`)
 	assertFailure(t, "envelope is invalid")
 	reset(t)
-	// 来源 OAuth 与拒绝 OAuth 的 deepseek OpenAI chat preset 不兼容（同 owner
-	// 分支：gpt OAuth 已改走 Codex 适配器）。source-1 自带 gpt-5.6-sol exact
-	// 锚点（deepseek 目录外准入），失败命中适配器 OAuth 门而不是未声明门。
-	w11eExec(t, db, `UPDATE accounts SET vendor_code='deepseek',account_type='oauth',credentials_encrypted=? WHERE id='source-1'`, testCredentialEnvelope(t, "secret", `{"access_token":"token","supported_endpoint_modes":["responses_sse"]}`))
-	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='deepseek_openai_v1' WHERE id='conn-source-1'`)
-	assertFailure(t, "OAuth credential is incompatible with OpenAI provider profile")
-	reset(t)
-	w11eExec(t, db, `UPDATE account_connections SET connection_preset_code='gpt_openai_v1' WHERE id='conn-source-1'`)
 	// 来源供应商 profile 缺失（vendor + preset 组合不在目录内）。
 	w11eExec(t, db, `UPDATE accounts SET vendor_code='w11e-unknown' WHERE id='source-1'`)
 	assertFailure(t, "provider profile does not support model")
@@ -408,20 +386,18 @@ func TestW11ESourceBuildRequestValidationArms(t *testing.T) {
 		t.Fatalf("跨供应商可信对比必须拒绝: %v", err)
 	}
 	// 可信对比账户协议不同：glm anthropic vs glm openai chat（模型 glm-5.2，
-	// v27 下双方都要经支持项声明 glm-5.2）。
+	// v27 下双方都要经支持项声明 glm-5.2）。连接 preset 使用 OAuth 退场批
+	// 保留的 glm_general_openai_v1（glm_coding_openai_v1 已随批删除）。
 	w11eSeedVariant(t, db, "acct-glm-a", "glm", "glm_coding_anthropic_v1", "messages_json", `{"api_key":"glm-a","supported_endpoint_modes":["messages_json"]}`)
-	w11eSeedVariant(t, db, "acct-glm-c", "glm", "glm_coding_openai_v1", "chat_json", `{"api_key":"glm-c","supported_endpoint_modes":["chat_json"]}`)
+	w11eSeedVariant(t, db, "acct-glm-c", "glm", "glm_general_openai_v1", "chat_json", `{"api_key":"glm-c","supported_endpoint_modes":["chat_json"]}`)
 	seedMappingSupported(t, db, "acct-glm-a", "glm-5.2")
 	seedMappingSupported(t, db, "acct-glm-c", "glm-5.2")
 	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-glm-a", Model: "glm-5.2", TrustedComparison: true, TrustedComparisonID: "acct-glm-c"}); err == nil || !strings.Contains(err.Error(), "相同协议") {
 		t.Fatalf("跨协议可信对比必须拒绝: %v", err)
 	}
-	// 同协议不同 profile：glm general vs glm coding。
-	w11eSeedVariant(t, db, "acct-glm-g", "glm", "glm_general_openai_v1", "chat_json", `{"api_key":"glm-g","supported_endpoint_modes":["chat_json"]}`)
-	seedMappingSupported(t, db, "acct-glm-g", "glm-5.2")
-	if _, err := source.BuildRequest(context.Background(), "sys-1", RunCommand{TargetID: "acct-glm-c", Model: "glm-5.2", TrustedComparison: true, TrustedComparisonID: "acct-glm-g"}); err == nil || !strings.Contains(err.Error(), "相同供应商协议配置") {
-		t.Fatalf("跨 profile 可信对比必须拒绝: %v", err)
-	}
+	// 同协议不同 profile 的可信对比门在 OAuth 退场批后已无 registry 组合
+	// （GLM 仅保留一个 OpenAI 协议 preset，glm_coding_openai_v1 已删除），
+	// 对应用例随连接组合退场删除。
 	// 目标账户不存在的全局解析 404。
 	if _, err := source.BuildScopedRequest(context.Background(), ManagementScope{ActorSystemAccountID: "sys-admin", AllSystemAccounts: true}, RunCommand{TargetID: "w11e-missing", Model: "gpt-5.6-sol"}); err == nil {
 		var requestError *RequestError
@@ -544,29 +520,22 @@ func TestW11EDecryptCredentialHelpers(t *testing.T) {
 	if _, structured, err := parseCredentialFields("plain-token"); err != nil || structured {
 		t.Fatalf("原始 token 不应视为结构化: %v", err)
 	}
-	// decryptAccountCredentialMaterial：非法 base_url 类型、account_id、quota、oauth_type、endpoint_modes。
-	if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","base_url":42}`), "api_key"); err == nil {
+	// decryptAccountCredentialMaterial：api_key 凭据只消费 base_url 与
+	// supported_endpoint_modes；OAuth 字段分支已随账户类型维度退场删除。
+	if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","base_url":42}`)); err == nil {
 		t.Fatal("base_url 非字符串必须拒绝")
 	}
-	if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"access_token":"a","account_id":""}`), "oauth"); err == nil || !strings.Contains(err.Error(), "ChatGPT account ID") {
-		t.Fatalf("空 account_id 必须拒绝: %v", err)
-	}
-	if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"access_token":"a","client_secret":"s","quota_project_id":" "}`), "google_oauth"); err == nil || !strings.Contains(err.Error(), "quota_project_id") {
-		t.Fatalf("空白 quota_project_id 必须拒绝: %v", err)
-	}
-	if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"access_token":"a","client_secret":"s","oauth_type":" "}`), "google_oauth"); err == nil || !strings.Contains(err.Error(), "oauth_type") {
-		t.Fatalf("空白 oauth_type 必须拒绝: %v", err)
-	}
-	if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"access_token":"a","client_id":"c","quota_project_id":"qp","oauth_type":"google","supported_endpoint_modes":["responses_sse"]}`), "google_oauth"); err != nil {
-		t.Fatalf("完整 google_oauth 必须可解析: %v", err)
+	material, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","base_url":"https://api.example/v1/","supported_endpoint_modes":["responses_sse","chat_json"]}`))
+	if err != nil || material.Token != "k" || material.BaseURL != "https://api.example/v1" || !material.EndpointModesPresent || !sameStringSet(material.SupportedEndpointModes, []string{"responses_sse", "chat_json"}) {
+		t.Fatalf("api_key material=%+v err=%v", material, err)
 	}
 	for _, credential := range []string{
-		`{"access_token":"a","supported_endpoint_modes":"responses_sse"}`,
-		`{"access_token":"a","supported_endpoint_modes":[]}`,
-		`{"access_token":"a","supported_endpoint_modes":[42]}`,
-		`{"access_token":"a","supported_endpoint_modes":[" padded "]}`,
+		`{"api_key":"k","supported_endpoint_modes":"responses_sse"}`,
+		`{"api_key":"k","supported_endpoint_modes":[]}`,
+		`{"api_key":"k","supported_endpoint_modes":[42]}`,
+		`{"api_key":"k","supported_endpoint_modes":[" padded "]}`,
 	} {
-		if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", credential), "oauth"); err == nil || !strings.Contains(err.Error(), "supported_endpoint_modes") {
+		if _, err := decryptAccountCredentialMaterial("secret", testCredentialEnvelope(t, "secret", credential)); err == nil || !strings.Contains(err.Error(), "supported_endpoint_modes") {
 			t.Fatalf("非法 endpoint modes 必须拒绝（%s）: %v", credential, err)
 		}
 	}
@@ -577,7 +546,7 @@ func TestW11EDecryptCredentialHelpers(t *testing.T) {
 	if _, found, err := decryptCredentialStringField("secret", apiKey, "base_url"); err != nil || found {
 		t.Fatalf("缺失字段必须未找到: %v", err)
 	}
-	if value, found, err := decryptCredentialStringField("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","oauth_type":"google"}`), "oauth_type"); err != nil || !found || value != "google" {
+	if value, found, err := decryptCredentialStringField("secret", testCredentialEnvelope(t, "secret", `{"api_key":"k","base_url":"https://api.example/v1"}`), "base_url"); err != nil || !found || value != "https://api.example/v1" {
 		t.Fatalf("字段读取=%q found=%t err=%v", value, found, err)
 	}
 	// decryptCredentialBaseURL：非结构化与缺失 base_url 均返回空。

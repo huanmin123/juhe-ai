@@ -744,7 +744,6 @@ type normalizedProjection struct {
 	authorizationID         *string
 	effectiveStatus         string
 	schedulableBucket       string
-	accountType             string
 	boundGroupID            *string
 	nameSortKey             string
 	prioritySortKey         int64
@@ -796,11 +795,8 @@ func normalizeProjectionWrite(write opsjobs.ProjectionWrite) (normalizedProjecti
 	}
 	// provider_code / provider_protocol_profile_id 投影列已随 B4① 存储迁移
 	// 退役（§9.11 读面改由 accounts CTE 投影 vendor，两列沦为纯写负载）：
-	// 写面停写，normalize 不再收该维度。
-	accountType := strings.TrimSpace(write.Item.AccountType)
-	if accountType == "" || len(accountType) > 64 {
-		return normalizedProjection{}, errors.New("accountType 长度必须为 1..64")
-	}
+	// 写面停写，normalize 不再收该维度。account_type 列已随 revision 39 DROP
+	//（PLAN-20261130T030430596Z），写面不再收账户类型维度。
 	nameSortKey := normalizeAccountNameSearchText(write.Item.Name)
 	if nameSortKey == "" {
 		return normalizedProjection{}, errors.New("nameSortKey 不能为空")
@@ -836,7 +832,6 @@ func normalizeProjectionWrite(write opsjobs.ProjectionWrite) (normalizedProjecti
 		authorizationID:         textPtr(write.Item.AuthorizationID),
 		effectiveStatus:         write.Item.EffectiveStatus,
 		schedulableBucket:       opsjobs.SchedulableBucket(write.Item.EffectiveStatus, effectiveAvailable),
-		accountType:             accountType,
 		boundGroupID:            textPtr(write.Item.BoundGroupID),
 		nameSortKey:             nameSortKey,
 		prioritySortKey:         int64(write.Item.Priority),
@@ -883,17 +878,16 @@ func (r *ListAvailabilityRepo) upsertProjectionTx(ctx context.Context, tx txLike
     INSERT INTO `+projections+` (
       viewer_system_account_id, account_id, source_account_id, authorization_id,
       effective_status, schedulable_bucket,
-      account_type, bound_group_id, name_sort_key, priority_sort_key,
+      bound_group_id, name_sort_key, priority_sort_key,
       super_priority_sort_key, fallback_sort_key, concurrency_sort_key,
       account_expires_at_sort_key, last_used_at_sort_key, created_at_sort_key,
       payload_json, source_generation, next_transition_at, projected_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(viewer_system_account_id, account_id) DO UPDATE SET
       source_account_id = excluded.source_account_id,
       authorization_id = excluded.authorization_id,
       effective_status = excluded.effective_status,
       schedulable_bucket = excluded.schedulable_bucket,
-      account_type = excluded.account_type,
       bound_group_id = excluded.bound_group_id,
       name_sort_key = excluded.name_sort_key,
       priority_sort_key = excluded.priority_sort_key,
@@ -910,7 +904,7 @@ func (r *ListAvailabilityRepo) upsertProjectionTx(ctx context.Context, tx txLike
     WHERE `+projections+`.source_generation <= excluded.source_generation`,
 		value.viewerSystemAccountID, value.accountID, value.sourceAccountID, value.authorizationID,
 		value.effectiveStatus, value.schedulableBucket,
-		value.accountType, value.boundGroupID, value.nameSortKey, value.prioritySortKey,
+		value.boundGroupID, value.nameSortKey, value.prioritySortKey,
 		value.superPrioritySortKey, value.fallbackSortKey, value.concurrencySortKey,
 		value.accountExpiresAtSortKey, value.lastUsedAtSortKey, value.createdAtSortKey,
 		string(value.payload), value.sourceGeneration, value.nextTransitionAt, value.projectedAt)
@@ -924,24 +918,17 @@ func (r *ListAvailabilityRepo) upsertProjectionTx(ctx context.Context, tx txLike
 	if changed != 1 {
 		return false, nil
 	}
-	accessType := "owner"
-	if payloadMap := map[string]any{}; json.Unmarshal(value.payload, &payloadMap) == nil {
-		if text, ok := payloadMap["accessType"].(string); ok && strings.TrimSpace(text) != "" {
-			accessType = text
-		}
-	}
 	if _, err := tx.ExecContext(ctx, `
     INSERT INTO `+r.table("account_list_availability_projection_index")+` (
       viewer_system_account_id, account_id, effective_status, schedulable_bucket,
-      account_type, bound_group_id,
+      bound_group_id,
       name_sort_key, priority_sort_key, super_priority_sort_key, fallback_sort_key,
       concurrency_sort_key, account_expires_at_sort_key, last_used_at_sort_key,
-      created_at_sort_key, access_type_sort_key
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      created_at_sort_key
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(viewer_system_account_id, account_id) DO UPDATE SET
       effective_status = excluded.effective_status,
       schedulable_bucket = excluded.schedulable_bucket,
-      account_type = excluded.account_type,
       bound_group_id = excluded.bound_group_id,
       name_sort_key = excluded.name_sort_key,
       priority_sort_key = excluded.priority_sort_key,
@@ -950,13 +937,12 @@ func (r *ListAvailabilityRepo) upsertProjectionTx(ctx context.Context, tx txLike
       concurrency_sort_key = excluded.concurrency_sort_key,
       account_expires_at_sort_key = excluded.account_expires_at_sort_key,
       last_used_at_sort_key = excluded.last_used_at_sort_key,
-      created_at_sort_key = excluded.created_at_sort_key,
-      access_type_sort_key = excluded.access_type_sort_key`,
+      created_at_sort_key = excluded.created_at_sort_key`,
 		value.viewerSystemAccountID, value.accountID, value.effectiveStatus, value.schedulableBucket,
-		value.accountType, value.boundGroupID,
+		value.boundGroupID,
 		value.nameSortKey, value.prioritySortKey, value.superPrioritySortKey, value.fallbackSortKey,
 		value.concurrencySortKey, value.accountExpiresAtSortKey, value.lastUsedAtSortKey,
-		value.createdAtSortKey, accessType); err != nil {
+		value.createdAtSortKey); err != nil {
 		return false, err
 	}
 	if _, err := tx.ExecContext(ctx, `

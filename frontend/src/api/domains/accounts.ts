@@ -15,7 +15,6 @@ import type {
   AccountEditBasicDetail,
   AccountListResult,
   AccountMutationResult,
-  AccountOAuthReauthorizationContext,
   AuthorizedAccountDispatchMutationResult,
   AccountOptionSummary,
   AccountSummary,
@@ -118,17 +117,12 @@ function attachAccountTestOptionsMeta(list: AccountTestOptions, payload: Account
 
 export interface AccountUpdatePayload extends Record<string, unknown> {
   expectedConfigRevision: number
+  /** 协议族单选与账户唯一连接的 Base URL（编辑链 delta；协议不可变，仅显式提供时提交）。 */
+  protocolFamily?: string
+  baseUrl?: string
   // 「限频」行内整体编辑：并发上限与每分钟请求上限可同请求差量提交。
   concurrencyLimit?: number
   rpmLimit?: number
-  // T94：编辑链显式提供时整集合替换连接域（网关拨号事实源）；与创建链
-  // AccountConnectionPayload 同构，类型内联避免 api 层反向依赖 views 层。
-  connections?: Array<{
-    connectionPresetCode: string
-    baseUrl: string
-    endpointModes: string[]
-    enabled: boolean
-  }>
 }
 
 interface AccountImportRequestPayload {
@@ -180,7 +174,6 @@ export const accountsApi = {
   editBasicDetail: (id: string, params?: ListParams) => unwrap<AccountEditBasicDetail>(http.get(`/accounts/${id}/edit-basic`, { params })),
   advancedDetail: (id: string, params?: ListParams) => unwrap<AccountAdvancedDetail>(http.get(`/accounts/${id}/advanced`, { params })),
   cloneContext: (id: string, params?: ListParams) => unwrap<AccountCloneContext>(http.get(`/accounts/${id}/clone-context`, { params })),
-  oauthReauthorizationContext: (id: string, params?: ListParams) => unwrap<AccountOAuthReauthorizationContext>(http.get(`/accounts/${id}/oauth-reauthorization-context`, { params })),
   apiKeyRuntime: (id: string, params?: ListParams) => unwrap<AccountApiKeyRuntimeResponse>(http.get(`/accounts/${id}/api-key-runtime`, { params })),
   revalidateApiKeyRuntime: (id: string, payload: { expectedConfigRevision: number }, params?: ListParams) => unwrap<{ id: string; configRevision: number; changed: number }>(http.post(`/accounts/${id}/api-key-runtime/revalidate`, payload, { params })),
   runtimeReset: (id: string, payload: { expectedConfigRevision: number }, params?: ListParams) => unwrap<AccountRuntimeResetResult>(http.post(`/accounts/${id}/runtime-reset`, payload, { params })),
@@ -231,7 +224,6 @@ export const myAccountsApi = {
   editBasicDetail: (id: string) => unwrap<AccountEditBasicDetail>(http.get(`/my-accounts/${id}/edit-basic`)),
   advancedDetail: (id: string) => unwrap<AccountAdvancedDetail>(http.get(`/my-accounts/${id}/advanced`)),
   cloneContext: (id: string) => unwrap<AccountCloneContext>(http.get(`/my-accounts/${id}/clone-context`)),
-  oauthReauthorizationContext: (id: string) => unwrap<AccountOAuthReauthorizationContext>(http.get(`/my-accounts/${id}/oauth-reauthorization-context`)),
   apiKeyRuntime: (id: string) => unwrap<AccountApiKeyRuntimeResponse>(http.get(`/my-accounts/${id}/api-key-runtime`)),
   revalidateApiKeyRuntime: (id: string, payload: { expectedConfigRevision: number }) => unwrap<{ id: string; configRevision: number; changed: number }>(http.post(`/my-accounts/${id}/api-key-runtime/revalidate`, payload)),
   runtimeReset: (id: string, payload: { expectedConfigRevision: number }) => unwrap<AccountRuntimeResetResult>(http.post(`/my-accounts/${id}/runtime-reset`, payload)),

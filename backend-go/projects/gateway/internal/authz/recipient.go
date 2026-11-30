@@ -338,11 +338,10 @@ func (s *Store) revokeSourceForResourceChange(ctx context.Context, tx *sql.Tx, s
 // inherits and reactivates a previously disabled instance on re-claim.
 func (s *Store) syncInstanceFromSource(ctx context.Context, tx *sql.Tx, instanceID, sourceAccountID, now string) error {
 	// revision 38（设计 §9.11）：protocol 两列退役，实例同步不再复制协议身份
-	// （读面由连接 registry surface 派生）；type 列已更名 account_type。
+	// （读面由连接 registry surface 派生）。
 	_, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+` inst
 		SET vendor_code = NULLIF(src.vendor_code, ''),
 			connection_driver_code = src.connection_driver_code,
-			account_type = src.account_type,
 			capability_domain = COALESCE(src.capability_domain, 'chat'),
 			background_probe_enabled = COALESCE(src.background_probe_enabled, 1),
 			temporary_unavailable_continuous_probe_enabled = COALESCE(src.temporary_unavailable_continuous_probe_enabled, 0),

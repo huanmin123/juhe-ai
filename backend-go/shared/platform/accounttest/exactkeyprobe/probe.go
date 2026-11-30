@@ -242,9 +242,6 @@ func ProbeExactKeyModel(ctx context.Context, input Input, keyFingerprint, finalM
 	if input.HealthModel == "" || input.EndpointMode == "" {
 		return taskFailure("key_model_route_invalid", "Key-model 探测路由缺失")
 	}
-	if input.Type != "api_key" {
-		return taskFailure("key_model_credential_type_unsupported", "首版 Key-model 恢复仅支持 API Key")
-	}
 	for _, key := range input.APIKeys {
 		if key.Fingerprint == strings.TrimSpace(keyFingerprint) {
 			return ProbeOpenAI(ctx, input, key.Credential, options)
@@ -258,7 +255,7 @@ func validateInput(input Input, options ProbeOptions) error {
 		return errors.New("input fence 无效")
 	}
 	profileProvider := probeProfileProvider(input.ProtocolProfileID, input.Provider)
-	if !isSupportedDirectProfile(input.ProtocolProfileID, profileProvider, input.Type, input.EndpointMode) {
+	if !isSupportedDirectProfile(input.ProtocolProfileID, profileProvider, input.EndpointMode) {
 		return errors.New("未冻结的 provider 或账户类型")
 	}
 	if err := validateDirectProtocolMetadata(input.ProtocolProfileID, input.ProtocolCode, input.ProtocolVersion); err != nil {
@@ -282,14 +279,6 @@ func validateInput(input Input, options ProbeOptions) error {
 	}
 	if input.ExpiresAt.IsZero() || !input.ExpiresAt.After(now) {
 		return errors.New("input 已过期")
-	}
-	if (input.Type == "oauth" || input.Type == "google_oauth") && (input.OAuthExpiresAt == nil || !input.OAuthExpiresAt.After(now.Add(time.Minute))) {
-		return errors.New("OAuth access token 已到期或接近到期")
-	}
-	if input.Type == "google_oauth" && (input.OAuthType == "code_assist" || input.OAuthType == "google_one") {
-		if protocol != "gemini" || strings.TrimSpace(input.OAuthProjectID) == "" {
-			return errors.New("Gemini Code Assist / Google One 探活缺少协议或 project_id")
-		}
 	}
 	return nil
 }
@@ -347,9 +336,7 @@ func buildProbeRequest(ctx context.Context, base *url.URL, input Input, token st
 	// 共用同一判定函数，评分跟随请求编码形态（§9.4 2026-10-12 W3 裁决）。
 	// A 形态优先：§9.1-B 明确兼容画像是 API Key 形态，oauth 账户即使携带
 	// ClientCompatibility=codex_responses 也按 A 处理（矩阵无第四形态）。
-	oauthCodex := isOAuthCodexForm(input)
-	codeAssist := isCodeAssistForm(input)
-	codexCompatibility := !oauthCodex && protocol == "openai" && input.ClientCompatibility == "codex_responses" &&
+	codexCompatibility := protocol == "openai" && input.ClientCompatibility == "codex_responses" &&
 		(input.EndpointMode == "responses_json" || input.EndpointMode == "responses_sse")
 	// 请求侧报文随机化：挑战为每次请求独立的随机算术题（newProbeChallenge），
 	// responses 形态的 system 指令从轮换池随机选取，图片形态 prompt 保留随机
@@ -372,11 +359,9 @@ func buildProbeRequest(ctx context.Context, base *url.URL, input Input, token st
 			{Key: "input", Value: []map[string]any{{"role": "user", "content": []map[string]any{{"type": "input_text", "text": challenge.Prompt}}}}},
 			{Key: "instructions", Value: instructions},
 		}
-		if !oauthCodex {
-			// A 形态 stream 由 wrapCodexResponses 强制写入（§9.1-A 恒 SSE，
-			// 行为变化属 §9.1 裁决）；B/C 保留账户配置模式名对应的 stream 值。
-			fields = append(fields, upstreamenvelope.BodyField{Key: "stream", Value: input.EndpointMode == "responses_sse"})
-		}
+		// B/C 保留账户配置模式名对应的 stream 值（A 形态 OAuth Codex 已随
+		// OAuth 退场删除）。
+		fields = append(fields, upstreamenvelope.BodyField{Key: "stream", Value: input.EndpointMode == "responses_sse"})
 	case "images_json":
 		fields = []upstreamenvelope.BodyField{
 			{Key: "model", Value: input.HealthModel},
@@ -417,76 +402,27 @@ func buildProbeRequest(ctx context.Context, base *url.URL, input Input, token st
 		Auth:              upstreamenvelope.Auth{Token: token, ExtraHeaders: map[string]string{}},
 	}
 	// 认证策略映射（与信封 auth.go 的现状取证同源）：Anthropic 默认
-	// x-api-key，OAuth 与 GLM anthropic 档案改 Bearer；Gemini api_key 用
-	// x-goog-api-key，google_oauth 改 Bearer + x-goog-user-project；OAuth 系
-	// 账户（type=oauth）用 AuthOAuth——头与 AuthBearer 同为 Bearer，差别在
-	// 信封对 SSE 端点的 Accept 口径（OAuth 纯流式，现状同）。
+	// x-api-key，GLM/Kimi（moonshot）anthropic 档案改 Bearer；
+	// Gemini 用 x-goog-api-key；其余协议 Bearer。
 	switch protocol {
 	case "anthropic":
 		switch {
-		case input.Type == "oauth":
-			spec.Auth.Strategy = upstreamenvelope.AuthOAuth
-		case input.ProtocolProfileID == "profile_glm_coding_anthropic_v1":
+		case input.ProtocolProfileID == "profile_glm_coding_anthropic_v1",
+			input.ProtocolProfileID == "profile_moonshot_anthropic_v1":
 			spec.Auth.Strategy = upstreamenvelope.AuthBearer
 		default:
 			spec.Auth.Strategy = upstreamenvelope.AuthAnthropicAPIKey
 		}
 	case "gemini":
-		switch {
-		case codeAssist:
-			// Code Assist 线真相恒 SSE：请求改道 /v1internal:streamGenerateContent?alt=sse
-			//（wrapGeminiCodeAssist 承担路径与三字段包装，project 经 Spec.Project），
-			// Accept 必须按流式端点解析，不看账户配置模式名（responses/json
-			// 模式名仅是账户配置，jobs 侧记录不变）。Accept 现状即纯流式。
-			spec.Auth.Strategy = upstreamenvelope.AuthOAuth
-			spec.Adapter = upstreamenvelope.AdapterGeminiCodeAssist
-			spec.Project = input.OAuthProjectID
-			spec.EndpointMode = upstreamenvelope.ModeGenerateContentSSE
-			if value := strings.TrimSpace(input.OAuthQuotaProjectID); value != "" {
-				spec.Auth.ExtraHeaders["x-goog-user-project"] = value
-			}
-		case input.Type == "google_oauth":
-			// §4.1 口径统一（W4 跨包裁决，与 F2 同规）：google_oauth 非 Code
-			// Assist 按 AuthOAuth 解析——认证头不变（Bearer + 配额项目），SSE
-			// Accept 从 api-key 双 accept 收敛为纯流式（W3 曾按 AuthBearer 保
-			// 双 accept 留现状，W4 统一）。
-			spec.Auth.Strategy = upstreamenvelope.AuthOAuth
-			if value := strings.TrimSpace(input.OAuthQuotaProjectID); value != "" {
-				spec.Auth.ExtraHeaders["x-goog-user-project"] = value
-			}
-		default:
-			spec.Auth.Strategy = upstreamenvelope.AuthGeminiAPIKey
-		}
+		spec.Auth.Strategy = upstreamenvelope.AuthGeminiAPIKey
 	default:
-		if input.Type == "oauth" {
-			spec.Auth.Strategy = upstreamenvelope.AuthOAuth
-		} else {
-			spec.Auth.Strategy = upstreamenvelope.AuthBearer
-		}
+		spec.Auth.Strategy = upstreamenvelope.AuthBearer
 	}
 	switch {
-	case oauthCodex:
-		// A 形态（OAuth Codex，§9.1-A）：固定上游 + 强制 SSE + BudgetNone +
-		// 身份单源（调用方每次请求生成，§9.3）。行为变化属 §9.1 裁决：恒
-		// SSE + stream:true + 删 max_output_tokens + 新增身份头集合（原 A
-		// 形态无身份头，与 F3 W2 接线同构）。chatgpt-account-id 是 OAuth
-		// 账户专用伴随头，经 Auth.ExtraHeaders 注入（现状条件保留）。
-		identity, err := newCodexIdentity()
-		if err != nil {
-			return nil, err
-		}
-		spec.Adapter = upstreamenvelope.AdapterOpenAIOAuthCodex
-		spec.CodexIdentity = identity
-		spec.Budget = upstreamenvelope.BudgetNone
-		if accountID := strings.TrimSpace(input.OAuthAccountID); accountID != "" {
-			spec.Auth.ExtraHeaders["ChatGPT-Account-Id"] = accountID
-		}
 	case codexCompatibility:
-		// B 形态（codex_responses 兼容画像，§9.1-B）：保留档案预算字段
-		//（不继承 A 的 BudgetNone 例外）；身份头/Lite 头/client_metadata/
-		// prompt_cache_key 全由 Build 依同一份 Spec.CodexIdentity 承担
-		//（§9.3 单源，替代原 applyCodexResponsesCompatibility +
-		// applyCodexProbeHeaders 两段构造）。
+		// B 形态（codex_responses 兼容画像，§9.1-B）：保留档案预算字段；
+		// 身份头/Lite 头/client_metadata/prompt_cache_key 全由 Build 依同一份
+		// Spec.CodexIdentity 承担（§9.3 单源）。
 		identity, err := newCodexIdentity()
 		if err != nil {
 			return nil, err
@@ -495,8 +431,8 @@ func buildProbeRequest(ctx context.Context, base *url.URL, input Input, token st
 		spec.CodexIdentity = identity
 		spec.Budget = upstreamenvelope.BudgetBounded(upstreamenvelope.DefaultProbeOutputTokens)
 	default:
-		// C 形态与 Code Assist：预算按 catalog 条目解析（F4 既有文本预算
-		// 语义 1024；images/interactions 契约无预算字段返回 none，不伪造兜底）。
+		// C 形态：预算按 catalog 条目解析（F4 既有文本预算语义 1024；
+		// images/interactions 契约无预算字段返回 none，不伪造兜底）。
 		budget, err := upstreamenvelope.ResolveBudgetPolicy(spec.EndpointMode, "", spec.Adapter)
 		if err != nil {
 			return nil, err
@@ -512,27 +448,9 @@ func buildProbeRequest(ctx context.Context, base *url.URL, input Input, token st
 	// 请求保持沉默（upstreamidentity 契约），不会覆盖身份头。
 	upstreamidentity.ApplySystemClientHeaders(request.Header, upstreamidentity.Input{
 		ProviderProtocolProfileID: input.ProtocolProfileID,
-		CredentialType:            input.Type,
-		OAuthType:                 input.OAuthType,
 		UpstreamHostname:          request.URL.Hostname(),
 	})
 	return request, nil
-}
-
-// isOAuthCodexForm 判定 A 形态账户输入（OAuth Codex，§9.1-A）：oauth + 空
-// profile（GPT 泛化）或 profile_gpt_openai_v1 + responses 模式。协议由
-// isSupportedDirectProfile 保证为 openai。请求构造与响应评分共用本判定。
-func isOAuthCodexForm(input Input) bool {
-	return input.Type == "oauth" &&
-		(input.ProtocolProfileID == "" || input.ProtocolProfileID == "profile_gpt_openai_v1") &&
-		(input.EndpointMode == "responses_json" || input.EndpointMode == "responses_sse")
-}
-
-// isCodeAssistForm 判定 Gemini Code Assist / Google One 形态输入（§9.1）：
-// 请求恒改道 :streamGenerateContent?alt=sse，响应恒按 Gemini SSE 解析。
-func isCodeAssistForm(input Input) bool {
-	return input.Provider == "gemini" && input.Type == "google_oauth" &&
-		(input.OAuthType == "code_assist" || input.OAuthType == "google_one")
 }
 
 // newCodexIdentity 生成一次 Codex 形态请求的身份值（信封统一设计 §9.3 身份
@@ -630,17 +548,9 @@ func decryptToken(secret string, envelope CredentialEnvelope) (string, error) {
 
 func verifyResponse(input Input, challenge probeChallenge, body []byte) error {
 	// 评分跟随请求编码形态（§9.4 2026-10-12 W3 裁决，与 buildProbeRequest
-	// 共用形态判定单源）：Code Assist 恒改道 :streamGenerateContent?alt=sse，
-	// A 形态（OAuth Codex）恒 SSE（§9.1）——两者响应统一按 SSE 解析，与 F3
-	// 同构；responses_json/responses_sse、generate_content_json/_sse 为账户
-	// 配置模式名，不改变业务检测语义。解析选择按请求形态确定，禁止
-	// "先试 JSON 失败再试 SSE" 的 fallback。
-	if isCodeAssistForm(input) {
-		return verifyGeminiSSE(challenge, body)
-	}
-	if isOAuthCodexForm(input) {
-		return verifyResponsesSSE(challenge, body)
-	}
+	// 共用形态判定单源）：responses_json/responses_sse、
+	// generate_content_json/_sse 为账户配置模式名，不改变业务检测语义。
+	// 解析选择按请求形态确定，禁止 "先试 JSON 失败再试 SSE" 的 fallback。
 	switch input.EndpointMode {
 	case "responses_sse":
 		return verifyResponsesSSE(challenge, body)

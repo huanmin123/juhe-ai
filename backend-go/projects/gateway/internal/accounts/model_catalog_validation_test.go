@@ -17,6 +17,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 // ---- fake catalog port（测试本地形状；生产接口已退役） ----
@@ -100,12 +102,12 @@ func requestOverrideNormalize(extra Credentials, context *EndpointModeDefaultCon
 	for key, value := range extra {
 		merged[key] = value
 	}
-	return NormalizeAccountCredentialsForWrite("api_key", merged, context)
+	return NormalizeAccountCredentialsForWrite(merged, context)
 }
 
 func TestRequestOverrideFamilyDomainArms(t *testing.T) {
-	anthropic := &EndpointModeDefaultContext{ProviderCode: "anthropic", ProtocolCode: "anthropic", ProtocolVersion: "v1"}
-	gemini := &EndpointModeDefaultContext{ProviderCode: "gemini", ProtocolCode: "gemini", ProtocolVersion: "v1beta"}
+	anthropic := &EndpointModeDefaultContext{ProviderCode: "anthropic", Preset: contracts.PresetAnthropicV1}
+	gemini := &EndpointModeDefaultContext{ProviderCode: "gemini", Preset: contracts.PresetGeminiNativeV1Beta}
 	gpt := w13gOpenAIContext("gpt")
 
 	// anthropic 族：思考级别全集 low..max，xhigh 可配；服务等级为空集，
@@ -172,7 +174,7 @@ func TestRequestOverrideFamilyDomainArms(t *testing.T) {
 }
 
 func TestRequestOverrideGeminiInteractionsOnlyGuard(t *testing.T) {
-	gemini := &EndpointModeDefaultContext{ProviderCode: "gemini", ProtocolCode: "gemini", ProtocolVersion: "v1beta"}
+	gemini := &EndpointModeDefaultContext{ProviderCode: "gemini", Preset: contracts.PresetGeminiNativeV1Beta}
 	// Interactions-only（端点能力显式声明且不含 GenerateContent）+ 覆盖字段
 	// → 400，文案逐字保留（守卫自 2026-10-18 起收拢在写入面归一化执行）。
 	_, err := requestOverrideNormalize(Credentials{
@@ -238,15 +240,11 @@ func TestPatchRequestOverridesFamilyDomainWiring(t *testing.T) {
 	//（模型测试账户不允许悬空引用），与目录门禁无关；§2.1 三件套原子性要求
 	// 三字段同时提交。
 	newCheckModel := "gpt-4o"
-	newCheckPreset := "gpt_openai_v1"
-	newCheckMode := "chat_json"
 	if _, err := store.Patch(context.Background(), created.ID, PatchInput{
-		ExpectedConfigRevision:          1,
-		SupportedModelItems:             testExactSupportItems("gpt-4o"),
-		SupportedModelsPresent:          true,
-		HealthCheckConnectionPresetCode: &newCheckPreset,
-		HealthCheckEndpointMode:         &newCheckMode,
-		HealthCheckModel:                &newCheckModel,
+		ExpectedConfigRevision: 1,
+		SupportedModelItems:    testExactSupportItems("gpt-4o"),
+		SupportedModelsPresent: true,
+		HealthCheckModel:       &newCheckModel,
 	}, scope); err != nil {
 		t.Fatalf("目录未声明档位不得拦截既有覆盖：%v", err)
 	}
@@ -350,25 +348,16 @@ func catalogWiringCreateInput(name string, credentials Credentials, supportedMod
 	if len(supportedModels) > 0 {
 		healthModel = supportedModels[0]
 	}
-	healthMode := "chat_json"
-	healthPreset := "gpt_openai_v1"
 	return CreateInput{
 		ProviderCode:        "gpt",
 		Name:                name,
-		AccountType:         "api_key",
+		ProtocolFamily:      "openai",
+		BaseURL:             "https://api.openai.com/v1",
 		Credentials:         merged,
 		SupportedModelItems: testExactSupportItems(supportedModels...),
 		ModelMappings:       mappings,
 		Status:              CreationStatus{Status: "active", SkipInitialHealthCheck: true, Schedulable: true},
-		Connections: []ConnectionInput{{
-			ConnectionPresetCode: healthPreset,
-			BaseURL:              "https://api.openai.com/v1",
-			EndpointModes:        []string{"chat_json", "chat_sse"},
-			Enabled:              true,
-		}},
-		HealthCheckConnectionPresetCode: &healthPreset,
-		HealthCheckEndpointMode:         &healthMode,
-		HealthCheckModel:                &healthModel,
+		HealthCheckModel:    &healthModel,
 	}
 }
 
@@ -499,20 +488,12 @@ func TestCreateWiresSupportedModelsCatalogAssertion(t *testing.T) {
 // gpt_openai_v1 形态（catalog wiring 测试臂使用；B1 断点批）。检查模型取
 // 载荷支持模型首个（缺失时回退 gpt-4o-mini，两模型均在夹具 models 种子内）。
 func b1SetGenericConnections(input *CreateInput, baseURL string) {
-	preset := "gpt_openai_v1"
-	mode := "chat_json"
 	model := "gpt-4o-mini"
 	if len(input.SupportedModelItems) > 0 {
 		model = input.SupportedModelItems[0].Model
 	}
-	input.Connections = []ConnectionInput{{
-		ConnectionPresetCode: preset,
-		BaseURL:              baseURL,
-		EndpointModes:        []string{"chat_json", "chat_sse"},
-		Enabled:              true,
-	}}
-	input.HealthCheckConnectionPresetCode = &preset
-	input.HealthCheckEndpointMode = &mode
+	input.ProtocolFamily = "openai"
+	input.BaseURL = baseURL
 	input.HealthCheckModel = &model
 }
 

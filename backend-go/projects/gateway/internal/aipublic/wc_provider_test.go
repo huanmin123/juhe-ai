@@ -176,8 +176,8 @@ func TestWCProviderDetailBasic(t *testing.T) {
 		profile["enabled"] != true {
 		t.Fatalf("profile 投影: %v", profile)
 	}
-	if accountTypes := profile["accountTypes"].([]any); len(accountTypes) != 2 || accountTypes[0] != "api_key" {
-		t.Fatalf("accountTypes: %v", profile["accountTypes"])
+	if profile["protocolFamily"] != "openai" {
+		t.Fatalf("profile.protocolFamily: %v", profile["protocolFamily"])
 	}
 	if capabilities := profile["capabilities"].([]any); len(capabilities) != 1 || capabilities[0] != "openai_v1" {
 		t.Fatalf("capabilities: %v", profile["capabilities"])
@@ -382,8 +382,8 @@ func TestWCProviderMockFamily(t *testing.T) {
 		profile["enabled"] != true {
 		t.Fatalf("mock basic profile: %v", profile)
 	}
-	if accountTypes := profile["accountTypes"].([]any); len(accountTypes) != 1 || accountTypes[0] != "api_key" {
-		t.Fatalf("mock basic accountTypes: %v", profile["accountTypes"])
+	if profile["protocolFamily"] != "openai" {
+		t.Fatalf("mock basic protocolFamily: %v", profile["protocolFamily"])
 	}
 	if families := profile["endpointFamilies"].([]any); len(families) != 1 {
 		t.Fatalf("mock basic endpointFamilies: %v", profile["endpointFamilies"])

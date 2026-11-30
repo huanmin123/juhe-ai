@@ -16,7 +16,6 @@ func t91AdmissionAccount(revision int64) gatewayruntimecache.OpenAIAccountSecret
 	revisionValue := revision
 	return gatewayruntimecache.OpenAIAccountSecret{
 		ID:               "a-t91",
-		Type:             "api_key",
 		Status:           "active",
 		APIKey:           "key-a-t91",
 		ProtocolCode:     "openai",

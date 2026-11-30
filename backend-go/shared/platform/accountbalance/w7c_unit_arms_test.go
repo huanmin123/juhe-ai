@@ -334,22 +334,21 @@ func TestW7CValidateCapabilityArms(t *testing.T) {
 	if decision, err := ValidateCapability(CapabilityInput{AuthorizedInstance: true}, false); err != nil || decision.Enabled {
 		t.Fatalf("authorized disabled: %#v %v", decision, err)
 	}
-	if _, err := ValidateCapability(CapabilityInput{Type: "oauth"}, true); err == nil || !strings.Contains(err.Error(), "仅支持 API Key") {
-		t.Fatalf("non api key: %v", err)
-	}
+	// 非 API Key 账户拒绝臂已随账户类型维度退场删除
+	//（PLAN-20261130T030430596Z）。
 	decision, err := ValidateCapability(CapabilityInput{
-		Type: "api_key", Credentials: map[string]any{"api_keys": []any{"k1", "k2"}},
+		Credentials: map[string]any{"api_keys": []any{"k1", "k2"}},
 	}, true)
 	if err != nil || !decision.AutoDisabledForMultipleKeys {
 		t.Fatalf("multi key: %#v %v", decision, err)
 	}
-	if decision, err := ValidateCapability(CapabilityInput{Type: "api_key", Credentials: map[string]any{}}, false); err != nil || decision.Enabled {
+	if decision, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{}}, false); err != nil || decision.Enabled {
 		t.Fatalf("disabled: %#v %v", decision, err)
 	}
-	if _, err := ValidateCapability(CapabilityInput{Type: "api_key", Credentials: map[string]any{}}, true); err == nil || !strings.Contains(err.Error(), "一个有效的 API Key") {
+	if _, err := ValidateCapability(CapabilityInput{Credentials: map[string]any{}}, true); err == nil || !strings.Contains(err.Error(), "一个有效的 API Key") {
 		t.Fatalf("no key: %v", err)
 	}
-	decision, err = ValidateCapability(CapabilityInput{Type: "api_key", Credentials: map[string]any{"api_key": " solo "}}, true)
+	decision, err = ValidateCapability(CapabilityInput{Credentials: map[string]any{"api_key": " solo "}}, true)
 	if err != nil || !decision.Enabled || decision.AutoDisabledForMultipleKeys {
 		t.Fatalf("enabled single key: %#v %v", decision, err)
 	}
@@ -445,11 +444,8 @@ func TestW7CCandidateToInputArms(t *testing.T) {
 	if _, err := noSystem.ToInput(TriggerPeriodic, now, time.Minute); err == nil {
 		t.Fatal("missing system account must fail")
 	}
-	oauth := candidate
-	oauth.Type = "oauth"
-	if _, err := oauth.ToInput(TriggerPeriodic, now, time.Minute); err == nil {
-		t.Fatal("non api key must fail")
-	}
+	// 非 API Key 账户拒绝臂已随账户类型维度退场删除
+	//（PLAN-20261130T030430596Z）。
 	noKeys := candidate
 	noKeys.APIKeyCount = 0
 	noKeys.APIKey.Ciphertext = ""
@@ -518,11 +514,8 @@ func TestW7CInputValidateArms(t *testing.T) {
 	if err := noAccount.Validate(time.Now().UTC()); err == nil {
 		t.Fatal("missing account must fail")
 	}
-	badType := input
-	badType.Type = "oauth"
-	if err := badType.Validate(time.Now().UTC()); err == nil {
-		t.Fatal("bad type must fail")
-	}
+	// 非 API Key 账户类型拒绝臂已随账户类型维度退场删除
+	//（PLAN-20261130T030430596Z）。
 	noTimes := input
 	noTimes.IssuedAt = time.Time{}
 	if err := noTimes.Validate(time.Now().UTC()); err == nil {

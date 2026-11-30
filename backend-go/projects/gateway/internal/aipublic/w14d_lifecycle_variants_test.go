@@ -23,8 +23,8 @@ func TestW14dAccountAddAutoCreatesTargetAndGroup(t *testing.T) {
 
 	body := `{"targetUsername":"w14dbrandnew","targetDisplayName":"新目标","targetGroupName":"自动组","providerCode":"gpt",
 		"name":"acc1","providerProtocolProfileId":"profile_gpt_openai_v1",
-		"type":"api_key","baseUrl":"https://a.example","apiKey":"sk-x",
-		"supportedModels":["gpt-4o-mini"],"status":"active","concurrencyLimit":5,"priority":1,"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://a.example","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`
+		"baseUrl":"https://a.example","apiKey":"sk-x",
+		"supportedModels":["gpt-4o-mini"],"status":"active","concurrencyLimit":5,"priority":1,"healthCheckModel":"gpt-4o-mini"}`
 	status, payload, _ := env.doAuth(http.MethodPost, "/__aipublic__/account/add", body, token)
 	if status != http.StatusCreated {
 		t.Fatalf("auto-created add: %d %v", status, payload)
@@ -48,13 +48,13 @@ func TestW14dAccountAddAutoCreatesTargetAndGroup(t *testing.T) {
 	// The disabled provider renders the verbatim diagnostic.
 	env.seedProvider("off", false)
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14dbrandnew","targetGroupName":"自动组","name":"acc2","providerCode":"gpt","type":"api_key","baseUrl":"https://a.example","providerCode":"off","providerProtocolProfileId":"profile_gpt_openai_v1","apiKey":"sk-x","supportedModels":["m"]}`, token)
+		`{"targetUsername":"w14dbrandnew","targetGroupName":"自动组","name":"acc2","providerCode":"gpt","baseUrl":"https://a.example","providerCode":"off","providerProtocolProfileId":"profile_gpt_openai_v1","apiKey":"sk-x","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest || payload["message"] != "供应商已停用：off" {
 		t.Fatalf("disabled provider: %d %v", status, payload)
 	}
 	// An unknown provider renders the unsupported diagnostic.
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"w14dbrandnew","targetGroupName":"自动组","name":"acc3","providerCode":"gpt","type":"api_key","baseUrl":"https://a.example","providerCode":"mystery","providerProtocolProfileId":"profile_gpt_openai_v1","apiKey":"sk-x","supportedModels":["m"]}`, token)
+		`{"targetUsername":"w14dbrandnew","targetGroupName":"自动组","name":"acc3","providerCode":"gpt","baseUrl":"https://a.example","providerCode":"mystery","providerProtocolProfileId":"profile_gpt_openai_v1","apiKey":"sk-x","supportedModels":["m"]}`, token)
 	if status != http.StatusBadRequest || payload["message"] != "不支持的供应商：mystery" {
 		t.Fatalf("unknown provider: %d %v", status, payload)
 	}

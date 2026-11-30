@@ -21,10 +21,9 @@ import (
 // extra 追加顶层键。
 func manualModeCreatePayload(name, extra string) string {
 	return `{"providerCode":"gpt","name":"` + name +
-		`","type":"api_key","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
+		`","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","credentials":{"api_key":"sk-live-secret-1234567890","base_url":"https://api.openai.com/v1"},` +
 		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],` +
-		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],` +
-		`"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"` +
+		`"healthCheckModel":"gpt-4o-mini"` +
 		extra + `}`
 }
 

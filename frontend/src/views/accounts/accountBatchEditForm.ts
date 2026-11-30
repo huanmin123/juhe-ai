@@ -7,7 +7,6 @@ import type {
   AccountBatchEditRequest,
   AccountGptReasoningEffortOverride,
   AccountGptServiceTierOverride,
-  AccountHealthCheckEndpointMode,
   AccountModelMapping,
   AccountSupportedEndpointMode,
   AccountSupportedModelInput
@@ -32,7 +31,6 @@ import { accountModelMappingProtocolValidationMessage } from './accountModelMapp
 import type { AccountModelMappingProviderProfile } from './accountModelMappingProtocolMatrix'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import { joinProxyCompositeValue, splitProxyCompositeValue } from '@/shared/proxyLabelCache'
-import { accountHealthCheckEndpointModeOptions } from './accountHealthCheckEndpointMode'
 import {
   exactSupportedModelNames,
   intersectSupportedModelInputs,
@@ -58,9 +56,7 @@ export type AccountBatchEditFieldKey =
   | 'responseInspectionRules'
   | 'supportedModels'
   | 'healthCheckModel'
-  | 'healthCheckEndpointMode'
   | 'modelMappings'
-  | 'supportedEndpointModes'
   | 'serviceTierOverride'
   | 'reasoningEffortOverride'
 
@@ -83,9 +79,7 @@ export interface AccountBatchEditForm {
   responseInspectionRules: AccountResponseInspectionRuleForm[]
   supportedModels: AccountSupportedModelInput[]
   healthCheckModel: string
-  healthCheckEndpointMode: AccountHealthCheckEndpointMode
   modelMappings: AccountModelMapping[]
-  supportedEndpointModes: AccountSupportedEndpointMode[]
   serviceTierOverride: AccountGptServiceTierOverride
   reasoningEffortOverride: AccountGptReasoningEffortOverride
 }
@@ -117,9 +111,7 @@ export const accountBatchEditFieldLabels: Record<AccountBatchEditFieldKey, strin
   responseInspectionRules: '响应检查策略',
   supportedModels: '支持模型',
   healthCheckModel: '检查模型',
-  healthCheckEndpointMode: '检查请求形态',
   modelMappings: '账号模型别名',
-  supportedEndpointModes: '上游接口能力',
   serviceTierOverride: '服务等级',
   reasoningEffortOverride: '思考级别'
 }
@@ -145,9 +137,7 @@ export function createAccountBatchEditForm(): AccountBatchEditForm {
     responseInspectionRules: [],
     supportedModels: [],
     healthCheckModel: '',
-    healthCheckEndpointMode: 'chat_sse',
     modelMappings: [],
-    supportedEndpointModes: [],
     serviceTierOverride: '',
     reasoningEffortOverride: ''
   }
@@ -172,16 +162,14 @@ export function accountBatchEditContextFieldsForForm(
   )) {
     fields.add('supportedModels')
   }
-  if (!form.enabled.supportedEndpointModes && (
-    form.enabled.healthCheckEndpointMode
-    || form.enabled.modelMappings
+  // 端点形态不再是用户配置项：仅模型映射与 Gemini 请求覆盖守卫需要读取账户
+  // 现有的允许集（只读上下文，写面由服务端派生）。
+  if (
+    form.enabled.modelMappings
     || ((form.enabled.serviceTierOverride || form.enabled.reasoningEffortOverride)
       && providerCode === 'gemini')
-  )) {
+  ) {
     fields.add('supportedEndpointModes')
-  }
-  if (form.enabled.supportedEndpointModes && !form.enabled.modelMappings) {
-    fields.add('modelMappings')
   }
   return [...fields]
 }
@@ -255,22 +243,9 @@ export function buildAccountBatchEditRequest(
   if (form.enabled.healthCheckModel && !healthCheckModel) {
     return { message: '请选择检查模型' }
   }
-  if (
-    form.enabled.supportedModels
-    && form.enabled.healthCheckModel
-    && !exactSupportedModelNames(supportedModels).includes(healthCheckModel)
-  ) {
-    return { message: '检查模型必须属于本次覆盖的精确支持模型' }
-  }
-  if (form.enabled.supportedEndpointModes && !form.supportedEndpointModes.length) {
-    return { message: '批量覆盖上游接口能力时至少选择一项' }
-  }
-  if (form.enabled.healthCheckEndpointMode) {
-    const endpointModes = form.enabled.supportedEndpointModes
-      ? form.supportedEndpointModes
-      : intersectAccountSupportedEndpointModes(accounts)
-    if (!accountHealthCheckEndpointModeOptions(endpointModes).some((option) => option.value === form.healthCheckEndpointMode)) {
-      return { message: '检查请求形态必须选择全部目标账户已启用的 JSON 或流式请求能力' }
+  if (form.enabled.supportedModels && form.enabled.healthCheckModel) {
+    if (!exactSupportedModelNames(supportedModels).includes(healthCheckModel)) {
+      return { message: '检查模型必须属于本次覆盖的精确支持模型' }
     }
   }
   const invalidMappingIndex = form.enabled.modelMappings
@@ -319,18 +294,11 @@ export function buildAccountBatchEditRequest(
   )
   addUpdate(updates, 'supportedModels', form.enabled.supportedModels, supportedModels)
   addUpdate(updates, 'healthCheckModel', form.enabled.healthCheckModel, healthCheckModel)
-  addUpdate(updates, 'healthCheckEndpointMode', form.enabled.healthCheckEndpointMode, form.healthCheckEndpointMode)
   addUpdate(
     updates,
     'modelMappings',
     form.enabled.modelMappings,
     normalizeAccountModelMappings(form.modelMappings)
-  )
-  addUpdate(
-    updates,
-    'supportedEndpointModes',
-    form.enabled.supportedEndpointModes,
-    [...new Set(form.supportedEndpointModes)]
   )
   addUpdate(updates, 'serviceTierOverride', form.enabled.serviceTierOverride, form.serviceTierOverride)
   addUpdate(updates, 'reasoningEffortOverride', form.enabled.reasoningEffortOverride, form.reasoningEffortOverride)
@@ -351,12 +319,10 @@ function validateBatchAccountModelMappings(
   form: AccountBatchEditForm,
   modelMappingOptions: AccountBatchEditModelMappingOptions
 ): string | undefined {
-  if (!form.enabled.modelMappings && !form.enabled.supportedEndpointModes) return undefined
+  if (!form.enabled.modelMappings) return undefined
   for (const account of accounts) {
-    const mappings = form.enabled.modelMappings ? form.modelMappings : account.modelMappings ?? []
-    const supportedEndpointModes = form.enabled.supportedEndpointModes
-      ? form.supportedEndpointModes
-      : accountSupportedEndpointModes(account)
+    const mappings = form.modelMappings
+    const supportedEndpointModes = accountSupportedEndpointModes(account)
     for (const mapping of mappings) {
       const message = accountModelMappingProtocolValidationMessage({
         sourceEndpointFamily: mapping.sourceEndpointFamily,
@@ -371,22 +337,17 @@ function validateBatchAccountModelMappings(
       if (message) return message
     }
   }
-  if (form.enabled.modelMappings) {
-    const supportedModels = form.enabled.supportedModels
-      ? normalizeSupportedModelInputs(form.supportedModels)
-      : intersectAccountSupportedModels(accounts)
-    const supportedEndpointModes = form.enabled.supportedEndpointModes
-      ? form.supportedEndpointModes
-      : intersectAccountSupportedEndpointModes(accounts)
-    return validateAccountModelMappings(
-      form.modelMappings,
-      supportedModels,
-      supportedEndpointModes,
-      modelMappingOptions.providerProfile ?? accounts[0],
-      { capabilityDomain: modelMappingOptions.capabilityDomain }
-    )
-  }
-  return undefined
+  const supportedModels = form.enabled.supportedModels
+    ? normalizeSupportedModelInputs(form.supportedModels)
+    : intersectAccountSupportedModels(accounts)
+  const supportedEndpointModes = intersectAccountSupportedEndpointModes(accounts)
+  return validateAccountModelMappings(
+    form.modelMappings,
+    supportedModels,
+    supportedEndpointModes,
+    modelMappingOptions.providerProfile ?? accounts[0],
+    { capabilityDomain: modelMappingOptions.capabilityDomain }
+  )
 }
 
 function intersectAccountSupportedModels(accounts: AccountBatchEditContextItem[]): AccountSupportedModelInput[] {

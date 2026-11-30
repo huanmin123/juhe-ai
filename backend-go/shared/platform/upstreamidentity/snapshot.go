@@ -1,7 +1,5 @@
 package upstreamidentity
 
-import "net/http"
-
 // Snapshot 是一次上游请求构造的身份原子快照（上游客户端身份版本覆盖文档
 // 「请求内身份快照（2026-11-06）」节）：Effective* 每次调用独立读取两个原子
 // 层，gateway 60s ticker 与 jobs 设置写入可在同一次上游请求的两次取值之间
@@ -68,22 +66,7 @@ func (s Snapshot) GeminiCLIUserAgent() string {
 	return "GeminiCLI/" + s.GeminiCLIVersion() + " (Windows; AMD64)"
 }
 
-// OverwriteAnthropicOAuthUserAgent 是「同请求多身份值」消费方的接缝：对命中
-// ApplySystemClientHeaders Anthropic 家族 OAuth 分支的输入（matchesAnthropicFamily
-// + credential oauth，同一包内私有判定，不重复家族条件），把 User-Agent 原位
-// 改写为快照派生 UA，使 UA 与同请求 body 版本字段（如 accountprobe 探针的
-// cc_version）同源于同一份快照。调用时序契约：在 ApplySystemClientHeaders
-// 之后调用（该调用已按既有语义落齐 anthropic-beta、x-stainless-* 等无版本段
-// 的其余身份头，本方法不改）；调用方已设置显式 User-Agent（ApplySystemClientHeaders
-// 对其沉默、Anthropic 分支未执行）时，调用方必须跳过本方法以维持「不覆盖调用方
-// 身份」契约。未命中分支的输入保持沉默。
-func (s Snapshot) OverwriteAnthropicOAuthUserAgent(headers http.Header, input Input) {
-	if headers == nil {
-		return
-	}
-	if !matchesAnthropicFamily(normalized(input.ProviderCode), normalized(input.ProviderProtocolProfileID)) ||
-		normalized(input.CredentialType) != "oauth" {
-		return
-	}
-	headers.Set("User-Agent", s.ClaudeCodeUserAgent())
-}
+// OverwriteAnthropicOAuthUserAgent 已随 OAuth 账户形态退场删除
+//（PLAN-20261130T030430596Z）：账户只剩 API Key 一种形态，Anthropic 家族
+// API Key 系统请求不注入任何客户端身份（BUG-0201），不再存在需要按快照
+// 改写 UA 的 OAuth 分支。

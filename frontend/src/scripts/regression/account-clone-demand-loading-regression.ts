@@ -79,7 +79,7 @@ assert.doesNotMatch(
 )
 assert.equal((loaderSource.match(/function parseAccountApiKeyStrategy\(/g) ?? []).length, 1, 'API Key 策略解析函数只能定义一处')
 
-const defaults = defaultAccountForm('gpt', 'api_key', providers)
+const defaults = defaultAccountForm('gpt', 'openai', providers)
 const context: AccountCloneContext = {
   id: 'account-clone-source',
   configRevision: 7,
@@ -89,7 +89,6 @@ const context: AccountCloneContext = {
   protocolVersion: 'v1',
   name: '克隆来源账户',
   notes: '只复制表单配置',
-  type: 'api_key',
   status: 'active',
   credentialOptions: {
     api_key_count: 2,
@@ -98,12 +97,7 @@ const context: AccountCloneContext = {
     base_url: 'https://api.openai.com/v1',
     supported_endpoint_modes: ['responses_json', 'responses_sse'],
     service_tier_override: 'priority',
-    reasoning_effort_override: 'high',
-    client_id: 'clone-client-id',
-    quota_project_id: 'clone-quota-project',
-    oauth_type: 'ai_studio',
-    tier_id: 'aistudio_paid',
-    project_id: 'clone-project-id'
+    reasoning_effort_override: 'high'
   },
   concurrencyLimit: 12,
   rpmLimit: 0,
@@ -140,14 +134,7 @@ assert.equal(loaded.patch.apiKey, '')
 assert.deepEqual(loaded.patch.apiKeys, ['', ''])
 assert.equal(loaded.patch.apiKeyStrategy, 'weighted_round_robin')
 assert.deepEqual(loaded.patch.apiKeyWeights, [3, 7])
-assert.equal(loaded.patch.accessToken, '')
-assert.equal(loaded.patch.refreshToken, '')
-assert.equal(loaded.patch.googleClientId, 'clone-client-id')
-assert.equal(loaded.patch.googleClientSecret, '')
-assert.equal(loaded.patch.googleQuotaProjectId, 'clone-quota-project')
-assert.equal(loaded.patch.oauthType, 'ai_studio')
-assert.equal(loaded.patch.tierId, 'aistudio_paid')
-assert.equal(loaded.patch.projectId, 'clone-project-id')
+assert.equal(loaded.patch.protocolFamily, 'openai')
 assert.equal(loaded.patch.status, 'active')
 assert.equal(loaded.patch.serviceTierOverride, 'priority')
 assert.equal(loaded.patch.reasoningEffortOverride, 'high')
@@ -200,14 +187,13 @@ assert.equal(roundRobinSavePayload.credentials.api_key_strategy, 'round_robin', 
 // registry 投影；前端原样装载，不再用回显 preset 反查档案。后端缺投影时保持
 // 空身份，由保存校验 fail-closed，不得回落供应商默认档案（OpenSpeech 会被
 // defaultValue ark 组合校验拒绝）。
-const mediaDefaults = defaultAccountForm('volcengine', 'api_key', providers)
+const mediaDefaults = defaultAccountForm('volcengine', 'media', providers)
 const mediaContext: AccountCloneContext = {
   ...context,
   id: 'account-clone-media-source',
   providerCode: 'volcengine',
   providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
   connectionPresetCode: 'volcengine_openspeech',
-  type: 'api_key',
   clientCompatibility: 'openai_standard',
   supportedModels: [{ model: 'seed-tts-2.0', matchMode: 'exact' }],
   healthCheckModel: 'seed-tts-2.0',

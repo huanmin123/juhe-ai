@@ -17,8 +17,7 @@ import {
 import { canTestAccount } from '../../views/accounts/accountRules'
 import {
   accountEndpointModeLabel,
-  accountTestEndpointModesForModel,
-  validateAccountEndpointModes
+  accountTestEndpointModesForModel
 } from '../../views/accounts/accountEndpointModes'
 
 const openAIAccount = accountFixture({
@@ -105,56 +104,12 @@ assertDeepEqual(
   ['responses_sse', 'responses_json'],
   '模型协议选择只能来自目录能力，不能根据模型名猜测 Images（流式优先）'
 )
-assertFalse(
-  accountTestEndpointModesForModel({ ...openAIAccount, type: 'oauth' }, undefined, { supportedApiProtocols: ['images'] }).includes('images_json'),
-  'OAuth 账户没有 Images API Key 探针能力，不得显示 Images API'
-)
 
 assertTrue(canTestAccount(openAIAccount), 'OpenAI v1 正常账户应可测试')
 assertTrue(canTestAccount(anthropicAccount), 'Anthropic API Key 正常账户应可测试')
 assertTrue(canTestAccount(geminiAccount), 'Gemini API Key 正常账户应可测试')
 assertTrue(canTestAccount(geminiOpenAIChatAccount), 'Gemini OpenAI Chat API Key 正常账户应可测试')
 assertFalse(canTestAccount(unsupportedAccount), '未支持协议账户应不可测试')
-
-assertEqual(
-  validateAccountEndpointModes({ modes: [], type: 'api_key' }),
-  '请至少选择一项上游接口能力',
-  '空 endpoint mode 校验必须使用上游接口能力文案'
-)
-assertEqual(
-  validateAccountEndpointModes({
-    modes: ['responses_json'],
-    allowedModes: ['chat_json', 'chat_sse'],
-    type: 'api_key'
-  }),
-  '当前供应商协议不支持上游接口能力：Responses API (JSON)',
-  '供应商 endpoint mode 校验必须使用上游接口能力文案'
-)
-assertEqual(
-  validateAccountEndpointModes({ modes: ['chat_json', 'messages_json'], type: 'api_key' }),
-  '不同协议的上游接口能力不能混选',
-  '跨协议 endpoint mode 校验必须使用上游接口能力文案'
-)
-assertEqual(
-  validateAccountEndpointModes({ modes: ['chat_json'], type: 'oauth' }),
-  'OAuth 账户上游接口能力只能选择 Responses API (JSON) 或 Responses API (Streaming)',
-  'OAuth endpoint mode 校验必须使用上游接口能力文案'
-)
-assertEqual(
-  validateAccountEndpointModes({ modes: ['message_token_counting'], type: 'api_key' }),
-  'Anthropic 账户上游接口能力至少需要启用 Messages API (JSON) 或 Messages API (Streaming)',
-  'Anthropic 必选 endpoint mode 校验必须使用上游接口能力文案'
-)
-assertEqual(
-  validateAccountEndpointModes({ modes: ['count_tokens'], type: 'api_key' }),
-  'Gemini 上游接口能力至少需要启用 generateContent (JSON)、streamGenerateContent (SSE) 或 Interactions',
-  'Gemini 必选 endpoint mode 校验必须使用上游接口能力文案'
-)
-assertEqual(
-  validateAccountEndpointModes({ modes: ['responses_json'], type: 'oauth' }),
-  'OAuth 账户上游接口能力必须启用 Responses API (Streaming)',
-  'OAuth 流式 endpoint mode 校验必须使用上游接口能力文案'
-)
 
 assertTrue(isGatewaySupportedTestSelection(anthropicAccount), 'Anthropic 单账户选择应允许加载作用域默认模型信息')
 assertTrue(isGatewaySupportedTestSelection(geminiAccount), 'Gemini 单账户选择应允许加载作用域默认模型信息')
@@ -188,7 +143,6 @@ function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary
     protocolCode: 'openai',
     protocolVersion: 'v1',
     name: '协议测试账户',
-    type: 'api_key',
     credentials: {},
     status: 'active',
     concurrencyLimit: 1,

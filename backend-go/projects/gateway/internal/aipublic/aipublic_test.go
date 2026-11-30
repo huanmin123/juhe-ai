@@ -304,7 +304,7 @@ func TestAIPublicMockToken(t *testing.T) {
 	}
 
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add",
-		`{"targetUsername":"someone","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"p1","name":"n1","type":"api_key","baseUrl":"https://x","apiKey":"sk"}`, token)
+		`{"targetUsername":"someone","targetGroupName":"福利","providerCode":"gpt","providerProtocolProfileId":"p1","name":"n1","baseUrl":"https://x","apiKey":"sk"}`, token)
 	if status != 200 {
 		t.Fatalf("mock account add: %d %v", status, payload)
 	}
@@ -709,15 +709,15 @@ func TestAIPublicAccountLifecycle(t *testing.T) {
 	// 账户支持模型不能为空.
 	status, payload, _ := env.doAuth(http.MethodPost, "/__aipublic__/account/add",
 		`{"targetUsername":"welfare","targetGroupName":"福利","providerCode":"gpt",`+
-			`"providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点A","type":"api_key",`+
+			`"providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点A",`+
 			`"baseUrl":"https://a.example","apiKey":"sk-a"}`, token)
 	if status != 400 || payload["message"] != "账户支持模型不能为空，请至少选择一个该 Base URL 支持的模型" {
 		t.Fatalf("missing models: %d %v", status, payload)
 	}
 	addBody := `{"targetUsername":"welfare","targetGroupName":"福利","providerCode":"gpt",` +
-		`"providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点A","type":"api_key",` +
+		`"providerProtocolProfileId":"profile_gpt_openai_v1","name":"站点A",` +
 		`"baseUrl":"https://a.example","apiKey":"sk-a","supportedModels":["gpt-4o-mini"],` +
-		`"concurrencyLimit":10,"priority":3,"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://a.example","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}`
+		`"concurrencyLimit":10,"priority":3,"healthCheckModel":"gpt-4o-mini"}`
 	status, payload, _ = env.doAuth(http.MethodPost, "/__aipublic__/account/add", addBody, token)
 	if status != 201 {
 		t.Fatalf("account add: %d %v", status, payload)

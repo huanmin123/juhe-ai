@@ -106,22 +106,17 @@ func TestW7CManualDiagnosticsDispatch(t *testing.T) {
 		t.Fatalf("single key observation: %+v", observation)
 	}
 
-	// oauth views carry no key entries: the single-credential arm must probe
-	// via SelectedAPIKey（Node 等价：runAccountApiKeyPoolTestIfNeeded 对非
-	// api_key 账户返回 undefined，回落 testOpenAIAccountWithDiagnosticRetries，
-	// 凭据由网关链路按账户类型解析为 OAuth access token，不要求 API Key）。
-	// 非 codex/gpt 档案,保持普通探针形态(不进入 A 形态固定上游)。
-	oauthView := probeView(server.URL)
-	oauthView.Type = "oauth"
-	oauthView.ProviderProtocolProfileID = ""
-	oauthView.APIKeyEntries = nil
-	oauthView.SelectedAPIKey = "oauth-token"
-	observation, attempts, err = service.ManualDiagnostics(ctx, oauthView, false)
+	// 视图无 Key 池条目时，单凭据臂回落到 SelectedAPIKey（默认凭据）探活。
+	fallbackView := probeView(server.URL)
+	fallbackView.ProviderProtocolProfileID = ""
+	fallbackView.APIKeyEntries = nil
+	fallbackView.SelectedAPIKey = "fallback-token"
+	observation, attempts, err = service.ManualDiagnostics(ctx, fallbackView, false)
 	if err != nil || observation == nil || !observation.Result.Success || attempts != nil {
-		t.Fatalf("oauth diagnostics: %+v %v", observation, err)
+		t.Fatalf("fallback diagnostics: %+v %v", observation, err)
 	}
-	if seenAuthorization != "Bearer oauth-token" {
-		t.Fatalf("oauth credential must reach upstream: %q", seenAuthorization)
+	if seenAuthorization != "Bearer fallback-token" {
+		t.Fatalf("fallback credential must reach upstream: %q", seenAuthorization)
 	}
 
 	// A view with neither entries nor a selected credential fails closed as a

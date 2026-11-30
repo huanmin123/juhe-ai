@@ -60,7 +60,6 @@
       @update:system-account-id="filters.systemAccountId = $event"
       @update:system-account-selection="filters.systemAccount = $event"
       @update:tag-ids="filters.tagIds = $event"
-      @update:type="handleAccountTypeFilterChange"
     >
       <template #actions>
         <TableColumnManager
@@ -214,7 +213,7 @@
       v-model:error-policy-rules="accountErrorPolicyRules"
       :inherited-error-policy-rules="inheritedErrorPolicyRules"
       v-model:response-inspection-rules="accountResponseInspectionRules"
-      :account-type-choices="accountTypeChoices"
+      :protocol-choices="protocolChoices"
       :account-counts="providerAccountCounts"
       :capability-domain="capabilityDomain"
       :validation-failure="lastValidationFailure"
@@ -222,18 +221,11 @@
       :api-key-runtime-loading="accountApiKeyRuntimeLoading"
       :api-key-test-details="apiKeyTestDetails"
       :authorized-editing="editingAuthorizedAccount"
-      :auth-loading="authLoading"
-      :auth-result="authResult"
       :base-url-placeholder="accountBaseUrlPlaceholder"
       :balance-query-can-run="form.balanceQueryEnabled"
       :balance-query-loading="balanceQueryTesting"
       :confirm-loading="modalConfirmLoading"
-      :connector-credential-fields="connectorCredentialFields"
-      :connector-credential-fields-error="connectorCredentialFieldsError"
-      :connector-credential-fields-loaded="connectorCredentialFieldsLoaded"
-      :connector-credential-fields-loading="connectorCredentialFieldsLoading"
-      :retry-connector-credential-fields="retryConnectorCredentialFields"
-      :credential-title="selectedAccountTypeTitle"
+      :credential-title="selectedProtocolTitle"
       :editing="Boolean(editingId)"
       :cloning="Boolean(cloningSourceId)"
       :account-detail="editingAccountDetail"
@@ -246,13 +238,9 @@
       :tag-options="accountTagOptions"
       :tag-options-loading="accountTagOptionsLoading"
       :deleting-tag-id="deletingAccountTagId"
-      :has-account-type="hasAccountType"
+      :has-account-identity="hasAccountIdentity"
       :is-api-key-form="isApiKeyForm"
       :is-management-view="isManagementView"
-      :is-anthropic-o-auth-form="isAnthropicOAuthForm"
-      :is-o-auth-form="isOAuthForm"
-      :is-token-credential-form="isTokenCredentialForm"
-      :is-open-a-i-o-auth-form="isOpenAIOAuthForm"
       :loading="accountEditDetailLoading"
       :mapping-source-model-options="mappingSourceModelOptions"
       :mapping-source-model-options-truncated="mappingSourceModelOptionsTruncated"
@@ -274,10 +262,8 @@
       :test-loading="accountEditTestLoading"
       :title="modalTitle"
       @cancel="handleModalCancel"
-      @copy-auth-url="copyText"
       @delete-tag="deleteAccountTag"
       @load-api-key-runtime="loadAccountApiKeyRuntimeDetails"
-      @generate-auth-url="generateOAuthUrl"
       @group-options-dropdown="handleGroupOptionsDropdown"
       @group-options-search="handleGroupOptionsSearch"
       @model-options-open="handleAccountModelOptionsOpen"
@@ -288,10 +274,9 @@
       @advanced-open="loadAdvancedAccountDetail"
       @balance-query="queryBalanceFromEdit"
       @ok="saveAccount"
-      @open-auth-url="openAuthUrl"
       @select-provider="selectProvider"
       @test="testAccountFromEditModal"
-      @select-type-choice="selectAccountTypeChoice"
+      @select-protocol="selectProtocol"
       @tag-options-dropdown="handleAccountTagOptionsDropdown"
     />
 
@@ -305,22 +290,6 @@
       :source-account="trafficMigrationSourceAccount"
       :target-options="trafficMigrationTargetOptions"
       @save="saveTrafficMigration"
-    />
-
-    <AccountReauthorizeModal
-      v-if="reauthorizeModalOpen"
-      v-model:open="reauthorizeModalOpen"
-      :account="reauthorizingAccount"
-      :auth-loading="reauthorizeAuthLoading"
-      :auth-result="reauthorizeAuthResult"
-      :is-management-view="isManagementView"
-      :form="reauthorizeForm"
-      :saving="reauthorizeSaving"
-      @cancel="closeReauthorizeModal"
-      @copy-auth-url="copyText"
-      @generate-auth-url="generateReauthorizeOAuthUrl"
-      @open-auth-url="openReauthorizeAuthUrl"
-      @save="saveReauthorize"
     />
   </a-card>
 </template>
@@ -391,7 +360,6 @@ import { accountOperationScopeParams, accountOperationSystemAccountId } from './
 import { mergeAuthorizedDispatchMutation } from './accountListMutations'
 import type { AuthorizedAccountDispatchPayload } from '@/api/domains/accounts'
 import { buildAccountBalancePayload, formatAccountBalance } from './accountBalanceQuery'
-import { useAccountReauthorize } from './useAccountReauthorize'
 import { useAccountRemovalActions } from './useAccountRemovalActions'
 import { useAccountSelectionActions } from './useAccountSelectionActions'
 import { useAccountTestModal } from './useAccountTestModal'
@@ -406,7 +374,6 @@ import {
 
 const AccountImportModal = defineAsyncComponent(() => import('./AccountImportModal.vue'))
 const AccountBatchEditModal = defineAsyncComponent(() => import('./AccountBatchEditModal.vue'))
-const AccountReauthorizeModal = defineAsyncComponent(() => import('./AccountReauthorizeModal.vue'))
 const AccountTestModal = defineAsyncComponent(() => import('./AccountTestModal.vue'))
 const AccountTrafficMigrationModal = defineAsyncComponent(() => import('./AccountTrafficMigrationModal.vue'))
 
@@ -1048,15 +1015,9 @@ const {
   apiKeyTestDetails,
   accountTagOptions,
   accountTagOptionsLoading,
-  accountTypeChoices,
-  authLoading,
-  authResult,
+  protocolChoices,
   availableProviders,
   cloningSourceId,
-  connectorCredentialFields,
-  connectorCredentialFieldsError,
-  connectorCredentialFieldsLoaded,
-  connectorCredentialFieldsLoading,
   createScopeParams,
   lastValidationFailure,
   editingAccountDetail,
@@ -1065,25 +1026,19 @@ const {
   editingAuthorizedAccount,
   ensureDefaultGroupSelected,
   form,
-  generateOAuthUrl,
   deleteAccountTag,
   deletingAccountTagId,
   groupOptions,
   handleModalCancel,
   handleAccountTagOptionsDropdown,
-  hasAccountType,
+  hasAccountIdentity,
   isApiKeyForm,
-  isAnthropicOAuthForm,
-  isOAuthForm,
-  isTokenCredentialForm,
-  isOpenAIOAuthForm,
   mappingSourceModelOptions,
   mappingSourceModelOptionsTruncated,
   modalConfirmLoading,
   modalOkButtonProps,
   modalOpen,
   modalTitle,
-  openAuthUrl,
   openClone,
   openCreate,
   openEdit,
@@ -1099,10 +1054,9 @@ const {
   providerModelOptionsTruncated,
   strategyModelsLoading,
   currentDraftTestPayload,
-  retryConnectorCredentialFields,
   saveAccount,
-  selectAccountTypeChoice,
-  selectedAccountTypeTitle,
+  selectProtocol,
+  selectedProtocolTitle,
   selectedProtocolProfile,
   selectedProvider,
   selectProvider,
@@ -1152,8 +1106,8 @@ function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDi
   // revision 38 过渡入参收口：目录同步草稿改发 connectionPresetCode（registry
   // 唯一推导协议上下文）；后端严格拒绝 providerProtocolProfileId。表单默认值
   // 把 presetCode 与协议档案一并写入，guard 校验 preset 非空。
-  if (!form.providerCode || !form.connectionPresetCode || !form.type) return undefined
-  if (form.type === 'api_key' && (!form.baseUrl.trim() || !normalizedAccountApiKeys(form).length)) return undefined
+  if (!form.providerCode || !form.connectionPresetCode || !form.protocolFamily) return undefined
+  if (!form.baseUrl.trim() || !normalizedAccountApiKeys(form).length) return undefined
   const credentials = buildAccountCredentials({
     form,
     currentCredentials: editingAccountDetail.value?.credentials ?? {},
@@ -1164,7 +1118,12 @@ function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDi
     account: {
       providerCode: form.providerCode,
       connectionPresetCode: form.connectionPresetCode,
-      type: form.type,
+      // 目录同步草稿与保存同源：自定义 Base URL 必须进草稿，否则后端回退
+      // preset 默认域名会拉错上游模型目录。
+      baseUrl: form.baseUrl.trim(),
+      // 目录同步草稿 wire 仍以 type 标记形态（已保存账户均 API Key）；
+      // 该键仅用于草稿信封兼容，不进入保存载荷。
+      type: 'api_key',
       credentials,
       name: form.name.trim() || undefined,
       groupId: form.groupId,
@@ -1215,7 +1174,6 @@ async function refreshAccountModelCatalog(): Promise<void> {
     const allowedProtocolModels = new Set(providerModelsForProtocolProfile(
       allowedDomainOptions.data,
       selectedProtocolProfile.value,
-      form.type,
       form.capabilityDomain
     ).map((option) => option.value))
     const allowedAddedModels = result.addedModels.filter((model) => allowedProtocolModels.has(model))
@@ -1359,7 +1317,6 @@ function loadCreateWizardGroupOptions(): void {
   void loadGroupOptions()
 }
 const {
-  handleAccountTypeFilterChange,
   handleProviderFilterChange,
   handleSystemAccountFilterChange,
   rememberAccountGroupLabels,
@@ -1462,7 +1419,6 @@ const {
   accountDetail: editingAccountDetail,
   accountScopeParams,
   accounts,
-  authSessionId: computed(() => authResult.value?.sessionId),
   createScopeParams,
   editingAuthorizedAccount,
   editingId,
@@ -1499,25 +1455,6 @@ const {
   loadData
 })
 const {
-  closeReauthorizeModal,
-  generateReauthorizeOAuthUrl,
-  openReauthorizeAuthUrl,
-  openReauthorizeModal,
-  reauthorizeAuthLoading,
-  reauthorizeAuthResult,
-  reauthorizeForm,
-  reauthorizeModalOpen,
-  reauthorizeSaving,
-  reauthorizingAccount,
-  saveReauthorize
-} = useAccountReauthorize({
-  accountScopeParams,
-  extractApiErrorMessage,
-  isManagementView,
-  loadData,
-  updateLoadedAccountRevision
-})
-const {
   batchRestoreSelected,
   batchSetStatus
 } = useAccountBatchActions({
@@ -1537,7 +1474,6 @@ const {
   loadData,
   markAccountMutation,
   reloadAccountPageAfterMutation,
-  openReauthorizeModal,
   openTestModal,
   openTrafficMigration,
   updateLoadedAccount,

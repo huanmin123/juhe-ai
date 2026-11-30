@@ -87,7 +87,7 @@ assert.equal(
 )
 
 const apiKeyForm = {
-  type: 'api_key', apiKeys: ['sk-one'], balanceQueryEnabled: true,
+  apiKeys: ['sk-one'], balanceQueryEnabled: true,
   balanceQueryAdapter: 'builtin', balanceQueryIntervalMinutes: 5,
   balanceQueryCustomPath: '', balanceQueryRemainingPointer: '', balanceQueryTotalPointer: '',
   balanceQueryUsedPointer: '', balanceQueryDivisor: ''
@@ -96,7 +96,6 @@ assert.deepEqual(buildAccountBalancePayload(apiKeyForm), {
   balanceQueryEnabled: true,
   balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 5 }
 })
-assert.equal(buildAccountBalancePayload({ ...apiKeyForm, type: 'oauth' }), undefined)
 assert.deepEqual(buildAccountBalancePayload({ ...apiKeyForm, apiKeys: ['sk-one', 'sk-two'] }), {
   balanceQueryEnabled: true,
   balanceQueryConfig: { adapter: 'builtin', intervalMinutes: 5 }
@@ -122,7 +121,7 @@ assert.match(validateAccountBalanceForm({
 }) ?? '', /相对路径/)
 
 const advancedPayloadFields = {
-  providerCode: 'gpt', providerProtocolProfileId: 'profile_gpt_openai_v1', name: '账户 A', type: 'api_key',
+  providerCode: 'gpt', providerProtocolProfileId: 'gpt_openai_v1', name: '账户 A',
   concurrencyLimit: 1, rpmLimit: 0, priority: 0, status: 'active', superPriorityEnabled: false,
   fallbackEnabled: false, supportedModels: [{ model: 'gpt-4o', matchMode: 'exact' }], healthCheckModel: 'gpt-4o',
   healthCheckEndpointMode: 'chat_completions', temporaryUnavailableContinuousProbeEnabled: false,

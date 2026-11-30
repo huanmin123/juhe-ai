@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountsbalance"
 	accountbalance "github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
 )
@@ -50,10 +52,6 @@ type (
 	ModelCatalogDiscoveryInput = accountsbalance.ModelCatalogDiscoveryInput
 	// BalanceCapabilityInput mirrors AccountBalanceCapabilityInput.
 	BalanceCapabilityInput = accountsbalance.BalanceCapabilityInput
-	// OAuthUsageWindow mirrors AccountOAuthUsageWindow.
-	OAuthUsageWindow = accountsbalance.OAuthUsageWindow
-	// OAuthUsageSnapshot mirrors AccountOAuthUsageSnapshot.
-	OAuthUsageSnapshot = accountsbalance.OAuthUsageSnapshot
 	// AccountBalanceSnapshotPublic mirrors AccountBalanceSnapshot（列表公共
 	// 形状，剥 keyBalances；list.go ListItem 余额投影字段）.
 	AccountBalanceSnapshotPublic = accountsbalance.AccountBalanceSnapshotPublic
@@ -190,20 +188,6 @@ func (s *Store) loadBalanceSnapshotRecord(ctx context.Context, accountID string)
 	return s.balanceService().LoadBalanceSnapshotRecord(ctx, accountID)
 }
 
-func (s *Store) loadOpenAICodexUsageSnapshots(ctx context.Context, accountIDs []string) (map[string]*OAuthUsageSnapshot, error) {
-	return s.balanceService().LoadOpenAICodexUsageSnapshots(ctx, accountIDs)
-}
-
-func (s *Store) loadXAIGrokUsageSnapshots(ctx context.Context, accountIDs []string) (map[string]*OAuthUsageSnapshot, error) {
-	return s.balanceService().LoadXAIGrokUsageSnapshots(ctx, accountIDs)
-}
-
-func (s *Store) loadAnthropicUsageSnapshots(ctx context.Context, accountIDs []string) (map[string]*OAuthUsageSnapshot, error) {
-	return s.balanceService().LoadAnthropicUsageSnapshots(ctx, accountIDs)
-}
-
-// loadRelayBalanceSnapshotRecords forwards the kind='relay_balance' batch
-// reader（list.go 的余额快照列表叠加用）.
 func (s *Store) loadRelayBalanceSnapshotRecords(ctx context.Context, accountIDs []string) (map[string]*balanceSnapshotRecord, error) {
 	return s.balanceService().LoadRelayBalanceSnapshotRecords(ctx, accountIDs)
 }
@@ -288,7 +272,6 @@ type balanceDraftRow struct {
 	groupID          string
 	groupName        string
 	ownerID          string
-	accountType      string
 	providerCode     string
 	providerProfile  *draftProtocolProfile
 	credentials      Credentials
@@ -310,8 +293,7 @@ type balanceDraftRow struct {
 func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string]any, access AccessScope) (*balanceDraftRow, error) {
 	groupID := strings.TrimSpace(textString(accountInput["groupId"]))
 	providerCode := strings.TrimSpace(textString(accountInput["providerCode"]))
-	accountType := strings.TrimSpace(textString(accountInput["type"]))
-	if groupID == "" || providerCode == "" || accountType == "" {
+	if groupID == "" || providerCode == "" {
 		return nil, &ValidationError{Message: "账户分组无效"}
 	}
 	if legacyProfileID := strings.TrimSpace(textString(accountInput["providerProtocolProfileId"])); legacyProfileID != "" {
@@ -338,28 +320,39 @@ func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string
 	if credentialsInput == nil {
 		credentialsInput = map[string]any{}
 	}
-	// draftAccountCredentials: the oauth draft falls back to the vendor 默认
-	// preset 的 registry default_base_url（§1.1 default_base_url 表，问题 B
-	// 修复：anthropic/xai 等 OAuth 草稿得到各自上游根，不再是恒 OpenAI 官方
-	// 根；profile 行的 baseURL 列已随表退役）；generic 语义退 legacy OpenAI
-	// 官方根。
-	if accountType == "oauth" && textString(credentialsInput["base_url"]) == "" {
-		baseURL := vendorDefaultBaseURL(providerCode)
-		if baseURL == "" {
-			baseURL = "https://api.openai.com/v1"
+	// 草稿连接（协议单选改造）：显式 connectionPresetCode（旧过渡入参）或
+	// protocolFamily 解析唯一 preset；缺省回落 vendor 默认 preset。Base URL
+	// 缺省由 registry preset 默认值回退（Normalize 内 base_url 必填，这里先补）。
+	preset := strings.TrimSpace(textString(accountInput["connectionPresetCode"]))
+	if preset == "" {
+		if family := strings.ToLower(strings.TrimSpace(textString(accountInput["protocolFamily"]))); family != "" {
+			resolved, ok := contracts.PresetForDriverDomainFamily(providerCode, contracts.DomainChat, family)
+			if !ok {
+				return nil, &ValidationError{Message: "协议无效：" + family}
+			}
+			preset = resolved
 		}
-		credentialsInput["base_url"] = baseURL
 	}
-	protocol, protocolErr := draftProtocolContextFromInput(providerCode, strings.TrimSpace(textString(accountInput["connectionPresetCode"])))
+	protocol, protocolErr := draftProtocolContextFromInput(providerCode, preset)
 	if protocolErr != nil {
 		return nil, protocolErr
 	}
-	credentials, err := NormalizeAccountCredentialsForWrite(accountType, Credentials(credentialsInput), &EndpointModeDefaultContext{
-		ProviderCode:              providerCode,
-		AccountType:               accountType,
-		ProviderProtocolProfileID: protocol.profileID,
-		ProtocolCode:              protocol.protocolCode,
-		ProtocolVersion:           protocol.protocolVersion,
+	if preset == "" {
+		preset = vendorDefaultPreset(providerCode)
+	}
+	if textString(credentialsInput["base_url"]) == "" {
+		// 顶层 baseUrl 与创建/PATCH 契约同源，优先于 preset 默认地址；否则
+		// 自定义中转地址的余额草稿会打到上游默认域名。
+		if baseURL := strings.TrimSpace(textString(accountInput["baseUrl"])); baseURL != "" {
+			credentialsInput["base_url"] = baseURL
+		} else if preset != "" {
+			credentialsInput["base_url"] = contracts.PresetDefaultBaseURL(preset)
+		}
+	}
+	credentials, err := NormalizeAccountCredentialsForWrite(Credentials(credentialsInput), &EndpointModeDefaultContext{
+		ProviderCode:     providerCode,
+		Preset:           preset,
+		CapabilityDomain: accountscore.CapabilityDomainChat,
 	})
 	if err != nil {
 		return nil, err
@@ -368,12 +361,11 @@ func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string
 		groupID:          groupID,
 		groupName:        group.name.String,
 		ownerID:          owner,
-		accountType:      accountType,
 		providerCode:     providerCode,
 		providerProfile:  &draftProtocolProfile{id: protocol.profileID, protocolCode: protocol.protocolCode},
 		credentials:      credentials,
 		healthCheckModel: textString(accountInput["healthCheckModel"]),
-		healthCheckMode:  textString(accountInput["healthCheckEndpointMode"]),
+		healthCheckMode:  accountscore.DefaultHealthCheckEndpointModeForDomain(accountscore.CapabilityDomainChat),
 	}
 	if list, ok := accountInput["supportedModels"].([]any); ok {
 		for _, item := range list {
@@ -386,112 +378,6 @@ func (s *Store) prepareBalanceDraft(ctx context.Context, accountInput map[string
 		row.proxyProfileID = &text
 	}
 	return row, nil
-}
-
-// ---- 门面留根：hydrateOAuthUsageSnapshots（ListItem 投影循环） ----
-
-// hydrateOAuthUsageSnapshots mirrors the accountSummariesFromRows hydration
-// (account-summary.repository.ts:1452 + :1575): gpt-provider oauth rows carry
-// the Codex usage snapshot of the fact (credential-source) account id and
-// xai-provider oauth rows carry the Grok billing usage snapshot (AI账户Grok
-// 用量快照设计 §5) and anthropic-provider oauth rows carry the Claude
-// unified-rate-limit usage snapshot (§8.3); everything else stays undefined.
-func (s *Store) hydrateOAuthUsageSnapshots(ctx context.Context, items []ListItem) error {
-	// 快照 kind 按 provider 注入：gpt → openai_codex，xai → xai_grok，
-	// anthropic → anthropic_claude（AI账户Grok用量快照设计 §8.3）。
-	snapshotKind := func(item ListItem) string {
-		if item.Type != "oauth" {
-			return ""
-		}
-		if isGptVendorCodeToken(item.ProviderCode) {
-			return "openai_codex"
-		}
-		if item.ProviderCode == "xai" {
-			return "xai_grok"
-		}
-		if item.ProviderCode == "anthropic" {
-			return "anthropic_claude"
-		}
-		return ""
-	}
-	factIDOf := func(item ListItem) string {
-		if item.AuthorizationInstanceSourceAccountID != nil && *item.AuthorizationInstanceSourceAccountID != "" {
-			return *item.AuthorizationInstanceSourceAccountID
-		}
-		return item.ID
-	}
-	codexIDs := []string{}
-	grokIDs := []string{}
-	claudeIDs := []string{}
-	seen := map[string]bool{}
-	for _, item := range items {
-		kind := snapshotKind(item)
-		if kind == "" {
-			continue
-		}
-		factID := factIDOf(item)
-		if seen[kind+"\x00"+factID] {
-			continue
-		}
-		seen[kind+"\x00"+factID] = true
-		switch kind {
-		case "openai_codex":
-			codexIDs = append(codexIDs, factID)
-		case "xai_grok":
-			grokIDs = append(grokIDs, factID)
-		default:
-			claudeIDs = append(claudeIDs, factID)
-		}
-	}
-	if len(codexIDs) == 0 && len(grokIDs) == 0 && len(claudeIDs) == 0 {
-		return nil
-	}
-	codexSnapshots := map[string]*OAuthUsageSnapshot{}
-	if len(codexIDs) > 0 {
-		snapshots, err := s.loadOpenAICodexUsageSnapshots(ctx, codexIDs)
-		if err != nil {
-			return err
-		}
-		codexSnapshots = snapshots
-	}
-	grokSnapshots := map[string]*OAuthUsageSnapshot{}
-	if len(grokIDs) > 0 {
-		snapshots, err := s.loadXAIGrokUsageSnapshots(ctx, grokIDs)
-		if err != nil {
-			return err
-		}
-		grokSnapshots = snapshots
-	}
-	claudeSnapshots := map[string]*OAuthUsageSnapshot{}
-	if len(claudeIDs) > 0 {
-		snapshots, err := s.loadAnthropicUsageSnapshots(ctx, claudeIDs)
-		if err != nil {
-			return err
-		}
-		claudeSnapshots = snapshots
-	}
-	for index := range items {
-		kind := snapshotKind(items[index])
-		if kind == "" {
-			continue
-		}
-		factID := factIDOf(items[index])
-		switch kind {
-		case "openai_codex":
-			if snapshot, ok := codexSnapshots[factID]; ok {
-				items[index].OAuthUsage = snapshot
-			}
-		case "xai_grok":
-			if snapshot, ok := grokSnapshots[factID]; ok {
-				items[index].OAuthUsage = snapshot
-			}
-		default:
-			if snapshot, ok := claudeSnapshots[factID]; ok {
-				items[index].OAuthUsage = snapshot
-			}
-		}
-	}
-	return nil
 }
 
 // ---- 自由函数转发（配置归一、快照投影与配额恢复策略，根包测试沿用旧名） ----
@@ -560,34 +446,6 @@ func jsonEncodeLength(value any) int {
 	return accountsbalance.JSONEncodeLength(value)
 }
 
-func requiredRFC3339Instant(value, label string) (string, error) {
-	return accountsbalance.RequiredRFC3339Instant(value, label)
-}
-
-func rfc3339InstantMilliseconds(value string) (int64, error) {
-	return accountsbalance.RFC3339InstantMilliseconds(value)
-}
-
-func numberFromSnapshot(value any) (*float64, bool) {
-	return accountsbalance.NumberFromSnapshot(value)
-}
-
 func optionalSnapshotString(value any) string {
 	return accountsbalance.OptionalSnapshotString(value)
-}
-
-func oauthUsageSnapshotFromRow(source, snapshotJSON, refreshStatus, lastAttemptAt, lastSuccessAt, nextRefreshAfter, lastErrorMessage, updatedAt string) (*OAuthUsageSnapshot, error) {
-	return accountsbalance.OAuthUsageSnapshotFromRow(source, snapshotJSON, refreshStatus, lastAttemptAt, lastSuccessAt, nextRefreshAfter, lastErrorMessage, updatedAt)
-}
-
-func xaiGrokUsageSnapshotFromRow(source, snapshotJSON, refreshStatus, lastAttemptAt, lastSuccessAt, nextRefreshAfter, lastErrorMessage, updatedAt string) (*OAuthUsageSnapshot, error) {
-	return accountsbalance.XAIGrokUsageSnapshotFromRow(source, snapshotJSON, refreshStatus, lastAttemptAt, lastSuccessAt, nextRefreshAfter, lastErrorMessage, updatedAt)
-}
-
-func anthropicUsageSnapshotFromRow(source, snapshotJSON, refreshStatus, lastAttemptAt, lastSuccessAt, nextRefreshAfter, lastErrorMessage, updatedAt string) (*OAuthUsageSnapshot, error) {
-	return accountsbalance.AnthropicUsageSnapshotFromRow(source, snapshotJSON, refreshStatus, lastAttemptAt, lastSuccessAt, nextRefreshAfter, lastErrorMessage, updatedAt)
-}
-
-func oauthUsageWindowFromSnapshot(snapshot map[string]any, window, updatedAt string) (*OAuthUsageWindow, error) {
-	return accountsbalance.OAuthUsageWindowFromSnapshot(snapshot, window, updatedAt)
 }

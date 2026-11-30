@@ -28,7 +28,6 @@ func TestM3EnvelopeMigrationAnchor(t *testing.T) {
 		t.Fatal(err)
 	}
 	glmInput := Input{
-		Type:              "api_key",
 		Provider:          "glm",
 		ProtocolProfileID: "profile_glm_general_openai_v1",
 		EndpointMode:      "chat_json",
@@ -62,10 +61,11 @@ func TestM3EnvelopeMigrationAnchor(t *testing.T) {
 		t.Fatalf("chat_json max_tokens = %#v, want envelope DefaultProbeOutputTokens %d", payload["max_tokens"], upstreamenvelope.DefaultProbeOutputTokens)
 	}
 
-	// Accept 标准头经信封 AcceptHeader 构造：api_key SSE 双 accept、oauth
-	// SSE 纯流式，线上头与同名能力输出一致。
+	// Accept 标准头经信封 AcceptHeader 构造：API Key SSE 双 accept，线上头
+	// 与同名能力输出一致。OAuth 账户形态已随 PLAN-20261130T030430596Z 退场，
+	// 原 oauth 纯流式 Accept 臂已删除。
 	apiKeyBase, _ := url.Parse("https://upstream.test")
-	apiKeyInput := Input{Type: "api_key", Provider: "gpt", EndpointMode: "responses_sse", HealthModel: "anchor-model"}
+	apiKeyInput := Input{Provider: "gpt", EndpointMode: "responses_sse", HealthModel: "anchor-model"}
 	apiKeyRequest, err := buildProbeRequest(context.Background(), apiKeyBase, apiKeyInput, "anchor-key", testChallenge)
 	if err != nil {
 		t.Fatal(err)
@@ -76,18 +76,5 @@ func TestM3EnvelopeMigrationAnchor(t *testing.T) {
 	}
 	if got := apiKeyRequest.Header.Get("Accept"); got != wantAccept {
 		t.Fatalf("api-key responses_sse Accept = %q, want envelope AcceptHeader %q", got, wantAccept)
-	}
-	oauthInput := apiKeyInput
-	oauthInput.Type = "oauth"
-	oauthRequest, err := buildProbeRequest(context.Background(), apiKeyBase, oauthInput, "anchor-key", testChallenge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantOAuthAccept, err := upstreamenvelope.AcceptHeader(upstreamenvelope.ModeResponsesSSE, upstreamenvelope.AuthOAuth)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := oauthRequest.Header.Get("Accept"); got != wantOAuthAccept {
-		t.Fatalf("oauth responses_sse Accept = %q, want envelope AcceptHeader %q", got, wantOAuthAccept)
 	}
 }

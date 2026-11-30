@@ -41,14 +41,6 @@
             @dropdown-visible-change="emit('provider-dropdown', $event)"
           />
         </a-form-item>
-        <a-form-item label="账户类型">
-          <a-select
-            :value="filters.type || 'all'"
-            :options="accountTypeOptions"
-            placeholder="全部类型"
-            @change="handleTypeUpdate"
-          />
-        </a-form-item>
         <a-form-item label="分组">
           <GroupSelect
             :value="filters.groupId || undefined"
@@ -121,15 +113,6 @@
           placeholder="全部供应商"
           @update:value="handleProviderUpdate"
           @dropdown-visible-change="emit('provider-dropdown', $event)"
-        />
-      </label>
-      <label class="mobile-filter-field">
-        <span>账户类型</span>
-        <a-select
-          :value="filters.type || 'all'"
-          :options="accountTypeOptions"
-          placeholder="全部类型"
-          @change="handleTypeUpdate"
         />
       </label>
       <label class="mobile-filter-field">
@@ -209,7 +192,6 @@ import type { GroupSelection } from '@/shared/groupLabelCache'
 import type { PrincipalSelection } from '@/shared/principalLabelCache'
 import type { AccountTagSummary, GroupOptionSummary, ProviderDefinition, SystemAccountPrincipalSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
-import { accountTypeText } from './accountBasicFormatters'
 import type { AccountFilters, AccountStatusFilterValue } from './accountFormTypes'
 import { isAccountStatusFilterValue } from './accountListFilters'
 
@@ -229,7 +211,6 @@ const props = defineProps<{
   isManagementView: boolean
   providers: ProviderDefinition[]
   providerOptionsLoading?: boolean
-  typeProviders?: ProviderDefinition[]
   refreshLoading: boolean
   allLoadedSelected?: boolean
   selectedCount?: number
@@ -265,7 +246,6 @@ const emit = defineEmits<{
   (event: 'update:systemAccountId', value: string): void
   (event: 'update:systemAccountSelection', value?: PrincipalSelection): void
   (event: 'update:tagIds', value: string[]): void
-  (event: 'update:type', value: string): void
 }>()
 
 const exportTooltip = computed(() => props.allLoadedSelected
@@ -278,31 +258,8 @@ const tagSelectOptions = computed(() => props.tagOptions.map((tag) => ({
   value: tag.id
 })))
 const tagFilterPlaceholder = computed(() => props.tagFilterDisabled ? '请先选择系统账户' : '全部标签')
-const typeProviderSource = computed(() => props.typeProviders ?? props.providers)
-const accountTypeOptions = computed(() => {
-  const providerCode = props.filters.providerCode || 'all'
-  const selectedProvider = providerCode !== 'all'
-    ? typeProviderSource.value.find((provider) => provider.code === providerCode)
-    : undefined
-  const providers = selectedProvider ? [selectedProvider] : typeProviderSource.value
-  const seenTypes = new Set<string>()
-  const types = providers
-    .flatMap((provider) => provider.protocolProfiles.length
-      ? provider.protocolProfiles.flatMap((profile) => profile.accountTypes)
-      : provider.accountTypes)
-    .filter((type) => {
-      if (seenTypes.has(type)) return false
-      seenTypes.add(type)
-      return true
-    })
-  return [
-    { label: '全部类型', value: 'all' },
-    ...types.map((type) => ({ label: accountTypeText(type), value: type }))
-  ]
-})
 const advancedFilterCount = computed(() => [
   Boolean(props.filters.providerCode && props.filters.providerCode !== 'all'),
-  Boolean(props.filters.type && props.filters.type !== 'all'),
   props.filters.status.length > 0,
   Boolean(props.filters.groupId),
   props.filters.tagIds.length > 0,
@@ -311,10 +268,6 @@ const advancedFilterCount = computed(() => [
 
 function handleProviderUpdate(value: SelectValue) {
   emit('update:providerCode', typeof value === 'string' ? value : 'all')
-}
-
-function handleTypeUpdate(value: SelectValue) {
-  emit('update:type', typeof value === 'string' ? value : 'all')
 }
 
 function handleGroupUpdate(value: SelectValue) {

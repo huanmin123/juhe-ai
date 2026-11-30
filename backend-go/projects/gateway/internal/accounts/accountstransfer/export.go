@@ -26,7 +26,10 @@ const (
 	// AI账户导入协议）：supportedModels 为 {model, matchMode} 对象数组、映射
 	// 目标统一 targetSupportedModel 支持项名字；读取侧同时接受 version 1
 	// （字符串支持项逐项 exact + 遗留映射键按支持项名字解析）。
-	AccountImportProtocolVersion = 2
+	// v3：账户行以 protocolFamily + baseUrl 表达唯一连接，不再携带 type /
+	// providerProtocolProfileId / connections[]；读取侧兼容 v1/v2 的 API Key
+	// 行，OAuth 行明确拒绝。
+	AccountImportProtocolVersion = 3
 	AccountExportMaxAccounts     = 500
 	AccountExportListPageSize    = 200
 )
@@ -44,27 +47,20 @@ type ExportProxy struct {
 	Enabled     bool    `json:"enabled"`
 }
 
-// ExportConnection 是导出文档的 §8 连接 wire 行（连接只写 connectionPresetCode，
-// 不导出 account_connections.id；导入时服务端重新生成内部 ID）。
-type ExportConnection struct {
-	ConnectionPresetCode string `json:"connectionPresetCode"`
-	// ProtocolSurfaceCode 纯媒体连接导出 null（§8：纯媒体为 null）。
-	ProtocolSurfaceCode *string `json:"protocolSurfaceCode"`
-	BaseURL             string  `json:"baseUrl"`
-	// EndpointModes 仅对话域连接持有（上游接口能力设计 §3：五域退役后连接行
-	// 无 modes 行）；空集省略键，导入解析对缺键放行、分域校验。
-	EndpointModes []string `json:"endpointModes,omitempty"`
-	Enabled       bool     `json:"enabled"`
-}
-
 // ExportAccount mirrors AccountExportAccount.
 type ExportAccount struct {
-	Ref                       string  `json:"ref"`
-	Name                      string  `json:"name"`
-	ProviderCode              string  `json:"providerCode"`
-	ProviderProtocolProfileID *string `json:"providerProtocolProfileId,omitempty"`
-	Type                      string  `json:"type"`
-	Status                    string  `json:"status"`
+	Ref          string `json:"ref"`
+	Name         string `json:"name"`
+	ProviderCode string `json:"providerCode"`
+	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media），与
+	// capabilityDomain 一起唯一解析 preset；端点形态由服务端派生。
+	ProtocolFamily string `json:"protocolFamily"`
+	// BaseURL 是账户唯一连接的上游版本根。
+	BaseURL string `json:"baseUrl"`
+	// CapabilityDomain 是账户能力域（缺省 chat）；非 chat 账户导出时显式
+	// 携带，导入侧按该域重新解析预设。
+	CapabilityDomain string `json:"capabilityDomain,omitempty"`
+	Status           string `json:"status"`
 	GroupID                   *string `json:"groupId,omitempty"`
 	GroupName                 *string `json:"groupName,omitempty"`
 	ProxyRef                  *string `json:"proxyRef,omitempty"`
@@ -81,11 +77,8 @@ type ExportAccount struct {
 	FallbackEnabled      *bool `json:"fallbackEnabled,omitempty"`
 	// SupportedModels 是 v2 支持项对象数组（{model, matchMode}，§11.5）；
 	// matchMode 恒输出（exact/prefix），目录外名字原样导出（目录不是门禁 §3）。
-	SupportedModels                 []accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
-	HealthCheckModel                *string                            `json:"healthCheckModel,omitempty"`
-	HealthCheckEndpointMode         string                             `json:"healthCheckEndpointMode"`
-	HealthCheckConnectionPresetCode *string                            `json:"healthCheckConnectionPresetCode,omitempty"`
-	Connections                     []ExportConnection                 `json:"connections,omitempty"`
+	SupportedModels  []accountscore.SupportedModelInput `json:"supportedModels,omitempty"`
+	HealthCheckModel *string                            `json:"healthCheckModel,omitempty"`
 	// BackgroundProbeEnabled 是后台自动探测总开关的 wire 字段（总开关设计 §2/
 	// §8）：仅显式关闭时导出（false），开启或缺省省略与旧版导入包兼容（旧版
 	// 未知字段拒绝，见发布说明）。
@@ -152,13 +145,6 @@ type ExportOptions struct {
 var apiKeyExportCredentialKeys = []string{
 	"api_key", "api_keys", "api_key_strategy", "api_key_weights", "base_url",
 	"supported_endpoint_modes", "service_tier_override", "reasoning_effort_override",
-	"error_handling_rules", "response_inspection_rules", "quota_recovery_policy",
-}
-
-var oauthExportCredentialKeys = []string{
-	"refresh_token", "access_token", "expires_at", "client_id", "id_token", "base_url",
-	"supported_endpoint_modes", "service_tier_override", "reasoning_effort_override",
-	"account_id", "email", "chatgpt_user_id", "plan_type",
 	"error_handling_rules", "response_inspection_rules", "quota_recovery_policy",
 }
 
@@ -230,17 +216,15 @@ func NormalizeExportAccountIDs(values []string) []string {
 
 // ExportAccountRow is the per-account projection the export needs.
 type ExportAccountRow struct {
-	id                        string
-	providerCode              string
-	providerProtocolProfileID string
-	name                      string
-	notes                     sql.NullString
-	accountType               string
-	Status                    string
-	Schedulable               bool
-	credentialsEncrypted      string
-	healthCheckModel          string
-	healthCheckEndpointMode   string
+	id                   string
+	providerCode         string
+	name                 string
+	notes                sql.NullString
+	Status               string
+	Schedulable          bool
+	credentialsEncrypted string
+	healthCheckModel     string
+	capabilityDomain     string
 	proxyProfileID            sql.NullString
 	proxyPoolID               sql.NullString
 	availabilitySchedule      sql.NullString
@@ -258,6 +242,9 @@ type ExportAccountRow struct {
 	// providerProtocolProfileId round-trip，值由健康检查连接 preset 经 registry
 	// 派生，不在 accounts 行持久化。
 	currentHealthCheckPreset string
+	// currentBaseURL 是账户健康检查连接（唯一连接契约下即账户唯一连接）的
+	// base_url，导出为 v3 的 baseUrl。
+	currentBaseURL string
 }
 
 // loadExportRows mirrors findAccountSummaryAsync + isExportableOwnerAccount:
@@ -277,13 +264,13 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		args = append(args, scoped)
 	}
 	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, COALESCE(accounts.vendor_code, '') AS provider_code,
-			'' AS provider_protocol_profile_id, accounts.name, accounts.notes, accounts.account_type,
+			accounts.name, accounts.notes,
 			accounts.status, accounts.schedulable, accounts.credentials_encrypted,
 			COALESCE((SELECT check_model.upstream_model
 				FROM `+s.store.Table("account_supported_models")+` check_model
 				WHERE check_model.account_id = accounts.id
 					AND check_model.id = accounts.health_check_supported_model_id), '') AS health_check_model_name,
-			accounts.health_check_endpoint_mode, accounts.proxy_profile_id,
+			accounts.capability_domain, accounts.proxy_profile_id,
 			accounts.proxy_pool_id,
 			accounts.availability_schedule_json, accounts.account_expires_at, accounts.concurrency_limit,
 			accounts.rpm_limit,
@@ -294,7 +281,10 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 			group_bindings.group_id AS bound_group_id, bound_groups.name AS bound_group_name,
 			COALESCE((SELECT export_profile_connection.connection_preset_code
 				FROM `+s.store.Table("account_connections")+` export_profile_connection
-				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset
+				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
+			COALESCE((SELECT export_profile_connection.base_url
+				FROM `+s.store.Table("account_connections")+` export_profile_connection
+				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_base_url
 		FROM `+s.store.Table("accounts")+` accounts
 		LEFT JOIN `+s.store.Table("group_accounts")+` group_bindings
 			ON group_bindings.account_id = accounts.id
@@ -313,19 +303,16 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		var row ExportAccountRow
 		var schedulable, superPriority, fallback, backgroundProbe, continuousProbe int64
 		var authorizationID, sourceAccountID sql.NullString
-		if err := rows.Scan(&row.id, &row.providerCode, &row.providerProtocolProfileID, &row.name,
-			&row.notes, &row.accountType, &row.Status, &schedulable, &row.credentialsEncrypted,
-			&row.healthCheckModel, &row.healthCheckEndpointMode, &row.proxyProfileID,
+		if err := rows.Scan(&row.id, &row.providerCode, &row.name,
+			&row.notes, &row.Status, &schedulable, &row.credentialsEncrypted,
+			&row.healthCheckModel, &row.capabilityDomain, &row.proxyProfileID,
 			&row.proxyPoolID,
 			&row.availabilitySchedule, &row.accountExpiresAt, &row.concurrencyLimit,
 			&row.rpmLimit,
 			&row.priority, &superPriority, &fallback, &backgroundProbe, &continuousProbe,
 			&authorizationID, &sourceAccountID, &row.boundGroupID, &row.boundGroupName,
-			&row.currentHealthCheckPreset); err != nil {
+			&row.currentHealthCheckPreset, &row.currentBaseURL); err != nil {
 			return nil, err
-		}
-		if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
-			row.providerProtocolProfileID = profileID
 		}
 		// isExportableOwnerAccount: authorization instances never export.
 		if authorizationID.Valid && authorizationID.String != "" {
@@ -349,14 +336,18 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 // proxyPoolRef="proxy-pool-<id>" 并把池明细去重收集到顶层 proxyPools 段。
 func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow, proxyRefs map[string]string, poolRefs map[string]bool, proxies *[]ExportProxy, pools *[]ExportProxyPool) (ExportAccount, error) {
 	status := ExportAccountStatus(row)
+	protocolFamily, ok := contracts.ProtocolFamilyForPreset(row.currentHealthCheckPreset)
+	if !ok {
+		return ExportAccount{}, fmt.Errorf("账户 %s 的连接协议无法识别，无法导出", row.id)
+	}
 	exported := ExportAccount{
-		Ref:                       row.id,
-		Name:                      row.name,
-		ProviderCode:              row.providerCode,
-		ProviderProtocolProfileID: StrPtrOrNil(row.providerProtocolProfileID),
-		Type:                      row.accountType,
-		Status:                    status,
-		HealthCheckEndpointMode:   row.healthCheckEndpointMode,
+		Ref:              row.id,
+		Name:             row.name,
+		ProviderCode:     row.providerCode,
+		ProtocolFamily:   protocolFamily,
+		BaseURL:          row.currentBaseURL,
+		CapabilityDomain: row.capabilityDomain,
+		Status:           status,
 	}
 	credentials := accountscore.Credentials{}
 	if strings.TrimSpace(row.credentialsEncrypted) != "" {
@@ -364,7 +355,7 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 			return ExportAccount{}, err
 		}
 	}
-	exported.Credentials = ExportCredentials(row.accountType, credentials)
+	exported.Credentials = ExportCredentials(credentials)
 	if row.boundGroupName.Valid && row.boundGroupName.String != "" {
 		exported.GroupName = &row.boundGroupName.String
 	} else if row.boundGroupID.Valid && row.boundGroupID.String != "" {
@@ -442,18 +433,6 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 	if trimmed := strings.TrimSpace(row.healthCheckModel); trimmed != "" {
 		exported.HealthCheckModel = &trimmed
 	}
-	// B1 断点批（设计 §8 wire schema）：连接集合与健康检查连接 preset 只写
-	// 账户内自然键（preset code），不导出 account_connections.id。
-	connections, healthPreset, err := s.exportAccountConnections(ctx, row.id)
-	if err != nil {
-		return ExportAccount{}, err
-	}
-	if len(connections) > 0 {
-		exported.Connections = connections
-	}
-	if trimmed := strings.TrimSpace(healthPreset); trimmed != "" {
-		exported.HealthCheckConnectionPresetCode = &trimmed
-	}
 	if !row.backgroundProbeEnabled {
 		exported.BackgroundProbeEnabled = BoolPtr(false)
 	}
@@ -483,85 +462,6 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 	}
 	exported.Notes = accountscore.NullPtrString(row.notes)
 	return exported, nil
-}
-
-// exportAccountConnections 读取账户连接行（§8 wire 投影）与健康检查连接
-// preset（行内反解），供导出文档携带。
-func (s *Service) exportAccountConnections(ctx context.Context, accountID string) ([]ExportConnection, string, error) {
-	connectionRows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT connection_preset_code, protocol_surface_code, base_url, enabled
-		FROM `+s.store.Table("account_connections")+` WHERE account_id = ? ORDER BY connection_preset_code`), accountID)
-	if err != nil {
-		return nil, "", err
-	}
-	presets := []string{}
-	baseURLs := map[string]string{}
-	surfaces := map[string]sql.NullString{}
-	enabled := map[string]int64{}
-	for connectionRows.Next() {
-		var preset, baseURL string
-		var surface sql.NullString
-		var enabledFlag int64
-		if err := connectionRows.Scan(&preset, &surface, &baseURL, &enabledFlag); err != nil {
-			connectionRows.Close()
-			return nil, "", err
-		}
-		presets = append(presets, preset)
-		baseURLs[preset] = baseURL
-		surfaces[preset] = surface
-		enabled[preset] = enabledFlag
-	}
-	if err := connectionRows.Err(); err != nil {
-		return nil, "", err
-	}
-	connectionRows.Close()
-	modesByPreset := map[string][]string{}
-	modeRows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT account_connections.connection_preset_code, account_endpoint_modes.endpoint_mode
-		FROM `+s.store.Table("account_endpoint_modes")+` account_endpoint_modes
-		INNER JOIN `+s.store.Table("account_connections")+` account_connections
-			ON account_connections.id = account_endpoint_modes.connection_id
-		WHERE account_connections.account_id = ?
-		ORDER BY account_connections.connection_preset_code, account_endpoint_modes.endpoint_mode`), accountID)
-	if err != nil {
-		return nil, "", err
-	}
-	defer modeRows.Close()
-	for modeRows.Next() {
-		var preset, mode string
-		if err := modeRows.Scan(&preset, &mode); err != nil {
-			return nil, "", err
-		}
-		modesByPreset[preset] = append(modesByPreset[preset], mode)
-	}
-	if err := modeRows.Err(); err != nil {
-		return nil, "", err
-	}
-	connections := []ExportConnection{}
-	for _, preset := range presets {
-		connection := ExportConnection{
-			ConnectionPresetCode: preset,
-			BaseURL:              baseURLs[preset],
-			EndpointModes:        append([]string(nil), modesByPreset[preset]...),
-			Enabled:              enabled[preset] == 1,
-		}
-		if surfaces[preset].Valid && surfaces[preset].String != "" {
-			surface := surfaces[preset].String
-			connection.ProtocolSurfaceCode = &surface
-		}
-		connections = append(connections, connection)
-	}
-	var healthPreset string
-	if err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT account_connections.connection_preset_code
-		FROM `+s.store.Table("accounts")+` accounts
-		INNER JOIN `+s.store.Table("account_connections")+` account_connections
-			ON account_connections.id = accounts.health_check_connection_id
-		WHERE accounts.id = ?`), accountID).Scan(&healthPreset); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			healthPreset = ""
-		} else {
-			return nil, "", err
-		}
-	}
-	return connections, healthPreset, nil
 }
 
 func (s *Service) exportTagNames(ctx context.Context, accountID string) ([]string, error) {
@@ -601,16 +501,10 @@ func ExportAccountStatus(row *ExportAccountRow) string {
 	return "disabled"
 }
 
-// ExportCredentials mirrors ExportCredentials: the credential whitelist per
-// account type with only present, defined keys.
-func ExportCredentials(accountType string, credentials accountscore.Credentials) accountscore.Credentials {
-	keys := OrderedKeys(credentials)
-	switch accountType {
-	case "api_key":
-		keys = apiKeyExportCredentialKeys
-	case "oauth":
-		keys = oauthExportCredentialKeys
-	}
+// ExportCredentials mirrors ExportCredentials: the API Key credential whitelist
+// with only present, defined keys（OAuth 凭据已退场）。
+func ExportCredentials(credentials accountscore.Credentials) accountscore.Credentials {
+	keys := apiKeyExportCredentialKeys
 	out := accountscore.Credentials{}
 	for _, key := range keys {
 		if value, ok := credentials[key]; ok && value != nil {
@@ -790,7 +684,7 @@ func ParseExportBody(body map[string]any) (ExportBody, bool) {
 	}
 	allowed := map[string]bool{
 		"sorts": true, "keyword": true, "providerCode": true, "groupId": true,
-		"tagIds": true, "type": true, "status": true, "schedulable": true,
+		"tagIds": true, "status": true, "schedulable": true,
 		// M2 域过滤：前端按域上送 filters.domain（与列表 domain 参数同词表）。
 		"domain": true,
 	}
@@ -823,11 +717,6 @@ func ParseExportBody(body map[string]any) (ExportBody, bool) {
 		}
 	}
 	if text, ok := rawFilters["groupId"]; ok && text != nil {
-		if _, ok := text.(string); !ok {
-			return ExportBody{}, false
-		}
-	}
-	if text, ok := rawFilters["type"]; ok && text != nil {
 		if _, ok := text.(string); !ok {
 			return ExportBody{}, false
 		}
@@ -865,7 +754,6 @@ func (s *Service) ExportFiltersOptions(filters map[string]any, page int) account
 		Keyword:      text("keyword"),
 		ProviderCode: allText("providerCode"),
 		GroupID:      text("groupId"),
-		Type:         allText("type"),
 		Status:       s.deps.StatusQueryValue(TextValueOrJoin(filters["status"])),
 		Schedulable:  s.deps.SchedulableQueryValue(TextValueOrJoin(filters["schedulable"])),
 		TagIDs:       TextListOrSingle(filters["tagIds"]),

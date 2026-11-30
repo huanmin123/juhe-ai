@@ -54,8 +54,8 @@ interface StoredAccountSummary {
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
+  protocolFamily?: AccountListItem['protocolFamily']
   name: string
-  type: AccountListItem['type']
   status: AccountListItem['status']
   concurrencyLimit: number
   /** RPM 会话快照加法兼容：旧快照缺省读 0（不限制）。 */
@@ -196,7 +196,6 @@ function storeTask(task: AccountTestTask): AccountTestTask {
     providerCode: task.providerCode,
     protocolCode: task.protocolCode,
     protocolVersion: task.protocolVersion,
-    type: task.type,
     status: task.status,
     model: task.model,
     testEndpointMode: task.testEndpointMode,
@@ -218,8 +217,8 @@ function storeAccountSummary(account: AccountListItem): StoredAccountSummary {
     providerProtocolProfileId: account.providerProtocolProfileId,
     protocolCode: account.protocolCode,
     protocolVersion: account.protocolVersion,
+    protocolFamily: account.protocolFamily,
     name: account.name,
-    type: account.type,
     status: account.status,
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,
@@ -242,7 +241,6 @@ function storeAccountSummary(account: AccountListItem): StoredAccountSummary {
 function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | undefined {
   if (!value || typeof value !== 'object') return undefined
   if (typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.providerCode !== 'string') return undefined
-  if (value.type !== 'api_key' && value.type !== 'oauth' && value.type !== 'google_oauth') return undefined
   if (!isAccountHealthCheckEndpointMode(value.healthCheckEndpointMode)) return undefined
   return {
     id: value.id,
@@ -252,8 +250,13 @@ function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | u
     providerProtocolProfileId: optionalString(value.providerProtocolProfileId),
     protocolCode: optionalString(value.protocolCode),
     protocolVersion: optionalString(value.protocolVersion),
+    protocolFamily: value.protocolFamily === 'openai'
+      || value.protocolFamily === 'anthropic'
+      || value.protocolFamily === 'gemini'
+      || value.protocolFamily === 'media'
+      ? value.protocolFamily
+      : undefined,
     name: value.name,
-    type: value.type,
     status: value.status,
     concurrencyLimit: finiteNumber(value.concurrencyLimit, 1),
     // 旧会话快照无 rpmLimit 时按 0（不限制）恢复。

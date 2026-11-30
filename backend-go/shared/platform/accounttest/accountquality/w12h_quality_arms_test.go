@@ -24,22 +24,23 @@ func TestW12HNormalizeQuotaRecoveryPolicy(t *testing.T) {
 	}
 
 	validDuration := map[string]any{"reset_strategy": "duration", "duration_minutes": float64(90), "timezone": "Asia/Shanghai"}
-	validDaily := map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(3)}
 	validWeekly := map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(5), "jitter_minutes": float64(15)}
-	policy, err := NormalizeQuotaRecoveryPolicy(map[string]any{
-		"api_key": validDuration, "oauth": validDaily, "google_oauth": validWeekly,
-	})
+	policy, err := NormalizeQuotaRecoveryPolicy(map[string]any{"api_key": validDuration})
 	if err != nil {
 		t.Fatalf("合法策略必须通过: %v", err)
 	}
-	if policy.APIKey == nil || policy.OAuth == nil || policy.GoogleOAuth == nil {
-		t.Fatalf("三键必须齐备: %+v", policy)
+	if policy.APIKey == nil {
+		t.Fatalf("api_key 键必须齐备: %+v", policy)
 	}
 	if *policy.APIKey.DurationMinutes != 90 || policy.APIKey.Timezone != "Asia/Shanghai" {
 		t.Fatalf("duration 策略不符: %+v", policy.APIKey)
 	}
-	if *policy.GoogleOAuth.WeeklyResetDay != 1 || *policy.GoogleOAuth.WeeklyResetHour != 5 {
-		t.Fatalf("weekly 策略不符: %+v", policy.GoogleOAuth)
+	weeklyPolicy, err := NormalizeQuotaRecoveryPolicy(map[string]any{"api_key": validWeekly})
+	if err != nil {
+		t.Fatalf("合法 weekly 策略必须通过: %v", err)
+	}
+	if weeklyPolicy.APIKey == nil || *weeklyPolicy.APIKey.WeeklyResetDay != 1 || *weeklyPolicy.APIKey.WeeklyResetHour != 5 {
+		t.Fatalf("weekly 策略不符: %+v", weeklyPolicy.APIKey)
 	}
 
 	invalid := []struct {
@@ -49,16 +50,18 @@ func TestW12HNormalizeQuotaRecoveryPolicy(t *testing.T) {
 	}{
 		{"策略项不是对象", map[string]any{"api_key": "x"}, "必须是对象"},
 		{"未知键", map[string]any{"other": validDuration}, "不受支持"},
+		{"OAuth 键已退场", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(3)}}, "不受支持"},
+		{"GoogleOAuth 键已退场", map[string]any{"google_oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(5)}}, "不受支持"},
 		{"策略项错误传播", map[string]any{"api_key": map[string]any{"reset_strategy": "bogus"}}, "reset_strategy"},
 		{"duration 越界", map[string]any{"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": float64(10)}}, "duration_minutes"},
 		{"duration 非整数", map[string]any{"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": 1.5}}, "duration_minutes"},
-		{"daily 越界", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(24)}}, "daily_reset_hour"},
-		{"weekly day 越界", map[string]any{"oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(7), "weekly_reset_hour": float64(0)}}, "weekly_reset_day"},
-		{"weekly hour 越界", map[string]any{"oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(0), "weekly_reset_hour": float64(-1)}}, "weekly_reset_hour"},
-		{"jitter 不符", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "jitter_minutes": float64(5)}}, "jitter_minutes"},
-		{"timezone 非字符串", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": 8}}, "timezone"},
-		{"timezone 未知", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "Mars/Olympus"}}, "timezone"},
-		{"timezone 空白", map[string]any{"oauth": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "  "}}, "timezone"},
+		{"daily 越界", map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(24)}}, "daily_reset_hour"},
+		{"weekly day 越界", map[string]any{"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(7), "weekly_reset_hour": float64(0)}}, "weekly_reset_day"},
+		{"weekly hour 越界", map[string]any{"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(0), "weekly_reset_hour": float64(-1)}}, "weekly_reset_hour"},
+		{"jitter 不符", map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "jitter_minutes": float64(5)}}, "jitter_minutes"},
+		{"timezone 非字符串", map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": 8}}, "timezone"},
+		{"timezone 未知", map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "Mars/Olympus"}}, "timezone"},
+		{"timezone 空白", map[string]any{"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(0), "timezone": "  "}}, "timezone"},
 	}
 	for _, test := range invalid {
 		if _, err := NormalizeQuotaRecoveryPolicy(test.policy); err == nil || !strings.Contains(err.Error(), test.want) {
@@ -68,35 +71,31 @@ func TestW12HNormalizeQuotaRecoveryPolicy(t *testing.T) {
 }
 
 func TestW12HQuotaRecoveryScheduleForAccount(t *testing.T) {
-	// nil 策略回退默认。
-	oauthDefault := QuotaRecoveryScheduleForAccount(nil, "oauth")
-	if oauthDefault.ResetStrategy != StrategyDaily || oauthDefault.DailyResetHour == nil || *oauthDefault.DailyResetHour != 0 {
-		t.Fatalf("oauth 默认不符: %+v", oauthDefault)
-	}
-	apiDefault := QuotaRecoveryScheduleForAccount(nil, "api_key")
-	if apiDefault.ResetStrategy != StrategyDuration || apiDefault.DurationMinutes == nil || *apiDefault.DurationMinutes != 60 {
-		t.Fatalf("api_key 默认不符: %+v", apiDefault)
+	// nil 策略回退默认（账户只剩 API Key 形态，OAuth 默认策略已随类型维度退场）。
+	defaultSchedule := QuotaRecoveryScheduleForAccount(nil)
+	if defaultSchedule.ResetStrategy != StrategyDuration || defaultSchedule.DurationMinutes == nil || *defaultSchedule.DurationMinutes != 60 {
+		t.Fatalf("默认策略不符: %+v", defaultSchedule)
 	}
 
 	// 配置项逐字段合并。
 	duration := 120
 	tz := "Asia/Tokyo"
 	policy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: &duration, Timezone: tz}}
-	merged := QuotaRecoveryScheduleForAccount(policy, "api_key")
+	merged := QuotaRecoveryScheduleForAccount(policy)
 	if merged.ResetStrategy != StrategyDuration || merged.DurationMinutes == nil || *merged.DurationMinutes != 120 || merged.Timezone != tz {
 		t.Fatalf("合并不符: %+v", merged)
 	}
 	// daily 配置覆盖 duration 默认的 strategy，但未配置字段沿用默认。
 	daily := 8
 	policy = &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: &daily}}
-	merged = QuotaRecoveryScheduleForAccount(policy, "api_key")
+	merged = QuotaRecoveryScheduleForAccount(policy)
 	if merged.ResetStrategy != StrategyDaily || merged.DailyResetHour == nil || *merged.DailyResetHour != 8 || merged.DurationMinutes == nil || *merged.DurationMinutes != 60 {
 		t.Fatalf("daily 覆盖不符: %+v", merged)
 	}
 	// weekly 字段合并。
 	day, hour := 2, 9
-	policy = &QuotaRecoveryPolicy{OAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyWeekly, WeeklyResetDay: &day, WeeklyResetHour: &hour}}
-	merged = QuotaRecoveryScheduleForAccount(policy, "oauth")
+	policy = &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyWeekly, WeeklyResetDay: &day, WeeklyResetHour: &hour}}
+	merged = QuotaRecoveryScheduleForAccount(policy)
 	if merged.WeeklyResetDay == nil || *merged.WeeklyResetDay != 2 || merged.WeeklyResetHour == nil || *merged.WeeklyResetHour != 9 {
 		t.Fatalf("weekly 合并不符: %+v", merged)
 	}
@@ -107,7 +106,7 @@ func TestW12HQuotaRecoveryCooldownUntilStrategies(t *testing.T) {
 
 	// duration：边界 = now + minutes。
 	durationPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDuration, DurationMinutes: intPtr(30)}}
-	until := QuotaRecoveryCooldownUntil(durationPolicy, "api_key", "seed-1", now)
+	until := QuotaRecoveryCooldownUntil(durationPolicy, "seed-1", now)
 	parsed, err := time.Parse(time.RFC3339, until)
 	if err != nil {
 		t.Fatal(err)
@@ -117,8 +116,8 @@ func TestW12HQuotaRecoveryCooldownUntilStrategies(t *testing.T) {
 	}
 
 	// daily：UTC 12 点边界（含 ±抖动窗口的确定性偏移）。
-	dailyPolicy := &QuotaRecoveryPolicy{OAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(12)}}
-	until = QuotaRecoveryCooldownUntil(dailyPolicy, "oauth", "seed-2", now)
+	dailyPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(12)}}
+	until = QuotaRecoveryCooldownUntil(dailyPolicy, "seed-2", now)
 	parsed, _ = time.Parse(time.RFC3339, until)
 	boundary := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
 	if drift := parsed.Sub(boundary); drift < -31*time.Minute || drift > 31*time.Minute {
@@ -126,8 +125,8 @@ func TestW12HQuotaRecoveryCooldownUntilStrategies(t *testing.T) {
 	}
 
 	// weekly：下周二 8 点边界（本周四已过周二 → 下周二），偏移只向后半小时内。
-	weeklyPolicy := &QuotaRecoveryPolicy{OAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyWeekly, WeeklyResetDay: intPtr(2), WeeklyResetHour: intPtr(8)}}
-	until = QuotaRecoveryCooldownUntil(weeklyPolicy, "oauth", "seed-3", now)
+	weeklyPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyWeekly, WeeklyResetDay: intPtr(2), WeeklyResetHour: intPtr(8)}}
+	until = QuotaRecoveryCooldownUntil(weeklyPolicy, "seed-3", now)
 	parsed, _ = time.Parse(time.RFC3339, until)
 	weeklyBoundary := time.Date(2026, 9, 22, 8, 0, 0, 0, time.UTC)
 	if drift := parsed.Sub(weeklyBoundary); drift < -61*time.Minute || drift > 61*time.Minute {
@@ -135,8 +134,8 @@ func TestW12HQuotaRecoveryCooldownUntilStrategies(t *testing.T) {
 	}
 
 	// 时区感知：Asia/Shanghai 12 点 = UTC 04 点。
-	tzPolicy := &QuotaRecoveryPolicy{OAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(12), Timezone: "Asia/Shanghai"}}
-	until = QuotaRecoveryCooldownUntil(tzPolicy, "oauth", "seed-4", now)
+	tzPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(12), Timezone: "Asia/Shanghai"}}
+	until = QuotaRecoveryCooldownUntil(tzPolicy, "seed-4", now)
 	parsed, _ = time.Parse(time.RFC3339, until)
 	tzBoundary := time.Date(2026, 9, 18, 4, 0, 0, 0, time.UTC)
 	if drift := parsed.Sub(tzBoundary); drift < -31*time.Minute || drift > 31*time.Minute {
@@ -145,8 +144,8 @@ func TestW12HQuotaRecoveryCooldownUntilStrategies(t *testing.T) {
 
 	// 未知时区回退 UTC（scheduleBoundary 的 LoadLocation 错误分支）；
 	// 今天 12:00 UTC 尚未过 → 边界为今天 12:00±抖动。
-	badPolicy := &QuotaRecoveryPolicy{OAuth: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(12), Timezone: "Nowhere/None"}}
-	until = QuotaRecoveryCooldownUntil(badPolicy, "oauth", "seed-5", now)
+	badPolicy := &QuotaRecoveryPolicy{APIKey: &QuotaRecoverySchedule{ResetStrategy: StrategyDaily, DailyResetHour: intPtr(12), Timezone: "Nowhere/None"}}
+	until = QuotaRecoveryCooldownUntil(badPolicy, "seed-5", now)
 	parsed, _ = time.Parse(time.RFC3339, until)
 	todayBoundary := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
 	if drift := parsed.Sub(todayBoundary); drift < -31*time.Minute || drift > 31*time.Minute {
@@ -486,9 +485,9 @@ func TestW12HCooldownRunnerErrorArms(t *testing.T) {
 		waitFor(t, func() bool { return !runner.queue.HasKey("acc-1:fp-1") })
 	})
 
-	t.Run("分组候选类型不符", func(t *testing.T) {
+	t.Run("分组候选缺失", func(t *testing.T) {
 		reader := baseReader()
-		reader.candidate = &OpenAIAccountCandidate{ID: "acc-1", Type: "oauth"}
+		reader.candidate = nil
 		runner := newRunner(reader, &mockProber{}, &w12hFailingCooldownMutation{})
 		runner.Enqueue(cooldownCandidate("acc-1", "fp-1", "sk-key"), 24)
 		waitFor(t, func() bool { return !runner.queue.HasKey("acc-1:fp-1") })
@@ -696,7 +695,7 @@ func TestW12HPrecheckErrorAndDiscardArms(t *testing.T) {
 	t.Run("缺少调度代次", func(t *testing.T) {
 		reader := &mockReader{
 			accounts: map[string]*AccountForTest{"acc-1": baseAccount("acc-1")},
-			group:    map[string]*OpenAIAccountCandidate{"acc-1": {ID: "acc-1", Type: "api_key", Status: AccountStatusActive}},
+			group:    map[string]*OpenAIAccountCandidate{"acc-1": {ID: "acc-1", Status: AccountStatusActive}},
 		}
 		runner := NewPrecheckRunner(PrecheckDeps{Logger: logger, Reader: reader, Prober: prober, Mutation: &mockPrecheckMutation{}, Concurrency: 1})
 		runner.Enqueue(precheckCandidate("acc-1"))

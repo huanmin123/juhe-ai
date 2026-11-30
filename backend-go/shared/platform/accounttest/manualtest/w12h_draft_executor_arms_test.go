@@ -84,23 +84,21 @@ func TestW12HAPIKeyEntriesAndSelection(t *testing.T) {
 		t.Fatalf("单 key 回落不符: %+v", fallback)
 	}
 
-	oauthDraft := &DraftSnapshot{Type: "oauth", Credentials: map[string]any{"access_token": " at "}}
-	if got := selectedAPIKeyForDraft(oauthDraft, nil); got != "at" {
-		t.Fatalf("oauth 凭据 = %q", got)
+	// OAuth 账户形态已退场：默认凭据只读 Key 池或 credentials.api_key，
+	// access_token/refresh_token 不再参与选择。
+	singleKeyDraft := &DraftSnapshot{Credentials: map[string]any{"api_key": " sk-solo "}}
+	if got := selectedAPIKeyForDraft(singleKeyDraft, nil); got != "sk-solo" {
+		t.Fatalf("单 api_key 凭据 = %q", got)
 	}
-	googleDraft := &DraftSnapshot{Type: "google_oauth", Credentials: map[string]any{"access_token": "at", "refresh_token": "rt"}}
-	if got := selectedAPIKeyForDraft(googleDraft, nil); got != "at" {
-		t.Fatalf("google_oauth access = %q", got)
+	oauthOnlyDraft := &DraftSnapshot{Credentials: map[string]any{"access_token": "at", "refresh_token": "rt"}}
+	if got := selectedAPIKeyForDraft(oauthOnlyDraft, nil); got != "" {
+		t.Fatalf("仅 OAuth 凭据必须为空串: %q", got)
 	}
-	googleRefresh := &DraftSnapshot{Type: "google_oauth", Credentials: map[string]any{"refresh_token": "rt"}}
-	if got := selectedAPIKeyForDraft(googleRefresh, nil); got != "rt" {
-		t.Fatalf("google_oauth refresh = %q", got)
-	}
-	apiKeyDraft := &DraftSnapshot{Type: "api_key", Credentials: credentials}
+	apiKeyDraft := &DraftSnapshot{Credentials: credentials}
 	if got := selectedAPIKeyForDraft(apiKeyDraft, entries); got != "sk-a" {
 		t.Fatalf("api_key 池首选 = %q", got)
 	}
-	emptyPool := &DraftSnapshot{Type: "api_key", Credentials: map[string]any{}}
+	emptyPool := &DraftSnapshot{Credentials: map[string]any{}}
 	if got := selectedAPIKeyForDraft(emptyPool, nil); got != "" {
 		t.Fatalf("空池必须为空串: %q", got)
 	}

@@ -115,7 +115,7 @@ RememberApiKeyFingerprintAsync(ctx context.Context, sessionAffinityKey, accountI
 
 ### 生效边界
 
-会话黏性与现行 Key 池隔离同边界：`isAccountApiKeyPoolIsolationEnabled`（api_key 类型 + 受支持 provider/protocol + 去重后 Key 数 > 1，accountpreparation.go:368-389）。理由：Key 级运行态（禁用/冷却）只为池隔离账户维护，黏住一把无法感知状态的 Key 会绕过故障隔离。单 Key 账户与不受支持的多 Key 账户维持纯策略行为。OAuth 账户（非 `api_key` 类型）无 Key 池，天然不受影响。
+会话黏性与现行 Key 池隔离同边界：`isAccountApiKeyPoolIsolationEnabled`（受支持 provider/protocol + 去重后 Key 数 > 1，accountpreparation.go:368-389）；revision 39 后账户唯一形态为 API Key，函数不再按账户类型分支。理由：Key 级运行态（禁用/冷却）只为池隔离账户维护，黏住一把无法感知状态的 Key 会绕过故障隔离。单 Key 账户与不受支持的多 Key 账户维持纯策略行为。OAuth 账户已随 2026-11-30 退场，不存在对应凭据形态。
 
 ## 6. Key 指纹写回契约
 
@@ -156,7 +156,7 @@ Redis `AffinityService` 的账户 claim 对已有绑定为 first-binder-wins；c
 3. 对仍在当前 Key 池中的黏住 Key，分别测试 disabled、cooldown（且保留至少 1 个健康 Key）、本请求排除三种状态；另单测从池删除/替换。各场景都不能命中旧指纹；最终协议成功后才绑定新 Key。删除/替换是池成员变化，不与 disabled/cooldown 状态叠加计数。
 4. 将所有未排除 Key 置于 cooldown recovery 集：严格选择现行池顺序首项；sticky 不覆盖 recovery 规则，策略计数器不因 recovery 分支递增。
 5. 以同一已绑定账户做 2xx 响应头后正文中断、协议校验失败和 `ProtocolValidatedSuccess=false` 三例：Key 指纹均不得新增或替换。正文中断/取消，以及非流式协议校验失败等既有响应失败路径，允许既有 `ForgetAsync` 删除整条绑定（Key 指纹随绑定同删，不得脱离绑定单独留存或替换）；此后下一请求按现行策略重新选择并在协议成功后写入新指纹。最终 `ProtocolValidatedSuccess=true` 才写回最终 Key。
-6. disabled/冷却候选、单 Key 账户、不支持池隔离的多 Key 账户和 OAuth 账户覆盖边界；生效中的 `SameAccountRetry` fixed 指纹仍优先于 sticky。
+6. disabled/冷却候选、单 Key 账户、不支持池隔离的多 Key 账户覆盖边界（OAuth 账户已退场，不再作为独立边界）；生效中的 `SameAccountRetry` fixed 指纹仍优先于 sticky。
 7. 显式调用既有 `ForgetAsync` 后断言账户和 Key 指纹一并消失；流量迁移后目标记录不含来源 Key 指纹，目标账户首次成功后才写入新指纹。
 8. 同一账户两个并发协议成功写入不同 Key：Redis 用 barrier 强制一次 CAS 冲突，断言至多 2 轮 CAS，最后成功提交 CAS 的指纹留存；第二轮仍冲突时保留当前记录并告警。memory 断言互斥区内最后完成的更新留存。另测 owner 在重试间切换时旧账户写入放弃；记录在 Key 写入线性化时被 `ForgetAsync` 删除或 TTL 过期后不得新建；若同账户已在回调前重新 Claim，则允许该回调更新新绑定；若 Forget 在线性化顺序上最后执行则断言绑定及指纹均删除。
 9. Redis driver 与 memory driver 分别验证 Key 读/同账户写语义；Redis TTL 为 1h、本地 dispatch map TTL 为 24h，sticky read 不延长 TTL。账户 owner 的既有驱动差异不纳入一致性断言。

@@ -3,7 +3,6 @@ package accounts
 import (
 	"encoding/json"
 	"net/http"
-	"strings"
 	"testing"
 )
 
@@ -104,10 +103,11 @@ codex-api-key:
 	if first["name"] != "CLIProxyAPI Codex API Key 1" {
 		t.Fatalf("cpa codex entry name: %v", first)
 	}
-	if first["providerCode"] != "gpt" || first["providerProtocolProfileId"] != "profile_gpt_openai_v1" {
+	if first["providerCode"] != "gpt" || first["protocolFamily"] != "openai" {
 		t.Fatalf("cpa codex entry identity: %v", first)
 	}
-	if first["credentials"].(map[string]any)["base_url"] != defaultOpenAIBaseURL {
+	if first["baseUrl"] != defaultOpenAIBaseURL ||
+		first["credentials"].(map[string]any)["base_url"] != defaultOpenAIBaseURL {
 		t.Fatalf("cpa codex entry base URL: %v", first)
 	}
 }
@@ -127,39 +127,6 @@ func TestCPAYAMLSourceAdapterJSONStringInput(t *testing.T) {
 	// 适配器合成文档钉在协议版本 1（P2b2 §11.5：合成记录是 v1 形状）。
 	if document["type"] != accountImportProtocolType || document["version"] != float64(1) {
 		t.Fatalf("cpa document envelope: %v", document)
-	}
-}
-
-func TestCPAYAMLSourceAdapterCodexAuthFile(t *testing.T) {
-	yamlInput := `type: codex
-email: user@example.com
-token_data:
-  access_token: ey-access
-  refresh_token: ey-refresh
-  account_id: acc-123
-  expires_at: 1735689600
-`
-	document, source := cpaAdapt(t, yamlInput)
-	// The merged token view carries `type` and `token_data` past the oauth
-	// accepted-key set (mirror of the Node spread merge), so ignored=2.
-	assertSourceSummary(t, source, 1, 1, 0, 2)
-	accounts := cpaAccounts(t, document)
-	if len(accounts) != 1 {
-		t.Fatalf("codex auth accounts: %d", len(accounts))
-	}
-	account := accounts[0]
-	if account["name"] != "user@example.com" || account["providerCode"] != "gpt" ||
-		account["providerProtocolProfileId"] != "profile_gpt_openai_v1" ||
-		account["type"] != "oauth" || account["status"] != "active" ||
-		account["groupName"] != "CLIProxyAPI 导入" {
-		t.Fatalf("codex auth account: %v", account)
-	}
-	credentials := account["credentials"].(map[string]any)
-	if credentials["access_token"] != "ey-access" || credentials["refresh_token"] != "ey-refresh" ||
-		credentials["account_id"] != "acc-123" || credentials["email"] != "user@example.com" ||
-		credentials["expires_at"] != "2025-01-01T00:00:00.000Z" ||
-		credentials["base_url"] != defaultOpenAIBaseURL {
-		t.Fatalf("codex auth credentials: %v", credentials)
 	}
 }
 
@@ -209,13 +176,12 @@ func TestCPAYAMLSourceAdapterSkips(t *testing.T) {
 		"CLIProxyAPI 配置未包含 codex-api-key 或 openai-compatibility API Key")
 
 	_, missingCredentials := cpaAdapt(t, "type: codex\nemail: user@example.com\n")
-	// `type` falls outside the oauthCredentials accepted-key set, so the
-	// empty token view also counts one ignored field.
-	assertSourceSummary(t, missingCredentials, 1, 0, 1, 1,
-		"第 1 条来源记录已跳过：Codex auth-file 缺少可用 OAuth 凭据")
+	// OAuth 账户已退役：Codex auth-file 来源整条跳过并给出退役提示。
+	assertSourceSummary(t, missingCredentials, 1, 0, 1, 0,
+		"第 1 条来源记录已跳过：OAuth 账户已退役，仅支持 API Key；Codex auth-file 不再导入")
 }
 
-func TestCPAYAMLSourceAdapterNumberAndTimestampNormalization(t *testing.T) {
+func TestCPAYAMLSourceAdapterNumberNormalization(t *testing.T) {
 	// A numeric api key decodes as int, normalizes to float64 and is then
 	// dropped by the string-only key list exactly like the Node adapter.
 	yamlInput := `openai-compatibility:
@@ -227,25 +193,6 @@ func TestCPAYAMLSourceAdapterNumberAndTimestampNormalization(t *testing.T) {
 	_, source := cpaAdapt(t, yamlInput)
 	assertSourceSummary(t, source, 1, 0, 1, 0,
 		"第 1 条来源记录已跳过：缺少 API Key")
-
-	// Epoch and ISO timestamps normalize through the JSON-shaped helpers.
-	yamlEpochCodex := `type: codex
-provider: openai
-access_token: ey-access
-account_id: acc-9
-expires_at: 2025-06-01T12:30:45Z
-`
-	document, codexSource := cpaAdapt(t, yamlEpochCodex)
-	// `type` and `provider` fall outside the oauthCredentials accepted-key
-	// set (the root layer accepts both), mirroring the Node count.
-	assertSourceSummary(t, codexSource, 1, 1, 0, 2)
-	credentials := cpaAccounts(t, document)[0]["credentials"].(map[string]any)
-	if credentials["expires_at"] != "2025-06-01T12:30:45.000Z" {
-		t.Fatalf("yaml timestamp normalization: %v", credentials)
-	}
-	if !strings.HasPrefix(credentials["access_token"].(string), "ey-") {
-		t.Fatalf("access token: %v", credentials)
-	}
 }
 
 // TestAccountImportCPAYAMLSource drives the full preview/confirm chain with

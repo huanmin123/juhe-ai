@@ -1,33 +1,22 @@
 import { providerDisplayName } from '@/shared/providerDisplay'
-import type { AccountType, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
-import {
-  DEEPSEEK_ANTHROPIC_V1_PROFILE_ID,
-  DEEPSEEK_OPENAI_V1_PROFILE_ID,
-  GLM_CODING_ANTHROPIC_V1_PROFILE_ID,
-  GLM_CODING_OPENAI_V1_PROFILE_ID,
-  GLM_GENERAL_OPENAI_V1_PROFILE_ID,
-  GEMINI_NATIVE_V1BETA_PROFILE_ID,
-  GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
-  isDeepSeekProviderCode,
-  isGeminiProviderCode,
-  isGlmProviderCode,
-  isVolcengineProviderCode,
-  isXaiProviderCode,
-  VOLCENGINE_OPENAI_V1_PROFILE_ID,
-  VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID
-} from '@/shared/providerProtocol'
-
-import {
-  accountTypeDescription,
-  accountTypeText,
-  accountTypeTitle as buildAccountTypeTitle
-} from './accountBasicFormatters'
+import type { AccountProtocolFamily, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountCapabilityDomain } from './accountCapabilityDomains'
+import { profileSupportsCapabilityDomain } from './accountCapabilityDomains'
 
 type ProviderDisplaySource = Pick<ProviderDefinition, 'code' | 'name'>
 
-export interface AccountTypeChoice {
+/** 协议族展示名（静态协议名；一个厂商一个能力域通常只有一个可选协议）。 */
+const PROTOCOL_FAMILY_LABELS: Record<AccountProtocolFamily, string> = {
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  gemini: 'Gemini',
+  media: '媒体'
+}
+
+export interface AccountProtocolChoice {
+  /** 选择值 = registry 连接 preset（前端身份；提交只发 protocolFamily）。 */
   value: string
-  type: AccountType
+  protocolFamily: AccountProtocolFamily
   providerCode: string
   providerProtocolProfileId: string
   label: string
@@ -42,28 +31,22 @@ interface AccountEditModalTitleOptions {
   editingSystemAccountLabel?: string
   providerCode?: string
   providerProtocolProfileId?: string
+  protocolFamily?: AccountProtocolFamily
   providers: ProviderDisplaySource[]
   targetSystemAccountLabel?: string
-  type: AccountType
-  typeTitle?: string
+  protocolTitle?: string
 }
 
-export function accountTypeSortWeight(type: AccountType): number {
-  if (type === 'api_key') return 0
-  if (type === 'oauth') return 1
-  return 2
+export function accountProtocolFamilyText(family: AccountProtocolFamily): string {
+  return PROTOCOL_FAMILY_LABELS[family] ?? family
 }
 
 export function accountEditProviderName(providerCode: string | undefined, providers: ProviderDisplaySource[]): string {
   return providerDisplayName(providerCode, providers)
 }
 
-export function accountEditAccountTypeTitle(providerCode: string, type: AccountType, providers: ProviderDisplaySource[]): string {
-  return buildAccountTypeTitle(accountEditProviderName(providerCode, providers), type)
-}
-
-export function accountTypeChoiceValue(providerProtocolProfileId: string, type: AccountType): string {
-  return `${providerProtocolProfileId}:${type}`
+export function accountEditProtocolTitle(providerCode: string, family: AccountProtocolFamily, providers: ProviderDisplaySource[]): string {
+  return `${accountEditProviderName(providerCode, providers)} ${accountProtocolFamilyText(family)}`
 }
 
 export function accountEditCreateModalTitle(baseTitle: string, targetLabel?: string): string {
@@ -74,70 +57,40 @@ export function accountEditEditingModalTitle(baseTitle: string, accountLabel?: s
   return accountLabel ? `${baseTitle}（系统账户：${accountLabel}）` : baseTitle
 }
 
-export function accountTypeChoicesForProfile(
-  profile: ProviderProtocolProfileDefinition | undefined,
-  providerCode: string,
-  providers: ProviderDisplaySource[]
-): AccountTypeChoice[] {
-  const indexedChoices = [...(profile?.accountTypes ?? [])]
-    .map((type) => ({
-      value: accountTypeChoiceValue(profile?.id ?? '', type),
-      type,
-      providerCode,
-      providerProtocolProfileId: profile?.id ?? '',
-      label: accountTypeChoiceLabel(providerCode, profile?.id, type, providers),
-      description: accountTypeDescription(providerCode, type, profile?.id),
-      tag: accountTypeChoiceTag(providerCode, profile?.id, type),
-      index: 0
-    }))
-  return indexedChoices
-    .sort((left, right) => accountTypeSortWeight(left.type) - accountTypeSortWeight(right.type))
-    .map(({ index: _index, ...choice }) => choice)
-}
-
-export function accountTypeChoicesForProvider(
+/**
+ * 可选协议：按 vendor 的协议档案与当前能力域过滤。一个厂商在一个能力域下通常
+ * 只有一个可选协议；选项只来自 connector-options 投影（`protocolFamily` +
+ * `capabilityDomains`），前端不维护第二份清单。
+ */
+export function accountProtocolChoicesForProvider(
   provider: ProviderDefinition | undefined,
-  providers: ProviderDisplaySource[]
-): AccountTypeChoice[] {
+  capabilityDomain: AccountCapabilityDomain
+): AccountProtocolChoice[] {
   if (!provider) return []
-  const profiles = provider.protocolProfiles.length
-    ? provider.protocolProfiles.filter((profile) => profile.enabled)
-    : []
-  const sourceProfiles = profiles.length
-    ? profiles
-    : [{
-      id: provider.defaultProtocolProfileId,
-      presetCode: '',
-      providerCode: provider.code,
-      name: provider.name,
-      enabled: provider.enabled,
-      protocolCode: provider.protocolCode,
-      protocolVersion: provider.protocolVersion,
-      baseUrl: provider.baseUrl,
-      defaultHealthCheckModel: provider.defaultHealthCheckModel,
-      accountTypes: provider.accountTypes,
-      capabilities: provider.capabilities,
-      endpointFamilies: []
-    }]
-  return sourceProfiles
-    .flatMap((profile, profileIndex) => [...(profile.accountTypes ?? [])].map((type, typeIndex) => ({
-      value: accountTypeChoiceValue(profile.id, type),
-      type,
-      providerCode: provider.code,
-      providerProtocolProfileId: profile.id,
-      label: accountTypeChoiceLabel(provider.code, profile.id, type, providers),
-      description: accountTypeDescription(provider.code, type, profile.id),
-      tag: accountTypeChoiceTag(provider.code, profile.id, type),
-      profileIndex,
-      typeIndex
-    })))
-    .sort((left, right) => accountTypeSortWeight(left.type) - accountTypeSortWeight(right.type)
-      || left.profileIndex - right.profileIndex
-      || left.typeIndex - right.typeIndex
-      || left.label.localeCompare(right.label, 'zh-CN'))
-    .map(({ profileIndex: _profileIndex, typeIndex: _typeIndex, ...choice }) => choice)
+  return provider.protocolProfiles
+    .filter((profile) => profile.enabled && profileSupportsCapabilityDomain(profile, capabilityDomain))
+    .map((profile) => accountProtocolChoice(profile, provider))
 }
 
+function accountProtocolChoice(
+  profile: ProviderProtocolProfileDefinition,
+  provider: ProviderDefinition
+): AccountProtocolChoice {
+  const family = profile.protocolFamily
+  return {
+    value: profile.id,
+    protocolFamily: family,
+    providerCode: provider.code,
+    providerProtocolProfileId: profile.id,
+    label: accountEditProtocolTitle(provider.code, family, [provider]),
+    description: profile.capabilityDomains?.length
+      ? `可用能力域：${profile.capabilityDomains.join(' / ')}`
+      : '端点形态由连接器注册表自动派生',
+    tag: accountProtocolFamilyText(family)
+  }
+}
+
+/** 新建表单标题：已选协议时标题带静态协议名，不重复供应商前缀。 */
 export function accountEditModalTitle(options: AccountEditModalTitleOptions): string {
   if (options.editingAuthorizedAccount) {
     return accountEditEditingModalTitle('授权账户详情', options.editingSystemAccountLabel)
@@ -149,76 +102,11 @@ export function accountEditModalTitle(options: AccountEditModalTitleOptions): st
   if (!options.providerCode) {
     return accountEditCreateModalTitle('添加账户', options.targetSystemAccountLabel)
   }
-  if (!options.providerProtocolProfileId) {
-    return accountEditCreateModalTitle(`添加 ${accountEditProviderName(options.providerCode, options.providers)} 账户`, options.targetSystemAccountLabel)
-  }
-  if (!options.type) {
+  if (!options.protocolFamily) {
     return accountEditCreateModalTitle(`添加 ${accountEditProviderName(options.providerCode, options.providers)} 账户`, options.targetSystemAccountLabel)
   }
   return accountEditCreateModalTitle(
-    `添加 ${options.typeTitle || accountEditAccountTypeTitle(options.providerCode, options.type, options.providers)} 账户`,
+    `添加 ${options.protocolTitle || accountEditProtocolTitle(options.providerCode, options.protocolFamily, options.providers)} 账户`,
     options.targetSystemAccountLabel
   )
-}
-
-// 接入方式展示名（2026-10-17 统一简化）：多档案供应商用协议短词区分——
-// Chat = OpenAI Chat 兼容入口、Claude = Anthropic / Claude Code 入口、
-// Coding = GLM Coding Plan、Gemini = 原生协议；单档案供应商走 fallback
-// （供应商名 + OAuth / API Key，如「xAI API Key」）。供应商本身已由阶段二
-// 摘要条与卡片墙承载，标题不再重复供应商前缀；档案细节由 description 解释。
-function accountTypeChoiceLabel(
-  providerCode: string,
-  providerProtocolProfileId: string | undefined,
-  type: AccountType,
-  providers: ProviderDisplaySource[]
-): string {
-  if (isDeepSeekProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === DEEPSEEK_ANTHROPIC_V1_PROFILE_ID) return 'Claude API Key'
-    if (providerProtocolProfileId === DEEPSEEK_OPENAI_V1_PROFILE_ID) return 'Chat API Key'
-  }
-  if (isGlmProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === GLM_CODING_ANTHROPIC_V1_PROFILE_ID) return 'Claude API Key'
-    if (providerProtocolProfileId === GLM_CODING_OPENAI_V1_PROFILE_ID) return 'Coding API Key'
-    if (providerProtocolProfileId === GLM_GENERAL_OPENAI_V1_PROFILE_ID) return 'Chat API Key'
-  }
-  if (isGeminiProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === GEMINI_NATIVE_V1BETA_PROFILE_ID) return 'Gemini API Key'
-    if (providerProtocolProfileId === GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID) return 'Chat API Key'
-  }
-  if (isGeminiProviderCode(providerCode) && type === 'google_oauth') return 'Gemini OAuth'
-  if (isXaiProviderCode(providerCode) && type === 'oauth') return 'Grok OAuth'
-  // 火山两个 api_key 档案承担不同能力域（Ark: chat/video/image；OpenSpeech: audio），
-  // 并排创建卡片必须可区分，不能都落「火山引擎 API Key」。
-  if (isVolcengineProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === VOLCENGINE_OPENAI_V1_PROFILE_ID) return 'Ark API Key'
-    if (providerProtocolProfileId === VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID) return 'OpenSpeech API Key'
-  }
-  return accountEditAccountTypeTitle(providerCode, type, providers)
-}
-
-function accountTypeChoiceTag(
-  providerCode: string,
-  providerProtocolProfileId: string | undefined,
-  type: AccountType
-): string {
-  if (isDeepSeekProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === DEEPSEEK_ANTHROPIC_V1_PROFILE_ID) return 'Claude'
-    if (providerProtocolProfileId === DEEPSEEK_OPENAI_V1_PROFILE_ID) return 'Chat'
-  }
-  if (isGlmProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === GLM_CODING_ANTHROPIC_V1_PROFILE_ID) return 'Claude'
-    if (providerProtocolProfileId === GLM_CODING_OPENAI_V1_PROFILE_ID) return 'Coding'
-    if (providerProtocolProfileId === GLM_GENERAL_OPENAI_V1_PROFILE_ID) return 'Chat'
-  }
-  if (isGeminiProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID) return 'Chat'
-    return 'Gemini'
-  }
-  if (isGeminiProviderCode(providerCode) && type === 'google_oauth') return 'OAuth'
-  if (isXaiProviderCode(providerCode) && type === 'oauth') return 'Grok OAuth'
-  if (isVolcengineProviderCode(providerCode) && type === 'api_key') {
-    if (providerProtocolProfileId === VOLCENGINE_OPENAI_V1_PROFILE_ID) return 'Ark'
-    if (providerProtocolProfileId === VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID) return 'OpenSpeech'
-  }
-  return accountTypeText(type)
 }

@@ -474,7 +474,7 @@ func TestFindAccountForGroupAndHasAPIKeyEntry(t *testing.T) {
 	if candidate == nil {
 		t.Fatal("候选不得为空")
 	}
-	if candidate.Type != "api_key" || candidate.DispatchRevision != 3 || !candidate.HasDispatchRevision {
+	if candidate.DispatchRevision != 3 || !candidate.HasDispatchRevision {
 		t.Fatalf("candidate=%+v", candidate)
 	}
 

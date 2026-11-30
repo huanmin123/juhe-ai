@@ -183,21 +183,21 @@ func ScheduledEntries() []Entry {
 			JobName: "api-key-availability-schedule-status-sync", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "ops-worker",
 			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
 			Writes:   []string{"business:api_keys", "business:request_quota_hourly_window_scope_bindings", "stats:usage_quota_hourly_window_dirty_scopes"},
-			GoStatus: GoWired, GoPackage: "oauthrefresh",
+			GoStatus: GoWired, GoPackage: "accountops",
 			GoBinding: "Store.SyncApiKeyScheduleStatuses（激活 hook 经 internal/quotahourly 在同一事务重建 api_key 小时额度窗口绑定，提交后给 statsagg 打脏，B3-H11）",
 		},
 		{
 			JobName: "account-availability-schedule-status-sync", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "ops-worker",
 			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
 			Writes:   []string{"business:accounts"},
-			GoStatus: GoWired, GoPackage: "oauthrefresh",
+			GoStatus: GoWired, GoPackage: "accountops",
 			GoBinding: "Store.SyncAccountScheduleStatuses",
 		},
 		{
 			JobName: "resource-authorization-expiry-sweep", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "ops-worker",
 			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
 			Writes:   []string{"business:resource_authorizations", "business:account_health_jobs_input_outbox", "business:account_health_jobs_input_versions", "business:group_account_stats_dirty"},
-			GoStatus: GoWired, GoPackage: "oauthrefresh",
+			GoStatus: GoWired, GoPackage: "accountops",
 			GoBinding: "Store.RunAuthorizationExpirySweep + 组合根 GrantFinalizer（authorizationGrantHealthFanout：事务内 J1 输入 fanout，kind=snapshot/reason=authorization_grant_changed）+ expired>0 后 markAllGroupAccountStatsDirty('authorization_expired')（对齐 Node refreshAfterResourceAuthorizationBusinessWriteAsync）。T6d 冻结交接：grant 翻转后的 runtime 投影（resource_authorizations 行 + effective source 重算）与 quota 窗口 scope bindings 属 gateway authz sync 域（gateway internal/authz，jobs 不可 import）；Go gateway 读路径以 expires_at > now 门禁兜底（chain_accounts activeResourceAuthorization*），gateway 侧消费面已接入（审查轮换六 `compose_authz_expiry_sync.go`：authz-expiry-runtime-sync 组件按固定节拍调用 authz.Store.ReconcileExpiredGrants，对窗口内已翻转 grant 幂等重放 runtime 投影与 quota scope bindings 重同步）",
 		},
 		{
@@ -229,18 +229,6 @@ func ScheduledEntries() []Entry {
 			GoBinding: "RunBalanceAutoDetectionRecovery 经组合根适配器接线（探测意图仓储直查业务库 + background_job_leases 候选租约 + J2 ExecuteBalanceQuery builtin 探测）",
 		},
 		{
-			// Go 新增条目：归档 Node 无对应 scheduled job（AI 账户 Grok 用量
-			// 快照设计 §4，registry_test.go 的 goAddedAfterBalanceDetectJobNames
-			// 锁定登记位置）。xai oauth 账户无响应头被动采集通道，由本任务族
-			// 周期主动查询上游 billing/settings 落快照；单持有者（每轮全量
-			// 扫描，无候选级租约），PG 调度租约/运行历史由组合根 withLease 承担。
-			JobName: "xai-grok-usage-refresh", Category: CategoryScheduled, Kind: "probe", DefaultRole: "ops-worker",
-			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
-			Writes:   []string{"stats:account_usage_snapshots"},
-			GoStatus: GoWired, GoPackage: "cmd/juhe-ai-jobs（worker_xai_grok_usage.go 组合根适配器）",
-			GoBinding: "wireXAIGrokUsageFamily 经组合根接线：全量扫描 xai oauth 账户（无游标/候选租约，并发≤4）→ 解密凭据 access_token → 上游 billing?format=credits + settings（账户代理或直连，15s/端点）→ stats 库 account_usage_snapshots kind='xai_grok' UPSERT（成功 ok+last_success_at 全量替换并清错，失败 failed+截断 last_error_message 且保留上次成功 payload；两种情况均写 last_attempt_at/next_refresh_after=now+10min/updated_at，created_at 不更新）",
-		},
-		{
 			// Go 新增条目：归档 Node 无对应 scheduled job（客户端版本自动跟版
 			// 设计 §6，registry_test.go 的 goAddedAfterBalanceDetectJobNames
 			// 锁定登记位置）。四族官方发布源日频跟版，只写自动键；单持有者，
@@ -261,24 +249,6 @@ func ScheduledEntries() []Entry {
 			Writes:   []string{"stats:account_usage_snapshots"},
 			GoStatus: GoWired, GoPackage: "cmd/juhe-ai-jobs（worker_balance_projection.go 组合根适配器）",
 			GoBinding: "wireBalanceStatsProjectionFamily 经组合根接线：全量读 juhe_jobs.account_balance_snapshots（J2 余额服务每周期写入，无游标/幂等 UPSERT）→ join 业务账户取 system_account_id → snapshot_json 映射为 balanceSnapshotPersist camelCase 形状（configRevision 取 juhe_jobs 行 config_revision 列，多 Key 字段 keyCount/queriedKeyCount/scope/aggregation/keyBalances 透传）→ UPSERT juhe_stats.account_usage_snapshots kind='relay_balance'（列集合/冲突目标/next_refresh_after 语义与 ReplaceSnapshotIfCurrent 一致）。恒注册（原「仅 PG 分支注册」门禁随 sqlite 形态退役删除）",
-		},
-		{
-			JobName: "openai-oauth-access-token-refresh", Category: CategoryScheduled, Kind: "probe", DefaultRole: "ops-worker",
-			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
-			Writes:   []string{"business:accounts"},
-			GoStatus: GoWired, GoPackage: "oauthrefresh",
-			GoBinding: "RefreshJob.RunOnce + HTTPTokenExchanger（Node 兼容凭据封套）",
-		},
-		{
-			JobName: "oauth-keepalive-token-refresh", Category: CategoryScheduled, Kind: "probe", DefaultRole: "ops-worker",
-			SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
-			Writes:   []string{"business:accounts"},
-			GoStatus: GoWired, GoPackage: "oauthrefresh",
-			// 归档 Node 无对应 scheduled job（语义源自 dispatch-preparation
-			// 的换发窗口，Go 侧收敛为定时任务族）；登记为 Go 新增 GoWired 条目，
-			// 调度间隔取相邻 openai-oauth-access-token-refresh 同款节拍
-			// （OAuthTokenRefreshInterval=60s，schedule.go 注明无归档周期依据）。
-			GoBinding: "KeepaliveJob.RunOnce(KeepalivePlans) + HTTPTokenExchanger（仅 anthropic/gemini/grok 三族：anthropic oauth / gemini google_oauth / xai oauth+XAI OpenAI v1 profile；openai 族归 openai-oauth-access-token-refresh 互不重叠）。窗口语义=派发准备 lead（anthropic/gemini 60s、grok 5min），CAS 合并写回保留 base_url；单账户失败仅 Failed 计数+Warn 日志、不落终态且批次继续，RunOnce 仅候选查询整体失败时返回错误交调度退避",
 		},
 		{
 			JobName: "account-api-key-cooldown-retest", Category: CategoryScheduled, Kind: "probe", DefaultRole: "ops-worker",
@@ -396,7 +366,7 @@ func QueueEntries() []Entry {
 			"W7 已随 gateway 进程内写路径接管"),
 		{JobName: "background_worker_record_maintenance", Category: CategoryIPCQueue, Kind: "maintenance", DefaultRole: "ingest-worker",
 			Writes: []string{"dataset:*", "stats:*", "usage-catalog:usage_records"}, GoStatus: GoWired, GoPackage: "cleanuprepo + retention + recordmaintenance",
-			GoBinding: "recordmaintenance runner + cleanuprepo 执行器 + 组合根本地队列 flush 循环 + record_maintenance_jobs 交接表 drain（gateway cleanup POST 落行：ORDER BY created_at、成功删行；失败按 T207 C1 结算——确定性失败（未知 type/非法参数/未知 kind/snapshot 损坏）置 status='failed' 终态隔离出队，瞬时失败按 attempt_count 指数退避 60s/300s/900s/3600s 封顶保留 pending，FIFO 不再被失败行阻塞；Redis Stream/IPC 按 Go 总设计消灭）。通道已扩展 v2 契约：record_maintenance_jobs 在既有 6 清理列上加快照列 account_id/kind/source/snapshot_json/updated_at 与重试列 attempt_count/next_attempt_at_ms/status（清理行与快照行互斥填充各自列组，gateway/jobs 两侧按列名幂等 ALTER ADD），gateway recordmaintenance.DurableDispatch 快照行投递（投递端经共享 kind 白名单校验，非法 kind 拒绝入库；含 codex 用量响应头快照通道 compose_codex_usage_headers.go），jobs drain 读 v2 列并把 account_usage_snapshot_upsert 连续段合并为一次批量 upsert；表由 data-retention-cleanup 按行龄 35 天滚动清理（T207 C1）"},
+			GoBinding: "recordmaintenance runner + cleanuprepo 执行器 + 组合根本地队列 flush 循环 + record_maintenance_jobs 交接表 drain（gateway cleanup POST 落行：ORDER BY created_at、成功删行；失败按 T207 C1 结算——确定性失败（未知 type/非法参数）置 status='failed' 终态隔离出队，瞬时失败按 attempt_count 指数退避 60s/300s/900s/3600s 封顶保留 pending，FIFO 不再被失败行阻塞；Redis Stream/IPC 按 Go 总设计消灭）。OAuth 用量快照投递通道（account_usage_snapshot_upsert，含 codex/anthropic/xai 用量响应头快照）已随 OAuth 退场删除（PLAN-20261130T030430596Z）；表由 data-retention-cleanup 按行龄 35 天滚动清理（T207 C1）"},
 		batch("background_worker_account_test_tasks", []string{"business:account_test_tasks"}, GoOwnedElsewhere, "gateway（共享 backend-go-platform/accounttest）",
 			"去跨进程战役：手动测试执行链（shared accounttest 的 ManualTestQueue + manualtestrepo + manualtest + accountprobe）随 gateway 进程内装配单持有者运行，jobs 不再 sweep，internalapi 账户测试派发/取消路由已删除"),
 		control("background_worker_account_test_cancel", "ops-worker", GoOwnedElsewhere, "取消随执行权移交 gateway 进程内队列（ManualTestQueue.CancelLocal 进程内适配器；jobs internalapi 取消路由已删除，DB 侧 cancel_requested 语义不变）"),
@@ -449,9 +419,6 @@ func QueueEntries() []Entry {
 		{JobName: "record-maintenance:non_business_data_cleanup", Category: CategoryMaintenanceTask, Kind: "maintenance", DefaultRole: "ingest-worker",
 			LeaseRequired: true, Writes: []string{"dataset:*", "stats:*", "usage-catalog:usage_records", "audit-payload-files:*"},
 			GoStatus: GoWired, GoPackage: "cleanuprepo + retention", GoBinding: "cleanuprepo.NonBusinessDatasetStore + StatsRetentionStore（dataset/usage-catalog/stats 三 scope 双模；audit payload 归 F3）"},
-		{JobName: "record-maintenance:account_usage_snapshot_upsert", Category: CategoryMaintenanceTask, Kind: "maintenance", DefaultRole: "ingest-worker",
-			Writes: []string{"stats:account_usage_snapshots"}, GoStatus: GoWired, GoPackage: "cleanuprepo + retention",
-			GoBinding: "cleanuprepo.RecordCleanupStore.UpsertAccountUsageSnapshots（owners 查 business accounts）；任务行经 record_maintenance_jobs v2 快照列（account_id/kind/source/snapshot_json/updated_at）由 gateway durable channel 投递，drain 合并连续段批量执行"},
 	}
 }
 
@@ -488,6 +455,5 @@ const (
 	GroupAccountStatsInterval    = 60 * time.Second
 	UsageHotWindowInterval       = 600 * time.Second
 	CooldownRetestInterval       = 3 * time.Second
-	OAuthTokenRefreshInterval    = 60 * time.Second
 	AccountQualityRefreshDefault = 600 * time.Second
 )

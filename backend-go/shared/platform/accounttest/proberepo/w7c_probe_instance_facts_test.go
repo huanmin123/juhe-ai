@@ -55,8 +55,8 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 	if err != nil || view == nil {
 		t.Fatalf("实例视图不得因 \"{}\" 占位凭据返回空: view=%v err=%v", view, err)
 	}
-	if view.Type != "api_key" || view.ProviderCode != "gpt" {
-		t.Fatalf("实例 Type/Provider 必须投影来源: type=%q provider=%q", view.Type, view.ProviderCode)
+	if view.ProviderCode != "gpt" {
+		t.Fatalf("实例 Provider 必须投影来源: provider=%q", view.ProviderCode)
 	}
 	if view.HealthCheckModel != "gpt-health-model" || view.HealthCheckEndpointMode != "embeddings_json" {
 		t.Fatalf("实例健康检查配置必须投影来源: model=%q mode=%q", view.HealthCheckModel, view.HealthCheckEndpointMode)
@@ -102,30 +102,9 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 		t.Fatalf("实例连接行数 = %d", ownConnections)
 	}
 
-	// OAuth 来源：实例行 account_type/oauth_type 与来源不同，视图必须投影来源。
-	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code,
-		 authorization_instance_authorization_id,
-		 authorization_instance_source_account_id, created_at, updated_at)
-		VALUES ('inst-oauth', 'sys-grantee', '实例OAuth', 'api_key', 'active', '{}', 'gpt',
-		 'authz-oauth', 'src-oauth', $1, $1)`, nowMillisText())
-	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, oauth_type, connection_driver_code,
-		 created_at, updated_at)
-		VALUES ('src-oauth', 'sys-owner', '来源OAuth', 'oauth', 'active', $1, 'gpt', 'openai_oauth', 'gpt',
-		 $2, $2)`,
-		h.sealCredentials(t, map[string]any{"access_token": "tok-src"}), nowMillisText())
-	oauthView, err := h.store.LoadAccountForTest(ctx, "inst-oauth")
-	if err != nil || oauthView == nil {
-		t.Fatalf("OAuth 实例视图: view=%v err=%v", oauthView, err)
-	}
-	if oauthView.Type != "oauth" || oauthView.OAuthType != "openai_oauth" || oauthView.ProviderCode != "gpt" {
-		t.Fatalf("OAuth 实例身份列必须投影来源: type=%q oauth=%q provider=%q",
-			oauthView.Type, oauthView.OAuthType, oauthView.ProviderCode)
-	}
-	if token, _ := oauthView.Credentials["access_token"].(string); token != "tok-src" {
-		t.Fatalf("OAuth 实例凭据必须取来源: %#v", oauthView.Credentials)
-	}
+	// OAuth 来源投影用例已随账户类型维度退场删除
+	//（PLAN-20261130T030430596Z）：账户只剩 API Key 形态，来源事实投影由上方
+	// src-health 覆盖。
 
 	// 非实例对照：自身凭据与（空）运行态读取不变。
 	h.seedPoolAccount(t, "acc-plain")

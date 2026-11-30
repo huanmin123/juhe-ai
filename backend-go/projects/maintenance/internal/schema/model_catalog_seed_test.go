@@ -61,15 +61,16 @@ func TestModelCatalogSeedRowsPinnedCount(t *testing.T) {
 	// Neon/Hydrogen、Anthropic Fable 5.2/Sonnet 5.5/Haiku 5.5、OpenAI
 	// Image 2.6 两行 + Live 1.1、Qwen qwen4-max/qwen3.8-omni-flash、MiniMax
 	// M3.1-Flash + H3-Image/H3-Image-Highspeed、火山 seedream-5-5/seedance-2-5-flash）
-	// → 235。
-	if len(modelCatalogSeedRows) != 235 {
-		t.Fatalf("model catalog seed rows = %d, want 235 (stale snapshot? rerun the generator from backend-go/shared/platform/usagepricing/billing/catalogdata/*.json)", len(modelCatalogSeedRows))
+	// → 235；2026-11-30 Kimi（moonshot）接入批 +3（kimi-k3.1-pro /
+	// kimi-k3.1-pro-highspeed / kimi-k3，moonshot 3）→ 238。
+	if len(modelCatalogSeedRows) != 238 {
+		t.Fatalf("model catalog seed rows = %d, want 238 (stale snapshot? rerun the generator from backend-go/shared/platform/usagepricing/billing/catalogdata/*.json)", len(modelCatalogSeedRows))
 	}
 	perProvider := map[string]int{}
 	for _, row := range modelCatalogSeedRows {
 		perProvider[row.ProviderCode]++
 	}
-	want := map[string]int{"gpt": 75, "xai": 17, "deepseek": 3, "anthropic": 18, "gemini": 35, "glm": 24, "minimax": 22, "volcengine": 21, "qwen": 20}
+	want := map[string]int{"gpt": 75, "xai": 17, "deepseek": 3, "anthropic": 18, "gemini": 35, "glm": 24, "minimax": 22, "volcengine": 21, "qwen": 20, "moonshot": 3}
 	if len(perProvider) != len(want) {
 		t.Fatalf("vendor set = %v, want %v", perProvider, want)
 	}
@@ -109,8 +110,8 @@ func TestModelCatalogSeedRowsIdentityAndOrder(t *testing.T) {
 	}
 	// Sortedness holds within each vendor segment (Node sorts
 	// listProviderModelPricing per vendor); segments follow the vendor seed
-	// order (gpt, xai, deepseek, anthropic, gemini, glm, minimax, volcengine,
-	// qwen) instead of a global comparator order.
+	// order (gpt, deepseek, anthropic, gemini, glm, minimax, volcengine,
+	// qwen, xai, moonshot) instead of a global comparator order.
 	segmentStart := 0
 	for i := 1; i <= len(modelCatalogSeedRows); i++ {
 		if i == len(modelCatalogSeedRows) || modelCatalogSeedRows[i].ProviderCode != modelCatalogSeedRows[segmentStart].ProviderCode {
@@ -218,7 +219,7 @@ func TestModelSeedEndpointModesDistribution(t *testing.T) {
 		`["chat_json","chat_sse"]`:                                                               47,
 		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse"]`: 1,
 		`["chat_json","chat_sse","count_tokens","generate_content_json","generate_content_sse","interactions_json","interactions_sse"]`: 15,
-		`["chat_json","chat_sse","messages_json","messages_sse","responses_json","responses_sse"]`:                                      3,
+		`["chat_json","chat_sse","messages_json","messages_sse","responses_json","responses_sse"]`:                                      6,
 		`["chat_json","chat_sse","responses_json","responses_sse"]`:                                                                     45,
 		`["embed_content"]`:   2,
 		`["embeddings_json"]`: 1,

@@ -581,7 +581,6 @@ func failedUpstreamAttemptAttribution(upstreamURL string, failureAttribution Usa
 	}
 	if strings.HasPrefix(upstreamURL, "proxy:") ||
 		upstreamURL == "account:preparation" ||
-		upstreamURL == "openai-oauth-codex:local-validation" ||
 		upstreamURL == "gateway:local-validation" {
 		return FailureAttributionAccountDependency
 	}

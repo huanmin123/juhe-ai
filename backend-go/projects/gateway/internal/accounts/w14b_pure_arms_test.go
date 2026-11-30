@@ -243,15 +243,24 @@ func TestW14BQuotaRecoveryArms(t *testing.T) {
 		t.Fatal("未知 timezone 应报错")
 	}
 	okPolicy, err := normalizeQuotaRecoveryPolicy(map[string]any{
-		"api_key":      map[string]any{"reset_strategy": "duration", "duration_minutes": float64(45), "timezone": "UTC+08:00", "jitter_minutes": float64(15)},
-		"oauth":        map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(3)},
-		"google_oauth": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(4)},
+		"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": float64(45), "timezone": "UTC+08:00", "jitter_minutes": float64(15)},
 	})
 	if err != nil {
 		t.Fatalf("完整策略应通过：%v", err)
 	}
 	if okPolicy["api_key"].(map[string]any)["timezone"] != "UTC+08:00" {
 		t.Fatalf("timezone 归一化不符：%v", okPolicy["api_key"])
+	}
+	// OAuth 退场后策略键只剩 api_key：daily/weekly 分次验证。
+	if _, err := normalizeQuotaRecoveryPolicy(map[string]any{
+		"api_key": map[string]any{"reset_strategy": "daily", "daily_reset_hour": float64(3)},
+	}); err != nil {
+		t.Fatalf("daily 策略应通过：%v", err)
+	}
+	if _, err := normalizeQuotaRecoveryPolicy(map[string]any{
+		"api_key": map[string]any{"reset_strategy": "weekly", "weekly_reset_day": float64(1), "weekly_reset_hour": float64(4)},
+	}); err != nil {
+		t.Fatalf("weekly 策略应通过：%v", err)
 	}
 	// 巨型策略触发尺寸上限。
 	huge := map[string]any{"api_key": map[string]any{"reset_strategy": "duration", "duration_minutes": float64(30), "timezone": strings.Repeat("长", quotaRecoveryMaxPolicyBytes)}}

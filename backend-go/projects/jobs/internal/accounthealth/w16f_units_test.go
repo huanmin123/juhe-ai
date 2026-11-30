@@ -2,8 +2,7 @@ package accounthealth
 
 // w16f_units_test.go 波次 w16f 第一批：纯函数未覆盖臂（无 DB、无网络）：
 //   - config.go：LoadConfig 的连接池参数与 PROBE_TIMEOUT 解析失败臂；
-//   - probe.go：validateInput 的 OAuth 到期 / Code Assist 缺 project 臂、
-//     buildProbeRequest 的未知 endpoint mode 与 codeAssist 包装臂、
+//   - probe.go：buildProbeRequest 的未知 endpoint mode 臂、
 //     probeTransport 的代理凭据失败臂、verifyResponse 的 profile images /
 //     default / images data 非法 / url 字段臂、verifyResponsesSSE 缺挑战臂、
 //     consumeResponsesSSEEvent 的 [DONE] / output_text.done 臂、
@@ -13,12 +12,9 @@ package accounthealth
 //     preserveStateForSourceOnlyOutcome 冷却保留臂；
 //   - direct_input.go：ToInput 的来源协议元数据不一致、hybrid 探活目标失败、
 //     hybrid 缺 base_url、chatgpt_user_id 回退臂；isSupportedDirectProfile 的
-//     xai provider 不匹配臂、directBaseURL 的 gemini native 非 code-assist
-//     分支、directProxyEnvelope 空 secret 臂；
-//   - executor.go：ExecuteInputProbe 的 OAuth access 直通臂。
+//     xai provider 不匹配臂、directProxyEnvelope 空 secret 臂；
 
 import (
-	"context"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"strings"
 	"testing"
@@ -161,26 +157,5 @@ func TestW16fPreserveStateCooldownArm(t *testing.T) {
 	preserveStateForSourceOnlyOutcome(&outcome, input, CurrentState{}, false)
 	if outcome.CooldownFence == nil || outcome.NextDueAt == nil || !outcome.NextDueAt.Equal(cooldownUntil) {
 		t.Fatalf("冷却保留必须写入 fence 与 next due: %+v", outcome)
-	}
-}
-
-// TestW16fExecuteInputProbeOAuthAccessArm 覆盖 ExecuteInputProbe 的 OAuth
-// access 直通臂（不走 API Key cursor）。
-func TestW16fExecuteInputProbeOAuthAccessArm(t *testing.T) {
-	secret := "w16f-executor-secret"
-	input := testInput("https://api.example.com", "responses_json")
-	input.Type = "oauth"
-	input.OAuthAccess = &exactkeyprobe.CredentialEnvelope{Kind: "oauth_access", Ciphertext: testEnvelope(t, secret, `{"access_token":"at-w16f"}`)}
-	request := ProbeRequest{
-		RequestID: "w16f-request-oauth", AccountID: input.AccountID,
-		InputVersion: input.InputVersion, ConfigRevision: input.ConfigRevision, DispatchRevision: input.DispatchRevision,
-		Deadline: time.Now().UTC().Add(time.Minute),
-	}
-	outcome, err := ExecuteInputProbe(context.Background(), nil, OwnerLease{}, input, request, exactkeyprobe.ProbeOptions{Secret: secret, Now: time.Now})
-	if err != nil {
-		t.Fatalf("OAuth 直通臂不应返回 error: %v", err)
-	}
-	if outcome.OutcomeID == "" || outcome.RequestID != request.RequestID {
-		t.Fatalf("outcome 必须保留幂等字段: %+v", outcome)
 	}
 }

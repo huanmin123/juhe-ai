@@ -7,7 +7,7 @@ import type { AccountTestEndpointMode } from './accountTestFlow'
 import { parseTaskTime } from './accountTestTaskHelpers'
 import { accountProviderProtocolKind } from './accountProviderCapabilities'
 import { accountEndpointModeLabel, accountTestEndpointModesForAccount } from './accountEndpointModes'
-import { accountTypeText } from './accountBasicFormatters'
+import { accountProtocolFamilyText } from './accountEditFormDisplay'
 import { accountModelMappingEndpointFamilyText } from './accountModelMappingProtocolMatrix'
 import {
   formatAccountTestDuration,
@@ -61,7 +61,9 @@ export function accountTestSingleOutputLines(options: SingleAccountTestOutputOpt
   const lines: AccountTestOutputLine[] = [
     { text: `开始测试账号：${account.name}`, tone: 'info' },
     { text: `供应商：${options.providerLabel(account)}`, tone: 'muted' },
-    { text: `账号类型：${accountTypeText(account.type)}`, tone: 'muted' },
+    ...(account.protocolFamily
+      ? [{ text: `协议：${accountProtocolFamilyText(account.protocolFamily)}`, tone: 'muted' as const }]
+      : []),
     connectionTest
       ? { text: '测试方式：连接测试（只验证凭证与上游可达性）', tone: 'muted' }
       : { text: `测试请求形态：${selectedEndpointModeText}`, tone: 'muted' }
@@ -225,17 +227,7 @@ export function accountTestSingleRunningOutputLines(input: {
       tone: elapsedMs > diagnosticMaxWaitMs ? 'warning' : 'muted'
     })
   }
-  if (shouldDisplayManagedOAuthRefreshHint(input.account)) {
-    lines.push({ text: 'OAuth Token 刷新也包含在当前等待窗口内', tone: 'muted' })
-  }
   return lines
-}
-
-function shouldDisplayManagedOAuthRefreshHint(account: AccountListItem): boolean {
-  if (account.type !== 'oauth') return false
-  return accountProviderProtocolKind(account) === 'openai_v1'
-    || account.clientCompatibility === 'codex_responses'
-    || isGptVendorCode(account.providerCode)
 }
 
 export function accountTestTaskStatusText(status: AccountTestTask['status']): string {

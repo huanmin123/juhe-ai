@@ -34,9 +34,9 @@ func TestPostgresAccountsHealthCheckSupportedModelTrigger(t *testing.T) {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
 	}, id string, deletedAt any) error {
 		_, err := execer.ExecContext(ctx, `INSERT INTO juhe_business.accounts
-			(id, system_account_id, vendor_code, connection_driver_code, name, account_type,
+			(id, system_account_id, vendor_code, connection_driver_code, name,
 			 credentials_encrypted, deleted_at, created_at, updated_at)
-			VALUES ($1, 'sys-1', 'gpt', 'gpt', $1, 'api_key', 'encrypted', $2,
+			VALUES ($1, 'sys-1', 'gpt', 'gpt', $1, 'encrypted', $2,
 			 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, id, deletedAt)
 		return err
 	}

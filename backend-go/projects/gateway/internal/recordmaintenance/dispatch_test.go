@@ -1,11 +1,12 @@
 package recordmaintenance
 
-// record_maintenance_jobs 交接契约 v2（codex usage headers 扩展载荷）定向测试：
-//   - EnqueueAccountUsageSnapshotUpsert 的落行形状（Node
-//     account_usage_snapshot_upsert payload 逐字段 → 表列，与 jobs
-//     internal/recordmaintenance/queue.go 的 Dequeue 消费列集成对）；
-//   - 对既有 6 列旧表的加法式升级（ensureSchema 幂等双跑；双 DurableDispatch
-//     实例各自 ensure，模拟 gateway/jobs 两侧先到先建、各自升级）。
+// record_maintenance_jobs 交接表 schema 定向测试。快照入队通道
+// （account_usage_snapshot_upsert，含 EnqueueAccountUsageSnapshotUpsert /
+// RecordMaintenanceSnapshotJob）已随 OAuth 用量快照退场删除，本文件只保留
+// 仍由生产 ensureSchema 承担的旧表加法式升级语义：
+//   - 对既有 6 列旧表的列补齐（快照载荷列 + 重试语义列）；
+//   - ensureSchema 幂等双跑（两个 DurableDispatch 实例各自 ensure，模拟
+//     gateway/jobs 两侧先到先建、各自升级）。
 //
 // 夹具走 pgtestkit 隔离 PG 库（SQLite 与内存模式退役后唯一形态）：表名/
 // 占位符/升级路径即生产 juhe_dataset 形态。
@@ -13,8 +14,6 @@ package recordmaintenance
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
-	"strings"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
@@ -74,93 +73,9 @@ func datasetTableColumns(t *testing.T, db *sql.DB, schema, table string) map[str
 	return columns
 }
 
-func TestDurableDispatchSnapshotUpsertRowShape(t *testing.T) {
-	dispatch, db := newDispatchPG(t)
-	result := dispatch.EnqueueAccountUsageSnapshotUpsert(context.Background(), RecordMaintenanceSnapshotJob{
-		AccountID: "acc-1",
-		Kind:      "openai_codex",
-		Source:    "gateway_error",
-		Snapshot: map[string]any{
-			"codex_usage_updated_at":  "2026-09-06T00:00:00Z",
-			"codex_5h_used_percent":   float64(12.5),
-			"codex_7d_reset_seconds2": "ignored",
-		},
-		UpdatedAt: "2026-09-06T00:00:00Z",
-	})
-	if !result.Queued {
-		t.Fatalf("enqueue failed: %#v", result)
-	}
-	var (
-		id, jobType, cutoffAt, createdAt                 string
-		batchSize, maxBatches                            int
-		accountID, kind, source, snapshotJSON, updatedAt string
-	)
-	err := db.QueryRow(`SELECT id, type, cutoff_at, batch_size, max_batches, created_at,
-		account_id, kind, source, snapshot_json, updated_at
-		FROM juhe_dataset.record_maintenance_jobs`).Scan(&id, &jobType, &cutoffAt, &batchSize, &maxBatches, &createdAt,
-		&accountID, &kind, &source, &snapshotJSON, &updatedAt)
-	if err != nil {
-		t.Fatalf("scan row: %v", err)
-	}
-	// 公共列：id/createdAt 由 enqueue 按 normalizeRecordMaintenanceJob 语义
-	// 填充；快照行的清理列写 '' / 0 哨兵。
-	if !strings.HasPrefix(id, "recmaint_") {
-		t.Fatalf("id = %q", id)
-	}
-	if jobType != RecordMaintenanceJobTypeAccountUsageSnapshotUpsert {
-		t.Fatalf("type = %q", jobType)
-	}
-	if cutoffAt != "" || batchSize != 0 || maxBatches != 0 {
-		t.Fatalf("cleanup sentinel columns = %q %d %d", cutoffAt, batchSize, maxBatches)
-	}
-	if createdAt == "" {
-		t.Fatal("createdAt not filled")
-	}
-	// 快照载荷列逐字段（Node payload：accountId/kind/source/snapshot/updatedAt）。
-	if accountID != "acc-1" || kind != "openai_codex" || source != "gateway_error" {
-		t.Fatalf("payload columns = %q %q %q", accountID, kind, source)
-	}
-	if updatedAt != "2026-09-06T00:00:00.000Z" {
-		t.Fatalf("updatedAt not canonicalized: %q", updatedAt)
-	}
-	var snapshot map[string]any
-	if err := json.Unmarshal([]byte(snapshotJSON), &snapshot); err != nil {
-		t.Fatalf("snapshot_json invalid: %v", err)
-	}
-	if snapshot["codex_5h_used_percent"] != float64(12.5) {
-		t.Fatalf("snapshot payload = %#v", snapshot)
-	}
-}
-
-func TestDurableDispatchSnapshotUpsertRejectsInvalidUpdatedAt(t *testing.T) {
-	dispatch, db := newDispatchPG(t)
-	// 先走一次有效入队建表，断言被拒任务不落行。
-	if queued := dispatch.EnqueueAccountUsageSnapshotUpsert(context.Background(), RecordMaintenanceSnapshotJob{
-		AccountID: "acc-0",
-		Kind:      "openai_codex",
-		Snapshot:  map[string]any{"codex_usage_updated_at": "2026-09-05T00:00:00Z"},
-		UpdatedAt: "2026-09-05T00:00:00Z",
-	}); !queued.Queued {
-		t.Fatalf("seed enqueue failed: %#v", queued)
-	}
-	result := dispatch.EnqueueAccountUsageSnapshotUpsert(context.Background(), RecordMaintenanceSnapshotJob{
-		AccountID: "acc-1",
-		Kind:      "openai_codex",
-		Snapshot:  map[string]any{"codex_usage_updated_at": "2026-09-06T00:00:00Z"},
-		UpdatedAt: "not-a-time",
-	})
-	if result.Queued || result.DroppedReason != "worker_dispatch_failed" {
-		t.Fatalf("receipt = %#v", result)
-	}
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM juhe_dataset.record_maintenance_jobs`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("rejected job must not persist rows: %d %v", count, err)
-	}
-}
-
 // 旧表升级 + 幂等双跑：v1 表与既有行保留（清理行家族由 jobs drain 消费）；
 // 两个 dispatch 实例各自 ensureSchema（第二跑等价 jobs 侧/重启后的再次
-// ensure），列集收敛到 v2。
+// ensure），列集收敛到当前契约。
 func TestDurableDispatchUpgradesLegacyTableAndIsIdempotent(t *testing.T) {
 	_, db := newDispatchPG(t)
 	createLegacyRecordMaintenanceTable(t, db)
@@ -175,38 +90,36 @@ func TestDurableDispatchUpgradesLegacyTableAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first dispatch: %v", err)
 	}
-	// 入队的是新任务（新 id）；与既有行同 id 会因主键冲突被拒，与升级无关。
-	if queued := first.EnqueueAccountUsageSnapshotUpsert(context.Background(), RecordMaintenanceSnapshotJob{
-		AccountID: "acc-1",
-		Kind:      "openai_codex",
-		Snapshot:  map[string]any{"codex_usage_updated_at": "2026-09-06T00:00:00Z"},
-		UpdatedAt: "2026-09-06T00:00:00Z",
-	}); !queued.Queued {
-		t.Fatalf("legacy-table snapshot enqueue failed: %#v", queued)
+	if err := first.ensureSchema(context.Background()); err != nil {
+		t.Fatalf("first ensureSchema: %v", err)
 	}
 	second, err := NewDurableRecordMaintenanceDispatch(db, nil)
 	if err != nil {
 		t.Fatalf("second dispatch: %v", err)
 	}
-	if queued := second.EnqueueAccountUsageSnapshotUpsert(context.Background(), RecordMaintenanceSnapshotJob{
-		AccountID: "acc-1",
-		Kind:      "openai_codex",
-		Snapshot:  map[string]any{"codex_usage_updated_at": "2026-09-06T00:00:00Z"},
-		UpdatedAt: "2026-09-06T00:00:00Z",
-	}); !queued.Queued {
-		t.Fatalf("legacy-table snapshot enqueue failed: %#v", queued)
+	if err := second.ensureSchema(context.Background()); err != nil {
+		t.Fatalf("second ensureSchema must stay idempotent: %v", err)
 	}
 
 	columns := datasetTableColumns(t, db, recordMaintenancePGSchema, recordMaintenanceTableName)
-	for _, column := range recordMaintenanceSnapshotColumns {
+	for _, column := range append(append([]string{}, recordMaintenanceSnapshotColumns...),
+		"attempt_count", "next_attempt_at_ms", "status") {
 		if !columns[column] {
 			t.Fatalf("column %q not upgraded", column)
 		}
 	}
 	// 既有行不受升级影响，新列按默认值补齐。
-	var accountID string
-	if err := db.QueryRow(`SELECT account_id FROM juhe_dataset.record_maintenance_jobs WHERE id = $1`,
-		legacyRowID).Scan(&accountID); err != nil || accountID != "" {
-		t.Fatalf("legacy row default = %q %v", accountID, err)
+	var accountID, kind, source, snapshotJSON, updatedAt, status string
+	var attemptCount, nextAttemptAt int64
+	if err := db.QueryRow(`SELECT account_id, kind, source, snapshot_json, updated_at, attempt_count, next_attempt_at_ms, status
+		FROM juhe_dataset.record_maintenance_jobs WHERE id = $1`, legacyRowID).
+		Scan(&accountID, &kind, &source, &snapshotJSON, &updatedAt, &attemptCount, &nextAttemptAt, &status); err != nil {
+		t.Fatalf("legacy row after upgrade: %v", err)
+	}
+	if accountID != "" || kind != "" || source != "" || snapshotJSON != "" || updatedAt != "" {
+		t.Fatalf("legacy row snapshot defaults = %q %q %q %q %q", accountID, kind, source, snapshotJSON, updatedAt)
+	}
+	if attemptCount != 0 || nextAttemptAt != 0 || status != "pending" {
+		t.Fatalf("legacy row retry defaults = %d %d %q", attemptCount, nextAttemptAt, status)
 	}
 }

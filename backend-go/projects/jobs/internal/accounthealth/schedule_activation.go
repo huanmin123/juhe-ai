@@ -12,7 +12,7 @@ import (
 // advanceAccountCircuitDispatchRevisionFamilyIn{Sqlite,}Transaction）。SQL
 // 实现与 J1 投影共用 advanceDispatchRevisionFamily（根优先 + 全部授权实例 +
 // circuit outbox replay 幂等），此处只提供包外复用入口，供 jobs 组合根把
-// oauthrefresh.ActivationHook 装配到 account-availability-schedule-status-sync。
+// accountops.ActivationHook 装配到 account-availability-schedule-status-sync。
 
 // ScheduleActivationDispatch 在调用方事务内推进账户激活的 dispatch revision
 // 家族（transitionId 每次激活新生成，对齐归档 newId('dispatch')）。business

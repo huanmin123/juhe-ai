@@ -34,7 +34,7 @@ func TestW12dDirectInputToInputArms(t *testing.T) {
 		Account: DirectAccount{
 			ID: "w12d-din", ConfigRevision: 5, DispatchRevision: 7, Provider: "deepseek",
 			ProtocolProfileID: "profile_deepseek_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1",
-			Type: "api_key", Status: "active", Schedulable: true, EndpointMode: "chat_json",
+			Status: "active", Schedulable: true, EndpointMode: "chat_json",
 			HealthModel: "w12d-model", CredentialsEncrypted: envelope, ConnectionBaseURL: "https://api.deepseek.com",
 		},
 		Binding:      DirectBinding{GroupID: "w12d-group", Enabled: true},
@@ -61,20 +61,6 @@ func TestW12dDirectInputToInputArms(t *testing.T) {
 		{"empty key pool", func(d *DirectInput) {
 			d.Account.CredentialsEncrypted = testEnvelope(t, secret, `{"api_key":""}`)
 		}, "API Key pool 为空"},
-		{"oauth token missing", func(d *DirectInput) {
-			d.Account.Type = "oauth"
-			d.Account.Provider = "gpt"
-			d.Account.ProtocolProfileID = "profile_gpt_openai_v1"
-			d.Account.EndpointMode = "responses_json"
-			d.Account.CredentialsEncrypted = testEnvelope(t, secret, `{"nope":1}`)
-		}, "OAuth access token 缺失"},
-		{"oauth token expired", func(d *DirectInput) {
-			d.Account.Type = "oauth"
-			d.Account.Provider = "gpt"
-			d.Account.ProtocolProfileID = "profile_gpt_openai_v1"
-			d.Account.EndpointMode = "responses_json"
-			d.Account.CredentialsEncrypted = testEnvelope(t, secret, `{"access_token":"at","expires_at":"2026-09-06T12:00:30Z"}`)
-		}, "已到期或接近到期"},
 		{"undecryptable credentials", func(d *DirectInput) {
 			d.Account.CredentialsEncrypted = "not-an-envelope"
 		}, "凭据"},
@@ -93,17 +79,6 @@ func TestW12dDirectInputToInputArms(t *testing.T) {
 				t.Fatalf("err=%v want frag=%q", err, tc.frag)
 			}
 		})
-	}
-	// OAuth happy path（access token + account id 提取）。
-	oauth := valid
-	oauth.Account.Type = "oauth"
-	oauth.Account.Provider = "gpt"
-	oauth.Account.ProtocolProfileID = "profile_gpt_openai_v1"
-	oauth.Account.EndpointMode = "responses_json"
-	oauth.Account.CredentialsEncrypted = testEnvelope(t, secret, `{"access_token":"at-w12d","expires_at":"2027-01-01T00:00:00Z","account_id":"acc-w12d"}`)
-	input, err = oauth.ToInput(secret, now)
-	if err != nil || input.OAuthAccess == nil || input.OAuthAccountID != "acc-w12d" {
-		t.Fatalf("oauth input=%+v err=%v", input, err)
 	}
 	// Proxy envelope。
 	withProxy := valid

@@ -47,18 +47,10 @@ const (
 )
 
 // Runner 是 record-maintenance 执行面（retention.RecordMaintenanceRunner
-// 的 RunOnce 签名；接口化供测试 Mock）。
+// 的 RunOnce 签名；接口化供测试 Mock）。account_usage_snapshot_upsert
+// 批量通道已随 OAuth 退场删除（PLAN-20261130T030430596Z）。
 type Runner interface {
 	RunOnce(ctx context.Context, job retention.RecordMaintenanceJob) (map[string]any, error)
-}
-
-// SnapshotUpsertBatchRunner 是 Runner 的可选批量扩展：把连续
-// account_usage_snapshot_upsert 任务段合并为一次 stats-writer 往返
-// （Node record-maintenance-queue.service.ts:846-869 的 collect/process
-// 合并语义；D5）。retention.RecordMaintenanceRunner 已实现；未实现该接口的
-// Runner（测试 Mock）回落逐行执行。
-type SnapshotUpsertBatchRunner interface {
-	RunAccountUsageSnapshotUpserts(ctx context.Context, jobs []retention.RecordMaintenanceJob) (map[string]any, error)
 }
 
 // Drainer 轮询交接表并执行任务。
@@ -129,49 +121,13 @@ func (d *Drainer) DrainOnce(ctx context.Context) (int, error) {
 }
 
 // runBatch 执行一个批次的任务，对照 Node flush 循环（record-maintenance-queue
-// .service.ts:291-324）：遇到 account_usage_snapshot_upsert 时收集从当前下标
-// 开始的连续任务段，一次批量执行、成功后整段删行（Node
-// removeRecordMaintenanceJobsFromHead(snapshotJobs.length)）。T207 C1：毒丸行
-// 在执行前预判隔离（确定性拒绝类别直接置 failed，不进执行器）；执行/删行失败
-// 按瞬时退避结算后继续处理后续行，不再以 head-of-line 停止本轮。结算记账
-// 失败上抛中止本轮。返回已执行并删除的行数。
+// .service.ts:291-324）。T207 C1：毒丸行在执行前预判隔离（确定性拒绝类别直接
+// 置 failed，不进执行器）；执行/删行失败按瞬时退避结算后继续处理后续行，不再
+// 以 head-of-line 停止本轮。结算记账失败上抛中止本轮。返回已执行并删除的行数。
 func (d *Drainer) runBatch(ctx context.Context, jobs []retention.RecordMaintenanceJob) (int, error) {
 	processed := 0
 	for index := 0; index < len(jobs); {
 		job := jobs[index]
-		if job.Type == retention.JobTypeAccountUsageSnapshotUpsert {
-			segment := collectAccountUsageSnapshotJobs(jobs, index)
-			// 段内毒丸先行隔离（执行器 normalize fail-fast，任一毒丸行会让整
-			// 段不执行；置 failed 后剩余合法行照常成段执行）。
-			run, err := d.rejectSnapshotPoison(ctx, segment)
-			if err != nil {
-				return processed, err
-			}
-			if len(run) > 0 {
-				if runErr := d.runSnapshotUpsertRun(ctx, run); runErr != nil {
-					// 段首行按瞬时退避重试（Node 段首重试语义）；段内其余行
-					// 保持 pending——快照行各自独立 upsert，后续行提前组成新
-					// 段执行无害。
-					if settleErr := d.settleTransientFailure(ctx, run[0], runErr); settleErr != nil {
-						return processed, settleErr
-					}
-				} else {
-					for _, item := range run {
-						if err := d.Store.Delete(ctx, item.ID); err != nil {
-							// 执行成功但删行失败：行保留会被重复执行（幂等），
-							// 按瞬时失败退避。
-							if settleErr := d.settleTransientFailure(ctx, item, err); settleErr != nil {
-								return processed, settleErr
-							}
-							continue
-						}
-						processed++
-					}
-				}
-			}
-			index += len(segment)
-			continue
-		}
 		if rejection := d.deterministicRejection(job); rejection != nil {
 			if markErr := d.Store.MarkFailed(ctx, job.ID); markErr != nil {
 				// 置终态失败按瞬时退避兜底；记账仍失败则中止本轮（行保持
@@ -210,38 +166,13 @@ func (d *Drainer) runBatch(ctx context.Context, jobs []retention.RecordMaintenan
 
 // deterministicRejection 判定 job 是否属于 retention 层的确定性拒绝类别
 //（T207 C1）：normalize 失败（未知 type、非法参数——与执行器 RunOnce 首步
-// 同一函数，重放必然重演）或快照行未知 kind（白名单与执行器校验同一集合，
-// 见 retention.IsValidAccountUsageSnapshotKind）。返回非 nil 错误即确定性。
-// 执行器层面的运行期失败（DB/上游/统计写入）不在此类别，走退避重试。
+// 同一函数，重放必然重演）。返回非 nil 错误即确定性。执行器层面的运行期
+// 失败（DB/上游/统计写入）不在此类别，走退避重试。
 func (d *Drainer) deterministicRejection(job retention.RecordMaintenanceJob) error {
 	if _, err := retention.NormalizeRecordMaintenanceJob(job, time.Now()); err != nil {
 		return err
 	}
-	if job.Type == retention.JobTypeAccountUsageSnapshotUpsert && !retention.IsValidAccountUsageSnapshotKind(job.Kind) {
-		return fmt.Errorf("未知账号用量快照 kind：%s", job.Kind)
-	}
 	return nil
-}
-
-// rejectSnapshotPoison 把任务段内的确定性拒绝行置 failed 隔离并返回剩余合法
-// 行（T207 C1）。置终态失败按瞬时退避兜底，记账失败上抛（中止本轮）。
-func (d *Drainer) rejectSnapshotPoison(ctx context.Context, run []retention.RecordMaintenanceJob) ([]retention.RecordMaintenanceJob, error) {
-	remaining := make([]retention.RecordMaintenanceJob, 0, len(run))
-	for _, item := range run {
-		rejection := d.deterministicRejection(item)
-		if rejection == nil {
-			remaining = append(remaining, item)
-			continue
-		}
-		if markErr := d.Store.MarkFailed(ctx, item.ID); markErr != nil {
-			if settleErr := d.settleTransientFailure(ctx, item, fmt.Errorf("标记 failed 失败: %v（原始确定性拒绝: %w）", markErr, rejection)); settleErr != nil {
-				return nil, settleErr
-			}
-			continue
-		}
-		d.logPoison(item, rejection)
-	}
-	return remaining, nil
 }
 
 // settleTransientFailure 结算瞬时失败（执行失败、删行失败等）：按指数退避
@@ -315,35 +246,6 @@ func (d *Drainer) Run(stop <-chan struct{}) {
 			}
 		}
 	}
-}
-
-// collectAccountUsageSnapshotJobs mirrors collectAccountUsageSnapshotJobs
-// （record-maintenance-queue.service.ts:846-857）：从 startIndex 开始的连续
-// account_usage_snapshot_upsert 任务段。
-func collectAccountUsageSnapshotJobs(jobs []retention.RecordMaintenanceJob, startIndex int) []retention.RecordMaintenanceJob {
-	run := make([]retention.RecordMaintenanceJob, 0, len(jobs)-startIndex)
-	for index := startIndex; index < len(jobs); index++ {
-		if jobs[index].Type != retention.JobTypeAccountUsageSnapshotUpsert {
-			break
-		}
-		run = append(run, jobs[index])
-	}
-	return run
-}
-
-// runSnapshotUpsertRun 执行一个快照任务段：Runner 实现批量扩展时一次往返
-// 写入整段；否则逐行执行保持既有 Mock 行为。
-func (d *Drainer) runSnapshotUpsertRun(ctx context.Context, run []retention.RecordMaintenanceJob) error {
-	if batchRunner, ok := d.Runner.(SnapshotUpsertBatchRunner); ok {
-		_, err := batchRunner.RunAccountUsageSnapshotUpserts(ctx, run)
-		return err
-	}
-	for _, job := range run {
-		if _, err := d.Runner.RunOnce(ctx, job); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // logFlushFailure 记录瞬时失败（行已按指数退避保留 pending）。

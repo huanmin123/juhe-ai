@@ -162,18 +162,23 @@ func loadProdAccounts(t *testing.T, secret string) []fullchainProdAccount {
 // vendor 的 registry 新建默认档案，端点模式取该 preset 的 chat 允许集（ASCII
 // 升序），Base URL 优先用生产凭据，缺失时回退 preset 默认；健康检查形态取
 // 生产记录值（须在当前写侧健康词表且属于连接模式），否则取首个可检查模式。
+// 管理面创建载荷只消费 protocolFamily + 顶层 baseUrl；connections 仅供 v1/v2
+// 旧导入包（兼容 API Key 行）使用。
 func realAccountConnectionFields(vendorCode string, credentials map[string]any, prodHealthMode string) (
-	connections []map[string]any, preset, healthMode string, ok bool,
+	connections []map[string]any, preset, family, baseURL, healthMode string, ok bool,
 ) {
 	preset = contracts.DefaultProtocolProfileForVendor(vendorCode)
 	if preset == "" {
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
-	modes := contracts.AllowedModes("chat", preset, "api_key", "")
+	resolvedFamily, familyOK := contracts.ProtocolFamilyForPreset(preset)
+	if !familyOK {
+		return nil, "", "", "", "", false
+	}
+	modes := contracts.AllowedModes("chat", preset)
 	if len(modes) == 0 {
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
-	baseURL := ""
 	if value, isString := credentials["base_url"].(string); isString {
 		baseURL = strings.TrimSpace(value)
 	}
@@ -191,7 +196,7 @@ func realAccountConnectionFields(vendorCode string, credentials map[string]any, 
 		}
 	}
 	if healthMode == "" {
-		return nil, "", "", false
+		return nil, "", "", "", "", false
 	}
 	connections = []map[string]any{{
 		"connectionPresetCode": preset,
@@ -199,7 +204,7 @@ func realAccountConnectionFields(vendorCode string, credentials map[string]any, 
 		"endpointModes":        modes,
 		"enabled":              true,
 	}}
-	return connections, preset, healthMode, true
+	return connections, preset, resolvedFamily, baseURL, healthMode, true
 }
 
 // fullchainRealAccount 是导入到本地隔离实例的真号（本地 secret 重加密）。
@@ -245,9 +250,9 @@ func startRealFixture(t *testing.T, prodSecret string) *fullchainRealFixture {
 		for key, value := range prodAccount.DecryptedCredentials {
 			credentials[key] = value
 		}
-		// §8 连接契约：生产库只有凭据与健康检查记录值，连接 preset/模式按
+		// §8 连接契约：生产库只有凭据与健康检查记录值，协议族/Base URL 按
 		// 当前 registry 派生（历史账户无 account_connections 行）。
-		connections, preset, healthMode, connectionOK := realAccountConnectionFields(
+		_, _, protocolFamily, baseURL, _, connectionOK := realAccountConnectionFields(
 			prodAccount.VendorCode, credentials, prodAccount.HealthMode)
 		if !connectionOK {
 			real.skipped++
@@ -255,17 +260,15 @@ func startRealFixture(t *testing.T, prodSecret string) *fullchainRealFixture {
 			continue
 		}
 		payload := map[string]any{
-			"providerCode":                    prodAccount.VendorCode,
-			"name":                            fmt.Sprintf("全链路-真号-%s-%s", prodAccount.VendorCode, prodAccount.ID[len(prodAccount.ID)-8:]),
-			"type":                            "api_key",
-			"credentials":                     credentials,
-			"supportedModels":                 acceptanceExactModels(prodAccount.HealthModel, fullchainProbeModel),
-			"healthCheckModel":                fullchainProbeModel,
-			"connections":                     connections,
-			"healthCheckConnectionPresetCode": preset,
-			"healthCheckEndpointMode":         healthMode,
-			"status":                          "active",
-			"groupId":                         groupID,
+			"providerCode":     prodAccount.VendorCode,
+			"name":             fmt.Sprintf("全链路-真号-%s-%s", prodAccount.VendorCode, prodAccount.ID[len(prodAccount.ID)-8:]),
+			"protocolFamily":   protocolFamily,
+			"baseUrl":          baseURL,
+			"credentials":      credentials,
+			"supportedModels":  acceptanceExactModels(prodAccount.HealthModel, fullchainProbeModel),
+			"healthCheckModel": fullchainProbeModel,
+			"status":           "active",
+			"groupId":          groupID,
 		}
 		_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", payload, 0)
 		createdData := data(created)
@@ -376,7 +379,7 @@ func (r *fullchainRealFixture) importRealAccountWith(tag string, prodAccount ful
 	for key, value := range credentialExtra {
 		credentials[key] = value
 	}
-	connections, preset, healthMode, connectionOK := realAccountConnectionFields(
+	connections, preset, _, _, healthMode, connectionOK := realAccountConnectionFields(
 		prodAccount.VendorCode, credentials, prodAccount.HealthMode)
 	if !connectionOK {
 		r.f.t.Logf("导入跳过（%s/%s）：无法派生 registry 连接契约", prodAccount.VendorCode, prodAccount.ID)

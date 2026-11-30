@@ -77,9 +77,10 @@ func p2b2FindByName(t *testing.T, env *testEnv, name string) string {
 	return ids[0]
 }
 
-// TestP2B2ExportImportV2RoundTrip 钉住 v2 往返：导出 supportedModels 为
-// {model, matchMode} 对象数组、映射目标为 targetSupportedModel 支持项名字、
-// 检查模型为支持项名字；同一文档改名后导入回读，支持项/映射/检查模型一致。
+// TestP2B2ExportImportV2RoundTrip 钉住 v3 往返：导出账户以 protocolFamily +
+// baseUrl 表达唯一连接，supportedModels 为 {model, matchMode} 对象数组、映射
+// 目标为 targetSupportedModel 支持项名字、检查模型为支持项名字；同一文档改名
+// 后导入回读，支持项/映射/检查模型一致。
 func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -95,18 +96,23 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 		t.Fatalf("export: %d %v", code, exported)
 	}
 	document := dataMap(t, exported)["document"].(map[string]any)
-	if document["version"] != float64(2) {
-		t.Fatalf("导出应为 v2：%v", document["version"])
+	if document["version"] != float64(3) {
+		t.Fatalf("导出应为 v3：%v", document["version"])
 	}
 	accounts := document["accounts"].([]any)
 	if len(accounts) != 1 {
 		t.Fatalf("导出账户数：%v", accounts)
 	}
 	entry := accounts[0].(map[string]any)
-	// T254：accounts 行不持久化档案身份，导出按健康检查连接 preset 经 registry
-	// 回写 providerProtocolProfileId，重新导入才能还原同一档案。
-	if entry["providerProtocolProfileId"] != openAICompatibleProfileID {
-		t.Fatalf("导出必须回写当前档案身份：%v", entry["providerProtocolProfileId"])
+	// v3：协议族 + baseUrl 表达唯一连接；type / providerProtocolProfileId /
+	// connections 不再出现在账户行（读取侧仅兼容旧包）。
+	if entry["protocolFamily"] != "openai" || entry["baseUrl"] != "https://api.openai.com/v1" {
+		t.Fatalf("导出协议族/baseUrl 不符：%v %v", entry["protocolFamily"], entry["baseUrl"])
+	}
+	for _, retired := range []string{"type", "providerProtocolProfileId", "connections"} {
+		if _, exists := entry[retired]; exists {
+			t.Fatalf("v3 导出不应携带退役字段 %s：%v", retired, entry[retired])
+		}
 	}
 	models, ok := entry["supportedModels"].([]any)
 	if !ok || len(models) != 2 {
@@ -119,7 +125,7 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 	if entry["healthCheckModel"] != "gpt-4o-mini" {
 		t.Fatalf("检查模型应导出支持项名字：%v", entry["healthCheckModel"])
 	}
-	mappings := entry["modelMappings"].([]any)
+	mappings, _ := entry["modelMappings"].([]any)
 	if len(mappings) != 1 {
 		t.Fatalf("映射应导出：%v", entry["modelMappings"])
 	}
@@ -129,8 +135,8 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 		t.Fatalf("v2 映射形状：%v", mapping)
 	}
 
-	// 改名后整文档回读导入（同分组复用，创建 1 条新账户）。导出的
-	// providerProtocolProfileId 已由本实例健康检查连接 preset 派生，直接回读。
+	// 改名后整文档回读导入（同分组复用，创建 1 条新账户）。v3 协议族 +
+	// baseUrl 由导入侧重新解析为同一 preset，直接回读。
 	entry["name"] = "p2b2 往返导入账户"
 	entry["ref"] = "acc-p2b2-roundtrip"
 	result, err := env.store.ExecuteImport(context.Background(), document, "", ImportOptions{},

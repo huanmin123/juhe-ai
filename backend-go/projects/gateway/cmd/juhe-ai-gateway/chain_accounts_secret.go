@@ -27,6 +27,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayscheduling"
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
@@ -85,7 +86,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		return nil, err
 	}
 
-	resourceType := row.resourceType()
 	var credentials map[string]any
 	if encrypted := row.resourceCredentialsEncrypted(); encrypted != "" {
 		if err := accounts.DecryptJSON(s.secret, encrypted, &credentials); err != nil {
@@ -97,27 +97,16 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		credentials = map[string]any{}
 	}
 
-	credentialExpiresAt, err := chainOptionalRFC3339Raw(anyStringPtr(credentials["expires_at"]), "AI 账户凭据 expires_at")
-	if err != nil {
-		return nil, err
-	}
 	entries := chainAccountAPIKeyEntries(s.secret, credentials)
-	// BUG-0175 fix: oauth/google_oauth credentials carry access_token /
-	// refresh_token instead of api_key, so the api-key-only lookup dropped
-	// every OAuth account at hydration. Mirror the archive
-	// runtimeCredentialSource (openai-account-selector.repository.ts):
-	// oauth/google_oauth resolve access_token -> refresh_token, api_key types
-	// keep the rotation-pool first key.
-	apiKey := chainRuntimeCredentialSource(resourceType, credentials, chainAPIKeyEntriesFirstKey(entries))
+	// OAuth 账户已退场：运行态只解析 API Key 凭据（单 Key 或轮转池首 Key）；
+	// 没有可用 API Key 的账户在 hydration 丢弃。
+	apiKey := chainAPIKeyEntriesFirstKey(entries)
 	if apiKey == "" {
 		return nil, nil
 	}
-	var apiKeys []string
-	if resourceType == "api_key" {
-		apiKeys = make([]string, 0, len(entries))
-		for _, entry := range entries {
-			apiKeys = append(apiKeys, entry.key)
-		}
+	apiKeys := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		apiKeys = append(apiKeys, entry.key)
 	}
 
 	resourceAccountID := row.resourceAccountID()
@@ -132,7 +121,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		return nil, nil
 	}
 	apiKeyPoolEnabled := chainAccountAPIKeyPoolIsolationEnabled(
-		row.resourceVendorCode(), row.resourceConnectionDriverCode(), row.resourceProtocolCode(), row.resourceProtocolVersion(), resourceType, credentials)
+		row.resourceVendorCode(), row.resourceConnectionDriverCode(), row.resourceProtocolCode(), row.resourceProtocolVersion(), credentials)
 	// 有效代理目标（代理池设计 §5.2/§10.1）：池绑定写有效成员，直接代理走
 	// 既有 profile 解析；池分支的 ProxyPoolID 恒写，即使本次解析不可用，以便
 	// dispatch 准备阶段识别并执行请求时健康门/租约修复。
@@ -214,6 +203,15 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	if row.ResourceProviderProtocolProfileID.Valid && row.ResourceProviderProtocolProfileID.String != "" {
 		providerProtocolProfileID = row.ResourceProviderProtocolProfileID.String
 	}
+	// 目标 schema 起 accounts.provider_protocol_profile_id 列已退役（设计
+	// §9.11），候选行上述过渡字段恒为零值；协议档案身份由唯一连接 preset
+	// 经 registry 派生（`PresetProfileID`）。Kimi Anthropic 面的 Bearer
+	// 认证、缓存计价覆盖与 Anthropic mode 收窄都以该值为判据，不能留空。
+	if providerProtocolProfileID == "" {
+		if profileID, ok := contracts.PresetProfileID(strings.TrimSpace(row.ConnectionPresetCode.String)); ok {
+			providerProtocolProfileID = profileID
+		}
+	}
 	// 端点模式事实源（B4 第一批，设计 §2.1「所有模型/健康检查/媒体请求只读取
 	// 选定 account_connections.base_url 和 account_endpoint_modes」）：连接行
 	// account_endpoint_modes 实际集合优先（写入侧已按 domain∩preset 词表收
@@ -226,7 +224,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	capabilityDomain := chainAccountCapabilityDomain(row.CapabilityDomain.String)
 	supportedEndpointModes := options.connectionModes[resourceAccountID]
 	if len(supportedEndpointModes) == 0 {
-		supportedEndpointModes = chainNormalizeGatewayEndpointModesForRuntime(anyToAnyList(credentials["supported_endpoint_modes"]), vendorCode, resourceType, clientCompatibility, providerProtocolProfileID, protocolCode, protocolVersion)
+		supportedEndpointModes = chainNormalizeGatewayEndpointModesForRuntime(anyToAnyList(credentials["supported_endpoint_modes"]), vendorCode, clientCompatibility, providerProtocolProfileID, protocolCode, protocolVersion)
 	}
 	if capabilityDomain != capabilitydomain.DomainChat {
 		supportedEndpointModes = nil
@@ -255,7 +253,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		GroupAuthorizationSourceType:     groupAccess.GroupAuthorizationSourceType,
 		GroupAuthorizationSourceTeamID:   groupAccess.GroupAuthorizationSourceTeamID,
 		Name:                             row.Name,
-		Type:                             resourceType,
 		Status:                           runtimeStatus,
 		ConcurrencyLimit:                 row.resourceConcurrencyLimit(),
 		RPMLimit:                         row.resourceRPMLimit(),
@@ -274,8 +271,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		BaseURL:                          baseURL,
 		APIKey:                           apiKey,
 		APIKeys:                          apiKeys,
-		RefreshToken:                     anyStringPtr(credentials["refresh_token"]),
-		ClientID:                         anyStringPtr(credentials["client_id"]),
 		ProxyProfileID:                   nilIfEmpty(proxyProfileID),
 		ProxyPoolID:                      proxyPoolID,
 		ProxyMemberProfileID:             proxyMemberProfileID,
@@ -287,7 +282,6 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		StreamFailureCount:               chainStreamFailureCount(row.StreamFailureCount),
 		StreamFailureWindowStartedAt:     streamFailureWindowStartedAt,
 		AccountExpiresAt:                 accountExpiresAt,
-		ExpiresAt:                        credentialExpiresAt,
 		Credentials:                      runtimeCredentialsOf(credentials),
 	}
 	secret.AccountAuthorizationID = access.accountAuthorizationID
@@ -387,12 +381,9 @@ func chainFingerprintAPIKey(secret, key string) string {
 
 // chainAccountAPIKeyPoolIsolationEnabled mirrors
 // isAccountApiKeyPoolIsolationEnabled. vendorCode 承载账户连接身份（§8：行为
-// 键控按 vendor_code）；九家真实厂商之外（含 generic_http 历史空 vendor
+// 键控按 vendor_code）；十家真实厂商之外（含 generic_http 历史空 vendor
 // 形态）不再放行 Key 池隔离。
-func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, protocolCode, protocolVersion, accountType string, credentials map[string]any) bool {
-	if accountType != "api_key" {
-		return false
-	}
+func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if !chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion) {
 		return false
 	}
@@ -405,7 +396,7 @@ func chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, p
 	_ = connectionDriverCode
 	code := chainNormalizeProviderToken(vendorCode)
 	switch code {
-	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic":
+	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
 	if chainNormalizeProviderToken(protocolCode) == "anthropic" && chainNormalizeProviderToken(protocolVersion) == "v1" {
@@ -425,20 +416,6 @@ func chainNormalizeAPIKeyWeight(index int, weights []float64) int {
 	return 1
 }
 
-// chainRuntimeCredentialSource mirrors runtimeCredentialSource.
-func chainRuntimeCredentialSource(accountType string, credentials map[string]any, apiKey string) string {
-	if accountType == "oauth" || accountType == "google_oauth" {
-		if access, ok := credentials["access_token"].(string); ok && access != "" {
-			return access
-		}
-		if refresh, ok := credentials["refresh_token"].(string); ok {
-			return refresh
-		}
-		return ""
-	}
-	return apiKey
-}
-
 // ---------------------------------------------------------------------------
 // credential projection (runtimeOpenAIAccountCredentials)
 // ---------------------------------------------------------------------------
@@ -447,13 +424,6 @@ func chainRuntimeCredentialSource(accountType string, credentials map[string]any
 // runtime-relevant credential keys ride on the dispatch secret.
 func runtimeCredentialsOf(credentials map[string]any) map[string]any {
 	out := map[string]any{}
-	for _, key := range []string{
-		"access_token", "refresh_token", "expires_at", "client_id", "client_secret",
-		"quota_project_id", "oauth_type", "project_id", "tier_id", "token_type", "scope",
-	} {
-		chainCopyRuntimeCredentialText(credentials, out, key)
-	}
-	chainCopyRuntimeCredentialText(credentials, out, "account_id")
 	chainCopyRuntimeCredentialText(credentials, out, "api_key_strategy")
 	chainCopyRuntimeCredentialText(credentials, out, "service_tier_override")
 	chainCopyRuntimeCredentialText(credentials, out, "reasoning_effort_override")
@@ -540,10 +510,13 @@ var (
 // normalizeGatewayEndpointModesForRuntime (openai / anthropic / gemini
 // profile branches)。vendorCode 承载账户连接身份（§8）；hybrid 分支随通用
 // 连接器退场删除。
-func chainNormalizeGatewayEndpointModesForRuntime(value []any, vendorCode, accountType, clientCompatibility, providerProtocolProfileID, protocolCode, protocolVersion string) []string {
+func chainNormalizeGatewayEndpointModesForRuntime(value []any, vendorCode, clientCompatibility, providerProtocolProfileID, protocolCode, protocolVersion string) []string {
 	if chainIsAnthropicProtocolProfile(protocolCode, protocolVersion) {
 		defaults := chainAnthropicEndpointModes
-		if providerProtocolProfileID == "profile_deepseek_anthropic_v1" || providerProtocolProfileID == "profile_glm_coding_anthropic_v1" {
+		// Kimi Anthropic 兼容面同样收窄为 messages 两模式（无 token counting）。
+		if providerProtocolProfileID == "profile_deepseek_anthropic_v1" ||
+			providerProtocolProfileID == "profile_glm_coding_anthropic_v1" ||
+			providerProtocolProfileID == "profile_moonshot_anthropic_v1" {
 			defaults = []string{"messages_json", "messages_sse"}
 		}
 		return chainFilterEndpointModes(value, defaults)
@@ -551,23 +524,14 @@ func chainNormalizeGatewayEndpointModesForRuntime(value []any, vendorCode, accou
 	if chainIsGeminiProtocolProfile(protocolCode, protocolVersion) {
 		return chainFilterEndpointModes(value, chainGeminiDefaultModes)
 	}
-	return chainNormalizeOpenAIEndpointModesForRuntime(value, vendorCode, accountType, clientCompatibility)
+	return chainNormalizeOpenAIEndpointModesForRuntime(value, vendorCode, clientCompatibility)
 }
 
 // chainNormalizeOpenAIEndpointModesForRuntime mirrors
 // normalizeOpenAIEndpointModesForRuntime + defaultOpenAIEndpointModes. The
 // fallback defaults stay the four chat/responses modes (images_json is
 // opt-in); an explicit credential list passes through the widened filter.
-func chainNormalizeOpenAIEndpointModesForRuntime(value []any, vendorCode, accountType, clientCompatibility string) []string {
-	// OAuth 写侧只允许 Responses 对（accountscore.openAIFamilyVocabulary），
-	// 运行时对存量显式 chat 声明同样收窄，避免旧数据继续把 chat 路由到
-	// 只支持 Responses 的 OAuth 上游。
-	if accountType == "oauth" {
-		if filtered := chainFilterEndpointModes(value, chainOpenAIResponsesModes); len(filtered) > 0 {
-			return filtered
-		}
-		return append([]string{}, chainOpenAIResponsesModes...)
-	}
+func chainNormalizeOpenAIEndpointModesForRuntime(value []any, vendorCode, clientCompatibility string) []string {
 	allowed := chainOpenAIEndpointModeValues
 	if chainNormalizeProviderToken(vendorCode) == "qwen" {
 		allowed = chainQwenEndpointModeValues

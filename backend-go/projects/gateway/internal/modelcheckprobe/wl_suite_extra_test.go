@@ -215,22 +215,7 @@ func TestWlRunSuiteProbeModeMismatchFailsClosed(t *testing.T) {
 	}
 }
 
-func TestWlSuiteBuildersSelectAdapterAndMode(t *testing.T) {
-	t.Run("Codex 适配器优先", func(t *testing.T) {
-		suite := Suite{Adapter: AdapterOpenAIOAuthCodex, Protocol: modelcheckprofile.ProtocolOpenAIResponses}
-		basic, err := suite.buildBasic("m", "p", modelcheckprofile.EndpointModeChatJSON, false)
-		if err != nil || basic.Path != "/responses" {
-			t.Fatalf("Codex basic=%+v err=%v", basic, err)
-		}
-		structured, err := suite.buildStructured("m", "", false)
-		if err != nil || !strings.Contains(string(structured.Body), "json_schema") {
-			t.Fatalf("Codex structured err=%v", err)
-		}
-		tool, err := suite.buildTool("m", "", false)
-		if err != nil || !strings.Contains(string(tool.Body), "record_model_check") {
-			t.Fatalf("Codex tool err=%v", err)
-		}
-	})
+func TestWlSuiteBuildersSelectMode(t *testing.T) {
 	t.Run("显式模式走 EndpointMode 构造", func(t *testing.T) {
 		suite := Suite{Protocol: modelcheckprofile.ProtocolOpenAIChat}
 		basic, err := suite.buildBasic("m", "p", modelcheckprofile.EndpointModeChatSSE, false)
@@ -263,12 +248,8 @@ func TestWlSuiteBuildersSelectAdapterAndMode(t *testing.T) {
 	})
 }
 
-func TestWlSuiteProbeModeCodexRestrictions(t *testing.T) {
-	_, _, err := (Suite{Protocol: modelcheckprofile.ProtocolOpenAIChat, Adapter: AdapterOpenAIOAuthCodex}).probeMode()
-	if err == nil || !strings.Contains(err.Error(), "unsupported") {
-		t.Fatalf("Codex 非 responses 协议必须失败: %v", err)
-	}
-	_, _, err = (Suite{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesSSE, SupportedEndpointModes: []string{modelcheckprofile.EndpointModeResponsesJSON}}).probeMode()
+func TestWlSuiteProbeModeRestrictions(t *testing.T) {
+	_, _, err := (Suite{Protocol: modelcheckprofile.ProtocolOpenAIResponses, EndpointMode: modelcheckprofile.EndpointModeResponsesSSE, SupportedEndpointModes: []string{modelcheckprofile.EndpointModeResponsesJSON}}).probeMode()
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("未启用模式必须失败: %v", err)
 	}

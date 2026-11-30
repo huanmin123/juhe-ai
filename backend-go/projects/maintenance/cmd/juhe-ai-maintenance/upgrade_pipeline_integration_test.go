@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -38,25 +39,32 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		return upgradeSteps(td.DSN, testSecret)
 	}
 
-	// 1) 落后库 dry-run：blocked/3，pending 应为 9 步 = 注册表 22 步中排除
-	// fresh-adopt 的 13 步（rev6 merge 空库无行、rev10 studio 无遗留、rev11
-	// 退役监控表不存在、rev12 无系统账户即满足、rev13 空库无
-	// active+schedulable=0 行、rev20 空库无映射行且 juhe_codex_context schema
-	// 不存在、rev22 空库无分组、rev23 四表不存在、rev25 空库无 Key 且无旧键、
-	// rev28 退役治理表缺席短路、rev30 空库无五域声明、rev31 退役表缺席 +
-	// 无旧审批词表、rev33 空库即 6 值词表目标形状——各自 Satisfied 在空库按
-	// 目标态判据即为真，见 upgrade_steps.go 各步注释）。pending 的 9 步：
-	// rev1/2/3（三 target 预置，空库结构缺席）、rev4/29（能力域记录缺席与
-	// ruleVersion 待升级）、rev5（调度偏好记录缺席）、rev8（Base URL 核验
-	// 空库失败）、rev9（backfill_progress 缺席）、rev32（空库唯一索引缺席，
-	// 结构由 EnsurePostgres/Apply 补齐）。revision 7
-	// chat-account-only-binding 已随 AI 问答退役删除，revision 序列 6 后直接 8。
+	// 1) 空库 dry-run：blocked/3，pending 应为 14 步（注册表 25 步）。干跑在
+	// bootstrap 之前求值，只有不依赖业务表存在的谓词在空库即为真，共 11 步
+	// fresh-adopt：rev6 merge 空库无行、rev10 studio 无遗留、rev11 退役监控
+	// 表不存在、rev12 无系统账户即满足、rev13 空库无 active+schedulable=0
+	// 行、rev20 空库无映射行且 juhe_codex_context schema 不存在、rev22 空库
+	// 无分组、rev23 四表不存在、rev25 空库无 Key 且无旧键、rev28 退役治理
+	// 表缺席短路、rev30 空库无五域声明。其余 14 步 pending：rev1/2/3（三
+	// target 预置，空库结构缺席）、rev4/29（能力域记录缺席与 ruleVersion 待
+	// 升级）、rev5（调度偏好记录缺席）、rev8（Base URL 核验空库失败）、
+	// rev9（backfill_progress 缺席）、rev31/33（授权治理谓词要求目标
+	// CHECK/列已存在）、rev32（空库唯一索引缺席，结构由 EnsurePostgres/
+	// Apply 补齐）、rev37/38（连接器与 account_type 目标形状需 bootstrap 后
+	// 才成立）、rev39（bootstrap 保留 accounts 四列，需 DROP COLUMN 收敛到
+	// 终态）。执行期 bootstrap 建出 rev38 形状后，rev31/32/33/37/38 转为
+	// satisfied 并补写 adopted 记账。revision 7 chat-account-only-binding 已
+	// 随 AI 问答退役删除，revision 序列 6 后直接 8。
 	out := upgradepipeline.Run(context.Background(), newOpts(true, false, false), steps())
 	if out.ExitCode != upgradepipeline.ExitNeedsHuman || out.Report == nil || out.Report.Result != upgradepipeline.ResultBlocked {
 		t.Fatalf("dry-run 应 blocked/3，got code=%d result=%v", out.ExitCode, reportResult(out.Report))
 	}
-	if len(out.Report.Plan.Pending) != 9 {
-		t.Fatalf("fresh 库 pending 步骤数 = %d, want 9（22 步 - 13 步 fresh-adopt；含 rev28..33 治理批）", len(out.Report.Plan.Pending))
+	if len(out.Report.Plan.Pending) != 14 {
+		pendingIDs := make([]string, 0, len(out.Report.Plan.Pending))
+		for _, step := range out.Report.Plan.Pending {
+			pendingIDs = append(pendingIDs, step.StepID)
+		}
+		t.Fatalf("空库 pending 步骤数 = %d, want 14（25 步中 11 步空库即 satisfied；含 rev31/33 授权治理、rev37/38 形状收敛与 rev39 账户类型维度退役）：%v", len(out.Report.Plan.Pending), pendingIDs)
 	}
 
 	// 2) 缺确认：exit 2。
@@ -68,25 +76,28 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 	// 3) 完整升级：exit 0 / upgraded / postflight OK。
 	out = upgradepipeline.Run(context.Background(), newOpts(false, true, true), steps())
 	if out.ExitCode != upgradepipeline.ExitOK {
-		t.Fatalf("fresh 全量升级应 exit 0，got %d（stderr: %s）", out.ExitCode, out.Stderr)
+		payload, _ := json.Marshal(out.Report)
+		t.Fatalf("fresh 全量升级应 exit 0，got %d（stderr: %s；report: %s）", out.ExitCode, out.Stderr, payload)
 	}
 	if out.Report == nil || out.Report.Result != upgradepipeline.ResultUpgraded || !out.Report.Postflight.OK {
-		t.Fatalf("升级报告不符: result=%v postflight=%v",
-			reportResult(out.Report), reportPostflightOK(out.Report))
+		payload, _ := json.Marshal(out.Report)
+		t.Fatalf("升级报告不符: result=%v postflight=%v report=%s",
+			reportResult(out.Report), reportPostflightOK(out.Report), payload)
 	}
 
-	// 4) 账本：22 行全 applied（rev7 chat-account-only-binding 已随退役删除，
-	// 注册表 22 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
-	// rev25 单 IP 并发限制迁移与 rev28..33 授权治理批；fresh-adopt 步骤由
-	// 管线补写账本记账行）；schema_state revision = SchemaRevision。
+	// 4) 账本：25 行全 applied（rev7 chat-account-only-binding 已随退役删除，
+	// 注册表 25 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
+	// rev25 单 IP 并发限制迁移、rev28..33 授权治理批与 rev39 账户类型维度
+	// 退役；fresh-adopt 步骤由管线补写 adopted 记账行，状态同为 applied）；
+	// schema_state revision = SchemaRevision。
 	db := td.DB
 	var applied int
 	if err := db.QueryRowContext(context.Background(),
 		`SELECT count(*) FROM juhe_business.schema_migrations WHERE status = 'applied'`).Scan(&applied); err != nil {
 		t.Fatalf("读账本失败: %v", err)
 	}
-	if applied != 22 {
-		t.Fatalf("applied 行数 = %d, want 22", applied)
+	if applied != 25 {
+		t.Fatalf("applied 行数 = %d, want 25", applied)
 	}
 	var stateRevision int64
 	if err := db.QueryRowContext(context.Background(),

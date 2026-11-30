@@ -198,7 +198,7 @@ func newChainErrorPolicyEffectsBridge(composed *composition, secret string) (cha
 			merged["api_keys"] = account.APIKeys
 			credentials = merged
 		}
-		return keyStates.IsAccountAPIKeyPoolIsolationEnabled(account.VendorCode, account.ProtocolCode, account.ProtocolVersion, account.Type, credentials) &&
+		return keyStates.IsAccountAPIKeyPoolIsolationEnabled(account.VendorCode, account.ProtocolCode, account.ProtocolVersion, credentials) &&
 			account.SelectedAPIKeyFingerprint != nil
 	}
 	bridge := &chainErrorPolicyEffectsBridge{
@@ -292,7 +292,6 @@ func accountKeyTargetOf(account gatewaydispatch.AccountCandidate) accountkeystat
 		ProviderCode:              account.VendorCode,
 		ProtocolCode:              account.ProtocolCode,
 		ProtocolVersion:           account.ProtocolVersion,
-		AccountType:               account.Type,
 		APIKey:                    account.APIKey,
 		APIKeys:                   account.APIKeys,
 		Credentials:               account.Credentials,
@@ -428,7 +427,7 @@ func isAccountExpired(accountExpiresAt sql.NullString, now time.Time) bool {
 // #7 裁决（省略登记，不静默）：Node 在冷却落库事务内追加
 // enqueueRuntimeAccountHealthInputAsync（repository.ts:2584/2662，J1 快照
 // 输入 outbox + 授权源 fanout）。Go 拓扑中 account_health_jobs_input_outbox
-// 只有写方（jobs oauthrefresh fanout / 账户删除清理），全 Go 侧没有消费者；
+// 只有写方（jobs accountops fanout / 账户删除清理），全 Go 侧没有消费者；
 // J1 输入由 jobs accounthealth 的 PG direct input reader 按冻结业务事实
 // （冷却列）自主调度发现。此处再写 outbox 会产出无消费者的死表面，
 // 故省略该入队；冷却后快速探活的时延差由 direct input 调度周期吸收。

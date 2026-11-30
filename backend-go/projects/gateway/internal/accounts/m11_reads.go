@@ -74,7 +74,7 @@ func systemAccountErrorHandlingRule() map[string]any {
 		"reset_strategy": "duration",
 		"duration_hours": float64(1),
 		"status_codes":   []any{float64(402), float64(403), float64(429)},
-		"error_codes":    []any{"insufficient_user_quota", "insufficient_quota", "insufficient_balance", "quota_exceeded", "quota_exhausted", "default_group_global_quota_exhausted", "billing_hard_limit_reached", "wallet_balance_exhausted", "pre_consume_token_quota_failed", "AccountQuotaExceeded", "balance_exhausted", "GROUP_FREEBALANCE_INSUFFICIENT"},
+		"error_codes":    []any{"insufficient_user_quota", "insufficient_quota", "insufficient_balance", "quota_exceeded", "quota_exhausted", "default_group_global_quota_exhausted", "billing_hard_limit_reached", "exceeded_current_quota_error", "wallet_balance_exhausted", "pre_consume_token_quota_failed", "AccountQuotaExceeded", "balance_exhausted", "GROUP_FREEBALANCE_INSUFFICIENT"},
 		"keywords":       []any{"余额不足", "额度不足", "insufficient balance", "insufficient quota", "subscription quota insufficient", "credit balance too low", "wallet balance exhausted", "余额已用尽", "余额耗尽", "额度已用尽", "免费额度使用上限", "insufficient user balance", "top up your user balance", "usage quota", "more quota"},
 		"description":    "匹配 HTTP 402 / 403，或带稳定额度错误码的 429 的明确余额、额度或配额耗尽响应（429 不认文案，普通频控不命中）；默认进入限流，可按普通规则调整恢复策略。",
 	}
@@ -158,20 +158,11 @@ func rulePriority(rule map[string]any) float64 {
 	return 0
 }
 
-// defaultAPIKeyQuotaRecoverySchedule / defaultOAuthQuotaRecoverySchedule
-// mirror the Node default schedules (quota-recovery-policy.ts:26-38).
+// defaultQuotaRecoverySchedule 是 API Key 账户的缺省恢复计划。
 func defaultQuotaRecoverySchedule(accountType string) map[string]any {
-	if accountType == "api_key" {
-		return map[string]any{
-			"reset_strategy":   "duration",
-			"duration_minutes": float64(60),
-			"jitter_minutes":   float64(quotaRecoveryFixedJitterMinutes),
-			"timezone":         "UTC",
-		}
-	}
 	return map[string]any{
-		"reset_strategy":   "daily",
-		"daily_reset_hour": float64(0),
+		"reset_strategy":   "duration",
+		"duration_minutes": float64(60),
 		"jitter_minutes":   float64(quotaRecoveryFixedJitterMinutes),
 		"timezone":         "UTC",
 	}
@@ -415,9 +406,7 @@ func (s *Store) FindAdvancedDetail(ctx context.Context, accountID string, access
 		return nil, err
 	}
 	effectivePolicy := map[string]map[string]any{
-		"api_key":      quotaRecoveryScheduleForAccount(policy, "api_key"),
-		"oauth":        quotaRecoveryScheduleForAccount(policy, "oauth"),
-		"google_oauth": quotaRecoveryScheduleForAccount(policy, "google_oauth"),
+		"api_key": quotaRecoveryScheduleForAccount(policy, "api_key"),
 	}
 	// DD2-D2：错误处理规则与上方 quota 口径对齐，统一取 effectivePolicySource
 	// ——授权实例行的 stamped credentials_encrypted 恒为 NULL（解密只在
@@ -600,141 +589,6 @@ func projectAdvancedEditableCredentials(credentials Credentials) Credentials {
 		}
 	}
 	return output
-}
-
-// OAuthReauthorizationContext mirrors AccountOAuthReauthorizationContext.
-type OAuthReauthorizationContext struct {
-	ID             string  `json:"id"`
-	ConfigRevision int64   `json:"configRevision"`
-	OAuthType      string  `json:"oauthType"`
-	ClientID       *string `json:"clientId,omitempty"`
-	ClientSecret   *string `json:"clientSecret,omitempty"`
-	QuotaProjectID *string `json:"quotaProjectId,omitempty"`
-	ProjectID      *string `json:"projectId,omitempty"`
-	TierID         *string `json:"tierId,omitempty"`
-	BaseURL        *string `json:"baseUrl,omitempty"`
-}
-
-// interactionContextForbiddenError mirrors AccountInteractionContextForbiddenError.
-type interactionContextForbiddenError struct{ message string }
-
-func (e *interactionContextForbiddenError) Error() string { return e.message }
-
-// geminiCLIOAuthClientID mirrors geminiCliOAuthClientId.
-const geminiCLIOAuthClientID = "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com"
-
-// geminiOAuthMetadataKeys mirrors geminiOAuthMetadataKeys.
-var geminiOAuthMetadataKeys = []string{
-	"oauth_type", "client_id", "client_secret", "quota_project_id",
-	"project_id", "tier_id", "base_url",
-}
-
-// geminiOAuthContextType mirrors geminiOAuthContextType. oauth_type 判定只读
-// accounts.oauth_type 列（#B4 ⑪，judgmentGoogleOAuthType，B01 收口不回落凭据
-// 键）：列无三值判定值时直接走原 base_url/project_id/client_id 启发式。
-func geminiOAuthContextType(oauthTypeColumn string, credentials Credentials) string {
-	if judgment := judgmentGoogleOAuthType(oauthTypeColumn, credentials); judgment != "" {
-		return judgment
-	}
-	baseURL := credentialText(credentials["base_url"])
-	if strings.Contains(baseURL, "generativelanguage.googleapis.com") {
-		return "ai_studio"
-	}
-	if credentialText(credentials["project_id"]) != "" || strings.Contains(baseURL, "cloudcode-pa.googleapis.com") {
-		return "code_assist"
-	}
-	clientID := credentialText(credentials["client_id"])
-	if clientID != "" && clientID != geminiCLIOAuthClientID {
-		return "ai_studio"
-	}
-	return "code_assist"
-}
-
-func credentialText(value any) string {
-	if text, ok := value.(string); ok {
-		return strings.TrimSpace(text)
-	}
-	return ""
-}
-
-// FindOAuthReauthorizationContext mirrors findAccountOAuthReauthorizationContextAsync:
-// the Gemini google_oauth row only; instance rows render the 403 forbidden
-// error and unknown accounts (nil, nil).
-func (s *Store) FindOAuthReauthorizationContext(ctx context.Context, accountID string, access AccessScope) (*OAuthReauthorizationContext, error) {
-	ctx = ensureCtx(ctx)
-	id := strings.TrimSpace(accountID)
-	if id == "" {
-		return nil, nil
-	}
-	authorized := s.authorizedReadableIDs(ctx, access)[id]
-	scopeClause := ""
-	args := []any{id}
-	if scoped := access.ManageableID(); scoped != "" && !authorized {
-		scopeClause = " AND accounts.system_account_id = ?"
-		args = append(args, scoped)
-	}
-	var row struct {
-		id              string
-		configRevision  int64
-		systemAccountID string
-		credentials     string
-		oauthType       string
-		authorizationID sql.NullString
-		sourceAccountID sql.NullString
-	}
-	err := s.db.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, accounts.credentials_encrypted,
-			COALESCE(accounts.oauth_type, '') AS oauth_type,
-			accounts.authorization_instance_authorization_id,
-			accounts.authorization_instance_source_account_id
-		FROM `+s.table("accounts")+` accounts
-		WHERE accounts.id = ?
-			AND accounts.deleted_at IS NULL
-			AND accounts.vendor_code = 'gemini'
-			AND accounts.account_type = 'google_oauth'`+scopeClause+`
-		LIMIT 1`), args...).Scan(
-		&row.id, &row.configRevision, &row.systemAccountID, &row.credentials,
-		&row.oauthType, &row.authorizationID, &row.sourceAccountID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !access.CanAccessAll() && row.systemAccountID != access.ViewerID && !authorized {
-		return nil, nil
-	}
-	if row.authorizationID.Valid && row.authorizationID.String != "" ||
-		row.sourceAccountID.Valid && row.sourceAccountID.String != "" {
-		return nil, &interactionContextForbiddenError{message: "授权实例不能重新授权"}
-	}
-	credentials := Credentials{}
-	if err := DecryptJSON(s.secret, row.credentials, &credentials); err != nil {
-		return nil, err
-	}
-	metadata := projectCredentialKeys(credentials, geminiOAuthMetadataKeys)
-	oauthType := geminiOAuthContextType(row.oauthType, credentials)
-	context := &OAuthReauthorizationContext{
-		ID:             row.id,
-		ConfigRevision: row.configRevision,
-		OAuthType:      oauthType,
-	}
-	if oauthType == "ai_studio" {
-		context.ClientID = stringContextField(metadata["client_id"])
-		context.ClientSecret = stringContextField(metadata["client_secret"])
-	}
-	context.QuotaProjectID = stringContextField(metadata["quota_project_id"])
-	context.ProjectID = stringContextField(metadata["project_id"])
-	context.TierID = stringContextField(metadata["tier_id"])
-	context.BaseURL = stringContextField(metadata["base_url"])
-	return context, nil
-}
-
-func stringContextField(value any) *string {
-	if text := credentialText(value); text != "" {
-		return &text
-	}
-	return nil
 }
 
 // projectCredentialKeys mirrors projectCredentialKeys

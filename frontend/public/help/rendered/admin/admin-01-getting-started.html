@@ -7,7 +7,7 @@
 <h2>开始之前，你需要什么</h2>
 <ol>
 <li>一个<strong>管理员账号</strong>（角色 <code>super_admin</code> 或 <code>admin</code>），并且已经登录管理台。</li>
-<li>明确这次要接入的<strong>上游凭据</strong>：OpenAI OAuth 账号，或 OpenAI API Key。</li>
+<li>明确这次要接入的<strong>上游凭据</strong>：一个可用的 API Key（OAuth 账户已退役，不再支持授权登录）。</li>
 <li>如果上游需要走代理：代理的地址与凭据（没有代理也可以先跑通，账户创建时可再绑）。</li>
 </ol>
 <h2>管理员和普通用户有什么不同</h2>
@@ -33,9 +33,9 @@
 <td>调整供应商语义会影响名下全部账户的目录、计价与测试方式</td>
 </tr>
 <tr>
-<td>协议档案</td>
-<td>把供应商和协议版本绑定成账户能力档案，页面呈现为&quot;接入类型&quot;</td>
-<td>改档案等于改一类账户的接入契约</td>
+<td>协议</td>
+<td>每个账户在供应商 + 能力域下唯一选择的接入协议（OpenAI / Anthropic / Gemini / 媒体）</td>
+<td>编辑时协议只读；换协议等于换接入契约，保存后账户回 <code>pending_test</code></td>
 </tr>
 <tr>
 <td>代理</td>
@@ -190,7 +190,7 @@
 <h3>第 2 步：建分组与 AI 账户</h3>
 <ul>
 <li><strong>做什么</strong>：在<a href="/__aisys__/groups">AI 分组</a>确定分组类型，再到<a href="/__aisys__/accounts">AI 账户</a>添加账户。</li>
-<li><strong>为什么</strong>：分组是不绑定供应商的账户池，可容纳九家厂商的账户；账户是真实凭据的载体，必须先有池再入池。</li>
+<li><strong>为什么</strong>：分组是不绑定供应商的账户池，可容纳十家厂商的账户；账户是真实凭据的载体，必须先有池再入池。</li>
 <li><strong>在哪做</strong>：AI 管理 → AI 分组；AI 管理 → AI 账户。</li>
 <li><strong>做完的判断</strong>：新账户以 <code>pending_test</code> 创建，后台激活检查通过后进入 <code>active</code>；分组处于启用状态。</li>
 </ul>

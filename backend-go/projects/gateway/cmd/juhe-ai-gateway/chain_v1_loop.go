@@ -313,19 +313,6 @@ func (l *v1DispatchLoop) rememberUpstreamAttemptStarted(account gatewaydispatch.
 	}
 }
 
-// isRealCodexOAuthAccount 判定候选账户是否「真实 codex OAuth 档案」（DD2-A1
-// 预算豁免服务端锚）：依据服务端账户事实——凭据类型 Type == "oauth" 且
-// vendor 为真实 gpt 供应商。vendor 判定复用
-// gatewaydispatch.CodexOAuthVendorEligible 既有口径（historypreppolicy.go：
-// 只有真实 gpt 供应商的 OAuth 账户套用 GPT/Codex 归一化；空 vendor 不是合法
-// 形态，不按 gpt 处理；xAI（Grok）OAuth 等已知非 gpt 厂商一律排除）。真
-// Codex Desktop 的压缩请求由该档案服务；客户端自述头（x-codex-turn-metadata
-// 等画像输入）只保留为豁免的辅助条件（preflight 识别谓词 + codexTurn 门不
-// 变），不再单独构成预算豁免锚。
-func isRealCodexOAuthAccount(account gatewaydispatch.AccountCandidate) bool {
-	return account.Type == "oauth" && gatewaydispatch.CodexOAuthVendorEligible(account.VendorCode)
-}
-
 // regularCompactionWallBudgetOf 把 Unbounded 墙钟预算实例值克隆为常规文本档
 // 墙钟预算（gatewayrouting.DefaultGatewayRequestWallBudgetMs，与 preflight
 // 未豁免文本请求 BudgetMs 缺省同源），从原请求起点起算（已流逝时间照常计入
@@ -367,17 +354,10 @@ func (l *v1DispatchLoop) applyCompactionExemptionAccountGate(coordination *gatew
 	if coordination == nil || l.budgets.wall == nil || !l.budgets.wall.Unbounded {
 		return
 	}
-	window := dispatchAccounts
-	if coordination.SameAccountRetry != nil && coordination.SameAccountRetry.Account.ID != "" {
-		window = []gatewaydispatch.AccountCandidate{coordination.SameAccountRetry.Account}
-	}
-	for _, account := range window {
-		if !isRealCodexOAuthAccount(account) {
-			coordination.GatewayRequestWallBudget = regularCompactionWallBudgetOf(l.budgets.wall)
-			coordination.TimeoutsDisabled = false
-			return
-		}
-	}
+	// OAuth 账户已整体退场：压缩豁免不再有服务端账户锚，任何候选窗都恢复
+	// 常规墙钟预算，避免无账户可豁免时继续沿用 Unbounded。
+	coordination.GatewayRequestWallBudget = regularCompactionWallBudgetOf(l.budgets.wall)
+	coordination.TimeoutsDisabled = false
 }
 
 // engineSchedulingExclusionsOf 把 preauth 端口镜像的通用调度排除集投影为引擎

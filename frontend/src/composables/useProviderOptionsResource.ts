@@ -59,7 +59,6 @@ function providerOptionToDefinition(option: ProviderOption): ProviderDefinition 
     baseUrl: '',
     defaultHealthCheckModel: '',
     defaultSupportedModels: [],
-    accountTypes: [],
     capabilities: [],
     protocolProfiles: []
   }

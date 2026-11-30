@@ -226,19 +226,9 @@ func buildConnectivityRequest(ctx context.Context, view *View, spec contracts.Co
 		request.Header.Set(spec.AuthHeaderName, token)
 	} else {
 		// 认证策略与伴随头同 buildProbeSpec 口径（信封统一设计：认证字段随
-		// 账户形态变化，凭据由调用方解析后传入）。
+		// 协议变化，凭据由调用方解析后传入；OAuth 账户形态已随
+		// PLAN-20261130T030430596Z 退场，不再有 OAuth 伴随头）。
 		auth := upstreamenvelope.Auth{Strategy: upstreamAuthStrategy(view), Token: apiKey, ExtraHeaders: map[string]string{}}
-		if view.Type == "oauth" && !isAnthropicProtocol(view) && !isGeminiProtocol(view) &&
-			(view.ProviderProtocolProfileID == "" || view.ProviderProtocolProfileID == "profile_gpt_openai_v1") {
-			if accountID := firstNonEmpty(credentialText(view.Credentials, "account_id"), credentialText(view.Credentials, "chatgpt_user_id")); accountID != "" {
-				auth.ExtraHeaders["chatgpt-account-id"] = accountID
-			}
-		}
-		if isGeminiProtocol(view) && view.Type == "google_oauth" {
-			if quotaProject := credentialText(view.Credentials, "quota_project_id"); quotaProject != "" {
-				auth.ExtraHeaders["x-goog-user-project"] = quotaProject
-			}
-		}
 		if err := auth.Apply(request.Header); err != nil {
 			return nil, err
 		}
@@ -255,8 +245,6 @@ func buildConnectivityRequest(ctx context.Context, view *View, spec contracts.Co
 	upstreamidentity.ApplySystemClientHeaders(request.Header, upstreamidentity.Input{
 		ProviderCode:              view.ProviderCode,
 		ProviderProtocolProfileID: view.ProviderProtocolProfileID,
-		CredentialType:            view.Type,
-		OAuthType:                 credentialText(view.Credentials, "oauth_type"),
 		UpstreamHostname:          request.URL.Hostname(),
 	})
 	return request, nil

@@ -77,7 +77,6 @@ var sourceAccountColumns = `COALESCE(vendor_code, '') AS vendor_code,
 		` + accountidentity.ProtocolCodeSQL("accounts.id") + ` AS protocol_code,
 		` + accountidentity.ProtocolVersionSQL("accounts.id") + ` AS protocol_version,
 		COALESCE(name, '') AS name,
-		COALESCE(account_type, '') AS type,
 		COALESCE(concurrency_limit, 0) AS concurrency_limit,
 		COALESCE(rpm_limit, 0) AS rpm_limit,
 		COALESCE(background_probe_enabled, 1) AS background_probe_enabled,
@@ -111,7 +110,6 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		protocolCode            string
 		protocolVersion         string
 		name                    string
-		accountType             string
 		concurrencyLimit        int
 		rpmLimit                int
 		backgroundProbeEnabled  int
@@ -122,7 +120,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT `+sourceAccountColumns+` FROM `+s.table("accounts")+`
 		WHERE id = ? AND deleted_at IS NULL LIMIT 1`), in.SourceAccountID).
 		Scan(&source.vendorCode, &source.connectionDriverCode, &source.protocolCode,
-			&source.protocolVersion, &source.name, &source.accountType, &source.concurrencyLimit,
+			&source.protocolVersion, &source.name, &source.concurrencyLimit,
 			&source.rpmLimit,
 			&source.backgroundProbeEnabled, &source.continuousProbeEnabled, &source.healthCheckEndpointMode,
 			&source.capabilityDomain)
@@ -159,7 +157,6 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 			SET vendor_code = NULLIF(?, ''),
 				connection_driver_code = ?,
 				name = ?,
-				account_type = ?,
 				status = 'active',
 				schedulable = 1,
 				cooldown_until = NULL,
@@ -182,7 +179,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 				updated_at = ?
 			WHERE id = ?`),
 			source.vendorCode, source.connectionDriverCode,
-			restoredName, source.accountType,
+			restoredName,
 			source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
 			source.capabilityDomain,
 			in.SourceAccountID, in.OwnerID, now, deletedID); err != nil {
@@ -203,7 +200,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 	}
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
 		(id, system_account_id, vendor_code, connection_driver_code,
-		 name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+		 name, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		 proxy_profile_id, concurrency_limit, rpm_limit,
 		 priority, super_priority_enabled, fallback_enabled, schedulable, notes, account_expires_at,
 		 cooldown_until, last_error_code, last_error_message,
@@ -213,9 +210,9 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		 authorization_instance_source_account_id, authorization_instance_authorization_id,
 		 authorization_instance_owner_system_account_id,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, in.GranteeID, nullableVendorCode(source.vendorCode), source.connectionDriverCode,
-		name, source.accountType, instanceEmptyCredentials, "",
+		name, instanceEmptyCredentials, "",
 		source.concurrencyLimit, source.rpmLimit, 0, 0, 0,
 		source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
 		source.capabilityDomain,

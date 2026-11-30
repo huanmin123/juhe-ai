@@ -4,9 +4,6 @@ import {
   accountDisplayExpiresAt,
   accountDisplayName,
   accountLastUsedAt,
-  accountTypeDescription,
-  accountTypeText,
-  accountTypeTitle,
   asString,
   compareAccountConcurrency,
   compareAccountExpiresAt,
@@ -16,20 +13,15 @@ import {
 } from '../../views/accounts/accountBasicFormatters'
 import {
   accountDisplayName as facadeAccountDisplayName,
-  accountTypeText as facadeAccountTypeText,
+  accountProtocolFamilyText,
   isAuthorizedAccount
 } from '../../views/accounts/accountFormatters'
-import {
-  accountMenuItems,
-  canManageOAuthAccount
-} from '../../views/accounts/accountRules'
+import { accountMenuItems, canBatchEditAccount } from '../../views/accounts/accountRules'
 import {
   accountClientCompatibilityCapabilities,
-  canCreateOAuthAccount,
   canSelectClientCompatibility,
   defaultEndpointModesForAccount,
   effectiveAccountTestClientCompatibility,
-  supportsOAuthAccountType,
   profileSupportsCodexResponsesChatBridge
 } from '../../views/accounts/accountProviderCapabilities'
 import { defaultAccountForm } from '../../views/accounts/accountFormDefaults'
@@ -55,28 +47,13 @@ const authorizedAccount = accountFixture({
   lastUsedAt: '2026-06-16T00:00:00.000Z'
 })
 
-assertEqual(accountTypeText('oauth'), 'OAuth', 'OAuth 类型文案应保持不变')
-assertEqual(accountTypeText('api_key'), 'API Key', 'API Key 类型文案应保持不变')
-assertEqual(accountTypeText('custom' as AccountSummary['type']), 'custom', '未知类型应透传展示')
+assertEqual(accountProtocolFamilyText('openai'), 'OpenAI', 'OpenAI 协议族文案应固定')
+assertEqual(accountProtocolFamilyText('anthropic'), 'Anthropic', 'Anthropic 协议族文案应固定')
+assertEqual(accountProtocolFamilyText('gemini'), 'Gemini', 'Gemini 协议族文案应固定')
+assertEqual(accountProtocolFamilyText('media'), '媒体', '媒体协议族文案应固定')
 assertEqual(accountClientCompatibilityText('codex_responses'), 'Codex Responses', 'Codex 兼容文案应保持不变')
 assertEqual(accountClientCompatibilityText('openai_standard'), 'OpenAI-compatible', 'OpenAI-compatible 兼容文案应保持不变')
 assertEqual(accountClientCompatibilityText(), 'OpenAI-compatible', '空客户端兼容应按 OpenAI-compatible 展示')
-assertEqual(accountTypeTitle('OpenAI', 'oauth'), 'OpenAI OAuth', 'OAuth 标题应包含供应商名')
-assertEqual(accountTypeTitle('OpenAI', 'api_key'), 'OpenAI API Key', 'API Key 标题应包含供应商名')
-assertTrue(accountTypeDescription('gpt', 'oauth').includes('Responses / compact'), 'GPT OAuth 描述应说明网关路径限制')
-const anthropicOAuthDescription = accountTypeDescription('anthropic', 'oauth')
-assertTrue(anthropicOAuthDescription.includes('Anthropic'), 'Anthropic OAuth 描述应说明供应商语义')
-assertTrue(anthropicOAuthDescription.includes('托管授权'), 'Anthropic OAuth 描述应说明站内托管授权能力')
-assertTrue(anthropicOAuthDescription.includes('Refresh Token'), 'Anthropic OAuth 描述应说明 Refresh Token 能力')
-const geminiOAuthDescription = accountTypeDescription('gemini', 'google_oauth')
-assertTrue(geminiOAuthDescription.includes('托管授权'), 'Gemini OAuth 描述应说明站内托管授权能力')
-assertTrue(geminiOAuthDescription.includes('Client ID'), 'Gemini OAuth 描述应说明 Google 客户端凭据要求')
-const grokOAuthDescription = accountTypeDescription('xai', 'oauth')
-assertTrue(grokOAuthDescription.includes('Grok'), 'xAI OAuth 描述应使用 Grok 授权语义')
-assertTrue(grokOAuthDescription.includes('Refresh Token'), 'Grok OAuth 描述应说明 Refresh Token 能力')
-assertTrue(accountTypeDescription('gpt', 'api_key').includes('Base URL'), 'GPT API Key 描述应说明 Base URL')
-assertTrue(accountTypeDescription('glm', 'api_key', 'profile_glm_coding_anthropic_v1').includes('Anthropic Messages 接入'), 'GLM Coding Anthropic 描述不应把 Claude Code 当账户类型')
-assertTrue(accountTypeDescription('other', 'api_key').includes('供应商定义'), '非 GPT 描述应使用通用供应商流程文案')
 
 assertEqual(asString('hello'), 'hello', '字符串值应原样返回')
 assertEqual(asString(123), '', '非字符串值应返回空字符串')
@@ -112,100 +89,31 @@ assertTrue(compareAccountConcurrency(
 ) < 0, '并发排序应其次按当前并发升序')
 
 assertEqual(facadeAccountDisplayName(authorizedAccount), accountDisplayName(authorizedAccount), 'accountFormatters 门面应继续导出相同显示名行为')
-assertEqual(facadeAccountTypeText('oauth'), accountTypeText('oauth'), 'accountFormatters 门面应继续导出相同类型文案行为')
 assertEqual(isAuthorizedAccount(authorizedAccount), true, '授权账户谓词应继续由 accountFormatters 导出')
 assertEqual(isAuthorizedAccount(standardAccount), false, '普通账户谓词应继续由 accountFormatters 导出')
 
-const oauthAccount = accountFixture({ type: 'oauth', clientCompatibility: 'codex_responses' })
-assertEqual(canManageOAuthAccount(oauthAccount), true, 'OpenAI v1 OAuth 自有账户应允许 OAuth 管理动作')
-assertTrue(accountMenuItems(oauthAccount).some((item) => item.key === 'refresh-oauth-token'), 'OAuth 管理账户菜单应包含刷新令牌')
-assertTrue(accountMenuItems(oauthAccount).some((item) => item.key === 'reauthorize-oauth'), 'OAuth 管理账户菜单应包含重新授权')
-assertEqual(canManageOAuthAccount(accountFixture({ type: 'oauth', protocolVersion: 'v2' })), false, '非 OpenAI v1 OAuth 账户不应允许 OAuth 管理动作')
-assertEqual(canManageOAuthAccount(accountFixture({ type: 'api_key' })), false, 'API Key 账户不应允许 OAuth 管理动作')
-const grokOAuthAccount = accountFixture({
-  providerCode: 'xai',
-  providerProtocolProfileId: 'profile_xai_openai_v1',
-  type: 'oauth',
-  supportedEndpointModes: ['responses_json', 'responses_sse'],
-  clientCompatibility: 'openai_standard'
-})
-assertEqual(canManageOAuthAccount(grokOAuthAccount), true, 'Grok OAuth 自有账户应允许刷新和重新授权')
-assertEqual(accountClientCompatibilityCapabilities(grokOAuthAccount).join(','), 'openai_standard', 'Grok OAuth 不得误归类为 Codex Responses 客户端')
-assertEqual(effectiveAccountTestClientCompatibility(grokOAuthAccount, 'account_default'), 'openai_standard', 'Grok OAuth 测试请求应保持 OpenAI-compatible')
-assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai), type: 'oauth' }).join(','), 'responses_json,responses_sse', 'Grok OAuth 的 Responses-only 应由投影端点能力表达')
-const geminiOAuthAccount = accountFixture({
-  providerCode: 'gemini',
-  providerProtocolProfileId: 'profile_gemini_native_v1beta',
-  protocolCode: 'gemini',
-  protocolVersion: 'v1beta',
-  type: 'google_oauth'
-})
-assertEqual(canManageOAuthAccount(geminiOAuthAccount), true, 'Gemini Google OAuth 自有账户应允许刷新和重新授权')
-assertEqual(canCreateOAuthAccount({
-  provider: providerFixture({
-    code: 'glm',
-    accountTypes: ['oauth', 'api_key'],
-    protocolCode: 'openai',
-    protocolVersion: 'v1'
-  }),
-  profile: providerProfileFixture({
-    providerCode: 'glm',
-    accountTypes: ['oauth', 'api_key'],
-    protocolCode: 'openai',
-    protocolVersion: 'v1'
-  })
-}), false, '非 GPT 厂商即使声明 OAuth 类型，也不应误走 GPT OAuth 创建流程')
-assertEqual(supportsOAuthAccountType({
-  provider: providerFixture({
-    code: 'anthropic',
-    accountTypes: ['api_key', 'oauth'],
-    protocolCode: 'anthropic',
-    protocolVersion: 'v1'
-  }),
-  profile: providerProfileFixture({
-    providerCode: 'anthropic',
-    accountTypes: ['api_key', 'oauth'],
-    protocolCode: 'anthropic',
-    protocolVersion: 'v1'
-  })
-}), true, 'Anthropic 协议档案应支持 OAuth 账户类型')
-assertEqual(canCreateOAuthAccount({
-  provider: providerFixture({
-    code: 'anthropic',
-    accountTypes: ['api_key', 'oauth'],
-    protocolCode: 'anthropic',
-    protocolVersion: 'v1'
-  }),
-  profile: providerProfileFixture({
-    providerCode: 'anthropic',
-    accountTypes: ['api_key', 'oauth'],
-    protocolCode: 'anthropic',
-    protocolVersion: 'v1'
-  })
-}), false, 'Anthropic OAuth 不应误走 GPT 管理式 OAuth 创建流程')
+const apiKeyAccount = accountFixture({ protocolFamily: 'openai' })
+const menuKeys = accountMenuItems(apiKeyAccount).map((item) => item.key)
+assertFalse(menuKeys.includes('refresh-oauth-token'), 'API Key 账户菜单不应再包含刷新 OAuth 令牌')
+assertFalse(menuKeys.includes('reauthorize-oauth'), 'API Key 账户菜单不应再包含重新授权')
+assertEqual(canBatchEditAccount(apiKeyAccount), true, '自有 API Key 账户应允许批量编辑')
+
+assertEqual(accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'xai', protocolFamily: 'openai', supportedEndpointModes: ['responses_json', 'responses_sse'] })).join(','), 'openai_standard,codex_responses', 'xAI OpenAI 协议账户应支持 OpenAI-compatible 与 Codex Responses 客户端兼容')
+assertEqual(effectiveAccountTestClientCompatibility(accountFixture({ providerCode: 'xai', protocolFamily: 'openai' }), 'account_default'), 'openai_standard', 'xAI 测试请求应保持 OpenAI-compatible')
+assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai) }).join(','), 'chat_json,chat_sse,responses_json,responses_sse', 'xAI 投影默认集应包含 Chat 与 Responses')
 assertEqual(
-  accountClientCompatibilityCapabilities({
-    providerCode: 'anthropic',
-    providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
-    protocolCode: 'anthropic',
-    protocolVersion: 'v1',
-    type: 'oauth'
-  }).join(','),
-  'anthropic_native',
-  'Anthropic OAuth 账户只应展示 Anthropic 原生客户端兼容'
+  accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'anthropic', protocolFamily: 'anthropic', protocolCode: 'anthropic', protocolVersion: 'v1' })).join(','),
+  'anthropic_native,claude_code',
+  'Anthropic 协议账户只应展示 Anthropic 原生与 Claude Code 客户端兼容'
 )
 assertEqual(
-  defaultEndpointModesForAccount({
-    profile: testProfileById(TEST_PROFILE_IDS.anthropic),
-    type: 'oauth'
-  }).join(','),
+  defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.anthropic) }).join(','),
   'messages_json,messages_sse,message_token_counting',
-  'Anthropic OAuth 默认应保留 Messages JSON/Streaming 和 count_tokens 能力'
+  'Anthropic 默认应保留 Messages JSON/Streaming 和 count_tokens 能力'
 )
 
 const deepSeekBridgeProfile = {
   ...testProfileById(TEST_PROFILE_IDS.deepseekOpenAI),
-  type: 'api_key' as const,
   clientCompatibility: 'codex_responses' as const
 }
 assertEqual(profileSupportsCodexResponsesChatBridge(deepSeekBridgeProfile), true, '前端应识别 DeepSeek 支持 Codex Responses 到 Chat SSE 桥接')
@@ -218,7 +126,6 @@ assertEqual(
 assertEqual(
   defaultEndpointModesForAccount({
     profile: deepSeekBridgeProfile,
-    type: 'api_key',
     clientCompatibility: 'codex_responses'
   }).join(','),
   'chat_json,chat_sse,responses_json,responses_sse',
@@ -235,11 +142,11 @@ assertEqual(
 )
 assertEqual(
   defaultAccountForm('glm', '', providers).providerProtocolProfileId,
-  TEST_PROFILE_IDS.glmCodingOpenAI,
+  'glm_coding_openai_v1',
   'P5c2：GLM 默认档案取 registry 默认标记（coding OpenAI 档），不是字典序第一的 Anthropic 档'
 )
 
-console.log('账户基础 formatter 回归通过：基础文案、授权展示、OAuth 菜单能力、到期优先级、排序和门面导出均符合预期')
+console.log('账户基础 formatter 回归通过：协议族文案、授权展示、到期优先级、排序、客户端兼容门与默认档案均符合预期')
 
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
@@ -247,8 +154,8 @@ function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary
     providerCode: 'gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1',
+    protocolFamily: 'openai',
     name: '基础 formatter 回归账户',
-    type: 'api_key',
     credentials: {},
     status: 'active',
     concurrencyLimit: 1,
@@ -295,46 +202,8 @@ function assertTrue(value: boolean, message: string): void {
   }
 }
 
-function providerFixture(overrides: {
-  code: string
-  accountTypes: string[]
-  protocolCode: string
-  protocolVersion: string
-}) {
-  return {
-    id: overrides.code,
-    code: overrides.code,
-    name: overrides.code,
-    enabled: true,
-    defaultProtocolProfileId: `profile_${overrides.code}`,
-    protocolCode: overrides.protocolCode,
-    protocolVersion: overrides.protocolVersion,
-    baseUrl: 'https://example.com/v1',
-    defaultHealthCheckModel: '',
-    defaultSupportedModels: ['gpt-5.5'],
-    accountTypes: overrides.accountTypes,
-    capabilities: [],
-    protocolProfiles: []
-  }
-}
-
-function providerProfileFixture(overrides: {
-  providerCode: string
-  accountTypes: string[]
-  protocolCode: string
-  protocolVersion: string
-}) {
-  return {
-    id: `profile_${overrides.providerCode}`,
-    providerCode: overrides.providerCode,
-    name: overrides.providerCode,
-    enabled: true,
-    protocolCode: overrides.protocolCode,
-    protocolVersion: overrides.protocolVersion,
-    baseUrl: 'https://example.com/v1',
-    defaultHealthCheckModel: '',
-    accountTypes: overrides.accountTypes,
-    capabilities: [],
-    endpointFamilies: []
+function assertFalse(value: boolean, message: string): void {
+  if (value) {
+    throw new Error(message)
   }
 }

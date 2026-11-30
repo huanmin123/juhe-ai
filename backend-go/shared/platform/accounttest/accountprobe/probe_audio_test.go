@@ -148,7 +148,7 @@ func TestHasAudioProbeSuccessEvidence(t *testing.T) {
 }
 
 func TestClassifyResponseAudioModes(t *testing.T) {
-	view := &View{Type: "api_key", ProtocolCode: "openai"}
+	view := &View{ProtocolCode: "openai"}
 	// speech 成功：2xx + audio/*。
 	observation := classifyResponse(view, ProtocolOpenAI, ModeAudioSpeech, "",
 		map[string]string{"content-type": "audio/wav"}, http.StatusOK, 10, 20, OutputChallenge{}, false)
@@ -253,7 +253,7 @@ func TestBuildUpstreamURLGeminiAudioSpeech(t *testing.T) {
 }
 
 func TestClassifyResponseGeminiAudioSpeech(t *testing.T) {
-	view := &View{Type: "api_key", ProtocolCode: "gemini"}
+	view := &View{ProtocolCode: "gemini"}
 	// 成功：2xx + candidates[].content.parts[].inlineData（JSON 信封，非 audio/* content-type）。
 	observation := classifyResponse(view, ProtocolGemini, ModeAudioSpeech,
 		`{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"audio/L16;rate=24000","data":"cGNt"}}]}}]}`,

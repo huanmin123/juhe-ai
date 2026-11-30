@@ -46,23 +46,6 @@ func TestW7CExecuteAttemptProtocolAuthArms(t *testing.T) {
 	defer server.Close()
 	ctx := context.Background()
 
-	t.Run("anthropic bearer via oauth", func(t *testing.T) {
-		view := probeView(server.URL)
-		view.ProtocolCode = "anthropic"
-		view.HealthCheckEndpointMode = string(ModeMessagesJSON)
-		view.Type = "oauth"
-		view.SelectedAPIKey = "tok-a"
-		view.NormalizeEndpointModes = map[EndpointMode]bool{ModeMessagesJSON: true}
-		if _, err := newTestService(t, &fakeSource{view: view}).Probe(ctx, accountquality.ProbeRequest{AccountID: "acc-1", Full: true}); err != nil {
-			t.Fatal(err)
-		}
-		// The pool runner always sends the entry key, not the selected
-		// credential.
-		if seen["anthropic-version"] == "" || seen["authorization"] != "Bearer sk-test" || seen["x-api-key"] != "" {
-			t.Fatalf("anthropic oauth headers: %v", seen)
-		}
-	})
-
 	t.Run("anthropic glm profile bearer", func(t *testing.T) {
 		view := probeView(server.URL)
 		view.ProtocolCode = "anthropic"
@@ -87,57 +70,6 @@ func TestW7CExecuteAttemptProtocolAuthArms(t *testing.T) {
 		}
 		if seen["x-api-key"] != "sk-test" {
 			t.Fatalf("x-api-key: %v", seen)
-		}
-	})
-
-	t.Run("gemini google oauth bearer and project", func(t *testing.T) {
-		view := probeView(server.URL)
-		view.ProtocolCode = "gemini"
-		view.HealthCheckEndpointMode = string(ModeGenerateContentJSON)
-		view.Type = "google_oauth"
-		view.SelectedAPIKey = "tok-g"
-		view.Credentials = map[string]any{"quota_project_id": "proj-9"}
-		view.NormalizeEndpointModes = map[EndpointMode]bool{ModeGenerateContentJSON: true}
-		if _, err := newTestService(t, &fakeSource{view: view}).Probe(ctx, accountquality.ProbeRequest{AccountID: "acc-1", Full: true}); err != nil {
-			t.Fatal(err)
-		}
-		if seen["authorization"] != "Bearer sk-test" || seen["x-goog-user-project"] != "proj-9" {
-			t.Fatalf("gemini oauth headers: %v", seen)
-		}
-	})
-
-	t.Run("openai oauth account id fallbacks", func(t *testing.T) {
-		// The gpt OAuth profile pins the upstream to chatgpt.com; capture the
-		// request in a local transport instead of dialing the real host.
-		// A 形态恒 SSE（§9.1-A）：罐装响应必须是 SSE 完成事件——评分跟随请求
-		// 编码形态（§9.4 W3 裁决），迁移前的 JSON 罐装体不再满足探活语义。
-		var captured http.Header
-		transport := &w7cCaptureTransport{capture: &captured, bodyFunc: func(req *http.Request) string {
-			body, _ := io.ReadAll(req.Body)
-			return "event: response.output_text.delta\n" +
-				`data: {"type":"response.output_text.delta","delta":"` + challengeAnswerFromBody(body) + `"}` + "\n\n" +
-				"event: response.completed\n" +
-				`data: {"type":"response.completed","response":{"status":"completed"}}` + "\n\n"
-		}}
-		view := probeView("https://ignored.example.com")
-		view.HealthCheckEndpointMode = string(ModeResponsesJSON)
-		view.Type = "oauth"
-		view.ProviderProtocolProfileID = "profile_gpt_openai_v1"
-		view.Credentials = map[string]any{"chatgpt_user_id": "user-77"}
-		view.NormalizeEndpointModes = map[EndpointMode]bool{ModeResponsesJSON: true}
-		service, err := NewService(Options{Source: &fakeSource{view: view}, Secret: "s", Client: &http.Client{Transport: transport}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		observation, err := service.Probe(ctx, accountquality.ProbeRequest{AccountID: "acc-1", Full: true})
-		if err != nil || observation == nil || !observation.Result.Success {
-			t.Fatalf("oauth responses probe: %+v %v", observation, err)
-		}
-		if captured.Get("openai-beta") != "responses=experimental" || captured.Get("chatgpt-account-id") != "user-77" {
-			t.Fatalf("oauth chatgpt headers: %v", captured)
-		}
-		if !strings.HasPrefix(captured.Get("request-url"), "https://chatgpt.com/backend-api/codex/") {
-			t.Fatalf("codex upstream url: %q", captured.Get("request-url"))
 		}
 	})
 

@@ -1,5 +1,5 @@
 import { message } from '@/lib/antd'
-import { ref, type ComputedRef } from 'vue'
+import { type ComputedRef } from 'vue'
 
 import { api } from '@/api/client'
 import type { AccountListItem, AccountMutationResult } from '@/types/domain'
@@ -9,14 +9,11 @@ import { mergeAuthorizedDispatchMutation } from './accountListMutations'
 import {
   authorizedAccountUnavailableText,
   canEditAccount,
-  canManageOAuthAccount,
   canRestoreException,
   hasAuthorizedInstanceFailureState,
   canUseAccountActions,
   canUseBoundAuthorizedAccount
 } from './accountRules'
-import { managedOAuthProviderKind } from './accountProviderCapabilities'
-import { isOAuthConfigRevisionConflict, requiredOAuthConfigRevision } from './accountOAuthRevision'
 
 interface UseAccountMenuActionsOptions {
   accountScopeParams: ComputedRef<{ systemAccountId: string } | undefined>
@@ -24,7 +21,6 @@ interface UseAccountMenuActionsOptions {
   isManagementView: ComputedRef<boolean>
   loadData: () => Promise<void>
   markAccountMutation: (mutation: AccountMutationResult) => boolean
-  openReauthorizeModal: (account: AccountListItem) => void | Promise<void>
   openTestModal: (account: AccountListItem) => Promise<void>
   openTrafficMigration: (account: AccountListItem) => void
   reloadAccountPageAfterMutation: () => Promise<boolean>
@@ -33,62 +29,6 @@ interface UseAccountMenuActionsOptions {
 }
 
 export function useAccountMenuActions(options: UseAccountMenuActionsOptions) {
-  const tokenRefreshLoading = ref(false)
-
-  async function refreshOAuthToken(account: AccountListItem) {
-    if (!canManageOAuthAccount(account)) {
-      message.warning('只有支持 OAuth 管理的自有账户可以刷新令牌')
-      return
-    }
-    tokenRefreshLoading.value = true
-    const hide = message.loading(`${account.name}: 正在刷新令牌...`, 0)
-    try {
-      const expectedConfigRevision = requiredOAuthConfigRevision(account)
-      if (expectedConfigRevision === undefined) {
-        message.warning('账户配置版本缺失，请刷新列表后重试')
-        return
-      }
-      const payload = { expectedConfigRevision }
-      const scopeParams = accountOperationScopeParams(account, options.accountScopeParams.value)
-      const providerKind = managedOAuthProviderKind({ profile: account })
-      let updated
-      if (providerKind === 'anthropic') {
-        if (options.isManagementView.value) {
-          updated = await api.anthropicOAuth.refreshToken(account.id, payload, scopeParams)
-        } else {
-          updated = await api.myAnthropicOAuth.refreshToken(account.id, payload)
-        }
-      } else if (providerKind === 'gemini') {
-        if (options.isManagementView.value) {
-          updated = await api.geminiOAuth.refreshToken(account.id, payload, scopeParams)
-        } else {
-          updated = await api.myGeminiOAuth.refreshToken(account.id, payload)
-        }
-      } else if (providerKind === 'grok') {
-        if (options.isManagementView.value) {
-          updated = await api.grokOAuth.refreshToken(account.id, payload, scopeParams)
-        } else {
-          updated = await api.myGrokOAuth.refreshToken(account.id, payload)
-        }
-      } else if (options.isManagementView.value) {
-        updated = await api.openaiOAuth.refreshToken(account.id, payload, scopeParams)
-      } else {
-        updated = await api.myOpenaiOAuth.refreshToken(account.id, payload)
-      }
-      options.updateLoadedAccountRevision(account.id, updated.configRevision)
-      message.success(`${account.name}: 令牌刷新成功`)
-    } catch (error) {
-      console.error(error)
-      if (isOAuthConfigRevisionConflict(error)) {
-        await options.loadData().catch((loadError) => console.error(loadError))
-      }
-      message.error(options.extractApiErrorMessage(error, `${account.name}: 令牌刷新失败`))
-    } finally {
-      hide()
-      tokenRefreshLoading.value = false
-    }
-  }
-
   async function updateAccountLock(account: AccountListItem, enabled: boolean): Promise<void> {
     // 手动模式不适用锁死（总开关设计 §7）：锁死启用被拒绝，解除作为纠正操作保留。
     if (enabled && accountBackgroundProbeDisabled(account)) {
@@ -250,7 +190,7 @@ export function useAccountMenuActions(options: UseAccountMenuActionsOptions) {
       return
     }
     if (key === 'revalidate-api-key-runtime') {
-      if (isAuthorizedAccount(account) || !canEditAccount(account) || account.type !== 'api_key' || account.status !== 'active' || !account.schedulable
+      if (isAuthorizedAccount(account) || !canEditAccount(account) || account.status !== 'active' || !account.schedulable
         || ((account.apiKeyRuntime?.unavailable ?? 0) - (account.apiKeyRuntime?.disabled ?? 0)) <= 0) {
         message.warning('只有可编辑的自有 API Key 账户可以重新验证 Key 池')
         return
@@ -354,15 +294,6 @@ export function useAccountMenuActions(options: UseAccountMenuActionsOptions) {
         message.warning('授权账户仅支持使用侧调度操作')
         return
       }
-    }
-    if (key === 'refresh-oauth-token') {
-      if (tokenRefreshLoading.value) return
-      await refreshOAuthToken(account)
-      return
-    }
-    if (key === 'reauthorize-oauth') {
-      await options.openReauthorizeModal(account)
-      return
     }
     if (key === 'toggle-status') {
       if (isAuthorizedAccount(account)) {

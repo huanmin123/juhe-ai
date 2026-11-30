@@ -124,12 +124,12 @@ func (a *workerAssembly) wireRetentionFamily(ctx context.Context) error {
 	}
 	// B4 续：孤儿账户逻辑删除后 bump 共享状态序号；未配置 Redis 时保持既有
 	// 60s 可见性窗口。
-	stateClient, _, stateErr := a.oauthCrossProcessState()
+	stateClient, _, stateErr := a.crossProcessState()
 	if stateErr != nil {
 		return stateErr
 	}
 	if stateClient != nil {
-		deletedAccounts.StateVersion = oauthRuntimeStateBumper{client: stateClient}
+		deletedAccounts.StateVersion = runtimeStateBumper{client: stateClient}
 	}
 
 	publicApiLogs := &cleanuprepo.PublicApiLogsStore{DB: dataset}
@@ -359,14 +359,8 @@ func (f *retentionFamily) runMaintenanceOnce(ctx context.Context, job retention.
 	return f.runner.RunOnce(ctx, job)
 }
 
-// runMaintenanceSnapshotUpserts 是批量入口的同一互斥面：连续
-// account_usage_snapshot_upsert 段一次 stats-writer 往返（D5，Node
-// record-maintenance-queue.service.ts:846-869 合并语义）。
-func (f *retentionFamily) runMaintenanceSnapshotUpserts(ctx context.Context, jobs []retention.RecordMaintenanceJob) (map[string]any, error) {
-	f.runMu.Lock()
-	defer f.runMu.Unlock()
-	return f.runner.RunAccountUsageSnapshotUpserts(ctx, jobs)
-}
+// runMaintenanceSnapshotUpserts 已随 OAuth 用量快照通道退场删除
+//（PLAN-20261130T030430596Z）：record_maintenance_jobs 不再有批量快照段。
 
 func (f *retentionFamily) retentionStats() *cleanuprepo.StatsRetentionStore {
 	return f.retentionStatsStore
@@ -993,17 +987,9 @@ func (w *familyStatsWriter) CleanupNonBusinessStatsData(ctx context.Context, cut
 	return w.family.retentionStats().CleanupNonBusinessStatsData(ctx, cutoffAt, limit, location)
 }
 
-// UpsertAccountUsageSnapshots 接真实现：cleanuprepo.RecordCleanupStore.
-// UpsertAccountUsageSnapshots（owners 归属查 business accounts，Stats 事务
-// 批量 upsert account_usage_snapshots）。输入类型与 retention port 共用
-// retention.AccountUsageSnapshotUpsertInput，适配器只绑定 business 句柄；
-// recordCleanup 未装配时按 executor-missing 契约显式报错（不静默成功）。
-func (w *familyStatsWriter) UpsertAccountUsageSnapshots(ctx context.Context, inputs []retention.AccountUsageSnapshotUpsertInput) error {
-	if w.family.recordCleanup == nil {
-		return fmt.Errorf("retention record cleanup store 未初始化")
-	}
-	return w.family.recordCleanup.UpsertAccountUsageSnapshots(ctx, w.family.recordCleanup.Business, inputs)
-}
+// UpsertAccountUsageSnapshots 已随 OAuth 用量快照通道退场删除
+//（PLAN-20261130T030430596Z）：record_maintenance_jobs 不再有该任务类型，
+// account_usage_snapshots.kind 收窄为 relay_balance（由余额投影任务写入）。
 
 // familyDbService 适配 retention.DbService。
 type familyDbService struct {

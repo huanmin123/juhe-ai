@@ -77,18 +77,7 @@ func TestW1EnvelopeCrossFaceOpenAIResponses(t *testing.T) {
 	// intentionally ignored; identity UUIDs are checked by their relationships,
 	// not compared literally across independently generated requests. C.store is
 	// asserted per face because it remains probe-family semantic input.
-	t.Run("A OAuth Codex", func(t *testing.T) {
-		faces := []w1CapturedFace{
-			w1RunF2(t, "A"),
-			w1RunF3(t, "A"),
-			w1RunF4(t, "A"),
-		}
-		for _, face := range faces {
-			w1AssertFaceShape(t, face, "A")
-		}
-		w1AssertSharedFaceShape(t, faces)
-	})
-
+	// OAuth 账户形态已随账户类型维度退场：probe 侧只剩 API Key 的 B/C 两形。
 	t.Run("B codex_responses API Key", func(t *testing.T) {
 		// F3 Execute currently has no codex_responses API-key input arm.
 		faces := []w1CapturedFace{
@@ -141,7 +130,6 @@ func w1F2View(form string) *accountprobe.View {
 	view := &accountprobe.View{
 		AccountID:                 w1CrossFaceAccountID,
 		AccountName:               w1CrossFaceAccountID,
-		Type:                      "api_key",
 		Status:                    "active",
 		ProviderCode:              "gpt",
 		ProtocolCode:              "openai",
@@ -156,10 +144,6 @@ func w1F2View(form string) *accountprobe.View {
 		NormalizeEndpointModes:    map[accountprobe.EndpointMode]bool{accountprobe.ModeResponsesSSE: true},
 	}
 	switch form {
-	case "A":
-		view.Type = "oauth"
-		view.ProviderProtocolProfileID = "profile_gpt_openai_v1"
-		view.Credentials = map[string]any{"account_id": w1CrossFaceAccountID}
 	case "B":
 		view.ClientCompatibility = "codex_responses"
 		view.APIKeyEntries = []accountprobe.KeyEntry{{Key: w1CrossFaceToken, Index: 0}}
@@ -184,15 +168,8 @@ func w1RunF3(t *testing.T, form string) w1CapturedFace {
 		Client:            &http.Client{Transport: transport},
 		Timeout:           time.Second,
 		ProtocolProfileID: "profile_gpt_openai_v1",
-		CredentialType:    "api_key",
 	}
 	switch form {
-	case "A":
-		request, err = modelcheckprobe.BuildOpenAIOAuthCodexBasic(w1CrossFaceModel, "w1 cross-face probe challenge", true)
-		options.Adapter = modelcheckprobe.AdapterOpenAIOAuthCodex
-		options.ProtocolProfileID = "profile_gpt_openai_v1"
-		options.CredentialType = "oauth"
-		headers.Set("Chatgpt-Account-Id", w1CrossFaceAccountID)
 	case "C":
 		request, err = modelcheckprobe.BuildBasicForEndpointMode(
 			modelcheckprofile.ProtocolOpenAIResponses,
@@ -218,12 +195,10 @@ func w1RunF4(t *testing.T, form string) w1CapturedFace {
 	transport := &w1CapturedTransport{}
 	now := time.Now().UTC()
 	credentialJSON := `{"api_key":"` + w1CrossFaceToken + `"}`
-	credentialKind := "api_key"
 	// 2026-11-05 退役裁决：openai 兼容供应商退役，gpt 才是真实厂商；
 	// F4 必须使用现役 gpt 档案，否则会先被“未冻结的 provider”校验拒绝，
 	// 测不到传输失败面。
 	profile := "profile_gpt_openai_v1"
-	typeName := "api_key"
 	input := exactkeyprobe.Input{
 		AccountID:            w1CrossFaceAccountID,
 		InputVersion:         1,
@@ -233,7 +208,6 @@ func w1RunF4(t *testing.T, form string) w1CapturedFace {
 		ProtocolProfileID:    profile,
 		ProtocolCode:         "openai",
 		ProtocolVersion:      "v1",
-		Type:                 typeName,
 		EndpointMode:         "responses_sse",
 		HealthModel:          w1CrossFaceModel,
 		BaseURL:              w1CrossFaceBaseURL,
@@ -243,15 +217,6 @@ func w1RunF4(t *testing.T, form string) w1CapturedFace {
 		AllowInsecureBaseURL: false,
 	}
 	switch form {
-	case "A":
-		credentialJSON = `{"access_token":"` + w1CrossFaceToken + `"}`
-		credentialKind = "oauth_access"
-		profile = "profile_gpt_openai_v1"
-		input.ProtocolProfileID = profile
-		input.Type = "oauth"
-		input.OAuthAccountID = w1CrossFaceAccountID
-		tokenExpires := now.Add(time.Hour)
-		input.OAuthExpiresAt = &tokenExpires
 	case "B":
 		input.ClientCompatibility = "codex_responses"
 	case "C":
@@ -263,7 +228,7 @@ func w1RunF4(t *testing.T, form string) w1CapturedFace {
 		t.Fatalf("F4 EncryptV1Envelope: %v", err)
 	}
 	result := exactkeyprobe.ProbeOpenAI(context.Background(), input, exactkeyprobe.CredentialEnvelope{
-		Kind:       credentialKind,
+		Kind:       "api_key",
 		Ciphertext: ciphertext,
 	}, exactkeyprobe.ProbeOptions{
 		Client:  &http.Client{Transport: transport},
@@ -302,20 +267,13 @@ func w1AssertFaceShape(t *testing.T, face w1CapturedFace, form string) {
 	t.Helper()
 	request := face.request
 	body := face.body
-	// v2 直拼：base 无版本根时不再补 /v1（B/C 形态出站=base+catalog 模板；
-	// A 形态 Codex 固定上游不变）。
+	// v2 直拼：base 无版本根时不再补 /v1（B/C 形态出站=base+catalog 模板）。
 	wantURL := w1CrossFaceBaseURL + "/responses"
 	wantAccept := "application/json, text/event-stream"
 	wantBeta := ""
 	wantBudget := true
 	wantIdentity := false
 	switch form {
-	case "A":
-		wantURL = upstreamenvelope.CodexBaseURL + "/responses"
-		wantAccept = "text/event-stream"
-		wantBeta = "responses=experimental"
-		wantBudget = false
-		wantIdentity = true
 	case "B":
 		wantIdentity = true
 	case "C":
@@ -335,11 +293,7 @@ func w1AssertFaceShape(t *testing.T, face w1CapturedFace, form string) {
 			t.Fatalf("%s %s header %s=%q, want %q", form, face.name, header, got, want)
 		}
 	}
-	if form == "A" {
-		if got := request.Header.Get("Chatgpt-Account-Id"); got != w1CrossFaceAccountID {
-			t.Fatalf("A %s Chatgpt-Account-Id=%q", face.name, got)
-		}
-	} else if got := request.Header.Get("Chatgpt-Account-Id"); got != "" {
+	if got := request.Header.Get("Chatgpt-Account-Id"); got != "" {
 		t.Fatalf("%s %s unexpected Chatgpt-Account-Id=%q", form, face.name, got)
 	}
 	if body["model"] != w1CrossFaceModel || body["stream"] != true {
@@ -359,7 +313,7 @@ func w1AssertFaceShape(t *testing.T, face w1CapturedFace, form string) {
 		t.Fatalf("%s %s max_output_tokens=%#v present=%v, want present=%v value=%d", form, face.name, budget, hasBudget, wantBudget, upstreamenvelope.DefaultProbeOutputTokens)
 	}
 	store, hasStore := body["store"]
-	wantStore := form == "A" || form == "B" || (form == "C" && face.name == "F3")
+	wantStore := form == "B" || (form == "C" && face.name == "F3")
 	if hasStore != wantStore || (hasStore && store != false) {
 		t.Fatalf("%s %s store=%#v present=%v, want false/present=%v", form, face.name, store, hasStore, wantStore)
 	}
@@ -380,7 +334,7 @@ func w1AssertFaceShape(t *testing.T, face w1CapturedFace, form string) {
 			}
 		}
 	}
-	if form == "A" || form == "B" {
+	if form == "B" {
 		reasoning, ok := body["reasoning"].(map[string]any)
 		if !ok || reasoning["context"] != "all_turns" || body["parallel_tool_calls"] != false {
 			t.Fatalf("%s %s reasoning contract mismatch: %#v", form, face.name, body)

@@ -67,7 +67,7 @@ var postgresSchemaBusinessTables = []PGStatement{
 	},
 	{
 		// vendors（供应商与上游协议面重构设计 §9.1）：providers 更名收敛，
-		// 删除 parent_code 自引用层级；只承载设计 §1.1 的九个真实厂商，
+		// 删除 parent_code 自引用层级；只承载设计 §1.1 的十个真实厂商，
 		// generic_http 只存在于编译期 registry，不入库。存量 providers 表由
 		// 后续迁移命令处理，ensure 不写 DROP（破坏性动作收敛纪律）。
 		SchemaName: "juhe_business",
@@ -424,7 +424,6 @@ var postgresSchemaBusinessTables = []PGStatement{
       account_name text NOT NULL,
       protocol_code text NOT NULL,
       protocol_version text NOT NULL,
-      account_type text NOT NULL,
       request_system_account_id text NOT NULL,
       request_role text NOT NULL,
       request_system_account_filter_id text,
@@ -614,14 +613,21 @@ END
 $$`,
 	},
 	{
-		// accounts 目标形态（设计 §2.1/§9.11，revision 38 已完成最后一批收敛）：
-		// 无 provider_code / provider_protocol_profile_id / client_compatibility /
+		// accounts 目标形态（设计 §2.1/§9.11，revision 38 已完成最后一批收敛；
+		// revision 39 再退役账户类型维度）：无 provider_code /
+		// provider_protocol_profile_id / client_compatibility /
 		// protocol_code / protocol_version；vendor_code / connection_driver_code
 		// NOT NULL 且由 accounts_vendor_driver_consistency_check 强制相等（授权
 		// 实例创建时继承来源账户同值；generic_http / vendor NULL 账户已于
-		// 2026-11-05 退役）、oauth_type nullable。账户类型列名为 account_type
-		// （revision 38 由旧 `type` 列 RENAME 而来）；协议身份不再落库，读写面
-		// 由连接 preset registry surface 派生（shared/platform/accountidentity）。
+		// 2026-11-05 退役）。account_type / oauth_type /
+		// oauth_access_token_expires_at / oauth_refresh_token_present 四列只作为
+		// revision 38 bootstrap 形状保留（fresh DDL 必须先建列，revision 38 的
+		// Satisfied/Verify 才成立），由 revision 39
+		// account-type-dimension-retirement 同事务 DROP；目标形状的协议身份由
+		// 连接 preset registry surface 派生（shared/platform/accountidentity）。
+		// account_type 的 DEFAULT 'api_key' 只服务 bootstrap 窗口：mockdata 等
+		// 新写入方已不再写该列，若没有默认值，未走 upgrade 的 fresh EnsurePostgres
+		// 库会在 NOT NULL 上直接失败。
 		// health_check_connection_id /
 		// health_check_endpoint_mode / health_check_supported_model_id 三列
 		// nullable（设计 §10 硬规则：不得 NOT NULL，创建事务先插 accounts（三字段
@@ -642,7 +648,7 @@ $$`,
       CONSTRAINT accounts_vendor_driver_consistency_check CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code),
       oauth_type text,
       name text NOT NULL,
-      account_type text NOT NULL,
+      account_type text NOT NULL DEFAULT 'api_key',
       status text NOT NULL DEFAULT 'pending_test',
       credentials_encrypted text NOT NULL,
       credential_fingerprint text,
@@ -1242,6 +1248,9 @@ $$`,
 		// 读面（jobs loader CTE）改由 accounts 投影 vendor；provider_code /
 		// provider_protocol_profile_id 两列随之在 B4① 存储迁移批拆除（列属
 		// 投影快照载荷，upsert 停写后为死负载，见尾部幂等退役语句）。
+		// revision 39 起账户类型维度退役：本表与 projection_index 的
+		// account_type / access_type_sort_key 从 fresh DDL 删除，存量库由
+		// revision 39 先 TRUNCATE（可重建缓存）再 DROP 列。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS account_list_availability_projections (
@@ -1251,7 +1260,6 @@ $$`,
       authorization_id text,
       effective_status text NOT NULL,
       schedulable_bucket text NOT NULL CHECK (schedulable_bucket IN ('enabled', 'disabled', 'cooling')),
-      account_type text NOT NULL,
       bound_group_id text,
       name_sort_key text NOT NULL,
       priority_sort_key integer NOT NULL,
@@ -1280,7 +1288,6 @@ $$`,
       account_id text NOT NULL,
       effective_status text NOT NULL,
       schedulable_bucket text NOT NULL CHECK (schedulable_bucket IN ('enabled', 'disabled', 'cooling')),
-      account_type text NOT NULL,
       bound_group_id text,
       name_sort_key text NOT NULL,
       priority_sort_key integer NOT NULL,
@@ -1290,7 +1297,6 @@ $$`,
       account_expires_at_sort_key text,
       last_used_at_sort_key text,
       created_at_sort_key text NOT NULL,
-      access_type_sort_key text NOT NULL,
       PRIMARY KEY (viewer_system_account_id, account_id),
       FOREIGN KEY (viewer_system_account_id, account_id)
         REFERENCES account_list_availability_projections(viewer_system_account_id, account_id)
@@ -1935,11 +1941,17 @@ $$`,
 		// 2026-11-29 用户裁决：放弃 rev26→38 途经的旧形状触发器兼容，以
 		// fresh 形状为基准）——任何「列集超出当前库」形状的触发器函数装入
 		// 旧形状库都是毒（语句级触发器 0 行 UPDATE 也执行，生产两次 42703
-		// 实证）。DO 包装按 accounts.account_type 列在位与否二选一：在位走
-		// fresh 原文（下方 verbatim 保留，fresh 库最终形状与 digest 不变），
-		// 缺席只执行触发器卸载 DROP 清单、不装任何旧形状函数；rev37 第 5 步
-		// （36→37 时点自洽）与 rev38 第 5 步（fresh 单源）随后按各自时点
-		// 重装，卸载期间 dirty 缺失由发布窗尾灌全量 dirty 行兜底。
+		// 实证）。DO 包装按 accounts 列形状三选一：
+		//   - account_type 在位（fresh 库、revision 38 更名后到 rev39 之前）：
+		//     走 rev38 原文（下方 verbatim 保留，fresh 库 bootstrap 形状与
+		//     digest 不变）；
+		//   - account_type 缺席且 health_check_supported_model_id 在位
+		//     （revision 39 DROP 后的目标形状）：走
+		//     DirtyTriggersStatementRev39SQL（ROW 比较不再引用退役列）；
+		//   - 其余（rev37 及更早旧形状库加法相）：只执行触发器卸载 DROP 清单、
+		//     不装任何旧形状函数；rev37 第 5 步（36→37 时点自洽）与 rev38 第
+		//     5 步（fresh 单源）随后按各自时点重装，卸载期间 dirty 缺失由发布
+		//     窗尾灌全量 dirty 行兜底。
 		SchemaName: "juhe_business",
 		Source:     "account-list-projection-pg-dirty-triggers",
 		SQL: dirtyTriggersShapeGuardHead +
@@ -2530,6 +2542,8 @@ DROP TRIGGER IF EXISTS account_list_availability_proxies ON proxy_profiles;
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_proxy_dirty_trigger();
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy(text, text);
 ` +
+			dirtyTriggersShapeGuardRev39Head +
+			DirtyTriggersStatementRev39SQL +
 			dirtyTriggersShapeGuardMid +
 			dirtyTriggersShapeGuardTail,
 	},

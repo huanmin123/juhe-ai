@@ -174,7 +174,7 @@ const pendingMenuRoute = computed(() => pendingRoutePath.value ? menuRoutes.find
 const currentUser = authState.currentUser
 const mustChangePassword = computed(() => Boolean(currentUser.value?.mustChangePassword))
 const currentPageTitle = computed(() => statsWorkspaceView.value ? '统计与监控' : (pendingMenuRoute.value?.meta?.title || route.meta.title || '轻量中转管理'))
-const currentPageDescription = computed(() => statsWorkspaceView.value ? '用量、请求性能和账户健康' : (pendingMenuRoute.value?.meta?.description || route.meta.description || 'OpenAI OAuth + API Key'))
+const currentPageDescription = computed(() => statsWorkspaceView.value ? '用量、请求性能和账户健康' : (pendingMenuRoute.value?.meta?.description || route.meta.description || 'OpenAI 兼容中转与账号管理'))
 const canSwitchMenuMode = computed(() => isAdminRole(currentUser.value?.role))
 const switchMenuModeLabel = computed(() => (appMenuMode.value === 'admin' ? '切换到用户模式' : '切换到管理模式'))
 const userDisplayName = computed(() => currentUser.value?.displayName || '用户')

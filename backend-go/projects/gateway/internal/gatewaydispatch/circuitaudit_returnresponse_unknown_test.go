@@ -59,7 +59,6 @@ func newReturnResponseAuditConfirmation(t *testing.T, clock *int64) (*gatewaycir
 		VendorCode:      "gpt",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		Type:            "api_key",
 		Status:          "active",
 		APIKey:          "sk-circuit-audit-rr",
 	}
@@ -193,7 +192,6 @@ func TestCircuitAuditReturnResponseBranchSettlesConfirmationAsUnknown(t *testing
 			VendorCode:      "gpt",
 			ProtocolCode:    "openai",
 			ProtocolVersion: "v1",
-			Type:            "api_key",
 			Status:          "active",
 			APIKey:          "sk-circuit-audit-rr",
 		},
