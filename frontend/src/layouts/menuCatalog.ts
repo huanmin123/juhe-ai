@@ -54,7 +54,8 @@ export const DEFAULT_HIDDEN_MENU_PATHS: readonly string[] = [
 // 必选项：始终显示且开关禁用，永不进入隐藏清单。
 export const REQUIRED_MENU_PATHS: readonly string[] = [
   '/my-api-keys',
-  '/my-accounts/chat'
+  '/my-accounts/chat',
+  '/my-usage-records'
 ]
 
 // 绑定关系菜单共用一个开关：功能管理抽屉只显示 key 行，开启时 paths 全部显示，

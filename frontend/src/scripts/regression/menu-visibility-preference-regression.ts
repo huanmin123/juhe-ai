@@ -17,7 +17,7 @@ import {
 import type { MenuCatalogRoute, MenuRenderGroupEntry } from '../../layouts/menuCatalog'
 
 // 用户菜单功能管理（docs/functions/用户菜单功能管理设计.md）回归：
-// 1) 默认隐藏开关（19）/必选项（2）/总可配置开关（26）/默认可见（7）；
+// 1) 默认隐藏开关（19）/必选项（3）/总可配置开关（26）/默认可见（7）；
 // 2) 抽屉分组顺序与组内「默认显示在前、默认隐藏在后」排序；
 // 3) menuGroup 单子项提升为一级菜单、0 子项不渲染、≥2 项保留二级组；
 // 4) 保存载荷清洗（必选永不提交、未知/历史 path 保留、去重）；
@@ -76,8 +76,8 @@ assert.equal(fixtureRoutes.length, 27, '用户模式 self 路由必须为 27 条
 assert.equal(switchPaths.length, 26, '分组与策略路由合并后必须为 26 个可配置开关')
 assert.deepEqual(
   REQUIRED_MENU_PATHS,
-  ['/my-api-keys', '/my-accounts/chat'],
-  '必选项必须为「我的 API Key」与「对话账户」'
+  ['/my-api-keys', '/my-accounts/chat', '/my-usage-records'],
+  '必选项必须为「我的 API Key」「对话账户」与「我的使用记录」'
 )
 for (const path of REQUIRED_MENU_PATHS) {
   assert.ok(!defaultHiddenSet.has(path), `必选项不得出现在默认隐藏清单：${path}`)
@@ -143,8 +143,10 @@ assert.deepEqual(MENU_CATALOG_GROUP_DEFINITIONS.map((group) => group.key), ['my-
 
 const hiddenWithUsageRecord = [...DEFAULT_HIDDEN_MENU_PATHS, '/my-usage-records']
 const groupsAfterHideUsageRecord = buildMenuCatalog(fixtureRoutes, hiddenWithUsageRecord)
-assert.equal(groupsAfterHideUsageRecord[0].showMergeHint, true, '关闭「我的使用记录」后 AI 账户组必须提示合并')
-assertEquals(countMenuCatalog(groupsAfterHideUsageRecord), { total: 26, visible: 6 }, '关闭一项后计数联动')
+assert.equal(groupsAfterHideUsageRecord[0].showMergeHint, false, '「我的使用记录」为必选项：隐藏清单包含也不生效，AI 账户组不提示合并')
+assertEquals(countMenuCatalog(groupsAfterHideUsageRecord), { total: 26, visible: 7 }, '必选项不受隐藏清单影响，计数保持 7 / 26')
+assert.equal(groupsAfterHideUsageRecord[0].items.find((item) => item.path === '/my-usage-records')?.required, true, '我的使用记录行必须标记必选')
+assert.equal(groupsAfterHideUsageRecord[0].items.find((item) => item.path === '/my-usage-records')?.hidden, false, '必选行即使被历史隐藏清单包含也不得渲染为隐藏')
 
 // —— 3) menuGroup 聚合与单子项提升 ——
 const defaultRendered = promoteMenuGroups(
@@ -164,11 +166,15 @@ assert.ok(!defaultRendered.some((entry) => entry.kind === 'group' && entry.menuG
 
 const usageHiddenSet = new Set(hiddenWithUsageRecord)
 const renderedAfterHideUsageRecord = promoteMenuGroups(
-  fixtureRoutes.filter((route) => !isMenuPathHidden(route.path, usageHiddenSet))
+  // 布局过滤口径：必选项不受隐藏清单影响（AppLayout 侧 isMenuRequiredPath 豁免）。
+  fixtureRoutes.filter((route) => !isMenuPathHidden(route.path, usageHiddenSet) || isMenuRequiredPath(route.path))
 )
-const promotedChat = renderedAfterHideUsageRecord.find((entry) => entry.kind === 'item' && entry.route.path === '/my-accounts/chat')
-assert.ok(promotedChat, '关闭「我的使用记录」后对话账户必须提升为一级菜单')
-assert.ok(!renderedAfterHideUsageRecord.some((entry) => entry.kind === 'group' && entry.menuGroup === 'my-accounts'), '提升后 AI 账户组外壳必须消失')
+const accountGroupAfterHideUsageRecord = renderedAfterHideUsageRecord.find(
+  (entry): entry is MenuRenderGroupEntry<MenuCatalogRoute> => entry.kind === 'group' && entry.menuGroup === 'my-accounts'
+)
+assert.ok(accountGroupAfterHideUsageRecord, '「我的使用记录」为必选项：隐藏清单包含也不生效，AI 账户组必须保留')
+assertEquals(accountGroupAfterHideUsageRecord.routes.map((route) => route.path), ['/my-accounts/chat', '/my-usage-records'], 'AI 账户组两个必选/默认子项均保留')
+assert.ok(!renderedAfterHideUsageRecord.some((entry) => entry.kind === 'item' && entry.route.path === '/my-accounts/chat'), '对话账户不得脱离 AI 账户组提升为一级菜单')
 
 const allVisibleRendered = promoteMenuGroups(fixtureRoutes)
 const playgroundGroup = allVisibleRendered.find(
@@ -179,9 +185,9 @@ assert.equal(playgroundGroup.routes.length, 6, '演练场二级组必须包含 6
 
 // —— 4) 保存载荷清洗与默认比对 ——
 assertEquals(
-  sanitizeMenuHiddenPayload(['/my-api-keys', '/custom-path', '/custom-path', '/my-accounts/chat', 'bad', '', '/my-model-checks']),
+  sanitizeMenuHiddenPayload(['/my-api-keys', '/my-usage-records', '/custom-path', '/custom-path', '/my-accounts/chat', 'bad', '', '/my-model-checks']),
   ['/custom-path', '/my-model-checks'],
-  '必选 path 永不提交；未知/历史 path 保留；去重并丢弃非法项'
+  '必选 path 永不提交（含我的使用记录）；未知/历史 path 保留；去重并丢弃非法项'
 )
 assertEquals(
   sanitizeMenuHiddenPayload(['/my-route-strategies']),
@@ -317,4 +323,4 @@ function assertEquals<T>(actual: T, expected: T, message: string): void {
   assert.deepEqual(actual, expected, message)
 }
 
-console.log('用户菜单功能管理回归通过：默认清单 19/必选 2/总开关 26/默认可见 7、分组与策略路由合并、分组顺序与组内排序、单子项提升与 0 子项丢弃、载荷清洗与默认比对、布局/入口/抽屉/composable/Go 路由接线')
+console.log('用户菜单功能管理回归通过：默认清单 19/必选 3/总开关 26/默认可见 7、我的使用记录必选、分组与策略路由合并、分组顺序与组内排序、单子项提升与 0 子项丢弃、载荷清洗与默认比对、布局/入口/抽屉/composable/Go 路由接线')
