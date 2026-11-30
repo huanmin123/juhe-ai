@@ -183,8 +183,8 @@ func TestQBQuestionBankMountsAndGlobalVisibility(t *testing.T) {
 	if ownID == "" {
 		t.Fatalf("self create body=%s", created.Body.String())
 	}
-	if lastTest, ok := view["lastTest"].(map[string]any); !ok || lastTest["testId"] != selfTestID {
-		t.Fatalf("created lastTest = %v", view["lastTest"])
+	if _, ok := view["lastTest"]; ok {
+		t.Fatalf("题目保存不得透出测试快照 lastTest: %v", view["lastTest"])
 	}
 
 	// sys-2 直接经 store 提交并自审一题 approved、留一题 pending。

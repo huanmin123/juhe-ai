@@ -2705,10 +2705,12 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_proxy_profile_dirty_trig
     )`,
 	},
 	{
-		// 提交门禁透出列（last_test）：PG 的 model_check_question_bank
+		// 历史提交门禁透出列（last_test）：PG 的 model_check_question_bank
 		// CREATE TABLE 未内联两列，新库与历史库统一由下方幂等 ALTER 补列
 		//（仅已退役 SQLite 建表 DDL 内联声明，见 git 历史）。last_test_id 记录
-		// 通过门禁的测试记录 id，last_test_json 存题目视图透出的摘要 JSON。
+		// 通过门禁的测试记录 id，last_test_json 存题目视图摘要 JSON；2026-11-30
+		// 用户裁决后题目保存不再落测试元数据，两列退役为历史列：应用层不再
+		// 读取、创建不再写入、更新时清空，列保留避免破坏性 schema 变更。
 		SchemaName: "juhe_business",
 		Source:     "model-check-question-bank-lasttest-pg-column",
 		SQL:        `ALTER TABLE model_check_question_bank ADD COLUMN IF NOT EXISTS last_test_id text`,

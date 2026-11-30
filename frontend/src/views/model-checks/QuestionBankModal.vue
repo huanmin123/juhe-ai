@@ -168,7 +168,6 @@
                   <span v-if="isManagementView">提交人 {{ questionCreatorText(item) }}</span>
                   <span>提交于 {{ questionBankDateTimeText(item.createdAt) }}</span>
                   <span v-if="item.reviewedAt">审核于 {{ questionBankDateTimeText(item.reviewedAt) }}</span>
-                  <span v-if="item.lastTest">已测试 通过 · {{ item.lastTest.accountName }} · {{ item.lastTest.model }}</span>
                   <span v-if="item.status === 'rejected' && item.rejectReason" class="question-item-reject">驳回理由：{{ item.rejectReason }}</span>
                 </div>
               </div>
@@ -241,7 +240,6 @@
         </div>
         <a-descriptions bordered size="small" :column="1" class="question-detail-descriptions">
           <a-descriptions-item v-if="isManagementView" label="提交人">{{ questionCreatorText(detailItem) }}</a-descriptions-item>
-          <a-descriptions-item v-if="detailItem.lastTest" label="可用性测试">已测试 通过 · {{ detailItem.lastTest.accountName }} · {{ detailItem.lastTest.model }}</a-descriptions-item>
           <a-descriptions-item label="提交时间">{{ questionBankDateTimeText(detailItem.createdAt) }}</a-descriptions-item>
           <a-descriptions-item label="更新时间">{{ questionBankDateTimeText(detailItem.updatedAt) }}</a-descriptions-item>
           <a-descriptions-item label="审核时间">{{ detailItem.reviewedAt ? questionBankDateTimeText(detailItem.reviewedAt) : '-' }}</a-descriptions-item>
@@ -882,7 +880,7 @@ function startEdit(item: ModelCheckQuestionBankItem) {
   form.questionText = item.questionText
   form.referenceAnswer = item.referenceAnswer
   form.keyPoints = [...item.keyPoints]
-  // 编辑已有题目一律重新测试：历史 lastTest 仅作快照展示，不作为门禁依据
+  // 编辑已有题目一律重新测试：题目不保存历史测试快照，门禁只认本次测试
   resetTestState()
   void nextTick(() => questionEditorRef.value?.scrollIntoView({ block: 'start' }))
 }

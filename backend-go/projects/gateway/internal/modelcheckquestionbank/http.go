@@ -29,7 +29,7 @@ const (
 //
 //	{ id, title, questionText, referenceAnswer, keyPoints, status, rejectReason,
 //	  createdBy, createdByName, isBuiltin, createdAt, updatedAt, reviewedAt,
-//	  reviewedBy, lastTest }
+//	  reviewedBy }
 //
 // 参考答案与评分要点全员可见（题库共享契约）：referenceAnswer 必填非空
 // 恒渲染；keyPoints 恒渲染，未填写时归一为空数组（渲染 []）而非 null。
@@ -38,24 +38,23 @@ const (
 // （创建者系统账户显示名）同样仅管理面透出：自助面省略字段，管理面由
 // attachCreatorNames 解析填充，解析失败按请求失败返回。isBuiltin 仅系统
 // 内置题渲染 true（omitempty），自助面同样透出——用户选用时需要知道题
-// 目来源。lastTest 是最近一次通过提交门禁的测试摘要，仅题目带有
-// last_test_json 时渲染（omitempty），双面一致透出。titleNorm 不进对外契约。
+// 目来源。可用性测试只作提交门禁，题目保存不落测试元数据，故契约不含
+// lastTest（2026-11-30 用户裁决）。titleNorm 不进对外契约。
 type QuestionView struct {
-	ID              string                `json:"id"`
-	Title           string                `json:"title"`
-	QuestionText    string                `json:"questionText"`
-	ReferenceAnswer string                `json:"referenceAnswer"`
-	KeyPoints       []string              `json:"keyPoints"`
-	Status          string                `json:"status"`
-	RejectReason    *string               `json:"rejectReason"`
-	CreatedBy       string                `json:"createdBy"`
-	CreatedByName   string                `json:"createdByName,omitempty"`
-	IsBuiltin       bool                  `json:"isBuiltin,omitempty"`
-	CreatedAt       string                `json:"createdAt"`
-	UpdatedAt       string                `json:"updatedAt"`
-	ReviewedAt      *string               `json:"reviewedAt"`
-	ReviewedBy      *string               `json:"reviewedBy"`
-	LastTest        *QuestionLastTestView `json:"lastTest,omitempty"`
+	ID              string   `json:"id"`
+	Title           string   `json:"title"`
+	QuestionText    string   `json:"questionText"`
+	ReferenceAnswer string   `json:"referenceAnswer"`
+	KeyPoints       []string `json:"keyPoints"`
+	Status          string   `json:"status"`
+	RejectReason    *string  `json:"rejectReason"`
+	CreatedBy       string   `json:"createdBy"`
+	CreatedByName   string   `json:"createdByName,omitempty"`
+	IsBuiltin       bool     `json:"isBuiltin,omitempty"`
+	CreatedAt       string   `json:"createdAt"`
+	UpdatedAt       string   `json:"updatedAt"`
+	ReviewedAt      *string  `json:"reviewedAt"`
+	ReviewedBy      *string  `json:"reviewedBy"`
 }
 
 // QuestionList 是列表契约：{ items, total, page, pageSize }。
@@ -718,7 +717,6 @@ func questionView(question Question, includeReviewer bool) QuestionView {
 		keyPoints = []string{}
 	}
 	view.KeyPoints = keyPoints
-	view.LastTest = question.LastTest
 	return view
 }
 

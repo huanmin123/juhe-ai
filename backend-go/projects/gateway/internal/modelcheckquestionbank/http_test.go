@@ -276,7 +276,7 @@ func TestHandlersCreateContractAndDedup(t *testing.T) {
 			t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
 		}
 		data := decodeData(t, recorder)
-		for _, key := range []string{"id", "title", "questionText", "referenceAnswer", "keyPoints", "status", "rejectReason", "createdBy", "createdAt", "updatedAt", "reviewedAt", "reviewedBy", "lastTest"} {
+		for _, key := range []string{"id", "title", "questionText", "referenceAnswer", "keyPoints", "status", "rejectReason", "createdBy", "createdAt", "updatedAt", "reviewedAt", "reviewedBy"} {
 			if _, ok := data[key]; !ok {
 				t.Fatalf("契约缺少字段 %q: %v", key, data)
 			}
@@ -290,9 +290,10 @@ func TestHandlersCreateContractAndDedup(t *testing.T) {
 		if data["reviewedBy"] != nil {
 			t.Fatalf("自助面新题 reviewedBy 必须为 null: %v", data)
 		}
-		lastTest, ok := data["lastTest"].(map[string]any)
-		if !ok || lastTest["testId"] == "" || lastTest["accountName"] != "种子账户" || lastTest["model"] != "gpt-seed" || lastTest["passedAt"] == "" {
-			t.Fatalf("新题必须透出门禁测试摘要 lastTest: %v", data["lastTest"])
+		// 可用性测试只作提交门禁，题目保存不落测试元数据（2026-11-30 用户
+		// 裁决）：契约不得再透出 lastTest 快照。
+		if _, ok := data["lastTest"]; ok {
+			t.Fatalf("题目契约不得透出 lastTest: %v", data["lastTest"])
 		}
 		points, ok := data["keyPoints"].([]any)
 		if !ok || len(points) != 2 {
@@ -1233,8 +1234,8 @@ func TestHandlersServeTest(t *testing.T) {
 			t.Fatalf("changes = %+v", last.Changes)
 		}
 
-		// 端到端：同一内容凭 ServeTest 返回的 testId 提交题目 → 201 且透出
-		// lastTest。
+		// 端到端：同一内容凭 ServeTest 返回的 testId 提交题目 → 201，且题目
+		// 不落测试快照、契约不透出 lastTest。
 		createdPayload := map[string]any{"title": "凭据题", "questionText": "题面内容。", "referenceAnswer": "答案内容。", "keyPoints": []string{"要点"}, "testId": testID}
 		createdBody, err := json.Marshal(createdPayload)
 		if err != nil {
@@ -1245,9 +1246,8 @@ func TestHandlersServeTest(t *testing.T) {
 			t.Fatalf("create with served testId status = %d body=%s", created.Code, created.Body.String())
 		}
 		view := decodeData(t, created)
-		lastTest, ok := view["lastTest"].(map[string]any)
-		if !ok || lastTest["testId"] != testID || lastTest["accountName"] != "测试账户甲" {
-			t.Fatalf("created lastTest = %v", view["lastTest"])
+		if _, ok := view["lastTest"]; ok {
+			t.Fatalf("题目契约不得透出 lastTest: %v", view["lastTest"])
 		}
 	})
 

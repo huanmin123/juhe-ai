@@ -265,8 +265,6 @@ export interface ModelCheckQuestionBankItem {
   createdByName?: string
   /** 系统内置题标记：seed 预置、不可编辑/删除/审核 */
   isBuiltin?: boolean
-  /** 最近一次通过可用性测试的快照（verdict 恒 pass）；缺失表示尚无通过记录 */
-  lastTest?: ModelCheckQuestionLastTest
   createdAt: string
   updatedAt: string
   reviewedAt?: string
@@ -337,13 +335,6 @@ export interface ModelCheckQuestionBankTestResult {
   accountName: string
   model: string
   testedAt: string
-}
-
-export interface ModelCheckQuestionLastTest {
-  accountId: string
-  accountName: string
-  model: string
-  passedAt: string
 }
 
 export interface ModelCheckQuestionBankOption {

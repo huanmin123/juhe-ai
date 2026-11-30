@@ -890,7 +890,8 @@ func TestStoreInsertAndFindUsableTest(t *testing.T) {
 }
 
 // TestStoreSubmissionGate 覆盖 Create/Update 的提交门禁接线：缺 testId
-// 400、内容不匹配哨兵、通过后 last_test 摘要写入与重提交刷新。
+// 400、内容不匹配哨兵、通过后放行且不落测试快照（2026-11-30 用户裁决：
+// 可用性测试只作准入拦截，题目保存不存被测账户/模型/测试结论）。
 func TestStoreSubmissionGate(t *testing.T) {
 	store, _ := newTestStore(t)
 	ctx := context.Background()
@@ -912,7 +913,7 @@ func TestStoreSubmissionGate(t *testing.T) {
 		}
 	})
 
-	t.Run("通过门禁后写入 last_test 摘要", func(t *testing.T) {
+	t.Run("通过门禁后放行且不落测试快照", func(t *testing.T) {
 		text, answer, points := "门禁通过的独立题目内容。", "门禁答案", []string{"要点"}
 		testID := seedPassingTest(t, store, actorAlice, text, answer, points)
 		question, err := store.Create(ctx, actorAlice, CreateQuestionInput{
@@ -921,13 +922,7 @@ func TestStoreSubmissionGate(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create: %v", err)
 		}
-		if question.LastTestID != testID {
-			t.Fatalf("last_test_id = %q, want %q", question.LastTestID, testID)
-		}
-		if question.LastTest == nil || question.LastTest.TestID != testID || question.LastTest.AccountID != "acc-seed" ||
-			question.LastTest.AccountName != "种子账户" || question.LastTest.Model != "gpt-seed" || question.LastTest.PassedAt == "" {
-			t.Fatalf("lastTest = %+v", question.LastTest)
-		}
+		assertNoTestSnapshot(t, store, question.ID)
 		// 无要点题目不携带要点参与哈希也能通过（归一化原序约定）。
 		plainText := "无要点题目的独立内容。"
 		plainTest := seedPassingTest(t, store, actorAlice, plainText, "无要点答案", nil)
@@ -938,7 +933,7 @@ func TestStoreSubmissionGate(t *testing.T) {
 		}
 	})
 
-	t.Run("Update 门禁与 last_test 刷新", func(t *testing.T) {
+	t.Run("Update 门禁校验与清空历史测试快照", func(t *testing.T) {
 		createText := "更新门禁的初始内容。"
 		createTest := seedPassingTest(t, store, actorAlice, createText, "初始答案", nil)
 		question, err := store.Create(ctx, actorAlice, CreateQuestionInput{
@@ -946,6 +941,11 @@ func TestStoreSubmissionGate(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("create: %v", err)
+		}
+		assertNoTestSnapshot(t, store, question.ID)
+		// 历史快照列：人为写入旧值，Update 通过后必须清空，不得随保存继续留存。
+		if _, err := store.db.ExecContext(ctx, store.bind(`UPDATE `+store.table(questionBankTable)+` SET last_test_id='mcqt-legacy',last_test_json='{"accountName":"旧账户"}' WHERE id=?`), question.ID); err != nil {
+			t.Fatalf("seed legacy last_test: %v", err)
 		}
 		// 无 testId 的重提交按 400 拒绝。
 		_, err = store.Update(ctx, question.ID, actorAlice, false, UpdateQuestionInput{
@@ -962,17 +962,28 @@ func TestStoreSubmissionGate(t *testing.T) {
 		if !errors.Is(err, ErrTestDraftMismatch) {
 			t.Fatalf("update mismatch err = %v", err)
 		}
-		// 匹配的新 testId 通过并刷新 last_test。
+		// 匹配的新 testId 通过，放行且清空历史快照。
 		updatedText := "修订后的独立内容，与初始不同。"
 		updatedTest := seedPassingTest(t, store, actorAlice, updatedText, "修订答案", nil)
-		updated, err := store.Update(ctx, question.ID, actorAlice, false, UpdateQuestionInput{
+		if _, err := store.Update(ctx, question.ID, actorAlice, false, UpdateQuestionInput{
 			Title: "更新门禁题", QuestionText: updatedText, ReferenceAnswer: "修订答案", TestID: updatedTest,
-		})
-		if err != nil {
+		}); err != nil {
 			t.Fatalf("update: %v", err)
 		}
-		if updated.LastTestID != updatedTest || updated.LastTest == nil || updated.LastTest.TestID != updatedTest {
-			t.Fatalf("updated lastTest = %+v (id %q)", updated.LastTest, updated.LastTestID)
-		}
+		assertNoTestSnapshot(t, store, question.ID)
 	})
+}
+
+// assertNoTestSnapshot 断言题目行的历史 last_test 列均为 NULL：题目保存
+// 只存题目内容，不得留存被测账户/模型/测试结论（2026-11-30 用户裁决）。
+func assertNoTestSnapshot(t *testing.T, store *Store, questionID string) {
+	t.Helper()
+	var lastTestID, lastTestJSON sql.NullString
+	err := store.db.QueryRowContext(context.Background(), store.bind(`SELECT last_test_id,last_test_json FROM `+store.table(questionBankTable)+` WHERE id=?`), questionID).Scan(&lastTestID, &lastTestJSON)
+	if err != nil {
+		t.Fatalf("query last_test columns: %v", err)
+	}
+	if lastTestID.Valid || lastTestJSON.Valid {
+		t.Fatalf("题目保存不得落测试快照: id=%v json=%v", lastTestID, lastTestJSON)
+	}
 }

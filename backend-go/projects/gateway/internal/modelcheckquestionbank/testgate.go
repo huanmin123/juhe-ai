@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -171,19 +170,6 @@ func requireSubmissionTestID(testID string) (string, error) {
 		return "", newStatusError(statusBadRequest, "缺少测试记录 testId，请先完成提交前测试")
 	}
 	return testID, nil
-}
-
-// lastTestJSONValue 把通过的测试记录压缩为题目视图透出的 lastTest 摘要
-// JSON（落库到 model_check_question_bank.last_test_json）。
-func lastTestJSONValue(record TestRecord) (any, error) {
-	encoded, err := json.Marshal(QuestionLastTestView{
-		TestID: record.ID, AccountID: record.AccountID, AccountName: record.AccountName,
-		Model: record.Model, PassedAt: record.CreatedAt,
-	})
-	if err != nil {
-		return nil, err
-	}
-	return string(encoded), nil
 }
 
 func scanTestRecord(row interface{ Scan(...any) error }) (TestRecord, error) {

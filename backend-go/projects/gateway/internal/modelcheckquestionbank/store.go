@@ -38,9 +38,11 @@ const (
 const questionBankTable = "model_check_question_bank"
 
 // questionSelectColumns 是完整题目行的查询列清单（is_builtin 供内置题写
-// 保护与契约透出；last_test_id/last_test_json 供提交门禁摘要透出）。所有
-// 完整行 SELECT 必须引用同一常量，防止清单漂移。
-const questionSelectColumns = "id,title,title_norm,question_text,reference_answer,key_points_json,status,reject_reason,created_by,created_scope,is_builtin,reviewed_by,reviewed_at,created_at,updated_at,last_test_id,last_test_json"
+// 保护与契约透出）。所有完整行 SELECT 必须引用同一常量，防止清单漂移。
+// last_test_id/last_test_json 是已退役的测试快照列：2026-11-30 起读取面
+// 不再查询、创建不再写入、更新时清空（题目保存只存题目内容），列保留避免
+// 破坏性 schema 变更。
+const questionSelectColumns = "id,title,title_norm,question_text,reference_answer,key_points_json,status,reject_reason,created_by,created_scope,is_builtin,reviewed_by,reviewed_at,created_at,updated_at"
 
 // systemAccountsTable 与题库同库（juhe_business），createdByName 由它解析。
 const systemAccountsTable = "system_accounts"
@@ -83,22 +85,6 @@ type Question struct {
 	ReviewedAt string
 	CreatedAt  string
 	UpdatedAt  string
-	// LastTestID / LastTest 是最近一次通过提交门禁的测试（last_test 透出
-	// 列）：LastTestID 原样存列值；LastTest 由 last_test_json 解析，NULL
-	// 时为 nil，非法 JSON 按损坏数据上抛（与 key_points_json 同口径）。
-	LastTestID string
-	LastTest   *QuestionLastTestView
-}
-
-// QuestionLastTestView 是题目最近一次通过门禁的提交测试摘要（JSON 契约
-// lastTest 键， Question 与 QuestionView 共用）。passedAt 取测试记录的
-// created_at（UTC RFC3339Nano）。
-type QuestionLastTestView struct {
-	TestID      string `json:"testId,omitempty"`
-	AccountID   string `json:"accountId"`
-	AccountName string `json:"accountName"`
-	Model       string `json:"model"`
-	PassedAt    string `json:"passedAt"`
 }
 
 // CreateQuestionInput 是提交题目的入参。
@@ -157,7 +143,8 @@ func NewStore(db *sql.DB) (*Store, error) {
 
 // Create 提交题目：服务端生成 id，status=pending；入库前执行标题查重与
 // 内容相似度查重（范围 pending+approved，计划 §2），并执行提交门禁：
-// testId 必填且必须指向可用测试记录，通过后把 last_test 摘要一并写入。
+// testId 必填且必须指向可用测试记录；门禁只作准入拦截，题目行不落测试
+// 元数据（2026-11-30 用户裁决：保存时不存被测账户/模型/测试结论）。
 func (s *Store) Create(ctx context.Context, actor Actor, input CreateQuestionInput) (Question, error) {
 	actorID := strings.TrimSpace(actor.SystemAccountID)
 	if actorID == "" {
@@ -185,12 +172,7 @@ func (s *Store) Create(ctx context.Context, actor Actor, input CreateQuestionInp
 	if err != nil {
 		return Question{}, err
 	}
-	testRecord, err := s.FindUsableTest(ctx, actor, testID, draftHash, time.Now().UTC())
-	if err != nil {
-		return Question{}, err
-	}
-	lastTestValue, err := lastTestJSONValue(testRecord)
-	if err != nil {
+	if _, err := s.FindUsableTest(ctx, actor, testID, draftHash, time.Now().UTC()); err != nil {
 		return Question{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
@@ -199,8 +181,8 @@ func (s *Store) Create(ctx context.Context, actor Actor, input CreateQuestionInp
 	if err != nil {
 		return Question{}, err
 	}
-	_, err = tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table(questionBankTable)+` (id,title,title_norm,question_text,reference_answer,key_points_json,status,reject_reason,created_by,created_scope,reviewed_by,reviewed_at,created_at,updated_at,last_test_id,last_test_json) VALUES (?,?,?,?,?,?,`+questionStatusPendingLiteral+`,NULL,?,?,NULL,NULL,?,?,?,?)`),
-		id, title, NormalizeText(title), questionText, referenceAnswer, keyPointsValue, actorID, actorID, now, now, testRecord.ID, lastTestValue)
+	_, err = tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table(questionBankTable)+` (id,title,title_norm,question_text,reference_answer,key_points_json,status,reject_reason,created_by,created_scope,reviewed_by,reviewed_at,created_at,updated_at) VALUES (?,?,?,?,?,?,`+questionStatusPendingLiteral+`,NULL,?,?,NULL,NULL,?,?)`),
+		id, title, NormalizeText(title), questionText, referenceAnswer, keyPointsValue, actorID, actorID, now, now)
 	if err != nil {
 		return Question{}, err
 	}
@@ -280,7 +262,7 @@ func (s *Store) List(ctx context.Context, filter QuestionFilter) ([]Question, in
 // Update 修改题目。仅 pending/rejected 可改：rejected 改后回到 pending 并
 // 清空驳回/审核字段；approved 锁定不可编辑（409）。修改者必须是创建者或
 // 管理员；改题面后按 pending+approved 重新查重（排除自身）；重提交同样
-// 受提交门禁约束，通过后刷新 last_test 摘要。
+// 受提交门禁约束，通过后放行，不落测试快照。
 func (s *Store) Update(ctx context.Context, id string, actor Actor, admin bool, input UpdateQuestionInput) (Question, error) {
 	actorID := strings.TrimSpace(actor.SystemAccountID)
 	if actorID == "" {
@@ -320,12 +302,7 @@ func (s *Store) Update(ctx context.Context, id string, actor Actor, admin bool, 
 	if err != nil {
 		return Question{}, err
 	}
-	testRecord, err := s.FindUsableTest(ctx, actor, testID, draftHash, time.Now().UTC())
-	if err != nil {
-		return Question{}, err
-	}
-	lastTestValue, err := lastTestJSONValue(testRecord)
-	if err != nil {
+	if _, err := s.FindUsableTest(ctx, actor, testID, draftHash, time.Now().UTC()); err != nil {
 		return Question{}, err
 	}
 	keyPointsValue, err := keyPointsJSONValue(keyPoints)
@@ -333,12 +310,14 @@ func (s *Store) Update(ctx context.Context, id string, actor Actor, admin bool, 
 		return Question{}, err
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	// last_test_id/last_test_json 为退役列：保存时显式清空本行历史快照，
+	// 保证不再留存被测账户/模型/测试结论（2026-11-30 用户裁决）。
 	if current.Status == StatusRejected {
-		_, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table(questionBankTable)+` SET title=?,title_norm=?,question_text=?,reference_answer=?,key_points_json=?,status=`+questionStatusPendingLiteral+`,reject_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=?,last_test_id=?,last_test_json=? WHERE id=?`),
-			title, NormalizeText(title), questionText, referenceAnswer, keyPointsValue, now, testRecord.ID, lastTestValue, current.ID)
+		_, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table(questionBankTable)+` SET title=?,title_norm=?,question_text=?,reference_answer=?,key_points_json=?,status=`+questionStatusPendingLiteral+`,reject_reason=NULL,reviewed_by=NULL,reviewed_at=NULL,updated_at=?,last_test_id=NULL,last_test_json=NULL WHERE id=?`),
+			title, NormalizeText(title), questionText, referenceAnswer, keyPointsValue, now, current.ID)
 	} else {
-		_, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table(questionBankTable)+` SET title=?,title_norm=?,question_text=?,reference_answer=?,key_points_json=?,updated_at=?,last_test_id=?,last_test_json=? WHERE id=?`),
-			title, NormalizeText(title), questionText, referenceAnswer, keyPointsValue, now, testRecord.ID, lastTestValue, current.ID)
+		_, err = tx.ExecContext(ctx, s.bind(`UPDATE `+s.table(questionBankTable)+` SET title=?,title_norm=?,question_text=?,reference_answer=?,key_points_json=?,updated_at=?,last_test_id=NULL,last_test_json=NULL WHERE id=?`),
+			title, NormalizeText(title), questionText, referenceAnswer, keyPointsValue, now, current.ID)
 	}
 	if err != nil {
 		return Question{}, err
@@ -721,11 +700,11 @@ func keyPointsJSONValue(keyPoints []string) (any, error) {
 }
 
 // scanQuestion 扫描完整题目行；key_points_json/reject_reason/reviewed_by/
-// reviewed_at/last_test_id/last_test_json 为 NULL 时归零值。
+// reviewed_at 为 NULL 时归零值。
 func scanQuestion(row interface{ Scan(...any) error }) (Question, error) {
 	var question Question
-	var keyPointsJSON, rejectReason, reviewedBy, reviewedAt, lastTestID, lastTestJSON sql.NullString
-	err := row.Scan(&question.ID, &question.Title, &question.TitleNorm, &question.QuestionText, &question.ReferenceAnswer, &keyPointsJSON, &question.Status, &rejectReason, &question.CreatedBy, &question.CreatedScope, &question.IsBuiltin, &reviewedBy, &reviewedAt, &question.CreatedAt, &question.UpdatedAt, &lastTestID, &lastTestJSON)
+	var keyPointsJSON, rejectReason, reviewedBy, reviewedAt sql.NullString
+	err := row.Scan(&question.ID, &question.Title, &question.TitleNorm, &question.QuestionText, &question.ReferenceAnswer, &keyPointsJSON, &question.Status, &rejectReason, &question.CreatedBy, &question.CreatedScope, &question.IsBuiltin, &reviewedBy, &reviewedAt, &question.CreatedAt, &question.UpdatedAt)
 	if err != nil {
 		return Question{}, err
 	}
@@ -747,16 +726,6 @@ func scanQuestion(row interface{ Scan(...any) error }) (Question, error) {
 	}
 	if reviewedAt.Valid {
 		question.ReviewedAt = reviewedAt.String
-	}
-	if lastTestID.Valid {
-		question.LastTestID = lastTestID.String
-	}
-	if lastTestJSON.Valid && strings.TrimSpace(lastTestJSON.String) != "" {
-		var view QuestionLastTestView
-		if err := json.Unmarshal([]byte(lastTestJSON.String), &view); err != nil {
-			return Question{}, err
-		}
-		question.LastTest = &view
 	}
 	return question, nil
 }
