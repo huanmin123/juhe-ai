@@ -219,7 +219,7 @@
               v-if="!homogeneousModelConfiguration"
               type="warning"
               show-icon
-              message="所选账户的供应商、协议档案或账户类型不一致，不能统一覆盖模型与协议配置。"
+              message="所选账户的供应商、协议或连接档案不一致，不能统一覆盖模型与协议配置。"
               class="model-config-alert"
             />
 
@@ -526,11 +526,14 @@ const connectionTestDomain = computed(() =>
   || props.capabilityDomain === 'rerank')
 const homogeneousModelConfiguration = computed(() => {
   if (!accountDetails.value.length) return false
+  // 单协议（2026-12-01）：协议是账户身份事实，映射与检查形态都按协议派生，
+  // 协议不同的账户不能统一覆盖模型与协议配置。
   const signatures = new Set(accountDetails.value.map((account) => [
     account.providerCode,
     account.connectionPresetCode ?? '',
     account.providerProtocolProfileId ?? '',
-    account.protocolFamily ?? ''
+    account.protocolFamily ?? '',
+    account.protocolFace ?? ''
   ].join('\u0000')))
   return signatures.size === 1
 })
@@ -972,7 +975,8 @@ function accountBatchEditContextFromListItem(account: AccountListItem): AccountB
     providerProtocolProfileId: account.providerProtocolProfileId ?? '',
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',
-    protocolFamily: account.protocolFamily
+    protocolFamily: account.protocolFamily,
+    protocolFace: account.protocolFace
   }
 }
 

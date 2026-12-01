@@ -32,6 +32,8 @@ interface AccountDraftTestSummaryInput {
   accountDetail?: AccountEditBasicDetail | AccountSummary
   draftPayload: AccountDraftTestAccountPayload
   protocolProfile?: ProviderProtocolProfileDefinition
+  /** 草稿表单当前协议（chat 域非空）：摘要按表单面投影展示，与草稿载荷 protocolFace 同源。 */
+  protocolFace?: string
   scopeSystemAccountId?: string
 }
 
@@ -51,11 +53,19 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     // 唯一连接地址：草稿测试与保存同源，缺失会让自定义中转地址打到 preset
     // 默认域名（后端连接解析以本字段为权威）。
     baseUrl: payload.baseUrl,
-    // capabilityDomain 是草稿能力域通道（五域退役修订，设计 §3/§5）：后端
-    // 草稿链按入参域走写面退役臂（凭据剥声明键、不播种默认集）并判定测试
-    // 方式——缺失会被按 chat 缺省误播默认集，五域草稿恒 400；chat 域透传
-    // 等值，行为不变。saved 草稿后端以账户行域覆写为权威。
+    // capabilityDomain 是草稿能力域通道（五域退役修订，AI账户上游接口能力设计
+    // §3/§5）：后端草稿链按入参域走写面退役臂（凭据剥声明键、不播种默认集）并判定
+    // 测试方式——缺失会被按 chat 缺省误播默认集，五域草稿恒 400；chat 域透传等值，
+    // 行为不变。saved 草稿后端以账户行域覆写为权威。
     capabilityDomain: input.form.capabilityDomain,
+    // protocolFace 是账户唯一的协议（一个账户恰好一个协议）：草稿测试按所选协议
+    // 解析连接与 mode 集，和保存后的实际派发形态一致。非 chat 域协议 = 域名
+    //（与账户行 protocol_face 同源），按表单域落值而不回退表单面：五域表单的
+    // 档案可能同时声明 chat 面（gpt / 火山方舟等跨域共用 preset），回退会把
+    // chat 面发进五域草稿链被 400「协议无效」拒绝。
+    protocolFace: input.form.capabilityDomain === 'chat'
+      ? (payload.protocolFace ?? input.form.protocolFace)
+      : input.form.capabilityDomain,
     // providerProtocolProfileId 已停发且后端草稿链已拒绝该键（B4 两表退役批）：
     // 协议上下文按 vendor 语义推导；协议档案维度在前端仅经
     // buildAccountDraftTestSummary 的本地投影保留。
@@ -101,6 +111,10 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
     protocolCode: input.accountDetail?.protocolCode ?? input.protocolProfile?.protocolCode,
     protocolVersion: input.accountDetail?.protocolVersion ?? input.protocolProfile?.protocolVersion,
     protocolFamily: input.accountDetail?.protocolFamily ?? input.protocolProfile?.protocolFamily,
+    // 协议面身份文案来源：草稿摘要按表单协议投影（一个账户恰好一个协议），
+    // 测试弹窗/移动卡片据此显示协议全名。
+    protocolFace: input.protocolFace ?? '',
+    capabilityDomain: input.draftPayload.capabilityDomain,
     name: input.draftPayload.name || input.accountDetail?.name || '未命名账户',
     notes: input.draftPayload.notes,
     credentials: input.draftPayload.credentials,

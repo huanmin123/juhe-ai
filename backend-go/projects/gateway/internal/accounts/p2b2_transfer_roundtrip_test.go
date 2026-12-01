@@ -1,7 +1,7 @@
 package accounts
 
 // P2b2（自定义模型与模型映射设计 §11.5 + AI账户导入协议）端到端定向回归：
-// 导出 v2 形状 → 导入回读（往返一致）、v1 兼容与 registry 默认回填、纯通配
+// 导出 v4 形状 → 导入回读（往返一致）、旧包拒绝与 registry 默认回填、纯通配
 // 预览失败整份不可确认、公开更新面检查模型重派生（registry 默认 exact 优先）、
 // 批量 v27 映射与检查模型臂。PG 门（JUHE_AI_TEST_EXTERNAL=1）；纯函数臂见
 // accountstransfer/p2b2_v27_wire_test.go。
@@ -96,8 +96,8 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 		t.Fatalf("export: %d %v", code, exported)
 	}
 	document := dataMap(t, exported)["document"].(map[string]any)
-	if document["version"] != float64(3) {
-		t.Fatalf("导出应为 v3：%v", document["version"])
+	if document["version"] != float64(accountImportProtocolVersion) {
+		t.Fatalf("导出应为当前协议 v%d：%v", accountImportProtocolVersion, document["version"])
 	}
 	accounts := document["accounts"].([]any)
 	if len(accounts) != 1 {
@@ -174,20 +174,21 @@ func TestP2B2ExportImportV2RoundTrip(t *testing.T) {
 	}
 }
 
-// TestP2B2ImportV1CompatAndRegistryBackfill 钉住读取侧 v1 兼容与 registry
-// 默认回填：v1 字符串支持项 + 遗留映射键按支持项名字解析；v2 省略
-// supportedModels/healthCheckModel 时按 registry vendor × domain 默认 exact
-// 具体名回填一次并落库（检查模型取 registry 顺序首个命中）。
-func TestP2B2ImportV1CompatAndRegistryBackfill(t *testing.T) {
+// TestP2B2ImportV4MappingAndRegistryBackfill 钉住导入协议 v4（协议单选，
+// 2026-12-01）：v1–v3 旧包在根校验整体拒绝（不再读取 v1 字符串支持项与遗留
+// 映射键）；v4 账户行携带 protocolFace + 目标侧映射键并按支持项名字解析；
+// 省略 supportedModels/healthCheckModel 时按 registry vendor × domain 默认
+// exact 具体名回填一次并落库（检查模型取 registry 顺序首个命中）。
+func TestP2B2ImportV4MappingAndRegistryBackfill(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	// v1 兼容：字符串支持项逐项 exact + 遗留映射键字面解析。
+	// v1 旧包（字符串支持项 + 遗留映射键 + connections）整体拒绝，不落库。
 	v1Doc := map[string]any{
 		"type": "juhe-ai-account-import", "version": float64(1),
 		"accounts": []any{map[string]any{
-			"ref": "acc-p2b2-v1", "name": "p2b2 v1 兼容账户",
+			"ref": "acc-p2b2-v1", "name": "p2b2 v1 旧包账户",
 			"providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID,
 			"type": "api_key", "status": "active",
 			"groupName":                       "p2b2-v1-group",
@@ -211,44 +212,73 @@ func TestP2B2ImportV1CompatAndRegistryBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Imported || result.Summary.Accounts.Create != 1 {
-		t.Fatalf("v1 文档应执行且创建：imported=%v summary=%+v messages=%v accounts=%+v", result.Imported, result.Summary, result.Messages, result.Accounts)
+	if result.Imported || result.Summary.Accounts.Create != 0 || len(result.Accounts) != 0 ||
+		!strings.Contains(strings.Join(result.Messages, "|"), "version 必须是 4") {
+		t.Fatalf("v1 旧包应在根校验整体拒绝：imported=%v summary=%+v messages=%v accounts=%+v", result.Imported, result.Summary, result.Messages, result.Accounts)
 	}
-	v1ID := p2b2FindByName(t, env, "p2b2 v1 兼容账户")
-	items := p2b2SupportItems(t, env, v1ID)
+	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE name = 'p2b2 v1 旧包账户'`) != 0 {
+		t.Fatal("被拒绝的 v1 旧包不得落库")
+	}
+
+	// v4：对象支持项 + 目标侧映射键按支持项名字解析；账户行携带唯一协议。
+	v4Doc := map[string]any{
+		"type": "juhe-ai-account-import", "version": float64(accountImportProtocolVersion),
+		"accounts": []any{map[string]any{
+			"ref": "acc-p2b2-v4", "name": "p2b2 v4 映射账户",
+			"providerCode": "gpt", "protocolFace": "chat_completions", "protocolFamily": "openai",
+			"baseUrl": "https://api.openai.com/v1",
+			"type":    "api_key", "status": "active",
+			"groupName": "p2b2-v4-group",
+			"supportedModels": []any{
+				map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+				map[string]any{"model": "gpt-4.1", "matchMode": "exact"},
+			},
+			"healthCheckModel": "gpt-4o-mini",
+			"modelMappings": []any{map[string]any{
+				"sourceModel": "v4-alias", "sourceEndpointFamily": "chat_completions",
+				"targetSupportedModel": "gpt-4.1", "targetEndpointFamily": "chat_completions",
+			}},
+			"credentials": map[string]any{"api_key": "sk-p2b2-v4", "base_url": "https://api.openai.com/v1"},
+		}},
+	}
+	result, err = env.store.ExecuteImport(context.Background(), v4Doc, "", ImportOptions{},
+		AccessScope{ViewerID: adminID, IsAdmin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Imported || result.Summary.Accounts.Create != 1 {
+		t.Fatalf("v4 文档应执行且创建：imported=%v summary=%+v messages=%v accounts=%+v", result.Imported, result.Summary, result.Messages, result.Accounts)
+	}
+	v4ID := p2b2FindByName(t, env, "p2b2 v4 映射账户")
+	items := p2b2SupportItems(t, env, v4ID)
 	if len(items) != 2 || items[0].MatchMode != "exact" || items[1].MatchMode != "exact" {
-		t.Fatalf("v1 字符串支持项应逐项 exact 落库：%+v", items)
+		t.Fatalf("v4 支持项应逐项 exact 落库：%+v", items)
 	}
 	var targetName string
 	if err := env.db.QueryRow(`SELECT sm.upstream_model FROM account_entry_mappings em
 		INNER JOIN account_supported_models sm ON sm.account_id = em.account_id
 			AND sm.id = em.target_supported_model_id
-		WHERE em.account_id = $1 AND em.source_model = 'v1-alias'`, v1ID).Scan(&targetName); err != nil {
+		WHERE em.account_id = $1 AND em.source_model = 'v4-alias'`, v4ID).Scan(&targetName); err != nil {
 		t.Fatal(err)
 	}
 	if targetName != "gpt-4.1" {
-		t.Fatalf("v1 upstreamModel 应解析为支持项名字 gpt-4.1：%q", targetName)
+		t.Fatalf("v4 targetSupportedModel 应解析为支持项名字 gpt-4.1：%q", targetName)
 	}
 
-	// v2 省略回填：supportedModels/healthCheckModel 缺省 → registry gpt chat
+	// 省略回填：supportedModels/healthCheckModel 缺省 → registry gpt chat
 	// 默认 exact 具体名整组回填 + 检查模型取 registry 顺序首个命中。
 	registryDefaults, ok := contracts.ConnectorDefaultExactModelNames("gpt", contracts.DomainChat)
 	if !ok || len(registryDefaults) == 0 {
 		t.Fatal("registry gpt chat 应有默认 exact 具体名")
 	}
 	v2Doc := map[string]any{
-		"type": "juhe-ai-account-import", "version": float64(2),
+		"type": "juhe-ai-account-import", "version": float64(accountImportProtocolVersion),
 		"accounts": []any{map[string]any{
 			"ref": "acc-p2b2-v2", "name": "p2b2 v2 回填账户",
-			"providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID,
-			"type": "api_key", "status": "active",
-			"groupName":                       "p2b2-v2-group",
-			"healthCheckEndpointMode":         "chat_json",
-			"healthCheckConnectionPresetCode": "gpt_openai_v1",
-			"connections": []any{map[string]any{
-				"connectionPresetCode": "gpt_openai_v1", "baseUrl": "https://api.openai.com/v1",
-				"endpointModes": []any{"chat_json", "chat_sse"}, "enabled": true,
-			}},
+			"providerCode": "gpt", "protocolFace": "chat_completions", "protocolFamily": "openai",
+			"baseUrl": "https://api.openai.com/v1",
+			"type":    "api_key", "status": "active",
+			"groupName":   "p2b2-v2-group",
 			"credentials": map[string]any{"api_key": "sk-p2b2-v2", "base_url": "https://api.openai.com/v1"},
 		}},
 	}
@@ -289,20 +319,16 @@ func TestP2B2ImportPureWildcardUnconfirmable(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
 	doc := map[string]any{
-		"type": "juhe-ai-account-import", "version": float64(2),
+		"type": "juhe-ai-account-import", "version": float64(accountImportProtocolVersion),
 		"accounts": []any{map[string]any{
 			"ref": "acc-p2b2-wild", "name": "p2b2 纯通配账户",
-			"providerCode": "gpt", "providerProtocolProfileId": openAICompatibleProfileID,
-			"type": "api_key", "status": "active",
-			"groupName":                       "p2b2-wild-group",
-			"supportedModels":                 []any{map[string]any{"model": "gpt-4*", "matchMode": "prefix"}},
-			"healthCheckModel":                "gpt-4o-mini",
-			"healthCheckConnectionPresetCode": "gpt_openai_v1",
-			"connections": []any{map[string]any{
-				"connectionPresetCode": "gpt_openai_v1", "baseUrl": "https://api.openai.com/v1",
-				"endpointModes": []any{"chat_json", "chat_sse"}, "enabled": true,
-			}},
-			"credentials": map[string]any{"api_key": "sk-p2b2-wild", "base_url": "https://api.openai.com/v1"},
+			"providerCode": "gpt", "protocolFace": "chat_completions", "protocolFamily": "openai",
+			"baseUrl": "https://api.openai.com/v1",
+			"type":    "api_key", "status": "active",
+			"groupName":        "p2b2-wild-group",
+			"supportedModels":  []any{map[string]any{"model": "gpt-4*", "matchMode": "prefix"}},
+			"healthCheckModel": "gpt-4o-mini",
+			"credentials":      map[string]any{"api_key": "sk-p2b2-wild", "base_url": "https://api.openai.com/v1"},
 		}},
 	}
 	result, err := env.store.PreviewImport(context.Background(), doc, "", ImportOptions{},

@@ -45,6 +45,30 @@ func TestPublicResolveProtocolFamily(t *testing.T) {
 	}
 }
 
+// publicRequestedProtocolFamily：公开创建面只提交 protocolFace 时按协议反推协议族
+// （2026-12-01，与创建载荷同口径）；显式 protocolFamily / 档案别名仍是主选择器。
+func TestPublicRequestedProtocolFamily(t *testing.T) {
+	cases := []struct {
+		requestedFamily, profileID, protocolFace, want string
+	}{
+		{"", "", " Messages ", contracts.ProtocolFamilyAnthropic},
+		{"", "", "generate_content", contracts.ProtocolFamilyGemini},
+		{"", "", "responses", contracts.ProtocolFamilyOpenAI},
+		// 协议不在词表：交回默认族，由创建链按「协议无效」拒绝。
+		{"", "", "bogus", ""},
+		{"", "", "", ""},
+		// 显式协议族优先（与协议映射不一致由创建链拒绝）。
+		{"openai", "", "messages", "openai"},
+		// 档案别名在场时仍以别名映射为主选择器。
+		{"", "profile_glm_coding_anthropic_v1", "chat_completions", ""},
+	}
+	for _, tc := range cases {
+		if got := publicRequestedProtocolFamily(tc.requestedFamily, tc.profileID, tc.protocolFace); got != tc.want {
+			t.Errorf("publicRequestedProtocolFamily(%q, %q, %q) = %q, want %q", tc.requestedFamily, tc.profileID, tc.protocolFace, got, tc.want)
+		}
+	}
+}
+
 // publicDerivedProtocolProfiles 由 registry 派生公开 basic tab 的协议档案：
 // 每个协议族一条，身份字段与登记表一致，不再有账户类型维度。
 func TestPublicDerivedProtocolProfilesUseRegistry(t *testing.T) {
@@ -68,10 +92,26 @@ func TestPublicDerivedProtocolProfilesUseRegistry(t *testing.T) {
 			if profile.BaseURL != contracts.PresetDefaultBaseURL(contracts.PresetGLMCodingAnthropicV1) {
 				t.Fatalf("anthropic 缺省 baseUrl=%q", profile.BaseURL)
 			}
+			// 面声明投影（2026-11-30 账户协议面选择改造）：anthropic 档只声明
+			// Messages 面。
+			if len(profile.ProtocolFaces) != 1 ||
+				profile.ProtocolFaces[0].Code != contracts.ProtocolFaceMessages ||
+				profile.ProtocolFaces[0].Label != "Messages" {
+				t.Fatalf("anthropic 档案协议面=%+v", profile.ProtocolFaces)
+			}
 		}
 	}
 	if !foundAnthropic {
 		t.Fatalf("GLM 派生档案缺少 anthropic 协议族: %+v", profiles)
+	}
+	// gpt 档声明两个协议面（Chat Completions / Responses），顺序即表单下拉顺序。
+	gptProfiles := publicDerivedProtocolProfiles(contracts.VendorGPT)
+	if len(gptProfiles) != 1 || len(gptProfiles[0].ProtocolFaces) != 2 ||
+		gptProfiles[0].ProtocolFaces[0].Code != contracts.ProtocolFaceChatCompletions ||
+		gptProfiles[0].ProtocolFaces[0].Label != "Chat Completions" ||
+		gptProfiles[0].ProtocolFaces[1].Code != contracts.ProtocolFaceResponses ||
+		gptProfiles[0].ProtocolFaces[1].Label != "Responses" {
+		t.Fatalf("gpt 档案协议面=%+v", gptProfiles)
 	}
 	if profiles := publicDerivedProtocolProfiles("mystery"); profiles != nil {
 		t.Fatalf("未注册 vendor 不应派生档案: %+v", profiles)

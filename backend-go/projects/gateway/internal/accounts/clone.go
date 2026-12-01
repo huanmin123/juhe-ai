@@ -43,12 +43,15 @@ type CloneContext struct {
 	ProtocolVersion           string `json:"protocolVersion"`
 	// CapabilityDomain 是源账户能力域（M2 克隆契约：正式克隆客户端按它锚定
 	// 目标 capabilityDomain；服务端在创建入口断言两者一致）。
-	CapabilityDomain string                 `json:"capabilityDomain"`
-	Name             string                 `json:"name"`
-	Notes            *string                `json:"notes,omitempty"`
-	ProtocolFamily   string                 `json:"protocolFamily"`
-	BaseURL          string                 `json:"baseUrl"`
-	Status           string                 `json:"status"`
+	CapabilityDomain string  `json:"capabilityDomain"`
+	Name             string  `json:"name"`
+	Notes            *string `json:"notes,omitempty"`
+	ProtocolFamily   string  `json:"protocolFamily"`
+	// ProtocolFace 是源账户协议（chat 域 = 所选协议面，五域 = 域名，恒非空）；
+	// 克隆表单据此回填，与服务端「缺省继承源协议」语义同源。
+	ProtocolFace      string                 `json:"protocolFace"`
+	BaseURL           string                 `json:"baseUrl"`
+	Status            string                 `json:"status"`
 	CredentialOptions CloneCredentialOptions `json:"credentialOptions"`
 	ConcurrencyLimit  int                    `json:"concurrencyLimit"`
 	// RPMLimit 是源账户每分钟请求上限配置值（AI账户每分钟请求上限设计 §3 克隆
@@ -201,6 +204,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		authorizationID          sql.NullString
 		sourceAccountID          sql.NullString
 		capabilityDomain         string
+		protocolFace             string
 		boundGroupID             sql.NullString
 		boundGroupName           sql.NullString
 		boundGroupBindingUpdAt   sql.NullString
@@ -219,6 +223,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.capability_domain,
+			COALESCE(accounts.protocol_face, ''),
 			accounts.name, accounts.notes,
 			accounts.status, accounts.credentials_encrypted,
 			accounts.concurrency_limit,
@@ -251,6 +256,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		&row.providerProtocolProfileID, &row.healthCheckConnectionID, &row.currentHealthCheckPreset,
 		&row.currentBaseURL,
 		&row.protocolCode, &row.protocolVersion, &row.capabilityDomain,
+		&row.protocolFace,
 		&row.name,
 		&row.notes, &row.status, &row.credentialsEncrypted,
 		&row.concurrencyLimit, &row.rpmLimit,
@@ -406,6 +412,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		Name:                      row.name,
 		Notes:                     nullPtrString(row.notes),
 		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
+		ProtocolFace:              strings.TrimSpace(row.protocolFace),
 		BaseURL:                   strings.TrimSpace(row.currentBaseURL),
 		Status:                    row.status,
 		CredentialOptions:         projectCloneCredentialOptions(row.capabilityDomain, credentials),

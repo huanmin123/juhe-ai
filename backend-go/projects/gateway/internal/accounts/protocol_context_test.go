@@ -305,7 +305,8 @@ func TestVendorDefaultPresetPairsWithProtocolContext(t *testing.T) {
 		contracts.PresetGPTOpenAIV1: true, contracts.PresetXAIOpenAIV1: true,
 		contracts.PresetDeepSeekOpenAIV1: true, contracts.PresetAnthropicV1: true,
 		contracts.PresetGeminiNativeV1Beta: true, contracts.PresetGLMGeneralOpenAIV1: true,
-		contracts.PresetMiniMaxMedia: true, contracts.PresetVolcengineArk: true,
+		// minimax 默认档 2026-12-01 放宽批改对话 OpenAI 档（chat 创建默认态）。
+		contracts.PresetMiniMaxOpenAIV1: true, contracts.PresetVolcengineArk: true,
 		contracts.PresetQwenDashScope: true,
 	}
 	for _, vendor := range []string{"gpt", "xai", "deepseek", "anthropic", "gemini",

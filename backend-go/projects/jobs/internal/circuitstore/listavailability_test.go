@@ -17,6 +17,8 @@ func kitListAvailabilitySchemaPrepare(ctx context.Context, db *sql.DB) error {
 CREATE TABLE juhe_business.accounts (
 	id text PRIMARY KEY,
 	system_account_id text NOT NULL,
+	-- revision 41 账户协议单选（生产 NOT NULL 九值；夹具可空以便裸插入行）。
+	protocol_face text,
 	created_at text NOT NULL DEFAULT '2026-01-01T00:00:00.000Z',
 	deleted_at text,
 	authorization_instance_authorization_id text
@@ -51,7 +53,6 @@ CREATE TABLE juhe_business.account_list_availability_projections (
 	authorization_id text,
 	effective_status text NOT NULL,
 	schedulable_bucket text NOT NULL,
-	account_type text NOT NULL,
 	bound_group_id text,
 	name_sort_key text NOT NULL,
 	priority_sort_key integer NOT NULL,
@@ -72,7 +73,6 @@ CREATE TABLE juhe_business.account_list_availability_projection_index (
 	account_id text NOT NULL,
 	effective_status text NOT NULL,
 	schedulable_bucket text NOT NULL,
-	account_type text NOT NULL,
 	bound_group_id text,
 	name_sort_key text NOT NULL,
 	priority_sort_key integer NOT NULL,

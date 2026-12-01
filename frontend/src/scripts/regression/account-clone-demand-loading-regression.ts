@@ -127,6 +127,7 @@ const context: AccountCloneContext = {
 const loaded = buildAccountCloneFormLoad({
   account: context,
   defaults,
+  providers,
   selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
 })
 assert.equal(loaded.patch.baseUrl, 'https://api.openai.com/v1')
@@ -151,7 +152,8 @@ const savePayload = buildAccountSavePayload({
   accounts: [],
   form: loaded.patch,
   errorPolicyRules: loaded.errorPolicyRules,
-  responseInspectionRules: loaded.responseInspectionRules
+  responseInspectionRules: loaded.responseInspectionRules,
+  providers
 })
 assert.equal(savePayload.groupId, 'group-clone-source', '克隆保存请求必须携带来源分组')
 assert.equal(savePayload.status, 'active', '克隆保存请求必须携带来源状态')
@@ -171,6 +173,7 @@ const roundRobinContext: AccountCloneContext = {
 const roundRobinLoaded = buildAccountCloneFormLoad({
   account: roundRobinContext,
   defaults,
+  providers,
   selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
 })
 assert.equal(roundRobinLoaded.patch.apiKeyStrategy, 'round_robin', '克隆表单必须回显轮询策略')
@@ -179,7 +182,8 @@ const roundRobinSavePayload = buildAccountSavePayload({
   accounts: [],
   form: roundRobinLoaded.patch,
   errorPolicyRules: roundRobinLoaded.errorPolicyRules,
-  responseInspectionRules: roundRobinLoaded.responseInspectionRules
+  responseInspectionRules: roundRobinLoaded.responseInspectionRules,
+  providers
 })
 assert.equal(roundRobinSavePayload.credentials.api_key_strategy, 'round_robin', '克隆保存请求必须保留轮询策略')
 
@@ -207,6 +211,7 @@ const mediaContext: AccountCloneContext = {
 const mediaLoaded = buildAccountCloneFormLoad({
   account: mediaContext,
   defaults: mediaDefaults,
+  providers,
   selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
 })
 assert.equal(
@@ -222,6 +227,7 @@ assert.equal(
 const missingProjectionLoaded = buildAccountCloneFormLoad({
   account: { ...mediaContext, providerProtocolProfileId: '' },
   defaults: mediaDefaults,
+  providers,
   selectedGroup: { id: context.boundGroupId!, name: context.boundGroupName! }
 })
 assert.equal(

@@ -800,7 +800,6 @@ func apiKeyCredentialFingerprintSource(record map[string]any) string {
 	return ""
 }
 
-
 // writeMutationError maps store errors onto the Node route family contract.
 func (d *Deps) writeError(w http.ResponseWriter, err error) {
 	var conflict *ConflictError
@@ -981,7 +980,7 @@ func createBody(body map[string]any) (CreateInput, string) {
 	}
 	for key := range body {
 		switch key {
-		case "providerCode", "name", "protocolFamily", "baseUrl", "credentials",
+		case "providerCode", "name", "protocolFamily", "protocolFace", "baseUrl", "credentials",
 			"supportedModels", "healthCheckModel", "modelMappings",
 			"tags", "status", "skipInitialHealthCheck", "concurrencyLimit", "rpmLimit", "priority",
 			"superPriorityEnabled", "fallbackEnabled", "proxyProfileId", "proxyPoolId",
@@ -1007,6 +1006,18 @@ func createBody(body map[string]any) (CreateInput, string) {
 			return CreateInput{}, "账户参数无效"
 		}
 		input.ProtocolFamily = strings.ToLower(strings.TrimSpace(text))
+	}
+	// protocolFace（账户协议，一个账户恰好一个协议）：小写化后交给创建解析链；
+	// 缺省/空串 = 解析后 preset 的首个声明面（账户恒落单面，不存在「全部面」）。
+	// 面→协议族映射、preset 唯一解析与声明面校验在写链内统一执行（无效面
+	// 400「协议无效」）。
+	if value, exists := body["protocolFace"]; exists && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return CreateInput{}, "账户参数无效"
+		}
+		face := strings.ToLower(strings.TrimSpace(text))
+		input.ProtocolFace = &face
 	}
 	// baseUrl（唯一连接的上游版本根）：可编辑，缺省回退 preset 默认值。
 	if value, exists := body["baseUrl"]; exists && value != nil {

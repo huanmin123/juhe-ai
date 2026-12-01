@@ -26,7 +26,7 @@
         class="page-empty-card"
         :description="hasActiveFilters
           ? '没有匹配的账户。请调整或重置筛选条件。'
-          : '还没有账户。点击「添加账户」，再选择供应商和账户类型。'"
+          : '还没有账户。点击「添加账户」，再选择供应商和协议。'"
       />
     </template>
     <template #bodyCell="{ column, record }">

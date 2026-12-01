@@ -100,8 +100,8 @@ func TestConnectorOptionsChatDomainProjection(t *testing.T) {
 		t.Fatalf("chat 域响应缺少 no-store 头")
 	}
 	items := decodeConnectorOptionsEnvelope(t, recorder)
-	if len(items) != 13 {
-		t.Fatalf("chat 域连接器数 = %d, want 13（%v）", len(items), connectorIDs(items))
+	if len(items) != 18 {
+		t.Fatalf("chat 域连接器数 = %d, want 18（%v）", len(items), connectorIDs(items))
 	}
 	// connectorId = driver.preset（账户类型维度退场后不再有类型分段）。
 	ids := connectorIDs(items)
@@ -190,15 +190,16 @@ func TestConnectorOptionsResponseStableOrder(t *testing.T) {
 	assertConnectorOptionsFixedShape(t, first.Body.String())
 }
 
-// assertConnectorOptionsFixedShape 断言载荷每项固定字段集合：P2a 十字段 + 复审
-// 补入的 vendorCode/accountType/oauthType/protocolSurfaceCode 四个身份字段 +
-// T254 补入的 providerProtocolProfileId（过渡期档案身份），且无内部注册表字段
-// （词表/操作模板/base 后缀/凭据 schema 键/URL builder/协议面/认证策略）。
+// assertConnectorOptionsFixedShape 断言载荷每项固定字段集合：P2a 十字段 + 复
+// 审补入的 vendorCode/protocolSurfaceCode 身份字段 + T254 补入的
+// providerProtocolProfileId（过渡期档案身份）+ 2026-11-30 协议面改造补入的
+// protocolFaces（registry 面声明投影），且无内部注册表字段（词表/操作模板/
+// base 后缀/凭据 schema 键/URL builder/认证策略）。
 func assertConnectorOptionsFixedShape(t *testing.T, body string) {
 	t.Helper()
 	wantKeys := []string{
 		"connectorId", "displayName", "domains", "vendorCode", "driverCode",
-		"protocolFamily", "protocolProfileId", "defaultProtocolProfile",
+		"protocolFamily", "protocolFaces", "protocolProfileId", "defaultProtocolProfile",
 		"protocolSurfaceCode", "credentialFields", "defaultBaseUrl",
 		"defaultSupportedModels", "endpointModeCombos",
 	}
@@ -302,8 +303,8 @@ func TestConnectorOptionsMountedRoutePrecedence(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
 		t.Fatalf("200 响应不是合法 JSON 信封：%v", err)
 	}
-	if len(envelope.Data) != 13 {
-		t.Fatalf("普通用户 chat 连接器数 = %d, want 13", len(envelope.Data))
+	if len(envelope.Data) != 18 {
+		t.Fatalf("普通用户 chat 连接器数 = %d, want 18", len(envelope.Data))
 	}
 
 	status, body = do(t, "/__aisys__/api/accounts/connector-options", true)

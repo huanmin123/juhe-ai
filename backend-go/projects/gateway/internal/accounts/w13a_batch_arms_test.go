@@ -283,6 +283,53 @@ func TestW13ABatchUpdateValidationArms(t *testing.T) {
 	_ = enabled
 }
 
+// TestW13ABatchModelConfigRequiresSameProtocolFace 单协议（2026-12-01）：同一连接
+// preset 可同时服务 Chat Completions 与 Responses 账户，模型与协议配置只对同协议
+// 账户开放批量覆盖——协议不同拒绝整批（供应商/能力域/preset 均相同也一样），
+// 协议相同照常成功。
+func TestW13ABatchModelConfigRequiresSameProtocolFace(t *testing.T) {
+	env := newTestEnv(t)
+	adminID, _ := w13aBatchAccounts(t, env, "p")
+	scope := AccessScope{ViewerID: adminID, IsAdmin: true}
+	revision := func(id string) int64 {
+		var value int64
+		if err := env.db.QueryRow(`SELECT config_revision FROM accounts WHERE id = $1`, id).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	models := BatchUpdateField{Enabled: true, Value: []any{
+		map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"},
+	}}
+	mixed := []BatchUpdateTarget{
+		{AccountID: "acc-w13a-b1p", ConfigRevision: revision("acc-w13a-b1p")},
+		{AccountID: "acc-w13a-b2p", ConfigRevision: revision("acc-w13a-b2p")},
+	}
+
+	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions' WHERE id = 'acc-w13a-b1p'`)
+	env.exec(t, `UPDATE accounts SET protocol_face = 'responses' WHERE id = 'acc-w13a-b2p'`)
+	_, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
+		Targets: mixed,
+		Updates: map[string]BatchUpdateField{"supportedModels": models},
+	}, scope)
+	if err == nil || !strings.Contains(err.Error(), "模型与协议配置只能批量覆盖") {
+		t.Fatalf("同 preset 不同协议的模型批量应拒绝：%v", err)
+	}
+	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = 'acc-w13a-b1p'
+		AND NOT EXISTS (SELECT 1 FROM account_supported_models WHERE account_id = 'acc-w13a-b1p')`); got != 0 {
+		t.Fatal("被拒绝的批次不得改动任何账户")
+	}
+
+	env.exec(t, `UPDATE accounts SET protocol_face = 'chat_completions' WHERE id = 'acc-w13a-b2p'`)
+	mixed[1].ConfigRevision = revision("acc-w13a-b2p")
+	if _, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
+		Targets: mixed,
+		Updates: map[string]BatchUpdateField{"supportedModels": models},
+	}, scope); err != nil {
+		t.Fatalf("同协议模型批量应成功：%v", err)
+	}
+}
+
 func TestW13ABatchUpdateBodyAndValueValidation(t *testing.T) {
 	// batchUpdateBody：未知键、目标缺失、非法目标、非法更新。
 	if _, message := batchUpdateBody(map[string]any{"bogus": 1}); message == "" {

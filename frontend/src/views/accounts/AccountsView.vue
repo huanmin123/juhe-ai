@@ -275,8 +275,8 @@
       @balance-query="queryBalanceFromEdit"
       @ok="saveAccount"
       @select-provider="selectProvider"
+      @select-protocol-choice="selectProtocolChoice"
       @test="testAccountFromEditModal"
-      @select-protocol="selectProtocol"
       @tag-options-dropdown="handleAccountTagOptionsDropdown"
     />
 
@@ -1055,7 +1055,7 @@ const {
   strategyModelsLoading,
   currentDraftTestPayload,
   saveAccount,
-  selectProtocol,
+  selectProtocolChoice,
   selectedProtocolTitle,
   selectedProtocolProfile,
   selectedProvider,

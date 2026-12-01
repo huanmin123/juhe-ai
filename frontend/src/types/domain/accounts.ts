@@ -362,6 +362,10 @@ export interface AccountSummary {
   protocolVersion?: string
   /** 协议族单选（列表/详情只读展示；缺省时前端可按档案身份从连接器投影反查）。 */
   protocolFamily?: AccountProtocolFamily
+  /** 账户协议（chat_completions/responses/messages/generate_content；chat 域非空，五域空）：身份协议文案唯一来源。 */
+  protocolFace?: string
+  /** 能力域（草稿测试摘要等内存投影携带；缺省视作对话域）。 */
+  capabilityDomain?: AccountCapabilityDomain
   name: string
   notes?: string
   status: AccountStatus
@@ -481,6 +485,8 @@ export interface AccountListItem {
   protocolVersion?: string
   /** 协议族单选（列表/详情只读展示；缺省时前端可按档案身份从连接器投影反查）。 */
   protocolFamily?: AccountProtocolFamily
+  /** 账户协议（chat_completions/responses/messages/generate_content；chat 域非空，五域空）：身份协议文案唯一来源。 */
+  protocolFace?: string
   name: string
   notes?: string
   /** 账户能力域（M1 读通道回显）：六域菜单按域请求，响应域与请求一致；缺省视作对话域。 */
@@ -606,6 +612,8 @@ export interface AccountEditBasicDetail {
   protocolVersion: string
   /** 协议族单选（编辑表单回显；缺省时按 providerProtocolProfileId 从连接器投影反查）。 */
   protocolFamily?: AccountProtocolFamily
+  /** 账户协议（rev41 后 chat 域恒非空）：编辑表单只读回显，PATCH 永不携带。 */
+  protocolFace?: string
   /** 账户唯一连接的 Base URL（顶层字段；旧详情可能只带 credentials.base_url）。 */
   baseUrl?: string
   name: string
@@ -691,6 +699,8 @@ export interface AccountCloneContext {
   protocolVersion: string
   /** 协议族单选（克隆来源回显；缺省时按档案身份反查）。 */
   protocolFamily?: AccountProtocolFamily
+  /** 来源账户协议：克隆继承；目标档案未声明该面时前端回落目标档案首个声明面。 */
+  protocolFace?: string
   /** 来源账户唯一连接的 Base URL（顶层字段）。 */
   baseUrl?: string
   name: string
@@ -788,6 +798,8 @@ export interface AccountBatchEditContextItem {
   protocolVersion: string
   /** 协议族单选（批量编辑上下文回显）。 */
   protocolFamily?: AccountProtocolFamily
+  /** 账户唯一协议（来自列表行 protocolFace；模型与协议批量覆盖只对同协议账户开放）。 */
+  protocolFace?: string
   supportedModels?: AccountSupportedModelInput[]
   modelMappings?: AccountModelMapping[]
   supportedEndpointModes?: AccountSupportedEndpointMode[]
@@ -1061,6 +1073,8 @@ export interface AccountImportItem {
   protocolCode?: string
   protocolVersion?: string
   protocolFamily?: AccountProtocolFamily
+  /** 账户协议（v4 导入预览回显）：chat = 所选协议面，五域 = 域名。 */
+  protocolFace?: string
   groupName?: string
   groupId?: string
   proxyRef?: string
@@ -1097,6 +1111,8 @@ export interface AccountExportAccount {
   providerCode: ProviderCode
   /** 协议族单选（v3 导出账户行）。 */
   protocolFamily: AccountProtocolFamily
+  /** 账户协议（v4 导出账户行）：chat = 所选协议面，五域 = 域名。 */
+  protocolFace: string
   /** 账户唯一连接的 Base URL（v3 导出账户行，替代旧 connections[]）。 */
   baseUrl: string
   status: 'active' | 'pending_test' | 'disabled'
@@ -1136,8 +1152,8 @@ export interface AccountImportResult {
 
 export interface AccountExportDocument {
   type: 'juhe-ai-account-import'
-  /** v3：账户行使用 protocolFamily + baseUrl，不再导出 type / connections[]。 */
-  version: 3
+  /** v4：账户行使用 protocolFamily + protocolFace + baseUrl（一个账户恰好一个协议）；读取侧只接受 v4。 */
+  version: 4
   proxies?: Array<Record<string, unknown>>
   accounts: AccountExportAccount[]
 }

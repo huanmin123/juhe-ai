@@ -287,6 +287,68 @@ func TestChainDriverChatURLForVolcengineQwenAccounts(t *testing.T) {
 	}
 }
 
+// TestChainDriverResponsesURLForQwenGLMAccounts 钉住 2026-12-01 协议面放宽批
+// 的 Responses 出站特判：qwen 与 chat 同走兼容模式前缀（/compatible-mode/v1/
+// responses）；glm 官方与 chat 不同根（origin + /api/v1/responses，自定义
+// 域名账户保留自定义 host）；deepseek/ark 版本根直拼无专用分支（ark 用例在
+// 上方 zero-regression 段覆盖）。
+func TestChainDriverResponsesURLForQwenGLMAccounts(t *testing.T) {
+	driver := newChainProviderDriver()
+	newResponsesRequest := func(t *testing.T) *gatewaypreauth.GatewayRequest {
+		t.Helper()
+		body := `{"model":"m","input":"hi"}`
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+		req := gatewaypreauth.NewGatewayRequest(request)
+		req.Body = &gatewaybody.Request{RawBody: []byte(body), Body: mustJSONMap(t, body)}
+		return req
+	}
+
+	qwenAccount := gatewaydispatch.AccountCandidate{
+		ID:              "acc_qwen_responses",
+		VendorCode:      "qwen",
+		ProtocolCode:    "openai",
+		ProtocolVersion: "v1",
+		BaseURL:         "https://dashscope.aliyuncs.com",
+		APIKey:          "qk-1",
+	}
+	urls, err := driver.BuildGatewayUpstreamURLsForAccount(context.Background(), qwenAccount, newResponsesRequest(t))
+	if err != nil {
+		t.Fatalf("qwen responses build urls: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://dashscope.aliyuncs.com/compatible-mode/v1/responses" {
+		t.Fatalf("qwen responses url = %#v", urls)
+	}
+
+	// glm 官方根形态：chat base /api/paas/v4 → responses 固定 /api/v1/responses。
+	glmAccount := gatewaydispatch.AccountCandidate{
+		ID:              "acc_glm_responses",
+		VendorCode:      "glm",
+		ProtocolCode:    "openai",
+		ProtocolVersion: "v1",
+		BaseURL:         "https://open.bigmodel.cn/api/paas/v4",
+		APIKey:          "gk-1",
+	}
+	urls, err = driver.BuildGatewayUpstreamURLsForAccount(context.Background(), glmAccount, newResponsesRequest(t))
+	if err != nil {
+		t.Fatalf("glm responses build urls: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://open.bigmodel.cn/api/v1/responses" {
+		t.Fatalf("glm responses url = %#v", urls)
+	}
+
+	// 自定义域名账户：保留自定义 host，路径固定官方 /api/v1/responses。
+	glmCustom := glmAccount
+	glmCustom.ID = "acc_glm_responses_custom"
+	glmCustom.BaseURL = "https://glm-proxy.example.com/paas/v4"
+	urls, err = driver.BuildGatewayUpstreamURLsForAccount(context.Background(), glmCustom, newResponsesRequest(t))
+	if err != nil {
+		t.Fatalf("glm custom responses build urls: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://glm-proxy.example.com/api/v1/responses" {
+		t.Fatalf("glm custom responses url = %#v", urls)
+	}
+}
+
 func TestChainVolcengineEmbeddingsUpstreamURL(t *testing.T) {
 	// 动机（v2 直拼契约重写）：向量面不再有专用归一（原
 	// chainVolcengineChatUpstreamURL 显式路径模式与 chainIsEmbeddingsPathAndQuery

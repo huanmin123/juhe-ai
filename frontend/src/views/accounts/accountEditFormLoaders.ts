@@ -1,4 +1,4 @@
-import type { AccountAdvancedDetail, AccountCloneContext, AccountCloneCredentialOptions, AccountEditBasicDetail, AccountEffectiveErrorHandlingRule } from '@/types/domain'
+import type { AccountAdvancedDetail, AccountCloneContext, AccountCloneCredentialOptions, AccountEditBasicDetail, AccountEffectiveErrorHandlingRule, ProviderDefinition } from '@/types/domain'
 import type { GroupSelection } from '@/shared/groupLabelCache'
 
 import { accountAvailabilityScheduleFormFingerprint, createAccountAvailabilityScheduleForm } from './accountAvailabilitySchedule'
@@ -77,6 +77,8 @@ interface AccountCloneFormLoadInput {
   selectedGroup?: GroupSelection
   /** 当前路由能力域：五域克隆不透传来源声明集（设计 §3）。 */
   capabilityDomain?: AccountCapabilityDomain
+  /** connector-options 投影装配后的供应商清单：校验目标档案是否声明来源协议面。 */
+  providers: ProviderDefinition[]
 }
 
 export function buildAccountEditFormLoad(input: AccountFormLoadInput): AccountEditFormLoadResult {
@@ -144,6 +146,8 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
     providerProtocolProfileId,
     connectionPresetCode,
     protocolFamily,
+    // 账户协议只读回显（PATCH 永不携带）；详情缺值时回落默认档案首个声明面。
+    protocolFace: String(account.protocolFace ?? '').trim() || defaults.protocolFace,
     name: account.name,
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,
@@ -177,7 +181,7 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
 }
 
 export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): AccountEditFormLoadResult {
-  const { account, defaults, selectedGroup, capabilityDomain } = input
+  const { account, defaults, selectedGroup, capabilityDomain, providers } = input
   const credentials = account.credentialOptions
   const errorPolicyRules = loadCredentialErrorPolicyRules(credentials, '克隆来源错误处理策略')
   const responseInspectionRules = loadCredentialResponseInspectionRules(credentials, '克隆来源响应检查策略')
@@ -202,6 +206,9 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     providerProtocolProfileId,
     connectionPresetCode,
     protocolFamily: account.protocolFamily ?? defaults.protocolFamily,
+    // 克隆继承来源协议；目标档案未声明该面时回落默认档案首个声明面（克隆
+    // 载荷必须携带一个协议，不存在「全部面」）。
+    protocolFace: cloneProtocolFace(account, providers) || defaults.protocolFace,
     name: cloneAccountName(account.name),
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,
@@ -344,6 +351,28 @@ function accountBaseUrlForForm(
 
 function accountCloneStatusForForm(status: AccountCloneContext['status']): AccountFormModel['status'] {
   return status === 'active' || status === 'disabled' || status === 'pending_test' ? status : 'pending_test'
+}
+
+function cloneProtocolFace(account: AccountCloneContext, providers: ProviderDefinition[]): string {
+  const face = String(account.protocolFace ?? '').trim()
+  if (!face) return ''
+  const providerCode = String(account.providerCode ?? '').trim()
+  const provider = providers.find((item) => item.code === providerCode)
+  if (!provider) return ''
+  // 克隆来源的 providerProtocolProfileId 仍是历史 profile_* 身份；先按原值/去前缀
+  // 匹配 preset，再按 connectionPresetCode 与协议族回落（与表单默认档案同口径）。
+  const profileId = String(account.providerProtocolProfileId ?? '').trim()
+  const normalizedId = profileId.replace(/^profile_/, '')
+  const preset = String(account.connectionPresetCode ?? '').trim()
+  const profile = provider.protocolProfiles.find((item) => (
+    item.id === profileId
+    || item.presetCode === profileId
+    || item.id === normalizedId
+    || item.presetCode === normalizedId
+  ))
+    ?? provider.protocolProfiles.find((item) => preset && (item.id === preset || item.presetCode === preset))
+    ?? provider.protocolProfiles.find((item) => account.protocolFamily && item.protocolFamily === account.protocolFamily)
+  return profile?.protocolFaces?.some((item) => item.code === face) ? face : ''
 }
 
 function cloneAccountApiKeySlots(credentials: AccountCloneCredentialOptions): string[] {

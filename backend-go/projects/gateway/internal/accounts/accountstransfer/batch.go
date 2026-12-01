@@ -67,9 +67,9 @@ type BatchEditContextItem struct {
 	// ConnectionPresetCode / ProtocolFamily 是协议单选改造后的连接身份：
 	// 前端按 preset 查协议档案，不再依赖历史 profile_* 别名。
 	ConnectionPresetCode string `json:"connectionPresetCode"`
-	ProtocolFamily      string `json:"protocolFamily"`
-	ProtocolCode        string `json:"protocolCode"`
-	ProtocolVersion     string `json:"protocolVersion"`
+	ProtocolFamily       string `json:"protocolFamily"`
+	ProtocolCode         string `json:"protocolCode"`
+	ProtocolVersion      string `json:"protocolVersion"`
 	// SupportedModels 是 v2 支持项对象数组（{model, matchMode}，自定义模型与
 	// 模型映射设计 §11.5/§11.6：管理 API、批量、克隆与导入 v2 统一对象数组，
 	// 不再以字符串数组承载 exact-only 子集）。
@@ -189,12 +189,12 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 			continue
 		}
 		owners[row.systemAccountID] = true
-			item := BatchEditContextItem{
-				ID: row.id, ConfigRevision: row.configRevision,
-				ProviderCode: row.providerCode, ProviderProtocolProfileID: row.profileID,
-				ConnectionPresetCode: row.currentHealthCheckPreset, ProtocolFamily: row.protocolFamily,
-				ProtocolCode: row.protocolCode, ProtocolVersion: row.protocolVersion,
-			}
+		item := BatchEditContextItem{
+			ID: row.id, ConfigRevision: row.configRevision,
+			ProviderCode: row.providerCode, ProviderProtocolProfileID: row.profileID,
+			ConnectionPresetCode: row.currentHealthCheckPreset, ProtocolFamily: row.protocolFamily,
+			ProtocolCode: row.protocolCode, ProtocolVersion: row.protocolVersion,
+		}
 		if fieldSet["supportedModels"] {
 			fields := supports[row.id]
 			if fields == nil {
@@ -399,6 +399,9 @@ type batchLockedAccount struct {
 	// 写段的凭据归一、端点模式校验使用 registry 派生出的 profile ID。
 	currentHealthCheckPreset string
 	capabilityDomain         string
+	// protocolFace 是账户唯一的协议（revision 41 起 NOT NULL）：凭据影子重封
+	// 按该协议取完整能力集；空串（未迁移库 / 原始夹具行）走迁移前允许集。
+	protocolFace string
 	// supportedModelItems 是当前支持项（名字 + match_mode，v27）；批量 wire 的
 	// supportedModels 自 v2 起是 {model, matchMode} 对象数组（§11.5），准备段
 	// 的成员判定、变更比较与重派生都按它进行（prefix 项不能当检查模型锚点）。
@@ -742,7 +745,8 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			accounts.capability_domain,
 			COALESCE((SELECT batch_lock_profile_connection.connection_preset_code
 				FROM `+s.store.Table("account_connections")+` batch_lock_profile_connection
-				WHERE batch_lock_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset
+				WHERE batch_lock_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
+			COALESCE(accounts.protocol_face, '') AS protocol_face
 		FROM `+s.store.Table("accounts")+` accounts
 		WHERE accounts.id IN (`+accountscore.Placeholders(len(ids))+`)
 			AND accounts.deleted_at IS NULL
@@ -769,7 +773,7 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 			&account.lastErrorMessage, &account.cooldownRetestFailureCount,
 			&account.cooldownRetestObservationStartedAt, &account.cooldownRetestLastAt,
 			&account.cooldownRetestLastStatusCode, &account.healthCheckModel,
-			&account.capabilityDomain, &account.currentHealthCheckPreset); err != nil {
+			&account.capabilityDomain, &account.currentHealthCheckPreset, &account.protocolFace); err != nil {
 			return nil, err
 		}
 		if profileID, ok := contracts.PresetProfileID(account.currentHealthCheckPreset); ok {
@@ -879,7 +883,7 @@ func assertPreparedAccountsMatchTargets(prepared []batchPreparedAccount, targets
 // batchModelConfigurationFields mirrors modelConfigurationFields.
 var batchModelConfigurationFields = map[string]bool{
 	"supportedModels": true, "healthCheckModel": true,
-	"modelMappings": true,
+	"modelMappings":       true,
 	"serviceTierOverride": true, "reasoningEffortOverride": true,
 }
 
@@ -898,9 +902,12 @@ func (s *Service) prepareBatchUpdates(ctx context.Context, q accountscore.Querye
 		}
 	}
 	if homogeneous {
+		// 单协议（2026-12-01）：协议是账户身份事实，同一连接 preset 可同时服务
+		// Chat Completions 与 Responses 账户；模型与协议配置只对同协议账户开放
+		// 批量覆盖（映射族与检查形态都按协议派生）。
 		signatures := map[string]bool{}
 		for _, account := range accounts {
-			signatures[strings.Join([]string{account.providerCode, account.capabilityDomain, account.currentHealthCheckPreset}, "\x00")] = true
+			signatures[strings.Join([]string{account.providerCode, account.capabilityDomain, account.currentHealthCheckPreset, account.protocolFace}, "\x00")] = true
 		}
 		if len(signatures) > 1 {
 			return nil, &accountscore.ValidationError{Message: "模型与协议配置只能批量覆盖到相同供应商、能力域和协议的账户"}
@@ -1067,8 +1074,10 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		if accountscore.EndpointModesDeclarationRetired(account.capabilityDomain) {
 			delete(merged, "supported_endpoint_modes")
 		} else {
-			merged["supported_endpoint_modes"] = accountscore.AnySlice(accountscore.AllowedEndpointModes(
-				account.capabilityDomain, account.providerCode, account.currentHealthCheckPreset))
+			// revision 41 协议单选：凭据影子按所选协议重封（与连接面同源），不再
+			// 扩回 preset 全量。
+			merged["supported_endpoint_modes"] = accountscore.AnySlice(accountscore.CredentialShadowModes(
+				account.capabilityDomain, account.providerCode, account.currentHealthCheckPreset, account.protocolFace))
 		}
 		normalized, err := s.deps.NormalizeCredentialsForWrite(merged, &accountscore.EndpointModeDefaultContext{
 			ProviderCode:     account.providerCode,
@@ -1203,9 +1212,9 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 	// 门 + 五域 capability_domain 门 + 目标支持项名字解析 + 遮蔽 409 + 自然键
 	// 唯一。准备段只做形状归一与 diff；校验失败在应用段显式回滚整批
 	// （all-or-nothing 不变，错误从 prepare 前移到 apply 不影响原子性）。
-	// Node also runs assertEndpointModesCompatible here against the final
-	// credential endpoint modes. 五域声明面退役：声明兼容断言按域跳过
-	// （五域凭据无声明集，OAuth/Codex Responses 收窄不适用）。
+	// 唯一。Node 时代的声明兼容断言（assertEndpointModesCompatible）已随协议
+	// 单选整体退役：批量编辑的凭据影子按所选协议能力集重封
+	// （accountscore.CredentialShadowModes），不再另行断言声明集。
 	modelMappingsChanged := shouldValidateMappings && !ModelMappingsEqual(account.modelMappings, nextModelMappings)
 	if modelMappingsChanged {
 		addChange("modelMappings")
@@ -1851,7 +1860,7 @@ var BatchUpdateFields = map[string]bool{
 	"superPriorityEnabled": true, "fallbackEnabled": true, "accountExpiresAt": true,
 	"availabilitySchedule": true, "notes": true, "errorHandlingRules": true,
 	"responseInspectionRules": true, "supportedModels": true, "healthCheckModel": true,
-	"modelMappings": true,
+	"modelMappings":       true,
 	"serviceTierOverride": true, "reasoningEffortOverride": true,
 }
 

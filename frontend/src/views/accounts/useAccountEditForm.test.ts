@@ -18,7 +18,7 @@ import {
 } from '@/shared/providerProtocol'
 import { api } from '@/api/client'
 import { proxyLabelForId } from '@/shared/proxyLabelCache'
-import type { AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountCloneContext, AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
 import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import {
@@ -409,6 +409,157 @@ describe('useAccountEditForm.openCreate（v8-D：媒体域新建默认供应商�
       expect(chat.ctx.form.providerCode).toBe('gpt')
     } finally {
       chat.unmount()
+    }
+  })
+})
+
+// ---- 创建表单：协议面选择（同档案只写面，跨档案走 selectProtocol 重置链） ----
+
+describe('useAccountEditForm.selectProtocolChoice（协议面选择）', () => {
+  it('同档案换面只写 protocolFace，不重置 Base URL', async () => {
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openCreate()
+      const baseUrl = ctx.form.baseUrl
+      ctx.selectProtocolChoice({ profileId: 'gpt_openai_v1', face: 'responses' })
+      expect(ctx.form.providerProtocolProfileId).toBe('gpt_openai_v1')
+      expect(ctx.form.protocolFace).toBe('responses')
+      expect(ctx.form.baseUrl).toBe(baseUrl)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('跨档案换面：走 selectProtocol 重置链（重置 Base URL）后写入目标面，保留支持模型', async () => {
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openCreate()
+      ctx.selectProvider('moonshot')
+      await flushTicks()
+      ctx.form.supportedModels = [{ model: 'kimi-k2', matchMode: 'exact' }]
+      ctx.selectProtocolChoice({ profileId: 'moonshot_anthropic_v1', face: 'messages' })
+      expect(ctx.form.providerProtocolProfileId).toBe('moonshot_anthropic_v1')
+      expect(ctx.form.protocolFamily).toBe('anthropic')
+      expect(ctx.form.protocolFace).toBe('messages')
+      expect(ctx.form.baseUrl).toBe('https://api.moonshot.cn/anthropic/v1')
+      expect(ctx.form.supportedModels).toEqual([{ model: 'kimi-k2', matchMode: 'exact' }])
+    } finally {
+      unmount()
+    }
+  })
+
+  it('切换供应商重置为新供应商默认档案的首个声明面', async () => {
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openCreate()
+      ctx.selectProvider('moonshot')
+      await flushTicks()
+      ctx.selectProtocolChoice({ profileId: 'moonshot_openai_v1', face: 'responses' })
+      expect(ctx.form.protocolFace).toBe('responses')
+      ctx.selectProvider('gpt')
+      await flushTicks()
+      expect(ctx.form.providerProtocolProfileId).toBe('gpt_openai_v1')
+      expect(ctx.form.protocolFace).toBe('chat_completions')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('创建表单打开即选中默认档案首个声明面（一个账户恰好一个协议）', async () => {
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openCreate()
+      expect(ctx.form.providerCode).toBe('gpt')
+      expect(ctx.form.protocolFace).toBe('chat_completions')
+      // 单面档案同样有确定协议值，不落空。
+      ctx.selectProvider('xai')
+      await flushTicks()
+      expect(ctx.form.protocolFace).toBe('chat_completions')
+      ctx.selectProvider('anthropic')
+      await flushTicks()
+      expect(ctx.form.protocolFace).toBe('messages')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('五域表单：协议选择把 protocolFace 归位为域名，不写入选项的空面（2026-12-01）', async () => {
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openCreate()
+      // 域由弹窗按路由注入（D3）；gpt 图像与 chat 共用 gpt_openai_v1 档案，选项 face 为空。
+      ctx.form.capabilityDomain = 'image'
+      ctx.selectProtocolChoice({ profileId: 'gpt_openai_v1', face: '' })
+      expect(ctx.form.protocolFace).toBe('image')
+      // 真实弹窗的 D3 watch 会清空五域声明模式集（AccountEditModal）；本用例只覆盖
+      // composable 的协议归位，不固化未被 watch 清理的中间态。
+    } finally {
+      unmount()
+    }
+  })
+})
+
+describe('useAccountEditForm.openEdit（协议面回填与不可变）', () => {
+  it('编辑回填 detail.protocolFace；编辑态协议面选择被忽略', async () => {
+    const detail = { ...createdAccountDetail, protocolFace: 'responses' }
+    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(detail)
+    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
+    try {
+      await ctx.openEdit(accountListRow({ id: detail.id }))
+      await flushTicks()
+      expect(ctx.form.protocolFace).toBe('responses')
+      ctx.selectProtocolChoice({ profileId: 'gpt_openai_v1', face: 'chat_completions' })
+      expect(ctx.form.protocolFace).toBe('responses')
+    } finally {
+      unmount()
+      detailSpy.mockRestore()
+    }
+  })
+})
+
+describe('useAccountEditForm.openClone（协议面继承）', () => {
+  it('clone-context 未回传协议面时用列表行的 protocolFace 回填来源面', async () => {
+    const cloneSource: AccountCloneContext = {
+      id: 'account-clone-face',
+      configRevision: 2,
+      providerCode: 'gpt',
+      providerProtocolProfileId: 'profile_gpt_openai_v1',
+      protocolCode: 'openai',
+      protocolVersion: 'v1',
+      protocolFamily: 'openai',
+      connectionPresetCode: 'gpt_openai_v1',
+      name: '克隆来源账户',
+      status: 'active',
+      credentialOptions: { base_url: 'https://api.openai.com/v1' },
+      concurrencyLimit: 1,
+      rpmLimit: 0,
+      priority: 0,
+      superPriorityEnabled: false,
+      fallbackEnabled: false,
+      clientCompatibility: 'openai_standard',
+      supportedModels: [{ model: 'gpt-5.2', matchMode: 'exact' }],
+      tags: [],
+      healthCheckModel: 'gpt-5.2',
+      healthCheckEndpointMode: 'chat_json',
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false
+    }
+    const cloneSpy = vi.spyOn(api.myAccounts, 'cloneContext').mockResolvedValue(cloneSource)
+    const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
+    try {
+      await ctx.openClone(accountListRow({
+        id: cloneSource.id,
+        protocolFace: 'responses',
+        providerProtocolProfileId: 'profile_gpt_openai_v1'
+      }))
+      await flushTicks()
+      expect(cloneSpy).toHaveBeenCalledWith(cloneSource.id)
+      expect(ctx.form.protocolFace).toBe('responses')
+    } finally {
+      unmount()
+      cloneSpy.mockRestore()
     }
   })
 })

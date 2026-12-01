@@ -195,10 +195,10 @@ func TestApplyClaimsGuards(t *testing.T) {
 	if _, err := db.Exec(`
 		INSERT INTO juhe_business.account_list_availability_projections (
 			viewer_system_account_id, account_id, effective_status, schedulable_bucket,
-			account_type, name_sort_key,
+			name_sort_key,
 			priority_sort_key, super_priority_sort_key, fallback_sort_key, concurrency_sort_key,
 			created_at_sort_key, payload_json, source_generation, projected_at
-		) VALUES ('viewer-1', 'acc-1', 'active', 'enabled', 'api_key', 'acc-1',
+		) VALUES ('viewer-1', 'acc-1', 'active', 'enabled', 'acc-1',
 			0, 0, 0, 0, '2026-01-01T00:00:00.000Z', '{}', 9, '2026-09-04T09:00:00.000Z')`); err != nil {
 		t.Fatal(err)
 	}

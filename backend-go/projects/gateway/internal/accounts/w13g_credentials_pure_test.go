@@ -467,9 +467,12 @@ func TestW13GEndpointModeDriverArms(t *testing.T) {
 		!strings.Contains(err.Error(), "必须是数组") {
 		t.Fatalf("glm openai 非法值：%v", err)
 	}
-	if _, err := normalizeEndpointModesForWrite(opt([]any{"responses_json"}), glmOpenAI); err == nil ||
+	if _, err := normalizeEndpointModesForWrite(opt([]any{"responses_json"}), glmOpenAI); err != nil {
+		t.Fatalf("glm openai responses 应放行（2026-12-01 放宽批）：%v", err)
+	}
+	if _, err := normalizeEndpointModesForWrite(opt([]any{"images_json"}), glmOpenAI); err == nil ||
 		!strings.Contains(err.Error(), "对话补全") {
-		t.Fatalf("glm openai 越界：%v", err)
+		t.Fatalf("glm openai 越界（images_json 不在收敛集）：%v", err)
 	}
 	// anthropic / gemini 驱动非法值。
 	anthropicCtx := endpointModeDefaultContext{providerCode: "anthropic",

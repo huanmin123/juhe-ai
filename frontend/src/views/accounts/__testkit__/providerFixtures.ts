@@ -23,6 +23,7 @@ import {
   type AccountConnectorCatalogEntry
 } from '../accountConnectorProviderDefinitions'
 import type { AccountCapabilityDomain } from '../accountCapabilityDomains'
+import type { ConnectorProtocolFace } from '@/api/domains/connectorOptions'
 
 // 测试夹具（P5c2）：显式 connector 投影 + 新装配纯函数构造 ProviderDefinition，
 // 替代已删除的 FALLBACK_PROVIDERS。测试需要断言 registry 编码的允许组合，
@@ -39,6 +40,8 @@ export interface TestConnectorInput {
   displayName?: string
   /** 该 preset 是 vendor 的新建默认协议档案（生产投影每 vendor 恰一个）。 */
   defaultProtocolProfile?: boolean
+  /** chat 域协议面声明（生产投影同序；五域连接器恒空）。 */
+  protocolFaces?: ConnectorProtocolFace[]
 }
 
 export function testConnector(input: TestConnectorInput): AccountConnectorCatalogEntry {
@@ -50,6 +53,7 @@ export function testConnector(input: TestConnectorInput): AccountConnectorCatalo
     presetCode: input.presetCode,
     defaultProtocolProfile: input.defaultProtocolProfile ?? false,
     protocolSurfaceCode: input.protocolSurfaceCode ?? 'openai_v1',
+    protocolFaces: [...(input.protocolFaces ?? [])],
     defaultBaseUrl: input.defaultBaseUrl ?? '',
     domains: [...input.domains],
     chatEndpointModes: [...(input.chatEndpointModes ?? [])]
@@ -98,6 +102,13 @@ const GEMINI_NATIVE_MODES: AccountSupportedEndpointMode[] = [
   'interactions_sse'
 ]
 
+// registry 面声明表的夹具镜像（chat 域，2026-12-01 官方文档放宽批后：xai / gemini OpenAI
+// Chat 单面，gpt / deepseek / glm / qwen / 火山方舟 / Kimi 双面）；五域连接器不声明账户级面。
+const FACE_CHAT: ConnectorProtocolFace = { code: 'chat_completions', label: 'Chat Completions' }
+const FACE_RESPONSES: ConnectorProtocolFace = { code: 'responses', label: 'Responses' }
+const FACE_MESSAGES: ConnectorProtocolFace = { code: 'messages', label: 'Messages' }
+const FACE_GEMINI: ConnectorProtocolFace = { code: 'generate_content', label: 'Gemini GenerateContent' }
+
 let cachedTestProviders: ProviderDefinition[] | undefined
 
 /** 十家真实厂商的投影夹具（与 registry 允许组合一致，仅覆盖被测事实）。 */
@@ -120,6 +131,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio', 'image', 'embedding'],
         chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://api.openai.com/v1'
       })
     ]
@@ -135,7 +147,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         defaultProtocolProfile: true,
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'image'],
-        chatEndpointModes: CHAT_AND_RESPONSES,
+        chatEndpointModes: CHAT_PAIR,
+        protocolFaces: [FACE_CHAT],
         defaultBaseUrl: 'https://api.x.ai/v1'
       })
     ]
@@ -152,6 +165,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'openai',
         domains: ['chat'],
         chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://api.deepseek.com/v1'
       }),
       testConnector({
@@ -160,6 +174,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'anthropic',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
+        protocolFaces: [FACE_MESSAGES],
         protocolSurfaceCode: 'anthropic_v1',
         defaultBaseUrl: 'https://api.deepseek.com/anthropic/v1'
       })
@@ -177,6 +192,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'anthropic',
         domains: ['chat'],
         chatEndpointModes: MESSAGES_MODES,
+        protocolFaces: [FACE_MESSAGES],
         protocolSurfaceCode: 'anthropic_v1',
         defaultBaseUrl: 'https://api.anthropic.com/v1'
       })
@@ -193,6 +209,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'openai',
         domains: ['chat'],
         chatEndpointModes: CHAT_PAIR,
+        protocolFaces: [FACE_CHAT],
         defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai'
       }),
       testConnector({
@@ -202,6 +219,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'gemini',
         domains: ['chat', 'video', 'audio'],
         chatEndpointModes: GEMINI_NATIVE_MODES,
+        protocolFaces: [FACE_GEMINI],
         protocolSurfaceCode: 'gemini_v1beta',
         defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta'
       })
@@ -217,7 +235,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         presetCode: 'glm_general_openai_v1',
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio'],
-        chatEndpointModes: CHAT_PAIR,
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://open.bigmodel.cn/api/paas/v4'
       }),
       testConnector({
@@ -227,6 +246,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio'],
         chatEndpointModes: CHAT_PAIR,
+        protocolFaces: [FACE_CHAT],
         defaultBaseUrl: 'https://open.bigmodel.cn/api/coding/paas/v4'
       }),
       testConnector({
@@ -235,6 +255,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'anthropic',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
+        protocolFaces: [FACE_MESSAGES],
         protocolSurfaceCode: 'anthropic_v1',
         defaultBaseUrl: 'https://open.bigmodel.cn/api/anthropic/v1'
       })
@@ -268,7 +289,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         defaultProtocolProfile: true,
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'image'],
-        chatEndpointModes: CHAT_PAIR,
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
       }),
       testConnector({
@@ -292,7 +314,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         defaultProtocolProfile: true,
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'audio', 'embedding', 'rerank'],
-        chatEndpointModes: CHAT_PAIR,
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://dashscope.aliyuncs.com'
       })
     ]
@@ -309,6 +332,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'openai',
         domains: ['chat'],
         chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://api.moonshot.cn/v1'
       }),
       testConnector({
@@ -317,6 +341,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         protocolFamily: 'anthropic',
         domains: ['chat'],
         chatEndpointModes: ['messages_json', 'messages_sse'],
+        protocolFaces: [FACE_MESSAGES],
         protocolSurfaceCode: 'anthropic_v1',
         defaultBaseUrl: 'https://api.moonshot.cn/anthropic/v1'
       })

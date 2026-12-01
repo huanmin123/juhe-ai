@@ -68,7 +68,7 @@ func TestW14BImportProxyCache(t *testing.T) {
 		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套；
 		// supportedModels 显式携带（省略时按 §11.5 走 registry 默认回填，
 		// gpt chat 默认名不含 gpt-4o-mini，会使显式检查模型成员校验失败）。
-		return map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "baseUrl": "https://api.openai.com/v1",
+		return map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "protocolFace": "chat_completions", "baseUrl": "https://api.openai.com/v1",
 			"status": "active", "groupName": "w14b-gc", "proxyRef": "p1",
 			"credentials":     map[string]any{"api_key": "sk-" + name},
 			"supportedModels": []any{map[string]any{"model": "gpt-4o-mini", "matchMode": "exact"}},
@@ -98,7 +98,7 @@ func TestW14BImportModelCatalogValidationArms(t *testing.T) {
 
 	account := func(name string, extra map[string]any) map[string]any {
 		// B1 断点批（设计 §8）：导入账户显式携带连接集合与健康检查三件套。
-		base := map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "baseUrl": "https://api.openai.com/v1",
+		base := map[string]any{"name": name, "providerCode": "gpt", "protocolFamily": "openai", "protocolFace": "chat_completions", "baseUrl": "https://api.openai.com/v1",
 			"status": "active", "groupName": "w14b-cat",
 			"credentials":      map[string]any{"api_key": "sk-" + name},
 			"healthCheckModel": "gpt-4o-mini"}

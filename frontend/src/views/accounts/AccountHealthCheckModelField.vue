@@ -1,26 +1,24 @@
 <template>
-  <div class="health-check-config-grid">
-    <a-form-item required>
-      <template #label>
-        <span class="check-model-label">
-          <span>检查模型</span>
-          <span v-if="autoHintText" class="check-model-auto-hint">{{ autoHintText }}</span>
-          <a-tooltip :title="checkModelTooltip">
-            <QuestionCircleOutlined class="check-model-help" />
-          </a-tooltip>
-        </span>
-      </template>
-      <a-select
-        v-model:value="form.healthCheckModel"
-        :disabled="!options.length"
-        :loading="modelsLoading"
-        option-filter-prop="label"
-        :options="options"
-        placeholder="同步上游模型后自动推荐"
-        show-search
-      />
-    </a-form-item>
-  </div>
+  <a-form-item required>
+    <template #label>
+      <span class="check-model-label">
+        <span>检查模型</span>
+        <span v-if="autoHintText" class="check-model-auto-hint">{{ autoHintText }}</span>
+        <a-tooltip :title="checkModelTooltip">
+          <QuestionCircleOutlined class="check-model-help" />
+        </a-tooltip>
+      </span>
+    </template>
+    <a-select
+      v-model:value="form.healthCheckModel"
+      :disabled="!options.length"
+      :loading="modelsLoading"
+      option-filter-prop="label"
+      :options="options"
+      placeholder="同步上游模型后自动推荐"
+      show-search
+    />
+  </a-form-item>
 </template>
 
 <script setup lang="ts">
@@ -57,12 +55,6 @@ const options = computed(() => {
 </script>
 
 <style scoped>
-.health-check-config-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 16px;
-}
-
 .check-model-label {
   display: inline-flex;
   align-items: center;
@@ -79,11 +71,5 @@ const options = computed(() => {
 .check-model-help {
   color: rgba(0, 0, 0, 0.45);
   cursor: help;
-}
-
-@media (max-width: 768px) {
-  .health-check-config-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 </style>

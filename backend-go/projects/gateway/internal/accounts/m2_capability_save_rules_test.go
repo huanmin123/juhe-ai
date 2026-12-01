@@ -202,7 +202,9 @@ func TestM2CreateCapabilityDomainContract(t *testing.T) {
 	if domain := env.queryCell(t, `SELECT capability_domain FROM accounts WHERE id = ?`, chatID); domain != "chat" {
 		t.Fatalf("缺省域应落 chat：%s", domain)
 	}
-	if modes := m2AccountModes(t, env, chatID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
+	// 协议单选：缺省协议 = preset 首个声明面（Chat Completions），默认集即该
+	// 协议能力集（chat 对）。
+	if modes := m2AccountModes(t, env, chatID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse"}) {
 		t.Fatalf("chat 缺省默认集应与现行一致：%v", modes)
 	}
 	if mode := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, chatID); mode != "chat_sse" {
@@ -566,6 +568,8 @@ func TestM2ImportCapabilityDomainStrict(t *testing.T) {
 	// healthCheck* 旧连接键声明（v3 导入会点名拒绝这些键）。
 	videoAccount := w2APIKeyAccount("m2-导入视频", "导入分组")
 	videoAccount["capabilityDomain"] = "video"
+	// v4 五域行：协议 = 能力域（protocolFace 等于域名，不等于即「协议无效」）。
+	videoAccount["protocolFace"] = "video"
 	videoAccount["healthCheckModel"] = "gpt-4o-mini"
 	absentAccount := w2APIKeyAccount("m2-导入缺省", "导入分组")
 
@@ -621,8 +625,8 @@ func TestM2ImportCapabilityDomainStrict(t *testing.T) {
 	if domain := env.queryCell(t, `SELECT capability_domain FROM accounts WHERE id = ?`, absentRowID); domain != "chat" {
 		t.Fatalf("缺省导入账户应落 chat 域：%s", domain)
 	}
-	if modes := m2AccountModes(t, env, absentRowID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
-		t.Fatalf("缺省导入账户应落 gpt 档案默认集（chat + responses）：%v", modes)
+	if modes := m2AccountModes(t, env, absentRowID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse"}) {
+		t.Fatalf("缺省导入账户应落所选协议（Chat Completions）能力集：%v", modes)
 	}
 }
 

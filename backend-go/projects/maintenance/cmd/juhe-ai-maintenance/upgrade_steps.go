@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 25 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 27 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -39,7 +39,13 @@
 // 可用性投影缓存、DROP accounts 四列与 account_test_tasks/投影表的类型列、
 // DROP 两枚类型查找索引并重建四条去掉类型谓词的部分索引、收窄
 // account_usage_snapshots.kind CHECK，并在同事务把可用性 dirty 触发器函数
-// 替换为 rev39 最终文本。
+// 替换为 rev39 最终文本。revision 40（account-protocol-face，2026-11-30 账户
+// 协议面选择改造）是纯加法 DDL：accounts.protocol_face 可空列 + 四面 CHECK
+// （NULL = 不锁定/全部面），不迁数据、不回填，可在线执行。revision 41
+// （account-single-protocol，2026-12-01 账户协议单选裁决）把一个账户恰好
+// 一个协议做彻底：单事务回填 protocol_face（chat 行取 preset 面声明首面、
+// 五域行落域名、授权实例继承来源）、收窄 chat 行 mode 与凭据影子为面能力集、
+// 检查形态回落并 SET NOT NULL（九值具名 CHECK 重建为 fresh 同文同名）。
 package main
 
 import (
@@ -57,6 +63,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/accountconnector"
+	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/accountsingleprotocol"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/authzgovernance"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-maintenance/internal/groupspolicymigration"
@@ -2586,7 +2593,205 @@ func verifyAccountTypeDimensionRetirement(ctx context.Context, dsn string) error
 	return nil
 }
 
-// upgradeSteps 返回 25 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// ---------- revision 40：账户协议面锁定加法列 ----------
+//
+// 账户协议面选择改造（PLAN-20261130T145141056129Z，2026-11-30 用户裁决）：
+// 创建账户时可锁定单一协议面（chat_completions / responses / messages /
+// generate_content），落 accounts.protocol_face；NULL = 不锁定（承接 preset
+// 声明的全部面）。纯加法 DDL：不迁数据、不回填（存量行保持 NULL，行为与当前
+// 一致）；非破坏性、可在线执行（ADD COLUMN 无默认值且可空，PG 元数据级
+// 变更），旧二进制把 NULL 读作全部面，回滚 = 二进制级。fresh 建表已内联同列
+// 同 CHECK，ensure-schema 加法相亦含同文守卫 ALTER
+// （account-protocol-face-pg-column）；本步骤覆盖只跑 upgrade、或守卫 ALTER
+// 命中列已存在但约束缺失的库。
+const (
+	accountProtocolFaceStepID = "account-protocol-face"
+	// accountProtocolFaceConstraint 与 fresh 建表内联列级 CHECK 的 PG 自动名
+	// （accounts_protocol_face_check）同文同名——fresh 与迁移库的形状指纹
+	// （pg_constraint conname + pg_get_constraintdef）必须一致，不得改名。
+	accountProtocolFaceConstraint = "accounts_protocol_face_check"
+)
+
+// accountProtocolFaceDDL 是 revision 40 的幂等结构收敛语句：accounts 表存在
+// 时补 protocol_face 列（可空、无默认，存量行保持 NULL）与具名 CHECK（NULL
+// 放行，非空值限定 chat 域四面词表）。列/约束均先探测后补，重复执行零写入；
+// fresh 库两个分支自然跳过。
+const accountProtocolFaceDDL = `DO $$
+BEGIN
+  IF to_regclass('juhe_business.accounts') IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+        AND column_name = 'protocol_face'
+    ) THEN
+      ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS protocol_face text;
+    END IF;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint AS c
+      JOIN pg_class AS relation ON relation.oid = c.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+      WHERE namespace.nspname = 'juhe_business'
+        AND relation.relname = 'accounts'
+        AND c.conname = 'accounts_protocol_face_check'
+    ) THEN
+      EXECUTE 'ALTER TABLE juhe_business.accounts ADD CONSTRAINT accounts_protocol_face_check CHECK (protocol_face IN (''chat_completions'', ''responses'', ''messages'', ''generate_content''))';
+    END IF;
+  END IF;
+END
+$$`
+
+// accountProtocolFaceConstraintPresent 判定具名 CHECK 在位（Satisfied / Verify /
+// Apply 预判同一来源）。
+func accountProtocolFaceConstraintPresent(ctx context.Context, dsn string) (bool, error) {
+	value, err := sqlScalar(ctx, dsn,
+		`SELECT count(*) FROM pg_constraint AS c
+		 JOIN pg_class AS relation ON relation.oid = c.conrelid
+		 JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+		 WHERE namespace.nspname = 'juhe_business'
+		   AND relation.relname = 'accounts'
+		   AND c.contype = 'c'
+		   AND c.conname = $1`, accountProtocolFaceConstraint)
+	return value > 0, err
+}
+
+func accountProtocolFaceSatisfied(ctx context.Context, dsn string) (bool, error) {
+	present, err := columnExists(ctx, dsn, "juhe_business", "accounts", "protocol_face")
+	if err != nil || !present {
+		return false, err
+	}
+	return accountProtocolFaceConstraintPresent(ctx, dsn)
+}
+
+// applyAccountProtocolFace 幂等补列 + 补具名 CHECK（单条 DO 语句原子执行）。
+func applyAccountProtocolFace(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	present, err := columnExists(ctx, dsn, "juhe_business", "accounts", "protocol_face")
+	if err != nil {
+		return nil, err
+	}
+	constraintPresent, err := accountProtocolFaceConstraintPresent(ctx, dsn)
+	if err != nil {
+		return nil, err
+	}
+	if present && constraintPresent {
+		return upgradepipeline.Detail{"alreadyApplied": true}, nil
+	}
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, accountProtocolFaceDDL); err != nil {
+		return nil, fmt.Errorf("补 accounts.protocol_face 失败: %w", err)
+	}
+	return upgradepipeline.Detail{"columnAdded": !present, "constraintAdded": !constraintPresent}, nil
+}
+
+// verifyAccountProtocolFace 逐项给出可归因偏差（与 Satisfied 同源）。
+func verifyAccountProtocolFace(ctx context.Context, dsn string) error {
+	present, err := columnExists(ctx, dsn, "juhe_business", "accounts", "protocol_face")
+	if err != nil {
+		return err
+	}
+	if !present {
+		return errors.New("revision 40 协议面锁定未收敛：accounts.protocol_face 列缺失")
+	}
+	constraintPresent, err := accountProtocolFaceConstraintPresent(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	if !constraintPresent {
+		return fmt.Errorf("revision 40 协议面锁定未收敛：accounts 缺 CHECK 约束 %s", accountProtocolFaceConstraint)
+	}
+	return nil
+}
+
+// ---------- revision 41：账户协议单选（protocol_face 全表必填） ----------
+//
+// 账户协议单选与协议全名（PLAN-20261201T020000000Z，2026-12-01 用户裁决）：
+// 一个账户恰好一个协议，不存在「全部面」。accounts.protocol_face 全表
+// NOT NULL（4 个 chat 协议面 + 5 个域名面），chat 账户的 account_endpoint_modes
+// 与凭据 supported_endpoint_modes 影子恒等于所选协议的完整能力集，检查形态
+// 属于该集合。Destructive=true：face 回填、mode 收窄与 SET NOT NULL 不可
+// 回滚（旧二进制把 NULL 读作全部面、不认识五域 face 词表）；RequiredBeforeStartup=
+// true：新二进制写链必填 face，旧二进制写 NULL 会被 NOT NULL 拒绝，expand
+// blocked，必须 --phase=all 停写窗口执行，执行前必须完成可恢复备份。
+// Preflight 对全部账户（含软删除行）零写入硬校验：无法推导 face（无连接/
+// 多连接歧义/preset 不在 registry）、授权实例来源缺失或成环、face 词表外
+// 脏值、chat 行凭据解密失败、面能力集为空均阻断并给出脱敏失败清单。
+// Satisfied = 列存在 + NOT NULL + 具名九值约束 + 全表无 NULL；Verify 再逐
+// chat 账户复核 mode 集合、凭据影子与检查形态。fresh 库建表即目标形状
+// （accounts 表缺席视为 satisfied，与 rev40 的空库 adopt 同口径）。
+const accountSingleProtocolStepID = "account-single-protocol"
+
+// accountSingleProtocolDetail 把执行器报告映射为账本 detail（计数 + 失败数；
+// 失败明细只进错误文案，不含凭据）。
+func accountSingleProtocolDetail(report accountsingleprotocol.Report) upgradepipeline.Detail {
+	return upgradepipeline.Detail{
+		"scannedAccounts":            report.ScannedAccounts,
+		"facesBackfilled":            report.FacesBackfilled,
+		"instanceInherited":          report.InstanceInherited,
+		"modeRowsDeleted":            report.ModeRowsDeleted,
+		"modeRowsInserted":           report.ModeRowsInserted,
+		"credentialShadowsRewritten": report.CredentialShadowsRewritten,
+		"healthCheckModesMoved":      report.HealthCheckModesMoved,
+		"constraintRebuilt":          report.ConstraintRebuilt,
+		"notNullSet":                 report.NotNullSet,
+		"failures":                   len(report.Failures),
+	}
+}
+
+// accountSingleProtocolSatisfied 判定终态（结构判据 + 全表无 NULL；fresh 空库
+// 表缺席视为满足）。
+func accountSingleProtocolSatisfied(ctx context.Context, dsn string) (bool, error) {
+	db, err := openPG(dsn)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	return accountsingleprotocol.Satisfied(ctx, db)
+}
+
+// accountSingleProtocolPreflight 只读硬校验（零写入，fail-closed）。
+func accountSingleProtocolPreflight(ctx context.Context, dsn, secret string) error {
+	db, err := openPG(dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return accountsingleprotocol.Preflight(ctx, db, accountsingleprotocol.Options{Secret: secret})
+}
+
+// applyAccountSingleProtocol 单事务完成 face 回填、mode/凭据影子收窄、
+// 检查形态回落与 DDL 收敛；任一失败整体回滚并返回失败清单摘要。
+func applyAccountSingleProtocol(ctx context.Context, dsn, secret string) (upgradepipeline.Detail, error) {
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	report, err := accountsingleprotocol.Apply(ctx, db, accountsingleprotocol.Options{Secret: secret})
+	detail := accountSingleProtocolDetail(report)
+	if err != nil {
+		return detail, err
+	}
+	fmt.Fprintf(os.Stderr, "revision 41 账户协议单选：扫描 %d 个账户、回填 face %d（实例继承 %d）、删除 mode %d / 补齐 %d、改写凭据影子 %d、检查形态回落 %d、重建约束 %t、SET NOT NULL %t\n",
+		report.ScannedAccounts, report.FacesBackfilled, report.InstanceInherited,
+		report.ModeRowsDeleted, report.ModeRowsInserted, report.CredentialShadowsRewritten,
+		report.HealthCheckModesMoved, report.ConstraintRebuilt, report.NotNullSet)
+	return detail, nil
+}
+
+// verifyAccountSingleProtocol 逐项给出可归因偏差（结构 + 数据复核，零写入）。
+func verifyAccountSingleProtocol(ctx context.Context, dsn, secret string) error {
+	db, err := openPG(dsn)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return accountsingleprotocol.Verify(ctx, db, accountsingleprotocol.Options{Secret: secret})
+}
+
+// upgradeSteps 返回 27 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -3670,6 +3875,58 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return verifyAccountTypeDimensionRetirement(ctx, primaryDSN)
+			},
+		},
+		{
+			// 账户协议面选择改造（PLAN-20261130T145141056129Z，2026-11-30 用户
+			// 裁决）：accounts.protocol_face 加法列（NULL = 不锁定/全部面）。
+			// 纯加法、无数据步骤：不迁数据、不回填，存量行保持 NULL；ADD
+			// COLUMN 可空无默认是元数据级变更，可在线执行，故不标
+			// Destructive / RequiredBeforeStartup——旧二进制把 NULL 读作全部
+			// 面，回滚 = 二进制级。Satisfied/Verify 同源（列 + 具名 CHECK
+			// 在位）；fresh 建表与 ensure-schema 守卫 ALTER 已含同形，fresh
+			// 库 Satisfied 即真（adopt）。
+			Revision: 40, ID: accountProtocolFaceStepID,
+			Title:       "账户协议面锁定加法列（accounts.protocol_face，NULL = 全部面）",
+			Target:      upgradepipeline.TargetPrimary,
+			ImplVersion: 1,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return accountProtocolFaceSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyAccountProtocolFace(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyAccountProtocolFace(ctx, primaryDSN)
+			},
+		},
+		{
+			// 账户协议单选与协议全名（PLAN-20261201T020000000Z，2026-12-01 用户
+			// 裁决）：一个账户恰好一个协议，protocol_face 全表 NOT NULL。
+			// Destructive=true：face 回填、mode 收窄与 SET NOT NULL 不可回滚；
+			// RequiredBeforeStartup=true：新二进制写链必填 face、旧二进制写 NULL
+			// 会被 NOT NULL 拒绝，expand blocked，必须 --phase=all 停写窗口执行
+			// 并先完成可恢复备份。Preflight 对全部账户（含软删除行）零写入硬
+			// 校验推导能力；Satisfied 结构 + 无 NULL 短路 adopt；Verify 再做逐
+			// 账户 mode/凭据影子/检查形态复核。fresh 库建表即目标形状，accounts
+			// 表缺席在 Satisfied 中视为满足（与 rev40 空库 adopt 同口径）。
+			Revision: 41, ID: accountSingleProtocolStepID,
+			Title:                 "账户协议单选：protocol_face 全表必填（存量回填 + mode 收窄 + SET NOT NULL）",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			Preflight: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return accountSingleProtocolPreflight(ctx, primaryDSN, secret)
+			},
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return accountSingleProtocolSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyAccountSingleProtocol(ctx, primaryDSN, secret)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyAccountSingleProtocol(ctx, primaryDSN, secret)
 			},
 		},
 	}

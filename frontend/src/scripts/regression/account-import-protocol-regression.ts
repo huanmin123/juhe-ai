@@ -14,6 +14,7 @@ interface ImportTemplateAccount {
   ref?: string
   providerCode?: string
   protocolFamily?: string
+  protocolFace?: string
   capabilityDomain?: string
   baseUrl?: string
   type?: unknown
@@ -38,7 +39,7 @@ interface ImportTemplateDocument {
 const template = JSON.parse(importTemplate) as ImportTemplateDocument
 
 assertEqual(template.type, 'juhe-ai-account-import', '导入模板 type 必须保持当前协议')
-assertEqual(template.version, 3, '导入模板 version 必须升至 v3')
+assertEqual(template.version, 4, '导入模板 version 必须升至 v4（一个账户恰好一个协议）')
 assertEqual(template.proxies?.length, 1, '导入模板应继续包含代理 ref 示例')
 
 const accounts = template.accounts ?? []
@@ -53,11 +54,18 @@ for (const account of accounts) {
   assertTrue(typeof account.protocolFamily === 'string' && protocolFamilies.has(account.protocolFamily), `${label} protocolFamily 必须是 openai/anthropic/gemini/media`)
   assertTrue(typeof account.baseUrl === 'string' && account.baseUrl.trim() !== '', `${label} 必须显式填写 baseUrl`)
   assertFalse(account.baseUrl?.includes('/chat/completions') ?? false, `${label} baseUrl 不得包含具体接口路径`)
-  assertFalse(has(account, 'type'), `${label} v3 不再提交 type`)
-  assertFalse(has(account, 'providerProtocolProfileId'), `${label} v3 不再提交 providerProtocolProfileId`)
-  assertFalse(has(account, 'connections'), `${label} v3 不再提交 connections`)
-  assertFalse(has(account, 'healthCheckConnectionPresetCode'), `${label} v3 不再提交 healthCheckConnectionPresetCode`)
-  assertFalse(has(account, 'healthCheckEndpointMode'), `${label} v3 不再提交 healthCheckEndpointMode`)
+  assertFalse(has(account, 'type'), `${label} 不再提交 type`)
+  assertFalse(has(account, 'providerProtocolProfileId'), `${label} 不再提交 providerProtocolProfileId`)
+  assertFalse(has(account, 'connections'), `${label} 不再提交 connections`)
+  assertFalse(has(account, 'healthCheckConnectionPresetCode'), `${label} 不再提交 healthCheckConnectionPresetCode`)
+  assertFalse(has(account, 'healthCheckEndpointMode'), `${label} 不再提交 healthCheckEndpointMode`)
+  assertTrue(typeof account.protocolFace === 'string' && account.protocolFace.trim() !== '', `${label} v4 必须显式填写 protocolFace（一个账户恰好一个协议）`)
+  if (account.capabilityDomain && account.capabilityDomain !== 'chat') {
+    assertEqual(account.protocolFace, account.capabilityDomain, `${label} 五域 protocolFace 必须等于 capabilityDomain`)
+  } else {
+    const faceFamily = account.protocolFace === 'messages' ? 'anthropic' : account.protocolFace === 'generate_content' ? 'gemini' : 'openai'
+    assertEqual(account.protocolFamily, faceFamily, `${label} protocolFace 与 protocolFamily 映射必须一致`)
+  }
   assertTrue(typeof account.healthCheckModel === 'string' && account.healthCheckModel.trim() !== '', `${label} 必须显式填写 healthCheckModel`)
   assertTrue(Array.isArray(account.supportedModels) && account.supportedModels.length > 0, `${label} 必须显式填写 supportedModels`)
   const exactModels = (account.supportedModels as Array<{ model?: string; matchMode?: string }>)
@@ -94,20 +102,26 @@ assertEqual((sourceExampleBlock.match(/"models": "gpt-5\.2"/g) ?? []).length, 2,
 assertMatch(sourceExampleBlock, /models:\r?\n\s+- gpt-5\.2/, 'CLIProxyAPI 示例必须携带 models 列表')
 
 // ---- AI 提示词 ----
-assertMatch(aiConversionPrompt, /juhe-ai-account-import v3 JSON/, 'AI 提示词应要求输出 v3 导入协议 JSON')
-assertMatch(aiConversionPrompt, /version 固定为数字 3/, 'AI 提示词应固定 version 3')
+assertMatch(aiConversionPrompt, /juhe-ai-account-import v4 JSON/, 'AI 提示词应要求输出 v4 导入协议 JSON')
+assertMatch(aiConversionPrompt, /协议 v4/, 'AI 提示词应引用协议 Markdown v4')
+assertFalse(/v3 JSON/.test(aiConversionPrompt), 'AI 提示词不得再要求输出 v3')
 assertMatch(aiConversionPrompt, /协议文件优先于你的默认认知/, 'AI 提示词应保持协议优先约束')
 assertMatch(aiConversionPrompt, /只输出合法 JSON/, 'AI 提示词应继续禁止输出解释或 Markdown')
 assertMatch(aiConversionPrompt, /不要编造来源数据里不存在的 token/, 'AI 提示词应继续约束 token 不可编造')
 assertMatch(aiConversionPrompt, /pending_test 或 disabled/, 'AI 提示词应允许不确定账户导入为待检查或停用')
 assertMatch(aiConversionPrompt, /protocolFamily 只能是 openai、anthropic、gemini、media/, 'AI 提示词应说明协议族单选')
+assertMatch(aiConversionPrompt, /protocolFace 是该账户唯一的协议/, 'AI 提示词应说明 protocolFace 是账户唯一协议')
+assertMatch(aiConversionPrompt, /version 固定为数字 4/, 'AI 提示词应固定 version 4')
 assertMatch(aiConversionPrompt, /不要提交 providerProtocolProfileId、connections、endpointModes/, 'AI 提示词应禁止旧连接与端点形态字段')
 assertMatch(aiConversionPrompt, /OAuth 账户已退役/, 'AI 提示词应说明 OAuth 账户已退役')
 assertMatch(aiConversionPrompt, /跨协议映射（含 Responses -> Chat Completions）已退役，提交会被拒绝/, 'AI 提示词应说明 Responses 到 Chat 跨协议映射已退役')
 
 // ---- 协议 Markdown ----
-assertMatch(accountImportProtocolMarkdown, /# juhe-ai AI 账户导入协议 v3/, '协议 Markdown 标题应为 v3')
-assertMatch(accountImportProtocolMarkdown, /`version` \| 是 \| number \| 当前固定为 `3`/, '协议 Markdown 字段表应固定 version 3')
+assertMatch(accountImportProtocolMarkdown, /# juhe-ai AI 账户导入协议 v4/, '协议 Markdown 标题应为 v4')
+assertMatch(accountImportProtocolMarkdown, /`version` \| 是 \| number \| 当前固定为 `4`/, '协议 Markdown 字段表应固定 version 4')
+assertMatch(accountImportProtocolMarkdown, /`protocolFace` \| 对话域必填 \| string \|/, '协议 Markdown 必须把 protocolFace 暴露为对话域必填字段')
+assertMatch(accountImportProtocolMarkdown, /## v4 协议变更（不向后兼容）/, '协议 Markdown 应说明 v4 不向后兼容')
+assertFalse(/## v1\/v2 兼容读取/.test(accountImportProtocolMarkdown), '协议 Markdown 不得再宣称 v1/v2/v3 兼容读取')
 assertTrue(accountImportProtocolMarkdown.includes(importTemplate), '协议 Markdown 的完整示例应嵌入导入模板')
 assertMatch(accountImportProtocolMarkdown, /## 协议矩阵/, '协议 Markdown 应包含协议矩阵')
 assertMatch(accountImportProtocolMarkdown, /`protocolFamily` \| 是 \| string \| `openai`、`anthropic`、`gemini`、`media`/, '协议 Markdown 应把 protocolFamily 暴露为必填字段')
@@ -116,9 +130,8 @@ assertMatch(accountImportProtocolMarkdown, /`capabilityDomain` \| 五域必填 \
 assertFalse(/\| `type` \| 是 \| string \| `api_key`/.test(accountImportProtocolMarkdown), '协议 Markdown 不应再把 type 暴露为 v3 必填字段')
 assertFalse(/## connections 条目字段/.test(accountImportProtocolMarkdown), '协议 Markdown 不应再包含 connections 条目章节')
 assertFalse(/\| `healthCheckEndpointMode` \| 是 \|/.test(accountImportProtocolMarkdown), '协议 Markdown 不应再把 healthCheckEndpointMode 暴露为 v3 必填字段')
-assertMatch(accountImportProtocolMarkdown, /## v1\/v2 兼容读取/, '协议 Markdown 应说明 v1/v2 兼容读取边界')
 assertMatch(accountImportProtocolMarkdown, /OAuth 账户已退役/, '协议 Markdown 应明确 OAuth 账户已退役')
-assertMatch(accountImportProtocolMarkdown, /`type: "oauth"` 或 `type: "google_oauth"` 的旧行会被明确拒绝/, '协议 Markdown 应说明旧 OAuth 行被拒绝')
+assertMatch(accountImportProtocolMarkdown, /`type: "oauth"` \/ `type: "google_oauth"` 的行会被明确拒绝/, '协议 Markdown 应说明旧 OAuth 行被拒绝')
 assertMatch(accountImportProtocolMarkdown, /`credentials.api_key`（单个 Key）或 `credentials.api_keys`/, '协议 Markdown 应说明单 Key 与多 Key 凭据')
 assertMatch(accountImportProtocolMarkdown, /目录不是门禁/, '协议 Markdown 应说明目录不是门禁')
 assertMatch(accountImportProtocolMarkdown, /`modelMappings` 只做协议等价的账号模型别名/, '协议 Markdown 应说明 modelMappings 只做协议等价别名')
@@ -126,12 +139,15 @@ assertMatch(accountImportProtocolMarkdown, /不接受 `credentials\.anthropic_ve
 assertMatch(accountImportProtocolMarkdown, /`proxyRef` 和 `proxyProfileId` 不能同时填写/, '协议 Markdown 应继续说明代理字段互斥')
 
 // ---- 导入弹窗 UI 文案 ----
-assertMatch(importModalSource, /粘贴 juhe-ai-account-import v3 JSON/, '导入弹窗占位符应提示 v3 协议')
-assertMatch(importModalSource, /juhe-ai-account-import-v3-/, '协议 Markdown 下载文件名应带 v3')
+assertMatch(importModalSource, /粘贴 juhe-ai-account-import v4 JSON/, '导入弹窗占位符应提示 v4 协议')
+assertMatch(importModalSource, /只接受 juhe-ai-account-import v4 JSON/, '导入弹窗应声明只接受 v4')
+assertFalse(/兼容 v1\/v2/.test(importModalSource), '导入弹窗不得再宣称兼容 v1/v2/v3')
+assertMatch(importModalSource, /juhe-ai-account-import-v4-/, '协议 Markdown 下载文件名应带 v4')
+assertMatch(importModalSource, /accountIdentityProtocolText\(\{\s*protocolFace: item\.protocolFace/, '导入预览协议列应按条目 protocolFace 渲染，不凭协议族猜协议')
 assertMatch(importModalSource, /title: '协议', dataIndex: 'protocolFamily'/, '导入预览应展示协议列而不是类型列')
 assertFalse(/accountType/.test(importModalSource), '导入弹窗不应再引用 accountType')
 
-console.log('账户导入协议回归通过：v3 模板、AI 提示词与协议 Markdown 的字段/协议矩阵/OAuth 退场语义一致，模板账号通过协议族与健康检查同规则复算')
+console.log('账户导入协议回归通过：v4 模板、AI 提示词与协议 Markdown 的字段/协议矩阵/OAuth 退场语义一致，模板账号通过协议面与健康检查同规则复算')
 
 function has(record: Record<string, unknown> | object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(record, key)

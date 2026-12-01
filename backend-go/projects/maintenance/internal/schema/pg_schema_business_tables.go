@@ -635,6 +635,15 @@ $$`,
 		// 复合外键会让 fresh 库任何插入顺序都无法创建账户）；
 		// health_check_endpoint_mode CHECK 固定 §2.2 的 27 值（不得沿用旧
 		// 25 值）。
+		// revision 41 协议单选终态（账户协议单选与协议全名，
+		// PLAN-20261201T020000000Z）：一个账户恰好一个协议，
+		// accounts.protocol_face text NOT NULL CHECK 九值——chat 行落 4 个协议面
+		// （chat_completions / responses / messages / generate_content），五域行
+		// 落域名（video / audio / image / embedding / rerank），全表无 NULL。
+		// 列级内联 CHECK 的 PG 自动名 accounts_protocol_face_check 与
+		// revision 41 步骤重建的具名约束、ensure-schema 守卫 ALTER 同文同名
+		// （形状指纹对齐）。revision 40 的可空加法列只是本终态的过渡形状：
+		// 存量库由 revision 41 单事务回填 face、收窄 mode 并 SET NOT NULL。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS accounts (
@@ -682,6 +691,7 @@ $$`,
       temporary_unavailable_continuous_probe_enabled integer NOT NULL DEFAULT 1 CHECK (temporary_unavailable_continuous_probe_enabled IN (0, 1)),
       expedited_recovery_enabled integer NOT NULL DEFAULT 0 CHECK (expedited_recovery_enabled IN (0, 1)),
       capability_domain text NOT NULL DEFAULT 'chat' CHECK (capability_domain IN ('chat','video','audio','image','embedding','rerank')),
+      protocol_face text NOT NULL CHECK (protocol_face IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')),
       health_check_connection_id text,
       health_check_supported_model_id text,
       health_check_endpoint_mode text CHECK (health_check_endpoint_mode IN ('images_json', 'chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'message_token_counting', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse', 'count_tokens', 'embed_content', 'embeddings_json', 'rerank_json', 'audio_speech', 'audio_transcription_json', 'video_create', 'video_get', 'video_content', 'video_cancel', 'audio_job_create', 'audio_job_get', 'audio_job_content', 'audio_job_cancel', 'realtime_session')),
@@ -1849,6 +1859,19 @@ BEGIN
   END IF;
 END
 $$`,
+	},
+	{
+		// 协议单选终态的前置守卫（账户协议单选与协议全名，
+		// PLAN-20261201T020000000Z）：accounts.protocol_face 列的存量库守卫，
+		// 模式与 account-background-probe-pg-column 的 BUG-0305 守卫一致——
+		// CREATE TABLE 只救新库，存量 PG 库缺列时新版 gateway/jobs 形状契约校验
+		// fail-closed。本守卫只服务 pre-40 存量库抵达 upgrade：列保持可空（NOT
+		// NULL 由 revision 41 单事务在 face 回填后施加），列级 CHECK 限定九值
+		// 词表；PG 自动名 accounts_protocol_face_check 与 fresh 建表内联约束、
+		// revision 41 步骤重建的具名约束同文同名（形状指纹对齐）。
+		SchemaName: "juhe_business",
+		Source:     "account-protocol-face-pg-column",
+		SQL:        `ALTER TABLE accounts ADD COLUMN IF NOT EXISTS protocol_face text CHECK (protocol_face IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank'))`,
 	},
 	{
 		// 账户级后台自动探测总开关（AI账户后台自动探测总开关设计 §2）：

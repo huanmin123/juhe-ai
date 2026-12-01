@@ -37,6 +37,12 @@ const (
 	qwenOpenAIV1ProfileID            = accountscore.QwenOpenAIV1ProfileID
 	moonshotOpenAIV1ProfileID        = accountscore.MoonshotOpenAIV1ProfileID
 	moonshotAnthropicV1ProfileID     = accountscore.MoonshotAnthropicV1ProfileID
+	// 2026-12-01 协议面放宽批新档案（registry ProfileID 同值下沉）。
+	anthropicOpenAIV1ProfileID     = accountscore.AnthropicOpenAIV1ProfileID
+	qwenAnthropicV1ProfileID       = accountscore.QwenAnthropicV1ProfileID
+	volcengineAnthropicV1ProfileID = accountscore.VolcengineAnthropicV1ProfileID
+	minimaxChatOpenAIV1ProfileID   = accountscore.MinimaxChatOpenAIV1ProfileID
+	minimaxAnthropicV1ProfileID    = accountscore.MinimaxAnthropicV1ProfileID
 	anthropicProviderCode            = accountscore.AnthropicProviderCode
 	geminiProviderCode               = accountscore.GeminiProviderCode
 	anthropicProtocolCodeConstant    = accountscore.AnthropicProtocolCode
@@ -54,6 +60,10 @@ const (
 
 var openAIChatEndpointModes = accountscore.OpenAIChatEndpointModes
 var openAIResponsesEndpointModes = accountscore.OpenAIResponsesEndpointModes
+// openAIResponsesEndpointModeSet 是 responses 对的收敛集别名（2026-12-01 放
+// 宽批：glm/ark 档案的 responses opt-in 收敛与 anthropic OpenAI 兼容层收敛
+// 共用，禁止散落字面量）。
+var openAIResponsesEndpointModeSet = accountscore.StringSet(openAIResponsesEndpointModes)
 var anthropicEndpointModeValues = accountscore.AnthropicEndpointModeValues
 var geminiEndpointModeValues = accountscore.GeminiEndpointModeValues
 var openAIChatEndpointModeSet = accountscore.StringSet(openAIChatEndpointModes)
@@ -364,12 +374,26 @@ var providerAccountCredentialDrivers = []credentialDriver{
 		normalizeForWrite: normalizeDeepSeekEndpointModesForWrite,
 	},
 	{
+		// 2026-12-01 协议面放宽批：anthropic 一族两档——本家 Anthropic
+		// Messages（anthropic 协议）与官方 OpenAI SDK 兼容层
+		// profile_anthropic_openai_v1（openai 协议，Bearer 由 openai 协议
+		// 认证链天然承接）。档案精确匹配，不用 unpinned 通配（一族多档，
+		// 同 deepseek/glm 先例）。
 		id: "anthropic",
 		supportsContext: func(c endpointModeDefaultContext) bool {
-			return normalizeProviderToken(c.providerCode) == anthropicProviderCode &&
-				isAnthropicProtocolProfileOf(c.predicate())
+			if normalizeProviderToken(c.providerCode) != anthropicProviderCode {
+				return false
+			}
+			if isAnthropicProtocolProfileOf(c.predicate()) {
+				return true
+			}
+			return isOpenAIProtocolProfileOf(c.predicate()) &&
+				profileMatches(c.providerProtocolProfileID, anthropicOpenAIV1ProfileID)
 		},
 		normalizeForWrite: func(value optionalValue, c endpointModeDefaultContext) ([]string, error) {
+			if isOpenAIProtocolProfileOf(c.predicate()) {
+				return normalizeAnthropicOpenAICompatEndpointModesForWrite(value, c)
+			}
 			return normalizeAnthropicEndpointModesForWrite(value, c)
 		},
 	},
@@ -397,41 +421,67 @@ var providerAccountCredentialDrivers = []credentialDriver{
 		normalizeForWrite: normalizeGLMEndpointModesForWrite,
 	},
 	{
-		// M3 媒体供应商（契约 §8）：minimax 唯一档案 profile_minimax_openai_v1
-		//（openai 协议、API Key）。词表只放媒体 token——词表缺失会让管理面
-		// 账户创建报「供应商协议档案未注册接口能力归一化：minimax」。
+		// M3 媒体供应商（契约 §8）+ 2026-12-01 协议面放宽批：minimax 一族
+		// 三档——媒体 profile_minimax_openai_v1（audio_speech/video_*，历史
+		// 档案名保留）、对话 OpenAI 面 profile_minimax_chat_openai_v1（chat
+		// 对 + responses 对，api.minimax.cn/v1）与 Anthropic 兼容
+		// profile_minimax_anthropic_v1（Messages + count_tokens 三值，
+		// api.minimax.cn/anthropic/v1）。词表缺失会让管理面账户创建报
+		// 「供应商协议档案未注册接口能力归一化：minimax」。媒体档案保留
+		// unpinned 通配（存量媒体账户档案为空），对话/Anthropic 档精确匹配。
 		id: "minimax",
 		supportsContext: func(c endpointModeDefaultContext) bool {
-			return isMinimaxProviderCodeToken(c.providerCode) &&
-				isOpenAIProtocolProfileOf(c.predicate()) &&
-				profileUnpinnedMatches(c.providerProtocolProfileID, minimaxOpenAIV1ProfileID)
+			if !isMinimaxProviderCodeToken(c.providerCode) {
+				return false
+			}
+			if isAnthropicProtocolProfileOf(c.predicate()) {
+				return profileMatches(c.providerProtocolProfileID, minimaxAnthropicV1ProfileID)
+			}
+			if isOpenAIProtocolProfileOf(c.predicate()) {
+				return profileUnpinnedMatches(c.providerProtocolProfileID, minimaxOpenAIV1ProfileID) ||
+					profileMatches(c.providerProtocolProfileID, minimaxChatOpenAIV1ProfileID)
+			}
+			return false
 		},
 		normalizeForWrite: normalizeMinimaxEndpointModesForWrite,
 	},
 	{
-		// M3 媒体供应商（契约 §9.1）：volcengine 唯一档案
-		// profile_volcengine_openai_v1（openai 协议、API Key）。词表收
-		// chat 对（对话批）+ 视频/语音 token——词表缺失会让管理面账户创建报
-		// 「供应商协议档案未注册接口能力归一化：volcengine」（同 minimax 结构
-		// 先例）。
+		// M3 媒体供应商（契约 §9.1）+ 2026-12-01 协议面放宽批：volcengine 两档
+		// ——ark profile_volcengine_openai_v1（chat 对 + responses 对 + 视频/
+		// 语音/图像/长转写）与方舟 Anthropic 兼容 profile_volcengine_anthropic_v1
+		//（/api/compatible/v1，Messages + count_tokens 三值）。词表缺失会让
+		// 管理面账户创建报「供应商协议档案未注册接口能力归一化：volcengine」
+		//（同 minimax 结构先例）。openspeech 档案是纯音频域（endpoint modes
+		// 已退役），不经本 driver。
 		id: "volcengine",
 		supportsContext: func(c endpointModeDefaultContext) bool {
-			return isVolcengineProviderCodeToken(c.providerCode) &&
-				isOpenAIProtocolProfileOf(c.predicate()) &&
+			if !isVolcengineProviderCodeToken(c.providerCode) {
+				return false
+			}
+			if isAnthropicProtocolProfileOf(c.predicate()) {
+				return profileMatches(c.providerProtocolProfileID, volcengineAnthropicV1ProfileID)
+			}
+			return isOpenAIProtocolProfileOf(c.predicate()) &&
 				profileUnpinnedMatches(c.providerProtocolProfileID, volcengineOpenAIV1ProfileID)
 		},
 		normalizeForWrite: normalizeVolcengineEndpointModesForWrite,
 	},
 	{
-		// M3 媒体供应商（契约 §10.1/§10.2）：qwen 唯一档案
-		// profile_qwen_openai_v1（openai 协议、API Key）。词表收 chat 对
-		//（对话批）+ 媒体 token（video_* 四值 + M3f audio_job_* 长转写四值）
-		// ——词表缺失会让管理面账户创建报「供应商协议档案未注册接口能力归一
-		// 化：qwen」（同 minimax/volcengine 结构先例）。
+		// M3 媒体供应商（契约 §10.1/§10.2）+ 2026-12-01 协议面放宽批：qwen
+		// 两档——DashScope profile_qwen_openai_v1（chat 对 + responses 对 +
+		// 媒体/向量/重排 token）与百炼 Anthropic 兼容 profile_qwen_anthropic_v1
+		//（/apps/anthropic/v1，Messages 两值，无 count_tokens 证据）。词表
+		// 缺失会让管理面账户创建报「供应商协议档案未注册接口能力归一化：
+		// qwen」（同 minimax/volcengine 结构先例）。
 		id: "qwen",
 		supportsContext: func(c endpointModeDefaultContext) bool {
-			return isQwenProviderCodeToken(c.providerCode) &&
-				isOpenAIProtocolProfileOf(c.predicate()) &&
+			if !isQwenProviderCodeToken(c.providerCode) {
+				return false
+			}
+			if isAnthropicProtocolProfileOf(c.predicate()) {
+				return profileMatches(c.providerProtocolProfileID, qwenAnthropicV1ProfileID)
+			}
+			return isOpenAIProtocolProfileOf(c.predicate()) &&
 				profileUnpinnedMatches(c.providerProtocolProfileID, qwenOpenAIV1ProfileID)
 		},
 		normalizeForWrite: normalizeQwenEndpointModesForWrite,
@@ -537,24 +587,78 @@ func normalizeGLMEndpointModesForWrite(value optionalValue, context endpointMode
 	for _, mode := range modes {
 		// M6 语音透传（契约 §7.2）：audio_speech / audio_transcription_json
 		// 与 openai 族共享 token，glm 账户 opt-in 声明（官方通用根端点）。
-		if !openAIChatEndpointModeSet[mode] && !glmVideoEndpointModeSet[mode] && !glmSpeechEndpointModeSet[mode] {
+		// 2026-12-01 放宽批：responses 对 opt-in（GLM /api/v1/responses，
+		// 出站 origin 特判在 chain driver）。
+		if !openAIChatEndpointModeSet[mode] && !openAIResponsesEndpointModeSet[mode] && !glmVideoEndpointModeSet[mode] && !glmSpeechEndpointModeSet[mode] {
 			unsupported = append(unsupported, mode)
 		}
 	}
 	if len(unsupported) > 0 {
-		return nil, fmt.Errorf("智谱 GLM 账户上游接口能力只支持 对话补全 (JSON)、对话补全 (Streaming)、视频生成端点 (video_*) 或同步音频端点 (audio_speech/audio_transcription_json)：%s",
+		return nil, fmt.Errorf("智谱 GLM 账户上游接口能力只支持 对话补全 (JSON)、对话补全 (Streaming)、Responses API (JSON/Streaming)、视频生成端点 (video_*) 或同步音频端点 (audio_speech/audio_transcription_json)：%s",
 			strings.Join(unsupported, ", "))
 	}
 	return modes, nil
 }
 
-// normalizeMinimaxEndpointModesForWrite 是 minimax 媒体档案的写侧归一化
-// （M3，契约 §8；沿 glm driver 结构）：值域校验用 openai 族词表（audio_
-// speech/video_* 是跨协议共享 token），再收敛到 minimax 媒体集——chat/
-// responses 等对话模式对 minimax 账户报错（档案 Capabilities 只声明媒体，
-// MiniMax 聊天端点非 OpenAI Chat 形态）。默认集 audio_speech（TTS 健康检查
-// 面）；video_* opt-in。
+// normalizeAnthropicOpenAICompatEndpointModesForWrite 是 anthropic OpenAI
+// SDK 兼容层（profile_anthropic_openai_v1，2026-12-01 放宽批）的写侧归一化
+//（沿 minimax/volcengine provider 收敛结构）：官方文档仅 core chat
+// completions，收敛 chat 对——responses/images/audio/video 等家族 token
+// 显式报错；缺省键经 optOrDefault 落 chat 对（DefaultOpenAIEndpointModes 的
+// 四值缺省若直接进入会在收敛处误伤缺省键）。
+func normalizeAnthropicOpenAICompatEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
+	pinned := context
+	pinned.providerCode = anthropicProviderCode
+	modes, err := normalizeOpenAIEndpointModesForWrite(optOrDefault(value, openAIChatEndpointModes), pinned)
+	if err != nil {
+		return nil, err
+	}
+	unsupported := []string{}
+	for _, mode := range modes {
+		if !openAIChatEndpointModeSet[mode] {
+			unsupported = append(unsupported, mode)
+		}
+	}
+	if len(unsupported) > 0 {
+		return nil, fmt.Errorf("Anthropic OpenAI 兼容账户上游接口能力只支持对话补全端点 (chat)：%s",
+			strings.Join(unsupported, ", "))
+	}
+	return modes, nil
+}
+
+// normalizeMinimaxEndpointModesForWrite 是 minimax 三档案的写侧归一化（M3
+// 契约 §8 + 2026-12-01 放宽批对话两档）：Anthropic 兼容档（官方含
+// count_tokens）走家族三值；对话 OpenAI 档（profile_minimax_chat_openai_v1）
+// 收敛 chat 对 + responses 对；媒体档案（profile_minimax_openai_v1 / 空档案
+// 存量行）维持媒体集——chat/responses 等对话模式对媒体账户报错（「MiniMax
+// 聊天端点非 OpenAI Chat 形态」的旧断言已被官方 api.minimax.cn 文档证伪，
+// 对话能力由对话档案承接，媒体档案语义不变）。媒体档案缺省集 audio_speech
+//（TTS 健康检查面）；video_* opt-in。
 func normalizeMinimaxEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
+	if isAnthropicProtocolProfileOf(context.predicate()) || (normalizeProviderToken(context.protocolCode) == "" && profileMatches(context.providerProtocolProfileID, minimaxAnthropicV1ProfileID)) {
+		pinned := context
+		pinned.providerCode = minimaxProviderCode
+		return normalizeAnthropicEndpointModesForWrite(value, pinned)
+	}
+	if profileMatches(context.providerProtocolProfileID, minimaxChatOpenAIV1ProfileID) {
+		pinned := context
+		pinned.providerCode = minimaxProviderCode
+		modes, err := normalizeOpenAIEndpointModesForWrite(value, pinned)
+		if err != nil {
+			return nil, err
+		}
+		unsupported := []string{}
+		for _, mode := range modes {
+			if !openAIChatEndpointModeSet[mode] && !openAIResponsesEndpointModeSet[mode] {
+				unsupported = append(unsupported, mode)
+			}
+		}
+		if len(unsupported) > 0 {
+			return nil, fmt.Errorf("MiniMax 对话账户上游接口能力只支持对话补全端点 (chat) 或 Responses 端点 (responses)：%s",
+				strings.Join(unsupported, ", "))
+		}
+		return modes, nil
+	}
 	pinned := context
 	pinned.providerCode = minimaxProviderCode
 	modes, err := normalizeOpenAIEndpointModesForWrite(optOrDefault(value, []string{"audio_speech"}), pinned)
@@ -574,16 +678,20 @@ func normalizeMinimaxEndpointModesForWrite(value optionalValue, context endpoint
 	return modes, nil
 }
 
-// normalizeVolcengineEndpointModesForWrite 是 volcengine 档案的写侧归一化
-// （M3，契约 §9.1 + M6 TTS §9.2 + 对话批 chat + 2026-10-17 图像域开通；沿
-// minimax driver 结构）：值域校验用 openai 族词表（chat 对/video_*/audio_
-// speech/images_json 是跨协议共享 token），再收敛到 volcengine 集——
-// responses_json/responses_sse 等模式对 volcengine 账户报错（档案
-// Capabilities 声明 chat+视频+语音+图像，无原生 Responses 面）。chat 对
-// opt-in 可勾选（豆包对话 /api/v3/chat/completions）；images_json opt-in
-// 可勾选（豆包 seedream 系 /api/v3/images/generations）；写侧缺省集
+// normalizeVolcengineEndpointModesForWrite 是 volcengine 两档案的写侧归一化
+// （M3 契约 §9.1 + M6 TTS §9.2 + 对话批 chat + 2026-10-17 图像域开通 +
+// 2026-12-01 放宽批；沿 minimax driver 结构）：Anthropic 兼容档
+//（profile_volcengine_anthropic_v1，官方含 count_tokens）走家族三值；ark 档
+// 值域校验用 openai 族词表（chat 对/video_*/audio_speech/images_json 是跨
+// 协议共享 token），再收敛到 ark 集 + responses 对（方舟 /api/v3/responses
+// opt-in 可勾选）——images 之外的未登记模式仍显式报错。写侧缺省集
 // video_get（只读任务查询，零费用档）不变。
 func normalizeVolcengineEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
+	if isAnthropicProtocolProfileOf(context.predicate()) || (normalizeProviderToken(context.protocolCode) == "" && profileMatches(context.providerProtocolProfileID, volcengineAnthropicV1ProfileID)) {
+		pinned := context
+		pinned.providerCode = volcengineProviderCode
+		return normalizeAnthropicEndpointModesForWrite(value, pinned)
+	}
 	pinned := context
 	pinned.providerCode = volcengineProviderCode
 	modes, err := normalizeOpenAIEndpointModesForWrite(optOrDefault(value, []string{"video_get"}), pinned)
@@ -592,26 +700,48 @@ func normalizeVolcengineEndpointModesForWrite(value optionalValue, context endpo
 	}
 	unsupported := []string{}
 	for _, mode := range modes {
-		if !volcengineEndpointModeSet[mode] {
+		if !volcengineEndpointModeSet[mode] && !openAIResponsesEndpointModeSet[mode] {
 			unsupported = append(unsupported, mode)
 		}
 	}
 	if len(unsupported) > 0 {
-		return nil, fmt.Errorf("火山方舟账户上游接口能力只支持对话补全端点 (chat)、视频生成端点 (video_*)、语音合成端点 (audio_speech)、图像生成端点 (images_json) 或长转写任务端点 (audio_job_*)：%s",
+		return nil, fmt.Errorf("火山方舟账户上游接口能力只支持对话补全端点 (chat)、Responses 端点 (responses)、视频生成端点 (video_*)、语音合成端点 (audio_speech)、图像生成端点 (images_json) 或长转写任务端点 (audio_job_*)：%s",
 			strings.Join(unsupported, ", "))
 	}
 	return modes, nil
 }
 
-// normalizeQwenEndpointModesForWrite 是 qwen 档案的写侧归一化（M3 第五批，
-// 契约 §10.1 + 对话批 chat；沿 volcengine driver 结构）：值域校验用 openai
-// 族词表（chat 对/video_* / audio_job_* 是跨协议共享 token），再收敛到 qwen
-// 集（chat 对 + video_* 视频四值 + M3f audio_job_* 长转写四值，契约 §10.2）
-// ——responses_json/audio_speech 等模式对 qwen 账户报错（档案 Capabilities
-// 声明 chat+视频+长转写，无原生 Responses 面且 CosyVoice TTS 未回填）。
-// chat 对 opt-in 可勾选（qwen 对话 /compatible-mode/v1/chat/completions）；
-// 默认集 video_get（只读任务查询，零费用档）不变。
+// normalizeQwenEndpointModesForWrite 是 qwen 两档案的写侧归一化（M3 第五批
+// 契约 §10.1 + 对话批 chat + 2026-12-01 放宽批；沿 moonshot 双面 driver
+// 结构）：Anthropic 兼容档（profile_qwen_anthropic_v1，/apps/anthropic，无
+// count_tokens 证据）收敛 Messages 两值；DashScope 档值域校验用 openai 族
+// 词表（chat 对 + responses 对/video_*/audio_job_* 跨协议共享 token），再
+// 收敛到 qwen 集（QwenEndpointModeValues 含 responses 对——兼容模式
+// /compatible-mode/v1/responses 与 chat 同前缀）——audio_speech 等未登记
+// 模式仍显式报错（CosyVoice TTS 未回填）。写侧缺省集 video_get（只读任务
+// 查询，零费用档）不变。
 func normalizeQwenEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
+	if isAnthropicProtocolProfileOf(context.predicate()) || (normalizeProviderToken(context.protocolCode) == "" && profileMatches(context.providerProtocolProfileID, qwenAnthropicV1ProfileID)) {
+		pinned := context
+		pinned.providerCode = qwenProviderCode
+		pinned.providerProtocolProfileID = qwenAnthropicV1ProfileID
+		modes, err := normalizeAnthropicEndpointModesForWrite(value, pinned)
+		if err != nil {
+			return nil, err
+		}
+		anthropicMessagesModes := accountscore.StringSet(accountscore.AnthropicMessagesEndpointModeValues)
+		unsupported := []string{}
+		for _, mode := range modes {
+			if !anthropicMessagesModes[mode] {
+				unsupported = append(unsupported, mode)
+			}
+		}
+		if len(unsupported) > 0 {
+			return nil, fmt.Errorf("通义百炼 Anthropic 账户上游接口能力只支持 Messages API (JSON) 或 Messages API (Streaming)：%s",
+				strings.Join(unsupported, ", "))
+		}
+		return modes, nil
+	}
 	pinned := context
 	pinned.providerCode = qwenProviderCode
 	modes, err := normalizeEndpointModeList(
@@ -634,7 +764,7 @@ func normalizeQwenEndpointModesForWrite(value optionalValue, context endpointMod
 		}
 	}
 	if len(unsupported) > 0 {
-		return nil, fmt.Errorf("通义百炼账户上游接口能力只支持对话补全端点 (chat)、视频生成端点 (video_*)、向量端点 (embeddings_json)、重排端点 (rerank_json) 或长音频转写端点 (audio_job_*)：%s",
+		return nil, fmt.Errorf("通义百炼账户上游接口能力只支持对话补全端点 (chat)、Responses 端点 (responses)、视频生成端点 (video_*)、向量端点 (embeddings_json)、重排端点 (rerank_json) 或长音频转写端点 (audio_job_*)：%s",
 			strings.Join(unsupported, ", "))
 	}
 	return modes, nil
@@ -751,35 +881,13 @@ func normalizeEndpointModesForWrite(value optionalValue, context endpointModeDef
 	return driver.normalizeForWrite(value, context)
 }
 
-// ---- compatibility asserts (batch + write paths) ----
-
-// assertOpenAIEndpointModesCompatible 校验 openai 族声明集与客户端兼容性：
-// OAuth 退场后只剩 Codex Responses 兼容约束（Codex 账户必须启用
-// Responses Streaming）。
-func assertOpenAIEndpointModesCompatible(modes []string, clientCompatibility string) error {
-	if clientCompatibility == "codex_responses" && !containsString(modes, "responses_sse") {
-		return errors.New("Codex Responses 账户上游接口能力必须启用 Responses API (Streaming)")
-	}
-	return nil
-}
-
-// assertAnthropicEndpointModesCompatible 校验 anthropic 族声明集。
-func assertAnthropicEndpointModesCompatible(modes []string) error {
-	known := stringSet(anthropicEndpointModeValues)
-	unsupported := []string{}
-	for _, mode := range modes {
-		if !known[mode] {
-			unsupported = append(unsupported, mode)
-		}
-	}
-	if len(unsupported) > 0 {
-		return fmt.Errorf("Anthropic 账户上游接口能力不支持：%s", strings.Join(unsupported, ", "))
-	}
-	if !containsString(modes, "messages_json") && !containsString(modes, "messages_sse") {
-		return errors.New("Anthropic 账户上游接口能力必须至少启用 Messages API (JSON) 或 Messages API (Streaming)")
-	}
-	return nil
-}
+// ---- compatibility asserts (write paths) ----
+//
+// 协议单选（2026-12-01）后 chat 域声明集恒为所选协议的完整能力集
+// （contracts.ProtocolFaceModes，init 已校验 ⊆ AllowedModes），openai 族的
+// Codex Responses 收窄断言与 anthropic 族的词表/主形态断言随之退役：
+// 前者与单协议矛盾（gpt Chat Completions 账户按定义不含 responses_sse），
+// 后者对面能力集恒真。只保留 gemini 原生族的写侧声明断言。
 
 // assertGeminiEndpointModesCompatible 校验 gemini 原生族声明集。
 func assertGeminiEndpointModesCompatible(modes []string) error {
@@ -799,21 +907,6 @@ func assertGeminiEndpointModesCompatible(modes []string) error {
 		}
 	}
 	return errors.New("Gemini 账户上游接口能力必须至少启用 generateContent、streamGenerateContent 或 Interactions")
-}
-
-// assertEndpointModesCompatible 按协议面分派的批量/写入兼容断言，未知协议
-// 族直通（legacy hybrid token 的整段豁免门已随 §555 终态扫描拆除）。
-func assertEndpointModesCompatible(providerCode, clientCompatibility string, profile protocolPredicateInput, modes []string) error {
-	if isAnthropicProtocolProfileOf(profile) {
-		return assertAnthropicEndpointModesCompatible(modes)
-	}
-	if isOpenAIProtocolProfileOf(profile) {
-		return assertOpenAIEndpointModesCompatible(modes, clientCompatibility)
-	}
-	if isGeminiProtocolProfileOf(profile) {
-		return assertGeminiEndpointModesCompatible(modes)
-	}
-	return nil
 }
 
 // ---- health check endpoint mode (account-health-check-endpoint-mode.ts) ----

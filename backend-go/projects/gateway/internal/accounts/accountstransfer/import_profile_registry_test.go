@@ -70,17 +70,19 @@ func TestImportProviderProfileDerivesFromRegistry(t *testing.T) {
 }
 
 // TestResolveImportAccountConnectionSinglePreset 钉住「协议唯一入口」：
-// v3 包由 protocolFamily + capabilityDomain 唯一解析 preset；旧包显式
+// v4 包 chat 行由 protocolFace（必填）映射协议族，再由协议族 +
+// capabilityDomain 唯一解析 preset，面必须属于该 preset 声明面；显式
 // connectionPresetCode 必须属于该供应商×能力域的 registry 组合，且协议族
 // 与 protocolFamily 一致——端点形态由 preset 自动派生，入参不再携带连接
-// 集合或健康检查连接。
+// 集合或健康检查连接。五域协议 = 域名。
 func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 	providers := map[string]*ImportProvider{"glm": {code: "glm", enabled: true}}
 
-	t.Run("v3 protocolFamily 唯一解析 preset", func(t *testing.T) {
+	t.Run("v4 protocolFace 映射协议族并唯一解析 preset", func(t *testing.T) {
 		source := &NormalizedImportAccount{
 			providerCode:     "glm",
 			protocolFamily:   "anthropic",
+			protocolFace:     "messages",
 			capabilityDomain: accountscore.CapabilityDomainChat,
 		}
 		resolveImportAccountConnection(source, providers)
@@ -94,6 +96,7 @@ func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 		openAI := &NormalizedImportAccount{
 			providerCode:     "glm",
 			protocolFamily:   "openai",
+			protocolFace:     "responses",
 			capabilityDomain: accountscore.CapabilityDomainChat,
 		}
 		resolveImportAccountConnection(openAI, providers)
@@ -103,6 +106,110 @@ func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 		if openAI.protocolCode != "openai" || openAI.protocolVersion != "v1" {
 			t.Fatalf("协议对应读 registry surface：%s/%s", openAI.protocolCode, openAI.protocolVersion)
 		}
+		// protocolFamily 省略时由面映射协议族。
+		faceOnly := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFace:     "messages",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+		}
+		resolveImportAccountConnection(faceOnly, providers)
+		if faceOnly.protocolFamily != "anthropic" || faceOnly.connectionPreset != "glm_coding_anthropic_v1" {
+			t.Fatalf("面单独提交应映射协议族并解析 preset：%s/%s", faceOnly.protocolFamily, faceOnly.connectionPreset)
+		}
+	})
+
+	t.Run("chat 行 protocolFace 必填", func(t *testing.T) {
+		messages := []string{}
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFamily:   "anthropic",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(source, providers)
+		if len(messages) != 1 || !strings.Contains(messages[0], "protocolFace 必填") {
+			t.Fatalf("chat 行缺协议必须报错：%v", messages)
+		}
+	})
+
+	t.Run("protocolFace 与 protocolFamily 不一致 / 面不属于 preset 报错", func(t *testing.T) {
+		messages := []string{}
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFamily:   "anthropic",
+			protocolFace:     "chat_completions",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(source, providers)
+		if len(messages) != 1 || !strings.Contains(messages[0], "不一致") {
+			t.Fatalf("面与协议族不一致必须报错：%v", messages)
+		}
+
+		messages = []string{}
+		undeclared := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFace:     "generate_content",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(undeclared, providers)
+		if len(messages) != 1 || !strings.Contains(messages[0], "不可用") {
+			t.Fatalf("面映射的协议族在该供应商不可用必须报错：%v", messages)
+		}
+
+		messages = []string{}
+		bogus := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFace:     "bogus",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(bogus, providers)
+		if len(messages) != 1 || !strings.Contains(messages[0], "不是合法协议") {
+			t.Fatalf("词表外的面必须报错：%v", messages)
+		}
+
+		// xai_openai_v1 未声明 Responses：面不属于 preset 报错。
+		messages = []string{}
+		xaiProviders := map[string]*ImportProvider{"xai": {code: "xai", enabled: true}}
+		undeclaredFace := &NormalizedImportAccount{
+			providerCode:     "xai",
+			protocolFace:     "responses",
+			capabilityDomain: accountscore.CapabilityDomainChat,
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(undeclaredFace, xaiProviders)
+		if len(messages) != 1 || !strings.Contains(messages[0], "不属于供应商 xai 的协议档案 xai_openai_v1") {
+			t.Fatalf("面不属于 preset 声明面必须报错：%v", messages)
+		}
+	})
+
+	t.Run("五域协议 = 域名", func(t *testing.T) {
+		messages := []string{}
+		source := &NormalizedImportAccount{
+			providerCode:     "glm",
+			capabilityDomain: "video",
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(source, providers)
+		if source.protocolFace != "video" || source.connectionPreset != "glm_general_openai_v1" {
+			t.Fatalf("五域应落域名并按域解析 preset：%q/%q", source.protocolFace, source.connectionPreset)
+		}
+		if len(messages) != 0 {
+			t.Fatalf("五域不应产生错误：%v", messages)
+		}
+		messages = []string{}
+		mismatch := &NormalizedImportAccount{
+			providerCode:     "glm",
+			protocolFace:     "chat_completions",
+			capabilityDomain: "video",
+			Messages:         &messages,
+		}
+		resolveImportAccountConnection(mismatch, providers)
+		if len(messages) != 1 || !strings.Contains(messages[0], "与能力域 video 不一致") {
+			t.Fatalf("五域提交非域名面必须报错：%v", messages)
+		}
 	})
 
 	t.Run("旧包显式 preset 与 protocolFamily 不一致报错", func(t *testing.T) {
@@ -110,6 +217,7 @@ func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 		source := &NormalizedImportAccount{
 			providerCode:     "glm",
 			protocolFamily:   "anthropic",
+			protocolFace:     "messages",
 			connectionPreset: "glm_general_openai_v1",
 			capabilityDomain: accountscore.CapabilityDomainChat,
 			Messages:         &messages,
@@ -125,6 +233,7 @@ func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 		messages := []string{}
 		source := &NormalizedImportAccount{
 			providerCode:     "glm",
+			protocolFace:     "chat_completions",
 			connectionPreset: "gpt_openai_v1",
 			capabilityDomain: accountscore.CapabilityDomainChat,
 			Messages:         &messages,
@@ -141,6 +250,7 @@ func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 		source := &NormalizedImportAccount{
 			providerCode:     "glm",
 			protocolFamily:   "anthropic",
+			protocolFace:     "messages",
 			connectionPreset: "glm_coding_anthropic_v1",
 			capabilityDomain: accountscore.CapabilityDomainChat,
 			Messages:         &messages,

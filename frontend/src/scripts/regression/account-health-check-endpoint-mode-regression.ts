@@ -80,6 +80,18 @@ const healthCheckFieldSource = readFileSync(
 )
 assert.doesNotMatch(healthCheckFieldSource, /healthCheckEndpointMode|accountTestEndpointModesForModel|imageOnlyModel/, '检查模型字段不得再提供检查协议选择或只读形态分支')
 assert.doesNotMatch(healthCheckFieldSource, /检查协议|请求形态/, '检查模型字段不得再展示检查协议/请求形态文案')
+// 2026-11-30 协议面选择：两列网格从检查模型字段上移到凭据段，检查模型字段只保留
+// 自身 a-form-item；协议字段占网格右列，连接测试账户回退为 Base URL 上方全宽行。
+assert.doesNotMatch(healthCheckFieldSource, /health-check-config-grid/, '检查模型字段不得再自带两列网格容器（已上移到 AccountApiKeySection）')
+const apiKeySectionSource = readFileSync(
+  new URL('../../views/accounts/AccountApiKeySection.vue', import.meta.url),
+  'utf8'
+)
+assert.match(apiKeySectionSource, /<div v-if="!connectionTest" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountProtocolField/, '凭据段两列网格必须承载检查模型与协议字段')
+assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest"/, '连接测试账户必须在网格外回退为独立协议行')
+assert.match(apiKeySectionSource, /@select-protocol-choice="\$emit\('select-protocol-choice', \$event\)"/, '协议面选择事件必须从凭据段上抛')
+assert.match(apiKeySectionSource, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/, '两列网格保持既有两列布局')
+assert.match(apiKeySectionSource, /@media \(max-width: 768px\)[\s\S]*?\.health-check-config-grid[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/, '移动端沿用既有 ≤768px 单列断点（不新增断点）')
 
 for (const relativePath of [
   '../../views/accounts/accountSavePayload.ts',

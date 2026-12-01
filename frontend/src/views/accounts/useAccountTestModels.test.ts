@@ -359,3 +359,63 @@ describe('useAccountTestModels 草稿测试选项', () => {
     expect(testForm.model).toBe('claude-opus-4')
   })
 })
+
+describe('useAccountTestModels 测试形态按协议收窄（单协议，2026-12-01）', () => {
+  it('已保存 Responses 账户首开形态只在协议内，凭据影子里的其他协议形态被过滤', () => {
+    const { hook, testForm } = setupTestModels()
+    hook.initializeSavedAccountTestOptions({
+      ...savedAccountListItem({
+        protocolFace: 'responses',
+        healthCheckEndpointMode: 'responses_sse' as AccountListItem['healthCheckEndpointMode']
+      }),
+      // 列表 DTO 不携带凭据；这里模拟详情行带凭据影子（supported_endpoint_modes）。
+      credentials: {
+        supported_endpoint_modes: ['chat_json', 'chat_sse', 'responses_json', 'responses_sse']
+      }
+    } as AccountListItem)
+    expect(hook.testEndpointModes.value).toEqual(['responses_sse', 'responses_json'])
+    expect(testForm.testEndpointMode).toBe('responses_sse')
+    expect(hook.testModelOptions.value[0]?.testEndpointModes).toEqual(['responses_sse', 'responses_json'])
+  })
+
+  it('Responses 草稿合并远程选项后不越出所选协议，远程候选的越界形态一并过滤', async () => {
+    accountsTestDraftOptions.mockResolvedValueOnce([
+      { id: 'gpt-5.6-sol', name: 'GPT 5.6 Sol', testEndpointModes: ['chat_json', 'responses_sse'] },
+      { id: 'gpt-5.6-mini', name: 'Mini', testEndpointModes: ['chat_sse', 'chat_json', 'responses_json'] }
+    ])
+    const { hook, testForm } = setupTestModels()
+    const payload = { ...draftPayloadFixture(), protocolFace: 'responses' }
+    hook.initializeDraftTestOptions(
+      draftAccountListItem({ protocolFace: 'responses' }),
+      payload,
+      'gpt-5.6-sol',
+      ['chat_sse', 'responses_sse'],
+      'create'
+    )
+    await hook.loadDraftTestModelOptions()
+    expect(hook.testModelOptions.value).toEqual([
+      { label: 'gpt-5.6-sol', value: 'gpt-5.6-sol', testEndpointModes: ['responses_sse'] },
+      { label: 'Mini', value: 'gpt-5.6-mini', testEndpointModes: ['responses_json'] }
+    ])
+    expect(hook.testEndpointModes.value).toEqual(['responses_sse'])
+    expect(testForm.testEndpointMode).toBe('responses_sse')
+  })
+
+  it('草稿无协议值时保持原有合并口径（兼容夹具/旧数据）', async () => {
+    accountsTestDraftOptions.mockResolvedValueOnce([
+      { id: 'gpt-5.6-sol', name: 'GPT 5.6 Sol', testEndpointModes: ['responses_sse'] }
+    ])
+    const { hook } = setupTestModels()
+    hook.initializeDraftTestOptions(
+      draftAccountListItem(),
+      draftPayloadFixture(),
+      'gpt-5.6-sol',
+      ['chat_sse'],
+      'create'
+    )
+    await hook.loadDraftTestModelOptions()
+    expect(hook.testModelOptions.value).toEqual([
+      { label: 'gpt-5.6-sol', value: 'gpt-5.6-sol', testEndpointModes: ['chat_sse', 'responses_sse'] }
+    ])
+  })
+})

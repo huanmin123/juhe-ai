@@ -63,6 +63,14 @@ const (
 	// MoonshotOpenAIV1ProfileID 是 Kimi OpenAI Chat + Responses 面的档案
 	//（2026-11-30 Kimi 接入批，capabilityallowed.go 能力矩阵复用）。
 	MoonshotOpenAIV1ProfileID = "profile_moonshot_openai_v1"
+	// 2026-12-01 协议面放宽批新档案（registry ProfileID 同值）：anthropic
+	// OpenAI SDK 兼容层 chat 档（Bearer 由 openai 协议认证链天然承接）、
+	// 百炼/方舟/minimax 的 Anthropic 兼容档与 minimax 对话 OpenAI 档。
+	AnthropicOpenAIV1ProfileID     = "profile_anthropic_openai_v1"
+	QwenAnthropicV1ProfileID       = "profile_qwen_anthropic_v1"
+	VolcengineAnthropicV1ProfileID = "profile_volcengine_anthropic_v1"
+	MinimaxChatOpenAIV1ProfileID   = "profile_minimax_chat_openai_v1"
+	MinimaxAnthropicV1ProfileID    = "profile_minimax_anthropic_v1"
 )
 
 // AnthropicMessagesEndpointModeValues 是 anthropic 族 pin 档案（deepseek/glm
@@ -108,13 +116,14 @@ var (
 		"images_json",
 	}
 	// QwenEndpointModeValues 是 qwen 档案可声明的全部端点模式（M3 §10.1 +
-	// M3f 长音频 §10.2 + 对话批 chat + 2026-11-20 向量/重排批）：chat 对 +
-	// video_* 四值 + audio_job_* 四值 + embeddings_json / rerank_json
-	//（DashScope 兼容模式 /compatible-mode/v1/embeddings 与 text-rerank 服务；
-	// CosyVoice TTS 未回填不收录 audio_speech）。全部 opt-in；默认集
-	// video_get（零费用档）。
+	// M3f 长音频 §10.2 + 对话批 chat + 2026-11-20 向量/重排批 + 2026-12-01
+	// 协议面放宽批 responses 对——官方兼容模式 /compatible-mode/v1/responses
+	// 与 chat 同前缀）：chat 对 + responses 对 + video_* 四值 + audio_job_*
+	// 四值 + embeddings_json / rerank_json（DashScope 兼容模式
+	// /compatible-mode/v1/embeddings 与 text-rerank 服务；CosyVoice TTS 未回填
+	// 不收录 audio_speech）。全部 opt-in；默认集 video_get（零费用档）。
 	QwenEndpointModeValues = []string{
-		"chat_json", "chat_sse",
+		"chat_json", "chat_sse", "responses_json", "responses_sse",
 		"video_create", "video_get", "video_content", "video_cancel",
 		"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel",
 		"embeddings_json", "rerank_json",
@@ -276,24 +285,31 @@ type ModeDefaultContext struct {
 }
 
 // DefaultOpenAIEndpointModes mirrors defaultOpenAIEndpointModes. API Key
-// defaults stay the four chat/responses modes (OpenAIDefaultEndpointModes) —
-// images_json is expressible but opt-in, never a default.
+// defaults stay the four chat/responses modes (OpenAIDefaultEndpointModes) for
+// vendors with a declared Responses face — images_json is expressible but
+// opt-in, never a default. 2026-11-30 协议面改造批按保守口径把 xai/deepseek
+// 收窄为 chat 对；2026-12-01 官方文档放宽批 deepseek/glm 与 contracts 词表
+// 同源回四值（deepseek /responses、GLM /api/v1/responses），xai/gemini 维持
+// chat 对（xai 无官方 Responses 证据，gemini responses 属 gpt 兼容面）。
 func DefaultOpenAIEndpointModes(input ModeDefaultContext) []string {
 	providerCode := NormalizeProviderToken(input.ProviderCode)
 	switch providerCode {
-	case GptVendorCode, DeepSeekProviderCode:
-		return append([]string{}, OpenAIDefaultEndpointModes...)
-	case GlmProviderCode, GeminiProviderCode:
+	case GeminiProviderCode, XaiProviderCode:
 		return append([]string{}, OpenAIChatEndpointModes...)
 	}
 	return append([]string{}, OpenAIDefaultEndpointModes...)
 }
 
-// DefaultAnthropicEndpointModes mirrors defaultAnthropicEndpointModes.
+// DefaultAnthropicEndpointModes mirrors defaultAnthropicEndpointModes。无
+// count_tokens 证据的 Anthropic 兼容档（deepseek/glm coding/qwen anthropic）
+// pin Messages 两值；官方提供 count_tokens 的档（anthropic 本家、volcengine/
+// minimax anthropic 兼容、moonshot anthropic 按 Kimi 接入设计两值）按各自
+// 证据收敛。
 func DefaultAnthropicEndpointModes(input ModeDefaultContext) []string {
 	if input.ProviderProtocolProfileID == DeepSeekAnthropicV1ProfileID ||
 		input.ProviderProtocolProfileID == GlmCodingAnthropicV1ProfileID ||
-		input.ProviderProtocolProfileID == MoonshotAnthropicV1ProfileID {
+		input.ProviderProtocolProfileID == MoonshotAnthropicV1ProfileID ||
+		input.ProviderProtocolProfileID == QwenAnthropicV1ProfileID {
 		return append([]string{}, AnthropicMessagesEndpointModeValues...)
 	}
 	return append([]string{}, AnthropicEndpointModeValues...)

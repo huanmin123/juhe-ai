@@ -121,6 +121,15 @@
       show-icon
       type="info"
     />
+    <!-- 连接测试账户没有检查模型可占右列：协议退化为 Base URL 上方的独立全宽行。 -->
+    <AccountProtocolField
+      v-if="connectionTest"
+      :editing="editing"
+      :form="form"
+      :provider="selectedProvider"
+      :selected-profile="selectedProtocolProfile"
+      @select-protocol-choice="$emit('select-protocol-choice', $event)"
+    />
     <a-form-item required>
       <template #label>
         <span class="base-url-label">Base URL</span>
@@ -189,15 +198,23 @@
         该供应商在此域暂无可用目录模型
       </div>
     </a-form-item>
-    <AccountHealthCheckModelField
-      v-if="!connectionTest"
-      :editing="editing"
-      :form="form"
-      :model-options="modelOptions"
-      :models-loading="modelsLoading"
-      :protocol-code="protocolCode"
-      :protocol-version="protocolVersion"
-    />
+    <div v-if="!connectionTest" class="health-check-config-grid">
+      <AccountHealthCheckModelField
+        :editing="editing"
+        :form="form"
+        :model-options="modelOptions"
+        :models-loading="modelsLoading"
+        :protocol-code="protocolCode"
+        :protocol-version="protocolVersion"
+      />
+      <AccountProtocolField
+        :editing="editing"
+        :form="form"
+        :provider="selectedProvider"
+        :selected-profile="selectedProtocolProfile"
+        @select-protocol-choice="$emit('select-protocol-choice', $event)"
+      />
+    </div>
   </section>
 </template>
 
@@ -206,7 +223,7 @@ import { DeleteOutlined, HolderOutlined, PlusOutlined, QuestionCircleOutlined, R
 import { computed, ref, watch } from 'vue'
 
 import { formatDateTime } from '@/shared/formatters'
-import type { AccountApiKeyRuntimeDetail, AccountApiKeyRuntimeStatus } from '@/types/domain'
+import type { AccountApiKeyRuntimeDetail, AccountApiKeyRuntimeStatus, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { followBaseUrlAccountName } from './accountNameSuggestion'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
@@ -214,6 +231,7 @@ import { normalizedAccountApiKeys } from './accountCredentials'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
 import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
 import AccountNameField from './AccountNameField.vue'
+import AccountProtocolField from './AccountProtocolField.vue'
 import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 
 const props = withDefaults(defineProps<{
@@ -234,6 +252,10 @@ const props = withDefaults(defineProps<{
   protocolVersion?: string
   /** 当前选择的上游供应商代码（anthropic/gpt/glm 等），决定 Base URL 帮助展示哪家供应商的说明。 */
   providerCode?: string
+  /** 当前供应商完整定义（协议面选项来自其启用档案的协议面声明）。 */
+  selectedProvider?: ProviderDefinition
+  /** 当前解析出的协议档案（协议面的当前值/只读文案来源）。 */
+  selectedProtocolProfile?: ProviderProtocolProfileDefinition
   title: string
 }>(), {
 })
@@ -243,6 +265,7 @@ defineEmits<{
   (event: 'model-options-open', open: boolean): void
   (event: 'model-options-search', value: string): void
   (event: 'refresh-models'): void
+  (event: 'select-protocol-choice', choice: { profileId: string; face: string }): void
 }>()
 
 // Base URL 帮助只展示当前供应商相关的填写说明（示例取该供应商的默认 Base URL），
@@ -638,6 +661,18 @@ function uniqueNonEmptyStrings(values: string[]): string[] {
 
 .api-key-batch-delete-button {
   padding-inline: 0;
+}
+
+.health-check-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
+@media (max-width: 768px) {
+  .health-check-config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .supported-models-label {

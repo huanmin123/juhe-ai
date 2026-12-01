@@ -217,7 +217,12 @@ import (
 // 694→692：revision 38 目标 schema 最后一批收敛（设计 §9.11）——
 // juhe_business -2（protocols / protocol_endpoint_families 两张旧表各一条
 // CREATE 删除；accounts 列收敛是 CREATE TABLE 文本原位改写不另计语句）。
-const goldenPostgresSchemaStatementCount = 692
+// 692→693：revision 40 账户协议面锁定加法批（账户协议面选择改造）——
+// juhe_business +1（account-protocol-face-pg-column 幂等 ALTER；accounts
+// 建表 DDL 原位加 protocol_face 列与内联四面 CHECK，不另计语句）。
+// revision 41 协议单选终态只原位改写 accounts 建表内联 CHECK 词表（四面→
+// 九值 + NOT NULL）与守卫 ALTER 词表，语句数不变（693）。
+const goldenPostgresSchemaStatementCount = 693
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -306,8 +311,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 402→404：2026-11-28 视频素材 URL 批 +2（external_url 幂等 ADD COLUMN
 	// 与 category CHECK 重建 DO 块）。
 	// 404→402：revision 38 收敛批 -2（protocols / protocol_endpoint_families
-	// 两张旧表 CREATE 删除）。
-	"juhe_business": 402,
+	// 两张旧表 CREATE 删除）。402→403：revision 40 账户协议面锁定加法批 +1
+	// （account-protocol-face-pg-column 幂等 ALTER；建表 DDL 原位加列不另计
+	// 语句）。revision 41 协议单选终态只原位改写列/约束词表，语句数不变。
+	"juhe_business": 403,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -477,8 +484,11 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// returned_at/returned_by 两条幂等 ADD COLUMN 撤销）。
 	// 120→124：revision 35 视频工作台对四个既有表执行加法 ALTER。
 	// 124→125：2026-11-28 视频素材 URL 批 +1（playground_video_assets.external_url）。
-	if alterColumns != 129 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 129", alterColumns)
+	// 125→129：revision 36 之后各加法批累计（历史注释未逐条登记）；
+	// 129→130：revision 40 协议面锁定批 +1（accounts.protocol_face 幂等
+	// ALTER；revision 41 只原位改写守卫词表，不增删语句）。
+	if alterColumns != 130 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 130", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。
@@ -718,6 +728,41 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 		if !strings.Contains(DirtyTriggersStatementRev39SQL, fragment) {
 			t.Fatalf("revision 39 dirty trigger text must keep %s", fragment)
 		}
+	}
+}
+
+// TestPostgresAccountsProtocolFaceColumn pins revision 41 协议单选终态
+// （账户协议单选与协议全名）：accounts.protocol_face NOT NULL + 九值 CHECK
+// （4 个 chat 协议面 + 5 个域名面），fresh 建表内联声明与 ensure-schema 存量
+// 库守卫 ALTER 同词表。约束采用列级内联形态，PG 自动名
+// accounts_protocol_face_check；revision 41 步骤重建的具名约束必须同名同
+// 定义（fresh 与迁移库形状指纹对齐），由 cmd/juhe-ai-maintenance 的注册表
+// golden 钉住常量值。守卫列保持可空——NOT NULL 由 revision 41 在 face 回填
+// 后施加（pre-40 存量库抵达 upgrade 的过渡形状）。
+func TestPostgresAccountsProtocolFaceColumn(t *testing.T) {
+	const faceVocabulary = "('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')"
+	const columnDDL = "protocol_face text NOT NULL CHECK (protocol_face IN " + faceVocabulary + ")"
+	const guardColumnDDL = "protocol_face text CHECK (protocol_face IN " + faceVocabulary + ")"
+	var createAccounts, guard string
+	for _, statement := range postgresSchemaStatements {
+		switch {
+		case statement.Source == "business" && strings.Contains(statement.SQL, "CREATE TABLE IF NOT EXISTS accounts ("):
+			createAccounts = statement.SQL
+		case statement.Source == "account-protocol-face-pg-column":
+			guard = statement.SQL
+		}
+	}
+	if createAccounts == "" || guard == "" {
+		t.Fatal("missing accounts CREATE TABLE or account-protocol-face-pg-column statement")
+	}
+	if !strings.Contains(createAccounts, columnDDL) {
+		t.Fatalf("accounts CREATE TABLE must declare protocol_face NOT NULL with the nine-face CHECK: %.400s", createAccounts)
+	}
+	if !strings.Contains(guard, "ADD COLUMN IF NOT EXISTS "+guardColumnDDL) {
+		t.Fatalf("account-protocol-face-pg-column must add protocol_face idempotently with the same nine-face CHECK: %s", guard)
+	}
+	if strings.Contains(guard, "NOT NULL") {
+		t.Fatal("ensure-schema 守卫列必须保持可空：NOT NULL 由 revision 41 回填后施加")
 	}
 }
 

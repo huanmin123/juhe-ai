@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import type { AccountSummary, AccountUsageSummary } from '@/types/domain'
 import {
   accountClientCompatibilityText,
@@ -13,9 +14,14 @@ import {
 } from '../../views/accounts/accountBasicFormatters'
 import {
   accountDisplayName as facadeAccountDisplayName,
-  accountProtocolFamilyText,
   isAuthorizedAccount
 } from '../../views/accounts/accountFormatters'
+import {
+  accountIdentityProtocolText,
+  accountIdentityProtocolTextForAccount,
+  accountProtocolChoiceOptions,
+  accountProtocolFaceLabel
+} from '../../views/accounts/accountProtocolFaces'
 import { accountMenuItems, canBatchEditAccount } from '../../views/accounts/accountRules'
 import {
   accountClientCompatibilityCapabilities,
@@ -47,10 +53,83 @@ const authorizedAccount = accountFixture({
   lastUsedAt: '2026-06-16T00:00:00.000Z'
 })
 
-assertEqual(accountProtocolFamilyText('openai'), 'OpenAI', 'OpenAI 协议族文案应固定')
-assertEqual(accountProtocolFamilyText('anthropic'), 'Anthropic', 'Anthropic 协议族文案应固定')
-assertEqual(accountProtocolFamilyText('gemini'), 'Gemini', 'Gemini 协议族文案应固定')
-assertEqual(accountProtocolFamilyText('media'), '媒体', '媒体协议族文案应固定')
+// 2026-12-01 协议单选词表：UI 不把 OpenAI / Anthropic / Gemini / 媒体当协议名；
+// 协议名固定为全名 Chat Completions / Responses / Messages / Gemini GenerateContent，
+// 五域静态显示能力域中文名；一个账户恰好一个协议，账户行 protocolFace 是身份
+// 文案唯一来源（缺值即「协议未知」，不回退档案声明面）。
+assertEqual(accountProtocolFaceLabel({ code: 'chat_completions', label: 'Chat Completions' }), 'Chat Completions', 'Chat Completions 协议名应固定')
+assertEqual(accountProtocolFaceLabel({ code: 'responses', label: 'Responses' }), 'Responses', 'Responses 协议名应固定')
+assertEqual(accountProtocolFaceLabel({ code: 'messages', label: 'Messages' }), 'Messages', 'Messages 协议名应固定')
+assertEqual(accountProtocolFaceLabel({ code: 'generate_content', label: 'Gemini GenerateContent' }), 'Gemini GenerateContent', 'Gemini GenerateContent 协议名应固定')
+assertEqual(accountProtocolFaceLabel({ code: 'chat_completions', label: 'Chat' }), 'Chat', '投影 label 优先于本地词表')
+assertEqual(accountProtocolFaceLabel({ code: 'generate_content', label: '' }), 'Gemini GenerateContent', '投影缺 label 时按面 code 回退本地协议全名')
+const gptProfile = testProfileById(TEST_PROFILE_IDS.gpt)
+assertEqual(
+  accountIdentityProtocolText({ protocolFace: 'responses', capabilityDomain: 'chat' }),
+  'Responses',
+  '账户协议为 Responses 时身份文案只显示该协议全名'
+)
+assertEqual(
+  accountIdentityProtocolText({ protocolFace: 'chat_completions', capabilityDomain: 'chat' }),
+  'Chat Completions',
+  '账户协议为 Chat Completions 时身份文案显示协议全名'
+)
+assertEqual(
+  accountIdentityProtocolText({ protocolFace: 'messages', capabilityDomain: 'chat' }),
+  'Messages',
+  'Anthropic 协议身份文案必须是 Messages，不得回退协议族名'
+)
+assertEqual(
+  accountIdentityProtocolText({ protocolFace: '', capabilityDomain: 'chat' }),
+  '协议未知',
+  '账户缺协议值必须显示「协议未知」，不得回退档案声明面或协议族名'
+)
+assertEqual(
+  accountIdentityProtocolText({ protocolFace: '', capabilityDomain: 'video' }),
+  '视频',
+  '五域身份文案必须是能力域中文名'
+)
+assertEqual(
+  accountIdentityProtocolText({ protocolFace: 'unknown_face', capabilityDomain: 'chat' }),
+  '协议未知',
+  '词表外的协议值必须显示「协议未知」，绝不回退协议族名'
+)
+assertEqual(
+  accountIdentityProtocolTextForAccount(accountFixture({
+    providerCode: 'gpt',
+    providerProtocolProfileId: 'profile_gpt_openai_v1',
+    protocolFamily: 'openai',
+    protocolFace: 'responses'
+  })),
+  'Responses',
+  '列表行按历史 profile_* 身份也能解析档案声明面并显示锁定面'
+)
+assertEqual(
+  accountIdentityProtocolTextForAccount(accountFixture({
+    providerCode: 'gpt',
+    providerProtocolProfileId: 'profile_gpt_openai_v1',
+    protocolFamily: 'openai'
+  })),
+  '协议未知',
+  '列表行缺协议值时必须显示「协议未知」（rev41 后 protocol_face 全表非空）'
+)
+assert.deepEqual(
+  accountProtocolChoiceOptions({
+    profiles: [gptProfile],
+    defaultProfileId: gptProfile.id,
+    capabilityDomain: 'chat'
+  }).map((option) => option.label),
+  ['Chat Completions', 'Responses'],
+  '多面档案选项必须按 Chat Completions→Responses 逐面列出，没有「全部」组合项与「仅」前缀'
+)
+assert.deepEqual(
+  accountProtocolChoiceOptions({
+    profiles: testProviderDefinitions().find((provider) => provider.code === 'xai')?.protocolProfiles ?? [],
+    capabilityDomain: 'chat'
+  }).map((option) => option.label),
+  ['Chat Completions'],
+  '单面档案选项必须直接显示协议全名'
+)
 assertEqual(accountClientCompatibilityText('codex_responses'), 'Codex Responses', 'Codex 兼容文案应保持不变')
 assertEqual(accountClientCompatibilityText('openai_standard'), 'OpenAI-compatible', 'OpenAI-compatible 兼容文案应保持不变')
 assertEqual(accountClientCompatibilityText(), 'OpenAI-compatible', '空客户端兼容应按 OpenAI-compatible 展示')
@@ -100,7 +179,7 @@ assertEqual(canBatchEditAccount(apiKeyAccount), true, '自有 API Key 账户应�
 
 assertEqual(accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'xai', protocolFamily: 'openai', supportedEndpointModes: ['responses_json', 'responses_sse'] })).join(','), 'openai_standard,codex_responses', 'xAI OpenAI 协议账户应支持 OpenAI-compatible 与 Codex Responses 客户端兼容')
 assertEqual(effectiveAccountTestClientCompatibility(accountFixture({ providerCode: 'xai', protocolFamily: 'openai' }), 'account_default'), 'openai_standard', 'xAI 测试请求应保持 OpenAI-compatible')
-assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai) }).join(','), 'chat_json,chat_sse,responses_json,responses_sse', 'xAI 投影默认集应包含 Chat 与 Responses')
+assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai) }).join(','), 'chat_json,chat_sse', 'xAI 投影词表已收窄为 Chat 对（Responses 面退役）')
 assertEqual(
   accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'anthropic', protocolFamily: 'anthropic', protocolCode: 'anthropic', protocolVersion: 'v1' })).join(','),
   'anthropic_native,claude_code',
@@ -129,7 +208,7 @@ assertEqual(
     clientCompatibility: 'codex_responses'
   }).join(','),
   'chat_json,chat_sse,responses_json,responses_sse',
-  'DeepSeek Codex bridge 账号默认集应取自投影的 chat 可声明集（Chat Completions + Responses）'
+  'DeepSeek 投影词表已按官方文档放宽批恢复 Chat + Responses 双面（账户落库仍只取所选单面）；Codex bridge 只保留客户端兼容标记'
 )
 assertEqual(
   profileSupportsCodexResponsesChatBridge({
@@ -146,7 +225,7 @@ assertEqual(
   'P5c2：GLM 默认档案取 registry 默认标记（coding OpenAI 档），不是字典序第一的 Anthropic 档'
 )
 
-console.log('账户基础 formatter 回归通过：协议族文案、授权展示、到期优先级、排序、客户端兼容门与默认档案均符合预期')
+console.log('账户基础 formatter 回归通过：协议全名文案、授权展示、到期优先级、排序、客户端兼容门与默认档案均符合预期')
 
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {

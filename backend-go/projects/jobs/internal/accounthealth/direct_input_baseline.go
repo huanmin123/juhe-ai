@@ -26,16 +26,18 @@ import (
 // directInputBaselineConnectionPresetCodes mirrors direct_input_reader.go 的
 // J1 preset 白名单（供应商解耦：旧 provider code 白名单换轴为健康检查连接的
 // connection_preset_code 值域，两处字面量必须同步演化）。共享对话 preset
-// （含 Kimi 两个档案）之上追加 volcengine_ark/qwen_dashscope（仅 chat 生成
-// 形态）。基线播种按 EXISTS 判定，比候选 SQL 的「health-check 优先」单连接
-// 解析略宽——设计上无害（为暂不符合条件的账户预置版本行免二次迁移），最终
-// 资格仍由读取器运行时过滤。
-var directInputBaselineConnectionPresetCodes = [13]string{
+// （含 Kimi 两个档案）之上追加 J1 扩展：volcengine_ark/qwen_dashscope 与
+// 2026-12-01 官方文档放宽批的 5 个对话档（仅 chat 生成形态）。基线播种按
+// EXISTS 判定，比候选 SQL 的「health-check 优先」单连接解析略宽——设计上
+// 无害（为暂不符合条件的账户预置版本行免二次迁移），最终资格仍由读取器
+// 运行时过滤。
+var directInputBaselineConnectionPresetCodes = [18]string{
 	"gpt_openai_v1", "xai_openai_v1", "deepseek_openai_v1", "deepseek_anthropic_v1",
-	"anthropic_v1", "glm_general_openai_v1", "glm_coding_anthropic_v1",
+	"anthropic_v1", "anthropic_openai_v1", "glm_general_openai_v1", "glm_coding_anthropic_v1",
 	"gemini_openai_chat_v1beta", "gemini_native_v1beta",
 	"moonshot_openai_v1", "moonshot_anthropic_v1",
-	"volcengine_ark", "qwen_dashscope",
+	"volcengine_ark", "volcengine_anthropic_v1", "qwen_dashscope", "qwen_anthropic_v1",
+	"minimax_openai_v1", "minimax_anthropic_v1",
 }
 
 // directInputBaselineAccountTypes 已随账户类型维度删除（PLAN-20261130T030430596Z）：

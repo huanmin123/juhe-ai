@@ -74,7 +74,7 @@ func TestW9ABusinessSchemaContract(t *testing.T) {
 // TestW9ABusinessSchemaFrozenEntries freezes the contract version and a
 // set of load-bearing table entries that Gateway owners depend on.
 func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
-	if BusinessSchemaVersion != "business-postgres-gateway-v29" {
+	if BusinessSchemaVersion != "business-postgres-gateway-v31" {
 		t.Fatalf("schema version drifted: %q", BusinessSchemaVersion)
 	}
 	for _, table := range []string{
@@ -126,6 +126,7 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 	// v28 冻结（revision 38，设计 §9.11）：protocol_code / protocol_version 两
 	// 列退役（协议身份由连接 registry surface 派生），type 更名 account_type。
 	// v29 冻结（revision 39）：账户类型维度与 OAuth 派生列整体退役。
+	// v30 冻结（revision 40）：账户协议面锁定加法列 protocol_face（NULL = 全部面）。
 	for _, retired := range []string{
 		"provider_code", "provider_protocol_profile_id", "client_compatibility", "health_check_model",
 		"protocol_code", "protocol_version", "type",
@@ -137,7 +138,7 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 			}
 		}
 	}
-	for _, required := range []string{"vendor_code", "connection_driver_code", "health_check_connection_id", "health_check_supported_model_id"} {
+	for _, required := range []string{"vendor_code", "connection_driver_code", "protocol_face", "health_check_connection_id", "health_check_supported_model_id"} {
 		if !containsString(accounts.Columns, required) {
 			t.Fatalf("accounts column %s missing from contract", required)
 		}

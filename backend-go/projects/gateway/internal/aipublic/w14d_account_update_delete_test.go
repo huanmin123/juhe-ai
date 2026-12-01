@@ -52,7 +52,9 @@ func TestW14dAccountUpdatePatchSurface(t *testing.T) {
 		 FROM juhe_business.account_connections ac WHERE ac.account_id = $1`, accountID).Scan(&connBaseURL, &connPreset, &connModes); err != nil {
 		t.Fatalf("read connection row: %v", err)
 	}
-	if connBaseURL != "https://b.example" || connPreset != "gpt_openai_v1" || connModes != "chat_json,chat_sse,responses_json,responses_sse" {
+	// 2026-12-01 协议单选：未提交 protocolFace 的公开新建取 preset 首个声明协议
+	// （gpt = Chat Completions），连接面 = 该协议能力集，不再播种 Responses 对。
+	if connBaseURL != "https://b.example" || connPreset != "gpt_openai_v1" || connModes != "chat_json,chat_sse" {
 		t.Fatalf("connection row after update: url=%q preset=%q modes=%q", connBaseURL, connPreset, connModes)
 	}
 

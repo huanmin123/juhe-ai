@@ -343,10 +343,15 @@ type accountAddBody struct {
 	// vendor × chat 域 registry 首个协议族。
 	ProtocolFamily    string
 	HasProtocolFamily bool
-	Name              string
-	BaseURL           string
-	APIKey            string
-	SupportedModels   *[]string
+	// ProtocolFace 是账户协议（一个账户恰好一个协议）：chat_completions /
+	// responses / messages / generate_content，必须属于该 vendor × 协议族档案
+	// 声明的面。缺省（空串）由创建链取该 preset 声明的首个协议，与管理面
+	// 创建同源；显式提交空白按字符串校验拒绝。
+	ProtocolFace    string
+	Name            string
+	BaseURL         string
+	APIKey          string
+	SupportedModels *[]string
 	// SupportedPatterns 是公开创建面的 prefix 支持项（带星原名数组，§11.5）：
 	// 可省略（缺省空）；与 supportedModels 合并后的最终集合非空且 ≥1 exact。
 	SupportedPatterns *[]string
@@ -371,7 +376,7 @@ type accountAddBody struct {
 
 func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 	allowed := []string{"targetUsername", "targetDisplayName", "targetGroupName", "providerCode",
-		"providerProtocolProfileId", "protocolFamily", "name", "baseUrl", "apiKey", "supportedModels",
+		"providerProtocolProfileId", "protocolFamily", "protocolFace", "name", "baseUrl", "apiKey", "supportedModels",
 		"supportedPatterns",
 		"status", "concurrencyLimit", "rpmLimit", "priority", "availabilitySchedule", "notes",
 		"healthCheckModel", "backgroundProbeEnabled"}
@@ -419,6 +424,16 @@ func parseAccountAddBody(body map[string]any) (*accountAddBody, string) {
 		if family != nil {
 			parsed.ProtocolFamily, parsed.HasProtocolFamily = strings.ToLower(*family), true
 		}
+	}
+	// 协议（2026-12-01 用户裁决：一个账户恰好一个协议，不存在「全部面」）：
+	// 显式提交时交给创建链按面校验（面 → 协议族、必须 ∈ 该 preset 声明面），
+	// 缺省由创建链取该 preset 声明的首个协议（与管理面创建同源，恒落单面）。
+	protocolFace, issue := optionalTrimmedBody(body, "protocolFace", 1, 40)
+	if issue != "" {
+		return nil, issue
+	}
+	if protocolFace != nil {
+		parsed.ProtocolFace = strings.ToLower(*protocolFace)
 	}
 	name, issue := requiredTrimmedBody(body, "name", 1, 120)
 	if issue != "" {
@@ -565,7 +580,11 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, err.Error())
 		return
 	}
-	family, err := publicResolveProtocolFamily(parsed.ProviderCode, parsed.ProtocolFamily, parsed.ProfileID)
+	// 协议显式提交且未指定协议族/档案时按协议反推协议族（与创建载荷同口径）；
+	// 显式 protocolFamily / providerProtocolProfileId 仍是主选择器，与协议映射
+	// 不一致由创建链 400「协议无效」。
+	family, err := publicResolveProtocolFamily(parsed.ProviderCode,
+		publicRequestedProtocolFamily(parsed.ProtocolFamily, parsed.ProfileID, parsed.ProtocolFace), parsed.ProfileID)
 	if err != nil {
 		kernel.WriteBadRequest(w, err.Error())
 		return
@@ -606,6 +625,11 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 		Credentials:          accounts.Credentials{"api_key": parsed.APIKey, "base_url": parsed.BaseURL},
 		GroupID:              strPtr(group.ID),
 		AvailabilitySchedule: nil,
+	}
+	// 协议显式提交时透传创建链（缺省由创建链取 preset 首个声明协议）。
+	if parsed.ProtocolFace != "" {
+		face := parsed.ProtocolFace
+		input.ProtocolFace = &face
 	}
 	// 检查模型缺省取首个支持模型 exact 项；端点形态由协议 preset 自动派生，
 	// 公开面不提交任何形态/连接载荷。
@@ -1390,8 +1414,9 @@ func (d *Deps) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		ID: basic.ID, Name: basic.Name, ProviderCode: basic.ProviderCode,
 		ProviderProtocolProfileID: basic.ProviderProtocolProfileID,
 		ProtocolCode:              basic.ProtocolCode, ProtocolVersion: basic.ProtocolVersion,
-		ProtocolFamily: basic.ProtocolFamily, ClientCompatibility: basic.ClientCompatibility,
-		Status: basic.Status, BoundGroupID: basic.BoundGroupID, BoundGroupName: basic.BoundGroupName,
+		ProtocolFamily: basic.ProtocolFamily, ProtocolFace: basic.ProtocolFace,
+		ClientCompatibility: basic.ClientCompatibility,
+		Status:              basic.Status, BoundGroupID: basic.BoundGroupID, BoundGroupName: basic.BoundGroupName,
 	}, models[parsed.AccountID]).PublicAccountSummary
 	d.recordAccountDeleteLog(r, context, summary.ID, summary.Name, target, parsed)
 	groupID := ""

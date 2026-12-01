@@ -6,6 +6,7 @@ package accounts
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -294,14 +295,22 @@ func TestW2PatchSupportedModelsAndMappings(t *testing.T) {
 	}
 
 	// PATCH 面不重复支持模型池断言（目录端口直通）：替换映射并以落库为准。
-	// v27 §6.2 文本族可执行性依赖目标连接启用对应 mode：协议单选后 gpt chat
-	// 账户默认四形态（含 responses），直接替换为 responses 源族同族改名映射。
-	code, payload = w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"alias-41","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"responses"}]`)
+	// v27 §6.2 文本族可执行性依赖目标连接启用对应 mode：协议单选后账户只有
+	// 所选协议（缺省 Chat Completions）的形态，同族改名映射只能在协议内替换；
+	// 跨协议（responses 源族）映射在 Chat Completions 账户上必须被拒绝。
+	code, payload = w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"alias-41-r","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"chat_completions"}]`)
 	if code != http.StatusOK {
 		t.Fatalf("映射替换: %d %v", code, payload)
 	}
-	if env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ? AND source_endpoint_family = 'responses'`, id) != 1 {
+	if env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ? AND source_model = 'alias-41-r'`, id) != 1 {
 		t.Fatal("替换映射未落库")
+	}
+	if env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ? AND source_model = 'alias-41'`, id) != 0 {
+		t.Fatal("旧映射应被替换")
+	}
+	code, payload = w2PatchBody(t, env, id, `"modelMappings":[{"sourceModel":"alias-41-x","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o-mini","targetEndpointFamily":"responses"}]`)
+	if code != http.StatusBadRequest || !strings.Contains(payload["message"].(string), "Responses") {
+		t.Fatalf("Chat Completions 账户的 responses 映射应按目标连接缺 Responses 形态拒绝：%d %v", code, payload)
 	}
 }
 

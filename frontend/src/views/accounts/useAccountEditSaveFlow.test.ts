@@ -86,9 +86,26 @@ describe('useAccountEditSaveFlow API Key 创建（v3 单协议载荷）', () => 
       expect(payload).not.toHaveProperty('connections')
       expect(payload).not.toHaveProperty('healthCheckEndpointMode')
       expect(payload).not.toHaveProperty('healthCheckConnectionPresetCode')
+      // 一个账户恰好一个协议：默认表单选中 gpt 档案首个声明面 Chat Completions。
+      expect(payload.protocolFace).toBe('chat_completions')
       expect(flow.loadData).toHaveBeenCalledTimes(1)
       expect(flow.modalOpen.value).toBe(false)
       expect(vi.mocked(message.success)).toHaveBeenCalledWith('账户已创建，等待后台检查')
+    } finally {
+      createSpy.mockRestore()
+    }
+  })
+
+  it('改选协议后创建载荷发送所选 protocolFace', async () => {
+    const createSpy = vi.spyOn(api.myAccounts, 'create')
+      .mockResolvedValue({ id: 'acc-api-key-face', status: 'pending_test' })
+    const flow = mountedApiKeyCreateFlow()
+    flow.form.protocolFace = 'responses'
+    try {
+      await flow.ctx.saveAccount()
+      expect(createSpy).toHaveBeenCalledTimes(1)
+      const payload = createSpy.mock.calls[0]?.[0] as unknown as Record<string, unknown>
+      expect(payload.protocolFace).toBe('responses')
     } finally {
       createSpy.mockRestore()
     }

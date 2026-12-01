@@ -207,10 +207,11 @@ func TestW14BBatchUpdateCredentialAndProxyArms(t *testing.T) {
 		if _, ok := credentials["response_inspection_rules"].([]any); !ok {
 			t.Fatalf("响应检查规则应写入凭据：%+v", credentials)
 		}
-		// 端点形态自动派生：批量不再接受覆盖，chat 域按 preset 允许集重新播种。
-		if modes, _ := credentials["supported_endpoint_modes"].([]any); len(modes) != 4 ||
+		// 端点形态自动派生：批量不再接受覆盖，chat 域凭据影子按账户所选协议
+		// 的能力集重封（缺省协议 Chat Completions → chat 对，不再扩回 preset 全量）。
+		if modes, _ := credentials["supported_endpoint_modes"].([]any); len(modes) != 2 ||
 			modes[0] != "chat_json" || modes[1] != "chat_sse" {
-			t.Fatalf("端点形态应按 preset 允许集播种：%+v", credentials)
+			t.Fatalf("端点形态应按所选协议能力集播种：%+v", credentials)
 		}
 	}
 

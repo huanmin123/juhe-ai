@@ -52,6 +52,8 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{37, "account-connector-free-model-names", 1},
 		{38, "account-schema-final-convergence", 1},
 		{39, "account-type-dimension-retirement", 1},
+		{40, "account-protocol-face", 1},
+		{41, "account-single-protocol", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -79,7 +81,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol"} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}
@@ -131,6 +133,32 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		if step.ID == "capability-domain-declaration-retirement" && step.Destructive {
 			t.Fatal("capability-domain-declaration-retirement 不应标记 destructive（清洗后状态向前兼容，旧二进制读空声明不受限）")
 		}
+		// revision 40 协议面锁定是纯加法列（无数据步骤、不回填），可在
+		// ensure-schema 加法相在线执行；标 Destructive/RequiredBeforeStartup
+		// 会迫使停写窗口并无谓阻断旧二进制回滚。
+		if step.ID == "account-protocol-face" && step.Destructive {
+			t.Fatal("account-protocol-face 不应标记 destructive（加法列，旧二进制把 NULL 读作全部面）")
+		}
+		if step.ID == "account-protocol-face" && step.RequiredBeforeStartup {
+			t.Fatal("account-protocol-face 不应标记 RequiredBeforeStartup（在线幂等加法列）")
+		}
+		// revision 41 协议单选把一个账户恰好一个协议做彻底：新二进制写链必填
+		// face、旧二进制写 NULL 会被 NOT NULL 拒绝，必须停写窗口执行；面回填、
+		// mode 收窄与 SET NOT NULL 不可回滚，必须标 Destructive。
+		if step.ID == "account-single-protocol" && !step.Destructive {
+			t.Fatal("account-single-protocol 应标记 destructive（face 回填/mode 收窄/SET NOT NULL 不可回滚）")
+		}
+		if step.ID == "account-single-protocol" && !step.RequiredBeforeStartup {
+			t.Fatal("account-single-protocol 应标记 RequiredBeforeStartup（新二进制写链必填 face，expand blocked）")
+		}
+		if step.ID == "account-single-protocol" && step.Preflight == nil {
+			t.Fatal("account-single-protocol 应注册 Preflight（零写入硬校验 face 可推导性）")
+		}
+	}
+	// 约束名必须与 fresh 建表内联 CHECK 的 PG 自动名一致，否则 fresh 与迁移库
+	// 的形状指纹（pg_constraint conname）永久不一致。
+	if accountProtocolFaceConstraint != "accounts_protocol_face_check" {
+		t.Fatalf("accountProtocolFaceConstraint = %q, want accounts_protocol_face_check（fresh 内联 CHECK 的 PG 自动名）", accountProtocolFaceConstraint)
 	}
 }
 

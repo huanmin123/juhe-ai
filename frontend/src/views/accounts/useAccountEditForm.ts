@@ -50,6 +50,7 @@ import {
   accountProtocolChoicesForProvider
 } from './accountEditFormDisplay'
 import { defaultAccountForm } from './accountFormDefaults'
+import { accountProtocolFaceModes } from './accountProtocolFaces'
 import { isAuthorizationInstanceAccount, isAuthorizedAccount } from './accountFormatters'
 import type { AccountFormModel } from './accountFormTypes'
 import {
@@ -284,11 +285,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingId: editingId.value,
     editingSystemAccountLabel: editingSystemAccountLabel.value,
     providerCode: form.providerCode,
-    providerProtocolProfileId: form.providerProtocolProfileId,
     providers: availableProviders.value,
-    targetSystemAccountLabel: targetSystemAccountLabel.value,
-    protocolFamily: form.protocolFamily,
-    protocolTitle: selectedProtocolChoice.value?.label
+    targetSystemAccountLabel: targetSystemAccountLabel.value
   }))
   const modalConfirmLoading = computed(() => saving.value)
   const modalOkButtonProps = computed(() => ({
@@ -526,7 +524,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     }).catch((error) => {
       if (!isCurrentFormOpenRequest(requestToken) || !modalOpen.value || form.providerCode !== providerCode) return
       console.error(error)
-      message.error(options.extractApiErrorMessage(error, '加载供应商账户类型失败'))
+      message.error(options.extractApiErrorMessage(error, '加载供应商定义失败'))
     })
   }
 
@@ -561,6 +559,37 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       availabilitySchedule: form.availabilitySchedule
     })
     applyCachedDefaultGroup(providerCode)
+  }
+
+  /**
+   * 协议选择（2026-12-01 协议单选：一个账户恰好一个协议）：
+   * - 跨档案：走既有 selectProtocol 重置链（保留模型选择、重置 Base URL），
+   *   重置后写入本次选项的协议；
+   * - 写入协议后表单 mode 集同步收窄为该协议的能力集（与后端
+   *   ProtocolFaceModes 同源）：映射预校验、检查形态候选与草稿测试都只按
+   *   该集合运行，和保存后的实际派发形态一致（检查形态不在集合内由既有
+   *   watcher 归位到协议内默认形态）。
+   */
+  function selectProtocolChoice(choice: { profileId: string; face: string }) {
+    if (editingId.value) return
+    const profileId = choice.profileId.trim()
+    if (!profileId) return
+    const currentProfileId = selectedProtocolProfile.value?.id ?? form.providerProtocolProfileId
+    if (currentProfileId !== profileId) {
+      selectProtocol(profileId)
+      const resolvedProfileId = selectedProtocolProfile.value?.id ?? form.providerProtocolProfileId
+      if (resolvedProfileId !== profileId) return
+    }
+    // 选项 face 只对 chat 域有意义；五域协议 = 域名（与账户行 protocol_face 同源）。
+    // 域内直接写域名；跨档案时 selectProtocol 已把 capabilityDomain 重置为 chat，
+    // 此处先写 choice.face（可能为空），随后由弹窗 D3 watch 按域恢复域名并清声明模式集。
+    form.protocolFace = form.capabilityDomain === 'chat' ? choice.face : form.capabilityDomain
+    if (form.capabilityDomain !== 'chat') return
+    form.supportedEndpointModes = accountProtocolFaceModes({
+      profile: selectedProtocolProfile.value,
+      face: choice.face,
+      capabilityDomain: form.capabilityDomain
+    })
   }
 
   function applyCachedDefaultGroup(providerCode = form.providerCode): void {
@@ -869,7 +898,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
           editingId: sourceAccount.id,
           form: advancedLoad.patch,
           errorPolicyRules: advancedLoad.errorPolicyRules,
-          responseInspectionRules: advancedLoad.responseInspectionRules
+          responseInspectionRules: advancedLoad.responseInspectionRules,
+          providers: availableProviders.value
         })
       : undefined
     editingId.value = sourceAccount.id
@@ -921,6 +951,9 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       return
     }
     if (!isCurrentFormOpenRequest(requestToken)) return
+    // 协议面是账户不可变事实：clone-context 未必回传，列表行携带的 protocolFace
+    // 作为来源面回填的后备来源；目标档案未声明该面时由 loader 落空。
+    sourceAccount.protocolFace = sourceAccount.protocolFace ?? account.protocolFace
     accountEditDetailLoading.value = false
     editingId.value = undefined
     editingAccountDetail.value = undefined
@@ -943,7 +976,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
         defaults,
         selectedGroup,
         // 五域退役：克隆不透传来源声明集（非对话域恒空集）。
-        capabilityDomain: options.capabilityDomain.value
+        capabilityDomain: options.capabilityDomain.value,
+        providers: availableProviders.value
       })
     } catch (error) {
       reportAccountFormLoadError(error, '克隆来源账户数据结构异常，请清理后再克隆')
@@ -1112,7 +1146,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     providerModelOptionsTruncated,
     currentDraftTestPayload,
     saveAccount,
-    selectProtocol,
+    selectProtocolChoice,
     selectedProtocolChoice,
     selectedProtocolTitle,
     selectedProtocolProfile,

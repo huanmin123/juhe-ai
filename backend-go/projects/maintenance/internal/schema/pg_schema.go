@@ -550,15 +550,19 @@ var pgSeedProviders = []pgSeedProvider{
 		DefaultSupportedModelsJSON: "[\"glm-5.4\",\"glm-5.3\",\"glm-5.2\",\"glm-5.1\",\"glm-5\",\"glm-5-turbo\",\"glm-4.7-flashx\",\"glm-4.7-flash\"]",
 	},
 	{
-		// M3 媒体新增供应商（媒体设计 §9/契约 §8）：MiniMax 仅声明媒体能力
-		//（Hailuo 视频生成 + speech 系 TTS），不承接聊天流量——MiniMax 聊天
-		// 端点非 /v1/chat/completions，目录亦无 chat 模型行。
+		// M3 媒体新增供应商（媒体设计 §9/契约 §8）：MiniMax 起家仅声明媒体
+		// 能力（Hailuo 视频生成 + speech 系 TTS）；2026-12-01 协议面放宽批
+		// 补聊天（官方 api.minimax.cn OpenAI 兼容 /v1/chat/completions、
+		// /v1/responses 与 Anthropic 兼容 /anthropic/v1/messages，现役对话
+		// 模型 MiniMax-M3.1-Flash 与 MiniMax-M3；旧注释「聊天端点非
+		// /v1/chat/completions、目录无 chat 模型行」已被官方文档与目录
+		// M3 系 chat 行证伪）。
 		ID:                         "minimax",
 		Code:                       "minimax",
 		Name:                       "MiniMax",
-		Description:                "MiniMax 官方供应商，支持 API Key 接入视频生成（Hailuo 系 video_generation）与语音合成（speech 系 t2a_v2）媒体能力",
+		Description:                "MiniMax 官方供应商，支持 API Key 接入对话（MiniMax-M3 系 chat_completions / responses / messages）、视频生成（Hailuo 系 video_generation）与语音合成（speech 系 t2a_v2）能力",
 		Enabled:                    1,
-		DefaultSupportedModelsJSON: "[\"MiniMax-Hailuo-2.3\",\"speech-2.8-turbo\"]",
+		DefaultSupportedModelsJSON: "[\"MiniMax-M3.1-Flash\",\"MiniMax-M3\",\"MiniMax-Hailuo-2.3\",\"speech-2.8-turbo\"]",
 	},
 	{
 		// M3 媒体新增供应商（媒体设计 §9/契约 §9）：火山方舟声明视频能力

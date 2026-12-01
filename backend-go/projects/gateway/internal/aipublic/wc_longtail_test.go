@@ -127,7 +127,7 @@ func TestWCParseAccountDeleteBodyErrors(t *testing.T) {
 // TestWCParseAccountAddLimits：account add 的并发/优先级边界。
 func TestWCParseAccountAddLimits(t *testing.T) {
 	base := map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p",
-		"providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k"}
+		"providerProtocolProfileId": "pf", "protocolFace": "chat_completions", "name": "n", "baseUrl": "u", "apiKey": "k"}
 	if _, issue := parseAccountAddBody(mergeBody(base, "priority", -1.0)); issue != zodNumberMin(0) {
 		t.Fatalf("priority 下限: %q", issue)
 	}

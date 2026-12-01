@@ -48,6 +48,10 @@ function projectionRow(domain: string, overrides: Record<string, unknown> = {}) 
     protocolProfileId: 'gpt_openai_v1',
     defaultProtocolProfile: true,
     protocolSurfaceCode: 'openai_v1',
+    // 面声明只出现在 chat 域投影；五域单元素域名面不进入账户级选项。
+    protocolFaces: domain === 'chat'
+      ? [{ code: 'chat_completions', label: 'Chat Completions' }, { code: 'responses', label: 'Responses' }]
+      : [{ code: domain, label: domain }],
     credentialFields: [],
     defaultBaseUrl: 'https://api.openai.com/v1',
     defaultSupportedModels: [],
@@ -76,6 +80,11 @@ describe('loadAccountConnectorCatalog：六域并行读取与按 connectorId 合
       'chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'embeddings_json'
     ])
     expect(catalog[0].protocolFamily).toBe('openai')
+    // 面声明只取 chat 域：五域投影的域名面不进入账户级可选面。
+    expect(catalog[0].protocolFaces).toEqual([
+      { code: 'chat_completions', label: 'Chat Completions' },
+      { code: 'responses', label: 'Responses' }
+    ])
   })
 
   it('成功结果缓存；失败不缓存（下一次调用重新请求）', async () => {
@@ -103,6 +112,10 @@ describe('buildConnectorProfiles：preset 聚合、协议族与 endpointFamilies
         protocolFamily: 'openai',
         domains: ['chat'],
         chatEndpointModes: ['responses_json', 'responses_sse'],
+        protocolFaces: [
+          { code: 'chat_completions', label: 'Chat Completions' },
+          { code: 'responses', label: 'Responses' }
+        ],
         defaultBaseUrl: 'https://oauth.example/v1'
       }),
       testConnector({
@@ -111,6 +124,10 @@ describe('buildConnectorProfiles：preset 聚合、协议族与 endpointFamilies
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'image'],
         chatEndpointModes: ['chat_json', 'chat_sse', 'responses_json', 'responses_sse'],
+        protocolFaces: [
+          { code: 'chat_completions', label: 'Chat Completions' },
+          { code: 'responses', label: 'Responses' }
+        ],
         defaultBaseUrl: 'https://api.openai.com/v1'
       })
     ]
@@ -122,6 +139,11 @@ describe('buildConnectorProfiles：preset 聚合、协议族与 endpointFamilies
     expect(profile.presetCode).toBe('gpt_openai_v1')
     expect(profile.protocolFamily).toBe('openai')
     expect(profile.capabilityDomains).toEqual(['chat', 'video', 'image'])
+    // 同一 preset 的面声明跨投影行取并集并去重。
+    expect(profile.protocolFaces).toEqual([
+      { code: 'chat_completions', label: 'Chat Completions' },
+      { code: 'responses', label: 'Responses' }
+    ])
     // endpointFamilies：chat 族按 combos 派生，五域派生对应媒体协议族（稳定序）。
     expect(profile.endpointFamilies).toEqual([
       { code: 'chat_completions', name: 'Chat Completions' },

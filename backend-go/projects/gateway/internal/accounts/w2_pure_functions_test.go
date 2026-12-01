@@ -163,7 +163,11 @@ func TestW2EndpointModeWriteDrivers(t *testing.T) {
 		generalOpenAI := endpointModeDefaultContext{providerCode: glmProviderCode,
 			providerProtocolProfileID: glmGeneralOpenAIV1ProfileID,
 			protocolCode:              openAIProtocolCode, protocolVersion: openAIProtocolVersion}
-		_, err = normalizeGLMEndpointModesForWrite(opt([]any{"responses_json"}), generalOpenAI)
+		got, err = normalizeGLMEndpointModesForWrite(opt([]any{"responses_json"}), generalOpenAI)
+		if err != nil || len(got) != 1 {
+			t.Fatalf("glm 通用 responses 应放行（2026-12-01 放宽批）：%v %v", got, err)
+		}
+		_, err = normalizeGLMEndpointModesForWrite(opt([]any{"images_json"}), generalOpenAI)
 		if err == nil || !strings.Contains(err.Error(), "对话补全") {
 			t.Fatalf("glm 通用限制错误不一致：%v", err)
 		}
@@ -227,29 +231,11 @@ func TestW2EndpointModeWriteDrivers(t *testing.T) {
 	})
 }
 
+// TestW2AssertEndpointModesCompatible 只剩 gemini 原生族的写侧声明断言：
+// openai 族 Codex Responses 收窄断言与 anthropic 族词表/主形态断言已随协议
+// 单选退役（声明集恒为所选协议的完整能力集，断言对面能力集恒真或与单协议
+// 矛盾），按协议族分派的 assertEndpointModesCompatible 一并拆除。
 func TestW2AssertEndpointModesCompatible(t *testing.T) {
-	t.Run("openai codex", func(t *testing.T) {
-		if err := assertOpenAIEndpointModesCompatible([]string{"responses_json", "responses_sse"}, ""); err != nil {
-			t.Fatalf("无 clientCompatibility 约束应通过：%v", err)
-		}
-		err := assertOpenAIEndpointModesCompatible([]string{"chat_json"}, "codex_responses")
-		if err == nil || !strings.Contains(err.Error(), "Codex Responses") {
-			t.Fatalf("codex_responses 缺 sse 应拒绝：%v", err)
-		}
-	})
-	t.Run("anthropic", func(t *testing.T) {
-		if err := assertAnthropicEndpointModesCompatible([]string{"messages_json"}); err != nil {
-			t.Fatalf("合法组合应通过：%v", err)
-		}
-		err := assertAnthropicEndpointModesCompatible([]string{"chat_json"})
-		if err == nil || !strings.Contains(err.Error(), "Anthropic 账户上游接口能力不支持") {
-			t.Fatalf("不支持模式应拒绝：%v", err)
-		}
-		err = assertAnthropicEndpointModesCompatible([]string{"message_token_counting"})
-		if err == nil || !strings.Contains(err.Error(), "必须至少启用 Messages API") {
-			t.Fatalf("缺 messages 应拒绝：%v", err)
-		}
-	})
 	t.Run("gemini", func(t *testing.T) {
 		if err := assertGeminiEndpointModesCompatible([]string{"generate_content_json"}); err != nil {
 			t.Fatalf("合法组合应通过：%v", err)
@@ -264,30 +250,6 @@ func TestW2AssertEndpointModesCompatible(t *testing.T) {
 		err = assertGeminiEndpointModesCompatible([]string{"count_tokens"})
 		if err == nil || !strings.Contains(err.Error(), "必须至少启用 generateContent") {
 			t.Fatalf("缺核心模式应拒绝：%v", err)
-		}
-	})
-	t.Run("分发", func(t *testing.T) {
-		// legacy hybrid token 直通门已随 §555 终态扫描拆除（B4④）：空 profile
-		// 谓词不命中任何协议族分支，按未知协议族直通（行为与拆除前一致）。
-		if err := assertEndpointModesCompatible("hybrid", "", protocolPredicateInput{}, nil); err != nil {
-			t.Fatalf("hybrid token 空谓词应按未知协议族直通：%v", err)
-		}
-		if err := assertEndpointModesCompatible("gpt", "codex_responses",
-			protocolPredicateInput{protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion}, []string{"chat_json"}); err == nil {
-			t.Fatal("openai 分发应拒绝 codex 缺 responses_sse")
-		}
-		if err := assertEndpointModesCompatible("anthropic", "",
-			protocolPredicateInput{protocolCode: anthropicProtocolCodeConstant, protocolVersion: anthropicProtocolVersionConstant}, nil); err == nil {
-			t.Fatal("anthropic 分发应拒绝空声明集")
-		}
-		if err := assertEndpointModesCompatible("gemini", "",
-			protocolPredicateInput{protocolCode: geminiProtocolCodeConstant, protocolVersion: geminiProtocolVersionConstant}, nil); err == nil {
-			t.Fatal("gemini 分发应拒绝空声明集")
-		}
-		// 未知协议族直通。
-		if err := assertEndpointModesCompatible("custom", "",
-			protocolPredicateInput{protocolCode: "grpc", protocolVersion: "v9"}, nil); err != nil {
-			t.Fatalf("未知协议族应直通：%v", err)
 		}
 	})
 }

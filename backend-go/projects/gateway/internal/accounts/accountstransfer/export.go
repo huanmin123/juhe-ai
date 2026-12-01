@@ -27,9 +27,12 @@ const (
 	// 目标统一 targetSupportedModel 支持项名字；读取侧同时接受 version 1
 	// （字符串支持项逐项 exact + 遗留映射键按支持项名字解析）。
 	// v3：账户行以 protocolFamily + baseUrl 表达唯一连接，不再携带 type /
-	// providerProtocolProfileId / connections[]；读取侧兼容 v1/v2 的 API Key
-	// 行，OAuth 行明确拒绝。
-	AccountImportProtocolVersion = 3
+	// providerProtocolProfileId / connections[]。
+	// v4（2026-12-01 账户协议单选）：账户行新增 protocolFace（一个账户恰好一个
+	// 协议：chat 账户 = chat_completions / responses / messages /
+	// generate_content，五域账户 = 域名），读取侧只接受 v4——v3 及更早导入包
+	// 没有协议字段（等于已不存在的「全部面」），明确拒绝，不向后兼容。
+	AccountImportProtocolVersion = 4
 	AccountExportMaxAccounts     = 500
 	AccountExportListPageSize    = 200
 )
@@ -55,6 +58,10 @@ type ExportAccount struct {
 	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media），与
 	// capabilityDomain 一起唯一解析 preset；端点形态由服务端派生。
 	ProtocolFamily string `json:"protocolFamily"`
+	// ProtocolFace 是账户协议（v4）：chat 账户 = chat_completions / responses /
+	// messages / generate_content，五域账户 = 域名；导入侧 chat 行必填且必须
+	// 属于解析出的 preset 声明面。
+	ProtocolFace string `json:"protocolFace"`
 	// BaseURL 是账户唯一连接的上游版本根。
 	BaseURL string `json:"baseUrl"`
 	// CapabilityDomain 是账户能力域（缺省 chat）；非 chat 账户导出时显式
@@ -245,6 +252,9 @@ type ExportAccountRow struct {
 	// currentBaseURL 是账户健康检查连接（唯一连接契约下即账户唯一连接）的
 	// base_url，导出为 v3 的 baseUrl。
 	currentBaseURL string
+	// protocolFace 是 accounts.protocol_face（revision 41 起全表非空），导出为
+	// v4 的 protocolFace。
+	protocolFace string
 }
 
 // loadExportRows mirrors findAccountSummaryAsync + isExportableOwnerAccount:
@@ -284,7 +294,8 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_health_check_preset,
 			COALESCE((SELECT export_profile_connection.base_url
 				FROM `+s.store.Table("account_connections")+` export_profile_connection
-				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_base_url
+				WHERE export_profile_connection.id = accounts.health_check_connection_id), '') AS current_base_url,
+			COALESCE(accounts.protocol_face, '')
 		FROM `+s.store.Table("accounts")+` accounts
 		LEFT JOIN `+s.store.Table("group_accounts")+` group_bindings
 			ON group_bindings.account_id = accounts.id
@@ -311,7 +322,7 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 			&row.rpmLimit,
 			&row.priority, &superPriority, &fallback, &backgroundProbe, &continuousProbe,
 			&authorizationID, &sourceAccountID, &row.boundGroupID, &row.boundGroupName,
-			&row.currentHealthCheckPreset, &row.currentBaseURL); err != nil {
+			&row.currentHealthCheckPreset, &row.currentBaseURL, &row.protocolFace); err != nil {
 			return nil, err
 		}
 		// isExportableOwnerAccount: authorization instances never export.
@@ -340,11 +351,17 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 	if !ok {
 		return ExportAccount{}, fmt.Errorf("账户 %s 的连接协议无法识别，无法导出", row.id)
 	}
+	// 协议是账户不可变事实（revision 41 起全表非空）；缺值只可能是未升级到
+	// revision 41 的库，fail-closed 而不是导出一个没有协议的 v4 行。
+	if strings.TrimSpace(row.protocolFace) == "" {
+		return ExportAccount{}, fmt.Errorf("账户 %s 的协议缺失，无法导出（库未完成 revision 41 账户协议单选迁移）", row.id)
+	}
 	exported := ExportAccount{
 		Ref:              row.id,
 		Name:             row.name,
 		ProviderCode:     row.providerCode,
 		ProtocolFamily:   protocolFamily,
+		ProtocolFace:     strings.TrimSpace(row.protocolFace),
 		BaseURL:          row.currentBaseURL,
 		CapabilityDomain: row.capabilityDomain,
 		Status:           status,

@@ -18,38 +18,64 @@ import (
 	"testing"
 )
 
-// TestResponsesIdentityMappingCoexistsWithChatAliases 覆盖生产截图的混合载荷：
-// chat_completions→chat_completions 与 responses→responses 同账户共存时必须
-// 全部保存（修复前整批 400，chat 行也被连带拒绝）。
+// TestResponsesIdentityMappingCoexistsWithChatAliases 覆盖生产截图的同族改名
+// 载荷（2026-11-02 生产缺陷）：同族改名映射在账户所选协议内必须全部保存；
+// 协议单选（2026-12-01）后一个账户恰好一个协议，chat_completions→chat_completions
+// 与 responses→responses 不再跨协议共存于同一账户——Chat Completions 账户提交
+// Responses 同族改名按目标连接缺 Responses 形态拒绝，且中文可归因。
 func TestResponsesIdentityMappingCoexistsWithChatAliases(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 	env.seedProviderAndDefaultGroup(t, adminID)
-	id := w2PatchAccount(t, env, "responses 混合载荷")
 
-	// 协议单选后 gpt chat 账户默认即四形态（端点形态自动派生），无需连接覆盖。
-	if modes := m2AccountModes(t, env, id); !unorderedStringListEqual(modes,
-		[]string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
-		t.Fatalf("默认凭据 modes 应为四形态集合：%v", modes)
+	// 缺省协议 = Chat Completions：连接与凭据影子只有 chat 对。
+	chatID := w2PatchAccount(t, env, "chat 同族改名")
+	if modes := m2AccountModes(t, env, chatID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse"}) {
+		t.Fatalf("缺省协议（Chat Completions）凭据 modes 应为 chat 对：%v", modes)
 	}
+	supportedModels := `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],`
+	chatAlias := `{"sourceModel":"chat-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o","targetEndpointFamily":"chat_completions"}`
+	responsesAlias := `{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}`
 
-	code, payload := w2PatchBody(t, env, id, `"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4o","matchMode":"exact"}],
-		"modelMappings":[
-			{"sourceModel":"chat-alias","sourceEndpointFamily":"chat_completions","targetSupportedModel":"gpt-4o","targetEndpointFamily":"chat_completions"},
-			{"sourceModel":"responses-alias","sourceEndpointFamily":"responses","targetSupportedModel":"gpt-4o","targetEndpointFamily":"responses"}
-		]`)
+	code, payload := w2PatchBody(t, env, chatID, supportedModels+`"modelMappings":[`+chatAlias+`]`)
 	if code != http.StatusOK {
-		t.Fatalf("混合同族改名应保存成功：%d %v", code, payload)
+		t.Fatalf("Chat Completions 同族改名应保存成功：%d %v", code, payload)
 	}
-	if modes := m2AccountModes(t, env, id); !unorderedStringListEqual(modes,
-		[]string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
+	if modes := m2AccountModes(t, env, chatID); !unorderedStringListEqual(modes, []string{"chat_json", "chat_sse"}) {
 		t.Fatalf("映射提交不应改写连接同步后的 modes：%v", modes)
 	}
-	for _, family := range []string{"chat_completions", "responses"} {
-		if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ?
-			AND source_endpoint_family = ? AND target_endpoint_family = ?`, id, family, family); got != 1 {
-			t.Fatalf("%s 同族改名映射未落库：%d", family, got)
-		}
+	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ?
+		AND source_endpoint_family = 'chat_completions' AND target_endpoint_family = 'chat_completions'`, chatID); got != 1 {
+		t.Fatalf("chat_completions 同族改名映射未落库：%d", got)
+	}
+
+	// 跨协议：Chat Completions 账户提交 responses→responses → 400（修复前整批
+	// 400 的连带拒绝已不存在，但 Responses 目标形态仍必须真实具备）。
+	code, payload = w2PatchBody(t, env, chatID, supportedModels+`"modelMappings":[`+chatAlias+`,`+responsesAlias+`]`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("Chat Completions 账户的 Responses 同族改名应按目标连接缺 Responses 形态拒绝：%d %v", code, payload)
+	}
+	if message, _ := payload["message"].(string); !strings.Contains(message, "账号模型别名") || !strings.Contains(message, "Responses") {
+		t.Fatalf("拒绝文案应中文点名 Responses 上游形态缺失：%v", payload["message"])
+	}
+
+	// Responses 协议账户：responses→responses 同族改名落库。
+	responsesCode, responsesPayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+		strings.Replace(createPayload("responses 同族改名"), `"providerCode":"gpt",`, `"providerCode":"gpt","protocolFace":"responses",`, 1))
+	if responsesCode != http.StatusCreated {
+		t.Fatalf("create responses 账户: %d %v", responsesCode, responsesPayload)
+	}
+	responsesID := dataMap(t, responsesPayload)["id"].(string)
+	code, payload = w2PatchBody(t, env, responsesID, supportedModels+`"modelMappings":[`+responsesAlias+`]`)
+	if code != http.StatusOK {
+		t.Fatalf("Responses 账户同族改名应保存成功：%d %v", code, payload)
+	}
+	if modes := m2AccountModes(t, env, responsesID); !unorderedStringListEqual(modes, []string{"responses_json", "responses_sse"}) {
+		t.Fatalf("Responses 账户凭据 modes 应为 Responses 对：%v", modes)
+	}
+	if got := env.count(t, `SELECT COUNT(*) FROM account_entry_mappings WHERE account_id = ?
+		AND source_endpoint_family = 'responses' AND target_endpoint_family = 'responses'`, responsesID); got != 1 {
+		t.Fatalf("responses 同族改名映射未落库：%d", got)
 	}
 }
 

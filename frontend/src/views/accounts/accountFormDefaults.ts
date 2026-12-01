@@ -4,6 +4,7 @@ import { createAccountAvailabilityScheduleForm } from './accountAvailabilitySche
 import { defaultAccountEndpointModes } from './accountEndpointModes'
 import { defaultAccountHealthCheckEndpointMode } from './accountHealthCheckEndpointMode'
 import { defaultAccountClientCompatibilityForProvider } from './accountProviderCapabilities'
+import { accountProtocolFaceModes } from './accountProtocolFaces'
 import type { AccountFormModel } from './accountFormTypes'
 import { DEFAULT_ACCOUNT_CONCURRENCY_LIMIT } from './accountOptions'
 
@@ -38,13 +39,24 @@ export function defaultAccountForm(
   const resolvedFamily: AccountProtocolFamily | '' = protocolFamily || profile?.protocolFamily || ''
   const clientCompatibility = defaultAccountClientCompatibility(resolvedProviderCode, providerList, profile?.id)
   const supportedModels: AccountFormModel['supportedModels'] = []
-  const supportedEndpointModes = defaultAccountEndpointModes(resolvedProviderCode, undefined, { provider, protocolProfile: profile })
+  // 一个账户恰好一个协议：表单 mode 集 = 默认协议的能力集（与后端
+  // ProtocolFaceModes 同源），映射预校验 / 检查形态 / 草稿测试据此运行。
+  const protocolFace = profile?.protocolFaces?.[0]?.code ?? ''
+  const supportedEndpointModes = accountProtocolFaceModes({
+    profile,
+    face: protocolFace,
+    baseModes: defaultAccountEndpointModes(resolvedProviderCode, undefined, { provider, protocolProfile: profile })
+  })
   return {
     providerCode: resolvedProviderCode,
     providerProtocolProfileId: profile?.id || providerProtocolProfileId || defaultProviderProtocolProfileId(provider),
     connectionPresetCode: profile?.presetCode ?? '',
     name: '',
     protocolFamily: resolvedFamily || 'openai',
+    // 一个账户恰好一个协议：档案确定时自动选中其首个声明面（投影声明序，
+    // Chat Completions 在前），用户可在下拉改选同档案的其他面；不存在
+    // 「全部面」（2026-12-01 用户裁决）。非 chat 域档案无面声明，落空串。
+    protocolFace,
     groupId: undefined,
     group: undefined,
     apiKey: '',

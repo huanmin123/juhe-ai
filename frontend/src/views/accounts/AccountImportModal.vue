@@ -214,8 +214,8 @@ import {
   ACCOUNT_CAPABILITY_DOMAIN_LABELS,
   type AccountCapabilityDomain
 } from './accountCapabilityDomains'
+import { accountIdentityProtocolText } from './accountProtocolFaces'
 import { accountImportProtocolMarkdown, aiConversionPrompt, importTemplate } from './accountImportProtocol'
-import { accountProtocolFamilyText } from './accountEditFormDisplay'
 
 const props = withDefaults(defineProps<{
   isManagementView: boolean
@@ -272,8 +272,14 @@ function importItemDomainTitle(item: AccountImportItem): string {
     : '服务端按导入包推导的能力域。'
 }
 
+// 导入预览行协议文案（v4）：条目投影携带 protocolFace（chat = 所选协议面，五域 =
+// 域名），走统一身份协议文案层；缺值显示「协议未知」，不凭协议族猜协议。
 function importItemProtocolText(item: AccountImportItem): string {
-  return item.protocolFamily ? accountProtocolFamilyText(item.protocolFamily) : '-'
+  const text = accountIdentityProtocolText({
+    protocolFace: item.protocolFace,
+    capabilityDomain: importItemDomain(item)
+  })
+  return text
 }
 
 // 非对话域账户（媒体域 + 向量/重排域）无后台激活检查途径（生命周期定案 v7）：
@@ -306,10 +312,10 @@ const sourceEditorTitle = computed(() => sourceMode.value === 'native' ? '导入
 const sourcePlaceholder = computed(() => sourceMode.value === 'cpa'
   ? '粘贴 CLIProxyAPI config.yaml 或 Codex auth JSON'
   : sourceMode.value === 'native'
-    ? '粘贴 juhe-ai-account-import v3 JSON'
+    ? '粘贴 juhe-ai-account-import v4 JSON'
     : `粘贴 ${sourceModeLabel(sourceMode.value)} 的 JSON 数据`)
 const sourceDescription = computed(() => sourceMode.value === 'native'
-  ? '原生模式只接受 juhe-ai-account-import v3 JSON，并保持严格字段校验；读取侧兼容 v1/v2 的 API Key 账户行。'
+  ? '原生模式只接受 juhe-ai-account-import v4 JSON，并保持严格字段校验；每个对话域账户必须声明唯一 protocolFace，v3 及更早导入包不再支持。'
   : `${sourceModeLabel(sourceMode.value)} 模式只提取可确认的 OpenAI API Key 账户；OAuth 账户已退役，不支持的供应商和非核心字段会在预览中跳过或计数忽略。`)
 const sourceGuide = computed(() => {
   if (sourceMode.value === 'native') return aiConversionPrompt
@@ -416,7 +422,7 @@ async function copySourceExample() {
 
 function downloadProtocolMarkdown() {
   const timestamp = new Date().toISOString().slice(0, 10)
-  downloadTextFile(`juhe-ai-account-import-v3-${timestamp}.md`, accountImportProtocolMarkdown, 'text/markdown;charset=utf-8')
+  downloadTextFile(`juhe-ai-account-import-v4-${timestamp}.md`, accountImportProtocolMarkdown, 'text/markdown;charset=utf-8')
   message.success('协议说明 Markdown 已导出')
 }
 

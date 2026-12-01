@@ -89,6 +89,9 @@ func TestBug0352SavedDraftUsesAccountOwnerNotGroupOwner(t *testing.T) {
 	accountOwnerID := env.login(t, "bug0352-draft-owner", "bug0352-pass", "user")
 	groupOwnerID := env.login(t, "bug0352-group-owner", "bug0352-pass", "user")
 	env.seedAccount(t, "acc-bug0352-draft", accountOwnerID, "bug0352-draft", "active")
+	// 协议单选：saved 草稿以账户行 protocol_face 为权威，Responses 账户的草稿
+	// 只按 Responses 面解析（下方 responses 形态断言依赖该行值）。
+	env.exec(t, `UPDATE accounts SET protocol_face = 'responses' WHERE id = 'acc-bug0352-draft'`)
 	env.seedProviderAndDefaultGroup(t, groupOwnerID)
 	groupID := "grp-default-" + groupOwnerID
 
@@ -98,8 +101,8 @@ func TestBug0352SavedDraftUsesAccountOwnerNotGroupOwner(t *testing.T) {
 		t.Fatalf("已保存账户测试视图应返回：%v %v", view, err)
 	}
 	draft, err := env.store.savedAccountDraftTestSnapshot(ctx, view, &TestDraftAccountInput{
-		ProviderCode: "gpt", Name: "bug0352-draft", 
-		HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "chat_json", GroupID: groupID,
+		ProviderCode: "gpt", Name: "bug0352-draft",
+		HealthCheckModel: "gpt-4o-mini", HealthCheckEndpointMode: "responses_sse", GroupID: groupID,
 		Credentials:     Credentials{"api_key": "sk-bug0352-draft", "base_url": "https://api.openai.com/v1"},
 		SupportedModels: []string{"gpt-4o-mini"},
 	}, access)

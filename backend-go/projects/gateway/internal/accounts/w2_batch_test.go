@@ -123,10 +123,11 @@ func TestW2BatchUpdateFullFieldSuccess(t *testing.T) {
 	if credentials["service_tier_override"] != "priority" || credentials["reasoning_effort_override"] != "high" {
 		t.Fatalf("覆盖字段未写入凭据：%v", credentials)
 	}
-	// 端点形态自动派生：批量不再接受覆盖，chat 域按 preset 允许集重新播种。
+	// 端点形态自动派生：批量不再接受覆盖，chat 域凭据影子按账户所选协议的
+	// 能力集重封（缺省协议 Chat Completions → chat 对）。
 	modes, ok := credentials["supported_endpoint_modes"].([]any)
-	if !ok || len(modes) != 4 || modes[0] != "chat_json" || modes[1] != "chat_sse" {
-		t.Fatalf("端点形态应按 preset 允许集播种：%v", credentials["supported_endpoint_modes"])
+	if !ok || len(modes) != 2 || modes[0] != "chat_json" || modes[1] != "chat_sse" {
+		t.Fatalf("端点形态应按所选协议能力集播种：%v", credentials["supported_endpoint_modes"])
 	}
 }
 

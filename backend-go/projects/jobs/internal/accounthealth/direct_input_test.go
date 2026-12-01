@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/exactkeyprobe"
 	"io"
 	"strings"
@@ -654,11 +655,12 @@ func TestDirectInputCandidatesCoverVolcengineAndQwen(t *testing.T) {
 }
 
 // TestDirectInputBaselineCoversConversationVendorsAndInstanceSource 锁定基线
-// 播种：preset 数组含 Kimi 两个新增对话 preset 与 J1 扩展，连接 EXISTS 按
-// 资源账户回退（授权实例取 source，普通账户取自身；source 为空时 NULL 不匹配）。
+// 播种：preset 数组含共享对话 preset 与 J1 扩展（ark/qwen + 2026-12-01 放宽
+// 批 5 个对话档），连接 EXISTS 按资源账户回退（授权实例取 source，普通账户
+// 取自身；source 为空时 NULL 不匹配）。
 func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testing.T) {
-	if len(directInputBaselineConnectionPresetCodes) != 13 {
-		t.Fatalf("基线 preset 数组长度 = %d, want 13（共享 11 对 + 2 个 J1 扩展）", len(directInputBaselineConnectionPresetCodes))
+	if len(directInputBaselineConnectionPresetCodes) != 18 {
+		t.Fatalf("基线 preset 数组长度 = %d, want 18（共享 11 对 + 7 个 J1 扩展）", len(directInputBaselineConnectionPresetCodes))
 	}
 	presets := make(map[string]bool, len(directInputBaselineConnectionPresetCodes))
 	for _, preset := range directInputBaselineConnectionPresetCodes {
@@ -667,7 +669,8 @@ func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testin
 			t.Fatalf("基线 preset %q 不在候选 SQL 白名单中（两处白名单必须同步）", preset)
 		}
 	}
-	for _, preset := range []string{"moonshot_openai_v1", "moonshot_anthropic_v1", "volcengine_ark", "qwen_dashscope"} {
+	for _, preset := range []string{"moonshot_openai_v1", "moonshot_anthropic_v1", "volcengine_ark", "qwen_dashscope",
+		"anthropic_openai_v1", "volcengine_anthropic_v1", "qwen_anthropic_v1", "minimax_openai_v1", "minimax_anthropic_v1"} {
 		if !presets[preset] {
 			t.Fatalf("基线 preset 数组缺少 %q", preset)
 		}
@@ -679,11 +682,56 @@ func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testin
 	if strings.Contains(query, "c.account_id = a.id AND c.enabled") {
 		t.Fatal("基线连接 EXISTS 不得只看实例自身连接（授权实例无自身连接）")
 	}
-	for _, preset := range []string{"volcengine_ark", "qwen_dashscope"} {
+	for _, preset := range []string{"volcengine_ark", "qwen_dashscope", "minimax_openai_v1"} {
 		if !strings.Contains(query, "'"+preset+"'") {
 			t.Fatalf("基线 SQL preset 白名单缺少 %q", preset)
 		}
 	}
+}
+
+// TestDirectInputCoversEveryChatPreset 是 2026-12-01 复审 P0 的守护测试：
+// registry 的每个 chat 域 preset 必须能被 J1 的 preset→profile 派生解析
+// （J1 扩展集或共享对话表），否则该 preset 的账户会停在 pending_test 无法
+// 自动激活。纯媒体 preset（minimax_media、volcengine_openspeech）显式豁免
+// ——其账户走连通性健康检查通道，不进 J1。新增 chat preset 时若本测试失败，
+// 同步扩 directInputPresetAdditions（或经评估后进共享表）。
+func TestDirectInputCoversEveryChatPreset(t *testing.T) {
+	exempt := map[string]bool{
+		contracts.PresetMiniMaxMedia:       true,
+		contracts.PresetVolcengineOpenSpeech: true,
+	}
+	for _, combo := range contracts.AllowedConnectorCombos() {
+		if combo.Domain != contracts.DomainChat || exempt[combo.Preset] {
+			continue
+		}
+		if _, ok := directInputProfileIDForPreset(combo.Preset); !ok {
+			t.Fatalf("chat 域 preset %q 不在 J1 target 集（账户将停在 pending_test）；扩 directInputPresetAdditions 或经评估进共享探针表", combo.Preset)
+		}
+		if _, ok := directInputPresetForProfileID(mustProfileID(t, combo.Preset)); !ok || mustRoundTripPreset(t, combo.Preset) != combo.Preset {
+			t.Fatalf("chat 域 preset %q 的 preset↔profile 逆向映射不闭合", combo.Preset)
+		}
+	}
+}
+
+// mustProfileID / mustRoundTripPreset 是守护测试的辅助：取 registry ProfileID
+// 并验证 J1 逆向派生闭合。
+func mustProfileID(t *testing.T, preset string) string {
+	t.Helper()
+	profileID, ok := contracts.PresetProfileID(preset)
+	if !ok {
+		t.Fatalf("registry 缺少 preset %q 的 ProfileID", preset)
+	}
+	return profileID
+}
+
+func mustRoundTripPreset(t *testing.T, preset string) string {
+	t.Helper()
+	profileID := mustProfileID(t, preset)
+	roundTrip, ok := directInputPresetForProfileID(profileID)
+	if !ok {
+		t.Fatalf("J1 逆向映射无法从 profile %q 还原 preset", profileID)
+	}
+	return roundTrip
 }
 
 // TestPostgresDirectInputReaderAcceptsVolcengineOwnAccount 覆盖自有账户的

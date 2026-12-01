@@ -54,8 +54,9 @@ func b1CloneAccountPayload(t *testing.T, name, domain, sourceID string, supporte
 	return string(raw)
 }
 
-// b1GPTChatModes 是 gpt/openai 协议面 chat 域允许集（registry 派生落库值）。
-var b1GPTChatModes = []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}
+// b1GPTChatModes 是 gpt/openai 档默认协议（Chat Completions，2026-12-01 协议单选：
+// 未提交 protocolFace 时取 preset 首个声明协议）的能力集，连接面按此派生落库。
+var b1GPTChatModes = []string{"chat_json", "chat_sse"}
 
 // TestB1CreateWritesConnectionRows 是 #B1 完成判定用例（唯一形态重写）：
 // 携 protocolFamily/baseUrl 的创建全流程 2xx，四张关系表行完整且相互解析
@@ -90,7 +91,7 @@ func TestB1CreateWritesConnectionRows(t *testing.T) {
 		t.Fatalf("enabled 连接行数：%d", got)
 	}
 
-	// endpoint mode 行：chat 域按 preset 允许集自动派生（4 值）。
+	// endpoint mode 行：chat 域按所选协议（缺省 Chat Completions）能力集自动派生。
 	if got := env.count(t, `SELECT COUNT(*) FROM account_endpoint_modes WHERE connection_id = ?`, connectionID); got != len(b1GPTChatModes) {
 		t.Fatalf("endpoint mode 行数：%d", got)
 	}
@@ -571,7 +572,8 @@ func TestB1CloneConnectionTestDerivesHealthTrioWithoutSourcePreset(t *testing.T)
 }
 
 // TestB1ImportRequiresHealthCheckModel：旧格式导入包（v1：无 healthCheckModel）
-// 在计划层按 per-account message 显式失败（CanImport=false），不造兼容层。
+// 自 2026-12-01 协议单选批起在根校验整体拒绝（读取侧只接受 v4，不造兼容层），
+// 不落任何账户行。
 func TestB1ImportRequiresHealthCheckModel(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t, "root", "root-pass", "super_admin")
@@ -587,22 +589,23 @@ func TestB1ImportRequiresHealthCheckModel(t *testing.T) {
 	}
 	plan := dataMap(t, payload)
 	if plan["canImport"] != false {
-		t.Fatalf("旧格式导入应不可导入：%v", plan["summary"])
+		t.Fatalf("v1 导入包应不可导入：%v", plan["summary"])
 	}
-	item := plan["accounts"].([]any)[0].(map[string]any)
-	if item["action"] != "failed" {
-		t.Fatalf("旧格式条目应 failed：%v", item)
+	if items, ok := plan["accounts"].([]any); ok && len(items) != 0 {
+		t.Fatalf("v1 导入包应在根校验整体拒绝，不产生逐条结果：%v", items)
 	}
 	messages := ""
-	for _, message := range item["messages"].([]any) {
-		messages += message.(string) + "|"
+	if raw, ok := plan["messages"].([]any); ok {
+		for _, message := range raw {
+			messages += message.(string) + "|"
+		}
 	}
-	if !strings.Contains(messages, "healthCheckModel 不能为空") {
-		t.Fatalf("旧格式报错清单不完整：%s", messages)
+	if !strings.Contains(messages, "version 必须是 4") {
+		t.Fatalf("根校验报错应指明只接受 v4：%s", messages)
 	}
 	// 显式失败：不落任何账户行。
 	if got := env.count(t, `SELECT COUNT(*) FROM accounts WHERE name = '旧格式账户'`); got != 0 {
-		t.Fatalf("旧格式导入不应落库：%d", got)
+		t.Fatalf("v1 导入不应落库：%d", got)
 	}
 }
 
@@ -613,9 +616,11 @@ func TestB1ImportMultipleConnectionsFailsExplicitly(t *testing.T) {
 	env := newTestEnv(t)
 	env.login(t, "root", "root-pass", "super_admin")
 
-	multi := `{"data":{"type":"juhe-ai-account-import","version":1,"proxies":[],
-		"accounts":[{"name":"多连接账户","providerCode":"gpt",
-		"providerProtocolProfileId":"` + openAICompatibleProfileID + `","type":"api_key","status":"active",
+	// 导入协议 v4（协议单选）：条目必须声明唯一 protocolFace；v3 及更早整包在
+	// 根校验拒绝、不产生逐条结果，故多连接的逐条失败只能在 v4 包上验证。
+	multi := `{"data":{"type":"juhe-ai-account-import","version":4,"proxies":[],
+		"accounts":[{"name":"多连接账户","providerCode":"gpt","protocolFace":"chat_completions",
+		"type":"api_key","status":"active",
 		"groupName":"多连接分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],
 		"credentials":{"api_key":"sk-multi-connection-123","base_url":"https://api.openai.com/v1"},
 		"connections":[

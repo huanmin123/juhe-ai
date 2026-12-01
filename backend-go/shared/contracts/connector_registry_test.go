@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,14 +16,16 @@ var testDriverCodes = []string{
 	DriverMoonshot,
 }
 
-// testPresets 是全部 15 个真实厂商 connection preset（2026-11-30 moonshot
-// 接入后为 15：GLM Coding OpenAI 档案已随 OAuth/账户类型退场删除）。
+// testPresets 是全部 20 个真实厂商 connection preset（2026-11-30 moonshot
+// 接入后为 15：GLM Coding OpenAI 档案已随 OAuth/账户类型退场删除；
+// 2026-12-01 官方文档放宽批增 5 个对话档为 20）。
 var testPresets = []string{
 	PresetGPTOpenAIV1, PresetXAIOpenAIV1, PresetDeepSeekOpenAIV1, PresetDeepSeekAnthropicV1,
-	PresetAnthropicV1, PresetGeminiOpenAIChatV1Beta, PresetGeminiNativeV1Beta,
+	PresetAnthropicV1, PresetAnthropicOpenAIV1, PresetGeminiOpenAIChatV1Beta, PresetGeminiNativeV1Beta,
 	PresetGLMGeneralOpenAIV1, PresetGLMCodingAnthropicV1,
-	PresetMiniMaxMedia, PresetVolcengineArk, PresetVolcengineOpenSpeech, PresetQwenDashScope,
-	PresetMoonshotOpenAIV1, PresetMoonshotAnthropicV1,
+	PresetMiniMaxMedia, PresetMiniMaxOpenAIV1, PresetMiniMaxAnthropicV1,
+	PresetVolcengineArk, PresetVolcengineOpenSpeech, PresetVolcengineAnthropicV1, PresetQwenDashScope,
+	PresetQwenAnthropicV1, PresetMoonshotOpenAIV1, PresetMoonshotAnthropicV1,
 }
 
 // testDomains 是 6 个 capability domain（2026-11-21 向量/重排拆分批四值→六值）。
@@ -61,24 +64,26 @@ func stringSliceContains(values []string, target string) bool {
 	return false
 }
 
-// TestConnectorRegistryComboCounts 断言 OAuth 账户退场后账户类型维度删除的
-// 32 条（driver × preset × domain）连接组合与按 driver 计数。
+// TestConnectorRegistryComboCounts 断言 2026-12-01 官方文档放宽批后的
+// 37 条（driver × preset × domain）连接组合与按 driver 计数
+//（前基线 32：OAuth 退场批；放宽批新增 anthropic_openai、qwen_anthropic、
+// volcengine_anthropic、minimax_openai、minimax_anthropic 五条对话档）。
 func TestConnectorRegistryComboCounts(t *testing.T) {
 	combos := AllowedConnectorCombos()
-	if len(combos) != 32 {
-		t.Fatalf("AllowedConnectorCombos() = %d 条, want 32", len(combos))
+	if len(combos) != 37 {
+		t.Fatalf("AllowedConnectorCombos() = %d 条, want 37", len(combos))
 	}
 	counts := ComboDriverCounts()
 	expected := map[string]int{
 		DriverGPT:        5,
 		DriverXAI:        3,
 		DriverDeepSeek:   2,
-		DriverAnthropic:  1,
+		DriverAnthropic:  2,
 		DriverGemini:     4,
 		DriverGLM:        4,
-		DriverMiniMax:    2,
-		DriverVolcengine: 4,
-		DriverQwen:       5,
+		DriverMiniMax:    4,
+		DriverVolcengine: 5,
+		DriverQwen:       6,
 		DriverMoonshot:   2,
 	}
 	if len(counts) != len(expected) {
@@ -91,13 +96,16 @@ func TestConnectorRegistryComboCounts(t *testing.T) {
 	}
 }
 
-// TestConnectorRegistryModeComboCounts 断言 chat 域单 mode 组合在账户类型维度
-// 删除后的 39 条与按 driver 计数（minimax 无 chat 连接组合，不出现在计数中），
+// TestConnectorRegistryModeComboCounts 断言 chat 域单 mode 组合在 2026-12-01
+// 官方文档放宽批后的 57 条与按 driver 计数：deepseek_openai chat+responses
+// 4（+anthropic 2 = deepseek 6）、anthropic 3+2=5、glm 4+2=6、minimax 0+7=7、
+// volcengine ark 4+openspeech 0+anthropic 3=7、qwen 4+anthropic 2=6；
+// xai 因 docs.x.ai 未取证维持 2、gpt/moonshot/gemini 不变。
 // 并复核每条 chat mode combo 都来自同一份 AllowedModes 推导。
 func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	modeCombos := AllowedEndpointModeCombos()
-	if len(modeCombos) != 39 {
-		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 39", len(modeCombos))
+	if len(modeCombos) != 57 {
+		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 57", len(modeCombos))
 	}
 	for _, modeCombo := range modeCombos {
 		if modeCombo.Domain != DomainChat {
@@ -107,13 +115,14 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	counts := ModeComboDriverCounts()
 	expected := map[string]int{
 		DriverGPT:        4,
-		DriverXAI:        4,
+		DriverXAI:        2,
 		DriverDeepSeek:   6,
-		DriverAnthropic:  3,
+		DriverAnthropic:  5,
 		DriverGemini:     8,
-		DriverGLM:        4,
-		DriverVolcengine: 2,
-		DriverQwen:       2,
+		DriverGLM:        6,
+		DriverMiniMax:    7,
+		DriverVolcengine: 7,
+		DriverQwen:       6,
 		DriverMoonshot:   6,
 	}
 	if len(counts) != len(expected) {
@@ -124,8 +133,8 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 			t.Errorf("driver %q 单 mode 组合数 = %d, want %d", driver, counts[driver], want)
 		}
 	}
-	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 39；
-	// 五域组合不展开（连接组合清单仍 32 条，五域 lane 只作域探测形态集）。
+	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 57；
+	// 五域组合不展开（连接组合清单 37 条，五域 lane 只作域探测形态集）。
 	chatModeKeys := make(map[string]struct{}, len(modeCombos))
 	for _, modeCombo := range modeCombos {
 		chatModeKeys[connectorComboKey(modeCombo.Driver, modeCombo.Preset, modeCombo.Domain)+"\x00"+modeCombo.Mode] = struct{}{}
@@ -144,8 +153,8 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 		}
 		sum += len(modes)
 	}
-	if sum != 39 {
-		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 39", sum)
+	if sum != 57 {
+		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 57", sum)
 	}
 }
 
@@ -165,15 +174,15 @@ func TestConnectorRegistrySortedStable(t *testing.T) {
 	}
 }
 
-// TestConnectorRegistryCartesianProduct 遍历 10 driver × 15 preset × 6 domain =
-// 900 组合，断言恰 32 允许、868 拒绝，且允许集合与 AllowedConnectorCombos()
+// TestConnectorRegistryCartesianProduct 遍历 10 driver × 20 preset × 6 domain =
+// 1200 组合，断言恰 37 允许、1163 拒绝，且允许集合与 AllowedConnectorCombos()
 // 精确一致。
 func TestConnectorRegistryCartesianProduct(t *testing.T) {
 	total := len(testDriverCodes) * len(testPresets) * len(testDomains)
-	if total != 900 {
-		t.Fatalf("笛卡尔积空间 = %d, want 900", total)
+	if total != 1200 {
+		t.Fatalf("笛卡尔积空间 = %d, want 1200", total)
 	}
-	allowedKeys := make(map[string]struct{}, 32)
+	allowedKeys := make(map[string]struct{}, 37)
 	for _, combo := range AllowedConnectorCombos() {
 		allowedKeys[connectorComboKey(combo.Driver, combo.Preset, combo.Domain)] = struct{}{}
 	}
@@ -200,11 +209,11 @@ func TestConnectorRegistryCartesianProduct(t *testing.T) {
 			}
 		}
 	}
-	if allowed != 32 {
-		t.Fatalf("允许组合数 = %d, want 32", allowed)
+	if allowed != 37 {
+		t.Fatalf("允许组合数 = %d, want 37", allowed)
 	}
-	if rejected != 868 {
-		t.Fatalf("拒绝组合数 = %d, want 868", rejected)
+	if rejected != 1163 {
+		t.Fatalf("拒绝组合数 = %d, want 1163", rejected)
 	}
 }
 
@@ -278,23 +287,28 @@ func TestPresetVocabularies(t *testing.T) {
 		// 行 3：*_anthropic_v1。
 		PresetDeepSeekAnthropicV1:  toSet(anthropicVocabulary),
 		PresetAnthropicV1:          toSet(anthropicVocabulary),
+		PresetAnthropicOpenAIV1:    toSet(anthropicOpenAICompatVocabulary),
 		PresetGLMCodingAnthropicV1: toSet(anthropicVocabulary),
 		// 行 4：gemini_native_v1beta。
 		PresetGeminiNativeV1Beta: toSet(geminiNativeVocabulary),
 		// 行 5-8：厂商媒体 preset。
 		PresetMiniMaxMedia:         toSet(miniMaxMediaVocabulary),
+		PresetMiniMaxOpenAIV1:      toSet(minimaxOpenAIChatVocabulary),
+		PresetMiniMaxAnthropicV1:   toSet(anthropicVocabulary),
 		PresetVolcengineArk:        toSet(volcengineArkVocabulary),
 		PresetVolcengineOpenSpeech: toSet(volcengineOpenSpeechVocabulary),
+		PresetVolcengineAnthropicV1: toSet(anthropicVocabulary),
 		PresetQwenDashScope:        toSet(qwenDashScopeVocabulary),
+		PresetQwenAnthropicV1:      toSet(messagesOnlyVocabulary),
 		// 2026-11-30 Kimi/moonshot：两条窄词表，不复用宽词表。
 		PresetMoonshotOpenAIV1:    toSet(moonshotOpenAIVocabulary),
 		PresetMoonshotAnthropicV1: toSet(moonshotAnthropicVocabulary),
 	}
-	if len(expectedByPreset) != 15 {
-		t.Fatalf("词表断言覆盖 %d 个 preset, want 15", len(expectedByPreset))
+	if len(expectedByPreset) != 20 {
+		t.Fatalf("词表断言覆盖 %d 个 preset, want 20", len(expectedByPreset))
 	}
-	if len(connectorPresetRecords) != 15 {
-		t.Fatalf("registry preset record 数 = %d, want 15", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 20 {
+		t.Fatalf("registry preset record 数 = %d, want 20", len(connectorPresetRecords))
 	}
 	for _, record := range connectorPresetRecords {
 		want, ok := expectedByPreset[record.Code]
@@ -322,11 +336,11 @@ func TestPresetVocabularies(t *testing.T) {
 }
 
 // TestPresetAuthStrategies 断言设计 §1.1 :58 的认证策略引用：
-// 15 个真实厂商 preset 的 AuthStrategyKey 非空且统一为 driver_defined
+// 20 个真实厂商 preset 的 AuthStrategyKey 非空且统一为 driver_defined
 // （认证由各厂商 driver 实现，registry 不再保留 generic 固定认证头策略）。
 func TestPresetAuthStrategies(t *testing.T) {
-	if len(connectorPresetRecords) != 15 {
-		t.Fatalf("registry preset record 数 = %d, want 15", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 20 {
+		t.Fatalf("registry preset record 数 = %d, want 20", len(connectorPresetRecords))
 	}
 	for _, record := range connectorPresetRecords {
 		if record.AuthStrategyKey == "" {
@@ -339,9 +353,10 @@ func TestPresetAuthStrategies(t *testing.T) {
 	}
 }
 
-// TestDriverNarrowingRules 断言收窄规则：glm OpenAI、deepseek/glm anthropic
-// 收窄，官方 anthropic 与 gemini native 保持完整词表；账户类型维度已删除，
-// 收窄只由 preset 决定。
+// TestDriverNarrowingRules 断言收窄规则：glm OpenAI、deepseek/glm anthropic、
+// deepseek OpenAI 面（chat 对）收窄，xai OpenAI 面仅去 responses 对（非 chat
+// lane 不变），官方 anthropic 与 gemini native 保持完整词表；账户类型维度已
+// 删除，收窄只由 preset 决定。
 func TestDriverNarrowingRules(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -351,6 +366,8 @@ func TestDriverNarrowingRules(t *testing.T) {
 		{"glm general OpenAI 收窄", PresetGLMGeneralOpenAIV1, glmOpenAINarrowedVocabulary},
 		{"deepseek anthropic 收窄", PresetDeepSeekAnthropicV1, messagesOnlyVocabulary},
 		{"glm coding anthropic 收窄", PresetGLMCodingAnthropicV1, messagesOnlyVocabulary},
+		{"xai OpenAI 面 responses 对收窄", PresetXAIOpenAIV1, xaiOpenAINarrowedVocabulary},
+		{"deepseek OpenAI 面官方放宽（chat+responses）", PresetDeepSeekOpenAIV1, deepseekOpenAIVocabulary},
 		{"官方 anthropic 完整词表", PresetAnthropicV1, anthropicVocabulary},
 		{"gemini native 完整词表", PresetGeminiNativeV1Beta, geminiNativeVocabulary},
 		{"moonshot OpenAI 面窄词表", PresetMoonshotOpenAIV1, moonshotOpenAIVocabulary},
@@ -391,9 +408,15 @@ func TestAllowedModesIntersections(t *testing.T) {
 		want   []string
 	}{
 		{"gemini native audio 交集", DomainAudio, PresetGeminiNativeV1Beta, []string{ModeAudioSpeech}},
-		{"ark chat 交集", DomainChat, PresetVolcengineArk, []string{ModeChatJSON, ModeChatSSE}},
-		{"glm general chat 收窄后交集", DomainChat, PresetGLMGeneralOpenAIV1, []string{ModeChatJSON, ModeChatSSE}},
+		{"ark chat 交集（2026-12-01 官方放宽 responses 对）", DomainChat, PresetVolcengineArk, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
+		{"glm general chat 交集（2026-12-01 官方放宽 responses 对）", DomainChat, PresetGLMGeneralOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"gpt chat 交集", DomainChat, PresetGPTOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
+		{"xai chat 交集（docs.x.ai 未取证，维持单面）", DomainChat, PresetXAIOpenAIV1, []string{ModeChatJSON, ModeChatSSE}},
+		{"deepseek OpenAI chat 交集（2026-12-01 官方放宽 responses 对）", DomainChat, PresetDeepSeekOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
+		{"xai image lane 不受 chat 收窄影响（2026-10-31 实测出图）", DomainImage, PresetXAIOpenAIV1, []string{ModeImagesJSON}},
+		{"xai video lane 不受 chat 收窄影响", DomainVideo, PresetXAIOpenAIV1, []string{ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel}},
+		{"anthropic OpenAI 兼容层 chat 交集", DomainChat, PresetAnthropicOpenAIV1, []string{ModeChatJSON, ModeChatSSE}},
+		{"minimax OpenAI 对话档 chat 交集", DomainChat, PresetMiniMaxOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"deepseek anthropic 交集", DomainChat, PresetDeepSeekAnthropicV1, []string{ModeMessagesJSON, ModeMessagesSSE}},
 		{"moonshot OpenAI 面 4 mode", DomainChat, PresetMoonshotOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"moonshot Anthropic 面 2 mode", DomainChat, PresetMoonshotAnthropicV1, []string{ModeMessagesJSON, ModeMessagesSSE}},
@@ -413,35 +436,256 @@ func TestAllowedModesIntersections(t *testing.T) {
 	}
 }
 
-// TestPresetDefaultBaseURLs 断言 nullable default_base_url 15 值表：
-// preset record 字段逐值精确匹配；十家真实厂商的 15 个 preset 均有固定上游地址；
-// canonical JSON 中 13 个 chat preset 的 defaultBaseUrl 逐值精确匹配（标量按
+// TestProtocolFaceDeclarations 锁定 chat 域协议面声明表与面词表：面不是协议族，
+// 面锁定只收窄 mode；2026-12-01 官方文档放宽批后 Responses 面按官方文档
+// 覆盖 deepseek/qwen/ark/glm（xai 因未取证维持单面）。
+func TestProtocolFaceDeclarations(t *testing.T) {
+	expected := map[string][]string{
+		PresetGPTOpenAIV1:            {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetMoonshotOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetMoonshotAnthropicV1:    {ProtocolFaceMessages},
+		PresetDeepSeekAnthropicV1:    {ProtocolFaceMessages},
+		PresetGLMCodingAnthropicV1:   {ProtocolFaceMessages},
+		PresetAnthropicV1:            {ProtocolFaceMessages},
+		PresetAnthropicOpenAIV1:      {ProtocolFaceChatCompletions},
+		PresetXAIOpenAIV1:            {ProtocolFaceChatCompletions},
+		PresetDeepSeekOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetGLMGeneralOpenAIV1:     {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetGeminiOpenAIChatV1Beta: {ProtocolFaceChatCompletions},
+		PresetQwenDashScope:          {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetQwenAnthropicV1:        {ProtocolFaceMessages},
+		PresetVolcengineArk:          {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetVolcengineAnthropicV1:  {ProtocolFaceMessages},
+		PresetMiniMaxOpenAIV1:        {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetMiniMaxAnthropicV1:     {ProtocolFaceMessages},
+		PresetGeminiNativeV1Beta:     {ProtocolFaceGenerateContent},
+	}
+	if len(protocolFacesByPreset) != len(expected) {
+		t.Fatalf("面声明表覆盖 %d 个 preset, want %d", len(protocolFacesByPreset), len(expected))
+	}
+	for preset, wantFaces := range expected {
+		gotFaces, ok := protocolFacesByPreset[preset]
+		if !ok {
+			t.Fatalf("面声明表缺少 chat preset %q", preset)
+		}
+		if !slices.Equal(gotFaces, wantFaces) {
+			t.Errorf("preset %q 面声明 = %v, want %v", preset, gotFaces, wantFaces)
+		}
+		allowed := toSet(AllowedModes(DomainChat, preset))
+		for _, face := range wantFaces {
+			if !IsDeclaredProtocolFace(preset, face) {
+				t.Errorf("preset %q 的声明面 %q 未通过 IsDeclaredProtocolFace", preset, face)
+			}
+			modes := ProtocolFaceModes(preset, face)
+			if len(modes) == 0 {
+				t.Errorf("协议面 %q 缺少 mode", face)
+				continue
+			}
+			for _, mode := range modes {
+				if _, ok := allowed[mode]; !ok {
+					t.Errorf("preset %q 的面 %q mode %q 不在 AllowedModes 内", preset, face, mode)
+				}
+			}
+		}
+	}
+	// 未声明/未知面必须 fail closed。
+	if IsDeclaredProtocolFace(PresetXAIOpenAIV1, ProtocolFaceResponses) {
+		t.Fatal("xai_openai_v1 不得声明 Responses 面（docs.x.ai 未取证，维持单面，T266 跟踪）")
+	}
+	if IsDeclaredProtocolFace(PresetGeminiOpenAIChatV1Beta, ProtocolFaceResponses) {
+		t.Fatal("gemini_openai_chat 不得声明 Responses 面（官方兼容层无 Responses，正面证据）")
+	}
+	if IsDeclaredProtocolFace(PresetMiniMaxMedia, ProtocolFaceChatCompletions) {
+		t.Fatal("minimax_media 无 chat 连接组合，不得声明 chat 协议面")
+	}
+	if IsDeclaredProtocolFace("unknown_preset", ProtocolFaceChatCompletions) {
+		t.Fatal("未知 preset 不得命中任何协议面")
+	}
+
+	// 面 → 协议族与显示名。
+	faceCases := []struct {
+		face   string
+		family string
+		label  string
+	}{
+		{ProtocolFaceChatCompletions, ProtocolFamilyOpenAI, "Chat Completions"},
+		{ProtocolFaceResponses, ProtocolFamilyOpenAI, "Responses"},
+		{ProtocolFaceMessages, ProtocolFamilyAnthropic, "Messages"},
+		{ProtocolFaceGenerateContent, ProtocolFamilyGemini, "Gemini GenerateContent"},
+	}
+	for _, tc := range faceCases {
+		if got := ProtocolFamilyForFace(tc.face); got != tc.family {
+			t.Errorf("ProtocolFamilyForFace(%q) = %q, want %q", tc.face, got, tc.family)
+		}
+		if got := ProtocolFaceLabel(tc.face); got != tc.label {
+			t.Errorf("协议面 %q 显示名 = %q, want %q", tc.face, got, tc.label)
+		}
+		if got := ProtocolFaceDomain(tc.face); got != DomainChat {
+			t.Errorf("chat 协议面 %q 所属域 = %q, want chat", tc.face, got)
+		}
+		if !IsProtocolFace(tc.face) {
+			t.Errorf("chat 协议面 %q 必须是合法 protocol_face 值", tc.face)
+		}
+	}
+	if got := ProtocolFamilyForFace("unknown"); got != "" {
+		t.Errorf("未知协议面协议族 = %q, want 空", got)
+	}
+
+	// 面的完整能力集：单面档案选面不丢能力（anthropic 保留
+	// message_token_counting，gemini 原生保留 interactions / count_tokens /
+	// embed_content），多面档案只保留所选协议的 mode。
+	modeCases := []struct {
+		preset string
+		face   string
+		modes  []string
+	}{
+		{PresetGPTOpenAIV1, ProtocolFaceChatCompletions, []string{ModeChatJSON, ModeChatSSE}},
+		{PresetGPTOpenAIV1, ProtocolFaceResponses, []string{ModeResponsesJSON, ModeResponsesSSE}},
+		{PresetAnthropicV1, ProtocolFaceMessages, []string{ModeMessageTokenCounting, ModeMessagesJSON, ModeMessagesSSE}},
+		{PresetDeepSeekAnthropicV1, ProtocolFaceMessages, []string{ModeMessagesJSON, ModeMessagesSSE}},
+		{PresetGeminiNativeV1Beta, ProtocolFaceGenerateContent, []string{
+			ModeCountTokens, ModeEmbedContent, ModeGenerateContentJSON, ModeGenerateContentSSE,
+			ModeInteractionsJSON, ModeInteractionsSSE,
+		}},
+		{PresetXAIOpenAIV1, ProtocolFaceChatCompletions, []string{ModeChatJSON, ModeChatSSE}},
+		{PresetGPTOpenAIV1, ProtocolFaceMessages, nil},
+		{PresetGPTOpenAIV1, ProtocolFaceVideo, nil},
+	}
+	for _, tc := range modeCases {
+		got := ProtocolFaceModes(tc.preset, tc.face)
+		if len(got) != 0 || len(tc.modes) != 0 {
+			if !slices.Equal(got, tc.modes) {
+				t.Errorf("ProtocolFaceModes(%q, %q) = %v, want %v", tc.preset, tc.face, got, tc.modes)
+			}
+		}
+	}
+	// 单面档案：面的能力集恒等于 preset 的 AllowedModes 全集。
+	for _, preset := range []string{PresetAnthropicV1, PresetGeminiNativeV1Beta, PresetXAIOpenAIV1, PresetDeepSeekAnthropicV1} {
+		faces := protocolFacesByPreset[preset]
+		if len(faces) != 1 {
+			t.Fatalf("preset %q 应为单面档案, got %v", preset, faces)
+		}
+		if got, want := ProtocolFaceModes(preset, faces[0]), AllowedModes(DomainChat, preset); !slices.Equal(got, want) {
+			t.Errorf("单面档案 %q 选面不得丢能力：got %v, want %v", preset, got, want)
+		}
+	}
+	if got := ProtocolFaceModes(PresetGPTOpenAIV1, "unknown"); len(got) != 0 {
+		t.Errorf("未知协议面能力集 = %v, want 空", got)
+	}
+	if got := ProtocolFaceModes("unknown_preset", ProtocolFaceChatCompletions); len(got) != 0 {
+		t.Errorf("未知 preset 能力集 = %v, want 空", got)
+	}
+	// 面的 SSE 形态必须是该面能力集内的模型测试形态；五域/未知面为空。
+	for preset, faces := range map[string]map[string]string{
+		PresetGPTOpenAIV1:        {ProtocolFaceChatCompletions: ModeChatSSE, ProtocolFaceResponses: ModeResponsesSSE},
+		PresetAnthropicV1:        {ProtocolFaceMessages: ModeMessagesSSE},
+		PresetGeminiNativeV1Beta: {ProtocolFaceGenerateContent: ModeGenerateContentSSE},
+	} {
+		for face, want := range faces {
+			if got := ProtocolFaceSSEMode(face); got != want {
+				t.Errorf("ProtocolFaceSSEMode(%q) = %q, want %q", face, got, want)
+			}
+			if !slices.Contains(ProtocolFaceModes(preset, face), want) {
+				t.Errorf("面 %q 的 SSE 形态 %q 必须属于其在 %q 上的能力集", face, want, preset)
+			}
+		}
+	}
+	if ProtocolFaceSSEMode(DomainVideo) != "" || ProtocolFaceSSEMode("unknown") != "" {
+		t.Error("五域/未知面没有 SSE 形态")
+	}
+
+	// 五域协议面：code = 域名，显示名为域中文名，所属域即自身；九值之外 fail closed。
+	for domain, label := range protocolDomainFaceLabels {
+		if !IsProtocolFace(domain) || ProtocolFaceLabel(domain) != label || ProtocolFaceDomain(domain) != domain {
+			t.Errorf("五域协议面 %q 投影错误：label=%q domain=%q", domain, ProtocolFaceLabel(domain), ProtocolFaceDomain(domain))
+		}
+	}
+	if IsProtocolFace("unknown") || ProtocolFaceLabel("unknown") != "" || ProtocolFaceDomain("unknown") != "" {
+		t.Error("未知面必须 fail closed")
+	}
+
+	// 投影：chat 域按声明表顺序；五域单元素域名面；未知域/preset 空切片。
+	if got := ProtocolFacesForPresetDomain(PresetGPTOpenAIV1, DomainChat); !slices.Equal(got, []ProtocolFace{
+		{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+		{Code: ProtocolFaceResponses, Label: "Responses"},
+	}) {
+		t.Errorf("gpt chat 面 = %v, want [Chat Responses]", got)
+	}
+	if got := ProtocolFacesForPresetDomain(PresetXAIOpenAIV1, DomainChat); !slices.Equal(got, []ProtocolFace{
+		{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+	}) {
+		t.Errorf("xai chat 面 = %v, want [Chat]", got)
+	}
+	domainFaces := map[string]ProtocolFace{
+		DomainVideo:     {Code: DomainVideo, Label: "视频"},
+		DomainAudio:     {Code: DomainAudio, Label: "音频"},
+		DomainImage:     {Code: DomainImage, Label: "图像"},
+		DomainEmbedding: {Code: DomainEmbedding, Label: "向量"},
+		DomainRerank:    {Code: DomainRerank, Label: "重排"},
+	}
+	for domain, wantFace := range domainFaces {
+		for _, preset := range []string{PresetGPTOpenAIV1, PresetMiniMaxMedia, PresetGeminiNativeV1Beta} {
+			got := ProtocolFacesForPresetDomain(preset, domain)
+			if !slices.Equal(got, []ProtocolFace{wantFace}) {
+				t.Errorf("preset %q 域 %q 面 = %v, want [%+v]", preset, domain, got, wantFace)
+			}
+		}
+	}
+	if got := ProtocolFacesForPresetDomain(PresetGPTOpenAIV1, "unknown_domain"); len(got) != 0 {
+		t.Errorf("未知域面 = %v, want 空", got)
+	}
+	if got := ProtocolFacesForPresetDomain("unknown_preset", DomainChat); len(got) != 0 {
+		t.Errorf("未知 preset 面 = %v, want 空", got)
+	}
+	if got := ProtocolFacesForPresetDomain(PresetMiniMaxMedia, DomainChat); len(got) != 0 {
+		t.Errorf("无 chat 组合的 preset 面 = %v, want 空", got)
+	}
+
+	// 返回副本：修改投影结果不得影响 registry 内部声明。
+	mutated := ProtocolFacesForPresetDomain(PresetGPTOpenAIV1, DomainChat)
+	mutated[0].Code = "MUTATED"
+	if got := ProtocolFacesForPresetDomain(PresetGPTOpenAIV1, DomainChat)[0].Code; got != ProtocolFaceChatCompletions {
+		t.Fatalf("ProtocolFacesForPresetDomain 必须返回副本，内部声明被修改为 %q", got)
+	}
+}
+
+// TestPresetDefaultBaseURLs 断言 nullable default_base_url 20 值表：
+// preset record 字段逐值精确匹配；十家真实厂商的 20 个 preset 均有固定上游地址；
+// canonical JSON 中 chat preset 的 defaultBaseUrl 逐值精确匹配（标量按
 // canonical bytes 原样写入，不参与排序）。
 func TestPresetDefaultBaseURLs(t *testing.T) {
 	// 2026-10 上游 Base URL 版本根语义 v2（R9）：default_base_url 一律是
 	// 版本根形态——deepseek_openai_v1（/v1）、deepseek_anthropic_v1
 	//（/anthropic/v1）、glm_coding_anthropic_v1（/api/anthropic/v1）、
 	// volcengine_ark（/api/v3）、gemini_native_v1beta（/v1beta）、
-	// minimax_media（/v1）六处由服务根改写为版本根。
+	// minimax_media（/v1）六处由服务根改写为版本根；2026-12-01 官方文档
+	// 放宽批新档同口径（volcengine_anthropic /api/compatible/v1、
+	// qwen_anthropic /apps/anthropic/v1、minimax 对话两档 /v1 与
+	// /anthropic/v1）。
 	expected := map[string]string{
 		PresetGPTOpenAIV1:            "https://api.openai.com/v1",
 		PresetXAIOpenAIV1:            "https://api.x.ai/v1",
 		PresetDeepSeekOpenAIV1:       "https://api.deepseek.com/v1",
 		PresetDeepSeekAnthropicV1:    "https://api.deepseek.com/anthropic/v1",
 		PresetAnthropicV1:            "https://api.anthropic.com/v1",
+		PresetAnthropicOpenAIV1:      "https://api.anthropic.com/v1",
 		PresetGeminiOpenAIChatV1Beta: "https://generativelanguage.googleapis.com/v1beta/openai",
 		PresetGeminiNativeV1Beta:     "https://generativelanguage.googleapis.com/v1beta",
 		PresetGLMGeneralOpenAIV1:     "https://open.bigmodel.cn/api/paas/v4",
 		PresetGLMCodingAnthropicV1:   "https://open.bigmodel.cn/api/anthropic/v1",
 		PresetMiniMaxMedia:           "https://api.minimax.chat/v1",
+		PresetMiniMaxOpenAIV1:        "https://api.minimax.cn/v1",
+		PresetMiniMaxAnthropicV1:     "https://api.minimax.cn/anthropic/v1",
 		PresetVolcengineArk:          "https://ark.cn-beijing.volces.com/api/v3",
 		PresetVolcengineOpenSpeech:   "https://openspeech.bytedance.com",
+		PresetVolcengineAnthropicV1:  "https://ark.cn-beijing.volces.com/api/compatible/v1",
 		PresetQwenDashScope:          "https://dashscope.aliyuncs.com",
+		PresetQwenAnthropicV1:        "https://dashscope.aliyuncs.com/apps/anthropic/v1",
 		PresetMoonshotOpenAIV1:       "https://api.moonshot.cn/v1",
 		PresetMoonshotAnthropicV1:    "https://api.moonshot.cn/anthropic/v1",
 	}
-	if len(expected) != 15 {
-		t.Fatalf("default_base_url 断言覆盖 %d 个 preset, want 15", len(expected))
+	if len(expected) != 20 {
+		t.Fatalf("default_base_url 断言覆盖 %d 个 preset, want 20", len(expected))
 	}
 	for _, record := range connectorPresetRecords {
 		want, ok := expected[record.Code]
@@ -461,8 +705,8 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 	if err := json.Unmarshal([]byte(registryCanonicalJSON), &elements); err != nil {
 		t.Fatalf("canonical JSON 反序列化失败: %v", err)
 	}
-	if len(elements) != 39 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 39", len(elements))
+	if len(elements) != 57 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 57", len(elements))
 	}
 	checked := make(map[string]int, 15)
 	for _, element := range elements {
@@ -477,10 +721,10 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 		}
 		checked[element.Preset]++
 	}
-	if len(checked) != 13 {
-		t.Fatalf("canonical JSON 覆盖 %d 个 preset, want 13", len(checked))
+	if len(checked) != 18 {
+		t.Fatalf("canonical JSON 覆盖 %d 个 preset, want 18", len(checked))
 	}
-	// chat 域组合覆盖的 13 个 preset 必须全部出现在 canonical JSON；
+	// chat 域组合覆盖的 18 个 preset 必须全部出现在 canonical JSON；
 	// 纯媒体 preset（minimax_media / volcengine_openspeech）无 chat 组合，
 	// 不得再出现。
 	for _, preset := range testPresets {
@@ -501,15 +745,15 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 }
 
 // TestPresetDefaultBaseURLAccessor 断言导出访问器 PresetDefaultBaseURL 与
-// record 字段同源：15 个 preset 逐值一致，未知 preset 返回空串。
+// record 字段同源：20 个 preset 逐值一致，未知 preset 返回空串。
 func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 	for _, record := range connectorPresetRecords {
 		if got := PresetDefaultBaseURL(record.Code); got != record.DefaultBaseURL {
 			t.Errorf("PresetDefaultBaseURL(%q) = %q, want %q", record.Code, got, record.DefaultBaseURL)
 		}
 	}
-	if len(connectorPresetRecords) != 15 {
-		t.Fatalf("registry preset 数 = %d, want 15", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 20 {
+		t.Fatalf("registry preset 数 = %d, want 20", len(connectorPresetRecords))
 	}
 	if got := PresetDefaultBaseURL("no_such_preset"); got != "" {
 		t.Errorf("未知 preset 应返回空串, got %q", got)
@@ -517,7 +761,7 @@ func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 }
 
 // TestRegistryFingerprint 断言 fingerprint 稳定、64 位小写 hex，
-// 且 canonical JSON 为 39 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
+// 且 canonical JSON 为 57 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
 // 输出 JSON null。
 func TestRegistryFingerprint(t *testing.T) {
 	first := RegistryFingerprint()
@@ -531,11 +775,10 @@ func TestRegistryFingerprint(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
 		t.Fatalf("fingerprint 不是 64 位小写 hex: %q", first)
 	}
-	// 2026-11-30 OAuth 账户退场与账户类型维度删除（10 driver / 15 preset /
-	// 32 组合 / 39 mode 组合）后的钉值。registry tuple、词表、模板或
-	// default_base_url 任何变化都必须同次重算本值并同步设计文档，不得只改
-	// 期望值放行。
-	const expectedFingerprint = "c6dd6e358e2644e612cb5ec285d5809dd23f67f7423f37cbb26b2aac49823fa4"
+	// 2026-12-01 官方文档放宽批（10 driver / 20 preset / 37 组合 /
+	// 57 mode 组合）后的钉值。registry tuple、词表、模板或 default_base_url
+	// 任何变化都必须同次重算本值并同步设计文档，不得只改期望值放行。
+	const expectedFingerprint = "2e5160da63423e432549cd98b0e46424b3cfe0657ff1c1769b349e4caf07edd7"
 	if first != expectedFingerprint {
 		t.Fatalf("RegistryFingerprint() = %q, want %q", first, expectedFingerprint)
 	}
@@ -549,8 +792,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	if strings.Contains(registryCanonicalJSON, ", ") || strings.Contains(registryCanonicalJSON, ": ") {
 		t.Fatalf("canonical JSON 的结构分隔符后含空格，违反紧凑分隔要求")
 	}
-	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 39 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 39", got)
+	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 57 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 57", got)
 	}
 	// 十家真实厂商均有 vendor，删除 generic_http 后 canonical JSON 不得再出现 vendor null。
 	if strings.Contains(registryCanonicalJSON, `"vendor":null`) {
@@ -565,8 +808,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	// defaultBaseUrl 是标量尾字段：每元素恰一次且其后不得再有任何字段（设计
 	// :56/:81；不能按 } 切分——模板值含 {id}/{model} 占位符，故用正则断言尾位；
 	// generic 三 preset 输出 null，逐值精确断言见 TestPresetDefaultBaseURLs）。
-	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 39 {
-		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 39", got)
+	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 57 {
+		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 57", got)
 	}
 	if trailingFieldPattern.MatchString(registryCanonicalJSON) {
 		t.Fatalf("canonical JSON 存在 defaultBaseUrl 之后仍有字段或元素未以 defaultBaseUrl 收尾")
@@ -637,8 +880,8 @@ func TestRegistryInternalConsistency(t *testing.T) {
 			}
 		}
 	}
-	if len(seenPresets) != 15 {
-		t.Fatalf("preset record 数 = %d, want 15", len(seenPresets))
+	if len(seenPresets) != 20 {
+		t.Fatalf("preset record 数 = %d, want 20", len(seenPresets))
 	}
 
 	// 组合行引用闭合：driver/preset 无孤儿记录；组合只由 driver、preset、
@@ -780,6 +1023,8 @@ func TestRegistryInternalConsistency(t *testing.T) {
 		},
 		PresetQwenDashScope: {
 			"POST /compatible-mode/v1/chat/completions",
+			// 2026-12-01 放宽批：chat 同前缀 Responses 面（R6 全路径）。
+			"POST /compatible-mode/v1/responses",
 			"POST /compatible-mode/v1/embeddings",
 			"POST /api/v1/services/audio/asr/transcription",
 			"POST /api/v1/services/aigc/video-generation/video-synthesis",

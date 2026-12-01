@@ -1,10 +1,5 @@
 import { serverDateTimeTimestamp } from '@/shared/formatters'
 import type { AccountClientCompatibility, AccountListItem } from '@/types/domain'
-import { accountProtocolFamilyText } from './accountEditFormDisplay'
-
-export function accountProtocolFamilyTextForAccount(account: AccountListItem): string {
-  return account.protocolFamily ? accountProtocolFamilyText(account.protocolFamily) : ''
-}
 
 function hasAuthorizedAccessType(account: AccountListItem): boolean {
   return account.accessType === 'authorized'

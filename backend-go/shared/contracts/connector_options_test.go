@@ -1,6 +1,6 @@
 // connector_options_test.go —— 连接器投影数据守护（自定义模型与模型映射
 // 设计 §11.1/§304）：
-//   - 矩阵覆盖：32 条允许连接组合 × 对应 domain 的默认声明每项「非空或
+//   - 矩阵覆盖：37 条允许连接组合 × 对应 domain 的默认声明每项「非空或
 //     显式 no_default（带依据）」，不允许空数组含糊放行；
 //   - 数据来源：矩阵模型名 ⊆ vendor 级 default_supported_models_json
 //     （maintenance pgSeedProviders 的原序清单，本文件持有一份引用副本并
@@ -8,7 +8,7 @@
 //     provider_defaults_catalog_invariant_test.go 锁定，两级合取即
 //     「矩阵 ⊆ 可见目录」）；媒体域不得出现 chat 默认名（按 vendor 逐域
 //     两两不相交断言）；
-//   - 投影形状：字段非空、协议族由 preset 派生、chat 域复用
+//   - 投影形状：字段非空、协议族由 preset 派生、协议面按域投影、chat 域复用
 //     AllowedEndpointModeCombos、五域显式空、JSON 键固定。
 //
 // OAuth 账户退场后连接器 = driver × preset（15 条），不再有账户类型与
@@ -24,7 +24,8 @@ import (
 
 // vendorSeedDefaultModels 是 maintenance pgSeedProviders 各 vendor
 // DefaultSupportedModelsJSON 的引用副本（2026-11-26 核对，原序保留；
-// 2026-11-30 按 Kimi账号接入设计补 moonshot 三款 K3 模型）。
+// 2026-11-30 按 Kimi账号接入设计补 moonshot 三款 K3 模型；
+// 2026-12-01 协议面放宽批补 minimax 两款 M3 对话模型）。
 // 上游种子调整时同步本副本；矩阵名超出本副本即破坏「默认清单迁移」来源
 // 约束（设计 §11.1：一次性迁入，不新增第二来源）。
 var vendorSeedDefaultModels = map[string][]string{
@@ -34,20 +35,20 @@ var vendorSeedDefaultModels = map[string][]string{
 	VendorAnthropic:  {"claude-opus-5-5", "claude-fable-5-1", "claude-opus-5", "claude-sonnet-5"},
 	VendorGemini:     {"gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"},
 	VendorGLM:        {"glm-5.4", "glm-5.3", "glm-5.2", "glm-5.1", "glm-5", "glm-5-turbo", "glm-4.7-flashx", "glm-4.7-flash"},
-	VendorMiniMax:    {"MiniMax-Hailuo-2.3", "speech-2.8-turbo"},
+	VendorMiniMax:    {"MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-Hailuo-2.3", "speech-2.8-turbo"},
 	VendorVolcengine: {"doubao-seedance-2-0-mini-260615", "volc.seedasr.auc"},
 	VendorQwen:       {"wan2.2-t2v-plus"},
 	VendorMoonshot:   {"kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3"},
 }
 
-// TestConnectorOptionsMatrixCoverage 断言 32 条允许连接组合按
+// TestConnectorOptionsMatrixCoverage 断言 37 条允许连接组合按
 // (vendor, domain) 的默认声明每项「非空或显式 no_default」，并按 (preset,
-// domain) 组合去重统计（OAuth 退场后每个 combo 即一条 preset×domain 组合），
-// 清单输出供交付报告引用。
+// domain) 组合去重统计（OAuth 退场后每个 combo 即一条 preset×domain 组合；
+// 2026-12-01 协议面放宽批新增 5 个 chat preset），清单输出供交付报告引用。
 func TestConnectorOptionsMatrixCoverage(t *testing.T) {
 	combos := AllowedConnectorCombos()
-	if len(combos) != 32 {
-		t.Fatalf("AllowedConnectorCombos() = %d 组合, want 32（矩阵断言的前置基线）", len(combos))
+	if len(combos) != 37 {
+		t.Fatalf("AllowedConnectorCombos() = %d 组合, want 37（矩阵断言的前置基线）", len(combos))
 	}
 	noDefaults := map[string]string{}
 	withDefaults := map[string]bool{}
@@ -84,13 +85,15 @@ func TestConnectorOptionsMatrixCoverage(t *testing.T) {
 			}
 		}
 	}
-	// 32 个 (preset, domain) 组合里 17 个有默认、15 个显式 no_default
-	//（2026-11-30 OAuth 退场后按单协议 API Key 矩阵重算；数据调整时随测试同步修订）。
-	if len(withDefaults) != 17 {
-		t.Fatalf("有默认的 (preset, domain) 组合 = %d, want 17", len(withDefaults))
+	// 37 个 (preset, domain) 组合里 20 个有默认、17 个显式 no_default
+	//（2026-12-01 放宽批新增 5 个 chat 组合：anthropic_openai 与 minimax
+	// 两档有默认（+3），volcengine/qwen anthropic 档 chat 域沿用 no_default；
+	// 数据调整时随测试同步修订）。
+	if len(withDefaults) != 20 {
+		t.Fatalf("有默认的 (preset, domain) 组合 = %d, want 20", len(withDefaults))
 	}
-	if len(noDefaults) != 15 {
-		t.Fatalf("显式 no_default 的 (preset, domain) 组合 = %d, want 15（%v）", len(noDefaults), noDefaults)
+	if len(noDefaults) != 17 {
+		t.Fatalf("显式 no_default 的 (preset, domain) 组合 = %d, want 17（%v）", len(noDefaults), noDefaults)
 	}
 	t.Logf("no_default 清单（%d 项）：", len(noDefaults))
 	for key, reason := range noDefaults {
@@ -127,8 +130,8 @@ func TestConnectorOptionsDefaultsBoundedByVendorSeedLists(t *testing.T) {
 // 凭据字段、协议族、默认 Base URL 与域排序。
 func TestConnectorOptionsRecordShape(t *testing.T) {
 	options := connectorOptions()
-	if len(options) != 15 {
-		t.Fatalf("连接器数 = %d, want 15（32 组合按 driver × preset 分组）", len(options))
+	if len(options) != 20 {
+		t.Fatalf("连接器数 = %d, want 20（37 组合按 driver × preset 分组）", len(options))
 	}
 	seen := map[string]bool{}
 	for _, record := range connectorOptionRecords {
@@ -158,7 +161,7 @@ func TestConnectorOptionsRecordShape(t *testing.T) {
 			t.Fatalf("connectorId=%s: protocolSurfaceCode 不得为空串（纯媒体必须为 null）", option.ConnectorID)
 		}
 		if strings.TrimSpace(option.DefaultBaseURL) == "" {
-			t.Fatalf("connectorId=%s: defaultBaseUrl 为空（15 preset 均有注册值）", option.ConnectorID)
+			t.Fatalf("connectorId=%s: defaultBaseUrl 为空（20 preset 均有注册值）", option.ConnectorID)
 		}
 		if len(option.CredentialFields) == 0 {
 			t.Fatalf("connectorId=%s: credentialFields 为空", option.ConnectorID)
@@ -188,8 +191,8 @@ func TestConnectorOptionsRecordShape(t *testing.T) {
 		baseURL     string
 		family      string
 	}{
-		{"moonshot.moonshot_openai_v1", "Kimi · OpenAI Chat / Responses", "https://api.moonshot.cn/v1", "openai"},
-		{"moonshot.moonshot_anthropic_v1", "Kimi · Anthropic Messages", "https://api.moonshot.cn/anthropic/v1", "anthropic"},
+		{"moonshot.moonshot_openai_v1", "Kimi · Chat Completions / Responses", "https://api.moonshot.cn/v1", "openai"},
+		{"moonshot.moonshot_anthropic_v1", "Kimi · Messages", "https://api.moonshot.cn/anthropic/v1", "anthropic"},
 	} {
 		option := connectorOptionByID(t, options, testCase.connectorID)
 		if option.DisplayName != testCase.displayName {
@@ -223,10 +226,11 @@ func TestConnectorOptionsRecordShape(t *testing.T) {
 // AllowedEndpointModeCombos 与五域显式空数组。
 func TestConnectorOptionsDomainFilterAndModes(t *testing.T) {
 	chat := ConnectorOptionsForDomain(DomainChat)
-	// chat 连接器：15 个连接器中除 minimax_media 与 volcengine_openspeech
-	//（纯媒体）外全部支持 chat。
-	if len(chat) != 13 {
-		t.Fatalf("chat 域连接器数 = %d, want 13", len(chat))
+	// chat 连接器：20 个连接器中除 minimax_media 与 volcengine_openspeech
+	//（纯媒体）外全部支持 chat（2026-12-01 放宽批起 minimax 兼有 chat
+	// 档案连接器，纯媒体连接器不变）。
+	if len(chat) != 18 {
+		t.Fatalf("chat 域连接器数 = %d, want 18", len(chat))
 	}
 	for _, option := range chat {
 		if len(option.EndpointModeCombos) == 0 {
@@ -239,9 +243,23 @@ func TestConnectorOptionsDomainFilterAndModes(t *testing.T) {
 		if slices.Contains(option.EndpointModeCombos, ModeEmbeddingsJSON) || slices.Contains(option.EndpointModeCombos, ModeRerankJSON) {
 			t.Fatalf("connectorId=%s: chat 域出现 embedding/rerank mode", option.ConnectorID)
 		}
+		wantFaces := ProtocolFacesForPresetDomain(option.ProtocolProfileID, DomainChat)
+		if len(wantFaces) == 0 || !slices.Equal(option.ProtocolFaces, wantFaces) {
+			t.Fatalf("connectorId=%s: protocolFaces = %v, want 面声明表 %v", option.ConnectorID, option.ProtocolFaces, wantFaces)
+		}
+	}
+	// xai 维持单面收窄（docs.x.ai 未取证，T266）；deepseek_openai 已按官方
+	// 文档放宽 Responses（2026-12-01），chat mode 为 chat+responses 四值。
+	xaiChat := connectorOptionByID(t, chat, "xai.xai_openai_v1")
+	if !slices.Equal(xaiChat.EndpointModeCombos, []string{ModeChatJSON, ModeChatSSE}) {
+		t.Fatalf("xai chat modes = %v, want chat 对", xaiChat.EndpointModeCombos)
+	}
+	deepseekOpenAIChat := connectorOptionByID(t, chat, "deepseek.deepseek_openai_v1")
+	if !slices.Equal(deepseekOpenAIChat.EndpointModeCombos, deepseekOpenAIVocabulary) {
+		t.Fatalf("deepseek OpenAI chat modes = %v, want 官方放宽后 %v", deepseekOpenAIChat.EndpointModeCombos, deepseekOpenAIVocabulary)
 	}
 
-	// 五域显式空数组（不展开 mode）。
+	// 五域显式空数组（不展开 mode），协议面为单元素域名面。
 	for _, domain := range []string{DomainVideo, DomainAudio, DomainImage, DomainEmbedding, DomainRerank} {
 		for _, option := range ConnectorOptionsForDomain(domain) {
 			if len(option.EndpointModeCombos) != 0 {
@@ -249,6 +267,11 @@ func TestConnectorOptionsDomainFilterAndModes(t *testing.T) {
 			}
 			if option.EndpointModeCombos == nil {
 				t.Fatalf("domain=%s connectorId=%s: endpointModeCombos 必须是空数组而非 null", domain, option.ConnectorID)
+			}
+			wantFaces := ProtocolFacesForPresetDomain(option.ProtocolProfileID, domain)
+			if len(wantFaces) != 1 || !slices.Equal(option.ProtocolFaces, wantFaces) {
+				t.Fatalf("domain=%s connectorId=%s: protocolFaces = %v, want 单元素域名面 %v",
+					domain, option.ConnectorID, option.ProtocolFaces, wantFaces)
 			}
 		}
 	}
@@ -325,6 +348,115 @@ func TestConnectorOptionsDomainFilterAndModes(t *testing.T) {
 	}
 }
 
+// TestConnectorOptionsProtocolFacesProjection 锁定 connector-options 的
+// protocolFaces 投影与面级显示名：chat 域按 preset 面声明表返回（顺序即
+// 下拉顺序），五域（含纯媒体 preset）投影单元素域名面；显示名以协议面为
+// 词汇，不再出现「OpenAI v1 / OpenAI 兼容 / 原生 v1beta」等旧协议名。
+func TestConnectorOptionsProtocolFacesProjection(t *testing.T) {
+	chat := ConnectorOptionsForDomain(DomainChat)
+	cases := []struct {
+		connectorID string
+		displayName string
+		faces       []ProtocolFace
+	}{
+		{"gpt.gpt_openai_v1", "GPT · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		{"xai.xai_openai_v1", "xAI / Grok · Chat Completions", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+		}},
+		{"deepseek.deepseek_openai_v1", "DeepSeek · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		{"deepseek.deepseek_anthropic_v1", "DeepSeek · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+		{"anthropic.anthropic_v1", "Anthropic · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+		// 2026-12-01 放宽批：官方 OpenAI SDK 兼容层（Bearer）。
+		{"anthropic.anthropic_openai_v1", "Anthropic · Chat Completions", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+		}},
+		{"gemini.gemini_openai_chat_v1beta", "Gemini · Chat Completions", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+		}},
+		{"gemini.gemini_native_v1beta", "Gemini · Gemini GenerateContent", []ProtocolFace{
+			{Code: ProtocolFaceGenerateContent, Label: "Gemini GenerateContent"},
+		}},
+		{"glm.glm_general_openai_v1", "智谱 GLM · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		{"glm.glm_coding_anthropic_v1", "智谱 GLM · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+		{"volcengine.volcengine_ark", "火山方舟 · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		// 2026-12-01 放宽批：方舟 Anthropic 兼容 Messages 档（含 count_tokens）。
+		{"volcengine.volcengine_anthropic_v1", "火山方舟 · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+		{"qwen.qwen_dashscope", "通义百炼 · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		// 2026-12-01 放宽批：百炼 Anthropic 兼容 Messages 档。
+		{"qwen.qwen_anthropic_v1", "通义百炼 · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+		// 2026-12-01 放宽批：minimax 对话域两档（api.minimax.cn）。
+		{"minimax.minimax_openai_v1", "MiniMax · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		{"minimax.minimax_anthropic_v1", "MiniMax · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+		{"moonshot.moonshot_openai_v1", "Kimi · Chat Completions / Responses", []ProtocolFace{
+			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
+		}},
+		{"moonshot.moonshot_anthropic_v1", "Kimi · Messages", []ProtocolFace{
+			{Code: ProtocolFaceMessages, Label: "Messages"},
+		}},
+	}
+	for _, tc := range cases {
+		option := connectorOptionByID(t, chat, tc.connectorID)
+		if !slices.Equal(option.ProtocolFaces, tc.faces) {
+			t.Errorf("connectorId=%s: protocolFaces = %v, want %v", tc.connectorID, option.ProtocolFaces, tc.faces)
+		}
+		if option.DisplayName != tc.displayName {
+			t.Errorf("connectorId=%s: displayName = %q, want %q", tc.connectorID, option.DisplayName, tc.displayName)
+		}
+	}
+
+	// 五域单元素域名面：纯媒体 preset 与文本 preset 同口径。
+	domainCases := []struct {
+		domain      string
+		connectorID string
+		face        ProtocolFace
+	}{
+		{DomainVideo, "minimax.minimax_media", ProtocolFace{Code: DomainVideo, Label: "视频"}},
+		{DomainAudio, "minimax.minimax_media", ProtocolFace{Code: DomainAudio, Label: "音频"}},
+		{DomainVideo, "xai.xai_openai_v1", ProtocolFace{Code: DomainVideo, Label: "视频"}},
+		{DomainImage, "volcengine.volcengine_ark", ProtocolFace{Code: DomainImage, Label: "图像"}},
+		{DomainEmbedding, "gpt.gpt_openai_v1", ProtocolFace{Code: DomainEmbedding, Label: "向量"}},
+		{DomainRerank, "qwen.qwen_dashscope", ProtocolFace{Code: DomainRerank, Label: "重排"}},
+	}
+	for _, tc := range domainCases {
+		option := connectorOptionByID(t, ConnectorOptionsForDomain(tc.domain), tc.connectorID)
+		if !slices.Equal(option.ProtocolFaces, []ProtocolFace{tc.face}) {
+			t.Errorf("domain=%s connectorId=%s: protocolFaces = %v, want [%+v]",
+				tc.domain, tc.connectorID, option.ProtocolFaces, tc.face)
+		}
+	}
+}
+
 // TestConnectorOptionsJSONFixedFields 断言投影载荷键集固定（§304 十字段）
 // 且不出现内部注册表对象字段或已退役的账户类型/OAuth 字段。
 func TestConnectorOptionsJSONFixedFields(t *testing.T) {
@@ -340,7 +472,7 @@ func TestConnectorOptionsJSONFixedFields(t *testing.T) {
 	wantKeys := []string{
 		"connectorId", "displayName", "domains", "vendorCode", "driverCode",
 		"protocolFamily", "protocolProfileId", "defaultProtocolProfile",
-		"protocolSurfaceCode", "credentialFields", "defaultBaseUrl",
+		"protocolSurfaceCode", "protocolFaces", "credentialFields", "defaultBaseUrl",
 		"defaultSupportedModels", "endpointModeCombos",
 	}
 	internalLeak := []string{
@@ -523,7 +655,8 @@ func TestDefaultProtocolProfileForVendorRegistry(t *testing.T) {
 		VendorAnthropic:  PresetAnthropicV1,
 		VendorGemini:     PresetGeminiNativeV1Beta,
 		VendorGLM:        PresetGLMGeneralOpenAIV1,
-		VendorMiniMax:    PresetMiniMaxMedia,
+		// minimax 默认档 2026-12-01 放宽批改对话 OpenAI 档（chat 创建默认态）。
+		VendorMiniMax:    PresetMiniMaxOpenAIV1,
 		VendorVolcengine: PresetVolcengineArk,
 		VendorQwen:       PresetQwenDashScope,
 		VendorMoonshot:   PresetMoonshotOpenAIV1,
@@ -548,14 +681,19 @@ func TestPresetProfileIDRegistry(t *testing.T) {
 		PresetDeepSeekOpenAIV1:       "profile_deepseek_openai_v1",
 		PresetDeepSeekAnthropicV1:    "profile_deepseek_anthropic_v1",
 		PresetAnthropicV1:            "profile_anthropic_anthropic_v1",
+		PresetAnthropicOpenAIV1:      "profile_anthropic_openai_v1",
 		PresetGeminiOpenAIChatV1Beta: "profile_gemini_openai_chat_v1beta",
 		PresetGeminiNativeV1Beta:     "profile_gemini_native_v1beta",
 		PresetGLMGeneralOpenAIV1:     "profile_glm_general_openai_v1",
 		PresetGLMCodingAnthropicV1:   "profile_glm_coding_anthropic_v1",
 		PresetMiniMaxMedia:           "profile_minimax_openai_v1",
+		PresetMiniMaxOpenAIV1:        "profile_minimax_chat_openai_v1",
+		PresetMiniMaxAnthropicV1:     "profile_minimax_anthropic_v1",
 		PresetVolcengineArk:          "profile_volcengine_openai_v1",
 		PresetVolcengineOpenSpeech:   "profile_volcengine_openspeech_v1",
+		PresetVolcengineAnthropicV1:  "profile_volcengine_anthropic_v1",
 		PresetQwenDashScope:          "profile_qwen_openai_v1",
+		PresetQwenAnthropicV1:        "profile_qwen_anthropic_v1",
 		PresetMoonshotOpenAIV1:       "profile_moonshot_openai_v1",
 		PresetMoonshotAnthropicV1:    "profile_moonshot_anthropic_v1",
 	}

@@ -1,5 +1,5 @@
 import { api } from '@/api/client'
-import type { ConnectorOption, ConnectorProtocolFamily } from '@/api/domains/connectorOptions'
+import type { ConnectorOption, ConnectorProtocolFace, ConnectorProtocolFamily } from '@/api/domains/connectorOptions'
 import { normalizeProviderToken } from '@/shared/providerProtocol'
 import type { AccountProtocolFamily, AccountSupportedEndpointMode, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
@@ -40,6 +40,8 @@ export interface AccountConnectorCatalogEntry {
   /** 该连接器所属 preset 是其 vendor 的新建默认协议档案（每 vendor 恰一个 preset）。 */
   defaultProtocolProfile: boolean
   protocolSurfaceCode: string
+  /** chat 域面声明（五域单元素域名面不进入档案面清单：账户表单只锁 chat 面）。 */
+  protocolFaces: ConnectorProtocolFace[]
   defaultBaseUrl: string
   domains: AccountCapabilityDomain[]
   chatEndpointModes: AccountSupportedEndpointMode[]
@@ -121,6 +123,7 @@ function buildConnectorProfile(
   const domains = uniqueDomains(connectors.flatMap((connector) => connector.domains))
   const chatEndpointModes = uniqueModes(connectors.flatMap((connector) => connector.chatEndpointModes))
   const endpointFamilies = endpointFamiliesFor(chatEndpointModes, domains)
+  const protocolFaces = uniqueProtocolFaces(connectors.flatMap((connector) => connector.protocolFaces))
   return {
     // 档案身份即 registry 连接 preset：创建载荷只用 protocolFamily，preset 仅作
     // 前端查表身份（模型下拉/批量编辑上下文），不再作为写入入参。
@@ -137,6 +140,7 @@ function buildConnectorProfile(
     capabilities: endpointFamilies.map((family) => family.code),
     endpointFamilies,
     capabilityDomains: domains,
+    protocolFaces,
     chatEndpointModes
   }
 }
@@ -180,6 +184,8 @@ function mergeConnectorOptions(
       if (!connectorId) continue
       const domains = option.domains.filter(isCapabilityDomain)
       const chatEndpointModes = domain === 'chat' ? uniqueModes(option.endpointModeCombos) : []
+      // 面声明只取 chat 域投影：五域单元素域名面不是账户级可选面。
+      const protocolFaces = domain === 'chat' ? uniqueProtocolFaces(option.protocolFaces) : []
       const existing = merged.get(connectorId)
       if (!existing) {
         merged.set(connectorId, {
@@ -190,6 +196,7 @@ function mergeConnectorOptions(
           presetCode: String(option.protocolProfileId ?? '').trim(),
           defaultProtocolProfile: option.defaultProtocolProfile === true,
           protocolSurfaceCode: String(option.protocolSurfaceCode ?? '').trim(),
+          protocolFaces,
           defaultBaseUrl: String(option.defaultBaseUrl ?? '').trim(),
           domains: uniqueDomains(domains),
           chatEndpointModes
@@ -198,6 +205,7 @@ function mergeConnectorOptions(
       }
       existing.defaultProtocolProfile = existing.defaultProtocolProfile || option.defaultProtocolProfile === true
       existing.domains = uniqueDomains([...existing.domains, ...domains])
+      existing.protocolFaces = uniqueProtocolFaces([...existing.protocolFaces, ...protocolFaces])
       existing.chatEndpointModes = uniqueModes([...existing.chatEndpointModes, ...chatEndpointModes])
     }
   }
@@ -322,6 +330,18 @@ function uniqueDomains(domains: AccountCapabilityDomain[]): AccountCapabilityDom
   for (const domain of domains) {
     if (!CAPABILITY_DOMAIN_SET.has(domain) || output.includes(domain)) continue
     output.push(domain)
+  }
+  return output
+}
+
+function uniqueProtocolFaces(faces: readonly ConnectorProtocolFace[]): ConnectorProtocolFace[] {
+  const output: ConnectorProtocolFace[] = []
+  const seen = new Set<string>()
+  for (const face of faces) {
+    const code = String(face.code ?? '').trim()
+    if (!code || seen.has(code)) continue
+    seen.add(code)
+    output.push({ code, label: String(face.label ?? '').trim() })
   }
   return output
 }

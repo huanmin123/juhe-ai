@@ -38,11 +38,14 @@
 //   - protocolProfileId 投影 preset code：registry 的连接预设即协议档案
 //     （绑定协议面与 operation templates）。目标创建载荷使用 protocolFamily +
 //     baseUrl，历史 provider_protocol_profile_id 命名空间不再作为创建输入。
-//   - chat 域 endpointModeCombos 复用 AllowedEndpointModeCombos（39 条 chat
+//   - chat 域 endpointModeCombos 复用 AllowedEndpointModeCombos（57 条 chat
 //     域单 mode 组合）按连接器过滤；五域（image/audio/video/embedding/
 //     rerank）显式空数组（不展开 mode，五域退役设计 §3）。
-//   - 本文件新增数据不进入 RegistryFingerprint：既有 canonical JSON 元素
-//     字段与算法（§1.1 :56）零改动，39 条 chat 单 mode 元素集合不变。
+//   - protocolFaces 投影账户级可选协议面：chat 域取自 registry 面声明表，
+//     五域投影单元素域名面（2026-11-30 账户协议面选择改造）。
+//   - 本文件的投影数据不进入 RegistryFingerprint：既有 canonical JSON 元素
+//     字段与算法（§1.1 :56）零改动；fingerprint 只随 registry 的组合行、
+//     词表、模板或 default_base_url 变化。
 package contracts
 
 import "strings"
@@ -129,7 +132,11 @@ type ConnectorOption struct {
 	// 里恰有一个 preset 的全行带该标记；前端据此选定创建表单的初始协议。
 	DefaultProtocolProfile bool `json:"defaultProtocolProfile"`
 	// ProtocolSurfaceCode 是连接的 protocol_surface_code（纯媒体 preset 为 null）。
-	ProtocolSurfaceCode    *string                    `json:"protocolSurfaceCode"`
+	ProtocolSurfaceCode *string `json:"protocolSurfaceCode"`
+	// ProtocolFaces 是账户创建可选的协议面（chat 域 = preset 面声明表，五域 =
+	// 单元素域名面）。面锁定是账户级 mode 收窄，协议族身份仍由
+	// ProtocolFamily/ProtocolProfileID 派生。
+	ProtocolFaces          []ProtocolFace             `json:"protocolFaces"`
 	CredentialFields       []ConnectorCredentialField `json:"credentialFields"`
 	DefaultBaseURL         string                     `json:"defaultBaseUrl"`
 	DefaultSupportedModels []ConnectorDefaultModel    `json:"defaultSupportedModels"`
@@ -159,6 +166,9 @@ var connectorVendorDisplayNames = map[string]string{
 // 前端按 preset 字典序猜（DeepSeek/GLM 的 Anthropic 档会排在 OpenAI 档之前，
 // 字典序会把默认档案错指到 Anthropic 面）。每 vendor 恰一条；包初始化校验
 // 该 preset 确实出现在此 vendor 的连接组合中，缺项/错项直接 panic。
+// 2026-12-01 放宽批：minimax 默认档从媒体档改为对话 OpenAI 档（chat 域创建
+// 表单默认态落到有效协议选项；媒体域由前端 mediaDomainFallbackChoice 自动
+// 切回 minimax_media，公开面/导入缺省族随之变为 openai）。
 var connectorDefaultPresetByVendor = map[string]string{
 	VendorGPT:        PresetGPTOpenAIV1,
 	VendorXAI:        PresetXAIOpenAIV1,
@@ -166,7 +176,7 @@ var connectorDefaultPresetByVendor = map[string]string{
 	VendorAnthropic:  PresetAnthropicV1,
 	VendorGemini:     PresetGeminiNativeV1Beta,
 	VendorGLM:        PresetGLMGeneralOpenAIV1,
-	VendorMiniMax:    PresetMiniMaxMedia,
+	VendorMiniMax:    PresetMiniMaxOpenAIV1,
 	VendorVolcengine: PresetVolcengineArk,
 	VendorQwen:       PresetQwenDashScope,
 	VendorMoonshot:   PresetMoonshotOpenAIV1,
@@ -210,23 +220,33 @@ func validateConnectorDefaultPresets() {
 	}
 }
 
-// connectorPresetDisplayNames 是 15 个连接预设的显示标签（协议档案名）。
+// connectorPresetDisplayNames 是 20 个连接预设的显示标签（协议档案名）。
+// 2026-12-01 用户裁决：档案名只用协议名（面词汇），**禁止出现协议族名**
+//（OpenAI / Anthropic）与平台/产品名（DashScope / Ark / Openspeech）——
+// 档案名与厂商名拼成「厂商 · 协议」，即该连接档案对外声称的协议。多面
+// 档案按面声明序以「 / 」连接；纯媒体档案用域名。Kimi 两档、Anthropic
+// 兼容层旧文案中的 OpenAI / Anthropic 字样同批移除。
 var connectorPresetDisplayNames = map[string]string{
-	PresetGPTOpenAIV1:            "OpenAI v1",
-	PresetXAIOpenAIV1:            "OpenAI v1",
-	PresetDeepSeekOpenAIV1:       "OpenAI 兼容",
-	PresetDeepSeekAnthropicV1:    "Anthropic Messages",
-	PresetAnthropicV1:            "Anthropic Messages",
-	PresetGeminiOpenAIChatV1Beta: "OpenAI 兼容 Chat",
-	PresetGeminiNativeV1Beta:     "原生 v1beta",
-	PresetGLMGeneralOpenAIV1:     "通用 OpenAI Chat",
-	PresetGLMCodingAnthropicV1:   "Coding Anthropic Messages",
-	PresetMiniMaxMedia:           "媒体（视频 / 语音）",
-	PresetVolcengineArk:          "方舟 Ark",
-	PresetVolcengineOpenSpeech:   "语音 Openspeech",
-	PresetQwenDashScope:          "DashScope",
-	PresetMoonshotOpenAIV1:       "OpenAI Chat / Responses",
-	PresetMoonshotAnthropicV1:    "Anthropic Messages",
+	PresetGPTOpenAIV1:            "Chat Completions / Responses",
+	PresetXAIOpenAIV1:            "Chat Completions",
+	PresetDeepSeekOpenAIV1:       "Chat Completions / Responses",
+	PresetDeepSeekAnthropicV1:    "Messages",
+	PresetAnthropicV1:            "Messages",
+	PresetAnthropicOpenAIV1:      "Chat Completions",
+	PresetGeminiOpenAIChatV1Beta: "Chat Completions",
+	PresetGeminiNativeV1Beta:     "Gemini GenerateContent",
+	PresetGLMGeneralOpenAIV1:     "Chat Completions / Responses",
+	PresetGLMCodingAnthropicV1:   "Messages",
+	PresetMiniMaxMedia:           "视频 / 音频",
+	PresetMiniMaxOpenAIV1:        "Chat Completions / Responses",
+	PresetMiniMaxAnthropicV1:     "Messages",
+	PresetVolcengineArk:          "Chat Completions / Responses",
+	PresetVolcengineOpenSpeech:   "音频",
+	PresetVolcengineAnthropicV1:  "Messages",
+	PresetQwenDashScope:          "Chat Completions / Responses",
+	PresetQwenAnthropicV1:        "Messages",
+	PresetMoonshotOpenAIV1:       "Chat Completions / Responses",
+	PresetMoonshotAnthropicV1:    "Messages",
 }
 
 // ---------------------------------------------------------------------------
@@ -348,6 +368,10 @@ var connectorVendorDomainDefaults = map[string]map[string]connectorDomainDefault
 		DomainAudio: noVendorDefault("vendor 默认清单无 audio 域条目"),
 	},
 	VendorMiniMax: {
+		// 2026-12-01 官方文档放宽批：对话域开通——官方 OpenAI 兼容/Responses/
+		// Anthropic 兼容三面文档同列现役对话模型 MiniMax-M3.1-Flash 与
+		// MiniMax-M3（M2 系列已下线）。
+		DomainChat:  exactModels("MiniMax-M3.1-Flash", "MiniMax-M3"),
 		DomainVideo: exactModels("MiniMax-Hailuo-2.3"),
 		DomainAudio: exactModels("speech-2.8-turbo"),
 	},
@@ -455,17 +479,17 @@ func buildConnectorOptionRecords() []connectorOptionRecord {
 		}
 		current = &connectorOptionRecord{
 			ConnectorOption: ConnectorOption{
-				ConnectorID:               connectorOptionID(combo.Driver, combo.Preset),
-				DisplayName:               connectorDisplayName(combo.Driver, combo.Preset),
-				Domains:                   []string{combo.Domain},
-				VendorCode:                driver.Vendor,
-				DriverCode:                combo.Driver,
-				ProtocolFamily:            combo.ProtocolFamily,
-				ProtocolProfileID:         combo.Preset,
-				DefaultProtocolProfile:    connectorDefaultPresetByVendor[driver.Vendor] == combo.Preset,
-				ProtocolSurfaceCode:       surface,
-				CredentialFields:          connectorCredentialFieldsFor(combo.Driver, combo.Preset),
-				DefaultBaseURL:            preset.DefaultBaseURL,
+				ConnectorID:            connectorOptionID(combo.Driver, combo.Preset),
+				DisplayName:            connectorDisplayName(combo.Driver, combo.Preset),
+				Domains:                []string{combo.Domain},
+				VendorCode:             driver.Vendor,
+				DriverCode:             combo.Driver,
+				ProtocolFamily:         combo.ProtocolFamily,
+				ProtocolProfileID:      combo.Preset,
+				DefaultProtocolProfile: connectorDefaultPresetByVendor[driver.Vendor] == combo.Preset,
+				ProtocolSurfaceCode:    surface,
+				CredentialFields:       connectorCredentialFieldsFor(combo.Driver, combo.Preset),
+				DefaultBaseURL:         preset.DefaultBaseURL,
 			},
 		}
 	}
@@ -511,9 +535,9 @@ func IsValidConnectorDomain(domain string) bool {
 }
 
 // connectorOptions 返回全部连接器投影（排序稳定清单的独立副本）。仅供包内
-// 测试与全量形状守护使用；对外路由只暴露按域投影，因为 defaultSupportedModels
-// 与 endpointModeCombos 都是 domain 的函数，脱离 domain 的全量返回没有合法
-// 契约语义（默认名/modes 只能是 nil，JSON 为 null）。
+// 测试与全量形状守护使用；对外路由只暴露按域投影，因为 protocolFaces、
+// defaultSupportedModels 与 endpointModeCombos 都是 domain 的函数，脱离
+// domain 的全量返回没有合法契约语义（只能是 nil，JSON 为 null）。
 func connectorOptions() []ConnectorOption {
 	options := make([]ConnectorOption, len(connectorOptionRecords))
 	for index, record := range connectorOptionRecords {
@@ -523,10 +547,11 @@ func connectorOptions() []ConnectorOption {
 }
 
 // ConnectorOptionsForDomain 返回指定能力域的连接器投影：仅保留支持该域的
-// 连接器；defaultSupportedModels 为该域默认 exact 具体名（no_default 组合
-// 为空数组）；endpointModeCombos 在 chat 域复用 AllowedEndpointModeCombos
-// 的连接器 mode 集、五域显式空数组。未知域返回空切片（HTTP 层按 400 拒绝）。
-// 返回值为独立副本，调用方可安全修改。
+// 连接器；protocolFaces 为账户级可选协议面（chat 域按 preset 面声明表，
+// 五域单元素域名面）；defaultSupportedModels 为该域默认 exact 具体名
+// （no_default 组合为空数组）；endpointModeCombos 在 chat 域复用
+// AllowedEndpointModeCombos 的连接器 mode 集、五域显式空数组。未知域返回
+// 空切片（HTTP 层按 400 拒绝）。返回值为独立副本，调用方可安全修改。
 func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 	if !IsValidConnectorDomain(domain) {
 		return []ConnectorOption{}
@@ -538,6 +563,7 @@ func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 		}
 		projected := record.ConnectorOption
 		projected.Domains = append([]string(nil), record.Domains...)
+		projected.ProtocolFaces = ProtocolFacesForPresetDomain(record.ProtocolProfileID, domain)
 		projected.CredentialFields = append([]ConnectorCredentialField(nil), record.CredentialFields...)
 		defaults := connectorDomainDefaultsFor(record.VendorCode, domain)
 		// no_default 在 wire 上必须是空数组而不是 null：前端按数组消费
@@ -551,7 +577,7 @@ func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 }
 
 // connectorEndpointModesFor 返回连接器在指定域的 endpoint mode 组合：chat 域
-// 复用 AllowedEndpointModeCombos（39 条 chat 单 mode 组合）按连接器
+// 复用 AllowedEndpointModeCombos（57 条 chat 单 mode 组合）按连接器
 // (driver, preset) 过滤；五域显式空数组（不展开 mode，五域退役设计 §3）。
 func connectorEndpointModesFor(record connectorOptionRecord, domain string) []string {
 	if domain != DomainChat {

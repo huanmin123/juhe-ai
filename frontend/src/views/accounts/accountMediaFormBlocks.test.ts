@@ -317,7 +317,10 @@ describe('AccountEditModal.vue 统一三步向导（源码级）', () => {
     expect(modalSource).not.toContain('AccountMediaForm.vue')
     expect(templateSource).toContain('<AccountFormSelector')
     expect(templateSource).toContain('wizardProviders')
-    expect(templateSource).toContain('wizardProtocolChoices')
+    // 协议选择已迁到「检查模型」右侧（AccountApiKeySection 内的
+    // AccountProtocolField）：供应商卡片选择器不再承载协议选项。
+    expect(templateSource).not.toContain('wizardProtocolChoices')
+    expect(templateSource).toContain(':selected-protocol-profile="selectedProtocolProfile"')
   })
 
   it('支持模型、模型映射、优先级、时间计划、余额与错误策略对媒体域开放', () => {

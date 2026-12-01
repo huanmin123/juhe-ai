@@ -22,6 +22,11 @@ export interface ConnectorDefaultModel {
   matchMode: 'exact' | 'prefix'
 }
 
+export interface ConnectorProtocolFace {
+  code: string
+  label: string
+}
+
 export interface ConnectorOption {
   /** `<driver>.<preset>`。 */
   connectorId: string
@@ -36,6 +41,8 @@ export interface ConnectorOption {
   /** 该连接器所属 preset 是其 vendor 的新建默认协议档案（每 vendor 恰一个 preset）。 */
   defaultProtocolProfile: boolean
   protocolSurfaceCode: string | null
+  /** 账户创建可选的协议面：chat 域按 preset 面声明表，五域单元素域名面。 */
+  protocolFaces: ConnectorProtocolFace[]
   credentialFields: ConnectorCredentialField[]
   defaultBaseUrl: string
   defaultSupportedModels: ConnectorDefaultModel[]

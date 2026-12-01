@@ -25,6 +25,9 @@ type PublicDerivedProtocolProfile struct {
 	DefaultHealthCheckModel string
 	Capabilities            []string
 	EndpointFamilies        []PublicProviderEndpointFamily
+	// ProtocolFaces 是该 preset 在 chat 域可选协议面（registry 面声明投影，
+	// 2026-11-30 账户协议面选择改造）：face 级只读展示，保留既有协议族字段。
+	ProtocolFaces []contracts.ProtocolFace
 }
 
 // publicResolveProtocolFamily 解析公开创建面的协议族：显式 protocolFamily 优先；
@@ -65,6 +68,20 @@ func publicResolveProtocolFamily(vendorCode, requestedFamily, profileID string) 
 		return "", errors.New("协议 " + family + " 在供应商 " + vendorCode + " 的 chat 能力域不可用")
 	}
 	return family, nil
+}
+
+// publicRequestedProtocolFamily 返回交给 publicResolveProtocolFamily 的请求协议族：
+// 显式 protocolFamily / providerProtocolProfileId 是主选择器，原样返回；两者都
+// 缺省且显式提交了 protocolFace 时，先按协议映射协议族（messages→anthropic、
+// generate_content→gemini、chat_completions/responses→openai），与管理面创建链
+// 「协议反推协议族」同口径（接口契约：公开 API protocolFace 与创建载荷同口径）——
+// 否则非默认族的协议（如 DeepSeek 的 Messages）会被默认族拦成 400「协议无效」。
+// 协议不在词表时返回空串，仍走默认族并由创建链按「协议无效」拒绝。
+func publicRequestedProtocolFamily(requestedFamily, profileID, protocolFace string) string {
+	if strings.TrimSpace(requestedFamily) != "" || strings.TrimSpace(profileID) != "" {
+		return requestedFamily
+	}
+	return contracts.ProtocolFamilyForFace(strings.ToLower(strings.TrimSpace(protocolFace)))
 }
 
 // publicFamilyForProfile 把历史档案 ID 解析为该 vendor 的 chat 协议族；档案
@@ -158,6 +175,7 @@ func publicDerivedProtocolProfiles(vendorCode string) []PublicDerivedProtocolPro
 			DefaultHealthCheckModel: "",
 			Capabilities:            capabilities,
 			EndpointFamilies:        endpointFamilies,
+			ProtocolFaces:           contracts.ProtocolFacesForPresetDomain(preset, contracts.DomainChat),
 		})
 	}
 	return profiles

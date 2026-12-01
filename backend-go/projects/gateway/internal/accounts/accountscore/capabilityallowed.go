@@ -96,6 +96,21 @@ func openAIFamilyVocabulary() []string {
 	return append([]string{}, OpenAIEndpointModeValues...)
 }
 
+// xaiOpenAIWriteVocabulary 是 xai OpenAI 档案的写侧词表（2026-11-30 协议面
+// 改造批）：openai 族词表去掉 responses 对，与 contracts
+// xaiOpenAINarrowedVocabulary 同源——Responses 面仅 gpt/moonshot 声明；xai
+// 矩阵开通 video/image（2026-10-31 实测出图），chat 域收窄不波及非 chat lane。
+func xaiOpenAIWriteVocabulary() []string {
+	narrowed := make([]string, 0, len(OpenAIEndpointModeValues))
+	for _, mode := range OpenAIEndpointModeValues {
+		if mode == contracts.ModeResponsesJSON || mode == contracts.ModeResponsesSSE {
+			continue
+		}
+		narrowed = append(narrowed, mode)
+	}
+	return narrowed
+}
+
 // geminiOpenAIChatVocabulary 是 Gemini OpenAI Chat 档案的写侧词表：该档案只
 // 承接 OpenAI Chat Completions 直连（连接注册表 preset 词表与官方接入设计均
 // 只开放 chat 对），不承接 Responses / Embeddings / 媒体面。向量能力由 Gemini
@@ -104,11 +119,20 @@ func geminiOpenAIChatVocabulary() []string {
 	return append([]string{}, OpenAIChatEndpointModes...)
 }
 
-// glmOpenAIVocabulary 是 glm OpenAI 协议档案的写侧词表（chat 对 + M3 视频
-// opt-in + M6 语音透传 opt-in；与门面 normalizeGLMEndpointModesForWrite 的
-// 收敛集同源）。
+// glmOpenAIVocabulary 是 glm OpenAI 协议档案的写侧词表（chat 对 + responses
+// 对（2026-12-01 官方文档放宽批：GLM /api/v1/responses，与 contracts
+// glmOpenAINarrowedVocabulary 同源）+ M3 视频 opt-in + M6 语音透传 opt-in；
+// 与门面 normalizeGLMEndpointModesForWrite 的收敛集同源）。
 func glmOpenAIVocabulary() []string {
-	return append(append(append([]string{}, OpenAIChatEndpointModes...), GlmVideoEndpointModeValues...), GlmSpeechEndpointModeValues...)
+	return append(append(append(append([]string{}, OpenAIChatEndpointModes...), OpenAIResponsesEndpointModes...), GlmVideoEndpointModeValues...), GlmSpeechEndpointModeValues...)
+}
+
+// volcengineArkVocabulary 是 ark 档案的写侧词表：VolcengineEndpointModeValues
+// 追加 responses 对（2026-12-01 官方文档放宽批：方舟 /api/v3/responses）。与
+// openspeech 档案（VolcengineEndpointModeValues 原表）分开——openspeech 是
+// 纯音频 preset，词表不含对话值，避免音频账户经矩阵 chat 格获得对话声明能力。
+func volcengineArkVocabulary() []string {
+	return append(append([]string{}, VolcengineEndpointModeValues...), OpenAIResponsesEndpointModes...)
 }
 
 // 矩阵行标识：与计划《域 × 供应商合法矩阵》的行一一对应（capabilityDomainMatrix
@@ -152,7 +176,11 @@ var capabilityDomainMatrix = map[string]map[string]bool{
 	capabilityMatrixGlmAnthropic:     {CapabilityDomainChat: true, CapabilityDomainVideo: false, CapabilityDomainAudio: false, CapabilityDomainImage: false},
 	capabilityMatrixGeminiNative:     {CapabilityDomainChat: true, CapabilityDomainVideo: true, CapabilityDomainAudio: true, CapabilityDomainImage: false},
 	capabilityMatrixGeminiOpenAIChat: {CapabilityDomainChat: true, CapabilityDomainVideo: false, CapabilityDomainAudio: false, CapabilityDomainImage: false},
-	capabilityMatrixMinimax:          {CapabilityDomainChat: false, CapabilityDomainVideo: true, CapabilityDomainAudio: true, CapabilityDomainImage: false},
+	// minimax 行 chat 格 2026-12-01 官方文档放宽批开通（官方 api.minimax.cn
+	// OpenAI 兼容 /v1/chat/completions、/v1/responses 与 Anthropic 兼容
+	// /anthropic/v1/messages 三面文档；既有注释「MiniMax 聊天端点非 OpenAI
+	// Chat 形态」已被官方文档证伪）。媒体两格维持 M3 批事实。
+	capabilityMatrixMinimax: {CapabilityDomainChat: true, CapabilityDomainVideo: true, CapabilityDomainAudio: true, CapabilityDomainImage: false},
 	// volcengine 行图像格 2026-10-17 开通（真实上游取证：ark 官方 OpenAI
 	// 兼容图像端点 /api/v3/images/generations 实测出图成功
 	//（doubao-seedream-5-0-flash-260915，OpenAI images 形态响应 data[].url +
@@ -250,11 +278,21 @@ func resolveCapabilityWriteContext(providerCode, preset string) (string, []strin
 	case contracts.PresetGPTOpenAIV1:
 		return capabilityMatrixOpenAI, openAIFamilyVocabulary()
 	case contracts.PresetXAIOpenAIV1:
-		return capabilityMatrixXai, openAIFamilyVocabulary()
+		// 2026-11-30 协议面改造批：与 contracts xaiOpenAINarrowedVocabulary
+		// 同源——Responses 面仅 gpt/moonshot 声明，词表仅去 responses 对；
+		// video/image lane 不受 chat 域收窄影响（2026-10-31 实测出图）。
+		return capabilityMatrixXai, xaiOpenAIWriteVocabulary()
 	case contracts.PresetDeepSeekAnthropicV1:
 		return capabilityMatrixAnthropic, append([]string{}, AnthropicMessagesEndpointModeValues...)
 	case contracts.PresetDeepSeekOpenAIV1:
-		return capabilityMatrixDeepSeekOpenAI, openAIFamilyVocabulary()
+		// 2026-12-01 官方文档放宽批：与 contracts deepseekOpenAIVocabulary
+		// 同源——官方 /responses 上线，词表回 chat 对 + responses 对。
+		return capabilityMatrixDeepSeekOpenAI, append([]string{}, OpenAIDefaultEndpointModes...)
+	case contracts.PresetAnthropicOpenAIV1:
+		// 2026-12-01 放宽批：官方 OpenAI SDK 兼容层（/v1/chat/completions，
+		// Bearer 走 openai 协议认证链）；文档仅 core chat completions，词表
+		// chat 对。
+		return capabilityMatrixAnthropic, append([]string{}, OpenAIChatEndpointModes...)
 	case contracts.PresetMoonshotAnthropicV1:
 		return capabilityMatrixMoonshot, append([]string{}, AnthropicMessagesEndpointModeValues...)
 	case contracts.PresetMoonshotOpenAIV1:
@@ -266,13 +304,34 @@ func resolveCapabilityWriteContext(providerCode, preset string) (string, []strin
 	case contracts.PresetGLMCodingAnthropicV1:
 		return capabilityMatrixGlmAnthropic, append([]string{}, AnthropicMessagesEndpointModeValues...)
 	case contracts.PresetGLMGeneralOpenAIV1:
+		// 2026-12-01 放宽批：词表含 responses 对（GLM /api/v1/responses 与
+		// chat /api/paas/v4 不同根，出站路由特判在 chain driver）。
 		return capabilityMatrixGlmOpenAI, glmOpenAIVocabulary()
 	case contracts.PresetMiniMaxMedia:
 		return capabilityMatrixMinimax, append([]string{}, MinimaxMediaEndpointModeValues...)
-	case contracts.PresetVolcengineArk, contracts.PresetVolcengineOpenSpeech:
+	case contracts.PresetMiniMaxOpenAIV1:
+		// 2026-12-01 放宽批：minimax 对话 OpenAI 面（api.minimax.cn/v1），
+		// chat 对 + responses 对。
+		return capabilityMatrixMinimax, append([]string{}, OpenAIDefaultEndpointModes...)
+	case contracts.PresetMiniMaxAnthropicV1:
+		// 2026-12-01 放宽批：minimax Anthropic 兼容（官方含 count_tokens）。
+		return capabilityMatrixMinimax, append([]string{}, AnthropicEndpointModeValues...)
+	case contracts.PresetVolcengineArk:
+		// 2026-12-01 放宽批：ark 词表 + responses 对（方舟 /api/v3/responses）。
+		return capabilityMatrixVolcengine, volcengineArkVocabulary()
+	case contracts.PresetVolcengineOpenSpeech:
 		return capabilityMatrixVolcengine, append([]string{}, VolcengineEndpointModeValues...)
+	case contracts.PresetVolcengineAnthropicV1:
+		// 2026-12-01 放宽批：方舟 Anthropic 兼容（官方含 count_tokens）。
+		return capabilityMatrixVolcengine, append([]string{}, AnthropicEndpointModeValues...)
 	case contracts.PresetQwenDashScope:
+		// 2026-12-01 放宽批：QwenEndpointModeValues 含 responses 对（兼容模式
+		// /compatible-mode/v1/responses，出站与 chat 同前缀）。
 		return capabilityMatrixQwen, append([]string{}, QwenEndpointModeValues...)
+	case contracts.PresetQwenAnthropicV1:
+		// 2026-12-01 放宽批：百炼 Anthropic 兼容（/apps/anthropic，无
+		// count_tokens 证据）——Messages 两值。
+		return capabilityMatrixQwen, append([]string{}, AnthropicMessagesEndpointModeValues...)
 	}
 	return "", nil
 }
@@ -283,9 +342,14 @@ func resolveCapabilityWriteContext(providerCode, preset string) (string, []strin
 // 逐项不改（I3）；preset 是唯一入参。
 func legacyDefaultEndpointModes(preset string) []string {
 	switch preset {
-	case contracts.PresetGPTOpenAIV1, contracts.PresetXAIOpenAIV1, contracts.PresetDeepSeekOpenAIV1:
+	case contracts.PresetGPTOpenAIV1, contracts.PresetDeepSeekOpenAIV1, contracts.PresetGLMGeneralOpenAIV1, contracts.PresetMiniMaxOpenAIV1:
+		// 2026-12-01 放宽批：deepseek/glm 与 contracts 词表同源回四值；
+		// minimax 对话 OpenAI 面同四值。gpt 语义不变。
 		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: providerCodeForPreset(preset)})
-	case contracts.PresetGLMGeneralOpenAIV1, contracts.PresetGeminiOpenAIChatV1Beta:
+	case contracts.PresetXAIOpenAIV1, contracts.PresetGeminiOpenAIChatV1Beta, contracts.PresetAnthropicOpenAIV1:
+		// xai/gemini openai 档：无 Responses 面证据，维持 chat 对（2026-11-30
+		// 收窄口径不变）。anthropic OpenAI 兼容层仅 core chat completions，
+		// 默认同 chat 对。
 		return append([]string{}, OpenAIChatEndpointModes...)
 	case contracts.PresetAnthropicV1:
 		profileID, _ := contracts.PresetProfileID(preset)
@@ -298,6 +362,13 @@ func legacyDefaultEndpointModes(preset string) []string {
 		return append([]string{}, MoonshotOpenAIEndpointModeValues...)
 	case contracts.PresetMoonshotAnthropicV1:
 		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: MoonshotAnthropicV1ProfileID})
+	case contracts.PresetQwenAnthropicV1:
+		// 无 count_tokens 证据：Messages 两值（DefaultAnthropicEndpointModes
+		// 同一 pin 表）。
+		return DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: QwenAnthropicV1ProfileID})
+	case contracts.PresetVolcengineAnthropicV1, contracts.PresetMiniMaxAnthropicV1:
+		// 官方含 count_tokens：Anthropic 三值全集。
+		return append([]string{}, AnthropicEndpointModeValues...)
 	case contracts.PresetGeminiNativeV1Beta:
 		return DefaultGeminiEndpointModes(ModeDefaultContext{})
 	case contracts.PresetMiniMaxMedia:
@@ -308,16 +379,20 @@ func legacyDefaultEndpointModes(preset string) []string {
 	return nil
 }
 
-// providerCodeForPreset 返回 openai 族默认集分流所需的厂商 token（只有
-// gpt/deepseek 落四值，其余 openai 族落 chat 对）。
+// providerCodeForPreset 返回 openai 族默认集分流所需的厂商 token（2026-12-01
+// 放宽批：默认集四值的 openai 档共用 DefaultOpenAIEndpointModes 的 default
+// 分支，chat 对档（xai/gemini）不经本函数—— anthropic openai 档在上层
+// case 固定返回）。无 Responses 面的档案不走四值默认。
 func providerCodeForPreset(preset string) string {
 	switch preset {
 	case contracts.PresetGPTOpenAIV1:
 		return GptVendorCode
-	case contracts.PresetXAIOpenAIV1:
-		return XaiProviderCode
 	case contracts.PresetDeepSeekOpenAIV1:
 		return DeepSeekProviderCode
+	case contracts.PresetGLMGeneralOpenAIV1:
+		return GlmProviderCode
+	case contracts.PresetMiniMaxOpenAIV1:
+		return MinimaxProviderCode
 	}
 	return ""
 }
@@ -339,6 +414,36 @@ func AllowedEndpointModes(domain, providerCode, preset string) []string {
 		return []string{}
 	}
 	return intersectLaneModes(lanes, vocabulary)
+}
+
+// CredentialShadowModes 返回账户凭据影子 supported_endpoint_modes 的重封值
+// （revision 41 协议单选终态：影子恒等于所选协议的完整能力集，与连接面
+// account_endpoint_modes 同源）。face 为空只出现在库未完成 revision 41 迁移或
+// 测试夹具的原始插入行，此时沿用迁移前的 preset 允许集——不在写路径静默
+// 清空影子；非空 face 以 contracts.ProtocolFaceModes 为准（单协议档案保留
+// message_token_counting 等附属能力，多协议档案只保留所选协议）。
+func CredentialShadowModes(domain, providerCode, preset, face string) []string {
+	allowed := AllowedEndpointModes(domain, providerCode, preset)
+	if len(allowed) == 0 || face == "" {
+		return allowed
+	}
+	// 面能力集再与矩阵过滤后的允许集求交（供应商 × 域矩阵拒绝的组合恒空集，
+	// fail-closed），保持 contracts 的 ASCII 升序。
+	allowedSet := make(map[string]bool, len(allowed))
+	for _, mode := range allowed {
+		allowedSet[mode] = true
+	}
+	faceModes := contracts.ProtocolFaceModes(preset, face)
+	modes := make([]string, 0, len(faceModes))
+	for _, mode := range faceModes {
+		if allowedSet[mode] {
+			modes = append(modes, mode)
+		}
+	}
+	if len(modes) == 0 {
+		return allowed
+	}
+	return modes
 }
 
 // DefaultEndpointModesForDomain 返回新建账户 modes 缺省时按域落下的默认集：

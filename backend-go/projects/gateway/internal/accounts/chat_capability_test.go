@@ -6,6 +6,7 @@ package accounts
 // 议成员门，无目标形态对应物。）
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -69,22 +70,41 @@ func TestChatCapabilityVolcengineQwenEndpointModeNormalization(t *testing.T) {
 		})
 	}
 
-	// responses 与未收录模式仍拒绝，文案含对话端点。
+	// 2026-12-01 放宽批：responses 对在 volcengine/qwen 档案放行（opt-in）；
+	// 未收录模式仍拒绝，文案含对话端点。
 	for name, tc := range map[string]struct {
 		context endpointModeDefaultContext
 		value   []any
 		want    string
 	}{
-		"volcengine responses rejected": {context: volcengineContext, value: []any{"responses_json"}, want: "对话补全端点"},
 		// messages_json 不在 openai 族词表——值域校验层先拒（先于 volcengine 收敛层）。
 		"volcengine messages rejected": {context: volcengineContext, value: []any{"chat_json", "messages_json"}, want: "包含不支持的能力"},
-		"qwen responses rejected":      {context: qwenContext, value: []any{"responses_sse"}, want: "对话补全端点"},
 		"qwen audio_speech rejected":   {context: qwenContext, value: []any{"chat_json", "audio_speech"}, want: "对话补全端点"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := normalizeEndpointModesForWrite(opt(tc.value), tc.context)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("应拒绝并含 %q 文案：%v", tc.want, err)
+			}
+		})
+	}
+	// responses 对放行（volcengine /api/v3/responses、qwen 兼容模式 responses）。
+	for name, tc := range map[string]struct {
+		context endpointModeDefaultContext
+		value   []any
+	}{
+		"volcengine responses accepted": {context: volcengineContext, value: []any{"responses_json"}},
+		"qwen responses accepted":       {context: qwenContext, value: []any{"responses_sse"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			modes, err := normalizeEndpointModesForWrite(opt(tc.value), tc.context)
+			if err != nil {
+				t.Fatalf("responses 模式应放行：%v", err)
+			}
+			for _, want := range tc.value {
+				if !slices.Contains(modes, want.(string)) {
+					t.Fatalf("responses 模式应保留在归一结果：%v -> %v", tc.value, modes)
+				}
 			}
 		})
 	}

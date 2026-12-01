@@ -12,11 +12,19 @@ import (
 // 共享 exactkeyprobe.ConnectionPresetProfileID 维护对话 vendor 的共享 target
 // 集（11 个对话 preset；Kimi 两个档案随第十家厂商接入进共享表）：
 // J3a 代理延迟、代理档案读面与账户投影共用该集合，J1 不得因本表扩面而改变它。
-// J1 候选面还需要额外覆盖 volcengine_ark / qwen_dashscope；preset→profile 的
-// 档案映射只在 shared/contracts registry 维护，这里只登记 target preset。
+// J1 候选面还需要额外覆盖 volcengine_ark / qwen_dashscope；2026-12-01 官方
+// 文档放宽批再追加 5 个对话档（anthropic_openai_v1、qwen_anthropic_v1、
+// volcengine_anthropic_v1、minimax_openai_v1、minimax_anthropic_v1）——
+// preset→profile 的档案映射只在 shared/contracts registry 维护，这里只登记
+// target preset。
 var directInputPresetAdditions = []string{
 	contracts.PresetVolcengineArk,
 	contracts.PresetQwenDashScope,
+	contracts.PresetAnthropicOpenAIV1,
+	contracts.PresetQwenAnthropicV1,
+	contracts.PresetVolcengineAnthropicV1,
+	contracts.PresetMiniMaxOpenAIV1,
+	contracts.PresetMiniMaxAnthropicV1,
 }
 
 // directInputProfileIDForPreset 是 J1 候选行的 preset→profile 派生入口：

@@ -2314,6 +2314,32 @@ func chainIsChatCompletionsPathAndQuery(pathAndQuery string) bool {
 	return strings.Contains(strings.ToLower(path), "/chat/completions")
 }
 
+// chainIsResponsesPathAndQuery 报告路径是否 Responses 面（与 chat 判定同
+// 词表；2026-12-01 协议面放宽批：deepseek/qwen/ark/minimax openai 档与 glm
+// 特判的 Responses 承接分支用）。/responses/compact 等子路径同命中，与
+// openai 族出站归一（BuildUpstreamURL 直拼）的路径覆盖一致。
+func chainIsResponsesPathAndQuery(pathAndQuery string) bool {
+	path, _ := gatewayopenai.SplitPathAndQuery(pathAndQuery)
+	return strings.Contains(strings.ToLower(path), "/responses")
+}
+
+// chainGLMResponsesUpstreamURL 归一 glm Responses 出站 URL（2026-12-01 放宽
+// 批）：官方 Responses 端点与 chat 不同根——chat 走 /api/paas/v4 版本根
+//（账户 base_url 直拼），Responses 是 https://open.bigmodel.cn/api/v1/
+// responses。特判语义：保留账户 base_url 的 scheme/host（自定义域名账户
+// 保留自定义 host），路径固定官方 /api/v1/responses，query 透传。与 chat
+// 同根的厂商不适用本特判（deepseek/qwen/ark/minimax 的 Responses 由版本根
+// 直拼或前缀分支承接）。
+func chainGLMResponsesUpstreamURL(baseURL, pathAndQuery string) (string, error) {
+	parsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
+		return "", fmt.Errorf("glm 账户 base_url 无效: %q", baseURL)
+	}
+	_, query := gatewayopenai.SplitPathAndQuery(pathAndQuery)
+	parsed.Path = "/api/v1/responses"
+	return parsed.String() + query, nil
+}
+
 // chainQwenChatUpstreamURL 归一 qwen 对话（chat completions）的上游 URL：
 // 客户端版本剥离后的 chat opPath 恒定拼 chainQwenChatPathPrefix 前缀
 // （R6，服务根由前缀常量承载）后与 base_url 直拼——官方 origin 形态

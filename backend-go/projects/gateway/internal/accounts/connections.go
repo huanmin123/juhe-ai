@@ -27,13 +27,16 @@ import (
 )
 
 // resolvedConnection 是校验后的单行连接事实：registry surface（纯媒体为空串，
-// 落 SQL NULL）、校验过的 base_url 与 endpoint modes、显式 enabled。
+// 落 SQL NULL）、校验过的 base_url 与 endpoint modes、显式 enabled，以及账户
+// 协议 protocolFace（chat 域 = 所选协议面，五域 = 域名；恒非空，直接落
+// accounts.protocol_face）。
 type resolvedConnection struct {
-	preset  string
-	surface string
-	baseURL string
-	modes   []string
-	enabled bool
+	preset       string
+	surface      string
+	baseURL      string
+	modes        []string
+	enabled      bool
+	protocolFace string
 }
 
 // connectorComboSurface 返回 (driver, preset, domain) 在 registry 的协议面
@@ -72,12 +75,48 @@ func resolveProtocolFamily(driver, domain, requested string) (string, error) {
 	return family, nil
 }
 
-// resolveCreateConnection 由 (driver, domain, protocolFamily, baseUrl) 派生账户
-// 唯一连接：preset 来自 registry 唯一索引；chat 域端点形态取 preset 允许集
-// （五域声明面退役，modes 恒空）；baseUrl 缺省回退 preset 默认值并走连接域
-// URL 契约校验。一个账户只有一条上游连接，多 API Key 放在凭据 JSON 中。
-func resolveCreateConnection(domain, driver, protocolFamily, baseURL string) (resolvedConnection, error) {
-	family, err := resolveProtocolFamily(driver, domain, protocolFamily)
+// resolveCreateConnection 由 (driver, domain, protocolFamily, protocolFace,
+// baseUrl) 派生账户唯一连接：preset 来自 registry 唯一索引；baseUrl 缺省回退
+// preset 默认值并走连接域 URL 契约校验。一个账户只有一条上游连接，多 API Key
+// 放在凭据 JSON 中。
+//
+// 协议（2026-12-01 用户裁决：一个账户恰好一个协议，无「全部面」）：
+//   - chat 域 protocolFace 提交时先映射协议族（messages→anthropic、
+//     generate_content→gemini、chat_completions/responses→openai）再走同一唯一
+//     preset 解析；面不在词表、显式 protocolFamily 与面映射结果不一致、该
+//     driver×domain 无此协议族、面不属于该 preset 声明面，统一 400「协议无效」；
+//   - chat 域 protocolFace 缺省时协议 = 解析后 preset 的首个声明面（多面档案
+//     即 Chat Completions，单面档案即该面）——与存量迁移（revision 41）、创建
+//     表单默认选中同一规则，账户恒落单面；管理面只被自带前端消费（前端恒显式
+//     提交），公开 API 缺省同样取首个声明协议（只提交协议时按协议反推协议
+//     族），导入强制必填；
+//   - mode 集恒为所选协议的完整能力集（contracts.ProtocolFaceModes：单面档案
+//     保留同协议附属能力）；
+//   - 五域协议由能力域唯一决定（protocolFace = 域名），入参面只接受空或等于
+//     域名；modes 恒空（声明面退役）。
+func resolveCreateConnection(domain, driver, protocolFamily, protocolFace, baseURL string) (resolvedConnection, error) {
+	family := strings.ToLower(strings.TrimSpace(protocolFamily))
+	face := strings.ToLower(strings.TrimSpace(protocolFace))
+	if domain == contracts.DomainChat {
+		if face != "" {
+			faceFamily := contracts.ProtocolFamilyForFace(face)
+			if faceFamily == "" || (family != "" && family != faceFamily) {
+				return resolvedConnection{}, &ValidationError{Message: "协议无效"}
+			}
+			// 协议族不存在于该 driver×domain 时没有可校验声明面的 preset，同样按
+			// 协议无效拒绝。
+			if !contracts.IsAllowedProtocolFamily(driver, domain, faceFamily) {
+				return resolvedConnection{}, &ValidationError{Message: "协议无效"}
+			}
+			family = faceFamily
+		}
+	} else {
+		if face != "" && face != domain {
+			return resolvedConnection{}, &ValidationError{Message: "协议无效"}
+		}
+		face = domain
+	}
+	family, err := resolveProtocolFamily(driver, domain, family)
 	if err != nil {
 		return resolvedConnection{}, err
 	}
@@ -85,10 +124,23 @@ func resolveCreateConnection(domain, driver, protocolFamily, baseURL string) (re
 	if !ok {
 		return resolvedConnection{}, &ValidationError{Message: "协议无效：" + family}
 	}
+	if domain == contracts.DomainChat {
+		if face == "" {
+			declared := contracts.ProtocolFacesForPresetDomain(preset, domain)
+			if len(declared) == 0 {
+				return resolvedConnection{}, &ValidationError{Message: "协议无效：" + family}
+			}
+			face = declared[0].Code
+		} else if !contracts.IsDeclaredProtocolFace(preset, face) {
+			return resolvedConnection{}, &ValidationError{Message: "协议无效"}
+		}
+	}
 	surface, _ := connectorComboSurface(driver, preset, domain)
 	var modes []string
 	if !accountscore.EndpointModesDeclarationRetired(domain) {
-		modes = accountscore.AllowedEndpointModes(domain, driver, preset)
+		// chat 域：所选协议的完整能力集（面决定路由，init 已校验其为该 preset
+		// AllowedModes 的子集，不在此维护第二份收窄表）。
+		modes = contracts.ProtocolFaceModes(preset, face)
 		if len(modes) == 0 {
 			return resolvedConnection{}, accountscore.CapabilityDomainUnsupportedError(driver, domain)
 		}
@@ -104,14 +156,17 @@ func resolveCreateConnection(domain, driver, protocolFamily, baseURL string) (re
 	if err := validateConnectionBaseURL(templates, trimmedBaseURL); err != nil {
 		return resolvedConnection{}, err
 	}
-	return resolvedConnection{preset: preset, surface: surface, baseURL: trimmedBaseURL, modes: modes, enabled: true}, nil
+	return resolvedConnection{preset: preset, surface: surface, baseURL: trimmedBaseURL, modes: modes, enabled: true, protocolFace: face}, nil
 }
 
-// accountConnectionFact 是克隆读取的账户唯一连接事实。
+// accountConnectionFact 是克隆读取的账户唯一连接事实；protocolFace 是源账户
+// 的协议列（恒非空：chat 域为所选协议面，五域为域名；克隆载荷缺省 face 时
+// 继承）。
 type accountConnectionFact struct {
-	preset  string
-	baseURL string
-	enabled bool
+	preset       string
+	baseURL      string
+	enabled      bool
+	protocolFace string
 }
 
 // updateAccountConnectionBaseURL 是 PATCH 连接维度唯一可变字段：协议（preset）
@@ -167,14 +222,20 @@ func insertAccountConnections(ctx context.Context, q queryer, s *Store, accountI
 	return nil
 }
 
-// loadAccountConnectionFact 读取一个已存在账户的唯一连接事实（克隆综合）。
-// 源账户没有连接行时返回显式错误（不做跨形态兼容层）。
+// loadAccountConnectionFact 读取一个已存在账户的唯一连接事实（克隆综合）与
+// 协议列（accounts.protocol_face，恒非空）。源账户没有连接行时返回显式错误
+// （不做跨形态兼容层）。
 func (s *Store) loadAccountConnectionFact(ctx context.Context, q queryer, accountID string) (accountConnectionFact, error) {
 	var fact accountConnectionFact
 	var enabled int64
-	err := q.QueryRowContext(ctx, s.bind(`SELECT connection_preset_code, base_url, enabled
-		FROM `+s.table("account_connections")+` WHERE account_id = ? ORDER BY connection_preset_code LIMIT 1`), accountID).
-		Scan(&fact.preset, &fact.baseURL, &enabled)
+	err := q.QueryRowContext(ctx, s.bind(`SELECT account_connections.connection_preset_code,
+			account_connections.base_url, account_connections.enabled, COALESCE(accounts.protocol_face, '')
+		FROM `+s.table("account_connections")+` account_connections
+		INNER JOIN `+s.table("accounts")+` accounts ON accounts.id = account_connections.account_id
+		WHERE account_connections.account_id = ?
+		ORDER BY account_connections.connection_preset_code
+		LIMIT 1`), accountID).
+		Scan(&fact.preset, &fact.baseURL, &enabled, &fact.protocolFace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accountConnectionFact{}, &ValidationError{Message: "克隆源账户没有连接行，无法克隆：" + accountID}
 	}

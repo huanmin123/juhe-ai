@@ -137,7 +137,8 @@ export function useAccountEditSaveFlow(options: UseAccountEditSaveFlowOptions) {
       editingId: options.editingId.value,
       form: options.form,
       errorPolicyRules: options.accountErrorPolicyRules.value,
-      responseInspectionRules: options.accountResponseInspectionRules.value
+      responseInspectionRules: options.accountResponseInspectionRules.value,
+      providers: options.providers.value
     })
     // M2 克隆契约（D6）：克隆流显式携带来源账户 ID——服务端按 clone-context
     // 校验访问范围、归属与「目标域 = 源域」；未携带该字段的请求是普通新建。

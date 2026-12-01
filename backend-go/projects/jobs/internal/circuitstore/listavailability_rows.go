@@ -29,6 +29,7 @@ type managementRow struct {
 	providerProtocolProfileID           string
 	protocolCode                        string
 	protocolVersion                     string
+	protocolFace                        string
 	name                                string
 	notes                               sql.NullString
 	concurrencyLimit                    any
@@ -132,6 +133,7 @@ const managementRowColumns = `
       account_rows.provider_protocol_profile_id,
       account_rows.protocol_code,
       account_rows.protocol_version,
+      account_rows.protocol_face,
       account_rows.name,
       account_rows.notes,
       account_rows.concurrency_limit,
@@ -233,6 +235,9 @@ func managementAccountRowsCTE(table func(string) string) string {
         ` + accountidentity.HealthCheckPresetCodeSQL("accounts.health_check_connection_id") + ` AS provider_protocol_profile_id,
         ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
         ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
+        -- revision 41 账户协议单选：protocol_face 全表非空（chat = 所选协议面，
+        -- 五域 = 域名），实例行创建/迁移时已继承来源，直接读列。
+        COALESCE(accounts.protocol_face, '') AS protocol_face,
         accounts.name,
         accounts.notes,
         accounts.status,
@@ -479,6 +484,7 @@ func scanManagementRow(rows *sql.Rows) (managementRow, error) {
 		&row.providerProtocolProfileID,
 		&row.protocolCode,
 		&row.protocolVersion,
+		&row.protocolFace,
 		&row.name,
 		&row.notes,
 		&row.concurrencyLimit,
@@ -632,6 +638,7 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 		"tags":                      tags,
 		"healthCheckModel":          strings.TrimSpace(row.healthCheckModel),
 		"healthCheckEndpointMode":   row.healthCheckEndpointMode,
+		"protocolFace":              row.protocolFace,
 		"accessType":                accessTypeOf(authorized),
 		"permissions":               permissionsOf(authorized),
 	}

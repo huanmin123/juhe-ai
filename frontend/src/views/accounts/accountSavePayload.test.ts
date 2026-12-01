@@ -351,6 +351,101 @@ describe('v3 单协议载荷（protocolFamily + baseUrl，无 connections / 端�
   })
 })
 
+// 2026-12-01 账户协议单选：一个账户恰好一个协议，chat 域创建载荷恒携带
+// protocolFace（表单默认选中档案首个声明面，用户可改选同档案其他面）；
+// 空值由保存校验拦截；PATCH 永不携带（协议创建后不可变）。
+describe('账户协议创建载荷（protocolFace）', () => {
+  function protocolFaceForm(providerCode: string, presetCode: string, protocolFace: string): AccountFormModel {
+    const form = defaultAccountForm(providerCode, '', providers, presetCode)
+    form.name = '协议面载荷单测账户'
+    form.groupId = 'group-protocol-face'
+    form.apiKey = 'sk-protocol-face'
+    form.apiKeys = ['sk-protocol-face']
+    form.baseUrl = 'https://api.example.com/v1'
+    form.supportedModels = supportedModels('gpt-5.4-mini')
+    form.healthCheckModel = 'gpt-5.4-mini'
+    form.protocolFace = protocolFace
+    return form
+  }
+
+  function defaultFace(providerCode: string, presetCode: string): string {
+    return defaultAccountForm(providerCode, '', providers, presetCode).protocolFace
+  }
+
+  function protocolFacePayload(providerCode: string, presetCode: string, protocolFace: string) {
+    return buildAccountSavePayload({
+      accounts: [],
+      form: protocolFaceForm(providerCode, presetCode, protocolFace),
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      providers
+    })
+  }
+
+  it('默认档案首面：gpt 默认表单携带 chat_completions', () => {
+    const form = protocolFaceForm('gpt', 'gpt_openai_v1', defaultFace('gpt', 'gpt_openai_v1'))
+    expect(form.protocolFace).toBe('chat_completions')
+    expect(protocolFacePayload('gpt', 'gpt_openai_v1', form.protocolFace).protocolFace).toBe('chat_completions')
+  })
+
+  it('多面档案改选 Responses 后提交 responses', () => {
+    expect(protocolFacePayload('gpt', 'gpt_openai_v1', 'responses').protocolFace).toBe('responses')
+  })
+
+  it('单面档案同样携带 protocolFace（xai 恒 chat_completions）', () => {
+    expect(protocolFacePayload('xai', 'xai_openai_v1', 'chat_completions').protocolFace).toBe('chat_completions')
+  })
+
+  it('chat 域表单缺协议值时保存校验拦截「请选择协议」', () => {
+    const form = protocolFaceForm('gpt', 'gpt_openai_v1', '')
+    expect(validateAccountSaveForm({
+      form,
+      hasAuthSession: true,
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      providers
+    })).toBe('请选择协议')
+  })
+
+  it('非 chat 域不提交 protocolFace', () => {
+    const form = defaultAccountForm('minimax', 'media', providers, 'minimax_media')
+    form.capabilityDomain = 'video'
+    form.name = '视频域协议载荷单测账户'
+    form.groupId = 'group-protocol-face'
+    form.apiKey = 'sk-protocol-face'
+    form.apiKeys = ['sk-protocol-face']
+    form.supportedModels = supportedModels('MiniMax-Hailuo-2.3')
+    const payload = buildAccountSavePayload({
+      accounts: [], form, errorPolicyRules: [], responseInspectionRules: [], providers
+    })
+    expect(payload).not.toHaveProperty('protocolFace')
+  })
+
+  it('编辑 payload 与 PATCH delta 永不携带 protocolFace', () => {
+    const baselineForm = protocolFaceForm('gpt', 'gpt_openai_v1', 'chat_completions')
+    const currentForm = protocolFaceForm('gpt', 'gpt_openai_v1', 'responses')
+    currentForm.priority += 1
+    const baseline = buildAccountSavePayload({
+      accounts: [],
+      form: baselineForm,
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      providers
+    })
+    const current = buildAccountSavePayload({
+      accounts: [],
+      form: currentForm,
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      providers
+    })
+    expect(buildAccountUpdatePayload(current)).not.toHaveProperty('protocolFace')
+    const delta = buildAccountAdvancedUpdatePatch(current, baseline, 9)
+    expect(delta?.priority).toBe(currentForm.priority)
+    expect(delta).not.toHaveProperty('protocolFace')
+  })
+})
+
 // 2026-11-21 五域退役（AI账户上游接口能力设计 §3）：非对话域 payload 不携带
 // 凭据 supported_endpoint_modes；端点形态由服务端按域派生。
 describe('validateAccountSaveForm / buildAccountSavePayload 五域退役', () => {

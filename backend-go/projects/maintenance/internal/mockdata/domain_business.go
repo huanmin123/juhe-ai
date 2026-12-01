@@ -1099,6 +1099,18 @@ func connectorPlansFor(seed *mockAccountSeed) ([]accountConnectorPlan, error) {
 	// 保留在前，组合注册错误仍要暴露。
 	if domain != contracts.DomainChat {
 		modes = nil
+	} else {
+		// revision 41 协议单选终态：chat 账户 mode 集恒等于所选协议的完整
+		// 能力集；造数账户固定取 preset 首个声明协议（与 mockProtocolFace
+		// 同源），与真实创建链（accounts.resolveCreateConnection）同口径。
+		faces := contracts.ProtocolFacesForPresetDomain(preset, domain)
+		if len(faces) == 0 {
+			return nil, fmt.Errorf("mockdata business 账户 %s 的 preset 不在 registry chat 协议声明表: preset=%s", seed.id, preset)
+		}
+		modes = contracts.ProtocolFaceModes(preset, faces[0].Code)
+		if len(modes) == 0 {
+			return nil, fmt.Errorf("mockdata business 账户 %s 的协议能力集为空: preset=%s protocolFace=%s", seed.id, preset, faces[0].Code)
+		}
 	}
 	surface, ok := contracts.PresetProtocolSurface(preset)
 	if !ok {
@@ -1145,6 +1157,29 @@ func preferredHealthMode(domain string, modes []string) string {
 		}
 	}
 	return modes[0]
+}
+
+// mockProtocolFace 返回 mockdata 账户行的协议面（revision 41 协议单选终态，
+// accounts.protocol_face NOT NULL）：chat 域按连接 preset 的面声明取首面
+// （多面档案首面恒为 chat_completions，单面档案即该面），五域行落
+// capability_domain（域名 = 面 code）。空 domain/preset 与连接计划解析的默认
+// 组合（chat × gpt_openai_v1）一致；preset 不在 registry 时返回空串，由写入
+// 前的组合校验暴露（connectorPlansFor 先行报错）。
+func mockProtocolFace(domain, preset string) string {
+	if domain == "" {
+		domain = contracts.DomainChat
+	}
+	if domain != contracts.DomainChat {
+		return domain
+	}
+	if preset == "" {
+		preset = contracts.PresetGPTOpenAIV1
+	}
+	faces := contracts.ProtocolFacesForPresetDomain(preset, contracts.DomainChat)
+	if len(faces) == 0 {
+		return ""
+	}
+	return faces[0].Code
 }
 
 // preferredHealthModeForPlan 解析连接 plan 的健康检查形态：chat plan 从 mode
@@ -1333,6 +1368,8 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 		}
 		// revision 38（设计 §9.11）：accounts.protocol_code / protocol_version
 		// 列已退役，协议身份由连接行 registry surface 派生，种子不再写。
+		// revision 41 协议单选终态：protocol_face NOT NULL——chat 行落预设面
+		// 声明的首面，五域行落 capability_domain。
 		vendorCode, _ := mockConnectorIdentity(seed)
 		columns := map[string]any{
 			"id": seed.id, "config_revision": 1, "dispatch_revision": 1,
@@ -1340,6 +1377,7 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 			"system_account_id":           seed.owner, "vendor_code": nullString(vendorCode),
 			// revision 39：account_type 维度与四个 OAuth 列已退役，种子只写 API Key 单形态。
 			"connection_driver_code": connectorDriverFor(seed),
+			"protocol_face":          mockProtocolFace(plans[0].domain, plans[0].preset),
 			"name":                   seed.name,
 			"status":                 seed.status, "credentials_encrypted": credentials,
 			"credential_fingerprint": fingerprint, "credential_mask": mask,
@@ -2733,7 +2771,11 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 			"id": instanceID, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0, "system_account_id": instance.grantee,
 			"vendor_code": nullString(sourceVendor), "connection_driver_code": connectorDriverFor(&source),
-			"name": instanceName, "status": instanceStatus,
+			// revision 41 协议单选终态：授权实例继承来源账户的协议面。造数实例
+			// 固定 chat 域单连接，来源面 = 来源 preset 的首个声明面（实例连接
+			// 行复制来源 preset，二者恒一致）。
+			"protocol_face": mockProtocolFace(contracts.DomainChat, source.preset),
+			"name":          instanceName, "status": instanceStatus,
 			"credentials_encrypted": sealed, "credential_mask": maskSecret("sk-mockdata-instance-" + userSlug(instance.grantee)),
 			"concurrency_limit": source.concurrency,
 			"rpm_limit":         source.rpm,

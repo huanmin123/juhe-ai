@@ -103,3 +103,42 @@ func TestAccountModesDeclaration(t *testing.T) {
 		t.Fatalf("无 plan 应返回 nil，got %v", got)
 	}
 }
+
+// TestMockProtocolFace 钉住 mock 账户行的协议面（revision 41 协议单选终态）：
+// chat 行恒为 preset 面声明的首面（gpt/deepseek 等多面档案 = chat_completions，
+// anthropic = messages，gemini 原生 = generate_content），五域行 = 域名，结果
+// 恒在九值词表内且与 capability_domain 一致。
+func TestMockProtocolFace(t *testing.T) {
+	cases := []struct {
+		name   string
+		domain string
+		preset string
+		want   string
+	}{
+		{"默认 gpt 多面档案取首面", contracts.DomainChat, "", contracts.ProtocolFaceChatCompletions},
+		{"gpt 多面档案取首面", contracts.DomainChat, contracts.PresetGPTOpenAIV1, contracts.ProtocolFaceChatCompletions},
+		{"anthropic 单面档案", contracts.DomainChat, contracts.PresetAnthropicV1, contracts.ProtocolFaceMessages},
+		{"gemini 原生单面档案", contracts.DomainChat, contracts.PresetGeminiNativeV1Beta, contracts.ProtocolFaceGenerateContent},
+		{"五域行落域名", contracts.DomainVideo, contracts.PresetVolcengineArk, contracts.ProtocolFaceVideo},
+		{"五域行无 preset 亦落域名", contracts.DomainImage, "", contracts.ProtocolFaceImage},
+		{"rerank 域", contracts.DomainRerank, contracts.PresetQwenDashScope, contracts.ProtocolFaceRerank},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			face := mockProtocolFace(testCase.domain, testCase.preset)
+			if face != testCase.want {
+				t.Fatalf("mockProtocolFace(%q, %q) = %q, want %q", testCase.domain, testCase.preset, face, testCase.want)
+			}
+			if !contracts.IsProtocolFace(face) {
+				t.Fatalf("mock 账户 protocol_face %q 不在九值词表内", face)
+			}
+			domain := testCase.domain
+			if domain == "" {
+				domain = contracts.DomainChat
+			}
+			if got := contracts.ProtocolFaceDomain(face); got != domain {
+				t.Fatalf("protocol_face %q 域 = %q, want %q", face, got, domain)
+			}
+		})
+	}
+}

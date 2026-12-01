@@ -113,7 +113,9 @@ func TestQwenRerankEndpointModeSurvivesRuntimeNormalization(t *testing.T) {
 		[]string{"chat_json", "embeddings_json", "rerank_json", "responses_json"},
 		defaults,
 	)
-	want := []string{"chat_json", "embeddings_json", "rerank_json"}
+	// 2026-12-01 官方文档放宽批：qwen chat 域词表含 responses 对，运行时归一化
+	// 不再剥离 responses_json。
+	want := []string{"chat_json", "embeddings_json", "rerank_json", "responses_json"}
 	if len(got) != len(want) {
 		t.Fatalf("qwen modes = %v, want %v", got, want)
 	}

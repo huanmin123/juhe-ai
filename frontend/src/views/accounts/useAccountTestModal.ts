@@ -112,7 +112,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     if (restoreStoppingAccountTestRun(account)) return
     if (!canTestAccount(account)) {
       if (!isGatewayTestableAccountProfile(account)) {
-        message.warning('当前仅支持测试 OpenAI、Anthropic 或 Gemini 协议账户')
+        message.warning('账户协议档案未识别，暂时无法测试')
       } else if (isAuthorizedAccount(account) && !account.boundGroupId) {
         message.warning('请先把授权账户绑定到你的分组')
       } else if (isAuthorizedAccount(account)) {
@@ -160,7 +160,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   ): void {
     if (restoreStoppingAccountTestRun(account)) return
     if (!isGatewayTestableAccountProfile(account)) {
-      message.warning('当前仅支持测试 OpenAI、Anthropic 或 Gemini 协议账户')
+      message.warning('账户协议档案未识别，暂时无法测试')
       return
     }
     const model = fixedHealthCheckModel.trim()

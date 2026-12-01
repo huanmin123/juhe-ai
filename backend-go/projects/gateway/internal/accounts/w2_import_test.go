@@ -32,13 +32,15 @@ func w2NativeDoc(accounts, proxies []map[string]any) map[string]any {
 }
 
 // w2APIKeyAccount 构造一条能通过全链路校验的 openai API Key 导入账户
-// （v3 单协议 + 顶层 baseUrl；旧 connections/档案键不再属于 v3 文档）。
+// （v4：账户行声明唯一 protocolFace + 顶层 baseUrl；旧 connections/档案键
+// 不再属于 v3 及以后的文档）。
 func w2APIKeyAccount(name, groupName string) map[string]any {
 	return map[string]any{
 		"ref":              "acc-" + name,
 		"name":             name,
 		"providerCode":     "gpt",
 		"protocolFamily":   "openai",
+		"protocolFace":     "chat_completions",
 		"capabilityDomain": "chat",
 		"baseUrl":          "https://api.openai.com/v1",
 		"status":           "active",
@@ -142,13 +144,15 @@ func TestW2ImportPreviewRootValidation(t *testing.T) {
 		message string
 	}{
 		{"非对象内容", "hello", "导入内容必须是 JSON 对象"},
-		{"未知字段", map[string]any{"type": accountImportProtocolType, "version": float64(1), "extra": 1, "accounts": []any{w2APIKeyAccount("a", "g")}}, "导入内容包含未知字段：extra"},
-		{"type 错误", map[string]any{"type": "other", "version": float64(1), "accounts": []any{}}, "type 必须是 " + accountImportProtocolType},
-		{"version 缺失", map[string]any{"type": accountImportProtocolType, "accounts": []any{}}, "version 必须是 1、2 或 3"},
-		{"version 越界", map[string]any{"type": accountImportProtocolType, "version": float64(4), "accounts": []any{}}, "version 必须是 1、2 或 3"},
-		{"proxies 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(1), "proxies": "x", "accounts": []any{w2APIKeyAccount("a", "g")}}, "proxies 必须是数组"},
-		{"accounts 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(1), "accounts": 3}, "accounts 必须是数组"},
-		{"accounts 为空", map[string]any{"type": accountImportProtocolType, "version": float64(1)}, "accounts 至少需要 1 条账户"},
+		// 读取侧只接受 v4（协议单选，不向后兼容）：v3 及更早与更高版本统一拒绝。
+		{"未知字段", map[string]any{"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion), "extra": 1, "accounts": []any{w2APIKeyAccount("a", "g")}}, "导入内容包含未知字段：extra"},
+		{"type 错误", map[string]any{"type": "other", "version": float64(accountImportProtocolVersion), "accounts": []any{}}, "type 必须是 " + accountImportProtocolType},
+		{"version 缺失", map[string]any{"type": accountImportProtocolType, "accounts": []any{}}, "version 必须是 4"},
+		{"version 过旧（v3）", map[string]any{"type": accountImportProtocolType, "version": float64(3), "accounts": []any{}}, "version 必须是 4"},
+		{"version 越界", map[string]any{"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion + 1), "accounts": []any{}}, "version 必须是 4"},
+		{"proxies 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion), "proxies": "x", "accounts": []any{w2APIKeyAccount("a", "g")}}, "proxies 必须是数组"},
+		{"accounts 非数组", map[string]any{"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion), "accounts": 3}, "accounts 必须是数组"},
+		{"accounts 为空", map[string]any{"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion)}, "accounts 至少需要 1 条账户"},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -509,15 +513,17 @@ func TestW2ImportConfirmExecutesPlan(t *testing.T) {
 	adminID := env.login(t, "root", "root-pass", "super_admin")
 
 	// HTTP confirm 链路：覆盖 handler、审计 sink 与执行器。
-	body := `{"data":{"type":"` + accountImportProtocolType + `","version":1,` +
+	// v4 导入包（协议单选）：账户行声明唯一 protocolFace、顶层 baseUrl 与
+	// {model, matchMode} 支持项，不再携带 connections / 档案键。
+	body := `{"data":{"type":"` + accountImportProtocolType + `","version":` + fmt.Sprint(accountImportProtocolVersion) + `,` +
 		`"proxies":[{"ref":"p1","name":"导入代理","type":"socks5","host":"proxy.example.com","port":1080}],` +
-		`"accounts":[{"ref":"a1","name":"导入账户","providerCode":"gpt","providerProtocolProfileId":"` + openAICompatibleProfileID + `",` +
+		`"accounts":[{"ref":"a1","name":"导入账户","providerCode":"gpt","protocolFace":"chat_completions",` +
 		`"type":"api_key","status":"active","groupName":"导入分组","proxyRef":"p1",` +
 		`"credentials":{"api_key":"sk-import-1","base_url":"https://api.openai.com/v1"},` +
 		// P2b2 §11.5：显式提交支持项使检查模型 gpt-4o-mini 是 exact 成员
 		//（registry gpt chat 默认集不含该名字，省略回填会让显式检查模型出集）。
-		`"supportedModels":["gpt-4o-mini","gpt-4.1"],` +
-		`"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}]},` +
+		`"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"},{"model":"gpt-4.1","matchMode":"exact"}],` +
+		`"baseUrl":"https://api.openai.com/v1","healthCheckModel":"gpt-4o-mini"}]},` +
 		`"options":{"createMissingGroups":true,"createMissingProxies":true,"skipDuplicates":true}}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/confirm", body)
 	if code != http.StatusOK {
@@ -606,7 +612,9 @@ func TestW2ImportMediaDomainPreservesPendingTest(t *testing.T) {
 	env.login(t, "root", "root-pass", "super_admin")
 	// P2b2 §11.5：gpt × video 在 registry 无默认具体名，媒体导入需显式提交
 	// supportedModels（含显式检查模型 gpt-4o-mini 作 exact 锚点）。
-	body := `{"data":{"type":"` + accountImportProtocolType + `","version":1,"accounts":[{"ref":"video-import","name":"导入视频账户","providerCode":"gpt","providerProtocolProfileId":"` + openAICompatibleProfileID + `","type":"api_key","status":"active","groupName":"导入视频分组","supportedModels":["gpt-4o-mini"],"credentials":{"api_key":"sk-import-video-1","base_url":"https://api.openai.com/v1","supported_endpoint_modes":["video_create"]},"connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["video_create","video_get","video_content","video_cancel"],"enabled":true}],"healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"video_create","healthCheckModel":"gpt-4o-mini"}]},"options":{"createMissingGroups":true,"createMissingProxies":false,"skipDuplicates":true}}`
+	// v4 五域行：协议 = 能力域（protocolFace 省略由域名回填），声明面退役
+	// （凭据不落 supported_endpoint_modes、无 connections / 检查形态键）。
+	body := `{"data":{"type":"` + accountImportProtocolType + `","version":` + fmt.Sprint(accountImportProtocolVersion) + `,"accounts":[{"ref":"video-import","name":"导入视频账户","providerCode":"gpt","capabilityDomain":"video","type":"api_key","status":"active","groupName":"导入视频分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"credentials":{"api_key":"sk-import-video-1","base_url":"https://api.openai.com/v1"},"baseUrl":"https://api.openai.com/v1","healthCheckModel":"gpt-4o-mini"}]},"options":{"createMissingGroups":true,"createMissingProxies":false,"skipDuplicates":true}}`
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/confirm", body)
 	if code != http.StatusOK {
 		t.Fatalf("媒体账户导入确认失败：%d %v", code, payload)

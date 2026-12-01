@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  GPT_OPENAI_V1_PROFILE_ID,
   MINIMAX_OPENAI_V1_PROFILE_ID,
-  VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID
+  VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
+  XAI_OPENAI_V1_PROFILE_ID
 } from '@/shared/providerProtocol'
 import type { AccountEditBasicDetail, AccountCloneContext } from '@/types/domain'
 
@@ -172,7 +174,8 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
         providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'minimax_media'
       }),
-      defaults
+      defaults,
+      providers
     })
     expect(patch.providerCode).toBe('minimax')
     expect(patch.providerProtocolProfileId).toBe(MINIMAX_OPENAI_V1_PROFILE_ID)
@@ -183,7 +186,8 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: '', providerProtocolProfileId: 'profile_generic_openai_v1' }),
-      defaults
+      defaults,
+      providers
     })
     expect(patch.providerCode).toBe('')
   })
@@ -196,7 +200,8 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
         providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'volcengine_openspeech'
       }),
-      defaults
+      defaults,
+      providers
     })
     expect(patch.providerCode).toBe('volcengine')
     expect(patch.providerProtocolProfileId).toBe(VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID)
@@ -207,9 +212,38 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
-      defaults
+      defaults,
+      providers
     })
     expect(patch.providerProtocolProfileId).toBe('')
     expect(patch.connectionPresetCode).toBe('minimax_media')
+  })
+
+  it('克隆源协议：目标档案声明该面时继承，未声明时回落目标档案首个声明面', () => {
+    const inherited = buildAccountCloneFormLoad({
+      account: cloneContext({
+        providerCode: 'gpt',
+        providerProtocolProfileId: GPT_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'gpt_openai_v1',
+        protocolFace: 'responses'
+      }),
+      defaults: defaultAccountForm('gpt', 'openai', providers),
+      providers
+    }).patch
+    expect(inherited.protocolFace).toBe('responses')
+
+    // 目标档案只声明 Chat：来源 Responses 不继承，回落目标档案首面（克隆
+    // 载荷必须携带一个协议，不存在「全部面」）。
+    const narrowed = buildAccountCloneFormLoad({
+      account: cloneContext({
+        providerCode: 'xai',
+        providerProtocolProfileId: XAI_OPENAI_V1_PROFILE_ID,
+        connectionPresetCode: 'xai_openai_v1',
+        protocolFace: 'responses'
+      }),
+      defaults: defaultAccountForm('xai', 'openai', providers),
+      providers
+    }).patch
+    expect(narrowed.protocolFace).toBe('chat_completions')
   })
 })

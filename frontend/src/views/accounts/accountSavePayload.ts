@@ -62,6 +62,8 @@ export type AccountSavePayload = {
   name?: string
   /** 协议族单选（创建与 PATCH 新键）。 */
   protocolFamily: AccountFormModel['protocolFamily']
+  /** 账户级协议面锁定（仅创建；'' 或单面档案省略）。 */
+  protocolFace?: string
   /** 账户唯一连接的 Base URL（创建与 PATCH 新键，缺省取 preset 默认值）。 */
   baseUrl: string
   credentials: Record<string, unknown>
@@ -94,7 +96,10 @@ export type AccountSavePayload = {
   cloneSourceId?: string
 }
 
-export type AccountUpdatePayload = Omit<AccountSavePayload, 'providerCode' | 'status' | 'capabilityDomain' | 'cloneSourceId'> & {
+export type AccountUpdatePayload = Omit<
+  AccountSavePayload,
+  'providerCode' | 'status' | 'capabilityDomain' | 'cloneSourceId' | 'protocolFace'
+> & {
   status?: AccountSavePayload['status']
 }
 
@@ -131,6 +136,9 @@ export function validateAccountSaveForm(input: {
       : '请先选择供应商'
   }
   if (!form.protocolFamily) return '请先选择协议'
+  // 一个账户恰好一个协议：chat 域必须选中具体协议（2026-12-01 用户裁决，
+  // 不再有「全部面」）；非 chat 域协议由能力域决定，不校验。
+  if (form.capabilityDomain === 'chat' && !form.protocolFace.trim()) return '请选择协议'
   if (!form.providerProtocolProfileId) {
     return editingId
       ? '该账户的连接类型没有可用的协议档案，暂不支持表单编辑：请重建账户或联系管理员'
@@ -224,6 +232,18 @@ export function resolveFormProviderProfile(form: AccountFormModel, providers: Pr
   return { provider, profile }
 }
 
+/**
+ * 创建载荷协议：一个账户恰好一个协议，chat 域提交表单选中的协议
+ *（`protocolFace`，协议全名对应的面 code）。表单在档案确定时自动选中其首个
+ * 声明面，该值恒非空；空值由 validateAccountSaveForm 拦截。PATCH 由
+ * buildAccountUpdatePayload 显式字段构造排除，永不下发（协议创建后不可
+ * 修改）。非 chat 域不提交（协议由能力域唯一决定）。
+ */
+function accountProtocolFaceForSave(form: AccountFormModel): string {
+  if (form.capabilityDomain !== 'chat') return ''
+  return form.protocolFace.trim()
+}
+
 export function buildAccountSavePayload(input: {
   accounts: AccountListItem[]
   accountDetail?: AccountEditBasicDetail | AccountSummary
@@ -231,14 +251,21 @@ export function buildAccountSavePayload(input: {
   form: AccountFormModel
   errorPolicyRules: AccountErrorPolicyRuleForm[]
   responseInspectionRules: AccountResponseInspectionRuleForm[]
+  /**
+   * 与 validateAccountSaveForm 共用同一入参形状：该校验解析档案仅用于模型映射
+   * 校验；本函数不读取。所选协议是否属于档案声明面由后端 400「协议无效」兜底。
+   */
+  providers?: ProviderDefinition[]
 }): AccountSavePayload {
   const balancePayload = buildAccountBalancePayload(input.form)
+  const protocolFace = accountProtocolFaceForSave(input.form)
   return {
     providerCode: input.form.providerCode,
     name: input.form.name.trim() || undefined,
     // v3 账户形态：协议族单选 + 唯一 Base URL。端点形态、连接 preset、检查请求
     // 形态一律由后端 registry 按 (供应商, 能力域, 协议族) 派生，前端不提交。
     protocolFamily: input.form.protocolFamily,
+    ...(protocolFace ? { protocolFace } : {}),
     baseUrl: input.form.baseUrl.trim(),
     credentials: accountCredentials(input),
     concurrencyLimit: input.form.concurrencyLimit,

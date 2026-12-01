@@ -43,6 +43,20 @@ func TestBusinessDomainContent(t *testing.T) {
 	if n := count("SELECT COUNT(*) FROM " + b + " WHERE capability_domain = 'video'"); n < 1 {
 		t.Fatal("缺 video capability 样本（acc_media）")
 	}
+	// revision 41 协议单选终态：账号行 protocol_face 恒为九值之一、非空且与
+	// capability_domain 一致（chat 行 4 个协议面、五域行 = 域名）；授权实例
+	// 继承来源账户的协议面。
+	if n := count(`SELECT COUNT(*) FROM ` + b + ` WHERE protocol_face IS NULL
+		OR protocol_face NOT IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')
+		OR (capability_domain = 'chat' AND protocol_face NOT IN ('chat_completions','responses','messages','generate_content'))
+		OR (capability_domain <> 'chat' AND protocol_face <> capability_domain)`); n != 0 {
+		t.Fatalf("mock 账户 protocol_face 非空性/九值/域一致性不符: %d", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM ` + b + ` inst
+		JOIN ` + b + ` src ON src.id = inst.authorization_instance_source_account_id
+		WHERE inst.protocol_face <> src.protocol_face`); n != 0 {
+		t.Fatalf("授权实例 protocol_face 未继承来源账户: %d", n)
+	}
 	// v27 检查模型是支持项引用：未软删资源账户必须带检查模型且落在本账户支持项
 	// 集合内；授权实例不持有支持项、检查模型为 NULL（与延迟约束触发器一致）。
 	support := qualified(SchemaBusiness, "account_supported_models")

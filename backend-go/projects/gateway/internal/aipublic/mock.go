@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/apikeys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/routestrategies"
 )
@@ -625,6 +626,7 @@ func (d *Deps) mockProviderDetail(w http.ResponseWriter, query *providerDetailQu
 		ProtocolFamily:          "openai",
 		Capabilities:            []string{"chat_completions", "responses"},
 		EndpointFamilies:        []PublicProviderEndpointFamily{{Code: "chat_completions", Name: "Chat Completions"}},
+		ProtocolFaces:           contracts.ProtocolFacesForPresetDomain(contracts.PresetGPTOpenAIV1, contracts.DomainChat),
 	}
 	d.writeMockEnvelope(w, http.StatusOK, map[string]any{
 		"provider":               PublicProviderSummary{Code: "gpt", Name: "GPT", Enabled: true},

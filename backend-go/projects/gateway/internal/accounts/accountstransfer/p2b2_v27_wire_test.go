@@ -221,13 +221,15 @@ func TestP2B2ModelMappingsEqualV27Canonical(t *testing.T) {
 	}
 }
 
-func TestP2B2ExportV3Shapes(t *testing.T) {
-	// v3 协议：账户行携带 protocolFamily + baseUrl（唯一连接），OAuth/连接集合/
-	// 账户类型维度已退役；支持项对象数组形状与 v2 一致。
-	if AccountImportProtocolVersion != 3 {
-		t.Fatalf("导出协议版本应为 3：%d", AccountImportProtocolVersion)
+func TestP2B2ExportV4Shapes(t *testing.T) {
+	// v4 协议：账户行携带 protocolFamily + protocolFace（一个账户恰好一个协议）
+	// + baseUrl（唯一连接），OAuth/连接集合/账户类型维度已退役；支持项对象数组
+	// 形状与 v2 一致。
+	if AccountImportProtocolVersion != 4 {
+		t.Fatalf("导出协议版本应为 4：%d", AccountImportProtocolVersion)
 	}
 	exported := ExportAccount{
+		ProtocolFace: "chat_completions",
 		SupportedModels: []accountscore.SupportedModelInput{
 			{Model: "gpt-4.1", MatchMode: "exact"},
 			{Model: "gpt-4*", MatchMode: "prefix"},
@@ -252,5 +254,21 @@ func TestP2B2ExportV3Shapes(t *testing.T) {
 	second, _ := models[1].(map[string]any)
 	if second["matchMode"] != "prefix" || second["model"] != "gpt-4*" {
 		t.Fatalf("prefix 项应带星原名原样导出：%v", second)
+	}
+	// protocolFace 是 v4 必带键（无 omitempty：协议是账户不可变事实）。
+	if decoded["protocolFace"] != "chat_completions" {
+		t.Fatalf("v4 账户行必须携带 protocolFace：%v", decoded)
+	}
+	// 缺协议的行序列化后 protocolFace 为空串（导入侧必填校验拒绝）。
+	withoutFace, err := json.Marshal(ExportAccount{SupportedModels: []accountscore.SupportedModelInput{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedWithout map[string]any
+	if err := json.Unmarshal(withoutFace, &decodedWithout); err != nil {
+		t.Fatal(err)
+	}
+	if face, exists := decodedWithout["protocolFace"]; !exists || face != "" {
+		t.Fatalf("protocolFace 不得省略键：%v", decodedWithout)
 	}
 }

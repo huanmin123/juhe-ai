@@ -410,7 +410,7 @@ func TestProxyPoolExportImportRoundTrip(t *testing.T) {
 			"name": "imported-pool-account", "providerCode": "gpt",
 			// v3 单协议形态：账户行只带 protocolFamily + 顶层 baseUrl；旧
 			// connections/healthCheck* 键已退役，导入侧点名拒绝。
-			"protocolFamily": "openai", "capabilityDomain": "chat",
+			"protocolFamily": "openai", "protocolFace": "chat_completions", "capabilityDomain": "chat",
 			"baseUrl": "https://api.openai.com/v1", "status": "active",
 			"credentials":     map[string]any{"api_key": "sk-import-pool-1234567890"},
 			"groupName":       "默认分组",
@@ -441,7 +441,7 @@ func TestProxyPoolExportImportRoundTrip(t *testing.T) {
 		"type": accountImportProtocolType, "version": float64(accountImportProtocolVersion),
 		"accounts": []any{map[string]any{
 			"name": "imported-missing-pool", "providerCode": "gpt",
-			"protocolFamily": "openai", "capabilityDomain": "chat",
+			"protocolFamily": "openai", "protocolFace": "chat_completions", "capabilityDomain": "chat",
 			"baseUrl": "https://api.openai.com/v1", "status": "active",
 			"credentials":     map[string]any{"api_key": "sk-import-pool-2"},
 			"groupName":       "默认分组",

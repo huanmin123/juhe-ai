@@ -108,8 +108,11 @@ type PublicAccountSummary struct {
 	ProtocolCode              *string `json:"protocolCode,omitempty"`
 	ProtocolVersion           *string `json:"protocolVersion,omitempty"`
 	ProtocolFamily            string  `json:"protocolFamily"`
-	ClientCompatibility       string  `json:"clientCompatibility"`
-	Status                    string  `json:"status"`
+	// ProtocolFace 是账户协议（revision 41 起全表非空；公开新建 chat 账户缺省取
+	// 档案首个声明协议）：公开投影只读回显。
+	ProtocolFace        string `json:"protocolFace"`
+	ClientCompatibility string `json:"clientCompatibility"`
+	Status              string `json:"status"`
 	// SupportedModels 只承载 match_mode=exact 支持项名字；prefix 项按带星
 	// 原名进 SupportedPatterns（自定义模型与模型映射设计 §11.5 公开兼容形状）。
 	SupportedModels      []string `json:"supportedModels,omitempty"`
@@ -286,6 +289,7 @@ func sanitizeAccountItem(item *accounts.ListItem, supportItems []accountscore.Su
 		Name:                item.Name,
 		ProviderCode:        item.ProviderCode,
 		ProtocolFamily:      item.ProtocolFamily,
+		ProtocolFace:        item.ProtocolFace,
 		ClientCompatibility: item.ClientCompatibility,
 		Status:              item.Status,
 		Schedulable:         item.Schedulable,

@@ -47,13 +47,14 @@ func TestTestDraftOptionsRoutes(t *testing.T) {
 			models[option["id"].(string)] = modes
 		}
 		// 草稿检查模型 gpt-4o-mini 保底返回（对齐 GET test-options 选中语义），
-		// modes 形态与 GET 同口径（默认检查形态置顶）。
+		// modes 形态与 GET 同口径（默认检查形态置顶）。协议单选：草稿未指定协议
+		// 时取 preset 首个声明面（gpt = Chat Completions），候选形态只含该协议
+		// 能力集与目录形态的交集（chat 对，不再混入 Responses 形态）。
 		pinned, ok := models["gpt-4o-mini"]
 		if !ok {
 			t.Fatalf("草稿检查模型应保底返回：%v", models)
 		}
-		if len(pinned) != 4 || pinned[0] != "chat_json" || pinned[1] != "chat_sse" ||
-			pinned[2] != "responses_sse" || pinned[3] != "responses_json" {
+		if len(pinned) != 2 || pinned[0] != "chat_json" || pinned[1] != "chat_sse" {
 			t.Fatalf("保底模型形态不一致：%v", pinned)
 		}
 		if _, ok := models["gpt-4.1"]; !ok {

@@ -192,6 +192,8 @@ const authzPGFixtureSchema = `
       temporary_unavailable_continuous_probe_enabled integer DEFAULT 1,
       expedited_recovery_enabled integer DEFAULT 0,
       capability_domain text DEFAULT 'chat',
+      -- revision 41 账户协议单选（生产 NOT NULL 九值；夹具可空以便裸插入行）。
+      protocol_face text,
       health_check_connection_id text,
       health_check_supported_model_id text,
       health_check_endpoint_mode text,

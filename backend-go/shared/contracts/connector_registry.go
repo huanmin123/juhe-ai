@@ -14,8 +14,12 @@
 //     形态集（健康检查默认形态与连通性探测规格选型，不再是账户声明校验
 //     依据）；2026-11-30 Kimi（moonshot）接入批新增第十家厂商与两个窄词表
 //     preset；同批 OAuth 退场与账户类型维度删除批（PLAN-20261130T030430596Z）
-//     删除全部 OAuth 连接行与 `glm_coding_openai_v1`，连接组合收敛为
-//     32、chat 域单 mode 组合收敛为 39（派生计数由本文件单一来源生成）；
+//     删除全部 OAuth 连接行与 `glm_coding_openai_v1`，连接组合收敛为 32；
+//     2026-11-30 账户协议面选择改造批（PLAN-20261130T145141056129Z）新增
+//     面声明表，xai_openai_v1 / deepseek_openai_v1 的 Responses 面退役
+//     （deepseek_openai_v1 词表收窄为 chat 对；xai_openai_v1 全词表仅去
+//     responses 对、非 chat lane 不变），chat 域单 mode 组合收敛为 35
+//     （派生计数由本文件单一来源生成）；
 //   - §1（:95）的公共协议面 upstream operation template 清单（OpenAI 16 条、Anthropic 2 条、Gemini native 8 条）；
 //   - §2.2 的域 lane（chat 13、embedding 1、rerank 1、video 4、audio 7、
 //     image 1）、preset 词表（8 行）与 driver 收窄规则。2026-11-20 向量/重排
@@ -23,7 +27,7 @@
 //     （qwen 两项、OpenAI 族一项）；volcengine ark 标准 /api/v3/embeddings
 //     对其现役向量行不可用，词表不扩。
 //
-// 47 连接组合与 66 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
+// 37 连接组合与 57 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
 // 收窄规则推导，禁止另建第二份手写清单互相对账（设计 §1.1「计数来源和阻断
 // 规则」）。
 //
@@ -87,6 +91,7 @@ const (
 //   - anthropic：Anthropic Messages 面；
 //   - gemini：Gemini 原生 generateContent 面；
 //   - media：纯媒体连接（视频/音频/图像，preset Surface 为空）。
+//
 // 协议族不是协议面（surface）：同一协议族可包含多个 preset（如 DeepSeek 的
 // OpenAI 与 Anthropic 两档分属两个族），但同一 (vendor, domain, family)
 // 必须唯一确定一个 preset。
@@ -96,6 +101,25 @@ const (
 	ProtocolFamilyGemini    = "gemini"
 	ProtocolFamilyMedia     = "media"
 )
+
+// 协议面（protocol face）标识：账户创建时可选的真实 API 面词表，恰好 4 个
+// 值（仅 chat 域支持面锁定；五域不锁面）。字符串值与 shared/platform 的
+// endpoint family 枚举同名；contracts 不 import 业务包，因此在此自行定义。
+// 协议面不是协议族，也不是 preset 的 protocol_surface：面锁定是账户级 mode
+// 收窄，协议身份仍由 preset surface 派生。
+const (
+	ProtocolFaceChatCompletions = "chat_completions"
+	ProtocolFaceResponses       = "responses"
+	ProtocolFaceMessages        = "messages"
+	ProtocolFaceGenerateContent = "generate_content"
+)
+
+// ProtocolFace 是一个可选协议面及其显示名；Code 是账户 protocol_face 的
+// 落库值与 API 载荷值。
+type ProtocolFace struct {
+	Code  string `json:"code"`
+	Label string `json:"label"`
+}
 
 // 认证策略引用键（设计 §1.1 :58 preset record 的认证策略引用）。
 // 真实厂商 preset 不重复定义认证，由各自 driver 实现，因此全部 preset 统一
@@ -114,23 +138,29 @@ const (
 	DomainRerank    = "rerank"
 )
 
-// 连接预设标识（connection_preset_code，设计 §1.1 注册表，2026-11-30 起
-// 恰好 15 个值：Kimi/moonshot 接入新增两档；OAuth 退场批删除
-// glm_coding_openai_v1）。
+// 连接预设标识（connection_preset_code，设计 §1.1 注册表，2026-12-01 起
+// 恰好 20 个值：Kimi/moonshot 接入新增两档、OAuth 退场批删除
+// glm_coding_openai_v1；2026-12-01 官方文档放宽批新增
+// anthropic/qwen/volcengine 的对话面档与 minimax 对话域两档共五档）。
 const (
 	PresetGPTOpenAIV1            = "gpt_openai_v1"
 	PresetXAIOpenAIV1            = "xai_openai_v1"
 	PresetDeepSeekOpenAIV1       = "deepseek_openai_v1"
 	PresetDeepSeekAnthropicV1    = "deepseek_anthropic_v1"
 	PresetAnthropicV1            = "anthropic_v1"
+	PresetAnthropicOpenAIV1      = "anthropic_openai_v1"
 	PresetGeminiOpenAIChatV1Beta = "gemini_openai_chat_v1beta"
 	PresetGeminiNativeV1Beta     = "gemini_native_v1beta"
 	PresetGLMGeneralOpenAIV1     = "glm_general_openai_v1"
 	PresetGLMCodingAnthropicV1   = "glm_coding_anthropic_v1"
 	PresetMiniMaxMedia           = "minimax_media"
+	PresetMiniMaxOpenAIV1        = "minimax_openai_v1"
+	PresetMiniMaxAnthropicV1     = "minimax_anthropic_v1"
 	PresetVolcengineArk          = "volcengine_ark"
 	PresetVolcengineOpenSpeech   = "volcengine_openspeech"
+	PresetVolcengineAnthropicV1  = "volcengine_anthropic_v1"
 	PresetQwenDashScope          = "qwen_dashscope"
+	PresetQwenAnthropicV1        = "qwen_anthropic_v1"
 	PresetMoonshotOpenAIV1       = "moonshot_openai_v1"
 	PresetMoonshotAnthropicV1    = "moonshot_anthropic_v1"
 )
@@ -309,14 +339,30 @@ var (
 	// §10.1/§11 两域共用的 DashScope 任务轮询 + OpenAI 兼容模式 chat
 	//（/compatible-mode/v1/chat/completions，R6：qwen base_url 是 origin，
 	// 服务路径随操作路径登记，保持全路径）+ 2026-11-20 向量/重排协议补齐批
-	//（兼容模式 /compatible-mode/v1/embeddings 与原生 text-rerank 服务全路径）。
+	//（兼容模式 /compatible-mode/v1/embeddings 与原生 text-rerank 服务全路径）
+	// + 2026-12-01 官方文档放宽批（兼容模式 /compatible-mode/v1/responses，
+	// 与 chat 同前缀，官方《通过 OpenAI Responses 调用 Qwen》文档登记）。
 	qwenDashScopeOperationTemplates = []string{
 		"POST /compatible-mode/v1/chat/completions",
+		"POST /compatible-mode/v1/responses",
 		"POST /compatible-mode/v1/embeddings",
 		"POST /api/v1/services/audio/asr/transcription",
 		"POST /api/v1/services/aigc/video-generation/video-synthesis",
 		"POST /api/v1/services/rerank/text-rerank/text-rerank",
 		"GET /api/v1/tasks/{task_id}",
+	}
+	// anthropicOpenAICompatOperationTemplates 是 anthropic_openai_v1 的窄模板
+	// 清单（2026-12-01 官方文档放宽批）：官方 OpenAI SDK 兼容层只声明 core
+	// chat completions 功能，不登记 /responses 或媒体路径。
+	anthropicOpenAICompatOperationTemplates = []string{
+		"POST /chat/completions",
+	}
+	// minimaxOpenAIChatOperationTemplates 是 minimax_openai_v1 的对话模板
+	// 清单（官方 OpenAI 兼容 chat 与 OpenAI Responses 兼容端点各一条；
+	// 不复用 16 条公共 OpenAI 清单，避免登记未取证的媒体/embeddings 路径）。
+	minimaxOpenAIChatOperationTemplates = []string{
+		"POST /chat/completions",
+		"POST /responses",
 	}
 )
 
@@ -358,7 +404,9 @@ var (
 		ModeAudioSpeech, ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel,
 	}
 	volcengineArkVocabulary = []string{
-		ModeChatJSON, ModeChatSSE, ModeImagesJSON,
+		ModeChatJSON, ModeChatSSE,
+		ModeResponsesJSON, ModeResponsesSSE,
+		ModeImagesJSON,
 		ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel,
 	}
 	volcengineOpenSpeechVocabulary = []string{
@@ -367,6 +415,7 @@ var (
 	}
 	qwenDashScopeVocabulary = []string{
 		ModeChatJSON, ModeChatSSE,
+		ModeResponsesJSON, ModeResponsesSSE,
 		ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel,
 		ModeAudioJobCreate, ModeAudioJobGet, ModeAudioJobContent, ModeAudioJobCancel,
 		ModeEmbeddingsJSON, ModeRerankJSON,
@@ -390,14 +439,56 @@ var (
 // 收窄；保留的收窄只服务 API Key preset 的窄词表。
 var (
 	// glmOpenAINarrowedVocabulary：glm_general_openai_v1 的收窄词表。
+	// 2026-12-01 官方文档放宽批：加 responses 对（官方 Responses API 基址为
+	// https://open.bigmodel.cn/api/v1，与 chat 的 /api/paas/v4 不同根，路由
+	// 由 gateway chain driver 按 origin 特判拼接）。
 	glmOpenAINarrowedVocabulary = []string{
 		ModeChatJSON, ModeChatSSE,
+		ModeResponsesJSON, ModeResponsesSSE,
 		ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel,
 		ModeAudioSpeech, ModeAudioTranscriptionJSON,
 	}
 
 	// messagesOnlyVocabulary：deepseek_anthropic_v1 与 glm_coding_anthropic_v1 的收窄词表。
 	messagesOnlyVocabulary = []string{ModeMessagesJSON, ModeMessagesSSE}
+
+	// deepseekOpenAIVocabulary：deepseek_openai_v1 的词表（2026-12-01 官方
+	// 文档放宽批：官方 Responses API 已上线——POST {base}/responses，stateless、
+	// 为 Codex 适配，2026-07-31 变更日志登记；官方无 image/audio/video 对话
+	// 证据，词表只收 chat+responses 四值，不回 openAIVocabulary 全集）。
+	deepseekOpenAIVocabulary = []string{
+		ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE,
+	}
+
+	// anthropicOpenAICompatVocabulary：anthropic_openai_v1（官方 OpenAI SDK
+	// 兼容层，文档 status: stable）的词表。兼容层只声明 core chat completions
+	// 功能（官方原文「primarily intended to test and compare model
+	// capabilities」），无 responses/embeddings/媒体证据，只收 chat 对。
+	anthropicOpenAICompatVocabulary = []string{ModeChatJSON, ModeChatSSE}
+
+	// minimaxOpenAIChatVocabulary：minimax_openai_v1 的对话词表（2026-12-01
+	// 官方文档放宽批：官方 OpenAI 兼容 chat 与 OpenAI Responses 兼容端点均有
+	// 文档，无 image/audio 对话证据，收 chat+responses 四值）。
+	minimaxOpenAIChatVocabulary = []string{
+		ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE,
+	}
+
+	// xaiOpenAINarrowedVocabulary：xai_openai_v1 的收窄词表（同批）。只在
+	// openAIVocabulary 基础上去掉 responses 对——xai 矩阵开通 video/image
+	// （2026-10-31 实测出图），chat 域 Responses 退役不得波及非 chat lane
+	// （与 glmOpenAINarrowedVocabulary 保留非 chat lane 的先例同口径）。
+	// 实测支持 Responses 后在 presetVocabulary 换回 openAIVocabulary 并同步
+	// 面声明表。
+	xaiOpenAINarrowedVocabulary = func() []string {
+		narrowed := make([]string, 0, len(openAIVocabulary))
+		for _, mode := range openAIVocabulary {
+			if mode == ModeResponsesJSON || mode == ModeResponsesSSE {
+				continue
+			}
+			narrowed = append(narrowed, mode)
+		}
+		return narrowed
+	}()
 )
 
 // ---------------------------------------------------------------------------
@@ -451,7 +542,7 @@ type connectorPresetRecord struct {
 	Surface string
 	// DefaultBaseURL 是 nullable default_base_url（设计 :58-80）：只用于迁移
 	// fallback、seed 和 UI 初始值，不覆盖 API 明确提交的 baseUrl；十家真实厂商的
-	// 16 个 preset 均有固定上游地址，请求方未提交 baseUrl 时按此回退。
+	// 20 个 preset 均有固定上游地址，请求方未提交 baseUrl 时按此回退。
 	DefaultBaseURL string
 	// AllowedBasePathSuffixes 是允许的 service/version 前缀后缀集合；
 	// 空字符串表示根路径（设计 §2.1 base_url 约束）。
@@ -488,6 +579,15 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  anthropicOperationTemplates,
 		Vocabulary:              anthropicVocabulary},
+	// anthropic_openai_v1（2026-12-01 官方文档放宽批）：官方 OpenAI SDK 兼容层
+	//（文档 status: stable），base_url=https://api.anthropic.com/v1/，认证走
+	// Authorization: Bearer（兼容层 authorization 头全支持；由 driver 按 preset
+	// 选择 Bearer，与 anthropic_v1 的 x-api-key 区分）。
+	{Code: PresetAnthropicOpenAIV1, ProfileID: "profile_anthropic_openai_v1", URLBuilderKey: PresetAnthropicOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+		DefaultBaseURL:          "https://api.anthropic.com/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  anthropicOpenAICompatOperationTemplates,
+		Vocabulary:              anthropicOpenAICompatVocabulary},
 	{Code: PresetGeminiOpenAIChatV1Beta, ProfileID: "profile_gemini_openai_chat_v1beta", URLBuilderKey: PresetGeminiOpenAIChatV1Beta, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://generativelanguage.googleapis.com/v1beta/openai",
 		AllowedBasePathSuffixes: []string{"", "/v1beta/openai"},
@@ -513,11 +613,36 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{""},
 		OperationPathTemplates:  miniMaxMediaOperationTemplates,
 		Vocabulary:              miniMaxMediaVocabulary},
+	// minimax 对话域两档（2026-12-01 官方文档放宽批）：官方当前文档域名为
+	// api.minimax.cn（国内）/api.minimax.io（海外），国内站为对话 preset 默认；
+	// media preset 的 api.minimax.chat 旧域名漂移另行核实（T266），本批不动。
+	// OpenAI 档 chat/responses 同 base；Anthropic 档 base=/anthropic 版本根
+	//（认证 x-api-key/Bearer 官方二选一，沿用 anthropic driver 默认 x-api-key）。
+	{Code: PresetMiniMaxOpenAIV1, ProfileID: "profile_minimax_chat_openai_v1", URLBuilderKey: PresetMiniMaxOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+		DefaultBaseURL:          "https://api.minimax.cn/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  minimaxOpenAIChatOperationTemplates,
+		Vocabulary:              minimaxOpenAIChatVocabulary},
+	{Code: PresetMiniMaxAnthropicV1, ProfileID: "profile_minimax_anthropic_v1", URLBuilderKey: PresetMiniMaxAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+		DefaultBaseURL:          "https://api.minimax.cn/anthropic/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  anthropicOperationTemplates,
+		Vocabulary:              anthropicVocabulary},
 	{Code: PresetVolcengineArk, ProfileID: "profile_volcengine_openai_v1", URLBuilderKey: PresetVolcengineArk, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
 		DefaultBaseURL:          "https://ark.cn-beijing.volces.com/api/v3",
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  volcengineArkOperationTemplates,
 		Vocabulary:              volcengineArkVocabulary},
+	// volcengine_anthropic_v1（2026-12-01 官方文档放宽批）：方舟 Anthropic
+	// 风格 Messages 端点在 /api/compatible 版本根（与 ark 的 /api/v3 不同根），
+	// 认证 x-api-key（Claude Code 指南的 ANTHROPIC_AUTH_TOKEN 暗示 Bearer 可用，
+	// 未取证不作为默认）。官方有 count_tokens 端点文档，词表用完整 anthropic
+	// 三值。
+	{Code: PresetVolcengineAnthropicV1, ProfileID: "profile_volcengine_anthropic_v1", URLBuilderKey: PresetVolcengineAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+		DefaultBaseURL:          "https://ark.cn-beijing.volces.com/api/compatible/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  anthropicOperationTemplates,
+		Vocabulary:              anthropicVocabulary},
 	{Code: PresetVolcengineOpenSpeech, ProfileID: "profile_volcengine_openspeech_v1", URLBuilderKey: PresetVolcengineOpenSpeech, AuthStrategyKey: AuthStrategyDriverDefined, Surface: "",
 		DefaultBaseURL:          "https://openspeech.bytedance.com",
 		AllowedBasePathSuffixes: []string{""},
@@ -528,6 +653,15 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{"", "/compatible-mode/v1"},
 		OperationPathTemplates:  qwenDashScopeOperationTemplates,
 		Vocabulary:              qwenDashScopeVocabulary},
+	// qwen_anthropic_v1（2026-12-01 官方文档放宽批）：百炼 Anthropic 兼容端点
+	//（/apps/anthropic，官方「仅提供 Messages 接口」，无 count_tokens，
+	// x-api-key/Authorization Bearer 二选一——沿用 anthropic driver 默认
+	// x-api-key）。base 按版本根惯例登记 /apps/anthropic/v1。
+	{Code: PresetQwenAnthropicV1, ProfileID: "profile_qwen_anthropic_v1", URLBuilderKey: PresetQwenAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+		DefaultBaseURL:          "https://dashscope.aliyuncs.com/apps/anthropic/v1",
+		AllowedBasePathSuffixes: []string{"", "/v1"},
+		OperationPathTemplates:  []string{"POST /messages"},
+		Vocabulary:              messagesOnlyVocabulary},
 	// Kimi（moonshot）两档均同族直连，只承接 chat 域；OpenAI 面 base_url 为
 	// 版本根 https://api.moonshot.cn/v1，Anthropic 面为
 	// https://api.moonshot.cn/anthropic/v1（认证为 Bearer，由 driver 实现）。
@@ -726,14 +860,22 @@ var connectivityProbesByPreset = map[string][]ConnectorConnectivityProbe{
 	PresetDeepSeekOpenAIV1:       openAIConnectivityProbes,
 	PresetDeepSeekAnthropicV1:    anthropicConnectivityProbes,
 	PresetAnthropicV1:            anthropicConnectivityProbes,
+	// 2026-12-01 官方文档放宽批五个新对话档均为 chat 域，人工测试与健康检查
+	// 走真实模型探针（J1），与 moonshot/glm_coding_anthropic_v1 同形态，
+	// 不登记连通性探测规格。
+	PresetAnthropicOpenAIV1:      nil,
 	PresetGeminiOpenAIChatV1Beta: nil,
 	PresetGeminiNativeV1Beta:     geminiNativeConnectivityProbes,
 	PresetGLMGeneralOpenAIV1:     openAIConnectivityProbes,
 	PresetGLMCodingAnthropicV1:   nil,
 	PresetMiniMaxMedia:           miniMaxConnectivityProbes,
+	PresetMiniMaxOpenAIV1:        nil,
+	PresetMiniMaxAnthropicV1:     anthropicConnectivityProbes,
 	PresetVolcengineArk:          volcengineArkConnectivityProbes,
 	PresetVolcengineOpenSpeech:   volcengineOpenSpeechConnectivityProbes,
+	PresetVolcengineAnthropicV1:  anthropicConnectivityProbes,
 	PresetQwenDashScope:          qwenConnectivityProbes,
+	PresetQwenAnthropicV1:        nil,
 	// Kimi 两条 preset 均为 chat 域，人工测试与健康检查走真实模型探针（J1），
 	// 与 glm_coding_anthropic_v1 / gemini_openai_chat_v1beta 同形态，不登记
 	// 连通性探测规格。
@@ -809,6 +951,9 @@ var connectorComboRows = []connectorComboRow{
 		Domains: []string{DomainChat}},
 	{Driver: DriverAnthropic, Preset: PresetAnthropicV1,
 		Domains: []string{DomainChat}},
+	// 2026-12-01 官方文档放宽批：anthropic OpenAI SDK 兼容层 chat 档。
+	{Driver: DriverAnthropic, Preset: PresetAnthropicOpenAIV1,
+		Domains: []string{DomainChat}},
 	{Driver: DriverGemini, Preset: PresetGeminiOpenAIChatV1Beta,
 		Domains: []string{DomainChat}},
 	{Driver: DriverGemini, Preset: PresetGeminiNativeV1Beta,
@@ -819,15 +964,27 @@ var connectorComboRows = []connectorComboRow{
 		Domains: []string{DomainChat}},
 	{Driver: DriverMiniMax, Preset: PresetMiniMaxMedia,
 		Domains: []string{DomainVideo, DomainAudio}},
+	// 2026-12-01 官方文档放宽批：minimax 对话域两档（官方 OpenAI 兼容 chat/
+	// responses 与 Anthropic 兼容 messages，矩阵 chat 域随本批开通）。
+	{Driver: DriverMiniMax, Preset: PresetMiniMaxOpenAIV1,
+		Domains: []string{DomainChat}},
+	{Driver: DriverMiniMax, Preset: PresetMiniMaxAnthropicV1,
+		Domains: []string{DomainChat}},
 	{Driver: DriverVolcengine, Preset: PresetVolcengineArk,
 		Domains: []string{DomainChat, DomainVideo, DomainImage}},
 	{Driver: DriverVolcengine, Preset: PresetVolcengineOpenSpeech,
 		Domains: []string{DomainAudio}},
+	// 2026-12-01 官方文档放宽批：方舟 Anthropic 风格 Messages 档。
+	{Driver: DriverVolcengine, Preset: PresetVolcengineAnthropicV1,
+		Domains: []string{DomainChat}},
 	// qwen DashScope 2026-11-21 增 DomainEmbedding / DomainRerank（向量/重排
 	// 拆分设计 §5：qwenDashScopeVocabulary 含 embeddings_json 与 rerank_json；
 	// rerank 全平台仅此一行）。
 	{Driver: DriverQwen, Preset: PresetQwenDashScope,
 		Domains: []string{DomainChat, DomainVideo, DomainAudio, DomainEmbedding, DomainRerank}},
+	// 2026-12-01 官方文档放宽批：百炼 Anthropic 兼容 Messages 档。
+	{Driver: DriverQwen, Preset: PresetQwenAnthropicV1,
+		Domains: []string{DomainChat}},
 	// Kimi（moonshot）只注册 chat 域，两条 preset 各一行。
 	{Driver: DriverMoonshot, Preset: PresetMoonshotOpenAIV1,
 		Domains: []string{DomainChat}},
@@ -836,7 +993,7 @@ var connectorComboRows = []connectorComboRow{
 }
 
 // ---------------------------------------------------------------------------
-// 派生数据（32 连接组合与 39 chat 域单 mode 组合的唯一来源）
+// 派生数据（37 连接组合与 57 chat 域单 mode 组合的唯一来源）
 // ---------------------------------------------------------------------------
 
 // ConnectorCombo 是一个允许的连接组合（driver × preset × domain）。
@@ -859,7 +1016,7 @@ type ConnectorCombo struct {
 
 // EndpointModeCombo 是 ConnectorCombo 的单 mode 展开：一个连接组合允许的每个
 // endpoint mode 各一条。2026-11-21 五域退役批起只展开 chat 域连接组合
-// （声明面收窄为 chat 域，39 条）；五域连接组合保留在 ConnectorCombo 清单，
+// （声明面收窄为 chat 域，57 条）；五域连接组合保留在 ConnectorCombo 清单，
 // 其探测形态集见 capabilityDomainLanes 五域 lane。
 type EndpointModeCombo struct {
 	// Driver/Vendor/Preset/Surface/ProtocolFamily/Domain 语义与 ConnectorCombo 相同。
@@ -886,9 +1043,9 @@ var (
 )
 
 var (
-	// connectorCombos 是 32 条允许连接组合的排序稳定清单。
+	// connectorCombos 是 37 条允许连接组合的排序稳定清单。
 	connectorCombos = buildConnectorCombos()
-	// endpointModeCombos 是 39 条 chat 域单 mode 组合的排序稳定清单
+	// endpointModeCombos 是 57 条 chat 域单 mode 组合的排序稳定清单
 	//（五域退役批起声明面仅 chat 域）。
 	endpointModeCombos = buildEndpointModeCombos()
 	// connectorComboIndex 是三元组判定索引。
@@ -1167,7 +1324,8 @@ func IsAllowedProtocolFamily(driver, domain, family string) bool {
 // presetVocabulary 返回 preset 收窄后的 mode 词表
 // （设计 §2.2：AllowedModes = DomainLane(capability_domain) ∩ PresetVocabulary(preset)）。
 // OAuth 退场后不再有账户类型维度；收窄只按 preset 的窄词表：
-// glm_general_openai_v1、deepseek_anthropic_v1、glm_coding_anthropic_v1。
+// glm_general_openai_v1、deepseek_anthropic_v1、glm_coding_anthropic_v1、
+// xai_openai_v1、deepseek_openai_v1。
 func presetVocabulary(preset string) map[string]struct{} {
 	record, ok := connectorPresetRecordIndex[preset]
 	if !ok {
@@ -1179,6 +1337,10 @@ func presetVocabulary(preset string) map[string]struct{} {
 		vocabulary = glmOpenAINarrowedVocabulary
 	case PresetDeepSeekAnthropicV1, PresetGLMCodingAnthropicV1:
 		vocabulary = messagesOnlyVocabulary
+	case PresetXAIOpenAIV1:
+		vocabulary = xaiOpenAINarrowedVocabulary
+	case PresetDeepSeekOpenAIV1:
+		vocabulary = deepseekOpenAIVocabulary
 	}
 	set := make(map[string]struct{}, len(vocabulary))
 	for _, mode := range vocabulary {
@@ -1210,17 +1372,304 @@ func AllowedModes(domain, preset string) []string {
 }
 
 // ---------------------------------------------------------------------------
+// 协议声明（一个账户恰好一个协议的唯一来源）
+// ---------------------------------------------------------------------------
+//
+// 2026-12-01 用户裁决：一个账户恰好一个协议（无「全部面」）——账户只有一个
+// 检查模型与一种检查形态，多面账户无法被单一检查模型覆盖。协议分两类值：
+//   - chat 域 4 个协议面：Chat Completions / Responses / Messages /
+//     Gemini GenerateContent，由 preset 面声明表枚举；账户创建时选中的面把
+//     account_endpoint_modes 收窄为该面的完整能力集（ProtocolFaceModes），
+//     协议身份仍由 (vendor, domain, family) 唯一解析出的 preset surface 派生；
+//   - 五域（video/audio/image/embedding/rerank）：协议由能力域唯一决定，面
+//     code = 域名，不可选。
+// accounts.protocol_face 全表非空，取值恒在这 9 个值之内（IsProtocolFace）。
+
+// protocolFaceLabels 是 4 个 chat 协议面的显示名——协议全名（2026-12-01 用户
+// 裁决：名称必须是完整协议名，不写 Chat 这类口语缩写；路径后缀不显示）。
+var protocolFaceLabels = map[string]string{
+	ProtocolFaceChatCompletions: "Chat Completions",
+	ProtocolFaceResponses:       "Responses",
+	ProtocolFaceMessages:        "Messages",
+	ProtocolFaceGenerateContent: "Gemini GenerateContent",
+}
+
+// 五域协议面 code（= 能力域名）：accounts.protocol_face 对五域账户落此值。
+const (
+	ProtocolFaceVideo     = DomainVideo
+	ProtocolFaceAudio     = DomainAudio
+	ProtocolFaceImage     = DomainImage
+	ProtocolFaceEmbedding = DomainEmbedding
+	ProtocolFaceRerank    = DomainRerank
+)
+
+// protocolFaceModeFamily 是每个 chat 协议面包含的全部 endpoint mode（面的
+// 完整能力集）。面决定路由：账户选中某个面后 account_endpoint_modes =
+// AllowedModes(chat, preset) ∩ 该面 mode 集——单面档案（anthropic / gemini
+// 原生）因此保留 message_token_counting / count_tokens / interactions 等
+// 同一协议的附属能力；多面档案（同时声明 Chat Completions 与 Responses）
+// 只保留所选协议的 mode。chat lane 13 个 mode 被 4 个面恰好划分完毕
+// （validateProtocolFaceDeclarations 校验，无 mode 可归属两个协议）。
+var protocolFaceModeFamily = map[string][]string{
+	ProtocolFaceChatCompletions: {ModeChatJSON, ModeChatSSE},
+	ProtocolFaceResponses:       {ModeResponsesJSON, ModeResponsesSSE},
+	ProtocolFaceMessages:        {ModeMessagesJSON, ModeMessagesSSE, ModeMessageTokenCounting},
+	ProtocolFaceGenerateContent: {
+		ModeGenerateContentJSON, ModeGenerateContentSSE,
+		ModeInteractionsJSON, ModeInteractionsSSE,
+		ModeCountTokens, ModeEmbedContent,
+	},
+}
+
+// protocolDomainFaceLabels 是五域协议面的显示名（域名即面 code），与前端能力域
+// 文案 ACCOUNT_CAPABILITY_DOMAIN_LABELS 及菜单命名同口径（视频 / 音频 / 图像 /
+// 向量 / 重排），避免投影与页面出现两套域名。
+var protocolDomainFaceLabels = map[string]string{
+	DomainVideo:     "视频",
+	DomainAudio:     "音频",
+	DomainImage:     "图像",
+	DomainEmbedding: "向量",
+	DomainRerank:    "重排",
+}
+
+// IsProtocolFace 判定 face 是否为 9 个合法 protocol_face 值之一
+// （4 个 chat 协议面 + 5 个域名面）。
+func IsProtocolFace(face string) bool {
+	if _, ok := protocolFaceLabels[face]; ok {
+		return true
+	}
+	_, ok := protocolDomainFaceLabels[face]
+	return ok
+}
+
+// ProtocolFaceLabel 返回协议面显示名（chat 面 = 协议全名，五域 = 域中文名）；
+// 未知面返回空串，调用方必须 fail closed。
+func ProtocolFaceLabel(face string) string {
+	if label, ok := protocolFaceLabels[face]; ok {
+		return label
+	}
+	return protocolDomainFaceLabels[face]
+}
+
+// ProtocolFaceDomain 返回协议面所属能力域：chat 面恒 chat，五域面 = 域名；
+// 未知面返回空串。
+func ProtocolFaceDomain(face string) string {
+	if _, ok := protocolFaceLabels[face]; ok {
+		return DomainChat
+	}
+	if _, ok := protocolDomainFaceLabels[face]; ok {
+		return face
+	}
+	return ""
+}
+
+// protocolFacesByPreset 是 chat 域 preset 的有序面声明表（preset → 面）。
+// 顺序即创建表单下拉顺序（按声明顺序逐项，首项为账户缺省协议）。2026-12-01 官方文档放宽批：Responses 面按官方文档证据放宽到
+// deepseek/qwen/火山/GLM（xai 因 docs.x.ai 未取证维持单面，T266 跟踪）；
+// Anthropic 官方 OpenAI SDK 兼容层以独立 preset（anthropic_openai_v1）承载
+// chat 面。面 ∈ 词表由编译期校验保证（validateProtocolFaceDeclarations）。
+var protocolFacesByPreset = map[string][]string{
+	PresetGPTOpenAIV1:            {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetMoonshotOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetMoonshotAnthropicV1:    {ProtocolFaceMessages},
+	PresetDeepSeekAnthropicV1:    {ProtocolFaceMessages},
+	PresetGLMCodingAnthropicV1:   {ProtocolFaceMessages},
+	PresetAnthropicV1:            {ProtocolFaceMessages},
+	PresetAnthropicOpenAIV1:      {ProtocolFaceChatCompletions},
+	PresetXAIOpenAIV1:            {ProtocolFaceChatCompletions},
+	PresetDeepSeekOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetGLMGeneralOpenAIV1:     {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetGeminiOpenAIChatV1Beta: {ProtocolFaceChatCompletions},
+	PresetQwenDashScope:          {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetQwenAnthropicV1:        {ProtocolFaceMessages},
+	PresetVolcengineArk:          {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetVolcengineAnthropicV1:  {ProtocolFaceMessages},
+	PresetMiniMaxOpenAIV1:        {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetMiniMaxAnthropicV1:     {ProtocolFaceMessages},
+	PresetGeminiNativeV1Beta:     {ProtocolFaceGenerateContent},
+}
+
+// ProtocolFacesForPresetDomain 返回 preset × domain 可选的协议面：
+//   - chat 域按 preset 的面声明表返回（未知 preset 返回空切片，调用方必须
+//     fail closed）；
+//   - 五域（video/audio/image/embedding/rerank）返回单元素
+//     [{Code: domain, Label: 域中文名}]——五域不锁面，无可枚举的子面；
+//   - 其余未知域返回空切片。
+//
+// 返回值为独立副本，调用方可安全修改。
+func ProtocolFacesForPresetDomain(preset, domain string) []ProtocolFace {
+	if label, ok := protocolDomainFaceLabels[domain]; ok {
+		return []ProtocolFace{{Code: domain, Label: label}}
+	}
+	if domain != DomainChat {
+		return []ProtocolFace{}
+	}
+	declared, ok := protocolFacesByPreset[preset]
+	if !ok {
+		return []ProtocolFace{}
+	}
+	faces := make([]ProtocolFace, 0, len(declared))
+	for _, code := range declared {
+		faces = append(faces, ProtocolFace{Code: code, Label: protocolFaceLabels[code]})
+	}
+	return faces
+}
+
+// ProtocolFaceModes 返回 preset 在某个 chat 协议面上的完整能力集：
+// AllowedModes(chat, preset) ∩ 该面 mode 集，ASCII 升序；未知面、未知
+// preset 或空交集返回空切片（调用方必须 fail closed）。返回值为独立副本。
+func ProtocolFaceModes(preset, face string) []string {
+	family, ok := protocolFaceModeFamily[face]
+	if !ok {
+		return []string{}
+	}
+	allowed := make(map[string]bool)
+	for _, mode := range AllowedModes(DomainChat, preset) {
+		allowed[mode] = true
+	}
+	modes := make([]string, 0, len(family))
+	for _, mode := range family {
+		if allowed[mode] {
+			modes = append(modes, mode)
+		}
+	}
+	sort.Strings(modes)
+	return modes
+}
+
+// ProtocolFaceSSEMode 返回 chat 协议面的流式对话形态（chat_sse / responses_sse /
+// messages_sse / generate_content_sse）——账户健康检查形态落在所选面之外时的
+// 确定性回落值；未知面或五域面返回空串。
+func ProtocolFaceSSEMode(face string) string {
+	switch face {
+	case ProtocolFaceChatCompletions:
+		return ModeChatSSE
+	case ProtocolFaceResponses:
+		return ModeResponsesSSE
+	case ProtocolFaceMessages:
+		return ModeMessagesSSE
+	case ProtocolFaceGenerateContent:
+		return ModeGenerateContentSSE
+	default:
+		return ""
+	}
+}
+
+// ProtocolFamilyForFace 把协议面映射为协议族（messages→anthropic、
+// generate_content→gemini、chat_completions/responses→openai）；未知面返回
+// 空串，调用方必须 fail closed。
+func ProtocolFamilyForFace(face string) string {
+	switch face {
+	case ProtocolFaceMessages:
+		return ProtocolFamilyAnthropic
+	case ProtocolFaceGenerateContent:
+		return ProtocolFamilyGemini
+	case ProtocolFaceChatCompletions, ProtocolFaceResponses:
+		return ProtocolFamilyOpenAI
+	default:
+		return ""
+	}
+}
+
+// IsDeclaredProtocolFace 判定 face 是否属于 preset 在 chat 域声明的面；
+// 创建/克隆写侧用它拒绝未声明的面（未知 preset 返回 false）。
+func IsDeclaredProtocolFace(preset, face string) bool {
+	for _, declared := range protocolFacesByPreset[preset] {
+		if declared == face {
+			return true
+		}
+	}
+	return false
+}
+
+// validateProtocolFaceDeclarations 在包初始化时校验协议面表：
+//   - protocolFaceModeFamily 恰好划分 chat lane：每个 chat mode 归属且仅归属
+//     一个面（否则同一 mode 可被两个协议承接，路由归属不确定）；
+//   - connectorCombos 中出现的每个 chat 域 preset 必须声明至少一个面；
+//   - 反向不得登记无 chat 连接组合的 preset，声明项不得重复；
+//   - 每个声明面必须有显示名，其在该 preset 上的完整能力集非空且是
+//     AllowedModes("chat", preset) 的子集（不会写出词表外 mode）；
+//   - preset 声明面的能力集并集必须覆盖其 AllowedModes 全集（不存在不属于
+//     任何可选协议的 mode——单面档案不会因选面丢能力）。
+func validateProtocolFaceDeclarations() {
+	classified := make(map[string]bool)
+	for face, modes := range protocolFaceModeFamily {
+		if protocolFaceLabels[face] == "" {
+			panic("connector registry: 面 mode 表登记了无显示名的协议面 " + face)
+		}
+		for _, mode := range modes {
+			if classified[mode] {
+				panic("connector registry: mode " + mode + " 同时归属多个协议面")
+			}
+			classified[mode] = true
+		}
+	}
+	for _, mode := range capabilityDomainLanes[DomainChat] {
+		if !classified[mode] {
+			panic("connector registry: chat lane mode " + mode + " 未归属任何协议面")
+		}
+	}
+	chatPresets := make(map[string]bool)
+	for _, combo := range connectorCombos {
+		if combo.Domain == DomainChat {
+			chatPresets[combo.Preset] = true
+		}
+	}
+	for preset := range chatPresets {
+		if len(protocolFacesByPreset[preset]) == 0 {
+			panic("connector registry: chat preset " + preset + " 缺少协议面声明")
+		}
+	}
+	for preset, faces := range protocolFacesByPreset {
+		if !chatPresets[preset] {
+			panic("connector registry: 协议面声明表登记了无 chat 连接组合的 preset " + preset)
+		}
+		seen := make(map[string]bool, len(faces))
+		allowed := make(map[string]bool)
+		for _, mode := range AllowedModes(DomainChat, preset) {
+			allowed[mode] = true
+		}
+		covered := make(map[string]bool)
+		for _, face := range faces {
+			if seen[face] {
+				panic("connector registry: preset " + preset + " 重复声明协议面 " + face)
+			}
+			seen[face] = true
+			modes := ProtocolFaceModes(preset, face)
+			if len(modes) == 0 {
+				panic("connector registry: preset " + preset + " 声明了未登记协议面 " + face)
+			}
+			for _, mode := range modes {
+				if !allowed[mode] {
+					panic("connector registry: preset " + preset + " 的面 " + face + " mode " + mode + " 不在 AllowedModes 内")
+				}
+				covered[mode] = true
+			}
+		}
+		for mode := range allowed {
+			if !covered[mode] {
+				panic("connector registry: preset " + preset + " 的 mode " + mode + " 不属于任何声明协议面")
+			}
+		}
+	}
+}
+
+func init() {
+	validateProtocolFaceDeclarations()
+}
+
+// ---------------------------------------------------------------------------
 // 公开 API（设计 §1.1：三个项目绑定同一 tuple，不得复制允许集合）
 // ---------------------------------------------------------------------------
 
-// AllowedConnectorCombos 返回全部 32 个允许连接组合，
+// AllowedConnectorCombos 返回全部 37 个允许连接组合，
 // 按 driver、preset、domain 的字典序稳定排序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedConnectorCombos() []ConnectorCombo {
 	return connectorCombos
 }
 
-// AllowedEndpointModeCombos 返回全部 39 个 chat 域单 mode 组合，
+// AllowedEndpointModeCombos 返回全部 57 个 chat 域单 mode 组合，
 // 按 connectorCombos 同一排序规则追加 mode 字典序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedEndpointModeCombos() []EndpointModeCombo {
@@ -1235,12 +1684,12 @@ func IsAllowedConnectorCombo(driver, preset, domain string) bool {
 }
 
 // ConnectorComboVerdict 是笛卡尔积判定辅助，语义与 IsAllowedConnectorCombo 相同，
-// 供外部遍历全组合空间（10 driver × 15 preset × 6 domain = 900）时统计允许/拒绝结论。
+// 供外部遍历全组合空间（10 driver × 20 preset × 6 domain = 1200）时统计允许/拒绝结论。
 func ConnectorComboVerdict(driver, preset, domain string) (allowed bool) {
 	return IsAllowedConnectorCombo(driver, preset, domain)
 }
 
-// ComboDriverCounts 返回 32 条连接组合按 driver 的计数。
+// ComboDriverCounts 返回 37 条连接组合按 driver 的计数。
 func ComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(connectorCombos))
 	for _, combo := range connectorCombos {
@@ -1249,7 +1698,7 @@ func ComboDriverCounts() map[string]int {
 	return counts
 }
 
-// ModeComboDriverCounts 返回 39 条 chat 域单 mode 组合按 driver 的计数。
+// ModeComboDriverCounts 返回 57 条 chat 域单 mode 组合按 driver 的计数。
 func ModeComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(endpointModeCombos))
 	for _, combo := range endpointModeCombos {
@@ -1259,7 +1708,7 @@ func ModeComboDriverCounts() map[string]int {
 }
 
 // RegistryFingerprint 返回 registry 的 SHA-256 指纹（64 位小写 hex）。
-// 计算方式（设计 §1.1 :56）：对 39 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
+// 计算方式（设计 §1.1 :56）：对 57 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
 // 原始 bytes 计算 SHA-256；数组元素按 ASCII 字典序排序；每个元素字段顺序固定为
 // driver、vendor、preset、surface、protocolFamily、domain、mode、
 // allowedBaseSuffixes、operationTemplates、defaultBaseUrl；surface 为空时输出

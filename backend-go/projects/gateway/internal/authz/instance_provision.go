@@ -66,7 +66,9 @@ type authorizedInstanceProvision struct {
 // sourceAccountColumns is the projection the restore and insert arms share
 // (archived `SELECT *` narrowed to the consumed fields). capability_domain
 // 承载域继承（AI 账户能力域拆分 D3）：实例域恒等于源域，插入臂与软删除
-// 恢复臂都从源行直读（列 NOT NULL DEFAULT 'chat'，无空值臂）。
+// 恢复臂都从源行直读（列 NOT NULL DEFAULT 'chat'，无空值臂）。protocol_face
+// 同为继承事实（revision 41 一个账户恰好一个协议，列 NOT NULL）：实例协议
+// 恒等于源协议，两臂都从源行直写。
 // 供应商解耦（设计 §2.1/§9.11）：账户身份改为 vendor_code +
 // connection_driver_code，provider_protocol_profile_id 列已删除。
 // revision 38（§9.11 收口批）：accounts.protocol_code / protocol_version 列
@@ -82,7 +84,8 @@ var sourceAccountColumns = `COALESCE(vendor_code, '') AS vendor_code,
 		COALESCE(background_probe_enabled, 1) AS background_probe_enabled,
 		COALESCE(temporary_unavailable_continuous_probe_enabled, 0) AS temporary_unavailable_continuous_probe_enabled,
 		COALESCE(health_check_endpoint_mode, '') AS health_check_endpoint_mode,
-		COALESCE(capability_domain, 'chat') AS capability_domain`
+		COALESCE(capability_domain, 'chat') AS capability_domain,
+		COALESCE(protocol_face, '')`
 
 // ensureAccountAuthorizationInstance mirrors the archived :259-370: the live
 // instance is reused untouched, the soft-deleted instance is restored with
@@ -116,6 +119,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		continuousProbeEnabled  int
 		healthCheckEndpointMode string
 		capabilityDomain        string
+		protocolFace            string
 	}
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT `+sourceAccountColumns+` FROM `+s.table("accounts")+`
 		WHERE id = ? AND deleted_at IS NULL LIMIT 1`), in.SourceAccountID).
@@ -123,7 +127,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 			&source.protocolVersion, &source.name, &source.concurrencyLimit,
 			&source.rpmLimit,
 			&source.backgroundProbeEnabled, &source.continuousProbeEnabled, &source.healthCheckEndpointMode,
-			&source.capabilityDomain)
+			&source.capabilityDomain, &source.protocolFace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -172,6 +176,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 				temporary_unavailable_continuous_probe_enabled = ?,
 				health_check_endpoint_mode = ?,
 				capability_domain = ?,
+				protocol_face = ?,
 				authorization_instance_source_account_id = ?,
 				authorization_instance_owner_system_account_id = ?,
 				deleted_at = NULL,
@@ -181,7 +186,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 			source.vendorCode, source.connectionDriverCode,
 			restoredName,
 			source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
-			source.capabilityDomain,
+			source.capabilityDomain, source.protocolFace,
 			in.SourceAccountID, in.OwnerID, now, deletedID); err != nil {
 			return nil, err
 		}
@@ -206,16 +211,16 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		 cooldown_until, last_error_code, last_error_message,
 		 cooldown_retest_observation_started_at, stream_failure_count, stream_failure_window_started_at,
 		 background_probe_enabled, temporary_unavailable_continuous_probe_enabled, health_check_endpoint_mode,
-		 capability_domain,
+		 capability_domain, protocol_face,
 		 authorization_instance_source_account_id, authorization_instance_authorization_id,
 		 authorization_instance_owner_system_account_id,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, in.GranteeID, nullableVendorCode(source.vendorCode), source.connectionDriverCode,
 		name, instanceEmptyCredentials, "",
 		source.concurrencyLimit, source.rpmLimit, 0, 0, 0,
 		source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
-		source.capabilityDomain,
+		source.capabilityDomain, source.protocolFace,
 		in.SourceAccountID, in.RuntimeAuthorizationID, in.OwnerID, now, now); err != nil {
 		return nil, err
 	}

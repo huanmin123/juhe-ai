@@ -126,6 +126,12 @@ export interface ProtocolEndpointFamilyDefinition {
  */
 export type ProviderConnectorCapabilityDomain = 'chat' | 'embedding' | 'rerank' | 'video' | 'audio' | 'image'
 
+/** 档案声明协议（connector-options `protocolFaces` 投影项）：code 是落库值，label 是协议全名文案。 */
+export interface ProviderProtocolFaceDefinition {
+  code: string
+  label: string
+}
+
 export interface ProviderProtocolProfileDefinition {
   id: string
   /** 该档案对应的 connection preset（connector-options 投影，保存链唯一来源）。 */
@@ -144,6 +150,11 @@ export interface ProviderProtocolProfileDefinition {
   endpointFamilies: ProtocolEndpointFamilyDefinition[]
   /** 该档案（连接 preset）支持的连接器域并集；来自 connector-options 投影。 */
   capabilityDomains?: ProviderConnectorCapabilityDomain[]
+  /**
+   * 该档案可选的协议面（connector-options chat 域投影；五域不锁面，非 chat
+   * 档案为空）。创建表单的协议下拉与身份面文案只读这一份投影。
+   */
+  protocolFaces?: ProviderProtocolFaceDefinition[]
   /** chat 域可声明 endpoint modes（connector-options 的 endpointModeCombos）。 */
   chatEndpointModes?: AccountSupportedEndpointMode[]
 }

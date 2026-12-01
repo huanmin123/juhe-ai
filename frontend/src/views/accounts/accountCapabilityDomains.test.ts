@@ -321,17 +321,19 @@ describe('allowedEndpointModesFor：chat 域允许集 = 投影 chat modes ∩ �
     ])
   })
 
-  it('deepseek / glm / xai / gemini OpenAI Chat：对话族内按投影词表收敛', () => {
+  it('deepseek / glm / xai / gemini OpenAI Chat：对话族内按投影词表收敛（2026-12-01 放宽批后 deepseek / glm 双面，xai 单面）', () => {
     const deepseekAllowed = allowedEndpointModesFor({ capabilityDomain: 'chat', profile: deepseekProfile })
-    expect(deepseekAllowed).toContain('responses_json')
+    expect(deepseekAllowed).toEqual(['chat_json', 'chat_sse', 'responses_json', 'responses_sse'])
     expect(deepseekAllowed).not.toContain('images_json')
     expect(deepseekAllowed).not.toContain('embeddings_json')
     expect(deepseekAllowed).not.toContain('rerank_json')
     expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: glmProfile })).toEqual([
       'chat_json',
-      'chat_sse'
+      'chat_sse',
+      'responses_json',
+      'responses_sse'
     ])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: xaiProfile })).toContain('responses_sse')
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: xaiProfile })).toEqual(['chat_json', 'chat_sse'])
     expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiOpenAIChatProfile })).toEqual([
       'chat_json',
       'chat_sse'
@@ -403,11 +405,15 @@ describe('defaultEndpointModesForCapabilityDomain：默认集按域收窄', () =
     }
   })
 
-  it('chat 域默认集：现行默认不含对话值的供应商落词表内基础对话对', () => {
+  it('chat 域默认集：词表只有 Chat 对的供应商（xai / Gemini OpenAI Chat）落基础对话对；放宽批后的火山方舟 / qwen 为 Chat + Responses', () => {
+    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: xaiProfile }))
+      .toEqual(['chat_json', 'chat_sse'])
+    expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: geminiOpenAIChatProfile }))
+      .toEqual(['chat_json', 'chat_sse'])
     expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: volcengineProfile }))
-      .toEqual(['chat_json', 'chat_sse'])
+      .toEqual(['chat_json', 'chat_sse', 'responses_json', 'responses_sse'])
     expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: qwenProfile }))
-      .toEqual(['chat_json', 'chat_sse'])
+      .toEqual(['chat_json', 'chat_sse', 'responses_json', 'responses_sse'])
   })
 
   it('五域退役：五域默认集恒为空集（创建不播种声明集）', () => {

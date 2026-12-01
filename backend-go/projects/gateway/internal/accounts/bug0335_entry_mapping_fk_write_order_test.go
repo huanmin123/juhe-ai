@@ -58,10 +58,11 @@ func bug0335SeedAccount(t *testing.T, db *sql.DB, accountID, owner, now string) 
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	// revision 41 终态：accounts.protocol_face NOT NULL，fresh DDL 裸插显式给协议。
 	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
-		name, account_type, status, credentials_encrypted, capability_domain,
+		name, account_type, status, credentials_encrypted, capability_domain, protocol_face,
 		created_at, updated_at)
-		VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', 'active', 'sealed', 'chat', $4, $5)`,
+		VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', 'active', 'sealed', 'chat', 'chat_completions', $4, $5)`,
 		accountID, owner, accountID, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

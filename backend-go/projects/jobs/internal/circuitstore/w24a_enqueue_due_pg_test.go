@@ -30,10 +30,10 @@ func TestW24AEnqueueDueReturnsDueRowsOnPostgres(t *testing.T) {
 		if _, err := db.Exec(`
       INSERT INTO juhe_business.account_list_availability_projections (
         viewer_system_account_id, account_id, effective_status, schedulable_bucket,
-        account_type, name_sort_key, priority_sort_key, super_priority_sort_key,
+        name_sort_key, priority_sort_key, super_priority_sort_key,
         fallback_sort_key, concurrency_sort_key, created_at_sort_key,
         payload_json, source_generation, next_transition_at, projected_at
-      ) VALUES ('w24a-viewer', $1, 'active', 'normal', 'api_key', $2, 0, 0, 0, 0,
+      ) VALUES ('w24a-viewer', $1, 'active', 'normal', $2, 0, 0, 0, 0,
                 '2026-01-01T00:00:00.000Z', '{}', 1, $3, '2026-01-01T00:00:00.000Z')`,
 			accountID, nameSortKey, nextTransitionAt); err != nil {
 			t.Fatal(err)

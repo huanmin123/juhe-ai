@@ -36,12 +36,15 @@ func TestOpenAIEndpointModeValuesIncludeImages(t *testing.T) {
 }
 
 func TestOpenAIDefaultEndpointModesExcludeImages(t *testing.T) {
-	cases := []ModeDefaultContext{
+	// gpt 与未知供应商回落：四值 chat/responses 默认集（2026-12-01 放宽批起
+	// deepseek/glm 与 contracts 词表同源同落四值；moonshot 四值由
+	// TestMoonshotEndpointModeDefaults 钉住）。
+	for _, input := range []ModeDefaultContext{
 		{ProviderCode: GptVendorCode},
 		{ProviderCode: DeepSeekProviderCode},
+		{ProviderCode: GlmProviderCode},
 		{}, // 未知供应商回落分支。
-	}
-	for _, input := range cases {
+	} {
 		defaults := DefaultOpenAIEndpointModes(input)
 		if len(defaults) != 4 {
 			t.Fatalf("新账户默认集应保持四个 chat/responses 模式：%v", defaults)
@@ -50,6 +53,16 @@ func TestOpenAIDefaultEndpointModesExcludeImages(t *testing.T) {
 			if mode == "images_json" {
 				t.Fatalf("默认集不得包含 images_json（只能显式开启）：%v", defaults)
 			}
+		}
+	}
+	// xai/gemini 维持 chat 对：xai 无官方 Responses 证据（T266 出海复核），
+	// gemini responses 属 gpt 兼容面（2026-11-30 收窄口径不变）。
+	for _, input := range []ModeDefaultContext{
+		{ProviderCode: XaiProviderCode},
+		{ProviderCode: GeminiProviderCode},
+	} {
+		if defaults := DefaultOpenAIEndpointModes(input); !reflect.DeepEqual(defaults, OpenAIChatEndpointModes) {
+			t.Fatalf("收窄厂商默认集应恰为 chat 对：%v -> %v", input.ProviderCode, defaults)
 		}
 	}
 }
@@ -70,8 +83,11 @@ func TestMoonshotEndpointModeDefaults(t *testing.T) {
 	if got := DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: MoonshotAnthropicV1ProfileID}); !reflect.DeepEqual(got, wantAnthropic) {
 		t.Fatalf("moonshot Anthropic 默认集 = %v, want %v", got, wantAnthropic)
 	}
-	// pin 不外溢：通用 anthropic 档案仍保留 message_token_counting。
-	if got := DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: "profile_anthropic_v1"}); !reflect.DeepEqual(got, []string{"messages_json", "messages_sse", "message_token_counting"}) {
+	// pin 不外溢：通用 anthropic 档案仍保留 message_token_counting（真实
+	// registry ProfileID 为 profile_anthropic_anthropic_v1；2026-12-01 复审
+	// P2-8 修正——旧字面量 profile_anthropic_v1 不存在，靠 unknown profile
+	// 落默认分支碰巧通过，不构成覆盖）。
+	if got := DefaultAnthropicEndpointModes(ModeDefaultContext{ProviderProtocolProfileID: "profile_anthropic_anthropic_v1"}); !reflect.DeepEqual(got, []string{"messages_json", "messages_sse", "message_token_counting"}) {
 		t.Fatalf("通用 anthropic 默认集 = %v, want 三值", got)
 	}
 }

@@ -126,6 +126,23 @@ describe('buildAccountDraftTestPayload 能力域通道', () => {
     expect(payload.healthCheckModel).toBeUndefined()
   })
 
+  it('五域表单：protocolFace 按表单域落域名，不回退 chat 能力档案的声明面（2026-12-01）', () => {
+    const form = apiKeyDraftForm(['sk-image-draft'])
+    form.capabilityDomain = 'image'
+    form.supportedEndpointModes = []
+    form.healthCheckModel = ''
+    // 新建/克隆装载的五域表单可能带着共用 preset 的 chat 声明面（gpt 图像走
+    // gpt_openai_v1）：后端五域草稿链只接受空或域名，chat 面会被 400「协议无效」。
+    expect(form.protocolFace).toBe('chat_completions')
+    const payload = buildAccountDraftTestPayload({
+      accounts: [],
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      form
+    })
+    expect(payload.protocolFace).toBe('image')
+  })
+
   it('chat 表单：capabilityDomain 等值透传，行为不变', () => {
     const payload = buildAccountDraftTestPayload({
       accounts: [],

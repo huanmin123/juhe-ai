@@ -1,23 +1,18 @@
 import type { AccountClientCompatibility, AccountHealthCheckEndpointMode, AccountSupportedEndpointMode, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import {
-  DEEPSEEK_OPENAI_V1_PROFILE_ID,
-  DEEPSEEK_PROVIDER_CODE,
-  GLM_CODING_OPENAI_V1_PROFILE_ID,
-  GLM_GENERAL_OPENAI_V1_PROFILE_ID,
-  GLM_PROVIDER_CODE,
-  normalizeProviderToken
-} from '@/shared/providerProtocol'
-import {
   type AccountProviderProfileLike,
   allAccountEndpointModes,
   accountProviderProtocolKind,
   defaultEndpointModesForAccount
 } from './accountProviderCapabilities'
+import { accountRestrictModesToProtocolFace } from './accountProtocolFaces'
 
 export type AccountEndpointModeLabelContext = AccountProviderProfileLike | ProviderProtocolProfileDefinition | ProviderDefinition | undefined
 export type AccountTestEndpointModeSource = AccountProviderProfileLike & {
   credentials?: Record<string, unknown>
   healthCheckEndpointMode?: AccountHealthCheckEndpointMode
+  protocolFace?: string
+  capabilityDomain?: string
 }
 export type AccountTestEndpointModeDraftSource = {
   providerCode?: string
@@ -27,6 +22,8 @@ export type AccountTestEndpointModeDraftSource = {
   credentials?: Record<string, unknown>
   clientCompatibility?: AccountClientCompatibility
   healthCheckEndpointMode?: AccountHealthCheckEndpointMode
+  protocolFace?: string
+  capabilityDomain?: string
 }
 
 export const accountEndpointModeOptions: Array<{ label: string; value: AccountSupportedEndpointMode }> = [
@@ -114,7 +111,12 @@ export function accountEndpointModeOptionsForProfile(context?: AccountEndpointMo
   }))
 }
 
-export function accountEndpointModeLabel(mode: AccountSupportedEndpointMode, context?: AccountEndpointModeLabelContext): string {
+// 协议名固定为全名（Chat Completions / Messages / generateContent …），不再按供应商
+// 改写（2026-12-01 裁决：名称不应该是 chat 之类的简称或中文别名）。context 仅为
+// 调用方签名兼容保留，不参与文案。
+const CHAT_COMPLETIONS_NAME = 'Chat Completions'
+
+export function accountEndpointModeLabel(mode: AccountSupportedEndpointMode, _context?: AccountEndpointModeLabelContext): string {
   switch (mode) {
     case 'images_json':
       return 'Images API'
@@ -141,9 +143,9 @@ export function accountEndpointModeLabel(mode: AccountSupportedEndpointMode, con
     case 'realtime_session':
       return 'Realtime Sessions (WebSocket)'
     case 'chat_json':
-      return `${chatCapabilityName(context)} (JSON)`
+      return `${CHAT_COMPLETIONS_NAME} (JSON)`
     case 'chat_sse':
-      return `${chatCapabilityName(context)} (Streaming)`
+      return `${CHAT_COMPLETIONS_NAME} (Streaming)`
     case 'messages_json':
       return 'Messages API (JSON)'
     case 'messages_sse':
@@ -195,10 +197,15 @@ export function accountTestEndpointModesForAccount(
     fallback.length ? fallback : ordered
   )
   const supportedSet = new Set(supportedModes)
-  return prioritizeAccountTestEndpointModes(
+  const modes = prioritizeAccountTestEndpointModes(
     ordered.filter((mode) => supportedSet.has(mode)),
     source.healthCheckEndpointMode
   )
+  // 单协议（2026-12-01）：账户/草稿带协议时，测试形态只在所选协议的能力集内。
+  // 新建草稿的凭据没有 supported_endpoint_modes，档案默认词表会带出同档案其他
+  // 协议的形态（如 Responses 草稿列出 Chat Completions）；已保存账户的凭据影子
+  // 已等于该协议能力集，收窄是幂等的。五域不收窄（面 = 域名，没有 chat 面词表）。
+  return accountRestrictModesToProtocolFace(modes, source)
 }
 
 export function accountTestEndpointModesForModel(
@@ -266,32 +273,6 @@ export function accountTestEndpointModeOrder(account?: AccountProviderProfileLik
   if (protocolKind === 'anthropic_v1') return ['messages_sse', 'messages_json']
   if (protocolKind === 'gemini_v1beta') return ['interactions_sse', 'generate_content_sse', 'interactions_json', 'generate_content_json']
   return ['chat_sse', 'responses_sse', 'chat_json', 'responses_json']
-}
-
-function chatCapabilityName(context?: AccountEndpointModeLabelContext): string {
-  const providerCode = normalizeProviderToken(contextProviderCode(context))
-  const profileId = contextProfileId(context)
-  if (providerCode === DEEPSEEK_PROVIDER_CODE || profileId === DEEPSEEK_OPENAI_V1_PROFILE_ID) {
-    return 'Chat Completion'
-  }
-  if (providerCode === GLM_PROVIDER_CODE || profileId === GLM_GENERAL_OPENAI_V1_PROFILE_ID || profileId === GLM_CODING_OPENAI_V1_PROFILE_ID) {
-    return profileId === GLM_CODING_OPENAI_V1_PROFILE_ID ? 'OpenAI Chat Completions' : '对话补全'
-  }
-  return 'Chat Completions'
-}
-
-function contextProviderCode(context?: AccountEndpointModeLabelContext): string | undefined {
-  if (!context) return undefined
-  if ('providerCode' in context) return context.providerCode
-  if ('code' in context) return context.code
-  return undefined
-}
-
-function contextProfileId(context?: AccountEndpointModeLabelContext): string | undefined {
-  if (!context) return undefined
-  if ('providerProtocolProfileId' in context) return context.providerProtocolProfileId
-  if ('id' in context) return context.id
-  return undefined
 }
 
 function stableEndpointModeKey(value: AccountSupportedEndpointMode[]): string {

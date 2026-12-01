@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -361,27 +362,25 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 }
 
 func importNativeDocument() string {
-	// B1 断点批（设计 §8 wire schema）：每条账户携带协议档案、connections 与
-	// 健康检查三件套；连接只写 connectionPresetCode（导入时服务端重生成内部 ID）。
+	// v4 导入协议（协议单选，2026-12-01）：账户行携带唯一 protocolFace、顶层
+	// baseUrl 与 {model, matchMode} 支持项；不再有协议档案、connections 与健康
+	// 检查三件套旧键（端点形态由服务端按协议能力集派生）。
 	return `{
-		"type":"juhe-ai-account-import","version":1,
+		"type":"juhe-ai-account-import","version":` + fmt.Sprint(accountImportProtocolVersion) + `,
 		"proxies":[{"ref":"proxy-1","name":"导入代理","type":"socks5","host":"127.0.0.1","port":1080,"username":"u1","password":"proxy-secret-1"}],
 		"accounts":[
-			{"ref":"a1","name":"导入一号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","status":"active",
-			 "credentials":{"api_key":"sk-import-secret-1","base_url":"https://api.openai.com/v1"},
-			 "groupName":"导入分组","tags":["导入"],"supportedModels":["gpt-4o-mini"],
-			 "connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
-			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini","notes":"第一条","proxyRef":"proxy-1"},
-			{"ref":"a2","name":"导入二号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","status":"disabled",
-			 "credentials":{"api_key":"sk-import-secret-2","base_url":"https://api.openai.com/v1"},
-			 "groupName":"导入分组","supportedModels":["gpt-4o-mini"],
-			 "connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
-			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"},
-			{"ref":"a3","name":"导入一号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key","status":"active",
-			 "credentials":{"api_key":"sk-import-secret-3","base_url":"https://api.openai.com/v1"},
-			 "groupName":"导入分组","supportedModels":["gpt-4o-mini"],
-			 "connections":[{"connectionPresetCode":"gpt_openai_v1","baseUrl":"https://api.openai.com/v1","endpointModes":["chat_json","chat_sse"],"enabled":true}],
-			 "healthCheckConnectionPresetCode":"gpt_openai_v1","healthCheckEndpointMode":"chat_json","healthCheckModel":"gpt-4o-mini"}
+				{"ref":"a1","name":"导入一号","providerCode":"gpt","protocolFace":"chat_completions","baseUrl":"https://api.openai.com/v1","type":"api_key","status":"active",
+		 "credentials":{"api_key":"sk-import-secret-1","base_url":"https://api.openai.com/v1"},
+		 "groupName":"导入分组","tags":["导入"],"supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],
+		 "healthCheckModel":"gpt-4o-mini","notes":"第一条","proxyRef":"proxy-1"},
+				{"ref":"a2","name":"导入二号","providerCode":"gpt","protocolFace":"chat_completions","baseUrl":"https://api.openai.com/v1","type":"api_key","status":"disabled",
+		 "credentials":{"api_key":"sk-import-secret-2","base_url":"https://api.openai.com/v1"},
+		 "groupName":"导入分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],
+		 "healthCheckModel":"gpt-4o-mini"},
+				{"ref":"a3","name":"导入一号","providerCode":"gpt","protocolFace":"chat_completions","baseUrl":"https://api.openai.com/v1","type":"api_key","status":"active",
+		 "credentials":{"api_key":"sk-import-secret-3","base_url":"https://api.openai.com/v1"},
+		 "groupName":"导入分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],
+		 "healthCheckModel":"gpt-4o-mini"}
 		]
 	}`
 }
@@ -402,7 +401,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 		t.Fatalf("preview: %d %v", code, preview)
 	}
 	plan := dataMap(t, preview)
-	if plan["type"] != "juhe-ai-account-import" || plan["version"] != float64(1) ||
+	if plan["type"] != "juhe-ai-account-import" || plan["version"] != float64(accountImportProtocolVersion) ||
 		plan["mode"] != "preview" || plan["canImport"] != true || plan["imported"] != false {
 		t.Fatalf("preview envelope: %v", plan)
 	}
@@ -565,10 +564,10 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 
 	// A second import reuses the existing group by name (no create).
 	code, reuse := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/confirm", `{"data":{
-		"type":"juhe-ai-account-import","version":1,"proxies":[],
-		"accounts":[{"name":"导入三号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key",
+		"type":"juhe-ai-account-import","version":`+fmt.Sprint(accountImportProtocolVersion)+`,"proxies":[],
+		"accounts":[{"name":"导入三号","providerCode":"gpt","protocolFace":"chat_completions","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","type":"api_key",
 			"status":"active","credentials":{"api_key":"sk-import-secret-4","base_url":"https://api.openai.com/v1"},
-			"groupName":"导入分组","supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini"}]}}`)
+			"groupName":"导入分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini"}]}}`)
 	if code != http.StatusOK {
 		t.Fatalf("reuse confirm: %d %v", code, reuse)
 	}
@@ -583,9 +582,9 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 
 	// createMissingGroups=false fails the plan with the group message.
 	code, noGroup := env.do(t, http.MethodPost, "/__aisys__/api/accounts/import/preview", `{"data":{
-		"type":"juhe-ai-account-import","version":1,
-		"accounts":[{"name":"导入四号","providerCode":"gpt","providerProtocolProfileId":"profile_gpt_openai_v1","type":"api_key",
-			"status":"active","credentials":{"api_key":"sk-import-secret-5","base_url":"https://api.openai.com/v1"},"groupName":"缺失分组","supportedModels":["gpt-4o-mini"],"healthCheckModel":"gpt-4o-mini"}]},
+		"type":"juhe-ai-account-import","version":`+fmt.Sprint(accountImportProtocolVersion)+`,
+		"accounts":[{"name":"导入四号","providerCode":"gpt","protocolFace":"chat_completions","protocolFamily":"openai","baseUrl":"https://api.openai.com/v1","type":"api_key",
+			"status":"active","credentials":{"api_key":"sk-import-secret-5","base_url":"https://api.openai.com/v1"},"groupName":"缺失分组","supportedModels":[{"model":"gpt-4o-mini","matchMode":"exact"}],"healthCheckModel":"gpt-4o-mini"}]},
 		"options":{"createMissingGroups":false}}`)
 	if code != http.StatusOK || dataMap(t, noGroup)["canImport"] != false {
 		t.Fatalf("no-group preview: %d %v", code, noGroup)
@@ -744,9 +743,9 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	}
 	result := dataMap(t, exported)
 	document := result["document"].(map[string]any)
-	// P2b2：导出协议版本升为 3（协议族 + baseUrl 表达唯一连接；
-	// supportedModels 为 {model, matchMode} 对象数组）。
-	if document["type"] != "juhe-ai-account-import" || document["version"] != float64(3) {
+	// 导出协议 v4（协议单选）：账户行携带 protocolFace + 协议族 + baseUrl 表达
+	// 唯一连接；supportedModels 为 {model, matchMode} 对象数组。
+	if document["type"] != "juhe-ai-account-import" || document["version"] != float64(accountImportProtocolVersion) {
 		t.Fatalf("export document envelope: %v", document)
 	}
 	accounts := document["accounts"].([]any)

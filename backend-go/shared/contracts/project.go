@@ -142,7 +142,27 @@ const ArchitectureVersion = "go-projects-v1"
 // account_test_tasks.account_type and every projection/index/trigger branch
 // carrying the type dimension are dropped. Registered
 // account-type-dimension-retirement step (Destructive, RequiredBeforeStartup).
-const SchemaRevision int64 = 39
+// Revision 40 is the account protocol-face selection (account-protocol-face):
+// accounts.protocol_face text NULL is an additive column recording the
+// account-level face lock (chat_completions / responses / messages /
+// generate_content; NULL = all faces declared by the preset). In the same
+// release the deepseek_openai_v1 vocabulary narrows to the chat pair, while
+// xai_openai_v1 drops only the responses pair (non-chat lanes unchanged).
+// Additive only: no column drops and no data migration; old binaries
+// read NULL as unlocked.
+// Revision 41 is the account single-protocol convergence
+// (account-single-protocol): one account carries exactly one protocol.
+// accounts.protocol_face becomes NOT NULL with the CHECK widened to the
+// four chat faces plus the five domain faces (video/audio/image/embedding/
+// rerank); existing rows are backfilled in one transaction (chat rows by
+// the connection preset declaration — single-face preset → that face,
+// multi-face preset → first declared face Chat Completions; authorization
+// instance rows inherit the source account; five-domain rows → domain),
+// account_endpoint_modes and the credential supported_endpoint_modes
+// shadow are narrowed to the face capability set, and a health check mode
+// outside the set is moved to the face SSE mode. Registered
+// account-single-protocol step (Destructive, RequiredBeforeStartup).
+const SchemaRevision int64 = 41
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

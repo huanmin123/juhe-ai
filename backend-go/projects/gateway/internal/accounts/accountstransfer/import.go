@@ -76,6 +76,9 @@ type ImportItem struct {
 	Name                      *string `json:"name,omitempty"`
 	ProviderCode    *string `json:"providerCode,omitempty"`
 	ProtocolFamily  *string `json:"protocolFamily,omitempty"`
+	// ProtocolFace 是包内账户协议回显（v4）：chat 行必填且必须属于解析出的
+	// preset 声明面；五域行回显域名。
+	ProtocolFace    *string `json:"protocolFace,omitempty"`
 	ProtocolCode    *string `json:"protocolCode,omitempty"`
 	ProtocolVersion *string `json:"protocolVersion,omitempty"`
 	// CapabilityDomain 是包内账户的推导域回显（M2 导入严格校验）：凭据声明
@@ -334,6 +337,8 @@ type NormalizedImportAccount struct {
 	name                      string
 	providerCode    string
 	protocolFamily  string
+	// protocolFace 是 v4 账户行协议（chat 行必填，五域行由域名回填）。
+	protocolFace    string
 	protocolCode    string
 	protocolVersion string
 	status          string
@@ -595,14 +600,14 @@ func validateImportRoot(data any, messages *[]string) (rawAccounts, rawProxies [
 	version := 0
 	if rawVersion, isNumber := record["version"].(float64); isNumber {
 		candidate := int(rawVersion)
-		// 读取侧兼容 v1（字符串支持项）、v2（对象支持项）的 API Key 旧包；
-		// 写出侧固定 v3。
-		if candidate == 1 || candidate == 2 || candidate == AccountImportProtocolVersion {
+		// 读取侧只接受 v4（2026-12-01 账户协议单选，不向后兼容）：v3 及更早
+		// 导入包没有协议字段（等于已不存在的「全部面」），明确拒绝。
+		if candidate == AccountImportProtocolVersion {
 			version = candidate
 		}
 	}
 	if version == 0 {
-		*messages = append(*messages, fmt.Sprintf("version 必须是 1、2 或 %d", AccountImportProtocolVersion))
+		*messages = append(*messages, fmt.Sprintf("version 必须是 %d（v3 及更早导入包已不再支持：一个账户恰好一个协议，请重新导出或在每个账户行补齐 protocolFace）", AccountImportProtocolVersion))
 	}
 	if len(*messages) > 0 {
 		return nil, nil, 0, false
@@ -1247,8 +1252,9 @@ func importProxyPoolRefID(ref string) string {
 
 var importAccountKeys = map[string]bool{
 	"ref": true, "name": true, "providerCode": true,
-	// v3 契约：协议族单选 + 唯一连接 baseUrl + 能力域。
-	"protocolFamily": true, "baseUrl": true, "capabilityDomain": true,
+	// v3 契约：协议族单选 + 唯一连接 baseUrl + 能力域；v4 增 protocolFace
+	//（一个账户恰好一个协议，chat 行必填）。
+	"protocolFamily": true, "protocolFace": true, "baseUrl": true, "capabilityDomain": true,
 	// v1/v2 兼容键：type 仅接受 api_key（OAuth 行明确拒绝）；
 	// providerProtocolProfileId / connections / healthCheckConnectionPresetCode /
 	// healthCheckEndpointMode 只作为旧包连接与检查形态线索读取，端点形态最终由
@@ -1450,11 +1456,15 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	plan.item.ProxyRef = TextPointerOrNil(source.proxyRef)
 	plan.item.ProxyPoolRef = TextPointerOrNil(source.proxyPoolRef)
 
+	// v4 协议：chat 行必填（一个账户恰好一个协议），面先映射协议族再由
+	// 协议族 + 域解析唯一 preset 并校验面属于该 preset 声明面。
+	source.protocolFace = strings.ToLower(strings.TrimSpace(ImportOptionalTextField(record, "protocolFace", "账户 protocolFace", messages)))
 	// 能力域先定（显式或旧包凭据声明推导），再由协议族 + 域解析唯一 preset。
 	applyImportCapabilityDomain(source)
 	resolveImportAccountConnection(source, planCtx.providers)
 	validateImportProviderAndBasics(source, planCtx.providers)
 	plan.item.ProtocolFamily = TextPointerOrNil(source.protocolFamily)
+	plan.item.ProtocolFace = TextPointerOrNil(source.protocolFace)
 	plan.item.ProtocolCode = TextPointerOrNil(source.protocolCode)
 	plan.item.ProtocolVersion = TextPointerOrNil(source.protocolVersion)
 	plan.item.CapabilityDomain = TextPointerOrNil(source.capabilityDomain)
@@ -1521,6 +1531,31 @@ func resolveImportAccountConnection(source *NormalizedImportAccount, providers m
 		domain = accountscore.CapabilityDomainChat
 		source.capabilityDomain = domain
 	}
+	// v4 协议（一个账户恰好一个协议）：chat 行 protocolFace 必填并映射协议族
+	//（显式 protocolFamily 与面映射不一致即失败）；五域协议 = 域名，入参面只
+	// 接受空或等于域名。
+	if domain == accountscore.CapabilityDomainChat {
+		if source.protocolFace == "" {
+			source.Push("账户 protocolFace 必填：一个账户恰好一个协议（chat_completions / responses / messages / generate_content），请补齐后重新导入")
+			return
+		}
+		faceFamily := contracts.ProtocolFamilyForFace(source.protocolFace)
+		if faceFamily == "" {
+			source.Push("账户 protocolFace=" + source.protocolFace + " 不是合法协议（chat_completions / responses / messages / generate_content）")
+			return
+		}
+		if source.protocolFamily != "" && source.protocolFamily != faceFamily {
+			source.Push("账户 protocolFamily=" + source.protocolFamily + " 与协议 protocolFace=" + source.protocolFace + "（" + faceFamily + "）不一致")
+			return
+		}
+		source.protocolFamily = faceFamily
+	} else {
+		if source.protocolFace != "" && source.protocolFace != domain {
+			source.Push("账户 protocolFace=" + source.protocolFace + " 与能力域 " + domain + " 不一致（五域协议由能力域唯一决定）")
+			return
+		}
+		source.protocolFace = domain
+	}
 	driver := source.providerCode
 	preset := source.connectionPreset
 	if preset != "" {
@@ -1574,6 +1609,10 @@ func resolveImportAccountConnection(source *NormalizedImportAccount, providers m
 		source.Push("账户连接协议无法识别：" + preset)
 		return
 	}
+	if domain == accountscore.CapabilityDomainChat && !contracts.IsDeclaredProtocolFace(preset, source.protocolFace) {
+		source.Push("账户 protocolFace=" + source.protocolFace + " 不属于供应商 " + source.providerCode + " 的协议档案 " + preset)
+		return
+	}
 	source.connectionPreset = preset
 	source.protocolCode = code
 	source.protocolVersion = version
@@ -1591,7 +1630,8 @@ func (s *Service) normalizeImportAccountCredentials(source *NormalizedImportAcco
 	}
 	seeded := source.credentials
 	if !accountscore.EndpointModesDeclarationRetired(source.capabilityDomain) {
-		allowed := accountscore.AllowedEndpointModes(source.capabilityDomain, source.providerCode, source.connectionPreset)
+		// 所选协议的完整能力集（与创建链 resolveCreateConnection 同源）。
+		allowed := contracts.ProtocolFaceModes(source.connectionPreset, source.protocolFace)
 		if len(allowed) == 0 {
 			source.Push(accountscore.CapabilityDomainUnsupportedError(source.providerCode, source.capabilityDomain).Error())
 			return
@@ -2354,6 +2394,12 @@ func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID,
 		SupportedModelItems: source.supportedModelItems,
 		ModelMappings:       source.modelMappings,
 		Tags:                source.tags,
+	}
+	// v4 协议随创建负载落列（chat 行已校验必填且属于 preset 声明面，五域行
+	// 为域名），执行链经 Store.Create 重验（不信任预览结果）。
+	if source.protocolFace != "" {
+		face := source.protocolFace
+		input.ProtocolFace = &face
 	}
 	// M2 导入严格校验：包内推导域随创建负载落列，执行链经 Store.Create 对
 	// ⊆ allowed 重验（不信任预览结果）。

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
 )
@@ -50,6 +51,10 @@ type PublicProviderProtocolProfile struct {
 	ProtocolFamily          string                         `json:"protocolFamily"`
 	Capabilities            []string                       `json:"capabilities"`
 	EndpointFamilies        []PublicProviderEndpointFamily `json:"endpointFamilies"`
+	// ProtocolFaces 是该协议档案在 chat 域可选的协议面（registry 面声明投影，
+	// 2026-11-30 账户协议面选择改造）：{code,label} 只读数组，面级展示不替代
+	// 协议族字段。
+	ProtocolFaces []contracts.ProtocolFace `json:"protocolFaces"`
 }
 
 // PublicProviderModelItem mirrors the models-tab whitelist: ModelCatalogItem
@@ -291,6 +296,7 @@ func (d *Deps) writeProviderBasicDetail(w http.ResponseWriter, definition *provi
 			ProtocolFamily:          profile.ProtocolFamily,
 			Capabilities:            nonNilStrings(profile.Capabilities),
 			EndpointFamilies:        families,
+			ProtocolFaces:           profile.ProtocolFaces,
 		})
 	}
 	d.writeStatsEnvelope(w, map[string]any{

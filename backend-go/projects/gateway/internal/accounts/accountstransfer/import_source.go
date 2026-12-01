@@ -150,12 +150,13 @@ func AdaptImportSource(data any, mode string, assertSafeUpstream func(string) er
 	if state.Source.Skipped > importSourceMessageLimit {
 		addSourceMessage(state, fmt.Sprintf("另有 %d 条来源记录未逐项展开", state.Source.Skipped-importSourceMessageLimit))
 	}
-	// 适配器合成文档钉在协议版本 1（§11.5）：合成记录的 supportedModels 是
-	// 字符串数组、映射（如有）是 v1 遗留键，读取按 v1 逐项 exact 解释；缺省
-	// 回填由导入计划按 registry 默认具体名承载，适配器不感知版本 2 对象形状。
+	// 适配器合成文档钉在当前协议版本（v4，2026-12-01 协议单选）：合成记录的
+	// supportedModels 写成 {model, matchMode} 对象数组（matchMode 取 exact）、
+	// modelMappings 归一为 v2+ 目标侧字段、每个账户行携带唯一 protocolFace
+	// （applySourceConnections），读取侧不再有 v1 字符串支持项与遗留映射键分路。
 	document := map[string]any{
 		"type":    AccountImportProtocolType,
-		"version": float64(1),
+		"version": float64(AccountImportProtocolVersion),
 	}
 	proxies := state.proxies
 	if proxies == nil {
@@ -383,28 +384,75 @@ func AdaptSub2APIAccount(value any, index int, state *AdapterState) {
 }
 
 // passthroughSub2APIModelFields 把 Sub2API 导出账户的模型字段透传到转换后的
-// native 导入文档记录（export.go ExportAccount 的同名键；键名与 JSON 形态
-// 保持原样，由 import.go 的 ImportOptionalStringArrayField /
-// ImportModelMappingsField 等解析器按 native 文档同一形态解析）。键缺失或
-// 值为空时不写入，保持回退供应商默认支持模型的现状路径。supportedModels
-// 例外：73b1cb8b1 起来源记录可为 v2 {model, matchMode} 对象数组，而合成
-// 文档钉在协议版本 1（§11.5，字符串支持项逐项 exact），对象原样透传会被
-// v1 读取器拒绝——统一按名字投影为字符串数组（matchMode 随 v1 语义取 exact）。
+// native 导入文档记录（export.go ExportAccount 的同名键）。键缺失或值为空时
+// 不写入，保持回退供应商默认支持模型的现状路径。supportedModels：来源记录
+// 可为 v2 {model, matchMode} 对象数组或字符串数组，统一按名字投影为
+// {model, matchMode: exact} 对象数组（合成文档钉在 v4，不再有 v1 字符串支持项
+// 分路）。modelMappings 经 adaptSourceModelMappings 归一为 v2+ 目标侧字段。
 func passthroughSub2APIModelFields(account map[string]any, record map[string]any) {
 	if value, exists := record["supportedModels"]; exists && sourceNonEmptyValue(value) {
-		if names := sourceModelStrings(value); len(names) > 0 {
-			list := make([]any, 0, len(names))
-			for _, name := range names {
-				list = append(list, name)
+		if items := sourceSupportedModelItems(value); len(items) > 0 {
+			account["supportedModels"] = items
+		}
+	}
+	if value, exists := record["healthCheckModel"]; exists && sourceNonEmptyValue(value) {
+		account["healthCheckModel"] = value
+	}
+	if value, exists := record["modelMappings"]; exists && sourceNonEmptyValue(value) {
+		account["modelMappings"] = adaptSourceModelMappings(value)
+	}
+}
+
+// sourceSupportedModelItems 把来源模型列表（字符串 / 逗号分隔串 / {model,
+// matchMode} 对象数组）归一为 v2+ 支持项对象数组，matchMode 取 exact。
+func sourceSupportedModelItems(value any) []any {
+	names := sourceModelList(value)
+	items := make([]any, 0, len(names))
+	for _, name := range names {
+		items = append(items, map[string]any{"model": name, "matchMode": "exact"})
+	}
+	return items
+}
+
+// adaptSourceModelMappings 把来源记录的模型映射归一为 v2+ 条目形状：已是
+// {targetSupportedModel, targetEndpointFamily} 的原样透传；v1 遗留键
+// upstreamModel / upstreamEndpointFamily 改写为目标侧字段（与 v1 读取规则
+// 同义）；其余形态原样透传，由读取器按 v4 契约给出逐条消息。
+func adaptSourceModelMappings(value any) any {
+	list, ok := value.([]any)
+	if !ok {
+		return value
+	}
+	out := make([]any, 0, len(list))
+	for _, item := range list {
+		entry, isRecord := item.(map[string]any)
+		if !isRecord {
+			out = append(out, item)
+			continue
+		}
+		if _, hasTarget := entry["targetSupportedModel"]; hasTarget {
+			out = append(out, entry)
+			continue
+		}
+		upstreamModel, hasUpstream := entry["upstreamModel"]
+		if !hasUpstream {
+			out = append(out, entry)
+			continue
+		}
+		converted := map[string]any{}
+		for key, field := range entry {
+			if key == "upstreamModel" || key == "upstreamEndpointFamily" {
+				continue
 			}
-			account["supportedModels"] = list
+			converted[key] = field
 		}
-	}
-	for _, key := range []string{"healthCheckModel", "modelMappings"} {
-		if value, exists := record[key]; exists && sourceNonEmptyValue(value) {
-			account[key] = value
+		converted["targetSupportedModel"] = upstreamModel
+		if family, hasFamily := entry["upstreamEndpointFamily"]; hasFamily {
+			converted["targetEndpointFamily"] = family
 		}
+		out = append(out, converted)
 	}
+	return out
 }
 
 // cpaModelsShaped 判定 CPA 的 models/supportedModels 键是否为合法模型列表形态
@@ -512,13 +560,14 @@ func AdaptChannelSource(input any, mode string, state *AdapterState) {
 			skipSourceRecord(state, index+1, skipReason)
 			continue
 		}
-		// channel 的 models 列表映射为 native 文档的 supportedModels（TrimSpace、
-		// 丢空、首次出现顺序去重）；models 键缺失时不写入；空串、空数组等形态
-		// 合法但归一后为空的输入不写入也不计数，保持回退供应商默认支持模型。
+		// channel 的 models 列表映射为 native 文档的 supportedModels（v4
+		// {model, matchMode: exact} 对象数组；TrimSpace、丢空、首次出现顺序
+		// 去重）；models 键缺失时不写入；空串、空数组等形态合法但归一后为空
+		// 的输入不写入也不计数，保持回退供应商默认支持模型。
 		// 数字、布尔、对象等非法形态不写入、不跳过记录，由白名单计数遍历按
 		// 非核心字段计入 ignoredFields（见上方 countIgnoredRecordKeys 的形态
 		// 豁免）。model_mapping 字段不在白名单内，维持计入 ignoredFields。
-		if models := sourceModelList(record["models"]); len(models) > 0 {
+		if models := sourceSupportedModelItems(record["models"]); len(models) > 0 {
 			account["supportedModels"] = models
 		}
 		acceptAccount(state, index+1, account)
@@ -669,12 +718,18 @@ func adaptAPIKeyAccount(input adaptedAccountInput, state *AdapterState) (map[str
 		input.models, "")
 }
 
-// applySourceConnections 是来源适配器合成的 v3 连接字段：唯一连接的协议族
-// （由来源模型推断的 preset 派生）与 Base URL 写在账户行；端点形态由导入
-// 写面按 registry 自动派生，适配器不再合成 connections/健康检查形态。
+// applySourceConnections 是来源适配器合成的 v4 连接与协议字段：唯一连接的
+// 协议族（由来源模型推断的 preset 派生）、Base URL 与账户唯一协议
+// protocolFace 写在账户行；端点形态由导入写面按 registry 自动派生，适配器
+// 不再合成 connections/健康检查形态。来源通道一律 chat 域 API Key 账户，
+// 协议取该 preset 的首个声明面（与管理面创建缺省、revision 41 迁移同规则：
+// OpenAI 兼容通道 = Chat Completions，Anthropic/Gemini 原生 preset = 其唯一面）。
 func applySourceConnections(account map[string]any, baseURL, preset string) {
 	if family, ok := contracts.ProtocolFamilyForPreset(preset); ok {
 		account["protocolFamily"] = family
+	}
+	if faces := contracts.ProtocolFacesForPresetDomain(preset, contracts.DomainChat); len(faces) > 0 {
+		account["protocolFace"] = faces[0].Code
 	}
 	if baseURL == "" {
 		baseURL = contracts.PresetDefaultBaseURL(preset)

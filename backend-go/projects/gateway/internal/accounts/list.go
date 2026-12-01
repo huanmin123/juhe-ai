@@ -231,6 +231,10 @@ type ListItem struct {
 	Name                      string  `json:"name"`
 	Notes                     *string `json:"notes,omitempty"`
 	ProtocolFamily            string  `json:"protocolFamily"`
+	// ProtocolFace 是账户协议（revision 41 起全表非空）：chat 域 = 所选协议面
+	// （chat_completions / responses / messages / generate_content），五域 = 域名；
+	// 授权实例行继承来源账户。只读投影。
+	ProtocolFace string `json:"protocolFace"`
 	// CapabilityDomain 回显 accounts.capability_domain（AI 账户能力域拆分
 	// M1 读通道）：域创建时确定、不可更改（D3），授权实例域恒等于源域，读
 	// 自身行列即可。
@@ -290,17 +294,17 @@ type ListItem struct {
 	// availabilityScheduleNextCheckAt 是 availability_schedule_next_check_at 列
 	// 的读取投影：只供 effectiveAvailability 的「非时间段」retryAt（设计 §5.4），
 	// 不对外输出。
-	availabilityScheduleNextCheckAt string
-	LastErrorCode                   *string               `json:"lastErrorCode,omitempty"`
-	LastErrorMessage                *string               `json:"lastErrorMessage,omitempty"`
-	LastErrorTraceID                *string               `json:"lastErrorTraceId,omitempty"`
-	LastUsedAt                      *string               `json:"lastUsedAt,omitempty"`
-	EffectiveAvailability           EffectiveAvailability `json:"effectiveAvailability"`
-	TodayUsage                      TodayUsageSummary     `json:"todayUsage"`
-	Usage                           UsageSummary          `json:"usage"`
-	AccessType                           string              `json:"accessType"`
-	AccountAuthorizationID               *string             `json:"accountAuthorizationId,omitempty"`
-	AuthorizationInstanceSourceAccountID *string             `json:"authorizationInstanceSourceAccountId,omitempty"`
+	availabilityScheduleNextCheckAt      string
+	LastErrorCode                        *string               `json:"lastErrorCode,omitempty"`
+	LastErrorMessage                     *string               `json:"lastErrorMessage,omitempty"`
+	LastErrorTraceID                     *string               `json:"lastErrorTraceId,omitempty"`
+	LastUsedAt                           *string               `json:"lastUsedAt,omitempty"`
+	EffectiveAvailability                EffectiveAvailability `json:"effectiveAvailability"`
+	TodayUsage                           TodayUsageSummary     `json:"todayUsage"`
+	Usage                                UsageSummary          `json:"usage"`
+	AccessType                           string                `json:"accessType"`
+	AccountAuthorizationID               *string               `json:"accountAuthorizationId,omitempty"`
+	AuthorizationInstanceSourceAccountID *string               `json:"authorizationInstanceSourceAccountId,omitempty"`
 	// Authorization projection trio mirrors AccountSummary.authorization*
 	// (account-summary.repository.ts:1608-1610): the per-account active
 	// authorization counts from the authz stats loader (Node
@@ -543,6 +547,7 @@ type listRow struct {
 	name                      string
 	notes                     sql.NullString
 	capabilityDomain          string
+	protocolFace              string
 	status                    string
 	concurrencyLimit          int
 	rpmLimit                  int
@@ -675,6 +680,10 @@ func listItemColumns(alias string) []string {
 		// DEFAULT 'chat'，直接读列回显（授权实例域恒等于源域，D3 继承由
 		// 写路径保证，读侧不做 source 替换）。
 		alias + ".capability_domain",
+		// 协议（revision 41 起全表非空）：实例行自身列在创建/迁移时已继承来源，
+		// 直接读列；COALESCE 只为让原始夹具行（裸插入无协议）投影空串而不是
+		// 扫描报错，生产行恒非空。
+		"COALESCE(" + alias + ".protocol_face, '')",
 		alias + ".status",
 		alias + ".concurrency_limit",
 		alias + ".rpm_limit",
@@ -892,7 +901,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.id, &row.configRevision, &row.systemAccountID, &row.systemAccountName,
 		&row.providerCode, &row.providerName, &row.providerProtocolProfileID,
 		&row.protocolCode, &row.protocolVersion, &row.name, &row.notes,
-		&row.capabilityDomain, &row.status, &row.concurrencyLimit, &row.rpmLimit,
+		&row.capabilityDomain, &row.protocolFace, &row.status, &row.concurrencyLimit, &row.rpmLimit,
 		&row.priority,
 		&row.superPriorityEnabled, &row.fallbackEnabled, &row.clientCompatibility,
 		&row.schedulable, &row.availabilityScheduleJSON, &row.availabilityScheduleGate,
@@ -1258,6 +1267,7 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		Name:                      row.name,
 		Notes:                     nullPtrString(row.notes),
 		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
+		ProtocolFace:              row.protocolFace,
 		CapabilityDomain:          row.capabilityDomain,
 		TestKind:                  listItemTestKind(row),
 		Status:                    row.status,
@@ -1919,7 +1929,10 @@ type EditBasicDetail struct {
 	Name                      string  `json:"name"`
 	Notes                     *string `json:"notes,omitempty"`
 	ProtocolFamily            string  `json:"protocolFamily"`
-	BaseURL                   string  `json:"baseUrl"`
+	// ProtocolFace 是账户协议（revision 41 起全表非空），创建后不可变；编辑面
+	// 只读回显。
+	ProtocolFace string `json:"protocolFace"`
+	BaseURL      string  `json:"baseUrl"`
 	// CapabilityDomain 回显 accounts.capability_domain（M1 读通道，域不可变）。
 	CapabilityDomain string      `json:"capabilityDomain"`
 	Credentials      Credentials `json:"credentials"`
@@ -1991,6 +2004,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		name                      string
 		notes                     sql.NullString
 		capabilityDomain          string
+		protocolFace              string
 		credentialsEncrypted      string
 		status                    string
 		concurrencyLimit          int
@@ -2018,7 +2032,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.name, accounts.notes,
-			accounts.capability_domain, accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
+			accounts.capability_domain, COALESCE(accounts.protocol_face, ''), accounts.credentials_encrypted, accounts.status, accounts.concurrency_limit,
 			accounts.rpm_limit,
 			accounts.priority, accounts.super_priority_enabled, accounts.fallback_enabled,
 			'' AS client_compatibility,
@@ -2062,7 +2076,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		LIMIT 1`), args...).Scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
 		&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion,
-		&row.name, &row.notes, &row.capabilityDomain, &row.credentialsEncrypted,
+		&row.name, &row.notes, &row.capabilityDomain, &row.protocolFace, &row.credentialsEncrypted,
 		&row.status, &row.concurrencyLimit, &row.rpmLimit, &row.priority, &row.superPriorityEnabled,
 		&row.fallbackEnabled, &row.clientCompatibility, &row.healthCheckModel,
 		&row.healthCheckEndpointMode, &row.healthCheckConnectionID, &row.currentHealthCheckPreset,
@@ -2191,6 +2205,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		Name:                      row.name,
 		Notes:                     nullPtrString(row.notes),
 		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
+		ProtocolFace:              row.protocolFace,
 		BaseURL:                   strings.TrimSpace(row.currentBaseURL),
 		CapabilityDomain:          row.capabilityDomain,
 		Credentials:               projectEditableCredentials(credentials),
@@ -2219,7 +2234,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 
 // basicEditableCredentialKeys and apiKeyEditableCredentialKeys mirror
 // account-edit-basic.repository.ts: only these keys surface for editing
-//（OAuth 账户退场后只剩 API Key 账户）。
+// （OAuth 账户退场后只剩 API Key 账户）。
 var basicEditableCredentialKeys = []string{"base_url", "supported_endpoint_modes"}
 
 var apiKeyEditableCredentialKeys = []string{"api_key", "api_keys", "api_key_strategy", "api_key_weights"}

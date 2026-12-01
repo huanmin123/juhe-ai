@@ -1,6 +1,6 @@
 # MiniMax 账号接入
 
-> 2026-10-04 M3 第三批接入（媒体设计 §9、《媒体上游协议契约与Mock上游规格》§8）：本文记录 MiniMax 供应商的接入结论、协议档案、能力边界、测试与计价口径。MiniMax 是 M3 新增的媒体专用供应商——只承接视频生成（Hailuo 系）与语音合成（speech 系），**不承接聊天流量**（MiniMax 聊天端点非 OpenAI Chat Completions 形态，档案与目录均不声明 chat 能力）。
+> 2026-10-04 M3 第三批接入（媒体设计 §9、《媒体上游协议契约与Mock上游规格》§8）；**2026-12-01 官方文档放宽批：MiniMax 开通对话域**——官方 `api.minimax.cn` 现行文档同列 OpenAI 兼容 `/v1/chat/completions`、Responses `/v1/responses` 与 Anthropic 兼容 `/anthropic/v1/messages` 三面及现役对话模型 MiniMax-M3.1-Flash / MiniMax-M3，矩阵 chat 格随之开通（旧注释「聊天端点非 OpenAI Chat Completions 形态」已被官方文档证伪）。本文记录 MiniMax 供应商的接入结论、协议档案、能力边界、测试与计价口径：媒体两档（视频 Hailuo 系 + 语音 speech 系）语义不变，对话由 `minimax_openai_v1` / `minimax_anthropic_v1` 两档新 preset 承接。
 
 ## 范围
 
@@ -8,7 +8,8 @@
 
 官方接入面（契约 §8 回填依据）：
 
-- 国内平台 `platform.minimax.cn` / 海外平台 `platform.minimax.io`；API host 国内 `api.minimax.chat`、海外 `api.minimaxi.com`。
+- 国内平台 `platform.minimax.cn` / 海外平台 `platform.minimax.io`；API host 国内 `api.minimax.chat`、海外 `api.minimaxi.com`（媒体档沿用既有登记；**2026-12-01 放宽批起官方现行对话域名为 `api.minimax.cn`**，对话档默认 base 以此为准——媒体档旧域名漂移另行核实，见待办清单 T273）。
+- 对话（2026-12-01 放宽批）：`POST /v1/chat/completions`、`POST /v1/responses`（OpenAI 兼容档）与 `POST /anthropic/v1/messages`、`POST /anthropic/v1/messages/count_tokens`（Anthropic 兼容档）。
 - 视频生成：`POST /v1/video_generation` + `GET /v1/query/video_generation?task_id=` + 产物下载（`file_download_url` 直连，契约裁决见下）。
 - 语音合成：`POST /v1/t2a_v2`（同步）。
 - 鉴权：API Key（`Authorization: Bearer <key>`）；无 OAuth 接入面。
@@ -17,7 +18,7 @@
 
 - 账户唯一形态为 API Key（MiniMax 无 OAuth 接入面，媒体设计 §9）。
 - 凭据字段：`api_key`（必填）、`base_url`（可选覆盖）。
-- 默认 `base_url` 为 `https://api.minimax.chat/v1`（国内官方根 + 版本根，seed 档案值；v2 迁移后版本段由 base_url 承载）；海外账户显式覆盖为 `https://api.minimaxi.com/v1`。
+- 默认 `base_url` 为 `https://api.minimax.chat/v1`（媒体档 seed 档案值不变；v2 迁移后版本段由 base_url 承载）；海外账户显式覆盖为 `https://api.minimaxi.com/v1`。对话档默认 base 为 `https://api.minimax.cn/v1`（OpenAI 面）/ `https://api.minimax.cn/anthropic/v1`（Anthropic 面），见下方协议档案表。
 - 出站 URL 构造：minimax 出站路径（`/video_generation`、`/t2a_v2`、`/query/video_generation` 等 openai 族路径，版本段已并入 base_url 版本根）走 `gatewayopenai.BuildUpstreamURL` 版本根直拼（`upstreamenvelope.JoinUpstreamURL`：出站 URL = 版本根 + 路径，运行时不补插、剥离、去重任何版本段）——base_url 必须填到版本根（含 `/v1`），无专用归一函数（glm 的 `/api/paas/v4` 服务根同样由 base_url 承载，历史专用归一 `chainGlmVideoUpstreamURL` 已随 v2 退役）。
 
 ## 供应商与协议档案
@@ -28,16 +29,21 @@ type ProviderCode = 'minimax'
 
 显示名称 `MiniMax`。`minimax` 是独立供应商（seed `pgSeedProviders`，M3 增），不复用 `openai` 聚合供应商；账号池、分组、模型价格与响应策略归属 `minimax`。
 
-唯一协议档案：
+协议档案（媒体一档 + 2026-12-01 放宽批对话两档）：
 
 | 档案 | 供应商 | 协议 | 默认 Base URL | 账户创建类型 | Capabilities | Endpoint Families | 默认健康检查模型 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `profile_minimax_openai_v1` | `minimax` | `openai/v1` | `https://api.minimax.chat` | `api_key` | `video_generation`、`tts`（仅媒体） | `video_generation`、`tts` | `speech-2.8-turbo` |
+| `profile_minimax_openai_v1`（媒体） | `minimax` | `openai/v1` | `https://api.minimax.chat` | `api_key` | `video_generation`、`tts`（仅媒体） | `video_generation`、`tts` | `speech-2.8-turbo` |
+| `profile_minimax_chat_openai_v1`（对话 OpenAI 面，2026-12-01 放宽批） | `minimax` | `openai/v1` | `https://api.minimax.cn/v1` | `api_key` | `chat` + `responses` | `chat_completions` + `responses` | MiniMax-M3.1-Flash（连接测试） |
+| `profile_minimax_anthropic_v1`（对话 Anthropic 兼容面，2026-12-01 放宽批） | `minimax` | `anthropic/v1` | `https://api.minimax.cn/anthropic/v1` | `api_key` | `chat` | `messages` + `message_token_counting` | —（显式选择 Messages 模型） |
 
 要点：
 
-- **Capabilities 只声明媒体**（`video_generation`/`tts`，与 Endpoint Families 同名）：不声明 `chat`/`responses`/`passthrough`——MiniMax 聊天端点非 `/v1/chat/completions`，档案不得让聊天流量路由进来；模型门双保险（目录无 chat 模型行）。
-- 协议 `openai/v1` 是媒体 adapter 的报文承载协议（出站路径经 openai 族 URL 归一），不是聊天透传声明。
+- **媒体档案 Capabilities 只声明媒体**（`video_generation`/`tts`，与 Endpoint Families 同名）：媒体账户不承接聊天流量，媒体档案词表无对话值（矩阵 chat 格 2026-12-01 起开通，但词表交集恒空，聊天由对话两档承接）。
+- **对话 OpenAI 档**（`profile_minimax_chat_openai_v1`）：`/v1/chat/completions` + `/v1/responses` 官方 OpenAI 兼容（域名 `api.minimax.cn` 现行官方），出站版本根直拼（`/v1` + `/chat/completions`、`/responses`）；`chat_json`/`chat_sse`/`responses_json`/`responses_sse` 全词表，默认落两对四值。
+- **对话 Anthropic 档**（`profile_minimax_anthropic_v1`）：`/anthropic/v1` + `/messages`、`/messages/count_tokens`（官方兼容声明明确含 count_tokens，词表三值）；认证沿用 anthropic driver 默认 `x-api-key`。
+- 协议 `openai/v1` 是媒体 adapter（媒体档）与对话透传（对话 OpenAI 档）的报文承载协议；对话 Anthropic 档为 `anthropic/v1`。
+- 对话模型：官方现役 MiniMax-M3.1-Flash / MiniMax-M3（M2 系列已下线）；seed `pgSeedProviders` DefaultSupportedModelsJSON 已含两模型，模型目录 chat 行在位。
 - 内置分组：`grp_default_minimax_sys_admin`（默认 MiniMax 分组，seed `pgSeedGroups`）。
 - 新增 openai 协议端点族（seed `pgSeedEndpointFamilies`，M3）：`openai_v1_video_generation`（code `video_generation`）、`openai_v1_tts`（code `tts`）——统一 `/v1/video/generations`、`/v1/audio/speech` 面承载的厂商原生媒体形态。
 

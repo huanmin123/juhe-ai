@@ -7,7 +7,7 @@ import type { AccountTestEndpointMode } from './accountTestFlow'
 import { parseTaskTime } from './accountTestTaskHelpers'
 import { accountProviderProtocolKind } from './accountProviderCapabilities'
 import { accountEndpointModeLabel, accountTestEndpointModesForAccount } from './accountEndpointModes'
-import { accountProtocolFamilyText } from './accountEditFormDisplay'
+import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import { accountModelMappingEndpointFamilyText } from './accountModelMappingProtocolMatrix'
 import {
   formatAccountTestDuration,
@@ -62,7 +62,7 @@ export function accountTestSingleOutputLines(options: SingleAccountTestOutputOpt
     { text: `开始测试账号：${account.name}`, tone: 'info' },
     { text: `供应商：${options.providerLabel(account)}`, tone: 'muted' },
     ...(account.protocolFamily
-      ? [{ text: `协议：${accountProtocolFamilyText(account.protocolFamily)}`, tone: 'muted' as const }]
+      ? [{ text: `协议：${accountIdentityProtocolTextForAccount(account)}`, tone: 'muted' as const }]
       : []),
     connectionTest
       ? { text: '测试方式：连接测试（只验证凭证与上游可达性）', tone: 'muted' }

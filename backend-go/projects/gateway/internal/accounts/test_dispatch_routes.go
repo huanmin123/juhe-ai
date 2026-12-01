@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountstest"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
@@ -753,6 +753,12 @@ type TestDraftAccountInput struct {
 	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media）；与
 	// ConnectionPresetCode 二选一，同时提交时以 family 为准。
 	ProtocolFamily string
+	// ProtocolFace 是草稿账户的唯一协议（一个账户恰好一个协议，2026-12-01
+	// 裁决）：chat 域 = 所选协议面（chat_completions/responses/messages/
+	// generate_content），五域 = 域名；草稿链按它解析连接与 mode 集，与保存后
+	// 实际派发形态一致。saved 草稿由 savedAccountDraftTestSnapshot 以账户行
+	// protocol_face 覆写为权威；空串走 resolveCreateConnection 缺省规则。
+	ProtocolFace string
 	// BaseURL 是唯一连接的上游版本根（缺省取 preset 默认值）。
 	BaseURL                 string
 	Name                    string
@@ -848,7 +854,7 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	input := &TestDraftAccountInput{}
 	for key := range record {
 		switch key {
-		case "providerCode", "connectionPresetCode", "protocolFamily", "baseUrl", "name", "type", "credentials",
+		case "providerCode", "connectionPresetCode", "protocolFamily", "protocolFace", "baseUrl", "name", "type", "credentials",
 			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
 			"concurrencyLimit", "priority", "superPriorityEnabled", "fallbackEnabled",
 			"proxyProfileId", "proxyPoolId", "groupId", "accountExpiresAt", "availabilitySchedule", "notes",
@@ -874,6 +880,15 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	// type 仅作旧客户端兼容接收（OAuth 已退役），协议以 protocolFamily 为准。
 	input.ProtocolFamily, _ = text("protocolFamily")
 	input.ProtocolFamily = strings.ToLower(input.ProtocolFamily)
+	// protocolFace 是草稿唯一协议通道：字符串读取并归一小写，非字符串在解析层
+	// 拒绝；词表外值交由 resolveCreateConnection 按创建链同一消息拒绝（「协议无效」）。
+	if value, exists := record["protocolFace"]; exists && value != nil {
+		face, ok := value.(string)
+		if !ok {
+			return nil, "账户测试参数无效"
+		}
+		input.ProtocolFace = strings.ToLower(strings.TrimSpace(face))
+	}
 	input.BaseURL, _ = text("baseUrl")
 	input.HealthCheckModel, _ = text("healthCheckModel")
 	// capabilityDomain 是草稿能力域通道（五域退役修订，设计 §3/§5）：空串/
@@ -1249,13 +1264,22 @@ func (s *Store) savedAccountDraftTestSnapshot(ctx context.Context, view *Account
 	// 编辑态表单域与账户行同源，覆写保证 prepare 链按行值落域——saved 账户的
 	// 测试方式与连接测试口径不依赖入参。
 	input.CapabilityDomain = account.CapabilityDomain
+	// 协议同理以账户行为权威（协议创建后不可变，一个账户恰好一个协议）：表单
+	// 显式提交了与账户行不一致的面时拒绝，避免草稿按另一协议解析连接与 mode
+	// 集、测出与已保存账户不同的形态；随后按行值覆写，草稿与保存后派发同口径。
+	if accountFace := strings.ToLower(strings.TrimSpace(account.ProtocolFace)); accountFace != "" {
+		if face := strings.ToLower(strings.TrimSpace(input.ProtocolFace)); face != "" && face != accountFace {
+			return nil, &ValidationError{Message: "账户测试草稿与当前账户协议不一致"}
+		}
+		input.ProtocolFace = accountFace
+	}
 	draft, err := s.prepareAccountDraftTestSnapshotWithOwner(ctx, input, access, account.ID, account.OwnerSystemAccountID)
 	if err != nil {
 		return nil, err
 	}
 	// profile 行已随目标 schema 退役（§9.3）：草稿协议档案不再来自入参，旧的
 	// 「账户测试草稿与当前账户协议档案不一致」pin 比对随 profile 维度一并拆除
-	// ——saved 草稿的一致性契约由上方 providerCode/type 相等断言承载。
+	// ——saved 草稿的一致性契约由上方 providerCode 相等断言与协议一致性断言承载。
 	// owner 已在 prepare 内按账户归属覆盖（含 images_json 目录证据），此处只
 	// 保留 stateTargetAccountId 戳记。
 	stateTarget := account.ID
@@ -1316,9 +1340,10 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 			draftDomain = domain
 		}
 	}
-	// 唯一连接：protocolFamily + domain 解析 preset；旧 connectionPresetCode
-	// 仍可接收（转 family 后走同一解析）。Base URL 缺省取 preset 默认值，
-	// 端点形态由 preset 自动派生。
+	// 唯一连接：protocolFace（唯一协议）/ protocolFamily + domain 解析 preset；旧
+	// connectionPresetCode 仍可接收（转 family 后走同一解析）。草稿面缺省时与
+	// 创建链同规则取 preset 首个声明面；显式面不在词表或不属于该 preset 统一
+	// 400「协议无效」。Base URL 缺省取 preset 默认值，端点形态由 preset 自动派生。
 	if input.ProtocolFamily == "" {
 		if preset := strings.TrimSpace(input.ConnectionPresetCode); preset != "" {
 			if family, ok := contracts.ProtocolFamilyForPreset(preset); ok {
@@ -1326,7 +1351,7 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 			}
 		}
 	}
-	connection, err := resolveCreateConnection(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.BaseURL)
+	connection, err := resolveCreateConnection(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, input.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -1450,15 +1475,13 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		return nil, err
 	}
 
-	// Draft endpoint-mode compatibility asserts (assertDraftEndpointModesCompatible).
-	// 声明兼容断言属声明面（上游接口能力设计 §3）：五域草稿凭据无声明键，
-	// OAuth/Codex Responses 收窄断言不适用，按域跳过（与批量编辑
-	// batchDeclarationRetired 同口径）；chat 草稿保留既有断言。
-	if draftDomain == capabilitydomain.DomainChat {
-		if err := assertEndpointModesCompatible(input.ProviderCode, clientCompatibility, protocol.predicate(input.ProviderCode), enabledModes); err != nil {
-			return nil, err
-		}
-	}
+	// 草稿不再做声明兼容断言（原 assertDraftEndpointModesCompatible /
+	// assertEndpointModesCompatible 已随协议单选退役）：草稿 mode 集 =
+	// contracts.ProtocolFaceModes(preset, 所选协议)，init 已校验其为该 preset
+	// AllowedModes 的子集且必含该协议主形态，断言恒真；其中 OAuth 时代的
+	// 「Codex 账户必须启用 Responses Streaming」约束更与单协议矛盾（gpt
+	// Chat Completions 账户按定义不含 responses_sse，创建链与 revision 41 均
+	// 接受），曾使全部 gpt Chat Completions 草稿测试被误拒。
 
 	draftID := draftAccountID
 	if draftID == "" {
@@ -1530,8 +1553,8 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		ConnectionPresetCode:      nullableTrimmedString(connectionPresetCode),
 		ProtocolCode:              &protocolCode,
 		ProtocolVersion:           &protocolVersion,
-		Name:          input.Name,
-		Credentials:   credentialsMap,
+		Name:                      input.Name,
+		Credentials:               credentialsMap,
 		ConcurrencyLimit:          concurrencyLimit,
 		Priority:                  priority,
 		SuperPriorityEnabled:      superPriority,

@@ -12,6 +12,7 @@ import type {
 import { api } from '@/api/client'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { accountTestEndpointModesForAccount } from './accountEndpointModes'
+import { accountRestrictModesToProtocolFace } from './accountProtocolFaces'
 import { testKindForAccount, type AccountTestKind } from './accountCapabilityDomains'
 import { accountOperationScopeParams } from './accountOperationScope'
 import type { AccountTestDraftMode } from './accountTestSessionClient'
@@ -166,7 +167,7 @@ export function useAccountTestModels(input: UseAccountTestModelsInput) {
       browse: normalizedKeyword === '',
       fetcher: (signal) => fetchDraftTestOptions(context, normalizedKeyword, selectedIds, signal),
       applyResponseOptions: (response) => {
-        testModelOptions.value = mergeDraftModelOptions(context.defaultOption, response)
+        testModelOptions.value = mergeDraftModelOptions(context.defaultOption, response, context.payload)
       }
     })
   }
@@ -390,19 +391,30 @@ function normalizeModelOptions(options: AccountTestOptions): AccountTestModelOpt
 
 function mergeDraftModelOptions(
   defaultOption: AccountTestModelOption,
-  response: AccountTestOptions
+  response: AccountTestOptions,
+  draft?: Pick<AccountDraftTestPayload['account'], 'protocolFace' | 'capabilityDomain'>
 ): AccountTestModelOption[] {
   const remoteOptions = normalizeModelOptions(response)
+  // 单协议（2026-12-01）：草稿带协议时，候选形态在本地初判与服务端返回合并后
+  // 仍只保留所选协议的能力集，不越出该协议。
+  const restrict = (modes: AccountSupportedEndpointMode[]) => (
+    draft ? accountRestrictModesToProtocolFace(modes, draft) : modes
+  )
   const remoteDefault = remoteOptions.find((option) => option.value === defaultOption.value)
   const mergedDefault = remoteDefault
     ? {
-      ...defaultOption,
-      testEndpointModes: [
-        ...new Set([...defaultOption.testEndpointModes, ...remoteDefault.testEndpointModes])
-      ]
-    }
+        ...defaultOption,
+        testEndpointModes: restrict([
+          ...new Set([...defaultOption.testEndpointModes, ...remoteDefault.testEndpointModes])
+        ])
+      }
     : defaultOption
-  return [mergedDefault, ...remoteOptions.filter((option) => option.value !== defaultOption.value)]
+  return [
+    mergedDefault,
+    ...remoteOptions
+      .filter((option) => option.value !== defaultOption.value)
+      .map((option) => ({ ...option, testEndpointModes: restrict(option.testEndpointModes) }))
+  ]
 }
 
 function normalizeEndpointModes(modes: AccountSupportedEndpointMode[]): AccountSupportedEndpointMode[] {

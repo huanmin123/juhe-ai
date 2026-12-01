@@ -362,6 +362,10 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		expeditedRecoveryEnabled  int
 		backgroundProbeEnabled    int
 		capabilityDomain          string
+		// protocolFace 是账户唯一的协议（revision 41 起 NOT NULL）：凭据影子
+		// supported_endpoint_modes 重封时按该协议取完整能力集；COALESCE 投影
+		// 使未迁移库 / 原始夹具行按空串走迁移前允许集。
+		protocolFace string
 	}
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
 			accounts.system_account_id, accounts.name, accounts.notes,
@@ -409,7 +413,8 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			accounts.last_health_check_status_code, accounts.last_health_check_error_code,
 			accounts.last_health_check_error_message, accounts.last_health_check_trace_id,
 			accounts.authorization_instance_authorization_id,
-			accounts.expedited_recovery_enabled, accounts.background_probe_enabled, accounts.capability_domain
+			accounts.expedited_recovery_enabled, accounts.background_probe_enabled, accounts.capability_domain,
+			COALESCE(accounts.protocol_face, '') AS protocol_face
 		FROM `+s.table("accounts")+` accounts
 		WHERE accounts.id = ?
 			AND accounts.deleted_at IS NULL`+scopeClause+`
@@ -432,7 +437,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		&row.lastHealthCheckAt, &row.lastHealthSuccessAt, &row.healthCheckFailureCount,
 		&row.healthCheckFailureStart, &row.lastHealthStatusCode, &row.lastHealthErrorCode,
 		&row.lastHealthErrorMessage, &row.lastHealthTraceID, &row.authorizationID,
-		&row.expeditedRecoveryEnabled, &row.backgroundProbeEnabled, &row.capabilityDomain)
+		&row.expeditedRecoveryEnabled, &row.backgroundProbeEnabled, &row.capabilityDomain, &row.protocolFace)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -440,7 +445,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		return nil, err
 	}
 	// 供应商解耦（设计 §2.1）：provider_protocol_profile_id 列已退役，协议档案
-	// 由账户健康检查连接的 preset 按 registry 唯一映射派生（15 preset 全覆盖）。
+	// 由账户健康检查连接的 preset 按 registry 唯一映射派生（20 preset 全覆盖）。
 	if profileID, ok := contracts.PresetProfileID(row.currentHealthCheckPreset); ok {
 		row.providerProtocolProfileID = profileID
 	}
@@ -1173,10 +1178,11 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		if patchDeclarationRetired {
 			delete(next, "supported_endpoint_modes")
 		} else {
-			// 端点形态自动派生：协议不可变，声明集恒取该账户 preset 的允许集，
+			// 端点形态自动派生：协议不可变，声明集恒取该账户所选协议的完整能力集
+			// （revision 41 协议单选：影子与连接面同源，不再扩回 preset 全量），
 			// 不接收调用方提交的 supported_endpoint_modes。
-			next["supported_endpoint_modes"] = anyStrings(accountscore.AllowedEndpointModes(
-				row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset))
+			next["supported_endpoint_modes"] = anyStrings(accountscore.CredentialShadowModes(
+				row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset, row.protocolFace))
 		}
 		normalized, err := NormalizeAccountCredentialsForWrite(next, &EndpointModeDefaultContext{
 			ProviderCode:     row.providerCode,

@@ -77,6 +77,15 @@ type CreateInput struct {
 	// CapabilityDomain 一起解析唯一 preset；空串按该 vendor×domain 的注册
 	// 顺序取首个协议族（公开面等未显式选择的调用方兼容路径）。
 	ProtocolFamily string
+	// ProtocolFace 是账户协议（camelCase protocolFace：chat_completions /
+	// responses / messages / generate_content；2026-12-01 一个账户恰好一个协议，
+	// 不存在「全部面」）。nil / 空串 = 未提交——普通创建按解析后 preset 的首个
+	// 声明面落单面（与存量迁移、表单默认同一规则），克隆=继承源账户
+	// protocol_face；非空时先经 ProtocolFamilyForFace 映射协议族再唯一解析
+	// preset，面必须 ∈ 该 preset 声明面（否则 400「协议无效」），chat 域端点
+	// 形态为该面的完整能力集。五域协议 = 域名，提交非域名面 400「协议无效」。
+	// 公开 API 缺省同样取首个声明协议（只提交协议时按协议反推协议族），导入强制必填。
+	ProtocolFace *string
 	// BaseURL 是账户唯一连接的上游版本根；空串回退 registry preset 的
 	// default_base_url。服务端只接受绝对 http/https URL。
 	BaseURL     string

@@ -28,6 +28,12 @@ export interface AccountFormModel {
   name: string
   /** 协议族单选（openai/anthropic/gemini/media）；端点形态自动派生。 */
   protocolFamily: AccountProtocolFamily
+  /**
+   * 账户协议（chat_completions/responses/messages/generate_content）：一个账户恰好
+   * 一个协议，chat 域必填（2026-12-01 用户裁决，无「全部面」）。仅创建载荷提交，
+   * 编辑不可变，PATCH 永不携带；非 chat 域恒空串。
+   */
+  protocolFace: string
   groupId?: string
   group?: GroupSelection
   apiKey: string

@@ -311,12 +311,13 @@ func (e *testEnv) seedAccountConnection(t *testing.T, accountID, preset string, 
 }
 
 // seedExportableAccount 是导出链直插夹具：seedAccount + 唯一连接行 + 健康检查
-// 连接引用（导出按 health_check_connection_id 的 preset 解析协议族）。
+// 连接引用（导出按 health_check_connection_id 的 preset 解析协议族）+ 账户协议
+// （revision 41 终态全表非空；导出对缺协议行 fail closed，夹具必须代表真实行）。
 func (e *testEnv) seedExportableAccount(t *testing.T, id, ownerID, name, status string) {
 	t.Helper()
 	e.seedAccount(t, id, ownerID, name, status)
 	e.seedAccountConnection(t, id, "gpt_openai_v1")
-	e.exec(t, `UPDATE accounts SET health_check_connection_id = ? WHERE id = ?`, "conn-"+id+"-gpt_openai_v1", id)
+	e.exec(t, `UPDATE accounts SET health_check_connection_id = ?, protocol_face = 'chat_completions' WHERE id = ?`, "conn-"+id+"-gpt_openai_v1", id)
 }
 
 // seedAccount is the minimal direct row for read-path fixtures. v27：检查模型
@@ -1489,13 +1490,33 @@ func TestCreateDerivesClientCompatibilityColumn(t *testing.T) {
 		WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = 'client_compatibility'`); columns != 0 {
 		t.Fatalf("accounts.client_compatibility 列应已退役，实际存在 %d 列", columns)
 	}
-	// 端点模式默认集与列语义同源：codex_responses 账户必须带 responses_sse。
+	// 2026-12-01 协议单选：缺省协议为 Chat Completions，凭据影子 = 该协议能力集
+	// （chat 对，不含 responses）；Codex 客户端要用 Responses 必须显式选 Responses
+	// 协议，影子才含 responses_sse。
 	sealed := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, id)
 	var credentials Credentials
 	if err := DecryptJSON(testSecret, sealed, &credentials); err != nil {
 		t.Fatalf("凭据解密失败: %v", err)
 	}
 	modes, ok := credentials["supported_endpoint_modes"].([]any)
+	if !ok {
+		t.Fatalf("supported_endpoint_modes 缺失: %v", credentials)
+	}
+	if len(modes) != 2 || modes[0] != "chat_json" || modes[1] != "chat_sse" {
+		t.Fatalf("缺省 Chat Completions 账户端点模式应为 chat 对: %v", modes)
+	}
+	responsesCode, responsesPayload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+		strings.Replace(createPayload("codex-兼容列-responses"), `"providerCode":"gpt",`, `"providerCode":"gpt","protocolFace":"responses",`, 1))
+	if responsesCode != http.StatusCreated {
+		t.Fatalf("create responses: %d %v", responsesCode, responsesPayload)
+	}
+	responsesID := dataMap(t, responsesPayload)["id"].(string)
+	sealed = env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, responsesID)
+	credentials = Credentials{}
+	if err := DecryptJSON(testSecret, sealed, &credentials); err != nil {
+		t.Fatalf("凭据解密失败: %v", err)
+	}
+	modes, ok = credentials["supported_endpoint_modes"].([]any)
 	if !ok {
 		t.Fatalf("supported_endpoint_modes 缺失: %v", credentials)
 	}
@@ -1506,7 +1527,7 @@ func TestCreateDerivesClientCompatibilityColumn(t *testing.T) {
 		}
 	}
 	if !hasSSE {
-		t.Fatalf("codex_responses 账户端点模式应含 responses_sse: %v", modes)
+		t.Fatalf("Responses 协议账户端点模式应含 responses_sse: %v", modes)
 	}
 }
 

@@ -391,6 +391,29 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 				return []string{upstreamURL}, nil
 			}
 		}
+		// 2026-12-01 协议面放宽批：Responses 面承接。qwen 与 chat 同走
+		// 兼容模式前缀 /compatible-mode/v1（官方 /compatible-mode/v1/
+		// responses）；glm 官方与 chat 不同根（origin + /api/v1/responses
+		// 特判，chainGLMResponsesUpstreamURL）；deepseek/ark/minimax openai
+		// 档与 anthropic OpenAI 兼容层的 base 均为版本根（deepseek /v1、
+		// ark /api/v3、minimax /v1），/responses 由下方 openai 直拼归一
+		// 自然承接，无专用分支。
+		if chainIsResponsesPathAndQuery(pathAndQuery) {
+			switch chainNormalizeProviderToken(account.VendorCode) {
+			case "qwen":
+				upstreamURL, urlErr := chainQwenChatUpstreamURL(account.BaseURL, pathAndQuery)
+				if urlErr != nil {
+					return nil, urlErr
+				}
+				return []string{upstreamURL}, nil
+			case "glm":
+				upstreamURL, urlErr := chainGLMResponsesUpstreamURL(account.BaseURL, pathAndQuery)
+				if urlErr != nil {
+					return nil, urlErr
+				}
+				return []string{upstreamURL}, nil
+			}
+		}
 		openaiURL, urlErr := gatewayopenai.BuildUpstreamURL(account.BaseURL, pathAndQuery)
 		if urlErr != nil {
 			return nil, urlErr

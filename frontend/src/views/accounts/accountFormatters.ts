@@ -35,7 +35,6 @@ export {
   accountDisplayExpiresAt,
   accountDisplayName,
   accountLastUsedAt,
-  accountProtocolFamilyTextForAccount,
   asString,
   compareAccountConcurrency,
   compareAccountExpiresAt,
@@ -43,8 +42,6 @@ export {
   isAccountDisplayExpired,
   normalizeKeyword
 } from './accountBasicFormatters'
-
-export { accountProtocolFamilyText } from './accountEditFormDisplay'
 
 export {
   formatAccountUsageSummary,

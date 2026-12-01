@@ -528,7 +528,17 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		if strings.TrimSpace(input.BaseURL) == "" {
 			input.BaseURL = sourceFact.baseURL
 		}
-		if strings.TrimSpace(input.ProtocolFamily) == "" {
+		// 协议继承：载荷未显式提交 protocolFace 时继承源账户协议（克隆是配置
+		// 复制，一个账户恰好一个协议）；显式提交（含空串）按载荷重新解析。
+		if input.ProtocolFace == nil {
+			if sourceFace := strings.ToLower(strings.TrimSpace(sourceFact.protocolFace)); sourceFace != "" {
+				input.ProtocolFace = &sourceFace
+			}
+		}
+		// 协议族派生：载荷显式提交非空面时由面映射协议族（不继承源族，面可能
+		// 切到同 vendor 的另一协议档）；其余情况维持源连接 preset 的协议族。
+		explicitFace := input.ProtocolFace != nil && strings.TrimSpace(*input.ProtocolFace) != ""
+		if strings.TrimSpace(input.ProtocolFamily) == "" && !explicitFace {
 			family, ok := contracts.ProtocolFamilyForPreset(sourceFact.preset)
 			if !ok {
 				return nil, &ValidationError{Message: "克隆源账户连接协议缺失：" + cloneSourceID}
@@ -558,9 +568,8 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			input.BackgroundProbeEnabled = &enabled
 		}
 	}
-	// 账户唯一连接：由 (vendor, capabilityDomain, protocolFamily, baseUrl)
-	// 派生 preset / 协议面 / 端点形态。协议族与能力域共同解析 registry 唯一
-	// preset，端点形态自动取该 preset 的允许集（前端不提供形态选择）。
+	// vendor 归属（设计 §1.1/§2.1）：由 provider 语义推导 vendor_code /
+	// connection_driver_code（十家真实厂商同名映射）。
 	vendorCode, connectionDriverCode, err := accountVendorIdentity(providerCode)
 	if err != nil {
 		return nil, err
@@ -573,7 +582,16 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			input.BaseURL = credentialBaseURL
 		}
 	}
-	connection, err := resolveCreateConnection(domain, connectionDriverCode, input.ProtocolFamily, input.BaseURL)
+	// 账户唯一连接：由 (vendor, capabilityDomain, protocolFamily, protocolFace,
+	// baseUrl) 派生 preset / 协议 / 端点形态。chat 域提交的协议映射协议族后与
+	// 能力域共同解析 registry 唯一 preset，缺省取 preset 首个声明面（账户恒落
+	// 单面，不存在「全部面」）；mode 集取所选协议的完整能力集（前端不提供形态
+	// 选择）；五域协议 = 域名。
+	protocolFace := ""
+	if input.ProtocolFace != nil {
+		protocolFace = strings.ToLower(strings.TrimSpace(*input.ProtocolFace))
+	}
+	connection, err := resolveCreateConnection(domain, connectionDriverCode, input.ProtocolFamily, protocolFace, input.BaseURL)
 	if err != nil {
 		return nil, err
 	}
@@ -971,10 +989,11 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		 cooldown_until, last_error_code, last_error_message,
 		 balance_query_enabled, balance_query_config_json, background_probe_enabled,
 		 temporary_unavailable_continuous_probe_enabled,
-		 expedited_recovery_enabled, capability_domain, vendor_code, connection_driver_code,
-		 stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
-		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+			expedited_recovery_enabled, capability_domain, vendor_code, connection_driver_code,
+			protocol_face,
+			stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
+			created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, systemAccountID,
 		strings.TrimSpace(input.Name), nextStatus, sealed, fingerprint, mask,
 		proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,
@@ -983,6 +1002,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		sql.NullString{}, lastErrorCode, lastErrorMessage,
 		balanceQueryEnabledInt, balanceQueryConfigJSON, backgroundProbeEnabled, temporaryProbeEnabled,
 		boolInt(expeditedRecoveryEnabled), domain, vendorCode, connectionDriverCode,
+		connection.protocolFace,
 		0, sql.NullString{}, balanceNextRefreshAt,
 		nowISO, nowISO); err != nil {
 		if duplicate := duplicateAccountNameError(err, strings.TrimSpace(input.Name)); duplicate != nil {

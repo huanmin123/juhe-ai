@@ -235,6 +235,8 @@ export interface AccountDraftTestAccountPayload {
   capabilityDomain?: AccountCapabilityDomain
   /** 连接测试规格查找所用连接 preset；连接测试草稿必填，模型测试草稿可省略。 */
   connectionPresetCode?: string
+  /** 账户唯一的协议（一个账户恰好一个协议）：草稿测试按所选协议解析连接与 mode 集，与保存后实际派发形态一致；非 chat 域 = 域名。 */
+  protocolFace?: string
   name: string
   type: string
   credentials: Record<string, unknown>

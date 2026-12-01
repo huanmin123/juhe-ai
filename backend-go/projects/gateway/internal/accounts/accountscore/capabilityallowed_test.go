@@ -27,7 +27,23 @@ func TestAllowedEndpointModesIntersectsWithWriteVocabulary(t *testing.T) {
 		// volcengine+image 2026-10-17 随矩阵开通（ark /api/v3/images/generations
 		// 实测取证）：允许集 = 图像域 lane 集 × 词表 = images_json 单值。
 		{name: "volcengine+image 开通", domain: "image", providerCode: "volcengine", preset: contracts.PresetVolcengineArk, want: []string{"images_json"}},
-		{name: "minimax+chat 矩阵拒绝", domain: "chat", providerCode: "minimax", preset: contracts.PresetMiniMaxMedia, want: []string{}},
+		// 2026-12-01 放宽批：矩阵 minimax chat 格开通，但媒体 preset 词表无
+		// 对话值，交集仍为空；对话能力由 minimax_openai_v1/minimax_anthropic_v1
+		// 档案承接（下方 2026-12-01 区块）。
+		{name: "minimax media+chat 词表空", domain: "chat", providerCode: "minimax", preset: contracts.PresetMiniMaxMedia, want: []string{}},
+		// 2026-12-01 官方文档放宽批新档案：
+		{name: "minimax openai chat 四值", domain: "chat", providerCode: "minimax", preset: contracts.PresetMiniMaxOpenAIV1,
+			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
+		{name: "minimax anthropic chat 三值", domain: "chat", providerCode: "minimax", preset: contracts.PresetMiniMaxAnthropicV1,
+			want: []string{"messages_json", "messages_sse", "message_token_counting"}},
+		{name: "anthropic openai chat 对（官方兼容层仅 core chat）", domain: "chat", providerCode: "anthropic", preset: contracts.PresetAnthropicOpenAIV1,
+			want: []string{"chat_json", "chat_sse"}},
+		{name: "qwen anthropic chat 两值（无 count_tokens 证据）", domain: "chat", providerCode: "qwen", preset: contracts.PresetQwenAnthropicV1,
+			want: []string{"messages_json", "messages_sse"}},
+		{name: "volcengine anthropic chat 三值", domain: "chat", providerCode: "volcengine", preset: contracts.PresetVolcengineAnthropicV1,
+			want: []string{"messages_json", "messages_sse", "message_token_counting"}},
+		{name: "minimax openai video 矩阵拒绝", domain: "video", providerCode: "minimax", preset: contracts.PresetMiniMaxOpenAIV1, want: []string{}},
+		{name: "anthropic openai video 矩阵拒绝", domain: "video", providerCode: "anthropic", preset: contracts.PresetAnthropicOpenAIV1, want: []string{}},
 		{name: "gemini native+image 空", domain: "image", providerCode: "gemini", preset: contracts.PresetGeminiNativeV1Beta, want: []string{}},
 		{name: "deepseek openai+video 矩阵拒绝", domain: "video", providerCode: "deepseek", preset: contracts.PresetDeepSeekOpenAIV1, want: []string{}},
 		{name: "deepseek openai+audio 矩阵拒绝", domain: "audio", providerCode: "deepseek", preset: contracts.PresetDeepSeekOpenAIV1, want: []string{}},
@@ -46,9 +62,10 @@ func TestAllowedEndpointModesIntersectsWithWriteVocabulary(t *testing.T) {
 		{name: "qwen audio 无 audio_speech", domain: "audio", providerCode: "qwen", preset: contracts.PresetQwenDashScope, want: []string{"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel"}},
 
 		// 矩阵内组合。v2 向量/重排拆分（2026-11-21 定案）：chat 域允许集 =
-		// 13 值锚集 ∩ 词表（openai 族为 chat×2+responses×2，
-		// embeddings_json/rerank_json 移入独立两域）；images_json /
-		// audio_transcription_json / realtime_session 移出对话域。
+		// 13 值锚集 ∩ 词表（openai 族 gpt 为 chat×2+responses×2；2026-11-30
+		// 协议面批 xai/deepseek 收窄为 chat 对，embeddings_json/rerank_json
+		// 移入独立两域）；images_json / audio_transcription_json /
+		// realtime_session 移出对话域。
 		{name: "gpt chat 恰为对话两对（v2 移出 embeddings）", domain: "chat", providerCode: "gpt", preset: contracts.PresetGPTOpenAIV1,
 			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "gpt embedding 单值（v2 矩阵开通）", domain: "embedding", providerCode: "gpt", preset: contracts.PresetGPTOpenAIV1,
@@ -63,24 +80,24 @@ func TestAllowedEndpointModesIntersectsWithWriteVocabulary(t *testing.T) {
 			want: []string{"messages_json", "messages_sse", "message_token_counting"}},
 		{name: "anthropic embedding 矩阵拒绝", domain: "embedding", providerCode: "anthropic", preset: contracts.PresetAnthropicV1,
 			want: []string{}},
-		{name: "deepseek openai chat 矩阵内（v2 收敛对话两对）", domain: "chat", providerCode: "deepseek", preset: contracts.PresetDeepSeekOpenAIV1,
+		{name: "deepseek openai chat 矩阵内（2026-12-01 放宽批回四值）", domain: "chat", providerCode: "deepseek", preset: contracts.PresetDeepSeekOpenAIV1,
 			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "xai video 矩阵内", domain: "video", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
 			want: []string{"video_create", "video_get", "video_content", "video_cancel"}},
-		{name: "xai chat 矩阵内（v2 收敛对话两对）", domain: "chat", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
-			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
+		{name: "xai chat 矩阵内（2026-11-30 收窄为 chat 对）", domain: "chat", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
+			want: []string{"chat_json", "chat_sse"}},
 		{name: "xai embedding 矩阵拒绝", domain: "embedding", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
 			want: []string{}},
 		{name: "gemini openai-chat chat 矩阵内（仅 Chat 对，向量走 native embed_content）", domain: "chat", providerCode: "gemini", preset: contracts.PresetGeminiOpenAIChatV1Beta,
 			want: []string{"chat_json", "chat_sse"}},
-		{name: "qwen chat 对（v2 移出向量/重排）", domain: "chat", providerCode: "qwen", preset: contracts.PresetQwenDashScope,
-			want: []string{"chat_json", "chat_sse"}},
+		{name: "qwen chat 四值（2026-12-01 放宽批含 responses 对）", domain: "chat", providerCode: "qwen", preset: contracts.PresetQwenDashScope,
+			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "qwen embedding 单值", domain: "embedding", providerCode: "qwen", preset: contracts.PresetQwenDashScope,
 			want: []string{"embeddings_json"}},
 		{name: "qwen rerank 单值（全平台唯一 rerank 行）", domain: "rerank", providerCode: "qwen", preset: contracts.PresetQwenDashScope,
 			want: []string{"rerank_json"}},
-		{name: "glm chat 对（v8-A STT 透传移出对话域）", domain: "chat", providerCode: "glm", preset: contracts.PresetGLMGeneralOpenAIV1,
-			want: []string{"chat_json", "chat_sse"}},
+		{name: "glm chat 四值（2026-12-01 放宽批含 responses 对）", domain: "chat", providerCode: "glm", preset: contracts.PresetGLMGeneralOpenAIV1,
+			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "glm video", domain: "video", providerCode: "glm", preset: contracts.PresetGLMGeneralOpenAIV1,
 			want: []string{"video_create", "video_get", "video_content", "video_cancel"}},
 		{name: "glm audio 含 STT 透传（v8-A 归音频域）", domain: "audio", providerCode: "glm", preset: contracts.PresetGLMGeneralOpenAIV1,
@@ -91,8 +108,8 @@ func TestAllowedEndpointModesIntersectsWithWriteVocabulary(t *testing.T) {
 			want: []string{"video_create", "video_get", "video_content", "video_cancel"}},
 		{name: "gemini native audio_speech", domain: "audio", providerCode: "gemini", preset: contracts.PresetGeminiNativeV1Beta,
 			want: []string{"audio_speech"}},
-		{name: "volcengine chat 对", domain: "chat", providerCode: "volcengine", preset: contracts.PresetVolcengineArk,
-			want: []string{"chat_json", "chat_sse"}},
+		{name: "volcengine chat 四值（2026-12-01 放宽批含 responses 对）", domain: "chat", providerCode: "volcengine", preset: contracts.PresetVolcengineArk,
+			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "minimax video 矩阵内", domain: "video", providerCode: "minimax", preset: contracts.PresetMiniMaxMedia,
 			want: []string{"video_create", "video_get", "video_content", "video_cancel"}},
 		{name: "minimax audio 矩阵内", domain: "audio", providerCode: "minimax", preset: contracts.PresetMiniMaxMedia,
@@ -169,8 +186,10 @@ func TestDefaultEndpointModesForDomain(t *testing.T) {
 	if got := DefaultEndpointModesForDomain("video", "deepseek", contracts.PresetDeepSeekOpenAIV1); len(got) != 0 {
 		t.Fatalf("deepseek video 默认集应为空（矩阵拒绝该域）：%v", got)
 	}
+	// 2026-12-01 放宽批：矩阵 minimax chat 格开通，但媒体 preset 词表无对话
+	// 值，chat 域缺省交集恒空；对话档案默认集见下方新用例。
 	if got := DefaultEndpointModesForDomain("chat", "minimax", contracts.PresetMiniMaxMedia); len(got) != 0 {
-		t.Fatalf("minimax chat 默认集应为空（矩阵拒绝该域）：%v", got)
+		t.Fatalf("minimax 媒体档案 chat 默认集应为空（词表无对话值）：%v", got)
 	}
 	if got := DefaultEndpointModesForDomain("video", "gemini", contracts.PresetGeminiNativeV1Beta); len(got) != 4 {
 		t.Fatalf("gemini native video 默认集应为四值组：%v", got)
@@ -192,6 +211,30 @@ func TestDefaultEndpointModesForDomain(t *testing.T) {
 	}
 	if got := DefaultEndpointModesForDomain("chat", "qwen", contracts.PresetQwenDashScope); !reflect.DeepEqual(got, []string{"chat_json", "chat_sse"}) {
 		t.Fatalf("qwen chat 默认集应落词表内基础对话对：%v", got)
+	}
+	// 2026-12-01 放宽批：deepseek/glm 缺省回四值（与 contracts 词表同源）；
+	// 新档案默认集按各自官方证据收敛——minimax 对话四值、anthropic OpenAI
+	// 兼容层 chat 对、qwen anthropic 两值、volcengine/minimax anthropic 三值。
+	if got := DefaultEndpointModesForDomain("chat", "deepseek", contracts.PresetDeepSeekOpenAIV1); !reflect.DeepEqual(got, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
+		t.Fatalf("deepseek chat 默认集应为四值：%v", got)
+	}
+	if got := DefaultEndpointModesForDomain("chat", "glm", contracts.PresetGLMGeneralOpenAIV1); !reflect.DeepEqual(got, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
+		t.Fatalf("glm chat 默认集应为四值：%v", got)
+	}
+	if got := DefaultEndpointModesForDomain("chat", "minimax", contracts.PresetMiniMaxOpenAIV1); !reflect.DeepEqual(got, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
+		t.Fatalf("minimax 对话档案 chat 默认集应为四值：%v", got)
+	}
+	if got := DefaultEndpointModesForDomain("chat", "anthropic", contracts.PresetAnthropicOpenAIV1); !reflect.DeepEqual(got, []string{"chat_json", "chat_sse"}) {
+		t.Fatalf("anthropic OpenAI 兼容档案 chat 默认集应恰为 chat 对：%v", got)
+	}
+	if got := DefaultEndpointModesForDomain("chat", "qwen", contracts.PresetQwenAnthropicV1); !reflect.DeepEqual(got, []string{"messages_json", "messages_sse"}) {
+		t.Fatalf("qwen anthropic 档案 chat 默认集应为 Messages 两值：%v", got)
+	}
+	if got := DefaultEndpointModesForDomain("chat", "volcengine", contracts.PresetVolcengineAnthropicV1); !reflect.DeepEqual(got, []string{"messages_json", "messages_sse", "message_token_counting"}) {
+		t.Fatalf("volcengine anthropic 档案 chat 默认集应为三值：%v", got)
+	}
+	if got := DefaultEndpointModesForDomain("chat", "minimax", contracts.PresetMiniMaxAnthropicV1); !reflect.DeepEqual(got, []string{"messages_json", "messages_sse", "message_token_counting"}) {
+		t.Fatalf("minimax anthropic 档案 chat 默认集应为三值：%v", got)
 	}
 	// Kimi（moonshot）接入批：chat 域默认集按协议面取该 preset 的完整允许集
 	//（OAuth 退场与协议单选批后调用方不再勾选 endpoint mode，连接行 modes 恒
@@ -246,6 +289,38 @@ func TestDefaultHealthCheckEndpointModeForDomain(t *testing.T) {
 	for domain, want := range cases {
 		if got := DefaultHealthCheckEndpointModeForDomain(domain); got != want {
 			t.Fatalf("DefaultHealthCheckEndpointModeForDomain(%q) = %q, want %q", domain, got, want)
+		}
+	}
+}
+
+func TestCredentialShadowModesFollowsProtocolFace(t *testing.T) {
+	// revision 41 协议单选终态：凭据影子 == 所选协议完整能力集；多协议档案只
+	// 保留所选协议，单协议档案保留附属能力；面为空（未迁移库 / 原始夹具行）
+	// 沿用迁移前 preset 允许集，不清空影子。
+	cases := []struct {
+		name      string
+		preset    string
+		provider  string
+		face      string
+		want      []string
+		wantEmpty bool
+	}{
+		{"gpt responses", contracts.PresetGPTOpenAIV1, contracts.VendorGPT, contracts.ProtocolFaceResponses, []string{"responses_json", "responses_sse"}, false},
+		{"gpt chat", contracts.PresetGPTOpenAIV1, contracts.VendorGPT, contracts.ProtocolFaceChatCompletions, []string{"chat_json", "chat_sse"}, false},
+		{"anthropic messages keeps token counting", contracts.PresetAnthropicV1, contracts.VendorAnthropic, contracts.ProtocolFaceMessages, []string{"message_token_counting", "messages_json", "messages_sse"}, false},
+		{"gpt empty face falls back to allowed set", contracts.PresetGPTOpenAIV1, contracts.VendorGPT, "", []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}, false},
+		{"unknown provider stays empty", contracts.PresetGPTOpenAIV1, "hybrid", contracts.ProtocolFaceResponses, nil, true},
+	}
+	for _, testCase := range cases {
+		got := CredentialShadowModes("chat", testCase.provider, testCase.preset, testCase.face)
+		if testCase.wantEmpty {
+			if len(got) != 0 {
+				t.Fatalf("%s: want empty, got %v", testCase.name, got)
+			}
+			continue
+		}
+		if !reflect.DeepEqual(got, testCase.want) {
+			t.Fatalf("%s: CredentialShadowModes = %v, want %v", testCase.name, got, testCase.want)
 		}
 	}
 }

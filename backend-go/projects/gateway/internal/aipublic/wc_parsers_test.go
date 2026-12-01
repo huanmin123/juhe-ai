@@ -239,11 +239,12 @@ func TestWCParseAccountListQuery(t *testing.T) {
 func TestWCParseAccountMutationBodies(t *testing.T) {
 	add, issue := parseAccountAddBody(map[string]any{
 		"targetUsername": "ab", "targetGroupName": " g ", "providerCode": " p ",
-		"providerProtocolProfileId": " pf ", "protocolFamily": " OpenAI ", "name": " n ", "baseUrl": " u ", "apiKey": " k ",
+		"providerProtocolProfileId": " pf ", "protocolFamily": " OpenAI ", "protocolFace": " Responses ", "name": " n ", "baseUrl": " u ", "apiKey": " k ",
 		"supportedModels": []any{" a "}, "status": "disabled", "concurrencyLimit": 5.0, "priority": 0.0,
 		"availabilitySchedule": map[string]any{}, "notes": " x ",
 	})
 	if issue != "" || add.TargetDisplayName != nil || add.TargetGroupName != "g" || !add.HasProtocolFamily || add.ProtocolFamily != "openai" ||
+		add.ProtocolFace != "responses" ||
 		add.SupportedModels == nil || len(*add.SupportedModels) != 1 || (*add.SupportedModels)[0] != "a" ||
 		add.Status != "disabled" || add.ConcurrencyLimit == nil || add.Priority == nil || !add.HasSchedule || add.Notes == nil {
 		t.Fatalf("add 全字段: %+v %q", add, issue)
@@ -252,19 +253,33 @@ func TestWCParseAccountMutationBodies(t *testing.T) {
 		"providerProtocolProfileId": "pf", "name": "n", "type": "api_key"}); issue != "Unrecognized key(s) in object: type" {
 		t.Fatalf("type 维度已删除，必须按未知键拒绝: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{1.5}}); issue != zodInvalidType("string", 1.5) {
+	// 2026-12-01 账户协议单选：protocolFace 缺省合法（创建链取 preset 首个声明
+	// 协议，账户恒落单面）；显式空白与 null 按字符串校验拒绝。
+	if parsed, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p",
+		"providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k"}); issue != "" || parsed.ProtocolFace != "" {
+		t.Fatalf("protocolFace 缺省应放行并留空交给创建链: %q %+v", issue, parsed)
+	}
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p",
+		"providerProtocolProfileId": "pf", "protocolFace": "  ", "name": "n", "baseUrl": "u", "apiKey": "k"}); issue != zodStringMin(1) {
+		t.Fatalf("protocolFace 空白必须按字符串校验拒绝: %q", issue)
+	}
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p",
+		"providerProtocolProfileId": "pf", "protocolFace": nil, "name": "n", "baseUrl": "u", "apiKey": "k"}); issue != zodInvalidType("string", nil) {
+		t.Fatalf("protocolFace null 必须按类型校验拒绝: %q", issue)
+	}
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "protocolFace": "chat_completions", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{1.5}}); issue != zodInvalidType("string", 1.5) {
 		t.Fatalf("模型非字符串: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{strings.Repeat("m", 201)}}); issue != zodStringMax(200) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "protocolFace": "chat_completions", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{strings.Repeat("m", 201)}}); issue != zodStringMax(200) {
 		t.Fatalf("模型过长: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{""}}); issue != zodStringMin(1) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "protocolFace": "chat_completions", "name": "n", "baseUrl": "u", "apiKey": "k", "supportedModels": []any{""}}); issue != zodStringMin(1) {
 		t.Fatalf("模型空白: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "notes": ""}); issue != "" {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "protocolFace": "chat_completions", "name": "n", "baseUrl": "u", "apiKey": "k", "notes": ""}); issue != "" {
 		t.Fatalf("notes 空白合法（min 0）: %q", issue)
 	}
-	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "name": "n", "baseUrl": "u", "apiKey": "k", "notes": strings.Repeat("n", 1001)}); issue != zodStringMax(1000) {
+	if _, issue := parseAccountAddBody(map[string]any{"targetUsername": "ab", "targetGroupName": "g", "providerCode": "p", "providerProtocolProfileId": "pf", "protocolFace": "chat_completions", "name": "n", "baseUrl": "u", "apiKey": "k", "notes": strings.Repeat("n", 1001)}); issue != zodStringMax(1000) {
 		t.Fatalf("notes 过长: %q", issue)
 	}
 
