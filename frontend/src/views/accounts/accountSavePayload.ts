@@ -62,7 +62,7 @@ export type AccountSavePayload = {
   name?: string
   /** 协议族单选（创建与 PATCH 新键）。 */
   protocolFamily: AccountFormModel['protocolFamily']
-  /** 账户级协议面锁定（仅创建；'' 或单面档案省略）。 */
+  /** 账户级协议（仅创建；空值省略，单面档案同样提交）。 */
   protocolFace?: string
   /** 账户唯一连接的 Base URL（创建与 PATCH 新键，缺省取 preset 默认值）。 */
   baseUrl: string

@@ -289,12 +289,13 @@ type ModeDefaultContext struct {
 // vendors with a declared Responses face — images_json is expressible but
 // opt-in, never a default. 2026-11-30 协议面改造批按保守口径把 xai/deepseek
 // 收窄为 chat 对；2026-12-01 官方文档放宽批 deepseek/glm 与 contracts 词表
-// 同源回四值（deepseek /responses、GLM /api/v1/responses），xai/gemini 维持
-// chat 对（xai 无官方 Responses 证据，gemini responses 属 gpt 兼容面）。
+// 同源回四值（deepseek /responses、GLM /api/v1/responses）；2026-12-01
+// 后补 xAI 取证批 xai 随官方 xai-sdk-ts 的 Responses API 覆盖回四值。
+// gemini responses 属 gpt 兼容面，维持 chat 对。
 func DefaultOpenAIEndpointModes(input ModeDefaultContext) []string {
 	providerCode := NormalizeProviderToken(input.ProviderCode)
 	switch providerCode {
-	case GeminiProviderCode, XaiProviderCode:
+	case GeminiProviderCode:
 		return append([]string{}, OpenAIChatEndpointModes...)
 	}
 	return append([]string{}, OpenAIDefaultEndpointModes...)

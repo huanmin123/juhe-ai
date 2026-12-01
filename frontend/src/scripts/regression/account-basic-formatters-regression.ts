@@ -61,7 +61,7 @@ assertEqual(accountProtocolFaceLabel({ code: 'chat_completions', label: 'Chat Co
 assertEqual(accountProtocolFaceLabel({ code: 'responses', label: 'Responses' }), 'Responses', 'Responses 协议名应固定')
 assertEqual(accountProtocolFaceLabel({ code: 'messages', label: 'Messages' }), 'Messages', 'Messages 协议名应固定')
 assertEqual(accountProtocolFaceLabel({ code: 'generate_content', label: 'Gemini GenerateContent' }), 'Gemini GenerateContent', 'Gemini GenerateContent 协议名应固定')
-assertEqual(accountProtocolFaceLabel({ code: 'chat_completions', label: 'Chat' }), 'Chat', '投影 label 优先于本地词表')
+assertEqual(accountProtocolFaceLabel({ code: 'chat_completions', label: 'Chat' }), 'Chat Completions', '已知面 code 强制本地协议全名，投影短名不得泄漏')
 assertEqual(accountProtocolFaceLabel({ code: 'generate_content', label: '' }), 'Gemini GenerateContent', '投影缺 label 时按面 code 回退本地协议全名')
 const gptProfile = testProfileById(TEST_PROFILE_IDS.gpt)
 assertEqual(
@@ -127,8 +127,8 @@ assert.deepEqual(
     profiles: testProviderDefinitions().find((provider) => provider.code === 'xai')?.protocolProfiles ?? [],
     capabilityDomain: 'chat'
   }).map((option) => option.label),
-  ['Chat Completions'],
-  '单面档案选项必须直接显示协议全名'
+  ['Chat Completions', 'Responses'],
+  'xAI 档案在 2026-12-01 后补取证批后为双面，按 Chat Completions→Responses 逐面列出'
 )
 assertEqual(accountClientCompatibilityText('codex_responses'), 'Codex Responses', 'Codex 兼容文案应保持不变')
 assertEqual(accountClientCompatibilityText('openai_standard'), 'OpenAI-compatible', 'OpenAI-compatible 兼容文案应保持不变')
@@ -179,7 +179,7 @@ assertEqual(canBatchEditAccount(apiKeyAccount), true, '自有 API Key 账户应�
 
 assertEqual(accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'xai', protocolFamily: 'openai', supportedEndpointModes: ['responses_json', 'responses_sse'] })).join(','), 'openai_standard,codex_responses', 'xAI OpenAI 协议账户应支持 OpenAI-compatible 与 Codex Responses 客户端兼容')
 assertEqual(effectiveAccountTestClientCompatibility(accountFixture({ providerCode: 'xai', protocolFamily: 'openai' }), 'account_default'), 'openai_standard', 'xAI 测试请求应保持 OpenAI-compatible')
-assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai) }).join(','), 'chat_json,chat_sse', 'xAI 投影词表已收窄为 Chat 对（Responses 面退役）')
+assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai) }).join(','), 'chat_json,chat_sse,responses_json,responses_sse', 'xAI 投影词表随后补取证批回 chat+responses 四值')
 assertEqual(
   accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'anthropic', protocolFamily: 'anthropic', protocolCode: 'anthropic', protocolVersion: 'v1' })).join(','),
   'anthropic_native,claude_code',

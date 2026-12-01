@@ -16,6 +16,21 @@ import (
 
 const mockSystemAccountID = "mock_system_account_huanmin"
 
+// mockAccountProtocolFace 回显公开载荷的协议面；缺省取协议档案声明的首个
+// 对话协议（与真实创建链同源），未知档案回落 chat_completions，避免 mock
+// 信封输出空串与真实 handler 不一致。
+func mockAccountProtocolFace(requestedFace, profileID string) string {
+	if face := strings.ToLower(strings.TrimSpace(requestedFace)); face != "" {
+		return face
+	}
+	if preset, ok := contracts.PresetForProfileID(profileID); ok {
+		if faces := contracts.ProtocolFacesForPresetDomain(preset, contracts.DomainChat); len(faces) > 0 {
+			return faces[0].Code
+		}
+	}
+	return contracts.ProtocolFaceChatCompletions
+}
+
 // textFrom returns the trimmed string value of a body field ("" otherwise),
 // matching the mock files' normalizedText(input.x) ?? fallback reads.
 func textFrom(body map[string]any, key string) string {
@@ -476,7 +491,8 @@ func (d *Deps) mockAccountPush(w http.ResponseWriter, body map[string]any) {
 		ID: "mock_account_public_welfare", Name: accountName,
 		ProviderCode: providerCode, ProviderProtocolProfileID: strPtr(profileID),
 		ProtocolCode: strPtr("openai"), ProtocolVersion: strPtr("v1"),
-		ProtocolFamily: "openai", ClientCompatibility: "openai_standard", Status: status,
+		ProtocolFamily: "openai", ProtocolFace: mockAccountProtocolFace(textFrom(body, "protocolFace"), profileID),
+		ClientCompatibility: "openai_standard", Status: status,
 		SupportedModels: mockSupportedModels(body),
 		BoundGroupID:    strPtr("mock_group_welfare"), BoundGroupName: strPtr(groupName),
 		Schedulable: schedulable,
@@ -510,7 +526,8 @@ func (d *Deps) mockAccountDelete(w http.ResponseWriter, body map[string]any) {
 		ID: accountID, Name: accountID,
 		ProviderCode: providerCode, ProviderProtocolProfileID: strPtr(profileID),
 		ProtocolCode: strPtr("openai"), ProtocolVersion: strPtr("v1"),
-		ProtocolFamily: "openai", ClientCompatibility: "openai_standard", Status: "disabled",
+		ProtocolFamily: "openai", ProtocolFace: mockAccountProtocolFace(textFrom(body, "protocolFace"), profileID),
+		ClientCompatibility: "openai_standard", Status: "disabled",
 		BoundGroupID: strPtr("mock_group_welfare"), BoundGroupName: strPtr(groupName),
 		Schedulable: false,
 	}
@@ -548,7 +565,8 @@ func (d *Deps) mockAccountList(w http.ResponseWriter, query map[string]string, p
 			ID: "mock_account_public_welfare", Name: keyword,
 			ProviderCode: providerCode, ProviderProtocolProfileID: strPtr(profileID),
 			ProtocolCode: strPtr("openai"), ProtocolVersion: strPtr("v1"),
-			ProtocolFamily: "openai", ClientCompatibility: "openai_standard", Status: "active",
+			ProtocolFamily: "openai", ProtocolFace: mockAccountProtocolFace(query["protocolFace"], profileID),
+			ClientCompatibility: "openai_standard", Status: "active",
 			SupportedModels: []string{"gpt-5.5"},
 			BoundGroupID:    strPtr(boundGroupID), BoundGroupName: strPtr(groupName),
 			Schedulable: true,

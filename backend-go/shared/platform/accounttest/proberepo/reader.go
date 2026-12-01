@@ -323,6 +323,56 @@ func (s *Store) loadSupportedModels(ctx context.Context, accountID string) ([]st
 	return models, rows.Err()
 }
 
+// loadModelMappings 读取账户（授权实例取来源账户）启用的模型映射，并把目标
+// 支持项反解为具体/通配上游名与匹配模式。目标名与模式直接取
+// account_supported_models.upstream_model / match_mode；探针的映射解析与网关
+// 运行时 accountmodel.Resolve 同源（自定义模型与模型映射设计 §6.4）。
+func (s *Store) loadModelMappings(ctx context.Context, accountID string) ([]accountprobe.ModelMapping, error) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil, nil
+	}
+	query := fmt.Sprintf(`SELECT m.source_model, m.source_match_mode, m.source_endpoint_family,
+	    sm.upstream_model, sm.match_mode, m.target_endpoint_family
+    FROM %s m
+    INNER JOIN %s sm
+      ON sm.account_id = m.account_id AND sm.id = m.target_supported_model_id
+    WHERE m.account_id = ? AND m.enabled = 1
+    ORDER BY m.source_endpoint_family ASC, m.source_model ASC`,
+		s.table("account_entry_mappings"), s.table("account_supported_models"))
+	rows, err := s.db.QueryContext(ctx, s.bind(query), accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	mappings := []accountprobe.ModelMapping{}
+	for rows.Next() {
+		var mapping accountprobe.ModelMapping
+		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
+			&mapping.UpstreamModel, &mapping.TargetMatchMode, &mapping.UpstreamEndpointFamily); err != nil {
+			return nil, err
+		}
+		mapping.SourceModel = strings.TrimSpace(mapping.SourceModel)
+		mapping.SourceMatchMode = strings.TrimSpace(mapping.SourceMatchMode)
+		mapping.SourceEndpointFamily = strings.TrimSpace(mapping.SourceEndpointFamily)
+		mapping.TargetMatchMode = strings.TrimSpace(mapping.TargetMatchMode)
+		mapping.UpstreamModel = strings.TrimSpace(mapping.UpstreamModel)
+		mapping.UpstreamEndpointFamily = strings.TrimSpace(mapping.UpstreamEndpointFamily)
+		if mapping.SourceModel == "" || mapping.SourceEndpointFamily == "" ||
+			mapping.UpstreamModel == "" || mapping.UpstreamEndpointFamily == "" {
+			continue
+		}
+		mappings = append(mappings, mapping)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(mappings) == 0 {
+		return nil, nil
+	}
+	return mappings, nil
+}
+
 func (s *Store) loadAPIKeyRuntimeStatuses(ctx context.Context, accountID string) (map[string]string, error) {
 	query := fmt.Sprintf(`SELECT key_fingerprint, status FROM %s WHERE account_id = ?`, s.table("account_api_key_runtime_states"))
 	rows, err := s.db.QueryContext(ctx, s.bind(query), accountID)
@@ -547,8 +597,8 @@ type CandidateAccount struct {
 	// SelectedAPIKey 为默认凭据（无 Key 池条目时使用；API Key 取首把 Key）。
 	SelectedAPIKey string
 	APIKeyEntries  []KeyEntry
-	// ModelMappings 仅用于 hybrid OpenAI 档案。完整载入后由 accountprobe
-	// 按本次手动测试选择的 model/mode 决定一跳上游路由。
+	// ModelMappings 是账户（授权实例取来源账户）启用中的模型映射；探针按本次
+	// 人工测试选择的 model/mode 应用一跳上游路由。
 	ModelMappings []accountprobe.ModelMapping
 	// AvailabilityScheduleGate 是账户时间计划闸门（nil/1 开放，0 时段外）；
 	// 恢复探针据此跳过时段外上游诊断（DR-30）。
@@ -620,24 +670,24 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
     LIMIT 1
   `, s.table("accounts"), s.table("accounts"), s.table("proxy_pools"), s.table("account_proxy_leases"), s.table("proxy_pool_members"), s.table("proxy_profiles"))
 	var (
-		id, systemID, name, status                        sql.NullString
-		vendor, protocolCode, protocolVersion             sql.NullString
-		credentials                                       sql.NullString
-		proxyProfileID                                    sql.NullString
-		availabilityScheduleGate                          sql.NullInt64
-		authzID, sourceID, authzOwner                     sql.NullString
-		resourceAccountID, resourceVendor                 sql.NullString
-		resourceProtocol, resourceProtocolVersion         sql.NullString
-		resourceStatus                                    sql.NullString
-		resourceCredentials                               sql.NullString
-		resourceProxyProfileID                            sql.NullString
-		proxyPoolID, resourceProxyPoolID                  sql.NullString
-		leaseProxyProfileID                               sql.NullString
-		leaseProxyHealth                                  sql.NullString
-		proxyPoolEnabled, leaseProxyEnabled               sql.NullBool
-		leaseMemberEnabled                                sql.NullBool
-		leaseProxyStreak                                   sql.NullInt64
-		configRevision, dispatchRevision                  sql.NullInt64
+		id, systemID, name, status                sql.NullString
+		vendor, protocolCode, protocolVersion     sql.NullString
+		credentials                               sql.NullString
+		proxyProfileID                            sql.NullString
+		availabilityScheduleGate                  sql.NullInt64
+		authzID, sourceID, authzOwner             sql.NullString
+		resourceAccountID, resourceVendor         sql.NullString
+		resourceProtocol, resourceProtocolVersion sql.NullString
+		resourceStatus                            sql.NullString
+		resourceCredentials                       sql.NullString
+		resourceProxyProfileID                    sql.NullString
+		proxyPoolID, resourceProxyPoolID          sql.NullString
+		leaseProxyProfileID                       sql.NullString
+		leaseProxyHealth                          sql.NullString
+		proxyPoolEnabled, leaseProxyEnabled       sql.NullBool
+		leaseMemberEnabled                        sql.NullBool
+		leaseProxyStreak                          sql.NullInt64
+		configRevision, dispatchRevision          sql.NullInt64
 	)
 	row := s.db.QueryRowContext(ctx, s.bind(query), accountID)
 	if err := row.Scan(&id, &systemID, &name, &status, &vendor,
@@ -796,6 +846,17 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		APIKeyEntries:               entries,
 		AvailabilityScheduleGate:    availabilityScheduleGatePtr,
 	}
+	// 账户模型映射按事实账户装载（授权实例取来源账户，源被软删/缺失时回落实例
+	// 行），与网关选项上下文的 COALESCE(source_accounts.id, accounts.id) 同口径。
+	mappingAccountID := strings.TrimSpace(resourceAccountID.String)
+	if mappingAccountID == "" {
+		mappingAccountID = id.String
+	}
+	mappings, err := s.loadModelMappings(ctx, mappingAccountID)
+	if err != nil {
+		return nil, err
+	}
+	candidate.ModelMappings = mappings
 	_ = accountAccessType
 	_ = resourceStatus
 	_ = configRevision

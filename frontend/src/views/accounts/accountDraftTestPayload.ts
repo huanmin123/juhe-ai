@@ -13,7 +13,7 @@ import type { AccountFormModel } from './accountFormTypes'
 import { buildAccountSavePayload, validateAccountSaveForm } from './accountSavePayload'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
-import { exactSupportedModelItems, exactSupportedModelNames } from './accountSupportedModels'
+import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
 
 interface AccountDraftTestPayloadInput {
   accountDetail?: AccountEditBasicDetail | AccountSummary
@@ -80,11 +80,10 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     credentials,
     concurrencyLimit: payload.concurrencyLimit,
     priority: payload.priority,
-    // 草稿测试载荷与保存载荷同形（后端 test-dispatch 契约只收 {model,
-    // matchMode} 对象数组，73b1cb8b1 起，字符串数组是退役形态、按 400 拒绝）：
-    // 通配支持项不是可测试的具体模型，按 exact 支持项对象投影，检查模型必在
-    // 其中有锚点。
-    supportedModels: exactSupportedModelItems(payload.supportedModels),
+    // 草稿测试载荷携带表单完整支持项（exact + prefix）：后端草稿链用完整列表
+    // 校验映射目标（prefix 目标必须可引用），人工测试候选只取其中的具体 exact
+    // 项（prefix 是匹配模式不是可测模型，由后端过滤）。
+    supportedModels: normalizeSupportedModelInputs(payload.supportedModels),
     ...(payload.healthCheckModel ? { healthCheckModel: payload.healthCheckModel } : {}),
     // 检查请求形态不再由用户选择；草稿测试仍按后端草稿契约透传派生值，
     // 已保存账户 PATCH 不再携带该键。

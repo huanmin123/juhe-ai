@@ -309,6 +309,22 @@ func TestW10ABatchLoadMappingsAndOverrides(t *testing.T) {
 	if err != nil || len(filtered) != 1 || filtered[0].SourceModel != "gpt-4o" {
 		t.Fatalf("测试映射过滤加载失败：%v %v", filtered, err)
 	}
+	// prefix 源可能命中任意具体名，按模型过滤时也必须带出（兼容能力接口与
+	// 批量 test-options 的最长前缀解析口径一致）。
+	env.seedEntryMapping(t, "acc-w10a-map", "gpt_openai_v1", "gpt-4o-*", "chat_completions", "gpt-4o-prefix-up", "chat_completions", 1)
+	prefixLoaded, err := env.store.loadTestAccountModelMappings(context.Background(), env.db, "acc-w10a-map", "gpt-4o-mini")
+	if err != nil {
+		t.Fatalf("prefix 映射过滤加载失败：%v", err)
+	}
+	foundPrefix := false
+	for _, mapping := range prefixLoaded {
+		if mapping.SourceModel == "gpt-4o-*" && mapping.SourceMatchMode == "prefix" {
+			foundPrefix = true
+		}
+	}
+	if !foundPrefix {
+		t.Fatalf("按模型过滤必须带出命中的 prefix 映射：%v", prefixLoaded)
+	}
 
 	// applyNullableCredentialOverride 全分支。
 	credentials := Credentials{"api_key": "sk-keep", "base_url": "https://old"}
@@ -381,7 +397,7 @@ func TestW10ATestSessionCancelReasonAndTask(t *testing.T) {
 		ID: "task-1", SessionID: sql.NullString{String: "sess-1", Valid: true},
 		AccountID: "acc-1", AccountName: "账户", ProviderCode: "gpt",
 		ProtocolCode: "openai", ProtocolVersion: "v1",
-		Status: TestTaskSuccess,
+		Status:           TestTaskSuccess,
 		Model:            sql.NullString{String: "gpt-4o-mini", Valid: true},
 		TestEndpointMode: sql.NullString{String: "chat_json", Valid: true},
 		CreatedAt:        "2026-09-16T00:00:00.000Z", QueuedAt: "2026-09-16T00:00:00.000Z",

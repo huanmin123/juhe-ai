@@ -304,8 +304,9 @@ SELECT a.id, a.capability_domain, a.status, COALESCE(a.last_error_code, ''),
 FROM juhe_business.accounts a
 WHERE a.deleted_at IS NULL
   AND a.background_probe_enabled = 1
-  -- 恢复态（T261）：J1 冷却候选的形态白名单只含 chat 形态，形态归位的非
-  -- 对话账户进入 temporary_unavailable / rate_limited 后 J1 不再圈定，恢复
+  -- 恢复态（T261）：J1 冷却候选的形态白名单只含真实对话生成形态（chat/
+  -- responses/messages/generate_content/interactions），形态归位的非对话
+  -- 账户进入 temporary_unavailable / rate_limited 后 J1 不再圈定，恢复
   -- 探测由本通道承担；缺失会让恢复态账户既不自动恢复、也等不到 J1 的 7 天
   -- 观察终态，永久滞留。
   AND a.status IN ('active', 'pending_test', 'error', 'temporary_unavailable', 'rate_limited')

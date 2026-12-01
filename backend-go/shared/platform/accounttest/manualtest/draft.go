@@ -165,6 +165,9 @@ func draftCredentialEndpointModes(credentials map[string]any) []string {
 // modelMappingsValue 解析网关保存到草稿信封中的 modelMappings。草稿快照
 // 可能来自旧版本（字段缺失），也可能包含显式 enabled=false 的行；后者
 // 必须和保存账户查询一样被忽略，不能让手动测试误用已停用映射。
+// v27（自定义模型与模型映射设计 §6）起网关信封写 targetSupportedModel /
+// targetEndpointFamily，旧 hybrid 快照写 upstreamModel / upstreamEndpointFamily；
+// 这里同时兼容两种形状，目标名与目标协议族取 v27 键优先。
 func modelMappingsValue(value any) []accountprobe.ModelMapping {
 	items, ok := value.([]any)
 	if !ok || len(items) == 0 {
@@ -188,11 +191,33 @@ func modelMappingsValue(value any) []accountprobe.ModelMapping {
 			}
 			return strings.TrimSpace(value)
 		}
+		sourceMode := text("sourceMatchMode")
+		if sourceMode == "" {
+			sourceMode = accountprobe.MappingMatchModeExact
+		}
+		upstreamModel := text("targetSupportedModel")
+		if upstreamModel == "" {
+			upstreamModel = text("upstreamModel")
+		}
+		upstreamFamily := text("targetEndpointFamily")
+		if upstreamFamily == "" {
+			upstreamFamily = text("upstreamEndpointFamily")
+		}
+		targetMode := text("targetMatchMode")
+		if targetMode == "" {
+			if strings.HasSuffix(upstreamModel, "*") {
+				targetMode = accountprobe.MappingMatchModePrefix
+			} else {
+				targetMode = accountprobe.MappingMatchModeExact
+			}
+		}
 		mapping := accountprobe.ModelMapping{
 			SourceModel:            text("sourceModel"),
+			SourceMatchMode:        sourceMode,
 			SourceEndpointFamily:   text("sourceEndpointFamily"),
-			UpstreamModel:          text("upstreamModel"),
-			UpstreamEndpointFamily: text("upstreamEndpointFamily"),
+			UpstreamModel:          upstreamModel,
+			UpstreamEndpointFamily: upstreamFamily,
+			TargetMatchMode:        targetMode,
 		}
 		if mapping.SourceModel == "" || mapping.SourceEndpointFamily == "" ||
 			mapping.UpstreamModel == "" || mapping.UpstreamEndpointFamily == "" {

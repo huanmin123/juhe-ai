@@ -25,11 +25,11 @@ func (f *fixture) seedProvisionSource(t *testing.T, id, ownerID, name, providerC
 	vendor, driver := provisionVendorIdentity(providerCode)
 	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, status,
 		vendor_code,
-		connection_driver_code, account_type,
+		connection_driver_code, account_type, protocol_face,
 		credentials_encrypted, credential_mask, concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, health_check_supported_model_id, health_check_endpoint_mode,
 		schedulable, created_at, updated_at)
-		VALUES (?, ?, ?, 'active', ?, ?, 'oauth',
+		VALUES (?, ?, ?, 'active', ?, ?, 'oauth', 'chat_completions',
 		?, 'sk-****cret', 7000,
 		1, NULL, 'chat_json', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`),
 		id, ownerID, name, vendor, driver,
@@ -85,6 +85,7 @@ type provisionInstanceRow struct {
 	healthCheckSupportedModelID string
 	healthCheckEndpointMode     string
 	capabilityDomain            string
+	protocolFace                string
 	sourceAccountID             string
 	authorizationID             string
 	ownerSystemAccountID        string
@@ -103,7 +104,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 		credentials_encrypted, credential_fingerprint, COALESCE(vendor_code, '') AS provider_code, '' AS provider_protocol_profile_id,
 		concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, COALESCE(health_check_supported_model_id, ''), health_check_endpoint_mode,
-		capability_domain,
+		capability_domain, protocol_face,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
 		authorization_instance_owner_system_account_id, deleted_at, dispatch_revision
 		FROM accounts WHERE authorization_instance_authorization_id = ?`), runtimeID).
@@ -111,7 +112,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 			&row.credentialsEncrypted, &row.credentialFingerprint, &row.providerCode, &row.providerProtocolProfile,
 			&row.concurrencyLimit,
 			&row.continuousProbeEnabled, &row.healthCheckSupportedModelID, &row.healthCheckEndpointMode,
-			&row.capabilityDomain,
+			&row.capabilityDomain, &row.protocolFace,
 			&row.sourceAccountID, &row.authorizationID, &row.ownerSystemAccountID,
 			&row.deletedAt, &row.dispatchRevision)
 	if err != nil {

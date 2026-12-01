@@ -1,6 +1,6 @@
 # xAI / Grok 账号接入
 
-> **2026-11-07 退役标注：** 跨协议模型映射已整体退役（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2）。xAI 账户本就只承接 OpenAI v1 原生请求（2026-11-30 起 chat 域播种收窄为 Chat 面，Responses 直连待 T272 取证后随 registry 放宽；本节为 2026-11-07 当批行为叙述），映射协议强制同族后行为不变；“跨协议拒绝”测试语义不变，混合供应商账户载体已随 2026-11-05 退役消失。
+> **2026-11-07 退役标注：** 跨协议模型映射已整体退役（见 [供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §5.2）。xAI 账户只承接 OpenAI v1 原生请求（2026-12-01 后补取证批起 chat 域播种 Chat + Responses 面，官方 `xai-sdk-ts` 已覆盖 Responses API；本节为 2026-11-07 当批行为叙述），映射协议强制同族后行为不变；“跨协议拒绝”测试语义不变，混合供应商账户载体已随 2026-11-05 退役消失。
 >
 > **2026-11-26 目标更新（账户连接器与自由模型名改造，P1-P5 已实施，P6 待切换）：** 账户支持项改为 identity（上游原名 + `matchMode`），允许目录外手填与末尾通配，**且至少保留一个 `exact` 具体项作为检查模型锚点，纯通配集合拒绝**；检查模型是具体支持项引用（允许目录外，禁止通配）。映射右侧只要求命中本账户支持项，不要求目录存在、active 或有价；family pair 为 10 个（含 `images`/`embeddings`/`rerank` 同域改名，xAI 可用面以连接器模式为准）。本文“`supportedModels` 声明某目录模型、检查模型从支持模型中选择、目录协议决定能否绑定”等表述属于切换前历史描述，当前实现以[账户模型限制设计](账户模型限制设计.md)与[自定义模型与模型映射设计](自定义模型与模型映射设计.md)为准。
 
@@ -11,7 +11,7 @@
 当前结论：
 
 - xAI 作为独立 `providerCode = xai` 接入，唯一 preset 为 `xai_openai_v1`，协议族固定 `openai`。
-- 账户唯一形态为官方 xAI API Key，复用 OpenAI v1 Chat Completions；视频能力由独立 `capabilityDomain=video` 账户承接。**Responses 面暂未声明（2026-11-30 协议面批收窄，2026-12-01 放宽批维持）**：docs.x.ai 官方 Responses 端点文档在本机出口未取证（待办清单 T272 出海复核），取证确认后在 registry `presetVocabulary` 换回 `openAIVocabulary` 并同步面声明表一行放宽，存量账户落库 modes 不受影响。
+- 账户唯一形态为官方 xAI API Key，复用 OpenAI v1 Chat Completions / Responses；视频能力由独立 `capabilityDomain=video` 账户承接。**Responses 面已声明（2026-12-01 后补 xAI 取证批）**：官方 `xai-sdk-ts` 明确覆盖 Responses API（`client.responses.create`、`stream: true`、store/按 ID 检索），registry 面声明表与词表恢复 Chat + Responses；存量账户落库 modes 不受影响，新建账户按所选协议面播种。
 - Grok OAuth 浏览器 PKCE、Refresh Token、Access Token 与 Grok Web SSO Cookie 转 device flow 均已删除；SSO key 不再有任何受理入口。
 - API Key 默认 Base URL 为 `https://api.x.ai/v1`，上游认证使用 `Authorization: Bearer`；不存在 `cli-chat-proxy.grok.com` OAuth 上游或按账户类型分叉的请求准备语义。
 
@@ -23,17 +23,17 @@ type ProtocolCode = 'openai'
 type ProtocolVersion = 'v1'
 type ProtocolFamily = 'openai'
 type ProviderProtocolProfileId = 'profile_xai_openai_v1' // 仅历史兼容展示，运行时 preset 为 xai_openai_v1
-type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'video_create' | 'video_get' | 'video_content' | 'video_cancel' // responses_* 已于 2026-11-30 从 chat 域播种收窄（T272 取证后随 registry 放宽）
+type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'responses_json' | 'responses_sse' | 'video_create' | 'video_get' | 'video_content' | 'video_cancel' // chat 域按所选单面播种；2026-12-01 后补取证批恢复 Responses
 ```
 
 | preset | 默认 Base URL | 协议族 | 默认模型 | 默认能力 |
 | --- | --- | --- | --- | --- |
-| `xai_openai_v1` | `https://api.x.ai/v1` | `openai` | `grok-4.7` | Chat JSON/SSE（Responses 面未声明，T272 复核后放宽）；视频域账户按 registry 播种 `video_*` 四值 |
+| `xai_openai_v1` | `https://api.x.ai/v1` | `openai` | `grok-4.7` | Chat JSON/SSE + Responses JSON/SSE（官方 xai-sdk-ts 覆盖 Responses API）；视频域账户按 registry 播种 `video_*` 四值 |
 
 账户保存规则：
 
 - `credentials.api_key` 加密保存，列表和导入回显不得暴露完整值；账户测试与网关都从命中账户替换本地认证头。
-- 端点形态由 `(providerCode=xai, capabilityDomain, protocolFamily=openai)` 解析的 preset 自动派生：chat 域播种 `chat_json` / `chat_sse`（2026-11-30 收窄口径，Responses 待取证）；视频域播种 `video_create` / `video_get` / `video_content` / `video_cancel`。创建 / 编辑不接受 `supported_endpoint_modes`、`endpointModes`、`connections`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。创建 / 编辑不接受 `supported_endpoint_modes`、`endpointModes`、`connections`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
+- 端点形态由 `(providerCode=xai, capabilityDomain, protocolFamily=openai)` 解析的 preset 自动派生：chat 域按所选单面播种（Chat Completions → `chat_json` / `chat_sse`；Responses → `responses_json` / `responses_sse`）；视频域播种 `video_create` / `video_get` / `video_content` / `video_cancel`。创建 / 编辑不接受 `supported_endpoint_modes`、`endpointModes`、`connections`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
 - 视频能力由 `capabilityDomain=video` 的独立账户承接 `/v1/video/generations` 媒体链（2026-10-04 M3 回填批，契约 §6.1）：`supportedModels` 声明 `grok-imagine-video-1.5`；取消为本地收敛（上游无取消端点）。
 - xAI API Key 账户默认写入 `pending_test`，由后台检查通过后才允许调度；人工测试只生成诊断、使用记录和审计，不改变账户健康事实。
 - 默认数据初始化和系统账户创建都会在每个系统账户缺少默认分组时，幂等创建启用的默认分组（`is_default = 1`，不绑定供应商）；已有默认分组不改变其启停状态。分组不绑定供应商（`groups.provider_code` 已删除），xAI 账户可加入任意普通分组；分组只负责调度、并发、排序与 API Key 号池。API Key / 路由策略只负责入口和分组调度，不保存 xAI 专属客户端画像或跨协议转换规则。
@@ -44,10 +44,10 @@ type AccountSupportedEndpointMode = 'chat_json' | 'chat_sse' | 'video_create' | 
 | 本地请求 | 上游请求 | 语义 |
 | --- | --- | --- |
 | API Key：`/v1/chat/completions`、`/chat/completions` | `<base_url>/chat/completions` | OpenAI Chat Completions 直连 |
-| ~~API Key：`/v1/responses`、`/responses`~~ | `<base_url>/responses` | Responses 面未声明：新账户词表不含 responses 对，Responses 请求不会路由到 xai 账户（T272 取证后随 registry 放宽恢复） |
+| API Key：`/v1/responses`、`/responses` | `<base_url>/responses` | Responses 直连（2026-12-01 后补取证批恢复；官方 xai-sdk-ts 覆盖 create / stream / 按 ID 检索） |
 | API Key：`/v1/video/generations` 族（创建/轮询/产物） | `<base_url>/videos/generations` 创建 + `<base_url>/videos/{request_id}` 轮询/产物 | Grok Imagine Video 异步视频（video 能力域账户由 registry 播种 `video_*` 端点模式；契约 §6.1；统一参数经媒体 adapter 改写，受理凭据 = `request_id`） |
 
-请求体默认 raw passthrough；只在账户模型映射、Codex 客户端兼容或 GPT 受控参数覆盖明确命中时做最小 JSON 改写。Chat 的 usage 复用 OpenAI 语义（Responses 语义随面声明恢复时生效），`providerCode`、`protocolFamily`、连接 preset 和真实上游模型仍记录为 xAI 事实。
+请求体默认 raw passthrough；只在账户模型映射、Codex 客户端兼容或 GPT 受控参数覆盖明确命中时做最小 JSON 改写。Chat 与 Responses 的 usage 分别复用 OpenAI `prompt_tokens`/`completion_tokens` 与 `input_tokens`/`output_tokens` 语义，`providerCode`、`protocolFamily`、连接 preset 和真实上游模型仍记录为 xAI 事实。
 
 当前禁止：
 
@@ -83,7 +83,7 @@ xAI 官方价格页列出的 Web Search、X Search 和 Code Execution 均按 5 U
 
 ## usage 与验证
 
-- Chat Completions 使用 `prompt_tokens`、`completion_tokens`、`prompt_tokens_details.cached_tokens`，统一写入 OpenAI usage semantic（Responses 的 `input_tokens`/`output_tokens` 语义随面声明恢复时生效）。
+- Chat Completions 使用 `prompt_tokens`、`completion_tokens`、`prompt_tokens_details.cached_tokens`，Responses 使用 `input_tokens`、`output_tokens` 等语义，统一写入对应 OpenAI usage semantic。
 - `pnpm --filter juhe-ai-backend test:xai-provider` 覆盖 seed、API Key 凭据、Chat URL、Bearer 头、视频链和跨协议拒绝。
 - `pnpm --filter juhe-ai-frontend test:xai-account-capability` 覆盖 API Key 创建、协议族 `openai`、默认 Base URL 和中文文案。
 - `pnpm --filter juhe-ai-backend test:model-catalog` 覆盖 xAI 模型目录、价格来源和默认模型；真实 xAI E2E 需要用户提供临时 API Key，不能把密钥写入文档、日志或提交。Grok OAuth / SSO 专项测试已随 2026-11-30 功能退场删除。

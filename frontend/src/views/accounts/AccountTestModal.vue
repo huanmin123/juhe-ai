@@ -17,7 +17,7 @@
           <div class="test-account-detail">
             <div class="test-account-name">{{ account.name }}</div>
             <div class="test-account-meta">
-              <a-tag v-if="account.protocolFamily" :class="`type-tag type-tag-${account.protocolFamily}`">{{ accountIdentityProtocolTextForAccount(account) }}</a-tag>
+              <a-tag v-if="account.protocolFace" :class="`type-tag type-tag-${account.protocolFamily}`">{{ accountIdentityProtocolTextForAccount(account) }}</a-tag>
               <a-tag :color="proxyTagColor">{{ proxyTagText }}</a-tag>
               <a-tag color="geekblue">{{ currentProviderName }}</a-tag>
             </div>

@@ -280,6 +280,162 @@ func TestExecutorDraftMappingRewritesUpstreamModel(t *testing.T) {
 	}
 }
 
+// TestExecutorDraftV27MappingRewrite 锁定网关 v27 草稿信封（只写
+// targetSupportedModel/targetEndpointFamily）经 worker 解析后仍按目标上游发送；
+// 修复前 worker 只读旧 upstreamModel 键，整行丢弃。
+func TestExecutorDraftV27MappingRewrite(t *testing.T) {
+	var seenModel string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("body must be JSON: %v", err)
+		}
+		seenModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromBody(raw) + `"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	record := validDraftRecord()
+	record["protocolCode"] = "openai"
+	record["protocolVersion"] = "v1"
+	record["supportedModels"] = []any{"gpt-test"}
+	record["credentials"] = map[string]any{
+		"api_key": "sk-test-123456", "base_url": server.URL + "/v1",
+		"supported_endpoint_modes": []any{"chat_json"},
+	}
+	record["modelMappings"] = []any{map[string]any{
+		"sourceModel": "gpt-test", "sourceMatchMode": "exact",
+		"sourceEndpointFamily": "chat_completions",
+		"targetSupportedModel": "gpt-target", "targetEndpointFamily": "chat_completions",
+		"enabled": true,
+	}}
+	draft := normalizeDraftSnapshot(record)
+	if draft == nil || len(draft.ModelMappings) != 1 {
+		t.Fatalf("v27 draft mappings=%+v", draft)
+	}
+	envelope := encryptDraft(t, draft)
+	task := manualTestTask(envelope)
+	task.Model = "gpt-test"
+	result, err := newTestExecutor(t, nil).Execute(context.Background(), task, func(string) {})
+	if err != nil || !result.Success {
+		t.Fatalf("v27 mapped draft result=%+v err=%v", result, err)
+	}
+	if seenModel != "gpt-target" {
+		t.Fatalf("v27 草稿应发送映射目标，实际 model=%q", seenModel)
+	}
+}
+
+// TestExecutorDraftV27PrefixMappingRewrite 锁定草稿 prefix→prefix 映射的完整
+// 执行链：目标前缀按请求后缀替换后发送上游，而不是发送源通配字面量或目标模式。
+func TestExecutorDraftV27PrefixMappingRewrite(t *testing.T) {
+	var seenModel string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("body must be JSON: %v", err)
+		}
+		seenModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromBody(raw) + `"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	record := validDraftRecord()
+	record["protocolCode"] = "openai"
+	record["protocolVersion"] = "v1"
+	record["supportedModels"] = []any{"gpt-test"}
+	record["credentials"] = map[string]any{
+		"api_key": "sk-test-123456", "base_url": server.URL + "/v1",
+		"supported_endpoint_modes": []any{"chat_json"},
+	}
+	record["modelMappings"] = []any{map[string]any{
+		"sourceModel": "alias-*", "sourceMatchMode": "prefix",
+		"sourceEndpointFamily": "chat_completions",
+		"targetSupportedModel": "target-*", "targetEndpointFamily": "chat_completions",
+		"enabled": true,
+	}}
+	draft := normalizeDraftSnapshot(record)
+	if draft == nil || len(draft.ModelMappings) != 1 {
+		t.Fatalf("v27 prefix draft mappings=%+v", draft)
+	}
+	task := manualTestTask(encryptDraft(t, draft))
+	task.Model = "alias-video"
+	result, err := newTestExecutor(t, nil).Execute(context.Background(), task, func(string) {})
+	if err != nil || !result.Success {
+		t.Fatalf("v27 prefix mapped draft result=%+v err=%v", result, err)
+	}
+	if seenModel != "target-video" {
+		t.Fatalf("v27 prefix 草稿应发送目标后缀替换结果，实际 model=%q", seenModel)
+	}
+}
+
+// TestExecutorSavedAccountMappingRewrite 锁定保存账户路径的映射应用：候选
+// 账户装载 account_entry_mappings 后，人工测试发送目标上游而不是源名字
+// （修复前 proberepo 从未填充 CandidateAccount.ModelMappings）。
+func TestExecutorSavedAccountMappingRewrite(t *testing.T) {
+	var seenModel string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Errorf("body must be JSON: %v", err)
+		}
+		seenModel, _ = body["model"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromBody(raw) + `"},"finish_reason":"stop"}]}`))
+	}))
+	defer server.Close()
+
+	saved := &fakeSavedSource{
+		account: &proberepo.AccountForTestView{
+			AccountForTest: accountquality.AccountForTest{
+				ID: "acc-saved", Name: "保存账户", Status: "active",
+				BoundGroupID: "grp-1", OwnerSystemAccountID: "sys-1",
+			},
+			ProviderCode:              "gpt",
+			ProviderProtocolProfileID: "profile_gpt_openai_v1",
+			ProtocolVersion:           "v1",
+			HealthCheckModel:          "gpt-test",
+			HealthCheckEndpointMode:   "chat_json",
+			SupportedModels:           []string{"gpt-test"},
+			Credentials:               map[string]any{"api_key": "sk-saved"},
+		},
+		candidate: &proberepo.CandidateAccount{
+			OpenAIAccountCandidate: accountquality.OpenAIAccountCandidate{
+				ID: "acc-saved", Name: "保存账户", Status: "active",
+			},
+			ProviderCode:    "gpt",
+			ProtocolCode:    "openai",
+			ProtocolVersion: "v1",
+			BaseURL:         server.URL + "/v1",
+			Credentials:     map[string]any{"api_key": "sk-saved"},
+			SelectedAPIKey:  "sk-saved",
+			APIKeyEntries: []proberepo.KeyEntry{
+				{Key: "sk-saved", Fingerprint: "fp", Index: 0},
+			},
+			ModelMappings: []accountprobe.ModelMapping{{
+				SourceModel: "gpt-test", SourceMatchMode: accountprobe.MappingMatchModeExact,
+				SourceEndpointFamily: "chat_completions",
+				UpstreamModel:        "gpt-target", UpstreamEndpointFamily: "chat_completions",
+				TargetMatchMode: accountprobe.MappingMatchModeExact,
+			}},
+		},
+	}
+	task := manualTestTask("")
+	task.ID = "task-saved-mapping"
+	task.AccountID = "acc-saved"
+	result, err := newTestExecutor(t, saved).Execute(context.Background(), task, func(string) {})
+	if err != nil || !result.Success {
+		t.Fatalf("saved mapped result=%+v err=%v", result, err)
+	}
+	if seenModel != "gpt-target" {
+		t.Fatalf("保存账户应发送映射目标，实际 model=%q", seenModel)
+	}
+}
+
 // 诊断失败路径：上游 401 → fail 结果仍带信封（Node complete(failed) 行形状）。
 func TestExecutorDraftUpstreamFailureCarriesEnvelope(t *testing.T) {
 	server := chatUpstream(t, http.StatusUnauthorized, `{"error":{"message":"Incorrect API key","code":"invalid_api_key"}}`, nil, nil)

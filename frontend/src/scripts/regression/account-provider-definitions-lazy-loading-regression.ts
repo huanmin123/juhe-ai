@@ -168,6 +168,7 @@ async function verifyAsyncProviderDefinitionDefaults(): Promise<void> {
   const resolvedDefaults = providerDefaults({
     providerProtocolProfileId: 'server-profile',
     connectionPresetCode: 'server-preset',
+    protocolFace: 'chat_completions',
     baseUrl: 'https://server.example/v1'
   })
   const form = providerDefaults(initialDefaults)
@@ -205,6 +206,7 @@ function providerDefaults(overrides: Partial<{
   providerProtocolProfileId: string
   connectionPresetCode: string
   protocolFamily: 'openai'
+  protocolFace: '' | 'chat_completions' | 'responses'
   baseUrl: string
   clientCompatibility: 'openai_standard'
   supportedEndpointModes: ['chat_json']
@@ -214,6 +216,7 @@ function providerDefaults(overrides: Partial<{
     providerProtocolProfileId: 'fallback-profile',
     connectionPresetCode: 'fallback-preset',
     protocolFamily: 'openai' as const,
+    protocolFace: '' as '' | 'chat_completions' | 'responses',
     baseUrl: 'https://fallback.example/v1',
     clientCompatibility: 'openai_standard' as const,
     supportedEndpointModes: ['chat_json'] as ['chat_json'],

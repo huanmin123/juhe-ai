@@ -338,7 +338,12 @@ func TestW7CRequestHelpers(t *testing.T) {
 	for mode, family := range map[EndpointMode]string{
 		ModeChatJSON: "chat_completions", ModeResponsesSSE: "responses",
 		ModeMessagesSSE: "messages", ModeGenerateContentJSON: "generate_content",
-		ModeInteractionsSSE: "interactions",
+		ModeGenerateContentSSE: "stream_generate_content",
+		ModeInteractionsSSE:    "interactions",
+		ModeImagesJSON:         "images", ModeAudioSpeech: "tts",
+		ModeAudioJobGet: "tts", ModeVideoCreate: "video_generation",
+		ModeEmbeddingsJSON: "embeddings", ModeRerankJSON: "rerank",
+		ModeAudioTranscriptionJSON: "interactions",
 	} {
 		if got := endpointFamilyForProbeMode(mode); got != family {
 			t.Fatalf("endpointFamilyForProbeMode(%s) = %s", mode, got)

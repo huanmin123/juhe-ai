@@ -37,12 +37,13 @@ func TestOpenAIEndpointModeValuesIncludeImages(t *testing.T) {
 
 func TestOpenAIDefaultEndpointModesExcludeImages(t *testing.T) {
 	// gpt 与未知供应商回落：四值 chat/responses 默认集（2026-12-01 放宽批起
-	// deepseek/glm 与 contracts 词表同源同落四值；moonshot 四值由
-	// TestMoonshotEndpointModeDefaults 钉住）。
+	// deepseek/glm/xai 与 contracts 词表同源同落四值；moonshot 四值由
+	// TestMoonshotEndpointModeDefaults 钉住。
 	for _, input := range []ModeDefaultContext{
 		{ProviderCode: GptVendorCode},
 		{ProviderCode: DeepSeekProviderCode},
 		{ProviderCode: GlmProviderCode},
+		{ProviderCode: XaiProviderCode},
 		{}, // 未知供应商回落分支。
 	} {
 		defaults := DefaultOpenAIEndpointModes(input)
@@ -55,15 +56,9 @@ func TestOpenAIDefaultEndpointModesExcludeImages(t *testing.T) {
 			}
 		}
 	}
-	// xai/gemini 维持 chat 对：xai 无官方 Responses 证据（T266 出海复核），
-	// gemini responses 属 gpt 兼容面（2026-11-30 收窄口径不变）。
-	for _, input := range []ModeDefaultContext{
-		{ProviderCode: XaiProviderCode},
-		{ProviderCode: GeminiProviderCode},
-	} {
-		if defaults := DefaultOpenAIEndpointModes(input); !reflect.DeepEqual(defaults, OpenAIChatEndpointModes) {
-			t.Fatalf("收窄厂商默认集应恰为 chat 对：%v -> %v", input.ProviderCode, defaults)
-		}
+	// gemini 维持 chat 对：gemini responses 属 gpt 兼容面（2026-11-30 收窄口径不变）。
+	if defaults := DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: GeminiProviderCode}); !reflect.DeepEqual(defaults, OpenAIChatEndpointModes) {
+		t.Fatalf("收窄厂商默认集应恰为 chat 对：gemini -> %v", defaults)
 	}
 }
 

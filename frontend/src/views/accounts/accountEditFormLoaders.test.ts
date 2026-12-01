@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
   GPT_OPENAI_V1_PROFILE_ID,
   MINIMAX_OPENAI_V1_PROFILE_ID,
-  VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
-  XAI_OPENAI_V1_PROFILE_ID
+  VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID
 } from '@/shared/providerProtocol'
 import type { AccountEditBasicDetail, AccountCloneContext } from '@/types/domain'
 
@@ -233,15 +233,16 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     expect(inherited.protocolFace).toBe('responses')
 
     // 目标档案只声明 Chat：来源 Responses 不继承，回落目标档案首面（克隆
-    // 载荷必须携带一个协议，不存在「全部面」）。
+    // 载荷必须携带一个协议，不存在「全部面」）。xai 已于 2026-12-01 后补
+    // 取证批声明 Responses，改用仍为 Chat-only 的 Gemini OpenAI Chat 档案。
     const narrowed = buildAccountCloneFormLoad({
       account: cloneContext({
-        providerCode: 'xai',
-        providerProtocolProfileId: XAI_OPENAI_V1_PROFILE_ID,
-        connectionPresetCode: 'xai_openai_v1',
+        providerCode: 'gemini',
+        providerProtocolProfileId: GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
+        connectionPresetCode: 'gemini_openai_chat_v1beta',
         protocolFace: 'responses'
       }),
-      defaults: defaultAccountForm('xai', 'openai', providers),
+      defaults: defaultAccountForm('gemini', 'openai', providers, GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID),
       providers
     }).patch
     expect(narrowed.protocolFace).toBe('chat_completions')

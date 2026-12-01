@@ -170,17 +170,17 @@ func TestResolveImportAccountConnectionSinglePreset(t *testing.T) {
 			t.Fatalf("词表外的面必须报错：%v", messages)
 		}
 
-		// xai_openai_v1 未声明 Responses：面不属于 preset 报错。
+		// gemini_openai_chat_v1beta 未声明 Responses：面不属于 preset 报错。
 		messages = []string{}
-		xaiProviders := map[string]*ImportProvider{"xai": {code: "xai", enabled: true}}
+		geminiProviders := map[string]*ImportProvider{"gemini": {code: "gemini", enabled: true}}
 		undeclaredFace := &NormalizedImportAccount{
-			providerCode:     "xai",
+			providerCode:     "gemini",
 			protocolFace:     "responses",
 			capabilityDomain: accountscore.CapabilityDomainChat,
 			Messages:         &messages,
 		}
-		resolveImportAccountConnection(undeclaredFace, xaiProviders)
-		if len(messages) != 1 || !strings.Contains(messages[0], "不属于供应商 xai 的协议档案 xai_openai_v1") {
+		resolveImportAccountConnection(undeclaredFace, geminiProviders)
+		if len(messages) != 1 || !strings.Contains(messages[0], "不属于供应商 gemini 的协议档案 gemini_openai_chat_v1beta") {
 			t.Fatalf("面不属于 preset 声明面必须报错：%v", messages)
 		}
 	})

@@ -28,7 +28,7 @@
 - 模型测试账户必须保存不可空 `healthCheckEndpointMode`，数据库字段为 `health_check_endpoint_mode`。允许 `chat_json`、`chat_sse`、`responses_json`、`responses_sse`、`messages_json`、`messages_sse`、`generate_content_json`、`generate_content_sse`、`interactions_json`、`interactions_sse`；`images_json`、`audio_speech`、`audio_transcription_json`、`audio_job_create`、`video_create`、`realtime_session`、`embeddings_json`、`rerank_json` 等媒体 / 输入型形态保留为写侧落值白名单的**记录值**：连接测试账户（媒体域、embedding/rerank 域——2026-11-21 向量/重排拆分批起新域恒连接测试——与仅声明输入型形态的 chat 账户）保存时可由后端派生并落库，但连接测试执行不依赖它，J1 也不再按这些形态派发真实上游探针。`video_create` 是视频域默认落值形态（AI 账户能力域拆分 v7 定案），`embeddings_json` 与 `rerank_json` 分别是向量域与重排域的默认落值形态（2026-11-21 拆分批），`audio_job_create` 与 `realtime_session` 分别是长音频任务账户与实时会话账户的持久化诊断形态。创建与 PATCH 写侧对模型测试账户强校验该值属于上述 10 个生成形态；连接测试账户不受此约束。克隆遵循同一分层：连接测试源账户缺省三件套时按最终目标连接派生（源账户没有三件套也能克隆），模型测试源账户复制源三件套、源与请求均缺失按显式错误拒绝。
 - 音频与语音（2026-11-01 裁决、2026-11-21 扩展）：`audio_speech`、`audio_transcription_json` 与全部音频任务形态都属于连接测试，不再由人工测试或 J1 触发真实 TTS / 转写请求。连接测试按连接器注册表的预设路径验证密钥与端点（§17），`audio_transcription_json` 不再要求内置 WAV 样本。
 - J1 后台激活、周期健康、冷却恢复、质量确认、运行态恢复只处理模型测试账户的真实对话形态，直接使用账户保存的精确 mode，不再从协议族推导 JSON / SSE。连接测试账户不再进入 J1；图像、音频、视频、向量、重排五域账户与仅声明输入型形态的 chat 账户由 `account-connectivity-health` 按连接器注册表执行连通性探测，不产生付费生成。
-- 新账户默认：GPT 官方 API Key 使用 `responses_sse`；通用 OpenAI-compatible、DeepSeek、当前 GLM Chat 和 Gemini OpenAI profile 使用 `chat_sse`；Anthropic profile 使用 `messages_sse`；Gemini Native 使用 `generate_content_sse`。能力域拆分 M2 起，新建账户未显式提交 `health_check_endpoint_mode` 时按能力域默认落值（AI 账户能力域拆分 v7 定案）：对话域沿用上述现行默认，图像域 `images_json`、音频域 `audio_speech`、视频域 `video_create`。2026-11-21 起媒体 / 输入型账户的该字段只是记录值：前端不再要求用户选择，后端保存时按连接器注册表派生；连接测试执行不依赖该值，存量账户库中现值不变。协议单选改造后，该记录值统一由账户协议族与连接 preset 派生，创建 / 编辑不再提交。
+- 新账户默认：GPT 的 Responses 面使用 `responses_sse`、Chat Completions 面使用 `chat_sse`；通用 OpenAI-compatible、DeepSeek、当前 GLM Chat 和 Gemini OpenAI profile 使用 `chat_sse`；Anthropic profile 使用 `messages_sse`；Gemini Native 使用 `generate_content_sse`。能力域拆分 M2 起，新建账户未显式提交 `health_check_endpoint_mode` 时按能力域默认落值（AI 账户能力域拆分 v7 定案）：对话域沿用上述现行默认，图像域 `images_json`、音频域 `audio_speech`、视频域 `video_create`。2026-11-21 起媒体 / 输入型账户的该字段只是记录值：前端不再要求用户选择，后端保存时按连接器注册表派生；连接测试执行不依赖该值，存量账户库中现值不变。协议单选改造后，该记录值统一由账户协议（`protocolFace`）与连接 preset 派生（五域按域默认），创建 / 编辑不再提交。
 - **流式优先（2026-10-19 定案）**：检查形态默认值一律优先取流式形态。理由是真实流量以流式为主，非流式 2xx 可能被上游伪造或退化（实测样例：某中转对 `stream:false` 返回空 `choices` 的 SSE 帧仍回 HTTP 200），流式形态能更早暴露上游真实异常并复用同一份完成证据判定。该口径覆盖全部缺省生产面：前端建户表单、按能力域默认落值、公开推送建户、导入适配器合成与导入缺省回退、人工测试形态顺序；显式提交的非流式形态仍然生效，存量账户现值不变。协议单选改造后，新建账户的端点形态由 registry preset 自动派生，不再由调用方显式选择。
 - 首选 mode 未启用时的回落解析为双口径（2026-11-21 五域退役）：chat 域账户先取 `supported_endpoint_modes` 声明集中第一个已启用的流式 mode，再取第一个已启用 JSON mode，最后取第一个可检查 mode，没有任何可检查 mode 时拒绝保存，不做旧字段兼容或运行时协议猜测；五域账户无声明集，检查形态不做声明回落，按域默认形态集（`LaneModesForDomain`）× preset 规格优先级派生记录值（见 [AI账户上游接口能力设计](AI账户上游接口能力设计.md) §5）。
 - 历史库必须停服离线把字段从 `health_check_endpoint_family` 直接改为 `health_check_endpoint_mode`。GPT 全量写为 `responses_sse`；其他账户优先保留旧检查族对应的、已启用且可检查的 JSON / SSE mode，同族不可用时才回退到首个已启用可检查 mode。加密凭据中的 `supported_endpoint_modes` 必须先通过应用层 codec 解密改写，不能用普通 SQL 修改密文。
@@ -115,7 +115,7 @@ Gemini 原生账户的诊断形态集合由 registry preset 的允许集决定�
 - 账户列表单项测试。
 - 管理侧、用户侧和授权实例侧测试。
 
-人工测试候选与测试请求校验按账户支持项读取；需要目录元数据时用支持项 `catalog_model_id` 或出站名匹配平台目录行，仅作元数据/协议提示，不参与资格。不得因账户支持项目录外而返回空候选，也不得按模型名猜 vendor；列表单项测试仍可按协议档案读取目录中的启用文本模型，不受支持项限制。
+人工测试候选与测试请求校验取「平台目录启用可测模型 ∪ 账户/草稿 exact 支持项」的并集（2026-12-01 自定义模型人工测试修复）：目录是字典不是门禁（[自定义模型与模型映射设计](自定义模型与模型映射设计.md) §3/§5.4），账户/草稿声明的目录外自定义模型同样进入候选并可提交，不因目录缺失、未 active 或无价而阻断；`matchMode=prefix` 项是末尾单星匹配模式而非具体模型，不进入候选与校验。需要目录元数据时用支持项 `catalog_model_id` 或出站名匹配平台目录行，仅作元数据/协议提示，不参与资格；目录外名字的上游能力未知，请求形态按账户声明集派生。不得因账户支持项目录外而返回空候选，也不得按模型名猜 vendor；列表单项测试仍可按协议档案读取目录中的启用文本模型，不受支持项限制。
 
 人工测试使用账户或草稿配置作为请求输入，默认不参与账户控制状态：
 
@@ -140,9 +140,9 @@ Gemini 原生账户的诊断形态集合由 registry preset 的允许集决定�
 ### 5.1 新增和编辑表单测试
 
 - 连接测试账户（testKind=connection）不要求表单 `healthCheckModel`，测试弹窗不加载模型候选、不显示请求形态，直接以草稿凭据 / Base URL / 代理发起连通性探测。
-- 模型测试账户的测试模型固定使用当前表单的 `healthCheckModel`（具体支持项名字，允许目录外）；表单测试不提供目录候选切换，也不回写检查模型。用户要验证其他模型时，先修改表单检查模型，或使用列表单项测试。
-- 测试请求的 `model` 必须等于表单 `healthCheckModel`，不一致返回本地 400；后端按账户协议与该具体模型构造最小请求，不查目录。
-- 刚加入表单的支持项只有在被选为表单检查模型后才能立即测试；只有用户保存表单后才成为账户正式配置。
+- 模型测试账户的测试候选取「平台目录启用可测模型 ∪ 表单草稿 exact 支持项」（§5）：表单里手填的目录外自定义模型（exact）同样可选、可测，`matchMode=prefix` 的末尾单星模式不是具体模型，不进入候选也不接受作为测试 `model`。
+- 测试弹窗默认选中表单 `healthCheckModel`，用户可自由切换任意候选模型；切换不回写表单，也不修改检查模型。
+- 刚加入表单的支持项（含目录外自定义模型）在保存前即可在表单测试中选择验证；只有用户保存表单后才成为账户正式配置。
 - 测试结果不自动保存或直接恢复已保存账户。协议成功后，当前未保存草稿不是 `disabled` 时，页面自动预选“可调度”；用户仍需点击保存，且可在保存前改回“待检查”或“停用”。
 
 ### 5.2 列表操作测试
@@ -151,7 +151,7 @@ Gemini 原生账户的诊断形态集合由 registry preset 的允许集决定�
 
 - 连接测试账户（testKind=connection）：不加载模型候选，测试弹窗只显示「连接测试」；直接按连接器注册表探测凭证与上游可达性，结果不要求模型或请求形态。
 - 模型测试账户：按下述模型候选与请求形态规则执行自由模型诊断。
-- 模型候选来自该账户供应商、协议档案和平台目录的启用可测试模型，不受支持项限制；普通生成模型和图像模型都必须匹配其实际请求协议能力。
+- 模型候选来自该账户供应商、协议档案和平台目录的启用可测试模型，并并入账户 exact 支持项（含目录外自定义模型，§5）；普通生成模型和图像模型都必须匹配其实际请求协议能力。
 - 能力域拆分 v8-C 对话协议面排除：目录 mode ∈ {`image_generation`, `video`} 的行不得经对话协议族（chat_completions/responses/messages/generate_content/interactions）进入对话测试候选或获得对话测试形态（mode=`audio` 行整体排除维持既有契约）；图像行只经 images_json 测试面的图像分支（`images` 协议 + api_key 门）保持可测，且测试形态只余 `images_json`。据此对话账户的测试下拉不再把生图/视频模型当作对话协议测试目标；`images_json` 测试面的图像模型分支不受影响（图像域账户继续经它选择图像模型）。**2026-11-01 媒体域连通性裁决起**，视频行（`video` 协议 + api_key 门）经 `video_create` 连通性测试形态进入候选（仅该形态，不进对话族；OAuth 账户已退场，不存在 google_oauth 视频账户，见 §17）。
 - 不受账户支持项限制，允许用户验证尚未加入账户支持模型的供应商模型。
 - 默认选中账户 `healthCheckModel`，但用户可以为本次测试自由切换其他候选模型。
@@ -196,11 +196,13 @@ GET /__aisys__/api/my-accounts/:id/test-options
 
 同族映射不改变检查形态：检查形态按来源协议选择（映射协议强制同族），映射上游模型按同一协议校验；跨协议映射已于 2026-11-07 退役，不存在用目标协议裁掉来源检查形态的场景。账户目录同步不属于检查形态，不参与自动测试或健康结果；其 `requestUrl` 只说明该次同步的受控目录路径。
 
+人工测试与后台探针的模型测试请求同样应用账户模型映射（连接测试按 §17 不解析模型映射、不调用模型）：保存账户探针视图按本账户（授权实例取来源账户）装载启用中的 `account_entry_mappings`，草稿快照兼容 v27 `targetSupportedModel` / `targetEndpointFamily` 与旧 `upstreamModel` / `upstreamEndpointFamily` 键。映射解析复用共享 `shared/platform/accountmodel.ResolveMapping`，与网关运行时 `accountmodel.Resolve` 的映射分支同一实现：exact 源优先、最长 prefix 源、prefix 目标后缀替换、Gemini `stream_generate_content → generate_content` 归一，停用/非法/恒等/同长歧义一律不命中；映射后的具体出站名直接进入探针请求体或 path。J1 直连探针以检查模型（本身就是目标支持项名）直接构造请求，不经过该解析器，结果与映射目标一致；accountprobe 视图通道（人工测试、熔断恢复等）走共享解析。探针解析层为媒体域返回真实协议族（`images` / `tts` / `video_generation` / `embeddings` / `rerank`），不再因检查形态归为 `interactions` 而跳过映射；媒体域人工测试仍按连接测试执行，不调用模型。合法配置禁止映射源与支持项重叠，因此探针只解析映射侧不会改变网关的 exact 支持项直连与 prefix 支持项竞争结果。
+
 后台检查和人工测试不能仅凭 HTTP 2xx 判定成功。模型测试的 JSON 响应必须包含对应协议的正常完成对象，Streaming 响应必须包含对应协议的完成事件，图片响应必须满足图片协议成功证据。空正文、仅 `[DONE]`、HTML、畸形 JSON 或只有未完成数据片段都不能激活 `pending_test` 账户；framing 完整时归为 `upstream_http_failure`。人工测试只显示诊断，激活、周期健康、请求失败二次确认和质量确认则把它作为通用可用性失败。上游目录是否存在不参与该判断。连接测试（全部非对话能力账户）不要求协议完成证据：2xx 或注册表规格的预期拒绝码即通过，401/403 恒失败（§17）。
 
 	普通文本生成检查还必须为每次实际请求生成独立的随机算术挑战：报文为「接口连通性自动测试：请计算 A+B，只回复数字」，A、B 各取 10～89，期望答案是两数之和的十进制文本。2026-10-15 起停用历史的「请原样输出固定令牌」形态——上游内容审核会把这类报文整段判为 HTTP 403，把正常账户打成临时不可调用；算术题要求模型真实作答，实测不被拦截。可见输出包含该答案即匹配（答案两侧不得是数字，避免命中更长数字的片段）；reasoning、thinking 和工具内容不属于可见输出。连接测试不发算术挑战、不校验模型输出。
 
-新增和编辑表单直接使用当前表单中的 `supportedModels`、`healthCheckModel`、endpoint modes 和未保存配置，不额外读取已保存详情。表单测试不再请求自由模型选项。
+新增和编辑表单直接使用当前表单中的 `supportedModels`、`healthCheckModel`、endpoint modes 和未保存配置，不额外读取已保存详情。表单测试的模型候选来自 `POST /accounts/test-draft-options`（与列表 `test-options` 同一并集口径与 envelope），首次展开模型下拉时请求；默认选中表单检查模型，可自由切换任意候选。
 
 ## 8. 后台系统检查
 
@@ -310,9 +312,9 @@ J1 账户健康探针统一返回 `complete_success`、`upstream_http_failure`�
 
 - `GET /accounts/{id}/test-options`（含 `/my-accounts` 镜像）顶层返回 `testKind: "model" | "connection"`。连接测试恒返回 `data=[]`、`total=0`，不再因账户存在同供应商对话目录行等无关目录组合返回 500。
 - `POST /accounts/{id}/test`、`POST /accounts/test-draft`：连接测试不要求 `model` / `testEndpointMode`，任务行 `model`、`test_endpoint_mode` 写 NULL（列 nullable），结果 JSON 带 `testKind`；模型测试按 §5.1/§5.2 的目标规则执行。
-- 草稿测试请求与快照携带 `providerCode` + `protocolFamily`（+ 可选 `baseUrl`；旧 `connectionPresetCode` 仅作兼容入参）；快照同时携带凭据声明形态与支持模型。媒体与输入型 chat 草稿可只凭连接配置发起连接测试，草稿校验不要求检查模型/形态，由快照准备阶段按最终声明集派生。草稿测试选项接口（`POST /accounts/test-draft-options`、`POST /my-accounts/test-draft-options`）同样返回 `testKind`，连接测试为空候选。
-- 新增 / 编辑表单的模型测试固定使用草稿 `healthCheckModel`；请求携带的顶层 `model` 必须与之一致，后端按账户协议与具体模型构造请求，不查目录，不回写表单。
-- 模型测试的列表测试必须显式提交本次 `model`，并校验模型属于当前账户供应商、协议档案和平台目录的启用可测试模型；不要求属于账户 `supportedModels`。图像生成模型必须使用实际图片 endpoint，不能因为账户保存了 `responses_sse` 就发送文本 Responses 请求，也不能回退为模型目录探针。
+- 草稿测试请求与快照携带 `providerCode` + `protocolFamily`（+ 可选 `baseUrl`；旧 `connectionPresetCode` 仅作兼容入参）；快照同时携带凭据声明形态与完整支持模型（exact + prefix：prefix 项保留用于映射目标校验，人工测试候选只取 exact 项）。媒体与输入型 chat 草稿可只凭连接配置发起连接测试，草稿校验不要求检查模型/形态，由快照准备阶段按最终声明集派生。连接测试显式携带的域形态只按能力域 lane 校验，不以检查模型的目录证据作为门禁——目录是字典不是门禁，账户声明的目录外自定义图像模型同样可发起连接测试；模型测试的 `images_json` 仍要求检查模型具备目录 images 证据。草稿测试选项接口（`POST /accounts/test-draft-options`、`POST /my-accounts/test-draft-options`）同样返回 `testKind`，连接测试为空候选。
+- 新增 / 编辑表单的模型测试默认使用草稿 `healthCheckModel`，候选来自「平台目录启用可测模型 ∪ 草稿 exact 支持项」（§5/§5.1）；请求携带的顶层 `model` 可为任一候选（含目录外自定义模型），不要求等于检查模型，后端按账户协议与具体模型构造请求，不回写表单。
+- 模型测试的列表测试必须显式提交本次 `model`，并校验模型属于当前账户的「平台目录启用可测试模型 ∪ exact 支持项」，不要求属于账户 `supportedModels` 的调度过滤；`matchMode=prefix` 模式不是具体模型，不能作为测试 `model`。图像生成模型必须使用实际图片 endpoint，不能因为账户保存了 `responses_sse` 就发送文本 Responses 请求，也不能回退为模型目录探针。
 - 连接测试按连接器注册表的 preset × endpoint mode 规格执行（§17），不接受客户端自定义路径或请求体；同一账户多 Key 时逐个 Key 探测，任一 Key 成功即取消尚未开始的请求。
 - 多 API Key 的模型测试复用固定 Key 诊断器：每账户最多 `3` 个并发，真实上游超时才按 `20s -> 30s -> 40s` 阶梯重测该 Key，任一 Key 成功即取消尚未开始的请求。成功前完成的失败 Key 和成功 Key组成实际结果，已取消或未开始的 Key 明确标记为未测试；人工测试不把“未测试”解释为通过或失败，也不写入任何 Key 运行态。模型目录同步仍必须逐 Key 获取并取交集，不能使用首成功短路。
 - 测试任务结果不能被后端账户保存、状态恢复或后台检查任务当作可信状态凭证；新增和编辑草稿协议成功只允许浏览器预选本地状态单选，不能直接写库。
@@ -322,7 +324,8 @@ J1 账户健康探针统一返回 `complete_success`、`upstream_http_failure`�
 - 新增、编辑、草稿、已保存自有账户和授权实例的人工测试成功或失败后，账户、授权实例、Key、健康事实和运行态均不变化；新增或编辑草稿测试协议成功仅将非 `disabled` 的未保存表单预选为 `active`，保存前不写库。
 - 测试方式派生：五域账户与仅声明 embeddings / rerank / count_tokens 等形态的 chat 账户恒为 `connection`；含任一真实对话生成形态的 chat 账户为 `model`。
 - 连接测试失败分类：401/403 永不判通过；2xx 或注册表预期拒绝码判通过；5xx / 网络 / 其他状态码判失败；不产生任何生成产物。
-- 新增 / 编辑模型测试默认使用表单检查模型，可切换目录候选且不回写表单；列表测试关闭重开后仍默认使用账户检查模型。
+- 新增 / 编辑模型测试默认使用表单检查模型，可切换目录候选与表单 exact 支持项（含目录外自定义模型）且不回写表单；列表测试关闭重开后仍默认使用账户检查模型（含目录外检查模型）。
+- 账户模型映射在 accountprobe 视图通道（列表测试、草稿测试、授权实例测试、熔断恢复等）按同一解析器生效：exact/prefix 源、prefix 目标后缀替换、Gemini 流式归一与媒体域映射均发送映射后的具体上游名；J1 直连探针以检查模型（目标支持项名）直接构造请求，结果等价但不经过该解析器；连接测试仍按连通性规格执行、不解析映射；停用、非法、恒等或同长歧义映射保持请求原名，不把通配星号发给上游。
 - A 账户测试运行时可以打开和启动 B 账户测试，旧结果不能覆盖新弹窗。
 - 列表接口返回检查模型、检查请求形态两个轻量标量与派生 `testKind`（按有效连接声明形态计算，手工测试上下文同源）；打开测试弹窗不读取 `test-options`，模型测试的请求形态下拉先以本地推导的账户可测试形态集初始化（检查形态优先选中），首次展开模型下拉时一次性读取 `{ id, name, testEndpointModes }` 的批量 `test-options` 并联动收敛形态，无检查模型且目录未加载或加载失败时禁止提交，切换模型立即联动该项请求形态。options 响应 envelope 的 `data` 保持数组，顶层携带 `testKind`、`total`（过滤去重后、limit 截断前候选总数）与 `hasMore`（T23），前端据此在下拉底部展示截断提示；草稿测试的 `test-draft-options` 同形。
 - 页面和后端均不存在账户批量测试入口。

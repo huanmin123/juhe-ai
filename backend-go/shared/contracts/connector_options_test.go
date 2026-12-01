@@ -248,11 +248,11 @@ func TestConnectorOptionsDomainFilterAndModes(t *testing.T) {
 			t.Fatalf("connectorId=%s: protocolFaces = %v, want 面声明表 %v", option.ConnectorID, option.ProtocolFaces, wantFaces)
 		}
 	}
-	// xai 维持单面收窄（docs.x.ai 未取证，T266）；deepseek_openai 已按官方
-	// 文档放宽 Responses（2026-12-01），chat mode 为 chat+responses 四值。
+	// xai 在后补 xAI 取证批随官方 xai-sdk-ts 的 Responses API 覆盖回四值；
+	// deepseek_openai 已按官方文档放宽 Responses（2026-12-01），同为四值。
 	xaiChat := connectorOptionByID(t, chat, "xai.xai_openai_v1")
-	if !slices.Equal(xaiChat.EndpointModeCombos, []string{ModeChatJSON, ModeChatSSE}) {
-		t.Fatalf("xai chat modes = %v, want chat 对", xaiChat.EndpointModeCombos)
+	if !slices.Equal(xaiChat.EndpointModeCombos, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}) {
+		t.Fatalf("xai chat modes = %v, want chat+responses 四值", xaiChat.EndpointModeCombos)
 	}
 	deepseekOpenAIChat := connectorOptionByID(t, chat, "deepseek.deepseek_openai_v1")
 	if !slices.Equal(deepseekOpenAIChat.EndpointModeCombos, deepseekOpenAIVocabulary) {
@@ -363,8 +363,9 @@ func TestConnectorOptionsProtocolFacesProjection(t *testing.T) {
 			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
 			{Code: ProtocolFaceResponses, Label: "Responses"},
 		}},
-		{"xai.xai_openai_v1", "xAI / Grok · Chat Completions", []ProtocolFace{
+		{"xai.xai_openai_v1", "xAI / Grok · Chat Completions / Responses", []ProtocolFace{
 			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+			{Code: ProtocolFaceResponses, Label: "Responses"},
 		}},
 		{"deepseek.deepseek_openai_v1", "DeepSeek · Chat Completions / Responses", []ProtocolFace{
 			{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},

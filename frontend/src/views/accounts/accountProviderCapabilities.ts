@@ -144,20 +144,6 @@ export function fixedCompatibilityLabel(accounts: AccountProviderProfileLike[]):
   return accounts.length ? '测试请求形态' : '客户端兼容'
 }
 
-export function fixedCompatibilityText(accounts: AccountProviderProfileLike[]): string {
-  if (accounts.some((account) => accountProviderProtocolKind(account) === 'gemini_v1beta')) {
-    return 'Gemini API 请求'
-  }
-  if (accounts.some((account) => accountProviderProtocolKind(account) === 'anthropic_v1')) {
-    return 'Anthropic API 请求'
-  }
-  const capabilities = new Set(accounts.flatMap(accountClientCompatibilityCapabilities))
-  if (capabilities.has('codex_responses') && !capabilities.has('openai_standard')) {
-    return 'Codex Responses 请求'
-  }
-  return 'OpenAI-compatible 请求'
-}
-
 export function defaultEndpointModesForAccount(input: {
   provider?: ProviderDefinition
   profile?: ProviderProtocolProfileDefinition | AccountProviderProfileLike

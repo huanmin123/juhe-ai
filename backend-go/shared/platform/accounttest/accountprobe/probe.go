@@ -50,15 +50,27 @@ type KeyEntry struct {
 }
 
 // ModelMapping 是账户模型映射的只读投影。它与业务表
-// account_model_mappings 的 source_model/source_endpoint_family/
-// upstream_model/upstream_endpoint_family 语义一致，供手动测试复用后台
-// J1 的同一条模型路由。
+// account_entry_mappings 的 source_model/source_match_mode/
+// source_endpoint_family + 目标支持项 upstream_model/match_mode +
+// target_endpoint_family 语义一致，供手动测试、连通性探针与熔断恢复探针复用
+// 网关运行时的同一套模型映射解析。
 type ModelMapping struct {
-	SourceModel            string `json:"sourceModel"`
+	SourceModel string `json:"sourceModel"`
+	// SourceMatchMode 取 exact / prefix；空值按 exact（旧快照/旧行兼容）。
+	SourceMatchMode        string `json:"sourceMatchMode,omitempty"`
 	SourceEndpointFamily   string `json:"sourceEndpointFamily"`
 	UpstreamModel          string `json:"upstreamModel"`
 	UpstreamEndpointFamily string `json:"upstreamEndpointFamily"`
+	// TargetMatchMode 取 exact / prefix；空值按 UpstreamModel 末尾单星推导，
+	// 再由调用方归一为 exact / prefix。
+	TargetMatchMode string `json:"targetMatchMode,omitempty"`
 }
+
+// 模型映射匹配模式词表（与自定义模型与模型映射设计 §5.2/§6.2 同值）。
+const (
+	MappingMatchModeExact  = "exact"
+	MappingMatchModePrefix = "prefix"
+)
 
 // View 是探针输入的最小视图（等价 Node find_account_for_test 的 AccountSummary
 // + find_openai_account_for_group 的 OpenAIAccountSecret 被消费字段）。
@@ -89,8 +101,8 @@ type View struct {
 	// 形态、只按注册表规格验证凭证与上游可达性。
 	ConnectivityOnly bool
 	SupportedModels  []string
-	// ModelMappings 只在需要模型映射的账户（当前为 hybrid OpenAI 档案）
-	// 注入；未命中映射时必须显式失败，不得退回另一套协议请求。
+	// ModelMappings 是保存账户（授权实例取来源账户）或草稿注入的启用模型
+	// 映射；由共享 accountmodel.ResolveMapping 解析，未命中时保持请求原名。
 	ModelMappings []ModelMapping
 	// BaseURL 与凭据来自分组候选（授权实例取来源账户）。
 	BaseURL             string
@@ -1143,11 +1155,13 @@ func isGeminiProtocol(view *View) bool {
 	return strings.EqualFold(strings.TrimSpace(view.ProtocolCode), "gemini")
 }
 
-// resolveProbeView 先按账户声明的请求形态选择 source route，再应用与 J1
-// 相同的 account_model_mappings 一跳映射（跨协议映射已随 hybrid 退役，剩余
-// 映射只改模型名；responses→chat 这类同协议面形态切换按上游 family 归一一
-// 次）。返回的视图是本次请求的有效上游视图，URL、认证、请求体和响应分类
-// 不会各自重新推断。
+// resolveProbeView 先按账户声明的请求形态选择 source route，再应用
+// account_entry_mappings 一跳映射（保存账户由 proberepo 装载，草稿由信封传入；
+// 解析复用共享 accountmodel.ResolveMapping）。跨协议映射已随 hybrid 退役，剩余
+// 映射只改模型名；Gemini stream_generate_content→generate_content 按上游 family
+// 归一一次。返回的视图是本次请求的有效上游视图，URL、认证、请求体和响应分类
+// 不会各自重新推断。J1 直连探针以检查模型（目标支持项名）直接构造请求，不经过
+// 本函数。
 func resolveProbeView(view *View) (*View, EndpointMode, string, error) {
 	if view == nil {
 		return nil, "", "", errors.New("探针视图缺失")
@@ -1189,40 +1203,20 @@ func resolveProbeView(view *View) (*View, EndpointMode, string, error) {
 	}
 	routedMode, routedModel := sourceMode, sourceModel
 	sourceFamily := endpointFamilyForProbeMode(sourceMode)
-	for index := range view.ModelMappings {
-		mapping := &view.ModelMappings[index]
-		if mapping.SourceModel != sourceModel || mapping.SourceEndpointFamily != sourceFamily {
-			continue
-		}
-		if mapping.UpstreamModel == sourceModel && mapping.UpstreamEndpointFamily == sourceFamily {
-			continue
-		}
-		if !isProtocolEquivalentProbeFamily(sourceFamily, mapping.UpstreamEndpointFamily) {
-			// 2026-11-07 跨协议模型映射退役：探针与网关使用同一口径，跳过
-			// 非协议等价的存量行，不能把它当作合法上游形态。
-			continue
-		}
-		routedModel = strings.TrimSpace(mapping.UpstreamModel)
-		if mapping.UpstreamEndpointFamily != sourceFamily {
-			mappedMode, ok := endpointModeForUpstreamFamily(mapping.UpstreamEndpointFamily, sourceMode.streaming())
-			if !ok {
-				return nil, "", "", fmt.Errorf("账户模型映射的上游协议不受探针支持：%s", mapping.UpstreamEndpointFamily)
+	if resolution, ok := ResolveModelMapping(sourceModel, sourceFamily, view.ModelMappings); ok {
+		routedModel = resolution.OutboundModel
+		if resolution.OutboundEndpointFamily != sourceFamily {
+			mappedMode, supported := endpointModeForUpstreamFamily(resolution.OutboundEndpointFamily, sourceMode.streaming())
+			if !supported {
+				return nil, "", "", fmt.Errorf("账户模型映射的上游协议不受探针支持：%s", resolution.OutboundEndpointFamily)
 			}
 			routedMode = mappedMode
 		}
-		break
 	}
 	routed := *view
 	routed.HealthCheckEndpointMode = string(routedMode)
 	routed.HealthCheckModel = routedModel
 	return &routed, routedMode, routedModel, nil
-}
-
-// isProtocolEquivalentProbeFamily 与网关运行时同口径：同族，或 Gemini
-// stream_generate_content → generate_content 归一。跨协议映射返回 false。
-func isProtocolEquivalentProbeFamily(source, upstream string) bool {
-	return source == upstream ||
-		(source == "stream_generate_content" && upstream == "generate_content")
 }
 
 func endpointFamilyForProbeMode(mode EndpointMode) string {
@@ -1237,7 +1231,19 @@ func endpointFamilyForProbeMode(mode EndpointMode) string {
 		return "generate_content"
 	case ModeGenerateContentSSE:
 		return "stream_generate_content"
+	case ModeImagesJSON:
+		return "images"
+	case ModeAudioSpeech, ModeAudioJobCreate, ModeAudioJobGet, ModeAudioJobContent, ModeAudioJobCancel:
+		return "tts"
+	case ModeEmbeddingsJSON, ModeEmbedContent:
+		return "embeddings"
+	case ModeRerankJSON:
+		return "rerank"
+	case ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel:
+		return "video_generation"
 	default:
+		// interactions / count_tokens / audio_transcription / realtime 不在
+		// accountmodel 映射源族白名单内：保留非映射族名，映射解析会跳过。
 		return "interactions"
 	}
 }
@@ -1341,7 +1347,7 @@ func probeIdentityInput(view *View, request *http.Request) upstreamidentity.Inpu
 // PLAN-20261130T030430596Z 退场：账户只剩 API Key 一种形态，Anthropic
 // 家族 API Key 按 BUG-0201 不注入任何 Claude 客户端身份，其余家族分支
 // 单值取值走 Effective*。调用方已设置显式 User-Agent 时沉默语义保持不变
-//（B 形态 Build 已写 Codex UA 的请求不受影响）。
+// （B 形态 Build 已写 Codex UA 的请求不受影响）。
 func applyProbeIdentityHeaders(headers http.Header, input upstreamidentity.Input) {
 	upstreamidentity.ApplySystemClientHeaders(headers, input)
 }

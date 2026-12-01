@@ -192,8 +192,11 @@ const authzPGFixtureSchema = `
       temporary_unavailable_continuous_probe_enabled integer DEFAULT 1,
       expedited_recovery_enabled integer DEFAULT 0,
       capability_domain text DEFAULT 'chat',
-      -- revision 41 账户协议单选（生产 NOT NULL 九值；夹具可空以便裸插入行）。
-      protocol_face text,
+      -- revision 41 账户协议单选（生产 NOT NULL 九值；夹具可空以便裸插入行，
+      -- 但词表与生产 CHECK 同构，面值拼写错误在插入时即失败）。
+      protocol_face text CHECK (protocol_face IS NULL OR protocol_face IN
+        ('chat_completions', 'responses', 'messages', 'generate_content',
+         'video', 'audio', 'image', 'embedding', 'rerank')),
       health_check_connection_id text,
       health_check_supported_model_id text,
       health_check_endpoint_mode text,

@@ -61,10 +61,13 @@ func TestBug0352AuthorizedInstanceTestViewUsesSourceOwner(t *testing.T) {
 	}
 	// 实例由 Node 写入被授权用户命名空间（system_account_id = grantee）。
 	env.seedAuthorizationInstance(t, "acc-bug0352-inst", memberID, runtimeID, "acc-bug0352-src")
+	// 人工测试的 exact 支持项必须跟随来源账户：目录外自定义模型也要能在实例
+	// 测试上下文里读到（实例行自身不持有支持项）。
+	env.seedSupportItem(t, "acc-bug0352-src", "src-custom-model")
 
 	view, err := env.store.FindAccountForTestView(ctx, AccessScope{ViewerID: memberID}, "acc-bug0352-inst")
 	if err != nil || view == nil {
-		t.Fatalf("授权实例测试视图应返回：%v %v", view, err)
+		t.Fatalf("授权实例测试视图应返回：%v %v", err, err)
 	}
 	if view.item.OwnerSystemAccountID != memberID {
 		t.Fatalf("实例行 owner 应为被授权用户：%s", view.item.OwnerSystemAccountID)
@@ -74,6 +77,9 @@ func TestBug0352AuthorizedInstanceTestViewUsesSourceOwner(t *testing.T) {
 	}
 	if got := view.manualContext().OwnerSystemAccountID; got != ownerID {
 		t.Fatalf("manualContext 应使用来源账户 owner：%s", got)
+	}
+	if !bug0352Contains(view.manualContext().SupportedModels, "src-custom-model") {
+		t.Fatalf("实例测试上下文应读取来源账户 exact 支持项：%v", view.manualContext().SupportedModels)
 	}
 }
 
@@ -156,7 +162,7 @@ func TestBug0352SavedDraftImagesEvidenceUsesAccountOwner(t *testing.T) {
 		t.Fatalf("已保存账户测试视图应返回：%v %v", view, err)
 	}
 	draft, err := env.store.savedAccountDraftTestSnapshot(ctx, view, &TestDraftAccountInput{
-		ProviderCode: "gpt", Name: "bug0352-image", 
+		ProviderCode: "gpt", Name: "bug0352-image",
 		HealthCheckModel: "gpt-image-bug0352", HealthCheckEndpointMode: "images_json", GroupID: groupID,
 		Credentials:     Credentials{"api_key": "sk-bug0352-image", "base_url": "https://api.openai.com/v1"},
 		SupportedModels: []string{"gpt-image-bug0352"},

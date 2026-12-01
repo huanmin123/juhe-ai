@@ -5,7 +5,6 @@ import { accountDiagnosticMessageWithoutRepeatedFields } from './accountDiagnost
 
 import type { AccountTestEndpointMode } from './accountTestFlow'
 import { parseTaskTime } from './accountTestTaskHelpers'
-import { accountProviderProtocolKind } from './accountProviderCapabilities'
 import { accountEndpointModeLabel, accountTestEndpointModesForAccount } from './accountEndpointModes'
 import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import { accountModelMappingEndpointFamilyText } from './accountModelMappingProtocolMatrix'
@@ -281,10 +280,9 @@ function accountTestActualProtocolLine(
 }
 
 function fallbackProtocolText(account: AccountListItem): string {
-  const protocolKind = accountProviderProtocolKind(account)
-  if (protocolKind === 'anthropic_v1') return 'Messages API'
-  if (protocolKind === 'gemini_v1beta') return 'generateContent'
-  return 'OpenAI API'
+  // 无实际请求形态时按账户身份协议（全名）回退，不再输出 OpenAI API /
+  // Messages API / generateContent 等旧族名。
+  return accountIdentityProtocolTextForAccount(account)
 }
 
 function accountTestApiKeyPoolOutputLines(result: AccountTestResult): AccountTestOutputLine[] {

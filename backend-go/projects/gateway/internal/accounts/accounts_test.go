@@ -271,6 +271,10 @@ func seedFixtureModels(t *testing.T, db *sql.DB) {
 func (e *testEnv) seedEntryMapping(t *testing.T, accountID, preset, sourceModel, sourceFamily, upstreamModel, targetFamily string, enabled int) {
 	t.Helper()
 	now := "2026-01-01T00:00:00Z"
+	sourceMode := "exact"
+	if strings.HasSuffix(strings.TrimSpace(sourceModel), "*") {
+		sourceMode = "prefix"
+	}
 	connectionID := "conn-" + accountID + "-" + preset
 	e.exec(t, `INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, 'https://fixture.invalid/v1', 1, ?, ?)
@@ -284,9 +288,9 @@ func (e *testEnv) seedEntryMapping(t *testing.T, accountID, preset, sourceModel,
 		ON CONFLICT DO NOTHING`, accountID, accountID, upstreamModel, upstreamModel, now, now)
 	e.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family,
 		target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
-		VALUES ('entmap-fix-'||?||'-'||?, ?, ?, 'exact', ?, ?, 'supmdl-fix-'||?||'-'||?, ?, ?, ?, ?)
+		VALUES ('entmap-fix-'||?||'-'||?, ?, ?, ?, ?, ?, 'supmdl-fix-'||?||'-'||?, ?, ?, ?, ?)
 		ON CONFLICT DO NOTHING`,
-		accountID, sourceModel, accountID, sourceModel, sourceFamily, connectionID, accountID, upstreamModel, targetFamily, enabled, now, now)
+		accountID, sourceModel, accountID, sourceModel, sourceMode, sourceFamily, connectionID, accountID, upstreamModel, targetFamily, enabled, now, now)
 }
 
 // seedAccountConnection 为已存在账户落写路径前置事实（B4 W2）：enabled 连接

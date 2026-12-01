@@ -92,7 +92,7 @@ type ReadonlyValue<T> = {
 export interface UseAccountEditFormOptions {
   accountScopeParams: ComputedRef<{ systemAccountId: string } | undefined>
   accounts: ReadonlyValue<AccountListItem[]>
-  /** 当前路由能力域（v8-D 媒体域新建默认供应商收敛依据；四域路由共用本组合式）。 */
+  /** 当前路由能力域（v8-D 媒体域新建默认供应商收敛依据；六域路由共用本组合式）。 */
   capabilityDomain: ComputedRef<AccountCapabilityDomain>
   /** connector-options 投影装载态（P5c2）：未就绪/失败时不打开创建/编辑表单。 */
   connectorCatalogLoading: ReadonlyValue<boolean>
@@ -1292,6 +1292,7 @@ export function mergeAccountProviderDefinitions(
 export type ProviderDefaultState = Pick<
   AccountFormModel,
   | 'protocolFamily'
+  | 'protocolFace'
   | 'providerProtocolProfileId'
   | 'connectionPresetCode'
   | 'baseUrl'
@@ -1330,6 +1331,11 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
   if (pristine.has('protocolFamily')) {
     input.form.protocolFamily = resolved.protocolFamily
   }
+  // 基座 provider 无档案、异步 definition 补全出档案时，默认首面必须随档案一起
+  // 回填；空值不回填，避免把五域 D3 已落的域名面清空（媒体档案无面声明）。
+  if (pristine.has('protocolFace') && resolved.protocolFace) {
+    input.form.protocolFace = resolved.protocolFace
+  }
   if (pristine.has('providerProtocolProfileId')) {
     input.form.providerProtocolProfileId = resolved.providerProtocolProfileId
     input.form.connectionPresetCode = resolved.connectionPresetCode
@@ -1353,6 +1359,7 @@ export async function applyProviderDefinitionDefaultsAfterLoad(
 function providerDefaultState(form: ProviderDefaultState): ProviderDefaultState {
   return {
     protocolFamily: form.protocolFamily,
+    protocolFace: form.protocolFace,
     providerProtocolProfileId: form.providerProtocolProfileId,
     connectionPresetCode: form.connectionPresetCode,
     baseUrl: form.baseUrl,
@@ -1368,6 +1375,7 @@ function providerPristineFields(
 ): Set<keyof ProviderDefaultState> {
   const pristine = new Set<keyof ProviderDefaultState>()
   if (form.protocolFamily === initialDefaults.protocolFamily) pristine.add('protocolFamily')
+  if (form.protocolFace === initialDefaults.protocolFace) pristine.add('protocolFace')
   if (form.providerProtocolProfileId === initialDefaults.providerProtocolProfileId) pristine.add('providerProtocolProfileId')
   if (form.connectionPresetCode === initialDefaults.connectionPresetCode) pristine.add('connectionPresetCode')
   if (form.baseUrl === initialDefaults.baseUrl) pristine.add('baseUrl')

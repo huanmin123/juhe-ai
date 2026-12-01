@@ -12,6 +12,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
+	platformaccountmodel "github.com/huanminabc/juhe-ai/backend-go-platform/accountmodel"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 )
 
@@ -42,7 +43,12 @@ type ManualTestContext struct {
 	HealthCheckEndpointMode string
 	CapabilityDomain        string
 	SupportedEndpointModes  []string
-	ModelMappings           []accountscore.ModelMapping
+	// SupportedModels 是本账户（授权实例取来源账户）/草稿的 exact 支持项具体名：
+	// 人工测试候选与提交校验取「供应商目录可测模型 ∪ 本集合」（目录是字典不是
+	// 门禁，自定义模型与模型映射设计 §3/§5.4）。prefix 项是末尾单星匹配模式而非
+	// 具体模型，不进入本集合（§5.4 检测/人工测试候选跳过通配字面量）。
+	SupportedModels []string
+	ModelMappings   []accountscore.ModelMapping
 }
 
 // ManualTestKind 是 test-options / test / test-draft 共用的测试方式派生：
@@ -74,6 +80,11 @@ type ManualTestOptionsQuery struct {
 	Keyword     string
 	Limit       int
 	SelectedIDs []string
+	// PinnedIDs 是账户/草稿 exact 支持项名（含目录外自定义模型）：参与 keyword
+	// 过滤，但不受 limit 截断——账户已声明的模型即使排在目录尾部也必须可见
+	//（自定义模型与模型映射设计 §3「目录是字典，不是门禁」）。与 SelectedIDs
+	// 不同，pinned 不绕过 keyword，用户搜索时仍按搜索词收敛。
+	PinnedIDs []string
 }
 
 // NormalizeManualTestOptionsQuery mirrors normalizeAccountManualTestOptionsQuery
@@ -296,7 +307,13 @@ func (s *Service) FindManualTestOptionsContext(ctx context.Context, accountID st
 	if err != nil {
 		return nil, err
 	}
-	return s.manualTestContextFromRow(row, credentials, mappings), nil
+	supported, err := s.LoadTestAccountExactSupportedModels(ctx, s.store.DB(), row.factAccountID)
+	if err != nil {
+		return nil, err
+	}
+	context := s.manualTestContextFromRow(row, credentials, mappings)
+	context.SupportedModels = supported
+	return context, nil
 }
 
 // FindManualTestCapabilitiesContext mirrors
@@ -318,7 +335,13 @@ func (s *Service) FindManualTestCapabilitiesContext(ctx context.Context, account
 	if err != nil {
 		return nil, err
 	}
-	return s.manualTestContextFromRow(row, credentials, mappings), nil
+	supported, err := s.LoadTestAccountExactSupportedModels(ctx, s.store.DB(), row.factAccountID)
+	if err != nil {
+		return nil, err
+	}
+	context := s.manualTestContextFromRow(row, credentials, mappings)
+	context.SupportedModels = supported
+	return context, nil
 }
 
 func (s *Service) manualTestContextFromRow(row *ManualTestContextRow, credentials accountscore.Credentials, mappings []accountscore.ModelMapping) *ManualTestContext {
@@ -406,8 +429,11 @@ func (s *Service) LoadTestAccountModelMappings(ctx context.Context, q accountsco
 		WHERE account_entry_mappings.account_id = ?`
 	args := []any{accountID}
 	if model != "" {
-		query += ` AND account_entry_mappings.source_model = ?`
-		args = append(args, model)
+		// 精确源按本次模型预筛；prefix 源可能命中任意具体名，不能按源名字面
+		// 过滤，必须全部带出交给 ResolveTestAccountModelMapping 做最长前缀
+		// 解析（否则兼容能力接口与批量 test-options 形态会不一致）。
+		query += ` AND (account_entry_mappings.source_model = ? OR account_entry_mappings.source_match_mode = ?)`
+		args = append(args, model, accountscore.SupportMatchModePrefix)
 	}
 	query += ` ORDER BY account_entry_mappings.source_endpoint_family ASC, account_entry_mappings.source_model ASC`
 	rows, err := q.QueryContext(ctx, s.store.Bind(query), args...)
@@ -437,6 +463,69 @@ func (s *Service) LoadTestAccountModelMappings(ctx context.Context, q accountsco
 	return mappings, rows.Err()
 }
 
+// LoadTestAccountExactSupportedModels 读取账户（授权实例传来源账户 id）的
+// exact 支持项具体名。人工测试候选与提交校验的账户侧事实源：目录是字典不是
+// 门禁（自定义模型与模型映射设计 §3/§5.4），账户声明的目录外自定义模型同样
+// 可测；prefix 项是末尾单星匹配模式而非具体模型，不进入人工测试（§5.4）。
+func (s *Service) LoadTestAccountExactSupportedModels(ctx context.Context, q accountscore.Queryer, accountID string) ([]string, error) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		return nil, nil
+	}
+	query := `SELECT upstream_model FROM ` + s.store.Table("account_supported_models") +
+		` WHERE account_id = ? AND match_mode = ? ORDER BY upstream_model ASC`
+	rows, err := q.QueryContext(ctx, s.store.Bind(query), accountID, accountscore.SupportMatchModeExact)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, rows.Err()
+}
+
+// ExactSupportedModelNames 从账户/草稿支持模型名里筛出具体 exact 名：草稿
+// 信封只保存名字（matchMode 解析时丢弃，见 parseTestDraftAccountInput），
+// prefix 项按支持项契约以末尾单星表达（accountscore.SupportMatchModePrefix），
+// 因此含星号的名字一律视为模式、不进入人工测试候选与提交校验；目录外 exact
+// 名字（自定义模型）保留。root 包草稿上下文装配与子域上下文读取共用本函数。
+func ExactSupportedModelNames(names []string) []string {
+	out := make([]string, 0, len(names))
+	seen := map[string]bool{}
+	for _, name := range names {
+		text := strings.TrimSpace(name)
+		if text == "" || strings.Contains(text, "*") || seen[text] {
+			continue
+		}
+		seen[text] = true
+		out = append(out, text)
+	}
+	return out
+}
+
+// supportsExactSupportedModel 判定目录外模型是否是账户 exact 支持项（人工
+// 测试候选 = 供应商目录可测模型 ∪ 账户 exact 支持项）。
+func (m ManualTestModeSource) supportsExactSupportedModel(model string) bool {
+	target := strings.TrimSpace(model)
+	if target == "" || strings.Contains(target, "*") {
+		return false
+	}
+	for _, candidate := range m.SupportedModels {
+		if strings.TrimSpace(candidate) == target {
+			return true
+		}
+	}
+	return false
+}
+
 // ---- endpoint-mode resolution (account-test-endpoint-modes.ts) ----
 
 // ManualTestModeSource carries the account fields
@@ -450,7 +539,10 @@ type ManualTestModeSource struct {
 	ProtocolVersion           string
 	HealthCheckEndpointMode   string
 	SupportedEndpointModes    []string
-	ModelMappings             []accountscore.ModelMapping
+	// SupportedModels 是账户/草稿的 exact 支持项具体名（含目录外自定义模型）：
+	// 目录未命中时按它放行（§3/§5.4）；prefix 模式不进本集合。
+	SupportedModels []string
+	ModelMappings   []accountscore.ModelMapping
 }
 
 func (m ManualTestModeSource) predicate() accountscore.ProtocolPredicate {
@@ -609,6 +701,10 @@ const GeminiOpenAIChatV1BetaProfile = "profile_gemini_openai_chat_v1beta"
 type ResolvedTestModelMapping struct {
 	UpstreamModel          string
 	UpstreamEndpointFamily string
+	// TargetMatchMode 是映射目标的匹配模式（exact / prefix）。prefix 目标的
+	// UpstreamModel 已按请求后缀替换为具体出站名，调用方在目录缺失时可依据
+	// 该模式确认目标支持项是账户声明的通配项。
+	TargetMatchMode string
 }
 
 // IsTestMappingSourceFamily mirrors the source family gate
@@ -629,14 +725,61 @@ func IsTestMappingSourceFamily(value string) bool {
 // 收窄（2026-11-05/11-07）退役。
 func IsOpenAIModelMappingRuntimeConversionSupported(mapping accountscore.ModelMapping, _ ManualTestModeSource) bool {
 	src := mapping.SourceEndpointFamily
-	upstream := mapping.UpstreamEndpointFamily
+	upstream := testMappingUpstreamFamily(mapping)
 	return src == upstream || (src == "stream_generate_content" && upstream == "generate_content")
+}
+
+// testMappingUpstreamModel 返回映射目标支持项名：保存账户读库已镜像
+// UpstreamModel；草稿信封只携带 v27 targetSupportedModel，空值时回退。
+func testMappingUpstreamModel(mapping accountscore.ModelMapping) string {
+	if value := strings.TrimSpace(mapping.UpstreamModel); value != "" {
+		return value
+	}
+	return strings.TrimSpace(mapping.TargetSupportedModel)
+}
+
+// testMappingUpstreamFamily 返回映射目标协议族：UpstreamEndpointFamily 优先，
+// 草稿信封回退 targetEndpointFamily。
+func testMappingUpstreamFamily(mapping accountscore.ModelMapping) string {
+	if value := strings.TrimSpace(mapping.UpstreamEndpointFamily); value != "" {
+		return value
+	}
+	return strings.TrimSpace(mapping.TargetEndpointFamily)
+}
+
+// testMappingTargetMatchMode 由目标名末尾单星判定目标模式（§5.2/§6.3）。
+func testMappingTargetMatchMode(upstreamModel string) string {
+	if strings.HasSuffix(strings.TrimSpace(upstreamModel), "*") {
+		return accountscore.SupportMatchModePrefix
+	}
+	return accountscore.SupportMatchModeExact
+}
+
+func testMappingSourceMatchMode(mapping accountscore.ModelMapping) string {
+	if strings.TrimSpace(mapping.SourceMatchMode) == accountscore.SupportMatchModePrefix {
+		return accountscore.SupportMatchModePrefix
+	}
+	return accountscore.SupportMatchModeExact
+}
+
+func testMappingPrefixBody(pattern string) (string, bool) {
+	trimmed := strings.TrimSpace(pattern)
+	if !strings.HasSuffix(trimmed, "*") {
+		return "", false
+	}
+	body := trimmed[:len(trimmed)-1]
+	if body == "" || strings.Contains(body, "*") {
+		return "", false
+	}
+	return body, true
 }
 
 // ResolveTestAccountModelMapping mirrors resolveOpenAIAccountModelMapping for
 // the options path (Go ModelMapping rows never carry the runtime-only
-// explicit_hybrid_route source, so that guard has no DB-reachable input)
-// （原根包私有函数，根包测试经由转发访问）.
+// explicit_hybrid_route source, so that guard has no DB-reachable input).
+// 解析口径与网关 accountmodel.Resolve 的映射分支一致：exact 源优先，其次最长
+// prefix 源；exact 源只能指向 exact 目标，prefix 源可指向 exact 或 prefix 目标
+// （prefix 目标做 §6.3 后缀替换）。返回的 UpstreamModel 是具体出站名。
 func ResolveTestAccountModelMapping(source ManualTestModeSource, model, sourceFamily string) *ResolvedTestModelMapping {
 	if model == "" || sourceFamily == "" || !IsTestMappingSourceFamily(sourceFamily) {
 		return nil
@@ -644,26 +787,34 @@ func ResolveTestAccountModelMapping(source ManualTestModeSource, model, sourceFa
 	if source.ProviderProtocolProfileID == GeminiOpenAIChatV1BetaProfile && sourceFamily == "messages" {
 		return nil
 	}
-	var mapping *accountscore.ModelMapping
+	// 映射侧解析复用共享 accountmodel.ResolveMapping（与网关运行时、探针同一
+	// 实现）：exact 源优先，其次最长 prefix 源；exact 源只能指向 exact 目标，
+	// prefix 源可指向 exact 或 prefix 目标（§6.3 后缀替换）。
+	mappings := make([]platformaccountmodel.Mapping, 0, len(source.ModelMappings))
 	for index := range source.ModelMappings {
-		candidate := source.ModelMappings[index]
-		if candidate.Enabled != nil && !*candidate.Enabled {
+		mapping := source.ModelMappings[index]
+		if mapping.Enabled != nil && !*mapping.Enabled {
 			continue
 		}
-		if candidate.SourceModel == model && candidate.SourceEndpointFamily == sourceFamily {
-			mapping = &candidate
-			break
-		}
+		upstreamModel := testMappingUpstreamModel(mapping)
+		mappings = append(mappings, platformaccountmodel.Mapping{
+			SourceModel:          strings.TrimSpace(mapping.SourceModel),
+			SourceMatchMode:      testMappingSourceMatchMode(mapping),
+			SourceEndpointFamily: strings.TrimSpace(mapping.SourceEndpointFamily),
+			TargetModel:          upstreamModel,
+			TargetMatchMode:      testMappingTargetMatchMode(upstreamModel),
+			TargetEndpointFamily: testMappingUpstreamFamily(mapping),
+			Enabled:              true,
+		})
 	}
-	if mapping == nil || (mapping.UpstreamModel == mapping.SourceModel && mapping.UpstreamEndpointFamily == mapping.SourceEndpointFamily) {
-		return nil
-	}
-	if !IsOpenAIModelMappingRuntimeConversionSupported(*mapping, source) {
+	resolution, ok := platformaccountmodel.ResolveMapping(model, sourceFamily, mappings)
+	if !ok {
 		return nil
 	}
 	return &ResolvedTestModelMapping{
-		UpstreamModel:          mapping.UpstreamModel,
-		UpstreamEndpointFamily: mapping.UpstreamEndpointFamily,
+		UpstreamModel:          resolution.OutboundModel,
+		UpstreamEndpointFamily: resolution.TargetEndpointFamily,
+		TargetMatchMode:        resolution.TargetMatchMode,
 	}
 }
 
@@ -1039,11 +1190,32 @@ func (s *Service) AccountManualTestOptionsWithTotal(ctx context.Context, account
 	}
 	source := account.ModeSource()
 	eligible := []TestOptionRow{}
+	// known 覆盖全部目录行（含不满足测试形态的行）：目录里已有的模型由其目录
+	// 行决定资格（audio 行整体排除等），不得因账户声明而合成空协议行绕开。
+	known := map[string]bool{}
 	for _, row := range catalogRows {
+		known[row.Model] = true
 		if IsAccountManualTestModel(TestCatalogItem{Model: row.Model, Mode: row.Mode, SupportedAPIProtocols: row.SupportedAPIProtocols}, source) {
 			eligible = append(eligible, row)
 		}
 	}
+	// 账户/草稿 exact 支持项（含目录外自定义模型）并入候选：目录是字典不是
+	// 门禁（自定义模型与模型映射设计 §3/§5.4）。与目录行同名时以目录行为准
+	// （目录行携带真实 mode/协议，请求形态按目录能力收敛）；目录外名合成空
+	// 协议行，形态由账户声明集推导。prefix 模式不是具体模型，不进入候选。
+	pinned := []string{}
+	for _, name := range ExactSupportedModelNames(source.SupportedModels) {
+		if known[name] {
+			continue
+		}
+		if !IsAccountManualTestModel(TestCatalogItem{Model: name}, source) {
+			continue
+		}
+		known[name] = true
+		pinned = append(pinned, name)
+		eligible = append(eligible, TestOptionRow{Provider: account.ProviderCode, Model: name})
+	}
+	optionQuery.PinnedIDs = pinned
 	options, total := MergeTestOptionRowsWithTotal(eligible, optionQuery)
 	cache := map[string]*TestCatalogItem{}
 	resolved := []ManualTestOption{}
@@ -1074,6 +1246,7 @@ func (a *ManualTestContext) ModeSource() ManualTestModeSource {
 		ProtocolVersion:           a.ProtocolVersion,
 		HealthCheckEndpointMode:   a.HealthCheckEndpointMode,
 		SupportedEndpointModes:    a.SupportedEndpointModes,
+		SupportedModels:           a.SupportedModels,
 		ModelMappings:             a.ModelMappings,
 	}
 }
@@ -1145,17 +1318,25 @@ func MergeTestOptionRowsWithTotal(rows []TestOptionRow, query ManualTestOptionsQ
 		}
 		return strings.Compare(leftRow.Provider, rightRow.Provider) < 0
 	})
+	// pinned（账户/草稿 exact 支持项）参与排序与 keyword 过滤，但不受 limit
+	// 截断：账户已声明的模型即使排在目录尾部也必须可见，且不占用目录名额。
+	pinned := map[string]bool{}
+	for _, id := range query.PinnedIDs {
+		pinned[id] = true
+	}
 	visible := map[string]bool{}
 	for id := range selected {
 		visible[id] = true
 	}
 	admitted := 0
 	for _, model := range order {
-		if visible[model] || admitted >= query.Limit {
+		if visible[model] || (admitted >= query.Limit && !pinned[model]) {
 			continue
 		}
 		visible[model] = true
-		admitted++
+		if !pinned[model] {
+			admitted++
+		}
 	}
 	options := []MergedTestOption{}
 	for _, model := range order {
@@ -1218,7 +1399,16 @@ func (s *Service) AccountManualTestModelCapabilities(ctx context.Context, accoun
 		return nil, err
 	}
 	source := account.ModeSource()
-	if item == nil || !IsAccountManualTestModel(*item, source) {
+	if item == nil {
+		// 目录外 exact 支持项（自定义模型）：目录是字典不是门禁（自定义模型与
+		// 模型映射设计 §3/§5.4），账户已声明即允许人工测试；名字能力未知，按
+		// 账户声明形态推导测试形态。
+		if !source.supportsExactSupportedModel(model) {
+			return nil, &accountscore.ValidationError{Message: fmt.Sprintf("模型不在当前账户供应商可用目录中：%s", model)}
+		}
+		item = &TestCatalogItem{Model: model}
+	}
+	if !IsAccountManualTestModel(*item, source) {
 		return nil, &accountscore.ValidationError{Message: fmt.Sprintf("模型不在当前账户供应商可用目录中：%s", model)}
 	}
 	modes, err := s.manualTestEndpointModesForTargetModel(ctx, source, *item, map[string]*TestCatalogItem{})
@@ -1289,6 +1479,13 @@ func (s *Service) manualTestEndpointModesForTargetModel(ctx context.Context, sou
 				loaded, err := s.FindTestCatalogItem(ctx, source.ProviderCode, mapping.UpstreamModel)
 				if err != nil {
 					return nil, err
+				}
+				if loaded == nil && (source.supportsExactSupportedModel(mapping.UpstreamModel) ||
+					mapping.TargetMatchMode == accountscore.SupportMatchModePrefix) {
+					// 映射目标是目录外 exact 支持项（自定义模型）或账户声明的 prefix
+					// 支持项（已按请求后缀替换为具体名）：目标已声明即可测，目录缺失
+					// 不阻断（自定义模型与模型映射设计 §3/§5.4）。
+					loaded = &TestCatalogItem{Model: mapping.UpstreamModel}
 				}
 				cache[mapping.UpstreamModel] = loaded
 				upstream = loaded
@@ -1406,6 +1603,13 @@ func HasEnabledTestModelMapping(mappings []accountscore.ModelMapping, model stri
 			continue
 		}
 		if mapping.SourceModel == model {
+			return true
+		}
+		if testMappingSourceMatchMode(mapping) != accountscore.SupportMatchModePrefix {
+			continue
+		}
+		body, ok := testMappingPrefixBody(mapping.SourceModel)
+		if ok && strings.HasPrefix(model, body) && len(model) > len(body) {
 			return true
 		}
 	}

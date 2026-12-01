@@ -129,7 +129,9 @@ export interface AccountProtocolChoiceOption {
 }
 
 export function accountProtocolFaceLabel(face: AccountProtocolFace): string {
-  return face.label.trim() || faceLookup(CHAT_PROTOCOL_FACE_LABELS, face.code) || face.code
+  // 已知协议面以本地全名表为准，服务端 label 只用于未知 code：即使投影回退
+  // 短名（如 Chat），用户可见协议名仍必须是协议全名（2026-12-01 裁决）。
+  return faceLookup(CHAT_PROTOCOL_FACE_LABELS, face.code) ?? (face.label.trim() || face.code)
 }
 
 /**

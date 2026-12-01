@@ -321,7 +321,7 @@ describe('allowedEndpointModesFor：chat 域允许集 = 投影 chat modes ∩ �
     ])
   })
 
-  it('deepseek / glm / xai / gemini OpenAI Chat：对话族内按投影词表收敛（2026-12-01 放宽批后 deepseek / glm 双面，xai 单面）', () => {
+  it('deepseek / glm / xai / gemini OpenAI Chat：对话族内按投影词表收敛（2026-12-01 放宽批 + 后补 xAI 取证批后 deepseek / glm / xai 双面，Gemini OpenAI Chat 单面）', () => {
     const deepseekAllowed = allowedEndpointModesFor({ capabilityDomain: 'chat', profile: deepseekProfile })
     expect(deepseekAllowed).toEqual(['chat_json', 'chat_sse', 'responses_json', 'responses_sse'])
     expect(deepseekAllowed).not.toContain('images_json')
@@ -333,7 +333,12 @@ describe('allowedEndpointModesFor：chat 域允许集 = 投影 chat modes ∩ �
       'responses_json',
       'responses_sse'
     ])
-    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: xaiProfile })).toEqual(['chat_json', 'chat_sse'])
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: xaiProfile })).toEqual([
+      'chat_json',
+      'chat_sse',
+      'responses_json',
+      'responses_sse'
+    ])
     expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: geminiOpenAIChatProfile })).toEqual([
       'chat_json',
       'chat_sse'
@@ -405,9 +410,9 @@ describe('defaultEndpointModesForCapabilityDomain：默认集按域收窄', () =
     }
   })
 
-  it('chat 域默认集：词表只有 Chat 对的供应商（xai / Gemini OpenAI Chat）落基础对话对；放宽批后的火山方舟 / qwen 为 Chat + Responses', () => {
+  it('chat 域默认集：xai / 火山方舟 / qwen 为 Chat + Responses；Gemini OpenAI Chat 落基础对话对', () => {
     expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: xaiProfile }))
-      .toEqual(['chat_json', 'chat_sse'])
+      .toEqual(['chat_json', 'chat_sse', 'responses_json', 'responses_sse'])
     expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: geminiOpenAIChatProfile }))
       .toEqual(['chat_json', 'chat_sse'])
     expect(defaultEndpointModesForCapabilityDomain({ capabilityDomain: 'chat', profile: volcengineProfile }))

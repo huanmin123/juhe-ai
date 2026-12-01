@@ -45,8 +45,9 @@ describe('accountProtocolFaceLabel：协议全名', () => {
     expect(accountProtocolFaceLabel(face('generate_content'))).toBe('Gemini GenerateContent')
   })
 
-  it('投影 label 优先且去空白；未知 code 原样返回', () => {
-    expect(accountProtocolFaceLabel(face('chat_completions', ' Chat Completions '))).toBe('Chat Completions')
+  it('已知 code 强制本地全名；未知 code 用投影 label 并去空白', () => {
+    expect(accountProtocolFaceLabel(face('chat_completions', ' Chat '))).toBe('Chat Completions')
+    expect(accountProtocolFaceLabel(face('custom_face', ' 自定义 '))).toBe('自定义')
     expect(accountProtocolFaceLabel(face('custom_face'))).toBe('custom_face')
   })
 })

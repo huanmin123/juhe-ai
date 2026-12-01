@@ -126,7 +126,8 @@ type BusinessForeignKeySpec struct {
 // （承接 preset 声明的全部面），非 NULL = 账户级 mode 收窄到该面
 // （chat_completions / responses / messages / generate_content）。同批
 // registry 词表收窄：xai_openai_v1 全词表仅去 responses 对（非 chat lane
-// 不变）、deepseek_openai_v1 收窄为 chat 对。不删列、不迁数据，
+// 不变，该收窄已于 2026-12-01 后补取证批撤销）、deepseek_openai_v1 收窄为
+// chat 对。不删列、不迁数据，
 // 旧二进制把 NULL 读作全部面，向前兼容。
 // v31 (business-postgres-gateway-v31) revision 41 账户协议单选：一个账户
 // 恰好一个协议——accounts.protocol_face 改 NOT NULL，CHECK 放宽为 4 个

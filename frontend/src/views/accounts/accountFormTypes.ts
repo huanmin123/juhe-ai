@@ -31,7 +31,7 @@ export interface AccountFormModel {
   /**
    * 账户协议（chat_completions/responses/messages/generate_content）：一个账户恰好
    * 一个协议，chat 域必填（2026-12-01 用户裁决，无「全部面」）。仅创建载荷提交，
-   * 编辑不可变，PATCH 永不携带；非 chat 域恒空串。
+   * 编辑不可变，PATCH 永不携带；非 chat 域表单取域名，保存载荷不提交。
    */
   protocolFace: string
   groupId?: string

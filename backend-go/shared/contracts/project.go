@@ -147,7 +147,9 @@ const ArchitectureVersion = "go-projects-v1"
 // account-level face lock (chat_completions / responses / messages /
 // generate_content; NULL = all faces declared by the preset). In the same
 // release the deepseek_openai_v1 vocabulary narrows to the chat pair, while
-// xai_openai_v1 drops only the responses pair (non-chat lanes unchanged).
+// xai_openai_v1 drops only the responses pair (non-chat lanes unchanged);
+// the xai narrowing was revoked on 2026-12-01 (official xai-sdk-ts covers
+// the Responses API), see connector_registry.go.
 // Additive only: no column drops and no data migration; old binaries
 // read NULL as unlocked.
 // Revision 41 is the account single-protocol convergence

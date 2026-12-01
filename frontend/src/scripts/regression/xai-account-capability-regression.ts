@@ -25,12 +25,12 @@ assert.equal(XAI_PROVIDER.defaultProtocolProfileId, 'xai_openai_v1')
 const profile = XAI_PROVIDER.protocolProfiles[0]
 assert(profile, 'xAI 投影档案应包含 OpenAI v1')
 assert.equal(profile.protocolFamily, 'openai', 'xAI 档案协议族应为 OpenAI')
-// 2026-12-01 官方文档放宽批：Responses 面按官方文档证据放宽到 deepseek/qwen/火山/GLM，
-// xai 因 docs.x.ai 未取证维持单面（registry protocolFacesByPreset 只有 chat_completions），
-// 默认集因此只有 Chat 对；后续取证支持时改 registry 一行放宽并同步本断言。
+// 2026-12-01 后补 xAI 取证批：官方 xai-sdk-ts 已覆盖 Responses API
+// （client.responses.create / stream / 按 ID 检索），registry 面声明表与
+// 词表均恢复 Responses，默认集因此为 chat+responses 四值。
 assert.deepEqual(
   defaultEndpointModesForAccount({ provider: XAI_PROVIDER, profile }),
-  ['chat_json', 'chat_sse']
+  ['chat_json', 'chat_sse', 'responses_json', 'responses_sse']
 )
 // 图像域账户不声明 endpoint modes：能力归域由投影 connectorUsage 判定，
 // chat 声明集不得包含 images_json（五域退役后声明面仅 chat 域）。

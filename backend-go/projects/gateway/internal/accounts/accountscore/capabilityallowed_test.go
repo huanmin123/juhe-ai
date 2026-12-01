@@ -62,10 +62,10 @@ func TestAllowedEndpointModesIntersectsWithWriteVocabulary(t *testing.T) {
 		{name: "qwen audio 无 audio_speech", domain: "audio", providerCode: "qwen", preset: contracts.PresetQwenDashScope, want: []string{"audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel"}},
 
 		// 矩阵内组合。v2 向量/重排拆分（2026-11-21 定案）：chat 域允许集 =
-		// 13 值锚集 ∩ 词表（openai 族 gpt 为 chat×2+responses×2；2026-11-30
-		// 协议面批 xai/deepseek 收窄为 chat 对，embeddings_json/rerank_json
-		// 移入独立两域）；images_json / audio_transcription_json /
-		// realtime_session 移出对话域。
+		// 13 值锚集 ∩ 词表（openai 族 gpt/xai 为 chat×2+responses×2；2026-11-30
+		// 协议面批 deepseek 曾收窄为 chat 对，2026-12-01 放宽批回四值；
+		// embeddings_json/rerank_json 移入独立两域）；images_json /
+		// audio_transcription_json / realtime_session 移出对话域。
 		{name: "gpt chat 恰为对话两对（v2 移出 embeddings）", domain: "chat", providerCode: "gpt", preset: contracts.PresetGPTOpenAIV1,
 			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "gpt embedding 单值（v2 矩阵开通）", domain: "embedding", providerCode: "gpt", preset: contracts.PresetGPTOpenAIV1,
@@ -84,8 +84,8 @@ func TestAllowedEndpointModesIntersectsWithWriteVocabulary(t *testing.T) {
 			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "xai video 矩阵内", domain: "video", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
 			want: []string{"video_create", "video_get", "video_content", "video_cancel"}},
-		{name: "xai chat 矩阵内（2026-11-30 收窄为 chat 对）", domain: "chat", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
-			want: []string{"chat_json", "chat_sse"}},
+		{name: "xai chat 矩阵内（2026-12-01 后补取证含 responses 对）", domain: "chat", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
+			want: []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}},
 		{name: "xai embedding 矩阵拒绝", domain: "embedding", providerCode: "xai", preset: contracts.PresetXAIOpenAIV1,
 			want: []string{}},
 		{name: "gemini openai-chat chat 矩阵内（仅 Chat 对，向量走 native embed_content）", domain: "chat", providerCode: "gemini", preset: contracts.PresetGeminiOpenAIChatV1Beta,

@@ -65,7 +65,7 @@ func TestW2NormalizeManualTestOptionsQuery(t *testing.T) {
 }
 
 func TestW2RuntimeEndpointModeNormalizers(t *testing.T) {
-	context := endpointModeDefaultContext{providerCode: "gpt", 
+	context := endpointModeDefaultContext{providerCode: "gpt",
 		protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion}
 
 	t.Run("anthropic 过滤未知并回退默认", func(t *testing.T) {
@@ -145,6 +145,8 @@ func TestW2ResolveTestAccountModelMapping(t *testing.T) {
 			// 已退役组合：responses→chat_completions 行存在也不再解析。
 			{SourceModel: "m5", SourceEndpointFamily: "responses", UpstreamModel: "u5", UpstreamEndpointFamily: "chat_completions", Enabled: boolPtr(true)},
 			{SourceModel: "m6", SourceEndpointFamily: "messages", UpstreamModel: "u6", UpstreamEndpointFamily: "messages", Enabled: boolPtr(true)},
+			{SourceModel: "prefix-*", SourceMatchMode: "prefix", SourceEndpointFamily: "chat_completions", UpstreamModel: "target-*", UpstreamEndpointFamily: "chat_completions"},
+			{SourceModel: "fixed-*", SourceMatchMode: "prefix", SourceEndpointFamily: "chat_completions", UpstreamModel: "fixed-target", UpstreamEndpointFamily: "chat_completions"},
 		},
 	}
 	if got := resolveTestAccountModelMapping(source, "", "chat_completions"); got != nil {
@@ -174,6 +176,16 @@ func TestW2ResolveTestAccountModelMapping(t *testing.T) {
 	resolved := resolveTestAccountModelMapping(source, "m1", "chat_completions")
 	if resolved == nil || resolved.UpstreamModel != "u1" || resolved.UpstreamEndpointFamily != "chat_completions" {
 		t.Fatalf("正常解析不一致：%v", resolved)
+	}
+	prefixResolved := resolveTestAccountModelMapping(source, "prefix-video", "chat_completions")
+	if prefixResolved == nil || prefixResolved.UpstreamModel != "target-video" ||
+		prefixResolved.TargetMatchMode != "prefix" {
+		t.Fatalf("prefix 源/目标后缀替换不一致：%v", prefixResolved)
+	}
+	fixedResolved := resolveTestAccountModelMapping(source, "fixed-video", "chat_completions")
+	if fixedResolved == nil || fixedResolved.UpstreamModel != "fixed-target" ||
+		fixedResolved.TargetMatchMode != "exact" {
+		t.Fatalf("prefix 源→exact 目标不一致：%v", fixedResolved)
 	}
 	// gemini 的 openai chat 档案不支持 messages 源。
 	geminiChat := manualTestModeSource{ProviderCode: geminiProviderCode,

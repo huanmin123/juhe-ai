@@ -395,7 +395,7 @@ const batchDisableConfirmLoading = ref(false)
 const route = useRoute()
 const { isManagementView, scopedSystemAccountId } = useScopedMenuView()
 
-// 当前能力域（M2 域拆分）：来自 route.meta.capabilityDomain，四域路由共用本视图；
+// 当前能力域（M2 域拆分）：来自 route.meta.capabilityDomain，六域路由共用本视图；
 // 兜底 'chat' 只防异常挂载，正常路由八条路径全部携带 meta。
 const capabilityDomain = computed<AccountCapabilityDomain>(() => {
   const value = route.meta.capabilityDomain

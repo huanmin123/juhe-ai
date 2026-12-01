@@ -51,6 +51,17 @@ func (h *testDB) seedModel(t *testing.T, accountID, name string) string {
 	return modelID
 }
 
+// seedMapping 写入一条账户入口映射；targetModelID 必须是同账户支持项 ID。
+func (h *testDB) seedMapping(t *testing.T, accountID, source, sourceMode, sourceFamily, connectionID, targetModelID, targetFamily string, enabled int) {
+	t.Helper()
+	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("account_entry_mappings")+` (
+	    id, account_id, source_model, source_match_mode, source_endpoint_family,
+	    target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at
+	  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		"mapping-"+source, accountID, source, sourceMode, sourceFamily,
+		connectionID, targetModelID, targetFamily, enabled, nowMillisText(), nowMillisText())
+}
+
 // seedProbeConnection 写入账户的探针连接面（health-check 优先语义下的唯一
 // 连接行）并声明 endpoint modes，同时补齐账户 health_check_connection_id。
 func (h *testDB) seedProbeConnection(t *testing.T, accountID, preset, baseURL string, modes ...string) string {
@@ -562,5 +573,88 @@ func TestLoadProbeViewConnectionSurface(t *testing.T) {
 	}
 	if !view.NormalizeEndpointModes[accountprobe.ModeChatJSON] || !view.NormalizeEndpointModes[accountprobe.ModeChatSSE] {
 		t.Fatalf("endpoint modes=%v（必须来自 account_endpoint_modes）", view.NormalizeEndpointModes)
+	}
+}
+
+// TestLoadProbeViewCarriesEnabledModelMappings 锁定保存账户探针视图装载
+// account_entry_mappings：启用行按目标支持项反解出上游名与匹配模式，停用行
+// 不得进入视图（2026-12-01 映射执行链修复：人工测试/探针必须与网关运行时同口径应用映射）。
+func TestLoadProbeViewCarriesEnabledModelMappings(t *testing.T) {
+	h := openTestDBPostgres(t)
+	h.seedPoolAccount(t, "acc-map")
+	exactTargetID := h.seedModel(t, "acc-map", "gpt-target")
+	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("account_supported_models")+` (account_id, id, upstream_model, match_mode, created_at) VALUES (?, ?, ?, 'prefix', ?)`),
+		"acc-map", "model-prefix-target", "wan3.0-*", nowMillisText())
+	h.seedMapping(t, "acc-map", "alias-exact", "exact", "chat_completions", "conn-acc-map", exactTargetID, "chat_completions", 1)
+	h.seedMapping(t, "acc-map", "company-*", "prefix", "chat_completions", "conn-acc-map", "model-prefix-target", "chat_completions", 1)
+	h.seedMapping(t, "acc-map", "disabled-alias", "exact", "chat_completions", "conn-acc-map", exactTargetID, "chat_completions", 0)
+
+	view, err := h.store.LoadProbeView(context.Background(), accountquality.ProbeRequest{
+		AccountID: "acc-map", GroupID: "group-1", SystemAccountID: "sys-1", Full: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view == nil {
+		t.Fatal("view 不得为空")
+	}
+	if len(view.ModelMappings) != 2 {
+		t.Fatalf("启用映射应装载 2 条，实际 %+v", view.ModelMappings)
+	}
+	bySource := map[string]accountprobe.ModelMapping{}
+	for _, mapping := range view.ModelMappings {
+		bySource[mapping.SourceModel] = mapping
+	}
+	exactMapping, ok := bySource["alias-exact"]
+	if !ok || exactMapping.UpstreamModel != "gpt-target" ||
+		exactMapping.SourceMatchMode != "exact" || exactMapping.TargetMatchMode != "exact" ||
+		exactMapping.UpstreamEndpointFamily != "chat_completions" {
+		t.Fatalf("exact 映射=%+v", view.ModelMappings)
+	}
+	prefixMapping, ok := bySource["company-*"]
+	if !ok || prefixMapping.UpstreamModel != "wan3.0-*" ||
+		prefixMapping.SourceMatchMode != "prefix" || prefixMapping.TargetMatchMode != "prefix" {
+		t.Fatalf("prefix 映射=%+v", view.ModelMappings)
+	}
+	if _, ok := bySource["disabled-alias"]; ok {
+		t.Fatalf("停用映射不得装载: %+v", view.ModelMappings)
+	}
+}
+
+// TestLoadAccountForGroupAuthorizedInstanceMappings 锁定授权实例走来源账户的
+// 映射装载（与网关选项上下文 COALESCE(source_accounts.id, accounts.id) 同口径）。
+func TestLoadAccountForGroupAuthorizedInstanceMappings(t *testing.T) {
+	h := openTestDBPostgres(t)
+	h.seedPoolAccount(t, "acc-src")
+	targetID := h.seedModel(t, "acc-src", "src-target")
+	h.seedMapping(t, "acc-src", "src-alias", "exact", "chat_completions", "conn-acc-src", targetID, "chat_completions", 1)
+	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("resource_authorizations")+` (
+	    id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id,
+	    scope, status, created_by, created_at, updated_at
+	  ) VALUES ('authz-1', 'account', 'acc-src', 'sys-1', 'sys-1', 'use', 'active', 'sys-1', ?, ?)`),
+		nowMillisText(), nowMillisText())
+	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("accounts")+` (
+	    id, system_account_id, name, account_type, status, schedulable, vendor_code,
+	    connection_driver_code, health_check_endpoint_mode, credentials_encrypted,
+	    authorization_instance_authorization_id, authorization_instance_source_account_id,
+	    authorization_instance_owner_system_account_id, created_at, updated_at
+	  ) VALUES ('acc-inst', 'sys-1', '授权实例', 'api_key', 'active', 1, 'gpt', 'gpt', 'chat_json', ?, 'authz-1', 'acc-src', 'sys-1', ?, ?)`),
+		h.sealCredentials(t, map[string]any{"api_key": "sk-instance"}), nowMillisText(), nowMillisText())
+	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("group_accounts")+` (group_id, system_account_id, account_id, enabled, created_at, updated_at) VALUES ('group-1', 'sys-1', 'acc-inst', 1, ?, ?)`),
+		nowMillisText(), nowMillisText())
+
+	candidate, err := h.store.LoadAccountForGroup(context.Background(), "group-1", "acc-inst", "sys-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if candidate == nil {
+		t.Fatal("授权实例候选不得为空")
+	}
+	if candidate.CredentialSourceAccountID != "acc-src" {
+		t.Fatalf("凭据来源=%q", candidate.CredentialSourceAccountID)
+	}
+	if len(candidate.ModelMappings) != 1 || candidate.ModelMappings[0].SourceModel != "src-alias" ||
+		candidate.ModelMappings[0].UpstreamModel != "src-target" {
+		t.Fatalf("授权实例必须装载来源账户映射: %+v", candidate.ModelMappings)
 	}
 }

@@ -97,15 +97,15 @@ func TestConnectorRegistryComboCounts(t *testing.T) {
 }
 
 // TestConnectorRegistryModeComboCounts 断言 chat 域单 mode 组合在 2026-12-01
-// 官方文档放宽批后的 57 条与按 driver 计数：deepseek_openai chat+responses
+// 官方文档放宽批后的 59 条与按 driver 计数：deepseek_openai chat+responses
 // 4（+anthropic 2 = deepseek 6）、anthropic 3+2=5、glm 4+2=6、minimax 0+7=7、
 // volcengine ark 4+openspeech 0+anthropic 3=7、qwen 4+anthropic 2=6；
-// xai 因 docs.x.ai 未取证维持 2、gpt/moonshot/gemini 不变。
+// xai 在后补取证批回四值、gpt/moonshot/gemini 不变。
 // 并复核每条 chat mode combo 都来自同一份 AllowedModes 推导。
 func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	modeCombos := AllowedEndpointModeCombos()
-	if len(modeCombos) != 57 {
-		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 57", len(modeCombos))
+	if len(modeCombos) != 59 {
+		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 59", len(modeCombos))
 	}
 	for _, modeCombo := range modeCombos {
 		if modeCombo.Domain != DomainChat {
@@ -115,7 +115,7 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	counts := ModeComboDriverCounts()
 	expected := map[string]int{
 		DriverGPT:        4,
-		DriverXAI:        2,
+		DriverXAI:        4,
 		DriverDeepSeek:   6,
 		DriverAnthropic:  5,
 		DriverGemini:     8,
@@ -133,7 +133,7 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 			t.Errorf("driver %q 单 mode 组合数 = %d, want %d", driver, counts[driver], want)
 		}
 	}
-	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 57；
+	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 59；
 	// 五域组合不展开（连接组合清单 37 条，五域 lane 只作域探测形态集）。
 	chatModeKeys := make(map[string]struct{}, len(modeCombos))
 	for _, modeCombo := range modeCombos {
@@ -153,8 +153,8 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 		}
 		sum += len(modes)
 	}
-	if sum != 57 {
-		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 57", sum)
+	if sum != 59 {
+		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 59", sum)
 	}
 }
 
@@ -354,9 +354,9 @@ func TestPresetAuthStrategies(t *testing.T) {
 }
 
 // TestDriverNarrowingRules 断言收窄规则：glm OpenAI、deepseek/glm anthropic、
-// deepseek OpenAI 面（chat 对）收窄，xai OpenAI 面仅去 responses 对（非 chat
-// lane 不变），官方 anthropic 与 gemini native 保持完整词表；账户类型维度已
-// 删除，收窄只由 preset 决定。
+// deepseek OpenAI 面（chat 对）收窄，xai 无独立窄词表（官方 xai-sdk-ts 覆盖
+// Responses API 后回退宽词表），官方 anthropic 与 gemini native 保持完整词表；
+// 账户类型维度已删除，收窄只由 preset 决定。
 func TestDriverNarrowingRules(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -366,7 +366,7 @@ func TestDriverNarrowingRules(t *testing.T) {
 		{"glm general OpenAI 收窄", PresetGLMGeneralOpenAIV1, glmOpenAINarrowedVocabulary},
 		{"deepseek anthropic 收窄", PresetDeepSeekAnthropicV1, messagesOnlyVocabulary},
 		{"glm coding anthropic 收窄", PresetGLMCodingAnthropicV1, messagesOnlyVocabulary},
-		{"xai OpenAI 面 responses 对收窄", PresetXAIOpenAIV1, xaiOpenAINarrowedVocabulary},
+		{"xai OpenAI 无独立窄表（官方 Responses API 覆盖后回宽）", PresetXAIOpenAIV1, openAIVocabulary},
 		{"deepseek OpenAI 面官方放宽（chat+responses）", PresetDeepSeekOpenAIV1, deepseekOpenAIVocabulary},
 		{"官方 anthropic 完整词表", PresetAnthropicV1, anthropicVocabulary},
 		{"gemini native 完整词表", PresetGeminiNativeV1Beta, geminiNativeVocabulary},
@@ -411,7 +411,7 @@ func TestAllowedModesIntersections(t *testing.T) {
 		{"ark chat 交集（2026-12-01 官方放宽 responses 对）", DomainChat, PresetVolcengineArk, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"glm general chat 交集（2026-12-01 官方放宽 responses 对）", DomainChat, PresetGLMGeneralOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"gpt chat 交集", DomainChat, PresetGPTOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
-		{"xai chat 交集（docs.x.ai 未取证，维持单面）", DomainChat, PresetXAIOpenAIV1, []string{ModeChatJSON, ModeChatSSE}},
+		{"xai chat 交集（2026-12-01 后补取证含 responses 对）", DomainChat, PresetXAIOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"deepseek OpenAI chat 交集（2026-12-01 官方放宽 responses 对）", DomainChat, PresetDeepSeekOpenAIV1, []string{ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE}},
 		{"xai image lane 不受 chat 收窄影响（2026-10-31 实测出图）", DomainImage, PresetXAIOpenAIV1, []string{ModeImagesJSON}},
 		{"xai video lane 不受 chat 收窄影响", DomainVideo, PresetXAIOpenAIV1, []string{ModeVideoCreate, ModeVideoGet, ModeVideoContent, ModeVideoCancel}},
@@ -438,7 +438,7 @@ func TestAllowedModesIntersections(t *testing.T) {
 
 // TestProtocolFaceDeclarations 锁定 chat 域协议面声明表与面词表：面不是协议族，
 // 面锁定只收窄 mode；2026-12-01 官方文档放宽批后 Responses 面按官方文档
-// 覆盖 deepseek/qwen/ark/glm（xai 因未取证维持单面）。
+// 覆盖 deepseek/qwen/ark/glm，同日后补 xAI 取证批覆盖 xai。
 func TestProtocolFaceDeclarations(t *testing.T) {
 	expected := map[string][]string{
 		PresetGPTOpenAIV1:            {ProtocolFaceChatCompletions, ProtocolFaceResponses},
@@ -448,7 +448,7 @@ func TestProtocolFaceDeclarations(t *testing.T) {
 		PresetGLMCodingAnthropicV1:   {ProtocolFaceMessages},
 		PresetAnthropicV1:            {ProtocolFaceMessages},
 		PresetAnthropicOpenAIV1:      {ProtocolFaceChatCompletions},
-		PresetXAIOpenAIV1:            {ProtocolFaceChatCompletions},
+		PresetXAIOpenAIV1:            {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 		PresetDeepSeekOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 		PresetGLMGeneralOpenAIV1:     {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 		PresetGeminiOpenAIChatV1Beta: {ProtocolFaceChatCompletions},
@@ -489,9 +489,6 @@ func TestProtocolFaceDeclarations(t *testing.T) {
 		}
 	}
 	// 未声明/未知面必须 fail closed。
-	if IsDeclaredProtocolFace(PresetXAIOpenAIV1, ProtocolFaceResponses) {
-		t.Fatal("xai_openai_v1 不得声明 Responses 面（docs.x.ai 未取证，维持单面，T266 跟踪）")
-	}
 	if IsDeclaredProtocolFace(PresetGeminiOpenAIChatV1Beta, ProtocolFaceResponses) {
 		t.Fatal("gemini_openai_chat 不得声明 Responses 面（官方兼容层无 Responses，正面证据）")
 	}
@@ -548,6 +545,7 @@ func TestProtocolFaceDeclarations(t *testing.T) {
 			ModeInteractionsJSON, ModeInteractionsSSE,
 		}},
 		{PresetXAIOpenAIV1, ProtocolFaceChatCompletions, []string{ModeChatJSON, ModeChatSSE}},
+		{PresetXAIOpenAIV1, ProtocolFaceResponses, []string{ModeResponsesJSON, ModeResponsesSSE}},
 		{PresetGPTOpenAIV1, ProtocolFaceMessages, nil},
 		{PresetGPTOpenAIV1, ProtocolFaceVideo, nil},
 	}
@@ -560,7 +558,7 @@ func TestProtocolFaceDeclarations(t *testing.T) {
 		}
 	}
 	// 单面档案：面的能力集恒等于 preset 的 AllowedModes 全集。
-	for _, preset := range []string{PresetAnthropicV1, PresetGeminiNativeV1Beta, PresetXAIOpenAIV1, PresetDeepSeekAnthropicV1} {
+	for _, preset := range []string{PresetAnthropicV1, PresetGeminiNativeV1Beta, PresetDeepSeekAnthropicV1} {
 		faces := protocolFacesByPreset[preset]
 		if len(faces) != 1 {
 			t.Fatalf("preset %q 应为单面档案, got %v", preset, faces)
@@ -613,8 +611,9 @@ func TestProtocolFaceDeclarations(t *testing.T) {
 	}
 	if got := ProtocolFacesForPresetDomain(PresetXAIOpenAIV1, DomainChat); !slices.Equal(got, []ProtocolFace{
 		{Code: ProtocolFaceChatCompletions, Label: "Chat Completions"},
+		{Code: ProtocolFaceResponses, Label: "Responses"},
 	}) {
-		t.Errorf("xai chat 面 = %v, want [Chat]", got)
+		t.Errorf("xai chat 面 = %v, want [Chat Responses]", got)
 	}
 	domainFaces := map[string]ProtocolFace{
 		DomainVideo:     {Code: DomainVideo, Label: "视频"},
@@ -705,8 +704,8 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 	if err := json.Unmarshal([]byte(registryCanonicalJSON), &elements); err != nil {
 		t.Fatalf("canonical JSON 反序列化失败: %v", err)
 	}
-	if len(elements) != 57 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 57", len(elements))
+	if len(elements) != 59 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 59", len(elements))
 	}
 	checked := make(map[string]int, 15)
 	for _, element := range elements {
@@ -761,7 +760,7 @@ func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 }
 
 // TestRegistryFingerprint 断言 fingerprint 稳定、64 位小写 hex，
-// 且 canonical JSON 为 57 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
+// 且 canonical JSON 为 59 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
 // 输出 JSON null。
 func TestRegistryFingerprint(t *testing.T) {
 	first := RegistryFingerprint()
@@ -775,10 +774,11 @@ func TestRegistryFingerprint(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
 		t.Fatalf("fingerprint 不是 64 位小写 hex: %q", first)
 	}
-	// 2026-12-01 官方文档放宽批（10 driver / 20 preset / 37 组合 /
-	// 57 mode 组合）后的钉值。registry tuple、词表、模板或 default_base_url
-	// 任何变化都必须同次重算本值并同步设计文档，不得只改期望值放行。
-	const expectedFingerprint = "2e5160da63423e432549cd98b0e46424b3cfe0657ff1c1769b349e4caf07edd7"
+	// 2026-12-01 官方文档放宽批 + 后补 xAI 取证批（10 driver / 20 preset /
+	// 37 组合 / 59 mode 组合）后的钉值。registry tuple、词表、模板或
+	// default_base_url 任何变化都必须同次重算本值并同步设计文档，不得只改
+	// 期望值放行。
+	const expectedFingerprint = "b5310c41db9eeaca8e15569f589afcf24f478d8dae7188258fe5a708951267d4"
 	if first != expectedFingerprint {
 		t.Fatalf("RegistryFingerprint() = %q, want %q", first, expectedFingerprint)
 	}
@@ -792,8 +792,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	if strings.Contains(registryCanonicalJSON, ", ") || strings.Contains(registryCanonicalJSON, ": ") {
 		t.Fatalf("canonical JSON 的结构分隔符后含空格，违反紧凑分隔要求")
 	}
-	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 57 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 57", got)
+	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 59 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 59", got)
 	}
 	// 十家真实厂商均有 vendor，删除 generic_http 后 canonical JSON 不得再出现 vendor null。
 	if strings.Contains(registryCanonicalJSON, `"vendor":null`) {
@@ -808,8 +808,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	// defaultBaseUrl 是标量尾字段：每元素恰一次且其后不得再有任何字段（设计
 	// :56/:81；不能按 } 切分——模板值含 {id}/{model} 占位符，故用正则断言尾位；
 	// generic 三 preset 输出 null，逐值精确断言见 TestPresetDefaultBaseURLs）。
-	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 57 {
-		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 57", got)
+	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 59 {
+		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 59", got)
 	}
 	if trailingFieldPattern.MatchString(registryCanonicalJSON) {
 		t.Fatalf("canonical JSON 存在 defaultBaseUrl 之后仍有字段或元素未以 defaultBaseUrl 收尾")

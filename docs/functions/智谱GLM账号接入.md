@@ -63,7 +63,7 @@ type ProviderProtocolProfileId = 'profile_glm_general_openai_v1' | 'profile_glm_
 - `base_url` 默认按协议族填充，允许用户修改为同协议的代理地址或专属部署地址，但必须继续通过 SSRF 防护和对应协议 base URL 校验。
 - 端点形态由 registry 自动派生：`openai` 协议族 chat 域播种 `chat_json` / `chat_sse`；`anthropic` 协议族播种 `messages_json` / `messages_sse`，不默认启用 `message_token_counting`。创建 / 编辑不接受 `supported_endpoint_modes` 或 `endpointModes` 显式覆盖。
 - GLM 账号不保存账户级客户端兼容开关；Codex / Claude Code 等客户端画像仍由网关内部识别。
-- 编辑允许切换协议族；服务端按 `(vendor=glm, domain, protocolFamily)` 重算 preset、连接行与端点形态，但不会迁移既有分组、授权实例或历史统计归属，用户需自行确认模型与调度兼容性。
+- 编辑不允许切换协议族或协议面（均不可变，换协议请新建账户）；Base URL 可编辑，服务端按库中行 `(vendor=glm, domain, protocolFamily, protocolFace)` 重算 preset、连接行与端点形态，但不会迁移既有分组、授权实例或历史统计归属，用户需自行确认模型与调度兼容性。
 - GLM 账户不显示 OAuth 字段；OAuth 账户、刷新任务与设置键已于 2026-11-30 全量退场。
 - 通用 GLM OpenAI 账户只具备 Chat Completions 请求能力（视频 / 音频域按 registry 能力另计）；Anthropic 账户只具备 Anthropic v1 Messages 请求能力，不承接 Codex Responses。原有的 Responses -> Chat bridge 已随 2026-11-07 跨协议映射退役删除。
 - Coding Plan Key 与平台其他 API Key 不通用；如果用户把通用 API Key 与 Coding Plan Base URL 混配，可能无法使用 Coding 套餐额度，应通过表单提示和测试结果提示区分。

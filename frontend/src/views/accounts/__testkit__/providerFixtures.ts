@@ -102,8 +102,9 @@ const GEMINI_NATIVE_MODES: AccountSupportedEndpointMode[] = [
   'interactions_sse'
 ]
 
-// registry 面声明表的夹具镜像（chat 域，2026-12-01 官方文档放宽批后：xai / gemini OpenAI
-// Chat 单面，gpt / deepseek / glm / qwen / 火山方舟 / Kimi 双面）；五域连接器不声明账户级面。
+// registry 面声明表的夹具镜像（chat 域，2026-12-01 官方文档放宽批 + 后补 xAI
+// 取证批后：gemini OpenAI Chat 单面，gpt / xai / deepseek / glm / qwen / 火山方舟 /
+// Kimi 双面）；五域连接器不声明账户级面。
 const FACE_CHAT: ConnectorProtocolFace = { code: 'chat_completions', label: 'Chat Completions' }
 const FACE_RESPONSES: ConnectorProtocolFace = { code: 'responses', label: 'Responses' }
 const FACE_MESSAGES: ConnectorProtocolFace = { code: 'messages', label: 'Messages' }
@@ -147,8 +148,8 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         defaultProtocolProfile: true,
         protocolFamily: 'openai',
         domains: ['chat', 'video', 'image'],
-        chatEndpointModes: CHAT_PAIR,
-        protocolFaces: [FACE_CHAT],
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
         defaultBaseUrl: 'https://api.x.ai/v1'
       })
     ]

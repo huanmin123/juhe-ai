@@ -941,8 +941,9 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 		// supportedModels v2 对象数组（自定义模型与模型映射设计 §11.2）：73b1cb8b1
 		// 把管理写面统一为 {model, matchMode} 对象形态（创建/更新链经
 		// normalizeSupportedModelItemsInput 只收对象），草稿测试通道漏迁仍收
-		// 字符串数组导致对象载荷 400（小缺陷收口）；草稿链只消费模型名，
-		// matchMode 在此不透传，字符串数组按退役形态拒绝。
+		// 字符串数组导致对象载荷 400（小缺陷收口）；草稿链保留完整名字列表
+		//（exact + prefix，prefix 供映射目标校验），matchMode 不透传；人工测试
+		// 候选由 ExactSupportedModelNames 只取 exact 项。字符串数组按退役形态拒绝。
 		models := []string{}
 		for _, item := range list {
 			object, ok := item.(map[string]any)
@@ -1157,7 +1158,11 @@ func (v *AccountForTestView) manualContext() *ManualTestContext {
 		// 判定测试方式，不再依赖声明集词面）。
 		CapabilityDomain:       v.item.CapabilityDomain,
 		SupportedEndpointModes: v.modeSource.SupportedEndpointModes,
-		ModelMappings:          v.modeSource.ModelMappings,
+		// exact 支持项（含目录外自定义模型）随 modeSource 透传：POST /test 的
+		// 模型校验取「供应商目录可测模型 ∪ 账户 exact 支持项」（自定义模型与
+		// 模型映射设计 §3/§5.4）。
+		SupportedModels: v.modeSource.SupportedModels,
+		ModelMappings:   v.modeSource.ModelMappings,
 	}
 }
 
@@ -1241,6 +1246,7 @@ func manualTestCapabilitiesContextFromDraft(draft *TestDraftSnapshot) *ManualTes
 		HealthCheckEndpointMode:   draft.HealthCheckEndpointMode,
 		CapabilityDomain:          capabilityDomain,
 		SupportedEndpointModes:    modes,
+		SupportedModels:           accountstest.ExactSupportedModelNames(draft.SupportedModels),
 		ModelMappings:             draft.ModelMappings,
 	}
 }
@@ -1428,21 +1434,12 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	if healthCheckModel != "" && !containsString(supportedModels, healthCheckModel) {
 		return nil, &ValidationError{Message: "账户检查模型必须属于账户支持模型"}
 	}
-	// resolveHealthCheckEndpointMode (images needs catalog evidence).
+	// resolveHealthCheckEndpointMode（images 证据仅模型测试需要，见下）.
 	var endpointModeValue *string
 	if mode := strings.TrimSpace(input.HealthCheckEndpointMode); mode != "" {
 		endpointModeValue = &mode
 	} else if !connectionTest {
 		return nil, &ValidationError{Message: "账户健康检查请求形态不能为空"}
-	}
-	var modelSupportsImages *bool
-	if endpointModeValue != nil && *endpointModeValue == "images_json" {
-		item, err := s.findTestCatalogItem(ctx, input.ProviderCode, healthCheckModel)
-		if err != nil {
-			return nil, err
-		}
-		supported := item != nil && containsString(item.SupportedAPIProtocols, "images")
-		modelSupportsImages = &supported
 	}
 	// 显式健康检查形态的成员校验集：chat 入参域按凭据声明集（既有语义，含
 	// 空串缺省经播种推导的分支）；入参为退役五域时声明集剥键恒空，改用域
@@ -1452,12 +1449,33 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	if draftDomain != capabilitydomain.DomainChat {
 		modeVocabulary = capabilitydomain.LaneModesForDomain(draftDomain)
 	}
+	var modelSupportsImages *bool
+	if endpointModeValue != nil && *endpointModeValue == "images_json" {
+		if connectionTest {
+			// 连接测试不调用模型（AI账户检查模型与人工测试设计 §5/§14）：显式
+			// images_json 只作为图像域 lane 的连通性落库形态，按域 lane 词表
+			// 校验，不再要求检查模型命中目录 images 协议——目录是字典不是门禁，
+			// 账户声明的目录外图像模型同样必须能发起连接测试。
+			if !containsString(modeVocabulary, "images_json") {
+				return nil, &ValidationError{Message: "账户健康检查请求形态 images_json 未启用"}
+			}
+			supported := true
+			modelSupportsImages = &supported
+		} else {
+			item, err := s.findTestCatalogItem(ctx, input.ProviderCode, healthCheckModel)
+			if err != nil {
+				return nil, err
+			}
+			supported := item != nil && containsString(item.SupportedAPIProtocols, "images")
+			modelSupportsImages = &supported
+		}
+	}
 	// 退役五域连接草稿省略形态：直接落域常量默认（与前端
 	// defaultHealthCheckEndpointModeForCapabilityDomain 同值）——声明集派生
 	// 不再适用（凭据不落声明键，空集派生恒报「无可用请求形态」），也不进
-	// images_json 目录证据分支（连接测试不做模型能力校验）。显式提交的形态
-	// 仍走 resolveHealthCheckEndpointMode（域 lane 词表校验 + images 目录证据
-	// 既有语义）。
+	// images_json 证据分支（连接测试不做模型能力校验）。显式提交的形态仍走
+	// resolveHealthCheckEndpointMode：连接测试按域 lane 词表校验 images_json，
+	// 模型测试才要求目录 images 证据。
 	healthCheckEndpointMode := ""
 	if endpointModeValue != nil || draftDomain == capabilitydomain.DomainChat {
 		healthCheckEndpointMode, err = resolveHealthCheckEndpointMode(endpointModeValue, input.ProviderCode, protocol.profileID, modeVocabulary, modelSupportsImages)
@@ -1473,6 +1491,12 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	mappings = append(mappings, input.ModelMappings...)
 	if err := assertMappingUpstreamsAllowed(mappings, supportedModels); err != nil {
 		return nil, err
+	}
+	// 草稿信封同时保留 v27 目标键与旧 upstream 镜像：worker 新版本按目标键
+	// 解析，滚动升级中尚未更新的旧 worker 仍能读到映射（自定义模型与模型映射
+	// 设计 §6.1 的目标支持项引用语义不变）。
+	for index := range mappings {
+		mappings[index] = normalizeModelMappingForWrite(mappings[index])
 	}
 
 	// 草稿不再做声明兼容断言（原 assertDraftEndpointModesCompatible /

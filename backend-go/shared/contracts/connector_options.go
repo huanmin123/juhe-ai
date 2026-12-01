@@ -38,7 +38,7 @@
 //   - protocolProfileId 投影 preset code：registry 的连接预设即协议档案
 //     （绑定协议面与 operation templates）。目标创建载荷使用 protocolFamily +
 //     baseUrl，历史 provider_protocol_profile_id 命名空间不再作为创建输入。
-//   - chat 域 endpointModeCombos 复用 AllowedEndpointModeCombos（57 条 chat
+//   - chat 域 endpointModeCombos 复用 AllowedEndpointModeCombos（59 条 chat
 //     域单 mode 组合）按连接器过滤；五域（image/audio/video/embedding/
 //     rerank）显式空数组（不展开 mode，五域退役设计 §3）。
 //   - protocolFaces 投影账户级可选协议面：chat 域取自 registry 面声明表，
@@ -228,7 +228,7 @@ func validateConnectorDefaultPresets() {
 // 兼容层旧文案中的 OpenAI / Anthropic 字样同批移除。
 var connectorPresetDisplayNames = map[string]string{
 	PresetGPTOpenAIV1:            "Chat Completions / Responses",
-	PresetXAIOpenAIV1:            "Chat Completions",
+	PresetXAIOpenAIV1:            "Chat Completions / Responses",
 	PresetDeepSeekOpenAIV1:       "Chat Completions / Responses",
 	PresetDeepSeekAnthropicV1:    "Messages",
 	PresetAnthropicV1:            "Messages",
@@ -577,7 +577,7 @@ func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 }
 
 // connectorEndpointModesFor 返回连接器在指定域的 endpoint mode 组合：chat 域
-// 复用 AllowedEndpointModeCombos（57 条 chat 单 mode 组合）按连接器
+// 复用 AllowedEndpointModeCombos（59 条 chat 单 mode 组合）按连接器
 // (driver, preset) 过滤；五域显式空数组（不展开 mode，五域退役设计 §3）。
 func connectorEndpointModesFor(record connectorOptionRecord, domain string) []string {
 	if domain != DomainChat {

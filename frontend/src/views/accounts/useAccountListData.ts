@@ -69,7 +69,7 @@ const defaultAccountsPageState = (): AccountsPageState => ({
 })
 
 export function useAccountListData(options: UseAccountListDataOptions) {
-  // 页状态缓存 key 显式包含能力域：四域路由共用本视图，跨域的筛选/分页/排序互不串写。
+  // 页状态缓存 key 显式包含能力域：六域路由共用本视图，跨域的筛选/分页/排序互不串写。
   // 八条域路由按 path 强制重建组件实例，key 在每次挂载时随当前域固定。
   const capabilityDomain = options.capabilityDomain
   const pageStateCache = usePageStateCache<AccountsPageState>(`accounts:${capabilityDomain.value}`, defaultAccountsPageState, { version: 8 })

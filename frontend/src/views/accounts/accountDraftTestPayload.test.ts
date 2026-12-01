@@ -77,7 +77,7 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
     expect(payload.credentials.api_key).toBe('sk-stored')
   })
 
-  it('api_key：载荷 supportedModels 按 test-dispatch 契约发 exact 支持项对象数组', () => {
+  it('api_key：载荷 supportedModels 携带完整支持项对象数组（prefix 由后端候选过滤）', () => {
     const form = apiKeyDraftForm(['sk-stored'])
     form.supportedModels = [
       { model: 'gpt-5.6-sol', matchMode: 'exact' },
@@ -92,7 +92,12 @@ describe('buildAccountDraftTestPayload 已存明文回填', () => {
       form,
       providers: providers
     })
-    expect(payload.supportedModels).toEqual([{ model: 'gpt-5.6-sol', matchMode: 'exact' }])
+    // 映射目标可能引用 prefix 支持项，草稿载荷必须完整携带才能通过后端目标断言；
+    // 人工测试候选在服务端只取 exact 项。
+    expect(payload.supportedModels).toEqual([
+      { model: 'gpt-5.6-sol', matchMode: 'exact' },
+      { model: 'grok-image-*', matchMode: 'prefix' }
+    ])
   })
 
 

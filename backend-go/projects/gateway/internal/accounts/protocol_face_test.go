@@ -117,15 +117,16 @@ func TestProtocolFaceCreateLocksEndpointModes(t *testing.T) {
 	env.seedProviderAndDefaultGroup(t, adminID)
 
 	cases := []struct {
-		name      string
-		face      string
-		wantFace  string
-		wantModes []string
+		name           string
+		face           string
+		wantFace       string
+		wantModes      []string
+		wantHealthMode string
 	}{
-		{"pf-default", "", "chat_completions", []string{"chat_json", "chat_sse"}},
-		{"pf-responses", "responses", "responses", []string{"responses_json", "responses_sse"}},
+		{"pf-default", "", "chat_completions", []string{"chat_json", "chat_sse"}, "chat_sse"},
+		{"pf-responses", "responses", "responses", []string{"responses_json", "responses_sse"}, "responses_sse"},
 		// 大小写与空白归一化后落词表原值。
-		{"pf-chat", "  Chat_Completions ", "chat_completions", []string{"chat_json", "chat_sse"}},
+		{"pf-chat", "  Chat_Completions ", "chat_completions", []string{"chat_json", "chat_sse"}, "chat_sse"},
 	}
 	for _, testCase := range cases {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
@@ -142,6 +143,9 @@ func TestProtocolFaceCreateLocksEndpointModes(t *testing.T) {
 			t.Fatalf("%s accounts.protocol_face = %q, want %q", testCase.name, got, testCase.wantFace)
 		}
 		assertProtocolFaceModes(t, protocolFaceStoredModes(t, env, id), testCase.wantModes)
+		if got := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, id); got != testCase.wantHealthMode {
+			t.Fatalf("%s health_check_endpoint_mode = %q, want %q", testCase.name, got, testCase.wantHealthMode)
+		}
 
 		// 详情读面：协议恒回显字符串。
 		code, detail := env.do(t, http.MethodGet, "/__aisys__/api/accounts/"+id, "")
@@ -186,6 +190,31 @@ func TestProtocolFaceDeepSeekMessagesResolution(t *testing.T) {
 		t.Fatalf("deepseek messages protocol_face = %q, want messages", face)
 	}
 	assertProtocolFaceModes(t, protocolFaceStoredModes(t, env, id), []string{"messages_json", "messages_sse"})
+	if mode := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, id); mode != "messages_sse" {
+		t.Fatalf("deepseek messages health_check_endpoint_mode = %q, want messages_sse", mode)
+	}
+}
+
+// TestProtocolFaceXAIResponsesHealthCheckMode 锁定 xAI Responses 新建账户的
+// 检查形态按面取流式：领域默认 chat_sse 不在面集合内时不得落 responses_json。
+func TestProtocolFaceXAIResponsesHealthCheckMode(t *testing.T) {
+	env := newTestEnv(t)
+	adminID := env.login(t, "root", "root-pass", "super_admin")
+	env.seedProviderAndDefaultGroup(t, adminID)
+	env.seedVendor(t, "xai")
+
+	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
+		protocolFaceCreateBody(t, "pf-xai-responses", "xai", "openai", "responses", "https://api.x.ai/v1", "", "grok-2"))
+	if code != http.StatusCreated {
+		t.Fatalf("xai responses create: %d %v", code, payload)
+	}
+	id := dataMap(t, payload)["id"].(string)
+	if face := env.queryCell(t, `SELECT COALESCE(protocol_face, '') FROM accounts WHERE id = ?`, id); face != "responses" {
+		t.Fatalf("xai responses protocol_face = %q, want responses", face)
+	}
+	if mode := env.queryCell(t, `SELECT health_check_endpoint_mode FROM accounts WHERE id = ?`, id); mode != "responses_sse" {
+		t.Fatalf("xai responses health_check_endpoint_mode = %q, want responses_sse", mode)
+	}
 }
 
 // TestProtocolFaceAbsentDefaultsToFirstDeclaredFace 锁定缺省协议 = preset 首个
@@ -277,7 +306,6 @@ func TestProtocolFaceInvalidRejected(t *testing.T) {
 		{"pf-bogus", "gpt", "openai", "bogus", "https://api.openai.com/v1", "", "gpt-4o-mini"},
 		{"pf-gpt-messages", "gpt", "", "messages", "https://api.openai.com/v1", "", "gpt-4o-mini"},
 		{"pf-family-conflict", "gpt", "anthropic", "responses", "https://api.openai.com/v1", "", "gpt-4o-mini"},
-		{"pf-xai-responses", "xai", "", "responses", "https://api.x.ai/v1", "", "grok-2"},
 		{"pf-nonchat", "volcengine", "", "chat_completions", "", "image", "volc-img"},
 	}
 	for _, testCase := range cases {
@@ -412,10 +440,10 @@ func TestProtocolFaceCredentialPatchKeepsShadow(t *testing.T) {
 }
 
 // TestResolveCreateConnectionRelaxedPresets 钉住 2026-12-01 协议面放宽批的
-// 纯函数解析面：4 家既有 preset 的 Responses 面与 5 个新 preset 的 face→
-// family→preset 唯一解析 + mode 集收窄（数据全部来自 contracts 面声明表，
-// init 已校验 face modes ⊆ AllowedModes；本测试只钉解析结果不复制第二份
-// 收窄表）。xai responses 无官方证据未声明，fail-closed 拒绝。
+// 纯函数解析面：5 家既有 preset 的 Responses 面（deepseek/qwen/volcengine/
+// glm/xai）与 5 个新 preset 的 face→family→preset 唯一解析 + mode 集收窄
+// （数据全部来自 contracts 面声明表，init 已校验 face modes ⊆ AllowedModes；
+// 本测试只钉解析结果不复制第二份收窄表）。
 func TestResolveCreateConnectionRelaxedPresets(t *testing.T) {
 	chatPair := []string{"chat_json", "chat_sse"}
 	cases := []struct {
@@ -440,6 +468,9 @@ func TestResolveCreateConnectionRelaxedPresets(t *testing.T) {
 		{name: "glm responses（origin 特判链）", driver: "glm", family: "openai", face: "responses",
 			wantPreset: "glm_general_openai_v1", wantModes: []string{"responses_json", "responses_sse"},
 			wantBaseURL: "https://open.bigmodel.cn/api/paas/v4", wantFaceKeep: "responses"},
+		{name: "xai responses（官方 xai-sdk-ts 覆盖）", driver: "xai", family: "openai", face: "responses",
+			wantPreset: "xai_openai_v1", wantModes: []string{"responses_json", "responses_sse"},
+			wantBaseURL: "https://api.x.ai/v1", wantFaceKeep: "responses"},
 		{name: "anthropic OpenAI 兼容层 chat（Bearer）", driver: "anthropic", family: "openai", face: "chat_completions",
 			wantPreset: "anthropic_openai_v1", wantModes: []string{"chat_json", "chat_sse"},
 			wantBaseURL: "https://api.anthropic.com/v1", wantFaceKeep: "chat_completions"},
@@ -522,10 +553,10 @@ func TestResolveCreateConnectionRelaxedPresets(t *testing.T) {
 		t.Fatal("五域提交非域名面应拒绝")
 	}
 
-	// fail-closed：xai responses 未声明面（官方无证据，T266 出海复核后随
-	// registry 一行放宽）。
-	if _, err := resolveCreateConnection(accountscore.CapabilityDomainChat, "xai", "openai", "responses", ""); err == nil {
-		t.Fatal("xai responses 面应拒绝（未声明）")
+	// fail-closed：gemini OpenAI Chat 未声明 Responses 面（官方兼容层无
+	// Responses，正面证据），未声明面必须拒绝。
+	if _, err := resolveCreateConnection(accountscore.CapabilityDomainChat, "gemini", "openai", "responses", ""); err == nil {
+		t.Fatal("gemini OpenAI Chat responses 面应拒绝（未声明）")
 	}
 }
 

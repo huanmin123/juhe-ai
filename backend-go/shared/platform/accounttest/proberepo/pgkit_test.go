@@ -264,6 +264,21 @@ CREATE TABLE IF NOT EXISTS juhe_business.account_supported_models (
   updated_at text NOT NULL DEFAULT '',
   PRIMARY KEY (account_id, id)
 );
+CREATE TABLE IF NOT EXISTS juhe_business.account_entry_mappings (
+  id text NOT NULL,
+  account_id text NOT NULL,
+  source_model text NOT NULL,
+  source_match_mode text NOT NULL DEFAULT 'exact',
+  source_endpoint_family text NOT NULL,
+  target_connection_id text NOT NULL,
+  target_supported_model_id text NOT NULL,
+  target_endpoint_family text NOT NULL,
+  enabled integer NOT NULL DEFAULT 1,
+  created_at text NOT NULL,
+  updated_at text NOT NULL,
+  PRIMARY KEY (id),
+  UNIQUE (account_id, source_model, source_endpoint_family)
+);
 CREATE TABLE IF NOT EXISTS juhe_business.groups (
   id text PRIMARY KEY,
   system_account_id text NOT NULL,

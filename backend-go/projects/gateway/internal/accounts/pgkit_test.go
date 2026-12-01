@@ -164,10 +164,9 @@ const accountsPGFixtureSchema = `
       system_account_id text NOT NULL,
       vendor_code text,
       connection_driver_code text,
-      -- revision 40 加法列（账户协议面选择改造）：NULL=全部面/五域。
-      -- 夹具保持可空（原始插入行缺协议；生产形状由 maintenance fresh DDL 与
-      -- rev41 PG 用例断言 NOT NULL），值域与 revision 41 同为九值（4 个对话
-      -- 协议面 + 5 个域名面）。
+      -- revision 40 过渡列（账户协议面选择改造）：夹具保持可空仅为裸插入
+      -- 容错（原始插入行缺协议），生产形状自 revision 41 起 NOT NULL；值域与
+      -- revision 41 同为九值（4 个对话协议面 + 5 个域名面）。
       protocol_face text CHECK (protocol_face IS NULL OR protocol_face IN ('chat_completions','responses','messages','generate_content','video','audio','image','embedding','rerank')),
       oauth_type text,
       name text NOT NULL,

@@ -299,6 +299,7 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
     providerProtocolProfileId: '',
     connectionPresetCode: '',
     protocolFamily: 'openai',
+    protocolFace: '',
     baseUrl: '',
     clientCompatibility: 'openai_standard',
     supportedEndpointModes: ['chat_json'],
@@ -320,6 +321,7 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
         providerProtocolProfileId: VOLCENGINE_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'volcengine_ark',
         protocolFamily: 'openai',
+        protocolFace: 'chat_completions',
         baseUrl: volcengineDefinition.baseUrl,
         clientCompatibility: 'openai_standard',
         supportedEndpointModes: [],
@@ -330,6 +332,33 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
     expect(form.protocolFamily).toBe('openai')
     expect(form.providerProtocolProfileId).toBe(VOLCENGINE_OPENAI_V1_PROFILE_ID)
     expect(form.baseUrl).toBe(volcengineDefinition.baseUrl)
+  })
+
+  it('definition 补全出档案时回填默认首面，不覆盖用户已选面', async () => {
+    const resolvedDefaults = (): ProviderDefaultState => ({
+      ...initialDefaults,
+      protocolFace: 'chat_completions',
+      supportedEndpointModes: ['chat_json']
+    })
+    const form: ProviderDefaultState = { ...initialDefaults, supportedEndpointModes: [] }
+    await applyProviderDefinitionDefaultsAfterLoad({
+      ensureDefinition: async () => volcengineDefinition,
+      form,
+      initialDefaults,
+      isCurrent: () => true,
+      resolvedDefaults
+    })
+    expect(form.protocolFace).toBe('chat_completions')
+
+    const touchedForm: ProviderDefaultState = { ...initialDefaults, protocolFace: 'responses', supportedEndpointModes: [] }
+    await applyProviderDefinitionDefaultsAfterLoad({
+      ensureDefinition: async () => volcengineDefinition,
+      form: touchedForm,
+      initialDefaults,
+      isCurrent: () => true,
+      resolvedDefaults
+    })
+    expect(touchedForm.protocolFace).toBe('responses')
   })
 
   it('重试后仍为空且 isCurrent 成立：上抛错误而非静默返回', async () => {

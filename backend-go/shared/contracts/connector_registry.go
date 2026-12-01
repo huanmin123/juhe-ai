@@ -16,9 +16,13 @@
 //     preset；同批 OAuth 退场与账户类型维度删除批（PLAN-20261130T030430596Z）
 //     删除全部 OAuth 连接行与 `glm_coding_openai_v1`，连接组合收敛为 32；
 //     2026-11-30 账户协议面选择改造批（PLAN-20261130T145141056129Z）新增
-//     面声明表，xai_openai_v1 / deepseek_openai_v1 的 Responses 面退役
-//     （deepseek_openai_v1 词表收窄为 chat 对；xai_openai_v1 全词表仅去
-//     responses 对、非 chat lane 不变），chat 域单 mode 组合收敛为 35
+//     面声明表，xai_openai_v1 / deepseek_openai_v1 的 Responses 面曾退役
+//     （各自移除 responses 对；xai 非 chat lane 不变，deepseek 收敛为
+//     chat 对），chat 域单 mode 组合收敛为 35；2026-12-01
+//     官方文档放宽批按官方文档恢复 deepseek 等厂商的 Responses 面，单 mode
+//     组合 35→57；同日后补 xAI 取证批（官方 xai-sdk-ts 已覆盖 Responses
+//     API：client.responses.create / stream / 按 ID 检索）恢复
+//     xai_openai_v1 的 Responses 面，单 mode 组合 57→59
 //     （派生计数由本文件单一来源生成）；
 //   - §1（:95）的公共协议面 upstream operation template 清单（OpenAI 16 条、Anthropic 2 条、Gemini native 8 条）；
 //   - §2.2 的域 lane（chat 13、embedding 1、rerank 1、video 4、audio 7、
@@ -27,7 +31,7 @@
 //     （qwen 两项、OpenAI 族一项）；volcengine ark 标准 /api/v3/embeddings
 //     对其现役向量行不可用，词表不扩。
 //
-// 37 连接组合与 57 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
+// 37 连接组合与 59 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
 // 收窄规则推导，禁止另建第二份手写清单互相对账（设计 §1.1「计数来源和阻断
 // 规则」）。
 //
@@ -473,22 +477,9 @@ var (
 		ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE,
 	}
 
-	// xaiOpenAINarrowedVocabulary：xai_openai_v1 的收窄词表（同批）。只在
-	// openAIVocabulary 基础上去掉 responses 对——xai 矩阵开通 video/image
-	// （2026-10-31 实测出图），chat 域 Responses 退役不得波及非 chat lane
-	// （与 glmOpenAINarrowedVocabulary 保留非 chat lane 的先例同口径）。
-	// 实测支持 Responses 后在 presetVocabulary 换回 openAIVocabulary 并同步
-	// 面声明表。
-	xaiOpenAINarrowedVocabulary = func() []string {
-		narrowed := make([]string, 0, len(openAIVocabulary))
-		for _, mode := range openAIVocabulary {
-			if mode == ModeResponsesJSON || mode == ModeResponsesSSE {
-				continue
-			}
-			narrowed = append(narrowed, mode)
-		}
-		return narrowed
-	}()
+	// xai_openai_v1 不再有独立窄词表：官方 TypeScript SDK（xai-sdk-ts）已
+	// 明确覆盖 Responses API（client.responses.create、stream: true、
+	// store/按 ID 检索），2026-12-01 后补取证批回退到 openAIVocabulary。
 )
 
 // ---------------------------------------------------------------------------
@@ -993,7 +984,7 @@ var connectorComboRows = []connectorComboRow{
 }
 
 // ---------------------------------------------------------------------------
-// 派生数据（37 连接组合与 57 chat 域单 mode 组合的唯一来源）
+// 派生数据（37 连接组合与 59 chat 域单 mode 组合的唯一来源）
 // ---------------------------------------------------------------------------
 
 // ConnectorCombo 是一个允许的连接组合（driver × preset × domain）。
@@ -1016,7 +1007,7 @@ type ConnectorCombo struct {
 
 // EndpointModeCombo 是 ConnectorCombo 的单 mode 展开：一个连接组合允许的每个
 // endpoint mode 各一条。2026-11-21 五域退役批起只展开 chat 域连接组合
-// （声明面收窄为 chat 域，57 条）；五域连接组合保留在 ConnectorCombo 清单，
+// （声明面收窄为 chat 域，59 条）；五域连接组合保留在 ConnectorCombo 清单，
 // 其探测形态集见 capabilityDomainLanes 五域 lane。
 type EndpointModeCombo struct {
 	// Driver/Vendor/Preset/Surface/ProtocolFamily/Domain 语义与 ConnectorCombo 相同。
@@ -1045,7 +1036,7 @@ var (
 var (
 	// connectorCombos 是 37 条允许连接组合的排序稳定清单。
 	connectorCombos = buildConnectorCombos()
-	// endpointModeCombos 是 57 条 chat 域单 mode 组合的排序稳定清单
+	// endpointModeCombos 是 59 条 chat 域单 mode 组合的排序稳定清单
 	//（五域退役批起声明面仅 chat 域）。
 	endpointModeCombos = buildEndpointModeCombos()
 	// connectorComboIndex 是三元组判定索引。
@@ -1325,7 +1316,7 @@ func IsAllowedProtocolFamily(driver, domain, family string) bool {
 // （设计 §2.2：AllowedModes = DomainLane(capability_domain) ∩ PresetVocabulary(preset)）。
 // OAuth 退场后不再有账户类型维度；收窄只按 preset 的窄词表：
 // glm_general_openai_v1、deepseek_anthropic_v1、glm_coding_anthropic_v1、
-// xai_openai_v1、deepseek_openai_v1。
+// deepseek_openai_v1（xai_openai_v1 已随 2026-12-01 后补取证批回退宽词表）。
 func presetVocabulary(preset string) map[string]struct{} {
 	record, ok := connectorPresetRecordIndex[preset]
 	if !ok {
@@ -1337,8 +1328,6 @@ func presetVocabulary(preset string) map[string]struct{} {
 		vocabulary = glmOpenAINarrowedVocabulary
 	case PresetDeepSeekAnthropicV1, PresetGLMCodingAnthropicV1:
 		vocabulary = messagesOnlyVocabulary
-	case PresetXAIOpenAIV1:
-		vocabulary = xaiOpenAINarrowedVocabulary
 	case PresetDeepSeekOpenAIV1:
 		vocabulary = deepseekOpenAIVocabulary
 	}
@@ -1464,10 +1453,12 @@ func ProtocolFaceDomain(face string) string {
 }
 
 // protocolFacesByPreset 是 chat 域 preset 的有序面声明表（preset → 面）。
-// 顺序即创建表单下拉顺序（按声明顺序逐项，首项为账户缺省协议）。2026-12-01 官方文档放宽批：Responses 面按官方文档证据放宽到
-// deepseek/qwen/火山/GLM（xai 因 docs.x.ai 未取证维持单面，T266 跟踪）；
-// Anthropic 官方 OpenAI SDK 兼容层以独立 preset（anthropic_openai_v1）承载
-// chat 面。面 ∈ 词表由编译期校验保证（validateProtocolFaceDeclarations）。
+// 顺序即创建表单下拉顺序（按声明顺序逐项，首项为账户缺省协议）。2026-12-01
+// 官方文档放宽批：Responses 面按官方文档证据放宽到 deepseek/qwen/火山/GLM；
+// 同日后补 xAI 取证批按官方 xai-sdk-ts 的 Responses API 覆盖（create /
+// stream / 按 ID 检索）放宽 xai。Anthropic 官方 OpenAI SDK 兼容层以独立
+// preset（anthropic_openai_v1）承载 chat 面。面 ∈ 词表由编译期校验保证
+// （validateProtocolFaceDeclarations）。
 var protocolFacesByPreset = map[string][]string{
 	PresetGPTOpenAIV1:            {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 	PresetMoonshotOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
@@ -1476,7 +1467,7 @@ var protocolFacesByPreset = map[string][]string{
 	PresetGLMCodingAnthropicV1:   {ProtocolFaceMessages},
 	PresetAnthropicV1:            {ProtocolFaceMessages},
 	PresetAnthropicOpenAIV1:      {ProtocolFaceChatCompletions},
-	PresetXAIOpenAIV1:            {ProtocolFaceChatCompletions},
+	PresetXAIOpenAIV1:            {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 	PresetDeepSeekOpenAIV1:       {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 	PresetGLMGeneralOpenAIV1:     {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 	PresetGeminiOpenAIChatV1Beta: {ProtocolFaceChatCompletions},
@@ -1669,7 +1660,7 @@ func AllowedConnectorCombos() []ConnectorCombo {
 	return connectorCombos
 }
 
-// AllowedEndpointModeCombos 返回全部 57 个 chat 域单 mode 组合，
+// AllowedEndpointModeCombos 返回全部 59 个 chat 域单 mode 组合，
 // 按 connectorCombos 同一排序规则追加 mode 字典序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedEndpointModeCombos() []EndpointModeCombo {
@@ -1698,7 +1689,7 @@ func ComboDriverCounts() map[string]int {
 	return counts
 }
 
-// ModeComboDriverCounts 返回 57 条 chat 域单 mode 组合按 driver 的计数。
+// ModeComboDriverCounts 返回 59 条 chat 域单 mode 组合按 driver 的计数。
 func ModeComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(endpointModeCombos))
 	for _, combo := range endpointModeCombos {
@@ -1708,7 +1699,7 @@ func ModeComboDriverCounts() map[string]int {
 }
 
 // RegistryFingerprint 返回 registry 的 SHA-256 指纹（64 位小写 hex）。
-// 计算方式（设计 §1.1 :56）：对 57 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
+// 计算方式（设计 §1.1 :56）：对 59 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
 // 原始 bytes 计算 SHA-256；数组元素按 ASCII 字典序排序；每个元素字段顺序固定为
 // driver、vendor、preset、surface、protocolFamily、domain、mode、
 // allowedBaseSuffixes、operationTemplates、defaultBaseUrl；surface 为空时输出

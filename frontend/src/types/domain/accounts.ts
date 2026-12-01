@@ -362,7 +362,7 @@ export interface AccountSummary {
   protocolVersion?: string
   /** 协议族单选（列表/详情只读展示；缺省时前端可按档案身份从连接器投影反查）。 */
   protocolFamily?: AccountProtocolFamily
-  /** 账户协议（chat_completions/responses/messages/generate_content；chat 域非空，五域空）：身份协议文案唯一来源。 */
+  /** 账户协议（chat_completions/responses/messages/generate_content；九值恒回显，五域为域名）：身份协议文案唯一来源。 */
   protocolFace?: string
   /** 能力域（草稿测试摘要等内存投影携带；缺省视作对话域）。 */
   capabilityDomain?: AccountCapabilityDomain
@@ -485,7 +485,7 @@ export interface AccountListItem {
   protocolVersion?: string
   /** 协议族单选（列表/详情只读展示；缺省时前端可按档案身份从连接器投影反查）。 */
   protocolFamily?: AccountProtocolFamily
-  /** 账户协议（chat_completions/responses/messages/generate_content；chat 域非空，五域空）：身份协议文案唯一来源。 */
+  /** 账户协议（chat_completions/responses/messages/generate_content；九值恒回显，五域为域名）：身份协议文案唯一来源。 */
   protocolFace?: string
   name: string
   notes?: string

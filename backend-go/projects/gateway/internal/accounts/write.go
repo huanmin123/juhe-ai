@@ -307,6 +307,12 @@ func deriveConnectionHealthCheckTrio(vendorCode, domain string, connection resol
 	if enabledModes[preferred] {
 		return preset, preferred, model
 	}
+	// 选中面的流式形态优先（AI账户检查模型与人工测试设计「流式优先」）：
+	// 非 Chat 面的域默认 chat_sse 不在集合内时，不能让字典序把
+	// responses_json / messages_json / generate_content_json 顶到检查形态。
+	if faceSSE := contracts.ProtocolFaceSSEMode(connection.protocolFace); faceSSE != "" && enabledModes[faceSSE] {
+		return preset, faceSSE, model
+	}
 	// chat 域模型测试账户的检查形态必须是真实对话生成形态
 	// （validateModelTestHealthEndpointMode 硬门）。连通性探测规格里的
 	// embed_content / count_tokens 只用于连接探测，不能作为检查形态；在

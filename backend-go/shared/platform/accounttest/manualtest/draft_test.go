@@ -87,3 +87,47 @@ func TestNormalizeDraftSnapshotCarriesOnlyEnabledModelMappings(t *testing.T) {
 		t.Fatalf("enabled mapping=%+v", mapping)
 	}
 }
+
+// TestNormalizeDraftSnapshotCarriesV27ModelMappings 锁定 v27 草稿信封
+// （targetSupportedModel/targetEndpointFamily/sourceMatchMode）的解析：网关
+// 只写目标键，worker 必须回退读取并按目标名末尾星归一目标模式。
+func TestNormalizeDraftSnapshotCarriesV27ModelMappings(t *testing.T) {
+	record := validDraftRecord()
+	record["modelMappings"] = []any{
+		map[string]any{
+			"sourceModel": "alias-*", "sourceMatchMode": "prefix",
+			"sourceEndpointFamily": "chat_completions",
+			"targetSupportedModel": "target-*", "targetEndpointFamily": "chat_completions",
+			"enabled": true,
+		},
+		map[string]any{
+			"sourceModel": "exact-alias", "sourceEndpointFamily": "chat_completions",
+			"targetSupportedModel": "exact-target", "targetEndpointFamily": "chat_completions",
+		},
+		map[string]any{
+			"sourceModel": "disabled-*", "sourceMatchMode": "prefix",
+			"sourceEndpointFamily": "chat_completions",
+			"targetSupportedModel": "ignored-*", "targetEndpointFamily": "chat_completions",
+			"enabled": false,
+		},
+	}
+	draft := normalizeDraftSnapshot(record)
+	if draft == nil || len(draft.ModelMappings) != 2 {
+		t.Fatalf("model mappings=%+v", draft)
+	}
+	prefixMapping := draft.ModelMappings[0]
+	if prefixMapping.SourceModel != "alias-*" ||
+		prefixMapping.SourceMatchMode != "prefix" ||
+		prefixMapping.UpstreamModel != "target-*" ||
+		prefixMapping.UpstreamEndpointFamily != "chat_completions" ||
+		prefixMapping.TargetMatchMode != "prefix" {
+		t.Fatalf("v27 prefix mapping=%+v", prefixMapping)
+	}
+	exactMapping := draft.ModelMappings[1]
+	if exactMapping.SourceModel != "exact-alias" ||
+		exactMapping.SourceMatchMode != "exact" ||
+		exactMapping.UpstreamModel != "exact-target" ||
+		exactMapping.TargetMatchMode != "exact" {
+		t.Fatalf("v27 exact mapping=%+v", exactMapping)
+	}
+}

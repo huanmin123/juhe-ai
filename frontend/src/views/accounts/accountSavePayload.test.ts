@@ -392,7 +392,7 @@ describe('账户协议创建载荷（protocolFace）', () => {
     expect(protocolFacePayload('gpt', 'gpt_openai_v1', 'responses').protocolFace).toBe('responses')
   })
 
-  it('单面档案同样携带 protocolFace（xai 恒 chat_completions）', () => {
+  it('显式 protocolFace 原样提交（xai chat_completions）', () => {
     expect(protocolFacePayload('xai', 'xai_openai_v1', 'chat_completions').protocolFace).toBe('chat_completions')
   })
 

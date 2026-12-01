@@ -96,21 +96,6 @@ func openAIFamilyVocabulary() []string {
 	return append([]string{}, OpenAIEndpointModeValues...)
 }
 
-// xaiOpenAIWriteVocabulary 是 xai OpenAI 档案的写侧词表（2026-11-30 协议面
-// 改造批）：openai 族词表去掉 responses 对，与 contracts
-// xaiOpenAINarrowedVocabulary 同源——Responses 面仅 gpt/moonshot 声明；xai
-// 矩阵开通 video/image（2026-10-31 实测出图），chat 域收窄不波及非 chat lane。
-func xaiOpenAIWriteVocabulary() []string {
-	narrowed := make([]string, 0, len(OpenAIEndpointModeValues))
-	for _, mode := range OpenAIEndpointModeValues {
-		if mode == contracts.ModeResponsesJSON || mode == contracts.ModeResponsesSSE {
-			continue
-		}
-		narrowed = append(narrowed, mode)
-	}
-	return narrowed
-}
-
 // geminiOpenAIChatVocabulary 是 Gemini OpenAI Chat 档案的写侧词表：该档案只
 // 承接 OpenAI Chat Completions 直连（连接注册表 preset 词表与官方接入设计均
 // 只开放 chat 对），不承接 Responses / Embeddings / 媒体面。向量能力由 Gemini
@@ -278,10 +263,11 @@ func resolveCapabilityWriteContext(providerCode, preset string) (string, []strin
 	case contracts.PresetGPTOpenAIV1:
 		return capabilityMatrixOpenAI, openAIFamilyVocabulary()
 	case contracts.PresetXAIOpenAIV1:
-		// 2026-11-30 协议面改造批：与 contracts xaiOpenAINarrowedVocabulary
-		// 同源——Responses 面仅 gpt/moonshot 声明，词表仅去 responses 对；
-		// video/image lane 不受 chat 域收窄影响（2026-10-31 实测出图）。
-		return capabilityMatrixXai, xaiOpenAIWriteVocabulary()
+		// 2026-12-01 后补 xAI 取证批：官方 xai-sdk-ts 覆盖 Responses API
+		// （client.responses.create / stream / 按 ID 检索），写侧词表回到
+		// openai 族全集，与 contracts AllowedModes 的 responses 对同源；
+		// video/image lane 不受影响（2026-10-31 实测出图）。
+		return capabilityMatrixXai, openAIFamilyVocabulary()
 	case contracts.PresetDeepSeekAnthropicV1:
 		return capabilityMatrixAnthropic, append([]string{}, AnthropicMessagesEndpointModeValues...)
 	case contracts.PresetDeepSeekOpenAIV1:
@@ -342,14 +328,14 @@ func resolveCapabilityWriteContext(providerCode, preset string) (string, []strin
 // 逐项不改（I3）；preset 是唯一入参。
 func legacyDefaultEndpointModes(preset string) []string {
 	switch preset {
-	case contracts.PresetGPTOpenAIV1, contracts.PresetDeepSeekOpenAIV1, contracts.PresetGLMGeneralOpenAIV1, contracts.PresetMiniMaxOpenAIV1:
+	case contracts.PresetGPTOpenAIV1, contracts.PresetXAIOpenAIV1, contracts.PresetDeepSeekOpenAIV1, contracts.PresetGLMGeneralOpenAIV1, contracts.PresetMiniMaxOpenAIV1:
 		// 2026-12-01 放宽批：deepseek/glm 与 contracts 词表同源回四值；
-		// minimax 对话 OpenAI 面同四值。gpt 语义不变。
+		// minimax 对话 OpenAI 面同四值。2026-12-01 后补 xAI 取证批：xai 官方
+		// Responses API 已由 xai-sdk-ts 覆盖，默认集同步回到四值。gpt 语义不变。
 		return DefaultOpenAIEndpointModes(ModeDefaultContext{ProviderCode: providerCodeForPreset(preset)})
-	case contracts.PresetXAIOpenAIV1, contracts.PresetGeminiOpenAIChatV1Beta, contracts.PresetAnthropicOpenAIV1:
-		// xai/gemini openai 档：无 Responses 面证据，维持 chat 对（2026-11-30
-		// 收窄口径不变）。anthropic OpenAI 兼容层仅 core chat completions，
-		// 默认同 chat 对。
+	case contracts.PresetGeminiOpenAIChatV1Beta, contracts.PresetAnthropicOpenAIV1:
+		// gemini openai 档与 anthropic OpenAI 兼容层无 Responses 面证据，
+		// 维持 chat 对。
 		return append([]string{}, OpenAIChatEndpointModes...)
 	case contracts.PresetAnthropicV1:
 		profileID, _ := contracts.PresetProfileID(preset)
@@ -381,8 +367,9 @@ func legacyDefaultEndpointModes(preset string) []string {
 
 // providerCodeForPreset 返回 openai 族默认集分流所需的厂商 token（2026-12-01
 // 放宽批：默认集四值的 openai 档共用 DefaultOpenAIEndpointModes 的 default
-// 分支，chat 对档（xai/gemini）不经本函数—— anthropic openai 档在上层
-// case 固定返回）。无 Responses 面的档案不走四值默认。
+// 分支；chat 对档（gemini openai）不经本函数—— anthropic openai 档在上层
+// case 固定返回。2026-12-01 后补 xAI 取证批起 xai 也走四值默认）。无
+// Responses 面的档案不走四值默认。
 func providerCodeForPreset(preset string) string {
 	switch preset {
 	case contracts.PresetGPTOpenAIV1:

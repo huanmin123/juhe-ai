@@ -126,7 +126,7 @@ func TestW9ABusinessSchemaFrozenEntries(t *testing.T) {
 	// v28 冻结（revision 38，设计 §9.11）：protocol_code / protocol_version 两
 	// 列退役（协议身份由连接 registry surface 派生），type 更名 account_type。
 	// v29 冻结（revision 39）：账户类型维度与 OAuth 派生列整体退役。
-	// v30 冻结（revision 40）：账户协议面锁定加法列 protocol_face（NULL = 全部面）。
+	// v30 冻结（revision 40）：账户协议面锁定加法列 protocol_face（revision 40 过渡期可空，revision 41 起 NOT NULL 九值）。
 	for _, retired := range []string{
 		"provider_code", "provider_protocol_profile_id", "client_compatibility", "health_check_model",
 		"protocol_code", "protocol_version", "type",

@@ -69,17 +69,11 @@ export function supportedModelNames(items: readonly AccountSupportedModelInput[]
   return normalizeSupportedModelInputs(items).map((item) => item.model)
 }
 
-/** exact 支持项名字（检查模型锚点与草稿/目录载荷只接受具体名）。 */
+/** exact 支持项名字（检查模型锚点与草稿摘要只接受具体名）。 */
 export function exactSupportedModelNames(items: readonly AccountSupportedModelInput[] | undefined): string[] {
   return normalizeSupportedModelInputs(items)
     .filter((item) => item.matchMode === ACCOUNT_SUPPORT_MATCH_EXACT)
     .map((item) => item.model)
-}
-
-/** exact 支持项对象（后端 test-dispatch 草稿载荷契约形态：{model, matchMode} 对象数组）。 */
-export function exactSupportedModelItems(items: readonly AccountSupportedModelInput[] | undefined): AccountSupportedModelInput[] {
-  return normalizeSupportedModelInputs(items)
-    .filter((item) => item.matchMode === ACCOUNT_SUPPORT_MATCH_EXACT)
 }
 
 /** 支持项与目录建议的交集：名字集合按「模式 + 原名」对齐。 */

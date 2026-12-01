@@ -141,7 +141,7 @@
               </a-form-item>
 
               <!-- 代理字段（原「策略与代理」高级卡内）：创建向导第 1 步与编辑态常用配置区共用同一处渲染；
-                   账户协议族（OpenAI / Anthropic / Gemini / 媒体）必选。 -->
+                   账户唯一协议（协议全名）必选。 -->
               <AccountProxyField
                 :authorized-editing="authorizedEditing"
                 :form="form"
