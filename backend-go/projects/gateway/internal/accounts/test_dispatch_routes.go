@@ -1367,6 +1367,7 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		ProtocolCode:              protocol.protocolCode,
 		ProtocolVersion:           protocol.protocolVersion,
 		ProviderProtocolProfileID: protocol.profileID,
+		ProtocolFace:              connection.protocolFace,
 	}
 	clientCompatibility := deriveOpenAIAccountClientCompatibility(input.ProviderCode, profileRef)
 	credentialsInput := Credentials{}
@@ -1427,12 +1428,25 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 		if !connectionTest {
 			return nil, &ValidationError{Message: "账户检查模型不能为空"}
 		}
-		if len(supportedModels) > 0 {
-			healthCheckModel = supportedModels[0]
+		// 连接测试草稿不要求检查模型，但探测请求仍需要一个具体模型名；
+		// prefix 项是匹配模式不是具体模型，派生时跳过（与保存账户路径
+		// resolveCreateHealthCheckTrio 同口径）。纯通配草稿没有 exact 锚点，
+		// 与 §5.3 保存契约一致直接拒绝，避免把 `foo-*` 发给上游。
+		if exact := accountstest.ExactSupportedModelNames(supportedModels); len(exact) > 0 {
+			healthCheckModel = exact[0]
+		}
+		if healthCheckModel == "" {
+			return nil, &ValidationError{Message: "账户支持模型必须至少包含一个精确（exact）模型作为检查模型锚点，纯通配集合不允许保存"}
 		}
 	}
 	if healthCheckModel != "" && !containsString(supportedModels, healthCheckModel) {
 		return nil, &ValidationError{Message: "账户检查模型必须属于账户支持模型"}
+	}
+	if strings.Contains(healthCheckModel, "*") {
+		// 草稿信封只携带支持项名字，prefix 项以末尾单星表达；检查模型必须
+		// 是具体名（与保存链禁止通配项同口径），否则连接/模型探测会把模式
+		// 字面量发给上游。
+		return nil, &ValidationError{Message: "账户检查模型必须是具体模型，不能使用 prefix 通配项"}
 	}
 	// resolveHealthCheckEndpointMode（images 证据仅模型测试需要，见下）.
 	var endpointModeValue *string

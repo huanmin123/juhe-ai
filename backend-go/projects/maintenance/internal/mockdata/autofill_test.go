@@ -52,6 +52,9 @@ func TestAutofillSkipReason(t *testing.T) {
 		{table: "account_health_probe_request_outbox", contains: "运行时 outbox"},
 		{table: "usage_records", contains: "seedUsage"},
 		{table: "model_check_runs", contains: "J3b"},
+		{table: "playground_image_jobs", contains: "演练场运行态"},
+		{table: "playground_video_sets", contains: "演练场运行态"},
+		{table: "playground_video_artifact_chunks", contains: "演练场运行态"},
 	}
 	for _, item := range cases {
 		reason, skip := autofillSkipReason(item.table)

@@ -325,6 +325,13 @@ export VITE_JUHE_AI_API_BASE_URL="$FRONTEND_API_BASE_URL"
 export VITE_JUHE_AI_GATEWAY_BASE_URL="$FRONTEND_GATEWAY_BASE_URL"
 export VITE_JUHE_AI_BUILD_ID="$RELEASE_SOURCE_COMMIT"
 
+# 前端全量 lint 门禁：error 阻断发布，warning 放行（与 frontend/package.json lint 脚本同语义）。
+echo "==> Linting frontend"
+if ! pnpm --filter juhe-ai-frontend lint; then
+  echo "Frontend lint failed; fix lint errors before packaging." >&2
+  exit 1
+fi
+
 echo "==> Building workspace"
 echo "==> Frontend API base URL: $FRONTEND_API_BASE_URL"
 if [ -n "$FRONTEND_GATEWAY_BASE_URL" ]; then

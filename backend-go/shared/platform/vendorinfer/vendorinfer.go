@@ -266,8 +266,12 @@ func ConnectionPreset(vendor, protocolSurface string) (preset string, ok bool) {
 			candidate = contracts.PresetQwenDashScope
 		case contracts.VendorVolcengine:
 			candidate = contracts.PresetVolcengineArk
+		case contracts.VendorAnthropic:
+			candidate = contracts.PresetAnthropicOpenAIV1
 		case contracts.VendorMiniMax:
-			candidate = contracts.PresetMiniMaxMedia
+			// 2026-12-01 放宽批：minimax 对话档（api.minimax.cn/v1，chat+
+			// responses 四值）。minimax_media 只承载语音/视频，不承载对话。
+			candidate = contracts.PresetMiniMaxOpenAIV1
 		case contracts.VendorMoonshot:
 			candidate = contracts.PresetMoonshotOpenAIV1
 		}
@@ -281,6 +285,12 @@ func ConnectionPreset(vendor, protocolSurface string) (preset string, ok bool) {
 			candidate = contracts.PresetGLMCodingAnthropicV1
 		case contracts.VendorMoonshot:
 			candidate = contracts.PresetMoonshotAnthropicV1
+		case contracts.VendorQwen:
+			candidate = contracts.PresetQwenAnthropicV1
+		case contracts.VendorVolcengine:
+			candidate = contracts.PresetVolcengineAnthropicV1
+		case contracts.VendorMiniMax:
+			candidate = contracts.PresetMiniMaxAnthropicV1
 		}
 	case contracts.SurfaceGeminiV1Beta:
 		if vendor == contracts.VendorGemini {

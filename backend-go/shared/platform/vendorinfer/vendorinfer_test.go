@@ -227,8 +227,9 @@ func TestInferEmptyCatalog(t *testing.T) {
 	}
 }
 
-// TestConnectionPresetOpenAISurface 覆盖有 openai_v1 协议面的九家厂商 preset
-// （十家真实厂商中 anthropic 只有 anthropic_v1；minimax 在 openai_v1 落下媒体 preset）。
+// TestConnectionPresetOpenAISurface 覆盖有 openai_v1 协议面的十家厂商 preset
+// （2026-12-01 放宽批：anthropic 走官方 OpenAI SDK 兼容层，minimax 走对话档
+// 而非媒体档——minimax_media 不承载对话）。
 func TestConnectionPresetOpenAISurface(t *testing.T) {
 	cases := []struct {
 		vendor string
@@ -241,7 +242,8 @@ func TestConnectionPresetOpenAISurface(t *testing.T) {
 		{contracts.VendorGemini, contracts.PresetGeminiOpenAIChatV1Beta},
 		{contracts.VendorQwen, contracts.PresetQwenDashScope},
 		{contracts.VendorVolcengine, contracts.PresetVolcengineArk},
-		{contracts.VendorMiniMax, contracts.PresetMiniMaxMedia},
+		{contracts.VendorAnthropic, contracts.PresetAnthropicOpenAIV1},
+		{contracts.VendorMiniMax, contracts.PresetMiniMaxOpenAIV1},
 		{contracts.VendorMoonshot, contracts.PresetMoonshotOpenAIV1},
 	}
 	for _, tc := range cases {
@@ -249,9 +251,6 @@ func TestConnectionPresetOpenAISurface(t *testing.T) {
 		if !ok || got != tc.want {
 			t.Errorf("ConnectionPreset(%q, openai_v1) = (%q, %v), want (%q, true)", tc.vendor, got, ok, tc.want)
 		}
-	}
-	if _, ok := ConnectionPreset(contracts.VendorAnthropic, contracts.SurfaceOpenAIV1); ok {
-		t.Errorf("anthropic 没有 openai_v1 连接，必须返回 ok=false")
 	}
 }
 
@@ -265,6 +264,9 @@ func TestConnectionPresetAnthropicSurface(t *testing.T) {
 		{contracts.VendorDeepSeek, contracts.PresetDeepSeekAnthropicV1},
 		{contracts.VendorGLM, contracts.PresetGLMCodingAnthropicV1},
 		{contracts.VendorMoonshot, contracts.PresetMoonshotAnthropicV1},
+		{contracts.VendorQwen, contracts.PresetQwenAnthropicV1},
+		{contracts.VendorVolcengine, contracts.PresetVolcengineAnthropicV1},
+		{contracts.VendorMiniMax, contracts.PresetMiniMaxAnthropicV1},
 	}
 	for _, tc := range cases {
 		got, ok := ConnectionPreset(tc.vendor, contracts.SurfaceAnthropicV1)
@@ -272,7 +274,7 @@ func TestConnectionPresetAnthropicSurface(t *testing.T) {
 			t.Errorf("ConnectionPreset(%q, anthropic_v1) = (%q, %v), want (%q, true)", tc.vendor, got, ok, tc.want)
 		}
 	}
-	for _, vendor := range []string{contracts.VendorGPT, contracts.VendorXAI, contracts.VendorGemini, contracts.VendorQwen} {
+	for _, vendor := range []string{contracts.VendorGPT, contracts.VendorXAI, contracts.VendorGemini} {
 		if _, ok := ConnectionPreset(vendor, contracts.SurfaceAnthropicV1); ok {
 			t.Errorf("%s 没有 anthropic_v1 连接，必须返回 ok=false", vendor)
 		}

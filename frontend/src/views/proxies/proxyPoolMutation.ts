@@ -144,7 +144,7 @@ export function sameMembers(
 }
 
 function memberPayloads(form: ProxyPoolFormState): ProxyPoolMemberPayload[] {
-  return form.members.map((member, index) => ({
+  return form.members.map((member) => ({
     proxyProfileId: member.proxyProfileId,
     weight: clampMemberWeight(member.weight),
     memberEnabled: member.memberEnabled

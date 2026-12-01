@@ -323,16 +323,17 @@ func isAccountAPIKeyPoolIsolationEnabled(providerCode, connectionDriverCode, pro
 
 // isAccountAPIKeyPoolProviderSupported mirrors
 // isAccountAPIKeyPoolProviderSupported (account-api-key-rotation.ts:157-171)，
-// 值域收窄到九家真实厂商：generic_http 连接器与 openai 兼容 token 已退场，
-// 不再按连接器或兼容供应商放行 Key 池隔离。
+// 值域收窄到七家支持 Key 池的真实厂商：generic_http 连接器与 openai 兼容
+// token 已退场，不再按连接器或兼容供应商放行 Key 池隔离。该白名单与
+// gatewaydispatch/accountpreparation.go、accountkeystates、cmd/juhe-ai-gateway/
+// chain_accounts_secret.go、proberepo、circuitstore 五处同源副本保持一致（连同
+// 本文件共六处）。
 func isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
 	_ = connectionDriverCode
 	normalized := normalizeProviderToken(providerCode)
-	if normalized == gptVendorCode {
-		return true
-	}
-	if isDeepSeekProviderCodeToken(providerCode) || isGlmProviderCodeToken(providerCode) ||
-		isGeminiProviderCodeToken(providerCode) {
+	switch normalized {
+	case gptVendorCode, xaiProviderCode, deepSeekProviderCode, glmProviderCode,
+		geminiProviderCode, anthropicProviderCode, moonshotProviderCode:
 		return true
 	}
 	if isAnthropicProtocolProfileOf(protocolPredicateInput{
@@ -340,7 +341,7 @@ func isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, pr
 	}) {
 		return true
 	}
-	return normalized == anthropicProviderCode
+	return false
 }
 
 // hasRetainedActiveAccountAPIKeyState mirrors

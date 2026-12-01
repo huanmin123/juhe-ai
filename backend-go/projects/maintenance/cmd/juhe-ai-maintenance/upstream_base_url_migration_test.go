@@ -194,9 +194,9 @@ func TestUpstreamBaseURLVerifyMatchesDryRunClassification(t *testing.T) {
 		 VALUES ('ven-fixture-deepseek', 'deepseek', 'DeepSeek', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')
 		 ON CONFLICT (code) DO NOTHING`,
 		`INSERT INTO "juhe_business"."accounts"
-		 (id, system_account_id, vendor_code, connection_driver_code, name, account_type, credentials_encrypted, created_at, updated_at)
+		 (id, system_account_id, vendor_code, connection_driver_code, name, account_type, protocol_face, credentials_encrypted, created_at, updated_at)
 		 VALUES ('acc-fixture', 'sys-fixture', 'deepseek', 'deepseek',
-		  'fixture', 'api_key', $1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		  'fixture', 'api_key', 'chat_completions', $1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
 		`INSERT INTO "juhe_business"."account_connections"
 		 (id, account_id, connection_preset_code, base_url, created_at, updated_at)
 		 VALUES ('conn-fixture', 'acc-fixture', 'deepseek_openai_v1', 'https://api.deepseek.com',
@@ -204,7 +204,7 @@ func TestUpstreamBaseURLVerifyMatchesDryRunClassification(t *testing.T) {
 	}
 	for i, statement := range fixtures {
 		args := []any{}
-		if strings.Contains(statement, `"juhe_business"."accounts"`) {
+		if strings.Contains(statement, `INSERT INTO "juhe_business"."accounts"`) {
 			args = append(args, envelope)
 		}
 		if _, err := testDB.DB.Exec(statement, args...); err != nil {

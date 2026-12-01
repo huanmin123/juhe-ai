@@ -11,8 +11,10 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,8 +37,8 @@ import (
 func seedRealtimeCatalogRow(t *testing.T, db *sql.DB) {
 	t.Helper()
 	now := "2026-10-04T00:00:00.000Z"
-	// realtime 目录门（resolveRealtimeCatalogModel）与终态计价目录统一按账户
-	// vendor（gpt）读取；openai 兼容聚合键随供应商退役删除。
+	// C284 起目录行只服务终态计价/元数据（不再门禁模型）；按账户 vendor
+	// （gpt）读取；openai 兼容聚合键随供应商退役删除。
 	if _, err := db.Exec(fixtureBind(`INSERT INTO models (
 			id, vendor_code, public_model, upstream_model, scope, status, catalog_visible,
 			supported_endpoint_modes_json, audio_input_usd_per_1m, audio_output_usd_per_1m,
@@ -47,10 +49,18 @@ func seedRealtimeCatalogRow(t *testing.T, db *sql.DB) {
 	}
 }
 
-// seedRealtimeAccount 种一个 openai 族 realtime 测试账户（凭据带 base_url 与
-// api_key；supported_endpoint_modes 显式含 realtime_session——候选过滤 opt-in
-// 语义）。模型约束种 gpt-realtime。
+// seedRealtimeAccount 种一个 audio 域、可调度的 realtime 测试账户（凭据带
+// base_url 与 api_key；连接行显式声明 realtime_session——候选过滤 opt-in
+// 语义）。支持项种 gpt-realtime exact 锚点。
 func seedRealtimeAccount(t *testing.T, fixture *chainFixture, id, baseURL, apiKey string, priority int) {
+	t.Helper()
+	seedRealtimeAccountWithOptions(t, fixture, id, baseURL, apiKey, priority, "audio", 1)
+}
+
+// seedRealtimeAccountWithOptions 是 realtime 账户种子通用形态：domain 覆盖
+// 能力域（chat 域同名声明负例）、schedulable 覆盖可调度位（可见但候选硬过滤
+// 为空 → 503 负例）。支持项始终种 gpt-realtime exact 锚点。
+func seedRealtimeAccountWithOptions(t *testing.T, fixture *chainFixture, id, baseURL, apiKey string, priority int, domain string, schedulable int) {
 	t.Helper()
 	// v2 版本根语义：realtime 拨号 opPath 为 /realtime，/v1 由 base_url 承载。
 	baseURL = strings.TrimRight(baseURL, "/") + "/v1"
@@ -61,20 +71,27 @@ func seedRealtimeAccount(t *testing.T, fixture *chainFixture, id, baseURL, apiKe
 			"chat_json", "chat_sse", "responses_json", "responses_sse", "realtime_session",
 		},
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'gpt', ?, 'api_key', 'active', 1, 0, ?, 'audio', ?, NULL)`),
-		id, fixture.systemAccount, id, priority, mustEncryptCredentials(t, credentials)); err != nil {
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, name, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'gpt', ?, 'active', ?, 0, ?, ?, ?, NULL)`),
+		id, fixture.systemAccount, id, schedulable, priority, domain, mustEncryptCredentials(t, credentials)); err != nil {
 		t.Fatalf("seed realtime account: %v", err)
 	}
 	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)
 		VALUES (?, ?, ?, 1, '2026-10-04T00:00:00.000Z')`), fixture.groupID, fixture.systemAccount, id); err != nil {
 		t.Fatalf("seed realtime group binding: %v", err)
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
-		VALUES (?, 'cat_realtime_1', 'gpt-realtime', 'exact', '2026-10-04T00:00:00.000Z')`), id); err != nil {
-		t.Fatalf("seed realtime supported model: %v", err)
-	}
+	seedRealtimeSupportedModel(t, fixture.db, id, "cat_realtime_1", "gpt-realtime", "exact")
 	// B4 第一批单连接事实源：BaseURL 改连接行（credentials.base_url 不再消费）。
-	chainSeedAccountConnection(t, fixture.db, id, baseURL)
+	chainSeedAccountConnection(t, fixture.db, id, baseURL, "realtime_session")
+}
+
+// seedRealtimeSupportedModel 给 realtime 账户追加一条支持项（exact 具体名或
+// prefix 带末尾星号模式），id 在账户内唯一。
+func seedRealtimeSupportedModel(t *testing.T, db *sql.DB, accountID, id, model, matchMode string) {
+	t.Helper()
+	if _, err := db.Exec(fixtureBind(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at)
+		VALUES (?, ?, ?, ?, '2026-10-04T00:00:00.000Z')`), accountID, id, model, matchMode); err != nil {
+		t.Fatalf("seed realtime supported model %s/%s: %v", accountID, model, err)
+	}
 }
 
 // realtimeBridgeCompose 组装带 miniredis token 服务与 realtime 目录行的链，
@@ -116,6 +133,20 @@ func realtimeUpstreamRequests(mock *platformmock.Server) []platformmock.Request 
 		}
 	}
 	return out
+}
+
+// realtimeErrorPayload 读取握手失败响应体（错误信封断言用；读后关闭 body）。
+func realtimeErrorPayload(t *testing.T, response *http.Response) string {
+	t.Helper()
+	if response == nil || response.Body == nil {
+		return ""
+	}
+	payload, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil {
+		t.Fatalf("read realtime error body: %v", err)
+	}
+	return string(payload)
 }
 
 // TestChainRealtimeEchoRoundTripAndUsageTerminal 验收 1/4（设计 §8）：echo
@@ -669,25 +700,30 @@ func TestChainRealtimeMaxSessionDuration(t *testing.T) {
 	}
 }
 
-// TestChainRealtimeModelNotInCatalog 模型解析边界：非 realtime 目录模型 400
-// （不进派发链）。
-func TestChainRealtimeModelNotInCatalog(t *testing.T) {
+// TestChainRealtimeUndeclaredModelNotFound 模型门禁边界（C284）：无可见
+// audio 域账户声明（exact/prefix）的模型 404 model_not_found（不进派发链）；
+// 缺 model 仍 400 missing_model。
+func TestChainRealtimeUndeclaredModelNotFound(t *testing.T) {
 	fixture := newChainFixture(t)
 	mock := platformmock.New()
 	defer mock.Close()
-	seedRealtimeAccount(t, fixture, "acc_realtime_catalog", mock.URL, "sk-realtime-catalog", 0)
+	seedRealtimeAccount(t, fixture, "acc_realtime_undeclared", mock.URL, "sk-realtime-undeclared", 0)
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
 	defer server.Close()
 
 	_, response, err := realtimeDial(t, server.URL, "/v1/realtime?model=gpt-4.1", apiKey)
 	if err == nil {
-		t.Fatal("非 realtime 模型必须拒绝")
+		t.Fatal("未声明模型必须拒绝")
 	}
-	if response == nil || response.StatusCode != http.StatusBadRequest {
-		t.Fatalf("非 realtime 模型状态 = %v, want 400", response)
+	if response == nil || response.StatusCode != http.StatusNotFound {
+		t.Fatalf("未声明模型状态 = %v, want 404", response)
 	}
-	// 缺 model 同样 400（上游契约镜像）。
+	if body := realtimeErrorPayload(t, response); !strings.Contains(body, `"code":"model_not_found"`) ||
+		!strings.Contains(body, "请求模型不存在或不可用：gpt-4.1") {
+		t.Fatalf("未声明模型错误体 = %s", body)
+	}
+	// 缺 model 仍 400 missing_model（上游契约镜像）。
 	_, response, err = realtimeDial(t, server.URL, "/v1/realtime", apiKey)
 	if err == nil {
 		t.Fatal("缺 model 必须拒绝")
@@ -695,25 +731,177 @@ func TestChainRealtimeModelNotInCatalog(t *testing.T) {
 	if response == nil || response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("缺 model 状态 = %v, want 400", response)
 	}
+	if body := realtimeErrorPayload(t, response); !strings.Contains(body, `"code":"missing_model"`) {
+		t.Fatalf("缺 model 错误体 = %s", body)
+	}
+	if requests := realtimeUpstreamRequests(mock); len(requests) != 0 {
+		t.Fatalf("门禁拒绝不得拨号上游: %+v", requests)
+	}
 }
 
-// TestChainRealtimeNoCandidateAccountsExhausted 候选耗尽 503：唯一账户不持
-// realtime_session 端点模式（opt-in 过滤剔除）。
-func TestChainRealtimeNoCandidateAccountsExhausted(t *testing.T) {
+// TestChainRealtimeDeclaredModelOutsideCatalogUpgrades C284：目录外 exact
+// 支持项声明即可完成 WS 会话；目录行缺失不拒绝请求（仅计价/元数据降级）。
+func TestChainRealtimeDeclaredModelOutsideCatalogUpgrades(t *testing.T) {
 	fixture := newChainFixture(t)
 	mock := platformmock.New()
 	defer mock.Close()
-	// 复用 media 视频账户种子形态（无 realtime_session 模式）。
-	seedMediaVideoAccount(t, fixture.db, fixture, "acc_realtime_nosession", mock.URL, "sk-nosession", 0, true)
+	seedRealtimeAccount(t, fixture, "acc_realtime_custom", mock.URL, "sk-realtime-custom", 0)
+	seedRealtimeSupportedModel(t, fixture.db, "acc_realtime_custom", "asm_custom_realtime", "gpt-realtime-custom", "exact")
+	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	conn, response, err := realtimeDial(t, server.URL,
+		"/v1/realtime?model=gpt-realtime-custom&scenario=media_realtime_close_after_established", apiKey)
+	if err != nil {
+		status, body := 0, ""
+		if response != nil {
+			status = response.StatusCode
+			body = realtimeErrorPayload(t, response)
+		}
+		t.Fatalf("目录外 exact 声明拨号失败: %v (status=%d body=%s)", err, status, body)
+	}
+	if _, _, readErr := conn.ReadMessage(); readErr == nil {
+		t.Fatal("受理后上游断开必须传递到客户端")
+	}
+	_ = conn.Close()
+	requests := realtimeUpstreamRequests(mock)
+	if len(requests) != 1 || !strings.Contains(requests[0].RawQuery, "model=gpt-realtime-custom") {
+		t.Fatalf("目录外 exact 声明未拨号上游: %+v", requests)
+	}
+}
+
+// TestChainRealtimePrefixDeclarationUpgrades C284：prefix 支持项（如
+// gpt-realtime-*）声明命中具体请求名即可完成 WS 会话。
+func TestChainRealtimePrefixDeclarationUpgrades(t *testing.T) {
+	fixture := newChainFixture(t)
+	mock := platformmock.New()
+	defer mock.Close()
+	seedRealtimeAccount(t, fixture, "acc_realtime_prefix", mock.URL, "sk-realtime-prefix", 0)
+	seedRealtimeSupportedModel(t, fixture.db, "acc_realtime_prefix", "asm_realtime_prefix", "gpt-realtime-*", "prefix")
+	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	conn, response, err := realtimeDial(t, server.URL,
+		"/v1/realtime?model=gpt-realtime-preview&scenario=media_realtime_close_after_established", apiKey)
+	if err != nil {
+		status, body := 0, ""
+		if response != nil {
+			status = response.StatusCode
+			body = realtimeErrorPayload(t, response)
+		}
+		t.Fatalf("prefix 声明拨号失败: %v (status=%d body=%s)", err, status, body)
+	}
+	if _, _, readErr := conn.ReadMessage(); readErr == nil {
+		t.Fatal("受理后上游断开必须传递到客户端")
+	}
+	_ = conn.Close()
+	requests := realtimeUpstreamRequests(mock)
+	if len(requests) != 1 || !strings.Contains(requests[0].RawQuery, "model=gpt-realtime-preview") {
+		t.Fatalf("prefix 声明未拨号上游: %+v", requests)
+	}
+}
+
+// TestChainRealtimeChatDomainDeclarationNotFound C284：声明只在账户能力域等于
+// 请求域（audio）时成立；chat 域账户声明同名模型不构成 realtime 声明 → 404。
+func TestChainRealtimeChatDomainDeclarationNotFound(t *testing.T) {
+	fixture := newChainFixture(t)
+	mock := platformmock.New()
+	defer mock.Close()
+	seedRealtimeAccountWithOptions(t, fixture, "acc_realtime_chat_decl", mock.URL, "sk-realtime-chat-decl", 0, "chat", 1)
 	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
 	server := httptest.NewServer(chain)
 	defer server.Close()
 
 	_, response, err := realtimeDial(t, server.URL, "/v1/realtime?model=gpt-realtime", apiKey)
 	if err == nil {
-		t.Fatal("无 realtime_session 候选必须拒绝")
+		t.Fatal("chat 域同名声明必须拒绝")
+	}
+	if response == nil || response.StatusCode != http.StatusNotFound {
+		t.Fatalf("chat 域声明状态 = %v, want 404", response)
+	}
+	if body := realtimeErrorPayload(t, response); !strings.Contains(body, `"code":"model_not_found"`) {
+		t.Fatalf("chat 域声明错误体 = %s", body)
+	}
+	if requests := realtimeUpstreamRequests(mock); len(requests) != 0 {
+		t.Fatalf("域不匹配不得拨号上游: %+v", requests)
+	}
+}
+
+// TestChainRealtimeDeclaredButNoCandidateAccounts C284：可见声明存在但候选
+// 硬过滤为空（schedulable=0 的可见 audio 账户）→ 503
+// model_target_group_unavailable（§8 有声明但当前不可用）。
+func TestChainRealtimeDeclaredButNoCandidateAccounts(t *testing.T) {
+	fixture := newChainFixture(t)
+	mock := platformmock.New()
+	defer mock.Close()
+	seedRealtimeAccountWithOptions(t, fixture, "acc_realtime_unsched", mock.URL, "sk-realtime-unsched", 0, "audio", 0)
+	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	_, response, err := realtimeDial(t, server.URL, "/v1/realtime?model=gpt-realtime", apiKey)
+	if err == nil {
+		t.Fatal("可见但不可调度必须拒绝")
 	}
 	if response == nil || response.StatusCode != http.StatusServiceUnavailable {
-		t.Fatalf("候选耗尽状态 = %v, want 503", response)
+		t.Fatalf("可见但不可调度状态 = %v, want 503", response)
+	}
+	if body := realtimeErrorPayload(t, response); !strings.Contains(body, `"code":"model_target_group_unavailable"`) ||
+		!strings.Contains(body, "请求模型当前没有可用账号：gpt-realtime") {
+		t.Fatalf("可见但不可调度错误体 = %s", body)
+	}
+}
+
+// TestChainRealtimeInvalidModelNameRejects C284：请求名本地语法非法（`*` /
+// `..`）→ 400 invalid_request，不进入声明判定与派发。
+func TestChainRealtimeInvalidModelNameRejects(t *testing.T) {
+	fixture := newChainFixture(t)
+	mock := platformmock.New()
+	defer mock.Close()
+	seedRealtimeAccount(t, fixture, "acc_realtime_badname", mock.URL, "sk-realtime-badname", 0)
+	chain, apiKey, _, _ := realtimeBridgeCompose(t, fixture, true)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	for _, model := range []string{"gpt-realtime*", "gpt..realtime"} {
+		_, response, err := realtimeDial(t, server.URL, "/v1/realtime?model="+url.QueryEscape(model), apiKey)
+		if err == nil {
+			t.Fatalf("非法模型名 %q 必须拒绝", model)
+		}
+		if response == nil || response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("非法模型名 %q 状态 = %v, want 400", model, response)
+		}
+		if body := realtimeErrorPayload(t, response); !strings.Contains(body, `"code":"invalid_request"`) {
+			t.Fatalf("非法模型名 %q 错误体 = %s", model, body)
+		}
+	}
+	if requests := realtimeUpstreamRequests(mock); len(requests) != 0 {
+		t.Fatalf("非法模型名不得拨号上游: %+v", requests)
+	}
+}
+
+// TestChainRealtimeDeclarationGateUnavailable C284：声明选择器未装配时
+// fail-closed 503 service_unavailable，不静默放行。
+func TestChainRealtimeDeclarationGateUnavailable(t *testing.T) {
+	fixture := newChainFixture(t)
+	chain, _, shutdown := composeChainWithSpool(t, fixture, func(deps *chainRuntimeDeps) {
+		deps.Accounts = nil
+	})
+	t.Cleanup(shutdown)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	_, response, err := realtimeDial(t, server.URL, "/v1/realtime?model=gpt-realtime", fixture.apiKeySecret)
+	if err == nil {
+		t.Fatal("声明选择器缺席必须 fail-closed")
+	}
+	if response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("声明选择器缺席状态 = %v, want 503", response)
+	}
+	body := realtimeErrorPayload(t, response)
+	if !strings.Contains(body, `"code":"service_unavailable"`) || !strings.Contains(body, "realtime 声明校验暂不可用") {
+		t.Fatalf("声明选择器缺席错误体 = %s", body)
 	}
 }

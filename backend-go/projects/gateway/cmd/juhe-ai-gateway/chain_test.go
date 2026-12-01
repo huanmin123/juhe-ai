@@ -1375,9 +1375,9 @@ func TestChainAccountsModelMappingsLoadsOverRealMaintenanceDDL(t *testing.T) {
 	}
 	txSeed(`INSERT INTO accounts (
 			id, system_account_id, vendor_code, connection_driver_code,
-			name, status, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at
+			name, status, credentials_encrypted, health_check_endpoint_mode, protocol_face, created_at, updated_at
 		) VALUES ('acc_real_ddl', 'sys_admin', 'gpt', 'gpt',
-			'真实 DDL 账户', 'active', 'envelope', 'chat_json', ?, ?)`, now, now)
+			'真实 DDL 账户', 'active', 'envelope', 'chat_json', 'chat_completions', ?, ?)`, now, now)
 	txSeed(`INSERT INTO account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
 		VALUES ('conn_real_ddl', 'acc_real_ddl', 'gpt_openai_v1', 'openai_v1', 'https://real-ddl.example.invalid/v1', 1, ?, ?)`, now, now)
 	txSeed(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)

@@ -275,6 +275,10 @@ func (e *testEnv) seedEntryMapping(t *testing.T, accountID, preset, sourceModel,
 	if strings.HasSuffix(strings.TrimSpace(sourceModel), "*") {
 		sourceMode = "prefix"
 	}
+	targetMode := "exact"
+	if strings.HasSuffix(strings.TrimSpace(upstreamModel), "*") {
+		targetMode = "prefix"
+	}
 	connectionID := "conn-" + accountID + "-" + preset
 	e.exec(t, `INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled, created_at, updated_at)
 		VALUES (?, ?, ?, 'https://fixture.invalid/v1', 1, ?, ?)
@@ -284,8 +288,8 @@ func (e *testEnv) seedEntryMapping(t *testing.T, accountID, preset, sourceModel,
 			ON CONFLICT DO NOTHING`, connectionID, mode)
 	}
 	e.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
-		VALUES (?, 'supmdl-fix-'||?||'-'||?, ?, 'exact', ?, ?)
-		ON CONFLICT DO NOTHING`, accountID, accountID, upstreamModel, upstreamModel, now, now)
+		VALUES (?, 'supmdl-fix-'||?||'-'||?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`, accountID, accountID, upstreamModel, upstreamModel, targetMode, now, now)
 	e.exec(t, `INSERT INTO account_entry_mappings (id, account_id, source_model, source_match_mode, source_endpoint_family,
 		target_connection_id, target_supported_model_id, target_endpoint_family, enabled, created_at, updated_at)
 		VALUES ('entmap-fix-'||?||'-'||?, ?, ?, ?, ?, ?, 'supmdl-fix-'||?||'-'||?, ?, ?, ?, ?)

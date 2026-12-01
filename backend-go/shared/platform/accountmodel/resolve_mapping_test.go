@@ -139,7 +139,7 @@ func TestResolveMappingRules(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			resolution, ok := ResolveMapping(testCase.model, testCase.family, testCase.mappings)
+			resolution, ok := ResolveMapping(testCase.model, testCase.family, []string{"anchor"}, testCase.mappings)
 			if ok != testCase.wantOK {
 				t.Fatalf("命中=%v，期望 %v：%+v", ok, testCase.wantOK, resolution)
 			}
@@ -155,5 +155,38 @@ func TestResolveMappingRules(t *testing.T) {
 					resolution, testCase.wantModel, testCase.wantFamily, testCase.wantSource, testCase.wantTarget)
 			}
 		})
+	}
+}
+
+func TestResolveMappingRequiresExactAnchor(t *testing.T) {
+	rows := []Mapping{{
+		SourceModel: "alias", SourceMatchMode: MatchModeExact,
+		SourceEndpointFamily: FamilyChatCompletions,
+		TargetModel:          "target", TargetMatchMode: MatchModeExact,
+		TargetEndpointFamily: FamilyChatCompletions, Enabled: true,
+	}}
+	if _, ok := ResolveMapping("alias", FamilyChatCompletions, nil, rows); ok {
+		t.Fatal("无 exact 锚点的账户不得解析映射")
+	}
+	if _, ok := ResolveMapping("alias", FamilyChatCompletions, []string{}, rows); ok {
+		t.Fatal("空 exact 锚点集合不得解析映射")
+	}
+}
+
+// TestResolveAmbiguousShorterPrefixDoesNotMaskLongerSupport 锁定同长前缀歧义
+// 只在它确实是最长命中时拒绝：较短的重复映射行不得遮蔽更长的 prefix 支持项。
+func TestResolveAmbiguousShorterPrefixDoesNotMaskLongerSupport(t *testing.T) {
+	rows := []Mapping{
+		{SourceModel: "company-*", SourceMatchMode: MatchModePrefix, SourceEndpointFamily: FamilyVideoGeneration,
+			TargetModel: "one-*", TargetMatchMode: MatchModePrefix, TargetEndpointFamily: FamilyVideoGeneration, Enabled: true},
+		{SourceModel: "company-*", SourceMatchMode: MatchModePrefix, SourceEndpointFamily: FamilyVideoGeneration,
+			TargetModel: "two-*", TargetMatchMode: MatchModePrefix, TargetEndpointFamily: FamilyVideoGeneration, Enabled: true},
+	}
+	resolution, ok := Resolve("company-abc-video", FamilyVideoGeneration, []string{"anchor"}, []string{"company-abc-*"}, rows)
+	if !ok || resolution.MatchKind != MatchKindDirect || resolution.OutboundModel != "company-abc-video" {
+		t.Fatalf("更长的 prefix 支持项应胜出：%+v ok=%v", resolution, ok)
+	}
+	if _, ok := ResolveMapping("company-abc-video", FamilyVideoGeneration, []string{"anchor"}, rows); ok {
+		t.Fatal("仅映射侧解析时同长前缀歧义必须拒绝")
 	}
 }

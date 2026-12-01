@@ -14,4 +14,10 @@ func TestIsAccountAPIKeyPoolProviderSupportedRetiredGeneric(t *testing.T) {
 	if !isAccountAPIKeyPoolProviderSupported("gpt", "", "openai", "v1") {
 		t.Fatal("gpt vendor 应保持支持")
 	}
+	// 2026-12-01 T285③：白名单与其余五处同源副本对齐，补 xai 与 moonshot。
+	for _, vendor := range []string{"xai", "moonshot"} {
+		if !isAccountAPIKeyPoolProviderSupported(vendor, "", "openai", "v1") {
+			t.Fatalf("%s vendor 应支持 API Key 池隔离", vendor)
+		}
+	}
 }

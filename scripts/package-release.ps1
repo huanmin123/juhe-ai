@@ -241,6 +241,13 @@ if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
 # 仓库，git 历史可溯）；Node check:runtime 预检随之移除，发布物走 go-only
 # 校验（见文件末尾的发布包校验）。
 
+# 前端全量 lint 门禁：error 阻断发布，warning 放行（与 frontend/package.json lint 脚本同语义）。
+Write-Host '==> Linting frontend'
+pnpm --filter juhe-ai-frontend lint
+if ($LASTEXITCODE -ne 0) {
+  throw 'Frontend lint failed; fix lint errors before packaging.'
+}
+
 Write-Host '==> Building workspace'
 $env:VITE_JUHE_AI_API_BASE_URL = $FrontendApiBaseUrl
 $env:VITE_JUHE_AI_GATEWAY_BASE_URL = $FrontendGatewayBaseUrl

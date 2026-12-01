@@ -337,6 +337,19 @@ func draftBaseURL(credentials map[string]any) string {
 	return "https://api.openai.com/v1"
 }
 
+// firstExactDraftSupportedModel 取草稿支持项中首个具体名：prefix 项是末尾
+// 单星匹配模式，不是可发给上游的模型名。新快照由网关在连接测试缺检查模型时
+// 已派生 exact 锚点；此回退兼容旧快照，避免把 `foo-*` 当作探测模型。
+func firstExactDraftSupportedModel(names []string) string {
+	for _, name := range names {
+		text := strings.TrimSpace(name)
+		if text != "" && !strings.Contains(text, "*") {
+			return text
+		}
+	}
+	return ""
+}
+
 // draftView 由解密草稿组装探针视图（manualtest executor 消费）。
 func draftView(secret string, draft *DraftSnapshot, modelOverride, endpointModeOverride string) *accountprobe.View {
 	entries := apiKeyEntries(secret, draft.Credentials)
@@ -355,8 +368,8 @@ func draftView(secret string, draft *DraftSnapshot, modelOverride, endpointModeO
 	if strings.TrimSpace(endpointModeOverride) != "" {
 		healthMode = strings.TrimSpace(endpointModeOverride)
 	}
-	if strings.TrimSpace(healthModel) == "" && len(draft.SupportedModels) > 0 {
-		healthModel = strings.TrimSpace(draft.SupportedModels[0])
+	if strings.TrimSpace(healthModel) == "" {
+		healthModel = firstExactDraftSupportedModel(draft.SupportedModels)
 	}
 	return &accountprobe.View{
 		AccountID:                 draft.ID,

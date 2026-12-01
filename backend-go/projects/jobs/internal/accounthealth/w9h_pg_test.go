@@ -167,34 +167,35 @@ func w9hPresetBaseURL(preset, accountType string) string {
 func w9hSeedBusinessAccount(t *testing.T, db *sql.DB, id, provider, profile, accountType, status, endpointMode string, sourceID, authorizationID sql.NullString) {
 	t.Helper()
 	isInstance := sourceID.Valid && sourceID.String != ""
+	protocolFace := w9hProtocolFace(endpointMode)
 	if isInstance {
 		w9hMustExec(t, db, `INSERT INTO juhe_business.accounts (
 			id, system_account_id, vendor_code, connection_driver_code,
-			name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+			name, account_type, protocol_face, status, credentials_encrypted, credential_fingerprint, credential_mask,
 			schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 			authorization_instance_source_account_id, authorization_instance_authorization_id,
 			created_at, updated_at, config_revision, dispatch_revision
 		) VALUES (
-			$1, 'sys_admin', $2, $2, 			$3, $4, $5, $6, 'w9h-fp', 'w9h-mask',
+			$1, 'sys_admin', $2, $2, 			$3, $4, $11, $5, $6, 'w9h-fp', 'w9h-mask',
 			1, 0, 0, 0, 0,
 			$7, $8,
 			$9, $10, 1, 1
-		)`, id, provider, "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow)
+		)`, id, provider, "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow, protocolFace)
 	} else {
 		w9hMustExec(t, db, `INSERT INTO juhe_business.accounts (
 			id, system_account_id, vendor_code, connection_driver_code, oauth_type,
-			name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+			name, account_type, protocol_face, status, credentials_encrypted, credential_fingerprint, credential_mask,
 			schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 			health_check_supported_model_id, health_check_endpoint_mode,
 			authorization_instance_source_account_id, authorization_instance_authorization_id,
 			created_at, updated_at, config_revision, dispatch_revision
 		) VALUES (
-			$1, 'sys_admin', $2, $2, $3, 			$4, $5, $6, $7, 'w9h-fp', 'w9h-mask',
+			$1, 'sys_admin', $2, $2, $3, 			$4, $5, $13, $6, $7, 'w9h-fp', 'w9h-mask',
 			1, 0, 0, 0, 0,
 			'w9h-sm-' || $1, $8,
 			$9, $10,
 			$11, $12, 1, 1
-		)`, id, provider, w9hOAuthType(accountType), "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), endpointMode, sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow)
+		)`, id, provider, w9hOAuthType(accountType), "w9h-"+id, accountType, status, w9hCredentialsEnvelope(id), endpointMode, sourceID, authorizationID, w9hFixtureNow, w9hFixtureNow, protocolFace)
 		preset := strings.TrimPrefix(profile, "profile_")
 		connectionID := "w9h-conn-" + id
 		w9hMustExec(t, db, `INSERT INTO juhe_business.account_connections (id, account_id, connection_preset_code, protocol_surface_code, base_url, enabled, created_at, updated_at)
@@ -224,6 +225,21 @@ func w9hOAuthType(accountType string) any {
 		return "ai_studio"
 	}
 	return nil
+}
+
+// w9hProtocolFace 按检查形态派生 revision 41 起 NOT NULL 的
+// accounts.protocol_face（fixture 账户均为单一协议面）。
+func w9hProtocolFace(endpointMode string) string {
+	switch {
+	case strings.HasPrefix(endpointMode, "responses_"):
+		return "responses"
+	case strings.HasPrefix(endpointMode, "messages_"):
+		return "messages"
+	case strings.HasPrefix(endpointMode, "generate_content_"):
+		return "generate_content"
+	default:
+		return "chat_completions"
+	}
 }
 
 func w9hCredentialsEnvelope(id string) string {
@@ -493,9 +509,9 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET proxy_profile_id = 'w9h-proxy-1' WHERE id = 'w9h-din-1'`)
 
 	// (b) authorization instance: source account + active authorization grant.
-	w9hSeedBusinessAccount(t, db, "w9h-din-src", "gpt", "profile_gpt_openai_v1", "oauth", "active", "responses_json", sql.NullString{}, sql.NullString{})
-	w9hMustExec(t, db, `UPDATE juhe_business.accounts SET credentials_encrypted = $1 WHERE id = 'w9h-din-src'`,
-		w9hOAuthEnvelope(`{"access_token":"at-w9h","expires_at":"2027-01-01T00:00:00.000Z","base_url":"https://chatgpt.com/backend-api/codex"}`))
+	// OAuth 账户已于 2026-11-30 全量退场：来源账户改为 gpt API Key（Responses
+	// 面），实例继承来源连接与 API Key 凭据。
+	w9hSeedBusinessAccount(t, db, "w9h-din-src", "gpt", "profile_gpt_openai_v1", "api_key", "active", "responses_json", sql.NullString{}, sql.NullString{})
 	w9hMustExec(t, db, `INSERT INTO juhe_business.resource_authorizations (
 		id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id, scope, status,
 		effective_source_type, activated_at, created_by, created_at, updated_at
@@ -571,8 +587,8 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 			if len(input.APIKeys) != 1 || input.APIKeys[0].Fingerprint == "" {
 				t.Fatalf("api keys=%+v", input.APIKeys)
 			}
-			if input.BaseURL != "https://chatgpt.com/backend-api/codex" {
-				t.Fatalf("codex base url=%q", input.BaseURL)
+			if input.BaseURL != "https://api.openai.com/v1" {
+				t.Fatalf("responses api base url=%q", input.BaseURL)
 			}
 		}
 	}
@@ -595,12 +611,4 @@ func TestW9HPgDirectInputReaderChain(t *testing.T) {
 	if _, err := reader.LoadAccount(context.Background(), "  "); err == nil {
 		t.Fatal("blank account id must fail")
 	}
-}
-
-func w9hOAuthEnvelope(payload string) string {
-	envelope, err := exactkeyprobe.EncryptV1Envelope("w9h-credential-secret", []byte(payload))
-	if err != nil {
-		panic(err)
-	}
-	return envelope
 }

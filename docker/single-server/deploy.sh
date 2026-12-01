@@ -461,9 +461,10 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
       ;;
     t)
       # 闸门 revision 读数以逐 revision 账本（schema_migrations applied 最高值）与
-      # schema_state 投影取最大值：投影仅在 phase 收尾写入，升级窗中途以 Preflight
-      # 失败退出时投影滞后（2026-11-29 生产实证：账本 36、投影 26，旧读数假性
-      # <36 中止一轮）。相邻两版兼容政策下断点续跑是常态路径，闸门必须读真实进度。
+      # schema_state 投影取最大值：T254 起投影在升级过程中随账本 applied 推进
+      #（破坏性步骤中断时停在破坏前），取最大值同时兼容历史滞后库与中断续跑
+      # 窗口（2026-11-29 生产实证：账本 36、投影 26，旧读数假性 <36 中止一轮）。
+      # 相邻两版兼容政策下断点续跑是常态路径，闸门必须读真实进度。
       # $$ 为 psql dollar-quote 字面量（本地双引号内转义，远端单引号内不被展开）。
       CURRENT_REVISION=$($SSH "$SERVER" "docker exec juhe-ai-postgres psql -U juhe_ai -d juhe_ai -tAc 'select greatest((select schema_revision from juhe_business.schema_state where id = 1), (select coalesce(max(revision), 0) from juhe_business.schema_migrations where status = \$\$applied\$\$))'" 2>/dev/null | tr -d '[:space:]' || true)
       case "$CURRENT_REVISION" in

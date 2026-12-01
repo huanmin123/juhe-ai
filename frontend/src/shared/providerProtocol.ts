@@ -24,6 +24,10 @@ export const GLM_GENERAL_OPENAI_V1_PROFILE_ID = 'profile_glm_general_openai_v1'
 export const GLM_CODING_OPENAI_V1_PROFILE_ID = 'profile_glm_coding_openai_v1'
 export const GLM_CODING_ANTHROPIC_V1_PROFILE_ID = 'profile_glm_coding_anthropic_v1'
 export const MINIMAX_OPENAI_V1_PROFILE_ID = 'profile_minimax_openai_v1'
+// 2026-12-01 对话档放宽批：minimax 对话域两档各自持有档案身份；媒体档沿用的
+// profile_minimax_openai_v1 是历史档案 ID（registry minimax_media 行）。
+export const MINIMAX_CHAT_OPENAI_V1_PROFILE_ID = 'profile_minimax_chat_openai_v1'
+export const MINIMAX_ANTHROPIC_V1_PROFILE_ID = 'profile_minimax_anthropic_v1'
 export const VOLCENGINE_OPENAI_V1_PROFILE_ID = 'profile_volcengine_openai_v1'
 // 火山 OpenSpeech 音频连接（registry preset volcengine_openspeech，契约 §9.2）
 // 有独立档案身份（T254：profile_volcengine_openspeech_v1），不再与 ark 共用

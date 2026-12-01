@@ -352,8 +352,11 @@ func TestW7CDeferAndHelperArms(t *testing.T) {
 			t.Fatalf("retired generic %s protocol must not be supported", protocol)
 		}
 	}
-	if !isAccountAPIKeyPoolProviderSupported("unknown", " Anthropic ", "") {
-		t.Fatal("anthropic protocol must be supported")
+	if !isAccountAPIKeyPoolProviderSupported("unknown", " Anthropic ", "v1") {
+		t.Fatal("anthropic v1 protocol must be supported")
+	}
+	if isAccountAPIKeyPoolProviderSupported("unknown", "anthropic", "v2") {
+		t.Fatal("non-v1 anthropic protocol must not be supported")
 	}
 	if isAccountAPIKeyPoolProviderSupported("unknown", "openai", "") {
 		t.Fatal("unknown provider/protocol must not be supported")

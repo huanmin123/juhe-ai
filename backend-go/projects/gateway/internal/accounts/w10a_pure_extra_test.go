@@ -326,6 +326,26 @@ func TestW10ABatchLoadMappingsAndOverrides(t *testing.T) {
 		t.Fatalf("按模型过滤必须带出命中的 prefix 映射：%v", prefixLoaded)
 	}
 
+	// 目标支持项 match_mode 由读库投影直接带出：prefix 目标名带末尾星，
+	// 解析器必须按 DB 模式做后缀替换，而不是只看名字猜。
+	env.seedEntryMapping(t, "acc-w10a-map", "gpt_openai_v1", "gpt-4o-p-*", "chat_completions", "gpt-4o-prefix-*", "chat_completions", 1)
+	withTargetPrefix, err := env.store.loadTestAccountModelMappings(context.Background(), env.db, "acc-w10a-map", "")
+	if err != nil {
+		t.Fatalf("目标 prefix 映射加载失败：%v", err)
+	}
+	foundTargetPrefix := false
+	for _, mapping := range withTargetPrefix {
+		if mapping.SourceModel == "gpt-4o-p-*" {
+			foundTargetPrefix = true
+			if mapping.TargetMatchMode != "prefix" {
+				t.Fatalf("目标 match_mode 应读库为 prefix：%+v", mapping)
+			}
+		}
+	}
+	if !foundTargetPrefix {
+		t.Fatalf("目标 prefix 映射未加载：%v", withTargetPrefix)
+	}
+
 	// applyNullableCredentialOverride 全分支。
 	credentials := Credentials{"api_key": "sk-keep", "base_url": "https://old"}
 	applyNullableCredentialOverride(credentials, map[string]BatchUpdateField{}, "baseUrl", "base_url")

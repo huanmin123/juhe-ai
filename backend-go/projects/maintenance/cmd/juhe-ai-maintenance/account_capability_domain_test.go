@@ -76,8 +76,8 @@ func seedCapabilityDomainAccounts(t *testing.T, dsn string, fixtures map[string]
 			t.Fatalf("begin seed tx %s: %v", id, err)
 		}
 		if _, err := tx.Exec(`INSERT INTO "juhe_business"."accounts"
-			(id, system_account_id, vendor_code, connection_driver_code, name, account_type, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at)
-			VALUES ($1, 'sys-1', 'gpt', 'gpt', $1, 'api_key', $2, 'chat_json',
+			(id, system_account_id, vendor_code, connection_driver_code, name, account_type, protocol_face, credentials_encrypted, health_check_endpoint_mode, created_at, updated_at)
+			VALUES ($1, 'sys-1', 'gpt', 'gpt', $1, 'api_key', 'chat_completions', $2, 'chat_json',
 			 '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')`, id, sealed); err != nil {
 			_ = tx.Rollback()
 			t.Fatalf("seed %s: %v", id, err)

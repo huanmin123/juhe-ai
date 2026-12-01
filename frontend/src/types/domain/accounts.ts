@@ -1,5 +1,4 @@
 import type { AccountGroupBindStatus, AccountProtocolFamily, AccountStatus, AccountTrafficMigrationSourceStatus, AuthorizationStatus, GroupType, ProviderCode, ResourceAccessType } from './base'
-import type { RequestQuotaLimits } from './access'
 import type { AuthorizationSourceSummary } from './authorizations'
 import type { AccountUsageSummary } from './usage-stats'
 import type { AccountCapabilityDomain } from '@/views/accounts/accountCapabilityDomains'

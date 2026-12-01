@@ -45,8 +45,8 @@ func TestW10AIsAPIKeyPoolProviderSupported(t *testing.T) {
 			t.Fatalf("%s 应支持 API Key 池", code)
 		}
 	}
-	// deepseek / glm / gemini。
-	for _, code := range []string{"deepseek", "glm", "gemini"} {
+	// deepseek / glm / gemini / xai / moonshot（2026-12-01 与 dispatch/cmd 副本对齐）。
+	for _, code := range []string{"deepseek", "glm", "gemini", "xai", "moonshot"} {
 		if !isAccountAPIKeyPoolProviderSupported(code, "", "", "") {
 			t.Fatalf("%s 应支持 API Key 池", code)
 		}

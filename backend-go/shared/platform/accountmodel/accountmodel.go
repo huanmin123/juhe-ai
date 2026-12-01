@@ -259,10 +259,7 @@ func Resolve(requestedModel, requestedEndpointFamily string, exactSupports []str
 	}
 
 	// 2/3. 映射侧 exact / 最长 prefix（与 prefix 支持项同场竞争）。
-	scan, ambiguous := scanMappings(requested, requestedEndpointFamily, mappings)
-	if ambiguous {
-		return Resolution{}, false
-	}
+	scan := scanMappings(requested, requestedEndpointFamily, mappings)
 	if scan.Found && scan.MatchMode == MatchModeExact {
 		return scan.Resolution, true
 	}
@@ -308,6 +305,9 @@ func Resolve(requestedModel, requestedEndpointFamily string, exactSupports []str
 			return Resolution{}, false
 		}
 		if !found || scan.PrefixLength > bestLength {
+			if scan.Ambiguous {
+				return Resolution{}, false
+			}
 			return scan.Resolution, true
 		}
 	}
@@ -320,19 +320,22 @@ func Resolve(requestedModel, requestedEndpointFamily string, exactSupports []str
 }
 
 // mappingScan 是映射侧扫描结果：MatchMode 为 exact 时可直接返回；为 prefix
-// 时 PrefixLength 供 Resolve 与 prefix 支持项比较最长前缀。
+// 时 PrefixLength 供 Resolve 与 prefix 支持项比较最长前缀。Ambiguous 表示
+// 存在两个不同映射声明命中同一最长前缀（§6.2 禁止的重叠非法数据），调用方
+// 只有在它确实是最长命中时才必须整体拒绝；更长的支持项仍可胜出。
 type mappingScan struct {
 	Resolution   Resolution
 	MatchMode    string
 	PrefixLength int
 	Found        bool
+	Ambiguous    bool
 }
 
 // scanMappings 在同一遍扫描中实现映射侧 exact 优先与最长 prefix 选择，供
 // Resolve（支持项 + 映射同场）与 ResolveMapping（仅映射，探针/人工测试）共用。
-// 第二个返回值为 true 表示同最长 prefix 出现两个可准入映射声明（§6.2 禁止的
-// 重叠非法数据），调用方必须整体拒绝而不是任选其一。
-func scanMappings(requested, requestedEndpointFamily string, mappings []Mapping) (mappingScan, bool) {
+// 同长度 prefix 出现两个可准入映射声明时标记 Ambiguous，但继续寻找更长前缀；
+// 调用方按最终最长命中决定是否拒绝，避免较短非法重复行遮蔽更长的合法声明。
+func scanMappings(requested, requestedEndpointFamily string, mappings []Mapping) mappingScan {
 	// 1. 启用 exact 映射源字面相等（源族 = 请求族；精确→通配拒绝）。
 	for index := range mappings {
 		mapping := &mappings[index]
@@ -351,10 +354,10 @@ func scanMappings(requested, requestedEndpointFamily string, mappings []Mapping)
 		if !ok {
 			continue
 		}
-		return mappingScan{Resolution: resolution, MatchMode: MatchModeExact, Found: true}, false
+		return mappingScan{Resolution: resolution, MatchMode: MatchModeExact, Found: true}
 	}
 
-	// 2. 启用 prefix 映射源最长前缀；同长度命中即歧义。
+	// 2. 启用 prefix 映射源最长前缀；同长度命中标记歧义但继续寻找更长前缀。
 	bestLength := -1
 	var best mappingScan
 	found := false
@@ -378,7 +381,8 @@ func scanMappings(requested, requestedEndpointFamily string, mappings []Mapping)
 			continue
 		}
 		if found && bestLength == len(body) {
-			return mappingScan{}, true
+			best.Ambiguous = true
+			continue
 		}
 		if !found || len(body) > bestLength {
 			found = true
@@ -392,24 +396,25 @@ func scanMappings(requested, requestedEndpointFamily string, mappings []Mapping)
 		}
 	}
 	if found {
-		return best, false
+		return best
 	}
-	return mappingScan{}, false
+	return mappingScan{}
 }
 
 // ResolveMapping 只解析账户模型映射侧命中，不参与 exact 支持项直连与 prefix
-// 支持项竞争；供探针/人工测试在已确认账户存在 exact 锚点、且合法配置禁止
-// 映射源与支持项重叠（§6.2）的前提下复用与 Resolve 完全相同的映射规则。
+// 支持项竞争；供探针/人工测试复用与 Resolve 完全相同的映射规则。与 Resolve
+// 一样先执行 exact 锚点守卫（§5.3/§8）：无 exact 支持项的异常账户不参与映射，
+// 避免探针/人工测试与网关运行时对同一账户给出不同出站模型。
 // 调用方应只传入启用行（或把 Mapping.Enabled 置 true；本函数仍按行准入过滤）。
 // 返回 false 表示本次请求没有可应用的映射，调用方保持请求原名。
-func ResolveMapping(requestedModel, requestedEndpointFamily string, mappings []Mapping) (Resolution, bool) {
+func ResolveMapping(requestedModel, requestedEndpointFamily string, exactSupports []string, mappings []Mapping) (Resolution, bool) {
 	requested := strings.TrimSpace(requestedModel)
 	family := strings.TrimSpace(requestedEndpointFamily)
-	if requested == "" || family == "" {
+	if requested == "" || family == "" || len(exactSupports) == 0 {
 		return Resolution{}, false
 	}
-	scan, ambiguous := scanMappings(requested, family, mappings)
-	if ambiguous || !scan.Found {
+	scan := scanMappings(requested, family, mappings)
+	if !scan.Found || scan.Ambiguous {
 		return Resolution{}, false
 	}
 	return scan.Resolution, true

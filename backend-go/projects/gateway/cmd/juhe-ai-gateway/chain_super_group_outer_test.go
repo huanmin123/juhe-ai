@@ -42,7 +42,7 @@ func seedSuperOuterFixture(t *testing.T, mode string, targets ...superOuterTarge
 	addAccount := func(groupID, accountID string) {
 		seed(`INSERT INTO groups (id, system_account_id, enabled, group_type) VALUES (?, ?, 1, 'personal')`,
 			groupID, fixture.systemAccount)
-		seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, credentials_encrypted, deleted_at) VALUES (?, ?, ?, 'api_key', 'active', 1, ?, NULL)`,
+		seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, credentials_encrypted, deleted_at) VALUES (?, ?, ?, 'active', 1, ?, NULL)`,
 			accountID, fixture.systemAccount, accountID, w1vEncrypt(t, map[string]any{"api_key": "sk-outer-" + accountID}))
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 			groupID, fixture.systemAccount, accountID, now)

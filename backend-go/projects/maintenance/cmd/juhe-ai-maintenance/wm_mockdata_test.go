@@ -181,7 +181,7 @@ func TestWMMockdataSummaryFileOptionalWithoutFallback(t *testing.T) {
 	dsn := pgtestkit.NewTestDatabase(t).DSN
 	code, stdout, stderr := wmRunMaintenanceCapture(t, "-mockdata", "-dsn", dsn, "-mockdata-days", "1", "-mockdata-daily-requests", "1")
 	if code != 0 {
-		t.Fatalf("exit=%d want 0\nstderr=%s", code, stderr)
+		t.Fatalf("exit=%d want 0\nstderr=%s\nstdout=%s", code, stderr, stdout)
 	}
 	var report mockdata.Report
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &report); err != nil {
@@ -195,11 +195,11 @@ func TestWMMockdataSummaryFileOptionalWithoutFallback(t *testing.T) {
 	// 命令没有偷偷读取上次运行的摘要。
 	code, stdout, _ = wmRunMaintenanceCapture(t, "-verify-mockdata-coverage", "-dsn", dsn)
 	if code != 0 {
-		t.Fatalf("无摘要覆盖 exit=%d want 0（Ready 判定不依赖摘要）", code)
+		t.Fatalf("无摘要覆盖 exit=%d want 0（Ready 判定不依赖摘要）\nstdout=%s", code, stdout)
 	}
 	var coverage mockdata.CoverageReport
 	if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &coverage); err != nil {
-		t.Fatalf("stdout is not a single CoverageReport JSON: %v", err)
+		t.Fatalf("stdout is not a single CoverageReport JSON: %v\n%s", err, stdout)
 	}
 	notCovered := false
 	for _, item := range coverage.NotCovered {

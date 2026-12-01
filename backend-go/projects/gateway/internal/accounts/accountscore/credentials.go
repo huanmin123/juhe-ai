@@ -17,11 +17,15 @@ type Credentials map[string]any
 // 历史协议分支写入，写路径 normalize 时以新字段优先、旧字段兜底镜像；管理 API
 // 载荷只接受新字段。目标连接由账户唯一启用连接在写侧解析，映射载荷不含连接键。
 type ModelMapping struct {
-	SourceModel            string `json:"sourceModel"`
-	SourceMatchMode        string `json:"sourceMatchMode,omitempty"`
-	SourceEndpointFamily   string `json:"sourceEndpointFamily"`
-	TargetSupportedModel   string `json:"targetSupportedModel,omitempty"`
-	TargetEndpointFamily   string `json:"targetEndpointFamily,omitempty"`
+	SourceModel          string `json:"sourceModel"`
+	SourceMatchMode      string `json:"sourceMatchMode,omitempty"`
+	SourceEndpointFamily string `json:"sourceEndpointFamily"`
+	TargetSupportedModel string `json:"targetSupportedModel,omitempty"`
+	TargetEndpointFamily string `json:"targetEndpointFamily,omitempty"`
+	// TargetMatchMode 是读库投影的目标支持项 match_mode（exact / prefix），
+	// 不进入管理 API 载荷；目标模式由 target_supported_model_id 锁定的
+	// 支持项决定。
+	TargetMatchMode        string `json:"-"`
 	UpstreamModel          string `json:"upstreamModel,omitempty"`
 	UpstreamEndpointFamily string `json:"upstreamEndpointFamily,omitempty"`
 	Enabled                *bool  `json:"enabled,omitempty"`

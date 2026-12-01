@@ -7,7 +7,7 @@
 <h2>开始之前</h2>
 <ol>
 <li>一把可用的 API Key。HTTP 接口的认证是请求头 <code>Authorization: Bearer &lt;API Key&gt;</code>（Bearer 大小写不敏感），见《API Key 与认证》。</li>
-<li>一个 Realtime 模型名，以 <code>GET /v1/models</code> 实际返回为准——不是所有模型都在 Realtime 目录里。</li>
+<li>一个 Realtime 模型名，以 <code>GET /v1/models</code> 实际返回为准——模型需被你有权使用的 audio 域账户支持项声明（exact 或 prefix）；目录只影响展示与计价，不决定能否连接。</li>
 <li>一个支持 WebSocket 的环境：浏览器页面、Node/Python/Go 等任意语言的 WebSocket 客户端均可。</li>
 <li>认知预期：Realtime 是<strong>双向长连接</strong>。连上之后两边随时互发事件，不再是 HTTP 那种&quot;一问一答&quot;。</li>
 </ol>
@@ -39,7 +39,7 @@
   -H &quot;Content-Type: application/json&quot; \
   -d &#39;{ &quot;model&quot;: &quot;gpt-realtime-2.1&quot; }&#39;
 </code></pre>
-<p>（<code>model</code> 请替换成 Realtime 目录里真实存在的模型名。）</p>
+<p>（<code>model</code> 请替换成你有权使用的 audio 域账户支持项声明的模型名；<code>GET /v1/models</code> 返回的 Realtime 模型均可尝试。）</p>
 <p>结果长这样：</p>
 <pre><code class="language-json">{
   &quot;value&quot;: &quot;&lt;临时令牌&gt;&quot;,
@@ -47,7 +47,7 @@
 }
 </code></pre>
 <p>怎么读：<code>value</code> 就是临时令牌，第二步连接时用；<code>expires_at</code> 是过期时间（Unix 秒），过了这个时刻令牌作废，重新调一次本接口签发新的即可。</p>
-<p>注意：这里的 <code>model</code> 必须是 Realtime 目录里的模型，否则报 400 <code>model_not_in_realtime_catalog</code>。</p>
+<p>注意：这里的 <code>model</code> 必须被你有权使用的 audio 域账户支持项声明（exact 或 prefix）；目录只影响展示与计价。未声明返回 404 <code>model_not_found</code>，模型名非法返回 400 <code>invalid_request</code>。</p>
 <h2>第二步：建立 WebSocket 连接</h2>
 <p>连接地址是 <code>GET /v1/realtime?model=...</code>，套上 ws/wss 协议就是：</p>
 <pre><code class="language-text">wss://你的网关域名/v1/realtime?model=&lt;realtime 模型名&gt;
@@ -122,7 +122,7 @@ ws.onmessage = (event) =&gt; {
 <td><code>model</code></td>
 <td>字符串</td>
 <td>是</td>
-<td>Realtime 目录模型名。换令牌时放在 JSON body 里；建连时放在 <code>?model=</code> 查询参数里；两者要一致</td>
+<td>Realtime 模型名（须被你有权使用的 audio 域账户支持项声明）。换令牌时放在 JSON body 里；建连时放在 <code>?model=</code> 查询参数里；两者要一致</td>
 </tr>
 <tr>
 <td><code>token</code></td>
@@ -182,9 +182,19 @@ ws.onmessage = (event) =&gt; {
 </tr>
 </thead>
 <tbody><tr>
-<td>400 <code>model_not_in_realtime_catalog</code></td>
-<td><code>client_secrets</code> 里的 model 不在 Realtime 目录</td>
-<td>换 Realtime 目录里的模型名</td>
+<td>404 <code>model_not_found</code></td>
+<td>model 未被你有权使用的 audio 域账户支持项声明</td>
+<td>用 <code>GET /v1/models</code> 返回的 Realtime 模型名，或让管理员为账户补充支持项</td>
+</tr>
+<tr>
+<td>400 <code>invalid_request</code></td>
+<td>模型名含 <code>*</code>、<code>..</code> 或非法字符</td>
+<td>使用具体合法的模型名</td>
+</tr>
+<tr>
+<td>503 <code>model_target_group_unavailable</code></td>
+<td>模型已声明，但当前没有可用账号</td>
+<td>稍后重试，或检查账户是否可调度</td>
 </tr>
 <tr>
 <td>令牌连不上，或之前能连现在不能</td>

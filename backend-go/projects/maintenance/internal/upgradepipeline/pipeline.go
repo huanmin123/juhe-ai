@@ -80,8 +80,8 @@ type Step struct {
 
 // Env 是步骤执行环境（步骤内自开连接；一次性 CLI 允许连接churn）。
 type Env struct {
-	PrimaryDSN  string
-	Secret      string
+	PrimaryDSN   string
+	Secret       string
 	ManifestPath string
 }
 
@@ -306,6 +306,30 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 			Stderr: fmt.Sprintf("主库连接不可达: %v", err)}
 	}
 	defer db.Close()
+
+	// failRefresh 在失败出口前重读 schema_state 投影（T254）：升级中途已推进的
+	// 进度必须如实进入报告 database.schemaRevision，不能停留在运行起点值。
+	failRefresh := func(result string, code int, message string) outcome {
+		if state, stateErr := ReadSchemaState(ctx, db); stateErr == nil {
+			report.Database.SchemaRevision = state.Revision
+		}
+		return fail(result, code, message, true)
+	}
+
+	// raiseMinReadable 在破坏性步骤产生/确认破坏性形态前把
+	// min_readable_binary_revision 单调抬到本批 SchemaRevision（T254）；行不存在
+	// （fresh 库尚无完成态行）时 no-op——此时账本已足以阻断任何二进制启动。
+	raiseMinReadable := func() error {
+		raised, raiseErr := RaiseMinReadableBinaryRevision(ctx, db, int64(contracts.SchemaRevision))
+		if raiseErr != nil {
+			return raiseErr
+		}
+		if raised {
+			report.CompatibleBinaryRange = fmt.Sprintf("%d..%d",
+				int64(contracts.SchemaRevision), int64(contracts.SchemaRevision))
+		}
+		return nil
+	}
 
 	// 3. advisory 锁（§9.5）：会话级，全程持有；2s 快失败。
 	unlock, err := acquireUpgradeLock(ctx, db)
@@ -558,8 +582,15 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 			return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
 		}
 		for _, item := range pending {
+			// T254：破坏性步骤的 adopt 同样是在确认破坏性形态，必须先持久化
+			// min_readable 抬升（§9.4.1）。
+			if item.step.Destructive {
+				if err := raiseMinReadable(); err != nil {
+					return failRefresh(ResultFailed, ExitRuntimeFailure, err.Error())
+				}
+			}
 			if err := MarkAdopted(ctx, db, item.step, phase, onlineSafe, opts.AppVersion, now()); err != nil {
-				return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
+				return failRefresh(ResultFailed, ExitRuntimeFailure, err.Error())
 			}
 			report.Executed = append(report.Executed, executedStep{Revision: item.step.Revision, Status: "adopted"})
 		}
@@ -595,20 +626,68 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 	if err := EnsureLedger(ctx, db); err != nil {
 		return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
 	}
+	// 12.1 T254（升级兼容与迁移账本设计 §9.4.1）：确认门禁、KCV、EnsureLedger
+	// 之后、步骤执行之前，把 schema_state.schema_revision 快进到账本 applied
+	// 最高值。上限初始化即取「第一个未完成破坏性步骤 revision-1」——expand 相
+	// 虽然不执行破坏性步骤，其非破坏步骤也不得把投影推过未完成的破坏性步骤，
+	// 否则 contract/all 中断后 stepMax > dbRevision 的中断信号会被抹掉。
+	projectionLimit := fastForwardCeiling(steps, rows, int64(contracts.SchemaRevision))
+	if target := minInt64(appliedMaxRevision(rows), projectionLimit); target > dbRevision {
+		changed, advanceErr := AdvanceSchemaRevision(ctx, db, target)
+		if advanceErr != nil {
+			return failRefresh(ResultFailed, ExitRuntimeFailure, advanceErr.Error())
+		}
+		if changed {
+			report.Database.SchemaRevision = target
+		}
+	}
+	projectionRevision := report.Database.SchemaRevision
+
+	// advanceProjection 在 adopt/applied 成功后把投影推进到该步骤 revision，
+	// 但不超过运行内破坏性上限（初始化封顶 + 遇到破坏性步骤时二次下调）。
+	advanceProjection := func(step Step) error {
+		target := minInt64(step.Revision, projectionLimit)
+		if target <= projectionRevision {
+			return nil
+		}
+		changed, advanceErr := AdvanceSchemaRevision(ctx, db, target)
+		if advanceErr != nil {
+			return advanceErr
+		}
+		if changed {
+			projectionRevision = target
+			report.Database.SchemaRevision = target
+		}
+		return nil
+	}
+
 	for _, item := range pending {
 		step := item.step
 		satisfiedCtx, satisfiedCancel := context.WithTimeout(ctx, opts.StepTimeout)
 		satisfied, err := step.Satisfied(satisfiedCtx, env)
 		satisfiedCancel()
 		if err != nil {
-			return fail(ResultFailed, ExitRuntimeFailure,
-				fmt.Sprintf("步骤 %s Satisfied 求值失败: %v", step.ID, err), true)
+			return failRefresh(ResultFailed, ExitRuntimeFailure,
+				fmt.Sprintf("步骤 %s Satisfied 求值失败: %v", step.ID, err))
 		}
 		if satisfied {
+			if step.Destructive {
+				// T254：adopt 破坏性步骤同样是在确认破坏性形态——运行内投影
+				// 上限压到该 revision 之前，并先把 min_readable 抬到本批 revision。
+				projectionLimit = minInt64(projectionLimit, step.Revision-1)
+				if err := raiseMinReadable(); err != nil {
+					return failRefresh(ResultFailed, ExitRuntimeFailure,
+						fmt.Sprintf("步骤 %s 前抬升 min_readable_binary_revision 失败: %v", step.ID, err))
+				}
+			}
 			if err := MarkAdopted(ctx, db, step, phase, onlineSafe, opts.AppVersion, now()); err != nil {
-				return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
+				return failRefresh(ResultFailed, ExitRuntimeFailure, err.Error())
 			}
 			report.Executed = append(report.Executed, executedStep{Revision: step.Revision, Status: "adopted"})
+			if err := advanceProjection(step); err != nil {
+				return failRefresh(ResultFailed, ExitRuntimeFailure,
+					fmt.Sprintf("步骤 %s 后推进 schema_state 投影失败: %v", step.ID, err))
+			}
 			// T84-9（§9.3）：报告以执行期为准——计划期 pending、执行期翻转
 			// satisfied 的步骤（加法相/seed 改变了求值事实）从 Plan.Pending
 			// 挪入 Plan.Adopt，保持 pending/adopt 互斥与 Executed 口径一致；
@@ -634,8 +713,8 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 			preflightErr := step.Preflight(preflightCtx, env)
 			preflightCancel()
 			if preflightErr != nil {
-				return fail(ResultFailed, ExitRuntimeFailure,
-					fmt.Sprintf("步骤 %s Preflight 失败（未写账本/未改数据）: %v", step.ID, preflightErr), true)
+				return failRefresh(ResultFailed, ExitRuntimeFailure,
+					fmt.Sprintf("步骤 %s Preflight 失败（未写账本/未改数据）: %v", step.ID, preflightErr))
 			}
 		}
 		// 破坏性步骤即将产生不可逆写：rollback 口径先于执行翻转为
@@ -643,14 +722,29 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 		// 步骤失败时报告会误称「换回旧二进制即可」而旧二进制已无法启动）。
 		if step.Destructive {
 			report.Rollback = RollbackBackupRequired
+			// T254：破坏性步骤成功后不得把本次运行的投影推进到该 revision 或
+			// 更高——上限压到 revision-1，保留 stepMax > dbRevision 中断信号。
+			projectionLimit = minInt64(projectionLimit, step.Revision-1)
 		}
 		started := now()
 		if err := MarkRunning(ctx, db, step, phase, onlineSafe, opts.AppVersion, started); err != nil {
-			return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
+			return failRefresh(ResultFailed, ExitRuntimeFailure, err.Error())
+		}
+		// T254：产生破坏性形态前先把 min_readable 抬到本批 SchemaRevision
+		// （MarkRunning 已落破坏性中断标记，此处失败同样保持可识别中断态）。
+		if step.Destructive {
+			if err := raiseMinReadable(); err != nil {
+				return failRefresh(ResultFailed, ExitRuntimeFailure,
+					fmt.Sprintf("步骤 %s 前抬升 min_readable_binary_revision 失败: %v", step.ID, err))
+			}
 		}
 		stepErr := executeStep(ctx, db, step, env, opts, report, started, now)
 		if stepErr != nil {
-			return fail(ResultFailed, exitCodeForStepError(stepErr), stepErr.Error(), true)
+			return failRefresh(ResultFailed, exitCodeForStepError(stepErr), stepErr.Error())
+		}
+		if err := advanceProjection(step); err != nil {
+			return failRefresh(ResultFailed, ExitRuntimeFailure,
+				fmt.Sprintf("步骤 %s 后推进 schema_state 投影失败: %v", step.ID, err))
 		}
 	}
 
@@ -659,16 +753,23 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 	destructiveResult := schema.PGResult{}
 	if phase != PhaseExpand {
 		report.Rollback = RollbackBackupRequired
+		// T254：破坏相 DDL 同样产生破坏性形态。进入本相先把 min_readable
+		// 抬到本批 SchemaRevision 并持久化——本相部分执行后失败时，旧二进制
+		// 必须由启动门禁拒绝（§9.4.1）。
+		if err := raiseMinReadable(); err != nil {
+			return failRefresh(ResultFailed, ExitRuntimeFailure,
+				"破坏相开始前抬升 min_readable_binary_revision 失败: "+err.Error())
+		}
 		var destructiveErr error
 		destructiveResult, destructiveErr = schema.EnsurePostgresFiltered(ctx, db, schema.EnsureDestructive)
 		if destructiveErr != nil {
-			return fail(ResultFailed, ExitRuntimeFailure, "ensure-schema 破坏相失败: "+destructiveErr.Error(), true)
+			return failRefresh(ResultFailed, ExitRuntimeFailure, "ensure-schema 破坏相失败: "+destructiveErr.Error())
 		}
 		// 本相步骤已全部 applied、破坏相 DDL 已收敛：清除账本残留的破坏性/
 		// contract 中断标记（含历史中断库重跑时 pending 为空、未经 MarkApplied
 		// 的残留行），否则 schemagate 会在 contract 完成后继续拦截所有二进制。
 		if _, clearErr := ClearCompletedDestructiveMarkers(ctx, db); clearErr != nil {
-			return fail(ResultFailed, ExitRuntimeFailure, clearErr.Error(), true)
+			return failRefresh(ResultFailed, ExitRuntimeFailure, clearErr.Error())
 		}
 	}
 	// 14. postflight：本 phase 步骤 Check + 语句计数 + 账本一致性。
@@ -702,7 +803,7 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 	}
 	afterRows, err := ReadMigrations(ctx, db)
 	if err != nil {
-		return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
+		return failRefresh(ResultFailed, ExitRuntimeFailure, err.Error())
 	}
 	for _, step := range verifySteps {
 		if row, exists := afterRows[step.Revision]; !exists || row.Status != "applied" {
@@ -712,7 +813,7 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 	}
 	report.Postflight = &post
 	if !post.OK {
-		return fail(ResultFailed, ExitNeedsHuman, "postflight 未就绪（见报告 postflight）", true)
+		return failRefresh(ResultFailed, ExitNeedsHuman, "postflight 未就绪（见报告 postflight）")
 	}
 
 	// 15. 写 schema_state，输出报告。expand 保持旧二进制可读；contract/all 推进。
@@ -731,7 +832,7 @@ func Run(ctx context.Context, opts Options, steps []Step) outcome {
 		actualDigest = schema.PostgresSchemaDigest()
 	}
 	if err := WriteSchemaState(ctx, db, int64(contracts.SchemaRevision), minReadable, true, actualDigest, opts.AppVersion, now()); err != nil {
-		return fail(ResultFailed, ExitRuntimeFailure, err.Error(), true)
+		return failRefresh(ResultFailed, ExitRuntimeFailure, err.Error())
 	}
 	report.CompatibleBinaryRange = fmt.Sprintf("%d..%d", minReadable, contracts.SchemaRevision)
 	report.Database.SchemaRevision = int64(contracts.SchemaRevision)
@@ -778,6 +879,44 @@ func pendingDestructiveSteps(ctx context.Context, env Env, steps []Step, rows ma
 		pending = append(pending, step)
 	}
 	return pending, nil
+}
+
+// appliedMaxRevision 返回账本 applied 行的最高 revision（无 applied 行返回 0，
+// 与 fresh/空账本同口径）。
+func appliedMaxRevision(rows map[int64]MigrationRow) int64 {
+	var max int64
+	for revision, row := range rows {
+		if row.Status == "applied" && revision > max {
+			max = revision
+		}
+	}
+	return max
+}
+
+// fastForwardCeiling 返回本次运行投影推进允许到达的最高 revision（T254，
+// §9.4.1）：第一个未完成破坏性步骤的 revision-1。它既是 fast-forward 的上限，
+// 也是 advanceProjection 的初始上限——expand 相不执行破坏性步骤，也不得让
+// 其非破坏步骤把投影推过未完成的破坏性步骤（否则 stepMax > dbRevision 的
+// 中断信号丢失）。已完成（applied 且 impl_version 足够）的破坏性步骤不再
+// 拦截；没有未完成破坏性步骤时上限为 SchemaRevision。
+func fastForwardCeiling(steps []Step, rows map[int64]MigrationRow, schemaRevision int64) int64 {
+	for _, step := range steps {
+		if !step.Destructive {
+			continue
+		}
+		if row, exists := rows[step.Revision]; exists && row.Status == "applied" && row.ImplVersion >= step.ImplVersion {
+			continue
+		}
+		return step.Revision - 1
+	}
+	return schemaRevision
+}
+
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // filterStepsForPhase 按迁移相过滤步骤：expand 只含非破坏步骤，contract 只含

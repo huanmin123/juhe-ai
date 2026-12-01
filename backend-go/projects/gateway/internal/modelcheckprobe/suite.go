@@ -64,7 +64,7 @@ type Suite struct {
 	Capability  keymodelruntime.Capability
 	// Adapter is set only by the resolved source-account contract. The suite
 	// never infers a subscription lane from a generic OpenAI protocol.
-	Retry   RetryOptions
+	Retry RetryOptions
 	// QuizRequested marks that the owner resolved a custom quiz configuration.
 	// It stays true even when every configured id was filtered out, so the
 	// family still emits its "quiz_questions_unavailable" skipped item.
@@ -478,10 +478,11 @@ func quickQualitySkipped(items []Evaluation) bool {
 
 // tokenIdentitySkipReason decides whether the token-integrity family may run.
 // Its differential baseline is the versioned o200k GPT tokenizer snapshot, so
-// it is only meaningful for catalog models: a non-Responses protocol and a
-// catalog-external (account-supported) model both skip the family with
-// distinct reasons, and the skip evidence stays excludedFromScoring so the
-// brand tokenizer baseline can never enter a foreign model's score.
+// it is only meaningful for catalog models on GPT itself: a non-Responses
+// protocol, a non-GPT provider (xAI Responses 等自有 tokenizer 上游) and a
+// catalog-external (account-supported) model skip the family with distinct
+// reasons, and the skip evidence stays excludedFromScoring so the brand
+// tokenizer baseline can never enter a foreign model's score.
 func (s Suite) tokenIdentitySkipReason() string {
 	protocol := s.UpstreamProtocol
 	if protocol == "" {
@@ -489,6 +490,9 @@ func (s Suite) tokenIdentitySkipReason() string {
 	}
 	if protocol != modelcheckprofile.ProtocolOpenAIResponses {
 		return "protocol_scope_not_applicable"
+	}
+	if provider := strings.TrimSpace(s.ProviderCode); provider != "" && !strings.EqualFold(provider, "gpt") {
+		return "provider_scope_not_applicable"
 	}
 	if _, ok := modelcheckprofile.FindForModel(s.ProviderCode, s.ProviderProtocolProfileID, s.Model); !ok {
 		return "model_catalog_scope_not_applicable"

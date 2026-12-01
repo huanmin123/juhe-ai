@@ -346,6 +346,18 @@ var autofillSkipExactTables = map[string]string{
 	"model_check_scheduler_tasks":        "域业务表：J3b bootstrap 后写入调度任务",
 	"account_quality_health_hourly":      "域业务表：seedChatCodexModelCheck 写入质量健康小时",
 	"playground_artifacts":               "域业务表：演练场产物由 playground 运行时写入，造数不伪造",
+	// —— 演练场运行态表（revision 34-36 图像任务与视频工作台）：行由 gateway
+	// 演练场运行时写入，与 playground_artifacts 同口径，造数不伪造。
+	"playground_image_jobs":            "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_artifact_chunks": "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_artifacts":       "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_assets":          "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_generations":     "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_request_dedup":   "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_sets":            "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_shots":           "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_storyboards":     "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
+	"playground_video_tail_frames":     "演练场运行态：由 gateway 演练场运行时写入，造数不伪造",
 	// —— J1（账户健康）owner 运行态表，由 jobs 健康owner / 业务变更运行时维护；
 	// 域按裁决不伪造，登记在这里把「为什么是空的」写清楚而不是误标为域表。
 	"account_health_outcomes":                  "owner 运行态：J1 探针结果由 jobs 健康owner 写入，域不伪造",

@@ -31,8 +31,8 @@ func w17eOpenBusinessPostgres(t *testing.T) *sql.DB {
 	if err != nil {
 		t.Fatalf("begin account seed: %v", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, credential_mask, created_at, updated_at, deleted_at)
-		VALUES ('acc', 'sys_admin', 'gpt', 'gpt', 'acc', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, '', '', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z', NULL)
+	if _, err := tx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, credential_mask, protocol_face, created_at, updated_at, deleted_at)
+		VALUES ('acc', 'sys_admin', 'gpt', 'gpt', 'acc', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, '', '', 'chat_completions', '2026-10-04T00:00:00.000Z', '2026-10-04T00:00:00.000Z', NULL)
 		ON CONFLICT (id) DO NOTHING`); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("seed account row: %v", err)

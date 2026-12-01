@@ -5,7 +5,7 @@
 ## 开始之前
 
 1. 一把可用的 API Key。HTTP 接口的认证是请求头 `Authorization: Bearer <API Key>`（Bearer 大小写不敏感），见《API Key 与认证》。
-2. 一个 Realtime 模型名，以 `GET /v1/models` 实际返回为准——不是所有模型都在 Realtime 目录里。
+2. 一个 Realtime 模型名，以 `GET /v1/models` 实际返回为准——模型需被你有权使用的 audio 域账户支持项声明（exact 或 prefix）；目录只影响展示与计价，不决定能否连接。
 3. 一个支持 WebSocket 的环境：浏览器页面、Node/Python/Go 等任意语言的 WebSocket 客户端均可。
 4. 认知预期：Realtime 是**双向长连接**。连上之后两边随时互发事件，不再是 HTTP 那种"一问一答"。
 
@@ -29,7 +29,7 @@ curl -s "$BASE_URL/v1/realtime/client_secrets" \
   -d '{ "model": "gpt-realtime-2.1" }'
 ```
 
-（`model` 请替换成 Realtime 目录里真实存在的模型名。）
+（`model` 请替换成你有权使用的 audio 域账户支持项声明的模型名；`GET /v1/models` 返回的 Realtime 模型均可尝试。）
 
 结果长这样：
 
@@ -42,7 +42,7 @@ curl -s "$BASE_URL/v1/realtime/client_secrets" \
 
 怎么读：`value` 就是临时令牌，第二步连接时用；`expires_at` 是过期时间（Unix 秒），过了这个时刻令牌作废，重新调一次本接口签发新的即可。
 
-注意：这里的 `model` 必须是 Realtime 目录里的模型，否则报 400 `model_not_in_realtime_catalog`。
+注意：这里的 `model` 必须被你有权使用的 audio 域账户支持项声明（exact 或 prefix）；目录只影响展示与计价。未声明返回 404 `model_not_found`，模型名非法返回 400 `invalid_request`。
 
 ## 第二步：建立 WebSocket 连接
 
@@ -87,7 +87,7 @@ ws.onmessage = (event) => {
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
-| `model` | 字符串 | 是 | Realtime 目录模型名。换令牌时放在 JSON body 里；建连时放在 `?model=` 查询参数里；两者要一致 |
+| `model` | 字符串 | 是 | Realtime 模型名（须被你有权使用的 audio 域账户支持项声明）。换令牌时放在 JSON body 里；建连时放在 `?model=` 查询参数里；两者要一致 |
 | `token` | 字符串 | 视环境必填 | WebSocket URL 参数 `?token=<临时令牌>`；浏览器等无法自定义请求头的环境必须用 |
 | Authorization 头 | 请求头 | 服务端环境 | 标准 `Authorization: Bearer <API Key>`，与 `token` 参数二选一 |
 
@@ -136,7 +136,9 @@ ws.onmessage = (event) => {
 
 | 症状 | 原因 | 处理 |
 | --- | --- | --- |
-| 400 `model_not_in_realtime_catalog` | `client_secrets` 里的 model 不在 Realtime 目录 | 换 Realtime 目录里的模型名 |
+| 404 `model_not_found` | model 未被你有权使用的 audio 域账户支持项声明 | 用 `GET /v1/models` 返回的 Realtime 模型名，或让管理员为账户补充支持项 |
+| 400 `invalid_request` | 模型名含 `*`、`..` 或非法字符 | 使用具体合法的模型名 |
+| 503 `model_target_group_unavailable` | 模型已声明，但当前没有可用账号 | 稍后重试，或检查账户是否可调度 |
 | 令牌连不上，或之前能连现在不能 | 临时令牌已过期（对照 `expires_at`） | 重新调 `client_secrets` 签发新令牌 |
 | WebSocket 握手被拒 | 认证没带（头和 token 都没带）或模型名不对 | 检查认证二选一与 `?model=` 参数 |
 | 连上了但一直没反应 | 没有发客户端事件（如 `session.update`、音频输入） | 按 OpenAI Realtime 文档的收发节奏发事件 |

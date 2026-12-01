@@ -39,8 +39,6 @@ const props = defineProps<{
 }>()
 
 const checkModelTooltip = '推荐由上游目录自动选择；可手动调整。后台激活检查、周期健康检查和恢复探测使用该模型。'
-// 账户唯一形态是 API Key，检查模型恒为创建/编辑必填（保存校验同源）。
-const checkModelRequired = true
 const autoHintText = computed(() => (props.editing ? '' : '自动推荐'))
 
 const options = computed(() => {

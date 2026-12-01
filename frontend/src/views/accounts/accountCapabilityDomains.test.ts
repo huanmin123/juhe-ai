@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { ProviderDefinition } from '@/types/domain'
 import {
   allAccountEndpointModes,
   defaultEndpointModesForAccount,
@@ -8,7 +8,6 @@ import {
   type AccountProviderProfileLike
 } from './accountProviderCapabilities'
 import { testProfileById, testProviderByCode, TEST_PROFILE_IDS } from './__testkit__/providerFixtures'
-import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import {
   ACCOUNT_CAPABILITY_DOMAINS,
   ACCOUNT_CAPABILITY_DOMAIN_LABELS,
@@ -299,6 +298,8 @@ const anthropicProfile = testProfileById(TEST_PROFILE_IDS.anthropic)
 const geminiNativeProfile = testProfileById(TEST_PROFILE_IDS.geminiNative)
 const geminiOpenAIChatProfile = testProfileById(TEST_PROFILE_IDS.geminiOpenAIChat)
 const minimaxProfile = testProfileById(TEST_PROFILE_IDS.minimax)
+const minimaxChatOpenAIProfile = testProfileById(TEST_PROFILE_IDS.minimaxChatOpenAI)
+const minimaxAnthropicProfile = testProfileById(TEST_PROFILE_IDS.minimaxAnthropic)
 const volcengineProfile = testProfileById(TEST_PROFILE_IDS.volcengineArk)
 const volcengineOpenSpeechProfile = testProfileById(TEST_PROFILE_IDS.volcengineOpenSpeech)
 const qwenProfile = testProfileById(TEST_PROFILE_IDS.qwen)
@@ -366,8 +367,25 @@ describe('allowedEndpointModesFor：chat 域允许集 = 投影 chat modes ∩ �
     ])
   })
 
-  it('minimax 纯媒体词表与 chat 域求交为空集（无 chat 域）', () => {
+  it('minimax 媒体档纯媒体词表与 chat 域求交为空集（对话档独立）', () => {
     expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxProfile })).toEqual([])
+  })
+
+  it('minimax 对话档：OpenAI 双面 chat/responses、Anthropic 档 messages（2026-12-01 放宽批）', () => {
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxChatOpenAIProfile })).toEqual([
+      'chat_json',
+      'chat_sse',
+      'responses_json',
+      'responses_sse'
+    ])
+    expect((minimaxChatOpenAIProfile.protocolFaces ?? []).map((face) => face.code)).toEqual(['chat_completions', 'responses'])
+    expect(minimaxChatOpenAIProfile.presetCode).toBe('minimax_openai_v1')
+    expect(allowedEndpointModesFor({ capabilityDomain: 'chat', profile: minimaxAnthropicProfile })).toEqual([
+      'messages_json',
+      'messages_sse'
+    ])
+    expect((minimaxAnthropicProfile.protocolFaces ?? []).map((face) => face.code)).toEqual(['messages'])
+    expect(minimaxAnthropicProfile.presetCode).toBe('minimax_anthropic_v1')
   })
 
   it('允许集是词表与域集合的子集：任何域结果都不含词表外值', () => {

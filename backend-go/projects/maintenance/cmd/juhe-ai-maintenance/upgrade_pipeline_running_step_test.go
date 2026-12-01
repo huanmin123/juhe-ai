@@ -60,14 +60,19 @@ func TestUpgradeExpandBlocksInterruptedRequiredDestructiveStep(t *testing.T) {
 	if !strings.Contains(out.Stderr, "expand 不能跳过启动前必需的数据迁移") {
 		t.Fatalf("blocked 文案未指出启动前必需迁移: %s", out.Stderr)
 	}
-	// 阻断必须发生在写 schema_state 之前：库仍停在 25，不能出现
+	// 阻断必须发生在写 schema_state 之前（T254 的 fast-forward 也在确认门禁
+	// 之后、步骤执行之前，blocked 路径不得推进）：库仍停在 25，不能出现
 	// schema_state=26 但 rev25 账本仍是 running 的不可启动形态。
-	var revision int64
+	var revision, minReadable int64
 	if err := td.DB.QueryRowContext(context.Background(),
-		`SELECT schema_revision FROM juhe_business.schema_state WHERE id = 1`).Scan(&revision); err != nil {
+		`SELECT schema_revision, min_readable_binary_revision
+		 FROM juhe_business.schema_state WHERE id = 1`).Scan(&revision, &minReadable); err != nil {
 		t.Fatalf("读取 schema_state: %v", err)
 	}
 	if revision != 25 {
 		t.Fatalf("blocked 后 schema_revision = %d, want 25（不得推进）", revision)
+	}
+	if minReadable != 25 {
+		t.Fatalf("blocked 后 min_readable_binary_revision = %d, want 25（不得抬升）", minReadable)
 	}
 }

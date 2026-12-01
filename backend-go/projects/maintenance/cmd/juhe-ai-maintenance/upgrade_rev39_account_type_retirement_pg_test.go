@@ -37,10 +37,10 @@ func TestRev39AccountTypeRetirementPreflightAndApply(t *testing.T) {
 		VALUES ('ven-rev39', 'gpt', 'GPT', $1, $1) ON CONFLICT (code) DO NOTHING`, now)
 	exec(`INSERT INTO juhe_business.accounts
 		(id, system_account_id, vendor_code, connection_driver_code, name, account_type,
-		 oauth_type, oauth_access_token_expires_at, oauth_refresh_token_present,
+		 protocol_face, oauth_type, oauth_access_token_expires_at, oauth_refresh_token_present,
 		 status, credentials_encrypted, deleted_at, created_at, updated_at)
 		VALUES ('acc-rev39', 'sys-rev39', 'gpt', 'gpt', 'rev39', 'api_key',
-		 NULL, NULL, 0, 'active', 'sealed', $1, $1, $1)`, now)
+		 'chat_completions', NULL, NULL, 0, 'active', 'sealed', $1, $1, $1)`, now)
 
 	step := findUpgradeStep(t, td.DSN, "account-type-dimension-retirement")
 	if step.Preflight == nil {

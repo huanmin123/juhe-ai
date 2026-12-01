@@ -117,19 +117,22 @@ func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, 
 }
 
 // isAccountAPIKeyPoolProviderSupported 供应商解耦后的等价词表：vendor_code 直取
-// 旧支持集里的真实厂商（gpt/deepseek/glm/gemini/anthropic/moonshot）；空 vendor
-//（历史 generic_http 形态）已退役，一律不支持；其余真实厂商沿用协议面
-// anthropic 兜底（GLM anthropic profile 等）。
+// 旧支持集里的真实厂商（gpt/xai/deepseek/glm/gemini/anthropic/moonshot）；空
+// vendor（历史 generic_http 形态）已退役，一律不支持；其余真实厂商沿用协议面
+// anthropic 兜底（GLM anthropic profile 等）。该白名单与 gatewaydispatch/
+// accounts/accountkeystates/cmd/circuitstore 四处同源，连同本文件共六处副本
+// 必须保持一致。
 func isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVersion string) bool {
 	code := normalizeProviderToken(providerCode)
 	if code == "" {
 		return false
 	}
 	switch code {
-	case "gpt", "deepseek", "glm", "gemini", "anthropic", "moonshot":
+	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
-	return normalizeProviderToken(protocolCode) == "anthropic"
+	return normalizeProviderToken(protocolCode) == "anthropic" &&
+		normalizeProviderToken(protocolVersion) == "v1"
 }
 
 func normalizeProviderToken(value string) string {

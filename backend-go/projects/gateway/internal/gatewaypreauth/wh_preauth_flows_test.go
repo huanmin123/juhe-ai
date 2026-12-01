@@ -632,6 +632,26 @@ func TestWhAccountModelsTargetImage(t *testing.T) {
 	if isImage, err := service3.accountModelsTargetImage(context.Background(), plainReq, accounts, "sys"); err != nil || isImage {
 		t.Fatalf("目录未命中 = %v err=%v", isImage, err)
 	}
+	// C286 边界（2026-12-01 取证确认）：chat 域账户声明目录外、且不在图像
+	// 前缀白名单的图像模型名时保持 text lane——支持项本身不是图像域信号，
+	// 不能据此升级（否则会把任意文本支持项误判为图像）。
+	customReq := &GatewayRequest{HTTP: httptest.NewRequest("POST", "/v1/chat/completions", nil), Body: &gatewaybody.Request{Body: map[string]any{"model": "vendor-image-custom-1"}, State: gatewaybody.CreateBodyState(gatewaybody.BodyStateInput{JSONParseStatus: gatewaybody.JSONParseStatusParsed, ParsedBody: map[string]any{"model": "vendor-image-custom-1"}})}}
+	customAccounts := []gatewayruntimecache.OpenAIAccountSecret{{
+		ID: "custom", VendorCode: "openai", CapabilityDomain: "chat",
+		SupportedModels: []string{"vendor-image-custom-1", "gpt-4o-mini"},
+	}}
+	if isImage, err := service3.accountModelsTargetImage(context.Background(), customReq, customAccounts, "sys"); err != nil || isImage {
+		t.Fatalf("目录外自定义图像名不得单独升级 image lane = %v err=%v", isImage, err)
+	}
+	// 映射到白名单前缀时仍必须升级（既有行为回归）。
+	mappedAccounts := []gatewayruntimecache.OpenAIAccountSecret{{
+		ID: "mapped", VendorCode: "openai", CapabilityDomain: "chat",
+		SupportedModels: []string{"gpt-image-custom"},
+	}}
+	mappedReq := &GatewayRequest{HTTP: httptest.NewRequest("POST", "/v1/chat/completions", nil), Body: &gatewaybody.Request{Body: map[string]any{"model": "gpt-image-custom"}, State: gatewaybody.CreateBodyState(gatewaybody.BodyStateInput{JSONParseStatus: gatewaybody.JSONParseStatusParsed, ParsedBody: map[string]any{"model": "gpt-image-custom"}})}}
+	if isImage, err := service3.accountModelsTargetImage(context.Background(), mappedReq, mappedAccounts, "sys"); err != nil || !isImage {
+		t.Fatalf("前缀命中仍必须升级 image lane = %v err=%v", isImage, err)
+	}
 	// 无模型 → false。
 	emptyReq := &GatewayRequest{HTTP: httptest.NewRequest("POST", "/v1/chat/completions", nil), Body: &gatewaybody.Request{Body: map[string]any{}, State: gatewaybody.CreateBodyState(gatewaybody.BodyStateInput{JSONParseStatus: gatewaybody.JSONParseStatusParsed, ParsedBody: map[string]any{}})}}
 	if isImage, err := service.accountModelsTargetImage(context.Background(), emptyReq, accounts, "sys"); err != nil || isImage {

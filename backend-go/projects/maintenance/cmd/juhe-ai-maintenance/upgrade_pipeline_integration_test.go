@@ -93,8 +93,9 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 	// 注册表 27 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
 	// rev25 单 IP 并发限制迁移、rev28..33 授权治理批、rev39 账户类型维度
 	// 退役、rev40 协议面锁定与 rev41 账户协议单选；fresh-adopt 步骤由管线
-	// 补写 adopted 记账行，状态同为 applied）；schema_state revision =
-	// SchemaRevision。
+	// 补写 adopted 记账行，状态同为 applied）；schema_state 完成态 revision =
+	// SchemaRevision、min_readable = SchemaRevision（T254：中途投影只在非破坏
+	// 步骤后推进/破坏性步骤前抬升，完成态仍由 postflight 后全量写）。
 	db := td.DB
 	var applied int
 	if err := db.QueryRowContext(context.Background(),
@@ -104,13 +105,17 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 	if applied != 27 {
 		t.Fatalf("applied 行数 = %d, want 27", applied)
 	}
-	var stateRevision int64
+	var stateRevision, stateMinReadable int64
 	if err := db.QueryRowContext(context.Background(),
-		`SELECT schema_revision FROM juhe_business.schema_state WHERE id = 1`).Scan(&stateRevision); err != nil {
+		`SELECT schema_revision, min_readable_binary_revision
+		 FROM juhe_business.schema_state WHERE id = 1`).Scan(&stateRevision, &stateMinReadable); err != nil {
 		t.Fatalf("读 schema_state 失败: %v", err)
 	}
 	if stateRevision != contracts.SchemaRevision {
 		t.Fatalf("schema_state.revision = %d, want %d", stateRevision, contracts.SchemaRevision)
+	}
+	if stateMinReadable != contracts.SchemaRevision {
+		t.Fatalf("schema_state.min_readable_binary_revision = %d, want %d", stateMinReadable, contracts.SchemaRevision)
 	}
 
 	// 5) 重跑短路：up-to-date/0，账本零新增。

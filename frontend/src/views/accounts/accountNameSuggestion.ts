@@ -35,11 +35,6 @@ export function defaultAccountNameFromBaseUrl(baseUrl: string): string {
 // 不匹配即视为已手动命名并锁定，Base URL 变化不再覆盖。
 const AUTO_DEFAULT_NAME_PATTERN = /^(.+)-([a-z0-9]{6})$/
 
-function looksLikeAutoDefaultName(name: string): boolean {
-  const match = name.match(AUTO_DEFAULT_NAME_PATTERN)
-  return Boolean(match && match[1].includes('.'))
-}
-
 /**
  * Base URL 变化后的名称跟随规则（返回新名称；空串表示保持不动）：
  * - 名称为空 → 生成「域名-随机后缀」默认名；

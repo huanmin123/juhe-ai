@@ -1,5 +1,4 @@
 import type { AccountListItem, AccountTestResult, AccountTestTask } from '@/types/domain'
-import { isGptVendorCode } from '@/shared/providerProtocol'
 
 import { accountDiagnosticMessageWithoutRepeatedFields } from './accountDiagnosticMessages'
 

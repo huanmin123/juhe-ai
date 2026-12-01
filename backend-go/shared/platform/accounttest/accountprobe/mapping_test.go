@@ -19,6 +19,7 @@ func TestResolveModelMapping(t *testing.T) {
 		name       string
 		model      string
 		family     string
+		anchors    []string
 		mappings   []ModelMapping
 		wantOK     bool
 		wantModel  string
@@ -131,6 +132,11 @@ func TestResolveModelMapping(t *testing.T) {
 			},
 		},
 		{
+			name: "无exact锚点不参与映射", model: "alias", family: "chat_completions",
+			anchors:  []string{},
+			mappings: []ModelMapping{exact("alias", "chat_completions", "target", "chat_completions")},
+		},
+		{
 			name: "空请求名不命中", model: " ", family: "chat_completions",
 			mappings: []ModelMapping{exact("alias", "chat_completions", "target", "chat_completions")},
 		},
@@ -141,7 +147,11 @@ func TestResolveModelMapping(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			resolution, ok := ResolveModelMapping(testCase.model, testCase.family, testCase.mappings)
+			anchors := testCase.anchors
+			if anchors == nil {
+				anchors = []string{"anchor"}
+			}
+			resolution, ok := ResolveModelMapping(testCase.model, testCase.family, anchors, testCase.mappings)
 			if ok != testCase.wantOK {
 				t.Fatalf("命中=%v，期望 %v：%+v", ok, testCase.wantOK, resolution)
 			}

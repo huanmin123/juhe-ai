@@ -82,7 +82,7 @@ interface AccountCloneFormLoadInput {
 }
 
 export function buildAccountEditFormLoad(input: AccountFormLoadInput): AccountEditFormLoadResult {
-  const { account, advanced, credentials } = input
+  const { advanced, credentials } = input
   const basicPatch = buildAccountBasicFormPatch(input)
   const errorPolicyRules = loadCredentialErrorPolicyRules(credentials, '账户详情错误处理策略')
   const inheritedErrorPolicyRules = loadInheritedErrorPolicyRules(advanced.effectiveErrorHandlingRules)

@@ -57,6 +57,12 @@ const (
 
 var catalog = []ProtocolProfile{
 	{ID: "openai_responses_strong", Protocol: ProtocolOpenAIResponses, ProtocolLabel: "OpenAI Responses", ProviderCode: "gpt", ProviderProtocolProfileIDs: []string{"profile_gpt_openai_v1"}, Models: []string{"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"}, DefaultModel: "gpt-5.6-sol"},
+	// xAI 同一档案 profile_xai_openai_v1 同时声明 Chat Completions 与 Responses
+	// 两面（2026-12-01 取证批）：J3b 目录按协议分行，由账户
+	// health_check_endpoint_mode 选定（FindForEndpointMode）。目录模型与
+	// model_catalog 的 xai chat 行（supported_api_protocols 双声明）一致。
+	{ID: "openai_chat_strong", Protocol: ProtocolOpenAIChat, ProtocolLabel: "OpenAI Chat Completions", ProviderCode: "xai", ProviderProtocolProfileIDs: []string{"profile_xai_openai_v1"}, Models: []string{"grok-4.7", "grok-4.6", "grok-4.5"}, DefaultModel: "grok-4.7"},
+	{ID: "openai_responses_strong", Protocol: ProtocolOpenAIResponses, ProtocolLabel: "OpenAI Responses", ProviderCode: "xai", ProviderProtocolProfileIDs: []string{"profile_xai_openai_v1"}, Models: []string{"grok-4.7", "grok-4.6", "grok-4.5"}, DefaultModel: "grok-4.7"},
 	{ID: "openai_chat_strong", Protocol: ProtocolOpenAIChat, ProtocolLabel: "OpenAI Chat Completions", ProviderCode: "deepseek", ProviderProtocolProfileIDs: []string{"profile_deepseek_openai_v1"}, Models: []string{"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}, DefaultModel: "deepseek-flash"},
 	{ID: "anthropic_messages_strong", Protocol: ProtocolAnthropic, ProtocolLabel: "Anthropic Messages", ProviderCode: "deepseek", ProviderProtocolProfileIDs: []string{"profile_deepseek_anthropic_v1"}, Models: []string{"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}, DefaultModel: "deepseek-flash"},
 	{ID: "openai_chat_strong", Protocol: ProtocolOpenAIChat, ProtocolLabel: "OpenAI Chat Completions", ProviderCode: "glm", ProviderProtocolProfileIDs: []string{"profile_glm_general_openai_v1", "profile_glm_coding_openai_v1"}, Models: []string{"glm-5.2", "glm-5.1"}, DefaultModel: "glm-5.2"},
@@ -96,6 +102,34 @@ func FindForModel(providerCode, profileID, model string) (ProtocolProfile, bool)
 	for _, candidate := range p.Models {
 		if candidate == model {
 			return p, true
+		}
+	}
+	return ProtocolProfile{}, false
+}
+
+// FindForEndpointMode 按账户健康检查形态选定同一档案 ID 下的协议行。
+// 一个 registry 档案可声明多个协议面（如 xAI 的 Chat Completions /
+// Responses 共用 profile_xai_openai_v1），而 J3b 目录按协议分行登记；
+// 账户侧唯一可区分面的事实是 health_check_endpoint_mode。空 mode 或
+// 非 J3b 可检查形态返回 false，调用方按不支持处理（fail closed）。
+func FindForEndpointMode(providerCode, profileID, endpointMode string) (ProtocolProfile, bool) {
+	protocol, ok := ProtocolForEndpointMode(strings.TrimSpace(endpointMode))
+	if !ok {
+		return ProtocolProfile{}, false
+	}
+	return findForProtocol(providerCode, profileID, protocol)
+}
+
+func findForProtocol(providerCode, profileID string, protocol Protocol) (ProtocolProfile, bool) {
+	providerCode, profileID = NormalizeToken(providerCode), NormalizeToken(profileID)
+	for _, p := range catalog {
+		if p.Protocol != protocol || NormalizeToken(p.ProviderCode) != providerCode {
+			continue
+		}
+		for _, id := range p.ProviderProtocolProfileIDs {
+			if NormalizeToken(id) == profileID {
+				return clone(p), true
+			}
 		}
 	}
 	return ProtocolProfile{}, false

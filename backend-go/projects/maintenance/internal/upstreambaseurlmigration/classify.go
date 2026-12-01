@@ -23,7 +23,10 @@ import (
 )
 
 // RuleVersion 是分类规则版本；manifest 携带，规则语义变化时递增。
-const RuleVersion = 1
+// 2026-12-01 起 2：preset 家族/默认提示覆盖放宽批新增对话档，anthropic 族
+// 裸 origin 按各厂商真实版本根（/anthropic/v1、/apps/anthropic/v1、
+// /api/compatible/v1、/api/anthropic/v1）补根，替代旧的统一 /v1。
+const RuleVersion = 2
 
 // Family 是版本根迁移的家族词表（任务契约的五个判定族 + 无规则族）。
 type Family string
@@ -78,11 +81,14 @@ const qwenStripSuffix = "/compatible-mode/v1"
 func FamilyForPreset(preset string) Family {
 	switch preset {
 	case contracts.PresetGPTOpenAIV1, contracts.PresetXAIOpenAIV1, contracts.PresetDeepSeekOpenAIV1,
-		contracts.PresetMiniMaxMedia, contracts.PresetGLMGeneralOpenAIV1,
+		contracts.PresetMiniMaxMedia, contracts.PresetMiniMaxOpenAIV1, contracts.PresetGLMGeneralOpenAIV1,
+		contracts.PresetAnthropicOpenAIV1, contracts.PresetMoonshotOpenAIV1,
 		contracts.PresetGeminiOpenAIChatV1Beta:
 		return FamilyOpenAI
 	case contracts.PresetAnthropicV1, contracts.PresetDeepSeekAnthropicV1,
-		contracts.PresetGLMCodingAnthropicV1:
+		contracts.PresetGLMCodingAnthropicV1, contracts.PresetMiniMaxAnthropicV1,
+		contracts.PresetVolcengineAnthropicV1, contracts.PresetQwenAnthropicV1,
+		contracts.PresetMoonshotAnthropicV1:
 		return FamilyAnthropic
 	case contracts.PresetGeminiNativeV1Beta:
 		return FamilyGemini
@@ -105,12 +111,13 @@ var accountDefaultPreset = map[string]map[string]string{
 	"gpt":        {"openai": contracts.PresetGPTOpenAIV1},
 	"xai":        {"openai": contracts.PresetXAIOpenAIV1},
 	"deepseek":   {"openai": contracts.PresetDeepSeekOpenAIV1, "anthropic": contracts.PresetDeepSeekAnthropicV1},
-	"anthropic":  {"anthropic": contracts.PresetAnthropicV1, "openai": contracts.PresetAnthropicV1},
+	"anthropic":  {"anthropic": contracts.PresetAnthropicV1, "openai": contracts.PresetAnthropicOpenAIV1},
 	"gemini":     {"gemini": contracts.PresetGeminiNativeV1Beta, "openai": contracts.PresetGeminiOpenAIChatV1Beta},
 	"glm":        {"openai": contracts.PresetGLMGeneralOpenAIV1, "anthropic": contracts.PresetGLMCodingAnthropicV1},
-	"minimax":    {"openai": contracts.PresetMiniMaxMedia},
-	"volcengine": {"openai": contracts.PresetVolcengineArk},
-	"qwen":       {"openai": contracts.PresetQwenDashScope},
+	"minimax":    {"openai": contracts.PresetMiniMaxOpenAIV1, "anthropic": contracts.PresetMiniMaxAnthropicV1},
+	"volcengine": {"openai": contracts.PresetVolcengineArk, "anthropic": contracts.PresetVolcengineAnthropicV1},
+	"qwen":       {"openai": contracts.PresetQwenDashScope, "anthropic": contracts.PresetQwenAnthropicV1},
+	"moonshot":   {"openai": contracts.PresetMoonshotOpenAIV1, "anthropic": contracts.PresetMoonshotAnthropicV1},
 }
 
 // AccountPresetHint 由账户的供应商与协议档案合成 registry preset 提示；未知
@@ -123,13 +130,26 @@ func AccountPresetHint(vendorCode, protocolCode string) string {
 }
 
 // bareOriginRoot 返回 (家族, preset) 裸 origin 应补的版本根。openai 族内
-// glm / gemini-openai-chat 档案的版本根不是 /v1，按 registry 默认值的路径段
-// 落根（任务契约「补 /v1」对这些档案落地为其 registry 版本根，避免写出
-// open.bigmodel.cn/v1 这类不存在的端点）。
+// glm / gemini-openai-chat 档案与 anthropic 族各兼容层的版本根都不是 /v1，
+// 按 registry 默认值的路径段落根（任务契约「补 /v1」对这些档案落地为其
+// registry 版本根，避免写出 open.bigmodel.cn/v1、api.moonshot.cn/v1 这类
+// 不存在的端点）。
 func bareOriginRoot(family Family, preset string) string {
 	switch family {
 	case FamilyAnthropic:
-		return "/v1"
+		switch preset {
+		case contracts.PresetDeepSeekAnthropicV1, contracts.PresetMiniMaxAnthropicV1,
+			contracts.PresetMoonshotAnthropicV1:
+			return "/anthropic/v1"
+		case contracts.PresetGLMCodingAnthropicV1:
+			return "/api/anthropic/v1"
+		case contracts.PresetQwenAnthropicV1:
+			return "/apps/anthropic/v1"
+		case contracts.PresetVolcengineAnthropicV1:
+			return "/api/compatible/v1"
+		default:
+			return "/v1"
+		}
 	case FamilyGemini:
 		return "/v1beta"
 	case FamilyArk:

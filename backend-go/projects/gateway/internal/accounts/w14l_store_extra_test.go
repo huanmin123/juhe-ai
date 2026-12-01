@@ -33,11 +33,30 @@ func TestW14LMiscPureArms2(t *testing.T) {
 	// 客户端兼容：codex 响应默认值与非法值（gpt + openai/v1 才走严格校验）。
 	profile := protocolProfileRef{ProviderCode: "gpt", ProtocolCode: "openai", ProtocolVersion: "v1"}
 	compat, err := normalizeOpenAIAccountClientCompatibility("gpt", "", profile)
-	if err != nil || compat == "" {
-		t.Fatalf("空值应有默认兼容形态：%q %v", compat, err)
+	if err != nil || compat != "codex_responses" {
+		t.Fatalf("历史空面应按旧口径落 codex_responses：%q %v", compat, err)
 	}
 	if _, err := normalizeOpenAIAccountClientCompatibility("gpt", "bogus-compat", profile); err == nil {
 		t.Fatal("非法兼容值应拒绝")
+	}
+	// 2026-12-01 协议单选（C279）：同一 openai/v1 档案按 protocolFace 收窄。
+	chatProfile := profile
+	chatProfile.ProtocolFace = "chat_completions"
+	if got := deriveOpenAIAccountClientCompatibility("gpt", chatProfile); got != "openai_standard" {
+		t.Fatalf("gpt Chat Completions 不应派生 codex_responses：%q", got)
+	}
+	if got, err := normalizeOpenAIAccountClientCompatibility("gpt", "codex_responses", chatProfile); err != nil || got != "openai_standard" {
+		t.Fatalf("gpt Chat Completions 存量 codex 值应收敛 openai_standard：%q %v", got, err)
+	}
+	responsesProfile := profile
+	responsesProfile.ProtocolFace = "responses"
+	if got := deriveOpenAIAccountClientCompatibility("gpt", responsesProfile); got != "codex_responses" {
+		t.Fatalf("gpt Responses 应派生 codex_responses：%q", got)
+	}
+	imageProfile := profile
+	imageProfile.ProtocolFace = "image"
+	if got := deriveOpenAIAccountClientCompatibility("gpt", imageProfile); got != "openai_standard" {
+		t.Fatalf("gpt 图像域账户不应派生 codex_responses：%q", got)
 	}
 	// 数字判定臂。
 	if !isAllDigits("204") || isAllDigits("") || isAllDigits("20a") {

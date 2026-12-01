@@ -25,24 +25,24 @@ import (
 // 仍留本包。
 
 const (
-	gptOpenAIV1ProfileIDConstant     = accountscore.GptOpenAIV1ProfileID
-	xaiOpenAIV1ProfileID             = accountscore.XaiOpenAIV1ProfileID
-	deepSeekOpenAIV1ProfileID        = accountscore.DeepSeekOpenAIV1ProfileID
-	deepSeekAnthropicV1ProfileID     = accountscore.DeepSeekAnthropicV1ProfileID
-	glmGeneralOpenAIV1ProfileID      = accountscore.GlmGeneralOpenAIV1ProfileID
-	glmCodingAnthropicV1ProfileID    = accountscore.GlmCodingAnthropicV1ProfileID
-	geminiOpenAIChatV1BetaProfileID  = accountscore.GeminiOpenAIChatV1BetaProfileID
-	minimaxOpenAIV1ProfileID         = accountscore.MinimaxOpenAIV1ProfileID
-	volcengineOpenAIV1ProfileID      = accountscore.VolcengineOpenAIV1ProfileID
-	qwenOpenAIV1ProfileID            = accountscore.QwenOpenAIV1ProfileID
-	moonshotOpenAIV1ProfileID        = accountscore.MoonshotOpenAIV1ProfileID
-	moonshotAnthropicV1ProfileID     = accountscore.MoonshotAnthropicV1ProfileID
+	gptOpenAIV1ProfileIDConstant    = accountscore.GptOpenAIV1ProfileID
+	xaiOpenAIV1ProfileID            = accountscore.XaiOpenAIV1ProfileID
+	deepSeekOpenAIV1ProfileID       = accountscore.DeepSeekOpenAIV1ProfileID
+	deepSeekAnthropicV1ProfileID    = accountscore.DeepSeekAnthropicV1ProfileID
+	glmGeneralOpenAIV1ProfileID     = accountscore.GlmGeneralOpenAIV1ProfileID
+	glmCodingAnthropicV1ProfileID   = accountscore.GlmCodingAnthropicV1ProfileID
+	geminiOpenAIChatV1BetaProfileID = accountscore.GeminiOpenAIChatV1BetaProfileID
+	minimaxOpenAIV1ProfileID        = accountscore.MinimaxOpenAIV1ProfileID
+	volcengineOpenAIV1ProfileID     = accountscore.VolcengineOpenAIV1ProfileID
+	qwenOpenAIV1ProfileID           = accountscore.QwenOpenAIV1ProfileID
+	moonshotOpenAIV1ProfileID       = accountscore.MoonshotOpenAIV1ProfileID
+	moonshotAnthropicV1ProfileID    = accountscore.MoonshotAnthropicV1ProfileID
 	// 2026-12-01 协议面放宽批新档案（registry ProfileID 同值下沉）。
-	anthropicOpenAIV1ProfileID     = accountscore.AnthropicOpenAIV1ProfileID
-	qwenAnthropicV1ProfileID       = accountscore.QwenAnthropicV1ProfileID
-	volcengineAnthropicV1ProfileID = accountscore.VolcengineAnthropicV1ProfileID
-	minimaxChatOpenAIV1ProfileID   = accountscore.MinimaxChatOpenAIV1ProfileID
-	minimaxAnthropicV1ProfileID    = accountscore.MinimaxAnthropicV1ProfileID
+	anthropicOpenAIV1ProfileID       = accountscore.AnthropicOpenAIV1ProfileID
+	qwenAnthropicV1ProfileID         = accountscore.QwenAnthropicV1ProfileID
+	volcengineAnthropicV1ProfileID   = accountscore.VolcengineAnthropicV1ProfileID
+	minimaxChatOpenAIV1ProfileID     = accountscore.MinimaxChatOpenAIV1ProfileID
+	minimaxAnthropicV1ProfileID      = accountscore.MinimaxAnthropicV1ProfileID
 	anthropicProviderCode            = accountscore.AnthropicProviderCode
 	geminiProviderCode               = accountscore.GeminiProviderCode
 	anthropicProtocolCodeConstant    = accountscore.AnthropicProtocolCode
@@ -60,6 +60,7 @@ const (
 
 var openAIChatEndpointModes = accountscore.OpenAIChatEndpointModes
 var openAIResponsesEndpointModes = accountscore.OpenAIResponsesEndpointModes
+
 // openAIResponsesEndpointModeSet 是 responses 对的收敛集别名（2026-12-01 放
 // 宽批：glm/ark 档案的 responses opt-in 收敛与 anthropic OpenAI 兼容层收敛
 // 共用，禁止散落字面量）。
@@ -346,13 +347,13 @@ var providerAccountCredentialDrivers = []credentialDriver{
 			return normalizeOpenAIEndpointModesForWrite(value, c)
 		},
 	},
-		{
-			id: "xai",
-			supportsContext: func(c endpointModeDefaultContext) bool {
-				return isXaiProviderCodeToken(c.providerCode) &&
-					isOpenAIProtocolProfileOf(c.predicate()) &&
-					profileMatches(c.providerProtocolProfileID, xaiOpenAIV1ProfileID)
-			},
+	{
+		id: "xai",
+		supportsContext: func(c endpointModeDefaultContext) bool {
+			return isXaiProviderCodeToken(c.providerCode) &&
+				isOpenAIProtocolProfileOf(c.predicate()) &&
+				profileMatches(c.providerProtocolProfileID, xaiOpenAIV1ProfileID)
+		},
 		normalizeForWrite: func(value optionalValue, c endpointModeDefaultContext) ([]string, error) {
 			pinned := c
 			pinned.providerCode = xaiProviderCode
@@ -522,7 +523,8 @@ func normalizeGeminiEndpointModesForWrite(value optionalValue, defaults endpoint
 }
 
 // normalizeDeepSeekEndpointModesForWrite mirrors the deepSeek driver body:
-// anthropic profiles pin the messages pair, openai profiles normalize plainly.
+// anthropic profiles pin the messages pair; openai profiles narrow to the
+// preset vocabulary (chat pair + responses pair, 2026-12-01 T275①).
 func normalizeDeepSeekEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
 	anthropicMessagesModes := accountscore.StringSet(accountscore.AnthropicMessagesEndpointModeValues)
 	if isAnthropicProtocolProfileOf(context.predicate()) || (normalizeProviderToken(context.protocolCode) == "" && profileMatches(context.providerProtocolProfileID, deepSeekAnthropicV1ProfileID)) {
@@ -547,7 +549,24 @@ func normalizeDeepSeekEndpointModesForWrite(value optionalValue, context endpoin
 	}
 	pinned := context
 	pinned.providerCode = deepSeekProviderCode
-	return normalizeOpenAIEndpointModesForWrite(value, pinned)
+	modes, err := normalizeOpenAIEndpointModesForWrite(value, pinned)
+	if err != nil {
+		return nil, err
+	}
+	// 2026-12-01 T275①：deepseek OpenAI 面 preset 词表为 chat 对 + responses
+	// 对，门面层与契约同宽收敛；images/video/audio 等 token 在此报中文错误，
+	// 不再等到深层 OutOfDomainModes 门禁。
+	unsupported := []string{}
+	for _, mode := range modes {
+		if !openAIChatEndpointModeSet[mode] && !openAIResponsesEndpointModeSet[mode] {
+			unsupported = append(unsupported, mode)
+		}
+	}
+	if len(unsupported) > 0 {
+		return nil, fmt.Errorf("DeepSeek OpenAI 账户上游接口能力只支持对话补全端点 (chat) 或 Responses 端点 (responses)：%s",
+			strings.Join(unsupported, ", "))
+	}
+	return modes, nil
 }
 
 // normalizeGLMEndpointModesForWrite mirrors the glm driver body: anthropic
@@ -602,7 +621,7 @@ func normalizeGLMEndpointModesForWrite(value optionalValue, context endpointMode
 
 // normalizeAnthropicOpenAICompatEndpointModesForWrite 是 anthropic OpenAI
 // SDK 兼容层（profile_anthropic_openai_v1，2026-12-01 放宽批）的写侧归一化
-//（沿 minimax/volcengine provider 收敛结构）：官方文档仅 core chat
+// （沿 minimax/volcengine provider 收敛结构）：官方文档仅 core chat
 // completions，收敛 chat 对——responses/images/audio/video 等家族 token
 // 显式报错；缺省键经 optOrDefault 落 chat 对（DefaultOpenAIEndpointModes 的
 // 四值缺省若直接进入会在收敛处误伤缺省键）。
@@ -633,7 +652,7 @@ func normalizeAnthropicOpenAICompatEndpointModesForWrite(value optionalValue, co
 // 存量行）维持媒体集——chat/responses 等对话模式对媒体账户报错（「MiniMax
 // 聊天端点非 OpenAI Chat 形态」的旧断言已被官方 api.minimax.cn 文档证伪，
 // 对话能力由对话档案承接，媒体档案语义不变）。媒体档案缺省集 audio_speech
-//（TTS 健康检查面）；video_* opt-in。
+// （TTS 健康检查面）；video_* opt-in。
 func normalizeMinimaxEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {
 	if isAnthropicProtocolProfileOf(context.predicate()) || (normalizeProviderToken(context.protocolCode) == "" && profileMatches(context.providerProtocolProfileID, minimaxAnthropicV1ProfileID)) {
 		pinned := context
@@ -681,7 +700,7 @@ func normalizeMinimaxEndpointModesForWrite(value optionalValue, context endpoint
 // normalizeVolcengineEndpointModesForWrite 是 volcengine 两档案的写侧归一化
 // （M3 契约 §9.1 + M6 TTS §9.2 + 对话批 chat + 2026-10-17 图像域开通 +
 // 2026-12-01 放宽批；沿 minimax driver 结构）：Anthropic 兼容档
-//（profile_volcengine_anthropic_v1，官方含 count_tokens）走家族三值；ark 档
+// （profile_volcengine_anthropic_v1，官方含 count_tokens）走家族三值；ark 档
 // 值域校验用 openai 族词表（chat 对/video_*/audio_speech/images_json 是跨
 // 协议共享 token），再收敛到 ark 集 + responses 对（方舟 /api/v3/responses
 // opt-in 可勾选）——images 之外的未登记模式仍显式报错。写侧缺省集

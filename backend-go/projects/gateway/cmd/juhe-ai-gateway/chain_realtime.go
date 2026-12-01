@@ -8,10 +8,11 @@ package main
 //
 //	认证（API Key Bearer，preauth 全套守卫；或 ?token= ephemeral——Verify 含
 //	model 一致性，按 api_key_id 解析运行时后同样过 preauth 守卫；两源二选
-//	一，Bearer 优先）→ 模型解析（realtime 目录行）→ 每 API Key 并发连接数
-//	检查 → 派发循环选账户（realtime_session endpoint mode + 支持模型 + 可用
-//	Bearer 凭据过滤；候选耗尽 503）→ 拨号上游 wss://<base>/v1/realtime（Bearer
-//	账户凭据，代理沿账户 ProxyURL）→ 升级客户端（101）→ 双向泵。
+//	一，Bearer 优先）→ 模型解析（可见 audio 域账户支持项 exact/prefix；目录
+//	只作计价/元数据）→ 每 API Key 并发连接数检查 → 派发循环选账户（audio 域
+//	+ 支持项声明 + realtime_session endpoint mode + 可用 Bearer 凭据过滤；
+//	候选耗尽 503）→ 拨号上游 wss://<base>/v1/realtime（Bearer 账户凭据，代理
+//	沿账户 ProxyURL）→ 升级客户端（101）→ 双向泵。
 //
 // 受理边界（设计 §3，M1 §7 裁决的 WS 版）：拨号/握手/升级拒绝失败=受理前，
 // 释放该候选并发槽换下一候选；上游 101 成功=受理，此后连接存活期绑定账
@@ -48,10 +49,12 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accountmodel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaysession"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
@@ -356,6 +359,13 @@ func (c *gatewayChain) prepareRealtimeSession(ctx context.Context, req *gatewayp
 		c.renderRealtimeError(res, http.StatusBadRequest, "Missing required query parameter 'model'.", "invalid_request_error", "missing_model")
 		return nil, &realtimePrepareFailure{status: http.StatusBadRequest}
 	}
+	// 请求名本地语法校验（自定义模型与模型映射设计 §8.2）：非法名不进入
+	// 声明判定与候选过滤，避免把星号/路径段当字面名透传上游。
+	if err := accountmodel.ValidateRequestModelName(model); err != nil {
+		c.renderRealtimeError(res, http.StatusBadRequest,
+			fmt.Sprintf("请求模型名非法：%s", model), "invalid_request_error", "invalid_request")
+		return nil, &realtimePrepareFailure{status: http.StatusBadRequest}
+	}
 	runtime, authSource, failure := c.resolveRealtimeIdentity(ctx, req, res, model)
 	if failure != nil {
 		return nil, failure
@@ -373,11 +383,30 @@ func (c *gatewayChain) prepareRealtimeSession(ctx context.Context, req *gatewayp
 		TrafficSource:   gatewayTrafficSource,
 	})
 
-	// 模型解析：必须命中 realtime 目录行（active + realtime 协议）。
+	// 模型门禁（自定义模型与模型映射设计 §8；2026-12-01 C284 用户裁决按
+	// 支持项判定）：模型须被调用方可见的 audio 域账户支持项（exact/prefix）
+	// 声明。可见性快照与 /v1/models、普通路由 404/503 同源（不含 schedulable/
+	// 时间计划/cooldown）；selector 未装配或装载失败 fail-closed 503。
+	declared, declarationErr := c.realtimeModelDeclared(ctx, apiKey, model)
+	if declarationErr != nil {
+		c.observability.Logger().Warn("realtime_model_declaration_check_failed", map[string]any{
+			"event": "realtime_model_declaration_check_failed", "model": model, "error": declarationErr.Error(),
+		}, "realtime 声明校验暂不可用")
+		c.renderRealtimeError(res, http.StatusServiceUnavailable, "realtime 声明校验暂不可用", "service_unavailable", "service_unavailable")
+		return nil, &realtimePrepareFailure{status: http.StatusServiceUnavailable}
+	}
+	if !declared {
+		c.renderRealtimeError(res, http.StatusNotFound,
+			fmt.Sprintf("请求模型不存在或不可用：%s", model), "invalid_request_error", "model_not_found")
+		return nil, &realtimePrepareFailure{status: http.StatusNotFound}
+	}
+	// 目录行只服务终态 audio token 计价与元数据（C284 起不再门禁）：查不到或
+	// 读取失败不拒绝请求，session.catalogItem 允许 nil。
 	catalogItem := c.resolveRealtimeCatalogModel(ctx, apiKey.SystemAccountID, model)
 	if catalogItem == nil {
-		c.renderRealtimeError(res, http.StatusBadRequest, "model 不在 realtime 目录（需为协议 realtime 的 active 目录模型）", "invalid_request_error", "model_not_in_realtime_catalog")
-		return nil, &realtimePrepareFailure{status: http.StatusBadRequest}
+		c.observability.Logger().Warn("realtime_catalog_item_missing", map[string]any{
+			"event": "realtime_catalog_item_missing", "model": model,
+		}, "realtime 目录行缺失（仅计价/元数据降级）")
 	}
 
 	settings := runtime.Settings
@@ -488,10 +517,12 @@ type realtimeUpstreamDial struct {
 func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypreauth.GatewayRequest, runtime *gatewayruntimecache.GatewayRuntime, model string) (*realtimeUpstreamDial, *realtimeDialFailure) {
 	candidates := c.realtimeSessionCandidates(ctx, runtime, model)
 	if len(candidates) == 0 {
+		// 声明门禁已在上游通过：走到这里说明有可见声明但被候选硬过滤
+		// （域/mode/凭据/schedulable 等）清空，按 §8 返回 503 而非 404。
 		return nil, &realtimeDialFailure{
 			status:  http.StatusServiceUnavailable,
-			code:    "no_candidate_accounts",
-			message: "当前分组无 realtime 可用账户（realtime_session 端点模式 + 支持模型 + API Key 凭据）",
+			code:    "model_target_group_unavailable",
+			message: fmt.Sprintf("请求模型当前没有可用账号：%s", model),
 		}
 	}
 	query := chainRealtimeUpstreamQuery(req, model)
@@ -955,9 +986,10 @@ func reqRuntimeOf(req *gatewaypreauth.GatewayRequest) *gatewayruntimecache.Gatew
 // realtimeSessionCandidates 解析 realtime 候选账户：优先 runtime 快照（选择
 // 分组的派发集；动态路由策略为空集），为空时回退按分组模型感知加载；然后
 // 按显式域前门、realtime_session endpoint mode（非空词表须包含；空=无约束，
-// 沿 images/video 同款 opt-in 语义）、支持模型（非空须包含）与可用 Bearer
-// 凭据（api_key 账户——oauth 账户的活期 access token 由引擎刷新面持有，WS
-// 首版不经该面）过滤。顺序保持选择器产出（priority 升序）。
+// 沿 images/video 同款 opt-in 语义）、支持项声明（exact/prefix 经
+// accountmodel.Resolve 命中；realtime 不进入映射矩阵）与可用 Bearer 凭据
+// （api_key 账户——oauth 账户的活期 access token 由引擎刷新面持有，WS 首版
+// 不经该面）过滤。顺序保持选择器产出（priority 升序）。
 func (c *gatewayChain) realtimeSessionCandidates(ctx context.Context, runtime *gatewayruntimecache.GatewayRuntime, model string) []gatewaydispatch.AccountCandidate {
 	accounts := runtime.Accounts
 	if len(accounts) == 0 && runtime.APIKey != nil && runtime.APIKey.SelectedGroupID != "" {
@@ -988,7 +1020,10 @@ func (c *gatewayChain) realtimeSessionCandidates(ctx context.Context, runtime *g
 			!containsTrimmedString(account.SupportedEndpointModes, gatewaypreauth.EndpointModeRealtimeSession) {
 			continue
 		}
-		if len(account.SupportedModels) > 0 && !containsTrimmedString(account.SupportedModels, model) {
+		// 支持项声明（exact/prefix）：realtime 不进入映射矩阵，family 传
+		// "realtime" 使 accountmodel.Resolve 只看支持项；无 exact 锚点的纯
+		// 通配账户由 Resolve 的锚点守卫整体跳过（与 §8 声明口径一致）。
+		if _, resolved := accountmodel.Resolve(model, "realtime", account.SupportedModels, account.SupportedPatterns, nil); !resolved {
 			continue
 		}
 		if strings.TrimSpace(account.APIKey) == "" {
@@ -1009,16 +1044,67 @@ func containsTrimmedString(values []string, target string) bool {
 	return false
 }
 
+// chainRealtimeDeclarationGroupIDs 把 API Key 的 active 分组绑定展开为声明
+// 可见性判定输入（与 gatewayrouting.declarationGroupIDs 同口径）：标准组取
+// 分组本身，超级组展开 enabled 成员组；非 active 绑定不贡献。
+func chainRealtimeDeclarationGroupIDs(apiKey *gatewayruntimecache.GatewayAPIKeyRow) []string {
+	if apiKey == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(apiKey.GroupBindings))
+	appendGroup := func(groupID string) {
+		groupID = strings.TrimSpace(groupID)
+		if groupID == "" || seen[groupID] {
+			return
+		}
+		seen[groupID] = true
+		out = append(out, groupID)
+	}
+	for _, binding := range apiKey.GroupBindings {
+		if binding.Status != gatewayrouting.RowStatusActive {
+			continue
+		}
+		if binding.GroupKind == "super" {
+			for _, memberID := range binding.MemberGroupIDs {
+				appendGroup(memberID)
+			}
+			continue
+		}
+		appendGroup(binding.GroupID)
+	}
+	return out
+}
+
+// realtimeModelDeclared 按《自定义模型与模型映射设计》§8 的可见声明口径判定
+// 请求名是否被调用方可见的 audio 域账户支持项（exact/prefix）声明。realtime
+// 不进入映射矩阵：source family 固定 "realtime" 使 Declares 忽略映射行。
+// selector 未装配或装载失败返回 error，由调用方 fail-closed 503。
+func (c *gatewayChain) realtimeModelDeclared(ctx context.Context, apiKey *gatewayruntimecache.GatewayAPIKeyRow, model string) (bool, error) {
+	if c.accountSelector == nil {
+		return false, errors.New("realtime 声明可见性判定缺少账户选择器")
+	}
+	if apiKey == nil {
+		return false, errors.New("realtime 声明可见性判定缺少 API Key 身份")
+	}
+	set, err := c.accountSelector.loadVisibleDeclarationSet(ctx, apiKey.SystemAccountID, chainRealtimeDeclarationGroupIDs(apiKey))
+	if err != nil {
+		return false, err
+	}
+	return set.declares(model, "realtime", gatewaypreauth.CapabilityDomainAudio), nil
+}
+
 // resolveRealtimeCatalogModel 解析 realtime 目录行（active + realtime 协议；
 // 沿 chain_chat 的 openai 聚合目录消费先例——自定义行 + 子供应商内置行）。
-// 返回行引用进终态计费（audio token 单价）。
+// C284 起仅服务终态 audio token 计价与元数据，不构成模型门禁；返回 nil 由
+// 调用方按“无目录价/元数据”降级，不拒绝会话。
 func (c *gatewayChain) resolveRealtimeCatalogModel(ctx context.Context, systemAccountID, model string) *gatewayruntimecache.ProviderModelCatalogItem {
 	if c.cache == nil {
 		return nil
 	}
 	// 目录按 vendor_code 维度读取（供应商与上游协议面重构设计 §3）：realtime
 	// 账户只属于 gpt vendor；openai 兼容供应商已退役，旧 openai 聚合键不再有
-	// 任何目录行，继续按协议码读取会让所有 realtime 会话 400。
+	// 任何目录行，继续按协议码读取会让所有 realtime 会话失去计价/元数据行。
 	items, err := c.cache.ListCachedProviderModelCatalogAsync(ctx, gatewayruntimecache.ModelCatalogListOptions{
 		ProviderCode:    "gpt",
 		IncludeUnpriced: true,

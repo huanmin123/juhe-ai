@@ -1045,8 +1045,84 @@ func (input *HandleUpstreamResponseInput) handleNonStreamPipeError(pipeErr error
 			ErrorPhase:      "downstream",
 			ErrorMessage:    DownstreamConnectionClosedMessage,
 		})
+		return UpstreamResponseHandlingResult{}, pipeErr
 	}
+	// 速度优先普通路由的 configured_deadline 首字截止由链面转 cutover verdict
+	// 继续候选（handleUpstreamResponse 的 err 特判），不是上游终态失败：不能
+	// 在此落 usage 失败行或 finalize 审计，否则请求级 capture 被提前锁定，
+	// 后续候选的审计与最终成功行全部丢失。保持原状直接上抛。
+	var firstByteTimeoutErr *gatewaydispatch.GatewayFirstByteTimeoutError
+	if errors.As(pipeErr, &firstByteTimeoutErr) &&
+		firstByteTimeoutErr.Source == gatewaydispatch.FirstByteTimeoutSourceConfiguredDeadline {
+		return UpstreamResponseHandlingResult{}, pipeErr
+	}
+	// 上游响应头已到达、正文阶段失败的收尾（T258）：响应体 idle watchdog 到点
+	// 后挂起读以取消错误返回时，此处保留超时归因；usage 记 0 token 失败行、
+	// audit 落 upstream_failed 终态，避免渠道 body 挂死/断流在生产只剩链面
+	// 503 兜底、没有 audit.finalize 可观测（生产表现为请求像永久挂死）。
+	// 下游已提交时（HeadersSent/WritableEnded/Destroyed）仍按 503 记录审计
+	// 终态：本次尝试已失败，客户端表现为裸断开，不伪造成功。
+	errorCode, errorMessage := nonStreamPipeErrorAttribution(pipeErr)
+	if input.Deps != nil && input.Deps.UsageRecords != nil {
+		input.Deps.UsageRecords.RecordCompletedUpstreamAttempt(CompletedAttemptInput{
+			UsageContext:    input.UsageContext,
+			Account:         input.Account,
+			RequestedModel:  requestModelHint(input.Req),
+			StatusCode:      input.UpstreamResponse.Status,
+			Success:         false,
+			Stream:          false,
+			StartedAtMs:     input.StartedAtMs,
+			Usage:           usageWithObservedModel(gatewayproto.EmptyUsage(), input.UpstreamResponse.UpstreamResponseModel),
+			ErrorCode:       errorCode,
+			ErrorMessage:    errorMessage,
+			RequestSnapshot: usageRequestSnapshotView(input.UsageContext),
+			ResponseSnapshot: &UsageResponseSnapshotView{
+				UpstreamURL:  input.UpstreamURL,
+				StatusCode:   input.UpstreamResponse.Status,
+				Headers:      headerView(input.UpstreamResponse.Header),
+				ErrorMessage: errorMessage,
+			},
+		})
+	}
+	input.AuditCapture.CompleteAttempt(input.AuditAttemptID, AttemptAuditInput{
+		StatusCode:      input.UpstreamResponse.Status,
+		ResponseHeaders: input.UpstreamResponse.Header,
+		Success:         false,
+		ErrorPhase:      "upstream_response",
+		ErrorCode:       errorCode,
+		ErrorMessage:    errorMessage,
+	})
+	// Finalize 与 Cancel 共用 finalized once 语义（gatewayusage
+	// AuditCaptureContext.Finalize/Cancel）：链面请求结束 defer 的
+	// CancelAuditCapture 对已 finalize 的捕获是 no-op，不会双写或覆盖。
+	input.AuditCapture.Finalize(gatewaypreauth.AuditFinalizeInput{
+		Outcome:          gatewaypreauth.AuditOutcomeUpstreamFailed,
+		Success:          false,
+		StatusCode:       http.StatusServiceUnavailable,
+		ResponsePartType: gatewaypreauth.AuditPartGatewayError,
+		ErrorPhase:       "upstream_response",
+		ErrorCode:        errorCode,
+		ErrorMessage:     errorMessage,
+	})
 	return UpstreamResponseHandlingResult{}, pipeErr
+}
+
+// nonStreamPipeErrorAttribution 按 T258 归类非流式正文阶段管道错误：被响应体
+// idle watchdog 中止的读取保留超时归因（upstream_body_timeout）；已开始的
+// body 传输失败归 upstream_body_read_failed；其余归 upstream_response_error。
+func nonStreamPipeErrorAttribution(pipeErr error) (string, string) {
+	var timeoutErr *gatewaydispatch.UpstreamRequestTimeoutError
+	if errors.As(pipeErr, &timeoutErr) {
+		message := "上游响应体空闲超时"
+		if timeoutErr.Message != "" {
+			message += "：" + timeoutErr.Message
+		}
+		return "upstream_body_timeout", message
+	}
+	if IsStartedUpstreamBodyTransportError(pipeErr) {
+		return "upstream_body_read_failed", pipeErr.Error()
+	}
+	return "upstream_response_error", pipeErr.Error()
 }
 
 // finalizeBufferedJsonProtocolFailure 的 Go 版：完整但无效的 2xx 是本次尝试

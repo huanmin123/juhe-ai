@@ -11,10 +11,12 @@
       </a-tooltip>
     </span>
   </div>
-  <a-tag v-else-if="columnKey === 'providerCode'" color="geekblue">
-    <ProviderIcon class="provider-tag-icon" :name="account.providerName || providerName(account.providerCode)" :provider-code="account.providerCode" :size="14" />
-    {{ account.providerName || providerName(account.providerCode) }}
-  </a-tag>
+  <a-tooltip v-else-if="columnKey === 'providerCode'" :title="providerCellText">
+    <a-tag color="geekblue" class="provider-account-tag">
+      <ProviderIcon class="provider-tag-icon" :name="account.providerName || providerName(account.providerCode)" :provider-code="account.providerCode" :size="14" />
+      {{ providerCellText }}
+    </a-tag>
+  </a-tooltip>
   <span v-else-if="columnKey === 'systemAccount'" :class="account.systemAccountName ? 'name-cell' : 'muted-cell'">
     {{ account.systemAccountName || '-' }}
   </span>
@@ -118,6 +120,7 @@ import {
 import { formatDateTime, isAuthorizedAccount } from './accountFormatters'
 import { accountScheduleSummary, accountScheduleTagColor } from './accountAvailabilitySchedule'
 import { authorizedAccountOwnerBadgeText, authorizedAccountSourceToneClass, authorizedAccountTooltip } from './accountRules'
+import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import { accountProxyPresentation } from './accountProxyDisplay'
 
 defineEmits<{
@@ -158,6 +161,13 @@ const props = defineProps<{
 
 const currentGroupName = computed(() => props.groupName(props.account.id))
 
+// C280：协议是账户身份事实，桌面列表与编辑标题徽章同口径显示
+// `厂商 · 协议全名`，同供应商的 Chat Completions / Responses 账户可区分。
+const providerCellText = computed(() => {
+  const vendor = props.account.providerName || props.providerName(props.account.providerCode)
+  return `${vendor} · ${accountIdentityProtocolTextForAccount(props.account)}`
+})
+
 // 池绑定四态展示（代理池设计 §9.3）：proxyTargetType + proxyMember*/proxyPool* 驱动，
 // 池账户不再误显示「不使用」；直接代理保持原有名称（类型）标签与 tooltip。
 const proxyView = computed(() => accountProxyPresentation(props.account, props.proxy(props.account.proxyProfileId)))
@@ -177,6 +187,13 @@ const proxyTooltip = computed(() => proxyView.value.tooltip)
 .provider-tag-icon {
   margin-right: 4px;
   vertical-align: -0.2em;
+}
+
+.provider-account-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .account-group-text {

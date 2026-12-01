@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canSelectTrustedModelCheckAccount, mergeModelCheckRunModelOptions, modelCheckModelsForAccount } from './modelCheckProviderCapabilities'
+import { canRunModelCheckForAccount, canSelectTrustedModelCheckAccount, mergeModelCheckRunModelOptions, modelCheckModelsForAccount } from './modelCheckProviderCapabilities'
 import type { ModelCheckOption } from '@/types/domain/model-checks'
 
 const supportedModels: ModelCheckOption[] = [
@@ -81,6 +81,32 @@ describe('modelCheckModelsForAccount', () => {
       'gpt-5.5',
       'gpt-5.4'
     ])
+  })
+})
+
+describe('xAI 目录兜底（2026-12-01 T285②）', () => {
+  it('profile_xai_openai_v1 账户参与模型检测，目录模型为 grok 三代', () => {
+    const account = {
+      id: 'xai-1',
+      name: 'xAI',
+      providerCode: 'xai',
+      providerProtocolProfileId: 'profile_xai_openai_v1',
+      protocolCode: 'openai',
+      protocolVersion: 'v1'
+    }
+    expect(canRunModelCheckForAccount(account)).toBe(true)
+    expect(modelCheckModelsForAccount(account)).toEqual(['grok-4.7', 'grok-4.6', 'grok-4.5'])
+  })
+
+  it('后端返回的按面 modelCheckModels 仍优先于目录兜底', () => {
+    const account = {
+      id: 'xai-chat',
+      name: 'xAI Chat',
+      providerCode: 'xai',
+      providerProtocolProfileId: 'profile_xai_openai_v1',
+      modelCheckModels: ['grok-4.7']
+    }
+    expect(modelCheckModelsForAccount(account)).toEqual(['grok-4.7'])
   })
 })
 

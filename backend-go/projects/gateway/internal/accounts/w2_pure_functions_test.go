@@ -38,7 +38,7 @@ func TestW2OpenAIImagesEndpointMode(t *testing.T) {
 	})
 	t.Run("显式启用可写入", func(t *testing.T) {
 		modes, err := normalizeOpenAIEndpointModesForWrite(opt([]any{"images_json", "chat_json"}),
-			endpointModeDefaultContext{providerCode: gptVendorCode, 
+			endpointModeDefaultContext{providerCode: gptVendorCode,
 				protocolCode: openAIProtocolCode, protocolVersion: openAIProtocolVersion})
 		if err != nil || len(modes) != 2 || modes[0] != "images_json" || modes[1] != "chat_json" {
 			t.Fatalf("images_json 显式启用应保留：%v %v", modes, err)
@@ -147,6 +147,11 @@ func TestW2EndpointModeWriteDrivers(t *testing.T) {
 		got, err = normalizeDeepSeekEndpointModesForWrite(opt([]any{"responses_json"}), openAIContext)
 		if err != nil || len(got) != 1 {
 			t.Fatalf("openai 侧应通过：%v %v", got, err)
+		}
+		// 2026-12-01 T275①：openai 面门面按 preset 词表（chat+responses）收敛。
+		_, err = normalizeDeepSeekEndpointModesForWrite(opt([]any{"images_json"}), openAIContext)
+		if err == nil || !strings.Contains(err.Error(), "DeepSeek OpenAI 账户上游接口能力只支持") {
+			t.Fatalf("deepseek openai 越界模式应在门面层拒绝：%v", err)
 		}
 	})
 	t.Run("glm pin 与 chat 限制", func(t *testing.T) {

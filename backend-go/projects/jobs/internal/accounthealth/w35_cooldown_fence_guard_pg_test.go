@@ -46,13 +46,13 @@ func w35SeedFrozenAccountDB(t *testing.T, db *sql.DB, generation string) {
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_business.accounts (
 		id, system_account_id, vendor_code, connection_driver_code, oauth_type,
-		name, account_type, status, credentials_encrypted, credential_fingerprint, credential_mask,
+		name, account_type, protocol_face, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 		health_check_supported_model_id, health_check_endpoint_mode,
 		cooldown_until, cooldown_retest_observation_started_at, cooldown_retest_generation,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
-		'`+w35AccountID+`', 'sys_admin', 'deepseek', 'deepseek', NULL, 		'`+w35AccountID+`', 'api_key', 'temporary_unavailable', $1, 'w35-fp', 'w35-mask',
+		'`+w35AccountID+`', 'sys_admin', 'deepseek', 'deepseek', NULL, 		'`+w35AccountID+`', 'api_key', 'chat_completions', 'temporary_unavailable', $1, 'w35-fp', 'w35-mask',
 		1, 0, 0, 0, 0,
 		'w35-sm', 'chat_json',
 		'2026-10-24T17:08:11Z', $2, $3,

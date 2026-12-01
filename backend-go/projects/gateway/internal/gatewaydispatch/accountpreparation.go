@@ -359,11 +359,11 @@ func accountApiKeySelectionCredentials(account AccountCandidate) map[string]any 
 // 计数语义等价 accountApiKeyEntries(credentials).length（去空白去重后）。
 //
 // M-7（BUG-0174）：废弃旧 dispatch 版「gpt vendor + openai 协议 + 含 OAuth」
-// 判据，对齐 accounts/patch_runtime_state.go isAccountAPIKeyPoolIsolationEnabled
-// 与 cmd/juhe-ai-gateway/chain_accounts_secret.go
-// chainAccountAPIKeyPoolIsolationEnabled（后两处本波不改；cmd 版额外放行
-// xai 与混合供应商码，偏差披露见该文件）。三处为同源副本，未抽公共函数的原因：
-// 允许修改面仅 gatewaydispatch（accounts/cmd/shared 均在本波边界外）。
+// 判据；2026-12-01 起六处同源副本（本文件、accounts/patch_runtime_state.go、
+// accountkeystates/credentials.go、cmd/juhe-ai-gateway/chain_accounts_secret.go、
+// shared/platform/accounttest/proberepo/credentials.go、jobs circuitstore）统一
+// 为同一份真实厂商白名单。副本分散在 gateway、shared/platform 与 jobs 三棵
+// 独立编译单元（含 jobs 独立依赖面），未抽公共函数，修改时必须同步全部六处。
 func isAccountApiKeyPoolIsolationEnabled(account AccountCandidate, entries []apiKeyEntry) bool {
 	if !isAccountAPIKeyPoolProviderSupported(account.VendorCode, account.ConnectionDriverCode, account.ProtocolCode, account.ProtocolVersion) {
 		return false
@@ -372,14 +372,15 @@ func isAccountApiKeyPoolIsolationEnabled(account AccountCandidate, entries []api
 }
 
 // isAccountAPIKeyPoolProviderSupported mirrors
-// isAccountAPIKeyPoolProviderSupported（归档 :157-171）：gpt、deepseek、glm、
-// gemini、anthropic 供应商，或 anthropic 协议 profile（protocolCode=anthropic
-// 且 protocolVersion=v1）。generic_http 连接器与 openai 兼容供应商码已退场，
-// 不再按连接器或空 vendor 放行。
+// isAccountAPIKeyPoolProviderSupported（归档 :157-171）：七家真实厂商
+// （gpt、xai、deepseek、glm、gemini、anthropic、moonshot）供应商，或
+// anthropic 协议 profile（protocolCode=anthropic 且 protocolVersion=v1）。
+// generic_http 连接器与 openai 兼容供应商码已退场，不再按连接器或空 vendor
+// 放行。六处副本必须保持同一白名单。
 func isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
 	_ = connectionDriverCode
 	switch normalizeProviderToken(providerCode) {
-	case "gpt", "deepseek", "glm", "gemini", "anthropic":
+	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
 	return normalizeProviderToken(protocolCode) == "anthropic" &&

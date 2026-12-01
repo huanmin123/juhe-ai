@@ -420,7 +420,8 @@ func (s *Service) LoadTestAccountModelMappings(ctx context.Context, q accountsco
 	// 连接，不再投影。旧 Upstream* 字段镜像同一值（过渡期消费者）。
 	query := `SELECT account_entry_mappings.source_model, account_entry_mappings.source_match_mode,
 			account_entry_mappings.source_endpoint_family,
-			account_supported_models.upstream_model, account_entry_mappings.target_endpoint_family,
+			account_supported_models.upstream_model, account_supported_models.match_mode,
+			account_entry_mappings.target_endpoint_family,
 			account_entry_mappings.enabled
 		FROM ` + s.store.Table("account_entry_mappings") + ` account_entry_mappings
 		INNER JOIN ` + s.store.Table("account_supported_models") + ` account_supported_models
@@ -446,11 +447,17 @@ func (s *Service) LoadTestAccountModelMappings(ctx context.Context, q accountsco
 		var mapping accountscore.ModelMapping
 		var enabled sql.NullInt64
 		if err := rows.Scan(&mapping.SourceModel, &mapping.SourceMatchMode, &mapping.SourceEndpointFamily,
-			&mapping.TargetSupportedModel, &mapping.TargetEndpointFamily, &enabled); err != nil {
+			&mapping.TargetSupportedModel, &mapping.TargetMatchMode, &mapping.TargetEndpointFamily, &enabled); err != nil {
 			return nil, err
 		}
 		if strings.TrimSpace(mapping.SourceMatchMode) == "" {
 			mapping.SourceMatchMode = accountscore.SupportMatchModeExact
+		}
+		mapping.TargetMatchMode = strings.TrimSpace(mapping.TargetMatchMode)
+		if mapping.TargetMatchMode == "" {
+			// 兼容旧行：目标模式缺失时按目标名字末尾单星推导；合法 v27 行
+			// 直接使用支持项的 match_mode，不再从名字猜。
+			mapping.TargetMatchMode = testMappingTargetMatchMode(mapping.TargetSupportedModel)
 		}
 		mapping.UpstreamModel = mapping.TargetSupportedModel
 		mapping.UpstreamEndpointFamily = mapping.TargetEndpointFamily
@@ -747,7 +754,8 @@ func testMappingUpstreamFamily(mapping accountscore.ModelMapping) string {
 	return strings.TrimSpace(mapping.TargetEndpointFamily)
 }
 
-// testMappingTargetMatchMode 由目标名末尾单星判定目标模式（§5.2/§6.3）。
+// testMappingTargetMatchMode 由目标名末尾单星推导目标模式，仅用于旧行/
+// 草稿信封缺失 match_mode 的兼容分支（§5.2/§6.3）。
 func testMappingTargetMatchMode(upstreamModel string) string {
 	if strings.HasSuffix(strings.TrimSpace(upstreamModel), "*") {
 		return accountscore.SupportMatchModePrefix
@@ -755,11 +763,31 @@ func testMappingTargetMatchMode(upstreamModel string) string {
 	return accountscore.SupportMatchModeExact
 }
 
-func testMappingSourceMatchMode(mapping accountscore.ModelMapping) string {
-	if strings.TrimSpace(mapping.SourceMatchMode) == accountscore.SupportMatchModePrefix {
-		return accountscore.SupportMatchModePrefix
+// testMappingTargetMatchModeForRow 优先使用读库投影的支持项 match_mode；
+// 字段缺失时回退按目标名推导，词表外值返回空串由调用方跳过该行。
+func testMappingTargetMatchModeForRow(mapping accountscore.ModelMapping, upstreamModel string) string {
+	mode := strings.TrimSpace(mapping.TargetMatchMode)
+	if mode == "" {
+		return testMappingTargetMatchMode(upstreamModel)
 	}
-	return accountscore.SupportMatchModeExact
+	switch mode {
+	case accountscore.SupportMatchModeExact, accountscore.SupportMatchModePrefix:
+		return mode
+	}
+	return ""
+}
+
+// testMappingSourceMatchMode 归一映射源模式：空值按 exact；词表外值返回
+// false，调用方跳过该行（与共享 accountmodel.Resolve 的行准入同口径）。
+func testMappingSourceMatchMode(mapping accountscore.ModelMapping) (string, bool) {
+	switch mode := strings.TrimSpace(mapping.SourceMatchMode); mode {
+	case "", accountscore.SupportMatchModeExact:
+		return accountscore.SupportMatchModeExact, true
+	case accountscore.SupportMatchModePrefix:
+		return accountscore.SupportMatchModePrefix, true
+	default:
+		return "", false
+	}
 }
 
 func testMappingPrefixBody(pattern string) (string, bool) {
@@ -796,18 +824,26 @@ func ResolveTestAccountModelMapping(source ManualTestModeSource, model, sourceFa
 		if mapping.Enabled != nil && !*mapping.Enabled {
 			continue
 		}
+		sourceMode, ok := testMappingSourceMatchMode(mapping)
+		if !ok {
+			continue
+		}
 		upstreamModel := testMappingUpstreamModel(mapping)
+		targetMode := testMappingTargetMatchModeForRow(mapping, upstreamModel)
+		if targetMode == "" {
+			continue
+		}
 		mappings = append(mappings, platformaccountmodel.Mapping{
 			SourceModel:          strings.TrimSpace(mapping.SourceModel),
-			SourceMatchMode:      testMappingSourceMatchMode(mapping),
+			SourceMatchMode:      sourceMode,
 			SourceEndpointFamily: strings.TrimSpace(mapping.SourceEndpointFamily),
 			TargetModel:          upstreamModel,
-			TargetMatchMode:      testMappingTargetMatchMode(upstreamModel),
+			TargetMatchMode:      targetMode,
 			TargetEndpointFamily: testMappingUpstreamFamily(mapping),
 			Enabled:              true,
 		})
 	}
-	resolution, ok := platformaccountmodel.ResolveMapping(model, sourceFamily, mappings)
+	resolution, ok := platformaccountmodel.ResolveMapping(model, sourceFamily, source.SupportedModels, mappings)
 	if !ok {
 		return nil
 	}
@@ -1602,10 +1638,14 @@ func HasEnabledTestModelMapping(mappings []accountscore.ModelMapping, model stri
 		if mapping.Enabled != nil && !*mapping.Enabled {
 			continue
 		}
-		if mapping.SourceModel == model {
-			return true
+		sourceMode, ok := testMappingSourceMatchMode(mapping)
+		if !ok {
+			continue
 		}
-		if testMappingSourceMatchMode(mapping) != accountscore.SupportMatchModePrefix {
+		if sourceMode == accountscore.SupportMatchModeExact {
+			if mapping.SourceModel == model {
+				return true
+			}
 			continue
 		}
 		body, ok := testMappingPrefixBody(mapping.SourceModel)

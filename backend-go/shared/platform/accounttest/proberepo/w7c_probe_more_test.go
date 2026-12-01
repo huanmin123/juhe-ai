@@ -68,8 +68,11 @@ func TestW7CCredentialHelperMatrix(t *testing.T) {
 	if h.store.IsAccountAPIKeyPoolIsolationEnabled("", "openai", "v1", pool) {
 		t.Fatal("retired generic openai-compatible pool accounts must be excluded")
 	}
-	if h.store.IsAccountAPIKeyPoolIsolationEnabled("xai", "openai", "v1", pool) {
-		t.Fatal("unsupported providers are excluded")
+	if !h.store.IsAccountAPIKeyPoolIsolationEnabled("xai", "openai", "v1", pool) {
+		t.Fatal("xai pool accounts qualify")
+	}
+	if h.store.IsAccountAPIKeyPoolIsolationEnabled("qwen", "openai", "v1", pool) {
+		t.Fatal("providers outside the key-pool whitelist are excluded")
 	}
 }
 

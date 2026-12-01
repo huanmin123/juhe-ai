@@ -16,11 +16,11 @@ import (
 // decryptJson 复用同模块 internal/accounts 的 DecryptJSON（同一 v1 AES-GCM
 // 信封，Node accounts.credentials_encrypted 行逐字节可解）。
 //
-// 与 sibling Go 移植的差异披露：jobs proberepo/credentials.go 与
-// cmd/juhe-ai-gateway chain_accounts_secret.go 的 provider 白名单各自加入了
-// 'xai' 且（jobs）省略 anthropic 协议 profile 的版本校验；本包按归档 Node
-// isAccountApiKeyPoolProviderSupported 收窄到九家真实厂商后实现
-// （gpt/deepseek/glm/gemini/anthropic 供应商，或 anthropic 协议 v1）。
+// 供应商白名单：2026-12-01 T285③ 起，gatewaydispatch、accounts PATCH、本包、
+// cmd/juhe-ai-gateway、jobs proberepo、jobs circuitstore 六处同源副本统一为
+// 同一份七厂商清单（gpt/xai/deepseek/glm/gemini/anthropic/moonshot），并统一
+// 保留「anthropic 协议档案且 protocolVersion=v1」兜底（GLM anthropic profile
+// 等），不再存在省略版本校验的副本。
 
 // KeyEntry 等价 Node AccountApiKeyEntry。
 type KeyEntry struct {
@@ -129,13 +129,15 @@ func (s *Store) IsAccountAPIKeyPoolIsolationEnabled(providerCode, protocolCode, 
 }
 
 // isAccountAPIKeyPoolProviderSupported 对齐归档 Node
-// isAccountApiKeyPoolProviderSupported：gpt、deepseek、glm、gemini、anthropic、
-// moonshot（Kimi 接入批）真实厂商，或 anthropic 协议 profile（protocolCode=
+// isAccountApiKeyPoolProviderSupported：gpt、xai、deepseek、glm、gemini、
+// anthropic、moonshot 真实厂商，或 anthropic 协议 profile（protocolCode=
 // anthropic 且 protocolVersion=v1）。openai 兼容供应商已退役，不再放行。
+// 该白名单与 gatewaydispatch/accounts/accountkeystates/cmd/proberepo/
+// circuitstore 六处同源副本保持一致。
 func isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVersion string) bool {
 	code := normalizeProviderToken(providerCode)
 	switch code {
-	case "gpt", "deepseek", "glm", "gemini", "anthropic", "moonshot":
+	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
 	return normalizeProviderToken(protocolCode) == "anthropic" &&

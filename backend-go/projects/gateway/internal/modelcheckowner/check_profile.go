@@ -26,3 +26,26 @@ func businessCheckProfile(vendorCode, preset string) (modelcheckprofile.Protocol
 	}
 	return profile, profileID, true
 }
+
+// businessCheckProfileForMode 在 businessCheckProfile 的 preset→档案映射之上，
+// 用账户健康检查形态选定同一档案内的协议行（xAI 的 Chat Completions /
+// Responses 共用 profile_xai_openai_v1）。目录只为部分供应商按协议分行；
+// 未分行的 provider 回退 businessCheckProfile 旧行为（如 GLM Responses 面
+// 仍用 chat 档案做跨协议一致性探测）。非可检查形态同样回退，最终由调用方
+// 的形态校验拒绝。
+func businessCheckProfileForMode(vendorCode, preset, endpointMode string) (modelcheckprofile.ProtocolProfile, string, bool) {
+	profileID, ok := contracts.PresetProfileID(strings.TrimSpace(preset))
+	if !ok {
+		return modelcheckprofile.ProtocolProfile{}, "", false
+	}
+	if mode := strings.TrimSpace(endpointMode); mode != "" {
+		if profile, ok := modelcheckprofile.FindForEndpointMode(vendorCode, profileID, mode); ok {
+			return profile, profileID, true
+		}
+	}
+	profile, ok := modelcheckprofile.Find(vendorCode, profileID)
+	if !ok {
+		return modelcheckprofile.ProtocolProfile{}, "", false
+	}
+	return profile, profileID, true
+}

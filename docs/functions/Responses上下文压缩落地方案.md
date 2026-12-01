@@ -98,6 +98,7 @@
 - 客户端显式传入的 `truncation` 默认保留。
 - 不默认注入 `context_management`，避免普通客户端在不知情情况下改变上下文语义。
 - `/responses/compact` 按原生 Responses 路径透传；能否成功由当前上游决定。Codex SDK 的 compact payload 包含 `model`、`input`、`instructions`、`tools`、`parallel_tool_calls`、`reasoning`、`service_tier`、`prompt_cache_key` 和 `text`，透传或改写时不能误删 `service_tier`、`prompt_cache_key`。
+- **候选过滤形态**（2026-12-01 T285①）：`POST /responses/compact`、`GET/DELETE /responses/{id}`、`POST /responses/{id}/cancel` 与 `/responses/{id}/input_items` 统一按 `responses_json` 作为 Responses 家族闸门（compact 与检索面均非流式对话形态）；不再返回空 mode 放行 Chat 面账户。`RequestSupportedEndpointMode` 只对 `POST`/`GET`/`DELETE` 的 `/responses/` 子路径生效，OPTIONS 预检不闸门。GLM 特判的出站路径保留 `/responses/compact` 子路径（`/api/v1/responses/compact`），不改写为非 compact 调用；上游不支持时按原始错误返回。
 - Codex Remote Compaction V2 会在普通 `/responses` 的 `input` 末尾追加 `{"type":"compaction_trigger"}`，并期望流式响应里恰好出现一个 `compaction` output item；该能力只能按 Codex client profile 和账号能力显式承接。
 - 审计和使用记录需要保留请求里是否带有 `context_management`、`truncation`、是否访问 `/responses/compact` 的轻量 metadata，但不得记录完整大上下文副本。
 

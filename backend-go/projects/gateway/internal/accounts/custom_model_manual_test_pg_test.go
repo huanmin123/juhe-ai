@@ -328,3 +328,56 @@ func TestCustomModelManualTestImageDraftConnection(t *testing.T) {
 		t.Fatalf("图像草稿 testKind 应为 connection：%s", kind)
 	}
 }
+
+// TestCustomModelDraftConnectionHealthModelSkipsPrefix 锁定草稿连接测试的模型
+// 派生：检查模型缺省时取首个 exact 具体项，prefix 通配项不参与；纯通配草稿
+// 没有 exact 锚点，与保存链同口径拒绝，避免把 `foo-*` 发给上游。
+func TestCustomModelDraftConnectionHealthModelSkipsPrefix(t *testing.T) {
+	env := newTestEnv(t)
+	adminID := env.login(t, "root", "root-pass", "super_admin")
+	env.seedProviderAndDefaultGroup(t, adminID)
+	access := AccessScope{ViewerID: adminID, IsAdmin: true}
+
+	draft, err := env.store.prepareAccountDraftTestSnapshot(context.Background(), &TestDraftAccountInput{
+		ProviderCode:            "gpt",
+		CapabilityDomain:        "image",
+		Name:                    "prefix 优先图像草稿",
+		GroupID:                 "grp-default-" + adminID,
+		Credentials:             Credentials{"api_key": "sk-image-draft", "base_url": "https://api.openai.com/v1"},
+		SupportedModels:         []string{"custom-image-*", "custom-image-exact"},
+		HealthCheckEndpointMode: "images_json",
+	}, access, "")
+	if err != nil {
+		t.Fatalf("连接测试草稿应放行：%v", err)
+	}
+	if draft.HealthCheckModel != "custom-image-exact" {
+		t.Fatalf("连接测试草稿应跳过 prefix 取 exact 锚点：%q", draft.HealthCheckModel)
+	}
+
+	_, err = env.store.prepareAccountDraftTestSnapshot(context.Background(), &TestDraftAccountInput{
+		ProviderCode:            "gpt",
+		CapabilityDomain:        "image",
+		Name:                    "纯通配图像草稿",
+		GroupID:                 "grp-default-" + adminID,
+		Credentials:             Credentials{"api_key": "sk-image-draft", "base_url": "https://api.openai.com/v1"},
+		SupportedModels:         []string{"custom-image-*"},
+		HealthCheckEndpointMode: "images_json",
+	}, access, "")
+	if err == nil || !strings.Contains(err.Error(), "纯通配集合不允许保存") {
+		t.Fatalf("纯通配连接测试草稿应拒绝：%v", err)
+	}
+
+	_, err = env.store.prepareAccountDraftTestSnapshot(context.Background(), &TestDraftAccountInput{
+		ProviderCode:            "gpt",
+		CapabilityDomain:        "image",
+		Name:                    "显式 prefix 检查模型草稿",
+		GroupID:                 "grp-default-" + adminID,
+		Credentials:             Credentials{"api_key": "sk-image-draft", "base_url": "https://api.openai.com/v1"},
+		SupportedModels:         []string{"custom-image-*", "custom-image-exact"},
+		HealthCheckModel:        "custom-image-*",
+		HealthCheckEndpointMode: "images_json",
+	}, access, "")
+	if err == nil || !strings.Contains(err.Error(), "不能使用 prefix 通配项") {
+		t.Fatalf("显式 prefix 检查模型应拒绝：%v", err)
+	}
+}

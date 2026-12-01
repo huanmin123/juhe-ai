@@ -1203,7 +1203,7 @@ func resolveProbeView(view *View) (*View, EndpointMode, string, error) {
 	}
 	routedMode, routedModel := sourceMode, sourceModel
 	sourceFamily := endpointFamilyForProbeMode(sourceMode)
-	if resolution, ok := ResolveModelMapping(sourceModel, sourceFamily, view.ModelMappings); ok {
+	if resolution, ok := ResolveModelMapping(sourceModel, sourceFamily, exactSupportedModelNames(view.SupportedModels), view.ModelMappings); ok {
 		routedModel = resolution.OutboundModel
 		if resolution.OutboundEndpointFamily != sourceFamily {
 			mappedMode, supported := endpointModeForUpstreamFamily(resolution.OutboundEndpointFamily, sourceMode.streaming())

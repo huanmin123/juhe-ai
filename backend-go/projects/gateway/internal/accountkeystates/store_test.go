@@ -257,6 +257,7 @@ func TestAccountAPIKeyEntriesAndIsolation(t *testing.T) {
 		{"hybrid not supported", "hybrid", "openai", "v1", 2, false},
 		{"anthropic provider", "anthropic", "anthropic", "v1", 2, true},
 		{"moonshot provider", "moonshot", "openai", "v1", 2, true},
+		{"xai provider", "xai", "openai", "v1", 2, true},
 		{"anthropic profile v1", "xai", "anthropic", "v1", 2, true},
 		{"anthropic profile v2", "xai", "anthropic", "v2", 2, false},
 	}

@@ -106,9 +106,6 @@ const selectedTargets = computed<Array<ProxyTargetSelection | undefined>>(() =>
     if (!target) return undefined
     return resolveSelectedTarget(target.kind, target.id)
   }))
-const selectedTargetIds = computed(() => selectedTargets.value
-  .filter((target): target is ProxyTargetSelection => Boolean(target))
-  .map((target) => `${target.kind}:${target.id}`))
 
 const profileOptions = computed<SelectOption[]>(() => {
   const base: SelectOption[] = props.options.length
@@ -135,10 +132,6 @@ const selectOptions = computed<SelectOption[]>(() => {
   if (poolOptions.value.length) groups.push({ label: '代理池', value: 'group:pool', options: poolOptions.value })
   return groups
 })
-const normalizedSelectedIds = computed(() => [
-  ...selectedTargetIds.value,
-  ...props.selectedIds.map((id) => compositeValue(id)).filter((value): value is string => Boolean(value))
-])
 const normalizedSelectedProxies = computed(() => [
   props.selectedProxy,
   ...props.selectedProxies
@@ -218,12 +211,6 @@ function withSelectedBackfill(base: SelectOption[], kind: ProxyOptionKind): Sele
     .filter((target) => !known.has(`${kind}:${target.id}`) && target.name.trim())
     .map((target) => ({ label: target.name, value: `${kind}:${target.id}` }))
   return backfilled.length ? [...base, ...backfilled] : base
-}
-
-function compositeValue(value: string | undefined): string | undefined {
-  const target = parseProxyCompositeValue(value)
-  if (!target) return undefined
-  return `${target.kind}:${target.id}`
 }
 
 function compositeOptionValue(kind: ProxyOptionKind, id: string): string {

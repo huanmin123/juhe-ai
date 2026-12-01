@@ -253,7 +253,7 @@ func (s *BusinessTargetSource) Resolve(ctx context.Context, request RunRequest) 
 		}
 		return Target{}, errors.New("J3b Business account is outside availability schedule")
 	}
-	profile, profileID, ok := businessCheckProfile(vendor, preset)
+	profile, profileID, ok := businessCheckProfileForMode(vendor, preset, endpointMode)
 	if !ok {
 		return Target{}, errors.New("J3b Business provider profile does not support model")
 	}
@@ -375,7 +375,7 @@ func (s *BusinessTargetSource) resolveAuthorizedTarget(ctx context.Context, requ
 			return Target{}, fmt.Errorf("J3b Business authorized %s account is outside availability schedule", label)
 		}
 	}
-	profile, profileID, ok := businessCheckProfile(vendor, preset)
+	profile, profileID, ok := businessCheckProfileForMode(vendor, preset, endpointMode)
 	if !ok {
 		return Target{}, errors.New("J3b Business provider profile does not support model")
 	}

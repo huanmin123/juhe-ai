@@ -222,7 +222,6 @@ const accountMetaFieldsSource = readFileSync(resolve(frontendRoot, 'src/views/ac
 const accountScheduleSource = readFileSync(resolve(frontendRoot, 'src/views/accounts/AccountAvailabilityScheduleSection.vue'), 'utf8')
 const accountStrategySource = readFileSync(resolve(frontendRoot, 'src/views/accounts/AccountStrategySection.vue'), 'utf8')
 const accountGptOverridesSource = readFileSync(resolve(frontendRoot, 'src/views/accounts/AccountGptRequestOverridesSection.vue'), 'utf8')
-const generalTabSource = modalSource.match(/<a-tab-pane key="general"[\s\S]*?<a-tab-pane key="rules"/)?.[0] ?? ''
 const modelsTabSource = modalSource.match(/<a-tab-pane key="models"[\s\S]*?<\/a-tab-pane>/)?.[0] ?? ''
 assert.match(modalSource, /batchEditContext\(/, '批量编辑应提供字段级去敏上下文读取')
 assert.match(modalSource, /loadedModelContextFields/, '批量编辑必须记录已经按需加载的模型上下文字段')

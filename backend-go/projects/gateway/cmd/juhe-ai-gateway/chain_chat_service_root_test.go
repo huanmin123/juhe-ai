@@ -336,6 +336,19 @@ func TestChainDriverResponsesURLForQwenGLMAccounts(t *testing.T) {
 		t.Fatalf("glm responses url = %#v", urls)
 	}
 
+	// T275：/responses/compact 必须保留 compact 子路径，不能被特判改写成
+	// 非 compact 调用。
+	compactBody := `{"model":"m","input":"hi"}`
+	compactRequest := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(compactBody)))
+	compactRequest.Body = &gatewaybody.Request{RawBody: []byte(compactBody), Body: mustJSONMap(t, compactBody)}
+	urls, err = driver.BuildGatewayUpstreamURLsForAccount(context.Background(), glmAccount, compactRequest)
+	if err != nil {
+		t.Fatalf("glm responses compact build urls: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://open.bigmodel.cn/api/v1/responses/compact" {
+		t.Fatalf("glm responses compact url = %#v", urls)
+	}
+
 	// 自定义域名账户：保留自定义 host，路径固定官方 /api/v1/responses。
 	glmCustom := glmAccount
 	glmCustom.ID = "acc_glm_responses_custom"

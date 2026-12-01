@@ -26,7 +26,6 @@ import type {
   PlaygroundVideoAsset,
   PlaygroundVideoModelOption,
   PlaygroundVideoGenerationSettings,
-  PlaygroundVideoParams,
   PlaygroundVideoSetDetail,
   PlaygroundVideoSetSummary,
   PlaygroundVideoStartRequest,

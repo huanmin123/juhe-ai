@@ -13,6 +13,8 @@ import {
   GLM_PROVIDER_CODE,
   GPT_OPENAI_V1_PROFILE_ID,
   GPT_VENDOR_CODE,
+  XAI_OPENAI_V1_PROFILE_ID,
+  XAI_PROVIDER_CODE,
   normalizeProviderToken
 } from '@/shared/providerProtocol'
 import type { AccountOptionSummary } from '@/types/domain'
@@ -29,6 +31,7 @@ interface ModelCheckAccountProfileRule {
 }
 
 const gptModels = ['gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4'] as const
+const xaiModels = ['grok-4.7', 'grok-4.6', 'grok-4.5'] as const
 const anthropicModels = ['claude-opus-5', 'claude-opus-4-8'] as const
 const glmModels = ['glm-5.2', 'glm-5.1'] as const
 const deepSeekModels = ['deepseek-v4-flash', 'deepseek-v4-pro'] as const
@@ -36,6 +39,9 @@ const geminiModels = ['gemini-3.5-flash', 'gemini-3.1-pro-preview'] as const
 
 const modelCheckAccountProfileRules: readonly ModelCheckAccountProfileRule[] = [
   { providerCode: GPT_VENDOR_CODE, providerProtocolProfileIds: [GPT_OPENAI_V1_PROFILE_ID], models: gptModels },
+  // xAI 同一档案声明 Chat Completions / Responses 两面；账户级可检模型由后端
+  // account-options 按 health_check_endpoint_mode 返回，前端规则只做档案身份兜底。
+  { providerCode: XAI_PROVIDER_CODE, providerProtocolProfileIds: [XAI_OPENAI_V1_PROFILE_ID], models: xaiModels },
   { providerCode: DEEPSEEK_PROVIDER_CODE, providerProtocolProfileIds: [DEEPSEEK_OPENAI_V1_PROFILE_ID, DEEPSEEK_ANTHROPIC_V1_PROFILE_ID], models: deepSeekModels },
   { providerCode: GLM_PROVIDER_CODE, providerProtocolProfileIds: [GLM_GENERAL_OPENAI_V1_PROFILE_ID, GLM_CODING_OPENAI_V1_PROFILE_ID, GLM_CODING_ANTHROPIC_V1_PROFILE_ID], models: glmModels },
   { providerCode: ANTHROPIC_PROVIDER_CODE, providerProtocolProfileIds: [ANTHROPIC_ANTHROPIC_V1_PROFILE_ID], models: anthropicModels },

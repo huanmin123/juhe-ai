@@ -343,10 +343,32 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 	return result, nil
 }
 
+// accountHealthCheckEndpointMode 读取账户健康检查形态；行缺失返回空串
+// （调用方按无形态处理，保持既有的目录候选口径）。
+func (s *BusinessTargetSource) accountHealthCheckEndpointMode(ctx context.Context, accountID string) (string, error) {
+	var endpointMode string
+	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(health_check_endpoint_mode,'') FROM "+s.table("accounts")+" WHERE id="+s.placeholder(1), accountID).Scan(&endpointMode)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read J3b account options endpoint mode: %w", err)
+	}
+	return strings.TrimSpace(endpointMode), nil
+}
+
 func (s *BusinessTargetSource) configuredModelCheckModels(ctx context.Context, accountID, endpointModeAccountID, providerCode, profileID string) ([]string, error) {
-	profile, ok := modelcheckprofile.Find(providerCode, profileID)
+	endpointMode, err := s.accountHealthCheckEndpointMode(ctx, endpointModeAccountID)
+	if err != nil {
+		return nil, err
+	}
+	profile, ok := modelcheckprofile.FindForEndpointMode(providerCode, profileID, endpointMode)
 	if !ok {
-		return []string{}, nil
+		// 目录未按协议分行的 provider（如 GLM Responses 面）保持旧档案行为。
+		profile, ok = modelcheckprofile.Find(providerCode, profileID)
+		if !ok {
+			return []string{}, nil
+		}
 	}
 	models := make([]string, 0, len(profile.Models))
 	for _, model := range profile.Models {
@@ -361,7 +383,7 @@ func (s *BusinessTargetSource) configuredModelCheckModels(ctx context.Context, a
 	// Merge the account's protocol-compatible supported models. The catalog
 	// prefix above keeps the historical order and resolution unchanged; only
 	// account rows outside the catalog are appended (deduplicated, sorted).
-	extra, err := s.accountSupportedCheckModels(ctx, accountID, endpointModeAccountID, profile)
+	extra, err := s.accountSupportedCheckModels(ctx, accountID, endpointMode, profile)
 	if err != nil {
 		return nil, err
 	}
@@ -397,15 +419,7 @@ func (s *BusinessTargetSource) configuredModelCheckModels(ctx context.Context, a
 // speaks (chat shapes run the Chat Completions suite), and
 // images/interactions or cross-family shapes stay excluded. An absent mode
 // keeps the catalog-only candidates unchanged.
-func (s *BusinessTargetSource) accountSupportedCheckModels(ctx context.Context, accountID, endpointModeAccountID string, profile modelcheckprofile.ProtocolProfile) ([]string, error) {
-	var endpointMode string
-	err := s.db.QueryRowContext(ctx, "SELECT COALESCE(health_check_endpoint_mode,'') FROM "+s.table("accounts")+" WHERE id="+s.placeholder(1), endpointModeAccountID).Scan(&endpointMode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read J3b account options endpoint mode: %w", err)
-	}
+func (s *BusinessTargetSource) accountSupportedCheckModels(ctx context.Context, accountID, endpointMode string, profile modelcheckprofile.ProtocolProfile) ([]string, error) {
 	// v27 契约：检查模型候选只取 exact 支持项名（upstream_model 自持，不再
 	// JOIN models 取 public_model）；prefix 模式是通配声明，不是可探测目标，
 	// 不得进入候选。

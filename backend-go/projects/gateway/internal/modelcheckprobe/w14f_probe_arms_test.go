@@ -90,6 +90,14 @@ func TestW14fSuiteHelperArms(t *testing.T) {
 	if reason := external.tokenIdentitySkipReason(); reason != "model_catalog_scope_not_applicable" {
 		t.Fatalf("目录外模型 skip reason = %q", reason)
 	}
+	// xAI Responses 虽在目录内，但 tokenizer 基线是 GPT o200k，不得套用。
+	xaiResponses := Suite{ProviderCode: "xai", ProviderProtocolProfileID: "profile_xai_openai_v1", Model: "grok-4.7", Protocol: modelcheckprofile.ProtocolOpenAIResponses}
+	if xaiResponses.supportsTokenIdentityProbes() {
+		t.Fatal("xAI Responses 不应支持 GPT token identity 探针")
+	}
+	if reason := xaiResponses.tokenIdentitySkipReason(); reason != "provider_scope_not_applicable" {
+		t.Fatalf("xAI Responses skip reason = %q", reason)
+	}
 	// 空 Suite 的 probeMode → 无默认模式（549）。
 	if mode, stream, err := (Suite{}).probeMode(); err != nil || mode != "" || stream {
 		t.Fatalf("空 Suite probeMode: %q %v %v", mode, stream, err)

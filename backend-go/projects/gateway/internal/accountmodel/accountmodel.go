@@ -82,8 +82,8 @@ func Resolve(requestedModel, requestedEndpointFamily string, exactSupports []str
 }
 
 // ResolveMapping 只解析账户模型映射侧命中（供探针/人工测试复用）。
-func ResolveMapping(requestedModel, requestedEndpointFamily string, mappings []Mapping) (Resolution, bool) {
-	return shared.ResolveMapping(requestedModel, requestedEndpointFamily, mappings)
+func ResolveMapping(requestedModel, requestedEndpointFamily string, exactSupports []string, mappings []Mapping) (Resolution, bool) {
+	return shared.ResolveMapping(requestedModel, requestedEndpointFamily, exactSupports, mappings)
 }
 
 // Declares 按 §8 的“可见声明”口径判定请求名是否被该账户声明。

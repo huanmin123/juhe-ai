@@ -152,7 +152,8 @@ func w14fPoolEnvelope(t *testing.T) string {
 
 // w14fRevalidateAccountRow 是 loadRevalidateAccountRow 的 8 列成功行。
 func w14fRevalidateAccountRow(t *testing.T) []driver.Value {
-	return []driver.Value{"gpt", "openai", "v1", "api_key", "active", int64(1), int64(1), int64(1), w14fPoolEnvelope(t)}
+	// revision 39（OAuth 退场）起账户查询不再投影 account_type，夹具同步 8 列。
+	return []driver.Value{"gpt", "openai", "v1", "active", int64(1), int64(1), int64(1), w14fPoolEnvelope(t)}
 }
 
 // w14fFingerprintValues 返回池内两把 Key 的指纹（按 entries 顺序）。
@@ -185,7 +186,7 @@ type w14fRevalidateScript struct {
 func (s *w14fRevalidateScript) queryFn(query string, _ []driver.NamedValue) (driver.Rows, error) {
 	switch {
 	case strings.Contains(query, "SELECT COALESCE(vendor_code"):
-		return &w14fFakeRows{columns: make([]string, 9), values: s.accountRows}, nil
+		return &w14fFakeRows{columns: make([]string, 8), values: s.accountRows}, nil
 	case strings.Contains(query, "SELECT status, schedulable, availability_schedule_gate"):
 		if s.gateErr != nil {
 			return nil, s.gateErr
@@ -401,7 +402,7 @@ func TestW14fRevalidatePoolErrorArms(t *testing.T) {
 
 func TestW14fRevalidateDecryptFailureFallsBackToNotSupported(t *testing.T) {
 	script := &w14fRevalidateScript{
-		accountRows: [][]driver.Value{{"gpt", "openai", "v1", "api_key", "active", int64(1), int64(1), int64(1), "w14f-not-an-envelope"}},
+		accountRows: [][]driver.Value{{"gpt", "openai", "v1", "active", int64(1), int64(1), int64(1), "w14f-not-an-envelope"}},
 	}
 	store := w14fFakeStore(t, &w14fFakeState{queryFn: script.queryFn, execFn: script.execFn})
 	if result, err := store.RevalidatePool(context.Background(), "w14f-acc", 1); err != nil ||
@@ -418,9 +419,9 @@ func TestW14fRevalidateDecryptFailureFallsBackToNotSupported(t *testing.T) {
 
 func w14fClaimDispatch(t *testing.T, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if strings.Contains(query, "states.next_probe_at IS NOT NULL") {
-		return &w14fFakeRows{columns: make([]string, 17), values: [][]driver.Value{
+		return &w14fFakeRows{columns: make([]string, 16), values: [][]driver.Value{
 			{"w14f-acc", w14fFingerprintValues(t)[0], int64(0), "rate_limited", "2026-09-04T09:00:00.000Z", "2026-09-04T09:00:00.000Z",
-				nil, nil, "w14f-account", "gpt", "openai", "v1", "api_key", w14fPoolEnvelope(t), int64(1), nil, nil},
+				nil, nil, "w14f-account", "gpt", "openai", "v1", w14fPoolEnvelope(t), int64(1), nil, nil},
 		}}, nil
 	}
 	_ = args
@@ -682,8 +683,10 @@ func TestW14fSummaryErrorArms(t *testing.T) {
 		}})
 	}
 	goodSource := func() (driver.Rows, error) {
-		return &w14fFakeRows{columns: make([]string, 7), values: [][]driver.Value{{
-			"w14f-acc", "w14f-acc", "gpt", "openai", "v1", "api_key", w14fPoolEnvelope(t),
+		// revision 39 起摘要源行不再投影 account_type：6 列（view/source/
+		// provider/protocol_code/protocol_version/credentials）。
+		return &w14fFakeRows{columns: make([]string, 6), values: [][]driver.Value{{
+			"w14f-acc", "w14f-acc", "gpt", "openai", "v1", w14fPoolEnvelope(t),
 		}}}, nil
 	}
 	emptyDetail := func() (driver.Rows, error) { return &w14fFakeRows{columns: make([]string, 15)}, nil }
@@ -697,7 +700,7 @@ func TestW14fSummaryErrorArms(t *testing.T) {
 	}
 	// 源行过滤（view/source/credentials 空 → continue）。
 	store = build(t, func() (driver.Rows, error) {
-		return &w14fFakeRows{columns: make([]string, 7), values: [][]driver.Value{{"", "", "", "", "", "", ""}}}, nil
+		return &w14fFakeRows{columns: make([]string, 6), values: [][]driver.Value{{"", "", "", "", "", ""}}}, nil
 	}, emptyDetail)
 	if summaries, err := store.LoadSummariesByAccountIds(context.Background(), []string{"w14f-acc"}); err != nil || len(summaries) != 0 {
 		t.Fatalf("empty source row: %v %v", summaries, err)

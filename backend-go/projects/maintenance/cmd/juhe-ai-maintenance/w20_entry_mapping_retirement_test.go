@@ -47,8 +47,8 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 		t.Fatalf("seed system account: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-w20', 'sys-w20', 'gpt', 'gpt', 'acc-w20', 'api_key', 'active', 'sealed', $1, $1)`, now); err != nil {
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, protocol_face, status, credentials_encrypted, created_at, updated_at)
+		VALUES ('acc-w20', 'sys-w20', 'gpt', 'gpt', 'acc-w20', 'api_key', 'chat_completions', 'active', 'sealed', $1, $1)`, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.account_connections

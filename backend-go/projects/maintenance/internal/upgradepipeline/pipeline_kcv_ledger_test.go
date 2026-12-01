@@ -53,10 +53,12 @@ func insertKCVFixture(t *testing.T, db *sql.DB, envelope string) {
 	if envelope == "" {
 		return
 	}
+	// revision 41 起 accounts.protocol_face NOT NULL（fresh DDL 直接创建
+	// 九值 CHECK）；KCV 载体是 gpt chat 账户，落 chat_completions。
 	_, err := db.Exec(`INSERT INTO "juhe_business"."accounts"
-		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, created_at, updated_at)
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, protocol_face, status, credentials_encrypted, created_at, updated_at)
 		VALUES ('acc-kcv', 'sys-kcv', 'gpt', 'gpt',
-		 'kcv-fixture', 'api_key', 'active', $1, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`, envelope)
+		 'kcv-fixture', 'api_key', 'chat_completions', 'active', $1, '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z')`, envelope)
 	if err != nil {
 		t.Fatalf("预置 KCV 载体行失败: %v", err)
 	}

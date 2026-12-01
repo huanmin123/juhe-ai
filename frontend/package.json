@@ -8,6 +8,7 @@
     "build": "vue-tsc -b && vite build",
     "typecheck": "vue-tsc --noEmit",
     "lint": "eslint .",
+    "lint:fix": "eslint . --fix",
     "render:help": "node scripts/render-help-docs.mjs",
     "test:help-content": "tsx --tsconfig tsconfig.json src/scripts/regression/help-content-regression.ts",
     "test:menu-open-keys-persistence": "tsx --tsconfig tsconfig.json src/scripts/regression/menu-open-keys-persistence-regression.ts",

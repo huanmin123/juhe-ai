@@ -336,20 +336,20 @@ func TestApplyRevokesOrphanAccountResourcesOnPostgres(t *testing.T) {
 		t.Fatalf("seal orphan credentials: %v", err)
 	}
 	execP2Fixture(ctx, t, db, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, capability_domain, deleted_at, created_at, updated_at)
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, capability_domain, protocol_face, deleted_at, created_at, updated_at)
 		VALUES ('acc-doomed', 'sys-owner', 'gpt', 'gpt',
-		 'doomed account', 'api_key', 'active', $2, 'chat', $1, $1, $1)`, testCreatedAt, sealedCredentials)
+		 'doomed account', 'api_key', 'active', $2, 'chat', 'chat_completions', $1, $1, $1)`, testCreatedAt, sealedCredentials)
 	execP2Fixture(ctx, t, db, `INSERT INTO juhe_business.resource_authorizations
 		(id, resource_type, resource_id, resource_owner_system_account_id, grantee_system_account_id,
 		 status, created_by, created_at, updated_at)
 		VALUES ('rt-doomed', 'account', 'acc-doomed', 'sys-owner', 'sys-grantee',
 		 'active', 'sys-owner', $1, $1)`, testCreatedAt)
 	execP2Fixture(ctx, t, db, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, capability_domain, schedulable,
+		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted, capability_domain, protocol_face, schedulable,
 		 authorization_instance_source_account_id, authorization_instance_authorization_id,
 		 authorization_instance_owner_system_account_id, created_at, updated_at)
 		VALUES ('acc-doomed-inst', 'sys-grantee', 'gpt', 'gpt',
-		 'doomed instance', 'api_key', 'active', $2, 'chat', 1,
+		 'doomed instance', 'api_key', 'active', $2, 'chat', 'chat_completions', 1,
 		 'acc-doomed', 'rt-doomed', 'sys-owner', $1, $1)`, testCreatedAt, sealedCredentials)
 	execP2Fixture(ctx, t, db, `INSERT INTO juhe_business.groups
 		(id, system_account_id, name, enabled, group_kind, created_at, updated_at)

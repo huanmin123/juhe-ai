@@ -583,6 +583,54 @@ func TestRequestUpstreamBodyIdleWatchFailsSilentUpstream(t *testing.T) {
 	}
 }
 
+// T258：上游只回 200 响应头、正文一字节不发（生产演练场生图渠道故障形态）。
+// idle watchdog 到点后挂起读必须以 UpstreamRequestTimeoutError 返回——保留
+// 超时归因而不是底层 context canceled；同时服务端请求 ctx 被取消，证明请求
+// 被销毁、连接不泄漏。既有「先发一个 chunk 后静默」用例继续覆盖正常路径。
+func TestRequestUpstreamBodyIdleWatchZeroBodyTimesOut(t *testing.T) {
+	requestCanceled := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		w.(http.Flusher).Flush()
+		// 响应头已到达，body 一直不写，直到客户端 abort 销毁请求。
+		<-r.Context().Done()
+		select {
+		case requestCanceled <- struct{}{}:
+		default:
+		}
+	}))
+	defer server.Close()
+
+	timeoutMs := int64(80)
+	start := time.Now()
+	response, err := RequestUpstream(context.Background(), server.URL, UpstreamRequestOptions{
+		Method:    http.MethodPost,
+		Header:    http.Header{"Content-Type": []string{"application/json"}},
+		Body:      []byte(`{"model":"gpt-image-2"}`),
+		TimeoutMs: &timeoutMs,
+	}, TransportDeps{})
+	if err != nil {
+		t.Fatalf("RequestUpstream: %v", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+
+	buffer := make([]byte, 256)
+	_, err = response.Body.Read(buffer)
+	var timeoutErr *UpstreamRequestTimeoutError
+	if !errorsAs(err, &timeoutErr) {
+		t.Fatalf("expected UpstreamRequestTimeoutError on zero-body idle, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < 50*time.Millisecond || elapsed > 3*time.Second {
+		t.Fatalf("idle timeout elapsed out of range: %v", elapsed)
+	}
+	select {
+	case <-requestCanceled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("server request context was not canceled after idle timeout")
+	}
+}
+
 // DisableTimeouts 同时关闭 body idle watch（Node disableTimeouts 跳过
 // request.setTimeout）。
 func TestRequestUpstreamBodyIdleWatchDisabled(t *testing.T) {

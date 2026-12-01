@@ -10,6 +10,8 @@ import {
   GLM_CODING_OPENAI_V1_PROFILE_ID,
   GLM_GENERAL_OPENAI_V1_PROFILE_ID,
   GPT_OPENAI_V1_PROFILE_ID,
+  MINIMAX_ANTHROPIC_V1_PROFILE_ID,
+  MINIMAX_CHAT_OPENAI_V1_PROFILE_ID,
   MINIMAX_OPENAI_V1_PROFILE_ID,
   MOONSHOT_ANTHROPIC_V1_PROFILE_ID,
   MOONSHOT_OPENAI_V1_PROFILE_ID,
@@ -104,7 +106,7 @@ const GEMINI_NATIVE_MODES: AccountSupportedEndpointMode[] = [
 
 // registry 面声明表的夹具镜像（chat 域，2026-12-01 官方文档放宽批 + 后补 xAI
 // 取证批后：gemini OpenAI Chat 单面，gpt / xai / deepseek / glm / qwen / 火山方舟 /
-// Kimi 双面）；五域连接器不声明账户级面。
+// Kimi / minimax OpenAI 双面，minimax Anthropic 单面）；五域连接器不声明账户级面。
 const FACE_CHAT: ConnectorProtocolFace = { code: 'chat_completions', label: 'Chat Completions' }
 const FACE_RESPONSES: ConnectorProtocolFace = { code: 'responses', label: 'Responses' }
 const FACE_MESSAGES: ConnectorProtocolFace = { code: 'messages', label: 'Messages' }
@@ -270,8 +272,27 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
     connectors: [
       testConnector({
         vendorCode: 'minimax',
-        presetCode: 'minimax_media',
+        presetCode: 'minimax_openai_v1',
         defaultProtocolProfile: true,
+        protocolFamily: 'openai',
+        domains: ['chat'],
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES],
+        defaultBaseUrl: 'https://api.minimax.cn/v1'
+      }),
+      testConnector({
+        vendorCode: 'minimax',
+        presetCode: 'minimax_anthropic_v1',
+        protocolFamily: 'anthropic',
+        domains: ['chat'],
+        chatEndpointModes: ['messages_json', 'messages_sse'],
+        protocolFaces: [FACE_MESSAGES],
+        protocolSurfaceCode: 'anthropic_v1',
+        defaultBaseUrl: 'https://api.minimax.cn/anthropic/v1'
+      }),
+      testConnector({
+        vendorCode: 'minimax',
+        presetCode: 'minimax_media',
         protocolFamily: 'media',
         domains: ['video', 'audio'],
         protocolSurfaceCode: '',
@@ -368,6 +389,8 @@ export function testProfileById(id: string) {
   const presetAlias: Record<string, string> = {
     profile_anthropic_anthropic_v1: 'anthropic_v1',
     profile_minimax_openai_v1: 'minimax_media',
+    profile_minimax_chat_openai_v1: 'minimax_openai_v1',
+    profile_minimax_anthropic_v1: 'minimax_anthropic_v1',
     profile_volcengine_openspeech_v1: 'volcengine_openspeech',
     profile_volcengine_openai_v1: 'volcengine_ark',
     profile_qwen_openai_v1: 'qwen_dashscope'
@@ -393,6 +416,8 @@ export const TEST_PROFILE_IDS = {
   glmCodingOpenAI: GLM_CODING_OPENAI_V1_PROFILE_ID,
   glmCodingAnthropic: GLM_CODING_ANTHROPIC_V1_PROFILE_ID,
   minimax: MINIMAX_OPENAI_V1_PROFILE_ID,
+  minimaxChatOpenAI: MINIMAX_CHAT_OPENAI_V1_PROFILE_ID,
+  minimaxAnthropic: MINIMAX_ANTHROPIC_V1_PROFILE_ID,
   volcengineArk: VOLCENGINE_OPENAI_V1_PROFILE_ID,
   volcengineOpenSpeech: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
   qwen: QWEN_OPENAI_V1_PROFILE_ID,

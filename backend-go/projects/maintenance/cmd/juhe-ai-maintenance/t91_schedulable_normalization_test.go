@@ -39,8 +39,8 @@ func t91SeedSchedulableAccount(t *testing.T, db *sql.DB, id, status string, sche
 	}
 	if _, err := db.ExecContext(context.Background(), `INSERT INTO juhe_business.accounts
 		(id, system_account_id, vendor_code, connection_driver_code, name, account_type,
-		 status, schedulable, credentials_encrypted, created_at, updated_at)
-		VALUES ($1, 'sys-t91', 'gpt', 'gpt', $1, 'api_key', $2, $3, 'sealed', $4, $4)`,
+		 protocol_face, status, schedulable, credentials_encrypted, created_at, updated_at)
+		VALUES ($1, 'sys-t91', 'gpt', 'gpt', $1, 'api_key', 'chat_completions', $2, $3, 'sealed', $4, $4)`,
 		id, status, schedulable, now); err != nil {
 		t.Fatalf("seed %s: %v", id, err)
 	}

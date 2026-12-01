@@ -124,11 +124,18 @@ type State struct {
 //
 //	0  fresh（库/账本均为 0）              → 旧 fresh 文案
 //	1  contract/破坏性中断                 → 所有二进制 fail-fast
-//	1a expand 中断（旧二进制可读当前库）   → 旧二进制放行 + WARN；新二进制拒绝
-//	2  binary < min_readable_binary        → 库要求更新二进制
-//	3  dbRevision < MinRequiredRevision    → 库太旧，先 expand
-//	4  dbRevision > 0 且 stepMax == 0      → 账本缺失/被清空
-//	5  其余                                 → 通过
+//	2  binary < min_readable_binary        → 库要求更新二进制（T254：破坏性步骤
+//	                                          成功但投影停在破坏前的中断窗口，
+//	                                          旧二进制必须在这里被拒绝）
+//	3  stepMax > dbRevision                → binary <= dbRevision 时旧二进制放行
+//	                                          + WARN；否则新二进制拒绝
+//	4  dbRevision < MinRequiredRevision    → 库太旧，先 expand
+//	5  dbRevision > 0 且 stepMax == 0      → 账本缺失/被清空
+//	6  其余                                 → 通过
+//
+// 顺序 2 先于顺序 3：破坏性步骤成功但账本标记已被 MarkApplied 清理、投影又停在
+// 破坏 revision 之前时，旧二进制只能由 min_readable 拒绝，不能被 expand 中断
+// 的旧二进制放行分支绕过（T254）。
 func EvaluateWithState(state State) Decision {
 	binary := state.BinaryRevision
 	if binary == 0 {
@@ -146,6 +153,10 @@ func EvaluateWithState(state State) Decision {
 		return Decision{Message: fmt.Sprintf(
 			"上次升级中断在 contract/破坏性步骤（账本 revision=%d，已收敛版本 %d）：旧结构可能已部分删除，所有二进制不得启动；请恢复备份，或重跑 `juhe-ai-maintenance upgrade --phase=contract --dsn <主库URL>` 前向续跑",
 			state.StepMax, state.DBRevision)}
+	case binary < state.MinReadableBinaryRevision:
+		return Decision{Message: fmt.Sprintf(
+			"二进制版本低于库要求的最小可读版本（二进制 schemaRevision=%d < 库要求=%d）：请升级二进制后启动",
+			binary, state.MinReadableBinaryRevision)}
 	case state.StepMax > state.DBRevision:
 		if binary <= state.DBRevision {
 			detail := "expand 中断"
@@ -159,10 +170,6 @@ func EvaluateWithState(state State) Decision {
 		return Decision{Message: fmt.Sprintf(
 			"升级中断在 expand（账本 revision=%d，已收敛版本 %d）：新二进制要求 expand 完成后启动；请重跑 `juhe-ai-maintenance upgrade --phase=expand --dsn <主库URL>` 续跑",
 			state.StepMax, state.DBRevision)}
-	case binary < state.MinReadableBinaryRevision:
-		return Decision{Message: fmt.Sprintf(
-			"二进制版本低于库要求的最小可读版本（二进制 schemaRevision=%d < 库要求=%d）：请升级二进制后启动",
-			binary, state.MinReadableBinaryRevision)}
 	case state.DBRevision < minRequired:
 		return Decision{Message: fmt.Sprintf(
 			"数据库尚未升级到本版本（库 revision=%d < 二进制最低要求=%d）：请先执行 `juhe-ai-maintenance upgrade --phase=expand --online --dsn <主库URL>`",

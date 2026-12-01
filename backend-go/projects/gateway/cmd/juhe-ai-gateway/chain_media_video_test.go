@@ -73,8 +73,8 @@ func seedMediaVideoAccount(t *testing.T, db *sql.DB, fixture *chainFixture, id, 
 		}
 	}
 	seed(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, name, account_type, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at
-		) VALUES (?, ?, 'gpt', ?, 'api_key', 'active', 1, 0, ?, 'video', ?, NULL)`,
+			id, system_account_id, vendor_code, name, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at
+		) VALUES (?, ?, 'gpt', ?, 'active', 1, 0, ?, 'video', ?, NULL)`,
 		id, fixture.systemAccount, id, priority, mustEncryptCredentials(t, credentials))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
 		fixture.groupID, fixture.systemAccount, id, "2026-10-04T00:00:00.000Z")

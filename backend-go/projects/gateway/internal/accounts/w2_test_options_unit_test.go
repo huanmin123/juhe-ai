@@ -137,6 +137,7 @@ func TestW2OpenAIModelMappingRuntimeConversion(t *testing.T) {
 func TestW2ResolveTestAccountModelMapping(t *testing.T) {
 	source := manualTestModeSource{
 		ProviderCode: "gpt", ProtocolCode: openAIProtocolCode, ProtocolVersion: openAIProtocolVersion,
+		SupportedModels: []string{"anchor"},
 		ModelMappings: []ModelMapping{
 			{SourceModel: "m1", SourceEndpointFamily: "chat_completions", UpstreamModel: "u1", UpstreamEndpointFamily: "chat_completions", Enabled: boolPtr(true)},
 			{SourceModel: "m2", SourceEndpointFamily: "chat_completions", UpstreamModel: "u2", UpstreamEndpointFamily: "responses", Enabled: boolPtr(false)},
@@ -147,6 +148,10 @@ func TestW2ResolveTestAccountModelMapping(t *testing.T) {
 			{SourceModel: "m6", SourceEndpointFamily: "messages", UpstreamModel: "u6", UpstreamEndpointFamily: "messages", Enabled: boolPtr(true)},
 			{SourceModel: "prefix-*", SourceMatchMode: "prefix", SourceEndpointFamily: "chat_completions", UpstreamModel: "target-*", UpstreamEndpointFamily: "chat_completions"},
 			{SourceModel: "fixed-*", SourceMatchMode: "prefix", SourceEndpointFamily: "chat_completions", UpstreamModel: "fixed-target", UpstreamEndpointFamily: "chat_completions"},
+			// 读库目标模式优先于名字推导；非法模式行跳过。
+			{SourceModel: "db-mode", SourceEndpointFamily: "chat_completions", UpstreamModel: "db-exact", TargetMatchMode: "exact", UpstreamEndpointFamily: "chat_completions"},
+			{SourceModel: "bad-source-mode", SourceMatchMode: "sideways", SourceEndpointFamily: "chat_completions", UpstreamModel: "bad-source", UpstreamEndpointFamily: "chat_completions"},
+			{SourceModel: "bad-target-mode", SourceEndpointFamily: "chat_completions", UpstreamModel: "bad-target", TargetMatchMode: "sideways", UpstreamEndpointFamily: "chat_completions"},
 		},
 	}
 	if got := resolveTestAccountModelMapping(source, "", "chat_completions"); got != nil {
@@ -187,6 +192,23 @@ func TestW2ResolveTestAccountModelMapping(t *testing.T) {
 		fixedResolved.TargetMatchMode != "exact" {
 		t.Fatalf("prefix 源→exact 目标不一致：%v", fixedResolved)
 	}
+	if got := resolveTestAccountModelMapping(source, "bad-source-mode", "chat_completions"); got != nil {
+		t.Fatalf("词表外源模式应跳过：%v", got)
+	}
+	if got := resolveTestAccountModelMapping(source, "bad-target-mode", "chat_completions"); got != nil {
+		t.Fatalf("词表外目标模式应跳过：%v", got)
+	}
+	dbModeResolved := resolveTestAccountModelMapping(source, "db-mode", "chat_completions")
+	if dbModeResolved == nil || dbModeResolved.UpstreamModel != "db-exact" ||
+		dbModeResolved.TargetMatchMode != "exact" {
+		t.Fatalf("读库目标模式应优先：%v", dbModeResolved)
+	}
+	// 无 exact 锚点的异常账户不参与映射（与网关 Resolve 同口径）。
+	noAnchor := source
+	noAnchor.SupportedModels = nil
+	if got := resolveTestAccountModelMapping(noAnchor, "m1", "chat_completions"); got != nil {
+		t.Fatalf("无 exact 锚点不得解析映射：%v", got)
+	}
 	// gemini 的 openai chat 档案不支持 messages 源。
 	geminiChat := manualTestModeSource{ProviderCode: geminiProviderCode,
 		ProviderProtocolProfileID: geminiOpenAIChatV1BetaProfile,
@@ -220,6 +242,10 @@ func TestW2IsAccountManualTestModel(t *testing.T) {
 		disabled := manualTestModeSource{ModelMappings: []ModelMapping{{SourceModel: "m1", Enabled: boolPtr(false)}}}
 		if isAccountManualTestModel(testCatalogItem{Model: "m1", Mode: "image_generation"}, disabled) {
 			t.Fatal("禁用映射不应命中")
+		}
+		invalidMode := manualTestModeSource{ModelMappings: []ModelMapping{{SourceModel: "m1", SourceMatchMode: "sideways", Enabled: boolPtr(true)}}}
+		if isAccountManualTestModel(testCatalogItem{Model: "m1", Mode: "image_generation"}, invalidMode) {
+			t.Fatal("词表外映射模式不应命中")
 		}
 	})
 	t.Run("空协议列表按模式排除图像", func(t *testing.T) {

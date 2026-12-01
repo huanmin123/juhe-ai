@@ -82,6 +82,7 @@ GLM OpenAI Chat 档案复用 OpenAI v1 Chat Completions 协议适配器；方案
 方案目标的原生 Responses 边界：
 
 - 命中 `profile_glm_coding_openai_responses_v1` 且模型目录明确声明 `responses` 时，`POST /responses` 与 `POST /v1/responses` 直连 `https://open.bigmodel.cn/api/v1/responses`（或同协议代理根地址），不经过 Chat bridge。
+- `POST /responses/compact` 同样走原生 Responses 承接：出站路径为 `https://open.bigmodel.cn/api/v1/responses/compact`（或代理根同相对路径），网关不得因命中特判丢掉 `/compact` 子路径改写为非 compact 调用；上游不支持该子路径时按上游原始错误返回并保留可重试语义。
 - Responses profile 只允许 `responses_json`、`responses_sse`；不能因客户端请求形态把 Chat modes 写入该档案，也不能把 Chat profile 的 Base URL 改成 `/api/v1`。
 - Responses 的 `previous_response_id`、加密内容、压缩和托管工具等不透明状态按供应商/档案隔离。GPT 与 GLM、或不同 GLM profile 之间不得自动换号；无状态物化或同档案保证时应拒绝并保留原始错误。
 - 官方页面尚未说明完整 Responses 字段、事件和模型白名单；未完成验证前，目标档案只在方案文档中存在，不得在账户导入、模型目录或健康检查中宣称已支持。

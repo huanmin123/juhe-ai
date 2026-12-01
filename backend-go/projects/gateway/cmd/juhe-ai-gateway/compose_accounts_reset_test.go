@@ -85,11 +85,11 @@ func TestAccountsRuntimeResetBridgeAPIKeyRuntimePool(t *testing.T) {
 	if _, err := seedTx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, schedulable,
 		vendor_code, connection_driver_code,
 		config_revision, dispatch_revision, credentials_encrypted,
-		health_check_endpoint_mode, created_at, updated_at)
+		health_check_endpoint_mode, protocol_face, created_at, updated_at)
 		VALUES ($1, $2, 'reset-e2e', 'api_key', 'active', 1,
 		'gpt', 'gpt',
 		1, 1, $3,
-		'chat_json', $4, $5)`,
+		'chat_json', 'chat_completions', $4, $5)`,
 		accountID, ownerID, sealed, nowISO, nowISO); err != nil {
 		_ = seedTx.Rollback()
 		t.Fatalf("seed account: %v", err)

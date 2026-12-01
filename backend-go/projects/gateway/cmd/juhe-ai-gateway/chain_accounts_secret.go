@@ -24,10 +24,10 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayscheduling"
-	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 )
@@ -381,8 +381,8 @@ func chainFingerprintAPIKey(secret, key string) string {
 
 // chainAccountAPIKeyPoolIsolationEnabled mirrors
 // isAccountApiKeyPoolIsolationEnabled. vendorCode 承载账户连接身份（§8：行为
-// 键控按 vendor_code）；十家真实厂商之外（含 generic_http 历史空 vendor
-// 形态）不再放行 Key 池隔离。
+// 键控按 vendor_code）；白名单外厂商（含 generic_http 历史空 vendor 形态）
+// 不放行 Key 池隔离。
 func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if !chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion) {
 		return false
@@ -391,7 +391,9 @@ func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, pr
 }
 
 // chainAccountAPIKeyPoolProviderSupported mirrors
-// isAccountApiKeyPoolProviderSupported.
+// isAccountAPIKeyPoolProviderSupported. 白名单与 gatewaydispatch/accounts/
+// accountkeystates/proberepo/circuitstore 五处同源副本保持一致（连同本文件共
+// 六处；gpt/xai/deepseek/glm/gemini/anthropic/moonshot 或 anthropic v1 协议档案）。
 func chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
 	_ = connectionDriverCode
 	code := chainNormalizeProviderToken(vendorCode)

@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
@@ -107,7 +108,8 @@ func TestW9CHandleNonStreamPipeError(t *testing.T) {
 		t.Fatalf("audit attempts = %+v", audit.completed)
 	}
 
-	// Plain pipe error arm: no records, error rethrown.
+	// Plain pipe error arm (T258): 正文阶段非 abort 失败按失败尝试记账并
+	// finalize 审计终态，error 仍原样上抛。
 	input2, _ := newInputFixture(NewSliceUpstreamBody(), 200, nil)
 	input2.Deps = input.Deps
 	audit2 := input2.AuditCapture.(*mockAuditCapture)
@@ -115,8 +117,87 @@ func TestW9CHandleNonStreamPipeError(t *testing.T) {
 	if err == nil || result2.AlreadyFinalized {
 		t.Fatalf("plain result = %+v err = %v", result2, err)
 	}
-	if len(usage.completed) != 1 || len(audit2.completed) != 0 {
-		t.Fatalf("plain arm must not record: usage=%d audit=%d", len(usage.completed), len(audit2.completed))
+	if len(usage.completed) != 2 || usage.completed[1].Success {
+		t.Fatalf("plain arm usage records = %+v", usage.completed)
+	}
+	if usage.completed[1].ErrorCode != "upstream_response_error" {
+		t.Fatalf("plain arm errorCode = %q", usage.completed[1].ErrorCode)
+	}
+	if len(audit2.completed) != 1 || audit2.completed[0].ErrorPhase != "upstream_response" || audit2.completed[0].ErrorCode != "upstream_response_error" {
+		t.Fatalf("plain arm audit attempts = %+v", audit2.completed)
+	}
+	if len(audit2.finalized) != 1 || audit2.finalized[0].Outcome != "upstream_failed" ||
+		audit2.finalized[0].StatusCode != 503 || audit2.finalized[0].ErrorCode != "upstream_response_error" {
+		t.Fatalf("plain arm audit finalize = %+v", audit2.finalized)
+	}
+}
+
+// T258：响应体 idle watchdog 超时的管道错误必须保留超时归因并收敛终态——
+// usage 记 0 token 失败行、audit attempt 与终态均为 503 upstream_body_timeout，
+// 错误原样上抛（链面随后渲染固定 503）。
+func TestW9CHandleNonStreamPipeErrorBodyTimeoutFinalizes(t *testing.T) {
+	body := newChanBody()
+	go func() {
+		body.fail(&StartedBodyTransportError{Err: &gatewaydispatch.UpstreamRequestTimeoutError{Message: "上游请求超时"}})
+		body.end()
+	}()
+	input, _ := newInputFixture(body, 200, nil)
+	usage := &mockUsageRecords{}
+	input.Deps = &FinalizationDeps{UsageRecords: usage, AccountEffects: &mockAccountEffects{}, NowMs: func() int64 { return 1000 }}
+
+	_, err := HandleNonStreamUpstreamResponse(input)
+	if err == nil {
+		t.Fatal("body timeout must propagate")
+	}
+	var timeoutErr *gatewaydispatch.UpstreamRequestTimeoutError
+	if !errors.As(err, &timeoutErr) {
+		t.Fatalf("error must retain timeout attribution, got %v", err)
+	}
+	audit := input.AuditCapture.(*mockAuditCapture)
+	if len(usage.completed) != 1 || usage.completed[0].Success {
+		t.Fatalf("usage records = %+v", usage.completed)
+	}
+	if usage.completed[0].ErrorCode != "upstream_body_timeout" {
+		t.Fatalf("usage errorCode = %q", usage.completed[0].ErrorCode)
+	}
+	if usage.completed[0].Usage.InputTokens != nil || usage.completed[0].Usage.OutputTokens != nil {
+		t.Fatalf("timeout usage must be zero tokens, got %+v", usage.completed[0].Usage)
+	}
+	if len(audit.completed) != 1 || audit.completed[0].ErrorPhase != "upstream_response" || audit.completed[0].ErrorCode != "upstream_body_timeout" {
+		t.Fatalf("audit attempts = %+v", audit.completed)
+	}
+	if len(audit.finalized) != 1 ||
+		audit.finalized[0].Outcome != gatewaypreauth.AuditOutcomeUpstreamFailed ||
+		audit.finalized[0].StatusCode != 503 ||
+		audit.finalized[0].ResponsePartType != "gateway_error" ||
+		audit.finalized[0].ErrorPhase != "upstream_response" ||
+		audit.finalized[0].ErrorCode != "upstream_body_timeout" {
+		t.Fatalf("audit finalize = %+v", audit.finalized)
+	}
+	if input.Downstream.Res.HeadersSent() {
+		t.Fatal("pipe error must not write downstream")
+	}
+}
+
+// T258 边界：速度优先 configured_deadline 首字截止走链面 cutover 重派，
+// 不属于上游终态失败——不得落 usage 失败行或 finalize 审计。
+func TestW9CHandleNonStreamPipeErrorConfiguredDeadlineKeepsCutover(t *testing.T) {
+	input, _ := newInputFixture(NewSliceUpstreamBody(), 200, nil)
+	usage := &mockUsageRecords{}
+	input.Deps = &FinalizationDeps{UsageRecords: usage, AccountEffects: &mockAccountEffects{}, NowMs: func() int64 { return 1000 }}
+	pipeErr := &NonStreamBodyPipeError{OriginalError: &gatewaydispatch.GatewayFirstByteTimeoutError{
+		Message:   "上游非流式响应 1s 后仍未返回首个字节",
+		TimeoutMs: 1000,
+		Source:    gatewaydispatch.FirstByteTimeoutSourceConfiguredDeadline,
+	}}
+	_, err := input.handleNonStreamPipeError(pipeErr)
+	if err == nil {
+		t.Fatal("configured deadline must propagate for cutover")
+	}
+	audit := input.AuditCapture.(*mockAuditCapture)
+	if len(usage.completed) != 0 || len(audit.completed) != 0 || len(audit.finalized) != 0 {
+		t.Fatalf("cutover arm must not record: usage=%d attempts=%d finalize=%d",
+			len(usage.completed), len(audit.completed), len(audit.finalized))
 	}
 }
 

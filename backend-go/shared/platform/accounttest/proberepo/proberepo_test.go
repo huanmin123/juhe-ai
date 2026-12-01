@@ -619,6 +619,20 @@ func TestLoadProbeViewCarriesEnabledModelMappings(t *testing.T) {
 	if _, ok := bySource["disabled-alias"]; ok {
 		t.Fatalf("停用映射不得装载: %+v", view.ModelMappings)
 	}
+
+	// SQL 装载结果直接交给探针解析器：exact 目标固定改名，prefix 目标按
+	// 请求后缀替换；停用行不参与。
+	exactResolution, ok := accountprobe.ResolveModelMapping("alias-exact", "chat_completions", view.SupportedModels, view.ModelMappings)
+	if !ok || exactResolution.OutboundModel != "gpt-target" {
+		t.Fatalf("SQL exact 映射解析=%+v ok=%v", exactResolution, ok)
+	}
+	prefixResolution, ok := accountprobe.ResolveModelMapping("company-video", "chat_completions", view.SupportedModels, view.ModelMappings)
+	if !ok || prefixResolution.OutboundModel != "wan3.0-video" {
+		t.Fatalf("SQL prefix 映射解析=%+v ok=%v", prefixResolution, ok)
+	}
+	if _, ok := accountprobe.ResolveModelMapping("disabled-alias", "chat_completions", view.SupportedModels, view.ModelMappings); ok {
+		t.Fatal("停用映射不得被解析")
+	}
 }
 
 // TestLoadAccountForGroupAuthorizedInstanceMappings 锁定授权实例走来源账户的

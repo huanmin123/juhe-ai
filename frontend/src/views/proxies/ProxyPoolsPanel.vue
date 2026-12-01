@@ -274,7 +274,6 @@ const {
   loading,
   mobileHasMore,
   mobileLoadingMore,
-  pagination,
   tablePagination,
   handleTableChange,
   loadData,

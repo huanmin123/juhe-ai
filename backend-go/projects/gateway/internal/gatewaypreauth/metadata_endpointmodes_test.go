@@ -88,6 +88,36 @@ func TestRequestSupportedEndpointMode(t *testing.T) {
 			expect: EndpointModeResponsesJSON,
 		},
 		{
+			name:   "responses compact",
+			req:    &GatewayRequest{HTTP: httptest.NewRequest("POST", "/v1/responses/compact", nil)},
+			expect: EndpointModeResponsesJSON,
+		},
+		{
+			name:   "responses retrieve",
+			req:    &GatewayRequest{HTTP: httptest.NewRequest("GET", "/v1/responses/resp_123", nil)},
+			expect: EndpointModeResponsesJSON,
+		},
+		{
+			name:   "responses delete",
+			req:    &GatewayRequest{HTTP: httptest.NewRequest("DELETE", "/v1/responses/resp_123", nil)},
+			expect: EndpointModeResponsesJSON,
+		},
+		{
+			name:   "responses cancel",
+			req:    &GatewayRequest{HTTP: httptest.NewRequest("POST", "/v1/responses/resp_123/cancel", nil)},
+			expect: EndpointModeResponsesJSON,
+		},
+		{
+			name:   "responses input items",
+			req:    &GatewayRequest{HTTP: httptest.NewRequest("GET", "/v1/responses/resp_123/input_items", nil)},
+			expect: EndpointModeResponsesJSON,
+		},
+		{
+			name:   "responses family preflight is not gated",
+			req:    &GatewayRequest{HTTP: httptest.NewRequest("OPTIONS", "/v1/responses/compact", nil)},
+			expect: "",
+		},
+		{
 			name:   "anthropic messages json",
 			req:    &GatewayRequest{HTTP: httptest.NewRequest("POST", "/v1/messages", nil)},
 			expect: EndpointModeMessagesJSON,

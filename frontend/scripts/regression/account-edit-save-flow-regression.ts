@@ -48,7 +48,7 @@ const supportedModelsSelectSource = readSource('src/views/accounts/AccountSuppor
 const healthCheckModelFieldSource = readSource('src/views/accounts/AccountHealthCheckModelField.vue')
 const tagSelectSource = readSource('src/views/accounts/AccountTagSelect.vue')
 const accountApiSource = readSource('src/api/domains/accounts.ts')
-const accountMenuActionsSource = readSource('src/views/accounts/useAccountMenuActions.ts')
+void readSource('src/views/accounts/useAccountMenuActions.ts')
 const batchEditModalSource = readSource('src/views/accounts/AccountBatchEditModal.vue')
 const packageJson = JSON.parse(readSource('package.json')) as { scripts?: Record<string, string> }
 

@@ -86,6 +86,13 @@ func RequestSupportedEndpointMode(req *GatewayRequest) string {
 			return EndpointModeResponsesSSE
 		}
 		return EndpointModeResponsesJSON
+	// Responses 子路径族（compact、GET/DELETE /responses/{id}、cancel、
+	// input_items）不承载流式对话形态，统一按 responses_json 做家族闸门：
+	// 官方 compact 与检索面只能落到原生 Responses 账户（《Responses 上下文
+	// 压缩落地方案》§5），空 mode 会让候选过滤放行 Chat 面账户。
+	case (method == "POST" || method == "GET" || method == "DELETE") &&
+		strings.HasPrefix(normalizedV1StrippedPath(path), "/responses/"):
+		return EndpointModeResponsesJSON
 	case method == "POST" && (normalizedV1StrippedPath(path) == "/images" || strings.HasPrefix(normalizedV1StrippedPath(path), "/images/")):
 		return EndpointModeImagesJSON
 	case method == "POST" && normalizedV1StrippedPath(path) == "/audio/speech":

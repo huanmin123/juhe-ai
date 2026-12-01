@@ -7,12 +7,13 @@ import (
 
 // TestW9AFrozenCatalogShape freezes the structural contract of the catalog:
 // every entry is fully populated, DefaultModel is a member of Models and
-// profile IDs referenced by ProviderProtocolProfileIDs are unique across the
-// whole catalog.
+// (profile ID, protocol) pairs are unique across the whole catalog. 同一档案
+// ID 可出现多行（xAI 的 Chat Completions / Responses 共用
+// profile_xai_openai_v1），按协议区分由 FindForEndpointMode 选定。
 func TestW9AFrozenCatalogShape(t *testing.T) {
 	profiles := Profiles()
-	if len(profiles) != 8 {
-		t.Fatalf("catalog size = %d, want 8", len(profiles))
+	if len(profiles) != 10 {
+		t.Fatalf("catalog size = %d, want 10", len(profiles))
 	}
 	seenProfileIDs := map[string]bool{}
 	for _, p := range profiles {
@@ -35,10 +36,11 @@ func TestW9AFrozenCatalogShape(t *testing.T) {
 			t.Fatalf("DefaultModel %q not in Models for %s", p.DefaultModel, p.ID)
 		}
 		for _, id := range p.ProviderProtocolProfileIDs {
-			if seenProfileIDs[id] {
-				t.Fatalf("provider profile id %s duplicated", id)
+			key := id + "\x00" + string(p.Protocol)
+			if seenProfileIDs[key] {
+				t.Fatalf("provider profile id %s duplicated for protocol %s", id, p.Protocol)
 			}
-			seenProfileIDs[id] = true
+			seenProfileIDs[key] = true
 		}
 		switch p.Protocol {
 		case ProtocolOpenAIResponses, ProtocolOpenAIChat, ProtocolAnthropic, ProtocolGeminiNative:
@@ -111,6 +113,31 @@ func TestW9AFindForModel(t *testing.T) {
 	}
 	if _, ok := FindForModel("gpt", "unknown", "gpt-5.6-sol"); ok {
 		t.Fatal("unknown profile must miss")
+	}
+}
+
+func TestW9AFindForEndpointMode(t *testing.T) {
+	// xAI 同一档案 ID 按健康检查形态分行：chat / responses 各自命中。
+	chat, ok := FindForEndpointMode("xai", "profile_xai_openai_v1", EndpointModeChatSSE)
+	if !ok || chat.Protocol != ProtocolOpenAIChat || chat.ProviderCode != "xai" {
+		t.Fatalf("xai chat_sse must resolve Chat profile: %+v ok=%v", chat, ok)
+	}
+	responses, ok := FindForEndpointMode("xai", "profile_xai_openai_v1", EndpointModeResponsesJSON)
+	if !ok || responses.Protocol != ProtocolOpenAIResponses || responses.ProviderCode != "xai" {
+		t.Fatalf("xai responses_json must resolve Responses profile: %+v ok=%v", responses, ok)
+	}
+	if len(chat.Models) == 0 || len(responses.Models) == 0 || chat.DefaultModel != "grok-4.7" || responses.DefaultModel != "grok-4.7" {
+		t.Fatalf("xai profiles must carry catalog models: chat=%+v responses=%+v", chat, responses)
+	}
+	// 单一协议档案仍按形态命中；跨协议形态未分行时 miss（调用方决定回退）。
+	if p, ok := FindForEndpointMode("deepseek", "profile_deepseek_openai_v1", EndpointModeChatJSON); !ok || p.Protocol != ProtocolOpenAIChat {
+		t.Fatalf("deepseek chat must hit: %+v ok=%v", p, ok)
+	}
+	if _, ok := FindForEndpointMode("deepseek", "profile_deepseek_openai_v1", EndpointModeResponsesJSON); ok {
+		t.Fatal("deepseek responses mode has no catalog row and must miss")
+	}
+	if _, ok := FindForEndpointMode("xai", "profile_xai_openai_v1", "images_json"); ok {
+		t.Fatal("non-checkable mode must miss")
 	}
 }
 

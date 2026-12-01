@@ -103,8 +103,8 @@ func seedMediaPool(t *testing.T, db *sql.DB, poolID string, enabled bool, member
 func seedMediaPoolAccount(t *testing.T, db *sql.DB, accountID string) {
 	t.Helper()
 	if _, err := db.Exec(fixtureBind(`INSERT INTO accounts
-		(id, system_account_id, vendor_code, name, account_type, status, credentials_encrypted, created_at, updated_at)
-		VALUES (?, 'sys', 'qwen', ?, 'api_key', 'active', 'x', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
+		(id, system_account_id, vendor_code, name, status, credentials_encrypted, created_at, updated_at)
+		VALUES (?, 'sys', 'qwen', ?, 'active', 'x', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')
 		ON CONFLICT (id) DO NOTHING`), accountID, accountID); err != nil {
 		t.Fatalf("seed pool account: %v", err)
 	}

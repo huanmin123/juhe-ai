@@ -52,7 +52,7 @@ const listSource = accountListSource
 assert.doesNotMatch(listSource, /saveRpmLimit/, '不得新增独立 RPM 编辑回调，两个上限走同一 saveConcurrency')
 
 assert.match(tableCellSource, /columnKey === 'concurrency'[\s\S]*AccountConcurrencyEditor/, '桌面表格并发列必须改用并发编辑器渲染')
-assert.match(tableCellSource, /!isAuthorizedAccount\(account\)/, '授权账户并发上限只读，不得提供行内编辑')
+assert.match(tableCellSource, /:editable="canEdit\(account\)"/, '并发行内编辑入口必须复用统一可编辑判定（授权实例按 canUse 放行）')
 assert.doesNotMatch(tableCellSource, /const concurrencyText = computed/, '并发文案与 tooltip 必须收敛进编辑器，不得在单元格重复维护')
 assert.match(mobileCardSource, /<AccountConcurrencyEditor[\s\S]*mobile/, '移动卡片限频必须复用同一编辑器（mobile 展示形态）')
 
@@ -61,7 +61,8 @@ assert.match(accountsViewSource, /function startConcurrencyEditor\(accountId: st
 assert.match(accountsViewSource, /function startConcurrencyEditor\(accountId: string\)[\s\S]*closePriorityEditor\(\)/, '并发与优先级行内编辑必须互斥，打开一个必须关闭另一个')
 assert.match(accountsViewSource, /function refreshData\(\)[\s\S]*closeConcurrencyEditor\(\)[\s\S]*refreshAccountList\(\)/, '刷新桌面列表前必须重置并发编辑态')
 assert.match(accountsViewSource, /function refreshMobileAccounts\(\)[\s\S]*closeConcurrencyEditor\(\)[\s\S]*refreshMobileAccountList\(\)/, '刷新移动列表前必须重置并发编辑态')
-assert.match(accountsViewSource, /async function saveAccountConcurrency[\s\S]*isAuthorizedAccount\(account\)[\s\S]*expectedConfigRevision/, '限频保存必须校验授权账户只读并携带配置版本')
+assert.match(accountsViewSource, /async function saveAccountConcurrency[\s\S]*canEditAccount\(account\)[\s\S]*expectedConfigRevision/, '限频保存必须校验可编辑权限并携带配置版本')
+assert.match(accountsViewSource, /isAuthorizedAccount\(account\)[\s\S]*updateAuthorizedDispatch/, '授权实例限频必须走 authorized-dispatch 通道（后端校验不超源账户上限）')
 assert.match(accountsViewSource, /payload\.concurrencyLimit = limits\.concurrencyLimit/, '限频保存必须按实际变化提交并发上限')
 assert.match(accountsViewSource, /payload\.rpmLimit = limits\.rpmLimit/, '限频保存必须按实际变化提交每分钟请求上限')
 assert.match(accountListSource, /:concurrency-editing="editingConcurrencyAccountId === record\.id"/, '桌面与移动列表必须由唯一账户 ID 决定限频编辑行')

@@ -726,6 +726,14 @@ func (b *slotReleasingBody) Read(p []byte) (int, error) {
 		b.stopIdleWatch()
 		b.cancelOnce()
 		b.releaseOnce()
+		return n, err
+	}
+	if err != nil && b.isIdleExpired() {
+		// 挂起的读被 idle watchdog 的 cancel 打断后，底层返回的是取消错误
+		// （context canceled），会把"超时"伪装成普通读取失败。这里按
+		// Node request.destroy(new Error('上游请求超时')) 的归因返回超时错误，
+		// 保留已读字节数供调用方按部分正文处理；正常 EOF / Close 路径不变。
+		return n, &UpstreamRequestTimeoutError{Message: "上游请求超时"}
 	}
 	return n, err
 }

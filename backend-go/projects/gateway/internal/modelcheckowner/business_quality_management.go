@@ -482,15 +482,15 @@ func (m *BusinessQualityManager) checkScheduleAccount(ctx context.Context, syste
 	// 设计 §8 去供应商化：探针身份取 (vendor_code, 健康检查连接 preset)，经
 	// check_profile 映射回目录 profile ID；缺健康检查连接行的账户无执行面，
 	// 与缺目录组合同样按不支持拒绝。
-	var vendorCode, preset string
-	err := m.db.QueryRowContext(ctx, m.bind(`SELECT COALESCE(a.vendor_code,''),hc.connection_preset_code FROM `+m.table("accounts")+` a JOIN `+m.table("account_connections")+` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE a.id=? AND a.system_account_id=? AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL`), accountID, systemID).Scan(&vendorCode, &preset)
+	var vendorCode, preset, endpointMode string
+	err := m.db.QueryRowContext(ctx, m.bind(`SELECT COALESCE(a.vendor_code,''),hc.connection_preset_code,COALESCE(a.health_check_endpoint_mode,'') FROM `+m.table("accounts")+` a JOIN `+m.table("account_connections")+` hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE a.id=? AND a.system_account_id=? AND a.deleted_at IS NULL AND a.authorization_instance_authorization_id IS NULL`), accountID, systemID).Scan(&vendorCode, &preset, &endpointMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("账户不存在、不是当前系统账户的自有账户或无权配置定时检查")
 	}
 	if err != nil {
 		return err
 	}
-	profile, _, ok := businessCheckProfile(vendorCode, preset)
+	profile, _, ok := businessCheckProfileForMode(vendorCode, preset, endpointMode)
 	if !ok || profile.ID == "" {
 		return errors.New("账户模型限制或供应商协议不支持定时检查模型")
 	}

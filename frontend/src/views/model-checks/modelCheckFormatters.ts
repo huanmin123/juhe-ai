@@ -383,6 +383,7 @@ export function translateProbeMessage(message: string): string {
   if (message.startsWith(requestFailedPrefix)) return `上游请求失败：${message.slice(requestFailedPrefix.length)}`
   if (message === 'J3b upstream response read failed') return '上游响应读取失败'
   if (message === 'J3b upstream response exceeded limit') return '上游响应超过大小上限'
+  if (message === 'J3b OAuth Codex response stream incomplete') return 'OAuth Codex 响应流未完成'
   const httpMatch = /^J3b upstream returned HTTP (\d+)$/.exec(message)
   if (httpMatch) return `上游返回 HTTP ${httpMatch[1]}`
   return message

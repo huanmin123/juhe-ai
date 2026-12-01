@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,6 +102,11 @@ type gatewayChain struct {
 	// 读、realtime 目录行解析与候选账户回退加载直接消费；此前各面经
 	// preauth/engine 适配层访问，链结构体不持有）。
 	cache *gatewayruntimecache.Service
+	// accountSelector 是业务库账户选择器（声明可见性判定与 /v1/models 并集、
+	// 普通路由终态同源）。realtime 模型门禁按可见 audio 域账户支持项
+	// （exact/prefix）判定；nil（组合测试降级）时 realtime 面显式 503，
+	// 不静默放行。
+	accountSelector *chainAccountsSelector
 	// realtimeConnections 是 M5b2 realtime 每 API Key 并发 WS 连接计数器
 	//（Realtime 设计 §3：realtimeMaxConnectionsPerApiKey，进程内原子）。
 	realtimeConnections *chainRealtimeConnectionLimiter
@@ -817,12 +823,28 @@ func (c *gatewayChain) handleUpstreamResponse(
 		// 上游响应处理失败/upstream_error exit had no Node source.)
 		// 非 cutover 响应管道错误兜底补关联线索：流式臂的管道层已有
 		// gateway_stream_pipe_error warn；非流式臂与流式提前返回路径
-		// （StreamBeforeDownstreamCommitError）无管道层 warn，本条 Debug
-		// 即链面唯一线索。带 traceId 与错误原文，供链面 trace 关联；
-		// 下方固定 503 契约不变。
-		slog.Debug("上游响应管道处理失败，进入固定 503 兜底",
+		// （StreamBeforeDownstreamCommitError）无管道层 warn，本条日志
+		// 即链面唯一线索。带 traceId、上游状态与 host（只记 host，不带
+		// query，避免泄露）与错误分类码，供链面 trace 关联；T258 起从
+		// Debug 提升为 Warn——正文阶段超时/断流的生产事故里，此前该臂
+		// 只打 Debug，外部看不到任何收尾线索。下方固定 503 契约不变。
+		upstreamURLHost := ""
+		if parsedUpstreamURL, parseErr := url.Parse(dispatched.UpstreamURL); parseErr == nil {
+			upstreamURLHost = parsedUpstreamURL.Host
+		}
+		errorCode := "upstream_response_error"
+		var bodyTimeoutErr *gatewaydispatch.UpstreamRequestTimeoutError
+		if errors.As(err, &bodyTimeoutErr) {
+			errorCode = "upstream_body_timeout"
+		} else if gatewayresponse.IsStartedUpstreamBodyTransportError(err) {
+			errorCode = "upstream_body_read_failed"
+		}
+		slog.Warn("上游响应管道处理失败，进入固定 503 兜底",
 			"event", "gateway_upstream_response_pipeline_failed",
 			"traceId", context.UsageContext.TraceID,
+			"upstreamStatus", responseSnapshot.Status,
+			"upstreamURLHost", upstreamURLHost,
+			"errorCode", errorCode,
 			"error", err.Error())
 		if !res.HeadersSent() && !commitState.TransportCommitted {
 			gatewaypreauth.SendGatewayJSONError(res, http.StatusServiceUnavailable,

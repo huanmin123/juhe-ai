@@ -119,6 +119,7 @@ CoverageReport JSON（`--verify-mockdata-coverage` stdout）：`driver` / `dsn` 
 已知边界：
 
 - 五个域全部接线后，`--verify-mockdata-coverage` 的 Empty 只应来自「属主存储未就绪时的属主表」或白名单表；若出现 maintenance schema 的业务空表，按真实缺陷处理。
+- 演练场运行态表（`playground_image_jobs`、`playground_video_*`）由 gateway 演练场运行时写入：autofill 跳过，并列入 coverage `allowEmpty` 白名单；造数后为空是正确状态。
 - 属主存储缺失（gateway/jobs 未启动过、`juhe_j3b` 未由受控流程预置）不是失败：Run 把它们列入 `Report.OwnerStoresPending` 并在对应域内跳过，覆盖断言归入 NotCovered，**不阻塞 Ready 判定中「属主」这一维度**；属主就位后（常驻进程建表 / `juhe_j3b` 受控 bootstrap）对应断言自动转为硬门槛。
 - 表监控快照与 Go runtime metrics 已随 2026-10-14 监控改造整体删除，均不属于造数范围。
 - `--mockdata` 与 `--verify-mockdata-coverage` 互斥，也不与其他 maintenance 命令同用。

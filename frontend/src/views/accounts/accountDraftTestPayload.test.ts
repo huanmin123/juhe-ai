@@ -5,8 +5,7 @@ import { testProviderDefinitions } from './__testkit__/providerFixtures'
 import { defaultAccountForm } from './accountFormDefaults'
 import type { AccountFormModel } from './accountFormTypes'
 import {
-  buildAccountDraftTestPayload,
-  validateAccountDraftTestForm
+  buildAccountDraftTestPayload
 } from './accountDraftTestPayload'
 
 const providers = testProviderDefinitions()

@@ -21,12 +21,13 @@ import (
 )
 
 // realtimeSecretsCompose 组装带 miniredis token 服务的链，返回链、API Key
-// 明文与 token 服务（断言校验往返用）。M5b2 起签发前校验 model 在 realtime
-// 目录（chain_realtime_secrets.go），fixture 同步种 gpt-realtime 目录行。
+// 明文与 token 服务（断言校验往返用）。C284 起签发前按可见 audio 域账户
+// 支持项判定（目录只作展示/计价），fixture 同步种 audio 域账户与 gpt-realtime
+// exact 支持项；不种目录行，顺带验证目录不再门禁。
 func realtimeSecretsCompose(t *testing.T, withRedis bool) (*gatewayChain, string, *realtimetoken.Service) {
 	t.Helper()
 	fixture := newChainFixture(t)
-	seedRealtimeCatalogRow(t, fixture.db)
+	seedRealtimeAccount(t, fixture, "acc_realtime_secrets", "https://upstream.example.invalid", "sk-realtime-secrets", 0)
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = client.Close() })
@@ -112,6 +113,41 @@ func TestChainRealtimeClientSecretsRejectsMissingModel(t *testing.T) {
 	response, payload = realtimeSecretsRequest(t, server, http.MethodPost, "/v1/realtime/client_secrets", apiKey, `{"model":"  "}`)
 	if response.StatusCode != http.StatusBadRequest {
 		t.Fatalf("blank model status=%d body=%s", response.StatusCode, payload)
+	}
+}
+
+// TestChainRealtimeClientSecretsRequiresVisibleDeclaration C284：模型未被
+// 调用方可见 audio 域账户支持项声明 → 404 model_not_found（目录不参与）。
+func TestChainRealtimeClientSecretsRequiresVisibleDeclaration(t *testing.T) {
+	chain, apiKey, _ := realtimeSecretsCompose(t, true)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	response, payload := realtimeSecretsRequest(t, server, http.MethodPost, "/v1/realtime/client_secrets", apiKey, `{"model":"gpt-4.1"}`)
+	if response.StatusCode != http.StatusNotFound {
+		t.Fatalf("未声明模型 status=%d body=%s", response.StatusCode, payload)
+	}
+	if !strings.Contains(payload, "model_not_found") || !strings.Contains(payload, "请求模型不存在或不可用：gpt-4.1") {
+		t.Fatalf("未声明模型 body = %s", payload)
+	}
+}
+
+// TestChainRealtimeClientSecretsRejectsInvalidModelName C284：请求名本地语法
+// 非法（`*` / `..`）→ 400 invalid_request（与 WS 面同口径）。
+func TestChainRealtimeClientSecretsRejectsInvalidModelName(t *testing.T) {
+	chain, apiKey, _ := realtimeSecretsCompose(t, true)
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	for _, model := range []string{"gpt-realtime*", "gpt..realtime"} {
+		body := `{"model":"` + model + `"}`
+		response, payload := realtimeSecretsRequest(t, server, http.MethodPost, "/v1/realtime/client_secrets", apiKey, body)
+		if response.StatusCode != http.StatusBadRequest {
+			t.Fatalf("非法模型名 %q status=%d body=%s", model, response.StatusCode, payload)
+		}
+		if !strings.Contains(payload, `"code":"invalid_request"`) {
+			t.Fatalf("非法模型名 %q body = %s", model, payload)
+		}
 	}
 }
 

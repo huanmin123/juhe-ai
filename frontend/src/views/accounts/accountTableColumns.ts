@@ -7,7 +7,7 @@ export type AccountTableSortOrderResolver = (field: AccountListSortField) => Tab
 export function buildAccountTableColumns(isManagementView: boolean, sortOrder: AccountTableSortOrderResolver): Array<Record<string, unknown>> {
   const baseColumns: Array<Record<string, unknown>> = [
     { title: '名称', dataIndex: 'name', key: 'name', width: 230, fixed: 'left' },
-    { title: '供应商', dataIndex: 'providerCode', key: 'providerCode', width: 110 }
+    { title: '供应商 / 协议', dataIndex: 'providerCode', key: 'providerCode', width: 200 }
   ]
   if (isManagementView) {
     baseColumns.push(sortableColumn({ title: '系统账户', key: 'systemAccount', width: 180 }, 'systemAccount', sortOrder))
@@ -103,8 +103,9 @@ export function tableColumnKey(column: { key?: unknown; dataIndex?: unknown }): 
 }
 
 export function accountTableScrollX(isManagementView: boolean): number {
-  // 「类型」列删除后总宽同步 -120；「限频」列宽 100→150（RPM 设计 §6.2 单行双数对 + 一体化双输入）。
-  return (isManagementView ? 2580 : 2400) + accountSelectionColumnWidth
+  // 「类型」列删除后总宽同步 -120；「限频」列宽 100→150（RPM 设计 §6.2 单行双数对 + 一体化双输入）；
+  // C280 供应商列 110→200（徽章显示 `厂商 · 协议全名`，同供应商不同协议账户可区分）。
+  return (isManagementView ? 2670 : 2490) + accountSelectionColumnWidth
 }
 
 export function accountTableScrollY(): string {

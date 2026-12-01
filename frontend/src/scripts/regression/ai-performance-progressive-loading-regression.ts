@@ -28,7 +28,7 @@ assert.match(viewSource, /onDeactivate:[\s\S]*deactivatePerformanceRequests/, 'K
 assert.match(viewSource, /onDeactivate:[\s\S]*invalidateSystemAccountOptions\(\)/, 'KeepAlive 失活必须取消系统账户搜索 debounce 并推进请求 generation')
 const activatedSource = viewSource.match(/onActivated\(\(\) => \{[\s\S]*?\n\}\)/)?.[0] ?? ''
 assert.match(activatedSource, /performanceRequestGate\.activate\(\)[\s\S]*setupChartObserver/, 'KeepAlive 重新激活必须恢复请求门禁和图表观察')
-assert.match(activatedSource, /if \(filters && \([\s\S]*filters\.systemAccountId !== selectedSystemAccountId\.value[\s\S]*filters\.startDate !== formatDateKey\(dateRange\.value\[0\]\)[\s\S]*filters\.endDate !== formatDateKey\(dateRange\.value\[1\]\)[\s\S]*void loadPerformanceContext\(\)\n  \}/, 'KeepAlive 重新激活仅在工作区传入不同用户或日期时重取 AI 性能数据')
+assert.match(activatedSource, /if \(filters && \([\s\S]*filters\.systemAccountId !== selectedSystemAccountId\.value[\s\S]*filters\.startDate !== formatDateKey\(dateRange\.value\[0\]\)[\s\S]*filters\.endDate !== formatDateKey\(dateRange\.value\[1\]\)[\s\S]*void loadPerformanceContext\(\)\n {2}\}/, 'KeepAlive 重新激活仅在工作区传入不同用户或日期时重取 AI 性能数据')
 const authRevisionWatcher = viewSource.match(/watch\(\(\) => authState\.revision\.value, \(\) => \{[\s\S]*?\n\}\)/)?.[0] ?? ''
 assert.doesNotMatch(authRevisionWatcher, /\b(?:loadPerformanceContext|loadUsageStatsWindow|load)\s*\(/, '身份变化不得加载 AI 性能数据或系统账户选项')
 assert.match(authRevisionWatcher, /invalidateAccountOptions\(\)[\s\S]*invalidateSystemAccountOptions\(\)[\s\S]*invalidatePerformanceRequests\(\)[\s\S]*systemAccounts\.value = \[\][\s\S]*selectedSystemAccountId\.value = allSystemAccountsValue[\s\S]*selectedSystemAccount\.value = undefined[\s\S]*resetSystemAccountOptionsSearch\(\)/, '身份变化必须使系统账户选项失效并清空旧筛选')

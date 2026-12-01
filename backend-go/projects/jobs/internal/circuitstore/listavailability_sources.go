@@ -554,8 +554,8 @@ func apiKeyRuntimeProbeCandidateStatus(status string) bool {
 }
 
 // apiKeyPoolIsolationEnabled 对齐 isAccountApiKeyPoolIsolationEnabled（含
-// provider 支持面：openai/gpt、deepseek、glm、gemini、anthropic 协议或代码）。
-// 账户只剩 API Key 一种形态，accountType 谓词随类型维度退场
+// provider 支持面：gpt/xai/deepseek/glm/gemini/anthropic/moonshot 或 anthropic
+// v1 协议）。账户只剩 API Key 一种形态，accountType 谓词随类型维度退场
 // （PLAN-20261130T030430596Z）。
 func apiKeyPoolIsolationEnabled(codec CredentialCodec, providerCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if len(codec.AccountAPIKeyEntries(credentials)) <= 1 {
@@ -563,7 +563,7 @@ func apiKeyPoolIsolationEnabled(codec CredentialCodec, providerCode, protocolCod
 	}
 	normalizedProvider := normalizeProviderToken(providerCode)
 	switch normalizedProvider {
-	case "gpt", "deepseek", "glm", "gemini", "anthropic":
+	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true
 	}
 	if normalizeProviderToken(protocolCode) == "anthropic" && normalizeProviderToken(protocolVersion) == "v1" {

@@ -40,6 +40,12 @@ func TestClassifyBaseURL(t *testing.T) {
 			wantDisposition: DispositionRewrite, wantNew: "https://generativelanguage.googleapis.com/v1beta/openai", wantChangeReason: ReasonAppendVersionRoot},
 		{name: "openai/minimax裸origin补v1", preset: contracts.PresetMiniMaxMedia, raw: "https://api.minimax.chat",
 			wantDisposition: DispositionRewrite, wantNew: "https://api.minimax.chat/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "openai/anthropic兼容档裸origin补v1", preset: contracts.PresetAnthropicOpenAIV1, raw: "https://api.anthropic.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://api.anthropic.com/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "openai/minimax对话档裸origin补v1", preset: contracts.PresetMiniMaxOpenAIV1, raw: "https://api.minimax.cn",
+			wantDisposition: DispositionRewrite, wantNew: "https://api.minimax.cn/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "openai/moonshot对话档裸origin补v1", preset: contracts.PresetMoonshotOpenAIV1, raw: "https://api.moonshot.cn",
+			wantDisposition: DispositionRewrite, wantNew: "https://api.moonshot.cn/v1", wantChangeReason: ReasonAppendVersionRoot},
 		{name: "openai/接口路径后缀进复核", preset: contracts.PresetGPTOpenAIV1, raw: "https://api.openai.com/v1/chat",
 			wantDisposition: DispositionReview, wantReview: ReviewNonconforming},
 		{name: "openai/非URL进复核", preset: contracts.PresetGPTOpenAIV1, raw: "not a url",
@@ -61,6 +67,20 @@ func TestClassifyBaseURL(t *testing.T) {
 			wantDisposition: DispositionReview, wantReview: ReviewNonconforming},
 		{name: "anthropic/裸origin补v1", preset: contracts.PresetAnthropicV1, raw: "https://proxy.example.com",
 			wantDisposition: DispositionRewrite, wantNew: "https://proxy.example.com/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/deepseek兼容档裸origin补anthropic_v1", preset: contracts.PresetDeepSeekAnthropicV1, raw: "https://proxy.example.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://proxy.example.com/anthropic/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/minimax兼容档裸origin补anthropic_v1", preset: contracts.PresetMiniMaxAnthropicV1, raw: "https://api.minimax.cn",
+			wantDisposition: DispositionRewrite, wantNew: "https://api.minimax.cn/anthropic/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/moonshot兼容档裸origin补anthropic_v1", preset: contracts.PresetMoonshotAnthropicV1, raw: "https://api.moonshot.cn",
+			wantDisposition: DispositionRewrite, wantNew: "https://api.moonshot.cn/anthropic/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/glm_coding裸origin补api_anthropic_v1", preset: contracts.PresetGLMCodingAnthropicV1, raw: "https://open.bigmodel.cn",
+			wantDisposition: DispositionRewrite, wantNew: "https://open.bigmodel.cn/api/anthropic/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/qwen兼容档裸origin补apps_anthropic_v1", preset: contracts.PresetQwenAnthropicV1, raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/apps/anthropic/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/volcengine兼容档裸origin补api_compatible_v1", preset: contracts.PresetVolcengineAnthropicV1, raw: "https://ark.cn-beijing.volces.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://ark.cn-beijing.volces.com/api/compatible/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "anthropic/qwen兼容档默认值合规", preset: contracts.PresetQwenAnthropicV1, raw: "https://dashscope.aliyuncs.com/apps/anthropic/v1",
+			wantDisposition: DispositionUnchanged},
 		// ── gemini 原生族 ────────────────────────────────────────────
 		{name: "gemini/空值回填registry默认", preset: contracts.PresetGeminiNativeV1Beta, raw: "",
 			wantDisposition: DispositionFill, wantNew: "https://generativelanguage.googleapis.com/v1beta", wantChangeReason: ReasonFillRegistryDefault},
@@ -134,6 +154,15 @@ func TestClassifyBaseURLIdempotent(t *testing.T) {
 		{contracts.PresetMiniMaxMedia, "https://api.minimax.chat"},
 		{contracts.PresetAnthropicV1, ""},
 		{contracts.PresetAnthropicV1, "https://proxy.example.com"},
+		{contracts.PresetAnthropicOpenAIV1, "https://api.anthropic.com"},
+		{contracts.PresetMiniMaxOpenAIV1, "https://api.minimax.cn"},
+		{contracts.PresetMiniMaxAnthropicV1, "https://api.minimax.cn"},
+		{contracts.PresetMoonshotOpenAIV1, "https://api.moonshot.cn"},
+		{contracts.PresetMoonshotAnthropicV1, "https://api.moonshot.cn"},
+		{contracts.PresetDeepSeekAnthropicV1, "https://api.deepseek.com"},
+		{contracts.PresetGLMCodingAnthropicV1, "https://open.bigmodel.cn"},
+		{contracts.PresetQwenAnthropicV1, "https://dashscope.aliyuncs.com"},
+		{contracts.PresetVolcengineAnthropicV1, "https://ark.cn-beijing.volces.com"},
 		{contracts.PresetGeminiNativeV1Beta, "https://generativelanguage.googleapis.com"},
 		{contracts.PresetQwenDashScope, "https://dashscope.aliyuncs.com/compatible-mode/v1"},
 		{contracts.PresetQwenDashScope, "https://proxy.example.com/compatible-mode/v1/"},
@@ -164,13 +193,19 @@ func TestAccountPresetHint(t *testing.T) {
 		{"deepseek", "openai", contracts.PresetDeepSeekOpenAIV1},
 		{"deepseek", "anthropic", contracts.PresetDeepSeekAnthropicV1},
 		{"anthropic", "anthropic", contracts.PresetAnthropicV1},
+		{"anthropic", "openai", contracts.PresetAnthropicOpenAIV1},
 		{"gemini", "gemini", contracts.PresetGeminiNativeV1Beta},
 		{"gemini", "openai", contracts.PresetGeminiOpenAIChatV1Beta},
 		{"glm", "openai", contracts.PresetGLMGeneralOpenAIV1},
 		{"glm", "anthropic", contracts.PresetGLMCodingAnthropicV1},
-		{"minimax", "openai", contracts.PresetMiniMaxMedia},
+		{"minimax", "openai", contracts.PresetMiniMaxOpenAIV1},
+		{"minimax", "anthropic", contracts.PresetMiniMaxAnthropicV1},
 		{"volcengine", "openai", contracts.PresetVolcengineArk},
+		{"volcengine", "anthropic", contracts.PresetVolcengineAnthropicV1},
 		{"qwen", "openai", contracts.PresetQwenDashScope},
+		{"qwen", "anthropic", contracts.PresetQwenAnthropicV1},
+		{"moonshot", "openai", contracts.PresetMoonshotOpenAIV1},
+		{"moonshot", "anthropic", contracts.PresetMoonshotAnthropicV1},
 		{"unknown_vendor", "openai", ""},
 		{"glm", "unknown_protocol", ""},
 	}
@@ -192,5 +227,18 @@ func TestAccountPresetHint(t *testing.T) {
 	}
 	if got := ClassifyBaseURL(AccountPresetHint("unknown", "openai"), "", "https://proxy.example.com/v1"); got.Disposition != DispositionReview || got.ReviewReason != ReviewUnknownPreset {
 		t.Fatalf("未知组合分类 = %+v", got)
+	}
+	// 2026-12-01 T274③：账户级 anthropic 兼容层裸 origin 按各厂商版本根补。
+	anthropicRootCases := []struct{ vendor, origin, want string }{
+		{"minimax", "https://api.minimax.cn", "https://api.minimax.cn/anthropic/v1"},
+		{"moonshot", "https://api.moonshot.cn", "https://api.moonshot.cn/anthropic/v1"},
+		{"qwen", "https://dashscope.aliyuncs.com", "https://dashscope.aliyuncs.com/apps/anthropic/v1"},
+		{"volcengine", "https://ark.cn-beijing.volces.com", "https://ark.cn-beijing.volces.com/api/compatible/v1"},
+	}
+	for _, testCase := range anthropicRootCases {
+		hint := AccountPresetHint(testCase.vendor, "anthropic")
+		if got := ClassifyBaseURL(hint, contracts.PresetDefaultBaseURL(hint), testCase.origin); got.NewValue != testCase.want || got.Disposition != DispositionRewrite {
+			t.Fatalf("%s anthropic 账户裸 origin 分类 = %+v，期望补根 %s", testCase.vendor, got, testCase.want)
+		}
 	}
 }

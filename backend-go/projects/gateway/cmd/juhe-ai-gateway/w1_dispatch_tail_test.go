@@ -952,7 +952,7 @@ func TestW1XListAccountsForGroupEligibilityArms(t *testing.T) {
 			authorization_instance_source_account_id = 'w1x-src-1' WHERE id = 'a-limit-acc'`); err != nil {
 			t.Fatalf("bind authz instance: %v", err)
 		}
-		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
 			t.Fatalf("seed source account: %v", err)
 		}
 		selector, err := newChainAccountsSelectorWithStats(db, db, "secret", time.Now, 20)
@@ -973,7 +973,7 @@ func TestW1XListAccountsForGroupEligibilityArms(t *testing.T) {
 			authorization_instance_source_account_id = 'w1x-src-1' WHERE id = 'a-limit-acc'`); err != nil {
 			t.Fatalf("bind authz instance: %v", err)
 		}
-		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
+		if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, name, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'active', 1, 0, 0, 0, 0, 1, 1, NULL)`); err != nil {
 			t.Fatalf("seed source account: %v", err)
 		}
 		selector, err := newChainAccountsSelectorWithStats(db, db, "secret", time.Now, 20)
@@ -1040,7 +1040,7 @@ func TestW1XListAccountsForGroupEligibilityArms(t *testing.T) {
 					VALUES ('src_w1x-authz-1', 'w1x-authz-1', 'grant_w1x-authz-1', 'manual', 'active', 'sys_admin', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 				`UPDATE accounts SET authorization_instance_authorization_id = 'w1x-authz-1',
 					authorization_instance_source_account_id = 'w1x-src-1' WHERE id = 'a-limit-acc'`,
-				`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'api_key', 'active', 1, 0, 0, 0, 0, 1, 1, '` + sealed + `', NULL)`,
+				`INSERT INTO accounts (id, system_account_id, name, status, schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled, config_revision, dispatch_revision, credentials_encrypted, deleted_at) VALUES ('w1x-src-1', 'sys_admin', 'w1x-src-1', 'active', 1, 0, 0, 0, 0, 1, 1, '` + sealed + `', NULL)`,
 				// B4 第一批单连接事实源：模型事实主体（来源账户）需要 enabled
 				// 连接行，实例账户水合才不丢弃。
 				`INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled, created_at, updated_at)

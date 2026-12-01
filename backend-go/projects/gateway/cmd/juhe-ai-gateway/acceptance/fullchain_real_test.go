@@ -126,12 +126,13 @@ func loadProdAccounts(t *testing.T, secret string) []fullchainProdAccount {
 	// 随供应商连接面重构退役，现行投影是 vendor_code（协议语义由写侧按
 	// connection preset / vendor 默认派生，读面不再有 profile id 列）。
 	// v27：健康检查模型以 account_supported_models.id 引用，名称取 upstream_model。
+	// revision 39 起账户类型列已 DROP（账户只剩 API Key 一种形态），不再过滤类型。
 	rows, err := conn.Query(ctx, `SELECT a.id, a.vendor_code,
 			COALESCE(asm.upstream_model, ''), COALESCE(a.health_check_endpoint_mode, ''), a.status, a.credentials_encrypted
 		FROM juhe_business.accounts a
 		LEFT JOIN juhe_business.account_supported_models asm
 			ON asm.account_id = a.id AND asm.id = a.health_check_supported_model_id
-		WHERE a.id = ANY($1) AND a.type = 'api_key' AND a.deleted_at IS NULL`, fullchainRealCandidates)
+		WHERE a.id = ANY($1) AND a.deleted_at IS NULL`, fullchainRealCandidates)
 	if err != nil {
 		t.Skipf("生产账户只读查询失败: %v", err)
 	}

@@ -1,6 +1,6 @@
 # 实时语音 Realtime 网关设计（M5）
 
-> 状态：设计定稿（2026-10-04）。**M5b 全量已交付**——M5b1 基建面（2026-10-04：依赖/mockupstream WS 四场景/lane 与 endpoint mode 词表/协议枚举与目录收录/ephemeral token 面（`POST /v1/realtime/client_secrets` 已挂载）/三设置键）；**M5b2 WS 桥接面**（2026-10-04：`GET /v1/realtime` WS 升级 handler（`cmd/juhe-ai-gateway/chain_realtime.go`，认证二选一/受理边界/双向泵/生命周期/并发限制）、usage 终态落库（audio token $32/$64 计价）、client_secrets 签发侧目录校验补齐、链级测试与 acceptance E2E（`TestFullchainMediaRealtimeSession`）——ephemeral token 生命周期经链级 miniredis 测试覆盖，gateway 二进制内 token 面受 standalone 热质量门禁（强制 memory 运行态驱动）不可装配，E2E 以 Bearer 会话覆盖）。父计划：[计划-20261003T164247971Z-音频视频模型接入与多供应商扩展](../plans/计划-20261003T164247971Z-音频视频模型接入与多供应商扩展.md)。本设计是《[音频视频模型接入与统一媒体网关设计](音频视频模型接入与统一媒体网关设计.md)》M5 期的展开；报文级契约见《[媒体上游协议契约与Mock上游规格](媒体上游协议契约与Mock上游规格.md)》§4.4。
+> 状态：设计定稿（2026-10-04）。**M5b 全量已交付**——M5b1 基建面（2026-10-04：依赖/mockupstream WS 四场景/lane 与 endpoint mode 词表/协议枚举与目录收录/ephemeral token 面（`POST /v1/realtime/client_secrets` 已挂载）/三设置键）；**M5b2 WS 桥接面**（2026-10-04：`GET /v1/realtime` WS 升级 handler（`cmd/juhe-ai-gateway/chain_realtime.go`，认证二选一/受理边界/双向泵/生命周期/并发限制）、usage 终态落库（audio token $32/$64 计价）、client_secrets 签发侧可见声明校验补齐（2026-12-01 C284：目录门禁改为可见 audio 域账户支持项 exact/prefix，目录只作计价与元数据）、链级测试与 acceptance E2E（`TestFullchainMediaRealtimeSession`）——ephemeral token 生命周期经链级 miniredis 测试覆盖，gateway 二进制内 token 面受 standalone 热质量门禁（强制 memory 运行态驱动）不可装配，E2E 以 Bearer 会话覆盖）。父计划：[计划-20261003T164247971Z-音频视频模型接入与多供应商扩展](../plans/计划-20261003T164247971Z-音频视频模型接入与多供应商扩展.md)。本设计是《[音频视频模型接入与统一媒体网关设计](音频视频模型接入与统一媒体网关设计.md)》M5 期的展开；报文级契约见《[媒体上游协议契约与Mock上游规格](媒体上游协议契约与Mock上游规格.md)》§4.4。
 
 ## 1. 目标与非目标
 
@@ -29,7 +29,9 @@
 
 - 升级成功后为 OpenAI Realtime 事件协议双向流（`session.update`/`session.created`/`input_audio_buffer.append`/`response.create`/`response.audio.delta`/`response.done` 等），**网关对事件内容透传不重写**（转换层属 M6，届时以 adapter 挂载点介入）。
 - 模型在升级请求指定（`model` 查询参数）；会话中途不可换模型。
-- `realtime` 目录模型（`gpt-realtime` 系，mode=audio、协议 `realtime`）进 `/v1/models` 与管理面音频分类。
+- **模型门禁（2026-12-01 C284，用户裁决按支持项判定）**：`model` 须被调用方可见的 **audio 域账户支持项**声明（`exact` 或 `prefix`；realtime 不进入映射矩阵）。可见性沿用 `/v1/models` 的声明快照口径：API Key 全部 active 分组绑定（超级组展开成员组）、三档 status、未删除、未过期、授权门通过；不含 schedulable、时间计划与 cooldown。目录行只提供 audio token 计价与元数据，不再决定请求资格。
+- 模型错误语义：`model` 缺失/空白 400 `missing_model`；名称本地语法非法（含 `*`、控制符、`..` 或白名单外字符）400 `invalid_request`；无任何可见 audio 域声明 404 `model_not_found`；有可见声明但候选硬过滤后为空 503 `model_target_group_unavailable`；声明快照不可用（选择器未装配/装载失败）503 `service_unavailable`（fail-closed，不静默放行）。
+- `gpt-realtime` 系目录行（mode=audio、协议 `realtime`）仍作为 `/v1/models` 的元数据字典与管理面音频分类来源；目录外支持项模型也可连接，仅缺目录计价/元数据。
 
 ## 3. 架构：WS 桥接层（网关新增基础设施）
 
@@ -40,7 +42,8 @@
             │  · 上游→客户端 pump：转发 + 旁路 usage 观测器（只解析不修改）
 ```
 
-- **升级处理**：`/v1/realtime` 进协议门后走专用 WS handler（HTTP 101 hijack），**不进 chain 响应管道**（流式管道为 HTTP 语义，WS 是新面）。认证（API Key 或 ephemeral token）→ 模型解析 → 派发循环选账户（`realtime_session` endpoint mode 候选过滤）→ 建立上游 WS。
+- **升级处理**：`/v1/realtime` 进协议门后走专用 WS handler（HTTP 101 hijack），**不进 chain 响应管道**（流式管道为 HTTP 语义，WS 是新面）。认证（API Key 或 ephemeral token）→ 模型解析（可见 audio 域账户支持项 exact/prefix）→ 派发循环选账户（audio 域 + 支持项声明 + `realtime_session` endpoint mode opt-in + 可用 API Key 凭据；候选为空 503 `model_target_group_unavailable`）→ 建立上游 WS。
+- **模型解析与目录（C284）**：不再要求命中 `gpt` 目录 active + realtime 行；按 `chain_model_declarations.go` 的可见声明快照判定。目录查询（`resolveRealtimeCatalogModel`）只为终态 audio token 计价保留，查不到或读取失败不拒绝会话（`session.catalogItem` 允许 nil，仅文本 token 维度不报）。
 - **受理边界（M1 §7 裁决的 WS 版）**：上游 WS 连接失败（拨号/握手/TLS 失败、上游拒绝升级 4xx/5xx）= 受理前，可换账户重试；**上游 101 升级成功 = 受理**，此后连接存活期绑定账户，上游断开只通知客户端不换账户；客户端重连=新请求重新派发。
 - **连接生命周期**：`upgrading → established → closed`；保活：WS ping/pong（间隔 20s，3 次无 pong 断开）；**空闲超时**（双向均无帧，系统设置键 `realtimeIdleTimeoutSeconds` 默认 120）；**最大会话时长**（`realtimeMaxSessionSeconds` 默认 1800，到期服务端主动 close code 1000 带终止事件语义说明）；任一侧断开→关闭另一侧。
 - **并发上限**：每 API Key 并发 WS 连接数（`realtimeMaxConnectionsPerApiKey` 默认 5）；连接占用账户并发槽（沿既有账户并发语义计入，用完释放）。
@@ -49,6 +52,7 @@
 ## 4. ephemeral token
 
 - Redis：key `realtime_token:<random>`，TTL **120 秒**，value `{api_key_id, model, created_at}`；签发经 `POST /v1/realtime/client_secrets`（限流沿 API Key 用户请求限制体系）。
+- 签发前模型校验与 WS 同口径：`model` 缺失/空白 400 `invalid_request_body`；名称非法 400 `invalid_request`；须被可见 audio 域账户支持项（`exact` 或 `prefix`）声明，无声明 404 `model_not_found`；声明快照不可用 503 `service_unavailable`（fail-closed）。不要求目录行，签发不涉及计价。
 - 使用：`?token=` 查询参数；**TTL 内允许多次连接**（浏览器重连场景），过期即失效；token 与 API Key 双重校验（token 有效且模型一致）。
 - 不记名复用防护：token 只能连接其签发时指定的 `model`（防枚举他人会话）。
 - **无效 token 计入认证前熔断**：`?token=` 缺失按 `missing_bearer_token`、无效/过期 token 按 `invalid_api_key`（specific 键合成 `Bearer <token>` 沿 token 指纹 + spray 键按来源 IP 聚合）计入既有 preauth 认证前熔断（阈值/封禁语义与 Bearer 面同款常量，不另设黑名单）；熔断打开后升级请求按 429 + `Retry-After` + `Connection: close`（code `client_ip_pre_auth_circuit_open`）拒绝。`ErrModelMismatch`（token 签名有效）与基础设施错误不计数。
@@ -65,6 +69,7 @@
 - `gatewayproto` 增 `LaneRealtime = "realtime"`；`gatewayopenai/lane.go` 路径族判定 `GET /v1/realtime` → LaneRealtime；热质量/电路处理沿媒体裁决（热质量跳过、电路独立 lane 值隔离；四处成对词表加 `realtime`——W8 修复时 `realtime` 曾作非法样本，启用后测试样本换 `m5` 占位或移除）。
 - endpoint mode `realtime_session`（GET /v1/realtime 升级请求）进词表四层（metadata_endpointmodes / accounts CHECK / accountscore·chain 词表 / 前端）。
 - 目录：`gpt-realtime` 系模型（mode=audio、协议 `realtime`）放开收录——读链两份同源排除规则对**协议=realtime 且 mode=audio 的目录行**放行（模型名 token 排除仅对未标注行生效，沿 M1 裁决）；协议枚举（写路径/前端）加 `realtime`。
+- realtime 模型资格自 2026-12-01（C284）改由可见 audio 域账户支持项判定；目录行只作 audio token 计价与展示元数据，缺失时不拒绝会话。
 
 ## 7. Mock 上游与依赖
 
@@ -89,6 +94,7 @@
 5. 零存储：审计/日志/DB 无音频字节与事件序列（仅元数据）。
 6. 空闲超时/最大时长/并发上限行为符合设置键语义。
 7. 既有链路（对话/图像/音频同步/视频异步/长音频）零回归。
+8. 模型门禁（C284）：目录外 exact/prefix 声明可完成 WS 会话；chat 域同名声明不算；无可见声明 404；可见但候选为空 503；非法模型名 400。
 
 ## 9. 分期
 

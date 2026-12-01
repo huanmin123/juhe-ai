@@ -123,10 +123,6 @@ function applySchedulePreset(preset: TimeSchedulePreset): void {
   message.success(`已应用预设：${preset.label}`)
 }
 
-function scheduleWindowKey(window: { daysOfWeek: number[]; start?: string; end?: string }): string {
-  return `${[...window.daysOfWeek].sort((left, right) => left - right).join(',')}|${window.start}|${window.end}`
-}
-
 </script>
 
 <style scoped>

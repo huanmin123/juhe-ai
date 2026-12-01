@@ -17,16 +17,16 @@ func TestRealtimeSessionCandidatesExplicitDomainGate(t *testing.T) {
 	runtime := &gatewayruntimecache.GatewayRuntime{
 		Accounts: []gatewayruntimecache.OpenAIAccountSecret{
 			{ID: "acc-chat", CapabilityDomain: "chat",
-				SupportedEndpointModes: []string{"chat_json"}, APIKey: "sk-chat"},
+				SupportedEndpointModes: []string{"chat_json"}, SupportedModels: []string{"gpt-realtime"}, APIKey: "sk-chat"},
 			// 修复前该账户凭 realtime_session 声明进候选（opt-in mode 过滤拦
 			// 不住跨域账户），是域前门要堵的洞。
 			{ID: "acc-chat-realtime", CapabilityDomain: "chat",
-				SupportedEndpointModes: []string{"chat_json", "realtime_session"}, APIKey: "sk-chat-rt"},
+				SupportedEndpointModes: []string{"chat_json", "realtime_session"}, SupportedModels: []string{"gpt-realtime"}, APIKey: "sk-chat-rt"},
 			{ID: "acc-audio-declared", CapabilityDomain: "audio",
-				SupportedEndpointModes: []string{"realtime_session"}, APIKey: "sk-audio"},
+				SupportedEndpointModes: []string{"realtime_session"}, SupportedModels: []string{"gpt-realtime"}, APIKey: "sk-audio"},
 			// 五域退役后 audio 账户不声明 modes：空声明=无约束 opt-in 语义，
 			// 域门放行后由下方 mode 过滤保持通过。
-			{ID: "acc-audio-implicit", CapabilityDomain: "audio", APIKey: "sk-audio-implicit"},
+			{ID: "acc-audio-implicit", CapabilityDomain: "audio", SupportedModels: []string{"gpt-realtime"}, APIKey: "sk-audio-implicit"},
 			// 五域其他域账户同样不进 realtime 候选。
 			{ID: "acc-image", CapabilityDomain: "image",
 				SupportedEndpointModes: []string{"images_json"}, APIKey: "sk-image"},

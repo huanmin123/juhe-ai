@@ -230,6 +230,49 @@ ON CONFLICT (id) DO UPDATE SET
 	return nil
 }
 
+// AdvanceSchemaRevision 把 schema_state 投影的 schema_revision 单调推进到
+// revision（T254，升级兼容与迁移账本设计 §9.4.1）：只 UPDATE 该列，保留
+// schema_digest / app_version / converged_at 等完成态字段；行不存在（fresh
+// 库或投影行被清）或已不低于目标时为 no-op。返回是否实际写入。
+func AdvanceSchemaRevision(ctx context.Context, db *sql.DB, revision int64) (bool, error) {
+	result, err := db.ExecContext(ctx, `
+UPDATE juhe_business.schema_state
+SET schema_revision = $1
+WHERE id = 1 AND schema_revision < $1`, revision)
+	if err != nil {
+		if isUndefinedTable(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("推进 schema_state.schema_revision 失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, nil
+	}
+	return affected > 0, nil
+}
+
+// RaiseMinReadableBinaryRevision 单调抬升 min_readable_binary_revision
+// （T254：破坏性步骤产生/确认破坏性形态之前调用）：只增不减，行不存在时
+// no-op。返回是否实际写入。
+func RaiseMinReadableBinaryRevision(ctx context.Context, db *sql.DB, revision int64) (bool, error) {
+	result, err := db.ExecContext(ctx, `
+UPDATE juhe_business.schema_state
+SET min_readable_binary_revision = $1
+WHERE id = 1 AND min_readable_binary_revision < $1`, revision)
+	if err != nil {
+		if isUndefinedTable(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("抬升 schema_state.min_readable_binary_revision 失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, nil
+	}
+	return affected > 0, nil
+}
+
 func ledgerColumnReady(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
 	var count int
 	err := db.QueryRowContext(ctx,

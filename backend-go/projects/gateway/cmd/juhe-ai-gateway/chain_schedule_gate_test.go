@@ -98,14 +98,14 @@ func TestChainCandidateScheduleGateAuthorizedSource(t *testing.T) {
 		}
 	}
 	// 来源账户（gate 由本测试翻转）+ 以它为来源的授权实例。
-	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
+	seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable,
 			credentials_encrypted, availability_schedule_gate, deleted_at, health_check_supported_model_id)
-		VALUES ('acc_gate_src', ?, '闸门来源', 'api_key', 'active', 1, ?, 1, NULL, 'gpt-test')`,
+		VALUES ('acc_gate_src', ?, '闸门来源', 'active', 1, ?, 1, NULL, 'gpt-test')`,
 		fixture.systemAccount, credentials)
 	chainSeedHealthCheckSupportModel(t, db, "acc_gate_src", "gpt-test")
-	seed(`INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
+	seed(`INSERT INTO accounts (id, system_account_id, name, status, schedulable,
 			credentials_encrypted, authorization_instance_source_account_id, authorization_instance_authorization_id, deleted_at)
-		VALUES ('acc_gate_inst', ?, '闸门实例', 'api_key', 'active', 1, ?, 'acc_gate_src', 'authz_gate', NULL)`,
+		VALUES ('acc_gate_inst', ?, '闸门实例', 'active', 1, ?, 'acc_gate_src', 'authz_gate', NULL)`,
 		fixture.systemAccount, credentials)
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, account_authorization_id, created_at)
 		VALUES (?, ?, 'acc_gate_inst', 1, 'authz_gate', '2026-09-04T00:00:00.000Z')`,

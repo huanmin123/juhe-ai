@@ -298,16 +298,6 @@
       </template>
       <a-button v-else-if="exportError" @click="openExportPreview()">重试</a-button>
     </a-modal>
-    <a-modal v-model:open="replayReviewOpen" title="确认历史版本输入" ok-text="回填并编辑" cancel-text="返回" :focus-trigger-after-close="!returnFocusToPrompt" @ok="confirmReplay">
-      <template v-if="replayReview">
-        <p>回填将替换当前编辑内容，请先保存需要保留的修改。再次生成会发起新的模型调用并可能产生费用。</p>
-        <a-alert v-if="replayReview.status === 'submission_unknown'" type="warning" show-icon message="原请求的受理情况未知，再次生成可能产生重复费用。" />
-        <p><strong>模型：</strong>{{ replayReview.inputs.modelId }}<br /><strong>API Key：</strong>{{ keyOptions.find(option => option.value === replayReview?.inputs.apiKeyId)?.label || '原 Key 已不可用' }}</p>
-        <p><strong>画面描述：</strong>{{ promptText(replayReview) }}</p>
-        <p><strong>参考图：</strong>{{ generationAssetLabels(replayReview).join('、') || '无' }}<br /><strong>参考音频：</strong>{{ generationReferenceLabels(replayReview, 'audio').join('、') || '无' }}<br /><strong>参考视频：</strong>{{ generationReferenceVideos(replayReview).join('、') || '无' }}</p>
-        <p><strong>首帧：</strong>{{ generationFirstFrameLabel(replayReview) || '无' }}<br /><strong>参数：</strong>{{ replayReview.inputs.params.duration }} 秒 · {{ replayReview.inputs.params.aspectRatio }} · {{ replayReview.inputs.params.resolution }}<br /><strong>声音：</strong>{{ replayReview.inputs.params.audio === undefined ? '未设置' : (replayReview.inputs.params.audio ? '开启' : '关闭') }}</p>
-      </template>
-    </a-modal>
     <a-modal v-model:open="previewOpen" title="分镜视频" :footer="null" width="760px" @after-close="clearPreview">
       <video v-if="previewUrl" class="video-preview" :src="previewUrl" controls @error="message.error('浏览器无法播放此视频文件')" />
       <a-button v-if="previewGeneration" block type="primary" @click="downloadGeneration(previewGeneration)">下载视频</a-button>
@@ -434,7 +424,6 @@ const exportLoading = ref(false)
 const exportError = ref('')
 const exportPreview = ref<PlaygroundVideoExportPreview>()
 const exportIssues = computed(() => exportPreview.value?.shots.filter((shot) => !shot.ready || shot.warnings?.length) || [])
-const expandedHistory = reactive(new Set<string>())
 const storyboardPendingStorageKey = computed(() => `video-storyboard-pending:${authState.currentUser.value?.id || ''}`)
 function storyboardReviewStorageKey(setId: string, requestId: string): string {
   return `${storyboardPendingStorageKey.value}:review:${setId}:${requestId}`
@@ -449,10 +438,6 @@ watch(storyboardShots, (shots) => {
 }, { deep: true })
 interface StoryboardPendingIntent { requestId: string; textModelId?: string; videoModelId?: string; videoParams?: PlaygroundVideoParams; durationMin?: number; durationMax?: number; targetTotalDuration?: number }
 let storyboardPollTimer: number | undefined
-const replayReviewOpen = ref(false)
-const replayReview = ref<PlaygroundVideoGeneration>()
-const replayKeyUnavailable = ref(false)
-const returnFocusToPrompt = ref(false)
 const setSaving = ref(false)
 const setEditor = reactive({ name: '', brief: '', script: '', apiKeyId: '' })
 const draftsBySet = new Map<string, VideoDraft>()
@@ -493,10 +478,13 @@ const audioReferenceLimit = computed(() => selectedModel.value?.maxReferenceAudi
 const videoReferenceLimit = computed(() => selectedModel.value?.maxReferenceVideos ?? 3)
 const firstFrameOptions = computed(() => [
   ...assets.value.filter((asset) => asset.category === 'image').map((asset) => ({ value: `asset:${asset.id}`, label: `素材首帧 · ${asset.label}` })),
-  ...completedGenerations.value.filter((generation) => generation.lastFrameUrl).map((generation) => ({
-    value: `generation:${generation.generationId}`,
-    label: `尾帧 · 镜头 ${detail.value?.shots.findIndex((shot) => shot.shotId === generation.shotId)! + 1} 版本 ${generation.attemptNo}`
-  }))
+  ...completedGenerations.value.filter((generation) => generation.lastFrameUrl).map((generation) => {
+    const shotIndex = detail.value ? detail.value.shots.findIndex((shot) => shot.shotId === generation.shotId) : -1
+    return {
+      value: `generation:${generation.generationId}`,
+      label: `尾帧 · 镜头 ${shotIndex + 1} 版本 ${generation.attemptNo}`
+    }
+  })
 ])
 const promptAssetIds = computed(() => uniqueAssetIds(promptParts.value))
 const allReferenceImageIds = computed(() => promptAssetIds.value.filter((id) => assetCategoryOf(id) === 'image'))
@@ -559,7 +547,6 @@ const inputConflict = computed(() => {
   if (firstFrame?.source === 'generation_last_frame' && !completedGenerations.value.some((generation) => generation.generationId === firstFrame.sourceGenerationId && generation.lastFrameUrl)) return '尾帧来源已失效，请重新选择'
   return ''
 })
-const canSubmit = computed(() => Boolean(activeSetId.value && detail.value?.apiKeyId && promptTextValue.value.trim() && promptTextValue.value.length <= 4000 && apiKeyId.value === detail.value.apiKeyId && selectedModel.value && !submitting.value && !pendingRecovery.value && !missingAssetIds.value.length && !inputConflict.value && (!allReferenceImageIds.value.length || referenceLimit.value >= allReferenceImageIds.value.length)))
 
 onMounted(async () => {
   await Promise.all([loadCatalog(), loadSets()])
@@ -590,7 +577,6 @@ async function loadCatalog(): Promise<void> {
     if (firstLoad && !apiKeyId.value && activeKeys[0]) await changeKey(activeKeys[0].id)
     else if (apiKeyId.value && keyUnavailable(apiKeyId.value)) {
       await changeKey()
-      replayKeyUnavailable.value = true
     }
   } catch (error) { errorMessage.value = extractApiErrorMessage(error, '加载 API Key 失败') }
   finally { keysLoading.value = false }
@@ -616,7 +602,6 @@ function canRetrieveVideo(generation: PlaygroundVideoGeneration): boolean {
 
 async function changeKey(value?: string): Promise<void> {
   const request = ++catalogRequest
-  replayKeyUnavailable.value = false
   const sameKey = apiKeyId.value === value
   apiKeyId.value = value
   if (!sameKey) modelId.value = undefined
@@ -1320,7 +1305,7 @@ function shotStatus(shot: PlaygroundVideoShot): string {
 }
 
 function cleanShotTitle(value?: string): string {
-  return (value || '').trim().replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*镜|镜头\s*[0-9一二三四五六七八九十百]+)\s*[：:、·.\-]?\s*/, '').trim()
+  return (value || '').trim().replace(/^(?:第\s*[0-9一二三四五六七八九十百]+\s*镜|镜头\s*[0-9一二三四五六七八九十百]+)\s*[：:、·.-]?\s*/, '').trim()
 }
 
 function summarizeShotTitle(value: string): string {
@@ -1455,54 +1440,6 @@ async function startShot(shot: PlaygroundVideoShot): Promise<void> {
   finally { submitting.value = false }
 }
 
-function assetLabel(id: string): string {
-  return assets.value.find((asset) => asset.id === id)?.label || `素材不可用 ${id}`
-}
-
-function generationAssetLabels(generation: PlaygroundVideoGeneration): string[] {
-  return generationReferenceLabels(generation, 'image')
-}
-
-function generationReferenceLabels(generation: PlaygroundVideoGeneration, category: 'image' | 'audio'): string[] {
-  const input = generation.inputs
-  const parts = mergeReferenceParts(input.promptParts || [], input.inputs?.referenceAssetIds, input.inputs?.referenceAudioAssetIds, input.inputs?.referenceVideoUrls)
-  return uniqueAssetIds(parts).filter((id) => {
-    const snapshot = input.assetSnapshots?.find((asset) => asset.id === id)
-    return (snapshot?.category === 'audio' ? 'audio' : assetCategoryOf(id)) === category
-  }).map((id) => generationAssetLabel(generation, id))
-}
-
-function generationReferenceVideos(generation: PlaygroundVideoGeneration): string[] {
-  const input = generation.inputs
-  return uniqueVideoUrls(mergeReferenceParts(input.promptParts || [], input.inputs?.referenceAssetIds, input.inputs?.referenceAudioAssetIds, input.inputs?.referenceVideoUrls))
-}
-
-function generationAssetLabel(generation: PlaygroundVideoGeneration, id: string): string {
-  const snapshot = generation.inputs.assetSnapshots?.find((asset) => asset.id === id)
-  if (!snapshot) return assetLabel(id)
-  return assets.value.some((asset) => asset.id === id) ? snapshot.label : `${snapshot.label}（已删除）`
-}
-
-function generationFirstFrameLabel(generation: PlaygroundVideoGeneration): string {
-  const firstFrame = generation.inputs.inputs?.firstFrame
-  if (!firstFrame) return ''
-  return firstFrame.source === 'asset'
-    ? `首帧：${generationAssetLabel(generation, firstFrame.assetId)}`
-    : `首帧：版本 ${firstFrame.sourceGenerationId} 的尾帧`
-}
-
-function canCancelGeneration(generation: PlaygroundVideoGeneration): boolean {
-  return Boolean(generation.supportsCancel && isPending(generation.status) && !keyUnavailable(generation.inputs.apiKeyId))
-}
-
-async function cancelGeneration(generation: PlaygroundVideoGeneration): Promise<void> {
-  try {
-    const current = await api.playground.videosCancel(generation.generationId)
-    upsertGeneration(current)
-    message.success('已请求取消生成')
-  } catch (error) { errorMessage.value = extractApiErrorMessage(error, '取消生成失败；任务仍会继续按原状态追踪') }
-}
-
 function openSetEditor(): void {
   if (!detail.value) return
   setEditorMode.value = 'edit'
@@ -1582,38 +1519,6 @@ async function deleteShot(shotId: string): Promise<void> {
     if (activeSetId.value) await loadSet(activeSetId.value)
     message.success('分镜已删除')
   } catch (error) { errorMessage.value = extractApiErrorMessage(error, '删除分镜失败；存在活动版本时无法删除') }
-}
-
-async function submit(): Promise<void> {
-  if (simulateVideo) return
-  if (!canSubmit.value || !apiKeyId.value || !modelId.value) return
-  const payload = {
-    ...currentDraftInput(),
-    requestId: crypto.randomUUID()
-  }
-  const pending: PendingVideoSubmission = {
-    viewerId: authState.currentUser.value?.id || '',
-    createdAt: Date.now(),
-    setId: activeSetId.value,
-    targetShotId: targetShotId.value,
-    payload
-  }
-  if (!pending.viewerId) {
-    errorMessage.value = '无法确认当前登录身份，生成请求未发送'
-    return
-  }
-  submitting.value = true
-  errorMessage.value = ''
-  try {
-    await savePendingSubmission(pending)
-    pendingRecovery.value = pending
-    const receipt = await sendPendingSubmission(pending)
-    await clearPendingSubmission(pending.viewerId)
-    pendingRecovery.value = undefined
-    await handleReceipt(receipt)
-    clearComposerInput()
-  } catch (error) { await reportSubmissionError(error, pending, '提交视频生成失败') }
-  finally { submitting.value = false }
 }
 
 function currentDraftInput(): PlaygroundVideoGenerationInput {
@@ -1989,33 +1894,6 @@ function showVideoContentError(generation: PlaygroundVideoGeneration, error: unk
   message.error(extractApiErrorMessage(error, fallback))
 }
 
-async function abandonGeneration(generation: PlaygroundVideoGeneration): Promise<void> {
-  try {
-    await api.playground.videosAbandon(generation.generationId)
-    await loadSet(generation.setId)
-    message.success('已放弃本地跟踪')
-  } catch (error) { errorMessage.value = extractApiErrorMessage(error, '放弃跟踪失败') }
-}
-
-async function reviewGeneration(generation: PlaygroundVideoGeneration): Promise<void> {
-  try {
-    const snapshot = await api.playground.videosGenerationSnapshot(generation.generationId)
-    if (snapshot.setId !== activeSetId.value || snapshot.shotId !== generation.shotId) return
-    replayReview.value = snapshot
-    returnFocusToPrompt.value = false
-    replayReviewOpen.value = true
-  } catch (error) { errorMessage.value = extractApiErrorMessage(error, '读取历史版本输入失败') }
-}
-
-async function confirmReplay(): Promise<void> {
-  const snapshot = replayReview.value
-  if (!snapshot || snapshot.setId !== activeSetId.value) return
-  if (!await applyInputToEditor(snapshot.inputs, snapshot.shotId, snapshot.generationId)) return
-  returnFocusToPrompt.value = true
-  replayReviewOpen.value = false
-  openComposer()
-}
-
 async function applyInputToEditor(input: PlaygroundVideoGenerationInput, shotId: string, replayId?: string): Promise<boolean> {
   const setId = activeSetId.value
   const inputKey = keyOptions.value.find((key) => key.value === detail.value?.apiKeyId)
@@ -2026,7 +1904,6 @@ async function applyInputToEditor(input: PlaygroundVideoGenerationInput, shotId:
   if (activeSetId.value !== setId || request !== catalogRequest) return false
   const shot = detail.value?.shots.find(item => item.shotId === shotId)
   composerShotTitle.value = shot ? displayedShotTitle(shot) : ''
-  replayKeyUnavailable.value = !key
   modelId.value = key ? input.modelId || undefined : undefined
   Object.assign(params, input.params, { aspectRatio: detail.value?.generationSettings?.aspectRatio || input.params.aspectRatio, resolution: detail.value?.generationSettings?.resolution || input.params.resolution })
   audioOutput.value = input.params.audio
@@ -2043,11 +1920,6 @@ async function applyInputToEditor(input: PlaygroundVideoGenerationInput, shotId:
   targetShotId.value = shotId
   replayFromGenerationId.value = replayId || input.replayFromGenerationId
   return true
-}
-
-function promptText(generation: PlaygroundVideoGeneration): string {
-  const input = generation.inputs
-  return compilePromptText(mergeReferenceParts(input.promptParts || [], input.inputs?.referenceAssetIds, input.inputs?.referenceAudioAssetIds, input.inputs?.referenceVideoUrls, input.inputs?.referenceVideoAssetIds))
 }
 
 function clearComposerInput(): void {

@@ -504,16 +504,16 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	// 界 TTL map，与失败派发器同生命周期（单机单实例）。
 	requestNegativeCache := newChainRequestNegativeCache(func() int64 { return clock.Now().UnixMilli() })
 	failureDispatcher := &chainFailureDispatcher{
-		usage:                 usageService,
-		affinity:              dispatchSessionAffinity,
-		clientStrategy:        codexClientStrategy,
-		turnRetry:             chainTurnRetry,
-		avoidanceProbe:        chainTurnAvoidanceProbe,
-		healthDispatch:        chainHealthDispatch,
-		policy:                deps.AccountErrorPolicy,
-		effects:               deps.AccountErrorPolicyEffects,
-		apiKeyObservation:     deps.AccountAPIKeyObservation,
-		negativeCache:         requestNegativeCache,
+		usage:             usageService,
+		affinity:          dispatchSessionAffinity,
+		clientStrategy:    codexClientStrategy,
+		turnRetry:         chainTurnRetry,
+		avoidanceProbe:    chainTurnAvoidanceProbe,
+		healthDispatch:    chainHealthDispatch,
+		policy:            deps.AccountErrorPolicy,
+		effects:           deps.AccountErrorPolicyEffects,
+		apiKeyObservation: deps.AccountAPIKeyObservation,
+		negativeCache:     requestNegativeCache,
 	}
 	engine := gatewaydispatch.NewEngine(newChainProviderDriverWithCache(deps.Cache, chainBodyParser), failureDispatcher)
 	// B-1（BUG-0174）波1遗留接线：dispatch 的 Key 指纹密钥与水合层同源
@@ -755,6 +755,7 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 		// M5b2 realtime WS 桥接面（Realtime 设计 §3）：运行时缓存句柄 +
 		// 每 API Key 并发连接计数器（生产 Redis 全局计数）。
 		cache:               deps.Cache,
+		accountSelector:     deps.Accounts,
 		realtimeConnections: realtimeConnections,
 		// 防护次数 Redis 计数面（安全策略防护次数计数 V1）：终态消费点
 		// fire-and-forget INCRBY；nil（组合测试 / StateClient 缺席）无操作。

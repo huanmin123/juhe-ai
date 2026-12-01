@@ -80,6 +80,34 @@ func TestEvaluateWithStateMultiNodeWindow(t *testing.T) {
 			wantInMsg: []string{"最小可读版本"},
 		},
 		{
+			// T254：破坏性步骤已成功（标记被 MarkApplied 清理）但投影停在
+			// 破坏 revision 之前，stepMax > dbRevision；旧二进制必须由
+			// min_readable 拒绝，不能被 expand 中断放行分支绕过。
+			name:      "破坏性步骤成功投影滞后旧二进制拒绝",
+			state:     State{DBRevision: binary - 1, StepMax: binary, BinaryRevision: binary - 1, MinRequiredRevision: binary - 1, MinReadableBinaryRevision: binary, ExpandCompleted: true},
+			wantOK:    false,
+			wantInMsg: []string{"最小可读版本"},
+		},
+		{
+			name:      "破坏性步骤成功投影滞后新二进制拒绝",
+			state:     State{DBRevision: binary - 1, StepMax: binary, BinaryRevision: binary, MinRequiredRevision: binary, MinReadableBinaryRevision: binary, ExpandCompleted: true},
+			wantOK:    false,
+			wantInMsg: []string{"expand 完成后启动", "重跑"},
+		},
+		{
+			// T254：非破坏步骤中断后投影=账本 applied 最高值，旧二进制可读
+			// 当前库（minReadable 未抬升、二进制不旧于库要求）。
+			name:   "非破坏步骤中断投影随账本推进旧二进制放行",
+			state:  State{DBRevision: binary - 1, StepMax: binary - 1, BinaryRevision: binary - 1, MinRequiredRevision: binary - 1, MinReadableBinaryRevision: binary - 2, ExpandCompleted: true},
+			wantOK: true,
+		},
+		{
+			name:      "非破坏步骤中断投影随账本推进新二进制拒绝",
+			state:     State{DBRevision: binary - 1, StepMax: binary - 1, BinaryRevision: binary, MinRequiredRevision: binary, MinReadableBinaryRevision: binary - 2, ExpandCompleted: true},
+			wantOK:    false,
+			wantInMsg: []string{"尚未升级"},
+		},
+		{
 			name:        "expand 中断旧二进制放行",
 			state:       State{DBRevision: binary - 1, StepMax: binary, BinaryRevision: binary - 1, MinRequiredRevision: binary - 1, MinReadableBinaryRevision: binary - 1, ExpandCompleted: false, InterruptedPhase: "expand"},
 			wantOK:      true,

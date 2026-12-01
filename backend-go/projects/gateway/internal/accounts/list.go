@@ -1355,6 +1355,7 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 			ProtocolCode:              item.ProtocolCode,
 			ProtocolVersion:           item.ProtocolVersion,
 			ProviderProtocolProfileID: item.ProviderProtocolProfileID,
+			ProtocolFace:              item.ProtocolFace,
 		})
 	if err != nil {
 		return ListItem{}, err
@@ -1932,7 +1933,7 @@ type EditBasicDetail struct {
 	// ProtocolFace 是账户协议（revision 41 起全表非空），创建后不可变；编辑面
 	// 只读回显。
 	ProtocolFace string `json:"protocolFace"`
-	BaseURL      string  `json:"baseUrl"`
+	BaseURL      string `json:"baseUrl"`
 	// CapabilityDomain 回显 accounts.capability_domain（M1 读通道，域不可变）。
 	CapabilityDomain string      `json:"capabilityDomain"`
 	Credentials      Credentials `json:"credentials"`
@@ -2190,6 +2191,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 			ProtocolCode:              row.protocolCode,
 			ProtocolVersion:           row.protocolVersion,
 			ProviderProtocolProfileID: row.providerProtocolProfileID,
+			ProtocolFace:              row.protocolFace,
 		})
 	if err != nil {
 		return nil, err

@@ -131,3 +131,15 @@ func TestNormalizeDraftSnapshotCarriesV27ModelMappings(t *testing.T) {
 		t.Fatalf("v27 exact mapping=%+v", exactMapping)
 	}
 }
+
+// TestDraftViewHealthModelSkipsPrefix 锁定旧快照回退：检查模型缺失时首个
+// prefix 通配项不能作为探测模型，必须取首个 exact 具体名。
+func TestDraftViewHealthModelSkipsPrefix(t *testing.T) {
+	view := draftView("secret", &DraftSnapshot{
+		SupportedModels: []string{"image-*", "image-exact"},
+		Credentials:     map[string]any{"api_key": "sk-test"},
+	}, "", "")
+	if view.HealthCheckModel != "image-exact" {
+		t.Fatalf("旧快照回退应跳过 prefix 取 exact：%q", view.HealthCheckModel)
+	}
+}

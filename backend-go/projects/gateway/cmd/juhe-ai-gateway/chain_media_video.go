@@ -2325,18 +2325,24 @@ func chainIsResponsesPathAndQuery(pathAndQuery string) bool {
 
 // chainGLMResponsesUpstreamURL 归一 glm Responses 出站 URL（2026-12-01 放宽
 // 批）：官方 Responses 端点与 chat 不同根——chat 走 /api/paas/v4 版本根
-//（账户 base_url 直拼），Responses 是 https://open.bigmodel.cn/api/v1/
+// （账户 base_url 直拼），Responses 是 https://open.bigmodel.cn/api/v1/
 // responses。特判语义：保留账户 base_url 的 scheme/host（自定义域名账户
-// 保留自定义 host），路径固定官方 /api/v1/responses，query 透传。与 chat
-// 同根的厂商不适用本特判（deepseek/qwen/ark/minimax 的 Responses 由版本根
-// 直拼或前缀分支承接）。
+// 保留自定义 host），路径固定官方 /api/v1/responses（`/responses/compact`
+// 子路径保留为 /api/v1/responses/compact，不静默改写成非 compact 调用），
+// query 透传。与 chat 同根的厂商不适用本特判（deepseek/qwen/ark/minimax
+// 的 Responses 由版本根直拼或前缀分支承接）。
 func chainGLMResponsesUpstreamURL(baseURL, pathAndQuery string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
 		return "", fmt.Errorf("glm 账户 base_url 无效: %q", baseURL)
 	}
-	_, query := gatewayopenai.SplitPathAndQuery(pathAndQuery)
+	path, query := gatewayopenai.SplitPathAndQuery(pathAndQuery)
 	parsed.Path = "/api/v1/responses"
+	// T275：compact 是原生 Responses 的子路径，客户端请求的 /responses/compact
+	// 必须原样落到 /api/v1/responses/compact；其余子路径保持旧的固定归一。
+	if strings.EqualFold(chainStripGatewayVersionPrefix(path), "/responses/compact") {
+		parsed.Path = "/api/v1/responses/compact"
+	}
 	return parsed.String() + query, nil
 }
 
