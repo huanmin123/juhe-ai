@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 27 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 28 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -58,6 +58,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -2791,7 +2792,74 @@ func verifyAccountSingleProtocol(ctx context.Context, dsn, secret string) error 
 	return accountsingleprotocol.Verify(ctx, db, accountsingleprotocol.Options{Secret: secret})
 }
 
-// upgradeSteps 返回 27 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// ---------- revision 42：通用中转供应商种子（vendors.generic） ----------
+//
+// 账户去供应商化与多协议支持（PLAN-20261201T173717314Z，2026-12-02 用户
+// 裁决）：管理面新建账户缺省使用 generic 通用中转供应商，vendors 必须存在
+// 该行以满足 accounts.vendor_code 外键与供应商读取面。纯幂等种子步骤：无
+// 表结构变更、不迁数据，可在线执行；Satisfied = generic 行存在且启用，
+// Apply = 按 code 恢复式 upsert（重复执行写等值结果），Verify 与 Satisfied
+// 同源。fresh 库由 pgSeedProviders 直接种入，空表/空 schema 在 Satisfied 中
+// 按未满足处理，由 Apply 在建表后补种。
+const genericVendorSeedStepID = "generic-vendor-seed"
+
+const genericVendorSeedUpsert = `
+        INSERT INTO "juhe_business"."vendors" (
+          id, code, name, description, enabled, created_at, updated_at
+        ) VALUES ('generic', 'generic', '通用中转',
+          '通用中转供应商：用户自填 Base URL 与 API Key，按所选协议族（OpenAI / Anthropic / Gemini）承接对话与 OpenAI 兼容媒体能力',
+          1, $1, $1)
+        ON CONFLICT (code) DO UPDATE SET
+          name = EXCLUDED.name,
+          description = EXCLUDED.description,
+          enabled = EXCLUDED.enabled,
+          updated_at = EXCLUDED.updated_at
+      `
+
+// genericVendorSeedPresent 判定 vendors.generic 行存在且启用（Satisfied /
+// Verify 同源；fresh 空 schema 经 sqlScalar 按 0 行处理）。
+func genericVendorSeedPresent(ctx context.Context, dsn string) (bool, error) {
+	count, err := sqlScalar(ctx, dsn,
+		`SELECT count(*) FROM juhe_business.vendors WHERE code = 'generic' AND enabled = 1`)
+	return count > 0, err
+}
+
+func genericVendorSeedSatisfied(ctx context.Context, dsn string) (bool, error) {
+	return genericVendorSeedPresent(ctx, dsn)
+}
+
+// applyGenericVendorSeed 幂等 upsert generic vendor 行。
+func applyGenericVendorSeed(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	result, err := db.ExecContext(ctx, genericVendorSeedUpsert, now)
+	if err != nil {
+		return nil, fmt.Errorf("写入 vendors.generic 失败: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	return upgradepipeline.Detail{"rowsAffected": affected}, nil
+}
+
+// verifyGenericVendorSeed 复核 generic 行存在且启用。
+func verifyGenericVendorSeed(ctx context.Context, dsn string) error {
+	present, err := genericVendorSeedPresent(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return errors.New("revision 42 通用中转供应商种子未收敛：vendors 缺少启用的 generic 行")
+	}
+	return nil
+}
+
+// upgradeSteps 返回 28 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -3927,6 +3995,26 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return verifyAccountSingleProtocol(ctx, primaryDSN, secret)
+			},
+		},
+		{
+			// 通用中转供应商种子（PLAN-20261201T173717314Z，2026-12-02 用户
+			// 裁决）：管理面新建账户缺省使用 generic，vendors.generic 必须
+			// 存在以满足外键与供应商读取面。纯种子步骤：无结构变更、可在线
+			// 执行，不标 Destructive / RequiredBeforeStartup；Satisfied 短路
+			// adopt，Apply 恢复式幂等 upsert，Verify 与 Satisfied 同源。
+			Revision: 42, ID: genericVendorSeedStepID,
+			Title:       "通用中转供应商种子（vendors.generic）",
+			Target:      upgradepipeline.TargetPrimary,
+			ImplVersion: 1,
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return genericVendorSeedSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyGenericVendorSeed(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyGenericVendorSeed(ctx, primaryDSN)
 			},
 		},
 	}

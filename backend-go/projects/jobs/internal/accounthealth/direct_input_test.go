@@ -659,8 +659,8 @@ func TestDirectInputCandidatesCoverVolcengineAndQwen(t *testing.T) {
 // 批 5 个对话档），连接 EXISTS 按资源账户回退（授权实例取 source，普通账户
 // 取自身；source 为空时 NULL 不匹配）。
 func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testing.T) {
-	if len(directInputBaselineConnectionPresetCodes) != 18 {
-		t.Fatalf("基线 preset 数组长度 = %d, want 18（共享 11 对 + 7 个 J1 扩展）", len(directInputBaselineConnectionPresetCodes))
+	if len(directInputBaselineConnectionPresetCodes) != 21 {
+		t.Fatalf("基线 preset 数组长度 = %d, want 21（共享 11 对 + 7 个 J1 扩展 + 3 个通用中转档）", len(directInputBaselineConnectionPresetCodes))
 	}
 	presets := make(map[string]bool, len(directInputBaselineConnectionPresetCodes))
 	for _, preset := range directInputBaselineConnectionPresetCodes {
@@ -670,7 +670,8 @@ func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testin
 		}
 	}
 	for _, preset := range []string{"moonshot_openai_v1", "moonshot_anthropic_v1", "volcengine_ark", "qwen_dashscope",
-		"anthropic_openai_v1", "volcengine_anthropic_v1", "qwen_anthropic_v1", "minimax_openai_v1", "minimax_anthropic_v1"} {
+		"anthropic_openai_v1", "volcengine_anthropic_v1", "qwen_anthropic_v1", "minimax_openai_v1", "minimax_anthropic_v1",
+		"generic_openai_v1", "generic_anthropic_v1", "generic_gemini_v1beta"} {
 		if !presets[preset] {
 			t.Fatalf("基线 preset 数组缺少 %q", preset)
 		}
@@ -682,7 +683,7 @@ func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testin
 	if strings.Contains(query, "c.account_id = a.id AND c.enabled") {
 		t.Fatal("基线连接 EXISTS 不得只看实例自身连接（授权实例无自身连接）")
 	}
-	for _, preset := range []string{"volcengine_ark", "qwen_dashscope", "minimax_openai_v1"} {
+	for _, preset := range []string{"volcengine_ark", "qwen_dashscope", "minimax_openai_v1", "generic_openai_v1", "generic_anthropic_v1", "generic_gemini_v1beta"} {
 		if !strings.Contains(query, "'"+preset+"'") {
 			t.Fatalf("基线 SQL preset 白名单缺少 %q", preset)
 		}

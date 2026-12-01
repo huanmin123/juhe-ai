@@ -71,23 +71,32 @@ func ManualModeCreationStatus(status string) CreationStatus {
 // registry 派生，创建载荷不再携带 connections[]/endpointModes/
 // healthCheckConnectionPresetCode/healthCheckEndpointMode。
 type CreateInput struct {
+	// ProviderCode 是账户连接身份。空串 = 管理面通用中转账户（vendor_code =
+	// generic，2026-12-02 账户去供应商化）；公开 API 仍要求显式提交。
 	ProviderCode string
 	Name         string
+	// Protocols 是账户支持协议集合（camelCase protocols，仅 chat 域）：
+	// chat_completions / responses / messages / generate_content，去重后至少
+	// 1 个；空 = [chat_completions]（通用账户）或沿用 ProtocolFace/
+	// ProtocolFamily（十家真实厂商）。通用账户每个出现的协议族落一条连接，
+	// 连接 modes = 该族所选面的 ProtocolFaceModes 并集。
+	Protocols []string
+	// TestProtocol 是测试协议（camelCase testProtocol，仅 chat 域）：必须 ∈
+	// 最终支持协议集合；空 = Protocols[0]。落 accounts.protocol_face，并决定
+	// health_check_connection_id / health_check_endpoint_mode。
+	TestProtocol *string
 	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media）。与
 	// CapabilityDomain 一起解析唯一 preset；空串按该 vendor×domain 的注册
 	// 顺序取首个协议族（公开面等未显式选择的调用方兼容路径）。
 	ProtocolFamily string
-	// ProtocolFace 是账户协议（camelCase protocolFace：chat_completions /
-	// responses / messages / generate_content；2026-12-01 一个账户恰好一个协议，
-	// 不存在「全部面」）。nil / 空串 = 未提交——普通创建按解析后 preset 的首个
-	// 声明面落单面（与存量迁移、表单默认同一规则），克隆=继承源账户
-	// protocol_face；非空时先经 ProtocolFamilyForFace 映射协议族再唯一解析
-	// preset，面必须 ∈ 该 preset 声明面（否则 400「协议无效」），chat 域端点
-	// 形态为该面的完整能力集。五域协议 = 域名，提交非域名面 400「协议无效」。
-	// 公开 API 缺省同样取首个声明协议（只提交协议时按协议反推协议族），导入强制必填。
+	// ProtocolFace 是旧单协议键（camelCase protocolFace）：Protocols 缺省时
+	// 等价于 protocols=[protocolFace] + testProtocol=protocolFace；显式提交
+	// Protocols 时忽略本键。零值语义见 Protocols。
 	ProtocolFace *string
-	// BaseURL 是账户唯一连接的上游版本根；空串回退 registry preset 的
-	// default_base_url。服务端只接受绝对 http/https URL。
+	// BaseURL 是账户连接的上游地址。十家真实厂商 = 版本根（空串回退 registry
+	// preset 默认值）；通用中转账户 = 用户填写的站点根（可含路径前缀，末尾
+	// /v1 或 /v1beta 写入时归一），写面按协议族派生连接版本根。服务端只接受
+	// 绝对 http/https URL。
 	BaseURL     string
 	Credentials Credentials
 	// SupportedModelItems 是管理 API / 导入 / 克隆统一的支持项载荷（自定义模型

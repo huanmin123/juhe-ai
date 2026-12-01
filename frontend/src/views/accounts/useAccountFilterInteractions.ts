@@ -1,14 +1,13 @@
 import { toValue, type MaybeRefOrGetter } from 'vue'
 
 import { rememberGroupLabel } from '@/shared/groupLabelCache'
-import type { AccountListItem, GroupOptionSummary, ProviderDefinition } from '@/types/domain'
+import type { AccountListItem, GroupOptionSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import type { AccountFilters } from './accountFormTypes'
 
 interface UseAccountFilterInteractionsOptions {
   accounts: MaybeRefOrGetter<AccountListItem[]>
   applyFilters: () => void
-  availableProviders: MaybeRefOrGetter<ProviderDefinition[]>
   clearSelection: () => void
   filterGroupOptions: MaybeRefOrGetter<GroupOptionSummary[]>
   filters: AccountFilters
@@ -43,17 +42,6 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
     }
   }
 
-  function handleProviderFilterChange(value: string): void {
-    const filters = options.filters
-    filters.providerCode = value || 'all'
-    if (filters.providerCode !== 'all') {
-      filters.groupId = ''
-      filters.group = undefined
-    }
-    options.resetFilterGroupOptionsSearch()
-    options.applyFilters()
-  }
-
   function resetFilters(): void {
     options.clearSelection()
     options.resetGroupOptionsSearch()
@@ -78,7 +66,6 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
   }
 
   return {
-    handleProviderFilterChange,
     handleSystemAccountFilterChange,
     rememberAccountGroupLabels,
     resetFilters,

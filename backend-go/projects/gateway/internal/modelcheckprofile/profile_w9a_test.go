@@ -12,28 +12,40 @@ import (
 // profile_xai_openai_v1），按协议区分由 FindForEndpointMode 选定。
 func TestW9AFrozenCatalogShape(t *testing.T) {
 	profiles := Profiles()
-	if len(profiles) != 10 {
-		t.Fatalf("catalog size = %d, want 10", len(profiles))
+	if len(profiles) != 14 {
+		t.Fatalf("catalog size = %d, want 14（10 个厂商档 + 4 个通用中转协议行）", len(profiles))
 	}
 	seenProfileIDs := map[string]bool{}
 	for _, p := range profiles {
-		if p.ID == "" || p.ProtocolLabel == "" || p.ProviderCode == "" || p.DefaultModel == "" {
+		if p.ID == "" || p.ProtocolLabel == "" || p.ProviderCode == "" {
 			t.Fatalf("catalog entry has empty identity fields: %+v", p)
 		}
-		if len(p.Models) == 0 {
-			t.Fatalf("catalog entry %s has no models", p.ID)
+		if p.AllowAnyModel {
+			// 通用中转档：模型由账户声明，目录不设白名单。
+			if len(p.Models) != 0 || p.DefaultModel != "" {
+				t.Fatalf("AllowAnyModel entry %s must not carry catalog models: %+v", p.ID, p)
+			}
+		} else {
+			if p.DefaultModel == "" {
+				t.Fatalf("catalog entry has empty DefaultModel: %+v", p)
+			}
+			if len(p.Models) == 0 {
+				t.Fatalf("catalog entry %s has no models", p.ID)
+			}
 		}
 		if len(p.ProviderProtocolProfileIDs) == 0 {
 			t.Fatalf("catalog entry %s has no provider profile ids", p.ID)
 		}
-		found := false
-		for _, m := range p.Models {
-			if m == p.DefaultModel {
-				found = true
+		if !p.AllowAnyModel {
+			found := false
+			for _, m := range p.Models {
+				if m == p.DefaultModel {
+					found = true
+				}
 			}
-		}
-		if !found {
-			t.Fatalf("DefaultModel %q not in Models for %s", p.DefaultModel, p.ID)
+			if !found {
+				t.Fatalf("DefaultModel %q not in Models for %s", p.DefaultModel, p.ID)
+			}
 		}
 		for _, id := range p.ProviderProtocolProfileIDs {
 			key := id + "\x00" + string(p.Protocol)
@@ -138,6 +150,36 @@ func TestW9AFindForEndpointMode(t *testing.T) {
 	}
 	if _, ok := FindForEndpointMode("xai", "profile_xai_openai_v1", "images_json"); ok {
 		t.Fatal("non-checkable mode must miss")
+	}
+}
+
+func TestW9AFindForModelGenericsAcceptAnyModel(t *testing.T) {
+	// 通用中转档不设模型白名单：任意非空模型都命中，空模型 fail closed。
+	for _, mode := range []struct {
+		mode     string
+		protocol Protocol
+	}{
+		{EndpointModeChatJSON, ProtocolOpenAIChat},
+		{EndpointModeResponsesJSON, ProtocolOpenAIResponses},
+	} {
+		profile, ok := FindForEndpointMode("generic", "profile_generic_openai_v1", mode.mode)
+		if !ok || profile.Protocol != mode.protocol || !profile.AllowAnyModel {
+			t.Fatalf("generic openai %s = %+v ok=%v", mode.mode, profile, ok)
+		}
+		if _, ok := FindForModel("generic", "profile_generic_openai_v1", "any-upstream-model"); !ok {
+			t.Fatalf("generic openai must accept any non-empty model")
+		}
+	}
+	if _, ok := FindForModel("generic", "profile_generic_openai_v1", "  "); ok {
+		t.Fatal("generic openai must reject empty model")
+	}
+	anthropic, ok := FindForEndpointMode("generic", "profile_generic_anthropic_v1", EndpointModeMessagesJSON)
+	if !ok || anthropic.Protocol != ProtocolAnthropic {
+		t.Fatalf("generic anthropic messages = %+v ok=%v", anthropic, ok)
+	}
+	gemini, ok := FindForEndpointMode("generic", "profile_generic_gemini_v1beta", EndpointModeGenerateContentJSON)
+	if !ok || gemini.Protocol != ProtocolGeminiNative {
+		t.Fatalf("generic gemini generate_content = %+v ok=%v", gemini, ok)
 	}
 }
 

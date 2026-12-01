@@ -1,13 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, nextTick, ref, watch, type Ref } from 'vue'
-
-// v8-D 收敛链路只依赖预取缓存的同步读取：mock 掉 IO 层，缓存命中场景由用例注入。
-const { cachedAvailabilityMock } = vi.hoisted(() => ({
-  cachedAvailabilityMock: vi.fn<(input: unknown) => ReadonlySet<string> | undefined>()
-}))
-vi.mock('./mediaDomainModelAvailability', () => ({
-  cachedMediaDomainModelAvailability: (input: unknown) => cachedAvailabilityMock(input)
-}))
 
 import {
   MINIMAX_OPENAI_V1_PROFILE_ID,
@@ -20,7 +12,7 @@ import { api } from '@/api/client'
 import { proxyLabelForId } from '@/shared/proxyLabelCache'
 import type { AccountCloneContext, AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
-import { testProviderDefinitions } from './__testkit__/providerFixtures'
+import { testGenericProvider, testProviderDefinitions } from './__testkit__/providerFixtures'
 import {
   applyProviderDefinitionDefaultsAfterLoad,
   useAccountEditForm,
@@ -137,7 +129,7 @@ function mountMediaEditForm(
   capabilityDomain: Ref<'chat' | 'video' | 'audio' | 'image'> = ref('chat'),
   overrides: Partial<UseAccountEditFormOptions> = {}
 ) {
-  const providers = ref<ProviderDefinition[]>(testProviderDefinitions())
+  const providers = ref<ProviderDefinition[]>([...testProviderDefinitions(), testGenericProvider()])
   const providerDefinitions = ref<ProviderDefinition[]>([])
   const accounts = ref([])
   const groups = ref([])
@@ -176,6 +168,12 @@ function mountMediaEditForm(
           if (!context!.modalOpen.value || context!.editingId.value) return
           if (!context!.form.protocolFamily) return
           context!.form.capabilityDomain = capabilityDomain.value
+          if (capabilityDomain.value !== 'chat') {
+            // 五域协议由能力域唯一决定（AccountEditModal D3 watch 的测试镜像）。
+            context!.form.protocolFace = capabilityDomain.value
+            context!.form.protocols = [capabilityDomain.value]
+            context!.form.testProtocol = capabilityDomain.value
+          }
           applyMediaCreateDefaults(context!.form, {
             capabilityDomain: capabilityDomain.value,
             providerCode: context!.form.providerCode,
@@ -203,10 +201,6 @@ async function flushTicks(times = 3): Promise<void> {
     await nextTick()
   }
 }
-
-beforeEach(() => {
-  cachedAvailabilityMock.mockReset()
-})
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -395,49 +389,27 @@ describe('applyProviderDefinitionDefaultsAfterLoad（B3③：definition 缺失�
   })
 })
 
-describe('useAccountEditForm.openCreate（v8-D：媒体域新建默认供应商同步收敛）', () => {
-  it('视频域预取就绪且 GPT 无货：打开弹窗默认供应商直接落在首个有货供应商（glm）', async () => {
-    cachedAvailabilityMock.mockReturnValue(new Set(['glm']))
-    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined, ref('video'))
-    try {
-      await ctx.openCreate()
-      expect(cachedAvailabilityMock).toHaveBeenCalledWith(expect.objectContaining({
-        capabilityDomain: 'video',
-        isManagementView: false
-      }))
-      expect(ctx.form.providerCode).toBe('glm')
-      expect(ctx.modalOpen.value).toBe(true)
-    } finally {
-      unmount()
-    }
-  })
-
-  it('预取未就绪与全无货：回退既有全局默认（GPT 优先），对话域行为零变化', async () => {
-    // 未就绪（undefined）。
-    const pending = mountMediaEditForm(() => async () => undefined)
-    try {
-      await pending.ctx.openCreate()
-      expect(pending.ctx.form.providerCode).toBe('gpt')
-    } finally {
-      pending.unmount()
-    }
-    // 交集为空（有货集合不含任何域内供应商）。
-    cachedAvailabilityMock.mockReturnValue(new Set(['qwen']))
-    const empty = mountMediaEditForm(() => async () => undefined)
-    try {
-      await empty.ctx.openCreate()
-      expect(empty.ctx.form.providerCode).toBe('gpt')
-    } finally {
-      empty.unmount()
-    }
-    // chat 域不适用收敛（即使缓存命中）——对话域默认供应商行为零变化。
-    cachedAvailabilityMock.mockReturnValue(new Set(['glm']))
-    const chat = mountMediaEditForm(() => async () => undefined)
-    try {
-      await chat.ctx.openCreate()
-      expect(chat.ctx.form.providerCode).toBe('gpt')
-    } finally {
-      chat.unmount()
+describe('useAccountEditForm.openCreate（2026-12-02 账户去供应商化）', () => {
+  it('所有能力域都直接打开通用中转（generic）表单，不再按域挑供应商', async () => {
+    for (const domain of ['chat', 'video', 'audio', 'image'] as const) {
+      const { ctx, unmount } = mountMediaEditForm(() => async () => undefined, ref(domain))
+      try {
+        await ctx.openCreate()
+        expect(ctx.modalOpen.value).toBe(true)
+        expect(ctx.form.providerCode).toBe('generic')
+        expect(ctx.form.protocolFamily).toBe('openai')
+        expect(ctx.form.providerProtocolProfileId).toBe('generic_openai_v1')
+        if (domain === 'chat') {
+          expect(ctx.form.protocols).toEqual(['chat_completions'])
+          expect(ctx.form.testProtocol).toBe('chat_completions')
+        } else {
+          expect(ctx.form.protocolFace).toBe(domain)
+          expect(ctx.form.protocols).toEqual([domain])
+          expect(ctx.form.testProtocol).toBe(domain)
+        }
+      } finally {
+        unmount()
+      }
     }
   })
 })
@@ -445,14 +417,16 @@ describe('useAccountEditForm.openCreate（v8-D：媒体域新建默认供应商�
 // ---- 创建表单：协议面选择（同档案只写面，跨档案走 selectProtocol 重置链） ----
 
 describe('useAccountEditForm.selectProtocolChoice（协议面选择）', () => {
-  it('同档案换面只写 protocolFace，不重置 Base URL', async () => {
+  it('同档案换面只写测试协议，不重置 Base URL', async () => {
     const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
     try {
       await ctx.openCreate()
       const baseUrl = ctx.form.baseUrl
-      ctx.selectProtocolChoice({ profileId: 'gpt_openai_v1', face: 'responses' })
-      expect(ctx.form.providerProtocolProfileId).toBe('gpt_openai_v1')
+      ctx.selectProtocolChoice({ profileId: 'generic_openai_v1', face: 'responses' })
+      expect(ctx.form.providerProtocolProfileId).toBe('generic_openai_v1')
       expect(ctx.form.protocolFace).toBe('responses')
+      expect(ctx.form.testProtocol).toBe('responses')
+      expect(ctx.form.protocols).toEqual(['responses'])
       expect(ctx.form.baseUrl).toBe(baseUrl)
     } finally {
       unmount()
@@ -494,11 +468,11 @@ describe('useAccountEditForm.selectProtocolChoice（协议面选择）', () => {
     }
   })
 
-  it('创建表单打开即选中默认档案首个声明面（一个账户恰好一个协议）', async () => {
+  it('创建表单打开即选中通用中转默认协议（Chat Completions）', async () => {
     const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
     try {
       await ctx.openCreate()
-      expect(ctx.form.providerCode).toBe('gpt')
+      expect(ctx.form.providerCode).toBe('generic')
       expect(ctx.form.protocolFace).toBe('chat_completions')
       // 单面档案同样有确定协议值，不落空。
       ctx.selectProvider('xai')
@@ -512,13 +486,13 @@ describe('useAccountEditForm.selectProtocolChoice（协议面选择）', () => {
     }
   })
 
-  it('五域表单：协议选择把 protocolFace 归位为域名，不写入选项的空面（2026-12-01）', async () => {
+  it('五域表单：协议选择把 protocolFace 归位为域名，不写入选项的空面', async () => {
     const { ctx, unmount } = mountMediaEditForm(() => async (code) => testProviderDefinitions().find((provider) => provider.code === code))
     try {
       await ctx.openCreate()
-      // 域由弹窗按路由注入（D3）；gpt 图像与 chat 共用 gpt_openai_v1 档案，选项 face 为空。
+      // 域由弹窗按路由注入（D3）；generic_openai_v1 承接五域，选项 face 为空。
       ctx.form.capabilityDomain = 'image'
-      ctx.selectProtocolChoice({ profileId: 'gpt_openai_v1', face: '' })
+      ctx.selectProtocolChoice({ profileId: 'generic_openai_v1', face: '' })
       expect(ctx.form.protocolFace).toBe('image')
       // 真实弹窗的 D3 watch 会清空五域声明模式集（AccountEditModal）；本用例只覆盖
       // composable 的协议归位，不固化未被 watch 清理的中间态。

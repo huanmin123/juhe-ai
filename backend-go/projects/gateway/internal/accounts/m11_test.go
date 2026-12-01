@@ -64,13 +64,15 @@ func (f *fakeBalanceRefresher) TestDraft(_ context.Context, input BalanceDraftPr
 }
 
 type fakeModelCatalogRefresher struct {
-	result map[string]any
-	err    error
-	calls  int
+	result    map[string]any
+	err       error
+	calls     int
+	lastInput ModelCatalogDiscoveryInput
 }
 
-func (f *fakeModelCatalogRefresher) RefreshDraftModelCatalog(_ context.Context, _ ModelCatalogDiscoveryInput) (map[string]any, error) {
+func (f *fakeModelCatalogRefresher) RefreshDraftModelCatalog(_ context.Context, input ModelCatalogDiscoveryInput) (map[string]any, error) {
 	f.calls++
+	f.lastInput = input
 	return f.result, f.err
 }
 
@@ -425,6 +427,27 @@ func TestM11ModelCatalogRefreshContract(t *testing.T) {
 	}
 	if dataMap(t, ok)["models"] == nil || refresher.calls != 1 {
 		t.Fatalf("catalog result: %v calls %d", ok, refresher.calls)
+	}
+	// 能力域透传：通用中转账户的目录同步按域过滤全局目录。
+	scopedBody := `{"account":{"providerCode":"gpt","name":"目录","capabilityDomain":"video",` +
+		`"type":"api_key","groupId":"grp-default-` + adminID + `","credentials":{"api_key":"sk-catalog","base_url":"https://api.openai.com/v1"},` +
+		`"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}}`
+	if code, scoped := env.do(t, http.MethodPost, "/__aisys__/api/accounts/model-catalog/refresh", scopedBody); code != http.StatusOK {
+		t.Fatalf("catalog scoped refresh: %d %v", code, scoped)
+	}
+	if refresher.lastInput.CapabilityDomain != "video" {
+		t.Fatalf("capabilityDomain 未透传: %q", refresher.lastInput.CapabilityDomain)
+	}
+	// 未知能力域 → 400 参数无效（不进入草稿链/刷新执行）。
+	callsBefore := refresher.calls
+	invalidBody := `{"account":{"providerCode":"gpt","name":"目录","capabilityDomain":"bogus",` +
+		`"type":"api_key","groupId":"grp-default-` + adminID + `","credentials":{"api_key":"sk-catalog","base_url":"https://api.openai.com/v1"},` +
+		`"healthCheckModel":"gpt-4o-mini","healthCheckEndpointMode":"chat_json"}}`
+	if code, invalid := env.do(t, http.MethodPost, "/__aisys__/api/accounts/model-catalog/refresh", invalidBody); code != http.StatusBadRequest || invalid["message"] != "模型目录同步参数无效" {
+		t.Fatalf("catalog invalid domain: %d %v", code, invalid)
+	}
+	if refresher.calls != callsBefore {
+		t.Fatalf("非法能力域不得进入刷新执行: calls %d → %d", callsBefore, refresher.calls)
 	}
 	// Execution failure → 400 with the error message.
 	refresher.err = fmt.Errorf("上游拒绝访问")

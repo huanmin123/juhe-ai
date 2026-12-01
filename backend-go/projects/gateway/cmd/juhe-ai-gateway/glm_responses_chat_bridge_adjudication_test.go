@@ -100,8 +100,11 @@ func TestAdjudicateGLMResponsesToChatBridgeRetired(t *testing.T) {
 		if len(urls) != 1 {
 			t.Fatalf("urls = %#v", urls)
 		}
-		if urls[0] != "https://open.bigmodel.cn/api/coding/paas/v4/responses" {
-			t.Fatalf("上游 URL = %q，期望保持 /responses 直通（桥改写已退役）", urls[0])
+		// GLM Responses 官方根与 chat 不同（2026-12-01 放宽批）：host 保留
+		// 账户自定义值，路径固定 origin + /api/v1/responses；仍不进入
+		// responses→chat 桥（桥改写已退役）。
+		if urls[0] != "https://open.bigmodel.cn/api/v1/responses" {
+			t.Fatalf("上游 URL = %q，期望 GLM 原生 /api/v1/responses 直通（桥改写已退役）", urls[0])
 		}
 	})
 
@@ -154,8 +157,8 @@ func TestAdjudicateGLMResponsesToChatBridgeNativeResponsesAccount(t *testing.T) 
 		if err != nil {
 			t.Fatalf("BuildGatewayUpstreamURLsForAccount error: %v", err)
 		}
-		if len(urls) != 1 || urls[0] != "https://resp.example/v1/responses" {
-			t.Fatalf("原生 Responses 账户 URL = %#v，期望保持 /responses 直通", urls)
+		if len(urls) != 1 || urls[0] != "https://resp.example/api/v1/responses" {
+			t.Fatalf("原生 Responses 账户 URL = %#v，期望 GLM 原生 /api/v1/responses 直通", urls)
 		}
 	})
 

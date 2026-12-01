@@ -372,6 +372,48 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
   return [gpt, xai, anthropic, gemini, deepseek, glm, minimax, volcengine, qwen, moonshot]
 }
 
+/**
+ * 通用中转（generic）投影夹具（2026-12-02 账户去供应商化）：三档 preset
+ * （openai 承接六域、anthropic/gemini 仅 chat），与 registry 组合一致。
+ * 生产环境该 vendor 不在 `/providers/*` 清单内，由账户表单从投影补壳；
+ * 测试直接把壳放进 providers 列表即可。
+ */
+export function testGenericProvider(): ProviderDefinition {
+  return testProvider({
+    code: 'generic',
+    name: '通用中转',
+    connectors: [
+      testConnector({
+        vendorCode: 'generic',
+        presetCode: 'generic_openai_v1',
+        defaultProtocolProfile: true,
+        protocolFamily: 'openai',
+        domains: ['chat', 'video', 'audio', 'image', 'embedding', 'rerank'],
+        chatEndpointModes: CHAT_AND_RESPONSES,
+        protocolFaces: [FACE_CHAT, FACE_RESPONSES]
+      }),
+      testConnector({
+        vendorCode: 'generic',
+        presetCode: 'generic_anthropic_v1',
+        protocolFamily: 'anthropic',
+        domains: ['chat'],
+        chatEndpointModes: MESSAGES_MODES,
+        protocolFaces: [FACE_MESSAGES],
+        protocolSurfaceCode: 'anthropic_v1'
+      }),
+      testConnector({
+        vendorCode: 'generic',
+        presetCode: 'generic_gemini_v1beta',
+        protocolFamily: 'gemini',
+        domains: ['chat'],
+        chatEndpointModes: GEMINI_NATIVE_MODES,
+        protocolFaces: [FACE_GEMINI],
+        protocolSurfaceCode: 'gemini_v1beta'
+      })
+    ]
+  })
+}
+
 export function testProviderByCode(code: string): ProviderDefinition {
   const provider = testProviderDefinitions().find((item) => item.code === code)
   if (!provider) throw new Error(`测试夹具缺少供应商 ${code}`)

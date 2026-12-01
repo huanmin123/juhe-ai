@@ -72,8 +72,10 @@ assert.deepEqual(
   '检查形态域默认必须与后端 DefaultHealthCheckEndpointModeForDomain 六域映射同值'
 )
 
-// OAuth 退场 + 协议单选后，请求形态由 registry 自动派生：表单不再提供检查协议选择，
+// OAuth 退场后，请求形态由 registry 自动派生：表单不再提供检查协议选择，
 // 创建/编辑载荷也不再提交 healthCheckEndpointMode / healthCheckConnectionPresetCode。
+// 2026-12-02 多协议：协议字段改为「支持协议多选 + 测试协议单选」，检查形态
+// 默认跟随测试协议（Gemini → generate_content_json，其余 → 面对应 SSE）。
 const healthCheckFieldSource = readFileSync(
   new URL('../../views/accounts/AccountHealthCheckModelField.vue', import.meta.url),
   'utf8'
@@ -89,7 +91,8 @@ const apiKeySectionSource = readFileSync(
 )
 assert.match(apiKeySectionSource, /<div v-if="!connectionTest" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountProtocolField/, '凭据段两列网格必须承载检查模型与协议字段')
 assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest"/, '连接测试账户必须在网格外回退为独立协议行')
-assert.match(apiKeySectionSource, /@select-protocol-choice="\$emit\('select-protocol-choice', \$event\)"/, '协议面选择事件必须从凭据段上抛')
+assert.match(apiKeySectionSource, /@update-protocols="\$emit\('update-protocols', \$event\)"/, '支持协议变更事件必须从凭据段上抛')
+assert.match(apiKeySectionSource, /@update-test-protocol="\$emit\('update-test-protocol', \$event\)"/, '测试协议变更事件必须从凭据段上抛')
 assert.match(apiKeySectionSource, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/, '两列网格保持既有两列布局')
 assert.match(apiKeySectionSource, /@media \(max-width: 768px\)[\s\S]*?\.health-check-config-grid[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/, '移动端沿用既有 ≤768px 单列断点（不新增断点）')
 

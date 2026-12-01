@@ -351,98 +351,128 @@ describe('v3 单协议载荷（protocolFamily + baseUrl，无 connections / 端�
   })
 })
 
-// 2026-12-01 账户协议单选：一个账户恰好一个协议，chat 域创建载荷恒携带
-// protocolFace（表单默认选中档案首个声明面，用户可改选同档案其他面）；
-// 空值由保存校验拦截；PATCH 永不携带（协议创建后不可变）。
-describe('账户协议创建载荷（protocolFace）', () => {
-  function protocolFaceForm(providerCode: string, presetCode: string, protocolFace: string): AccountFormModel {
+// 2026-12-02 账户去供应商化多协议：chat 域创建载荷携带支持协议集合
+// （protocols）与测试协议（testProtocol），旧单协议 protocolFace 键不再由
+// 管理面提交；空集合与「测试协议 ∈ 支持协议」由保存校验拦截。
+describe('账户协议创建载荷（protocols / testProtocol）', () => {
+  function protocolSelectionForm(
+    providerCode: string,
+    presetCode: string,
+    protocols: string[],
+    testProtocol: string
+  ): AccountFormModel {
     const form = defaultAccountForm(providerCode, '', providers, presetCode)
-    form.name = '协议面载荷单测账户'
-    form.groupId = 'group-protocol-face'
-    form.apiKey = 'sk-protocol-face'
-    form.apiKeys = ['sk-protocol-face']
+    form.name = '协议集合载荷单测账户'
+    form.groupId = 'group-protocol-selection'
+    form.apiKey = 'sk-protocol-selection'
+    form.apiKeys = ['sk-protocol-selection']
     form.baseUrl = 'https://api.example.com/v1'
     form.supportedModels = supportedModels('gpt-5.4-mini')
     form.healthCheckModel = 'gpt-5.4-mini'
-    form.protocolFace = protocolFace
+    form.protocols = protocols
+    form.testProtocol = testProtocol
+    form.protocolFace = testProtocol
     return form
   }
 
-  function defaultFace(providerCode: string, presetCode: string): string {
-    return defaultAccountForm(providerCode, '', providers, presetCode).protocolFace
-  }
-
-  function protocolFacePayload(providerCode: string, presetCode: string, protocolFace: string) {
+  function protocolSelectionPayload(
+    providerCode: string,
+    presetCode: string,
+    protocols: string[],
+    testProtocol: string
+  ) {
     return buildAccountSavePayload({
       accounts: [],
-      form: protocolFaceForm(providerCode, presetCode, protocolFace),
+      form: protocolSelectionForm(providerCode, presetCode, protocols, testProtocol),
       errorPolicyRules: [],
       responseInspectionRules: [],
       providers
     })
   }
 
-  it('默认档案首面：gpt 默认表单携带 chat_completions', () => {
-    const form = protocolFaceForm('gpt', 'gpt_openai_v1', defaultFace('gpt', 'gpt_openai_v1'))
-    expect(form.protocolFace).toBe('chat_completions')
-    expect(protocolFacePayload('gpt', 'gpt_openai_v1', form.protocolFace).protocolFace).toBe('chat_completions')
+  it('默认档案首面：gpt 默认表单携带 [chat_completions] 与测试协议 chat_completions', () => {
+    const form = defaultAccountForm('gpt', '', providers, 'gpt_openai_v1')
+    expect(form.protocols).toEqual(['chat_completions'])
+    expect(form.testProtocol).toBe('chat_completions')
+    const payload = protocolSelectionPayload('gpt', 'gpt_openai_v1', form.protocols, form.testProtocol)
+    expect(payload.protocols).toEqual(['chat_completions'])
+    expect(payload.testProtocol).toBe('chat_completions')
+    expect(payload).not.toHaveProperty('protocolFace')
   })
 
-  it('多面档案改选 Responses 后提交 responses', () => {
-    expect(protocolFacePayload('gpt', 'gpt_openai_v1', 'responses').protocolFace).toBe('responses')
+  it('多协议集合去重后原样提交，测试协议独立于集合顺序', () => {
+    const payload = protocolSelectionPayload(
+      'gpt', 'gpt_openai_v1', ['responses', 'chat_completions', 'responses'], 'responses'
+    )
+    expect(payload.protocols).toEqual(['responses', 'chat_completions'])
+    expect(payload.testProtocol).toBe('responses')
   })
 
-  it('显式 protocolFace 原样提交（xai chat_completions）', () => {
-    expect(protocolFacePayload('xai', 'xai_openai_v1', 'chat_completions').protocolFace).toBe('chat_completions')
-  })
-
-  it('chat 域表单缺协议值时保存校验拦截「请选择协议」', () => {
-    const form = protocolFaceForm('gpt', 'gpt_openai_v1', '')
+  it('chat 域表单支持协议为空时保存校验拦截', () => {
+    const form = protocolSelectionForm('gpt', 'gpt_openai_v1', [], '')
     expect(validateAccountSaveForm({
       form,
       hasAuthSession: true,
       errorPolicyRules: [],
       responseInspectionRules: [],
       providers
-    })).toBe('请选择协议')
+    })).toBe('请选择至少一个支持协议')
   })
 
-  it('非 chat 域不提交 protocolFace', () => {
+  it('测试协议不属于支持协议时保存校验拦截', () => {
+    const form = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions'], 'responses')
+    expect(validateAccountSaveForm({
+      form,
+      hasAuthSession: true,
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      providers
+    })).toBe('测试协议必须属于支持协议')
+  })
+
+  it('非 chat 域不提交 protocols / testProtocol', () => {
     const form = defaultAccountForm('minimax', 'media', providers, 'minimax_media')
     form.capabilityDomain = 'video'
     form.name = '视频域协议载荷单测账户'
-    form.groupId = 'group-protocol-face'
-    form.apiKey = 'sk-protocol-face'
-    form.apiKeys = ['sk-protocol-face']
+    form.groupId = 'group-protocol-selection'
+    form.apiKey = 'sk-protocol-selection'
+    form.apiKeys = ['sk-protocol-selection']
     form.supportedModels = supportedModels('MiniMax-Hailuo-2.3')
+    form.protocols = ['video']
+    form.testProtocol = 'video'
     const payload = buildAccountSavePayload({
       accounts: [], form, errorPolicyRules: [], responseInspectionRules: [], providers
     })
+    expect(payload).not.toHaveProperty('protocols')
+    expect(payload).not.toHaveProperty('testProtocol')
     expect(payload).not.toHaveProperty('protocolFace')
   })
 
-  it('编辑 payload 与 PATCH delta 永不携带 protocolFace', () => {
-    const baselineForm = protocolFaceForm('gpt', 'gpt_openai_v1', 'chat_completions')
-    const currentForm = protocolFaceForm('gpt', 'gpt_openai_v1', 'responses')
-    currentForm.priority += 1
+  it('编辑 payload 携带协议键，PATCH delta 仅在协议实际变化时携带', () => {
+    const baselineForm = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions'], 'chat_completions')
+    const unchangedForm = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions'], 'chat_completions')
+    unchangedForm.priority += 1
+    const changedForm = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions', 'responses'], 'responses')
     const baseline = buildAccountSavePayload({
-      accounts: [],
-      form: baselineForm,
-      errorPolicyRules: [],
-      responseInspectionRules: [],
-      providers
+      accounts: [], form: baselineForm, errorPolicyRules: [], responseInspectionRules: [], providers
     })
-    const current = buildAccountSavePayload({
-      accounts: [],
-      form: currentForm,
-      errorPolicyRules: [],
-      responseInspectionRules: [],
-      providers
+    const unchanged = buildAccountSavePayload({
+      accounts: [], form: unchangedForm, errorPolicyRules: [], responseInspectionRules: [], providers
     })
-    expect(buildAccountUpdatePayload(current)).not.toHaveProperty('protocolFace')
-    const delta = buildAccountAdvancedUpdatePatch(current, baseline, 9)
-    expect(delta?.priority).toBe(currentForm.priority)
-    expect(delta).not.toHaveProperty('protocolFace')
+    const changed = buildAccountSavePayload({
+      accounts: [], form: changedForm, errorPolicyRules: [], responseInspectionRules: [], providers
+    })
+    expect(buildAccountUpdatePayload(changed)).toMatchObject({
+      protocols: ['chat_completions', 'responses'],
+      testProtocol: 'responses'
+    })
+    const unchangedDelta = buildAccountAdvancedUpdatePatch(unchanged, baseline, 9)
+    expect(unchangedDelta?.priority).toBe(unchangedForm.priority)
+    expect(unchangedDelta).not.toHaveProperty('protocols')
+    expect(unchangedDelta).not.toHaveProperty('testProtocol')
+    const changedDelta = buildAccountAdvancedUpdatePatch(changed, baseline, 9)
+    expect(changedDelta?.protocols).toEqual(['chat_completions', 'responses'])
+    expect(changedDelta?.testProtocol).toBe('responses')
   })
 })
 

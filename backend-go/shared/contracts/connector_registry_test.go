@@ -8,17 +8,17 @@ import (
 	"testing"
 )
 
-// testDriverCodes 是全部 10 个真实厂商 connection driver（2026-11-30 增
-// moonshot/Kimi）。
+// testDriverCodes 是全部 11 个 connection driver（2026-11-30 增 moonshot/Kimi；
+// 2026-12-02 增 generic 通用中转）。
 var testDriverCodes = []string{
 	DriverGPT, DriverXAI, DriverDeepSeek, DriverAnthropic,
 	DriverGemini, DriverGLM, DriverMiniMax, DriverVolcengine, DriverQwen,
-	DriverMoonshot,
+	DriverMoonshot, DriverGeneric,
 }
 
-// testPresets 是全部 20 个真实厂商 connection preset（2026-11-30 moonshot
-// 接入后为 15：GLM Coding OpenAI 档案已随 OAuth/账户类型退场删除；
-// 2026-12-01 官方文档放宽批增 5 个对话档为 20）。
+// testPresets 是全部 23 个 connection preset（2026-11-30 moonshot 接入后为 15：
+// GLM Coding OpenAI 档案已随 OAuth/账户类型退场删除；2026-12-01 官方文档放宽
+// 批增 5 个对话档为 20；2026-12-02 通用中转批增 3 个 generic 档为 23）。
 var testPresets = []string{
 	PresetGPTOpenAIV1, PresetXAIOpenAIV1, PresetDeepSeekOpenAIV1, PresetDeepSeekAnthropicV1,
 	PresetAnthropicV1, PresetAnthropicOpenAIV1, PresetGeminiOpenAIChatV1Beta, PresetGeminiNativeV1Beta,
@@ -26,6 +26,7 @@ var testPresets = []string{
 	PresetMiniMaxMedia, PresetMiniMaxOpenAIV1, PresetMiniMaxAnthropicV1,
 	PresetVolcengineArk, PresetVolcengineOpenSpeech, PresetVolcengineAnthropicV1, PresetQwenDashScope,
 	PresetQwenAnthropicV1, PresetMoonshotOpenAIV1, PresetMoonshotAnthropicV1,
+	PresetGenericOpenAIV1, PresetGenericAnthropicV1, PresetGenericGeminiV1Beta,
 }
 
 // testDomains 是 6 个 capability domain（2026-11-21 向量/重排拆分批四值→六值）。
@@ -64,14 +65,13 @@ func stringSliceContains(values []string, target string) bool {
 	return false
 }
 
-// TestConnectorRegistryComboCounts 断言 2026-12-01 官方文档放宽批后的
-// 37 条（driver × preset × domain）连接组合与按 driver 计数
-//（前基线 32：OAuth 退场批；放宽批新增 anthropic_openai、qwen_anthropic、
-// volcengine_anthropic、minimax_openai、minimax_anthropic 五条对话档）。
+// TestConnectorRegistryComboCounts 断言 2026-12-02 通用中转批后的 45 条
+// （driver × preset × domain）连接组合与按 driver 计数（通用批新增 8 条：
+// generic_openai 六域 + generic_anthropic chat + generic_gemini chat）。
 func TestConnectorRegistryComboCounts(t *testing.T) {
 	combos := AllowedConnectorCombos()
-	if len(combos) != 37 {
-		t.Fatalf("AllowedConnectorCombos() = %d 条, want 37", len(combos))
+	if len(combos) != 45 {
+		t.Fatalf("AllowedConnectorCombos() = %d 条, want 45", len(combos))
 	}
 	counts := ComboDriverCounts()
 	expected := map[string]int{
@@ -85,6 +85,7 @@ func TestConnectorRegistryComboCounts(t *testing.T) {
 		DriverVolcengine: 5,
 		DriverQwen:       6,
 		DriverMoonshot:   2,
+		DriverGeneric:    8,
 	}
 	if len(counts) != len(expected) {
 		t.Fatalf("ComboDriverCounts() 覆盖 %d 个 driver, want %d", len(counts), len(expected))
@@ -96,16 +97,14 @@ func TestConnectorRegistryComboCounts(t *testing.T) {
 	}
 }
 
-// TestConnectorRegistryModeComboCounts 断言 chat 域单 mode 组合在 2026-12-01
-// 官方文档放宽批后的 59 条与按 driver 计数：deepseek_openai chat+responses
-// 4（+anthropic 2 = deepseek 6）、anthropic 3+2=5、glm 4+2=6、minimax 0+7=7、
-// volcengine ark 4+openspeech 0+anthropic 3=7、qwen 4+anthropic 2=6；
-// xai 在后补取证批回四值、gpt/moonshot/gemini 不变。
+// TestConnectorRegistryModeComboCounts 断言 chat 域单 mode 组合在 2026-12-02
+// 通用中转批后的 72 条与按 driver 计数：generic 三档 4+3+6=13（openai
+// chat+responses 四值、anthropic messages 三值、gemini generateContent 六值）。
 // 并复核每条 chat mode combo 都来自同一份 AllowedModes 推导。
 func TestConnectorRegistryModeComboCounts(t *testing.T) {
 	modeCombos := AllowedEndpointModeCombos()
-	if len(modeCombos) != 59 {
-		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 59", len(modeCombos))
+	if len(modeCombos) != 72 {
+		t.Fatalf("AllowedEndpointModeCombos() = %d 条, want 72", len(modeCombos))
 	}
 	for _, modeCombo := range modeCombos {
 		if modeCombo.Domain != DomainChat {
@@ -124,6 +123,7 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 		DriverVolcengine: 7,
 		DriverQwen:       6,
 		DriverMoonshot:   6,
+		DriverGeneric:    13,
 	}
 	if len(counts) != len(expected) {
 		t.Fatalf("ModeComboDriverCounts() 覆盖 %d 个 driver, want %d", len(counts), len(expected))
@@ -133,8 +133,8 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 			t.Errorf("driver %q 单 mode 组合数 = %d, want %d", driver, counts[driver], want)
 		}
 	}
-	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 59；
-	// 五域组合不展开（连接组合清单 37 条，五域 lane 只作域探测形态集）。
+	// 单 mode 展开与 AllowedModes 同源：chat 组合逐条求和必须等于 72；
+	// 五域组合不展开（连接组合清单 45 条，五域 lane 只作域探测形态集）。
 	chatModeKeys := make(map[string]struct{}, len(modeCombos))
 	for _, modeCombo := range modeCombos {
 		chatModeKeys[connectorComboKey(modeCombo.Driver, modeCombo.Preset, modeCombo.Domain)+"\x00"+modeCombo.Mode] = struct{}{}
@@ -153,8 +153,8 @@ func TestConnectorRegistryModeComboCounts(t *testing.T) {
 		}
 		sum += len(modes)
 	}
-	if sum != 59 {
-		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 59", sum)
+	if sum != 72 {
+		t.Fatalf("chat 组合的 AllowedModes 求和 = %d, want 72", sum)
 	}
 }
 
@@ -174,15 +174,15 @@ func TestConnectorRegistrySortedStable(t *testing.T) {
 	}
 }
 
-// TestConnectorRegistryCartesianProduct 遍历 10 driver × 20 preset × 6 domain =
-// 1200 组合，断言恰 37 允许、1163 拒绝，且允许集合与 AllowedConnectorCombos()
+// TestConnectorRegistryCartesianProduct 遍历 11 driver × 23 preset × 6 domain =
+// 1518 组合，断言恰 45 允许、1473 拒绝，且允许集合与 AllowedConnectorCombos()
 // 精确一致。
 func TestConnectorRegistryCartesianProduct(t *testing.T) {
 	total := len(testDriverCodes) * len(testPresets) * len(testDomains)
-	if total != 1200 {
-		t.Fatalf("笛卡尔积空间 = %d, want 1200", total)
+	if total != 1518 {
+		t.Fatalf("笛卡尔积空间 = %d, want 1518", total)
 	}
-	allowedKeys := make(map[string]struct{}, 37)
+	allowedKeys := make(map[string]struct{}, 45)
 	for _, combo := range AllowedConnectorCombos() {
 		allowedKeys[connectorComboKey(combo.Driver, combo.Preset, combo.Domain)] = struct{}{}
 	}
@@ -209,11 +209,11 @@ func TestConnectorRegistryCartesianProduct(t *testing.T) {
 			}
 		}
 	}
-	if allowed != 37 {
-		t.Fatalf("允许组合数 = %d, want 37", allowed)
+	if allowed != 45 {
+		t.Fatalf("允许组合数 = %d, want 45", allowed)
 	}
-	if rejected != 1163 {
-		t.Fatalf("拒绝组合数 = %d, want 1163", rejected)
+	if rejected != 1473 {
+		t.Fatalf("拒绝组合数 = %d, want 1473", rejected)
 	}
 }
 
@@ -303,12 +303,17 @@ func TestPresetVocabularies(t *testing.T) {
 		// 2026-11-30 Kimi/moonshot：两条窄词表，不复用宽词表。
 		PresetMoonshotOpenAIV1:    toSet(moonshotOpenAIVocabulary),
 		PresetMoonshotAnthropicV1: toSet(moonshotAnthropicVocabulary),
+		// 2026-12-02 通用中转批：三档分别复用 OpenAI / Anthropic / Gemini 词表，
+		// generic_openai 另含 rerank_json。
+		PresetGenericOpenAIV1:     toSet(genericOpenAIVocabulary),
+		PresetGenericAnthropicV1:  toSet(anthropicVocabulary),
+		PresetGenericGeminiV1Beta: toSet(geminiNativeVocabulary),
 	}
-	if len(expectedByPreset) != 20 {
-		t.Fatalf("词表断言覆盖 %d 个 preset, want 20", len(expectedByPreset))
+	if len(expectedByPreset) != 23 {
+		t.Fatalf("词表断言覆盖 %d 个 preset, want 23", len(expectedByPreset))
 	}
-	if len(connectorPresetRecords) != 20 {
-		t.Fatalf("registry preset record 数 = %d, want 20", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 23 {
+		t.Fatalf("registry preset record 数 = %d, want 23", len(connectorPresetRecords))
 	}
 	for _, record := range connectorPresetRecords {
 		want, ok := expectedByPreset[record.Code]
@@ -336,11 +341,11 @@ func TestPresetVocabularies(t *testing.T) {
 }
 
 // TestPresetAuthStrategies 断言设计 §1.1 :58 的认证策略引用：
-// 20 个真实厂商 preset 的 AuthStrategyKey 非空且统一为 driver_defined
-// （认证由各厂商 driver 实现，registry 不再保留 generic 固定认证头策略）。
+// 23 个 preset 的 AuthStrategyKey 非空且统一为 driver_defined
+// （认证由各厂商/generic driver 实现，registry 不保留固定认证头策略）。
 func TestPresetAuthStrategies(t *testing.T) {
-	if len(connectorPresetRecords) != 20 {
-		t.Fatalf("registry preset record 数 = %d, want 20", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 23 {
+		t.Fatalf("registry preset record 数 = %d, want 23", len(connectorPresetRecords))
 	}
 	for _, record := range connectorPresetRecords {
 		if record.AuthStrategyKey == "" {
@@ -459,6 +464,10 @@ func TestProtocolFaceDeclarations(t *testing.T) {
 		PresetMiniMaxOpenAIV1:        {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 		PresetMiniMaxAnthropicV1:     {ProtocolFaceMessages},
 		PresetGeminiNativeV1Beta:     {ProtocolFaceGenerateContent},
+		// 2026-12-02 通用中转批：面声明与同族真实厂商一致。
+		PresetGenericOpenAIV1:     {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+		PresetGenericAnthropicV1:  {ProtocolFaceMessages},
+		PresetGenericGeminiV1Beta: {ProtocolFaceGenerateContent},
 	}
 	if len(protocolFacesByPreset) != len(expected) {
 		t.Fatalf("面声明表覆盖 %d 个 preset, want %d", len(protocolFacesByPreset), len(expected))
@@ -682,9 +691,13 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 		PresetQwenAnthropicV1:        "https://dashscope.aliyuncs.com/apps/anthropic/v1",
 		PresetMoonshotOpenAIV1:       "https://api.moonshot.cn/v1",
 		PresetMoonshotAnthropicV1:    "https://api.moonshot.cn/anthropic/v1",
+		// 2026-12-02 通用中转批：Base URL 由用户自填（站点根），无注册默认值。
+		PresetGenericOpenAIV1:     "",
+		PresetGenericAnthropicV1:  "",
+		PresetGenericGeminiV1Beta: "",
 	}
-	if len(expected) != 20 {
-		t.Fatalf("default_base_url 断言覆盖 %d 个 preset, want 20", len(expected))
+	if len(expected) != 23 {
+		t.Fatalf("default_base_url 断言覆盖 %d 个 preset, want 23", len(expected))
 	}
 	for _, record := range connectorPresetRecords {
 		want, ok := expected[record.Code]
@@ -696,32 +709,38 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 		}
 	}
 
-	// canonical JSON 逐元素断言：defaultBaseUrl 按 preset 精确匹配且一律非 null
-	//（十家真实厂商均有固定上游地址）。2026-11-21 五域退役批起单 mode 清单只
-	// 展开 chat 域组合：minimax_media 与 volcengine_openspeech 两个纯媒体
-	// preset 无 chat 连接组合，不再出现在 canonical JSON 中（14 个 preset）。
+	// canonical JSON 逐元素断言：defaultBaseUrl 按 preset 精确匹配；十家真实
+	// 厂商非 null，generic 三档为用户自填空默认值（JSON null）。2026-11-21 五域
+	// 退役批起单 mode 清单只展开 chat 域组合：minimax_media 与
+	// volcengine_openspeech 两个纯媒体 preset 无 chat 连接组合，不再出现在
+	// canonical JSON 中。
 	var elements []registryFingerprintElement
 	if err := json.Unmarshal([]byte(registryCanonicalJSON), &elements); err != nil {
 		t.Fatalf("canonical JSON 反序列化失败: %v", err)
 	}
-	if len(elements) != 59 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 59", len(elements))
+	if len(elements) != 72 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 72", len(elements))
 	}
-	checked := make(map[string]int, 15)
+	checked := make(map[string]int, 23)
 	for _, element := range elements {
 		want, ok := expected[element.Preset]
 		if !ok {
 			t.Fatalf("canonical JSON 出现未断言的 preset %q", element.Preset)
 		}
-		if element.DefaultBaseURL == nil {
+		switch {
+		case want == "":
+			if element.DefaultBaseURL != nil {
+				t.Errorf("preset %q 的 canonical defaultBaseUrl = %q, want null（通用账户用户自填）", element.Preset, *element.DefaultBaseURL)
+			}
+		case element.DefaultBaseURL == nil:
 			t.Errorf("preset %q 的 canonical defaultBaseUrl = null, want %q", element.Preset, want)
-		} else if *element.DefaultBaseURL != want {
+		case *element.DefaultBaseURL != want:
 			t.Errorf("preset %q 的 canonical defaultBaseUrl = %q, want %q", element.Preset, *element.DefaultBaseURL, want)
 		}
 		checked[element.Preset]++
 	}
-	if len(checked) != 18 {
-		t.Fatalf("canonical JSON 覆盖 %d 个 preset, want 18", len(checked))
+	if len(checked) != 21 {
+		t.Fatalf("canonical JSON 覆盖 %d 个 preset, want 21", len(checked))
 	}
 	// chat 域组合覆盖的 18 个 preset 必须全部出现在 canonical JSON；
 	// 纯媒体 preset（minimax_media / volcengine_openspeech）无 chat 组合，
@@ -751,8 +770,8 @@ func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 			t.Errorf("PresetDefaultBaseURL(%q) = %q, want %q", record.Code, got, record.DefaultBaseURL)
 		}
 	}
-	if len(connectorPresetRecords) != 20 {
-		t.Fatalf("registry preset 数 = %d, want 20", len(connectorPresetRecords))
+	if len(connectorPresetRecords) != 23 {
+		t.Fatalf("registry preset 数 = %d, want 23", len(connectorPresetRecords))
 	}
 	if got := PresetDefaultBaseURL("no_such_preset"); got != "" {
 		t.Errorf("未知 preset 应返回空串, got %q", got)
@@ -760,7 +779,7 @@ func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 }
 
 // TestRegistryFingerprint 断言 fingerprint 稳定、64 位小写 hex，
-// 且 canonical JSON 为 59 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
+// 且 canonical JSON 为 72 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
 // 输出 JSON null。
 func TestRegistryFingerprint(t *testing.T) {
 	first := RegistryFingerprint()
@@ -774,11 +793,10 @@ func TestRegistryFingerprint(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
 		t.Fatalf("fingerprint 不是 64 位小写 hex: %q", first)
 	}
-	// 2026-12-01 官方文档放宽批 + 后补 xAI 取证批（10 driver / 20 preset /
-	// 37 组合 / 59 mode 组合）后的钉值。registry tuple、词表、模板或
-	// default_base_url 任何变化都必须同次重算本值并同步设计文档，不得只改
-	// 期望值放行。
-	const expectedFingerprint = "b5310c41db9eeaca8e15569f589afcf24f478d8dae7188258fe5a708951267d4"
+	// 2026-12-02 通用中转批（11 driver / 23 preset / 45 组合 / 72 mode 组合）
+	// 后的钉值。registry tuple、词表、模板或 default_base_url 任何变化都必须
+	// 同次重算本值并同步设计文档，不得只改期望值放行。
+	const expectedFingerprint = "14a79fd4536ea6f3e6b5213d7aa533275e2610c882a97c271a2133d845d020b6"
 	if first != expectedFingerprint {
 		t.Fatalf("RegistryFingerprint() = %q, want %q", first, expectedFingerprint)
 	}
@@ -792,8 +810,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	if strings.Contains(registryCanonicalJSON, ", ") || strings.Contains(registryCanonicalJSON, ": ") {
 		t.Fatalf("canonical JSON 的结构分隔符后含空格，违反紧凑分隔要求")
 	}
-	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 59 {
-		t.Fatalf("canonical JSON 元素数 = %d, want 59", got)
+	if got := strings.Count(registryCanonicalJSON, `{"driver":"`); got != 72 {
+		t.Fatalf("canonical JSON 元素数 = %d, want 72", got)
 	}
 	// 十家真实厂商均有 vendor，删除 generic_http 后 canonical JSON 不得再出现 vendor null。
 	if strings.Contains(registryCanonicalJSON, `"vendor":null`) {
@@ -808,8 +826,8 @@ func TestRegistryFingerprint(t *testing.T) {
 	// defaultBaseUrl 是标量尾字段：每元素恰一次且其后不得再有任何字段（设计
 	// :56/:81；不能按 } 切分——模板值含 {id}/{model} 占位符，故用正则断言尾位；
 	// generic 三 preset 输出 null，逐值精确断言见 TestPresetDefaultBaseURLs）。
-	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 59 {
-		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 59", got)
+	if got := strings.Count(registryCanonicalJSON, `"defaultBaseUrl":`); got != 72 {
+		t.Fatalf("canonical JSON defaultBaseUrl 出现次数 = %d, want 72", got)
 	}
 	if trailingFieldPattern.MatchString(registryCanonicalJSON) {
 		t.Fatalf("canonical JSON 存在 defaultBaseUrl 之后仍有字段或元素未以 defaultBaseUrl 收尾")
@@ -835,8 +853,8 @@ func TestRegistryInternalConsistency(t *testing.T) {
 			t.Errorf("driver %q 凭据键 %q 不满足 driver.api_key 格式", record.Code, record.CredentialSchemaKey)
 		}
 	}
-	if len(seenDrivers) != 10 {
-		t.Fatalf("driver record 数 = %d, want 10", len(seenDrivers))
+	if len(seenDrivers) != 11 {
+		t.Fatalf("driver record 数 = %d, want 11", len(seenDrivers))
 	}
 
 	templatePattern := regexp.MustCompile(`^[A-Z]+ /`)
@@ -880,8 +898,8 @@ func TestRegistryInternalConsistency(t *testing.T) {
 			}
 		}
 	}
-	if len(seenPresets) != 20 {
-		t.Fatalf("preset record 数 = %d, want 20", len(seenPresets))
+	if len(seenPresets) != 23 {
+		t.Fatalf("preset record 数 = %d, want 23", len(seenPresets))
 	}
 
 	// 组合行引用闭合：driver/preset 无孤儿记录；组合只由 driver、preset、

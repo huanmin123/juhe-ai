@@ -210,6 +210,7 @@ func (s *Store) ListCatalogListItems(ctx context.Context) ([]ProviderListItem, e
 	items := []ProviderListItem{}
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT `+vendorRowColumns+`
 		FROM `+s.table("vendors")+`
+		WHERE code <> '`+contracts.VendorGeneric+`'
 		ORDER BY name ASC, code ASC LIMIT ?`), maxProviderDefinitions)
 	if err != nil {
 		return nil, err
@@ -257,6 +258,7 @@ func (s *Store) ListDefinitions(ctx context.Context) ([]ProviderDefinition, erro
 	ctx = ensureCtx(ctx)
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT `+vendorRowColumns+`
 		FROM `+s.table("vendors")+`
+		WHERE code <> '`+contracts.VendorGeneric+`'
 		ORDER BY name ASC, code ASC LIMIT ?`), maxProviderDefinitions)
 	if err != nil {
 		return nil, err
@@ -346,7 +348,7 @@ func (s *Store) ListProviderOptions(ctx context.Context) ([]ProviderOption, erro
 	ctx = ensureCtx(ctx)
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id, code, name, enabled
 		FROM `+s.table("vendors")+`
-		WHERE enabled = 1
+		WHERE enabled = 1 AND code <> '`+contracts.VendorGeneric+`'
 		ORDER BY name ASC, code ASC LIMIT ?`), maxProviderDefinitions)
 	if err != nil {
 		return nil, err

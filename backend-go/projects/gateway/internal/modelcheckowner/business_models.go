@@ -125,6 +125,9 @@ func resolveConfiguredUpstreamModelMapping(ctx context.Context, db *sql.DB, acco
 }
 
 func profileSupportsModel(profile modelcheckprofile.ProtocolProfile, model string) bool {
+	if profile.AllowAnyModel {
+		return strings.TrimSpace(model) != ""
+	}
 	for _, candidate := range profile.Models {
 		if candidate == model {
 			return true

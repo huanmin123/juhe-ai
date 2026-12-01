@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 func TestW13ACreateBodyValidationArms(t *testing.T) {
@@ -42,7 +44,6 @@ func TestW13ACreateBodyValidationArms(t *testing.T) {
 		name      string
 		overrides map[string]any
 	}{
-		{"缺失 providerCode", map[string]any{"providerCode": nil}},
 		{"缺失名称", map[string]any{"name": nil}},
 		{"未知键", map[string]any{"bogus": 1}},
 		{"supportedModels 非数组", map[string]any{"supportedModels": "x"}},
@@ -60,6 +61,11 @@ func TestW13ACreateBodyValidationArms(t *testing.T) {
 		{"accountExpiresAt 非字符串", map[string]any{"accountExpiresAt": 3}},
 		{"balanceQueryEnabled 非布尔", map[string]any{"balanceQueryEnabled": "x"}},
 		{"notes 非字符串", map[string]any{"notes": 3}},
+	}
+	// 2026-12-02 账户去供应商化：缺省 providerCode 合法，回落通用中转（generic）。
+	defaulted, message := createBody(valid(map[string]any{"providerCode": nil}))
+	if message != "" || defaulted.ProviderCode != contracts.VendorGeneric {
+		t.Fatalf("缺省 providerCode 应回落 generic：providerCode=%q message=%q", defaulted.ProviderCode, message)
 	}
 	for _, testCase := range cases {
 		if _, message := createBody(valid(testCase.overrides)); message == "" {

@@ -14,11 +14,6 @@
           </a-tooltip>
         </div>
         <div class="account-mobile-tags">
-          <a-tag :class="`type-tag type-tag-${account.protocolFamily ?? 'media'}`">{{ accountIdentityProtocolTextForAccount(account) }}</a-tag>
-          <a-tag color="geekblue">
-            <ProviderIcon class="provider-tag-icon" :name="providerName" :provider-code="account.providerCode" :size="14" />
-            {{ providerName }}
-          </a-tag>
           <a-tooltip :title="accountScheduleSummary(account.availabilitySchedule)">
             <a-tag :color="accountScheduleTagColor(account.availabilitySchedule)">{{ accountScheduleSummary(account.availabilitySchedule) }}</a-tag>
           </a-tooltip>
@@ -117,7 +112,6 @@
 import { InfoCircleOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
-import ProviderIcon from '@/components/ProviderIcon.vue'
 import RowActions from '@/components/RowActions.vue'
 import type { RowActionItem } from '@/components/rowActions'
 import type { AccountBalanceDetails, AccountListItem, ProxyProfileOptionSummary } from '@/types/domain'
@@ -131,7 +125,6 @@ import {
   accountDisplayExpiresAt,
   isAccountDisplayExpired
 } from './accountBasicFormatters'
-import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import { formatDateTime, isAuthorizedAccount } from './accountFormatters'
 import { accountScheduleSummary, accountScheduleTagColor } from './accountAvailabilitySchedule'
 import { accountMenuItemsWithClone, authorizedAccountOwnerBadgeText, authorizedAccountSourceToneClass, authorizedAccountTooltip } from './accountRules'
@@ -146,7 +139,6 @@ const props = defineProps<{
   groupName?: string
   isManagementView: boolean
   menuItems: AccountMenuItem[]
-  providerName: string
   priorityEditing: boolean
   proxy?: ProxyProfileOptionSummary
   concurrencyEditing: boolean

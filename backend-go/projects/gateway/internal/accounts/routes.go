@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
@@ -972,7 +973,10 @@ func createBody(body map[string]any) (CreateInput, string) {
 	}
 	providerCode := strings.TrimSpace(textString(body["providerCode"]))
 	if providerCode == "" {
-		return CreateInput{}, "账户参数无效"
+		// 2026-12-02 账户去供应商化：管理面创建不再要求供应商，缺省落通用中转
+		// 账户（vendor_code = generic）。公开 API / 导入仍要求显式 providerCode，
+		// 不由本解析器放宽。
+		providerCode = contracts.VendorGeneric
 	}
 	name := strings.TrimSpace(textString(body["name"]))
 	if name == "" {
@@ -980,7 +984,8 @@ func createBody(body map[string]any) (CreateInput, string) {
 	}
 	for key := range body {
 		switch key {
-		case "providerCode", "name", "protocolFamily", "protocolFace", "baseUrl", "credentials",
+		case "providerCode", "name", "protocolFamily", "protocolFace", "protocols", "testProtocol",
+			"baseUrl", "credentials",
 			"supportedModels", "healthCheckModel", "modelMappings",
 			"tags", "status", "skipInitialHealthCheck", "concurrencyLimit", "rpmLimit", "priority",
 			"superPriorityEnabled", "fallbackEnabled", "proxyProfileId", "proxyPoolId",
@@ -997,6 +1002,40 @@ func createBody(body map[string]any) (CreateInput, string) {
 	}
 	input.ProviderCode = providerCode
 	input.Name = name
+	// protocols（支持协议集合，仅 chat 域）：字符串数组，去重与词表校验在写链
+	// 执行；键缺省 = 未提交（通用账户默认 chat_completions），显式空数组违反
+	// 「至少 1 项」契约，直接 400（计划 §3）。
+	if value, exists := body["protocols"]; exists && value != nil {
+		items, ok := value.([]any)
+		if !ok {
+			return CreateInput{}, "账户参数无效"
+		}
+		if len(items) == 0 {
+			return CreateInput{}, "请选择至少一个支持协议"
+		}
+		for _, item := range items {
+			text, ok := item.(string)
+			if !ok {
+				return CreateInput{}, "账户参数无效"
+			}
+			if trimmed := strings.ToLower(strings.TrimSpace(text)); trimmed != "" {
+				input.Protocols = append(input.Protocols, trimmed)
+			}
+		}
+		// 空串/纯空白项被忽略后仍为空同样违反「至少 1 项」，不得落回缺省协议。
+		if len(input.Protocols) == 0 {
+			return CreateInput{}, "请选择至少一个支持协议"
+		}
+	}
+	// testProtocol（测试协议，仅 chat 域）：必须属于最终支持协议集合，写链校验。
+	if value, exists := body["testProtocol"]; exists && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return CreateInput{}, "账户参数无效"
+		}
+		face := strings.ToLower(strings.TrimSpace(text))
+		input.TestProtocol = &face
+	}
 	// protocolFamily（协议族单选）：openai/anthropic/gemini/media；空串由服务端
 	// 按 vendor×domain 注册顺序取首个（公开面兼容）。协议与能力域共同解析唯一
 	// preset，端点形态自动派生。
@@ -1281,9 +1320,9 @@ func patchBody(body map[string]any) (PatchInput, string) {
 			"temporaryUnavailableContinuousProbeEnabled", "backgroundProbeEnabled", "expeditedRecoveryEnabled",
 			// 域不可变校验入参（携带即校验，≠ 行现值拒绝）。
 			"capabilityDomain",
-			// 协议不可变校验入参（携带即校验，≠ 行现值拒绝）：编辑面协议只读，
-			// 只允许改 Base URL。
-			"protocolFamily":
+			// 协议编辑：protocols 整替换支持协议集合，testProtocol 改测试协议；
+			// protocolFamily 仅保留为旧调用方的回显校验键（≠ 行现值拒绝）。
+			"protocolFamily", "protocols", "testProtocol":
 		default:
 			return PatchInput{}, "账户更新参数无效"
 		}
@@ -1409,6 +1448,34 @@ func patchBody(body map[string]any) (PatchInput, string) {
 		trimmed := strings.ToLower(strings.TrimSpace(text))
 		input.ProtocolFamily = &trimmed
 		input.ProtocolFamilyPresent = true
+	}
+	// protocols（支持协议整替换，仅 chat 域）：字符串数组；空数组是显式提交
+	// （写链 400「请选择至少一个支持协议」）。protocolFace 旧键在 PATCH 不接受。
+	if value, exists := body["protocols"]; exists {
+		input.ProtocolsPresent = true
+		if value != nil {
+			items, ok := value.([]any)
+			if !ok {
+				return PatchInput{}, "账户更新参数无效"
+			}
+			for _, item := range items {
+				text, ok := item.(string)
+				if !ok {
+					return PatchInput{}, "账户更新参数无效"
+				}
+				if trimmed := strings.ToLower(strings.TrimSpace(text)); trimmed != "" {
+					input.Protocols = append(input.Protocols, trimmed)
+				}
+			}
+		}
+	}
+	if value, exists := body["testProtocol"]; exists && value != nil {
+		text, ok := value.(string)
+		if !ok {
+			return PatchInput{}, "账户更新参数无效"
+		}
+		trimmed := strings.ToLower(strings.TrimSpace(text))
+		input.TestProtocol = &trimmed
 	}
 	if value, exists := body["tags"]; exists && value != nil {
 		if _, ok := value.([]any); !ok {

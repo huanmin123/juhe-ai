@@ -701,10 +701,6 @@ func (s *Store) syncAccountSupportedItems(ctx context.Context, q queryer, accoun
 // target ID 按事务内支持项实际行 ID 解析（支持项先行同步，名称到 id 的映射
 // 就此固定；存量行 id 不承诺计算值）。
 func (s *Store) syncAccountEntryMappings(ctx context.Context, q queryer, accountID string, resolved []resolvedMappingWrite, nowISO string) error {
-	connectionID, err := s.resolveEntryConnectionID(ctx, q, accountID, "")
-	if err != nil {
-		return err
-	}
 	itemRows, err := s.currentAccountSupportItemRows(ctx, q, accountID)
 	if err != nil {
 		return err
@@ -720,6 +716,12 @@ func (s *Store) syncAccountEntryMappings(ctx context.Context, q queryer, account
 		targetID, ok := itemIDsByName[entry.targetName]
 		if !ok {
 			return &ValidationError{Message: fmt.Sprintf("模型映射目标支持项 %s 不在本账户支持项集合中，无法落库", entry.targetName)}
+		}
+		// 多协议通用账户每协议族一条连接：映射目标连接按目标端点族解析，
+		// 保证 messages 映射落 anthropic 连接、responses 映射落 openai 连接。
+		connectionID, err := s.resolveEntryConnectionIDForMappingFamily(ctx, q, accountID, entry.targetFamily)
+		if err != nil {
+			return err
 		}
 		enabled := 1
 		if !entry.enabled {

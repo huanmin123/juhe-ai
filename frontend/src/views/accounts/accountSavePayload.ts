@@ -39,6 +39,7 @@ import {
 } from './accountSupportedModels'
 import { isVolcengineProviderCode } from '@/shared/providerProtocol'
 import { buildAccountBalancePayload, validateAccountBalanceForm } from './accountBalanceQuery'
+import { normalizeAccountProtocolFaces } from './accountProtocolFaces'
 
 export const ACCOUNT_API_KEY_BATCH_CREATE_LIMIT = 10
 
@@ -58,11 +59,16 @@ export function validateAccountLockConfigForm(form: AccountFormModel): string | 
 // providerCode + protocolFamily + capabilityDomain + baseUrl + API Key +
 // supportedModels[] + healthCheckModel；端点形态与连接 preset 不再由前端提交。
 export type AccountSavePayload = {
-  providerCode: AccountFormModel['providerCode']
+  /** 显式厂商（公开 API/厂商账户创建）；generic 管理面新建省略（后端缺省）。 */
+  providerCode?: AccountFormModel['providerCode']
   name?: string
   /** 协议族单选（创建与 PATCH 新键）。 */
   protocolFamily: AccountFormModel['protocolFamily']
-  /** 账户级协议（仅创建；空值省略，单面档案同样提交）。 */
+  /** 支持协议集合（chat 域非空；创建与 PATCH 整替换）。 */
+  protocols?: string[]
+  /** 测试协议（chat 域；必须 ∈ protocols）。 */
+  testProtocol?: string
+  /** 旧单协议键（仅兼容公开 API/导入旧包；管理面不再提交）。 */
   protocolFace?: string
   /** 账户唯一连接的 Base URL（创建与 PATCH 新键，缺省取 preset 默认值）。 */
   baseUrl: string
@@ -136,9 +142,15 @@ export function validateAccountSaveForm(input: {
       : '请先选择供应商'
   }
   if (!form.protocolFamily) return '请先选择协议'
-  // 一个账户恰好一个协议：chat 域必须选中具体协议（2026-12-01 用户裁决，
-  // 不再有「全部面」）；非 chat 域协议由能力域决定，不校验。
-  if (form.capabilityDomain === 'chat' && !form.protocolFace.trim()) return '请选择协议'
+  // 2026-12-02 多协议：chat 域支持协议非空且测试协议 ∈ 支持协议；五域协议由
+  // 能力域唯一决定，不校验。
+  if (form.capabilityDomain === 'chat') {
+    const protocols = normalizedAccountProtocols(form)
+    if (!protocols.length) return '请选择至少一个支持协议'
+    const testProtocol = form.testProtocol.trim().toLowerCase()
+    if (!testProtocol) return '请选择测试协议'
+    if (!protocols.includes(testProtocol)) return '测试协议必须属于支持协议'
+  }
   if (!form.providerProtocolProfileId) {
     return editingId
       ? '该账户的连接类型没有可用的协议档案，暂不支持表单编辑：请重建账户或联系管理员'
@@ -233,15 +245,19 @@ export function resolveFormProviderProfile(form: AccountFormModel, providers: Pr
 }
 
 /**
- * 创建载荷协议：一个账户恰好一个协议，chat 域提交表单选中的协议
- *（`protocolFace`，协议全名对应的面 code）。表单在档案确定时自动选中其首个
- * 声明面，该值恒非空；空值由 validateAccountSaveForm 拦截。PATCH 由
- * buildAccountUpdatePayload 显式字段构造排除，永不下发（协议创建后不可
- * 修改）。非 chat 域不提交（协议由能力域唯一决定）。
+ * 创建/更新载荷协议集合（2026-12-02 多协议）：chat 域提交去重后的支持协议
+ * 数组与测试协议；五域不提交（协议由能力域唯一决定，后端 PATCH 拒绝协议编辑）。
+ * 旧 protocolFace 键不再由管理面提交，公开 API/导入旧包仍可单独使用。
  */
-function accountProtocolFaceForSave(form: AccountFormModel): string {
-  if (form.capabilityDomain !== 'chat') return ''
-  return form.protocolFace.trim()
+function accountProtocolsForSave(form: AccountFormModel): { protocols: string[]; testProtocol: string } | undefined {
+  if (form.capabilityDomain !== 'chat') return undefined
+  const protocols = normalizedAccountProtocols(form)
+  if (!protocols.length) return undefined
+  return { protocols, testProtocol: form.testProtocol.trim().toLowerCase() || protocols[0] }
+}
+
+function normalizedAccountProtocols(form: AccountFormModel): string[] {
+  return normalizeAccountProtocolFaces(form.protocols)
 }
 
 export function buildAccountSavePayload(input: {
@@ -258,14 +274,18 @@ export function buildAccountSavePayload(input: {
   providers?: ProviderDefinition[]
 }): AccountSavePayload {
   const balancePayload = buildAccountBalancePayload(input.form)
-  const protocolFace = accountProtocolFaceForSave(input.form)
+  const protocolSelection = accountProtocolsForSave(input.form)
   return {
-    providerCode: input.form.providerCode,
+    // 管理面新表单不再提交 providerCode（后端缺省 generic）；显式厂商/公开 API
+    // 调用仍经 buildAccountSavePayload 的 providerCode 入参路径。
+    ...(input.form.providerCode && input.form.providerCode !== 'generic'
+      ? { providerCode: input.form.providerCode }
+      : {}),
     name: input.form.name.trim() || undefined,
     // v3 账户形态：协议族单选 + 唯一 Base URL。端点形态、连接 preset、检查请求
     // 形态一律由后端 registry 按 (供应商, 能力域, 协议族) 派生，前端不提交。
     protocolFamily: input.form.protocolFamily,
-    ...(protocolFace ? { protocolFace } : {}),
+    ...(protocolSelection ?? {}),
     baseUrl: input.form.baseUrl.trim(),
     credentials: accountCredentials(input),
     concurrencyLimit: input.form.concurrencyLimit,
@@ -303,6 +323,7 @@ export function buildAccountUpdatePayload(payload: AccountSavePayload, statusSel
     // T94：编辑链与创建链同构携带协议族与 Base URL（差量比较后仅在值实际变化
     // 时进入 PATCH），否则 Base URL 只能在创建时写入，编辑永不生效。
     protocolFamily: payload.protocolFamily,
+    ...(payload.protocols?.length ? { protocols: payload.protocols, testProtocol: payload.testProtocol } : {}),
     baseUrl: payload.baseUrl,
     credentials: payload.credentials,
     concurrencyLimit: payload.concurrencyLimit,

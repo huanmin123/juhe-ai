@@ -45,6 +45,10 @@ type ProtocolProfile struct {
 	ProviderProtocolProfileIDs []string
 	Models                     []string
 	DefaultModel               string
+	// AllowAnyModel 表示账户模型由用户自由声明（通用中转 3 档），目录不设
+	// 模型白名单：FindForModel / profileSupportsModel 对任意非空模型命中，
+	// 检测按 catalog-external protocol-consistency 子集执行。
+	AllowAnyModel bool
 }
 
 const (
@@ -70,6 +74,14 @@ var catalog = []ProtocolProfile{
 	{ID: "anthropic_messages_strong", Protocol: ProtocolAnthropic, ProtocolLabel: "Anthropic Messages", ProviderCode: "anthropic", ProviderProtocolProfileIDs: []string{"profile_anthropic_anthropic_v1"}, Models: []string{"claude-opus-5", "claude-opus-4-8"}, DefaultModel: "claude-opus-5"},
 	{ID: "gemini_native_strong", Protocol: ProtocolGeminiNative, ProtocolLabel: "Gemini native v1beta", ProviderCode: "gemini", ProviderProtocolProfileIDs: []string{"profile_gemini_native_v1beta"}, Models: []string{"gemini-3.5-flash", "gemini-3.1-pro-preview"}, DefaultModel: "gemini-3.5-flash"},
 	{ID: "openai_chat_strong", Protocol: ProtocolOpenAIChat, ProtocolLabel: "OpenAI Chat Completions", ProviderCode: "gemini", ProviderProtocolProfileIDs: []string{"profile_gemini_openai_chat_v1beta"}, Models: []string{"gemini-3.5-flash", "gemini-3.1-pro-preview"}, DefaultModel: "gemini-3.5-flash"},
+	// 通用中转 3 档（2026-12-02 账户去供应商化与多协议支持）：账户模型由用户
+	// 自由声明，目录不设模型白名单（Models 为空 → 全部按 catalog-external
+	// protocol-consistency 子集检测）；协议行按测试协议形态登记，OpenAI 档
+	// 同时声明 Chat 与 Responses 两行以匹配 xAI 的分面先例。
+	{ID: "generic_openai_v1_chat", Protocol: ProtocolOpenAIChat, ProtocolLabel: "OpenAI Chat Completions", ProviderCode: "generic", ProviderProtocolProfileIDs: []string{"profile_generic_openai_v1"}, AllowAnyModel: true},
+	{ID: "generic_openai_v1_responses", Protocol: ProtocolOpenAIResponses, ProtocolLabel: "OpenAI Responses", ProviderCode: "generic", ProviderProtocolProfileIDs: []string{"profile_generic_openai_v1"}, AllowAnyModel: true},
+	{ID: "generic_anthropic_v1", Protocol: ProtocolAnthropic, ProtocolLabel: "Anthropic Messages", ProviderCode: "generic", ProviderProtocolProfileIDs: []string{"profile_generic_anthropic_v1"}, AllowAnyModel: true},
+	{ID: "generic_gemini_v1beta", Protocol: ProtocolGeminiNative, ProtocolLabel: "Gemini native v1beta", ProviderCode: "generic", ProviderProtocolProfileIDs: []string{"profile_generic_gemini_v1beta"}, AllowAnyModel: true},
 }
 
 func Profiles() []ProtocolProfile {
@@ -98,6 +110,12 @@ func FindForModel(providerCode, profileID, model string) (ProtocolProfile, bool)
 	p, ok := Find(providerCode, profileID)
 	if !ok {
 		return ProtocolProfile{}, false
+	}
+	if p.AllowAnyModel {
+		if strings.TrimSpace(model) == "" {
+			return ProtocolProfile{}, false
+		}
+		return p, true
 	}
 	for _, candidate := range p.Models {
 		if candidate == model {

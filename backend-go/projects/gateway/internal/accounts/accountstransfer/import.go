@@ -338,8 +338,12 @@ type NormalizedImportAccount struct {
 	providerCode    string
 	protocolFamily  string
 	// protocolFace 是 v4 账户行协议（chat 行必填，五域行由域名回填）。
-	protocolFace    string
-	protocolCode    string
+	protocolFace string
+	// protocols / testProtocol 是 2026-12-02 去供应商化批的加法字段（v4 兼容）：
+	// 通用中转账户可导入多协议集合；缺省仍按单 protocolFace 行为。
+	protocols    []string
+	testProtocol string
+	protocolCode string
 	protocolVersion string
 	status          string
 	// connectionPreset 是账户唯一连接解析出的 registry preset；由
@@ -1254,7 +1258,8 @@ var importAccountKeys = map[string]bool{
 	"ref": true, "name": true, "providerCode": true,
 	// v3 契约：协议族单选 + 唯一连接 baseUrl + 能力域；v4 增 protocolFace
 	//（一个账户恰好一个协议，chat 行必填）。
-	"protocolFamily": true, "protocolFace": true, "baseUrl": true, "capabilityDomain": true,
+	"protocolFamily": true, "protocolFace": true, "protocols": true, "testProtocol": true,
+	"baseUrl": true, "capabilityDomain": true,
 	// v1/v2 兼容键：type 仅接受 api_key（OAuth 行明确拒绝）；
 	// providerProtocolProfileId / connections / healthCheckConnectionPresetCode /
 	// healthCheckEndpointMode 只作为旧包连接与检查形态线索读取，端点形态最终由
@@ -1459,6 +1464,34 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 	// v4 协议：chat 行必填（一个账户恰好一个协议），面先映射协议族再由
 	// 协议族 + 域解析唯一 preset 并校验面属于该 preset 声明面。
 	source.protocolFace = strings.ToLower(strings.TrimSpace(ImportOptionalTextField(record, "protocolFace", "账户 protocolFace", messages)))
+	// 去供应商化加法字段：通用中转账户可携带 protocols（支持协议集合）与
+	// testProtocol；缺省按单 protocolFace 兼容旧包。词表/去重在此做计划层预检，
+	// 执行链仍由 Store.Create 重验。
+	source.testProtocol = strings.ToLower(strings.TrimSpace(ImportOptionalTextField(record, "testProtocol", "账户 testProtocol", messages)))
+	for _, raw := range ImportOptionalStringArrayField(record, "protocols", "账户 protocols", messages) {
+		face := strings.ToLower(strings.TrimSpace(raw))
+		if face == "" {
+			continue
+		}
+		if !contracts.IsProtocolFace(face) || contracts.ProtocolFamilyForFace(face) == "" {
+			source.Push("账户 protocols 含非法协议：" + face)
+			continue
+		}
+		if !containsImportString(source.protocols, face) {
+			source.protocols = append(source.protocols, face)
+		}
+	}
+	if len(source.protocols) > 0 {
+		if source.testProtocol == "" {
+			source.testProtocol = source.protocolFace
+		}
+		if source.testProtocol == "" {
+			source.testProtocol = source.protocols[0]
+		}
+		if !containsImportString(source.protocols, source.testProtocol) {
+			source.Push("账户 testProtocol=" + source.testProtocol + " 必须属于 protocols")
+		}
+	}
 	// 能力域先定（显式或旧包凭据声明推导），再由协议族 + 域解析唯一 preset。
 	applyImportCapabilityDomain(source)
 	resolveImportAccountConnection(source, planCtx.providers)
@@ -1521,6 +1554,16 @@ func (s *Service) planImportAccount(ctx context.Context, value any, index int, p
 // 结果写回 protocolFamily/connectionPreset/protocolCode/protocolVersion，供
 // 凭据归一化、映射校验与创建链使用。端点形态不在这里选择——由 preset 在写
 // 面自动派生。
+// containsImportString 判定导入协议集合是否已含目标值（小集合去重）。
+func containsImportString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveImportAccountConnection(source *NormalizedImportAccount, providers map[string]*ImportProvider) {
 	provider := providers[source.providerCode]
 	if provider == nil || !provider.enabled {
@@ -1530,6 +1573,47 @@ func resolveImportAccountConnection(source *NormalizedImportAccount, providers m
 	if domain == "" {
 		domain = accountscore.CapabilityDomainChat
 		source.capabilityDomain = domain
+	}
+	// 通用中转多协议（去供应商化加法字段）：protocols 非空时只要求测试协议合法
+	// 并解析其所属族连接；其它族的连接由 Store.Create 按同一集合重建。
+	if source.providerCode == contracts.VendorGeneric && len(source.protocols) > 0 {
+		if domain != accountscore.CapabilityDomainChat {
+			source.Push("账户 protocols 仅适用于对话域")
+			return
+		}
+		test := source.testProtocol
+		if test == "" {
+			test = source.protocolFace
+		}
+		if test == "" {
+			test = source.protocols[0]
+		}
+		if !containsImportString(source.protocols, test) {
+			source.Push("账户 testProtocol=" + test + " 必须属于 protocols")
+			return
+		}
+		family := contracts.ProtocolFamilyForFace(test)
+		if source.protocolFamily != "" && source.protocolFamily != family {
+			source.Push("账户 protocolFamily=" + source.protocolFamily + " 与测试协议 " + test + "（" + family + "）不一致")
+			return
+		}
+		preset, ok := contracts.PresetForDriverDomainFamily(contracts.DriverGeneric, domain, family)
+		if !ok {
+			source.Push("协议 " + family + " 在通用中转账户的 " + domain + " 能力域不可用")
+			return
+		}
+		code, version, ok := importProtocolForPreset(preset)
+		if !ok {
+			source.Push("账户连接协议无法识别：" + preset)
+			return
+		}
+		source.protocolFace = test
+		source.testProtocol = test
+		source.protocolFamily = family
+		source.connectionPreset = preset
+		source.protocolCode = code
+		source.protocolVersion = version
+		return
 	}
 	// v4 协议（一个账户恰好一个协议）：chat 行 protocolFace 必填并映射协议族
 	//（显式 protocolFamily 与面映射不一致即失败）；五域协议 = 域名，入参面只
@@ -2400,6 +2484,15 @@ func ImportCreateInput(source *NormalizedImportAccount, groupID, proxyProfileID,
 	if source.protocolFace != "" {
 		face := source.protocolFace
 		input.ProtocolFace = &face
+	}
+	// 去供应商化加法字段：多协议通用账户把 protocols/testProtocol 原样交给
+	// Store.Create（连接集合与站点根派生在写面完成）。
+	if len(source.protocols) > 0 {
+		input.Protocols = append([]string{}, source.protocols...)
+	}
+	if source.testProtocol != "" {
+		testProtocol := source.testProtocol
+		input.TestProtocol = &testProtocol
 	}
 	// M2 导入严格校验：包内推导域随创建负载落列，执行链经 Store.Create 对
 	// ⊆ allowed 重验（不信任预览结果）。

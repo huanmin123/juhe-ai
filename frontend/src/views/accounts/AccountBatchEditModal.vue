@@ -764,9 +764,12 @@ async function loadModelOptions(token: number, keyword = ''): Promise<void> {
       ...exactSupportedModelNames(effectiveBatchModels.value),
       ...form.modelMappings.flatMap((mapping) => [mapping.sourceModel, mapping.targetSupportedModel])
     ]
+    // 通用中转账户：模型候选取全供应商目录（providerCode 缺省），不按供应商/协议
+    // 档案收窄（账户可跨协议族）。
+    const genericAccount = account.providerCode === 'generic'
     const models = await loadAccountProviderModelOptionsResource({
       isManagementView: props.isManagementView,
-      providerCode: account.providerCode,
+      providerCode: genericAccount ? '' : account.providerCode,
       scopeParams: scope,
       // 批量编辑覆盖六域：模型候选按当前能力域过滤（向量/重排域取 embedding/
       // rerank，媒体域取 video/audio/image_generation，不得把对话模型混入）。
@@ -776,7 +779,9 @@ async function loadModelOptions(token: number, keyword = ''): Promise<void> {
     })
     if (token !== loadToken || requestId !== modelOptionsRequestId || !open.value) return
     currentProviderModelOptions.value = models.data
-    modelOptions.value = providerModelsForProtocolProfile(models.data, selectedProtocolProfile.value, props.capabilityDomain)
+    modelOptions.value = genericAccount
+      ? models.data
+      : providerModelsForProtocolProfile(models.data, selectedProtocolProfile.value, props.capabilityDomain)
     // 截断判定与账户编辑表单同口径（T25）：以服务端 hasMore 元数据为准——
     // 非搜索取数（浏览或纯 selectedIds 单批次补拉）都判定，编辑态恒带
     // selectedIds 的取数也能正确提示；带 keyword 的搜索与多批次补拉不改写。

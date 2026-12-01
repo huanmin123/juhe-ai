@@ -65,13 +65,13 @@ function mountedApiKeyCreateFlow() {
   return { ctx, form, modalOpen, loadData }
 }
 
-describe('useAccountEditSaveFlow API Key 创建（v3 单协议载荷）', () => {
+describe('useAccountEditSaveFlow API Key 创建（多协议载荷）', () => {
   beforeEach(() => {
     vi.mocked(message.success).mockClear()
     vi.mocked(message.warning).mockClear()
   })
 
-  it('创建载荷发送 protocolFamily + baseUrl，不发送 type/connections/端点形态', async () => {
+  it('创建载荷发送 protocolFamily + protocols/testProtocol + baseUrl，不发送 type/connections/端点形态', async () => {
     const createSpy = vi.spyOn(api.myAccounts, 'create')
       .mockResolvedValue({ id: 'acc-api-key', status: 'pending_test' })
     const flow = mountedApiKeyCreateFlow()
@@ -86,8 +86,10 @@ describe('useAccountEditSaveFlow API Key 创建（v3 单协议载荷）', () => 
       expect(payload).not.toHaveProperty('connections')
       expect(payload).not.toHaveProperty('healthCheckEndpointMode')
       expect(payload).not.toHaveProperty('healthCheckConnectionPresetCode')
-      // 一个账户恰好一个协议：默认表单选中 gpt 档案首个声明面 Chat Completions。
-      expect(payload.protocolFace).toBe('chat_completions')
+      // 默认表单选中 gpt 档案首个声明面 Chat Completions 作为唯一支持协议/测试协议。
+      expect(payload.protocols).toEqual(['chat_completions'])
+      expect(payload.testProtocol).toBe('chat_completions')
+      expect(payload).not.toHaveProperty('protocolFace')
       expect(flow.loadData).toHaveBeenCalledTimes(1)
       expect(flow.modalOpen.value).toBe(false)
       expect(vi.mocked(message.success)).toHaveBeenCalledWith('账户已创建，等待后台检查')
@@ -96,16 +98,19 @@ describe('useAccountEditSaveFlow API Key 创建（v3 单协议载荷）', () => 
     }
   })
 
-  it('改选协议后创建载荷发送所选 protocolFace', async () => {
+  it('支持协议多选与测试协议变更后创建载荷发送所选集合与测试协议', async () => {
     const createSpy = vi.spyOn(api.myAccounts, 'create')
       .mockResolvedValue({ id: 'acc-api-key-face', status: 'pending_test' })
     const flow = mountedApiKeyCreateFlow()
+    flow.form.protocols = ['chat_completions', 'responses']
+    flow.form.testProtocol = 'responses'
     flow.form.protocolFace = 'responses'
     try {
       await flow.ctx.saveAccount()
       expect(createSpy).toHaveBeenCalledTimes(1)
       const payload = createSpy.mock.calls[0]?.[0] as unknown as Record<string, unknown>
-      expect(payload.protocolFace).toBe('responses')
+      expect(payload.protocols).toEqual(['chat_completions', 'responses'])
+      expect(payload.testProtocol).toBe('responses')
     } finally {
       createSpy.mockRestore()
     }

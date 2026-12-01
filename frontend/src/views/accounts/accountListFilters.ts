@@ -13,12 +13,11 @@ export function filterAccounts(input: {
   return input.accounts.filter((account) => {
     const normalizedName = normalizeKeyword(account.name)
     const keywordMatched = !keyword || normalizedName.includes(keyword)
-    const providerMatched = !input.filters.providerCode || input.filters.providerCode === 'all' || account.providerCode === input.filters.providerCode
     const statusMatched = input.filters.status.length === 0 || input.filters.status.some((status) => accountMatchesStatusFilter(account, status))
     const groupMatched = !input.filters.groupId || account.boundGroupId === input.filters.groupId
     const tagMatched = input.filters.tagIds.length === 0 || (account.tags ?? []).some((tag) => input.filters.tagIds.includes(tag.id))
     const systemAccountMatched = matchesSystemAccountFilter(account, input.filters.systemAccountId, input.isManagementView)
-    return keywordMatched && providerMatched && statusMatched && groupMatched && tagMatched && systemAccountMatched
+    return keywordMatched && statusMatched && groupMatched && tagMatched && systemAccountMatched
   })
 }
 
@@ -113,7 +112,6 @@ export function accountStatusFilterQuery(values: AccountStatusFilterValue[]): {
 
 export function countActiveAccountFilters(filters: AccountFilters, isManagementView: boolean, allSystemAccountsValue: string): number {
   return [
-    Boolean(filters.providerCode && filters.providerCode !== 'all'),
     filters.status.length > 0,
     Boolean(filters.groupId),
     filters.tagIds.length > 0,

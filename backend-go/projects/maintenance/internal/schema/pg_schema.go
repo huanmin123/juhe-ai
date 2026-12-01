@@ -497,9 +497,11 @@ type pgSeedProvider struct {
 	DefaultSupportedModelsJSON string
 }
 
-// pgSeedProviders 恰为设计 §1.1 的 10 个真实厂商；generic_http 连接不建
-// vendor 行（账户 vendor_code 为 NULL）。openai（通用兼容）与 hybrid（混合）
-// 两行随旧供应商维度删除，分组无供应商维度由 groups seed 收敛承担。
+// pgSeedProviders 为设计 §1.1 的 10 个真实厂商 + 2026-12-02 通用中转批的
+// generic 行；generic_http 旧通用连接器不建 vendor 行（账户 vendor_code 为
+// NULL），generic 是用户自填 Base URL 的通用中转账户身份，不是旧连接器。
+// openai（通用兼容）与 hybrid（混合）两行随旧供应商维度删除，分组无供应商
+// 维度由 groups seed 收敛承担。generic 无 vendor 默认支持模型。
 var pgSeedProviders = []pgSeedProvider{
 	{
 		ID:                         "gpt",
@@ -609,6 +611,17 @@ var pgSeedProviders = []pgSeedProvider{
 		Description:                "Kimi（月之暗面）官方供应商，支持 API Key 接入 OpenAI Chat/Responses 与 Anthropic Messages 两档",
 		Enabled:                    1,
 		DefaultSupportedModelsJSON: "[\"kimi-k3.1-pro\",\"kimi-k3.1-pro-highspeed\",\"kimi-k3\"]",
+	},
+	{
+		// 2026-12-02 通用中转批（《账户去供应商化与多协议支持》§2.3）：管理面
+		// 新建账户的缺省供应商。Base URL 与支持模型由用户填写，无 vendor 默认
+		// 支持模型（空数组）；revision 42 幂等种入存量库。
+		ID:                         "generic",
+		Code:                       "generic",
+		Name:                       "通用中转",
+		Description:                "通用中转供应商：用户自填 Base URL 与 API Key，按所选协议族（OpenAI / Anthropic / Gemini）承接对话与 OpenAI 兼容媒体能力",
+		Enabled:                    1,
+		DefaultSupportedModelsJSON: "[]",
 	},
 }
 

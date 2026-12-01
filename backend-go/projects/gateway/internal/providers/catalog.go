@@ -19,8 +19,8 @@ import (
 	"sort"
 	"strings"
 
-	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/mediapricing"
+	pricing "github.com/huanminabc/juhe-ai/backend-go-platform/usagepricing/billing"
 )
 
 // ModelPriceSet mirrors ProviderModelPriceSet.
@@ -178,6 +178,38 @@ func (s *Store) ListProviderModelsForRequest(ctx context.Context, providerCode s
 	if len(sourceCodes) == 0 {
 		return []ModelCatalogItem{}, nil
 	}
+	return s.listProviderModelsForSources(ctx, sourceCodes, includeInactive, includeUnpriced)
+}
+
+// ListGlobalCatalogModelsForRequest serves the provider-agnostic catalog view
+// used by 通用中转账户 (vendor `generic`) model discovery: every enabled real
+// vendor contributes rows. The generic vendor itself carries no catalog rows
+// and is excluded explicitly (its identity is an account connector, not a model
+// classification); domain filtering is the caller's responsibility because one
+// global account draft may target any of the six capability domains.
+func (s *Store) ListGlobalCatalogModelsForRequest(ctx context.Context, includeInactive, includeUnpriced bool) ([]ModelCatalogItem, error) {
+	sourceCodes, err := s.EnabledNonHybridProviderCodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	realCodes := make([]string, 0, len(sourceCodes))
+	for _, code := range sourceCodes {
+		if strings.EqualFold(strings.TrimSpace(code), "generic") {
+			continue
+		}
+		realCodes = append(realCodes, code)
+	}
+	if len(realCodes) == 0 {
+		return []ModelCatalogItem{}, nil
+	}
+	return s.listProviderModelsForSources(ctx, realCodes, includeInactive, includeUnpriced)
+}
+
+// listProviderModelsForSources is the shared read body of the provider-scoped
+// and global catalog listings: merged builtin/custom arms, capability
+// inheritance, availability filtering, release-date ordering and display
+// projection.
+func (s *Store) listProviderModelsForSources(ctx context.Context, sourceCodes []string, includeInactive, includeUnpriced bool) ([]ModelCatalogItem, error) {
 	builtIn, err := s.listBuiltInCatalogModels(ctx, sourceCodes, includeInactive)
 	if err != nil {
 		return nil, err

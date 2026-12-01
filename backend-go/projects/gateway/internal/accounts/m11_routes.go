@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"strings"
 
+	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
+
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
@@ -352,6 +354,13 @@ func (d *Deps) modelCatalogRefresh(selfOnly bool) http.HandlerFunc {
 			kernel.WriteBadRequest(w, "模型目录同步参数无效")
 			return
 		}
+		// 通用中转账户的目录同步按能力域过滤全局目录；缺省域为 chat 保持
+		// 既有厂商草稿行为。显式提交未知域按参数无效拒绝，不静默回退。
+		capabilityDomain := strings.TrimSpace(textString(accountInput["capabilityDomain"]))
+		if capabilityDomain != "" && !capabilitydomain.Domain(capabilityDomain).Valid() {
+			kernel.WriteBadRequest(w, "模型目录同步参数无效")
+			return
+		}
 		draft, err := d.Store.prepareBalanceDraft(r.Context(), accountInput, d.m11Scope(r, selfOnly))
 		if err != nil {
 			kernel.WriteBadRequest(w, pipelineErrorMessage(err, "获取上游模型目录失败"))
@@ -366,6 +375,7 @@ func (d *Deps) modelCatalogRefresh(selfOnly bool) http.HandlerFunc {
 			ProviderCode:      draft.providerCode,
 			ProviderProfileID: draft.providerProfile.id,
 			ProtocolCode:      draft.providerProfile.protocolCode,
+			CapabilityDomain:  capabilityDomain,
 			Credentials:       draft.credentials,
 			ProxyProfileID:    draft.proxyProfileID,
 			HealthCheckModel:  draft.healthCheckModel,

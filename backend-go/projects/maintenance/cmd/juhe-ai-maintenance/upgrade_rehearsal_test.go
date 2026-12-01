@@ -91,7 +91,7 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 	// len(registeredSteps)，空库上目标态判据式步骤（违规计数类）空真满足归
 	// adopt，其余 pending；两列表必须恰好不重不漏覆盖全部步骤 ID。
 	total := len(dryReport.Plan.Pending) + len(dryReport.Plan.Adopt)
-	if total != 27 {
+	if total != 28 {
 		t.Fatalf("fresh dry-run 步骤总数不符: pending=%d adopt=%d 合计=%d destructive=%d",
 			len(dryReport.Plan.Pending), len(dryReport.Plan.Adopt), total, dryReport.Plan.DestructiveDDLStatements)
 	}
@@ -108,7 +108,7 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 		}
 	}
 	if len(seen) != 27 {
-		t.Fatalf("步骤 ID 去重后 %d 个，want 27（rev7 已随 AI 问答退役删除；rev13 为 T91-3 schedulable 归一；rev20 为跨协议入口映射退役；rev22 为高并发分组退役；rev23 为 usage shard 目录退役；rev25 为单 IP 并发限制迁移；rev28 为授权接收方确认与来源治理迁移；rev29 为向量/重排拆分升级；rev30 为五域声明退役清洗；rev31 为授权治理简化；rev32 为团队历史成员退役；rev33 为授权归还退役；rev37/38 为连接器自由模型名与账户 schema 收敛；rev39 为账户类型维度与 OAuth 列退役；rev40 为账户协议面锁定加法列；rev41 为账户协议单选）", len(seen))
+		t.Fatalf("步骤 ID 去重后 %d 个，want 28（rev7 已随 AI 问答退役删除；rev13 为 T91-3 schedulable 归一；rev20 为跨协议入口映射退役；rev22 为高并发分组退役；rev23 为 usage shard 目录退役；rev25 为单 IP 并发限制迁移；rev28 为授权接收方确认与来源治理迁移；rev29 为向量/重排拆分升级；rev30 为五域声明退役清洗；rev31 为授权治理简化；rev32 为团队历史成员退役；rev33 为授权归还退役；rev37/38 为连接器自由模型名与账户 schema 收敛；rev39 为账户类型维度与 OAuth 列退役；rev40 为账户协议面锁定加法列；rev41 为账户协议单选；rev42 为通用中转 vendor 幂等种子）", len(seen))
 	}
 	for _, item := range dryReport.Plan.Pending {
 		t.Logf("pending rev=%d %s", item.Revision, item.StepID)

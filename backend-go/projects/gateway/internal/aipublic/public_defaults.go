@@ -106,8 +106,8 @@ func publicFamilyForProfile(vendorCode, profileID string) (string, error) {
 }
 
 // publicDriverForVendor 映射 vendor → connection_driver_code（registry 身份表，
-// 设计 §1）。十家真实厂商的 driver 与 vendor 同名；未注册 vendor 返回空串由
-// 调用方拒绝。
+// 设计 §1）。十家真实厂商与 generic 的 driver 与 vendor 同名；未注册 vendor
+// 返回空串由调用方拒绝。
 func publicDriverForVendor(vendorCode string) string {
 	switch vendorCode {
 	case contracts.VendorGPT:
@@ -130,6 +130,10 @@ func publicDriverForVendor(vendorCode string) string {
 		return contracts.DriverQwen
 	case contracts.VendorMoonshot:
 		return contracts.DriverMoonshot
+	// 2026-12-02 通用中转批：公开 API 可显式传 providerCode=generic（多协议仅
+	// 管理面，公开面仍是单 protocolFace）。
+	case contracts.VendorGeneric:
+		return contracts.DriverGeneric
 	default:
 		return ""
 	}

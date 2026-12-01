@@ -214,7 +214,7 @@ Kimi Responses 与 OpenAI Responses 存在明确差异：
 
 - `providerIcons.ts` 已内置 `moonshot`（Kimi）图标；本次把该 code 与后端 `vendor_code` 对齐并改用 `MOONSHOT_PROVIDER_CODE` 常量，不新增图标资产、不引入网络请求。
 - `providerProtocol.ts` 增加 `MOONSHOT_PROVIDER_CODE='moonshot'` 与两条 profile 常量；供应商显示名「Kimi」。
-- 账户表单：供应商卡片选中 Kimi 后按协议单选（OpenAI / Anthropic 两项）、凭据 `api_key`、默认 Base URL、默认检查模型；不再出现 endpoint mode、connection preset 或健康检查连接选择。
+- 账户表单：2026-12-02 去供应商化后管理面新建账户统一为通用中转表单，不再从供应商卡片选择 Kimi；存量 Kimi 厂商账户（或公开 API 显式 `providerCode=moonshot`）仍按协议面单选（OpenAI / Anthropic 两项）、凭据 `api_key`、默认 Base URL、默认检查模型，编辑只允许在当前 preset 声明面内增减；表单不出现 endpoint mode、connection preset 或健康检查连接选择。
 - 模型目录/广场：chat 分类、`low/high/max` reasoning 档位、视觉输入标注。
 - 帮助文档与渲染产物同步更新。
 

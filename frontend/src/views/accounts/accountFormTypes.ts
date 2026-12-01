@@ -29,9 +29,20 @@ export interface AccountFormModel {
   /** 协议族单选（openai/anthropic/gemini/media）；端点形态自动派生。 */
   protocolFamily: AccountProtocolFamily
   /**
-   * 账户协议（chat_completions/responses/messages/generate_content）：一个账户恰好
-   * 一个协议，chat 域必填（2026-12-01 用户裁决，无「全部面」）。仅创建载荷提交，
-   * 编辑不可变，PATCH 永不携带；非 chat 域表单取域名，保存载荷不提交。
+   * 支持协议集合（2026-12-02 账户去供应商化与多协议支持）：chat 域为
+   * chat_completions/responses/messages/generate_content 的非空子集（通用账户
+   * 可跨协议族，厂商账户限当前 preset 声明面）；五域固定为域名。创建与 PATCH
+   * 均提交（PATCH 仅在实际变化时进入差量）。
+   */
+  protocols: string[]
+  /**
+   * 测试协议：必须 ∈ protocols，决定 accounts.protocol_face、健康检查形态、
+   * 探针连接与手动测试；创建与 PATCH 均提交。
+   */
+  testProtocol: string
+  /**
+   * 账户协议只读镜像（= testProtocol，兼容既有展示层：编辑标题徽章、列表身份
+   * 文案）。表单编辑写入 protocols/testProtocol 后同步本字段，不再单独提交。
    */
   protocolFace: string
   groupId?: string
@@ -102,7 +113,6 @@ export type AccountStatusFilterValue = AccountStatus
 
 export interface AccountFilters {
   keyword: string
-  providerCode: string
   groupId: string
   group?: GroupSelection
   tagIds: string[]

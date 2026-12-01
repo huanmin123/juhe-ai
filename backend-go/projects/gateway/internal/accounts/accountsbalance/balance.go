@@ -533,7 +533,11 @@ type ModelCatalogDiscoveryInput struct {
 	ProviderProfileID string
 	// ProtocolCode is the provider protocol profile protocol the upstream
 	// models request rides (openai / anthropic / gemini path + header shape).
-	ProtocolCode     string
+	ProtocolCode string
+	// CapabilityDomain is the draft account capability domain (six-value
+	// vocabulary). 通用中转账户的本地目录对齐按域过滤全局目录；厂商账户仅作
+	// 上下文透传（其目录天然按 vendor 收窄）。
+	CapabilityDomain string
 	Credentials      accountscore.Credentials
 	ProxyProfileID   *string
 	HealthCheckModel string

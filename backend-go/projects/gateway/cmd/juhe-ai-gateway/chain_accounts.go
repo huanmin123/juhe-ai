@@ -35,6 +35,7 @@ import (
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 
+	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
@@ -581,6 +582,10 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 		if err != nil {
 			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
 		}
+		protocolConnections, err := s.loadProtocolConnectionsByAccountIds(ctx, resourceIDs)
+		if err != nil {
+			return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
+		}
 		proxyProfileIDs := make([]string, 0, len(batch))
 		poolAccountIDs := make([]string, 0, len(batch))
 		for _, item := range batch {
@@ -613,6 +618,7 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 				modelMappings:      modelMappings,
 				apiKeyRuntimeState: apiKeyRuntimeStates,
 				connectionModes:    connectionModes,
+				protocolConnections: protocolConnections,
 			})
 			if err != nil {
 				return gatewayruntimecache.OpenAIAccountsForGroupResult{}, err
@@ -1991,6 +1997,67 @@ func (s *chainAccountsSelector) loadConnectionEndpointModesByAccountIds(ctx cont
 		if mode.Valid && mode.String != "" {
 			result[accountID] = append(result[accountID], mode.String)
 		}
+	}
+	return result, rows.Err()
+}
+
+// loadProtocolConnectionsByAccountIds 按模型事实主体 ID 集装载通用中转账户的
+// 全部启用连接事实（每协议族一条）：key = 协议族（openai/anthropic/gemini）。
+// 十家厂商账户在派发面不使用该表（none-generic 账户返回 nil）。连接 base_url
+// 与 endpoint modes 一并带出，供请求级协议族覆写使用（计划 §6.1）。
+func (s *chainAccountsSelector) loadProtocolConnectionsByAccountIds(ctx context.Context, accountIDs []string) (map[string]map[string]gatewayruntimecache.AccountProtocolConnection, error) {
+	result := map[string]map[string]gatewayruntimecache.AccountProtocolConnection{}
+	ids := uniqueNonEmpty(accountIDs)
+	if len(ids) == 0 {
+		return result, nil
+	}
+	placeholders := strings.TrimRight(strings.Repeat("?, ", len(ids)), ", ")
+	query := fmt.Sprintf(`SELECT c.account_id, c.connection_preset_code, c.base_url, m.endpoint_mode
+		FROM %s c
+		LEFT JOIN %s m ON m.connection_id = c.id
+		WHERE c.enabled = 1 AND c.account_id IN (%s)
+		ORDER BY c.account_id ASC, c.id ASC, m.endpoint_mode ASC`,
+		s.table("account_connections"), s.table("account_endpoint_modes"), placeholders)
+	rows, err := s.db.QueryContext(ctx, s.bind(query), rowsArgs(ids)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var accountID, preset, baseURL string
+		var mode sql.NullString
+		if err := rows.Scan(&accountID, &preset, &baseURL, &mode); err != nil {
+			return nil, err
+		}
+		family, ok := contracts.ProtocolFamilyForPreset(preset)
+		if !ok {
+			continue
+		}
+		if result[accountID] == nil {
+			result[accountID] = map[string]gatewayruntimecache.AccountProtocolConnection{}
+		}
+		connection := result[accountID][family]
+		if connection.Preset == "" {
+			connection.Preset = preset
+			connection.BaseURL = strings.TrimSpace(baseURL)
+			if profileID, ok := contracts.PresetProfileID(preset); ok {
+				connection.ProviderProtocolProfileID = profileID
+			}
+			if surface, ok := contracts.PresetProtocolSurface(preset); ok {
+				switch surface {
+				case contracts.SurfaceAnthropicV1:
+					connection.ProtocolCode, connection.ProtocolVersion = "anthropic", "v1"
+				case contracts.SurfaceGeminiV1Beta:
+					connection.ProtocolCode, connection.ProtocolVersion = "gemini", "v1beta"
+				default:
+					connection.ProtocolCode, connection.ProtocolVersion = "openai", "v1"
+				}
+			}
+		}
+		if mode.Valid && strings.TrimSpace(mode.String) != "" {
+			connection.EndpointModes = append(connection.EndpointModes, mode.String)
+		}
+		result[accountID][family] = connection
 	}
 	return result, rows.Err()
 }

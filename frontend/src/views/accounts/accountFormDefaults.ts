@@ -32,16 +32,27 @@ export function defaultAccountForm(
   const providerList = providers
   const resolvedProviderCode = providerCode || preferredDefaultProviderCode(providerList)
   const provider = providerList.find((item) => item.code === resolvedProviderCode)
-  const profile = provider?.protocolProfiles.find((item) => item.id === (providerProtocolProfileId || provider.defaultProtocolProfileId))
-    ?? provider?.protocolProfiles.find((item) => protocolFamily && item.protocolFamily === protocolFamily)
-    ?? provider?.protocolProfiles.find((item) => item.enabled)
-    ?? provider?.protocolProfiles[0]
+  // 2026-12-02 账户去供应商化：管理面新建默认落到通用中转（generic），对话域
+  // 默认支持协议 = Chat Completions，连接档案取 generic_openai_v1；五域由
+  // （唯一）generic_openai_v1 承接。显式 providerCode（公开 API/克隆/厂商编辑）
+  // 保持原档案解析顺序。
+  const genericChatDefault = resolvedProviderCode === 'generic' && (!protocolFamily || protocolFamily === 'openai')
+  const profile = genericChatDefault
+    ? provider?.protocolProfiles.find((item) => item.presetCode === 'generic_openai_v1')
+      ?? provider?.protocolProfiles.find((item) => item.enabled)
+      ?? provider?.protocolProfiles[0]
+    : provider?.protocolProfiles.find((item) => item.id === (providerProtocolProfileId || provider.defaultProtocolProfileId))
+      ?? provider?.protocolProfiles.find((item) => protocolFamily && item.protocolFamily === protocolFamily)
+      ?? provider?.protocolProfiles.find((item) => item.enabled)
+      ?? provider?.protocolProfiles[0]
   const resolvedFamily: AccountProtocolFamily | '' = protocolFamily || profile?.protocolFamily || ''
   const clientCompatibility = defaultAccountClientCompatibility(resolvedProviderCode, providerList, profile?.id)
   const supportedModels: AccountFormModel['supportedModels'] = []
   // 一个账户恰好一个协议：表单 mode 集 = 默认协议的能力集（与后端
   // ProtocolFaceModes 同源），映射预校验 / 检查形态 / 草稿测试据此运行。
-  const protocolFace = profile?.protocolFaces?.[0]?.code ?? ''
+  const protocolFace = genericChatDefault
+    ? 'chat_completions'
+    : (profile?.protocolFaces?.[0]?.code ?? '')
   const supportedEndpointModes = accountProtocolFaceModes({
     profile,
     face: protocolFace,
@@ -57,6 +68,10 @@ export function defaultAccountForm(
     // Chat Completions 在前），用户可在下拉改选同档案的其他面；不存在
     // 「全部面」（2026-12-01 用户裁决）。非 chat 域档案无面声明，落空串。
     protocolFace,
+    // 支持协议默认 = 当前协议（chat 域默认 Chat Completions；厂商单面档案即该
+    // 面）。五域由 AccountEditModal 的域同步改写为域名。
+    protocols: protocolFace ? [protocolFace] : [],
+    testProtocol: protocolFace,
     groupId: undefined,
     group: undefined,
     apiKey: '',

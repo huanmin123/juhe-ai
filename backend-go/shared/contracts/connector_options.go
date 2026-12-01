@@ -158,6 +158,9 @@ var connectorVendorDisplayNames = map[string]string{
 	VendorVolcengine: "火山方舟",
 	VendorQwen:       "通义百炼",
 	VendorMoonshot:   "Kimi",
+	// 2026-12-02 通用中转批：管理面新建账户缺省供应商，供应商只作为模型
+	// 广场的模型分类。
+	VendorGeneric: "通用中转",
 }
 
 // connectorDefaultPresetByVendor 是每个 vendor 的新建默认协议档案（preset）。
@@ -180,6 +183,9 @@ var connectorDefaultPresetByVendor = map[string]string{
 	VendorVolcengine: PresetVolcengineArk,
 	VendorQwen:       PresetQwenDashScope,
 	VendorMoonshot:   PresetMoonshotOpenAIV1,
+	// 2026-12-02 通用中转批：generic 缺省走 OpenAI 兼容档（chat 表单默认
+	// Chat Completions）。
+	VendorGeneric: PresetGenericOpenAIV1,
 }
 
 // validateConnectorDefaultPresets 在包初始化时校验默认档案表：每个存在连接
@@ -247,6 +253,10 @@ var connectorPresetDisplayNames = map[string]string{
 	PresetQwenAnthropicV1:        "Messages",
 	PresetMoonshotOpenAIV1:       "Chat Completions / Responses",
 	PresetMoonshotAnthropicV1:    "Messages",
+	// 2026-12-02 通用中转批：档案名只描述协议面，不出现「通用」之外的平台名。
+	PresetGenericOpenAIV1:     "Chat Completions / Responses",
+	PresetGenericAnthropicV1:  "Messages",
+	PresetGenericGeminiV1Beta: "Gemini GenerateContent",
 }
 
 // ---------------------------------------------------------------------------
@@ -395,6 +405,17 @@ var connectorVendorDomainDefaults = map[string]map[string]connectorDomainDefault
 		DomainVideo:     noVendorDefault("官方文档索引无视频生成对应 API"),
 		DomainAudio:     noVendorDefault("官方文档索引无音频对应 API"),
 		DomainImage:     noVendorDefault("官方文档索引无图像生成对应 API"),
+	},
+	// 2026-12-02 通用中转批：generic 没有内置模型清单与 vendor 默认支持项，
+	// 六域全部显式 no_default（账户创建由用户填写支持模型；上游模型同步按
+	// 域目录匹配候选，不自动写入未知名称）。
+	VendorGeneric: {
+		DomainChat:      noVendorDefault("通用中转账户无内置默认模型，由用户填写支持模型"),
+		DomainEmbedding: noVendorDefault("通用中转账户无内置默认模型，由用户填写支持模型"),
+		DomainRerank:    noVendorDefault("通用中转账户无内置默认模型，由用户填写支持模型"),
+		DomainVideo:     noVendorDefault("通用中转账户无内置默认模型，由用户填写支持模型"),
+		DomainAudio:     noVendorDefault("通用中转账户无内置默认模型，由用户填写支持模型"),
+		DomainImage:     noVendorDefault("通用中转账户无内置默认模型，由用户填写支持模型"),
 	},
 }
 

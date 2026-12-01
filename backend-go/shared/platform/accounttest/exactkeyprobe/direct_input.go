@@ -457,6 +457,15 @@ func isSupportedDirectProfile(profile, provider, mode string) bool {
 		return provider == "moonshot" && (mode == "messages_json" || mode == "messages_sse")
 	case "profile_gemini_native_v1beta":
 		return provider == "gemini" && geminiProfileMode(mode)
+	// 通用中转 3 档（2026-12-02 账户去供应商化与多协议支持）：provider 轴取
+	// vendor_code = generic；测试协议决定探针形态——OpenAI 面 chat/responses、
+	// Anthropic 面 messages、Gemini 面 generate_content/interactions。
+	case "profile_generic_openai_v1":
+		return provider == "generic" && openAIChatOrResponseMode(mode, false)
+	case "profile_generic_anthropic_v1":
+		return provider == "generic" && (mode == "messages_json" || mode == "messages_sse")
+	case "profile_generic_gemini_v1beta":
+		return provider == "generic" && geminiProfileMode(mode)
 	default:
 		return false
 	}

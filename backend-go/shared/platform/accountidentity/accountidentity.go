@@ -12,6 +12,10 @@
 //
 // 本包只生成 SQL 文本片段（表达式为包内固定字面量拼接，无注入面）；调用方
 // 负责把片段放进自己的投影/谓词并扫描。
+//
+// 2026-12-02 起（账户去供应商化与多协议支持）：通用账户可有多条连接（每个
+// 协议族一条），账户级派生协议 = **测试协议**所属连接的 surface；连接选择
+// 顺序为 health_check_connection_id 优先、其次 id 升序，与检查三件套同源。
 package accountidentity
 
 // connectionsTable 是派生子查询读取的连接表（juhe_business 唯一业务 schema，
@@ -83,9 +87,22 @@ func SurfaceProtocolVersionCaseExpr(connAlias string) string {
 // revision 38 收口批补漏（T246 夹具清扫验证发现）：noRowFallback 按派生域取
 // 值——protocol_code 回落 'openai'、protocol_version 回落 'v1'（与两 SQL 的
 // doc 契约一致）；此前 version 表达式误用同一 'openai' 兜底。
+//
+// 2026-12-02 账户去供应商化批：连接选择顺序改为「health_check_connection_id
+// 指向的连接优先，其次 id 升序」。多协议通用账户每个协议族一条连接，账户级
+// 派生协议必须与检查三件套（health_check_connection_id / endpoint_mode /
+// model）同源，否则 J1/J3b 会以「protocol_code 与 profile 不一致」fail closed，
+// accountprobe 还会选错认证头。health_check_connection_id 是账户列而非连接
+// 列：授权实例行该列为 NULL（读面投影来源账户），因此这里对 effectiveAccountID
+// 再取一次账户行的健康连接 id，保持本函数签名不变、对资源账户与授权实例同一
+// 语义；无健康连接（存量异常行）时比较恒假，退化为 id 升序，与改造前一致。
 func surfaceFallback(selectExpr, effectiveAccountIDExpr, noRowFallback string) string {
+	healthCheckConnectionIDExpr := "(SELECT identity_account.health_check_connection_id" +
+		" FROM juhe_business.accounts identity_account" +
+		" WHERE identity_account.id = " + effectiveAccountIDExpr + ")"
 	return "COALESCE((SELECT " + selectExpr +
 		" FROM " + connectionsTable + " " + connAlias +
 		" WHERE " + connAlias + ".account_id = " + effectiveAccountIDExpr +
-		" ORDER BY " + connAlias + ".id ASC LIMIT 1), '" + noRowFallback + "')"
+		" ORDER BY (" + connAlias + ".id = COALESCE(" + healthCheckConnectionIDExpr + ", '')) DESC, " +
+		connAlias + ".id ASC LIMIT 1), '" + noRowFallback + "')"
 }

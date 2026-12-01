@@ -331,6 +331,10 @@ func isAccountAPIKeyPoolIsolationEnabled(providerCode, connectionDriverCode, pro
 func isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
 	_ = connectionDriverCode
 	normalized := normalizeProviderToken(providerCode)
+	// 通用中转账户（vendor=generic）不自动启用厂商专属 Key 池能力（计划 §6.4）。
+	if normalized == "generic" {
+		return false
+	}
 	switch normalized {
 	case gptVendorCode, xaiProviderCode, deepSeekProviderCode, glmProviderCode,
 		geminiProviderCode, anthropicProviderCode, moonshotProviderCode:

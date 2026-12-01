@@ -26,7 +26,7 @@
         class="page-empty-card"
         :description="hasActiveFilters
           ? '没有匹配的账户。请调整或重置筛选条件。'
-          : '还没有账户。点击「添加账户」，再选择供应商和协议。'"
+          : '还没有账户。点击「添加账户」直接开始配置。'"
       />
     </template>
     <template #bodyCell="{ column, record }">
@@ -40,7 +40,6 @@
         :group-name="groupName"
         :menu-items="menuItems"
         :priority-editing="editingPriorityAccountId === record.id"
-        :provider-name="providerName"
         :proxy="proxy"
         :save-concurrency="saveConcurrency"
         :save-priority="savePriority"
@@ -74,7 +73,6 @@
         :is-management-view="isManagementView"
         :menu-items="menuItems(record)"
         :priority-editing="editingPriorityAccountId === record.id"
-        :provider-name="record.providerName || providerName(record.providerCode)"
         :proxy="proxy(record.proxyProfileId)"
         :concurrency-editing="editingConcurrencyAccountId === record.id"
         :save-concurrency="saveConcurrency"
@@ -131,7 +129,6 @@ defineProps<{
   mobileAccounts: AccountListItem[]
   mobileHasMore: boolean
   pagination: Record<string, unknown>
-  providerName: (providerCode?: string) => string
   proxy: (proxyProfileId?: string) => ProxyProfileOptionSummary | undefined
   refreshing: boolean
   rowSelection: Record<string, unknown>

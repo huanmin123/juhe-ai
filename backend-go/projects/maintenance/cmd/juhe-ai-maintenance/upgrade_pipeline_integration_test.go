@@ -39,7 +39,7 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		return upgradeSteps(td.DSN, testSecret)
 	}
 
-	// 1) 空库 dry-run：blocked/3，pending 应为 15 步（注册表 27 步）。干跑在
+	// 1) 空库 dry-run：blocked/3，pending 应为 15 步（注册表 28 步）。干跑在
 	// bootstrap 之前求值，只有不依赖业务表存在的谓词在空库即为真，共 12 步
 	// fresh-adopt：rev6 merge 空库无行、rev10 studio 无遗留、rev11 退役监控
 	// 表不存在、rev12 无系统账户即满足、rev13 空库无 active+schedulable=0
@@ -56,19 +56,21 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 	// 终态）、rev40（bootstrap 前 accounts 表缺席，protocol_face 列/约束
 	// 待加法相建表后满足）。执行期 bootstrap 建出 rev38 形状后，
 	// rev31/32/33/37/38 转为 satisfied 并补写 adopted 记账，rev40 由建表内联
-	// 列/约束满足同样 adopt；rev41 由建表 NOT NULL 列与九值约束满足 adopt。
+	// 列/约束满足同样 adopt；rev41 由建表 NOT NULL 列与九值约束满足 adopt；
+	// rev42 为 generic vendor 种子，空库建表后由种子/步骤补种，dry-run 阶段
+	// 尚未执行种子，计为 pending。
 	// revision 7 chat-account-only-binding 已
 	// 随 AI 问答退役删除，revision 序列 6 后直接 8。
 	out := upgradepipeline.Run(context.Background(), newOpts(true, false, false), steps())
 	if out.ExitCode != upgradepipeline.ExitNeedsHuman || out.Report == nil || out.Report.Result != upgradepipeline.ResultBlocked {
 		t.Fatalf("dry-run 应 blocked/3，got code=%d result=%v", out.ExitCode, reportResult(out.Report))
 	}
-	if len(out.Report.Plan.Pending) != 15 {
+	if len(out.Report.Plan.Pending) != 16 {
 		pendingIDs := make([]string, 0, len(out.Report.Plan.Pending))
 		for _, step := range out.Report.Plan.Pending {
 			pendingIDs = append(pendingIDs, step.StepID)
 		}
-		t.Fatalf("空库 pending 步骤数 = %d, want 15（27 步中 12 步空库即 satisfied；含 rev31/33 授权治理、rev37/38 形状收敛、rev39 账户类型维度退役与 rev40 协议面锁定）：%v", len(out.Report.Plan.Pending), pendingIDs)
+		t.Fatalf("空库 pending 步骤数 = %d, want 16（28 步中 12 步空库即 satisfied；含 rev31/33 授权治理、rev37/38 形状收敛、rev39 账户类型维度退役、rev40 协议面锁定与 rev42 通用中转种子）：%v", len(out.Report.Plan.Pending), pendingIDs)
 	}
 
 	// 2) 缺确认：exit 2。
@@ -89,8 +91,8 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 			reportResult(out.Report), reportPostflightOK(out.Report), payload)
 	}
 
-	// 4) 账本：27 行全 applied（rev7 chat-account-only-binding 已随退役删除，
-	// 注册表 27 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
+	// 4) 账本：28 行全 applied（rev7 chat-account-only-binding 已随退役删除，
+	// 注册表 28 步，含 rev22 高并发分组退役、rev23 usage shard 目录退役、
 	// rev25 单 IP 并发限制迁移、rev28..33 授权治理批、rev39 账户类型维度
 	// 退役、rev40 协议面锁定与 rev41 账户协议单选；fresh-adopt 步骤由管线
 	// 补写 adopted 记账行，状态同为 applied）；schema_state 完成态 revision =
@@ -102,8 +104,8 @@ func TestUpgradeFreshDatabasePipeline(t *testing.T) {
 		`SELECT count(*) FROM juhe_business.schema_migrations WHERE status = 'applied'`).Scan(&applied); err != nil {
 		t.Fatalf("读账本失败: %v", err)
 	}
-	if applied != 27 {
-		t.Fatalf("applied 行数 = %d, want 27", applied)
+	if applied != 28 {
+		t.Fatalf("applied 行数 = %d, want 28", applied)
 	}
 	var stateRevision, stateMinReadable int64
 	if err := db.QueryRowContext(context.Background(),

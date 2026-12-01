@@ -15,8 +15,10 @@ import (
 // J1 候选面还需要额外覆盖 volcengine_ark / qwen_dashscope；2026-12-01 官方
 // 文档放宽批再追加 5 个对话档（anthropic_openai_v1、qwen_anthropic_v1、
 // volcengine_anthropic_v1、minimax_openai_v1、minimax_anthropic_v1）——
-// preset→profile 的档案映射只在 shared/contracts registry 维护，这里只登记
-// target preset。
+// 2026-12-02 账户去供应商化批再追加 3 个通用中转档（generic_openai_v1 /
+// generic_anthropic_v1 / generic_gemini_v1beta；多协议通用账户的测试协议
+// 连接按族取对应档）。preset→profile 的档案映射只在 shared/contracts registry
+// 维护，这里只登记 target preset。
 var directInputPresetAdditions = []string{
 	contracts.PresetVolcengineArk,
 	contracts.PresetQwenDashScope,
@@ -25,10 +27,13 @@ var directInputPresetAdditions = []string{
 	contracts.PresetVolcengineAnthropicV1,
 	contracts.PresetMiniMaxOpenAIV1,
 	contracts.PresetMiniMaxAnthropicV1,
+	contracts.PresetGenericOpenAIV1,
+	contracts.PresetGenericAnthropicV1,
+	contracts.PresetGenericGeminiV1Beta,
 }
 
 // directInputProfileIDForPreset 是 J1 候选行的 preset→profile 派生入口：
-// J1 扩展 target 优先，其余回落共享 10 个对话 preset；未知 preset 返回
+// J1 扩展 target 优先，其余回落共享对话 preset；未知 preset 返回
 // false，由 exactkeyprobe 的 profile 门禁 fail closed。
 func directInputProfileIDForPreset(preset string) (string, bool) {
 	trimmed := strings.TrimSpace(preset)

@@ -19,6 +19,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
+	"sort"
 	"strings"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
@@ -159,14 +161,343 @@ func resolveCreateConnection(domain, driver, protocolFamily, protocolFace, baseU
 	return resolvedConnection{preset: preset, surface: surface, baseURL: trimmedBaseURL, modes: modes, enabled: true, protocolFace: face}, nil
 }
 
+// genericFamilyOrder 是通用中转账户连接的固定写入顺序（协议族）：同一账户
+// 每族一条连接，顺序稳定使读面与测试输出可复现。
+var genericFamilyOrder = []string{
+	contracts.ProtocolFamilyOpenAI,
+	contracts.ProtocolFamilyAnthropic,
+	contracts.ProtocolFamilyGemini,
+}
+
+// normalizeChatProtocolSelection 校验并去重 chat 支持协议集合：每个值必须是
+// 4 个协议面之一，空值忽略；去重后为空返回 400「请选择至少一个支持协议」。
+func normalizeChatProtocolSelection(values []string) ([]string, error) {
+	selected := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		face := strings.ToLower(strings.TrimSpace(value))
+		if face == "" {
+			continue
+		}
+		if !contracts.IsProtocolFace(face) || contracts.ProtocolFamilyForFace(face) == "" {
+			return nil, &ValidationError{Message: "协议无效：" + face}
+		}
+		if seen[face] {
+			continue
+		}
+		seen[face] = true
+		selected = append(selected, face)
+	}
+	if len(selected) == 0 {
+		return nil, &ValidationError{Message: "请选择至少一个支持协议"}
+	}
+	return selected, nil
+}
+
+// chatTestProtocolHealthCheckMode 返回测试协议的默认健康检查形态：Chat /
+// Responses / Messages 取面 SSE 形态；Gemini GenerateContent 取非流式
+// generate_content_json（计划 §3：与 registry 面能力集一致）。
+func chatTestProtocolHealthCheckMode(face string) string {
+	if face == contracts.ProtocolFaceGenerateContent {
+		return contracts.ModeGenerateContentJSON
+	}
+	return contracts.ProtocolFaceSSEMode(face)
+}
+
+// normalizeGenericSiteRoot 归一通用中转账户的站点根：必须是绝对 http/https
+// URL；末尾 /v1 或 /v1beta 属于版本根，写入时剥除，读面再按协议族派生。用户
+// 只维护一个站点根，连接版本根由写面派生（计划 §2.1）。
+func normalizeGenericSiteRoot(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", &ValidationError{Message: "通用中转账户必须填写 Base URL"}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", &ValidationError{Message: "Base URL 必须是有效的 http/https 地址"}
+	}
+	root := strings.TrimRight(trimmed, "/")
+	for _, suffix := range []string{"/v1beta", "/v1"} {
+		if strings.HasSuffix(root, suffix) {
+			root = strings.TrimSuffix(root, suffix)
+			break
+		}
+	}
+	if root == "" {
+		return "", &ValidationError{Message: "Base URL 必须是有效的 http/https 地址"}
+	}
+	return strings.TrimRight(root, "/"), nil
+}
+
+// deriveGenericConnectionBaseURL 按协议族派生连接版本根：OpenAI / Anthropic
+// 族（含五域媒体）→ 站点根 + /v1，Gemini 原生族 → 站点根 + /v1beta。
+func deriveGenericConnectionBaseURL(siteRoot, family string) string {
+	return contracts.DeriveGenericConnectionBaseURL(siteRoot, family)
+}
+
+// genericSiteRootFromConnectionBaseURL 是派生逆运算（读面回显站点根）：
+// 连接版本根去掉末尾 /v1beta 或 /v1。非 generic 账户不调用。
+func genericSiteRootFromConnectionBaseURL(baseURL string) string {
+	return contracts.GenericSiteRootFromConnectionBaseURL(baseURL)
+}
+
+// createConnectionPlan 是创建链解析后的连接事实：一个通用账户每协议族一条
+// 连接；十家厂商账户恒一条。testProtocol 是账户级测试协议（chat 域协议面 /
+// 五域域名），healthConnection 是测试协议所属协议族的连接（健康检查三件套
+// 的 preset 来源）。
+type createConnectionPlan struct {
+	connections      []resolvedConnection
+	testProtocol     string
+	healthConnection resolvedConnection
+	// siteRoot 是通用中转账户用户填写的站点根（凭据影子 base_url 与读面回显
+	// 口径）；十家厂商账户为空串（凭据影子 = 唯一连接版本根）。
+	siteRoot string
+}
+
+// credentialBaseURL 返回凭据影子 base_url：通用账户统一写站点根（连接行各自
+// 持有派生版本根），厂商账户写唯一连接版本根。
+func (p createConnectionPlan) credentialBaseURL() string {
+	if p.siteRoot != "" {
+		return p.siteRoot
+	}
+	return p.healthConnection.baseURL
+}
+
+// resolveCreateConnections 解析创建链连接集合：
+//   - 五域：单连接（通用账户固定 generic_openai_v1、Base URL = 站点根 + /v1）；
+//     protocol_face = 域名。
+//   - chat + 通用账户：protocols 缺省 [chat_completions]，按协议族分组，每族
+//     一条连接，modes = 该族所选面 ProtocolFaceModes 并集；Base URL 共用站点根
+//     并按族派生。
+//   - chat + 十家厂商：无 protocols / protocolFace 时沿用单协议解析；提交
+//     protocols 时仅允许同一协议族（跨族 400），连接仍为单条、modes 为所选面
+//     并集。
+func resolveCreateConnections(domain, driver, protocolFamily string, protocols []string, legacyFace, testProtocol, baseURL string) (createConnectionPlan, error) {
+	if domain != contracts.DomainChat {
+		face := domain
+		if driver == contracts.VendorGeneric {
+			siteRoot, err := normalizeGenericSiteRoot(baseURL)
+			if err != nil {
+				return createConnectionPlan{}, err
+			}
+			connection, err := resolveCreateConnection(domain, driver, protocolFamily, face,
+				deriveGenericConnectionBaseURL(siteRoot, contracts.ProtocolFamilyOpenAI))
+			if err != nil {
+				return createConnectionPlan{}, err
+			}
+			return createConnectionPlan{
+				connections:      []resolvedConnection{connection},
+				testProtocol:     face,
+				healthConnection: connection,
+				siteRoot:         siteRoot,
+			}, nil
+		}
+		connection, err := resolveCreateConnection(domain, driver, protocolFamily, face, baseURL)
+		if err != nil {
+			return createConnectionPlan{}, err
+		}
+		return createConnectionPlan{
+			connections:      []resolvedConnection{connection},
+			testProtocol:     face,
+			healthConnection: connection,
+		}, nil
+	}
+
+	// 旧单协议键兼容：protocols 缺省时 protocolFace / testProtocol 单值等价于
+	// 单元素集合；十家厂商两者都缺省时保留「解析后 preset 首个声明面」的既有
+	// 缺省行为（公开 API / 导入旧包）。
+	if len(protocols) == 0 {
+		switch {
+		case strings.TrimSpace(legacyFace) != "":
+			protocols = []string{legacyFace}
+		case strings.TrimSpace(testProtocol) != "":
+			protocols = []string{testProtocol}
+		case driver == contracts.VendorGeneric:
+			protocols = []string{contracts.ProtocolFaceChatCompletions}
+		default:
+			connection, err := resolveCreateConnection(domain, driver, protocolFamily, "", baseURL)
+			if err != nil {
+				return createConnectionPlan{}, err
+			}
+			return createConnectionPlan{
+				connections:      []resolvedConnection{connection},
+				testProtocol:     connection.protocolFace,
+				healthConnection: connection,
+			}, nil
+		}
+	}
+	selected, err := normalizeChatProtocolSelection(protocols)
+	if err != nil {
+		return createConnectionPlan{}, err
+	}
+	test := strings.ToLower(strings.TrimSpace(testProtocol))
+	if test != "" && !containsString(selected, test) {
+		return createConnectionPlan{}, &ValidationError{Message: "测试协议必须属于支持协议"}
+	}
+	if test == "" {
+		test = selected[0]
+	}
+	families := map[string][]string{}
+	for _, face := range selected {
+		family := contracts.ProtocolFamilyForFace(face)
+		families[family] = append(families[family], face)
+	}
+	if driver != contracts.VendorGeneric {
+		if len(families) > 1 {
+			return createConnectionPlan{}, &ValidationError{Message: "当前供应商不支持跨协议族多协议"}
+		}
+		requestedFamily := strings.ToLower(strings.TrimSpace(protocolFamily))
+		for family, faces := range families {
+			if requestedFamily != "" && requestedFamily != family {
+				return createConnectionPlan{}, &ValidationError{Message: "协议无效"}
+			}
+			connection, err := resolveSingleFamilyConnection(domain, driver, family, faces, baseURL)
+			if err != nil {
+				return createConnectionPlan{}, err
+			}
+			return createConnectionPlan{
+				connections:      []resolvedConnection{connection},
+				testProtocol:     test,
+				healthConnection: connection,
+			}, nil
+		}
+	}
+
+	siteRoot, err := normalizeGenericSiteRoot(baseURL)
+	if err != nil {
+		return createConnectionPlan{}, err
+	}
+	connections := make([]resolvedConnection, 0, len(genericFamilyOrder))
+	var healthConnection resolvedConnection
+	for _, family := range genericFamilyOrder {
+		faces, ok := families[family]
+		if !ok {
+			continue
+		}
+		connection, err := resolveSingleFamilyConnection(domain, driver, family, faces,
+			deriveGenericConnectionBaseURL(siteRoot, family))
+		if err != nil {
+			return createConnectionPlan{}, err
+		}
+		connections = append(connections, connection)
+		if contracts.ProtocolFamilyForFace(test) == family {
+			healthConnection = connection
+		}
+	}
+	if len(connections) == 0 || healthConnection.preset == "" {
+		return createConnectionPlan{}, &ValidationError{Message: "协议无效"}
+	}
+	return createConnectionPlan{
+		connections:      connections,
+		testProtocol:     test,
+		healthConnection: healthConnection,
+		siteRoot:         siteRoot,
+	}, nil
+}
+
+// resolveSingleFamilyConnection 解析单协议族的连接：preset 由
+// (driver, domain, family) 唯一确定，faces 必须全部属于该 preset 声明面，
+// modes = 各面 ProtocolFaceModes 并集（ASCII 升序去重）。
+func resolveSingleFamilyConnection(domain, driver, family string, faces []string, baseURL string) (resolvedConnection, error) {
+	family = strings.ToLower(strings.TrimSpace(family))
+	if !contracts.IsAllowedProtocolFamily(driver, domain, family) {
+		return resolvedConnection{}, &ValidationError{Message: "协议无效：" + family}
+	}
+	preset, ok := contracts.PresetForDriverDomainFamily(driver, domain, family)
+	if !ok {
+		return resolvedConnection{}, &ValidationError{Message: "协议无效：" + family}
+	}
+	modeSet := map[string]bool{}
+	for _, face := range faces {
+		faceFamily := contracts.ProtocolFamilyForFace(face)
+		if faceFamily != family || !contracts.IsDeclaredProtocolFace(preset, face) {
+			return resolvedConnection{}, &ValidationError{Message: "协议无效"}
+		}
+		for _, mode := range contracts.ProtocolFaceModes(preset, face) {
+			modeSet[mode] = true
+		}
+	}
+	modes := make([]string, 0, len(modeSet))
+	for mode := range modeSet {
+		modes = append(modes, mode)
+	}
+	sort.Strings(modes)
+	if len(modes) == 0 {
+		return resolvedConnection{}, accountscore.CapabilityDomainUnsupportedError(driver, domain)
+	}
+	surface, _ := connectorComboSurface(driver, preset, domain)
+	trimmedBaseURL := strings.TrimSpace(baseURL)
+	if trimmedBaseURL == "" {
+		trimmedBaseURL = strings.TrimSpace(contracts.PresetDefaultBaseURL(preset))
+	}
+	templates, ok := connectionURLContract(driver, preset, domain)
+	if !ok {
+		return resolvedConnection{}, &ValidationError{Message: "connection_capability_unsupported: 连接预设 " + preset + " 缺少 registry URL 契约"}
+	}
+	if err := validateConnectionBaseURL(templates, trimmedBaseURL); err != nil {
+		return resolvedConnection{}, err
+	}
+	protocolFace := faces[0]
+	return resolvedConnection{preset: preset, surface: surface, baseURL: trimmedBaseURL, modes: modes, enabled: true, protocolFace: protocolFace}, nil
+}
+
+// unionResolvedConnectionModes 返回连接集合的 endpoint mode 并集（ASCII 升序
+// 去重）：多协议账户的映射 mode 门按支持协议全集判定，而不是测试协议单连接。
+func unionResolvedConnectionModes(connections []resolvedConnection) []string {
+	set := map[string]bool{}
+	for _, connection := range connections {
+		for _, mode := range connection.modes {
+			if trimmed := strings.TrimSpace(mode); trimmed != "" {
+				set[trimmed] = true
+			}
+		}
+	}
+	modes := make([]string, 0, len(set))
+	for mode := range set {
+		modes = append(modes, mode)
+	}
+	sort.Strings(modes)
+	return modes
+}
+
+// protocolSelectionEqual 忽略顺序比较两个协议面集合（PATCH 变更披露用）。
+func protocolSelectionEqual(left, right []string) bool {
+	leftCopy := append([]string{}, left...)
+	rightCopy := append([]string{}, right...)
+	sort.Strings(leftCopy)
+	sort.Strings(rightCopy)
+	if len(leftCopy) != len(rightCopy) {
+		return false
+	}
+	for i := range leftCopy {
+		if leftCopy[i] != rightCopy[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// patchConnectionModes 返回 PATCH 协议整替换后的映射 mode 门输入：有连接计划
+// 时取计划并集（计划中的连接已由 begin 阶段落库），否则读账户唯一启用连接。
+func (s *Store) patchConnectionModes(ctx context.Context, q queryer, accountID string, plan *createConnectionPlan) ([]string, error) {
+	if plan != nil {
+		return unionResolvedConnectionModes(plan.connections), nil
+	}
+	_, modes, err := s.resolveAccountEntryConnectionID(ctx, q, accountID)
+	return modes, err
+}
+
 // accountConnectionFact 是克隆读取的账户唯一连接事实；protocolFace 是源账户
 // 的协议列（恒非空：chat 域为所选协议面，五域为域名；克隆载荷缺省 face 时
 // 继承）。
 type accountConnectionFact struct {
 	preset       string
+	surface      string
 	baseURL      string
 	enabled      bool
 	protocolFace string
+	vendorCode   string
 }
 
 // updateAccountConnectionBaseURL 是 PATCH 连接维度唯一可变字段：协议（preset）
@@ -229,13 +560,14 @@ func (s *Store) loadAccountConnectionFact(ctx context.Context, q queryer, accoun
 	var fact accountConnectionFact
 	var enabled int64
 	err := q.QueryRowContext(ctx, s.bind(`SELECT account_connections.connection_preset_code,
-			account_connections.base_url, account_connections.enabled, COALESCE(accounts.protocol_face, '')
+			account_connections.base_url, account_connections.enabled, COALESCE(accounts.protocol_face, ''),
+			COALESCE(accounts.vendor_code, '')
 		FROM `+s.table("account_connections")+` account_connections
 		INNER JOIN `+s.table("accounts")+` accounts ON accounts.id = account_connections.account_id
 		WHERE account_connections.account_id = ?
 		ORDER BY account_connections.connection_preset_code
 		LIMIT 1`), accountID).
-		Scan(&fact.preset, &fact.baseURL, &enabled, &fact.protocolFace)
+		Scan(&fact.preset, &fact.baseURL, &enabled, &fact.protocolFace, &fact.vendorCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return accountConnectionFact{}, &ValidationError{Message: "克隆源账户没有连接行，无法克隆：" + accountID}
 	}
@@ -244,6 +576,69 @@ func (s *Store) loadAccountConnectionFact(ctx context.Context, q queryer, accoun
 	}
 	fact.enabled = enabled == 1
 	return fact, nil
+}
+
+// loadAccountProtocolSelection 读取账户全部启用连接的协议面集合与测试协议
+// （克隆继承用）。连接行按 preset 分组，modes 经 registry 反向投影为 faces；
+// 五域账户返回 [域名]。返回顺序遵循 registry 固定面顺序。
+func (s *Store) loadAccountProtocolSelection(ctx context.Context, q queryer, accountID string) ([]string, string, error) {
+	var testProtocol string
+	if err := q.QueryRowContext(ctx, s.bind(`SELECT COALESCE(protocol_face, '')
+		FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&testProtocol); err != nil {
+		return nil, "", err
+	}
+	rows, err := q.QueryContext(ctx, s.bind(`SELECT account_connections.connection_preset_code,
+			COALESCE(endpoint_modes.endpoint_mode, '')
+		FROM `+s.table("account_connections")+` account_connections
+		LEFT JOIN `+s.table("account_endpoint_modes")+` endpoint_modes
+			ON endpoint_modes.connection_id = account_connections.id
+		WHERE account_connections.account_id = ? AND account_connections.enabled = 1
+		ORDER BY account_connections.id`), accountID)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	modesByPreset := map[string][]string{}
+	for rows.Next() {
+		var preset, mode string
+		if err := rows.Scan(&preset, &mode); err != nil {
+			return nil, "", err
+		}
+		if strings.TrimSpace(mode) != "" {
+			modesByPreset[preset] = append(modesByPreset[preset], mode)
+		} else if _, ok := modesByPreset[preset]; !ok {
+			modesByPreset[preset] = nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	selected := make([]string, 0, len(modesByPreset))
+	seen := map[string]bool{}
+	for _, family := range genericFamilyOrder {
+		for preset, modes := range modesByPreset {
+			if presetFamily, ok := contracts.ProtocolFamilyForPreset(preset); !ok || presetFamily != family {
+				continue
+			}
+			for _, face := range contracts.ProtocolFacesForPresetModes(preset, modes) {
+				if !seen[face] {
+					seen[face] = true
+					selected = append(selected, face)
+				}
+			}
+		}
+	}
+	if len(selected) == 0 {
+		// 五域账户无 chat modes：支持协议 = 域名（账户 protocol_face）。
+		if strings.TrimSpace(testProtocol) != "" {
+			return []string{testProtocol}, testProtocol, nil
+		}
+		return nil, testProtocol, nil
+	}
+	if strings.TrimSpace(testProtocol) == "" || !seen[testProtocol] {
+		testProtocol = selected[0]
+	}
+	return selected, testProtocol, nil
 }
 
 // removedConnection 是整替换中待删除的存量连接（删除动作推迟到映射整替换之后
@@ -371,12 +766,10 @@ func (s *Store) beginAccountConnectionsReplacement(ctx context.Context, q querye
 	return removed, changed, nil
 }
 
-// finishAccountConnectionsReplacement 是 §8 整替换的第二阶段（映射整替换之后）：
-// 待删除连接若仍被入口映射引用（enabled/disabled 均算，§2.1 RESTRICT）返回
-// connection_mapping_conflict；仍被 health-check 引用且载荷未把它改选到其他
-// preset 时返回 health_check_connection_conflict；否则删除（modes 随
-// ON DELETE CASCADE）。
-func (s *Store) finishAccountConnectionsReplacement(ctx context.Context, q queryer, accountID string, removed []removedConnection, healthKeepPreset string) error {
+// assertRemovedConnectionsNotMapped 校验待删除连接未被入口映射引用：被引用
+// 时返回 connection_mapping_conflict（PATCH 协议整替换需在映射协议校验之前
+// 给出该契约错误，finish 阶段再兜底一次；enabled/disabled 均算，§2.1 RESTRICT）。
+func (s *Store) assertRemovedConnectionsNotMapped(ctx context.Context, q queryer, removed []removedConnection) error {
 	for _, row := range removed {
 		var mappingCount int64
 		if err := q.QueryRowContext(ctx, s.bind(`SELECT COUNT(*) FROM `+s.table("account_entry_mappings")+`
@@ -384,8 +777,22 @@ func (s *Store) finishAccountConnectionsReplacement(ctx context.Context, q query
 			return err
 		}
 		if mappingCount > 0 {
-			return &ValidationError{Message: fmt.Sprintf("connection_mapping_conflict: 连接预设 %s 仍被 %d 条入口映射引用，必须先删除或改指向其他连接", row.preset, mappingCount)}
+			return &ConflictError{Message: fmt.Sprintf("connection_mapping_conflict: 连接预设 %s 仍被 %d 条入口映射引用，必须先删除或改指向其他连接", row.preset, mappingCount)}
 		}
+	}
+	return nil
+}
+
+// finishAccountConnectionsReplacement 是 §8 整替换的第二阶段（映射整替换之后）：
+// 待删除连接若仍被入口映射引用（enabled/disabled 均算，§2.1 RESTRICT）返回
+// connection_mapping_conflict；仍被 health-check 引用且载荷未把它改选到其他
+// preset 时返回 health_check_connection_conflict；否则删除（modes 随
+// ON DELETE CASCADE）。
+func (s *Store) finishAccountConnectionsReplacement(ctx context.Context, q queryer, accountID string, removed []removedConnection, healthKeepPreset string) error {
+	if err := s.assertRemovedConnectionsNotMapped(ctx, q, removed); err != nil {
+		return err
+	}
+	for _, row := range removed {
 		var healthReferences int64
 		if err := q.QueryRowContext(ctx, s.bind(`SELECT COUNT(*) FROM `+s.table("accounts")+`
 			WHERE id = ? AND health_check_connection_id = ?`), accountID, row.id).Scan(&healthReferences); err != nil {

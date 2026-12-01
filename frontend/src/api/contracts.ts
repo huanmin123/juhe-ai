@@ -263,6 +263,8 @@ export interface AccountModelCatalogDiscoveryAccountPayload {
   baseUrl?: string
   /** 连接 preset（revision 38 过渡入参收口）：协议上下文按 registry 唯一推导；缺省由后端按 vendor 默认回落（volcengine 等共用 vendor 档案需显式提交）。 */
   connectionPresetCode?: string
+  /** 草稿能力域：通用中转账户的目录同步按域过滤全局目录；缺省后端按 chat 处理。 */
+  capabilityDomain?: AccountCapabilityDomain
   type: string
   credentials: Record<string, unknown>
   name?: string

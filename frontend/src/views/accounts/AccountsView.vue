@@ -27,9 +27,6 @@
       :group-options="filterGroupOptions"
       :group-options-loading="filterGroupOptionsLoading"
       :is-management-view="isManagementView"
-      :providers="providers"
-      :provider-options-loading="providerOptionsLoading"
-      :type-providers="availableProviders"
       :refresh-loading="loading"
       :all-loaded-selected="allLoadedAccountsSelected"
       :selected-count="selectedAccounts.length"
@@ -44,7 +41,6 @@
       @group-dropdown="handleFilterGroupOptionsDropdown"
       @group-search="handleFilterGroupOptionsSearch"
       @import="openImportModal"
-      @provider-dropdown="handleProviderFilterDropdown"
       @refresh="refreshData"
       @reset="resetFilters"
       @search="applyFilters"
@@ -55,7 +51,6 @@
       @update:group-id="filters.groupId = $event"
       @update:group-selection="filters.group = $event"
       @update:keyword="filters.keyword = $event"
-      @update:provider-code="handleProviderFilterChange"
       @update:status="filters.status = $event"
       @update:system-account-id="filters.systemAccountId = $event"
       @update:system-account-selection="filters.systemAccount = $event"
@@ -150,7 +145,6 @@
       :mobile-accounts="mobileVisibleAccounts"
       :mobile-has-more="mobileHasMoreAccounts"
       :pagination="accountTablePagination"
-      :provider-name="providerName"
       :proxy="proxyById"
       :refreshing="mobileRefreshing"
       :row-selection="rowSelection"
@@ -214,7 +208,6 @@
       :inherited-error-policy-rules="inheritedErrorPolicyRules"
       v-model:response-inspection-rules="accountResponseInspectionRules"
       :protocol-choices="protocolChoices"
-      :account-counts="providerAccountCounts"
       :capability-domain="capabilityDomain"
       :validation-failure="lastValidationFailure"
       :api-key-runtime-details="accountApiKeyRuntimeDetails"
@@ -256,6 +249,7 @@
       :proxy-options-loading="proxyOptionsLoading"
       @proxy-options-dropdown="handleProxyOptionsDropdown"
       @proxy-options-search="handleProxyOptionsSearch"
+      :protocol-face-options="accountProtocolFaceOptions"
       :selected-protocol-profile="selectedProtocolProfile"
       :selected-provider="selectedProvider"
       :test-button-disabled="accountEditTestButtonDisabled"
@@ -274,8 +268,9 @@
       @advanced-open="loadAdvancedAccountDetail"
       @balance-query="queryBalanceFromEdit"
       @ok="saveAccount"
-      @select-provider="selectProvider"
       @select-protocol-choice="selectProtocolChoice"
+      @update-protocols="updateAccountProtocols"
+      @update-test-protocol="updateAccountTestProtocol"
       @test="testAccountFromEditModal"
       @tag-options-dropdown="handleAccountTagOptionsDropdown"
     />
@@ -331,8 +326,7 @@ import {
   buildAccountTableColumns,
   accountColumnSortOrder as resolveAccountColumnSortOrder,
 } from './accountTableColumns'
-import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, capabilityDomainIsMedia, type AccountCapabilityDomain } from './accountCapabilityDomains'
-import { prefetchMediaDomainModelAvailability } from './mediaDomainModelAvailability'
+import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
 import { loadAccountProviderModelOptionsResource } from './useAccountProviderModelOptions'
@@ -409,7 +403,6 @@ const {
   accounts,
   providers,
   providerDefinitions,
-  providerOptionsLoading,
   connectorCatalogLoading,
   connectorCatalogError,
   retryConnectorCatalog,
@@ -429,7 +422,6 @@ const {
   handleSystemAccountOptionsDropdown,
   handleSystemAccountOptionsSearch,
   loadMoreMobileAccounts,
-  loadAccountOptions,
   refreshMobileAccounts: refreshMobileAccountList,
   ensureProviderDefinition,
   loadData: loadAccountListData,
@@ -458,23 +450,6 @@ watch(
   ([managementView, systemAccountId]) => {
     if (!managementView || !systemAccountId) return
     void loadUserReferenceData({ viewScope: 'admin', systemAccountId }).catch(() => undefined)
-  },
-  { immediate: true }
-)
-
-// v8-D 媒体域新建默认供应商收敛：列表页挂载/切域时预取域内在售目录供应商
-// 聚合，打开新建弹窗时同步读取收敛默认供应商。失败只记录不提示——预取是
-// 收敛的前置数据，失败时新建弹窗回退既有默认值（GPT 优先），行为退回 v8-D
-// 之前，模型选择器自身的加载失败有各自的报错路径。
-watch(
-  capabilityDomain,
-  (domain) => {
-    if (!capabilityDomainIsMedia(domain)) return
-    void prefetchMediaDomainModelAvailability({
-      capabilityDomain: domain,
-      isManagementView: isManagementView.value,
-      systemAccountId: accountScopeParams.value?.systemAccountId
-    }).catch((error) => { console.error(error) })
   },
   { immediate: true }
 )
@@ -517,7 +492,6 @@ const {
     return true
   },
   scope: () => ({
-    providerCode: filters.providerCode !== 'all' ? filters.providerCode : undefined,
     systemAccountId: isManagementView.value ? accountScopeParams.value?.systemAccountId : undefined,
     selectedIds: [filters.groupId]
   })
@@ -603,14 +577,6 @@ async function refreshAccountMutationRows(mutation: AccountMutationResult): Prom
     }
   }
   if (pageReloadRequired) await reloadAccountPageAfterMutation()
-}
-
-function handleProviderFilterDropdown(open: boolean): void {
-  if (!open) return
-  void loadAccountOptions(accountScopeParams.value?.systemAccountId).catch((error) => {
-    console.error(error)
-    message.error('加载供应商筛选选项失败')
-  })
 }
 
 function startPriorityEditor(accountId: string): void {
@@ -1013,6 +979,7 @@ const {
   accountApiKeyRuntimeDetails,
   accountApiKeyRuntimeLoading,
   apiKeyTestDetails,
+  accountProtocolFaceOptions,
   accountTagOptions,
   accountTagOptionsLoading,
   protocolChoices,
@@ -1056,10 +1023,11 @@ const {
   currentDraftTestPayload,
   saveAccount,
   selectProtocolChoice,
+  updateAccountProtocols,
+  updateAccountTestProtocol,
   selectedProtocolTitle,
   selectedProtocolProfile,
   selectedProvider,
-  selectProvider,
   targetSystemAccountLabel
 } = useAccountEditForm({
   accountScopeParams,
@@ -1118,6 +1086,9 @@ function currentModelCatalogDiscoveryPayload(): { account: AccountModelCatalogDi
     account: {
       providerCode: form.providerCode,
       connectionPresetCode: form.connectionPresetCode,
+      // 通用中转账户的目录同步按草稿能力域过滤全局目录（厂商草稿透传，
+      // 后端仅按 vendor 窗口对齐）。
+      capabilityDomain: form.capabilityDomain,
       // 目录同步草稿与保存同源：自定义 Base URL 必须进草稿，否则后端回退
       // preset 默认域名会拉错上游模型目录。
       baseUrl: form.baseUrl.trim(),
@@ -1164,17 +1135,23 @@ async function refreshAccountModelCatalog(): Promise<void> {
     // v8-C：新增模型合并前过域过滤（mode + 协议双层）——服务端按账户域目录
     // mode 过滤取回新增行的候选（selectedIds 携带 addedModels 以穿透 50 条
     // 窗口），再按当前协议档案过滤协议层；不在过滤后集合内的新增模型不合并。
+    // 通用中转账户：目录不传 providerCode（全供应商按域过滤），且不按测试
+    // 协议档案收窄（账户支持多协议，候选 = 域目录全集）。
+    const genericAccount = form.providerCode === 'generic'
     const allowedDomainOptions = await loadAccountProviderModelOptionsResource({
       isManagementView: isManagementView.value,
-      providerCode: form.providerCode,
+      providerCode: genericAccount ? '' : form.providerCode,
       scopeParams: allProviderModelScopeParams.value,
       modes: [...DOMAIN_MODEL_MODES[form.capabilityDomain]],
       selectedIds: result.addedModels
     })
-    const allowedProtocolModels = new Set(providerModelsForProtocolProfile(
-      allowedDomainOptions.data,
-      selectedProtocolProfile.value,
-      form.capabilityDomain
+    const allowedProtocolModels = new Set((genericAccount
+      ? allowedDomainOptions.data
+      : providerModelsForProtocolProfile(
+          allowedDomainOptions.data,
+          selectedProtocolProfile.value,
+          form.capabilityDomain
+        )
     ).map((option) => option.value))
     const allowedAddedModels = result.addedModels.filter((model) => allowedProtocolModels.has(model))
     // 新增目录模型按 exact 支持项合并；已有 prefix 通配声明保持原样。
@@ -1230,36 +1207,8 @@ function handleMappingModelOptionsSearch(value: string): void {
   }, 250)
 }
 
-// 供应商卡片墙全量计数（读时聚合）：打开创建弹窗时按当前域与可见范围拉取一次，
-// 不再从已加载列表行归并（列表每页 20 行、受筛选影响，会少算）。
-const providerAccountCounts = ref<Record<string, number>>({})
-const providerAccountCountsLoading = ref(false)
-
-async function loadProviderAccountCounts() {
-  providerAccountCountsLoading.value = true
-  try {
-    const scope = isManagementView.value ? accountScopeParams.value : undefined
-    const params = {
-      domain: capabilityDomain.value,
-      ...(scope?.systemAccountId ? { systemAccountId: scope.systemAccountId } : {})
-    }
-    providerAccountCounts.value = isManagementView.value
-      ? await api.accounts.providerCounts(params)
-      : await api.myAccounts.providerCounts(params)
-  } catch (error) {
-    message.error(extractApiErrorMessage(error, '加载供应商账户计数失败'))
-  } finally {
-    providerAccountCountsLoading.value = false
-  }
-}
-
 watch(modalOpen, (open) => {
-  if (open) {
-    // 模型目录加载已移至 useAccountEditForm 的供应商 watch：此处按上一次表单
-    // 残留的 providerCode 加载，会在编辑既有账户时多发一次错误请求。
-    if (!editingId.value) void loadProviderAccountCounts()
-    return
-  }
+  if (open) return
   clearAccountModelOptionsSearchTimer()
   cancelAccountModelCatalogSync()
   resetEditGroupOptions()
@@ -1317,7 +1266,6 @@ function loadCreateWizardGroupOptions(): void {
   void loadGroupOptions()
 }
 const {
-  handleProviderFilterChange,
   handleSystemAccountFilterChange,
   rememberAccountGroupLabels,
   resetFilters,
@@ -1325,7 +1273,6 @@ const {
 } = useAccountFilterInteractions({
   accounts,
   applyFilters,
-  availableProviders,
   clearSelection,
   filterGroupOptions,
   filters,
@@ -1497,9 +1444,12 @@ const proxyByIdMapRef = computed(() => proxyByIdMap(proxies.value))
 
 const proxyOptions = computed(() => buildProxyOptions(proxies.value))
 const proxyById = (proxyProfileId?: string) => proxyProfileId ? proxyByIdMapRef.value.get(proxyProfileId) : undefined
-const accountBaseUrlPlaceholder = computed(() => (
-  selectedProtocolProfile.value?.baseUrl || selectedProvider.value?.baseUrl || 'https://api.openai.com/v1'
-))
+const accountBaseUrlPlaceholder = computed(() => {
+  // 通用中转账户 Base URL 由用户填写站点根（写面按协议族派生 /v1 或 /v1beta）；
+  // 不展示某家厂商的默认地址。
+  if (form.providerCode === 'generic') return 'https://your-relay.example.com'
+  return selectedProtocolProfile.value?.baseUrl || selectedProvider.value?.baseUrl || 'https://api.openai.com/v1'
+})
 
 function groupIdForAccount(accountId: string) {
   return accountById.value.get(accountId)?.boundGroupId

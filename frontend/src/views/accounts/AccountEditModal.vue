@@ -16,14 +16,7 @@
          编辑态标题栏：静态标题 + 账户名行内编辑 + 协议徽章 + 三态状态；向导态与 basic 详情加载中显示纯标题文字。 -->
     <template #title>
       <span v-if="!editing || loading" class="modal-title-create">
-        <!-- 2026-12-01 用户裁决：供应商图标上移到弹窗标题左侧（阶段一卡片墙未选时不显，
-             更换供应商=关闭弹窗重新选择，阶段二不再有「更换」入口）。 -->
-        <ProviderIcon
-          v-if="!editing && !providerSelectionStage && !loading"
-          :name="selectedProvider?.name"
-          :provider-code="form.providerCode"
-          :size="18"
-        />
+        <!-- 2026-12-02 账户去供应商化：创建标题不再显示供应商图标/名称。 -->
         {{ displayTitle }}
       </span>
       <div v-else class="modal-title-bar">
@@ -58,7 +51,7 @@
       <!-- 2026-11-21 统一创建/编辑向导：所有能力域共用三步向导，按域裁剪字段；
            媒体域不再维护独立三段式表单。 -->
       <template v-else>
-        <div v-if="!editing && !providerSelectionStage" class="wizard-steps" aria-label="创建步骤">
+        <div v-if="!editing" class="wizard-steps" aria-label="创建步骤">
           <div class="wizard-step" :class="{ current: wizardStep === 1, done: wizardStep > 1 }">
             <span class="wizard-step-no">{{ wizardStep > 1 ? '✓' : '1' }}</span>
             <span class="wizard-step-text">
@@ -85,18 +78,6 @@
         </div>
         <div class="account-form-layout">
           <div class="form-scroll">
-            <AccountFormSelector
-              v-show="!editing && wizardStep === 1"
-              :account-counts="accountCounts"
-              :cloning="cloning"
-              :open="open"
-              :provider-code="form.providerCode"
-              :providers="wizardProviders"
-              :selected-provider="selectedProvider"
-              @picker-expanded-change="providerPickerExpanded = $event"
-              @select-provider="$emit('select-provider', $event)"
-            />
-
             <div v-if="editing" class="bench-section-label">
               <span class="bench-section-name">常用配置</span>
               <span class="bench-section-hint">90% 的编辑只动这里</span>
@@ -104,7 +85,7 @@
             </div>
 
             <section
-              v-show="editing || (wizardStep === 1 && !providerPickerExpanded)"
+              v-show="editing || wizardStep === 1"
               id="acct-sec-credential"
               class="form-part"
             >
@@ -124,14 +105,14 @@
                 :provider-code="form.providerCode"
                 :protocol-code="selectedProtocolProfile?.protocolCode"
                 :protocol-version="selectedProtocolProfile?.protocolVersion"
-                :selected-provider="selectedProvider"
-                :selected-protocol-profile="selectedProtocolProfile"
+                :face-options="protocolFaceOptions"
                 :title="credentialTitle"
                 @load-api-key-runtime="(force) => $emit('load-api-key-runtime', force)"
                 @model-options-open="$emit('model-options-open', $event)"
                 @model-options-search="$emit('model-options-search', $event)"
                 @refresh-models="$emit('refresh-models')"
-                @select-protocol-choice="$emit('select-protocol-choice', $event)"
+                @update-protocols="$emit('update-protocols', $event)"
+                @update-test-protocol="$emit('update-test-protocol', $event)"
               />
 
               <!-- 火山方舟音频域单值凭据（2026-10-17 TTS 迁移批定案）：
@@ -665,7 +646,6 @@ import { api } from '@/api/client'
 import { defaultAccountNameFromBaseUrl } from './accountNameSuggestion'
 import type { AccountAdvancedDetail, AccountApiKeyRuntimeDetail, AccountEditBasicDetail, AccountTagSummary, ProviderDefinition, ProviderModelApiProtocol, ProxyPoolOptionSummary, ProviderProtocolProfileDefinition } from '@/types/domain'
 import AccountAvailabilityScheduleSection from './AccountAvailabilityScheduleSection.vue'
-import ProviderIcon from '@/components/ProviderIcon.vue'
 import { peakWindowsToTimeSchedulePreset } from '@/views/shared/timeSchedule'
 import AccountApiKeySection from './AccountApiKeySection.vue'
 import AccountAdvancedCard from './AccountAdvancedCard.vue'
@@ -673,7 +653,6 @@ import AccountBasicInfoSection from './AccountBasicInfoSection.vue'
 import AccountErrorPolicyCard from './AccountErrorPolicyCard.vue'
 import AccountExtraInfoSection from './AccountExtraInfoSection.vue'
 import AccountBalanceQuerySection from './AccountBalanceQuerySection.vue'
-import AccountFormSelector from './AccountFormSelector.vue'
 import AccountGptRequestOverridesSection from './AccountGptRequestOverridesSection.vue'
 import AccountGroupField from './AccountGroupField.vue'
 import AccountProxyField from './AccountProxyField.vue'
@@ -694,7 +673,7 @@ import type { AccountFormModel } from './accountFormTypes'
 import type { AccountErrorPolicyInheritedRule, AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
 import type { AccountProtocolChoice } from './accountEditFormDisplay'
-import { accountIdentityProtocolText } from './accountProtocolFaces'
+import { accountIdentityProtocolText, type AccountChatProtocolFaceOption } from './accountProtocolFaces'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { normalizeSupportedModelInputs } from './accountSupportedModels'
 
@@ -714,17 +693,10 @@ const advancedActiveKeys = ref<string[]>([])
 // 只控制分区可见性与折叠开合，不参与表单数据、校验与提交逻辑。
 const wizardStep = ref(1)
 
-// 供应商卡片墙展开状态（阶段一=独立供应商选择，配置区隐藏；阶段二=已选摘要 + 配置）。
-// 真值由 AccountFormSelector 透传的 picker-expanded-change 事件驱动。
-const providerPickerExpanded = ref(true)
-
-// 阶段一：弹窗只呈现供应商卡片——标题不指向供应商、隐藏向导步骤指示与底部按钮区。
-// 编辑态不渲染供应商选择；克隆豁免阶段一（克隆打开即配置态，来源供应商图标显示在标题左侧）。
-// 2026-12-01 用户裁决：阶段二不再提供「更换」入口，更换供应商=关闭弹窗重新选择。
-const providerSelectionStage = computed(() => !props.editing && !props.cloning && providerPickerExpanded.value)
-const displayTitle = computed(() => (providerSelectionStage.value ? '添加账户' : props.title))
-// 供应商选择阶段一与授权账户详情态都不渲染底部按钮（详情只读、无测试/保存动作）。
-const modalFooter = computed(() => (providerSelectionStage.value || props.authorizedEditing ? null : undefined))
+// 2026-12-02 账户去供应商化：创建直接进入表单（无供应商卡片墙阶段）。
+const displayTitle = computed(() => props.title)
+// 授权账户详情态不渲染底部按钮（详情只读、无测试/保存动作）。
+const modalFooter = computed(() => (props.authorizedEditing ? null : undefined))
 
 // 编辑态 6 张折叠摘要卡的展开 key。
 const benchCardAllKeys = ['dispatch', 'strategy', 'stability', 'balance', 'schedule', 'policy']
@@ -732,9 +704,8 @@ const benchCardAllKeys = ['dispatch', 'strategy', 'stability', 'balance', 'sched
 const props = withDefaults(defineProps<{
   // 协议族单选选项（connector options 按 vendor + capabilityDomain 过滤后的投影）。
   protocolChoices: AccountProtocolChoice[]
-  // 卡片墙账户计数（providerCode → 当前可见范围 + 当前域的全量计数）：
-  // AccountsView 打开创建弹窗时经 provider-counts 读时聚合接口拉取。
-  accountCounts?: Record<string, number>
+  // 支持协议候选（通用中转 = 四项并集；厂商账户限当前档案声明面）。
+  protocolFaceOptions: AccountChatProtocolFaceOption[]
   accountDetail?: AccountEditBasicDetail
   accountAdvancedDetail?: AccountAdvancedDetail
   apiKeyRuntimeDetails?: AccountApiKeyRuntimeDetail[]
@@ -790,7 +761,6 @@ const props = withDefaults(defineProps<{
   title: string
   validationFailure?: { message: string; seq: number }
 }>(), {
-  accountCounts: () => ({}),
   advancedLoaded: false,
   advancedLoading: false,
   apiKeyRuntimeLoading: false,
@@ -846,16 +816,6 @@ const mediaProviders = computed(() => props.providers.map((provider) => {
   }
 }))
 
-// 2026-11-21 统一向导：创建墙只保留当前域允许集非空的供应商。媒体/向量/重排域
-// 按矩阵×词表判型；chat 域按对话锚集合×档案词表求交——纯媒体词表供应商
-// （minimax 只有视频/语音族）在对话域求交为空集，保留会得到零可选能力的死路表单
-// （接口能力播种为空、对话域不渲染手动勾选区、保存校验必拦）。
-const wizardProviders = computed(() => {
-  const domain = props.capabilityDomain
-  return mediaProviders.value.filter((provider) => provider.protocolProfiles.some((profile) => (
-    profile.enabled && profileSupportsCapabilityDomain(profile, domain)
-  )))
-})
 const isVolcengineAudio = computed(() =>
   props.capabilityDomain === 'audio' && isVolcengineProviderCode(props.form.providerCode))
 
@@ -933,6 +893,10 @@ watch(
     props.form.capabilityDomain = props.capabilityDomain
     if (!capabilityDomainSupportsDeclaration(props.capabilityDomain)) {
       props.form.protocolFace = props.capabilityDomain
+      // 五域协议由能力域唯一决定：支持协议集合与测试协议同值（账户行
+      // protocol_face = 域名），表单保持同一投影供保存校验与文案消费。
+      props.form.protocols = [props.capabilityDomain]
+      props.form.testProtocol = props.capabilityDomain
       if (props.form.supportedEndpointModes.length) {
         props.form.supportedEndpointModes = []
       }
@@ -1039,16 +1003,13 @@ const statusSegmentedOptions = computed<Array<{ label: string; value: string; di
   return options
 })
 
-// 编辑态标题徽章：供应商 · 协议全名（Chat Completions / Responses / Messages /
+// 编辑态标题徽章：协议全名（Chat Completions / Responses / Messages /
 // Gemini GenerateContent / 五域中文名；缺值为「协议未知」，绝不回退协议族名）。
-const protocolBadgeText = computed(() => {
-  const providerName = props.selectedProvider?.name || props.form.providerCode || '未选择'
-  const protocolText = accountIdentityProtocolText({
-    protocolFace: props.form.protocolFace,
-    capabilityDomain: props.form.capabilityDomain
-  })
-  return `${providerName} · ${protocolText}`
-})
+// 2026-12-02 账户去供应商化：徽章不再拼接供应商名称。
+const protocolBadgeText = computed(() => accountIdentityProtocolText({
+  protocolFace: props.form.protocolFace,
+  capabilityDomain: props.form.capabilityDomain
+}))
 
 // ---- 折叠摘要卡的头部摘要与徽标计数（原 advancedConfiguredCount 的 13 项检查拆分归位到各卡） ----
 
@@ -1197,8 +1158,9 @@ const emit = defineEmits<{
   (event: 'proxyOptionsDropdown', open: boolean): void
   (event: 'proxyOptionsSearch', value: string): void
   (event: 'ok'): void
-  (event: 'select-provider', providerCode: string): void
   (event: 'select-protocol-choice', choice: { profileId: string; face: string }): void
+  (event: 'update-protocols', protocols: string[]): void
+  (event: 'update-test-protocol', face: string): void
   (event: 'test'): void
 }>()
 </script>

@@ -1305,6 +1305,30 @@ func (s *Store) prepareAccountDraftTestSnapshot(ctx context.Context, input *Test
 	return s.prepareAccountDraftTestSnapshotWithOwner(ctx, input, access, draftAccountID, "")
 }
 
+// draftTestConnectionBaseURL 把通用中转草稿的站点根派生为协议族版本根：
+// 草稿表单与保存链共用站点根，探针 URL 直拼连接模板，必须与连接行一致。
+// 厂商账户或派生参数非法时原样返回，由 resolveCreateConnection 给出标准 400。
+func draftTestConnectionBaseURL(domain, providerCode, protocolFamily, protocolFace, baseURL string) string {
+	if !strings.EqualFold(strings.TrimSpace(providerCode), contracts.VendorGeneric) || strings.TrimSpace(baseURL) == "" {
+		return baseURL
+	}
+	family := strings.ToLower(strings.TrimSpace(protocolFamily))
+	if domain == contracts.DomainChat {
+		if face := strings.ToLower(strings.TrimSpace(protocolFace)); face != "" {
+			family = contracts.ProtocolFamilyForFace(face)
+		}
+	}
+	resolvedFamily, err := resolveProtocolFamily(providerCode, domain, family)
+	if err != nil {
+		return baseURL
+	}
+	siteRoot, err := normalizeGenericSiteRoot(baseURL)
+	if err != nil {
+		return baseURL
+	}
+	return deriveGenericConnectionBaseURL(siteRoot, resolvedFamily)
+}
+
 // prepareAccountDraftTestSnapshotWithOwner 是 prepare 链的实际实现：owner 默认
 // 按 group 归属三级回落；ownerOverride 非空时以其为权威（已保存账户草稿用
 // 账户归属覆盖 group 主，保证 images_json 目录证据也按账户 owner 解析）。
@@ -1357,7 +1381,11 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 			}
 		}
 	}
-	connection, err := resolveCreateConnection(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, input.BaseURL)
+	// 草稿测试的连接地址：通用中转账户的表单 Base URL 是站点根，探针必须
+	// 打到按协议族派生的版本根（与创建/PATCH 写面同源）。厂商账户的 Base URL
+	// 本身就是版本根，保持原样。
+	draftBaseURL := draftTestConnectionBaseURL(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, input.BaseURL)
+	connection, err := resolveCreateConnection(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, draftBaseURL)
 	if err != nil {
 		return nil, err
 	}

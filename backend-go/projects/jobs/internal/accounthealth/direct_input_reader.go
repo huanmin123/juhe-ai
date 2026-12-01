@@ -598,8 +598,9 @@ func directInputScanCap(limit int) int {
 //     'deepseek','glm','gemini','hybrid') 逐值映射为 J1 可构造探针身份的
 //     preset 值域（旧 openai-compatible→generic_*，hybrid→generic_*；旧 8 值
 //     与 preset 一一对应）。J1 专用映射在共享对话 preset（含 Kimi 两个档案）
-//     之上追加 volcengine_ark / qwen_dashscope（仅 chat 生成形态），final
-//     fail-closed 仍由 exactkeyprobe 的 profile 门禁承担。
+//     之上追加 volcengine_ark / qwen_dashscope、2026-12-01 放宽批 5 个对话档
+//     与 2026-12-02 通用中转 3 档（仅 chat 生成形态），final fail-closed 仍由
+//     exactkeyprobe 的 profile 门禁承担。
 //   - protocol_code/protocol_version 已随 revision 38 退役（设计 §9.11），
 //     读取面改由 accountidentity 派生片段投影（实例投影到来源账户连接）。
 //   - revision 39：account_type / oauth_type 列已 DROP（账户只剩 API Key
@@ -656,7 +657,7 @@ LEFT JOIN LATERAL (
 ) binding ON TRUE
 LEFT JOIN juhe_business.proxy_profiles proxy ON proxy.id = CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.proxy_profile_id ELSE source.proxy_profile_id END
 WHERE a.deleted_at IS NULL
-  AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'anthropic_openai_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'volcengine_anthropic_v1', 'qwen_dashscope', 'qwen_anthropic_v1', 'minimax_openai_v1', 'minimax_anthropic_v1')
+  AND COALESCE(hc.connection_preset_code, source_hc.connection_preset_code) IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'anthropic_openai_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'volcengine_anthropic_v1', 'qwen_dashscope', 'qwen_anthropic_v1', 'minimax_openai_v1', 'minimax_anthropic_v1', 'generic_openai_v1', 'generic_anthropic_v1', 'generic_gemini_v1beta')
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.health_check_endpoint_mode ELSE source.health_check_endpoint_mode END) IN ('chat_json', 'chat_sse', 'responses_json', 'responses_sse', 'messages_json', 'messages_sse', 'generate_content_json', 'generate_content_sse', 'interactions_json', 'interactions_sse')
   AND a.status IN ('active', 'pending_test', 'temporary_unavailable', 'rate_limited')
   -- Background auto-probe master switch (设计 §3 候选筛选): instance rows take
@@ -676,7 +677,7 @@ WHERE a.deleted_at IS NULL
     ra.id IS NOT NULL AND ra.status = 'active' AND (ra.expires_at IS NULL OR ra.expires_at > $1)
     AND ra.resource_type = 'account' AND ra.resource_id = source.id
     AND ra.resource_owner_system_account_id = source.system_account_id AND ra.grantee_system_account_id = a.system_account_id
-    AND source_hc.connection_preset_code IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'anthropic_openai_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'volcengine_anthropic_v1', 'qwen_dashscope', 'qwen_anthropic_v1', 'minimax_openai_v1', 'minimax_anthropic_v1') AND source.status = 'active' AND source.schedulable = 1 AND (source.availability_schedule_gate IS NULL OR source.availability_schedule_gate = 1)
+    AND source_hc.connection_preset_code IN ('gpt_openai_v1', 'xai_openai_v1', 'deepseek_openai_v1', 'deepseek_anthropic_v1', 'anthropic_v1', 'anthropic_openai_v1', 'glm_general_openai_v1', 'glm_coding_anthropic_v1', 'gemini_openai_chat_v1beta', 'gemini_native_v1beta', 'moonshot_openai_v1', 'moonshot_anthropic_v1', 'volcengine_ark', 'volcengine_anthropic_v1', 'qwen_dashscope', 'qwen_anthropic_v1', 'minimax_openai_v1', 'minimax_anthropic_v1', 'generic_openai_v1', 'generic_anthropic_v1', 'generic_gemini_v1beta') AND source.status = 'active' AND source.schedulable = 1 AND (source.availability_schedule_gate IS NULL OR source.availability_schedule_gate = 1)
     AND source.deleted_at IS NULL AND source.last_error_code IS DISTINCT FROM 'account_expired'
     AND (source.account_expires_at IS NULL OR source.account_expires_at > $1)
     AND (source.cooldown_until IS NULL OR source.cooldown_until <= $1)

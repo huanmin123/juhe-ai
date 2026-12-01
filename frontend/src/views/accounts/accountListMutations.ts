@@ -116,7 +116,6 @@ export function accountListPageWindowChanged(
   if (accountListSortChanged(previous, updated, context.sorts)) return true
   const { filters } = context
   if (filters.keyword.trim() && previous.name !== updated.name) return true
-  if (filters.providerCode !== 'all' && previous.providerCode !== updated.providerCode) return true
   if (filters.groupId && previous.boundGroupId !== updated.boundGroupId) return true
   if (filters.tagIds.length > 0 && selectedTagMembershipChanged(previous, updated, filters.tagIds)) return true
   if (filters.status.length > 0 && accountStatusFilterFactsChanged(previous, updated)) return true

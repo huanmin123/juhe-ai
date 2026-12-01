@@ -410,6 +410,23 @@ type OpenAIAccountSecret struct {
 	// minimax/volcengine/qwen），九家真实厂商的 VendorCode 恒非空。
 	VendorCode           string `json:"vendorCode"`
 	ConnectionDriverCode string `json:"connectionDriverCode"`
+
+	// ProtocolConnections 是通用中转账户（connection_driver_code = generic）
+	// 各协议族连接事实，key = openai / anthropic / gemini：2026-12-02 去供应商
+	// 化派发契约要求按入站请求协议族覆写 ProtocolCode/Version、BaseURL、
+	// SupportedEndpointModes 与档案 ID（计划 §6.1），使能力判定、mode 门、
+	// 认证头、出站 URL 与协议模型键看到同一族连接。十家厂商账户为 nil。
+	ProtocolConnections map[string]AccountProtocolConnection `json:"protocolConnections,omitempty"`
+}
+
+// AccountProtocolConnection 是通用中转账户单协议族的连接事实（运行时投影）。
+type AccountProtocolConnection struct {
+	Preset                    string   `json:"preset"`
+	ProtocolCode              string   `json:"protocolCode"`
+	ProtocolVersion           string   `json:"protocolVersion"`
+	ProviderProtocolProfileID string   `json:"providerProtocolProfileId"`
+	BaseURL                   string   `json:"baseUrl"`
+	EndpointModes             []string `json:"endpointModes,omitempty"`
 }
 
 // CloneStaticOpenAIAccountSecret mirrors cloneStaticOpenAIAccountSecret: the
@@ -441,6 +458,15 @@ func CloneStaticOpenAIAccountSecret(account OpenAIAccountSecret) OpenAIAccountSe
 		out.ModelMappings[i] = mapping.Clone()
 	}
 	out.Credentials = cloneCredentials(account.Credentials)
+	if account.ProtocolConnections != nil {
+		out.ProtocolConnections = make(map[string]AccountProtocolConnection, len(account.ProtocolConnections))
+		for family, connection := range account.ProtocolConnections {
+			if connection.EndpointModes != nil {
+				connection.EndpointModes = append([]string(nil), connection.EndpointModes...)
+			}
+			out.ProtocolConnections[family] = connection
+		}
+	}
 	return out
 }
 

@@ -562,6 +562,10 @@ func apiKeyPoolIsolationEnabled(codec CredentialCodec, providerCode, protocolCod
 		return false
 	}
 	normalizedProvider := normalizeProviderToken(providerCode)
+	// 通用中转账户（vendor=generic）不自动启用厂商专属 Key 池能力（计划 §6.4）。
+	if normalizedProvider == "generic" {
+		return false
+	}
 	switch normalizedProvider {
 	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true

@@ -120,6 +120,14 @@ type PatchInput struct {
 	// 400「协议不可更改」；不携带 = 无操作。
 	ProtocolFamily        *string
 	ProtocolFamilyPresent bool
+	// Protocols 是支持协议集合的整替换入参（2026-12-02 账户去供应商化，
+	// camelCase protocols，仅 chat 域）：通用账户可跨协议族增删连接；十家
+	// 厂商账户限当前 preset 声明面内增减。ProtocolsPresent 表示显式提交。
+	Protocols        []string
+	ProtocolsPresent bool
+	// TestProtocol 是测试协议（camelCase testProtocol）：必须 ∈ 最终支持
+	// 协议集合；更新 accounts.protocol_face 与健康检查三件套。
+	TestProtocol *string
 	// ProxyProfileID mirrors input.proxyProfileId (nullable id tri-state).
 	ProxyProfileID        *string
 	ProxyProfileIDPresent bool
@@ -165,6 +173,8 @@ func authorizedInstanceSourceFieldMessage(input PatchInput) string {
 		return "授权实例的凭据只读跟随来源账户"
 	case input.BaseURL != nil:
 		return "授权实例的连接配置只读跟随来源账户"
+	case input.ProtocolsPresent || input.TestProtocol != nil:
+		return "授权实例的协议配置只读跟随来源账户"
 	case input.SupportedModelsPresent:
 		return "授权实例的支持模型只读跟随来源账户"
 	case input.ModelMappingsPresent:
@@ -498,9 +508,10 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			return nil, &ValidationError{Message: "能力域不可更改"}
 		}
 	}
-	// 协议不可变（协议单选改造）：编辑面协议只读，携带 protocolFamily 必须与
-	// 账户唯一连接的 preset 派生值一致；不一致 400，不提供改协议路径。
-	if input.ProtocolFamilyPresent {
+	// 协议编辑（2026-12-02 账户去供应商化）：protocols / testProtocol 走下方
+	// 连接整替换；旧 protocolFamily 键仅在未提交新协议键时做回显校验（≠ 当前
+	// 测试协议所属族 → 400），提交新协议键时忽略旧校验键。
+	if input.ProtocolFamilyPresent && !input.ProtocolsPresent && input.TestProtocol == nil {
 		currentFamily, ok := contracts.ProtocolFamilyForPreset(row.currentHealthCheckPreset)
 		requested := ""
 		if input.ProtocolFamily != nil {
@@ -974,13 +985,19 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	// 集合），供映射校验与检查模型成员校验共用；patchCascadedMappings 承载
 	// 级联删除的映射源披露。
 	patchDeclarationRetired := accountscore.EndpointModesDeclarationRetired(row.capabilityDomain)
+	// 协议 / 连接整替换的触发条件提前到支持项装载之前：映射复核与健康三字段
+	// 都依赖 patchFinalItems，不能只在提交支持项/映射时装载（带映射账户仅改
+	// protocols/testProtocol/通用账户 baseUrl 会被空集合误拒）。
+	protocolEditRequested := input.ProtocolsPresent || input.TestProtocol != nil
+	genericBaseURLOnly := row.providerCode == contracts.VendorGeneric && input.BaseURL != nil && !protocolEditRequested
 	patchFinalItems := []accountscore.SupportedModelInput{}
 	patchCascadedMappings := []string{}
 	// 消费方前置加载：支持项/检查模型块、既有映射的连接替换重校验（§11.6）
 	// 与映射单独保存共用 patchFinalItems——三者任一出现都要先载入库中现集合
 	//（SupportedModelsPresent 分支随后覆盖为 next；成本一次 SELECT）。
 	if input.HealthCheckModel != nil ||
-		input.SupportedModelsPresent || input.ModelMappingsPresent {
+		input.SupportedModelsPresent || input.ModelMappingsPresent ||
+		protocolEditRequested || genericBaseURLOnly {
 		currentItems, err := s.currentAccountSupportedItems(ctx, tx, row.id)
 		if err != nil {
 			return nil, err
@@ -1102,12 +1119,113 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		}
 	}
 
-	// 连接维度（协议单选改造）：账户唯一连接的 preset 由协议族派生且不可变，
-	// PATCH 只允许改 Base URL。显式 baseUrl 先校验该 preset 的连接域 URL 契约
-	// 并写连接行；凭据层 base_url 与连接行同源，由下方凭据块统一回写，避免
-	// 「改地址 + 改 Key」同单时被旧凭据地址覆盖。
+	// 协议 / 连接整替换（2026-12-02 账户去供应商化与多协议支持计划 §4）：
+	//   - 通用中转账户：protocols 整替换支持协议集合，按协议族增删连接（同一
+	//     站点根重新派生版本根）；仅改 baseUrl 也走本链，把站点根重新派生到
+	//     全部连接行。
+	//   - 十家厂商账户：protocols 仅允许当前 preset 声明面内增减，连接仍单条。
+	//   - testProtocol 必须 ∈ 最终支持协议集合，决定 accounts.protocol_face、
+	//     health_check_connection_id 与 health_check_endpoint_mode。
+	// 实际连接写入由 beginAccountConnectionsReplacement 完成；删除动作推迟到
+	// 映射整替换与健康三字段更新之后（finish 阶段做引用冲突终裁）。
+	var patchConnectionPlan *createConnectionPlan
+	var patchRemovedConnections []removedConnection
+	patchHealthMode := ""
+	if protocolEditRequested || genericBaseURLOnly {
+		if row.capabilityDomain != contracts.DomainChat && protocolEditRequested {
+			return nil, &ValidationError{Message: "非对话域不支持协议编辑"}
+		}
+		currentProtocols, currentTest, err := s.loadAccountProtocolSelection(ctx, tx, row.id)
+		if err != nil {
+			return nil, err
+		}
+		nextProtocols := currentProtocols
+		if input.ProtocolsPresent {
+			nextProtocols, err = normalizeChatProtocolSelection(input.Protocols)
+			if err != nil {
+				return nil, err
+			}
+		}
+		nextTest := strings.ToLower(strings.TrimSpace(currentTest))
+		if input.TestProtocol != nil {
+			nextTest = strings.ToLower(strings.TrimSpace(*input.TestProtocol))
+		}
+		if row.capabilityDomain == contracts.DomainChat {
+			if len(nextProtocols) == 0 {
+				return nil, &ValidationError{Message: "请选择至少一个支持协议"}
+			}
+			if nextTest == "" {
+				nextTest = nextProtocols[0]
+			}
+			if !containsString(nextProtocols, nextTest) {
+				return nil, &ValidationError{Message: "测试协议必须属于支持协议"}
+			}
+		}
+
+		var plan createConnectionPlan
+		if row.providerCode == contracts.VendorGeneric {
+			siteRoot := genericSiteRootFromConnectionBaseURL(row.currentBaseURL)
+			if input.BaseURL != nil {
+				siteRoot, err = normalizeGenericSiteRoot(*input.BaseURL)
+				if err != nil {
+					return nil, err
+				}
+			}
+			plan, err = resolveCreateConnections(row.capabilityDomain, row.connectionDriverCode,
+				"", nextProtocols, "", nextTest, siteRoot)
+			if err != nil {
+				return nil, err
+			}
+			if input.BaseURL != nil && strings.TrimSpace(*input.BaseURL) != genericSiteRootFromConnectionBaseURL(row.currentBaseURL) {
+				addChange("baseUrl", genericSiteRootFromConnectionBaseURL(row.currentBaseURL), siteRoot)
+				baseURLChanged = true
+			}
+		} else {
+			baseURL := strings.TrimSpace(row.currentBaseURL)
+			if input.BaseURL != nil {
+				baseURL = strings.TrimSpace(*input.BaseURL)
+			}
+			plan, err = resolveCreateConnections(row.capabilityDomain, row.connectionDriverCode,
+				"", nextProtocols, "", nextTest, baseURL)
+			if err != nil {
+				return nil, err
+			}
+			// 计划 §4：十家厂商账户只允许在当前连接 preset 声明的面内增减，不
+			// 允许跨协议族更换 preset（不新建连接）。resolveCreateConnections 按
+			// 协议族唯一解析 preset，这里补当前 preset 不变式，避免多族厂商
+			// （deepseek/glm/moonshot）借 PATCH 改协议族。
+			if len(plan.connections) != 1 || plan.connections[0].preset != row.currentHealthCheckPreset {
+				return nil, &ValidationError{Message: "协议不可更改"}
+			}
+		}
+		removed, _, err := s.beginAccountConnectionsReplacement(ctx, tx, row.id, plan.connections, nowISO)
+		if err != nil {
+			return nil, err
+		}
+		patchConnectionPlan = &plan
+		patchRemovedConnections = removed
+		patchHealthMode = chatTestProtocolHealthCheckMode(nextTest)
+		if row.capabilityDomain != contracts.DomainChat {
+			patchHealthMode = strings.TrimSpace(row.healthCheckEndpointMode)
+		}
+		if !protocolSelectionEqual(currentProtocols, nextProtocols) {
+			addChange("protocols", currentProtocols, nextProtocols)
+		}
+		if nextTest != row.protocolFace {
+			addChange("testProtocol", row.protocolFace, nextTest)
+			sets = append(sets, "protocol_face = ?")
+			setArgs = append(setArgs, nextTest)
+			row.protocolFace = nextTest
+		}
+	}
+
+	// 连接维度（协议单选改造）：账户唯一连接的 preset 由协议族派生；PATCH
+	// 允许改 Base URL。显式 baseUrl 先校验该 preset 的连接域 URL 契约并写连接
+	// 行；凭据层 base_url 与连接行同源，由下方凭据块统一回写，避免「改地址 +
+	// 改 Key」同单时被旧凭据地址覆盖。协议整替换链已在上方处理 Base URL，
+	// 这里跳过避免单连接路径覆盖多连接派生结果。
 	patchBaseURL := ""
-	if input.BaseURL != nil {
+	if input.BaseURL != nil && patchConnectionPlan == nil {
 		nextBaseURL := strings.TrimSpace(*input.BaseURL)
 		templates, ok := connectionURLContract(row.connectionDriverCode, row.currentHealthCheckPreset, row.capabilityDomain)
 		if !ok {
@@ -1132,7 +1250,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 	// reset below.
 	var currentCredentials, nextCredentials Credentials
 	haveCredentials := false
-	if input.CredentialsPresent || patchBaseURL != "" {
+	if input.CredentialsPresent || patchBaseURL != "" || patchConnectionPlan != nil {
 		current := Credentials{}
 		if err := DecryptJSON(s.secret, row.credentialsEncrypted, &current); err != nil {
 			return nil, err
@@ -1167,7 +1285,11 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 				next[key] = value
 			}
 		}
-		if patchBaseURL != "" {
+		if patchConnectionPlan != nil {
+			// 协议整替换：凭据影子 base_url 统一写站点根（通用账户）或唯一
+			// 连接版本根（厂商账户）；形态集合取测试协议连接的能力集。
+			next["base_url"] = patchConnectionPlan.credentialBaseURL()
+		} else if patchBaseURL != "" {
 			// 顶层 baseUrl 是连接地址的唯一权威输入（与创建链同源）。
 			next["base_url"] = patchBaseURL
 		}
@@ -1177,6 +1299,10 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		// （归一化器对五域同样剥键且不播种默认集）。
 		if patchDeclarationRetired {
 			delete(next, "supported_endpoint_modes")
+		} else if patchConnectionPlan != nil {
+			// 协议编辑后影子形态 = 测试协议连接的能力集（与 accounts.protocol_face
+			// 同源）；其它协议族的形态由各连接 account_endpoint_modes 承载。
+			next["supported_endpoint_modes"] = anyStrings(patchConnectionPlan.healthConnection.modes)
 		} else {
 			// 端点形态自动派生：协议不可变，声明集恒取该账户所选协议的完整能力集
 			// （revision 41 协议单选：影子与连接面同源，不再扩回 preset 全量），
@@ -1184,9 +1310,13 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			next["supported_endpoint_modes"] = anyStrings(accountscore.CredentialShadowModes(
 				row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset, row.protocolFace))
 		}
+		normalizePreset := row.currentHealthCheckPreset
+		if patchConnectionPlan != nil {
+			normalizePreset = patchConnectionPlan.healthConnection.preset
+		}
 		normalized, err := NormalizeAccountCredentialsForWrite(next, &EndpointModeDefaultContext{
 			ProviderCode:     row.providerCode,
-			Preset:           row.currentHealthCheckPreset,
+			Preset:           normalizePreset,
 			CapabilityDomain: row.capabilityDomain,
 		})
 		if err != nil {
@@ -1218,7 +1348,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			addChange("credentials", "已设置", "已变更")
 			sets = append(sets, "credentials_encrypted = ?", "credential_fingerprint = ?", "credential_mask = ?")
 			setArgs = append(setArgs, sealed, fingerprint, MaskSecret(source))
-			if baseURLChanged {
+			if baseURLChanged && patchConnectionPlan == nil {
 				baseURL, _ := normalized["base_url"].(string)
 				if err := s.updateAccountConnectionBaseURL(ctx, tx, row.id, baseURL, nowISO); err != nil {
 					return nil, err
@@ -1241,7 +1371,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			normalizedInputMappings = append(normalizedInputMappings, normalizeModelMappingForWrite(raw))
 		}
 		if !patchModelMappingsEqual(currentMappings, normalizedInputMappings) {
-			_, finalConnectionModes, err := s.resolveAccountEntryConnectionID(ctx, tx, row.id)
+			finalConnectionModes, err := s.patchConnectionModes(ctx, tx, row.id, patchConnectionPlan)
 			if err != nil {
 				return nil, err
 			}
@@ -1265,6 +1395,25 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		addChange("modelMappings", patchCascadedMappings, []string{})
 		modelMappingsChanged = true
 	}
+	// 协议整替换但未提交映射集合：先按删除连接做 409 契约预检（入口映射仍
+	// 引用被删协议族连接时 connection_mapping_conflict 必须优先于模式门 400）；
+	// 通过后再复核现有映射仍落在新支持协议集合与连接 mode 门内，否则 400 要求
+	// 先调整映射（计划 §4）。
+	if patchConnectionPlan != nil && !input.ModelMappingsPresent {
+		if err := s.assertRemovedConnectionsNotMapped(ctx, tx, patchRemovedConnections); err != nil {
+			return nil, err
+		}
+		currentMappings, err := s.loadAccountModelMappings(ctx, tx, row.id)
+		if err != nil {
+			return nil, err
+		}
+		if len(currentMappings) > 0 {
+			finalConnectionModes := unionResolvedConnectionModes(patchConnectionPlan.connections)
+			if _, err := validateAndResolveModelMappings(currentMappings, patchFinalItems, row.capabilityDomain, finalConnectionModes); err != nil {
+				return nil, err
+			}
+		}
+	}
 
 	// 严格声明校验（账户能力域不变式；2026-11-21 五域退役后为 chat 域不变式）：
 	// chat 请求显式携带 supported_endpoint_modes 数组时，归一化后的最终声明集
@@ -1280,7 +1429,11 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		if credentialsChanged {
 			declared = credentialEndpointModes(nextCredentials)
 		}
-		allowedModes := accountscore.AllowedEndpointModes(row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset)
+		allowedPreset := row.currentHealthCheckPreset
+		if patchConnectionPlan != nil {
+			allowedPreset = patchConnectionPlan.healthConnection.preset
+		}
+		allowedModes := accountscore.AllowedEndpointModes(row.capabilityDomain, row.providerCode, allowedPreset)
 		if outliers := accountscore.OutOfDomainModes(declared, allowedModes); len(outliers) > 0 {
 			return nil, accountscore.CapabilityDomainOutlierError(row.capabilityDomain, outliers)
 		}
@@ -1378,7 +1531,7 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 		}
 	}
 	connectionChanged = proxyChanged || baseURLChanged ||
-		(apiKeyMembershipChanged && !retainedActiveAPIKey)
+		(apiKeyMembershipChanged && !retainedActiveAPIKey) || patchConnectionPlan != nil
 
 	hasStatusInput := input.Status != nil
 	requestedStatus := row.status
@@ -1841,6 +1994,22 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 			"last_health_check_error_code = NULL",
 			"last_health_check_error_message = NULL",
 			"last_health_check_trace_id = NULL")
+	}
+
+	// 协议整替换收尾（计划 §4）：先按测试协议连接重落健康三字段（preset /
+	// 形态 / 模型），再删除被移除的连接——finish 阶段的 health 引用终裁必须
+	// 看到已经改选到新连接的三字段，否则会误报 health_check_connection_conflict。
+	if patchConnectionPlan != nil {
+		connectionTest := accountscore.UsesConnectionHealthCheck(row.capabilityDomain, patchConnectionPlan.healthConnection.modes)
+		if err := s.finalizeAccountHealthCheckTrio(ctx, tx, row.id,
+			patchConnectionPlan.healthConnection.preset, patchHealthMode, row.healthCheckModel,
+			connectionTest, row.capabilityDomain); err != nil {
+			return nil, err
+		}
+		if err := s.finishAccountConnectionsReplacement(ctx, tx, row.id,
+			patchRemovedConnections, patchConnectionPlan.healthConnection.preset); err != nil {
+			return nil, err
+		}
 	}
 
 	result := &PatchResult{

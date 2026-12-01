@@ -49,7 +49,9 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
   const credentials = accountDraftTestCredentials(payload.credentials, input.accountDetail)
   const connectionPresetCode = input.form.connectionPresetCode.trim() || undefined
   return {
-    providerCode: payload.providerCode,
+    // 管理面通用中转账户创建载荷省略 providerCode（后端缺省 generic）；
+    // 草稿测试链仍要求显式供应商，回落到表单身份（generic）。
+    providerCode: payload.providerCode ?? input.form.providerCode,
     // 唯一连接地址：草稿测试与保存同源，缺失会让自定义中转地址打到 preset
     // 默认域名（后端连接解析以本字段为权威）。
     baseUrl: payload.baseUrl,

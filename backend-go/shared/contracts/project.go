@@ -164,7 +164,13 @@ const ArchitectureVersion = "go-projects-v1"
 // shadow are narrowed to the face capability set, and a health check mode
 // outside the set is moved to the face SSE mode. Registered
 // account-single-protocol step (Destructive, RequiredBeforeStartup).
-const SchemaRevision int64 = 41
+// Revision 42 is the generic relay vendor seed (generic-vendor-seed,
+// 2026-12-02 账户去供应商化与多协议支持): vendors gains the idempotent
+// `generic` row ("通用中转", enabled) so management-created accounts default
+// to a generic relay identity and satisfy the accounts.vendor_code FK.
+// No table shape changes: the step is a pure seed (Satisfied = row present and
+// enabled, Apply = upsert by code), additive and online-safe.
+const SchemaRevision int64 = 42
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

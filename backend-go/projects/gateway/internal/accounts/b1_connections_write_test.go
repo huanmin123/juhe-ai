@@ -180,7 +180,7 @@ func TestB1ResolveCreateHealthCheckTrioDerivation(t *testing.T) {
 	}
 	support := []accountscore.SupportedModelInput{{Model: "m-default", MatchMode: "exact"}}
 
-	preset, mode, model, err := resolveCreateHealthCheckTrio("gpt", "video", videoConnection, support, nil, "")
+	preset, mode, model, err := resolveCreateHealthCheckTrio("gpt", "video", videoConnection, "", support, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestB1ResolveCreateHealthCheckTrioDerivation(t *testing.T) {
 	}
 
 	explicitModel := "explicit-model"
-	preset, mode, model, err = resolveCreateHealthCheckTrio("gpt", "video", videoConnection, support, &explicitModel, "")
+	preset, mode, model, err = resolveCreateHealthCheckTrio("gpt", "video", videoConnection, "", support, &explicitModel, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestB1ResolveCreateHealthCheckTrioDerivation(t *testing.T) {
 	}
 
 	blank := "  "
-	preset, mode, model, err = resolveCreateHealthCheckTrio("gpt", "video", videoConnection, support, &blank, "")
+	preset, mode, model, err = resolveCreateHealthCheckTrio("gpt", "video", videoConnection, "", support, &blank, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestB1ResolveCreateHealthCheckTrioDerivation(t *testing.T) {
 
 	// chat 域：首选 chat_sse 不在允许集时回落到连通性规格形态。
 	chatConnection := resolvedConnection{preset: "gpt_openai_v1", modes: []string{"chat_json"}, enabled: true}
-	_, mode, _, err = resolveCreateHealthCheckTrio("gpt", "chat", chatConnection, support, nil, "")
+	_, mode, _, err = resolveCreateHealthCheckTrio("gpt", "chat", chatConnection, "", support, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +217,7 @@ func TestB1ResolveCreateHealthCheckTrioDerivation(t *testing.T) {
 	}
 
 	// 源检查模型名字回填（克隆链）。
-	_, _, model, err = resolveCreateHealthCheckTrio("gpt", "chat", chatConnection, support, nil, "source-model")
+	_, _, model, err = resolveCreateHealthCheckTrio("gpt", "chat", chatConnection, "", support, nil, "source-model")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,14 +226,14 @@ func TestB1ResolveCreateHealthCheckTrioDerivation(t *testing.T) {
 	}
 
 	// 连接缺失（preset 空）。
-	if _, _, _, err = resolveCreateHealthCheckTrio("gpt", "chat", resolvedConnection{}, support, nil, ""); err == nil ||
+	if _, _, _, err = resolveCreateHealthCheckTrio("gpt", "chat", resolvedConnection{}, "", support, nil, ""); err == nil ||
 		!strings.Contains(err.Error(), "账户连接缺失") {
 		t.Fatalf("preset 缺失应显式拒绝：%v", err)
 	}
 
 	// 无 exact 锚点。
 	prefixOnly := []accountscore.SupportedModelInput{{Model: "gpt-*", MatchMode: "prefix"}}
-	if _, _, _, err = resolveCreateHealthCheckTrio("gpt", "chat", chatConnection, prefixOnly, nil, ""); err == nil ||
+	if _, _, _, err = resolveCreateHealthCheckTrio("gpt", "chat", chatConnection, "", prefixOnly, nil, ""); err == nil ||
 		!strings.Contains(err.Error(), "检查模型锚点") {
 		t.Fatalf("无 exact 锚点应显式拒绝：%v", err)
 	}

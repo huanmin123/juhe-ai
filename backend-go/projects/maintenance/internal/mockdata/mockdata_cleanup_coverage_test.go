@@ -110,8 +110,8 @@ func TestCleanupAllSweepsMarkersOnSeededDatabase(t *testing.T) {
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "api_keys") + " WHERE id LIKE '" + CleanupIDPrefix + "%'"); n != 0 {
 		t.Fatalf("清理后 api_keys 仍有 %d 行造数样本", n)
 	}
-	// seed 行不受清理影响。
-	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "vendors")); n != 9 {
+	// seed 行不受清理影响（10 家真实厂商 + generic，共 11 行）。
+	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "vendors")); n != 11 {
 		t.Fatalf("清理动到了 seed vendors: %d", n)
 	}
 	if n := count("SELECT COUNT(*) FROM " + qualified(SchemaBusiness, "system_accounts") + " WHERE username = 'admin'"); n != 1 {

@@ -224,7 +224,6 @@ type ListItem struct {
 	OwnerSystemAccountID      string  `json:"ownerSystemAccountId"`
 	OwnerSystemAccountName    *string `json:"ownerSystemAccountName,omitempty"`
 	ProviderCode              string  `json:"providerCode"`
-	ProviderName              *string `json:"providerName,omitempty"`
 	ProviderProtocolProfileID string  `json:"providerProtocolProfileId"`
 	ProtocolCode              string  `json:"protocolCode"`
 	ProtocolVersion           string  `json:"protocolVersion"`
@@ -235,6 +234,14 @@ type ListItem struct {
 	// （chat_completions / responses / messages / generate_content），五域 = 域名；
 	// 授权实例行继承来源账户。只读投影。
 	ProtocolFace string `json:"protocolFace"`
+	// Protocols 是支持协议集合（2026-12-02 去供应商化读面契约）：由账户全部
+	// 启用连接的 account_endpoint_modes 并集反向投影为 4 个 chat 协议面，固定
+	// 顺序 chat_completions → responses → messages → generate_content；五域
+	// 返回 [域名]。列表/详情/编辑详情同源。
+	Protocols []string `json:"protocols"`
+	// TestProtocol 是测试协议（= accounts.protocol_face）：chat 域驱动检查模型、
+	// 健康检查与人工测试；五域 = 域名。旧字段 protocolFace 保留兼容，值相同。
+	TestProtocol string `json:"testProtocol"`
 	// CapabilityDomain 回显 accounts.capability_domain（AI 账户能力域拆分
 	// M1 读通道）：域创建时确定、不可更改（D3），授权实例域恒等于源域，读
 	// 自身行列即可。
@@ -540,7 +547,6 @@ type listRow struct {
 	systemAccountID           string
 	systemAccountName         sql.NullString
 	providerCode              string
-	providerName              sql.NullString
 	providerProtocolProfileID string
 	protocolCode              string
 	protocolVersion           string
@@ -626,7 +632,6 @@ type listRow struct {
 	sourceAccountID                     sql.NullString
 	authorizationEffectiveSourceType    sql.NullString
 	sourceProviderCode                  sql.NullString
-	sourceProviderName                  sql.NullString
 	sourceProviderProtocolProfileID     sql.NullString
 	sourceProtocolCode                  sql.NullString
 	sourceProtocolVersion               sql.NullString
@@ -668,7 +673,6 @@ func listItemColumns(alias string) []string {
 		// 供应商解耦（设计 §9.11）：accounts.provider_code 已从目标 schema 删除，
 		// 行为键只剩 vendor_code（九家真实厂商恒非空）。
 		"COALESCE(" + alias + ".vendor_code, '') AS provider_code",
-		"vendors.name AS provider_name",
 		"'' AS provider_protocol_profile_id",
 		// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface
 		// 派生（实例投影到来源账户连接）。
@@ -753,7 +757,6 @@ func listItemColumns(alias string) []string {
 		alias + ".authorization_instance_source_account_id AS authorization_instance_source_account_id",
 		"authorizations.effective_source_type AS authorization_effective_source_type",
 		"COALESCE(source_accounts.vendor_code, '') AS source_provider_code",
-		"source_vendors.name AS source_provider_name",
 		"'' AS source_provider_protocol_profile_id",
 		// revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
 		// 'openai'/'v1'，直连账户（LEFT JOIN source_accounts 为 NULL）会被误兜成
@@ -809,20 +812,18 @@ func listItemColumns(alias string) []string {
 }
 
 // listJoins renders the management-list joins: ranked group bindings,
-// bound group name, system account names, provider display name, the proxy
-// profile display row and the stamped instance's runtime authorization row
-// (Node account-management-list.repository.ts:324-325 — both dialects share
-// the plain LEFT JOIN and the `authorizations` alias). The source trio mirrors
-// Node :326-328 plus the COALESCE display joins :451-454 split into dedicated
-// `source_vendors`/`source_proxy_profiles` aliases so owner rows keep the
-// instance-frozen display values. Every join is LEFT and keyed on a unique
-// column, so pagination's pageSize+1 probe cannot fan out.
+// bound group name, system account names, the proxy profile display row and
+// the stamped instance's runtime authorization row (Node
+// account-management-list.repository.ts:324-325 — both dialects share the plain
+// LEFT JOIN and the `authorizations` alias). The source trio mirrors Node
+// :326-328 plus the COALESCE display join :451-454 split into dedicated
+// `source_proxy_profiles` aliases so owner rows keep the instance-frozen display
+// values. Every join is LEFT and keyed on a unique column, so pagination's
+// pageSize+1 probe cannot fan out.
 //
-// 供应商名 JOIN 切 vendors（B4 ⑨，设计 §439：providers 表已更名收敛为
-// vendors 且 fresh DDL 无 providers，旧 JOIN 在 fresh 库直接 no such table）。
-// JOIN 键与投影走 B4 W2 行为键：行为键只读 vendor_code；provider_code 已退
-// 役，不存在旧列回落。空 vendor 的历史行 JOIN 不中，provider_name 走 LEFT
-// JOIN 的 NULL（响应层 omitempty）。
+// 2026-12-02 去供应商化：账户列表不再返回供应商展示名（providerName /
+// source_provider_name），vendor 维表 JOIN 一并删除；行为键仍只读 vendor_code
+// 投影为 providerCode，前端如需展示由本地供应商清单派生。
 func (s *Store) listJoins() (cte, joins string) {
 	joins = ` LEFT JOIN LATERAL (
 			SELECT group_accounts.system_account_id, group_accounts.group_id,
@@ -840,15 +841,11 @@ func (s *Store) listJoins() (cte, joins string) {
 			ON system_accounts_ref.id = accounts.system_account_id
 		LEFT JOIN ` + s.table("proxy_profiles") + ` proxy_profiles
 			ON proxy_profiles.id = accounts.proxy_profile_id
-		LEFT JOIN ` + s.table("vendors") + ` vendors
-			ON vendors.code = COALESCE(accounts.vendor_code, '')
 		LEFT JOIN ` + s.table("resource_authorizations") + ` authorizations
 			ON authorizations.id = accounts.authorization_instance_authorization_id
 		LEFT JOIN ` + s.table("accounts") + ` source_accounts
 			ON source_accounts.id = accounts.authorization_instance_source_account_id
 			AND source_accounts.deleted_at IS NULL
-		LEFT JOIN ` + s.table("vendors") + ` source_vendors
-			ON source_vendors.code = COALESCE(source_accounts.vendor_code, '')
 		LEFT JOIN ` + s.table("proxy_profiles") + ` source_proxy_profiles
 			ON source_proxy_profiles.id = source_accounts.proxy_profile_id
 		-- 代理池绑定呈现（代理池设计 §8.5）：配置池行（自身 + source）、粘性
@@ -899,7 +896,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 	var row listRow
 	err := scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.systemAccountName,
-		&row.providerCode, &row.providerName, &row.providerProtocolProfileID,
+		&row.providerCode, &row.providerProtocolProfileID,
 		&row.protocolCode, &row.protocolVersion, &row.name, &row.notes,
 		&row.capabilityDomain, &row.protocolFace, &row.status, &row.concurrencyLimit, &row.rpmLimit,
 		&row.priority,
@@ -922,7 +919,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.effectivePoolID, &row.poolAssignableMemberCount,
 		&row.bindingSystemAccountID, &row.boundGroupID, &row.boundGroupName,
 		&row.authorizationID, &row.sourceAccountID, &row.authorizationEffectiveSourceType,
-		&row.sourceProviderCode, &row.sourceProviderName, &row.sourceProviderProtocolProfileID,
+		&row.sourceProviderCode, &row.sourceProviderProtocolProfileID,
 		&row.sourceProtocolCode, &row.sourceProtocolVersion,
 		&row.sourceProxyProfileID, &row.sourceConcurrencyLimit, &row.sourceRPMLimit,
 		&row.sourceClientCompatibility,
@@ -1178,6 +1175,9 @@ func (s *Store) ListPage(ctx context.Context, access AccessScope, options ListOp
 	if err := s.hydrateTags(ctx, items, ids); err != nil {
 		return nil, err
 	}
+	if err := s.hydrateProtocols(ctx, items, ids); err != nil {
+		return nil, err
+	}
 	if err := s.hydrateLockStates(ctx, items, ids); err != nil {
 		return nil, err
 	}
@@ -1260,7 +1260,6 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		ConfigRevision:            row.configRevision,
 		OwnerSystemAccountID:      row.systemAccountID,
 		ProviderCode:              row.providerCode,
-		ProviderName:              nullPtrString(row.providerName),
 		ProviderProtocolProfileID: row.providerProtocolProfileID,
 		ProtocolCode:              row.protocolCode,
 		ProtocolVersion:           row.protocolVersion,
@@ -1268,6 +1267,8 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		Notes:                     nullPtrString(row.notes),
 		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
 		ProtocolFace:              row.protocolFace,
+		Protocols:                 []string{row.protocolFace},
+		TestProtocol:              row.protocolFace,
 		CapabilityDomain:          row.capabilityDomain,
 		TestKind:                  listItemTestKind(row),
 		Status:                    row.status,
@@ -1309,10 +1310,6 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		// field falling back to the instance value when the source join misses.
 		if row.sourceProviderCode.Valid && row.sourceProviderCode.String != "" {
 			item.ProviderCode = row.sourceProviderCode.String
-			// Node resolves provider_name through
-			// COALESCE(source_provider_code, provider_code) (:453-454), so a
-			// missing source provider row renders without a display name.
-			item.ProviderName = nullPtrString(row.sourceProviderName)
 		}
 		if row.sourceProviderProtocolProfileID.Valid && row.sourceProviderProtocolProfileID.String != "" {
 			item.ProviderProtocolProfileID = row.sourceProviderProtocolProfileID.String
@@ -1601,6 +1598,74 @@ func (s *Store) hydrateTags(ctx context.Context, items []ListItem, ids []string)
 	for index := range items {
 		if tags, ok := byAccount[items[index].ID]; ok {
 			items[index].Tags = tags
+		}
+	}
+	return nil
+}
+
+// hydrateProtocols 批量投影支持协议集合（2026-12-02 去供应商化读面契约）：
+// 账户全部启用连接的 endpoint modes 并集按 preset 反向投影为协议面；五域
+// 连接无 modes，保持 newListItem 的 [protocol_face] 兜底。testProtocol 恒取
+// accounts.protocol_face（列表行已扫描）。
+func (s *Store) hydrateProtocols(ctx context.Context, items []ListItem, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_connections.account_id,
+			COALESCE(account_connections.connection_preset_code, ''),
+			COALESCE(endpoint_modes.endpoint_mode, '')
+		FROM `+s.table("account_connections")+` account_connections
+		LEFT JOIN `+s.table("account_endpoint_modes")+` endpoint_modes
+			ON endpoint_modes.connection_id = account_connections.id
+		WHERE account_connections.account_id IN (`+placeholders(len(ids))+`)
+			AND account_connections.enabled = 1
+		ORDER BY account_connections.account_id, account_connections.id`), anySlice(ids)...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	modesByAccountPreset := map[string]map[string][]string{}
+	for rows.Next() {
+		var accountID, preset, mode string
+		if err := rows.Scan(&accountID, &preset, &mode); err != nil {
+			return err
+		}
+		if modesByAccountPreset[accountID] == nil {
+			modesByAccountPreset[accountID] = map[string][]string{}
+		}
+		if strings.TrimSpace(mode) != "" {
+			modesByAccountPreset[accountID][preset] = append(modesByAccountPreset[accountID][preset], mode)
+		} else if _, ok := modesByAccountPreset[accountID][preset]; !ok {
+			modesByAccountPreset[accountID][preset] = nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for index := range items {
+		byPreset := modesByAccountPreset[items[index].ID]
+		if len(byPreset) == 0 {
+			continue
+		}
+		// 按 registry 固定面顺序聚合全部连接（openai 族两连接合并为同一 preset
+		// 集合；anthropic/gemini 各自独立）。
+		selected := make([]string, 0, 4)
+		seen := map[string]bool{}
+		for _, family := range genericFamilyOrder {
+			for preset, modes := range byPreset {
+				if presetFamily, ok := contracts.ProtocolFamilyForPreset(preset); !ok || presetFamily != family {
+					continue
+				}
+				for _, face := range contracts.ProtocolFacesForPresetModes(preset, modes) {
+					if !seen[face] {
+						seen[face] = true
+						selected = append(selected, face)
+					}
+				}
+			}
+		}
+		if len(selected) > 0 {
+			items[index].Protocols = selected
 		}
 	}
 	return nil
@@ -1930,9 +1995,13 @@ type EditBasicDetail struct {
 	Name                      string  `json:"name"`
 	Notes                     *string `json:"notes,omitempty"`
 	ProtocolFamily            string  `json:"protocolFamily"`
-	// ProtocolFace 是账户协议（revision 41 起全表非空），创建后不可变；编辑面
-	// 只读回显。
+	// ProtocolFace 是账户协议（revision 41 起全表非空）；2026-12-02 起语义为
+	// 测试协议，旧字段保留兼容，值 = testProtocol。
 	ProtocolFace string `json:"protocolFace"`
+	// Protocols 是支持协议集合（编辑表单回填，由全部连接 modes 派生）。
+	Protocols []string `json:"protocols"`
+	// TestProtocol 是测试协议（= protocolFace）。
+	TestProtocol string `json:"testProtocol"`
 	BaseURL      string `json:"baseUrl"`
 	// CapabilityDomain 回显 accounts.capability_domain（M1 读通道，域不可变）。
 	CapabilityDomain string      `json:"capabilityDomain"`
@@ -2175,12 +2244,29 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		return nil, err
 	}
 	// 连接行是 Base URL 的权威事实：历史凭据里可能仍存旧地址，编辑面统一
-	// 回显连接行地址，避免改地址后重新打开编辑看到旧值。
-	if strings.TrimSpace(row.currentBaseURL) != "" {
+	// 回显连接行地址，避免改地址后重新打开编辑看到旧值。通用中转账户连接行
+	// 存的是按族派生的版本根，编辑面回显用户填写的站点根（计划 §2.1/§5）。
+	editBaseURL := strings.TrimSpace(row.currentBaseURL)
+	if row.providerCode == contracts.VendorGeneric {
+		editBaseURL = genericSiteRootFromConnectionBaseURL(editBaseURL)
+	}
+	if editBaseURL != "" {
 		if credentials == nil {
 			credentials = Credentials{}
 		}
-		credentials["base_url"] = strings.TrimSpace(row.currentBaseURL)
+		credentials["base_url"] = editBaseURL
+	}
+	// 支持协议集合（去供应商化读面）：全部启用连接的 modes 反向投影；五域
+	// 保持 [protocol_face]。测试协议 = accounts.protocol_face。
+	protocols, testProtocol, err := s.loadAccountProtocolSelection(ctx, s.db, row.id)
+	if err != nil {
+		return nil, err
+	}
+	if len(protocols) == 0 {
+		protocols = []string{row.protocolFace}
+	}
+	if strings.TrimSpace(testProtocol) == "" {
+		testProtocol = row.protocolFace
 	}
 	// The edit surface renders client compatibility through the same strict
 	// vendor/profile normalizer as the list (owner rows only — instance rows
@@ -2208,7 +2294,9 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		Notes:                     nullPtrString(row.notes),
 		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
 		ProtocolFace:              row.protocolFace,
-		BaseURL:                   strings.TrimSpace(row.currentBaseURL),
+		Protocols:                 protocols,
+		TestProtocol:              testProtocol,
+		BaseURL:                   editBaseURL,
 		CapabilityDomain:          row.capabilityDomain,
 		Credentials:               projectEditableCredentials(credentials),
 		Status:                    row.status,

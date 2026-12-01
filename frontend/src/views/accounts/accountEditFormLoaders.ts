@@ -140,14 +140,23 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
   const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
   const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
   const protocolFamily = account.protocolFamily ?? defaults.protocolFamily
+  // 2026-12-02 多协议：详情 protocols 为连接 modes 派生的支持协议集合，
+  // testProtocol = 账户 protocol_face；旧详情缺 protocols 时回落 [protocolFace]
+  // （rev41 单协议语义），由保存校验保证测试协议 ∈ 支持协议。
+  const detailProtocolFace = String(account.protocolFace ?? '').trim() || defaults.protocolFace
+  const detailProtocols = Array.isArray(account.protocols) && account.protocols.length
+    ? account.protocols.map((item) => String(item).trim().toLowerCase()).filter(Boolean)
+    : (detailProtocolFace ? [detailProtocolFace] : [])
+  const detailTestProtocol = String(account.testProtocol ?? '').trim().toLowerCase() || detailProtocolFace
   return {
     ...defaults,
     providerCode,
     providerProtocolProfileId,
     connectionPresetCode,
     protocolFamily,
-    // 账户协议只读回显（PATCH 永不携带）；详情缺值时回落默认档案首个声明面。
-    protocolFace: String(account.protocolFace ?? '').trim() || defaults.protocolFace,
+    protocolFace: detailTestProtocol,
+    protocols: detailProtocols,
+    testProtocol: detailTestProtocol,
     name: account.name,
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,
@@ -200,6 +209,13 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
   const providerCode = String(account.providerCode ?? '').trim()
   const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
   const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
+  // 克隆继承来源协议集合；旧 clone-context 未回传 protocols 时回落来源面
+  // （列表行回填的 protocolFace），保证测试协议 ∈ 支持协议。
+  const cloneFace = cloneProtocolFace(account, providers) || defaults.protocolFace
+  const cloneProtocols = Array.isArray(account.protocols) && account.protocols.length
+    ? account.protocols.map((item) => String(item).trim().toLowerCase()).filter(Boolean)
+    : (cloneFace ? [cloneFace] : [])
+  const cloneTestProtocol = cloneFace || cloneProtocols[0] || ''
   const patch: AccountFormModel = {
     ...defaults,
     providerCode,
@@ -208,7 +224,9 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     protocolFamily: account.protocolFamily ?? defaults.protocolFamily,
     // 克隆继承来源协议；目标档案未声明该面时回落默认档案首个声明面（克隆
     // 载荷必须携带一个协议，不存在「全部面」）。
-    protocolFace: cloneProtocolFace(account, providers) || defaults.protocolFace,
+    protocolFace: cloneTestProtocol,
+    protocols: cloneProtocols,
+    testProtocol: cloneTestProtocol,
     name: cloneAccountName(account.name),
     concurrencyLimit: account.concurrencyLimit,
     rpmLimit: account.rpmLimit,

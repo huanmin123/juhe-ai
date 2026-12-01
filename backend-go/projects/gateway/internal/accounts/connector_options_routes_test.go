@@ -100,8 +100,8 @@ func TestConnectorOptionsChatDomainProjection(t *testing.T) {
 		t.Fatalf("chat 域响应缺少 no-store 头")
 	}
 	items := decodeConnectorOptionsEnvelope(t, recorder)
-	if len(items) != 18 {
-		t.Fatalf("chat 域连接器数 = %d, want 18（%v）", len(items), connectorIDs(items))
+	if len(items) != 21 {
+		t.Fatalf("chat 域连接器数 = %d, want 21（%v）", len(items), connectorIDs(items))
 	}
 	// connectorId = driver.preset（账户类型维度退场后不再有类型分段）。
 	ids := connectorIDs(items)
@@ -140,11 +140,11 @@ func TestConnectorOptionsFiveDomainsHaveNoModes(t *testing.T) {
 		wantCount   int
 		mustContain string
 	}{
-		{domain: contracts.DomainVideo, wantCount: 7, mustContain: "minimax.minimax_media"},
-		{domain: contracts.DomainAudio, wantCount: 6, mustContain: "volcengine.volcengine_openspeech"},
-		{domain: contracts.DomainImage, wantCount: 3, mustContain: "xai.xai_openai_v1"},
-		{domain: contracts.DomainEmbedding, wantCount: 2, mustContain: "qwen.qwen_dashscope"},
-		{domain: contracts.DomainRerank, wantCount: 1, mustContain: "qwen.qwen_dashscope"},
+		{domain: contracts.DomainVideo, wantCount: 8, mustContain: "minimax.minimax_media"},
+		{domain: contracts.DomainAudio, wantCount: 7, mustContain: "volcengine.volcengine_openspeech"},
+		{domain: contracts.DomainImage, wantCount: 4, mustContain: "xai.xai_openai_v1"},
+		{domain: contracts.DomainEmbedding, wantCount: 3, mustContain: "qwen.qwen_dashscope"},
+		{domain: contracts.DomainRerank, wantCount: 2, mustContain: "qwen.qwen_dashscope"},
 	}
 	for _, testCase := range cases {
 		recorder := connectorOptionsRequest(t, testCase.domain, connectorOptionsUserAuth)
@@ -303,8 +303,8 @@ func TestConnectorOptionsMountedRoutePrecedence(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
 		t.Fatalf("200 响应不是合法 JSON 信封：%v", err)
 	}
-	if len(envelope.Data) != 18 {
-		t.Fatalf("普通用户 chat 连接器数 = %d, want 18", len(envelope.Data))
+	if len(envelope.Data) != 21 {
+		t.Fatalf("普通用户 chat 连接器数 = %d, want 21", len(envelope.Data))
 	}
 
 	status, body = do(t, "/__aisys__/api/accounts/connector-options", true)

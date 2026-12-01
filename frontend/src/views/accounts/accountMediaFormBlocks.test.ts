@@ -312,14 +312,15 @@ describe('AccountEditModal.vue 统一三步向导（源码级）', () => {
   const modalSource = readFileSync(path.resolve(process.cwd(), 'src/views/accounts/AccountEditModal.vue'), 'utf8')
   const templateSource = modalSource.slice(modalSource.indexOf('<template>'), modalSource.lastIndexOf('</template>'))
 
-  it('媒体域不再有独立表单分支，所有域共用 AccountFormSelector', () => {
+  it('媒体域不再有独立表单分支，所有域共用统一表单（供应商卡片墙已退场）', () => {
     expect(modalSource).not.toContain('<AccountMediaForm')
     expect(modalSource).not.toContain('AccountMediaForm.vue')
-    expect(templateSource).toContain('<AccountFormSelector')
-    expect(templateSource).toContain('wizardProviders')
-    // 协议选择已迁到「检查模型」右侧（AccountApiKeySection 内的
-    // AccountProtocolField）：供应商卡片选择器不再承载协议选项。
-    expect(templateSource).not.toContain('wizardProtocolChoices')
+    // 2026-12-02 账户去供应商化：创建直接进入表单，无供应商卡片墙阶段。
+    expect(templateSource).not.toContain('<AccountFormSelector')
+    expect(templateSource).not.toContain('wizardProviders')
+    expect(templateSource).toContain('<AccountApiKeySection')
+    // 支持协议 / 测试协议字段位于凭据段（检查模型右侧/Base URL 上方）。
+    expect(templateSource).toContain(':face-options="protocolFaceOptions"')
     expect(templateSource).toContain(':selected-protocol-profile="selectedProtocolProfile"')
   })
 

@@ -54,6 +54,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{39, "account-type-dimension-retirement", 1},
 		{40, "account-protocol-face", 1},
 		{41, "account-single-protocol", 1},
+		{42, "generic-vendor-seed", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))

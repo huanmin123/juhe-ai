@@ -121,6 +121,13 @@ func (c *wmPGConn) QueryContext(_ context.Context, query string, args []driver.N
 		(strings.Contains(query, `juhe_business"."accounts`) || strings.Contains(query, `juhe_business"."api_keys`)) {
 		return &wmPGRows{columns: []string{"c0"}, values: []driver.Value{int64(0)}}, nil
 	}
+	// revision 37 后的 account_supported_models 形状探测按新形状应答：
+	// upstream_model 列存在（count=1）。只匹配该精确子查询，其他
+	// information_schema 探针（如 capabilities 三列形状校验）保持零行语义
+	// （VerifyPostgresBusinessCapabilityDomainShape 把 ErrNoRows 视为可接受）。
+	if strings.Contains(query, "AND column_name = 'upstream_model'") {
+		return &wmPGRows{columns: []string{"c0"}, values: []driver.Value{int64(1)}}, nil
+	}
 	// 阶段记录读取：按捕获的写入值应答（未写过=零行，等价 sql.ErrNoRows）。
 	if strings.Contains(query, `"juhe_business"."global_settings"`) {
 		c.rec.mu.Lock()

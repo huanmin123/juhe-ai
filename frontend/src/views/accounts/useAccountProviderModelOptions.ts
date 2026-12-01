@@ -38,8 +38,9 @@ interface ProviderAccountModelResourceOptions {
 export async function loadAccountProviderModelOptionsResource(
   options: ProviderAccountModelResourceOptions
 ): Promise<AccountModelOptionsPage> {
+  // 空 providerCode = 全供应商目录（2026-12-02 账户去供应商化）：通用中转
+  // 账户的模型候选按能力域过滤，不再按供应商收窄。
   const code = options.providerCode.trim()
-  if (!code) return { data: [] }
   const scopeParams = options.scopeParams ? { ...options.scopeParams } : undefined
   const selectedIds = normalizedSelectedModelIds(options.selectedIds)
   return loadAccountModelOptions(
@@ -89,11 +90,9 @@ export function useAccountProviderModelOptions(options: UseAccountProviderModelO
   }
 
   async function loadProviderModelOptions(providerCode: string, request: { keyword?: string; selectedIds?: string[]; modes?: string[] } = {}): Promise<void> {
+    // 空 providerCode = 全供应商目录（通用中转账户），不是「未选供应商」的
+    // 清空信号；目录仍按能力域 modes 过滤。
     const code = providerCode.trim()
-    if (!code) {
-      resetProviderModelOptions()
-      return
-    }
     const selectedIds = normalizedSelectedModelIds(request.selectedIds)
     const keyword = request.keyword?.trim() || undefined
     const modes = normalizedModes(request.modes)

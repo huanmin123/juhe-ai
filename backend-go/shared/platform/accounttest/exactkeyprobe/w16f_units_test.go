@@ -165,7 +165,10 @@ func TestW16fDirectProfileAndBaseURLArms(t *testing.T) {
 		t.Fatal("xai profile 配 gpt provider 必须不支持")
 	}
 	if isSupportedDirectProfile("profile_generic_openai_v1", "", "chat_json") {
-		t.Fatal("generic openai 档案已退役，必须不支持")
+		t.Fatal("generic 档案缺 generic provider 必须不支持")
+	}
+	if !isSupportedDirectProfile("profile_generic_openai_v1", "generic", "chat_json") {
+		t.Fatal("generic 通用中转档案必须支持 chat_json")
 	}
 	if isSupportedDirectProfile("profile_gpt_openai_v1", "openai", "chat_json") {
 		t.Fatal("openai 兼容档案已退役，必须不支持")

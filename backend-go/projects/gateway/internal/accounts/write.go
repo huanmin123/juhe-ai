@@ -112,17 +112,19 @@ func requiredAccountCredentialSource(credentials Credentials) (string, error) {
 // 共用），门面保留同名别名.
 var accountHealthCheckEndpointModes = accountscore.AccountHealthCheckEndpointModes
 
-// realVendorCodes 是供应商与上游协议面重构设计 §1.1 注册表的十个真实厂商值域
-// （含 2026-11-30 接入的 Kimi/moonshot）。
+// realVendorCodes 是写入面允许的账户连接身份值域：十个真实厂商（含
+// 2026-11-30 接入的 Kimi/moonshot）+ 2026-12-02 账户去供应商化批的
+// generic 通用中转身份。
 //
 // vendor_code / connection_driver_code 推导规则（写入面唯一来源，创建请求体
-// 当前不携带 vendor/driver 字段）：provider_code 必须命中十家真实厂商，
+// 当前不携带 vendor/driver 字段）：provider_code 必须命中本白名单，
 // vendor_code = provider_code、connection_driver_code = provider_code
-// （§1.1 注册表 driver 名与 vendor 同名）。generic 语义 provider（openai /
-// hybrid / generic_http 等）已随通用连接器退场，写入面直接按不支持拒绝。
+// （§1.1 注册表 driver 名与 vendor 同名）。generic 之外的未知 provider 一律
+// 拒绝；旧 generic_http / hybrid / openai 兼容语义 provider 不得恢复。
 var realVendorCodes = map[string]bool{
 	"gpt": true, "xai": true, "deepseek": true, "anthropic": true, "gemini": true,
 	"glm": true, "minimax": true, "volcengine": true, "qwen": true, "moonshot": true,
+	contracts.VendorGeneric: true,
 }
 
 // accountVendorIdentity 把 provider 语义推导为账户行 (vendor_code,
@@ -346,11 +348,20 @@ func deriveConnectionHealthCheckTrio(vendorCode, domain string, connection resol
 func resolveCreateHealthCheckTrio(
 	vendorCode, domain string,
 	connection resolvedConnection,
+	testProtocol string,
 	supportedModels []accountscore.SupportedModelInput,
 	submittedModel *string,
 	sourceModel string,
 ) (preset, mode, model string, err error) {
 	preset, mode, derivedModel := deriveConnectionHealthCheckTrio(vendorCode, domain, connection, supportedModels)
+	// 多协议账户（2026-12-02）：检查形态由测试协议确定性派生（Chat/Responses/
+	// Messages 取面 SSE、Gemini 取 generate_content_json），不再按连接内
+	// 形态优先级猜测；五域 testProtocol = 域名，保持域默认记录值。
+	if strings.TrimSpace(domain) == accountscore.CapabilityDomainChat && strings.TrimSpace(testProtocol) != "" {
+		if testMode := chatTestProtocolHealthCheckMode(testProtocol); testMode != "" {
+			mode = testMode
+		}
+	}
 	model = strings.TrimSpace(derivedModel)
 	if submittedModel != nil && strings.TrimSpace(*submittedModel) != "" {
 		model = strings.TrimSpace(*submittedModel)
@@ -531,25 +542,43 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		if err != nil {
 			return nil, err
 		}
-		if strings.TrimSpace(input.BaseURL) == "" {
-			input.BaseURL = sourceFact.baseURL
-		}
-		// 协议继承：载荷未显式提交 protocolFace 时继承源账户协议（克隆是配置
-		// 复制，一个账户恰好一个协议）；显式提交（含空串）按载荷重新解析。
-		if input.ProtocolFace == nil {
-			if sourceFace := strings.ToLower(strings.TrimSpace(sourceFact.protocolFace)); sourceFace != "" {
-				input.ProtocolFace = &sourceFace
+		if sourceFact.vendorCode == contracts.VendorGeneric {
+			// 通用中转源账户：Base URL 继承站点根（不是第一条连接的版本根）；
+			// 支持协议集合与测试协议在载荷未显式提交时整组继承。
+			if strings.TrimSpace(input.BaseURL) == "" {
+				input.BaseURL = genericSiteRootFromConnectionBaseURL(sourceFact.baseURL)
 			}
-		}
-		// 协议族派生：载荷显式提交非空面时由面映射协议族（不继承源族，面可能
-		// 切到同 vendor 的另一协议档）；其余情况维持源连接 preset 的协议族。
-		explicitFace := input.ProtocolFace != nil && strings.TrimSpace(*input.ProtocolFace) != ""
-		if strings.TrimSpace(input.ProtocolFamily) == "" && !explicitFace {
-			family, ok := contracts.ProtocolFamilyForPreset(sourceFact.preset)
-			if !ok {
-				return nil, &ValidationError{Message: "克隆源账户连接协议缺失：" + cloneSourceID}
+			if len(input.Protocols) == 0 && input.ProtocolFace == nil && input.TestProtocol == nil {
+				protocols, testProtocol, err := s.loadAccountProtocolSelection(ctx, tx, cloneSourceID)
+				if err != nil {
+					return nil, err
+				}
+				input.Protocols = protocols
+				if testProtocol != "" {
+					input.TestProtocol = &testProtocol
+				}
 			}
-			input.ProtocolFamily = family
+		} else {
+			if strings.TrimSpace(input.BaseURL) == "" {
+				input.BaseURL = sourceFact.baseURL
+			}
+			// 协议继承：载荷未显式提交 protocolFace 时继承源账户协议（克隆是配置
+			// 复制，一个账户恰好一个协议）；显式提交（含空串）按载荷重新解析。
+			if input.ProtocolFace == nil {
+				if sourceFace := strings.ToLower(strings.TrimSpace(sourceFact.protocolFace)); sourceFace != "" {
+					input.ProtocolFace = &sourceFace
+				}
+			}
+			// 协议族派生：载荷显式提交非空面时由面映射协议族（不继承源族，面可能
+			// 切到同 vendor 的另一协议档）；其余情况维持源连接 preset 的协议族。
+			explicitFace := input.ProtocolFace != nil && strings.TrimSpace(*input.ProtocolFace) != ""
+			if strings.TrimSpace(input.ProtocolFamily) == "" && !explicitFace {
+				family, ok := contracts.ProtocolFamilyForPreset(sourceFact.preset)
+				if !ok {
+					return nil, &ValidationError{Message: "克隆源账户连接协议缺失：" + cloneSourceID}
+				}
+				input.ProtocolFamily = family
+			}
 		}
 		var sourceHealthModel sql.NullString
 		if err := tx.QueryRowContext(ctx, s.bind(`SELECT check_model.upstream_model
@@ -588,23 +617,28 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			input.BaseURL = credentialBaseURL
 		}
 	}
-	// 账户唯一连接：由 (vendor, capabilityDomain, protocolFamily, protocolFace,
-	// baseUrl) 派生 preset / 协议 / 端点形态。chat 域提交的协议映射协议族后与
-	// 能力域共同解析 registry 唯一 preset，缺省取 preset 首个声明面（账户恒落
-	// 单面，不存在「全部面」）；mode 集取所选协议的完整能力集（前端不提供形态
-	// 选择）；五域协议 = 域名。
+	// 账户连接集合（2026-12-02 去供应商化）：通用中转账户 chat 域按支持协议
+	// 集合分组，每协议族一条连接（modes = 该族所选面能力集并集）；五域固定
+	// OpenAI 兼容单连接；十家厂商账户保持单连接语义（protocols 仅允许同族）。
 	protocolFace := ""
 	if input.ProtocolFace != nil {
 		protocolFace = strings.ToLower(strings.TrimSpace(*input.ProtocolFace))
 	}
-	connection, err := resolveCreateConnection(domain, connectionDriverCode, input.ProtocolFamily, protocolFace, input.BaseURL)
+	testProtocol := ""
+	if input.TestProtocol != nil {
+		testProtocol = strings.ToLower(strings.TrimSpace(*input.TestProtocol))
+	}
+	plan, err := resolveCreateConnections(domain, connectionDriverCode, input.ProtocolFamily,
+		input.Protocols, protocolFace, testProtocol, input.BaseURL)
 	if err != nil {
 		return nil, err
 	}
 	// 账户级协议上下文（profile 行删除后的语义替代，protocol_context.go）：
-	// 由连接 preset/surface 确定性推导，供支持项/映射与检查形态使用。
-	protocol := deriveConnectionProtocolContext([]resolvedConnection{connection})
-	allowedModes := connection.modes
+	// 取测试协议所属连接（healthConnection）派生，保证账户级协议 = 测试协议。
+	protocol := deriveConnectionProtocolContext([]resolvedConnection{plan.healthConnection})
+	// 凭据影子形态集合按测试协议连接收窄（与 accounts.protocol_face 同源）；
+	// 支持协议全集的模式门由各连接 account_endpoint_modes 承载。
+	allowedModes := plan.healthConnection.modes
 	if !declarationRetired && len(allowedModes) == 0 {
 		return nil, accountscore.CapabilityDomainUnsupportedError(providerCode, domain)
 	}
@@ -621,7 +655,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	}
 	// 连接行与凭据内的 Base URL 同源：以 resolveCreateConnection 的最终
 	// 地址（显式顶层 / 凭据回填 / preset 默认）为准，前端无需重复提交。
-	createCredentials["base_url"] = connection.baseURL
+	createCredentials["base_url"] = plan.credentialBaseURL()
 	if declarationRetired {
 		if _, present := createCredentials["supported_endpoint_modes"]; present {
 			stripped := Credentials{}
@@ -643,7 +677,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	}
 	credentials, err := NormalizeAccountCredentialsForWrite(createCredentials, &EndpointModeDefaultContext{
 		ProviderCode:     providerCode,
-		Preset:           connection.preset,
+		Preset:           plan.healthConnection.preset,
 		CapabilityDomain: domain,
 	})
 	if err != nil {
@@ -965,7 +999,8 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 连接测试账户的检查形态只是记录值，同样落 exact 锚点以满足资源账户检查
 	// 模型非 NULL 的延迟约束触发器终态。
 	healthCheckPresetValue, healthCheckModeValue, healthCheckModelValue, err := resolveCreateHealthCheckTrio(
-		input.ProviderCode, domain, connection, supportedModels, input.HealthCheckModel, cloneSourceModel)
+		input.ProviderCode, domain, plan.healthConnection, plan.testProtocol,
+		supportedModels, input.HealthCheckModel, cloneSourceModel)
 	if err != nil {
 		return nil, err
 	}
@@ -1008,7 +1043,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		sql.NullString{}, lastErrorCode, lastErrorMessage,
 		balanceQueryEnabledInt, balanceQueryConfigJSON, backgroundProbeEnabled, temporaryProbeEnabled,
 		boolInt(expeditedRecoveryEnabled), domain, vendorCode, connectionDriverCode,
-		connection.protocolFace,
+		plan.testProtocol,
 		0, sql.NullString{}, balanceNextRefreshAt,
 		nowISO, nowISO); err != nil {
 		if duplicate := duplicateAccountNameError(err, strings.TrimSpace(input.Name)); duplicate != nil {
@@ -1037,7 +1072,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 连接行写入（§2.1 写入序第二、三步）：account_connections（确定性行 ID）
 	// + account_endpoint_modes——先于支持项与入口映射，映射目标连接（账户唯一
 	// 启用连接）与文本族 mode 门在本事务内即可命中刚写入的连接行。
-	if err := insertAccountConnections(ctx, tx, s, id, []resolvedConnection{connection}, nowISO); err != nil {
+	if err := insertAccountConnections(ctx, tx, s, id, plan.connections, nowISO); err != nil {
 		return nil, err
 	}
 	// 支持项同步（自定义模型与模型映射设计 §5.4 事务序第二步）：按名字
@@ -1058,11 +1093,9 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		return nil, err
 	}
 	// 映射同步（§5.4 事务序第四步）：目标按本事务最终支持项解析
-	// target_supported_model_id；文本族 mode 门读刚写入的连接行。
-	_, connectionModes, err := s.resolveAccountEntryConnectionID(ctx, tx, id)
-	if err != nil {
-		return nil, err
-	}
+	// target_supported_model_id；文本族 mode 门读新连接集合的 modes 并集
+	// （多协议通用账户由测试协议连接与其它协议族连接共同放行对应族）。
+	connectionModes := unionResolvedConnectionModes(plan.connections)
 	resolvedMappings, err := validateAndResolveModelMappings(input.ModelMappings, supportedModels, domain, connectionModes)
 	if err != nil {
 		return nil, err

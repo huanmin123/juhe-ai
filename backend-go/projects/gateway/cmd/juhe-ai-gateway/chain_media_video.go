@@ -244,13 +244,16 @@ func chainIsMediaJobPathFamilyRequest(req *gatewaypreauth.GatewayRequest) bool {
 //     /videos/generations + 轮询 /videos/{request_id}），URL 按 base_url
 //     版本根直拼（v2 契约，/v1 由 base_url 承载——api.x.ai 官方根 seed
 //     base_url 已是 https://api.x.ai/v1，同 minimax 先例，无需专用归一函数）。
+//   - generic 账户 → "openai"（2026-12-02 账户去供应商化与多协议支持计划
+//     §6.3）：通用中转的媒体面按 OpenAI 兼容形态派发，复用 openai 注册条目；
+//     厂商专属 adapter 不受影响。
 //   - 其余 provider（anthropic/deepseek 等）→ ""：无对应 adapter。
 //     创建链在 driver 构造点显式失败（能力缺失不静默回退，媒体设计 §5
 //     禁止项：不把厂商差异写进组合根 switch）；后续供应商接入起只新增
 //     注册表条目与本映射分支。
 func chainVideoAdapterKeyOfProvider(providerCode string) string {
 	switch strings.ToLower(strings.TrimSpace(providerCode)) {
-	case "gpt":
+	case "gpt", "generic":
 		return "openai"
 	case "gemini":
 		return "gemini"
@@ -270,8 +273,9 @@ func chainVideoAdapterKeyOfProvider(providerCode string) string {
 }
 
 // chainVideoAdapterForAccount 解析账户的视频 adapter；nil 表示该账户没有
-// 可用的视频 adapter（调用方按能力缺失处理）。只按账户 vendor 解析：空 vendor
-// （generic_http 历史形态）不再按协议面回退到 openai/gemini adapter。
+// 可用的视频 adapter（调用方按能力缺失处理）。只按账户 vendor 解析：generic
+// 是显式接入的通用中转 vendor，映射到 openai adapter；空 vendor（generic_http
+// 历史形态）仍不按协议面回退到 openai/gemini adapter。
 func chainVideoAdapterForAccount(account gatewaydispatch.AccountCandidate) gatewaymedia.VideoProviderAdapter {
 	key := chainVideoAdapterKeyForIdentity(account.VendorCode)
 	if key == "" {

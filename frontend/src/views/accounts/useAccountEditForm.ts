@@ -50,7 +50,14 @@ import {
   accountProtocolChoicesForProvider
 } from './accountEditFormDisplay'
 import { defaultAccountForm } from './accountFormDefaults'
-import { accountProtocolFaceModes } from './accountProtocolFaces'
+import {
+  accountChatProtocolFaceOptions,
+  accountProtocolFaceModes,
+  accountProtocolFamilyForFace,
+  accountProtocolSelectionModes,
+  accountTestProtocolHealthCheckMode,
+  normalizeAccountProtocolFaces
+} from './accountProtocolFaces'
 import { isAuthorizationInstanceAccount, isAuthorizedAccount } from './accountFormatters'
 import type { AccountFormModel } from './accountFormTypes'
 import {
@@ -79,8 +86,7 @@ import {
 import { buildAccountSavePayload, type AccountSavePayload } from './accountSavePayload'
 import { useAccountProviderModelOptions } from './useAccountProviderModelOptions'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
-import { DOMAIN_MODEL_MODES, capabilityDomainIsMedia, defaultHealthCheckEndpointModeForCapabilityDomain, mediaDomainModelProtocolTokens, preferredMediaDomainProviderCode, type AccountCapabilityDomain } from './accountCapabilityDomains'
-import { cachedMediaDomainModelAvailability } from './mediaDomainModelAvailability'
+import { DOMAIN_MODEL_MODES, capabilityDomainIsMedia, defaultHealthCheckEndpointModeForCapabilityDomain, mediaDomainModelProtocolTokens, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { useAccountEditTagOptions } from './useAccountEditTagOptions'
 import { useAccountEditSaveFlow } from './useAccountEditSaveFlow'
 import type { AccountGroupOptionsLoadOptions, AccountGroupOptionsScope } from './useAccountGroupOptions'
@@ -150,7 +156,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     providerModelOptionsTruncated,
     resetProviderModelOptions
   } = useAccountProviderModelOptions({
-    currentProviderCode: () => form.providerCode,
+    // 通用中转账户的模型候选来自全供应商目录（providerCode 缺省）。
+    currentProviderCode: () => accountModelCatalogProviderCode(),
     extractApiErrorMessage: options.extractApiErrorMessage,
     isManagementView: options.isManagementView,
     modelScopeParams: allProviderModelScopeParams
@@ -200,12 +207,30 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       ?? selectedProvider.value.protocolProfiles.find((profile) => profile.id === selectedProvider.value?.defaultProtocolProfileId)
       ?? selectedProvider.value.protocolProfiles[0]
     : undefined)
+  // 支持协议候选（2026-12-02 账户去供应商化）：通用中转账户取全部 generic
+  // 档案声明面并集（四项）；十家厂商账户限当前档案声明面（计划 §7）。
+  const accountProtocolFaceOptions = computed(() => {
+    if (form.capabilityDomain !== 'chat') return []
+    const provider = selectedProvider.value
+    if (!provider) return []
+    return accountChatProtocolFaceOptions({
+      profiles: provider.protocolProfiles,
+      currentProfileId: form.providerCode === 'generic'
+        ? undefined
+        : (selectedProtocolProfile.value?.id ?? form.providerProtocolProfileId)
+    })
+  })
   // v8-C：目录 mode 服务端已按账户能力域过滤。对话域再叠协议层过滤
   // （providerModelsForProtocolProfile，gpt images 分支已随对话域纯粹化删除）；
   // 媒体域旁路聊天档案协议过滤——媒体行的协议 token（video/audio_speech/images）
   // 与对话档案 endpointFamilies 不相交，经其过滤会把域内模型清空，媒体域的协议
   // 正确性由统一向导的域 token 过滤承担。
   const providerModelOptions = computed(() => {
+    // 通用中转账户支持多协议，模型候选 = 域目录全集（不再按测试协议档案过滤）：
+    // 计划 §7「支持模型 / 模型映射候选来自全供应商目录按域过滤」。
+    if (form.capabilityDomain === 'chat' && form.providerCode === 'generic') {
+      return loadedProviderModelOptions.value
+    }
     if (!capabilityDomainIsMedia(form.capabilityDomain)) {
       return providerModelsForProtocolProfile(
         loadedProviderModelOptions.value,
@@ -361,8 +386,6 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   }
 
   function providerName(providerCode?: string) {
-    const listName = options.accounts.value.find((account) => account.providerCode === providerCode)?.providerName
-    if (listName) return listName
     return accountEditProviderName(providerCode, availableProviders.value)
   }
 
@@ -399,32 +422,13 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     cloningScheduleFingerprint.value = undefined
     creatingAccountScopeParams.value = undefined
     if (!isCurrentFormOpenRequest(requestToken)) return
-    resetForm(mediaDomainDefaultProviderCode(), '')
+    // 2026-12-02 账户去供应商化：创建不再经过供应商卡片墙，直接落通用中转
+    // （generic）表单；协议档案按能力域由 connector-options 投影解析。
+    resetForm('generic', '')
     applyCachedDefaultGroup()
     accountAdvancedDetailLoaded.value = true
     accountAdvancedDetailLoading.value = false
     modalOpen.value = true
-  }
-
-  // v8-D 媒体域新建默认供应商收敛：预取就绪且既有默认供应商在当前域无在售
-  // 目录模型时，返回域内首个「启用且有货」供应商（候选序同列表页供应商清单），
-  // 由 resetForm 一次性落值。预取未就绪或交集为空时返回空串——表单回退既有
-  // 全局默认（GPT 优先），不做打开后异步改选，避免默认值跳变与用户已输入被
-  // 重置；对话域行为零变化。
-  function mediaDomainDefaultProviderCode(): string {
-    const capabilityDomain = options.capabilityDomain.value
-    if (!capabilityDomainIsMedia(capabilityDomain)) return ''
-    const availability = cachedMediaDomainModelAvailability({
-      capabilityDomain,
-      isManagementView: options.isManagementView.value,
-      systemAccountId: createScopeParams.value?.systemAccountId
-    })
-    if (!availability) return ''
-    return preferredMediaDomainProviderCode({
-      capabilityDomain,
-      providers: mergedProviderDefinitions(),
-      providerCodesWithDomainModels: availability
-    }) ?? ''
   }
 
   watch(
@@ -440,7 +444,11 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     [
       () => [...form.supportedEndpointModes],
       () => form.providerCode,
-      () => form.providerProtocolProfileId
+      () => form.providerProtocolProfileId,
+      // 测试协议独立于支持协议集合：切换测试协议后即使 mode 并集不变（同族内
+      // 仍有并集重叠）也要复核检查形态。
+      () => form.testProtocol,
+      () => form.capabilityDomain
     ],
     () => {
       // 五域退役（AI账户上游接口能力设计 §5）：非对话域声明集已不存在，
@@ -463,6 +471,14 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       }
       const available = accountHealthCheckEndpointModeOptions(form.supportedEndpointModes)
       if (available.some((option) => option.value === form.healthCheckEndpointMode)) return
+      // 测试协议默认形态（与后端 chatTestProtocolHealthCheckMode 同源）：Gemini
+      // GenerateContent 取 generate_content_json，其余取面 SSE。可用时优先于
+      // 供应商语义默认，保证检查形态落在测试协议能力集内。
+      const testProtocolDefault = accountTestProtocolHealthCheckMode(form.testProtocol)
+      if (testProtocolDefault && available.some((option) => option.value === testProtocolDefault)) {
+        form.healthCheckEndpointMode = testProtocolDefault
+        return
+      }
       form.healthCheckEndpointMode = defaultAccountHealthCheckEndpointMode(
         form.providerCode,
         form.providerProtocolProfileId,
@@ -585,12 +601,116 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     // 此处先写 choice.face（可能为空），随后由弹窗 D3 watch 按域恢复域名并清声明模式集。
     form.protocolFace = form.capabilityDomain === 'chat' ? choice.face : form.capabilityDomain
     if (form.capabilityDomain !== 'chat') return
+    // 旧「协议单选」入口（媒体域档案回退仍走本链）：chat 域写单元素支持协议
+    // 集合，由统一收敛点回填 modes 与测试协议。
+    if (choice.face) {
+      form.protocols = [choice.face]
+      form.testProtocol = choice.face
+    }
+    syncChatProtocolSelection()
     form.supportedEndpointModes = accountProtocolFaceModes({
       profile: selectedProtocolProfile.value,
-      face: choice.face,
+      face: form.testProtocol,
       capabilityDomain: form.capabilityDomain
     })
   }
+
+  // ---- 支持协议 / 测试协议（2026-12-02 去供应商化多协议） ----
+
+  function protocolSelectionContentEqual(left: readonly string[], right: readonly string[]): boolean {
+    return left.length === right.length && left.every((value, index) => value === right[index])
+  }
+
+  /** generic 账户按协议族解析连接档案（每族一个 preset）；厂商账户不切换档案。 */
+  function genericProfileForFamily(family?: string) {
+    const provider = selectedProvider.value
+    if (!provider || form.providerCode !== 'generic' || !family) return undefined
+    return provider.protocolProfiles.find((profile) => profile.presetCode.startsWith('generic_') && profile.protocolFamily === family)
+      ?? provider.protocolProfiles.find((profile) => profile.protocolFamily === family)
+  }
+
+  /**
+   * chat 域协议派生字段收敛（支持协议 → mode 集 / 测试协议 → 协议身份）：
+   * - 支持协议去重归一；至少保留一项（空集回退首个候选）；
+   * - 测试协议必须 ∈ 支持协议，否则归位首个支持协议；
+   * - protocolFace 是测试协议的只读镜像；协议族/连接档案（generic）跟随
+   *   测试协议所属族，保证健康检查、草稿测试与检查模型上下文一致；
+   * - supportedEndpointModes = 所选协议能力集并集（与后端每连接
+   *   ProtocolFaceModes 并集同源）。
+   * 只在内容变化时写回，避免与监听器互相触发。
+   */
+  function syncChatProtocolSelection(): void {
+    if (form.capabilityDomain !== 'chat' || !form.providerCode) return
+    let protocols = normalizeAccountProtocolFaces(form.protocols)
+    if (!protocols.length) {
+      const fallback = accountProtocolFaceOptions.value[0]?.value
+      if (!fallback) return
+      protocols = [fallback]
+    }
+    if (!protocolSelectionContentEqual(protocols, form.protocols)) form.protocols = protocols
+    let testProtocol = form.testProtocol.trim().toLowerCase()
+    if (!protocols.includes(testProtocol)) testProtocol = protocols[0] ?? ''
+    if (testProtocol !== form.testProtocol) form.testProtocol = testProtocol
+    if (form.protocolFace !== testProtocol) form.protocolFace = testProtocol
+    if (!testProtocol) return
+    const family = accountProtocolFamilyForFace(testProtocol)
+    if (family && form.protocolFamily !== family) form.protocolFamily = family
+    const genericProfile = genericProfileForFamily(family)
+    if (genericProfile) {
+      if (form.providerProtocolProfileId !== genericProfile.id) form.providerProtocolProfileId = genericProfile.id
+      if (form.connectionPresetCode !== genericProfile.presetCode) form.connectionPresetCode = genericProfile.presetCode
+    }
+    const modes = accountProtocolSelectionModes(protocols)
+    if (!protocolSelectionContentEqual(modes, form.supportedEndpointModes)) {
+      form.supportedEndpointModes = modes
+    }
+  }
+
+  /** 测试协议默认检查形态（后端 PATCH 协议编辑同口径，Gemini 取非流式 JSON）。 */
+  function applyTestProtocolHealthCheckMode(): void {
+    if (form.capabilityDomain !== 'chat') return
+    const preferred = accountTestProtocolHealthCheckMode(form.testProtocol)
+    if (!preferred || !form.supportedEndpointModes.includes(preferred)) return
+    form.healthCheckEndpointMode = preferred
+  }
+
+  /** 支持协议多选（至少 1 项；移除测试协议时测试协议归位首个支持协议）。 */
+  function updateAccountProtocols(next: string[]): void {
+    if (form.capabilityDomain !== 'chat') return
+    const normalized = normalizeAccountProtocolFaces(next)
+    if (!normalized.length) return
+    const previousTestProtocol = form.testProtocol
+    if (!protocolSelectionContentEqual(normalized, normalizeAccountProtocolFaces(form.protocols))) {
+      form.protocols = normalized
+    }
+    syncChatProtocolSelection()
+    if (form.testProtocol !== previousTestProtocol) applyTestProtocolHealthCheckMode()
+  }
+
+  /** 测试协议单选（必须 ∈ 已选支持协议）。 */
+  function updateAccountTestProtocol(face: string): void {
+    if (form.capabilityDomain !== 'chat') return
+    const normalized = face.trim().toLowerCase()
+    if (!normalized || !normalizeAccountProtocolFaces(form.protocols).includes(normalized)) return
+    if (form.testProtocol !== normalized) form.testProtocol = normalized
+    syncChatProtocolSelection()
+    applyTestProtocolHealthCheckMode()
+  }
+
+  // 协议装载 / 域切换 / 测试协议变化的统一收敛点（用户编辑走上方显式入口）。
+  watch(
+    [
+      () => modalOpen.value,
+      () => form.capabilityDomain,
+      () => form.providerCode,
+      () => form.protocols.join('\n'),
+      () => form.testProtocol
+    ],
+    () => {
+      if (!modalOpen.value) return
+      syncChatProtocolSelection()
+    }
+  )
 
   function applyCachedDefaultGroup(providerCode = form.providerCode): void {
     if (!providerCode || form.groupId) return
@@ -771,8 +891,13 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     return accountAdvancedDetailLoaded.value
   }
 
+  /** 目录查询 providerCode：通用中转账户取全供应商目录（不传 providerCode）。 */
+  function accountModelCatalogProviderCode(providerCode = form.providerCode): string {
+    return providerCode === 'generic' ? '' : providerCode
+  }
+
   async function loadCurrentProviderModelOptions(keyword = ''): Promise<void> {
-    await loadProviderModelOptions(form.providerCode, {
+    await loadProviderModelOptions(accountModelCatalogProviderCode(), {
       keyword,
       // v8-C：模型候选按账户能力域过滤目录 mode（对话账户选不出非对话模型）。
       modes: [...DOMAIN_MODEL_MODES[form.capabilityDomain]],
@@ -1104,6 +1229,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountApiKeyRuntimeDetails,
     accountApiKeyRuntimeLoading,
     apiKeyTestDetails,
+    accountProtocolFaceOptions,
     accountTagOptions,
     accountTagOptionsLoading,
     protocolChoices,
@@ -1147,6 +1273,8 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     currentDraftTestPayload,
     saveAccount,
     selectProtocolChoice,
+    updateAccountProtocols,
+    updateAccountTestProtocol,
     selectedProtocolChoice,
     selectedProtocolTitle,
     selectedProtocolProfile,

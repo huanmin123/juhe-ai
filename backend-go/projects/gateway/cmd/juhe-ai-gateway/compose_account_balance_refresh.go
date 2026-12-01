@@ -41,6 +41,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
+	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamcatalog"
 	sharedupstreamhttp "github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 )
@@ -402,6 +403,12 @@ func (r *gatewayModelCatalogRefresher) RefreshDraftModelCatalog(ctx context.Cont
 	if baseURL == "" {
 		return nil, errors.New("获取上游模型目录失败：账户缺少 base_url")
 	}
+	// 通用中转账户的凭据影子 base_url 是站点根（连接行才持有派生版本根），
+	// 而上游 /models 必须打在版本根上（OpenAI / Anthropic + /v1，Gemini +
+	// /v1beta）；厂商账户凭据影子本来就是版本根，保持原样。
+	if isGenericAccountProvider(input.ProviderCode) {
+		baseURL = genericDiscoveryBaseURL(baseURL, input.ProtocolCode)
+	}
 	// OAuth 账户退场后模型目录发现只走 API Key 池。
 	apiKeys := accounts.EffectiveAccountApiKeys(input.Credentials)
 	if len(apiKeys) == 0 {
@@ -433,12 +440,10 @@ func (r *gatewayModelCatalogRefresher) RefreshDraftModelCatalog(ctx context.Cont
 	}
 	// 本地目录投影（Node listProviderModelCatalogAsync 传 includeUnpriced:
 	// true；测试目录投影近似为含未上架模型的全量目录，只取 model +
-	// supportedApiProtocols 两列）。
-	localModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, false, true)
-	if err != nil {
-		return nil, err
-	}
-	testModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, true, true)
+	// supportedApiProtocols 两列）。通用中转账户没有 vendor 目录窗口：本地
+	// 对齐侧取全局目录并按草稿能力域过滤（按名称匹配、域外模型不进入候选；
+	// 未知名称因不在目录同样被排除，见计划 §1.5）。
+	localModels, testModels, err := r.discoveryCatalogModels(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -449,6 +454,103 @@ func (r *gatewayModelCatalogRefresher) RefreshDraftModelCatalog(ctx context.Cont
 		result["recommendedHealthCheckModel"] = recommended
 	}
 	return result, nil
+}
+
+// discoveryCatalogModels resolves the local catalog rows the upstream list is
+// matched against. 厂商账户保持 vendor 窗口；通用中转账户没有厂商归属，
+// 本地侧取全局目录并按草稿能力域过滤，能力域缺省 chat（与表单默认一致）。
+func (r *gatewayModelCatalogRefresher) discoveryCatalogModels(ctx context.Context, input accounts.ModelCatalogDiscoveryInput) ([]providers.ModelCatalogItem, []providers.ModelCatalogItem, error) {
+	if !isGenericAccountProvider(input.ProviderCode) {
+		localModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, false, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		testModels, err := r.catalog.ListProviderModelsForRequest(ctx, input.ProviderCode, true, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		return localModels, testModels, nil
+	}
+	localModels, err := r.catalog.ListGlobalCatalogModelsForRequest(ctx, false, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	testModels, err := r.catalog.ListGlobalCatalogModelsForRequest(ctx, true, true)
+	if err != nil {
+		return nil, nil, err
+	}
+	domain := accountCapabilityDomain(input.CapabilityDomain)
+	return filterCatalogModelsByDomain(localModels, domain), filterCatalogModelsByDomain(testModels, domain), nil
+}
+
+// isGenericAccountProvider reports whether the account identity is the
+// provider-agnostic 通用中转 connector.
+func isGenericAccountProvider(providerCode string) bool {
+	return strings.EqualFold(strings.TrimSpace(providerCode), "generic")
+}
+
+// genericDiscoveryBaseURL derives the version root for 通用中转 upstream model
+// discovery: OpenAI / Anthropic surfaces serve /models under /v1, Gemini native
+// under /v1beta. The draft's credential base_url is the user-facing site root
+// (a trailing version segment is normalized away first), mirroring the write
+// path's connection derivation.
+func genericDiscoveryBaseURL(siteRoot, protocolCode string) string {
+	root := strings.TrimRight(strings.TrimSpace(siteRoot), "/")
+	for _, suffix := range []string{"/v1beta", "/v1"} {
+		if strings.HasSuffix(root, suffix) {
+			root = strings.TrimSuffix(root, suffix)
+			break
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(protocolCode), "gemini") {
+		return root + "/v1beta"
+	}
+	return root + "/v1"
+}
+
+// accountCapabilityDomain normalizes the draft domain; unknown/empty values
+// fall back to chat (the pre-2026-12-02 draft always rode the chat lane).
+func accountCapabilityDomain(value string) capabilitydomain.Domain {
+	domain := capabilitydomain.Domain(strings.ToLower(strings.TrimSpace(value)))
+	if domain.Valid() {
+		return domain
+	}
+	return capabilitydomain.DomainChat
+}
+
+// filterCatalogModelsByDomain keeps catalog rows whose derived legacy mode
+// belongs to the domain lane. Rows without a mode cannot prove their domain
+// and are dropped (计划 §1.5：目录无法判定域的名称不自动加入).
+func filterCatalogModelsByDomain(items []providers.ModelCatalogItem, domain capabilitydomain.Domain) []providers.ModelCatalogItem {
+	allowed := domainCatalogModes(domain)
+	filtered := make([]providers.ModelCatalogItem, 0, len(items))
+	for _, item := range items {
+		if item.Mode == nil || !allowed[*item.Mode] {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered
+}
+
+// domainCatalogModes maps a capability domain to the legacy catalog mode
+// values it owns (mirror of 前端 DOMAIN_MODEL_MODES).
+func domainCatalogModes(domain capabilitydomain.Domain) map[string]bool {
+	switch domain {
+	case capabilitydomain.DomainChat:
+		return map[string]bool{"chat": true, "responses": true}
+	case capabilitydomain.DomainEmbedding:
+		return map[string]bool{"embedding": true}
+	case capabilitydomain.DomainRerank:
+		return map[string]bool{"rerank": true}
+	case capabilitydomain.DomainVideo:
+		return map[string]bool{"video": true}
+	case capabilitydomain.DomainAudio:
+		return map[string]bool{"audio": true}
+	case capabilitydomain.DomainImage:
+		return map[string]bool{"image_generation": true}
+	}
+	return map[string]bool{"chat": true, "responses": true}
 }
 
 // resolveProxyURL 解出代理串（直连返回 ""）。失败按错误上抛（路由渲染
@@ -476,6 +578,11 @@ func (r *gatewayModelCatalogRefresher) resolveProxyURL(ctx context.Context, prox
 // 扩展，走默认 family 分支）。
 func providerModelSupportsProtocolProfile(modelProtocols []string, providerCode, protocolCode string) bool {
 	if len(modelProtocols) == 0 {
+		return true
+	}
+	if isGenericAccountProvider(providerCode) {
+		// 通用中转账户没有单一厂商协议档案：候选已由能力域过滤，账户支持
+		// 协议集合由多条连接共同承载，不能再用测试协议收窄目录候选。
 		return true
 	}
 	if strings.ToLower(strings.TrimSpace(providerCode)) == "gpt" {

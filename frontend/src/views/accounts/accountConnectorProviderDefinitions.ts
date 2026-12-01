@@ -87,7 +87,40 @@ export async function enrichProviderDefinitionsWithConnectors(
   providers: ProviderDefinition[]
 ): Promise<ProviderDefinition[]> {
   const connectors = await loadAccountConnectorCatalog()
-  return providers.map((provider) => assembleProviderDefinition(provider, connectors))
+  const enriched = providers.map((provider) => assembleProviderDefinition(provider, connectors))
+  // 2026-12-02 账户去供应商化：通用中转（generic）是账户创建的默认身份，但
+  // `/providers/*` 按产品裁决隐藏该行（供应商管理/模型广场不展示）。表单的
+  // 协议档案、Base URL 默认值只读 connector-options 投影，这里用投影补一个
+  // 仅存在于内存的供应商壳，不改变服务端供应商名单。
+  if (!enriched.some((provider) => normalizeProviderToken(provider.code) === GENERIC_VENDOR_CODE)
+    && connectors.some((connector) => normalizeProviderToken(connector.vendorCode) === GENERIC_VENDOR_CODE)) {
+    enriched.push(assembleProviderDefinition(genericProviderShell(), connectors))
+  }
+  return enriched
+}
+
+/** 通用中转厂商标识（与后端 contracts.VendorGeneric 同值）。 */
+export const GENERIC_VENDOR_CODE = 'generic'
+
+/**
+ * 通用中转供应商壳：只有身份元数据，协议档案全部由 connector-options 投影
+ * 装配（三个 generic preset × 六域）。名称不进入账户列表/标题展示。
+ */
+export function genericProviderShell(): ProviderDefinition {
+  return {
+    id: GENERIC_VENDOR_CODE,
+    code: GENERIC_VENDOR_CODE,
+    name: '通用中转',
+    enabled: true,
+    defaultProtocolProfileId: '',
+    protocolCode: '',
+    protocolVersion: '',
+    baseUrl: '',
+    defaultHealthCheckModel: '',
+    defaultSupportedModels: [],
+    capabilities: [],
+    protocolProfiles: []
+  }
 }
 
 /**

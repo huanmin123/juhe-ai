@@ -55,6 +55,9 @@ type chainSecretOptions struct {
 	//（loadConnectionEndpointModesByAccountIds）。老数据未配 mode 时该桶缺失
 	// 或为空，端点模式投影回落既有 vendor 默认分支（兼容分支）。
 	connectionModes    map[string][]string
+	// protocolConnections 是通用中转账户全部启用连接事实（按模型事实主体 ID
+	// 分桶，key = 协议族），供派发面按入站请求协议族覆写协议/URL/modes。
+	protocolConnections map[string]map[string]gatewayruntimecache.AccountProtocolConnection
 	supportedModels    map[string]chainSupportedModelSet
 	modelMappings      map[string][]gatewayruntimecache.AccountModelMapping
 	apiKeyRuntimeState map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState
@@ -285,6 +288,11 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		Credentials:                      runtimeCredentialsOf(credentials),
 	}
 	secret.AccountAuthorizationID = access.accountAuthorizationID
+	// 通用中转账户带出各协议族连接事实（十家厂商保持 nil）；派发面按入站请求
+	// 协议族覆写 secret 的协议/URL/modes（计划 §6.1）。
+	if connectionDriverCode == contracts.VendorGeneric {
+		secret.ProtocolConnections = options.protocolConnections[resourceAccountID]
+	}
 	if isLocalAccountAuthorized {
 		boundGroupID := row.GroupID.String
 		secret.BoundGroupID = &boundGroupID
@@ -397,6 +405,11 @@ func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, pr
 func chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
 	_ = connectionDriverCode
 	code := chainNormalizeProviderToken(vendorCode)
+	// 通用中转账户不自动启用厂商专属 Key 池能力（计划 §6.4）；即便测试协议是
+	// Anthropic Messages 也不走 anthropic 协议兜底。
+	if code == "generic" {
+		return false
+	}
 	switch code {
 	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true

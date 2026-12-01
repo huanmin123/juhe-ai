@@ -1,4 +1,5 @@
 import type {
+  AccountProtocolFamily,
   AccountSupportedEndpointMode,
   ProviderProtocolFaceDefinition,
   ProviderProtocolProfileDefinition
@@ -118,6 +119,90 @@ export function accountProtocolFaceModes(input: {
 /** 所选协议的 SSE 形态（检查形态在该协议内归位时使用）。 */
 export function accountProtocolFaceSSEMode(face?: string): AccountSupportedEndpointMode | undefined {
   return faceLookup(CHAT_PROTOCOL_FACE_SSE_MODES, normalizeFace(face))
+}
+
+/**
+ * 协议面归属协议族（与后端 contracts.ProtocolFamilyForFace 同源）：
+ * chat_completions / responses → openai，messages → anthropic，
+ * generate_content → gemini；未知面返回 undefined。
+ */
+export function accountProtocolFamilyForFace(face?: string): AccountProtocolFamily | undefined {
+  const normalized = normalizeFace(face)
+  if (normalized === 'chat_completions' || normalized === 'responses') return 'openai'
+  if (normalized === 'messages') return 'anthropic'
+  if (normalized === 'generate_content') return 'gemini'
+  return undefined
+}
+
+/** 支持协议集合归一：去空白、小写、去重、保持首次出现顺序。 */
+export function normalizeAccountProtocolFaces(values: readonly string[] | undefined): string[] {
+  const seen = new Set<string>()
+  const output: string[] = []
+  for (const value of values ?? []) {
+    const face = normalizeFace(value)
+    if (!face || seen.has(face)) continue
+    seen.add(face)
+    output.push(face)
+  }
+  return output
+}
+
+export interface AccountChatProtocolFaceOption {
+  value: string
+  label: string
+}
+
+/**
+ * 支持协议候选（chat 域）：
+ * - 通用中转账户：全部启用 generic 档案声明面的并集（Chat Completions /
+ *   Responses / Messages / Gemini GenerateContent 四项）；
+ * - 十家厂商账户：仅当前档案声明面（计划 §7 编辑：厂商账户限当前档案声明面）。
+ * 固定面顺序，文案走协议全名表。
+ */
+export function accountChatProtocolFaceOptions(input: {
+  profiles: readonly ProviderProtocolProfileDefinition[]
+  /** 厂商账户当前档案 id；通用账户不传（取全部启用档案并集）。 */
+  currentProfileId?: string
+}): AccountChatProtocolFaceOption[] {
+  const profiles = input.currentProfileId
+    ? input.profiles.filter((profile) => profile.id === input.currentProfileId)
+    : input.profiles.filter((profile) => profile.enabled)
+  const byCode = new Map<string, AccountProtocolFace>()
+  for (const profile of profiles) {
+    for (const face of profile.protocolFaces ?? []) {
+      if (face.code && !byCode.has(face.code)) byCode.set(face.code, face)
+    }
+  }
+  return CHAT_PROTOCOL_FACE_ORDER
+    .filter((code) => byCode.has(code))
+    .map((code) => ({ value: code, label: accountProtocolFaceLabel(byCode.get(code)!) }))
+}
+
+/** 测试协议的默认检查形态（与后端 chatTestProtocolHealthCheckMode 同源）：
+ * Gemini GenerateContent 取非流式 generate_content_json，其余取面 SSE。 */
+export function accountTestProtocolHealthCheckMode(face?: string): AccountSupportedEndpointMode | undefined {
+  const normalized = normalizeFace(face)
+  if (normalized === 'generate_content') return 'generate_content_json'
+  return accountProtocolFaceSSEMode(normalized)
+}
+
+/**
+ * 支持协议集合的 endpoint mode 并集（去重、面顺序固定）：多协议通用账户的
+ * 能力集必须覆盖全部所选协议族，而不是单个档案的 chat 词表。
+ */
+export function accountProtocolSelectionModes(faces: readonly string[]): AccountSupportedEndpointMode[] {
+  const seen = new Set<AccountSupportedEndpointMode>()
+  const output: AccountSupportedEndpointMode[] = []
+  for (const item of faces) {
+    const family = faceLookup(CHAT_PROTOCOL_FACE_MODES, normalizeFace(item))
+    if (!family) continue
+    for (const mode of family) {
+      if (seen.has(mode)) continue
+      seen.add(mode)
+      output.push(mode)
+    }
+  }
+  return output
 }
 
 export interface AccountProtocolChoiceOption {

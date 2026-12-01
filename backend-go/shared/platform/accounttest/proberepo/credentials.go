@@ -127,6 +127,10 @@ func isAccountAPIKeyPoolProviderSupported(providerCode, protocolCode, protocolVe
 	if code == "" {
 		return false
 	}
+	// 通用中转账户（vendor=generic）不自动启用厂商专属 Key 池能力（计划 §6.4）。
+	if code == "generic" {
+		return false
+	}
 	switch code {
 	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true

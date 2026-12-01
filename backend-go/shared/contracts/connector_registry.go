@@ -31,13 +31,22 @@
 //     （qwen 两项、OpenAI 族一项）；volcengine ark 标准 /api/v3/embeddings
 //     对其现役向量行不可用，词表不扩。
 //
-// 37 连接组合与 59 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
+// 45 连接组合与 72 chat 单 mode 组合必须由本文件的组合行 + 词表 + 域 lane +
 // 收窄规则推导，禁止另建第二份手写清单互相对账（设计 §1.1「计数来源和阻断
 // 规则」）。
+//
+// 2026-12-02 账户去供应商化批（《账户去供应商化与多协议支持》§2.3）：新增
+// generic 厂商/driver 与三个 generic preset（openai / anthropic / gemini
+// 协议族各一，Base URL 用户自填），组合 37→45、chat 单 mode 组合 59→72。
+// generic 与十家真实厂商同权注册（vendor 非空、driver 凭据键同格式），但
+// 不提供默认 Base URL 与默认支持模型；管理面新建账户缺省走 generic。
 //
 // 2026-11 裁决：registry 只注册真实厂商（2026-11-30 起十家：gpt/xai/deepseek/
 // anthropic/gemini/glm/minimax/volcengine/qwen/moonshot），不再提供 generic_http
 // 通用连接器与三条 generic preset；vendor_code 在所有注册行均为非 NULL。
+// 2026-12-02 起「真实厂商」口径扩展为十家真实厂商 + generic 通用中转（用户
+// 自填 Base URL 的中转站连接，不是 generic_http 旧通用连接器形态）。
+
 
 package contracts
 
@@ -54,7 +63,8 @@ import (
 // 枚举常量（设计 §1 与 §2.2 的完整取值空间）
 // ---------------------------------------------------------------------------
 
-// 真实厂商标识（设计 §1 身份表，恰好 10 个值；未知厂商在数据库中为 SQL NULL）。
+// 真实厂商标识（设计 §1 身份表，2026-12-02 起 10 家真实厂商 + generic
+// 通用中转；未知厂商在数据库中为 SQL NULL）。
 const (
 	VendorGPT        = "gpt"
 	VendorXAI        = "xai"
@@ -66,10 +76,15 @@ const (
 	VendorVolcengine = "volcengine"
 	VendorQwen       = "qwen"
 	VendorMoonshot   = "moonshot"
+	// VendorGeneric 是 2026-12-02 通用中转账户的厂商标识：用户自填 Base URL +
+	// API Key 的中转站连接，供应商不再作为账户创建维度。它不是已退役的
+	// generic_http 通用连接器（那是不绑定厂商的任意协议连接）。
+	VendorGeneric = "generic"
 )
 
 // 连接 driver 标识（connection_driver_code，设计 §1 身份表）：
-// 恰好 10 个真实厂商 driver，与 vendors 表一一对应。
+// 2026-12-02 起 10 家真实厂商 driver + generic 通用 driver，与 vendors 表
+// 一一对应。
 const (
 	DriverGPT        = "gpt"
 	DriverXAI        = "xai"
@@ -81,6 +96,8 @@ const (
 	DriverVolcengine = "volcengine"
 	DriverQwen       = "qwen"
 	DriverMoonshot   = "moonshot"
+	// DriverGeneric 是通用中转 driver；凭据为单一 API Key。
+	DriverGeneric = "generic"
 )
 
 // 协议面标识（protocol_surface_code，设计 §1 身份表，恰好 3 个值）。
@@ -142,10 +159,8 @@ const (
 	DomainRerank    = "rerank"
 )
 
-// 连接预设标识（connection_preset_code，设计 §1.1 注册表，2026-12-01 起
-// 恰好 20 个值：Kimi/moonshot 接入新增两档、OAuth 退场批删除
-// glm_coding_openai_v1；2026-12-01 官方文档放宽批新增
-// anthropic/qwen/volcengine 的对话面档与 minimax 对话域两档共五档）。
+// 连接预设标识（connection_preset_code，设计 §1.1 注册表，2026-12-02 起
+// 恰好 23 个值：20 个真实厂商 preset + 3 个 generic 通用中转 preset）。
 const (
 	PresetGPTOpenAIV1            = "gpt_openai_v1"
 	PresetXAIOpenAIV1            = "xai_openai_v1"
@@ -167,6 +182,10 @@ const (
 	PresetQwenAnthropicV1        = "qwen_anthropic_v1"
 	PresetMoonshotOpenAIV1       = "moonshot_openai_v1"
 	PresetMoonshotAnthropicV1    = "moonshot_anthropic_v1"
+	// 2026-12-02 通用中转账户三个协议族 preset：Base URL 用户自填。
+	PresetGenericOpenAIV1     = "generic_openai_v1"
+	PresetGenericAnthropicV1  = "generic_anthropic_v1"
+	PresetGenericGeminiV1Beta = "generic_gemini_v1beta"
 )
 
 // endpoint mode（设计 §2.2 域 lane 的并集，恰好 27 个值）。
@@ -368,6 +387,11 @@ var (
 		"POST /chat/completions",
 		"POST /responses",
 	}
+	// genericOpenAIOperationTemplates 是 generic_openai_v1 的模板清单（2026-12-02
+	// 通用中转批）：OpenAI 兼容公共清单 16 条 + 中转站普遍实现的 Cohere 风格
+	// `POST /rerank`（OpenAI 官方无重排面，故不进公共清单，只属于 generic
+	// preset 的六域词表）。
+	genericOpenAIOperationTemplates = append(append([]string{}, openAIOperationTemplates...), "POST /rerank")
 )
 
 // ---------------------------------------------------------------------------
@@ -477,6 +501,11 @@ var (
 		ModeChatJSON, ModeChatSSE, ModeResponsesJSON, ModeResponsesSSE,
 	}
 
+	// genericOpenAIVocabulary：generic_openai_v1 的六域词表（2026-12-02 通用
+	// 中转批）= openAIVocabulary + rerank_json。中转站按 OpenAI 兼容形态承接
+	// 向量/图像/音频/视频/重排；rerank 走 Cohere 风格 POST /rerank。
+	genericOpenAIVocabulary = append(append([]string{}, openAIVocabulary...), ModeRerankJSON)
+
 	// xai_openai_v1 不再有独立窄词表：官方 TypeScript SDK（xai-sdk-ts）已
 	// 明确覆盖 Responses API（client.responses.create、stream: true、
 	// store/按 ID 检索），2026-12-01 后补取证批回退到 openAIVocabulary。
@@ -507,6 +536,8 @@ var connectorDriverRecords = []connectorDriverRecord{
 	{Code: DriverVolcengine, Vendor: VendorVolcengine, CredentialSchemaKey: "volcengine.api_key"},
 	{Code: DriverQwen, Vendor: VendorQwen, CredentialSchemaKey: "qwen.api_key"},
 	{Code: DriverMoonshot, Vendor: VendorMoonshot, CredentialSchemaKey: "moonshot.api_key"},
+	// 2026-12-02 通用中转账户：单一 API Key 凭据，Base URL 用户自填。
+	{Code: DriverGeneric, Vendor: VendorGeneric, CredentialSchemaKey: "generic.api_key"},
 }
 
 // ---------------------------------------------------------------------------
@@ -666,6 +697,22 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{"", "/v1"},
 		OperationPathTemplates:  moonshotAnthropicOperationTemplates,
 		Vocabulary:              moonshotAnthropicVocabulary},
+	// 2026-12-02 通用中转账户三档（《账户去供应商化与多协议支持》§2.3）：Base
+	// URL 用户自填（DefaultBaseURL 为空），连接写面按站点根派生版本根——OpenAI /
+	// Anthropic 族 + /v1、Gemini 族 + /v1beta。generic_openai_v1 承接六域（媒体
+	// 与向量/重排按 OpenAI 兼容形态），另两档只承接 chat 域。
+	{Code: PresetGenericOpenAIV1, ProfileID: "profile_generic_openai_v1", URLBuilderKey: PresetGenericOpenAIV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
+		AllowedBasePathSuffixes: []string{""},
+		OperationPathTemplates:  genericOpenAIOperationTemplates,
+		Vocabulary:              genericOpenAIVocabulary},
+	{Code: PresetGenericAnthropicV1, ProfileID: "profile_generic_anthropic_v1", URLBuilderKey: PresetGenericAnthropicV1, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceAnthropicV1,
+		AllowedBasePathSuffixes: []string{""},
+		OperationPathTemplates:  anthropicOperationTemplates,
+		Vocabulary:              anthropicVocabulary},
+	{Code: PresetGenericGeminiV1Beta, ProfileID: "profile_generic_gemini_v1beta", URLBuilderKey: PresetGenericGeminiV1Beta, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceGeminiV1Beta,
+		AllowedBasePathSuffixes: []string{""},
+		OperationPathTemplates:  geminiNativeOperationTemplates,
+		Vocabulary:              geminiNativeVocabulary},
 }
 
 // ---------------------------------------------------------------------------
@@ -739,6 +786,12 @@ var openAIConnectivityProbes = []ConnectorConnectivityProbe{
 	{EndpointMode: ModeAudioJobCancel, Method: "GET", PathTemplate: "/audio/jobs/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
 }
+
+var genericOpenAIConnectivityProbes = append(append([]ConnectorConnectivityProbe{}, openAIConnectivityProbes...),
+	// 2026-12-02 通用中转批：中转站按 Cohere 风格 POST /rerank 承接重排。
+	ConnectorConnectivityProbe{EndpointMode: ModeRerankJSON, Method: "POST", PathTemplate: "/rerank", BodyKind: ConnectivityBodyModelOnly,
+		ExpectedRejectionStatus: []int{400, 422}},
+)
 
 var anthropicConnectivityProbes = []ConnectorConnectivityProbe{
 	{EndpointMode: ModeMessageTokenCounting, Method: "POST", PathTemplate: "/messages/count_tokens", BodyKind: ConnectivityBodyEmptyJSON,
@@ -872,6 +925,11 @@ var connectivityProbesByPreset = map[string][]ConnectorConnectivityProbe{
 	// 连通性探测规格。
 	PresetMoonshotOpenAIV1:    nil,
 	PresetMoonshotAnthropicV1: nil,
+	// 2026-12-02 通用中转批：媒体域通用账户按 OpenAI 兼容形态探测；chat 域
+	// 通用账户走 J1 真实模型探针（不登记 chat mode 的连通性规格）。
+	PresetGenericOpenAIV1:     genericOpenAIConnectivityProbes,
+	PresetGenericAnthropicV1:  anthropicConnectivityProbes,
+	PresetGenericGeminiV1Beta: geminiNativeConnectivityProbes,
 }
 
 // ConnectivityProbeForPreset 返回 preset × endpoint mode 的连通性探测规格。
@@ -981,10 +1039,18 @@ var connectorComboRows = []connectorComboRow{
 		Domains: []string{DomainChat}},
 	{Driver: DriverMoonshot, Preset: PresetMoonshotAnthropicV1,
 		Domains: []string{DomainChat}},
+	// 2026-12-02 通用中转批：generic_openai_v1 承接六域（chat + 五域，媒体按
+	// OpenAI 兼容形态），另两档只承接 chat；三档共用用户填写的同一站点根。
+	{Driver: DriverGeneric, Preset: PresetGenericOpenAIV1,
+		Domains: []string{DomainChat, DomainVideo, DomainAudio, DomainImage, DomainEmbedding, DomainRerank}},
+	{Driver: DriverGeneric, Preset: PresetGenericAnthropicV1,
+		Domains: []string{DomainChat}},
+	{Driver: DriverGeneric, Preset: PresetGenericGeminiV1Beta,
+		Domains: []string{DomainChat}},
 }
 
 // ---------------------------------------------------------------------------
-// 派生数据（37 连接组合与 59 chat 域单 mode 组合的唯一来源）
+// 派生数据（45 连接组合与 72 chat 域单 mode 组合的唯一来源）
 // ---------------------------------------------------------------------------
 
 // ConnectorCombo 是一个允许的连接组合（driver × preset × domain）。
@@ -1034,9 +1100,9 @@ var (
 )
 
 var (
-	// connectorCombos 是 37 条允许连接组合的排序稳定清单。
+	// connectorCombos 是 45 条允许连接组合的排序稳定清单。
 	connectorCombos = buildConnectorCombos()
-	// endpointModeCombos 是 59 条 chat 域单 mode 组合的排序稳定清单
+	// endpointModeCombos 是 72 条 chat 域单 mode 组合的排序稳定清单
 	//（五域退役批起声明面仅 chat 域）。
 	endpointModeCombos = buildEndpointModeCombos()
 	// connectorComboIndex 是三元组判定索引。
@@ -1478,6 +1544,10 @@ var protocolFacesByPreset = map[string][]string{
 	PresetMiniMaxOpenAIV1:        {ProtocolFaceChatCompletions, ProtocolFaceResponses},
 	PresetMiniMaxAnthropicV1:     {ProtocolFaceMessages},
 	PresetGeminiNativeV1Beta:     {ProtocolFaceGenerateContent},
+	// 2026-12-02 通用中转批：三个协议族各一档，面声明与同族真实厂商一致。
+	PresetGenericOpenAIV1:     {ProtocolFaceChatCompletions, ProtocolFaceResponses},
+	PresetGenericAnthropicV1:  {ProtocolFaceMessages},
+	PresetGenericGeminiV1Beta: {ProtocolFaceGenerateContent},
 }
 
 // ProtocolFacesForPresetDomain 返回 preset × domain 可选的协议面：
@@ -1544,6 +1614,73 @@ func ProtocolFaceSSEMode(face string) string {
 	default:
 		return ""
 	}
+}
+
+// DeriveGenericConnectionBaseURL 按协议族派生通用中转连接版本根：OpenAI /
+// Anthropic 族（含五域媒体）→ 站点根 + /v1，Gemini 原生族 → 站点根 +
+// /v1beta。写面只在创建/PATCH 时调用一次，运行时 URL 直拼契约不变。
+func DeriveGenericConnectionBaseURL(siteRoot, family string) string {
+	if family == ProtocolFamilyGemini {
+		return strings.TrimRight(siteRoot, "/") + "/v1beta"
+	}
+	return strings.TrimRight(siteRoot, "/") + "/v1"
+}
+
+// GenericSiteRootFromConnectionBaseURL 是派生逆运算（读面/导出回显站点根）：
+// 连接版本根去掉末尾 /v1beta 或 /v1。
+func GenericSiteRootFromConnectionBaseURL(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	for _, suffix := range []string{"/v1beta", "/v1"} {
+		if strings.HasSuffix(trimmed, suffix) {
+			return strings.TrimSuffix(trimmed, suffix)
+		}
+	}
+	return trimmed
+}
+
+// ProtocolFaceForMode 返回 chat endpoint mode 归属的协议面（init 校验每个
+// chat lane mode 恰好归属一个面）；未知或非 chat mode 返回空串。
+func ProtocolFaceForMode(mode string) string {
+	for face, modes := range protocolFaceModeFamily {
+		for _, candidate := range modes {
+			if candidate == mode {
+				return face
+			}
+		}
+	}
+	return ""
+}
+
+// protocolFaceReadOrder 是读面支持协议集合的固定输出顺序（账户去供应商化
+// 与多协议支持计划 §5）：Chat Completions → Responses → Messages →
+// Gemini GenerateContent。写面同一顺序用于缺省测试协议与稳定展示。
+var protocolFaceReadOrder = []string{
+	ProtocolFaceChatCompletions, ProtocolFaceResponses,
+	ProtocolFaceMessages, ProtocolFaceGenerateContent,
+}
+
+// ProtocolFacesForPresetModes 返回 preset 已启用 modes 对应的支持协议集合
+// （faces 按 protocolFaceReadOrder 固定顺序）：某个面只要有一个 mode 落在
+// modes 内即视为支持（写面保证连接 modes = 所选面能力集并集）。未知 preset
+// 或空集返回空切片。
+func ProtocolFacesForPresetModes(preset string, modes []string) []string {
+	enabled := make(map[string]bool, len(modes))
+	for _, mode := range modes {
+		enabled[strings.TrimSpace(mode)] = true
+	}
+	faces := make([]string, 0, len(protocolFaceReadOrder))
+	for _, face := range protocolFaceReadOrder {
+		if !IsDeclaredProtocolFace(preset, face) {
+			continue
+		}
+		for _, mode := range ProtocolFaceModes(preset, face) {
+			if enabled[mode] {
+				faces = append(faces, face)
+				break
+			}
+		}
+	}
+	return faces
 }
 
 // ProtocolFamilyForFace 把协议面映射为协议族（messages→anthropic、
@@ -1653,14 +1790,14 @@ func init() {
 // 公开 API（设计 §1.1：三个项目绑定同一 tuple，不得复制允许集合）
 // ---------------------------------------------------------------------------
 
-// AllowedConnectorCombos 返回全部 37 个允许连接组合，
+// AllowedConnectorCombos 返回全部 45 个允许连接组合，
 // 按 driver、preset、domain 的字典序稳定排序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedConnectorCombos() []ConnectorCombo {
 	return connectorCombos
 }
 
-// AllowedEndpointModeCombos 返回全部 59 个 chat 域单 mode 组合，
+// AllowedEndpointModeCombos 返回全部 72 个 chat 域单 mode 组合，
 // 按 connectorCombos 同一排序规则追加 mode 字典序。
 // 返回值是 registry 内部数据的只读视图，调用方不得修改。
 func AllowedEndpointModeCombos() []EndpointModeCombo {
@@ -1675,12 +1812,12 @@ func IsAllowedConnectorCombo(driver, preset, domain string) bool {
 }
 
 // ConnectorComboVerdict 是笛卡尔积判定辅助，语义与 IsAllowedConnectorCombo 相同，
-// 供外部遍历全组合空间（10 driver × 20 preset × 6 domain = 1200）时统计允许/拒绝结论。
+// 供外部遍历全组合空间（11 driver × 23 preset × 6 domain = 1518）时统计允许/拒绝结论。
 func ConnectorComboVerdict(driver, preset, domain string) (allowed bool) {
 	return IsAllowedConnectorCombo(driver, preset, domain)
 }
 
-// ComboDriverCounts 返回 37 条连接组合按 driver 的计数。
+// ComboDriverCounts 返回 45 条连接组合按 driver 的计数。
 func ComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(connectorCombos))
 	for _, combo := range connectorCombos {
@@ -1689,7 +1826,7 @@ func ComboDriverCounts() map[string]int {
 	return counts
 }
 
-// ModeComboDriverCounts 返回 59 条 chat 域单 mode 组合按 driver 的计数。
+// ModeComboDriverCounts 返回 72 条 chat 域单 mode 组合按 driver 的计数。
 func ModeComboDriverCounts() map[string]int {
 	counts := make(map[string]int, len(endpointModeCombos))
 	for _, combo := range endpointModeCombos {
@@ -1699,7 +1836,7 @@ func ModeComboDriverCounts() map[string]int {
 }
 
 // RegistryFingerprint 返回 registry 的 SHA-256 指纹（64 位小写 hex）。
-// 计算方式（设计 §1.1 :56）：对 59 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
+// 计算方式（设计 §1.1 :56）：对 72 条 chat 域单 mode 元素组成的 UTF-8 compact JSON 数组的
 // 原始 bytes 计算 SHA-256；数组元素按 ASCII 字典序排序；每个元素字段顺序固定为
 // driver、vendor、preset、surface、protocolFamily、domain、mode、
 // allowedBaseSuffixes、operationTemplates、defaultBaseUrl；surface 为空时输出

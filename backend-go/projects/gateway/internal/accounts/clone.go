@@ -49,7 +49,13 @@ type CloneContext struct {
 	ProtocolFamily   string  `json:"protocolFamily"`
 	// ProtocolFace 是源账户协议（chat 域 = 所选协议面，五域 = 域名，恒非空）；
 	// 克隆表单据此回填，与服务端「缺省继承源协议」语义同源。
-	ProtocolFace      string                 `json:"protocolFace"`
+	ProtocolFace string `json:"protocolFace"`
+	// Protocols 是源账户支持协议集合（2026-12-02 多协议克隆契约）：由全部连接
+	// modes 派生；五域返回 [域名]。克隆表单据此预填支持协议多选。
+	Protocols []string `json:"protocols"`
+	// TestProtocol 是源账户测试协议（账户行 protocol_face，revision 41 起恒非空）；
+	// 克隆表单据此回填测试协议单选，必须 ∈ Protocols。
+	TestProtocol      string                 `json:"testProtocol"`
 	BaseURL           string                 `json:"baseUrl"`
 	Status            string                 `json:"status"`
 	CredentialOptions CloneCredentialOptions `json:"credentialOptions"`
@@ -110,6 +116,17 @@ func (e *CloneInteractionConflictError) Error() string {
 // retries once and then surfaces the conflict error. Authorization instances
 // are forbidden (403 授权实例不能克隆). Returns (nil, nil) when the account is
 // missing or outside the access scope (404 账户不存在).
+// cloneContextBaseURL 回显克隆来源的 Base URL：通用中转账户的连接行持有
+// 按协议族派生的版本根，克隆表单/创建载荷的语义是站点根（写面再派生），
+// 故读面剥离 /v1、/v1beta；厂商账户原样返回版本根。
+func cloneContextBaseURL(providerCode, connectionBaseURL string) string {
+	trimmed := strings.TrimSpace(connectionBaseURL)
+	if strings.EqualFold(strings.TrimSpace(providerCode), contracts.VendorGeneric) {
+		return genericSiteRootFromConnectionBaseURL(trimmed)
+	}
+	return trimmed
+}
+
 func (s *Store) FindCloneContext(ctx context.Context, accountID string, access AccessScope) (*CloneContext, error) {
 	ctx = ensureCtx(ctx)
 	id := strings.TrimSpace(accountID)
@@ -401,6 +418,12 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 			return nil, false, err
 		}
 	}
+	// 支持协议集合（多协议克隆）：连接 modes 反向投影；读取失败直接上抛，
+	// 不静默降级为单协议（克隆会丢配置）。
+	sourceProtocols, _, err := s.loadAccountProtocolSelection(ctx, s.db, row.id)
+	if err != nil {
+		return nil, false, err
+	}
 	context := &CloneContext{
 		ID:                        row.id,
 		ConfigRevision:            row.configRevision,
@@ -413,7 +436,9 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		Notes:                     nullPtrString(row.notes),
 		ProtocolFamily:            listProtocolFamily(row.currentHealthCheckPreset),
 		ProtocolFace:              strings.TrimSpace(row.protocolFace),
-		BaseURL:                   strings.TrimSpace(row.currentBaseURL),
+		Protocols:                 sourceProtocols,
+		TestProtocol:              strings.TrimSpace(row.protocolFace),
+		BaseURL:                   cloneContextBaseURL(row.providerCode, row.currentBaseURL),
 		Status:                    row.status,
 		CredentialOptions:         projectCloneCredentialOptions(row.capabilityDomain, credentials),
 		ConcurrencyLimit:          row.concurrencyLimit,

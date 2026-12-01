@@ -22,7 +22,7 @@
 - 账户级：加密凭据 `credentials.supported_endpoint_modes`（历史字段名，现行配置面为 `account_endpoint_modes` 连接行）。
 - 连接级：`account_endpoint_modes` 表行（endpoint_mode CHECK 27 值），运行时投影连接行优先、回落凭据键。
 
-chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词表 × 域×供应商矩阵（`accountscore.AllowedEndpointModes` 权威）。2026-11-30 协议单选改造后，创建 / PATCH / 批量编辑 / 导入 v4 都不再接收 `supported_endpoint_modes`、`endpointModes` 或 `healthCheckEndpointMode`；服务端按 `(vendor, capabilityDomain, protocolFamily, protocolFace)` 解析 preset，创建时自动播种 `account_endpoint_modes`；协议族与协议面不可变，Base URL 变更时按库中行协议重新派生。内部派生结果仍走 `AllowedEndpointModes` 交集校验，模型映射右侧协议校验保留；批量编辑不提供 modes 覆盖入口。
+chat 域可声明集合 = 域 lane（13 值对话锚集）∩ 供应商写侧词表 × 域×供应商矩阵（`accountscore.AllowedEndpointModes` 权威）。2026-11-30 协议单选改造后，创建 / PATCH / 批量编辑 / 导入 v4 都不再接收 `supported_endpoint_modes`、`endpointModes` 或 `healthCheckEndpointMode`；服务端按 `(vendor, capabilityDomain, protocolFamily, protocolFace)` 解析 preset，创建时自动播种 `account_endpoint_modes`；厂商账户协议族与协议面不可变，Base URL 变更时按库中行协议重新派生。**2026-12-02 起通用中转账户（`generic`）例外：对话域支持协议集合多选（`protocols`）与独立测试协议（`testProtocol`），PATCH 整替换支持协议集合会按协议族新增/删除连接并重派生各连接 modes，`protocol_face` = 测试协议；支持协议集合由全部连接 modes 并集派生（见[供应商与上游协议面重构设计](供应商与上游协议面重构设计.md) §2.3）。** 内部派生结果仍走 `AllowedEndpointModes` 交集校验，模型映射右侧协议校验保留；批量编辑不提供 modes 覆盖入口。
 
 ## 3. 五域退役（本批核心契约）
 

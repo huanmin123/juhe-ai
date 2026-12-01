@@ -1,20 +1,47 @@
 <template>
-  <a-form-item>
-    <template #label>
-      <span class="protocol-label">
-        <span>协议</span>
-        <a-tooltip title="账户只承接所选协议；创建后不可修改。">
-          <QuestionCircleOutlined class="protocol-help" />
-        </a-tooltip>
-      </span>
-    </template>
-    <span v-if="readonly" class="protocol-readonly">{{ readonlyText }}</span>
-    <a-select
-      v-else
-      :options="options"
-      :value="selectedValue"
-      @change="handleChange"
-    />
+  <template v-if="form.capabilityDomain === 'chat'">
+    <a-form-item>
+      <template #label>
+        <span class="protocol-label">
+          <span>支持协议</span>
+          <a-tooltip title="这个账户可以承接的协议（至少一个）。可多选，创建/编辑后都可调整；上游按入站请求协议选择对应连接。">
+            <QuestionCircleOutlined class="protocol-help" />
+          </a-tooltip>
+        </span>
+      </template>
+      <span v-if="!faceOptions.length" class="protocol-readonly">暂无可用协议</span>
+      <span v-else-if="faceOptions.length === 1" class="protocol-readonly">{{ faceOptions[0].label }}</span>
+      <a-select
+        v-else
+        mode="multiple"
+        :value="selectedProtocols"
+        :options="faceOptions"
+        :max-tag-count="2"
+        placeholder="选择至少一个支持协议"
+        @change="handleProtocolsChange"
+      />
+    </a-form-item>
+    <a-form-item>
+      <template #label>
+        <span class="protocol-label">
+          <span>测试协议</span>
+          <a-tooltip title="检查模型、健康检查与人工测试使用该协议；必须是已选支持协议之一。">
+            <QuestionCircleOutlined class="protocol-help" />
+          </a-tooltip>
+        </span>
+      </template>
+      <span v-if="testProtocolOptions.length <= 1" class="protocol-readonly">{{ testProtocolLabel }}</span>
+      <a-select
+        v-else
+        :value="form.testProtocol"
+        :options="testProtocolOptions"
+        @change="handleTestProtocolChange"
+      />
+    </a-form-item>
+  </template>
+  <a-form-item v-else>
+    <template #label>协议</template>
+    <span class="protocol-readonly">{{ domainLabel }}</span>
   </a-form-item>
 </template>
 
@@ -22,65 +49,42 @@
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
-import type { ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { ACCOUNT_CAPABILITY_DOMAIN_LABELS } from './accountCapabilityDomains'
 import type { AccountFormModel } from './accountFormTypes'
-import {
-  accountIdentityProtocolText,
-  accountProtocolChoiceOptions,
-  type AccountProtocolChoiceOption
-} from './accountProtocolFaces'
+import type { AccountChatProtocolFaceOption } from './accountProtocolFaces'
 
 const props = defineProps<{
-  editing: boolean
   form: AccountFormModel
-  provider?: ProviderDefinition
-  selectedProfile?: ProviderProtocolProfileDefinition
+  /** 支持协议候选（父级按通用中转/厂商账户语义解析：厂商限当前档案声明面）。 */
+  faceOptions: AccountChatProtocolFaceOption[]
 }>()
 
 const emit = defineEmits<{
-  (event: 'select-protocol-choice', choice: { profileId: string; face: string }): void
+  (event: 'update-protocols', protocols: string[]): void
+  (event: 'update-test-protocol', face: string): void
 }>()
 
-// 选项 = 当前供应商当前域启用档案 × connector-options 声明的协议（一个账户恰好
-// 一个协议，表单默认选中档案首个声明面）；非 chat 域不提供协议选择（只读展示域名）。
-const options = computed<AccountProtocolChoiceOption[]>(() => accountProtocolChoiceOptions({
-  profiles: props.provider?.protocolProfiles ?? [],
-  defaultProfileId: props.provider?.defaultProtocolProfileId,
-  capabilityDomain: props.form.capabilityDomain
-}))
+const domainLabel = computed(() => ACCOUNT_CAPABILITY_DOMAIN_LABELS[props.form.capabilityDomain])
 
-const currentProfileId = computed(() => props.selectedProfile?.id ?? props.form.providerProtocolProfileId)
-const selectedValue = computed(() => options.value.find((option) => (
-  option.profileId === currentProfileId.value
-  && option.face === props.form.protocolFace.trim()
-))?.value)
+const selectedProtocols = computed(() => props.form.protocols)
 
-// 编辑态、单选项、非 chat 域与投影缺失一律静态文本（不渲染 disabled select）。
-// 创建态表单 protocolFace 已由默认档案回填首面，静态文案统一走身份面文案层。
-const readonly = computed(() => (
-  props.editing
-  || props.form.capabilityDomain !== 'chat'
-  || options.value.length <= 1
-))
+// 测试协议候选 = 已选支持协议（按候选固定面顺序）。
+const testProtocolOptions = computed(() => props.faceOptions.filter((option) => (
+  props.form.protocols.includes(option.value)
+)))
 
-const readonlyText = computed(() => {
-  if (props.form.capabilityDomain !== 'chat') {
-    return ACCOUNT_CAPABILITY_DOMAIN_LABELS[props.form.capabilityDomain]
-  }
-  if (!options.value.length) return '暂无可用协议'
-  // 创建态单选项：协议即该项的协议全名；编辑态按账户已落协议值显示。
-  if (!props.editing && options.value.length === 1) return options.value[0].label
-  return accountIdentityProtocolText({
-    protocolFace: props.form.protocolFace,
-    capabilityDomain: props.form.capabilityDomain
-  })
+const testProtocolLabel = computed(() => {
+  const option = props.faceOptions.find((item) => item.value === props.form.testProtocol)
+  return option?.label ?? (props.form.testProtocol || '未选择')
 })
 
-function handleChange(value: unknown): void {
-  const option = options.value.find((item) => item.value === String(value))
-  if (!option) return
-  emit('select-protocol-choice', { profileId: option.profileId, face: option.face })
+function handleProtocolsChange(value: unknown): void {
+  const protocols = Array.isArray(value) ? value.map((item) => String(item)) : []
+  emit('update-protocols', protocols)
+}
+
+function handleTestProtocolChange(value: unknown): void {
+  emit('update-test-protocol', String(value ?? ''))
 }
 </script>
 

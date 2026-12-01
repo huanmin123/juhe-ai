@@ -19,18 +19,17 @@ describe('buildAccountTableColumns 基础列', () => {
     expect(columnKeys(false)).not.toContain('capabilityLegacy')
   })
 
-  it('横向滚动宽度按无提示列的基础列基数', () => {
-    // 「类型」列退役后基础列总宽 -120；「限频」150 宽口径保持不变；
-    // C280 供应商列 110→200（徽章显示厂商 · 协议全名）。
-    expect(accountTableScrollX(true)).toBe(2670 + 32)
-    expect(accountTableScrollX(false)).toBe(2490 + 32)
+  it('横向滚动宽度按无供应商列的基础列基数', () => {
+    // 2026-12-02 去供应商化：删除「供应商 / 协议」列后总宽各 -200；
+    // 「限频」150 宽口径保持不变。
+    expect(accountTableScrollX(true)).toBe(2470 + 32)
+    expect(accountTableScrollX(false)).toBe(2290 + 32)
   })
 
-  it('供应商列放宽到 200 并显示协议', () => {
-    const column = buildAccountTableColumns(false, () => null).find((item) => tableColumnKey(item) === 'providerCode')
-    expect(column).toBeDefined()
-    expect(column?.title).toBe('供应商 / 协议')
-    expect(column?.width).toBe(200)
+  it('不再渲染供应商 / 协议列', () => {
+    for (const isManagementView of [true, false]) {
+      expect(columnKeys(isManagementView)).not.toContain('providerCode')
+    }
   })
 
   it('限频列放宽到 150（RPM 单行双数对与一体化双输入）', () => {

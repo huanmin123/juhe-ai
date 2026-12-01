@@ -124,11 +124,10 @@
     <!-- 连接测试账户没有检查模型可占右列：协议退化为 Base URL 上方的独立全宽行。 -->
     <AccountProtocolField
       v-if="connectionTest"
-      :editing="editing"
       :form="form"
-      :provider="selectedProvider"
-      :selected-profile="selectedProtocolProfile"
-      @select-protocol-choice="$emit('select-protocol-choice', $event)"
+      :face-options="faceOptions"
+      @update-protocols="$emit('update-protocols', $event)"
+      @update-test-protocol="$emit('update-test-protocol', $event)"
     />
     <a-form-item required>
       <template #label>
@@ -136,8 +135,13 @@
         <a-popover placement="bottomLeft" trigger="hover">
           <template #content>
             <div class="base-url-help-content">
-              <div v-if="baseUrlHelp.example"><strong>{{ baseUrlHelp.label }}</strong><span>填写该供应商的版本根地址，例如 <code>{{ baseUrlHelp.example }}</code>。</span></div>
-              <div v-if="baseUrlHelp.note"><strong>注意</strong><span>{{ baseUrlHelp.note }}</span></div>
+              <template v-if="isGenericAccount">
+                <div><strong>通用中转</strong><span>填写中转站站点根地址，例如 <code>{{ baseUrlPlaceholder }}</code>；系统按协议族自动派生连接版本根（OpenAI / Anthropic 追加 <code>/v1</code>，Gemini 追加 <code>/v1beta</code>）。</span></div>
+              </template>
+              <template v-else>
+                <div v-if="baseUrlHelp.example"><strong>{{ baseUrlHelp.label }}</strong><span>填写该供应商的版本根地址，例如 <code>{{ baseUrlHelp.example }}</code>。</span></div>
+                <div v-if="baseUrlHelp.note"><strong>注意</strong><span>{{ baseUrlHelp.note }}</span></div>
+              </template>
               <div><strong>不要填写</strong><span>不要填写具体接口路径，例如 <code>/chat/completions</code>、<code>/responses</code>、<code>/messages</code> 或 <code>:generateContent</code>。</span></div>
             </div>
           </template>
@@ -145,7 +149,8 @@
             <QuestionCircleOutlined />
           </button>
         </a-popover>
-        <span class="base-url-inline-hint">系统不会自动补充 <code>/v1</code> 或其他版本</span>
+        <span v-if="isGenericAccount" class="base-url-inline-hint">站点根；系统按协议族自动补充 <code>/v1</code> 或 <code>/v1beta</code></span>
+        <span v-else class="base-url-inline-hint">系统不会自动补充 <code>/v1</code> 或其他版本</span>
       </template>
       <a-input
         v-model:value="form.baseUrl"
@@ -195,7 +200,7 @@
         @search="$emit('model-options-search', $event)"
       />
       <div v-if="modelsSettled && !modelsLoading && modelOptions.length === 0" class="supported-models-empty-hint">
-        该供应商在此域暂无可用目录模型
+        当前能力域暂无可用目录模型，可直接输入上游模型名
       </div>
     </a-form-item>
     <div v-if="!connectionTest" class="health-check-config-grid">
@@ -208,11 +213,10 @@
         :protocol-version="protocolVersion"
       />
       <AccountProtocolField
-        :editing="editing"
         :form="form"
-        :provider="selectedProvider"
-        :selected-profile="selectedProtocolProfile"
-        @select-protocol-choice="$emit('select-protocol-choice', $event)"
+        :face-options="faceOptions"
+        @update-protocols="$emit('update-protocols', $event)"
+        @update-test-protocol="$emit('update-test-protocol', $event)"
       />
     </div>
   </section>
@@ -223,7 +227,7 @@ import { DeleteOutlined, HolderOutlined, PlusOutlined, QuestionCircleOutlined, R
 import { computed, ref, watch } from 'vue'
 
 import { formatDateTime } from '@/shared/formatters'
-import type { AccountApiKeyRuntimeDetail, AccountApiKeyRuntimeStatus, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountApiKeyRuntimeDetail, AccountApiKeyRuntimeStatus } from '@/types/domain'
 import { followBaseUrlAccountName } from './accountNameSuggestion'
 import type { AccountFormModel } from './accountFormTypes'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
@@ -232,6 +236,7 @@ import { accountUsesConnectionTest } from './accountCapabilityDomains'
 import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
 import AccountNameField from './AccountNameField.vue'
 import AccountProtocolField from './AccountProtocolField.vue'
+import type { AccountChatProtocolFaceOption } from './accountProtocolFaces'
 import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 
 const props = withDefaults(defineProps<{
@@ -252,10 +257,8 @@ const props = withDefaults(defineProps<{
   protocolVersion?: string
   /** 当前选择的上游供应商代码（anthropic/gpt/glm 等），决定 Base URL 帮助展示哪家供应商的说明。 */
   providerCode?: string
-  /** 当前供应商完整定义（协议面选项来自其启用档案的协议面声明）。 */
-  selectedProvider?: ProviderDefinition
-  /** 当前解析出的协议档案（协议面的当前值/只读文案来源）。 */
-  selectedProtocolProfile?: ProviderProtocolProfileDefinition
+  /** 支持协议候选（通用中转 = 四项并集；厂商账户限当前档案声明面）。 */
+  faceOptions: AccountChatProtocolFaceOption[]
   title: string
 }>(), {
 })
@@ -265,7 +268,8 @@ defineEmits<{
   (event: 'model-options-open', open: boolean): void
   (event: 'model-options-search', value: string): void
   (event: 'refresh-models'): void
-  (event: 'select-protocol-choice', choice: { profileId: string; face: string }): void
+  (event: 'update-protocols', protocols: string[]): void
+  (event: 'update-test-protocol', face: string): void
 }>()
 
 // Base URL 帮助只展示当前供应商相关的填写说明（示例取该供应商的默认 Base URL），
@@ -289,6 +293,7 @@ const providerBaseUrlNote: Record<string, string> = {
   qwen: '填 DashScope 裸根，不要带 compatible-mode 路径。'
 }
 const normalizedProviderCode = computed(() => (props.providerCode || '').trim().toLowerCase())
+const isGenericAccount = computed(() => normalizedProviderCode.value === 'generic')
 const baseUrlHelp = computed(() => ({
   label: providerLabelByCode[normalizedProviderCode.value] || '',
   example: props.baseUrlPlaceholder,

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
 
@@ -324,6 +325,26 @@ type credentialDriver struct {
 // providerAccountCredentialDrivers mirrors the registry order; lookup scans in
 // order exactly like Node's find().
 var providerAccountCredentialDrivers = []credentialDriver{
+	{
+		// generic（2026-12-02 去供应商化通用中转）：词表按测试协议所属协议族
+		// 归一——openai 族复用 OpenAI 词表、anthropic 族复用 Messages 词表、
+		// gemini 族复用原生词表。写面恒提交显式形态数组（测试协议连接的能力
+		// 集），这里只做族内值域校验与去重，不播种厂商默认集。
+		id: "generic",
+		supportsContext: func(c endpointModeDefaultContext) bool {
+			return normalizeProviderToken(c.providerCode) == contracts.VendorGeneric
+		},
+		normalizeForWrite: func(value optionalValue, c endpointModeDefaultContext) ([]string, error) {
+			switch normalizeProviderToken(c.protocolCode) {
+			case contracts.ProtocolFamilyAnthropic:
+				return normalizeAnthropicEndpointModesForWrite(value, c)
+			case contracts.ProtocolFamilyGemini:
+				return normalizeGeminiEndpointModesForWrite(value, c)
+			default:
+				return normalizeOpenAIEndpointModesForWrite(value, c)
+			}
+		},
+	},
 	{
 		// gemini_openai_chat_v1beta 是 gemini 的 OpenAI 兼容子面（surface
 		// openai_v1），接口能力按 openai 族词表归一。通用 openai /

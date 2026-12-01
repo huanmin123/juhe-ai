@@ -48,10 +48,11 @@ const scopeKeySource = sourceBetween(accountListDataSource, 'function accountPro
 
 assert.doesNotMatch(fetchPageSource, /loadAccountOptions\(/, '账户列表首屏不得为名称映射或筛选器预取供应商 options')
 assert.doesNotMatch(fetchPageSource, /ensureProviderDefinition|includeDefinitions/, '账户列表首屏不得触发供应商详情')
-assert.match(accountsViewSource, /function handleProviderFilterDropdown\(open: boolean\)[\s\S]*if \(!open\) return[\s\S]*loadAccountOptions\(/, '供应商 options 只能在用户展开供应商筛选时加载')
-assert.equal((accountFilterToolbarSource.match(/@dropdown-visible-change="emit\('provider-dropdown', \$event\)"/g) ?? []).length, 2, '桌面和移动供应商筛选都必须透传真实展开事件')
-assert.match(accountTableCellSource, /account\.providerName \|\| providerName\(account\.providerCode\)/, '桌面列表必须优先直接渲染 Node 返回的供应商名称')
-assert.match(accountListSource, /record\.providerName \|\| providerName\(record\.providerCode\)/, '移动列表必须优先直接渲染 Node 返回的供应商名称')
+assert.match(accountsViewSource, /function openImportModal[\s\S]*?importModalOpen/, '导入入口保持独立弹窗')
+assert.doesNotMatch(accountsViewSource, /handleProviderFilterDropdown|provider-dropdown|update:provider-code/, '账户列表已去供应商化，不得保留供应商筛选加载入口')
+assert.doesNotMatch(accountFilterToolbarSource, /providerCode|provider-dropdown/, '筛选栏不得保留供应商维度控件或事件')
+assert.doesNotMatch(accountTableCellSource, /providerName|ProviderIcon/, '桌面列表单元格不得再渲染供应商名称或图标')
+assert.doesNotMatch(accountListSource, /providerName|ProviderIcon/, '移动列表卡片不得再渲染供应商名称或图标')
 assert.match(lightOptionsSource, /includeDefinitions:\s*false/, '列表辅助数据必须显式请求轻量 provider options')
 assert.doesNotMatch(lightOptionsSource, /includeDefinitions:\s*true|providerDefinitions\.value/, '轻量 loader 不得读取或写入完整供应商定义')
 
@@ -103,7 +104,7 @@ assert.match(providerResourceSource, /api\.providers\.options/, '轻量路径必
 await verifyAsyncProviderDefinitionDefaults()
 verifyRetiredProtocolShapeMerge()
 
-console.log('账户供应商定义按需加载回归通过：列表首屏零供应商 options，筛选展开才加载候选，用户选择后只读取当前供应商详情')
+console.log('账户供应商定义按需加载回归通过：列表首屏零供应商 options、列表与筛选栏无供应商维度，表单按需只读取当前供应商详情')
 
 function verifyRetiredProtocolShapeMerge(): void {
   // 协议档案表退役后 GET /providers/{code} 的空形状（vendor 身份 + 恒空协议键）。

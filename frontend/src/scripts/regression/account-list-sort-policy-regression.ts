@@ -4,12 +4,13 @@ import { buildAccountTableColumns, normalizeAccountTableSortParams, normalizeAcc
 import { accountExportFiltersFromState } from '@/views/accounts/accountExportHelpers'
 
 const columns = buildAccountTableColumns(false, () => null)
-for (const key of ['name', 'providerCode', 'concurrency']) {
+for (const key of ['name', 'concurrency']) {
   const column = columns.find((item) => item.key === key)
   assert(column, `必须存在 ${key} 列`)
   assert.equal(Object.hasOwn(column, 'sorter'), false, `${key} 列不得显示或接受表格排序`)
 }
 
+assert.equal(columns.some((item) => item.key === 'providerCode'), false, '供应商列必须从账户列表移除')
 assert.equal(columns.some((item) => item.key === 'type' || item.key === 'accountType'), false, '类型列必须从账户列表移除，且不新增协议筛选列')
 
 const normalized = normalizeAccountTableSortParams([
@@ -42,7 +43,6 @@ assert.deepEqual(
 assert.deepEqual(
   accountExportFiltersFromState({
     keyword: '',
-    providerCode: 'all',
     groupId: '',
     tagIds: [],
     status: []
@@ -57,4 +57,4 @@ const statusColumn = columns.find((item) => item.key === 'status')
 assert(statusColumn, '必须存在状态列')
 assert.equal(Object.hasOwn(statusColumn, 'sorter'), true, '状态列必须提供表格排序')
 
-console.log('账户列表排序策略回归通过：类型列已移除，状态可排序、并发数不可排序，缓存固定为优先级优先、状态次级')
+console.log('账户列表排序策略回归通过：供应商/类型列已移除，状态可排序、并发数不可排序，缓存固定为优先级优先、状态次级')

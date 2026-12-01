@@ -5,9 +5,10 @@ import type { AccountListItem } from '@/types/domain'
 export type AccountTableSortOrderResolver = (field: AccountListSortField) => TableSortOrder
 
 export function buildAccountTableColumns(isManagementView: boolean, sortOrder: AccountTableSortOrderResolver): Array<Record<string, unknown>> {
+  // 2026-12-02 账户去供应商化：删除「供应商 / 协议」列（vendor 只保留在模型
+  // 广场/目录语境；账户身份由名称、协议字段与模型事实表达）。
   const baseColumns: Array<Record<string, unknown>> = [
-    { title: '名称', dataIndex: 'name', key: 'name', width: 230, fixed: 'left' },
-    { title: '供应商 / 协议', dataIndex: 'providerCode', key: 'providerCode', width: 200 }
+    { title: '名称', dataIndex: 'name', key: 'name', width: 230, fixed: 'left' }
   ]
   if (isManagementView) {
     baseColumns.push(sortableColumn({ title: '系统账户', key: 'systemAccount', width: 180 }, 'systemAccount', sortOrder))
@@ -104,8 +105,8 @@ export function tableColumnKey(column: { key?: unknown; dataIndex?: unknown }): 
 
 export function accountTableScrollX(isManagementView: boolean): number {
   // 「类型」列删除后总宽同步 -120；「限频」列宽 100→150（RPM 设计 §6.2 单行双数对 + 一体化双输入）；
-  // C280 供应商列 110→200（徽章显示 `厂商 · 协议全名`，同供应商不同协议账户可区分）。
-  return (isManagementView ? 2670 : 2490) + accountSelectionColumnWidth
+  // 2026-12-02 账户去供应商化再删除「供应商 / 协议」列（-200）。
+  return (isManagementView ? 2470 : 2290) + accountSelectionColumnWidth
 }
 
 export function accountTableScrollY(): string {

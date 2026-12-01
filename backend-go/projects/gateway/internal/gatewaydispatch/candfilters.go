@@ -100,6 +100,10 @@ func FilterGatewayAccountsByRequestCapability(
 	requestClientCompatibility string,
 	requestModelOverride string,
 ) CapabilityFilterResult {
+	// 通用中转账户按入站请求协议族覆写协议/URL/modes（计划 §6.1）：必须先于
+	// 能力判定与 mode 门，覆写后的候选继续流向模型过滤与派发（认证头/URL/
+	// 协议模型键看到同一族事实）。
+	accounts = ApplyGatewayRequestProtocolOverride(req, accounts)
 	capabilityReq := req
 	if trimString(requestModelOverride) != "" {
 		capabilityReq = gatewayRequestWithModelOverride(req, requestModelOverride)

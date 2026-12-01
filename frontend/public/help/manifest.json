@@ -142,8 +142,8 @@
         },
         {
           "id": "admin-02-accounts",
-          "title": "AI 账户与供应商接入",
-          "summary": "创建账户、检查激活、生命周期状态与常见接入问题。",
+          "title": "AI 账户接入",
+          "summary": "创建通用中转账户、支持协议与测试协议、检查激活、生命周期状态与常见接入问题。",
           "file": "admin/admin-02-accounts.md"
         },
         {

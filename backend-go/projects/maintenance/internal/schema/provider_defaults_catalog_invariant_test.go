@@ -12,8 +12,9 @@
 // status 由投影在写入时判定（modelSeedRowStatus：shutdown_date 已过写
 // 'disabled'），本测试用同一判定复刻可见集合；catalog_visible 按字段判断。
 //
-// 目标形态下无供应商展开（openai/hybrid 行已退役，vendors 恰为 §1.1 的 9 个
-// 真实厂商）：每个 vendor 的默认列表只在其自身目录行中命中。
+// 目标形态下无供应商展开（openai/hybrid 行已退役，vendors 恰为 §1.1 的 10 个
+// 真实厂商 + 2026-12-02 通用中转批新增的 generic 行）：每个 vendor 的默认列表
+// 只在其自身目录行中命中。
 //
 // 背景：真实实例曾出现默认列表中的 gpt-image-2 不在可用目录（2026-09-20
 // 专项审计）。本测试锁定「默认列表 ⊆ 可见目录」：目录数据再生成或默认列表
@@ -56,6 +57,11 @@ func TestProviderDefaultsModelsSeededInVisibleCatalog(t *testing.T) {
 	}
 	for _, vendor := range pgSeedProviders {
 		if vendor.Enabled != 1 {
+			continue
+		}
+		// 2026-12-02 通用中转批：generic 无 vendor 默认支持模型（账户创建由
+		// 用户填写，connector 默认矩阵六域显式 no_default），不参与本不变量。
+		if vendor.Code == "generic" {
 			continue
 		}
 		var models []string

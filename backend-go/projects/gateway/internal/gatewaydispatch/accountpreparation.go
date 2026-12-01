@@ -379,6 +379,10 @@ func isAccountApiKeyPoolIsolationEnabled(account AccountCandidate, entries []api
 // 放行。六处副本必须保持同一白名单。
 func isAccountAPIKeyPoolProviderSupported(providerCode, connectionDriverCode, protocolCode, protocolVersion string) bool {
 	_ = connectionDriverCode
+	if normalizeProviderToken(providerCode) == "generic" {
+		// 通用中转账户不自动启用厂商专属 Key 池能力（计划 §6.4）。
+		return false
+	}
 	switch normalizeProviderToken(providerCode) {
 	case "gpt", "xai", "deepseek", "glm", "gemini", "anthropic", "moonshot":
 		return true

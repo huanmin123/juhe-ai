@@ -62,6 +62,9 @@ type ExportAccount struct {
 	// messages / generate_content，五域账户 = 域名；导入侧 chat 行必填且必须
 	// 属于解析出的 preset 声明面。
 	ProtocolFace string `json:"protocolFace"`
+	// Protocols 是支持协议集合（通用中转多协议账户的加法字段，v4 可选）：
+	// 单协议账户缺省省略；导入侧携带时按多协议创建。
+	Protocols []string `json:"protocols,omitempty"`
 	// BaseURL 是账户唯一连接的上游版本根。
 	BaseURL string `json:"baseUrl"`
 	// CapabilityDomain 是账户能力域（缺省 chat）；非 chat 账户导出时显式
@@ -252,9 +255,12 @@ type ExportAccountRow struct {
 	// currentBaseURL 是账户健康检查连接（唯一连接契约下即账户唯一连接）的
 	// base_url，导出为 v3 的 baseUrl。
 	currentBaseURL string
-	// protocolFace 是 accounts.protocol_face（revision 41 起全表非空），导出为
-	// v4 的 protocolFace。
+	// protocolFace 是 accounts.protocol_face（revision 41 起全表非空），2026-12-02
+	// 起语义为测试协议，导出为 v4 的 protocolFace。
 	protocolFace string
+	// protocols 是支持协议集合（通用中转多协议账户），由全部启用连接 modes
+	// 反向投影；五域/单协议账户为单元素集合。
+	protocols []string
 }
 
 // loadExportRows mirrors findAccountSummaryAsync + isExportableOwnerAccount:
@@ -339,7 +345,79 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		row.continuousProbeEnabled = continuousProbe == 1
 		out = append(out, row)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.hydrateExportProtocols(ctx, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// hydrateExportProtocols 批量投影支持协议集合（去供应商化导出契约）：全部
+// 启用连接的 endpoint modes 并集按 preset 反向投影；五域无 modes 保持
+// protocol_face 单元素兜底。
+func (s *Service) hydrateExportProtocols(ctx context.Context, rows []ExportAccountRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.id)
+	}
+	modeRows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT account_connections.account_id,
+			COALESCE(account_connections.connection_preset_code, ''),
+			COALESCE(endpoint_modes.endpoint_mode, '')
+		FROM `+s.store.Table("account_connections")+` account_connections
+		LEFT JOIN `+s.store.Table("account_endpoint_modes")+` endpoint_modes
+			ON endpoint_modes.connection_id = account_connections.id
+		WHERE account_connections.account_id IN (`+accountscore.Placeholders(len(ids))+`)
+			AND account_connections.enabled = 1
+		ORDER BY account_connections.account_id, account_connections.id`), accountscore.AnySlice(ids)...)
+	if err != nil {
+		return err
+	}
+	defer modeRows.Close()
+	modesByAccountPreset := map[string]map[string][]string{}
+	for modeRows.Next() {
+		var accountID, preset, mode string
+		if err := modeRows.Scan(&accountID, &preset, &mode); err != nil {
+			return err
+		}
+		if modesByAccountPreset[accountID] == nil {
+			modesByAccountPreset[accountID] = map[string][]string{}
+		}
+		if strings.TrimSpace(mode) != "" {
+			modesByAccountPreset[accountID][preset] = append(modesByAccountPreset[accountID][preset], mode)
+		} else if _, ok := modesByAccountPreset[accountID][preset]; !ok {
+			modesByAccountPreset[accountID][preset] = nil
+		}
+	}
+	if err := modeRows.Err(); err != nil {
+		return err
+	}
+	for index := range rows {
+		faces := []string{}
+		seen := map[string]bool{}
+		for _, family := range []string{contracts.ProtocolFamilyOpenAI, contracts.ProtocolFamilyAnthropic, contracts.ProtocolFamilyGemini} {
+			for preset, modes := range modesByAccountPreset[rows[index].id] {
+				if presetFamily, ok := contracts.ProtocolFamilyForPreset(preset); !ok || presetFamily != family {
+					continue
+				}
+				for _, face := range contracts.ProtocolFacesForPresetModes(preset, modes) {
+					if !seen[face] {
+						seen[face] = true
+						faces = append(faces, face)
+					}
+				}
+			}
+		}
+		if len(faces) == 0 && strings.TrimSpace(rows[index].protocolFace) != "" {
+			faces = []string{strings.TrimSpace(rows[index].protocolFace)}
+		}
+		rows[index].protocols = faces
+	}
+	return nil
 }
 
 // buildExportAccount mirrors buildExportAccount + exportAccount's proxy-ref
@@ -365,6 +443,14 @@ func (s *Service) buildExportAccount(ctx context.Context, row *ExportAccountRow,
 		BaseURL:          row.currentBaseURL,
 		CapabilityDomain: row.capabilityDomain,
 		Status:           status,
+	}
+	if row.providerCode == contracts.VendorGeneric {
+		// 通用中转账户导回站点根（连接行存的是按族派生的版本根），导入侧按
+		// 协议族重新派生，保证导出/导入 round-trip 同一地址。
+		exported.BaseURL = contracts.GenericSiteRootFromConnectionBaseURL(row.currentBaseURL)
+		if len(row.protocols) > 1 {
+			exported.Protocols = append([]string{}, row.protocols...)
+		}
 	}
 	credentials := accountscore.Credentials{}
 	if strings.TrimSpace(row.credentialsEncrypted) != "" {

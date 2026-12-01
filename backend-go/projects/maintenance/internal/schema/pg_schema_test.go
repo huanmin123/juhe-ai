@@ -868,16 +868,17 @@ func TestSeedPasswordHashMatchesNodeVerifySemantics(t *testing.T) {
 
 func TestPostgresSeedDataParity(t *testing.T) {
 	// The default seed data must stay aligned with the schema objects it feeds.
-	// 供应商与上游协议面重构（设计 §1.1/§8/§9）：vendors 恰为 10 个真实厂商
-	//（openai 兼容行与 hybrid 行随旧供应商维度删除；2026-11-30 增 moonshot）；
-	// provider_protocol_profiles 及其 family 绑定 seed 随旧表退役；默认分组无
-	// 供应商维度，组名收敛为「默认分组」。
-	if len(pgSeedProviders) != 10 {
-		t.Fatalf("vendor seeds = %d, want 10", len(pgSeedProviders))
+	// 供应商与上游协议面重构（设计 §1.1/§8/§9）：vendors 为 10 个真实厂商 +
+	// 2026-12-02 通用中转批的 generic 行（openai 兼容行与 hybrid 行随旧供应商
+	// 维度删除；2026-11-30 增 moonshot）；provider_protocol_profiles 及其
+	// family 绑定 seed 随旧表退役；默认分组无供应商维度，组名收敛为「默认分组」。
+	if len(pgSeedProviders) != 11 {
+		t.Fatalf("vendor seeds = %d, want 11", len(pgSeedProviders))
 	}
 	wantVendors := map[string]bool{
 		"gpt": true, "xai": true, "deepseek": true, "anthropic": true, "gemini": true,
 		"glm": true, "minimax": true, "volcengine": true, "qwen": true, "moonshot": true,
+		"generic": true,
 	}
 	seenVendors := map[string]bool{}
 	for _, vendor := range pgSeedProviders {
@@ -886,7 +887,7 @@ func TestPostgresSeedDataParity(t *testing.T) {
 		}
 		seenVendors[vendor.Code] = true
 		if !wantVendors[vendor.Code] {
-			t.Fatalf("unexpected vendor seed %q (must be one of the §1.1 ten)", vendor.Code)
+			t.Fatalf("unexpected vendor seed %q (must be one of the §1.1 vendors + generic)", vendor.Code)
 		}
 	}
 	if len(seenVendors) != len(wantVendors) {

@@ -20,6 +20,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+
+	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 )
 
 // isProtocolEquivalentEntryMappingFamily 是 §6.2 10 pair 矩阵的协议等价判定：
@@ -148,6 +150,67 @@ func (s *Store) resolveEntryConnectionID(ctx context.Context, q queryer, account
 		return "", &ValidationError{Message: fmt.Sprintf("上游连接预设 %q 不存在或未启用，请检查账号连接配置", preset)}
 	}
 	return connectionID, nil
+}
+
+// mappingTargetProtocolFamily 把模型映射目标端点族映射为连接协议族：
+// chat_completions / responses → openai，messages → anthropic，
+// generate_content / stream_generate_content → gemini；五域媒体族恒走账户唯一
+// 的 OpenAI 兼容连接（返回空串，调用方按「任一启用连接」解析）。
+func mappingTargetProtocolFamily(family string) string {
+	switch family {
+	case mappingFamilyChatCompletions, mappingFamilyResponses:
+		return contracts.ProtocolFamilyOpenAI
+	case mappingFamilyMessages:
+		return contracts.ProtocolFamilyAnthropic
+	case mappingFamilyGenerateContent, mappingFamilyStreamGenerateContent:
+		return contracts.ProtocolFamilyGemini
+	default:
+		return ""
+	}
+}
+
+// resolveEntryConnectionIDForMappingFamily 按映射目标协议族解析账户连接：
+// 通用中转多协议账户每族一条连接，映射必须指向与目标族一致的连接；五域
+// （family 空串）取任一启用连接。找不到返回显式 400，不做隐式回落。
+func (s *Store) resolveEntryConnectionIDForMappingFamily(ctx context.Context, q queryer, accountID, family string) (string, error) {
+	rows, err := q.QueryContext(ctx, s.bind(`SELECT id, COALESCE(connection_preset_code,'') FROM `+s.table("account_connections")+`
+		WHERE account_id = ? AND enabled = 1 ORDER BY id`), accountID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	type enabledConnection struct {
+		id     string
+		preset string
+	}
+	connections := []enabledConnection{}
+	for rows.Next() {
+		var connection enabledConnection
+		if err := rows.Scan(&connection.id, &connection.preset); err != nil {
+			return "", err
+		}
+		connections = append(connections, connection)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	desired := mappingTargetProtocolFamily(family)
+	if desired == "" {
+		if len(connections) == 1 {
+			return connections[0].id, nil
+		}
+		if len(connections) == 0 {
+			return "", &ValidationError{Message: "账号模型别名未配置上游连接：账户没有启用的上游连接，无法解析映射目标连接"}
+		}
+		return "", &ValidationError{Message: "账号模型别名必须指向账户唯一的启用连接：账户当前有多个启用的上游连接，请只保留一个启用连接后再保存映射"}
+	}
+	for _, connection := range connections {
+		if family, ok := contracts.ProtocolFamilyForPreset(connection.preset); ok && family == desired {
+			return connection.id, nil
+		}
+	}
+	return "", &ValidationError{Message: fmt.Sprintf("账号模型别名目标协议 %s 没有匹配的上游连接：请先为该协议族启用连接",
+		accountModelMappingEndpointFamilyLabel(family))}
 }
 
 // entryConnectionEndpointModes 读目标连接的 account_endpoint_modes 实际集合

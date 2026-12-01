@@ -45,8 +45,10 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/providers"
 	platformaccountbalance "github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest"
+	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/pgtestkit"
 )
 
@@ -489,6 +491,73 @@ func TestW1ZRefreshDraftModelCatalogErrorArms(t *testing.T) {
 	dead.Close()
 	if _, err := refresher.RefreshDraftModelCatalog(context.Background(), discovery(deadURL+"/v1")); err == nil {
 		t.Fatal("上游网络错误必须报错")
+	}
+}
+
+// TestW1ZModelCatalogGenericDomainFilter 锁定通用中转目录同步的本地对齐口径：
+// 全局目录行按草稿能力域过滤（chat = chat/responses），域外与无 mode 行不进入
+// 候选；generic 不再按测试协议档案收窄（多协议账户由支持协议集合承载）。
+func TestW1ZModelCatalogGenericDomainFilter(t *testing.T) {
+	mode := func(value string) *string { return &value }
+	items := []providers.ModelCatalogItem{
+		{Model: "chat-model", Mode: mode("chat")},
+		{Model: "responses-model", Mode: mode("responses")},
+		{Model: "video-model", Mode: mode("video")},
+		{Model: "image-model", Mode: mode("image_generation")},
+		{Model: "audio-model", Mode: mode("audio")},
+		{Model: "embedding-model", Mode: mode("embedding")},
+		{Model: "rerank-model", Mode: mode("rerank")},
+		{Model: "mode-less-model"},
+	}
+	names := func(rows []providers.ModelCatalogItem) []string {
+		out := make([]string, 0, len(rows))
+		for _, row := range rows {
+			out = append(out, row.Model)
+		}
+		return out
+	}
+	cases := []struct {
+		domain capabilitydomain.Domain
+		want   string
+	}{
+		{capabilitydomain.DomainChat, "chat-model,responses-model"},
+		{capabilitydomain.DomainVideo, "video-model"},
+		{capabilitydomain.DomainImage, "image-model"},
+		{capabilitydomain.DomainAudio, "audio-model"},
+		{capabilitydomain.DomainEmbedding, "embedding-model"},
+		{capabilitydomain.DomainRerank, "rerank-model"},
+	}
+	for _, testCase := range cases {
+		got := strings.Join(names(filterCatalogModelsByDomain(items, testCase.domain)), ",")
+		if got != testCase.want {
+			t.Fatalf("domain %s rows = %q, want %q", testCase.domain, got, testCase.want)
+		}
+	}
+	if accountCapabilityDomain("") != capabilitydomain.DomainChat || accountCapabilityDomain("bogus") != capabilitydomain.DomainChat {
+		t.Fatal("缺省/未知能力域必须回落 chat")
+	}
+	if !isGenericAccountProvider(" generic ") {
+		t.Fatal("generic 身份识别必须容忍空白/大小写")
+	}
+	if !providerModelSupportsProtocolProfile([]string{"video"}, "generic", "openai") {
+		t.Fatal("generic 目录候选不得按测试协议档案收窄")
+	}
+	if providerModelSupportsProtocolProfile([]string{"video"}, "deepseek", "openai") {
+		t.Fatal("厂商账户仍必须按协议档案过滤")
+	}
+	baseURLCases := []struct {
+		siteRoot, protocol, want string
+	}{
+		{"https://relay.example.com", "openai", "https://relay.example.com/v1"},
+		{"https://relay.example.com/", "anthropic", "https://relay.example.com/v1"},
+		{"https://relay.example.com/v1", "openai", "https://relay.example.com/v1"},
+		{"https://relay.example.com/prefix/v1beta/", "gemini", "https://relay.example.com/prefix/v1beta"},
+		{"https://relay.example.com/prefix", "gemini", "https://relay.example.com/prefix/v1beta"},
+	}
+	for _, testCase := range baseURLCases {
+		if got := genericDiscoveryBaseURL(testCase.siteRoot, testCase.protocol); got != testCase.want {
+			t.Fatalf("genericDiscoveryBaseURL(%q, %q) = %q, want %q", testCase.siteRoot, testCase.protocol, got, testCase.want)
+		}
 	}
 }
 

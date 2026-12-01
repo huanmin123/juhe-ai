@@ -363,6 +363,10 @@ export interface AccountSummary {
   protocolFamily?: AccountProtocolFamily
   /** 账户协议（chat_completions/responses/messages/generate_content；九值恒回显，五域为域名）：身份协议文案唯一来源。 */
   protocolFace?: string
+  /** 支持协议集合（2026-12-02 多协议读面）：chat 域按固定顺序派生；五域为 [域名]。 */
+  protocols?: string[]
+  /** 测试协议（= protocol_face）：决定健康检查/探针/手动测试的协议身份。 */
+  testProtocol?: string
   /** 能力域（草稿测试摘要等内存投影携带；缺省视作对话域）。 */
   capabilityDomain?: AccountCapabilityDomain
   name: string
@@ -478,7 +482,6 @@ export interface AccountListItem {
   ownerSystemAccountId?: string
   ownerSystemAccountName?: string
   providerCode: ProviderCode
-  providerName?: string
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
@@ -486,6 +489,10 @@ export interface AccountListItem {
   protocolFamily?: AccountProtocolFamily
   /** 账户协议（chat_completions/responses/messages/generate_content；九值恒回显，五域为域名）：身份协议文案唯一来源。 */
   protocolFace?: string
+  /** 支持协议集合（2026-12-02 多协议读面）。 */
+  protocols?: string[]
+  /** 测试协议（= protocol_face）。 */
+  testProtocol?: string
   name: string
   notes?: string
   /** 账户能力域（M1 读通道回显）：六域菜单按域请求，响应域与请求一致；缺省视作对话域。 */
@@ -611,8 +618,12 @@ export interface AccountEditBasicDetail {
   protocolVersion: string
   /** 协议族单选（编辑表单回显；缺省时按 providerProtocolProfileId 从连接器投影反查）。 */
   protocolFamily?: AccountProtocolFamily
-  /** 账户协议（rev41 后 chat 域恒非空）：编辑表单只读回显，PATCH 永不携带。 */
+  /** 账户协议（= 测试协议）：编辑表单回显；旧字段保留兼容。 */
   protocolFace?: string
+  /** 支持协议集合（2026-12-02 多协议读面）：编辑表单回显并允许整替换。 */
+  protocols?: string[]
+  /** 测试协议（= protocol_face）：必须属于支持协议集合。 */
+  testProtocol?: string
   /** 账户唯一连接的 Base URL（顶层字段；旧详情可能只带 credentials.base_url）。 */
   baseUrl?: string
   name: string
@@ -700,6 +711,10 @@ export interface AccountCloneContext {
   protocolFamily?: AccountProtocolFamily
   /** 来源账户协议：克隆继承；目标档案未声明该面时前端回落目标档案首个声明面。 */
   protocolFace?: string
+  /** 来源账户支持协议集合（2026-12-02 多协议克隆）；缺省回落 [protocolFace]。 */
+  protocols?: string[]
+  /** 来源账户测试协议（= protocol_face）；缺省按 protocolFace 回填。 */
+  testProtocol?: string
   /** 来源账户唯一连接的 Base URL（顶层字段）。 */
   baseUrl?: string
   name: string

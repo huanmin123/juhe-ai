@@ -57,7 +57,6 @@ export const providersApi = {
     if (typeof response.data.hasMore === 'boolean') list.hasMore = response.data.hasMore
     return list
   },
-  modelOptionProviderCodes: (params?: ProviderModelOptionsParams) => unwrap<{ providerCodes: string[] }>(http.get('/providers/models/options/provider-codes', { params })),
   modelCapabilities: (code: string, modelId: string, params?: ListParams) => unwrap<ProviderModelCapabilities>(http.get(`/providers/${code}/models/${encodeURIComponent(modelId)}/capabilities`, { params })),
   models: (code: string, params?: ProviderModelsParams) => unwrap<ProviderModelPricing[]>(http.get(`/providers/${code}/models`, { params })),
   /** 模型广场聚合读：providers 摘要 + 逐供应商目录行（跨供应商不合并），一次性加载 + 客户端筛选分页。 */
