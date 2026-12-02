@@ -260,7 +260,7 @@ for (const [source, expectedText] of [
   [accountStrategySource, 'label="账号模型别名"'],
   [accountStrategySource, '新增别名'],
   [accountStrategySource, 'placeholder="客户端模型（可输入，末尾 * 通配）"'],
-  [accountStrategySource, 'placeholder="账户支持项"'],
+  [accountStrategySource, 'placeholder="账户支持项（精确或通配）"'],
   [accountGptOverridesSource, 'label="服务等级"'],
   [accountGptOverridesSource, 'label="思考级别"']
 ] as const) {
@@ -268,6 +268,7 @@ for (const [source, expectedText] of [
   assert.ok(modalSource.includes(expectedText), `批量编辑必须使用统一文案：${expectedText}`)
 }
 assert.match(modalSource, /isAccountModelMappingProtocolOptionAllowed/, '批量协议选项必须复用单协议结构矩阵过滤')
+assert.match(modalSource, /直接覆盖全部目标账户的支持模型，可输入精确名或末尾单星前缀通配（如 gpt-4\*）/, '批量支持模型说明必须提示精确名与末尾单星通配口径')
 assert.match(modalSource, /:options="mappingProtocolOptions"/, '批量映射行必须只保留一个协议下拉')
 assert.doesNotMatch(modalSource, /placeholder="上游协议"/, '批量映射行不得保留上游协议下拉')
 assert.match(modalSource, /handleMappingProtocolChange\(mapping\)/, '批量修改协议必须触发 source/target 同步写入')

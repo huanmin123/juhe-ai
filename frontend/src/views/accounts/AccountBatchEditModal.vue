@@ -228,7 +228,7 @@
                 v-model:checked="form.enabled.supportedModels"
                 :disabled="!homogeneousModelConfiguration"
                 label="支持模型"
-                description="直接覆盖全部目标账户的支持模型。"
+                description="直接覆盖全部目标账户的支持模型，可输入精确名或末尾单星前缀通配（如 gpt-4*）；每账户仍须至少保留一个精确模型。"
               >
                 <template #default="{ disabled }">
                   <AccountSupportedModelsSelect
@@ -237,7 +237,7 @@
                     :loading="modelConfigurationLoading"
                     :options="modelOptions"
                     :models-truncated="modelOptionsTruncated"
-                    placeholder="选择或输入账户实际支持的上游模型"
+                    placeholder="选择或输入账户实际支持的上游模型，支持末尾 * 通配"
                     @dropdown-visible-change="handleSupportedModelOptionsOpen"
                     @search="handleSupportedModelOptionsSearch"
                   />
@@ -306,7 +306,7 @@
                           :dropdown-match-select-width="false"
                           :dropdown-style="{ minWidth: '320px' }"
                           :options="mappingTargetOptions"
-                          placeholder="账户支持项"
+                          placeholder="账户支持项（精确或通配）"
                         />
                         <a-switch v-model:checked="mapping.enabled" :disabled="disabled" />
                         <a-tooltip title="删除别名">

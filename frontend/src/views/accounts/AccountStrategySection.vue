@@ -33,7 +33,7 @@
               :dropdown-style="{ minWidth: '320px' }"
               option-filter-prop="label"
               :options="mappingTargetOptions"
-              placeholder="账户支持项"
+              placeholder="账户支持项（精确或通配）"
               show-search
             />
             <div class="model-mapping-actions">
@@ -97,7 +97,7 @@ const emit = defineEmits<{
 type ModelMappingSourceModelOption = AccountModelMappingModelOption
 
 const modelMappingTooltip = computed(() => (
-  '客户端协议与上游协议强制一致（含 Gemini 流式归一）；客户端模型可输入目录外名字，末尾单星表示前缀通配；上游支持项只能从本账户支持模型中选择，并预览实际出站名。'
+  '客户端协议与上游协议强制一致（含 Gemini 流式归一）；客户端模型可输入目录外名字，末尾单星表示前缀通配；上游目标只能从本账户支持项（精确或通配）中选择，精确客户端名不能改写为通配上游；映射源不得与支持项同名或通配重叠；通配映射出站按前缀替换为具体整名。'
 ))
 
 // 单协议下拉（10 个协议等价选项）：按协议档案、能力域与账户实际 endpoint modes 过滤。

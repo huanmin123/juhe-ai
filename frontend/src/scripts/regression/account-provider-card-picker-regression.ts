@@ -130,6 +130,18 @@ assert.match(apiKeySectionSource, /isGenericAccount/, 'Base URL 帮助必须区�
 assert.match(apiKeySectionSource, /系统按协议族自动派生连接版本根/, '通用中转必须说明按协议族派生版本根')
 assert.match(apiKeySectionSource, /\/v1beta/, '通用中转必须说明 Gemini 追加 /v1beta')
 
+// 支持模型通配口径（2026-12-02）：tooltip/placeholder/空态必须让用户知道末尾单星前缀通配与精确锚点约束。
+assert.match(
+  apiKeySectionSource,
+  /可输入精确模型名或末尾单星前缀通配（如 gpt-4\*）[\s\S]*?必须至少保留一个精确模型作为检查模型锚点/,
+  '支持模型提示必须说明末尾单星前缀通配与精确锚点约束'
+)
+assert.equal(
+  (apiKeySectionSource.match(/支持末尾 \* 前缀通配（如 gpt-4\*）/g) ?? []).length,
+  2,
+  '支持模型占位提示与目录空态都必须展示末尾单星通配写法'
+)
+
 // 既有 open-watch 默认名逻辑与第 3 步探活文案不受影响
 assert.match(modalScript, /if \(!props\.editing && !props\.form\.name\.trim\(\)\) \{[\s\S]*?defaultAccountNameFromBaseUrl\(props\.form\.baseUrl\)/, 'open-watch 默认名逻辑不得移动')
 assert.equal((modalSource.match(/持续恢复探活/g) ?? []).length, 2, '第 3 步「持续恢复探活」文案位置不得变化')

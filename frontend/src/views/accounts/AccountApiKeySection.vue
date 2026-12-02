@@ -178,7 +178,7 @@
       <template #label>
         <div class="supported-models-label">
           <span>支持模型</span>
-          <a-tooltip title="声明这个 Base URL 实际支持的上游模型；账户必须至少选择一个模型，模型映射右侧只能从这里选择。">
+          <a-tooltip title="声明这个 Base URL 实际支持的上游模型，可输入精确模型名或末尾单星前缀通配（如 gpt-4*）；必须至少保留一个精确模型作为检查模型锚点，纯通配集合无法保存；模型映射右侧只能从这里选择。">
             <QuestionCircleOutlined class="supported-models-help" />
           </a-tooltip>
           <a-tooltip title="从上游同步可新增模型">
@@ -200,12 +200,12 @@
         :options="modelOptions"
         :loading="modelsLoading"
         :models-truncated="modelsTruncated"
-        placeholder="选择或输入这个 Base URL 支持的上游模型"
+        placeholder="选择或输入上游模型，支持末尾 * 前缀通配（如 gpt-4*）"
         @dropdown-visible-change="$emit('model-options-open', $event)"
         @search="$emit('model-options-search', $event)"
       />
       <div v-if="modelsSettled && !modelsLoading && modelOptions.length === 0" class="supported-models-empty-hint">
-        当前能力域暂无可用目录模型，可直接输入上游模型名
+        当前能力域暂无可用目录模型，可直接输入上游模型名，支持末尾 * 前缀通配（如 gpt-4*）
       </div>
     </a-form-item>
     <!-- 支持协议独占一行，位于支持模型下方；检查协议随检查模型进入下方两列网格。 -->
