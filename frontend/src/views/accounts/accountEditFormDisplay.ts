@@ -16,6 +16,8 @@ export interface AccountProtocolChoice {
 
 interface AccountEditModalTitleOptions {
   cloningSourceId?: string
+  /** 五域厂商原生协议全名（如「火山引擎 · 豆包语音」）；通用中转不传。 */
+  domainProtocolLabel?: string
   editingAuthorizedAccount: boolean
   editingId?: string
   editingSystemAccountLabel?: string
@@ -74,6 +76,10 @@ export function accountEditModalTitle(options: AccountEditModalTitleOptions): st
     return accountEditEditingModalTitle('编辑账户', options.editingSystemAccountLabel)
   }
   if (options.cloningSourceId) return '克隆账户'
+  const domainProtocolLabel = options.domainProtocolLabel?.trim()
+  if (domainProtocolLabel) {
+    return accountEditCreateModalTitle(`添加 ${domainProtocolLabel} 账户`, options.targetSystemAccountLabel)
+  }
   if (!options.providerCode) {
     return accountEditCreateModalTitle('添加账户', options.targetSystemAccountLabel)
   }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ProviderProtocolFaceDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountProtocolFamily, ProviderDefinition, ProviderProtocolFaceDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 
+import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import {
+  accountDomainProtocolCode,
+  accountDomainProtocolOptions,
   accountIdentityProtocolText,
   accountIdentityProtocolTextForAccount,
   accountIsChatProtocolFace,
@@ -206,5 +209,112 @@ describe('accountRestrictModesToProtocolFace：测试形态候选按协议收窄
     expect(accountRestrictModesToProtocolFace(GPT_DEFAULT_MODES, { protocolFace: 'responses', capabilityDomain: 'video' }))
       .toEqual([...GPT_DEFAULT_MODES])
     expect(accountRestrictModesToProtocolFace(GPT_DEFAULT_MODES, { protocolFace: 'openai' })).toEqual([...GPT_DEFAULT_MODES])
+  })
+})
+
+// ---- 五域协议候选（2026-12-02 五域协议选择） ----
+
+function domainProfile(input: {
+  id: string
+  providerCode: string
+  domain: AccountCapabilityDomain
+  code: string
+  label?: string
+  protocolFamily?: AccountProtocolFamily
+  presetCode?: string
+  enabled?: boolean
+}): ProviderProtocolProfileDefinition {
+  return {
+    id: input.id,
+    presetCode: input.presetCode ?? input.id,
+    providerCode: input.providerCode,
+    enabled: input.enabled ?? true,
+    protocolFamily: input.protocolFamily ?? 'openai',
+    domainProtocols: { [input.domain]: { code: input.code, label: input.label ?? input.code } },
+    protocolFaces: []
+  } as unknown as ProviderProtocolProfileDefinition
+}
+
+function domainProvider(code: string, profiles: ProviderProtocolProfileDefinition[]): ProviderDefinition {
+  return {
+    id: code,
+    code,
+    name: code,
+    enabled: true,
+    defaultProtocolProfileId: profiles[0]?.id ?? '',
+    protocolCode: 'openai',
+    protocolVersion: 'v1',
+    baseUrl: '',
+    defaultHealthCheckModel: '',
+    defaultSupportedModels: [],
+    capabilities: [],
+    protocolProfiles: profiles
+  }
+}
+
+describe('accountDomainProtocolOptions：五域协议候选只来自投影', () => {
+  const XAI_VIDEO = domainProvider('xai', [
+    domainProfile({ id: 'xai_openai_v1', providerCode: 'xai', domain: 'video', code: 'xai_grok_imagine', label: 'xAI · Grok Imagine' })
+  ])
+  const GPT_VIDEO = domainProvider('gpt', [
+    domainProfile({ id: 'gpt_openai_v1', providerCode: 'gpt', domain: 'video', code: 'openai_videos', label: '通用中转（OpenAI 兼容）' })
+  ])
+  const GENERIC_VIDEO = domainProvider('generic', [
+    domainProfile({ id: 'generic_openai_v1', providerCode: 'generic', domain: 'video', code: 'openai_videos', label: '通用中转（OpenAI 兼容）' })
+  ])
+  const VOLCENGINE_VIDEO = domainProvider('volcengine', [
+    domainProfile({ id: 'volcengine_ark', providerCode: 'volcengine', domain: 'video', code: 'volcengine_seedance', label: '火山方舟 · Seedance' })
+  ])
+
+  it('按 code 归组；通用中转代表固定首位，其余按投影首次出现顺序', () => {
+    const options = accountDomainProtocolOptions(
+      [XAI_VIDEO, GPT_VIDEO, GENERIC_VIDEO, VOLCENGINE_VIDEO],
+      'video'
+    )
+    expect(options.map((option) => option.value)).toEqual([
+      'openai_videos',
+      'xai_grok_imagine',
+      'volcengine_seedance'
+    ])
+    expect(options[0]).toEqual({
+      value: 'openai_videos',
+      label: '通用中转（OpenAI 兼容）',
+      providerCode: 'generic',
+      providerProtocolProfileId: 'generic_openai_v1',
+      presetCode: 'generic_openai_v1',
+      protocolFamily: 'openai',
+      enabled: true
+    })
+    expect(options[1]).toMatchObject({
+      providerCode: 'xai',
+      providerProtocolProfileId: 'xai_openai_v1',
+      label: 'xAI · Grok Imagine'
+    })
+  })
+
+  it('禁用档案不入选；通用代表禁用时取遍历顺序首个启用档案', () => {
+    const disabledGeneric = domainProvider('generic', [
+      domainProfile({ id: 'generic_openai_v1', providerCode: 'generic', domain: 'video', code: 'openai_videos', label: '通用中转（OpenAI 兼容）', enabled: false })
+    ])
+    const options = accountDomainProtocolOptions([disabledGeneric, GPT_VIDEO, XAI_VIDEO], 'video')
+    expect(options.map((option) => option.value)).toEqual(['openai_videos', 'xai_grok_imagine'])
+    expect(options[0].providerCode).toBe('gpt')
+    expect(options[0].providerProtocolProfileId).toBe('gpt_openai_v1')
+  })
+
+  it('chat 域恒空；没有 domainProtocol 的档案不入候选', () => {
+    expect(accountDomainProtocolOptions([GENERIC_VIDEO], 'chat')).toEqual([])
+    const plainProfile = profile('plain', [])
+    const plainProvider = domainProvider('gpt', [plainProfile])
+    expect(accountDomainProtocolOptions([plainProvider], 'video')).toEqual([])
+  })
+
+  it('accountDomainProtocolCode 只读档案投影；未知档案与 chat 域返回 undefined', () => {
+    const video = domainProfile({ id: 'generic_openai_v1', providerCode: 'generic', domain: 'video', code: 'openai_videos' })
+    expect(accountDomainProtocolCode(video, 'video')).toBe('openai_videos')
+    expect(accountDomainProtocolCode(video, 'audio')).toBeUndefined()
+    expect(accountDomainProtocolCode(video, 'chat')).toBeUndefined()
+    expect(accountDomainProtocolCode(undefined, 'video')).toBeUndefined()
+    expect(accountDomainProtocolCode(profile('plain', []), 'video')).toBeUndefined()
   })
 })

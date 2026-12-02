@@ -121,12 +121,20 @@
       show-icon
       type="info"
     />
-    <!-- 连接测试账户没有检查模型可占右列：协议退化为 Base URL 上方的独立全宽行。 -->
+    <!-- 仅声明输入型形态的对话账户走连接测试，没有检查模型可占右列：支持协议与
+         检查协议依次退化为 Base URL 上方的独立全宽行。五域协议不在此渲染——与
+         对话域「支持协议」同位（支持模型下方独占一行，2026-12-02 走查修订）。 -->
     <AccountProtocolField
-      v-if="connectionTest"
+      v-if="connectionTest && form.capabilityDomain === 'chat'"
       :form="form"
+      :editing="editing"
       :face-options="faceOptions"
+      :domain-protocol-options="domainProtocolOptions"
+      :domain-protocol-locked="domainProtocolLocked"
+      :domain-protocol-loading="domainProtocolLoading"
+      :domain-protocol-value="domainProtocolValue"
       @update-protocols="$emit('update-protocols', $event)"
+      @select-domain-protocol="$emit('select-domain-protocol', $event)"
     />
     <AccountCheckProtocolField
       v-if="connectionTest"
@@ -167,6 +175,9 @@
         @paste="suggestAccountNameFromBaseUrlPaste"
         @change="suggestAccountNameFromBaseUrlChange"
       />
+      <div v-if="baseUrlKeptByProtocolSwitch" class="base-url-kept-hint">
+        已保留你填写的地址，请确认与所选协议匹配。
+      </div>
     </a-form-item>
     <AccountNameField
       v-if="!editing"
@@ -208,12 +219,20 @@
         当前能力域暂无可用目录模型，可直接输入上游模型名，支持末尾 * 前缀通配（如 gpt-4*）
       </div>
     </a-form-item>
-    <!-- 支持协议独占一行，位于支持模型下方；检查协议随检查模型进入下方两列网格。 -->
+    <!-- 协议字段独占一行，位于支持模型下方：对话域 = 支持协议；五域 = 上游协议
+         单选（2026-12-02 走查修订：与对话域同一位置，不再夹在 API Key 与
+         Base URL 之间）；检查协议随检查模型进入下方两列网格。 -->
     <AccountProtocolField
-      v-if="!connectionTest"
+      v-if="!connectionTest || form.capabilityDomain !== 'chat'"
       :form="form"
+      :editing="editing"
       :face-options="faceOptions"
+      :domain-protocol-options="domainProtocolOptions"
+      :domain-protocol-locked="domainProtocolLocked"
+      :domain-protocol-loading="domainProtocolLoading"
+      :domain-protocol-value="domainProtocolValue"
       @update-protocols="$emit('update-protocols', $event)"
+      @select-domain-protocol="$emit('select-domain-protocol', $event)"
     />
     <div v-if="!connectionTest" class="health-check-config-grid">
       <AccountHealthCheckModelField
@@ -247,7 +266,7 @@ import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
 import AccountCheckProtocolField from './AccountCheckProtocolField.vue'
 import AccountNameField from './AccountNameField.vue'
 import AccountProtocolField from './AccountProtocolField.vue'
-import type { AccountChatProtocolFaceOption } from './accountProtocolFaces'
+import type { AccountChatProtocolFaceOption, AccountDomainProtocolOption } from './accountProtocolFaces'
 import AccountSupportedModelsSelect from './AccountSupportedModelsSelect.vue'
 
 const props = withDefaults(defineProps<{
@@ -270,8 +289,23 @@ const props = withDefaults(defineProps<{
   providerCode?: string
   /** 支持协议候选（通用中转 = 四项并集；厂商账户限当前档案声明面）。 */
   faceOptions: AccountChatProtocolFaceOption[]
+  /** 五域协议候选（connector-options domainProtocol 投影，通用中转代表固定首位）。 */
+  domainProtocolOptions?: AccountDomainProtocolOption[]
+  /** 五域协议锁定：编辑态或唯一候选。 */
+  domainProtocolLocked?: boolean
+  /** 五域协议候选装载态：区分「加载中」与「暂无可选」。 */
+  domainProtocolLoading?: boolean
+  /** 当前档案在五域解析出的上游协议 code；空值显示「协议未知」。 */
+  domainProtocolValue?: string
+  /** 厂商原生协议间切换保留了手填 Base URL 时的确认提示。 */
+  baseUrlKeptByProtocolSwitch?: boolean
   title: string
 }>(), {
+  domainProtocolOptions: () => [],
+  domainProtocolLocked: false,
+  domainProtocolLoading: false,
+  domainProtocolValue: '',
+  baseUrlKeptByProtocolSwitch: false
 })
 
 defineEmits<{
@@ -281,6 +315,7 @@ defineEmits<{
   (event: 'refresh-models'): void
   (event: 'update-protocols', protocols: string[]): void
   (event: 'update-test-protocol', face: string): void
+  (event: 'select-domain-protocol', code: string): void
 }>()
 
 // Base URL 帮助只展示当前供应商相关的填写说明（示例取该供应商的默认 Base URL），
@@ -625,6 +660,13 @@ function uniqueNonEmptyStrings(values: string[]): string[] {
   background: var(--juhe-surface-soft);
   color: rgba(0, 0, 0, 0.78);
   font-size: 11px;
+}
+
+.base-url-kept-hint {
+  margin-top: 6px;
+  color: var(--juhe-muted);
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 .base-url-help-button {

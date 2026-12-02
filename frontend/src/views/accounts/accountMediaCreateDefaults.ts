@@ -30,7 +30,8 @@ export interface MediaCreateDefaultsContext {
  * - status 预选（B1 修复延续）：2026-11-21 起五域接入
  *   `account-connectivity-health` 连通性健康检查，开启后台探测时默认
  *   pending_test 由首次检查激活；手动模式（总开关关闭）由后端按总开关设计
- *   归一为 active，前端仍保留用户显式选择。
+ *   归一为 active。只在用户未显式选择状态（`statusSelectionExplicit=false`）时
+ *   落域默认 pending_test；用户已显式改选（如 disabled）时保留其 status 与标记。
  * - chat 域不经本函数（统一向导的域默认 watch 只对五域触发）；防御性直接
  *   返回，不改写对话表单任何字段。
  */
@@ -43,6 +44,8 @@ export function applyMediaCreateDefaults(
   form.healthCheckEndpointMode = defaultHealthCheckEndpointModeForCapabilityDomain({
     capabilityDomain: context.capabilityDomain
   })
-  form.status = defaultStatusForCapabilityDomain(context.capabilityDomain)
-  form.statusSelectionExplicit = false
+  if (!form.statusSelectionExplicit) {
+    form.status = defaultStatusForCapabilityDomain(context.capabilityDomain)
+    form.statusSelectionExplicit = false
+  }
 }

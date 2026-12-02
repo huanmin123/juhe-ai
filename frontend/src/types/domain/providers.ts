@@ -132,6 +132,12 @@ export interface ProviderProtocolFaceDefinition {
   label: string
 }
 
+/** 五域上游协议（connector-options `domainProtocol` 投影同形；同协议多档案同值）。 */
+export interface ProviderDomainProtocolDefinition {
+  code: string
+  label: string
+}
+
 export interface ProviderProtocolProfileDefinition {
   id: string
   /** 该档案对应的 connection preset（connector-options 投影，保存链唯一来源）。 */
@@ -157,6 +163,11 @@ export interface ProviderProtocolProfileDefinition {
   protocolFaces?: ProviderProtocolFaceDefinition[]
   /** chat 域可声明 endpoint modes（connector-options 的 endpointModeCombos）。 */
   chatEndpointModes?: AccountSupportedEndpointMode[]
+  /**
+   * 五域上游协议（connector-options 五域投影的 `domainProtocol`，按域累积；
+   * 同协议多档案同值，chat 域无此键）。五域表单「协议」候选只读这份投影。
+   */
+  domainProtocols?: Partial<Record<ProviderConnectorCapabilityDomain, ProviderDomainProtocolDefinition>>
 }
 
 /** 统一媒体计费模板（非对话媒体统一计费设计 §5.1）。 */

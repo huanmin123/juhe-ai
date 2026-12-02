@@ -136,7 +136,12 @@ type ConnectorOption struct {
 	// ProtocolFaces 是账户创建可选的协议面（chat 域 = preset 面声明表，五域 =
 	// 单元素域名面）。面锁定是账户级 mode 收窄，协议族身份仍由
 	// ProtocolFamily/ProtocolProfileID 派生。
-	ProtocolFaces          []ProtocolFace             `json:"protocolFaces"`
+	ProtocolFaces []ProtocolFace `json:"protocolFaces"`
+	// DomainProtocol 是该连接档案在请求能力域的上游协议身份（2026-12-02
+	// 五域协议选择）：仅五域按域投影携带，前端按 code 归组为表单「协议」
+	// 下拉，label 为显示名；chat 域与全量形状守护（connectorOptions()）为
+	// nil，omitempty 保证 JSON 不出现该键，chat 响应字节形状不变。
+	DomainProtocol         *ConnectorDomainProtocol   `json:"domainProtocol,omitempty"`
 	CredentialFields       []ConnectorCredentialField `json:"credentialFields"`
 	DefaultBaseURL         string                     `json:"defaultBaseUrl"`
 	DefaultSupportedModels []ConnectorDefaultModel    `json:"defaultSupportedModels"`
@@ -228,7 +233,7 @@ func validateConnectorDefaultPresets() {
 
 // connectorPresetDisplayNames 是 20 个连接预设的显示标签（协议档案名）。
 // 2026-12-01 用户裁决：档案名只用协议名（面词汇），**禁止出现协议族名**
-//（OpenAI / Anthropic）与平台/产品名（DashScope / Ark / Openspeech）——
+// （OpenAI / Anthropic）与平台/产品名（DashScope / Ark / Openspeech）——
 // 档案名与厂商名拼成「厂商 · 协议」，即该连接档案对外声称的协议。多面
 // 档案按面声明序以「 / 」连接；纯媒体档案用域名。Kimi 两档、Anthropic
 // 兼容层旧文案中的 OpenAI / Anthropic 字样同批移除。
@@ -467,6 +472,9 @@ func init() {
 	// 不允许拖到运行期被静默兜底成 no_default。
 	validateConnectorDomainDefaults()
 	validateConnectorDefaultPresets()
+	// 五域上游协议登记与连接组合双向一致：漏登记或多登记同样在启动期
+	// panic，不把缺口留到投影运行期。
+	validateConnectorDomainProtocols()
 }
 
 func buildConnectorOptionRecords() []connectorOptionRecord {
@@ -569,7 +577,8 @@ func connectorOptions() []ConnectorOption {
 
 // ConnectorOptionsForDomain 返回指定能力域的连接器投影：仅保留支持该域的
 // 连接器；protocolFaces 为账户级可选协议面（chat 域按 preset 面声明表，
-// 五域单元素域名面）；defaultSupportedModels 为该域默认 exact 具体名
+// 五域单元素域名面）；五域 domainProtocol 为该连接档案在此能力域的上游协议
+// （chat 域不携带）；defaultSupportedModels 为该域默认 exact 具体名
 // （no_default 组合为空数组）；endpointModeCombos 在 chat 域复用
 // AllowedEndpointModeCombos 的连接器 mode 集、五域显式空数组。未知域返回
 // 空切片（HTTP 层按 400 拒绝）。返回值为独立副本，调用方可安全修改。
@@ -585,6 +594,15 @@ func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 		projected := record.ConnectorOption
 		projected.Domains = append([]string(nil), record.Domains...)
 		projected.ProtocolFaces = ProtocolFacesForPresetDomain(record.ProtocolProfileID, domain)
+		if domain != DomainChat {
+			// 五域按域投影上游协议（协议身份与 protocolFaces 的域名面是两个
+			// 维度）；登记缺失属于注册表损坏，包初始化已拦，运行期直接 panic。
+			protocol, ok := DomainProtocolForPresetDomain(record.ProtocolProfileID, domain)
+			if !ok {
+				panic("connector registry: 连接器 " + record.ConnectorID + " 在域 " + domain + " 缺少上游协议登记")
+			}
+			projected.DomainProtocol = &protocol
+		}
 		projected.CredentialFields = append([]ConnectorCredentialField(nil), record.CredentialFields...)
 		defaults := connectorDomainDefaultsFor(record.VendorCode, domain)
 		// no_default 在 wire 上必须是空数组而不是 null：前端按数组消费

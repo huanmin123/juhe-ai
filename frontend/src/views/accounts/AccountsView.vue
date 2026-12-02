@@ -254,6 +254,11 @@
       @proxy-options-dropdown="handleProxyOptionsDropdown"
       @proxy-options-search="handleProxyOptionsSearch"
       :protocol-face-options="accountProtocolFaceOptions"
+      :domain-protocol-options="domainProtocolOptions"
+      :domain-protocol-locked="domainProtocolLocked"
+      :domain-protocol-loading="domainProtocolLoading"
+      :domain-protocol-value="currentDomainProtocolCode"
+      :base-url-kept-by-protocol-switch="baseUrlKeptByProtocolSwitch"
       :selected-protocol-profile="selectedProtocolProfile"
       :selected-provider="selectedProvider"
       :test-button-disabled="accountEditTestButtonDisabled"
@@ -273,6 +278,7 @@
       @balance-query="queryBalanceFromEdit"
       @ok="saveAccount"
       @select-protocol-choice="selectProtocolChoice"
+      @select-domain-protocol="selectDomainProtocol"
       @update-protocols="updateAccountProtocols"
       @update-test-protocol="updateAccountTestProtocol"
       @test="testAccountFromEditModal"
@@ -988,10 +994,15 @@ const {
   accountProtocolFaceOptions,
   accountTagOptions,
   accountTagOptionsLoading,
+  baseUrlKeptByProtocolSwitch,
   protocolChoices,
   availableProviders,
   cloningSourceId,
   createScopeParams,
+  currentDomainProtocolCode,
+  domainProtocolLoading,
+  domainProtocolLocked,
+  domainProtocolOptions,
   lastValidationFailure,
   editingAccountDetail,
   editingAccountAdvancedDetail,
@@ -1028,6 +1039,7 @@ const {
   strategyModelsLoading,
   currentDraftTestPayload,
   saveAccount,
+  selectDomainProtocol,
   selectProtocolChoice,
   updateAccountProtocols,
   updateAccountTestProtocol,

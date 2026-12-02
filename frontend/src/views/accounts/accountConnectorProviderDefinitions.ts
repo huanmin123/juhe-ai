@@ -1,7 +1,13 @@
 import { api } from '@/api/client'
-import type { ConnectorOption, ConnectorProtocolFace, ConnectorProtocolFamily } from '@/api/domains/connectorOptions'
-import { normalizeProviderToken } from '@/shared/providerProtocol'
-import type { AccountProtocolFamily, AccountSupportedEndpointMode, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { ConnectorDomainProtocol, ConnectorOption, ConnectorProtocolFace, ConnectorProtocolFamily } from '@/api/domains/connectorOptions'
+import { GENERIC_VENDOR_CODE, normalizeProviderToken } from '@/shared/providerProtocol'
+import type {
+  AccountProtocolFamily,
+  AccountSupportedEndpointMode,
+  ProviderDefinition,
+  ProviderDomainProtocolDefinition,
+  ProviderProtocolProfileDefinition
+} from '@/types/domain'
 import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 
 // 账户表单供应商/协议档案的投影装配（自定义模型与模型映射设计 §302/§304）：
@@ -42,6 +48,8 @@ export interface AccountConnectorCatalogEntry {
   protocolSurfaceCode: string
   /** chat 域面声明（五域单元素域名面不进入档案面清单：账户表单只锁 chat 面）。 */
   protocolFaces: ConnectorProtocolFace[]
+  /** 五域上游协议，按域累积（仅五域投影携带；chat 域无此键）。 */
+  domainProtocols?: Partial<Record<AccountCapabilityDomain, ProviderDomainProtocolDefinition>>
   defaultBaseUrl: string
   domains: AccountCapabilityDomain[]
   chatEndpointModes: AccountSupportedEndpointMode[]
@@ -99,9 +107,6 @@ export async function enrichProviderDefinitionsWithConnectors(
   return enriched
 }
 
-/** 通用中转厂商标识（与后端 contracts.VendorGeneric 同值）。 */
-export const GENERIC_VENDOR_CODE = 'generic'
-
 /**
  * 通用中转供应商壳：只有身份元数据，协议档案全部由 connector-options 投影
  * 装配（三个 generic preset × 六域）。名称不进入账户列表/标题展示。
@@ -157,6 +162,7 @@ function buildConnectorProfile(
   const chatEndpointModes = uniqueModes(connectors.flatMap((connector) => connector.chatEndpointModes))
   const endpointFamilies = endpointFamiliesFor(chatEndpointModes, domains)
   const protocolFaces = uniqueProtocolFaces(connectors.flatMap((connector) => connector.protocolFaces))
+  const domainProtocols = mergeDomainProtocols(connectors)
   return {
     // 档案身份即 registry 连接 preset：创建载荷只用 protocolFamily，preset 仅作
     // 前端查表身份（模型下拉/批量编辑上下文），不再作为写入入参。
@@ -174,7 +180,8 @@ function buildConnectorProfile(
     endpointFamilies,
     capabilityDomains: domains,
     protocolFaces,
-    chatEndpointModes
+    chatEndpointModes,
+    domainProtocols
   }
 }
 
@@ -219,6 +226,8 @@ function mergeConnectorOptions(
       const chatEndpointModes = domain === 'chat' ? uniqueModes(option.endpointModeCombos) : []
       // 面声明只取 chat 域投影：五域单元素域名面不是账户级可选面。
       const protocolFaces = domain === 'chat' ? uniqueProtocolFaces(option.protocolFaces) : []
+      // 五域上游协议只取五域投影的 domainProtocol（chat 域响应不携带该键）。
+      const domainProtocols = domainProtocolsFor(domain, option.domainProtocol)
       const existing = merged.get(connectorId)
       if (!existing) {
         merged.set(connectorId, {
@@ -230,6 +239,7 @@ function mergeConnectorOptions(
           defaultProtocolProfile: option.defaultProtocolProfile === true,
           protocolSurfaceCode: String(option.protocolSurfaceCode ?? '').trim(),
           protocolFaces,
+          domainProtocols,
           defaultBaseUrl: String(option.defaultBaseUrl ?? '').trim(),
           domains: uniqueDomains(domains),
           chatEndpointModes
@@ -239,6 +249,7 @@ function mergeConnectorOptions(
       existing.defaultProtocolProfile = existing.defaultProtocolProfile || option.defaultProtocolProfile === true
       existing.domains = uniqueDomains([...existing.domains, ...domains])
       existing.protocolFaces = uniqueProtocolFaces([...existing.protocolFaces, ...protocolFaces])
+      existing.domainProtocols = { ...(existing.domainProtocols ?? {}), ...domainProtocols }
       existing.chatEndpointModes = uniqueModes([...existing.chatEndpointModes, ...chatEndpointModes])
     }
   }
@@ -375,6 +386,39 @@ function uniqueProtocolFaces(faces: readonly ConnectorProtocolFace[]): Connector
     if (!code || seen.has(code)) continue
     seen.add(code)
     output.push({ code, label: String(face.label ?? '').trim() })
+  }
+  return output
+}
+
+/** 单个域投影项 → 该域的协议登记；chat 域与空 code 不写入。 */
+function domainProtocolsFor(
+  domain: AccountCapabilityDomain,
+  protocol: ConnectorDomainProtocol | undefined
+): Partial<Record<AccountCapabilityDomain, ProviderDomainProtocolDefinition>> {
+  if (domain === 'chat') return {}
+  const code = String(protocol?.code ?? '').trim()
+  if (!code) return {}
+  return {
+    [domain]: {
+      code,
+      label: String(protocol?.label ?? '').trim() || code
+    }
+  }
+}
+
+/** 同一 preset 跨域投影的协议登记取并集（每个域一份；同域后到值不覆盖先到值）。 */
+function mergeDomainProtocols(
+  connectors: AccountConnectorCatalogEntry[]
+): Partial<Record<AccountCapabilityDomain, ProviderDomainProtocolDefinition>> {
+  const output: Partial<Record<AccountCapabilityDomain, ProviderDomainProtocolDefinition>> = {}
+  for (const connector of connectors) {
+    for (const domain of ACCOUNT_CONNECTOR_CATALOG_DOMAINS) {
+      if (output[domain]) continue
+      const protocol = connector.domainProtocols?.[domain]
+      const code = String(protocol?.code ?? '').trim()
+      if (!code) continue
+      output[domain] = { code, label: String(protocol?.label ?? '').trim() || code }
+    }
   }
   return output
 }

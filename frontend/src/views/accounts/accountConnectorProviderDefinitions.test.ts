@@ -238,6 +238,39 @@ describe('enrichProviderDefinitionsWithConnectors', () => {
   })
 })
 
+describe('五域协议投影（2026-12-02 五域协议选择）', () => {
+  it('按域累积 domainProtocol；chat 域不写入；同一 preset 跨域合并', async () => {
+    listMock.mockImplementation(async (domain) => [
+      projectionRow(domain, domain === 'video'
+        ? { domainProtocol: { code: 'openai_videos', label: '通用中转（OpenAI 兼容）' } }
+        : domain === 'image'
+          ? { domainProtocol: { code: 'openai_images', label: '通用中转（OpenAI 兼容）' } }
+          : domain === 'chat'
+            ? { domainProtocol: { code: 'should_be_ignored', label: '不应出现' } }
+            : {})
+    ])
+    const catalog = await loadAccountConnectorCatalog()
+    expect(catalog).toHaveLength(1)
+    expect(catalog[0].domainProtocols).toEqual({
+      video: { code: 'openai_videos', label: '通用中转（OpenAI 兼容）' },
+      image: { code: 'openai_images', label: '通用中转（OpenAI 兼容）' }
+    })
+  })
+
+  it('buildConnectorProfile 把 domainProtocols 复制到档案', () => {
+    const connectors: AccountConnectorCatalogEntry[] = [
+      {
+        ...testConnector({ vendorCode: 'gpt', presetCode: 'gpt_openai_v1', domains: ['chat', 'video'] }),
+        domainProtocols: { video: { code: 'openai_videos', label: '通用中转（OpenAI 兼容）' } }
+      }
+    ]
+    const profiles = buildConnectorProfiles(connectors, provider())
+    expect(profiles[0].domainProtocols).toEqual({
+      video: { code: 'openai_videos', label: '通用中转（OpenAI 兼容）' }
+    })
+  })
+})
+
 // 防止夹具与生产模块漂移：装配纯函数与夹具组合保持可用。
 it('testProvider 夹具依赖 buildConnectorProfiles 的真实装配路径', () => {
   const gpt = testProvider({

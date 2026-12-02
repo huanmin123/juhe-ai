@@ -6,6 +6,7 @@ import { useProviderModelSelectOptions } from '@/composables/useProviderModelSel
 import { getCachedUserReferenceData } from '@/composables/useUserReferenceData'
 import { rememberGroupLabel, type GroupSelection } from '@/shared/groupLabelCache'
 import type { PrincipalSelection } from '@/shared/principalLabelCache'
+import { GENERIC_VENDOR_CODE, isVolcengineProviderCode, normalizeProviderToken } from '@/shared/providerProtocol'
 import type {
   AccountApiKeyRuntimeDetail,
   AccountApiKeyRuntimeResponse,
@@ -47,11 +48,14 @@ import {
 import {
   accountEditModalTitle,
   accountEditProviderName,
-  accountProtocolChoicesForProvider
+  accountProtocolChoicesForProvider,
+  type AccountProtocolChoice
 } from './accountEditFormDisplay'
 import { defaultAccountForm } from './accountFormDefaults'
 import {
   accountChatProtocolFaceOptions,
+  accountDomainProtocolCode,
+  accountDomainProtocolOptions,
   accountProtocolFaceModes,
   accountProtocolFamilyForFace,
   accountProtocolSelectionModes,
@@ -65,6 +69,7 @@ import {
   normalizeSupportedModelInputs,
   supportModelInputFromText
 } from './accountSupportedModels'
+import { accountNameFromBaseUrl, followBaseUrlAccountName } from './accountNameSuggestion'
 import { rememberAccountProxyLabel } from './accountProxyDisplay'
 import { accountOperationScopeParams, type AccountScopeParams } from './accountOperationScope'
 import { normalizedAccountApiKeys } from './accountCredentials'
@@ -93,6 +98,31 @@ import type { AccountGroupOptionsLoadOptions, AccountGroupOptionsScope } from '.
 
 type ReadonlyValue<T> = {
   readonly value: T
+}
+
+/**
+ * 五域协议切换后的名称（纯函数）：
+ * - `followBaseUrlAccountName` 给出建议名时采用（空名生成「域名-6 位随机」；
+ *   自动默认名换域名保后缀；用户手填名返回空串不覆盖）；
+ * - 新 Base URL 为空且当前名是旧 Base URL 的自动默认名（`域名-6 位随机`）时
+ *   清空，避免切回通用中转后残留旧厂商默认名；
+ * - 其余情况完整保留当前名称。
+ */
+export function nextAccountNameAfterProtocolSwitch(input: {
+  currentName: string
+  previousBaseUrl: string
+  nextBaseUrl: string
+}): string {
+  const followedName = followBaseUrlAccountName(input.currentName, input.nextBaseUrl)
+  if (followedName) return followedName
+  if (input.nextBaseUrl.trim()) return input.currentName
+  const previousHost = accountNameFromBaseUrl(input.previousBaseUrl)
+  const trimmedName = input.currentName.trim()
+  const previousSuffix = previousHost && trimmedName.startsWith(`${previousHost}-`)
+    ? trimmedName.slice(previousHost.length + 1)
+    : ''
+  if (previousHost && /^[a-z0-9]{6}$/.test(previousSuffix)) return ''
+  return input.currentName
 }
 
 export interface UseAccountEditFormOptions {
@@ -220,6 +250,29 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
         : (selectedProtocolProfile.value?.id ?? form.providerProtocolProfileId)
     })
   })
+  // 五域协议候选（2026-12-02 五域协议选择）：候选只来自 connector-options 投影的
+  // domainProtocols；跨供应商归组取代表档案（generic 优先），chat 域为空。
+  const domainProtocolOptions = computed(() => (
+    accountDomainProtocolOptions(availableProviders.value, form.capabilityDomain)
+  ))
+  const currentDomainProtocolCode = computed(() => (
+    accountDomainProtocolCode(selectedProtocolProfile.value, form.capabilityDomain)
+  ))
+  // 五域标题按厂商原生协议全名显示（如「火山引擎 · 豆包语音」）；通用中转不带协议段。
+  const currentDomainProtocolLabel = computed(() => (
+    domainProtocolOptions.value.find((item) => item.value === currentDomainProtocolCode.value)?.label
+  ))
+  // connector-options 投影装载态透传到五域协议下拉：区分「加载中」与「暂无可选」。
+  const domainProtocolLoading = computed(() => options.connectorCatalogLoading.value)
+  // 编辑态账户身份不可变；只有一个候选时同样锁定（下拉禁用但仍显示选中项）。
+  const domainProtocolLocked = computed(() => (
+    Boolean(editingId.value) || domainProtocolOptions.value.length <= 1
+  ))
+  // 厂商原生协议之间的手填 Base URL 在切换后保留，仅在地址未被再次改动时提示。
+  const keptBaseUrlHint = ref<string>()
+  const baseUrlKeptByProtocolSwitch = computed(() => (
+    Boolean(keptBaseUrlHint.value) && form.baseUrl === keptBaseUrlHint.value
+  ))
   // v8-C：目录 mode 服务端已按账户能力域过滤。对话域再叠协议层过滤
   // （providerModelsForProtocolProfile，gpt images 分支已随对话域纯粹化删除）；
   // 媒体域旁路聊天档案协议过滤——媒体行的协议 token（video/audio_speech/images）
@@ -306,6 +359,10 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
   })
   const modalTitle = computed(() => accountEditModalTitle({
     cloningSourceId: cloningSourceId.value,
+    domainProtocolLabel: form.capabilityDomain !== 'chat'
+      && normalizeProviderToken(form.providerCode) !== GENERIC_VENDOR_CODE
+      ? currentDomainProtocolLabel.value
+      : undefined,
     editingAuthorizedAccount: editingAuthorizedAccount.value,
     editingId: editingId.value,
     editingSystemAccountLabel: editingSystemAccountLabel.value,
@@ -375,6 +432,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingBasicBaseline.value = undefined
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
+    keptBaseUrlHint.value = undefined
     clearDraftApiKeyTestSnapshot()
     Object.assign(form, defaultForm(providerCode, protocolFamily))
     resetDeferredAccountOptionState()
@@ -516,6 +574,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
     resetDeferredAccountOptionState()
+    keptBaseUrlHint.value = undefined
   }
 
   function selectProvider(providerCode: string) {
@@ -549,15 +608,107 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     const choice = protocolChoices.value.find((item) => item.value === choiceValue)
     if (!choice) return
     if (form.protocolFamily === choice.protocolFamily && form.providerProtocolProfileId === choice.providerProtocolProfileId) return
+    const providerCode = choice.providerCode || form.providerCode
+    applyProtocolChoice(choice, {
+      keepCredentials: false,
+      keepEditedBaseUrl: false,
+      keepGroup: form.providerCode === providerCode,
+      notifyBaseUrlChange: false,
+      preserveOrFollowName: false
+    })
+  }
+
+  interface ApplyProtocolChoiceOptions {
+    /** 保留凭据（API Key / Key 策略与权重 / 语音应用 Token 按目标协议加固）。 */
+    keepCredentials: boolean
+    /** Base URL 未手填时随新档案预填；手填时按通用/厂商身份规则保留或重置。 */
+    keepEditedBaseUrl: boolean
+    /** 保留当前分组绑定（领域切换恒保留；chat 域仅在供应商不变时保留）。 */
+    keepGroup: boolean
+    /** 切换后 Base URL 发生一次性变化时给出视口内反馈（仅五域协议切换）。 */
+    notifyBaseUrlChange: boolean
+    /** 名称按 Base URL 跟随/清理旧厂商默认名（仅五域协议切换；chat 保持原重置语义）。 */
+    preserveOrFollowName: boolean
+  }
+
+  /**
+   * 协议切换的共享主体（2026-12-02 五域协议选择）：selectProtocol（chat 域）与
+   * selectDomainProtocol（五域）共用同一重置链，差异只由 options 表达。
+   * chat 域行为逐字段保持原 selectProtocol 语义。
+   */
+  function applyProtocolChoice(choice: AccountProtocolChoice, choiceOptions: ApplyProtocolChoiceOptions): void {
     cloningSourceId.value = undefined
     const providerCode = choice.providerCode || form.providerCode
     const providerProtocolProfileId = choice.providerProtocolProfileId
-    const keepCurrentGroup = form.providerCode === providerCode
+    // defaultForm 恒以 chat 域初始化；五域切换必须在同一 Object.assign 内写回域与
+    // 域名协议面，否则模型目录/检查形态会按 chat 域瞬时重算。
+    const currentDomain = form.capabilityDomain
     const defaults = defaultForm(providerCode, choice.protocolFamily, providerProtocolProfileId)
+    // Base URL 三态：未手填（空或等于当前档案默认）随新档案预填；通用中转 ↔
+    // 厂商原生一律重置；厂商原生 ↔ 厂商原生保留手填值并给出确认提示。
+    const currentProfileDefaultBaseUrl = (selectedProtocolProfile.value?.baseUrl ?? '').trim()
+    const currentBaseUrl = form.baseUrl
+    const currentBaseUrlPristine = !currentBaseUrl.trim()
+      || currentBaseUrl.trim() === currentProfileDefaultBaseUrl
+    let nextBaseUrl = defaults.baseUrl
+    let nextKeptBaseUrlHint: string | undefined
+    if (choiceOptions.keepEditedBaseUrl && !currentBaseUrlPristine) {
+      const currentIsGeneric = normalizeProviderToken(form.providerCode) === GENERIC_VENDOR_CODE
+      const targetIsGeneric = normalizeProviderToken(providerCode) === GENERIC_VENDOR_CODE
+      if (currentIsGeneric === targetIsGeneric) {
+        nextBaseUrl = currentBaseUrl
+        if (!currentIsGeneric) nextKeptBaseUrlHint = currentBaseUrl
+      }
+    }
+    keptBaseUrlHint.value = nextKeptBaseUrlHint
+    if (choiceOptions.notifyBaseUrlChange) {
+      if (nextKeptBaseUrlHint) {
+        message.info('已保留你填写的 Base URL，请确认与所选协议匹配')
+      } else if (nextBaseUrl.trim() !== currentBaseUrl.trim()) {
+        if (nextBaseUrl.trim()) {
+          message.info('已按所选协议更新 Base URL')
+        } else {
+          message.info('已清空 Base URL，请填写通用中转站点根地址')
+        }
+      }
+    }
+    // 名称跟随（仅五域）：手填名不覆盖；空名生成「域名-6 位随机」；自动默认名
+    // 换域名保后缀；切回无默认地址的通用中转时清空旧厂商默认名。chat 域不写
+    // name，保持 defaultForm 重置的原语义。
+    const nextName = choiceOptions.preserveOrFollowName
+      ? nextAccountNameAfterProtocolSwitch({
+          currentName: form.name,
+          previousBaseUrl: currentBaseUrl,
+          nextBaseUrl
+        })
+      : undefined
+    // 语音应用 Access Token 仅目标协议仍需要（火山引擎 + 音频域）时保留。
+    const keepSpeechCredentials = choiceOptions.keepCredentials
+      && form.capabilityDomain === 'audio'
+      && isVolcengineProviderCode(providerCode)
     Object.assign(form, {
       ...defaults,
-      groupId: keepCurrentGroup ? form.groupId : undefined,
-      group: keepCurrentGroup ? form.group : undefined,
+      ...(currentDomain !== 'chat'
+        ? {
+            capabilityDomain: currentDomain,
+            protocolFace: currentDomain,
+            protocols: [currentDomain],
+            testProtocol: currentDomain
+          }
+        : { capabilityDomain: currentDomain }),
+      ...(choiceOptions.keepCredentials
+        ? {
+            apiKey: form.apiKey,
+            apiKeys: [...form.apiKeys],
+            apiKeyStrategy: form.apiKeyStrategy,
+            apiKeyWeights: [...form.apiKeyWeights],
+            speechAppId: keepSpeechCredentials ? form.speechAppId : '',
+            speechToken: keepSpeechCredentials ? form.speechToken : ''
+          }
+        : {}),
+      name: nextName ?? defaults.name,
+      groupId: choiceOptions.keepGroup ? form.groupId : undefined,
+      group: choiceOptions.keepGroup ? form.group : undefined,
       proxyProfileId: form.proxyProfileId,
       proxyPoolId: form.proxyPoolId,
       notes: form.notes,
@@ -571,10 +722,39 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       priority: form.priority,
       privilege: form.privilege,
       status: form.status,
+      statusSelectionExplicit: form.statusSelectionExplicit,
       accountExpiresAt: form.accountExpiresAt,
-      availabilitySchedule: form.availabilitySchedule
+      availabilitySchedule: form.availabilitySchedule,
+      baseUrl: nextBaseUrl
     })
     applyCachedDefaultGroup(providerCode)
+  }
+
+  /**
+   * 五域协议选择（2026-12-02）：候选只来自 connector-options 投影，选中项的代表
+   * 档案决定 providerCode / protocolFamily / 连接 preset；编辑态账户协议锁定。
+   */
+  function selectDomainProtocol(code: string) {
+    if (editingId.value) return
+    const normalized = code.trim()
+    if (!normalized) return
+    const option = domainProtocolOptions.value.find((item) => item.value === normalized)
+    if (!option || !option.enabled) return
+    if (form.providerCode === option.providerCode
+      && form.providerProtocolProfileId === option.providerProtocolProfileId) return
+    applyProtocolChoice({
+      value: option.value,
+      label: option.label,
+      providerCode: option.providerCode,
+      providerProtocolProfileId: option.providerProtocolProfileId,
+      protocolFamily: option.protocolFamily
+    }, {
+      keepCredentials: true,
+      keepEditedBaseUrl: true,
+      keepGroup: true,
+      notifyBaseUrlChange: true,
+      preserveOrFollowName: true
+    })
   }
 
   /**
@@ -779,6 +959,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingBasicBaseline.value = undefined
     editingAdvancedBaseline.value = undefined
     resetDeferredAccountOptionState()
+    keptBaseUrlHint.value = undefined
 
     // T229：授权只读链路两类行共用——授权接收方视图行（accessType='authorized'）
     // 与管理视图实例行（按实例标记识别，后端 advanced 面对两类行都投影
@@ -918,7 +1099,9 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
       () => modalOpen.value,
       () => form.providerCode,
       () => allProviderModelScopeParams.value?.systemAccountId,
-      () => editingAccountDetail.value
+      () => editingAccountDetail.value,
+      // 能力域变化（含五域协议切换保留域）也要按目标域 modes 重新拉目录。
+      () => form.capabilityDomain
     ],
     ([open, providerCode]) => {
       if (!open) return
@@ -1060,6 +1243,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingAdvancedBaseline.value = undefined
     editingAccountAdvancedDetail.value = undefined
     resetDeferredAccountOptionState()
+    keptBaseUrlHint.value = undefined
     const cloneScopeParams = accountOperationScopeParams(account, options.accountScopeParams.value)
     if (options.isManagementView.value && !cloneScopeParams?.systemAccountId) {
       message.warning('无法确定克隆目标系统账户，请先筛选目标系统账户后再克隆')
@@ -1232,11 +1416,16 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     accountProtocolFaceOptions,
     accountTagOptions,
     accountTagOptionsLoading,
+    baseUrlKeptByProtocolSwitch,
     protocolChoices,
     availableProviders,
     cloningSourceId,
     createScopeParams,
     allProviderModelScopeParams,
+    currentDomainProtocolCode,
+    domainProtocolLoading,
+    domainProtocolLocked,
+    domainProtocolOptions,
     lastValidationFailure,
     editingId,
     editingAccountDetail,
@@ -1272,6 +1461,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     providerModelOptionsTruncated,
     currentDraftTestPayload,
     saveAccount,
+    selectDomainProtocol,
     selectProtocolChoice,
     updateAccountProtocols,
     updateAccountTestProtocol,

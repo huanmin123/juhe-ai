@@ -84,16 +84,17 @@ const healthCheckFieldSource = readFileSync(
 assert.doesNotMatch(healthCheckFieldSource, /healthCheckEndpointMode|accountTestEndpointModesForModel|imageOnlyModel/, '检查模型字段不得再提供检查协议选择或只读形态分支')
 assert.doesNotMatch(healthCheckFieldSource, /检查协议|请求形态|自动推荐/, '检查模型字段不得再展示检查协议/请求形态/自动推荐文案')
 // 2026-11-30 协议面选择：两列网格从检查模型字段上移到凭据段，检查模型字段只保留
-// 自身 a-form-item；检查协议字段占网格右列，支持协议独占一行，连接测试账户回退
-// 为 Base URL 上方全宽行。
+// 自身 a-form-item；检查协议字段占网格右列，协议字段独占一行（对话域 = 支持协议；
+// 五域 = 上游协议单选，2026-12-02 走查修订为与对话域同一位置），仅声明输入型形态的
+// 对话账户（连接测试）回退为 Base URL 上方全宽行。
 assert.doesNotMatch(healthCheckFieldSource, /health-check-config-grid/, '检查模型字段不得再自带两列网格容器（已上移到 AccountApiKeySection）')
 const apiKeySectionSource = readFileSync(
   new URL('../../views/accounts/AccountApiKeySection.vue', import.meta.url),
   'utf8'
 )
 assert.match(apiKeySectionSource, /<div v-if="!connectionTest" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountCheckProtocolField/, '凭据段两列网格必须承载检查模型与检查协议字段')
-assert.match(apiKeySectionSource, /<\/a-form-item>\s*<!-- 支持协议独占一行[\s\S]*?<AccountProtocolField\s+v-if="!connectionTest"[\s\S]*?<div v-if="!connectionTest" class="health-check-config-grid">/, '支持协议必须独占一行位于支持模型下方、检查模型网格上方')
-assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest"[\s\S]*?<AccountCheckProtocolField\s+v-if="connectionTest"/, '连接测试账户必须在网格外依次回退支持协议与检查协议行')
+assert.match(apiKeySectionSource, /<!-- 协议字段独占一行[\s\S]*?<AccountProtocolField\s+v-if="!connectionTest \|\| form\.capabilityDomain !== 'chat'"[\s\S]*?<div v-if="!connectionTest" class="health-check-config-grid">/, '协议字段（对话支持协议 / 五域上游协议）必须独占一行位于支持模型下方、检查模型网格上方')
+assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest && form\.capabilityDomain === 'chat'"[\s\S]*?<AccountCheckProtocolField\s+v-if="connectionTest"/, '仅声明输入型形态的对话账户必须在网格外依次回退支持协议与检查协议行；五域协议不得夹在 Base URL 上方')
 assert.match(apiKeySectionSource, /@update-protocols="\$emit\('update-protocols', \$event\)"/, '支持协议变更事件必须从凭据段上抛')
 assert.match(apiKeySectionSource, /@update-test-protocol="\$emit\('update-test-protocol', \$event\)"/, '检查协议变更事件必须从凭据段上抛')
 assert.match(apiKeySectionSource, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/, '两列网格保持既有两列布局')

@@ -534,6 +534,49 @@ func TestConnectorOptionsJSONFixedFields(t *testing.T) {
 		decodedMedia["vendorCode"] != VendorVolcengine {
 		t.Fatalf("媒体连接器身份字段投影不符：%v", decodedMedia)
 	}
+	// 2026-12-02 五域协议选择：chat 域不得携带 domainProtocol；五域每项固定
+	// 15 键（既有 14 键 + domainProtocol），值为恰好 {code, label} 两键对象。
+	for index, item := range items {
+		if _, present := item["domainProtocol"]; present {
+			t.Fatalf("chat 域 item %d（%v）不得携带 domainProtocol", index, item["connectorId"])
+		}
+	}
+	wantDomainKeys := append(append([]string{}, wantKeys...), "domainProtocol")
+	for _, domain := range []string{DomainVideo, DomainAudio, DomainImage, DomainEmbedding, DomainRerank} {
+		rawDomain, err := json.Marshal(ConnectorOptionsForDomain(domain))
+		if err != nil {
+			t.Fatalf("marshal domain=%s: %v", domain, err)
+		}
+		var domainItems []map[string]any
+		if err := json.Unmarshal(rawDomain, &domainItems); err != nil {
+			t.Fatalf("unmarshal domain=%s: %v", domain, err)
+		}
+		if len(domainItems) == 0 {
+			t.Fatalf("domain=%s: 投影为空", domain)
+		}
+		for index, item := range domainItems {
+			if len(item) != len(wantDomainKeys) {
+				t.Fatalf("domain=%s item %d 键数 = %d, want %d（%v）", domain, index, len(item), len(wantDomainKeys), item)
+			}
+			for _, key := range wantDomainKeys {
+				if _, ok := item[key]; !ok {
+					t.Fatalf("domain=%s item %d 缺少固定键 %q", domain, index, key)
+				}
+			}
+			protocol, ok := item["domainProtocol"].(map[string]any)
+			if !ok {
+				t.Fatalf("domain=%s item %d: domainProtocol 不是对象（%v）", domain, index, item["domainProtocol"])
+			}
+			if len(protocol) != 2 {
+				t.Fatalf("domain=%s item %d: domainProtocol 键数 = %d, want 2（%v）", domain, index, len(protocol), protocol)
+			}
+			code, _ := protocol["code"].(string)
+			label, _ := protocol["label"].(string)
+			if code == "" || label == "" {
+				t.Fatalf("domain=%s item %d: domainProtocol code/label 为空（%v）", domain, index, protocol)
+			}
+		}
+	}
 	// 稳定排序：两次调用逐字节一致。
 	again, err := json.Marshal(ConnectorOptionsForDomain(DomainChat))
 	if err != nil {
@@ -542,6 +585,174 @@ func TestConnectorOptionsJSONFixedFields(t *testing.T) {
 	if string(raw) != string(again) {
 		t.Fatalf("投影输出不稳定（两次调用不一致）")
 	}
+}
+
+// TestConnectorOptionsDomainProtocolProjection 逐行锁定五域 domainProtocol
+// 投影（2026-12-02 五域协议选择）：覆盖全部连接档案与登记表，验证同协议多
+// 档案同值（gpt ≡ generic、图像四家、通义百炼向量）与按域 code 去重计数；
+// chat 域与全量形状守护不携带该字段；返回副本不污染登记表。
+func TestConnectorOptionsDomainProtocolProjection(t *testing.T) {
+	type wantProtocol struct{ code, label string }
+	const compat = connectorDomainProtocolCompatLabel
+	domainCases := []struct {
+		domain    string
+		wantRows  map[string]wantProtocol
+		wantCodes int
+	}{
+		{
+			domain: DomainVideo,
+			wantRows: map[string]wantProtocol{
+				"gpt.gpt_openai_v1":           {code: "openai_videos", label: compat},
+				"generic.generic_openai_v1":   {code: "openai_videos", label: compat},
+				"xai.xai_openai_v1":           {code: "xai_grok_imagine", label: "xAI · Grok Imagine"},
+				"volcengine.volcengine_ark":   {code: "volcengine_seedance", label: "火山方舟 · Seedance"},
+				"qwen.qwen_dashscope":         {code: "qwen_wanx", label: "通义百炼 · 万相"},
+				"gemini.gemini_native_v1beta": {code: "gemini_veo", label: "Gemini · Veo"},
+				"glm.glm_general_openai_v1":   {code: "glm_cogvideox", label: "智谱 GLM · CogVideoX"},
+				"minimax.minimax_media":       {code: "minimax_hailuo", label: "MiniMax · 海螺"},
+			},
+			wantCodes: 7,
+		},
+		{
+			domain: DomainAudio,
+			wantRows: map[string]wantProtocol{
+				"gpt.gpt_openai_v1":                {code: "openai_audio", label: compat},
+				"generic.generic_openai_v1":        {code: "openai_audio", label: compat},
+				"volcengine.volcengine_openspeech": {code: "volcengine_speech", label: "火山引擎 · 豆包语音"},
+				"qwen.qwen_dashscope":              {code: "qwen_audio", label: "通义百炼 · 语音"},
+				"gemini.gemini_native_v1beta":      {code: "gemini_audio", label: "Gemini · 语音"},
+				"glm.glm_general_openai_v1":        {code: "glm_audio", label: "智谱 GLM · 语音"},
+				"minimax.minimax_media":            {code: "minimax_speech", label: "MiniMax · 语音合成"},
+			},
+			wantCodes: 6,
+		},
+		{
+			domain: DomainImage,
+			wantRows: map[string]wantProtocol{
+				"gpt.gpt_openai_v1":         {code: "openai_images", label: compat},
+				"generic.generic_openai_v1": {code: "openai_images", label: compat},
+				"xai.xai_openai_v1":         {code: "openai_images", label: compat},
+				"volcengine.volcengine_ark": {code: "openai_images", label: compat},
+			},
+			wantCodes: 1,
+		},
+		{
+			domain: DomainEmbedding,
+			wantRows: map[string]wantProtocol{
+				"gpt.gpt_openai_v1":         {code: "openai_embeddings", label: compat},
+				"generic.generic_openai_v1": {code: "openai_embeddings", label: compat},
+				"qwen.qwen_dashscope":       {code: "openai_embeddings", label: compat},
+			},
+			wantCodes: 1,
+		},
+		{
+			domain: DomainRerank,
+			wantRows: map[string]wantProtocol{
+				"generic.generic_openai_v1": {code: "openai_rerank", label: compat},
+				"qwen.qwen_dashscope":       {code: "qwen_text_rerank", label: "通义百炼 · Text Rerank"},
+			},
+			wantCodes: 2,
+		},
+	}
+	for _, testCase := range domainCases {
+		options := ConnectorOptionsForDomain(testCase.domain)
+		if len(options) != len(testCase.wantRows) {
+			t.Fatalf("domain=%s 连接器数 = %d, want %d", testCase.domain, len(options), len(testCase.wantRows))
+		}
+		seenIDs := make(map[string]bool, len(options))
+		codes := map[string]bool{}
+		for _, option := range options {
+			want, ok := testCase.wantRows[option.ConnectorID]
+			if !ok {
+				t.Fatalf("domain=%s 出现未登记期望的连接器 %s", testCase.domain, option.ConnectorID)
+			}
+			seenIDs[option.ConnectorID] = true
+			if option.DomainProtocol == nil {
+				t.Fatalf("domain=%s connectorId=%s: 缺少 domainProtocol", testCase.domain, option.ConnectorID)
+			}
+			if option.DomainProtocol.Code != want.code || option.DomainProtocol.Label != want.label {
+				t.Fatalf("domain=%s connectorId=%s: domainProtocol = %+v, want {%s %s}",
+					testCase.domain, option.ConnectorID, *option.DomainProtocol, want.code, want.label)
+			}
+			codes[want.code] = true
+			// 投影返回独立副本：调用方修改不得污染登记表。
+			option.DomainProtocol.Code = "mutated"
+			again, ok := DomainProtocolForPresetDomain(option.ProtocolProfileID, testCase.domain)
+			if !ok || again.Code != want.code {
+				t.Fatalf("domain=%s connectorId=%s: 修改投影污染了登记表（%+v/%v）",
+					testCase.domain, option.ConnectorID, again, ok)
+			}
+		}
+		for connectorID := range testCase.wantRows {
+			if !seenIDs[connectorID] {
+				t.Fatalf("domain=%s 缺少连接器 %s", testCase.domain, connectorID)
+			}
+		}
+		if len(codes) != testCase.wantCodes {
+			t.Fatalf("domain=%s 协议 code 去重计数 = %d, want %d（%v）", testCase.domain, len(codes), testCase.wantCodes, codes)
+		}
+	}
+	// chat 域与全量形状守护不携带上游协议。
+	for _, option := range ConnectorOptionsForDomain(DomainChat) {
+		if option.DomainProtocol != nil {
+			t.Fatalf("chat 域 connectorId=%s 不得携带 domainProtocol", option.ConnectorID)
+		}
+	}
+	for _, option := range connectorOptions() {
+		if option.DomainProtocol != nil {
+			t.Fatalf("全量形状 connectorId=%s 不得携带 domainProtocol", option.ConnectorID)
+		}
+	}
+	// chat 域与未登记组合 fail closed。
+	if protocol, ok := DomainProtocolForPresetDomain(PresetGPTOpenAIV1, DomainChat); ok {
+		t.Fatalf("chat 域不应有上游协议登记：%+v", protocol)
+	}
+	if protocol, ok := DomainProtocolForPresetDomain("no-such-preset", DomainVideo); ok {
+		t.Fatalf("未知 preset 应 fail closed：%+v", protocol)
+	}
+	if protocol, ok := DomainProtocolForPresetDomain(PresetGPTOpenAIV1, DomainRerank); ok {
+		t.Fatalf("未登记的 preset × domain 应 fail closed：%+v", protocol)
+	}
+}
+
+// TestValidateConnectorDomainProtocols 锁定五域上游协议登记的初始化守护：
+// 五域组合漏登记、登记组合不存在或 code/label 为空都必须在包初始化 panic；
+// chat 域组合不要求登记。
+func TestValidateConnectorDomainProtocols(t *testing.T) {
+	videoCombo := ConnectorCombo{Vendor: VendorGPT, Driver: DriverGPT, Preset: PresetGPTOpenAIV1, Domain: DomainVideo}
+	chatCombo := ConnectorCombo{Vendor: VendorGPT, Driver: DriverGPT, Preset: PresetGPTOpenAIV1, Domain: DomainChat}
+	registration := func(protocol ConnectorDomainProtocol) map[string]map[string]ConnectorDomainProtocol {
+		return map[string]map[string]ConnectorDomainProtocol{
+			PresetGPTOpenAIV1: {DomainVideo: protocol},
+		}
+	}
+	valid := registration(ConnectorDomainProtocol{Code: "openai_videos", Label: connectorDomainProtocolCompatLabel})
+	expectPanic := func(t *testing.T, name string, fn func()) {
+		t.Helper()
+		defer func() {
+			if recovered := recover(); recovered == nil {
+				t.Fatalf("%s: 期望 panic，实际正常返回", name)
+			}
+		}()
+		fn()
+	}
+
+	validateConnectorDomainProtocolsFor([]ConnectorCombo{videoCombo}, valid)
+	validateConnectorDomainProtocolsFor([]ConnectorCombo{chatCombo}, nil)
+	expectPanic(t, "五域组合漏登记", func() {
+		validateConnectorDomainProtocolsFor([]ConnectorCombo{videoCombo}, nil)
+	})
+	expectPanic(t, "登记了不存在的组合", func() {
+		validateConnectorDomainProtocolsFor([]ConnectorCombo{chatCombo}, valid)
+	})
+	expectPanic(t, "code 为空", func() {
+		validateConnectorDomainProtocolsFor([]ConnectorCombo{videoCombo},
+			registration(ConnectorDomainProtocol{Label: connectorDomainProtocolCompatLabel}))
+	})
+	expectPanic(t, "label 为空", func() {
+		validateConnectorDomainProtocolsFor([]ConnectorCombo{videoCombo},
+			registration(ConnectorDomainProtocol{Code: "openai_videos"}))
+	})
 }
 
 func connectorOptionByID(t *testing.T, options []ConnectorOption, id string) ConnectorOption {
@@ -669,12 +880,12 @@ func TestConnectorOptionsDefaultProtocolProfile(t *testing.T) {
 
 func TestDefaultProtocolProfileForVendorRegistry(t *testing.T) {
 	cases := map[string]string{
-		VendorGPT:        PresetGPTOpenAIV1,
-		VendorXAI:        PresetXAIOpenAIV1,
-		VendorDeepSeek:   PresetDeepSeekOpenAIV1,
-		VendorAnthropic:  PresetAnthropicV1,
-		VendorGemini:     PresetGeminiNativeV1Beta,
-		VendorGLM:        PresetGLMGeneralOpenAIV1,
+		VendorGPT:       PresetGPTOpenAIV1,
+		VendorXAI:       PresetXAIOpenAIV1,
+		VendorDeepSeek:  PresetDeepSeekOpenAIV1,
+		VendorAnthropic: PresetAnthropicV1,
+		VendorGemini:    PresetGeminiNativeV1Beta,
+		VendorGLM:       PresetGLMGeneralOpenAIV1,
 		// minimax 默认档 2026-12-01 放宽批改对话 OpenAI 档（chat 创建默认态）。
 		VendorMiniMax:    PresetMiniMaxOpenAIV1,
 		VendorVolcengine: PresetVolcengineArk,

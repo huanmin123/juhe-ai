@@ -106,6 +106,11 @@
                 :protocol-code="selectedProtocolProfile?.protocolCode"
                 :protocol-version="selectedProtocolProfile?.protocolVersion"
                 :face-options="protocolFaceOptions"
+                :domain-protocol-options="domainProtocolOptions"
+                :domain-protocol-locked="domainProtocolLocked"
+                :domain-protocol-loading="domainProtocolLoading"
+                :domain-protocol-value="domainProtocolValue"
+                :base-url-kept-by-protocol-switch="baseUrlKeptByProtocolSwitch"
                 :title="credentialTitle"
                 @load-api-key-runtime="(force) => $emit('load-api-key-runtime', force)"
                 @model-options-open="$emit('model-options-open', $event)"
@@ -113,6 +118,7 @@
                 @refresh-models="$emit('refresh-models')"
                 @update-protocols="$emit('update-protocols', $event)"
                 @update-test-protocol="$emit('update-test-protocol', $event)"
+                @select-domain-protocol="$emit('select-domain-protocol', $event)"
               />
 
               <!-- 火山方舟音频域单值凭据（2026-10-17 TTS 迁移批定案）：
@@ -673,7 +679,7 @@ import type { AccountFormModel } from './accountFormTypes'
 import type { AccountErrorPolicyInheritedRule, AccountErrorPolicyRuleForm } from './accountErrorPolicyTypes'
 import type { AccountResponseInspectionRuleForm } from './accountResponseInspectionPolicyTypes'
 import type { AccountProtocolChoice } from './accountEditFormDisplay'
-import { accountIdentityProtocolText, type AccountChatProtocolFaceOption } from './accountProtocolFaces'
+import { accountIdentityProtocolText, type AccountChatProtocolFaceOption, type AccountDomainProtocolOption } from './accountProtocolFaces'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { normalizeSupportedModelInputs } from './accountSupportedModels'
 
@@ -706,6 +712,16 @@ const props = withDefaults(defineProps<{
   protocolChoices: AccountProtocolChoice[]
   // 支持协议候选（通用中转 = 四项并集；厂商账户限当前档案声明面）。
   protocolFaceOptions: AccountChatProtocolFaceOption[]
+  // 五域协议候选（connector-options domainProtocol 投影；chat 域为空）。
+  domainProtocolOptions?: AccountDomainProtocolOption[]
+  // 五域协议锁定：编辑态或唯一候选（下拉禁用但仍显示选中项）。
+  domainProtocolLocked?: boolean
+  // 五域协议候选装载态：区分「加载中」与「暂无可选」。
+  domainProtocolLoading?: boolean
+  // 当前档案在五域解析出的上游协议 code；空值显示「协议未知」。
+  domainProtocolValue?: string
+  // 厂商原生协议间切换保留了手填 Base URL 时的确认提示。
+  baseUrlKeptByProtocolSwitch?: boolean
   accountDetail?: AccountEditBasicDetail
   accountAdvancedDetail?: AccountAdvancedDetail
   apiKeyRuntimeDetails?: AccountApiKeyRuntimeDetail[]
@@ -768,6 +784,11 @@ const props = withDefaults(defineProps<{
   balanceQueryLoading: false,
   capabilityDomain: 'chat',
   cloning: false,
+  domainProtocolLocked: false,
+  domainProtocolLoading: false,
+  domainProtocolOptions: () => [],
+  domainProtocolValue: '',
+  baseUrlKeptByProtocolSwitch: false,
   loading: false,
   testButtonDisabled: false,
   testLoading: false
@@ -1159,6 +1180,7 @@ const emit = defineEmits<{
   (event: 'proxyOptionsSearch', value: string): void
   (event: 'ok'): void
   (event: 'select-protocol-choice', choice: { profileId: string; face: string }): void
+  (event: 'select-domain-protocol', code: string): void
   (event: 'update-protocols', protocols: string[]): void
   (event: 'update-test-protocol', face: string): void
   (event: 'test'): void

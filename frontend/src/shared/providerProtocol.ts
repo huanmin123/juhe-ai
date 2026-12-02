@@ -10,6 +10,8 @@ export const MINIMAX_PROVIDER_CODE = 'minimax'
 export const VOLCENGINE_PROVIDER_CODE = 'volcengine'
 export const QWEN_PROVIDER_CODE = 'qwen'
 export const MOONSHOT_PROVIDER_CODE = 'moonshot'
+/** 通用中转厂商标识（与后端 contracts.VendorGeneric 同值）。 */
+export const GENERIC_VENDOR_CODE = 'generic'
 export const ANTHROPIC_PROTOCOL_CODE = 'anthropic'
 export const ANTHROPIC_PROTOCOL_VERSION = 'v1'
 export const ANTHROPIC_PROVIDER_CODE = 'anthropic'

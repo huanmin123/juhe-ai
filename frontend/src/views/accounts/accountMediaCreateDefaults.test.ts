@@ -78,4 +78,21 @@ describe('applyMediaCreateDefaults（五域退役：声明集清空 + 域默认�
     expect(form.status).toBe('pending_test')
     expect(form.statusSelectionExplicit).toBe(false)
   })
+
+  it('用户显式选择状态（statusSelectionExplicit=true）时保留 status 与标记', () => {
+    const form = cachedResetFormState({
+      status: 'disabled',
+      statusSelectionExplicit: true
+    })
+    applyMediaCreateDefaults(form, {
+      capabilityDomain: 'video',
+      providerCode: 'volcengine'
+    })
+    // 域默认只接管未显式选择的状态：用户改选的 disabled 不得被重置回 pending_test。
+    expect(form.status).toBe('disabled')
+    expect(form.statusSelectionExplicit).toBe(true)
+    // 其余域默认仍照常落位。
+    expect(form.supportedEndpointModes).toEqual([])
+    expect(form.healthCheckEndpointMode).toBe('video_create')
+  })
 })

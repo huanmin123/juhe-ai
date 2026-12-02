@@ -27,6 +27,12 @@ export interface ConnectorProtocolFace {
   label: string
 }
 
+/** 五域上游协议（同协议多档案同值；chat 域响应不携带该键）。 */
+export interface ConnectorDomainProtocol {
+  code: string
+  label: string
+}
+
 export interface ConnectorOption {
   /** `<driver>.<preset>`。 */
   connectorId: string
@@ -43,6 +49,8 @@ export interface ConnectorOption {
   protocolSurfaceCode: string | null
   /** 账户创建可选的协议面：chat 域按 preset 面声明表，五域单元素域名面。 */
   protocolFaces: ConnectorProtocolFace[]
+  /** 五域投影携带的上游协议；仅五域响应出现，chat 域响应不携带该键。 */
+  domainProtocol?: ConnectorDomainProtocol
   credentialFields: ConnectorCredentialField[]
   defaultBaseUrl: string
   defaultSupportedModels: ConnectorDefaultModel[]

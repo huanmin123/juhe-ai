@@ -202,6 +202,71 @@ async function flushTicks(times = 3): Promise<void> {
   }
 }
 
+// ---- 五域协议投影夹具（2026-12-02 五域协议选择）：按任务登记表给档案补
+// domainProtocols，测试只覆盖界面派生与切换联动，不另建生产清单。 ----
+type TestDomain = 'video' | 'audio' | 'image' | 'embedding' | 'rerank'
+type TestDomainProtocols = Partial<Record<TestDomain, { code: string; label: string }>>
+
+const GENERIC_COMPATIBLE = '通用中转（OpenAI 兼容）'
+const DOMAIN_PROTOCOLS_BY_PRESET: Record<string, TestDomainProtocols> = {
+  generic_openai_v1: {
+    video: { code: 'openai_videos', label: GENERIC_COMPATIBLE },
+    audio: { code: 'openai_audio', label: GENERIC_COMPATIBLE },
+    image: { code: 'openai_images', label: GENERIC_COMPATIBLE },
+    embedding: { code: 'openai_embeddings', label: GENERIC_COMPATIBLE },
+    rerank: { code: 'openai_rerank', label: GENERIC_COMPATIBLE }
+  },
+  gpt_openai_v1: {
+    video: { code: 'openai_videos', label: GENERIC_COMPATIBLE },
+    audio: { code: 'openai_audio', label: GENERIC_COMPATIBLE },
+    image: { code: 'openai_images', label: GENERIC_COMPATIBLE },
+    embedding: { code: 'openai_embeddings', label: GENERIC_COMPATIBLE }
+  },
+  xai_openai_v1: {
+    video: { code: 'xai_grok_imagine', label: 'xAI · Grok Imagine' },
+    image: { code: 'openai_images', label: GENERIC_COMPATIBLE }
+  },
+  volcengine_ark: {
+    video: { code: 'volcengine_seedance', label: '火山方舟 · Seedance' },
+    image: { code: 'openai_images', label: GENERIC_COMPATIBLE }
+  },
+  volcengine_openspeech: {
+    audio: { code: 'volcengine_speech', label: '火山引擎 · 豆包语音' }
+  },
+  qwen_dashscope: {
+    video: { code: 'qwen_wanx', label: '通义百炼 · 万相' },
+    audio: { code: 'qwen_audio', label: '通义百炼 · 语音' },
+    embedding: { code: 'openai_embeddings', label: GENERIC_COMPATIBLE },
+    rerank: { code: 'qwen_text_rerank', label: '通义百炼 · Text Rerank' }
+  },
+  gemini_native_v1beta: {
+    video: { code: 'gemini_veo', label: 'Gemini · Veo' },
+    audio: { code: 'gemini_audio', label: 'Gemini · 语音' }
+  },
+  glm_general_openai_v1: {
+    video: { code: 'glm_cogvideox', label: '智谱 GLM · CogVideoX' },
+    audio: { code: 'glm_audio', label: '智谱 GLM · 语音' }
+  },
+  minimax_media: {
+    video: { code: 'minimax_hailuo', label: 'MiniMax · 海螺' },
+    audio: { code: 'minimax_speech', label: 'MiniMax · 语音合成' }
+  }
+}
+
+function withDomainProtocols(providers: ProviderDefinition[]): ProviderDefinition[] {
+  return providers.map((provider) => ({
+    ...provider,
+    protocolProfiles: provider.protocolProfiles.map((profile) => {
+      const domainProtocols = DOMAIN_PROTOCOLS_BY_PRESET[profile.presetCode || profile.id]
+      return domainProtocols ? { ...profile, domainProtocols } : profile
+    })
+  }))
+}
+
+function domainProviders(): Ref<ProviderDefinition[]> {
+  return ref(withDomainProtocols([...testProviderDefinitions(), testGenericProvider()]))
+}
+
 afterEach(() => {
   document.body.innerHTML = ''
 })
@@ -498,6 +563,367 @@ describe('useAccountEditForm.selectProtocolChoice（协议面选择）', () => {
       // composable 的协议归位，不固化未被 watch 清理的中间态。
     } finally {
       unmount()
+    }
+  })
+})
+
+describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
+  function mountDomainForm(domain: 'video' | 'audio' | 'image') {
+    return mountMediaEditForm(
+      () => async (code) => testProviderDefinitions().find((provider) => provider.code === code),
+      ref(domain),
+      { providers: domainProviders() }
+    )
+  }
+
+  it('新建态候选来自投影：通用中转项默认选中；图片/向量唯一候选锁定', async () => {
+    const video = mountDomainForm('video')
+    try {
+      await video.ctx.openCreate()
+      await flushTicks()
+      expect(video.ctx.form.providerCode).toBe('generic')
+      expect(video.ctx.currentDomainProtocolCode.value).toBe('openai_videos')
+      expect(video.ctx.domainProtocolOptions.value.map((option) => option.value)).toEqual([
+        'openai_videos',
+        'xai_grok_imagine',
+        'gemini_veo',
+        'glm_cogvideox',
+        'minimax_hailuo',
+        'volcengine_seedance',
+        'qwen_wanx'
+      ])
+      expect(video.ctx.domainProtocolOptions.value[0]).toMatchObject({
+        label: GENERIC_COMPATIBLE,
+        providerCode: 'generic',
+        providerProtocolProfileId: 'generic_openai_v1'
+      })
+      expect(video.ctx.domainProtocolLocked.value).toBe(false)
+    } finally {
+      video.unmount()
+    }
+    const image = mountDomainForm('image')
+    try {
+      await image.ctx.openCreate()
+      await flushTicks()
+      expect(image.ctx.domainProtocolOptions.value).toEqual([
+        expect.objectContaining({ value: 'openai_images', providerCode: 'generic' })
+      ])
+      expect(image.ctx.domainProtocolLocked.value).toBe(true)
+    } finally {
+      image.unmount()
+    }
+  })
+
+  it('generic → volcengine_ark：身份字段与 baseUrl 预填，API Key/分组/支持模型保留', async () => {
+    const { ctx, unmount } = mountDomainForm('video')
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      ctx.form.apiKeys = ['sk-first', 'sk-second']
+      ctx.form.apiKey = 'sk-first'
+      ctx.form.apiKeyStrategy = 'weighted_round_robin'
+      ctx.form.apiKeyWeights = [2, 1]
+      ctx.form.groupId = 'group-1'
+      ctx.form.group = { id: 'group-1', name: '视频分组' }
+      ctx.form.notes = '保留说明'
+      ctx.form.supportedModels = [{ model: 'doubao-seedance-2-0', matchMode: 'exact' }]
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      expect(ctx.form.providerCode).toBe('volcengine')
+      expect(ctx.form.protocolFamily).toBe('openai')
+      expect(ctx.form.providerProtocolProfileId).toBe('volcengine_ark')
+      expect(ctx.form.connectionPresetCode).toBe('volcengine_ark')
+      expect(ctx.currentDomainProtocolCode.value).toBe('volcengine_seedance')
+      expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+      expect(ctx.form.apiKeys).toEqual(['sk-first', 'sk-second'])
+      expect(ctx.form.apiKeyStrategy).toBe('weighted_round_robin')
+      expect(ctx.form.apiKeyWeights).toEqual([2, 1])
+      expect(ctx.form.groupId).toBe('group-1')
+      expect(ctx.form.group?.name).toBe('视频分组')
+      expect(ctx.form.notes).toBe('保留说明')
+      expect(ctx.form.supportedModels).toEqual([{ model: 'doubao-seedance-2-0', matchMode: 'exact' }])
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('切换到厂商原生协议：能力域保持 video，模型目录按 video modes 与目标厂商加载', async () => {
+    const modelOptionsSpy = vi.spyOn(api.providers, 'modelOptions').mockResolvedValue([])
+    const { ctx, unmount } = mountDomainForm('video')
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      expect(ctx.form.capabilityDomain).toBe('video')
+      ctx.form.baseUrl = 'https://relay.example'
+      // 只审计切换协议之后的目录请求：打开表单的初始装载允许先按默认域取数。
+      const catalogCallCountBeforeSwitch = modelOptionsSpy.mock.calls.length
+      ctx.selectDomainProtocol('volcengine_seedance')
+      // 同步断言：defaultForm 以 chat 初始化后必须立即写回域与域名协议面，
+      // 不能等待 harness 的域 watch 兜底（真实弹窗 D3 同样不应被瞬时 chat 态影响）。
+      expect(ctx.form.capabilityDomain).toBe('video')
+      expect(ctx.form.protocolFace).toBe('video')
+      expect(ctx.form.protocols).toEqual(['video'])
+      expect(ctx.form.testProtocol).toBe('video')
+      await flushTicks()
+      expect(ctx.form.capabilityDomain).toBe('video')
+      expect(ctx.form.providerCode).toBe('volcengine')
+      expect(ctx.form.providerProtocolProfileId).toBe('volcengine_ark')
+      const domainCatalogCalls = modelOptionsSpy.mock.calls
+        .slice(catalogCallCountBeforeSwitch)
+        .map(([params]) => params)
+        .filter((params) => Boolean(params?.modes?.length))
+      expect(domainCatalogCalls.length).toBeGreaterThan(0)
+      expect(domainCatalogCalls[domainCatalogCalls.length - 1]).toMatchObject({
+        providerCode: 'volcengine',
+        modes: ['video']
+      })
+      expect(domainCatalogCalls.every((params) => params?.modes?.join(',') !== 'chat,responses')).toBe(true)
+    } finally {
+      unmount()
+      modelOptionsSpy.mockRestore()
+    }
+  })
+
+  it('名称跟随 Base URL：手填名保留；空名自动生成；换厂商保后缀；切回通用中转清空', async () => {
+    const { ctx, unmount } = mountDomainForm('video')
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      // 用户手填名：任何协议切换都不覆盖。
+      ctx.form.name = '我的视频账户'
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      expect(ctx.form.name).toBe('我的视频账户')
+      ctx.selectDomainProtocol('qwen_wanx')
+      await flushTicks()
+      expect(ctx.form.name).toBe('我的视频账户')
+      // 空名 → 切到有默认 Base URL 的厂商协议时自动生成「域名-6 位随机」。
+      ctx.selectDomainProtocol('openai_videos')
+      await flushTicks()
+      expect(ctx.form.baseUrl).toBe('')
+      ctx.form.name = ''
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      const generatedName = ctx.form.name
+      expect(generatedName).toMatch(/^ark\.cn-beijing\.volces\.com-[a-z0-9]{6}$/)
+      const suffix = generatedName.slice('ark.cn-beijing.volces.com-'.length)
+      // 自动默认名 → 换厂商只换域名、保留后缀。
+      ctx.selectDomainProtocol('qwen_wanx')
+      await flushTicks()
+      expect(ctx.form.name).toBe(`dashscope.aliyuncs.com-${suffix}`)
+      // 切回无默认地址的通用中转：清空旧厂商默认名，避免残留。
+      ctx.selectDomainProtocol('openai_videos')
+      await flushTicks()
+      expect(ctx.form.name).toBe('')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('显式选择的状态在协议切换后保留', async () => {
+    const { ctx, unmount } = mountDomainForm('video')
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      ctx.form.status = 'disabled'
+      ctx.form.statusSelectionExplicit = true
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      expect(ctx.form.status).toBe('disabled')
+      expect(ctx.form.statusSelectionExplicit).toBe(true)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('标题按域协议全名显示：通用中转不带协议段，厂商原生用协议全名', async () => {
+    const video = mountDomainForm('video')
+    try {
+      await video.ctx.openCreate()
+      await flushTicks()
+      expect(video.ctx.modalTitle.value).toBe('添加 通用中转 账户')
+      video.ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      expect(video.ctx.modalTitle.value).toBe('添加 火山方舟 · Seedance 账户')
+    } finally {
+      video.unmount()
+    }
+    const audio = mountDomainForm('audio')
+    try {
+      await audio.ctx.openCreate()
+      await flushTicks()
+      audio.ctx.selectDomainProtocol('volcengine_speech')
+      await flushTicks()
+      expect(audio.ctx.modalTitle.value).toBe('添加 火山引擎 · 豆包语音 账户')
+    } finally {
+      audio.unmount()
+    }
+  })
+
+  it('baseUrlKeptByProtocolSwitch 在 resetForm / openEdit / openClone 后归 false', async () => {
+    const detail: AccountEditBasicDetail = {
+      ...createdAccountDetail,
+      providerCode: 'volcengine',
+      providerProtocolProfileId: 'volcengine_ark',
+      connectionPresetCode: 'volcengine_ark',
+      protocolFamily: 'openai',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
+    }
+    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(detail)
+    const cloneSource: AccountCloneContext = {
+      id: 'account-clone-base-url-hint',
+      configRevision: 2,
+      providerCode: 'volcengine',
+      providerProtocolProfileId: 'volcengine_ark',
+      protocolCode: 'openai',
+      protocolVersion: 'v1',
+      protocolFamily: 'openai',
+      connectionPresetCode: 'volcengine_ark',
+      name: '克隆来源账户',
+      status: 'active',
+      credentialOptions: { base_url: 'https://ark.cn-beijing.volces.com/api/v3' },
+      concurrencyLimit: 1,
+      rpmLimit: 0,
+      priority: 0,
+      superPriorityEnabled: false,
+      fallbackEnabled: false,
+      clientCompatibility: 'openai_standard',
+      supportedModels: [{ model: 'doubao-seedance', matchMode: 'exact' }],
+      tags: [],
+      healthCheckModel: 'doubao-seedance',
+      healthCheckEndpointMode: 'video_create',
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false
+    }
+    const cloneSpy = vi.spyOn(api.myAccounts, 'cloneContext').mockResolvedValue(cloneSource)
+    const { ctx, unmount } = mountDomainForm('video')
+    // 厂商原生间手填 URL 切换才产生保留提示；先落到厂商协议再手改地址。
+    const armKeptBaseUrlHint = async () => {
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      ctx.form.baseUrl = 'https://custom-relay.example/v3'
+      ctx.selectDomainProtocol('qwen_wanx')
+      await flushTicks()
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(true)
+    }
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      await armKeptBaseUrlHint()
+      await ctx.openCreate()
+      await flushTicks()
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+      await armKeptBaseUrlHint()
+      await ctx.openEdit(accountListRow({ id: detail.id, providerCode: 'volcengine' }))
+      await flushTicks()
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+      await ctx.openCreate()
+      await flushTicks()
+      await armKeptBaseUrlHint()
+      await ctx.openClone(accountListRow({ id: cloneSource.id, providerCode: 'volcengine' }))
+      await flushTicks()
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+    } finally {
+      unmount()
+      detailSpy.mockRestore()
+      cloneSpy.mockRestore()
+    }
+  })
+
+  it('手填 URL 三规则：通用↔厂商重置；厂商↔厂商保留并提示；未手填随新档案预填', async () => {
+    const { ctx, unmount } = mountDomainForm('video')
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      // 通用中转手填 → 厂商原生：重置为新档案默认。
+      ctx.form.baseUrl = 'https://relay.example'
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+      // 厂商原生手填 → 厂商原生：保留并提示；用户改动后提示消失。
+      ctx.form.baseUrl = 'https://custom-relay.example/v3'
+      ctx.selectDomainProtocol('qwen_wanx')
+      await flushTicks()
+      expect(ctx.form.baseUrl).toBe('https://custom-relay.example/v3')
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(true)
+      ctx.form.baseUrl = 'https://edited.example/v3'
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+      ctx.form.baseUrl = 'https://custom-relay.example/v3'
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(true)
+      // 未手填（等于当前档案默认）→ 随新档案预填并清空提示。
+      ctx.form.baseUrl = 'https://dashscope.aliyuncs.com'
+      ctx.selectDomainProtocol('volcengine_seedance')
+      await flushTicks()
+      expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+      ctx.selectDomainProtocol('qwen_wanx')
+      await flushTicks()
+      expect(ctx.form.baseUrl).toBe('https://dashscope.aliyuncs.com')
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+      // 厂商原生手填 → 通用中转：重置为通用中转站点根（空）。
+      ctx.form.baseUrl = 'https://custom-relay.example/v3'
+      ctx.selectDomainProtocol('openai_videos')
+      await flushTicks()
+      expect(ctx.form.providerCode).toBe('generic')
+      expect(ctx.form.baseUrl).toBe('')
+      expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('语音应用 Token 仅在火山引擎音频协议保留，切走清空', async () => {
+    const { ctx, unmount } = mountDomainForm('audio')
+    try {
+      await ctx.openCreate()
+      await flushTicks()
+      ctx.form.speechToken = 'speech-token'
+      ctx.form.speechAppId = 'speech-app'
+      ctx.selectDomainProtocol('volcengine_speech')
+      await flushTicks()
+      expect(ctx.form.providerCode).toBe('volcengine')
+      expect(ctx.form.speechToken).toBe('speech-token')
+      expect(ctx.form.speechAppId).toBe('speech-app')
+      ctx.selectDomainProtocol('qwen_audio')
+      await flushTicks()
+      expect(ctx.form.providerCode).toBe('qwen')
+      expect(ctx.form.speechToken).toBe('')
+      expect(ctx.form.speechAppId).toBe('')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('编辑态协议锁定：下拉禁用且 selectDomainProtocol 不改写表单', async () => {
+    const detail: AccountEditBasicDetail = {
+      ...createdAccountDetail,
+      providerCode: 'volcengine',
+      providerProtocolProfileId: 'volcengine_ark',
+      connectionPresetCode: 'volcengine_ark',
+      protocolFamily: 'openai',
+      baseUrl: 'https://ark.cn-beijing.volces.com/api/v3'
+    }
+    const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(detail)
+    const { ctx, unmount } = mountDomainForm('video')
+    try {
+      await ctx.openEdit(accountListRow({ id: detail.id, providerCode: 'volcengine' }))
+      await flushTicks()
+      // 编辑态域由弹窗 D3 watch 注入（harness 只模拟新建态重放），这里手动镜像。
+      ctx.form.capabilityDomain = 'video'
+      expect(ctx.domainProtocolLocked.value).toBe(true)
+      expect(ctx.currentDomainProtocolCode.value).toBe('volcengine_seedance')
+      ctx.selectDomainProtocol('qwen_wanx')
+      await flushTicks()
+      expect(ctx.form.providerCode).toBe('volcengine')
+      expect(ctx.form.providerProtocolProfileId).toBe('volcengine_ark')
+      expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+    } finally {
+      unmount()
+      detailSpy.mockRestore()
     }
   })
 })

@@ -448,6 +448,27 @@ describe('账户协议创建载荷（protocols / testProtocol）', () => {
     expect(payload).not.toHaveProperty('protocolFace')
   })
 
+  it('五域厂商原生协议：载荷发 providerCode / protocolFamily / baseUrl / capabilityDomain', () => {
+    const form = defaultAccountForm('volcengine', 'openai', providers, 'volcengine_ark')
+    form.capabilityDomain = 'video'
+    form.name = '火山方舟视频账户'
+    form.groupId = 'group-native-domain'
+    form.apiKey = 'sk-native-domain'
+    form.apiKeys = ['sk-native-domain']
+    form.baseUrl = 'https://ark.cn-beijing.volces.com/api/v3'
+    form.supportedModels = supportedModels('doubao-seedance-2-0-260128')
+    const payload = buildAccountSavePayload({
+      accounts: [], form, errorPolicyRules: [], responseInspectionRules: [], providers
+    })
+    expect(payload.providerCode).toBe('volcengine')
+    expect(payload.protocolFamily).toBe('openai')
+    expect(payload.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+    expect(payload.capabilityDomain).toBe('video')
+    expect(payload).not.toHaveProperty('protocols')
+    expect(payload).not.toHaveProperty('testProtocol')
+    expect(payload).not.toHaveProperty('protocolFace')
+  })
+
   it('编辑 payload 携带协议键，PATCH delta 仅在协议实际变化时携带', () => {
     const baselineForm = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions'], 'chat_completions')
     const unchangedForm = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions'], 'chat_completions')

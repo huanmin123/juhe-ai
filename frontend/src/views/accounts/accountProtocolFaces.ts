@@ -1,21 +1,25 @@
 import type {
   AccountProtocolFamily,
   AccountSupportedEndpointMode,
+  ProviderDefinition,
   ProviderProtocolFaceDefinition,
   ProviderProtocolProfileDefinition
 } from '@/types/domain'
+
+import { GENERIC_VENDOR_CODE, normalizeProviderToken } from '@/shared/providerProtocol'
 
 import { ACCOUNT_CAPABILITY_DOMAIN_LABELS, type AccountCapabilityDomain } from './accountCapabilityDomains'
 import { endpointModesForProfile } from './accountProviderCapabilities'
 
 // 账户协议唯一文案层（2026-11-30 账户协议面选择改造，2026-12-01 单协议化）：
 // - 协议名固定为全名 Chat Completions / Responses / Messages / Gemini GenerateContent；
-//   五域静态显示能力域中文名，不把 OpenAI / Anthropic / Gemini / 媒体当协议名；
+//   五域「协议」是该能力域的上游协议（2026-12-02 五域协议选择），不再显示域中文名；
 // - 一个账户恰好一个协议：选项 = 档案声明面逐项，没有「全部」组合项也没有
 //   「仅」前缀；账户行的 protocolFace 是身份文案的唯一来源，缺值即「协议未知」；
 // - 选项派生与身份文案都收口在本文件，组件不各自拼字面量；
 // - 档案声明面只读 connector-options 投影（profile.protocolFaces），本文件不维护
-//   preset → 面的第二份清单。
+//   preset → 面的第二份清单；五域协议候选同理只来自 connector-options 投影
+//   （profile.domainProtocols），本文件不维护 preset → 协议的第二份清单。
 
 export type AccountProtocolFace = ProviderProtocolFaceDefinition
 
@@ -176,6 +180,105 @@ export function accountChatProtocolFaceOptions(input: {
   return CHAT_PROTOCOL_FACE_ORDER
     .filter((code) => byCode.has(code))
     .map((code) => ({ value: code, label: accountProtocolFaceLabel(byCode.get(code)!) }))
+}
+
+export interface AccountDomainProtocolOption {
+  /** 下拉值 = 协议 code。 */
+  value: string
+  label: string
+  providerCode: string
+  /** 代表档案 id（五域协议切换时写入表单档案身份）。 */
+  providerProtocolProfileId: string
+  presetCode: string
+  protocolFamily: AccountProtocolFamily
+  enabled: boolean
+}
+
+/** 档案在指定五域解析出的上游协议 code（chat 域或档案无登记时 undefined）。 */
+export function accountDomainProtocolCode(
+  profile: ProviderProtocolProfileDefinition | undefined,
+  domain: AccountCapabilityDomain
+): string | undefined {
+  if (domain === 'chat') return undefined
+  const code = profile?.domainProtocols?.[domain]?.code?.trim()
+  return code || undefined
+}
+
+/**
+ * 五域协议候选（2026-12-02 五域协议选择）：
+ * - 候选只来自 connector-options 投影（档案 domainProtocols），本文件不维护
+ *   preset → 协议的第二份清单；
+ * - 按协议 code 归组，只有存在启用档案的协议才入选；
+ * - 代表档案：启用档案中 vendorCode === 'generic' 优先，否则取 providers
+ *   遍历顺序中首个启用档案；
+ * - 顺序：「通用中转（OpenAI 兼容）」代表固定首位，其余按首次出现顺序；
+ * - chat 域返回空数组。
+ */
+export function accountDomainProtocolOptions(
+  providers: readonly ProviderDefinition[],
+  domain: AccountCapabilityDomain
+): AccountDomainProtocolOption[] {
+  if (domain === 'chat') return []
+  const groups = new Map<string, DomainProtocolGroup>()
+  let order = 0
+  for (const provider of providers) {
+    for (const profile of provider.protocolProfiles ?? []) {
+      order += 1
+      if (!profile.enabled) continue
+      const protocol = profile.domainProtocols?.[domain]
+      const code = protocol?.code?.trim()
+      if (!code) continue
+      const candidate: DomainProtocolCandidate = {
+        providerCode: profile.providerCode || provider.code,
+        vendorCode: normalizeProviderToken(profile.providerCode || provider.code),
+        profile
+      }
+      const group = groups.get(code)
+      if (group) {
+        group.candidates.push(candidate)
+        continue
+      }
+      groups.set(code, {
+        code,
+        firstIndex: order,
+        candidates: [candidate]
+      })
+    }
+  }
+  const entries = [...groups.values()].map((group) => ({
+    group,
+    representative: group.candidates.find((candidate) => candidate.vendorCode === GENERIC_VENDOR_CODE)
+      ?? group.candidates[0]
+  }))
+  entries.sort((left, right) => {
+    const leftGeneric = left.representative.vendorCode === GENERIC_VENDOR_CODE
+    const rightGeneric = right.representative.vendorCode === GENERIC_VENDOR_CODE
+    if (leftGeneric !== rightGeneric) return leftGeneric ? -1 : 1
+    return left.group.firstIndex - right.group.firstIndex
+  })
+  return entries.map(({ group, representative }) => ({
+    value: group.code,
+    label: representative.profile.domainProtocols?.[domain]?.label?.trim() || group.code,
+    providerCode: representative.providerCode,
+    providerProtocolProfileId: representative.profile.id,
+    presetCode: representative.profile.presetCode || representative.profile.id,
+    protocolFamily: representative.profile.protocolFamily,
+    enabled: true
+  }))
+}
+
+interface DomainProtocolCandidate {
+  /** 供应商实际 code（写回 form.providerCode，用于 provider 查表）。 */
+  providerCode: string
+  /** 归一化 vendor 标记（仅用于 generic 优先判定）。 */
+  vendorCode: string
+  profile: ProviderProtocolProfileDefinition
+}
+
+interface DomainProtocolGroup {
+  code: string
+  firstIndex: number
+  candidates: DomainProtocolCandidate[]
 }
 
 /** 测试协议的默认检查形态（与后端 chatTestProtocolHealthCheckMode 同源）：
