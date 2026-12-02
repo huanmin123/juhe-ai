@@ -189,6 +189,54 @@ func TestEnqueueTombstoneOutboxTx(t *testing.T) {
 	}
 }
 
+// TestPhysicallyDeleteStatementOrderPostgres：T289 回归（录制驱动）——
+// 物理清理必须先解除账户的检查模型引用，再按入口映射 → 支持模型 → 标签绑定
+// 的顺序删除子表，且不得再引用已退役的 account_model_mappings。
+func TestPhysicallyDeleteStatementOrderPostgres(t *testing.T) {
+	rec := newPGRecorder()
+	store := &DeletedAccountStore{Business: openRecorderPG(rec)}
+	result, err := store.physicallyDelete(context.Background(), "acc-root", &cleanupTarget{AccountIDs: []string{"acc-root"}})
+	if err != nil {
+		t.Fatalf("physicallyDelete: %v", err)
+	}
+	if result.Accounts != 1 {
+		t.Fatalf("Accounts = %d, 期望 1", result.Accounts)
+	}
+	statements := rec.all()
+	wantSequence := []string{
+		"DELETE FROM juhe_business.group_accounts",
+		"UPDATE juhe_business.accounts SET health_check_supported_model_id = NULL",
+		"DELETE FROM juhe_business.account_entry_mappings",
+		"DELETE FROM juhe_business.account_supported_models",
+		"DELETE FROM juhe_business.account_tag_bindings",
+		"DELETE FROM juhe_business.account_api_key_runtime_states",
+		"DELETE FROM juhe_business.accounts WHERE id",
+	}
+	cursor := 0
+	for _, want := range wantSequence {
+		found := -1
+		for i := cursor; i < len(statements); i++ {
+			if strings.Contains(statements[i].query, want) {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
+			queries := make([]string, 0, len(statements))
+			for _, statement := range statements {
+				queries = append(queries, statement.query)
+			}
+			t.Fatalf("语句顺序缺失（自 %d 起）：%q\n%s", cursor, want, strings.Join(queries, "\n"))
+		}
+		cursor = found + 1
+	}
+	for _, statement := range statements {
+		if strings.Contains(statement.query, "account_model_mappings") {
+			t.Fatalf("已退役表 account_model_mappings 不应再出现：%s", statement.query)
+		}
+	}
+}
+
 // TestHasRelatedRecordDataDispatch：PG 模式分派 PG 检查；两个账户 ID 全空时
 // 的批量检查链（录制驱动无 SQL 校验，覆盖语句家族）。
 func TestHasRelatedRecordDataDispatch(t *testing.T) {

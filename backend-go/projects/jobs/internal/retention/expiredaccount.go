@@ -75,6 +75,13 @@ func (j *ExpiredDeletedAccountJob) run(ctx context.Context) error {
 			)
 		}
 	}
+	if summary.Failed > 0 {
+		j.logger().Error("逻辑删除 AI 账户物理清理存在失败目标，这些账户本轮未被物理删除",
+			"event", "background_expired_deleted_account_cleanup_target_failed",
+			"attempted", summary.Attempted,
+			"failed", summary.Failed,
+			"lastTargetError", summary.LastTargetError)
+	}
 	if summary.Attempted > 0 || summary.OrphanedAuthorizationInstances > 0 {
 		j.logger().Info("逻辑删除 AI 账户物理清理与孤儿授权实例扫尾完成",
 			append([]any{"event", "background_expired_deleted_account_cleanup_completed"}, summary.Values()...)...)

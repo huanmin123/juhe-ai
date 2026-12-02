@@ -123,6 +123,8 @@ type ExpiredDeletedAccountSummary struct {
 	PhysicallyDeletedGrants         int64
 	PhysicallyDeletedGroupBindings  int64
 	RecordCleanupTargets            []ExpiredDeletedAccountTarget
+	// LastTargetError 是最近一个失败目标的诊断信息（仅 Failed > 0 时有意义）。
+	LastTargetError string
 }
 
 // DbService mirrors the background worker DB service operations used by the

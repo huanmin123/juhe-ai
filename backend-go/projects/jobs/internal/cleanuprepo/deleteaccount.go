@@ -78,6 +78,8 @@ func (s *DeletedAccountStore) table(name string) string {
 
 // CleanupExpired 照 cleanupExpiredLogicallyDeletedAccounts / Async。
 func (s *DeletedAccountStore) CleanupExpired(ctx context.Context) (*retention.ExpiredDeletedAccountSummary, error) {
+	// 清空上一轮失败诊断，摘要只反映本轮。
+	s.LastTargetError = ""
 	now := s.now()
 	cutoff := now.UTC().AddDate(0, -DeletedAccountPhysicalCleanupRetentionMonths, 0)
 	cutoffDeletedAt := ISOOf(cutoff)
@@ -135,6 +137,7 @@ func (s *DeletedAccountStore) CleanupExpired(ctx context.Context) (*retention.Ex
 	}
 	summary.DeletedRows = summary.PhysicallyDeletedAccounts + summary.PhysicallyDeletedAuthorizations +
 		summary.PhysicallyDeletedGrants + summary.PhysicallyDeletedGroupBindings
+	summary.LastTargetError = s.LastTargetError
 	return summary, nil
 }
 
@@ -500,7 +503,13 @@ func (s *DeletedAccountStore) physicallyDelete(ctx context.Context, rootAccountI
 			return result, err
 		}
 		result.GroupBindings += affected
-		for _, table := range []string{"account_supported_models", "account_model_mappings", "account_tag_bindings"} {
+		// 检查模型引用没有级联外键，必须先解除引用再删子表。
+		if _, err = exec(fmt.Sprintf(`UPDATE %s SET health_check_supported_model_id = NULL WHERE id IN (%s)`, s.table("accounts"), s.Business.BindIn(len(chunk))), args...); err != nil {
+			return result, err
+		}
+		// 入口映射先于支持模型（target_supported_model_id 无级联外键）；
+		// 旧的模型映射表已退役，由入口映射表取代。
+		for _, table := range []string{"account_entry_mappings", "account_supported_models", "account_tag_bindings"} {
 			if _, err = exec(fmt.Sprintf(`DELETE FROM %s WHERE account_id IN (%s)`, s.table(table), s.Business.BindIn(len(chunk))), args...); err != nil {
 				return result, err
 			}

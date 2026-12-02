@@ -3,6 +3,7 @@ package retention
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,9 @@ func TestExpiredDeletedAccountEnqueueTargets(t *testing.T) {
 		wantJobs       int
 		wantWarn       bool
 		wantSummaryLog bool
+		// wantTargetFailedLog 断言失败目标 ERROR 日志（T289）：失败数 > 0 时
+		// 汇总必须带最近失败目标的诊断信息。
+		wantTargetFailedLog bool
 	}{
 		{
 			name: "targets enqueue and summary logs",
@@ -79,6 +83,18 @@ func TestExpiredDeletedAccountEnqueueTargets(t *testing.T) {
 			summary:        &ExpiredDeletedAccountSummary{OrphanedAuthorizationInstances: 3},
 			wantJobs:       0,
 			wantSummaryLog: true,
+		},
+		{
+			name: "failed targets log error with last target error",
+			summary: &ExpiredDeletedAccountSummary{
+				Attempted:       3,
+				Completed:       1,
+				Failed:          2,
+				LastTargetError: "physicallyDelete acc-9: boom",
+			},
+			wantJobs:            0,
+			wantSummaryLog:      true,
+			wantTargetFailedLog: true,
 		},
 	}
 	for _, tt := range tests {
@@ -119,6 +135,22 @@ func TestExpiredDeletedAccountEnqueueTargets(t *testing.T) {
 					"background_expired_deleted_account_cleanup_completed",
 					"逻辑删除 AI 账户物理清理与孤儿授权实例扫尾完成",
 				)
+			}
+			if tt.wantTargetFailedLog {
+				assertLogContains(t, buffer,
+					"background_expired_deleted_account_cleanup_target_failed",
+					"逻辑删除 AI 账户物理清理存在失败目标，这些账户本轮未被物理删除",
+					"acc-9",
+					`"level":"ERROR"`,
+					`"failed":2`,
+					`"attempted":3`,
+				)
+			}
+			// 反向断言：本轮无失败目标时不得输出失败 ERROR（防止跨轮残留或
+			// 无条件打点）。
+			if tt.summary != nil && tt.summary.Failed == 0 &&
+				strings.Contains(buffer.String(), "background_expired_deleted_account_cleanup_target_failed") {
+				t.Fatalf("Failed=0 不应输出失败目标 ERROR 日志:\n%s", buffer.String())
 			}
 			if !tt.wantWarn && !tt.wantSummaryLog && buffer.String() != "" {
 				t.Fatalf("silent run must not log:\n%s", buffer.String())
