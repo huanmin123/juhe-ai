@@ -148,8 +148,8 @@ export function validateAccountSaveForm(input: {
     const protocols = normalizedAccountProtocols(form)
     if (!protocols.length) return '请选择至少一个支持协议'
     const testProtocol = form.testProtocol.trim().toLowerCase()
-    if (!testProtocol) return '请选择测试协议'
-    if (!protocols.includes(testProtocol)) return '测试协议必须属于支持协议'
+    if (!testProtocol) return '请选择检查协议'
+    if (!protocols.includes(testProtocol)) return '检查协议必须属于支持协议'
   }
   if (!form.providerProtocolProfileId) {
     return editingId

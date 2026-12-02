@@ -74,25 +74,28 @@ assert.deepEqual(
 
 // OAuth 退场后，请求形态由 registry 自动派生：表单不再提供检查协议选择，
 // 创建/编辑载荷也不再提交 healthCheckEndpointMode / healthCheckConnectionPresetCode。
-// 2026-12-02 多协议：协议字段改为「支持协议多选 + 测试协议单选」，检查形态
-// 默认跟随测试协议（Gemini → generate_content_json，其余 → 面对应 SSE）。
+// 2026-12-02 多协议：支持协议独占一行位于支持模型下方，检查协议（原「测试
+// 协议」）位于检查模型右侧；检查形态默认跟随检查协议（Gemini →
+// generate_content_json，其余 → 面对应 SSE）。
 const healthCheckFieldSource = readFileSync(
   new URL('../../views/accounts/AccountHealthCheckModelField.vue', import.meta.url),
   'utf8'
 )
 assert.doesNotMatch(healthCheckFieldSource, /healthCheckEndpointMode|accountTestEndpointModesForModel|imageOnlyModel/, '检查模型字段不得再提供检查协议选择或只读形态分支')
-assert.doesNotMatch(healthCheckFieldSource, /检查协议|请求形态/, '检查模型字段不得再展示检查协议/请求形态文案')
+assert.doesNotMatch(healthCheckFieldSource, /检查协议|请求形态|自动推荐/, '检查模型字段不得再展示检查协议/请求形态/自动推荐文案')
 // 2026-11-30 协议面选择：两列网格从检查模型字段上移到凭据段，检查模型字段只保留
-// 自身 a-form-item；协议字段占网格右列，连接测试账户回退为 Base URL 上方全宽行。
+// 自身 a-form-item；检查协议字段占网格右列，支持协议独占一行，连接测试账户回退
+// 为 Base URL 上方全宽行。
 assert.doesNotMatch(healthCheckFieldSource, /health-check-config-grid/, '检查模型字段不得再自带两列网格容器（已上移到 AccountApiKeySection）')
 const apiKeySectionSource = readFileSync(
   new URL('../../views/accounts/AccountApiKeySection.vue', import.meta.url),
   'utf8'
 )
-assert.match(apiKeySectionSource, /<div v-if="!connectionTest" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountProtocolField/, '凭据段两列网格必须承载检查模型与协议字段')
-assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest"/, '连接测试账户必须在网格外回退为独立协议行')
+assert.match(apiKeySectionSource, /<div v-if="!connectionTest" class="health-check-config-grid">[\s\S]*?<AccountHealthCheckModelField[\s\S]*?<AccountCheckProtocolField/, '凭据段两列网格必须承载检查模型与检查协议字段')
+assert.match(apiKeySectionSource, /<\/a-form-item>\s*<!-- 支持协议独占一行[\s\S]*?<AccountProtocolField\s+v-if="!connectionTest"[\s\S]*?<div v-if="!connectionTest" class="health-check-config-grid">/, '支持协议必须独占一行位于支持模型下方、检查模型网格上方')
+assert.match(apiKeySectionSource, /<AccountProtocolField\s+v-if="connectionTest"[\s\S]*?<AccountCheckProtocolField\s+v-if="connectionTest"/, '连接测试账户必须在网格外依次回退支持协议与检查协议行')
 assert.match(apiKeySectionSource, /@update-protocols="\$emit\('update-protocols', \$event\)"/, '支持协议变更事件必须从凭据段上抛')
-assert.match(apiKeySectionSource, /@update-test-protocol="\$emit\('update-test-protocol', \$event\)"/, '测试协议变更事件必须从凭据段上抛')
+assert.match(apiKeySectionSource, /@update-test-protocol="\$emit\('update-test-protocol', \$event\)"/, '检查协议变更事件必须从凭据段上抛')
 assert.match(apiKeySectionSource, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/, '两列网格保持既有两列布局')
 assert.match(apiKeySectionSource, /@media \(max-width: 768px\)[\s\S]*?\.health-check-config-grid[\s\S]*?grid-template-columns: minmax\(0, 1fr\)/, '移动端沿用既有 ≤768px 单列断点（不新增断点）')
 

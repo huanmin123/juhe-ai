@@ -3,7 +3,6 @@
     <template #label>
       <span class="check-model-label">
         <span>检查模型</span>
-        <span v-if="autoHintText" class="check-model-auto-hint">{{ autoHintText }}</span>
         <a-tooltip :title="checkModelTooltip">
           <QuestionCircleOutlined class="check-model-help" />
         </a-tooltip>
@@ -15,7 +14,7 @@
       :loading="modelsLoading"
       option-filter-prop="label"
       :options="options"
-      placeholder="同步上游模型后自动推荐"
+      placeholder="从支持模型中选择检查模型"
       show-search
     />
   </a-form-item>
@@ -30,7 +29,6 @@ import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { exactSupportedModelNames } from './accountSupportedModels'
 
 const props = defineProps<{
-  editing: boolean
   form: AccountFormModel
   modelOptions: AccountModelSelectOption[]
   modelsLoading: boolean
@@ -38,8 +36,7 @@ const props = defineProps<{
   protocolVersion?: string
 }>()
 
-const checkModelTooltip = '推荐由上游目录自动选择；可手动调整。后台激活检查、周期健康检查和恢复探测使用该模型。'
-const autoHintText = computed(() => (props.editing ? '' : '自动推荐'))
+const checkModelTooltip = '从支持模型的精确匹配项中选择；后台激活检查、周期健康检查、恢复探测与人工测试使用该模型。'
 
 const options = computed(() => {
   const labels = new Map(props.modelOptions.map((option) => [option.value, option.label]))
@@ -58,12 +55,6 @@ const options = computed(() => {
   align-items: center;
   gap: 4px;
   min-width: 0;
-}
-
-.check-model-auto-hint {
-  color: var(--juhe-faint);
-  font-size: 11px;
-  font-weight: 400;
 }
 
 .check-model-help {

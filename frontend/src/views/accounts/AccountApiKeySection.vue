@@ -127,6 +127,11 @@
       :form="form"
       :face-options="faceOptions"
       @update-protocols="$emit('update-protocols', $event)"
+    />
+    <AccountCheckProtocolField
+      v-if="connectionTest"
+      :form="form"
+      :face-options="faceOptions"
       @update-test-protocol="$emit('update-test-protocol', $event)"
     />
     <a-form-item required>
@@ -203,19 +208,24 @@
         当前能力域暂无可用目录模型，可直接输入上游模型名
       </div>
     </a-form-item>
+    <!-- 支持协议独占一行，位于支持模型下方；检查协议随检查模型进入下方两列网格。 -->
+    <AccountProtocolField
+      v-if="!connectionTest"
+      :form="form"
+      :face-options="faceOptions"
+      @update-protocols="$emit('update-protocols', $event)"
+    />
     <div v-if="!connectionTest" class="health-check-config-grid">
       <AccountHealthCheckModelField
-        :editing="editing"
         :form="form"
         :model-options="modelOptions"
         :models-loading="modelsLoading"
         :protocol-code="protocolCode"
         :protocol-version="protocolVersion"
       />
-      <AccountProtocolField
+      <AccountCheckProtocolField
         :form="form"
         :face-options="faceOptions"
-        @update-protocols="$emit('update-protocols', $event)"
         @update-test-protocol="$emit('update-test-protocol', $event)"
       />
     </div>
@@ -234,6 +244,7 @@ import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { normalizedAccountApiKeys } from './accountCredentials'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
 import AccountHealthCheckModelField from './AccountHealthCheckModelField.vue'
+import AccountCheckProtocolField from './AccountCheckProtocolField.vue'
 import AccountNameField from './AccountNameField.vue'
 import AccountProtocolField from './AccountProtocolField.vue'
 import type { AccountChatProtocolFaceOption } from './accountProtocolFaces'

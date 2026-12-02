@@ -419,7 +419,7 @@ describe('账户协议创建载荷（protocols / testProtocol）', () => {
     })).toBe('请选择至少一个支持协议')
   })
 
-  it('测试协议不属于支持协议时保存校验拦截', () => {
+  it('检查协议不属于支持协议时保存校验拦截', () => {
     const form = protocolSelectionForm('gpt', 'gpt_openai_v1', ['chat_completions'], 'responses')
     expect(validateAccountSaveForm({
       form,
@@ -427,7 +427,7 @@ describe('账户协议创建载荷（protocols / testProtocol）', () => {
       errorPolicyRules: [],
       responseInspectionRules: [],
       providers
-    })).toBe('测试协议必须属于支持协议')
+    })).toBe('检查协议必须属于支持协议')
   })
 
   it('非 chat 域不提交 protocols / testProtocol', () => {

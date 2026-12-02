@@ -319,7 +319,7 @@ describe('AccountEditModal.vue 统一三步向导（源码级）', () => {
     expect(templateSource).not.toContain('<AccountFormSelector')
     expect(templateSource).not.toContain('wizardProviders')
     expect(templateSource).toContain('<AccountApiKeySection')
-    // 支持协议 / 测试协议字段位于凭据段（检查模型右侧/Base URL 上方）。
+    // 支持协议 / 检查协议字段位于凭据段（支持协议独占一行、检查协议在检查模型右侧/Base URL 上方）。
     expect(templateSource).toContain(':face-options="protocolFaceOptions"')
     expect(templateSource).toContain(':selected-protocol-profile="selectedProtocolProfile"')
   })
