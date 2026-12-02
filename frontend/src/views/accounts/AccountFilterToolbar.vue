@@ -30,6 +30,17 @@
             @search="emit('system-account-search', $event)"
           />
         </a-form-item>
+        <a-form-item label="供应商">
+          <ProviderSelect
+            :value="filters.providerCode || 'all'"
+            :providers="providers"
+            :loading="providerOptionsLoading"
+            include-all
+            placeholder="全部供应商"
+            @update:value="handleProviderUpdate"
+            @dropdown-visible-change="emit('provider-dropdown', $event)"
+          />
+        </a-form-item>
         <a-form-item label="分组">
           <GroupSelect
             :value="filters.groupId || undefined"
@@ -92,6 +103,18 @@
       <a-button type="primary" @click="emit('create')">添加账户</a-button>
     </template>
     <template #filters>
+      <label class="mobile-filter-field">
+        <span>供应商</span>
+        <ProviderSelect
+          :value="filters.providerCode || 'all'"
+          :providers="providers"
+          :loading="providerOptionsLoading"
+          include-all
+          placeholder="全部供应商"
+          @update:value="handleProviderUpdate"
+          @dropdown-visible-change="emit('provider-dropdown', $event)"
+        />
+      </label>
       <label class="mobile-filter-field">
         <span>分组</span>
         <GroupSelect
@@ -162,11 +185,12 @@ import { DownloadOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
 import GroupSelect from '@/components/GroupSelect.vue'
+import ProviderSelect from '@/components/ProviderSelect.vue'
 import ResponsiveListToolbar from '@/components/ResponsiveListToolbar.vue'
 import SystemPrincipalSelect from '@/components/SystemPrincipalSelect.vue'
 import type { GroupSelection } from '@/shared/groupLabelCache'
 import type { PrincipalSelection } from '@/shared/principalLabelCache'
-import type { AccountTagSummary, GroupOptionSummary, SystemAccountPrincipalSummary } from '@/types/domain'
+import type { AccountTagSummary, GroupOptionSummary, ProviderDefinition, SystemAccountPrincipalSummary } from '@/types/domain'
 import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import type { AccountFilters, AccountStatusFilterValue } from './accountFormTypes'
 import { isAccountStatusFilterValue } from './accountListFilters'
@@ -185,6 +209,8 @@ const props = defineProps<{
   groupOptions: GroupOptionSummary[]
   groupOptionsLoading?: boolean
   isManagementView: boolean
+  providers: ProviderDefinition[]
+  providerOptionsLoading?: boolean
   refreshLoading: boolean
   allLoadedSelected?: boolean
   selectedCount?: number
@@ -204,6 +230,7 @@ const emit = defineEmits<{
   (event: 'group-dropdown', open: boolean): void
   (event: 'group-search', value: string): void
   (event: 'import'): void
+  (event: 'provider-dropdown', open: boolean): void
   (event: 'refresh'): void
   (event: 'reset'): void
   (event: 'search'): void
@@ -214,6 +241,7 @@ const emit = defineEmits<{
   (event: 'update:groupId', value: string): void
   (event: 'update:groupSelection', value?: GroupSelection): void
   (event: 'update:keyword', value: string): void
+  (event: 'update:providerCode', value: string): void
   (event: 'update:status', value: AccountStatusFilterValue[]): void
   (event: 'update:systemAccountId', value: string): void
   (event: 'update:systemAccountSelection', value?: PrincipalSelection): void
@@ -231,11 +259,16 @@ const tagSelectOptions = computed(() => props.tagOptions.map((tag) => ({
 })))
 const tagFilterPlaceholder = computed(() => props.tagFilterDisabled ? '请先选择系统账户' : '全部标签')
 const advancedFilterCount = computed(() => [
+  Boolean(props.filters.providerCode && props.filters.providerCode !== 'all'),
   props.filters.status.length > 0,
   Boolean(props.filters.groupId),
   props.filters.tagIds.length > 0,
   props.isManagementView && props.filters.systemAccountId !== allSystemAccountsValue
 ].filter(Boolean).length)
+
+function handleProviderUpdate(value: SelectValue) {
+  emit('update:providerCode', typeof value === 'string' ? value : 'all')
+}
 
 function handleGroupUpdate(value: SelectValue) {
   emit('update:groupId', typeof value === 'string' ? value : '')

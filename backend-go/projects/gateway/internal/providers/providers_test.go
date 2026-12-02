@@ -684,6 +684,34 @@ func TestProvidersOptionsAndDefinitions(t *testing.T) {
 	}
 }
 
+// TestProvidersOptionsIncludesGenericVendor 锁定 2026-12-02 走查裁决：revision
+// 42 起 generic（通用中转）是 vendors 正式启用厂商行，GET /providers/options
+// 不再显式排除它——账户列表「供应商」筛选的选项来源依赖该行。
+func TestProvidersOptionsIncludesGenericVendor(t *testing.T) {
+	env := newTestEnv(t)
+	env.seedCatalog(t)
+	const now = "2026-01-01T00:00:00.000Z"
+	env.exec(t, `INSERT INTO vendors (id, code, name, description, enabled, created_at, updated_at)
+		VALUES ('prov-generic', 'generic', '通用中转', NULL, 1, ?, ?)`, now, now)
+	env.login(t, "user1", "user-pass", "user")
+
+	code, options := env.do(t, http.MethodGet, "/__aisys__/api/providers/options", "")
+	if code != http.StatusOK {
+		t.Fatalf("options: %d %v", code, options)
+	}
+	optionRows := dataArray(t, options)
+	if len(optionRows) != 3 {
+		t.Fatalf("generic vendor must ship with enabled options: %v", optionRows)
+	}
+	codes := map[string]bool{}
+	for _, row := range optionRows {
+		codes[row.(map[string]any)["code"].(string)] = true
+	}
+	if !codes["generic"] || !codes["gpt"] || !codes["gemini"] {
+		t.Fatalf("enabled vendor codes missing: %v", optionRows)
+	}
+}
+
 // TestProvidersDetailByCode covers GET /{code}: code-only lookup, the
 // disabled-provider 404 fork gated by viewScope=admin and the preference
 // overlay.

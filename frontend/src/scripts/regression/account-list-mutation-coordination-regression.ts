@@ -88,6 +88,7 @@ assert.deepEqual(
 
 const filters: AccountFilters = {
   keyword: '',
+  providerCode: 'all',
   groupId: '',
   group: undefined,
   tagIds: [],

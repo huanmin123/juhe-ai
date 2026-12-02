@@ -344,11 +344,13 @@ func scanVendorDefinition(scan func(...any) error) (ProviderDefinition, error) {
 }
 
 // ListProviderOptions serves GET /providers/options: enabled vendor rows only.
+// 2026-12-02 revision 42 起 generic（通用中转）是 vendors 表正式启用厂商行，
+// 与十家真实厂商一并返回——账户列表供应商筛选（filter providerCode）依赖它。
 func (s *Store) ListProviderOptions(ctx context.Context) ([]ProviderOption, error) {
 	ctx = ensureCtx(ctx)
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT id, code, name, enabled
 		FROM `+s.table("vendors")+`
-		WHERE enabled = 1 AND code <> '`+contracts.VendorGeneric+`'
+		WHERE enabled = 1
 		ORDER BY name ASC, code ASC LIMIT ?`), maxProviderDefinitions)
 	if err != nil {
 		return nil, err

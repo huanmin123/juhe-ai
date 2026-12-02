@@ -63,7 +63,7 @@ interface AccountOptionsRequest {
 }
 
 const defaultAccountsPageState = (): AccountsPageState => ({
-  filters: { keyword: '', groupId: '', group: undefined, tagIds: [], status: [], systemAccountId: allSystemAccountsValue, systemAccount: undefined },
+  filters: { keyword: '', providerCode: 'all', groupId: '', group: undefined, tagIds: [], status: [], systemAccountId: allSystemAccountsValue, systemAccount: undefined },
   pagination: { current: 1, pageSize: ACCOUNT_PAGE_SIZE },
   sorts: [{ field: 'priority', order: 'asc' }]
 })
@@ -91,6 +91,9 @@ export function useAccountListData(options: UseAccountListDataOptions) {
   const accountOptionsScopeKey = ref('')
   const accountOptionsInFlight = new Map<string, AccountOptionsRequest>()
   let accountOptionsRequestId = 0
+  // 供应商筛选下拉的轻量 options 装载态（2026-12-02 走查裁决恢复筛选）：下拉
+  // 首次展开时经 loadAccountOptions 按需加载，列表首屏不预取。
+  const providerOptionsLoading = ref(false)
   const accountSorts = ref<AccountListSortParam[]>(normalizeAccountTableSortParams(initialPageState.sorts))
   const filters = reactive<AccountFilters>({ ...initialPageState.filters })
   let listRequestController: AbortController | undefined
@@ -246,6 +249,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
 
   function focusCreatedAccount(account: AccountSummary): void {
     filters.keyword = account.name
+    filters.providerCode = 'all'
     filters.groupId = ''
     filters.group = undefined
     filters.tagIds = []
@@ -370,6 +374,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     }
 
     const requestId = ++accountOptionsRequestId
+    providerOptionsLoading.value = true
     const request = (async () => {
       let providerApplied = false
       try {
@@ -423,6 +428,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     })().finally(() => {
       const activeRequest = accountOptionsInFlight.get(scopeKey)
       if (activeRequest?.requestId === requestId) accountOptionsInFlight.delete(scopeKey)
+      if (requestId === accountOptionsRequestId) providerOptionsLoading.value = false
     })
     accountOptionsInFlight.set(scopeKey, { requestId, promise: request })
     return request
@@ -576,6 +582,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
       pageSize: pageState.pageSize,
       domain: capabilityDomain.value,
       keyword: filters.keyword.trim() || undefined,
+      providerCode: filters.providerCode && filters.providerCode !== 'all' ? filters.providerCode : undefined,
       groupId: filters.groupId || undefined,
       tagIds: filters.tagIds,
       status: statusQuery.status
@@ -599,6 +606,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     pageStateCache.clear()
     systemAccounts.value = []
     providers.value = []
+    providerOptionsLoading.value = false
     accountOptionsRequestId += 1
     accountOptionsInFlight.clear()
     accountOptionsLoaded.value = false
@@ -626,6 +634,7 @@ export function useAccountListData(options: UseAccountListDataOptions) {
     loading,
     accounts,
     providers,
+    providerOptionsLoading,
     providerDefinitions,
     providerDefinitionsLoading,
     providerDefinitionsLoaded,

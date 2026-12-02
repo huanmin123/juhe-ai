@@ -27,6 +27,8 @@
       :group-options="filterGroupOptions"
       :group-options-loading="filterGroupOptionsLoading"
       :is-management-view="isManagementView"
+      :providers="providers"
+      :provider-options-loading="providerOptionsLoading"
       :refresh-loading="loading"
       :all-loaded-selected="allLoadedAccountsSelected"
       :selected-count="selectedAccounts.length"
@@ -41,6 +43,7 @@
       @group-dropdown="handleFilterGroupOptionsDropdown"
       @group-search="handleFilterGroupOptionsSearch"
       @import="openImportModal"
+      @provider-dropdown="handleProviderFilterDropdown"
       @refresh="refreshData"
       @reset="resetFilters"
       @search="applyFilters"
@@ -51,6 +54,7 @@
       @update:group-id="filters.groupId = $event"
       @update:group-selection="filters.group = $event"
       @update:keyword="filters.keyword = $event"
+      @update:provider-code="handleProviderFilterChange"
       @update:status="filters.status = $event"
       @update:system-account-id="filters.systemAccountId = $event"
       @update:system-account-selection="filters.systemAccount = $event"
@@ -402,6 +406,7 @@ const {
   loading,
   accounts,
   providers,
+  providerOptionsLoading,
   providerDefinitions,
   connectorCatalogLoading,
   connectorCatalogError,
@@ -422,6 +427,7 @@ const {
   handleSystemAccountOptionsDropdown,
   handleSystemAccountOptionsSearch,
   loadMoreMobileAccounts,
+  loadAccountOptions,
   refreshMobileAccounts: refreshMobileAccountList,
   ensureProviderDefinition,
   loadData: loadAccountListData,
@@ -1266,6 +1272,7 @@ function loadCreateWizardGroupOptions(): void {
   void loadGroupOptions()
 }
 const {
+  handleProviderFilterChange,
   handleSystemAccountFilterChange,
   rememberAccountGroupLabels,
   resetFilters,
@@ -1282,6 +1289,16 @@ const {
   resetFilterGroupOptionsSearch,
   resetGroupOptionsSearch
 })
+
+// 供应商筛选下拉按需装载（2026-12-02 走查裁决恢复筛选）：首次展开下拉才请求
+// 轻量 provider options，列表首屏不预取；loadAccountOptions 自带 scope 去重。
+function handleProviderFilterDropdown(open: boolean): void {
+  if (!open) return
+  void loadAccountOptions(accountScopeParams.value?.systemAccountId).catch((error) => {
+    console.error(error)
+    message.error('加载供应商筛选选项失败')
+  })
+}
 const {
   activeSingleTestTask,
   closeTestModal,

@@ -42,6 +42,13 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
     }
   }
 
+  function handleProviderFilterChange(value: string): void {
+    // 供应商筛选（2026-12-02 走查裁决恢复）：分组实体已无供应商维度，切换时
+    // 不再清空分组选择，直接按新供应商重建服务端分页窗口。
+    options.filters.providerCode = value || 'all'
+    options.applyFilters()
+  }
+
   function resetFilters(): void {
     options.clearSelection()
     options.resetGroupOptionsSearch()
@@ -66,6 +73,7 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
   }
 
   return {
+    handleProviderFilterChange,
     handleSystemAccountFilterChange,
     rememberAccountGroupLabels,
     resetFilters,

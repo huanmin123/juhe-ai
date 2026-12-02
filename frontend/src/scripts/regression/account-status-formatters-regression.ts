@@ -875,6 +875,7 @@ function emptyUsage() {
 function accountFilters(status: AccountStatusFilterValue[]): AccountFilters {
   return {
     keyword: '',
+    providerCode: 'all',
     groupId: '',
     tagIds: [],
     status,

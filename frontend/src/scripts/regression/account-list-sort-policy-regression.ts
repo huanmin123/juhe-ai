@@ -43,6 +43,7 @@ assert.deepEqual(
 assert.deepEqual(
   accountExportFiltersFromState({
     keyword: '',
+    providerCode: 'all',
     groupId: '',
     tagIds: [],
     status: []

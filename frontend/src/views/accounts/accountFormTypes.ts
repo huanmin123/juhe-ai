@@ -113,6 +113,8 @@ export type AccountStatusFilterValue = AccountStatus
 
 export interface AccountFilters {
   keyword: string
+  /** 供应商筛选（2026-12-02 走查裁决恢复）：'all' = 不过滤；经服务端 providerCode 等值条件执行。 */
+  providerCode: string
   groupId: string
   group?: GroupSelection
   tagIds: string[]
