@@ -238,7 +238,7 @@ scrape_configs:
 两条容易踩的边界：
 
 - `juhe_ai_jobs_task_last_success_timestamp_seconds` 在任务首次成功前不存在，且只覆盖“PostgreSQL + 经调度器注册”的任务；从未成功的任务要用 `absent(...)` 或 `juhe_ai_jobs_task_runs_total` 兜底。仓库基线用 postgres_exporter 的 `juhe_app_job_stall`，口径是全历史，不受此限，但必须维护 24h 任务与退役任务的排除清单。
-- `AppJobStalled` 的排除清单里已有 `expired-deleted-account-cleanup`、`upstream-client-version-refresh`（24h 日频）与 `chat-retention-cleanup`（已退役）。新增 24h 任务或退役任务时必须同步，否则会每天约 22h 误报或永久误报。
+- `AppJobStalled` 的排除清单里已有 `expired-deleted-account-cleanup`、`upstream-client-version-refresh`（24h 日频）与已退役的 `chat-retention-cleanup`、`xai-grok-usage-refresh`、`oauth-keepalive-token-refresh`、`openai-oauth-access-token-refresh`（后三个随 2026-11-30 OAuth 账户退场从 jobs 注册表删除，2026-12-03 补入）。新增 24h 任务或退役任务时必须同步，否则会每天约 22h 误报或永久误报；修改后需同步仓库基线、监控机规则文件与 `F:\服务部署\alert-rules\` 权威副本三处。
 
 落地流程：`promtool check rules <file>` → 同步到监控机 `prometheus/rules/` → `curl -X POST http://127.0.0.1:19091/-/reload` → 在 Prometheus/Grafana Alerting 页确认规则加载且无 pending 误报。是否接 Alertmanager、邮件、IM 通知由部署方决定。
 
