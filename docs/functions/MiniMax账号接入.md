@@ -8,7 +8,7 @@
 
 官方接入面（契约 §8 回填依据）：
 
-- 国内平台 `platform.minimax.cn` / 海外平台 `platform.minimax.io`；API host 国内 `api.minimax.chat`、海外 `api.minimaxi.com`（媒体档沿用既有登记；**2026-12-01 放宽批起官方现行对话域名为 `api.minimax.cn`**，对话档默认 base 以此为准——媒体档旧域名漂移另行核实，见待办清单 T273）。
+- 国内平台 `platform.minimax.cn` / 海外平台 `platform.minimax.io`；API host 国内 `api.minimax.chat`、海外 `api.minimaxi.com`（媒体档沿用既有登记；**2026-12-01 放宽批起官方现行对话域名为 `api.minimax.cn`**，对话档默认 base 以此为准——媒体档旧域名漂移未单独核实，2026-12-03 用户裁决不测试，维持既有登记）。
 - 对话（2026-12-01 放宽批）：`POST /v1/chat/completions`、`POST /v1/responses`（OpenAI 兼容档）与 `POST /anthropic/v1/messages`、`POST /anthropic/v1/messages/count_tokens`（Anthropic 兼容档）。
 - 视频生成：`POST /v1/video_generation` + `GET /v1/query/video_generation?task_id=` + 产物下载（`file_download_url` 直连，契约裁决见下）。
 - 语音合成：`POST /v1/t2a_v2`（同步）。
