@@ -664,8 +664,9 @@ WHERE a.deleted_at IS NULL
   -- the source account's value, so flipping the source hides both rows.
   AND (CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.background_probe_enabled ELSE COALESCE(source.background_probe_enabled, 1) END) = 1
   -- Cooldown recovery is the path that restores a temporarily unavailable
-  -- account. Legacy rows can retain schedulable=0, so do not let that stale
-  -- scheduling bit permanently hide an otherwise due recovery candidate.
+  -- account. Recovery statuses bypass the schedulable bit so a stale
+  -- scheduling value cannot permanently hide an otherwise due candidate;
+  -- only active rows must carry schedulable=1.
   AND (a.status IN ('pending_test', 'temporary_unavailable', 'rate_limited') OR a.schedulable = 1)
   -- 时间计划闸门（时间计划闸门与账户状态解耦设计 §5.3）：时段外不投递真实
   -- 上游请求，避免白跑与无意义计数；同一账户的闸门由排程同步维护。

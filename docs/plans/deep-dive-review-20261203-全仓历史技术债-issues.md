@@ -88,21 +88,21 @@
 
 - 假设：`configregistry` 支持 `Deprecated`/`RemovedIn` 字段并在 markdown/check-config 中提示，但生产条目零使用；同时代码中存在实际废弃 env（如 jobs `JUHE_AI_JOBS_WORKER_ENABLED` 总开关告警、`JUHE_AI_USAGE_SPOOL_DIR` 旧名回落），说明弃用登记没有同步到注册表。
 - 证据：`rg -c 'Deprecated:\s*"' configregistry/*.go` 仅测试命中 1；`jobs/cmd/juhe-ai-jobs/worker_config.go:34-36` 描述废弃 worker 开关；`gateway/cmd/juhe-ai-gateway/runtime.go`/`jobs/.../worker_config.go` 存在 `JUHE_AI_USAGE_SPOOL_DIR` 回落（PLAN 旧 C05 项）。
-- 状态：假设（需核对 configregistry 生产条目生成文件是否由脚本生成、弃用字段是否被刻意留空）
-- 分级建议：B/C 类——先补登记再谈删除；属机制未落地，不是单点死代码。
+- 状态：**已裁决（2026-12-04）**：`Deprecated`/`RemovedIn` 仅用于仍被读取的旧别名，已删除变量不登记。条目举例的两个 env 均已无读取方（仅注释）：`JUHE_AI_USAGE_SPOOL_DIRECTORY` 随 2026-11-09 spool 退役删除，`JUHE_AI_JOBS_WORKER_ENABLED` 总开关已无读取。漂移测试收割改为 Go AST（只认 `token.STRING` 字面量），注释不再为已删 env 续命；`configregistry` 测试通过。
+- 分级建议：机制保留为旧别名过渡工具，不强制补零读取条目。
 
 ### T10 仓库跟踪的历史产物与个人文件（低危，需用户裁决）
 
 - 假设：仓库跟踪了 47 个 `gui-test-screenshots/rev33/*.png`（2026-09 视觉验收产物，最近一次随 2026-11-28 提交带入）、`output/playwright/*.png`、`output/停在六点十分-角色候选/*.{jpg,png}`（疑似个人媒体文件）、`reports/perf-baseline-20260918/README.md`、`resources/images/*`。
 - 证据：`git ls-files gui-test-screenshots | wc -l` = 47；`git ls-files output reports resources` 列出 13 个文件；`output/停在六点十分-角色候选/` 与项目主题无关。
-- 状态：假设（需确认是否被文档/发布流程引用）
-- 分级建议：C 类裁决——`resources/images` 可能被 README 引用（保留）；`gui-test-screenshots/rev33`、`output/*` 建议删除或迁出仓库；个人文件应移出。
+- 状态：**已处置（2026-12-04）**：47 张 rev33 截图与 2 张 playwright 产物删除；4 个个人媒体移入 `.local/repo-artifacts-removed/` 后从工作区删除；`reports/perf-baseline-20260918/README.md` 与其 gitignored `.prof` 证据保留（被性能结论引用）；`resources/images` 仅保留 README 引用的 `qq.png`/`scheduling-engine.svg`。
+- 分级建议：已执行；不再需要用户逐项裁决。
 
 ### T11 本地未跟踪残留：code-interpreter 临时目录（低危）
 
 - 假设：`gateway/internal/openaicompat/data/code-interpreter-tmp/` 本地存在大量 2026-09 的 `ci-*` 目录，code-interpreter 已于 SEC6 退役；该目录被 `.gitignore` 忽略，属本机垃圾。
 - 证据：`openaicompat/.gitignore` 内容为 `data/`；目录 mtime 2026-09-19；`git ls-files` 无跟踪。
-- 状态：假设
+- 状态：**已清理（2026-12-04）**：`code-interpreter-tmp` 下 586 个临时目录（3.2MB）删除，空 `data/` 目录一并移除；均为 `.gitignore` 覆盖的本机垃圾，无跟踪文件受影响。
 - 分级建议：本地清理（不涉及仓库），需用户确认无历史调试价值。
 
 ### T12 gateway 生产代码零引用符号批次（工具证据完整，待抽样验证）
@@ -230,18 +230,18 @@
 ### D3 升级账本头部 SchemaRevision 落后于正文（文档失同步，低危）
 
 - 假设：`docs/functions/升级兼容与迁移账本设计.md` L3 写「截至 2026-12-01 SchemaRevision=41」，正文 §6.4 L160-161 已写 revision 42；头部未同步。
-- 状态：已确认；分级建议：A 类文档修复。
+- 状态：**已修复（批 1）**：头部已同步为 SchemaRevision=42。
 
 ### D4 全新安装是否需手工 CREATE SCHEMA 两处说法不一致（文档矛盾，中危）
 
 - 假设：`backend-go/README.md` L24 要求「PG 先手工 CREATE SCHEMA 再执行 maintenance 命令」；升级账本 §8.3 L340 称「步骤 Apply 前统一 `CREATE SCHEMA IF NOT EXISTS`，全新库无需再手工」。
-- 状态：已确认（文档矛盾）；分级建议：B/C 类裁决——需按当前 maintenance 实际行为（第 10/13 步是否建 schema）确认哪边正确，再改文档；涉及初始化契约，不能直接删一句。**已登记（2026-12-04）**：并入 `docs/待办与阻塞事项.md` T294 第⑤项，待按 maintenance 实际行为核实后统一。
+- 状态：**已回正（2026-12-04）**：实际行为是 `--ensure-schema` 建 business/dataset/usage/stats 四 schema；`upgrade` 对 j3a/j3b/account_balance 由 `EnsureTargetSchema` 自动 `CREATE SCHEMA IF NOT EXISTS`；只有直接调用 `--apply-*` 一次性命令才需手工 `CREATE SCHEMA`。`backend-go/README.md`、`docker/single-server/README.md` 与升级账本 §8.3 已按此边界补充说明。
 
 ### D5 一次性命令保留期口径自相矛盾（文档矛盾，影响 D 类退役）
 
 - 假设：`PLAN-20261029T151306819Z` 多处写「按升级账本裁决，CLI 旗标保留到下一个 MAJOR」，但升级账本 §8.1/§8.2 原文是「割接/修复工具不属于升级路径，不入账本、不参与门禁」，全文无 MAJOR 条款。
 - 证据：PLAN L149/L150/L152/L153/L158/L230；升级账本 L318/L325（`rg MAJOR` 在指定文档零命中）。
-- 状态：已确认（文档矛盾）；分级建议：C 类裁决——先确定一次性命令的保留/退役口径，否则 D02-D09 无法判定可删性。
+- 状态：**已裁决（2026-12-04）**：升级账本 §8.1 明确一次性命令保留/退役由命令自身生命周期决定，不设「保留到下一个 MAJOR」统一期限；旧 PLAN 该口径失效。
 
 ### D6 功能开发指导与 functions/README 的 T66 撞号（文档失同步，低危）
 
@@ -286,22 +286,22 @@
 
 覆盖结论：jobs internal 28 包均有非测试消费方，无零导入死包；oauthrefresh 已不存在；usagespooldrain 为现役 usagewriter 溢出补偿；jobregistry 38 scheduled 条目与 schedule.go 32 键一一对应。`generic_*` preset 为 2026-12-02 现役通用中转批，与 AGENTS.md 十家厂商口径的张力同 D23。
 
-- C1｜`cleanuprepo/dataretention.go:65` `usage_range_window_requests` 无运行时读写方，仅保留期清理空转（文档描述的登记→生成链路无实现）｜C 类（需先核实表是否存在/是否有历史数据）。
+- C1｜`cleanuprepo/dataretention.go:65` `usage_range_window_requests` 无运行时读写方，仅保留期清理空转（文档描述的登记→生成链路无实现）｜**已核实并处置（2026-12-04）**：生产 `juhe_stats.usage_range_window_requests` 存在但 0 行；`统计指标与分层聚合设计` 已改为「31 天钳制 + 预生成窗口/实时回退，登记表为预留空表」；清理规则已从 `dataretention.go` 删除（空表空转，无行为影响），表 DDL 保留为预留。
 - C2｜`worker_runtime_state.go:57` 跨进程运行态沿用 `<ns>:oauth` Redis 键域（gateway 同键，单改会失联；旧哨兵前缀语义与命名背离）｜C 类（跨进程键契约，需同步改名或保留说明）。
 - C3｜`worker_config.go:36` 注释称废弃总开关「仍在启动早期输出废弃告警」，实际无读取、无告警（启动器静默 delete）｜A 类注释回正。
 - C4｜`main.go:396-400` `if j3bConfig.Enabled` 恒 false 死分支（LoadConfig 恒返回 Enabled:false），与「保留防御」注释矛盾｜B 类（删除或保留需裁决，涉及防御策略）。
 - C5｜`worker_partial_jobs.go:27/34` `workerPartialJobGaps` 恒空，遍历循环为永不执行脚手架｜B 类（保留理由为 registry 翻转后收缩，可评估注册表驱动收敛）。
-- C6｜`opsjobs/jitter.go:16-41` 被动调度抖动第三份私有实现（gateway 已收敛 platform schedulejitter，jobs 另有薄壳）｜B 类（收敛到 platform，需行为对照）。
+- C6｜`opsjobs/jitter.go:16-41` 被动调度抖动第三份私有实现（gateway 已收敛 platform schedulejitter，jobs 另有薄壳）｜**已收敛（2026-12-04）**：`opsjobs` 与 `accounttest` 两份逐字副本移除，毫秒语义策略单源落在 `shared/platform/schedulejitter/jitter_ms.go`（`WindowMS`/`OffsetMS`/`DelayMS`），两包仅保留薄封装；`schedulejitter`/`accounttest`/`opsjobs` 测试全部通过。
 - C7｜`circuitstore/store.go:150` 熔断确认失败数归一化跨进程双实现 + Legacy=1 第三份常量｜B/C 类（跨模块不可 import，需共享契约测试锁齐）。
 - C8｜`accountops/schedule.go:83` 可用性时间计划 JSON 解析三处镜像（jobs + gateway accounts + gateway apikeys）｜B/C 类（需契约测试或收敛）。
-- C9｜`accounthealth/projection.go:1433` `framing_complete_neutral` 被注释定性为仅历史存量，但共享探针平台仍现役产出同值｜C 类（需核实写入字段域，确认分支死活）。
+- C9｜`accounthealth/projection.go:1433` `framing_complete_neutral` 被注释定性为仅历史存量，但共享探针平台仍现役产出同值｜**已核实（2026-12-04）**：生产 `juhe_jobs.account_health_outcomes` 有 17,009 条该值历史行（observed_at 2026-10-30 01:21 ～ 2026-11-05 21:49 +08），处于 35 天保留窗边界附近（最旧行已进入清理判定范围）；accounthealth 读面仅做历史归一，共享 `accountquality`/`gatewayproto` 的同名枚举服务其他域，不构成矛盾。保留归一分支，待保留窗清空后再评估删除。
 - C10｜`proxylatency/result_projector.go:225`、`taskruns/store.go:20-22`、`accounthealth/store.go:19-22` sqlite 退役残留的单值枚举 + 恒 false 门禁 + 零消费 `Mode()`｜**部分修复（2026-12-04）**：`taskruns.Store.Mode()` 已删除；其余 `StoreMode` 单值枚举与 `mode != StorePostgres` 门禁保留——配置结构、测试夹具与跨包 store 构造仍携带该字段，删除需跨包改形且不改变行为，登记为可读性债（C 类），不在清理批强制收口。
 - C11｜`jobs/internal/datadir/datadir.go:6` 包注释仍列 usage spool/codex-context/chat-assets 三个已退役目录族；`worker_config.go:31` 同款｜A 类注释回正。
 - C12｜`statsrebuild/statsrebuild.go:22` 注释宣称含 system metrics trend windows，jobs 内零命中（2026-10-14 已删该任务族）｜A 类注释回正。
 - C13｜`worker_settings_crossprocess.go:18` 注释称「OAuth 跨进程 Redis 客户端」，实为 settings/账户状态版本用途｜A 类注释回正。
-- C14｜`accounthealth/direct_input_reader.go:667` `OR a.schedulable = 1` legacy 行兼容豁免｜C 类（需 DB 存量核实）。
+- C14｜`accounthealth/direct_input_reader.go:667` `OR a.schedulable = 1` legacy 行兼容豁免｜**已核实（2026-12-04）**：生产 `accounts` 未删除行 1568 条，`status='active'` 全部 `schedulable=1`（104/104），不存在 active+schedulable=0 legacy 行；`temporary_unavailable` 11 行亦全部 schedulable=1。谓词中的 recovery-status 豁免保留为策略（非 legacy 兜底），注释已改为策略表述，行为不变。
 
-**修复状态（批 12/19，2026-12-04）**：C3/C11/C12/C13 注释已回正（批 6）；C10 的 `taskruns.Store.Mode()` 已删除，剩余单值 `StoreMode` 枚举与 `mode != postgres` 门禁保留（配置/测试夹具依赖，见 C10 条）；C1/C2/C4-C9/C14 未处置。
+**修复状态（批 19/21/22，2026-12-04）**：C3/C11/C12/C13 注释已回正（批 6）；C10 的 `taskruns.Store.Mode()` 已删除，剩余单值 `StoreMode` 枚举与 `mode != postgres` 门禁保留（配置/测试夹具依赖，见 C10 条）；C1 已删除空转清理并回正文档；C6 抖动双副本已收敛到 `schedulejitter`；C9/C14 已按生产只读核实结论保留分支并回正注释；C2/C4/C5/C7/C8 未处置（结构债，见 T295）。
 
 **修复状态（批 1/8/9）**：E4 随批 1 删除；E5 整包 31 文件随批 8 删除；E8 `jsonenc.WriteJSON` 与自测、E9 三个无主域常量随批 9 删除。
 
@@ -343,7 +343,7 @@
 - B7｜`internal/openaicompat/`（doc.go + openaicompatstorage 约 5-6k 行）整垂直零装配零生产 importer，`Deps.Mount` 无调用方｜C 类结构债（最大单块；需先确认 /v1 files/vector_stores 是否产品面保留）。
 - B8｜`gatewaycircuit/suppression.go:241/364/608` 本地账户抑制写面退役但状态机保留（自述为 cmd 测试编译保留）｜B 类（删除需连同 cmd 测试重构）。
 - B9｜`chain_dispatch_recoverable_wait.go:14-16` G11 等待接线为休眠抑制机制服务，生产不可达｜B 类（登记过的休眠能力）。
-- B10｜`shared/platform/schedulejitter` vs `jobs/internal/opsjobs/jitter.go` vs `gatewaycircuit/jitter.go` 抖动三份实现｜B 类（收敛到 platform，需行为对照）。
+- B10｜`shared/platform/schedulejitter` vs `jobs/internal/opsjobs/jitter.go` vs `gatewaycircuit/jitter.go` 抖动三份实现｜**已收敛（2026-12-04）**：`opsjobs`/`accounttest` 逐字副本与 `gatewaycircuit` 的窗口/偏移/延迟算法统一委托 `shared/platform/schedulejitter` 毫秒 API；`gatewaycircuit` 旧实现 `min` 先于减法导致正向偏移被压成 0→1，收敛时按对称语义修正为 +w 上限并更新 `w9e` 断言（行为修正，低风险）；gatewaycircuit/schedulejitter/opsjobs/accounttest 测试通过。
 - B11｜`jobs/internal/schedulejitter/jitter.go` 纯一行转发 shim 包（3 函数）｜A 类（5 个消费方直 import platform 后删除）。
 - B12｜`chain_accounts.go:184-192` + `chain_accounts_secret.go:205-217` 已退役列过渡零值字段仍携带读取｜A 类（注释自述同批退役）。
 - B13｜`gatewaydispatch/candfilters.go:46-48` 死枚举 `ModelSkipReasonUnsupportedMapping`（零产生零引用）｜A 类候选（删除前复核审计历史行过滤）。
@@ -389,15 +389,15 @@
 - M2｜`mockdata/domain_chat_codex_modelcheck.go:14-15` 覆盖点仍列已退役 codex context 三表｜A 类注释回正。
 - M3｜同文件 :26-28 引用已不存在的 `pg_schema_chat.go`/`pg_schema_codex_context.go` 与退役 env｜A 类注释回正。
 - M4｜`schema/pg_seed.go:3` 写「vendors（9 真实厂商）」，实际 10 真实厂商 + generic｜A 类注释回正。
-- M5｜`docs/bug/README.md:32` BUG-0349 尾注仍写「派生表待退役命令清退」，runbook 显示已清退｜A 类文档回正（生产事实以 runbook 为据，库内未核）。
+- M5｜`docs/bug/README.md:32` BUG-0349 尾注仍写「派生表待退役命令清退」，runbook 显示已清退｜**已核实（2026-12-04）**：生产 `juhe_business` 无 `account_name_search_terms`/`account_name_search_documents`/`account_list_availability_projection_search_terms`，投影索引无 `search_index_complete` 列，无 `account_list_availability_name_search_dirty_trigger` 函数；BUG-0349 清退完成，文档尾注已在批 14 回正。
 - M6｜`upgradepipeline/pipeline.go:1043-1045` `validateRegistry` 只查 revision 重复、不查 step_id 重复｜**已修复（2026-12-04）**：`validateRegistry` 增加 step_id 唯一校验（重复时报告两个 revision），`TestValidateRegistryRejectsBrokenRegistries` 增加重复 step_id 红灯用例；当前 28 步注册表无重复，测试通过。
-- M7｜`seed_menu_visibility.go` T262 一次性命令无生产执行留档、无退役判据｜C 类（生命周期裁决）。
+- M7｜`seed_menu_visibility.go` T262 一次性命令无生产执行留档、无退役判据｜**已处置（2026-12-04）**：生产 2026-11-30 执行（收窄谓词后 written=66 / skippedNoUsage=94，重跑 written=0）；`seed_menu_visibility.go`、用户菜单设计 §11.3、单机 README 已补执行留档，命令保留为幂等重建工具。
 
-**修复状态（批 14，2026-12-03）**：maintenance `golangci-lint unused` 非测试文件清零，删除 18 个死符号（含退役 codex mock 资产函数簇）；M1-M5 已回正，M6/M7 未处置。
+**修复状态（批 14/21，2026-12-03/04）**：maintenance `golangci-lint unused` 非测试文件清零，删除 18 个死符号（含退役 codex mock 资产函数簇）；M1-M6 已处置（M5 于 2026-12-04 生产只读核实清退完成）；M7 已补生产执行留档并明确保留为幂等重建工具。
 
 ### R1-G 部署配置与脚本残留（已返回，2026-12-03）
 
-**修复状态（批 5）**：G1/G2 文件已删除；G3/G6/G7/G8/G9 注释与文档已回正；G4/G5 配置注册表已修正（drift 测试通过）；G11 4 张截图已删除；G12/G13 package.json 悬空项已删除；G14/G15/G16 `.gitignore` 死规则已删除。compose 的 jobs `JUHE_AI_LOG_DIR` 注入一并移除（jobs 零读取）。G10/G17 仍为 C/B 类。
+**修复状态（批 5/21）**：G1/G2 文件已删除；G3/G6/G7/G8/G9 注释与文档已回正；G4/G5 配置注册表已修正（drift 测试通过）；G11 4 张截图已删除；G12/G13 package.json 悬空项已删除；G14/G15/G16 `.gitignore` 死规则已删除。compose 的 jobs `JUHE_AI_LOG_DIR` 注入一并移除（jobs 零读取）。G10 已按 T297 处置（2026-12-04），G17 已修复。
 
 覆盖结论：compose 无 Node 服务/3307 端口/Node 进程名；`docker/cluster` 为明确保留的打底能力，未列为垃圾；维护子命令与 README 列举一致；跟踪生成物与个人文件需裁决。
 
@@ -410,7 +410,7 @@
 - G7｜`docker/single-server/deploy.sh:711/714` 发布后验证标签仍提 spool 同源 + drain 断言（同文件 :12-13 自述已删）｜A 类标签回正。
 - G8｜`deploy/README.md:24` 仍称 jobs 承载 F1 索引与 F2 表监控、进程内 grep｜A 类文档回正。
 - G9｜`docker/single-server/compose.yml:3` 头注释对照已删除的 `docker/compose.yml`｜A 类注释回正。
-- G10｜`gui-test-screenshots/rev33/*.png`（47 个）与 `output/` 个人媒体/测试产物入库｜C 类（需用户裁决去留，尤其个人文件）。
+- G10｜`gui-test-screenshots/rev33/*.png`（47 个）与 `output/` 个人媒体/测试产物入库｜**已处置（2026-12-04）**：47 张 rev33 截图与 2 张 playwright 产物删除；4 个个人媒体移入 `.local/repo-artifacts-removed/` 后从工作区删除；`reports/perf-baseline-20260918/README.md` 与其 gitignored `.prof` 证据保留（被性能结论与重构-0008 引用）。
 - G11｜`resources/images/{admin,aiuser,home,statistics}-page.png` 4 张零引用截图｜A 类候选（删除前复核引用）。
 - G12｜根 `package.json:40` script `test:provider-auth-account-capability` 指向 frontend 不存在的同名脚本｜A 类（删悬空 script）。
 - G13｜根 `package.json:70` `"main": "index.js"` 指向不存在文件（Node 时代元数据）｜A 类。
@@ -436,7 +436,7 @@
 - D17｜`升级兼容与迁移账本设计.md:177` revision 40 被写成「纯 DDL 空号无步骤」，实际已注册 `accountProtocolFaceStepID` 步骤｜A 类。
 - D18｜`升级兼容与迁移账本设计.md:373/410` `destructiveDDLStatements` 写 12，实际动态 `PostgresDestructiveStatementCount()` 当前 2｜A 类。
 - D19｜`升级兼容与迁移账本设计.md:26/66/478` 「14 个一次性命令」未计入后续新增子命令｜A 类（以 main.go 分发为准重写计数/映射）。
-- D20｜`架构总览.md:37` `gateway_model_catalog_snapshots` 保留声明在仓库内无落点（生产库未验证）｜B 类（需生产库核实）。
+- D20｜`架构总览.md:37` `gateway_model_catalog_snapshots` 保留声明在仓库内无落点（生产库未验证）｜**已核实并回正（2026-12-04）**：生产库 `pg_class` 全 relkind 无该表（任意 schema），仓库代码零引用；架构总览 L37 已改为「已退役（代码零引用，生产库无该表）」。
 - D21｜`docs/plans/README.md:59` Codex OAuth 账户模型映射计划「待开始」载体已随 OAuth 退场消失｜A 类（状态改退役/删除条目需 owner 确认）。
 - D22｜`docs/plans/README.md:12` 账户亲和计划「待发布（T199）」指针已随待办删除失效｜A 类（状态回正，发布事实另证）。
 - D23｜`架构总览.md:62/99` 仍称只有十家真实厂商，未覆盖 2026-12-02 `generic` 正式行（与 AGENTS.md D2 同源冲突）｜**已回正（2026-12-04）**：与 D2 同批更新，L62/L99/L35/L248/L321 均登记 `generic` 通用中转行；`AGENTS.md` 同步。

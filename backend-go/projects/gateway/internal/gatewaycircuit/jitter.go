@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"math"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/circuitstate"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
@@ -19,38 +18,21 @@ func truncMs(value float64) int64 {
 }
 
 // passiveScheduleJitterWindowMs mirrors shared/passive-schedule-jitter.ts.
-// 实现收敛到 shared/platform/schedulejitter（REFACTOR-0008 附录收口，与
-// gatewayaccounteffects/clock.go 同款：全输入域等价，含 interval<1 钳制与
-// ms 整除语义；档位常量随实现移除）。
+// 实现收敛到 shared/platform/schedulejitter（毫秒语义单源；全输入域等价，
+// 含 interval<1 钳制与 ms 整除语义）。
 func passiveScheduleJitterWindowMs(intervalMs int64) int64 {
-	return int64(schedulejitter.Window(time.Duration(intervalMs)*time.Millisecond) / time.Millisecond)
+	return schedulejitter.WindowMS(intervalMs)
 }
 
 // passiveScheduleOffsetWithinWindowMs mirrors passiveScheduleOffsetWithinWindowMs.
 func passiveScheduleOffsetWithinWindowMs(windowMs int64, random func() float64) int64 {
-	if windowMs <= 0 {
-		return 0
-	}
-	sampled := random()
-	unit := 0.0
-	if !math.IsNaN(sampled) && !math.IsInf(sampled, 0) {
-		unit = math.Min(1, math.Max(0, sampled))
-	}
-	offset := int64(math.Min(float64(windowMs), math.Floor(unit*float64(windowMs*2+1)))) - windowMs
-	if offset == 0 {
-		return 1
-	}
-	return offset
+	return schedulejitter.OffsetWithinWindowMS(windowMs, random)
 }
 
 // passiveScheduleDelayMs mirrors passiveScheduleDelayMs: adds a fresh offset
 // while keeping a strictly positive delay.
 func passiveScheduleDelayMs(intervalMs int64, random func() float64) int64 {
-	base := truncMs(float64(intervalMs))
-	if !(base >= 1) {
-		base = 1
-	}
-	return int64(math.Max(1, float64(base+passiveScheduleOffsetMs(intervalMs, random))))
+	return schedulejitter.DelayMS(intervalMs, random)
 }
 
 func passiveScheduleOffsetMs(intervalMs int64, random func() float64) int64 {

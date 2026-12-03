@@ -47,8 +47,9 @@ func TestW9EPassiveScheduleOffsetAndDelay(t *testing.T) {
 	if got := passiveScheduleOffsetWithinWindowMs(100, func() float64 { return math.Inf(1) }); got != -100 {
 		t.Fatalf("Inf 采样偏移 = %d", got)
 	}
-	// 采样 1 → min(w, floor(2w+1)) = w → offset = 0 → 转为 1。
-	if got := passiveScheduleOffsetWithinWindowMs(100, func() float64 { return 1 }); got != 1 {
+	// 采样 1 → floor(2w+1) - w = w+1 → 窗口上限钳到 +w（与 opsjobs/platform
+	// 单源一致；旧实现 min 先于减法，把正向偏移压成 0→1，已随单源收敛修正）。
+	if got := passiveScheduleOffsetWithinWindowMs(100, func() float64 { return 1 }); got != 100 {
 		t.Fatalf("采样 1 偏移 = %d", got)
 	}
 	// delay 恒正。

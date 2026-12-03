@@ -33,8 +33,8 @@ type Entry struct {
 	Kind       string // string|int|bool|duration|url|path|enum；空 = 不校验
 	Default    string
 	Range      string
-	Deprecated string // 弃用起始版本
-	RemovedIn  string // 计划移除版本
+	Deprecated string // 弃用起始版本；仅用于「代码仍在读取的旧别名」——已删除的变量不登记
+	RemovedIn  string // 计划移除版本；语义同 Deprecated，漂移测试要求登记者必须有代码字面量
 	Sensitive  bool
 	Shared     bool // shared/platform 层读取，三进程通用
 }

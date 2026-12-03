@@ -62,7 +62,6 @@ var nonBusinessStatsCleanupTables = []statsTableRule{
 	{"ai_performance_summary_windows", "end_date", "date"},
 	{"usage_quota_hourly_windows", "updated_at", "iso"},
 	{"usage_scope_range_windows", "end_date", "date"},
-	{"usage_range_window_requests", "expires_at", "iso"},
 	{"client_ip_registry", "last_seen_at", "iso"},
 	{"client_ip_stats_daily", "stat_date", "date"},
 	{"client_ip_usage_range_windows", "end_date", "date"},

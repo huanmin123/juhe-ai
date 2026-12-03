@@ -1,20 +1,25 @@
 package configregistry
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 // 漂移测试（升级兼容与迁移账本设计 §12.4）：重新收割全仓非测试 Go 源中的
-// JUHE_AI_* 带引号完整字面量，与注册表双向比对——
+// JUHE_AI_* 字符串字面量，与注册表双向比对——
 // 代码有而注册表缺 → 失败；注册表有而代码无 → 失败（条目已删但登记残留）。
-// 动态拼接的 env 名不在收割范围（已知边界，登记后可手工补 Entry 并在收割
-// 排除清单登记）。
+// 收割走 Go AST（只看 token.STRING 字面量），注释中的历史变量名不参与比对，
+// 避免"注释字面量自收割"把已删除 env 续命。动态拼接的 env 名不在收割范围
+// （已知边界，登记后可手工补 Entry 并在收割排除清单登记）。
 func TestHarvestedNamesMatchRegistry(t *testing.T) {
 	root := repoRoot(t)
 	harvested := map[string][]string{} // name -> projects
@@ -75,24 +80,51 @@ func TestHarvestedNamesMatchRegistry(t *testing.T) {
 	}
 }
 
+// 注释中的历史变量名不参与收割，只有字符串字面量登记（T9）。
+func TestHarvestFileIgnoresComments(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sample.go")
+	content := "package sample\n\n// JUHE_AI_COMMENT_ONLY 已删除的旧变量\nvar _ = \"JUHE_AI_CODE_LITERAL\"\nvar _ = `JUHE_AI_RAW_LITERAL`\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("写临时文件: %v", err)
+	}
+	harvested := map[string][]string{}
+	harvestFile(t, path, "gateway", harvested)
+	if _, ok := harvested["JUHE_AI_COMMENT_ONLY"]; ok {
+		t.Fatal("注释中的变量名不应被收割")
+	}
+	for _, name := range []string{"JUHE_AI_CODE_LITERAL", "JUHE_AI_RAW_LITERAL"} {
+		if _, ok := harvested[name]; !ok {
+			t.Fatalf("字符串字面量 %s 应被收割", name)
+		}
+	}
+}
+
 func harvestFile(t *testing.T, path, project string, harvested map[string][]string) {
 	t.Helper()
-	text, err := os.ReadFile(path)
+	parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
-		t.Fatalf("读取 %s: %v", path, err)
+		t.Fatalf("解析 %s: %v", path, err)
 	}
-	for _, match := range envNamePattern.FindAllStringSubmatch(string(text), -1) {
-		name := match[1]
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		literal, ok := node.(*ast.BasicLit)
+		if !ok || literal.Kind != token.STRING {
+			return true
+		}
+		name, err := strconv.Unquote(literal.Value)
+		if err != nil || !envNamePattern.MatchString(name) {
+			return true
+		}
 		if project == "" {
 			// shared 层：三进程通用，已由 entries_gen 归属；只参与集合比对。
 			harvested[name] = append(harvested[name], "shared")
 		} else {
 			harvested[name] = append(harvested[name], project)
 		}
-	}
+		return true
+	})
 }
 
-var envNamePattern = regexp.MustCompile(`"(JUHE_AI_[A-Z0-9_]+)"`)
+var envNamePattern = regexp.MustCompile(`^JUHE_AI_[A-Z0-9_]+$`)
 
 func sortedKeys(m map[string][]string) []string {
 	keys := make([]string, 0, len(m))
