@@ -22,7 +22,6 @@
 | `JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL` | jobs 的 J1 账户健康 PG 输入；**必须显式，不回退主库** |
 | `JUHE_AI_ALLOWED_ORIGINS` | 后台访问 Origin，逗号分隔，如 `https://<domain>`；生产环境为空或 `*` 都会启动失败 |
 | `JUHE_AI_TRUST_PROXY` | `true`；缺失时默认 false，所有请求的来源 IP 都会变成反代容器地址，来源限流/封禁/调度避让全部失真 |
-| `JUHE_AI_PROXY_IP_A` / `JUHE_AI_PROXY_IP_B` | 旧出海隧道域名的 IP 钉死；compose `extra_hosts` 的 `:?required` 引用（「域名 → IP 列表」映射形式，A/B 可相同），**过渡保留**，生产 `proxy_profiles.host` 核对完成后再删除 |
 
 ## 2. 建议显式配置
 
@@ -58,9 +57,6 @@ POSTGRES_PASSWORD=<PG强密码>
 REDIS_PASSWORD=<Redis强密码>
 # deploy.sh 发布时注入本次版本，成功后把 latest-<role> 指向同一镜像；回滚时改为目标版本
 JUHE_AI_IMAGE_TAG=latest
-# 旧隧道域名 IP 钉死（compose :?required 引用；删除 extra_hosts 前必须填写）
-JUHE_AI_PROXY_IP_A=<代理IP或服务器IP>
-JUHE_AI_PROXY_IP_B=<代理IP或服务器IP>
 
 # ---- 应用 ----
 JUHE_AI_SECRET=<至少32位随机串>

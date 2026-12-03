@@ -7,10 +7,6 @@ package configregistry
 var deployOnlyNames = map[string]struct{}{
 	"JUHE_AI_IMAGE_TAG":     {},
 	"JUHE_AI_DEPLOY_SERVER": {},
-	// 旧出海隧道域名的 compose extra_hosts IP 钉死，仅部署面使用；
-	// proxy_profiles.host 核对完成前随 compose 一起保留。
-	"JUHE_AI_PROXY_IP_A": {},
-	"JUHE_AI_PROXY_IP_B": {},
 	// 集群模式部署面（docker/cluster/，2026-11-07）：镜像引用、共享存储、
 	// 入口上游与实例标识全部由 compose 插值消费，不进入应用进程配置；
 	// compose env_file 会把它们一并注入容器，登记为部署侧变量避免

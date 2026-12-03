@@ -174,20 +174,10 @@ services:
       # fail-fast 租约（运行期由 supervisor 重试覆盖），不配。
       JUHE_AI_OWNER_LEASE_ACQUIRE_WAIT: 45s
     extra_hosts:
-      # host.docker.internal 非实例事实；data/egress 两条隧道域名的出海代理公网 IP 属实例事实
-      # （BUG-0225，不入库），由 .env 的 JUHE_AI_PROXY_IP_A/B 注入，缺失时 compose config 阶段
-      # 即报错（与 POSTGRES_PASSWORD 的 :?required 同模式）。
-      # 采用「域名映射到 IP 列表」形式保留同域名多 A 记录：Compose v2.40+ 会把字符串列表
-      # 归一化为映射，A/B 取相同 IP（.env 占位值）时列表出现重复键，报
-      # "extra_hosts must be a mapping"；本形式在 A/B 相同或不同时都能通过 config，
-      # 容器 /etc/hosts 仍写入两条记录（2026-11-07 修复）。
+      # 宿主网关映射供容器访问宿主回环服务。旧出海隧道域名（data/egress）
+      # 的 extra_hosts IP 钉死已随 proxy_profiles.host 只读核对完成移除
+      # （2026-12-03 T126：生产 proxy_profiles 无该域名引用，用户授权发布窗清理）。
       host.docker.internal: host-gateway
-      data.aijh.huanmin.top:
-        - "${JUHE_AI_PROXY_IP_A:?JUHE_AI_PROXY_IP_A is required}"
-        - "${JUHE_AI_PROXY_IP_B:?JUHE_AI_PROXY_IP_B is required}"
-      egress.aijh.huanmin.top:
-        - "${JUHE_AI_PROXY_IP_A:?JUHE_AI_PROXY_IP_A is required}"
-        - "${JUHE_AI_PROXY_IP_B:?JUHE_AI_PROXY_IP_B is required}"
     env_file: .env
     volumes:
       # 本地运行数据目录：开启审计时的 audit-blob、进程日志等落在这里；
@@ -255,20 +245,10 @@ services:
       # Prometheus 经 SSH 隧道抓取。
       JUHE_AI_JOBS_HEALTH_LISTEN_ADDRESS: 0.0.0.0:3305
     extra_hosts:
-      # host.docker.internal 非实例事实；data/egress 两条隧道域名的出海代理公网 IP 属实例事实
-      # （BUG-0225，不入库），由 .env 的 JUHE_AI_PROXY_IP_A/B 注入，缺失时 compose config 阶段
-      # 即报错（与 POSTGRES_PASSWORD 的 :?required 同模式）。
-      # 采用「域名映射到 IP 列表」形式保留同域名多 A 记录：Compose v2.40+ 会把字符串列表
-      # 归一化为映射，A/B 取相同 IP（.env 占位值）时列表出现重复键，报
-      # "extra_hosts must be a mapping"；本形式在 A/B 相同或不同时都能通过 config，
-      # 容器 /etc/hosts 仍写入两条记录（2026-11-07 修复）。
+      # 宿主网关映射供容器访问宿主回环服务。旧出海隧道域名（data/egress）
+      # 的 extra_hosts IP 钉死已随 proxy_profiles.host 只读核对完成移除
+      # （2026-12-03 T126：生产 proxy_profiles 无该域名引用，用户授权发布窗清理）。
       host.docker.internal: host-gateway
-      data.aijh.huanmin.top:
-        - "${JUHE_AI_PROXY_IP_A:?JUHE_AI_PROXY_IP_A is required}"
-        - "${JUHE_AI_PROXY_IP_B:?JUHE_AI_PROXY_IP_B is required}"
-      egress.aijh.huanmin.top:
-        - "${JUHE_AI_PROXY_IP_A:?JUHE_AI_PROXY_IP_A is required}"
-        - "${JUHE_AI_PROXY_IP_B:?JUHE_AI_PROXY_IP_B is required}"
     env_file: .env
     volumes:
       - ./data/app/data:/app/backend/data
@@ -320,20 +300,10 @@ services:
       NODE_ENV: production
       TZ: Asia/Shanghai
     extra_hosts:
-      # host.docker.internal 非实例事实；data/egress 两条隧道域名的出海代理公网 IP 属实例事实
-      # （BUG-0225，不入库），由 .env 的 JUHE_AI_PROXY_IP_A/B 注入，缺失时 compose config 阶段
-      # 即报错（与 POSTGRES_PASSWORD 的 :?required 同模式）。
-      # 采用「域名映射到 IP 列表」形式保留同域名多 A 记录：Compose v2.40+ 会把字符串列表
-      # 归一化为映射，A/B 取相同 IP（.env 占位值）时列表出现重复键，报
-      # "extra_hosts must be a mapping"；本形式在 A/B 相同或不同时都能通过 config，
-      # 容器 /etc/hosts 仍写入两条记录（2026-11-07 修复）。
+      # 宿主网关映射供容器访问宿主回环服务。旧出海隧道域名（data/egress）
+      # 的 extra_hosts IP 钉死已随 proxy_profiles.host 只读核对完成移除
+      # （2026-12-03 T126：生产 proxy_profiles 无该域名引用，用户授权发布窗清理）。
       host.docker.internal: host-gateway
-      data.aijh.huanmin.top:
-        - "${JUHE_AI_PROXY_IP_A:?JUHE_AI_PROXY_IP_A is required}"
-        - "${JUHE_AI_PROXY_IP_B:?JUHE_AI_PROXY_IP_B is required}"
-      egress.aijh.huanmin.top:
-        - "${JUHE_AI_PROXY_IP_A:?JUHE_AI_PROXY_IP_A is required}"
-        - "${JUHE_AI_PROXY_IP_B:?JUHE_AI_PROXY_IP_B is required}"
     env_file: .env
 
   caddy:
