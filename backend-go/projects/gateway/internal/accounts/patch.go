@@ -1046,6 +1046,23 @@ func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, a
 					}
 				}
 				addChange("supportedModels", supportModelSetNames(currentItems), supportModelSetNames(next))
+				// §5.4 事务序：引用解除先于支持项删除。检查模型引用的支持项将被移除时，
+				// 先在同一事务内解除 accounts.health_check_supported_model_id（守护触发器
+				// DEFERRABLE INITIALLY DEFERRED，提交前由下方收缩路三或 HealthCheckModel 臂
+				// 回填），否则 syncAccountSupportedItems 的 DELETE 会立即触发不可延迟外键
+				// accounts_health_check_supported_model_fk（SQLSTATE 23503，生产 PATCH 500）。
+				// removedNames 与 syncAccountSupportedItems 内部是同一 current/next 快照按
+				// 名字 diff，判定一致（upstream_model 经字符白名单，无首尾空白）；解除带
+				// 原引用值守卫，不覆盖并发写入的新引用。
+				// 不变量：解除后有意不回写内存 row.healthCheckModelID——下方收缩路三仍按
+				// 该旧值判定引用项被删并重派生回填（§11.5 公开更新面的
+				// finalizeAccountHealthCheckTrio 与末尾 CAS UPDATE 同样回填）；若置空该
+				// 内存值，收缩路三判假、引用悬空，提交时守护触发器 23514 拒绝。
+				if row.healthCheckModelID.Valid && removedNames[row.healthCheckModel] {
+					if _, err := tx.ExecContext(ctx, s.bind("UPDATE "+s.table("accounts")+" SET health_check_supported_model_id = NULL WHERE id = ? AND health_check_supported_model_id = ?"), row.id, row.healthCheckModelID.String); err != nil {
+						return nil, err
+					}
+				}
 				removedItems, cascaded, err := s.syncAccountSupportedItems(ctx, tx, row.id, next, nowISO)
 				if err != nil {
 					return nil, err
