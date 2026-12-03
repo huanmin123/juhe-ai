@@ -93,6 +93,30 @@ func NormalizeAccountCredentialsForWrite(value Credentials, defaults *EndpointMo
 	return canonicalizeNormalizedCredentials(normalized)
 }
 
+// genericAudioJobEndpointModeUnsupportedMessage 是通用中转账户显式声明长音频
+// 异步任务端点（audio_job_*）的 400 文案（T287 创建入口契约）。
+const genericAudioJobEndpointModeUnsupportedMessage = "通用中转账户不支持长音频异步任务（audio_job_*）：该形态仅通义百炼、火山引擎语音协议支持"
+
+// assertGenericAudioJobEndpointModeDeclaration 拒绝通用中转账户在声明集里
+// 显式提交长音频异步任务端点（audio_job_create / get / content / cancel，
+// T287）：长转写只由通义百炼 / 火山引擎语音协议的 adapter 承接，通用中转
+// 账户没有对应 adapter。仅显式数组里的四个 audio_job_* 值触发拒绝；非数组、
+// null 与未知值保持五域声明面退役口径的静默剥离语义（调用方负责剥离）。
+func assertGenericAudioJobEndpointModeDeclaration(providerCode string, value any) error {
+	if normalizeProviderToken(providerCode) != contracts.VendorGeneric {
+		return nil
+	}
+	modes := credentialEndpointModes(Credentials{"supported_endpoint_modes": value})
+	for _, mode := range modes {
+		switch mode {
+		case contracts.ModeAudioJobCreate, contracts.ModeAudioJobGet,
+			contracts.ModeAudioJobContent, contracts.ModeAudioJobCancel:
+			return &ValidationError{Message: genericAudioJobEndpointModeUnsupportedMessage}
+		}
+	}
+	return nil
+}
+
 func accountCredentialsRecord(value Credentials) (map[string]any, error) {
 	if value == nil {
 		return map[string]any{}, nil

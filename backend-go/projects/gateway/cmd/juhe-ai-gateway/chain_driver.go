@@ -967,6 +967,15 @@ func (d *chainProviderDriver) gatewayRequestCapabilityMismatchReasonFor(req *gat
 	if reason := chainCapabilityDomainMismatchReason(req, account); reason != "" {
 		return reason
 	}
+	// 长音频异步任务 adapter 门（T287）：audio_job_* 形态只由通义百炼 /
+	// 火山引擎语音协议的长转写 adapter 承接（chainAudioJobAdapterForAccount）。
+	// 没有 adapter 的账户（通用中转，以及 qwen / volcengine 以外的厂商音频
+	// 账户）必须在候选过滤阶段剔除——只在派发期由 audioJobCreateRequest 返回
+	// 裸错会中止整组候选循环，同组健康账户也接不到请求。派发层
+	// audioJobCreateRequest / chainAudioJobCreatePlanOf 的检查保留为最后防线。
+	if reason := chainAudioJobAdapterMismatchReason(req, account); reason != "" {
+		return reason
+	}
 	if reason := d.endpointModeMismatchReason(req, account, requestClientCompatibility); reason != "" {
 		return reason
 	}
@@ -1865,6 +1874,30 @@ func (d *chainProviderDriver) glmSpeechUpstreamBody(req *gatewaypreauth.GatewayR
 		return nil, false, fmt.Errorf("编码 GLM 语音请求体失败: %w", err)
 	}
 	return encoded, true, nil
+}
+
+// chainAudioJobAdapterMismatchReason 把「长音频异步任务请求命中没有长转写
+// adapter 的账户」判为能力不匹配（T287）。audio_job_create / get / content /
+// cancel 四形态统一按 adapter 可用性判定，与派发层
+// chainAudioJobAdapterForAccount 的最后防线同一谓词——不写 generic 专属特判，
+// gpt / gemini / glm / minimax 等没有长转写 adapter 的音频账户同样剔除。
+// 只在派发后校验会让首个无 adapter 账户以裸错中止整组候选循环（同组健康
+// 账户也接不到请求），因此在候选过滤阶段剔除；全池都无 adapter 时走既有
+// 「无可用候选」终态，不再渲染「暂不支持长音频转写」的未预期异常。
+func chainAudioJobAdapterMismatchReason(req *gatewaypreauth.GatewayRequest, account gatewaydispatch.AccountCandidate) string {
+	if req == nil {
+		return ""
+	}
+	switch gatewaypreauth.RequestSupportedEndpointMode(req) {
+	case gatewaypreauth.EndpointModeAudioJobCreate, gatewaypreauth.EndpointModeAudioJobGet,
+		gatewaypreauth.EndpointModeAudioJobContent, gatewaypreauth.EndpointModeAudioJobCancel:
+	default:
+		return ""
+	}
+	if chainAudioJobAdapterForAccount(account.VendorCode) != nil {
+		return ""
+	}
+	return gatewaydispatch.AudioJobAdapterSkipReason
 }
 
 // chainVolcengineSpeechCredentialMismatchReason 把「火山账户声明了语音域端点

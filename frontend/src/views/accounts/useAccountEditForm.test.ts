@@ -10,7 +10,7 @@ import {
 } from '@/shared/providerProtocol'
 import { api } from '@/api/client'
 import { proxyLabelForId } from '@/shared/proxyLabelCache'
-import type { AccountCloneContext, AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
+import type { AccountAdvancedDetail, AccountCloneContext, AccountEditBasicDetail, AccountListItem, ProviderDefinition, ProviderProtocolProfileDefinition } from '@/types/domain'
 import { applyMediaCreateDefaults } from './accountMediaCreateDefaults'
 import { testGenericProvider, testProviderDefinitions } from './__testkit__/providerFixtures'
 import {
@@ -1066,6 +1066,46 @@ describe('useAccountEditForm.openEdit（代理标签回填）', () => {
     } finally {
       unmount()
       detailSpy.mockRestore()
+    }
+  })
+})
+
+// ---- T286：授权账户详情的协议字段透传自列表行 ----
+
+describe('useAccountEditForm.openEdit（授权账户协议回填）', () => {
+  it('授权只读弹窗用列表行的 protocolFace/protocols/testProtocol 回填表单', async () => {
+    const authorizedAccountDetail: AccountAdvancedDetail = {
+      id: 'account-authorized-protocols',
+      configRevision: 1,
+      accessType: 'authorized',
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false,
+      expeditedRecoveryEnabled: false,
+      expeditedOverLimit: false
+    }
+    const advancedSpy = vi.spyOn(api.myAccounts, 'advancedDetail').mockResolvedValue(authorizedAccountDetail)
+    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
+    try {
+      await ctx.openEdit(accountListRow({
+        id: authorizedAccountDetail.id,
+        accessType: 'authorized',
+        protocolFace: 'messages',
+        protocols: ['chat_completions', 'messages'],
+        testProtocol: 'messages',
+        healthCheckModel: 'gpt-4o-mini',
+        healthCheckEndpointMode: 'chat_json'
+      }))
+      await flushTicks()
+      expect(advancedSpy).toHaveBeenCalledWith(authorizedAccountDetail.id)
+      // 列表行即接收方视图的来源投影集合；测试协议/协议面是实例自身值。
+      expect(ctx.form.protocols).toEqual(['chat_completions', 'messages'])
+      expect(ctx.form.testProtocol).toBe('messages')
+      expect(ctx.form.protocolFace).toBe('messages')
+    } finally {
+      unmount()
+      advancedSpy.mockRestore()
     }
   })
 })

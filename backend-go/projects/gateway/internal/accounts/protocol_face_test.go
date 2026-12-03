@@ -286,7 +286,9 @@ func TestProtocolFaceNonChatDomainFace(t *testing.T) {
 }
 
 // TestProtocolFaceInvalidRejected 覆盖无效面、面与显式协议族冲突、非 chat 域
-// 提交非域名面三臂：统一 400「协议无效」，且不落账户行。
+// 提交非域名面三臂：统一 400「协议无效」，且不落账户行（非 chat 域入参面
+// 只接受空或等于域名，设计 §8；2026-12-02 去供应商化批曾在创建链上静默忽略，
+// 2026-12-03 回正）。
 func TestProtocolFaceInvalidRejected(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -312,7 +314,9 @@ func TestProtocolFaceInvalidRejected(t *testing.T) {
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 			protocolFaceCreateBody(t, testCase.name, testCase.provider, testCase.family, testCase.face,
 				testCase.baseURL, testCase.domain, testCase.model))
-		if code != http.StatusBadRequest || payload["message"] != "协议无效" {
+		// 2026-12-02 去供应商化批起文案带具体协议值（「协议无效：<face>」）。
+		message, _ := payload["message"].(string)
+		if code != http.StatusBadRequest || !strings.HasPrefix(message, "协议无效") {
 			t.Fatalf("%s: %d %v (want 400 协议无效)", testCase.name, code, payload)
 		}
 		if count := env.count(t, `SELECT COUNT(*) FROM accounts WHERE name = ?`, testCase.name); count != 0 {

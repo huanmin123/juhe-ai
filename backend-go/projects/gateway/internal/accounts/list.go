@@ -1175,7 +1175,7 @@ func (s *Store) ListPage(ctx context.Context, access AccessScope, options ListOp
 	if err := s.hydrateTags(ctx, items, ids); err != nil {
 		return nil, err
 	}
-	if err := s.hydrateProtocols(ctx, items, ids); err != nil {
+	if err := s.hydrateProtocols(ctx, items); err != nil {
 		return nil, err
 	}
 	if err := s.hydrateLockStates(ctx, items, ids); err != nil {
@@ -1606,20 +1606,43 @@ func (s *Store) hydrateTags(ctx context.Context, items []ListItem, ids []string)
 // hydrateProtocols 批量投影支持协议集合（2026-12-02 去供应商化读面契约）：
 // 账户全部启用连接的 endpoint modes 并集按 preset 反向投影为协议面；五域
 // 连接无 modes，保持 newListItem 的 [protocol_face] 兜底。testProtocol 恒取
-// accounts.protocol_face（列表行已扫描）。
-func (s *Store) hydrateProtocols(ctx context.Context, items []ListItem, ids []string) error {
-	if len(ids) == 0 {
+// accounts.protocol_face（列表行已扫描），不随来源改写。
+// T286 授权实例：实例自身没有连接行，被授权视图行（accessType=authorized）
+// 的连接读键改为来源账户 ID，protocols 按来源当前启用连接并集投影；来源已
+// 逻辑删除（owner_accounts JOIN 未命中）时保持实例行兜底。管理总览行
+// accessType != authorized，读键仍是行 ID，原样返回实例行。
+func (s *Store) hydrateProtocols(ctx context.Context, items []ListItem) error {
+	keys := make([]string, 0, len(items))
+	seen := map[string]bool{}
+	keyByRow := make([]string, len(items))
+	for index, item := range items {
+		key := item.ID
+		if item.AccessType == "authorized" &&
+			item.AuthorizationInstanceSourceAccountID != nil &&
+			*item.AuthorizationInstanceSourceAccountID != "" {
+			key = *item.AuthorizationInstanceSourceAccountID
+		}
+		keyByRow[index] = key
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
 		return nil
 	}
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT account_connections.account_id,
 			COALESCE(account_connections.connection_preset_code, ''),
 			COALESCE(endpoint_modes.endpoint_mode, '')
 		FROM `+s.table("account_connections")+` account_connections
+		INNER JOIN `+s.table("accounts")+` owner_accounts
+			ON owner_accounts.id = account_connections.account_id
+			AND owner_accounts.deleted_at IS NULL
 		LEFT JOIN `+s.table("account_endpoint_modes")+` endpoint_modes
 			ON endpoint_modes.connection_id = account_connections.id
-		WHERE account_connections.account_id IN (`+placeholders(len(ids))+`)
+		WHERE account_connections.account_id IN (`+placeholders(len(keys))+`)
 			AND account_connections.enabled = 1
-		ORDER BY account_connections.account_id, account_connections.id`), anySlice(ids)...)
+		ORDER BY account_connections.account_id, account_connections.id`), anySlice(keys)...)
 	if err != nil {
 		return err
 	}
@@ -1643,7 +1666,7 @@ func (s *Store) hydrateProtocols(ctx context.Context, items []ListItem, ids []st
 		return err
 	}
 	for index := range items {
-		byPreset := modesByAccountPreset[items[index].ID]
+		byPreset := modesByAccountPreset[keyByRow[index]]
 		if len(byPreset) == 0 {
 			continue
 		}

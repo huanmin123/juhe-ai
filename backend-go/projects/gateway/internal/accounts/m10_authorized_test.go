@@ -382,8 +382,9 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 
 	// The source account drifts after provisioning: the list must reflect the
 	// live source values instead of the instance's frozen snapshot.
-	// 供应商解耦（设计 §2.1/§9.1）：账户身份是 vendor_code（9 个真实厂商之一），
-	// provider_name 显示面 JOIN vendors；fixture 用 anthropic 承载跨厂商投影。
+	// 供应商解耦（设计 §2.1/§9.1）：账户身份是 vendor_code（9 个真实厂商之一）；
+	// 列表自 2026-12-02 去供应商化起不再返回供应商名称，只断言 vendor_code 投影。
+	// fixture 用 anthropic 承载跨厂商投影。
 	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
 		VALUES ('prov-anthropic', 'anthropic', 'Anthropic', 1, ?, ?)`, now, now)
 	// revision 38：protocol_code/protocol_version 列退役，跨厂商投影断言只依赖
@@ -413,7 +414,6 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	}
 	for key, want := range map[string]any{
 		"providerCode":              "anthropic",
-		"providerName":              "Anthropic",
 		"providerProtocolProfileId": "",
 		// revision 38：协议身份由来源账户有效连接派生（夹具无连接行 → openai/v1
 		// 兜底），不再存在可改写的存量协议列。
@@ -486,7 +486,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	if source == nil || source["accessType"] != "owner" {
 		t.Fatalf("owner source row: %v", source)
 	}
-	if source["providerCode"] != "anthropic" || source["providerName"] != "Anthropic" || source["concurrencyLimit"] != float64(1234) {
+	if source["providerCode"] != "anthropic" || source["concurrencyLimit"] != float64(1234) {
 		t.Fatalf("owner source live values: %v", source)
 	}
 	// Owner rows normalize identically: the non-gpt anthropic row collapses to

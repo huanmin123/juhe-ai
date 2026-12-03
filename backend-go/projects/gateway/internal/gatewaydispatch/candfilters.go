@@ -35,6 +35,11 @@ const (
 	// CapabilityDomainSkipReasonMismatch 是域闸门（五域退役修订，AI 账户上游
 	// 接口能力设计 §4）的逐账户拒绝 reason：账户能力域 ≠ 请求域。
 	CapabilityDomainSkipReasonMismatch = "capability_domain_mismatch"
+	// AudioJobAdapterSkipReason 是长音频异步任务（audio_job_*）候选能力门的
+	// 逐账户拒绝 reason（T287）：账户供应商没有注册长转写 adapter（当前仅
+	// 通义百炼 / 火山引擎语音协议注册）时，在候选过滤阶段按能力不匹配剔除，
+	// 避免派发期裸错中止整组、同组健康账户接不到请求。
+	AudioJobAdapterSkipReason = "audio_job_adapter_unsupported"
 	// ModelSkipReasonUnsupportedConstraint：账户未配置支持模型约束
 	// （SupportedModels 为空，invalidModelConstraint 分支）。
 	ModelSkipReasonUnsupportedConstraint = "unsupported_model_constraint"

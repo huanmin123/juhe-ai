@@ -657,6 +657,14 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// 地址（显式顶层 / 凭据回填 / preset 默认）为准，前端无需重复提交。
 	createCredentials["base_url"] = plan.credentialBaseURL()
 	if declarationRetired {
+		// T287 创建入口契约：通用中转账户显式声明长音频异步任务端点
+		// （audio_job_*）拒绝——该形态仅通义百炼 / 火山引擎语音协议的 adapter
+		// 承接，通用中转账户没有对应 adapter；在声明面退役剥离之前判定，只
+		// 拒绝显式数组里的四个 audio_job_* 值（历史/混合输入保持静默剥离）。
+		// chat 域不走本分支（声明集按 registry 允许集落库，不接收调用方形态）。
+		if err := assertGenericAudioJobEndpointModeDeclaration(providerCode, createCredentials["supported_endpoint_modes"]); err != nil {
+			return nil, err
+		}
 		if _, present := createCredentials["supported_endpoint_modes"]; present {
 			stripped := Credentials{}
 			for key, value := range createCredentials {

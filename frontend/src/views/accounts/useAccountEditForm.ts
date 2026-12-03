@@ -1713,6 +1713,8 @@ function authorizedAccountBasicDetail(
   // 授权实例不复制来源账户支持项：只在基础编辑读面按检查模型 + 映射目标派生
   // 展示集合；映射目标可能来自 prefix 支持项（名字带末尾星号），按文本推导
   // 模式，不把通配名误装成 exact。
+  // 协议字段来自列表行：接收方视图行即来源账户启用连接并集，测试协议/协议面
+  // 为实例自身值（advanced 详情不下发协议，缺省会回落表单默认值）。
   const supportedModels = normalizeSupportedModelInputs([
     ...(account.healthCheckModel.trim()
       ? [{ model: account.healthCheckModel.trim(), matchMode: 'exact' as const }]
@@ -1731,6 +1733,9 @@ function authorizedAccountBasicDetail(
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',
     protocolFamily: account.protocolFamily,
+    protocolFace: account.protocolFace,
+    protocols: account.protocols,
+    testProtocol: account.testProtocol,
     name: account.name,
     notes: account.notes,
     credentials: {},

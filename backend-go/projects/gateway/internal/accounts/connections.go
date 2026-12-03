@@ -266,7 +266,8 @@ func (p createConnectionPlan) credentialBaseURL() string {
 
 // resolveCreateConnections 解析创建链连接集合：
 //   - 五域：单连接（通用账户固定 generic_openai_v1、Base URL = 站点根 + /v1）；
-//     protocol_face = 域名。
+//     protocol_face = 域名，入参面只接受空或等于域名，非域名面按协议无效拒绝
+//     （设计 §8；不得静默忽略）。
 //   - chat + 通用账户：protocols 缺省 [chat_completions]，按协议族分组，每族
 //     一条连接，modes = 该族所选面 ProtocolFaceModes 并集；Base URL 共用站点根
 //     并按族派生。
@@ -275,6 +276,11 @@ func (p createConnectionPlan) credentialBaseURL() string {
 //     并集。
 func resolveCreateConnections(domain, driver, protocolFamily string, protocols []string, legacyFace, testProtocol, baseURL string) (createConnectionPlan, error) {
 	if domain != contracts.DomainChat {
+		// 五域协议由能力域唯一决定：提交非域名面不是「可忽略的冗余」而是无效
+		// 输入，按设计 §8 拒绝（2026-12-02 去供应商化批曾在此直接覆写为域名）。
+		if submittedFace := strings.ToLower(strings.TrimSpace(legacyFace)); submittedFace != "" && submittedFace != domain {
+			return createConnectionPlan{}, &ValidationError{Message: "协议无效：" + submittedFace}
+		}
 		face := domain
 		if driver == contracts.VendorGeneric {
 			siteRoot, err := normalizeGenericSiteRoot(baseURL)
@@ -581,11 +587,30 @@ func (s *Store) loadAccountConnectionFact(ctx context.Context, q queryer, accoun
 // loadAccountProtocolSelection 读取账户全部启用连接的协议面集合与测试协议
 // （克隆继承用）。连接行按 preset 分组，modes 经 registry 反向投影为 faces；
 // 五域账户返回 [域名]。返回顺序遵循 registry 固定面顺序。
+// T286 授权实例：实例自身没有连接行，连接按存活的来源账户读取，集合即来源
+// 当前启用连接并集；testProtocol 原样返回实例自身 protocol_face，不按来源
+// 集合归一。来源已逻辑删除或没有启用连接时回落 [protocol_face]。实例以来源
+// 账户戳记（authorization_instance_source_account_id）识别，与列表读面、authz
+// 读面和前端同口径。
 func (s *Store) loadAccountProtocolSelection(ctx context.Context, q queryer, accountID string) ([]string, string, error) {
 	var testProtocol string
-	if err := q.QueryRowContext(ctx, s.bind(`SELECT COALESCE(protocol_face, '')
-		FROM `+s.table("accounts")+` WHERE id = ?`), accountID).Scan(&testProtocol); err != nil {
+	var authorizedInstance bool
+	var sourceAccountID string
+	if err := q.QueryRowContext(ctx, s.bind(`SELECT COALESCE(accounts.protocol_face, ''),
+			COALESCE(accounts.authorization_instance_source_account_id, '') <> '',
+			COALESCE(source_accounts.id, '')
+		FROM `+s.table("accounts")+` accounts
+		LEFT JOIN `+s.table("accounts")+` source_accounts
+			ON source_accounts.id = accounts.authorization_instance_source_account_id
+			AND source_accounts.deleted_at IS NULL
+		WHERE accounts.id = ?`), accountID).
+		Scan(&testProtocol, &authorizedInstance, &sourceAccountID); err != nil {
 		return nil, "", err
+	}
+	// 授权实例且来源存活 → 读来源连接；否则读自身（来源缺失 = 无连接 → 兜底）。
+	connectionAccountID := accountID
+	if authorizedInstance && strings.TrimSpace(sourceAccountID) != "" {
+		connectionAccountID = sourceAccountID
 	}
 	rows, err := q.QueryContext(ctx, s.bind(`SELECT account_connections.connection_preset_code,
 			COALESCE(endpoint_modes.endpoint_mode, '')
@@ -593,7 +618,7 @@ func (s *Store) loadAccountProtocolSelection(ctx context.Context, q queryer, acc
 		LEFT JOIN `+s.table("account_endpoint_modes")+` endpoint_modes
 			ON endpoint_modes.connection_id = account_connections.id
 		WHERE account_connections.account_id = ? AND account_connections.enabled = 1
-		ORDER BY account_connections.id`), accountID)
+		ORDER BY account_connections.id`), connectionAccountID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -635,7 +660,9 @@ func (s *Store) loadAccountProtocolSelection(ctx context.Context, q queryer, acc
 		}
 		return nil, testProtocol, nil
 	}
-	if strings.TrimSpace(testProtocol) == "" || !seen[testProtocol] {
+	// 授权实例的测试协议是实例自身 protocol_face，不随来源集合归一（非授权
+	// 行保持原有的空/越界回落 selected[0]）。
+	if !authorizedInstance && (strings.TrimSpace(testProtocol) == "" || !seen[testProtocol]) {
 		testProtocol = selected[0]
 	}
 	return selected, testProtocol, nil
