@@ -178,8 +178,10 @@
 | 回归 | jobs 墓碑被 J3b processing 行阻断、ack 后删除 | `JUHE_AI_TEST_EXTERNAL=1 go test ./internal/circuitstore/... -run TestT87R -count=1` | 阻断时 DeletedIncidents=0；ack 后=1 | 通过（0.26s） | 通过 |
 | 生产验证 | 发布后 oai 恢复请求 | 发布 `dev-15de4f1dd-dirty`（schema 21，2026-11-08 02:12 拉起）后观察日志与 usage | 拦截消失、恢复派发 | `circuit_blocked`/`persist_failed` 0；`gateway_dispatch_decision` 重新选中该账户，usage 恢复（02:12:05 起） | 通过 |
 | 生产验证 | outbox/墓碑清理 | 查 `account_circuit_outbox` J3b 行与 `account_circuit_incidents` | J3b 行 `dispatched`，CLOSED 墓碑被清理或新事故行 DR=13 | 卡死的 `:j3b` 行全部 `dispatched` 且已 ack；CLOSED 墓碑已清理（0 行）；锁死窗口成功后复位 `LOCKED_IDLE`；gateway ERROR 0 | 通过 |
+| 生产验证（2026-12-03，T183） | P2 滞后结清臂生效 | 只读查 `juhe_business.account_circuit_incidents` 与 `accounts` | 原滞留行 `acc_86fc2656a0a2adbc`（RECOVERING DR29 vs 账户 DR33）被结清/清理 | 该账户当前 `active`、`dispatch_revision=75`，已无 incident 行；当前唯一非 CLOSED 行为 `acc_0ef0f8c492afec98`（`disabled`，SUSPECT DR6 vs 账户 DR7，lag=1≤阈值），按设计由正常链路处理、不归滞后结清臂 | 通过 |
 
 验证备注：
+- 2026-12-03 生产复核补充：`disabled` 账户上的 SUSPECT incident（lag≤阈值）会长期留在非 CLOSED 集合，维护日志按既有语义计为 `staleSkipped`；该行归属正常链路，不是滞后结清臂的缺口。若后续需要清理禁用账户的事故行，另立条目处理。
 - 真实 PG 测试通过 `pgtestkit` 连接 `192.168.1.203` dev 实例的隔离测试库（`JUHE_AI_TEST_EXTERNAL=1` 授权门控），不触碰生产。
 - 同批修正了三处测试基建漂移（均在 gateway 测试内）：`wk_projector_test.go` 的 outbox DDL 缺少生产 `UNIQUE(projection_key, dedupe_key)`；`store_test.go` 两处 `?` 占位符在 PG 下恒语法错误；`w9e_store_test.go` 插入行用了错误投影键与不完整 incident 事件形态。它们此前被“测试默认跳过 / ack 恒失败”掩盖，属于本次验证暴露的测试债务。
 - 未覆盖（已登记 T182 P2）：rebase 与真实 PG CAS 的组合链路、applied 后 Restore 前崩溃的显式用例、普通 CI 无 `JUHE_AI_TEST_EXTERNAL` 时契约测试默认跳过。**补齐（2026-11-28，#T183）**：组合链路与崩溃自愈用例落 `cmd/juhe-ai-gateway/chain_circuit_controlplane_t183_rebase_pg_test.go`（真实 PG CAS × rebase × Restore 前崩溃注入 → 下一轮自愈，external 门控）；ack 键词表抽 `projectionKeyAckable` 纯函数并落无 PG 单测（`store_ack_projection_keys_test.go`）。
