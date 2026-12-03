@@ -634,6 +634,51 @@ func TestVideoWorkbenchSequentialTailUploadPG(t *testing.T) {
 	assertConflict(generate(shots[0], "88888888-8888-4888-8888-888888888888"), "playground_video_in_use", 6)
 }
 
+// T282 回正：submission_unknown 没有可等待取消确认的上游任务，设计状态机允许
+// 用户确认后放弃本地跟踪；序列集 409 门只拦存在上游任务的 queued/running。
+func TestVideoWorkbenchAbandonUnknownOnSequenceSetPG(t *testing.T) {
+	dispatch := &mockDispatch{script: []scriptedResponse{
+		{Status: http.StatusServiceUnavailable, Body: []byte(`unavailable`)},
+		{Body: []byte(`{"task_id":"video_job_gate"}`)},
+	}}
+	mux, deps := newVideoWorkbenchFlowRoutes(t, dispatch)
+	const prefix = "/__aisys__/api/playground/videos"
+	ctx := context.Background()
+	const viewer = "sys_user_1"
+	const model = "doubao-seedance-2-0-260128"
+	keyModels := deps.KeyModels.(*mockKeyModels)
+	keyModels.rows["key_1"] = append(keyModels.rows["key_1"], KeyModelRow{ModelID: model, Kind: KindVideo, ProviderCode: "volcengine"})
+	settings := &VideoWorkbenchGenerationSettings{VideoModelID: model, AspectRatio: "16:9", Resolution: "720p"}
+	input := VideoWorkbenchInput{APIKeyID: "key_1", ModelID: model, PromptParts: []VideoWorkbenchPromptPart{{Type: "text", Text: "未知受理"}}, Params: VideoWorkbenchParams{Duration: 5}}
+	newSettingsShot := func(name, requestID string) videoWorkbenchGenerationDTO {
+		t.Helper()
+		set, err := deps.VideoWorkbench.CreateSet(ctx, viewer, name, "描述", "剧本", "key_1", settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shot, err := deps.VideoWorkbench.CreateShot(ctx, viewer, set.ID, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return videoFlowReceipt(t, doJSON(mux, http.MethodPost, prefix+"/shots/"+shot.ID+"/generate", []byte(`{"requestId":"`+requestID+`","versionId":"`+shot.PreferredGenerationID+`"}`)))
+	}
+	unknown := newSettingsShot("未知受理", "99999999-9999-4999-8999-999999999999")
+	if unknown.Status != "submission_unknown" {
+		t.Fatalf("dispatch failure status: %s (%s)", unknown.Status, unknown.Message)
+	}
+	abandoned := doJSON(mux, http.MethodPost, prefix+"/generations/"+unknown.GenerationID+"/abandon", nil)
+	if abandoned.Code != http.StatusOK || !strings.Contains(abandoned.Body.String(), `"status":"abandoned"`) {
+		t.Fatalf("abandon submission_unknown on sequence set: %d %s", abandoned.Code, abandoned.Body.String())
+	}
+	queued := newSettingsShot("排队门", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	if queued.Status != "queued" {
+		t.Fatalf("queued dispatch status: %s", queued.Status)
+	}
+	if gate := doJSON(mux, http.MethodPost, prefix+"/generations/"+queued.GenerationID+"/abandon", nil); gate.Code != http.StatusConflict || !strings.Contains(gate.Body.String(), "playground_cancel_unconfirmed") {
+		t.Fatalf("abandon queued on sequence set must stay gated: %d %s", gate.Code, gate.Body.String())
+	}
+}
+
 func TestVideoWorkbenchAutomaticFirstFrameCompatibility(t *testing.T) {
 	model, _ := workbenchModelCapability("doubao-seedance-2-0-260128")
 	input := VideoWorkbenchInput{Params: VideoWorkbenchParams{AspectRatio: "16:9"}}

@@ -504,6 +504,11 @@ describe('playgroundApi 请求形状', () => {
     expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/generations/gen_1/stop' })
 
     installCaptureAdapter(undefined)
+    await expect(playgroundApi.videosAbandon('gen_1')).resolves.toBeUndefined()
+    expect(requests[0]).toMatchObject({ method: 'POST', url: '/playground/videos/generations/gen_1/abandon' })
+    expect(requests[0]?.data).toBeUndefined()
+
+    installCaptureAdapter(undefined)
     await expect(playgroundApi.videosDeleteVersion('gen_1')).resolves.toBeUndefined()
     expect(requests[0]).toMatchObject({ method: 'DELETE', url: '/playground/videos/generations/gen_1' })
   })

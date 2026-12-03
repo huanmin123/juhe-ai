@@ -778,7 +778,13 @@ func (rt *playgroundRoutes) videoWorkbenchGeneration(w http.ResponseWriter, r *h
 	}
 	if r.Method == http.MethodPost {
 		switch g.Status {
-		case "submission_unknown", "queued", "running":
+		case "submission_unknown":
+			// 设计状态机（演练场视频集工作台设计：submission_unknown --用户确认放弃-->
+			// abandoned；§4.6 要求提供明确放弃入口）：未知受理没有可等待取消确认的
+			// 上游任务，序列集 409 门只拦存在上游任务的 queued/running；否则主流程的
+			// 未知受理将永远没有出口。
+			g, err = store.UpdateGeneration(r.Context(), scope.ViewerID, g.ID, g.Status, "abandoned", g.MediaJobID, "已停止本地跟踪，上游可能继续执行")
+		case "queued", "running":
 			if usesSequence, checkErr := store.usesWorkbenchSequence(r.Context(), g); checkErr != nil {
 				writeWorkbenchStoreError(w, checkErr)
 				return

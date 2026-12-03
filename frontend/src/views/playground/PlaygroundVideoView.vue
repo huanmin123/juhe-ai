@@ -60,6 +60,7 @@
                 <a-popconfirm v-if="selectedGeneration(shot) && isActiveVersion(selectedGeneration(shot)!)" :key="`stop:${selectedGeneration(shot)!.generationId}`" title="确认停止此版本的生成？" ok-text="停止" cancel-text="取消" @confirm="stopVersion(selectedGeneration(shot)!)"><a-button type="text" class="video-icon-button" danger aria-label="停止生成" title="停止生成"><template #icon><CloseOutlined /></template></a-button></a-popconfirm>
                 <a-button v-if="shot.draftInput || selectedGeneration(shot)" type="text" class="video-icon-button" aria-label="编辑分镜" title="编辑分镜" @click="editShotDraft(shot)"><template #icon><EditOutlined /></template></a-button>
                 <a-button type="text" class="video-icon-button" aria-label="查看版本" title="查看版本" @click="openVersions(shot)"><template #icon><HistoryOutlined /></template></a-button>
+                <a-popconfirm v-if="selectedGeneration(shot)?.status === 'submission_unknown'" :key="`abandon:${selectedGeneration(shot)!.generationId}`" :title="`放弃本地跟踪 V${selectedGeneration(shot)!.attemptNo}？`" description="上游可能已受理或计费，仅停止本地跟踪，不影响上游任务。" ok-text="确认放弃" cancel-text="取消" @confirm="abandonVersion(selectedGeneration(shot)!)"><a-button type="text" danger :aria-label="`放弃本地跟踪 V${selectedGeneration(shot)!.attemptNo}`" :title="`放弃本地跟踪 V${selectedGeneration(shot)!.attemptNo}`"><template #icon><DisconnectOutlined /></template>放弃本地跟踪</a-button></a-popconfirm>
                 <a-popconfirm title="删除该分镜及其版本？存在活动依赖时无法删除。" ok-text="删除" cancel-text="取消" @confirm="deleteShot(shot.shotId)">
                   <a-button type="text" class="video-icon-button" danger aria-label="删除分镜" title="删除分镜"><template #icon><DeleteOutlined /></template></a-button>
                 </a-popconfirm>
@@ -116,11 +117,34 @@
         <strong>V{{ version.attemptNo }} · {{ versionStatus(version) }}</strong>
         <span>{{ version.inputs.modelId }} · {{ version.inputs.params.duration }} 秒</span>
         <a-button size="small" :type="versionDrawerShot?.preferredGenerationId === version.generationId ? 'primary' : 'default'" @click="chooseVersion(version)">{{ versionDrawerShot?.preferredGenerationId === version.generationId ? '当前版本' : '选择此版本' }}</a-button>
+        <a-button type="link" size="small" :loading="regenerateLoadingId === version.generationId" :disabled="Boolean(regenerateLoadingId) && regenerateLoadingId !== version.generationId" @click="startRegenerate(version)">再生成一版</a-button>
+        <a-popconfirm v-if="version.status === 'submission_unknown'" :title="`放弃本地跟踪 V${version.attemptNo}？`" description="上游可能已受理或计费，仅停止本地跟踪，不影响上游任务。" ok-text="确认放弃" cancel-text="取消" @confirm="abandonVersion(version)">
+          <a-button type="link" size="small" danger>放弃本地跟踪</a-button>
+        </a-popconfirm>
         <a-popconfirm :title="`删除 V${version.attemptNo}？该版本的视频和尾帧也会删除。`" ok-text="删除" cancel-text="取消" @confirm="deleteVersion(version)">
           <a-button type="text" danger class="video-icon-button" :disabled="(versionDrawerShot?.generations.length || 0) <= 1 || isActiveVersion(version)" :aria-label="`删除 V${version.attemptNo}`" :title="(versionDrawerShot?.generations.length || 0) <= 1 ? '至少保留一个版本' : isActiveVersion(version) ? '生成中的版本不能删除' : `删除 V${version.attemptNo}`"><template #icon><DeleteOutlined /></template></a-button>
         </a-popconfirm>
       </div>
     </a-drawer>
+    <a-modal v-model:open="regenerateOpen" :title="regenerateSnapshot ? `再生成一版 V${regenerateSnapshot.attemptNo}` : '再生成一版'" ok-text="回填并编辑" cancel-text="取消" :mask-closable="false" :keyboard="!regenerateApplying" :closable="!regenerateApplying" :cancel-button-props="{ disabled: regenerateApplying }" :confirm-loading="regenerateApplying" @ok="confirmRegenerate" @cancel="regenerateSnapshot = undefined">
+      <template v-if="regenerateSnapshot">
+        <a-descriptions size="small" :column="1" :bordered="false">
+          <a-descriptions-item label="原版本">V{{ regenerateSnapshot.attemptNo }} · {{ versionStatus(regenerateSnapshot) }}</a-descriptions-item>
+          <a-descriptions-item label="模型与参数">{{ regenerateModelParams }}</a-descriptions-item>
+          <a-descriptions-item label="提示词"><div class="video-regenerate-prompt">{{ regeneratePromptText }}</div></a-descriptions-item>
+          <a-descriptions-item label="输入素材">
+            <div v-if="regenerateAssetSnapshots.length || regenerateFirstFrameLine" class="video-regenerate-assets">
+              <span v-for="asset in regenerateAssetSnapshots" :key="asset.id">{{ asset.label }} · {{ snapshotCategoryLabel(asset.category) }}</span>
+              <span v-if="regenerateFirstFrameLine">{{ regenerateFirstFrameLine }}</span>
+            </div>
+            <span v-else>无额外输入素材</span>
+          </a-descriptions-item>
+        </a-descriptions>
+        <a-alert v-if="regenerateSnapshot.inputs.missingAssets?.length" class="video-regenerate-alert" type="warning" show-icon :message="`缺失素材：${regenerateSnapshot.inputs.missingAssets.join('、')}。回填后需在编辑器中重新绑定或移除。`" />
+        <a-alert class="video-regenerate-alert" type="warning" show-icon message="回填将替换当前编辑内容。" description="再次生成会发起新的模型调用并可能产生费用。" />
+        <a-alert v-if="regenerateSnapshot.status === 'submission_unknown'" class="video-regenerate-alert" type="error" show-icon message="原请求受理情况未知，可能重复计费。" />
+      </template>
+    </a-modal>
     <a-modal v-model:open="composerOpen" :title="targetShotId ? '编辑分镜' : '新增分镜'" :footer="null" width="760px"
       :mask-closable="false" :closable="!submitting && !draftSaving" :keyboard="!submitting && !draftSaving">
         <a-form class="video-composer" layout="vertical" @submit.prevent="saveShotDraft">
@@ -310,7 +334,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { CloseOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FolderOpenOutlined, HistoryOutlined, PartitionOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SoundOutlined, StepForwardOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons-vue'
+import { CloseOutlined, DeleteOutlined, DisconnectOutlined, DownloadOutlined, EditOutlined, FolderOpenOutlined, HistoryOutlined, PartitionOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SoundOutlined, StepForwardOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons-vue'
 import { message } from '@/lib/antd'
 import { api } from '@/api/client'
 import { PlaygroundStreamHttpError } from '@/api/domains/playground'
@@ -389,6 +413,40 @@ const generateConfirmations = new Map<string, { versionId: string; previousGener
 const versionsOpen = ref(false)
 const versionDrawerShotId = ref<string>()
 const versionDrawerShot = computed(() => detail.value?.shots.find(shot => shot.shotId === versionDrawerShotId.value))
+const regenerateLoadingId = ref<string>()
+const regenerateOpen = ref(false)
+const regenerateApplying = ref(false)
+const regenerateSnapshot = ref<PlaygroundVideoGeneration>()
+const regenerateAssetSnapshots = computed(() => {
+  const input = regenerateSnapshot.value?.inputs
+  const listed = input?.assetSnapshots
+  if (listed?.length || !input) return listed || []
+  // pending 版本未冻结 assetSnapshots（CreateVersion 仅存草稿输入），按引用 ID 从当前素材库派生展示
+  const resolve = (ids: string[] | undefined, category: string) => (ids || []).map(id => {
+    const asset = assets.value.find(item => item.id === id)
+    return { id, label: asset?.label || id, category: asset?.category || category, checksum: '', role: category }
+  })
+  return [...resolve(input.inputs?.referenceAssetIds, 'image'), ...resolve(input.inputs?.referenceAudioAssetIds, 'audio'), ...resolve(input.inputs?.referenceVideoAssetIds, 'video')]
+})
+const regeneratePromptText = computed(() => compilePromptText(regenerateSnapshot.value?.inputs.promptParts || []))
+const regenerateModelParams = computed(() => {
+  const input = regenerateSnapshot.value?.inputs
+  if (!input) return ''
+  const { duration, aspectRatio, resolution } = input.params
+  return [input.modelId, duration ? `${duration} 秒` : '', aspectRatioLabel(aspectRatio), resolution].filter(Boolean).join(' · ')
+})
+const regenerateFirstFrameLine = computed(() => {
+  const firstFrame = regenerateSnapshot.value?.inputs.inputs?.firstFrame
+  if (!firstFrame) return ''
+  if (firstFrame.source === 'asset') {
+    const label = regenerateAssetSnapshots.value.find(asset => asset.id === firstFrame.assetId)?.label || assets.value.find(asset => asset.id === firstFrame.assetId)?.label
+    return label ? `首帧：${label}` : '首帧：素材'
+  }
+  const sourceShot = detail.value?.shots.find(shot => shot.generations.some(generation => generation.generationId === firstFrame.sourceGenerationId))
+  const sourceGeneration = sourceShot?.generations.find(generation => generation.generationId === firstFrame.sourceGenerationId)
+  if (!sourceShot || !sourceGeneration) return '首帧：尾帧'
+  return `首帧：镜头 ${sourceShot.sortIndex + 1} · V${sourceGeneration.attemptNo} 尾帧`
+})
 const simulationTimers = new Map<string, number[]>()
 const previewOpen = ref(false)
 const previewUrl = ref('')
@@ -1119,6 +1177,46 @@ async function deleteVersion(generation: PlaygroundVideoGeneration): Promise<voi
     if (activeSetId.value === generation.setId) await loadSet(generation.setId)
     message.success(`V${generation.attemptNo} 已删除`)
   } catch (error) { message.error(extractApiErrorMessage(error, '删除版本失败')) }
+}
+async function startRegenerate(version: PlaygroundVideoGeneration): Promise<void> {
+  if (regenerateLoadingId.value) return
+  const setId = activeSetId.value
+  regenerateLoadingId.value = version.generationId
+  try {
+    const snapshot = await api.playground.videosGenerationSnapshot(version.generationId)
+    if (activeSetId.value !== setId) return
+    regenerateSnapshot.value = snapshot
+    regenerateOpen.value = true
+  } catch (error) { message.error(extractApiErrorMessage(error, '读取版本输入快照失败')) }
+  finally { regenerateLoadingId.value = undefined }
+}
+async function confirmRegenerate(): Promise<void> {
+  const snapshot = regenerateSnapshot.value
+  if (!snapshot || regenerateApplying.value) return
+  if (!detail.value || snapshot.setId !== detail.value.setId) { message.error('视频集已切换，未回填'); return }
+  regenerateApplying.value = true
+  try {
+    const applied = await applyInputToEditor(snapshot.inputs, snapshot.shotId, snapshot.generationId)
+    if (!applied) { message.error('视频集已切换，未回填'); return }
+    versionsOpen.value = false
+    regenerateOpen.value = false
+    regenerateSnapshot.value = undefined
+    openComposer()
+  } finally { regenerateApplying.value = false }
+}
+function snapshotCategoryLabel(category: string): string {
+  return category === 'image' || category === 'audio' || category === 'video' ? assetCategoryLabel(category) : category
+}
+async function abandonVersion(generation: PlaygroundVideoGeneration): Promise<void> {
+  try {
+    await api.playground.videosAbandon(generation.generationId)
+    stoppedPollEpoch.set(generation.generationId, (stoppedPollEpoch.get(generation.generationId) || 0) + 1)
+    const timer = activePollers.get(generation.generationId)
+    if (timer !== undefined) window.clearTimeout(timer)
+    activePollers.delete(generation.generationId)
+    if (activeSetId.value === generation.setId) await loadSet(generation.setId)
+    message.success('已放弃本地跟踪')
+  } catch (error) { message.error(extractApiErrorMessage(error, '放弃本地跟踪失败')) }
 }
 async function stopVersion(generation: PlaygroundVideoGeneration): Promise<void> {
   if (simulateVideo) { for (const timer of simulationTimers.get(generation.generationId) || []) window.clearTimeout(timer); simulationTimers.delete(generation.generationId); simulationByVersion[generation.generationId] = 'stopped'; return }
@@ -2152,6 +2250,11 @@ async function clearPendingSubmission(viewerId: string): Promise<void> {
 .video-draft-status{padding:3px 8px;border-radius:999px;background:var(--juhe-accent-soft);color:var(--juhe-fg-soft);font-weight:600}
 .video-draft-status.is-submitting,.video-draft-status.is-queued,.video-draft-status.is-running{background:var(--juhe-warn-soft);color:var(--juhe-fg-soft)}
 .video-draft-status.is-completed{background:var(--juhe-ok-soft);color:var(--juhe-fg-soft)}
+.video-draft-status.is-submission_unknown{background:var(--juhe-danger-soft);color:var(--juhe-danger)}
+.video-draft-status.is-abandoned{background:var(--juhe-surface-soft);color:var(--juhe-muted)}
+.video-regenerate-prompt{display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}
+.video-regenerate-assets{display:grid;gap:4px}
+.video-regenerate-alert{margin-top:12px}
 .video-shot-draft-summary{display:flex;flex-direction:column;gap:6px;min-width:0}
 .video-shot-script,.video-shot-prompt{
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;
@@ -2167,7 +2270,7 @@ async function clearPendingSubmission(viewerId: string): Promise<void> {
 .video-storyboard-source{margin:10px 0;padding:8px 10px;border:1px solid var(--video-line);border-radius:6px;color:var(--text-secondary,#667085);font-size:12px}
 .video-storyboard-source p{max-height:140px;overflow:auto;margin:8px 0 0;white-space:pre-wrap;line-height:1.6}
 .video-preview{display:block;width:100%;max-height:65vh;margin-bottom:16px;background:#111827}
-:global(.video-workbench .ant-alert),:global(.video-storyboard-panel .ant-alert),:global(.video-composer .ant-alert),:global(.video-assets-panel .ant-alert),:global(.video-asset-editor-error),:global(.video-set-editor-error){display:flex !important}
+:global(.video-workbench .ant-alert),:global(.video-storyboard-panel .ant-alert),:global(.video-composer .ant-alert),:global(.video-assets-panel .ant-alert),:global(.video-asset-editor-error),:global(.video-set-editor-error),:global(.video-regenerate-alert){display:flex !important}
 @media(max-width:900px){
   .video-workbench-layout{
     grid-template-columns:minmax(0,1fr);

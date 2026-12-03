@@ -103,6 +103,17 @@ assert.match(videoViewSource, /videosStart\(\{ \.\.\.payload, \.\.\.\(pending\.s
 assert.match(videoViewSource, /videosGenerateShot\(shotId, payload\)/, '历史版本重做必须走同一分镜生成端点')
 assert.match(videoViewSource, /indexedDB\.open\('juhe-ai-playground-video-recovery'/, '视频集页必须持久化请求恢复记录以支持回执丢失恢复')
 assert.match(videoViewSource, /videosUploadAsset|videosDeleteAsset/, '视频集页必须提供集内素材上传与删除操作')
+assert.match(videoViewSource, /videosAbandon\(/, '视频集页必须提供「放弃本地跟踪」入口（videosAbandon）')
+assert.match(videoViewSource, /videosGenerationSnapshot\(/, '视频集页「再生成一版」必须读取历史输入快照（videosGenerationSnapshot）')
+assert.match(videoViewSource, /放弃本地跟踪/, '视频集页必须展示「放弃本地跟踪」文案（抽屉行与当前卡片操作行）')
+assert.match(videoViewSource, /回填将替换当前编辑内容/, '再生成一版确认弹窗必须警示回填会替换当前编辑内容')
+assert.match(videoViewSource, /再次生成会发起新的模型调用并可能产生费用/, '再生成一版确认弹窗必须警示再次生成会产生新的模型调用与费用')
+assert.match(videoViewSource, /v-if="selectedGeneration\(shot\)\?\.status === 'submission_unknown'"/, '「放弃本地跟踪」卡片入口必须仅对 submission_unknown 显示')
+assert.match(videoViewSource, /v-if="version\.status === 'submission_unknown'"/, '「放弃本地跟踪」抽屉行必须仅对 submission_unknown 显示')
+assert.match(videoViewSource, /\.is-submission_unknown\{background:var\(--juhe-danger-soft\)/, 'submission_unknown 必须使用独立警示色胶囊')
+assert.match(videoViewSource, /\.is-abandoned\{background:var\(--juhe-surface-soft\)/, 'abandoned 必须使用中性色胶囊')
+assert.match(videoViewSource, /videosAbandon\(generation\.generationId\)[\s\S]{0,300}stoppedPollEpoch[\s\S]{0,200}activePollers[\s\S]{0,200}loadSet\(/, 'abandon 成功后必须停轮询并刷新集合')
+assert.match(videoViewSource, /applyInputToEditor\(snapshot\.inputs, snapshot\.shotId, snapshot\.generationId\)[\s\S]{0,300}openComposer\(\)/, '「回填并编辑」必须走快照回填并打开编辑器')
 
 // —— 2.0) 图像工作台页结构断言（v1.3 §4.2）：卡片式快速入口、统一高度卡片（不展示
 // tokens/费用）、占位卡片、3s 轮询 + 5 次熔断、每分钟删除倒计时 tick、「已删除图像」
