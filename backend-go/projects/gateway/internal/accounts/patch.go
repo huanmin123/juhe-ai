@@ -291,7 +291,33 @@ func accountPatchChangeLabel(field string) string {
 // field-wise diff, tags/ models/ search-terms maintenance and the revision
 // increment. Returns (nil, nil) when the account is missing or outside the
 // access scope.
+//
+// Patch 外层死锁有界重试（T292）：收缩路径解除引用先于支持项删除，与批量
+// 等写口形成「accounts → 支持项」加锁序；同一账户并发 PATCH 理论可 40P01
+// 死锁，PG 中止一方。对 40P01 / 40001 做有界重试（对齐
+// createInTransactionWithRetry，复用 isRetryableAccountCreateTxError 判定），
+// 其余错误原样返回。
 func (s *Store) Patch(ctx context.Context, accountID string, input PatchInput, access AccessScope) (*PatchResult, error) {
+	var lastErr error
+	for attempt := 1; attempt <= accountCreateTxAttempts; attempt++ {
+		if attempt > 1 {
+			time.Sleep(time.Duration(attempt-1) * 50 * time.Millisecond)
+		}
+		result, err := s.patchAttempt(ctx, accountID, input, access)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+		if !isRetryableAccountCreateTxError(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+// patchAttempt 是 Patch 的单次事务尝试（原 Patch 主体整体改名，内部逻辑、
+// CAS 与错误类型保持不变；死锁重试由外层 Patch 承担）。
+func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchInput, access AccessScope) (*PatchResult, error) {
 	ctx = ensureCtx(ctx)
 	// expectedConfigRevision >= 1 由全部 HTTP 入口先行校验（routes.go
 	// patchBody/tagsPatchBody/runtime patchBody、m11_routes.go groupBinding

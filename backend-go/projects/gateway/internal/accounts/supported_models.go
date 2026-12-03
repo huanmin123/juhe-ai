@@ -1,10 +1,14 @@
 package accounts
 
 // 账户支持项 / 账号模型映射 / 检查模型 写路径核心（自定义模型与模型映射设计
-// §5/§6/§11，v27 目标形态）。本文件是管理面写事务（create/patch，batch/clone
-// 经 Create/Patch 汇入）对 account_supported_models（upstream_model + match_mode
-// 新形状）、account_entry_mappings（target_supported_model_id + source_match_mode）
-// 与 accounts.health_check_supported_model_id 的唯一写入口。
+// §5/§6/§11，v27 目标形态）。本文件的 syncAccountSupportedItems /
+// syncAccountEntryMappings 是 account_supported_models（upstream_model +
+// match_mode 新形状）与 account_entry_mappings（target_supported_model_id +
+// source_match_mode）删除/替换的唯一写入口，四个调用方各自负责检查模型引用的
+// 解除与回填（§5.4）：create（创建事务序 NULL→同步→回填）、patch（编辑收缩臂
+// 引用先解除）、batch（apply 段引用先解除，prepare 段保证换名）、jobs 清理
+// （物理删除账户前先置空引用）；health_check_supported_model_id 的直写点也在
+// 各调用方（patch 收缩臂/batch 回填/jobs 清理置空），不在本文件。
 //
 // 契约要点（设计原文为准，此处只列实现锚点）：
 //   - 支持项只保存上游原名 + 匹配模式；名字白名单 字母数字 `. _ - : / @ +`，

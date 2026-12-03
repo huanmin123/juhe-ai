@@ -12,18 +12,29 @@ package accounts
 // DEFERRABLE），sync 的 DELETE 瞬间引用仍在 → SQLSTATE 23503 → 生产 PATCH 500。
 //
 // 夹具沿用 bug0335 入口映射写序回归的 pgtestkit 隔离库 + maintenance 生产
-// fresh DDL（bootstrap.EnsurePostgres，外键与守卫触发器真实生效）。三场景：
+// fresh DDL（bootstrap.EnsurePostgres，外键与守卫触发器真实生效）。场景：
 //   - A 连接测试账户收缩删引用项：修复前 23503，修复后成功且检查模型按最终
 //     exact 支持项重派生为幸存项（生产 500 复现）。
 //   - B 模型测试账户收缩删引用项：修复前同为 23503 约束错误，修复后为契约
 //     409 业务拒绝（检查模型不允许悬空），事务回滚、终态账户行与支持项不变。
 //   - C 同单显式提交新检查模型：修复前 23503，修复后成功且引用解析回填到
 //     新项（引用解除时机不限未提交新检查模型的场景）。
+//   - D 公开 API 更新面（HealthCheckRederiveOnShrink，§11.5）模型测试账户收缩
+//     删引用项：按 registry 默认 exact ∩ 最终集合重派生（名单命中优先于首个
+//     exact），交集为空回退首个 exact 项（T292 复审 S1 补强一）。
+//   - E 收缩 + 协议整替换同单：协议臂经 finalizeAccountHealthCheckTrio 按测试
+//     协议连接回填健康三字段，检查模型保持收缩臂派生的幸存项（T292 复审 S1
+//     补强二）。
+//   - F 对照用例：收缩未删检查模型引用项，引用与名字不变、无 healthCheckModel
+//     变更披露（T292 复审 S1 补强四）。
+//   - 场景 A / C 另补 result.Changes 披露断言（supportedModels + healthCheckModel，
+//     T292 复审 S1 补强三）。
 
 import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -33,6 +44,9 @@ const (
 	// 是检查模型引用项），m2 幸存并被重派生 / 显式提交为检查模型。
 	patchHcShrinkM1 = "gpt-hcshrink-m1"
 	patchHcShrinkM2 = "gpt-hcshrink-m2"
+	// patchHcShrinkM3 是 T292 补强用例追加的第三支持项：收缩后幸存，用于区分
+	// 「registry 默认名单命中」与「首个 exact 回退」两条派生路径。
+	patchHcShrinkM3 = "gpt-hcshrink-m3"
 )
 
 // patchHcShrinkFreshStore 建 pgtestkit 隔离库上的生产 fresh DDL 连接（外键与
@@ -155,6 +169,110 @@ func patchHcShrinkConfigRevision(t *testing.T, db *sql.DB, accountID string) int
 	return revision
 }
 
+// patchHcShrinkSeedExtraAccount 与 patchHcShrinkSeedAccount 同形 seed 同一隔离库
+// 内的第二个及之后账户（vendor 行已由首个账户落库，这里跳过 vendors 插入）。
+func patchHcShrinkSeedExtraAccount(t *testing.T, db *sql.DB, accountID, owner, endpointMode string) {
+	t.Helper()
+	now := "2026-12-03T00:00:00.000Z"
+	sealed, err := EncryptJSON(testSecret, Credentials{
+		"api_key":                  "sk-" + accountID,
+		"supported_endpoint_modes": []string{endpointMode},
+	})
+	if err != nil {
+		t.Fatalf("seed 凭据加密: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+		name, account_type, status, credentials_encrypted, capability_domain, protocol_face,
+		health_check_endpoint_mode, created_at, updated_at)
+		VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', 'active', $4, 'chat', 'chat_completions',
+			'chat_json', $5, $6)`,
+		accountID, owner, accountID, sealed, now, now); err != nil {
+		t.Fatalf("seed extra account: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ($1, 'supmdl-hcs-m1', $2, 'exact', $3, $4),
+		       ($1, 'supmdl-hcs-m2', $5, 'exact', $3, $4)`,
+		accountID, patchHcShrinkM1, now, now, patchHcShrinkM2); err != nil {
+		t.Fatalf("seed extra support items: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO account_connections (id, account_id, connection_preset_code,
+		protocol_surface_code, base_url, enabled, created_at, updated_at)
+		VALUES ($1, $2, 'gpt_openai_v1', 'openai_v1', 'https://api.openai.com/v1', 1, $3, $4)`,
+		"conn-"+accountID, accountID, now, now); err != nil {
+		t.Fatalf("seed extra connection: %v", err)
+	}
+	if _, err := tx.Exec(`UPDATE accounts SET health_check_supported_model_id = 'supmdl-hcs-m1',
+		health_check_connection_id = $2 WHERE id = $1`, accountID, "conn-"+accountID); err != nil {
+		t.Fatalf("seed extra check model backfill: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("seed extra account tx（延迟守卫触发器终态）: %v", err)
+	}
+}
+
+// patchHcShrinkSeedSupportItem 追加一个 exact 支持项（T292 补强用例的多项收缩
+// 形状需要第三个模型）。
+func patchHcShrinkSeedSupportItem(t *testing.T, db *sql.DB, accountID, itemID, modelName string) {
+	t.Helper()
+	now := "2026-12-03T00:00:00.000Z"
+	if _, err := db.Exec(`INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
+		VALUES ($1, $2, $3, 'exact', $4, $5)`, accountID, itemID, modelName, now, now); err != nil {
+		t.Fatalf("seed extra support item: %v", err)
+	}
+}
+
+// patchHcShrinkHealthTrio 读账户终态健康三字段与测试协议（连接 id / 检查形态 /
+// protocol_face）。
+func patchHcShrinkHealthTrio(t *testing.T, db *sql.DB, accountID string) (connectionID, endpointMode, protocolFace string) {
+	t.Helper()
+	if err := db.QueryRow(`SELECT health_check_connection_id, health_check_endpoint_mode, protocol_face
+		FROM accounts WHERE id = $1`, accountID).Scan(&connectionID, &endpointMode, &protocolFace); err != nil {
+		t.Fatal(err)
+	}
+	return connectionID, endpointMode, protocolFace
+}
+
+// patchHcShrinkConnectionModes 读连接已启用 mode 集合（ASCII 升序）。
+func patchHcShrinkConnectionModes(t *testing.T, db *sql.DB, connectionID string) []string {
+	t.Helper()
+	rows, err := db.Query(`SELECT endpoint_mode FROM account_endpoint_modes
+		WHERE connection_id = $1 ORDER BY endpoint_mode`, connectionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	modes := []string{}
+	for rows.Next() {
+		var mode string
+		if err := rows.Scan(&mode); err != nil {
+			t.Fatal(err)
+		}
+		modes = append(modes, mode)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return modes
+}
+
+// patchHcShrinkChangeByField 取 result.Changes 中指定字段的变更记录（缺失即
+// Fatal，守卫 addChange 披露序列不被静默吞掉）。
+func patchHcShrinkChangeByField(t *testing.T, changes []PatchChange, field string) PatchChange {
+	t.Helper()
+	for _, change := range changes {
+		if change.Field == field {
+			return change
+		}
+	}
+	t.Fatalf("Changes 应含 %s 变更记录：%v", field, changes)
+	return PatchChange{}
+}
+
 // TestPatchHealthCheckShrinkConnectionTestAccountRederives 是生产 500 的复现
 // 场景 A（连接测试账户重派生）：支持项 {m1, m2}，检查模型引用 m1，账户凭据
 // 声明 embeddings_json（chat 域非对话形态 → 连接测试口径，不读检查模型），PATCH
@@ -186,6 +304,17 @@ func TestPatchHealthCheckShrinkConnectionTestAccountRederives(t *testing.T) {
 	}
 	if got := patchHcShrinkConfigRevision(t, db, "acc-hcshrink-a"); got != 2 {
 		t.Fatalf("成功 PATCH 应推进 config_revision 到 2：%d", got)
+	}
+	// T292 复审 S1 补强三：变更披露应含 supportedModels（收缩前集合 → 收缩后
+	// 集合，Before 按库内名字序）与 healthCheckModel（m1 → 重派生 m2）。
+	supportedChange := patchHcShrinkChangeByField(t, result.Changes, "supportedModels")
+	if !reflect.DeepEqual(supportedChange.Before, []string{patchHcShrinkM1, patchHcShrinkM2}) ||
+		!reflect.DeepEqual(supportedChange.After, []string{patchHcShrinkM2}) {
+		t.Fatalf("supportedModels 变更披露应为 [m1 m2] → [m2]：%v → %v", supportedChange.Before, supportedChange.After)
+	}
+	modelChange := patchHcShrinkChangeByField(t, result.Changes, "healthCheckModel")
+	if modelChange.Before != patchHcShrinkM1 || modelChange.After != patchHcShrinkM2 {
+		t.Fatalf("healthCheckModel 变更披露应为 m1 → m2：%v → %v", modelChange.Before, modelChange.After)
 	}
 }
 
@@ -234,7 +363,7 @@ func TestPatchHealthCheckShrinkExplicitNewCheckModelSamePatch(t *testing.T) {
 	patchHcShrinkSeedAccount(t, db, "acc-hcshrink-c", owner, "chat_json")
 
 	newCheckModel := patchHcShrinkM2
-	_, err := store.Patch(ctx, "acc-hcshrink-c", PatchInput{
+	result, err := store.Patch(ctx, "acc-hcshrink-c", PatchInput{
 		ExpectedConfigRevision: 1,
 		SupportedModelItems:    testExactSupportItems(patchHcShrinkM2),
 		SupportedModelsPresent: true,
@@ -251,5 +380,177 @@ func TestPatchHealthCheckShrinkExplicitNewCheckModelSamePatch(t *testing.T) {
 	}
 	if got := patchHcShrinkConfigRevision(t, db, "acc-hcshrink-c"); got != 2 {
 		t.Fatalf("成功 PATCH 应推进 config_revision 到 2：%d", got)
+	}
+	// T292 复审 S1 补强三：显式提交臂同样披露 supportedModels 与 healthCheckModel
+	// 变更（Before 按库内名字序）。
+	supportedChange := patchHcShrinkChangeByField(t, result.Changes, "supportedModels")
+	if !reflect.DeepEqual(supportedChange.Before, []string{patchHcShrinkM1, patchHcShrinkM2}) ||
+		!reflect.DeepEqual(supportedChange.After, []string{patchHcShrinkM2}) {
+		t.Fatalf("supportedModels 变更披露应为 [m1 m2] → [m2]：%v → %v", supportedChange.Before, supportedChange.After)
+	}
+	modelChange := patchHcShrinkChangeByField(t, result.Changes, "healthCheckModel")
+	if modelChange.Before != patchHcShrinkM1 || modelChange.After != patchHcShrinkM2 {
+		t.Fatalf("healthCheckModel 变更披露应为 m1 → m2：%v → %v", modelChange.Before, modelChange.After)
+	}
+}
+
+// TestPatchHealthCheckShrinkAipublicRederiveRegistryDefault 是场景 D（公开 API
+// 更新面 HealthCheckRederiveOnShrink 臂，T292 复审 S1 补强一）：模型测试账户
+// （凭据声明 chat_json）收缩删引用项时，管理面语义是 409 拒绝（场景 B），公开
+// API 更新面则重派生——优先取 HealthCheckRegistryDefaultModels（调用方按 vendor
+// × domain 传入的 registry 默认 exact 名单）与最终集合 exact 项的交集按名单顺序
+// 首个命中（pickRegistryDefaultExactModel），交集为空退首个 exact 项。两个账户
+// 分别覆盖「名单命中 m3（区别于首个 exact 项 m2，证明名单生效）」与「交集为空
+// 回退首个 exact」。
+func TestPatchHealthCheckShrinkAipublicRederiveRegistryDefault(t *testing.T) {
+	store, db, owner := patchHcShrinkFreshStore(t)
+	ctx := context.Background()
+	patchHcShrinkSeedAccount(t, db, "acc-hcshrink-aip1", owner, "chat_json")
+	patchHcShrinkSeedExtraAccount(t, db, "acc-hcshrink-aip2", owner, "chat_json")
+	patchHcShrinkSeedSupportItem(t, db, "acc-hcshrink-aip1", "supmdl-hcs-aip1-m3", patchHcShrinkM3)
+	patchHcShrinkSeedSupportItem(t, db, "acc-hcshrink-aip2", "supmdl-hcs-aip2-m3", patchHcShrinkM3)
+
+	// 名单 [m3, 集合外名字, m2]：首个命中 m3，证明重派生吃 registry 名单顺序
+	// 而非首个 exact 项（next 序首项是 m2）。
+	registryDefaults := []string{patchHcShrinkM3, "gpt-registry-default-absent", patchHcShrinkM2}
+	result, err := store.Patch(ctx, "acc-hcshrink-aip1", PatchInput{
+		ExpectedConfigRevision:           1,
+		SupportedModelItems:              testExactSupportItems(patchHcShrinkM2, patchHcShrinkM3),
+		SupportedModelsPresent:           true,
+		HealthCheckRederiveOnShrink:      true,
+		HealthCheckRegistryDefaultModels: registryDefaults,
+	}, AccessScope{ViewerID: owner, IsAdmin: true})
+	if err != nil {
+		t.Fatalf("aipublic 更新面收缩删引用项应按 registry 默认重派生而非拒绝：%v", err)
+	}
+	if names := patchHcShrinkSupportedNames(t, db, "acc-hcshrink-aip1"); len(names) != 2 || names[0] != patchHcShrinkM2 || names[1] != patchHcShrinkM3 {
+		t.Fatalf("支持项集合应为 [m2 m3]：%v", names)
+	}
+	if got := patchHcShrinkCheckModelName(t, db, "acc-hcshrink-aip1"); got != patchHcShrinkM3 {
+		t.Fatalf("检查模型应按 registry 默认名单重派生为 %s：%q", patchHcShrinkM3, got)
+	}
+	if got := patchHcShrinkConfigRevision(t, db, "acc-hcshrink-aip1"); got != 2 {
+		t.Fatalf("成功 PATCH 应推进 config_revision 到 2：%d", got)
+	}
+	// 变更披露：supportedModels（[m1 m2 m3] → [m2 m3]，Before 按库内名字序）与
+	// healthCheckModel（m1 → m3）。
+	supportedChange := patchHcShrinkChangeByField(t, result.Changes, "supportedModels")
+	if !reflect.DeepEqual(supportedChange.Before, []string{patchHcShrinkM1, patchHcShrinkM2, patchHcShrinkM3}) ||
+		!reflect.DeepEqual(supportedChange.After, []string{patchHcShrinkM2, patchHcShrinkM3}) {
+		t.Fatalf("supportedModels 变更披露应为 [m1 m2 m3] → [m2 m3]：%v → %v", supportedChange.Before, supportedChange.After)
+	}
+	modelChange := patchHcShrinkChangeByField(t, result.Changes, "healthCheckModel")
+	if modelChange.Before != patchHcShrinkM1 || modelChange.After != patchHcShrinkM3 {
+		t.Fatalf("healthCheckModel 变更披露应为 m1 → m3：%v → %v", modelChange.Before, modelChange.After)
+	}
+
+	// 交集为空回退首个 exact 项：名单不含最终集合任何 exact 名 → next 序首项 m2。
+	if _, err := store.Patch(ctx, "acc-hcshrink-aip2", PatchInput{
+		ExpectedConfigRevision:           1,
+		SupportedModelItems:              testExactSupportItems(patchHcShrinkM2, patchHcShrinkM3),
+		SupportedModelsPresent:           true,
+		HealthCheckRederiveOnShrink:      true,
+		HealthCheckRegistryDefaultModels: []string{"gpt-registry-default-absent-only"},
+	}, AccessScope{ViewerID: owner, IsAdmin: true}); err != nil {
+		t.Fatalf("registry 名单与最终集合无交集时应回退首个 exact 项：%v", err)
+	}
+	if got := patchHcShrinkCheckModelName(t, db, "acc-hcshrink-aip2"); got != patchHcShrinkM2 {
+		t.Fatalf("交集为空时检查模型应回退首个 exact 项 %s：%q", patchHcShrinkM2, got)
+	}
+}
+
+// TestPatchHealthCheckShrinkWithProtocolReplacementSamePatch 是场景 E（收缩 +
+// 协议整替换同单，T292 复审 S1 补强二）：PATCH 同单提交 supportedModels（收缩
+// 删检查模型引用项）与 protocols/testProtocol（协议整替换路径）。支持项臂先
+// 解除引用并按最终 exact 项重派生检查模型（连接测试账户），协议臂经
+// finalizeAccountHealthCheckTrio 按测试协议连接回填健康三字段（preset / 形态 /
+// 模型），检查模型仍指向收缩臂派生的幸存项。
+func TestPatchHealthCheckShrinkWithProtocolReplacementSamePatch(t *testing.T) {
+	store, db, owner := patchHcShrinkFreshStore(t)
+	ctx := context.Background()
+	patchHcShrinkSeedAccount(t, db, "acc-hcshrink-proto", owner, "embeddings_json")
+
+	testProtocol := "responses"
+	result, err := store.Patch(ctx, "acc-hcshrink-proto", PatchInput{
+		ExpectedConfigRevision: 1,
+		SupportedModelItems:    testExactSupportItems(patchHcShrinkM2),
+		SupportedModelsPresent: true,
+		ProtocolsPresent:       true,
+		Protocols:              []string{"chat_completions", "responses"},
+		TestProtocol:           &testProtocol,
+	}, AccessScope{ViewerID: owner, IsAdmin: true})
+	if err != nil {
+		t.Fatalf("收缩 + 协议整替换同单应成功：%v", err)
+	}
+	if names := patchHcShrinkSupportedNames(t, db, "acc-hcshrink-proto"); len(names) != 1 || names[0] != patchHcShrinkM2 {
+		t.Fatalf("支持项集合应为 [%s]：%v", patchHcShrinkM2, names)
+	}
+	// 检查模型回填：收缩臂重派生的幸存项 m2 经 finalizeAccountHealthCheckTrio
+	// 落到测试协议连接上，健康三字段完整且指向同一连接（preset 未变，连接行
+	// db id 保留）。
+	if got := patchHcShrinkCheckModelName(t, db, "acc-hcshrink-proto"); got != patchHcShrinkM2 {
+		t.Fatalf("检查模型应回填为收缩臂派生的 %s：%q", patchHcShrinkM2, got)
+	}
+	connectionID, endpointMode, protocolFace := patchHcShrinkHealthTrio(t, db, "acc-hcshrink-proto")
+	if connectionID != "conn-acc-hcshrink-proto" || endpointMode != "responses_sse" || protocolFace != "responses" {
+		t.Fatalf("健康三字段应回填为（同连接 id, responses_sse, responses）：%q %q %q", connectionID, endpointMode, protocolFace)
+	}
+	// 测试协议连接的 mode 集合应覆盖两个协议面的能力集（chat + responses 各
+	// json/sse）。
+	modes := patchHcShrinkConnectionModes(t, db, connectionID)
+	if !reflect.DeepEqual(modes, []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}) {
+		t.Fatalf("协议整替换后连接 modes 应为 [chat_json chat_sse responses_json responses_sse]：%v", modes)
+	}
+	if got := patchHcShrinkConfigRevision(t, db, "acc-hcshrink-proto"); got != 2 {
+		t.Fatalf("成功 PATCH 应推进 config_revision 到 2：%d", got)
+	}
+	// 变更披露：supportedModels、healthCheckModel（收缩臂）与 testProtocol（协议臂）。
+	supportedChange := patchHcShrinkChangeByField(t, result.Changes, "supportedModels")
+	if !reflect.DeepEqual(supportedChange.Before, []string{patchHcShrinkM1, patchHcShrinkM2}) ||
+		!reflect.DeepEqual(supportedChange.After, []string{patchHcShrinkM2}) {
+		t.Fatalf("supportedModels 变更披露应为 [m1 m2] → [m2]：%v → %v", supportedChange.Before, supportedChange.After)
+	}
+	modelChange := patchHcShrinkChangeByField(t, result.Changes, "healthCheckModel")
+	if modelChange.Before != patchHcShrinkM1 || modelChange.After != patchHcShrinkM2 {
+		t.Fatalf("healthCheckModel 变更披露应为 m1 → m2：%v → %v", modelChange.Before, modelChange.After)
+	}
+	testChange := patchHcShrinkChangeByField(t, result.Changes, "testProtocol")
+	if testChange.Before != "chat_completions" || testChange.After != "responses" {
+		t.Fatalf("testProtocol 变更披露应为 chat_completions → responses：%v → %v", testChange.Before, testChange.After)
+	}
+}
+
+// TestPatchHealthCheckShrinkKeepsUnreferencedCheckModelRef 是场景 F（对照用例，
+// T292 复审 S1 补强四）：收缩支持模型但保留检查模型引用项——引用未删时不触发
+// 收缩路三（重派生 / 拒绝），检查模型引用保持原项（名字不变），且不产生
+// healthCheckModel 变更披露。
+func TestPatchHealthCheckShrinkKeepsUnreferencedCheckModelRef(t *testing.T) {
+	store, db, owner := patchHcShrinkFreshStore(t)
+	ctx := context.Background()
+	patchHcShrinkSeedAccount(t, db, "acc-hcshrink-keep", owner, "embeddings_json")
+
+	result, err := store.Patch(ctx, "acc-hcshrink-keep", PatchInput{
+		ExpectedConfigRevision: 1,
+		SupportedModelItems:    testExactSupportItems(patchHcShrinkM1),
+		SupportedModelsPresent: true,
+	}, AccessScope{ViewerID: owner, IsAdmin: true})
+	if err != nil {
+		t.Fatalf("收缩未删检查模型引用项应成功：%v", err)
+	}
+	if names := patchHcShrinkSupportedNames(t, db, "acc-hcshrink-keep"); len(names) != 1 || names[0] != patchHcShrinkM1 {
+		t.Fatalf("支持项集合应为 [%s]：%v", patchHcShrinkM1, names)
+	}
+	if got := patchHcShrinkCheckModelName(t, db, "acc-hcshrink-keep"); got != patchHcShrinkM1 {
+		t.Fatalf("检查模型引用应保持 %s 不变：%q", patchHcShrinkM1, got)
+	}
+	if got := patchHcShrinkConfigRevision(t, db, "acc-hcshrink-keep"); got != 2 {
+		t.Fatalf("成功 PATCH 应推进 config_revision 到 2：%d", got)
+	}
+	// 披露只含 supportedModels，不含 healthCheckModel（引用未动无变更）。
+	patchHcShrinkChangeByField(t, result.Changes, "supportedModels")
+	for _, change := range result.Changes {
+		if change.Field == "healthCheckModel" {
+			t.Fatalf("引用未动不应产生 healthCheckModel 变更披露：%v", result.Changes)
+		}
 	}
 }

@@ -570,6 +570,18 @@ func (s *Service) BatchUpdate(ctx context.Context, input BatchUpdateInput, acces
 				return nil, err
 			}
 		}
+		if account.supportedModelItems != nil && account.healthCheckModelSync != "" {
+			// §5.4 事务序：引用解除先于支持项删除（BUG-0375 批量面）。prepare 已保证
+			// 到达此处且支持项集合变化的组合，检查模型必然换名（重派生或显式提交），
+			// 旧引用项可能正被本次收缩删除；先置 NULL（守护触发器 DEFERRABLE
+			// INITIALLY DEFERRED 允许中间态），ReplaceAccountHealthCheckModel 在支持项
+			// 同步后按最终集合回填。否则 DELETE 立即触发不可延迟外键
+			// accounts_health_check_supported_model_fk（SQLSTATE 23503，整批 500）。
+			if _, err := tx.ExecContext(ctx, s.store.Bind(`UPDATE `+s.store.Table("accounts")+`
+				SET health_check_supported_model_id = NULL WHERE id = ?`), account.accountID); err != nil {
+				return nil, err
+			}
+		}
 		if account.supportedModelItems != nil {
 			if err := s.deps.Writer.ReplaceAccountSupportedModels(ctx, tx, account.accountID, current.providerCode, account.supportedModelItems, nowISO); err != nil {
 				return nil, err
