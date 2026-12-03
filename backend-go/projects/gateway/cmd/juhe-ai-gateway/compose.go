@@ -818,19 +818,12 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	}
 	proxypools.Mount(kern, authDeps, poolStore, sink)
 	(&uibootstrap.Deps{DB: composed.db, Auth: authDeps}).Mount(kern)
-	var healthOutcomes *statreads.HealthOutcomeSource
-	// J1 durable outcomes live in the jobs Postgres database (juhe_jobs);
-	// mirrors Node readPostgresOutcomesForAccounts. 2026-10-24 存储形态收口：
-	// sqlite 专库直读臂（JUHE_AI_ACCOUNT_HEALTH_JOBS_OUTCOME_SQLITE_PATH）随
-	// 双模式退役删除。
-	healthOutcomes = &statreads.HealthOutcomeSource{PostgresURL: cfg.AccountHealthOutcomePostgresURL}
 	(&statreads.Deps{
-		Business:       composed.db,
-		Stats:          composed.statsDB,
-		Auth:           authDeps,
-		Now:            time.Now,
-		Timezone:       statreads.NewSystemSettingsTimezoneSource(composed.db),
-		HealthOutcomes: healthOutcomes,
+		Business: composed.db,
+		Stats:    composed.statsDB,
+		Auth:     authDeps,
+		Now:      time.Now,
+		Timezone: statreads.NewSystemSettingsTimezoneSource(composed.db),
 		// D3（存储形态收口）：RuntimeMode 判据收敛——standalone 不再是合法值，
 		// 恒传 performance（PG+Redis 唯一形态的既有取值）。
 		RuntimeMode: "performance",

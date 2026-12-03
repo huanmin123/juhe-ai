@@ -227,7 +227,6 @@ func TestUpgradeRehearsalEndToEnd(t *testing.T) {
 	jobsEnv := append(env,
 		"JUHE_AI_POSTGRES_URL="+td.DSN,
 		"JUHE_AI_ACCOUNT_HEALTH_INPUT_POSTGRES_URL="+td.DSN,
-		"JUHE_AI_ACCOUNT_HEALTH_JOBS_OUTCOME_POSTGRES_URL="+td.DSN,
 	)
 	startJobsExpectReady(t, bins.jobs, jobsEnv)
 }

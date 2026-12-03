@@ -34,24 +34,22 @@ func TestPostgresSchemaDropsAiHealthOutcomeFatPayloadIndex(t *testing.T) {
 }
 
 func TestPostgresSchemaServesAiHealthReadWithIndexOnlyCoveringIndex(t *testing.T) {
-	// The ranged ai-health read projects every entity column including
-	// next_due_at, so a plain (account_id, observed_at) index forces per-row
-	// heap fetches — on the production host's slow disk a cold-cache first
-	// page open exceeded the 5s read budget twice (2026-10-31). The covering
-	// index carries the whole projection as plain columns so the planner can
-	// serve the read via an index-only scan. next_due_at must be a real
-	// column: PostgreSQL cannot produce an index-only scan that outputs an
-	// indexed expression ((payload->>'next_due_at') as an index key was
-	// tried and empirically fell back to per-row heap scans on the live
-	// system), so the schema adds the column, the writer dual-writes it, and
-	// legacy NULL rows self-heal through the merge layer's existing fallback.
-	// All retired indexes are only ever dropped for existing deployments.
+	// Retired 2026-12-03 (T290, user-approved): the gateway ai-health read that
+	// the index-only covering index and the next_due_at entity column served is
+	// gone, so the dual write collapses back to the payload JSONB single source
+	// (the projection decodes the Outcome — including NextDueAt — from payload).
+	// The ADD COLUMN IF NOT EXISTS statement is kept on purpose: a rolled-back
+	// legacy jobs/gateway only runs ADD, so the column comes back and the old
+	// INSERT keeps working; the new schema runs ADD (idempotent, rebuilds the
+	// column as all-NULL when already dropped) then DROP, ending without it.
 	if !strings.Contains(postgresSchema, "ALTER TABLE juhe_jobs.account_health_outcomes ADD COLUMN IF NOT EXISTS next_due_at TIMESTAMPTZ;") {
-		t.Fatal("next_due_at must exist as a real column: index-only scans cannot output indexed expressions")
+		t.Fatal("ADD COLUMN IF NOT EXISTS next_due_at must be kept so a rolled-back legacy writer can recreate the column")
 	}
-	want := "CREATE INDEX IF NOT EXISTS idx_account_health_outcomes_read_cover ON juhe_jobs.account_health_outcomes(account_id, observed_at) INCLUDE (outcome_id, request_id, outcome, status_code, error_code, error_message, next_due_at)"
-	if !strings.Contains(postgresSchema, want) {
-		t.Fatal("PostgreSQL schema must carry the index-only covering index for the ranged ai-health read")
+	if !strings.Contains(postgresSchema, "DROP INDEX IF EXISTS juhe_jobs.idx_account_health_outcomes_read_cover;") {
+		t.Fatal("PostgreSQL schema must actively drop the retired ai-health covering index on existing deployments")
+	}
+	if !strings.Contains(postgresSchema, "ALTER TABLE juhe_jobs.account_health_outcomes DROP COLUMN IF EXISTS next_due_at;") {
+		t.Fatal("PostgreSQL schema must actively drop the retired next_due_at entity column on existing deployments")
 	}
 	// Trailing semicolons pin exact statements: retired-name drops are prefix
 	// substrings of one another (account_observed_non_stale contains
@@ -66,6 +64,7 @@ func TestPostgresSchemaServesAiHealthReadWithIndexOnlyCoveringIndex(t *testing.T
 		}
 	}
 	for _, banned := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_account_health_outcomes_read_cover ON",
 		"CREATE INDEX IF NOT EXISTS idx_account_health_outcomes_account_read ON",
 		"CREATE INDEX IF NOT EXISTS idx_account_health_outcomes_account_observed ON",
 		"(payload->>'next_due_at')",

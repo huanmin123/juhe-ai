@@ -43,10 +43,11 @@ type AccountHealthHourlySink interface {
 }
 
 // nonQualityHealthOutcomes 是不计入 AI 健康小时条带的非质量终态，与
-// gateway statreads j1NonQualityOutcomes、统计口径 §2.9 逐字成对
+// docs/functions/模型价格与用量统计口径.md §2.9 逐字成对
 // （upstream_http_failure 的历史存量别名 framing_complete_neutral 仅读存量）。
-// 跳过后该小时由后续质量终态 outcome 决定（或保持无条 = unknown），两臂与
-// 读面 J1 排除口径收敛（T217）。修改名单必须三处同步。
+// 跳过后该小时由后续质量终态 outcome 决定（或保持无条 = unknown）。gateway
+// 读面直读（j1NonQualityOutcomes 第三份）已于 2026-12-03 随 J1 读时补洞退役
+// 删除，修改名单必须两处同步（T217）。
 var nonQualityHealthOutcomes = map[string]bool{
 	"stale":                    true,
 	"upstream_http_failure":    true,

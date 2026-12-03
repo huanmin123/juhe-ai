@@ -1,8 +1,8 @@
 package statreads
 
 // statreads 第二轮补充（wd_ 前缀，独占新增文件）：读错误→500 的降级契约、
-// PG outcome 入口不可达的失败面、分页 hasMore 与系统账户名回退。读错误契约
-// 用 pgtestkit 空 PG 库。
+// 分页 hasMore 与系统账户名回退。读错误契约用 pgtestkit 空 PG 库。
+// （PG outcome 入口不可达/空 URL 两测试随 J1 读时补洞退役删除。）
 
 import (
 	"context"
@@ -110,35 +110,6 @@ func TestWdReadErrorsSurfaceAs500(t *testing.T) {
 			}
 		}
 	})
-}
-
-func TestWdAiHealthPostgresOutcomeUnavailableSurfaces500(t *testing.T) {
-	fixture := newWdFixture(t)
-	fixture.exec(t,
-		// 至少一个可见账户，j1OutcomesForAccountPage 才会真正走到 PG 入口。
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-pg', 'PGAccount', 'sys-user-1', 'openai', 'api_key', 'active')`,
-	)
-	// PG outcome 源在测试环境没有可达 PG：入口应在预算内失败并映射 500，
-	// 不产生挂起（连接拒绝是确定性的快速失败）。
-	fixture.deps.HealthOutcomes = &HealthOutcomeSource{PostgresURL: "postgres://127.0.0.1:1/none?connect_timeout=1"}
-	recorder := wdGet(t, fixture.deps.aiHealthListHandler(false), "/?hours=24", adminAuth(""))
-	if recorder.Code != http.StatusInternalServerError {
-		t.Fatalf("PG outcome 不可达应 500: %d %s", recorder.Code, recorder.Body.String())
-	}
-}
-
-func TestWdAiHealthEmptyOutcomeURLKeepsMergeAbsent(t *testing.T) {
-	fixture := newWdFixture(t)
-	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-pg-empty', 'PGAccountEmpty', 'sys-user-1', 'openai', 'api_key', 'active')`,
-	)
-	// 组合根恒建源对象：空 URL 必须按未配置处理（合并缺席 → 200），不得
-	// 下探 sql.Open("") 拨驱动默认地址（B5 生产 500 根因）。
-	fixture.deps.HealthOutcomes = &HealthOutcomeSource{PostgresURL: ""}
-	recorder := wdGet(t, fixture.deps.aiHealthListHandler(false), "/?hours=24", adminAuth(""))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("空 URL outcome 源应保持合并缺席得 200: %d %s", recorder.Code, recorder.Body.String())
-	}
 }
 
 func TestWdAiHealthOversizedKeywordYieldsEmptyPage(t *testing.T) {

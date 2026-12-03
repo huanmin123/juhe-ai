@@ -55,8 +55,10 @@ func newT217HourlyStripDB(t *testing.T) *ProjectionBusinessDB {
 }
 
 // TestT217NonQualityOutcomeListLocked 把名单全集硬编码锚定到统计口径 §2.9
-// 的固定列表：修改 nonQualityHealthOutcomes 必须同步改本断言与 gateway 读面
-// j1NonQualityOutcomes（跨 module 无编译期锚定，以此测试作为漂移闸）。
+// 的固定列表：修改 nonQualityHealthOutcomes 必须同步改本断言与
+// docs/functions/模型价格与用量统计口径.md §2.9（跨 module 无编译期锚定，
+// 以此测试作为漂移闸；gateway 读面 j1NonQualityOutcomes 已于 2026-12-03
+// 随 J1 读时补洞退役删除，原第三份同步义务不再存在）。
 func TestT217NonQualityOutcomeListLocked(t *testing.T) {
 	want := []string{
 		"stale",

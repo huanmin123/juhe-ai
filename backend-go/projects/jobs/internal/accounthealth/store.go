@@ -276,13 +276,12 @@ func (s *Store) AppendOutcome(ctx context.Context, lease OwnerLease, outcome Out
 	}
 	var inserted bool
 	var id string
-	// next_due_at 与 payload 内的单键双写（2026-10-31 起）：gateway ai-health
-	// 读面走覆盖索引的 Index Only Scan，PG 无法对表达式索引列做 IOS 输出，
-	// next_due_at 必须是实体列才进得了索引元组；payload 单键保留供旧版
-	// gateway 滚动窗口与投影链读取。
-	err = tx.QueryRowContext(ctx, `INSERT INTO juhe_jobs.account_health_outcomes (outcome_id, request_id, account_id, outcome, observed_at, input_version, config_revision, dispatch_revision, status_code, error_code, error_message, next_due_at, payload)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-ON CONFLICT (request_id) DO NOTHING RETURNING outcome_id`, outcome.OutcomeID, outcome.RequestID, outcome.AccountID, outcome.Outcome, outcome.ObservedAt.UTC(), outcome.InputVersion, outcome.ConfigRevision, outcome.DispatchRevision, nullableStatus(outcome.StatusCode), nullableText(outcome.ErrorCode), nullableText(outcome.ErrorMessage), nullableTime(outcome.NextDueAt), string(payload)).Scan(&id)
+	// next_due_at 实体列双写已随 gateway 读面退役（2026-12-03，T290 用户授权）：
+	// 下次检查时间只存 payload JSONB（投影解码 Outcome 的权威来源），outcomes
+	// 表 schema 幂等 DROP 该实体列与读面覆盖索引。
+	err = tx.QueryRowContext(ctx, `INSERT INTO juhe_jobs.account_health_outcomes (outcome_id, request_id, account_id, outcome, observed_at, input_version, config_revision, dispatch_revision, status_code, error_code, error_message, payload)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+ON CONFLICT (request_id) DO NOTHING RETURNING outcome_id`, outcome.OutcomeID, outcome.RequestID, outcome.AccountID, outcome.Outcome, outcome.ObservedAt.UTC(), outcome.InputVersion, outcome.ConfigRevision, outcome.DispatchRevision, nullableStatus(outcome.StatusCode), nullableText(outcome.ErrorCode), nullableText(outcome.ErrorMessage), string(payload)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		matches, matchErr := s.duplicateDirectInputOutcomeMatchesTx(ctx, tx, outcome)
 		if matchErr != nil {
@@ -887,14 +886,17 @@ ALTER TABLE juhe_jobs.account_health_outcomes ADD COLUMN IF NOT EXISTS projectio
 -- 待消费扫描的部分索引：只索引未标记行，索引大小随积压而非全表
 -- （idx_account_health_outcomes_read_cover/observed 与消费口径无关，不动）。
 CREATE INDEX IF NOT EXISTS idx_account_health_outcomes_projection_pending ON juhe_jobs.account_health_outcomes(observed_at, outcome_id) WHERE projection_consumed_at IS NULL;
--- 读面覆盖索引（2026-10-31）：gateway ai-health 单次范围读取的全部投影——含
--- 上一行 ALTER 落列的 next_due_at 实体列——都在索引元组内，读面走 Index Only
--- Scan，冷缓存不再逐行回表拖慢盘随机读（当日生产实测冷缓存首开 2×5s 读预算
--- 超时）。next_due_at 必须实体列、不能以 payload 单键表达式键入索引：PG 无法
--- 对表达式索引列做 IOS 输出（当日生产 EXPLAIN 实证）。存量行该列为 NULL，
--- gateway 读面由合并层既有 fallback 回退 accounts.next_health_check_at，探针
--- 每小时重写自愈，不做回填。
-CREATE INDEX IF NOT EXISTS idx_account_health_outcomes_read_cover ON juhe_jobs.account_health_outcomes(account_id, observed_at) INCLUDE (outcome_id, request_id, outcome, status_code, error_code, error_message, next_due_at);
+-- 读面覆盖索引（2026-10-31 引入，2026-12-03 随 T290 用户授权退役）：曾服务
+-- gateway ai-health 单次范围读取的 Index Only Scan（next_due_at 必须实体列、
+-- 不能以 payload 单键表达式键入索引——PG 无法对表达式索引列做 IOS 输出）。
+-- gateway 读时补洞整链退役后该索引与 outcomes.next_due_at 实体列均无消费者
+-- （jobs 内仅投影消费读 payload JSONB、retention 按 observed_at 清理），
+-- 双写回到 payload JSONB 单份存储（投影解码 Outcome 的权威来源）。
+-- 上方 ADD COLUMN IF NOT EXISTS next_due_at 保留：旧版 jobs/gateway 回滚时
+-- 其 schema 只执行 ADD，列被加回后旧版 INSERT 正常写入；新版每次启动先 ADD
+-- （幂等，列已删时重建为全 NULL 列）再 DROP，最终状态列不存在。
+DROP INDEX IF EXISTS juhe_jobs.idx_account_health_outcomes_read_cover;
+ALTER TABLE juhe_jobs.account_health_outcomes DROP COLUMN IF EXISTS next_due_at;
 -- 幂等退役三个被覆盖/被淘汰的旧索引：(account_id, observed_at DESC, outcome_id DESC)
 -- 普通范围索引被上一行同前缀覆盖；payload 单键表达式键覆盖索引（同名
 -- idx_account_health_outcomes_account_read）是本批一度试验的形态、IOS 不可行，

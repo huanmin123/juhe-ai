@@ -144,10 +144,6 @@ type runtimeConfig struct {
 	// (0 → dispatches report input_unavailable), matching the old
 	// jobs-side missing-assembly semantics.
 	AccountHealthProbeDeadlineMS int64
-	// AccountHealthOutcomePostgresURL is the J1 outcome
-	// database the ai-health reads merge (jobs JUHE_AI_JOBS_OUTCOME_POSTGRES_URL
-	// counterpart; Node merged readPostgresOutcomesForAccounts from the same DB).
-	AccountHealthOutcomePostgresURL string
 	// ConcurrencyGlobalMax mirrors Node runtimeConfig.concurrency.globalMax
 	// (JUHE_AI_CONCURRENCY_GLOBAL_MAX, default 5000): legacy high_concurrency
 	// policy mapping and the dispatch candidate window limit derive from it.
@@ -506,7 +502,6 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 			cfg.AccountHealthProbeDeadlineMS = parsed
 		}
 	}
-	cfg.AccountHealthOutcomePostgresURL = cfg.PostgresURL
 	cfg.ConcurrencyGlobalMax = 5000
 	// Node integerConfig('JUHE_AI_CONCURRENCY_GLOBAL_MAX', 5_000, 1, 50_000)
 	// （runtime.ts:410）：非整数/越界启动报错，上限 50000 对齐 integerConfig。

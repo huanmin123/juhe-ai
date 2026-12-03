@@ -344,8 +344,9 @@ func (p *OutcomeProjector) DrainOnce(ctx context.Context) (ProjectionDrainResult
 			// projectOutcome 的消费水位打标之前落库——写入失败时上抛停轮，
 			// 该行 projection_consumed_at 仍为 NULL，下轮 drain 重放重试
 			//（条带 upsert newest-wins 幂等）。旧行为（打标后 warn 继续）
-			// 会把消费过的 outcome 小时条永久丢失，读面新鲜度区间之外无法
-			// 纠偏。取舍：stats 库故障期间暂停 J1 投影消费（队头阻塞，
+			// 会把消费过的 outcome 小时条永久丢失——条带唯一读源（J1 读面
+			// 2026-12-03 退役）后无任何纠偏路径。取舍：stats 库故障期间暂停
+			// J1 投影消费（队头阻塞，
 			// current_state 滞后），恢复后自动续跑。
 			if err := p.recordHourly(ctx, item.Outcome); err != nil {
 				p.logger.Warn("J1 探针小时条带写入失败，停轮保留消费水位等待重放",

@@ -708,7 +708,7 @@ func TestAccountUsageSummaryScopedCaller(t *testing.T) {
 func TestAiHealthListReadsHourlyStrip(t *testing.T) {
 	fixture := newFixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at) VALUES ('acct-a', '账户A', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T10:00:00.000Z')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at, last_health_check_at, last_health_success_at, next_health_check_at) VALUES ('acct-a', '账户A', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T10:00:00.000Z', '2026-09-04T09:00:00.000Z', '2026-09-04T09:00:00.000Z', '2026-09-04T10:00:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at)
 			VALUES ('acct-a', '2026-09-04T10', 'success', '2026-09-04T10:30:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at)
@@ -735,6 +735,11 @@ func TestAiHealthListReadsHourlyStrip(t *testing.T) {
 	}
 	if account["healthRate"] != float64(50) {
 		t.Fatalf("ai-health rate wrong: %#v", account["healthRate"])
+	}
+	// 表头三字段恒取 accounts 业务投影字段（条带唯一读源后无 J1 latest 源；
+	// 条带 last_observed_at 10:30 不遮盖业务投影 09:00）。
+	if account["lastHealthCheckAt"] != "2026-09-04T09:00:00.000Z" || account["lastHealthSuccessAt"] != "2026-09-04T09:00:00.000Z" || account["nextHealthCheckAt"] != "2026-09-04T10:00:00.000Z" {
+		t.Fatalf("ai-health header fields wrong: %#v / %#v / %#v", account["lastHealthCheckAt"], account["lastHealthSuccessAt"], account["nextHealthCheckAt"])
 	}
 	// 行内能力域标签数据源：缺省列为 chat（生产列 NOT NULL DEFAULT 'chat'）。
 	if account["capabilityDomain"] != "chat" {

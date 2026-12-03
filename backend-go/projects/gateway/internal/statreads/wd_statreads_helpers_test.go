@@ -870,44 +870,6 @@ func TestWdTimestampValue(t *testing.T) {
 	}
 }
 
-func TestWdJ1OutcomeMergeHelpers(t *testing.T) {
-	location := time.UTC
-	hourBuckets := []string{"2026-09-04T10"}
-	success := j1Outcome{AccountID: "acct-a", Outcome: "complete_success", ObservedAt: "2026-09-04T10:30:00.000Z"}
-	failure := j1Outcome{AccountID: "acct-a", Outcome: "upstream_failure", ObservedAt: "2026-09-04T10:45:00.000Z"}
-	stale := j1Outcome{AccountID: "acct-a", Outcome: "stale", ObservedAt: "2026-09-04T10:50:00.000Z"}
-	outOfBucket := j1Outcome{AccountID: "acct-b", Outcome: "complete_success", ObservedAt: "2026-09-04T09:10:00.000Z"}
-	rows := j1OutcomeHealthRows([]j1Outcome{success, failure, stale, outOfBucket}, hourBuckets, location)
-	if len(rows) != 1 {
-		t.Fatalf("同账户同小时应只保留最新非 stale: %#v", rows)
-	}
-	if rows[0].text("status") != "failure" || rows[0].text("account_id") != "acct-a" {
-		t.Fatalf("合并行状态错误: %#v", rows[0])
-	}
-	latest := latestJ1OutcomeForAccount([]j1Outcome{success, failure, stale}, "acct-a")
-	if latest == nil || latest.Outcome != "upstream_failure" {
-		t.Fatalf("最新 outcome 选择错误: %#v", latest)
-	}
-	if latest := latestJ1OutcomeForAccount([]j1Outcome{stale}, "acct-a"); latest != nil {
-		t.Fatalf("仅 stale 时应无最新 outcome: %#v", latest)
-	}
-	newest := newestJ1OutcomeHourRow([]j1Outcome{success, failure, outOfBucket}, "2026-09-04T10", location)
-	if newest == nil || newest.Outcome != "upstream_failure" {
-		t.Fatalf("小时详情最新 outcome 错误: %#v", newest)
-	}
-	if got := newestJ1OutcomeHourRow([]j1Outcome{outOfBucket}, "2026-09-04T10", location); got != nil {
-		t.Fatalf("跨小时 outcome 不应命中: %#v", got)
-	}
-	if (j1Outcome{Outcome: "stale"}).Status() != "" || (j1Outcome{Outcome: "complete_success"}).Status() != "success" ||
-		(j1Outcome{Outcome: "other"}).Status() != "failure" {
-		t.Fatalf("Status 映射错误")
-	}
-	nullable := nullableAny(toPointerWd("x"))
-	if nullable != "x" || nullableAny[string](nil) != nil {
-		t.Fatalf("nullableAny 错误")
-	}
-}
-
 func TestWdAiHealthAccountNameContainsFilter(t *testing.T) {
 	deps := &Deps{}
 	if clause, params := deps.aiHealthAccountNameContainsFilter("   "); clause != "0 = 1" || params != nil {

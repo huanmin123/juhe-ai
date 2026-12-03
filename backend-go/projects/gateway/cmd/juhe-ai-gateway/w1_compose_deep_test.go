@@ -140,21 +140,6 @@ func TestW1QComposeSystemAPIAuthDriverArms(t *testing.T) {
 	})
 }
 
-func TestW1QComposeSystemAPIMetricsAndHealthOutcomeArms(t *testing.T) {
-	t.Run("健康结果PostgresURL变体组装成功", func(t *testing.T) {
-		stack := w1oNewComposeStack(t)
-		stack.cfg.AccountHealthOutcomePostgresURL = stack.cfg.PostgresURL
-		composed, err := stack.compose(t)
-		if err != nil {
-			t.Fatalf("带健康结果路径必须组装成功: %v", err)
-		}
-		defer composed.Shutdown()
-		if composed.Kernel == nil {
-			t.Fatal("Kernel 必须装配")
-		}
-	})
-}
-
 func TestW1QComposeSystemAPIChainRuntimeArms(t *testing.T) {
 	t.Run("坏缓存redisURL链条组装失败臂", func(t *testing.T) {
 		stack := w1oNewComposeStack(t)
