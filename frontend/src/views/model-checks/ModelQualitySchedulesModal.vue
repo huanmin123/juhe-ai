@@ -69,19 +69,21 @@
                   {{ form.profile === 'full' ? '覆盖更多能力项，耗时更长且消耗更多 Token' : '适合高频巡检，优先验证核心能力' }}
                 </div>
               </a-form-item>
+              <a-form-item class="schedule-state-field">
+                <template #label>
+                  <span class="schedule-label-with-help">
+                    {{ form.enabled ? '启用计划' : '暂停计划' }}
+                    <a-tooltip :title="form.enabled ? '保存后按间隔自动执行' : '保留配置但不自动执行'">
+                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="启用计划说明" />
+                    </a-tooltip>
+                  </span>
+                </template>
+                <a-switch v-model:checked="form.enabled" />
+              </a-form-item>
               <a-form-item class="schedule-quiz-field" label="题库测试（选填）">
                 <QuestionBankSelect v-model:value="form.customQuestionIds" :disabled="saving" :is-management-view="isManagementView" />
                 <div class="schedule-field-help">
                   选择最多 3 道已通过题目；检测最后逐题作答，答错按 31 分池扣分。
-                </div>
-              </a-form-item>
-              <a-form-item class="schedule-state-field">
-                <div class="schedule-switch-row">
-                  <div>
-                    <strong>{{ form.enabled ? '启用计划' : '暂停计划' }}</strong>
-                    <span>{{ form.enabled ? '保存后按间隔自动执行' : '保留配置但不自动执行' }}</span>
-                  </div>
-                  <a-switch v-model:checked="form.enabled" />
                 </div>
               </a-form-item>
             </div>
@@ -90,20 +92,30 @@
           <div class="schedule-form-section">
             <div class="schedule-section-label">不达标处理</div>
             <div class="schedule-policy-grid">
-              <a-form-item label="触发阈值" name="penaltyThreshold" :rules="thresholdRules">
+              <a-form-item name="penaltyThreshold" :rules="thresholdRules">
+                <template #label>
+                  <span class="schedule-label-with-help">
+                    触发阈值
+                    <a-tooltip :title="`检测得分低于 ${form.penaltyThreshold} 分时，${penaltyActionHint(form.penaltyAction)}。`">
+                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="触发阈值说明" />
+                    </a-tooltip>
+                  </span>
+                </template>
                 <a-input-number v-model:value="form.penaltyThreshold" :min="40" :max="100" :precision="0" addon-after="分" />
               </a-form-item>
               <a-form-item label="处理方式" name="penaltyAction" :rules="[{ required: true, message: '请选择处理方式' }]">
                 <a-select v-model:value="form.penaltyAction" :options="penaltyOptions" />
               </a-form-item>
               <a-form-item class="schedule-timeout-field">
-                <div class="schedule-switch-row">
-                  <div>
-                    <strong>超时处罚</strong>
-                    <span>开启后，检测环节超时按该环节失败计分；核心环节超时导致整轮不可用时按处理方式处罚。默认关闭。</span>
-                  </div>
-                  <a-switch v-model:checked="form.timeoutPenaltyEnabled" />
-                </div>
+                <template #label>
+                  <span class="schedule-label-with-help">
+                    超时处罚
+                    <a-tooltip title="开启后，检测环节超时按该环节失败计分；核心环节超时导致整轮不可用时按处理方式处罚。默认关闭。">
+                      <QuestionCircleOutlined class="schedule-label-help-icon" aria-label="超时处罚说明" />
+                    </a-tooltip>
+                  </span>
+                </template>
+                <a-switch v-model:checked="form.timeoutPenaltyEnabled" />
               </a-form-item>
               <a-form-item
                 v-if="form.penaltyAction === 'quality_isolate'"
@@ -113,9 +125,6 @@
               >
                 <a-input-number v-model:value="form.recoveryIntervalMinutes" :min="10" :max="10080" :precision="0" addon-after="分钟" />
               </a-form-item>
-              <div v-else class="schedule-policy-hint">
-                检测得分低于 {{ form.penaltyThreshold }} 分时，{{ penaltyActionHint(form.penaltyAction) }}。
-              </div>
             </div>
           </div>
 
@@ -217,6 +226,7 @@
 </template>
 
 <script setup lang="ts">
+import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { Empty } from 'ant-design-vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 
@@ -504,8 +514,7 @@ function lastRunText(item: ModelQualitySchedule): string {
 .schedule-editor-head,
 .schedule-list-head,
 .schedule-item-title-row,
-.schedule-item-subtitle,
-.schedule-switch-row {
+.schedule-item-subtitle {
   display: flex;
   align-items: center;
 }
@@ -600,46 +609,22 @@ function lastRunText(item: ModelQualitySchedule): string {
   grid-column: 1 / -1;
 }
 
-.schedule-field-help,
-.schedule-policy-hint {
+.schedule-field-help {
+  margin-top: 5px;
   color: var(--juhe-muted);
   font-size: 12px;
   line-height: 18px;
 }
 
-.schedule-field-help {
-  margin-top: 5px;
+.schedule-label-with-help {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.schedule-switch-row {
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 32px;
-}
-
-.schedule-switch-row > div {
-  display: grid;
-  min-width: 0;
-  gap: 1px;
-}
-
-.schedule-switch-row strong {
-  color: var(--juhe-fg-soft);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-}
-
-.schedule-switch-row span {
-  color: var(--juhe-faint);
-  font-size: 11px;
-  line-height: 16px;
-}
-
-.schedule-policy-hint {
-  align-self: start;
-  margin-top: 30px;
-  padding-top: 6px;
+.schedule-label-help-icon {
+  color: var(--juhe-muted);
+  cursor: help;
 }
 
 .schedule-form-actions {
@@ -866,13 +851,8 @@ function lastRunText(item: ModelQualitySchedule): string {
   }
 
   .schedule-state-field,
-  .schedule-timeout-field,
-  .schedule-policy-hint {
+  .schedule-timeout-field {
     grid-column: 1 / -1;
-  }
-
-  .schedule-policy-hint {
-    margin-top: 0;
   }
 
   .schedule-list-head {
@@ -933,13 +913,8 @@ function lastRunText(item: ModelQualitySchedule): string {
   }
 
   .schedule-state-field,
-  .schedule-timeout-field,
-  .schedule-policy-hint {
+  .schedule-timeout-field {
     grid-column: auto;
-  }
-
-  .schedule-policy-hint {
-    margin-top: 0;
   }
 
   .schedule-form-actions :deep(.ant-btn) {
