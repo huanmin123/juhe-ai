@@ -6,7 +6,7 @@ package accounts
 //
 // 注入点说明：patchAttempt 的第一条 DB 访问就是 s.db.BeginTx（patch.go 重试环
 // 的每次尝试都从它开始），database/sql 对非 driver.ErrBadConn 的错误不重连也
-// 不包装——PgError 原样穿过 BeginTx 返回给 wrapper，isRetryableAccountCreateTxError
+// 不包装——PgError 原样穿过 BeginTx 返回给 wrapper，isRetryableAccountWriteTxError
 // 判定路径被真实命中。假连接其余接口是失败哨兵：注入序列正确时不应被触达，
 // 重试环若超出注入序列会立刻显形（多出的尝试命中哨兵错误使断言失败）。
 //
@@ -162,7 +162,7 @@ func TestPatchDeadlockRetryTwoDeadlocksThenSuccess(t *testing.T) {
 }
 
 // TestPatchDeadlockNonRetryableErrorReturnsImmediately 是注入臂二：BeginTx 返回
-// 23505（非瞬态约束错误，isRetryableAccountCreateTxError 判假）→ 单次尝试即
+// 23505（非瞬态约束错误，isRetryableAccountWriteTxError 判假）→ 单次尝试即
 // 原样透传，不重试、不吞错误类型。
 func TestPatchDeadlockNonRetryableErrorReturnsImmediately(t *testing.T) {
 	store, _, _ := patchDeadlockFreshStore(t)

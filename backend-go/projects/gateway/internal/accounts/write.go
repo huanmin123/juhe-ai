@@ -422,30 +422,40 @@ func (s *Store) Create(ctx context.Context, input CreateInput, access AccessScop
 	return result, nil
 }
 
-// accountCreateTxAttempts 是账户创建事务在 PostgreSQL 死锁/序列化失败下的
-// 有界重试次数。创建事务与常驻 jobs（账户健康、可用性投影、分组统计等）
+// accountWriteTxAttempts 是账户写事务（创建/编辑）在 PostgreSQL 死锁/序列化
+// 失败下的有界重试次数。写事务与常驻 jobs（账户健康、可用性投影、分组统计等）
 // 并发写 accounts / group_accounts 相关行，PG 检测到锁环时会中止其中一方
 // （40P01 deadlock_detected / 40001 serialization_failure）；死锁是瞬态
 // 事实，重试整个事务即可恢复，不应把 500 暴露给调用方（2026-10-26 全链路
 // 验收实证：jobs 常驻后连续创建第三个账户时命中 40P01）。
-const accountCreateTxAttempts = 3
+const accountWriteTxAttempts = 3
 
-func (s *Store) createInTransactionWithRetry(ctx context.Context, input CreateInput, access AccessScope) (*CreateResult, error) {
+// retryAccountWriteTx 是创建/编辑写事务共用的死锁有界重试环（T293）：40P01/
+// 40001 瞬态中止重试整个事务（次数 accountWriteTxAttempts，退避 0/50/100ms），
+// 其余错误原样返回；耗尽后返回最后一次错误。
+func retryAccountWriteTx[T any](fn func() (T, error)) (T, error) {
 	var lastErr error
-	for attempt := 1; attempt <= accountCreateTxAttempts; attempt++ {
+	var zero T
+	for attempt := 1; attempt <= accountWriteTxAttempts; attempt++ {
 		if attempt > 1 {
 			time.Sleep(time.Duration(attempt-1) * 50 * time.Millisecond)
 		}
-		result, err := s.createInTransaction(ctx, input, access)
+		result, err := fn()
 		if err == nil {
 			return result, nil
 		}
 		lastErr = err
-		if !isRetryableAccountCreateTxError(err) {
-			return nil, err
+		if !isRetryableAccountWriteTxError(err) {
+			return zero, err
 		}
 	}
-	return nil, lastErr
+	return zero, lastErr
+}
+
+func (s *Store) createInTransactionWithRetry(ctx context.Context, input CreateInput, access AccessScope) (*CreateResult, error) {
+	return retryAccountWriteTx(func() (*CreateResult, error) {
+		return s.createInTransaction(ctx, input, access)
+	})
 }
 
 func (s *Store) createInTransaction(ctx context.Context, input CreateInput, access AccessScope) (*CreateResult, error) {
@@ -467,9 +477,9 @@ func (s *Store) createInTransaction(ctx context.Context, input CreateInput, acce
 	return result, nil
 }
 
-// isRetryableAccountCreateTxError 只识别 PostgreSQL 的瞬态事务中止码；其余
+// isRetryableAccountWriteTxError 只识别 PostgreSQL 的瞬态事务中止码；其余
 // 错误（校验、约束、连接失败）原样上报，不做重试掩盖。
-func isRetryableAccountCreateTxError(err error) bool {
+func isRetryableAccountWriteTxError(err error) bool {
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) {
 		return false

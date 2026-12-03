@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-func TestIsRetryableAccountCreateTxError(t *testing.T) {
+func TestIsRetryableAccountWriteTxError(t *testing.T) {
 	cases := []struct {
 		name string
 		err  error
@@ -22,7 +22,7 @@ func TestIsRetryableAccountCreateTxError(t *testing.T) {
 		{"nil", nil, false},
 	}
 	for _, tc := range cases {
-		if got := isRetryableAccountCreateTxError(tc.err); got != tc.want {
+		if got := isRetryableAccountWriteTxError(tc.err); got != tc.want {
 			t.Fatalf("%s: got %v want %v", tc.name, got, tc.want)
 		}
 	}
