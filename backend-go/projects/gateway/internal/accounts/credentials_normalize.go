@@ -430,23 +430,6 @@ func optionalCredentialText(value optionalValue, label string, maxBytes int) (st
 	return trimmed, nil
 }
 
-func optionalCredentialDateTime(value optionalValue, label string) (string, error) {
-	if !value.present {
-		return "", nil
-	}
-	// Node optionalServerDateTimeIso: any present value that fails to
-	// canonicalize (null, non-string, malformed) throws.
-	text, _ := value.value.(string)
-	if strings.TrimSpace(text) == "" {
-		return "", &ValidationError{Message: label + "必须是有效时间字符串"}
-	}
-	canonical, valid := canonicalRFC3339(text)
-	if !valid {
-		return "", &ValidationError{Message: label + "必须是有效时间字符串"}
-	}
-	return canonical, nil
-}
-
 func copyOptionalCredentialText(input map[string]any, output Credentials, key, label string, maxBytes int) error {
 	value, err := optionalCredentialText(credentialField(input, key), label, maxBytes)
 	if err != nil {

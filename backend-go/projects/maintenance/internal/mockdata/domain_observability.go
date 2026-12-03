@@ -1785,14 +1785,6 @@ func observabilityIsSearchRune(char rune) bool {
 	}
 }
 
-// observabilityNullTime 把可空时间投影成 SQL NULL（PG 分面时间列是 timestamptz）。
-func observabilityNullTime(value sql.NullTime) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.Time
-}
-
 // ---------------------------------------------------------------------------
 // 公开接口日志（juhe_dataset 维护面：public_api_logs，maintenance DDL 的
 // text 时间 + integer 布尔列型）

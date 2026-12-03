@@ -36,13 +36,6 @@ var (
 		"teamId": true, "granteeSystemAccountId": true,
 		"startDate": true, "endDate": true,
 	}
-	// usageIdQueryKeys is the non-strict per-id usage schema
-	// (authorizationUsageQuerySchema :54-60): unknown parameters are stripped.
-	usageIdQueryKeys = map[string]bool{}
-	// listQueryKeys is the non-strict list schema (authorizationsQuerySchema
-	// :37-52); unknown parameters are stripped, validated keys keep their
-	// enums/ranges.
-	listQueryKeys = map[string]bool{}
 )
 
 // resolveUsageRange mirrors normalizeAuthorizationUsageRangeAsync

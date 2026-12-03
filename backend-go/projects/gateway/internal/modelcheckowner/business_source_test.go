@@ -653,14 +653,6 @@ func mustCredentialFields(t *testing.T, plain string) map[string]any {
 	return fields
 }
 
-func TestOpenBusinessTargetConnectionRejectsActiveNodeWriterAfterHandoff(t *testing.T) {
-	// sqlite 载具退役（D17）：owner gate 校验先于任何连接打开，PG 形态同语义。
-	_, err := OpenBusinessTargetConnection(context.Background(), Config{Enabled: true, CredentialSecret: "secret", BusinessHandoffConfirmed: true})
-	if err == nil || !strings.Contains(err.Error(), "Node writer") {
-		t.Fatalf("confirmed handoff with active Node writer must fail closed, err=%v", err)
-	}
-}
-
 func testCredentialEnvelope(t *testing.T, secret, plaintext string) string {
 	t.Helper()
 	key := sha256Bytes(secret)

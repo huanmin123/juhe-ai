@@ -14,7 +14,7 @@ import (
 // 得到 Redis 错误而不是 capacity_exhausted。
 func TestRedisRecordFailureCapacityPathExecutesLua(t *testing.T) {
 	server := miniredis.RunT(t)
-	store, err := NewRedisStore("redis://"+server.Addr(), "capacity", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := NewRedisStore("redis://"+server.Addr(), "capacity", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ import (
 // 第二账户 a2（dispatch_revision=1），供 identity 复用臂使用。
 func t87OpenStore(t *testing.T) (*Store, *sql.DB) {
 	t.Helper()
-	s, db := wkPGStoreLabeled(t, "t87", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := wkPGStoreLabeled(t, "t87", OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(`INSERT INTO ` + defaultBusinessSchema + `.accounts(id,dispatch_revision,circuit_projection_revision) VALUES ('a2',1,0)`); err != nil {
 		t.Fatalf("种子 a2 失败: %v", err)
 	}

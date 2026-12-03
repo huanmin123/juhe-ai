@@ -28,7 +28,7 @@ func (c *w7bClock) Now() time.Time          { return c.now }
 func (c *w7bClock) Advance(d time.Duration) { c.now = c.now.Add(d) }
 
 func w7bGate() OwnerGate {
-	return OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}
+	return OwnerGate{Confirmed: true, SchemaReady: true}
 }
 
 // w7bRealRedisStore 以每测试唯一命名空间（完整键前缀

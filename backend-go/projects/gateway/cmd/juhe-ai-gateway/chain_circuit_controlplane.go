@@ -41,11 +41,10 @@ import (
 // owner-gate 布尔与 businesssettings/businessauth/groupdirtycursor 同源
 // （cfg.Business*，零配置自动认领时已置真）。
 type chainAccountCircuitPersistConfig struct {
-	DB                *sql.DB
-	Postgres          bool
-	Confirmed         bool
-	SchemaReady       bool
-	NodeWriterStopped bool
+	DB          *sql.DB
+	Postgres    bool
+	Confirmed   bool
+	SchemaReady bool
 }
 
 // chainCircuitControlPlaneDB 把 circuitcontrolplane.Store 适配到
@@ -307,13 +306,12 @@ func chainCircuitDerefBool(value *bool) bool {
 //     EnsureRuntimeStateReady）委托到同一 bridge 实例；hook 为 nil 时
 //     bridge 恒为 nil，双 hook 必须保持不挂（gate 未就绪不得 fail-closed）。
 func newChainAccountCircuitPersistHook(runtimeStore gatewaycircuit.Store, config chainAccountCircuitPersistConfig) (func(context.Context, gatewaycircuit.MutationEvent) error, *gatewaycircuit.Bridge, func(), error) {
-	if config.DB == nil || !config.Confirmed || !config.SchemaReady || !config.NodeWriterStopped {
+	if config.DB == nil || !config.Confirmed || !config.SchemaReady {
 		return nil, nil, nil, nil
 	}
 	gate := circuitcontrolplane.OwnerGate{
-		Confirmed:         config.Confirmed,
-		SchemaReady:       config.SchemaReady,
-		NodeWriterStopped: config.NodeWriterStopped,
+		Confirmed:   config.Confirmed,
+		SchemaReady: config.SchemaReady,
 	}
 	controlStore, err := circuitcontrolplane.New(config.DB, businessSchema, gate)
 	if err != nil {

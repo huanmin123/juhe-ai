@@ -4,7 +4,6 @@ import { ref, type Ref } from 'vue'
 
 import { api } from '@/api/client'
 import {
-  useScopedAccountsApi,
   useScopedApiKeysApi,
   useScopedGroupsApi,
   useScopedModelCheckAccountOptionsApi,
@@ -75,13 +74,6 @@ const scopes: ScopeSpec[] = [
       refreshKey: { args: ['id-1', undefined], selfArgs: ['id-1'] },
       delete: { args: ['id-1', undefined], selfArgs: ['id-1'] }
     }
-  },
-  {
-    title: 'useScopedAccountsApi',
-    factory: useScopedAccountsApi as unknown as ScopedFactory,
-    managementNs: api.accounts as unknown as Record<string, Mock>,
-    selfNs: api.myAccounts as unknown as Record<string, Mock>,
-    methods: { options: { args: [{ keyword: 'k' }] } }
   },
   {
     title: 'useScopedModelCheckAccountOptionsApi',

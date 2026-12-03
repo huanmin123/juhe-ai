@@ -114,7 +114,7 @@ func TestW14MStorePostgresSchemaArms(t *testing.T) {
 	w11eRecreateSchema(t, realDB, schema, w11eNewPlan())
 
 	t.Run("openStorePostgresOK", func(t *testing.T) {
-		store, err := OpenStore(Config{Enabled: true, PostgresURL: coverURL, BusinessHandoffConfirmed: true, NodeWriterStopped: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true})
+		store, err := OpenStore(Config{Enabled: true, PostgresURL: coverURL, BusinessHandoffConfirmed: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true})
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}

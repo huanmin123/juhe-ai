@@ -46,7 +46,7 @@ func withAuditDisabled() readsTestOption {
 func newReadsTestEnv(t *testing.T, mutate func(audit AuditLogReader, public PublicApiLogReader), login bool, options ...readsTestOption) *readsTestEnv {
 	t.Helper()
 	db := newLogreadsPGDatabase(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

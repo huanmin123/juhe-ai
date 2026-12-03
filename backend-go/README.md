@@ -71,7 +71,7 @@ go run ./projects/gateway/cmd/juhe-ai-gateway --migrate-operation-log-legacy-pos
 
 ## F1：运行日志索引（2026-11-09 退役）
 
-运行日志 PG 索引（F1）已下架：`jobs/internal/runtimelog`、`--rebuild-runtime-log-facets`、`JUHE_AI_RUNTIME_LOG_*` env、`runtimeLogIndexRetentionDays` 设置键与 `logreads` 运行日志读面均已删除。gateway 仍经 `processlog.FileSink` 写节点本地 JSONL 日志并自清理；需要集中检索时由部署方用 ELK/Loki 等外部抓取。历史 `juhe_dataset.runtime_*` 表保留只读，生产 DROP 见 `docs/待办与阻塞事项.md` T187。
+运行日志 PG 索引（F1）已下架：`jobs/internal/runtimelog`、`--rebuild-runtime-log-facets`、`JUHE_AI_RUNTIME_LOG_*` env、`runtimeLogIndexRetentionDays` 设置键与 `logreads` 运行日志读面均已删除。gateway 仍经 `processlog.FileSink` 写节点本地 JSONL 日志并自清理；需要集中检索时由部署方用 ELK/Loki 等外部抓取。历史 `juhe_dataset.runtime_*` 表保留只读，生产清退状态见 `docs/待办与阻塞事项.md` T296（原待办 T187 编号已失效）。
 
 ## F2：表存储监控（2026-10-14 退役）
 

@@ -19,7 +19,7 @@ import (
 )
 
 // readyOwnerGate is the gate shape a proven handoff produces.
-var readyOwnerGate = OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}
+var readyOwnerGate = OwnerGate{Confirmed: true, SchemaReady: true}
 
 // captureSink records operation-log entries for assertions.
 type captureSink struct {
@@ -302,7 +302,7 @@ func TestCreateSeedsDefaultResources(t *testing.T) {
 	// Groups: exactly the single built-in default group (设计 §8 去供应商化,
 	// name 默认分组), personal type via schema default.
 	type groupRow struct {
-		name, groupType string
+		name, groupType    string
 		enabled, isDefault int
 	}
 	groups := map[string]groupRow{}

@@ -219,7 +219,7 @@ func OpenStore(cfg Config) (*Store, error) {
 	if !cfg.Enabled {
 		return nil, errors.New("J3b owner config is disabled")
 	}
-	if !cfg.BusinessHandoffConfirmed || !cfg.NodeWriterStopped || !cfg.SchemaReady || !cfg.HealthBoundaryReady || !cfg.RuntimeReady {
+	if !cfg.BusinessHandoffConfirmed || !cfg.SchemaReady || !cfg.HealthBoundaryReady || !cfg.RuntimeReady {
 		return nil, errors.New("J3b owner readiness gates are incomplete")
 	}
 	// sql.Open 仅在驱动名未注册时返回错误；"pgx" 由包内 init 注册，该错误臂不可达。

@@ -93,7 +93,7 @@ func TestChainAccountCircuitServiceOptionsRuntimeReadyHooks(t *testing.T) {
 		gatewaycircuit.MustScopeKey(scope), nowMs+int64((10*time.Minute)/time.Millisecond), nowMs, nowMs); err != nil {
 		t.Fatalf("seed suspect incident: %v", err)
 	}
-	options, closeOptions, hookErr = newChainAccountCircuitServiceOptions(store, chainAccountCircuitPersistConfig{DB: db, Confirmed: true, SchemaReady: true, NodeWriterStopped: true}, nil)
+	options, closeOptions, hookErr = newChainAccountCircuitServiceOptions(store, chainAccountCircuitPersistConfig{DB: db, Confirmed: true, SchemaReady: true}, nil)
 	if hookErr != nil {
 		t.Fatalf("gate ready options: %v", hookErr)
 	}

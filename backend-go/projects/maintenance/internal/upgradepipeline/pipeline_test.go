@@ -31,6 +31,11 @@ func TestValidateRegistryRejectsBrokenRegistries(t *testing.T) {
 	if err := validateRegistry([]Step{noImpl}); err == nil {
 		t.Fatal("ImplVersion 0 必须被拒绝")
 	}
+	dupID := valid
+	dupID.Revision = 2
+	if err := validateRegistry([]Step{valid, dupID}); err == nil {
+		t.Fatal("重复 step_id 必须被拒绝")
+	}
 }
 
 func TestSortStepsByRevisionOrders(t *testing.T) {

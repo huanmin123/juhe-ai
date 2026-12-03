@@ -20,13 +20,13 @@ func TestGatewayUpstreamBucketKeys(t *testing.T) {
 		expected []string
 	}{
 		{
-			name: "oauth openai pins the codex base url",
+			name: "oauth gpt base url normalizes like plain accounts",
 			fixture: accountFixture{
 				id: "acc1", systemAccountID: "sys1", vendorCode: "gpt",
 				protocolCode: "openai", protocolVersion: "v1", baseURL: "https://api.openai.com", accountType: "oauth",
 			},
 			expected: []string{
-				"baseUrl:https://chatgpt.com/backend-api/codex:owner:sys1",
+				"baseUrl:https://api.openai.com/v1:owner:sys1",
 				"provider:gpt:owner:sys1",
 			},
 		},
@@ -89,12 +89,11 @@ func TestGatewayUpstreamBucketKeys(t *testing.T) {
 	}
 }
 
-// TestGatewayUpstreamBucketKeysVendorBoundary 钉住 oauth 账户上游桶键的供应
-// 商边界（docs/functions/xAI账号接入.md）：xAI（Grok）OAuth 的真实上游主机是
+// TestGatewayUpstreamBucketKeysVendorBoundary 钉住账户上游桶键的供应商边界
+// （docs/functions/xAI账号接入.md）：xAI（Grok）的真实上游主机是
 // cli-chat-proxy.grok.com，失败信号必须按真实 BaseURL 入桶（与普通账户同推导），
-// 不得记入 GPT 管理式 OAuth 的 ChatGPT Codex 常量桶跨主机混算；gpt 固定
-// chatgpt.com codex 桶；空 vendor 不再按 gpt 处理，改按真实 BaseURL 入桶
-//（2026-10-30 B06 收口）。
+// 不得跨主机混算；OAuth 托管端点常量桶已随 OAuth 账户退场移除，gpt 也按真实
+// BaseURL 推导（2026-10-30 B06、2026-11-30 OAuth 退场）。
 func TestGatewayUpstreamBucketKeysVendorBoundary(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -126,14 +125,14 @@ func TestGatewayUpstreamBucketKeysVendorBoundary(t *testing.T) {
 			},
 		},
 		{
-			name: "gpt oauth keeps chatgpt codex constant bucket",
+			name: "gpt oauth no longer has constant codex bucket",
 			fixture: accountFixture{
 				id: "acc_g1", systemAccountID: "sys1",
 				protocolCode: "openai", protocolVersion: "v1", vendorCode: "gpt",
 				baseURL: "https://chatgpt.com/backend-api", accountType: "oauth",
 			},
 			expected: []string{
-				"baseUrl:https://chatgpt.com/backend-api/codex:owner:sys1",
+				"baseUrl:https://chatgpt.com/backend-api/v1:owner:sys1",
 				"provider:gpt:owner:sys1",
 			},
 		},

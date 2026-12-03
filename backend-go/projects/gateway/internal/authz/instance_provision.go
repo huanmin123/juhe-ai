@@ -413,23 +413,6 @@ func (s *Store) groupIDForAuthorizationBinding(ctx context.Context, q queryer, s
 	return id, nil
 }
 
-// teamMemberDisplayLabel renders the member identity the team-authorization
-// failure messages carry: the display name when present, the raw id otherwise.
-func (s *Store) teamMemberDisplayLabel(ctx context.Context, q queryer, memberID string) (string, error) {
-	var displayName sql.NullString
-	err := q.QueryRowContext(ctx, s.bind(`SELECT display_name FROM `+s.table("system_accounts")+` WHERE id = ?`), memberID).Scan(&displayName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return memberID, nil
-	}
-	if err != nil {
-		return "", err
-	}
-	if displayName.Valid && strings.TrimSpace(displayName.String) != "" {
-		return displayName.String, nil
-	}
-	return memberID, nil
-}
-
 // advanceInstanceDispatchRevision mirrors the archived restore-arm
 // advanceAccountCircuitDispatchRevisionInSqliteTransaction: a fenced
 // dispatch_revision bump plus one pending dispatch_revision_changed outbox

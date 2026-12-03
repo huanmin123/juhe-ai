@@ -18,7 +18,7 @@ var mustChangeFalseW9B = false
 
 func TestW9BMountRegistersBothSurfaces(t *testing.T) {
 	db := newUIBootstrapMountPGDatabase(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

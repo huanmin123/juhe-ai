@@ -111,40 +111,6 @@ func perToken(usdPer1M float64) *float64 {
 	return &out
 }
 
-// toolsByProtocol 按静态快照的统一拆分口径，把一行的一维工具集分配到其
-// SupportedAPIProtocols 枚举下（6.4「协议 × 工具」矩阵，不新增协议枚举）：
-//   - chat_completions：恒只携带 function_calling（该行声明了它才出现）；
-//   - responses / messages / generate_content / stream_generate_content /
-//     interactions：hosted/原生工具的归属协议，携带完整声明工具集；
-//   - 其余协议（count_tokens / message_token_counting / embed_content /
-//     completions / images 等计数、嵌入、遗留与媒体协议）：不执行对话工具，
-//     不出现键。
-//
-// 空 tools 返回 nil（行未声明任何工具）。
-func toolsByProtocol(protocols, tools []string) map[string][]string {
-	if len(tools) == 0 {
-		return nil
-	}
-	out := map[string][]string{}
-	for _, protocol := range protocols {
-		switch protocol {
-		case "chat_completions":
-			for _, tool := range tools {
-				if tool == "function_calling" {
-					out[protocol] = []string{"function_calling"}
-					break
-				}
-			}
-		case "responses", "messages", "generate_content", "stream_generate_content", "interactions":
-			out[protocol] = tools
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 // CopyToolsByProtocol 深拷贝矩阵，隔离快照共享的列表底层数组；nil 保持 nil。
 func CopyToolsByProtocol(toolsByProtocol map[string][]string) map[string][]string {
 	if toolsByProtocol == nil {

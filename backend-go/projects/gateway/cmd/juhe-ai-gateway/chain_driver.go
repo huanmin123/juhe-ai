@@ -62,10 +62,9 @@ type chainProviderDriver struct {
 }
 
 func newChainProviderDriver() *chainProviderDriver {
-	// D-151（BUG-0175）：gpt 账户请求覆盖运行时随本构造器装配；OAuth 路径的
-	// 覆盖应用 hook（ApplyGptAccountRequestOverridesBody）由 codex 分支经
-	// OpenAIOAuthCodexRequestOptions 显式传入，能力解析端口装在
-	// gptRequestOverrideRuntime（T15 显式传参，无进程级全局挂载）。
+	// D-151（BUG-0175）：gpt 账户请求覆盖运行时随本构造器装配，能力解析端口
+	// 装在 gptRequestOverrideRuntime（T15 显式传参，无进程级全局挂载）；
+	// api_key 出站链经合并入口一次完成覆盖应用与 reasoning 归一。
 	return &chainProviderDriver{openai: gatewayopenai.NewDriver()}
 }
 
@@ -79,8 +78,8 @@ func newChainProviderDriverWithCache(cache *gatewayruntimecache.Service, bodyPar
 		// ResolveGptRequestOverrideModelCapabilities 读的是 driver 显式携带的
 		// GptRequestOverrideRuntime；runtime 为零值（未装配）时能力解析恒
 		// nil → ResolveEffectiveOverrides 无降级候选 → 管理面配置的
-		// service_tier / reasoning_effort 覆盖在运行面整段惰性（oauth codex
-		// 分支与 api-key 覆盖应用两处消费点同盲）。
+		// service_tier / reasoning_effort 覆盖在 api-key 覆盖应用路径整段
+		// 惰性。
 		//
 		// 数据源选 runtimecache 而非每次直查 SQL：端口在每请求构建上游请求时
 		// 调用，runtimecache 的 provider 目录读缓存（24h TTL + Bus 失效 +

@@ -248,20 +248,6 @@ func nullIfEmpty(value *string) any {
 	return *value
 }
 
-func derefOrEmpty(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
-}
-
-func derefInt(value *int) int {
-	if value == nil {
-		return 0
-	}
-	return *value
-}
-
 func placeholders(count int) string {
 	if count < 1 {
 		count = 1

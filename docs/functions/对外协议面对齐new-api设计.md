@@ -33,7 +33,7 @@
 | `/v1/videos`（创建/列表/轮询/content/DELETE） | POST/GET/DELETE | 已实施（adapter）；**本设计删除** | `backend-go/projects/gateway/cmd/juhe-ai-gateway/chain_media_video.go` |
 | `/v1/audio/jobs`（长音频任务族） | POST/GET/DELETE | 已实施（adapter） | 同上（kind 泛化） |
 | `/v1/realtime`、`/v1/realtime/client_secrets` | GET WS / POST | 已实施 | `chain_realtime.go` |
-| `/v1/files`、`/v1/containers`、`/v1/vector_stores` | * | 已实施（compat 族） | `chain_openaicompat.go` |
+| `/v1/files`、`/v1/containers`、`/v1/vector_stores` | * | 已退役（2026-11-09 起不再装配；2026-12-04 compat 派发删除） | 404 JSON（网关不做文件/向量库存储） |
 | `/v1/moderations`、`/v1/completions`、`/v1/models/{id}` | — | **缺失** | 协议门不识别 → 404 `{"message":"资源不存在"}` |
 
 ### 2.2 问题定义

@@ -150,14 +150,6 @@ func execChanged(ctx context.Context, db *DB, query string, args ...any) (int64,
 	return changes(result)
 }
 
-// nowISO 返回 Node nowIso 等价的 UTC 毫秒 ISO 串。
-func nowISO(now func() time.Time) string {
-	if now == nil {
-		return time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
-	}
-	return now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
-}
-
 // parseInstant 解析 RFC3339（必须带 Z 或数值 offset）。
 func parseInstant(value string) (time.Time, bool) {
 	parsed, err := time.Parse("2006-01-02T15:04:05.999999999Z07:00", strings.TrimSpace(value))

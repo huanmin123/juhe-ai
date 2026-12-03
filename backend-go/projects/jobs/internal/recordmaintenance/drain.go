@@ -32,7 +32,7 @@ const (
 	// DefaultBatchSize 是 Node recordMaintenanceBatchSize 默认值。
 	DefaultBatchSize = 10
 	// DefaultRetryDelay 是 Node fixedRetryPolicy 固定重试延迟（drain 循环级
-	// 退避；行级失败退避见 queue.go retryBackoffDelaysMs）。
+	// 退避；行级失败退避见 queue.go RetryWithBackoff 的 SQL CASE 阶梯）。
 	DefaultRetryDelay = time.Second
 	// DefaultShutdownFlushMaxBatches 是 Node
 	// recordMaintenanceShutdownFlushMaxBatches 默认值。
@@ -165,7 +165,7 @@ func (d *Drainer) runBatch(ctx context.Context, jobs []retention.RecordMaintenan
 }
 
 // deterministicRejection 判定 job 是否属于 retention 层的确定性拒绝类别
-//（T207 C1）：normalize 失败（未知 type、非法参数——与执行器 RunOnce 首步
+// （T207 C1）：normalize 失败（未知 type、非法参数——与执行器 RunOnce 首步
 // 同一函数，重放必然重演）。返回非 nil 错误即确定性。执行器层面的运行期
 // 失败（DB/上游/统计写入）不在此类别，走退避重试。
 func (d *Drainer) deterministicRejection(job retention.RecordMaintenanceJob) error {

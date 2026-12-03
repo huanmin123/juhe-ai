@@ -900,13 +900,12 @@ func TestW1KBusinessOwnerGateArms(t *testing.T) {
 	// schema/epoch/evidence）不再是 businessOwnerGate 输入，置任何值都
 	// 不得阻断启动；gate 只保留连接性前置。
 	valid := runtimeConfig{
-		SystemAPIEnabled:          true,
-		BusinessOwner:             "gateway",
-		BusinessHandoffConfirmed:  true,
-		BusinessNodeWriterStopped: true,
-		BusinessSchemaReady:       true,
-		BusinessOwnerEpoch:        "epoch-w1k",
-		BusinessPostgresURL:       "postgres://user:pass@127.0.0.1:5432/juhe",
+		SystemAPIEnabled:         true,
+		BusinessOwner:            "gateway",
+		BusinessHandoffConfirmed: true,
+		BusinessSchemaReady:      true,
+		BusinessOwnerEpoch:       "epoch-w1k",
+		BusinessPostgresURL:      "postgres://user:pass@127.0.0.1:5432/juhe",
 	}
 
 	disabled := runtimeConfig{}
@@ -921,7 +920,6 @@ func TestW1KBusinessOwnerGateArms(t *testing.T) {
 	retired := valid
 	retired.BusinessOwner = "jobs"
 	retired.BusinessHandoffConfirmed = false
-	retired.BusinessNodeWriterStopped = false
 	retired.BusinessSchemaReady = false
 	retired.BusinessOwnerEpoch = ""
 	if err := retired.businessOwnerGate(); err != nil {

@@ -343,17 +343,6 @@ func TestW17aGatewayUpstreamSmallGaps(t *testing.T) {
 	if err != nil || action != gatewayupstream.FirstByteDeadlineActionAbort {
 		t.Fatalf("action = %v, err = %v", action, err)
 	}
-	// anthropic 前缀族 header 命中（x-stainless- 前缀）。
-	if !gatewayupstream.IsAnthropicMessagesScopedHeaderName("X-Stainless-Runtime") {
-		t.Fatal("x-stainless- 前缀应命中")
-	}
-	// 官方 OAuth 客户端白名单：claude code 精确名 + 前缀名。
-	if !gatewayupstream.IsAllowedOfficialOAuthClientHeader("Anthropic-Beta", gatewayupstream.OAuthHeaderProfileAnthropicClaude) {
-		t.Fatal("anthropic-beta 应允许")
-	}
-	if !gatewayupstream.IsAllowedOfficialOAuthClientHeader("x-claude-code-session-id", gatewayupstream.OAuthHeaderProfileAnthropicClaude) {
-		t.Fatal("x-claude-code- 前缀应允许")
-	}
 	// 空 path 的 compact 判定。
 	emptyPathReq := gatewaypreauth.NewGatewayRequest(&http.Request{Method: http.MethodPost, URL: &url.URL{}})
 	if gatewayupstream.IsOpenAIOAuthCodexCompactRequest(emptyPathReq) {
@@ -381,48 +370,5 @@ func TestW17aGatewayUpstreamSmallGaps(t *testing.T) {
 	var unsafe *gatewayupstream.UnsafeUpstreamURLError
 	if !errors.As(err, &unsafe) {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestW17aBuildOpenAIOAuthCodexRequestPartsEdges(t *testing.T) {
-	identity := OpenAIOAuthCodexIdentity{SystemAccountID: "sys-w17a"}
-	account := OpenAIOAuthCodexAccount{APIKey: "token", Credentials: map[string]any{}}
-
-	// a) RawBody 非法 JSON → adapter 错误（normalize + build 错误臂）。
-	invalidReq := newCodexRequest(t, "/v1/responses")
-	invalidReq.Body = &gatewaybody.Request{RawBody: []byte("[oops")}
-	if _, err := BuildOpenAIOAuthCodexRequestParts(invalidReq, http.Header{}, account, identity, OpenAIOAuthCodexRequestOptions{}); err == nil {
-		t.Fatal("非法 JSON 应报错")
-	}
-
-	// b) RawBody 合法 JSON 对象（Body.Body 未预解析）→ 对象解析臂。
-	rawObjectReq := newCodexRequest(t, "/v1/responses")
-	rawObjectReq.Body = &gatewaybody.Request{RawBody: []byte(`{"model":"gpt-5","input":"hello"}`)}
-	parts, err := BuildOpenAIOAuthCodexRequestParts(rawObjectReq, http.Header{}, account, identity, OpenAIOAuthCodexRequestOptions{})
-	if err != nil {
-		t.Fatalf("raw object parts: %v", err)
-	}
-	if len(parts.Body) == 0 {
-		t.Fatal("body 不应为空")
-	}
-
-	// c) 合法 attestation：校验通过并透传到上游 header。
-	attestationHeaders := http.Header{}
-	attestationHeaders.Set("X-Oai-Attestation", "valid-attestation-token")
-	parts, err = BuildOpenAIOAuthCodexRequestParts(newCodexRequest(t, "/v1/responses"), attestationHeaders, account, identity, OpenAIOAuthCodexRequestOptions{})
-	if err != nil {
-		t.Fatalf("attestation parts: %v", err)
-	}
-	if got := parts.Headers.Get("X-Oai-Attestation"); got != "valid-attestation-token" {
-		t.Fatalf("attestation = %q", got)
-	}
-
-	// d) SanitizeCodexHistory=true：BodyBytes 标记路径。
-	parts, err = BuildOpenAIOAuthCodexRequestParts(newCodexRequest(t, "/v1/responses"), http.Header{}, account, identity, OpenAIOAuthCodexRequestOptions{SanitizeCodexHistory: true})
-	if err != nil {
-		t.Fatalf("sanitized parts: %v", err)
-	}
-	if len(parts.Body) == 0 || !gatewayoauthcodex.IsGatewayCodexHistorySanitized(parts.Body) {
-		t.Fatalf("sanitized body = %d bytes", len(parts.Body))
 	}
 }

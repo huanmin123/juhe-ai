@@ -14,8 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamlimit"
 )
 
@@ -983,7 +983,7 @@ func cooldownTerminalReprojectRequestID(input exactkeyprobe.Input) string {
 	return "account-health-" + hex.EncodeToString(value[:])
 }
 
-// settleScheduledTask 是周期批处理与单账户 runInput 共用的任务结算入口：
+// settleScheduledTask 是周期批处理的任务结算入口：
 // 普通 kind 走决策应用 + AppendOutcome + 使用记录补记；终态补投影 kind
 // （BUG-0260）不发探针、不补使用记录，改走投影直调通道。
 func (r *Runner) settleScheduledTask(ctx context.Context, lease OwnerLease, task *scheduledDBTask) error {
@@ -996,17 +996,6 @@ func (r *Runner) settleScheduledTask(ctx context.Context, lease OwnerLease, task
 	}
 	r.recordProbeUsage(ctx, task.outcome, task.input, probeTrafficSourceForKind(task.kind))
 	return nil
-}
-
-func (r *Runner) runInput(ctx context.Context, lease OwnerLease, input exactkeyprobe.Input, now time.Time) error {
-	task, err := r.prepareScheduledInput(ctx, lease, input, now)
-	if err != nil {
-		return err
-	}
-	if !task.ready {
-		return nil
-	}
-	return r.settleScheduledTask(ctx, lease, &task)
 }
 
 func (r *Runner) persistTaskFailure(ctx context.Context, lease OwnerLease, input exactkeyprobe.Input, observed time.Time, code, message string) error {

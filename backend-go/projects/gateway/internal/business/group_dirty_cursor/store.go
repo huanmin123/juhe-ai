@@ -32,13 +32,12 @@ var ErrCursorRegression = ErrCursorRegressed
 // OwnerGate is external, auditable handoff evidence. A partial handoff never
 // permits writes, even when the table exists.
 type OwnerGate struct {
-	Confirmed         bool
-	SchemaReady       bool
-	NodeWriterStopped bool
+	Confirmed   bool
+	SchemaReady bool
 }
 
 func (g OwnerGate) Ready() bool {
-	return g.Confirmed && g.SchemaReady && g.NodeWriterStopped
+	return g.Confirmed && g.SchemaReady
 }
 
 // DirtyRow is the replay identity used by the Node delete operation. Reason is

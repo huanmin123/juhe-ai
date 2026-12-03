@@ -60,7 +60,6 @@ type veoOperation struct {
 	pollCount int
 	done      bool
 	failed    bool
-	cancelled bool
 }
 
 // veoRequestForm enumerates the method+path shapes of the operation face.

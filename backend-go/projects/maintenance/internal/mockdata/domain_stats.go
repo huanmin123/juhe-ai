@@ -162,8 +162,6 @@ type authzDailyCombination struct {
 	scope     string
 	teamID    string
 	granteeID string
-	// userScope 为 true 表示写授权用户日表，否则写授权团队日表。
-	userScope bool
 }
 
 // seedAuthzUsageDaily 直造授权用量日表（2026-11-22 用户裁决：授权明细页先看

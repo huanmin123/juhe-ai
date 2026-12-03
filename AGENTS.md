@@ -20,7 +20,7 @@
 
 - 这里是 `juhe-ai`，定位为轻量级 OpenAI 兼容中转与账号管理项目。
 - 前端使用 Vue 3 + TypeScript + Ant Design Vue；后端使用 Go：`gateway`（管理面、公开面与 `/v1` 网关链主入口）、`jobs`（后台任务与探针/统计/retention 任务族）、`maintenance`（schema/seed 一次性 CLI）。
-- 供应商与账户创建：只接入 gpt、xai（Grok）、anthropic、gemini、deepseek、glm、minimax、volcengine、qwen、moonshot（Kimi）十家真实厂商；`openai` 兼容、混合供应商与 `generic_http` 通用连接器已于 2026-11-05 退役，未知厂商一律拒绝，不提供自定义协议连接。**账户创建只支持 API Key**：OAuth / Google OAuth 账户已于 2026-11-30 全量退场，不保留任何 OAuth 入口、任务、路由或数据列；账户形态 = 厂商 + 协议族（OpenAI / Anthropic / Gemini / 媒体）+ 单协议连接（Base URL）+ API Key + 支持模型 + 单一检查模型。协议族与能力域唯一解析 registry preset，端点形态自动派生，用户不选（[供应商与上游协议面重构设计](docs/functions/供应商与上游协议面重构设计.md) §2、[计划-OAuth账户退场与协议单选改造](docs/plans/计划-20261130T030430596Z-OAuth账户退场与协议单选改造.md)）。
+- 供应商与账户创建：接入 gpt、xai（Grok）、anthropic、gemini、deepseek、glm、minimax、volcengine、qwen、moonshot（Kimi）十家真实厂商，以及 2026-12-02 起登记为 vendor 的 `generic` 通用中转行（管理面新建账户缺省、Base URL 用户自填；不是 `generic_http` 通用连接器）；`openai` 兼容、混合供应商与 `generic_http` 通用连接器已于 2026-11-05 退役，未知厂商一律拒绝，不提供自定义协议连接。**账户创建只支持 API Key**：OAuth / Google OAuth 账户已于 2026-11-30 全量退场，不保留任何 OAuth 入口、任务、路由或数据列；账户形态 = 厂商 + 协议族（OpenAI / Anthropic / Gemini / 媒体）+ 单协议连接（Base URL）+ API Key + 支持模型 + 单一检查模型。协议族与能力域唯一解析 registry preset，端点形态自动派生，用户不选（[供应商与上游协议面重构设计](docs/functions/供应商与上游协议面重构设计.md) §2、[计划-OAuth账户退场与协议单选改造](docs/plans/计划-20261130T030430596Z-OAuth账户退场与协议单选改造.md)）。
 
 ## 核心业务边界
 

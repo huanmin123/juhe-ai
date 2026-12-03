@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/apikeys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayscheduling"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/settings"
 )
@@ -460,16 +459,6 @@ func (m *SQLReadModels) activeGroupAuthorization(ctx context.Context, groupID, g
 		sourceType:   nullToStrPtr(sourceType),
 		sourceTeamID: nullToStrPtr(sourceTeamID),
 	}, nil
-}
-
-// quotaLimitsHasEnabled mirrors apikeys.QuotaLimits.hasEnabled (private in the
-// owning package).
-func quotaLimitsHasEnabled(limits apikeys.QuotaLimits) bool {
-	return (limits.Hourly != nil && limits.Hourly.Enabled) ||
-		(limits.Daily != nil && limits.Daily.Enabled) ||
-		(limits.Weekly != nil && limits.Weekly.Enabled) ||
-		(limits.Monthly != nil && limits.Monthly.Enabled) ||
-		(limits.Total != nil && limits.Total.Enabled)
 }
 
 // normalizeGroupTypeValue maps the retired type to personal on read and

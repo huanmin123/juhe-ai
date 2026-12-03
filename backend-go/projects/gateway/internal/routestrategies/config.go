@@ -322,10 +322,6 @@ func optionalRecord(value any, message string) (map[string]any, error) {
 	return record, nil
 }
 
-func hasConfiguredValue(value any) bool {
-	return value != nil && value != ""
-}
-
 // normalizeIntegerRange mirrors normalizeIntegerRange: absent/empty falls back,
 // non-integers or out-of-range values throw the labeled message.
 func normalizeIntegerRange(value any, fallback, min, max int, message string) (int, error) {

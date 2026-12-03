@@ -49,11 +49,6 @@ import (
 // /messages/count_tokens、images/audio/files 子资源）。清单对齐 Node 路径族：
 //   - openai（registry.ts）：contains /chat/completions、contains /responses、
 //     /models、/embeddings、/images*、/audio*
-//   - openai-compatible 非协议族（server.ts openAICompatibleFilesRouter /
-//     VectorStoresRouter 挂根 + chain_openaicompat.go chainCompatFamilies）：
-//     /files*、/containers*、/vector_stores*（Node router 只注册 /v1/... 路径，
-//     根形态在 Node 为 404；Go 放行并经链内有鉴权的 compat 面服务，属有意
-//     增强，见问题-0268 档案"已知等价偏差"）
 //   - anthropic（route-helpers.ts isSupportedAnthropicRequest）：/messages、
 //     /messages/count_tokens（GET /models 与 openai 清单合并——Node 驱动
 //     优先级同序）
@@ -86,12 +81,6 @@ func mountGatewayRootForms(kern *kernel.Kernel, chain http.Handler) {
 	// 经 v1Adapter 补 /v1 前缀进链（创建走派发、任务面走账户亲和直连）。
 	kern.Register("/video", v1Adapter)
 	kern.Register("/video/{rest...}", v1Adapter)
-	kern.Register("/files", v1Adapter)
-	kern.Register("/files/{rest...}", v1Adapter)
-	kern.Register("/containers", v1Adapter)
-	kern.Register("/containers/{rest...}", v1Adapter)
-	kern.Register("/vector_stores", v1Adapter)
-	kern.Register("/vector_stores/{rest...}", v1Adapter)
 	kern.Register("/messages", v1Adapter)
 	kern.Register("/messages/{rest...}", v1Adapter)
 	// 以下 gemini 原生族原样透传（零重写）进链：/models/{id}:<action> 族
@@ -124,7 +113,7 @@ func rewriteRequestClone(r *http.Request, pathPrefix, stripPrefix string) *http.
 	return forwarded
 }
 
-// gatewayRootFormV1Adapter 把 openai/anthropic/compat 族根形态重写为规范
+// gatewayRootFormV1Adapter 把 openai/anthropic 族根形态重写为规范
 // /v1 前缀后转发进链：/responses → /v1/responses、/messages → /v1/messages，
 // 与 Node 的剥前缀匹配语义互为等价变换，链内行为与现行 /v1 请求同构。
 func gatewayRootFormV1Adapter(chain http.Handler) http.Handler {

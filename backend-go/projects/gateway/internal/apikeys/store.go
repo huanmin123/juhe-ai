@@ -78,11 +78,6 @@ func (b BusInvalidator) InvalidateRuntime(apiKeyID, reason string) {
 	b.Bus.Invalidate(inval.TopicGatewayRuntime, reason+" "+apiKeyID)
 }
 
-// gptVendorCode mirrors GPT_VENDOR_CODE (domain/provider-protocol.ts): the
-// preferred default route strategy binds the owner's default enabled group on
-// this provider.
-const gptVendorCode = "gpt"
-
 // AccessScope mirrors storage/access-scope.ts for the api-keys slice: admins
 // see every row unless a systemAccountId filter narrows the view; users are
 // pinned to their own rows (forceSelfAccessScope).

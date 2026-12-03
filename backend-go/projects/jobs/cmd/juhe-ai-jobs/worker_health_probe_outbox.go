@@ -41,9 +41,9 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/circuitstore"
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/speedfirstrepo"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // healthProbeOutboxSchema 与 gateway cmd chain_request_failure_health.go 的

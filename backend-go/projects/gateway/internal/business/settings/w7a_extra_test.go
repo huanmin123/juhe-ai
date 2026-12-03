@@ -97,7 +97,7 @@ func TestW7APutValidationArms(t *testing.T) {
 	// DSN 供 closed-pool 错误臂二次开池。
 	testDB := newSettingsPGTestDatabase(t)
 	db := testDB.DB
-	store, err := New(db, "juhe_business", OwnerGate{true, true, true})
+	store, err := New(db, "juhe_business", OwnerGate{true, true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestW7APutValidationArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	brokenStore, err := New(broken, "juhe_business", OwnerGate{true, true, true})
+	brokenStore, err := New(broken, "juhe_business", OwnerGate{true, true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestW7AListAndReplaceCatalogArms(t *testing.T) {
 	// DSN 供 closed-pool 错误臂二次开池。
 	testDB := newSettingsPGTestDatabase(t)
 	db := testDB.DB
-	store, err := New(db, "juhe_business", OwnerGate{true, true, true})
+	store, err := New(db, "juhe_business", OwnerGate{true, true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,13 +205,13 @@ func TestW7AListAndReplaceCatalogArms(t *testing.T) {
 	if !errors.Is(gateErr, ErrOwnerGate) {
 		t.Fatalf("gate=%v", gateErr)
 	}
-	store.gate = OwnerGate{true, true, true}
+	store.gate = OwnerGate{true, true}
 	// 关闭数据库后的目录替换错误臂（同一测试库的第二个连接池）。
 	broken, err := sql.Open("pgx", testDB.DSN)
 	if err != nil {
 		t.Fatal(err)
 	}
-	brokenStore, err := New(broken, "juhe_business", OwnerGate{true, true, true})
+	brokenStore, err := New(broken, "juhe_business", OwnerGate{true, true})
 	if err != nil {
 		t.Fatal(err)
 	}

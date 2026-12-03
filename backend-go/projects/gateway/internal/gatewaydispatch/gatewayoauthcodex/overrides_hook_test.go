@@ -9,9 +9,8 @@ import (
 )
 
 // 自 gatewaydispatch portsandprep_test.go / finalgap_test.go 随被测对象迁入
-// （REFACTOR-0006 阶段 A）。T15 收敛后进程级全局与 Set* 已删除：目录端口、
-// 候选展开器与覆盖应用 hook 全部经显式传参注入（GptRequestOverrideRuntime /
-// OpenAIOAuthCodexNormalizeInput.ApplyGptAccountRequestOverrides）。
+// （REFACTOR-0006 阶段 A）。T15 收敛后进程级全局与 Set* 已删除：目录端口与
+// 候选展开器经 GptRequestOverrideRuntime 显式传参注入。
 
 type stubOverrideCatalog struct {
 	items []GptRequestOverrideModelCatalogItem
@@ -72,58 +71,6 @@ func TestGptRequestOverrideRuntimeCandidatesExpander(t *testing.T) {
 	defaultCandidates := GptRequestOverrideRuntime{}.modelCandidatesOf()("openai", " m ")
 	if len(defaultCandidates) != 2 || defaultCandidates[0] != " m " || defaultCandidates[1] != "m" {
 		t.Fatalf("默认展开器 = %#v", defaultCandidates)
-	}
-}
-
-// T15 显式注入：覆盖应用 hook 经 OpenAIOAuthCodexNormalizeInput 传入并被
-// ApplyOpenAIOAuthCodexAccountRequestOverrides 调用。
-func TestApplyOpenAIOAuthCodexAccountRequestOverridesExplicitInjection(t *testing.T) {
-	called := false
-	hook := func(body map[string]any, input GptAccountOverrideInput) (map[string]any, error) {
-		called = true
-		body["service_tier"] = "flex"
-		return body, nil
-	}
-	body := map[string]any{"model": "gpt-test"}
-	if err := ApplyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-		ApplyGptAccountRequestOverrides: hook,
-	}); err != nil {
-		t.Fatalf("apply: %v", err)
-	}
-	if !called || body["service_tier"] != "flex" {
-		t.Fatalf("hook 未生效: %#v", body)
-	}
-	// hook 返回相同内容时不改写。
-	unchanged := map[string]any{"model": "gpt-test"}
-	if err := ApplyOpenAIOAuthCodexAccountRequestOverrides(unchanged, OpenAIOAuthCodexNormalizeInput{
-		ApplyGptAccountRequestOverrides: func(body map[string]any, input GptAccountOverrideInput) (map[string]any, error) {
-			return body, nil
-		},
-	}); err != nil {
-		t.Fatalf("apply unchanged: %v", err)
-	}
-}
-
-// T15 负路径钉子：端口未注入 → 覆盖惰性（body 不改写、不报错），不存在任何
-// 进程级回退。
-func TestApplyOpenAIOAuthCodexAccountRequestOverridesInertWithoutPort(t *testing.T) {
-	body := map[string]any{"model": "gpt-test"}
-	if err := ApplyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{}); err != nil {
-		t.Fatalf("未注入端口应惰性: %v", err)
-	}
-	if _, changed := body["service_tier"]; changed {
-		t.Fatalf("未注入端口时 body 不得改写：%v", body)
-	}
-}
-
-func TestNormalizeOpenAIOAuthCodexParsedBodyOverrideHookError(t *testing.T) {
-	_, err := NormalizeOpenAIOAuthCodexParsedBody(map[string]any{"model": "gpt-test", "input": "hi"}, OpenAIOAuthCodexNormalizeInput{
-		ApplyGptAccountRequestOverrides: func(body map[string]any, input GptAccountOverrideInput) (map[string]any, error) {
-			return nil, &GptAccountRequestOverrideError{Message: "覆盖值非法"}
-		},
-	})
-	if !IsOpenAIOAuthCodexAdapterError(err) || err.Error() != "覆盖值非法" {
-		t.Fatalf("expected account-scoped adapter error, got %v", err)
 	}
 }
 

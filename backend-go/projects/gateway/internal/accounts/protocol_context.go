@@ -157,14 +157,3 @@ func vendorDefaultProtocolContext(providerCode string) protocolContext {
 func vendorDefaultPreset(providerCode string) string {
 	return contracts.DefaultProtocolProfileForVendor(normalizeProviderToken(providerCode))
 }
-
-// vendorDefaultBaseURL 是草稿/探针链 OAuth 草稿缺省 base_url（供应商与上游
-// 协议面重构设计 §1.1 default_base_url 表）：按 vendor 默认 preset 查 registry
-// 注册根；九家之外的 provider 无 vendor preset，返回空串。
-func vendorDefaultBaseURL(providerCode string) string {
-	preset := vendorDefaultPreset(providerCode)
-	if preset == "" {
-		return ""
-	}
-	return contracts.PresetDefaultBaseURL(preset)
-}

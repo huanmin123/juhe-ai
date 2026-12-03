@@ -161,31 +161,6 @@ func TestGatewayFirstByteTimeoutPredicateAndSource(t *testing.T) {
 	}
 }
 
-func TestOpenAIOAuthCodexAdapterErrorConstruction(t *testing.T) {
-	defaults := NewOpenAIOAuthCodexAdapterError("请求体无效")
-	if defaults.Code != "invalid_openai_oauth_codex_request" || defaults.StatusCode != 400 || defaults.Type != "invalid_request_error" {
-		t.Fatalf("默认值 = %#v", defaults)
-	}
-	custom := NewOpenAIOAuthCodexAdapterError("证明头无效",
-		WithCodexAdapterCode("invalid_openai_oauth_codex_attestation"),
-		WithCodexAdapterStatus(412),
-		WithCodexAdapterType("attestation_error"),
-		WithCodexAdapterAccountScoped(),
-	)
-	if custom.Code != "invalid_openai_oauth_codex_attestation" || custom.StatusCode != 412 || custom.Type != "attestation_error" || !custom.AccountScoped {
-		t.Fatalf("自定义值 = %#v", custom)
-	}
-	if custom.Error() != "证明头无效" {
-		t.Fatalf("Error() = %q", custom.Error())
-	}
-	if !IsOpenAIOAuthCodexAdapterError(errors.Join(errors.New("外层"), custom)) {
-		t.Fatal("errors.Join 链上必须能识别 adapter 错误")
-	}
-	if IsOpenAIOAuthCodexAdapterError(errors.New("x")) {
-		t.Fatal("普通错误不应被识别为 adapter 错误")
-	}
-}
-
 func TestTimeoutLikeText(t *testing.T) {
 	cases := map[string]bool{
 		"":             false,

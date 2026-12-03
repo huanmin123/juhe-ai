@@ -11,11 +11,12 @@ import (
 
 // gatewayupstream 门面桥（REFACTOR-0006 阶段 A）。
 //
-// 上游传输族（transport/body/usageheaders/clientheaders/headerpolicy/
-// firstbytedeadline/transport_urlpolicy/providerprotocol + errors/helpers
+// 上游传输族（transport/body/usageheaders/clientheaders/firstbytedeadline/
+// transport_urlpolicy/providerprotocol + errors/helpers
 // 切块）已迁入 gatewayupstream 叶子包；本桥以类型 alias、常量 alias 与
 // 自由函数转发保持根包留守文件、测试文件与全部外部消费文件的
 // `gatewaydispatch.XXX` 前缀引用零改动。转发均为一行直调，无接口间接层。
+// headerpolicy.go 已随 2026-12-04 OAuth 头投影死链清理删除。
 
 // --- 错误类型（原 errors.go 上游传输块） ---
 
@@ -87,10 +88,6 @@ type TransportDeps = gatewayupstream.TransportDeps
 type LimitedBodyReadInput = gatewayupstream.LimitedBodyReadInput
 
 type LimitedBodyReadResult = gatewayupstream.LimitedBodyReadResult
-
-type IncomingHeaders = gatewayupstream.IncomingHeaders
-
-type OfficialOAuthClientHeaderProfile = gatewayupstream.OfficialOAuthClientHeaderProfile
 
 type CodexTurnMetadata = gatewayupstream.CodexTurnMetadata
 
@@ -179,33 +176,25 @@ func waitForDelayMs(ctx context.Context, delayMs int64) error {
 // --- 传输族导出函数面（var 别名，普通函数值语义等价；泛型函数用 func 包装） ---
 
 var (
-	ApplyOpenAICodexHeaders                   = gatewayupstream.ApplyOpenAICodexHeaders
-	BuildUpstreamHeaders                      = gatewayupstream.BuildUpstreamHeaders
-	CopyOfficialOAuthClientRequestHeaders     = gatewayupstream.CopyOfficialOAuthClientRequestHeaders
-	CopyResponseHeaders                       = gatewayupstream.CopyResponseHeaders
-	CopySafeUpstreamRequestHeaders            = gatewayupstream.CopySafeUpstreamRequestHeaders
-	HeadersToObject                           = gatewayupstream.HeadersToObject
-	IsAnthropicMessagesScopedHeaderName       = gatewayupstream.IsAnthropicMessagesScopedHeaderName
-	IsCodexResponsesScopedHeaderName          = gatewayupstream.IsCodexResponsesScopedHeaderName
-	IsEffectiveOpenAIStreamRequest            = gatewayupstream.IsEffectiveOpenAIStreamRequest
-	IsGeminiGenerateContentScopedHeaderName   = gatewayupstream.IsGeminiGenerateContentScopedHeaderName
-	IsOpenAICodexClientHeaders                = gatewayupstream.IsOpenAICodexClientHeaders
-	IsUpstreamRequestAbortedError             = gatewayupstream.IsUpstreamRequestAbortedError
-	NewBoundedConcurrencyGovernor             = gatewayupstream.NewBoundedConcurrencyGovernor
-	NewGatewayUpstreamResponseForTransform    = gatewayupstream.NewGatewayUpstreamResponseForTransform
-	NewResolvedUpstreamURLPolicy              = gatewayupstream.NewResolvedUpstreamURLPolicy
-	NormalizeOpenAICodexClientHeaders         = gatewayupstream.NormalizeOpenAICodexClientHeaders
-	NormalizeOpenAICodexResponsesLiteBody     = gatewayupstream.NormalizeOpenAICodexResponsesLiteBody
-	ReadStreamChunkWithAbort                  = gatewayupstream.ReadStreamChunkWithAbort
-	ReadStreamChunkWithIdleTimeout            = gatewayupstream.ReadStreamChunkWithIdleTimeout
-	ReadUpstreamBodyLimited                   = gatewayupstream.ReadUpstreamBodyLimited
-	RequestUpstream                           = gatewayupstream.RequestUpstream
-	StripAnthropicMessagesScopedHeaders       = gatewayupstream.StripAnthropicMessagesScopedHeaders
-	StripCodexResponsesScopedHeaders          = gatewayupstream.StripCodexResponsesScopedHeaders
-	StripGeminiGenerateContentScopedHeaders   = gatewayupstream.StripGeminiGenerateContentScopedHeaders
-	UpstreamRequestTimeoutMs                  = gatewayupstream.UpstreamRequestTimeoutMs
-	UpstreamSocketTimeoutMs                   = gatewayupstream.UpstreamSocketTimeoutMs
-	UsesOpenAICodexResponsesLite              = gatewayupstream.UsesOpenAICodexResponsesLite
+	ApplyOpenAICodexHeaders                = gatewayupstream.ApplyOpenAICodexHeaders
+	BuildUpstreamHeaders                   = gatewayupstream.BuildUpstreamHeaders
+	CopyResponseHeaders                    = gatewayupstream.CopyResponseHeaders
+	CopySafeUpstreamRequestHeaders         = gatewayupstream.CopySafeUpstreamRequestHeaders
+	IsEffectiveOpenAIStreamRequest         = gatewayupstream.IsEffectiveOpenAIStreamRequest
+	IsOpenAICodexClientHeaders             = gatewayupstream.IsOpenAICodexClientHeaders
+	IsUpstreamRequestAbortedError          = gatewayupstream.IsUpstreamRequestAbortedError
+	NewBoundedConcurrencyGovernor          = gatewayupstream.NewBoundedConcurrencyGovernor
+	NewGatewayUpstreamResponseForTransform = gatewayupstream.NewGatewayUpstreamResponseForTransform
+	NewResolvedUpstreamURLPolicy           = gatewayupstream.NewResolvedUpstreamURLPolicy
+	NormalizeOpenAICodexClientHeaders      = gatewayupstream.NormalizeOpenAICodexClientHeaders
+	NormalizeOpenAICodexResponsesLiteBody  = gatewayupstream.NormalizeOpenAICodexResponsesLiteBody
+	ReadStreamChunkWithAbort               = gatewayupstream.ReadStreamChunkWithAbort
+	ReadStreamChunkWithIdleTimeout         = gatewayupstream.ReadStreamChunkWithIdleTimeout
+	ReadUpstreamBodyLimited                = gatewayupstream.ReadUpstreamBodyLimited
+	RequestUpstream                        = gatewayupstream.RequestUpstream
+	UpstreamRequestTimeoutMs               = gatewayupstream.UpstreamRequestTimeoutMs
+	UpstreamSocketTimeoutMs                = gatewayupstream.UpstreamSocketTimeoutMs
+	UsesOpenAICodexResponsesLite           = gatewayupstream.UsesOpenAICodexResponsesLite
 )
 
 // ObserveFirstBytePendingRead mirrors the generic pending-read observer.
@@ -234,22 +223,9 @@ const (
 
 	OpenAICodexOriginator          = gatewayupstream.OpenAICodexOriginator
 	OpenAICodexResponsesLiteHeader = gatewayupstream.OpenAICodexResponsesLiteHeader
-
-	OAuthHeaderProfileAnthropicClaude = gatewayupstream.OAuthHeaderProfileAnthropicClaude
-	OAuthHeaderProfileGeminiCLI       = gatewayupstream.OAuthHeaderProfileGeminiCLI
-	OAuthHeaderProfileOpenAICodex     = gatewayupstream.OAuthHeaderProfileOpenAICodex
-	OAuthHeaderProfileXAIGrok         = gatewayupstream.OAuthHeaderProfileXAIGrok
-)
-
-// 传输族 scoped-header 名单（原 headerpolicy.go var）。
-var (
-	AnthropicMessagesScopedHeaderNames     = gatewayupstream.AnthropicMessagesScopedHeaderNames
-	CodexResponsesScopedHeaderNames        = gatewayupstream.CodexResponsesScopedHeaderNames
-	GeminiGenerateContentScopedHeaderNames = gatewayupstream.GeminiGenerateContentScopedHeaderNames
 )
 
 func firstNonEmpty(values ...string) string { return gatewayupstream.FirstNonEmpty(values...) }
-
 
 // --- 传输族内部结构的测试可见面（原私有名，测试原位保留所需的桥接） ---
 
@@ -333,8 +309,3 @@ func decodeUpstreamResponseBody(body io.ReadCloser, contentEncoding string) (io.
 func closeReader(reader io.Reader) error {
 	return gatewayupstream.CloseReader(reader)
 }
-
-func isAllowedOfficialOAuthClientHeader(name string, profile OfficialOAuthClientHeaderProfile) bool {
-	return gatewayupstream.IsAllowedOfficialOAuthClientHeader(name, profile)
-}
-

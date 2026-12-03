@@ -886,9 +886,6 @@ func TestIsLocalRequestFailure(t *testing.T) {
 	if !isLocalRequestFailure(&gatewaypreauth.GatewayRequestValidationError{}) {
 		t.Fatal("validation 错误是本地请求失败")
 	}
-	if !isLocalRequestFailure(NewOpenAIOAuthCodexAdapterError("x")) {
-		t.Fatal("adapter 错误是本地请求失败")
-	}
 }
 
 func TestLastStatusMessageAndDeadlinePtr(t *testing.T) {

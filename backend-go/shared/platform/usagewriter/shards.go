@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 )
 
 // Usage record shard routing mirroring backend/src/storage/
@@ -125,7 +127,7 @@ func FormatLogicalShardID(shardID int) string {
 // BucketDateKey mirrors bucketDateKeyFromIso: YYYYMMDD in UTC from an
 // RFC3339 instant. Invalid instants error like the Node source.
 func BucketDateKey(createdAt string) (string, error) {
-	parsed, ok := parseRFC3339Instant(createdAt)
+	parsed, ok := timefmt.ParseRFC3339Instant(createdAt)
 	if !ok {
 		return "", fmt.Errorf("usage record createdAt 必须是带 Z 或数值 offset 的 RFC3339 时间")
 	}

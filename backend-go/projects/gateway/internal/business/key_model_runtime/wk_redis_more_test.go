@@ -21,7 +21,7 @@ func wkRedisStore(t *testing.T, gate OwnerGate) (*RedisStore, *miniredis.Minired
 }
 
 func TestNewRedisStoreValidation(t *testing.T) {
-	gate := OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}
+	gate := OwnerGate{Confirmed: true, SchemaReady: true}
 	if _, err := NewRedisStore("  ", "ns", gate); err == nil {
 		t.Fatal("空 URL 必须被拒绝")
 	}
@@ -100,7 +100,7 @@ func TestRedisStoreGateFencesEveryOperation(t *testing.T) {
 }
 
 func TestRedisStoreServerNowAndStoreGetFences(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := store.ServerNow(ctx); err != nil {
 		t.Fatalf("ServerNow: %v", err)
@@ -137,7 +137,7 @@ func TestRedisStoreServerNowAndStoreGetFences(t *testing.T) {
 }
 
 func TestRedisStoreListDueFiltersPhases(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := store.ListDue(ctx, time.Now(), 0); err == nil {
 		t.Fatal("limit<1 必须失败")
@@ -186,7 +186,7 @@ func TestRedisStoreListDueFiltersPhases(t *testing.T) {
 }
 
 func TestRedisStoreForegroundRenewAndPermit(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	capability := testCapability()
 	permit := ForegroundPermit{CapabilityHash: "missing-hash", AttemptID: "a"}
@@ -214,7 +214,7 @@ func TestRedisStoreForegroundRenewAndPermit(t *testing.T) {
 }
 
 func TestRedisStoreClaimJ1Confirmation(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := store.ClaimJ1Confirmation(ctx, "  ", 1); err == nil {
 		t.Fatal("空 source 必须失败")
@@ -237,7 +237,7 @@ func TestRedisStoreClaimJ1Confirmation(t *testing.T) {
 }
 
 func TestRedisStoreRecoveryLeaseSemantics(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	capability := testCapability()
 	if _, _, err := store.AcquireRecovery(ctx, State{}, "", false, false); err == nil {
@@ -321,7 +321,7 @@ func TestRedisStoreRecoveryLeaseSemantics(t *testing.T) {
 }
 
 func TestRedisStoreAdmissionBusyAndFailureIntentValidation(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	capability := testCapability()
 	hash, err := HashCapability(capability)
@@ -379,7 +379,7 @@ func TestRedisStoreAdmissionBusyAndFailureIntentValidation(t *testing.T) {
 }
 
 func TestRedisStoreDecodeStateOptionalFields(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	capability := testCapability()
 	hash, err := HashCapability(capability)

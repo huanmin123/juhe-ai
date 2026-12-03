@@ -342,17 +342,14 @@ func TestW1AccountsSecretHelpers(t *testing.T) {
 	}
 	// chainNormalizeGatewayEndpointModesForRuntime。
 	modes := []any{"chat_json", "bogus_mode"}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(modes, "hybrid", "", "", "", ""); len(got) != 1 || got[0] != "chat_json" {
+	if got := chainNormalizeGatewayEndpointModesForRuntime(modes, "hybrid", "", "", ""); len(got) != 1 || got[0] != "chat_json" {
 		t.Fatalf("hybrid 过滤 = %v", got)
 	}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "", "", "openai", "v1"); len(got) == 0 {
+	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "", "openai", "v1"); len(got) == 0 {
 		t.Fatal("openai 协议档案缺省模式缺失")
 	}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "gpt", "", "", "openai", "v1"); len(got) == 0 {
+	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "gpt", "", "openai", "v1"); len(got) == 0 {
 		t.Fatal("gpt 缺省模式缺失")
-	}
-	if got := chainNormalizeGatewayEndpointModesForRuntime(nil, "unknown", "codex_responses", "", "openai", "v1"); len(got) == 0 {
-		t.Fatal("codex 兼容缺省缺失")
 	}
 }
 

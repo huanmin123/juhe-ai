@@ -49,16 +49,10 @@ func IsDynamicRouteStrategyMode(mode string) bool {
 // 退役的 merge）原样返回，由装载侧按“不支持的路由策略模式”显式拒绝——设计
 // §6.5 要求未迁移的 merge 行不得带着旧模式上线，禁止静默降级为 normal。
 func NormalizeRouteStrategyMode(value string) string {
-	switch value {
-	case "", RouteStrategyModeNormal, RouteStrategyModeWeighted,
-		RouteStrategyModeFailover, RouteStrategyModeRoundRobin:
-		if value == "" {
-			return RouteStrategyModeNormal
-		}
-		return value
-	default:
-		return value
+	if value == "" {
+		return RouteStrategyModeNormal
 	}
+	return value
 }
 
 // IsSupportedRouteStrategyMode 报告模式是否属于四种可运行模式。
@@ -278,10 +272,10 @@ type AccountModelMapping struct {
 	SourceModel string `json:"sourceModel"`
 	// SourceMatchMode 是映射源匹配模式（自定义模型与模型映射设计 §6.1）：
 	// "exact" / "prefix"；空值按 exact 解释（历史投影）。
-	SourceMatchMode        string  `json:"sourceMatchMode,omitempty"`
-	SourceEndpointFamily   string  `json:"sourceEndpointFamily"`
-	UpstreamModel          string  `json:"upstreamModel"`
-	UpstreamEndpointFamily string  `json:"upstreamEndpointFamily"`
+	SourceMatchMode        string `json:"sourceMatchMode,omitempty"`
+	SourceEndpointFamily   string `json:"sourceEndpointFamily"`
+	UpstreamModel          string `json:"upstreamModel"`
+	UpstreamEndpointFamily string `json:"upstreamEndpointFamily"`
 	// UpstreamMatchMode 是目标支持项（UpstreamModel 所属支持项行）的匹配模式：
 	// prefix 时 UpstreamModel 带末尾星号；空值按 exact 解释。
 	UpstreamMatchMode  string  `json:"upstreamMatchMode,omitempty"`
@@ -368,8 +362,8 @@ type OpenAIAccountSecret struct {
 	SupportedModels []string `json:"supportedModels,omitempty"`
 	// SupportedPatterns 是 prefix 支持项的带星完整模式（match_mode='prefix'
 	// 的 upstream_model 原名，末尾单星）；解析按前缀体匹配、后缀非空才命中。
-	SupportedPatterns []string              `json:"supportedPatterns,omitempty"`
-	ModelMappings     []AccountModelMapping `json:"modelMappings,omitempty"`
+	SupportedPatterns                 []string                             `json:"supportedPatterns,omitempty"`
+	ModelMappings                     []AccountModelMapping                `json:"modelMappings,omitempty"`
 	HealthCheckModel                  string                               `json:"healthCheckModel"`
 	HealthCheckEndpointMode           string                               `json:"healthCheckEndpointMode"`
 	QualityScore                      *float64                             `json:"qualityScore,omitempty"`

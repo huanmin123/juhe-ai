@@ -113,11 +113,4 @@ func TestW2M11ReadGates(t *testing.T) {
 		}
 		_ = payload
 	})
-	t.Run("非 OAuth 账户无重授权上下文", func(t *testing.T) {
-		// api_key 账户不携带 OAuth 重授权上下文 → 404（账户可见但无上下文）。
-		code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/acc-gate/oauth-reauthorization-context", "")
-		if code != http.StatusNotFound {
-			t.Fatalf("api_key 账户 oauth 上下文应 404：%d %v", code, payload)
-		}
-	})
 }

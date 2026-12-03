@@ -54,11 +54,10 @@ func wireAccountRuntimeOverlaySources(composed *composition, cfg runtimeConfig, 
 	// gate 未就绪时不装配（Node 仍是账本写者的混合运行态下列表不出摘要，
 	// 与 newChainAccountCircuitPersistHook 的 ErrOwnerGate 纪律一致）；表未建
 	// 时 warn 停用，maintenance ensure-schema 后重启恢复。
-	if composed.db != nil && cfg.BusinessHandoffConfirmed && cfg.BusinessSchemaReady && cfg.BusinessNodeWriterStopped {
+	if composed.db != nil && cfg.BusinessHandoffConfirmed && cfg.BusinessSchemaReady {
 		controlStore, err := circuitcontrolplane.New(composed.db, businessSchema, circuitcontrolplane.OwnerGate{
-			Confirmed:         cfg.BusinessHandoffConfirmed,
-			SchemaReady:       cfg.BusinessSchemaReady,
-			NodeWriterStopped: cfg.BusinessNodeWriterStopped,
+			Confirmed:   cfg.BusinessHandoffConfirmed,
+			SchemaReady: cfg.BusinessSchemaReady,
 		})
 		if err != nil {
 			return err

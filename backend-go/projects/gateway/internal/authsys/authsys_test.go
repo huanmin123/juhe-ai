@@ -114,7 +114,7 @@ func newTestEnv(t *testing.T) (*Deps, *kernel.Kernel, *httptest.Server) {
 	testEnvDBs.Store(t.Name(), db)
 	t.Cleanup(func() { testEnvDBs.Delete(t.Name()) })
 	now := time.Now
-	service, err := businessauth.New(db, modelcheckauth.Postgres, now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +122,7 @@ func newTestEnv(t *testing.T) (*Deps, *kernel.Kernel, *httptest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	settings, err := businesssettings.New(db, "", businesssettings.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	settings, err := businesssettings.New(db, "", businesssettings.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

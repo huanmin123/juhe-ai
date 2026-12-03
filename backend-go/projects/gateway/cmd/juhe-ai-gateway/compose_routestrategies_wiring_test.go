@@ -83,7 +83,7 @@ func TestRouteStrategySpeedFirstFacadeMapsAndDegrades(t *testing.T) {
 func routestrategiesWiringEnv(t *testing.T) (*authsys.Deps, *sql.DB) {
 	t.Helper()
 	db := pgtestkit.New(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

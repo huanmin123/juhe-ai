@@ -10,7 +10,8 @@ import (
 
 // 跨族叶子纯工具（REFACTOR-0006 阶段 A 收敛落位）：以下函数原散落在
 // gatewaydispatch 根包（util.go / errorhelpers.go / bodypreparation.go）与
-// oauth/codex 适配族（oauthnormalizer.go / oauthadapter.go），被传输族与
+// oauth/codex 适配族（oauthnormalizer.go / oauthadapter.go，二者已随
+// 2026-11-30 OAuth 账户退场、2026-12-04 死链清理删除），被传输族与
 // dispatch 两侧共同消费。阶段 A 随传输族落位 gatewayupstream 并导出；
 // dispatch 门面经桥转发保持根包消费点零改动，gatewayoauthcodex 经
 // gatewayoauthcodex → gatewayupstream 单向边调用。

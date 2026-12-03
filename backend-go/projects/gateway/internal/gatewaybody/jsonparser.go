@@ -40,7 +40,6 @@ const (
 	// GatewayJSONWorkerSlowDuration mirrors gatewayJsonWorkerSlowDurationMs.
 	GatewayJSONWorkerSlowDuration = 1000 * time.Millisecond
 
-	gatewayParsedBodyWorkerMemoryMultiplier = 4 // codex parsed-body jobs only
 	// GatewayJSONWorkerJobFixedBytes mirrors gatewayJsonWorkerJobFixedBytes.
 	GatewayJSONWorkerJobFixedBytes = 512
 	// GatewayJSONWorkerMaxQueuedJobs mirrors gatewayJsonWorkerMaxQueuedJobs.

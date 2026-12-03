@@ -37,7 +37,7 @@ type aipublicEnv struct {
 func newAIPublicEnv(t *testing.T) *aipublicEnv {
 	t.Helper()
 	db := newAIPublicPGDatabase(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

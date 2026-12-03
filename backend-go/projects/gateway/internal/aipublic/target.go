@@ -232,18 +232,12 @@ func (d *Deps) ensureTargetGroup(ctx context.Context, ownerID, groupName string)
 }
 
 // ---------------------------------------------------------------------------
-// Provider availability (assertProviderCodeEnabled / requireProviderProtocolProfile).
+// Provider availability.
 // ---------------------------------------------------------------------------
 
 type providerProfile struct {
 	ID           string
 	ProviderCode string
-}
-
-// assertProviderCodeEnabled mirrors assertProviderCodeEnabledAsync.
-func (d *Deps) assertProviderCodeEnabled(ctx context.Context, providerCode string) error {
-	_, err := d.loadProvider(ctx, providerCode)
-	return err
 }
 
 // loadProvider mirrors the listProviders().find(code) + enabled checks. 目标

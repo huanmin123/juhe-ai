@@ -1455,11 +1455,6 @@ func usageBatchInsertTx(ctx context.Context, tx *sql.Tx, schemaTable string, col
 	return nil
 }
 
-// recordValue 取列值，缺失为 NULL。
-func recordValue(record map[string]any, column string) any {
-	return record[column]
-}
-
 // recordString 取字符串列值，非字符串或缺失返回空串。
 func recordString(record map[string]any, column string) string {
 	value, ok := record[column].(string)

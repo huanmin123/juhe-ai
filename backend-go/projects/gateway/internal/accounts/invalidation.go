@@ -80,25 +80,6 @@ const accountDeleteRuntimeInvalidationReason = "account_deleted"
 // the create tail (repositories.ts:2443).
 const accountCreateRuntimeInvalidationReason = "account_created"
 
-// groupAccountStatsDirtyAll mirrors GROUP_ACCOUNT_STATS_DIRTY_ALL
-// (group-account-stats-cache.repository.ts:16): the single full-refresh dirty
-// marker row the stats worker consumes as "rebuild every group".
-const groupAccountStatsDirtyAll = "__all__"
-
-// markAllGroupStatsDirty mirrors markAllGroupAccountStatsDirty
-// (group-account-stats-cache.repository.ts:49-51, reached through
-// refreshGroupAccountStatsAfterWrite({all:true})): one __all__ upsert covers
-// every group's next refresh, same statement shape as markBatchGroupStatsDirty.
-func (s *Store) markAllGroupStatsDirty(ctx context.Context, reason string) error {
-	ctx = ensureCtx(ctx)
-	_, err := s.db.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("group_account_stats_dirty")+` (group_id, reason, updated_at)
-		VALUES (?, ?, ?)
-		ON CONFLICT(group_id) DO UPDATE SET
-			reason = excluded.reason,
-			updated_at = excluded.updated_at`), groupAccountStatsDirtyAll, reason, isoMillis(s.now()))
-	return err
-}
-
 // finishPatchSideEffects mirrors applyAccountPatchPostCommitEffects' sync arm:
 // the group-stats dirty marker (groupStatsAffected: groupChanged ||
 // dispatchBindingChanged), the per-account lookup flush and the conditional

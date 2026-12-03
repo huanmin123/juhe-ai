@@ -78,13 +78,6 @@ func (c *chainAPIKeyRotationRedisCounter) NextIndex(ctx context.Context, account
 	return index, nil
 }
 
-// chainAccountAPIKeyRotationKey mirrors redisAccountApiKeyRotationKey
-// (归档 :297-299)：Buffer.from(accountId).toString('base64url') 即无填充
-// base64url。
-func chainAccountAPIKeyRotationKey(accountID, strategy string) string {
-	return chainAccountAPIKeyRotationKeyNS("", accountID, strategy)
-}
-
 func chainAccountAPIKeyRotationKeyNS(namespace, accountID, strategy string) string {
 	return rediscfg.NamespacedKey("juhe-ai:route-state:account-api-key:"+strategy+":"+
 		base64.RawURLEncoding.EncodeToString([]byte(accountID)), namespace)

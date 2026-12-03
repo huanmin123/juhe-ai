@@ -259,9 +259,6 @@ type balanceDetectionRow struct {
 	nextRefreshAt   *time.Time
 	proxyProfileID  sql.NullString
 	proxyPoolID     sql.NullString
-	// proxyMemberProfileID 是候选的有效池成员（只读解析结果；空 = 池不可用
-	// 或非池绑定，见 resolveBalancePoolTargets）。
-	proxyMemberProfileID string
 }
 
 // proxyResolveTargets 惰性构造只读解析器并批量解析池绑定候选（Writer=nil，

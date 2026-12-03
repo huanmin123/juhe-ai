@@ -26,8 +26,6 @@ import (
 const (
 	// testTaskRetentionHours mirrors accountTestTaskRetentionHours.
 	testTaskRetentionHours = 24 * time.Hour
-	// testSessionIdleCompleteMS mirrors accountTestSessionIdleCompleteMs.
-	testSessionIdleCompleteMS = 15 * time.Second
 	// testCleanupBatchSize mirrors accountTestCleanupBatchSize.
 	testCleanupBatchSize = 200
 	// testQueuedMaxWaitMS mirrors runtimeConfig.background.accountTestQueuedMaxWaitMs

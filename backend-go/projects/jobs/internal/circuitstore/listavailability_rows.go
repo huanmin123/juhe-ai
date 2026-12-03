@@ -96,8 +96,6 @@ type managementRow struct {
 	proxyProfileName                    sql.NullString
 	proxyProfileType                    sql.NullString
 	proxyProfileEnabled                 any
-	// group_bindings 列在 status seed 面复用（Node 同行双读）。
-	seedBindingSystemAccountID sql.NullString
 	// background_probe_enabled 是后台自动探测总开关（accounts 列，总开关设计
 	// §9）：前端「手动」标签与状态抑制依据。两列恒 NOT NULL（契约 v20）。
 	backgroundProbeEnabled       any

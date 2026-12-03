@@ -66,7 +66,6 @@ var openAIResponsesEndpointModes = accountscore.OpenAIResponsesEndpointModes
 // 宽批：glm/ark 档案的 responses opt-in 收敛与 anthropic OpenAI 兼容层收敛
 // 共用，禁止散落字面量）。
 var openAIResponsesEndpointModeSet = accountscore.StringSet(openAIResponsesEndpointModes)
-var anthropicEndpointModeValues = accountscore.AnthropicEndpointModeValues
 var geminiEndpointModeValues = accountscore.GeminiEndpointModeValues
 var openAIChatEndpointModeSet = accountscore.StringSet(openAIChatEndpointModes)
 
@@ -214,7 +213,6 @@ type endpointModeDefaultContext struct {
 	protocolCode              string
 	protocolVersion           string
 	providerProtocolProfileID string
-	clientCompatibility       string
 }
 
 // toModeDefaultContext converts the facade-private default context into the
@@ -950,14 +948,6 @@ func assertGeminiEndpointModesCompatible(modes []string) error {
 }
 
 // ---- health check endpoint mode (account-health-check-endpoint-mode.ts) ----
-
-var accountHealthCheckEndpointModeOrder = []string{
-	"images_json", "chat_json", "chat_sse", "responses_json", "responses_sse",
-	"messages_json", "messages_sse", "generate_content_json", "generate_content_sse",
-	"interactions_json", "interactions_sse",
-	// M1 同步音频探针形态（尾部，opt-in）。
-	"audio_speech", "audio_transcription_json",
-}
 
 func isAccountHealthCheckEndpointMode(value string) bool {
 	return accountHealthCheckEndpointModes[value]

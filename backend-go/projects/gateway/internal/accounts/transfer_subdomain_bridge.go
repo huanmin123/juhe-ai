@@ -172,7 +172,7 @@ func (s *Store) transferService() *accountstransfer.Service {
 		ReplaceAccountHealthCheckModel: func(ctx context.Context, q accountscore.Queryer, accountID, modelName, nowISO string) error {
 			return s.replaceAccountHealthCheckModel(ctx, q, accountID, modelName, nowISO)
 		},
-		NormalizeCredentialsForWrite: NormalizeAccountCredentialsForWrite,
+		NormalizeCredentialsForWrite:     NormalizeAccountCredentialsForWrite,
 		NormalizeErrorHandlingRules:      normalizeAccountErrorHandlingRules,
 		NormalizeResponseInspectionRules: normalizeAccountResponseInspectionRules,
 		NormalizeTagNames:                normalizeAccountTagNamesInput,
@@ -300,11 +300,6 @@ func adaptChannelSource(input any, mode string, state *adapterState) {
 	accountstransfer.AdaptChannelSource(input, mode, state)
 }
 
-func adaptCLIProxyAPI(input any, state *adapterState) {
-	accountstransfer.SetAdapterStateUpstreamPolicy(state, assertSafeUpstreamBaseURL)
-	accountstransfer.AdaptCLIProxyAPI(input, state)
-}
-
 func parseSourceJSON(value any, label string) (any, error) {
 	return accountstransfer.ParseSourceJSON(value, label)
 }
@@ -318,11 +313,6 @@ func sourceLabel(mode string) string { return accountstransfer.SourceLabel(mode)
 func normalizeYAMLValue(value any) any { return accountstransfer.NormalizeYAMLValue(value) }
 
 func yamlKeyString(key any) string { return accountstransfer.YamlKeyString(key) }
-
-func parseCpaInput(value any, state *adapterState) (any, bool) {
-	accountstransfer.SetAdapterStateUpstreamPolicy(state, assertSafeUpstreamBaseURL)
-	return accountstransfer.ParseCpaInput(value, state)
-}
 
 func parseImportBody(body map[string]any) (importRequest, bool) {
 	return accountstransfer.ParseImportBody(body)
@@ -388,10 +378,6 @@ func nullableTextEqual(left, right *string) bool {
 	return accountstransfer.NullableTextEqual(left, right)
 }
 
-func modelMappingsEqual(left, right []accountscore.ModelMapping) bool {
-	return accountstransfer.ModelMappingsEqual(left, right)
-}
-
 func unorderedStringListEqual(left, right []string) bool {
 	return accountstransfer.UnorderedStringListEqual(left, right)
 }
@@ -417,10 +403,6 @@ func orderedKeys(c Credentials) []string { return accountstransfer.OrderedKeys(c
 func textValueOrJoin(value any) string { return accountstransfer.TextValueOrJoin(value) }
 
 func textListOrSingle(value any) []string { return accountstransfer.TextListOrSingle(value) }
-
-func importCreateInput(source *normalizedImportAccount, groupID, proxyProfileID, proxyPoolID string) accountscore.CreateInput {
-	return accountstransfer.ImportCreateInput(source, groupID, proxyProfileID, proxyPoolID)
-}
 
 func importOptionalTextField(record map[string]any, key, label string, messages *[]string) string {
 	return accountstransfer.ImportOptionalTextField(record, key, label, messages)

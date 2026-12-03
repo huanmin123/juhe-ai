@@ -161,7 +161,7 @@ func TestHandleUpstreamAttemptErrorRethrowsWallBudget(t *testing.T) {
 
 func TestHandleUpstreamAttemptErrorRequestScopedErrorsRethrow(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
-	adapter := NewOpenAIOAuthCodexAdapterError("adapter 全局失败")
+	adapter := &mockAdapterContractError{message: "adapter 全局失败", statusCode: 400}
 	cases := []error{
 		&gatewaypreauth.GatewayLocalProtocolResponse{Message: "本地协议"},
 		&gatewaypreauth.GatewayRequestValidationError{Message: "校验失败"},
@@ -487,7 +487,7 @@ func (f *partsErrorDriver) BuildGatewayUpstreamRequestParts(ctx context.Context,
 func TestDispatchValidationAndAdapterPreparationErrorsRethrow(t *testing.T) {
 	for index, failure := range []error{
 		&gatewaypreauth.GatewayRequestValidationError{Message: "校验"},
-		NewOpenAIOAuthCodexAdapterError("adapter"),
+		&mockAdapterContractError{message: "adapter", statusCode: 400},
 	} {
 		engine, driver, _ := newTestEngine(t)
 		partsDriver := &partsErrorDriver{errByAccountID: map[string]error{"a-1": failure}}

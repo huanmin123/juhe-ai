@@ -27,7 +27,6 @@ const (
 // 域常量：所有域级键空间都必须从以下常量取值，gateway/jobs 共享的域
 // （circuit、keymodel）尤其不能各写一份字面量。
 const (
-	DomainCache        = "cache"
 	DomainCircuit      = "circuit"
 	DomainJ3B          = "j3b"
 	DomainKeyModel     = "keymodel"
@@ -40,12 +39,10 @@ const (
 	DomainCallerTier   = "callertier"
 	DomainQuota        = "quota"
 	DomainObs          = "obs"
-	DomainRouting      = "routing"
 	DomainRouteState   = "routestate"
 	DomainProxyHealth  = "proxyhealth"
 	DomainInval        = "inval"
 	DomainRealtime     = "realtime"
-	DomainSpeedFirst   = "speedfirst"
 	DomainOAuth        = "oauth"
 	DomainAuthState    = "authstate"
 	DomainSettings     = "settings"

@@ -2,7 +2,6 @@ import type { Ref } from 'vue'
 
 import {
   api,
-  type AccountOptionParams,
   type ApiKeyListParams,
   type ModelCheckListParams,
   type ModelCheckScopeParams,
@@ -71,14 +70,6 @@ export function useScopedApiKeysApi(isManagementView: Ref<boolean>) {
     delete: (id: string, params?: ApiKeyMutationScopeParams) => isManagementView.value
       ? api.apiKeys.delete(id, params)
       : api.myApiKeys.delete(id)
-  }
-}
-
-export function useScopedAccountsApi(isManagementView: Ref<boolean>) {
-  return {
-    options: (params?: AccountOptionParams) => isManagementView.value
-      ? api.accounts.options(params)
-      : api.myAccounts.options(params)
   }
 }
 

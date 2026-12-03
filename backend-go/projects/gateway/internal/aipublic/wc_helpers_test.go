@@ -6,7 +6,6 @@
 package aipublic
 
 import (
-	"context"
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
@@ -40,19 +39,8 @@ func TestWCBind(t *testing.T) {
 	}
 }
 
-// TestWCSmallHelpers：nil ctx 兜底、JSON 封装、数值/字符串投影。
+// TestWCSmallHelpers：JSON 封装、数值/字符串投影。
 func TestWCSmallHelpers(t *testing.T) {
-	if ensureCtx(nil) == nil {
-		t.Fatalf("ensureCtx(nil) 必须回退 context.Background")
-	}
-	ctx := context.Background()
-	if ensureCtx(ctx) != ctx {
-		t.Fatalf("ensureCtx 必须原样返回非 nil ctx")
-	}
-	encoded, err := jsonMarshal(map[string]int{"a": 1})
-	if err != nil || string(encoded) != `{"a":1}` {
-		t.Fatalf("jsonMarshal: %s %v", encoded, err)
-	}
 	var target map[string]any
 	if err := jsonUnmarshal([]byte(`{"b":2}`), &target); err != nil || target["b"] != float64(2) {
 		t.Fatalf("jsonUnmarshal: %v %v", target, err)
@@ -130,19 +118,6 @@ func TestWCValueConversions(t *testing.T) {
 	}
 	if nullPtrString(sql.NullString{}) != nil {
 		t.Fatalf("nullPtrString invalid 必须为 nil")
-	}
-	value := "x"
-	if got := ptrToNullString(nil); got.Valid {
-		t.Fatalf("ptrToNullString(nil) 必须 invalid")
-	}
-	if got := ptrToNullString(&value); !got.Valid || got.String != "x" {
-		t.Fatalf("ptrToNullString: %v", got)
-	}
-	if nullStringText(nil) != "" {
-		t.Fatalf("nullStringText(nil) 必须为空")
-	}
-	if nullStringText(&value) != "x" {
-		t.Fatalf("nullStringText: %q", nullStringText(&value))
 	}
 }
 
@@ -884,10 +859,6 @@ func TestWCEmptyTargets(t *testing.T) {
 	target := emptyTarget(" u ")
 	if target.Username != "u" || target.DisplayName != "u" || target.SystemAccountID != "" {
 		t.Fatalf("emptyTarget: %+v", target)
-	}
-	groupTarget := emptyGroupTarget(" u ", " g ")
-	if groupTarget.Username != "u" || groupTarget.GroupName != "g" || groupTarget.GroupID != "" {
-		t.Fatalf("emptyGroupTarget: %+v", groupTarget)
 	}
 }
 

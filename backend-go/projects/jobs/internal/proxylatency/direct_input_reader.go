@@ -306,7 +306,7 @@ func parseProxyLatencyUTC(value, field string) (time.Time, error) {
 // 供应商解耦后（设计 §9.1/§9.3/§9.11）providers/provider_protocol_profiles
 // 表退役：每 vendor 的探针 target 由编译期 registry 确定性派生——preset 取
 // vendor 语义默认档（与 gateway vendorDefaultProtocolContext 同口径：
-// gemini→native、glm→coding openai、其余唯一 chat/媒体预设），URL 取
+// gemini→native、glm→general openai、其余唯一 chat/媒体预设），URL 取
 // registry default_base_url（与 seed/UI 初始值同一口径），profile ID 走
 // exactkeyprobe.ConnectionPresetProfileID 的 preset→profile_* 固定映射
 // （下游取值形状不变）。无已注册探针协议目录的 vendor（纯媒体/新增）不在

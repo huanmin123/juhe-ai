@@ -85,9 +85,6 @@ func (c *GoRedisClient) SendCommand(ctx context.Context, args ...any) (any, erro
 	return c.Client.Do(ctx, args...).Result()
 }
 
-// redisNamespacedKey mirrors shared/redis-namespace.ts redisNamespacedKey.
-const redisRootPrefix = "juhe-ai:"
-
 // RedisNamespacedKey mirrors redisNamespacedKey with an explicit namespace
 // value (runtimeConfig.redis.namespace projection).
 func RedisNamespacedKey(namespace string, key string) (string, error) {

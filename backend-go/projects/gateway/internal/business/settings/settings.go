@@ -18,9 +18,9 @@ var (
 	ErrCAS       = errors.New("Business setting revision is stale")
 )
 
-type OwnerGate struct{ Confirmed, SchemaReady, NodeWriterStopped bool }
+type OwnerGate struct{ Confirmed, SchemaReady bool }
 
-func (g OwnerGate) Ready() bool { return g.Confirmed && g.SchemaReady && g.NodeWriterStopped }
+func (g OwnerGate) Ready() bool { return g.Confirmed && g.SchemaReady }
 
 type Store struct {
 	db     *sql.DB

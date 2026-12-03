@@ -99,14 +99,6 @@ func TestW2M11PureHelpers(t *testing.T) {
 			t.Fatal("不晚于判定不一致")
 		}
 	})
-	t.Run("containsStatusChanged", func(t *testing.T) {
-		if !containsStatusChanged("账户状态已变化：active -> disabled") {
-			t.Fatal("应命中状态变化文案")
-		}
-		if containsStatusChanged("其他消息") {
-			t.Fatal("普通消息不应命中")
-		}
-	})
 	t.Run("m11ScheduleAllowed", func(t *testing.T) {
 		now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 		if !m11ScheduleAllowed("", now) {

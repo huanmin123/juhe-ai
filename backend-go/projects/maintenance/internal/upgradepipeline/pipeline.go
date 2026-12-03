@@ -1,6 +1,6 @@
 // Package upgradepipeline 实现 `maintenance upgrade` 的编排引擎
 // （升级兼容与迁移账本设计 §5/§9）。本包只含与具体迁移无关的机制：步骤
-// 契约、账本读写、报告与退出码、执行序列、advisory 锁、输出捕获。12 个具体
+// 契约、账本读写、报告与退出码、执行序列、advisory 锁、输出捕获。28 个具体
 // 步骤的注册表在 cmd/juhe-ai-maintenance（upgrade_steps.go）——步骤 Apply
 // 复用各一次性命令的既有内部函数，那些函数在 package main，不能被本包 import。
 //
@@ -1026,10 +1026,11 @@ func sortStepsByRevision(steps []Step) []Step {
 	return sorted
 }
 
-// validateRegistry 钉住注册表不变量：revision 唯一且递增、ImplVersion≥1、
+// validateRegistry 钉住注册表不变量：revision 唯一、step_id 唯一、ImplVersion≥1、
 // 字段完整（§8.4-3：低序不得依赖高序产物由评审与 golden 保证，引擎只查形状）。
 func validateRegistry(steps []Step) error {
 	seen := map[int64]string{}
+	seenID := map[string]int64{}
 	for i, step := range steps {
 		if step.Revision <= 0 {
 			return fmt.Errorf("步骤 %s revision 必须为正", step.ID)
@@ -1043,7 +1044,11 @@ func validateRegistry(steps []Step) error {
 		if other, dup := seen[step.Revision]; dup {
 			return fmt.Errorf("revision %d 重复: %s / %s", step.Revision, other, step.ID)
 		}
+		if other, dup := seenID[step.ID]; dup {
+			return fmt.Errorf("step_id %q 重复: revision %d / %d", step.ID, other, step.Revision)
+		}
 		seen[step.Revision] = step.ID
+		seenID[step.ID] = step.Revision
 	}
 	return nil
 }

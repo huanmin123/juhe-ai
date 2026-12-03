@@ -203,7 +203,6 @@ func w1uFinalNewPGComposeFixture(t *testing.T) *w1uFinalPGComposeFixture {
 		ConcurrencyGlobalMax:          5000,
 		BusinessOwner:                 "gateway",
 		BusinessHandoffConfirmed:      true,
-		BusinessNodeWriterStopped:     true,
 		BusinessSchemaReady:           true,
 		BusinessOwnerEpoch:            "epoch-w1u-final",
 		SystemAPIEnabled:              true,

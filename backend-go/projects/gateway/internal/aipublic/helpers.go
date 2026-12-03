@@ -4,7 +4,6 @@
 package aipublic
 
 import (
-	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -52,13 +51,6 @@ func (d *Deps) bind(query string) string {
 	return builder.String()
 }
 
-func ensureCtx(ctx context.Context) context.Context {
-	if ctx == nil {
-		return context.Background()
-	}
-	return ctx
-}
-
 func containsString(values []string, needle string) bool {
 	for _, value := range values {
 		if value == needle {
@@ -88,10 +80,6 @@ func uniqueSortedStrings(values []string) []string {
 
 func jsonUnmarshal(data []byte, target any) error {
 	return json.Unmarshal(data, target)
-}
-
-func jsonMarshal(value any) ([]byte, error) {
-	return json.Marshal(value)
 }
 
 // strconvParseFloat mirrors Number(text) for the coerce path (strict float
@@ -131,20 +119,6 @@ func nullPtrString(value sql.NullString) *string {
 		return nil
 	}
 	return &value.String
-}
-
-func ptrToNullString(value *string) sql.NullString {
-	if value == nil {
-		return sql.NullString{}
-	}
-	return sql.NullString{String: *value, Valid: true}
-}
-
-func nullStringText(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 // normalizedText mirrors normalizedText: trim, empty -> "".

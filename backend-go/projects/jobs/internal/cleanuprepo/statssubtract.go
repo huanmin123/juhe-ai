@@ -2,8 +2,6 @@ package cleanuprepo
 
 import (
 	"database/sql"
-	"fmt"
-	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 )
@@ -103,113 +101,6 @@ func statsaggRowToMap(row statsagg.UsageStatsRecordRow, sourceShardKey string) m
 		"created_at":                           row.CreatedAt,
 		"source_shard_key":                     sourceShardKey,
 	}
-}
-
-func mapString(value map[string]any, key string) *string {
-	raw, ok := value[key]
-	if !ok || raw == nil {
-		return nil
-	}
-	switch typed := raw.(type) {
-	case string:
-		if typed == "" {
-			return nil
-		}
-		return &typed
-	case []byte:
-		text := string(typed)
-		if text == "" {
-			return nil
-		}
-		return &text
-	}
-	return nil
-}
-
-func mapNumber(value map[string]any, key string) *float64 {
-	raw, ok := value[key]
-	if !ok || raw == nil {
-		return nil
-	}
-	switch typed := raw.(type) {
-	case float64:
-		return &typed
-	case float32:
-		out := float64(typed)
-		return &out
-	case int64:
-		out := float64(typed)
-		return &out
-	case int:
-		out := float64(typed)
-		return &out
-	case []byte:
-		var out float64
-		if _, err := fmt.Sscanf(strings.TrimSpace(string(typed)), "%g", &out); err == nil {
-			return &out
-		}
-	case string:
-		var out float64
-		if _, err := fmt.Sscanf(strings.TrimSpace(typed), "%g", &out); err == nil {
-			return &out
-		}
-	}
-	return nil
-}
-
-// statsaggRowFromMap 照 Node IPC JSON 反序列化后的行读取。
-func statsaggRowFromMap(value map[string]any) (statsagg.UsageStatsRecordRow, error) {
-	row := statsagg.UsageStatsRecordRow{}
-	row.ID, _ = value["id"].(string)
-	systemAccountID, _ := value["system_account_id"].(string)
-	row.SystemAccountID = systemAccountID
-	row.TraceID, _ = value["trace_id"].(string)
-	row.TrafficSource, _ = value["traffic_source"].(string)
-	row.ClientIP = mapString(value, "client_ip")
-	row.APIKeyID = mapString(value, "api_key_id")
-	row.GroupID = mapString(value, "group_id")
-	row.AccountID = mapString(value, "account_id")
-	row.Endpoint = mapString(value, "endpoint")
-	row.ProviderCode = mapString(value, "provider_code")
-	row.ProviderProtocolProfileID = mapString(value, "provider_protocol_profile_id")
-	row.Model = mapString(value, "model")
-	row.StatusCode = mapNumber(value, "status_code")
-	success := mapNumber(value, "success")
-	if success != nil {
-		row.Success = *success
-	}
-	row.FailureAttribution = mapString(value, "failure_attribution")
-	row.FirstTokenMs = mapNumber(value, "first_token_ms")
-	row.DurationMs = mapNumber(value, "duration_ms")
-	row.InputTokens = mapNumber(value, "input_tokens")
-	row.OutputTokens = mapNumber(value, "output_tokens")
-	row.CacheReadTokens = mapNumber(value, "cache_read_tokens")
-	row.CacheReadCostUsd = mapNumber(value, "cache_read_cost_usd")
-	row.CacheWriteTokens = mapNumber(value, "cache_write_tokens")
-	row.CacheWrite1hTokens = mapNumber(value, "cache_write_1h_tokens")
-	row.CacheWriteCostUsd = mapNumber(value, "cache_write_cost_usd")
-	row.ThinkingTokens = mapNumber(value, "thinking_tokens")
-	row.InputImageTokens = mapNumber(value, "input_image_tokens")
-	row.OutputImageTokens = mapNumber(value, "output_image_tokens")
-	row.CostUsd = mapNumber(value, "cost_usd")
-	row.ErrorCode = mapString(value, "error_code")
-	row.ErrorMessage = mapString(value, "error_message")
-	row.AccountOwnerSystemAccountID = mapString(value, "account_owner_system_account_id")
-	row.GroupOwnerSystemAccountID = mapString(value, "group_owner_system_account_id")
-	row.AccountAccessType = mapString(value, "account_access_type")
-	row.GroupAccessType = mapString(value, "group_access_type")
-	row.AccountAuthorizationID = mapString(value, "account_authorization_id")
-	row.AccountAuthorizationSourceType = mapString(value, "account_authorization_source_type")
-	row.AccountAuthorizationSourceTeamID = mapString(value, "account_authorization_source_team_id")
-	row.GroupAuthorizationID = mapString(value, "group_authorization_id")
-	row.GroupAuthorizationSourceType = mapString(value, "group_authorization_source_type")
-	row.GroupAuthorizationSourceTeamID = mapString(value, "group_authorization_source_team_id")
-	createdAt, _ := value["created_at"].(string)
-	row.CreatedAt = createdAt
-	if sourceShardKey, ok := value["source_shard_key"].(string); ok {
-		row.SourceShardKey = sourceShardKey
-	}
-	return row, nil
 }
 
 func shouldRecordAccountQualityStats(row statsagg.UsageStatsRecordRow) bool {

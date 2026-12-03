@@ -306,9 +306,8 @@ func TestW1MRunSessionRetentionArms(t *testing.T) {
 		// 必然失败（与原 sqlite 建表/删表臂同语义）。
 		db := composeTestPostgres(t).DB
 		store, err := sessionretention.New(db, "", sessionretention.OwnerGate{
-			Confirmed:         true,
-			SchemaReady:       true,
-			NodeWriterStopped: true,
+			Confirmed:   true,
+			SchemaReady: true,
 		})
 		if err != nil {
 			t.Fatalf("sessionretention.New: %v", err)

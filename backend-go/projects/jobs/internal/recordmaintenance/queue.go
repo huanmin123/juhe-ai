@@ -1,12 +1,13 @@
-// Package recordmaintenance 消费 gateway cleanup POST 写入的
-// record_maintenance_jobs 持久交接表。表结构与写入语义的契约在 gateway
-// internal/recordmaintenance 包文档：列即 Node RecordMaintenanceJob
+// Package recordmaintenance 消费 record_maintenance_jobs 持久交接表。历史
+// gateway 侧 cleanup POST 生产者（gateway internal/recordmaintenance）已于
+// 2026-12-03 历史技术债清理随死代码退役；本包只保留对存量行的 drain 与行龄
+// 清理。表结构契约沿用历史 gateway 侧定义：列即 Node RecordMaintenanceJob
 // union 中 non_business_data_cleanup 与 account_usage_snapshot_upsert 两个
 // 变体的规范化字段并集（id/type/cutoff_at/batch_size/max_batches/created_at
 // + v2 扩展 account_id/kind/source/snapshot_json/updated_at），PostgreSQL 落
 // juhe_dataset schema（原 SQLite 业务库文件臂已随 sqlite 形态退役删除）。
-// 清理行与快照行互斥填充各自列组，其余列写 ” / 0 哨兵；两侧 DDL 逐字一致，
-// 对既有旧表各自按列名补 ALTER ADD COLUMN（幂等）。
+// 清理行与快照行互斥填充各自列组，其余列写 ” / 0 哨兵；本包 DDL 沿用历史
+// gateway 侧定义，对既有旧表按列名补 ALTER ADD COLUMN（幂等）。
 //
 // 队列语义（T207 C1 毒丸修复，对照 Node 本地队列 flush 语义
 // modules/record-maintenance/record-maintenance-queue.service.ts 的 FIFO 骨架
@@ -39,19 +40,20 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/retention"
 )
 
-// TableName 是交接表名（gateway recordMaintenanceTableName 同名）。
+// TableName 是交接表名（历史 gateway recordMaintenanceTableName 同名）。
 const TableName = "record_maintenance_jobs"
 
-// PGSchema 是 PostgreSQL 方言下交接表所在 schema（gateway DurableDispatch
-// 同款 juhe_dataset 前缀）。
+// PGSchema 是 PostgreSQL 方言下交接表所在 schema（历史 gateway
+// DurableDispatch 的 juhe_dataset 前缀）。
 const PGSchema = "juhe_dataset"
 
-// schemaSQL 按方言返回建表语句：列定义与 gateway internal/recordmaintenance/
-// dispatch.go recordMaintenanceSchema 逐字一致（CREATE IF NOT EXISTS 幂等；
-// 不占用生产 migration catalog）。表名经 Table() 方言限定——w12b 门控实测
-// 修复前 PG 侧建到 search_path 默认 schema，juhe_dataset 全限定名随后 42P01。
+// schemaSQL 按方言返回建表语句：列定义沿用历史 gateway
+// internal/recordmaintenance/dispatch.go recordMaintenanceSchema（该包已退役；
+// CREATE IF NOT EXISTS 幂等；不占用生产 migration catalog）。表名经 Table()
+// 方言限定——w12b 门控实测修复前 PG 侧建到 search_path 默认 schema，
+// juhe_dataset 全限定名随后 42P01。
 // attempt_count / next_attempt_at_ms / status 是 T207 C1 队列语义列（重试
-// 退避与毒丸终态；与 gateway 侧同名同型，升级 DDL 见 retryColumnSQLs）。
+// 退避与毒丸终态；与历史 gateway 侧同名同型，升级 DDL 见 retryColumnSQLs）。
 func (s *Store) schemaSQL() string {
 	return `CREATE TABLE IF NOT EXISTS ` + s.Table() + ` (
   id TEXT PRIMARY KEY,
@@ -72,34 +74,17 @@ func (s *Store) schemaSQL() string {
 }
 
 // snapshotColumns 是 v2 契约对既有 6 列旧表的加法式升级列
-// （account_usage_snapshot_upsert 载荷；与 gateway 侧
+// （account_usage_snapshot_upsert 载荷；与历史 gateway 侧
 // recordMaintenanceSnapshotColumns 同名同序）。
 var snapshotColumns = []string{"account_id", "kind", "source", "snapshot_json", "updated_at"}
 
-// retryColumnSQLs 是 T207 C1 队列语义列对既有表的加法式升级 DDL（逐字一致于
-// gateway 侧 recordMaintenanceRetryColumnSQLs；PG 原生 IF NOT EXISTS 幂等，
+// retryColumnSQLs 是 T207 C1 队列语义列对既有表的加法式升级 DDL（逐字沿用
+// 历史 gateway 侧 recordMaintenanceRetryColumnSQLs；PG 原生 IF NOT EXISTS 幂等，
 // 不需要列名预查——status 的 CHECK 约束随列定义一次落库）。
 var retryColumnSQLs = []string{
 	"ALTER TABLE %s ADD COLUMN IF NOT EXISTS attempt_count INTEGER NOT NULL DEFAULT 0",
 	"ALTER TABLE %s ADD COLUMN IF NOT EXISTS next_attempt_at_ms BIGINT NOT NULL DEFAULT 0",
 	"ALTER TABLE %s ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','failed'))",
-}
-
-// retryBackoffDelaysMs 是瞬时失败的指数退避阶梯：attempt_count=N 的下一次
-// 重试延迟取第 N 档，超出档位数取末值封顶（60s/300s/900s/3600s）。Dequeue 的
-// 到期判定与 RetryWithBackoff 的推进共用该口径；SQL CASE 字面量与这里逐档
-// 对应（retryBackoffDelayMs 供测试与文档锚定）。
-var retryBackoffDelaysMs = []int64{60_000, 300_000, 900_000, 3_600_000}
-
-// retryBackoffDelayMs 返回第 attempt 次（1 基）失败后的重试延迟。
-func retryBackoffDelayMs(attempt int) int64 {
-	if attempt < 1 {
-		return retryBackoffDelaysMs[0]
-	}
-	if attempt > len(retryBackoffDelaysMs) {
-		return retryBackoffDelaysMs[len(retryBackoffDelaysMs)-1]
-	}
-	return retryBackoffDelaysMs[attempt-1]
 }
 
 // Store 是 record_maintenance_jobs 交接表的双模读侧（PG dataset pool 句柄由
@@ -127,7 +112,7 @@ func (s *Store) Table() string {
 	return PGSchema + "." + TableName
 }
 
-// bind 把 ? 占位符改写为 PG 的 $N（gateway DurableDispatch.bind 同语义）。
+// bind 把 ? 占位符改写为 PG 的 $N（历史 gateway DurableDispatch.bind 同语义）。
 func (s *Store) bind(query string) string {
 	index := 0
 	var builder strings.Builder
@@ -142,8 +127,8 @@ func (s *Store) bind(query string) string {
 	return builder.String()
 }
 
-// EnsureSchema 运行时建表 + 旧表加法式升级（幂等；gateway 侧同样按需建表
-// 并补列，先到先建、各自升级，并发双写方以 duplicate column 容错收敛）。
+// EnsureSchema 运行时建表 + 旧表加法式升级（幂等；历史 gateway 侧同样按需
+// 建表并补列，先到先建、各自升级，并发双写方以 duplicate column 容错收敛）。
 func (s *Store) EnsureSchema(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -166,8 +151,8 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 }
 
 // ensureSnapshotColumns 把既有 6 列旧表升级到 v2 契约：按列名补 ALTER ADD
-// COLUMN（SQLite 无 ADD COLUMN IF NOT EXISTS；gateway/jobs 两侧同时补同一
-// 缺失列时，后到方以 duplicate column 容错；PG 走原生 IF NOT EXISTS）。
+// COLUMN（SQLite 无 ADD COLUMN IF NOT EXISTS；历史 gateway/jobs 两侧同时补
+// 同一缺失列时，后到方以 duplicate column 容错；PG 走原生 IF NOT EXISTS）。
 func (s *Store) ensureSnapshotColumns(ctx context.Context) error {
 	existing, err := s.existingColumns(ctx)
 	if err != nil {
@@ -213,7 +198,7 @@ func isDuplicateColumnError(err error) bool {
 }
 
 // Dequeue 按 drain 契约读取队头批次（T207 C1）：只取 status='pending' 且
-// next_attempt_at_ms 已到期的行，ORDER BY created_at ASC（gateway 写入的
+// next_attempt_at_ms 已到期的行，ORDER BY created_at ASC（历史 gateway 写入的
 // created_at 是规范化 UTC ISO 文本，字典序即时间序），id 作确定性
 // tiebreaker（与其他清理查询 ORDER BY time, id 先例一致）。failed 行（确定性
 // 失败终态）与未到退期的退避行不进读面，失败不再阻塞队头。读取不锁行：
@@ -281,10 +266,10 @@ func (s *Store) MarkFailed(ctx context.Context, id string) error {
 }
 
 // RetryWithBackoff 把瞬时失败行推进一轮指数退避（T207 C1）：attempt_count+1，
-// next_attempt_at_ms = now + 第 (attempt_count+1) 档延迟（阶梯与封顶见
-// retryBackoffDelaysMs）。now 取 Store 时钟（与 Dequeue 到期判定同源，测试
-// 可注入）。updated_at 是快照行载荷字段，不得挪作退避记账。行已 failed /
-// 已删除时本更新不命中（幂等，at-least-once 并发窗口安全）。
+// next_attempt_at_ms = now + 第 (attempt_count+1) 档延迟（阶梯 60s/300s/900s/
+// 3600s 封顶，运行口径见下方 SQL CASE 字面量）。now 取 Store 时钟（与 Dequeue
+// 到期判定同源，测试可注入）。updated_at 是快照行载荷字段，不得挪作退避记账。
+// 行已 failed / 已删除时本更新不命中（幂等，at-least-once 并发窗口安全）。
 func (s *Store) RetryWithBackoff(ctx context.Context, id string) error {
 	// $1 显式 ::bigint：毫秒时间戳超出 int4，未定型参数会被按右端算子的
 	// int4 字面量推断，pgx 编码报 int4 溢出。

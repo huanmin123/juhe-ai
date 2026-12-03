@@ -184,10 +184,9 @@ var (
 )
 
 var (
-	openAIEndpointModeSet     = StringSet(OpenAIEndpointModeValues)
-	anthropicEndpointModeSet  = StringSet(AnthropicEndpointModeValues)
-	geminiEndpointModeSet     = StringSet(GeminiEndpointModeValues)
-	openAIChatEndpointModeSet = StringSet(OpenAIChatEndpointModes)
+	openAIEndpointModeSet    = StringSet(OpenAIEndpointModeValues)
+	anthropicEndpointModeSet = StringSet(AnthropicEndpointModeValues)
+	geminiEndpointModeSet    = StringSet(GeminiEndpointModeValues)
 )
 
 // IsOpenAIEndpointMode mirrors isOpenAIEndpointMode.

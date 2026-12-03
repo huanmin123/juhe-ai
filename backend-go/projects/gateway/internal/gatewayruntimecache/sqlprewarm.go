@@ -21,11 +21,6 @@ type GatewayAPIKeyPrewarmer interface {
 	ReadGatewayRuntimeByKeyHash(ctx context.Context, keyHash string) (GatewayRuntime, error)
 }
 
-// gatewayAPIKeyPrewarmChunkSize mirrors the Node prewarm batch width (rows
-// sliced 8 at a time); the Go loader walks hashes chunk-wise to bound the
-// IN-lists of any downstream reads.
-const gatewayAPIKeyPrewarmChunkSize = 8
-
 // ListActiveGatewayAPIKeyHashes implements GatewayAPIKeyPrewarmer: the same
 // join contract as the Node prewarm query (api_keys ⋈ system_accounts ⋈
 // route_strategies, active + unexpired), projecting only the key hash.

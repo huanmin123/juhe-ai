@@ -20,7 +20,7 @@ func TestChainSecretProjectionKeepsAudioEndpointModes(t *testing.T) {
 	retain := []any{"chat_json", "audio_speech", "audio_transcription_json"}
 
 	// openai 族（gpt + openai/v1 档案）：两 audio 模式全部保留。
-	openAI := chainNormalizeGatewayEndpointModesForRuntime(retain, "gpt", "openai_standard", "", "openai", "v1")
+	openAI := chainNormalizeGatewayEndpointModesForRuntime(retain, "gpt", "", "openai", "v1")
 	want := []string{"audio_speech", "audio_transcription_json", "chat_json"}
 	if got := sortedStringCopyOf(openAI); !equalStringSlices(got, want) {
 		t.Fatalf("openai 投影 = %v, want %v", got, want)
@@ -29,21 +29,21 @@ func TestChainSecretProjectionKeepsAudioEndpointModes(t *testing.T) {
 	// gemini 族（gemini/v1beta 档案）：audio_speech 保留；
 	// audio_transcription_json（gemini 无 STT 直连形态）与 openai 族
 	// chat_json（非 gemini 模式）滤除。
-	gemini := chainNormalizeGatewayEndpointModesForRuntime(retain, "gemini", "openai_standard", "", "gemini", "v1beta")
+	gemini := chainNormalizeGatewayEndpointModesForRuntime(retain, "gemini", "", "gemini", "v1beta")
 	want = []string{"audio_speech"}
 	if got := sortedStringCopyOf(gemini); !equalStringSlices(got, want) {
 		t.Fatalf("gemini 投影 = %v, want %v", got, want)
 	}
 
 	// hybrid 供应商（三族并集）：两 audio 模式保留。
-	hybrid := chainNormalizeGatewayEndpointModesForRuntime(retain, "hybrid", "openai_standard", "", "openai", "v1")
+	hybrid := chainNormalizeGatewayEndpointModesForRuntime(retain, "hybrid", "", "openai", "v1")
 	want = []string{"audio_speech", "audio_transcription_json", "chat_json"}
 	if got := sortedStringCopyOf(hybrid); !equalStringSlices(got, want) {
 		t.Fatalf("hybrid 投影 = %v, want %v", got, want)
 	}
 
 	// anthropic 档案不吸收 openai 族 audio 模式（族间不串味）。
-	anthropic := chainNormalizeGatewayEndpointModesForRuntime(retain, "anthropic", "openai_standard", "", "anthropic", "v1")
+	anthropic := chainNormalizeGatewayEndpointModesForRuntime(retain, "anthropic", "", "anthropic", "v1")
 	for _, mode := range anthropic {
 		if mode == "audio_speech" || mode == "audio_transcription_json" {
 			t.Fatalf("anthropic 投影不得保留 openai 族 audio 模式: %v", anthropic)
@@ -54,13 +54,13 @@ func TestChainSecretProjectionKeepsAudioEndpointModes(t *testing.T) {
 // TestChainSecretProjectionAudioModesNotDefaults：默认回落集保持四模式
 // chat/responses（audio 与 images 同为 opt-in，不因词表扩容泄漏进默认集）。
 func TestChainSecretProjectionAudioModesNotDefaults(t *testing.T) {
-	defaults := chainNormalizeGatewayEndpointModesForRuntime(nil, "gpt", "openai_standard", "", "openai", "v1")
+	defaults := chainNormalizeGatewayEndpointModesForRuntime(nil, "gpt", "", "openai", "v1")
 	want := []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}
 	if got := sortedStringCopyOf(defaults); !equalStringSlices(got, want) {
 		t.Fatalf("openai 默认回落集 = %v, want %v", got, want)
 	}
 
-	geminiDefaults := chainNormalizeGatewayEndpointModesForRuntime([]any{"generate_content_json"}, "gemini", "openai_standard", "", "gemini", "v1beta")
+	geminiDefaults := chainNormalizeGatewayEndpointModesForRuntime([]any{"generate_content_json"}, "gemini", "", "gemini", "v1beta")
 	want = []string{"generate_content_json"}
 	if got := sortedStringCopyOf(geminiDefaults); !equalStringSlices(got, want) {
 		t.Fatalf("gemini 显式集不含 audio 时不新增 audio 模式: %v, want %v", got, want)

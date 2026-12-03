@@ -299,7 +299,7 @@ func (a *workerAssembly) wireRetentionFamily(ctx context.Context) error {
 	})
 	safego.Go("juheaijobs.retentionFlushLoop", func() { family.flushLoop(stopFlush, queue) })
 
-	// ---- record_maintenance_jobs 交接表 drain（gateway cleanup POST 持久通道） ----
+	// ---- record_maintenance_jobs 交接表 drain（历史 gateway cleanup POST 持久通道，生产者已退役） ----
 	if err := a.wireRecordMaintenanceTableDrain(family, dataset); err != nil {
 		return err
 	}
@@ -733,8 +733,8 @@ const recordMaintenanceJobsRetentionDays = 35
 
 // cleanupRecordMaintenanceJobs 执行一轮 record_maintenance_jobs 交接表保留
 // 清理（T207 C1）：按 created_at 滚动 35 天窗口最旧优先批删（含 pending /
-// failed），清理 SQL 在 recordmaintenance 包（表归属 gateway/jobs 交接契约
-// 不动）。此前该表全仓无删除路径——毒丸行修复后由本清理把残留行（含
+// failed），清理 SQL 在 recordmaintenance 包（表沿用历史 gateway/jobs 交接
+// 契约）。此前该表全仓无删除路径——毒丸行修复后由本清理把残留行（含
 // failed 终态）最终归零，保证生产者停止后表不无限滞留。失败让本轮任务以
 // 错误收场（走既有失败退避），不静默降级。
 func (f *retentionFamily) cleanupRecordMaintenanceJobs(ctx context.Context) error {

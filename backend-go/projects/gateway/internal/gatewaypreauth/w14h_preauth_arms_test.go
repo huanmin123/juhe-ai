@@ -292,15 +292,15 @@ func TestW14HResponseWriterAndPayloadArms(t *testing.T) {
 	if event := BuildGeminiGatewayStreamFailureEvent(withCode); !strings.HasPrefix(string(event), "event: error") {
 		t.Fatalf("gemini 流失败事件=%s", event)
 	}
-	// asValidationOrCodexAdapterError：nil / 校验错误 / 普通错误。
-	if _, ok := asValidationOrCodexAdapterError(nil); ok {
+	// asValidationError：nil / 校验错误 / 普通错误。
+	if _, ok := asValidationError(nil); ok {
 		t.Fatal("nil 必须失败")
 	}
-	if _, ok := asValidationOrCodexAdapterError(errors.New("plain")); ok {
+	if _, ok := asValidationError(errors.New("plain")); ok {
 		t.Fatal("普通错误必须失败")
 	}
 	validation := &GatewayRequestValidationError{Message: "m", Code: "c", StatusCode: 400, Type: "t"}
-	resolved, ok := asValidationOrCodexAdapterError(validation)
+	resolved, ok := asValidationError(validation)
 	if !ok || resolved.Message != "m" {
 		t.Fatalf("校验错误=%v/%v", resolved, ok)
 	}

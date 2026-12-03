@@ -384,14 +384,6 @@ func (w *businessWriter) ts(offset time.Duration) time.Time {
 	return w.now.Add(offset).UTC()
 }
 
-// tsOrNil 偏移为 0 时返回 NULL，否则返回 timestamptz 值。
-func (w *businessWriter) tsOrNil(offset time.Duration) any {
-	if offset == 0 {
-		return nil
-	}
-	return w.ts(offset)
-}
-
 // dateKey 返回基准时间偏移后的 YYYY-MM-DD。
 func (w *businessWriter) dateKey(offsetDays int) string {
 	return w.now.AddDate(0, 0, offsetDays).UTC().Format("2006-01-02")

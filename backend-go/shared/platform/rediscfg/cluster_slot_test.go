@@ -35,7 +35,7 @@ func TestDomainKeysShareSlot(t *testing.T) {
 		DomainCircuit, DomainJ3B, DomainKeyModel, DomainHotQuality,
 		DomainClientIP, DomainSession, DomainRuntimeCache, DomainRateLimit,
 		DomainCallerTier, DomainQuota, DomainObs, DomainRouteState,
-		DomainProxyHealth, DomainInval, DomainRealtime, DomainSpeedFirst,
+		DomainProxyHealth, DomainInval, DomainRealtime,
 		DomainOAuth, DomainAuthState, DomainSettings,
 	}
 	for _, domain := range domains {

@@ -35,7 +35,7 @@ func w11fAuthEnv(t *testing.T) (*Deps, *httptest.Server, string) {
 		t.Fatal(err)
 	}
 	db := newHelpWebPGDatabase(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

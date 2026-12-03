@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/quotahourly"
@@ -452,15 +451,6 @@ func (s *Store) applyScheduleGate(ctx context.Context, tx *sql.Tx, table string,
 		return false, err
 	}
 	return affected > 0, nil
-}
-
-// outerEntityName keeps the Node NOT EXISTS correlation name ("accounts")
-// while allowing the api_keys variant to reference its own table.
-func outerEntityName(table string) string {
-	if strings.HasSuffix(table, "accounts") {
-		return "accounts"
-	}
-	return "api_keys"
 }
 
 func (s *Store) updateScheduleNextCheckAt(ctx context.Context, tx *sql.Tx, table, id, nextCheckAt, scheduleJSON string) error {

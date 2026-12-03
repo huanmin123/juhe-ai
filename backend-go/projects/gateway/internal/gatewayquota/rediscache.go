@@ -17,9 +17,6 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 )
 
-// redisRootPrefix mirrors redis-namespace.ts.
-const redisRootPrefix = "juhe-ai:"
-
 // SanitizeRedisNamespacePart mirrors sanitizeRedisNamespacePart.
 // 实现收敛到 shared/platform/rediscfg（正则折叠语义等价），保留空值报错契约。
 func SanitizeRedisNamespacePart(value string) (string, error) {

@@ -3,9 +3,9 @@ package gatewayrouting
 import (
 	"context"
 	"encoding/base64"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 	"sort"
 	"sync"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 )
 
 const (
@@ -220,7 +220,7 @@ func GroupStickyApplicable(mode string, activeBindingCount int) bool {
 
 // ReorderBindingsForStickyGroup 把黏住分组挪到派发序首位、其余保持既有顺序
 // （纯函数，策略路由分组会话亲和设计 §4）；绑定组不在列表中时原样返回
-//（视同未命中）。
+// （视同未命中）。
 func ReorderBindingsForStickyGroup(ordered []GroupBindingRow, stickyGroupID string) []GroupBindingRow {
 	if stickyGroupID == "" || len(ordered) <= 1 {
 		return ordered
@@ -647,10 +647,6 @@ func firstString(values []string) string {
 		return ""
 	}
 	return values[0]
-}
-
-func redisRouteStateKey(apiKey *APIKeyRow, mode string) string {
-	return redisRouteStateKeyNS("", apiKey, mode)
 }
 
 func redisRouteStateKeyNS(namespace string, apiKey *APIKeyRow, mode string) string {

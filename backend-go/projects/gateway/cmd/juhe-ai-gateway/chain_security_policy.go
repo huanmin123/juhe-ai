@@ -10,10 +10,9 @@ package main
 //   - 主通道 UpstreamBodyCache.PassthroughBody：clientUpstreamBody
 //     （chain_driver.go）优先消费该缓存，回落 RawBody——sanitized 字节经既有
 //     零冲突通道到达上游（Replace 前该缓存无生产者）。
-//   - 读物化对象分支：codex OAuth 归一化
-//     （gatewayoauthcodex.ParseOpenAIOAuthCodexJsonObjectBody）读
-//     req.Body.Body 物化对象、不走 clientUpstreamBody——Applied 时以
-//     sanitized 字节重建物化对象（不动 RawBody / State / Serialized）。
+//   - 读物化对象分支：请求级 token 估算与候选过滤读 req.Body.Body 物化
+//     对象、不走 clientUpstreamBody——Applied 时以 sanitized 字节重建物化
+//     对象（不动 RawBody / State / Serialized）。
 //   - RawBody 保持客户端原文（硬约束）：审计 client_request 捕获与内容指纹
 //     （preflight 按 RawBody 计算，设计 §6.2）都依赖原文。
 //

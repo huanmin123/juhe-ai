@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accounthealth"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/jobregistry"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/jobsched"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/jobssettings"
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/accountops"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/pgpool"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
@@ -52,10 +52,10 @@ type workerAssembly struct {
 	leaderGate  workerLeaderGate
 	standbyRuns atomic.Bool
 
-	taskRunsStore *taskruns.Store
-	statsStore    *statsverify.Store
-	aggregator    *statsagg.Aggregator
-	windows       *statsagg.WindowRefresher
+	taskRunsStore   *taskruns.Store
+	statsStore      *statsverify.Store
+	aggregator      *statsagg.Aggregator
+	windows         *statsagg.WindowRefresher
 	accountOpsStore *accountops.Store
 	writer          *usagewriter.Writer
 	// usageOverflowReplay 是 writer 溢出 spool 的回放 drain（统计链路排查
@@ -1113,12 +1113,6 @@ func (a *workerAssembly) components() []supervisor.Component {
 		})
 	}
 	return components
-}
-
-// setLeaderGate 安装进程级 leader 门禁。必须在 scheduler 首轮任务（最短
-// initial delay 1s）之前调用；生产组合根在 buildWorkerAssembly 后立即安装。
-func (a *workerAssembly) setLeaderGate(gate workerLeaderGate) {
-	a.leaderGate = gate
 }
 
 // allowStandbyRuns 只供 --run-jobs-once 运维入口使用：显式单轮执行不受

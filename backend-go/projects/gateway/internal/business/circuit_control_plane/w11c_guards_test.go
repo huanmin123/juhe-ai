@@ -10,7 +10,7 @@ import (
 )
 
 func w11cGate() OwnerGate {
-	return OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}
+	return OwnerGate{Confirmed: true, SchemaReady: true}
 }
 
 func w11cBaseMutation() IncidentMutation {

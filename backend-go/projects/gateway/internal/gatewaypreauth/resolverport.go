@@ -3,7 +3,6 @@ package gatewaypreauth
 import (
 	"context"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
@@ -76,10 +75,6 @@ type NormalRouteMemberSkip struct {
 // DownstreamCommitState is the G16 commit-state placeholder: the preflight
 // only constructs and forwards it; the stream pipeline owns the semantics.
 type DownstreamCommitState struct{}
-
-// affinityBindingAlias keeps the gemini affinity binding type local to the
-// contract surface.
-type affinityBindingAlias = gatewaygemini.AffinityBinding
 
 // RequestLaneText / RequestLaneImage mirror the lane union for option fields.
 const (

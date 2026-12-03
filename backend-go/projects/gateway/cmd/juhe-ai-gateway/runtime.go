@@ -200,12 +200,11 @@ type runtimeConfig struct {
 	// 2026-10-24 存储形态收口：owner 事实一律按零配置自动认领（PostgreSQL 是
 	// 唯一存储形态，独立凭据仍可显式配置 BUSINESS_POSTGRES_URL，空值回落主
 	// JUHE_AI_POSTGRES_URL）。
-	BusinessOwner             string
-	BusinessPostgresURL       string
-	BusinessHandoffConfirmed  bool
-	BusinessNodeWriterStopped bool
-	BusinessSchemaReady       bool
-	BusinessOwnerEpoch        string
+	BusinessOwner            string
+	BusinessPostgresURL      string
+	BusinessHandoffConfirmed bool
+	BusinessSchemaReady      bool
+	BusinessOwnerEpoch       string
 }
 
 // UpstreamURLSecurityConfig mirrors Node runtimeConfig.upstreamUrlSecurity.
@@ -589,7 +588,6 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 	// 2026-10-24 存储形态收口：sqlite 臂删除，自动认领无条件化。
 	cfg.BusinessOwner = "gateway"
 	cfg.BusinessHandoffConfirmed = true
-	cfg.BusinessNodeWriterStopped = true
 	cfg.BusinessSchemaReady = true
 	cfg.BusinessOwnerEpoch = "standalone"
 	return cfg, nil

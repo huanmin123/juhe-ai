@@ -22,10 +22,9 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
-// benchSink / benchSinkMap 防止纯函数调用被编译器消除。
+// benchSink 防止纯函数调用被编译器消除。
 var (
 	benchSink    []byte
-	benchSinkMap map[string]any
 	benchOutcome CandidateFilterOutput
 	benchPrepRes gatewaypreauth.DispatchPreparationResult
 )
@@ -218,46 +217,6 @@ func BenchmarkDispatchNormalizeOpenAIReasoningFieldsPassthrough(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		benchSink = NormalizeOpenAIReasoningFieldsForUpstream("/v1/chat/completions", body)
-	}
-}
-
-// BenchmarkDispatchApplyGptAccountRequestOverridesBody 量化账户请求覆盖层：
-// credentials 覆盖读取 → 值断言 → 有效值降级解析（ResolveEffectiveOverrides）
-// → clone 后 chat 分支改写。
-// 函数内部 cloneJSONObject，固定输入 map 复用安全。
-func BenchmarkDispatchApplyGptAccountRequestOverridesBody(b *testing.B) {
-	body := map[string]any{
-		"model":     "gpt-test",
-		"stream":    true,
-		"input":     "hi",
-		"reasoning": map[string]any{"effort": "low"},
-	}
-	input := GptAccountOverrideInput{
-		// ProviderCode gpt 保持基准继续覆盖值断言阶段（gpt 专属枚举）。
-		VendorCode:     "gpt",
-		Credentials:    map[string]any{"service_tier_override": "priority", "reasoning_effort_override": "high"},
-		EndpointFamily: "chat_completions",
-		ModelCapabilities: &GptRequestOverrideModelCapabilities{
-			SupportedServiceTiers:     []string{"default", "priority", "flex"},
-			SupportedReasoningEfforts: []string{"low", "medium", "high"},
-		},
-	}
-
-	overridden, err := ApplyGptAccountRequestOverridesBody(body, input)
-	if err != nil {
-		b.Fatalf("sanity override: %v", err)
-	}
-	if overridden["service_tier"] != "priority" || overridden["reasoning_effort"] != "high" {
-		b.Fatalf("sanity override = %#v", overridden)
-	}
-
-	b.ReportAllocs()
-	b.ResetTimer()
-	for i := 0; i < b.N; i++ {
-		benchSinkMap, err = ApplyGptAccountRequestOverridesBody(body, input)
-		if err != nil || benchSinkMap == nil {
-			b.Fatalf("override: err=%v", err)
-		}
 	}
 }
 

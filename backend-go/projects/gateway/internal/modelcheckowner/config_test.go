@@ -27,7 +27,7 @@ func TestPostgresZeroConfig(t *testing.T) {
 	if cfg.InstanceID != datadir.DefaultInstanceID() {
 		t.Fatalf("instance id default: %q", cfg.InstanceID)
 	}
-	if !cfg.BusinessHandoffConfirmed || !cfg.NodeWriterStopped || !cfg.SchemaReady || !cfg.HealthBoundaryReady || !cfg.RuntimeReady {
+	if !cfg.BusinessHandoffConfirmed || !cfg.SchemaReady || !cfg.HealthBoundaryReady || !cfg.RuntimeReady {
 		t.Fatalf("auto-claimed owner flags must be true: %+v", cfg)
 	}
 	if cfg.OwnerEpoch != "standalone" {

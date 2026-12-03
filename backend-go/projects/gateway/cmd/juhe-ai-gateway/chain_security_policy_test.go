@@ -20,7 +20,6 @@ import (
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayoauthcodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
@@ -194,24 +193,6 @@ func TestApplySecurityPolicyRebuildsMaterializedObject(t *testing.T) {
 	message := messages[1].(map[string]any)
 	if message["content"] != "打[[PHONE_1]]" {
 		t.Fatalf("读物化对象 content 应为 sanitized: %v", message["content"])
-	}
-	// 验收 c：codex OAuth 读物化对象读取口（gatewayoauthcodex.
-	// ParseOpenAIOAuthCodexJsonObjectBody 读 req.Body.Body，不走
-	// clientUpstreamBody）消费到 sanitized 内容。
-	codexBody, parseErr := gatewayoauthcodex.ParseOpenAIOAuthCodexJsonObjectBody(req)
-	if parseErr != nil {
-		t.Fatalf("oauthadapter 读取物化对象: %v", parseErr)
-	}
-	codexObject, ok := codexBody.(map[string]any)
-	if !ok {
-		t.Fatalf("oauthadapter 读取结果应为对象: %T", codexBody)
-	}
-	codexMessages, _ := codexObject["messages"].([]any)
-	if len(codexMessages) != 2 {
-		t.Fatalf("oauthadapter 视角消息数不符: %v", codexObject)
-	}
-	if codexMessages[1].(map[string]any)["content"] != "打[[PHONE_1]]" {
-		t.Fatalf("oauthadapter 应读到 sanitized 内容: %v", codexObject)
 	}
 	// 原始解析对象不得被原地改写（重建而非共享 mutation）。
 	if originalObject["messages"].([]any)[0].(map[string]any)["content"] != "打13812345678" {

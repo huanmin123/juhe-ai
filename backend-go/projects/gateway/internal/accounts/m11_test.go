@@ -1,9 +1,9 @@
 package accounts
 
-// M11 contract tests: the advanced / oauth-reauthorization-context /
-// api-key-runtime / balance / force-activate / traffic-migration /
-// return-authorization / authorized-dispatch / group-binding route families
-// against the Node archive contract (status + payload copy + row effects).
+// M11 contract tests: the advanced / api-key-runtime / balance /
+// force-activate / traffic-migration / return-authorization /
+// authorized-dispatch / group-binding route families against the Node archive
+// contract (status + payload copy + row effects).
 
 import (
 	"context"

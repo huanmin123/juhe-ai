@@ -629,10 +629,9 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 	// 零配置自动认领时已置真）；gate 未就绪/契约缺失时保持既有无持久观测
 	// 行为（见 chain_circuit_controlplane.go）。
 	accountCircuitRuntime, closeAccountCircuits, circuitsErr := newChainAccountCircuitService("redis", cfg.RedisURL, rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainCircuit), chainAccountCircuitPersistConfig{
-		DB:                composed.db,
-		Confirmed:         cfg.BusinessHandoffConfirmed,
-		SchemaReady:       cfg.BusinessSchemaReady,
-		NodeWriterStopped: cfg.BusinessNodeWriterStopped,
+		DB:          composed.db,
+		Confirmed:   cfg.BusinessHandoffConfirmed,
+		SchemaReady: cfg.BusinessSchemaReady,
 	}, chainCircuitWaitLogger{inner: slog.Default()})
 	if circuitsErr != nil {
 		services.Close()

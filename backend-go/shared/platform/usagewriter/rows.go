@@ -3,6 +3,7 @@ package usagewriter
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 )
 
 // 批量写计划移植，对照 backend/src/storage/usage-records.repository.ts
@@ -141,7 +142,7 @@ func BuildWritePlan(ctx Ctx, inputs []UsageRecordInput, options WritePlanOptions
 		if createdAt == "" {
 			createdAt = clock.Now().UTC().Format(timeRFC3339Millis)
 		} else {
-			normalized, err := requiredRFC3339Instant(createdAt, "使用记录 createdAt")
+			normalized, err := timefmt.RequiredRFC3339Instant(createdAt, "使用记录 createdAt")
 			if err != nil {
 				return WritePlan{}, err
 			}

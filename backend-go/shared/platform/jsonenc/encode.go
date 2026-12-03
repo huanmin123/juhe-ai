@@ -6,7 +6,6 @@ package jsonenc
 
 import (
 	"encoding/json"
-	"net/http"
 )
 
 // EncodeJSON 把内部载荷编码为 JSON 字符串。入参均为内部纯数据结构，
@@ -17,17 +16,4 @@ func EncodeJSON(value any) string {
 		return ""
 	}
 	return string(encoded)
-}
-
-// WriteJSON 设置 Content-Type 为 application/json、写状态码并编码响应体。
-// 各调用方保留自己的错误 envelope 构造（charset 等差异是外部可见行为）。
-func WriteJSON(w http.ResponseWriter, status int, value any) error {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	_, err = w.Write(encoded)
-	return err
 }

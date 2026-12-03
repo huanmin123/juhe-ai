@@ -32,11 +32,7 @@ type Config struct {
 	// OwnerEpoch identifies the externally coordinated cutover epoch. The
 	// value is intentionally opaque here; the deployment evidence verifier
 	// remains responsible for proving that the epoch is real and current.
-	OwnerEpoch string
-	// NodeWriterStopped is an explicit cutover fence. It must be true before
-	// Gateway can enable a confirmed Business handoff; otherwise a stale Node
-	// writer could race the new owner and silently corrupt Business state.
-	NodeWriterStopped            bool
+	OwnerEpoch                   string
 	SchemaReady                  bool
 	RuntimeReady                 bool
 	HealthBoundaryReady          bool
@@ -83,7 +79,6 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// 所有现存部署中从未被配置过，五源核对零引用）。
 	cfg.AutoClaimed = true
 	cfg.BusinessHandoffConfirmed = true
-	cfg.NodeWriterStopped = true
 	cfg.OwnerEpoch = "standalone"
 	cfg.SchemaReady = true
 	cfg.HealthBoundaryReady = true

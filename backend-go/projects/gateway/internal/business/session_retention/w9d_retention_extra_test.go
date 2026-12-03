@@ -70,7 +70,7 @@ func TestW9DExpiryZeroTimeRejected(t *testing.T) {
 
 func TestW9DCleanupLimitNormalizationAndAlias(t *testing.T) {
 	db := openPG(t)
-	store, err := New(db, "juhe_business", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := New(db, "juhe_business", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func w9dOpen(t *testing.T, steps []w9dStep) *Store {
 	}
 	db.SetMaxOpenConns(2)
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := New(db, "", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := New(db, "", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

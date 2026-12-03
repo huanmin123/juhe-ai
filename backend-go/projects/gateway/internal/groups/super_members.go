@@ -396,14 +396,6 @@ func (s *Store) ReplaceSuperMembers(ctx context.Context, groupID, expectedRevisi
 	return s.superMembersSummary(ctx, s.db, groupID, nextUpdatedAt)
 }
 
-// nullableSchedulingJSON 把 sql.NullString 投影为可写入的 NULL 或文本。
-func nullableSchedulingJSON(value sql.NullString) any {
-	if !value.Valid {
-		return nil
-	}
-	return value.String
-}
-
 type superMemberRow struct {
 	memberGroupID string
 	priority      int

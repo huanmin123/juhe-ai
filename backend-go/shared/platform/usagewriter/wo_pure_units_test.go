@@ -3,6 +3,7 @@ package usagewriter
 import (
 	"encoding/json"
 	"errors"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -123,30 +124,15 @@ func TestOrderedObjectUnmarshalJSONRejectsInvalidInput(t *testing.T) {
 func TestRFC3339InstantMilliseconds(t *testing.T) {
 	valid := "2026-01-02T03:04:05.123Z"
 	expected := time.Date(2026, 1, 2, 3, 4, 5, 123_000_000, time.UTC).UnixMilli()
-	if got, ok := rfc3339InstantMilliseconds(valid); !ok || got != expected {
+	if got, ok := timefmt.RFC3339Milliseconds(valid); !ok || got != expected {
 		t.Fatalf("毫秒换算不符，got=%d ok=%v want=%d", got, ok, expected)
 	}
 	// 带数值 offset 且毫秒一致的时刻与 UTC 等值。
-	if got, ok := rfc3339InstantMilliseconds("2026-01-02T09:04:05.123+06:00"); !ok || got != expected {
+	if got, ok := timefmt.RFC3339Milliseconds("2026-01-02T09:04:05.123+06:00"); !ok || got != expected {
 		t.Fatalf("offset 换算不符，got=%d ok=%v", got, ok)
 	}
-	if _, ok := rfc3339InstantMilliseconds("not-a-time"); ok {
+	if _, ok := timefmt.RFC3339Milliseconds("not-a-time"); ok {
 		t.Fatalf("非法时间不应成功")
-	}
-}
-
-func TestDaysInMonthTable(t *testing.T) {
-	cases := []struct {
-		year  int
-		month int
-		want  int
-	}{
-		{2024, 2, 29}, {2023, 2, 28}, {2024, 4, 30}, {2024, 1, 31}, {2024, 12, 31},
-	}
-	for _, tc := range cases {
-		if got := daysInMonth(tc.year, tc.month); got != tc.want {
-			t.Fatalf("daysInMonth(%d,%d)=%d，期望 %d", tc.year, tc.month, got, tc.want)
-		}
 	}
 }
 

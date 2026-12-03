@@ -103,7 +103,7 @@ func TestChainBackgroundProbeDisableClosesCircuitIncidents(t *testing.T) {
 	}
 
 	cpStore, err := circuitcontrolplane.New(db, "juhe_business", circuitcontrolplane.OwnerGate{
-		Confirmed: true, SchemaReady: true, NodeWriterStopped: true,
+		Confirmed: true, SchemaReady: true,
 	})
 	if err != nil {
 		t.Fatalf("control plane store: %v", err)

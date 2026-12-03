@@ -409,13 +409,12 @@ func (u *chainFinalizationUsage) recordEnqueueFailureSampled(traceID, accountID,
 }
 
 // chainFinalizationModelAccounting 承载完成/失败两条记账路径共用的账号模型
-// 映射记账（Node accountUsageModelAccounting）：上游模型、计价模型、映射
-// 命中标记/来源与两端 endpoint family。requestedModel 由调用方给出（完成
-// 路径用 input.RequestedModel，失败路径用构造点注入的请求模型）；family 用
-// 构造点注入的运行时同源值。
+// 映射记账（Node accountUsageModelAccounting）：上游模型、映射命中标记/来源
+// 与两端 endpoint family。requestedModel 由调用方给出（完成路径用
+// input.RequestedModel，失败路径用构造点注入的请求模型）；family 用构造点
+// 注入的运行时同源值。
 type chainFinalizationModelAccounting struct {
 	upstreamModel          string
-	pricingModel           string
 	modelMappingApplied    bool
 	modelMappingSource     string
 	modelMatchMode         string

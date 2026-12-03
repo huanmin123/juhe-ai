@@ -21,7 +21,7 @@
 - `JUHE_AI_JOBS_INTERNAL_URL` 已删除（去跨进程战役第二刀）：gateway 与 jobs 之间不再有任何 HTTP 互调，账户健康检查派发改走业务库 `account_health_probe_request_outbox` 通道（gateway 写行、jobs J1 Runner 消费），`/__aiinternal__` 路由已整体下线；手动账户测试派发此前已在 gateway 进程内执行。启动脚本不再转发该变量，配置它不会生效。
 - `JUHE_AI_BLUE_GREEN_OWNER_MODE`：Go 进程蓝绿 owner 模式，合法值 `active` / `standby` / `drain`（大小写不敏感），缺省 `active`。gateway 与 jobs 启动时各自校验，非法值启动失败；仅 `active` 持有 owner 工作，`standby` / `drain` 供蓝绿切换窗口把候补/下线槽排除出 owner 判定（含账户余额健康对对端 ownerMode 的裁决）。
 
-发布包可以来自 Windows、macOS 或 Linux 任一打包平台。发布包包含两个可独立部署的常驻 Go 二进制：`backend-go/juhe-ai-jobs`（Windows 为 `.exe`）承载 F1 运行日志索引与 F2 表监控，`backend-go/juhe-ai-gateway` 承载主入口、F3 审计与 F4 操作日志；`backend-go/juhe-ai-maintenance` 只用于一次性维护命令。日志搜索（grep）由 Go 进程内逐行扫描完成，不依赖 `rg` 或任何外部二进制。
+发布包可以来自 Windows、macOS 或 Linux 任一打包平台。发布包包含两个可独立部署的常驻 Go 二进制：`backend-go/juhe-ai-jobs`（Windows 为 `.exe`）承载后台任务与探针/统计/retention 任务族，`backend-go/juhe-ai-gateway` 承载主入口、F3 审计与 F4 操作日志；`backend-go/juhe-ai-maintenance` 只用于一次性维护命令。F1 运行日志索引与 F2 表监控已于 2026-11-09 / 2026-10-14 下线，管理页 grep 不再提供。
 
 ## 部署前检查
 

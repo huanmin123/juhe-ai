@@ -437,9 +437,8 @@ type batchPreparedAccount struct {
 	// 在账户 CAS UPDATE 之后同事务执行（每账户独立租约）。
 	//   leaseAction "assign" = 绑定/改绑池（resolvedProxyPool 非空 + 成员已选）
 	//   leaseAction "clear"  = 解绑/改走直接代理（删除既有租约）
-	leaseAction        string
-	leasePoolID        string
-	leaseMemberProfile string
+	leaseAction string
+	leasePoolID string
 }
 
 // batchCredentialFieldMap mirrors the Node credentialFieldMap: batch update
@@ -1661,20 +1660,6 @@ func supportModelNames(items []accountscore.SupportedModelInput) []string {
 		names = append(names, item.Model)
 	}
 	return names
-}
-
-// supportModelItemsFromBatchStrings 把批量 wire 的字符串支持项按原样解释
-// （逐项继承提交的模式；空白项丢弃，与字符串归一化行为一致）。
-func supportModelItemsFromBatchStrings(models []string) []accountscore.SupportedModelInput {
-	items := make([]accountscore.SupportedModelInput, 0, len(models))
-	for _, model := range models {
-		model = strings.TrimSpace(model)
-		if model == "" {
-			continue
-		}
-		items = append(items, accountscore.SupportedModelInput{Model: model, MatchMode: accountscore.SupportMatchModeExact})
-	}
-	return items
 }
 
 // batchDeriveHealthCheckModel 是批量重派生的检查模型选取（设计 §11.5）：

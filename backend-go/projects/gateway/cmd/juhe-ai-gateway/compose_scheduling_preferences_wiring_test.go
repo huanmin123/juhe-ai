@@ -93,7 +93,7 @@ func TestSchedulingPreferencesComposeWiringRegistersDualSurfaces(t *testing.T) {
 func schedulingPreferencesWiringAuth(t *testing.T, db *sql.DB) *authsys.Deps {
 	t.Helper()
 	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now,
-		businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+		businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

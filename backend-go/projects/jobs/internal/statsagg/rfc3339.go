@@ -28,82 +28,15 @@ package statsagg
 import (
 	"errors"
 	"fmt"
-	"regexp"
-	"strconv"
-	"strings"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 )
 
-// rfc3339InstantPattern 对齐 backend/src/shared/rfc3339.ts 的
-// rfc3339InstantPattern：offset 必需，裸日期时间不按本地时区猜测。
-var rfc3339InstantPattern = regexp.MustCompile(
-	`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$`)
-
 // ParseRFC3339Instant mirrors parseRfc3339Instant: 解析绝对时间输入，
-// 非法输入返回 false 而不是报错。
+// 非法输入返回 false 而不是报错。实现收敛到 shared/platform/timefmt。
 func ParseRFC3339Instant(value string) (time.Time, bool) {
-	text := strings.TrimSpace(value)
-	match := rfc3339InstantPattern.FindStringSubmatch(text)
-	if match == nil {
-		return time.Time{}, false
-	}
-	year, _ := strconv.Atoi(match[1])
-	month, _ := strconv.Atoi(match[2])
-	day, _ := strconv.Atoi(match[3])
-	hour, _ := strconv.Atoi(match[4])
-	minute, _ := strconv.Atoi(match[5])
-	second, _ := strconv.Atoi(match[6])
-	fraction := match[7]
-	offset := match[8]
-	if month < 1 || month > 12 {
-		return time.Time{}, false
-	}
-	if day < 1 || day > daysInMonth(year, month) {
-		return time.Time{}, false
-	}
-	if hour > 23 || minute > 59 || second > 59 {
-		return time.Time{}, false
-	}
-	nanoseconds := 0
-	if fraction != "" {
-		// JavaScript Date 只保留毫秒精度；Node new Date(text) 在第 10 位
-		// 及之后的分数位上按毫秒截断（round-half-even 由 V8 决定，工程输入
-		// 统一来自 toISOString 的 3 位），这里对齐为毫秒截断语义：
-		// 超出 3 位的部分仅用于解析兼容，不参与精度。
-		trimmed := fraction
-		if len(trimmed) > 3 {
-			trimmed = trimmed[:3]
-		}
-		for len(trimmed) < 3 {
-			trimmed += "0"
-		}
-		ms, err := strconv.Atoi(trimmed)
-		if err != nil {
-			return time.Time{}, false
-		}
-		nanoseconds = ms * 1_000_000
-	}
-	location := time.UTC
-	if offset != "Z" {
-		offsetHour, err1 := strconv.Atoi(offset[1:3])
-		offsetMinute, err2 := strconv.Atoi(offset[4:6])
-		if err1 != nil || err2 != nil || offsetHour > 23 || offsetMinute > 59 {
-			return time.Time{}, false
-		}
-		location = time.FixedZone("", sign(offset)*((offsetHour*60+offsetMinute)*60))
-	}
-	return time.Date(year, time.Month(month), day, hour, minute, second, nanoseconds, location), true
-}
-
-func sign(offset string) int {
-	if offset[0] == '-' {
-		return -1
-	}
-	return 1
-}
-
-func daysInMonth(year, month int) int {
-	return time.Date(year, time.Month(month+1), 0, 0, 0, 0, 0, time.UTC).Day()
+	return timefmt.ParseRFC3339Instant(value)
 }
 
 // CanonicalizeRFC3339Instant mirrors canonicalizeRfc3339Instant：规范化为

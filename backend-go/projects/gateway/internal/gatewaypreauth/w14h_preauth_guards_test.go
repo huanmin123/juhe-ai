@@ -1,12 +1,11 @@
 package gatewaypreauth
 
 // w14h 覆盖波次（第四部分）：协议判定回退臂、请求视图 nil 守卫、payload
-// 本地化变更臂、Codex 适配器错误识别、DeadlineExceeded 错误臂、黑名单响应
+// 本地化变更臂、DeadlineExceeded 错误臂、黑名单响应
 // 回退与解析后封禁路径。
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,14 +19,6 @@ type w14hDeadlineError struct{}
 
 func (*w14hDeadlineError) Error() string          { return "w14h deadline" }
 func (*w14hDeadlineError) DeadlineExceeded() bool { return true }
-
-// w14hCodexAdapterError 实现 CodexAdapterErrorMarker。
-type w14hCodexAdapterError struct{ payload *CodexAdapterValidationError }
-
-func (e *w14hCodexAdapterError) Error() string { return "w14h codex adapter" }
-func (e *w14hCodexAdapterError) CodexAdapterError() *CodexAdapterValidationError {
-	return e.payload
-}
 
 func TestW14HProtocolViewAndRequestGuards(t *testing.T) {
 	// 非 openai 路径 + 未知协议码 → false。
@@ -62,25 +53,9 @@ func TestW14HAbortAndErrorClassifyArms(t *testing.T) {
 	if !isTimeoutLikeAbortReason("", &w14hDeadlineError{}) {
 		t.Fatal("DeadlineExceeded 错误必须命中")
 	}
-	// Codex 适配器错误识别。
-	payload := &CodexAdapterValidationError{Message: "m", Code: "c", StatusCode: 400, Type: "t"}
-	resolved, ok := asValidationOrCodexAdapterError(&w14hCodexAdapterError{payload: payload})
-	if !ok || resolved != payload {
-		t.Fatalf("适配器错误=%v/%v", resolved, ok)
-	}
-	// 实现 marker 但 payload 为 nil → 落回校验错误分支。
-	none, ok := asValidationOrCodexAdapterError(&w14hCodexAdapterError{})
-	if ok || none != nil {
-		t.Fatalf("空 payload=%v/%v", none, ok)
-	}
 	// marshalClientPayload：不可序列化 → 空串。
 	if got := marshalClientPayload(make(chan int)); got != "" {
 		t.Fatalf("不可序列化=%q", got)
-	}
-	// wrapped adapter 错误仍可识别。
-	wrapped := errors.Join(errors.New("context"), &w14hCodexAdapterError{payload: payload})
-	if _, ok := asValidationOrCodexAdapterError(wrapped); !ok {
-		t.Fatal("包装的适配器错误必须可识别")
 	}
 }
 

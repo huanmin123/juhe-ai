@@ -16,29 +16,6 @@ const (
 	diagnosticMaxArrayItems     = 100
 )
 
-// sensitiveAssignmentKeyAlternatives documents the source alternation (kept
-// for review parity with diagnostic-sanitizer.ts); the executable
-// expansion is sensitiveAssignmentLiterals.
-var sensitiveAssignmentKeyAlternatives = []string{
-	"access[_-]?token",
-	"api[_-]?key",
-	"apikey",
-	"authorization",
-	"client[_-]?secret",
-	"code[_-]?verifier",
-	"cookie",
-	"credential(?:s)?",
-	"id[_-]?token",
-	"key",
-	"password",
-	"proxy[_-]?authorization",
-	"refresh[_-]?token",
-	"secret",
-	"session(?:id)?",
-	"set[_-]?cookie",
-	"token",
-}
-
 var diagnosticURLCredentialsPattern = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^/\s?#@]+)@`)
 var diagnosticBearerPattern = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 var diagnosticSkPattern = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`)

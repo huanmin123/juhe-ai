@@ -330,9 +330,6 @@ func (d *Deps) balanceTestDraft(selfOnly bool) http.HandlerFunc {
 	}
 }
 
-// multiKeyBalanceQueryMessage mirrors MULTI_KEY_ACCOUNT_BALANCE_QUERY_MESSAGE.
-const multiKeyBalanceQueryMessage = "多 Key 账户余额将按 Key 查询并在口径明确时合计"
-
 // ---- POST /model-catalog/refresh ----
 
 func (d *Deps) modelCatalogRefresh(selfOnly bool) http.HandlerFunc {
@@ -471,12 +468,6 @@ func (d *Deps) forceActivate(selfOnly bool) http.HandlerFunc {
 		kernel.WriteOK(w, result.Account, "")
 	}
 }
-
-func containsStatusChanged(message string) bool {
-	return strings.Contains(message, "状态已变化")
-}
-
-var _ = containsStatusChanged
 
 // ---- POST /{id}/traffic-migration ----
 

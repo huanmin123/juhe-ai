@@ -6,7 +6,6 @@ package authz
 
 import (
 	"bytes"
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -294,47 +293,6 @@ func TestW11AStrictBodyDecodeArms(t *testing.T) {
 	value, present, ok := parseExpiresAtInput([]byte(`null`))
 	if value != nil || !present || !ok {
 		t.Fatalf("null expiresAt = %v, %v, %v", value, present, ok)
-	}
-}
-
-func TestW11AExpiryForWriteArms(t *testing.T) {
-	f := newFixture(t)
-	f.seedAccount(t, "w11a-owner", "active")
-	// accounts 夹具（pgkit_test.go）无 name 列；health_check_endpoint_mode 带
-	// CHECK 不接受缺省 ''，显式给合法值。被测校验只读 account_expires_at。
-	f.exec(t, `INSERT INTO accounts (id, system_account_id, health_check_endpoint_mode, created_at, updated_at)
-		VALUES ('w11a-acct', 'w11a-owner', 'chat_json', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`)
-	ctx := context.Background()
-	tx, err := f.db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	future := "2027-01-01T00:00:00.000Z"
-	// No account expiry set: any future instant passes.
-	if err := f.store.validateAuthorizationExpiresAtForWrite(ctx, tx, "account", "w11a-acct", &future, f.now, false); err != nil {
-		t.Fatalf("unbounded account expiry must pass: %v", err)
-	}
-	if err := f.store.validateAuthorizationExpiresAtForWrite(ctx, tx, "account", "w11a-missing", &future, f.now, false); err != nil {
-		t.Fatalf("missing resource must pass: %v", err)
-	}
-	// Account expiry earlier than the requested instant fails (updates ride
-	// the open transaction: the fixture pool allows a single connection).
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET account_expires_at = '2026-12-31T00:00:00.000Z' WHERE id = 'w11a-acct'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.validateAuthorizationExpiresAtForWrite(ctx, tx, "account", "w11a-acct", &future, f.now, false); err == nil {
-		t.Fatal("expiry past the account expiry must fail")
-	}
-	// A malformed account expiry fails only when an expiry is being written.
-	if _, err := tx.ExecContext(ctx, `UPDATE accounts SET account_expires_at = 'not-a-time' WHERE id = 'w11a-acct'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.store.validateAuthorizationExpiresAtForWrite(ctx, tx, "account", "w11a-acct", &future, f.now, false); err == nil {
-		t.Fatal("malformed account expiry must fail the write")
-	}
-	if err := f.store.validateAuthorizationExpiresAtForWrite(ctx, tx, "account", "w11a-acct", nil, f.now, false); err != nil {
-		t.Fatalf("nil expiry with bad account expiry = %v", err)
 	}
 }
 

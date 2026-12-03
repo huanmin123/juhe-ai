@@ -3,9 +3,11 @@ package gatewayoauthcodex
 import (
 	"context"
 	"encoding/json"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
 // D-151（BUG-0175）gpt 账户请求覆盖：Mock 优先——目录能力通过
@@ -250,7 +252,7 @@ func TestApplyGptAccountRequestOverridesBodyInvalidValueIsAccountScoped(t *testi
 		t.Fatal("expected override error")
 	}
 	var overrideErr *GptAccountRequestOverrideError
-	if !AsOverrideError(err, &overrideErr) {
+	if !errors.As(err, &overrideErr) {
 		t.Fatalf("error type = %T", err)
 	}
 }
@@ -332,89 +334,6 @@ func TestApplyGptAccountRequestOverridesToUpstreamBodyProviderAware(t *testing.T
 		context.Background(), []byte(`{}`), nil, gptAccount, "responses", false, "gpt-x", "", runtime)
 	if err == nil || err.Error() != "GPT 账户请求覆盖字段 reasoning_effort_override 无效" {
 		t.Fatalf("err = %v, want gpt 枚举拒绝", err)
-	}
-}
-
-// hook 接线（T15 显式注入）：ApplyOpenAIOAuthCodexAccountRequestOverrides 必须把
-// account.VendorCode 传入 GptAccountOverrideInput（组合根 codexAccountOf 补齐
-// 后供应商感知断言才能拿到供应商）。
-func TestApplyOpenAIOAuthCodexAccountRequestOverridesPassesVendorCode(t *testing.T) {
-	body := map[string]any{"model": "deepseek-chat", "input": "hi"}
-	err := ApplyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-		Account: OpenAIOAuthCodexAccount{
-			ID:          "acc-1",
-			VendorCode:  "deepseek",
-			Credentials: map[string]any{"reasoning_effort_override": "ultra"},
-		},
-		RequestOverrideModelCapabilities: &GptRequestOverrideModelCapabilities{SupportedReasoningEfforts: []string{"ultra"}},
-		ApplyGptAccountRequestOverrides:  ApplyGptAccountRequestOverridesBody,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	reasoning, ok := body["reasoning"].(map[string]any)
-	if !ok || reasoning["effort"] != "ultra" {
-		t.Fatalf("reasoning = %v, want effort ultra", body["reasoning"])
-	}
-}
-
-// hook 路径同样按 VendorCode 识别身份（供应商解耦过渡形态）：只有 vendor 列
-// 且值为 gpt 时，gpt 专属枚举必须照常生效。
-func TestApplyOpenAIOAuthCodexAccountRequestOverridesPrefersVendorCode(t *testing.T) {
-	body := map[string]any{"model": "gpt-5.3", "input": "hi"}
-	err := ApplyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-		Account: OpenAIOAuthCodexAccount{
-			ID:          "acc-1",
-			VendorCode:  "gpt",
-			Credentials: map[string]any{"reasoning_effort_override": "ultra"},
-		},
-		RequestOverrideModelCapabilities: &GptRequestOverrideModelCapabilities{SupportedReasoningEfforts: []string{"ultra"}},
-		ApplyGptAccountRequestOverrides:  ApplyGptAccountRequestOverridesBody,
-	})
-	if err == nil {
-		t.Fatal("VendorCode=gpt 时 ultra 必须被 gpt 枚举拒绝")
-	}
-}
-
-// hook 路径负向钉子：VendorCode 若在 hook 接线处漏传（账户被当成未知
-// 供应商跳过 gpt 枚举），gpt 账户的枚举外覆盖值会被静默跳过（无能力声明时
-// 保持惰性 / 有能力声明时直接应用），本用例必须失败。
-func TestApplyOpenAIOAuthCodexAccountRequestOverridesRejectsGptEnumViaVendorCode(t *testing.T) {
-	// gpt 账户 + 枚举外 reasoning_effort_override：即目录声明了 ultra，
-	// gpt 专属 wire 枚举仍必须先拒绝。
-	body := map[string]any{"model": "gpt-5.3", "input": "hi"}
-	err := ApplyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-		Account: OpenAIOAuthCodexAccount{
-			ID:          "acc-1",
-			VendorCode:  "gpt",
-			Credentials: map[string]any{"reasoning_effort_override": "ultra"},
-		},
-		RequestOverrideModelCapabilities: &GptRequestOverrideModelCapabilities{SupportedReasoningEfforts: []string{"ultra"}},
-		ApplyGptAccountRequestOverrides:  ApplyGptAccountRequestOverridesBody,
-	})
-	if err == nil || err.Error() != "GPT 账户请求覆盖字段 reasoning_effort_override 无效" {
-		t.Fatalf("err = %v, want gpt 枚举拒绝", err)
-	}
-	if _, changed := body["reasoning"]; changed {
-		t.Fatalf("拒绝时 body 不得改写：%v", body)
-	}
-
-	// gpt 账户 + 枚举外 service_tier_override 同路径拒绝。
-	body = map[string]any{"model": "gpt-5.3", "input": "hi"}
-	err = ApplyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-		Account: OpenAIOAuthCodexAccount{
-			ID:          "acc-1",
-			VendorCode:  "gpt",
-			Credentials: map[string]any{"service_tier_override": "turbo"},
-		},
-		RequestOverrideModelCapabilities: &GptRequestOverrideModelCapabilities{SupportedServiceTiers: []string{"turbo"}},
-		ApplyGptAccountRequestOverrides:  ApplyGptAccountRequestOverridesBody,
-	})
-	if err == nil || err.Error() != "GPT 账户请求覆盖字段 service_tier_override 无效" {
-		t.Fatalf("err = %v, want gpt 枚举拒绝", err)
-	}
-	if _, changed := body["service_tier"]; changed {
-		t.Fatalf("拒绝时 body 不得改写：%v", body)
 	}
 }
 

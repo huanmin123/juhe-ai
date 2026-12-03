@@ -13,7 +13,7 @@ import (
 	redis "github.com/redis/go-redis/v9"
 )
 
-type OwnerGate struct{ Confirmed, SchemaReady, NodeWriterStopped bool }
+type OwnerGate struct{ Confirmed, SchemaReady bool }
 type RedisStore struct {
 	client redis.UniversalClient
 	prefix string
@@ -58,7 +58,7 @@ func (s *RedisStore) requireOwner() error {
 	if s == nil || s.client == nil {
 		return errors.New("key-model Redis owner is not initialized")
 	}
-	if !s.gate.Confirmed || !s.gate.SchemaReady || !s.gate.NodeWriterStopped {
+	if !s.gate.Confirmed || !s.gate.SchemaReady {
 		return errors.New("key-model Redis owner gate is not confirmed")
 	}
 	return nil

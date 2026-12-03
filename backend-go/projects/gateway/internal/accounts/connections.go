@@ -499,7 +499,6 @@ func (s *Store) patchConnectionModes(ctx context.Context, q queryer, accountID s
 // 继承）。
 type accountConnectionFact struct {
 	preset       string
-	surface      string
 	baseURL      string
 	enabled      bool
 	protocolFace string

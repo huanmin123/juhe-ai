@@ -27,7 +27,7 @@ func (r wkFixedRevisionReader) ListGatewayAccountCircuitDispatchRevisions(contex
 func wkRuntimeGate(t *testing.T) (RuntimeCircuitGate, *miniredis.Miniredis, *redis.Client) {
 	t.Helper()
 	server := miniredis.RunT(t)
-	store, err := circuitruntime.New(circuitruntime.Config{URL: "redis://" + server.Addr(), Namespace: "wk-gate"}, circuitruntime.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := circuitruntime.New(circuitruntime.Config{URL: "redis://" + server.Addr(), Namespace: "wk-gate"}, circuitruntime.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

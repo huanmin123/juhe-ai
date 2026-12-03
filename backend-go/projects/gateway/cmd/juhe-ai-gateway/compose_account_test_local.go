@@ -67,8 +67,7 @@ func loadGatewayProbeConcurrency(getenv func(string) string) (int, error) {
 
 // gatewayAccountTestDispatch 是 accounts.TestDispatchEffects 的进程内适配器。
 type gatewayAccountTestDispatch struct {
-	queue  *accounttest.ManualTestQueue
-	logger *slog.Logger
+	queue *accounttest.ManualTestQueue
 }
 
 // DispatchAccountTestTasks 逐任务本地入队。ctx 参数只满足端口签名；入队是

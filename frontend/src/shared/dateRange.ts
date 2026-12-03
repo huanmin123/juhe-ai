@@ -13,7 +13,6 @@ type NormalizeDateRangeOptions = {
 }
 
 const dateKeyPattern = /^\d{4}-\d{2}-\d{2}$/
-const monthKeyPattern = /^\d{4}-\d{2}$/
 
 export function todayDateRange(): [Dayjs, Dayjs] {
   const today = dayjs().startOf('day')
@@ -28,10 +27,6 @@ export function recentDateRange(days: number): [Dayjs, Dayjs] {
 
 export function isDateKey(value?: string): value is string {
   return Boolean(value && dateKeyPattern.test(value))
-}
-
-export function isMonthKey(value?: string): value is string {
-  return Boolean(value && monthKeyPattern.test(value))
 }
 
 export function parseDateKey(value?: string): Dayjs | undefined {

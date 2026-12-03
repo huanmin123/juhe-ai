@@ -636,7 +636,7 @@ func buildAPIKeyRequest(ctx context.Context, request Request, options Options, h
 		EndpointMode:      mode,
 		// Model 供 gemini {model} 路径模板替换（构造器写入 Path 的同一
 		// 模型即 ExpectedModel）；其余端点忽略本字段。
-		Model: request.ExpectedModel,
+		Model:        request.ExpectedModel,
 		Auth:         resolveAPIKeyAuth(headers),
 		Budget:       budget,
 		BodyFields:   fields,
@@ -711,81 +711,6 @@ func resolveAPIKeyAuth(headers http.Header) upstreamenvelope.Auth {
 		return upstreamenvelope.Auth{Strategy: upstreamenvelope.AuthGeminiAPIKey, Token: token}
 	}
 	return upstreamenvelope.Auth{Strategy: upstreamenvelope.AuthNone}
-}
-
-// bearerToken 提取 OAuth Codex 形态的调用方凭据；缺失显式失败，保留现行
-// 错误文案。Authorization 头本身仍经 ExtraHeaders 逐字直通。
-func bearerToken(headers http.Header) (string, error) {
-	token := strings.TrimPrefix(headers.Get("Authorization"), "Bearer ")
-	if strings.TrimSpace(token) == "" {
-		return "", errors.New("J3b OpenAI OAuth Codex authorization is missing")
-	}
-	return token, nil
-}
-
-// newCodexIdentity resolves the final identity once, reusing caller-provided
-// values as the legacy OAuth Codex normalizer did. Session-Id is the session
-// source; an explicit X-Client-Request-Id remains the turn source and is kept
-// as an extra header when supplied, so each metadata field mirrors its own
-// final wire header without conflating the two identities.
-func newCodexIdentity(headers http.Header) (upstreamenvelope.CodexIdentity, error) {
-	sessionID := strings.TrimSpace(headers.Get("Session-Id"))
-	var err error
-	if sessionID == "" {
-		sessionID, err = codexUUID()
-		if err != nil {
-			return upstreamenvelope.CodexIdentity{}, err
-		}
-	}
-	threadID := strings.TrimSpace(headers.Get("Thread-Id"))
-	if threadID == "" {
-		threadID = sessionID
-	}
-	turnID := strings.TrimSpace(headers.Get("X-Client-Request-Id"))
-	if turnID == "" {
-		turnID = sessionID
-	}
-	windowID := strings.TrimSpace(headers.Get("X-Codex-Window-Id"))
-	if windowID == "" {
-		windowID = threadID + ":0"
-	}
-	installationID := strings.TrimSpace(headers.Get("X-Codex-Installation-Id"))
-	if installationID == "" {
-		installationID, err = codexUUID()
-		if err != nil {
-			return upstreamenvelope.CodexIdentity{}, err
-		}
-	}
-	metadata, err := json.Marshal(map[string]any{
-		"installation_id":         installationID,
-		"session_id":              sessionID,
-		"thread_id":               threadID,
-		"turn_id":                 turnID,
-		"window_id":               windowID,
-		"request_kind":            "turn",
-		"thread_source":           "user",
-		"sandbox":                 "none",
-		"turn_started_at_unix_ms": time.Now().UnixMilli(),
-	})
-	if err != nil {
-		return upstreamenvelope.CodexIdentity{}, err
-	}
-	return upstreamenvelope.CodexIdentity{
-		InstallationID:   installationID,
-		SessionID:        sessionID,
-		ThreadID:         threadID,
-		TurnID:           turnID,
-		WindowID:         windowID,
-		TurnMetadataJSON: string(metadata),
-	}, nil
-}
-
-func deleteHeaderFold(headers map[string]string, name string) {
-	for key := range headers {
-		if strings.EqualFold(key, name) {
-			delete(headers, key)
-		}
-	}
 }
 
 // callerExtraHeaders 把调用方头逐字映射为 Spec.ExtraHeaders（信封语义：

@@ -14,7 +14,6 @@ package accountstest
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 )
@@ -64,13 +63,4 @@ func New(store accountscore.StoreBase, effects TestDispatchEffects) *Service {
 // nil keeps the family self-contained).
 func (s *Service) SetTestDispatchEffects(effects TestDispatchEffects) {
 	s.testEffects = effects
-}
-
-// testEffectsOrNil resolves the wired port for the dispatch paths (装配断线
-// 时保持家族自含：返回 nil 让路由走 worker 不可用分支).
-func (s *Service) testEffectsOrNil() TestDispatchEffects {
-	if s.testEffects == nil {
-		slog.Debug("test dispatch effects port not wired; manual test dispatch stays unavailable")
-	}
-	return s.testEffects
 }

@@ -867,12 +867,13 @@ func TestW2BProxyRowsIterationFault(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// chain_accounts_secret.go：131 / 141（实例 owner 与 profile 覆盖投影）
+// chain_accounts_secret.go：131（实例 owner 回退投影）
 // ---------------------------------------------------------------------------
 
 // TestW2BAccountSecretInstanceOwnerArms 直驱 openAIAccountSecretFromRow：
-// 131（access 无 owner 时回退 authorization_instance_owner_system_account_id）
-// 与 141（resource 行的 provider_protocol_profile_id 覆盖）。
+// 131（access 无 owner 时回退 authorization_instance_owner_system_account_id）。
+// accounts.provider_protocol_profile_id 已随设计 §9.11 退役，档案由连接 preset
+// 派生，本用例不再构造行级覆盖。
 func TestW2BAccountSecretInstanceOwnerArms(t *testing.T) {
 	const secret = "w2b-secret"
 	credentials, err := accounts.EncryptJSON(secret, map[string]any{"api_key": "sk-w2b"})
@@ -884,7 +885,6 @@ func TestW2BAccountSecretInstanceOwnerArms(t *testing.T) {
 		ID: "acc-w2b", SystemAccountID: "sys-owner", Name: "W2B 实例", Status: "active",
 		ResourceCredentialsEncrypted:             sql.NullString{String: credentials, Valid: true},
 		AuthorizationInstanceOwnerSystemAccountI: sql.NullString{String: "sys-instance-owner", Valid: true},
-		ResourceProviderProtocolProfileID:        sql.NullString{String: "profile_w2b_override", Valid: true},
 		// B4 第一批单连接事实源：secret 装配 fail closed 读连接行投影，
 		// 行级直驱用例补一条 enabled 连接事实。
 		ConnectionBaseURL: sql.NullString{String: "https://acc-w2b.example.invalid/v1", Valid: true},
@@ -896,9 +896,6 @@ func TestW2BAccountSecretInstanceOwnerArms(t *testing.T) {
 	}
 	if secretOut.AccountOwnerSystemAccountID != "sys-instance-owner" {
 		t.Fatalf("131: accountOwner = %q, want 实例 owner 回退", secretOut.AccountOwnerSystemAccountID)
-	}
-	if secretOut.ProviderProtocolProfileID != "profile_w2b_override" {
-		t.Fatalf("141: providerProtocolProfileId = %q, want resource 行覆盖", secretOut.ProviderProtocolProfileID)
 	}
 }
 

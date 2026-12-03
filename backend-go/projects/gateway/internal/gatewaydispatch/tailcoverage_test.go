@@ -7,79 +7,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayoauthcodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
 // 收尾补齐：codex 归一化输入/指令、管道检查缓冲、有限读取变体、
 // 确认电路下的传输失败换 Key、取消信号的容量分支。
-
-// ---------------------------------------------------------------------------
-// oauthnormalizer 输入与指令归一化
-// ---------------------------------------------------------------------------
-
-func TestNormalizeOpenAIOAuthCodexInstructions(t *testing.T) {
-	body := map[string]any{}
-	if err := gatewayoauthcodex.NormalizeOpenAIOAuthCodexInstructions(body); err != nil || body["instructions"] != "" {
-		t.Fatalf("缺省 instructions = %#v err=%v", body["instructions"], err)
-	}
-	body = map[string]any{"instructions": "custom"}
-	if err := gatewayoauthcodex.NormalizeOpenAIOAuthCodexInstructions(body); err != nil || body["instructions"] != "custom" {
-		t.Fatal("字符串 instructions 保留")
-	}
-	body = map[string]any{"instructions": 42}
-	if err := gatewayoauthcodex.NormalizeOpenAIOAuthCodexInstructions(body); !IsOpenAIOAuthCodexAdapterError(err) {
-		t.Fatalf("expected adapter error, got %v", err)
-	}
-}
-
-func TestNormalizeOpenAIOAuthCodexInputVariants(t *testing.T) {
-	// 字符串输入包装为用户消息。
-	body := map[string]any{"input": "hello"}
-	normalizeOpenAIOAuthCodexInput(body)
-	items := body["input"].([]any)
-	message := items[0].(map[string]any)
-	if message["role"] != "user" || message["type"] != "message" {
-		t.Fatalf("message = %#v", message)
-	}
-	// system 角色转换为 developer 并合并 instructions。
-	body = map[string]any{
-		"instructions": "base",
-		"input": []any{
-			map[string]any{"role": "system", "content": "be nice"},
-			map[string]any{"role": "user", "content": "hi"},
-			"raw-item",
-		},
-	}
-	normalizeOpenAIOAuthCodexInput(body)
-	input := body["input"].([]any)
-	if input[0].(map[string]any)["role"] != "developer" {
-		t.Fatalf("system → developer 失败: %#v", input[0])
-	}
-	if body["instructions"] != "be nice\n\nbase" {
-		t.Fatalf("instructions = %q", body["instructions"])
-	}
-	if _, ok := input[1].(map[string]any); !ok {
-		t.Fatal("非 system 项保持原样")
-	}
-	if input[2] != "raw-item" {
-		t.Fatal("非对象项保持原样")
-	}
-	// 空内容 system 不产生 instructions。
-	body = map[string]any{"input": []any{map[string]any{"role": "system", "content": ""}}}
-	normalizeOpenAIOAuthCodexInput(body)
-	if _, ok := body["instructions"]; ok {
-		t.Fatal("空 system 内容不应产生 instructions")
-	}
-	// input 既非字符串也非数组 → 原样。
-	untouched := map[string]any{"input": 7}
-	normalizeOpenAIOAuthCodexInput(untouched)
-	if untouched["input"] != 7 {
-		t.Fatal("非字符串/数组 input 保持原样")
-	}
-}
-
 // zeroChunkReader 先返回 0,nil 再 EOF（触发 n==0 continue 分支）。
 type zeroChunkReader struct {
 	zero bool

@@ -360,16 +360,6 @@ func gatewayBaseURLKey(account gatewayruntimecache.OpenAIAccountSecret) string {
 	return "baseUrl:" + normalized
 }
 
-// isOpenAIProtocolProfile mirrors domain/provider-protocol.ts
-// isOpenAIProtocolProfile (openai + v1, trimmed lowercase).
-func isOpenAIProtocolProfile(protocolCode, protocolVersion string) bool {
-	return normalizeProviderToken(protocolCode) == "openai" && normalizeProviderToken(protocolVersion) == "v1"
-}
-
-func normalizeProviderToken(value string) string {
-	return strings.ToLower(strings.TrimSpace(value))
-}
-
 // normalizeOpenAIBaseURLForBucket mirrors normalizeOpenAIBaseUrlForBucket.
 // Node's URL constructor rejects scheme-less inputs; Go's url.Parse accepts
 // them, so an absent scheme/host falls back to the lowercased text like Node.

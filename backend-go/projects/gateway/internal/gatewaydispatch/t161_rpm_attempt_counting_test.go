@@ -188,4 +188,3 @@ func TestT161RPMCountsKeyRotation(t *testing.T) {
 		t.Fatalf("Key 轮换应 1 次占位 + 1 次消费 = 2 次出站：outbound=%d acquire=%d consume=%d", outbound.Load(), acquires, consumes)
 	}
 }
-

@@ -49,9 +49,9 @@ package main
 // compose.go.
 //
 // G20 phase-3 additions: the openai-compatible files / vector-stores families
-// mount into the chain's non-protocol paths (chain_openaicompat.go; since X01
-// the legacy bridge proxy is deleted, so these are the only /v1 file and
-// container surfaces), the
+// were mounted on the chain's non-protocol paths until 2026-11-09
+// (chain_openaicompat.go, removed 2026-12-04 with the never-assembled compat
+// dispatcher; since X01 the legacy bridge proxy is deleted), the
 // in-flight quota cost estimator attaches to the pricing catalog
 // (chain_pricing.go), and the G14 session identity services wire through
 // chain_runtime.go / chain_ports.go.

@@ -170,56 +170,6 @@ func TestW14EHotQualityProtocolProfileOf(t *testing.T) {
 	}
 }
 
-func TestW14EHeaderPolicyArms(t *testing.T) {
-	// 官方 OAuth 客户端头策略：通用名 + 各 profile 前缀。
-	if !isAllowedOfficialOAuthClientHeader("User-Agent", OAuthHeaderProfileOpenAICodex) {
-		t.Fatal("common header must be allowed")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-codex-anything", OAuthHeaderProfileOpenAICodex) {
-		t.Fatal("codex prefix must be allowed")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-claude-code-x", OAuthHeaderProfileAnthropicClaude) {
-		t.Fatal("claude code prefix must be allowed")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-stainless-os", OAuthHeaderProfileAnthropicClaude) {
-		t.Fatal("stainless prefix must be allowed")
-	}
-	if isAllowedOfficialOAuthClientHeader("x-codex-anything", OAuthHeaderProfileGeminiCLI) {
-		t.Fatal("codex prefix must not match gemini profile")
-	}
-	if isAllowedOfficialOAuthClientHeader("x-unknown", OAuthHeaderProfileOpenAICodex) {
-		t.Fatal("unknown header must be rejected")
-	}
-	// Gemini scoped header 判定。
-	if !IsGeminiGenerateContentScopedHeaderName("x-gemini-client") {
-		t.Fatal("gemini prefix must match")
-	}
-	if IsGeminiGenerateContentScopedHeaderName("x-other") {
-		t.Fatal("unknown header must not match gemini")
-	}
-	// Anthropic scoped header 判定。
-	if !IsAnthropicMessagesScopedHeaderName("anthropic-beta") {
-		t.Fatal("anthropic header must match prefix")
-	}
-	if !IsAnthropicMessagesScopedHeaderName("x-api-key") {
-		t.Fatal("anthropic header must match name set")
-	}
-	// 头拷贝：非法名剔除、合法名合并。
-	input := IncomingHeaders{"User-Agent": {"a", "b"}, "X-Private": {"x"}}
-	output := CopyOfficialOAuthClientRequestHeaders(input, OAuthHeaderProfileOpenAICodex)
-	if output.Get("User-Agent") != "a, b" {
-		t.Fatalf("copied header = %q", output.Get("User-Agent"))
-	}
-	if output.Get("X-Private") != "" {
-		t.Fatal("private header must be dropped")
-	}
-	if got := CopyOfficialOAuthClientRequestHeaders(nil, OAuthHeaderProfileOpenAICodex); len(got) != 0 {
-		t.Fatal("nil input must yield empty header")
-	}
-	StripAnthropicMessagesScopedHeaders(output)
-	StripGeminiGenerateContentScopedHeaders(output)
-}
-
 type w14eNamedCodedError struct{}
 
 func (w14eNamedCodedError) Error() string { return "named" }

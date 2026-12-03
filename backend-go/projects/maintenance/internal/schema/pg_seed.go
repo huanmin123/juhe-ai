@@ -1,6 +1,7 @@
 // Complete port of Node backend/src/storage/postgres-seed-defaults.ts
 // (seedPostgresDefaults and its private helpers), converged to the 供应商与
-// 上游协议面重构 target schema: vendors（9 真实厂商，无 parent_code）、
+// 上游协议面重构 target schema: vendors（10 真实厂商 + 2026-12-02 通用直达
+// generic 行，无 parent_code）、
 // groups（无供应商维度）、models（provider_model_catalog/custom_provider_
 // models 的唯一物理表，目录快照经 modelSeedTargetRows 投影后 bulk upsert，
 // 过期行按 ShutdownDate 写 'disabled'）。provider_protocol_profiles 及其

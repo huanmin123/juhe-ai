@@ -292,9 +292,11 @@ Responses SSE 不能复用 Chat SSE chunk handler。OpenAI Responses 是 typed e
 
 下游可见 usage 按 OpenAI Chat / Responses 字段渲染，计价和统计以实际上游模型和 Anthropic usage 语义为准。业务统计仍由 worker 增量聚合，不在网关请求链路实时扫描明细。
 
-## 11. 实现落点
+## 11. 实现落点（历史）
 
-现行 Go 实现位于共享桥接层 `backend-go/projects/gateway/internal/openaicompat/openaicompatbridge/`：请求构建在 `bridge_request_openai_chat_to_anthropic.go`、`bridge_request_openai_responses_to_anthropic.go`；响应渲染在 `bridge_anthropic_responses_response.go`；SSE 状态机在 `bridge_stream.go`、`bridgedispatch.go`；托管工具 registry 在 `hostedtoolregistry.go`。
+> **已退役（2026-11-07 起）**：本节描述的 `openaicompatbridge` 桥接实现已随跨协议桥接整体退役删除，目录不再存在；本文仅保留为历史设计截面，不得作为现行实现或恢复依据。
+
+当时 Go 实现位于共享桥接层 `backend-go/projects/gateway/internal/openaicompat/openaicompatbridge/`：请求构建在 `bridge_request_openai_chat_to_anthropic.go`、`bridge_request_openai_responses_to_anthropic.go`；响应渲染在 `bridge_anthropic_responses_response.go`；SSE 状态机在 `bridge_stream.go`、`bridgedispatch.go`；托管工具 registry 在 `hostedtoolregistry.go`。
 
 桥接层只负责：
 

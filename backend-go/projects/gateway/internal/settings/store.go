@@ -169,41 +169,41 @@ var systemSettingSpecs = map[string]settingSpec{
 	"videoCreateTimeoutSeconds":                 {integer: true, min: 10, max: 3600},
 	// M5b realtime 会话生命周期键（Realtime 设计 §3；消费面随 M5b2 WS
 	// 桥接 handler 生效）。
-	"realtimeIdleTimeoutSeconds":                 {integer: true, min: 10, max: 3600},
-	"realtimeMaxSessionSeconds":                  {integer: true, min: 60, max: 86400},
-	"realtimeMaxConnectionsPerApiKey":            {integer: true, min: 1, max: 100},
-	"noAvailableAccountWaitTimeoutSeconds":       {integer: true, min: 10, max: 3600},
-	"streamFailureThresholdCount":                {integer: true, min: 1, max: 100},
-	"streamFailureThresholdWindowMinutes":        {integer: true, min: 1, max: 1440},
-	"operationLogRetentionDays":                  {integer: true, min: 1, max: 3650},
-	"operationLogMaxChangesPerRecord":            {integer: true, min: 1, max: 500},
-	"auditLogSuccessRetentionDays":               {integer: true, min: 0, max: 3650},
-	"auditLogProblemRetentionDays":               {integer: true, min: 1, max: 3650},
-	"auditLogSuccessHotRetentionHours":           {integer: true, min: 0, max: 168},
-	"auditLogSuccessSampleRate":                  {sampleRate: true},
-	"statsAggregationIntervalSeconds":            {integer: true, min: 5, max: 3600},
-	"statsAggregationBatchSize":                  {integer: true, min: 100, max: 10000},
-	"statsAggregationMaxBatchesPerRun":           {integer: true, min: 1, max: 100},
-	"usageHotWindowRefreshIntervalSeconds":       {integer: true, min: 60, max: 3600},
-	"groupAccountStatsRefreshIntervalSeconds":    {integer: true, min: 5, max: 3600},
-	"accountQualityRefreshIntervalSeconds":       {integer: true, min: 60, max: 3600},
-	"accountQualityWindowMinutes":                {integer: true, min: 1, max: 60},
-	"accountHealthCheckIntervalHours":            {integer: true, min: 1, max: 168},
-	"accountHealthCheckJitterMinutes":            {integer: true, min: 0, max: 1440},
-	"accountHealthCheckFailureThreshold":         {integer: true, min: 1, max: 10},
-	"cooldownAccountRetestIntervalSeconds":       {integer: true, min: 1, max: 3600},
-	"cooldownAccountRetestMaxBackoffHours":       {integer: true, min: 1, max: 720},
-	"modelCheckRetentionDays":                    {integer: true, min: 1, max: 365},
-	"publicApiLogRetentionDays":                  {integer: true, min: 1, max: 365},
-	"usageRecordRetentionDays":                   {integer: true, min: 1, max: 180},
-	"usageStatsTimezone":                         {integer: false},
-	"usageStatsMinuteRetentionHours":             {integer: true, min: 1, max: 24 * 14},
-	"usageStatsHourlyRetentionDays":              {integer: true, min: 1, max: 180},
-	"usageStatsDailyRetentionDays":               {integer: true, min: 1, max: 800},
-	"usageStatsWeeklyRetentionWeeks":             {integer: true, min: 1, max: 260},
-	"usageStatsMonthlyRetentionMonths":           {integer: true, min: 1, max: 60},
-	"usageRankSnapshotRetentionDays":             {integer: true, min: 1, max: 365},
-	"upstreamClientVersionOverrides":             {clientVersionsJSON: true},
+	"realtimeIdleTimeoutSeconds":              {integer: true, min: 10, max: 3600},
+	"realtimeMaxSessionSeconds":               {integer: true, min: 60, max: 86400},
+	"realtimeMaxConnectionsPerApiKey":         {integer: true, min: 1, max: 100},
+	"noAvailableAccountWaitTimeoutSeconds":    {integer: true, min: 10, max: 3600},
+	"streamFailureThresholdCount":             {integer: true, min: 1, max: 100},
+	"streamFailureThresholdWindowMinutes":     {integer: true, min: 1, max: 1440},
+	"operationLogRetentionDays":               {integer: true, min: 1, max: 3650},
+	"operationLogMaxChangesPerRecord":         {integer: true, min: 1, max: 500},
+	"auditLogSuccessRetentionDays":            {integer: true, min: 0, max: 3650},
+	"auditLogProblemRetentionDays":            {integer: true, min: 1, max: 3650},
+	"auditLogSuccessHotRetentionHours":        {integer: true, min: 0, max: 168},
+	"auditLogSuccessSampleRate":               {sampleRate: true},
+	"statsAggregationIntervalSeconds":         {integer: true, min: 5, max: 3600},
+	"statsAggregationBatchSize":               {integer: true, min: 100, max: 10000},
+	"statsAggregationMaxBatchesPerRun":        {integer: true, min: 1, max: 100},
+	"usageHotWindowRefreshIntervalSeconds":    {integer: true, min: 60, max: 3600},
+	"groupAccountStatsRefreshIntervalSeconds": {integer: true, min: 5, max: 3600},
+	"accountQualityRefreshIntervalSeconds":    {integer: true, min: 60, max: 3600},
+	"accountQualityWindowMinutes":             {integer: true, min: 1, max: 60},
+	"accountHealthCheckIntervalHours":         {integer: true, min: 1, max: 168},
+	"accountHealthCheckJitterMinutes":         {integer: true, min: 0, max: 1440},
+	"accountHealthCheckFailureThreshold":      {integer: true, min: 1, max: 10},
+	"cooldownAccountRetestIntervalSeconds":    {integer: true, min: 1, max: 3600},
+	"cooldownAccountRetestMaxBackoffHours":    {integer: true, min: 1, max: 720},
+	"modelCheckRetentionDays":                 {integer: true, min: 1, max: 365},
+	"publicApiLogRetentionDays":               {integer: true, min: 1, max: 365},
+	"usageRecordRetentionDays":                {integer: true, min: 1, max: 180},
+	"usageStatsTimezone":                      {integer: false},
+	"usageStatsMinuteRetentionHours":          {integer: true, min: 1, max: 24 * 14},
+	"usageStatsHourlyRetentionDays":           {integer: true, min: 1, max: 180},
+	"usageStatsDailyRetentionDays":            {integer: true, min: 1, max: 800},
+	"usageStatsWeeklyRetentionWeeks":          {integer: true, min: 1, max: 260},
+	"usageStatsMonthlyRetentionMonths":        {integer: true, min: 1, max: 60},
+	"usageRankSnapshotRetentionDays":          {integer: true, min: 1, max: 365},
+	"upstreamClientVersionOverrides":          {clientVersionsJSON: true},
 	// upstreamClientVersionAutoOverrides 是 jobs 自动跟版任务独占写入的自动层
 	//（管理端 v1 不可写，见客户端版本自动跟版设计 §3/§7）：与手动键同结构同
 	// 校验，写入路径复用同一 spec 与 normalizeUpstreamClientVersionOverrides。
@@ -382,25 +382,6 @@ func resolveSettingsSection(value string) (ManagementSettingsSection, error) {
 	return section, nil
 }
 
-// usageStatsDataTables mirrors the usageStatsDataExists probe list.
-var usageStatsDataTables = []string{
-	"usage_stats_totals",
-	"usage_stats_minute",
-	"usage_stats_hourly",
-	"usage_stats_daily",
-	"usage_stats_weekly",
-	"usage_stats_monthly",
-	"authorization_team_usage_summary_daily",
-	"authorization_user_usage_summary_daily",
-	"usage_overview_summary_windows",
-	"usage_overview_trend_windows",
-	"usage_model_rank_windows",
-	"usage_error_rank_windows",
-	"ai_performance_summary_windows",
-	"usage_quota_hourly_windows",
-	"usage_scope_range_windows",
-}
-
 // VersionBumper 是 system_settings 跨进程版本写入端口（B5）；nil 保持既有
 // 60s 可见性窗口。
 type VersionBumper interface {
@@ -414,12 +395,6 @@ type Store struct {
 	inval RuntimeInvalidator
 	// versionBumper 在 system_settings 事务提交后递增共享版本（B5）。
 	versionBumper VersionBumper
-	// statsDB backs the usageStatsTimezone guard probe. Node runs
-	// usageStatsDataExists against getStatsDatabase(); in the six-database
-	// split the usage_stats_* tables live in the dedicated stats database,
-	// never the business file. Optional: nil keeps the single-handle legacy
-	// behavior.
-	statsDB *sql.DB
 
 	mu             sync.Mutex
 	cached         map[string]any
@@ -446,15 +421,6 @@ func NewStore(db *sql.DB, now func() time.Time, inval RuntimeInvalidator) (*Stor
 		now = time.Now
 	}
 	return &Store{db: db, now: now, inval: inval}, nil
-}
-
-// SetStatsDatabase points the usageStatsDataExists probe at the dedicated
-// stats database (Node getStatsDatabase(), SQLite six-database split). The
-// composition wires the same stats handle ipstats reads; PostgreSQL mode never
-// probes (the guard rejects online timezone changes first), so callers there
-// can leave it unset.
-func (s *Store) SetStatsDatabase(db *sql.DB) {
-	s.statsDB = db
 }
 
 // SetVersionBumper 注入 settings 跨进程版本写入端口（B5）。
@@ -1395,31 +1361,6 @@ func (s *Store) assertUsageStatsTimezoneUpdateAllowed(ctx context.Context, norma
 		return nil
 	}
 	return &ValidationError{Message: "PostgreSQL 模式下暂不支持在线修改统计时区，请停机后通过离线迁移 / 重建流程调整"}
-}
-
-// usageStatsDataExists mirrors usageStatsDataExists: any row in any usage
-// stats projection table blocks the timezone change. The probe runs against
-// the dedicated stats database when wired (SetStatsDatabase) — the historical
-// defect probed the business handle, where the usage_stats_* tables do not
-// exist in the six-database split, turning every online timezone change into
-// a 500.
-func (s *Store) usageStatsDataExists(ctx context.Context) (bool, error) {
-	probeDB := s.db
-	if s.statsDB != nil {
-		probeDB = s.statsDB
-	}
-	for _, tableName := range usageStatsDataTables {
-		var probe int
-		err := probeDB.QueryRowContext(ctx, s.bind(`SELECT 1 FROM `+s.table(tableName)+` LIMIT 1`)).Scan(&probe)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-	return false, nil
 }
 
 func copySettings(source map[string]any) map[string]any {

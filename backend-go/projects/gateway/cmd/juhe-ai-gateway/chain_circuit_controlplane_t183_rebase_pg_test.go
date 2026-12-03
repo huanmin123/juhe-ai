@@ -81,7 +81,7 @@ func t183OpenCircuitControlPlane(t *testing.T) (*sql.DB, *circuitcontrolplane.St
 		return nil
 	})
 	store, err := circuitcontrolplane.New(db, "juhe_business", circuitcontrolplane.OwnerGate{
-		Confirmed: true, SchemaReady: true, NodeWriterStopped: true,
+		Confirmed: true, SchemaReady: true,
 	})
 	if err != nil {
 		t.Fatalf("打开控制面 store: %v", err)

@@ -37,7 +37,7 @@ func TestServiceSessionLifecycleAndPasswordCAS(t *testing.T) {
 	if _, err := db.Exec(fixtureBind(`INSERT INTO juhe_business.system_accounts(id,username,display_name,role,status,password_hash,must_change_password,created_at,updated_at) VALUES ('acct','admin','Admin','admin','active',$1,0,$2,$2)`), passwordHash, now.UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
 	}
-	service, err := New(db, modelcheckauth.Postgres, func() time.Time { return now }, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := New(db, modelcheckauth.Postgres, func() time.Time { return now }, OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

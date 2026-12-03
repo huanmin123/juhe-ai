@@ -23,10 +23,10 @@ func TestW7BBusinessAuthFullSurface(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 构造参数校验。
-	if _, err := New(nil, modelcheckauth.Postgres, time.Now, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}); err == nil {
+	if _, err := New(nil, modelcheckauth.Postgres, time.Now, OwnerGate{Confirmed: true, SchemaReady: true}); err == nil {
 		t.Fatal("nil db 必须报错")
 	}
-	service, err := New(db, modelcheckauth.Postgres, func() time.Time { return now }, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := New(db, modelcheckauth.Postgres, func() time.Time { return now }, OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestW7BBusinessAuthGateFailsClosed(t *testing.T) {
 
 	// 无效 mode 的构造错误分支。
 	badDB := newUnreachablePGDatabase(t)
-	if _, err := New(badDB, modelcheckauth.Mode(42), time.Now, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}); err == nil {
+	if _, err := New(badDB, modelcheckauth.Mode(42), time.Now, OwnerGate{Confirmed: true, SchemaReady: true}); err == nil {
 		t.Fatal("非法 mode 必须报错")
 	}
 }

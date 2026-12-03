@@ -170,7 +170,7 @@ func w11gOpenScripted(t *testing.T, _ string, steps []w11gStep) *Store {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := New(db, "w11g_schema", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := New(db, "w11g_schema", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestW11GMarkAllTransactionErrorArms(t *testing.T) {
 }
 
 func TestW11GMarkAllAliasMethodsAndDefaultReason(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if err := s.MarkAllGroupAccountStatsDirty(ctx, "  "); err != nil {
 		t.Fatal(err)

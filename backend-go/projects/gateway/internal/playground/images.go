@@ -83,30 +83,6 @@ func decodedImagesFromPayload(ctx context.Context, body []byte, count int) ([]de
 	return images, nil
 }
 
-// decodeInputImage 解码图生图参考图 base64（裸 base64 或 data URL 均接受），
-// 返回字节与嗅探 MIME。
-func decodeInputImage(reference string) ([]byte, string, *HTTPError) {
-	if dataURL, ok := strings.CutPrefix(reference, "data:"); ok {
-		_, payload, found := strings.Cut(dataURL, ",")
-		if !found {
-			return nil, "", invalidRequest("参考图 data URL 缺少 payload")
-		}
-		reference = payload
-	}
-	data, err := base64.StdEncoding.DecodeString(cleanBase64(reference))
-	if err != nil || len(data) == 0 {
-		return nil, "", invalidRequest("参考图 base64 无法解码")
-	}
-	if len(data) > inputImageMaxBytes {
-		return nil, "", invalidRequest("参考图超过 16 MiB 上限")
-	}
-	mime := sniffImageMIME(data)
-	if mime == "" {
-		return nil, "", invalidRequest("参考图必须是 PNG/JPEG/WebP 图片")
-	}
-	return data, mime, nil
-}
-
 // decodeBase64Image 解码 b64_json 产物并校验上限。
 func decodeBase64Image(value string) ([]byte, error) {
 	decoded, err := base64.StdEncoding.DecodeString(cleanBase64(value))

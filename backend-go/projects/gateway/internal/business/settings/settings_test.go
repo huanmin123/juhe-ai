@@ -12,7 +12,7 @@ import (
 // seed 的 catalog_visible 按 PG boolean 形态写 TRUE。
 func testStore(t *testing.T) (*Store, *sql.DB) {
 	db := newSettingsPGDatabase(t)
-	s, err := New(db, "juhe_business", OwnerGate{true, true, true})
+	s, err := New(db, "juhe_business", OwnerGate{true, true})
 	if err != nil {
 		t.Fatal(err)
 	}

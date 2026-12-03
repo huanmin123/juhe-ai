@@ -157,7 +157,6 @@ type planSnapshot struct {
 	tablePresent bool
 	accounts     []*accountState
 	byID         map[string]*accountState
-	failures     []capdomain.Failure
 }
 
 // isUndefinedRelationOrSchema 判定 PG 42P01（表/关系不存在）与 3F000

@@ -1,8 +1,6 @@
 package authz
 
 import (
-	"context"
-	"database/sql"
 	"regexp"
 	"strconv"
 	"strings"
@@ -129,44 +127,4 @@ func authorizationVersionEqual(expected, current string) bool {
 	expectedMs, expectedOK := instantMilliseconds(expected)
 	currentMs, currentOK := instantMilliseconds(current)
 	return expectedOK && currentOK && expectedMs == currentMs
-}
-
-// validateAuthorizationExpiresAtForWrite mirrors
-// validateResourceAuthorizationExpiresAtAsync (:2654-2679): NULL skips, the
-// past is rejected unless the target state is expired, and account resources
-// are capped by the source account expiry.
-func (s *Store) validateAuthorizationExpiresAtForWrite(ctx context.Context, tx *sql.Tx, resourceType, resourceID string, expiresAt *string, now time.Time, allowExpired bool) error {
-	if expiresAt == nil || *expiresAt == "" {
-		return nil
-	}
-	expiresMs, valid := instantMilliseconds(*expiresAt)
-	if !valid {
-		return failf("授权到期时间必须是带 Z 或数值 offset 的 RFC3339 时间")
-	}
-	if !allowExpired && expiresMs <= now.UnixMilli() {
-		return failf("授权到期时间不能早于当前时间")
-	}
-	if resourceType != "account" {
-		return nil
-	}
-	var accountExpiresAt sql.NullString
-	err := tx.QueryRowContext(ctx, s.bind(`SELECT account_expires_at FROM `+s.table("accounts")+`
-		WHERE id = ? AND deleted_at IS NULL LIMIT 1`), resourceID).Scan(&accountExpiresAt)
-	if err == sql.ErrNoRows {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !accountExpiresAt.Valid || accountExpiresAt.String == "" {
-		return nil
-	}
-	accountMs, valid := instantMilliseconds(accountExpiresAt.String)
-	if !valid {
-		return failf("账户到期时间必须是带 Z 或数值 offset 的 RFC3339 时间")
-	}
-	if expiresMs > accountMs {
-		return failf("授权到期时间不能晚于账户到期时间")
-	}
-	return nil
 }

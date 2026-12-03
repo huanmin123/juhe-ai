@@ -1,12 +1,11 @@
 package accounts
 
-// M11 advanced read family: GET /{id}/advanced, GET
-// /{id}/oauth-reauthorization-context and GET /{id}/api-key-runtime (Node
-// account-detail.routes.ts + account-advanced-detail.repository.ts +
+// M11 advanced read family: GET /{id}/advanced 与 GET /{id}/api-key-runtime
+// (Node account-detail.routes.ts + account-advanced-detail.repository.ts +
 // account-interaction-context.repository.ts +
 // account-api-key-runtime.repository.ts + account-api-key-pool-runtime.ts).
-// All three reads share the parseRequestScopeQuery + canManageResourceOwner
-// guard: the row must exist, stay undeleted and sit inside the request scope.
+// 两条读共用 parseRequestScopeQuery + canManageResourceOwner 守卫：行必须存在、
+// 未删除且位于请求作用域内。
 
 import (
 	"context"
@@ -586,20 +585,6 @@ func projectAdvancedEditableCredentials(credentials Credentials) Credentials {
 	for _, key := range advancedEditableCredentialKeys {
 		if value, ok := credentials[key]; ok {
 			output[key] = value
-		}
-	}
-	return output
-}
-
-// projectCredentialKeys mirrors projectCredentialKeys
-// (account-interaction-context.repository.ts): the trimmed allow-list subset.
-func projectCredentialKeys(credentials Credentials, keys []string) Credentials {
-	output := Credentials{}
-	for _, key := range keys {
-		if value, ok := credentials[key]; ok {
-			if text, ok := value.(string); ok {
-				output[key] = strings.TrimSpace(text)
-			}
 		}
 	}
 	return output

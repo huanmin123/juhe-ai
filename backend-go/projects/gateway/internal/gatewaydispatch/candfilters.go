@@ -43,9 +43,6 @@ const (
 	// ModelSkipReasonUnsupportedConstraint：账户未配置支持模型约束
 	// （SupportedModels 为空，invalidModelConstraint 分支）。
 	ModelSkipReasonUnsupportedConstraint = "unsupported_model_constraint"
-	// ModelSkipReasonUnsupportedMapping：模型映射已解析，但映射后的上游模型
-	// 不在该账户支持模型内（isMappingAllowedBySupportedModels 为 false）。
-	ModelSkipReasonUnsupportedMapping = "unsupported_model_mapping"
 	// ModelSkipReasonModelNotMatched：无映射且请求模型不在账户支持模型内
 	//（直接匹配失败分支）。
 	ModelSkipReasonModelNotMatched = "model_not_matched"
@@ -226,8 +223,8 @@ type ModelFilterResult struct {
 // （gatewayopenai.ResolveAccountModel → accountmodel.Resolve）：exact 支持项
 // 直连、启用 exact 映射、最长前缀（支持项/映射源同场）全部 rank 0；映射目标
 // 经 account_entry_mappings 复合外键锁定本账户支持项，旧「映射产出 ∈ 支持
-// 集」守卫成为结构事实，不再单独判定（ModelSkipReasonUnsupportedMapping 词
-// 表保留供既有审计消费，新路径不再产生）。无 exact 支持项（§5.3 exact 锚点
+// 集」守卫成为结构事实，不再单独判定（原 unsupported_model_mapping 词表已
+// 随 2026-12-03 死代码清理删除）。无 exact 支持项（§5.3 exact 锚点
 // 缺失，含只有 prefix 通配的纯通配集合）属数据异常，按 invalidModelConstraint
 // 记数、不产出候选（§8）。计划 P3「删除 Volcengine TTS 六层等价组，改由
 // 支持项与显式映射表达」：解析未命中即 unsupported，不再保留占位名↔现役名

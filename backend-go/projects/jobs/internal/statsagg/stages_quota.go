@@ -40,8 +40,6 @@ const (
 	QuotaHourlyWindowRefreshJobName = "usage-quota-hourly-windows-refresh"
 	// quotaHourlyWindowDefaultScopeLimit mirrors :1871 scopeLimit = 128。
 	quotaHourlyWindowDefaultScopeLimit = 128
-	// quotaHourlyWindowRebuildBatchSize mirrors snapshot-helpers :11 的 200 一批。
-	quotaHourlyWindowRebuildBatchSize = 200
 
 	quotaHourlyWindowHourMs = int64(time.Hour / time.Millisecond)
 )
@@ -50,15 +48,6 @@ const (
 type QuotaHourlyWindowRefreshResult struct {
 	Changed bool
 	HasMore bool
-}
-
-// scopeBinding mirrors request-quota-hourly-windows.repository.ts
-// RequestQuotaHourlyWindowScopeBinding。
-type scopeBinding struct {
-	systemAccountID string
-	scopeType       string
-	scopeID         string
-	windowHours     int
 }
 
 func validQuotaHourlyWindowHours(hours int) bool {
@@ -85,15 +74,6 @@ func (w *WindowRefresher) runQuotaHourlyWindows(ctx context.Context, result *Quo
 		return err
 	}
 	return w.refreshQuotaHourlyWindowsIncremental(ctx, timezone, result)
-}
-
-// businessDB 返回业务库句柄：PG 与 stats 同池复用 DB；SQLite 由组合根注入
-// 独立业务库连接（全量重建读绑定表必需）。
-func (w *WindowRefresher) businessDB() *sql.DB {
-	if w.BusinessDB != nil {
-		return w.BusinessDB
-	}
-	return w.DB
 }
 
 func (w *WindowRefresher) scopeLimit() int {

@@ -16,13 +16,12 @@ const PrecheckQueueName = "account-quality-failure-precheck"
 // 近期失败账户的 API Key 池诊断确认；成功保留状态，确认失败才按
 // expectedDispatchRevision CAS 标记 temporary unavailable。
 type PrecheckRunner struct {
-	clock     Clock
-	logger    Logger
-	reader    AccountReader
-	prober    Prober
-	mutation  PrecheckMutation
-	queue     *RetryQueue[FailurePrecheckCandidate]
-	queueName string
+	clock    Clock
+	logger   Logger
+	reader   AccountReader
+	prober   Prober
+	mutation PrecheckMutation
+	queue    *RetryQueue[FailurePrecheckCandidate]
 
 	recentMu        sync.Mutex
 	recent          map[string]time.Time

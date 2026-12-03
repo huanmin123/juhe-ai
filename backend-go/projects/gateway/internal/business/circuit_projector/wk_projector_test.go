@@ -64,12 +64,12 @@ func wkControlDB(t *testing.T) *sql.DB {
 func wkProjector(t *testing.T) (*Service, *control.Store, *sql.DB, *miniredis.Miniredis) {
 	t.Helper()
 	db := wkControlDB(t)
-	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := miniredis.RunT(t)
-	runtimeStore, err := runtime.New(runtime.Config{URL: "redis://" + server.Addr(), Namespace: "wk-proj"}, runtime.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	runtimeStore, err := runtime.New(runtime.Config{URL: "redis://" + server.Addr(), Namespace: "wk-proj"}, runtime.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,13 +113,13 @@ func wkInsertOutbox(t *testing.T, db *sql.DB, eventID, eventType, scope, inciden
 
 func TestNewRequiresStoresAndOwner(t *testing.T) {
 	server := miniredis.RunT(t)
-	runtimeStore, err := runtime.New(runtime.Config{URL: "redis://" + server.Addr(), Namespace: "wk-new"}, runtime.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	runtimeStore, err := runtime.New(runtime.Config{URL: "redis://" + server.Addr(), Namespace: "wk-new"}, runtime.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = runtimeStore.Close() })
 	db := wkControlDB(t)
-	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestNilServiceAndUninitializedServiceFailClosed(t *testing.T) {
 
 func TestRunOnceFailsWhenRuntimeNotReady(t *testing.T) {
 	db := wkControlDB(t)
-	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,7 +432,7 @@ func TestRunOnceDoesNotReplayAcknowledgedJ3bRows(t *testing.T) {
 
 func TestBackfillRuntimeIndexFailsWhenGateNotReady(t *testing.T) {
 	db := wkControlDB(t)
-	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	controlStore, err := control.New(db, "", control.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

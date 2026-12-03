@@ -37,22 +37,17 @@ type HistoryPrepPolicy struct {
 // 计算历史准备策略。纯函数：只读取入参，无副作用；compat/family 的画像
 // 字符串比较只允许出现在这里（内核其余文件不得再出现）。
 //
-// 取值表（与改造前内核结构行为逐点等价，含 SanitizeCodexHistory hook 生产
-// 恒 nil 的现状与 OAuth adapter 的无条件已处理标记写入）：
+// 取值表（改造前内核结构行为逐点等价）：
 //
-//  1. SDK→API Key（compat 非 codex_responses 或 family 非 responses，非
-//     oauth 账户）：全 preserve，SkipIfProcessed=false；
-//  2. Codex→API Key（compat=codex_responses + responses 族 + 非 oauth）：
+//  1. SDK→API Key（compat 非 codex_responses 或 family 非 responses）：全
+//     preserve，SkipIfProcessed=false；
+//  2. Codex→API Key（compat=codex_responses + responses 族）：
 //     Front=sanitize_inline，Adapter=preserve，Post=sanitize，
-//     SkipIfProcessed=true；
-//  3. Codex→OAuth（defer 条件命中，vendor gpt）：Front=preserve，
-//     Adapter=sanitize，Post=preserve，SkipIfProcessed=true；
-//  4. OAuth 能力门拒绝组合（compat 非空非 codex_responses + gpt 形态
-//     oauth）：生产被 chain_driver OAuth 能力门淘汰、静态不可达，防御性
-//     归入第 3 行同值。
+//     SkipIfProcessed=true。
 //
-// 账户已收敛为 API Key 单形态：不再有 OAuth 特化行，历史清洗策略只按
-// 客户端兼容性与端点族判定。
+// 账户已收敛为 API Key 单形态：OAuth 特化行（Codex→OAuth 与 OAuth 能力门
+// 拒绝组合）已随 2026-11-30 OAuth 退场删除，历史清洗策略只按客户端兼容性
+// 与端点族判定。
 func HistoryPrepPolicyForRequest(account AccountCandidate, requestClientCompatibility, endpointFamily string) HistoryPrepPolicy {
 	if requestClientCompatibility == "codex_responses" && endpointFamily == "responses" {
 		// Codex→API Key：Front 内联清理请求上下文；Post 在未带已处理标记时

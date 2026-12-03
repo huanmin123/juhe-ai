@@ -68,11 +68,6 @@ export function normalizeProviderToken(value: unknown): string {
   return String(value ?? '').trim().toLowerCase()
 }
 
-export function isOpenAIProtocolProvider(provider?: Pick<ProviderDefinition, 'protocolCode' | 'protocolVersion'>): boolean {
-  return normalizeProviderToken(provider?.protocolCode) === OPENAI_PROTOCOL_CODE
-    && normalizeProviderToken(provider?.protocolVersion) === OPENAI_PROTOCOL_VERSION
-}
-
 export function isOpenAIProtocolProfile(profile?: { protocolCode?: string; protocolVersion?: string }): boolean {
   return normalizeProviderToken(profile?.protocolCode) === OPENAI_PROTOCOL_CODE
     && normalizeProviderToken(profile?.protocolVersion) === OPENAI_PROTOCOL_VERSION
@@ -100,28 +95,8 @@ export function isXaiProviderCode(value: unknown): boolean {
   return normalizeProviderToken(value) === XAI_PROVIDER_CODE
 }
 
-export function isDeepSeekProviderCode(value: unknown): boolean {
-  return normalizeProviderToken(value) === DEEPSEEK_PROVIDER_CODE
-}
-
-export function isGlmProviderCode(value: unknown): boolean {
-  return normalizeProviderToken(value) === GLM_PROVIDER_CODE
-}
-
-export function isMinimaxProviderCode(value: unknown): boolean {
-  return normalizeProviderToken(value) === MINIMAX_PROVIDER_CODE
-}
-
 export function isVolcengineProviderCode(value: unknown): boolean {
   return normalizeProviderToken(value) === VOLCENGINE_PROVIDER_CODE
-}
-
-export function isQwenProviderCode(value: unknown): boolean {
-  return normalizeProviderToken(value) === QWEN_PROVIDER_CODE
-}
-
-export function isGeminiProviderCode(value: unknown): boolean {
-  return normalizeProviderToken(value) === GEMINI_PROVIDER_CODE
 }
 
 // profile↔preset 的档案映射只由后端 connector-options 投影下发（registry

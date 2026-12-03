@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/redis/go-redis/v9"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	"github.com/redis/go-redis/v9"
 )
 
 // redisRouteCounterScript mirrors the Node Lua script: INCR the counter,
@@ -29,7 +29,6 @@ type RedisRouteStateCounter struct {
 
 	once   sync.Once
 	client redis.UniversalClient
-	opts   *redis.Options
 	err    error
 }
 

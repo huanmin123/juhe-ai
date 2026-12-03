@@ -13,77 +13,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
 
-// 组合根注入端口与 codex 会话解析的收尾单测。
-
-// ---------------------------------------------------------------------------
-// oauthnormalizer_overrides 注入端口
-// ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
-// codex 会话解析
-// ---------------------------------------------------------------------------
-
-func TestResolveOpenAIOAuthCodexSession(t *testing.T) {
-	headers := http.Header{
-		"Session-Id":         []string{"sess-1"},
-		"Thread-Id":          []string{"thread-1"},
-		"X-Prompt-Cache-Key": []string{"cache-hdr"},
-	}
-	body := map[string]any{}
-	identity := OpenAIOAuthCodexIdentity{SystemAccountID: "sys", APIKeyID: "key"}
-	session := resolveOpenAIOAuthCodexSession(headers, body, OpenAIOAuthCodexAccount{ID: "a-1"}, identity)
-	if session.SessionID == "" || session.ConversationID == "" {
-		t.Fatalf("session = %#v", session)
-	}
-	if session.PromptCacheKey == "" {
-		t.Fatal("prompt cache key 回退到主标识")
-	}
-	// body 中的 prompt_cache_key 优先于头。
-	body = map[string]any{"prompt_cache_key": "cache-body"}
-	session = resolveOpenAIOAuthCodexSession(headers, body, OpenAIOAuthCodexAccount{ID: "a-1"}, identity)
-	if session.PromptCacheKey == "" {
-		t.Fatal("body 缓存键应生效")
-	}
-	// 无头无 body → 空会话。
-	empty := resolveOpenAIOAuthCodexSession(nil, map[string]any{}, OpenAIOAuthCodexAccount{ID: "a-1"}, identity)
-	if empty.SessionID != "" || empty.ConversationID != "" || empty.PromptCacheKey != "" {
-		t.Fatalf("empty session = %#v", empty)
-	}
-	// 同输入隔离摘要稳定且不同输入不同。
-	isolated := IsolateOpenAIOAuthCodexSessionID("sess-1", OpenAIOAuthCodexAccount{ID: "a-1"}, identity)
-	if isolated == "" || len(isolated) != 32 {
-		t.Fatalf("isolated = %q", isolated)
-	}
-	if isolated != IsolateOpenAIOAuthCodexSessionID("sess-1", OpenAIOAuthCodexAccount{ID: "a-1"}, identity) {
-		t.Fatal("隔离摘要必须稳定")
-	}
-	if isolated == IsolateOpenAIOAuthCodexSessionID("sess-2", OpenAIOAuthCodexAccount{ID: "a-1"}, identity) {
-		t.Fatal("不同输入必须产生不同摘要")
-	}
-	if IsolateOpenAIOAuthCodexSessionID("  ", OpenAIOAuthCodexAccount{ID: "a-1"}, identity) != "" {
-		t.Fatal("空白输入返回空")
-	}
-}
-
-func TestApplyOpenAIOAuthCodexSessionToBody(t *testing.T) {
-	session := OpenAIOAuthCodexSessionResolution{PromptCacheKey: "cache-1"}
-	body := map[string]any{"session_id": "s", "conversation_id": "c", "prompt_cache_key": "old"}
-	applyOpenAIOAuthCodexSessionToBody(body, session, false)
-	if _, ok := body["session_id"]; ok {
-		t.Fatal("session_id 应删除")
-	}
-	if _, ok := body["conversation_id"]; ok {
-		t.Fatal("conversation_id 应删除")
-	}
-	if body["prompt_cache_key"] != "cache-1" {
-		t.Fatalf("prompt cache = %#v", body["prompt_cache_key"])
-	}
-	compact := map[string]any{"prompt_cache_key": "old"}
-	applyOpenAIOAuthCodexSessionToBody(compact, session, true)
-	if _, ok := compact["prompt_cache_key"]; ok {
-		t.Fatal("compact 模式应删除 prompt_cache_key")
-	}
-}
+// 组合根注入端口的收尾单测。
 
 // ---------------------------------------------------------------------------
 // accountpreparation 请求侧清洗 + 代理不可用状态分支

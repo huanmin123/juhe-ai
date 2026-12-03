@@ -74,12 +74,6 @@ redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[3]) + 300000)
 return 1
 `
 
-const realtimeConnectionCountScript = `
-local now = tonumber(ARGV[1])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-return redis.call('ZCARD', KEYS[1])
-`
-
 func (r *realtimeConnectionRedis) key(apiKeyID string) string {
 	return r.prefix + apiKeyID + ":slots"
 }
@@ -142,10 +136,4 @@ func (r *realtimeConnectionRedis) refresh(ctx context.Context, apiKeyID string, 
 		return false, err
 	}
 	return refreshed == 1, nil
-}
-
-func (r *realtimeConnectionRedis) count(ctx context.Context, apiKeyID string) (int64, error) {
-	runCtx, cancel := context.WithTimeout(ctxOrBackground(ctx), 3*time.Second)
-	defer cancel()
-	return r.client.Eval(runCtx, realtimeConnectionCountScript, []string{r.key(apiKeyID)}, r.clock()).Int64()
 }

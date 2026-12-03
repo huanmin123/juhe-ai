@@ -191,24 +191,6 @@ func capabilityDomainMatrixAllows(row, domain string) bool {
 	return allowed[domain]
 }
 
-// profileMatches 精确匹配协议档案 ID（设计 §2.1：
-// provider_protocol_profile_id 列退役后，档案由连接 preset 派生，可能为空）。
-func profileMatches(profileID string, expected ...string) bool {
-	for _, candidate := range expected {
-		if profileID == candidate {
-			return true
-		}
-	}
-	return false
-}
-
-// profileUnpinnedMatches 供「一族只有一个档案」的分支使用：档案为空时由
-// vendor + 协议面唯一确定该分支，按通配放行；有多档案的 vendor（deepseek /
-// glm）必须先用协议面区分族，不能走这里。
-func profileUnpinnedMatches(profileID string, expected ...string) bool {
-	return profileID == "" || profileMatches(profileID, expected...)
-}
-
 // ProtocolPredicateForPreset 由 registry preset 派生写侧协议谓词（协议面 →
 // 协议 code/version，preset → 历史档案 ID）。协议族单选后 preset 是唯一协议
 // 事实来源：端点形态、能力矩阵与词表都从 preset 派生，写侧不再接受独立的

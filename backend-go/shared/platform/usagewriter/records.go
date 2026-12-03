@@ -10,7 +10,11 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/timeclock"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 )
+
+// timeRFC3339Millis 是 Node new Date(...).toISOString() 的毫秒精度 Z 形态。
+const timeRFC3339Millis = "2006-01-02T15:04:05.000Z07:00"
 
 // UsageRecordInput mirrors UsageRecordInput
 // (backend/src/storage/usage-records.repository.ts) field for field — the
@@ -203,7 +207,7 @@ func NormalizeUsageRecordInput(input UsageRecordInput, clock Clock, idFactory Us
 	if createdAt == "" {
 		createdAt = clock.Now().UTC().Format(timeRFC3339Millis)
 	} else {
-		normalized, err := requiredRFC3339Instant(createdAt, "使用记录 createdAt")
+		normalized, err := timefmt.RequiredRFC3339Instant(createdAt, "使用记录 createdAt")
 		if err != nil {
 			return UsageRecordInput{}, err
 		}

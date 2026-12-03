@@ -142,7 +142,7 @@ func w9eCPPPostgres(t *testing.T) *sql.DB {
 func TestW9ECPPPostgresContractAndFlows(t *testing.T) {
 	appDB := w9eCPPPostgres(t)
 	ctx := context.Background()
-	gate := OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}
+	gate := OwnerGate{Confirmed: true, SchemaReady: true}
 
 	s, err := New(appDB, defaultBusinessSchema, gate)
 	if err != nil {

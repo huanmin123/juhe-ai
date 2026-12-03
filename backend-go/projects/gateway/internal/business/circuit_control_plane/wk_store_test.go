@@ -11,7 +11,7 @@ import (
 // wkReadyStore 以测试名唯一 DSN 构造就绪存储（共享缓存内存库按名隔离）。
 func wkReadyStore(t *testing.T) (*Store, *sql.DB) {
 	t.Helper()
-	return wkStoreNamed(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	return wkStoreNamed(t, OwnerGate{Confirmed: true, SchemaReady: true})
 }
 
 func wkStoreNamed(t *testing.T, gate OwnerGate) (*Store, *sql.DB) {

@@ -37,7 +37,6 @@
     "test:announcement-progressive-loading": "pnpm --filter juhe-ai-frontend test:announcement-progressive-loading",
     "test:time-schedule": "pnpm --filter juhe-ai-frontend test:time-schedule",
     "test:xai-account-capability": "pnpm --filter juhe-ai-frontend test:xai-account-capability",
-    "test:provider-auth-account-capability": "pnpm --filter juhe-ai-frontend test:provider-auth-account-capability",
     "test:account-list-inline-dynamic": "pnpm --filter juhe-ai-frontend test:account-list-inline-dynamic",
     "test:group-list-inline-dynamic": "pnpm --filter juhe-ai-frontend test:group-list-inline-dynamic",
     "test:w3-auth-system-account-smoke": "pnpm --filter juhe-ai-frontend test:w3-auth-system-account-smoke",
@@ -67,7 +66,6 @@
     "pnpm": ">=9.0.0"
   },
   "description": "聚合 AI（`juhe-ai`）是一个轻量级 OpenAI 兼容中转、账号调度与 API Key 管理系统。",
-  "main": "index.js",
   "directories": {
     "doc": "docs"
   },

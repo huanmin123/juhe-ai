@@ -345,9 +345,8 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	publicApiLogDatasetDB := composed.db
 
 	ownerGate := businesssettings.OwnerGate{
-		Confirmed:         cfg.BusinessHandoffConfirmed,
-		SchemaReady:       cfg.BusinessSchemaReady,
-		NodeWriterStopped: cfg.BusinessNodeWriterStopped,
+		Confirmed:   cfg.BusinessHandoffConfirmed,
+		SchemaReady: cfg.BusinessSchemaReady,
 	}
 
 	// K5 invalidation bus: every cache-backed store subscribes through it.
@@ -428,9 +427,8 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// adapter shape as accountsBusInvalidator below without translation.
 	groupStatsDirtyMarker, err := groupdirtycursor.NewStore(composed.db, businessSchema,
 		groupdirtycursor.OwnerGate{
-			Confirmed:         ownerGate.Confirmed,
-			SchemaReady:       ownerGate.SchemaReady,
-			NodeWriterStopped: ownerGate.NodeWriterStopped,
+			Confirmed:   ownerGate.Confirmed,
+			SchemaReady: ownerGate.SchemaReady,
 		})
 	if err != nil {
 		return nil, fmt.Errorf("create group-stats dirty marker store: %w", err)
@@ -668,9 +666,8 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 	// gate: without a proven handoff it never writes the business database
 	// (BUG-0169.3).
 	systemAccountStore, err := authsys.NewAccountStore(composed.db, modelcheckauth.Postgres, time.Now, authsys.OwnerGate{
-		Confirmed:         cfg.BusinessHandoffConfirmed,
-		SchemaReady:       cfg.BusinessSchemaReady,
-		NodeWriterStopped: cfg.BusinessNodeWriterStopped,
+		Confirmed:   cfg.BusinessHandoffConfirmed,
+		SchemaReady: cfg.BusinessSchemaReady,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create system-account store: %w", err)
@@ -965,7 +962,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			Cache: chainServices.Cache,
 			// 声明可见性终态判定与 /v1/models 并集装载复用 chain_runtime.go
 			// 装配的同一 selector（授权臂/分组访问/事实主体读取同源）。
-			Accounts: chainServices.Accounts,
+			Accounts:        chainServices.Accounts,
 			Clock:           gatewaypreauth.SystemClock{},
 			AuditLogEnabled: func() bool { return cfg.AuditLogEnabled },
 			// E2E-FINDING #10：成功采样配置链接线（值源 auditlog.LoadConfig，与审计存储侧同源）。
@@ -1089,10 +1086,10 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 		// 任务中心内容实时获取面（零资源存储不变）：chain 组装完成后把
 		// /v1 content 同源链路原语以会话/管理员鉴权注入任务中心 content 路由。
 		mediaJobsAdminDeps.ContentHandler = chain.serveMediaJobsCenterContent
-		// The /v1 subtree serves the gateway protocol paths; the
-		// openai-compatible files / vector-stores families mount into the
-		// chain's non-protocol paths (chain_openaicompat.go); everything else
-		// answers the Node 404 JSON inside the chain. BUG-0268: the version
+		// The /v1 subtree serves the gateway protocol paths; the retired
+		// openai-compatible files / containers / vector-stores families answer
+		// the 404 JSON inside the chain (compat dispatcher removed 2026-12-04),
+		// as does everything else. BUG-0268: the version
 		// prefix is optional (Node drivers strip an optional /v1|/v1beta),
 		// so bare root forms and /v1beta forms re-enter the chain rewritten
 		// to the canonical /v1 prefix (chain_gateway_root.go).

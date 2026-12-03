@@ -84,9 +84,6 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// Mode 返回当前存储模式。
-func (s *Store) Mode() StoreMode { return s.mode }
-
 // SetClock 注入时间源（测试用）。
 func (s *Store) SetClock(clock Clock) { s.clock = clock }
 

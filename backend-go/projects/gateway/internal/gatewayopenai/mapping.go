@@ -157,13 +157,6 @@ func accountmodelMappingRewriteIsIdentity(mapping AccountModelMapping) bool {
 	return false
 }
 
-func accountMappings(account *RuntimeAccount) []AccountModelMapping {
-	if account == nil {
-		return nil
-	}
-	return account.ModelMappings
-}
-
 // IsProtocolEquivalentEndpointFamily reports whether source / target form one of
 // the 10 allowed protocol-equivalent mapping pairs: the same family (含五域
 // 独立域 images/embeddings/rerank，2026-11-26 入 10 pair 矩阵), or the

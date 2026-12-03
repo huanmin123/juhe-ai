@@ -2,8 +2,9 @@
 // 新 env JUHE_AI_DATA_DIR 指定数据根目录，缺省 ./data（相对进程 cwd，
 // TrimSpace 后为空也视为未配置）；目录类「路径类」env 未配置时派生为
 // <DATA_DIR>/<固定名>，显式配置始终优先。gateway 进程对同名 env 使用相同
-// 固定名，两进程靠相同 DATA_DIR 约定共享同一派生目录（usage spool 交接表、
-// codex-context segments、chat-assets、logs）。原 sqlite 库文件族固定名
+// 固定名；现役目录族只剩 overflow spool / dead-letter / logs（usage spool
+// 交接、codex-context segments、chat-assets 均已随对应子系统退役）。原
+// sqlite 库文件族固定名
 // （business/stats/... *.sqlite3 与分片根）已随 sqlite 存储形态退役删除，
 // 本包只保留目录类派生。
 //

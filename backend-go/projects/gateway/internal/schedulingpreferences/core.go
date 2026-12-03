@@ -207,13 +207,6 @@ func ptrString(value string) *string {
 	return &value
 }
 
-func nullPtrString(value sql.NullString) *string {
-	if !value.Valid || value.String == "" {
-		return nil
-	}
-	return &value.String
-}
-
 func nullString(value sql.NullString) any {
 	if value.Valid {
 		return value.String

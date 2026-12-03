@@ -71,7 +71,6 @@ func composeTestConfigForDSN(t *testing.T, dsn string) runtimeConfig {
 		ConcurrencyGlobalMax:          5000,
 		BusinessOwner:                 "gateway",
 		BusinessHandoffConfirmed:      true,
-		BusinessNodeWriterStopped:     true,
 		BusinessSchemaReady:           true,
 		BusinessOwnerEpoch:            "epoch-compose-test",
 		SystemAPIEnabled:              true,
@@ -555,7 +554,7 @@ func TestBusinessOwnerGateKeepsConnectionPreconditions(t *testing.T) {
 	if err := cfg.businessOwnerGate(); err != nil {
 		t.Fatalf("auto-claimed owner gate must pass: %v", err)
 	}
-	cfg.BusinessNodeWriterStopped = false
+	cfg.BusinessHandoffConfirmed = false
 	if err := cfg.businessOwnerGate(); err != nil {
 		t.Fatalf("retired cutover-era fields must no longer gate startup: %v", err)
 	}

@@ -280,12 +280,6 @@ func modelRankSkippedIDs(priority *gatewayrouting.GatewayAccountModelPriority) [
 	return ids
 }
 
-func sortedStringsCopy(ids []string) []string {
-	out := append([]string(nil), ids...)
-	sort.Strings(out)
-	return out
-}
-
 // cappedSortedUniqueIDs 去重、稳定排序并截断保护。
 func cappedSortedUniqueIDs(ids []string) ([]string, bool) {
 	seen := make(map[string]struct{}, len(ids))

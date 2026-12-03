@@ -708,10 +708,10 @@ if [ "$CODE" != "200" ]; then
   echo "[FAIL] 公网健康检查 $HEALTH_URL 返回 $CODE（期望 200）" >&2
   exit 1
 fi
-echo "== [6/6] 发布后验证（spool 同源 + drain 接线）=="
+echo "== [6/6] 发布后验证（容器状态 + 健康检查）=="
 $SSH "$SERVER" "cat > $SERVER_DIR/verify-release.sh && chmod 0755 $SERVER_DIR/verify-release.sh" < "$SCRIPT_DIR/verify-release.sh"
 if ! $SSH "$SERVER" "cd $SERVER_DIR && bash verify-release.sh"; then
-  echo "[FAIL] 发布后验证未通过（脚本输出见上；分诊要点：spool 同源挂载 / jobs drain 告警 / 容器状态）。" >&2
+  echo "[FAIL] 发布后验证未通过（脚本输出见上；分诊要点：容器状态 / 健康检查 / 关键 env）。" >&2
   echo "       发布产物本身已完成 build+up，按验证输出定位问题后重跑：ssh 到服务器 cd $SERVER_DIR && bash verify-release.sh" >&2
   exit 1
 fi

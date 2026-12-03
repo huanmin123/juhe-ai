@@ -21,16 +21,6 @@ func TestStoreSchemaCheckFailsClosedWhenMigrationIsMissing(t *testing.T) {
 	}
 }
 
-func TestOpenStoreRejectsConfirmedHandoffWhileNodeWriterIsActive(t *testing.T) {
-	_, err := OpenStore(Config{
-		Enabled: true, PostgresURL: "postgres://127.0.0.1:1/unused?connect_timeout=1",
-		BusinessHandoffConfirmed: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true,
-	})
-	if err == nil || !strings.Contains(err.Error(), "readiness gates") {
-		t.Fatalf("confirmed handoff with active Node writer must fail closed, err=%v", err)
-	}
-}
-
 func TestStoreSchemaCheckDoesNotCreateTables(t *testing.T) {
 	statements := make([]string, 0, len(requiredColumns))
 	for table, columns := range requiredColumns {

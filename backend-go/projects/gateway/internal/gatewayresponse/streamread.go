@@ -73,19 +73,6 @@ func (r *pendingRead) receive() (ChunkResult, bool) {
 	return result, ok
 }
 
-// readStatus 对齐 readNextStreamChunk 的 status 入参（由 pipe 状态推导）。
-type readStatus struct {
-	waitingForFirstChunk      bool
-	lastUpstreamActivityAt    int64
-	lastSseEventActivityAt    *int64
-	upstreamChunkReceived     bool
-	semanticResultReceived    bool
-	pendingProtocolEvent      bool
-	parserSkipped             bool
-	waitingForFirstOutput     bool
-	firstByteDeadlineObserved bool
-}
-
 func (p *streamPipe) readNextStreamChunk() (streamChunkReadResult, error) {
 	pending := newPendingRead(p.body.Next(), p.nowMs)
 	firstByteDeadlineObserved := p.firstByteDeadlineObserved

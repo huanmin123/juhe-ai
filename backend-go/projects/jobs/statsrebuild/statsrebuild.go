@@ -19,9 +19,9 @@
 //  3. 重放排干后运行 WindowRefresher.RunStages 全部八个窗口/排行阶段
 //     （授权范围窗口阶段已随日摘要直读退役）
 //     （usage_rank_snapshots、overview/model/error rank windows、
-//     ai_performance_summary_windows、scope range windows、system metrics
-//     trend windows），使统计缓存面在一次离线执行内回到与在线收敛一致的
-//     状态；
+//     ai_performance_summary_windows、scope range windows），使统计缓存面在
+//     一次离线执行内回到与在线收敛一致的状态（system metrics 任务族已于
+//     2026-10-14 监控改造删除，不在重放阶段内）；
 //  4. 绝不写业务库（juhe_business 只读）；usage_records 源表只写统计消费
 //     水位列（把 usage_stats_aggregated_at 归零，见下），其余列只读。
 //

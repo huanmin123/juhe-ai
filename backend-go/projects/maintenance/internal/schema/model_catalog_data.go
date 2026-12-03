@@ -261,14 +261,6 @@ const (
 	modelSeedStatusDisabled = "disabled"
 )
 
-// modelSeedBuiltinScope / modelSeedBuiltinCurrency 是 builtin seed 行的固定
-// scope 与 currency（任务契约：builtin 统一 'USD'；models.scope 只取
-// builtin/global，system_account_id 列已随 revision 37 退役）。
-const (
-	modelSeedBuiltinScope    = "builtin"
-	modelSeedBuiltinCurrency = "USD"
-)
-
 // modelSeedProtocolEndpointModes 把目录行声明的上游 API 协议名映射到设计
 // §2.2 的 27 值 endpoint mode 词表；map 缺键视为未接入的协议并让 seed 报错
 // （deny-by-default，禁止对未知协议静默产空 mode 集）。"completions" 是旧

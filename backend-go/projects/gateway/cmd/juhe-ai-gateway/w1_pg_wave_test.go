@@ -378,7 +378,6 @@ func TestW1G2ComposeSystemAPIPostgresSuccess(t *testing.T) {
 		ConcurrencyGlobalMax:          5000,
 		BusinessOwner:                 "gateway",
 		BusinessHandoffConfirmed:      true,
-		BusinessNodeWriterStopped:     true,
 		BusinessSchemaReady:           true,
 		BusinessOwnerEpoch:            "epoch-w1g2",
 		SystemAPIEnabled:              true,

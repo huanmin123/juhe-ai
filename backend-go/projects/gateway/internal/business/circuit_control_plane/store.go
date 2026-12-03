@@ -33,11 +33,11 @@ var (
 	ErrInvalidSchema  = errors.New("circuit control-plane PostgreSQL schema is invalid")
 )
 
-// OwnerGate is external, auditable handoff evidence. A schema alone never
-// authorizes Gateway writes while Node remains a writer.
-type OwnerGate struct{ Confirmed, SchemaReady, NodeWriterStopped bool }
+// OwnerGate is external, auditable handoff evidence. Node 写者已于
+// 2026-09-05 清零，割接门禁不再包含 NodeWriterStopped。
+type OwnerGate struct{ Confirmed, SchemaReady bool }
 
-func (g OwnerGate) Ready() bool { return g.Confirmed && g.SchemaReady && g.NodeWriterStopped }
+func (g OwnerGate) Ready() bool { return g.Confirmed && g.SchemaReady }
 
 type Store struct {
 	db     *sql.DB

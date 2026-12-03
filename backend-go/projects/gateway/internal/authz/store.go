@@ -89,11 +89,6 @@ type Store struct {
 	// the composition root from the runtime secret and must stay stable across
 	// releases; an empty value makes revision-dependent writes fail closed.
 	revisionSecret string
-	// reconcileMu/reconcileCursor advance the material-change sweep across
-	// batches instead of rescanning the same first page every minute. Restart
-	// resets the cursor, which is safe because the sweep is idempotent.
-	reconcileMu     sync.Mutex
-	reconcileCursor string
 	// expiryReconcileMu/expiryReconcileUpdatedAt/expiryReconcileID advance the
 	// expired-grant replay across batches. The replay does not touch the grant's
 	// own updated_at, so without a cursor the oldest page would be rescanned

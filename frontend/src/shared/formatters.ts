@@ -138,19 +138,5 @@ function formatLocalDateTime(value: Date, includeMilliseconds = true): string {
     .filter((part) => part.type !== 'literal')
     .map((part) => [part.type, part.value]))
   const text = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
-  return includeMilliseconds ? `${text}.${String(value.getMilliseconds()).padStart(3, '0')}` : text
-}
-
-export function formatLocalTime(value?: string): string {
-  const date = parseStrictServerDateTime(value)
-  if (!date) return '-'
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23'
-  })
-  const parts = Object.fromEntries(formatter.formatToParts(date)
-    .filter((part) => part.type !== 'literal')
-    .map((part) => [part.type, part.value]))
-  return `${parts.hour}:${parts.minute}`
+	return includeMilliseconds ? `${text}.${String(value.getMilliseconds()).padStart(3, '0')}` : text
 }

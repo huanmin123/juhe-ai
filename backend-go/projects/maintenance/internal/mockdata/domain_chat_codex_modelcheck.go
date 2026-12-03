@@ -11,8 +11,6 @@ package mockdata
 // 单库多 schema 重写；分片对齐组随 codex context 单 schema 化退役。
 //
 // 覆盖点（docs/functions/Mockdata造数设计.md「验证点」）：
-//   - codex context：自然分布的会话 / 响应 / 压缩摘要三表闭环（latest 链与
-//     previous 链自洽，sha256 / 压缩字节按真实写入语义计算）；
 //   - 模型检测：快速 / 深度 × 运行中 / 已完成 / 失败 / 已取消矩阵，受控
 //     observation 只绑定深度样本，可信度投影（回执 / 账户最新结果 / 聚合游标 /
 //     脏账户）与 observation 事实自洽，Token 拦截基线按 cohort 落一版；
@@ -23,32 +21,21 @@ package mockdata
 //   - 会话、检测运行与账户健康样本必须绑定 business 域真实存在的 mock 资源
 //     （系统账户、API Key、AI 账户、分组）与题库 status='approved' 题目：
 //     运行时读 juhe_business 取真实 ID，查不到就跳过对应段并记日志，绝不猜 ID。
-//   - 列集与列型逐列对照现行 PG DDL（internal/schema/pg_schema_chat.go、
-//     pg_schema_codex_context.go、pg_schema_stats.go 与 j3bmodelcheck
+//   - 列集与列型逐列对照现行 PG DDL（juhe_stats schema 与 j3bmodelcheck
 //     bootstrap 的 postgresSchema）：timestamptz 列写 time.Time，JSONB 列写
 //     JSON 字符串，BOOLEAN 写 Go bool，时间文本列沿用 isoMillisLayout。
 //   - juhe_j3b 与 juhe_jobs 是属主 schema：表由 J3b 受控 bootstrap 与 jobs
 //     运行时创建，本域只插入、绝不建表；属主缺失时域内 skip（Run 已按
 //     OwnerStoresPending 如实登记），不复制 DDL。属主 schema 不在 maintenance
 //     清理拓扑内，因此本域在每次 seed 前按清理标识自清上一批行（幂等收敛）。
-//   - 已知缺口（沿删除前实现如实登记，不在本文件权限内闭合）：codex context
-//     的 payload 段文件（storage_key 指向 <JUHE_AI_CODEX_CONTEXT_ROOT>/sessions/
-//     <session>/segments/<hour>.json.gz）不落盘——sha256 / 压缩与原始字节数按
-//     真实写入语义（gzip 后取摘要与大小）计算，只有文件缺席。
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -385,14 +372,7 @@ func loadChatCodexResources(ctx context.Context, e *env) (chatCodexResources, er
 	return resources, nil
 }
 
-// userAt / accountAt / groupAt / keyForOwner 越界回落，保证样本构造不越界也不 panic。
-func (r chatCodexResources) userAt(index int) chatCodexUser {
-	if index < 0 || index >= len(r.users) {
-		index = 0
-	}
-	return r.users[index]
-}
-
+// accountAt / keyForOwner 越界回落，保证样本构造不越界也不 panic。
 func (r chatCodexResources) accountAt(index int) (chatCodexAccount, bool) {
 	if len(r.accounts) == 0 {
 		return chatCodexAccount{}, false
@@ -411,28 +391,6 @@ func (r chatCodexResources) keyForOwner(owner string) (chatCodexAPIKey, bool) {
 		}
 	}
 	return chatCodexAPIKey{}, false
-}
-
-func (r chatCodexResources) groupAt(index int) string {
-	if len(r.groups) == 0 {
-		return ""
-	}
-	if index < 0 {
-		index = 0
-	}
-	return r.groups[index%len(r.groups)]
-}
-
-// catalogModelOrFallback 返回目录模型列表里的一个文本模型；目录为空时回落到
-// 媒体演示模型的常量值（消息 model 列只要求非空，不参与路由）。
-func catalogModelOrFallback(resources chatCodexResources, index int) string {
-	if len(resources.models) > 0 {
-		if index < 0 || index >= len(resources.models) {
-			index = 0
-		}
-		return resources.models[index]
-	}
-	return chatCodexFallbackModel
 }
 
 // ---------------------------------------------------------------------------
@@ -1521,113 +1479,6 @@ func seedAccountHealthSection(w *chatCodexWriter, resources chatCodexResources) 
 		}
 		return nil
 	})
-}
-
-// ---------------------------------------------------------------------------
-// 图片字节与存储键（与 gateway internal/chat 现行契约一致）
-// ---------------------------------------------------------------------------
-
-// chatCodexPNG 生成极小合法 PNG（标准库编码器保证 magic 与 CRC 正确）。
-func chatCodexPNG(width, height int) []byte {
-	buffer := &bytes.Buffer{}
-	// 1x1 全透明 RGBA 足够：前端只需要能解码出图片并走完 <img> 渲染。
-	if err := png.Encode(buffer, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
-		// 编码到内存缓冲区不会失败（标准库对 RGBA 恒可编码）；真失败说明环境
-		// 异常，用 panic 暴露而不是写出半张图。
-		panic(err)
-	}
-	return buffer.Bytes()
-}
-
-// chatCodexJPEG 生成极小合法 JPEG（覆盖 JPEG magic 的资产样本）。
-func chatCodexJPEG(width, height int) []byte {
-	buffer := &bytes.Buffer{}
-	if err := jpeg.Encode(buffer, image.NewRGBA(image.Rect(0, 0, width, height)), nil); err != nil {
-		panic(err)
-	}
-	return buffer.Bytes()
-}
-
-// chatCodexWebP 返回最小的 1x1 无损 WebP（34 字节）。
-//
-// 为什么手写字节：chat_assets 的 preview_mime_type 只允许 image/webp，而标准库
-// 没有 WebP 编码器。容器由本函数按规范拼出（RIFF 头 + VP8L 块 + 奇数块填充），
-// VP8L payload 是公开的最小无损位图样本（1x1、无 alpha、版本 0）：浏览器能正常
-// 解码，预览不会变成破图。
-func chatCodexWebP() []byte {
-	payload := []byte{0x2f, 0x00, 0x00, 0x00, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07}
-	// RIFF size = 文件长度 - 8 = 4（"WEBP"）+ 8（VP8L 块头）+ payload + 1 字节填充。
-	file := []byte{'R', 'I', 'F', 'F'}
-	file = appendLittleEndian(file, uint32(4+8+len(payload)+1))
-	file = append(file, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'L')
-	file = appendLittleEndian(file, uint32(len(payload)))
-	file = append(file, payload...)
-	return append(file, 0x00)
-}
-
-// chatCodexStorageKey 复刻 gateway StorageKeyForChatAsset：存储键是
-// <摘要前两位>/<次两位>/<资产 ID 安全段>[-preview]-<摘要前十六位><扩展名>。
-// 本域资产 ID 只含 [A-Za-z0-9_]，safeStorageSegment 清洗是恒等变换。
-func chatCodexStorageKey(assetID, digestHex, mimeType, variant string) string {
-	digest := strings.ToLower(strings.TrimSpace(digestHex))
-	if len(digest) != 64 {
-		digest = strings.Repeat("0", 64)
-	}
-	suffix := ""
-	if variant != "" {
-		suffix = "-" + variant
-	}
-	return fmt.Sprintf("%s/%s/%s%s-%s%s", digest[:2], digest[2:4], assetID, suffix, digest[:16], chatCodexImageExtension(mimeType))
-}
-
-// chatCodexImageExtension 与 gateway chatAssetObjectExtension 对齐（含 M7 媒体
-// 产物扩展名，问答音视频工具设计 §3）。
-func chatCodexImageExtension(mimeType string) string {
-	switch strings.ToLower(strings.TrimSpace(mimeType)) {
-	case "image/png":
-		return ".png"
-	case "image/jpeg":
-		return ".jpg"
-	case "image/webp":
-		return ".webp"
-	case "audio/mpeg":
-		return ".mp3"
-	case "audio/wav":
-		return ".wav"
-	case "audio/ogg":
-		return ".ogg"
-	case "audio/mp4":
-		return ".m4a"
-	case "video/webm":
-		return ".webm"
-	case "video/mp4":
-		return ".mp4"
-	default:
-		return ".bin"
-	}
-}
-
-// chatCodexWriteAssetFile 把资产字节写到资产根下。
-//
-// 只写库内衍生出的键（十六进制摘要 + 受控 ID，不含 ".."），因此路径永远落在
-// 资产根内；仍然显式做一次包含性检查（与 gateway LocalObjectStore 同契约），
-// 避免将来键格式改动时写到数据根之外。
-func chatCodexWriteAssetFile(root, storageKey string, data []byte) error {
-	if len(data) == 0 {
-		return fmt.Errorf("聊天资产 %s 字节为空", storageKey)
-	}
-	target := filepath.Join(root, filepath.FromSlash(filepath.Clean(storageKey)))
-	relative, err := filepath.Rel(root, target)
-	if err != nil || relative == "" || strings.HasPrefix(relative, "..") || filepath.IsAbs(relative) {
-		return fmt.Errorf("聊天资产存储键越出受限目录: %s", storageKey)
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("创建聊天资产目录 %s: %w", filepath.Dir(target), err)
-	}
-	if err := os.WriteFile(target, data, 0o644); err != nil {
-		return fmt.Errorf("写入聊天资产 %s: %w", target, err)
-	}
-	return nil
 }
 
 // chatCodexMustJSON 只在样本构造（编译期常量级数据）里使用：编码失败说明样本

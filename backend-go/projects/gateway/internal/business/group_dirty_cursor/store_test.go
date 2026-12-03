@@ -39,7 +39,7 @@ func TestOwnerGateBlocksAllWrites(t *testing.T) {
 }
 
 func TestMarkerUpsertAndCursorMonotonicity(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	clock := time.Date(2026, 8, 28, 1, 2, 3, 0, time.UTC)
 	s.now = func() time.Time { return clock }
 	ctx := context.Background()
@@ -89,7 +89,7 @@ func TestMarkerUpsertAndCursorMonotonicity(t *testing.T) {
 }
 
 func TestDeleteUsesUpdatedAtFenceAndIsIdempotent(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(fixtureSQL(`INSERT INTO group_account_stats_dirty(group_id,reason,updated_at) VALUES ('g1','r1','u1'),('g2','r2','u2')`)); err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestDeleteUsesUpdatedAtFenceAndIsIdempotent(t *testing.T) {
 }
 
 func TestDeleteBatchValidationRollsBackBeforeWrite(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(fixtureSQL(`INSERT INTO group_account_stats_dirty(group_id,reason,updated_at) VALUES ('g1','r1','u1')`)); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestDeleteBatchValidationRollsBackBeforeWrite(t *testing.T) {
 }
 
 func TestCursorRequiresExistingMarkerAndRejectsMalformedState(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if err := s.UpdateAllCursor(context.Background(), "g1"); !errors.Is(err, ErrDirtyRowMissing) {
 		t.Fatalf("missing marker err=%v", err)
 	}

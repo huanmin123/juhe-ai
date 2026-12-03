@@ -148,7 +148,7 @@ func NewAccountStore(db *sql.DB, mode modelcheckauth.Mode, now func() time.Time,
 	if now == nil {
 		now = time.Now
 	}
-	gate := OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true}
+	gate := OwnerGate{Confirmed: true, SchemaReady: true}
 	if len(ownerGate) > 0 {
 		gate = ownerGate[0]
 	}

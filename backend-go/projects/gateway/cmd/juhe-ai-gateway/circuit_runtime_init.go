@@ -48,9 +48,8 @@ func runAccountCircuitRuntimeIndexInit() {
 		fail(errors.New("账户电路运行态索引初始化缺少 Redis URL/namespace 配置"))
 	}
 	gate := circuitcontrolplane.OwnerGate{
-		Confirmed:         j3bConfig.BusinessHandoffConfirmed,
-		SchemaReady:       j3bConfig.SchemaReady,
-		NodeWriterStopped: j3bConfig.NodeWriterStopped,
+		Confirmed:   j3bConfig.BusinessHandoffConfirmed,
+		SchemaReady: j3bConfig.SchemaReady,
 	}
 	businessConnection, openErr := modelcheckowner.OpenBusinessTargetConnection(context.Background(), j3bConfig)
 	if openErr != nil {
@@ -67,7 +66,7 @@ func runAccountCircuitRuntimeIndexInit() {
 		Namespace: j3bConfig.CircuitRuntimeRedisNamespace,
 		Capacity:  j3bConfig.CircuitRuntimeCapacity,
 		Retention: j3bConfig.CircuitRuntimeRetention,
-	}, circuitruntime.OwnerGate{Confirmed: gate.Confirmed, SchemaReady: gate.SchemaReady, NodeWriterStopped: gate.NodeWriterStopped})
+	}, circuitruntime.OwnerGate{Confirmed: gate.Confirmed, SchemaReady: gate.SchemaReady})
 	if err != nil {
 		fail(fmt.Errorf("create account circuit runtime store: %w", err))
 	}

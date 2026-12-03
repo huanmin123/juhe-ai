@@ -988,14 +988,6 @@ func validateCustomModelPricingAllowUnknown(providerCode string, input customPro
 	return ""
 }
 
-// validateCustomModelMediaPricing 校验统一媒体模板与 mode/协议匹配
-// （设计 §3、§5.2）：mediaPricing 只允许 image/audio/video 模式；音频必须有
-// 媒体音频协议（realtime / chat 音频继续 token 计费）；unit/档位由 shared
-// mediapricing 严格校验。非法值不回落 legacy 猜测。
-func validateCustomModelMediaPricing(input customProviderModelUpsertInput) string {
-	return validateCustomModelMediaPricingAllowUnknown(input, false)
-}
-
 // validateCustomModelMediaPricingAllowUnknown 语义见
 // validateCustomModelPricingAllowUnknown。
 func validateCustomModelMediaPricingAllowUnknown(input customProviderModelUpsertInput, allowExistingUnknownMode bool) string {

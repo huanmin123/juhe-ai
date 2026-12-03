@@ -76,7 +76,7 @@ func (s *invalSpy) recorded() []string {
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	db := newSystemTeamsPGDatabase(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

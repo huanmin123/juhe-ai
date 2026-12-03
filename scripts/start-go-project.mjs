@@ -42,6 +42,8 @@ const overlayName = (process.env.JUHE_AI_ENV_FILE ?? baseEnv.JUHE_AI_ENV_FILE ??
 const overlayEnv = overlayName ? readEnv(isAbsolute(overlayName) ? overlayName : resolve(backendRoot, overlayName)) : {}
 const capacityEnv = Object.fromEntries(Object.entries(readEnv(capacityEnvPath)).filter(([name]) => isCapacityEnvironmentVariable(name)))
 
+// 2026-12-04：JUHE_AI_USAGE_SPOOL_*（T188 网关直投 PG）与
+// JUHE_AI_*_WORKER_REPLICAS（零配置收口后无读取方）已退役，移出容量白名单。
 function isCapacityEnvironmentVariable(name) {
   return name.startsWith('JUHE_AI_CONCURRENCY_')
     || name.startsWith('JUHE_AI_ACCOUNT_')
@@ -49,9 +51,7 @@ function isCapacityEnvironmentVariable(name) {
     || name.startsWith('JUHE_AI_GATEWAY_')
     || name.startsWith('JUHE_AI_DB_')
     || name.startsWith('JUHE_AI_REDIS_STREAM_')
-    || name.startsWith('JUHE_AI_USAGE_SPOOL_')
     || name === 'JUHE_AI_SYSTEM_API_DB_SERVICE_MAX_IN_FLIGHT'
-    || /^JUHE_AI_(GATEWAY|USAGE|LOG|STATS|OPS)_WORKER_REPLICAS$/u.test(name)
 }
 
 function configured(name) {

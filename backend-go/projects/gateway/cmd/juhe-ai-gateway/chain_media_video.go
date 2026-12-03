@@ -1827,14 +1827,6 @@ func (c *gatewayChain) serveMediaJobTaskPlane(ctx context.Context, req *gatewayp
 	}
 }
 
-// apiKeyIDOfGatewayRequest 取网关 API Key id（任务面认证后可得；缺身份时空）。
-func apiKeyIDOfGatewayRequest(req *gatewaypreauth.GatewayRequest) string {
-	if req == nil || req.Runtime == nil || req.Runtime.APIKey == nil {
-		return ""
-	}
-	return req.Runtime.APIKey.ID
-}
-
 // loadMediaVideoJob 取行并做归属校验：未命中（不存在或非本人任务）统一 404
 // （归属信息不泄露；按 kind 渲染族内错误码，M3f 起长音频行用 audio_job 域）。
 // 归属键按认证 API Key（GetByIDAndAPIKey，Key 级隔离）。

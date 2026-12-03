@@ -4,14 +4,10 @@ import {
   GPT_OPENAI_V1_PROFILE_ID,
   defaultProviderProtocolProfileId,
   isAnthropicProtocolProfile,
-  isDeepSeekProviderCode,
-  isGeminiProviderCode,
   isGeminiProtocolProfile,
   isGatewaySupportedProtocolProfile,
-  isGlmProviderCode,
   isGptVendorCode,
   isOpenAIProtocolProfile,
-  isOpenAIProtocolProvider,
   isXaiProviderCode,
   normalizeProviderToken,
   preferredDefaultProvider,
@@ -51,12 +47,6 @@ describe('normalizeProviderToken', () => {
 })
 
 describe('协议判定函数', () => {
-  it('isOpenAIProtocolProvider 校验 code 与 version', () => {
-    expect(isOpenAIProtocolProvider({ protocolCode: 'OpenAI', protocolVersion: 'V1' })).toBe(true)
-    expect(isOpenAIProtocolProvider({ protocolCode: 'openai', protocolVersion: 'v1beta' })).toBe(false)
-    expect(isOpenAIProtocolProvider(undefined)).toBe(false)
-  })
-
   it('isOpenAIProtocolProfile / isAnthropicProtocolProfile / isGeminiProtocolProfile', () => {
     expect(isOpenAIProtocolProfile({ protocolCode: 'openai', protocolVersion: 'v1' })).toBe(true)
     expect(isAnthropicProtocolProfile({ protocolCode: 'anthropic', protocolVersion: 'v1' })).toBe(true)
@@ -79,9 +69,6 @@ describe('供应商 code 判定函数', () => {
     expect(isGptVendorCode(' GPT ')).toBe(true)
     expect(isGptVendorCode('gpt-x')).toBe(false)
     expect(isXaiProviderCode('XAI')).toBe(true)
-    expect(isDeepSeekProviderCode(' deepseek ')).toBe(true)
-    expect(isGlmProviderCode('GLM')).toBe(true)
-    expect(isGeminiProviderCode('Gemini')).toBe(true)
     expect(isGptVendorCode(undefined)).toBe(false)
   })
 })

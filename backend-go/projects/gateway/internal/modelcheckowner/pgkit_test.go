@@ -143,7 +143,7 @@ func newJ3BPGDatabase(t *testing.T, ddl ...string) *sql.DB {
 
 // j3bPGConfig 构造 OpenStore 的生产 postgres 配置（门控全开）。
 func j3bPGConfig(dsn string) Config {
-	return Config{Enabled: true, PostgresURL: dsn, BusinessHandoffConfirmed: true, NodeWriterStopped: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true}
+	return Config{Enabled: true, PostgresURL: dsn, BusinessHandoffConfirmed: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true}
 }
 
 // j3bNewStore 以生产 PG 臂形态直构 Store（与 &Store{db: db, schema: j3bTestSchema}

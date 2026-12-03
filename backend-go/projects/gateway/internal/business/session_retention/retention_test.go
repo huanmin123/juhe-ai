@@ -13,7 +13,7 @@ import (
 
 func TestCleanupPostgresStrictCutoffBoundedAndReplayable(t *testing.T) {
 	db := openPG(t)
-	store, err := New(db, "juhe_business", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := New(db, "juhe_business", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestCleanupOwnerGateAndInputFailClosed(t *testing.T) {
 	if _, err := store.Cleanup(context.Background(), CleanupInput{ExpiredBefore: "2021-01-01T00:00:00.000Z", Limit: 1}); !errors.Is(err, ErrOwnerGate) {
 		t.Fatalf("partial owner gate err=%v", err)
 	}
-	store, err = New(db, "juhe_business", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err = New(db, "juhe_business", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

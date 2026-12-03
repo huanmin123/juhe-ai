@@ -27,13 +27,12 @@ const minimumProductionSecretLength = 32
 //
 // jobs 专属 env：
 //   - JUHE_AI_DATA_DIR（2026-09-19 零配置决策）：数据根目录，缺省 ./data
-//     （相对进程 cwd，TrimSpace 后为空也视为未配置）。目录类派生（usage
-//     spool / overflow spool / codex-context segments / chat-assets / logs）
-//     未配置时落 <DATA_DIR>/<固定名>，显式配置始终优先；
+//     （相对进程 cwd，TrimSpace 后为空也视为未配置）。目录类派生（overflow
+//     spool / dead-letter / logs）未配置时落 <DATA_DIR>/<固定名>，显式配置始终优先；
 //   - JUHE_AI_JOBS_WORKER_ENABLED 与 JUHE_AI_JOBS_<FAMILY>_ENABLED（stats/
 //     oauth/task_runs/usage_writer/balance_detect/retention/probe）已废弃
 //     （2026-09-19 决策）：worker 调度器与全部任务族强制常开，这些变量不再
-//     被读取（总开关非 true 值仍在启动早期输出废弃告警）；usage spool 消费、
+//     被读取（启动器仅静默清除残留值，无废弃告警）；usage spool 消费、
 //     用量记录与统计预聚合/额度快照由常开的 worker 任务族承载；
 //   - JUHE_AI_JOBS_DRAIN_TIMEOUT_MS：停机排空上限（默认 10s，对齐 Node
 //     stopBackgroundJobs(10_000)）。

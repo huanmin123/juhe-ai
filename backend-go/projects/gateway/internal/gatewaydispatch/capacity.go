@@ -17,17 +17,6 @@ import (
 // and the dispatch-priority tier preservation in gatewayproxyhealth
 // (account-dispatch-priority-order migration) — both reused, not duplicated.
 
-// laneCapacityOptions carries the ordering inputs.
-type laneCapacityOptions struct {
-	concurrency      AccountConcurrencyStore
-	requestLane      gatewayproto.RequestLane
-	schedulingPolicy *gatewayruntimecacheGroupSchedulingPolicy
-	modelPriority    *gatewayrouting.GatewayAccountModelPriority
-}
-
-// gatewayruntimecacheGroupSchedulingPolicy aliases the opaque policy map.
-type gatewayruntimecacheGroupSchedulingPolicy = gatewayruntimecache.GroupSchedulingPolicy
-
 // RefreshGatewayAccountCurrentConcurrencyAsync mirrors
 // refreshGatewayAccountCurrentConcurrencyAsync.
 func RefreshGatewayAccountCurrentConcurrencyAsync(ctx context.Context, store AccountConcurrencyStore, accounts []AccountCandidate) ([]AccountCandidate, error) {
@@ -366,10 +355,3 @@ func mapValueOr(source map[string]int, key string, fallback int) int {
 }
 
 func newInt(value int) *int { return &value }
-
-func boolToInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}

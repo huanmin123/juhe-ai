@@ -239,19 +239,6 @@ func usageStatDate(now time.Time, timezone *time.Location) string {
 	return fmt.Sprintf("%04d-%02d-%02d", zoned.Year(), int(zoned.Month()), zoned.Day())
 }
 
-func usageWeekKey(now time.Time, timezone *time.Location) string {
-	zoned := now.In(timezone)
-	weekday := time.Date(zoned.Year(), zoned.Month(), zoned.Day(), 12, 0, 0, 0, time.UTC).Weekday()
-	daysSinceMonday := (int(weekday) + 6) % 7
-	weekStart := time.Date(zoned.Year(), zoned.Month(), zoned.Day(), 12, 0, 0, 0, time.UTC).AddDate(0, 0, -daysSinceMonday)
-	return fmt.Sprintf("%04d-%02d-%02d", weekStart.Year(), int(weekStart.Month()), weekStart.Day())
-}
-
-func usageMonthKey(now time.Time, timezone *time.Location) string {
-	zoned := now.In(timezone)
-	return fmt.Sprintf("%04d-%02d", zoned.Year(), int(zoned.Month()))
-}
-
 // ---- balance snapshot（account-balance.repository.ts）----
 
 type balanceSnapshotRecord struct {

@@ -64,7 +64,7 @@ func newUsageRouteEnv(t *testing.T, autoLogin string, shared ...*fixture) *usage
 	seedRoleAccount(t, f, "plainuser", "user")
 	seedRoleAccount(t, f, "owner1", "user")
 	seedRoleAccount(t, f, "grantee", "user")
-	service, err := businessauth.New(f.db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(f.db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

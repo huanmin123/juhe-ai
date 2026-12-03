@@ -39,10 +39,10 @@ const (
 
 // Upstream adapters.
 const (
-	UpstreamAdapterOpenAIAPIKey     = "openai_api_key"
-	UpstreamAdapterOpenAIMixed      = "openai_mixed"
-	UpstreamAdapterAnthropicAPIKey  = "anthropic_api_key"
-	UpstreamAdapterGeminiAPIKey     = "gemini_api_key"
+	UpstreamAdapterOpenAIAPIKey    = "openai_api_key"
+	UpstreamAdapterOpenAIMixed     = "openai_mixed"
+	UpstreamAdapterAnthropicAPIKey = "anthropic_api_key"
+	UpstreamAdapterGeminiAPIKey    = "gemini_api_key"
 )
 
 // Request client compatibility values.
@@ -430,8 +430,6 @@ func ResolveGeminiGatewayDownstreamProtocol(req *gatewaypreauth.GatewayRequest) 
 
 var (
 	geminiModelsActionPattern   = regexp.MustCompile(`^/models/[^/]+:(generatecontent|streamgeneratecontent)$`)
-	geminiStreamGeneratePattern = regexp.MustCompile(`^/models/[^/]+:streamgeneratecontent$`)
-	geminiGeneratePattern       = regexp.MustCompile(`^/models/[^/]+:generatecontent$`)
 	geminiInteractionGetPattern = regexp.MustCompile(`^/interactions/[^/]+$`)
 )
 
@@ -690,7 +688,6 @@ func hasGeminiCliUserAgent(req *gatewaypreauth.GatewayRequest) bool {
 
 var (
 	geminiCLIUserAgentPattern = regexp.MustCompile(`(?i)\bGeminiCLI(?:[-/]|$)`)
-	geminiProxyClientPattern  = regexp.MustCompile(`(?i)proxy_client=geminicli\b`)
 )
 
 func hasGeminiAuthSignal(req *gatewaypreauth.GatewayRequest) bool {

@@ -1,7 +1,7 @@
 package gatewaydispatch
 
-// w13g3 第五轮：OAuth Codex 覆盖钩子、凭据数值收窄、Anthropic 消息归一、
-// 官方 OAuth 头白名单、URL 安全策略、Key 池回退候选错误路径。
+// w13g3 第五轮：凭据数值收窄、Anthropic 消息归一、URL 安全策略、
+// Key 池回退候选错误路径。
 //（原非流式正文管道 / 绝对期限读取器测试已随 BUG-0247 项 3 的 Reader 管道族
 // 删除一并清理——生产管道在 gatewayresponse 包实现。）
 
@@ -16,48 +16,8 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// OAuth Codex 覆盖钩子 / 凭据收窄 / 消息归一 / 头白名单
+// 凭据收窄 / 消息归一
 // ---------------------------------------------------------------------------
-
-func TestW13g3CodexAccountRequestOverrideHook(t *testing.T) {
-	body := map[string]any{"model": "gpt-test"}
-	t.Run("nil hook keeps body", func(t *testing.T) {
-		if err := applyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{}); err != nil {
-			t.Fatalf("nil hook: %v", err)
-		}
-	})
-	t.Run("override error becomes account scoped", func(t *testing.T) {
-		err := applyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-			ApplyGptAccountRequestOverrides: func(map[string]any, GptAccountOverrideInput) (map[string]any, error) {
-				return nil, &GptAccountRequestOverrideError{Message: "覆盖无效"}
-			},
-		})
-		var adapterErr *OpenAIOAuthCodexAdapterError
-		if !errorsAs(err, &adapterErr) || !adapterErr.AccountScoped {
-			t.Fatalf("expected account scoped adapter error, got %v", err)
-		}
-	})
-	t.Run("hook rewrite replaces keys", func(t *testing.T) {
-		rewritten := map[string]any{"model": "gpt-test", "service_tier": "priority"}
-		if err := applyOpenAIOAuthCodexAccountRequestOverrides(body, OpenAIOAuthCodexNormalizeInput{
-			ApplyGptAccountRequestOverrides: func(map[string]any, GptAccountOverrideInput) (map[string]any, error) {
-				return rewritten, nil
-			},
-		}); err != nil {
-			t.Fatalf("hook: %v", err)
-		}
-		if body["service_tier"] != "priority" {
-			t.Fatalf("body = %#v", body)
-		}
-	})
-	t.Run("non-map parsed body fails", func(t *testing.T) {
-		_, err := NormalizeOpenAIOAuthCodexParsedBody([]any{"x"}, OpenAIOAuthCodexNormalizeInput{})
-		var adapterErr *OpenAIOAuthCodexAdapterError
-		if !errorsAs(err, &adapterErr) {
-			t.Fatalf("expected adapter error, got %v", err)
-		}
-	})
-}
 
 func TestW13g3CredentialFloatValue(t *testing.T) {
 	cases := []struct {
@@ -116,30 +76,6 @@ func TestW13g3NormalizeAnthropicMessage(t *testing.T) {
 			t.Fatalf("merged = %#v", got)
 		}
 	})
-}
-
-func TestW13g3OfficialOAuthHeaderAllowlist(t *testing.T) {
-	if !isAllowedOfficialOAuthClientHeader("Content-Type", OAuthHeaderProfileOpenAICodex) {
-		t.Fatal("common header must be allowed")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-codex-foo", OAuthHeaderProfileOpenAICodex) {
-		t.Fatal("codex prefix must be allowed")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-claude-code-bar", OAuthHeaderProfileAnthropicClaude) {
-		t.Fatal("claude prefix must be allowed")
-	}
-	if isAllowedOfficialOAuthClientHeader("x-gemini-foo", OAuthHeaderProfileOpenAICodex) {
-		t.Fatal("gemini header must not match codex profile")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-goog-api-client", OAuthHeaderProfileGeminiCLI) {
-		t.Fatal("gemini profile must allow gemini header")
-	}
-	if !isAllowedOfficialOAuthClientHeader("x-grok-client-version", OAuthHeaderProfileXAIGrok) {
-		t.Fatal("grok profile must allow grok header")
-	}
-	if isAllowedOfficialOAuthClientHeader("x-unknown", OAuthHeaderProfileGeminiCLI) {
-		t.Fatal("unknown header must be rejected")
-	}
 }
 
 func TestW13g3URLPolicyTrimAndResolution(t *testing.T) {

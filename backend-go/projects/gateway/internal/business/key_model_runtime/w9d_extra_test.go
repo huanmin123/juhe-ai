@@ -34,7 +34,7 @@ import (
 func w9dRedis(t *testing.T) (*RedisStore, *miniredis.Miniredis) {
 	t.Helper()
 	server := miniredis.RunT(t)
-	store, err := NewRedisStore("redis://"+server.Addr(), "w9d", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := NewRedisStore("redis://"+server.Addr(), "w9d", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

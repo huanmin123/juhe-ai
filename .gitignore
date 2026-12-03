@@ -12,7 +12,6 @@ release/
 logs/
 tmp/
 reports/*.json
-!reports/perf-limit-report-2026-05-17.json
 reports/profiles/
 .DS_Store
 Thumbs.db
@@ -37,8 +36,6 @@ Thumbs.db
 # Go 网关本地开发/测试运行时写出的目录（含密钥等非 SQLite 文件）
 /backend-go/projects/gateway/cmd/juhe-ai-gateway/data/
 /backend-go/projects/maintenance/cmd/juhe-ai-maintenance/data/
-/backend-go/juhe-ai-runtime-log-indexer
-/backend-go/juhe-ai-runtime-log-indexer.exe
 **/*.exe
 # Go 测试二进制与性能剖析/临时产物（2026-09-18 清理误入库的
 # backend-go/go_tests_tmp.txt、gateway/gemline.tmp、gateway/w14p_prof.out）
@@ -59,7 +56,7 @@ vendor
 /.codegraph/
 
 # docker single-server 构建产物（deploy.sh 每次全量重编译，不信任既有产物）
-backend-go/docker/single-server/build/bin/
+docker/single-server/build/
 .zcode
 .playwright-cli
 /.zcode/

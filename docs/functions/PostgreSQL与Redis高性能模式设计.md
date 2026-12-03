@@ -349,7 +349,7 @@ schema 初始化与默认 seed 由 `juhe-ai-maintenance --ensure-schema / --seed
 
 ## AI 问答聊天存储补充
 
-**[已退役 2026-10-31]** `juhe_chat` schema（AI 问答会话面，含日分区与 `JUHE_AI_CHAT_RETENTION_DAYS` 保留窗口机制）随 AI 问答退役：DDL 已从 `--ensure-schema` 移除，retention 配置解析已删；生产库现存 11 张表的清理待授权窗口执行（见待办 T88）。以下原文为历史设计记录。
+**[已退役 2026-10-31]** `juhe_chat` schema（AI 问答会话面，含日分区与 `JUHE_AI_CHAT_RETENTION_DAYS` 保留窗口机制）随 AI 问答退役：DDL 已从 `--ensure-schema` 移除，retention 配置解析已删；生产库现存 11 张表的清理待授权窗口执行（原待办 T88 编号已失效；生产清退状态见 `docs/待办与阻塞事项.md` T296）。以下原文为历史设计记录。
 AI 问答高增长正文使用同一 PostgreSQL 集群内的独立 `juhe_chat` schema，不写入 `juhe_business`：
 
 - `chat_conversations`、`chat_message_idempotency`、`chat_user_storage_windows` 为普通表。

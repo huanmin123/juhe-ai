@@ -23,13 +23,12 @@ var (
 // Business writer. Every mutating operation requires all fields to be
 // true; a partial handoff fails closed.
 type OwnerGate struct {
-	Confirmed         bool
-	SchemaReady       bool
-	NodeWriterStopped bool
+	Confirmed   bool
+	SchemaReady bool
 }
 
 func (g OwnerGate) Ready() bool {
-	return g.Confirmed && g.SchemaReady && g.NodeWriterStopped
+	return g.Confirmed && g.SchemaReady
 }
 
 // Service owns the Business account/session lifecycle in-process. It has no

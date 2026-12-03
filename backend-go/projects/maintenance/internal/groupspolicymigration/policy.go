@@ -283,16 +283,6 @@ func singleKeyPolicySoft(text string) (int, bool) {
 	return value, true
 }
 
-// rawIsEmptyObject 判定文本是合法 JSON 的空对象（仅保留给历史调用方；
-// 空对象不是合法两键策略，迁移会重写为 NULL）。
-func rawIsEmptyObject(text string) bool {
-	var decoded map[string]any
-	if err := json.Unmarshal([]byte(text), &decoded); err != nil {
-		return false
-	}
-	return len(decoded) == 0
-}
-
 // ValidateStoredPolicy 校验存储行是否为完成态形状（契约 §5.3 + revision 25：
 // 策略列只含两键（历史）或单键 defaultSoftConcurrency，或 NULL，且取值合法）。
 // postflight / upgrade Satisfied 与 Verify 共用本谓词。单键只允许

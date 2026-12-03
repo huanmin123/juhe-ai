@@ -1,6 +1,6 @@
 # 单机 Docker 部署拓扑（国内单服务器，2026-09 起，替代 K3s 混合形态的 go-only 目标形态）。
 #
-# 与 docker/compose.yml（Harbor/K3s 用）的差异：
+# 相对已删除的 K3s/Harbor 拓扑（docker/compose.yml，2026-09-26 删除）的差异：
 # - Postgres/Redis 直接作为 Compose 服务，单库 juhe_ai + 6 schema：4 个由 maintenance
 #   --ensure-schema 建（business/dataset/usage/stats；juhe_codex_context 已随
 #   2026-11-07 跨协议桥退役，由 revision 20 升级 DROP），juhe_jobs、juhe_j3b
@@ -235,10 +235,8 @@ services:
       TZ: Asia/Shanghai
       NODE_ENV: production
       JUHE_AI_INSTANCE_ID: juhe-ai-jobs
-      # 与 gateway 同目录：F1 索引器按文件 cursor 消费
-      # juhe-ai.<instanceID>.log（及升级前遗留 juhe-ai.log）与轮转文件，
-      # 保留清理也只删该目录下的 rotated 文件
-      JUHE_AI_LOG_DIR: /app/backend/logs
+      # JUHE_AI_LOG_DIR 不再注入 jobs：F1 索引器/清理器已于 2026-11-09 下架，
+      # jobs 无文件日志写侧（gateway 写侧配置见 docker/single-server/README.md）。
       # jobs 健康监听绑全接口（BUG-0226：代码默认仍是 127.0.0.1；容器网络无公网
       # 映射，不构成暴露）。原「gateway 跨容器抓取 jobs 健康段」接线已随系统指标
       # 统计功能下线删除；该端口现经上方 ports 宿主回环映射，供 infra 机

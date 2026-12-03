@@ -544,7 +544,7 @@ func TestW1CChainNormalizeGatewayEndpointModesForRuntime(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := chainNormalizeGatewayEndpointModesForRuntime(tc.value, tc.providerCode, tc.compatibility, tc.profileID, tc.protocolCode, tc.protocolVer)
+			got := chainNormalizeGatewayEndpointModesForRuntime(tc.value, tc.providerCode, tc.profileID, tc.protocolCode, tc.protocolVer)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("期望 %#v 实际 %#v", tc.want, got)
 			}
@@ -581,7 +581,7 @@ func TestW1CChainNormalizeOpenAIEndpointModesForRuntime(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := chainNormalizeOpenAIEndpointModesForRuntime(tc.value, tc.providerCode, tc.compatibility)
+			got := chainNormalizeOpenAIEndpointModesForRuntime(tc.value, tc.providerCode)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("期望 %#v 实际 %#v", tc.want, got)
 			}
@@ -610,34 +610,6 @@ func TestW1CChainFilterEndpointModes(t *testing.T) {
 // ---------------------------------------------------------------------------
 // chain_accounts_secret.go：资源行投影
 // ---------------------------------------------------------------------------
-
-func TestW1CChainResourceClientCompatibility(t *testing.T) {
-	cases := []struct {
-		name          string
-		resource      string
-		resourceValid bool
-		rowValue      string
-		rowValid      bool
-		want          string
-	}{
-		{"资源行优先", " codex_responses ", true, "openai_standard", true, "codex_responses"},
-		{"回退账户行", "", false, "openai_standard", true, "openai_standard"},
-		{"两者缺失默认", "", false, "", false, "openai_standard"},
-		{"资源空白回默认", "   ", true, "codex_responses", true, "openai_standard"},
-		{"账户行空白回默认", "", false, "  ", true, "openai_standard"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			row := &chainCandidateRow{
-				ResourceClientCompatibility: sql.NullString{String: tc.resource, Valid: tc.resourceValid},
-				ClientCompatibility:         sql.NullString{String: tc.rowValue, Valid: tc.rowValid},
-			}
-			if got := chainResourceClientCompatibility(row, "openai", "openai", "v1"); got != tc.want {
-				t.Fatalf("期望 %q 实际 %q", tc.want, got)
-			}
-		})
-	}
-}
 
 func TestW1CChainResolveProxyURL(t *testing.T) {
 	proxyURL := "socks5h://127.0.0.1:1080"

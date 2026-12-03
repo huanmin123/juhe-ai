@@ -11,7 +11,7 @@ import (
 
 func TestRedisStoreAdmissionAndFailureAreAtomic(t *testing.T) {
 	server := miniredis.RunT(t)
-	store, err := NewRedisStore("redis://"+server.Addr(), "juhe-ai:test", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := NewRedisStore("redis://"+server.Addr(), "juhe-ai:test", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestRedisStoreAdmissionAndFailureAreAtomic(t *testing.T) {
 
 func TestRedisStoreFailureIntentReleasesActualPermit(t *testing.T) {
 	server := miniredis.RunT(t)
-	store, err := NewRedisStore("redis://"+server.Addr(), "interop-test", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := NewRedisStore("redis://"+server.Addr(), "interop-test", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestRedisStoreFailsClosedBeforeOwnerHandoff(t *testing.T) {
 
 func TestRedisStoreRecoveryLeaseAndCommit(t *testing.T) {
 	server := miniredis.RunT(t)
-	store, err := NewRedisStore("redis://"+server.Addr(), "juhe-ai:test", OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, err := NewRedisStore("redis://"+server.Addr(), "juhe-ai:test", OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -18,12 +18,6 @@ func isUnicodeSpace(r rune) bool {
 	return r >= 0x2000 && r <= 0x200A
 }
 
-// timeParseRFC3339 parses the strict RFC3339 instant shape validated by
-// rfc3339InstantPattern (offset mandatory).
-func timeParseRFC3339(text string) (time.Time, error) {
-	return time.Parse(time.RFC3339Nano, text)
-}
-
 // canonicalRFC3339 mirrors Date.prototype.toISOString(): UTC with exactly
 // three fractional digits.
 func canonicalRFC3339(value time.Time) string {

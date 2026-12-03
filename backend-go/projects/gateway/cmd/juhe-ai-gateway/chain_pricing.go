@@ -95,17 +95,6 @@ func (r *chainPricingResolver) catalogRows(ctx context.Context) ([]usagepricing.
 	return rows, nil
 }
 
-// invalidate 在目录写路径失效时丢弃进程内行缓存（由调用方在需要时触发）。
-func (r *chainPricingResolver) invalidate() {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	r.rows = nil
-	r.expiresAt = time.Time{}
-	r.mu.Unlock()
-}
-
 // chainCostEstimator implements gatewayquota.CostEstimator over the unified
 // resolver.
 type chainCostEstimator struct {
@@ -427,14 +416,6 @@ func chainHasAnyCostDimension(input gatewayusagePricingCostInput) bool {
 }
 
 func chainIntToFloat(value *int) *float64 {
-	if value == nil {
-		return nil
-	}
-	out := float64(*value)
-	return &out
-}
-
-func chainInt64ToFloat(value *int64) *float64 {
 	if value == nil {
 		return nil
 	}

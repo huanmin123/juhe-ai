@@ -3,7 +3,6 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -27,10 +26,6 @@ func TestWrappedErrorSurfaceMethods(t *testing.T) {
 	aborted := &UpstreamRequestAbortedError{Message: "请求已取消"}
 	if aborted.Error() != "请求已取消" {
 		t.Fatalf("Error() = %q", aborted.Error())
-	}
-	adapter := &OpenAIOAuthCodexAdapterError{Message: "适配失败"}
-	if adapter.Error() != "适配失败" {
-		t.Fatalf("Error() = %q", adapter.Error())
 	}
 	pipeErr := &NonStreamUpstreamBodyPipeError{Message: "管道中断", OriginalError: inner}
 	if pipeErr.Error() != "管道中断" || pipeErr.Unwrap() != inner {
@@ -62,57 +57,10 @@ func TestWrappedErrorSurfaceMethods(t *testing.T) {
 	}
 }
 
-func TestAsOverrideErrorUnwrapChain(t *testing.T) {
-	wrapped := fmt.Errorf("外层: %w", &GptAccountRequestOverrideError{Message: "内层"})
-	var target *GptAccountRequestOverrideError
-	if !asOverrideError(wrapped, &target) || target.Message != "内层" {
-		t.Fatalf("wrapped 链必须解开, target = %#v", target)
-	}
-	if asOverrideError(errors.New("普通"), &target) {
-		t.Fatal("普通错误不匹配")
-	}
-	// 无 Unwrap 的自定义错误终止链。
-	if asOverrideError(fmt.Errorf("外层: %d", 1), &target) {
-		t.Fatal("无法解开的链返回 false")
-	}
-}
-
 func TestHeadersFromObjectNil(t *testing.T) {
 	output := headersFromObject(nil)
 	if output == nil || output.Get("X") != "" {
 		t.Fatalf("output = %#v", output)
-	}
-}
-
-func TestCopyOfficialOAuthClientHeadersGeminiAndXai(t *testing.T) {
-	input := http.Header{
-		"Api-Revision":          []string{"r1"},
-		"X-Goog-Api-Client":     []string{"gem-cli"},
-		"X-Grok-Client-Version": []string{"v9"},
-		"X-Xai-Token-Auth":      []string{"tok"},
-		"X-Ignored":             []string{"no"},
-	}
-	gemini := CopyOfficialOAuthClientRequestHeaders(input, OAuthHeaderProfileGeminiCLI)
-	if gemini.Get("Api-Revision") != "r1" || gemini.Get("X-Goog-Api-Client") != "gem-cli" {
-		t.Fatalf("gemini = %#v", gemini)
-	}
-	if gemini.Get("X-Ignored") != "" {
-		t.Fatal("非白名单头必须剔除")
-	}
-	xai := CopyOfficialOAuthClientRequestHeaders(input, OAuthHeaderProfileXAIGrok)
-	if xai.Get("X-Grok-Client-Version") != "v9" || xai.Get("X-Xai-Token-Auth") != "tok" {
-		t.Fatalf("xai = %#v", xai)
-	}
-	// 空值 header 剔除。
-	emptyValues := http.Header{"User-Agent": {}}
-	if got := CopyOfficialOAuthClientRequestHeaders(emptyValues, OAuthHeaderProfileOpenAICodex); len(got) != 0 {
-		t.Fatalf("empty values = %#v", got)
-	}
-	// 未知画像仅保留公共头。
-	common := http.Header{"Accept": []string{"json"}, "X-Other": []string{"x"}}
-	unknown := CopyOfficialOAuthClientRequestHeaders(common, OfficialOAuthClientHeaderProfile("mystery"))
-	if unknown.Get("Accept") != "json" || unknown.Get("X-Other") != "" {
-		t.Fatalf("unknown profile = %#v", unknown)
 	}
 }
 

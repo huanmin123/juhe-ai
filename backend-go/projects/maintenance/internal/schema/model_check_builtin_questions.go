@@ -52,10 +52,6 @@ type BuiltinModelCheckQuestion struct {
 	KeyPoints       []string
 }
 
-// builtinModelCheckQuestionCreator 是内置题的 created_by / created_scope
-// 统一占位：不是真实系统账户 id，仅标识来源为系统种子。
-const builtinModelCheckQuestionCreator = "system"
-
 var builtinModelCheckQuestions = []BuiltinModelCheckQuestion{
 	{
 		ID:              "mcq-builtin-strawberry-r",

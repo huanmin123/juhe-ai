@@ -132,8 +132,8 @@ func assertGptOverrideEnumValues(overrides GptAccountRequestOverrides) error {
 }
 
 // AssertGptAccountRequestOverrideValues 保留原函数名，语义收窄为 gpt 专属
-// 枚举断言（gatewayoauthcodex_bridge.go 原样导出，根包测试沿用）：等价于对
-// gpt 供应商调用 AssertGptAccountRequestOverrideValuesForProvider。
+// 枚举断言：等价于对 gpt 供应商调用
+// AssertGptAccountRequestOverrideValuesForProvider。
 func AssertGptAccountRequestOverrideValues(overrides GptAccountRequestOverrides) error {
 	return assertGptOverrideEnumValues(overrides)
 }
@@ -175,11 +175,10 @@ func ResolveEffectiveOverrides(overrides GptAccountRequestOverrides, capabilitie
 	return effective
 }
 
-// ApplyGptAccountRequestOverridesBody mirrors applyGptAccountRequestOverrides.
-// It is the explicit hook value assigned to
-// OpenAIOAuthCodexNormalizeInput.ApplyGptAccountRequestOverrides (composition
-// root wires it through OpenAIOAuthCodexRequestOptions since the T15
-// explicit-parameter convergence; there is no process-level fallback port).
+// ApplyGptAccountRequestOverridesBody 是 map 级覆盖应用入口：读取凭据覆盖 →
+// 供应商感知值域断言 → 能力降级解析 → wire 字段改写。api_key 合并入口
+// ApplyGptAccountRequestOverridesAndNormalizeReasoningToUpstreamBody 复用同一
+// 共享 wire 写面；本函数保留为覆盖域单测与显式调用方的 map 级形态。
 func ApplyGptAccountRequestOverridesBody(inputBody map[string]any, input GptAccountOverrideInput) (map[string]any, error) {
 	overrides, err := ReadGptAccountRequestOverrides(input.Credentials)
 	if err != nil {
@@ -208,12 +207,10 @@ func gptOverrideFamilySupportsServiceTierWire(endpointFamily string) bool {
 }
 
 // applyGptAccountRequestOverrideWireFields 把 effective 覆盖值就地写入 body
-// （共享实现：OAuth hook 路径 ApplyGptAccountRequestOverridesBody 与 api_key
-// 合并路径 ApplyGptAccountRequestOverridesAndNormalizeReasoningToUpstreamBody
-// 必须保持同一 wire 形态，避免双份漂移）。
-// endpoint family 只保留规范族名（生产调用方只传规范名：OAuth 路径在
-// ApplyOpenAIOAuthCodexAccountRequestOverrides 硬编码 responses；api_key
-// 路径经组合根 gptRequestOverrideEndpointFamily 白名单归一）。
+// （api_key 合并路径 ApplyGptAccountRequestOverridesAndNormalizeReasoningToUpstreamBody
+// 的唯一 wire 写面）。
+// endpoint family 只保留规范族名（生产调用方经组合根
+// gptRequestOverrideEndpointFamily 白名单归一）。
 // service_tier 写面按最终 endpoint family 分支（与下方 reasoning 分支同款
 // 结构）：anthropic_messages 族不写也不删（该族 wire 无 service_tier 字段，
 // 跨协议映射目标为 anthropic_messages 时覆盖不得把 priority 写进 body——

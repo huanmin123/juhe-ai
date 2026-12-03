@@ -7,7 +7,6 @@ import {
   formatDateTime,
   formatDateTimeToSeconds,
   formatInteger,
-  formatLocalTime,
   formatMillisecondsAsSeconds,
   formatNumber,
   formatRelativeDateTime,
@@ -105,19 +104,6 @@ describe('formatDateTimeToSeconds', () => {
   it('按本地时区输出 YYYY-MM-DD HH:mm:ss，不带毫秒', () => {
     const input = '2026-01-02T03:04:05.123+08:00'
     expect(formatDateTimeToSeconds(input)).toBe(localDateTimeSecondText(new Date(input)))
-  })
-})
-
-describe('formatLocalTime', () => {
-  it('非法输入返回占位符', () => {
-    expect(formatLocalTime(undefined)).toBe('-')
-    expect(formatLocalTime('bad')).toBe('-')
-  })
-
-  it('按本地时区输出 HH:mm', () => {
-    const input = '2026-01-02T23:59:05Z'
-    const date = new Date(input)
-    expect(formatLocalTime(input)).toBe(`${pad(date.getHours())}:${pad(date.getMinutes())}`)
   })
 })
 

@@ -68,9 +68,6 @@ func OpenBusinessTargetConnection(ctx context.Context, cfg Config) (*BusinessTar
 	if !cfg.Enabled || strings.TrimSpace(cfg.CredentialSecret) == "" {
 		return nil, errors.New("J3b Business source configuration is incomplete")
 	}
-	if cfg.BusinessHandoffConfirmed && !cfg.NodeWriterStopped {
-		return nil, errors.New("J3b Business owner handoff 已确认但 Node writer 未停止，必须保持关闭")
-	}
 	if strings.TrimSpace(cfg.BusinessPostgresURL) == "" {
 		return nil, errors.New("J3b Business PostgreSQL URL is required")
 	}

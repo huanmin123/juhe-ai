@@ -27,9 +27,6 @@ const (
 	configuredPolicyAvoidanceCacheTtlMs         = int64(1_000)
 	configuredPolicyAvoidanceNegativeCacheTtlMs = int64(500)
 	configuredPolicyAvoidanceCacheMaxEntries    = 5_000
-	// automaticProbeDueRetryDelayMs（JUHE_AI_GATEWAY_AUTOMATIC_PROBE_DUE_RETRY_DELAY_MS
-	// 默认 250）：避让已过期但投影未追上时的最短重试延迟。
-	distributedRecoveryProbeDueRetryDelayMs = int64(250)
 )
 
 // ConfiguredPolicyAvoidanceState mirrors ConfiguredPolicyAvoidanceState；JSON

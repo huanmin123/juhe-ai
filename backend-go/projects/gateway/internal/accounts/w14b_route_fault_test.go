@@ -55,7 +55,6 @@ func TestW14BRouteErrorRenderingArms(t *testing.T) {
 	// m11 读路由错误臂。
 	for _, path := range []string{
 		"/__aisys__/api/accounts/acc-w14b-rerr/advanced",
-		"/__aisys__/api/accounts/acc-w14b-rerr/oauth-reauthorization-context",
 		"/__aisys__/api/accounts/acc-w14b-rerr/api-key-runtime",
 		"/__aisys__/api/accounts/acc-w14b-rerr/balance/details",
 	} {

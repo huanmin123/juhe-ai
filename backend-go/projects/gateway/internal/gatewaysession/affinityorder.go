@@ -159,13 +159,6 @@ func (s *AffinityService) orderOpenAIPersonalAccountsBySessionBinding(accounts [
 	return ordered
 }
 
-// canSessionAffinityRotateWithinSameTier mirrors
-// canSessionAffinityRotateWithinSameTier.
-func canSessionAffinityRotateWithinSameTier(boundAccount gatewayruntimecache.OpenAIAccountSecret, currentAccount gatewayruntimecache.OpenAIAccountSecret, modelPriority *GatewayAccountModelPriority) bool {
-	return canSessionAffinityPromoteOver(boundAccount, currentAccount, modelPriority) &&
-		canSessionAffinityPromoteOver(currentAccount, boundAccount, modelPriority)
-}
-
 // softConcurrencyCandidate is the unified hardBusy/softBusy ordering row. It
 // deliberately carries no queue/slow-request keys: the retired high-concurrency
 // mechanisms are not part of the ordinary-group contract.

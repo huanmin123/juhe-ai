@@ -50,7 +50,7 @@ func TestT91MemoryForegroundLimitRejectsThirdConcurrent(t *testing.T) {
 // Lua 收到的 limit 参数来自 ForegroundLimit（redis.go AdmitForeground），第 3
 // 个并发准入同样 busy。
 func TestT91RedisForegroundLimitRejectsThirdConcurrent(t *testing.T) {
-	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, _ := wkRedisStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	capability := testCapability()
 	for _, attemptID := range []string{"attempt-1", "attempt-2"} {

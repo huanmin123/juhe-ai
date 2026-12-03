@@ -181,61 +181,6 @@ func (missingDbService) CleanupExpiredDeletedAccounts(context.Context) (*Expired
 	return nil, errors.New("retention db service 未初始化")
 }
 
-func (j *DataRetentionJob) cleanupInBatches(ctx context.Context, batchSize, maxBatches int, cleanupBatch func(ctx context.Context) (int64, error)) (int64, error) {
-	var total int64
-	for index := 0; index < maxBatches; index++ {
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-		deleted, err := cleanupBatch(ctx)
-		if err != nil {
-			return total, err
-		}
-		total += deleted
-		if err := yieldToEventLoop(ctx); err != nil {
-			return total, err
-		}
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-		if deleted < int64(batchSize) {
-			return total, nil
-		}
-		if err := j.sleep(ctx); err != nil {
-			return total, err
-		}
-	}
-	return total, nil
-}
-
-// cleanupRetentionInBatches mirrors cleanupRetentionInBatches: multi-counter
-// stats/metrics batches continue while the batch sum is non-zero.
-func (j *DataRetentionJob) cleanupRetentionInBatches(ctx context.Context, result *CleanupResult, maxBatches int, cleanupBatch func(ctx context.Context) (UsageStatsRetentionCounts, error)) error {
-	for index := 0; index < maxBatches; index++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		deleted, err := cleanupBatch(ctx)
-		if err != nil {
-			return err
-		}
-		result.AddUsageStats(deleted)
-		if err := yieldToEventLoop(ctx); err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if deleted.Sum() == 0 {
-			return nil
-		}
-		if err := j.sleep(ctx); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (j *DataRetentionJob) EnqueuePostgresMaintenanceJobs(ctx context.Context) error {
 	if j.ProcessRole != "worker" {
 		return nil

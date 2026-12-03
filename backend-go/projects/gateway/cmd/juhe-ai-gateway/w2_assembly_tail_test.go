@@ -118,9 +118,10 @@ package main
 //   - chain_ports.go 1761-1764/1766-1768：DispatchAuditLog 对 gatewayusage.
 //     AuditLogInput 做 Marshal→Unmarshal 往返，纯 JSON 数据结构体，恒成功。
 //     （【错误臂已于 w3 清理】；往返本身是保留 wire contract 等价的类型桥。）
-//   - chain_openaicompat.go 33-35：openaicompat.NewStore 仅 db==nil 报错，
-//     mountChainOpenAICompatFamilies 26-28 行已守卫 composed.db==nil。（w3
-//     保留：导出构造器调用点守卫。）
+//   - 【已随 B6 退役】chain_openaicompat.go 整文件（compat 派发、scope resolver、
+//     mountChainOpenAICompatFamilies）已于 2026-12-04 删除：openai-compatible
+//     files / containers / vector_stores 自 2026-11-09 裁决起不再装配，
+//     compose.go 中对应的调用点守卫一并消失。
 //   - 【已随 sqlite 存储形态退役】compose.go 283-285/324-326/352-354/367-369
 //     与 405-407/440-442：sql.Open("sqlite") / openSQLiteReadOnly 惰性建连
 //     守卫随生产 sqlite 臂删除（2026-10-24 存储形态收口），业务/聊天连接恒
@@ -136,10 +137,10 @@ package main
 //     newChainErrorPolicyEffectsBridge 唯一失败面是 accountkeystates.NewStore
 //     的空秘钥守卫（99-101 行），而 composed 秘钥已在 572 行 apikeys.NewStore
 //     通过同一非空校验。（w3 保留：同上。）
-//   - compose.go 1137-1139 之外的 1161-1163/1168-1170：mountChainOpenAICompat
-//     Families 的错误面（nil db/nil cache、NewStore nil db）在 ChainEnabled
-//     装配下恒非 nil；openChatDatabase 恒共享已成功 Acquire 的 PG 池
-//    （原 SQLite chat 路径臂随存储形态退役删除）。（w3 保留：调用点守卫。）
+//   - compose.go 1137-1139 之外的 1161-1163/1168-1170（mountChainOpenAICompat
+//     Families 调用点守卫）已随 B6 与 chain_openaicompat.go 一并删除；
+//     openChatDatabase 恒共享已成功 Acquire 的 PG 池
+//    （原 SQLite chat 路径臂随存储形态退役删除）。
 //   - 【已于 w3 清理】compose.go 1440-1442：settings.Load 对 SystemSettingKeys
 //     全键合并 schema 默认值，`!ok || raw == nil` 不可达。
 //   - 【已于 w3 清理】compose.go 1444-1454/1457-1477：settings.loadFromDatabase

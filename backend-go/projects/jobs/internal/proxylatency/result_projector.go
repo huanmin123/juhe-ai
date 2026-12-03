@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/schedulejitter"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/advisorylock"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 const defaultResultProjectionConsumer = "juhe-ai-proxy-latency-go-projector-v1"

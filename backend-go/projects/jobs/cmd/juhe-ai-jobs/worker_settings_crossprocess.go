@@ -15,8 +15,8 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 )
 
-// settingsCrossProcessState 在已缓存的 OAuth 跨进程 Redis 客户端上派生独立
-// settings 域客户端：版本键与 OAuth 锁/凭据/状态域隔离，但不额外开连接池。
+// settingsCrossProcessState 在已缓存的跨进程 Redis 客户端（历史 OAuth 域
+// 连接复用）上派生独立 settings 域客户端：版本键与其余域隔离，但不额外开连接池。
 func (a *workerAssembly) settingsCrossProcessState() (*crossprocessstate.Client, error) {
 	_, redisClient, err := a.crossProcessState()
 	if err != nil || redisClient == nil {

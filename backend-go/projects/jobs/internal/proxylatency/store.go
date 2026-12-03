@@ -36,14 +36,6 @@ var (
 	ErrInputFence      = errors.New("proxy-latency issued input fence 不匹配或已过期")
 )
 
-// executionAdmission is the only executor hand-off. Input is decoded from
-// the durable Store payload, not borrowed from the caller's slices/pointers.
-type executionAdmission struct {
-	Input      IssuedInput
-	ClaimToken string
-	Outcome    *Outcome
-}
-
 type StoreConfig struct {
 	Mode                 StoreMode
 	PostgresURL          string

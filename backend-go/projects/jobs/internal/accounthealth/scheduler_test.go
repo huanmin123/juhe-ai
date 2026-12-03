@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/schedulejitter"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 type fakeDirectInputLoader struct {

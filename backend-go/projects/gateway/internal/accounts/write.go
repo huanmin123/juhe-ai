@@ -273,20 +273,6 @@ func assertSupportedModelsRequired(models []string) error {
 	return &ValidationError{Message: "账户支持模型不能为空，请至少选择一个该 Base URL 支持的模型"}
 }
 
-// normalizedHealthCheckModel mirrors normalizedAccountHealthCheckModelInput.
-func normalizedHealthCheckModel(value string, supportedModels []string) (string, error) {
-	model := strings.TrimSpace(value)
-	if model == "" {
-		return "", &ValidationError{Message: "账户检查模型不能为空"}
-	}
-	for _, candidate := range supportedModels {
-		if candidate == model {
-			return model, nil
-		}
-	}
-	return "", &ValidationError{Message: "账户检查模型必须属于账户支持模型"}
-}
-
 // deriveConnectionHealthCheckTrio 为账户派生健康检查三件套（账户唯一连接）：
 //   - preset：账户唯一连接（resolveCreateConnection 已派生）；
 //   - model：检查模型缺省派生（自定义模型与模型映射设计 §11.5）：registry

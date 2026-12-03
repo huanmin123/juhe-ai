@@ -39,7 +39,6 @@ export default tseslint.config(
       'preserve-caught-error': 'warn',
       'no-useless-assignment': 'warn',
       '@typescript-eslint/no-empty-object-type': 'warn', // interface X extends Y {} 标记类型惯用法
-      'vue/valid-template-root': 'warn', // RuntimeAvailabilityAlert.vue 有意使用空模板
       // 单独一行读取 .value 是建立 computed 响应式依赖的既有惯用法，修正会破坏依赖收集
       '@typescript-eslint/no-unused-expressions': 'warn',
       // 字符宽度测量/控制字符清洗正则有意包含控制字符与组合字符

@@ -300,7 +300,7 @@ func main() {
 		if authErr := authenticator.CheckContract(context.Background()); authErr != nil {
 			fail(fmt.Errorf("verify J3b Gateway auth contract: %w", authErr))
 		}
-		retentionGate := sessionretention.OwnerGate{Confirmed: j3bConfig.BusinessHandoffConfirmed, SchemaReady: j3bConfig.SchemaReady, NodeWriterStopped: j3bConfig.NodeWriterStopped}
+		retentionGate := sessionretention.OwnerGate{Confirmed: j3bConfig.BusinessHandoffConfirmed, SchemaReady: j3bConfig.SchemaReady}
 		retentionStore, retentionErr := sessionretention.New(businessConnection.DB, "juhe_business", retentionGate)
 		if retentionErr != nil {
 			fail(fmt.Errorf("create J3b Gateway session retention owner: %w", retentionErr))
@@ -316,9 +316,8 @@ func main() {
 		var probeCircuit gatewaydispatch.AccountCircuitGate
 		if j3bConfig.CircuitRuntimeRedisURL != "" {
 			circuitGate := circuitcontrolplane.OwnerGate{
-				Confirmed:         j3bConfig.BusinessHandoffConfirmed,
-				SchemaReady:       j3bConfig.SchemaReady,
-				NodeWriterStopped: j3bConfig.NodeWriterStopped,
+				Confirmed:   j3bConfig.BusinessHandoffConfirmed,
+				SchemaReady: j3bConfig.SchemaReady,
 			}
 			circuitStore, circuitErr := circuitcontrolplane.New(businessConnection.DB, "juhe_business", circuitGate)
 			if circuitErr != nil {
@@ -327,7 +326,7 @@ func main() {
 			if circuitErr := circuitStore.CheckContract(context.Background()); circuitErr != nil {
 				fail(fmt.Errorf("verify J3b Gateway circuit control-plane contract: %w", circuitErr))
 			}
-			runtimeStore, runtimeErr := circuitruntime.New(circuitruntime.Config{URL: j3bConfig.CircuitRuntimeRedisURL, Namespace: j3bConfig.CircuitRuntimeRedisNamespace, Capacity: j3bConfig.CircuitRuntimeCapacity, Retention: j3bConfig.CircuitRuntimeRetention}, circuitruntime.OwnerGate{Confirmed: j3bConfig.BusinessHandoffConfirmed, SchemaReady: j3bConfig.SchemaReady, NodeWriterStopped: j3bConfig.NodeWriterStopped})
+			runtimeStore, runtimeErr := circuitruntime.New(circuitruntime.Config{URL: j3bConfig.CircuitRuntimeRedisURL, Namespace: j3bConfig.CircuitRuntimeRedisNamespace, Capacity: j3bConfig.CircuitRuntimeCapacity, Retention: j3bConfig.CircuitRuntimeRetention}, circuitruntime.OwnerGate{Confirmed: j3bConfig.BusinessHandoffConfirmed, SchemaReady: j3bConfig.SchemaReady})
 			if runtimeErr != nil {
 				fail(fmt.Errorf("create J3b Gateway circuit runtime owner: %w", runtimeErr))
 			}
@@ -339,7 +338,7 @@ func main() {
 				_ = runtimeStore.Close()
 				fail(fmt.Errorf("verify J3b Gateway circuit runtime owner fence: %w", readyErr))
 			}
-			keyModelStore, runtimeErr = keymodelruntime.NewRedisStore(j3bConfig.CircuitRuntimeRedisURL, j3bConfig.CircuitRuntimeRedisNamespace, keymodelruntime.OwnerGate{Confirmed: j3bConfig.BusinessHandoffConfirmed, SchemaReady: j3bConfig.SchemaReady, NodeWriterStopped: j3bConfig.NodeWriterStopped})
+			keyModelStore, runtimeErr = keymodelruntime.NewRedisStore(j3bConfig.CircuitRuntimeRedisURL, j3bConfig.CircuitRuntimeRedisNamespace, keymodelruntime.OwnerGate{Confirmed: j3bConfig.BusinessHandoffConfirmed, SchemaReady: j3bConfig.SchemaReady})
 			if runtimeErr != nil {
 				_ = runtimeStore.Close()
 				fail(fmt.Errorf("create J3b Gateway key-model runtime owner: %w", runtimeErr))
@@ -474,9 +473,8 @@ func main() {
 			// 显式 OwnerGate（不用无 gate 的 legacy 形式）：dev 自动登录的
 			// 账号查询与主面 system-accounts 走同一 handoff 证据链。
 			devAutoLoginAccounts, devAutoLoginErr := authsys.NewAccountStore(businessConnection.DB, modelcheckauth.Postgres, time.Now, authsys.OwnerGate{
-				Confirmed:         j3bConfig.BusinessHandoffConfirmed,
-				SchemaReady:       j3bConfig.SchemaReady,
-				NodeWriterStopped: j3bConfig.NodeWriterStopped,
+				Confirmed:   j3bConfig.BusinessHandoffConfirmed,
+				SchemaReady: j3bConfig.SchemaReady,
 			})
 			if devAutoLoginErr != nil {
 				fail(fmt.Errorf("create J3b Gateway dev auto-login account store: %w", devAutoLoginErr))

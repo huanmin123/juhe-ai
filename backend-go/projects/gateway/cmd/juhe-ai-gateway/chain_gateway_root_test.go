@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -140,39 +139,6 @@ func TestGatewayRootFormsPassRealProtocolGate(t *testing.T) {
 		})
 	}
 
-	// compat 族（files/containers/vector_stores）：链内不走协议门，过门
-	// 失败后由 chain.compat 分派器按 chainCompatFamilies 前缀服务
-	//（chain_v1.go 门的 c.compat fallback，Go 既有分层）——断言重写后
-	// 路径命中 compat 家族前缀。
-	compatForms := []struct {
-		method string
-		uri    string
-	}{
-		{http.MethodGet, "/files"},
-		{http.MethodGet, "/vector_stores/vs_123"},
-		{http.MethodGet, "/containers"},
-	}
-	for _, tc := range compatForms {
-		t.Run("gate-compat "+tc.method+" "+tc.uri, func(t *testing.T) {
-			var forwarded *http.Request
-			rec := chainSpy(func(r *http.Request) { forwarded = r })
-			gatewayRootFormV1Adapter(rec).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tc.method, tc.uri, nil))
-			if forwarded == nil {
-				t.Fatalf("未转发进链")
-			}
-			matched := false
-			for _, family := range chainCompatFamilies {
-				if forwarded.URL.Path == family || strings.HasPrefix(forwarded.URL.Path, family+"/") {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				t.Fatalf("重写后形态未命中 compat 家族：%s %s → %s", tc.method, tc.uri, forwarded.URL.Path)
-			}
-		})
-	}
-
 	// gemini 族：原样透传形态过门（gemini 谓词自剥 /v1beta；v1beta 前缀使
 	// openai/anthropic 谓词不中，还原 Node 驱动优先级语义）。
 	geminiForms := []struct {
@@ -234,8 +200,6 @@ func TestMountGatewayRootFormsDispatch(t *testing.T) {
 		{"/rerank", http.MethodPost, "/v1/rerank"},
 		{"/images/generations", http.MethodPost, "/v1/images/generations"},
 		{"/audio/transcriptions", http.MethodPost, "/v1/audio/transcriptions"},
-		{"/files", http.MethodGet, "/v1/files"},
-		{"/vector_stores/vs_123", http.MethodGet, "/v1/vector_stores/vs_123"},
 		{"/messages", http.MethodPost, "/v1/messages"},
 		{"/messages/count_tokens", http.MethodPost, "/v1/messages/count_tokens"},
 		{"/interactions/abc", http.MethodGet, "/interactions/abc"},
@@ -269,6 +233,11 @@ func TestMountGatewayRootFormsDispatch(t *testing.T) {
 		{"/some/random/path", http.MethodPost},
 		{"/completions", http.MethodPost},
 		{"/v2/responses", http.MethodPost},
+		// openai-compatible files / containers / vector_stores 本地运行时已退役
+		// （2026-11-09 裁决），根形态不再放行进链。
+		{"/files", http.MethodGet},
+		{"/containers", http.MethodGet},
+		{"/vector_stores/vs_123", http.MethodGet},
 	}
 	for _, tc := range rejected {
 		t.Run("rejected "+tc.method+" "+tc.path, func(t *testing.T) {

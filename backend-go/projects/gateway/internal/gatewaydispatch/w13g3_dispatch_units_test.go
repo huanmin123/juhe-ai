@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
@@ -287,66 +286,3 @@ func TestW13g3KeyModelCapabilityForRoute(t *testing.T) {
 // 计划 P3 等价组/结构事实退役：旧 isMappingAllowedBySupportedModels 契约测
 // 试随 helper 删除——映射目标经复合外键锁定本账户支持项，「映射产出 ∈ 支持
 // 集」已是结构事实，不再是运行时判定。
-
-
-// ---------------------------------------------------------------------------
-// OAuth Codex 请求体解析
-// ---------------------------------------------------------------------------
-
-func TestW13g3ParseCodexJsonObjectBody(t *testing.T) {
-	t.Run("non-object parsed body passes through", func(t *testing.T) {
-		req := newTestRequest(t, `{"model":"gpt-test"}`)
-		req.Body.Body = []any{"a"}
-		parsed, err := parseOpenAIOAuthCodexJsonObjectBody(req)
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		if _, ok := parsed.([]any); !ok {
-			t.Fatalf("parsed = %#v", parsed)
-		}
-	})
-	t.Run("invalid json state fails", func(t *testing.T) {
-		req := newTestRequest(t, `{"model":"gpt-test"}`)
-		req.Body.Body = nil
-		req.Body.State = &gatewaybody.BodyState{JSONParseStatus: gatewaybody.JSONParseStatusInvalidJSON}
-		parsed, err := parseOpenAIOAuthCodexJsonObjectBody(req)
-		var adapterErr *OpenAIOAuthCodexAdapterError
-		if parsed != nil || !errorsAs(err, &adapterErr) {
-			t.Fatalf("expected adapter error, got %v %#v", err, parsed)
-		}
-	})
-	t.Run("raw body invalid json fails", func(t *testing.T) {
-		req := newTestRequest(t, `{"model":"gpt-test"}`)
-		req.Body.Body = nil
-		req.Body.State = nil
-		req.Body.RawBody = []byte("not json")
-		parsed, err := parseOpenAIOAuthCodexJsonObjectBody(req)
-		var adapterErr *OpenAIOAuthCodexAdapterError
-		if parsed != nil || !errorsAs(err, &adapterErr) {
-			t.Fatalf("expected adapter error, got %v %#v", err, parsed)
-		}
-	})
-	t.Run("raw body non-object passes through", func(t *testing.T) {
-		req := newTestRequest(t, `{"model":"gpt-test"}`)
-		req.Body.Body = nil
-		req.Body.State = nil
-		req.Body.RawBody = []byte(`[1,2]`)
-		parsed, err := parseOpenAIOAuthCodexJsonObjectBody(req)
-		if err != nil {
-			t.Fatalf("parse: %v", err)
-		}
-		if _, ok := parsed.([]any); !ok {
-			t.Fatalf("parsed = %#v", parsed)
-		}
-	})
-	t.Run("empty body yields empty object", func(t *testing.T) {
-		req := newTestRequest(t, `{"model":"gpt-test"}`)
-		req.Body.Body = nil
-		req.Body.State = nil
-		req.Body.RawBody = nil
-		parsed, err := parseOpenAIOAuthCodexJsonObjectBody(req)
-		if err != nil || parsed == nil {
-			t.Fatalf("empty body = %#v err %v", parsed, err)
-		}
-	})
-}

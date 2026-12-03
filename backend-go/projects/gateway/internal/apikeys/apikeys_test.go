@@ -124,7 +124,7 @@ type testEnv struct {
 func newTestEnv(t *testing.T, wrapInvalidator ...func(CacheInvalidator) CacheInvalidator) *testEnv {
 	t.Helper()
 	db := newAPIKeysPGDatabase(t)
-	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	service, err := businessauth.New(db, modelcheckauth.Postgres, time.Now, businessauth.OwnerGate{Confirmed: true, SchemaReady: true})
 	if err != nil {
 		t.Fatal(err)
 	}

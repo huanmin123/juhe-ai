@@ -39,22 +39,6 @@ func TestWireCodexHistorySanitizerStripsCrossUpstreamItemIDs(t *testing.T) {
 	}
 }
 
-func TestWireCodexHistorySanitizerAppliesToOAuthAdapterPath(t *testing.T) {
-	withCodexHistorySanitizerWired(t)
-
-	body := map[string]any{"input": []any{
-		map[string]any{"type": "message", "role": "user", "content": []any{}, "id": "msg_grok_origin"},
-	}}
-	sanitizeOpenAIOAuthCodexHistory(body, "gpt-account")
-	item, ok := body["input"].([]any)[0].(map[string]any)
-	if !ok {
-		t.Fatalf("input = %#v", body["input"])
-	}
-	if _, hasID := item["id"]; hasID {
-		t.Fatalf("OAuth adapter path still has id: %#v", item)
-	}
-}
-
 func TestWireCodexHistorySanitizerLeavesUnknownItemTypes(t *testing.T) {
 	withCodexHistorySanitizerWired(t)
 

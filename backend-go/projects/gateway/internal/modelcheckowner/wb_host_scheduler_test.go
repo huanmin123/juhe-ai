@@ -85,7 +85,7 @@ func wbValidHostDeps() HostDependencies {
 // 且失败路径不得返回半装配的宿主。
 func TestWBOpenHostFailsClosedOnIncompleteGates(t *testing.T) {
 	readyConfig := func(dsn string) Config {
-		return Config{Enabled: true, PostgresURL: dsn, BusinessHandoffConfirmed: true, NodeWriterStopped: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true}
+		return Config{Enabled: true, PostgresURL: dsn, BusinessHandoffConfirmed: true, SchemaReady: true, HealthBoundaryReady: true, RuntimeReady: true}
 	}
 	untouchedDSN := wbSeedPG(t, true)
 	cases := []struct {

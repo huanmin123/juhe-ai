@@ -25,13 +25,12 @@ var (
 // OwnerGate is immutable handoff evidence. A partial handoff never permits a
 // cleanup write, even when the database is reachable.
 type OwnerGate struct {
-	Confirmed         bool
-	SchemaReady       bool
-	NodeWriterStopped bool
+	Confirmed   bool
+	SchemaReady bool
 }
 
 func (g OwnerGate) Ready() bool {
-	return g.Confirmed && g.SchemaReady && g.NodeWriterStopped
+	return g.Confirmed && g.SchemaReady
 }
 
 // Result is intentionally small: the Node operation returns only the number

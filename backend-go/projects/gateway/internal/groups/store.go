@@ -1443,22 +1443,6 @@ func (s *Store) lookupName(ctx context.Context, id string) *string {
 	return ptrString(names[id])
 }
 
-// ownedGroupHasAccounts mirrors ownedGroupHasAccountsAsync.
-func (s *Store) ownedGroupHasAccounts(ctx context.Context, q queryer, groupID string) (bool, error) {
-	var found int
-	err := q.QueryRowContext(ctx, s.bind(`SELECT 1 FROM `+s.table("group_accounts")+` group_accounts
-		INNER JOIN `+s.table("accounts")+` accounts ON accounts.id = group_accounts.account_id
-		WHERE group_accounts.group_id = ? AND group_accounts.enabled = 1 AND accounts.deleted_at IS NULL
-		LIMIT 1`), groupID).Scan(&found)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // Change mirrors GroupManagementPatchChange with stringified values for the
 // operation log.
 type Change struct {

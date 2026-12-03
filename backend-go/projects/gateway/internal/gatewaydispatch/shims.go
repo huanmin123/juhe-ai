@@ -6,15 +6,11 @@ import (
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayhotquality"
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
 // Shared shims and adapters for the dispatch engine.
-
-// gatewayprotoLaneType is the lane type used by the engine signatures.
-type gatewayprotoLaneType = gatewayproto.RequestLane
 
 func gatewayhotqualityEffectiveImageLaneConcurrencyLimit(concurrencyLimit int, policy *gatewayruntimecache.GroupSchedulingPolicy) int {
 	var dereferenced gatewayruntimecache.GroupSchedulingPolicy

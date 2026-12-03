@@ -145,12 +145,12 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	// prefix with the viewer pinned as owner scope.
 	k.Register("POST "+prefix+"/my-authorizations", d.RequireSelf(
 		kernel.MutationGuardMiddleware(kernel.MutationGuardOptions{
-			OperationKey: "authorizations.create",
+			OperationKey:  "authorizations.create",
 			SucceededTTL:  kernel.DedupNoRetention,
 			FailedTTL:     0,
 			ProcessingTTL: authorizationsProcessingTTL,
-			Scope:       func(*http.Request) (any, error) { return "", nil },
-			Fingerprint: func(r *http.Request) (any, error) { return createFingerprint(r, "") },
+			Scope:         func(*http.Request) (any, error) { return "", nil },
+			Fingerprint:   func(r *http.Request) (any, error) { return createFingerprint(r, "") },
 		})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			d.create(w, r)
 		})),
@@ -171,7 +171,7 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	})))
 	k.Register("POST "+prefix+"/authorizations", d.RequireAdmin(
 		kernel.MutationGuardMiddleware(kernel.MutationGuardOptions{
-			OperationKey: "authorizations.create",
+			OperationKey:  "authorizations.create",
 			SucceededTTL:  kernel.DedupNoRetention,
 			FailedTTL:     0,
 			ProcessingTTL: authorizationsProcessingTTL,
@@ -543,16 +543,6 @@ func errorsAsFail(err error, target **Fail) bool {
 		return true
 	}
 	return false
-}
-
-// writeFail 保留既有纯消息 400；带 Code 的领域错误按 {code,message} 渲染
-// （超级分组绑定守卫）。两类响应都是 400，前端可继续按 message 兜底。
-func writeFail(w http.ResponseWriter, fail *Fail) {
-	if fail.Code != "" {
-		kernel.WriteJSON(w, http.StatusBadRequest, map[string]any{"code": fail.Code, "message": fail.Message})
-		return
-	}
-	kernel.WriteBadRequest(w, fail.Message)
 }
 
 func errorsAsConflict(err error, target **Conflict) bool {

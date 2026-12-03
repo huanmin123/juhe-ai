@@ -91,7 +91,6 @@ export const menuIconMap: Record<string, Component> = {
   '/accounts/image': PictureOutlined,
   '/my-groups': ApartmentOutlined,
   '/groups': ApartmentOutlined,
-  '/system-teams': TeamOutlined,
   '/authorization-teams': TeamOutlined,
   '/my-teams': TeamOutlined,
   '/my-authorizations': SafetyCertificateOutlined,

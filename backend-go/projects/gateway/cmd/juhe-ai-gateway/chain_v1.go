@@ -29,10 +29,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
@@ -112,20 +109,6 @@ type gatewayChain struct {
 	realtimeConnections *chainRealtimeConnectionLimiter
 	// speed-first（D-114，routes.ts:542-546）的 per-request 状态在
 	// v1DispatchLoop 上；组合级字段到此为止。
-	// compat answers the openai-compatible files / vector-stores families.
-	// Deliberate Go enhancement over the archived Node server.ts order: the
-	// archived Node mounted these routers AFTER
-	// rejectUnrecognizedGatewayProtocolRequest (server.ts:490-494), so their
-	// non-protocol paths 404'd through the gate and stayed unreachable; Go
-	// mounts the family ahead of the protocol check on purpose. Nil keeps the
-	// pure protocol chain (compose tests).
-	compat *chainCompatDispatcher
-	// compatPreAuthFailureQueue 是 compat 401 认证前熔断计数的有界后台面
-	// （DD6-S5，2026-11-01）：401 写出后的计数不得同步占请求协程（Redis 黑洞
-	// 窗内协程数 ≈ RPS×3s），改单 worker + 有界 channel，超容量丢弃计数并告
-	// 警。zero value 可用（channel 首次 dispatch 惰性初始化），组合测试直接
-	// 构造 gatewayChain 字面量时无需装配。
-	compatPreAuthFailureQueue chainCompatPreAuthFailureQueue
 	// securityPolicyProtection 是 API Key 安全策略防护次数的 Redis 增量计数
 	// 面（写后缓存设计 §4.3.1）：终态消费点（FinalizationDeps 构造点）经
 	// recordSecurityPolicyProtectionOnce 以 fire-and-forget INCRBY 累加
@@ -141,38 +124,24 @@ func (c *gatewayChain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c.handleOpenAIGatewayRequest(w, r)
 }
 
+// writeChainNotFound mirrors the Node 404 JSON contract.
+func writeChainNotFound(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"message":"资源不存在"}`))
+}
+
 // handleOpenAIGatewayRequest mirrors handleOpenAIGatewayRequest (routes.ts)
 // preceded by the server.ts gateway middleware chain it replaces
 // (rejectUnrecognizedGatewayProtocolRequest -> preauth -> body pipeline).
 func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http.Request) {
-	// Protocol gate. The openai-compatible families answer ahead of the gate
-	// on purpose (see the gatewayChain.compat note): that ordering is a Go
-	// enhancement, NOT the archived Node server.ts order, where the same
-	// routers sat behind rejectUnrecognizedGatewayProtocolRequest. Every
-	// other non-protocol /v1 path keeps the Node 404 JSON contract.
+	// Protocol gate. Non-protocol /v1 paths keep the Node 404 JSON contract.
 	// E2E-FINDING #6：门面是三协议并集（Node isGatewayProtocolRequest），
 	// anthropic / gemini native 面放行进同一条分发链。
 	req := gatewaypreauth.NewGatewayRequest(r)
 	req.HTTP = r
 	if !gatewayIsProtocolRequest(req) {
-		if c.compat != nil {
-			// DD-A2：三族路由的协议门前置是可达性意图（见 gatewayChain.compat
-			// 注释），不豁免入口保护——进入 compat 前与 preauth 管道同源执行
-			// 缓存态客户端 IP 黑名单与认证前熔断两项检查。
-			if c.rejectCompatEntryBySourceGuards(w, req) {
-				return
-			}
-			// DD2-C1：compat 族 401 出口在 openaicompat 路由内部（scope
-			// resolver 解析失败 → invalid_api_key 401），经状态码捕获 writer
-			// 在响应落定后补记认证前熔断（此前该族 401 枚举零成本）。
-			tracked := gatewaypreauth.NewTrackingWriter(w)
-			c.compat.ServeHTTP(tracked, r)
-			c.recordCompatPreAuthFailure(req, tracked)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"message":"资源不存在"}`))
+		writeChainNotFound(w)
 		return
 	}
 	// 协议门只按路径族放行；向量/重排的方法与子路径在此收口（非 POST 及
@@ -1093,300 +1062,6 @@ func requestClientIP(req *gatewaypreauth.GatewayRequest) string {
 		return ip
 	}
 	return ""
-}
-
-// rejectCompatEntryBySourceGuards 是 openai-compatible 三族（files /
-// containers / vector_stores）协议门前置入口（DD-A2）的来源保护：这些族为
-// 可达性有意排在协议门之前（见 gatewayChain.compat 注释），但排序意图不豁
-// 免入口保护——这里与 preauth 管道同源执行两项检查，判定复用 preauth 服务
-// 端口本体（IPPolicy.InspectClientIPPolicy cacheOnly=true 与
-// Circuits.InspectPreAuthCircuit，检查顺序对齐 ResolveGatewayRuntimeAsync：
-// 黑名单在前、熔断在后），IP 来源与主链同源（requestClientIP：kernel XFF
-// 解析优先）；响应契约（Connection: close、Retry-After、状态码、文案与
-// Extra 字段）逐字段对齐 preauth.go 的 sendClientIPBlacklistResponse /
-// sendPreAuthCircuitResponse。审计失败文案照 preauth setGatewayAuthFailureAudit
-// 写回 GatewayRequest 字段。黑名单检查服务错误静默放行（与主链
-// rejectCachedClientIPBlacklist 同口径）；熔断检查服务错误 fail-closed（与主
-// 链 ResolveGatewayRuntimeAsync 的上抛 + handleOrchestratorError 渲染同口径，
-// DD-RC-C3）。返回 true 表示已写响应并短路。
-func (c *gatewayChain) rejectCompatEntryBySourceGuards(w http.ResponseWriter, req *gatewaypreauth.GatewayRequest) bool {
-	if c == nil || c.preauth == nil || req == nil {
-		return false
-	}
-	res := gatewaypreauth.NewTrackingWriter(w)
-	req.ClientIP = requestClientIP(req)
-	clientIP := req.ClientIP
-	ctx := context.Background()
-	if req.HTTP != nil {
-		ctx = req.HTTP.Context()
-	}
-	endpoint := gatewaypreauth.RequestEndpoint(req)
-	// ---- 客户端 IP 黑名单（同 rejectCachedClientIPBlacklist，cacheOnly=true）----
-	ipPolicyDecision, err := c.preauth.IPPolicy.InspectClientIPPolicy(ctx, clientIP, true)
-	if err == nil && ipPolicyDecision.Blocked && ipPolicyDecision.BlacklistPolicy != nil {
-		blacklistPolicy := *ipPolicyDecision.BlacklistPolicy
-		c.preauth.Observability.Logger().Warn("gateway_client_ip_blacklist_blocked", map[string]any{
-			"policyId": blacklistPolicy.ID,
-			"ipHash":   blacklistPolicy.IPHash,
-			"endpoint": endpoint,
-		}, "网关来源 IP 命中管理员封禁")
-		c.preauth.IPPolicy.RecordClientIPPolicyHit(blacklistPolicy)
-		if !res.HeadersSent() {
-			res.Header().Set("Connection", "close")
-		}
-		clientIPText := ""
-		aggregateIPKey := ""
-		if ipPolicyDecision.NormalizedIP != nil {
-			clientIPText = ipPolicyDecision.NormalizedIP.ClientIP
-			aggregateIPKey = ipPolicyDecision.NormalizedIP.AggregateIPKey
-		}
-		if clientIPText == "" {
-			clientIPText = blacklistPolicy.ClientIP
-		}
-		if aggregateIPKey == "" {
-			aggregateIPKey = blacklistPolicy.AggregateIPKey
-		}
-		ipText := chainCompatBlacklistIPMessage(clientIPText, aggregateIPKey)
-		message := ""
-		if blacklistPolicy.Reason != "" {
-			message = "当前来源" + ipText + "已被管理员封禁：" + blacklistPolicy.Reason
-		} else {
-			message = "当前来源" + ipText + "已被管理员封禁"
-		}
-		req.AuthFailureErrorMessage = message
-		req.AuthFailureErrorCode = "client_ip_blacklisted"
-		payload := gatewaypreauth.GatewayErrorPayloadOf(message, "forbidden", "client_ip_blacklisted")
-		if clientIPText != "" {
-			if payload.Error.Extra == nil {
-				payload.Error.Extra = map[string]any{}
-			}
-			payload.Error.Extra["client_ip"] = clientIPText
-		}
-		if aggregateIPKey != "" && aggregateIPKey != clientIPText {
-			if payload.Error.Extra == nil {
-				payload.Error.Extra = map[string]any{}
-			}
-			payload.Error.Extra["aggregate_ip_key"] = aggregateIPKey
-		}
-		gatewaypreauth.SendGatewayJSONError(res, http.StatusForbidden, payload, gatewaypreauth.SendGatewayErrorOptions{})
-		return true
-	}
-	// ---- 认证前熔断（同 ResolveGatewayRuntimeAsync 的 InspectPreAuthCircuit）----
-	authorization := req.Header("authorization")
-	preAuthDecision, err := c.preauth.Circuits.InspectPreAuthCircuit(ctx, gatewaypreauth.PreAuthCircuitInput{
-		ClientIP:      clientIP,
-		Authorization: c.preauth.GatewayPreAuthSource(req, authorization),
-	})
-	// DD-RC-C3：熔断服务 err（存储不可用窗口）与主链同口径 fail-closed——
-	// ResolveGatewayRuntimeAsync 对同一 err 原样上抛（preauth.go 的
-	// InspectPreAuthCircuit 臂），主链经 handleOrchestratorError 渲染（db 不可
-	// 用 503 / 其余 500 + 根因日志与 failureReason）。compat 入口复用同一渲染
-	// 出口，不新造错误契约；此前 err 静默放行使 /v1/files 三族在熔断存储故障
-	// 窗口内失去来源保护。黑名单 err 保持放行（上方 err == nil 守卫，与主链
-	// rejectCachedClientIPBlacklist 同口径）。
-	if err != nil {
-		c.handleOrchestratorError(err, req, res, nowMillis(), endpoint)
-		return true
-	}
-	if !preAuthDecision.Blocked {
-		return false
-	}
-	c.preauth.Observability.Logger().Warn("gateway_pre_auth_error_circuit_blocked", map[string]any{
-		"reason":            preAuthDecision.Reason,
-		"retryAfterSeconds": preAuthDecision.RetryAfterSeconds,
-		"failureCount":      preAuthDecision.FailureCount,
-		"endpoint":          endpoint,
-	}, "网关认证前来源保护已短路请求")
-	if preAuthDecision.RetryAfterSeconds != nil && !res.HeadersSent() {
-		res.Header().Set("Retry-After", strconv.FormatInt(*preAuthDecision.RetryAfterSeconds, 10))
-	}
-	// DD3-D3：429 熔断响应补 Connection: close——与主链
-	// sendPreAuthCircuitResponse 前的 prepareEarlyAuthFailureResponse
-	// （preauth.go:306-310）同型守卫，本函数注释声称的逐字段对齐在此补齐。
-	if !res.HeadersSent() {
-		res.Header().Set("Connection", "close")
-	}
-	message := "当前来源短时间认证失败过多，请稍后重试"
-	req.AuthFailureErrorMessage = message
-	req.AuthFailureErrorCode = "client_ip_pre_auth_circuit_open"
-	gatewaypreauth.SendGatewayJSONError(res, http.StatusTooManyRequests,
-		gatewaypreauth.GatewayErrorPayloadOf(message, "rate_limit_exceeded", "client_ip_pre_auth_circuit_open"),
-		gatewaypreauth.SendGatewayErrorOptions{})
-	return true
-}
-
-// compat 认证前熔断计数有界后台面（DD6-S5）的队列容量与单条计数 IO 兜底超
-// 时：容量吸收 401 风暴突发，超出即丢弃计数并告警（fire-and-forget 不放大进
-// 程内存、不积压请求协程）；超时自后台 worker 开始执行时计（队列等待不计入）。
-const (
-	compatPreAuthFailureQueueCapacity = 256
-	compatPreAuthFailureCountTimeout  = 3 * time.Second
-)
-
-// chainCompatFailureItem 是一条待后台执行的 compat 401 认证前熔断计数。请求
-// 派生字段（reason/clientIP/authorization/endpoint）在 handler 协程内同步提
-// 取（请求对象在 handler 返回后不可复用）；circuits 与 logger 是进程级长生
-// 命周期依赖；ctx 是 WithoutCancel 后的请求 ctx（DD5-C4：保留值链、剥离取消
-// 传播，断连不丢计数）。
-type chainCompatFailureItem struct {
-	ctx           context.Context
-	circuits      gatewaypreauth.PreAuthCircuits
-	logger        gatewaypreauth.Logger
-	clientIP      string
-	authorization string
-	reason        gatewaypreauth.PreAuthFailureReason
-	endpoint      string
-}
-
-// chainCompatPreAuthFailureQueue 是 compat 401 计数的有界后台面（DD6-S5）：
-// 单 worker 消费有界 channel，401 响应不等待计数。zero value 可用，channel
-// 在首次 dispatch 时经 sync.Once 惰性初始化。worker 与进程（网关生命周期）
-// 等长常驻；execute 的 panic 隔离保护消费循环——计数面故障若杀死 worker，
-// 队列自此只进不出、持续丢弃，是必须避免的故障形态（与 auditlog worker 池
-// 的 panic 隔离契约同型）。
-type chainCompatPreAuthFailureQueue struct {
-	once    sync.Once
-	queue   chan chainCompatFailureItem
-	dropped atomic.Int64
-}
-
-// dispatch 非阻塞入队一条计数；队列满即丢弃本次计数并计数告警（与 auditlog
-// Producer 的饱和丢弃同型：fire-and-forget 永不反压请求协程）。
-func (q *chainCompatPreAuthFailureQueue) dispatch(item chainCompatFailureItem) {
-	if item.circuits == nil {
-		return
-	}
-	q.once.Do(func() {
-		q.queue = make(chan chainCompatFailureItem, compatPreAuthFailureQueueCapacity)
-		go q.workerLoop()
-	})
-	select {
-	case q.queue <- item:
-	default:
-		dropped := q.dropped.Add(1)
-		item.logger.Warn("gateway_pre_auth_failure_count_queue_full", map[string]any{
-			"endpoint":     item.endpoint,
-			"reason":       string(item.reason),
-			"droppedTotal": dropped,
-		}, "compat 路由 401 的认证前熔断计数队列已满，丢弃本次计数（不影响已写出的 401 响应）")
-	}
-}
-
-func (q *chainCompatPreAuthFailureQueue) workerLoop() {
-	for item := range q.queue {
-		q.execute(item)
-	}
-}
-
-// execute 在后台 worker 协程执行单条计数：3s 兜底超时自此开始计（队列等待
-// 不计入）；计数失败与熔断开启都只记日志，不改写已写出的 401——后续请求由
-// rejectCompatEntryBySourceGuards 的 InspectPreAuthCircuit 短路 429（同主链
-// InspectPreAuthCircuit 口径）。
-func (q *chainCompatPreAuthFailureQueue) execute(item chainCompatFailureItem) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			item.logger.Warn("gateway_pre_auth_failure_count_panic", map[string]any{
-				"endpoint": item.endpoint,
-				"panic":    recovered,
-			}, "compat 路由 401 的认证前熔断计数 panic 已隔离")
-		}
-	}()
-	countCtx, cancel := context.WithTimeout(item.ctx, compatPreAuthFailureCountTimeout)
-	defer cancel()
-	decision, err := item.circuits.RecordPreAuthFailure(countCtx, gatewaypreauth.PreAuthFailureInput{
-		ClientIP:      item.clientIP,
-		Authorization: item.authorization,
-		Reason:        item.reason,
-	})
-	if err != nil {
-		item.logger.Warn("gateway_pre_auth_failure_record_failed", map[string]any{
-			"endpoint": item.endpoint,
-			"reason":   string(item.reason),
-			"error":    err.Error(),
-		}, "compat 路由 401 的认证前熔断计数失败（不影响已写出的 401 响应）")
-		return
-	}
-	if decision.Blocked {
-		item.logger.Warn("gateway_pre_auth_error_circuit_opened", map[string]any{
-			"reason":            decision.Reason,
-			"retryAfterSeconds": decision.RetryAfterSeconds,
-			"failureCount":      decision.FailureCount,
-			"endpoint":          item.endpoint,
-		}, "网关认证前来源保护已进入短期熔断（compat 路由 401 计入）")
-	}
-}
-
-// recordCompatPreAuthFailure 把 compat 三族（files / containers /
-// vector_stores）路由内的 401 认证失败计入认证前熔断（DD2-C1）：该族 401 出
-// 口在 openaicompat 路由内部（scope resolver 解析失败 →
-// openaicompatstorage 的 invalid_api_key 401），此前不计数使 401 枚举零成
-// 本。在 mux 响应落定后按状态码补记，与主链 recordPreAuthFailure 同型：
-// reason 按凭据形态分类（bearer 缺失 → missing_bearer_token，非空无效 →
-// invalid_api_key），Authorization 经 GatewayPreAuthSource 同源合成，来源 IP
-// 与入口守卫同源（requestClientIP：kernel XFF 解析优先）。fire-and-forget：
-// 401 已由路由写出，计数失败只记日志不阻断响应；当次记录触发熔断
-// （Blocked）也不改写已写出的 401。
-//
-// DD5-C4（2026-11-01）：计数发生在响应写出之后，不能沿用请求 ctx——客户端
-// 读到 401 立即断连会取消请求 ctx，Redis evalLua IO 随取消失败、计数仅
-// Warn，无效凭据得以系统性规避 preauth 熔断计数（主链/realtime 均在写出前
-// 计数，无此暴露）。与 token 刷新链 context.WithoutCancel 先例同口径：保留
-// ctx 值链、剥离取消传播，另加短超时兜底计数 IO；计数失败仍 Warn 不阻断。
-//
-// DD6-S5（2026-11-01）：计数不得同步占请求协程——401 写出后响应已落定（无
-// 背压），Redis 黑洞时同步计数会把每个无效凭据请求的协程占用至
-// compatPreAuthFailureCountTimeout（goroutine ≈ RPS×3s）。与主链/realtime 的
-// 语义差异（记录在案）：主链与 realtime 面在响应写出之前同步计数（计数延迟
-// 计入 4xx 响应时延、ctx 必然存活），compat 面计数发生在写出之后，改为有界
-// fire-and-forget 后台面（chainCompatPreAuthFailureQueue：单 worker + 有界
-// channel，超容量直接丢弃计数并告警），401 响应不等待计数；请求派生字段仍
-// 在 handler 协程内同步提取，只有计数 IO 移入后台。
-func (c *gatewayChain) recordCompatPreAuthFailure(req *gatewaypreauth.GatewayRequest, res *gatewaypreauth.TrackingWriter) {
-	if c == nil || c.preauth == nil || c.preauth.Circuits == nil || req == nil || res == nil {
-		return
-	}
-	if !res.HeadersSent() || res.StatusCode() != http.StatusUnauthorized {
-		return
-	}
-	reason := gatewaypreauth.PreAuthFailureInvalidAPIKey
-	if bearerTokenOf(req.HTTP) == "" {
-		reason = gatewaypreauth.PreAuthFailureMissingBearerToken
-	}
-	clientIP := req.ClientIP
-	if clientIP == "" {
-		clientIP = requestClientIP(req)
-	}
-	reqCtx := context.Background()
-	if req.HTTP != nil {
-		reqCtx = req.HTTP.Context()
-	}
-	c.compatPreAuthFailureQueue.dispatch(chainCompatFailureItem{
-		ctx:           context.WithoutCancel(reqCtx),
-		circuits:      c.preauth.Circuits,
-		logger:        c.preauth.Observability.Logger(),
-		clientIP:      clientIP,
-		authorization: c.preauth.GatewayPreAuthSource(req, req.Header("authorization")),
-		reason:        reason,
-		endpoint:      gatewaypreauth.RequestEndpoint(req),
-	})
-}
-
-// chainCompatBlacklistIPMessage mirrors gatewaypreauth 的 blacklistIPMessage
-// 拼装（私有，main 包按字面复刻以保持文案契约一致）。
-func chainCompatBlacklistIPMessage(clientIP, aggregateIPKey string) string {
-	displayIP := strings.TrimSpace(clientIP)
-	displayRange := strings.TrimSpace(aggregateIPKey)
-	if displayIP == "" && displayRange == "" {
-		return ""
-	}
-	if displayIP != "" && displayRange != "" && displayIP != displayRange {
-		return " IP " + displayIP + "（封禁范围：" + displayRange + "）"
-	}
-	value := displayIP
-	if value == "" {
-		value = displayRange
-	}
-	return " IP " + value
 }
 
 // usageRequestSnapshotOf mirrors buildUsageRequestSnapshot.

@@ -46,12 +46,6 @@ func TestWlOptionalRecordAndConfiguredValue(t *testing.T) {
 		if err != nil || record == nil {
 			t.Fatalf("对象必须返回: %v %v", record, err)
 		}
-		if hasConfiguredValue(nil) || hasConfiguredValue("") {
-			t.Fatal("nil/空串不算已配置")
-		}
-		if !hasConfiguredValue(0) {
-			t.Fatal("0 算已配置")
-		}
 	})
 }
 

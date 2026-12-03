@@ -30,9 +30,6 @@ type RetryQueue[T any] struct {
 	running int
 	stopped bool
 	drainWg sync.WaitGroup
-	nextRun *time.Timer
-	// wake 立即触发一次调度检查（enqueue 提前到期时）。
-	scheduleFn func(d time.Duration) *time.Timer
 
 	run         func(ctx context.Context, run QueueRunContext, item T) (bool, error)
 	onExhausted func(event RetryQueueEvent[T])

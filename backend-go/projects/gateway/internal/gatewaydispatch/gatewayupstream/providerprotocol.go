@@ -33,10 +33,6 @@ func IsOpenAIProtocolProfileWith(protocolCode, protocolVersion string) bool {
 		gatewayopenai.ProtocolVersion == NormalizeProviderToken(protocolVersion)
 }
 
-func isOpenAIProtocolProfile(account UpstreamHeaderAccount) bool {
-	return IsOpenAIProtocolProfileWith(account.ProtocolCode, account.ProtocolVersion)
-}
-
 // IsOpenAIProtocolProfileSecret mirrors the predicate on the full secret.
 func IsOpenAIProtocolProfileSecret(protocolCode, protocolVersion string) bool {
 	return IsOpenAIProtocolProfileWith(protocolCode, protocolVersion)

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import dayjs from 'dayjs'
 
-import { formatDateKey, formatDateLabel, formatDateShortLabel, isDateKey, isMonthKey, isRecentWindowDateDisabled, normalizeDateRangeKeys, normalizeDayjsDateRange, parseDateKey, parseDateRangeKeys, recentDateRange, todayDateRange } from './dateRange'
+import { formatDateKey, formatDateLabel, formatDateShortLabel, isDateKey, isRecentWindowDateDisabled, normalizeDateRangeKeys, normalizeDayjsDateRange, parseDateKey, parseDateRangeKeys, recentDateRange, todayDateRange } from './dateRange'
 
 // 固定“今天”为 2026-01-15，避免测试随真实时间漂移。
 const fixedNow = new Date(2026, 0, 15, 12, 30, 0)
@@ -47,20 +47,13 @@ describe('recentDateRange', () => {
   })
 })
 
-describe('isDateKey / isMonthKey', () => {
+describe('isDateKey', () => {
   it('接受 YYYY-MM-DD', () => {
     expect(isDateKey('2026-01-15')).toBe(true)
     expect(isDateKey('2026-1-5')).toBe(false)
     expect(isDateKey('2026-01')).toBe(false)
     expect(isDateKey(undefined)).toBe(false)
     expect(isDateKey('')).toBe(false)
-  })
-
-  it('接受 YYYY-MM', () => {
-    expect(isMonthKey('2026-01')).toBe(true)
-    expect(isMonthKey('2026-1')).toBe(false)
-    expect(isMonthKey('2026-01-15')).toBe(false)
-    expect(isMonthKey(undefined)).toBe(false)
   })
 })
 

@@ -11,15 +11,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaybody"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayoauthcodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 )
 
 // 准备层与协议层残余分支的单元测试：bodypreparation / accountpreparation /
-// oauthnormalizer / oauthadapter / builtintools / usageheaders / headerpolicy /
-// transport 的纯函数面。
+// builtintools / usageheaders / transport 的纯函数面。
 
 // blockingReader 阻塞直到 release 被调用（用于流式读取超时/取消分支；
 // 原 bodyreadpaths_test.go 定义，随 BUG-0247 项 3 该文件删除后随用例迁此）。
@@ -262,7 +260,7 @@ func TestWrapCodexPreparationErrorRecordsUsage(t *testing.T) {
 		t.Fatal("非 adapter 错误应透传")
 	}
 	// adapter 错误 → 统一 gateway 本地校验上上游 URL。
-	adapter := NewOpenAIOAuthCodexAdapterError("请求无效", WithCodexAdapterStatus(400))
+	adapter := &mockAdapterContractError{message: "请求无效", statusCode: 400}
 	if got := engine.wrapCodexPreparationError(context.Background(), req, usageContext, testAccounts("a-1")[0], adapter); got != adapter {
 		t.Fatal("adapter 错误应透传")
 	}
@@ -376,192 +374,6 @@ func (f *partsEchoDriver) BuildGatewayUpstreamRequestParts(ctx context.Context, 
 // historypreppolicy_test.go 的五形态取值表用例。
 
 // ---------------------------------------------------------------------------
-// oauthnormalizer.go / oauthadapter.go
-// ---------------------------------------------------------------------------
-
-func TestNormalizeOpenAIOAuthCodexRawBodyVariants(t *testing.T) {
-	input := OpenAIOAuthCodexNormalizeInput{Account: OpenAIOAuthCodexAccount{ID: "a-1"}}
-	// 非法 JSON → adapter 错误。
-	if _, err := NormalizeOpenAIOAuthCodexRawBody([]byte("nope"), input); !IsOpenAIOAuthCodexAdapterError(err) {
-		t.Fatalf("expected adapter error, got %v", err)
-	}
-	// 缺 model → 校验错误。
-	if _, err := NormalizeOpenAIOAuthCodexRawBody([]byte(`{"input":[]}`), input); err == nil || !strings.Contains(err.Error(), "model") {
-		t.Fatalf("expected model validation, got %v", err)
-	}
-	// 数组 body → 非对象错误。
-	if _, err := NormalizeOpenAIOAuthCodexRawBody([]byte(`[1]`), input); !IsOpenAIOAuthCodexAdapterError(err) {
-		t.Fatalf("expected adapter error, got %v", err)
-	}
-	// 合法请求。
-	result, err := NormalizeOpenAIOAuthCodexRawBody([]byte(`{"model":"gpt-test","input":"hi"}`), input)
-	if err != nil {
-		t.Fatalf("normalize: %v", err)
-	}
-	if result.Stream != true || result.Body == "" {
-		t.Fatalf("result = %#v", result)
-	}
-}
-
-func TestEnsureOpenAIOAuthCodexPlainJsonObject(t *testing.T) {
-	object, err := EnsureOpenAIOAuthCodexPlainJsonObject(map[string]any{"a": 1})
-	if err != nil || object["a"] != float64(1) {
-		t.Fatalf("object = %#v err = %v", object, err)
-	}
-	// 克隆语义：修改克隆不影响原对象。
-	object["a"] = 2
-	fresh, err := EnsureOpenAIOAuthCodexPlainJsonObject(map[string]any{"a": 1})
-	if err != nil || fresh["a"] != float64(1) {
-		t.Fatal("克隆必须隔离")
-	}
-	if _, err := EnsureOpenAIOAuthCodexPlainJsonObject("str"); !IsOpenAIOAuthCodexAdapterError(err) {
-		t.Fatalf("expected adapter error, got %v", err)
-	}
-}
-
-func TestSanitizeOpenAIOAuthCodexHistoryHook(t *testing.T) {
-	// nil sanitizer 保持原样。
-	body := map[string]any{"input": []any{"a"}}
-	sanitizeOpenAIOAuthCodexHistory(body, "a-1")
-	if len(body["input"].([]any)) != 1 {
-		t.Fatal("nil sanitizer 保持原样")
-	}
-	// input 非数组不处理。
-	sanitizeOpenAIOAuthCodexHistory(map[string]any{"input": "text"}, "a-1")
-	// 注入 sanitizer 后改写。
-	previous := gatewayoauthcodex.SanitizeCodexHistory
-	gatewayoauthcodex.SanitizeCodexHistory = func(items []any, options SanitizeCodexHistoryOptions) CodexHistorySanitizeResult {
-		return CodexHistorySanitizeResult{Items: []any{"x"}, Changed: true}
-	}
-	t.Cleanup(func() { gatewayoauthcodex.SanitizeCodexHistory = previous })
-	target := map[string]any{"input": []any{"a"}}
-	sanitizeOpenAIOAuthCodexHistory(target, "a-1")
-	if target["input"].([]any)[0] != "x" {
-		t.Fatalf("input = %#v", target["input"])
-	}
-}
-
-func TestNormalizeOpenAIOAuthCodexLegacyFunctions(t *testing.T) {
-	body := map[string]any{
-		"functions": []any{
-			map[string]any{"name": "f", "parameters": map[string]any{"type": "object"}, "description": "d"},
-		},
-		"function_call": "auto",
-	}
-	normalizeOpenAIOAuthCodexLegacyFunctions(body)
-	tools, ok := body["tools"].([]any)
-	if !ok || len(tools) != 1 {
-		t.Fatalf("tools = %#v", body["tools"])
-	}
-	tool := tools[0].(map[string]any)
-	if tool["type"] != "function" {
-		t.Fatalf("tool = %#v", tool)
-	}
-	if tool["function"].(map[string]any)["name"] != "f" {
-		t.Fatalf("tool function = %#v", tool["function"])
-	}
-	if body["tool_choice"] != "auto" {
-		t.Fatalf("tool_choice = %#v", body["tool_choice"])
-	}
-}
-
-func TestParseOpenAIOAuthCodexJsonObjectBodyBranches(t *testing.T) {
-	// 解析态对象直接返回。
-	parsed := newTestRequest(t, `{"model":"gpt-test"}`)
-	value, err := parseOpenAIOAuthCodexJsonObjectBody(parsed)
-	if err != nil {
-		t.Fatalf("parsed body: %v", err)
-	}
-	if value.(map[string]any)["model"] != "gpt-test" {
-		t.Fatalf("value = %#v", value)
-	}
-	// 非对象 body 原样返回。
-	nonObject := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
-	nonObject.Body = newTestRequestBody(t, `[1,2]`)
-	nonObject.Body.Body = []any{float64(1), float64(2)}
-	value, err = parseOpenAIOAuthCodexJsonObjectBody(nonObject)
-	if err != nil {
-		t.Fatalf("non object: %v", err)
-	}
-	if _, ok := value.([]any); !ok {
-		t.Fatalf("value = %#v", value)
-	}
-	// 非法原始 body → adapter 错误。
-	invalid := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
-	invalid.Body = &gatewaybody.Request{RawBody: []byte("not-json")}
-	if _, err := parseOpenAIOAuthCodexJsonObjectBody(invalid); !IsOpenAIOAuthCodexAdapterError(err) {
-		t.Fatalf("expected adapter error, got %v", err)
-	}
-	// 空 body → 空对象。
-	empty := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
-	value, err = parseOpenAIOAuthCodexJsonObjectBody(empty)
-	if err != nil {
-		t.Fatalf("empty: %v", err)
-	}
-	if len(value.(map[string]any)) != 0 {
-		t.Fatalf("value = %#v", value)
-	}
-	// 无 body 的 raw 读取。
-	if rawBodyOf(nil) != nil {
-		t.Fatal("nil 请求 raw 为 nil")
-	}
-	if gatewaypreauthJSONParseStatusInvalid() != "invalid_json" {
-		t.Fatal("parse status 常量不符")
-	}
-}
-
-func TestBuildOpenAIOAuthCodexRequestPartsVariants(t *testing.T) {
-	account := OpenAIOAuthCodexAccount{ID: "a-1", APIKey: "key-1", Credentials: map[string]any{"account_id": "acc-1"}}
-	identity := OpenAIOAuthCodexIdentity{}
-	headers := http.Header{"Content-Type": []string{"application/json"}}
-	// GET 请求：空部件。
-	getReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodGet, "/v1/responses", nil))
-	parts, err := BuildOpenAIOAuthCodexRequestParts(getReq, headers, account, identity, OpenAIOAuthCodexRequestOptions{})
-	if err != nil {
-		t.Fatalf("GET parts: %v", err)
-	}
-	if parts.Body != nil {
-		t.Fatalf("GET body = %s", parts.Body)
-	}
-	// POST 合法请求。
-	postReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses", nil))
-	postReq.Body = newTestRequestBody(t, `{"model":"gpt-test","input":"hi"}`)
-	parts, err = BuildOpenAIOAuthCodexRequestParts(postReq, headers, account, identity, OpenAIOAuthCodexRequestOptions{})
-	if err != nil {
-		t.Fatalf("POST parts: %v", err)
-	}
-	if !bytes.Contains(parts.Body, []byte("gpt-test")) {
-		t.Fatalf("body = %s", parts.Body)
-	}
-	if parts.Headers.Get("Authorization") != "Bearer key-1" {
-		t.Fatalf("authorization = %q", parts.Headers.Get("Authorization"))
-	}
-	if parts.Headers.Get("Chatgpt-Account-Id") != "acc-1" {
-		t.Fatalf("account id = %q", parts.Headers.Get("Chatgpt-Account-Id"))
-	}
-	// 非法证明头 → adapter 错误。
-	badHeaders := http.Header{"X-Oai-Attestation": []string{"bad\r\nheader"}}
-	if _, err := BuildOpenAIOAuthCodexRequestParts(postReq, badHeaders, account, identity, OpenAIOAuthCodexRequestOptions{}); !IsOpenAIOAuthCodexAdapterError(err) {
-		t.Fatalf("expected attestation error, got %v", err)
-	}
-	// compact 请求 Accept 为 JSON。
-	compactReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/v1/responses/compact", nil))
-	compactReq.Body = newTestRequestBody(t, `{"model":"gpt-test","input":"hi"}`)
-	parts, err = BuildOpenAIOAuthCodexRequestParts(compactReq, headers, account, identity, OpenAIOAuthCodexRequestOptions{})
-	if err != nil {
-		t.Fatalf("compact parts: %v", err)
-	}
-	if parts.Headers.Get("Accept") != "application/json" {
-		t.Fatalf("accept = %q", parts.Headers.Get("Accept"))
-	}
-	// 根路径不判 compact。
-	rootReq := gatewaypreauth.NewGatewayRequest(httptest.NewRequest(http.MethodPost, "/", nil))
-	if IsOpenAIOAuthCodexCompactRequest(rootReq) {
-		t.Fatal("根路径不判 compact")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // builtintools.go
 // ---------------------------------------------------------------------------
 
@@ -621,41 +433,6 @@ func TestParseIsoDateLooseForm(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// headerpolicy.go
-// ---------------------------------------------------------------------------
-
-func TestGeminiScopedHeadersAndHeadersToObject(t *testing.T) {
-	if !IsGeminiGenerateContentScopedHeaderName("X-Goog-Api-Key") {
-		t.Fatal("已知 gemini scoped 头")
-	}
-	if !IsGeminiGenerateContentScopedHeaderName("x-vertex-ai-llm-request-type") {
-		t.Fatal("前缀匹配 scoped 头")
-	}
-	if IsGeminiGenerateContentScopedHeaderName("content-type") {
-		t.Fatal("普通头不匹配")
-	}
-	headers := http.Header{
-		"X-Goog-Api-Key": []string{"secret"},
-		"Content-Type":   []string{"application/json"},
-	}
-	StripGeminiGenerateContentScopedHeaders(headers)
-	if headers.Get("X-Goog-Api-Key") != "" {
-		t.Fatal("gemini scoped 头必须剥离")
-	}
-	if headers.Get("Content-Type") != "application/json" {
-		t.Fatal("普通头保留")
-	}
-	object := HeadersToObject(http.Header{"X-Multi": []string{"a", "b"}, "X-Empty": {}})
-	if object["X-Multi"] != "a, b" {
-		t.Fatalf("object = %#v", object)
-	}
-	if _, ok := object["X-Empty"]; ok {
-		t.Fatal("空值头不输出")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // transport.go 纯函数面
 // ---------------------------------------------------------------------------
 

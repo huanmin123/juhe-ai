@@ -162,7 +162,7 @@ func w9dOpen(t *testing.T, steps []w9dStep) *Store {
 	}
 	db.SetMaxOpenConns(2)
 	t.Cleanup(func() { _ = db.Close() })
-	store, err := New(db, "", OwnerGate{true, true, true})
+	store, err := New(db, "", OwnerGate{true, true})
 	if err != nil {
 		t.Fatal(err)
 	}

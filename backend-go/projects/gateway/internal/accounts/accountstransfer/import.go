@@ -71,11 +71,11 @@ type ImportSummary struct {
 
 // ImportItem mirrors AccountImportItem.
 type ImportItem struct {
-	Index                     int     `json:"index"`
-	Ref                       *string `json:"ref,omitempty"`
-	Name                      *string `json:"name,omitempty"`
-	ProviderCode    *string `json:"providerCode,omitempty"`
-	ProtocolFamily  *string `json:"protocolFamily,omitempty"`
+	Index          int     `json:"index"`
+	Ref            *string `json:"ref,omitempty"`
+	Name           *string `json:"name,omitempty"`
+	ProviderCode   *string `json:"providerCode,omitempty"`
+	ProtocolFamily *string `json:"protocolFamily,omitempty"`
 	// ProtocolFace 是包内账户协议回显（v4）：chat 行必填且必须属于解析出的
 	// preset 声明面；五域行回显域名。
 	ProtocolFace    *string `json:"protocolFace,omitempty"`
@@ -258,12 +258,12 @@ func importProviderProfileFor(provider *ImportProvider, requestedProfileID strin
 		id: requested, providerCode: provider.code, name: requested,
 		enabled:      provider.enabled,
 		protocolCode: protocolCode, protocolVersion: protocolVersion,
-		preset:       preset,
+		preset: preset,
 	}
 }
 
 // importPresetBelongsToVendor 判定 preset 是否在 vendor 的连接组合中登记
-//（导入档案兼容路径的归属校验）。
+// （导入档案兼容路径的归属校验）。
 func importPresetBelongsToVendor(vendorCode, preset string) bool {
 	for _, combo := range contracts.AllowedConnectorCombos() {
 		if combo.Vendor == vendorCode && combo.Preset == preset {
@@ -332,18 +332,18 @@ type importProxyPlan struct {
 // NormalizedImportAccount mirrors the normalized import account row (facade
 // test literals consume the exported message plumbing).
 type NormalizedImportAccount struct {
-	index                     int
-	ref                       string
-	name                      string
-	providerCode    string
-	protocolFamily  string
+	index          int
+	ref            string
+	name           string
+	providerCode   string
+	protocolFamily string
 	// protocolFace 是 v4 账户行协议（chat 行必填，五域行由域名回填）。
 	protocolFace string
 	// protocols / testProtocol 是 2026-12-02 去供应商化批的加法字段（v4 兼容）：
 	// 通用中转账户可导入多协议集合；缺省仍按单 protocolFace 行为。
-	protocols    []string
-	testProtocol string
-	protocolCode string
+	protocols       []string
+	testProtocol    string
+	protocolCode    string
 	protocolVersion string
 	status          string
 	// connectionPreset 是账户唯一连接解析出的 registry preset；由
@@ -352,12 +352,12 @@ type NormalizedImportAccount struct {
 	connectionPreset string
 	// baseURL 是账户唯一连接的上游版本根（v3 baseUrl；旧包取
 	// connections[0].baseUrl 或凭据 base_url）。
-	baseURL string
-	credentials               accountscore.Credentials
-	groupID                   string
-	groupName                 string
-	proxyRef                  string
-	proxyProfileID            string
+	baseURL        string
+	credentials    accountscore.Credentials
+	groupID        string
+	groupName      string
+	proxyRef       string
+	proxyProfileID string
 	// proxyPoolRef / proxyPoolID 是代理池导入引用（代理池设计 §8.4）：与
 	// proxyRef/proxyProfileId 互斥；proxyPoolRef 是导出侧 "proxy-pool-<id>"
 	// 引用。解析后的池 ID 落 plan.proxyPoolID，经 Store.Create 分配租约。
@@ -2227,15 +2227,6 @@ func TextPointerOrNil(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-// anySliceOrNil mirrors the facade write.go helper: nil for empty input,
-// widened []any otherwise.
-func anySliceOrNil(values []string) any {
-	if len(values) == 0 {
-		return nil
-	}
-	return accountscore.AnySlice(values)
 }
 
 // ---- execution (account-import-executor.ts + resource/account creators) ----

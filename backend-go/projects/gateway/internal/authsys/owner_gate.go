@@ -11,14 +11,13 @@ import (
 // a mutation even when the database and all relations are reachable
 // (BUG-0169.3).
 type OwnerGate struct {
-	Confirmed         bool
-	SchemaReady       bool
-	NodeWriterStopped bool
+	Confirmed   bool
+	SchemaReady bool
 }
 
 // Ready reports whether every handoff precondition is proven.
 func (g OwnerGate) Ready() bool {
-	return g.Confirmed && g.SchemaReady && g.NodeWriterStopped
+	return g.Confirmed && g.SchemaReady
 }
 
 // ErrOwnerGate is returned by every AccountStore operation while the owner

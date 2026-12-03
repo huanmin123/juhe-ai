@@ -52,7 +52,6 @@ const (
 // server URL so the gateway's direct download points back at this instance.
 type glmVideoTask struct {
 	id        string
-	model     string
 	scenario  Scenario // behavior script, frozen at creation
 	pollCount int
 	done      bool

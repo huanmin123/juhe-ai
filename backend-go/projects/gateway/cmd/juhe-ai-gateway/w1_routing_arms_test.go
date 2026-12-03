@@ -1,8 +1,7 @@
 package main
 
 // W1 routing-arms 单元覆盖：chain_routing.go 的纯投影、请求视图、rehydrate
-// 回源与 chainRoutingCache 桥接，以及 chain_openaicompat.go 的错误构造、
-// bearer 提取和 scope resolver。真 *gatewayruntimecache.Service 复用
+// 回源与 chainRoutingCache 桥接。真 *gatewayruntimecache.Service 复用
 // chain_test.go 的 newChainFixture（sqlite 临时库 + 种子业务行）。
 
 import (
@@ -617,85 +616,6 @@ func TestW1RListFullAccountsGuards(t *testing.T) {
 	full := resolver.listFullAccounts(ctx, fixture.groupID, fixture.systemAccount, "gpt-test", "chat_completions")
 	if len(full) != 1 || full[0].ID != fixture.accountID || full[0].APIKey != "sk-upstream-account-key" {
 		t.Errorf("命中分组 = %+v, want acc_1 完整凭据", full)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// chain_openaicompat（覆盖清单 13）
-// ---------------------------------------------------------------------------
-// errChainCompat / mountChainOpenAICompatFamilies 随 2026-11-09 openai-compatible
-// files/vector-stores 本地运行时退役删除；compat dispatcher 与 scope resolver
-// 契约仍由 chain_openaicompat_fallback_test.go / dd2_c1 等测试覆盖。
-
-// TestW1RBearerTokenOf 表驱动覆盖 Authorization bearer 提取：大小写、
-// 空白容错与非 bearer 方案拒绝。
-func TestW1RBearerTokenOf(t *testing.T) {
-	cases := []struct {
-		name   string
-		header string
-		want   string
-	}{
-		{"标准 Bearer", "Bearer sk-abc", "sk-abc"},
-		{"小写 bearer", "bearer sk-abc", "sk-abc"},
-		{"大写 BEARER", "BEARER sk-abc", "sk-abc"},
-		{"值带空白被修剪", "Bearer   sk-abc  ", "sk-abc"},
-		{"头空白被修剪", " Bearer sk-abc", "sk-abc"},
-		{"空头", "", ""},
-		{"非 bearer 方案", "Token sk-abc", ""},
-		{"无空格分隔", "Bearersk-abc", ""},
-		{"仅方案", "Bearer ", ""},
-	}
-	for _, item := range cases {
-		request := httptest.NewRequest(http.MethodPost, "/v1/files", nil)
-		if item.header != "" {
-			request.Header.Set("Authorization", item.header)
-		}
-		if got := bearerTokenOf(request); got != item.want {
-			t.Errorf("%s: bearerTokenOf = %q, want %q", item.name, got, item.want)
-		}
-	}
-}
-
-// TestW1RChainCompatScopeResolver 用真 fixture Service 覆盖 scope 解析：
-// nil cache/nil 请求守卫、无凭据/非 bearer/未知 key 返回 nil、合法 key 返回
-// 网关范围。
-func TestW1RChainCompatScopeResolver(t *testing.T) {
-	fixture := newChainFixture(t)
-	resolve := chainCompatScopeResolver(fixture.cache)
-
-	if resolve(nil) != nil {
-		t.Error("nil 请求必须返回 nil scope")
-	}
-	if chainCompatScopeResolver(nil)(httptest.NewRequest(http.MethodPost, "/v1/files", nil)) != nil {
-		t.Error("nil cache 必须返回 nil scope")
-	}
-
-	noHeader := httptest.NewRequest(http.MethodPost, "/v1/files", nil)
-	if resolve(noHeader) != nil {
-		t.Error("无 Authorization 必须返回 nil scope")
-	}
-	nonBearer := httptest.NewRequest(http.MethodPost, "/v1/files", nil)
-	nonBearer.Header.Set("Authorization", "Token sk-abc")
-	if resolve(nonBearer) != nil {
-		t.Error("非 bearer 方案必须返回 nil scope")
-	}
-	unknown := httptest.NewRequest(http.MethodPost, "/v1/files", nil)
-	unknown.Header.Set("Authorization", "Bearer sk-unknown-key")
-	if resolve(unknown) != nil {
-		t.Error("未知 key 必须返回 nil scope")
-	}
-
-	valid := httptest.NewRequest(http.MethodPost, "/v1/files", nil)
-	valid.Header.Set("Authorization", "Bearer "+fixture.apiKeySecret)
-	scope := resolve(valid)
-	if scope == nil {
-		t.Fatal("合法 key 必须返回 scope")
-	}
-	if scope.SystemAccountID != fixture.systemAccount {
-		t.Errorf("SystemAccountID = %q, want %q", scope.SystemAccountID, fixture.systemAccount)
-	}
-	if scope.APIKeyID != "key_1" {
-		t.Errorf("APIKeyID = %q, want key_1", scope.APIKeyID)
 	}
 }
 

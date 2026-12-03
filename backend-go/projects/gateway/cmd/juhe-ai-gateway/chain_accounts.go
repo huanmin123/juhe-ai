@@ -181,15 +181,8 @@ type chainCandidateRow struct {
 	ConnectionDriverCode         sql.NullString
 	ResourceVendorCode           sql.NullString
 	ResourceConnectionDriverCode sql.NullString
-	// ProviderProtocolProfileID / ResourceProviderProtocolProfileID /
-	// ClientCompatibility / ResourceClientCompatibility 过渡零值字段：候选窗口
-	// 投影已随目标 schema 一次性收敛拆除 accounts.provider_protocol_profile_id /
-	// accounts.client_compatibility（设计 §9.11，fresh DDL 无列），SQL 不再赋值，
-	// 恒为零值；字段待消费方（chain_gatewaykeymodels.go
-	// resourceProviderProtocolProfileID、chain_accounts_secret.go 端点模式归一）
-	// 切片与字段移除同批退役。
-	ProviderProtocolProfileID                sql.NullString
-	ResourceProviderProtocolProfileID        sql.NullString
+	// accounts.provider_protocol_profile_id / client_compatibility（含
+	// resource_* 同名两列）已随设计 §9.11 退役，候选窗口不再投影。
 	ProtocolCode                             sql.NullString
 	ProtocolVersion                          sql.NullString
 	Name                                     string
@@ -200,7 +193,6 @@ type chainCandidateRow struct {
 	Priority                                 int
 	SuperPriorityEnabled                     int
 	FallbackEnabled                          int
-	ClientCompatibility                      sql.NullString
 	ConfigRevision                           sql.NullInt64
 	DispatchRevision                         sql.NullInt64
 	CredentialsEncrypted                     sql.NullString
@@ -244,7 +236,6 @@ type chainCandidateRow struct {
 	ResourceProxyPoolID          sql.NullString
 	ResourceConcurrencyLimit     sql.NullInt64
 	ResourceRPMLimit             sql.NullInt64
-	ResourceClientCompatibility  sql.NullString
 
 	QualityScore        *float64
 	QualityState        *string
@@ -612,12 +603,12 @@ func (s *chainAccountsSelector) assembleOpenAIAccountsForGroupResult(ctx context
 		}
 		for _, item := range batch {
 			account, err := s.openAIAccountSecretFromRow(ctx, item.row, groupAccess, item.access, chainSecretOptions{
-				proxyProfiles:      proxyProfiles,
-				proxyTargets:       proxyTargets,
-				supportedModels:    supportedModels,
-				modelMappings:      modelMappings,
-				apiKeyRuntimeState: apiKeyRuntimeStates,
-				connectionModes:    connectionModes,
+				proxyProfiles:       proxyProfiles,
+				proxyTargets:        proxyTargets,
+				supportedModels:     supportedModels,
+				modelMappings:       modelMappings,
+				apiKeyRuntimeState:  apiKeyRuntimeStates,
+				connectionModes:     connectionModes,
 				protocolConnections: protocolConnections,
 			})
 			if err != nil {

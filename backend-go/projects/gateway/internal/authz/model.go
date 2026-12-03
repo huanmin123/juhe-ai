@@ -68,18 +68,6 @@ func (s *Store) getOfferForUpdate(ctx context.Context, tx *sql.Tx, id string) (*
 	return &row, nil
 }
 
-func (s *Store) getOffer(ctx context.Context, id string) (*offerRecord, error) {
-	row, err := scanOffer(s.db.QueryRowContext(ctx, s.bind(`SELECT `+offerColumns+`
-		FROM `+s.table("resource_authorization_grants")+` g WHERE g.id = ?`), id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &row, nil
-}
-
 const sourceColumns = `s.id, COALESCE(s.grant_id, ''), s.authorization_id, s.source_type,
 	COALESCE(s.source_team_id, ''), s.status, COALESCE(s.activated_at, ''),
 	COALESCE(s.accepted_at, ''), COALESCE(s.accepted_by, ''),
@@ -229,23 +217,7 @@ func isTerminalStatus(status string) bool {
 	return status == StatusExpired || status == StatusRevoked || status == StatusDeclined
 }
 
-func isOpenOfferStatus(status string) bool {
-	switch status {
-	case StatusPending, StatusActive, StatusPaused:
-		return true
-	default:
-		return false
-	}
-}
-
 func isPersonalGrant(grant *offerRecord) bool { return grant.GranteeType == "system_account" }
-
-func grantTargetID(grant *offerRecord) string {
-	if grant.GranteeType == "team" {
-		return grant.GranteeTeamID
-	}
-	return grant.GranteeUserID
-}
 
 func (s *Store) revisionSecretOrFail() (string, error) {
 	if strings.TrimSpace(s.revisionSecret) == "" {
@@ -292,29 +264,9 @@ func nullIfEmpty(value string) any {
 	return value
 }
 
-func nowPlus(now time.Time, d time.Duration) string { return formatTime(now.Add(d)) }
-
 var errNoRestorable = &Fail{Message: "没有可恢复的本次周期来源，请重新发起授权", Code: "no_restorable_source"}
 
 func failCode(code, message string) *Fail { return &Fail{Code: code, Message: message} }
-
-func requireString(value, message string) error {
-	if strings.TrimSpace(value) == "" {
-		return failf("%s", message)
-	}
-	return nil
-}
-
-func boolInt(value bool) int {
-	if value {
-		return 1
-	}
-	return 0
-}
-
-func txExec(ctx context.Context, tx *sql.Tx, query string, args ...any) (sql.Result, error) {
-	return tx.ExecContext(ctx, query, args...)
-}
 
 func (s *Store) invalidateGovernance(ctx context.Context, reason string) {
 	s.invalidateAfterBusinessWrite(ctx, reason)

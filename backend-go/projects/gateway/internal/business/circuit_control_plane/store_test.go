@@ -21,7 +21,7 @@ func testStore(t *testing.T, gate OwnerGate) (*Store, *sql.DB) {
 }
 
 func TestOutboxProjectionFanoutIsolation(t *testing.T) {
-	s, _ := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, _ := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := s.AdvanceDispatchRevision(ctx, DispatchRevision{AccountID: "a1", AccountRuntimeKey: "a1", TransitionID: "t-j3b", NowMS: 100}); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestOutboxProjectionFanoutIsolation(t *testing.T) {
 }
 
 func TestBackfillProjectionRowsCopiesRetainedMainRows(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := s.AdvanceDispatchRevision(ctx, DispatchRevision{AccountID: "a1", AccountRuntimeKey: "a1", TransitionID: "t-backfill", NowMS: 100}); err != nil {
 		t.Fatal(err)
@@ -76,7 +76,7 @@ func TestBackfillProjectionRowsCopiesRetainedMainRows(t *testing.T) {
 }
 
 func TestBackfillSkipsDispatchedMainRows(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := s.AdvanceDispatchRevision(ctx, DispatchRevision{AccountID: "a1", AccountRuntimeKey: "a1", TransitionID: "t-dispatched", NowMS: 100}); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestOwnerGateBlocksWrites(t *testing.T) {
 }
 
 func TestListDispatchRevisionsIsOrderedAndFenced(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(`INSERT INTO ` + defaultBusinessSchema + `.accounts(id,dispatch_revision,circuit_projection_revision) VALUES ('a2',3,0),('a3',2,0)`); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestListDispatchRevisionsIsOrderedAndFenced(t *testing.T) {
 }
 
 func TestAdvanceReplayClaimAckAndRelease(t *testing.T) {
-	s, _ := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, _ := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	first, err := s.AdvanceDispatchRevision(ctx, DispatchRevision{AccountID: "a1", AccountRuntimeKey: "a1", TransitionID: "t1", NowMS: 100})
 	if err != nil || first.Status != "applied" || first.DispatchRevision != 2 {
@@ -172,7 +172,7 @@ func TestAdvanceReplayClaimAckAndRelease(t *testing.T) {
 }
 
 func TestIncidentCASAndProjection(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	incidentID := "inc-1"
 	in := IncidentMutation{Incident: Incident{CircuitScopeKey: "scope-1", AccountID: "a1", AccountRuntimeKey: "a1", ScopeKind: "account", IncidentID: &incidentID, State: "OPEN", Generation: 1, DispatchRevision: 1, TransitionID: "tr-1", ConfirmationFailuresRequired: 1, ChildIncidentIDs: []string{}, ConfirmationFailureEvidenceKeys: []string{}, CreatedAtMS: 100, UpdatedAtMS: 100}}
@@ -206,7 +206,7 @@ func TestIncidentCASAndProjection(t *testing.T) {
 // 为 0，已删行返回行内当前 revision），且终态优先于 stale_dispatch_revision，
 // 不写 incident/outbox。
 func TestIncidentCASAccountNotFoundTerminal(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(`INSERT INTO ` + defaultBusinessSchema + `.accounts(id,dispatch_revision,circuit_projection_revision,deleted_at) VALUES ('a-deleted',3,0,'2020-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestIncidentCASAccountNotFoundTerminal(t *testing.T) {
 // 已删账户的迟到 incident 不回放、不进运行态摘要，也不进入投影缺口
 // （含 retained closed 分支，围栏仍生效）。
 func TestListAccountSubqueriesFenceDeletedAccounts(t *testing.T) {
-	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(`INSERT INTO ` + defaultBusinessSchema + `.accounts(id,dispatch_revision,circuit_projection_revision,deleted_at) VALUES ('a-deleted',3,0,'2020-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestListAccountSubqueriesFenceDeletedAccounts(t *testing.T) {
 }
 
 func TestKeyModelIncidentRoundTripsAndRequiresCompleteIdentity(t *testing.T) {
-	s, _ := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	s, _ := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	incidentID := "key-model-incident"
 	fingerprint := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	clientModel, capabilityHash := "gpt-4.1", "capability-v1"
@@ -373,7 +373,7 @@ func TestPostgresSchemaIsValidatedDefaultedAndQuoted(t *testing.T) {
 }
 
 func TestCheckContractChecksCircuitColumns(t *testing.T) {
-	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if err := store.CheckContract(context.Background()); err != nil {
 		t.Fatalf("complete circuit contract failed: %v", err)
 	}
@@ -389,7 +389,7 @@ func TestCheckContractChecksCircuitColumns(t *testing.T) {
 }
 
 func TestCheckContractRequiresKeyModelCapabilityIndex(t *testing.T) {
-	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(`DROP INDEX ` + defaultBusinessSchema + `.idx_account_circuit_incidents_key_model_capability`); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestCheckContractRejectsMalformedSameNameCapabilityIndex(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+			store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 			if _, err := db.Exec(`DROP INDEX ` + defaultBusinessSchema + `.idx_account_circuit_incidents_key_model_capability`); err != nil {
 				t.Fatal(err)
 			}
@@ -456,7 +456,7 @@ func containsString(values []string, wanted string) bool {
 }
 
 func TestNilIncidentSlicesPersistAsEmptyArrays(t *testing.T) {
-	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	id := "nil-slices"
 	result, err := store.CompareAndSetIncident(context.Background(), IncidentMutation{Incident: Incident{
 		CircuitScopeKey: "scope-nil", AccountID: "a1", AccountRuntimeKey: "a1", ScopeKind: "account",
@@ -483,7 +483,7 @@ func TestNilIncidentSlicesPersistAsEmptyArrays(t *testing.T) {
 }
 
 func TestCircuitInputBoundsAndZeroTime(t *testing.T) {
-	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	ctx := context.Background()
 	if _, err := store.AdvanceDispatchRevision(ctx, DispatchRevision{AccountID: "a1", AccountRuntimeKey: "a1", TransitionID: "zero-time", NowMS: 0}); err != nil {
 		t.Fatal(err)
@@ -615,7 +615,7 @@ func TestIncidentTextInputsAreTrimmedLikeNode(t *testing.T) {
 }
 
 func TestIncidentScopeCannotChangeAccount(t *testing.T) {
-	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true, NodeWriterStopped: true})
+	store, db := testStore(t, OwnerGate{Confirmed: true, SchemaReady: true})
 	if _, err := db.Exec(`INSERT INTO ` + defaultBusinessSchema + `.accounts(id,dispatch_revision,circuit_projection_revision) VALUES ('a2',1,0)`); err != nil {
 		t.Fatal(err)
 	}

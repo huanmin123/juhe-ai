@@ -24,11 +24,6 @@ func canonicalizeRfc3339Instant(value string) (string, bool) {
 	return timefmt.CanonicalizeRFC3339Instant(value)
 }
 
-// formatRFC3339Millis renders an instant like Node's Date#toISOString.
-func formatRFC3339Millis(t time.Time) string {
-	return timefmt.FormatRFC3339Millis(t)
-}
-
 // requiredRfc3339Instant mirrors requiredRfc3339Instant.
 func requiredRfc3339Instant(value string, label string) (string, error) {
 	return timefmt.RequiredRFC3339Instant(value, label)

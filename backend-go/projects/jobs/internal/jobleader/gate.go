@@ -81,8 +81,6 @@ type Gate struct {
 
 	leader     atomic.Bool
 	leaseUntil atomic.Int64
-
-	releaseMu sync.Mutex
 }
 
 // New validates options and builds a gate. OwnerID must be unique per process

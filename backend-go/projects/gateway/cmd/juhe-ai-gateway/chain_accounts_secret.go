@@ -54,13 +54,13 @@ type chainSecretOptions struct {
 	// 投影同口径）的 account_endpoint_modes 实际集合，按模型事实主体 ID 分桶
 	//（loadConnectionEndpointModesByAccountIds）。老数据未配 mode 时该桶缺失
 	// 或为空，端点模式投影回落既有 vendor 默认分支（兼容分支）。
-	connectionModes    map[string][]string
+	connectionModes map[string][]string
 	// protocolConnections 是通用中转账户全部启用连接事实（按模型事实主体 ID
 	// 分桶，key = 协议族），供派发面按入站请求协议族覆写协议/URL/modes。
 	protocolConnections map[string]map[string]gatewayruntimecache.AccountProtocolConnection
-	supportedModels    map[string]chainSupportedModelSet
-	modelMappings      map[string][]gatewayruntimecache.AccountModelMapping
-	apiKeyRuntimeState map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState
+	supportedModels     map[string]chainSupportedModelSet
+	modelMappings       map[string][]gatewayruntimecache.AccountModelMapping
+	apiKeyRuntimeState  map[string][]gatewayruntimecache.AccountAPIKeyRuntimeSelectionState
 }
 
 // openAIAccountSecretFromRow mirrors openAIAccountSecretFromRow: nil without
@@ -201,19 +201,17 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	connectionDriverCode := row.resourceConnectionDriverCode()
 	protocolCode := row.resourceProtocolCode()
 	protocolVersion := row.resourceProtocolVersion()
-	clientCompatibility := chainResourceClientCompatibility(row, vendorCode, protocolCode, protocolVersion)
-	providerProtocolProfileID := row.ProviderProtocolProfileID.String
-	if row.ResourceProviderProtocolProfileID.Valid && row.ResourceProviderProtocolProfileID.String != "" {
-		providerProtocolProfileID = row.ResourceProviderProtocolProfileID.String
-	}
+	// accounts.client_compatibility 列已退役（设计 §9.11）：账户侧兼容性固定
+	// 取默认标准档；请求级兼容画像由 API Key 的 requestClientCompatibility
+	// 单独承载。
+	clientCompatibility := "openai_standard"
 	// 目标 schema 起 accounts.provider_protocol_profile_id 列已退役（设计
-	// §9.11），候选行上述过渡字段恒为零值；协议档案身份由唯一连接 preset
-	// 经 registry 派生（`PresetProfileID`）。Kimi Anthropic 面的 Bearer
-	// 认证、缓存计价覆盖与 Anthropic mode 收窄都以该值为判据，不能留空。
-	if providerProtocolProfileID == "" {
-		if profileID, ok := contracts.PresetProfileID(strings.TrimSpace(row.ConnectionPresetCode.String)); ok {
-			providerProtocolProfileID = profileID
-		}
+	// §9.11）；协议档案身份由唯一连接 preset 经 registry 派生
+	// （`PresetProfileID`）。Kimi Anthropic 面的 Bearer 认证、缓存计价覆盖与
+	// Anthropic mode 收窄都以该值为判据，不能留空。
+	providerProtocolProfileID := ""
+	if profileID, ok := contracts.PresetProfileID(strings.TrimSpace(row.ConnectionPresetCode.String)); ok {
+		providerProtocolProfileID = profileID
 	}
 	// 端点模式事实源（B4 第一批，设计 §2.1「所有模型/健康检查/媒体请求只读取
 	// 选定 account_connections.base_url 和 account_endpoint_modes」）：连接行
@@ -227,7 +225,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	capabilityDomain := chainAccountCapabilityDomain(row.CapabilityDomain.String)
 	supportedEndpointModes := options.connectionModes[resourceAccountID]
 	if len(supportedEndpointModes) == 0 {
-		supportedEndpointModes = chainNormalizeGatewayEndpointModesForRuntime(anyToAnyList(credentials["supported_endpoint_modes"]), vendorCode, clientCompatibility, providerProtocolProfileID, protocolCode, protocolVersion)
+		supportedEndpointModes = chainNormalizeGatewayEndpointModesForRuntime(anyToAnyList(credentials["supported_endpoint_modes"]), vendorCode, providerProtocolProfileID, protocolCode, protocolVersion)
 	}
 	if capabilityDomain != capabilitydomain.DomainChat {
 		supportedEndpointModes = nil
@@ -502,7 +500,6 @@ var (
 	// rerank_json，会把 qwen 显式声明的重排能力静默滤掉。
 	chainQwenEndpointModeValues  = []string{"chat_json", "chat_sse", "video_create", "video_get", "video_content", "video_cancel", "audio_job_create", "audio_job_get", "audio_job_content", "audio_job_cancel", "embeddings_json", "rerank_json"}
 	chainOpenAIChatEndpointModes = []string{"chat_json", "chat_sse"}
-	chainOpenAIResponsesModes    = []string{"responses_json", "responses_sse"}
 	// chainOpenAIDefaultEndpointModes mirrors
 	// accountscore.OpenAIDefaultEndpointModes: the runtime fallback defaults
 	// stay the four chat/responses modes — images_json is opt-in only.
@@ -525,7 +522,7 @@ var (
 // normalizeGatewayEndpointModesForRuntime (openai / anthropic / gemini
 // profile branches)。vendorCode 承载账户连接身份（§8）；hybrid 分支随通用
 // 连接器退场删除。
-func chainNormalizeGatewayEndpointModesForRuntime(value []any, vendorCode, clientCompatibility, providerProtocolProfileID, protocolCode, protocolVersion string) []string {
+func chainNormalizeGatewayEndpointModesForRuntime(value []any, vendorCode, providerProtocolProfileID, protocolCode, protocolVersion string) []string {
 	if chainIsAnthropicProtocolProfile(protocolCode, protocolVersion) {
 		defaults := chainAnthropicEndpointModes
 		// Kimi Anthropic 兼容面同样收窄为 messages 两模式（无 token counting）。
@@ -539,14 +536,14 @@ func chainNormalizeGatewayEndpointModesForRuntime(value []any, vendorCode, clien
 	if chainIsGeminiProtocolProfile(protocolCode, protocolVersion) {
 		return chainFilterEndpointModes(value, chainGeminiDefaultModes)
 	}
-	return chainNormalizeOpenAIEndpointModesForRuntime(value, vendorCode, clientCompatibility)
+	return chainNormalizeOpenAIEndpointModesForRuntime(value, vendorCode)
 }
 
 // chainNormalizeOpenAIEndpointModesForRuntime mirrors
 // normalizeOpenAIEndpointModesForRuntime + defaultOpenAIEndpointModes. The
 // fallback defaults stay the four chat/responses modes (images_json is
 // opt-in); an explicit credential list passes through the widened filter.
-func chainNormalizeOpenAIEndpointModesForRuntime(value []any, vendorCode, clientCompatibility string) []string {
+func chainNormalizeOpenAIEndpointModesForRuntime(value []any, vendorCode string) []string {
 	allowed := chainOpenAIEndpointModeValues
 	if chainNormalizeProviderToken(vendorCode) == "qwen" {
 		allowed = chainQwenEndpointModeValues
@@ -564,9 +561,6 @@ func chainNormalizeOpenAIEndpointModesForRuntime(value []any, vendorCode, client
 		// opt-in，不在缺省集）；无 mode 事实的 legacy 行不得回落到含
 		// responses 的 OpenAI 缺省集。
 		return append([]string{}, chainOpenAIChatEndpointModes...)
-	}
-	if clientCompatibility == "codex_responses" {
-		return append([]string{}, chainOpenAIDefaultEndpointModes...)
 	}
 	return append([]string{}, chainOpenAIDefaultEndpointModes...)
 }
@@ -598,23 +592,6 @@ func chainIsAnthropicProtocolProfile(protocolCode, protocolVersion string) bool 
 
 func chainIsGeminiProtocolProfile(protocolCode, protocolVersion string) bool {
 	return chainNormalizeProviderToken(protocolCode) == "gemini" && chainNormalizeProviderToken(protocolVersion) == "v1beta"
-}
-
-// chainResourceClientCompatibility mirrors openAIAccountResourceClientCompatibility:
-// the resource row wins, the normalized projection keeps 'openai_standard'
-// as the compatibility default.
-func chainResourceClientCompatibility(row *chainCandidateRow, vendorCode, protocolCode, protocolVersion string) string {
-	value := ""
-	if row.ResourceClientCompatibility.Valid {
-		value = row.ResourceClientCompatibility.String
-	} else if row.ClientCompatibility.Valid {
-		value = row.ClientCompatibility.String
-	}
-	trimmed := strings.TrimSpace(value)
-	if trimmed != "" {
-		return trimmed
-	}
-	return "openai_standard"
 }
 
 // chainResolveProxyURL mirrors resolveOpenAIAccountProxyUrl.
@@ -693,13 +670,6 @@ func chainOptionalRFC3339Raw(value *string, label string) (*string, error) {
 		return nil, fmt.Errorf("%s必须是带 Z 或数值 offset 的 RFC3339 时间", label)
 	}
 	return value, nil
-}
-
-func anyStringPtr(value any) *string {
-	if text, ok := value.(string); ok {
-		return &text
-	}
-	return nil
 }
 
 func anyToAnyList(value any) []any {

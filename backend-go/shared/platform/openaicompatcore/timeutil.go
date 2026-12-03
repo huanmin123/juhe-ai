@@ -4,51 +4,17 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"regexp"
 	"strconv"
-	"strings"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 )
 
-// rfc3339InstantPattern mirrors shared/rfc3339.ts: offset is mandatory and
-// bare datetimes never fall back to the local timezone.
-var rfc3339InstantPattern = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$`)
-
-func daysInMonth(year, month int) int {
-	// Node: new Date(Date.UTC(year, month, 0)).getUTCDate() (month is 1-based here).
-	return time.Date(year, time.Month(month+1), 0, 0, 0, 0, 0, time.UTC).Day()
-}
-
 // ParseRFC3339Instant mirrors parseRfc3339Instant: strict field validation
-// plus the Z / numeric-offset requirement.
+// plus the Z / numeric-offset requirement. 实现收敛到 shared/platform/timefmt
+// （毫秒截断语义与 Node Date.parse 对齐）。
 func ParseRFC3339Instant(value string) (time.Time, bool) {
-	match := rfc3339InstantPattern.FindStringSubmatch(strings.TrimSpace(value))
-	if match == nil {
-		return time.Time{}, false
-	}
-	atoi := func(text string) int {
-		number, _ := strconv.Atoi(text)
-		return number
-	}
-	year, month, day := atoi(match[1]), atoi(match[2]), atoi(match[3])
-	hour, minute, second := atoi(match[4]), atoi(match[5]), atoi(match[6])
-	offset := match[8]
-	if month < 1 || month > 12 ||
-		day < 1 || day > daysInMonth(year, month) ||
-		hour > 23 || minute > 59 || second > 59 ||
-		(offset != "Z" && (atoi(offset[1:3]) > 23 || atoi(offset[4:6]) > 59)) {
-		return time.Time{}, false
-	}
-	location := time.FixedZone("", 0)
-	if offset != "Z" {
-		sign := 1
-		if offset[0] == '-' {
-			sign = -1
-		}
-		location = time.FixedZone("", sign*(atoi(offset[1:3])*3600+atoi(offset[4:6])*60))
-	}
-	parsed := time.Date(year, time.Month(month), day, hour, minute, second, 0, location)
-	return parsed, true
+	return timefmt.ParseRFC3339Instant(value)
 }
 
 // RFC3339InstantMilliseconds mirrors rfc3339InstantMilliseconds.

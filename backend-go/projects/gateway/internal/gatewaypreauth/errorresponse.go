@@ -113,7 +113,7 @@ func (s *Service) HandleGatewayRequestKnownErrorResponse(input KnownErrorRespons
 		return true
 	}
 
-	if validation, ok := asValidationOrCodexAdapterError(err); ok {
+	if validation, ok := asValidationError(err); ok {
 		statusCode := validation.StatusCode
 		responsePayload := GatewayErrorPayloadOf(validation.Message, validation.Type, validation.Code)
 		protocol := s.clientErrorProtocolOrOpenAI(req)
@@ -136,40 +136,14 @@ func (s *Service) HandleGatewayRequestKnownErrorResponse(input KnownErrorRespons
 	return false
 }
 
-// CodexAdapterValidationError mirrors the consumed shape of
-// OpenAIOAuthCodexAdapterError (G15 adapter): the fields the error renderer
-// reads. The concrete adapter error implements CodexAdapterErrorMarker.
-type CodexAdapterValidationError struct {
-	Message    string
-	Code       string
-	StatusCode int
-	Type       string
-}
-
-// CodexAdapterErrorMarker marks the codex OAuth adapter error type.
-type CodexAdapterErrorMarker interface {
-	error
-	CodexAdapterError() *CodexAdapterValidationError
-}
-
-func asValidationOrCodexAdapterError(err error) (*CodexAdapterValidationError, bool) {
+// asValidationError 提取可渲染的请求校验错误（账户请求校验失败等）。
+func asValidationError(err error) (*GatewayRequestValidationError, bool) {
 	if err == nil {
 		return nil, false
 	}
-	var adapter CodexAdapterErrorMarker
-	if errors.As(err, &adapter) {
-		if payload := adapter.CodexAdapterError(); payload != nil {
-			return payload, true
-		}
-	}
 	var validation *GatewayRequestValidationError
 	if errors.As(err, &validation) {
-		return &CodexAdapterValidationError{
-			Message:    validation.Message,
-			Code:       validation.Code,
-			StatusCode: validation.StatusCode,
-			Type:       validation.Type,
-		}, true
+		return validation, true
 	}
 	return nil, false
 }

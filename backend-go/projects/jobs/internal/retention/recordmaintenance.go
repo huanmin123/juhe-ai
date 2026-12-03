@@ -307,10 +307,6 @@ func (r *RecordMaintenanceRunner) nonBusinessData() NonBusinessDataCleaner {
 	return r.Executor.NonBusinessData
 }
 
-func (r *RecordMaintenanceRunner) statsWriter() StatsWriter {
-	return r.Executor.StatsWriter
-}
-
 func (r *RecordMaintenanceRunner) logger() *slog.Logger {
 	if r.Logger != nil {
 		return r.Logger

@@ -182,16 +182,6 @@ func emptyTarget(usernameInput string) PublicTarget {
 	return PublicTarget{Username: username, DisplayName: username, SystemAccountID: ""}
 }
 
-// emptyGroupTarget mirrors targetFromInput.
-func emptyGroupTarget(usernameInput, groupNameInput string) PublicGroupTarget {
-	username := normalizedText(usernameInput)
-	groupName := normalizedText(groupNameInput)
-	return PublicGroupTarget{
-		PublicTarget: PublicTarget{Username: username, DisplayName: username},
-		GroupName:    groupName,
-	}
-}
-
 // sanitizeGroup mirrors sanitizeGroup over a groups.Detail.
 func sanitizeGroup(detail *groups.Detail) PublicGroupSummary {
 	return PublicGroupSummary{

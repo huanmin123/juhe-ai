@@ -31,7 +31,7 @@ func TestProxyLatencyCandidateSQLKeepsBusinessEligibilityAndStableOrder(t *testi
 
 func TestProxyLatencyCandidateSQLRegistryDerivedTargets(t *testing.T) {
 	// target 全集由编译期 registry 派生：vendor 语义默认档与 gateway
-	// vendorDefaultProtocolContext 同口径（gemini→native、glm→coding openai），
+	// vendorDefaultProtocolContext 同口径（gemini→native、glm→general openai），
 	// profile ID 走 ConnectionPresetProfileID 固定映射，URL 取
 	// registry default_base_url（与 seed/UI 初始值同口径，非空）。
 	byProvider := map[string]j3aVendorProbeTarget{}
@@ -41,7 +41,7 @@ func TestProxyLatencyCandidateSQLRegistryDerivedTargets(t *testing.T) {
 	if byProvider["gemini"].profileID != "profile_gemini_native_v1beta" {
 		t.Fatalf("gemini 默认 target=%+v", byProvider["gemini"])
 	}
-	if byProvider["glm"].profileID != "profile_glm_coding_openai_v1" {
+	if byProvider["glm"].profileID != "profile_glm_general_openai_v1" {
 		t.Fatalf("glm 默认 target=%+v", byProvider["glm"])
 	}
 	if byProvider["gpt"].targetURL != "https://api.openai.com/v1" {
