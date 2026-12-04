@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"strings"
 	"time"
 
@@ -39,6 +40,13 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-platform/proxyresolve"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 )
+
+// gatewayProxyHealthJitterRandom 是 gatewayproxyhealth 两个被动循环（用户请求
+// 限额同步、延迟降级恢复/探测延迟）组合根注入的抖动随机源（T299）：math/rand
+// 全局函数并发安全，语义与 gatewaycircuit.defaultRandom 一致。这两个 Options 的
+// Random 为 nil 时是确定性 -window 样本（间隔恒为名义值一半），不是随机回退，
+// 不得以 nil 当作生产语义。
+var gatewayProxyHealthJitterRandom = func() float64 { return rand.Float64() }
 
 // chainRuntimeServices bundles every concrete service the chain assembly
 // consumes plus their shutdown handles.
@@ -528,6 +536,7 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 		RedisEnabled:   true,
 		Namespace:      rediscfg.DomainNamespace(cfg.RedisNamespace, rediscfg.DomainProxyHealth),
 		ClientProvider: redisStateClientProvider{client: stateClient},
+		Random:         gatewayProxyHealthJitterRandom,
 		Log: func(fields map[string]any, message string) {
 			logger.Warn("gateway_user_request_limit_coordinator", fields, message)
 		},
@@ -729,6 +738,7 @@ func composeChainRuntimeServices(composed *composition, cfg runtimeConfig, setti
 	// 触发；查询失败由服务侧 fail-open（与 flag=1 默认路径一致）。
 	latencyProbeDisabled := newChainBackgroundProbeDisabledLookup(composed.db)
 	services.LatencyDegradation = gatewayproxyhealth.NewLatencyDegradationService(latencyStore, nil, gatewayproxyhealth.LatencyDegradationOptions{
+		Random: gatewayProxyHealthJitterRandom,
 		BackgroundProbeDisabled: func(ctx context.Context, account gatewayproxyhealth.SuppressibleGatewayAccount) (bool, error) {
 			return latencyProbeDisabled(ctx, account.ID)
 		},
