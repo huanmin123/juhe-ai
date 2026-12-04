@@ -51,6 +51,8 @@ func TestM11TrafficInboundOwnerContract(t *testing.T) {
 	for _, id := range []string{"acc-in-target", "acc-in-a", "acc-in-b", "acc-in-err", "acc-in-other-vendor"} {
 		inboundBind(t, env, adminID, groupID, id)
 	}
+	// Groups carry accounts but do not bind a vendor (2026-12-02 account
+	// de-vendoring): the other-vendor row stays in the inbound source set.
 	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic' WHERE id = 'acc-in-other-vendor'`)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
 		VALUES ('grp-inbound-other', ?, '迁入其它分组', 1, 'personal', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`, adminID)
@@ -68,7 +70,7 @@ func TestM11TrafficInboundOwnerContract(t *testing.T) {
 		t.Fatalf("inbound: %d %v", code, payload)
 	}
 	data := dataMap(t, payload)
-	if data["sourceAccountCount"] != float64(3) || data["migratedSessionCount"] != float64(6) ||
+	if data["sourceAccountCount"] != float64(4) || data["migratedSessionCount"] != float64(8) ||
 		data["failedSourceCount"] != float64(0) {
 		t.Fatalf("inbound counts: %v", data)
 	}
@@ -77,7 +79,7 @@ func TestM11TrafficInboundOwnerContract(t *testing.T) {
 		t.Fatalf("inbound target: %v", data["targetAccount"])
 	}
 	inputs := migrator.inputs()
-	if len(inputs) != 3 {
+	if len(inputs) != 4 {
 		t.Fatalf("runtime calls = %d", len(inputs))
 	}
 	seen := map[string]bool{}
@@ -98,19 +100,20 @@ func TestM11TrafficInboundOwnerContract(t *testing.T) {
 			t.Fatalf("inbound affinity group allowlist: %+v", input.AffinityScope)
 		}
 	}
-	for _, id := range []string{"acc-in-a", "acc-in-b", "acc-in-err"} {
+	for _, id := range []string{"acc-in-a", "acc-in-b", "acc-in-err", "acc-in-other-vendor"} {
 		if !seen[id] {
 			t.Fatalf("missing source %s: %v", id, seen)
 		}
 	}
-	if len(seen) != 3 {
-		t.Fatalf("other-vendor/other-group/target must be excluded: %v", seen)
+	if len(seen) != 4 {
+		t.Fatalf("other-group/target must be excluded; other vendor stays in scope: %v", seen)
 	}
 	// unchanged must not write source status or scheduling columns.
 	for _, expected := range []struct{ id, row string }{
 		{"acc-in-a", "active|1"},
 		{"acc-in-b", "disabled|1"},
 		{"acc-in-err", "error|1"},
+		{"acc-in-other-vendor", "active|1"},
 	} {
 		if row := env.queryCell(t, `SELECT status || '|' || schedulable FROM accounts WHERE id = ?`, expected.id); row != expected.row {
 			t.Fatalf("%s changed: %s", expected.id, row)
@@ -296,6 +299,37 @@ func TestM11TrafficInboundAuthorizedTarget(t *testing.T) {
 	}
 	if row := env.queryCell(t, `SELECT status || '|' || schedulable FROM accounts WHERE id = ?`, source); row != "active|1" {
 		t.Fatalf("authorized source changed: %s", row)
+	}
+}
+
+func TestM11TrafficInboundAuthorizedCrossVendorSource(t *testing.T) {
+	env, _ := newAuthorizedTestEnv(t)
+	store := env.store
+	granteeID := env.login(t, "grantee-xvendor", "grantee-pass", "user")
+	ownerID := env.login(t, "owner-xvendor", "owner-pass", "user")
+	env.login(t, "grantee-xvendor", "grantee-pass", "user")
+	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
+		VALUES ('grp-authz-xvendor', ?, '授权跨供应商迁入分组', 1, 'personal', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, ownerID)
+	source, target := w2SeedAuthorizedPair(t, env, granteeID, ownerID, "grp-authz-xvendor")
+	// The authorized instance inherits its source account vendor. Groups do
+	// not bind a vendor, so the inbound batch must still accept this source.
+	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic' WHERE id = 'acc-auth-src'`)
+
+	migrator := &fakeTrafficRuntimeMigrator{count: 1}
+	store.SetTrafficRuntimeMigrator(migrator)
+
+	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/my-accounts/"+target+"/traffic-migration/inbound", `{}`)
+	if code != http.StatusOK {
+		t.Fatalf("authorized cross-vendor inbound: %d %v", code, payload)
+	}
+	data := dataMap(t, payload)
+	if data["sourceAccountCount"] != float64(1) || data["migratedSessionCount"] != float64(1) ||
+		data["failedSourceCount"] != float64(0) {
+		t.Fatalf("authorized cross-vendor counts: %v", data)
+	}
+	inputs := migrator.inputs()
+	if len(inputs) != 1 || inputs[0].SourceAccountID != source || inputs[0].TargetAccountID != target {
+		t.Fatalf("authorized cross-vendor runtime input: %+v", inputs)
 	}
 }
 

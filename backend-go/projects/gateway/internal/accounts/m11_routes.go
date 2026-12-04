@@ -625,8 +625,9 @@ func (d *Deps) trafficMigrationInbound(selfOnly bool) http.HandlerFunc {
 		migrator := d.Store.wiredTrafficRuntimeMigrator()
 		for _, source := range plan.Sources {
 			sourceResult, err := d.Store.MigrateTraffic(r.Context(), source.ID, TrafficMigrationInput{
-				TargetAccountID: plan.TargetSummary.ID,
-				SourceStatus:    trafficSourceUnchanged,
+				TargetAccountID:  plan.TargetSummary.ID,
+				SourceStatus:     trafficSourceUnchanged,
+				AllowCrossVendor: true,
 			}, sourceAccess)
 			if err != nil {
 				var failure *trafficMigrationFailure

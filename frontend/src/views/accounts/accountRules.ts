@@ -250,7 +250,7 @@ export function canUseAsTrafficMigrationTarget(source: AccountListItem, target: 
 }
 
 // 「全部迁入」的目标门：账户本身必须处于可调度状态且已加入启用分组；
-// 来源账户由服务端按同分组、同供应商解析，前端不枚举、不选择。
+// 来源账户由服务端按同分组解析（分组不绑定供应商），前端不枚举、不选择。
 export function canReceiveTrafficInbound(account: AccountListItem, groupIdForAccount: AccountGroupIdResolver): boolean {
   if (!groupIdForAccount(account.id)) return false
   if (isAuthorizedAccount(account)) {

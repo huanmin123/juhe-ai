@@ -30,7 +30,6 @@ type TrafficInboundPlan struct {
 	TargetSummary    *ListItem
 	GroupID          string
 	SystemAccountID  string
-	ProviderCode     string
 	AffinityGroupIDs []string
 	TargetAuthorized bool
 	Sources          []TrafficInboundSource
@@ -54,9 +53,10 @@ type TrafficInboundResult struct {
 }
 
 // ResolveTrafficInboundPlan validates the target and resolves every sibling
-// account in the target's primary enabled group with the same vendor. The
-// per-source MigrateTraffic call remains the authority for the same system
-// account / vendor / group guard.
+// account in the target's primary enabled group. Groups carry accounts but do
+// not bind a vendor (2026-12-02 account de-vendoring), so the inbound scope is
+// the group + system account only. The per-source MigrateTraffic call remains
+// the authority for the account scope and target gate.
 func (s *Store) ResolveTrafficInboundPlan(ctx context.Context, targetAccountID string, access AccessScope) (*TrafficInboundPlan, error) {
 	ctx = ensureCtx(ctx)
 	targetID := strings.TrimSpace(targetAccountID)
@@ -80,7 +80,6 @@ func (s *Store) ResolveTrafficInboundPlan(ctx context.Context, targetAccountID s
 			return nil, &trafficMigrationFailure{message: message}
 		}
 		plan.GroupID = strings.TrimSpace(*targetSummary.BoundGroupID)
-		plan.ProviderCode = targetSummary.ProviderCode
 		plan.TargetAuthorized = true
 		if targetSummary.BindingSystemAccountID != nil {
 			plan.SystemAccountID = strings.TrimSpace(*targetSummary.BindingSystemAccountID)
@@ -112,7 +111,6 @@ func (s *Store) ResolveTrafficInboundPlan(ctx context.Context, targetAccountID s
 		}
 		plan.GroupID = groupID
 		plan.SystemAccountID = targetRow.systemAccountID
-		plan.ProviderCode = targetRow.providerCode
 		// The route response must use the same owner-scoped summary as the
 		// existing single-source route; an admin-wide read projection could
 		// carry a broader system-account view.
@@ -175,11 +173,12 @@ func (s *Store) trafficInboundAffinityGroupIDs(ctx context.Context, groupID stri
 	return groupIDs, nil
 }
 
-// trafficInboundSources mirrors the migration group resolution: the source's
-// primary enabled group (updated_at DESC, group_id ASC) must equal the target
-// group, so the later per-source MigrateTraffic guard agrees with this
-// candidate set. Authorized instances use their frozen source vendor for the
-// provider comparison (same COALESCE as the list projection).
+// trafficInboundSources resolves every account whose primary enabled group
+// (updated_at DESC, group_id ASC) equals the target group. The group is the
+// only scope boundary: groups do not bind a vendor, so no vendor_code filter
+// is applied. The per-source MigrateTraffic call revalidates the account
+// scope; the inbound-only AllowCrossVendor switch keeps a cross-vendor source
+// eligible while the single-source outbound route retains its vendor guard.
 func (s *Store) trafficInboundSources(ctx context.Context, targetID string, plan *TrafficInboundPlan) ([]TrafficInboundSource, error) {
 	if plan.GroupID == "" || plan.SystemAccountID == "" {
 		return nil, nil
@@ -195,15 +194,11 @@ func (s *Store) trafficInboundSources(ctx context.Context, targetID string, plan
 			ORDER BY ga.updated_at DESC, ga.group_id ASC
 			LIMIT 1
 		) primary_group ON TRUE
-		LEFT JOIN `+s.table("accounts")+` src
-			ON src.id = a.authorization_instance_source_account_id
-			AND src.deleted_at IS NULL
 		WHERE a.deleted_at IS NULL
 			AND a.id <> ?
 			AND primary_group.group_id = ?
 			AND a.system_account_id = ?
-			AND COALESCE(src.vendor_code, a.vendor_code, '') = ?
-		ORDER BY a.name ASC, a.id ASC`), targetID, plan.GroupID, plan.SystemAccountID, plan.ProviderCode)
+		ORDER BY a.name ASC, a.id ASC`), targetID, plan.GroupID, plan.SystemAccountID)
 	if err != nil {
 		return nil, err
 	}

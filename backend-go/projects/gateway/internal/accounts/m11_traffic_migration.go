@@ -49,6 +49,13 @@ const temporaryUnavailableInitialBackoffSeconds = 3
 type TrafficMigrationInput struct {
 	TargetAccountID string
 	SourceStatus    TrafficMigrationSourceStatus // empty → temporary_unavailable
+	// AllowCrossVendor is an internal inbound-only switch. Groups carry
+	// accounts but do not bind a vendor (2026-12-02 account de-vendoring), so
+	// the inbound batch may move sessions between vendors inside the same
+	// group. The single-source outbound route parses its body through
+	// parseTrafficMigrationBody and never sets this flag, keeping the vendor
+	// guard unchanged.
+	AllowCrossVendor bool
 }
 
 // parseTrafficMigrationBody mirrors accountTrafficMigrationSchema.strict().
@@ -205,7 +212,7 @@ func (s *Store) migrateOwnerTraffic(ctx context.Context, sourceAccountID string,
 	if sourceRow.systemAccountID != targetRow.systemAccountID {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户归属同一个系统账户"}
 	}
-	if sourceRow.providerCode != targetRow.providerCode {
+	if !input.AllowCrossVendor && sourceRow.providerCode != targetRow.providerCode {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户属于同一个供应商"}
 	}
 	sourceGroupID, err := s.enabledGroupIDForAccount(ctx, sourceRow.id, sourceRow.systemAccountID)
@@ -380,7 +387,7 @@ func (s *Store) migrateAuthorizedBindingTraffic(ctx context.Context, sourceAccou
 		targetSummary.BoundGroupID == nil || *sourceSummary.BoundGroupID != *targetSummary.BoundGroupID {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户在你的同一个分组内"}
 	}
-	if sourceSummary.ProviderCode != targetSummary.ProviderCode {
+	if !input.AllowCrossVendor && sourceSummary.ProviderCode != targetSummary.ProviderCode {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户属于同一个供应商"}
 	}
 	if message := trafficTargetUnavailableMessage(targetSummary); message != "" {

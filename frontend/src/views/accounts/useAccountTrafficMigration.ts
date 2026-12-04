@@ -188,7 +188,7 @@ export function useAccountTrafficMigration(options: UseAccountTrafficMigrationOp
       } else if (result.sourceAccountCount > 0) {
         message.success(`已检查 ${result.sourceAccountCount} 个同组账户，当前没有已绑定的客户端会话`)
       } else {
-        message.success('当前分组内没有其他同供应商账户，无需迁入')
+        message.success('当前分组内没有其他账户，无需迁入')
       }
       closeTrafficMigration()
       await options.loadData()

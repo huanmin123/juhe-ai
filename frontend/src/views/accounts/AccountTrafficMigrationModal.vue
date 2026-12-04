@@ -34,7 +34,7 @@
           tooltip="来源账户由服务端自动识别，不需要手动选择；目标满载后按现有候选顺序降级到其他账户。"
         >
           <div class="inbound-scope">
-            当前启用分组内、同一供应商的其他账户。只改绑这些账户上已经绑定的客户端会话，不修改它们的状态和可调度性。
+            当前启用分组内的其他账户。只改绑这些账户上已经绑定的客户端会话，不修改它们的状态和可调度性。
           </div>
         </a-form-item>
       </a-form>
@@ -109,7 +109,7 @@ const modeOptions = computed(() => [
   { label: '全部迁入当前账户', value: 'inbound' as const, disabled: !props.inboundAvailable },
   { label: '迁出到指定账户', value: 'outbound' as const }
 ])
-const inboundAlertMessage = '把当前分组内同供应商其他账户上已绑定的客户端会话全部改绑到当前账户；其他账户状态不变，新客户端仍按正常调度。'
+const inboundAlertMessage = '把当前分组内其他账户上已绑定的客户端会话全部改绑到当前账户；其他账户状态不变，新客户端仍按正常调度。'
 const migrationAlertMessage = computed(() => {
   if (props.sourceStatus === 'unchanged') {
     return '不会打断当前正在输出的连接；只把当前已识别的客户端会话迁到目标账户。'
