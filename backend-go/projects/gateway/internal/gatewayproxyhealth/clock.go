@@ -4,11 +4,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"math"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // Clock mirrors the injectable time source the Node services get from
@@ -144,58 +145,21 @@ func Rfc3339InstantMilliseconds(value string) (int64, bool) {
 }
 
 // PassiveScheduleJitterWindowMs ports passiveScheduleJitterWindowMs.
+// 窗口计算直接使用 shared/platform/schedulejitter 的毫秒单源。
 func PassiveScheduleJitterWindowMs(intervalMs int64) int64 {
-	interval := intervalMs
-	if interval < 1 {
-		interval = 1
-	}
-	var windowMs int64
-	const subMinuteWindowMs = int64(30_000)
-	const minuteWindowMs = int64(30_000)
-	const hourWindowMs = int64(30 * 60_000)
-	const dayWindowMs = int64(60 * 60_000)
-	const weekWindowMs = int64(8 * 60 * 60_000)
-	switch {
-	case interval < 60_000:
-		// Never let a short interval become negative or run back-to-back.
-		windowMs = minInt64(subMinuteWindowMs, interval/2)
-	case interval < 60*60_000:
-		windowMs = minuteWindowMs
-	case interval < 24*60*60_000:
-		windowMs = hourWindowMs
-	case interval < 7*24*60*60_000:
-		windowMs = dayWindowMs
-	default:
-		windowMs = weekWindowMs
-	}
-	half := interval / 2
-	if half < 0 {
-		half = 0
-	}
-	return minInt64(windowMs, half)
+	return schedulejitter.WindowMS(intervalMs)
 }
 
 // PassiveScheduleOffsetMs ports passiveScheduleOffsetMs with an injectable
-// random source (Node defaults to Math.random). random nil → time-seeded
-// fallback that still produces the bounded offset contract.
+// random source (Node defaults to Math.random). random nil → shared
+// schedulejitter 的确定性 0 样本（偏移为 -window），生产装配应显式注入随机源，
+// 不能把 nil 当作随机回退。
 func PassiveScheduleOffsetMs(intervalMs int64, random func() float64) int64 {
 	windowMs := PassiveScheduleJitterWindowMs(intervalMs)
 	if windowMs <= 0 {
 		return 0
 	}
-	sampled := math.NaN()
-	if random != nil {
-		sampled = random()
-	}
-	unit := 0.0
-	if !math.IsNaN(sampled) && !math.IsInf(sampled, 0) {
-		unit = math.Min(1, math.Max(0, sampled))
-	}
-	offset := int64(math.Min(float64(windowMs), math.Floor(unit*float64(windowMs*2+1))-float64(windowMs)))
-	if offset == 0 {
-		return 1
-	}
-	return offset
+	return schedulejitter.OffsetWithinWindowMS(windowMs, random)
 }
 
 // PassiveScheduleDelayMs ports passiveScheduleDelayMs: strictly positive

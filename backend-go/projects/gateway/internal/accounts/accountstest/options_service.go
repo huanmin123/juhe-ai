@@ -1319,7 +1319,7 @@ func MergeTestOptionRowsWithTotal(rows []TestOptionRow, query ManualTestOptionsQ
 	for _, row := range rows {
 		row.Provider = strings.TrimSpace(row.Provider)
 		row.Model = strings.TrimSpace(row.Model)
-		// 只以 model 身份判空（九家真实厂商的目录行 provider 恒非空；空 vendor
+		// 只以 model 身份判空（registry 注册厂商的目录行 provider 恒非空；空 vendor
 		// 历史行也不因 provider 投影为空串被整行丢弃）。
 		if row.Model == "" {
 			continue

@@ -67,8 +67,8 @@ var postgresSchemaBusinessTables = []PGStatement{
 	},
 	{
 		// vendors（供应商与上游协议面重构设计 §9.1）：providers 更名收敛，
-		// 删除 parent_code 自引用层级；只承载设计 §1.1 的十个真实厂商，
-		// generic_http 只存在于编译期 registry，不入库。存量 providers 表由
+		// 删除 parent_code 自引用层级；承载设计 §1.1 的十家真实厂商与 revision 42
+		// seed 的 generic 行，已退役 generic_http 不入库。存量 providers 表由
 		// 后续迁移命令处理，ensure 不写 DROP（破坏性动作收敛纪律）。
 		SchemaName: "juhe_business",
 		Source:     "vendors-table",

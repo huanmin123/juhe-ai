@@ -296,9 +296,10 @@ func (s *Service) LoadImportProviders(ctx context.Context) (map[string]*ImportPr
 		provider := &ImportProvider{code: code, enabled: enabled == 1}
 		providers[code] = provider
 	}
-	// 目标 schema（§9.1/§9.3）只注册九家真实厂商：不再合成 "openai" 兼容条目。
-	// 非原生来源由适配器按模型名推断厂商后写入真实 providerCode；原生导入文档
-	// 携带 openai/hybrid 词根时按「不支持的供应商」拒绝，不静默落通用连接器。
+	// 目标 schema（§9.1/§9.3）只注册 registry 厂商（十家真实厂商 + generic）：
+	// 不再合成 "openai" 兼容条目。非原生来源由适配器按模型名推断厂商后写入
+	// 真实 providerCode；原生导入文档携带 openai/hybrid 词根时按「不支持的供应商」
+	// 拒绝，不静默落通用连接器。
 	return providers, rows.Err()
 }
 

@@ -81,6 +81,8 @@ func (input *HandleUpstreamResponseInput) inspectBufferedGatewayJSONResponse(arg
 	}
 	frames := driver.ExtractJSONSemanticFrames(parsedJSONBody.Value, input.Req.PathAndQuery())
 	if context.CodexCompactionExpected && context.ClientProfile == "codex" && context.AccountClientCompatibility == "codex_responses" {
+		// 现行装配的 AccountClientCompatibility 恒为 openai_standard（该列已退役），
+		// 本分支生产不可达；保留供契约测试直接构造。
 		counts := CountCodexCompactionOutputItemsFromJSON(parsedJSONBody.Value)
 		var contractCounts CodexCompactionContractCounts
 		if counts != nil {

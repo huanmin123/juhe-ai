@@ -743,7 +743,7 @@ func applySourceConnections(account map[string]any, baseURL, preset string) {
 // use the -1 sentinel and stay out of the document. rpm 走 0 哨兵（>0 才写
 // rpmLimit，见 AI账户每分钟请求上限设计 §6.4）。
 //
-// 供应商身份不再固定 openai：按来源模型列表经 vendorinfer 推断九家真实厂商，
+// 供应商身份不再固定 openai：按来源模型列表经 vendorinfer 推断十家真实厂商（generic 不参与推断），
 // 用 registry 的 openai_v1 preset 与对应档案字面量落 providerCode /
 // providerProtocolProfileId；无法确定、跨厂商冲突或无兼容 preset 时返回
 // (nil, reason)，调用方跳过该条来源记录并把原因写入报告（含模型样本）。
@@ -762,7 +762,7 @@ func buildSourceAPIKeyAccount(apiKeys []string, baseURL, name, groupName, status
 		"name":         name,
 		"providerCode": target.Vendor,
 		"status":       status,
-		"groupName":                 groupName,
+		"groupName":    groupName,
 		"credentials": map[string]any{
 			"api_key":  apiKeys[0],
 			"base_url": baseURL,

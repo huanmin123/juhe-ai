@@ -17,7 +17,7 @@
 Mockdata 是项目里「可复用本地造数」的唯一职责入口：
 
 - 造数实现只存在于 `backend-go/projects/maintenance/internal/mockdata/`；不再新增独立的 `seed-*`、`demo-*`、`sample-*`、`fixture-*` 造数脚本。某段造数逻辑一旦需要被脚本、页面验收或人工联调复用，必须收口到 mockdata 包的对应域。
-- `maintenance --seed`（SeedPostgresDefaults）只负责系统启动所需的最小默认数据（默认超级管理员、十家厂商、协议与端点族、目录模型、默认分组和系统设置），不是业务演示 / 测试造数入口；`--mockdata` 的主流程会先 EnsurePostgres 再 SeedPostgresDefaults，造数行引用的 vendors / models / admin 全部来自 seed。
+- `maintenance --seed`（SeedPostgresDefaults）只负责系统启动所需的最小默认数据（默认超级管理员、十家真实厂商与 `generic` 通用中转、协议与端点族、目录模型、默认分组和系统设置），不是业务演示 / 测试造数入口；`--mockdata` 的主流程会先 EnsurePostgres 再 SeedPostgresDefaults，造数行引用的 vendors / models / admin 全部来自 seed。
 - 造数写出的每一行都必须带稳定清理标识（见第 5 节）；派生表一律通过既有聚合器 / 窗口任务重建，不手工伪造。
 - 新增功能只要包含页面菜单、列表、筛选项、统计卡片、趋势图、日志、审计、后台任务状态、公开接口、运维监控或可视化表格，就必须同步扩展 Mockdata：补正向样本与不可调度 / 失败 / 停用类样本、扩展覆盖断言，并保证重复执行的清理收敛。
 - 新增表或统计窗口时，必须明确默认行数、状态分布、时间跨度、清理标识；页面依赖预聚合表时由 jobs 重建路径覆盖，Mockdata 不直接写派生表。
@@ -109,7 +109,7 @@ CoverageReport JSON（`--verify-mockdata-coverage` stdout）：`driver` / `dsn` 
 
 补充约束：
 
-- 列集与列型逐列对照现行 PG DDL（`maintenance/internal/schema/pg_schema_*.go`）：布尔列（`proxy_profiles.enabled`、`models.catalog_visible`、`account_test_tasks.cancel_requested`）写 Go bool，`timestamptz` 列写 `time.Time`，其余 0/1 列写 integer，时间文本列沿用 UTC 毫秒 ISO 形态；`accounts.capability_domain`、`vendor_code`（generic 账户为 SQL NULL）与连接面三表（`account_connections` / `account_endpoint_modes` / `account_entry_mappings`）按供应商与上游协议面重构设计 §2/§5 落库。
+- 列集与列型逐列对照现行 PG DDL（`maintenance/internal/schema/pg_schema_*.go`）：布尔列（`proxy_profiles.enabled`、`models.catalog_visible`、`account_test_tasks.cancel_requested`）写 Go bool，`timestamptz` 列写 `time.Time`，其余 0/1 列写 integer，时间文本列沿用 UTC 毫秒 ISO 形态；`accounts.capability_domain`、`vendor_code`（NOT NULL；`generic` 账户为 `'generic'`）与连接面三表（`account_connections` / `account_endpoint_modes` / `account_entry_mappings`）按供应商与上游协议面重构设计 §2/§5 落库。
 - 派生表不造假：`usage_stats_*`、各 `*_windows`、`usage_rank_snapshots`、`account_health_hourly`、`group_account_stats`、`client_ip_*`、`authorization_*_usage_*`、`account_quality_*` 的小时与趋势表，全部由 jobs 聚合 / 窗口任务重建；造数清理在删除上一批明细后整表重置派生面与 `stats_job_state` 游标。
 - 上游响应模型定向样本固定三条（usage 域交付）：trace 分别为 `mockdata-usage-coverage_upstream_response_model_match` / `..._mismatch` / `..._unmapped_mismatch`。
 - **与升级核验完成态判据对齐（2026-11-21 定案）**：`--mockdata` 重建后的行必须满足已 adopt 旧 revision 的 postflight 完成态判据，否则 dev 每次重建造数后 upgrade postflight 恒红、`schema_state` 无法收敛（pipeline 在 postflight 全绿后才写 `schema_state`）。已对齐的契约：① chat 域 mock 账户凭据落 `supported_endpoint_modes` 声明键（首个 chat plan 形态集，m2/v2 域迁移核验判 `modes_missing`）、五域退役域不落键（上游接口能力设计 §3）；② 停调样本以 `disabled` + `schedulable=0` 表达（rev13：active 必 schedulable=1，开关已由状态派生）；③ `purpose=general` 的 Key 绑定 `scheduling_preference_id` = 内置「对话·成本优先」确定性 ID（rev5 完成态无 NULL 残留）；④ 授权来源落当前 6 值状态词表（`pending`/`active`/`paused`/`expired`/`revoked`/`declined`；`returned` 随 rev33 归还退役、`superseded` 更早退役，均不再造）；`group_authorization_settings` 为 revision 31 后 7 列形态（无 `snapshot_revision` 快照列）、grant 无 `acceptance_mode`（rev31 退役）；paused 样本区分 grant 级（授权方停用）与 runtime 级 `grantee_paused_at`（接收方停用，rev33 推导步骤 0 形态，`mockAuthSeed.granteePaused`）。新增造数行为若与已 adopt revision 的判据冲突，必须同批对齐 fixture 或先改造判据。

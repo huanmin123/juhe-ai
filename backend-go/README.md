@@ -21,7 +21,7 @@
 
 ## J3a/J3b PostgreSQL 一次性 bootstrap
 
-`projects/maintenance` 的 `upgrade` 子命令（2026-10-30 P1 交付，[升级兼容与迁移账本设计](../docs/functions/升级兼容与迁移账本设计.md) §8/§9）是一次性升级编排入口：账本 `juhe_business.schema_state`/`schema_migrations` + 12 步骤注册表（复用各一次性命令内部函数，advisory 锁 `advisorylock.UpgradeOrchestration=7001002` 与 `--ensure-schema`/`--seed` 互斥）；显式触发、不自动升级，`upgrade --dry-run` 只读预演。`projects/maintenance` 的 J3a/J3b bootstrap 不是常驻服务，是现行生产初始化契约命令（`docker/single-server/README.md` 初始化序列：直接调用下列 `--apply-*` 命令时，PG 需先手工 `CREATE SCHEMA`，再由命令建表；若走 `upgrade` 编排，`j3a`/`j3b`/`account_balance` 三个 target 由编排器 `EnsureTargetSchema` 自动 `CREATE SCHEMA IF NOT EXISTS`，无需手工建）。J3a bootstrap 与 jobs runtime 共享同一 J3a PostgreSQL schema 契约：6 张 jobs 表、2 个索引、必需列的名称/类型/`NOT NULL`、主键/唯一约束均须匹配。maintenance 只做加法预置，不会创建 schema、改变 owner、`ALTER` 既有表、访问 `juhe_business`、调用 Node、写 Goose ledger 或作为 jobs runtime 的 fallback；apply 完成后命令会再次只读检查，缺项或结构不符时返回 `3`。jobs runtime 的 `Store.CheckSchema` 也会执行该结构 preflight，无法绕过 maintenance 后以同名畸形表启动。
+`projects/maintenance` 的 `upgrade` 子命令（2026-10-30 P1 交付，[升级兼容与迁移账本设计](../docs/functions/升级兼容与迁移账本设计.md) §8/§9）是一次性升级编排入口：账本 `juhe_business.schema_state`/`schema_migrations` + 28 步骤注册表（复用各一次性命令内部函数，advisory 锁 `advisorylock.UpgradeOrchestration=7001002` 与 `--ensure-schema`/`--seed` 互斥）；显式触发、不自动升级，`upgrade --dry-run` 只读预演。`projects/maintenance` 的 J3a/J3b bootstrap 不是常驻服务，是现行生产初始化契约命令（`docker/single-server/README.md` 初始化序列：直接调用下列 `--apply-*` 命令时，PG 需先手工 `CREATE SCHEMA`，再由命令建表；若走 `upgrade` 编排，`j3a`/`j3b`/`account_balance` 三个 target 由编排器 `EnsureTargetSchema` 自动 `CREATE SCHEMA IF NOT EXISTS`，无需手工建）。J3a bootstrap 与 jobs runtime 共享同一 J3a PostgreSQL schema 契约：6 张 jobs 表、2 个索引、必需列的名称/类型/`NOT NULL`、主键/唯一约束均须匹配。maintenance 只做加法预置，不会创建 schema、改变 owner、`ALTER` 既有表、访问 `juhe_business`、调用 Node、写 Goose ledger 或作为 jobs runtime 的 fallback；apply 完成后命令会再次只读检查，缺项或结构不符时返回 `3`。jobs runtime 的 `Store.CheckSchema` 也会执行该结构 preflight，无法绕过 maintenance 后以同名畸形表启动。
 
 ```powershell
 go run ./projects/maintenance/cmd/juhe-ai-maintenance --apply-j3a-proxy-latency-postgres --dsn 'postgres://<schema-owner-role>:<secret>@<host>:5432/<database>?sslmode=require'
@@ -71,7 +71,7 @@ go run ./projects/gateway/cmd/juhe-ai-gateway --migrate-operation-log-legacy-pos
 
 ## F1：运行日志索引（2026-11-09 退役）
 
-运行日志 PG 索引（F1）已下架：`jobs/internal/runtimelog`、`--rebuild-runtime-log-facets`、`JUHE_AI_RUNTIME_LOG_*` env、`runtimeLogIndexRetentionDays` 设置键与 `logreads` 运行日志读面均已删除。gateway 仍经 `processlog.FileSink` 写节点本地 JSONL 日志并自清理；需要集中检索时由部署方用 ELK/Loki 等外部抓取。历史 `juhe_dataset.runtime_*` 表保留只读，生产清退状态见 `docs/待办与阻塞事项.md` T296（原待办 T187 编号已失效）。
+运行日志 PG 索引（F1）已下架：`jobs/internal/runtimelog`、`--rebuild-runtime-log-facets`、`JUHE_AI_RUNTIME_LOG_*` env、`runtimeLogIndexRetentionDays` 设置键与 `logreads` 运行日志读面均已删除。gateway 仍经 `processlog.FileSink` 写节点本地 JSONL 日志并自清理；需要集中检索时由部署方用 ELK/Loki 等外部抓取。历史 `juhe_dataset.runtime_logs` / `runtime_log_file_cursors` 已于 2026-12-04 生产只读核实不存在（原待办 T187/T296 已关闭）。
 
 ## F2：表存储监控（2026-10-14 退役）
 

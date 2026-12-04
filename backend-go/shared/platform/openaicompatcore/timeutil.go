@@ -12,7 +12,8 @@ import (
 
 // ParseRFC3339Instant mirrors parseRfc3339Instant: strict field validation
 // plus the Z / numeric-offset requirement. 实现收敛到 shared/platform/timefmt
-// （毫秒截断语义与 Node Date.parse 对齐）。
+// （毫秒截断语义与 Node Date.parse 对齐）；2026-12-04 起小数秒按毫秒保留，
+// 旧实现丢弃小数秒的行为不再保留。
 func ParseRFC3339Instant(value string) (time.Time, bool) {
 	return timefmt.ParseRFC3339Instant(value)
 }

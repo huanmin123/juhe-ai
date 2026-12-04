@@ -110,7 +110,7 @@ assertContains(adminBundle, 'juhe-ai-account-import v1', '管理员篇目必须�
 assertContains(adminBundle, 'pending_test', '管理员篇目必须保留 pending_test 语义')
 assertContains(adminBundle, '最多 50 个账户', '管理员篇目必须保留导入限额')
 assertContains(adminBundle, '分组是纯粹的账户池', '管理员篇目必须说明分组无供应商维度')
-assertContains(adminBundle, '不绑定供应商，可同时容纳十家厂商的账户', '管理员篇目必须说明分组不绑定供应商、可混合十家账户')
+assertContains(adminBundle, '不绑定供应商，可同时容纳十家真实厂商与通用中转的账户', '管理员篇目必须说明分组不绑定供应商、可混合十家真实厂商与通用中转账户')
 assertContains(adminBundle, '新建一个同配置的策略', '管理员篇目必须说明复制策略的正确做法')
 
 // 页面壳契约：单一手册（user/ 与 admin/ 路径同壳）、导航挂载点、正文挂载点、下载链接

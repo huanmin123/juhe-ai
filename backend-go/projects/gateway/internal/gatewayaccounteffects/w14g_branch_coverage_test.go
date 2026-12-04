@@ -3,8 +3,6 @@ package gatewayaccounteffects
 // w14g：账户副作用族覆盖率补强（错误/防御分支直驱）。
 //
 // 不可达语句登记（分析依据见各条；均不需要在本轮构造可达路径）：
-//   - clock.go passiveScheduleJitterWindowMs 的 half<0 与 windowMs>half 分支
-//     （197-202）：interval 先被钳到 ≥1，且各档 window 构造上不超过 interval/2。
 //   - clock.go passiveScheduleDelayMs 的 result<1 分支（243-245）：delay ≥ 1
 //     且 offset 被 window ≤ delay/2 约束，result 恒 ≥ 1。
 //   - keymodelattempt.go/记忆存储中 CreateKeyModelOpenState 的 openErr 分支

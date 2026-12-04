@@ -175,6 +175,8 @@ func (i *OpenAIStreamInterceptor) TakeObservations() []ResponseInspectionDecisio
 func (i *OpenAIStreamInterceptor) isCodexCompactionContext() bool {
 	// 对齐 shouldInspectCodexCompactionContract：契约帧只挂在 responses 端点
 	// 族，且要求 codex 画像 + codex_responses 兼容 + 期望 compaction。
+	// 现行账户装配把 ClientCompatibility 固定为 openai_standard（该列已退役），
+	// 因此生产不可达；保留包级判断供契约测试直接构造。
 	return i.endpointFamily == gatewayproto.EndpointFamilyResponses &&
 		i.context != nil &&
 		i.context.ClientProfile == "codex" &&

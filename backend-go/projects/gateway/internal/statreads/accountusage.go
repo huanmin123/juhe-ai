@@ -11,8 +11,9 @@ import (
 // Account-usage read family (Node repositories.ts
 // getAccountUsageStatsOverviewPageAsync + account-usage.repository.ts list/
 // summary/trend). The page query aggregates usage_stats_daily per account
-// scope; the summary reads the system_account scope; the trend merges daily
-// series from usage_stats_daily + usage_scope_range_windows.
+// scope; the summary reads the system_account scope; the trend reads the daily
+// series from usage_stats_daily. These paths intentionally do not consume
+// usage_scope_range_windows (see 统计指标与分层聚合设计 §任意日期范围汇总).
 
 const (
 	accountUsageSelectedAccountLimit = 50
@@ -589,6 +590,8 @@ func (d *Deps) queryAccountUsageOptionRows(r *http.Request, scope AccessScope, k
 }
 
 // loadAccountUsageOverviewSummary mirrors loadAccountUsageOverviewSummary.
+// 既有账户用量口径：按 system_account scope 对 usage_stats_daily 求和，不读
+// usage_scope_range_windows（统计设计 §任意日期范围汇总 已登记例外）。
 func (d *Deps) loadAccountUsageOverviewSummary(r *http.Request, scope AccessScope, rng Range) (accountUsageSummary, error) {
 	scopeSystemAccountID, scopeID := accountUsageOverviewSummaryScope(scope)
 	rows, err := d.queryStats(r, `
@@ -694,9 +697,9 @@ func trendScopes(usageScope accountUsageScopeState, metadataRows []Row) []usageS
 	return scopes
 }
 
-// loadUsageDailySeries mirrors loadUsageDailySeriesForScopeRequests: the daily
-// buckets from usage_stats_daily plus the range summary row from
-// usage_scope_range_windows.
+// loadUsageDailySeries mirrors loadUsageDailySeriesForScopeRequests：趋势只
+// 读取 usage_stats_daily 的日桶；范围窗口快照不参与趋势，避免把范围行误当
+// 日点（统计设计已登记账户用量页的日桶聚合例外）。
 func (d *Deps) loadUsageDailySeries(r *http.Request, scopes []usageScopeRequest, rng Range) (map[string][]accountUsageDailyPoint, error) {
 	dateKeys := dateKeysInRange(rng)
 	result := map[string][]accountUsageDailyPoint{}
@@ -772,36 +775,6 @@ func (d *Deps) loadUsageDailySeries(r *http.Request, scopes []usageScopeRequest,
 				return nil, err
 			}
 			rows = append(rows, dailyRows...)
-			rangeRows, err := d.queryStats(r, `
-				SELECT
-					system_account_id,
-					scope_type,
-					scope_id,
-					NULL AS stat_date,
-					request_count,
-					input_tokens,
-					output_tokens,
-					cache_read_tokens,
-					cache_read_cost_usd,
-					cache_write_tokens,
-					cache_write_1h_tokens,
-					cache_write_cost_usd,
-					thinking_tokens,
-					input_image_tokens,
-					output_image_tokens,
-					total_cost_usd AS total_cost,
-					last_used_at
-				FROM `+d.statsTable("usage_scope_range_windows")+`
-				WHERE system_account_id = ?
-					AND scope_type IN (`+placeholders(len(scopeTypes))+`)
-					AND scope_id IN (`+placeholders(len(chunk))+`)
-					AND start_date = ?
-					AND end_date = ?
-			`, flatParams([]any{systemAccountID}, idsToAny(scopeTypes), idsToAny(chunk), rng.StartDate, rng.EndDate)...)
-			if err != nil {
-				return nil, err
-			}
-			rows = append(rows, rangeRows...)
 		}
 	}
 	dateIndex := map[string]int{}
@@ -814,18 +787,12 @@ func (d *Deps) loadUsageDailySeries(r *http.Request, scopes []usageScopeRequest,
 		if !ok {
 			continue
 		}
-		statDate := row.nullText("stat_date")
-		if statDate == nil {
-			// Range summary rows only contribute when the caller asked for the
-			// rangeUsage; the trend rows map daily buckets only. Node keeps
-			// rangeUsage in a sibling field the trend route never returns.
-			continue
-		}
-		index, ok := dateIndex[*statDate]
+		statDate := row.text("stat_date")
+		index, ok := dateIndex[statDate]
 		if !ok {
 			continue
 		}
-		series[index] = accountUsageDailyPointFromRow(row, *statDate)
+		series[index] = accountUsageDailyPointFromRow(row, statDate)
 	}
 	return result, nil
 }

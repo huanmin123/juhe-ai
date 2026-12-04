@@ -23,13 +23,13 @@
 ### 1.1 共享目录决策表（默认全部本地）
 
 应用不依赖 NFS/NAS：`JUHE_AI_SHARED_ROOT` 不配置时，compose 把节点本地
-`./data/app/{data,logs}` 挂进容器；只有下表列出的跨节点能力才需要把它配成
-共享挂载。**不需要共享的目录一律保持本地，避免把系统级存储问题带进启动链。**
+`./data/app/{data,logs}` 按服务挂进容器（gateway 挂 `data/` 与 `logs/`，jobs 只挂 `data/`）；
+只有下表列出的跨节点能力才需要把它配成共享挂载。**不需要共享的目录一律保持本地，避免把系统级存储问题带进启动链。**
 
 | 目录/能力 | 默认位置 | 何时需要跨节点共享 | 原因 |
 | --- | --- | --- | --- |
 | `data/usage-record-spool` | 已退役（2026-11-09 T188） | 不需要 | gateway 用量记录直投 PG（共享 `usagewriter`），不再有 gateway→jobs 文件交接与 jobs drain |
-| `logs/` | 节点本地 | 不需要 | 2026-11-09 起运行日志只写节点本地 JSONL，F1 索引/管理页/grep 已下架；集中检索由 ELK/Loki 等外部抓取承担 |
+| `logs/`（gateway） | 节点本地 | 不需要 | 2026-11-09 起 gateway 运行日志只写节点本地 JSONL，F1 索引/管理页/grep 已下架；集中检索由 ELK/Loki 等外部抓取承担 |
 | `data/audit-blob` + 热搜索目录 | 节点本地 | 审计开启且 gateway 多节点 | 详情读用本节点 `blobDir`、retention 全局单活只删本节点、热搜索是本地 NDJSON；不共享会出现跨节点读不到 blob 与非清理节点 blob 永久泄漏 |
 | `data/playground-artifacts` | 已退役（2026-11-09 起存业务库 `playground_artifacts`） | 不需要 | 产物改 PG bytea，跨节点可读 |
 | `data/openai-compatible-files` | 已退役（2026-11-09 files/vector stores 本地运行时下架） | 不需要 | `/v1/files` 等非协议路径回落 404 |
@@ -91,7 +91,7 @@ docker/cluster/
 1. **Docker Engine + Compose v2**：所有节点。
 2. **外部 PostgreSQL**：目标库已创建，账号具备建 schema/表权限；schema 由 `maintenance upgrade` 初始化（见 §5.1）。
 3. **外部 Redis**：单节点或 cluster；同集群所有节点使用同一 `JUHE_AI_REDIS_NAMESPACE`。
-4. **共享存储**：NFS/云 NAS 导出 `data/` 与 `logs/` 两个目录，所有节点挂到同一路径
+4. **共享存储（可选）**：需要跨节点共享时，NFS/云 NAS 导出 gateway/jobs 的 `data/` 与 gateway 的 `logs/`，所有节点挂到同一路径
    （`JUHE_AI_SHARED_ROOT`）。目录属主必须为 **UID/GID 1000**（镜像内 `app` 用户固定 1000）；
    节点 UID 映射不一致时先统一，否则会出现日志/spool 权限失败。
 5. **镜像仓库**：可 push/pull 的 registry；发布使用 digest 引用，不使用可变 `latest`。
@@ -112,7 +112,6 @@ docker run --rm \
   -w /app/backend \
   -e JUHE_AI_SECRET -e JUHE_AI_POSTGRES_URL -e JUHE_AI_REDIS_URL \
   -v "$JUHE_AI_SHARED_ROOT/data:/app/backend/data" \
-  -v "$JUHE_AI_SHARED_ROOT/logs:/app/backend/logs" \
   "$JUHE_AI_MAINTENANCE_IMAGE" upgrade \
   --dsn "$JUHE_AI_POSTGRES_URL" \
   --secret "$JUHE_AI_SECRET" \
@@ -287,19 +286,18 @@ cd docker/cluster
 ./verify-cluster.sh                # 检查本机存在的角色
 ```
 
-检查项：容器健康、`/health` ready、`build_info` 的 `instance_id`、共享 `data/`/`logs/` 可写、
-spool 目录、本实例日志文件、Caddy 上游池 healthy、HTTPS 健康、SPA `no-store`、`/v1/models` 与
+检查项：容器健康、`/health` ready、`build_info` 的 `instance_id`、容器可写目录（gateway 为 `data/` 与 `logs/`，jobs 仅 `data/`）、gateway 本实例日志文件、Caddy 上游池 healthy、HTTPS 健康、SPA `no-store`、`/v1/models` 与
 `/__aipublic__` 返回 401（证明路由到 gateway 而非前端 404）。退出码 0/1/2。
 
 ## 9. 运行时一致性契约（跨节点必须成立）
 
-1. **共享根可选**：默认所有 gateway/jobs 的 `data/`、`logs/` 保持节点本地；
+1. **共享根可选**：默认 gateway/jobs 的 `data/` 与 gateway 的 `logs/` 保持节点本地；
    只有需要集中留存日志时才把 `JUHE_AI_SHARED_ROOT` 配成同一 NFS/云 NAS。
    用量记录直投 PG、审计关闭时无跨节点文件面，不依赖共享存储。
 2. **UID/GID 一致**：镜像内 `app=1000`；如启用共享目录，属主 1000 且节点间
    UID 映射一致。
 3. **实例 ID 唯一**：gateway 的 `JUHE_AI_INSTANCE_ID` 与 jobs 的 `JUHE_AI_INSTANCE_ID`
-   在集群内唯一；日志文件名按实例区分，避免互相覆盖。
+   在集群内唯一；gateway 日志文件名按实例区分，避免互相覆盖，jobs 实例 ID 用于运行态标识。
 4. **Redis namespace 同值**：所有节点同一 `JUHE_AI_REDIS_NAMESPACE`；并发计数键
    `juhe-ai:{<ns>:concurrency}:gateway-account-concurrency:*` 与 jobs 投影读面同源。
 5. **数据库 revision 一致**：所有节点同一镜像代；升级先 `maintenance upgrade`，再滚动实例。

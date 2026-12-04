@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // 每个入口在关闭句柄上必须返回错误（驱动层错误传播矩阵）。
@@ -177,8 +178,8 @@ func TestW12HMutationHelperArms(t *testing.T) {
 		{5 * 86_400_000, 3_600_000}, {30 * 86_400_000, 8 * 3_600_000},
 	}
 	for _, test := range cases {
-		if got := passiveJitterWindowMS(test.interval); got != test.want {
-			t.Fatalf("passiveJitterWindowMS(%d)=%d, want %d", test.interval, got, test.want)
+		if got := schedulejitter.WindowMS(test.interval); got != test.want {
+			t.Fatalf("schedulejitter.WindowMS(%d)=%d, want %d", test.interval, got, test.want)
 		}
 	}
 	// 延迟下限。

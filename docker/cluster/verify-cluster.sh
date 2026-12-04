@@ -32,14 +32,16 @@ container_health() {
 }
 http_code() { curl -sS -m 5 -o /dev/null -w '%{http_code}' "$@" 2>/dev/null || echo 000; }
 
-check_dirs() { # $1=compose file $2=service
+check_dirs() { # $1=compose file $2=service $3...=可写子目录
   local compose=$1 service=$2 uid
+  shift 2
+  [ $# -gt 0 ] || set -- data
   uid=$(docker compose -f "$compose" exec -T "$service" id -u 2>/dev/null | tr -d '\r')
   if [ "$uid" = "1000" ]; then ok "$service 容器内运行用户 uid=1000"; else bad "$service 容器内 uid=${uid:-未知}（要求 1000，镜像固定运行用户契约）"; fi
-  if docker compose -f "$compose" exec -T "$service" sh -c 'touch data/.verify-$$ && rm data/.verify-$$ && touch logs/.verify-$$ && rm logs/.verify-$$' 2>/dev/null; then
-    ok "$service data/ 与 logs/ 可写"
+  if docker compose -f "$compose" exec -T "$service" sh -c 'for d in "$@"; do touch "$d/.verify-$$" && rm "$d/.verify-$$" || exit 1; done' sh "$@" 2>/dev/null; then
+    ok "$service $* 可写"
   else
-    bad "$service 无法写 data/ 或 logs/（检查挂载、UID/GID 与目录权限）"
+    bad "$service 无法写入 $*（检查挂载、UID/GID 与目录权限）"
   fi
 }
 
@@ -63,7 +65,7 @@ check_node() {
   echo "$metrics" | grep -q "instance_id=\"$instance\"" \
     && ok "build_info instance_id=$instance 与配置一致" \
     || bad "build_info instance_id 与 JUHE_AI_INSTANCE_ID=$instance 不一致"
-  check_dirs "$compose" gateway
+  check_dirs "$compose" gateway data logs
   docker compose -f "$compose" exec -T gateway sh -c 'ls logs 2>/dev/null' 2>/dev/null | grep -q "$instance" \
     && ok "本实例运行日志文件已在 logs/ 落盘" \
     || warn "logs/ 未见含实例名 $instance 的日志文件（启动初期或日志目录契约异常）"
@@ -72,7 +74,8 @@ check_node() {
 check_jobs() {
   echo "== jobs 节点 =="
   local compose=compose.jobs.yml instance image
-  instance=$(envval JUHE_AI_JOBS_INSTANCE_ID); [ -n "$instance" ] || instance=juhe-ai-jobs
+  instance=$(envval JUHE_AI_JOBS_INSTANCE_ID)
+  [ -n "$instance" ] || warn "JUHE_AI_JOBS_INSTANCE_ID 未配置，compose 将回落 juhe-ai-jobs；多节点须显式设置唯一值"
   image=$(envval JUHE_AI_JOBS_IMAGE)
   [ -n "$image" ] || bad "JUHE_AI_JOBS_IMAGE 未配置"
   has_service "$compose" jobs || { bad "jobs 容器未运行（docker compose -f $compose up -d）"; return; }
@@ -86,10 +89,7 @@ check_jobs() {
   else
     bad "jobs /health 无 leader 字段：${body:-无响应}"
   fi
-  check_dirs "$compose" jobs
-  docker compose -f "$compose" exec -T jobs sh -c 'ls logs 2>/dev/null' 2>/dev/null | grep -q "$instance" \
-    && ok "本实例运行日志文件已在 logs/ 落盘" \
-    || warn "logs/ 未见含实例名 $instance 的日志文件（启动初期或日志目录契约异常）"
+  check_dirs "$compose" jobs data
 }
 
 check_edge() {

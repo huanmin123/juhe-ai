@@ -247,6 +247,9 @@ func TestMountGatewayRootFormsDispatch(t *testing.T) {
 			if w.Code != http.StatusNotFound {
 				t.Fatalf("期望 404 兜底，实际 %d", w.Code)
 			}
+			if got := w.Body.String(); got != `{"message":"资源不存在"}` {
+				t.Fatalf("404 响应体应与链内一致，实际 %s", got)
+			}
 			if len(rec.paths) != before {
 				t.Fatalf("非协议路径不得进入链：%s %s", tc.method, tc.path)
 			}

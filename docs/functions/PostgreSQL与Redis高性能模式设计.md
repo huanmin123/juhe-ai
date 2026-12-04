@@ -267,7 +267,7 @@ Go 三项目没有 Redis 任务队列（Node 时代的 Redis Streams consumer gr
 | （已随 2026-11-07 Chat bridge 退役删除）`juhe_codex_context` 关系索引 + segments 文件 | 历史截面：固定 7 天未使用即清理 | jobs `data-retention-cleanup` 的该清理任务已随 bridge 退役删除（`cleanuprepo/codexcontext.go` 与 `JUHE_AI_CODEX_CONTEXT_ROOT` 同批移除） | 磁盘历史 `codex-context/` 目录不自动删除，升级文档要求备份后人工清理 |
 | `juhe_usage` 明细 | 默认 30 天在线保留（`usageRecordRetentionDays`，1..180），按统计安全游标追平后整日分区 `DETACH / DROP` | 是，`data-retention-cleanup` | 自动保留任务必须按统计聚合 / 回填游标保护，只删除已确认进入缓存的旧明细；`usageRecordOnlineRetentionDays` 等拆分设置仍是未实现提案，不按系统设置读取 |
 | 账号质量分钟桶 / 统计缓存各桶 | 分钟桶默认 48 小时；小时桶默认 60 天；日桶默认 400 天；周桶默认 104 周；月桶默认 24 个月 | 是，`data-retention-cleanup` | 快照刷新水位只读 `MAX(updated_at)`，不以全表 `COUNT(*)` 感知删除 |
-| 授权日摘要 / 热范围窗口 | 日摘要跟随日级统计保留；热窗口默认今天 / 昨天 / 最近 7 天 / 最近 31 天 / 当前月，按需窗口按 TTL 清理 | 是，`data-retention-cleanup`；刷新任务会覆盖当前窗口 | 自定义范围先登记请求再后台生成，过期窗口可重建或丢弃 |
+| 授权日摘要 / 热范围窗口 | 日摘要跟随日级统计保留；热窗口默认今天 / 昨天 / 最近 7 天 / 最近 31 天 / 当前月 | 是，`data-retention-cleanup`；`usage-hot-window-refresh` 覆盖当前热窗口 | 按需窗口生成链路尚未实现，`usage_range_window_requests` 为预留空表；自定义范围当前按空摘要处理，不登记请求、不后台生成，也不存在按需窗口清理规则 |
 | 排行 / 概览 / AI 性能 / 额度窗口缓存 | 默认最近 31 天窗口或最近 30 天刷新结果；排行快照默认 30 天 | 是，`data-retention-cleanup` | API 只直读预聚合结果，不在请求时回扫明细；额度小时窗口只在用量聚合实际推进后刷新，空轮不重建 |
 | `account_usage_snapshots` | 默认 30 天未更新即清理 | 是，`data-retention-cleanup` | 正常按账号主键 upsert，清理的是长期未更新的过期快照 |
 | `system_sessions` | 到期即清理 | 是，后台数据保留任务 | 查询时也会校验过期时间；`last_seen_at` 只允许按短间隔节流刷新，不应在每个鉴权请求中无条件写入 |
@@ -349,7 +349,7 @@ schema 初始化与默认 seed 由 `juhe-ai-maintenance --ensure-schema / --seed
 
 ## AI 问答聊天存储补充
 
-**[已退役 2026-10-31]** `juhe_chat` schema（AI 问答会话面，含日分区与 `JUHE_AI_CHAT_RETENTION_DAYS` 保留窗口机制）随 AI 问答退役：DDL 已从 `--ensure-schema` 移除，retention 配置解析已删；生产库现存 11 张表的清理待授权窗口执行（原待办 T88 编号已失效；生产清退状态见 `docs/待办与阻塞事项.md` T296）。以下原文为历史设计记录。
+**[已退役 2026-10-31]** `juhe_chat` schema（AI 问答会话面，含日分区与 `JUHE_AI_CHAT_RETENTION_DAYS` 保留窗口机制）随 AI 问答退役：DDL 已从 `--ensure-schema` 移除，retention 配置解析已删；2026-12-04 生产只读核实 11 张历史表均不存在，无需清理（原待办 T88/T296 已关闭）。以下原文为历史设计记录。
 AI 问答高增长正文使用同一 PostgreSQL 集群内的独立 `juhe_chat` schema，不写入 `juhe_business`：
 
 - `chat_conversations`、`chat_message_idempotency`、`chat_user_storage_windows` 为普通表。

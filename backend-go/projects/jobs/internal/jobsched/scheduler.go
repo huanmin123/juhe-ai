@@ -1206,36 +1206,32 @@ func stableOffsetMS(seed string, window time.Duration) int64 {
 }
 
 // passiveScheduleOffsetMS 对齐 Node passiveScheduleOffsetMs：对称窗口内随机
-// 偏移，0 归一为 1ms。
+// 偏移，0 归一为 1ms。窗口计算直接使用 shared/platform/schedulejitter 的毫秒
+// 单源。
 func passiveScheduleOffsetMS(interval time.Duration, random func() float64) int64 {
-	windowMS := platformjitter.Window(interval).Milliseconds()
+	windowMS := platformjitter.WindowMS(interval.Milliseconds())
 	if windowMS <= 0 {
 		return 0
 	}
-	sampled := clamp01(random())
-	offset := int64(sampled*float64(windowMS*2+1)) - windowMS
-	if offset == 0 {
-		return 1
-	}
-	return offset
+	return platformjitter.OffsetWithinWindowMS(windowMS, random)
 }
 
-// passiveScheduleInitialDelayMS 对齐 Node passiveScheduleInitialDelayMs：
-// 首个延迟启动被有界扰动，且不允许被提前到 0。
+// passiveScheduleInitialDelayMS 对齐 Node passiveScheduleInitialDelayMs 的有界
+// 扰动与“不提前到 0”约束；但首轮延迟保留 Go 侧既有语义，允许精确落在配置
+// 时间点（Node 会把 0 偏移归一为 1ms，Go 不归一），由 w12c 用例锁定。
 func passiveScheduleInitialDelayMS(initialDelay, interval time.Duration, random func() float64) time.Duration {
 	delayMS := initialDelay.Milliseconds()
 	if delayMS < 1 {
 		delayMS = 1
 	}
-	windowMS := platformjitter.Window(interval).Milliseconds()
+	windowMS := platformjitter.WindowMS(interval.Milliseconds())
 	if half := delayMS / 2; windowMS > half {
 		windowMS = half
 	}
 	if windowMS <= 0 {
 		return time.Duration(delayMS) * time.Millisecond
 	}
-	sampled := clamp01(random())
-	offset := int64(sampled*float64(windowMS*2+1)) - windowMS
+	offset := platformjitter.RawOffsetWithinWindowMS(windowMS, random)
 	result := delayMS + offset
 	if result < 1 {
 		result = 1

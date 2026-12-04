@@ -5,8 +5,6 @@ package gatewayproxyhealth
 // 不可达语句登记（分析依据见各条；均不需要在本轮构造可达路径）：
 //   - clock.go NewRandomHex/NewUUID 的 crypto/rand 失败回退（38-43/50-52）：
 //     受支持平台不会失败。
-//   - clock.go PassiveScheduleJitterWindowMs 的 half<0 分支（172-174）：
-//     interval 先被钳到 ≥1。
 //   - clock.go PassiveScheduleDelayMs 的 delay<1 分支（209-211）：delay ≥ 1
 //     且 offset 受 window ≤ interval/2 约束。
 //   - latencydegradation.go mustMarshalJSON 的 json.Marshal 错误分支

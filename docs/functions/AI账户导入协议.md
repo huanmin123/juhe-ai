@@ -1,6 +1,6 @@
 # AI 账户导入协议
 
-> 当前协议版本：`3`（2026-11-30，OAuth 账户退场与协议单选改造）。账户唯一形态为 API Key 账户：`providerCode + capabilityDomain + protocolFamily + 单连接(baseUrl) + API Key + 支持模型 + 单一检查模型`。v3 账户行使用 `protocolFamily` 与 `baseUrl`，不再携带 `type` / `accountType` / `oauthType` / `connections[]` / `healthCheckConnectionPresetCode` / `healthCheckEndpointMode`；端点形态由协议 preset 自动派生。读取侧兼容 v1/v2 的 API Key 行（`type: "api_key"` 映射到新形状），遇到 `oauth` / `google_oauth` 行明确报「OAuth 账户已退役」并拒绝该账户。
+> 当前协议版本：`4`（2026-12-01 账户协议单选改造；2026-12-02 起增加 `generic` 多协议加法字段）。账户唯一形态为 API Key 账户：`providerCode + capabilityDomain + protocolFamily + protocolFace/testProtocol + protocols + baseUrl + API Key + 支持模型 + 单一检查模型`。对话域支持一个或多个协议面：十家真实厂商只能同一协议族，`generic` 可跨协议族（每族一条连接）；`protocolFace` / `testProtocol` 表示测试协议，`protocols` 是支持协议集合；五域 `protocolFace` = 能力域。v4 账户行使用 `protocolFamily`、`protocolFace`、`protocols`、`testProtocol` 与 `baseUrl`，不再携带 `type` / `accountType` / `oauthType` / `connections[]` / `healthCheckConnectionPresetCode` / `healthCheckEndpointMode`；端点形态由协议 preset 自动派生。读取侧只接受 v4；v3 及更早导入包没有 `protocolFace` / `protocols`（等价于已不存在的「全部协议」），明确拒绝并提示补齐。遇到 `oauth` / `google_oauth` 行明确报「OAuth 账户已退役」并拒绝该账户。
 
 ## 定位
 
@@ -9,7 +9,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 当前协议：
 
 - `type`: `juhe-ai-account-import`
-- `version`: `3`
+- `version`: `4`
 - 单次请求受系统 API `256KB` JSON 请求体上限约束，按小批量导入设计。
 - 单次最多导入 50 个账户、20 个代理。
 - 导入弹窗提供可复制 AI 提示词和“导出协议 Markdown”按钮；提示词配合本协议文件交给其他 AI 做格式转换。
@@ -19,16 +19,17 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 
 - 输出必须是一个 JSON 对象，不能包在 Markdown 代码块里，不能附带解释文字。
 - 字段名严格使用本协议定义，不要把 `providerCode` 改成 `provider_code`，也不要把 `api_key` 改成 `apiKey`。
-- 顶层 `type` 固定为 `juhe-ai-account-import`，`version` 固定为数字 `3`。
-- `accounts` 至少 1 条；每个账户必须显式填写 `name`、`providerCode`、`protocolFamily`、`status`、`credentials`，以及 `groupId` 或 `groupName`。
-- `protocolFamily` 只能是 `openai`、`anthropic`、`gemini`、`media`，必须与 `providerCode`、`capabilityDomain` 的 registry 组合匹配；`(providerCode, capabilityDomain, protocolFamily)` 唯一解析一个 preset。
+- 顶层 `type` 固定为 `juhe-ai-account-import`，`version` 固定为数字 `4`。
+- `accounts` 至少 1 条；每个账户必须显式填写 `name`、`providerCode`、`status`、`credentials`，以及 `groupId` 或 `groupName`；`baseUrl` 对 `generic` 必填，十家真实厂商可省略并回落 preset 默认值；对话域中十家真实厂商必须填 `protocolFace`（可另带同族 `protocols`），`generic` 必须提供 `protocolFace` 或非空 `protocols`（多协议可只填 `protocols`，`testProtocol` 可选）；五域账户的 `protocolFace` 可与 `capabilityDomain` 相同或省略。
+- `protocolFamily` 只能是 `openai`、`anthropic`、`gemini`、`media`，可省略并由 `protocolFace` / `testProtocol` 或 vendor 默认 preset 推导；显式提交时必须与测试协议所属协议族一致，且与 `providerCode`、`capabilityDomain` 的 registry 组合匹配。
+- `protocolFace` 是测试协议：十家真实厂商对话域必填；`generic` 对话域在 `protocols` 非空时可省略，缺省取 `protocols[0]`；必须属于账户支持协议集合与解析出的 preset 声明面。`protocols` 是对话域支持协议集合（`chat_completions` / `responses` / `messages` / `generate_content`），省略时等价于 `[protocolFace]`；十家真实厂商的集合必须属于同一协议族（单连接），`generic` 可跨 `openai` / `anthropic` / `gemini`（每族一条连接，共用 `baseUrl` 站点根）。`testProtocol` 必须 ∈ `protocols`，缺省取 `protocolFace`，再缺省取 `protocols[0]`。五域不接受 `protocols` / `testProtocol`，`protocolFace` = 能力域名。
 - `capabilityDomain` 可省略，缺省 `chat`；其他值按六域词表（`chat` / `embedding` / `rerank` / `video` / `audio` / `image`）。五域账户不声明 `supported_endpoint_modes`；chat 域端点形态由 preset 自动派生。
-- `baseUrl` 是账户唯一连接的上游版本根，可省略并回落 registry preset 默认值；导入不接受 `connections` 数组、`providerProtocolProfileId`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
-- 每个账户必须至少有一个 `exact` 具体支持项，纯通配集合在预览阶段失败。`supportedModels` 每项为 `{ model, matchMode }`，`matchMode` 为 `exact` / `prefix`；`prefix` 只允许末尾单星。v1 的字符串项在新二进制读取时默认 `exact`。
+- `baseUrl` 是账户连接的上游地址：十家真实厂商填版本根，可省略并回落 registry preset 默认值；`generic` 必填站点根（可含路径前缀，写面按协议族派生 `/v1` 或 `/v1beta`）。导入不接受 `connections` 数组、`providerProtocolProfileId`、`healthCheckConnectionPresetCode` 或 `healthCheckEndpointMode`。
+- 每个账户必须至少有一个 `exact` 具体支持项，纯通配集合在预览阶段失败。`supportedModels` 每项为 `{ model, matchMode }`，`matchMode` 为 `exact` / `prefix`；`prefix` 只允许末尾单星。v3 及更早导入包整体拒绝，不存在旧字符串支持项的兼容读取。
 - `healthCheckModel` 必须是账户最终支持项中的具体名（`matchMode=exact`），允许目录外，禁止通配；省略时由导入事务在最终 `exact` 支持项中按 registry 默认具体名、再退到首个 exact 项派生，无 exact 项该账户在预览中失败。
 - `supportedModels` 省略时按 registry `vendor × domain` 默认 exact 具体名回填一次；无默认时该账户在预览中失败。
-- `providerCode` 只能是十家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`、`moonshot`。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 退役，提交这些值会返回「不支持的供应商」。**所有厂商均只支持 API Key**；OAuth / Google OAuth 账户已退役，提交或导入即拒绝。
-- 来源模式没有可信厂商时，适配器按来源账户模型名/前缀推断十家厂商：所有模型必须收敛到同一厂商，缺模型、零命中或跨厂商冲突一律跳过该来源记录并写入预览报告；不提供通用连接器兜底。OAuth 来源记录直接跳过并报告「OAuth 账户已退役，仅支持 API Key」。
+- `providerCode` 只能是十家真实厂商：`gpt`、`xai`、`anthropic`、`gemini`、`deepseek`、`glm`、`minimax`、`volcengine`、`qwen`、`moonshot`，或 `generic` 通用中转（2026-12-02 起，Base URL 由用户自填）。`openai` 兼容、`hybrid` 与 `generic_http` 已于 2026-11-05 退役，提交这些值会返回「不支持的供应商」。**所有厂商均只支持 API Key**；OAuth / Google OAuth 账户已退役，提交或导入即拒绝。
+- 来源模式没有可信厂商时，适配器按来源账户模型名/前缀推断十家真实厂商（`generic` 不支持按前缀推断，只能显式提交）：所有模型必须收敛到同一厂商，缺模型、零命中或跨厂商冲突一律跳过该来源记录并写入预览报告；不提供通用连接器兜底。OAuth 来源记录直接跳过并报告「OAuth 账户已退役，仅支持 API Key」。
 - 账号导入不填写 `clientCompatibility`。下游客户端画像由网关运行时内部识别；`modelMappings` 只允许协议等价组合（同族改名 + Gemini `stream_generate_content → generate_content` 归一 + `images`/`embeddings`/`rerank` 同域改名），跨协议方向一律返回中文 400「客户端协议与上游协议必须一致」。账户 `capabilityDomain` 必须与目标 family 对应域一致。
 - 不确定是否可立即调度时，`status` 填 `pending_test` 或 `disabled`，不要默认填 `active`；即使导入文件写 `active`，导入落库也会转为 `pending_test`，必须由后台激活检查成功后才参与调度，人工测试结果不能作为激活凭证。
 - 不要编造缺失的 token、API Key、邮箱、账号 ID、代理密码或模型列表；不确定的信息写入 `notes`。
@@ -67,13 +68,13 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 
 `我的 AI 账户` 和 `AI 账户管理` 支持导出 JSON 文件，导出结果直接使用本协议：
 
-- 导出文件顶层为 `type: "juhe-ai-account-import"`、`version: 3`。
+- 导出文件顶层为 `type: "juhe-ai-account-import"`、`version: 4`。
 - 单次最多导出 50 个自有 AI 账户，和单次导入账户上限一致。
 - 顶部“导出 JSON”按当前账户列表筛选条件导出，最多处理前 50 条匹配结果；勾选账户后，批量工具栏“导出 JSON”只导出当前勾选账户。
 - 导出只包含当前用户或管理员目标作用域内有权查看凭据和编辑的自有账户；授权账户实例不导出。
 - 如果账户绑定了可用代理，导出文件会同时写入 `proxies` 并通过账户 `proxyRef` 引用；绑定代理池时写入 `proxyPoolRef` 与顶层 `proxyPools`（第一版导入只复用目标环境已存在池，不据此创建）。
 - 导出保留账户标签为 `tags` 字符串数组；再次导入时会在目标系统账户维度自动创建缺失标签并绑定到账户。
-- 每个账户导出 `protocolFamily`、`capabilityDomain`、`baseUrl`、`credentials.api_key`、`supportedModels`（含 `matchMode`）与 `healthCheckModel`；不导出 `type`、`connections`、`healthCheckConnectionPresetCode`、`healthCheckEndpointMode`。
+- 每个账户导出 `protocolFamily`、`protocolFace`、`capabilityDomain`、`baseUrl`、`credentials.api_key`、`supportedModels`（含 `matchMode`）与 `healthCheckModel`；`generic` 多协议账户额外导出 `protocols`（仅多于一个协议时），`protocolFace` 表示测试协议。不导出 `type`、`connections`、`healthCheckConnectionPresetCode`、`healthCheckEndpointMode`。
 - 账户当前为 `pending_test` 时导出为 `status: "pending_test"`；账户当前为 `active` 且参与调度时导出为 `status: "active"`；其他运行态状态统一导出为 `status: "disabled"`。导入时 `active` 会按安全策略落成 `pending_test`，后台激活检查成功后才转为 `active`。
 - 导出的 JSON 文件可以在“导入账户”弹窗中直接粘贴预览，再确认导入。
 
@@ -82,7 +83,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
 ```json
 {
   "type": "juhe-ai-account-import",
-  "version": 3,
+  "version": 4,
   "proxies": [
     {
       "ref": "proxy-hk-1",
@@ -101,6 +102,7 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
       "name": "DeepSeek Anthropic 账号 1",
       "providerCode": "deepseek",
       "protocolFamily": "anthropic",
+      "protocolFace": "messages",
       "capabilityDomain": "chat",
       "baseUrl": "https://api.deepseek.com/anthropic/v1",
       "status": "pending_test",
@@ -114,6 +116,25 @@ AI 账户导入弹窗支持 5 种来源模式：`native`（本协议自定义 JS
       "groupName": "默认分组",
       "proxyRef": "proxy-hk-1",
       "tags": ["示例"]
+    },
+    {
+      "ref": "generic-multi-001",
+      "name": "通用中转多协议账号 1",
+      "providerCode": "generic",
+      "protocolFamily": "openai",
+      "protocolFace": "chat_completions",
+      "protocols": ["chat_completions", "messages"],
+      "testProtocol": "chat_completions",
+      "baseUrl": "https://relay.example.com",
+      "status": "pending_test",
+      "credentials": {
+        "api_key": "sk-relay-..."
+      },
+      "supportedModels": [
+        { "model": "gpt-5.2", "matchMode": "exact" }
+      ],
+      "healthCheckModel": "gpt-5.2",
+      "groupName": "默认分组"
     }
   ]
 }

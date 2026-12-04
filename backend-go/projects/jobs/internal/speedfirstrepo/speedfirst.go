@@ -16,6 +16,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // randomInt63 提供 [0, 2^63) 的非负随机数（crypto/rand 驱动）。
@@ -1158,28 +1159,5 @@ func maxInt(left, right int) int {
 // passiveOffsetApply 对齐 nextRecoveryProbeDelayMs：
 // passiveScheduleDelayMs(5000)（对称抖动）。
 func passiveOffsetApply(intervalMS int64, random func() float64) int64 {
-	windowMS := passiveJitterWindowMS(intervalMS)
-	offset := int64(0)
-	if windowMS > 0 {
-		unit := random()
-		if unit < 0 {
-			unit = 0
-		}
-		if unit > 1 {
-			unit = 1
-		}
-		sampled := int64(unit*float64(windowMS*2+1)) - windowMS
-		if sampled > windowMS {
-			sampled = windowMS
-		}
-		offset = sampled
-		if offset == 0 {
-			offset = 1
-		}
-	}
-	delay := intervalMS + offset
-	if delay < 1 {
-		delay = 1
-	}
-	return delay
+	return schedulejitter.DelayMS(intervalMS, random)
 }

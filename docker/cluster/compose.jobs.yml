@@ -29,17 +29,13 @@ services:
     environment:
       TZ: Asia/Shanghai
       NODE_ENV: production
-      # 集群内唯一；standby 与 leader 必须不同，否则日志文件会互相覆盖。
+      # 集群内唯一；standby 与 leader 必须不同，避免实例标识冲突。
       JUHE_AI_INSTANCE_ID: ${JUHE_AI_JOBS_INSTANCE_ID:-juhe-ai-jobs}
-      JUHE_AI_LOG_DIR: /app/backend/logs
       JUHE_AI_JOBS_HEALTH_LISTEN_ADDRESS: 0.0.0.0:3305
     env_file: .env
     volumes:
-      # 默认节点本地目录（用量记录直投 PG，无跨进程文件交接；日志本地落盘，
-      # 跨节点汇总用 ELK/Loki 外部采集）。显式 JUHE_AI_SHARED_ROOT 仍可让
-      # 需要集中留存的目录指向共享挂载。
+      # 默认节点本地目录（用量记录直投 PG，无跨进程文件交接；jobs 不写文件日志）。
       - ${JUHE_AI_SHARED_ROOT:-./data/app}/data:/app/backend/data
-      - ${JUHE_AI_SHARED_ROOT:-./data/app}/logs:/app/backend/logs
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3305/health"]
       interval: 10s

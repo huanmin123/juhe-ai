@@ -886,13 +886,6 @@ func normalizeProbeDeferSeconds(value int) int {
 	return value
 }
 
-// passiveJitterWindowMS 等价 passiveScheduleJitterWindowMs。
-// 实现收敛到 shared/platform/schedulejitter（全输入域等价，含 interval<1
-// 钳制与 ms 整除语义）。
-func passiveJitterWindowMS(intervalMS int64) int64 {
-	return int64(schedulejitter.Window(time.Duration(intervalMS)*time.Millisecond) / time.Millisecond)
-}
-
 // newUUIDv4 生成 UUIDv4 形状的随机串（与 gateway chain_error_policy_effects
 // 的 cooldown generation 同构，Node randomUUID 的最小投影）。
 func newUUIDv4() string {
@@ -907,20 +900,7 @@ func newUUIDv4() string {
 
 // passiveScheduleDelayMS 等价 passiveScheduleDelayMs（对称抖动，零偏移取 1）。
 func passiveScheduleDelayMS(intervalMS int64) int64 {
-	windowMS := passiveJitterWindowMS(intervalMS)
-	offset := int64(0)
-	if windowMS > 0 {
-		unit := rand.Float64()
-		offset = int64(math.Min(float64(windowMS), math.Floor(unit*float64(windowMS*2+1))-float64(windowMS)))
-		if offset == 0 {
-			offset = 1
-		}
-	}
-	delay := intervalMS + offset
-	if delay < 1 {
-		delay = 1
-	}
-	return delay
+	return schedulejitter.DelayMS(intervalMS, rand.Float64)
 }
 
 // passiveProbeRetryAt 等价 passiveProbeRetryAt。
@@ -941,14 +921,10 @@ func passiveProbeNotBeforeAt(deadlineAt string, now func() time.Time) string {
 		return formatMillis(deadlineMS)
 	}
 	intervalMS := deadlineMS - nowMS
-	windowMS := passiveJitterWindowMS(intervalMS)
+	windowMS := schedulejitter.WindowMS(intervalMS)
 	offset := int64(0)
 	if windowMS > 0 {
-		unit := rand.Float64()
-		offset = int64(math.Min(float64(windowMS), math.Floor(unit*float64(windowMS*2+1))-float64(windowMS)))
-		if offset == 0 {
-			offset = 1
-		}
+		offset = schedulejitter.OffsetWithinWindowMS(windowMS, rand.Float64)
 	}
 	absOffset := offset
 	if absOffset < 0 {

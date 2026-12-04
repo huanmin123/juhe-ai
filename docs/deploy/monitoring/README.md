@@ -274,7 +274,7 @@ scrape_configs:
 5. Grafana `juhe-ai` 目录下五个面板可打开；应用总览“概览”显示两个 target，“网关流量”有曲线，“后台任务”有数据。
 6. 发起一次真实 `/v1` 请求，`juhe_ai_http_requests_total` 增长，面板 1 分钟内可见。
 7. 停掉 jobs 容器 5 分钟，`AppScrapeDown` 进入 pending/firing，恢复后转 inactive（验证告警链路，避开业务高峰）。
-8. Loki 能看到 gateway/jobs 日志，`level=~"(?i)error"` 可过滤（启用日志时）。
+8. Loki 能看到 gateway 文件日志（jobs 不写文件日志），`level=~"(?i)error"` 可过滤（启用日志时）。
 
 ## 11. 安全与运维边界
 

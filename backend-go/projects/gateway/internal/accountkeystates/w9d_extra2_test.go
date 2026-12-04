@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // ---------------------------------------------------------------------------
@@ -290,7 +292,7 @@ func TestW9DProbePureArms(t *testing.T) {
 	if normalizeProbeDeferSeconds(-1) != 3 || normalizeProbeDeferSeconds(9_000_000) != 3_600 {
 		t.Fatal("defer seconds arms")
 	}
-	if passiveJitterWindowMS(0) != 0 || passiveJitterWindowMS(1) != 0 || passiveJitterWindowMS(60_000) <= 0 {
+	if schedulejitter.WindowMS(0) != 0 || schedulejitter.WindowMS(1) != 0 || schedulejitter.WindowMS(60_000) <= 0 {
 		t.Fatal("jitter window arms")
 	}
 	if got := passiveProbeRetryAt(3, func() time.Time { return testNow }); !strings.HasSuffix(got, "Z") {

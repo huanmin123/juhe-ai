@@ -151,9 +151,9 @@ services:
       JUHE_AI_HOST: 0.0.0.0
       # 不显式指向 dist 就不挂管理 SPA（代码默认空）
       JUHE_AI_FRONTEND_DIST_PATH: /app/frontend/dist
-      # 运行日志文件写侧/grep 面（gateway）与索引器/轮转清理（jobs）必须三方同目录。
-      # 未配置时 gateway 会经 datadir 派生 <DATA_DIR>/logs 默认开启（与 jobs 派生对称），
-      # 但派生目录可能与 jobs 显式目录不同源、破坏三方同目录契约，故此处显式配置
+      # gateway 运行日志文件写侧目录；F1 jobs 索引器/轮转清理已于 2026-11-09
+      # 退役，jobs 不读取该目录。未配置时 gateway 会经 datadir 派生
+      # <DATA_DIR>/logs 默认开启，此处显式配置以固定路径
       # （显式 disabled 字面量才关闭，完整契约见 README.md ".env 契约"节）
       JUHE_AI_LOG_DIR: /app/backend/logs
       # gateway 健康监听绑全接口（代码默认 127.0.0.1:3306）：compose healthcheck
@@ -208,7 +208,7 @@ services:
     mem_limit: "1g"
     restart: unless-stopped
     # 安全基线（2026-11-06）：jobs 以非 root app 用户运行，根文件系统只读；
-    # 可写面仅与 gateway 同源的 data/logs 挂载与 /tmp。监听 3305 >1024，
+    # 可写面仅 data 挂载与 /tmp（jobs 不写文件日志）。监听 3305 >1024，
     # 不需要任何 capability。
     read_only: true
     cap_drop:
@@ -220,7 +220,7 @@ services:
     # 与 gateway 同批停写；给任务 finish/租约释放留出排空时间。
     stop_grace_period: 30s
     # 与 gateway 同理：相对路径以进程 cwd 为基准，锚定 /app/backend 才能让
-    # data/logs 落在挂载的持久目录（用量记录直投 PG，无文件交接依赖）。
+    # data 落在挂载的持久目录（用量记录直投 PG，无文件交接依赖）。
     working_dir: /app/backend
     ports:
       # 健康监听宿主回环发布：仅 127.0.0.1 可达（部署层必须拒绝公网入口、只允许
@@ -250,7 +250,6 @@ services:
     env_file: .env
     volumes:
       - ./data/app/data:/app/backend/data
-      - ./data/app/logs:/app/backend/logs
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3305/health"]
       interval: 10s
@@ -283,11 +282,10 @@ services:
     # /app/backend，保证维护产物（若有）落在与常驻进程一致的挂载目录。
     working_dir: /app/backend
     volumes:
-      # 与 jobs 同款挂载：一次性容器（run --rm）没有挂载时，--manifest-out 等
+      # 与 jobs 同款 data 挂载：一次性容器（run --rm）没有挂载时，--manifest-out 等
       # 维护产物写进容器可写层、随容器销毁丢失（2026-11-03 实证）。挂载后
       # manifest 落宿主机 data/app/data，可事后复核。
       - ./data/app/data:/app/backend/data
-      - ./data/app/logs:/app/backend/logs
     depends_on:
       postgres:
         condition: service_healthy

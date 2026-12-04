@@ -8,8 +8,8 @@ business writer operation：
 - `update_group_account_stats_all_cursor`
 
 实现使用 `database/sql` 短事务，不创建 schema，不调用 Node、IPC、HTTP 或队列。
-写入必须同时满足 `OwnerGate` 的 `Confirmed`、`SchemaReady` 和
-`NodeWriterStopped`；否则返回 `ErrOwnerGate`。
+写入必须同时满足 `OwnerGate` 的 `Confirmed` 和 `SchemaReady`；否则返回
+`ErrOwnerGate`。
 
 语义冻结自 Node DB-service：全量 dirty marker 固定使用 `__all__`，普通删除使用
 `(group_id, updated_at)` 条件，重复删除是确定性 no-op；全量游标以

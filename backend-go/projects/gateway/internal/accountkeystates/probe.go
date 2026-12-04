@@ -892,32 +892,17 @@ func normalizeProbeDeferSeconds(value int) int {
 	return value
 }
 
-// passiveJitterWindowMS 等价 passiveScheduleJitterWindowMs（shared/
-// passive-schedule-jitter.ts；与 jobs proberepo 同源）。
-// 实现收敛到 shared/platform/schedulejitter（全输入域等价，含 interval<1
-// 钳制与 ms 整除语义）。
-func passiveJitterWindowMS(intervalMS int64) int64 {
-	return int64(schedulejitter.Window(time.Duration(intervalMS)*time.Millisecond) / time.Millisecond)
-}
-
 // passiveJitterOffsetMS 采样对称抖动偏移（零偏移取 1，与 jobs proberepo
-// passiveScheduleDelayMs 的 offset 采样同源）。
+// passiveScheduleDelayMs 的 offset 采样同源）。窗口计算直接使用
+// shared/platform/schedulejitter 的毫秒单源。
 func passiveJitterOffsetMS(windowMS int64) int64 {
-	if windowMS <= 0 {
-		return 0
-	}
-	unit := rand.Float64()
-	offset := int64(math.Min(float64(windowMS), math.Floor(unit*float64(windowMS*2+1))-float64(windowMS)))
-	if offset == 0 {
-		offset = 1
-	}
-	return offset
+	return schedulejitter.OffsetWithinWindowMS(windowMS, rand.Float64)
 }
 
 // passiveProbeRetryAt 等价 passiveProbeRetryAt。
 func passiveProbeRetryAt(delaySeconds int, now func() time.Time) string {
 	intervalMS := int64(normalizeProbeDeferSeconds(delaySeconds)) * 1000
-	windowMS := passiveJitterWindowMS(intervalMS)
+	windowMS := schedulejitter.WindowMS(intervalMS)
 	delay := intervalMS + passiveJitterOffsetMS(windowMS)
 	if delay < 1 {
 		delay = 1
@@ -938,7 +923,7 @@ func passiveProbeNotBeforeAt(deadlineAt string, now func() time.Time) string {
 		return formatMillis(deadlineMS)
 	}
 	intervalMS := deadlineMS - nowMS
-	windowMS := passiveJitterWindowMS(intervalMS)
+	windowMS := schedulejitter.WindowMS(intervalMS)
 	offset := passiveJitterOffsetMS(windowMS)
 	if offset < 0 {
 		offset = -offset

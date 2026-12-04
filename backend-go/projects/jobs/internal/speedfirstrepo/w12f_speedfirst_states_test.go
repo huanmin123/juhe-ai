@@ -3,7 +3,7 @@ package speedfirstrepo
 // w12f_speedfirst_states_test.go 覆盖 Discard/Defer/RecordSuccess/RecordFailure
 // 状态机的剩余分支：generation 为空时的加载回填、状态缺失时的静默返回、
 // generation marker 异常（损坏删除 / 规范化失败）在 mutation 锁内的传播，
-// 以及 passiveJitterWindowMS 的窗口钳制分支。
+// 以及共享 schedulejitter 窗口表在 speedfirstrepo 输入域的钳制行为。
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // w12fCandidateOf 以指定 AccountID 生成与 state 匹配的候选。
@@ -158,19 +159,19 @@ func TestW12fSpeedFirstMutationLockCtxCanceled(t *testing.T) {
 	}
 }
 
-// TestW12fPassiveJitterWindowClamp 覆盖 passiveJitterWindowMS 的窗口钳制
+// TestW12fPassiveJitterWindowClamp 覆盖 schedulejitter.WindowMS 的窗口钳制
 // 分支（半窗口小于 30 分钟时窗口钳到半窗口）。
 func TestW12fPassiveJitterWindowClamp(t *testing.T) {
 	// interval 2 分钟（< 60 分钟）：窗口 30 秒。
-	if got := passiveJitterWindowMS(120_000); got != 30_000 {
+	if got := schedulejitter.WindowMS(120_000); got != 30_000 {
 		t.Fatalf("interval=120s 窗口=%d, want 30000", got)
 	}
 	// interval 30 秒：half=15s → 窗口=15s。
-	if got := passiveJitterWindowMS(30_000); got != 15_000 {
+	if got := schedulejitter.WindowMS(30_000); got != 15_000 {
 		t.Fatalf("interval=30s 窗口=%d, want 15000", got)
 	}
 	// interval 0 → 视作 1ms → 窗口 0。
-	if got := passiveJitterWindowMS(0); got != 0 {
+	if got := schedulejitter.WindowMS(0); got != 0 {
 		t.Fatalf("interval=0 窗口=%d, want 0", got)
 	}
 }

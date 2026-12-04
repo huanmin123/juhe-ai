@@ -308,7 +308,7 @@ func TestWdAccountUsageTrendDailySeries(t *testing.T) {
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name) VALUES ('sys-owner-1', 'owner1', 'Owner One')`,
 		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd, cache_read_tokens, cache_write_tokens, thinking_tokens, last_used_at)
 			VALUES ('global', 'account', 'acct-t', '2026-09-04', 7, 70, 35, 0.7, 1, 2, 3, '2026-09-04T10:00:00.000Z')`,
-		// 范围窗口行：趋势只取日桶，NULL stat_date 行应被跳过。
+		// 范围窗口行不参与趋势：趋势只读日桶，范围行不得被误当日点。
 		`INSERT INTO juhe_stats.usage_scope_range_windows (system_account_id, scope_type, scope_id, start_date, end_date, request_count, input_tokens, output_tokens, total_cost_usd)
 			VALUES ('global', 'account', 'acct-t', '2026-09-01', '2026-09-04', 99, 990, 350, 9.9)`,
 	)

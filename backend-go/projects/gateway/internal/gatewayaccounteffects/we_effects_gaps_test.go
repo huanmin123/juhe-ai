@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // weCountingLogger 统计 Warn 次数，用于断言丢弃/重试等告警路径。
@@ -629,7 +630,7 @@ func TestWePassiveScheduleJitterWindows(t *testing.T) {
 		{week * 10, 8 * 60 * 60_000},
 	}
 	for _, tt := range tests {
-		if got := passiveScheduleJitterWindowMs(tt.interval); got != tt.want {
+		if got := schedulejitter.WindowMS(tt.interval); got != tt.want {
 			t.Fatalf("window(%d) = %d, want %d", tt.interval, got, tt.want)
 		}
 	}

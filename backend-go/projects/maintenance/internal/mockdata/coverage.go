@@ -56,14 +56,15 @@ type CoverageReport struct {
 //
 // 白名单必须给出理由，否则就是在给覆盖要求开后门。
 var coverageAllowEmptyExactTables = map[string]string{
-	// 运行日志索引（F1）已于 2026-11-09 下架：历史表不再造数/写入，存在但为空
-	// 是正确状态，待生产 DROP（docs/待办与阻塞事项.md T187）。
-	"runtime_logs":                   "历史 F1 索引表已停写，待生产 DROP",
-	"runtime_log_facet_summary":      "历史 F1 索引表已停写，待生产 DROP",
-	"runtime_log_level_facets":       "历史 F1 索引表已停写，待生产 DROP",
-	"runtime_log_event_facets":       "历史 F1 索引表已停写，待生产 DROP",
-	"runtime_log_file_cursors":       "历史 F1 索引表已停写，待生产 DROP",
-	"runtime_log_index_owner_leases": "历史 F1 索引表已停写，待生产 DROP",
+	// 运行日志索引（F1）已于 2026-11-09 下架；runtime_logs / runtime_log_file_cursors
+	// 已于 2026-12-04 生产只读核实不存在（原 T187/T296 已关闭），其余 facet 表已停写。
+	// 保留白名单条目兼容旧库/造数，存在但为空是正确状态。
+	"runtime_logs":                   "历史 F1 索引表已清退（生产已核实不存在）",
+	"runtime_log_facet_summary":      "历史 F1 索引表已停写",
+	"runtime_log_level_facets":       "历史 F1 索引表已停写",
+	"runtime_log_event_facets":       "历史 F1 索引表已停写",
+	"runtime_log_file_cursors":       "历史 F1 索引表已清退（生产已核实不存在）",
+	"runtime_log_index_owner_leases": "历史 F1 索引表已停写",
 	// stats 派生聚合族（cleanupAggregateResetTables 同源）：由常驻 jobs 从使用
 	// 明细重建，造数重置后、重建完成前为空是正确状态。
 	"usage_stats_totals":                           "派生聚合族：由常驻 jobs 从使用明细重建，造数重置后重建完成前为空是正确状态",

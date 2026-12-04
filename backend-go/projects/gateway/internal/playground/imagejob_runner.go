@@ -48,10 +48,10 @@ const (
 // quality 项目展示词表（standard 标准 | fine 精细，设计 §3.4.2）映射为上游
 // gpt-image 系 quality 词表：standard→"medium"、fine→"high"。取证口径：中转
 // 链不校验该字段——gatewayopenai lane 对 /v1/images* 直通、计量扫描层只提取
-// 字段不改写（gatewayresponse/usage_media_metering），openaicompatstorage/
-// imagegeneration.go:126-127 的 setOptionalString 透传形态证明 quality/
-// output_format 原样到达真实上游，词表由上游裁决；本包内无其他既有映射口径
-// （rg 全 internal/ 无 standard→medium 先例），按工作台裁决映射。
+// 字段不改写（gatewayresponse/usage_media_metering）；历史 openaicompatstorage
+// 的 setOptionalString 透传形态同样证明 quality/output_format 原样到达真实
+// 上游，词表由上游裁决；本包内无其他既有映射口径（rg 全 internal/ 无
+// standard→medium 先例），按工作台裁决映射。
 func imageJobQualityForUpstream(quality string) string {
 	switch quality {
 	case "standard":
@@ -60,7 +60,7 @@ func imageJobQualityForUpstream(quality string) string {
 		return "high"
 	default:
 		// handler 词表校验（standard|fine）外的值不在这里造错误，原样透传交
-		// 上游裁决（与 openaicompatstorage 透传形态一致）。
+		// 上游裁决（与 gatewayopenai 直通语义一致）。
 		return quality
 	}
 }

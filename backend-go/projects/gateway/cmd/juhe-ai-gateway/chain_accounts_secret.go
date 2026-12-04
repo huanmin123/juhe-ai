@@ -196,7 +196,7 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 	// provider_code 过渡投影与 chainCandidateRow 过渡字段已删除，运行时行为键
 	// 统一按 vendor 维度（§8：账户连接身份=vendor_code）。B4②：secret 的
 	// ProviderCode 冗余槽位已退役（与 VendorCode 恒同值），身份读取统一走
-	// VendorCode（九家真实厂商恒非空）。
+	// VendorCode（十家真实厂商 + generic 恒非空）。
 	vendorCode := row.resourceVendorCode()
 	connectionDriverCode := row.resourceConnectionDriverCode()
 	protocolCode := row.resourceProtocolCode()

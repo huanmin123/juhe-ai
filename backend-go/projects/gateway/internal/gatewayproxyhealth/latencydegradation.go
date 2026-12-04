@@ -211,7 +211,8 @@ type LatencyDegradationOptions struct {
 	// LockRetryDelay overrides the lock-acquire backoff sleep
 	// (min(100ms, 20+5*attempt)); tests inject a no-op.
 	LockRetryDelay func(attempt int)
-	// Random overrides the passive-schedule jitter random source.
+	// Random overrides the passive-schedule jitter random source; nil means the
+	// shared deterministic zero sample (offset -window), not a random fallback.
 	Random func() float64
 	// BackgroundProbeDisabled 判定账户是否处于手动模式（后台自动探测总开关
 	// background_probe_enabled=0，总开关设计 §5）：手动账户的降级仍可由真实

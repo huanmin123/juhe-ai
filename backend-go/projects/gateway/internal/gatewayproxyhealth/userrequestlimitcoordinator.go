@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
 
 // Ports runtime/user-request-limit-coordinator.ts: the background single-flight
@@ -68,7 +68,8 @@ type UserRequestLimitCoordinatorOptions struct {
 	Namespace      string // runtimeConfig.redis.namespace
 	ClientProvider UserRequestLimitRedisClientProvider
 	Log            UserRequestLimitCoordinatorLogFunc
-	// Random feeds the passive-schedule jitter; nil uses the default.
+	// Random feeds the passive-schedule jitter; nil means the shared
+	// deterministic zero sample (offset -window), not a random fallback.
 	Random func() float64
 	// Sleep overrides both the coordinator tick wait and the 20ms stop-poll
 	// delay (tests inject a no-op / manual pump).

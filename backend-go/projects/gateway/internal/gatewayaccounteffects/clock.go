@@ -163,42 +163,20 @@ func (c *FakeClock) Set(now time.Time) {
 	c.mu.Unlock()
 }
 
-// passiveScheduleJitterWindowMs mirrors shared/passive-schedule-jitter.ts.
-// 实现收敛到 shared/platform/schedulejitter（全输入域等价，含 interval<1
-// 钳制与 ms 整除语义；档位常量随实现移除）。
-func passiveScheduleJitterWindowMs(intervalMs int64) int64 {
-	return int64(schedulejitter.Window(time.Duration(intervalMs)*time.Millisecond) / time.Millisecond)
-}
+// 以下 passiveSchedule* 是包内契约测试夹具（保留 Node 逐字语义的边界断言），
+// 生产路径不调用；新增生产调度直接使用 shared/platform/schedulejitter，不再
+// 复制这些桥接。
 
 // passiveScheduleOffsetMs mirrors passiveScheduleOffsetMs with the random
-// source injected.
+// source injected. 窗口计算直接使用 shared/platform/schedulejitter 的毫秒
+// 单源。
 func passiveScheduleOffsetMs(intervalMs int64, random func() float64) int64 {
-	windowMs := passiveScheduleJitterWindowMs(intervalMs)
+	windowMs := schedulejitter.WindowMS(intervalMs)
 	return passiveScheduleOffsetWithinWindowMs(windowMs, random)
 }
 
 func passiveScheduleOffsetWithinWindowMs(windowMs int64, random func() float64) int64 {
-	if windowMs <= 0 {
-		return 0
-	}
-	sampled := 0.0
-	if random != nil {
-		sampled = random()
-	}
-	if math.IsNaN(sampled) || math.IsInf(sampled, 0) {
-		sampled = 0
-	}
-	if sampled < 0 {
-		sampled = 0
-	}
-	if sampled > 1 {
-		sampled = 1
-	}
-	offset := int64(math.Min(float64(windowMs), math.Floor(sampled*float64(windowMs*2+1))-float64(windowMs)))
-	if offset == 0 {
-		return 1
-	}
-	return offset
+	return schedulejitter.OffsetWithinWindowMS(windowMs, random)
 }
 
 // passiveScheduleDelayMs mirrors passiveScheduleDelayMs: fresh symmetric

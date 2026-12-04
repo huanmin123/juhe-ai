@@ -16,7 +16,7 @@
 
 Anthropic、Gemini、智谱 GLM、DeepSeek 的接入细节分别写在 [Anthropic 账号接入](Anthropic账号接入.md)、[Gemini 账号接入](Gemini账号接入.md)、[智谱 GLM 账号接入](智谱GLM账号接入.md) 和 [DeepSeek 账号接入](DeepSeek账号接入.md)。本文只维护 GPT 供应商语义，避免把其他厂商兼容差异和 GPT 账户接入混在一起。
 
-这里的 `openai` 只保留协议层语义：`protocolCode=openai` 表示客户端入口和上游适配遵循 OpenAI-compatible / v1 形态。供应商层固定为十家真实厂商，`providerCode=openai` 通用兼容供应商已于 2026-11-05 退役，提交该值返回「不支持的供应商」；GPT 由 `gpt` 供应商承载。AI 账户、分组、模型目录和价格目录归属在供应商层；Qwen、Gemini OpenAI Chat、智谱 GLM 和 DeepSeek 都声明 `protocolCode=openai`、`protocolVersion=v1`，但各自使用独立供应商编码与专题接入。
+这里的 `openai` 只保留协议层语义：`protocolCode=openai` 表示客户端入口和上游适配遵循 OpenAI-compatible / v1 形态。供应商层为十家真实厂商与 `generic` 通用中转，`providerCode=openai` 通用兼容供应商已于 2026-11-05 退役，提交该值返回「不支持的供应商」；GPT 由 `gpt` 供应商承载。AI 账户、分组、模型目录和价格目录归属在供应商层；Qwen、Gemini OpenAI Chat、智谱 GLM 和 DeepSeek 都声明 `protocolCode=openai`、`protocolVersion=v1`，但各自使用独立供应商编码与专题接入。
 
 本文覆盖 `gpt` 供应商的唯一可创建档案：`profile_gpt_openai_v1`（API Key）。`profile_openai_openai_v1` 已随 `openai` 兼容供应商退役，不再是可创建档案。xAI、Anthropic、Gemini、GLM、DeepSeek 档案以各自专题为准。AI 账户创建 / 编辑 / 导入与公开账号推送按 `protocolFamily` 单选协议族（GPT 固定 `openai`），端点形态与唯一连接行由 registry preset 自动派生；`providerProtocolProfileId`、`protocolCode`、`protocolVersion` 仅作历史兼容字段返回，不再作为接入选择或写入口。分组只承载账户，不绑定供应商，也不定义协议档案、协议版本或跨协议转换语义。
 

@@ -11,6 +11,7 @@ import (
 	"github.com/alicebob/miniredis/v2"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/opsjobs"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 // 本文件覆盖 SpeedFirstStore 的 Redis 运行态契约：generation 标记、claim/锁
@@ -195,8 +196,8 @@ func TestWFSpeedFirstPassiveJitterWindowTable(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := passiveJitterWindowMS(tt.intervalMS); got != tt.want {
-				t.Fatalf("passiveJitterWindowMS(%d)=%d want %d", tt.intervalMS, got, tt.want)
+			if got := schedulejitter.WindowMS(tt.intervalMS); got != tt.want {
+				t.Fatalf("schedulejitter.WindowMS(%d)=%d want %d", tt.intervalMS, got, tt.want)
 			}
 		})
 	}

@@ -84,13 +84,13 @@ func TestPassiveScheduleOffsetMSVariants(t *testing.T) {
 	if got := passiveScheduleOffsetMS(0, func() float64 { return 0.5 }); got != 0 {
 		t.Fatalf("窗口为 0 应返回 0: %d", got)
 	}
-	// platformjitter.Window(1s) 为 500ms：random=0 → 下界 -500；
-	// random=1 → 上界 +1；random=0.5 → 零偏移归一为 1。
+	// platformjitter.WindowMS(1000) 为 500ms：random=0 → 下界 -500；
+	// random=1 → 上界 +500；random=0.5 → 零偏移归一为 1。
 	if got := passiveScheduleOffsetMS(time.Second, func() float64 { return 0 }); got != -500 {
 		t.Fatalf("下界应为 -window(-500): %d", got)
 	}
-	if got := passiveScheduleOffsetMS(time.Second, func() float64 { return 1 }); got != 501 {
-		t.Fatalf("上界应为 window+1(+501): %d", got)
+	if got := passiveScheduleOffsetMS(time.Second, func() float64 { return 1 }); got != 500 {
+		t.Fatalf("上界应为 window(+500): %d", got)
 	}
 	if got := passiveScheduleOffsetMS(time.Second, func() float64 { return 0.5 }); got != 1 {
 		t.Fatalf("零偏移应归一为 1: %d", got)

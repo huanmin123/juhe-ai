@@ -325,7 +325,7 @@ DeepSeek 模型目录必须单独维护在 `deepseek` 供应商下，不要混�
 - `contextWindowTokens` 和 `releaseDate` 以官方模型页或官方文档为准；同一发布日期的模型使用内置目录顺序字段保持下拉框稳定
 - 价格只采信 DeepSeek 官方文档或官方 API 文档；第三方价格库和社区表格只能作为线索
 
-DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开仓库和权重，可以作为自托管、vLLM、SGLang 或 Transformers 接入参考，但不等于 DeepSeek 云 API 的模型 ID、上下文窗口或价格。自托管 DeepSeek 不属于当前接入范围：供应商固定十家真实厂商，不提供自定义 OpenAI-compatible 上游或自托管供应商接入。
+DeepSeek 开源模型，例如 `DeepSeek-R1`、`DeepSeek-V3` 以及相关公开仓库和权重，可以作为自托管、vLLM、SGLang 或 Transformers 接入参考，但不等于 DeepSeek 云 API 的模型 ID、上下文窗口或价格。自托管 DeepSeek 不属于当前接入范围：供应商为十家真实厂商并支持 `generic` 通用中转（Base URL 由用户自填，仅使用注册表内置协议 preset），不提供任意自定义供应商协议或自托管供应商接入。
 
 ## 与现有系统能力的对齐清单
 

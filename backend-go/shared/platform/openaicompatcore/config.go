@@ -38,8 +38,11 @@ func NormalizeEndpointFamily(family string) string {
 // are configurable so deployments (and tests) can isolate the physical
 // layout while default behavior stays identical.
 type Config struct {
-	// FilesRoot mirrors runtimeConfig.openAICompatibleFilesRoot
-	// (JUHE_AI_OPENAI_COMPATIBLE_FILES_ROOT, default <backendRoot>/data/openai-compatible-files).
+	// FilesRoot is the legacy runtimeConfig.openAICompatibleFilesRoot field.
+	// The JUHE_AI_OPENAI_COMPATIBLE_FILES_ROOT env was removed with the
+	// 2026-11-09 openai-compatible files runtime retirement; no gateway runtime
+	// consumes this field, which is retained for compatibility and config
+	// defaulting tests.
 	FilesRoot string
 
 	// Port mirrors runtimeConfig.port for the default image-generation
@@ -97,7 +100,7 @@ type OpenAIHostedToolRuntimeModes struct {
 	Computer   string
 	Shell      string
 	Skills     string
-	ToolSearch      string
+	ToolSearch string
 }
 
 const (

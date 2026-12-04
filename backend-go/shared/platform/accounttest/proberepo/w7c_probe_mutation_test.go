@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 func TestW7CMarkPrecheckSkipReasonOrdering(t *testing.T) {
@@ -280,8 +281,8 @@ func TestW7CDeferAndHelperArms(t *testing.T) {
 		{3_600_000 - 1, 30_000}, {3_600_000, 30 * 60_000}, {86_400_000 - 1, 30 * 60_000},
 		{86_400_000, 60 * 60_000}, {7*86_400_000 - 1, 60 * 60_000}, {7 * 86_400_000, 8 * 60 * 60_000},
 	} {
-		if got := passiveJitterWindowMS(tc.interval); got != tc.want {
-			t.Fatalf("passiveJitterWindowMS(%d) = %d, want %d", tc.interval, got, tc.want)
+		if got := schedulejitter.WindowMS(tc.interval); got != tc.want {
+			t.Fatalf("schedulejitter.WindowMS(%d) = %d, want %d", tc.interval, got, tc.want)
 		}
 	}
 	if delay := passiveScheduleDelayMS(60_000); delay < 1 {

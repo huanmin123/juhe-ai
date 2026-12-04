@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/schedulejitter"
 )
 
 func TestW11ENormalizeObservedAtArms(t *testing.T) {
@@ -84,7 +86,7 @@ func TestW11EPassiveJitterHelpers(t *testing.T) {
 		{30 * 24 * 3_600_000, 8 * 60 * 60_000},
 	}
 	for _, tc := range cases {
-		if got := passiveJitterWindowMS(tc.intervalMS); got != tc.want {
+		if got := schedulejitter.WindowMS(tc.intervalMS); got != tc.want {
 			t.Fatalf("window(%dms)=%d want=%d", tc.intervalMS, got, tc.want)
 		}
 	}

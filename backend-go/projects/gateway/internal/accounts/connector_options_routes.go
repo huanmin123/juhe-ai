@@ -24,8 +24,8 @@ func (d *Deps) mountConnectorOptionsRoute(k *kernel.Kernel, prefix string) {
 }
 
 // connectorOptions 服务 GET /__aisys__/api/accounts/connector-options?domain=。
-// 投影内容是 registry 的全局连接器声明，不随调用方作用域变化：九家连接器对
-// 全部可建户作用域开放（个人面 /my-accounts 创建与管理面共用同一 registry
+// 投影内容是 registry 的全局连接器声明，不随调用方作用域变化：registry 全部连接器
+// （十家真实厂商 + generic）对全部可建户作用域开放（个人面 /my-accounts 创建与管理面共用同一 registry
 // 组合校验），写链在保存时按 registry 校验连接器组合/凭据/OAuth 来源。投影
 // 层也不过滤 `vendors.enabled`（写侧保存时拒绝已停用供应商；目录 seed 当前
 // 只置 enabled=1，无运行期停用入口）；如未来需要按作用域或供应商启停收窄

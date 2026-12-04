@@ -6,7 +6,7 @@
 - 收敛预算：最大 6 轮；单轮攻击角色 ≤8；触顶按中止处理并如实报告覆盖缺口，不声称收敛。
 - 需求脉络：
   - 目标：一次性盘清历史债（兼容残留、废弃字段/配置、无效代理/中间层、死代码），形成可执行、可验证、可分批落地的清理清单，降低后续 AI 与开发者的理解成本。
-  - 非目标：不删除仍在服务外部集成的公开契约（`/__aipublic__`、`/v1` 协议面）；不处理产品能力本身（多协议、媒体、模型映射）；不访问生产数据库；本轮不改代码。
+  - 非目标：不删除仍在服务外部集成的公开契约（`/__aipublic__`、`/v1` 协议面）；不处理产品能力本身（多协议、媒体、模型映射）；初始报告阶段不访问生产数据库、不改代码（2026-12-04 用户授权 fix 模式后已修复代码；生产库仅做只读核查，见 T296）。
   - 可见行为：交付分域问题台账 + 证据链 + 分级（建议即删 / 需迁移或契约先行 / 保留）+ 覆盖矩阵与终报。
 - 涉及文件：全仓；重点域 = gateway（71 包）、jobs（33 包）、maintenance（20 内部包 + 20+ CLI 命令）、shared/platform（42 包）、frontend/src（699 文件）、docker/single-server、scripts、docs 契约文档。
 - 关联契约：
@@ -20,8 +20,8 @@
   - `docs/plans/PLAN-20261029T151306819Z-向后兼容代码大清洗.md`（A-D/E 类盘点基线，W0-W5 执行状态）。
   - `docs/待办与阻塞事项.md`（T80/T81/T83 等清理残留、T264 审计配置漂移、T214 协议面未排期）。
 - 代码基线：`f4534132c`（master，工作区 clean，2026-12-03）。
-- 工作区边界：基线 `f4534132c` clean；fix 阶段只改本台账认定的 A 类对象并同步必要文档，不提交、不推送、不改分支/工作树。
-- 当前阶段 / 当前轮次：R1 八域取证 + 独立验证批完成 → fix 批 1-20 完成；A 类与可执行的 B 类已收口，剩余项均为 C 类裁决/生产库核实/结构债专项，等待用户或发布窗。
+- 工作区边界：基线 `f4534132c` clean；fix 阶段只改本台账认定的 A/B 类与复审确认项并同步必要文档，不主动提交、不推送、不改分支/工作树；批 1-20 随 `36291847c`、批 21 随 `d880226ad` 经用户授权后提交；2026-12-04 审核修复批的 T295 待办措辞已随并发提交 `0c030964f` 进入 HEAD（该提交标题只写 T289），其余复审修复仍未提交。
+- 当前阶段 / 当前轮次：R1 八域取证 + 独立验证批完成 → fix 批 1-21 完成并提交；2026-12-04 二次复审确认统计口径与抖动窗口收敛后补正，待用户审阅；剩余项为 C 类裁决/结构债专项与 T298 排期。
 - 收敛计数：不适用（R1 后进入 fix，未执行连续无新确认项的收敛轮次）
 
 ## 问题条目表（活跃条目）
@@ -193,7 +193,7 @@
 - T297：删除跟踪的 47 张 `gui-test-screenshots/rev33/*.png` 与 2 张 `output/playwright/*.png`；`output/停在六点十分-角色候选/` 4 个个人媒体文件先移入 `.local/repo-artifacts-removed/` 再从工作区删除；保留 `reports/perf-baseline-20260918/README.md`（被性能结论与重构-0008 引用）与其 gitignored `.prof` 证据；`resources/images/qq.png`、`scheduling-engine.svg` 保留。
 - C6/B10：`opsjobs`/`accounttest` 两份逐字抖动副本删除，`gatewaycircuit` 的窗口/偏移/延迟算法一并委托 `shared/platform/schedulejitter` 毫秒 API（`WindowMS`/`OffsetMS`/`OffsetWithinWindowMS`/`DelayMS`）；`gatewaycircuit` 旧实现 `min` 先于减法，把正向偏移压成 0→1，收敛时按对称语义修正为 +w 上限并更新 `w9e` 断言（行为修正，低风险）；gatewaycircuit/schedulejitter/opsjobs/accounttest 测试通过。
 - 附带清理：删除 `.gitignore` 覆盖的 `openaicompat/data/code-interpreter-tmp` 本机残留（586 个临时目录，3.2MB；无跟踪文件影响）。
-- 验证（批 21）：gateway/jobs/maintenance/platform 四模块 `go build ./...` 通过；`configregistry`（含新增注释/raw 字面量收割用例）、`schedulejitter`、`accounttest/...`、`opsjobs`、`gatewaycircuit`、`cleanuprepo`、`accounthealth`、`jobs cmd`、`maintenance cmd`、`upgradepipeline` 测试通过；gateway cmd 测试编译通过；`git diff --check` 无真实空白错误（仅仓库 CRLF 提示）。T297 删除仅在工件区，未暂存、未提交。
+- 验证（批 21）：gateway/jobs/maintenance/platform 四模块 `go build ./...` 通过；`configregistry`（含新增注释/raw 字面量收割用例）、`schedulejitter`、`accounttest/...`、`opsjobs`、`gatewaycircuit`、`cleanuprepo`、`accounthealth`、`jobs cmd`、`maintenance cmd`、`upgradepipeline` 测试通过；gateway cmd 测试编译通过；`git diff --check` 无真实空白错误（仅仓库 CRLF 提示）。T297 删除已随 `d880226ad` 提交，不再只在工件区。
 - T296 生产只读核实（2026-12-04，`juhe_ai` 库；仅 `SELECT`/目录查询）：
   - D20：`gateway_model_catalog_snapshots` 任意 schema/relkind 均不存在，代码零引用；架构总览改为已退役。
   - C1：`juhe_stats.usage_range_window_requests` 存在但 0 行；删除 `dataretention.go` 空转清理规则，统计指标设计改为「31 天钳制 + 预生成窗口/实时回退，登记表为预留空表」。
@@ -203,6 +203,7 @@
   - T187：`juhe_dataset.runtime_logs` / `runtime_log_file_cursors` 不存在，F1 历史索引表已清退。
   - 旧 T88 历史表：`providers`、`provider_protocol_profiles`、`provider_protocol_profile_families`、`protocols`、`protocol_endpoint_families`、`custom_provider_models`、`runtime_logs`、`runtime_log_file_cursors`、`database_storage_snapshots`、`table_storage_snapshots`、`gateway_model_catalog_snapshots` 共 11 张均不存在。
 - T294/T296/T297 完成判定达成，从待办删除；T295 仅保留结构债专项，T298 保留排期。
+- 提交范围说明：`d880226ad` 标题只写 schedulejitter，实际还包含 T9/D4/D5/M7/T296/T297/C1/C6/B10 与截图文档清理；回滚粒度为整提交，单独回退某一项会连带代码与权威文档。
 
 ### 剩余项（结构债与产品排期）
 
@@ -217,16 +218,20 @@
 | ID | 一句话 | 来源轮次 | 状态（待裁决/已裁决+结论） |
 | --- | --- | --- | --- |
 
-## 终报（2026-12-03，2026-12-04 增补批 15-19）
+2026-12-04 审核复核：A15 延长授权不存在“不晚于账户到期”的设计上限（《授权发送与领取设计》第 213 行（§5.3）仅要求晚于当前时刻，active 另要求晚于现值），删除的 `validateAuthorizationExpiresAtForWrite` 为父提交零调用死代码，不恢复；`UpstreamAdapterContractError` 生产侧无实现方，已并入 T295；`openaicompatcore.ParseRFC3339Instant` 保留毫秒与 Node `Date.parse` 对齐，精度变化已在源代码注释注明。
 
-> 状态：**fix 阶段已执行（批 1-21）；批 1-20 已随 `36291847c` 提交，批 21 收尾变更留在工作区未提交、未推送**。R1 八个分域角色与独立验证批均已返回；A 类与可执行的 B 类已收口，剩余 T295 结构债专项与 T298 产品排期，按 skill 判据**不声称收敛**。
+## 终报（2026-12-03，2026-12-04 增补批 15-21 与复审修复）
+
+> 状态：**fix 阶段已执行（批 1-21）；批 1-20 随 `36291847c`、批 21 随 `d880226ad` 提交；2026-12-04 审核修复批的 T295 待办措辞已随并发提交 `0c030964f` 进入 HEAD，其余审核修复与二次复审补正未提交、未推送**。R1 八个分域角色与独立验证批均已返回；A 类与可执行的 B 类已收口，剩余 T295 结构债专项与 T298 产品排期，按 skill 判据**不声称收敛**。
 
 ### 执行结论
 
 - **A 类已修复（批 1-14）**：2 个整包死代码（openaicompatbridge、gateway recordmaintenance）、1 个零装配垂直（openaicompatstorage，31 文件）、1 个空 Vue 组件、NodeWriterStopped 恒真门禁（8+ 包）、确认零引用符号（T4/T5/T6/T7 + 前端 10 个死导出 + 管理面约 30 个零散死符号）、**jobs 19 个 / gateway 70 个 / maintenance 18 个 / platform 7 个非测试 unused 符号清零**、部署/脚本残留（僵尸脚本、PG init、4 张死截图、codemod 脚本、package.json 悬空项、3 条死 .gitignore 规则）、注释/文档计数与状态回正（含 D3 SchemaRevision 42、D6 T66、D7 桥接退役、D9-D19/D21-D22 计数批）、jobs 侧一行转发 shim。
 - **A/B 类已修复（批 15-19 增补）**：OAuth Codex 归一/适配死链（B1-B4，约 850 行 + `gatewayupstream/headerpolicy.go` 整文件）、compat 派发链（B6，`chain_openaicompat.go` 整文件 + 4 个测试）、退役列投影（B12）、RFC3339 四份实现收敛（E1-E3）、授权写路径死校验（A15）、三份启动器容量白名单（G17）、升级注册表 step_id 唯一校验（M6）、`taskruns.Store.Mode()`（C10 部分）、`generic` 通用中转与 AGENTS.md/架构总览口径回正（D2/D23）、过期待办指针与 `CREATE SCHEMA` 等契约指针回正/登记（D1 扩展）。
 - **验证**：gateway/jobs/maintenance/shared 四模块 `go build` 全通过；受影响包定向 `go test` 通过（accounts、accountscore、accountstransfer、authz、gatewayruntimecache、gatewaydispatch、settings、business 各包、modelcheckowner、recordmaintenance、statsrebuild、upgradepipeline、mockdata、schema、configregistry、aipublic、apikeys、routestrategies、schedulingpreferences、groups、accounthealth、proxylatency、cmd、accountquality、exactkeyprobe、mockupstream、usagepricing/billing）；四模块 `golangci-lint unused` 非测试文件清零；前端 `pnpm typecheck` 通过，受影响测试文件通过；Docker 隔离回归通过。**增补批 15-19 验证（2026-12-04）**：gateway `go build`、全仓测试编译、`gatewaydispatch/...`、`gatewaypreauth`、`cmd/juhe-ai-gateway`、`internal/authz` 通过；jobs/maintenance/platform/contracts `go build` 与测试编译通过；`upgradepipeline` 测试通过；launcher regression 与 `bash -n deploy/start.sh` 通过；四模块 `unused` 非测试文件仍为 0。
-- **提交状态**：批 1-20 已随 `36291847c` 提交；批 21（T9/D4/D5/M7/T296/T297/C1/C6/B10 等）变更留在工作区未提交、未推送，暂存区为空，等待用户审阅后决定提交与发布。
+- **提交状态**：批 1-20 已随 `36291847c`、批 21（T9/D4/D5/M7/T296/T297/C1/C6/B10 等）已随 `d880226ad` 提交；2026-12-04 审核修复批的 T295 待办措辞已随并发提交 `0c030964f`（标题只写 T289）提交并推送，其余审核修复与二次复审补正仍未提交、未推送，暂存区为空。
+- **最终冻结快照（2026-12-04）**：HEAD `0c030964f`；`git diff --name-only` 110 个文件，暂存区 0、未跟踪 0（+/- 与 diff 内容哈希见当次终报，避免文档自引用）；gateway/jobs/maintenance/shared platform 四模块 `go build ./...` 通过；定向 `go test`（gateway 的 accountkeystates、gatewayaccounteffects、gatewayproxyhealth、gatewaypreauth、statreads、gatewayresponse、accounts/...、cmd/...；jobs 的 jobsched、speedfirstrepo、accounthealth；maintenance mockdata；platform 的 configregistry、openaicompatcore、schedulejitter、accounttest/proberepo）通过；前端 `pnpm test:account-import-protocol`、`pnpm test:help-content` 通过；`git -c core.whitespace=cr-at-eol diff --check` 无输出；`.local/probe` 命中 `**/.local/` 忽略且 `git ls-files -- .local` 为空。
+- **二次复审补正（2026-12-04，未提交）**：被动随机抖动路径的窗口计算收敛到 `schedulejitter.WindowMS`（删除 accountkeystates/gatewayaccounteffects/proberepo/speedfirstrepo 的本地桥接与 gatewayproxyhealth 的档位表副本，jobsched 改用 `WindowMS`）；`gatewaycircuit`/`opsjobs`、`accountquality.DeterministicOffsetMs`、`jobsched.stableOffsetMS` 与 `chain_error_policy` 的确定性错峰是不同算法，保留并注明，不声称“全部抖动窗口收敛”。`RawOffsetWithinWindowMS` 与 jobsched 首轮延迟注释明确 Go 侧零偏移语义，并在《客户端版本自动跟版设计》§9 记录该首轮例外；统计文档回正账户用量摘要/明细按 `usage_stats_daily` 聚合、范围窗口现存读取方按日期边界过滤，并删除 accountusage 中被丢弃的范围窗口查询；账户导入协议文档与前端模板回正 v4 的 `protocols`/`testProtocol` 多协议契约及 `generic` 协议矩阵；`configregistry` 的 `JUHE_AI_INSTANCE_ID`/`JUHE_AI_LOG_MAX_FILES`/`JUHE_AI_LOG_RETENTION_DAYS` 进程归属回正；`docker/cluster` jobs 服务移除无效 logs 卷，部署文档统一 gateway/jobs `data/`、gateway `logs/` 口径；T187 残余“待生产 DROP”注释按只读核查结果回正；修复 D8 过期待办指针与升级账本 §8.3 条件句。生产装配未注入抖动随机源导致 `gatewayproxyhealth` 间隔减半的问题已登记 T299（不属回归，未改生产时序）。集群 `verify-cluster.sh` 的 jobs 可写性检查改为只测 `data/` 并删除 jobs 日志文件检查，同步集群 README 自检项与共享目录口径，并回正 cluster gateway 日志注释与监控文档的 jobs 文件日志口径。终审 m1-m6 已修：导入协议 `baseUrl` / `protocolFace` 改为按 vendor 条件必填并补回归断言，关键词筛选改为在业务库 `accounts` 表解析，hosted tools 退役说明补 2026-12-03 删除，集群 maintenance 命令移除 logs 挂载，架构总览区分真实厂商 20 preset/37 组合与 registry 合计 23/45。终审非阻断残留（导入文档单协议措辞、`ConnectorCombo` 真实厂商注释）已回正，`connector_registry.go` 顺带 gofmt。
 
 ### 覆盖结论（R1 八域 + 验证批）
 
@@ -237,12 +242,13 @@
 ### 未完成与覆盖缺口
 
 - **C 类剩余（T295 专项）**：结构债（T14/T15/B16 门面桥、E7 `openaicompatcore` 死面、E16 `accountmodel` 别名层、A10 四 subdomain bridge、C7 熔断归一化双实现、C8 时间计划 JSON 三镜像、E10/E11 契约零消费簇与 pricing 反推、C2 Redis 键域、C4/C5 防御脚手架、B5/B8/B9 休眠接线、T84 残余、E12/E14 可读性收口）；T298 演练场视频集下一版待排期。T294/T296/T297 已于 2026-12-04 完成并删除。
+- **T299 待裁决**：`gatewayproxyhealth` 生产装配未注入 `Random`，确定性 0 样本使同步/恢复探测间隔减半；该行为改动前后一致，本轮只登记与回正注释，未改生产时序。
 - **生产库只读核查（已完成，2026-12-04）**：D20 表不存在、C1 表 0 行、C9 17,009 条历史行（35 天保留窗内）、C14 无 active+schedulable=0 行、M5 BUG-0349 对象全部不存在、T187 runtime 两表不存在、旧 T88 十一张历史表全部不存在；结论已回写 issues 与权威文档。
 - **已核实保留（不是垃圾）**：A3/A6/A8/A9/A16/A17/A18、C10 单值枚举、E13 mockupstream 测试替身、E15 pgcfg 非 `JUHE_AI_*` 读取。
-- **未做**：R2 消费者契约/交互制、终态复核三轮收敛；未提交/推送；未改分支/工作树。
+- **未做**：R2 消费者契约/交互制、终态复核三轮收敛；批 21 之后的审核修复与二次复审补正未提交、未推送（T295 待办措辞已随 `0c030964f` 进入 HEAD）；未改分支/工作树。
 
 ### 后续建议
 
-1. 审阅工作区 diff（重点：NodeWriterStopped 61 个测试文件、openaicompatstorage 整包、OAuth Codex 死链与 compat 派发删除），确认后提交。
+1. 审阅工作区剩余 diff（二次复审补正：抖动单源、统计/导入/部署文档回正、D8 指针与 T299 登记），确认后提交；批 1-21 已提交内容不需重复审阅。
 2. 按 `docs/待办与阻塞事项.md` 的 T295（结构债专项）与 T298（演练场视频集下一版）逐项立项；T294/T296/T297 已完成删除。
 3. 结构债单独立项（门面桥拆除、openaicompatcore 死面、多份熔断/时间计划实现收敛），不与本轮清理混提。

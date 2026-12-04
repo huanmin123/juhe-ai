@@ -168,9 +168,9 @@ func AccountCreationStatusInput(value any) CreationStatus {
 // （阶段 C 起定义为 accountscore.CreateInput 别名，见上方别名块。）
 
 // assertVendorEnabled 是 profile 行删除后的 vendor 归属校验（供应商与上游协
-// 议面重构设计 §2.1/§9.1）：vendor_code 只允许 §1.1 十个真实厂商且外键引用
-// vendors.code，创建必须在 vendors 表存在且 enabled；非十家 provider 一律
-// 按不支持拒绝，不再跳过校验去落 vendor NULL 行。
+// 议面重构设计 §2.1/§9.1）：vendor_code 只允许 §1.1 十家真实厂商与 generic
+// 通用中转且外键引用 vendors.code，创建必须在 vendors 表存在且 enabled；未
+// 注册的 provider 一律按不支持拒绝，不再跳过校验去落 vendor NULL 行。
 func (s *Store) assertVendorEnabled(ctx context.Context, q queryer, providerCode string) error {
 	if !realVendorCodes[strings.TrimSpace(providerCode)] {
 		return &ValidationError{Message: "不支持的供应商：" + providerCode}
@@ -479,7 +479,8 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 	// aipublic parseAccountAddBody 的 requiredTrimmedBody），此处不再重复。
 	providerCode := strings.TrimSpace(input.ProviderCode)
 	// vendor 归属校验（设计 §2.1/§9.1，profile 行删除后的替代门）：provider 必须
-	// 是九家真实厂商且在 vendors 表存在且 enabled；generic 语义 provider 已退场。
+	// 是 registry 注册厂商（十家真实厂商 + generic）且在 vendors 表存在且 enabled；
+	// 旧 generic_http / 兼容语义 provider 已退场。
 	if err := s.assertVendorEnabled(ctx, tx, providerCode); err != nil {
 		return nil, err
 	}

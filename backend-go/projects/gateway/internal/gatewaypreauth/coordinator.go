@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
-	"strings"
-	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaygemini"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayproto"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/timefmt"
 )
 
 // glue.go: small adapter types shared by the orchestration and the helpers —
@@ -127,19 +125,13 @@ func gatewayruntimecacheRFC3339Millis(value string) (int64, bool) {
 
 // timeParseRFC3339Instant mirrors the shared/rfc3339.ts parser contract: a
 // calendar datetime with mandatory offset (Z or ±HH:MM); bare datetimes and
-// other layouts fail.
+// other layouts fail. 实现收敛到 shared/platform/timefmt。
 func timeParseRFC3339Instant(value string) (int64, error) {
-	text := strings.TrimSpace(value)
-	if !rfc3339InstantPatternCopy.MatchString(text) {
+	parsed, ok := timefmt.RFC3339Milliseconds(value)
+	if !ok {
 		return 0, errRFC3339Malformed
 	}
-	parsed, err := time.Parse(time.RFC3339Nano, text)
-	if err != nil {
-		return 0, errRFC3339Malformed
-	}
-	return parsed.UnixMilli(), nil
+	return parsed, nil
 }
-
-var rfc3339InstantPatternCopy = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$`)
 
 var errRFC3339Malformed = errors.New("可恢复账户 cooldownUntil 必须是带 Z 或数值 offset 的 RFC3339 时间")

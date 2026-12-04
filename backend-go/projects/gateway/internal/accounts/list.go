@@ -671,7 +671,7 @@ func listItemColumns(alias string) []string {
 		alias + ".system_account_id",
 		"COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, " + alias + ".system_account_id) AS system_account_name",
 		// 供应商解耦（设计 §9.11）：accounts.provider_code 已从目标 schema 删除，
-		// 行为键只剩 vendor_code（九家真实厂商恒非空）。
+		// 行为键只剩 vendor_code（registry 注册厂商恒非空）。
 		"COALESCE(" + alias + ".vendor_code, '') AS provider_code",
 		"'' AS provider_protocol_profile_id",
 		// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface

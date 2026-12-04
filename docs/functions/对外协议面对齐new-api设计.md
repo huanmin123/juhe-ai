@@ -1,6 +1,6 @@
 # 对外协议面对齐 new-api 设计
 
-> 状态：**P0 已实施（2026-11-19）；P1 重排与 P2 向量规范化已实施（2026-11-20，schema revision 27，已并入当前 revision 28 合并基线）**。设计定稿同日按用户裁决「对外只留一套协议、不做兼容」修订：视频唯一面 `/v1/video/generations`、`/v1/videos*` 整套删除、扩展通道统一为 `metadata`。P0 实施与验证记录见 §7.1；P1/P2 向量与重排的实施记录见 §7.2。图像规范化、音频 `stream_format`、`/v1/models/{id}` 仍未实施（范围见 §7.3）。
+> 状态：**P0 已实施（2026-11-19）；P1 重排与 P2 向量规范化已实施（2026-11-20，schema revision 27，已并入后续合并基线；现行 revision 42）**。设计定稿同日按用户裁决「对外只留一套协议、不做兼容」修订：视频唯一面 `/v1/video/generations`、`/v1/videos*` 整套删除、扩展通道统一为 `metadata`。P0 实施与验证记录见 §7.1；P1/P2 向量与重排的实施记录见 §7.2。图像规范化、音频 `stream_format`、`/v1/models/{id}` 仍未实施（范围见 §7.3）。
 > 调研基线：`/Users/anminhu/temp-project/new-api` @ `0409deccfff2b0e8babc28ca552af44d526375bf`（2026-11-10，下称"new-api"）。文中每条 new-api 事实均给出文件路径，未给出官方文档出处的厂商报文一律按《媒体上游协议契约与Mock上游规格》§1 置信度规则标注，接入前必须回填。
 > 本文是 `/v1` **对外协议面**（路径、请求体、响应体、扩展通道、错误语义）的目标契约；媒体域内部实现（IR、adapter、`media_jobs`、受理边界、零存储）仍以 [音频视频模型接入与统一媒体网关设计](音频视频模型接入与统一媒体网关设计.md) 与 [媒体上游协议契约与Mock上游规格](媒体上游协议契约与Mock上游规格.md) 为权威。两者冲突处，本文只接管"对外形态"，并在 §6.4 列出需同批修订的既有条款。
 >
@@ -160,7 +160,7 @@
 | `/v1/tasks/*`（插件任务面） | 无 | 不采纳（我们无 JS 插件体系；`/v1/video/generations` + content 已覆盖） | — |
 | `/v1/tools/search|fetch`、`/v1/alpha/search` | 无 | 不采纳（厂商私有能力，不是协议） | — |
 | `/mj/*`、Suno | 无 | 不采纳（供应商不在注册表） | — |
-| `/v1/files`、`/v1/vector_stores`、`/v1/containers` | 有（compat） | 保持 | — |
+| `/v1/files`、`/v1/vector_stores`、`/v1/containers` | 无（2026-11-09 本地运行时退役；2026-12-04 compat 派发删除） | 404 JSON | — |
 
 ### 4.2 统一视频面契约（`/v1/video/generations`）
 
@@ -371,13 +371,13 @@
 
 | 项 | 理由 |
 | --- | --- |
-| `/v1/completions` | 遗留补全协议；我们十家供应商仅部分支持且已被 Chat/Responses 覆盖。按需以透传加法接入，不进入规范面 |
+| `/v1/completions` | 遗留补全协议；我们十家真实厂商与 `generic` 通用中转仅部分支持且已被 Chat/Responses 覆盖。按需以透传加法接入，不进入规范面 |
 | `/v1/moderations` | 仅 OpenAI 有；平台侧内容安全由"安全策略"承担，重复建设 |
 | `/v1/images/variations` | 上游几乎无对应能力 |
 | `/v1/videos/{id}/remix` | 低频；且需引用原任务产物，零存储下语义复杂 |
 | `/v1/tasks/*` 插件任务面 | 依附 JS 插件体系；我们以 `/v1/video/generations` + content 覆盖同类需求 |
 | `/v1/tools/search|fetch`、`/v1/alpha/search` | 厂商私有能力（DeepSeek/Codex），不是可替换协议 |
-| `/mj/*`、Suno | 供应商不在注册表（十家真实厂商），接入即违背供应商边界 |
+| `/mj/*`、Suno | 供应商不在注册表（十家真实厂商 + `generic` 通用中转），接入即违背供应商边界 |
 | `/v1/engines/{model}/embeddings` | Gemini 遗留形态，无客户端依赖 |
 | `vendorBody` | 绕过参数归一/审计/多厂商隔离（§5.2） |
 | JS 插件运行时 | 见 §5.3 |
@@ -409,7 +409,7 @@ new-api 用 JS 插件把"供应商协议"变成数据（`meta/routes/protocols`�
 | 测试 | 插件契约 + E2E | 纯函数单测 + Mock 上游 |
 | 风险面 | 脚本执行、热加载、跨版本兼容 | 无 |
 
-结论：不引入 JS 运行时（成本/风险远大于收益，且我们只服务十家固定厂商）。若未来厂商数量显著增长，再按"声明式协议描述符（数据，不是脚本）"单独立项，**不**直接搬 JS 引擎。
+结论：不引入 JS 运行时（成本/风险远大于收益，且我们只服务十家固定真实厂商与 `generic` 通用中转）。若未来厂商数量显著增长，再按"声明式协议描述符（数据，不是脚本）"单独立项，**不**直接搬 JS 引擎。
 
 ### 5.4 新增一个协议面的接入清单（可重复流程）
 
@@ -552,7 +552,7 @@ new-api 用 JS 插件把"供应商协议"变成数据（`meta/routes/protocols`�
 2. `go build ./projects/gateway/... ./projects/jobs/... ./projects/maintenance/... ./shared/contracts/... ./shared/platform/...` 通过。
 3. 前端 `pnpm typecheck`、`test:account-import-protocol`、`test:help-content`、`test:account-health-check-endpoint-mode`、`test:account-test-protocols`、`test:provider-model-formatters`、`test:xai-account-capability`、`test:provider-auth-account-capability` 与 `vitest accountCapabilityDomains`（72 项）通过。
 4. 候选按 `rerank_json`/`embeddings_json` 过滤（未声明账户 503）由 `RequestSupportedEndpointMode` + 既有 dispatch 候选过滤覆盖；完整 fullchain E2E 未在本批执行（需 dev PG/Redis 与验收窗口）。
-5. **并发边界（2026-11-21 复核）**：本批交付期间 schema 整包曾因并行 T215 revision 28 未完成而失败（718 vs 631、statement 346 未守卫）；最新复核 T215 已补齐 DDL golden 与守卫，`go test ./projects/maintenance/internal/schema/ -count=1` 整包通过（117s）。该批复核时点 `contracts.SchemaRevision=28`（现行已推进至 39），发布基线已包含 T215；本批 revision 27 不再有单独发布窗口，须待 T215 按其设计完成验收后，以合并批次发布。本批定向用例与全模块 `go build` 均通过。
+5. **并发边界（2026-11-21 复核）**：本批交付期间 schema 整包曾因并行 T215 revision 28 未完成而失败（718 vs 631、statement 346 未守卫）；最新复核 T215 已补齐 DDL golden 与守卫，`go test ./projects/maintenance/internal/schema/ -count=1` 整包通过（117s）。该批复核时点 `contracts.SchemaRevision=28`（现行已推进至 42），发布基线已包含 T215；本批 revision 27 不再有单独发布窗口，须待 T215 按其设计完成验收后，以合并批次发布。本批定向用例与全模块 `go build` 均通过。
 
 ### 7.3 P2 剩余：图像/音频规范化与厂商 adapter
 

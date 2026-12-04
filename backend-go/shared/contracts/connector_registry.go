@@ -47,7 +47,6 @@
 // 2026-12-02 起「真实厂商」口径扩展为十家真实厂商 + generic 通用中转（用户
 // 自填 Base URL 的中转站连接，不是 generic_http 旧通用连接器形态）。
 
-
 package contracts
 
 import (
@@ -899,11 +898,11 @@ var qwenConnectivityProbes = []ConnectorConnectivityProbe{
 }
 
 var connectivityProbesByPreset = map[string][]ConnectorConnectivityProbe{
-	PresetGPTOpenAIV1:            openAIConnectivityProbes,
-	PresetXAIOpenAIV1:            openAIConnectivityProbes,
-	PresetDeepSeekOpenAIV1:       openAIConnectivityProbes,
-	PresetDeepSeekAnthropicV1:    anthropicConnectivityProbes,
-	PresetAnthropicV1:            anthropicConnectivityProbes,
+	PresetGPTOpenAIV1:         openAIConnectivityProbes,
+	PresetXAIOpenAIV1:         openAIConnectivityProbes,
+	PresetDeepSeekOpenAIV1:    openAIConnectivityProbes,
+	PresetDeepSeekAnthropicV1: anthropicConnectivityProbes,
+	PresetAnthropicV1:         anthropicConnectivityProbes,
 	// 2026-12-01 官方文档放宽批五个新对话档均为 chat 域，人工测试与健康检查
 	// 走真实模型探针（J1），与 moonshot/glm_coding_anthropic_v1 同形态，
 	// 不登记连通性探测规格。
@@ -1054,12 +1053,12 @@ var connectorComboRows = []connectorComboRow{
 // ---------------------------------------------------------------------------
 
 // ConnectorCombo 是一个允许的连接组合（driver × preset × domain）。
-// Surface/ProtocolFamily 由 preset 派生；Vendor 恒为非空（registry 只注册
-// 真实厂商）。
+// Surface/ProtocolFamily 由 preset 派生；Vendor 恒为非空（registry 包含
+// 十家真实厂商与 `generic` 通用中转）。
 type ConnectorCombo struct {
 	// Driver 是 connection_driver_code。
 	Driver string
-	// Vendor 是 driver 绑定的真实厂商，恒为非空。
+	// Vendor 是 driver 绑定的厂商（十家真实厂商或 `generic` 通用中转），恒为非空。
 	Vendor string
 	// Preset 是 connection_preset_code。
 	Preset string

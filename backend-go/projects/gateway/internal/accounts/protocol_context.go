@@ -136,7 +136,7 @@ func draftProtocolContextFromInput(providerCode, preset string) (protocolContext
 
 // vendorDefaultProtocolContext 是草稿/探针链（无 connections 载荷）的 vendor
 // 语义默认上下文：默认 preset 读 registry，协议对与档案 pin 由同一 preset
-// 记录派生（gemini 默认 native 档案、deepseek/glm 默认 openai 档案）。九家
+// 记录派生（gemini 默认 native 档案、deepseek/glm 默认 openai 档案）。registry
 // 之外的 provider 无默认档案，返回空上下文由后续 registry 词表门显式拒绝，
 // 不回落 generic openai 族。
 func vendorDefaultProtocolContext(providerCode string) protocolContext {
@@ -153,7 +153,7 @@ func vendorDefaultProtocolContext(providerCode string) protocolContext {
 
 // vendorDefaultPreset 是 vendorDefaultProtocolContext 同一批 vendor 行的 URL
 // 维度：各 vendor 默认 connection preset 直接读 registry（唯一真源），不再
-// 维护第二份 vendor switch；九家之外的 provider 返回空串。
+// 维护第二份 vendor switch；registry 之外的 provider 返回空串。
 func vendorDefaultPreset(providerCode string) string {
 	return contracts.DefaultProtocolProfileForVendor(normalizeProviderToken(providerCode))
 }

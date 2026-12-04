@@ -228,7 +228,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 }
 
 // nullableVendorCode 把空厂商串落 SQL NULL（设计 §2.1：历史空 vendor 行与
-// 未归属厂商的模型行保留 SQL NULL 语义；九家真实厂商写入恒非空）。
+// 未归属厂商的模型行保留 SQL NULL 语义；registry 注册厂商写入恒非空）。
 func nullableVendorCode(code string) any {
 	if strings.TrimSpace(code) == "" {
 		return nil

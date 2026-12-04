@@ -15,6 +15,8 @@ interface ImportTemplateAccount {
   providerCode?: string
   protocolFamily?: string
   protocolFace?: string
+  protocols?: string[]
+  testProtocol?: string
   capabilityDomain?: string
   baseUrl?: string
   type?: unknown
@@ -39,7 +41,7 @@ interface ImportTemplateDocument {
 const template = JSON.parse(importTemplate) as ImportTemplateDocument
 
 assertEqual(template.type, 'juhe-ai-account-import', '导入模板 type 必须保持当前协议')
-assertEqual(template.version, 4, '导入模板 version 必须升至 v4（一个账户恰好一个协议）')
+assertEqual(template.version, 4, '导入模板 version 必须保持 v4（账户协议面 + generic 多协议加法字段）')
 assertEqual(template.proxies?.length, 1, '导入模板应继续包含代理 ref 示例')
 
 const accounts = template.accounts ?? []
@@ -59,7 +61,14 @@ for (const account of accounts) {
   assertFalse(has(account, 'connections'), `${label} 不再提交 connections`)
   assertFalse(has(account, 'healthCheckConnectionPresetCode'), `${label} 不再提交 healthCheckConnectionPresetCode`)
   assertFalse(has(account, 'healthCheckEndpointMode'), `${label} 不再提交 healthCheckEndpointMode`)
-  assertTrue(typeof account.protocolFace === 'string' && account.protocolFace.trim() !== '', `${label} v4 必须显式填写 protocolFace（一个账户恰好一个协议）`)
+  assertTrue(typeof account.protocolFace === 'string' && account.protocolFace.trim() !== '', `${label} v4 对话域必须显式填写 protocolFace 或由 protocols 推导测试协议`)
+  if (account.protocols) {
+    assertTrue(Array.isArray(account.protocols) && account.protocols.length > 0, `${label} protocols 必须是非空数组`)
+    assertTrue(account.protocols.includes(account.protocolFace ?? ''), `${label} protocolFace 必须属于 protocols`)
+    if (account.testProtocol) {
+      assertTrue(account.protocols.includes(account.testProtocol), `${label} testProtocol 必须属于 protocols`)
+    }
+  }
   if (account.capabilityDomain && account.capabilityDomain !== 'chat') {
     assertEqual(account.protocolFace, account.capabilityDomain, `${label} 五域 protocolFace 必须等于 capabilityDomain`)
   } else {
@@ -95,6 +104,11 @@ assertEqual(byRef('gemini-native-001')?.protocolFamily, 'gemini', 'Gemini 原生
 assertEqual(byRef('gemini-openai-001')?.protocolFamily, 'openai', 'Gemini OpenAI 兼容示例应使用 openai')
 assertEqual(byRef('volcengine-video-001')?.protocolFamily, 'openai', '火山视频示例应使用 openai（Ark preset）')
 assertEqual(byRef('volcengine-video-001')?.capabilityDomain, 'video', '火山视频示例必须声明 video 能力域')
+const genericMulti = byRef('generic-multi-001')
+assertEqual(genericMulti?.providerCode, 'generic', '模板应包含 generic 通用中转多协议示例')
+assertTrue(Array.isArray(genericMulti?.protocols) && genericMulti.protocols.includes('messages'), 'generic 多协议示例必须声明跨族 protocols')
+assertEqual(genericMulti?.testProtocol, 'chat_completions', 'generic 多协议示例的 testProtocol 必须属于 protocols')
+assertEqual(genericMulti?.protocolFace, genericMulti?.testProtocol, 'generic 多协议示例的 protocolFace 必须等于测试协议')
 
 // ---- 来源格式示例（DR-39）：四个来源示例都必须携带模型列表 ----
 assertMatch(sourceExampleBlock, /"supportedModels": \["gpt-5\.2"\]/, 'Sub2API 示例必须携带 supportedModels')
@@ -109,8 +123,12 @@ assertMatch(aiConversionPrompt, /协议文件优先于你的默认认知/, 'AI �
 assertMatch(aiConversionPrompt, /只输出合法 JSON/, 'AI 提示词应继续禁止输出解释或 Markdown')
 assertMatch(aiConversionPrompt, /不要编造来源数据里不存在的 token/, 'AI 提示词应继续约束 token 不可编造')
 assertMatch(aiConversionPrompt, /pending_test 或 disabled/, 'AI 提示词应允许不确定账户导入为待检查或停用')
-assertMatch(aiConversionPrompt, /protocolFamily 只能是 openai、anthropic、gemini、media/, 'AI 提示词应说明协议族单选')
-assertMatch(aiConversionPrompt, /protocolFace 是该账户唯一的协议/, 'AI 提示词应说明 protocolFace 是账户唯一协议')
+assertMatch(aiConversionPrompt, /protocolFamily 只能是 openai、anthropic、gemini、media/, 'AI 提示词应说明协议族取值')
+assertMatch(aiConversionPrompt, /protocols 是对话域支持协议集合/, 'AI 提示词应说明 protocols 支持协议集合')
+assertMatch(aiConversionPrompt, /baseUrl 对 generic 必填，十家真实厂商可省略/, 'AI 提示词应说明 baseUrl 仅对 generic 必填')
+assertMatch(aiConversionPrompt, /generic 多协议可只填 protocols 并省略 protocolFace/, 'AI 提示词应说明仅 generic 多协议可省略 protocolFace')
+assertMatch(aiConversionPrompt, /protocolFace \/ testProtocol 是测试协议/, 'AI 提示词应说明 protocolFace/testProtocol 是测试协议')
+assertMatch(aiConversionPrompt, /generic 可跨协议族/, 'AI 提示词应说明 generic 可跨协议族多协议')
 assertTrue(aiConversionPrompt.includes('协议矩阵'), 'AI 提示词应以协议矩阵为准，不维护易漂移的供应商枚举')
 assertFalse(aiConversionPrompt.includes('仅 gpt / deepseek'), 'AI 提示词不得再保留漏 xai 的 Responses 供应商枚举')
 assertTrue(accountImportProtocolMarkdown.includes('| `xai` | chat / video / image | `openai`（`chat_completions` / `responses`） |'), '协议矩阵必须声明 xai 的 Chat Completions / Responses')
@@ -122,13 +140,15 @@ assertMatch(aiConversionPrompt, /跨协议映射（含 Responses -> Chat Complet
 // ---- 协议 Markdown ----
 assertMatch(accountImportProtocolMarkdown, /# juhe-ai AI 账户导入协议 v4/, '协议 Markdown 标题应为 v4')
 assertMatch(accountImportProtocolMarkdown, /`version` \| 是 \| number \| 当前固定为 `4`/, '协议 Markdown 字段表应固定 version 4')
-assertMatch(accountImportProtocolMarkdown, /`protocolFace` \| 对话域必填 \| string \|/, '协议 Markdown 必须把 protocolFace 暴露为对话域必填字段')
+assertMatch(accountImportProtocolMarkdown, /`protocolFace` \| 十家厂商对话域必填；generic 有 protocols 时可省略 \| string \|/, '协议 Markdown 必须把 protocolFace 暴露为十家厂商对话域必填、generic 有 protocols 时可省略')
+assertMatch(accountImportProtocolMarkdown, /`protocols` \| 否 \| string\[\] \|/, '协议 Markdown 必须暴露 protocols 支持协议集合')
+assertMatch(accountImportProtocolMarkdown, /`testProtocol` \| 否 \| string \|/, '协议 Markdown 必须暴露 testProtocol 测试协议')
 assertMatch(accountImportProtocolMarkdown, /## v4 协议变更（不向后兼容）/, '协议 Markdown 应说明 v4 不向后兼容')
 assertFalse(/## v1\/v2 兼容读取/.test(accountImportProtocolMarkdown), '协议 Markdown 不得再宣称 v1/v2/v3 兼容读取')
 assertTrue(accountImportProtocolMarkdown.includes(importTemplate), '协议 Markdown 的完整示例应嵌入导入模板')
 assertMatch(accountImportProtocolMarkdown, /## 协议矩阵/, '协议 Markdown 应包含协议矩阵')
-assertMatch(accountImportProtocolMarkdown, /`protocolFamily` \| 是 \| string \| `openai`、`anthropic`、`gemini`、`media`/, '协议 Markdown 应把 protocolFamily 暴露为必填字段')
-assertMatch(accountImportProtocolMarkdown, /`baseUrl` \| 是 \| string \| 账户唯一连接的上游版本根地址/, '协议 Markdown 应把 baseUrl 暴露为必填字段')
+assertMatch(accountImportProtocolMarkdown, /`protocolFamily` \| 否（可推导） \| string \| `openai`、`anthropic`、`gemini`、`media`/, '协议 Markdown 应说明 protocolFamily 可推导')
+assertMatch(accountImportProtocolMarkdown, /`baseUrl` \| generic 是；十家厂商否 \| string \| 上游地址/, '协议 Markdown 应把 baseUrl 暴露为 generic 必填、十家厂商可省略')
 assertMatch(accountImportProtocolMarkdown, /`capabilityDomain` \| 五域必填 \| string \|/, '协议 Markdown 应说明非对话域 capabilityDomain 必填')
 assertFalse(/\| `type` \| 是 \| string \| `api_key`/.test(accountImportProtocolMarkdown), '协议 Markdown 不应再把 type 暴露为 v3 必填字段')
 assertFalse(/## connections 条目字段/.test(accountImportProtocolMarkdown), '协议 Markdown 不应再包含 connections 条目章节')

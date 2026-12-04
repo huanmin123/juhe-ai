@@ -21,11 +21,6 @@ import (
 //
 // 不可达语句登记（语句覆盖率口径下确实无法触达的防御守卫，保持与 Node
 // 原文逐段对照，不做删除）：
-//   - probe.go passiveJitterWindowMS：`case intervalMS < 60_000` 的 else 臂
-//     （intervalMS < 60_000 ⇒ half < 30_000，else 永不成立）；
-//   - probe.go passiveJitterWindowMS：`windowMS > half` 收敛臂（各档窗口值
-//     恒 ≤ half，详见函数内算术）；
-//   - probe.go passiveJitterWindowMS：`windowMS < 0` 收敛臂（windowMS 恒 ≥ 0）；
 //   - probe.go passiveProbeRetryAt：`delay < 1` 收敛臂（delay ≥ intervalMS −
 //     half ≥ 1）；
 //   - summary.go LoadSummariesByAccountIds：`len(entries) < 2 → continue` 臂

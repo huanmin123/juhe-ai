@@ -1,5 +1,7 @@
 # OpenAI 托管工具运行时设计
 
+> **已退役（2026-11-09）**：本地 Files / Vector Stores / Containers 运行时已退役；hosted tools 运行时实现（`hostedtoolregistry` / `computeradapter` / `codeinterpreter`）已于 2026-12-03 随 compat 桥退役删除，compat 派发链于 2026-12-04 删除。本文仅保留历史设计记录，不代表现行实现。现行口径见 [OpenAI兼容Files与FileSearch本地运行时设计](OpenAI兼容Files与FileSearch本地运行时设计.md)。
+
 ## 1. 背景
 
 OpenAI 到 Anthropic Messages 的高兼容桥接已经把普通 function tools、Files / File Search、本地图像 provider、thinking、compact 和模型映射约束拆成可验证模块。剩余高风险缺口是 OpenAI hosted tools 中需要真实执行环境的能力：

@@ -891,7 +891,7 @@ func profileUnpinnedMatches(profileID string, expected ...string) bool {
 func providerAccountCredentialDriverForContext(context endpointModeDefaultContext) (*credentialDriver, error) {
 	normalized := context
 	normalized.providerCode = normalizeProviderToken(context.providerCode)
-	// 九家真实厂商之外（含历史 generic_http 空 vendor 形态）不再有协议面兜底
+	// registry 注册厂商之外（含历史 generic_http 空 vendor 形态）不再有协议面兜底
 	// 分派：没有驱动命中时由调用方按「供应商协议档案未注册接口能力归一化」拒绝。
 	for index := range providerAccountCredentialDrivers {
 		if providerAccountCredentialDrivers[index].supportsContext(normalized) {

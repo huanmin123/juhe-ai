@@ -49,12 +49,30 @@ func OffsetWithinWindowMS(windowMS int64, random RandomUnit) int64 {
 	return offsetWithinWindowMS(windowMS, random)
 }
 
+// RawOffsetWithinWindowMS 返回不把 0 归一为 1 的有界对称偏移，供需要保留
+// 精确零偏移的调用方使用。当前唯一调用方是 jobsched 首轮延迟：Go 侧有意保留
+// 允许落在配置时间点的既有语义，与 Node 的 0→1ms 归一不同。
+func RawOffsetWithinWindowMS(windowMS int64, random RandomUnit) int64 {
+	return rawOffsetWithinWindowMS(windowMS, random)
+}
+
 // DelayMS 在保持严格正延迟的前提下叠加新偏移。
 func DelayMS(intervalMS int64, random RandomUnit) int64 {
 	return max64(1, normalizedIntervalMS(intervalMS)+OffsetMS(intervalMS, random))
 }
 
 func offsetWithinWindowMS(windowMS int64, random RandomUnit) int64 {
+	if windowMS <= 0 {
+		return 0
+	}
+	offset := rawOffsetWithinWindowMS(windowMS, random)
+	if offset == 0 {
+		return 1
+	}
+	return offset
+}
+
+func rawOffsetWithinWindowMS(windowMS int64, random RandomUnit) int64 {
 	if windowMS <= 0 {
 		return 0
 	}
@@ -66,11 +84,7 @@ func offsetWithinWindowMS(windowMS int64, random RandomUnit) int64 {
 		}
 		unit = math.Min(1, math.Max(0, unit))
 	}
-	offset := min64(windowMS, int64(math.Floor(unit*float64(windowMS*2+1)))-windowMS)
-	if offset == 0 {
-		return 1
-	}
-	return offset
+	return min64(windowMS, int64(math.Floor(unit*float64(windowMS*2+1)))-windowMS)
 }
 
 func normalizedIntervalMS(intervalMS int64) int64 {

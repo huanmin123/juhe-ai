@@ -777,8 +777,8 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	); err != nil {
 		return directCandidate{}, fmt.Errorf("解码 PG direct input 候选失败: %w", err)
 	}
-	// vendor_code 恒为十家真实厂商（DB CHECK 保证非空）；Provider 直接投影，
-	// 真实身份门禁由派生 profile 承担。
+	// vendor_code 为 registry 注册厂商（十家真实厂商 + generic；DB CHECK 保证
+	// 非空）；Provider 直接投影，真实身份门禁由派生 profile 承担。
 	result.account.Provider = accountVendor.String
 	result.account.ProtocolCode = accountProtocol.String
 	result.account.ProtocolVersion = accountProtocolVersion.String

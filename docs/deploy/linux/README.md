@@ -20,7 +20,7 @@
 | `juhe-ai-jobs` | 后台任务 / 探针 / 统计 / retention |
 | `juhe-ai-maintenance` | 一次性 CLI（schema、seed、upgrade、迁移、核验） |
 
-**cwd 契约（必须）**：gateway/jobs 的 `data/`、`logs/` 等相对路径以进程 cwd 为基准。systemd 必须设置 `WorkingDirectory=` 到含 `data/` 的目录，或显式配置 `JUHE_AI_DATA_DIR` / `JUHE_AI_LOG_DIR` 绝对路径；否则写入 systemd 临时工作目录，进程重建即丢数据。用量记录自 2026-11-09 T188 起由 gateway 直投 PG，不再依赖 gateway↔jobs 目录同源。
+**cwd 契约（必须）**：gateway/jobs 的 `data/`、gateway 的 `logs/` 等相对路径以进程 cwd 为基准。systemd 必须设置 `WorkingDirectory=` 到含 `data/` 的目录，或显式配置 `JUHE_AI_DATA_DIR`（gateway/jobs）或 `JUHE_AI_LOG_DIR`（gateway）绝对路径；否则写入 systemd 临时工作目录，进程重建即丢数据。用量记录自 2026-11-09 T188 起由 gateway 直投 PG，不再依赖 gateway↔jobs 目录同源。
 
 ## 3. systemd 单元示例
 
@@ -67,7 +67,7 @@ systemctl enable --now juhe-ai-gateway juhe-ai-jobs
 - `.env` 变量与 Docker 形态同源（见[配置参考](../config/README.md)）；区别是连接串指向**真实 PG/Redis 地址**而不是容器名，三个进程启动时自动设置 `PGAPPNAME`（慢 SQL 归因用），不需要也不应在 URL 内写 `application_name`。
 - `JUHE_AI_HOST` / `JUHE_AI_PORT` 默认 `127.0.0.1:3000`；对外暴露需在前面放 Caddy/Nginx（见 [https](../https/README.md)）。
 - `JUHE_AI_FRONTEND_DIST_PATH` 指向前端 `dist` 绝对路径（不配则不挂管理 SPA）。
-- `JUHE_AI_LOG_DIR` 显式指向与 jobs 索引器相同的日志目录。
+- `JUHE_AI_LOG_DIR` 指向 gateway 本地 JSONL 日志目录；F1 jobs 运行日志索引器已于 2026-11-09 退役，jobs 不再读取该目录。
 - 直跑形态没有内置 Caddy：HSTS 必须由前置反代（Caddy/Nginx）提供，等价 `Strict-Transport-Security: max-age=31536000`（不要贸然加 `includeSubDomains`）；compose 的 `read_only`/`cap_drop` 容器基线不适用，需用 systemd 沙箱或主机加固替代。
 - 应用层请求体上限与 `ReadTimeout`（主监听默认 10 分钟、J3b 管理别名 5 分钟、健康监听 30 秒；64MiB 图片/音频车道路由在监听层延长到 30 分钟，最多 8 个并发，超出 503；原 `/v1/files` 60 分钟车道随 2026-11-09 openai-compatible files 本地运行时退役删除）在直跑形态同样生效，不依赖 Docker。
 

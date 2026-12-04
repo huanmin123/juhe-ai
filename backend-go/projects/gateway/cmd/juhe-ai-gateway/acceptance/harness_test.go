@@ -445,7 +445,6 @@ func startGateway(t *testing.T, opts gatewayEnvOptions) *gatewayFixture {
 		// 「rate 与 retention days 同时为 0 或同时 > 0」联动校验）。
 		"JUHE_AI_AUDIT_LOG_SUCCESS_SAMPLE_RATE": "1",
 		"JUHE_AI_OPERATION_LOG_INSTANCE_ID":     "acceptance-gateway",
-		"JUHE_AI_OPENAI_COMPATIBLE_FILES_ROOT":  filepath.Join(root, "openai-files"),
 	}
 	fixture.storage = map[string]string{
 		"logs": filepath.Join(root, "logs"),

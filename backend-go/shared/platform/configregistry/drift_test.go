@@ -38,6 +38,9 @@ func TestHarvestedNamesMatchRegistry(t *testing.T) {
 			if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
+			if isRegistrySourceFile(path) {
+				return nil
+			}
 			harvestFile(t, path, project, harvested)
 			return nil
 		})
@@ -55,6 +58,9 @@ func TestHarvestedNamesMatchRegistry(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
+		if isRegistrySourceFile(path) {
+			return nil
+		}
 		harvestFile(t, path, "", harvested) // shared 归属全部三进程
 		return nil
 	})
@@ -66,12 +72,7 @@ func TestHarvestedNamesMatchRegistry(t *testing.T) {
 			missing = append(missing, name)
 		}
 	}
-	stale := []string{}
-	for _, name := range Names() {
-		if _, present := harvested[name]; !present {
-			stale = append(stale, name)
-		}
-	}
+	stale := staleRegistryNames(harvested, Names())
 	if len(missing) > 0 {
 		t.Fatalf("代码中存在但注册表缺失的 env 字面量 %d 个: %v——请在 entries_gen.go 补登记（重新收割）", len(missing), missing)
 	}
@@ -80,10 +81,48 @@ func TestHarvestedNamesMatchRegistry(t *testing.T) {
 	}
 }
 
+// entries_gen.go 是注册表自身的数据文件；把它排除在收割之外，stale 方向才
+// 能真正校验“注册表有、代码无”。同目录的 deploy_only.go 仍需参与比对。
+func isRegistrySourceFile(path string) bool {
+	return strings.HasSuffix(filepath.ToSlash(path), "/configregistry/entries_gen.go")
+}
+
+func staleRegistryNames(harvested map[string][]string, names []string) []string {
+	stale := []string{}
+	for _, name := range names {
+		if _, present := harvested[name]; !present {
+			stale = append(stale, name)
+		}
+	}
+	return stale
+}
+
+func TestRegistrySourceFileExcluded(t *testing.T) {
+	cases := map[string]bool{
+		filepath.Join("backend-go", "shared", "platform", "configregistry", "entries_gen.go"): true,
+		filepath.Join("backend-go", "shared", "platform", "configregistry", "deploy_only.go"): false,
+		filepath.Join("backend-go", "projects", "gateway", "entries_gen.go"):                  false,
+	}
+	for path, want := range cases {
+		if got := isRegistrySourceFile(path); got != want {
+			t.Errorf("isRegistrySourceFile(%q)=%v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestStaleRegistryNames(t *testing.T) {
+	harvested := map[string][]string{"JUHE_AI_PRESENT": []string{"gateway"}}
+	stale := staleRegistryNames(harvested, []string{"JUHE_AI_PRESENT", "JUHE_AI_MISSING"})
+	if len(stale) != 1 || stale[0] != "JUHE_AI_MISSING" {
+		t.Fatalf("stale 方向应命中注册表有、代码无的条目，实际 %v", stale)
+	}
+}
+
 // 注释中的历史变量名不参与收割，只有字符串字面量登记（T9）。
+// 注释里刻意带上引号，确保旧的全文本正则方案会误收割、AST 方案不会。
 func TestHarvestFileIgnoresComments(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sample.go")
-	content := "package sample\n\n// JUHE_AI_COMMENT_ONLY 已删除的旧变量\nvar _ = \"JUHE_AI_CODE_LITERAL\"\nvar _ = `JUHE_AI_RAW_LITERAL`\n"
+	content := "package sample\n\n// \"JUHE_AI_COMMENT_ONLY\" 已删除的旧变量\nvar _ = \"JUHE_AI_CODE_LITERAL\"\nvar _ = `JUHE_AI_RAW_LITERAL`\n"
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatalf("写临时文件: %v", err)
 	}

@@ -18,8 +18,8 @@ package main
 //  3. chain_ports.go localSessionAffinity.AreHighConcurrencyAccountsBusyForLaneAsync：
 //     ConcurrencyLimit<1 钳制臂（基线 1300-1302）、LoadCurrentAsync 报错臂
 //     （1306-1308）与 image lane 报错臂（1311-1313）——注入桩并发事实源。
-//  4. compose.go businesssettings.New ownerGate 不完整 fail-fast 臂（基线
-//     458-460）：复用 composeSystemAPI 全量夹具，仅翻转 NodeWriterStopped。
+//  4. compose.go businesssettings.New ownerGate fail-fast 臂（基线
+//     458-460）：OwnerGate 不在构造期校验，已登记为不可达候选（见文末）。
 //  （原第 5 条 storage_bootstrap.go 失败臂随六库 preflight 的存储形态退役
 //  删除——2026-10-24 PLAN-20261024T051925945Z。）
 
