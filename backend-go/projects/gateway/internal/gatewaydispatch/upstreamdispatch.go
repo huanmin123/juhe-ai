@@ -745,7 +745,12 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 				if lease == nil {
 					return
 				}
-				_, err := e.Locks.ReleaseRetryLeaseAsync(ctx, ReleaseRetryLeaseInput{
+				// BUG-0376：释放闭包在链面响应轮 handling defer 消费（BUG-0247，
+				// chain_v1_loop.go 统一终态释放点），客户端断连取消请求 ctx 会让
+				// 释放 IO 以 context canceled 失败且错误在此按既有设计吞掉——租约
+				// 悬挂至 lease_until（派发租约 300s），后续同账户重试空耗墙钟预算。
+				// 脱离请求生命周期执行。
+				_, err := e.Locks.ReleaseRetryLeaseAsync(context.WithoutCancel(ctx), ReleaseRetryLeaseInput{
 					AccountID:         lease.AccountID,
 					LeaseID:           lease.LeaseID,
 					GlobalDelayMs:     settings.TemporaryUnschedulableRetryIntervalSeconds * 1000,

@@ -253,6 +253,15 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			APIKeyID:        usageContext.APIKeyID,
 			GroupID:         usageContext.GroupID,
 		}
+		// 成功侧结算闭包与请求生命周期解耦（BUG-0376）：本组闭包在链面成功
+		// 结算块（响应已提交后）消费，客户端断连/请求截止会取消请求 ctx，
+		// 闭包内的 DB/Redis 结算 IO 随之 context canceled 失败——生产表现为
+		// ENGAGED 锁复位被跳过（gateway_account_lock_success_settlement_failed）
+		// 与派发租约悬挂至 lease_until。成功证据在上游协议成功时已成立，不应
+		// 依赖客户端连接存活；WithoutCancel 只解除取消/截止传播（保留 context
+		// 值，仍随进程退出终止）。失败侧 aborted 跳过与 finally 兜底语义不变
+		// （Node 对齐）。
+		settleCtx := context.WithoutCancel(ctx)
 		*c.loop.resultRef = &UpstreamDispatchResult{
 			Account:              c.account,
 			Response:             response,
@@ -278,27 +287,27 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			ReleaseConcurrency: onceFunc(c.loop.concurrencySlot.Release),
 			MarkFirstOutput:    c.markFirstOutput,
 			ConfirmSameAccountApiKeyFailures: func() error {
-				return e.recordConfirmedSameAccountApiKeyFailures(ctx, confirmFailures, c.account, usageContext)
+				return e.recordConfirmedSameAccountApiKeyFailures(settleCtx, confirmFailures, c.account, usageContext)
 			},
 			// D-111（BUG-0175）：成功侧结算随协议成功在链上消费（Node
 			// recordGatewayAccountApiKeySuccess 的成功触发点；nil 端口时为
 			// 中性 no-op）。
 			ConfirmAccountAPIKeySuccess: func() error {
-				return e.recordAccountAPIKeySuccess(ctx, c.account, usageContext)
+				return e.recordAccountAPIKeySuccess(settleCtx, c.account, usageContext)
 			},
 			// 账户内 Key 会话亲和（设计 §5/§6）：闭包携带本尝试选中的上游 Key
 			// 指纹，链面仅在最终协议成功结算消费一次；2xx 响应头阶段不执行，
 			// 写回失败只告警、不改写已完成响应。
-			ConfirmSessionApiKeyFingerprint: newConfirmSessionApiKeyFingerprintFunc(e.Affinity, ctx, in.args.SessionAffinityKey, c.account),
+			ConfirmSessionApiKeyFingerprint: newConfirmSessionApiKeyFingerprintFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, c.account),
 			// 组级会话黏性（策略路由分组会话亲和设计 §5）：闭包携带本尝试落组
 			// 的组绑定写回，链面仅在最终协议成功结算消费一次（组 → 账户 → Key
 			// 顺序由链面结算块保证）；写回失败只告警，不改写已完成响应。
-			ConfirmGroupAffinity: newConfirmGroupAffinityFunc(e.GroupAffinity, ctx, in.args.GroupAffinityKey, in.args.RouteStrategyID, usageContext.GroupID),
+			ConfirmGroupAffinity: newConfirmGroupAffinityFunc(e.GroupAffinity, settleCtx, in.args.GroupAffinityKey, in.args.RouteStrategyID, usageContext.GroupID),
 			// 账户亲和同层 latch（同层单向粘性设计 §5.5）：同 owner 刷新 lease；
 			// owner 变化且本请求容量拒绝 + 同层时 CAS 重绑到成功账户。链面仅在
 			// 最终协议成功结算消费一次（组 → 账户 → Key 顺序中的“账户”层）。
-			ConfirmSessionAffinityRebind:         newConfirmSessionAffinityRebindFunc(e.Affinity, ctx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, affinityOwnerCapacityRejected, in.args.SessionAffinityOwnerSoftBusy, in.args.SessionAffinitySlotFallback, affinitySameLayer, affinityScope, in.args.AuditCapture),
-			ConfirmSessionAffinitySlot:           newConfirmSessionAffinitySlotFunc(e.Affinity, ctx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, accountHardConcurrencyLimit(c.account), c.account.RPMLimit, in.args.SessionAffinitySlotFallback, in.args.AuditCapture),
+			ConfirmSessionAffinityRebind:         newConfirmSessionAffinityRebindFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, affinityOwnerCapacityRejected, in.args.SessionAffinityOwnerSoftBusy, in.args.SessionAffinitySlotFallback, affinitySameLayer, affinityScope, in.args.AuditCapture),
+			ConfirmSessionAffinitySlot:           newConfirmSessionAffinitySlotFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, accountHardConcurrencyLimit(c.account), c.account.RPMLimit, in.args.SessionAffinitySlotFallback, in.args.AuditCapture),
 			SessionAffinityOwnerAccountID:        affinityOwnerID,
 			SessionAffinityOwnerCapacityRejected: affinityOwnerCapacityRejected,
 			SessionAffinitySameLayer:             affinitySameLayer,
@@ -310,7 +319,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 					if in.activeAccountLockObservation != nil {
 						obs = *in.activeAccountLockObservation
 					}
-					return e.Locks.CompleteSuccessAsync(ctx, c.account.ID, "", obs)
+					return e.Locks.CompleteSuccessAsync(settleCtx, c.account.ID, "", obs)
 				}
 				return nil
 			},
@@ -412,6 +421,8 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			value := in.coordination.GatewayRequestWallBudget.DeadlineAtMs - gatewayrouting.DefaultGatewayFinalResponseReserveMs
 			responsePrecommitDeadlineAtMs = &value
 		}
+		// 透传臂锁确认与成功臂同构脱离请求生命周期（BUG-0376）。
+		settleCtx := context.WithoutCancel(ctx)
 		accountLockLeaseRelease := in.createAccountLockLeaseRelease(false)
 		*c.loop.resultRef = &UpstreamDispatchResult{
 			Account:              c.account,
@@ -443,7 +454,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 					if in.activeAccountLockObservation != nil {
 						obs = *in.activeAccountLockObservation
 					}
-					return e.Locks.CompleteSuccessAsync(ctx, c.account.ID, "", obs)
+					return e.Locks.CompleteSuccessAsync(settleCtx, c.account.ID, "", obs)
 				}
 				return nil
 			},
