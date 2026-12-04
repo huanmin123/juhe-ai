@@ -171,10 +171,12 @@ func TestV1DispatchLoopConsumesAccountLockRetryLeaseAfterResponseHandling(t *tes
 }
 
 // TestResponseRoundTerminalLockLeaseWiring 锁定 BUG-0377 的链面接线：两个
-// 租约释放只在响应轮出口闭包内消费（各恰一次），成功路径的显式调用必须
-// 位于 confirmProtocolSuccessSideEffects 之后（Confirm 先行）。半开租约
-// 释放没有行为级断言覆盖（其 store 状态机幂等由 gatewaycircuit suppression
-// 测试守护），本用例防止误删或误挪释放点。
+// 租约释放只在响应轮出口闭包内消费（各恰一次），成功路径经 settleSuccessSideEffects
+// 最先执行租约相关确认（锁复位 + 半开确认）并立即释放——热质量、速度优先、
+// 来源避让、Key 确认与亲和写回全部排在释放之后，租约在持窗口只剩协议判定
+// 到锁复位 UPDATE 本身。半开租约释放没有行为级断言覆盖（其 store 状态机
+// 幂等由 gatewaycircuit suppression 测试守护），本用例防止误删或误挪释放点；
+// 结算先后另有 TestV1SuccessSettlementOrderKeepsLeaseWindowMinimal 行为级锁定。
 func TestResponseRoundTerminalLockLeaseWiring(t *testing.T) {
 	source, err := os.ReadFile("chain_v1_loop.go")
 	if err != nil {
@@ -186,18 +188,48 @@ func TestResponseRoundTerminalLockLeaseWiring(t *testing.T) {
 		"defer releaseTerminalLockLeases()":   1,
 		"ReleaseAccountLockRetryLease(false)": 1,
 		"ReleaseHalfOpenLease()":              1,
+		"l.settleSuccessSideEffects(ctx, current, dispatched, handling, releaseTerminalLockLeases)": 1,
 	} {
 		if got := strings.Count(text, pattern); got != want {
 			t.Fatalf("%q 出现 %d 次，要求恰 %d 次（BUG-0377 响应轮出口接线）", pattern, got, want)
 		}
 	}
-	// defer 行 + 成功路径显式调用 = 2；定义行是 `:= func()`，不计入。
-	if got := strings.Count(text, "releaseTerminalLockLeases()"); got != 2 {
-		t.Fatalf("releaseTerminalLockLeases() 调用 %d 次，要求恰 2（出口 defer + 成功路径显式）", got)
+	// 成功路径的显式释放收敛到唯一入口：defer 兜底 1 次 + 成功分支经
+	// settleSuccessSideEffects 传入的 release 回调 1 次。
+	if got := strings.Count(text, "releaseTerminalLockLeases()"); got != 1 {
+		t.Fatalf("releaseTerminalLockLeases() 调用 %d 次，要求恰 1（出口 defer；成功路径以回调传入）", got)
 	}
-	confirmIndex := strings.Index(text, "l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)")
-	explicitIndex := strings.LastIndex(text, "releaseTerminalLockLeases()")
-	if confirmIndex < 0 || explicitIndex < 0 || explicitIndex < confirmIndex {
-		t.Fatalf("成功路径显式释放必须位于 confirmProtocolSuccessSideEffects 之后（confirm=%d explicit=%d）", confirmIndex, explicitIndex)
+	if got := strings.Count(text, "releaseLeases()"); got != 1 {
+		t.Fatalf("releaseLeases() 调用 %d 次，要求恰 1（settleSuccessSideEffects 内释放回调）", got)
+	}
+	// 在 settleSuccessSideEffects 函数体内按出现顺序锁定全部六个调用：
+	// 租约确认 → 释放 → 热质量 → 速度优先 → 来源避让 → Key/亲和。
+	// 按函数体切片定位，避免全局 Index/LastIndex 被 RetryUpstream 分支的同名
+	// 调用干扰（P3-6 复审：释放之后不允许再有任何后置结算）。
+	helperStart := strings.Index(text, "func (l *v1DispatchLoop) settleSuccessSideEffects(")
+	if helperStart < 0 {
+		t.Fatal("未找到 settleSuccessSideEffects 定义")
+	}
+	helperRest := text[helperStart:]
+	helperEnd := strings.Index(helperRest, "func (l *v1DispatchLoop) confirmLeaseBoundSuccessSideEffects(")
+	if helperEnd < 0 {
+		t.Fatal("未找到 confirmLeaseBoundSuccessSideEffects 定义（函数体边界）")
+	}
+	body := helperRest[:helperEnd]
+	orderedCalls := []string{
+		"l.confirmLeaseBoundSuccessSideEffects(dispatched, handling)",
+		"releaseLeases()",
+		"l.settleHotQualityTerminal(ctx, dispatched, handling)",
+		"l.observeSpeedFirstResponseOutcome(ctx, current, dispatched, handling)",
+		"l.confirmClientIPAccountAvoidanceAfterSuccess(ctx, current)",
+		"l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)",
+	}
+	prev := -1
+	for _, call := range orderedCalls {
+		idx := strings.Index(body, call)
+		if idx < 0 || idx < prev {
+			t.Fatalf("settleSuccessSideEffects 顺序必须是 %v（%q 位置=%d prev=%d）", orderedCalls, call, idx, prev)
+		}
+		prev = idx
 	}
 }

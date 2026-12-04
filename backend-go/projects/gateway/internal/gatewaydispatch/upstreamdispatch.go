@@ -746,8 +746,10 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 					return
 				}
 				// BUG-0376：释放闭包在链面响应轮出口消费（BUG-0247 统一终态释放
-				// 点；BUG-0377 后上移至响应轮出口——成功路径 Confirm 后显式调用、
-				// 其余终态 defer 兜底），客户端断连取消请求 ctx 会让释放 IO 以
+				// 点；BUG-0377 后上移至响应轮出口——成功路径在租约相关确认
+				// （锁复位 + 半开确认）后立即显式调用、其余终态 defer 兜底；
+				// P3-6 收敛保证 Key/亲和结算不再延长租约在持窗口），客户端断连
+				// 取消请求 ctx 会让释放 IO 以
 				// context canceled 失败且错误在此按既有设计吞掉——租约悬挂至
 				// lease_until（派发租约 300s），后续同账户重试空耗墙钟预算。
 				// 脱离请求生命周期执行。

@@ -690,7 +690,14 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 				defer l.settleTransferredUpstreamAttemptsSafely(ctx, dispatched.Account.ID, circuitHandle, keyModelHandle)
 				// T300（BUG-0377）终态租约释放（BUG-0247 项 1 的消费点迁移）：
 				// 重试租约释放与半开租约释放从 handling defer 上移到响应轮出口。
-				// 成功路径在 confirmProtocolSuccessSideEffects 之后显式消费
+				// 成功路径最先执行租约相关确认集（confirmLeaseBoundSuccessSideEffects：
+				// 锁复位 + 半开确认），返回后立即显式释放；热质量、速度优先、
+				// 来源避让、Key 确认与亲和写回等其余结算全部后置（见
+				// settleSuccessSideEffects）。租约在持窗口的终点因此是锁复位
+				// UPDATE 本身——CompleteSuccessAsync 的 UPDATE 自身清空
+				// lease_id，它就是并发同账户重试的阻塞终点；窗口内仍包含
+				// post-verdict circuit/keyModel 结算（Node :1780-1877 同序，
+				// 属固定成本，不在本次可移动范围）。
 				// （Confirm 先行，Node 同构顺序：锁复位 confirm routes.ts:2482、
 				// 半开 confirm :2484 均先于对应 release——重试租约 finally :2501、
 				// 半开 finally :2494/:2520）——原 handling defer 先于链面 Confirm
@@ -699,9 +706,13 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 				// 恒不匹配，同账户重试成功路径的 ENGAGED 锁复位静默 no-op。链面
 				// 调用顺序由真实 PG 测试
 				// TestV1DispatchLoopConsumesAccountLockRetryLeaseAfterResponseHandling
-				// 事件序 [release confirm] 红灯复现；围栏失配的静默 no-op 语义由
-				// port 级用例 TestChainAccountLocksCompleteSuccessLeaseFenceOrdering
-				// 固定。双调用安全：重试租约闭包 sync.Once，半开租约闭包依赖
+				// 事件序 [release confirm] 红灯复现；围栏失配的静默 no-op 语义与
+				// 窗口交错（acquire 等待 → 带租约复位 → 释放幂等 no-op → 放行）由
+				// port 级用例 TestChainAccountLocksCompleteSuccessLeaseFenceOrdering /
+				// TestChainAccountLocksLeaseWindowInterleaving 固定；成功分支的
+				// 结算先后由 TestV1SuccessSettlementOrderKeepsLeaseWindowMinimal
+				// 行为级锁定（其余结算钩子执行时租约必已释放）。双调用安全：
+				// 重试租约闭包 sync.Once，半开租约闭包依赖
 				// leaseID 匹配幂等（第二次 no-op）——成功路径显式消费后出口 defer
 				// 兜底无副作用；非成功终态（cutover / 重派 / panic / 早退）由出口
 				// defer 统一收口。scheduleNextRetry 恒 false 对齐 Node（Go 链面无
@@ -762,27 +773,10 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 					return false
 				}
 				if !handling.RetryUpstream {
-					// routes.ts:1841-1860: the unified hot-quality terminal
-					// settlement runs first (BUG-0241): completed_response on
-					// protocol-validated success (with the explicit first-byte
-					// sample) / upstream_response_failure on the diagnostic
-					// forwarded response.
-					l.settleHotQualityTerminal(ctx, dispatched, handling)
-					// routes.ts:2393-2455: the speed-first response observation
-					// (slow/success sampling) runs once the response completed
-					// without a server-retry verdict.
-					l.observeSpeedFirstResponseOutcome(ctx, current, dispatched, handling)
-					// B2 成功侧来源避让确认（调度慢失败直切与墙钟收尾修复设计
-					// §3）：途中上游归因失败账号在此计入避让，不受协议验证成功门
-					// 限制（2xx 透传亦算交付）。
-					l.confirmClientIPAccountAvoidanceAfterSuccess(ctx, current)
-					// routes.ts:2478-2486: the final protocol oracle confirms the
-					// pending sibling Key failures + the winning Key success.
-					l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)
-					// T300（BUG-0377）：Confirm 先行后的显式终态释放（once 幂等，
-					// 响应轮出口 defer 兜底为 no-op）——锁复位结算时行上租约仍在，
-					// 围栏可匹配（Node 同构顺序）。
-					releaseTerminalLockLeases()
+					// 成功分支结算序列见 settleSuccessSideEffects：BUG-0377 P3-6
+					// 收敛后租约相关确认与释放最先执行，其余结算不再持有租约
+					// （窗口终点是锁复位 UPDATE 本身，详见函数注释）。
+					l.settleSuccessSideEffects(ctx, current, dispatched, handling, releaseTerminalLockLeases)
 					return true
 				}
 				// BUG-0241 留档收口：响应期重试族的当前 attempt 在换号前结算诊断
@@ -2203,6 +2197,72 @@ func transportFailureOutcomeClass(kind string) string {
 	}
 }
 
+// settleSuccessSideEffects 执行响应轮成功分支（!RetryUpstream）的结算序列。
+// BUG-0377 P3-6 窗口收敛：租约相关确认（锁复位 + 半开确认）与随后的租约
+// 释放排在所有其他结算之前——锁复位 UPDATE 自身清空行上 lease_id，是并发
+// 同账户重试 AcquireRetryLease 的阻塞终点；热质量、速度优先、来源避让、
+// Key 确认、亲和写回等 IO 若排在前面，都会延长租约在持窗口（P3-6 复审项）。
+// 其余结算只消费 dispatched/current/handling 上下文，不依赖行上租约；其中
+// Node 全序里 Key 成功记录（routes.ts:2476）、热质量终态（:1841）与速度优先
+// 观测（:2394-2455）先于锁复位（:2482），Go 把它们后置是窗口收敛的有意取舍
+// （与锁/租约无数据依赖，非全序同构）。本函数之前已执行的 post-verdict
+// circuit/keyModel 结算（Node :1780-1877）仍留在窗口内，属固定成本。
+func (l *v1DispatchLoop) settleSuccessSideEffects(
+	ctx context.Context,
+	current *gatewaypreauth.DispatchContext,
+	dispatched gatewaydispatch.UpstreamDispatchResult,
+	handling gatewayresponse.UpstreamResponseHandlingResult,
+	releaseLeases func(),
+) {
+	l.confirmLeaseBoundSuccessSideEffects(dispatched, handling)
+	releaseLeases()
+	// routes.ts:1841-1860: the unified hot-quality terminal settlement
+	// （BUG-0241）：completed_response on protocol-validated success（含显式
+	// 首字样本）/ upstream_response_failure on the diagnostic forwarded response。
+	l.settleHotQualityTerminal(ctx, dispatched, handling)
+	// routes.ts:2393-2455: the speed-first response observation（slow/success
+	// sampling）runs once the response completed without a server-retry verdict。
+	l.observeSpeedFirstResponseOutcome(ctx, current, dispatched, handling)
+	// B2 成功侧来源避让确认（调度慢失败直切与墙钟收尾修复设计 §3）：途中上游
+	// 归因失败账号在此计入避让，不受协议验证成功门限制（2xx 透传亦算交付）。
+	l.confirmClientIPAccountAvoidanceAfterSuccess(ctx, current)
+	// routes.ts:2478-2486: the final protocol oracle confirms the pending
+	// sibling Key failures + the winning Key success（D-111）。
+	l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)
+}
+
+// confirmLeaseBoundSuccessSideEffects 执行必须「租约仍在行上」的成功确认：
+// ENGAGED 锁复位（Node routes.ts:2481-2483 completeAccountLockSuccessAsync）
+// 与半开探测成功确认（Node :2484 confirmHalfOpenSuccess）。与
+// confirmProtocolSuccessSideEffects 拆开是为了让响应轮在租约相关确认完成后
+// 立即释放租约（BUG-0377 P3-6 收敛）：CompleteSuccessAsync 的 observation
+// 租约围栏要求行上租约仍是本请求的租约，释放必须晚于本函数；本函数只含两个
+// 幂等确认（once/leaseID 幂等、失败只告警），不依赖其余成功结算。
+func (l *v1DispatchLoop) confirmLeaseBoundSuccessSideEffects(dispatched gatewaydispatch.UpstreamDispatchResult, handling gatewayresponse.UpstreamResponseHandlingResult) {
+	if !handling.ProtocolValidatedSuccess {
+		return
+	}
+	// 成功侧结算：把 ENGAGED 锁复位为 LOCKED_IDLE
+	// 与 Node routes.ts:2481-2483 completeAccountLockSuccessAsync 行为一致。
+	if dispatched.ConfirmAccountLockSuccess != nil {
+		if err := dispatched.ConfirmAccountLockSuccess(); err != nil {
+			l.c.observability.Logger().Warn("gateway_account_lock_success_settlement_failed", map[string]any{
+				"event":     "gateway_account_lock_success_settlement_failed",
+				"traceId":   l.traceID,
+				"accountId": dispatched.Account.ID,
+				"error":     err.Error(),
+			}, "账户锁成功结算未完成")
+		}
+	}
+	// 半开探测的成功确认（Node routes.ts:2484 confirmHalfOpenSuccess）：
+	// 引擎对 gateway 流量的回调受 automaticAccountStateMutationAllowed 门
+	// 约束（探针流量 only），此处对齐 Node 调用形态——回调为 nil 或 no-op
+	// 时自然无害，协议成功即释放半开租约的成功语义不再依赖 finally 兜底。
+	if dispatched.ConfirmHalfOpenSuccess != nil {
+		dispatched.ConfirmHalfOpenSuccess()
+	}
+}
+
 // confirmProtocolSuccessSideEffects 镜像 routes.ts:2478-2486 的最终协议
 // 成功结算：挂起的同账户 Key 轮转失败确认 + 胜出 Key 的成功记录（D-111）。
 // 结算错误不改写已提交的下游响应（Node 顶层 catch 同样只记日志）。
@@ -2250,24 +2310,6 @@ func (l *v1DispatchLoop) confirmProtocolSuccessSideEffects(ctx context.Context, 
 	// 写回现存同 owner 会话绑定；nil = 无会话键 / 无选中指纹 / 端口未装配。
 	if dispatched.ConfirmSessionApiKeyFingerprint != nil {
 		dispatched.ConfirmSessionApiKeyFingerprint()
-	} // 成功侧结算：把 ENGAGED 锁复位为 LOCKED_IDLE
-	// 与 Node routes.ts:2481-2483 completeAccountLockSuccessAsync 行为一致。
-	if dispatched.ConfirmAccountLockSuccess != nil {
-		if err := dispatched.ConfirmAccountLockSuccess(); err != nil {
-			l.c.observability.Logger().Warn("gateway_account_lock_success_settlement_failed", map[string]any{
-				"event":     "gateway_account_lock_success_settlement_failed",
-				"traceId":   l.traceID,
-				"accountId": dispatched.Account.ID,
-				"error":     err.Error(),
-			}, "账户锁成功结算未完成")
-		}
-	}
-	// 半开探测的成功确认（Node routes.ts:2484 confirmHalfOpenSuccess）：
-	// 引擎对 gateway 流量的回调受 automaticAccountStateMutationAllowed 门
-	// 约束（探针流量 only），此处对齐 Node 调用形态——回调为 nil 或 no-op
-	// 时自然无害，协议成功即释放半开租约的成功语义不再依赖 finally 兜底。
-	if dispatched.ConfirmHalfOpenSuccess != nil {
-		dispatched.ConfirmHalfOpenSuccess()
 	}
 }
 

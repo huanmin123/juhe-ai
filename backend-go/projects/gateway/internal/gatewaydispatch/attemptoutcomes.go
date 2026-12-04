@@ -444,7 +444,9 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			// BUG-0247 项 1：ReturnResponse 分支补齐成功侧结算回调，与
 			// response.OK() 分支同构（Node 的调用点是 routes.ts:2481-2483
 			// protocolValidatedSuccess 时 completeAccountLockSuccessAsync；Go
-			// 以结果字段承载，chain 面 confirmProtocolSuccessSideEffects 消费）。
+			// 以结果字段承载，chain 面租约相关确认集
+			// confirmLeaseBoundSuccessSideEffects 消费——BUG-0377 P3-6 后与
+			// Key/亲和结算分离，保证确认先于租约释放）。
 			// 本分支只承载非 2xx 透传（协议验证成功在链上恒为 false，回调
 			// 当面不会被触发），字段补齐是结构对齐：透传响应若未来通过协议
 			// 校验，锁复位随结果可达，无需再造分支。

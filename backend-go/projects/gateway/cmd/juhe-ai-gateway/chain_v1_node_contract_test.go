@@ -309,7 +309,9 @@ func TestV1CompactSseWaitHeartbeat(t *testing.T) {
 }
 
 // TestV1HalfOpenLeaseConfirmOnProtocolSuccess：协议验证成功时必须调用引擎带出
-// 的半开成功确认（routes.ts:2484）；未验证成功不触碰。
+// 的半开成功确认（routes.ts:2484）；未验证成功不触碰。BUG-0377 P3-6 收敛后
+// 半开确认与锁复位同属「租约仍在行上」的确认集（confirmLeaseBoundSuccessSideEffects），
+// 响应轮在其返回后立即释放租约。
 func TestV1HalfOpenLeaseConfirmOnProtocolSuccess(t *testing.T) {
 	newLoop := func() *v1DispatchLoop {
 		return newV1TestLoop(t, &recordingFailureSink{})
@@ -318,7 +320,7 @@ func TestV1HalfOpenLeaseConfirmOnProtocolSuccess(t *testing.T) {
 	t.Run("protocol_success_confirms_half_open", func(t *testing.T) {
 		loop := newLoop()
 		confirmed := false
-		loop.confirmProtocolSuccessSideEffects(t.Context(),
+		loop.confirmLeaseBoundSuccessSideEffects(
 			gatewaydispatch.UpstreamDispatchResult{ConfirmHalfOpenSuccess: func() bool { confirmed = true; return true }},
 			gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: true})
 		if !confirmed {
@@ -329,7 +331,7 @@ func TestV1HalfOpenLeaseConfirmOnProtocolSuccess(t *testing.T) {
 	t.Run("non_validated_success_skips_confirm", func(t *testing.T) {
 		loop := newLoop()
 		confirmed := false
-		loop.confirmProtocolSuccessSideEffects(t.Context(),
+		loop.confirmLeaseBoundSuccessSideEffects(
 			gatewaydispatch.UpstreamDispatchResult{ConfirmHalfOpenSuccess: func() bool { confirmed = true; return true }},
 			gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: false})
 		if confirmed {

@@ -541,6 +541,87 @@ func TestChainAccountLocksCompleteSuccessLeaseFenceOrdering(t *testing.T) {
 	if row := fixture.readLockRow(t, "acc_fence_b"); row.lockState != "ENGAGED" {
 		t.Fatalf("confirm after release must no-op silently (chain order must stay Confirm-first): %+v", row)
 	}
+
+	// C（并发新租约保护）：行上已换新租约时，携带旧租约的观察不得复位——
+	// 陈旧 observation 不能覆盖新租约承载的失败调查（围栏的核心保护面）。
+	fixture.seedAccount(t, "acc_fence_c", "active", 1, "")
+	fixture.seedLockRow(t, chainAccountLockRow{accountID: "acc_fence_c", enabled: 1, lockState: "ENGAGED",
+		deathTimeout: 300, retryInterval: 5, generation: 9,
+		incidentID:    sql.NullString{String: "acc_fence_c:9:tok-f", Valid: true},
+		incidentStart: sql.NullString{String: isoMillisOf(time.UnixMilli(base - 30_000)), Valid: true},
+		deadlineAt:    sql.NullString{String: isoMillisOf(time.UnixMilli(base + 300_000)), Valid: true},
+		leaseID:       sql.NullString{String: "lease-fence-c2", Valid: true},
+		leaseUntilMs:  sql.NullInt64{Int64: base + 60_000, Valid: true},
+		updatedAt:     isoMillisOf(time.UnixMilli(base - 30_000))})
+	leaseC1 := "lease-fence-c1"
+	obsC := &gatewaydispatch.AccountLockObservation{Generation: 9, IncidentID: "acc_fence_c:9:tok-f", LeaseID: &leaseC1}
+	if err := fixture.locks.CompleteSuccessAsync(ctx, "acc_fence_c", "", obsC); err != nil {
+		t.Fatalf("stale-lease confirm: %v", err)
+	}
+	if row := fixture.readLockRow(t, "acc_fence_c"); row.lockState != "ENGAGED" {
+		t.Fatalf("stale lease observation must not heal a newer-lease incident: %+v", row)
+	}
+}
+
+// TestChainAccountLocksLeaseWindowInterleaving 构造「T300/BUG-0377 窗口」的
+// 确切交错场景（P3-6 验证，确定性替代生产等待）：
+//  1. 行上租约在持（请求正在结算）时，同账户并发重试的 AcquireRetryLease
+//     按设计返回等待（租约在持 = 尝试在途，不得并发重入）；
+//  2. 锁复位结算以带租约 observation 完成（围栏匹配）→ LOCKED_IDLE；
+//  3. 紧随其后的释放对已复位行自动 no-op（结算已清租约）——证明「确认后
+//     立即释放」不会产生释放错误或二次状态变更；
+//  4. 窗口结束后并发重试立即可得。
+func TestChainAccountLocksLeaseWindowInterleaving(t *testing.T) {
+	fixture := newAccountLocksFixture(t)
+	ctx := context.Background()
+	base := fixture.clock.NowMs()
+	fixture.seedAccount(t, "acc_window", "active", 1, "")
+	fixture.seedLockRow(t, chainAccountLockRow{accountID: "acc_window", enabled: 1, lockState: "ENGAGED",
+		deathTimeout: 300, retryInterval: 5, generation: 10,
+		incidentID:    sql.NullString{String: "acc_window:10:tok-w", Valid: true},
+		incidentStart: sql.NullString{String: isoMillisOf(time.UnixMilli(base - 30_000)), Valid: true},
+		deadlineAt:    sql.NullString{String: isoMillisOf(time.UnixMilli(base + 300_000)), Valid: true},
+		leaseID:       sql.NullString{String: "lease-window", Valid: true},
+		leaseUntilMs:  sql.NullInt64{Int64: base + 60_000, Valid: true},
+		updatedAt:     isoMillisOf(time.UnixMilli(base - 30_000))})
+	leaseW := "lease-window"
+
+	// ① 窗口内并发重试：租约在持（本请求正在结算），按设计返回等待。
+	acquire, err := fixture.locks.AcquireRetryLeaseAsync(ctx, "acc_window", 0)
+	if err != nil {
+		t.Fatalf("acquire during window: %v", err)
+	}
+	if acquire.Allowed || acquire.WaitMs <= 0 {
+		t.Fatalf("窗口内并发重试必须按租约在持返回等待: %+v", acquire)
+	}
+
+	// ② 锁复位结算（observation 带租约，围栏匹配）→ LOCKED_IDLE。
+	obs := &gatewaydispatch.AccountLockObservation{Generation: 10, IncidentID: "acc_window:10:tok-w", LeaseID: &leaseW}
+	if err := fixture.locks.CompleteSuccessAsync(ctx, "acc_window", "", obs); err != nil {
+		t.Fatalf("confirm in window: %v", err)
+	}
+	if row := fixture.readLockRow(t, "acc_window"); row.lockState != "LOCKED_IDLE" || row.leaseID.Valid || row.leaseUntilMs.Valid {
+		t.Fatalf("window confirm must heal and clear lease: %+v", row)
+	}
+
+	// ③ 紧随其后的释放：行已复位且租约已被结算清空 → 幂等 no-op、无错误。
+	released, err := fixture.locks.ReleaseRetryLeaseAsync(ctx, gatewaydispatch.ReleaseRetryLeaseInput{
+		AccountID:         "acc_window",
+		LeaseID:           leaseW,
+		ScheduleNextRetry: false,
+	})
+	if err != nil || released {
+		t.Fatalf("heal 后释放应为幂等 no-op: released=%v err=%v", released, err)
+	}
+
+	// ④ 窗口结束后并发重试：无锁阻断，立即可得。
+	acquire, err = fixture.locks.AcquireRetryLeaseAsync(ctx, "acc_window", 0)
+	if err != nil {
+		t.Fatalf("acquire after window: %v", err)
+	}
+	if !acquire.Allowed {
+		t.Fatalf("窗口结束后重试必须放行: %+v", acquire)
+	}
 }
 
 // ---------------------------------------------------------------------------

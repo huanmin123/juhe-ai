@@ -367,8 +367,10 @@ func TestW1ObserveSpeedFirstResponseOutcome(t *testing.T) {
 }
 
 // TestW1ConfirmProtocolSuccessSideEffects 覆盖最终协议成功结算（D-111）：
-// 非 ProtocolValidatedSuccess 直接返回；三个结算钩子的缺席、成功与失败臂
-// （失败只告警，不改写已提交响应）。
+// 非 ProtocolValidatedSuccess 直接返回；Key 侧结算钩子的缺席、成功与失败臂
+// （失败只告警，不改写已提交响应）。锁复位/半开确认属「租约仍在行上」的
+// 确认集，已拆至 confirmLeaseBoundSuccessSideEffects（BUG-0377 P3-6），由
+// TestW1ConfirmLeaseBoundSuccessSideEffects 覆盖。
 func TestW1ConfirmProtocolSuccessSideEffects(t *testing.T) {
 	loop, _ := w1LoopWithEngine(t, &w1FakeLocks{})
 	calls := 0
@@ -389,10 +391,9 @@ func TestW1ConfirmProtocolSuccessSideEffects(t *testing.T) {
 	dispatchedErr := gatewaydispatch.UpstreamDispatchResult{
 		ConfirmSameAccountApiKeyFailures: mkConfirm(),
 		ConfirmAccountAPIKeySuccess:      mkConfirm(),
-		ConfirmAccountLockSuccess:        mkConfirm(),
 	}
 	loop.confirmProtocolSuccessSideEffects(context.Background(), dispatchedErr, handling)
-	if calls != 3 {
+	if calls != 2 {
 		t.Fatalf("失败结算必须全部触发 = %d", calls)
 	}
 	// 钩子全部成功。
@@ -400,11 +401,46 @@ func TestW1ConfirmProtocolSuccessSideEffects(t *testing.T) {
 	dispatchedOK := gatewaydispatch.UpstreamDispatchResult{
 		ConfirmSameAccountApiKeyFailures: func() error { ok++; return nil },
 		ConfirmAccountAPIKeySuccess:      func() error { ok++; return nil },
-		ConfirmAccountLockSuccess:        func() error { ok++; return nil },
 	}
 	loop.confirmProtocolSuccessSideEffects(context.Background(), dispatchedOK, handling)
-	if ok != 3 {
+	if ok != 2 {
 		t.Fatalf("成功结算必须全部触发 = %d", ok)
+	}
+}
+
+// TestW1ConfirmLeaseBoundSuccessSideEffects 覆盖租约相关成功确认集
+// （BUG-0377 P3-6 拆分）：协议门、锁复位缺席/失败/成功臂与半开确认调用；
+// 锁复位失败只告警，不阻断同函数内的半开确认（响应轮随后立即释放租约）。
+func TestW1ConfirmLeaseBoundSuccessSideEffects(t *testing.T) {
+	loop, _ := w1LoopWithEngine(t, &w1FakeLocks{})
+	calls := 0
+	halfOpen := 0
+	// 未过协议门：任何钩子都不得调用。
+	loop.confirmLeaseBoundSuccessSideEffects(gatewaydispatch.UpstreamDispatchResult{
+		ConfirmAccountLockSuccess: func() error { calls++; return nil },
+		ConfirmHalfOpenSuccess:    func() bool { halfOpen++; return true },
+	}, gatewayresponse.UpstreamResponseHandlingResult{})
+	if calls != 0 || halfOpen != 0 {
+		t.Fatalf("协议门必须拦截调用 = %d/%d", calls, halfOpen)
+	}
+	handling := gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: true}
+	// 钩子缺席：安全。
+	loop.confirmLeaseBoundSuccessSideEffects(gatewaydispatch.UpstreamDispatchResult{}, handling)
+	// 锁复位失败：只告警，半开确认仍执行。
+	loop.confirmLeaseBoundSuccessSideEffects(gatewaydispatch.UpstreamDispatchResult{
+		ConfirmAccountLockSuccess: func() error { calls++; return errors.New("结算失败") },
+		ConfirmHalfOpenSuccess:    func() bool { halfOpen++; return true },
+	}, handling)
+	if calls != 1 || halfOpen != 1 {
+		t.Fatalf("失败结算必须仍触发半开确认 = %d/%d", calls, halfOpen)
+	}
+	// 锁复位成功。
+	loop.confirmLeaseBoundSuccessSideEffects(gatewaydispatch.UpstreamDispatchResult{
+		ConfirmAccountLockSuccess: func() error { calls++; return nil },
+		ConfirmHalfOpenSuccess:    func() bool { halfOpen++; return true },
+	}, handling)
+	if calls != 2 || halfOpen != 2 {
+		t.Fatalf("成功结算必须全部触发 = %d/%d", calls, halfOpen)
 	}
 }
 
