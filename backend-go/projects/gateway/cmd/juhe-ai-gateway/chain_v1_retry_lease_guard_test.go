@@ -18,6 +18,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,13 +29,16 @@ import (
 
 // recordingLocks 记录账户锁端口操作（同账户重试链路：Acquire/Consume 走
 // 引擎内路径，Release 由 chain 响应终态触发，CompleteSuccess 由协议成功
-// 结算触发）。
+// 结算触发）。events 记录 Release/CompleteSuccess 的先后（T300/BUG-0377：
+// 成功路径必须 Confirm 先于 Release——Release 先清 lease_id 会使带租约
+// observation 的 CompleteSuccessAsync 围栏恒不匹配，锁复位静默 no-op）。
 type recordingLocks struct {
 	mu           sync.Mutex
 	acquires     int
 	consumes     int
 	releases     []gatewaydispatch.ReleaseRetryLeaseInput
 	completeOK   int
+	events       []string
 	acquireCalls atomic.Int64
 }
 
@@ -64,6 +68,7 @@ func (l *recordingLocks) ConsumeRetryLeaseAsync(context.Context, string, string)
 func (l *recordingLocks) ReleaseRetryLeaseAsync(_ context.Context, input gatewaydispatch.ReleaseRetryLeaseInput) (bool, error) {
 	l.mu.Lock()
 	l.releases = append(l.releases, input)
+	l.events = append(l.events, "release")
 	l.mu.Unlock()
 	return true, nil
 }
@@ -83,6 +88,7 @@ func (l *recordingLocks) SettleDeadlineAsync(context.Context, string, int64, *ga
 func (l *recordingLocks) CompleteSuccessAsync(context.Context, string, string, *gatewaydispatch.AccountLockObservation) error {
 	l.mu.Lock()
 	l.completeOK++
+	l.events = append(l.events, "confirm")
 	l.mu.Unlock()
 	return nil
 }
@@ -138,6 +144,7 @@ func TestV1DispatchLoopConsumesAccountLockRetryLeaseAfterResponseHandling(t *tes
 	locks.mu.Lock()
 	releases := append([]gatewaydispatch.ReleaseRetryLeaseInput(nil), locks.releases...)
 	completeOK := locks.completeOK
+	events := append([]string(nil), locks.events...)
 	locks.mu.Unlock()
 	if len(releases) != 1 {
 		t.Fatalf("重试租约释放次数=%d，要求恰好 1（响应终态消费 ReleaseAccountLockRetryLease(false)；修复前为 0）", len(releases))
@@ -150,5 +157,47 @@ func TestV1DispatchLoopConsumesAccountLockRetryLeaseAfterResponseHandling(t *tes
 	}
 	if completeOK != 1 {
 		t.Fatalf("协议成功结算 CompleteSuccessAsync 次数=%d，要求恰好 1", completeOK)
+	}
+	// T300/BUG-0377 顺序断言：成功路径 Confirm（锁复位）必须先于 Release（清
+	// lease_id）——Release 先行会清掉行上租约，带租约 observation 的
+	// CompleteSuccessAsync 围栏（lease_id = ? AND lease_until_ms > ?）恒不
+	// 匹配，锁复位静默 no-op（Node 同构顺序：锁复位 confirm routes.ts:2482
+	// 在重试租约 finally release :2501 前）。本用例证明链面调用先后；围栏
+	// 失配的 no-op 语义由 port 级 TestChainAccountLocksCompleteSuccessLeaseFenceOrdering
+	// 固定（recordingLocks 不实现围栏）。
+	if len(events) != 2 || events[0] != "confirm" || events[1] != "release" {
+		t.Fatalf("结算顺序 = %v，要求 [confirm release]（Confirm 先行；Release 先行时锁复位被围栏静默跳过）", events)
+	}
+}
+
+// TestResponseRoundTerminalLockLeaseWiring 锁定 BUG-0377 的链面接线：两个
+// 租约释放只在响应轮出口闭包内消费（各恰一次），成功路径的显式调用必须
+// 位于 confirmProtocolSuccessSideEffects 之后（Confirm 先行）。半开租约
+// 释放没有行为级断言覆盖（其 store 状态机幂等由 gatewaycircuit suppression
+// 测试守护），本用例防止误删或误挪释放点。
+func TestResponseRoundTerminalLockLeaseWiring(t *testing.T) {
+	source, err := os.ReadFile("chain_v1_loop.go")
+	if err != nil {
+		t.Fatalf("读取 chain_v1_loop.go: %v", err)
+	}
+	text := string(source)
+	for pattern, want := range map[string]int{
+		"releaseTerminalLockLeases := func()": 1,
+		"defer releaseTerminalLockLeases()":   1,
+		"ReleaseAccountLockRetryLease(false)": 1,
+		"ReleaseHalfOpenLease()":              1,
+	} {
+		if got := strings.Count(text, pattern); got != want {
+			t.Fatalf("%q 出现 %d 次，要求恰 %d 次（BUG-0377 响应轮出口接线）", pattern, got, want)
+		}
+	}
+	// defer 行 + 成功路径显式调用 = 2；定义行是 `:= func()`，不计入。
+	if got := strings.Count(text, "releaseTerminalLockLeases()"); got != 2 {
+		t.Fatalf("releaseTerminalLockLeases() 调用 %d 次，要求恰 2（出口 defer + 成功路径显式）", got)
+	}
+	confirmIndex := strings.Index(text, "l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)")
+	explicitIndex := strings.LastIndex(text, "releaseTerminalLockLeases()")
+	if confirmIndex < 0 || explicitIndex < 0 || explicitIndex < confirmIndex {
+		t.Fatalf("成功路径显式释放必须位于 confirmProtocolSuccessSideEffects 之后（confirm=%d explicit=%d）", confirmIndex, explicitIndex)
 	}
 }

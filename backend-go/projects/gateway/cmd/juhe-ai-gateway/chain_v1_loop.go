@@ -688,46 +688,42 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 					stopTotalTimeObserver()
 				}()
 				defer l.settleTransferredUpstreamAttemptsSafely(ctx, dispatched.Account.ID, circuitHandle, keyModelHandle)
+				// T300（BUG-0377）终态租约释放（BUG-0247 项 1 的消费点迁移）：
+				// 重试租约释放与半开租约释放从 handling defer 上移到响应轮出口。
+				// 成功路径在 confirmProtocolSuccessSideEffects 之后显式消费
+				// （Confirm 先行，Node 同构顺序：锁复位 confirm routes.ts:2482、
+				// 半开 confirm :2484 均先于对应 release——重试租约 finally :2501、
+				// 半开 finally :2494/:2520）——原 handling defer 先于链面 Confirm
+				// 执行，Release 清掉行上 lease_id 后，带租约 observation 的
+				// CompleteSuccessAsync 围栏（lease_id = ? AND lease_until_ms > ?）
+				// 恒不匹配，同账户重试成功路径的 ENGAGED 锁复位静默 no-op。链面
+				// 调用顺序由真实 PG 测试
+				// TestV1DispatchLoopConsumesAccountLockRetryLeaseAfterResponseHandling
+				// 事件序 [release confirm] 红灯复现；围栏失配的静默 no-op 语义由
+				// port 级用例 TestChainAccountLocksCompleteSuccessLeaseFenceOrdering
+				// 固定。双调用安全：重试租约闭包 sync.Once，半开租约闭包依赖
+				// leaseID 匹配幂等（第二次 no-op）——成功路径显式消费后出口 defer
+				// 兜底无副作用；非成功终态（cutover / 重派 / panic / 早退）由出口
+				// defer 统一收口。scheduleNextRetry 恒 false 对齐 Node（Go 链面无
+				// same-account 携带路径，Node 对应分支同样以 false 释放；引擎构造
+				// 结果时已摘走 activeAccountLockRetryLease，引擎出口 defer 不兜底
+				// ——消费点只在链面）。半开租约同理：引擎 releaseTransientState
+				// 不释放、所有权移交链面，缺失消费会使 2xx 尝试的半开认领悬挂至
+				// 180s TTL；成功侧 ConfirmHalfOpenSuccess 现在真正先于 Release
+				// 执行（原注释预告的顺序敏感点就此关闭）。
+				releaseTerminalLockLeases := func() {
+					if dispatched.ReleaseAccountLockRetryLease != nil {
+						dispatched.ReleaseAccountLockRetryLease(false)
+					}
+					if dispatched.ReleaseHalfOpenLease != nil {
+						dispatched.ReleaseHalfOpenLease()
+					}
+				}
+				defer releaseTerminalLockLeases()
 				handling := func() gatewayresponse.UpstreamResponseHandlingResult {
 					defer func() {
 						if dispatched.ReleaseConcurrency != nil {
 							dispatched.ReleaseConcurrency()
-						}
-						// BUG-0247 项 1：响应轮终态统一消费重试租约释放回调
-						//（Node routes.ts:2498-2501 finally 的
-						// releaseAccountLockRetryLease(accountLockLeaseScheduleNextRetry)）。
-						// 引擎构造结果时已摘走 activeAccountLockRetryLease（引擎出口
-						// defer 因此不兜底），此前 chain 面零消费——"被选中但未协议
-						// 验证成功"路径的派发租约悬挂至 5 分钟 lease_until 过期
-						//（chain_account_locks.go 派发租约 300s），同账户重试
-						// AcquireRetryLease 返回 WaitMs 空耗墙钟预算。
-						// scheduleNextRetry 恒 false 对齐 Node 语义：Node 仅在
-						// same-account 重试携带路径（routes.ts:1914/:1950/:2143/:2160/
-						// :2180/:2274）置 true，Go 链面无这些路径——流式服务端重试
-						// 与速度优先切换均为跨账户轮换（Node 对应分支同样以 false
-						// 释放），首字截止切号的预留由 settleFirstByteDeadlineCutover-
-						// Verdict 消费、与本租约无关。once 语义防双释放。
-						if dispatched.ReleaseAccountLockRetryLease != nil {
-							dispatched.ReleaseAccountLockRetryLease(false)
-						}
-						// 半开探测租约释放（Node routes.ts:2520 finally 的
-						// releaseHalfOpenLease）：keepConcurrencySlot=true 时引擎
-						// releaseTransientState 不释放、所有权移交链面，此前链面
-						// 零消费——选中 2xx 尝试若持有半开认领，租约悬挂至 180s
-						// TTL（localSuppressionHalfOpenLeaseMs），刚成功服务请求的
-						// 健康账户被压在 half-open 排除态且不可再认领。nil 检查
-						// 兼容无租约路径；成功侧由 confirmProtocolSuccessSideEffects
-						// 先行 ConfirmHalfOpenSuccess（Node :2484），此处兜底其余
-						// 终态路径，once 语义防双结算。
-						// 顺序敏感点：本 defer（Release）先于 confirmProtocolSuccess
-						// SideEffects（Confirm）执行——Node 相反（confirm :2484 在
-						// release :2494 前）。当前无害：生产适配器 CompleteSuccess
-						// 恒 false 且 gateway 流量受 automaticAccountStateMutation
-						// Allowed 门约束为 no-op；未来接入带真实 CompleteSuccess 的
-						// 租约（Node precheck 家族）时需调整为 Confirm 先行，否则
-						// Release 清 leaseID 会使 Confirm 失效。
-						if dispatched.ReleaseHalfOpenLease != nil {
-							dispatched.ReleaseHalfOpenLease()
 						}
 					}()
 					return l.c.handleUpstreamResponse(l.req, l.res, l.auditCapture, current, dispatched, l.startedAt, current.ActiveGatewaySettings, l.budgets, l.waitCommitState)
@@ -783,6 +779,10 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 					// routes.ts:2478-2486: the final protocol oracle confirms the
 					// pending sibling Key failures + the winning Key success.
 					l.confirmProtocolSuccessSideEffects(ctx, dispatched, handling)
+					// T300（BUG-0377）：Confirm 先行后的显式终态释放（once 幂等，
+					// 响应轮出口 defer 兜底为 no-op）——锁复位结算时行上租约仍在，
+					// 围栏可匹配（Node 同构顺序）。
+					releaseTerminalLockLeases()
 					return true
 				}
 				// BUG-0241 留档收口：响应期重试族的当前 attempt 在换号前结算诊断

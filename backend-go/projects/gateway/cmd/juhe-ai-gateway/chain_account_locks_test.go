@@ -475,6 +475,75 @@ func TestChainAccountLocksCompleteSuccessResetsEngaged(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// T300（BUG-0377）：租约围栏与链面释放顺序（Confirm 先行的机制依据）
+// ---------------------------------------------------------------------------
+
+// TestChainAccountLocksCompleteSuccessLeaseFenceOrdering 固定围栏机制本身：
+// 行上租约仍在时，带租约 observation 的结算围栏（lease_id = ? AND
+// lease_until_ms > ?）匹配、ENGAGED → LOCKED_IDLE；租约被释放清空后同一
+// observation 恒不匹配、结算静默 no-op（行保持 ENGAGED）。因此链面必须
+// Confirm 先于 Release（T300 裁决取向，Node 同构顺序）——真实 PG 红灯
+// TestV1DispatchLoopConsumesAccountLockRetryLeaseAfterResponseHandling
+// 以事件序 [release confirm] 复现缺陷，链面重构后为 [confirm release]。
+func TestChainAccountLocksCompleteSuccessLeaseFenceOrdering(t *testing.T) {
+	fixture := newAccountLocksFixture(t)
+	ctx := context.Background()
+	base := fixture.clock.NowMs()
+
+	// A（现行链面顺序，Confirm 先行）：租约仍在，围栏匹配 → 复位成功。
+	fixture.seedAccount(t, "acc_fence_a", "active", 1, "")
+	fixture.seedLockRow(t, chainAccountLockRow{accountID: "acc_fence_a", enabled: 1, lockState: "ENGAGED",
+		deathTimeout: 300, retryInterval: 5, generation: 7,
+		incidentID:    sql.NullString{String: "acc_fence_a:7:tok-f", Valid: true},
+		incidentStart: sql.NullString{String: isoMillisOf(time.UnixMilli(base - 30_000)), Valid: true},
+		deadlineAt:    sql.NullString{String: isoMillisOf(time.UnixMilli(base + 300_000)), Valid: true},
+		leaseID:       sql.NullString{String: "lease-fence-a", Valid: true},
+		leaseUntilMs:  sql.NullInt64{Int64: base + 60_000, Valid: true},
+		updatedAt:     isoMillisOf(time.UnixMilli(base - 30_000))})
+	leaseA := "lease-fence-a"
+	obsA := &gatewaydispatch.AccountLockObservation{Generation: 7, IncidentID: "acc_fence_a:7:tok-f", LeaseID: &leaseA}
+	if err := fixture.locks.CompleteSuccessAsync(ctx, "acc_fence_a", leaseA, obsA); err != nil {
+		t.Fatalf("fenced confirm while lease held: %v", err)
+	}
+	if row := fixture.readLockRow(t, "acc_fence_a"); row.lockState != "LOCKED_IDLE" {
+		t.Fatalf("confirm before release must heal ENGAGED → LOCKED_IDLE: %+v", row)
+	}
+
+	// B（历史缺陷顺序，Release 先行）：释放清空 lease_id 后同一 observation
+	// 围栏恒不匹配 → 静默 no-op。此顺序自 T300 起链面已改为 Confirm 先行；
+	// 本用例锁定围栏语义，防止未来改动在不知情时破坏「先 Confirm 后 Release」
+	// 的链面顺序契约。
+	fixture.seedAccount(t, "acc_fence_b", "active", 1, "")
+	fixture.seedLockRow(t, chainAccountLockRow{accountID: "acc_fence_b", enabled: 1, lockState: "ENGAGED",
+		deathTimeout: 300, retryInterval: 5, generation: 8,
+		incidentID:    sql.NullString{String: "acc_fence_b:8:tok-f", Valid: true},
+		incidentStart: sql.NullString{String: isoMillisOf(time.UnixMilli(base - 30_000)), Valid: true},
+		deadlineAt:    sql.NullString{String: isoMillisOf(time.UnixMilli(base + 300_000)), Valid: true},
+		leaseID:       sql.NullString{String: "lease-fence-b", Valid: true},
+		leaseUntilMs:  sql.NullInt64{Int64: base + 60_000, Valid: true},
+		updatedAt:     isoMillisOf(time.UnixMilli(base - 30_000))})
+	leaseB := "lease-fence-b"
+	obsB := &gatewaydispatch.AccountLockObservation{Generation: 8, IncidentID: "acc_fence_b:8:tok-f", LeaseID: &leaseB}
+	released, err := fixture.locks.ReleaseRetryLeaseAsync(ctx, gatewaydispatch.ReleaseRetryLeaseInput{
+		AccountID:         "acc_fence_b",
+		LeaseID:           leaseB,
+		ScheduleNextRetry: false,
+	})
+	if err != nil || !released {
+		t.Fatalf("release lease: released=%v err=%v", released, err)
+	}
+	if row := fixture.readLockRow(t, "acc_fence_b"); row.leaseID.Valid || row.leaseUntilMs.Valid || row.lockState != "ENGAGED" {
+		t.Fatalf("release must clear lease and keep ENGAGED: %+v", row)
+	}
+	if err := fixture.locks.CompleteSuccessAsync(ctx, "acc_fence_b", leaseB, obsB); err != nil {
+		t.Fatalf("fenced confirm after release: %v", err)
+	}
+	if row := fixture.readLockRow(t, "acc_fence_b"); row.lockState != "ENGAGED" {
+		t.Fatalf("confirm after release must no-op silently (chain order must stay Confirm-first): %+v", row)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // settleDeadline → DEAD_CONFIRMED + 账户结算 + 失效通知（归档 :337-387）
 // ---------------------------------------------------------------------------
 

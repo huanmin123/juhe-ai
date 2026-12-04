@@ -147,6 +147,8 @@ DEAD_CONFIRMED
 
 成功侧结算的执行语义（2026-12-04 补强，BUG-0376）：`ENGAGED` 锁的成功复位（`CompleteSuccessAsync`，镜像 Node `completeAccountLockSuccessAsync`）、派发租约释放，以及同闭包族的同账户 Key 失败确认、Key 成功记录、组级/账户亲和写回，都在链面响应提交后消费，执行时使用脱离请求生命周期的 context（`context.WithoutCancel`）——客户端断连或请求墙钟截止不再取消结算 IO，成功证据不因客户端连接状态丢失；context 值（trace 等）保留，进程退出仍是结算的终止边界。失败侧的 `aborted` 跳过与 finally 兜底结算语义保持不变（Node 对齐）。
 
+成功侧结算与租约释放的顺序契约（2026-12-04 补强，BUG-0377）：带派发租约的成功路径上，链面必须 **Confirm 先于 Release**（Node 同构顺序：锁复位 confirm `routes.ts:2482` 在重试租约 finally release `:2501` 前；半开对 confirm `:2484` 在 `:2494` 前）——Release 的 SQL 清空行上 `lease_id` 后，带租约 observation 的成功复位围栏（`lease_id = ? AND lease_until_ms > ?`）恒不匹配，锁复位会静默 no-op。链面实现为响应轮出口统一收口租约释放、成功路径 Confirm 后显式消费（双调用安全=重试租约 `sync.Once` + 半开租约 leaseID 匹配幂等；cutover / 重派 / panic 终态由出口 defer 兜底）；围栏机制本身不变（跨实例防陈旧 observation 覆盖），由 `TestChainAccountLocksCompleteSuccessLeaseFenceOrdering` 固定「租约在 → 复位 / 释放后 → no-op」双案语义，链面接线由 `TestResponseRoundTerminalLockLeaseWiring` 源码锁定。
+
 ### 3.4 锁死门的位置
 
 锁死门应位于“当前账号失败后是否允许切换候选”的决策点，而不是修改候选排序算法本身：
