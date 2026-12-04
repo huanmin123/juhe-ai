@@ -119,6 +119,61 @@ func TestSessionAffinityIndexMigrationLocal(t *testing.T) {
 	}
 }
 
+func TestSessionAffinityInboundGroupAllowlistMigration(t *testing.T) {
+	service, _, _ := newTestAffinityService(t, nil)
+	ctx := context.Background()
+	for _, session := range []struct {
+		key   string
+		group string
+	}{
+		{"aff_v1_normal", "grp-normal"},
+		{"aff_v1_super", "grp-super"},
+		{"aff_v1_other", "grp-other"},
+	} {
+		scope := &OpenAIGatewaySessionAffinityScope{SystemAccountID: "sys-1", GroupID: session.group}
+		if _, ok := service.ClaimOpenAIAccountForSessionAsync(ctx, session.key, "source", scope); !ok {
+			t.Fatalf("claim for %s failed", session.key)
+		}
+	}
+
+	allowlist := &OpenAIGatewaySessionAffinityScope{
+		SystemAccountID: "sys-1",
+		MatchGroup:      true,
+		GroupIDs:        []string{"grp-normal", "grp-super"},
+	}
+	result := service.MigrateOpenAIAccountSessionAffinity("source", "target", allowlist, MigrationOptions{PreferMigratedSessions: true})
+	if result.MigratedSessionCount != 2 {
+		t.Fatalf("allowlisted migrated = %d, want 2", result.MigratedSessionCount)
+	}
+	for _, key := range []string{"aff_v1_normal", "aff_v1_super"} {
+		owner, _ := service.ClaimOpenAIAccountForSessionAsync(ctx, key, "source", allowlist)
+		if owner != "target" {
+			t.Fatalf("%s owner = %q, want target", key, owner)
+		}
+	}
+	owner, _ := service.ClaimOpenAIAccountForSessionAsync(ctx, "aff_v1_other", "source", allowlist)
+	if owner != "source" {
+		t.Fatalf("out-of-allowlist owner = %q, want source", owner)
+	}
+
+	// Outbound semantics: without MatchGroup the legacy GroupID field does
+	// not filter, so the remaining session still migrates.
+	if _, ok := service.ClaimOpenAIAccountForSessionAsync(ctx, "aff_v1_other", "source", allowlist); !ok {
+		t.Fatal("claim for outbound check failed")
+	}
+	legacy := service.MigrateOpenAIAccountSessionAffinity("source", "target", &OpenAIGatewaySessionAffinityScope{
+		SystemAccountID: "sys-1",
+		GroupID:         "grp-normal",
+	}, MigrationOptions{})
+	if legacy.MigratedSessionCount != 1 {
+		t.Fatalf("legacy outbound migrated = %d, want 1", legacy.MigratedSessionCount)
+	}
+	owner, _ = service.ClaimOpenAIAccountForSessionAsync(ctx, "aff_v1_other", "source", allowlist)
+	if owner != "target" {
+		t.Fatalf("legacy outbound owner = %q, want target", owner)
+	}
+}
+
 func TestTrafficMigrationPreferenceLocal(t *testing.T) {
 	service, _, _ := newTestAffinityService(t, nil)
 	scope := &OpenAIGatewaySessionAffinityScope{SystemAccountID: "sys-1", GroupID: "grp-1"}

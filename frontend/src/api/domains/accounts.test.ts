@@ -113,6 +113,7 @@ describe('accountsApi 请求形状', () => {
     await accountsApi.updateAuthorizedDispatch('a-1', { expectedConfigRevision: 1, priority: 5 })
     await accountsApi.bindGroup('a-1', { groupId: 'g-1', expectedConfigRevision: 1 })
     await accountsApi.migrateTraffic('a-1', { targetAccountId: 'a-2' })
+    await accountsApi.migrateTrafficInbound('a-1')
     await accountsApi.testBalanceDraft({ account: {} } as never)
     expect(requestShapes()).toEqual([
       ['POST', '/accounts/export'],
@@ -126,6 +127,7 @@ describe('accountsApi 请求形状', () => {
       ['PATCH', '/accounts/a-1/authorized-dispatch'],
       ['POST', '/accounts/a-1/group'],
       ['POST', '/accounts/a-1/traffic-migration'],
+      ['POST', '/accounts/a-1/traffic-migration/inbound'],
       ['POST', '/accounts/balance/test-draft']
     ])
   })
@@ -256,6 +258,7 @@ describe('myAccountsApi 请求形状', () => {
     await myAccountsApi.testOptions('a-1')
     await myAccountsApi.bindGroup('a-1', { groupId: 'g-1', expectedConfigRevision: 1 })
     await myAccountsApi.migrateTraffic('a-1', { targetAccountId: 'a-2' })
+    await myAccountsApi.migrateTrafficInbound('a-1')
     await myAccountsApi.testDraft({ model: 'gpt-4o' } as never)
     await myAccountsApi.testDraftOptions({ account: {} as never, keyword: 'gpt', selectedIds: ['gpt-4o'] })
     await myAccountsApi.createTestSession()
@@ -288,6 +291,7 @@ describe('myAccountsApi 请求形状', () => {
       ['GET', '/my-accounts/a-1/test-options'],
       ['POST', '/my-accounts/a-1/group'],
       ['POST', '/my-accounts/a-1/traffic-migration'],
+      ['POST', '/my-accounts/a-1/traffic-migration/inbound'],
       ['POST', '/my-accounts/test-draft'],
       ['POST', '/my-accounts/test-draft-options'],
       ['POST', '/my-accounts/test-sessions'],

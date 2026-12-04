@@ -31,6 +31,7 @@ export const actionOptions = [
   { label: '移出白名单', value: 'unallowlist' },
   { label: '绑定分组', value: 'bind_group' },
   { label: '流量迁移', value: 'traffic_migration' },
+  { label: '流量迁入', value: 'traffic_migration_inbound' },
   { label: '回收授权', value: 'revoke' },
   { label: '添加成员', value: 'add_members' },
   { label: '移除成员', value: 'remove_member' },

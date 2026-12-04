@@ -70,6 +70,7 @@ const actionTextMap: Record<string, string> = {
   test: '检测',
   test_status_changed: '测试改状态',
   traffic_migration: '流量迁移',
+  traffic_migration_inbound: '流量迁入',
   unallowlist: '移出白名单',
   unblock: '解封',
   unpublish: '下线',

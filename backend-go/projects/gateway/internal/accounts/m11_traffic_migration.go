@@ -107,10 +107,15 @@ type TrafficRuntimeMigrationInput struct {
 	PreferenceScope        *TrafficMigrationScope
 }
 
-// TrafficMigrationScope mirrors { systemAccountId, groupId }.
+// TrafficMigrationScope mirrors { systemAccountId, groupId }. GroupIDs and
+// MatchGroup are only set by the inbound route: they carry the target normal
+// group plus enabled super groups that contain it. Existing single-source
+// migrations leave MatchGroup=false, preserving their historical behavior.
 type TrafficMigrationScope struct {
 	SystemAccountID string
 	GroupID         string
+	MatchGroup      bool
+	GroupIDs        []string
 }
 
 // SetTrafficRuntimeMigrator wires the port (composition-root handover).

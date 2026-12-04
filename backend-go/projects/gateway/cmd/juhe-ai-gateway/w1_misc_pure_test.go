@@ -875,9 +875,19 @@ func TestW1UTrafficMigrationScopeMapping(t *testing.T) {
 	if got := trafficMigrationScope(nil); got != nil {
 		t.Fatalf("trafficMigrationScope(nil) = %v，want nil", got)
 	}
-	scope := &accounts.TrafficMigrationScope{SystemAccountID: "sys-9", GroupID: "g-9"}
+	scope := &accounts.TrafficMigrationScope{
+		SystemAccountID: "sys-9",
+		GroupID:         "g-9",
+		MatchGroup:      true,
+		GroupIDs:        []string{"g-9", "sg-9"},
+	}
 	got := trafficMigrationScope(scope)
-	want := &gatewaysession.OpenAIGatewaySessionAffinityScope{SystemAccountID: "sys-9", GroupID: "g-9"}
+	want := &gatewaysession.OpenAIGatewaySessionAffinityScope{
+		SystemAccountID: "sys-9",
+		GroupID:         "g-9",
+		MatchGroup:      true,
+		GroupIDs:        []string{"g-9", "sg-9"},
+	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("trafficMigrationScope = %+v，want %+v", got, want)
 	}

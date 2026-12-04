@@ -12,6 +12,7 @@ package accounts
 //	POST /model-catalog/refresh              (accounts.routes.ts)
 //	POST /{id}/force-activate                (account-force-activate.routes.ts)
 //	POST /{id}/traffic-migration             (account-traffic-migration.routes.ts)
+//	POST /{id}/traffic-migration/inbound     (account-traffic-migration inbound, 2026-12-04)
 //	PATCH /{id}/authorized-dispatch          (account-authorized-dispatch.routes.ts)
 //	POST /{id}/group                         (account-group-binding.routes.ts)
 
@@ -43,6 +44,7 @@ func (d *Deps) mountM11Routes(k *kernel.Kernel, prefix string) {
 		{"/accounts/balance/test-draft", "POST", admin(d.scoped(d.balanceTestDraft(false))), self(d.scoped(d.balanceTestDraft(true)))},
 		{"/accounts/model-catalog/refresh", "POST", admin(d.scoped(d.modelCatalogRefresh(false))), self(d.scoped(d.modelCatalogRefresh(true)))},
 		{"/accounts/{id}/traffic-migration", "POST", admin(d.scoped(d.trafficMigration(false))), self(d.scoped(d.trafficMigration(true)))},
+		{"/accounts/{id}/traffic-migration/inbound", "POST", admin(d.scoped(d.trafficMigrationInbound(false))), self(d.scoped(d.trafficMigrationInbound(true)))},
 		{"/accounts/{id}/authorized-dispatch", "PATCH", admin(d.scoped(d.authorizedDispatch(false))), self(d.scoped(d.authorizedDispatch(true)))},
 		{"/accounts/{id}/group", "POST", admin(d.scoped(d.groupBinding(false))), self(d.scoped(d.groupBinding(true)))},
 	}
@@ -572,6 +574,130 @@ func (d *Deps) trafficMigration(selfOnly bool) http.HandlerFunc {
 			payload["sourceCooldownUntil"] = *result.SourceCooldownUntil
 		}
 		kernel.WriteOK(w, payload, "")
+	}
+}
+
+// ---- POST /{id}/traffic-migration/inbound ----
+
+// trafficMigrationInbound binds every currently identified client session in
+// the target's primary enabled group to the target account. The route reuses
+// the unchanged single-source migration per source (no status write, no
+// scope-level traffic preference) and marks the moved bindings with
+// PreferMigratedSessions so the existing candidate ordering tries the target
+// first and falls back to the remaining candidates when it is busy.
+func (d *Deps) trafficMigrationInbound(selfOnly bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		access := d.m11Scope(r, selfOnly)
+		if !scopeQueryOK(r) {
+			kernel.WriteBadRequest(w, "系统账号 ID 不能为空")
+			return
+		}
+		auth := authsys.AuthContextFrom(r)
+		if auth == nil {
+			kernel.WriteError(w, http.StatusUnauthorized, "请先登录")
+			return
+		}
+		plan, err := d.Store.ResolveTrafficInboundPlan(r.Context(), r.PathValue("id"), access)
+		if err != nil {
+			var failure *trafficMigrationFailure
+			if errors.As(err, &failure) {
+				kernel.WriteBadRequest(w, failure.message)
+				return
+			}
+			d.writeM11ReadError(w, err)
+			return
+		}
+		if plan == nil {
+			kernel.WriteError(w, http.StatusNotFound, "账户不存在或无权迁移")
+			return
+		}
+		result := TrafficInboundResult{
+			TargetAccount:      plan.TargetSummary,
+			SourceAccountCount: len(plan.Sources),
+		}
+		// Both own and authorized targets resolve sources in the target's
+		// owner/grantee scope. An admin-wide caller must not fall back to the
+		// admin's own system account for the per-source MigrateTraffic guard.
+		sourceAccess := access
+		if plan.SystemAccountID != "" {
+			sourceAccess = AccessScope{ViewerID: plan.SystemAccountID}
+		}
+		migrator := d.Store.wiredTrafficRuntimeMigrator()
+		for _, source := range plan.Sources {
+			sourceResult, err := d.Store.MigrateTraffic(r.Context(), source.ID, TrafficMigrationInput{
+				TargetAccountID: plan.TargetSummary.ID,
+				SourceStatus:    trafficSourceUnchanged,
+			}, sourceAccess)
+			if err != nil {
+				var failure *trafficMigrationFailure
+				switch {
+				case errors.As(err, &failure):
+					result.Failures = append(result.Failures, TrafficInboundFailure{AccountID: source.ID, Name: source.Name, Message: failure.message})
+				case errors.Is(err, errTrafficSameAccount):
+					result.Failures = append(result.Failures, TrafficInboundFailure{AccountID: source.ID, Name: source.Name, Message: err.Error()})
+				default:
+					result.Failures = append(result.Failures, TrafficInboundFailure{AccountID: source.ID, Name: source.Name, Message: "迁移流量失败"})
+				}
+				continue
+			}
+			if sourceResult == nil {
+				result.Failures = append(result.Failures, TrafficInboundFailure{AccountID: source.ID, Name: source.Name, Message: "账户不存在或无权迁移"})
+				continue
+			}
+			if migrator == nil {
+				// Nil port keeps the existing chain-disabled fallback: the
+				// source validation still runs, but no session count is
+				// fabricated.
+				continue
+			}
+			count, migrateErr := migrator.MigrateOpenAIAccountTrafficRuntime(r.Context(), TrafficRuntimeMigrationInput{
+				SourceAccountID:        sourceResult.SourceAccount.ID,
+				TargetAccountID:        plan.TargetSummary.ID,
+				PreferMigratedSessions: true,
+				AffinityScope: &TrafficMigrationScope{
+					SystemAccountID: plan.SystemAccountID,
+					GroupID:         plan.GroupID,
+					MatchGroup:      true,
+					GroupIDs:        plan.AffinityGroupIDs,
+				},
+			})
+			if migrateErr != nil {
+				result.Failures = append(result.Failures, TrafficInboundFailure{AccountID: source.ID, Name: source.Name, Message: migrateErr.Error()})
+				continue
+			}
+			result.MigratedSessionCount += count
+		}
+		result.FailedSourceCount = len(result.Failures)
+		if d.Sink != nil {
+			viewers := make([]authsys.OperationLogViewer, 0, 1)
+			if plan.SystemAccountID != "" {
+				viewers = append(viewers, authsys.OperationLogViewer{SystemAccountID: plan.SystemAccountID, Reason: "resource_owner"})
+			}
+			d.Sink.Record(authsys.OperationLogEntry{
+				ActorSystemAccountID:          auth.SystemAccountID,
+				ActorUsername:                 auth.Username,
+				ActorDisplayName:              auth.DisplayName,
+				ActorRole:                     auth.Role,
+				OperationScopeSystemAccountID: plan.SystemAccountID,
+				Mode:                          operationMode(access),
+				Module:                        "accounts",
+				Action:                        "traffic_migration_inbound",
+				OperationKey:                  "accounts.traffic_migration_inbound",
+				ResourceType:                  "account",
+				ResourceID:                    plan.TargetSummary.ID,
+				ResourceName:                  plan.TargetSummary.Name,
+				Summary:                       "迁入全部账户流量：" + plan.TargetSummary.Name,
+				Changes: []authsys.OperationLogChange{
+					safeChange("targetAccountId", "目标账户", nil, plan.TargetSummary.Name),
+					safeChange("sourceAccountCount", "来源账户数", nil, result.SourceAccountCount),
+					safeChange("migratedSessionCount", "迁移会话数", nil, result.MigratedSessionCount),
+					safeChange("failedSourceCount", "失败来源数", nil, result.FailedSourceCount),
+				},
+				Viewers: viewers,
+			}, r)
+		}
+		setNoStoreHeaders(w)
+		kernel.WriteOK(w, result, "")
 	}
 }
 

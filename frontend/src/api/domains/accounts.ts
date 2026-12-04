@@ -21,6 +21,7 @@ import type {
   AccountTagSummary,
   AccountTestSession,
   AccountTestTask,
+  AccountTrafficInboundResult,
   AccountTrafficMigrationResult,
   AccountTrafficMigrationSourceStatus,
   AccountSupportedEndpointMode
@@ -184,6 +185,7 @@ export const accountsApi = {
   },
   bindGroup: (id: string, payload: { groupId: string; expectedConfigRevision: number }, params?: ListParams) => unwrap<AccountMutationResult>(http.post(`/accounts/${id}/group`, payload, { params })),
   migrateTraffic: (id: string, payload: { targetAccountId: string; sourceStatus?: AccountTrafficMigrationSourceStatus }, params?: ListParams) => unwrap<AccountTrafficMigrationResult>(http.post(`/accounts/${id}/traffic-migration`, payload, { params })),
+  migrateTrafficInbound: (id: string, params?: ListParams) => unwrap<AccountTrafficInboundResult>(http.post(`/accounts/${id}/traffic-migration/inbound`, {}, { ...noTimeout, params })),
   test: (id: string, payload?: AccountTestPayload, params?: ListParams, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.post(`/accounts/${id}/test`, payload ?? {}, { ...noTimeout, params, signal: options?.signal })),
   testDraft: (payload: AccountDraftTestPayload, params?: ListParams, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.post('/accounts/test-draft', payload, { ...noTimeout, params, signal: options?.signal })),
   testDraftOptions: async (payload: AccountTestDraftOptionsPayload, params?: ListParams, options?: RequestControlOptions) => {
@@ -233,6 +235,7 @@ export const myAccountsApi = {
   },
   bindGroup: (id: string, payload: { groupId: string; expectedConfigRevision: number }) => unwrap<AccountMutationResult>(http.post(`/my-accounts/${id}/group`, payload)),
   migrateTraffic: (id: string, payload: { targetAccountId: string; sourceStatus?: AccountTrafficMigrationSourceStatus }) => unwrap<AccountTrafficMigrationResult>(http.post(`/my-accounts/${id}/traffic-migration`, payload)),
+  migrateTrafficInbound: (id: string) => unwrap<AccountTrafficInboundResult>(http.post(`/my-accounts/${id}/traffic-migration/inbound`, {}, noTimeout)),
   test: (id: string, payload?: AccountTestPayload, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.post(`/my-accounts/${id}/test`, payload ?? {}, { ...noTimeout, signal: options?.signal })),
   testDraft: (payload: AccountDraftTestPayload, options?: RequestControlOptions) => unwrap<AccountTestTask>(http.post('/my-accounts/test-draft', payload, { ...noTimeout, signal: options?.signal })),
   testDraftOptions: async (payload: AccountTestDraftOptionsPayload, options?: RequestControlOptions) => {

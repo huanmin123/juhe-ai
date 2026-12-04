@@ -242,6 +242,7 @@ func TestW13GTrafficRuntimeInputAndPureHelpers(t *testing.T) {
 	}, TrafficMigrationInput{TargetAccountID: "t1"}, AccessScope{ViewerID: "viewer-1"})
 	if !runtime.PreferMigratedSessions || runtime.AffinityScope == nil ||
 		runtime.AffinityScope.SystemAccountID != "viewer-1" || runtime.AffinityScope.GroupID != groupID ||
+		runtime.AffinityScope.MatchGroup || len(runtime.AffinityScope.GroupIDs) != 0 ||
 		runtime.PreferenceScope != nil {
 		t.Fatalf("unchanged authorized runtime：%+v", runtime)
 	}

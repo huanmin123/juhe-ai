@@ -288,13 +288,15 @@
     <AccountTrafficMigrationModal
       v-if="trafficMigrationModalOpen"
       v-model:open="trafficMigrationModalOpen"
+      v-model:mode="trafficMigrationMode"
       v-model:source-status="trafficMigrationForm.sourceStatus"
       v-model:target-account-id="trafficMigrationForm.targetAccountId"
       v-model:target-account="trafficMigrationForm.targetAccount"
+      :inbound-available="trafficInboundAvailable"
       :saving="trafficMigrationSaving"
       :source-account="trafficMigrationSourceAccount"
       :target-options="trafficMigrationTargetOptions"
-      @save="saveTrafficMigration"
+      @save="submitTrafficMigration"
     />
   </a-card>
 </template>
@@ -1415,8 +1417,10 @@ const accountEditTestLoading = computed(() => accountEditTestPreparing.value || 
 const accountEditTestButtonDisabled = computed(() => accountEditTestLoading.value)
 const {
   openTrafficMigration,
-  saveTrafficMigration,
+  submitTrafficMigration,
+  trafficInboundAvailable,
   trafficMigrationForm,
+  trafficMigrationMode,
   trafficMigrationModalOpen,
   trafficMigrationSaving,
   trafficMigrationSourceAccount,

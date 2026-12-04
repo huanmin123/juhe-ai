@@ -30,9 +30,9 @@ type trafficRuntimeMigratorBridge struct {
 }
 
 // MigrateOpenAIAccountTrafficRuntime implements accounts.TrafficRuntimeMigrator.
-// The management scope carries { systemAccountId, groupId } only (Node
-// authorizedMigrationAffinityScope / trafficMigrationPreferenceScope); the api
-// key dimension stays empty.
+// The affinity scope carries systemAccountId/groupId plus the inbound-only
+// MatchGroup/GroupIDs allowlist; the API key dimension stays empty.
+// PreferenceScope remains the legacy systemAccountId/groupId pair.
 func (b trafficRuntimeMigratorBridge) MigrateOpenAIAccountTrafficRuntime(ctx context.Context, input accounts.TrafficRuntimeMigrationInput) (int, error) {
 	affinityScope := trafficMigrationScope(input.AffinityScope)
 	result, err := b.affinity.MigrateOpenAIAccountSessionAffinityAsync(ctx, input.SourceAccountID, input.TargetAccountID, affinityScope, gatewaysession.MigrationOptions{
@@ -57,5 +57,7 @@ func trafficMigrationScope(scope *accounts.TrafficMigrationScope) *gatewaysessio
 	return &gatewaysession.OpenAIGatewaySessionAffinityScope{
 		SystemAccountID: scope.SystemAccountID,
 		GroupID:         scope.GroupID,
+		MatchGroup:      scope.MatchGroup,
+		GroupIDs:        append([]string(nil), scope.GroupIDs...),
 	}
 }

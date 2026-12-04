@@ -249,6 +249,20 @@ export function canUseAsTrafficMigrationTarget(source: AccountListItem, target: 
   return target.status === 'active' && target.schedulable && !isTemporaryAccountStatus(target) && !hasAccountRuntimeRecoveryState(target)
 }
 
+// 「全部迁入」的目标门：账户本身必须处于可调度状态且已加入启用分组；
+// 来源账户由服务端按同分组、同供应商解析，前端不枚举、不选择。
+export function canReceiveTrafficInbound(account: AccountListItem, groupIdForAccount: AccountGroupIdResolver): boolean {
+  if (!groupIdForAccount(account.id)) return false
+  if (isAuthorizedAccount(account)) {
+    return canUseBoundAuthorizedAccount(account) && !hasAccountRuntimeRecoveryState(account)
+  }
+  return canEditAccount(account)
+    && account.status === 'active'
+    && account.schedulable
+    && !isTemporaryAccountStatus(account)
+    && !hasAccountRuntimeRecoveryState(account)
+}
+
 export function accountMenuItems(account: AccountListItem): AccountMenuItem[] {
   const items: AccountMenuItem[] = []
   if (isAuthorizedAccount(account)) {

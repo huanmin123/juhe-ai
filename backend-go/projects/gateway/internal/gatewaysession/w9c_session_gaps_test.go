@@ -451,6 +451,31 @@ func TestW9CSessionBindingMatchesScope(t *testing.T) {
 	if !sessionBindingMatchesScope(binding, &OpenAIGatewaySessionAffinityScope{SystemAccountID: "s1", APIKeyID: "k1"}) {
 		t.Fatal("full match")
 	}
+	// 2026-12-04 inbound migration: the inbound route opts into a group
+	// allowlist; existing single-source outbound does not set MatchGroup and
+	// keeps its historical behavior (GroupID alone is informational).
+	grouped := &SessionBinding{AccountID: "a", Scope: &OpenAIGatewaySessionAffinityScope{SystemAccountID: "s1", GroupID: "g1"}}
+	if !sessionBindingMatchesScope(grouped, &OpenAIGatewaySessionAffinityScope{MatchGroup: true, GroupIDs: []string{"g1", "super-g1"}}) {
+		t.Fatal("matching normal/super group allowlist")
+	}
+	if !sessionBindingMatchesScope(grouped, &OpenAIGatewaySessionAffinityScope{MatchGroup: true, GroupID: "g1"}) {
+		t.Fatal("matching group fallback")
+	}
+	if sessionBindingMatchesScope(grouped, &OpenAIGatewaySessionAffinityScope{MatchGroup: true, GroupIDs: []string{"g2"}}) {
+		t.Fatal("mismatched group allowlist")
+	}
+	if sessionBindingMatchesScope(grouped, &OpenAIGatewaySessionAffinityScope{MatchGroup: true, GroupID: "g2"}) {
+		t.Fatal("mismatched group fallback")
+	}
+	if !sessionBindingMatchesScope(grouped, &OpenAIGatewaySessionAffinityScope{GroupID: "g2"}) {
+		t.Fatal("outbound GroupID without MatchGroup must keep the old behavior")
+	}
+	if !sessionBindingMatchesScope(binding, &OpenAIGatewaySessionAffinityScope{MatchGroup: true, GroupIDs: []string{"g2"}}) {
+		t.Fatal("legacy empty group must stay compatible")
+	}
+	if !sessionBindingMatchesScope(grouped, &OpenAIGatewaySessionAffinityScope{}) {
+		t.Fatal("empty filter still matches grouped binding")
+	}
 }
 
 func TestW9CMigrationCandidateKeysLocked(t *testing.T) {

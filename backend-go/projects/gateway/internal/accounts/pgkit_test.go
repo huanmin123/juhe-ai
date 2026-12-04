@@ -156,6 +156,17 @@ const accountsPGFixtureSchema = `
       created_at text NOT NULL,
       updated_at text NOT NULL
     );
+	CREATE TABLE IF NOT EXISTS juhe_business.super_group_members (
+      id text PRIMARY KEY,
+      super_group_id text NOT NULL,
+      member_group_id text NOT NULL,
+      priority integer NOT NULL,
+      enabled integer NOT NULL DEFAULT 1,
+      created_at text NOT NULL,
+      updated_at text NOT NULL,
+      UNIQUE (super_group_id, member_group_id),
+      UNIQUE (super_group_id, priority)
+    );
 	CREATE TABLE IF NOT EXISTS juhe_business.accounts (
       id text PRIMARY KEY,
       config_revision integer NOT NULL DEFAULT 1,

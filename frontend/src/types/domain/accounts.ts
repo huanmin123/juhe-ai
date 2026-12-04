@@ -1040,6 +1040,22 @@ export interface AccountTrafficMigrationResult {
   sourceCooldownUntil?: string | null
 }
 
+export type AccountTrafficMigrationMode = 'inbound' | 'outbound'
+
+export interface AccountTrafficInboundFailure {
+  accountId: string
+  name?: string
+  message: string
+}
+
+export interface AccountTrafficInboundResult {
+  targetAccount: AccountSummary
+  sourceAccountCount: number
+  migratedSessionCount: number
+  failedSourceCount: number
+  failures?: AccountTrafficInboundFailure[]
+}
+
 export interface AccountImportOptions {
   createMissingGroups?: boolean
   createMissingProxies?: boolean

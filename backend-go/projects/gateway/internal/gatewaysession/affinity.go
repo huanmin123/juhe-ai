@@ -51,6 +51,11 @@ type OpenAIGatewaySessionAffinityScope struct {
 	SystemAccountID string
 	APIKeyID        string
 	GroupID         string
+	// MatchGroup / GroupIDs are the inbound-migration group allowlist. Only
+	// the inbound route opts in; existing single-source outbound keeps
+	// MatchGroup=false so its historical behavior is unchanged.
+	MatchGroup bool
+	GroupIDs   []string
 }
 
 // SessionBinding mirrors the internal SessionBinding. UpstreamApiKeyFingerprint
@@ -985,6 +990,22 @@ func sessionBindingMatchesScope(binding *SessionBinding, scope *OpenAIGatewaySes
 	}
 	if scope.SystemAccountID != "" && binding.Scope.SystemAccountID != scope.SystemAccountID {
 		return false
+	}
+	// 2026-12-04 inbound migration: the inbound route opts into a group
+	// allowlist (target normal group + enabled super groups containing it).
+	// Existing single-source outbound leaves MatchGroup=false, so its GroupID
+	// stays informational and the pre-existing migration behavior is
+	// unchanged. A non-nil local scope with an empty GroupID remains eligible;
+	// Redis records without a string groupId drop the whole scope during
+	// parsing and are excluded by the nil-scope rule above.
+	if scope.MatchGroup && binding.Scope.GroupID != "" {
+		if len(scope.GroupIDs) > 0 {
+			if !containsString(scope.GroupIDs, binding.Scope.GroupID) {
+				return false
+			}
+		} else if scope.GroupID != "" && binding.Scope.GroupID != scope.GroupID {
+			return false
+		}
 	}
 	if scope.APIKeyID != "" && binding.Scope.APIKeyID != scope.APIKeyID {
 		return false
