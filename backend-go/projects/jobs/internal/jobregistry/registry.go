@@ -85,18 +85,20 @@ func ScheduledEntries() []Entry {
 		{
 			JobName: "usage-stats-aggregation", Category: CategoryScheduled, Kind: "stats", DefaultRole: "stats-worker",
 			Hotspot: true, SingleOwner: false, Shardable: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
-			Writes:   []string{"stats:usage_stats_*", "stats:usage_model_*", "stats:usage_error_*", "stats:usage_latency_*"},
+			// 聚合同事务内为白名单 scope 打前缀脏标记（usage_scope_daily_prefix
+			// 本身由 usage-scope-prefix-refresh 写入，不在本 job 写面）。
+			Writes:   []string{"stats:usage_stats_*", "stats:usage_model_*", "stats:usage_error_*", "stats:usage_latency_*", "stats:usage_scope_daily_prefix_dirty"},
 			GoStatus: GoWired, GoPackage: "statsagg",
 			GoBinding: "Aggregator.AggregateUsageStatsBatch（单游标权威路径）",
 		},
 		{
 			JobName: "usage-hot-window-refresh", Category: CategoryScheduled, Kind: "snapshot", DefaultRole: "stats-worker",
-			Hotspot: true, SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
-			Writes:   []string{"stats:usage_scope_range_windows"},
-			GoStatus: GoWired, GoPackage: "statsagg",
-			// overview 阶段已移出（BUG-0285）：其写面由 usage-overview-windows-refresh
-			// 覆盖，热任务只保留唯一不可替代的 scope 写面。
-			GoBinding: "WindowRefresher.RunStages(热窗口阶段 scope)",
+			Hotspot: true, SingleOwner: true, LeaseRequired: false, BlocksUserVisibleFreshness: false,
+			GoStatus: GoEliminatedByDesign, GoPackage: "statsagg",
+			// 统计读面切换到 usage_scope_daily_prefix 后，authz 与账户用量均不再
+			// 读 usage_scope_range_windows；热任务唯一写面随之停用，表与清理保留
+			// 一个发布周期供回滚，后续单独授权 drop。
+			GoBinding: "统计读面切换后停用：scope 范围窗口已无运行时读方，worker 不再装配（表保留一期）",
 		},
 		{
 			JobName: "client-ip-stats-aggregation", Category: CategoryScheduled, Kind: "stats", DefaultRole: "stats-worker",
@@ -138,7 +140,8 @@ func ScheduledEntries() []Entry {
 		},
 		// usage-scope-range-windows-refresh（原 sqlite-only 冷历史范围窗口重刷）
 		// 已随 sqlite 存储形态退役删除（D13）：PG 唯一形态下该任务不可达；
-		// scope 范围窗口写面由 usage-hot-window-refresh（热窗口阶段）承载。
+		// usage-hot-window-refresh 的 scope 阶段已随读面切换停用（见上一条），
+		// 范围读面统一由 usage-scope-prefix-refresh 维护。
 		// authorization-usage-range-windows-refresh 已按设计消灭（原登记位置，
 		// Node 31 项名单第 11 项）：授权消耗明细读端改为按日范围直读
 		// authorization_*_usage_summary_daily（约 60 秒聚合节拍近实时），
@@ -150,6 +153,13 @@ func ScheduledEntries() []Entry {
 			Writes:   []string{"stats:usage_quota_hourly_windows", "stats:usage_quota_hourly_window_dirty_scopes"},
 			GoStatus: GoWired, GoPackage: "statsagg",
 			GoBinding: "WindowRefresher.RunQuotaHourlyWindows（BUG-0175 D-48/D-75/D-86/D-229：配额小时窗生产者，移植 usage-stats.repository.ts:1783-1951。PG=refreshUsageQuotaHourlyWindowsCacheAsync 增量语义：usage_quota_hourly_windows_expiry 小时翻转打脏 + 脏 scope 分批消费（generation 匹配删除）+ hasMore 续跑；SQLite=refreshUsageQuotaHourlyWindowsCache + usage-stats-snapshot-helpers.ts:8-42 全量重建。绑定重建打脏标记已由 gateway 侧接线：authz 写路径 gateway/internal/authz/downstream.go markQuotaHourlyWindowDirtyScopes、apikeys 写路径 gateway/internal/apikeys/patch.go markQuotaHourlyWindowDirtyScopeAfterCommit + quota_hourly_dirty.go；聚合后打脏已由 statsagg.markDerivedWindowDirtyScopes 承担",
+		},
+		{
+			JobName: "usage-scope-prefix-refresh", Category: CategoryScheduled, Kind: "snapshot", DefaultRole: "stats-worker",
+			Hotspot: true, SingleOwner: true, LeaseRequired: true, BlocksUserVisibleFreshness: true,
+			Writes:   []string{"stats:usage_scope_daily_prefix", "stats:usage_scope_daily_prefix_dirty"},
+			GoStatus: GoWired, GoPackage: "statsagg",
+			GoBinding: "WindowRefresher.RefreshUsageScopePrefix（carry-forward + 脏范围 generation CAS + 35 天 prune）",
 		},
 		{
 			JobName: "usage-stats-consistency-check", Category: CategoryScheduled, Kind: "maintenance", DefaultRole: "stats-worker",
@@ -453,6 +463,7 @@ func WiredJobNames() map[string]bool {
 const (
 	StatsAggregationInterval     = 60 * time.Second
 	GroupAccountStatsInterval    = 60 * time.Second
+	UsageScopePrefixInterval     = 60 * time.Second
 	UsageHotWindowInterval       = 600 * time.Second
 	CooldownRetestInterval       = 3 * time.Second
 	AccountQualityRefreshDefault = 600 * time.Second

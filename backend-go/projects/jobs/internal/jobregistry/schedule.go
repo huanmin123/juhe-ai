@@ -56,12 +56,11 @@ func ResolveSchedule(jobName string, settings SettingsInterval) (Schedule, bool)
 // SettingsIntervalJobNames 列出间隔来自系统设置的 job（供组合根解析）。
 func SettingsIntervalJobNames() map[string]string {
 	return map[string]string{
-		"usage-stats-aggregation":           "statsAggregationIntervalSeconds",
-		"client-ip-stats-aggregation":       "statsAggregationIntervalSeconds",
-		"group-account-stats-refresh":       "groupAccountStatsRefreshIntervalSeconds",
-		"usage-hot-window-refresh":          "usageHotWindowRefreshIntervalSeconds",
-		"account-api-key-cooldown-retest":   "cooldownAccountRetestIntervalSeconds",
-		"account-quality-refresh":           "accountQualityRefreshIntervalSeconds",
+		"usage-stats-aggregation":         "statsAggregationIntervalSeconds",
+		"client-ip-stats-aggregation":     "statsAggregationIntervalSeconds",
+		"group-account-stats-refresh":     "groupAccountStatsRefreshIntervalSeconds",
+		"account-api-key-cooldown-retest": "cooldownAccountRetestIntervalSeconds",
+		"account-quality-refresh":         "accountQualityRefreshIntervalSeconds",
 	}
 }
 
@@ -93,7 +92,14 @@ func schedules() map[string]Schedule {
 			OverlapCoalesce: true, Lane: "stats-online", Timeout: 30 * second,
 			BackoffBase: second, BackoffMax: minute, LeaseTTL: 2 * minute,
 		},
+		"usage-scope-prefix-refresh": {
+			Interval: UsageScopePrefixInterval, InitialDelay: 45 * second, StablePhaseWindow: 10 * second,
+			PassiveJitter: true, OverlapCoalesce: true, Lane: "stats-heavy", Timeout: 60 * second,
+			BackoffBase: 10 * second, BackoffMax: 5 * minute, LeaseTTL: 2 * minute,
+		},
 		"usage-hot-window-refresh": {
+			// 已随统计读面切换到 usage_scope_daily_prefix 停用（旧范围窗口表保留
+			// 一个发布周期）；保留调度常量与注册条目用于回溯，不再装配 worker。
 			Interval: UsageHotWindowInterval, InitialDelay: 25 * second, StablePhaseWindow: 10 * second,
 			PassiveJitter: true, OverlapCoalesce: true, Lane: "stats-heavy", Timeout: 35 * second,
 			BackoffBase: 10 * second, BackoffMax: 5 * minute,
@@ -115,7 +121,8 @@ func schedules() map[string]Schedule {
 		},
 		// usage-scope-range-windows-refresh（原 sqlite-only 冷历史范围窗口重刷，
 		// 6h 档）已随 sqlite 存储形态退役删除（D13：sqlite-only 任务注册清理）；
-		// scope 范围窗口写面由 usage-hot-window-refresh（热窗口阶段）承载。
+		// usage-hot-window-refresh 的 scope 阶段已随读面切换停用，范围读面改由
+		// usage-scope-prefix-refresh 维护。
 		// authorization-usage-range-windows-refresh 已按设计消灭，无调度参数：
 		// 授权消耗明细读端按日范围直读 authorization_*_usage_summary_daily，
 		// 范围窗口表不再刷新。

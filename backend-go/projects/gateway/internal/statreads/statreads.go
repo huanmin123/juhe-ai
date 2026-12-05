@@ -31,6 +31,22 @@ type Deps struct {
 	// RuntimeMode mirrors runtimeConfig.runtimeMode ('standalone' |
 	// 'performance'); empty keeps the standalone contract.
 	RuntimeMode string
+	// ObserveDuration 记录统计读面端点耗时；endpoint 由 statReadEndpointLabel
+	// 收敛为有界标签。nil 时跳过指标记录（测试与未接指标的嵌入式用法）。
+	ObserveDuration func(endpoint string, duration time.Duration)
+}
+
+// observeStatRead 包一层端点级耗时直方图；权限拒绝、参数错误也计入，
+// 因为它们同样占用统计读面延迟。
+func (d *Deps) observeStatRead(next http.Handler) http.Handler {
+	if d.ObserveDuration == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		startedAt := time.Now()
+		next.ServeHTTP(w, r)
+		d.ObserveDuration(statReadEndpointLabel(r.URL.Path), time.Since(startedAt))
+	})
 }
 
 // Mount wires the statreads route families:
@@ -45,6 +61,9 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	prefix := "/__aisys__/api"
 	admin := d.Auth.RequireAdmin
 	self := d.selfScopeSession()
+	register := func(pattern string, handler http.Handler) {
+		k.Register(pattern, d.observeStatRead(handler))
+	}
 
 	// stats family surfaces: {prefix} resolves to /stats (admin scope) and
 	// /my-stats (self scope).
@@ -59,25 +78,25 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 		base := surface.base
 		selfOnly := surface.self
 		overview := surface.wrap(http.HandlerFunc(d.overviewSectionHandler(selfOnly)))
-		k.Register("GET "+base+"/usage-overview/summary", overview)
-		k.Register("GET "+base+"/usage-overview/daily-trend", overview)
-		k.Register("GET "+base+"/usage-overview/hourly-trend", overview)
-		k.Register("GET "+base+"/usage-overview/model-distribution", overview)
-		k.Register("GET "+base+"/usage-overview/errors", overview)
-		k.Register("GET "+base+"/usage-window", surface.wrap(http.HandlerFunc(d.usageWindowHandler)))
-		k.Register("GET "+base+"/ai-performance", surface.wrap(http.HandlerFunc(d.aiPerformanceBaseHandler(selfOnly))))
-		k.Register("GET "+base+"/ai-performance/series", surface.wrap(http.HandlerFunc(d.aiPerformanceSeriesHandler(selfOnly))))
-		k.Register("GET "+base+"/ai-performance/accounts", surface.wrap(http.HandlerFunc(d.aiPerformanceAccountsHandler(selfOnly))))
-		k.Register("GET "+base+"/ai-health", surface.wrap(http.HandlerFunc(d.aiHealthListHandler(selfOnly))))
-		k.Register("GET "+base+"/ai-health/hour-detail", surface.wrap(http.HandlerFunc(d.aiHealthHourDetailHandler(selfOnly))))
-		k.Register("GET "+base+"/account-usage", surface.wrap(http.HandlerFunc(d.accountUsageHandler(selfOnly))))
-		k.Register("GET "+base+"/account-usage/options", surface.wrap(http.HandlerFunc(d.accountUsageOptionsHandler(selfOnly))))
-		k.Register("GET "+base+"/account-usage/summary", surface.wrap(http.HandlerFunc(d.accountUsageSummaryHandler(selfOnly))))
-		k.Register("GET "+base+"/account-usage/trend", surface.wrap(http.HandlerFunc(d.accountUsageTrendHandler(selfOnly))))
+		register("GET "+base+"/usage-overview/summary", overview)
+		register("GET "+base+"/usage-overview/daily-trend", overview)
+		register("GET "+base+"/usage-overview/hourly-trend", overview)
+		register("GET "+base+"/usage-overview/model-distribution", overview)
+		register("GET "+base+"/usage-overview/errors", overview)
+		register("GET "+base+"/usage-window", surface.wrap(http.HandlerFunc(d.usageWindowHandler)))
+		register("GET "+base+"/ai-performance", surface.wrap(http.HandlerFunc(d.aiPerformanceBaseHandler(selfOnly))))
+		register("GET "+base+"/ai-performance/series", surface.wrap(http.HandlerFunc(d.aiPerformanceSeriesHandler(selfOnly))))
+		register("GET "+base+"/ai-performance/accounts", surface.wrap(http.HandlerFunc(d.aiPerformanceAccountsHandler(selfOnly))))
+		register("GET "+base+"/ai-health", surface.wrap(http.HandlerFunc(d.aiHealthListHandler(selfOnly))))
+		register("GET "+base+"/ai-health/hour-detail", surface.wrap(http.HandlerFunc(d.aiHealthHourDetailHandler(selfOnly))))
+		register("GET "+base+"/account-usage", surface.wrap(http.HandlerFunc(d.accountUsageHandler(selfOnly))))
+		register("GET "+base+"/account-usage/options", surface.wrap(http.HandlerFunc(d.accountUsageOptionsHandler(selfOnly))))
+		register("GET "+base+"/account-usage/summary", surface.wrap(http.HandlerFunc(d.accountUsageSummaryHandler(selfOnly))))
+		register("GET "+base+"/account-usage/trend", surface.wrap(http.HandlerFunc(d.accountUsageTrendHandler(selfOnly))))
 	}
 
-	k.Register("GET "+prefix+"/usage-records", admin(http.HandlerFunc(d.usageRecordsListHandler(false))))
-	k.Register("GET "+prefix+"/my-usage-records", self(http.HandlerFunc(d.usageRecordsListHandler(true))))
+	register("GET "+prefix+"/usage-records", admin(http.HandlerFunc(d.usageRecordsListHandler(false))))
+	register("GET "+prefix+"/my-usage-records", self(http.HandlerFunc(d.usageRecordsListHandler(true))))
 }
 
 // selfScopeSession mirrors requireSession + forceSelfAccessScope: after the

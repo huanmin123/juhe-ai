@@ -4,6 +4,7 @@ import { hasDailyConsumptionData } from '../../views/stats/statsChartOptions'
 
 const viewSource = readFileSync(new URL('../../views/stats/StatsView.vue', import.meta.url), 'utf8')
 const routerSource = readFileSync(new URL('../../router/index.ts', import.meta.url), 'utf8')
+const layoutSource = readFileSync(new URL('../../layouts/AppLayout.vue', import.meta.url), 'utf8')
 const apiSource = readFileSync(new URL('../../api/domains/stats.ts', import.meta.url), 'utf8')
 const chartSource = readFileSync(new URL('../../views/stats/statsChartOptions.ts', import.meta.url), 'utf8')
 // Node backend 已归档（X02），sqlite-read-worker.ts 契约源未随归档保留，
@@ -40,7 +41,7 @@ assert(
   'summary 必须先写入权威范围，再允许已进入视口的日趋势发请求'
 )
 assert.match(viewSource, /const signature = JSON\.stringify\(\[pageSeq, \.\.\.currentAuthSignature\(\), isManagementView\.value \? 'admin' : 'self', systemAccountId \?\? '', rangeParams\.startDate \?\? '', rangeParams\.endDate \?\? ''\]\)/, '日趋势请求签名必须包含页面序号、身份、统计主体和日期筛选')
-assert.match(viewSource, /resetDailyTrend\(\)[\s\S]*if \(dailyTrendLoaded\.value\) void loadDailyTrend\(options\.force === true\)/, '日期筛选刷新必须失效并重新请求日趋势')
+assert.match(viewSource, /resetDailyTrend\(\)[\s\S]*if \(dailyTrendLoaded\.value\) void loadDailyTrend\(options\.force === true, quiet\)/, '日期筛选刷新必须失效并重新请求日趋势，静默刷新不得切图表 loading')
 assert.match(viewSource, /usageOverviewHourlyTrend\(/, '小时趋势必须使用独立端点')
 assert.match(viewSource, /usageOverviewModelDistribution\(/, '模型分布必须使用独立端点')
 assert.match(viewSource, /usageOverviewErrors\(/, '错误榜必须使用独立端点')
@@ -63,6 +64,7 @@ const activatedSource = viewSource.match(/onActivated\(\(\) => \{[\s\S]*?\n\}\)/
 assert.match(activatedSource, /setupChartObservers\(false\)/, 'KeepAlive 重新激活必须只恢复图表观察')
 assert.match(activatedSource, /initialLoadInterrupted[\s\S]*!usageOverview\.value[\s\S]*loadData\(\{ forceUsageWindow:/, 'KeepAlive 仅能在初始请求失活中断且无首个结果时恢复必要加载')
 assert.match(viewSource, /const pendingTargets = targets\.filter\(\(\[, section\]\) => !isSectionLoaded\(section\)\)/, '重新激活只能恢复尚未完成首次渐进加载的图表观察')
+assert.match(viewSource, /function isSectionLoaded[\s\S]*dailyTrendResolved[\s\S]*chartSectionResolved\.hourlyTrend[\s\S]*chartSectionResolved\.modelDistribution[\s\S]*chartSectionResolved\.errors/, 'section 是否完成必须以成功写入为准；失活作废在途请求后必须允许重新观察补拉')
 const authRevisionWatcher = viewSource.match(/watch\(\(\) => authState\.revision\.value, \(\) => \{[\s\S]*?\n\}\)/)?.[0] ?? ''
 assert.doesNotMatch(authRevisionWatcher, /\b(?:loadData|loadUsageStatsWindow|load)\s*\(/, '身份变化不得加载统计数据或系统账户选项')
 assert.match(authRevisionWatcher, /invalidateStatsRequests\(\)[\s\S]*invalidateSystemAccountOptions\(\)[\s\S]*systemAccounts\.value = \[\][\s\S]*selectedSystemAccountId\.value = allSystemAccountsValue[\s\S]*selectedSystemAccount\.value = undefined[\s\S]*resetSystemAccountOptionsSearch\(\)/, '身份变化必须使系统账户选项失效并清空旧筛选')
@@ -77,8 +79,15 @@ function routeDefinition(path: string): string {
 }
 
 for (const path of ['/my-stats', '/stats']) {
-  assert.match(routeDefinition(path), /keepAlive: true/, `${path} 切换菜单后必须保留统计页实例和筛选状态`)
+  const definition = routeDefinition(path)
+  assert.match(definition, /keepAlive: true/, `${path} 切换菜单后必须保留统计页实例和筛选状态`)
+  assert.match(definition, /keepAliveName: 'StatsView'/, `${path} 必须登记 KeepAlive include 的组件名`)
 }
+assert.match(layoutSource, /<KeepAlive :include="keepAliveComponentNames" :max="keepAliveMax">/, 'AppLayout 必须始终渲染同一个 KeepAlive 容器并按 include 名单缓存')
+assert.doesNotMatch(layoutSource, /<KeepAlive v-if=|<KeepAlive v-else/, '不得再用条件 KeepAlive；统计视图切换时容器销毁会清空全部缓存')
+assert.match(layoutSource, /meta\.keepAlive === true[\s\S]*meta\.keepAliveName/, 'include 名单必须从路由 meta 汇总，管理页默认不保活')
+assert.match(viewSource, /defineOptions\(\{ name: 'StatsView' \}\)/, 'StatsView 必须显式声明与 keepAliveName 一致的组件名')
+assert.match(viewSource, /useStatsPageLifecycle\(\{[\s\S]*quiet: true[\s\S]*force: true/, '统计概览重新激活超过 60s 必须静默全量刷新本页数据')
 
 for (const path of ['summary', 'hourly-trend', 'model-distribution', 'errors']) {
   assert(statreadsMountSource.includes(`"/usage-overview/${path}"`), `Go gateway 必须注册 usage-overview/${path}`)

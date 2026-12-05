@@ -333,7 +333,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+defineOptions({ name: 'PlaygroundVideoView' })
+
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { CloseOutlined, DeleteOutlined, DisconnectOutlined, DownloadOutlined, EditOutlined, FolderOpenOutlined, HistoryOutlined, PartitionOutlined, PlayCircleOutlined, PlusOutlined, ReloadOutlined, SaveOutlined, SoundOutlined, StepForwardOutlined, UploadOutlined, VideoCameraOutlined } from '@ant-design/icons-vue'
 import { message } from '@/lib/antd'
 import { api } from '@/api/client'
@@ -611,10 +613,31 @@ onMounted(async () => {
   if (!composerOpen.value && !activeSetId.value && sets.value[0]) await selectSet(sets.value[0].setId)
   await restorePendingSubmission()
 })
+// KeepAlive 下离开页面必须停止网络轮询，避免后台持续请求；回到页面时按当前
+// 详情里的 pending 任务续轮（与 PlaygroundImageView 的激活期轮询一致）。
+function stopNetworkPolling(): void {
+  for (const timer of activePollers.values()) window.clearTimeout(timer)
+  activePollers.clear()
+  if (storyboardPollTimer) window.clearTimeout(storyboardPollTimer)
+  storyboardPollTimer = undefined
+}
+function resumeNetworkPolling(): void {
+  if (detail.value) {
+    for (const shot of detail.value.shots) {
+      for (const generation of shot.generations) {
+        if (isPending(generation.status)) schedulePoll(generation)
+      }
+    }
+  }
+  if (storyboard.value?.status === 'running' && activeSetId.value) {
+    scheduleStoryboardPoll(activeSetId.value, storyboard.value.requestId)
+  }
+}
+onActivated(resumeNetworkPolling)
+onDeactivated(stopNetworkPolling)
 onBeforeUnmount(() => {
   for (const timers of simulationTimers.values()) timers.forEach((timer) => window.clearTimeout(timer))
-  for (const timer of activePollers.values()) window.clearTimeout(timer)
-  if (storyboardPollTimer) window.clearTimeout(storyboardPollTimer)
+  stopNetworkPolling()
   clearPreview()
 })
 

@@ -30,7 +30,7 @@ assert.match(authRevisionWatcher(statsView), /invalidateStatsRequests\(\)[\s\S]*
 
 const aiPerformance = source('views/ai-performance/AiPerformanceView.vue')
 assert.match(activated(aiPerformance), /performanceRequestGate\.activate\(\)[\s\S]*setupChartObserver/, 'AI 性能重新激活必须恢复请求门禁和图表观察')
-assert.match(activated(aiPerformance), /if \(filters && \([\s\S]*filters\.systemAccountId !== selectedSystemAccountId\.value[\s\S]*filters\.startDate !== formatDateKey\(dateRange\.value\[0\]\)[\s\S]*filters\.endDate !== formatDateKey\(dateRange\.value\[1\]\)[\s\S]*void loadPerformanceContext\(\)\n {2}\}/, 'AI 性能重新激活仅能在工作区用户或日期变化时重取数据')
+assert.match(activated(aiPerformance), /if \(filters\)[\s\S]*const hasRange[\s\S]*const rangeChanged[\s\S]*const accountChanged[\s\S]*if \(rangeChanged \|\| accountChanged\)[\s\S]*void loadPerformanceContext\(\)/, 'AI 性能重新激活仅能在工作区用户或日期变化时重取数据')
 assert.doesNotMatch(authRevisionWatcher(aiPerformance), /\b(?:loadPerformanceContext|loadUsageStatsWindow|load)\s*\(/, 'AI 性能身份变化不得加载主数据或系统账户选项')
 assert.match(authRevisionWatcher(aiPerformance), /invalidateAccountOptions\(\)[\s\S]*invalidateSystemAccountOptions\(\)[\s\S]*invalidatePerformanceRequests\(\)[\s\S]*systemAccounts\.value = \[\][\s\S]*selectedSystemAccountId\.value = allSystemAccountsValue[\s\S]*selectedSystemAccount\.value = undefined[\s\S]*resetSystemAccountOptionsSearch\(\)/, 'AI 性能身份变化必须使系统账户选项失效并清空旧筛选')
 
@@ -82,7 +82,7 @@ assert.match(aiHealth, /authState\.revision\.value[\s\S]*accounts\.value = \[\][
 assert.doesNotMatch(authRevisionWatcher(aiHealth), /\bloadData\s*\(/, 'AI 健康监控身份变化不得加载业务数据')
 const aiHealthInitialVisibleLoad = sourceBetween(aiHealth, 'function loadInitialVisiblePage', 'onMounted')
 assert.match(aiHealthInitialVisibleLoad, /initialVisibleLoadStarted\s*\|\|\s*initialVisibleLoadCompleted\s*\|\|\s*accounts\.value\.length > 0/, 'AI 健康监控首次可见加载必须受开始、完成和已有数据的单次门禁约束')
-assert.match(aiHealthInitialVisibleLoad, /initialVisibleLoadStarted = true[\s\S]*const generation = initialVisibleLoadGeneration[\s\S]*void loadData\(\)\.finally/, 'AI 健康监控仅能通过带代次的首次可见门禁加载一次')
+assert.match(aiHealthInitialVisibleLoad, /initialVisibleLoadStarted = true[\s\S]*const generation = initialVisibleLoadGeneration[\s\S]*void loadData\(\)\.then\(\(loaded\) =>[\s\S]*if \(loaded && pageActive && document\.visibilityState === 'visible'\) initialVisibleLoadCompleted = true/, 'AI 健康监控仅能通过带代次的首次可见门禁加载一次，且失败不标记完成')
 assert.match(aiHealth, /onDeactivated\(\(\) => \{[\s\S]*invalidateInitialVisibleLoad\(\)[\s\S]*requestCoordinator\.cancelList\(\)/, 'AI 健康监控失活必须作废未完成的首次加载')
 
 const accounts = source('views/accounts/AccountsView.vue')

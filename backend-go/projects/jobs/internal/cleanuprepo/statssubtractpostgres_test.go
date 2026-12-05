@@ -330,10 +330,10 @@ func TestSubtractPostgresUsageStatsRowsRendersNodeSQL(t *testing.T) {
 	statements := rec.all()
 	// 4 scope × (totals UPDATE+DELETE) + 4 scope × 5 bucket × (UPDATE+DELETE)
 	// + 2 latency 样本 × 5 bucket × 4 scope × (UPDATE+DELETE)
-	// + 脏范围标记（overview：2 个 system_account 日桶；quota：api_key 小时桶）
-	// = 8 + 40 + 80 + 2 + 1 = 131
-	if len(statements) != 131 {
-		t.Fatalf("语句数 = %d, 期望 131", len(statements))
+	// + 脏范围标记（overview：2 个 system_account 日桶；quota：api_key 小时桶；
+	// prefix：system_account 白名单日桶）= 8 + 40 + 80 + 2 + 1 + 2 = 133
+	if len(statements) != 133 {
+		t.Fatalf("语句数 = %d, 期望 133", len(statements))
 	}
 	for i, statement := range statements {
 		if statement.tx != 1 {
@@ -526,8 +526,9 @@ func TestSubtractPostgresUsageStatsRowsRendersNodeSQL(t *testing.T) {
 		t.Fatalf("latency DELETE 文本不匹配：\n%s", latencyDelete.query)
 	}
 
-	// 尾部脏范围：overview 2 条（sys-1 / global）→ quota 1 条（api_key 小时桶）。
-	overviewFirst := statements[len(statements)-3]
+	// 尾部脏范围：overview 2 条（sys-1 / global）→ prefix 2 条
+	// （system_account 白名单日桶）→ quota 1 条（api_key 小时桶）。
+	overviewFirst := statements[len(statements)-5]
 	wantDirty := bindTestPG(`
       INSERT INTO juhe_stats.usage_overview_dirty_scopes (
         system_account_id, scope_id, min_changed_date, generation, first_dirty_at, updated_at
@@ -547,8 +548,12 @@ func TestSubtractPostgresUsageStatsRowsRendersNodeSQL(t *testing.T) {
 			t.Fatalf("overview 脏范围参数[%d] = %v, 期望 %v", i, overviewFirst.args[i], want)
 		}
 	}
-	if fmt.Sprintf("%v", statements[len(statements)-2].args[0]) != "global" {
-		t.Fatalf("overview 第二条应为 global scope：%v", statements[len(statements)-2].args)
+	if fmt.Sprintf("%v", statements[len(statements)-4].args[0]) != "global" {
+		t.Fatalf("overview 第二条应为 global scope：%v", statements[len(statements)-4].args)
+	}
+	if !strings.Contains(statements[len(statements)-3].query, "usage_scope_daily_prefix_dirty") ||
+		!strings.Contains(statements[len(statements)-2].query, "usage_scope_daily_prefix_dirty") {
+		t.Fatalf("prefix 脏范围语句缺失：%v", statements[len(statements)-3].query)
 	}
 	quotaDirty := statements[len(statements)-1]
 	wantQuotaDirty := bindTestPG(`
@@ -1234,9 +1239,9 @@ func TestCleanupAccountRelatedPostgresFlow(t *testing.T) {
 			accountScopeDeletes++
 		}
 	}
-	// 14 张 scope 表 + stats_job_state = 15。
-	if accountScopeDeletes != 15 {
-		t.Fatalf("account scope 删除语句数 = %d, 期望 15", accountScopeDeletes)
+	// 16 张 scope 表（含 usage_scope_daily_prefix 与脏表）+ stats_job_state = 17。
+	if accountScopeDeletes != 17 {
+		t.Fatalf("account scope 删除语句数 = %d, 期望 17", accountScopeDeletes)
 	}
 	likeTeamDeletes := 0
 	for _, statement := range statements {
@@ -1244,9 +1249,9 @@ func TestCleanupAccountRelatedPostgresFlow(t *testing.T) {
 			likeTeamDeletes++
 		}
 	}
-	// accountIds 2 个 × (14 张表 + stats_job_state) = 30 条 LIKE 前缀清理。
-	if likeTeamDeletes != 30 {
-		t.Fatalf("LIKE 前缀清理语句数 = %d, 期望 30", likeTeamDeletes)
+	// accountIds 2 个 × (16 张 scope 表 + stats_job_state) = 34 条 LIKE 前缀清理。
+	if likeTeamDeletes != 34 {
+		t.Fatalf("LIKE 前缀清理语句数 = %d, 期望 34", likeTeamDeletes)
 	}
 	// 残余检查（account scope）之后清除目标。
 	if !strings.Contains(statements[len(statements)-1].query, "DELETE FROM juhe_dataset.account_record_cleanup_targets") {

@@ -49,6 +49,7 @@ var nodeScheduledJobNames = []string{
 // Go 附加条目。
 var goAddedScheduledJobNames = []string{
 	"usage-quota-hourly-windows-refresh",
+	"usage-scope-prefix-refresh",
 }
 
 // goAddedAfterBalanceDetectJobNames 是插在 account-balance-auto-detect-recovery
@@ -79,7 +80,7 @@ var goAddedBeforeAccountListAvailabilityProjectionJobNames = []string{
 
 // goAddedAfterAccountQualityJobNames 是插在 account-quality-refresh 登记
 // 位置之后的 Go 附加条目：非对话账户连通性健康检查是独立 jobs 任务
-//（《AI账户检查模型与人工测试设计》测试方式分层），不与 J1 模型检查共享通道。
+// （《AI账户检查模型与人工测试设计》测试方式分层），不与 J1 模型检查共享通道。
 var goAddedAfterAccountQualityJobNames = []string{
 	"account-connectivity-health",
 }

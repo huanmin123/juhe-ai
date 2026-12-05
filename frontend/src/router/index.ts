@@ -16,6 +16,8 @@ declare module 'vue-router' {
     title: string
     description: string
     keepAlive?: boolean
+    // KeepAlive include 使用的组件名；与页面 defineOptions({ name }) 保持一致。
+    keepAliveName?: string
     heavy?: boolean
     menuGroup?: string
     menuGroupTitle?: string
@@ -45,6 +47,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       statsWorkspace: 'usage',
       viewScope: 'self',
       keepAlive: true,
+      keepAliveName: 'StatsView',
       heavy: true
     }
   },
@@ -262,6 +265,8 @@ export const menuRoutes: RouteRecordRaw[] = [
       viewScope: 'self',
       heavy: true,
       menuVisible: false,
+      keepAlive: true,
+      keepAliveName: 'UsageStatsView',
       statsWorkspace: 'usage'
     }
   },
@@ -274,6 +279,8 @@ export const menuRoutes: RouteRecordRaw[] = [
       viewScope: 'self',
       heavy: true,
       menuVisible: false,
+      keepAlive: true,
+      keepAliveName: 'AiPerformanceView',
       statsWorkspace: 'performance'
     }
   },
@@ -286,6 +293,8 @@ export const menuRoutes: RouteRecordRaw[] = [
       viewScope: 'self',
       heavy: true,
       menuVisible: false,
+      keepAlive: true,
+      keepAliveName: 'AiHealthView',
       statsWorkspace: 'health'
     }
   },
@@ -321,6 +330,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       viewScope: 'admin',
       roles: managementRoles,
       keepAlive: true,
+      keepAliveName: 'StatsView',
       heavy: true
     }
   },
@@ -508,6 +518,8 @@ export const menuRoutes: RouteRecordRaw[] = [
       roles: managementRoles,
       heavy: true,
       menuVisible: false,
+      keepAlive: true,
+      keepAliveName: 'UsageStatsView',
       statsWorkspace: 'usage'
     }
   },
@@ -521,6 +533,8 @@ export const menuRoutes: RouteRecordRaw[] = [
       roles: managementRoles,
       heavy: true,
       menuVisible: false,
+      keepAlive: true,
+      keepAliveName: 'AiPerformanceView',
       statsWorkspace: 'performance'
     }
   },
@@ -534,6 +548,8 @@ export const menuRoutes: RouteRecordRaw[] = [
       roles: managementRoles,
       heavy: true,
       menuVisible: false,
+      keepAlive: true,
+      keepAliveName: 'AiHealthView',
       statsWorkspace: 'health'
     }
   },
@@ -752,6 +768,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       menuGroup: 'playground',
       menuGroupTitle: '演练场',
       keepAlive: true,
+      keepAliveName: 'PlaygroundChatView',
       heavy: false
     }
   },
@@ -765,6 +782,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       menuGroup: 'playground',
       menuGroupTitle: '演练场',
       keepAlive: true,
+      keepAliveName: 'PlaygroundImageView',
       heavy: false
     }
   },
@@ -778,6 +796,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       menuGroup: 'playground',
       menuGroupTitle: '演练场',
       keepAlive: true,
+      keepAliveName: 'PlaygroundVideoView',
       heavy: false
     }
   },
@@ -791,6 +810,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       menuGroup: 'playground',
       menuGroupTitle: '演练场',
       keepAlive: true,
+      keepAliveName: 'PlaygroundSpeechView',
       heavy: false
     }
   },
@@ -804,6 +824,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       menuGroup: 'playground',
       menuGroupTitle: '演练场',
       keepAlive: true,
+      keepAliveName: 'PlaygroundEmbeddingsView',
       heavy: false
     }
   },
@@ -817,6 +838,7 @@ export const menuRoutes: RouteRecordRaw[] = [
       menuGroup: 'playground',
       menuGroupTitle: '演练场',
       keepAlive: true,
+      keepAliveName: 'PlaygroundRerankView',
       heavy: false
     }
   }

@@ -511,8 +511,18 @@ const authzPGFixtureSchema = `
       last_used_at text,
       last_error_at text,
       updated_at text DEFAULT '',
-      PRIMARY KEY (system_account_id, scope_type, scope_id, start_date, end_date)
-    );
+	      PRIMARY KEY (system_account_id, scope_type, scope_id, start_date, end_date)
+	    );
+	CREATE OR REPLACE VIEW juhe_stats.usage_scope_daily_prefix AS
+		SELECT system_account_id, scope_type, scope_id, end_date AS stat_date,
+			request_count, input_tokens, output_tokens, cache_read_tokens, cache_read_cost_usd,
+			cache_write_tokens, cache_write_1h_tokens, cache_write_cost_usd, thinking_tokens,
+			input_image_tokens, output_image_tokens, total_cost_usd, last_used_at, updated_at
+		FROM juhe_stats.usage_scope_range_windows
+		UNION ALL
+		SELECT system_account_id, scope_type, scope_id, to_char(start_date::date - 1, 'YYYY-MM-DD') AS stat_date,
+			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, updated_at
+		FROM juhe_stats.usage_scope_range_windows;
 	CREATE TABLE IF NOT EXISTS juhe_stats.usage_quota_hourly_window_dirty_scopes (
       system_account_id text DEFAULT '',
       scope_type text DEFAULT '',

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -88,9 +89,90 @@ func toText(value any) string {
 	}
 }
 
+// slowStatQueryThreshold 是统计读面慢查询日志阈值：超过时记录端点白名单标签
+// 与耗时，不记录 SQL 文本或绑定参数。HTTP 层仍有 juhe_ai_http_request_duration_seconds
+// 覆盖管理面整体延迟；本日志用于定位具体统计读链。
+const slowStatQueryThreshold = 200 * time.Millisecond
+
 // queryStats runs a read against the stats database.
 func (d *Deps) queryStats(r *http.Request, query string, args ...any) ([]Row, error) {
-	return queryRowsContext(r.Context(), d.Stats, d.bind(query), args...)
+	startedAt := time.Now()
+	rows, err := queryRowsContext(r.Context(), d.Stats, d.bind(query), args...)
+	if elapsed := time.Since(startedAt); elapsed >= slowStatQueryThreshold {
+		attributes := []any{
+			"event", "statreads_slow_query",
+			"endpoint", statReadEndpointLabel(r.URL.Path),
+			"durationMs", elapsed.Milliseconds(),
+			"failed", err != nil,
+		}
+		if err != nil {
+			// 只记录有界错误类，不记录原始错误文本：驱动错误可能带出
+			// 绑定参数或行值，慢日志不得成为数据泄露面。
+			attributes = append(attributes, "errorClass", statReadErrorClass(err))
+		}
+		slog.Warn("统计读面慢查询", attributes...)
+	}
+	return rows, err
+}
+
+// statReadSQLState 由 pgx/pgconn 错误实现；用接口而不是直接依赖驱动类型，
+// 保持 statreads 对数据库驱动的最小耦合。
+type statReadSQLState interface{ SQLState() string }
+
+// statReadErrorClass 把驱动错误收敛为有界标签：优先 SQLSTATE，其次错误类型。
+func statReadErrorClass(err error) string {
+	var state statReadSQLState
+	if errors.As(err, &state) {
+		if code := strings.TrimSpace(state.SQLState()); code != "" {
+			return "sqlstate:" + code
+		}
+	}
+	return fmt.Sprintf("type:%T", err)
+}
+
+// statReadEndpointLabel 把统计读面路径收敛到有界标签，避免把任意路径或 ID
+// 写入日志/指标维度。未知路径统一归入 other。
+func statReadEndpointLabel(path string) string {
+	trimmed := strings.TrimPrefix(path, "/__aisys__/api")
+	if index := strings.IndexByte(trimmed, '?'); index >= 0 {
+		trimmed = trimmed[:index]
+	}
+	segments := strings.Split(strings.Trim(trimmed, "/"), "/")
+	if len(segments) >= 2 && (segments[0] == "stats" || segments[0] == "my-stats") {
+		switch segments[1] {
+		case "account-usage":
+			if len(segments) >= 3 {
+				switch segments[2] {
+				case "summary", "trend", "options":
+					return "stats/account-usage/" + segments[2]
+				}
+			}
+			return "stats/account-usage"
+		case "usage-overview":
+			if len(segments) >= 3 {
+				switch segments[2] {
+				case "summary", "daily-trend", "hourly-trend", "model-distribution", "errors":
+					return "stats/usage-overview/" + segments[2]
+				}
+			}
+			return "stats/usage-overview"
+		case "ai-performance":
+			if len(segments) >= 3 && segments[2] == "series" {
+				return "stats/ai-performance/series"
+			}
+			return "stats/ai-performance"
+		case "ai-health":
+			if len(segments) >= 3 && segments[2] == "hour-detail" {
+				return "stats/ai-health/hour-detail"
+			}
+			return "stats/ai-health"
+		}
+		return "stats/other"
+	}
+	if len(segments) >= 1 && (segments[0] == "usage-records" || segments[0] == "my-usage-records") {
+		return "usage-records"
+	}
+	return "other"
 }
 
 // queryBusiness runs a read against the business database.

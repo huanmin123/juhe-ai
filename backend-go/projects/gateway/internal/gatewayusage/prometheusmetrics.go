@@ -121,6 +121,9 @@ type prometheusMetrics struct {
 	inFlight         prommetrics.GaugeVec
 	upstreamFailures prommetrics.CounterVec
 	firstOutput      prommetrics.HistogramVec
+	// 统计读面端点级延迟：endpoint 由 statreads 收敛为有界标签（约 20 个），
+	// 用于发布后直接看各统计页 p95，不依赖日志聚合。
+	statReadDuration prommetrics.HistogramVec
 	// 请求级提前耗尽与负面缓存设计 §8 三计数器：L1 提前耗尽、L2 负面缓存
 	// 命中、L2 容量拒绝。无标签维度（事件量按进程累计）。
 	requestFastExhausted         prommetrics.CounterVec
@@ -167,6 +170,7 @@ func newPrometheusMetrics() *prometheusMetrics {
 		inFlight:         prommetrics.NewGaugeVec(registry, "juhe_ai_http_requests_in_flight", "In-flight HTTP requests grouped without paths or identifiers.", prometheusServiceLabels, []string{"route_group", "method", "version"}),
 		upstreamFailures: prommetrics.NewCounterVec(registry, "juhe_ai_gateway_upstream_failures_total", "Gateway upstream attempt failures grouped by bounded failure, reason, and status classes.", prometheusServiceLabels, []string{"failure_class", "reason_class", "status_class"}),
 		firstOutput:      prommetrics.NewHistogramVec(registry, "juhe_ai_gateway_first_output_duration_seconds", "Time to first upstream output for gateway requests, excluding full stream duration.", prometheusServiceLabels, []string{"method"}, prometheusFirstOutputBuckets),
+		statReadDuration: prommetrics.NewHistogramVec(registry, "juhe_ai_stats_read_duration_seconds", "Statistics read endpoint duration grouped by bounded endpoint label.", prometheusServiceLabels, []string{"endpoint"}, []float64{0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2, 5}),
 
 		requestFastExhausted:          prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_fast_exhausted_total", "Request-level fast exhaustion events: one request bucket reached >=3 distinct accounts and >=5 complete non-2xx candidate rejections.", prometheusServiceLabels, nil),
 		negativeCacheHits:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_negative_cache_hits_total", "Request negative-cache hits that served the existing dispatch-exhausted exit without further candidate scanning.", prometheusServiceLabels, nil),
@@ -219,6 +223,16 @@ func gatewayMetricInstanceID() string {
 // listener's /__aisys__/metrics route.
 func MetricsHandler() http.Handler {
 	return prometheusDefault.registry.Handler()
+}
+
+// RecordStatReadDuration 记录一次统计读面端点耗时。endpoint 必须由
+// statreads.statReadEndpointLabel 收敛到白名单，禁止直接传原始路径或 ID。
+func RecordStatReadDuration(endpoint string, seconds float64) {
+	prometheusDefault.recordStatReadDuration(endpoint, seconds)
+}
+
+func (m *prometheusMetrics) recordStatReadDuration(endpoint string, seconds float64) {
+	m.statReadDuration.WithLabelValues(endpoint).Observe(seconds)
 }
 
 // HTTPMetrics is the process-wide registry handle. It implements

@@ -52,7 +52,8 @@ for (const handler of ['handleTargetDropdownVisibleChange', 'handleComparisonDro
 }
 
 const appLayoutSource = source('../../layouts/AppLayout.vue')
-assert.match(appLayoutSource, /viewRoute\.meta\.keepAlive === true/, '动态页面组件缓存必须显式 opt-in')
+assert.match(appLayoutSource, /meta\.keepAlive === true[\s\S]{0,160}keepAliveName/, '动态页面组件缓存必须显式 opt-in 并声明 keepAliveName')
+assert.match(appLayoutSource, /<KeepAlive :include="keepAliveComponentNames"/, 'AppLayout 必须始终使用同一 KeepAlive include 名单')
 assert.match(appLayoutSource, /routePrefetches/, '路由组件代码预加载可以保留')
 
 console.log('动态页面缓存边界回归通过：业务结果始终重读，只保留页面状态、代码预加载和在途请求合并')

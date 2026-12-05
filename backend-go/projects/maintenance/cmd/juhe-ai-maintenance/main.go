@@ -76,6 +76,9 @@ func runMaintenance(argv []string) int {
 	if len(argv) > 0 && argv[0] == "migrate-media-pricing" {
 		return runMigrateMediaPricingCommand(argv[1:])
 	}
+	if len(argv) > 0 && argv[0] == "backfill-usage-scope-prefix" {
+		return runBackfillUsageScopePrefixCommand(argv[1:])
+	}
 	if len(argv) > 0 && argv[0] == "seed-menu-visibility" {
 		return runSeedMenuVisibilityCommand(argv[1:])
 	}

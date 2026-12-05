@@ -67,7 +67,7 @@ describe('loadData', () => {
     const failure = new Error('加载失败')
     fetchPage.mockRejectedValue(failure)
     await expect(list.loadData()).resolves.toBe(false)
-    expect(onError).toHaveBeenCalledWith(failure)
+    expect(onError).toHaveBeenCalledWith(failure, {})
     expect(list.loading.value).toBe(false)
   })
 
@@ -282,6 +282,51 @@ describe('invalidatePendingLoads', () => {
     await expect(pending).resolves.toBe(false)
     expect(list.items.value).toEqual([])
     expect(list.mobileLoadingMore.value).toBe(false)
+  })
+
+  it('作废在途 load-more 时回退页码，下一次不会跳过该页', async () => {
+    let resolveFetch!: (value: ResponsivePagedListResult<Item>) => void
+    const { list, fetchPage } = createList()
+    fetchPage.mockResolvedValueOnce(page(1, ['a'], 4, { hasMore: true }))
+    await list.loadData()
+    fetchPage.mockImplementationOnce(() => new Promise<ResponsivePagedListResult<Item>>((done) => { resolveFetch = done }))
+    const pending = list.loadMoreMobile()
+    expect(list.pagination.current).toBe(2)
+    list.invalidatePendingLoads()
+    expect(list.pagination.current).toBe(1)
+    resolveFetch(page(2, ['b'], 4, { hasMore: true }))
+    await pending
+    expect(list.items.value.map((item) => item.id)).toEqual(['a'])
+    expect(list.pagination.current).toBe(1)
+  })
+})
+
+describe('refreshLoadedPages', () => {
+  it('按已加载页静默重建，不丢失移动端已追加数据', async () => {
+    const { list, fetchPage } = createList()
+    fetchPage.mockResolvedValueOnce(page(1, ['a', 'b'], 6, { hasMore: true }))
+    await list.loadData()
+    fetchPage.mockResolvedValueOnce(page(2, ['c', 'd'], 6, { hasMore: true }))
+    await list.loadMoreMobile()
+    expect(list.items.value.map((item) => item.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(list.pagination.current).toBe(2)
+
+    fetchPage.mockImplementation(async (_options, pagination) => pagination.current === 1
+      ? page(1, ['a', 'b'], 6, { hasMore: true })
+      : page(2, ['c', 'd'], 6, { hasMore: true }))
+    await expect(list.refreshLoadedPages({ quiet: true })).resolves.toBe(true)
+    expect(fetchPage).toHaveBeenCalledTimes(4)
+    expect(list.items.value.map((item) => item.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(list.pagination.current).toBe(2)
+    expect(list.loading.value).toBe(false)
+  })
+
+  it('首页直接复用普通加载，不多发请求', async () => {
+    const { list, fetchPage } = createList()
+    fetchPage.mockResolvedValue(page(1, ['a'], 1, { hasMore: false }))
+    await expect(list.refreshLoadedPages({ quiet: true })).resolves.toBe(true)
+    expect(fetchPage).toHaveBeenCalledTimes(1)
+    expect(list.items.value.map((item) => item.id)).toEqual(['a'])
   })
 })
 

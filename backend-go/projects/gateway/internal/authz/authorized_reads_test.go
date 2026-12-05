@@ -27,8 +27,11 @@ func (f *fixture) seedSourceAccount(t *testing.T, id, ownerID string) {
 	// （authzrevision.Compute fail-closed）：fixture 账户必须种有效 v1
 	// envelope，空值会让 CreateOffer 直接报解密失败。）
 	credentials := sealedTestCredentials(t, map[string]any{"api_key": "sk-" + id})
-	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, credentials_encrypted)
-		VALUES (?, ?, ?, ?)`), id, ownerID, "源账户 "+id, credentials); err != nil {
+	// 生产 accounts.protocol_face 自 revision 41 起 NOT NULL 九值 CHECK；
+	// 实例供给按源行直写协议面，夹具源账户必须给出合法面，否则复制空串会
+	// 触发 accounts_protocol_face_check（不是产品路径可接受的空值）。
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, credentials_encrypted, protocol_face)
+		VALUES (?, ?, ?, ?, 'chat_completions')`), id, ownerID, "源账户 "+id, credentials); err != nil {
 		t.Fatal(err)
 	}
 }

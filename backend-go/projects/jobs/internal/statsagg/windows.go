@@ -107,6 +107,9 @@ type WindowRefresher struct {
 	// 离线重建进程一次性 RunStages(nil) 首轮即全量。
 	overviewFullRebuildDayKey      string
 	aiPerformanceFullRebuildDayKey string
+	// prefixCompletenessChecked 在前缀任务首次成功完成保留窗口完整性检查后
+	// 置位；进程重启后重新检查，覆盖任务停机跨日/跨多日。
+	prefixCompletenessChecked bool
 }
 
 func (w *WindowRefresher) now() time.Time {

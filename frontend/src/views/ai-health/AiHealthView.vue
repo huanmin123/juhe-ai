@@ -112,6 +112,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AiHealthView' })
+
 import { ExclamationCircleOutlined } from '@ant-design/icons-vue'
 import { message } from '@/lib/antd'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
@@ -122,6 +124,7 @@ import ResponsiveListToolbar from '@/components/ResponsiveListToolbar.vue'
 import { authState } from '@/composables/useAuth'
 import { useResponsivePagedList } from '@/composables/useResponsivePagedList'
 import { useScopedMenuView } from '@/composables/useScopedMenuView'
+import { useStatsPageLifecycle } from '@/views/stats/useStatsPageLifecycle'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import { formatDateTime } from '@/shared/formatters'
 import { providerDisplayName } from '@/shared/providerDisplay'
@@ -177,6 +180,7 @@ const { hasMore, items: accounts, loading, pagination, handleTableChange, invali
         domain: capabilityDomainFilter.value === 'all' ? undefined : capabilityDomainFilter.value
       }, { signal: token.signal })
       if (!token.isCurrent()) return supersededPage(page.current, page.pageSize)
+      statsPageLifecycle.markLoaded()
       return {
         ...result,
         total: knownPageLowerBound(result.page, result.pageSize, result.items.length, result.hasMore)
@@ -188,7 +192,10 @@ const { hasMore, items: accounts, loading, pagination, handleTableChange, invali
       throw error
     }
   },
-  onError: (error) => message.error(extractApiErrorMessage(error, '加载 AI 健康监控失败')),
+  onError: (error, options) => {
+    if (options.quiet === true) return
+    message.error(extractApiErrorMessage(error, '加载 AI 健康监控失败'))
+  },
   requestSignature: () => ({
     scope: isManagementView.value ? 'admin' : 'self',
     systemAccountId: scopedSystemAccountId(),
@@ -405,10 +412,12 @@ function loadInitialVisiblePage(): void {
   ) return
   initialVisibleLoadStarted = true
   const generation = initialVisibleLoadGeneration
-  void loadData().finally(() => {
+  void loadData().then((loaded) => {
     if (generation !== initialVisibleLoadGeneration) return
     initialVisibleLoadStarted = false
-    if (pageActive && document.visibilityState === 'visible') initialVisibleLoadCompleted = true
+    if (loaded && pageActive && document.visibilityState === 'visible') initialVisibleLoadCompleted = true
+  }).catch(() => {
+    if (generation === initialVisibleLoadGeneration) initialVisibleLoadStarted = false
   })
 }
 
@@ -429,11 +438,23 @@ onDeactivated(() => {
   requestCoordinator.cancelList()
   requestCoordinator.cancelDetail()
   invalidatePendingLoads()
+  // invalidatePendingLoads 只作废请求代次，不复位列表 loading；保活页失活后
+  // 若停在 loading，返回时会被 canRefresh 永久挡住。
+  loading.value = false
 })
 
 onActivated(() => {
   pageActive = true
   loadInitialVisiblePage()
+})
+const statsPageLifecycle = useStatsPageLifecycle({
+  // 无数据时也允许激活重试：首次加载失败/被切页作废后不应永久停在空态。
+  canRefresh: () => !loading.value,
+  refresh: () => loadData({ quiet: true }),
+  onLeaveWorkspace: () => {
+    openMetaAccountId.value = ''
+    closeDetail()
+  }
 })
 
 watch(() => authState.revision.value, () => {

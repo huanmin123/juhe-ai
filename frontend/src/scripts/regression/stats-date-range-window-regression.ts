@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 const frontendRoot = resolve(import.meta.dirname, '..', '..')
 const statsViewSource = readFileSync(resolve(frontendRoot, 'views', 'stats', 'StatsView.vue'), 'utf8')
 const usageStatsViewSource = readFileSync(resolve(frontendRoot, 'views', 'usage-stats', 'UsageStatsView.vue'), 'utf8')
+const routerSource = readFileSync(resolve(frontendRoot, 'router', 'index.ts'), 'utf8')
 const usageStatsPageConfigSource = readFileSync(resolve(frontendRoot, 'views', 'usage-stats', 'usageStatsPageConfig.ts'), 'utf8')
 const aiPerformanceViewSource = readFileSync(resolve(frontendRoot, 'views', 'ai-performance', 'AiPerformanceView.vue'), 'utf8')
 const ipStatsViewSource = readFileSync(resolve(frontendRoot, 'views', 'ip-stats', 'IpStatsView.vue'), 'utf8')
@@ -78,7 +79,7 @@ assert.match(
 
 assert.match(
   aiPerformanceViewSource,
-  /const windowScope = isManagementView\.value \? 'admin' : 'self'[\s\S]*const windowLoad = loadUsageStatsWindow\(\{\s*viewScope:\s*windowScope\s*\}\)[\s\S]*await\s+loadPerformanceBase\(\)/,
+  /const windowScope = isManagementView\.value \? 'admin' : 'self'[\s\S]*const windowLoad = loadUsageStatsWindow\(\{\s*viewScope:\s*windowScope\s*\}\)[\s\S]*await\s+loadPerformanceBase\(\{ quiet \}\)/,
   'AI performance must start the scoped stats window metadata without delaying its base data'
 )
 
@@ -114,7 +115,8 @@ assert.match(ipStatsViewSource, /didUsageStatsWindowLoadFail\('admin'\)/, 'IP st
 for (const [name, source, version] of [
   ['stats overview', statsViewSource, 6]
 ] as const) {
-  assert.match(source, /const rangeMode = ref<RangeMode>\(incomingWorkspace \? incomingWorkspace\.overviewRangeMode \?\? 'custom' : initialPageState\.rangeMode\)/, `${name} must restore local range semantics and treat ranges transferred from other views as fixed`)
+  assert.match(source, /const dateRange = ref<\[Dayjs, Dayjs\]>\(parseDateRange\(incomingRange \?\? initialPageState\.range\)\)/, `${name} must fall back to its own cached range when the workspace transfers only the user`)
+  assert.match(source, /const rangeMode = ref<RangeMode>\(incomingRange \? incomingWorkspace\?\.overviewRangeMode \?\? 'custom' : initialPageState\.rangeMode\)/, `${name} must restore local range semantics and only accept an explicitly transferred range`)
   assert.match(source, /rangeMode:\s*RangeMode/, `${name} page-state cache must require range mode`)
   assert.match(source, new RegExp(`usePageStateCache<[\\s\\S]*version: ${version}`), `${name} must bump its cache version`)
   assert.doesNotMatch(source, /readLegacyStatsPageState/, `${name} must not read retired page-state cache versions`)
@@ -138,3 +140,19 @@ assert.doesNotMatch(statsViewSource, /millisecondsUntilNextStatsDay|dynamicRange
 assert.match(statsViewSource, /function isDynamicRangeMode\(value: RangeMode\): value is Exclude<RangeMode, 'custom'>\s*\{\s*return value !== 'custom'/, 'stats overview manual refresh must keep auto and quick ranges dynamic while custom remains fixed')
 assert.match(statsViewSource, /function refreshData\(\): void \{[\s\S]*force: true,[\s\S]*forceUsageWindow: isDynamicRangeMode\(rangeMode\.value\)/, 'stats overview manual refresh must update dynamic date windows')
 assert.match(statsViewSource, /<a-button\b(?=[^>]*\s:loading="loading")(?=[^>]*\s@click="refreshData")[^>]*>/, 'stats overview refresh button must invoke manual refresh while loading state is wired')
+
+for (const [path, name] of [
+  ['/stats', 'StatsView'],
+  ['/my-stats', 'StatsView'],
+  ['/usage-stats', 'UsageStatsView'],
+  ['/my-usage-stats', 'UsageStatsView'],
+  ['/ai-performance', 'AiPerformanceView'],
+  ['/my-ai-performance', 'AiPerformanceView'],
+  ['/ai-health', 'AiHealthView'],
+  ['/my-ai-health', 'AiHealthView']
+] as const) {
+  const start = routerSource.indexOf(`path: '${path}'`)
+  const definition = routerSource.slice(start, routerSource.indexOf('\n  },', start))
+  assert.match(definition, /keepAlive: true/, `${path} must keep its page instance across stats views`)
+  assert.match(definition, new RegExp(`keepAliveName: '${name}'`), `${path} must map to ${name} in the KeepAlive include list`)
+}

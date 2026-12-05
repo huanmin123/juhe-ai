@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"sort"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
 )
 
 // markDerivedWindowDirtyScopes mirrors markPostgresDerivedWindowDirtyScopes：
@@ -21,7 +23,14 @@ func (a *Aggregator) markDerivedWindowDirtyScopes(ctx context.Context, tx *sql.T
 		maxDate         string
 	}
 	aiPerformanceScopes := map[string]*aiScope{}
+	prefixScopes := map[statsTotalsKey]string{}
 	for _, entry := range dailyEntries {
+		if statsprefix.IsScopeType(entry.ScopeType) {
+			key := statsTotalsKey{SystemAccountID: entry.SystemAccountID, ScopeType: entry.ScopeType, ScopeID: entry.ScopeID}
+			if existing, ok := prefixScopes[key]; !ok || entry.TimeValue < existing {
+				prefixScopes[key] = entry.TimeValue
+			}
+		}
 		if entry.ScopeType == "system_account" {
 			existing, ok := overviewScopes[entry.SystemAccountID]
 			if !ok {
@@ -96,6 +105,34 @@ func (a *Aggregator) markDerivedWindowDirtyScopes(ctx context.Context, tx *sql.T
 			  updated_at = excluded.updated_at
 		`)
 		if _, err := tx.ExecContext(ctx, query, scope.systemAccountID, scope.minDate, scope.maxDate, updatedAt, updatedAt); err != nil {
+			return err
+		}
+	}
+
+	prefixKeys := make([]statsTotalsKey, 0, len(prefixScopes))
+	for key := range prefixScopes {
+		prefixKeys = append(prefixKeys, key)
+	}
+	sort.Slice(prefixKeys, func(i, j int) bool {
+		if prefixKeys[i].SystemAccountID != prefixKeys[j].SystemAccountID {
+			return prefixKeys[i].SystemAccountID < prefixKeys[j].SystemAccountID
+		}
+		if prefixKeys[i].ScopeType != prefixKeys[j].ScopeType {
+			return prefixKeys[i].ScopeType < prefixKeys[j].ScopeType
+		}
+		return prefixKeys[i].ScopeID < prefixKeys[j].ScopeID
+	})
+	for _, key := range prefixKeys {
+		query := a.Dialect.bind(`
+			INSERT INTO ` + a.Dialect.StatsTable(statsprefix.DirtyTableName) + ` (
+			  system_account_id, scope_type, scope_id, min_changed_date, generation, first_dirty_at, updated_at)
+			VALUES (?, ?, ?, ?, 1, ?, ?)
+			ON CONFLICT(system_account_id, scope_type, scope_id) DO UPDATE SET
+			  min_changed_date = ` + a.Dialect.leastExpr(a.Dialect.qualifiedTarget(statsprefix.DirtyTableName)+".min_changed_date", "excluded.min_changed_date") + `,
+			  generation = ` + a.Dialect.qualifiedTarget(statsprefix.DirtyTableName) + `.generation + 1,
+			  updated_at = excluded.updated_at
+		`)
+		if _, err := tx.ExecContext(ctx, query, key.SystemAccountID, key.ScopeType, key.ScopeID, prefixScopes[key], updatedAt, updatedAt); err != nil {
 			return err
 		}
 	}

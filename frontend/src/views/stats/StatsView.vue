@@ -199,6 +199,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'StatsView' })
+
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { message } from '@/lib/antd'
 import { FilterOutlined, ReloadOutlined } from '@ant-design/icons-vue'
@@ -209,6 +211,7 @@ import SystemPrincipalSelect from '@/components/SystemPrincipalSelect.vue'
 import { disposeChart, ensureChart, resizeEcharts, useEchartsPageLifecycle, type ECharts } from '@/composables/useEcharts'
 import { usePageStateCache } from '@/composables/usePageStateCache'
 import { useStatsWorkspaceFilters, type StatsOverviewRangeMode } from './useStatsWorkspaceFilters'
+import { useStatsPageLifecycle } from './useStatsPageLifecycle'
 import { authState } from '@/composables/useAuth'
 import { useRemoteSystemAccountOptions } from '@/composables/useRemoteSystemAccountOptions'
 import { useScopedMenuView } from '@/composables/useScopedMenuView'
@@ -262,14 +265,15 @@ const pageStateCache = usePageStateCache<StatsPageState>(undefined, defaultStats
 const initialPageState = pageStateCache.read()
 const statsWorkspace = useStatsWorkspaceFilters()
 const incomingWorkspace = statsWorkspace.incoming()
+const incomingRange = incomingWorkspace?.startDate && incomingWorkspace.endDate
+  ? { startDate: incomingWorkspace.startDate, endDate: incomingWorkspace.endDate }
+  : undefined
 
 const loading = ref(false)
 const summaryLoading = ref(false)
 const summaryError = ref('')
-const dateRange = ref<[Dayjs, Dayjs]>(parseDateRange(incomingWorkspace
-  ? { startDate: incomingWorkspace.startDate, endDate: incomingWorkspace.endDate }
-  : initialPageState.range))
-const rangeMode = ref<RangeMode>(incomingWorkspace ? incomingWorkspace.overviewRangeMode ?? 'custom' : initialPageState.rangeMode)
+const dateRange = ref<[Dayjs, Dayjs]>(parseDateRange(incomingRange ?? initialPageState.range))
+const rangeMode = ref<RangeMode>(incomingRange ? incomingWorkspace?.overviewRangeMode ?? 'custom' : initialPageState.rangeMode)
 const dateRangeExplicit = ref(rangeMode.value !== 'auto')
 const calendarRange = ref<[Dayjs | null, Dayjs | null]>([null, null])
 const selectedSystemAccountId = ref(incomingWorkspace?.systemAccountId || initialPageState.selectedSystemAccountId || allSystemAccountsValue)
@@ -389,25 +393,31 @@ function formatOptionalCost(value?: number) {
   return typeof value === 'number' && Number.isFinite(value) ? formatCost(value) : '-'
 }
 
-async function loadData(options: { force?: boolean; forceUsageWindow?: boolean; persistRange?: boolean } = {}) {
+async function loadData(options: { force?: boolean; forceUsageWindow?: boolean; persistRange?: boolean; quiet?: boolean } = {}) {
+  const quiet = options.quiet === true
   const requestSeq = ++statsRequestSeq
-  resetDailyTrend()
-  chartRequestSeq.hourlyTrend += 1
-  chartRequestSeq.modelDistribution += 1
-  chartRequestSeq.errors += 1
-  loading.value = true
-  summaryLoading.value = true
-  summaryError.value = ''
-  usageOverview.value = undefined
-  usageTrendLoading.value = false
-  modelDistributionLoading.value = false
-  errorsLoading.value = false
-  usageTrendError.value = ''
-  modelDistributionError.value = ''
-  errorsError.value = ''
-  chartSectionResolved.hourlyTrend = false
-  chartSectionResolved.modelDistribution = false
-  chartSectionResolved.errors = false
+  if (!quiet) {
+    resetDailyTrend()
+    chartRequestSeq.hourlyTrend += 1
+    chartRequestSeq.modelDistribution += 1
+    chartRequestSeq.errors += 1
+    usageOverview.value = undefined
+    usageTrendLoading.value = false
+    modelDistributionLoading.value = false
+    errorsLoading.value = false
+    usageTrendError.value = ''
+    modelDistributionError.value = ''
+    errorsError.value = ''
+    chartSectionResolved.hourlyTrend = false
+    chartSectionResolved.modelDistribution = false
+    chartSectionResolved.errors = false
+  }
+  loading.value = !quiet
+  if (!quiet) {
+    summaryLoading.value = true
+    summaryError.value = ''
+  }
+  let succeeded = false
   try {
     const viewScope = isManagementView.value ? 'admin' : 'self'
     const windowLoad = loadUsageStatsWindow({ force: options.forceUsageWindow === true, viewScope })
@@ -433,44 +443,51 @@ async function loadData(options: { force?: boolean; forceUsageWindow?: boolean; 
       ? await api.stats.usageOverviewSummary({ ...rangeParams, systemAccountId })
       : await api.myStats.usageOverviewSummary(rangeParams)
     if (requestSeq !== statsRequestSeq) return
+    const previousOverview = usageOverview.value
     usageOverview.value = {
       range: nextSummary.range,
       summary: nextSummary.summary,
-      hourlyTrend: [],
-      modelDistribution: [],
-      errors: []
+      hourlyTrend: quiet ? previousOverview?.hourlyTrend ?? [] : [],
+      modelDistribution: quiet ? previousOverview?.modelDistribution ?? [] : [],
+      errors: quiet ? previousOverview?.errors ?? [] : []
     }
     syncDateRangeFromResponse(nextSummary.range)
-    if (options.persistRange || statsWorkspace.incoming()?.overviewRangeMode) statsWorkspace.persist(rangeMode.value)
+    if (options.persistRange || statsWorkspace.incoming()?.startDate) statsWorkspace.persist(rangeMode.value)
     summaryError.value = ''
+    succeeded = true
     renderCharts()
-    if (dailyTrendLoaded.value) void loadDailyTrend(options.force === true)
-    if (usageTrendLoaded.value) void loadChartSection('hourlyTrend', options.force === true)
-    if (modelDistributionLoaded.value) void loadChartSection('modelDistribution', options.force === true)
-    if (errorsLoaded.value) void loadChartSection('errors', options.force === true)
+    if (dailyTrendLoaded.value) void loadDailyTrend(options.force === true, quiet)
+    if (usageTrendLoaded.value) void loadChartSection('hourlyTrend', options.force === true, quiet)
+    if (modelDistributionLoaded.value) void loadChartSection('modelDistribution', options.force === true, quiet)
+    if (errorsLoaded.value) void loadChartSection('errors', options.force === true, quiet)
   } catch (error) {
     if (requestSeq !== statsRequestSeq) return
     console.error(error)
-    summaryError.value = '统计摘要加载失败，请重试'
-    message.error(extractApiErrorMessage(error, '统计数据加载失败'))
+    if (!quiet) {
+      summaryError.value = '统计摘要加载失败，请重试'
+      message.error(extractApiErrorMessage(error, '统计数据加载失败'))
+    }
   } finally {
     if (requestSeq === statsRequestSeq) {
       loading.value = false
       summaryLoading.value = false
+      if (succeeded) statsPageLifecycle.markLoaded()
       renderCharts()
     }
   }
 }
 
-async function loadDailyTrend(force = false): Promise<void> {
+async function loadDailyTrend(force = false, quiet = false): Promise<void> {
   if (!usageOverview.value || (!force && dailyTrendResolved) || dailyTrendLoading.value) return
   const requestSeq = ++dailyTrendRequestSeq
   const pageSeq = statsRequestSeq
   const systemAccountId = isManagementView.value ? scopedSystemAccountId(selectedSystemAccountId.value) : undefined
   const rangeParams = resolvedOverviewRangeParams()
   const signature = JSON.stringify([pageSeq, ...currentAuthSignature(), isManagementView.value ? 'admin' : 'self', systemAccountId ?? '', rangeParams.startDate ?? '', rangeParams.endDate ?? ''])
-  dailyTrendLoading.value = true
-  dailyTrendError.value = ''
+  if (!quiet) {
+    dailyTrendLoading.value = true
+    dailyTrendError.value = ''
+  }
   try {
     const result = isManagementView.value
       ? await api.stats.usageOverviewDailyTrend({ ...rangeParams, systemAccountId })
@@ -481,7 +498,7 @@ async function loadDailyTrend(force = false): Promise<void> {
     if (requestSeq !== dailyTrendRequestSeq || signature !== currentSignature) return
     const currentOverview = usageOverview.value
     if (!currentOverview || rangeSignature(result.range) !== rangeSignature(currentOverview.range)) {
-      dailyTrendError.value = '图表范围已变化，请重试'
+      if (!quiet) dailyTrendError.value = '图表范围已变化，请重试'
       return
     }
     dailyTrend.value = result
@@ -490,7 +507,7 @@ async function loadDailyTrend(force = false): Promise<void> {
   } catch (error) {
     if (requestSeq !== dailyTrendRequestSeq) return
     console.error(error)
-    dailyTrendError.value = 'Token 消耗趋势加载失败，请重试'
+    if (!quiet) dailyTrendError.value = 'Token 消耗趋势加载失败，请重试'
   } finally {
     if (requestSeq === dailyTrendRequestSeq) dailyTrendLoading.value = false
   }
@@ -498,7 +515,7 @@ async function loadDailyTrend(force = false): Promise<void> {
 
 type StatsChartSection = 'hourlyTrend' | 'modelDistribution' | 'errors'
 
-async function loadChartSection(section: StatsChartSection, force = false): Promise<void> {
+async function loadChartSection(section: StatsChartSection, force = false, quiet = false): Promise<void> {
   if (!usageOverview.value || (!force && chartSectionResolved[section])) return
   const sectionLoading = sectionLoadingRef(section)
   if (sectionLoading.value) return
@@ -507,8 +524,10 @@ async function loadChartSection(section: StatsChartSection, force = false): Prom
   const systemAccountId = isManagementView.value ? scopedSystemAccountId(selectedSystemAccountId.value) : undefined
   const rangeParams = resolvedOverviewRangeParams()
   const signature = JSON.stringify([pageSeq, ...currentAuthSignature(), isManagementView.value ? 'admin' : 'self', systemAccountId ?? '', rangeParams.startDate ?? '', rangeParams.endDate ?? '', section])
-  sectionLoading.value = true
-  sectionErrorRef(section).value = ''
+  if (!quiet) {
+    sectionLoading.value = true
+    sectionErrorRef(section).value = ''
+  }
   try {
     const result = isManagementView.value
       ? await loadAdminChartSection(section, { ...rangeParams, systemAccountId })
@@ -519,7 +538,7 @@ async function loadChartSection(section: StatsChartSection, force = false): Prom
     const currentOverview = usageOverview.value
     if (!currentOverview) return
     if (rangeSignature(result.range) !== rangeSignature(currentOverview.range)) {
-      sectionErrorRef(section).value = '图表范围已变化，请重试'
+      if (!quiet) sectionErrorRef(section).value = '图表范围已变化，请重试'
       return
     }
     usageOverview.value = {
@@ -534,7 +553,7 @@ async function loadChartSection(section: StatsChartSection, force = false): Prom
   } catch (error) {
     if (requestSeq !== chartRequestSeq[section]) return
     console.error(error)
-    sectionErrorRef(section).value = '图表加载失败，请重试'
+    if (!quiet) sectionErrorRef(section).value = '图表加载失败，请重试'
   } finally {
     if (requestSeq === chartRequestSeq[section]) sectionLoading.value = false
   }
@@ -652,21 +671,33 @@ onActivated(() => {
   }
   setupChartObservers(false)
 })
+const statsPageLifecycle = useStatsPageLifecycle({
+  // 无数据时也允许激活重试：首次加载失败后不应被旧数据门禁永久挡住。
+  canRefresh: () => !loading.value && !summaryLoading.value,
+  refresh: () => loadData({ quiet: true, force: true, forceUsageWindow: isDynamicRangeMode(rangeMode.value) })
+})
 
 function applyIncomingWorkspaceFilters(): boolean {
   const next = statsWorkspace.incoming()
   if (!next) return false
-  const nextRange = parseDateRange({ startDate: next.startDate, endDate: next.endDate })
-  const nextMode = next.overviewRangeMode ?? 'custom'
-  const changed = displayRange.value[0] !== next.startDate
+  const hasRange = Boolean(next.startDate && next.endDate)
+  const nextRange = hasRange
+    ? parseDateRange({ startDate: next.startDate!, endDate: next.endDate! })
+    : undefined
+  const nextMode = hasRange ? next.overviewRangeMode ?? 'custom' : rangeMode.value
+  const rangeChanged = hasRange && (
+    displayRange.value[0] !== next.startDate
     || displayRange.value[1] !== next.endDate
-    || selectedSystemAccountId.value !== next.systemAccountId
     || rangeMode.value !== nextMode
-  if (!changed) return false
-  dateRange.value = nextRange
-  rangeMode.value = nextMode
-  dateRangeExplicit.value = nextMode !== 'auto'
-  calendarRange.value = [null, null]
+  )
+  const accountChanged = selectedSystemAccountId.value !== next.systemAccountId
+  if (!rangeChanged && !accountChanged) return false
+  if (nextRange) {
+    dateRange.value = nextRange
+    rangeMode.value = nextMode
+    dateRangeExplicit.value = nextMode !== 'auto'
+    calendarRange.value = [null, null]
+  }
   selectedSystemAccountId.value = next.systemAccountId
   selectedSystemAccount.value = next.systemAccount
   void loadData()
@@ -683,10 +714,13 @@ function markSectionLoaded(section: StatsObservedSection): void {
 }
 
 function isSectionLoaded(section: StatsObservedSection): boolean {
-  if (section === 'dailyTrend') return dailyTrendLoaded.value
-  if (section === 'hourlyTrend') return usageTrendLoaded.value
-  if (section === 'modelDistribution') return modelDistributionLoaded.value
-  return errorsLoaded.value
+  // “已观察/已发起”不等于“已加载成功”：失活会作废在途请求并清 loading，
+  // 若这里用 *Loaded 标志，返回页面后 observer 不会再观察，图表/日趋势会
+  // 永久空白。以 resolved（成功写入数据）为准，未成功的 section 重新观察。
+  if (section === 'dailyTrend') return dailyTrendResolved
+  if (section === 'hourlyTrend') return chartSectionResolved.hourlyTrend
+  if (section === 'modelDistribution') return chartSectionResolved.modelDistribution
+  return chartSectionResolved.errors
 }
 
 function handleDateRangeChange() {

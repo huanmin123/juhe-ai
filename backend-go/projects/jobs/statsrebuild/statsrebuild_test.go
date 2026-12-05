@@ -163,6 +163,17 @@ func TestPostgresStatementShape(t *testing.T) {
 	}
 }
 
+// TestCompletionDirtyQueuesPreservePrefixFutureMarkers 防止把前缀脏表重新
+// 加回完成阶段无条件清空清单：Backfill 会保留含未来日桶的脏行，完成阶段
+// 再清空会让未来日期增量永久缺失。
+func TestCompletionDirtyQueuesPreservePrefixFutureMarkers(t *testing.T) {
+	for _, table := range completionClearedDirtyTables {
+		if table == "usage_scope_daily_prefix_dirty" {
+			t.Fatalf("前缀脏表不得在完成阶段无条件清空: %v", completionClearedDirtyTables)
+		}
+	}
+}
+
 // TestRebuildSQLiteClearListClassifiesEveryStatsSchemaTable 是清表清单防漂移
 // 守卫（边界审计 2026-10-06）：枚举 stats 测试库 schema 的全部表名，断言每张
 // 表都可归入三类之一——rebuildClearedStatsTables（重建清空面）、

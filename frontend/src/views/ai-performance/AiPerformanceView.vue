@@ -61,6 +61,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'AiPerformanceView' })
+
 import { computed, nextTick, onActivated, ref, shallowRef, watch } from 'vue'
 import type { Ref, ShallowRef } from 'vue'
 import dayjs, { type Dayjs } from 'dayjs'
@@ -84,6 +86,7 @@ import { allSystemAccountsValue } from '@/utils/systemAccountFilter'
 import StatsChartCard from '@/views/stats/StatsChartCard.vue'
 import StatsSummaryCards from '@/views/stats/StatsSummaryCards.vue'
 import { useStatsWorkspaceFilters } from '@/views/stats/useStatsWorkspaceFilters'
+import { useStatsPageLifecycle } from '@/views/stats/useStatsPageLifecycle'
 import { formatDuration } from '@/views/stats/statsFormatters'
 import { buildAiPerformanceOption, type AiPerformanceMetric } from './aiPerformanceChartOptions'
 import AiPerformanceFilterToolbar, { type CapabilityDomainFilterValue } from './AiPerformanceFilterToolbar.vue'
@@ -107,29 +110,30 @@ interface AiPerformancePageState {
 
 const pageStateCache = usePageStateCache<AiPerformancePageState>(undefined, defaultAiPerformancePageState, {
   sanitize: sanitizeAiPerformancePageState,
-  version: 3
+  // v4：主视图切换不再同步日期。旧缓存里的 dateRange 可能来自用量分析的
+  // 近 1 月，升级一次以清除被污染的日期，回到本页自己的默认窗口。
+  version: 4
 })
 const { clear: clearWorkspaceFilters, incoming, persist: persistWorkspaceFilters, register } = useStatsWorkspaceFilters()
 const initialFilters = incoming()
-const initialPageState = initialFilters
+const initialPageState = pageStateCache.read()
+const initialDateRange: [string, string] | undefined = initialFilters?.startDate && initialFilters.endDate
+  ? [initialFilters.startDate, initialFilters.endDate]
+  : initialPageState.dateRange
+const dateRange = ref<[Dayjs, Dayjs]>(parseDateRange(initialDateRange
   ? {
-      dateRange: [initialFilters.startDate, initialFilters.endDate],
-      selectedSystemAccountId: initialFilters.systemAccountId,
-      selectedSystemAccount: initialFilters.systemAccount
-    }
-  : pageStateCache.read()
-const dateRange = ref<[Dayjs, Dayjs]>(parseDateRange(initialPageState.dateRange
-  ? {
-      startDate: initialPageState.dateRange[0],
-      endDate: initialPageState.dateRange[1]
+      startDate: initialDateRange[0],
+      endDate: initialDateRange[1]
     }
   : undefined))
-const dateRangeExplicit = ref(Boolean(initialPageState.dateRange))
+const dateRangeExplicit = ref(Boolean(initialDateRange))
 const calendarRange = ref<[Dayjs | null, Dayjs | null]>([null, null])
 const overview = ref<AiPerformanceBaseResult>()
 const additionalSeries = ref<AiPerformanceSeriesResult>()
-const selectedSystemAccountId = ref(initialPageState.selectedSystemAccountId)
-const selectedSystemAccount = ref<PrincipalSelection | undefined>(initialPageState.selectedSystemAccount)
+const selectedSystemAccountId = ref(initialFilters?.systemAccountId ?? initialPageState.selectedSystemAccountId)
+const selectedSystemAccount = ref<PrincipalSelection | undefined>(
+  initialFilters ? initialFilters.systemAccount : initialPageState.selectedSystemAccount
+)
 register(() => ({
   startDate: formatDateKey(dateRange.value[0]),
   endDate: formatDateKey(dateRange.value[1]),
@@ -146,6 +150,7 @@ const seriesError = ref('')
 const resolvedSeriesAccountIds = new Set<string>()
 const performanceRequestGate = createAiPerformanceRequestGate()
 let contextRequestSeq = 0
+let needsReloadAfterActivation = false
 const {
   handleDropdown: handleSystemAccountOptionsDropdown,
   handleSearch: handleSystemAccountOptionsSearch,
@@ -297,28 +302,45 @@ const summaryCards = computed(() => {
   ]
 })
 
-async function loadPerformanceContext() {
+async function loadPerformanceContext(options: { quiet?: boolean } = {}) {
+  const quiet = options.quiet === true
   const contextSeq = ++contextRequestSeq
-  invalidatePerformanceRequests()
-  contextLoading.value = true
+  if (quiet) {
+    // 静默刷新只作废旧在途请求，不清空已展示数据、不切整页 loading。
+    performanceRequestGate.invalidate()
+  } else {
+    invalidatePerformanceRequests()
+  }
+  if (!quiet) contextLoading.value = true
+  let succeeded = false
   try {
     const windowScope = isManagementView.value ? 'admin' : 'self'
     const windowLoad = loadUsageStatsWindow({
       viewScope: windowScope
     })
-    await loadPerformanceBase()
+    const baseLoaded = await loadPerformanceBase({ quiet })
     if (contextSeq !== contextRequestSeq || !pageActive.value) return
+    if (!baseLoaded) {
+      void windowLoad.catch(() => undefined)
+      return
+    }
     await Promise.all([
       windowLoad,
-      overview.value ? loadAdditionalSeries(addedAccountIds.value) : Promise.resolve()
+      overview.value ? loadAdditionalSeries(addedAccountIds.value, { quiet }) : Promise.resolve()
     ])
+    succeeded = true
   } catch (error) {
     if (contextSeq !== contextRequestSeq || !pageActive.value) return
     console.error(error)
-    baseError.value = extractApiErrorMessage(error, '统计窗口加载失败')
-    seriesError.value = baseError.value
+    if (!quiet) {
+      baseError.value = extractApiErrorMessage(error, '统计窗口加载失败')
+      seriesError.value = baseError.value
+    }
   } finally {
-    if (contextSeq === contextRequestSeq) contextLoading.value = false
+    if (contextSeq === contextRequestSeq) {
+      contextLoading.value = false
+      if (succeeded) statsPageLifecycle.markLoaded()
+    }
   }
 }
 
@@ -326,24 +348,29 @@ function refreshPerformance() {
   void loadPerformanceContext()
 }
 
-async function loadPerformanceBase() {
+async function loadPerformanceBase(options: { quiet?: boolean } = {}): Promise<boolean> {
+  const quiet = options.quiet === true
   const request = currentPerformanceRequest('base')
   const token = performanceRequestGate.begin('base', request.signature)
-  baseLoading.value = true
-  baseError.value = ''
+  if (!quiet) {
+    baseLoading.value = true
+    baseError.value = ''
+  }
   try {
     const result = isManagementView.value
       ? await api.stats.aiPerformance(request.params)
       : await api.myStats.aiPerformance(request.params)
-    if (!performanceRequestGate.acceptsRange(token, currentPerformanceRequest('base').signature, result.range, request.params)) return
+    if (!performanceRequestGate.acceptsRange(token, currentPerformanceRequest('base').signature, result.range, request.params)) return false
     overview.value = result
     syncDateRangeFromResponse(result.range)
     pruneAccountState()
     observeAndRenderPerformanceCharts()
+    return true
   } catch (error) {
-    if (!performanceRequestGate.isCurrent(token, currentPerformanceRequest('base').signature)) return
+    if (!performanceRequestGate.isCurrent(token, currentPerformanceRequest('base').signature)) return false
     console.error(error)
-    baseError.value = extractApiErrorMessage(error, 'AI 性能基础数据加载失败')
+    if (!quiet) baseError.value = extractApiErrorMessage(error, 'AI 性能基础数据加载失败')
+    return false
   } finally {
     if (performanceRequestGate.isCurrent(token, currentPerformanceRequest('base').signature)) {
       baseLoading.value = false
@@ -352,14 +379,17 @@ async function loadPerformanceBase() {
   }
 }
 
-async function loadAdditionalSeries(candidateIds: string[]) {
+async function loadAdditionalSeries(candidateIds: string[], options: { quiet?: boolean } = {}) {
+  const quiet = options.quiet === true
   if (!overview.value) return
   const requestedIds = missingSeriesAccountIds(candidateIds)
   if (!requestedIds.length) return
   const request = currentPerformanceRequest('series', requestedIds)
   const token = performanceRequestGate.begin('series', request.signature)
-  seriesLoading.value = true
-  seriesError.value = ''
+  if (!quiet) {
+    seriesLoading.value = true
+    seriesError.value = ''
+  }
   try {
     const params = { ...request.params, accountIds: requestedIds }
     const result = isManagementView.value
@@ -371,7 +401,7 @@ async function loadAdditionalSeries(candidateIds: string[]) {
   } catch (error) {
     if (!performanceRequestGate.isCurrent(token, currentPerformanceRequest('series', requestedIds).signature)) return
     console.error(error)
-    seriesError.value = extractApiErrorMessage(error, '追加账户性能序列加载失败')
+    if (!quiet) seriesError.value = extractApiErrorMessage(error, '追加账户性能序列加载失败')
   } finally {
     if (performanceRequestGate.isCurrent(token, currentPerformanceRequest('series', requestedIds).signature)) {
       seriesLoading.value = false
@@ -700,6 +730,9 @@ function invalidatePerformanceRequests() {
 }
 
 function deactivatePerformanceRequests() {
+  if (contextLoading.value || baseLoading.value || seriesLoading.value) {
+    needsReloadAfterActivation = true
+  }
   contextRequestSeq += 1
   performanceRequestGate.deactivate()
   contextLoading.value = false
@@ -715,21 +748,47 @@ function dedupeById<T>(items: T[], idFor: (item: T) => string): T[] {
 
 onActivated(() => {
   performanceRequestGate.activate()
+  let reloaded = false
   const filters = incoming()
-  if (filters && (
-    filters.systemAccountId !== selectedSystemAccountId.value ||
-    filters.startDate !== formatDateKey(dateRange.value[0]) ||
-    filters.endDate !== formatDateKey(dateRange.value[1])
-  )) {
-    dateRange.value = parseDateRange(filters)
-    dateRangeExplicit.value = true
-    selectedSystemAccountId.value = filters.systemAccountId
-    selectedSystemAccount.value = filters.systemAccount
-    invalidateAccountOptions()
-    clearAccountState()
+  if (filters) {
+    const hasRange = Boolean(filters.startDate && filters.endDate)
+    const rangeChanged = hasRange && (
+      filters.startDate !== formatDateKey(dateRange.value[0])
+      || filters.endDate !== formatDateKey(dateRange.value[1])
+    )
+    const accountChanged = filters.systemAccountId !== selectedSystemAccountId.value
+    if (rangeChanged || accountChanged) {
+      if (hasRange) {
+        dateRange.value = parseDateRange({ startDate: filters.startDate!, endDate: filters.endDate! })
+        dateRangeExplicit.value = true
+      }
+      selectedSystemAccountId.value = filters.systemAccountId
+      selectedSystemAccount.value = filters.systemAccount
+      if (accountChanged) {
+        invalidateAccountOptions()
+        clearAccountState()
+      }
+      needsReloadAfterActivation = false
+      void loadPerformanceContext()
+      reloaded = true
+    }
+  }
+  // 首次加载或刷新被切页中断/失败后，返回时恢复一次；否则 KeepAlive 会
+  // 停在空态且 canRefresh 的旧数据门禁永远不会再触发加载。
+  if (!reloaded && !contextLoading.value && !baseLoading.value
+    && (needsReloadAfterActivation || !overview.value)) {
+    needsReloadAfterActivation = false
     void loadPerformanceContext()
   }
   void nextTick(setupChartObserver)
+})
+const statsPageLifecycle = useStatsPageLifecycle({
+  canRefresh: () => !contextLoading.value && !baseLoading.value,
+  refresh: () => loadPerformanceContext({ quiet: true }),
+  onLeaveWorkspace: () => {
+    clearAccountSearchTimer()
+    clearAccountState()
+  }
 })
 
 watch(selectedSystemAccount, (selection) => rememberPrincipalSelection(selection), { deep: true, immediate: true })

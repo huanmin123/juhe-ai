@@ -48,7 +48,7 @@ describe('统计工作区筛选传递', () => {
     navigation.history.replace.mockClear()
   })
 
-  it('进入账户健康并返回请求性能时保留选中的用户和日期', () => {
+  it('统计与监控主视图切换只传递用户，不传递日期', () => {
     const owner = effectScope()
     try {
       const overview = owner.run(() => {
@@ -56,18 +56,65 @@ describe('统计工作区筛选传递', () => {
         workspace.register(() => filters)
         return workspace
       })!
-      expect(overview.link('/my-ai-performance')).toBe('/my-ai-performance')
       overview.persist('recent7d')
-      const healthLocation = overview.link('/ai-health')
-      expect(healthLocation).toMatchObject({ path: '/ai-health', state: { statsSystemAccountId: 'user-1' } })
-      if (typeof healthLocation === 'string' || !healthLocation.state) throw new Error('缺少筛选状态')
-      navigation.history.state = healthLocation.state
-      navigation.route.path = '/ai-health'
-      const health = useStatsWorkspaceFilters()
-      const performanceLocation = health.link('/ai-performance')
-      expect(performanceLocation).toMatchObject({ path: '/ai-performance', state: healthLocation.state })
-      expect(health.incoming()).toEqual({ ...filters, overviewRangeMode: 'recent7d' })
-      expect(health.link('/stats')).toMatchObject({ state: { statsOverviewRangeMode: 'recent7d' } })
+      const performanceLocation = overview.link('/ai-performance')
+      expect(performanceLocation).toMatchObject({
+        path: '/ai-performance',
+        state: {
+          statsWorkspaceUser: 'admin-1',
+          statsWorkspaceScope: 'admin',
+          statsStartDate: null,
+          statsEndDate: null,
+          statsOverviewRangeMode: null,
+          statsSystemAccountId: 'user-1',
+          statsSystemAccountName: '用户一'
+        }
+      })
+      if (typeof performanceLocation === 'string' || !performanceLocation.state) throw new Error('缺少筛选状态')
+      navigation.history.state = performanceLocation.state
+      navigation.route.path = '/ai-performance'
+      const performance = useStatsWorkspaceFilters()
+      expect(performance.incoming()).toEqual({
+        systemAccountId: filters.systemAccountId,
+        systemAccount: filters.systemAccount
+      })
+      expect(performance.link('/ai-health')).toMatchObject({
+        path: '/ai-health',
+        state: { statsStartDate: null, statsEndDate: null, statsSystemAccountId: 'user-1' }
+      })
+      expect(performance.link('/my-ai-performance')).toBe('/my-ai-performance')
+    } finally {
+      owner.stop()
+    }
+  })
+
+  it('用量分析内部总览与按账户看切换沿用用户和日期', () => {
+    const owner = effectScope()
+    try {
+      const overview = owner.run(() => {
+        const workspace = useStatsWorkspaceFilters()
+        workspace.register(() => filters)
+        return workspace
+      })!
+      overview.persist('recent7d')
+      const destination = overview.link('/usage-stats', { carryRange: true })
+      expect(destination).toMatchObject({
+        path: '/usage-stats',
+        state: {
+          statsStartDate: filters.startDate,
+          statsEndDate: filters.endDate,
+          statsOverviewRangeMode: 'recent7d',
+          statsSystemAccountId: filters.systemAccountId,
+          statsSystemAccountName: filters.systemAccount.name
+        }
+      })
+      if (typeof destination === 'string' || !destination.state) throw new Error('缺少筛选状态')
+      navigation.history.state = destination.state
+      navigation.route.path = '/usage-stats'
+      expect(useStatsWorkspaceFilters().incoming()).toEqual({
+        ...filters,
+        overviewRangeMode: 'recent7d'
+      })
     } finally {
       owner.stop()
     }
@@ -87,7 +134,10 @@ describe('统计工作区筛选传递', () => {
     navigation.history.state = { ...state, statsWorkspaceScope: 'self' }
     expect(workspace.incoming()).toBeUndefined()
     navigation.history.state = { ...state, statsStartDate: '2026-02-31' }
-    expect(workspace.incoming()).toBeUndefined()
+    expect(workspace.incoming()).toEqual({
+      systemAccountId: filters.systemAccountId,
+      systemAccount: undefined
+    })
   })
 
   it('用户模式仅传递业务日期', () => {
@@ -107,6 +157,17 @@ describe('统计工作区筛选传递', () => {
       systemAccountId: 'all',
       systemAccount: undefined
     })
+  })
+
+  it('用户模式无日期时不产生工作区筛选', () => {
+    navigation.route.path = '/my-ai-performance'
+    navigation.route.meta.viewScope = 'self'
+    navigation.history.state = {
+      statsWorkspaceUser: authState.currentUser.value?.id,
+      statsWorkspaceScope: 'self',
+      statsSystemAccountId: 'all'
+    }
+    expect(useStatsWorkspaceFilters().incoming()).toBeUndefined()
   })
 
   it('将当前筛选写入 history entry 并保留路由状态', () => {
@@ -153,10 +214,15 @@ describe('统计工作区筛选传递', () => {
       })
       workspace.persist('recent7d')
       expect(workspace.incoming()?.overviewRangeMode).toBe('recent7d')
+      // 主视图切换不携带日期。
       const destination = workspace.link('/ai-performance')
-      expect(destination).toMatchObject({ state: { statsOverviewRangeMode: 'recent7d' } })
+      expect(destination).toMatchObject({
+        state: { statsStartDate: null, statsEndDate: null, statsOverviewRangeMode: null }
+      })
       current = { ...current, startDate: '2026-11-15' }
-      expect(workspace.link('/ai-performance')).toMatchObject({ state: { statsOverviewRangeMode: null } })
+      expect(workspace.link('/ai-performance')).toMatchObject({
+        state: { statsStartDate: null, statsEndDate: null, statsOverviewRangeMode: null }
+      })
       workspace.clear()
       expect(navigation.history.state).toMatchObject({ position: 2, statsWorkspaceUser: null, statsStartDate: null, statsEndDate: null, statsSystemAccountId: null })
       expect(workspace.incoming()).toBeUndefined()

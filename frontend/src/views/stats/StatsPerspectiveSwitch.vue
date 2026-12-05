@@ -41,7 +41,9 @@ function handleChange(next: string | number) {
     ? (isManagementView.value ? '/stats' : '/my-stats')
     : (isManagementView.value ? '/usage-stats' : '/my-usage-stats')
 
-  if (route.path !== target) void router.push(workspaceLink(target))
+  // 总览与按账户看属于用量分析内部的同一业务视图，切换时沿用日期；
+  // 统计与监控主视图之间不传日期，各视图独立保留自己的范围。
+  if (route.path !== target) void router.push(workspaceLink(target, { carryRange: true }))
 }
 </script>
 

@@ -29,12 +29,11 @@ var jobsScheduleIntervalSpecs = map[string]struct {
 	// （background-jobs.ts:97 + :453-458）。
 	OnlineFreshnessCap int
 }{
-	"usage-stats-aggregation":           {Min: 5, Max: 3600, OnlineFreshnessCap: 60},
-	"client-ip-stats-aggregation":       {Min: 5, Max: 3600},
-	"group-account-stats-refresh":       {Min: 5, Max: 3600},
-	"usage-hot-window-refresh":          {Min: 60, Max: 3600},
-	"account-api-key-cooldown-retest":   {Min: 1, Max: 3600},
-	"account-quality-refresh":           {Min: 60, Max: 3600},
+	"usage-stats-aggregation":         {Min: 5, Max: 3600, OnlineFreshnessCap: 60},
+	"client-ip-stats-aggregation":     {Min: 5, Max: 3600},
+	"group-account-stats-refresh":     {Min: 5, Max: 3600},
+	"account-api-key-cooldown-retest": {Min: 1, Max: 3600},
+	"account-quality-refresh":         {Min: 60, Max: 3600},
 }
 
 // wireScheduleSettings 打开调度间隔设置读模型并注册到装配体（PG 共享池）。

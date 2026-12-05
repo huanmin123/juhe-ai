@@ -40,7 +40,7 @@ type UseResponsivePagedListOptions<T, ExtraOptions extends Record<string, unknow
   ) => T[]
   mergeItems?: (currentItems: T[], nextItems: T[], options: ResponsivePagedListLoadOptions & ExtraOptions) => T[]
   onLoaded?: (result: ResponsivePagedListResult<T>, options: ResponsivePagedListLoadOptions & ExtraOptions) => void
-  onError?: (error: unknown) => void
+  onError?: (error: unknown, options: ResponsivePagedListLoadOptions & ExtraOptions) => void
   requestSignature?: (options: ResponsivePagedListLoadOptions & ExtraOptions, pagination: PaginationState) => unknown
 }
 
@@ -55,6 +55,7 @@ export function useResponsivePagedList<T, ExtraOptions extends Record<string, un
   let loadRequestId = 0
   let loadingRequestId = 0
   let mobileLoadingRequestId = 0
+  let mobileLoadingPreviousPage = 0
   let inflightLoadKey = ''
   let inflightLoadPromise: Promise<boolean> | undefined
   const pagination = reactive({
@@ -90,6 +91,12 @@ export function useResponsivePagedList<T, ExtraOptions extends Record<string, un
 
   function invalidatePendingLoads(): void {
     loadRequestId += 1
+    // loadMoreMobile 在请求前先把 current 加一；请求被作废时若只清状态不回
+    // 退页码，下一次加载会直接跳过被中断的那一页。
+    if (mobileLoadingMore.value && mobileLoadingPreviousPage > 0) {
+      pagination.current = mobileLoadingPreviousPage
+    }
+    mobileLoadingPreviousPage = 0
     mobileLoadingRequestId = 0
     mobileLoadingMore.value = false
     inflightLoadKey = ''
@@ -139,10 +146,61 @@ export function useResponsivePagedList<T, ExtraOptions extends Record<string, un
       return true
     } catch (error) {
       if (requestId !== loadRequestId || loadOptions.shouldApply?.() === false) return false
-      options.onError?.(error)
+      options.onError?.(error, loadOptions)
       return false
     } finally {
       if (!loadOptions.quiet && loadingRequestId === requestId) {
+        loading.value = false
+      }
+    }
+  }
+
+  // refreshLoadedPages 静默重取当前已加载的全部页并一次性合并，避免在移动端
+  // 已追加多页后只刷新当前页导致前页数据被替换、或跳页。只读快照传入
+  // fetchPage，不在循环中改写共享 pagination，避免并发 loadData 取到中间页。
+  async function refreshLoadedPages(loadOptions = {} as ResponsivePagedListLoadOptions & ExtraOptions): Promise<boolean> {
+    const targetPage = Math.max(1, pagination.current)
+    if (targetPage === 1) return loadData(loadOptions)
+    const quiet = loadOptions.quiet === true
+    const requestId = loadRequestId + 1
+    loadRequestId = requestId
+    if (!quiet) {
+      loading.value = true
+      loadingRequestId = requestId
+    }
+    let lastResult: ResponsivePagedListResult<T> | undefined
+    let lastNonEmptyPage = 1
+    let combined: T[] = []
+    try {
+      for (let pageNumber = 1; pageNumber <= targetPage; pageNumber++) {
+        const pageState = { current: pageNumber, pageSize: pagination.pageSize, total: pagination.total }
+        const result = await options.fetchPage({ ...loadOptions, append: false, quiet: true }, pageState)
+        if (requestId !== loadRequestId || result.superseded || loadOptions.shouldApply?.() === false) return false
+        lastResult = result
+        if (result.items.length > 0) lastNonEmptyPage = pageNumber
+        const transformedItems = options.transformItems?.(result.items, loadOptions, result, combined) ?? result.items
+        combined = pageNumber === 1
+          ? transformedItems
+          : options.mergeItems?.(combined, transformedItems, loadOptions) ?? [...combined, ...transformedItems]
+        if (result.items.length === 0 || result.hasMore === false) break
+      }
+      if (!lastResult || requestId !== loadRequestId) return false
+      pagination.pageSize = lastResult.pageSize
+      pagination.total = lastResult.total
+      hasMore.value = typeof lastResult.hasMore === 'boolean' ? lastResult.hasMore : combined.length < lastResult.total
+      currentPageCount.value = lastResult.currentPageCount ?? lastResult.items.length
+      items.value = combined
+      // 数据缩水时停在上一个仍有数据的页；不能用 combined.length/pageSize
+      // 推算，页大小与返回条数不保证整除（也兼容测试/接口的短页）。
+      pagination.current = Math.min(targetPage, Math.max(1, lastNonEmptyPage))
+      options.onLoaded?.(lastResult, loadOptions)
+      return true
+    } catch (error) {
+      if (requestId !== loadRequestId || loadOptions.shouldApply?.() === false) return false
+      options.onError?.(error, loadOptions)
+      return false
+    } finally {
+      if (!quiet && loadingRequestId === requestId) {
         loading.value = false
       }
     }
@@ -209,6 +267,7 @@ export function useResponsivePagedList<T, ExtraOptions extends Record<string, un
     const previousPage = pagination.current
     const requestId = loadRequestId + 1
     mobileLoadingRequestId = requestId
+    mobileLoadingPreviousPage = previousPage
     mobileLoadingMore.value = true
     pagination.current += 1
     try {
@@ -219,6 +278,7 @@ export function useResponsivePagedList<T, ExtraOptions extends Record<string, un
     } finally {
       if (mobileLoadingRequestId === requestId) {
         mobileLoadingMore.value = false
+        mobileLoadingPreviousPage = 0
       }
     }
   }
@@ -248,6 +308,7 @@ export function useResponsivePagedList<T, ExtraOptions extends Record<string, un
     tablePagination,
     handleTableChange,
     loadData,
+    refreshLoadedPages,
     loadMoreMobile,
     invalidatePendingLoads,
     removeItems,

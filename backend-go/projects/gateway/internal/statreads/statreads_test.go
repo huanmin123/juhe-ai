@@ -52,6 +52,43 @@ const pgTestSchema = `
 		duration_ms_sum BIGINT DEFAULT 0, duration_ms_count BIGINT DEFAULT 0, duration_ms_max BIGINT,
 		first_token_ms_sum BIGINT DEFAULT 0, first_token_ms_count BIGINT DEFAULT 0, first_token_ms_max BIGINT,
 		last_used_at TEXT, last_error_at TEXT, updated_at TEXT);
+	CREATE VIEW juhe_stats.usage_scope_daily_prefix AS
+		WITH scopes AS (
+			SELECT DISTINCT system_account_id, scope_type, scope_id
+			FROM juhe_stats.usage_stats_daily
+		), calendar AS (
+			SELECT scopes.system_account_id, scopes.scope_type, scopes.scope_id,
+				to_char(day, 'YYYY-MM-DD') AS stat_date
+			FROM scopes
+			CROSS JOIN generate_series('2020-01-01'::date, '2030-12-31'::date, interval '1 day') day
+		)
+		SELECT calendar.system_account_id, calendar.scope_type, calendar.scope_id, calendar.stat_date,
+			COALESCE(SUM(daily.request_count) OVER w, 0) AS request_count,
+			COALESCE(SUM(daily.input_tokens) OVER w, 0) AS input_tokens,
+			COALESCE(SUM(daily.output_tokens) OVER w, 0) AS output_tokens,
+			COALESCE(SUM(daily.cache_read_tokens) OVER w, 0) AS cache_read_tokens,
+			COALESCE(SUM(daily.cache_read_cost_usd) OVER w, 0) AS cache_read_cost_usd,
+			COALESCE(SUM(daily.cache_write_tokens) OVER w, 0) AS cache_write_tokens,
+			COALESCE(SUM(daily.cache_write_1h_tokens) OVER w, 0) AS cache_write_1h_tokens,
+			COALESCE(SUM(daily.cache_write_cost_usd) OVER w, 0) AS cache_write_cost_usd,
+			COALESCE(SUM(daily.thinking_tokens) OVER w, 0) AS thinking_tokens,
+			COALESCE(SUM(daily.input_image_tokens) OVER w, 0) AS input_image_tokens,
+			COALESCE(SUM(daily.output_image_tokens) OVER w, 0) AS output_image_tokens,
+			COALESCE(SUM(daily.input_audio_tokens) OVER w, 0) AS input_audio_tokens,
+			COALESCE(SUM(daily.output_audio_tokens) OVER w, 0) AS output_audio_tokens,
+			COALESCE(SUM(daily.tts_input_chars) OVER w, 0) AS tts_input_chars,
+			COALESCE(SUM(daily.audio_input_seconds) OVER w, 0) AS audio_input_seconds,
+			COALESCE(SUM(daily.output_video_seconds) OVER w, 0) AS output_video_seconds,
+			COALESCE(SUM(daily.total_cost_usd) OVER w, 0) AS total_cost_usd,
+			MAX(daily.last_used_at) OVER w AS last_used_at,
+			MAX(daily.updated_at) OVER w AS updated_at
+		FROM calendar
+		LEFT JOIN juhe_stats.usage_stats_daily daily
+			ON daily.system_account_id = calendar.system_account_id
+			AND daily.scope_type = calendar.scope_type
+			AND daily.scope_id = calendar.scope_id
+			AND daily.stat_date = calendar.stat_date
+		WINDOW w AS (PARTITION BY calendar.system_account_id, calendar.scope_type, calendar.scope_id ORDER BY calendar.stat_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW);
 	CREATE TABLE juhe_stats.usage_stats_hourly (
 		system_account_id TEXT, scope_type TEXT, scope_id TEXT, stat_hour TEXT,
 		request_count BIGINT DEFAULT 0, success_count BIGINT DEFAULT 0, error_count BIGINT DEFAULT 0,
@@ -186,6 +223,41 @@ const testSchema = `
 		duration_ms_sum REAL NOT NULL DEFAULT 0, duration_ms_count REAL NOT NULL DEFAULT 0,
 		first_token_ms_sum REAL NOT NULL DEFAULT 0, first_token_ms_count REAL NOT NULL DEFAULT 0,
 		last_used_at TEXT, PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date));
+	CREATE VIEW usage_scope_daily_prefix AS
+		WITH RECURSIVE scopes AS (
+			SELECT DISTINCT system_account_id, scope_type, scope_id FROM usage_stats_daily
+		), calendar(system_account_id, scope_type, scope_id, stat_date) AS (
+			SELECT system_account_id, scope_type, scope_id, '2020-01-01' FROM scopes
+			UNION ALL
+			SELECT system_account_id, scope_type, scope_id, date(stat_date, '+1 day')
+			FROM calendar WHERE stat_date < '2030-12-31'
+		)
+		SELECT calendar.system_account_id, calendar.scope_type, calendar.scope_id, calendar.stat_date,
+			COALESCE(SUM(daily.request_count) OVER w, 0) AS request_count,
+			COALESCE(SUM(daily.input_tokens) OVER w, 0) AS input_tokens,
+			COALESCE(SUM(daily.output_tokens) OVER w, 0) AS output_tokens,
+			COALESCE(SUM(daily.cache_read_tokens) OVER w, 0) AS cache_read_tokens,
+			COALESCE(SUM(daily.cache_read_cost_usd) OVER w, 0) AS cache_read_cost_usd,
+			COALESCE(SUM(daily.cache_write_tokens) OVER w, 0) AS cache_write_tokens,
+			COALESCE(SUM(daily.cache_write_1h_tokens) OVER w, 0) AS cache_write_1h_tokens,
+			COALESCE(SUM(daily.cache_write_cost_usd) OVER w, 0) AS cache_write_cost_usd,
+			COALESCE(SUM(daily.thinking_tokens) OVER w, 0) AS thinking_tokens,
+			COALESCE(SUM(daily.input_image_tokens) OVER w, 0) AS input_image_tokens,
+			COALESCE(SUM(daily.output_image_tokens) OVER w, 0) AS output_image_tokens,
+			COALESCE(SUM(daily.input_audio_tokens) OVER w, 0) AS input_audio_tokens,
+			COALESCE(SUM(daily.output_audio_tokens) OVER w, 0) AS output_audio_tokens,
+			COALESCE(SUM(daily.tts_input_chars) OVER w, 0) AS tts_input_chars,
+			COALESCE(SUM(daily.audio_input_seconds) OVER w, 0) AS audio_input_seconds,
+			COALESCE(SUM(daily.output_video_seconds) OVER w, 0) AS output_video_seconds,
+			COALESCE(SUM(daily.total_cost_usd) OVER w, 0) AS total_cost_usd,
+			MAX(daily.last_used_at) OVER w AS last_used_at
+		FROM calendar
+		LEFT JOIN usage_stats_daily daily
+			ON daily.system_account_id = calendar.system_account_id
+			AND daily.scope_type = calendar.scope_type
+			AND daily.scope_id = calendar.scope_id
+			AND daily.stat_date = calendar.stat_date
+		WINDOW w AS (PARTITION BY calendar.system_account_id, calendar.scope_type, calendar.scope_id ORDER BY calendar.stat_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW);
 	CREATE TABLE usage_overview_trend_windows (
 		system_account_id TEXT NOT NULL, window_key TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL,
 		bucket_key TEXT NOT NULL, request_count REAL NOT NULL DEFAULT 0, error_count REAL NOT NULL DEFAULT 0,
@@ -685,6 +757,38 @@ func TestAccountUsagePageAggregatesAndPaginates(t *testing.T) {
 	rangeUsage := top["rangeUsage"].(map[string]any)
 	if rangeUsage["requestCount"] != float64(30) || rangeUsage["totalCost"] != 3.5 || rangeUsage["totalTokens"] != float64(500) {
 		t.Fatalf("range usage wrong: %#v", rangeUsage)
+	}
+}
+
+// TestAccountUsagePageLastUsedUsesAnchorNotCalendarString 钉住统计时区边界：
+// 东八区统计日 2026-09-04 的首条记录 UTC 时间仍是 09-03。范围末前缀有值、
+// 范围前锚点无值时必须返回该时间；若按“UTC 字符串 > 本地日历日字符串”比较，
+// 09-03T16:30 < 09-04 会被误判为范围外。
+func TestAccountUsagePageLastUsedUsesAnchorNotCalendarString(t *testing.T) {
+	fixture := newFixture(t)
+	seed := []string{
+		`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, input_tokens, output_tokens, total_cost_usd, last_used_at)
+			VALUES ('global', 'account', 'acct-tz', '2026-09-04', 1, 10, 5, 0.1, '2026-09-03T16:30:00.000Z')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES ('acct-tz', '时区账户', 'sys-owner-1', 'openai', 'api_key', 'active')`,
+	}
+	for _, statement := range seed {
+		if _, err := fixture.db.Exec(statement); err != nil {
+			t.Fatalf("seed %v", err)
+		}
+	}
+	handler := fixture.deps.accountUsageHandler(false)
+	recorder := invoke(t, handler, http.MethodGet,
+		"/__aisys__/api/stats/account-usage?startDate=2026-09-04&endDate=2026-09-04&pageSize=10", adminAuth(""))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("account-usage not 200: %d %s", recorder.Code, recorder.Body.String())
+	}
+	rows := dataMap(t, decodeBody(t, recorder))["rows"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("account-usage rows wrong: %#v", rows)
+	}
+	rangeUsage := rows[0].(map[string]any)["rangeUsage"].(map[string]any)
+	if rangeUsage["requestCount"] != float64(1) || rangeUsage["lastUsedAt"] != "2026-09-03T16:30:00.000Z" {
+		t.Fatalf("范围 lastUsedAt 错误: %#v", rangeUsage)
 	}
 }
 

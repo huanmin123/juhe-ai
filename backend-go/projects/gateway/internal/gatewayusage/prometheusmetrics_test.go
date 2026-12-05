@@ -60,6 +60,22 @@ func TestClassifyHTTPMetricRouteGolden(t *testing.T) {
 	}
 }
 
+func TestHTTPMetricsStatReadDuration(t *testing.T) {
+	metrics := newPrometheusMetrics()
+	metrics.recordStatReadDuration("stats/account-usage", 0.15)
+	render := metrics.gatherText()
+	for _, want := range []string{
+		`juhe_ai_stats_read_duration_seconds_bucket{endpoint="stats/account-usage",service="juhe-ai",le="0.1"} 0`,
+		`juhe_ai_stats_read_duration_seconds_bucket{endpoint="stats/account-usage",service="juhe-ai",le="0.2"} 1`,
+		`juhe_ai_stats_read_duration_seconds_sum{endpoint="stats/account-usage",service="juhe-ai"} 0.15`,
+		`juhe_ai_stats_read_duration_seconds_count{endpoint="stats/account-usage",service="juhe-ai"} 1`,
+	} {
+		if !strings.Contains(render, want) {
+			t.Fatalf("render missing %q:\n%s", want, render)
+		}
+	}
+}
+
 func TestHTTPMetricsRequestLifecycle(t *testing.T) {
 	metrics := newPrometheusMetrics()
 	request := metrics.startRequest("/v1/chat/completions", "POST", 1_000)

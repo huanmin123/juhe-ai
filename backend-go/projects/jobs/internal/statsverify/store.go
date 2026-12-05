@@ -279,6 +279,8 @@ var postgresRequiredTables = []string{
 	"juhe_stats.group_account_stats",
 	"juhe_stats.usage_stats_daily",
 	"juhe_stats.usage_stats_hourly",
+	"juhe_stats.usage_scope_daily_prefix",
+	"juhe_stats.usage_scope_daily_prefix_dirty",
 	"juhe_business.system_settings",
 	"juhe_business.groups",
 	"juhe_business.group_accounts",

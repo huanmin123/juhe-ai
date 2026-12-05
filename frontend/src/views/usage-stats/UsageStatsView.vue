@@ -192,10 +192,12 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'UsageStatsView' })
+
 import { message } from '@/lib/antd'
 import { FilterOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import type { Dayjs } from 'dayjs'
-import { computed, onActivated, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onActivated, onDeactivated, reactive, ref, shallowRef, watch } from 'vue'
 
 import { api } from '@/api/client'
 import AccountManagePanel from '@/components/AccountManagePanel.vue'
@@ -207,6 +209,7 @@ import { useRemoteSystemAccountOptions } from '@/composables/useRemoteSystemAcco
 import { useResponsivePagedList, type ResponsivePagedListResult } from '@/composables/useResponsivePagedList'
 import { useScopedMenuView } from '@/composables/useScopedMenuView'
 import { useStatsWorkspaceFilters } from '@/views/stats/useStatsWorkspaceFilters'
+import { useStatsPageLifecycle } from '@/views/stats/useStatsPageLifecycle'
 import { useUsageStatsWindow } from '@/composables/useUsageStatsWindow'
 import { formatDateKey, formatDateLabel } from '@/shared/dateRange'
 import { rememberPrincipalSelection } from '@/shared/principalLabelCache'
@@ -252,6 +255,9 @@ const { isManagementView, scopedSystemAccountId } = useScopedMenuView()
 const { usageStatsWindowEndDate, usageStatsWindowMaxDays, loadUsageStatsWindow } = useUsageStatsWindow()
 const statsWorkspace = useStatsWorkspaceFilters()
 const incomingWorkspace = statsWorkspace.incoming()
+const incomingRange = incomingWorkspace?.startDate && incomingWorkspace.endDate
+  ? { startDate: incomingWorkspace.startDate, endDate: incomingWorkspace.endDate }
+  : undefined
 
 const overview = ref<AccountUsageStatsListResult>()
 const rangeSummary = ref<AccountUsageSummary>()
@@ -281,15 +287,16 @@ const {
 })
 const metricOptions = usageStatsMetricOptions
 const selectedMetric = ref<UsageTrendMetric>(initialUsageStatsMetric(initialPageState.metric))
-const dateRange = ref<[Dayjs, Dayjs]>(parseUsageStatsDateRange(incomingWorkspace
-  ? { startDate: incomingWorkspace.startDate, endDate: incomingWorkspace.endDate }
-  : initialPageState.range))
-const dateRangeExplicit = ref(Boolean(incomingWorkspace || initialPageState.range?.startDate || initialPageState.range?.endDate))
+const dateRange = ref<[Dayjs, Dayjs]>(parseUsageStatsDateRange(incomingRange ?? initialPageState.range))
+const dateRangeExplicit = ref(Boolean(incomingRange || initialPageState.range?.startDate || initialPageState.range?.endDate))
 const calendarRange = ref<[Dayjs | null, Dayjs | null]>([null, null])
 const addedTrendAccountIds = ref<string[]>([])
 let usageStatsResourceRequestSeq = 0
 let usageStatsTrendRequestSeq = 0
 let usageStatsSummaryRequestSeq = 0
+let needsReloadAfterActivation = false
+let trendLoading = false
+let needsTrendReloadAfterActivation = false
 const {
   items: accountUsageRows,
   loading,
@@ -297,7 +304,9 @@ const {
   mobileLoadingMore: accountUsageMobileLoadingMore,
   tablePagination,
   handleTableChange,
+  invalidatePendingLoads,
   loadData,
+  refreshLoadedPages,
   loadMoreMobile: loadMoreMobileRows,
   resetPagination: resetAccountUsagePagination
 } = useResponsivePagedList<AccountUsageStatsRow, { forceOptions?: boolean; forceCache?: boolean }>({
@@ -306,8 +315,9 @@ const {
     ? `已加载到第 ${formatInteger(range?.[1] ?? Math.max(0, total - 1))} 条账户消耗，还有更多`
     : `共 ${formatInteger(total)} 条账户消耗`,
   fetchPage: async (options, pageState): Promise<ResponsivePagedListResult<AccountUsageStatsRow>> => {
+    const quiet = options.quiet === true
     const resourceRequestSeq = ++usageStatsResourceRequestSeq
-    if (pageState.current === 1) {
+    if (pageState.current === 1 && !quiet) {
       rangeRowsLoaded.value = false
       usageStatsSummaryRequestSeq += 1
       usageStatsTrendRequestSeq += 1
@@ -332,7 +342,7 @@ const {
         syncDateRangeFromResponse(normalizedOverview.range)
         pruneLoadedTrendAccounts(normalizedOverview.rows)
         if (pageState.current === 1) {
-          void loadAccountUsageSummary(normalizedOverview.range, systemAccountId)
+          void loadAccountUsageSummary(normalizedOverview.range, systemAccountId, { quiet })
         }
       })(),
       loadUsageStatsWindow({
@@ -352,7 +362,7 @@ const {
       }
       throw new Error('账户用量统计接口未返回数据')
     }
-    void loadAccountUsageTrend(usageOverview, systemAccountId)
+    if (pageState.current === 1) void loadAccountUsageTrend(usageOverview, systemAccountId, { quiet })
     return accountUsagePageResult(usageOverview)
   },
   requestSignature: (_options, pageState) => {
@@ -365,16 +375,18 @@ const {
   mergeItems: (currentRows, nextRows) => dedupeRowsById([...currentRows, ...nextRows]),
   onLoaded: () => {
     rangeRowsLoaded.value = true
+    statsPageLifecycle.markLoaded()
     renderChart()
   },
-  onError: (error) => {
+  onError: (error, options) => {
+    const quiet = options.quiet === true
     console.error(error)
     if (rangeSummaryAwaitingList) {
       rangeSummaryAwaitingList = false
       rangeSummaryLoading.value = false
-      rangeSummaryError.value = '用量汇总未加载，请重试'
+      if (!quiet) rangeSummaryError.value = '用量汇总未加载，请重试'
     }
-    message.error('用量统计加载失败')
+    if (!quiet) message.error('用量统计加载失败')
     renderChart()
   }
 })
@@ -394,22 +406,67 @@ const { pageActive, requestRender: renderChart } = useEchartsPageLifecycle({
 
 onActivated(() => {
   const next = statsWorkspace.incoming()
-  if (!next) return
-  const nextRange = parseUsageStatsDateRange({ startDate: next.startDate, endDate: next.endDate })
-  const changed = displayRange.value[0] !== next.startDate
-    || displayRange.value[1] !== next.endDate
-    || filters.systemAccountId !== next.systemAccountId
-  if (!changed) return
-  Object.assign(filters, {
-    systemAccountId: next.systemAccountId,
-    systemAccount: next.systemAccount
-  })
-  dateRange.value = nextRange
-  dateRangeExplicit.value = true
-  calendarRange.value = [null, null]
-  clearTrendAccountState()
-  resetAccountUsagePagination()
-  void loadData()
+  if (next) {
+    const hasRange = Boolean(next.startDate && next.endDate)
+    const rangeChanged = hasRange && (
+      displayRange.value[0] !== next.startDate
+      || displayRange.value[1] !== next.endDate
+    )
+    const accountChanged = filters.systemAccountId !== next.systemAccountId
+    if (rangeChanged || accountChanged) {
+      if (accountChanged) {
+        Object.assign(filters, {
+          systemAccountId: next.systemAccountId,
+          systemAccount: next.systemAccount
+        })
+      }
+      if (hasRange) {
+        dateRange.value = parseUsageStatsDateRange({ startDate: next.startDate!, endDate: next.endDate! })
+        dateRangeExplicit.value = true
+        calendarRange.value = [null, null]
+      }
+      clearTrendAccountState()
+      resetAccountUsagePagination()
+      needsReloadAfterActivation = false
+      void loadData()
+      return
+    }
+  }
+  // KeepAlive 下首次加载/刷新可能在切页时被作废；返回时恢复一次，避免空页
+  // 因 canRefresh 的旧数据门禁永远不再加载。移动端已追加多页时必须按已加载
+  // 页重建列表，不能只拉当前页把前页数据替换掉。
+  if (needsReloadAfterActivation || !overview.value) {
+    needsReloadAfterActivation = false
+    void refreshLoadedPages()
+    return
+  }
+  if (needsTrendReloadAfterActivation && overview.value) {
+    needsTrendReloadAfterActivation = false
+    void loadAccountUsageTrend(
+      overview.value,
+      isManagementView.value ? scopedSystemAccountId(filters.systemAccountId) : undefined,
+      { quiet: true }
+    )
+  }
+})
+onDeactivated(() => {
+  if (loading.value || rangeSummaryLoading.value) needsReloadAfterActivation = true
+  if (trendLoading) needsTrendReloadAfterActivation = true
+  trendLoading = false
+  invalidatePendingLoads()
+  loading.value = false
+  usageStatsResourceRequestSeq += 1
+  usageStatsTrendRequestSeq += 1
+  usageStatsSummaryRequestSeq += 1
+  rangeSummaryLoading.value = false
+})
+const statsPageLifecycle = useStatsPageLifecycle({
+  canRefresh: () => !loading.value && !rangeSummaryLoading.value,
+  refresh: () => refreshLoadedPages({ quiet: true }),
+  onLeaveWorkspace: () => {
+    clearTrendAccountState()
+    renderChart()
+  }
 })
 const {
   accountOptionRows,
@@ -559,16 +616,24 @@ function normalizeAccountUsageListOverview(nextOverview: AccountUsageStatsListRe
   }
 }
 
-async function loadAccountUsageTrend(usageOverview: AccountUsageStatsListResult, systemAccountId?: string): Promise<void> {
+async function loadAccountUsageTrend(
+  usageOverview: AccountUsageStatsListResult,
+  systemAccountId?: string,
+  options: { quiet?: boolean } = {}
+): Promise<void> {
+  const quiet = options.quiet === true
   const requestSeq = ++usageStatsTrendRequestSeq
   const accountIds = [...new Set([
     ...addedTrendAccountIds.value,
     ...usageOverview.defaultTrendAccountIds
   ])].slice(0, maxTrendAccounts)
   if (!accountIds.length) {
+    needsTrendReloadAfterActivation = false
     renderChart()
     return
   }
+  trendLoading = true
+  needsTrendReloadAfterActivation = false
   try {
     const params = {
       systemAccountId,
@@ -584,16 +649,27 @@ async function loadAccountUsageTrend(usageOverview: AccountUsageStatsListResult,
   } catch (error) {
     if (requestSeq !== usageStatsTrendRequestSeq) return
     console.error(error)
-    message.error('账户趋势加载失败')
+    needsTrendReloadAfterActivation = true
+    if (!quiet) message.error('账户趋势加载失败')
+  } finally {
+    if (requestSeq === usageStatsTrendRequestSeq) trendLoading = false
   }
 }
 
-async function loadAccountUsageSummary(range: AccountUsageStatsListResult['range'], systemAccountId?: string): Promise<void> {
+async function loadAccountUsageSummary(
+  range: AccountUsageStatsListResult['range'],
+  systemAccountId?: string,
+  options: { quiet?: boolean } = {}
+): Promise<void> {
+  // 没有旧摘要时不能静默：首次仍要显示加载态和错误。
+  const quiet = options.quiet === true && Boolean(rangeSummary.value)
   const requestSeq = ++usageStatsSummaryRequestSeq
   rangeSummaryAwaitingList = false
-  rangeSummaryLoading.value = true
-  rangeSummaryError.value = ''
-  retryFailedRangeSummary = undefined
+  if (!quiet) {
+    rangeSummaryLoading.value = true
+    rangeSummaryError.value = ''
+    retryFailedRangeSummary = undefined
+  }
   try {
     const params = { systemAccountId, startDate: range.startDate, endDate: range.endDate }
     const result = isManagementView.value
@@ -601,14 +677,17 @@ async function loadAccountUsageSummary(range: AccountUsageStatsListResult['range
       : await api.myStats.accountUsageSummary(params)
     if (requestSeq !== usageStatsSummaryRequestSeq) return
     rangeSummary.value = result.summary
+    rangeSummaryError.value = ''
   } catch (error) {
     if (requestSeq !== usageStatsSummaryRequestSeq) return
     console.error(error)
-    rangeSummary.value = undefined
-    rangeSummaryError.value = '用量汇总加载失败，请重试'
-    retryFailedRangeSummary = () => void loadAccountUsageSummary(range, systemAccountId)
+    if (!quiet) {
+      rangeSummary.value = undefined
+      rangeSummaryError.value = '用量汇总加载失败，请重试'
+      retryFailedRangeSummary = () => void loadAccountUsageSummary(range, systemAccountId)
+    }
   } finally {
-    if (requestSeq === usageStatsSummaryRequestSeq) rangeSummaryLoading.value = false
+    if (requestSeq === usageStatsSummaryRequestSeq && !quiet) rangeSummaryLoading.value = false
   }
 }
 

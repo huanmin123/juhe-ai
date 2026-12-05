@@ -187,6 +187,24 @@ CREATE TABLE IF NOT EXISTS juhe_stats.usage_stats_hourly (
   updated_at text NOT NULL,
   PRIMARY KEY (system_account_id, scope_type, scope_id, stat_hour)
 );
+CREATE TABLE IF NOT EXISTS juhe_stats.usage_scope_daily_prefix (
+  system_account_id text NOT NULL,
+  scope_type text NOT NULL,
+  scope_id text NOT NULL,
+  stat_date text NOT NULL,
+  updated_at text NOT NULL,
+  PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date)
+);
+CREATE TABLE IF NOT EXISTS juhe_stats.usage_scope_daily_prefix_dirty (
+  system_account_id text NOT NULL,
+  scope_type text NOT NULL,
+  scope_id text NOT NULL,
+  min_changed_date text NOT NULL,
+  generation bigint NOT NULL DEFAULT 1,
+  first_dirty_at text NOT NULL,
+  updated_at text NOT NULL,
+  PRIMARY KEY (system_account_id, scope_type, scope_id)
+);
 CREATE TABLE IF NOT EXISTS juhe_business.system_settings (
   system_account_id text NOT NULL,
   key text NOT NULL,

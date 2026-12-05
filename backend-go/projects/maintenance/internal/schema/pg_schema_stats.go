@@ -2226,4 +2226,67 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_quota_crossing_trigger('
 		Source:     "authorization-usage-range-retirement",
 		SQL:        `DROP TABLE IF EXISTS juhe_stats.authorization_user_usage_range_windows`,
 	},
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-prefix",
+		SQL: `CREATE TABLE IF NOT EXISTS usage_scope_daily_prefix (
+      system_account_id text NOT NULL,
+      scope_type text NOT NULL,
+      scope_id text NOT NULL,
+      stat_date text NOT NULL,
+      request_count bigint NOT NULL DEFAULT 0,
+      input_tokens bigint NOT NULL DEFAULT 0,
+      output_tokens bigint NOT NULL DEFAULT 0,
+      cache_read_tokens bigint NOT NULL DEFAULT 0,
+      cache_read_cost_usd double precision NOT NULL DEFAULT 0,
+      cache_write_tokens bigint NOT NULL DEFAULT 0,
+      cache_write_1h_tokens bigint NOT NULL DEFAULT 0,
+      cache_write_cost_usd double precision NOT NULL DEFAULT 0,
+      thinking_tokens bigint NOT NULL DEFAULT 0,
+      input_image_tokens bigint NOT NULL DEFAULT 0,
+      output_image_tokens bigint NOT NULL DEFAULT 0,
+      input_audio_tokens bigint NOT NULL DEFAULT 0,
+      output_audio_tokens bigint NOT NULL DEFAULT 0,
+      tts_input_chars bigint NOT NULL DEFAULT 0,
+      audio_input_seconds double precision NOT NULL DEFAULT 0,
+      output_video_seconds double precision NOT NULL DEFAULT 0,
+      total_cost_usd double precision NOT NULL DEFAULT 0,
+      last_used_at text,
+      updated_at text NOT NULL,
+      PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date)
+    )`,
+	},
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-prefix",
+		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_scope_daily_prefix_end ON usage_scope_daily_prefix(system_account_id, scope_type, stat_date, scope_id)`,
+	},
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-prefix",
+		// 60s 刷新任务的 carry-forward/prune 按 stat_date 跨全部 scope 过滤，
+		// PK 以 system_account_id 开头无法服务这两个扫描。
+		SQL: `CREATE INDEX IF NOT EXISTS idx_usage_scope_daily_prefix_date ON usage_scope_daily_prefix(stat_date)`,
+	},
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-prefix",
+		SQL: `CREATE TABLE IF NOT EXISTS usage_scope_daily_prefix_dirty (
+      system_account_id text NOT NULL,
+      scope_type text NOT NULL,
+      scope_id text NOT NULL,
+      min_changed_date text NOT NULL,
+      generation bigint NOT NULL DEFAULT 1,
+      first_dirty_at text NOT NULL,
+      updated_at text NOT NULL,
+      PRIMARY KEY (system_account_id, scope_type, scope_id)
+    )`,
+	},
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-prefix",
+		// ClaimDirty 每轮按 min_changed_date 取最早脏 scope；停机或重建后
+		// 脏表可能积累到全部 scope，顺序扫描加排序会随积压线性放大。
+		SQL: `CREATE INDEX IF NOT EXISTS idx_usage_scope_daily_prefix_dirty_changed ON usage_scope_daily_prefix_dirty(min_changed_date, system_account_id, scope_type, scope_id)`,
+	},
 }

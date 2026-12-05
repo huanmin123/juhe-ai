@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
 )
 
 // usage-stats.repository.ts subtractPostgresUsageStatsRows 及其 subtract 家族的
@@ -1025,9 +1026,16 @@ func (s *RecordCleanupStore) markPostgresDerivedWindowDirtyScopes(ctx context.Co
 	}
 	overviewScopes := orderedEntryMap[string, *overviewScope]{}
 	aiPerformanceScopes := orderedEntryMap[string, *aiScope]{}
+	prefixScopes := orderedEntryMap[postgresStatsEntryKey, string]{}
 	for _, entry := range entries {
 		if entry.bucket.TableName != "usage_stats_daily" {
 			continue
+		}
+		if statsprefix.IsScopeType(entry.scopeType) {
+			key := postgresStatsEntryKey{entry.systemAccountID, entry.scopeType, entry.scopeID}
+			if existing, ok := prefixScopes.get(key); !ok || entry.timeValue < existing {
+				prefixScopes.set(key, entry.timeValue)
+			}
 		}
 		if existing, ok := overviewScopes.get(entry.systemAccountID); ok && entry.scopeType == "system_account" {
 			existing.scopeID = entry.scopeID
@@ -1083,6 +1091,21 @@ func (s *RecordCleanupStore) markPostgresDerivedWindowDirtyScopes(ctx context.Co
         generation = ai_performance_summary_dirty_system_accounts.generation + 1,
         updated_at = EXCLUDED.updated_at
     `), scope.systemAccountID, scope.minDate, scope.maxDate, 1, updatedAt, updatedAt); err != nil {
+			return err
+		}
+	}
+
+	for _, key := range prefixScopes.keys {
+		minDate := prefixScopes.values[key]
+		if _, err := tx.ExecContext(ctx, s.Stats.Bind(`
+      INSERT INTO juhe_stats.usage_scope_daily_prefix_dirty (
+        system_account_id, scope_type, scope_id, min_changed_date, generation, first_dirty_at, updated_at
+      ) VALUES (?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(system_account_id, scope_type, scope_id) DO UPDATE SET
+        min_changed_date = LEAST(usage_scope_daily_prefix_dirty.min_changed_date, EXCLUDED.min_changed_date),
+        generation = usage_scope_daily_prefix_dirty.generation + 1,
+        updated_at = EXCLUDED.updated_at
+    `), key.systemAccountID, key.scopeType, key.scopeID, minDate, updatedAt, updatedAt); err != nil {
 			return err
 		}
 	}

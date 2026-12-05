@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const viewSource = readFileSync(fileURLToPath(new URL('../../views/usage-stats/UsageStatsView.vue', import.meta.url)), 'utf8')
+const routerSource = readFileSync(fileURLToPath(new URL('../../router/index.ts', import.meta.url)), 'utf8')
 const accountOptionsSource = readFileSync(fileURLToPath(new URL('../../views/usage-stats/useUsageStatsAccountOptions.ts', import.meta.url)), 'utf8')
 const statsApiSource = readFileSync(fileURLToPath(new URL('../../api/domains/stats.ts', import.meta.url)), 'utf8')
 const pageConfigSource = readFileSync(fileURLToPath(new URL('../../views/usage-stats/usageStatsPageConfig.ts', import.meta.url)), 'utf8')
@@ -36,6 +37,19 @@ for (const [name, source] of [['选择账户', addHandler], ['移除账户', rem
   assert.doesNotMatch(source, /loadAccountOptions|api\.(?:accounts|myAccounts)\.options/, `${name}后不得重新请求账户候选`)
   assert.match(source, /loadData\(\{ quiet: true \}\)/, `${name}后仍应按需刷新趋势数据`)
 }
+
+for (const path of ['/usage-stats', '/my-usage-stats']) {
+  const start = routerSource.indexOf(`path: '${path}'`)
+  const definition = routerSource.slice(start, routerSource.indexOf('\n  },', start))
+  assert.match(definition, /keepAlive: true/, `${path} 必须保留账户用量页实例和本页日期`)
+  assert.match(definition, /keepAliveName: 'UsageStatsView'/, `${path} 必须登记 KeepAlive include 的组件名`)
+}
+assert.match(viewSource, /defineOptions\(\{ name: 'UsageStatsView' \}\)/, 'UsageStatsView 必须显式声明与 keepAliveName 一致的组件名')
+assert.match(viewSource, /useStatsPageLifecycle\(\{[\s\S]*canRefresh: \(\) => !loading\.value && !rangeSummaryLoading\.value[\s\S]*refreshLoadedPages\(\{ quiet: true \}\)/, '账户用量重新激活超过 60s 必须按已加载页静默重建，不能只刷新当前页丢前页')
+assert.match(viewSource, /onLeaveWorkspace: \(\) => \{[\s\S]*clearTrendAccountState\(\)[\s\S]*renderChart\(\)/, '离开统计工作区必须清除临时趋势账户')
+assert.match(viewSource, /onDeactivated\(\(\) => \{[\s\S]*needsReloadAfterActivation = true[\s\S]*invalidatePendingLoads\(\)/, '账户用量失活必须作废在途请求并记录返回后恢复加载')
+assert.match(viewSource, /if \(trendLoading\) needsTrendReloadAfterActivation = true/, '趋势请求在途时失活，重新激活必须补拉')
+assert.match(viewSource, /needsTrendReloadAfterActivation && overview\.value[\s\S]*loadAccountUsageTrend/, '趋势补拉必须复用当前列表范围')
 
 console.log('账户用量渐进加载回归通过：首载不取候选，展开只取账户候选，选择和移除不重复加载下拉')
 

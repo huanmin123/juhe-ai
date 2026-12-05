@@ -131,10 +131,12 @@ var cleanupAggregateResetTables = []string{
 	"usage_model_rank_windows", "usage_error_rank_windows",
 	"ai_performance_summary_windows",
 	"usage_quota_hourly_windows", "usage_scope_range_windows",
+	"usage_scope_daily_prefix",
 	"group_account_stats",
 	// 队列与账本：脏队列由域重写；扣减账指向的桶已被重置，残留会让 jobs
 	// 清理重试扣减新桶。
 	"usage_overview_dirty_scopes", "ai_performance_summary_dirty_system_accounts", "usage_quota_hourly_window_dirty_scopes",
+	"usage_scope_daily_prefix_dirty",
 	"usage_record_cleanup_deductions",
 	// 游标必须与桶一并清零：只清桶不清游标会让聚合器从旧游标继续，重置前已
 	// 消费的明细不会回填；只清游标不清桶则会把全部明细重复累加一遍。

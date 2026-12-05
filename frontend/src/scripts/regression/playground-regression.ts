@@ -67,8 +67,27 @@ const viewSources = Object.fromEntries(playgroundRoutes.map(([path]) => [
   path,
   readFileSync(new URL(`../../views/playground/${viewFileByPath[path]}`, import.meta.url), 'utf8')
 ]))
+const keepAliveNameByPath: Record<(typeof playgroundRoutes)[number][0], string> = {
+  '/playground/chat': 'PlaygroundChatView',
+  '/playground/images': 'PlaygroundImageView',
+  '/playground/videos': 'PlaygroundVideoView',
+  '/playground/speech': 'PlaygroundSpeechView',
+  '/playground/embeddings': 'PlaygroundEmbeddingsView',
+  '/playground/rerank': 'PlaygroundRerankView'
+}
 
 for (const [path, source] of Object.entries(viewSources)) {
+  const keepAliveName = keepAliveNameByPath[path as keyof typeof keepAliveNameByPath]
+  assert.match(
+    routerSource,
+    new RegExp(`path: '${path}'[\\s\\S]{0,500}keepAliveName: '${keepAliveName}'`),
+    `演练场路由 ${path} 必须声明 keepAliveName，否则会被 AppLayout 的 include 静默排除`
+  )
+  assert.match(
+    source,
+    new RegExp(`defineOptions\\(\\{ name: '${keepAliveName}' \\}\\)`),
+    `演练场页 ${path} 的组件 name 必须与路由 keepAliveName 一致`
+  )
   if (path !== '/playground/videos') {
     assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/i, `演练场页 ${path} 不得出现任何本地持久化引用`)
   }

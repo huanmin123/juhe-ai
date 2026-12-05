@@ -170,7 +170,14 @@ const ArchitectureVersion = "go-projects-v1"
 // to a generic relay identity and satisfy the accounts.vendor_code FK.
 // No table shape changes: the step is a pure seed (Satisfied = row present and
 // enabled, Apply = upsert by code), additive and online-safe.
-const SchemaRevision int64 = 42
+// Revision 43 is the usage scope daily prefix batch (2026-12-05 统计前缀读面
+// 与前端保活治理): juhe_stats gains usage_scope_daily_prefix,
+// usage_scope_daily_prefix_dirty, the end-date lookup index and the stat_date
+// maintenance index, plus the `backfill-usage-scope-prefix` deployment step.
+// This is pure additive DDL with no schema_migrations step (the revision is
+// occupied as a DDL-only number like revisions 14/15/16), so EnsureAdditive
+// creates the tables when dbRevision < 43.
+const SchemaRevision int64 = 43
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

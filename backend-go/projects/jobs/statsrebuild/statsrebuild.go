@@ -58,6 +58,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/sqldialect"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
 )
 
 // bind 复用平台方言改写（statsagg.Dialect.bind 的共享实现，导出面不可引用
@@ -123,6 +124,9 @@ var rebuildClearedStatsTables = []string{
 	"usage_model_rank_windows",
 	"usage_error_rank_windows",
 	"usage_scope_range_windows",
+	// 滚动累计前缀（statsprefix；重放排干后由本包回填）
+	"usage_scope_daily_prefix",
+	"usage_scope_daily_prefix_dirty",
 	// 配额小时窗结果（stages_quota.go；离线不重刷，恢复在线后补建，见包注释）
 	"usage_quota_hourly_windows",
 }
@@ -141,6 +145,8 @@ var rebuildResetJobStateNames = []string{
 // completionClearedDirtyTables 在窗口阶段全量重建完成后清空的脏队列
 // （离线重建已在同一执行内按当前口径全量重建窗口，标记失去语义；在线
 // 消费方是窗口刷新 job 的同日增量轮，见 BUG-0327；保留只会误导排障）。
+// 前缀脏表不在此列：Backfill 已按「今日及以前且无未来日桶」清理，残留行
+// 是未来/混合日期标记，清空会让未来日桶永久失去并入触发。
 var completionClearedDirtyTables = []string{
 	"usage_overview_dirty_scopes",
 	"ai_performance_summary_dirty_system_accounts",
@@ -400,10 +406,27 @@ func Rebuild(ctx context.Context, options Options) (Result, error) {
 		if err != nil {
 			return Result{}, fmt.Errorf("统计窗口阶段刷新失败: %w", err)
 		}
-		result.WindowStages = make([]WindowStageRun, 0, len(windowResult.Stages))
+		result.WindowStages = make([]WindowStageRun, 0, len(windowResult.Stages)+1)
 		for _, stage := range windowResult.Stages {
 			result.WindowStages = append(result.WindowStages, WindowStageRun{Name: stage.Name, DurationMs: stage.DurationMs})
 		}
+		// 前缀不参与 RunStages（其增量源是专用脏表，不适用 watermark skip），
+		// 在统计桶与窗口重建完成后从日桶全量回填。
+		prefixStarted := time.Now()
+		timezone, err := clock.StatsTimezone(ctx)
+		if err != nil {
+			return Result{}, fmt.Errorf("解析统计时区失败: %w", err)
+		}
+		updatedAt := statsagg.FormatRFC3339Millis(nowFunc(options.Now))
+		timeKeys, err := statsagg.UsageStatsTimeKeysFor(updatedAt, timezone)
+		if err != nil {
+			return Result{}, fmt.Errorf("解析重建日期失败: %w", err)
+		}
+		prefixStore := statsprefix.NewStore(options.DB)
+		if _, err := prefixStore.Backfill(ctx, timeKeys.StatDate, updatedAt); err != nil {
+			return Result{}, fmt.Errorf("统计前缀回填失败: %w", err)
+		}
+		result.WindowStages = append(result.WindowStages, WindowStageRun{Name: "usage_scope_daily_prefix", DurationMs: time.Since(prefixStarted).Milliseconds()})
 		if err := clearCompletionDirtyQueues(ctx, options.DB, dialect); err != nil {
 			return Result{}, fmt.Errorf("清理已完成窗口脏队列失败: %w", err)
 		}

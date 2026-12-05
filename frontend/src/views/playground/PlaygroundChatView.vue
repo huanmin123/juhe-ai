@@ -144,6 +144,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'PlaygroundChatView' })
+
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ArrowUpOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { message } from '@/lib/antd'

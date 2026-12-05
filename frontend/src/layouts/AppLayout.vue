@@ -65,11 +65,10 @@
           :view-scope="statsWorkspaceScope"
         />
         <div class="route-view-host" :class="{ 'route-view-host-hidden': routeSwitching }">
-          <router-view v-slot="{ Component, route: viewRoute }">
-            <KeepAlive v-if="viewRoute.meta.keepAlive === true" :max="keepAliveMax">
-              <component :is="Component" :key="viewRoute.path" />
+          <router-view v-slot="{ Component }">
+            <KeepAlive :include="keepAliveComponentNames" :max="keepAliveMax">
+              <component :is="Component" :key="route.path" />
             </KeepAlive>
-            <component :is="Component" v-else :key="viewRoute.path" />
           </router-view>
         </div>
       </a-layout-content>
@@ -130,6 +129,7 @@ import AppHeader from './AppHeader.vue'
 import AppSidebar from './AppSidebar.vue'
 import FeatureManagementDrawer from './FeatureManagementDrawer.vue'
 import StatsWorkspaceNav from '@/views/stats/StatsWorkspaceNav.vue'
+import { runStatsWorkspaceLeaveHandlers } from '@/views/stats/useStatsPageLifecycle'
 
 const router = useRouter()
 const route = useRoute()
@@ -137,6 +137,14 @@ const isMobile = ref(false)
 const sidebarOpen = ref(false)
 const sidebarCollapsed = ref(false)
 const keepAliveMax = 48
+// 始终渲染同一个 KeepAlive 容器，避免条件分支在统计视图切换时销毁缓存；
+// include 只包含显式声明 keepAliveName 的统计页与演练场页，其余页面切走即
+// 卸载，保持管理页默认不保活。
+const keepAliveComponentNames = Array.from(new Set(
+  router.getRoutes()
+    .filter((record) => record.meta.keepAlive === true && typeof record.meta.keepAliveName === 'string')
+    .map((record) => record.meta.keepAliveName as string)
+))
 const announcementModalOpen = ref(false)
 const announcementsLoading = ref(false)
 const announcements = ref<PublishedAnnouncementListItem[]>([])
@@ -638,6 +646,15 @@ watch(
     }
   },
   { immediate: true }
+)
+
+// 统计工作区可能同时缓存多个页面；离开工作区时统一清理所有缓存页的临时
+// 状态（追加账户、显隐、临时趋势账户、详情抽屉），工作区内切换不清理。
+watch(
+  () => Boolean(route.meta.statsWorkspace),
+  (active, previous) => {
+    if (previous && !active) runStatsWorkspaceLeaveHandlers()
+  }
 )
 
 watch(

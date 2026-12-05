@@ -2,8 +2,8 @@
 // getResourceAuthorizationUsageAsync read chain
 // (resource-authorization-usage.repository.ts) — the scope-filtered grant
 // summary plus the range usage, the per-member usageBySystemAccount page and
-// the authorization_team_usage_summary_daily / usage_scope_range_windows
-// lookups with the account instance fallback.
+// the authorization_team_usage_summary_daily lookup with the account instance
+// fallback. Range usage reads the rolling usage_scope_daily_prefix.
 package authz
 
 import (
@@ -11,6 +11,8 @@ import (
 	"database/sql"
 	"sort"
 	"strings"
+
+	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
 )
 
 // UsageSummary mirrors AccountUsageSummary (domain/types.ts:487-502).
@@ -172,8 +174,9 @@ func usageStatsSystemAccountID(resourceType, ownerID, granteeID string) string {
 }
 
 // usageScopeRangeSummaries mirrors loadUsageRangeSummariesForScopeRequests
-// (usage-summary-loaders.ts:203-268): one chunked read over
-// usage_scope_range_windows keyed by scope_id.
+// (usage-summary-loaders.ts:203-268): one chunked read over the rolling
+// usage_scope_daily_prefix, computing P(end)-P(start-1) per scope. last_used_at
+// uses the prefix's cumulative MAX and is returned only when it falls in range.
 func (s *Store) usageScopeRangeSummaries(ctx context.Context, requests []usageScopeRequest, scopeType string, rng UsageStatsRange) (map[string]UsageSummary, error) {
 	result := map[string]UsageSummary{}
 	bySystemAccount := map[string][]usageScopeRequest{}
@@ -182,6 +185,10 @@ func (s *Store) usageScopeRangeSummaries(ctx context.Context, requests []usageSc
 			continue
 		}
 		bySystemAccount[request.systemAccountID] = append(bySystemAccount[request.systemAccountID], request)
+	}
+	anchorDate, err := statsprefix.PreviousDate(rng.StartDate)
+	if err != nil {
+		return nil, err
 	}
 	for systemAccountID, systemRequests := range bySystemAccount {
 		scopeIDs := uniqueStrings(mapScopeIDs(systemRequests))
@@ -192,15 +199,32 @@ func (s *Store) usageScopeRangeSummaries(ctx context.Context, requests []usageSc
 			}
 			chunk := scopeIDs[start:end]
 			placeholders := strings.TrimRight(strings.Repeat("?, ", len(chunk)), ", ")
-			query := `SELECT scope_id, request_count, input_tokens, output_tokens,
-				cache_read_tokens, cache_read_cost_usd, cache_write_tokens, cache_write_1h_tokens,
-				cache_write_cost_usd, thinking_tokens, input_image_tokens, output_image_tokens,
-				total_cost_usd, last_used_at
-				FROM ` + s.statsTable("usage_scope_range_windows") + `
-				WHERE system_account_id = ? AND scope_type = ?
-					AND start_date = ? AND end_date = ?
-					AND scope_id IN (` + placeholders + `)`
-			args := []any{systemAccountID, scopeType, rng.StartDate, rng.EndDate}
+			query := `SELECT prefix_row.scope_id,
+				prefix_row.request_count - anchor.request_count,
+				prefix_row.input_tokens - anchor.input_tokens,
+				prefix_row.output_tokens - anchor.output_tokens,
+				prefix_row.cache_read_tokens - anchor.cache_read_tokens,
+				prefix_row.cache_read_cost_usd - anchor.cache_read_cost_usd,
+				prefix_row.cache_write_tokens - anchor.cache_write_tokens,
+				prefix_row.cache_write_1h_tokens - anchor.cache_write_1h_tokens,
+				prefix_row.cache_write_cost_usd - anchor.cache_write_cost_usd,
+				prefix_row.thinking_tokens - anchor.thinking_tokens,
+				prefix_row.input_image_tokens - anchor.input_image_tokens,
+				prefix_row.output_image_tokens - anchor.output_image_tokens,
+				prefix_row.total_cost_usd - anchor.total_cost_usd,
+				CASE WHEN prefix_row.last_used_at IS NOT NULL
+					AND (anchor.last_used_at IS NULL OR prefix_row.last_used_at > anchor.last_used_at)
+					THEN prefix_row.last_used_at ELSE NULL END
+				FROM ` + s.statsTable("usage_scope_daily_prefix") + ` prefix_row
+				INNER JOIN ` + s.statsTable("usage_scope_daily_prefix") + ` anchor
+					ON anchor.system_account_id = prefix_row.system_account_id
+					AND anchor.scope_type = prefix_row.scope_type
+					AND anchor.scope_id = prefix_row.scope_id
+					AND anchor.stat_date = ?
+				WHERE prefix_row.system_account_id = ? AND prefix_row.scope_type = ?
+					AND prefix_row.stat_date = ?
+					AND prefix_row.scope_id IN (` + placeholders + `)`
+			args := []any{anchorDate, systemAccountID, scopeType, rng.EndDate}
 			args = append(args, toStrings(chunk)...)
 			rows, err := s.statsQueryDB().QueryContext(ctx, s.bind(query), args...)
 			if err != nil {

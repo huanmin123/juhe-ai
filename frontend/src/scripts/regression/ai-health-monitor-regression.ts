@@ -58,13 +58,22 @@ assert.match(viewSource, /if \(point\.status === 'unknown'\) return/, '无记录
 assert.match(viewSource, /document\.visibilityState === 'visible'/, '隐藏页面不得发起健康列表加载')
 const initialVisibleLoadSource = viewSource.slice(viewSource.indexOf('function loadInitialVisiblePage'), viewSource.indexOf('onMounted(() =>'))
 assert.match(initialVisibleLoadSource, /initialVisibleLoadStarted\s*\|\|\s*initialVisibleLoadCompleted\s*\|\|\s*accounts\.value\.length > 0/, '首次可见加载必须以开始、完成和已有数据作为一次性门禁')
-assert.match(initialVisibleLoadSource, /initialVisibleLoadStarted = true[\s\S]*const generation = initialVisibleLoadGeneration[\s\S]*void loadData\(\)\.finally/, '首次可见加载必须以请求代次守护一次性初始化')
+assert.match(initialVisibleLoadSource, /initialVisibleLoadStarted = true[\s\S]*const generation = initialVisibleLoadGeneration[\s\S]*void loadData\(\)\.then\(\(loaded\) =>/, '首次可见加载必须以请求代次守护一次性初始化，且失败不标记完成')
 assert.match(initialVisibleLoadSource, /generation !== initialVisibleLoadGeneration\) return[\s\S]*initialVisibleLoadCompleted = true/, '仅当前且仍可见的首次请求才能完成初始化门禁')
 assert.doesNotMatch(viewSource, /setInterval|setTimeout/, '健康监控页面不得建立无需求的定时轮询')
 assert.match(viewSource, /onDeactivated\(\(\) => \{[\s\S]*requestCoordinator\.cancelList\(\)[\s\S]*invalidatePendingLoads\(\)/, 'KeepAlive 失活必须取消健康列表并使旧响应失效')
 const activatedSource = viewSource.match(/onActivated\(\(\) => \{[\s\S]*?\n\}\)/)?.[0] ?? ''
 assert.match(activatedSource, /pageActive = true[\s\S]*loadInitialVisiblePage\(\)/, 'KeepAlive 重新激活必须恢复页面状态并仅检查首次可见初始化')
 assert.doesNotMatch(activatedSource, /\bloadData\s*\(/, 'KeepAlive 重新激活不得直接常规刷新列表')
+for (const path of ['/ai-health', '/my-ai-health']) {
+  const start = routerSource.indexOf(`path: '${path}'`)
+  const definition = routerSource.slice(start, routerSource.indexOf('\n  },', start))
+  assert.match(definition, /keepAlive: true/, `${path} 必须保留健康监控页实例和筛选`)
+  assert.match(definition, /keepAliveName: 'AiHealthView'/, `${path} 必须登记 KeepAlive include 的组件名`)
+}
+assert.match(viewSource, /defineOptions\(\{ name: 'AiHealthView' \}\)/, 'AiHealthView 必须显式声明与 keepAliveName 一致的组件名')
+assert.match(viewSource, /useStatsPageLifecycle\(\{[\s\S]*canRefresh: \(\) => !loading\.value[\s\S]*loadData\(\{ quiet: true \}\)/, '健康监控重新激活超过 60s 必须静默刷新，且无数据时允许重试')
+assert.match(viewSource, /onLeaveWorkspace: \(\) => \{[\s\S]*closeDetail\(\)/, '离开统计工作区必须关闭账户检查详情')
 assert.match(viewSource, /watch\(\(\) => authState\.revision\.value[\s\S]*accounts\.value = \[\][\s\S]*pagination\.current = 1/, '身份变化必须清空旧健康数据并重置分页')
 assert.doesNotMatch(viewSource.match(/watch\(\(\) => authState\.revision\.value[\s\S]*?\n\}\)/)?.[0] ?? '', /\bloadData\s*\(/, '身份变化不得自动加载健康数据')
 assert.doesNotMatch(aiHealthReadSource, /\busage_records\b/i, '页面查询不得扫描使用记录明细')

@@ -27,6 +27,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaymedia"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/groups"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/helpweb"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/inval"
@@ -824,6 +825,9 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 		// D3（存储形态收口）：RuntimeMode 判据收敛——standalone 不再是合法值，
 		// 恒传 performance（PG+Redis 唯一形态的既有取值）。
 		RuntimeMode: "performance",
+		ObserveDuration: func(endpoint string, duration time.Duration) {
+			gatewayusage.RecordStatReadDuration(endpoint, duration.Seconds())
+		},
 	}).Mount(kern)
 	// M2 媒体任务管理面（媒体设计 §8.2 只读列表）：GET /__aisys__/api/media-jobs，
 	// 权限沿使用记录列表（requireAdmin）；与 /v1 任务面同源业务库（repo 只读

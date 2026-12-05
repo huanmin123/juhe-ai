@@ -88,8 +88,12 @@ func TestW11GAccountUsageErrorArms(t *testing.T) {
 	if recorder.Code != http.StatusInternalServerError {
 		t.Fatalf("metadata error = %d", recorder.Code)
 	}
-	// summary 与 trend 读链失败：drop 统计表。
+	// summary 与 trend 读链失败：summary 读前缀视图、trend 读日桶；先删视图
+	// 解除依赖，再删日桶表。
 	fixture = newWdFixture(t)
+	if _, err := fixture.db.Exec(`DROP VIEW juhe_stats.usage_scope_daily_prefix`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := fixture.db.Exec(`DROP TABLE juhe_stats.usage_stats_daily`); err != nil {
 		t.Fatal(err)
 	}

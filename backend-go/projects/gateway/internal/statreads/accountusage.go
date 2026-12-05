@@ -6,14 +6,15 @@ import (
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/statsprefix"
 )
 
 // Account-usage read family (Node repositories.ts
 // getAccountUsageStatsOverviewPageAsync + account-usage.repository.ts list/
-// summary/trend). The page query aggregates usage_stats_daily per account
-// scope; the summary reads the system_account scope; the trend reads the daily
-// series from usage_stats_daily. These paths intentionally do not consume
-// usage_scope_range_windows (see 统计指标与分层聚合设计 §任意日期范围汇总).
+// summary/trend). 列表、选中账户和摘要读取滚动累计前缀
+// usage_scope_daily_prefix，用 P(end)-P(start-1) 得出范围值；趋势仍读
+// usage_stats_daily 的逐日序列。详见统计指标与分层聚合设计
+// §任意日期范围汇总。
 
 const (
 	accountUsageSelectedAccountLimit = 50
@@ -213,39 +214,50 @@ func (d *Deps) accountUsageOverviewPage(r *http.Request, input accountUsagePageI
 	if err != nil {
 		return nil, err
 	}
+	anchorDate, err := statsprefix.PreviousDate(input.Range.StartDate)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := d.queryStats(r, `
-		SELECT
-			usage_window.scope_id,
-			SUM(usage_window.request_count) AS request_count,
-			SUM(usage_window.input_tokens) AS input_tokens,
-			SUM(usage_window.output_tokens) AS output_tokens,
-			SUM(usage_window.cache_read_tokens) AS cache_read_tokens,
-			SUM(usage_window.cache_read_cost_usd) AS cache_read_cost_usd,
-			SUM(usage_window.input_audio_tokens) AS input_audio_tokens,
-			SUM(usage_window.output_audio_tokens) AS output_audio_tokens,
-			SUM(usage_window.tts_input_chars) AS tts_input_chars,
-			SUM(usage_window.audio_input_seconds) AS audio_input_seconds,
-			SUM(usage_window.output_video_seconds) AS output_video_seconds,
-			SUM(usage_window.total_cost_usd) AS total_cost,
-			MAX(usage_window.last_used_at) AS last_used_at
-		FROM `+d.statsTable("usage_stats_daily")+` usage_window
-		WHERE usage_window.system_account_id = ?
-			AND usage_window.scope_type = ?
-			AND usage_window.stat_date >= ?
-			AND usage_window.stat_date <= ?
-			`+filterSQL+`
-		GROUP BY usage_window.scope_id
-		HAVING (
-			SUM(usage_window.request_count) > 0
-			OR SUM(usage_window.input_tokens) > 0
-			OR SUM(usage_window.output_tokens) > 0
-			OR SUM(usage_window.cache_read_tokens) > 0
-			OR SUM(usage_window.total_cost_usd) > 0
-			OR MAX(usage_window.last_used_at) IS NOT NULL
+		WITH ranged AS (
+			SELECT
+				usage_window.scope_id,
+				usage_window.request_count - anchor.request_count AS request_count,
+				usage_window.input_tokens - anchor.input_tokens AS input_tokens,
+				usage_window.output_tokens - anchor.output_tokens AS output_tokens,
+				usage_window.cache_read_tokens - anchor.cache_read_tokens AS cache_read_tokens,
+				usage_window.cache_read_cost_usd - anchor.cache_read_cost_usd AS cache_read_cost_usd,
+				usage_window.input_audio_tokens - anchor.input_audio_tokens AS input_audio_tokens,
+				usage_window.output_audio_tokens - anchor.output_audio_tokens AS output_audio_tokens,
+				usage_window.tts_input_chars - anchor.tts_input_chars AS tts_input_chars,
+				usage_window.audio_input_seconds - anchor.audio_input_seconds AS audio_input_seconds,
+				usage_window.output_video_seconds - anchor.output_video_seconds AS output_video_seconds,
+				usage_window.total_cost_usd - anchor.total_cost_usd AS total_cost,
+				CASE WHEN usage_window.last_used_at IS NOT NULL
+					AND (anchor.last_used_at IS NULL OR usage_window.last_used_at > anchor.last_used_at)
+					THEN usage_window.last_used_at ELSE NULL END AS last_used_at
+			FROM `+d.statsTable("usage_scope_daily_prefix")+` usage_window
+			INNER JOIN `+d.statsTable("usage_scope_daily_prefix")+` anchor
+				ON anchor.system_account_id = usage_window.system_account_id
+				AND anchor.scope_type = usage_window.scope_type
+				AND anchor.scope_id = usage_window.scope_id
+				AND anchor.stat_date = ?
+			WHERE usage_window.system_account_id = ?
+				AND usage_window.scope_type = ?
+				AND usage_window.stat_date = ?
+				`+filterSQL+`
 		)
-		ORDER BY request_count DESC, total_cost DESC, (SUM(usage_window.input_tokens) + SUM(usage_window.output_tokens)) DESC, last_used_at DESC, usage_window.scope_id ASC
+		SELECT *
+		FROM ranged
+		WHERE request_count > 0
+			OR input_tokens > 0
+			OR output_tokens > 0
+			OR cache_read_tokens > 0
+			OR total_cost > 0
+			OR last_used_at IS NOT NULL
+		ORDER BY request_count DESC, total_cost DESC, (input_tokens + output_tokens) DESC, last_used_at DESC, scope_id ASC
 		LIMIT ? OFFSET ?
-	`, flatParams([]any{usageScope.systemAccountID, usageScope.scopeType, input.Range.StartDate, input.Range.EndDate}, filterParams, pageSize+1, (page-1)*pageSize)...)
+	`, flatParams([]any{anchorDate, usageScope.systemAccountID, usageScope.scopeType, input.Range.EndDate}, filterParams, pageSize+1, (page-1)*pageSize)...)
 	if err != nil {
 		return nil, err
 	}
@@ -386,30 +398,43 @@ func (d *Deps) loadSelectedAccountUsageRows(r *http.Request, input accountUsageP
 		return nil, nil
 	}
 	filterSQL, filterParams := scopeIDFilter(accountIds)
+	anchorDate, err := statsprefix.PreviousDate(input.Range.StartDate)
+	if err != nil {
+		return nil, err
+	}
 	return d.queryStats(r, `
-		SELECT
-			usage_window.scope_id,
-			SUM(usage_window.request_count) AS request_count,
-			SUM(usage_window.input_tokens) AS input_tokens,
-			SUM(usage_window.output_tokens) AS output_tokens,
-			SUM(usage_window.cache_read_tokens) AS cache_read_tokens,
-			SUM(usage_window.cache_read_cost_usd) AS cache_read_cost_usd,
-			SUM(usage_window.input_audio_tokens) AS input_audio_tokens,
-			SUM(usage_window.output_audio_tokens) AS output_audio_tokens,
-			SUM(usage_window.tts_input_chars) AS tts_input_chars,
-			SUM(usage_window.audio_input_seconds) AS audio_input_seconds,
-			SUM(usage_window.output_video_seconds) AS output_video_seconds,
-			SUM(usage_window.total_cost_usd) AS total_cost,
-			MAX(usage_window.last_used_at) AS last_used_at
-		FROM `+d.statsTable("usage_stats_daily")+` usage_window
-		WHERE usage_window.system_account_id = ?
-			AND usage_window.scope_type = ?
-			AND usage_window.stat_date >= ?
-			AND usage_window.stat_date <= ?
-			AND `+filterSQL+`
-		GROUP BY usage_window.scope_id
-		ORDER BY request_count DESC, total_cost DESC, (SUM(usage_window.input_tokens) + SUM(usage_window.output_tokens)) DESC, last_used_at DESC, usage_window.scope_id ASC
-	`, flatParams([]any{usageScope.systemAccountID, usageScope.scopeType, input.Range.StartDate, input.Range.EndDate}, filterParams)...)
+		WITH ranged AS (
+			SELECT
+				usage_window.scope_id,
+				usage_window.request_count - anchor.request_count AS request_count,
+				usage_window.input_tokens - anchor.input_tokens AS input_tokens,
+				usage_window.output_tokens - anchor.output_tokens AS output_tokens,
+				usage_window.cache_read_tokens - anchor.cache_read_tokens AS cache_read_tokens,
+				usage_window.cache_read_cost_usd - anchor.cache_read_cost_usd AS cache_read_cost_usd,
+				usage_window.input_audio_tokens - anchor.input_audio_tokens AS input_audio_tokens,
+				usage_window.output_audio_tokens - anchor.output_audio_tokens AS output_audio_tokens,
+				usage_window.tts_input_chars - anchor.tts_input_chars AS tts_input_chars,
+				usage_window.audio_input_seconds - anchor.audio_input_seconds AS audio_input_seconds,
+				usage_window.output_video_seconds - anchor.output_video_seconds AS output_video_seconds,
+				usage_window.total_cost_usd - anchor.total_cost_usd AS total_cost,
+				CASE WHEN usage_window.last_used_at IS NOT NULL
+					AND (anchor.last_used_at IS NULL OR usage_window.last_used_at > anchor.last_used_at)
+					THEN usage_window.last_used_at ELSE NULL END AS last_used_at
+			FROM `+d.statsTable("usage_scope_daily_prefix")+` usage_window
+			INNER JOIN `+d.statsTable("usage_scope_daily_prefix")+` anchor
+				ON anchor.system_account_id = usage_window.system_account_id
+				AND anchor.scope_type = usage_window.scope_type
+				AND anchor.scope_id = usage_window.scope_id
+				AND anchor.stat_date = ?
+			WHERE usage_window.system_account_id = ?
+				AND usage_window.scope_type = ?
+				AND usage_window.stat_date = ?
+				AND `+filterSQL+`
+		)
+		SELECT *
+		FROM ranged
+		ORDER BY request_count DESC, total_cost DESC, (input_tokens + output_tokens) DESC, last_used_at DESC, scope_id ASC
+	`, flatParams([]any{anchorDate, usageScope.systemAccountID, usageScope.scopeType, input.Range.EndDate}, filterParams)...)
 }
 
 func mergeAccountUsageSourceRows(pageRows, selectedRows []Row) []Row {
@@ -590,37 +615,48 @@ func (d *Deps) queryAccountUsageOptionRows(r *http.Request, scope AccessScope, k
 }
 
 // loadAccountUsageOverviewSummary mirrors loadAccountUsageOverviewSummary.
-// 既有账户用量口径：按 system_account scope 对 usage_stats_daily 求和，不读
-// usage_scope_range_windows（统计设计 §任意日期范围汇总 已登记例外）。
+// 账户用量摘要读取 system_account scope 的滚动累计前缀，用
+// P(end)-P(start-1) 得出范围值；不读 usage_stats_daily，也不读已退役的
+// usage_scope_range_windows。
 func (d *Deps) loadAccountUsageOverviewSummary(r *http.Request, scope AccessScope, rng Range) (accountUsageSummary, error) {
 	scopeSystemAccountID, scopeID := accountUsageOverviewSummaryScope(scope)
+	anchorDate, err := statsprefix.PreviousDate(rng.StartDate)
+	if err != nil {
+		return accountUsageSummary{}, err
+	}
 	rows, err := d.queryStats(r, `
 		SELECT
-			COALESCE(SUM(request_count), 0) AS request_count,
-			COALESCE(SUM(input_tokens), 0) AS input_tokens,
-			COALESCE(SUM(output_tokens), 0) AS output_tokens,
-			COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-			COALESCE(SUM(cache_read_cost_usd), 0) AS cache_read_cost_usd,
-			COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-			COALESCE(SUM(cache_write_1h_tokens), 0) AS cache_write_1h_tokens,
-			COALESCE(SUM(cache_write_cost_usd), 0) AS cache_write_cost_usd,
-			COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens,
-			COALESCE(SUM(input_image_tokens), 0) AS input_image_tokens,
-			COALESCE(SUM(output_image_tokens), 0) AS output_image_tokens,
-			COALESCE(SUM(input_audio_tokens), 0) AS input_audio_tokens,
-			COALESCE(SUM(output_audio_tokens), 0) AS output_audio_tokens,
-			COALESCE(SUM(tts_input_chars), 0) AS tts_input_chars,
-			COALESCE(SUM(audio_input_seconds), 0) AS audio_input_seconds,
-			COALESCE(SUM(output_video_seconds), 0) AS output_video_seconds,
-			COALESCE(SUM(total_cost_usd), 0) AS total_cost,
-			MAX(last_used_at) AS last_used_at
-		FROM `+d.statsTable("usage_stats_daily")+`
-		WHERE system_account_id = ?
-			AND scope_type = 'system_account'
-			AND scope_id = ?
-			AND stat_date >= ?
-			AND stat_date <= ?
-	`, scopeSystemAccountID, scopeID, rng.StartDate, rng.EndDate)
+			prefix_row.request_count - anchor.request_count AS request_count,
+			prefix_row.input_tokens - anchor.input_tokens AS input_tokens,
+			prefix_row.output_tokens - anchor.output_tokens AS output_tokens,
+			prefix_row.cache_read_tokens - anchor.cache_read_tokens AS cache_read_tokens,
+			prefix_row.cache_read_cost_usd - anchor.cache_read_cost_usd AS cache_read_cost_usd,
+			prefix_row.cache_write_tokens - anchor.cache_write_tokens AS cache_write_tokens,
+			prefix_row.cache_write_1h_tokens - anchor.cache_write_1h_tokens AS cache_write_1h_tokens,
+			prefix_row.cache_write_cost_usd - anchor.cache_write_cost_usd AS cache_write_cost_usd,
+			prefix_row.thinking_tokens - anchor.thinking_tokens AS thinking_tokens,
+			prefix_row.input_image_tokens - anchor.input_image_tokens AS input_image_tokens,
+			prefix_row.output_image_tokens - anchor.output_image_tokens AS output_image_tokens,
+			prefix_row.input_audio_tokens - anchor.input_audio_tokens AS input_audio_tokens,
+			prefix_row.output_audio_tokens - anchor.output_audio_tokens AS output_audio_tokens,
+			prefix_row.tts_input_chars - anchor.tts_input_chars AS tts_input_chars,
+			prefix_row.audio_input_seconds - anchor.audio_input_seconds AS audio_input_seconds,
+			prefix_row.output_video_seconds - anchor.output_video_seconds AS output_video_seconds,
+			prefix_row.total_cost_usd - anchor.total_cost_usd AS total_cost,
+			CASE WHEN prefix_row.last_used_at IS NOT NULL
+				AND (anchor.last_used_at IS NULL OR prefix_row.last_used_at > anchor.last_used_at)
+				THEN prefix_row.last_used_at ELSE NULL END AS last_used_at
+		FROM `+d.statsTable("usage_scope_daily_prefix")+` prefix_row
+		INNER JOIN `+d.statsTable("usage_scope_daily_prefix")+` anchor
+			ON anchor.system_account_id = prefix_row.system_account_id
+			AND anchor.scope_type = prefix_row.scope_type
+			AND anchor.scope_id = prefix_row.scope_id
+			AND anchor.stat_date = ?
+		WHERE prefix_row.system_account_id = ?
+			AND prefix_row.scope_type = 'system_account'
+			AND prefix_row.scope_id = ?
+			AND prefix_row.stat_date = ?
+		`, anchorDate, scopeSystemAccountID, scopeID, rng.EndDate)
 	row, found, err := firstRow(rows, err)
 	if err != nil {
 		return accountUsageSummary{}, err

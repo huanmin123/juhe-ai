@@ -222,7 +222,10 @@ import (
 // 建表 DDL 原位加 protocol_face 列与内联四面 CHECK，不另计语句）。
 // revision 41 协议单选终态只原位改写 accounts 建表内联 CHECK 词表（四面→
 // 九值 + NOT NULL）与守卫 ALTER 词表，语句数不变（693）。
-const goldenPostgresSchemaStatementCount = 693
+// 693→698：2026-12-05 统计滚动前缀批（revision 43）——juhe_stats +5
+// （usage_scope_daily_prefix 建表、end 索引、stat_date 维护索引、
+// usage_scope_daily_prefix_dirty 建表、dirty min_changed_date 扫描索引）。
+const goldenPostgresSchemaStatementCount = 698
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -329,7 +332,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 238→232：2026-10-30 B09 退役 authorization_*_usage_range_windows 两表
 	//（-2 TABLE -6 INDEX +2 DROP TABLE）。232→234：2026-11-09 保留清理
 	// 索引批 +2（background_task_runs.created_at / background_job_leases.lease_until）。
-	"juhe_stats": 234,
+	// 234→239：2026-12-05 统计滚动前缀批 +5（usage_scope_daily_prefix 建表、
+	// end 索引、stat_date 维护索引、usage_scope_daily_prefix_dirty 建表、
+	// dirty min_changed_date 扫描索引）。
+	"juhe_stats": 239,
 	// juhe_codex_context 组 13 条已随 2026-11-07 跨协议桥退役整组移除
 	// （schema 不再保留；存量 schema 由 revision 20 升级步骤 DROP）。
 }

@@ -64,6 +64,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'PlaygroundSpeechView' })
+
 import { computed, onMounted, ref } from 'vue'
 import { message } from '@/lib/antd'
 

@@ -118,6 +118,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'PlaygroundEmbeddingsView' })
+
 import { computed, onMounted, ref } from 'vue'
 import { message } from '@/lib/antd'
 

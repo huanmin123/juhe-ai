@@ -602,6 +602,13 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
     exit 1
   fi
 
+  echo "== 统计滚动前缀回填（停写窗口；upgrade 后、启动新二进制前）=="
+  PREFIX_BACKFILL_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && $REMOTE_COMPOSE_ENV docker compose --profile tool run --rm maintenance backfill-usage-scope-prefix --dsn \"\$JUHE_AI_POSTGRES_URL\" --stop-write-confirmed"
+  if ! $SSH "$SERVER" "bash -c '$PREFIX_BACKFILL_CMD'"; then
+    echo "[FAIL] 统计前缀回填失败：gateway/jobs 保持停止。修复后重跑 backfill-usage-scope-prefix（见 docs/deploy/部署指南.md）；也可恢复升级前备份重试。" >&2
+    exit 1
+  fi
+
   echo "== 媒体统一价格存量换算（revision 26，幂等；upgrade 后、启动新二进制前）=="
   # 非对话媒体统一计费设计 §9.2/§9.3：manual-override 存量行的一次性换算。
   # 必须在 upgrade 之后（media_pricing_json 列已由加法相建出）与 gateway/jobs

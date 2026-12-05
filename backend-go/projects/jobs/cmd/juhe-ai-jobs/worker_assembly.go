@@ -544,12 +544,20 @@ func (a *workerAssembly) wireStatsFamily(ctx context.Context) error {
 	//   - ai-performance-summary-windows-refresh 恒注册；
 	//   - usage-scope-range-windows-refresh（原 sqlite-only 冷历史范围窗口
 	//     重刷，PG 分支跳过并打 background_cold_range_window_refresh_disabled）
-	//     已随调度注册表的 sqlite-only 行一并删除——scope 范围窗口的写面由
-	//     usage-hot-window-refresh（热窗口阶段）承载。
+	//     已随调度注册表的 sqlite-only 行一并删除；usage-hot-window-refresh
+	//     随 scope 读面切换到前缀一并停用（表保留一个发布周期）。
 	a.scheduleWiredJob("ai-performance-summary-windows-refresh", windowTask("ai_performance_summary_windows", []statsagg.WindowStageName{statsagg.StageAiPerformanceSummaryWindows}))
 	a.scheduleWiredJob("usage-rank-snapshots-refresh", windowTask("usage-rank-snapshots-refresh", rankSnapshotCoreStages()))
 	a.scheduleWiredJob("usage-overview-windows-refresh", windowTask("usage_overview_windows", []statsagg.WindowStageName{statsagg.StageUsageOverviewWindows}))
-	a.scheduleWiredJob("usage-hot-window-refresh", windowTask("usage_hot_window_refresh", hotUsageWindowStages()))
+	a.scheduleWiredJob("usage-scope-prefix-refresh", func(taskCtx context.Context, _ jobsched.TaskContext) (jobsched.TaskResult, error) {
+		result, err := a.windows.RefreshUsageScopePrefix(taskCtx, 500)
+		if err != nil {
+			statsagg.RecordUsageScopePrefixFailure()
+			return jobsched.TaskResult{}, err
+		}
+		statsagg.RecordUsageScopePrefixMetrics(result)
+		return jobsched.TaskResult{}, nil
+	})
 	// 配额小时窗刷新（BUG-0175 D-48/D-75/D-86）：不在 RunStages 的 watermark
 	// 阶段模型内（归档 :1795-1951 是独立的 expiry 游标 + 脏范围分批消费
 	// 编排），按归档结构独立任务注册；hasMore 在任务内续跑排空（对齐
@@ -589,17 +597,9 @@ func rankSnapshotCoreStages() []statsagg.WindowStageName {
 	}
 }
 
-// hotUsageWindowStages 只保留 usage_scope_range_windows 一个阶段（BUG-0285）：
-// 原 overview+scope 组合中，overview 阶段在当前生产数据量下实测耗时 ~52-55s
-// （background_task_runs duration_ms 实证），远超本任务 35s 超时，导致任务
-// 每轮死在 overview 阶段、唯一不可替代的写面 usage_scope_range_windows 冻结。
-// overview 产出已由 usage-overview-windows-refresh（Interval 5min、Timeout
-// 10min）完整覆盖，热任务里的 overview 是纯重复计算，故从装配层阶段清单中
-// 移除；statsagg.hotUsageWindowStageNames（含 overview+scope 的旧默认组，
-// 仅供 statsagg 层测试消费）保持不动。
-func hotUsageWindowStages() []statsagg.WindowStageName {
-	return []statsagg.WindowStageName{statsagg.StageUsageScopeRangeWindows}
-}
+// usage-hot-window-refresh 的 scope 阶段已随统计读面切换停用：
+// authz 与账户用量改读 usage_scope_daily_prefix，旧 usage_scope_range_windows
+// 无运行时读方，jobs 不再注册该任务；表与清理保留一个发布周期供回滚。
 
 // wireAccountOpsFamily：账户操作家族（两类可用性排期同步、授权过期 sweep）。
 // OAuth 凭据刷新/保活已随 OAuth 退场删除（PLAN-20261130T030430596Z）。

@@ -28,6 +28,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/modelcheckruntime"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/pgpool"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/proxylatency"
+	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/statsagg"
 	"github.com/huanminabc/juhe-ai/backend-go-jobs/internal/taskruns"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountbalance"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/ownermode"
@@ -547,6 +548,7 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 	// 注册，taskruns runner 埋点与 /__aisys__/metrics 暴露共用同一 registry。
 	promRegistry := prommetrics.NewRegistry()
 	taskruns.BindMetrics(promRegistry)
+	statsagg.BindUsageScopePrefixMetrics(promRegistry)
 	bindJobsBuildInfo(promRegistry, jobsMetricInstanceID(workerCfg))
 	// runtimeRunning 是“owner 运行态”健康位（字段名 runtimeLogOwnerHeld 为
 	// 既有健康契约保留）：owner supervisor 运行期间置 true，停机置 false。

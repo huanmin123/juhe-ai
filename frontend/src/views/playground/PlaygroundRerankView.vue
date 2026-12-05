@@ -99,6 +99,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'PlaygroundRerankView' })
+
 import { computed, onMounted, ref } from 'vue'
 import { message } from '@/lib/antd'
 

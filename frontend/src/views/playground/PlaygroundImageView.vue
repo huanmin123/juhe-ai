@@ -168,6 +168,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'PlaygroundImageView' })
+
 import { ArrowUpOutlined, DeleteOutlined, DownloadOutlined } from '@ant-design/icons-vue'
 import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { message } from '@/lib/antd'
