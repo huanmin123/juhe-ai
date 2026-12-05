@@ -37,7 +37,6 @@ export interface SystemSettings {
   statsAggregationIntervalSeconds: number
   statsAggregationBatchSize: number
   statsAggregationMaxBatchesPerRun: number
-  usageHotWindowRefreshIntervalSeconds: number
   groupAccountStatsRefreshIntervalSeconds: number
   accountQualityRefreshIntervalSeconds: number
   accountQualityWindowMinutes: number

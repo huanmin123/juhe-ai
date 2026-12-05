@@ -597,9 +597,10 @@ func rankSnapshotCoreStages() []statsagg.WindowStageName {
 	}
 }
 
-// usage-hot-window-refresh 的 scope 阶段已随统计读面切换停用：
-// authz 与账户用量改读 usage_scope_daily_prefix，旧 usage_scope_range_windows
-// 无运行时读方，jobs 不再注册该任务；表与清理保留一个发布周期供回滚。
+// usage-hot-window-refresh 已随 revision 44 整体退役：
+// authz 与账户用量读 usage_scope_daily_prefix，旧 usage_scope_range_windows /
+// usage_range_window_requests 两表同批 drop（T299②），jobs 不再注册该任务，
+// scope 阶段、清理清单与 settings 键 usageHotWindowRefreshIntervalSeconds 一并移除。
 
 // wireAccountOpsFamily：账户操作家族（两类可用性排期同步、授权过期 sweep）。
 // OAuth 凭据刷新/保活已随 OAuth 退场删除（PLAN-20261130T030430596Z）。

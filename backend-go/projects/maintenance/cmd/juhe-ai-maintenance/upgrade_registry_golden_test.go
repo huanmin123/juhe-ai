@@ -53,7 +53,9 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		{38, "account-schema-final-convergence", 1},
 		{39, "account-type-dimension-retirement", 1},
 		{40, "account-protocol-face", 1},
-		{41, "account-single-protocol", 1},
+		// rev41 impl 2（2026-12-05 revision 44 同批）：Satisfied 扩为 Verify
+		// 同判据后提升，漂移库由引擎重求值自愈（见步骤注释）。
+		{41, "account-single-protocol", 2},
 		{42, "generic-vendor-seed", 1},
 	}
 	if len(steps) != len(want) {

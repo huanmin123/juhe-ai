@@ -120,18 +120,6 @@ const pgTestSchema = `
 		system_account_id TEXT, stat_date TEXT, error_group TEXT, provider_code TEXT, error_code TEXT,
 		status_code INTEGER DEFAULT 0, error_message TEXT, request_count BIGINT DEFAULT 0,
 		error_count BIGINT DEFAULT 0, updated_at TEXT);
-	CREATE TABLE juhe_stats.usage_scope_range_windows (
-		system_account_id TEXT, scope_type TEXT, scope_id TEXT, start_date TEXT, end_date TEXT,
-		request_count BIGINT DEFAULT 0, success_count BIGINT DEFAULT 0, error_count BIGINT DEFAULT 0,
-		input_tokens BIGINT DEFAULT 0, output_tokens BIGINT DEFAULT 0, cache_read_tokens BIGINT DEFAULT 0,
-		cache_read_cost_usd DOUBLE PRECISION DEFAULT 0, cache_write_tokens BIGINT DEFAULT 0,
-		cache_write_1h_tokens BIGINT DEFAULT 0, cache_write_cost_usd DOUBLE PRECISION DEFAULT 0,
-		thinking_tokens BIGINT DEFAULT 0, input_image_tokens BIGINT DEFAULT 0,
-		output_image_tokens BIGINT DEFAULT 0,
-		total_cost_usd DOUBLE PRECISION DEFAULT 0,
-		duration_ms_sum BIGINT DEFAULT 0, duration_ms_count BIGINT DEFAULT 0, duration_ms_max BIGINT,
-		first_token_ms_sum BIGINT DEFAULT 0, first_token_ms_count BIGINT DEFAULT 0, first_token_ms_max BIGINT,
-		last_used_at TEXT, last_error_at TEXT, updated_at TEXT);
 	CREATE TABLE juhe_stats.usage_overview_summary_windows (
 		system_account_id TEXT, window_key TEXT, start_date TEXT, end_date TEXT,
 		request_count BIGINT DEFAULT 0, success_count BIGINT DEFAULT 0, error_count BIGINT DEFAULT 0,
@@ -297,16 +285,6 @@ const testSchema = `
 	CREATE TABLE account_health_hourly (
 		account_id TEXT NOT NULL, stat_hour TEXT NOT NULL, status TEXT NOT NULL, last_observed_at TEXT,
 		status_code INTEGER, error_code TEXT, error_message TEXT, PRIMARY KEY (account_id, stat_hour));
-	CREATE TABLE usage_scope_range_windows (
-		system_account_id TEXT NOT NULL, scope_type TEXT NOT NULL, scope_id TEXT NOT NULL,
-		start_date TEXT NOT NULL, end_date TEXT NOT NULL, request_count REAL NOT NULL DEFAULT 0,
-		input_tokens REAL NOT NULL DEFAULT 0, output_tokens REAL NOT NULL DEFAULT 0,
-		cache_read_tokens REAL NOT NULL DEFAULT 0, cache_read_cost_usd REAL NOT NULL DEFAULT 0,
-		cache_write_tokens REAL NOT NULL DEFAULT 0, cache_write_1h_tokens REAL NOT NULL DEFAULT 0,
-		cache_write_cost_usd REAL NOT NULL DEFAULT 0, thinking_tokens REAL NOT NULL DEFAULT 0,
-		input_image_tokens REAL NOT NULL DEFAULT 0, output_image_tokens REAL NOT NULL DEFAULT 0,
-		total_cost_usd REAL NOT NULL DEFAULT 0, last_used_at TEXT,
-		PRIMARY KEY (system_account_id, scope_type, scope_id, start_date, end_date));
 	CREATE TABLE system_metrics_trend_windows (
 		window_key TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL, bucket_key TEXT NOT NULL,
 		sample_count REAL NOT NULL DEFAULT 0, cpu_percent_sum REAL NOT NULL DEFAULT 0, memory_used_percent_sum REAL NOT NULL DEFAULT 0,

@@ -119,38 +119,14 @@ func TestDateKeysDSTAndZonesGolden(t *testing.T) {
 	}
 }
 
-// TestWindowPlansGolden 锁定 31 天固定窗口与热窗口计划。
+// TestWindowPlansGolden 锁定 31 天固定窗口计划。
 // 推导：Node usage-stats-window-helpers.ts fixedUsageStatsDateKeys（today 结尾
-// 连续 31 天）、hotUsageStatsRanges（今日/昨日/近7日/31天窗/本月截断，去重
-// 保序，days = end-start 日历差 + 1）。
+// 连续 31 天）。热窗口计划 hotUsageStatsRanges 随 usage_scope_range_windows
+// 表退役（revision 44）移除，不再有 golden。
 func TestWindowPlansGolden(t *testing.T) {
 	dates := FixedUsageStatsDateKeys("2026-04-18")
 	if len(dates) != 31 || dates[0] != "2026-03-19" || dates[len(dates)-1] != "2026-04-18" {
 		t.Fatalf("fixed date keys mismatch: first=%s last=%s len=%d", dates[0], dates[len(dates)-1], len(dates))
-	}
-	hot := HotUsageStatsRanges("2026-04-18")
-	wantHot := []StatsRange{
-		{StartDate: "2026-04-18", EndDate: "2026-04-18", Days: 1, MaxDays: 31},
-		{StartDate: "2026-04-17", EndDate: "2026-04-17", Days: 1, MaxDays: 31},
-		{StartDate: "2026-04-12", EndDate: "2026-04-18", Days: 7, MaxDays: 31},
-		{StartDate: "2026-03-19", EndDate: "2026-04-18", Days: 31, MaxDays: 31},
-		{StartDate: "2026-04-01", EndDate: "2026-04-18", Days: 18, MaxDays: 31},
-	}
-	if len(hot) != len(wantHot) {
-		t.Fatalf("hot ranges len=%d want=%d: %+v", len(hot), len(wantHot), hot)
-	}
-	for index := range wantHot {
-		if hot[index] != wantHot[index] {
-			t.Fatalf("hot[%d] = %+v want %+v", index, hot[index], wantHot[index])
-		}
-	}
-	// 月初与 31 天窗起点重合时去重（2026-03-31 的 fixedStart = 03-01 = monthStart）。
-	deduped := HotUsageStatsRanges("2026-03-31")
-	if len(deduped) != 4 {
-		t.Fatalf("expected 4 deduped hot ranges, got %d: %+v", len(deduped), deduped)
-	}
-	if deduped[3] != (StatsRange{StartDate: "2026-03-01", EndDate: "2026-03-31", Days: 31, MaxDays: 31}) {
-		t.Fatalf("deduped[3] = %+v", deduped[3])
 	}
 }
 

@@ -826,14 +826,17 @@ func structuralProblems(ctx context.Context, q queryer) ([]string, error) {
 	return problems, nil
 }
 
-// Satisfied 判定终态是否已达成：accounts 表缺席（fresh 空库）视为满足；否则
-// 列存在 + attnotnull + 具名九值约束 + 全表无 NULL。
-func Satisfied(ctx context.Context, db *sql.DB) (bool, error) {
-	problems, err := structuralProblems(ctx, db)
+// Satisfied 判定终态是否已达成（ImplVersion 2 起与 Verify 同判据，升级兼容
+// 与迁移账本设计 §7.4）：结构判据 + 逐账户 face/mode/凭据影子/检查形态复核
+// 全部通过才视为满足——结构短路 adopt 会把影子漂移库错误收编（T301 生产
+// 取证），漂移库须重跑 Apply 自愈。fresh 空库表缺席视为满足（建表即目标
+// 形状）。
+func Satisfied(ctx context.Context, db *sql.DB, options Options) (bool, error) {
+	problems, failures, err := verifyFindings(ctx, db, options)
 	if err != nil {
 		return false, err
 	}
-	return len(problems) == 0, nil
+	return len(problems) == 0 && len(failures) == 0, nil
 }
 
 // Preflight 只读硬校验（零写入，fail-closed）：全部账户（含软删除行）必须能
@@ -1186,20 +1189,23 @@ func Apply(ctx context.Context, db *sql.DB, options Options) (Report, error) {
 //
 // 判据必须是运行时合法写法的上界：本函数在每次升级 postflight 对全库复核，
 // 任何对合法运行时状态的误判都会把发布拦在 gateway/jobs 已停写的中间态。
-func Verify(ctx context.Context, db *sql.DB, options Options) error {
+// verifyFindings 复核终态并归集偏差：problems 为结构/逐账户偏差摘要，
+// failures 为推导失败清单，err 仅承载基础设施错误（读取失败等）。Verify 与
+// Satisfied 同源消费本函数，保证 adopt 判据与 postflight 核验一致。
+func verifyFindings(ctx context.Context, db *sql.DB, options Options) ([]string, []capdomain.Failure, error) {
 	problems, err := structuralProblems(ctx, db)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if len(problems) > 0 {
-		return fmt.Errorf("revision 41 账户协议单选结构核验未通过：%s", strings.Join(problems, "；"))
+		return problems, nil, nil
 	}
 	snapshot, err := loadSnapshot(ctx, db)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
 	if !snapshot.tablePresent {
-		return nil
+		return nil, nil, nil
 	}
 	failures := snapshot.prepare(options.Secret)
 	report := Report{Failures: failures}
@@ -1248,6 +1254,16 @@ func Verify(ctx context.Context, db *sql.DB, options Options) error {
 			report.PendingHealthCheckModes++
 			problems = append(problems, fmt.Sprintf("账户 %s 检查形态 %q 不属于测试协议面能力集", account.id, account.healthMode.String))
 		}
+	}
+	return problems, failures, nil
+}
+
+// Verify 复核终态：结构 + 逐账户复核未通过时报可归因偏差（零写入，postflight
+// 与 Satisfied 同判据）。
+func Verify(ctx context.Context, db *sql.DB, options Options) error {
+	problems, failures, err := verifyFindings(ctx, db, options)
+	if err != nil {
+		return err
 	}
 	if len(failures) > 0 {
 		return formatFailures("revision 41 账户协议单选核验未通过", failures)

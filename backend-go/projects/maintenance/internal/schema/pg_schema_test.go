@@ -225,7 +225,11 @@ import (
 // 693→698：2026-12-05 统计滚动前缀批（revision 43）——juhe_stats +5
 // （usage_scope_daily_prefix 建表、end 索引、stat_date 维护索引、
 // usage_scope_daily_prefix_dirty 建表、dirty min_changed_date 扫描索引）。
-const goldenPostgresSchemaStatementCount = 698
+// 698→686：2026-12-05 T299② 旧范围窗口表退役批（revision 44）——juhe_stats
+// -12（usage_scope_range_windows / usage_range_window_requests 两表 -2
+// CREATE、7 条范围窗口索引、5 条 media-stats-pg-columns 媒体 ALTER 撤销；
+// +2 DROP TABLE 走破坏相，与 B09 同口径）。
+const goldenPostgresSchemaStatementCount = 686
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -334,8 +338,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 索引批 +2（background_task_runs.created_at / background_job_leases.lease_until）。
 	// 234→239：2026-12-05 统计滚动前缀批 +5（usage_scope_daily_prefix 建表、
 	// end 索引、stat_date 维护索引、usage_scope_daily_prefix_dirty 建表、
-	// dirty min_changed_date 扫描索引）。
-	"juhe_stats": 239,
+	// dirty min_changed_date 扫描索引）。239→227：2026-12-05 T299② 旧范围
+	// 窗口表退役批（revision 44）-12（-2 TABLE -7 INDEX -5 媒体 ALTER
+	// +2 DROP TABLE）。
+	"juhe_stats": 227,
 	// juhe_codex_context 组 13 条已随 2026-11-07 跨协议桥退役整组移除
 	// （schema 不再保留；存量 schema 由 revision 20 升级步骤 DROP）。
 }

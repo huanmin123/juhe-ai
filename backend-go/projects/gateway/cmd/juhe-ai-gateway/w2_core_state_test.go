@@ -234,7 +234,6 @@ func w2aFixtureDatabases(t *testing.T) (*sql.DB, *sql.DB) {
 		"statsAggregationIntervalSeconds":            "60",
 		"statsAggregationBatchSize":                  "500",
 		"statsAggregationMaxBatchesPerRun":           "10",
-		"usageHotWindowRefreshIntervalSeconds":       "60",
 		"groupAccountStatsRefreshIntervalSeconds":    "60",
 		"accountQualityRefreshIntervalSeconds":       "300",
 		"accountQualityWindowMinutes":                "15",

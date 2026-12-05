@@ -616,8 +616,8 @@ func (d *Deps) queryAccountUsageOptionRows(r *http.Request, scope AccessScope, k
 
 // loadAccountUsageOverviewSummary mirrors loadAccountUsageOverviewSummary.
 // 账户用量摘要读取 system_account scope 的滚动累计前缀，用
-// P(end)-P(start-1) 得出范围值；不读 usage_stats_daily，也不读已退役的
-// usage_scope_range_windows。
+// P(end)-P(start-1) 得出范围值；不读 usage_stats_daily。
+// usage_scope_range_windows 已随 revision 44 drop，不再是读面备选。
 func (d *Deps) loadAccountUsageOverviewSummary(r *http.Request, scope AccessScope, rng Range) (accountUsageSummary, error) {
 	scopeSystemAccountID, scopeID := accountUsageOverviewSummaryScope(scope)
 	anchorDate, err := statsprefix.PreviousDate(rng.StartDate)

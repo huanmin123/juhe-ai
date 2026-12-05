@@ -96,9 +96,10 @@ func ScheduledEntries() []Entry {
 			Hotspot: true, SingleOwner: true, LeaseRequired: false, BlocksUserVisibleFreshness: false,
 			GoStatus: GoEliminatedByDesign, GoPackage: "statsagg",
 			// 统计读面切换到 usage_scope_daily_prefix 后，authz 与账户用量均不再
-			// 读 usage_scope_range_windows；热任务唯一写面随之停用，表与清理保留
-			// 一个发布周期供回滚，后续单独授权 drop。
-			GoBinding: "统计读面切换后停用：scope 范围窗口已无运行时读方，worker 不再装配（表保留一期）",
+			// 读 usage_scope_range_windows；revision 44（2026-12-05 T299②）两表
+			// drop、settings 键 usageHotWindowRefreshIntervalSeconds 退役，本条目
+			// 保留为 eliminated 记录。
+			GoBinding: "revision 44 表退役后整体移除：scope 范围窗口无运行时读方，worker 不再装配",
 		},
 		{
 			JobName: "client-ip-stats-aggregation", Category: CategoryScheduled, Kind: "stats", DefaultRole: "stats-worker",

@@ -369,7 +369,6 @@ func seedSystemSettings(t *testing.T, db *sql.DB) {
 		"statsAggregationIntervalSeconds":            60,
 		"statsAggregationBatchSize":                  2000,
 		"statsAggregationMaxBatchesPerRun":           5,
-		"usageHotWindowRefreshIntervalSeconds":       600,
 		"groupAccountStatsRefreshIntervalSeconds":    60,
 		"accountQualityRefreshIntervalSeconds":       600,
 		"accountQualityWindowMinutes":                10,

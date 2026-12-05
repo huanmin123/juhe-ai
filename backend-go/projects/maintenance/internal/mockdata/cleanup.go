@@ -130,7 +130,7 @@ var cleanupAggregateResetTables = []string{
 	"usage_overview_summary_windows", "usage_overview_trend_windows",
 	"usage_model_rank_windows", "usage_error_rank_windows",
 	"ai_performance_summary_windows",
-	"usage_quota_hourly_windows", "usage_scope_range_windows",
+	"usage_quota_hourly_windows",
 	"usage_scope_daily_prefix",
 	"group_account_stats",
 	// 队列与账本：脏队列由域重写；扣减账指向的桶已被重置，残留会让 jobs

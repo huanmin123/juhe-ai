@@ -2751,15 +2751,16 @@ func accountSingleProtocolDetail(report accountsingleprotocol.Report) upgradepip
 	}
 }
 
-// accountSingleProtocolSatisfied 判定终态（结构判据 + 全表无 NULL；fresh 空库
-// 表缺席视为满足）。
-func accountSingleProtocolSatisfied(ctx context.Context, dsn string) (bool, error) {
+// accountSingleProtocolSatisfied 判定终态（ImplVersion 2 起与 Verify 同判据：
+// 结构 + 逐账户复核全部通过；漂移库不短路 adopt，由重跑 Apply 自愈；fresh
+// 空库视为满足）。
+func accountSingleProtocolSatisfied(ctx context.Context, dsn, secret string) (bool, error) {
 	db, err := openPG(dsn)
 	if err != nil {
 		return false, err
 	}
 	defer db.Close()
-	return accountsingleprotocol.Satisfied(ctx, db)
+	return accountsingleprotocol.Satisfied(ctx, db, accountsingleprotocol.Options{Secret: secret})
 }
 
 // accountSingleProtocolPreflight 只读硬校验（零写入，fail-closed）。
@@ -3996,21 +3997,24 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			// destructive)，升级兼容与迁移账本设计 §7.4），已执行库的账本行钉住
 			// 原文，禁止改写——其中「mode 收窄」描述的是 2026-12-01 原始执行的
 			// 历史行为，现行终态以本注释与执行器包注释为准。
-			// ImplVersion 保持 1：Verify 在每次升级 postflight 以现行判据对全库
-			// 复核，不依赖 ImplVersion；2026-12-05 的实现语义修正（Apply 不再
-			// 收窄、Verify 改区间判据）对已执行库无需重跑 Apply（旧实现收敛出的
-			// 数据落在现行终态之内），提升 ImplVersion 只会触发多余的重求值。
+			// ImplVersion 2（2026-12-05 revision 44 同批提升）：T301 生产取证
+			// 证实部分影子漂移库在旧判据下 adopt 后无法通过现行 Verify 判据
+			//（BUG-0378 rev41 判据对齐修正后的区间判据）；提升 ImplVersion 让
+			// 引擎对已 adopt 库重求值，Satisfied 与 Verify 同判据（§7.4：Verify
+			// 通过 = 终态达成 → 保持 adopt；不通过 → 重跑 Apply 自愈）。提升后
+			// expand 相对 RequiredBeforeStartup 破坏性步骤 blocked，发布必须
+			// 走 --phase=all 停写窗口（与本步骤原始发布口径一致）。
 			Revision: 41, ID: accountSingleProtocolStepID,
 			Title:                 "账户协议单选：protocol_face 全表必填（存量回填 + mode 收窄 + SET NOT NULL）",
 			Target:                upgradepipeline.TargetPrimary,
 			Destructive:           true,
 			RequiredBeforeStartup: true,
-			ImplVersion:           1,
+			ImplVersion:           2,
 			Preflight: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return accountSingleProtocolPreflight(ctx, primaryDSN, secret)
 			},
 			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
-				return accountSingleProtocolSatisfied(ctx, primaryDSN)
+				return accountSingleProtocolSatisfied(ctx, primaryDSN, secret)
 			},
 			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
 				return applyAccountSingleProtocol(ctx, primaryDSN, secret)

@@ -163,12 +163,12 @@ func TestAutofillFillsEmptyProbeTablesWithCoverageReady(t *testing.T) {
 		t.Fatalf("父表应命中跳过后缀: skipped=%v", first.AutofillSkipped[parentKey])
 	}
 
-	// 4. 运行态 / 游标 / 瞬时队列跳过清单不被补行（EnsurePostgres 建的表；
+	// 4. 运行态 / 游标跳过清单不被补行（EnsurePostgres 建的表；
 	//    account_health_current_state 等运行时建表在 fresh 库不存在，不进
-	//    枚举也就不在跳过清单里）。
+	//    枚举也就不在跳过清单里。usage_range_window_requests 瞬时队列表已随
+	//    revision 44 drop，退出清单）。
 	for _, table := range []string{
 		"background_job_leases", "stats_job_state", "backfill_progress",
-		"usage_range_window_requests",
 	} {
 		key := qualified(SchemaStats, table)
 		if _, ok := first.AutofillSkipped[key]; !ok {

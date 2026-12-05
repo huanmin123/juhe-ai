@@ -37,7 +37,6 @@ type CleanupResult struct {
 	UsageErrorRankWindows              int64
 	AIPerformanceSummaryWindows        int64
 	UsageQuotaHourlyWindows            int64
-	UsageScopeRangeWindows             int64
 	ClientIpUsageRangeWindows          int64
 	ClientIpRangeWindowDirtyIps        int64
 	ClientIpAccountStatsDaily          int64
@@ -85,7 +84,6 @@ func (r *CleanupResult) Add(other CleanupResult) {
 	r.UsageErrorRankWindows += other.UsageErrorRankWindows
 	r.AIPerformanceSummaryWindows += other.AIPerformanceSummaryWindows
 	r.UsageQuotaHourlyWindows += other.UsageQuotaHourlyWindows
-	r.UsageScopeRangeWindows += other.UsageScopeRangeWindows
 	r.ClientIpUsageRangeWindows += other.ClientIpUsageRangeWindows
 	r.ClientIpRangeWindowDirtyIps += other.ClientIpRangeWindowDirtyIps
 	r.ClientIpAccountStatsDaily += other.ClientIpAccountStatsDaily
@@ -129,7 +127,6 @@ func (r *CleanupResult) AddUsageStats(counts UsageStatsRetentionCounts) {
 	r.UsageErrorRankWindows += counts.UsageErrorRankWindows
 	r.AIPerformanceSummaryWindows += counts.AIPerformanceSummaryWindows
 	r.UsageQuotaHourlyWindows += counts.UsageQuotaHourlyWindows
-	r.UsageScopeRangeWindows += counts.UsageScopeRangeWindows
 	r.ClientIpUsageRangeWindows += counts.ClientIpUsageRangeWindows
 	r.ClientIpRangeWindowDirtyIps += counts.ClientIpRangeWindowDirtyIps
 	r.ClientIpAccountStatsDaily += counts.ClientIpAccountStatsDaily
@@ -175,7 +172,6 @@ func (r CleanupResult) Sum() int64 {
 	sum += r.UsageErrorRankWindows
 	sum += r.AIPerformanceSummaryWindows
 	sum += r.UsageQuotaHourlyWindows
-	sum += r.UsageScopeRangeWindows
 	sum += r.ClientIpUsageRangeWindows
 	sum += r.ClientIpRangeWindowDirtyIps
 	sum += r.ClientIpAccountStatsDaily
@@ -223,7 +219,6 @@ func (r CleanupResult) Values() []any {
 		"usageErrorRankWindows", r.UsageErrorRankWindows,
 		"aiPerformanceSummaryWindows", r.AIPerformanceSummaryWindows,
 		"usageQuotaHourlyWindows", r.UsageQuotaHourlyWindows,
-		"usageScopeRangeWindows", r.UsageScopeRangeWindows,
 		"clientIpUsageRangeWindows", r.ClientIpUsageRangeWindows,
 		"clientIpRangeWindowDirtyIps", r.ClientIpRangeWindowDirtyIps,
 		"clientIpAccountStatsDaily", r.ClientIpAccountStatsDaily,
@@ -279,7 +274,6 @@ type UsageStatsRetentionCounts struct {
 	UsageErrorRankWindows              int64
 	AIPerformanceSummaryWindows        int64
 	UsageQuotaHourlyWindows            int64
-	UsageScopeRangeWindows             int64
 	ClientIpUsageRangeWindows          int64
 	ClientIpRangeWindowDirtyIps        int64
 	ClientIpAccountStatsDaily          int64
@@ -323,7 +317,6 @@ func (c UsageStatsRetentionCounts) Sum() int64 {
 	sum += c.UsageErrorRankWindows
 	sum += c.AIPerformanceSummaryWindows
 	sum += c.UsageQuotaHourlyWindows
-	sum += c.UsageScopeRangeWindows
 	sum += c.ClientIpUsageRangeWindows
 	sum += c.ClientIpRangeWindowDirtyIps
 	sum += c.ClientIpAccountStatsDaily

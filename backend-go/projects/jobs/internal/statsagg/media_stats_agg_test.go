@@ -3,8 +3,9 @@ package statsagg
 // M4a 媒体计量维度聚合断言：usage_records 的五个媒体计量列
 // （input_audio_tokens / output_audio_tokens / tts_input_chars /
 // audio_input_seconds / output_video_seconds）进入 usage_stats 表族
-// （totals + 时间桶）、usage_model 表族与 usage_scope_range_windows 范围
-// 窗口快照；游标增量语义不变（第二批空转零处理）。
+// （totals + 时间桶）与 usage_model 表族；游标增量语义不变（第二批空转零
+// 处理）。usage_scope_range_windows 范围窗口快照已随 revision 44 退役，
+// 其媒体列断言随之移除。
 //
 // TestAggregateMediaMeteringColumns 走生产方言 PG 载体（pgtestkit 隔离库，
 // DDL 对照 maintenance pg_schema_stats.go，含媒体列 ALTER 追加）；测试体内
@@ -13,7 +14,6 @@ package statsagg
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 func TestAccumulatorMediaMeteringFromRecord(t *testing.T) {
@@ -140,17 +140,4 @@ func TestAggregateMediaMeteringColumns(t *testing.T) {
 		env.queryRowFloats(`SELECT input_audio_tokens, tts_input_chars, output_video_seconds
 			FROM juhe_stats.usage_stats_totals WHERE system_account_id='alice' AND scope_type='api_key' AND scope_id='key-1'`),
 		1200, 4567, 4)
-
-	// 范围窗口快照：热窗口刷新后 usage_scope_range_windows 媒体列 = 日桶口径。
-	// today 窗口（2026-04-19）无当日数据，HAVING 过滤后无行是正确语义；
-	// last7d 窗口覆盖记录日 2026-04-18，媒体列等于日桶求和。
-	env.now = env.now.Add(24 * time.Hour) // 模拟次日刷新，热窗口覆盖 2026-04-18
-	if _, err := env.refresher().RunHotWindows(context.Background(), RefreshOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	env.assertFloats("scope range window last7d media metering",
-		env.queryRowFloats(`SELECT input_audio_tokens, output_audio_tokens, tts_input_chars, audio_input_seconds, output_video_seconds
-			FROM juhe_stats.usage_scope_range_windows
-			WHERE system_account_id='alice' AND scope_type='api_key' AND scope_id='key-1' AND start_date='2026-04-13' AND end_date='2026-04-19'`),
-		1200, 0, 4567, 62.5, 4)
 }

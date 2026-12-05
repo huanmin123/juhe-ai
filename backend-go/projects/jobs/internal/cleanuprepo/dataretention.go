@@ -61,7 +61,6 @@ var nonBusinessStatsCleanupTables = []statsTableRule{
 	{"usage_error_rank_windows", "end_date", "date"},
 	{"ai_performance_summary_windows", "end_date", "date"},
 	{"usage_quota_hourly_windows", "updated_at", "iso"},
-	{"usage_scope_range_windows", "end_date", "date"},
 	{"client_ip_registry", "last_seen_at", "iso"},
 	{"client_ip_stats_daily", "stat_date", "date"},
 	{"client_ip_usage_range_windows", "end_date", "date"},
@@ -120,7 +119,6 @@ var usageStatsRetentionSpecs = []usageStatsRetentionSpec{
 	{"usage_error_rank_windows", "end_date", "WindowDate", "stats"},
 	{"ai_performance_summary_windows", "end_date", "WindowDate", "stats"},
 	{"usage_quota_hourly_windows", "updated_at", "WindowIso", "stats"},
-	{"usage_scope_range_windows", "end_date", "WindowDate", "stats"},
 	{"client_ip_usage_range_windows", "end_date", "WindowDate", "stats"},
 	{"client_ip_range_window_dirty_ips", "updated_at", "WindowIso", "stats"},
 	{"client_ip_account_stats_daily", "stat_date", "Daily", "stats"},
@@ -297,8 +295,6 @@ func statsCountField(counts *retention.UsageStatsRetentionCounts, tableName stri
 		return &counts.AIPerformanceSummaryWindows
 	case "usage_quota_hourly_windows":
 		return &counts.UsageQuotaHourlyWindows
-	case "usage_scope_range_windows":
-		return &counts.UsageScopeRangeWindows
 	case "client_ip_usage_range_windows":
 		return &counts.ClientIpUsageRangeWindows
 	case "client_ip_range_window_dirty_ips":

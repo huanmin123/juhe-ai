@@ -20,7 +20,10 @@ import (
 // key -> ValueJSON 原文（JSON 编码字符串；数值键是裸数字，usageStatsTimezone
 // 是带引号字符串）。摘自 pg_schema.go 时不得转写值，保持字面一致。
 var maintenanceSeedSystemSettingsJSON = map[string]string{
-	"gatewayTextRawBodyLimitMegabytes":           "16",
+	// 品牌键（管理面品牌展示批，与 pg_schema.go 字面一致）。
+	"appName":                          "\"聚合 AI\"",
+	"appIcon":                          "\"/__aisys__/brand-icon.svg\"",
+	"gatewayTextRawBodyLimitMegabytes": "16",
 	"accountCircuitConfirmationFailuresRequired": "2",
 	"gatewayUserRequestLimitPerMinute":           "0",
 	"gatewayUserRequestLimitPerDay":              "0",
@@ -52,43 +55,45 @@ var maintenanceSeedSystemSettingsJSON = map[string]string{
 	"noAvailableAccountWaitTimeoutSeconds":       "270",
 	"streamFailureThresholdCount":                "3",
 	"streamFailureThresholdWindowMinutes":        "5",
-	"operationLogRetentionDays":                  "365",
-	"operationLogMaxChangesPerRecord":            "100",
-	"statsAggregationIntervalSeconds":            "60",
-	"statsAggregationBatchSize":                  "2000",
-	"statsAggregationMaxBatchesPerRun":           "5",
-	"usageHotWindowRefreshIntervalSeconds":       "600",
-	"groupAccountStatsRefreshIntervalSeconds":    "60",
-	"accountQualityRefreshIntervalSeconds":       "600",
-	"accountQualityWindowMinutes":                "10",
-	"accountHealthCheckIntervalHours":            "1",
-	"accountHealthCheckJitterMinutes":            "10",
-	"accountHealthCheckFailureThreshold":         "3",
-	"cooldownAccountRetestIntervalSeconds":       "3",
-	"cooldownAccountRetestMaxBackoffHours":       "12",
-	"modelCheckRetentionDays":                    "30",
-	"publicApiLogRetentionDays":                  "30",
-	"usageRecordRetentionDays":                   "30",
-	"usageStatsTimezone":                         `"Asia/Shanghai"`,
-	"usageStatsMinuteRetentionHours":             "48",
-	"usageStatsHourlyRetentionDays":              "60",
-	"usageStatsDailyRetentionDays":               "400",
-	"usageStatsWeeklyRetentionWeeks":             "104",
-	"usageStatsMonthlyRetentionMonths":           "24",
-	"usageRankSnapshotRetentionDays":             "30",
-	"upstreamClientVersionOverrides":             "{}",
-	"upstreamClientVersionAutoOverrides":         "{}",
-	"auditLogSuccessRetentionDays":               "3",
-	"auditLogProblemRetentionDays":               "7",
-	"auditLogSuccessHotRetentionHours":           "1",
-	"auditLogSuccessSampleRate":                  "1.0",
+	// 重试尝试窗与尝试起始最小窗口（重试治理批，与 pg_schema.go 字面一致）。
+	"sameAccountRetryFastFailMaxMs":           "10000",
+	"gatewayAttemptStartMinWindowMs":          "30000",
+	"operationLogRetentionDays":               "365",
+	"operationLogMaxChangesPerRecord":         "100",
+	"statsAggregationIntervalSeconds":         "60",
+	"statsAggregationBatchSize":               "2000",
+	"statsAggregationMaxBatchesPerRun":        "5",
+	"groupAccountStatsRefreshIntervalSeconds": "60",
+	"accountQualityRefreshIntervalSeconds":    "600",
+	"accountQualityWindowMinutes":             "10",
+	"accountHealthCheckIntervalHours":         "1",
+	"accountHealthCheckJitterMinutes":         "10",
+	"accountHealthCheckFailureThreshold":      "3",
+	"cooldownAccountRetestIntervalSeconds":    "3",
+	"cooldownAccountRetestMaxBackoffHours":    "12",
+	"modelCheckRetentionDays":                 "30",
+	"publicApiLogRetentionDays":               "30",
+	"usageRecordRetentionDays":                "30",
+	"usageStatsTimezone":                      `"Asia/Shanghai"`,
+	"usageStatsMinuteRetentionHours":          "48",
+	"usageStatsHourlyRetentionDays":           "60",
+	"usageStatsDailyRetentionDays":            "400",
+	"usageStatsWeeklyRetentionWeeks":          "104",
+	"usageStatsMonthlyRetentionMonths":        "24",
+	"usageRankSnapshotRetentionDays":          "30",
+	"upstreamClientVersionOverrides":          "{}",
+	"upstreamClientVersionAutoOverrides":      "{}",
+	"auditLogSuccessRetentionDays":            "3",
+	"auditLogProblemRetentionDays":            "7",
+	"auditLogSuccessHotRetentionHours":        "1",
+	"auditLogSuccessSampleRate":               "1.0",
 }
 
 // TestDefaultSystemSettingsMatchMaintenanceSeed 逐键对照：键集合与解码后的值
 // 都必须一致（数值键解出 float64，字符串键解出 string）。任一侧漂移即失败。
 func TestDefaultSystemSettingsMatchMaintenanceSeed(t *testing.T) {
-	if len(maintenanceSeedSystemSettingsJSON) != 66 {
-		t.Fatalf("镜像表键数=%d，want 66（与 pgSeedSystemSettings 一致；M5b realtime 三键 + 客户端版本自动层键；2026-10-12 AI 问答简化批生图总超时键退场；2026-10-14 表监控/系统指标四键随子系统下线退场；2026-11-09 运行日志索引保留期键随 F1 下架退场）", len(maintenanceSeedSystemSettingsJSON))
+	if len(maintenanceSeedSystemSettingsJSON) != 65 {
+		t.Fatalf("镜像表键数=%d，want 65（与 pgSeedSystemSettings 一致；M5b realtime 三键 + 客户端版本自动层键；2026-10-12 AI 问答简化批生图总超时键退场；2026-10-14 表监控/系统指标四键随子系统下线退场；2026-11-09 运行日志索引保留期键随 F1 下架退场；2026-12-05 usageHotWindowRefreshIntervalSeconds 随 revision 44 表退役退场）", len(maintenanceSeedSystemSettingsJSON))
 	}
 	seeded := make(map[string]any, len(maintenanceSeedSystemSettingsJSON))
 	for key, valueJSON := range maintenanceSeedSystemSettingsJSON {

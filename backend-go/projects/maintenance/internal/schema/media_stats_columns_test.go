@@ -1,9 +1,10 @@
 package schema
 
-// M4a 媒体计量维度列测试（统计指标与分层聚合设计·媒体维度）：PG 侧 60 条
+// M4a 媒体计量维度列测试（统计指标与分层聚合设计·媒体维度）：PG 侧
 // media-stats-pg-columns ALTER 由 golden 计数与幂等守卫断言（pg_schema_test.go）
 // 覆盖。SQLite PRAGMA 守卫臂随 SQLite 存储形态退役删除
-// （PLAN-20261024T051925945Z B4）。
+// （PLAN-20261024T051925945Z B4）。usage_scope_range_windows 守卫臂随
+// revision 44 表退役移除（55 条 = 11 表 × 5 列）。
 import (
 	"strings"
 	"testing"
@@ -23,7 +24,6 @@ var mediaStatsColumnTables = []string{
 	"usage_model_daily",
 	"usage_model_weekly",
 	"usage_model_monthly",
-	"usage_scope_range_windows",
 }
 
 var mediaStatsColumns = []string{
@@ -35,8 +35,8 @@ var mediaStatsColumns = []string{
 }
 
 func TestMediaStatsPGColumnsCoverAllGuardTables(t *testing.T) {
-	// PG 基线不带媒体列（纯 ALTER 模式）：60 条 media-stats-pg-columns ALTER
-	// 必须恰好覆盖 12 张守卫表 × 5 列，防止清单漂移。
+	// PG 基线不带媒体列（纯 ALTER 模式）：55 条 media-stats-pg-columns ALTER
+	// 必须恰好覆盖 11 张守卫表 × 5 列，防止清单漂移。
 	alterText := ""
 	for _, statement := range postgresSchemaStats {
 		if statement.Source != "media-stats-pg-columns" {

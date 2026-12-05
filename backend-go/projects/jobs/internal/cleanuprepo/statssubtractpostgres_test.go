@@ -1105,9 +1105,10 @@ func TestCleanupAPIKeyRelatedPostgresFlow(t *testing.T) {
 			finalStatsDeletes++
 		}
 	}
-	// 14 张 scope 表 + stats_job_state = 15。
-	if finalStatsDeletes != 15 {
-		t.Fatalf("final stats 删除语句数 = %d, 期望 15", finalStatsDeletes)
+	// 14 张 scope 表 + stats_job_state = 15（usage_scope_range_windows 已随
+	// revision 44 退役）。
+	if finalStatsDeletes != 14 {
+		t.Fatalf("final stats 删除语句数 = %d, 期望 14", finalStatsDeletes)
 	}
 	if rec.commits != 2 || rec.begins != 2 {
 		t.Fatalf("事务数 begins=%d commits=%d, 期望 2/2", rec.begins, rec.commits)
@@ -1239,9 +1240,10 @@ func TestCleanupAccountRelatedPostgresFlow(t *testing.T) {
 			accountScopeDeletes++
 		}
 	}
-	// 16 张 scope 表（含 usage_scope_daily_prefix 与脏表）+ stats_job_state = 17。
-	if accountScopeDeletes != 17 {
-		t.Fatalf("account scope 删除语句数 = %d, 期望 17", accountScopeDeletes)
+	// 15 张 scope 表（含 usage_scope_daily_prefix 与脏表；usage_scope_range_
+	// windows 已随 revision 44 退役）+ stats_job_state = 16。
+	if accountScopeDeletes != 16 {
+		t.Fatalf("account scope 删除语句数 = %d, 期望 16", accountScopeDeletes)
 	}
 	likeTeamDeletes := 0
 	for _, statement := range statements {
@@ -1249,9 +1251,10 @@ func TestCleanupAccountRelatedPostgresFlow(t *testing.T) {
 			likeTeamDeletes++
 		}
 	}
-	// accountIds 2 个 × (16 张 scope 表 + stats_job_state) = 34 条 LIKE 前缀清理。
-	if likeTeamDeletes != 34 {
-		t.Fatalf("LIKE 前缀清理语句数 = %d, 期望 34", likeTeamDeletes)
+	// accountIds 2 个 × (15 张 scope 表 + stats_job_state) = 32 条 LIKE 前缀清理
+	//（usage_scope_range_windows 已随 revision 44 退役）。
+	if likeTeamDeletes != 32 {
+		t.Fatalf("LIKE 前缀清理语句数 = %d, 期望 32", likeTeamDeletes)
 	}
 	// 残余检查（account scope）之后清除目标。
 	if !strings.Contains(statements[len(statements)-1].query, "DELETE FROM juhe_dataset.account_record_cleanup_targets") {

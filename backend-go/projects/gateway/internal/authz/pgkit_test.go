@@ -480,49 +480,27 @@ const authzPGFixtureSchema = `
       updated_at text DEFAULT '',
       PRIMARY KEY (system_account_id, stat_date, team_filter_id, grantee_filter_system_account_id, resource_filter_type, resource_filter_id)
     );
-	CREATE TABLE IF NOT EXISTS juhe_stats.usage_scope_range_windows (
-      system_account_id text DEFAULT '',
-      scope_type text DEFAULT '',
-      scope_id text DEFAULT '',
-      start_date text DEFAULT '',
-      end_date text DEFAULT '',
-      window_key text GENERATED ALWAYS AS (start_date || ':' || end_date) STORED,
-      request_count bigint DEFAULT 0,
-      success_count bigint DEFAULT 0,
-      error_count bigint DEFAULT 0,
-      input_tokens bigint DEFAULT 0,
-      output_tokens bigint DEFAULT 0,
-      cache_read_tokens bigint DEFAULT 0,
-      cache_read_cost_usd double precision DEFAULT 0,
-      cache_write_tokens bigint DEFAULT 0,
-      cache_write_1h_tokens bigint DEFAULT 0,
-      cache_write_cost_usd double precision DEFAULT 0,
-      thinking_tokens bigint DEFAULT 0,
-      input_image_tokens bigint DEFAULT 0,
-      output_image_tokens bigint DEFAULT 0,
-      total_cost_usd double precision DEFAULT 0,
-      duration_ms_sum bigint DEFAULT 0,
-      duration_ms_count bigint DEFAULT 0,
-      duration_ms_max bigint DEFAULT 0,
-      first_token_ms_sum bigint DEFAULT 0,
-      first_token_ms_count bigint DEFAULT 0,
-      first_token_ms_max bigint DEFAULT 0,
-      active_days integer DEFAULT 0,
+	CREATE TABLE IF NOT EXISTS juhe_stats.usage_scope_daily_prefix (
+      system_account_id text NOT NULL,
+      scope_type text NOT NULL,
+      scope_id text NOT NULL,
+      stat_date text NOT NULL,
+      request_count bigint NOT NULL DEFAULT 0,
+      input_tokens bigint NOT NULL DEFAULT 0,
+      output_tokens bigint NOT NULL DEFAULT 0,
+      cache_read_tokens bigint NOT NULL DEFAULT 0,
+      cache_read_cost_usd double precision NOT NULL DEFAULT 0,
+      cache_write_tokens bigint NOT NULL DEFAULT 0,
+      cache_write_1h_tokens bigint NOT NULL DEFAULT 0,
+      cache_write_cost_usd double precision NOT NULL DEFAULT 0,
+      thinking_tokens bigint NOT NULL DEFAULT 0,
+      input_image_tokens bigint NOT NULL DEFAULT 0,
+      output_image_tokens bigint NOT NULL DEFAULT 0,
+      total_cost_usd double precision NOT NULL DEFAULT 0,
       last_used_at text,
-      last_error_at text,
-      updated_at text DEFAULT '',
-	      PRIMARY KEY (system_account_id, scope_type, scope_id, start_date, end_date)
-	    );
-	CREATE OR REPLACE VIEW juhe_stats.usage_scope_daily_prefix AS
-		SELECT system_account_id, scope_type, scope_id, end_date AS stat_date,
-			request_count, input_tokens, output_tokens, cache_read_tokens, cache_read_cost_usd,
-			cache_write_tokens, cache_write_1h_tokens, cache_write_cost_usd, thinking_tokens,
-			input_image_tokens, output_image_tokens, total_cost_usd, last_used_at, updated_at
-		FROM juhe_stats.usage_scope_range_windows
-		UNION ALL
-		SELECT system_account_id, scope_type, scope_id, to_char(start_date::date - 1, 'YYYY-MM-DD') AS stat_date,
-			0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, updated_at
-		FROM juhe_stats.usage_scope_range_windows;
+      updated_at text NOT NULL DEFAULT '',
+      PRIMARY KEY (system_account_id, scope_type, scope_id, stat_date)
+    );
 	CREATE TABLE IF NOT EXISTS juhe_stats.usage_quota_hourly_window_dirty_scopes (
       system_account_id text DEFAULT '',
       scope_type text DEFAULT '',

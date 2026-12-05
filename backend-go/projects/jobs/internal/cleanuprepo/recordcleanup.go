@@ -84,7 +84,7 @@ var accountScopeStatsTables = []string{
 	"usage_stats_totals", "usage_stats_minute", "usage_stats_hourly", "usage_stats_daily",
 	"usage_stats_weekly", "usage_stats_monthly", "usage_latency_minute", "usage_latency_hourly",
 	"usage_latency_daily", "usage_latency_weekly", "usage_latency_monthly", "usage_rank_snapshots",
-	"usage_quota_hourly_windows", "usage_scope_range_windows",
+	"usage_quota_hourly_windows",
 	"usage_scope_daily_prefix", "usage_scope_daily_prefix_dirty",
 }
 
@@ -150,7 +150,7 @@ func (s *DeletedAccountStore) hasRelatedRecordDataPostgres(ctx context.Context, 
 		"usage_stats_totals", "usage_stats_minute", "usage_stats_hourly", "usage_stats_daily",
 		"usage_stats_weekly", "usage_stats_monthly", "usage_latency_minute", "usage_latency_hourly",
 		"usage_latency_daily", "usage_latency_weekly", "usage_latency_monthly",
-		"usage_quota_hourly_windows", "usage_scope_range_windows",
+		"usage_quota_hourly_windows",
 		"usage_scope_daily_prefix", "usage_scope_daily_prefix_dirty",
 	}
 	for _, scope := range scopeIDsByType {

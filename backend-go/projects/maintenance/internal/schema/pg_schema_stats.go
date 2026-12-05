@@ -901,67 +901,6 @@ var postgresSchemaStats = []PGStatement{
 	{
 		SchemaName: "juhe_stats",
 		Source:     "stats",
-		SQL: `CREATE TABLE IF NOT EXISTS usage_scope_range_windows (
-          system_account_id text NOT NULL,
-          scope_type text NOT NULL,
-          scope_id text NOT NULL DEFAULT '',
-          start_date text NOT NULL,
-          end_date text NOT NULL,
-          window_key text GENERATED ALWAYS AS (start_date || ':' || end_date) STORED,
-          request_count bigint NOT NULL DEFAULT 0,
-          success_count bigint NOT NULL DEFAULT 0,
-          error_count bigint NOT NULL DEFAULT 0,
-          input_tokens bigint NOT NULL DEFAULT 0,
-          output_tokens bigint NOT NULL DEFAULT 0,
-          cache_read_tokens bigint NOT NULL DEFAULT 0,
-          cache_read_cost_usd double precision NOT NULL DEFAULT 0,
-          cache_write_tokens bigint NOT NULL DEFAULT 0,
-          cache_write_1h_tokens bigint NOT NULL DEFAULT 0,
-          cache_write_cost_usd double precision NOT NULL DEFAULT 0,
-          thinking_tokens bigint NOT NULL DEFAULT 0,
-          input_image_tokens bigint NOT NULL DEFAULT 0,
-          output_image_tokens bigint NOT NULL DEFAULT 0,
-          total_cost_usd double precision NOT NULL DEFAULT 0,
-          duration_ms_sum bigint NOT NULL DEFAULT 0,
-          duration_ms_count bigint NOT NULL DEFAULT 0,
-          duration_ms_max bigint NOT NULL DEFAULT 0,
-          first_token_ms_sum bigint NOT NULL DEFAULT 0,
-          first_token_ms_count bigint NOT NULL DEFAULT 0,
-          first_token_ms_max bigint NOT NULL DEFAULT 0,
-          active_days integer NOT NULL DEFAULT 0,
-          last_used_at text,
-          last_error_at text,
-          updated_at text NOT NULL,
-          PRIMARY KEY (system_account_id, scope_type, scope_id, start_date, end_date)
-        )`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL: `CREATE TABLE IF NOT EXISTS usage_range_window_requests (
-          id text PRIMARY KEY,
-          domain text NOT NULL,
-          system_account_id text NOT NULL,
-          scope_type text NOT NULL,
-          scope_id text NOT NULL DEFAULT '',
-          start_date text NOT NULL,
-          end_date text NOT NULL,
-          window_key text GENERATED ALWAYS AS (start_date || ':' || end_date) STORED,
-          status text NOT NULL DEFAULT 'pending',
-          requested_count integer NOT NULL DEFAULT 1,
-          last_requested_at text NOT NULL,
-          last_processed_at text,
-          error_message text,
-          expires_at text NOT NULL,
-          created_at text NOT NULL,
-          updated_at text NOT NULL,
-          UNIQUE (domain, system_account_id, scope_type, scope_id, start_date, end_date),
-          CHECK (status IN ('pending', 'processing', 'completed', 'failed'))
-        )`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
 		SQL: `CREATE TABLE IF NOT EXISTS client_ip_registry (
           ip_hash text PRIMARY KEY,
           bucket_no integer NOT NULL,
@@ -1724,41 +1663,6 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_quota_crossing_trigger('
 	{
 		SchemaName: "juhe_stats",
 		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_scope_range_windows_lookup ON usage_scope_range_windows(system_account_id, scope_type, scope_id, window_key)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_scope_range_windows_range_lookup ON usage_scope_range_windows(system_account_id, scope_type, window_key, scope_id)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_scope_range_windows_account_usage_order ON usage_scope_range_windows(system_account_id, scope_type, window_key, request_count DESC, total_cost_usd DESC, (input_tokens + output_tokens) DESC, last_used_at DESC, scope_id)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_scope_range_windows_end ON usage_scope_range_windows(end_date)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_scope_range_windows_end_start ON usage_scope_range_windows(end_date, start_date)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_range_window_requests_pending ON usage_range_window_requests(status, domain, updated_at, id)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
-		SQL:        `CREATE INDEX IF NOT EXISTS idx_usage_range_window_requests_expires ON usage_range_window_requests(expires_at, domain, status)`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "stats",
 		SQL:        `CREATE INDEX IF NOT EXISTS idx_client_ip_registry_bucket ON client_ip_registry(bucket_no, ip_hash)`,
 	},
 	{
@@ -1905,9 +1809,10 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_quota_crossing_trigger('
 	},
 	// 媒体计量维度列（M4a，媒体设计 §10 / 统计指标与分层聚合设计）：usage_records
 	// 已落的 input_audio_tokens / output_audio_tokens / tts_input_chars /
-	// audio_input_seconds / output_video_seconds 纳入统计聚合。覆盖三族表：
+	// audio_input_seconds / output_video_seconds 纳入统计聚合。覆盖两族表：
 	// usage_stats 六层（totals + minute/hourly/daily/weekly/monthly）、
-	// usage_model 五层（模型分布）、usage_scope_range_windows（账户范围窗口快照）。
+	// usage_model 五层（模型分布）。usage_scope_range_windows（账户范围窗口
+	// 快照）原属本批，随 revision 44 表退役一并移除。
 	// 不加列：概览窗口族（usage_overview_* / usage_model_rank_windows）为窄契约
 	// 承接、AI 性能摘要只有耗时、授权日报族按授权关系粒度、IP 高基数表族、
 	// 错误/直方图计数表。历史行默认 0，从新记录起自然累计，无需回填。
@@ -2186,31 +2091,6 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_quota_crossing_trigger('
 		Source:     "media-stats-pg-columns",
 		SQL:        `ALTER TABLE usage_model_monthly ADD COLUMN IF NOT EXISTS output_video_seconds DOUBLE PRECISION NOT NULL DEFAULT 0`,
 	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "media-stats-pg-columns",
-		SQL:        `ALTER TABLE usage_scope_range_windows ADD COLUMN IF NOT EXISTS input_audio_tokens BIGINT NOT NULL DEFAULT 0`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "media-stats-pg-columns",
-		SQL:        `ALTER TABLE usage_scope_range_windows ADD COLUMN IF NOT EXISTS output_audio_tokens BIGINT NOT NULL DEFAULT 0`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "media-stats-pg-columns",
-		SQL:        `ALTER TABLE usage_scope_range_windows ADD COLUMN IF NOT EXISTS tts_input_chars BIGINT NOT NULL DEFAULT 0`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "media-stats-pg-columns",
-		SQL:        `ALTER TABLE usage_scope_range_windows ADD COLUMN IF NOT EXISTS audio_input_seconds DOUBLE PRECISION NOT NULL DEFAULT 0`,
-	},
-	{
-		SchemaName: "juhe_stats",
-		Source:     "media-stats-pg-columns",
-		SQL:        `ALTER TABLE usage_scope_range_windows ADD COLUMN IF NOT EXISTS output_video_seconds DOUBLE PRECISION NOT NULL DEFAULT 0`,
-	},
 	// 授权消耗明细已全部走日摘要表（authorization_team_usage_summary_daily /
 	// authorization_user_usage_summary_daily）；两张范围窗口表
 	// authorization_team_usage_range_windows / authorization_user_usage_range_windows
@@ -2225,6 +2105,21 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_quota_crossing_trigger('
 		SchemaName: "juhe_stats",
 		Source:     "authorization-usage-range-retirement",
 		SQL:        `DROP TABLE IF EXISTS juhe_stats.authorization_user_usage_range_windows`,
+	},
+	// 账户范围窗口两张表（usage_scope_range_windows 及空的
+	// usage_range_window_requests）2026-12-05 T299② 随统计读面切换退役：
+	// 唯一写方 usage-hot-window-refresh 的 scope 阶段已停装配、authz 与账户
+	// 用量读侧改读 usage_scope_daily_prefix，观察一个发布周期无读方后 drop；
+	// 历史中断标记与 B09 同口径由破坏相执行（revision 44，DDL-only 空号）。
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-range-retirement",
+		SQL:        `DROP TABLE IF EXISTS juhe_stats.usage_scope_range_windows`,
+	},
+	{
+		SchemaName: "juhe_stats",
+		Source:     "usage-scope-range-retirement",
+		SQL:        `DROP TABLE IF EXISTS juhe_stats.usage_range_window_requests`,
 	},
 	{
 		SchemaName: "juhe_stats",

@@ -52,7 +52,6 @@ var apiKeyScopeStatsTables = []string{
 	"usage_latency_monthly",
 	"usage_rank_snapshots",
 	"usage_quota_hourly_windows",
-	"usage_scope_range_windows",
 }
 
 // DB 是 PG 库句柄：经 pgpool 共享池打开，表名带 schema 限定。

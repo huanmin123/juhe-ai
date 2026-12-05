@@ -712,7 +712,6 @@ var pgSeedSystemSettings = []pgSeedKeyValue{
 	{Key: "statsAggregationIntervalSeconds", ValueJSON: "60"},
 	{Key: "statsAggregationBatchSize", ValueJSON: "2000"},
 	{Key: "statsAggregationMaxBatchesPerRun", ValueJSON: "5"},
-	{Key: "usageHotWindowRefreshIntervalSeconds", ValueJSON: "600"},
 	{Key: "groupAccountStatsRefreshIntervalSeconds", ValueJSON: "60"},
 	{Key: "accountQualityRefreshIntervalSeconds", ValueJSON: "600"},
 	{Key: "accountQualityWindowMinutes", ValueJSON: "10"},

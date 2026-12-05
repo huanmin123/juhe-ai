@@ -26,11 +26,7 @@ const (
 	StageGroupAuthorizationCurrentMonthRank   WindowStageName = "group_authorization_current_month_cost_rank"
 	StageUsageOverviewWindows                 WindowStageName = "usage_overview_windows"
 	StageAiPerformanceSummaryWindows          WindowStageName = "ai_performance_summary_windows"
-	StageUsageScopeRangeWindows               WindowStageName = "usage_scope_range_windows"
 )
-
-// hotUsageWindowStageNames mirrors hotUsageWindowStageNames。
-var hotUsageWindowStageNames = []WindowStageName{StageUsageOverviewWindows, StageUsageScopeRangeWindows}
 
 // stageSourceTables mirrors usageRankSnapshotStages 的 sourceTables。
 func stageSourceTables(stage WindowStageName) []string {
@@ -41,8 +37,6 @@ func stageSourceTables(stage WindowStageName) []string {
 		return []string{"usage_stats_monthly"}
 	case StageUsageOverviewWindows:
 		return []string{"usage_stats_totals", "usage_stats_daily", "usage_stats_hourly", "usage_model_daily", "usage_error_daily"}
-	case StageUsageScopeRangeWindows:
-		return []string{"usage_stats_daily"}
 	}
 	return nil
 }
@@ -82,10 +76,12 @@ type UsageRankStageRun struct {
 
 // WindowRefresher 执行窗口刷新 job（usage-rank-snapshots-refresh、
 // usage-overview-windows-refresh、ai-performance-summary-windows-refresh、
-// usage-scope-range-windows-refresh、usage-hot-window-refresh、
 // usage-quota-hourly-windows-refresh）。授权范围
 // 窗口刷新（authorization-usage-range-windows-refresh）已停用：授权消耗明细
 // 读端改为按日范围直读 authorization_*_usage_summary_daily。
+// usage-scope-range-windows（账户范围窗口）stage 已随 revision 44 表退役
+// 删除：读侧改读 usage_scope_daily_prefix，usage-hot-window-refresh 停装配
+// 后表已无任何读写方。
 type WindowRefresher struct {
 	DB      *sql.DB
 	Dialect Dialect
@@ -128,7 +124,6 @@ func (w *WindowRefresher) selectStages(stageNames []WindowStageName) ([]WindowSt
 		StageGroupAuthorizationCurrentMonthRank,
 		StageUsageOverviewWindows,
 		StageAiPerformanceSummaryWindows,
-		StageUsageScopeRangeWindows,
 	}
 	if stageNames == nil {
 		return all, nil
@@ -152,7 +147,10 @@ func (w *WindowRefresher) selectStages(stageNames []WindowStageName) ([]WindowSt
 
 // DefaultJobName mirrors usageRankSnapshotDefaultJobName。
 func DefaultJobName(stages []WindowStageName) string {
-	if len(stages) == 8 {
+	// 7 = selectStages(nil) 的全量阶段数（usage_scope_range_windows 随表退役
+	// 移除后由 8 收敛为 7）；离线重建（statsrebuild RunStages(nil)）命中本
+	// 分支取规范 job 名。
+	if len(stages) == 7 {
 		return "usage_rank_snapshots_refresh"
 	}
 	result := "usage_rank_snapshots_refresh:"
@@ -244,12 +242,6 @@ func (w *WindowRefresher) RunStages(ctx context.Context, stageNames []WindowStag
 	}, nil
 }
 
-// RunHotWindows mirrors refreshHotUsageWindowSnapshots：固定跑
-// usage_overview_windows + usage_scope_range_windows 两个热阶段。
-func (w *WindowRefresher) RunHotWindows(ctx context.Context, options RefreshOptions) (UsageRankSnapshotRefreshResult, error) {
-	return w.RunStages(ctx, hotUsageWindowStageNames, options)
-}
-
 // RefreshOptions mirrors RefreshUsageRankSnapshotsInStagesOptions。
 type RefreshOptions struct {
 	SkipIfUnchanged bool
@@ -290,8 +282,6 @@ func (w *WindowRefresher) runStage(ctx context.Context, stage WindowStageName, s
 		mode, dirtyRemaining, err = w.refreshUsageOverviewWindowSnapshots(ctx, tx, stageContext)
 	case StageAiPerformanceSummaryWindows:
 		mode, dirtyRemaining, err = w.refreshAiPerformanceSummaryWindows(ctx, tx, stageContext)
-	case StageUsageScopeRangeWindows:
-		err = w.refreshUsageScopeRangeWindows(ctx, tx, stageContext)
 	default:
 		err = fmt.Errorf("未知用量排行快照刷新阶段: %s", stage)
 	}

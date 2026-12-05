@@ -259,7 +259,6 @@ var autofillSkipExactTables = map[string]string{
 	"background_job_leases":        "owner 租约族：占位行会让本机后端误判任务持有者",
 	"stats_job_state":              "owner 状态族：统计任务游标，由运行时写者维护",
 	"account_health_current_state": "owner 状态族：账户健康当前态，由探针 owner 维护",
-	"usage_range_window_requests":  "瞬时队列：自定义范围请求由运行时写入，设计文档明确允许为空",
 	"backfill_progress":            "一次性回填完成标记：由显式运维动作 --apply-success-cost-backfill 写入，造数不伪造",
 	"model_check_question_tests":   "运行时诊断记录：题库提交门禁测试由 gateway 运行时写入",
 	// —— 域显式写入的业务表（business 库）。

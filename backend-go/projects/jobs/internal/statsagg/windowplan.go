@@ -97,51 +97,6 @@ func FixedUsageStatsRanges(todayKey string) []StatsRange {
 	return ranges
 }
 
-// HotUsageStatsRanges mirrors hotUsageStatsRanges：今日、昨日、近 7 日、
-// 31 天固定窗、本月（截到 31 天窗）五个热窗口（去重保序）。
-func HotUsageStatsRanges(todayKey string) []StatsRange {
-	endDate, ok := parseDateKeyStrict(todayKey)
-	if !ok {
-		return []StatsRange{}
-	}
-	fixedStartDate := addCalendarDays(endDate, -(FixedRangeWindowDays - 1))
-	monthStartDate := time.Date(endDate.Year(), endDate.Month(), 1, 12, 0, 0, 0, time.UTC)
-	candidates := []struct{ start, end time.Time }{
-		{endDate, endDate},
-		{addCalendarDays(endDate, -1), addCalendarDays(endDate, -1)},
-		{addCalendarDays(endDate, -6), endDate},
-		{fixedStartDate, endDate},
-		{maxCalendarDate(monthStartDate, fixedStartDate), endDate},
-	}
-	unique := map[string]struct{}{}
-	ranges := make([]StatsRange, 0, len(candidates))
-	for _, candidate := range candidates {
-		if candidate.end.Before(fixedStartDate) || candidate.start.After(endDate) {
-			continue
-		}
-		startDate := candidate.start
-		if startDate.Before(fixedStartDate) {
-			startDate = fixedStartDate
-		}
-		normalizedStart := formatCalendarDate(startDate)
-		normalizedEnd := formatCalendarDate(candidate.end)
-		// days 对齐 Math.round((end-start)/DAY_MS)+1：UTC 正午日历差恒为整天。
-		days := int(candidate.end.Sub(startDate).Hours()/24+0.5) + 1
-		key := normalizedStart + ":" + normalizedEnd
-		if _, exists := unique[key]; exists {
-			continue
-		}
-		unique[key] = struct{}{}
-		ranges = append(ranges, StatsRange{
-			StartDate: normalizedStart,
-			EndDate:   normalizedEnd,
-			Days:      int(days),
-			MaxDays:   FixedRangeWindowDays,
-		})
-	}
-	return ranges
-}
-
 func maxCalendarDate(left, right time.Time) time.Time {
 	if left.After(right) {
 		return left

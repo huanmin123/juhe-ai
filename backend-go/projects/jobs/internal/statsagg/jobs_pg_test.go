@@ -553,19 +553,9 @@ func TestWindowStagesGolden(t *testing.T) {
 		t.Fatalf("error rank = %v", got)
 	}
 
-	// usage-scope-range-windows-refresh：全 scope 聚合 + HAVING 过滤全零 scope
-	//（usage-range-windows.repository.ts）。
-	if _, err := refresher.RunStages(context.Background(), []WindowStageName{StageUsageScopeRangeWindows}, RefreshOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	env.assertFloats("scope range alice system 7d",
-		env.queryRowFloats(`SELECT request_count, input_tokens, total_cost_usd, active_days FROM juhe_stats.usage_scope_range_windows
-			WHERE system_account_id='alice' AND scope_type='system_account' AND scope_id='alice' AND start_date='2026-04-12' AND end_date='2026-04-18'`),
-		3, 17, 0.5, 2)
-	env.assertFloats("scope range alice account today",
-		env.queryRowFloats(`SELECT request_count, active_days FROM juhe_stats.usage_scope_range_windows
-			WHERE system_account_id='alice' AND scope_type='account' AND start_date='2026-04-18' AND end_date='2026-04-18'`),
-		4, 1)
+	// usage-scope-range-windows-refresh 已随 revision 44 退役：表
+	// usage_scope_range_windows 删除（读方 authz 改读 usage_scope_daily_prefix），
+	// 该 stage 不再注册。
 
 	// authorization-usage-range-windows-refresh 已停用：授权消耗明细改为按日
 	// 范围直读 authorization_*_usage_summary_daily（gateway usage_reads.go），
@@ -595,43 +585,35 @@ func TestWatermarkSkipSemantics(t *testing.T) {
 	refresher := env.refresher()
 	env.exec(`INSERT INTO juhe_stats.usage_stats_daily (system_account_id, scope_type, scope_id, stat_date, request_count, updated_at)
 		VALUES ('alice','system_account','alice','2026-04-18',1,'2026-04-18T09:00:00.000Z')`)
-	options := RefreshOptions{SkipIfUnchanged: true, JobName: "usage-scope-range-windows-refresh"}
+	options := RefreshOptions{SkipIfUnchanged: true, JobName: "usage-overview-windows-refresh"}
 	// 第一次：无历史状态 → 执行。
-	result, err := refresher.RunStages(context.Background(), []WindowStageName{StageUsageScopeRangeWindows}, options)
+	result, err := refresher.RunStages(context.Background(), []WindowStageName{StageUsageOverviewWindows}, options)
 	if err != nil || result.Skipped {
 		t.Fatalf("first run skipped=%v err=%v result=%+v", result.Skipped, err, result)
 	}
 	// 状态行：cursor_created_at = watermark、cursor_id = todayKey
 	//（Node updateUsageRankSnapshotRefreshJobState）。
-	if got := env.queryString(`SELECT cursor_created_at || '|' || cursor_id FROM juhe_stats.stats_job_state WHERE job_name='usage-scope-range-windows-refresh'`); len(got) != 1 || got[0] != "2026-04-18T09:00:00.000Z|2026-04-18" {
+	if got := env.queryString(`SELECT cursor_created_at || '|' || cursor_id FROM juhe_stats.stats_job_state WHERE job_name='usage-overview-windows-refresh'`); len(got) != 1 || got[0] != "2026-04-18T09:00:00.000Z|2026-04-18" {
 		t.Fatalf("job state = %v", got)
 	}
 	// 第二次：watermark 与 refreshDate 均未变 → 跳过。
-	result, err = refresher.RunStages(context.Background(), []WindowStageName{StageUsageScopeRangeWindows}, options)
+	result, err = refresher.RunStages(context.Background(), []WindowStageName{StageUsageOverviewWindows}, options)
 	if err != nil || !result.Skipped || result.SkipReason != "source_watermark_unchanged" {
 		t.Fatalf("second run = %+v err=%v", result, err)
 	}
 	// 源表更新 → watermark 推进 → 执行。
 	env.exec(`UPDATE juhe_stats.usage_stats_daily SET updated_at='2026-04-18T10:30:00.000Z'`)
-	result, err = refresher.RunStages(context.Background(), []WindowStageName{StageUsageScopeRangeWindows}, options)
+	result, err = refresher.RunStages(context.Background(), []WindowStageName{StageUsageOverviewWindows}, options)
 	if err != nil || result.Skipped {
 		t.Fatalf("third run should execute: %+v err=%v", result, err)
 	}
 	// 日期翻转（refreshDate 变化）→ 即使 watermark 相同也执行。
 	env.now = env.now.Add(24 * time.Hour)
-	result, err = refresher.RunStages(context.Background(), []WindowStageName{StageUsageScopeRangeWindows}, options)
+	result, err = refresher.RunStages(context.Background(), []WindowStageName{StageUsageOverviewWindows}, options)
 	if err != nil || result.Skipped {
 		t.Fatalf("date rollover run should execute: %+v err=%v", result, err)
 	}
-	if got := env.queryString(`SELECT cursor_id FROM juhe_stats.stats_job_state WHERE job_name='usage-scope-range-windows-refresh'`); len(got) != 1 || got[0] != "2026-04-19" {
+	if got := env.queryString(`SELECT cursor_id FROM juhe_stats.stats_job_state WHERE job_name='usage-overview-windows-refresh'`); len(got) != 1 || got[0] != "2026-04-19" {
 		t.Fatalf("after rollover cursor_id = %v want 2026-04-19", got)
-	}
-	// hot window refresh = overview + scope range 两个固定阶段。
-	hotResult, err := refresher.RunHotWindows(context.Background(), RefreshOptions{SkipIfUnchanged: true, JobName: "usage_hot_window_refresh"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(hotResult.Stages) != 2 {
-		t.Fatalf("hot window stages = %+v", hotResult.Stages)
 	}
 }

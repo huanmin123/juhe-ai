@@ -826,25 +826,27 @@ func TestW10CRunStagesOrchestration(t *testing.T) {
 	if _, _, err := refresher.runStage(ctx, "nope", refreshStageContext{timezone: env.zone}); err == nil {
 		t.Fatalf("runStage 未知阶段应报错")
 	}
-	// DefaultJobName：8 阶段主名 vs 单阶段复合名（授权范围窗口 stage 已停用）。
+	// DefaultJobName：7 阶段主名 vs 复合名（授权范围窗口与 usage_scope_range_
+	// windows stage 均已随 revision 44 退役）。
 	allStages := []WindowStageName{
 		StageAccountLast7dRequestRank, StageCallerAccountLast7dRequestRank, StageApiKeyCurrentMonthCostRank,
 		StageAccountAuthorizationCurrentMonthRank, StageGroupAuthorizationCurrentMonthRank, StageUsageOverviewWindows,
-		StageAiPerformanceSummaryWindows, StageUsageScopeRangeWindows,
+		StageAiPerformanceSummaryWindows,
 	}
 	if got := DefaultJobName(allStages); got != "usage_rank_snapshots_refresh" {
-		t.Fatalf("8 阶段默认名错误: %s", got)
+		t.Fatalf("7 阶段默认名错误: %s", got)
 	}
-	if got := DefaultJobName([]WindowStageName{StageUsageOverviewWindows, StageUsageScopeRangeWindows}); got != "usage_rank_snapshots_refresh:usage_overview_windows+usage_scope_range_windows" {
-		t.Fatalf("单阶段默认名错误: %s", got)
+	if got := DefaultJobName([]WindowStageName{StageUsageOverviewWindows, StageAiPerformanceSummaryWindows}); got != "usage_rank_snapshots_refresh:usage_overview_windows+ai_performance_summary_windows" {
+		t.Fatalf("复合默认名错误: %s", got)
 	}
-	// selectStages nil → 全部阶段；已停用的授权范围窗口 stage 不再可选。
+	// selectStages nil → 全部阶段；已停用的授权范围窗口 / usage_scope_range_
+	// windows stage 不再可选。
 	selected, err := refresher.selectStages(nil)
-	if err != nil || len(selected) != 8 {
+	if err != nil || len(selected) != 7 {
 		t.Fatalf("nil 阶段应选全部: %d err=%v", len(selected), err)
 	}
-	if _, err := refresher.selectStages([]WindowStageName{"retired_authorization_range_windows"}); err == nil {
-		t.Fatalf("已停用的授权范围窗口 stage 应报未知阶段")
+	if _, err := refresher.selectStages([]WindowStageName{"retired_usage_scope_range_windows"}); err == nil {
+		t.Fatalf("已退役的 usage_scope_range_windows stage 应报未知阶段")
 	}
 
 	// SkipIfUnchanged：首轮执行后次轮跳过。

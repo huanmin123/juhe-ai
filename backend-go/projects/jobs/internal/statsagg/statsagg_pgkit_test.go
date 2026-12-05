@@ -70,9 +70,10 @@ const kitBusinessBindingDDL = `CREATE TABLE IF NOT EXISTS juhe_business.request_
     )`
 
 // kitStatsDDL 是 juhe_stats schema 的生产对齐 DDL：CREATE TABLE 逐表对照
-// pg_schema_stats.go（含 usage_scope_range_windows 的 GENERATED window_key
-// 列），随后按生产顺序追加 success_cost_usd（success-cost-usd-pg-columns）
+// pg_schema_stats.go，随后按生产顺序追加 success_cost_usd（success-cost-usd-pg-columns）
 // 与媒体计量列（media-stats-pg-columns）的 ALTER 语句。
+// （usage_scope_range_windows 的 GENERATED window_key 形状随 revision 44 表
+// 退役一并移除。）
 var kitStatsDDL = kitStatsStatements()
 
 // kitStatsStatements 组装 kitStatsDDL（表 CREATE + success_cost ALTER 字面量，
@@ -449,40 +450,6 @@ func kitStatsStatements() []string {
           first_dirty_at text NOT NULL,
           updated_at text NOT NULL
         )`,
-		// ---- 范围窗口快照（window_key 为 GENERATED STORED，生产形状）----
-		`CREATE TABLE IF NOT EXISTS juhe_stats.usage_scope_range_windows (
-          system_account_id text NOT NULL,
-          scope_type text NOT NULL,
-          scope_id text NOT NULL DEFAULT '',
-          start_date text NOT NULL,
-          end_date text NOT NULL,
-          window_key text GENERATED ALWAYS AS (start_date || ':' || end_date) STORED,
-          request_count bigint NOT NULL DEFAULT 0,
-          success_count bigint NOT NULL DEFAULT 0,
-          error_count bigint NOT NULL DEFAULT 0,
-          input_tokens bigint NOT NULL DEFAULT 0,
-          output_tokens bigint NOT NULL DEFAULT 0,
-          cache_read_tokens bigint NOT NULL DEFAULT 0,
-          cache_read_cost_usd double precision NOT NULL DEFAULT 0,
-          cache_write_tokens bigint NOT NULL DEFAULT 0,
-          cache_write_1h_tokens bigint NOT NULL DEFAULT 0,
-          cache_write_cost_usd double precision NOT NULL DEFAULT 0,
-          thinking_tokens bigint NOT NULL DEFAULT 0,
-          input_image_tokens bigint NOT NULL DEFAULT 0,
-          output_image_tokens bigint NOT NULL DEFAULT 0,
-          total_cost_usd double precision NOT NULL DEFAULT 0,
-          duration_ms_sum bigint NOT NULL DEFAULT 0,
-          duration_ms_count bigint NOT NULL DEFAULT 0,
-          duration_ms_max bigint NOT NULL DEFAULT 0,
-          first_token_ms_sum bigint NOT NULL DEFAULT 0,
-          first_token_ms_count bigint NOT NULL DEFAULT 0,
-          first_token_ms_max bigint NOT NULL DEFAULT 0,
-          active_days integer NOT NULL DEFAULT 0,
-          last_used_at text,
-          last_error_at text,
-          updated_at text NOT NULL,
-          PRIMARY KEY (system_account_id, scope_type, scope_id, start_date, end_date)
-        )`,
 		// ---- 账户质量/健康 ----
 		`CREATE TABLE IF NOT EXISTS juhe_stats.account_quality_minute_stats (
           account_id text NOT NULL,
@@ -556,11 +523,10 @@ func kitStatsStatements() []string {
 		`ALTER TABLE juhe_stats.usage_stats_monthly ADD COLUMN IF NOT EXISTS success_cost_usd double precision NOT NULL DEFAULT 0`,
 	}
 	// ---- 媒体计量列（media-stats-pg-columns：usage_stats 六层 + usage_model
-	// 五层 + usage_scope_range_windows）----
+	// 五层；usage_scope_range_windows 随 revision 44 退出媒体覆盖清单）----
 	for _, table := range []string{
 		"usage_stats_totals", "usage_stats_minute", "usage_stats_hourly", "usage_stats_daily", "usage_stats_weekly", "usage_stats_monthly",
 		"usage_model_minute", "usage_model_hourly", "usage_model_daily", "usage_model_weekly", "usage_model_monthly",
-		"usage_scope_range_windows",
 	} {
 		statements = append(statements, kitMediaColumnDDL(table)...)
 	}

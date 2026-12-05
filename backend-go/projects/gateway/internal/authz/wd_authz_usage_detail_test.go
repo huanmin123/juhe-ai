@@ -14,15 +14,24 @@ import (
 	"time"
 )
 
+// wdInsertScopeWindow 种子一条范围用量：前缀表按累计行存储，等价写入
+// P(end) = 用量值与 P(start-1) = 0 锚点两行（范围值 = P(end) - P(start-1)）。
+// usage_scope_range_windows 已随 revision 44 drop，测试直接写前缀表。
 func wdInsertScopeWindow(t *testing.T, f *fixture, systemAccountID, scopeType, scopeID, start, end string, requestCount, inputTokens, outputTokens, totalCost float64, lastUsedAt any) {
 	t.Helper()
-	_, err := f.db.Exec(fixtureBind(`INSERT INTO juhe_stats.usage_scope_range_windows
-		(system_account_id, scope_type, scope_id, start_date, end_date,
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO juhe_stats.usage_scope_daily_prefix
+		(system_account_id, scope_type, scope_id, stat_date,
 		 request_count, input_tokens, output_tokens, total_cost_usd, last_used_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-09-06T00:00:00.000Z')`),
-		systemAccountID, scopeType, scopeID, start, end, requestCount, inputTokens, outputTokens, totalCost, lastUsedAt)
-	if err != nil {
-		t.Fatalf("seed scope window: %v", err)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '2026-09-06T00:00:00.000Z')`),
+		systemAccountID, scopeType, scopeID, end, requestCount, inputTokens, outputTokens, totalCost, lastUsedAt); err != nil {
+		t.Fatalf("seed prefix end row: %v", err)
+	}
+	if _, err := f.db.Exec(fixtureBind(`INSERT INTO juhe_stats.usage_scope_daily_prefix
+		(system_account_id, scope_type, scope_id, stat_date,
+		 request_count, input_tokens, output_tokens, total_cost_usd, last_used_at, updated_at)
+		VALUES (?, ?, ?, ?, 0, 0, 0, 0, NULL, '2026-09-06T00:00:00.000Z')`),
+		systemAccountID, scopeType, scopeID, addCalendarDays(start, -1)); err != nil {
+		t.Fatalf("seed prefix anchor row: %v", err)
 	}
 }
 

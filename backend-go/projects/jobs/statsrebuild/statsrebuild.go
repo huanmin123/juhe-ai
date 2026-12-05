@@ -16,10 +16,11 @@
 //     usage_quota_hourly_windows_expiry（配额小时窗 expiry 游标）两行；
 //  2. 从 usage_records 逐批重放聚合（AggregateUsageStatsBatch，批间各自
 //     提交，中断后重跑本编排即重新清空并从零重放）；
-//  3. 重放排干后运行 WindowRefresher.RunStages 全部八个窗口/排行阶段
-//     （授权范围窗口阶段已随日摘要直读退役）
+//  3. 重放排干后运行 WindowRefresher.RunStages 全部七个窗口/排行阶段
+//     （授权范围窗口阶段已随日摘要直读退役；usage_scope_range_windows 阶段
+//     已随 revision 44 表退役移除）
 //     （usage_rank_snapshots、overview/model/error rank windows、
-//     ai_performance_summary_windows、scope range windows），使统计缓存面在
+//     ai_performance_summary_windows），使统计缓存面在
 //     一次离线执行内回到与在线收敛一致的状态（system metrics 任务族已于
 //     2026-10-14 监控改造删除，不在重放阶段内）；
 //  4. 绝不写业务库（juhe_business 只读）；usage_records 源表只写统计消费
@@ -123,7 +124,6 @@ var rebuildClearedStatsTables = []string{
 	"usage_overview_trend_windows",
 	"usage_model_rank_windows",
 	"usage_error_rank_windows",
-	"usage_scope_range_windows",
 	// 滚动累计前缀（statsprefix；重放排干后由本包回填）
 	"usage_scope_daily_prefix",
 	"usage_scope_daily_prefix_dirty",

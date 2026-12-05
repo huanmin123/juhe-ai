@@ -286,20 +286,30 @@ func TestAdminUsageDetailSurfaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Window rows must land on the default range bounds the route resolves
-	// (fixedUsageStatsDefaultRange over the fixture clock).
+	// (fixedUsageStatsDefaultRange over the fixture clock). 前缀表按累计行存储：
+	// P(today) = 用量值、P(start-1) = 0 锚点（usage_scope_range_windows 已随
+	// revision 44 drop，范围值 = P(end) - P(start-1)）。
 	timezone := "UTC"
 	todayKey := dateKeyAt(env.f.now, timezone)
 	startKey := addCalendarDays(todayKey, -30)
-	_, err = env.f.db.Exec(fixtureBind(`INSERT INTO juhe_stats.usage_scope_range_windows
-		(system_account_id, scope_type, scope_id, start_date, end_date,
+	_, err = env.f.db.Exec(fixtureBind(`INSERT INTO juhe_stats.usage_scope_daily_prefix
+		(system_account_id, scope_type, scope_id, stat_date,
 		 request_count, input_tokens, output_tokens, total_cost_usd, last_used_at, updated_at)
-		VALUES ('owner1', 'group_authorization', ?, ?, ?, 3, 30, 15, 0.5, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`), runtimeID, startKey, todayKey)
+		VALUES ('owner1', 'group_authorization', ?, ?, 3, 30, 15, 0.5, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`), runtimeID, todayKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = env.f.db.Exec(fixtureBind(`INSERT INTO juhe_stats.usage_scope_daily_prefix
+		(system_account_id, scope_type, scope_id, stat_date,
+		 request_count, input_tokens, output_tokens, total_cost_usd, last_used_at, updated_at)
+		VALUES ('owner1', 'group_authorization', ?, ?, 0, 0, 0, 0, NULL, '2026-01-01T00:00:00.000Z')`), runtimeID, addCalendarDays(startKey, -1))
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	// Admin without the filter reads the unscoped detail (admin scope has no
-	// owner filter), usage numbers come from the usage_scope_range_windows row.
+	// owner filter), usage numbers come from the usage_scope_daily_prefix
+	// cumulative rows.
 	status, payload := env.do(t, http.MethodGet, "/__aisys__/api/authorizations/"+created.GrantID+"/usage", "")
 	if status != http.StatusOK {
 		t.Fatalf("admin usage status = %d body = %s", status, payload)

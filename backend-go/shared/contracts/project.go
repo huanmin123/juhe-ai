@@ -177,7 +177,17 @@ const ArchitectureVersion = "go-projects-v1"
 // This is pure additive DDL with no schema_migrations step (the revision is
 // occupied as a DDL-only number like revisions 14/15/16), so EnsureAdditive
 // creates the tables when dbRevision < 43.
-const SchemaRevision int64 = 43
+// Revision 44 is the retired usage range window drop batch (2026-12-05 T299②，
+// 旧范围窗口表退役): juhe_stats loses usage_scope_range_windows and the empty
+// usage_range_window_requests (their only runtime reader/writer pair was
+// retired with the usage_scope_daily_prefix switch), and
+// usageHotWindowRefreshIntervalSeconds leaves the settings seed/whitelist.
+// The registered account-single-protocol step bumps ImplVersion to 2 in the
+// same batch (§7.4: post-guard-fix re-evaluation adopts on conforming
+// databases; golden updated accordingly). The two DROP TABLE statements run
+// via EnsureDestructive with no schema_migrations step (DDL-only revision like
+// the B09 authorization window drops).
+const SchemaRevision int64 = 44
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时
