@@ -143,11 +143,15 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		if step.ID == "account-protocol-face" && step.RequiredBeforeStartup {
 			t.Fatal("account-protocol-face 不应标记 RequiredBeforeStartup（在线幂等加法列）")
 		}
-		// revision 41 协议单选把一个账户恰好一个协议做彻底：新二进制写链必填
+		// revision 41 协议单选把 protocol_face 全表必填做彻底：新二进制写链必填
 		// face、旧二进制写 NULL 会被 NOT NULL 拒绝，必须停写窗口执行；面回填、
-		// mode 收窄与 SET NOT NULL 不可回滚，必须标 Destructive。
+		// mode 清洗与 SET NOT NULL 不可回滚，必须标 Destructive。步骤 Title 参与
+		// 账本 checksum，原文（含「mode 收窄」的历史描述）不得改写。
 		if step.ID == "account-single-protocol" && !step.Destructive {
-			t.Fatal("account-single-protocol 应标记 destructive（face 回填/mode 收窄/SET NOT NULL 不可回滚）")
+			t.Fatal("account-single-protocol 应标记 destructive（face 回填/mode 清洗/SET NOT NULL 不可回滚）")
+		}
+		if step.ID == "account-single-protocol" && step.Title != "账户协议单选：protocol_face 全表必填（存量回填 + mode 收窄 + SET NOT NULL）" {
+			t.Fatalf("account-single-protocol Title 参与账本 checksum，不得改写: %q", step.Title)
 		}
 		if step.ID == "account-single-protocol" && !step.RequiredBeforeStartup {
 			t.Fatal("account-single-protocol 应标记 RequiredBeforeStartup（新二进制写链必填 face，expand blocked）")

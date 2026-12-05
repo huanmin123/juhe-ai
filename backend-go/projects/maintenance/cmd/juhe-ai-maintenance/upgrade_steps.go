@@ -42,10 +42,12 @@
 // 替换为 rev39 最终文本。revision 40（account-protocol-face，2026-11-30 账户
 // 协议面选择改造）是纯加法 DDL：accounts.protocol_face 可空列 + 四面 CHECK
 // （NULL = 不锁定/全部面），不迁数据、不回填，可在线执行。revision 41
-// （account-single-protocol，2026-12-01 账户协议单选裁决）把一个账户恰好
-// 一个协议做彻底：单事务回填 protocol_face（chat 行取 preset 面声明首面、
-// 五域行落域名、授权实例继承来源）、收窄 chat 行 mode 与凭据影子为面能力集、
-// 检查形态回落并 SET NOT NULL（九值具名 CHECK 重建为 fresh 同文同名）。
+// （account-single-protocol，2026-12-01 账户协议单选裁决）把 protocol_face
+// 全表必填做彻底：单事务回填 protocol_face（chat 行取已声明 mode 支持的首个
+// 声明协议、五域行落域名、授权实例继承来源）、清洗 chat 行词表外 mode 并补齐
+// 测试协议面能力集、越界凭据影子改写、检查形态回落并 SET NOT NULL（九值具名
+// CHECK 重建为 fresh 同文同名）。2026-12-02 revision 42 多协议支持后，本步骤
+// 不再收窄账户的多协议面 mode（见步骤注释）。
 package main
 
 import (
@@ -2709,19 +2711,27 @@ func verifyAccountProtocolFace(ctx context.Context, dsn string) error {
 // ---------- revision 41：账户协议单选（protocol_face 全表必填） ----------
 //
 // 账户协议单选与协议全名（PLAN-20261201T020000000Z，2026-12-01 用户裁决）：
-// 一个账户恰好一个协议，不存在「全部面」。accounts.protocol_face 全表
-// NOT NULL（4 个 chat 协议面 + 5 个域名面），chat 账户的 account_endpoint_modes
-// 与凭据 supported_endpoint_modes 影子恒等于所选协议的完整能力集，检查形态
-// 属于该集合。Destructive=true：face 回填、mode 收窄与 SET NOT NULL 不可
-// 回滚（旧二进制把 NULL 读作全部面、不认识五域 face 词表）；RequiredBeforeStartup=
-// true：新二进制写链必填 face，旧二进制写 NULL 会被 NOT NULL 拒绝，expand
-// blocked，必须 --phase=all 停写窗口执行，执行前必须完成可恢复备份。
-// Preflight 对全部账户（含软删除行）零写入硬校验：无法推导 face（无连接/
-// 多连接歧义/preset 不在 registry）、授权实例来源缺失或成环、face 词表外
-// 脏值、chat 行凭据解密失败、面能力集为空均阻断并给出脱敏失败清单。
-// Satisfied = 列存在 + NOT NULL + 具名九值约束 + 全表无 NULL；Verify 再逐
-// chat 账户复核 mode 集合、凭据影子与检查形态。fresh 库建表即目标形状
-// （accounts 表缺席视为 satisfied，与 rev40 的空库 adopt 同口径）。
+// accounts.protocol_face 全表 NOT NULL（4 个 chat 协议面 + 5 个域名面）。
+// revision 41 原始语义（一个账户恰好一个协议，mode 与凭据影子收窄为面能力
+// 集）已于 2026-12-01 在存量库执行完毕；2026-12-02 revision 42 起 protocol_face
+// 是「测试协议」、账户可在同一 preset 声明面内保留多个协议面的 mode 并集，
+// 本步骤的现行终态为：连接 mode 全部在 preset 词表内（Apply 只删词表外 mode、
+// 补齐测试协议面能力集，不收窄多协议面声明）、非实例 chat 行测试协议属于连接
+// mode 派生的支持协议集合、凭据影子落在「测试协议面能力集 ⊆ 影子 ⊆ 已声明
+// mode」区间（运行时连接整替换与不带连接整替换的凭据/Base URL 变更两种写法
+// 都合法）、检查
+// 形态属于测试协议面能力集；授权实例行的 protocol_face 与检查形态是开通时
+// 拷贝、不随来源回写，不要求仍属于来源当前支持协议集合。
+// Destructive=true：face 回填、mode 清洗与 SET NOT NULL 不可回滚（旧二进制把
+// NULL 读作全部面、不认识五域 face 词表）；RequiredBeforeStartup=true：新二进制
+// 写链必填 face，旧二进制写 NULL 会被 NOT NULL 拒绝，expand blocked，必须
+// --phase=all 停写窗口执行，执行前必须完成可恢复备份。Preflight 对全部账户
+// （含软删除行）零写入硬校验：无法推导 face（无连接/多连接歧义/preset 不在
+// registry）、授权实例来源缺失或成环、face 词表外脏值、chat 行凭据解密失败、
+// 面能力集为空均阻断并给出脱敏失败清单。Satisfied = 列存在 + NOT NULL + 具名
+// 九值约束 + 全表无 NULL；Verify 再逐 chat 账户复核上述数据终态（每次升级
+// postflight 都执行）。fresh 库建表即目标形状（accounts 表缺席视为 satisfied，
+// 与 rev40 的空库 adopt 同口径）。
 const accountSingleProtocolStepID = "account-single-protocol"
 
 // accountSingleProtocolDetail 把执行器报告映射为账本 detail（计数 + 失败数；
@@ -2762,8 +2772,9 @@ func accountSingleProtocolPreflight(ctx context.Context, dsn, secret string) err
 	return accountsingleprotocol.Preflight(ctx, db, accountsingleprotocol.Options{Secret: secret})
 }
 
-// applyAccountSingleProtocol 单事务完成 face 回填、mode/凭据影子收窄、
-// 检查形态回落与 DDL 收敛；任一失败整体回滚并返回失败清单摘要。
+// applyAccountSingleProtocol 单事务完成 face 回填、mode 词表清洗与测试协议能力
+// 集补齐、越界凭据影子改写、检查形态回落与 DDL 收敛；任一失败整体回滚并返回
+// 失败清单摘要。
 func applyAccountSingleProtocol(ctx context.Context, dsn, secret string) (upgradepipeline.Detail, error) {
 	db, err := openPG(dsn)
 	if err != nil {
@@ -2775,7 +2786,7 @@ func applyAccountSingleProtocol(ctx context.Context, dsn, secret string) (upgrad
 	if err != nil {
 		return detail, err
 	}
-	fmt.Fprintf(os.Stderr, "revision 41 账户协议单选：扫描 %d 个账户、回填 face %d（实例继承 %d）、删除 mode %d / 补齐 %d、改写凭据影子 %d、检查形态回落 %d、重建约束 %t、SET NOT NULL %t\n",
+	fmt.Fprintf(os.Stderr, "revision 41 账户协议单选：扫描 %d 个账户、回填 face %d（实例继承 %d）、删除词表外 mode %d / 补齐测试协议 mode %d、改写凭据影子 %d、检查形态回落 %d、重建约束 %t、SET NOT NULL %t\n",
 		report.ScannedAccounts, report.FacesBackfilled, report.InstanceInherited,
 		report.ModeRowsDeleted, report.ModeRowsInserted, report.CredentialShadowsRewritten,
 		report.HealthCheckModesMoved, report.ConstraintRebuilt, report.NotNullSet)
@@ -3970,14 +3981,25 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 		},
 		{
 			// 账户协议单选与协议全名（PLAN-20261201T020000000Z，2026-12-01 用户
-			// 裁决）：一个账户恰好一个协议，protocol_face 全表 NOT NULL。
-			// Destructive=true：face 回填、mode 收窄与 SET NOT NULL 不可回滚；
+			// 裁决）：protocol_face 全表 NOT NULL。2026-12-02 revision 42 起
+			// protocol_face 是测试协议、账户可声明多个协议面：Apply 只清洗词表外
+			// mode 并补齐测试协议面能力集，不收窄多协议面声明；Verify 判据须
+			// 覆盖运行时全部合法写法（见步骤注释）。
+			// Destructive=true：face 回填、mode 清洗与 SET NOT NULL 不可回滚；
 			// RequiredBeforeStartup=true：新二进制写链必填 face、旧二进制写 NULL
 			// 会被 NOT NULL 拒绝，expand blocked，必须 --phase=all 停写窗口执行
 			// 并先完成可恢复备份。Preflight 对全部账户（含软删除行）零写入硬
 			// 校验推导能力；Satisfied 结构 + 无 NULL 短路 adopt；Verify 再做逐
 			// 账户 mode/凭据影子/检查形态复核。fresh 库建表即目标形状，accounts
 			// 表缺席在 Satisfied 中视为满足（与 rev40 空库 adopt 同口径）。
+			// Title 参与账本 checksum（sha256(step_id|revision|target|title|
+			// destructive)，升级兼容与迁移账本设计 §7.4），已执行库的账本行钉住
+			// 原文，禁止改写——其中「mode 收窄」描述的是 2026-12-01 原始执行的
+			// 历史行为，现行终态以本注释与执行器包注释为准。
+			// ImplVersion 保持 1：Verify 在每次升级 postflight 以现行判据对全库
+			// 复核，不依赖 ImplVersion；2026-12-05 的实现语义修正（Apply 不再
+			// 收窄、Verify 改区间判据）对已执行库无需重跑 Apply（旧实现收敛出的
+			// 数据落在现行终态之内），提升 ImplVersion 只会触发多余的重求值。
 			Revision: 41, ID: accountSingleProtocolStepID,
 			Title:                 "账户协议单选：protocol_face 全表必填（存量回填 + mode 收窄 + SET NOT NULL）",
 			Target:                upgradepipeline.TargetPrimary,

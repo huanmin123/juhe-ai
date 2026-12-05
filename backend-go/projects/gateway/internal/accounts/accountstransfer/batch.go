@@ -1085,8 +1085,9 @@ func (s *Service) prepareBatchAccount(ctx context.Context, q accountscore.Querye
 		if accountscore.EndpointModesDeclarationRetired(account.capabilityDomain) {
 			delete(merged, "supported_endpoint_modes")
 		} else {
-			// revision 41 协议单选：凭据影子按所选协议重封（与连接面同源），不再
-			// 扩回 preset 全量。
+			// revision 41 协议单选：凭据影子重封为测试协议面的完整能力集（与不带
+			// 连接整替换的凭据 PATCH 同一写法），不再扩回 preset 全量；多协议账户
+			// 的连接 mode 声明不随之收窄。
 			merged["supported_endpoint_modes"] = accountscore.AnySlice(accountscore.CredentialShadowModes(
 				account.capabilityDomain, account.providerCode, account.currentHealthCheckPreset, account.protocolFace))
 		}

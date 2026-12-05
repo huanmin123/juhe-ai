@@ -1,23 +1,42 @@
 // 账户协议单选升级执行器（PLAN-20261201T020000000Z《账户协议单选与协议全名》
 // 「数据处理策略」，revision 41 account-single-protocol 步骤的库操作面）。
 //
-// 2026-12-01 用户裁决：一个账户恰好一个协议、不向后兼容做彻底——
-// accounts.protocol_face 全表 NOT NULL，值域为 4 个 chat 协议面 + 5 个域名面；
-// chat 账户的 account_endpoint_modes 与凭据 supported_endpoint_modes 影子恒等于
-// 所选协议的完整能力集（contracts.ProtocolFaceModes），检查形态属于该集合。
+// 2026-12-01 用户裁决（revision 41 原始语义）：一个账户恰好一个协议、不向后
+// 兼容做彻底——accounts.protocol_face 全表 NOT NULL，值域为 4 个 chat 协议面
+// + 5 个域名面；chat 账户的 account_endpoint_modes 与凭据
+// supported_endpoint_modes 影子收窄为所选协议的完整能力集。存量库已于
+// 2026-12-01 按该语义执行完毕。
+//
+// 2026-12-02 revision 42 起 protocol_face 收敛为「测试协议」，账户可在同一
+// preset 声明面内保留多个协议面的 mode 并集（多协议支持）。本执行器自此只
+// 维护与现行契约一致的终态，Verify 在每次升级 postflight 对全库复核，判据
+// 必须覆盖运行时全部合法写法（否则误拦发布，见 BUG-0378）：
+//   - protocol_face 非空、属于九值词表且与能力域一致；非实例 chat 行的测试
+//     协议必须属于账户连接 mode 派生的支持协议集合。授权实例行例外：实例的
+//     protocol_face 与检查形态是开通时的拷贝，按设计不随来源回写；
+//   - 连接 mode 全部落在该连接 preset 的 chat 词表内。Apply 只删除词表外
+//     mode、补齐测试协议面能力集，不收窄多协议面声明；
+//   - 凭据影子 supported_endpoint_modes 落在合法区间：测试协议面能力集 ⊆
+//     影子 ⊆ 账户已声明 mode。运行时两种写法都合法——连接整替换链（创建 /
+//     克隆 / 导入、protocols 或 testProtocol 编辑 PATCH、通用中转账户仅改
+//     Base URL）写「测试协议所属连接的 mode 集」（同族多协议即并集）；不带
+//     连接整替换的凭据 / Base URL 变更 PATCH 与批量编辑凭据配置写「测试协议
+//     面能力集」（gateway 契约测试 TestCredentialShadowWriteContract 钉住）；
+//   - 检查形态属于测试协议面能力集。
 //
 // 本执行器与 revision 30 五域声明退役执行器（internal/capabilitydomain）同构：
 // 凭据解密-改写-加密、Satisfied/Preflight/Apply/Verify 四段式、失败清单
 // fail-closed（不猜、不静默跳过），报告只含账户 ID、分类与脱敏原因。边界：
 //   - 扫描与清洗覆盖全部账户行（含软删除行）：协议面是账户身份事实，软删除行
 //     同样必须收敛到 NOT NULL 终态。
-//   - 授权实例行（authorization_instance_source_account_id 非空）继承来源账户
-//     的协议面；实例没有本地连接行（开通链只写 accounts 行，运行时投影到来源
-//     连接），协议能力集取来源已解析的面能力集，不按本地连接解析；来源缺失、
-//     来源自身无法推导或来源链成环时进失败清单阻断。
+//   - 授权实例行（authorization_instance_source_account_id 非空）的 NULL face
+//     继承来源账户的协议面；实例没有本地连接行（开通链只写 accounts 行，运行时
+//     投影到来源连接），协议能力集按实例自身测试协议在来源当前连接 preset 上
+//     解析，不按本地连接解析；来源缺失、来源自身无法推导或来源链成环时进失败
+//     清单阻断。
 //   - 无 DDL 之外的额外动作：不触碰 config_revision / dispatch_revision /
 //     updated_at（停写窗口内无并发写，版本列无增量含义）。
-//   - 回滚安全：face 回填、mode 收窄与 SET NOT NULL 均不可回滚（旧二进制把
+//   - 回滚安全：face 回填、mode 清洗与 SET NOT NULL 均不可回滚（旧二进制把
 //     NULL 读作全部面、且不识别五域 face 词表），执行前必须完成可恢复备份。
 //   - fresh 库语义（与 cmd 侧 sqlScalar 同口径）：accounts 表不存在（42P01）
 //     或 schema 不存在（3F000）按「空库」处理——建表 DDL 即目标形状，数据段
@@ -95,24 +114,25 @@ type Report struct {
 	ScannedAccounts            int                 `json:"scannedAccounts"`
 	FacesBackfilled            int                 `json:"facesBackfilled"`
 	InstanceInherited          int                 `json:"instanceInherited"`
-	ModeRowsDeleted            int64               `json:"modeRowsDeleted"`
-	ModeRowsInserted           int64               `json:"modeRowsInserted"`
+	ModeRowsDeleted            int64               `json:"modeRowsDeleted"`  // 删除的 preset 词表外 mode 行
+	ModeRowsInserted           int64               `json:"modeRowsInserted"` // 补齐的测试协议面能力集 mode 行
 	CredentialShadowsRewritten int64               `json:"credentialShadowsRewritten"`
 	HealthCheckModesMoved      int64               `json:"healthCheckModesMoved"`
 	ConstraintRebuilt          bool                `json:"constraintRebuilt"`
 	NotNullSet                 bool                `json:"notNullSet"`
 	Failures                   []capdomain.Failure `json:"failures"`
 	PendingNullFaces           int                 `json:"pendingNullFaces,omitempty"`
-	PendingModeMismatches      int                 `json:"pendingModeMismatches,omitempty"`
+	PendingUnsupportedFaces    int                 `json:"pendingUnsupportedFaces,omitempty"`
+	PendingModeMismatches      int                 `json:"pendingModeMismatches,omitempty"` // 残留词表外 mode 的连接数
 	PendingCredentialShadows   int                 `json:"pendingCredentialShadows,omitempty"`
 	PendingHealthCheckModes    int                 `json:"pendingHealthCheckModes,omitempty"`
 }
 
-// Ready 报告后置条件：失败清单清零且四项复核计数为 0（Apply 语义下 pending
+// Ready 报告后置条件：失败清单清零且五项复核计数为 0（Apply 语义下 pending
 // 恒为 0，等价于失败清单清零）。
 func (r Report) Ready() bool {
-	return len(r.Failures) == 0 && r.PendingNullFaces == 0 && r.PendingModeMismatches == 0 &&
-		r.PendingCredentialShadows == 0 && r.PendingHealthCheckModes == 0
+	return len(r.Failures) == 0 && r.PendingNullFaces == 0 && r.PendingUnsupportedFaces == 0 &&
+		r.PendingModeMismatches == 0 && r.PendingCredentialShadows == 0 && r.PendingHealthCheckModes == 0
 }
 
 // queryer 是 *sql.DB（只读 Preflight/Verify）与 *sql.Tx（单事务 Apply）的
@@ -124,8 +144,11 @@ type queryer interface {
 }
 
 type connectionState struct {
-	id     string
-	preset string
+	id      string
+	preset  string
+	modes   []string // 落库 endpoint mode（connection_id, endpoint_mode 序）
+	inVocab []string // 落在 preset chat 词表内的 mode
+	foreign []string // 落在词表外的 mode：Apply 删除、Verify 阻断
 }
 
 // accountState 是扫描阶段的一行内存投影。
@@ -145,10 +168,12 @@ type accountState struct {
 	hasShadow   bool
 
 	// 解析结果。
-	targetFace     string
-	preset         string
-	presetConnID   string
-	targetModes    []string
+	targetFace     string   // 测试协议（五域行 = 域名）
+	preset         string   // chat 行解析出的 preset（授权实例取来源）
+	presetConnID   string   // 非实例 chat 行的 preset 连接（补齐 mode 的落点）
+	targetModes    []string // 测试协议面能力集（检查形态判据、影子下界；实例行无从解析时为空）
+	fullModes      []string // 账户（实例取来源）全部连接的词表内 mode 并集（影子上界）
+	supportedFaces []string // 由 fullModes 派生的支持协议集合
 	resolved       bool
 	resolveFailure *capdomain.Failure
 }
@@ -298,6 +323,37 @@ func loadSnapshot(ctx context.Context, q queryer) (*planSnapshot, error) {
 	if err := connections.Err(); err != nil {
 		return nil, fmt.Errorf("遍历 account_connections 失败: %w", err)
 	}
+	connections.Close()
+
+	// revision 42 起 protocol_face 只是测试协议，账户可声明多个协议面；支持
+	// 协议集合、词表外 mode 与凭据影子区间判据都需要每条连接的 mode 集。fresh
+	// 库表缺席按空集处理（数据段空跑）。
+	modeRows, err := q.QueryContext(ctx,
+		`SELECT connection_id, endpoint_mode FROM juhe_business.account_endpoint_modes
+		  ORDER BY connection_id, endpoint_mode`)
+	if err != nil {
+		if isUndefinedRelationOrSchema(err) {
+			return snapshot, nil
+		}
+		return nil, fmt.Errorf("扫描 account_endpoint_modes 失败: %w", err)
+	}
+	defer modeRows.Close()
+	modesByConnection := map[string][]string{}
+	for modeRows.Next() {
+		var connectionID, mode string
+		if err := modeRows.Scan(&connectionID, &mode); err != nil {
+			return nil, fmt.Errorf("读取 account_endpoint_modes 扫描行失败: %w", err)
+		}
+		modesByConnection[connectionID] = append(modesByConnection[connectionID], mode)
+	}
+	if err := modeRows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历 account_endpoint_modes 失败: %w", err)
+	}
+	for _, account := range snapshot.accounts {
+		for index := range account.connections {
+			account.connections[index].modes = modesByConnection[account.connections[index].id]
+		}
+	}
 	return snapshot, nil
 }
 
@@ -339,8 +395,13 @@ func (s *planSnapshot) resolvePreset(account *accountState) (preset, connectionI
 // targetFaceFor 推导账户终态协议面（含授权实例来源链递归与成环检测）：
 //   - 非空 face 保持（校验词表与域一致性）；
 //   - 授权实例行继承来源账户的协议面；
-//   - chat 行 NULL face 取连接 preset 的面声明首面；
+//   - chat 行 NULL face 取账户已声明 mode 支持的协议中按 preset 声明顺序的
+//     首个（不改动账户已声明的协议集合；连接尚无词表内 mode 时回落 preset
+//     首个声明面，由 Apply 补齐其能力集）；
 //   - 五域行落 capability_domain（域名 = 面 code）。
+//
+// chat 行的支持协议取自 prepare 先行完成的 mode 词表拆分（词表外 mode 不参与
+// 协议面归属）。
 func (s *planSnapshot) targetFaceFor(account *accountState, visiting map[string]bool) (string, *capdomain.Failure) {
 	if visiting[account.id] {
 		return "", &capdomain.Failure{
@@ -411,6 +472,17 @@ func (s *planSnapshot) targetFaceFor(account *accountState, visiting map[string]
 				Detail: fmt.Sprintf("连接 preset %q 不在 registry chat 面声明表", preset),
 			}
 		}
+		supported := map[string]bool{}
+		for _, connection := range account.connections {
+			for _, face := range contracts.ProtocolFacesForPresetModes(connection.preset, connection.inVocab) {
+				supported[face] = true
+			}
+		}
+		for _, face := range faces {
+			if supported[face.Code] {
+				return face.Code, nil
+			}
+		}
 		return faces[0].Code, nil
 	}
 	if isFiveDomain(account.domain) {
@@ -422,10 +494,17 @@ func (s *planSnapshot) targetFaceFor(account *accountState, visiting map[string]
 	}
 }
 
-// prepare 逐账户解析目标协议面、chat 行的 preset/mode 集与凭据影子。失败
+// prepare 逐账户解析目标协议面、chat 行的 preset/能力集与凭据影子。失败
 // 写入 account.resolveFailure（每个账户只记一条，根因优先）。授权实例行经
 // resolve 递归解析来源账户，与扫描的 id 顺序无关。
 func (s *planSnapshot) prepare(secret string) []capdomain.Failure {
+	// 支持协议由词表内 mode 派生：先对全部 chat 行的连接做一次词表拆分，使
+	// targetFaceFor 经授权实例链递归到来源时也能读到来源的拆分结果。
+	for _, account := range s.accounts {
+		if account.domain == contracts.DomainChat {
+			s.classifyConnectionModes(account)
+		}
+	}
 	failures := []capdomain.Failure{}
 	for _, account := range s.accounts {
 		if failure := s.resolve(account, secret, map[string]bool{}); failure != nil {
@@ -496,6 +575,7 @@ func (s *planSnapshot) resolve(account *accountState, secret string, visiting ma
 			return failure
 		}
 		account.targetModes = modes
+		deriveProtocolSets(account)
 	}
 	if isEmptyCredentialsEnvelope(account.credentialsRaw) {
 		account.resolved = true
@@ -516,14 +596,66 @@ func (s *planSnapshot) resolve(account *accountState, secret string, visiting ma
 	return nil
 }
 
-// resolveInstance 解析 chat 域授权实例行的协议能力集。实例是来源账户的投影
-// 行：开通链（authz instance_provision）只 INSERT accounts 行——凭据占位 {}、
-// 没有 account_connections、health_check_connection_id 为空——运行时按来源
-// 连接与来源 mode 集入选（accounthealth 候选 SQL / accountidentity
-// .EffectiveAccountIDSQL）。因此实例不解析本地连接：先递归解析来源，能力集
-// 取来源已解析的面能力集；实例自身的凭据影子与检查形态拷贝仍按该集合收敛
-// （实例行自持一份开通时复制的来源检查形态，来源多面账户收窄后该拷贝可能
-// 落在集合外）。
+// classifyConnectionModes 把账户每条连接的落库 mode 按该连接 preset 的 chat 词表
+// 拆分：词表内进 inVocab（参与支持协议派生），词表外记入 foreign（Apply 删除、
+// Verify 阻断）。revision 42 起连接 mode 集可以是多个协议面能力集的并集，词表
+// 内的多协议面声明一律保留，不要求等于测试协议面的能力集。
+func (s *planSnapshot) classifyConnectionModes(account *accountState) {
+	for index := range account.connections {
+		connection := &account.connections[index]
+		connection.inVocab = nil
+		connection.foreign = nil
+		allowed := map[string]bool{}
+		for _, mode := range contracts.AllowedModes(contracts.DomainChat, connection.preset) {
+			allowed[mode] = true
+		}
+		for _, mode := range connection.modes {
+			if allowed[mode] {
+				connection.inVocab = append(connection.inVocab, mode)
+			} else {
+				connection.foreign = append(connection.foreign, mode)
+			}
+		}
+	}
+}
+
+// deriveProtocolSets 由账户全部连接的词表内 mode 派生 mode 并集与支持协议集合
+// （某个协议面只要有一个 mode 落在连接声明内即视为支持，与运行时读面同源）。
+func deriveProtocolSets(account *accountState) {
+	modeSet := map[string]bool{}
+	faceSet := map[string]bool{}
+	for _, connection := range account.connections {
+		for _, mode := range connection.inVocab {
+			modeSet[mode] = true
+		}
+		for _, face := range contracts.ProtocolFacesForPresetModes(connection.preset, connection.inVocab) {
+			faceSet[face] = true
+		}
+	}
+	account.fullModes = sortedSetItems(modeSet)
+	account.supportedFaces = sortedSetItems(faceSet)
+}
+
+func sortedSetItems(set map[string]bool) []string {
+	items := make([]string, 0, len(set))
+	for item := range set {
+		items = append(items, item)
+	}
+	sort.Strings(items)
+	return items
+}
+
+// resolveInstance 解析 chat 域授权实例行。实例是来源账户的投影行：开通链
+// （authz instance_provision）只 INSERT accounts 行——凭据占位 {}、没有本地
+// 连接、health_check_connection_id 为空——运行时按来源连接与来源 mode 集入选
+// （accounthealth 候选 SQL / accountidentity.EffectiveAccountIDSQL），因此实例
+// 不解析本地连接。
+//
+// 实例的 protocol_face 与检查形态是开通时拷贝来源的快照，按设计不随来源回写
+// （供应商与上游协议面重构设计 §2.3「读取」）：来源事后增删协议或更换测试协议
+// 后，实例测试协议可以合法地不在来源当前支持协议集合内，不据此阻断。能力集按
+// 实例自身测试协议在来源当前连接 preset 上解析；来源已无连接声明该协议时无从
+// 解析，targetModes 留空，实例行的检查形态与影子不作判据。
 func (s *planSnapshot) resolveInstance(account *accountState, secret string, visiting map[string]bool) *capdomain.Failure {
 	source := s.byID[account.instanceSource.String]
 	if source == nil {
@@ -546,7 +678,15 @@ func (s *planSnapshot) resolveInstance(account *accountState, secret string, vis
 		return account.resolveFailure
 	}
 	account.preset = source.preset
-	account.targetModes = source.targetModes
+	account.fullModes = slices.Clone(source.fullModes)
+	account.supportedFaces = slices.Clone(source.supportedFaces)
+	for _, connection := range source.connections {
+		if contracts.IsDeclaredProtocolFace(connection.preset, account.targetFace) {
+			account.preset = connection.preset
+			account.targetModes = contracts.ProtocolFaceModes(connection.preset, account.targetFace)
+			break
+		}
+	}
 	return nil
 }
 
@@ -734,110 +874,76 @@ func shadowModes(value any) ([]string, bool) {
 	}
 }
 
-// shadowMatches 判定凭据影子是否已等于面能力集（序列与目标逐值一致）。
-func shadowMatches(value any, target []string) bool {
+// shadowWithinEnvelope 判定凭据影子是否落在合法区间（集合语义，不计顺序与
+// 重复）：可解码为非空字符串列表，且 required ⊆ 影子 ⊆ declared。运行时两种
+// 写法——测试协议所属连接的 mode 集、测试协议面能力集——都满足该区间；影子
+// 缺少测试协议面的 mode（与测试协议不一致）或声明了账户未声明的 mode 即越界。
+func shadowWithinEnvelope(value any, required, declared []string) bool {
 	modes, ok := shadowModes(value)
-	if !ok {
+	if !ok || len(modes) == 0 {
 		return false
 	}
-	return slices.Equal(modes, target)
+	declaredSet := make(map[string]bool, len(declared))
+	for _, mode := range declared {
+		declaredSet[mode] = true
+	}
+	shadowSet := make(map[string]bool, len(modes))
+	for _, mode := range modes {
+		if !declaredSet[mode] {
+			return false
+		}
+		shadowSet[mode] = true
+	}
+	for _, mode := range required {
+		if !shadowSet[mode] {
+			return false
+		}
+	}
+	return true
 }
 
-// modeSetForConnections 读取一组连接的 endpoint mode 集合（去重）。
-func modeSetForConnections(ctx context.Context, q queryer, connectionIDs []string) (map[string]bool, error) {
-	modes := map[string]bool{}
-	if len(connectionIDs) == 0 {
-		return modes, nil
-	}
-	placeholders := make([]string, len(connectionIDs))
-	args := make([]any, len(connectionIDs))
-	for index, connectionID := range connectionIDs {
-		placeholders[index] = fmt.Sprintf("$%d", index+1)
-		args[index] = connectionID
-	}
-	rows, err := q.QueryContext(ctx,
-		`SELECT endpoint_mode FROM juhe_business.account_endpoint_modes
-		  WHERE connection_id IN (`+strings.Join(placeholders, ", ")+`)`, args...)
-	if err != nil {
-		if isUndefinedRelationOrSchema(err) {
-			return modes, nil
-		}
-		return nil, fmt.Errorf("读取 account_endpoint_modes 失败: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var mode string
-		if err := rows.Scan(&mode); err != nil {
-			return nil, fmt.Errorf("读取 account_endpoint_modes 行失败: %w", err)
-		}
-		modes[mode] = true
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("遍历 account_endpoint_modes 失败: %w", err)
-	}
-	return modes, nil
+// declaredModes 返回影子上界：账户（实例取来源）连接已声明的词表内 mode，
+// 加上测试协议面能力集——Apply 补齐缺失的测试协议 mode 后，影子以补齐结果
+// 为准判定。
+func declaredModes(account *accountState) []string {
+	declared := make([]string, 0, len(account.fullModes)+len(account.targetModes))
+	declared = append(declared, account.fullModes...)
+	declared = append(declared, account.targetModes...)
+	return declared
 }
 
-// connectionIDsOf 返回账户全部连接 ID。
-func connectionIDsOf(account *accountState) []string {
-	ids := make([]string, 0, len(account.connections))
+// deleteForeignModes 删除账户连接上落在 preset chat 词表外的 mode 行；词表内
+// 的多协议面声明原样保留（revision 42 起账户可声明多个协议面，不收窄）。
+func deleteForeignModes(ctx context.Context, tx *sql.Tx, account *accountState) (int64, error) {
+	var deleted int64
 	for _, connection := range account.connections {
-		ids = append(ids, connection.id)
-	}
-	return ids
-}
-
-// primaryConnectionID 返回补齐 mode 行的落点连接：普通账户为解析出的 preset
-// 连接；授权实例行没有本地连接时为空（无可补齐），自带连接行的历史/造数
-// 形态取 health_check_connection_id 命中的连接或首条。
-func (account *accountState) primaryConnectionID() string {
-	if !account.instanceSource.Valid {
-		return account.presetConnID
-	}
-	for _, connection := range account.connections {
-		if account.healthConnID.Valid && connection.id == account.healthConnID.String {
-			return connection.id
+		if len(connection.foreign) == 0 {
+			continue
 		}
+		placeholders := make([]string, len(connection.foreign))
+		args := make([]any, 0, len(connection.foreign)+1)
+		args = append(args, connection.id)
+		for index, mode := range connection.foreign {
+			placeholders[index] = fmt.Sprintf("$%d", index+2)
+			args = append(args, mode)
+		}
+		result, err := tx.ExecContext(ctx,
+			`DELETE FROM juhe_business.account_endpoint_modes
+			  WHERE connection_id = $1 AND endpoint_mode IN (`+strings.Join(placeholders, ", ")+`)`, args...)
+		if err != nil {
+			return deleted, fmt.Errorf("删除连接 %s 词表外 endpoint mode 失败: %w", connection.id, err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return deleted, fmt.Errorf("读取 endpoint mode 删除行数失败: %w", err)
+		}
+		deleted += affected
 	}
-	if len(account.connections) > 0 {
-		return account.connections[0].id
-	}
-	return ""
+	return deleted, nil
 }
 
-// deleteExtraModes 删除账户连接上不属于面能力集的 mode 行（连接级条件，
-// 覆盖多连接历史形状）。
-func deleteExtraModes(ctx context.Context, tx *sql.Tx, connectionIDs, targetModes []string) (int64, error) {
-	if len(connectionIDs) == 0 || len(targetModes) == 0 {
-		return 0, nil
-	}
-	connectionPlaceholders := make([]string, len(connectionIDs))
-	modePlaceholders := make([]string, len(targetModes))
-	args := make([]any, 0, len(connectionIDs)+len(targetModes))
-	for index, connectionID := range connectionIDs {
-		connectionPlaceholders[index] = fmt.Sprintf("$%d", len(args)+1)
-		args = append(args, connectionID)
-	}
-	for index, mode := range targetModes {
-		modePlaceholders[index] = fmt.Sprintf("$%d", len(args)+1)
-		args = append(args, mode)
-	}
-	result, err := tx.ExecContext(ctx,
-		`DELETE FROM juhe_business.account_endpoint_modes
-		  WHERE connection_id IN (`+strings.Join(connectionPlaceholders, ", ")+`)
-		    AND endpoint_mode NOT IN (`+strings.Join(modePlaceholders, ", ")+`)`, args...)
-	if err != nil {
-		return 0, fmt.Errorf("删除超出协议能力集的 endpoint mode 失败: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("读取 endpoint mode 删除行数失败: %w", err)
-	}
-	return affected, nil
-}
-
-// insertMissingModes 在解析出的 preset 连接上补齐面能力集缺失的 mode 行
-// （ON CONFLICT DO NOTHING 保证幂等）。
+// insertMissingModes 在解析出的 preset 连接上补齐测试协议面能力集缺失的
+// mode 行（ON CONFLICT DO NOTHING 保证幂等；只增不删）。
 func insertMissingModes(ctx context.Context, tx *sql.Tx, connectionID string, targetModes []string) (int64, error) {
 	if connectionID == "" || len(targetModes) == 0 {
 		return 0, nil
@@ -886,12 +992,19 @@ func insertMissingModes(ctx context.Context, tx *sql.Tx, connectionID string, ta
 
 // Apply 在单事务内完成 revision 41 全部数据与结构收敛，任一失败整体回滚：
 //  1. 列缺失时补可空列；旧 CHECK（含四面历史约束）先于回填删除；
-//  2. face 回填（授权实例继承来源；chat NULL 取 preset 首面；五域落域名）；
-//  3. chat 行 mode 收窄 + 凭据影子改写 + 检查形态回落（授权实例行没有本地
-//     连接时 mode 段空跑；自带连接行的历史/造数形态同样按继承面收窄）；
+//  2. face 回填（授权实例继承来源；chat NULL 取已声明 mode 支持的首个声明
+//     协议；五域落域名）；
+//  3. chat 行 mode 词表清洗（只删词表外 mode）+ 补齐测试协议面能力集 +
+//     越界凭据影子改写 + 检查形态回落（授权实例行没有本地连接，不做 mode
+//     写入）；
 //  4. 重建九值具名约束并 SET NOT NULL。
 //
 // 重复执行收敛于同一终态（已一致的行零写入）。返回报告计数。
+//
+// 已执行过本步骤的库不会重跑 Apply（账本 applied 且 ImplVersion 未提升）；
+// 即使重跑，本实现也只做加法式修复与词表清洗，不会删除账户已声明的多协议
+// 面 mode——2026-12-01 原始实现的「mode 收窄」已于 revision 42 多协议支持后
+// 退役，禁止恢复。
 func Apply(ctx context.Context, db *sql.DB, options Options) (Report, error) {
 	report := Report{Driver: "postgres", Failures: []capdomain.Failure{}}
 	tx, err := db.BeginTx(ctx, nil)
@@ -971,26 +1084,29 @@ func Apply(ctx context.Context, db *sql.DB, options Options) (Report, error) {
 		}
 	}
 
-	// (3)-(5) chat 行：mode 收窄、凭据影子改写、检查形态回落。授权实例行
-	// 的能力集取来源账户：没有本地连接时 mode 段空跑（运行时投影到来源连接）；
-	// 自带连接行的历史/造数形态同样按继承面收窄，保持「chat 账户连接 mode
-	// 恒等于面能力集」不变量。
+	// (3)-(5) chat 行：mode 词表清洗与测试协议能力集补齐、越界凭据影子改写、
+	// 检查形态回落。词表内的多协议面声明原样保留。授权实例行没有本地连接
+	// （运行时投影到来源连接），不做 mode 写入；其实例测试协议在来源当前连接
+	// 上无从解析时，检查形态与影子亦不作收敛。
 	for _, account := range snapshot.accounts {
 		if account.domain != contracts.DomainChat {
 			continue
 		}
-		deleted, err := deleteExtraModes(ctx, tx, connectionIDsOf(account), account.targetModes)
-		if err != nil {
-			return report, err
+		if !account.instanceSource.Valid {
+			deleted, err := deleteForeignModes(ctx, tx, account)
+			if err != nil {
+				return report, err
+			}
+			report.ModeRowsDeleted += deleted
+			inserted, err := insertMissingModes(ctx, tx, account.presetConnID, account.targetModes)
+			if err != nil {
+				return report, err
+			}
+			report.ModeRowsInserted += inserted
 		}
-		report.ModeRowsDeleted += deleted
-		inserted, err := insertMissingModes(ctx, tx, account.primaryConnectionID(), account.targetModes)
-		if err != nil {
-			return report, err
-		}
-		report.ModeRowsInserted += inserted
 
-		if account.hasShadow && !shadowMatches(account.shadow, account.targetModes) {
+		if len(account.targetModes) > 0 && account.hasShadow &&
+			!shadowWithinEnvelope(account.shadow, account.targetModes, declaredModes(account)) {
 			account.credentials[shadowModeKey] = slices.Clone(account.targetModes)
 			sealed, err := accountcrypto.EncryptJSON(options.Secret, account.credentials)
 			if err != nil {
@@ -1004,7 +1120,7 @@ func Apply(ctx context.Context, db *sql.DB, options Options) (Report, error) {
 			report.CredentialShadowsRewritten++
 		}
 
-		if account.healthMode.Valid && account.healthMode.String != "" &&
+		if len(account.targetModes) > 0 && account.healthMode.Valid && account.healthMode.String != "" &&
 			!slices.Contains(account.targetModes, account.healthMode.String) {
 			sseMode := contracts.ProtocolFaceSSEMode(account.targetFace)
 			if sseMode == "" {
@@ -1059,11 +1175,17 @@ func Apply(ctx context.Context, db *sql.DB, options Options) (Report, error) {
 	return report, nil
 }
 
-// Verify 在 Satisfied 结构判据为真后做数据复核（零写入）：每个 chat 账户的
-// mode 集合与凭据影子（含键时）恒等于面能力集、检查形态属于集合、face 属于
-// 九值且与 domain 一致。授权实例行没有本地连接时不复核 mode 集合（来源行
-// 已复核），只复核 face、凭据影子与自身检查形态拷贝；自带连接行的历史/造数
-// 形态同样复核连接 mode 集合。逐项返回可归因偏差。
+// Verify 在 Satisfied 结构判据为真后做数据复核（零写入）。revision 42 起
+// protocol_face 是测试协议，账户可声明多个协议面。逐账户校验：face 等于推导
+// 终态（九值且与 domain 一致）；非实例 chat 行的连接 mode 全部在 preset 词表
+// 内、测试协议属于账户连接派生的支持协议集合；凭据影子落在
+// 「测试协议面能力集 ⊆ 影子 ⊆ 已声明 mode」区间；检查形态属于测试协议面能力
+// 集。授权实例行不要求测试协议仍属于来源当前支持协议集合（开通时拷贝、按
+// 设计不随来源回写），能力集按实例自身测试协议在来源当前连接 preset 上解析，
+// 无从解析时跳过检查形态与影子判据。
+//
+// 判据必须是运行时合法写法的上界：本函数在每次升级 postflight 对全库复核，
+// 任何对合法运行时状态的误判都会把发布拦在 gateway/jobs 已停写的中间态。
 func Verify(ctx context.Context, db *sql.DB, options Options) error {
 	problems, err := structuralProblems(ctx, db)
 	if err != nil {
@@ -1098,36 +1220,33 @@ func Verify(ctx context.Context, db *sql.DB, options Options) error {
 		if account.domain != contracts.DomainChat {
 			continue
 		}
-		if !account.instanceSource.Valid || len(account.connections) > 0 {
-			modes, err := modeSetForConnections(ctx, db, connectionIDsOf(account))
-			if err != nil {
-				return err
-			}
-			target := map[string]bool{}
-			for _, mode := range account.targetModes {
-				target[mode] = true
-			}
-			if len(modes) != len(target) {
-				report.PendingModeMismatches++
-				problems = append(problems, fmt.Sprintf("账户 %s endpoint mode 集合大小 %d, want %d", account.id, len(modes), len(target)))
-			} else {
-				for mode := range target {
-					if !modes[mode] {
-						report.PendingModeMismatches++
-						problems = append(problems, fmt.Sprintf("账户 %s 缺 endpoint mode %s", account.id, mode))
-						break
-					}
+		if !account.instanceSource.Valid {
+			for _, connection := range account.connections {
+				if len(connection.foreign) > 0 {
+					report.PendingModeMismatches++
+					problems = append(problems, fmt.Sprintf("账户 %s 连接 %s 残留 preset %q 词表外的 endpoint mode %v",
+						account.id, connection.id, connection.preset, connection.foreign))
 				}
 			}
+			if !slices.Contains(account.supportedFaces, account.targetFace) {
+				report.PendingUnsupportedFaces++
+				problems = append(problems, fmt.Sprintf("账户 %s 测试协议 %q 不在支持协议集合 %v 内",
+					account.id, account.targetFace, account.supportedFaces))
+				continue
+			}
 		}
-		if account.hasShadow && !shadowMatches(account.shadow, account.targetModes) {
+		if len(account.targetModes) == 0 {
+			continue // 实例测试协议在来源当前连接上无从解析：检查形态与影子不作判据
+		}
+		if account.hasShadow && !shadowWithinEnvelope(account.shadow, account.targetModes, declaredModes(account)) {
 			report.PendingCredentialShadows++
-			problems = append(problems, fmt.Sprintf("账户 %s 凭据 supported_endpoint_modes 影子与面能力集不一致", account.id))
+			problems = append(problems, fmt.Sprintf("账户 %s 凭据 supported_endpoint_modes 影子 %v 越界（须满足测试协议面能力集 ⊆ 影子 ⊆ 已声明 mode）",
+				account.id, account.shadow))
 		}
 		if account.healthMode.Valid && account.healthMode.String != "" &&
 			!slices.Contains(account.targetModes, account.healthMode.String) {
 			report.PendingHealthCheckModes++
-			problems = append(problems, fmt.Sprintf("账户 %s 检查形态 %q 不属于面能力集", account.id, account.healthMode.String))
+			problems = append(problems, fmt.Sprintf("账户 %s 检查形态 %q 不属于测试协议面能力集", account.id, account.healthMode.String))
 		}
 	}
 	if len(failures) > 0 {
@@ -1135,12 +1254,11 @@ func Verify(ctx context.Context, db *sql.DB, options Options) error {
 	}
 	if len(problems) > 0 {
 		const maxExpanded = 20
-		if len(problems) > maxExpanded {
-			problems = append(problems[:maxExpanded], fmt.Sprintf("…其余 %d 项", len(problems)-maxExpanded))
+		total := len(problems)
+		if total > maxExpanded {
+			problems = append(problems[:maxExpanded], fmt.Sprintf("…其余 %d 项", total-maxExpanded))
 		}
-		return fmt.Errorf("revision 41 账户协议单选核验未通过（失败 %d 项）：%s",
-			report.PendingNullFaces+report.PendingModeMismatches+report.PendingCredentialShadows+report.PendingHealthCheckModes,
-			strings.Join(problems, "；"))
+		return fmt.Errorf("revision 41 账户协议单选核验未通过（失败 %d 项）：%s", total, strings.Join(problems, "；"))
 	}
 	return nil
 }

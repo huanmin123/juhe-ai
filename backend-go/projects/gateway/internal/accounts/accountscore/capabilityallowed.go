@@ -385,12 +385,16 @@ func AllowedEndpointModes(domain, providerCode, preset string) []string {
 	return intersectLaneModes(lanes, vocabulary)
 }
 
-// CredentialShadowModes 返回账户凭据影子 supported_endpoint_modes 的重封值
-// （revision 41 协议单选终态：影子恒等于所选协议的完整能力集，与连接面
-// account_endpoint_modes 同源）。face 为空只出现在库未完成 revision 41 迁移或
-// 测试夹具的原始插入行，此时沿用迁移前的 preset 允许集——不在写路径静默
-// 清空影子；非空 face 以 contracts.ProtocolFaceModes 为准（单协议档案保留
-// message_token_counting 等附属能力，多协议档案只保留所选协议）。
+// CredentialShadowModes 返回账户凭据影子 supported_endpoint_modes 的重封值：
+// 测试协议面的完整能力集（面能力集再与矩阵过滤后的允许集求交）。这是不带
+// 连接整替换的凭据 / Base URL 变更 PATCH 与批量编辑凭据配置的写法；连接整
+// 替换链（创建、克隆、导入、协议编辑、通用中转仅改 Base URL）写的是测试协议
+// 所属连接的 mode 集。同族多协议账户两种写法并存且前者 ⊆ 后者——影子只是
+// 已声明 mode 的子集，不与连接面 account_endpoint_modes 同源。face 为空只出现
+// 在库未完成 revision 41 迁移或测试夹具的原始插入行，此时沿用迁移前的 preset
+// 允许集——不在写路径静默清空影子；非空 face 以 contracts.ProtocolFaceModes
+// 为准（单协议档案保留 message_token_counting 等附属能力，多协议档案只保留
+// 测试协议）。
 func CredentialShadowModes(domain, providerCode, preset, face string) []string {
 	allowed := AllowedEndpointModes(domain, providerCode, preset)
 	if len(allowed) == 0 || face == "" {

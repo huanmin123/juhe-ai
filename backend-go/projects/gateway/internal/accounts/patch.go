@@ -1334,9 +1334,10 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 			// 同源）；其它协议族的形态由各连接 account_endpoint_modes 承载。
 			next["supported_endpoint_modes"] = anyStrings(patchConnectionPlan.healthConnection.modes)
 		} else {
-			// 端点形态自动派生：协议不可变，声明集恒取该账户所选协议的完整能力集
-			// （revision 41 协议单选：影子与连接面同源，不再扩回 preset 全量），
-			// 不接收调用方提交的 supported_endpoint_modes。
+			// 端点形态自动派生：不带连接整替换的凭据 / Base URL 变更把影子重封为
+			// 测试协议面的完整能力集（accountscore.CredentialShadowModes；revision
+			// 41 协议单选：不再扩回 preset 全量），不接收调用方提交的
+			// supported_endpoint_modes；同族多协议账户的连接 mode 声明不随之收窄。
 			next["supported_endpoint_modes"] = anyStrings(accountscore.CredentialShadowModes(
 				row.capabilityDomain, row.providerCode, row.currentHealthCheckPreset, row.protocolFace))
 		}

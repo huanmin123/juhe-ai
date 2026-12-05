@@ -3,9 +3,10 @@
 // accounts 回拨为 pre-41 形状（protocol_face 可空 + 四面 CHECK），播种 chat
 // 多面账户、anthropic 单面账户、生产形态的授权实例（没有连接行）、五域账户
 // 与已锁定账户；Preflight 对无连接 chat 账户零写入阻断，清理后 Apply 单事务
-// 收敛（face 回填、mode 收窄、凭据影子改写、检查形态回落、九值约束重建 +
-// SET NOT NULL），重复 Apply 零写入，Satisfied/Verify 通过，NULL face 被
-// NOT NULL 拒绝。
+// 收敛（face 回填、词表外 mode 清洗、越界凭据影子改写、检查形态回落、九值约束
+// 重建 + SET NOT NULL），多协议面声明不被收窄，重复 Apply 零写入，
+// Satisfied/Verify 通过，NULL face 被 NOT NULL 拒绝。revision 42 多协议语义的
+// Verify/Apply 判据矩阵见 TestRev41MultiProtocolVerifyAndApply。
 package main
 
 import (
@@ -66,7 +67,8 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 
 	gptShadow := []string{"chat_json", "chat_sse", "responses_json", "responses_sse"}
 	anthropicShadow := []string{"message_token_counting", "messages_json", "messages_sse"}
-	xaiShadow := []string{"chat_json", "chat_sse"}
+	// ⑤ xai 影子缺 chat_sse（越界：不覆盖测试协议面能力集），由 Apply 改写。
+	xaiShadow := []string{"chat_json"}
 	gptSealed := seal(map[string]any{"api_key": "sk-rev41-gpt", "supported_endpoint_modes": gptShadow})
 	anthropicSealed := seal(map[string]any{"api_key": "sk-rev41-anthropic", "supported_endpoint_modes": anthropicShadow})
 	xaiSealed := seal(map[string]any{"api_key": "sk-rev41-xai", "supported_endpoint_modes": xaiShadow})
@@ -88,10 +90,11 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 	// {}、自持一份开通时复制的来源检查形态）；③a 的 id 排在来源 ① 之后，③b
 	// 的 id 排在来源 ② 之前——来源解析不得依赖扫描顺序；③c gpt 实例是 face
 	// 已为 chat_completions 的 rev40 形态、检查形态拷贝陈旧，且自带四 mode
-	// 连接行（造数/历史形态，同样按继承面收窄）；④ video 五域账户（face
-	// NULL）；⑤ 已锁定 chat_completions 的 xai 账户；⑥ 无连接 chat 账户
-	// （Preflight 负例）。非实例账户软删除以绕过检查模型延迟约束（本测试不
-	// 关心健康引用）。
+	// 连接行（造数/历史形态；实例不做 mode 写入，本地连接 mode 原样保留）；
+	// ④ video 五域账户（face NULL）；⑤ 已锁定 chat_completions 的 xai 账户，
+	// 连接带一条 preset 词表外 mode（images_json），影子缺 chat_sse；⑥ 无连接
+	// chat 账户（Preflight 负例）。非实例账户软删除以绕过检查模型延迟约束（本
+	// 测试不关心健康引用）。
 	exec(`INSERT INTO juhe_business.accounts
 		(id, system_account_id, vendor_code, connection_driver_code, name, capability_domain,
 		 protocol_face, status, credentials_encrypted, deleted_at, created_at, updated_at)
@@ -145,7 +148,7 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 	}
 	seedModes("conn-rev41-gpt", gptShadow...)
 	seedModes("conn-rev41-anthropic", anthropicShadow...)
-	seedModes("conn-rev41-xai", xaiShadow...)
+	seedModes("conn-rev41-xai", append(xaiShadow, "images_json")...)
 	seedModes("conn-rev41-inst-locked", gptShadow...)
 
 	exec(`UPDATE juhe_business.accounts
@@ -217,9 +220,11 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 		t.Fatalf("清理后 Preflight 应通过: %v", err)
 	}
 
-	// (2) Apply：单事务收敛，detail 计数逐项断言。modeRowsDeleted = ① 的
-	// responses 对 + ③c 自带连接的 responses 对（生产形态实例没有连接行，不
-	// 贡献计数）；检查形态回落三行 = ① 来源 + ③a/③c 两个 gpt 实例的陈旧拷贝
+	// (2) Apply：单事务收敛，detail 计数逐项断言。modeRowsDeleted = ⑤ 连接上的
+	// 词表外 images_json 一行（① 与 ③c 的四 mode 是词表内的多协议面声明，不删）；
+	// modeRowsInserted = ⑤ 补齐测试协议面能力集缺的 chat_sse；凭据影子改写一行
+	// = ⑤（缺 chat_sse，越界；① 的四值影子覆盖 chat 对且不越出已声明 mode，
+	// 原样保留）；检查形态回落三行 = ① 来源 + ③a/③c 两个 gpt 实例的陈旧拷贝
 	// （③b anthropic 实例拷贝已在集合内）。
 	detail, err := step.Apply(ctx, env)
 	if err != nil {
@@ -229,8 +234,8 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 		"scannedAccounts":            7,
 		"facesBackfilled":            5,
 		"instanceInherited":          2,
-		"modeRowsDeleted":            int64(4),
-		"modeRowsInserted":           int64(0),
+		"modeRowsDeleted":            int64(1),
+		"modeRowsInserted":           int64(1),
 		"credentialShadowsRewritten": int64(1),
 		"healthCheckModesMoved":      int64(3),
 		"constraintRebuilt":          true,
@@ -243,9 +248,9 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 		}
 	}
 
-	// (3) 逐账户终态断言：① chat_completions + chat 对 + 影子两值 + chat_sse；
-	// ② messages + message_token_counting 保留；③ 继承 chat_completions；
-	// ④ video；⑤ 不变。
+	// (3) 逐账户终态断言：① chat_completions（已声明 mode 支持的首个声明协议）
+	// + 四 mode 原样保留 + 检查形态回落 chat_sse；② messages + 三 mode 保留；
+	// ③ 继承 chat_completions；④ video；⑤ 只删词表外 mode。
 	readFace := func(accountID string) string {
 		t.Helper()
 		var face string
@@ -297,7 +302,7 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 	if face := readFace("acc-rev41-gpt"); face != "chat_completions" {
 		t.Fatalf("① face = %q, want chat_completions", face)
 	}
-	assertModes("①", "conn-rev41-gpt", "chat_json", "chat_sse")
+	assertModes("①", "conn-rev41-gpt", gptShadow...)
 	if mode := readHealthMode("acc-rev41-gpt"); mode != "chat_sse" {
 		t.Fatalf("① 检查形态 = %q, want chat_sse", mode)
 	}
@@ -323,9 +328,9 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 	if mode := readHealthMode("acc-rev41-inst-locked"); mode != "chat_sse" {
 		t.Fatalf("③c face 已非空实例的陈旧检查形态拷贝应回落 chat_sse, got %q", mode)
 	}
-	assertModes("③c", "conn-rev41-inst-locked", "chat_json", "chat_sse")
+	assertModes("③c", "conn-rev41-inst-locked", gptShadow...)
 	// 生产形态实例始终没有连接行、凭据占位不动（升级不为实例补连接，也不改写
-	// 空信封）；③c 的自带连接行只收窄 mode、不增删连接。
+	// 空信封）；③c 实例行不做 mode 写入，自带连接的四 mode 原样保留。
 	var productionInstanceConnections, legacyInstanceConnections int
 	if err := td.DB.QueryRowContext(ctx,
 		`SELECT count(*) FROM juhe_business.account_connections
@@ -361,22 +366,37 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 	}
 	assertModes("⑤", "conn-rev41-xai", "chat_json", "chat_sse")
 
-	// ① 凭据影子改写为 chat 对，其余凭据键保留。
-	var sealed string
-	if err := td.DB.QueryRowContext(ctx,
-		`SELECT credentials_encrypted FROM juhe_business.accounts WHERE id = 'acc-rev41-gpt'`).Scan(&sealed); err != nil {
-		t.Fatalf("读取 ① 凭据: %v", err)
+	// 凭据影子：① 的四值影子覆盖测试协议 chat 对且不越出已声明 mode，原样
+	// 保留；⑤ 越界影子改写为 chat 对。其余凭据键原样保留。
+	readShadow := func(accountID string) []string {
+		t.Helper()
+		var sealed string
+		if err := td.DB.QueryRowContext(ctx,
+			`SELECT credentials_encrypted FROM juhe_business.accounts WHERE id = $1`, accountID).Scan(&sealed); err != nil {
+			t.Fatalf("读取账户 %s 凭据: %v", accountID, err)
+		}
+		var payload map[string]any
+		if err := accountcrypto.DecryptJSON(secret, sealed, &payload); err != nil {
+			t.Fatalf("解密账户 %s 凭据: %v", accountID, err)
+		}
+		if payload["api_key"] != "sk-rev41-"+strings.TrimPrefix(accountID, "acc-rev41-") {
+			t.Fatalf("账户 %s 凭据其余键应原样保留: %v", accountID, payload["api_key"])
+		}
+		shadow, ok := payload["supported_endpoint_modes"].([]any)
+		if !ok {
+			t.Fatalf("账户 %s 凭据影子不是数组: %v", accountID, payload["supported_endpoint_modes"])
+		}
+		modes := make([]string, 0, len(shadow))
+		for _, item := range shadow {
+			modes = append(modes, item.(string))
+		}
+		return modes
 	}
-	var payload map[string]any
-	if err := accountcrypto.DecryptJSON(secret, sealed, &payload); err != nil {
-		t.Fatalf("解密 ① 凭据: %v", err)
+	if got := readShadow("acc-rev41-gpt"); strings.Join(got, ",") != strings.Join(gptShadow, ",") {
+		t.Fatalf("① 凭据影子应保持四值, got %v", got)
 	}
-	shadow, ok := payload["supported_endpoint_modes"].([]any)
-	if !ok || len(shadow) != 2 || shadow[0] != "chat_json" || shadow[1] != "chat_sse" {
-		t.Fatalf("① 凭据影子 = %v, want [chat_json chat_sse]", payload["supported_endpoint_modes"])
-	}
-	if payload["api_key"] != "sk-rev41-gpt" {
-		t.Fatalf("① 凭据其余键应原样保留: %v", payload["api_key"])
+	if got := readShadow("acc-rev41-xai"); strings.Join(got, ",") != "chat_json,chat_sse" {
+		t.Fatalf("⑤ 凭据影子 = %v, want [chat_json chat_sse]", got)
 	}
 
 	// (4) 列 NOT NULL + 九值具名约束。

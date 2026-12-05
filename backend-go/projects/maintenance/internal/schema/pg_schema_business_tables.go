@@ -643,7 +643,8 @@ $$`,
 		// 列级内联 CHECK 的 PG 自动名 accounts_protocol_face_check 与
 		// revision 41 步骤重建的具名约束、ensure-schema 守卫 ALTER 同文同名
 		// （形状指纹对齐）。revision 40 的可空加法列只是本终态的过渡形状：
-		// 存量库由 revision 41 单事务回填 face、收窄 mode 并 SET NOT NULL。
+		// 存量库由 revision 41 单事务回填 face、清洗词表外 mode 并补齐测试协议
+		// 面能力集、SET NOT NULL（2026-12-02 多协议支持后不再收窄 mode）。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS accounts (
