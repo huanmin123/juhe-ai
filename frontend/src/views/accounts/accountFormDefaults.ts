@@ -1,5 +1,7 @@
 import type { AccountProtocolFamily, ProviderDefinition } from '@/types/domain'
 import { defaultProviderProtocolProfileId, preferredDefaultProviderCode } from '@/shared/providerProtocol'
+import { profileDefaultBaseUrlForDomain } from './accountConnectorProviderDefinitions'
+import type { AccountCapabilityDomain } from './accountCapabilityDomains'
 import { createAccountAvailabilityScheduleForm } from './accountAvailabilitySchedule'
 import { defaultAccountEndpointModes } from './accountEndpointModes'
 import { defaultAccountHealthCheckEndpointMode } from './accountHealthCheckEndpointMode'
@@ -24,7 +26,8 @@ export function defaultAccountForm(
   providerCode = '',
   protocolFamily: AccountProtocolFamily | '' = '',
   providers: ProviderDefinition[] = [],
-  providerProtocolProfileId = ''
+  providerProtocolProfileId = '',
+  capabilityDomain?: AccountCapabilityDomain
 ): AccountFormModel {
   // P5c2：供应商/档案清单唯一来源是 connector-options 投影装配后的 providers。
   // 无供应商或供应商无投影档案时保持空身份（protocol/profile 为空），由保存门禁
@@ -78,7 +81,10 @@ export function defaultAccountForm(
     apiKeys: [''],
     apiKeyStrategy: 'failover',
     apiKeyWeights: [1],
-    baseUrl: profile?.baseUrl ?? provider?.baseUrl ?? '',
+    // Base URL 预填按能力域取值（2026-12-06 按域预填契约）：该域投影登记
+    // （domainDefaultBaseUrls）优先，无登记的域回落档案 baseUrl（chat 首域
+    // 投影值）；无档案时回落 provider 级 baseUrl，与旧行为一致。
+    baseUrl: profileDefaultBaseUrlForDomain(profile, capabilityDomain) ?? provider?.baseUrl ?? '',
     accountExpiresAt: undefined,
     concurrencyLimit: DEFAULT_ACCOUNT_CONCURRENCY_LIMIT,
     // RPM 默认 0（不限制）——不套用并发默认值，避免对未配置上游配额的账户产生无依据限流（RPM 设计 §3）。

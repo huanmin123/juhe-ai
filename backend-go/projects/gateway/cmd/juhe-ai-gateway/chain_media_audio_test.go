@@ -6,7 +6,8 @@ package main
 //  1. 创建（transcription 报文改写：input_url → input.file_urls 单元素数组、
 //     language → parameters.language_hints 数组、metadata 只新增、
 //     Bearer 认证、**X-DashScope-Async: enable 头**（异步任务开关）、/api/v1 服务
-//     根 URL 归一 + params 回显）→ 轮询 PENDING→RUNNING→SUCCEEDED
+//     根直拼 URL（服务根由账户 base_url 版本根承载）+ params 回显）→ 轮询
+//     PENDING→RUNNING→SUCCEEDED
 //    （output.results[].transcription_url 冻结 + usage JSON 字符串解析出
 //     duration=62.5 时长计量）→ content 经绝对 URL 无凭据直连下载转写结果
 //     JSON + 终态 usage spool（audioInputSeconds 计量照落、按 paraformer-v2
@@ -122,7 +123,7 @@ func mediaAudioJobCreate(t *testing.T, serverURL, apiKey, body string, headers m
 }
 
 // TestChainMediaAudioJobQwenParaformerLifecycle 覆盖链路 1：创建（报文改写 +
-// 无异步头 + /api/v1 服务根 URL + applied 回显）→ 轮询 PENDING→RUNNING→
+// 无异步头 + /api/v1 服务根直拼 + applied 回显）→ 轮询 PENDING→RUNNING→
 // SUCCEEDED（transcription_url 冻结 + usage 时长计量照抽）→ content 绝对
 // URL 无凭据直连转写结果 JSON → 终态 usage（audioInputSeconds=62.5 照落、
 // 目录无 USD 秒价成本 0，契约 §10.2/§2.8 不虚计）→ /v1/audio/jobs 列表

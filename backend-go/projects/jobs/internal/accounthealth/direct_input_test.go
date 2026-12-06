@@ -84,7 +84,7 @@ func (conn *directInputRowsLifecycleConn) QueryContext(_ context.Context, query 
 			qwen[30] = "openai"
 			qwen[31] = "v1"
 			qwen[32] = "qwen_dashscope"
-			qwen[33] = "https://dashscope.aliyuncs.com"
+			qwen[33] = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 			values = [][]driver.Value{qwen}
 		} else if conn.mode == "volcengine-own" {
 			volcengine := directInputLifecycleCandidateValues()
@@ -698,7 +698,7 @@ func TestDirectInputBaselineCoversConversationVendorsAndInstanceSource(t *testin
 // 同步扩 directInputPresetAdditions（或经评估后进共享表）。
 func TestDirectInputCoversEveryChatPreset(t *testing.T) {
 	exempt := map[string]bool{
-		contracts.PresetMiniMaxMedia:       true,
+		contracts.PresetMiniMaxMedia:         true,
 		contracts.PresetVolcengineOpenSpeech: true,
 	}
 	for _, combo := range contracts.AllowedConnectorCombos() {
@@ -767,7 +767,8 @@ func TestPostgresDirectInputReaderAcceptsVolcengineOwnAccount(t *testing.T) {
 }
 
 // TestPostgresDirectInputReaderAcceptsQwenAuthorizedInstance 覆盖授权实例的
-// qwen 候选扫描：有效来源投影派生 profile 与 origin 服务根，ToInput 成功。
+// qwen 候选扫描：有效来源投影派生 profile，base_url 版本根直通（2026-12-06
+// qwen 服务根反转，direct input 不再剥根），ToInput 成功。
 func TestPostgresDirectInputReaderAcceptsQwenAuthorizedInstance(t *testing.T) {
 	registerDirectInputRowsLifecycleDriver.Do(func() {
 		sql.Register(directInputRowsLifecycleDriverName, directInputRowsLifecycleDriver{})

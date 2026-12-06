@@ -335,8 +335,23 @@ func TestW9CRememberAndClaimLocal(t *testing.T) {
 
 	// Sync remember (memory driver) then claim the same session.
 	svc.RememberOpenAIAccountForSession("aff-key-1", "acc-1", scope)
-	if owner := svc.claimOpenAIAccountForSessionLocal("aff-key-1", "acc-2", scope); owner != "acc-1" {
+	owner, established := svc.claimOpenAIAccountForSessionLocal("aff-key-1", "acc-2", scope)
+	if owner != "acc-1" {
 		t.Fatalf("first binder must win, owner = %s", owner)
+	}
+	if established {
+		t.Fatal("零 lease 的 remember 绑定在 claim 前不是正值活跃 lease，established 必须为 false")
+	}
+	// 只有最终协议成功结算（rebind）才写正值 lease；此前 Remember 的零 lease
+	// 占位不算既有会话。
+	if _, established := svc.claimOpenAIAccountForSessionLocal("aff-key-missing", "acc-2", scope); established {
+		t.Fatal("不存在的会话不得报告 established")
+	}
+	if !svc.RebindOpenAIAccountForSessionAsync(context.Background(), "aff-key-2", "", "acc-2", scope) {
+		t.Fatal("rebind new session must succeed")
+	}
+	if owner, established := svc.claimOpenAIAccountForSessionLocal("aff-key-2", "acc-2", scope); owner != "acc-2" || !established {
+		t.Fatalf("正值 lease 的既有会话 owner=%q established=%v, want acc-2 true", owner, established)
 	}
 	// Async remember path.
 	svc.RememberOpenAIAccountForSessionAsync(context.Background(), "aff-key-2", "acc-2", scope)

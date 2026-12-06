@@ -39,6 +39,8 @@ export interface TestConnectorInput {
   chatEndpointModes?: AccountSupportedEndpointMode[]
   protocolSurfaceCode?: string
   defaultBaseUrl?: string
+  /** 按域缺省 Base URL（生产合并器按域投影累积；未给的域回落 defaultBaseUrl）。 */
+  domainDefaultBaseUrls?: Partial<Record<AccountCapabilityDomain, string>>
   displayName?: string
   /** 该 preset 是 vendor 的新建默认协议档案（生产投影每 vendor 恰一个）。 */
   defaultProtocolProfile?: boolean
@@ -57,6 +59,7 @@ export function testConnector(input: TestConnectorInput): AccountConnectorCatalo
     protocolSurfaceCode: input.protocolSurfaceCode ?? 'openai_v1',
     protocolFaces: [...(input.protocolFaces ?? [])],
     defaultBaseUrl: input.defaultBaseUrl ?? '',
+    domainDefaultBaseUrls: { ...(input.domainDefaultBaseUrls ?? {}) },
     domains: [...input.domains],
     chatEndpointModes: [...(input.chatEndpointModes ?? [])]
   }
@@ -328,7 +331,7 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
   const qwen = testProvider({
     code: 'qwen',
     name: '通义千问',
-    baseUrl: 'https://dashscope.aliyuncs.com',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     connectors: [
       testConnector({
         vendorCode: 'qwen',
@@ -338,7 +341,14 @@ function buildTestProviderDefinitions(): ProviderDefinition[] {
         domains: ['chat', 'video', 'audio', 'embedding', 'rerank'],
         chatEndpointModes: CHAT_AND_RESPONSES,
         protocolFaces: [FACE_CHAT, FACE_RESPONSES],
-        defaultBaseUrl: 'https://dashscope.aliyuncs.com'
+        defaultBaseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        // 按域缺省与生产投影同构：chat/embedding 为 compatible-mode 根
+        // （defaultBaseUrl 首域值，不另写 map），视频/音频/重排为 api/v1 根。
+        domainDefaultBaseUrls: {
+          video: 'https://dashscope.aliyuncs.com/api/v1',
+          audio: 'https://dashscope.aliyuncs.com/api/v1',
+          rerank: 'https://dashscope.aliyuncs.com/api/v1'
+        }
       })
     ]
   })

@@ -101,6 +101,11 @@ type chainRuntimeDeps struct {
 	//（JUHE_AI_CONCURRENCY_GLOBAL_MAX 默认 5000）：用量收尾队列并发上限与
 	// dispatch 全局并发槽容量同源。
 	ConcurrencyGlobalMax int
+	// RequestRealAttemptLimit 是整个请求的真实上游 attempt 安全上限（C308-1，
+	// runtimeConfig.RequestRealAttemptLimit，JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT
+	// 默认 64）：dispatch 引擎装配时覆盖 EngineConfig.RequestRealAttemptLimit；
+	// 不再从 ConcurrencyGlobalMax 派生。<=0（异常构造）保持 engine 编译期默认。
+	RequestRealAttemptLimit int
 	// UpstreamURLSecurity 是请求期上游 URL 安全配置（D-192/D-146，Node
 	// runtimeConfig.upstreamUrlSecurity）。
 	UpstreamURLSecurity UpstreamURLSecurityConfig
@@ -522,13 +527,12 @@ func composeGatewayChain(deps chainRuntimeDeps) (*gatewayChain, func(), error) {
 	// R4：上游尝试循环退避上限注入（capacity queued / capacity plain /
 	// recoverable wait 三语义位）；nil 保持生产硬编码，组合测试注入短退避。
 	engine.Config.UpstreamRetryBackoffDelaysMs = deps.UpstreamRetryBackoffDelaysMs
-	// W2：engine.go DefaultEngineConfig 注释契约——attempt safety limit 的
-	// Node 默认即 globalConcurrencyMax（runtime.ts:769），组合根必须用 env
-	// 配置的 JUHE_AI_CONCURRENCY_GLOBAL_MAX 覆盖编译期 5000 默认。deps 值与
-	// 用量收尾队列/全局并发槽同源（runtimeConfig.ConcurrencyGlobalMax，env
-	// 未设置时已回落 5000）；异常零值构造保持 engine 默认不变。
-	if deps.ConcurrencyGlobalMax > 0 {
-		engine.Config.AccountApiKeyRequestAttemptSafetyLimit = deps.ConcurrencyGlobalMax
+	// C308-1（2026-12-06）：请求级真实上游 attempt 安全上限取专用 env 解析值
+	//（runtimeConfig.RequestRealAttemptLimit，JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT，
+	// 缺省 64、1..50000），不再从 ConcurrencyGlobalMax 派生；异常零值构造保持
+	// engine 编译期默认 64 不变。
+	if deps.RequestRealAttemptLimit > 0 {
+		engine.Config.RequestRealAttemptLimit = deps.RequestRealAttemptLimit
 	}
 	// B-4（BUG-0175）接线：跨协议桥响应面（Node transformUpstreamResponse
 	// driver 链）——桥响应转换挂在 attempt 尾部，非桥请求保持直通。

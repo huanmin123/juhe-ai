@@ -149,7 +149,10 @@ func resolveCreateConnection(domain, driver, protocolFamily, protocolFace, baseU
 	}
 	trimmedBaseURL := strings.TrimSpace(baseURL)
 	if trimmedBaseURL == "" {
-		trimmedBaseURL = strings.TrimSpace(contracts.PresetDefaultBaseURL(preset))
+		// 2026-12-06 用户裁决废除 R6 origin 特例：缺省值按能力域投影
+		//（qwen_dashscope 对话/向量档 compatible-mode/v1 版本根、重排/视频/
+		// 音频档 api/v1 版本根；其余 preset 同 preset 级值）。
+		trimmedBaseURL = strings.TrimSpace(contracts.PresetDefaultBaseURLForDomain(preset, domain))
 	}
 	templates, ok := connectionURLContract(driver, preset, domain)
 	if !ok {
@@ -435,7 +438,9 @@ func resolveSingleFamilyConnection(domain, driver, family string, faces []string
 	surface, _ := connectorComboSurface(driver, preset, domain)
 	trimmedBaseURL := strings.TrimSpace(baseURL)
 	if trimmedBaseURL == "" {
-		trimmedBaseURL = strings.TrimSpace(contracts.PresetDefaultBaseURL(preset))
+		// 空值缺省按能力域投影（2026-12-06 qwen_dashscope 双根裁决，同
+		// resolveCreateConnection 的创建回退口径）。
+		trimmedBaseURL = strings.TrimSpace(contracts.PresetDefaultBaseURLForDomain(preset, domain))
 	}
 	templates, ok := connectionURLContract(driver, preset, domain)
 	if !ok {

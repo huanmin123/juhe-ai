@@ -1,4 +1,4 @@
-// 上游 Base URL 版本根（v2）存量迁移命令薄壳：
+// 上游 Base URL 版本根（v3，2026-12-06 qwen 按域版本根反转）存量迁移命令薄壳：
 //   - --migrate-upstream-base-url-version-root --dry-run --manifest-out <path>：
 //     只读扫描 juhe_business（account_connections.base_url 明文列与
 //     accounts.credentials_encrypted 密文 JSON 的 base_url 键），逐行分类并写

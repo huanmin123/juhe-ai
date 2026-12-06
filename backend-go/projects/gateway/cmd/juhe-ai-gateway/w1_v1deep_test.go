@@ -189,7 +189,7 @@ func TestW1SpeedFirstDeadlineDecisionBody(t *testing.T) {
 			action, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current,
 				gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
 				deadline, coordinator, loop.speedFirstDecisionsOf(),
-				loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+				loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 			if tt.wantErr != (err != nil) {
 				t.Fatalf("err = %v, 期望错误 %v", err, tt.wantErr)
 			}
@@ -217,7 +217,7 @@ func TestW1SpeedFirstDeadlineDecisionContinueArms(t *testing.T) {
 		action, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
 			deadline, coordinator, loop.speedFirstDecisionsOf(),
-			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err != nil {
 			t.Fatalf("决策错误 = %v", err)
 		}
@@ -957,14 +957,14 @@ func TestW1SpeedFirstEligibleWithBudgetTracker(t *testing.T) {
 	current.Accounts = []gatewaydispatch.AccountCandidate{{ID: "acc_1"}, {ID: "acc_2"}}
 	scope := &gatewaydispatch.LatencyScopeInput{SystemAccountID: "sys_1"}
 	remaining, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current,
-		map[string]struct{}{"acc_1": {}}, scope, loop.speedFirstDecisionsOf(), nil)
+		map[string]struct{}{"acc_1": {}}, scope, loop.speedFirstDecisionsOf(), nil, budgets.tracker)
 	if err != nil || len(remaining) != 1 || remaining[0].ID != "acc_2" {
 		t.Fatalf("remaining = %+v, %v", remaining, err)
 	}
 	// 空运行时键：预算登记报错按“不允许尝试”吞掉（continue），候选直接跳过。
 	current.Accounts = []gatewaydispatch.AccountCandidate{{ID: ""}}
 	blocked, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current,
-		nil, scope, loop.speedFirstDecisionsOf(), nil)
+		nil, scope, loop.speedFirstDecisionsOf(), nil, budgets.tracker)
 	if err != nil || len(blocked) != 0 {
 		t.Fatalf("空账户键必须被跳过 = %+v, %v", blocked, err)
 	}

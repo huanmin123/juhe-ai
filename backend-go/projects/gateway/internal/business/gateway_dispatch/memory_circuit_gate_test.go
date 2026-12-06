@@ -228,13 +228,22 @@ func TestMemoryCircuitGateDecisionMatrix(t *testing.T) {
 		}
 		gate.mu.Unlock()
 		// transport failure（无租约、OPEN 相位）：镜像 suspect state_mismatch 静默。
+		// C308-5 起到期 OPEN 会先取得 canary 租约，因此用未到期 OPEN 的诊断
+		// 穿透构造「OPEN + 无租约 attempt」这一条仍可达的路径。
+		now := time.Now().UTC()
 		memoryPatchState(t, gate, "a-escalate", func(state *memoryCircuitState) {
 			state.phase = circuitruntime.GatewayAccountCircuitPhaseOpen
-			state.retryAt = time.Now().UTC().Add(-time.Minute)
+			state.openedAt = now
+			state.retryAt = now.Add(time.Minute)
 		})
-		_, openAttempt, err := gate.Prepare(ctx, memoryGateInput("a-escalate", "ev-5b"))
+		diagnosticOpen := memoryGateInput("a-escalate", "ev-5b")
+		diagnosticOpen.Diagnostic = true
+		_, openAttempt, err := gate.Prepare(ctx, diagnosticOpen)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if openAttempt.(*memoryCircuitAttempt).leaseID != "" {
+			t.Fatal("未到期 OPEN 的诊断穿透不应带租约")
 		}
 		if err := openAttempt.ReportTransportFailure(ctx, nil); err != nil {
 			t.Fatal(err)
@@ -282,6 +291,66 @@ func TestMemoryCircuitGateDecisionMatrix(t *testing.T) {
 			t.Fatalf("二次失败退避必须约 5s/attempt=2: retry=%s attempt=%d", secondRetry, secondAttemptCount)
 		}
 	})
+}
+
+// TestMemoryCircuitGateOpenDueCanaryRecovery 锁定 C308-5：jobs 恢复任务不可用
+// 时，退避到期的 OPEN 由真实请求取得 canary 租约推进 HALF_OPEN→RECOVERING，
+// 且缺失/超远 retryAt 会被有界窗口自愈为 due，不允许活动态永久不可探针。
+func TestMemoryCircuitGateOpenDueCanaryRecovery(t *testing.T) {
+	ctx := context.Background()
+	gate := NewMemoryCircuitGate()
+	now := time.Now().UTC()
+	memoryPatchState(t, gate, "a-open-due", func(state *memoryCircuitState) {
+		state.phase = circuitruntime.GatewayAccountCircuitPhaseOpen
+		state.generation = 1
+		state.openedAt = now.Add(-time.Minute)
+		state.retryAt = now.Add(-time.Second)
+	})
+	decision, attempt, err := gate.Prepare(ctx, memoryGateInput("a-open-due", "ev-open-due"))
+	if err != nil || decision != AccountCircuitDispatchable {
+		t.Fatalf("到期 OPEN 必须取得 canary 探针: %s %v", decision, err)
+	}
+	canary := attempt.(*memoryCircuitAttempt)
+	if canary.leaseKind != circuitruntime.GatewayAccountCircuitLeaseHalfOpen {
+		t.Fatalf("到期 OPEN 应取得 HALF_OPEN 租约: %q", canary.leaseKind)
+	}
+	if phase := memoryPhase(t, gate, "a-open-due"); phase != circuitruntime.GatewayAccountCircuitPhaseHalfOpen {
+		t.Fatalf("取得 canary 后相位必须为 HALF_OPEN: %s", phase)
+	}
+	if decision, attempt, err := gate.Prepare(ctx, memoryGateInput("a-open-due", "ev-open-due-2")); err != nil || decision != AccountCircuitBlocked || attempt != nil {
+		t.Fatalf("canary 租约期间其他请求必须排除: %s %v %v", decision, attempt, err)
+	}
+	if err := canary.ReportFramingComplete(ctx); err != nil {
+		t.Fatalf("OPEN 起源 canary framing: %v", err)
+	}
+	if phase := memoryPhase(t, gate, "a-open-due"); phase != circuitruntime.GatewayAccountCircuitPhaseRecovering {
+		t.Fatalf("OPEN 起源 canary framing 后必须进入 RECOVERING: %s", phase)
+	}
+
+	// 超远 retryAt（超出 30 分钟有界窗口）必须按 openedAt 截断为 due。
+	memoryPatchState(t, gate, "a-open-ttl", func(state *memoryCircuitState) {
+		state.phase = circuitruntime.GatewayAccountCircuitPhaseOpen
+		state.generation = 1
+		state.openedAt = now.Add(-time.Hour)
+		state.retryAt = now.Add(time.Hour)
+	})
+	decision, ttlAttempt, err := gate.Prepare(ctx, memoryGateInput("a-open-ttl", "ev-open-ttl"))
+	if err != nil || decision != AccountCircuitDispatchable || ttlAttempt == nil {
+		t.Fatalf("超远 retryAt 必须被有界窗口自愈为可探针: %s %v %v", decision, ttlAttempt, err)
+	}
+	if ttlAttempt.(*memoryCircuitAttempt).leaseKind != circuitruntime.GatewayAccountCircuitLeaseHalfOpen {
+		t.Fatalf("有界窗口自愈后应取得 HALF_OPEN 租约")
+	}
+
+	// retryAt/openedAt 同时缺失：按 now 自愈为 due（脏数据不得永久阻断）。
+	memoryPatchState(t, gate, "a-open-nil", func(state *memoryCircuitState) {
+		state.phase = circuitruntime.GatewayAccountCircuitPhaseOpen
+		state.generation = 1
+	})
+	decision, nilAttempt, err := gate.Prepare(ctx, memoryGateInput("a-open-nil", "ev-open-nil"))
+	if err != nil || decision != AccountCircuitDispatchable || nilAttempt == nil {
+		t.Fatalf("缺失 retryAt 的 OPEN 必须自愈为可探针: %s %v %v", decision, nilAttempt, err)
+	}
 }
 
 func TestMemoryCircuitGateConfirmationLeaseDurationFloor(t *testing.T) {

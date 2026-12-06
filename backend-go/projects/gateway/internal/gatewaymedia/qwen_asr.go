@@ -2,7 +2,7 @@
 // （paraformer 系）首个实现（媒体设计 §4.2/§5：对外 /v1/audio/jobs 统一 job
 // 语义 → 媒体 IR → 每厂商一个 adapter，注册表组织；本文件挂
 // audioJobAdapters 的 "qwen" 条目）。报文依据契约 §10.2（B 级，2026-10-04
-// 回填）：创建 POST /api/v1/services/audio/asr/transcription，Bearer
+// 回填）：创建 POST /services/audio/asr/transcription，Bearer
 // DASHSCOPE_API_KEY 认证，**必须携带 X-DashScope-Async: enable**（2026-11-20
 // 真实上游实测：缺该头时 paraformer-v2 返回 403 "current user api does not
 // support synchronous calls"；该头与万相视频 §10.1 同源，异步任务是
@@ -12,11 +12,11 @@
 // "diarization_enabled":true,...}}——只接受公网 URL 数组不支持文件上传
 // （与零存储对齐：对外 /v1/audio/jobs 首版输入只支持 input_url）；响应
 // {"output":{"task_id","task_status":"PENDING"},"request_id"}——受理凭据 =
-// output.task_id；轮询 GET /api/v1/tasks/{task_id}（与万相同一 DashScope
+// output.task_id；轮询 GET /tasks/{task_id}（与万相同一 DashScope
 // 任务接口），SUCCEEDED → output.results[].transcription_url（**转写结果
 // JSON 文件**的下载链接，产物为 JSON 非 audio），FAILED → output.message，
-// usage（JSON 字符串，时长计量）。出站 opPath 自带 /api/v1 全路径（qwen
-// 双根特例 base=origin，契约 §10.1 先例同规覆盖 §10.2 长转写面），URL 由
+// usage（JSON 字符串，时长计量）。出站 opPath 为无前缀路径，服务根 /api/v1
+// 由账户 base_url 版本根承载（契约 §10.1 同规覆盖 §10.2 长转写面），URL 由
 // 链上层经共享 upstreamenvelope.JoinUpstreamURL 直拼。纯逻辑层，不触
 // chain/HTTP 执行。
 package gatewaymedia
@@ -127,7 +127,7 @@ func (qwenASRAdapter) Capabilities() AudioJobCapabilities {
 	return AudioJobCapabilities{SupportsLanguage: true}
 }
 
-// Create 构造契约 §10.2 创建报文：POST /api/v1/services/audio/asr/
+// Create 构造契约 §10.2 创建报文：POST /services/audio/asr/
 // transcription，body 为 {model,input,parameters}。映射规则：
 //   - input_url → input.file_urls：公网音频 URL 单元素数组（契约 §10.2：
 //     只接受公网 URL 数组；对外首版 input_url 是唯一输入形态——零存储不
@@ -167,7 +167,7 @@ func (a qwenASRAdapter) Create(_ context.Context, in AudioJobCreateInput) (Audio
 	}
 	return AudioJobCreateOutput{
 		Method: http.MethodPost,
-		Path:   "/api/v1/services/audio/asr/transcription",
+		Path:   "/services/audio/asr/transcription",
 		Body:   encoded,
 		ExtraHeaders: map[string]string{
 			"X-DashScope-Async": "enable",
@@ -175,11 +175,11 @@ func (a qwenASRAdapter) Create(_ context.Context, in AudioJobCreateInput) (Audio
 	}, nil
 }
 
-// BuildPollRequest 构造轮询请求：GET /api/v1/tasks/{task_id}（契约 §10.2：
+// BuildPollRequest 构造轮询请求：GET /tasks/{task_id}（契约 §10.2：
 // 与万相视频同一 DashScope 任务接口，task_id 即创建响应的受理凭据）。
 // 无厂商专用头（body 驱动协议，认证头链上层 Bearer 注入）。
 func (qwenASRAdapter) BuildPollRequest(upstreamJobID string) (string, string, http.Header, []byte) {
-	return http.MethodGet, "/api/v1/tasks/" + upstreamJobID, nil, nil
+	return http.MethodGet, "/tasks/" + upstreamJobID, nil, nil
 }
 
 // ContentFromArtifact 声明 qwen 长转写的产物下载定位：completed 的下载地址

@@ -49,8 +49,9 @@ import (
 // ---------------------------------------------------------------------------
 
 // fullchainCreateQwenEmbeddingAccount 经管理面创建指向 mock 上游的 qwen 向量域
-// 账户（embedding 域 lanes = embeddings_json 单值；探针出站
-// /compatible-mode/v1/embeddings 由 mock 罐头响应承接）。
+// 账户（embedding 域 lanes = embeddings_json 单值；对话/向量档服务根
+// /compatible-mode/v1 由账户 base_url 版本根承载，出站直拼 /embeddings 命中
+// mock 罐头响应注册的全路径 /compatible-mode/v1/embeddings）。
 func (f *fullchainFixture) fullchainCreateQwenEmbeddingAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
@@ -58,7 +59,7 @@ func (f *fullchainFixture) fullchainCreateQwenEmbeddingAccount(name, upstreamKey
 		"name":             name,
 		"protocolFamily":   "openai",
 		"capabilityDomain": "embedding",
-		"baseUrl":          f.mock.server.URL,
+		"baseUrl":          f.mock.server.URL + "/compatible-mode/v1",
 		"credentials":      map[string]any{"api_key": upstreamKey},
 		"supportedModels":  acceptanceExactModels("text-embedding-v4"),
 		"healthCheckModel": "text-embedding-v4",
@@ -74,7 +75,8 @@ func (f *fullchainFixture) fullchainCreateQwenEmbeddingAccount(name, upstreamKey
 
 // fullchainCreateQwenRerankAccount 经管理面创建指向 mock 上游的 qwen 重排域
 // 账户（rerank 域全平台仅 qwen 可选——registry 词表 rerank_json 唯一
-// qwenDashScope 行；域 lanes = rerank_json 单值）。
+// qwenDashScope 行；域 lanes = rerank_json 单值。重排档服务根 /api/v1 由
+// 账户 base_url 版本根承载，出站直拼 text-rerank 服务路径命中 mock 全路径）。
 func (f *fullchainFixture) fullchainCreateQwenRerankAccount(name, upstreamKey, groupID string) string {
 	f.t.Helper()
 	_, created := f.admin.do(http.MethodPost, "/__aisys__/api/accounts", map[string]any{
@@ -82,7 +84,7 @@ func (f *fullchainFixture) fullchainCreateQwenRerankAccount(name, upstreamKey, g
 		"name":             name,
 		"protocolFamily":   "openai",
 		"capabilityDomain": "rerank",
-		"baseUrl":          f.mock.server.URL,
+		"baseUrl":          f.mock.server.URL + "/api/v1",
 		"credentials":      map[string]any{"api_key": upstreamKey},
 		"supportedModels":  acceptanceExactModels("gte-rerank-v2"),
 		"healthCheckModel": "gte-rerank-v2",

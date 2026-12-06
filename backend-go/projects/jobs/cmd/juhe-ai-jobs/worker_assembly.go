@@ -1127,6 +1127,27 @@ func (a *workerAssembly) ready() bool {
 	return a.running.Load() && (a.leaderGate == nil || a.leaderGate.IsLeader())
 }
 
+// criticalDisabledJobs 是缺失即进入降级健康态的调度任务。账户电路 OPEN 的
+// 后台自动恢复依赖 account-circuit-recovery；该任务被 registerDisabled 后，
+// 无真实流量的账户不会自动回 CLOSED（C308-5）。gateway 请求热路径仍会对
+// due OPEN 取得 canary 租约兜底，因此保持 ready 语义、只暴露 degraded 供告警。
+var criticalDisabledJobs = []string{"account-circuit-recovery"}
+
+// degraded 投影关键任务缺失状态；返回的原因带任务名与 registerDisabled
+// 的原始 reason，供 /health 巡检直接定位。
+func (a *workerAssembly) degraded() (bool, []string) {
+	reasons := make([]string, 0)
+	for _, critical := range criticalDisabledJobs {
+		for _, disabled := range a.disabledJobs {
+			if disabled.JobName == critical {
+				reasons = append(reasons, critical+" disabled: "+disabled.Reason)
+				break
+			}
+		}
+	}
+	return len(reasons) > 0, reasons
+}
+
 // statusPayload 输出 worker 健康载荷：wired/未接线任务清单与各任务快照。
 func (a *workerAssembly) statusPayload() map[string]any {
 	registeredNotWired := []string{}

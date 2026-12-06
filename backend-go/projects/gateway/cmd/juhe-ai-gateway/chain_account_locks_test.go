@@ -1026,10 +1026,11 @@ func TestComposeGatewayChainWiresLocksSecretAndRotation(t *testing.T) {
 	deps.AccountLocks = &stubbedLocks
 	deps.EngineSecret = "wired-secret"
 	deps.KeyRotation = &stubbedRotation
-	// W2：engine.go DefaultEngineConfig 注释契约——组合根用 env 配置的
-	// globalMax（ConcurrencyGlobalMax，JUHE_AI_CONCURRENCY_GLOBAL_MAX）覆盖
-	// attempt safety limit 的编译期 5000 默认。
-	deps.ConcurrencyGlobalMax = 7500
+	// C308-1（2026-12-06）：请求级真实上游 attempt 安全上限取专用 env 解析值
+	//（deps.RequestRealAttemptLimit，JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT），
+	// 不再从 ConcurrencyGlobalMax 派生；组合根用 env 解析值覆盖 engine 编译期
+	// 64 默认。
+	deps.RequestRealAttemptLimit = 7500
 	chain, shutdown, err := composeGatewayChain(deps)
 	if err != nil {
 		t.Fatalf("compose gateway chain: %v", err)
@@ -1041,8 +1042,8 @@ func TestComposeGatewayChainWiresLocksSecretAndRotation(t *testing.T) {
 	if chain.engine.Config.Secret != "wired-secret" {
 		t.Fatalf("engine.Config.Secret = %q, want the injected secret", chain.engine.Config.Secret)
 	}
-	if chain.engine.Config.AccountApiKeyRequestAttemptSafetyLimit != 7500 {
-		t.Fatalf("engine.Config.AccountApiKeyRequestAttemptSafetyLimit = %d, want 7500", chain.engine.Config.AccountApiKeyRequestAttemptSafetyLimit)
+	if chain.engine.Config.RequestRealAttemptLimit != 7500 {
+		t.Fatalf("engine.Config.RequestRealAttemptLimit = %d, want 7500", chain.engine.Config.RequestRealAttemptLimit)
 	}
 	if chain.engine.KeyRotation != gatewaydispatch.APIKeyRotationCounter(&stubbedRotation) {
 		t.Fatalf("engine.KeyRotation = %T, want the injected stub", chain.engine.KeyRotation)
@@ -1061,9 +1062,9 @@ func TestComposeGatewayChainWiresLocksSecretAndRotation(t *testing.T) {
 	if degradedChain.engine.KeyRotation != nil {
 		t.Fatalf("degraded engine.KeyRotation = %T, want nil (in-process fallback)", degradedChain.engine.KeyRotation)
 	}
-	// ConcurrencyGlobalMax 零值（异常构造）不得破坏 engine 编译期默认。
-	if degradedChain.engine.Config.AccountApiKeyRequestAttemptSafetyLimit != 5000 {
-		t.Fatalf("degraded safety limit = %d, want the 5000 default", degradedChain.engine.Config.AccountApiKeyRequestAttemptSafetyLimit)
+	// RequestRealAttemptLimit 零值（异常构造）不得破坏 engine 编译期 64 默认。
+	if degradedChain.engine.Config.RequestRealAttemptLimit != 64 {
+		t.Fatalf("degraded request real attempt limit = %d, want the 64 default", degradedChain.engine.Config.RequestRealAttemptLimit)
 	}
 }
 

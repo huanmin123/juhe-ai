@@ -3,7 +3,10 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
+	"sync"
+	"sync/atomic"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
@@ -35,19 +38,27 @@ type dispatchSingleAccountInput struct {
 	automaticAccountStateMutationAllowed bool
 	accountLockTrafficEnabled            bool
 	timeoutsDisabled                     bool
-	requestApiKeyAttemptCount            *int
-	activeSameAccountRetryID             *string
-	activeAccountLockRetryLease          **AccountLockRetryLease
-	activeAccountLockObservation         **AccountLockObservation
-	primaryDispatchTier                  string
-	observedEscapedTiers                 map[string]struct{}
-	failedProxyDispatchKeys              map[string]string
-	failedAccountIDs                     map[string]struct{}
-	recoverableFailedAccountIDs          map[string]struct{}
-	cycleRecoverableAccountIDs           map[string]struct{}
-	capacityLimitFailures                *[]AccountCapacityLimitFailure
-	pendingApiKeyFailures                *[]PendingAccountApiKeyFailure
-	lastAttempt                          **UpstreamAttempt
+	// requestLocalExhaustedAccountIDs 是请求级本地耗尽账户集合（T302，AI 账户
+	// 每分钟请求上限设计 §5.2）：只登记「同一请求内已无后续可发送尝试」的
+	// 本地跳过出口（空上游 URL、Key 池不可用、attempt 去重拒绝、代理失败/
+	// 不可用、准备失败最终失败等）；容量拒绝与可恢复屏蔽账户绝不登记。
+	// 整池候选循环在占槽前跳过集合内账户；nil = 未装配（不登记）。
+	requestLocalExhaustedAccountIDs map[string]struct{}
+	// proxyExhaustedAccountIDs 记录本次整池派发中因代理失败/不可用进入本地
+	// 耗尽集合的账户；引擎在可恢复等待后清空 failedProxyDispatchKeys 以便
+	// 重试代理账户时，必须同步撤销这些登记（T302 复审 P2-1）。
+	proxyExhaustedAccountIDs     map[string]struct{}
+	activeSameAccountRetryID     *string
+	activeAccountLockRetryLease  **AccountLockRetryLease
+	activeAccountLockObservation **AccountLockObservation
+	primaryDispatchTier          string
+	observedEscapedTiers         map[string]struct{}
+	failedProxyDispatchKeys      map[string]string
+	failedAccountIDs             map[string]struct{}
+	recoverableFailedAccountIDs  map[string]struct{}
+	capacityLimitFailures        *[]AccountCapacityLimitFailure
+	pendingApiKeyFailures        *[]PendingAccountApiKeyFailure
+	lastAttempt                  **UpstreamAttempt
 	// semanticCommitFailure 在"上游响应已开始、正文传输失败"（proven body
 	// transport failure）时置位：此时请求语义已提交，不允许换目标重放。
 	semanticCommitFailure        *bool
@@ -75,14 +86,69 @@ const (
 	// dispatchResultLocked 表示当前候选处于锁死窗口且已真实失败：本请求必须
 	// 停在锁死账号上，不得继续尝试其他候选或后备分组（设计 §3.4）。
 	dispatchResultLocked
+	// dispatchResultRequestAttemptLimit 表示请求级真实上游 attempt 安全上限
+	// 到达（C308-1）：整个请求的终态，候选循环不再继续任何候选/段/整池，
+	// 由链面渲染固定 503 gateway_request_attempt_limit_exhausted 契约。
+	dispatchResultRequestAttemptLimit
 )
+
+// wrapConcurrencySlotRPMRefund 给占槽成功的槽位装配「未出站退还」释放语义
+// （T303②/T301，AI 账户每分钟请求上限设计 §4.1/§4.2）：占槽时预记的 RPM 只属于
+// 本槽的首次真实出站——已出站（MarkFirstDispatch 置位后）释放走原 Release
+// （不回退 RPM）；未出站即释放走 ReleaseUnused（驱动在同一临界区/EVAL 内释放
+// 并同窗口退还 1 次）。释放/退还由 sync.Once 收敛为至多一次：重复 Release、
+// 显式释放后置 no-op、并发释放都不得重复退还。ReleaseUnused == nil 的槽
+// （未接退还语义的测试装配）保持原样不包装。普通占槽与 speed-first 预留槽
+// 统一走本包装（T301 起预留不再例外）。
+func wrapConcurrencySlotRPMRefund(slot *ConcurrencySlot) {
+	if slot == nil || slot.ReleaseUnused == nil {
+		return
+	}
+	releaseUnused := slot.ReleaseUnused
+	originalRelease := slot.Release
+	var dispatched atomic.Bool
+	var releaseOnce sync.Once
+	slot.MarkFirstDispatch = func() { dispatched.Store(true) }
+	slot.Release = func() {
+		releaseOnce.Do(func() {
+			if dispatched.Load() {
+				if originalRelease != nil {
+					originalRelease()
+				}
+				return
+			}
+			releaseUnused()
+		})
+	}
+}
 
 // dispatchSingleAccount executes the candidate loop body for one account.
 func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAccountInput) (dispatchResultKind, *UpstreamDispatchResult, error) {
+	println("DEBUG-PATH dispatch-single entered")
+	// BUG-0379 复审 C1：activeAccountLockObservation 是请求级共享变量，跨候选
+	// 复用；进入新候选前必须清零，否则前一候选（已观察到锁行）的观察会让本
+	// 候选的派发前读失败被误判为「本账户已观察到锁行」而错误终止（M4 口径
+	// 要求按账户判定）。同一次候选处理内的多尝试（Key 轮换）仍共享本轮观察。
+	if in.activeAccountLockObservation != nil {
+		*in.activeAccountLockObservation = nil
+	}
 	originalAccount := in.originalAccount
 	usageContext := in.usageContext
 	auditCapture := in.auditCapture
 	signal := in.signal
+
+	// 请求级真实出站预算在候选入口即已满（T302 复审 N-3）：并发/亲和 owner
+	// 短等、抑制复查与代理解析都发生在尝试循环头的预算检查之前；不在此截断，
+	// 预算已满的请求仍会先等最多 1.2s/2s 才返回。预算终态直接交整池出口按
+	// C308-1 渲染，不占槽、不等待。
+	if tracker := in.coordination.RequestAttemptTracker; tracker != nil && tracker.RealOutboundAttempts() >= e.Config.RequestRealAttemptLimit {
+		lastUpstreamURL := ""
+		if *in.lastAttempt != nil {
+			lastUpstreamURL = (*in.lastAttempt).UpstreamURL
+		}
+		*in.lastAttempt = e.recordRequestRealAttemptLimitExhausted(originalAccount, tracker.RealOutboundAttempts(), "candidate_entry", lastUpstreamURL, auditCapture)
+		return dispatchResultRequestAttemptLimit, nil, nil
+	}
 
 	// Local suppression re-check (Node filterGatewayAccountRuntimeSuppressions
 	// with acquireHalfOpenLease).
@@ -105,6 +171,7 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 	if localSuppression.AllSuppressed {
+		println("DEBUG-PATH all-suppressed")
 		*in.lastAttempt = locallySuppressedAttempt(originalAccount, localSuppression.NextRetryAfterMs)
 		return dispatchResultContinue, nil, nil
 	}
@@ -124,13 +191,13 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 
 	// Failed proxy skip.
 	skippedProxyAttempt := e.SkipAccountForFailedProxyDispatch(in.failedProxyDispatchKeys, originalAccount)
+	println("DEBUG-PATH proxy-skip-checked")
 	if skippedProxyAttempt != nil {
 		_ = releaseHalfOpenLease(ctx, halfOpenLease)
 		*in.lastAttempt = skippedProxyAttempt
 		in.failedAccountIDs[originalAccount.ID] = struct{}{}
-		if _, recoverable := in.recoverableFailedAccountIDs[originalAccount.ID]; recoverable {
-			in.cycleRecoverableAccountIDs[originalAccount.ID] = struct{}{}
-		}
+		registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, originalAccount.ID)
+		registerProxyExhaustedAccount(in.proxyExhaustedAccountIDs, originalAccount.ID)
 		return dispatchResultContinue, nil, nil
 	}
 
@@ -150,6 +217,8 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		_ = releaseHalfOpenLease(ctx, halfOpenLease)
 		*in.lastAttempt = unavailableProxyAttempt
 		in.failedAccountIDs[originalAccount.ID] = struct{}{}
+		registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, originalAccount.ID)
+		registerProxyExhaustedAccount(in.proxyExhaustedAccountIDs, originalAccount.ID)
 		return dispatchResultContinue, nil, nil
 	}
 
@@ -217,6 +286,7 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 	if !concurrencySlot.Acquired {
+		println("DEBUG-PATH concurrency-rejected")
 		_ = releaseHalfOpenLease(ctx, halfOpenLease)
 		attempt, failure := accountCapacityLimitRejection(originalAccount, concurrencySlot, concurrencyAcquireWaitedMs)
 		*in.lastAttempt = attempt
@@ -231,6 +301,11 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 	if concurrencySlot.Release == nil {
 		concurrencySlot.Release = func() {}
 	}
+	// T303②/T301：普通占槽与 speed-first 预留槽统一按「真实出站」判定 RPM
+	// 归属——busy 重取、整池重扫、预留已 take 但发送前放弃（预算/容量/锁等
+	// 出口）都走 ReleaseUnused 同窗口退还预记；真实出站后 MarkFirstDispatch
+	// 置位，释放只退并发。
+	wrapConcurrencySlotRPMRefund(&concurrencySlot)
 
 	keepConcurrencySlot := false
 	releaseTransientState := func() {
@@ -259,6 +334,10 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 	// lockedStop 标记本轮轮换循环因锁死门终止：退出后必须让整请求停在锁死
 	// 账号上（dispatchResultLocked），而不是继续下一候选。
 	lockedStop := false
+	// attemptLimitStop 标记本轮轮换循环因请求级真实上游 attempt 安全上限到达
+	// 而终止（C308-1）：整个请求的终态，退出后直接返回
+	// dispatchResultRequestAttemptLimit，不再继续候选/段/整池。
+	attemptLimitStop := false
 	var accountScopedResult *UpstreamDispatchResult
 
 	// 会话黏性（账户内 Key 会话亲和，设计 §5）：每次 dispatchSingleAccount 调用
@@ -350,6 +429,10 @@ rotationLoop:
 			}
 			// 新槽的首次出站由 TryAcquire 计数覆盖。
 			rpmAttemptCovered = true
+			// T303②：Key 轮换重取是普通占槽（无预留），同首取路径参与
+			// 「未出站退还」；busy 轮询里未出站即重取的旧槽已由显式释放走
+			// ReleaseUnused，此新槽未出站再释放时同样退还。
+			wrapConcurrencySlotRPMRefund(&concurrencySlot)
 		}
 
 		account := originalAccount
@@ -361,14 +444,17 @@ rotationLoop:
 			effectiveServiceTier = "default"
 		}
 
+		println("DEBUG-PATH before-prepare keys=" + int64ToString(int64(len(account.APIKeys))))
 		// Account preparation.
 		preparedAccount, prepErr := e.PrepareUpstreamAccount(ctx, account)
 		if prepErr != nil {
+			println("DEBUG-PATH prepare-error")
 			releaseTransientState()
 			return dispatchResultContinue, nil, prepErr
 		}
 		account = preparedAccount
 		upstreamUrls, urlErr := e.Driver.BuildGatewayUpstreamURLsForAccount(ctx, account, in.args.Req)
+		println("DEBUG-PATH prepared err-nil=" + int64ToString(int64(len(upstreamUrls))))
 		if urlErr != nil {
 			releaseTransientState()
 			return dispatchResultContinue, nil, urlErr
@@ -381,22 +467,7 @@ rotationLoop:
 				"accountName": account.Name,
 				"reason":      "upstream_urls_empty",
 			})
-			skipAccount = true
-			break rotationLoop
-		}
-		if len(account.APIKeys) > 1 && *in.requestApiKeyAttemptCount >= e.Config.AccountApiKeyRequestAttemptSafetyLimit {
-			auditCapture.AddGatewayMetadata("account_api_key_request_retry_budget_exhausted", map[string]any{
-				"accountId":                   account.ID,
-				"accountName":                 account.Name,
-				"accountApiKeyAttemptCount":   accountApiKeyAttemptCount,
-				"requestApiKeyAttemptCount":   *in.requestApiKeyAttemptCount,
-				"remainingConfiguredKeyCount": maxInt64(0, int64(len(account.APIKeys)-accountApiKeyAttemptCount)),
-				"reason":                      "request_safety_limit",
-				"requestAttemptSafetyLimit":   e.Config.AccountApiKeyRequestAttemptSafetyLimit,
-				"poolExhausted":               false,
-			})
-			*in.lastAttempt = accountApiKeyRetryBudgetExhaustedAttempt(account, "请求级 API Key 尝试安全上限已达到，未宣称 Key 池已穷尽")
-			in.failedAccountIDs[account.ID] = struct{}{}
+			registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
 			skipAccount = true
 			break rotationLoop
 		}
@@ -413,6 +484,7 @@ rotationLoop:
 			stripped.SelectedAPIKeyRecoveryStartedAt = nil
 			accountForApiKeySelection = stripped
 		}
+		println("DEBUG-PATH before-select")
 		selectedAccount, selected, selectErr := e.SelectAccountApiKeyForDispatch(ctx, accountForApiKeySelection, SelectApiKeyOptions{
 			ExcludeFingerprints:        excludedApiKeyFingerprints,
 			ContinueAfterFingerprint:   previousSelectedApiKeyFingerprint,
@@ -425,12 +497,15 @@ rotationLoop:
 			}(),
 		})
 		if selectErr != nil {
+			println("DEBUG-PATH select-error")
 			releaseTransientState()
 			return dispatchResultContinue, nil, selectErr
 		}
 		if !selected {
+			println("DEBUG-PATH selection-unavailable")
 			*in.lastAttempt = accountApiKeyPoolUnavailableAttempt(account)
 			in.failedAccountIDs[account.ID] = struct{}{}
+			registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
 			auditCapture.AddGatewayMetadata("account_api_key_pool_unavailable_dispatch_skip", map[string]any{
 				"accountId":   account.ID,
 				"accountName": account.Name,
@@ -474,7 +549,6 @@ rotationLoop:
 					Settings:                    in.settings,
 					SessionAffinityKey:          in.args.SessionAffinityKey,
 					LastAttempt:                 *in.lastAttempt,
-					FailedProxyDispatchKeys:     in.failedProxyDispatchKeys,
 					Error:                       err,
 					ClientIPAccountAvoidance:    in.args.ClientIPAccountAvoidanceTracker,
 					AccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
@@ -489,10 +563,13 @@ rotationLoop:
 				in.failedAccountIDs[account.ID] = struct{}{}
 				retryAccountApiKey = requestErrorResult.KeyScopedFailure &&
 					halfOpenLeaseUnclaimed(halfOpenLease) &&
-					e.shouldRetryAnotherAccountApiKey(account, true, accountApiKeyAttemptCount, *in.requestApiKeyAttemptCount, auditCapture)
+					e.shouldRetryAnotherAccountApiKey(account, true, accountApiKeyAttemptCount, auditCapture)
 				if retryAccountApiKey {
 					continue rotationLoop
 				}
+				// 准备失败最终失败（不再换 Key）：账户在本请求内已无后续可发送
+				// 尝试，登记请求级本地耗尽集合（T302）。
+				registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
 				skipAccount = true
 			}
 			if skipAccount {
@@ -564,6 +641,9 @@ rotationLoop:
 		case attemptStopLocked:
 			lockedStop = true
 			break rotationLoop
+		case attemptStopRequestAttemptLimit:
+			attemptLimitStop = true
+			break rotationLoop
 		}
 		// Node loops the do/while only on retryAccountApiKey.
 		if !retryAccountApiKey {
@@ -573,6 +653,12 @@ rotationLoop:
 
 	releaseTransientState()
 	*in.pendingApiKeyFailures = pendingAccountApiKeyFailures
+	// 请求级真实上游 attempt 安全上限到达（C308-1）：整个请求的终态，先于
+	// lockedStop 判定返回——不再尝试其他候选/段/整池，不写锁死门，由链面
+	// 渲染固定 503 gateway_request_attempt_limit_exhausted 契约。
+	if attemptLimitStop {
+		return dispatchResultRequestAttemptLimit, nil, nil
+	}
 	// 最终锁死门（M3 复审）：Key 池不可用、Key 安全上限、准备期 skip 等
 	// 候选内跳过出口（skipAccount）绕过尝试内的锁死门，锁死窗口内同样不得切换
 	// 到其他候选。已经过尝试内锁死门判定的出口（attemptStopAccount，含显式策略
@@ -608,7 +694,9 @@ rotationLoop:
 	// 单账户跳过（skipAccount，只结束本账户 Key 轮换 do/while，同周期继续
 	// 其余候选）：
 	//   - :894  无上游 URL（break）
-	//   - :918  请求级 Key 尝试安全上限（failedAccountIds + break）
+	//   - :918  请求级 Key 尝试安全上限——已随 C308-1 退役（Go 侧多 Key 专用
+	//     早退门删除；请求级预算由发送点 check-and-increment 唯一裁决，见
+	//     dispatchResultRequestAttemptLimit）
 	//   - :967  Key 池不可用（failedAccountIds + break）
 	//   - :1087-1089 准备失败 skip_account（failedAccountIds + continue → 退出）
 	//   - :1275-1276 attempt 去重拒绝（skipAccount + break）
@@ -659,11 +747,47 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 	auditCapture := c.auditCapture
 	signal := c.signal
 
+	// BUG-0379（T303）：pendingKeyModelAttempt 持有「当前迭代已取得、尚未交接」
+	// 的 Key 模型前台许可。许可取得 → PerformUpstreamRequestAttempt 之间的全部
+	// 出口（尝试注册错误、锁行观察读失败、RPM 消费失败/拒绝等）由本 defer 统一
+	// 按 unknown 幂等结算（settle-once：释放许可并停止续租）；既有显式结算点
+	// 保留，结算失败只记 warn 不改变请求结果，ctx 用 WithoutCancel（结算 IO 不
+	// 随请求取消失效）。许可交接给出站执行/响应处理时清空持有引用：已选中路径
+	// 的许可随结果转出链面 post-verdict 结算，出站后的出口归响应/错误处理链负责。
+	var pendingKeyModelAttempt *gatewayaccounteffects.GatewayKeyModelAttempt
+	defer func() {
+		if pendingKeyModelAttempt == nil {
+			return
+		}
+		if err := pendingKeyModelAttempt.ReportUnknown(context.WithoutCancel(ctx)); err != nil {
+			slog.Warn("未派发出口的 Key 模型前台许可兜底结算失败",
+				"event", "gateway_dispatch_undispatched_key_model_permit_settle_failed",
+				"error", err.Error())
+		}
+	}()
+
+	// requestAttemptBudgetExhausted 构造请求级真实出站预算截断终态（C308-1）。
+	// 计数只在真实发送前递增；本闭包只读计数，用于在去重/Key 模型准入等前置
+	// 门前识别「预算已满」并优先返回可区分的截断 marker，而不是被后续本地
+	// 跳过出口覆盖成池穷尽/去重终态。
+	requestAttemptBudgetExhausted := func(account AccountCandidate) (attemptLoopKind, attemptStop, error) {
+		attempts := in.coordination.RequestAttemptTracker.RealOutboundAttempts()
+		lastUpstreamURL := ""
+		if *in.lastAttempt != nil {
+			lastUpstreamURL = (*in.lastAttempt).UpstreamURL
+		}
+		*in.lastAttempt = e.recordRequestRealAttemptLimitExhausted(account, attempts, "attempt_loop", lastUpstreamURL, auditCapture)
+		return attemptLoopExhausted, attemptStopRequestAttemptLimit, nil
+	}
+
 	for _, upstreamURL := range c.upstreamUrls {
 		attemptIndex := 0
 		for {
 			if err := throwIfRequestAborted(signal); err != nil {
 				return attemptLoopExhausted, attemptStopNone, err
+			}
+			if in.coordination.RequestAttemptTracker.RealOutboundAttempts() >= e.Config.RequestRealAttemptLimit {
+				return requestAttemptBudgetExhausted(c.account)
 			}
 			reserveMs := int64(0)
 			minimumMeaningfulAttemptMs := int64(0)
@@ -720,12 +844,12 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				normalRouteFirstByteDeadline = &deadline
 				firstByteDeadlineCoordinator = NewNormalRouteFirstByteAttemptCoordinator()
 			}
-			firstByteDeadlineTriggered := false
+			firstByteDeadlineTriggered := &atomic.Bool{}
 			var onFirstByteDeadline FirstByteDeadlineHandler
 			if normalRouteFirstByteDeadline != nil {
 				deadline := normalRouteFirstByteDeadline
 				onFirstByteDeadline = func(deadlineInput FirstByteDeadlineDecisionInput) FirstByteDeadlineAction {
-					firstByteDeadlineTriggered = true
+					firstByteDeadlineTriggered.Store(true)
 					if in.coordination.OnNormalRouteFirstByteDeadline != nil {
 						return in.coordination.OnNormalRouteFirstByteDeadline(deadlineInput, c.account, *deadline, firstByteDeadlineCoordinator)
 					}
@@ -903,6 +1027,8 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				}
 				if preparation.Status == gatewayaccounteffects.AttemptPreparationAdmitted {
 					keyModelAttempt = preparation.Attempt
+					// BUG-0379：同步登记到函数级持有引用，未交接出口由 defer 兜底结算。
+					pendingKeyModelAttempt = preparation.Attempt
 				}
 				// upstream-dispatch.ts:1231: a non-busy admission closes the
 				// account's foreground wait window.
@@ -933,11 +1059,13 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				return attemptLoopExhausted, attemptStopNone, regErr
 			}
 			if !attemptRegistration.Allowed {
+				println("DEBUG-PATH dedup-rejected reason=" + attemptRegistration.Reason)
 				if keyModelAttempt != nil {
 					_ = keyModelAttempt.ReportUnknown(ctx)
 				}
 				*in.lastAttempt = requestDeduplicatedAttempt(c.account, attemptRegistration.Reason)
 				in.failedAccountIDs[c.account.ID] = struct{}{}
+				registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, c.account.ID)
 				auditCapture.AddGatewayMetadata("gateway_request_attempt_deduplicated", map[string]any{
 					"accountId":             c.account.ID,
 					"accountRuntimeKey":     accountRuntimeKey,
@@ -948,18 +1076,34 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				})
 				return attemptLoopExhausted, attemptStopAccount, nil
 			}
-			if c.account.SelectedAPIKeyFingerprint != nil {
-				*in.requestApiKeyAttemptCount++
-			}
 			*in.activeSameAccountRetryID = ""
 
 			// Account lock observation.
 			if in.accountLockTrafficEnabled {
+				println("DEBUG-PATH lock-check entered")
 				lockState, stateErr := e.Locks.FindStateAsync(ctx, c.account.ID)
 				if stateErr != nil {
-					return attemptLoopExhausted, attemptStopNone, stateErr
-				}
-				if lockState != nil {
+					// BUG-0379：派发前锁行观察读取失败与 M4 同规则收窄（设计
+					// §10.6 派发前锁行口径），不再把单次读失败升级为整请求失败：
+					// 只有本请求已观察到该账户锁行时才按锁死有效处理（fail-closed，
+					// 停在当前候选）；未观察到锁行时按未观察到锁行继续派发
+					// （fail-open，不产生锁观察），原始错误写入审计 metadata 与
+					// warn 日志。读失败分支不写观察，不改变下游对观察指针的既有
+					// nil 安全消费（lockState == nil 分支同样写 nil）。
+					println("DEBUG-PATH lock-read-failed")
+					auditCapture.AddGatewayMetadata("account_lock_state_read_failed", map[string]any{
+						"accountId": c.account.ID,
+						"reason":    "lock_state_read_failed",
+						"error":     stateErr.Error(),
+					})
+					slog.Warn("派发前账户锁行观察读取失败，按未观察到锁行继续派发",
+						"event", "gateway_dispatch_account_lock_state_read_failed",
+						"accountId", c.account.ID,
+						"error", stateErr.Error())
+					if accountLockObservationPresent(in.activeAccountLockObservation) {
+						return attemptLoopExhausted, attemptStopLocked, nil
+					}
+				} else if lockState != nil {
 					observation := &AccountLockObservation{
 						Generation: lockState.Generation,
 						IncidentID: lockState.IncidentID,
@@ -1011,6 +1155,18 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				}
 			}
 
+			// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+			// 请求级真实出站预算只在真实发送前 check-and-increment。本出口位于
+			// Key 模型准入、去重、锁行观察、RPM 消费之后，审计 attempt 与
+			// MarkFirstDispatch 之前：上述任一未出站出口（含 RPM 消费拒绝）都已在
+			// 更早处返回/跳过，额度只计真实出站。循环头的只读预检保证到达本处时
+			// 计数必然未达上限，因此此处拒绝分支是并发/逻辑异常的防御出口；达到
+			// 上限立即安全截断——这是请求级终态（attemptStopRequestAttemptLimit），
+			// 不再轮换候选/段/整池，不写任何 Key/账户/共享运行态。
+			if allowed, _ := in.coordination.RequestAttemptTracker.TryRecordRealOutboundAttempt(e.Config.RequestRealAttemptLimit); !allowed {
+				return requestAttemptBudgetExhausted(c.account)
+			}
+
 			*in.auditAttemptIndex++
 			auditAttemptID := auditCapture.StartAttempt(StartAttemptInput{
 				Account:                   c.account,
@@ -1058,6 +1214,18 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 			// 上游流（Node upstream-attempts.ts:180-198），成功结果经 loop
 			// 状态带回调用方（chain 响应面绑定响应快照）。
 			upstreamResponseModelSlot := &UpstreamResponseModelSlot{}
+			// T303②：本尝试已通过 RPM 判定并到达真实出站点，槽位预记的 RPM
+			// 视为已消费；此后释放走原 Release，不再退还。去重拒绝、注册错误、
+			// 锁行读失败等未出站出口都在本标记之前返回；ConsumeRPM 拒绝只会在
+			// 本槽已有首次真实出站后到达，届时预记早已消费，不存在可退项。
+			if c.concurrencySlot.MarkFirstDispatch != nil {
+				c.concurrencySlot.MarkFirstDispatch()
+			}
+			// BUG-0379：许可自此交接给出站执行与响应/错误处理链（markFirstOutput
+			// 的 MarkPrecommit 与失败/错误臂结算），兜底不再持有；此后许可随
+			// handleUpstreamAttemptResponse / handleUpstreamAttemptError 的既有
+			// 结算点或结果转出结算。
+			pendingKeyModelAttempt = nil
 			response, attemptErr := e.PerformUpstreamRequestAttempt(ctx, AttemptInput{
 				Req:                        in.args.Req,
 				Account:                    c.account,
@@ -1093,7 +1261,7 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 					keyModelAttempt:               keyModelAttempt,
 					normalRouteFirstByteDeadline:  normalRouteFirstByteDeadline,
 					firstByteDeadlineCoordinator:  firstByteDeadlineCoordinator,
-					firstByteDeadlineTriggeredRef: &firstByteDeadlineTriggered,
+					firstByteDeadlineTriggeredRef: firstByteDeadlineTriggered,
 					onFirstByteDeadline:           onFirstByteDeadline,
 					markFirstOutput:               markFirstOutput,
 					dispatchAttemptIdentity:       dispatchAttemptIdentity,
@@ -1142,7 +1310,7 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				keyModelAttempt:               keyModelAttempt,
 				normalRouteFirstByteDeadline:  normalRouteFirstByteDeadline,
 				firstByteDeadlineCoordinator:  firstByteDeadlineCoordinator,
-				firstByteDeadlineTriggeredRef: &firstByteDeadlineTriggered,
+				firstByteDeadlineTriggeredRef: firstByteDeadlineTriggered,
 				onFirstByteDeadline:           onFirstByteDeadline,
 				dispatchAttemptIdentity:       dispatchAttemptIdentity,
 			})
@@ -1303,7 +1471,7 @@ type upstreamAttemptResponseContext struct {
 	keyModelAttempt               *gatewayaccounteffects.GatewayKeyModelAttempt
 	normalRouteFirstByteDeadline  *gatewayrouting.NormalRouteAttemptFirstByteDeadline
 	firstByteDeadlineCoordinator  *NormalRouteFirstByteAttemptCoordinator
-	firstByteDeadlineTriggeredRef *bool
+	firstByteDeadlineTriggeredRef *atomic.Bool
 	onFirstByteDeadline           FirstByteDeadlineHandler
 	markFirstOutput               func()
 	dispatchAttemptIdentity       gatewayrouting.GatewayDispatchAttemptIdentity
@@ -1351,7 +1519,7 @@ type upstreamAttemptErrorContext struct {
 	keyModelAttempt               *gatewayaccounteffects.GatewayKeyModelAttempt
 	normalRouteFirstByteDeadline  *gatewayrouting.NormalRouteAttemptFirstByteDeadline
 	firstByteDeadlineCoordinator  *NormalRouteFirstByteAttemptCoordinator
-	firstByteDeadlineTriggeredRef *bool
+	firstByteDeadlineTriggeredRef *atomic.Bool
 	onFirstByteDeadline           FirstByteDeadlineHandler
 	dispatchAttemptIdentity       gatewayrouting.GatewayDispatchAttemptIdentity
 }

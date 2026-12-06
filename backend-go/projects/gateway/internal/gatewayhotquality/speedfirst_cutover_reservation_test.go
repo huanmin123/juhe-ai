@@ -80,6 +80,95 @@ func TestReserveSpeedFirstCutoverTargetAcquiresFirstAvailable(t *testing.T) {
 	}
 }
 
+func TestSpeedFirstCutoverReservationAbortUnconsumedRefunds(t *testing.T) {
+	t.Cleanup(ClearSpeedFirstCutoverReservationsForTest)
+	released, refunded := 0, 0
+	SetSpeedFirstCutoverSlotAcquirerForTest(func(ctx context.Context, accountID string, concurrencyLimit int, request AccountConcurrencyAcquireRequest) (AccountConcurrencySlot, bool, error) {
+		return AccountConcurrencySlot{
+			Key:           accountID,
+			Lane:          AccountConcurrencyLaneText,
+			Release:       func() { released++ },
+			ReleaseUnused: func() { refunded++ },
+		}, true, nil
+	})
+	reservation, err := ReserveSpeedFirstCutoverTarget(context.Background(), SpeedFirstCutoverReservationInput{
+		Targets: []GatewayAccountConcurrencyLimitIdentity{{ID: "t", ConcurrencyLimit: 1}},
+		Lane:    AccountConcurrencyLaneText,
+	})
+	if err != nil || reservation == nil {
+		t.Fatalf("reservation = %+v, err = %v", reservation, err)
+	}
+	reservation.Abort()
+	reservation.Abort()
+	reservation.Release()
+	if released != 0 || refunded != 1 {
+		t.Fatalf("unconsumed abort: released=%d refunded=%d", released, refunded)
+	}
+}
+
+func TestSpeedFirstCutoverReservationAbortConsumedLeavesSlotToEngine(t *testing.T) {
+	t.Cleanup(ClearSpeedFirstCutoverReservationsForTest)
+	released, refunded := 0, 0
+	SetSpeedFirstCutoverSlotAcquirerForTest(func(ctx context.Context, accountID string, concurrencyLimit int, request AccountConcurrencyAcquireRequest) (AccountConcurrencySlot, bool, error) {
+		return AccountConcurrencySlot{
+			Key:           accountID,
+			Lane:          AccountConcurrencyLaneText,
+			Release:       func() { released++ },
+			ReleaseUnused: func() { refunded++ },
+		}, true, nil
+	})
+	reservation, err := ReserveSpeedFirstCutoverTarget(context.Background(), SpeedFirstCutoverReservationInput{
+		Targets: []GatewayAccountConcurrencyLimitIdentity{{ID: "t", ConcurrencyLimit: 1}},
+		Lane:    AccountConcurrencyLaneText,
+	})
+	if err != nil || reservation == nil {
+		t.Fatalf("reservation = %+v, err = %v", reservation, err)
+	}
+	slot, ok := reservation.TakeForAccount(GatewayAccountConcurrencyLimitIdentity{ID: "t"})
+	if !ok {
+		t.Fatal("take must succeed")
+	}
+	reservation.Abort()
+	if released != 0 || refunded != 0 {
+		t.Fatalf("consumed abort must not touch engine slot: released=%d refunded=%d", released, refunded)
+	}
+	// 引擎未出站释放：预留转交的槽幂等释放并退还 RPM。
+	slot.ReleaseUnused()
+	slot.ReleaseUnused()
+	if released != 0 || refunded != 1 {
+		t.Fatalf("consumed unused: released=%d refunded=%d", released, refunded)
+	}
+}
+
+func TestSpeedFirstCutoverReservationTransferredReleaseOnlyConcurrency(t *testing.T) {
+	t.Cleanup(ClearSpeedFirstCutoverReservationsForTest)
+	released, refunded := 0, 0
+	SetSpeedFirstCutoverSlotAcquirerForTest(func(ctx context.Context, accountID string, concurrencyLimit int, request AccountConcurrencyAcquireRequest) (AccountConcurrencySlot, bool, error) {
+		return AccountConcurrencySlot{
+			Key:           accountID,
+			Lane:          AccountConcurrencyLaneText,
+			Release:       func() { released++ },
+			ReleaseUnused: func() { refunded++ },
+		}, true, nil
+	})
+	reservation, err := ReserveSpeedFirstCutoverTarget(context.Background(), SpeedFirstCutoverReservationInput{
+		Targets: []GatewayAccountConcurrencyLimitIdentity{{ID: "t", ConcurrencyLimit: 1}},
+		Lane:    AccountConcurrencyLaneText,
+	})
+	if err != nil || reservation == nil {
+		t.Fatalf("reservation = %+v, err = %v", reservation, err)
+	}
+	slot, ok := reservation.TakeForAccount(GatewayAccountConcurrencyLimitIdentity{ID: "t"})
+	if !ok {
+		t.Fatal("take must succeed")
+	}
+	slot.Release()
+	slot.ReleaseUnused()
+	if released != 1 || refunded != 0 {
+		t.Fatalf("dispatched release: released=%d refunded=%d", released, refunded)
+	}
+}
+
 func TestReserveSpeedFirstCutoverTargetImageLaneLimit(t *testing.T) {
 	t.Cleanup(ClearSpeedFirstCutoverReservationsForTest)
 	ctx := context.Background()

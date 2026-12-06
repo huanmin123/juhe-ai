@@ -13,11 +13,8 @@ package gatewaydispatch
 //     waitToken 版本快照与 BeginWait 之间无并发写者，version_conflict 不可达。
 //   - upstreamdispatch.go:721-729 第二等待分支的 wall 结果：进入该分支要求
 //     handoff=false（available > WaitMs），而 wall 要求 available < delayMs，矛盾。
-//   - upstreamdispatch.go:1386-1388 accountCircuitEvidenceDigest 的 marshal
-//     错误：入参均为 string 值 map，json.Marshal 恒成功。
-//   - upstreamdispatch.go:974-976 与 dispatchsingle.go:109-111：
-//     cycleRecoverableAccountIDs 合并循环体依赖 recoverableFailedAccountIDs，
-//     该集合在当前 Go 引擎内没有写入点（Node 迁移保留），循环体不可达。
+//   - upstreamdispatch.go 的 accountCircuitEvidenceDigest 调用点：
+//     marshal 错误不可达——入参均为 string 值 map，json.Marshal 恒成功。
 //   - dispatchsingle.go:507-509 gatewayAccountRuntimeKey 错误：能到达 attempt
 //     循环的账户必然已通过 513-533 同键过滤，键错误不可能再现。
 

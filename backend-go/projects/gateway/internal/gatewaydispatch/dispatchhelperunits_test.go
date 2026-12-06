@@ -475,6 +475,40 @@ func TestNextConcurrencyRetryDelayMsExponential(t *testing.T) {
 	}
 }
 
+// TestRequestAttemptLimitStageLabel 锁定 T315 截断阶段标签的有界集合。
+func TestRequestAttemptLimitStageLabel(t *testing.T) {
+	for _, stage := range []string{"engine_entry", "attempt_loop", "capacity_wait", "same_account_retry", "candidate_entry", "suppression_wait"} {
+		if got := requestAttemptLimitStageLabel(stage); got != stage {
+			t.Fatalf("known stage %q -> %q", stage, got)
+		}
+	}
+	if got := requestAttemptLimitStageLabel("future_stage"); got != "other" {
+		t.Fatalf("unknown stage 必须收敛为 other: %q", got)
+	}
+}
+
+// TestAccountConcurrencyWaitOutcome 锁定 C308-8 指标分类的有界四值。
+func TestAccountConcurrencyWaitOutcome(t *testing.T) {
+	cases := []struct {
+		name string
+		slot ConcurrencySlot
+		err  error
+		want string
+	}{
+		{name: "acquired", slot: ConcurrencySlot{Acquired: true}, want: "acquired"},
+		{name: "concurrency", slot: ConcurrencySlot{Current: 4, Limit: 4}, want: "concurrency_exhausted"},
+		{name: "rpm", slot: ConcurrencySlot{RPMCurrent: 3, RPMLimit: 3}, want: "rpm_limited"},
+		{name: "aborted", err: context.Canceled, want: "aborted"},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			if got := accountConcurrencyWaitOutcome(item.slot, item.err); got != item.want {
+				t.Fatalf("outcome = %q, want %q", got, item.want)
+			}
+		})
+	}
+}
+
 func TestAccountConcurrencyLaneAcquireOptions(t *testing.T) {
 	engine, _, _ := newTestEngine(t)
 	options := engine.accountConcurrencyLaneAcquireOptions(4, 0, gatewayprotoLane("text"), nil)
@@ -689,9 +723,9 @@ func TestAccountAttemptBuilders(t *testing.T) {
 	if attempt.UpstreamURL != "account:api_key_pool_unavailable" || attempt.Message != "账户 API Key 池暂无可用 Key" {
 		t.Fatalf("pool unavailable attempt = %#v", attempt)
 	}
-	attempt = accountApiKeyRetryBudgetExhaustedAttempt(account, "上限")
-	if attempt.UpstreamURL != "account:api_key_request_retry_budget_exhausted" || attempt.Message != "上限" {
-		t.Fatalf("budget exhausted attempt = %#v", attempt)
+	attempt = requestRealAttemptLimitExhaustedAttempt(account, 64, 64)
+	if attempt.UpstreamURL != "account:request_attempt_limit_exhausted" || attempt.Message == "" {
+		t.Fatalf("request attempt limit exhausted attempt = %#v", attempt)
 	}
 	attempt = accountCircuitBlockedAttempt(account, "half_open")
 	if attempt.UpstreamURL != "account:circuit_blocked" || attempt.Message != "账户短电路处于 half_open" {
@@ -761,28 +795,29 @@ func TestShouldRetryAnotherAccountApiKeyBranches(t *testing.T) {
 	account := accountWithKeys("a-1", "k1", "k2")
 	account.SelectedAPIKeyFingerprint = &fingerprint
 
-	if engine.shouldRetryAnotherAccountApiKey(account, false, 0, 0, capture) {
+	if engine.shouldRetryAnotherAccountApiKey(account, false, 0, capture) {
 		t.Fatal("非 Key 级失败不应轮换")
 	}
-	if !engine.shouldRetryAnotherAccountApiKey(account, true, 0, 0, capture) {
+	if !engine.shouldRetryAnotherAccountApiKey(account, true, 0, capture) {
 		t.Fatal("Key 级失败且有剩余 Key 应轮换")
 	}
-	if engine.shouldRetryAnotherAccountApiKey(accountWithKeys("a-1", "k1"), true, 0, 0, capture) {
+	if engine.shouldRetryAnotherAccountApiKey(accountWithKeys("a-1", "k1"), true, 0, capture) {
 		t.Fatal("无 SelectedAPIKeyFingerprint 不应轮换")
 	}
 	disabledAccount := accountWithKeys("a-1", "k1", "k2")
 	disabledAccount.SelectedAPIKeyFingerprint = &fingerprint
 	disabledAccount.APIKeyRuntimeStateDisabled = true
-	if engine.shouldRetryAnotherAccountApiKey(disabledAccount, true, 0, 0, capture) {
+	if engine.shouldRetryAnotherAccountApiKey(disabledAccount, true, 0, capture) {
 		t.Fatal("运行态禁用不应轮换")
 	}
-	if engine.shouldRetryAnotherAccountApiKey(account, true, 2, 0, capture) {
+	if engine.shouldRetryAnotherAccountApiKey(account, true, 2, capture) {
 		t.Fatal("Key 池穷尽不应轮换")
 	}
-	// 请求级安全上限耗尽。
-	engine.Config.AccountApiKeyRequestAttemptSafetyLimit = 1
-	if engine.shouldRetryAnotherAccountApiKey(account, true, 0, 1, capture) {
-		t.Fatal("请求级安全上限耗尽不应轮换")
+	// C308-1：请求级真实出站安全上限不参与 Key 轮换判定——Key 轮换只由
+	// Key 池剩余与去重决定，上限由发送点 check-and-increment 唯一裁决。
+	engine.Config.RequestRealAttemptLimit = 1
+	if !engine.shouldRetryAnotherAccountApiKey(account, true, 0, capture) {
+		t.Fatal("配置请求级上限后 Key 轮换判定不受影响（上限由发送点裁决）")
 	}
 }
 
@@ -791,18 +826,19 @@ func TestShouldTryAnotherAccountApiKeyForRequest(t *testing.T) {
 	fingerprint := "fp"
 	account := accountWithKeys("a-1", "k1", "k2")
 	account.SelectedAPIKeyFingerprint = &fingerprint
-	if !engine.shouldTryAnotherAccountApiKeyForRequest(account, 1, 0) {
-		t.Fatal("未达上限且有剩余 Key 应轮换")
+	if !engine.shouldTryAnotherAccountApiKeyForRequest(account, 1) {
+		t.Fatal("有剩余 Key 应轮换")
 	}
-	if engine.shouldTryAnotherAccountApiKeyForRequest(account, 2, 0) {
+	if engine.shouldTryAnotherAccountApiKeyForRequest(account, 2) {
 		t.Fatal("Key 池穷尽不应轮换")
 	}
-	if engine.shouldTryAnotherAccountApiKeyForRequest(accountWithKeys("a-1", "k1"), 0, 0) {
+	if engine.shouldTryAnotherAccountApiKeyForRequest(accountWithKeys("a-1", "k1"), 0) {
 		t.Fatal("无选中指纹不应轮换")
 	}
-	engine.Config.AccountApiKeyRequestAttemptSafetyLimit = 3
-	if engine.shouldTryAnotherAccountApiKeyForRequest(account, 0, 3) {
-		t.Fatal("达到请求级安全上限不应轮换")
+	// C308-1：请求级真实出站安全上限不参与此处判定。
+	engine.Config.RequestRealAttemptLimit = 3
+	if !engine.shouldTryAnotherAccountApiKeyForRequest(account, 0) {
+		t.Fatal("配置请求级上限后 Key 轮换判定不受影响（上限由发送点裁决）")
 	}
 }
 

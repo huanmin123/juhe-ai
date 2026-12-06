@@ -13,6 +13,30 @@ import (
 	"time"
 )
 
+// SOCKS5HandshakeError reports a failure while negotiating the SOCKS5 method
+// or credentials, or any transport error during that negotiation. The
+// upstream was never reached, so this is a proxy-link establishment failure.
+type SOCKS5HandshakeError struct{ Err error }
+
+func (e *SOCKS5HandshakeError) Error() string { return e.Err.Error() }
+func (e *SOCKS5HandshakeError) Unwrap() error { return e.Err }
+
+// SOCKS5ConnectError reports a SOCKS5 CONNECT rejection from the proxy.
+// Authentication, policy and target-unreachable replies all surface here;
+// the request must not be retried against the same proxy.
+type SOCKS5ConnectError struct{ Reply byte }
+
+func (e *SOCKS5ConnectError) Error() string {
+	return fmt.Sprintf("SOCKS5 CONNECT failed: reply=%d", e.Reply)
+}
+
+// SOCKS5TargetError reports a local target preparation/resolution failure
+// before the SOCKS5 CONNECT request is sent. It is not a proxy-link failure.
+type SOCKS5TargetError struct{ Err error }
+
+func (e *SOCKS5TargetError) Error() string { return e.Err.Error() }
+func (e *SOCKS5TargetError) Unwrap() error { return e.Err }
+
 // NewSOCKS5DialContext returns the historical unguarded dialer. It behaves
 // exactly like NewSOCKS5DialContextWithGuard(proxyURL, remoteResolve, nil):
 // when remoteResolve is true the target hostname is sent as a domain (SOCKS5H);
@@ -54,7 +78,15 @@ func NewSOCKS5DialContextWithGuard(proxyURL *url.URL, remoteResolve bool, guard 
 			if contextErr := ctx.Err(); contextErr != nil {
 				return nil, contextErr
 			}
-			return nil, err
+			var targetErr *SOCKS5TargetError
+			if errors.As(err, &targetErr) {
+				return nil, targetErr
+			}
+			var connectErr *SOCKS5ConnectError
+			if errors.As(err, &connectErr) {
+				return nil, connectErr
+			}
+			return nil, &SOCKS5HandshakeError{Err: err}
 		}
 		if contextErr := ctx.Err(); contextErr != nil {
 			stopCancellation()
@@ -124,7 +156,7 @@ func socks5HandshakeWithGuard(ctx context.Context, connection net.Conn, proxyURL
 
 	request, err := socks5ConnectRequestWithGuard(ctx, target, remoteResolve, guard)
 	if err != nil {
-		return err
+		return &SOCKS5TargetError{Err: err}
 	}
 	if err := writeFull(connection, request); err != nil {
 		return err
@@ -134,7 +166,7 @@ func socks5HandshakeWithGuard(ctx context.Context, connection net.Conn, proxyURL
 		return err
 	}
 	if header[0] != 0x05 || header[1] != 0x00 {
-		return fmt.Errorf("SOCKS5 CONNECT failed: reply=%d", header[1])
+		return &SOCKS5ConnectError{Reply: header[1]}
 	}
 	addressLength, err := socks5BoundAddressLength(connection, header[3])
 	if err != nil {

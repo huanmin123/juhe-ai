@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
@@ -23,18 +24,20 @@ func TestGeminiRequestEndpointFamily(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 上游尝试循环的取消耗键（请求级换 Key 消耗请求尝试计数）
+// 上游尝试循环的请求级真实出站预算（C308-1 改写）
 // ---------------------------------------------------------------------------
 
 func TestDispatchTryNextKeyConsumesRequestAttemptCount(t *testing.T) {
+	var outbound atomic.Int64
 	failServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		outbound.Add(1)
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"message":"rate limited","type":"rate_limit_error","code":"rate_limit_exceeded"}}`))
 	}))
 	defer failServer.Close()
 	engine, driver, _ := newTestEngine(t)
 	engine.FailureDispatcher = &tryNextKeyDispatcher{}
-	engine.Config.AccountApiKeyRequestAttemptSafetyLimit = 2
+	engine.Config.RequestRealAttemptLimit = 2
 	driver.urlByAccount = map[string][]string{
 		"a-1": {failServer.URL + "/v1/chat/completions"},
 	}
@@ -45,9 +48,16 @@ func TestDispatchTryNextKeyConsumesRequestAttemptCount(t *testing.T) {
 	if !errorsAs(err, &attemptErr) {
 		t.Fatalf("expected UpstreamAttemptError, got %v", err)
 	}
-	// 请求级安全上限=2：第二把 Key 后预算耗尽（是否以去重或池穷尽收尾均为合法终态）。
-	if attemptErr.LastAttempt == nil {
-		t.Fatal("最后尝试必须保留")
+	// 请求级真实出站上限=2：前两把 Key 各发送一次后，第三把 Key 在发送点被
+	// check-and-increment 拒绝，按请求级预算终态截断（不再轮换、不宣称池穷尽）。
+	if !attemptErr.AttemptBudgetExhausted {
+		t.Fatalf("第三次发送必须被请求级预算截断, got %+v", attemptErr)
+	}
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:request_attempt_limit_exhausted" {
+		t.Fatalf("预算截断 marker 不符, got %#v", attemptErr.LastAttempt)
+	}
+	if outbound.Load() != 2 {
+		t.Fatalf("恰好 2 次真实出站, got %d", outbound.Load())
 	}
 }
 

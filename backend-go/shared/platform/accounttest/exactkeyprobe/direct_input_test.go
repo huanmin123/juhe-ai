@@ -220,7 +220,7 @@ func TestDirectProbeTargetUsesSavedModeAndModel(t *testing.T) {
 
 // TestDirectInputSupportsVolcengineAndQwenConversationProfiles 锁定 J1 新增
 // 两个对话厂商 profile 的 ToInput 装配：自有 volcengine 账户（base 直通）与
-// qwen 授权实例（有效来源投影 + origin 服务根追加）。
+// qwen 授权实例（有效来源投影 + 对话服务根版本根直通）。
 func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) {
 	secret := "j1-direct-input-secret"
 	now := time.Date(2030, 8, 16, 0, 0, 0, 0, time.UTC)
@@ -250,7 +250,7 @@ func TestDirectInputSupportsVolcengineAndQwenConversationProfiles(t *testing.T) 
 	qwen, err := (DirectInput{
 		Account:       DirectAccount{ID: "qwen-instance", ConfigRevision: 2, DispatchRevision: 3, Provider: "gpt", Status: "active", Schedulable: true, EndpointMode: "chat_sse", HealthModel: "qwen-test", CredentialsEncrypted: credentials},
 		Authorization: &DirectAuthorization{ID: "auth-1", Status: "active"},
-		Source:        &DirectSource{ID: "qwen-source", ConfigRevision: 7, Provider: "qwen", ProtocolProfileID: "profile_qwen_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", ConnectionPresetCode: "qwen_dashscope", ConnectionBaseURL: "https://dashscope.aliyuncs.com", Status: "active", Schedulable: true, CredentialsEncrypted: qwenCredential},
+		Source:        &DirectSource{ID: "qwen-source", ConfigRevision: 7, Provider: "qwen", ProtocolProfileID: "profile_qwen_openai_v1", ProtocolCode: "openai", ProtocolVersion: "v1", ConnectionPresetCode: "qwen_dashscope", ConnectionBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", Status: "active", Schedulable: true, CredentialsEncrypted: qwenCredential},
 		Binding:       DirectBinding{GroupID: "group-1", Enabled: true, AuthorizationBindingID: "auth-1"},
 		InputVersion:  1, IssuedAt: now, ExpiresAt: now.Add(time.Hour), TLSPolicy: "j1-direct-upstream-v1", Schedule: schedule,
 	}).ToInput(secret, now)

@@ -111,7 +111,7 @@ var m2ConnectionContractByProvider = map[string]struct {
 	"glm":        {"glm_general_openai_v1", "https://open.bigmodel.cn/api/paas/v4"},
 	"minimax":    {"minimax_media", "https://api.minimax.chat"},
 	"volcengine": {"volcengine_ark", "https://ark.cn-beijing.volces.com"},
-	"qwen":       {"qwen_dashscope", "https://dashscope.aliyuncs.com"},
+	"qwen":       {"qwen_dashscope", "https://dashscope.aliyuncs.com/compatible-mode/v1"},
 }
 
 // m2CreateBody 构造 POST /accounts 负载（账户唯一形态：providerCode +

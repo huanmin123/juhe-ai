@@ -36,6 +36,10 @@ type PreparationResult struct {
 	// （同层 latch 的 expectedOwner）。空串 = 无会话键/claim 失败；最终协议
 	// 成功结算据此判断是否重绑。
 	SessionAffinityOwnerAccountID string
+	// SessionAffinityOwnerEstablished 表示 claim 前该会话已有绑定（既有会话）；
+	// false = 新会话占位 owner。会话-账户命中/未命中指标只对既有会话采样，
+	// 避免把新会话首次请求的成功计入命中率（T308）。
+	SessionAffinityOwnerEstablished bool
 	// SessionAffinityOwnerBusy 表示 claim 得到的 owner 在准备期已处于硬并发
 	// 繁忙（容量排序把它降位，请求可能直接成功在其他同层账户上而不经过 owner
 	// 的容量失败）。最终成功结算必须把它与派发期容量拒绝合并，否则准备期跳过
@@ -661,11 +665,25 @@ func (p *CandidatePipeline) PrepareOpenAIGatewayDispatchAccounts(ctx context.Con
 	for _, id := range latencyDegradationOrder.DegradedAccountIDs {
 		latencyDegradedAccountIDs[id] = struct{}{}
 	}
+	// C308-2：层内统一尾部分区使用的降级/回避集合。降级来源「全员降级」旁路
+	// 时不参与分区（保留原顺序）；回避来源各自「全员回避」旁路时不参与合并。
+	partitionDegradedAccountIDs := latencyDegradedAccountIDs
+	if hotQualityModeFor(input.NormalRouteSpeedFirstConfig) != HotQualityModeSpeedFirst ||
+		latencyDegradationOrder.BypassedAllDegraded {
+		partitionDegradedAccountIDs = nil
+	}
+	avoidedAccountIDs := mergedAvoidedAccountIDs(
+		proxyHealthOrder.AvoidedAccountIDs, proxyHealthOrder.BypassedAllAvoided,
+		clientIpAccountAvoidance.AvoidedAccountIDs, clientIpAccountAvoidance.BypassedAllAvoided,
+		clientSourceAvoidance.AvoidedAccountIDs, clientSourceAvoidance.BypassedAllAvoided,
+	)
 	readyPreparation, err := p.prepareQuotaAndCapacityReadyAccounts(ctx, quotaCapacityInput{
 		input:                        input,
 		accounts:                     clientSourceAvoidance.Accounts,
 		dispatchOrderingOptions:      dispatchOrderingOptions,
 		latencyDegradedAccountIDs:    latencyDegradedAccountIDs,
+		partitionDegradedAccountIDs:  partitionDegradedAccountIDs,
+		avoidedAccountIDs:            avoidedAccountIDs,
 		hotQualityMode:               hotQualityModeFor(input.NormalRouteSpeedFirstConfig),
 		eligibleFirstPrimaryDispatch: input.UsageContext.TrafficSource == "gateway",
 		prepareStartedAtMs:           prepareStartedAtMs,
@@ -728,6 +746,22 @@ func (p *CandidatePipeline) PrepareOpenAIGatewayDispatchAccounts(ctx context.Con
 				}
 			}
 		}
+		// T304（账户亲和同层单向粘性与会话名额设计）：准备管线前半段（热质量
+		// 排序 + 降级尾分区）已把运行态降级账户排到尾部；其后的亲和 claim 二次
+		// 排序与名额前移不得再把降级 owner 提回首部。守卫只在 speed_first、该
+		// owner 确实在降级集合内、且不是「全员降级旁路」时生效：全员降级时
+		// 降级尾分区本身被旁路（保留原候选顺序），亲和仍应在原顺序内生效，
+		// 否则全量降级分组的 owner 会被误抑制、每请求跨账户切换（T304 复审
+		// P1-1）。
+		latencyDegradedOwner := false
+		if claimedAccountID != "" && hotQualityModeFor(input.NormalRouteSpeedFirstConfig) == HotQualityModeSpeedFirst &&
+			!latencyDegradationOrder.BypassedAllDegraded {
+			_, latencyDegradedOwner = latencyDegradedAccountIDs[claimedAccountID]
+		}
+		// C308-2：被回避的 owner 与降级 owner 同权，不得由亲和/名额前移提回同层
+		// 非回避 peer 之前。分区本身也会把 owner 压到回避桶，这里的守卫只负责
+		// 阻止「无条件提首」的 moveAccountToFront 与 ownerEstablished 误判。
+		_, avoidedOwner := avoidedAccountIDs[claimedAccountID]
 		claimedSoftBusy := false
 		if !claimedBusy && claimedAccountID != "" && input.GroupAccess.SchedulingPolicy != nil {
 			for _, account := range readyAccounts {
@@ -738,7 +772,7 @@ func (p *CandidatePipeline) PrepareOpenAIGatewayDispatchAccounts(ctx context.Con
 				break
 			}
 		}
-		if claimedAccountID != "" && claimedAccountID != proposedAccountID && containsClaimed && !claimedBusy {
+		if claimedAccountID != "" && claimedAccountID != proposedAccountID && containsClaimed && !claimedBusy && !latencyDegradedOwner {
 			readyAccounts, err = e.Affinity.OrderAsync(ctx, readyAccounts, input.SessionAffinityKey, dispatchOrderingOptions)
 			if err != nil {
 				readyPreparation.ReleaseClientIPConcurrency()
@@ -747,9 +781,14 @@ func (p *CandidatePipeline) PrepareOpenAIGatewayDispatchAccounts(ctx context.Con
 				}
 				return PreparationResult{}, err
 			}
+			// T304 复审 N1 / C308-2：亲和比较器没有回避/降级/硬忙维度，二次排序
+			// 会跨分区把降级/回避账户提回同层正常账户之前。排序后统一重做层内
+			// 尾部分区（三类不良标记同权、硬忙最后；桶内保持亲和排序的相对顺序）。
+			readyAccounts = partitionDispatchCandidatesByTier(readyAccounts, input.ModelPriority, partitionDegradedAccountIDs, avoidedAccountIDs)
 			_ = accountsBeforeSessionAffinityClaim
 		}
 		readyPreparation.SessionAffinityOwnerAccountID = claimedAccountID
+		readyPreparation.SessionAffinityOwnerEstablished = claimedAccountID != "" && ownerEstablished
 		readyPreparation.SessionAffinityOwnerBusy = claimedBusy
 		readyPreparation.SessionAffinityOwnerSoftBusy = claimedSoftBusy
 		if input.SessionAffinityKey != "" && proposedAccountID != "" {
@@ -764,25 +803,31 @@ func (p *CandidatePipeline) PrepareOpenAIGatewayDispatchAccounts(ctx context.Con
 			}
 			applied := len(readyAccounts) > 0 && readyAccounts[0].ID == claimedAccountID
 			input.AuditCapture.AddGatewayMetadata("session_affinity_claim", map[string]any{
-				"proposedAccountId": proposedAccountID,
-				"claimedAccountId":  claimedAccountID,
-				"winnerAvailable":   winnerAvailable,
-				"applied":           applied,
-				"claimedBusy":       claimedBusy,
-				"claimedSoftBusy":   claimedSoftBusy,
+				"proposedAccountId":    proposedAccountID,
+				"claimedAccountId":     claimedAccountID,
+				"winnerAvailable":      winnerAvailable,
+				"applied":              applied,
+				"claimedBusy":          claimedBusy,
+				"claimedSoftBusy":      claimedSoftBusy,
+				"latencyDegradedOwner": latencyDegradedOwner,
+				"avoidedOwner":         avoidedOwner,
 			})
 		}
 		// 会话名额（P1）：owner 名额满时先等待，再回退到同层/其他层空闲名额。
 		// preferred 提到候选首位：活跃会话优先原账户，新会话按名额分布。
-		slotPlan, preferredIndex, waitRemainingMs, slotPlanned := p.planSessionAffinitySlot(ctx, input, claimedAccountID, ownerEstablished, readyAccounts)
+		slotPlan, preferredIndex, waitRemainingMs, slotPlanned := p.planSessionAffinitySlot(ctx, input, claimedAccountID, ownerEstablished && !claimedBusy && !latencyDegradedOwner && !avoidedOwner, latencyDegradedAccountIDs, avoidedAccountIDs, readyAccounts)
 		// 名额首选前移的独立守卫：claim 重排走 OrderAsync（其比较器已对
 		// softBusy 降位），而 moveAccountToFront 是无条件提首，所以这里必须
-		// 同时挡硬忙和软阈值让位 owner。硬忙会先撞满 owner；软忙会让软阈值
-		// 让位失效、soft_threshold 重绑无从触发。名额回退到其他账户
-		// （preferred != owner）仍可前移。
-		if preferredIndex > 0 && !((claimedBusy || claimedSoftBusy) && slotPlan.PreferredAccountID == claimedAccountID) {
+		// 同时挡硬忙、软阈值让位 owner 与运行态降级/回避 owner。硬忙会先撞满
+		// owner；软忙会让软阈值让位失效、soft_threshold 重绑无从触发；降级/
+		// 回避 owner 会被提回同层正常 peer 之前、使尾部分区失效（T304/C308-2）。
+		// 名额回退到其他账户（preferred != owner）仍可前移。
+		if preferredIndex > 0 && !((claimedBusy || claimedSoftBusy || latencyDegradedOwner || avoidedOwner) && slotPlan.PreferredAccountID == claimedAccountID) {
 			readyAccounts = moveAccountToFront(readyAccounts, preferredIndex)
 		}
+		// 前移后重做统一层内分区：名额首选是软分配，不得把回避/降级账户提回
+		// 同层正常账户之前（C308-2）。
+		readyAccounts = partitionDispatchCandidatesByTier(readyAccounts, input.ModelPriority, partitionDegradedAccountIDs, avoidedAccountIDs)
 		if slotPlanned {
 			readyPreparation.SessionAffinityWaitPlanned = true
 			readyPreparation.SessionAffinityWaitRemainingMs = waitRemainingMs
@@ -864,6 +909,8 @@ type quotaCapacityInput struct {
 	accounts                     []AccountCandidate
 	dispatchOrderingOptions      AffinityOrderingOptions
 	latencyDegradedAccountIDs    map[string]struct{}
+	partitionDegradedAccountIDs  map[string]struct{}
+	avoidedAccountIDs            map[string]struct{}
 	hotQualityMode               string
 	eligibleFirstPrimaryDispatch bool
 	// prepareStartedAtMs 是准备窗口起点（终态出口决策事件的 durationMs 基准，
@@ -904,6 +951,93 @@ func isAccountProbeTrafficSource(trafficSource string) bool {
 	return trafficSource == "probe" || trafficSource == "health_check"
 }
 
+// partitionDispatchCandidatesByTier 在调度层内执行统一尾部分区（C308-2）：
+// 层内顺序为「无不良标记 → 单一不良标记（回避或降级）→ 双重不良标记 →
+// 硬忙」。硬忙始终位于同层最后；回避（代理健康/ClientIP/客户端来源三类并集）
+// 与运行态降级同权，按标记数量分桶，桶内保持传入相对顺序（热质量/亲和/名额
+// 排序只在桶内生效）。层序沿用候选首次出现顺序，不跨层提拔或合并。
+//
+// 只有存在降级或回避标记时才重排；两个集合都为空时原样返回，避免无标记的
+// 常规请求为分区付出分配成本。降级集合的「全员降级旁路」由调用方先行清空，
+// 回避集合里已旁路的来源也由调用方排除。
+func partitionDispatchCandidatesByTier(
+	candidates []AccountCandidate,
+	modelPriority *gatewayrouting.GatewayAccountModelPriority,
+	degradedIDs map[string]struct{},
+	avoidedIDs map[string]struct{},
+) []AccountCandidate {
+	if len(candidates) < 2 || (len(degradedIDs) == 0 && len(avoidedIDs) == 0) {
+		return candidates
+	}
+	tierOrder := make([]DispatchPriorityTier, 0, len(candidates))
+	groups := make(map[DispatchPriorityTier][]AccountCandidate, len(candidates))
+	for _, account := range candidates {
+		tier := dispatchPriorityTierOf(account, modelPriority)
+		if _, seen := groups[tier]; !seen {
+			tierOrder = append(tierOrder, tier)
+		}
+		groups[tier] = append(groups[tier], account)
+	}
+	ordered := make([]AccountCandidate, 0, len(candidates))
+	buckets := make([][]AccountCandidate, 4)
+	for _, tier := range tierOrder {
+		for index := range buckets {
+			buckets[index] = buckets[index][:0]
+		}
+		for _, account := range groups[tier] {
+			bucket := candidateTailBucket(account, degradedIDs, avoidedIDs)
+			buckets[bucket] = append(buckets[bucket], account)
+		}
+		for index := range buckets {
+			ordered = append(ordered, buckets[index]...)
+		}
+	}
+	return ordered
+}
+
+// candidateTailBucket 返回层内分区桶位：0 正常、1 单一不良标记、2 双重不良
+// 标记、3 硬忙。回避与降级同为不良标记，不设域间优先级。
+func candidateTailBucket(account AccountCandidate, degradedIDs, avoidedIDs map[string]struct{}) int {
+	current := 0
+	if account.CurrentConcurrency != nil {
+		current = *account.CurrentConcurrency
+	}
+	if current >= accountHardConcurrencyLimit(account) {
+		return 3
+	}
+	bucket := 0
+	if _, avoided := avoidedIDs[account.ID]; avoided {
+		bucket++
+	}
+	if _, degraded := degradedIDs[account.ID]; degraded {
+		bucket++
+	}
+	return bucket
+}
+
+// mergedAvoidedAccountIDs 合并三类回避来源的账户集；已「全员回避」旁路的
+// 来源不参与合并——该来源当轮不重排，不应以全员标记压制其他来源的回避信号。
+func mergedAvoidedAccountIDs(proxyHealthIDs []string, proxyHealthBypassed bool, clientIPIDs []string, clientIPBypassed bool, clientSourceIDs []string, clientSourceBypassed bool) map[string]struct{} {
+	merged := make(map[string]struct{})
+	appendIDs := func(ids []string, bypassed bool) {
+		if bypassed {
+			return
+		}
+		for _, id := range ids {
+			if id != "" {
+				merged[id] = struct{}{}
+			}
+		}
+	}
+	appendIDs(proxyHealthIDs, proxyHealthBypassed)
+	appendIDs(clientIPIDs, clientIPBypassed)
+	appendIDs(clientSourceIDs, clientSourceBypassed)
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
 // prepareQuotaAndCapacityReadyAccounts mirrors
 // prepareQuotaAndCapacityReadyAccounts（窗口级授权配额批查已随授权额度退役
 // 移除；候选直通容量排序）.
@@ -935,22 +1069,11 @@ func (p *CandidatePipeline) prepareQuotaAndCapacityReadyAccounts(ctx context.Con
 		return PreparationResult{Outcome: PreparationOutcomeCompleted}, nil
 	}
 
-	// latencyDegradedTailPartition 与原闭包内 speed_first 降级臂同语义：
-	// 降级账户整体后置（层间分段先于层内比较），闭包与热质量排序共用。
-	latencyDegradedTailPartition := func(candidates []AccountCandidate) []AccountCandidate {
-		if input.hotQualityMode != HotQualityModeSpeedFirst || len(input.latencyDegradedAccountIDs) == 0 {
-			return candidates
-		}
-		healthy := make([]AccountCandidate, 0, len(candidates))
-		degraded := make([]AccountCandidate, 0, len(candidates))
-		for _, account := range candidates {
-			if _, isDegraded := input.latencyDegradedAccountIDs[account.ID]; isDegraded {
-				degraded = append(degraded, account)
-			} else {
-				healthy = append(healthy, account)
-			}
-		}
-		return append(append([]AccountCandidate{}, healthy...), degraded...)
+	// tierTailPartition 是热质量排序后的统一层内尾部分区（C308-2）：回避、
+	// 降级、硬忙共用同一分区语义。降级集合已按「全员降级旁路」过滤；两个
+	// 集合都为空时原样返回（无标记常规请求零额外分配）。
+	tierTailPartition := func(candidates []AccountCandidate) []AccountCandidate {
+		return partitionDispatchCandidatesByTier(candidates, req.ModelPriority, input.partitionDegradedAccountIDs, input.avoidedAccountIDs)
 	}
 	applyHotQualityOrder := func() error {
 		// 非对话调度域豁免文本调度优化机制（对话与非对话媒体调度分离设计
@@ -987,13 +1110,16 @@ func (p *CandidatePipeline) prepareQuotaAndCapacityReadyAccounts(ctx context.Con
 			return err
 		}
 		accounts = hotQualityOrder.Accounts
-		accounts = latencyDegradedTailPartition(accounts)
 		if len(hardBusyAccounts) > 0 {
 			combined := make([]AccountCandidate, 0, len(accounts)+len(hardBusyAccounts))
 			combined = append(combined, accounts...)
 			combined = append(combined, hardBusyAccounts...)
 			accounts = combined
 		}
+		// C308-2：热质量只在层内桶内排序；排序完成后统一执行层内尾部分区
+		//（降级/回避/硬忙）。无标记时原样返回既有顺序（硬忙仍按上面的显式
+		// 追加保持最后）。
+		accounts = tierTailPartition(accounts)
 		hotQualityExplorationReservation = hotQualityOrder.ExplorationReservation
 		settleHotQualityExplorationAfterDispatch = hotQualityOrder.SettleExplorationAfterDispatch
 		// 期二（设计 5.6）：带出该次排序的决策解释，作为最终生效排序事实。

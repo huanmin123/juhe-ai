@@ -723,6 +723,39 @@ func TestChainFailureDispatcherClientSourceAvoidanceRecordsTransportFailure(t *t
 	}
 }
 
+// TestChainFailureDispatcherProxyFailureSkipsSourceAvoidance：代理链路失败
+// 不是账户/服务端来源的 transport 事实，不得记录来源级失败避让（同一分支
+// 同时跳过请求失败健康检查）。
+func TestChainFailureDispatcherProxyFailureSkipsSourceAvoidance(t *testing.T) {
+	sink := &failureDispatchAuditSink{}
+	dispatcher, _, adapter := newAvoidanceDispatcherForTest()
+	input := avoidanceRecordRequestInput(t, sink, "gateway")
+	input.ProxyFailure = gatewaydispatch.ProxyFailureConnect
+	input.AuditAttemptID = "proxy_attempt_1"
+	if _, err := dispatcher.HandleUpstreamRequestError(context.Background(), input); err != nil {
+		t.Fatalf("first proxy failure: %v", err)
+	}
+	input.AuditAttemptID = "proxy_attempt_2"
+	if _, err := dispatcher.HandleUpstreamRequestError(context.Background(), input); err != nil {
+		t.Fatalf("second proxy failure: %v", err)
+	}
+
+	strategy := dispatcher.clientStrategy.ResolveOpenAIGatewayClientStrategy(input.Req, gatewaycodex.ClientStrategyIdentity{
+		SystemAccountID: "sys_1", APIKeyID: "key_1", GroupID: "grp_1",
+		Endpoint: "/v1/chat/completions", ClientIP: "203.0.113.9",
+		ProtocolCode: "openai", ProtocolVersion: "v1",
+	})
+	order, err := adapter.OrderAsync(context.Background(),
+		[]gatewaydispatch.AccountCandidate{{ID: "acc_1"}, {ID: "acc_2"}},
+		gatewaypreauth.ClientStrategyContext{Opaque: strategy}, nil)
+	if err != nil {
+		t.Fatalf("avoidance order: %v", err)
+	}
+	if order.Applied || order.FailureCount != 0 {
+		t.Fatalf("代理链路失败不得记录来源级避让: %+v", order)
+	}
+}
+
 // TestChainFailureDispatcherClientSourceAvoidanceGuards：非 gateway 流量、缺
 // 源身份（无 client-ip）、未装配协作器三种情况都不记录（Node: 缺失 source
 // key 时避让天然关闭）。

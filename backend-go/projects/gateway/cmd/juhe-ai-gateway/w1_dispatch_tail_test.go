@@ -1961,8 +1961,9 @@ func TestW1XGuardTransientStoreFactoryErrorArm(t *testing.T) {
 	}
 }
 
-func TestW1XGroupBindingOrdererRedisCounterErrorArm(t *testing.T) {
-	// redis 驱动 + round-robin + 不可达计数器：排序错误必须透传。
+func TestW1XGroupBindingOrdererRedisCounterFallbackArm(t *testing.T) {
+	// redis 驱动 + round-robin + 不可达计数器：运行性失败降级为无状态轮转
+	// （策略路由设计 §3），链面排序器必须拿到合法顺序而不是错误。
 	selector := gatewayrouting.NewAPIKeyGroupRouteSelector("redis",
 		gatewayrouting.NewRedisRouteStateCounter("redis://127.0.0.1:1"), "redis://127.0.0.1:1")
 	orderer := newChainGroupBindingOrderer(selector)
@@ -1974,8 +1975,12 @@ func TestW1XGroupBindingOrdererRedisCounterErrorArm(t *testing.T) {
 			{ID: "b2", GroupID: "grp-2", Status: "active", GroupEnabled: 1, Weight: 1},
 		},
 	}
-	if _, err := orderer.OrderAPIKeyGroupBindings(context.Background(), apiKey); err == nil {
-		t.Fatal("轮转计数器不可达必须报错")
+	ordered, err := orderer.OrderAPIKeyGroupBindings(context.Background(), apiKey)
+	if err != nil {
+		t.Fatalf("计数器运行性失败必须降级为无状态顺序，got %v", err)
+	}
+	if len(ordered) != 2 || ordered[0].ID == ordered[1].ID {
+		t.Fatalf("降级顺序必须是两条绑定的合法排列，got %+v", ordered)
 	}
 }
 

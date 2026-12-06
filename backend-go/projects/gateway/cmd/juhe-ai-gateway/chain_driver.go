@@ -230,19 +230,12 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 		// adapter 同模式短路返回；不进通用映射/改写链（统一参数规范在归一层
 		// 完成，不透传厂商参数面）。v2 直拼契约（R1/R2）：adapter 出站 opPath
 		// 不含版本段——glm（M3 cogvideo adapter，/api/paas/v4 服务根）、
-		// volcengine（M3 seedance adapter，契约 §9.1，/api/v3 服务根）由账户
-		// base_url 版本根承载，qwen（M3 万相 adapter，契约 §10.1）/api/v1 域
-		// opPath 自带全路径（双根特例 base=origin）——全部经共享 upstreamenvelope.
-		// JoinUpstreamURL 统一直拼，不再有厂商服务根归一分支。
+		// volcengine（M3 seedance adapter，契约 §9.1，/api/v3 服务根）、qwen
+		// （M3 万相 adapter，契约 §10.1，/api/v1 服务根）由账户 base_url 版本
+		// 根承载——全部经共享 upstreamenvelope.JoinUpstreamURL 统一直拼，
+		// 不再有厂商服务根归一分支。
 		if videoPlan, videoErr := d.videoCreateRequest(req, account); videoPlan != nil {
-			var upstreamURL string
-			var urlErr error
-			if chainNormalizeProviderToken(account.VendorCode) == "qwen" {
-				// qwen 全路径 opPath（万相，T221）：base 尾部服务根先剥一次再拼。
-				upstreamURL, urlErr = chainQwenJoinUpstreamURL(account.BaseURL, videoPlan.createRequest.Path)
-			} else {
-				upstreamURL, urlErr = upstreamenvelope.JoinUpstreamURL(account.BaseURL, videoPlan.createRequest.Path)
-			}
+			upstreamURL, urlErr := upstreamenvelope.JoinUpstreamURL(account.BaseURL, videoPlan.createRequest.Path)
 			if urlErr != nil {
 				return nil, urlErr
 			}
@@ -251,8 +244,8 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 			return nil, videoErr
 		}
 		// M3f 长音频任务创建（POST /v1/audio/jobs）：qwen 账户（paraformer，
-		// 契约 §10.2）出站 opPath 自带 /api/v1 全路径（双根特例 base=origin），
-		// 经 upstreamenvelope.JoinUpstreamURL 直拼；volcengine 账户（录音文件识别 2.0，契约
+		// 契约 §10.2）经 upstreamenvelope.JoinUpstreamURL 直拼（服务根 /api/v1
+		// 由账户 base_url 版本根承载）；volcengine 账户（录音文件识别 2.0，契约
 		// §9.2 长转写臂）host
 		// 恒 openspeech 语音服务域且 speech_token 凭据在 URL 层先验（同 TTS
 		// 凭据特例先验形态——缺凭据是确定性配置缺位，400 显式失败）；其余无
@@ -261,8 +254,7 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 		if audioPlan, audioErr := d.audioJobCreateRequest(req, account); audioPlan != nil {
 			switch chainAudioJobAdapterKeyOfProvider(account.VendorCode) {
 			case "qwen":
-				// qwen 全路径 opPath（paraformer，T221）：base 尾部服务根先剥一次再拼。
-				upstreamURL, urlErr := chainQwenJoinUpstreamURL(account.BaseURL, audioPlan.createRequest.Path)
+				upstreamURL, urlErr := upstreamenvelope.JoinUpstreamURL(account.BaseURL, audioPlan.createRequest.Path)
 				if urlErr != nil {
 					return nil, urlErr
 				}
@@ -351,18 +343,25 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 		// BUG-0178 的 responses→chat 路径改写与 accountHasNativeResponsesModes
 		// 守卫随桥删除；协议等价映射（同族改名）不改变请求路径，模型改名由
 		// driver body transform 承载。
-		// 向量协议（《对外协议面对齐 new-api 设计》§4.5）：qwen 走兼容模式
-		// /compatible-mode/v1/embeddings，其余厂商走 openai 直拼 /embeddings。
-		// /v1/embeddings/multimodal 不命中本分支（维持方舟私有透传）。
+		// 向量协议（《对外协议面对齐 new-api 设计》§4.5）：全部厂商同款——
+		// base_url 版本根直拼规范小写 /embeddings（qwen_dashscope 对话/向量
+		// 服务根 /compatible-mode/v1 由账户 base_url 版本根承载）；大小写归一
+		// 与 rerank 对称（协议门对路径大小写不敏感，上游路径可能大小写敏感，
+		// 不能把 /v1/Embeddings 原样带给上游）。/v1/embeddings/multimodal 不
+		// 命中本分支（维持方舟私有透传）。
 		if req.MethodUpper() == http.MethodPost && chainIsEmbeddingsRequestPath(req.PathAndQuery()) {
-			upstreamURL, urlErr := chainEmbeddingsUpstreamURL(account, req)
+			openaiURL, urlErr := gatewayopenai.BuildUpstreamURL(
+				account.BaseURL,
+				chainCanonicalProtocolPathWithQuery(req, "/embeddings"),
+			)
 			if urlErr != nil {
 				return nil, urlErr
 			}
-			return []string{upstreamURL}, nil
+			return []string{openaiURL}, nil
 		}
 		// 重排协议（《对外协议面对齐 new-api 设计》§4.4）：qwen 走 DashScope
-		// text-rerank 服务路径，其余厂商走 openai 直拼 /rerank；在建 URL 前
+		// text-rerank 服务路径（base 直拼无前缀 opPath，服务根 /api/v1 由账户
+		// base_url 版本根承载），其余厂商走 openai 直拼 /rerank；在建 URL 前
 		// 与通用映射/媒体分支隔离，避免请求路径被当成 chat 处理。
 		if req.MethodUpper() == http.MethodPost && gatewayrerank.IsRequestPath(req.PathAndQuery()) {
 			upstreamURL, urlErr := chainRerankUpstreamURL(account, req)
@@ -372,39 +371,21 @@ func (d *chainProviderDriver) BuildGatewayUpstreamURLsForAccount(_ context.Conte
 			return []string{upstreamURL}, nil
 		}
 		pathAndQuery := req.PathAndQuery()
-		// 对话批（通义百炼对话承接）：qwen chat 通用 opPath 恒定拼厂商前缀
-		// /compatible-mode/v1（R6，chainQwenChatPathPrefix，registry preset
-		// qwen_dashscope 同源）后与 base_url 直拼——官方 origin 形态 base +
-		// /compatible-mode/v1/chat/completions。volcengine 不再有专用分支：
-		// ark 的 /api/v3 版本服务根由账户 base_url 版本根承载（v2 契约），
-		// chat/images/embeddings 与其他 openai 族同走 openai 直拼归一。
-		// 仅 chat 路径进 qwen 归一：模型映射与
-		// responses→chat 桥改写后的路径同为 /chat/completions，一并覆盖；
-		// 其余路径（媒体面有专用 adapter 分支承接）维持 openai 归一不变。
-		if chainIsChatCompletionsPathAndQuery(pathAndQuery) {
-			if chainNormalizeProviderToken(account.VendorCode) == "qwen" {
-				upstreamURL, urlErr := chainQwenChatUpstreamURL(account.BaseURL, pathAndQuery)
-				if urlErr != nil {
-					return nil, urlErr
-				}
-				return []string{upstreamURL}, nil
-			}
-		}
-		// 2026-12-01 协议面放宽批：Responses 面承接。qwen 与 chat 同走
-		// 兼容模式前缀 /compatible-mode/v1（官方 /compatible-mode/v1/
-		// responses）；glm 官方与 chat 不同根（origin + /api/v1/responses
-		// 特判，chainGLMResponsesUpstreamURL）；deepseek/ark/minimax openai
-		// 档与 anthropic OpenAI 兼容层的 base 均为版本根（deepseek /v1、
-		// ark /api/v3、minimax /v1），/responses 由下方 openai 直拼归一
-		// 自然承接，无专用分支。
+		// 对话批：qwen chat 与其他 openai 族同款直拼——qwen_dashscope 对话/
+		// 向量服务根 /compatible-mode/v1 由账户 base_url 版本根承载（registry
+		// preset 同源），不再有厂商前缀归一特判。volcengine 同无专用分支：
+		// ark 的 /api/v3 版本服务根由账户 base_url 版本根承载（v2 契约）。
+		// chat/images/embeddings 与其他 openai 族同走 openai 直拼归一：模型
+		// 映射与 responses→chat 桥改写后的路径同为 /chat/completions；其余
+		// 路径（媒体面有专用 adapter 分支承接）维持 openai 归一不变。
+		// 2026-12-01 协议面放宽批：Responses 面承接。qwen Responses 与 chat
+		// 同根（base_url 版本根 /compatible-mode/v1 + /responses），由下方
+		// openai 直拼归一自然承接；glm 官方与 chat 不同根（origin +
+		// /api/v1/responses 特判，chainGLMResponsesUpstreamURL）；deepseek/
+		// ark/minimax openai 档与 anthropic OpenAI 兼容层的 base 均为版本根
+		// （deepseek /v1、ark /api/v3、minimax /v1），无专用分支。
 		if chainIsResponsesPathAndQuery(pathAndQuery) {
 			switch chainNormalizeProviderToken(account.VendorCode) {
-			case "qwen":
-				upstreamURL, urlErr := chainQwenChatUpstreamURL(account.BaseURL, pathAndQuery)
-				if urlErr != nil {
-					return nil, urlErr
-				}
-				return []string{upstreamURL}, nil
 			case "glm":
 				upstreamURL, urlErr := chainGLMResponsesUpstreamURL(account.BaseURL, pathAndQuery)
 				if urlErr != nil {

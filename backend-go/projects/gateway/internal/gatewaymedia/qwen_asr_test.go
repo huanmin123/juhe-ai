@@ -33,7 +33,7 @@ func TestQwenASRAdapterCreateBodyMapping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	if out.Method != http.MethodPost || out.Path != "/api/v1/services/audio/asr/transcription" {
+	if out.Method != http.MethodPost || out.Path != "/services/audio/asr/transcription" {
 		t.Fatalf("出站请求形态错误: %s %s", out.Method, out.Path)
 	}
 	if out.ExtraHeaders["X-DashScope-Async"] != "enable" {
@@ -183,7 +183,7 @@ func TestQwenASRAdapterTaskPlaneDeclarations(t *testing.T) {
 	if adapter.SupportsCancel() {
 		t.Fatal("契约 §10.2 面无取消端点，SupportsCancel 应为 false（本地收敛 cancelled）")
 	}
-	if method, path, _, _ := adapter.BuildPollRequest("task-9"); method != http.MethodGet || path != "/api/v1/tasks/task-9" {
+	if method, path, _, _ := adapter.BuildPollRequest("task-9"); method != http.MethodGet || path != "/tasks/task-9" {
 		t.Fatalf("轮询路径错误: %s %s（应与万相同一 DashScope 任务接口）", method, path)
 	}
 	if got := AudioJobAdapterForProvider("QWEN"); got == nil || got.Provider() != "qwen" {

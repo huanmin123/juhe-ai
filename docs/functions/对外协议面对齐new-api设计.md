@@ -356,7 +356,7 @@
 **向量（已实施 2026-11-20）**：
 
 - 规范面即 OpenAI Embeddings；`input` 支持 string / string[]；`encoding_format`/`dimensions` 透传。`POST /v1/embeddings` 精确路径按 `embeddings_json` 闸门做候选过滤，请求体不进入 chat 模型映射/兼容性改写链。
-- 上游：OpenAI 兼容厂商走 base_url 版本根直拼规范小写 `/embeddings`（入站路径大小写不改变出站路径）；qwen 走 DashScope 兼容模式 `/compatible-mode/v1/embeddings`（base_url 为 origin 的厂商特例）。
+- 上游：OpenAI 兼容厂商走 base_url 版本根直拼规范小写 `/embeddings`（入站路径大小写不改变出站路径）；qwen 向量档 base_url 为 compatible-mode 版本根（`https://dashscope.aliyuncs.com/compatible-mode/v1`），同款直拼 `POST /embeddings`。
 - 大 batch 响应体积随条数×维度增长；`/v1/embeddings` 与 `/v1/embeddings/multimodal` 的 2xx 响应不进入 1 MiB 全量协议校验，按有界透传发送（usage 由尾部捕获消费），避免合法大 batch 被 502 拒绝。
 - 目录：qwen `text-embedding-v4` 的 `supportedAPIProtocols` 由 Gemini 原生 `embed_content` 回正为 `embeddings`；方舟 `doubao-embedding-vision-251215` 仅支持私有 `/api/v3/embeddings/multimodal`（标准 `/api/v3/embeddings` 报 400，实测证据见《火山方舟账号接入》），因此**不进入** `embeddings_json` 规范面，也不扩 ark account 词表。
 - `/v1/embeddings/multimodal`（ark 私有子路径）保持现状，**不算规范面**，不闸门、不归一。

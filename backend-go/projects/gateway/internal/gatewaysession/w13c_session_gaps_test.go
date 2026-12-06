@@ -407,9 +407,6 @@ func TestW13CCompareSoftConcurrencyCandidateArms(t *testing.T) {
 	super.account.SuperPriorityEnabled = true
 	fallback := softConcurrencyCandidate{account: w13cAccount("a4", 1, 0), index: 3, softLimit: 5}
 	fallback.account.FallbackEnabled = true
-	qualityLow := softConcurrencyCandidate{account: w13cAccount("a5", 1, 0), index: 4, softLimit: 5}
-	qualityHigh := softConcurrencyCandidate{account: w13cAccount("a6", 1, 0), index: 5, softLimit: 5}
-	qualityHigh.account.QualityScore = float64Ptr(99)
 	loaded := softConcurrencyCandidate{account: w13cAccount("a7", 1, 4), index: 6, softLimit: 5, currentConcurrency: 4}
 	idle := softConcurrencyCandidate{account: w13cAccount("a8", 1, 0), index: 7, softLimit: 5}
 	hardBusy := softConcurrencyCandidate{account: w13cAccount("a9", 1, 9), index: 8, softLimit: 5, currentConcurrency: 9, hardBusy: true}
@@ -429,9 +426,6 @@ func TestW13CCompareSoftConcurrencyCandidateArms(t *testing.T) {
 	if compareSoftConcurrencyCandidates(loaded, idle, nil) <= 0 {
 		t.Fatal("higher load ratio must rank worse")
 	}
-	if compareSoftConcurrencyCandidates(qualityHigh, qualityLow, nil) >= 0 {
-		t.Fatal("higher quality must rank better")
-	}
 	if compareSoftConcurrencyCandidates(bound, base, nil) >= 0 {
 		t.Fatal("affinity allowed must rank better")
 	}
@@ -442,19 +436,17 @@ func TestW13CCompareSoftConcurrencyCandidateArms(t *testing.T) {
 	if compareSoftConcurrencyCandidates(boundLoaded, idlePeer, nil) >= 0 {
 		t.Fatal("affinity owner must beat a less-loaded same-layer peer")
 	}
-	// 质量带：同带视为相等，跨带才分胜负。
+	// C308-3：质量分不参与会话亲和实时选号——同层其余键持平时按稳定序，
+	// 即使后位账户 QualityScore 更优也不得越过前位账户。
 	qualityBandA := softConcurrencyCandidate{account: w13cAccount("qa", 1, 0), index: 0, softLimit: 5}
-	qualityBandA.account.QualityScore = float64Ptr(1000)
+	qualityBandA.account.QualityScore = float64Ptr(2500)
 	qualityBandB := softConcurrencyCandidate{account: w13cAccount("qb", 1, 0), index: 1, softLimit: 5}
-	qualityBandB.account.QualityScore = float64Ptr(2500)
+	qualityBandB.account.QualityScore = float64Ptr(1000)
 	if compareSoftConcurrencyCandidates(qualityBandA, qualityBandB, nil) >= 0 {
-		t.Fatal("better quality band must rank better")
+		t.Fatal("better quality must not override stable order")
 	}
-	if compareAccountQualityBand(qualityBandA.account, qualityBandA.account) != 0 {
-		t.Fatal("same quality band must compare equal")
-	}
-	if compareAccountQualityBand(qualityBandA.account, qualityBandB.account) >= 0 {
-		t.Fatal("quality band 0 must rank before band 1")
+	if compareSoftConcurrencyCandidates(qualityBandB, qualityBandA, nil) <= 0 {
+		t.Fatal("stable order must decide when non-quality keys tie")
 	}
 	if compareSoftConcurrencyCandidates(fallback, base, nil) <= 0 {
 		t.Fatal("fallback rank must decide")
@@ -508,10 +500,6 @@ func TestW13CSmallHelperArms(t *testing.T) {
 	})
 	if len(ids) != 1 || ids[0] != "a" {
 		t.Fatalf("ids = %v", ids)
-	}
-	// 双缺失质量分：rank 相同。
-	if compareAccountQualityRank(gatewayruntimecache.OpenAIAccountSecret{}, gatewayruntimecache.OpenAIAccountSecret{}) != 0 {
-		t.Fatal("both missing quality must tie")
 	}
 	// 端口层 nil 请求视图。
 	view := gatewayRequestIdentityView{}

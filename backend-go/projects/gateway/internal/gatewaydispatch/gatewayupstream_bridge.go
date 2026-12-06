@@ -71,6 +71,15 @@ type GatewayUpstreamResponse = gatewayupstream.GatewayUpstreamResponse
 
 type DialPhaseTransportError = gatewayupstream.DialPhaseTransportError
 
+type ProxyFailureKind = gatewayupstream.ProxyFailureKind
+
+const (
+	ProxyFailureNone      = gatewayupstream.ProxyFailureNone
+	ProxyFailureConnect   = gatewayupstream.ProxyFailureConnect
+	ProxyFailureHandshake = gatewayupstream.ProxyFailureHandshake
+	ProxyFailureTunnel    = gatewayupstream.ProxyFailureTunnel
+)
+
 type ConcurrencyGovernor = gatewayupstream.ConcurrencyGovernor
 
 type NopConcurrencyGovernor = gatewayupstream.NopConcurrencyGovernor
@@ -150,6 +159,18 @@ func isOpenAIProtocolProfileSecret(protocolCode, protocolVersion string) bool {
 
 func IsDialPhaseStartedTransportError(err error) bool {
 	return gatewayupstream.IsDialPhaseStartedTransportError(err)
+}
+
+func ProxyFailureOf(err error) ProxyFailureKind {
+	return gatewayupstream.ProxyFailureOf(err)
+}
+
+func IsProxyAttributedStartedTransportError(err error) bool {
+	return gatewayupstream.IsProxyAttributedStartedTransportError(err)
+}
+
+func IsProxyConnectStartedTransportError(err error) bool {
+	return gatewayupstream.IsProxyConnectStartedTransportError(err)
 }
 
 // --- 跨包叶子小工具的私有名转发（原 util.go / bodypreparation.go） ---

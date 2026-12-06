@@ -59,7 +59,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 
 	// Same owner: refresh lease.
 	port := &fakeAffinity{}
-	fn := newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "a", false, false, false, true, scope, AuditCapture{})
+	fn := newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "a", true, false, false, false, true, scope, AuditCapture{})
 	if fn == nil {
 		t.Fatal("same-owner confirm must not be nil")
 	}
@@ -70,7 +70,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 
 	// Owner change without capacity rejection / soft busy: metric-only closure
 	// (cross-account switch counted), no rebind.
-	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "b", false, false, false, true, scope, AuditCapture{})
+	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "b", true, false, false, false, true, scope, AuditCapture{})
 	if fn == nil {
 		t.Fatal("cross-account switch must still carry a settlement closure")
 	}
@@ -80,7 +80,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 	}
 	// Owner change with capacity rejection but cross-layer: metric-only closure,
 	// no rebind.
-	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "b", true, false, false, false, scope, AuditCapture{})
+	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "b", true, true, false, false, false, scope, AuditCapture{})
 	if fn == nil {
 		t.Fatal("cross-layer switch must still carry a settlement closure")
 	}
@@ -89,7 +89,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 		t.Fatalf("cross-layer owner change must not rebind: %+v", port.rebinds)
 	}
 	// Owner change with capacity rejection + same layer: rebind (reason capacity).
-	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "b", true, false, false, true, scope, AuditCapture{})
+	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "b", true, true, false, false, true, scope, AuditCapture{})
 	if fn == nil {
 		t.Fatal("same-layer capacity failover must produce a rebind closure")
 	}
@@ -101,7 +101,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 	// Owner soft-busy（普通分组软阈值让位）+ same layer: rebind，reason
 	// = soft_threshold。
 	capture := &rebindMetadataAudit{}
-	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "c", false, true, false, true, scope, AuditCapture{Context: capture})
+	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "c", true, false, true, false, true, scope, AuditCapture{Context: capture})
 	if fn == nil {
 		t.Fatal("same-layer soft-busy failover must produce a rebind closure")
 	}
@@ -116,7 +116,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 	// Slot fallback（准备期名额回退到其他层账户）：允许跨层重绑，reason =
 	// slot_fallback。
 	capture = &rebindMetadataAudit{}
-	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "d", false, false, true, false, scope, AuditCapture{Context: capture})
+	fn = newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "a", "d", true, false, false, true, false, scope, AuditCapture{Context: capture})
 	if fn == nil {
 		t.Fatal("slot fallback must produce a rebind closure")
 	}
@@ -129,7 +129,7 @@ func TestConfirmSessionAffinityRebindFunc(t *testing.T) {
 		t.Fatalf("slot-fallback rebind metadata = %+v", capture.metadata)
 	}
 	// No owner: nil.
-	if fn := newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "", "b", true, false, false, true, scope, AuditCapture{}); fn != nil {
+	if fn := newConfirmSessionAffinityRebindFunc(port, ctx, "aff", "", "b", true, true, false, false, true, scope, AuditCapture{}); fn != nil {
 		t.Fatal("empty owner must be nil")
 	}
 }

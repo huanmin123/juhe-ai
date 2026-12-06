@@ -1,18 +1,21 @@
-// Package upstreambaseurlmigration 实现「上游 Base URL 版本根语义 v2」的存量
-// 数据迁移（供应商与上游协议面重构设计 R2/R3/R6）：
+// Package upstreambaseurlmigration 实现「上游 Base URL 版本根语义 v3」的存量
+// 数据迁移（供应商与上游协议面重构设计 R2/R3；R6 origin 特例经 2026-12-06
+// 用户裁决反转）：
 //
-//	v2 契约：最终上游 URL = TrimRight(base_url, "/") + 操作路径；操作路径不含
-//	版本前缀（qwen 例外为全路径）。因此 Base URL 必须自带版本根
-//	（/v1、/api/v3、/api/plan/v3、/api/coding/v3、/api/paas/v4、/anthropic/v1、
-//	/v1beta、/v1beta/openai），
-//	唯一例外是 qwen_dashscope——其 base_url 语义是 origin（裸根）。
+//	v3 契约：最终上游 URL = TrimRight(base_url, "/") + 无前缀操作路径，因此
+//	Base URL 必须自带版本根（/v1、/api/v3、/api/plan/v3、/api/coding/v3、
+//	/api/paas/v4、/anthropic/v1、/v1beta、/v1beta/openai）。qwen_dashscope
+//	不再有 origin 特例：用户按能力域填服务根版本根——chat/embedding 行
+//	/compatible-mode/v1、video/audio/rerank 行 /api/v1（单源取
+//	contracts.PresetDefaultBaseURLForDomain，未知域回落 preset 级默认）。
 //
 // 本文件承载分类与回填规则的纯函数实现（零 I/O，表驱动可测）：
 //   - 家族判定：连接行按 connection_preset_code；账户凭据按供应商与协议档案
 //     合成 preset 提示（vendor+protocol → registry preset 常量）；
-//   - 逐值分类（幂等）：空值按 registry 默认回填（generic 无默认 → 复核桶）、
-//     裸 origin 补版本根、已合规（保留后缀 / registry 默认 / qwen 裸根）不变、
-//     其余非空值进人工复核桶（不改数据，仅 manifest 记录）。
+//   - 逐值分类（幂等）：空值按能力域感知的 registry 默认回填（generic 无默认
+//     → 复核桶）、裸 origin 保留 scheme+host 只补域根、已合规（保留后缀 /
+//     registry 默认 / qwen 域根）不变、其余非空值进人工复核桶（不改数据，
+//     仅 manifest 记录）。
 package upstreambaseurlmigration
 
 import (
@@ -23,10 +26,10 @@ import (
 )
 
 // RuleVersion 是分类规则版本；manifest 携带，规则语义变化时递增。
-// 2026-12-01 起 2：preset 家族/默认提示覆盖放宽批新增对话档，anthropic 族
-// 裸 origin 按各厂商真实版本根（/anthropic/v1、/apps/anthropic/v1、
-// /api/compatible/v1、/api/anthropic/v1）补根，替代旧的统一 /v1。
-const RuleVersion = 2
+// 2026-12-06 起 3（用户裁决反转 v2 R6 origin 特例）：qwen_dashscope 按
+// 行能力域回填服务根版本根（chat/embedding → /compatible-mode/v1、
+// video/audio/rerank → /api/v1），裸 origin 不再是合规终态。
+const RuleVersion = 3
 
 // Family 是版本根迁移的家族词表（任务契约的五个判定族 + 无规则族）。
 type Family string
@@ -68,14 +71,9 @@ type ChangeReason string
 
 const (
 	ReasonAppendVersionRoot   ChangeReason = "append_version_root" // 裸 origin 补版本根
-	ReasonStripQwenSuffix     ChangeReason = "strip_qwen_suffix"   // 剥离 /compatible-mode/v1 回 origin
 	ReasonNormalizeSlash      ChangeReason = "normalize_trailing_slash"
 	ReasonFillRegistryDefault ChangeReason = "fill_registry_default"
 )
-
-// qwenStripSuffix 是 qwen 旧默认（compatible-mode OpenAI 兼容根）后缀；v2 下
-// 该版本段属于操作路径，base_url 须剥回 DashScope origin。
-const qwenStripSuffix = "/compatible-mode/v1"
 
 // FamilyForPreset 返回连接 preset 的家族。
 func FamilyForPreset(preset string) Family {
@@ -198,20 +196,21 @@ type Classification struct {
 	ReviewReason ReviewReason // 仅 Review；其余为空
 }
 
-// ClassifyBaseURL 按 (preset, 原始值) 分类一条 base_url（幂等：对返回的新值
-// 重跑必然 unchanged）。fillDefault 传 registry 默认（连接行 = contracts.
-// PresetDefaultBaseURL(preset)；账户行同源），空值回填与默认值等值判定使用。
-func ClassifyBaseURL(preset, fillDefault, raw string) Classification {
+// ClassifyBaseURL 按 (preset, domain, 原始值) 分类一条 base_url（幂等：对返
+// 回的新值重跑必然 unchanged）。domain 是 accounts.capability_domain 能力域
+// 六值词表（未知/空值合法，内部回落 preset 级默认）。fillDefault 传能力域感
+// 知的 registry 默认（调用方 = contracts.PresetDefaultBaseURLForDomain(
+// preset, domain)），空值回填与默认值等值判定使用。
+func ClassifyBaseURL(preset, domain, fillDefault, raw string) Classification {
 	family := FamilyForPreset(preset)
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		switch family {
 		case FamilyNone:
 			return Classification{Family: family, Disposition: DispositionReview, ReviewReason: ReviewUnknownPreset}
-		case FamilyQwen:
-			// 契约：qwen 空 → 不变。
-			return Classification{Family: family, Disposition: DispositionUnchanged}
 		default:
+			// v3：qwen 空值与其他族同规——按能力域感知默认回填（R6 origin
+			// 特例已随 2026-12-06 用户裁决反转，origin 不再是合规终态）。
 			if strings.TrimSpace(fillDefault) == "" {
 				return Classification{Family: family, Disposition: DispositionReview, ReviewReason: ReviewNoDefault}
 			}
@@ -236,12 +235,24 @@ func ClassifyBaseURL(preset, fillDefault, raw string) Classification {
 		return unchangedOrNormalize(family, trimmed, normalized)
 	}
 	if family == FamilyQwen {
-		if strings.HasSuffix(lowerNormalized, qwenStripSuffix) {
-			return Classification{Family: family, Disposition: DispositionRewrite,
-				NewValue: normalized[:len(normalized)-len(qwenStripSuffix)], ChangeReason: ReasonStripQwenSuffix}
+		// v3（2026-12-06 用户裁决反转 v2 剥根）：base_url 按行能力域携带服务
+		// 根版本根。裸 origin 保留行内 scheme+host（自建代理 host 不替换）只
+		// 补域根；已正确域根不动；对侧服务根与其他非空路径无法推断意图，一律
+		// 进复核桶。
+		expectedRoot := qwenDomainRootPath(preset, domain)
+		if expectedRoot == "" {
+			// 契约：域与 preset 回落均取不到服务根 → 复核桶。
+			return Classification{Family: family, Disposition: DispositionReview, ReviewReason: ReviewNoDefault}
 		}
 		if isBareOrigin(normalized) {
-			// 裸 origin 就是 qwen 的目标形态。
+			return Classification{Family: family, Disposition: DispositionRewrite,
+				NewValue: normalized + expectedRoot, ChangeReason: ReasonAppendVersionRoot}
+		}
+		parsed, err := url.Parse(normalized)
+		if err != nil {
+			return Classification{Family: family, Disposition: DispositionReview, ReviewReason: ReviewInvalidURL}
+		}
+		if strings.EqualFold(parsed.EscapedPath(), expectedRoot) {
 			return unchangedOrNormalize(family, trimmed, normalized)
 		}
 		return Classification{Family: family, Disposition: DispositionReview, ReviewReason: ReviewNonconforming}
@@ -256,6 +267,22 @@ func ClassifyBaseURL(preset, fillDefault, raw string) Classification {
 			NewValue: normalized + bareOriginRoot(family, preset), ChangeReason: ReasonAppendVersionRoot}
 	}
 	return Classification{Family: family, Disposition: DispositionReview, ReviewReason: ReviewNonconforming}
+}
+
+// qwenDomainRootPath 返回 qwen_dashscope (preset, domain) 的期望服务根路径
+// （单源：取 contracts.PresetDefaultBaseURLForDomain 投影 URL 的路径段，不硬
+// 编码第二份根表；未知/空域由其内部回落 preset 级默认）。取不到返回空串，由
+// 调用方进复核桶。
+func qwenDomainRootPath(preset, domain string) string {
+	target := contracts.PresetDefaultBaseURLForDomain(preset, domain)
+	if strings.TrimSpace(target) == "" {
+		return ""
+	}
+	parsed, err := url.Parse(strings.TrimSpace(target))
+	if err != nil {
+		return ""
+	}
+	return parsed.Path
 }
 
 // unchangedOrNormalize 返回不变分类；仅当原值带尾斜杠时降级为等值规整改写

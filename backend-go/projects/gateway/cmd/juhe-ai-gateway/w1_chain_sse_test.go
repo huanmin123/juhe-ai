@@ -1043,7 +1043,7 @@ func TestW1VCutoverDecisionClosureReturnAndErrorArms(t *testing.T) {
 		loop.streamRetryExcludedAccounts = map[string]struct{}{"acc_9": {}}
 		stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 1}
 		if _, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-			&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig); err != nil {
+			&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle()); err != nil {
 			t.Fatalf("decision err=%v", err)
 		}
 		metadata := capture.byLabel("normal_route_speed_first_slow_observed")
@@ -1058,7 +1058,7 @@ func TestW1VCutoverDecisionClosureReturnAndErrorArms(t *testing.T) {
 		stub.degradedErrAtCall = map[int]error{2: errors.New("w1v: 候选降级评估失败")}
 		stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 1, Degraded: true}
 		if _, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-			&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig); err == nil {
+			&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle()); err == nil {
 			t.Fatal("候选评估错误必须上抛")
 		}
 	})
@@ -1071,7 +1071,7 @@ func TestW1VCutoverDecisionClosureReturnAndErrorArms(t *testing.T) {
 		stub.degradedByAccount = map[string]bool{"acc_1": true}
 		stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 2, Degraded: true}
 		if _, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-			&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig); err == nil {
+			&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle()); err == nil {
 			t.Fatal("预留错误必须上抛")
 		}
 	})

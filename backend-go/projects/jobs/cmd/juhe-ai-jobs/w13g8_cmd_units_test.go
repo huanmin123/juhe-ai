@@ -312,10 +312,14 @@ func TestW13G8HealthHandlerDefaultSlots(t *testing.T) {
 		"proxyLatencyEnabled":   false,
 		"workerEnabled":         true,
 		"ready":                 true,
+		"degraded":              false,
 	} {
 		if payload[key] != want {
 			t.Fatalf("%s 必须为 %v: %v", key, want, payload[key])
 		}
+	}
+	if reasons, ok := payload["degradedReasons"].([]any); !ok || len(reasons) != 0 {
+		t.Fatalf("无降级来源时 degradedReasons 必须为空数组: %v", payload["degradedReasons"])
 	}
 	if _, ok := payload["worker"]; ok {
 		t.Fatalf("workerStatus 默认 nil 时不得输出 worker 快照: %v", payload["worker"])
@@ -325,5 +329,39 @@ func TestW13G8HealthHandlerDefaultSlots(t *testing.T) {
 	handler.ServeHTTP(notFound, httptest.NewRequest(http.MethodPost, "/health", nil))
 	if notFound.Code != http.StatusNotFound {
 		t.Fatalf("POST /health 必须 404: %d", notFound.Code)
+	}
+}
+
+// TestW13G8HealthHandlerDegraded 锁定 C308-5：关键恢复任务 disabled 时
+// degraded=true 且 reasons 可见，但 ready 保持现状（非进程不可服务）。
+func TestW13G8HealthHandlerDegraded(t *testing.T) {
+	runtimeRunning := &atomic.Bool{}
+	runtimeRunning.Store(true)
+	handler := healthHandler(healthDeps{
+		OwnerMode:      ownermode.Mode("owner"),
+		RuntimeRunning: runtimeRunning,
+		WorkerDegraded: func() (bool, []string) {
+			return true, []string{"account-circuit-recovery disabled: 缺 JUHE_AI_REDIS_URL"}
+		},
+	})
+	request := httptest.NewRequest(http.MethodGet, "/health", nil)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("/health 必须 200: %d", response.Code)
+	}
+	var payload map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["degraded"] != true {
+		t.Fatalf("关键任务 disabled 必须输出 degraded=true: %v", payload)
+	}
+	reasons, ok := payload["degradedReasons"].([]any)
+	if !ok || len(reasons) != 1 || reasons[0] != "account-circuit-recovery disabled: 缺 JUHE_AI_REDIS_URL" {
+		t.Fatalf("degradedReasons 必须带原始原因: %v", payload["degradedReasons"])
+	}
+	if payload["ready"] != true {
+		t.Fatalf("降级态不应改变 ready 编排语义: %v", payload)
 	}
 }

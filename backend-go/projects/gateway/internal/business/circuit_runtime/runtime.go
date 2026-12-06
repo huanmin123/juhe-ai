@@ -69,6 +69,11 @@ if not now_ms or now_ms < 0 or not capacity or capacity < 1 or not replay_limit 
   return redis.error_reply('invalid account circuit runtime mutation input')
 end
 
+-- C308-5：活动相位（OPEN/RECOVERING）的 retryAt 必须有界。正常退避最大
+-- 60s（本脚本 open() 阶梯），30min 窗口只覆盖脏数据/时钟漂移，确保 jobs
+-- 恢复任务不可用时旧状态仍能在读路径自愈为 due，由请求热路径取得 canary。
+local max_active_retry_window_ms = 1800000
+
 local function response(status, state)
   return cjson.encode({ status = status, state = state })
 end
@@ -256,6 +261,7 @@ local function normalize_entry(target_scope, entry)
     if not remove_scope(target_scope) then return nil, nil end
     return nil, true
   end
+  local changed = false
   local lease = state['lease']
   if lease and tonumber(lease['leaseUntilMs']) <= now_ms then
     if lease['kind'] == 'confirmation' then
@@ -268,6 +274,22 @@ local function normalize_entry(target_scope, entry)
       state['retryAtMs'] = now_ms
       state['updatedAtMs'] = now_ms
     end
+    changed = true
+  end
+  if state['phase'] == 'OPEN' or state['phase'] == 'RECOVERING' then
+    local retry_at = tonumber(state['retryAtMs'])
+    local anchor = state['phase'] == 'OPEN' and tonumber(state['openedAtMs']) or tonumber(state['updatedAtMs'])
+    if not retry_at or not anchor then
+      state['retryAtMs'] = now_ms
+      state['updatedAtMs'] = now_ms
+      changed = true
+    elseif retry_at > anchor + max_active_retry_window_ms then
+      state['retryAtMs'] = anchor + max_active_retry_window_ms
+      state['updatedAtMs'] = now_ms
+      changed = true
+    end
+  end
+  if changed then
     if not persist_entry(target_scope, entry) then return nil, nil end
   end
   return entry, false

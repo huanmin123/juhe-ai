@@ -33,11 +33,11 @@ func wkRuntimeGate(t *testing.T) (RuntimeCircuitGate, *miniredis.Miniredis, *red
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	result, err := store.BackfillRuntimeIndex(context.Background(), circuitruntime.GatewayAccountCircuitRuntimeIndexBackfillInput{OwnerID: "wk-gate-owner"},
-		wkFixedRevisionReader{page: circuitruntime.GatewayAccountCircuitDispatchRevisionPage{Items: []circuitruntime.GatewayAccountCircuitDispatchRevisionSnapshot{{AccountID: "a1", DispatchRevision: 1}, {AccountID: "a2", DispatchRevision: 1}}}})
+		wkFixedRevisionReader{page: circuitruntime.GatewayAccountCircuitDispatchRevisionPage{Items: []circuitruntime.GatewayAccountCircuitDispatchRevisionSnapshot{{AccountID: "a1", DispatchRevision: 1}, {AccountID: "a2", DispatchRevision: 1}, {AccountID: "a3", DispatchRevision: 1}}}})
 	if err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if result.RevisionCount != 2 {
+	if result.RevisionCount != 3 {
 		t.Fatalf("backfill revision count=%d", result.RevisionCount)
 	}
 	if err := store.CheckReady(context.Background()); err != nil {
@@ -78,6 +78,40 @@ func wkPatchRetryAt(t *testing.T, raw *redis.Client, accountID string, retryAtMS
 		delete(state, "retryAtMs")
 	} else {
 		state["retryAtMs"] = retryAtMS
+	}
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.HSet(ctx, statesKey, wkAccountCircuitScopeKey(t, accountID), string(encoded)).Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wkPatchStateFields 批量改写运行态 state 字段（nil 表示删除）；供
+// openedAtMs / retryAtMs 组合场景注入。
+func wkPatchStateFields(t *testing.T, raw *redis.Client, accountID string, fields map[string]any) {
+	t.Helper()
+	ctx := context.Background()
+	statesKey := "juhe-ai:{wk-gate}:account-circuit:gateway-account-circuit:states"
+	rawState, err := raw.HGet(ctx, statesKey, wkAccountCircuitScopeKey(t, accountID)).Result()
+	if err != nil {
+		t.Fatalf("read state: %v", err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal([]byte(rawState), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	state, ok := envelope["state"].(map[string]any)
+	if !ok {
+		t.Fatal("运行态信封缺少 state 对象")
+	}
+	for field, value := range fields {
+		if value == nil {
+			delete(state, field)
+			continue
+		}
+		state[field] = value
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {
@@ -243,6 +277,116 @@ func TestRuntimeGateClosedCircuitLifecycle(t *testing.T) {
 	}
 	if err := a2Confirm.ReportTransportFailure(ctx, nil); err != nil {
 		t.Fatalf("确认租约下的传输失败结算: %v", err)
+	}
+}
+
+// TestCircuitCompletionTransitionID 锁定 acquire/complete 转换 ID 分离：
+// 复用 acquisition id 会被 Lua replayOrder 当作幂等重放吞掉。
+func TestCircuitCompletionTransitionID(t *testing.T) {
+	if got := circuitCompletionTransitionID("ev-1"); got != "ev-1:complete" {
+		t.Fatalf("completion transition id 漂移: %q", got)
+	}
+	if got := circuitCompletionTransitionID("   "); got != "circuit-complete" {
+		t.Fatalf("空 acquisition id 必须回退稳定后缀: %q", got)
+	}
+}
+
+// TestRuntimeGateOpenDueCanaryRecovery 锁定 C308-5：OPEN 退避到期（含脏数据
+// 被有界窗口自愈）后由真实请求取得 canary 租约，不再无租约直通；jobs 恢复
+// 任务不可用时账户仍能经过 HALF_OPEN → RECOVERING 恢复。
+func TestRuntimeGateOpenDueCanaryRecovery(t *testing.T) {
+	gate, _, raw := wkRuntimeGate(t)
+	ctx := context.Background()
+	nowMS := time.Now().UTC().UnixMilli()
+
+	openCircuit := func(accountID string) {
+		t.Helper()
+		input := wkAccountCircuitInput()
+		input.AccountID = accountID
+		input.FailureEvidenceKey = "ev-" + accountID + "-suspect"
+		_, first, err := gate.Prepare(ctx, *input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := first.ReportTransportFailure(ctx, errors.New("boom")); err != nil {
+			t.Fatal(err)
+		}
+		wkPatchRetryAt(t, raw, accountID, 1000)
+		confirm := wkAccountCircuitInput()
+		confirm.AccountID = accountID
+		confirm.FailureEvidenceKey = "ev-" + accountID + "-confirm"
+		_, confirmation, err := gate.Prepare(ctx, *confirm)
+		if err != nil || confirmation == nil {
+			t.Fatalf("%s 确认探测被拒: %v", accountID, err)
+		}
+		if err := confirmation.ReportTransportFailure(ctx, nil); err != nil {
+			t.Fatal(err)
+		}
+		state, err := gate.Store.GetGatewayAccountCircuit(ctx, circuitruntime.GatewayAccountCircuitGetInput{
+			AccountID: accountID,
+			Scope:     circuitruntime.GatewayAccountCircuitScope{Kind: circuitruntime.GatewayAccountCircuitScopeAccount, AccountRuntimeKey: accountID},
+			Now:       time.Now().UTC(),
+		})
+		if err != nil || state.Phase != circuitruntime.GatewayAccountCircuitPhaseOpen {
+			t.Fatalf("%s 未进入 OPEN: %+v %v", accountID, state, err)
+		}
+	}
+
+	openCircuit("a1")
+	wkPatchRetryAt(t, raw, "a1", 1000)
+	probe := wkAccountCircuitInput()
+	probe.FailureEvidenceKey = "ev-a1-probe"
+	decision, attempt, err := gate.Prepare(ctx, *probe)
+	if err != nil || decision != AccountCircuitDispatchable {
+		t.Fatalf("到期 OPEN 必须取得 canary 探针: %s %v", decision, err)
+	}
+	canary := attempt.(*runtimeCircuitAttempt)
+	if canary.leaseKind != circuitruntime.GatewayAccountCircuitLeaseHalfOpen {
+		t.Fatalf("到期 OPEN 应取得 HALF_OPEN 租约: %q", canary.leaseKind)
+	}
+	again := wkAccountCircuitInput()
+	again.FailureEvidenceKey = "ev-a1-probe-2"
+	if decision, attempt, err := gate.Prepare(ctx, *again); err != nil || decision != AccountCircuitBlocked || attempt != nil {
+		t.Fatalf("canary 租约期间其他请求必须排除: %s %v %v", decision, attempt, err)
+	}
+	if err := attempt.ReportFramingComplete(ctx); err != nil {
+		t.Fatalf("OPEN 起源 canary framing: %v", err)
+	}
+	state, err := gate.Store.GetGatewayAccountCircuit(ctx, circuitruntime.GatewayAccountCircuitGetInput{
+		AccountID: "a1",
+		Scope:     circuitruntime.GatewayAccountCircuitScope{Kind: circuitruntime.GatewayAccountCircuitScopeAccount, AccountRuntimeKey: "a1"},
+		Now:       time.Now().UTC(),
+	})
+	if err != nil || state.Phase != circuitruntime.GatewayAccountCircuitPhaseRecovering {
+		t.Fatalf("OPEN 起源 canary framing 后必须进入 RECOVERING: %+v %v", state, err)
+	}
+
+	// 超远 retryAt（超出 30 分钟有界窗口）必须按 openedAt 截断为 due。
+	openCircuit("a2")
+	wkPatchStateFields(t, raw, "a2", map[string]any{
+		"openedAtMs": nowMS - int64(time.Hour/time.Millisecond),
+		"retryAtMs":  nowMS + int64(time.Hour/time.Millisecond),
+	})
+	ttlProbe := wkAccountCircuitInput()
+	ttlProbe.AccountID = "a2"
+	ttlProbe.FailureEvidenceKey = "ev-a2-ttl"
+	decision, ttlAttempt, err := gate.Prepare(ctx, *ttlProbe)
+	if err != nil || decision != AccountCircuitDispatchable || ttlAttempt == nil {
+		t.Fatalf("超远 retryAt 必须被有界窗口自愈为可探针: %s %v %v", decision, ttlAttempt, err)
+	}
+	if ttlAttempt.(*runtimeCircuitAttempt).leaseKind != circuitruntime.GatewayAccountCircuitLeaseHalfOpen {
+		t.Fatalf("有界窗口自愈后应取得 HALF_OPEN 租约")
+	}
+
+	// retryAt 缺失：读路径 normalize 必须按 now 自愈，而不是 not_due 永久阻断。
+	openCircuit("a3")
+	wkPatchRetryAt(t, raw, "a3", 0)
+	nilProbe := wkAccountCircuitInput()
+	nilProbe.AccountID = "a3"
+	nilProbe.FailureEvidenceKey = "ev-a3-nil"
+	decision, nilAttempt, err := gate.Prepare(ctx, *nilProbe)
+	if err != nil || decision != AccountCircuitDispatchable || nilAttempt == nil {
+		t.Fatalf("缺失 retryAt 的 OPEN 必须自愈为可探针: %s %v %v", decision, nilAttempt, err)
 	}
 }
 

@@ -293,8 +293,8 @@ func resolveCapabilityWriteContext(providerCode, preset string) (string, []strin
 		// 2026-12-01 放宽批：方舟 Anthropic 兼容（官方含 count_tokens）。
 		return capabilityMatrixVolcengine, append([]string{}, AnthropicEndpointModeValues...)
 	case contracts.PresetQwenDashScope:
-		// 2026-12-01 放宽批：QwenEndpointModeValues 含 responses 对（兼容模式
-		// /compatible-mode/v1/responses，出站与 chat 同前缀）。
+		// 2026-12-01 放宽批：QwenEndpointModeValues 含 responses 对（responses
+		// 与 chat 同为兼容模式 /compatible-mode/v1 版本根，出站直拼）。
 		return capabilityMatrixQwen, append([]string{}, QwenEndpointModeValues...)
 	case contracts.PresetQwenAnthropicV1:
 		// 2026-12-01 放宽批：百炼 Anthropic 兼容（/apps/anthropic，无

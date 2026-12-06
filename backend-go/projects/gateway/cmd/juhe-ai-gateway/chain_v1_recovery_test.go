@@ -29,6 +29,7 @@ import (
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
@@ -401,6 +402,224 @@ func TestV1DispatchLoopRPMExhaustedRenders429(t *testing.T) {
 	}
 }
 
+// TestV1DispatchLoopRequestAttemptBudgetRenders503（C308-1，账户内 API Key 故障
+// 隔离设计「64 次真实上游 attempt 安全上限」）：AttemptBudgetExhausted 终态渲染
+// 固定 503 + code=gateway_request_attempt_limit_exhausted、审计
+// gateway_failed + failureScope=upstream、不补 usage；settleDispatchError 对该
+// 错误直接结算返回 true——不进 failed 账户排除集、不触发后备分组切换。
+func TestV1DispatchLoopRequestAttemptBudgetRenders503(t *testing.T) {
+	sink := &recordingFailureSink{}
+	loop := newV1TestLoop(t, sink)
+
+	loop.renderAttemptTerminal(context.Background(), &gatewaydispatch.UpstreamAttemptError{
+		Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+		LastAttempt:            &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "account:request_attempt_limit_exhausted"},
+		AttemptBudgetExhausted: true,
+	})
+	if len(sink.inputs) != 1 {
+		t.Fatalf("inputs=%d", len(sink.inputs))
+	}
+	input := sink.inputs[0]
+	if input.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", input.StatusCode)
+	}
+	if input.ResponsePayload.Error.Message != "请求内上游尝试次数已达安全上限，请稍后重试" ||
+		input.ResponsePayload.Error.Type != "service_unavailable" ||
+		input.ResponsePayload.Error.Code != "gateway_request_attempt_limit_exhausted" {
+		t.Fatalf("payload wrong: %+v", input.ResponsePayload)
+	}
+	if input.Audit.Outcome != gatewaypreauth.AuditOutcomeGatewayFailed ||
+		input.Audit.ErrorCode != "gateway_request_attempt_limit_exhausted" {
+		t.Fatalf("audit wrong: %+v", input.Audit)
+	}
+	if input.FailureScope != "upstream" || input.RecordUsage == nil || *input.RecordUsage {
+		t.Fatalf("failureScope/recordUsage wrong: %+v / %+v", input.FailureScope, input.RecordUsage)
+	}
+	if got := loop.res.Header().Get("Retry-After"); got != "" {
+		t.Fatalf("预算截断不应携带 Retry-After, got %q", got)
+	}
+
+	// settleDispatchError：预算终态直接结算（true），不切后备分组、不进
+	// failed 账户排除集（exhaustedAccounts 保持空）。
+	sink.inputs = nil
+	settled := loop.settleDispatchError(context.Background(), &gatewaydispatch.UpstreamAttemptError{
+		Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+		LastAttempt:            &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "account:request_attempt_limit_exhausted"},
+		AttemptBudgetExhausted: true,
+	})
+	if !settled {
+		t.Fatal("预算终态必须在 settleDispatchError 内直接结算返回 true")
+	}
+	if len(sink.inputs) != 1 || sink.inputs[0].ResponsePayload.Error.Code != "gateway_request_attempt_limit_exhausted" {
+		t.Fatalf("settle 渲染口径不符: %+v", sink.inputs)
+	}
+	if len(loop.exhaustedAccounts) != 0 {
+		t.Fatalf("预算终态不得进入 failed 账户排除集: %v", loop.exhaustedAccounts)
+	}
+
+	// 生产形态的可切后备分组（T302 复审 P2-5）：绑定序含未耗尽后备分组时，
+	// 预算终态仍必须在 settleDispatchError 内直接结算——不得进入后备分组
+	// 候选解析。
+	counting := &countingFallbackCandidates{}
+	loop.c.preauth.Candidates = counting
+	loop.current.APIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{{GroupID: "group_main"}}}
+	loop.current.GroupFallbackAPIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{{GroupID: "group_main"}, {GroupID: "group_backup"}}}
+	sink.inputs = nil
+	settled = loop.settleDispatchError(context.Background(), &gatewaydispatch.UpstreamAttemptError{
+		Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+		LastAttempt:            &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "account:request_attempt_limit_exhausted"},
+		AttemptBudgetExhausted: true,
+	})
+	if !settled {
+		t.Fatal("有可切后备分组时预算终态仍必须直接结算")
+	}
+	if counting.resolveCalls != 0 {
+		t.Fatalf("预算终态不得解析后备分组候选: resolveCalls=%d", counting.resolveCalls)
+	}
+	if len(sink.inputs) != 1 || sink.inputs[0].ResponsePayload.Error.Code != "gateway_request_attempt_limit_exhausted" {
+		t.Fatalf("可切后备场景渲染口径不符: %+v", sink.inputs)
+	}
+}
+
+// TestV1DispatchAttemptTerminalMatrix 锁定请求级终态矩阵（T316）：文本、超级
+// 分组、媒体创建三个请求面 × 预算截断 / 墙钟截断 / 池穷尽三种终态的 HTTP、
+// payload code、审计归因、计费与超级分组聚合行为。判定只走
+// attemptTerminalKindOf、渲染只走 renderAttemptTerminal；预算截断必须跳过
+// 超级分组聚合，不得被改写成 upstream_candidates_exhausted。
+func TestV1DispatchAttemptTerminalMatrix(t *testing.T) {
+	budgetErr := func() error {
+		return &gatewaydispatch.UpstreamAttemptError{
+			Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+			LastAttempt:            &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "account:request_attempt_limit_exhausted"},
+			AttemptBudgetExhausted: true,
+		}
+	}
+	wallErr := func() error {
+		return &gatewaydispatch.GatewayRequestWallBudgetExhaustedError{
+			BudgetKind:      gatewaydispatch.WallBudgetKindWall,
+			WallRemainingMs: 0,
+		}
+	}
+	poolErr := func() error {
+		return &gatewaydispatch.UpstreamAttemptError{
+			Message:          "所有上游账户均失败；最后一次尝试 acc_1 返回 500",
+			LastAttempt:      &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "https://upstream", HasStatus: true, Status: http.StatusInternalServerError},
+			FailedAccountIDs: []string{"acc_1"},
+		}
+	}
+
+	cases := []struct {
+		name                 string
+		surface              string
+		dispatchErr          func() error
+		wantCode             string
+		wantAuditOutcome     string
+		wantRecordUsage      bool
+		wantSuperTargetTrace bool
+	}{
+		{"text/budget", "text", budgetErr, "gateway_request_attempt_limit_exhausted", gatewaypreauth.AuditOutcomeGatewayFailed, false, false},
+		{"text/wall", "text", wallErr, "gateway_request_wall_budget_exhausted", gatewaypreauth.AuditOutcomeGatewayFailed, true, false},
+		{"text/pool", "text", poolErr, "upstream_retryable_error", gatewaypreauth.AuditOutcomeUpstreamFailed, false, false},
+		{"super/budget", "super", budgetErr, "gateway_request_attempt_limit_exhausted", gatewaypreauth.AuditOutcomeGatewayFailed, false, false},
+		{"super/wall", "super", wallErr, "gateway_request_wall_budget_exhausted", gatewaypreauth.AuditOutcomeGatewayFailed, true, false},
+		{"super/pool", "super", poolErr, "upstream_candidates_exhausted", gatewaypreauth.AuditOutcomeUpstreamFailed, false, true},
+		{"media/budget", "media", budgetErr, "gateway_request_attempt_limit_exhausted", gatewaypreauth.AuditOutcomeGatewayFailed, false, false},
+		{"media/wall", "media", wallErr, "gateway_request_wall_budget_exhausted", gatewaypreauth.AuditOutcomeGatewayFailed, true, false},
+		{"media/pool", "media", poolErr, "upstream_retryable_error", gatewaypreauth.AuditOutcomeUpstreamFailed, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sink := &recordingFailureSink{}
+			capture := &recordingMetadataCapture{}
+			loop := newV1TestLoop(t, sink)
+			loop.auditCapture = capture
+			switch tc.surface {
+			case "super":
+				loop.current.APIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{
+					GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{{GroupID: "group_main", GroupKind: "super"}},
+				}
+			case "media":
+				loop.current.RequestLane = "image"
+			}
+
+			if settled := loop.settleDispatchError(context.Background(), tc.dispatchErr()); !settled {
+				t.Fatal("终态必须在 settleDispatchError 内结算返回 true")
+			}
+			if len(sink.inputs) != 1 {
+				t.Fatalf("inputs=%d, want 1", len(sink.inputs))
+			}
+			input := sink.inputs[0]
+			if input.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("status=%d, want 503", input.StatusCode)
+			}
+			if input.ResponsePayload.Error.Code != tc.wantCode {
+				t.Fatalf("payload code=%q, want %q（payload=%+v）", input.ResponsePayload.Error.Code, tc.wantCode, input.ResponsePayload)
+			}
+			if input.Audit.ErrorCode != tc.wantCode {
+				t.Fatalf("audit errorCode=%q, want %q", input.Audit.ErrorCode, tc.wantCode)
+			}
+			if input.Audit.Outcome != tc.wantAuditOutcome {
+				t.Fatalf("audit outcome=%q, want %q", input.Audit.Outcome, tc.wantAuditOutcome)
+			}
+			if input.FailureScope != "upstream" {
+				t.Fatalf("failureScope=%q, want upstream", input.FailureScope)
+			}
+			// RecordUsage 缺省（nil）与 response sink 同义为 true；墙钟交接
+			// 失败契约不显式置位，预算/池穷尽显式 false。
+			recordUsage := input.RecordUsage == nil || *input.RecordUsage
+			if recordUsage != tc.wantRecordUsage {
+				t.Fatalf("recordUsage=%v (nil=%v), want %v", recordUsage, input.RecordUsage == nil, tc.wantRecordUsage)
+			}
+			if got := loop.res.Header().Get("Retry-After"); got != "" {
+				t.Fatalf("Retry-After=%q, want empty", got)
+			}
+
+			hasSuperTargetTrace := false
+			for _, label := range capture.labels {
+				if label == "super_group_target_outcomes" {
+					hasSuperTargetTrace = true
+					break
+				}
+			}
+			if hasSuperTargetTrace != tc.wantSuperTargetTrace {
+				t.Fatalf("super_group_target_outcomes=%v, want %v（labels=%v）", hasSuperTargetTrace, tc.wantSuperTargetTrace, capture.labels)
+			}
+		})
+	}
+}
+
+// TestAttemptTerminalKindOf 锁定唯一判定入口的两态与 nil 语义。
+func TestAttemptTerminalKindOf(t *testing.T) {
+	if got := attemptTerminalKindOf(nil); got != attemptTerminalExhausted {
+		t.Fatalf("nil kind=%v, want exhausted", got)
+	}
+	if got := attemptTerminalKindOf(&gatewaydispatch.UpstreamAttemptError{}); got != attemptTerminalExhausted {
+		t.Fatalf("plain kind=%v, want exhausted", got)
+	}
+	if got := attemptTerminalKindOf(&gatewaydispatch.UpstreamAttemptError{AttemptBudgetExhausted: true}); got != attemptTerminalBudgetExhausted {
+		t.Fatalf("budget kind=%v, want budget_exhausted", got)
+	}
+}
+
+// countingFallbackCandidates 实现 CandidatePipeline：只统计后备分组解析次数，
+// 用于证明预算终态不进入切组路径（T302 复审 P2-5）。
+type countingFallbackCandidates struct {
+	resolveCalls int
+}
+
+func (c *countingFallbackCandidates) FilterCandidates(context.Context, gatewaypreauth.CandidateFilterInput) (gatewaypreauth.CandidateFilterResult, error) {
+	return gatewaypreauth.CandidateFilterResult{}, nil
+}
+
+func (c *countingFallbackCandidates) PrepareDispatchAccounts(context.Context, gatewaypreauth.DispatchPreparationInput) (gatewaypreauth.DispatchPreparationResult, error) {
+	return gatewaypreauth.DispatchPreparationResult{}, nil
+}
+
+func (c *countingFallbackCandidates) ResolveNextGroupFallbackCandidate(context.Context, gatewaypreauth.GroupFallbackCandidateInput) (gatewaypreauth.GroupFallbackCandidate, bool, error) {
+	c.resolveCalls++
+	return gatewaypreauth.GroupFallbackCandidate{GroupID: "group_backup"}, true, nil
+}
+
 func TestV1DispatchLoopExhaustedCopyBranches(t *testing.T) {
 	sink := &recordingFailureSink{}
 	loop := newV1TestLoop(t, sink)
@@ -635,5 +854,66 @@ func TestGatewayChainPreauthRejectLogsNoAcceptedStage(t *testing.T) {
 	}
 	if strings.Contains(logBuffer.String(), "request.accepted") {
 		t.Fatalf("request.accepted logged before the preauth rejection:\n%s", logBuffer.String())
+	}
+}
+
+// TestV1RecoverableAccountIDsForceWaitWhenFallbackUnavailable：多分组 Key 的
+// 后备分组已耗尽（hop limit，切组返回 none）时，引擎导出的可恢复失败账户必须
+// 让链面置强制等待并继续循环，而不是直接终态；无可恢复账户时保持终态。
+// T302 复审 N-1（T317 接线）：容量失败/本地抑制账户导出后该臂才可达。
+func TestV1RecoverableAccountIDsForceWaitWhenFallbackUnavailable(t *testing.T) {
+	setup := func(t *testing.T) (*v1DispatchLoop, *recordingFailureSink) {
+		t.Helper()
+		sink := &recordingFailureSink{}
+		loop := newV1TestLoop(t, sink)
+		loop.current.GroupFallbackAPIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{
+			GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{
+				{GroupID: "group_main"}, {GroupID: "group_backup"},
+			},
+		}
+		loop.serverRetryBudget = gatewaypreauth.NewServerRetryBudget(60_000, gatewaypreauth.SystemClock{})
+		loop.fallbackSwitches = 2
+		return loop, sink
+	}
+	attemptError := func(recoverable []string) *gatewaydispatch.UpstreamAttemptError {
+		return &gatewaydispatch.UpstreamAttemptError{
+			Message:               "所有上游账户容量受限",
+			LastAttempt:           &gatewaydispatch.UpstreamAttempt{AccountID: "acc_1", UpstreamURL: "account:concurrency_limit"},
+			FailedAccountIDs:      []string{"acc_1"},
+			RecoverableAccountIDs: recoverable,
+		}
+	}
+
+	loop, sink := setup(t)
+	if settled := loop.settleDispatchError(context.Background(), attemptError([]string{"acc_1"})); settled {
+		t.Fatal("后备分组不可切且仍有可恢复账户时必须继续循环，不得直接终态")
+	}
+	if !loop.forceRecoverableFailureWait {
+		t.Fatal("可恢复账户存在时必须置 forceRecoverableFailureWait")
+	}
+	if len(sink.inputs) != 0 {
+		t.Fatalf("强制等待路径不得渲染终态: %+v", sink.inputs)
+	}
+	if len(loop.exhaustedAccounts) != 0 {
+		t.Fatalf("可恢复失败账户不得进入耗尽集: %v", loop.exhaustedAccounts)
+	}
+	// T302 复审 P0：强制等待只允许一次；重入后仍无可切分组且再次导出可恢复
+	// 账户时必须走耗尽终态，不能无限空转。
+	if settled := loop.settleDispatchError(context.Background(), attemptError([]string{"acc_1"})); !settled {
+		t.Fatal("强制等待已用过一次后必须终态结算，不得再次重入")
+	}
+	if len(sink.inputs) != 1 {
+		t.Fatalf("第二次无可切分组必须渲染一次耗尽终态: %+v", sink.inputs)
+	}
+
+	loop, sink = setup(t)
+	if settled := loop.settleDispatchError(context.Background(), attemptError(nil)); !settled {
+		t.Fatal("无可恢复账户时必须按既有耗尽契约结算")
+	}
+	if loop.forceRecoverableFailureWait {
+		t.Fatal("无可恢复账户时不得置强制等待")
+	}
+	if len(sink.inputs) != 1 {
+		t.Fatalf("耗尽终态必须渲染一次: %+v", sink.inputs)
 	}
 }

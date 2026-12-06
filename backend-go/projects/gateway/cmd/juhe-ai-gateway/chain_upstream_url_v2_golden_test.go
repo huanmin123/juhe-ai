@@ -20,8 +20,8 @@ import (
 // 最终上游 URL = TrimRight(base_url,"/") + opPath（opPath 以 / 开头、不含
 // 版本前缀），任何链路不再对 base/opPath 补插、剥离或去重版本段（R1/R2/R3）。
 // lane 覆盖：volcengine chat（头号验收用例）、glm chat（旧行为多拼 /v1 的
-// 行为修复）、qwen chat（/compatible-mode/v1 厂商前缀，R6）、qwen 视频
-// （/api/v1 双根特例全路径不变）、deepseek anthropic、gemini 版本根。
+// 行为修复）、qwen chat（/compatible-mode/v1 版本根直拼）、qwen 视频
+// （/api/v1 版本根 + 无前缀 opPath）、deepseek anthropic、gemini 版本根。
 func TestChainUpstreamURLV2Golden(t *testing.T) {
 	driver := newChainProviderDriver()
 	chatRequest := func(t *testing.T, target string) *gatewaypreauth.GatewayRequest {
@@ -62,12 +62,12 @@ func TestChainUpstreamURLV2Golden(t *testing.T) {
 				want:   "https://open.bigmodel.cn/api/paas/v4/chat/completions",
 			},
 			{
-				// R6：qwen chat 通用 opPath 恒拼 /compatible-mode/v1 前缀
-				//（官方 origin 形态 base）。
-				name: "qwen origin + compatible-mode/v1 前缀",
+				// qwen chat 与其他 openai 族同款直拼：对话服务根
+				// /compatible-mode/v1 由 base_url 版本根承载。
+				name: "qwen /compatible-mode/v1 版本根直拼",
 				account: gatewaydispatch.AccountCandidate{
 					ID: "acc_qwen", VendorCode: "qwen", ProtocolCode: "openai",
-					BaseURL: "https://dashscope.aliyuncs.com", APIKey: "ak",
+					BaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1", APIKey: "ak",
 				},
 				target: "/v1/chat/completions",
 				want:   "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
@@ -87,15 +87,14 @@ func TestChainUpstreamURLV2Golden(t *testing.T) {
 	})
 
 	t.Run("media 任务面 opPath 直拼", func(t *testing.T) {
-		// qwen 视频：/api/v1/services 全路径 opPath 不变（双根特例 base=origin），
-		// 与 origin base 直拼。
+		// qwen 视频：opPath 不含版本段，/api/v1 服务根由版本根 base 承载。
 		plan, err := gatewaymedia.VideoAdapterForProvider("qwen").Create(context.Background(), gatewaymedia.VideoCreateInput{
 			Params: gatewaymedia.NormalizedVideoParams{Model: "wan2.2-t2v-plus", Prompt: "p"},
 		})
 		if err != nil {
 			t.Fatalf("qwen adapter create: %v", err)
 		}
-		joined, err := upstreamenvelope.JoinUpstreamURL("https://dashscope.aliyuncs.com", plan.Path)
+		joined, err := upstreamenvelope.JoinUpstreamURL("https://dashscope.aliyuncs.com/api/v1", plan.Path)
 		if err != nil {
 			t.Fatalf("join: %v", err)
 		}

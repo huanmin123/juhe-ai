@@ -452,3 +452,27 @@ func TestV1PostVerdictFallbackSettlement(t *testing.T) {
 		}
 	})
 }
+
+// TestV1ConfirmProtocolSuccessSideEffectsConsumesAffinityHandlesOnce：协议成功
+// 结算每次只消费一次亲和重绑/会话名额句柄；未通过协议校验的响应不得消费。
+// 句柄覆盖 ownerEstablished 门控（gatewaydispatch TestConfirmSessionAffinityRebindFunc、
+// T308 用例），链面只负责单次转发，本用例锁定该转发次数。
+func TestV1ConfirmProtocolSuccessSideEffectsConsumesAffinityHandlesOnce(t *testing.T) {
+	loop := newV1TestLoop(t, &recordingFailureSink{})
+	rebindCalls, slotCalls := 0, 0
+	dispatched := gatewaydispatch.UpstreamDispatchResult{
+		Account:                      gatewaydispatch.AccountCandidate{ID: "acct_1"},
+		ConfirmSessionAffinityRebind: func() { rebindCalls++ },
+		ConfirmSessionAffinitySlot:   func() { slotCalls++ },
+	}
+	loop.confirmProtocolSuccessSideEffects(t.Context(), dispatched,
+		gatewayresponse.UpstreamResponseHandlingResult{ProtocolValidatedSuccess: true})
+	if rebindCalls != 1 || slotCalls != 1 {
+		t.Fatalf("协议成功结算次数 = rebind:%d slot:%d, want 1/1", rebindCalls, slotCalls)
+	}
+	loop.confirmProtocolSuccessSideEffects(t.Context(), dispatched,
+		gatewayresponse.UpstreamResponseHandlingResult{})
+	if rebindCalls != 1 || slotCalls != 1 {
+		t.Fatalf("协议未校验时不得消费句柄: rebind:%d slot:%d", rebindCalls, slotCalls)
+	}
+}

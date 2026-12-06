@@ -30,6 +30,11 @@ const memoryRecoverySuccesses = 3
 // （retryAtMs = now_ms + 3000）。
 const memoryRecoveringRetryDelay = 3 * time.Second
 
+// memoryActiveRetryWindow 对齐 runtime.go Lua max_active_retry_window_ms
+// （C308-5）：OPEN/RECOVERING 的正常退避是秒级，30 分钟窗口只用于把缺失
+// retryAt 或时钟漂移造成的超远 retryAt 自愈为 due，避免活动态永久不可探针。
+const memoryActiveRetryWindow = 30 * time.Minute
+
 type memoryCircuitLease struct {
 	kind  circuitruntime.GatewayAccountCircuitLeaseKind
 	id    string
@@ -44,6 +49,7 @@ type memoryCircuitState struct {
 	dispatchRevision     int64
 	backoffAttempt       int
 	recoverySuccessCount int
+	openedAt             time.Time
 	retryAt              time.Time
 	lease                *memoryCircuitLease
 	halfOpenOrigin       circuitruntime.GatewayAccountCircuitPhase
@@ -63,10 +69,11 @@ func NewMemoryCircuitGate() *MemoryCircuitGate {
 	return &MemoryCircuitGate{states: map[string]*memoryCircuitState{}}
 }
 
-// Prepare mirrors RuntimeCircuitGate.Prepare（circuit_runtime_gate.go:19-77）：
+// Prepare mirrors RuntimeCircuitGate.Prepare（circuit_runtime_gate.go:19-83）：
 // 无记录 = CLOSED；OPEN/SUSPECT 退避期内拦截；SUSPECT 需独立确认资格并 CAS
-// 获取 confirmation 租约；HALF_OPEN/RECOVERING CAS 获取 canary 租约；其余
-// （CLOSED、退避到期的 OPEN）直通且 attempt 无租约。
+// 获取 confirmation 租约；OPEN 到期、HALF_OPEN、RECOVERING CAS 获取 canary
+// 租约（C308-5：OPEN 到期由真实请求推进 HALF_OPEN，jobs 恢复任务不可用时
+// 仍可恢复）；CLOSED 与未到期 OPEN 的诊断穿透直通且 attempt 无租约。
 func (g *MemoryCircuitGate) Prepare(_ context.Context, input AccountCircuitInput) (AccountCircuitDecision, AccountCircuitAttempt, error) {
 	if strings.TrimSpace(input.AccountID) == "" {
 		return "", nil, errors.New("gateway account circuit account id is required")
@@ -79,6 +86,7 @@ func (g *MemoryCircuitGate) Prepare(_ context.Context, input AccountCircuitInput
 		return AccountCircuitDispatchable, &memoryCircuitAttempt{gate: g, accountID: input.AccountID, input: input}, nil
 	}
 	g.normalizeExpiredLease(state, now)
+	g.normalizeActiveRetryWindow(state, now)
 	if state.phase == circuitruntime.GatewayAccountCircuitPhaseOpen || state.phase == circuitruntime.GatewayAccountCircuitPhaseSuspect {
 		if state.retryAt.IsZero() || state.retryAt.After(now) {
 			// 诊断请求穿透退避窗口（镜像 circuit_runtime_gate.go BUG-0262 形态二）。
@@ -107,6 +115,13 @@ func (g *MemoryCircuitGate) Prepare(_ context.Context, input AccountCircuitInput
 		state.transitionID = input.FailureEvidenceKey
 		state.lease = &memoryCircuitLease{kind: circuitruntime.GatewayAccountCircuitLeaseConfirmation, id: leaseID, until: leaseUntil}
 		return AccountCircuitDispatchable, &memoryCircuitAttempt{gate: g, accountID: input.AccountID, input: input, leaseID: leaseID, leaseKind: circuitruntime.GatewayAccountCircuitLeaseConfirmation}, nil
+	case circuitruntime.GatewayAccountCircuitPhaseOpen:
+		// 未到期的 OPEN：生产流量已在上方拦截；这里只有诊断请求能到达，
+		// 保持既有「无租约穿透」（到期后的 canary 由下面 due 路径发放）。
+		if state.retryAt.IsZero() || state.retryAt.After(now) {
+			break
+		}
+		fallthrough
 	case circuitruntime.GatewayAccountCircuitPhaseHalfOpen, circuitruntime.GatewayAccountCircuitPhaseRecovering:
 		// canary 租约互斥（镜像 acquire_canary 的 state_mismatch 分支）。memory
 		// 版保留 RECOVERING 枚举判断以对齐 Redis 相位机。
@@ -128,7 +143,8 @@ func (g *MemoryCircuitGate) Prepare(_ context.Context, input AccountCircuitInput
 		state.lease = &memoryCircuitLease{kind: leaseKind, id: leaseID, until: leaseUntil}
 		return AccountCircuitDispatchable, &memoryCircuitAttempt{gate: g, accountID: input.AccountID, input: input, leaseID: leaseID, leaseKind: leaseKind}, nil
 	}
-	// CLOSED 与退避到期的 OPEN：直通且不带租约（对齐 circuit_runtime_gate.go:76）。
+	// CLOSED 与未到期 OPEN 的诊断穿透：直通且不带租约（对齐 Redis 版对
+	// OPEN 到期才发放 canary 的语义）。
 	return AccountCircuitDispatchable, &memoryCircuitAttempt{gate: g, accountID: input.AccountID, input: input}, nil
 }
 
@@ -153,9 +169,29 @@ func (g *MemoryCircuitGate) normalizeExpiredLease(state *memoryCircuitState, now
 	state.retryAt = now
 }
 
+// normalizeActiveRetryWindow 对齐 runtime.go Lua normalize_entry 的 C308-5
+// 有界窗口：OPEN 以 openedAt 为锚，RECOVERING 以 now 为锚；缺失 retryAt 或
+// 超出窗口时自愈为立即可探针。调用方必须持有 g.mu。
+func (g *MemoryCircuitGate) normalizeActiveRetryWindow(state *memoryCircuitState, now time.Time) {
+	switch state.phase {
+	case circuitruntime.GatewayAccountCircuitPhaseOpen:
+		if state.retryAt.IsZero() || state.openedAt.IsZero() {
+			state.retryAt = now
+			return
+		}
+		if limit := state.openedAt.Add(memoryActiveRetryWindow); state.retryAt.After(limit) {
+			state.retryAt = limit
+		}
+	case circuitruntime.GatewayAccountCircuitPhaseRecovering:
+		if state.retryAt.IsZero() || state.retryAt.After(now.Add(memoryActiveRetryWindow)) {
+			state.retryAt = now.Add(memoryRecoveringRetryDelay)
+		}
+	}
+}
+
 // withState 在锁内对账户状态执行一次结算迁移；CLOSED 结果直接删除记录
 // （无记录 = CLOSED）。state 缺失时按 CLOSED 初值进入迁移，迁移前后做与
-// Redis 读路径一致的租约过期规范化。
+// Redis 读路径一致的租约过期与活动退避窗口规范化。
 func (g *MemoryCircuitGate) withState(accountID string, mutate func(state *memoryCircuitState, now time.Time)) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -167,6 +203,7 @@ func (g *MemoryCircuitGate) withState(accountID string, mutate func(state *memor
 		g.normalizeExpiredLease(state, now)
 	}
 	mutate(state, now)
+	g.normalizeActiveRetryWindow(state, now)
 	if state.phase == circuitruntime.GatewayAccountCircuitPhaseClosed {
 		delete(g.states, accountID)
 		return
@@ -191,6 +228,7 @@ func openCircuit(state *memoryCircuitState, now time.Time, reason, transitionID 
 	state.phase = circuitruntime.GatewayAccountCircuitPhaseOpen
 	state.transitionID = transitionID
 	state.recoverySuccessCount = 0
+	state.openedAt = now
 	state.retryAt = now.Add(delay)
 	state.failureReason = reason
 	state.lease = nil
@@ -225,7 +263,7 @@ func (a *memoryCircuitAttempt) ReportFramingComplete(_ context.Context) error {
 	}
 	a.settled = true
 	if a.leaseID == "" {
-		// 无租约（closed 直通或退避到期的 OPEN）：中性 no-op。
+		// 无租约（CLOSED 或未到期 OPEN 的诊断穿透）：中性 no-op。
 		return nil
 	}
 	a.gate.withState(a.accountID, func(state *memoryCircuitState, now time.Time) {

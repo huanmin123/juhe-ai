@@ -68,7 +68,9 @@ func (f *fullchainFixture) fullchainCreateQwenASRAccount(name, upstreamKey, grou
 		"name":             name,
 		"protocolFamily":   "openai",
 		"capabilityDomain": "audio",
-		"baseUrl":          f.mock.server.URL,
+		// qwen 视频/音频档服务根 /api/v1 由账户 base_url 版本根承载（出站
+		// 直拼无前缀 opPath，命中 mock 以 DashScope 全路径注册的场景）。
+		"baseUrl":          f.mock.server.URL + "/api/v1",
 		"credentials":      map[string]any{"api_key": upstreamKey},
 		"supportedModels":  acceptanceExactModels("paraformer-v2"),
 		"healthCheckModel": "paraformer-v2",

@@ -98,6 +98,13 @@ func seedRealtimeSupportedModel(t *testing.T, db *sql.DB, accountID, id, model, 
 // 返回链、API Key 明文、spool 目录与 token 服务。
 func realtimeBridgeCompose(t *testing.T, fixture *chainFixture, withRedis bool) (*gatewayChain, string, string, *realtimetoken.Service) {
 	t.Helper()
+	return realtimeBridgeComposeWithDeps(t, fixture, withRedis, nil)
+}
+
+// realtimeBridgeComposeWithDeps 在 realtimeBridgeCompose 基础上允许测试覆盖
+// 链装配依赖（如 RequestRealAttemptLimit）。
+func realtimeBridgeComposeWithDeps(t *testing.T, fixture *chainFixture, withRedis bool, mutate func(*chainRuntimeDeps)) (*gatewayChain, string, string, *realtimetoken.Service) {
+	t.Helper()
 	seedRealtimeCatalogRow(t, fixture.db)
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
@@ -108,6 +115,9 @@ func realtimeBridgeCompose(t *testing.T, fixture *chainFixture, withRedis bool) 
 	}
 	chain, spoolDir, shutdown := composeChainWithSpool(t, fixture, func(deps *chainRuntimeDeps) {
 		deps.RealtimeTokens = tokens
+		if mutate != nil {
+			mutate(deps)
+		}
 	})
 	t.Cleanup(shutdown)
 	return chain, fixture.apiKeySecret, spoolDir, tokens
@@ -321,6 +331,53 @@ func TestChainRealtimeRejectUpgradeSwitchesAccount(t *testing.T) {
 	okRequests := realtimeUpstreamRequests(mockOK)
 	if len(okRequests) != 1 || okRequests[0].AuthHeader != "Bearer sk-realtime-ok" {
 		t.Fatalf("承接账户请求数/认证头错误: %+v", okRequests)
+	}
+}
+
+// TestChainRealtimeDialBudgetSharesRequestAttemptLimit（T318）：realtime 候选
+// 拨号循环与 /v1 主链共享同一请求级真实出站预算口径——每次真实拨号
+// （握手成功/失败）消耗 1 次，预算截断是整请求终态，按固定 503
+// gateway_request_attempt_limit_exhausted 渲染，不再继续后续候选。
+func TestChainRealtimeDialBudgetSharesRequestAttemptLimit(t *testing.T) {
+	fixture := newChainFixture(t)
+	rejectInner := platformmock.New()
+	defer rejectInner.Close()
+	rejectMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("X-Mock-Scenario", string(platformmock.ScenarioMediaRealtimeRejectUpgrade))
+		rejectInner.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer rejectMock.Close()
+	// 4 个候选全部升级拒绝；预算收窄为 3，第 4 个候选不得发起真实拨号。
+	ids := []string{"acc_realtime_budget_1", "acc_realtime_budget_2", "acc_realtime_budget_3", "acc_realtime_budget_4"}
+	for index, id := range ids {
+		seedRealtimeAccount(t, fixture, id, rejectMock.URL, "sk-realtime-"+id, index)
+	}
+	chain, apiKey, _, _ := realtimeBridgeComposeWithDeps(t, fixture, true, func(deps *chainRuntimeDeps) {
+		deps.RequestRealAttemptLimit = 3
+	})
+	server := httptest.NewServer(chain)
+	defer server.Close()
+
+	_, response, err := realtimeDial(t, server.URL, "/v1/realtime?model=gpt-realtime", apiKey)
+	if err == nil {
+		t.Fatal("预算耗尽必须拒绝升级")
+	}
+	if response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("预算截断必须返回 503, got %#v", response)
+	}
+	payload := realtimeErrorPayload(t, response)
+	if !strings.Contains(payload, `"code":"gateway_request_attempt_limit_exhausted"`) {
+		t.Fatalf("预算截断固定错误码缺失: %s", payload)
+	}
+	requests := realtimeUpstreamRequests(rejectInner)
+	if len(requests) != 3 {
+		t.Fatalf("真实拨号必须截断在预算 3 次, got %d", len(requests))
+	}
+	for index, request := range requests {
+		wantAuth := "Bearer sk-realtime-" + ids[index]
+		if request.AuthHeader != wantAuth {
+			t.Fatalf("第 %d 次拨号认证头 = %q, want %q（候选需按优先级顺序消耗预算）", index+1, request.AuthHeader, wantAuth)
+		}
 	}
 }
 

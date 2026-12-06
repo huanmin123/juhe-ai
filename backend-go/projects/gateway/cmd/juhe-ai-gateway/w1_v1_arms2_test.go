@@ -225,6 +225,9 @@ func TestW1VOnNormalRouteFirstByteDeadlineGates(t *testing.T) {
 	// 决策错误：释放协调器预留、写审计、继续当前上游。
 	loop, _ = w1vLoopWithDecisions(t, sink, capture, &w1vDecisionsStub{degradedErr: errors.New("降级查询失败")})
 	loop.current.NormalRouteSpeedFirstConfig = w1vSpeedFirstConfig(800, 3)
+	// T301：决策闭包只在 beginSpeedFirstCycle 冻结的轮次内执行；未建立轮次
+	// 的闭包按 stale 回调直接 Continue（不写决策失败审计）。
+	loop.beginSpeedFirstCycle()
 	closure = loop.onNormalRouteFirstByteDeadline(context.Background(), loop.current)
 	if got := closure(gatewaydispatch.FirstByteDeadlineDecisionInput{}, account, deadline, &gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}); got != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("决策错误兜底 = %q", got)
@@ -259,7 +262,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	loop.current.UsageContext.TrafficSource = gatewayTrafficSource
 	loop.c.engine.Locks = &w1vLocksStub{err: errors.New("锁查询失败")}
 	if _, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig); err == nil {
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle()); err == nil {
 		t.Fatal("锁查询失败必须上抛")
 	}
 
@@ -268,7 +271,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	loop.current.UsageContext.TrafficSource = gatewayTrafficSource
 	loop.c.engine.Locks = &w1vLocksStub{state: &gatewaydispatch.AccountLockStateView{BlocksCrossAccount: true}}
 	action, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig)
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil {
 		t.Fatalf("锁拒绝分支不应报错: %v", err)
 	}
@@ -283,7 +286,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	loop, _, stub = newCase(t)
 	stub.degradedErr = errors.New("降级查询失败")
 	if _, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig); err == nil {
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle()); err == nil {
 		t.Fatal("降级查询失败必须上抛")
 	}
 
@@ -291,7 +294,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	loop, _, stub = newCase(t)
 	stub.slowErr = errors.New("慢采样失败")
 	if _, err := loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig); err == nil {
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle()); err == nil {
 		t.Fatal("慢采样失败必须上抛")
 	}
 
@@ -299,7 +302,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	loop, capture, stub = newCase(t)
 	stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 1}
 	action, err = loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig)
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil || action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("未降级: action=%q err=%v", action, err)
 	}
@@ -312,7 +315,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	loop.current.Accounts = []gatewaydispatch.AccountCandidate{{ID: "acc_1"}}
 	stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 1, Degraded: true}
 	action, err = loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig)
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil || action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("无剩余候选: action=%q err=%v", action, err)
 	}
@@ -326,7 +329,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 2, Degraded: true}
 	loop.speedFirstByteRetryCount = 3
 	action, err = loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig)
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil || action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("重试上限: action=%q err=%v", action, err)
 	}
@@ -340,7 +343,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	stub.degradedByAccount = map[string]bool{"acc_1": true}
 	stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 2, Degraded: true}
 	action, err = loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig)
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil || action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("槽不可用: action=%q err=%v", action, err)
 	}
@@ -358,7 +361,7 @@ func TestW1VSpeedFirstDeadlineDecisionArms(t *testing.T) {
 	stub.degradedByAccount = map[string]bool{"acc_1": true}
 	stub.slowResult = &gatewayproxyhealth.LatencySlowResult{SlowCount: 2, Degraded: true}
 	action, err = loop.speedFirstDeadlineDecision(context.Background(), loop.current, account, deadline,
-		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig)
+		&gatewaydispatch.NormalRouteFirstByteAttemptCoordinator{}, stub, scopeOf(loop), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil || action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("attach 失败: action=%q err=%v", action, err)
 	}

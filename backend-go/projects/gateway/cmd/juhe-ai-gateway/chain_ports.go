@@ -1018,7 +1018,10 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 	// 失败健康检查，也不记录来源级失败避让——两者都是文本对话调度维度，探针
 	// 仍只由文本域失败、显式策略和后台探针编排触发。
 	mediaDispatchRequest := gatewayproto.DispatchDomainOfLane(gatewayproto.RequestLane(input.RequestLane)) == gatewayproto.DispatchDomainStatelessMedia
-	if !mediaDispatchRequest {
+	// T320：代理链路失败不是账户/模型可用性证据，也不是服务端来源的
+	// transport 事实；不派发请求失败健康检查，也不记录来源级失败避让。
+	// 同代理账户的请求内跳过由代理记忆独立完成。
+	if !mediaDispatchRequest && !input.ProxyFailure.Attributed() {
 		// failure-dispatch.ts:571: the transport failure is independent evidence
 		// for the fixed-model availability confirmation (before the source
 		// avoidance record; the downstream-closed branch does not dispatch).
@@ -1565,6 +1568,10 @@ type localSessionAffinity struct {
 type localAffinityEntry struct {
 	accountID string
 	scopeKey  string
+	// confirmed 表示该绑定至少经过一次最终成功结算（RememberAsync / 成功
+	// Rebind），与 Redis 驱动的“正 lease 才算 established”对齐；claim 只写
+	// 占位（confirmed=false），不能让从未成功的占位被当成既有会话。
+	confirmed bool
 	// apiKeyFingerprint 是账户内 Key 会话黏性绑定的上游 Key 指纹（64 位小写
 	// hex，最终协议成功写回）；仅同 owner 记住/claim 保留，owner 被替换时清除。
 	apiKeyFingerprint string
@@ -1615,22 +1622,36 @@ func (a *localSessionAffinity) OrderAsync(_ context.Context, accounts []gatewayd
 // ClaimAsync mirrors claimOpenAIAccountForSessionAsync: the remembered
 // account wins; otherwise the proposed account claims the session.
 func (a *localSessionAffinity) ClaimAsync(_ context.Context, sessionAffinityKey, proposedAccountID string, scope gatewaydispatch.AffinityScope) (string, bool) {
+	owner, _, ok := a.claim(sessionAffinityKey, proposedAccountID, scope)
+	return owner, ok
+}
+
+// ClaimWithStateAsync 实现 gatewaydispatch.SessionAffinityClaimStatePort：
+// established 表示 claim 前已有经过成功结算的未过期绑定（与 Redis 驱动
+// “正 lease 才算既有会话”对齐；claim 占位不算）。T308 的账户命中/未命中
+// 指标以该值为唯一采样门；进程内降级驱动补齐后，新会话首次占位不再被采样
+// （此前未实现该端口时 preparation 默认 established=true）。
+func (a *localSessionAffinity) ClaimWithStateAsync(_ context.Context, sessionAffinityKey, proposedAccountID string, scope gatewaydispatch.AffinityScope) (string, bool, bool) {
+	return a.claim(sessionAffinityKey, proposedAccountID, scope)
+}
+
+func (a *localSessionAffinity) claim(sessionAffinityKey, proposedAccountID string, scope gatewaydispatch.AffinityScope) (string, bool, bool) {
 	a.once.Do(func() {
 		slog.Warn("网关链端口显式降级", "port", "gatewaydispatch.SessionAffinityPort", "effect", "会话亲和保持进程内记忆")
 	})
 	if sessionAffinityKey == "" || proposedAccountID == "" {
-		return proposedAccountID, false
+		return proposedAccountID, false, false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if !a.expired(sessionAffinityKey) {
 		if entry, ok := a.keys[sessionAffinityKey]; ok && entry.accountID != "" {
-			return entry.accountID, true
+			return entry.accountID, entry.confirmed, true
 		}
 	}
 	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: proposedAccountID, scopeKey: scope.GroupID}
 	a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
-	return proposedAccountID, true
+	return proposedAccountID, false, true
 }
 
 // RememberAsync mirrors rememberOpenAIAccountForSessionAsync.
@@ -1648,7 +1669,7 @@ func (a *localSessionAffinity) RememberAsync(_ context.Context, sessionAffinityK
 			fingerprint = entry.apiKeyFingerprint
 		}
 	}
-	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: accountID, scopeKey: scope.GroupID, apiKeyFingerprint: fingerprint}
+	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: accountID, scopeKey: scope.GroupID, confirmed: true, apiKeyFingerprint: fingerprint}
 	a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
 }
 
@@ -1667,7 +1688,7 @@ func (a *localSessionAffinity) RebindAsync(_ context.Context, sessionAffinityKey
 			if entry.accountID != expectedOwner {
 				return false
 			}
-			a.keys[sessionAffinityKey] = localAffinityEntry{accountID: newOwner, scopeKey: scope.GroupID}
+			a.keys[sessionAffinityKey] = localAffinityEntry{accountID: newOwner, scopeKey: scope.GroupID, confirmed: true}
 			a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
 			return true
 		}
@@ -1675,7 +1696,7 @@ func (a *localSessionAffinity) RebindAsync(_ context.Context, sessionAffinityKey
 	if expectedOwner != "" {
 		return false
 	}
-	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: newOwner, scopeKey: scope.GroupID}
+	a.keys[sessionAffinityKey] = localAffinityEntry{accountID: newOwner, scopeKey: scope.GroupID, confirmed: true}
 	a.ttls[sessionAffinityKey] = time.Now().Add(localSessionAffinityTTL)
 	return true
 }

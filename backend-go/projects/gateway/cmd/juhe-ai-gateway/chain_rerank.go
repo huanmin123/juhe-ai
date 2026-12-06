@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrerank"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/upstreamenvelope"
 )
 
 // maxRerankResponseBytes 与 gatewayresponse 非流式协议校验窗口（1MiB）对齐：
@@ -20,34 +20,16 @@ const maxRerankResponseBytes = 1 << 20
 
 // qwenRerankUpstreamPath 是百炼 text-rerank 服务路径（官方
 // POST /api/v1/services/rerank/text-rerank/text-rerank，设计 §4.4 置信度已按
-// 官方文档回填）。qwen base_url 语义是 origin（同 qwen chat / api/v1 媒体
-// opPath 的双根特例），服务路径自带 /api/v1 全路径。
-const qwenRerankUpstreamPath = "/api/v1/services/rerank/text-rerank/text-rerank"
+// 官方文档回填）。重排/视频/音频档服务根 /api/v1 由账户 base_url 版本根
+// 承载，opPath 为无前缀路径（与其他厂商 openai 族直拼同款）。
+const qwenRerankUpstreamPath = "/services/rerank/text-rerank/text-rerank"
 
-// chainQwenRerankUpstreamURL 构造 qwen 重排上游 URL：base 为 origin 时直拼
-// 服务全路径；存量/自定义 base 若带 /compatible-mode/v1 或 /api/v1 服务根，
-// 先剥掉再拼，避免出现 .../compatible-mode/v1/api/v1/... 的双根。
-func chainQwenRerankUpstreamURL(baseURL string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
-		return "", gatewaypreauth.NewGatewayRequestValidationError("qwen 账户 base_url 无效: " + baseURL)
-	}
-	basePath := strings.TrimRight(parsed.Path, "/")
-	for _, suffix := range []string{"/compatible-mode/v1", "/api/v1"} {
-		if strings.HasSuffix(basePath, suffix) {
-			basePath = strings.TrimSuffix(basePath, suffix)
-			break
-		}
-	}
-	parsed.Path = basePath + qwenRerankUpstreamPath
-	return parsed.String(), nil
-}
-
-// chainRerankUpstreamURL 返回重排请求的上游 URL：qwen 走 DashScope 专用
-// 服务路径，其余厂商走 openai 直拼（base_url 即版本根 + 规范小写 /rerank）。
+// chainRerankUpstreamURL 返回重排请求的上游 URL：qwen 走 DashScope text-rerank
+// 服务路径（base 直拼 qwenRerankUpstreamPath，与媒体任务面同款）；其余厂商
+// 走 openai 直拼（base_url 即版本根 + 规范小写 /rerank）。
 func chainRerankUpstreamURL(account gatewaydispatch.AccountCandidate, req *gatewaypreauth.GatewayRequest) (string, error) {
 	if chainNormalizeProviderToken(account.VendorCode) == "qwen" {
-		return chainQwenRerankUpstreamURL(account.BaseURL)
+		return upstreamenvelope.JoinUpstreamURL(account.BaseURL, qwenRerankUpstreamPath)
 	}
 	return gatewayopenai.BuildUpstreamURL(
 		account.BaseURL,

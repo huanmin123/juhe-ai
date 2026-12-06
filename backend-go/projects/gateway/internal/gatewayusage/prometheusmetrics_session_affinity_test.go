@@ -15,6 +15,8 @@ func TestSessionAffinityMetrics(t *testing.T) {
 	metrics.recordSessionAffinityRebind("slot_fallback", true)
 	metrics.recordSessionAffinityRebind("bogus", true)
 	metrics.recordSessionAffinityCrossAccountSwitch()
+	metrics.recordSessionAffinityAccountHit()
+	metrics.recordSessionAffinityAccountMiss()
 	metrics.recordSessionAffinityBackSwitchPrevented()
 	metrics.recordSessionAffinityLease(true)
 	metrics.recordSessionAffinityLease(false)
@@ -33,6 +35,8 @@ func TestSessionAffinityMetrics(t *testing.T) {
 		"juhe_ai_gateway_session_affinity_rebind_failed_total{",
 		`reason="other"`,
 		"juhe_ai_gateway_session_affinity_cross_account_switch_total{",
+		"juhe_ai_gateway_session_affinity_account_hit_total{",
+		"juhe_ai_gateway_session_affinity_account_miss_total{",
 		"juhe_ai_gateway_session_affinity_back_switch_prevented_total{",
 		"juhe_ai_gateway_session_affinity_lease_hit_total{",
 		"juhe_ai_gateway_session_affinity_lease_expired_total{",

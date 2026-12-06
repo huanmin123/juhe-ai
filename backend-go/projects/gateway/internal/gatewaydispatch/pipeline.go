@@ -106,6 +106,7 @@ func (p *CandidatePipeline) PrepareDispatchAccounts(ctx context.Context, input g
 		result.DispatchSegments = projectDispatchSegmentsToPreauth(output.DispatchSegments)
 		result.PrecheckHalfOpenEligible = output.PrecheckHalfOpenEligible
 		result.SessionAffinityOwnerAccountID = output.SessionAffinityOwnerAccountID
+		result.SessionAffinityOwnerEstablished = output.SessionAffinityOwnerEstablished
 		result.SessionAffinityOwnerBusy = output.SessionAffinityOwnerBusy
 		result.SessionAffinityOwnerSoftBusy = output.SessionAffinityOwnerSoftBusy
 		result.SessionAffinitySlotFallback = output.SessionAffinitySlotFallback

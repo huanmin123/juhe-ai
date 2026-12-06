@@ -5,8 +5,8 @@ package main
 // 归一（入站剥 /v1 后直拼，不再有 volcengine 专用服务根插根/去重归一——
 // 原 chainVolcengineChatUpstreamURL / chainVolcengineImagesUpstreamURL /
 // chainVolcengineVideoUpstreamURL 与 chainIsEmbeddingsPathAndQuery 随 v2 删
-// 除）；qwen chat 通用 opPath 恒拼 /compatible-mode/v1 厂商前缀（R6）后直拼
-//（base=官方 origin），不再有 strict 插根/去重分支。
+// 除）；qwen chat 同走直拼（对话/向量服务根 /compatible-mode/v1 由账户
+// base_url 版本根承载，无厂商前缀归一特判）。
 // 原 2026-10-17 Agent Plan 显式服务根语义随 v2 收敛：base_url 配置为哪段
 // 版本根，最终 URL 就是那段版本根 + opPath，网关不改写。
 
@@ -101,60 +101,53 @@ func TestChainVolcengineChatUpstreamURL(t *testing.T) {
 }
 
 func TestChainQwenChatUpstreamURL(t *testing.T) {
-	// 动机（v2 + R6 + T220）：qwen chat 通用 opPath 恒拼 chainQwenChatPathPrefix
-	//（/compatible-mode/v1）后与 base_url 直拼；base 路径尾部已带同一服务根时
-	// 先剥一次再恒拼（与 embeddings/rerank 链同构，杜绝出站双根）——连接域
-	// 写面已按全路径模板前缀拒绝带前缀 base，剥根兜底存量行与凭据域形态。
+	// 动机（qwen 服务根直拼统一）：qwen chat 与其他 openai 族同走
+	// gatewayopenai.BuildUpstreamURL 直拼——对话/向量服务根 /compatible-mode/v1
+	// 由账户 base_url 版本根承载，无厂商前缀归一特判；入站 /v1 剥离保留，
+	// 拼接层只做非空与 opPath "/" 前缀校验。
 	cases := []struct {
 		name, base, pathAndQuery, want string
 	}{
 		{
-			name:         "official origin gets compatible-mode prefix",
-			base:         "https://dashscope.aliyuncs.com",
-			pathAndQuery: "/v1/chat/completions",
-			want:         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-		},
-		{
-			name:         "trailing slash trimmed",
-			base:         "https://dashscope.aliyuncs.com/",
-			pathAndQuery: "/chat/completions",
-			want:         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
-		},
-		{
-			name:         "query preserved",
-			base:         "https://dashscope.aliyuncs.com",
-			pathAndQuery: "/v1/chat/completions?beta=true",
-			want:         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions?beta=true",
-		},
-		{
-			// T220 契约钉值：base 尾部带服务根先剥再拼，出站与 origin 形态
-			// 等价（存量行/凭据域形态，出站不再双根）。
-			name:         "prefixed base strips trailing service root once",
+			name:         "compatible-mode version root direct concat",
 			base:         "https://dashscope.aliyuncs.com/compatible-mode/v1",
 			pathAndQuery: "/v1/chat/completions",
 			want:         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
 		},
 		{
-			// 剥根只处理尾部完整服务根：形似前缀（/compatible-mode/v11）不剥。
-			name:         "similar suffix is not stripped",
-			base:         "https://dashscope.aliyuncs.com/compatible-mode/v11",
+			name:         "trailing slash trimmed",
+			base:         "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+			pathAndQuery: "/chat/completions",
+			want:         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+		},
+		{
+			name:         "query preserved",
+			base:         "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			pathAndQuery: "/v1/chat/completions?beta=true",
+			want:         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions?beta=true",
+		},
+		{
+			// Agent Plan 专属端点：用户把 base_url 配成显式版本根
+			// /compatible-mode/plan/v1，直拼不改写（v2：网关不再判定服务根形态）。
+			name:         "agent plan explicit version root kept",
+			base:         "https://dashscope.aliyuncs.com/compatible-mode/plan/v1",
 			pathAndQuery: "/v1/chat/completions",
-			want:         "https://dashscope.aliyuncs.com/compatible-mode/v11/compatible-mode/v1/chat/completions",
+			want:         "https://dashscope.aliyuncs.com/compatible-mode/plan/v1/chat/completions",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := chainQwenChatUpstreamURL(tc.base, tc.pathAndQuery)
+			got, err := gatewayopenai.BuildUpstreamURL(tc.base, tc.pathAndQuery)
 			if err != nil {
-				t.Fatalf("chainQwenChatUpstreamURL: %v", err)
+				t.Fatalf("BuildUpstreamURL(%q, %q) error: %v", tc.base, tc.pathAndQuery, err)
 			}
 			if got != tc.want {
-				t.Fatalf("chainQwenChatUpstreamURL(%q, %q) = %q, want %q", tc.base, tc.pathAndQuery, got, tc.want)
+				t.Fatalf("BuildUpstreamURL(%q, %q) = %q, want %q", tc.base, tc.pathAndQuery, got, tc.want)
 			}
 		})
 	}
-	if _, err := chainQwenChatUpstreamURL("https://[bad", "/v1/chat/completions"); err == nil || !strings.Contains(err.Error(), "base_url 无效") {
-		t.Fatalf("无效 base_url 应报错：%v", err)
+	if _, err := gatewayopenai.BuildUpstreamURL("", "/v1/chat/completions"); err == nil || !strings.Contains(err.Error(), "base_url") {
+		t.Fatalf("空 base_url 应报错：%v", err)
 	}
 }
 
@@ -186,9 +179,9 @@ func TestChainMediaTaskJoinUpstreamURL(t *testing.T) {
 			want: "https://ark.cn-beijing.volces.com/api/plan/v3/contents/generations/tasks",
 		},
 		{
-			name: "qwen dual-root full opPath kept as-is",
-			base: "https://dashscope.aliyuncs.com",
-			path: "/api/v1/services/aigc/video-generation/video-synthesis",
+			name: "qwen api v1 version root + version-less adapter opPath",
+			base: "https://dashscope.aliyuncs.com/api/v1",
+			path: "/services/aigc/video-generation/video-synthesis",
 			want: "https://dashscope.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
 		},
 	}
@@ -243,13 +236,14 @@ func TestChainDriverChatURLForVolcengineQwenAccounts(t *testing.T) {
 		t.Fatalf("volcengine chat url = %#v", urls)
 	}
 
-	// qwen：官方 origin base，chat 请求恒拼 /compatible-mode/v1 前缀（R6）。
+	// qwen：base_url 为对话服务根版本根 /compatible-mode/v1，chat 与其他
+	// openai 族同走直拼归一。
 	qwenAccount := gatewaydispatch.AccountCandidate{
 		ID:              "acc_qwen_chat",
 		VendorCode:      "qwen",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		BaseURL:         "https://dashscope.aliyuncs.com",
+		BaseURL:         "https://dashscope.aliyuncs.com/compatible-mode/v1",
 		APIKey:          "qk-1",
 	}
 	urls, err = driver.BuildGatewayUpstreamURLsForAccount(context.Background(), qwenAccount, newChatRequest(t, "qwen-max"))
@@ -288,10 +282,10 @@ func TestChainDriverChatURLForVolcengineQwenAccounts(t *testing.T) {
 }
 
 // TestChainDriverResponsesURLForQwenGLMAccounts 钉住 2026-12-01 协议面放宽批
-// 的 Responses 出站特判：qwen 与 chat 同走兼容模式前缀（/compatible-mode/v1/
-// responses）；glm 官方与 chat 不同根（origin + /api/v1/responses，自定义
-// 域名账户保留自定义 host）；deepseek/ark 版本根直拼无专用分支（ark 用例在
-// 上方 zero-regression 段覆盖）。
+// 的 Responses 出站承接：qwen Responses 与 chat 同根（base_url 版本根
+// /compatible-mode/v1 + /responses，openai 直拼归一自然承接）；glm 官方与
+// chat 不同根（origin + /api/v1/responses，自定义域名账户保留自定义 host）；
+// deepseek/ark 版本根直拼无专用分支（ark 用例在上方 zero-regression 段覆盖）。
 func TestChainDriverResponsesURLForQwenGLMAccounts(t *testing.T) {
 	driver := newChainProviderDriver()
 	newResponsesRequest := func(t *testing.T) *gatewaypreauth.GatewayRequest {
@@ -308,7 +302,7 @@ func TestChainDriverResponsesURLForQwenGLMAccounts(t *testing.T) {
 		VendorCode:      "qwen",
 		ProtocolCode:    "openai",
 		ProtocolVersion: "v1",
-		BaseURL:         "https://dashscope.aliyuncs.com",
+		BaseURL:         "https://dashscope.aliyuncs.com/compatible-mode/v1",
 		APIKey:          "qk-1",
 	}
 	urls, err := driver.BuildGatewayUpstreamURLsForAccount(context.Background(), qwenAccount, newResponsesRequest(t))

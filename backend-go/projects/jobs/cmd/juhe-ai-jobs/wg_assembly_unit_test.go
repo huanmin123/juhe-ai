@@ -66,6 +66,27 @@ func TestRegisterDisabledJobLogsUnknownRegistry(t *testing.T) {
 	}
 }
 
+// TestWorkerDegradedCriticalJobs 锁定 C308-5：只有关键恢复任务被 disabled 时
+// 才进入 degraded；普通任务缺失仍保持既有 ready/degraded 语义。
+func TestWorkerDegradedCriticalJobs(t *testing.T) {
+	assembly := newWorkerAssembly(workerConfig{}, slog.Default())
+	if degraded, reasons := assembly.degraded(); degraded || len(reasons) != 0 {
+		t.Fatalf("空装配不得降级: %v %v", degraded, reasons)
+	}
+	assembly.registerDisabledJob("usage-stats-aggregation", "非关键任务")
+	if degraded, _ := assembly.degraded(); degraded {
+		t.Fatal("非关键任务 disabled 不得触发降级")
+	}
+	assembly.registerDisabledJob("account-circuit-recovery", "缺 JUHE_AI_REDIS_URL")
+	degraded, reasons := assembly.degraded()
+	if !degraded || len(reasons) != 1 {
+		t.Fatalf("关键恢复任务 disabled 必须降级: %v %v", degraded, reasons)
+	}
+	if reasons[0] != "account-circuit-recovery disabled: 缺 JUHE_AI_REDIS_URL" {
+		t.Fatalf("降级原因必须带任务名与原始 reason: %q", reasons[0])
+	}
+}
+
 // TestRunWiredJobOnceUnknownName 验证未注册任务的显式报错。
 func TestRunWiredJobOnceUnknownName(t *testing.T) {
 	assembly := newWorkerAssembly(workerConfig{}, nil)

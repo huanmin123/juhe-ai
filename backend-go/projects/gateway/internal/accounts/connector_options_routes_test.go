@@ -194,6 +194,39 @@ func TestConnectorOptionsFiveDomainsHaveNoModes(t *testing.T) {
 	}
 }
 
+// TestConnectorOptionsDefaultBaseURLByDomain 锁定 defaultBaseUrl 按能力域投影
+//（2026-12-06 用户裁决废除 qwen_dashscope 的 R6 origin 特例）：chat/embedding
+// 档 = compatible-mode 版本根，video/audio/rerank 档 = api/v1 版本根；非 qwen
+// 连接器各域均同 preset 级值。
+func TestConnectorOptionsDefaultBaseURLByDomain(t *testing.T) {
+	cases := []struct {
+		domain            string
+		qwenBaseURL       string
+		referenceID       string
+		referenceBaseURL  string
+	}{
+		{domain: contracts.DomainChat, qwenBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			referenceID: "gpt.gpt_openai_v1", referenceBaseURL: "https://api.openai.com/v1"},
+		{domain: contracts.DomainVideo, qwenBaseURL: "https://dashscope.aliyuncs.com/api/v1",
+			referenceID: "minimax.minimax_media", referenceBaseURL: "https://api.minimax.chat/v1"},
+	}
+	for _, testCase := range cases {
+		items := decodeConnectorOptionsEnvelope(t, connectorOptionsRequest(t, testCase.domain, connectorOptionsUserAuth))
+		byID := map[string]string{}
+		for _, item := range items {
+			id, _ := item["connectorId"].(string)
+			baseURL, _ := item["defaultBaseUrl"].(string)
+			byID[id] = baseURL
+		}
+		if got := byID["qwen.qwen_dashscope"]; got != testCase.qwenBaseURL {
+			t.Fatalf("domain=%s qwen.qwen_dashscope defaultBaseUrl = %q, want %q", testCase.domain, got, testCase.qwenBaseURL)
+		}
+		if got := byID[testCase.referenceID]; got != testCase.referenceBaseURL {
+			t.Fatalf("domain=%s %s defaultBaseUrl = %q, want %q（非 qwen 同 preset 级值）", testCase.domain, testCase.referenceID, got, testCase.referenceBaseURL)
+		}
+	}
+}
+
 // TestConnectorOptionsResponseStableOrder 去重稳定排序：两次调用响应逐字节
 // 一致，connectorId 无重复。
 func TestConnectorOptionsResponseStableOrder(t *testing.T) {

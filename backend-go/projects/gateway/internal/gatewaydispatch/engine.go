@@ -32,9 +32,14 @@ type EngineConfig struct {
 	// SessionAffinityWaitPollIntervalMs 是 owner 等待的固定轮询间隔（默认
 	// 200ms，配合 1-2s 预算形成 5-10 次探测）；0 = 回落指数退避。
 	SessionAffinityWaitPollIntervalMs int64
-	// AccountApiKeyRequestAttemptSafetyLimit mirrors
-	// gateway.accountApiKeyRequestAttemptSafetyLimit.
-	AccountApiKeyRequestAttemptSafetyLimit int
+	// RequestRealAttemptLimit 是整个请求的真实上游出站 attempt 安全上限
+	//（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」，env
+	// JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT，默认 64）：计数由请求级
+	// attempt tracker 跨账户、跨分组、跨引擎轮次共享，只在真实发送前检查并
+	// 递增；未出站出口（去重拒绝、锁行读失败、RPM 消费拒绝、Key 模型准入
+	// 拒绝、容量占槽失败）不消耗额度。达到上限立即安全截断，不写 Key/账户/
+	// 共享运行态，不再切后备分组。
+	RequestRealAttemptLimit int
 	// AccountCircuitConfirmationFailuresRequired mirrors the optional
 	// runtime override (nil = settings value).
 	AccountCircuitConfirmationFailuresRequired *int64
@@ -68,24 +73,22 @@ type EngineConfig struct {
 
 // DefaultEngineConfig mirrors the Node runtime defaults: the retry budget,
 // initial delay and max delay align with gateway.accountConcurrencyRetry*
-// (config/runtime.ts:766-768). The attempt safety limit mirrors
-// gateway.accountApiKeyRequestAttemptSafetyLimit (runtime.ts:769), whose Node
-// default is globalConcurrencyMax (JUHE_AI_CONCURRENCY_GLOBAL_MAX, default
-// 5_000, range 1..50_000, runtime.ts:410); this constant takes that default
-// and the assembly root must override it with the env-configured globalMax at
-// wiring time (this package ships no assembly, so there is no runtime impact
-// today). KeyModelForegroundQueueWaitMs/PollMs mirror the upstream-dispatch
+// (config/runtime.ts:766-768). RequestRealAttemptLimit 是请求级真实出站安全
+// 上限（2026-12-06 C308-1 起），默认 64、env
+// JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT（1..50000，非法/越界启动失败）；
+// 组合根在装配时以 env 解析值覆盖（缺省 64；本包无装配，不影响运行时）。
+// KeyModelForegroundQueueWaitMs/PollMs mirror the upstream-dispatch
 // local constants (upstream-dispatch.ts:305-306), not config/runtime.ts.
 func DefaultEngineConfig() EngineConfig {
 	return EngineConfig{
-		AccountConcurrencyRetryBudgetMs:        1_200,
-		AccountConcurrencyRetryInitialDelayMs:  120,
-		AccountConcurrencyRetryMaxDelayMs:      480,
-		SessionAffinityOwnerWaitBudgetMs:       2_000,
-		SessionAffinityWaitPollIntervalMs:      200,
-		AccountApiKeyRequestAttemptSafetyLimit: 5_000,
-		KeyModelForegroundQueueWaitMs:          1_200,
-		KeyModelForegroundQueuePollMs:          25,
+		AccountConcurrencyRetryBudgetMs:       1_200,
+		AccountConcurrencyRetryInitialDelayMs: 120,
+		AccountConcurrencyRetryMaxDelayMs:     480,
+		SessionAffinityOwnerWaitBudgetMs:      2_000,
+		SessionAffinityWaitPollIntervalMs:     200,
+		RequestRealAttemptLimit:               64,
+		KeyModelForegroundQueueWaitMs:         1_200,
+		KeyModelForegroundQueuePollMs:         25,
 	}
 }
 

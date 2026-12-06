@@ -904,6 +904,9 @@ func TestW1VClassifyGatewayDispatchExhaustion(t *testing.T) {
 		{"suppressed", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:locally_suppressed"}, "all_accounts_locally_suppressed", nil},
 		{"concurrency", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "concurrency:limit"}, "account_concurrency_exhausted", nil},
 		{"rpm", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "rpm:limit"}, "account_rpm_exhausted", nil},
+		// C308-1：请求级真实上游 attempt 预算截断独立分类（与真实池穷尽、
+		// 墙钟截断可区分）。
+		{"request_attempt_limit", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "account:request_attempt_limit_exhausted"}, "request_attempt_limit_exhausted", nil},
 		{"http_error", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "https://upstream", HasStatus: true, Status: 502}, "upstream_http_error", 502},
 		{"transport", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "https://upstream"}, "upstream_transport_error", nil},
 		{"status_zero", &gatewaydispatch.UpstreamAttempt{UpstreamURL: "https://upstream", HasStatus: true}, "upstream_transport_error", nil},
@@ -1035,7 +1038,7 @@ func TestW1VSpeedFirstRouteEligibleDispatchAccounts(t *testing.T) {
 	stub := &w1vDecisionsStub{}
 	loop.current.Accounts = []gatewaydispatch.AccountCandidate{{ID: "acc_1"}, {ID: "acc_2"}}
 	remaining, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current,
-		map[string]struct{}{"acc_2": {}}, nil, stub, nil)
+		map[string]struct{}{"acc_2": {}}, nil, stub, nil, nil)
 	if err != nil {
 		t.Fatalf("排除集过滤不应报错: %v", err)
 	}
@@ -1047,7 +1050,7 @@ func TestW1VSpeedFirstRouteEligibleDispatchAccounts(t *testing.T) {
 	loop = newV1TestLoop(t, sink)
 	loop.current.Accounts = []gatewaydispatch.AccountCandidate{{ID: "acc_good"}, {ID: ""}}
 	w1vLoopBudgets(t, loop)
-	remaining, err = loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current, nil, nil, stub, nil)
+	remaining, err = loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current, nil, nil, stub, nil, loop.budgets.tracker)
 	if err != nil {
 		t.Fatalf("尝试预算过滤不应报错: %v", err)
 	}
@@ -1061,7 +1064,7 @@ func TestW1VSpeedFirstRouteEligibleDispatchAccounts(t *testing.T) {
 	stub = &w1vDecisionsStub{degradedByAccount: map[string]bool{"acc_2": true}}
 	w1vEnableLatencyScope(loop)
 	scope := loop.speedFirstLatencyScopeOf(loop.current)
-	remaining, err = loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current, nil, scope, stub, nil)
+	remaining, err = loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current, nil, scope, stub, nil, nil)
 	if err != nil {
 		t.Fatalf("降级过滤不应报错: %v", err)
 	}
@@ -1073,7 +1076,7 @@ func TestW1VSpeedFirstRouteEligibleDispatchAccounts(t *testing.T) {
 	loop = newV1TestLoop(t, sink)
 	loop.current.Accounts = []gatewaydispatch.AccountCandidate{{ID: "acc_1"}}
 	stub = &w1vDecisionsStub{degradedErr: errors.New("降级查询失败")}
-	remaining, err = loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current, nil, scope, stub, nil)
+	remaining, err = loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), loop.current, nil, scope, stub, nil, nil)
 	if err == nil || err.Error() != "降级查询失败" {
 		t.Fatalf("err = %v", err)
 	}

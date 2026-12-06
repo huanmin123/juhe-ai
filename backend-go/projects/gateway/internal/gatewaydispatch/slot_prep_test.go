@@ -112,6 +112,247 @@ func TestPrepareDispatchAccountsDoesNotPromoteBusyOwnerViaSlotPlan(t *testing.T)
 	if result.SessionAffinityOwnerAccountID != "a-1" || !result.SessionAffinityOwnerBusy {
 		t.Fatalf("owner settlement = %q busy=%v", result.SessionAffinityOwnerAccountID, result.SessionAffinityOwnerBusy)
 	}
+	if affinity.gotEstablished {
+		t.Fatal("owner 硬忙时名额规划必须免等待（claim-established 传 false）")
+	}
+}
+
+// promoteOwnerAffinity 模拟亲和排序把 claimed owner 提回首部；用于验证准备层
+// 的降级 owner 守卫会跳过这次二次排序（T304）。
+type promoteOwnerAffinity struct {
+	*slotPlanAffinity
+}
+
+func (f *promoteOwnerAffinity) OrderAsync(_ context.Context, accounts []AccountCandidate, _ string, _ AffinityOrderingOptions) ([]AccountCandidate, error) {
+	f.orderCalls++
+	ordered := make([]AccountCandidate, 0, len(accounts))
+	for _, account := range accounts {
+		if account.ID == "a-1" {
+			ordered = append(ordered, account)
+			break
+		}
+	}
+	for _, account := range accounts {
+		if account.ID != "a-1" {
+			ordered = append(ordered, account)
+		}
+	}
+	return ordered, nil
+}
+
+func TestPrepareDispatchAccountsDoesNotPromoteDegradedAffinityOwner(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	engine.Latency = &flagLatencyPort{applied: true, degraded: []string{"a-1"}}
+	affinity := &promoteOwnerAffinity{slotPlanAffinity: &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "a-1"},
+		established:        true,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "a-2"},
+	}}
+	engine.Affinity = affinity
+	audit := &frozenAudit{sink: &fakeAuditSink{}}
+	input := dispatchPreparationInput(t, testAccounts("a-1", "a-2"))
+	input.SessionAffinityKey = "aff-degraded-owner-reorder"
+	input.NormalRouteSpeedFirstConfig = &gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig{}
+	input.AuditCapture = audit
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(result.Accounts) != 2 || result.Accounts[0].ID != "a-2" {
+		t.Fatalf("accounts = %v, degraded owner must stay behind", accountIDs(result.Accounts))
+	}
+	if result.SessionAffinityOwnerAccountID != "a-1" {
+		t.Fatalf("owner = %q, want a-1", result.SessionAffinityOwnerAccountID)
+	}
+	if affinity.orderCalls != 1 {
+		t.Fatalf("order calls = %d, want 1 (initial only; degraded owner reorder skipped)", affinity.orderCalls)
+	}
+	if affinity.gotEstablished {
+		t.Fatal("降级 owner 的名额规划必须按新会话处理（established=false），不得等待降级账户名额")
+	}
+	// owner 始终保留在名额候选：端口以 owner 定位等待对象；降级 owner 的抑制
+	// 由准备层前移守卫负责，不能靠从候选表删除掩盖。
+	if got := candidateIDs(affinity.candidates); len(got) != 2 || got[0] != "a-1" || got[1] != "a-2" {
+		t.Fatalf("candidates = %v, want [a-1 a-2]（降级 owner 必须保留）", got)
+	}
+	claim := auditDetailForLabel(t, audit, "session_affinity_claim")
+	if got, ok := claim["latencyDegradedOwner"].(bool); !ok || !got {
+		t.Fatalf("session_affinity_claim latencyDegradedOwner = %v, want true", claim["latencyDegradedOwner"])
+	}
+}
+
+func auditDetailForLabel(t *testing.T, audit *frozenAudit, label string) map[string]any {
+	t.Helper()
+	for index, current := range audit.metadata {
+		if current != label {
+			continue
+		}
+		if index < len(audit.details) {
+			return audit.details[index]
+		}
+	}
+	t.Fatalf("audit metadata %q not found: %v", label, audit.metadata)
+	return nil
+}
+
+// promoteOnClaimAffinity 首次 OrderAsync 保持候选原序（非 owner 领先），
+// 之后的亲和 claim 重排把 owner 提回首部；用于区分准备层二次排序是否执行。
+type promoteOnClaimAffinity struct {
+	*slotPlanAffinity
+}
+
+func (f *promoteOnClaimAffinity) OrderAsync(_ context.Context, accounts []AccountCandidate, _ string, _ AffinityOrderingOptions) ([]AccountCandidate, error) {
+	f.orderCalls++
+	if f.orderCalls == 1 {
+		return accounts, nil
+	}
+	ordered := make([]AccountCandidate, 0, len(accounts))
+	for _, account := range accounts {
+		if account.ID == "a-1" {
+			ordered = append(ordered, account)
+			break
+		}
+	}
+	for _, account := range accounts {
+		if account.ID != "a-1" {
+			ordered = append(ordered, account)
+		}
+	}
+	return ordered, nil
+}
+
+// TestPrepareDispatchAccountsKeepsAffinityWhenAllDegraded：全员降级时降级尾
+// 分区被旁路（保留原候选顺序），此时亲和 claim 二次排序仍必须生效；否则
+// owner 被误抑制、每请求跨账户切换（T304 复审 P1-1）。
+func TestPrepareDispatchAccountsKeepsAffinityWhenAllDegraded(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	engine.Latency = &flagLatencyPort{applied: true, degraded: []string{"a-1", "a-2"}, bypassAll: true}
+	affinity := &promoteOnClaimAffinity{slotPlanAffinity: &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "a-1"},
+		established:        true,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "a-1"},
+	}}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, testAccounts("a-2", "a-1"))
+	input.SessionAffinityKey = "aff-all-degraded-reorder"
+	input.NormalRouteSpeedFirstConfig = &gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig{}
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if affinity.orderCalls != 2 {
+		t.Fatalf("order calls = %d, want 2（全员降级时亲和不被抑制）", affinity.orderCalls)
+	}
+	if len(result.Accounts) == 0 || result.Accounts[0].ID != "a-1" {
+		t.Fatalf("accounts = %v, owner must be re-promoted by affinity", accountIDs(result.Accounts))
+	}
+}
+
+// TestPlanSessionAffinitySlotExcludesDegradedCandidatesWhenHealthyExist：存在
+// 健康候选时，降级账户不得进入名额候选，否则健康账户名额全满时名额端口仍会
+// 选中降级账户并前移（T304 复审 R1）。
+func TestPlanSessionAffinitySlotExcludesDegradedCandidatesWhenHealthyExist(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "peer"},
+	}
+	engine.Affinity = affinity
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	sameTierHealthy := testAccounts("same-healthy")[0]
+	sameTierHealthy.Priority = 1
+	otherTierHealthy := testAccounts("other-healthy")[0]
+	otherTierHealthy.Priority = 2
+	sameTierDegraded := testAccounts("same-degraded")[0]
+	sameTierDegraded.Priority = 1
+	otherTierDegraded := testAccounts("other-degraded")[0]
+	otherTierDegraded.Priority = 2
+	accounts := []AccountCandidate{owner, sameTierHealthy, otherTierHealthy, sameTierDegraded, otherTierDegraded}
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-order"
+	plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{"same-degraded": {}, "other-degraded": {}}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	if plan.PreferredAccountID != "peer" {
+		t.Fatalf("preferred = %q", plan.PreferredAccountID)
+	}
+	got := make([]string, 0, len(affinity.candidates))
+	for _, candidate := range affinity.candidates {
+		got = append(got, candidate.AccountID)
+	}
+	want := []string{"owner", "same-healthy"}
+	if len(got) != len(want) {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("candidates = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestPlanSessionAffinitySlotKeepsDegradedCandidatesWhenAllDegraded：全员降级
+// 时没有可选健康账户，降级候选必须保留，名额分配与既有行为一致。
+func TestPlanSessionAffinitySlotKeepsDegradedCandidatesWhenAllDegraded(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "peer-degraded"},
+	}
+	engine.Affinity = affinity
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	peerDegraded := testAccounts("peer-degraded")[0]
+	peerDegraded.Priority = 1
+	accounts := []AccountCandidate{owner, peerDegraded}
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-all-degraded"
+	_, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{"owner": {}, "peer-degraded": {}}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	got := make([]string, 0, len(affinity.candidates))
+	for _, candidate := range affinity.candidates {
+		got = append(got, candidate.AccountID)
+	}
+	want := []string{"owner", "peer-degraded"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+}
+
+func TestPrepareDispatchAccountsDoesNotPromoteDegradedOwnerViaSlotPlan(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	engine.Latency = &flagLatencyPort{applied: true, degraded: []string{"a-1"}}
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "a-1"},
+		established:        true,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "a-1"},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, testAccounts("a-1", "a-2"))
+	input.SessionAffinityKey = "aff-degraded-owner-slot"
+	input.NormalRouteSpeedFirstConfig = &gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig{}
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if len(result.Accounts) != 2 || result.Accounts[0].ID != "a-2" {
+		t.Fatalf("accounts = %v, degraded owner must not be moved to front", accountIDs(result.Accounts))
+	}
+	if result.SessionAffinityOwnerAccountID != "a-1" {
+		t.Fatalf("owner = %q, want a-1", result.SessionAffinityOwnerAccountID)
+	}
+	if affinity.gotEstablished {
+		t.Fatal("降级 owner 的名额规划必须按新会话处理（established=false）")
+	}
 }
 
 // softBusySlotPlanAffinity 模拟真实亲和排序在 owner 达到软阈值后把 peer
@@ -230,5 +471,445 @@ func TestPrepareDispatchAccountsCapsSlotBudgetByRequestBudget(t *testing.T) {
 	}
 	if result.SessionAffinityWaitRemainingMs != affinity.gotBudget {
 		t.Fatalf("wait remaining = %d, want %d", result.SessionAffinityWaitRemainingMs, affinity.gotBudget)
+	}
+}
+
+// interleaveDegradedOnClaimAffinity 模拟真实亲和比较器：首次排序直通（保持热
+// 质量 + 降级尾分区结果），claim 二次排序把降级账户提到健康账户之前——真实
+// 比较器没有降级维度（T304 复审 N1）。
+type interleaveDegradedOnClaimAffinity struct {
+	*slotPlanAffinity
+}
+
+func (f *interleaveDegradedOnClaimAffinity) OrderAsync(_ context.Context, accounts []AccountCandidate, _ string, _ AffinityOrderingOptions) ([]AccountCandidate, error) {
+	f.orderCalls++
+	if f.orderCalls == 1 {
+		return accounts, nil
+	}
+	ordered := make([]AccountCandidate, 0, len(accounts))
+	for _, account := range accounts {
+		if account.ID == "a-3" {
+			ordered = append(ordered, account)
+			break
+		}
+	}
+	for _, account := range accounts {
+		if account.ID != "a-3" {
+			ordered = append(ordered, account)
+		}
+	}
+	return ordered, nil
+}
+
+// TestPrepareDispatchAccountsRepartitionsDegradedTailAfterClaimReorder：亲和
+// claim 二次排序之后必须重做降级尾分区，否则没有降级维度的比较器会把降级
+// 账户提回健康账户之前（T304 复审 N1）。
+func TestPrepareDispatchAccountsRepartitionsDegradedTailAfterClaimReorder(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	engine.Latency = &flagLatencyPort{applied: true, degraded: []string{"a-3"}}
+	affinity := &interleaveDegradedOnClaimAffinity{slotPlanAffinity: &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "a-2"},
+		established:        true,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "a-1"},
+	}}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, testAccounts("a-1", "a-2", "a-3"))
+	input.SessionAffinityKey = "aff-degraded-claim-reorder"
+	input.NormalRouteSpeedFirstConfig = &gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig{}
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if affinity.orderCalls != 2 {
+		t.Fatalf("order calls = %d, want 2（健康 owner 的 claim 二次排序必须执行）", affinity.orderCalls)
+	}
+	want := []string{"a-1", "a-2", "a-3"}
+	got := accountIDs(result.Accounts)
+	if len(got) != len(want) {
+		t.Fatalf("accounts = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("accounts = %v, want %v（降级账户必须回到健康账户之后）", got, want)
+		}
+	}
+}
+
+// slotCapacityPlanAffinity 模拟真实名额端口：按候选顺序挑第一个有空名额的
+// 账户；全员没空名额时返回 owner（全池都满保留 owner）。
+type slotCapacityPlanAffinity struct {
+	*slotPlanAffinity
+	free map[string]bool
+}
+
+func (f *slotCapacityPlanAffinity) PlanSessionSlot(ctx context.Context, sessionAffinityKey, ownerAccountID string, ownerEstablished bool, candidates []SessionSlotCandidate, waitBudgetMs int64) (SessionAffinitySlotPlan, error) {
+	f.gotBudget = waitBudgetMs
+	f.gotEstablished = ownerEstablished
+	f.candidates = append([]SessionSlotCandidate(nil), candidates...)
+	for _, candidate := range candidates {
+		if f.free[candidate.AccountID] {
+			return SessionAffinitySlotPlan{PreferredAccountID: candidate.AccountID}, nil
+		}
+	}
+	return SessionAffinitySlotPlan{PreferredAccountID: ownerAccountID}, nil
+}
+
+// TestPlanSessionAffinitySlotDoesNotCrossTierWhenSameTierFull（T319）：同层
+// 名额全满时不得选其他层空闲账户，应保留 owner（全池都满语义），由同层
+// LRU/容量路径处理。
+func TestPlanSessionAffinitySlotDoesNotCrossTierWhenSameTierFull(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	sameTier := testAccounts("same-peer")[0]
+	sameTier.Priority = 1
+	otherTier := testAccounts("other-free")[0]
+	otherTier.Priority = 2
+	accounts := []AccountCandidate{owner, sameTier, otherTier}
+	affinity := &slotCapacityPlanAffinity{
+		slotPlanAffinity: &slotPlanAffinity{claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"}},
+		free:             map[string]bool{"other-free": true},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-same-tier-full"
+	plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	if plan.PreferredAccountID != "owner" {
+		t.Fatalf("preferred = %q, want owner（同层满不得跨层选其他层空闲名额）", plan.PreferredAccountID)
+	}
+	got := candidateIDs(affinity.candidates)
+	want := []string{"owner", "same-peer"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotPrefersOwnerTierOverHigherTier（T319）：owner 层
+// 存在可选账户时，即使更高优先级层有空闲名额也不得跨层提拔；候选只含
+// owner 同层。
+func TestPlanSessionAffinitySlotPrefersOwnerTierOverHigherTier(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	higherTier := testAccounts("higher-free")[0]
+	higherTier.Priority = 1
+	owner := testAccounts("owner")[0]
+	owner.Priority = 2
+	sameTier := testAccounts("same-peer")[0]
+	sameTier.Priority = 2
+	accounts := []AccountCandidate{higherTier, owner, sameTier}
+	affinity := &slotCapacityPlanAffinity{
+		slotPlanAffinity: &slotPlanAffinity{claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"}},
+		free:             map[string]bool{"higher-free": true},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-owner-tier-first"
+	plan, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	if plan.PreferredAccountID != "owner" {
+		t.Fatalf("preferred = %q, want owner（同层优先，不得跨层提拔更高层空闲名额）", plan.PreferredAccountID)
+	}
+	got := candidateIDs(affinity.candidates)
+	want := []string{"owner", "same-peer"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v（只含 owner 同层）", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotExcludesAvoidedCandidatesWhenNormalExist（C308-2）：
+// 存在未回避候选时，回避账户不得进入名额候选，避免名额首选把回避账户提回
+// 同层正常账户之前；owner 仍保留供端口定位。
+func TestPlanSessionAffinitySlotExcludesAvoidedCandidatesWhenNormalExist(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "normal-peer"},
+	}
+	engine.Affinity = affinity
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	normalPeer := testAccounts("normal-peer")[0]
+	normalPeer.Priority = 1
+	avoidedPeer := testAccounts("avoided-peer")[0]
+	avoidedPeer.Priority = 1
+	accounts := []AccountCandidate{owner, avoidedPeer, normalPeer}
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-avoided"
+	_, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		nil, map[string]struct{}{"avoided-peer": {}}, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	got := candidateIDs(affinity.candidates)
+	want := []string{"owner", "normal-peer"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v（正常账户存在时回避账户不得进入名额候选）", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotSelectsNextTierWhenOwnerTierUnselectable（T319）：
+// owner 同层没有可选账户（owner 降级且无同层健康 peer）时才进入下一层。
+func TestPlanSessionAffinitySlotSelectsNextTierWhenOwnerTierUnselectable(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	owner := testAccounts("owner")[0]
+	owner.Priority = 1
+	otherTier := testAccounts("other-healthy")[0]
+	otherTier.Priority = 2
+	accounts := []AccountCandidate{owner, otherTier}
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "other-healthy"},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-next-tier"
+	_, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", false,
+		map[string]struct{}{"owner": {}}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	got := candidateIDs(affinity.candidates)
+	want := []string{"owner", "other-healthy"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v（同层无可用账户时进入下一层）", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotExcludesHardBusyCandidates（P2-1）：存在未硬忙的
+// 可选账户时，硬忙非 owner 账户不得进入名额候选——否则名额端口会把它选成
+// 首选并前移，请求先在其上做并发短等，硬忙尾分区失效。
+func TestPlanSessionAffinitySlotExcludesHardBusyCandidates(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "peer"},
+	}
+	engine.Affinity = affinity
+	owner := testAccounts("owner")[0]
+	peer := testAccounts("peer")[0]
+	busy := testAccounts("busy")[0]
+	busy.ConcurrencyLimit = 4
+	current := 4
+	busy.CurrentConcurrency = &current
+	accounts := []AccountCandidate{owner, busy, peer}
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-hard-busy"
+	_, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", true,
+		map[string]struct{}{}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	got := make([]string, 0, len(affinity.candidates))
+	for _, candidate := range affinity.candidates {
+		got = append(got, candidate.AccountID)
+	}
+	want := []string{"owner", "peer"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v（硬忙账户不得进入名额候选）", got, want)
+	}
+}
+
+// TestPlanSessionAffinitySlotKeepsAllHardBusyCandidates：全员硬忙时保留候选，
+// 名额端口按全池都满保留 owner。
+func TestPlanSessionAffinitySlotKeepsAllHardBusyCandidates(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "owner"},
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "owner"},
+	}
+	engine.Affinity = affinity
+	owner := testAccounts("owner")[0]
+	owner.ConcurrencyLimit = 4
+	ownerCurrent := 4
+	owner.CurrentConcurrency = &ownerCurrent
+	peer := testAccounts("peer")[0]
+	peer.ConcurrencyLimit = 4
+	peerCurrent := 4
+	peer.CurrentConcurrency = &peerCurrent
+	accounts := []AccountCandidate{owner, peer}
+	input := dispatchPreparationInput(t, accounts)
+	input.SessionAffinityKey = "aff-slot-all-busy"
+	_, _, _, ok := pipeline.planSessionAffinitySlot(context.Background(), input, "owner", false,
+		map[string]struct{}{}, nil, accounts)
+	if !ok {
+		t.Fatal("slot plan must be applied")
+	}
+	got := make([]string, 0, len(affinity.candidates))
+	for _, candidate := range affinity.candidates {
+		got = append(got, candidate.AccountID)
+	}
+	want := []string{"owner", "peer"}
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("candidates = %v, want %v（全员硬忙时保留候选）", got, want)
+	}
+}
+
+// TestPartitionDispatchCandidatesByTierHardBusyLast（N1/P2-4/C308-2）：统一
+// 层内分区必须保持「正常 → 单一不良标记 → 双重不良标记 → 硬忙」且各桶内部
+// 相对顺序不变。
+func TestPartitionDispatchCandidatesByTierHardBusyLast(t *testing.T) {
+	accounts := testAccounts("healthy-1", "busy-1", "degraded-1", "healthy-2", "busy-2")
+	accounts[1].ConcurrencyLimit = 4
+	busy1 := 4
+	accounts[1].CurrentConcurrency = &busy1
+	accounts[4].ConcurrencyLimit = 4
+	busy2 := 4
+	accounts[4].CurrentConcurrency = &busy2
+	ordered := partitionDispatchCandidatesByTier(accounts, nil, map[string]struct{}{"degraded-1": {}}, nil)
+	want := []string{"healthy-1", "healthy-2", "degraded-1", "busy-1", "busy-2"}
+	got := accountIDs(ordered)
+	if len(got) != len(want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestPartitionDispatchCandidatesByTierUnifiesAvoidanceAndDegraded：回避与
+// 降级同权按标记数量分桶，双重标记排在单一标记之后、硬忙之前；桶内保持
+// 传入顺序（热质量/亲和在桶内生效）。
+func TestPartitionDispatchCandidatesByTierUnifiesAvoidanceAndDegraded(t *testing.T) {
+	accounts := testAccounts("normal-1", "avoided-1", "degraded-1", "both-1", "busy-1", "normal-2", "avoided-2")
+	busy := accounts[4]
+	busy.ConcurrencyLimit = 4
+	busyCurrent := 4
+	busy.CurrentConcurrency = &busyCurrent
+	accounts[4] = busy
+	ordered := partitionDispatchCandidatesByTier(accounts, nil,
+		map[string]struct{}{"degraded-1": {}, "both-1": {}},
+		map[string]struct{}{"avoided-1": {}, "both-1": {}, "avoided-2": {}})
+	want := []string{"normal-1", "normal-2", "avoided-1", "degraded-1", "avoided-2", "both-1", "busy-1"}
+	got := accountIDs(ordered)
+	if len(got) != len(want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestPartitionDispatchCandidatesByTierLocal：分区只在层内生效，高层的回避
+// 账户仍排在同层正常账户之后、低层正常账户之前；不跨层提拔或下沉。
+func TestPartitionDispatchCandidatesByTierLocal(t *testing.T) {
+	tier1Normal := testAccounts("t1-normal")[0]
+	tier1Normal.Priority = 1
+	tier1Avoided := testAccounts("t1-avoided")[0]
+	tier1Avoided.Priority = 1
+	tier2Normal := testAccounts("t2-normal")[0]
+	tier2Normal.Priority = 2
+	tier2Avoided := testAccounts("t2-avoided")[0]
+	tier2Avoided.Priority = 2
+	accounts := []AccountCandidate{tier1Normal, tier1Avoided, tier2Normal, tier2Avoided}
+	ordered := partitionDispatchCandidatesByTier(accounts, nil, nil,
+		map[string]struct{}{"t1-avoided": {}, "t2-avoided": {}})
+	want := []string{"t1-normal", "t1-avoided", "t2-normal", "t2-avoided"}
+	got := accountIDs(ordered)
+	if len(got) != len(want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestMergedAvoidedAccountIDsSkipsBypassedSources：全员回避旁路的来源不参与
+// 合并，避免其全员标记压制其他来源的回避信号。
+func TestMergedAvoidedAccountIDsSkipsBypassedSources(t *testing.T) {
+	merged := mergedAvoidedAccountIDs(
+		[]string{"a", "b"}, true,
+		[]string{"b", "c"}, false,
+		[]string{"c"}, false,
+	)
+	if _, ok := merged["a"]; ok {
+		t.Fatalf("旁路来源的账户不得进入合并集: %v", merged)
+	}
+	for _, id := range []string{"b", "c"} {
+		if _, ok := merged[id]; !ok {
+			t.Fatalf("合并集缺少 %s: %v", id, merged)
+		}
+	}
+	if len(merged) != 2 {
+		t.Fatalf("merged = %v", merged)
+	}
+	if mergedAvoidedAccountIDs(nil, false, nil, false, nil, false) != nil {
+		t.Fatal("空输入必须返回 nil")
+	}
+}
+
+func candidateIDs(candidates []SessionSlotCandidate) []string {
+	ids := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		ids = append(ids, candidate.AccountID)
+	}
+	return ids
+}
+
+// TestPrepareDispatchAccountsExcludesDegradedCandidateFromSlotSelection（R1
+// 管道级）：存在健康候选时，降级账户不得进入名额候选，名额偏好只能落在健康
+// 账户；随后二次分区仍把降级账户留在尾部。
+func TestPrepareDispatchAccountsExcludesDegradedCandidateFromSlotSelection(t *testing.T) {
+	pipeline, engine, _, _ := newPipeline(t)
+	engine.Latency = &flagLatencyPort{applied: true, degraded: []string{"a-3"}}
+	affinity := &slotPlanAffinity{
+		claimOwnerAffinity: &claimOwnerAffinity{owner: "a-1"},
+		established:        true,
+		plan:               SessionAffinitySlotPlan{PreferredAccountID: "a-2"},
+	}
+	engine.Affinity = affinity
+	input := dispatchPreparationInput(t, testAccounts("a-1", "a-2", "a-3"))
+	input.SessionAffinityKey = "aff-slot-r1-pipeline"
+	input.NormalRouteSpeedFirstConfig = &gatewaypreauth.NormalRouteSpeedFirstRuntimeConfig{}
+
+	result, err := pipeline.PrepareDispatchAccounts(context.Background(), input)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if got := candidateIDs(affinity.candidates); len(got) != 2 || got[0] != "a-1" || got[1] != "a-2" {
+		t.Fatalf("candidates = %v, want [a-1 a-2]（健康账户存在时降级账户不得进入名额候选）", got)
+	}
+	want := []string{"a-2", "a-1", "a-3"}
+	got := accountIDs(result.Accounts)
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("accounts = %v, want %v", got, want)
+		}
+	}
+}
+
+// TestPartitionDispatchCandidatesByTierNoHealthyKeepsDegradedBeforeHardBusy
+// （P3-2）：没有正常账户但存在硬忙账户时，降级账户仍须排在硬忙之前；旧实现
+// 此时整体原序返回，硬忙可能盖过降级尾分区。
+func TestPartitionDispatchCandidatesByTierNoHealthyKeepsDegradedBeforeHardBusy(t *testing.T) {
+	accounts := testAccounts("busy-1", "degraded-1", "busy-2", "degraded-2")
+	accounts[0].ConcurrencyLimit = 4
+	busy1 := 4
+	accounts[0].CurrentConcurrency = &busy1
+	accounts[2].ConcurrencyLimit = 4
+	busy2 := 4
+	accounts[2].CurrentConcurrency = &busy2
+	ordered := partitionDispatchCandidatesByTier(accounts, nil, map[string]struct{}{"degraded-1": {}, "degraded-2": {}}, nil)
+	want := []string{"degraded-1", "degraded-2", "busy-1", "busy-2"}
+	got := accountIDs(ordered)
+	if len(got) != len(want) {
+		t.Fatalf("order = %v, want %v", got, want)
+	}
+	for index := range want {
+		if got[index] != want[index] {
+			t.Fatalf("order = %v, want %v", got, want)
+		}
 	}
 }

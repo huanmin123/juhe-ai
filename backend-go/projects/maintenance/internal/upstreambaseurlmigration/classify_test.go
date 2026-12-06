@@ -8,11 +8,14 @@ import (
 
 // TestClassifyBaseURL 是分类规则的表驱动主测（连接行视角；账户行走同一
 // ClassifyBaseURL，仅 preset 提示来源不同，见 TestAccountPresetHint）。
+// v3（2026-12-06 用户裁决）：qwen 按行能力域分类——domain 是
+// accounts.capability_domain 六值词表（空/未知域合法，回落 preset 级默认）。
 func TestClassifyBaseURL(t *testing.T) {
-	fill := func(preset string) string { return contracts.PresetDefaultBaseURL(preset) }
+	fill := func(preset, domain string) string { return contracts.PresetDefaultBaseURLForDomain(preset, domain) }
 	cases := []struct {
 		name             string
 		preset           string
+		domain           string
 		raw              string
 		wantDisposition  Disposition
 		wantNew          string
@@ -88,17 +91,47 @@ func TestClassifyBaseURL(t *testing.T) {
 			wantDisposition: DispositionRewrite, wantNew: "https://generativelanguage.googleapis.com/v1beta", wantChangeReason: ReasonAppendVersionRoot},
 		{name: "gemini/已合规不变", preset: contracts.PresetGeminiNativeV1Beta, raw: "https://generativelanguage.googleapis.com/v1beta",
 			wantDisposition: DispositionUnchanged},
-		// ── qwen ─────────────────────────────────────────────────────
-		{name: "qwen/compatible-mode后缀剥回origin", preset: contracts.PresetQwenDashScope, raw: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com", wantChangeReason: ReasonStripQwenSuffix},
-		{name: "qwen/裸origin即目标形态不变", preset: contracts.PresetQwenDashScope, raw: "https://dashscope.aliyuncs.com",
+		// ── qwen（v3 按域矩阵，2026-12-06 用户裁决反转 v2 剥根） ────────
+		{name: "qwen/空值按域回填chat默认", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "",
+			wantDisposition: DispositionFill, wantNew: "https://dashscope.aliyuncs.com/compatible-mode/v1", wantChangeReason: ReasonFillRegistryDefault},
+		{name: "qwen/空值按域回填video默认", preset: contracts.PresetQwenDashScope, domain: contracts.DomainVideo, raw: "",
+			wantDisposition: DispositionFill, wantNew: "https://dashscope.aliyuncs.com/api/v1", wantChangeReason: ReasonFillRegistryDefault},
+		{name: "qwen/裸origin+chat回填compatible-mode根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/compatible-mode/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/裸origin+embedding回填compatible-mode根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainEmbedding, raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/compatible-mode/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/裸origin+video回填api/v1根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainVideo, raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/api/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/裸origin+audio回填api/v1根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainAudio, raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/api/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/裸origin+rerank回填api/v1根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainRerank, raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/api/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/裸origin+自建代理host保留只补chat根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://proxy.example.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://proxy.example.com/compatible-mode/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/裸origin+自建代理host保留只补video根", preset: contracts.PresetQwenDashScope, domain: contracts.DomainVideo, raw: "https://proxy.example.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://proxy.example.com/api/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/已正确chat根不变", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://dashscope.aliyuncs.com/compatible-mode/v1",
 			wantDisposition: DispositionUnchanged},
-		{name: "qwen/空值不变", preset: contracts.PresetQwenDashScope, raw: "",
+		{name: "qwen/已正确video根不变", preset: contracts.PresetQwenDashScope, domain: contracts.DomainVideo, raw: "https://dashscope.aliyuncs.com/api/v1",
 			wantDisposition: DispositionUnchanged},
-		{name: "qwen/自定义origin带后缀剥回origin", preset: contracts.PresetQwenDashScope, raw: "https://proxy.example.com/compatible-mode/v1/",
-			wantDisposition: DispositionRewrite, wantNew: "https://proxy.example.com", wantChangeReason: ReasonStripQwenSuffix},
-		{name: "qwen/其他路径进复核", preset: contracts.PresetQwenDashScope, raw: "https://dashscope.aliyuncs.com/api/v1",
+		{name: "qwen/自建代理host+正确根不变", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://proxy.example.com/compatible-mode/v1",
+			wantDisposition: DispositionUnchanged},
+		{name: "qwen/尾斜杠规整（chat根）", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://dashscope.aliyuncs.com/compatible-mode/v1/",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/compatible-mode/v1", wantChangeReason: ReasonNormalizeSlash},
+		{name: "qwen/尾斜杠规整（video根）", preset: contracts.PresetQwenDashScope, domain: contracts.DomainVideo, raw: "https://dashscope.aliyuncs.com/api/v1/",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/api/v1", wantChangeReason: ReasonNormalizeSlash},
+		{name: "qwen/错根进复核（chat行填api/v1）", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://dashscope.aliyuncs.com/api/v1",
 			wantDisposition: DispositionReview, wantReview: ReviewNonconforming},
+		{name: "qwen/错根进复核（video行填compatible-mode）", preset: contracts.PresetQwenDashScope, domain: contracts.DomainVideo, raw: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			wantDisposition: DispositionReview, wantReview: ReviewNonconforming},
+		{name: "qwen/其他自定义根进复核", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://dashscope.aliyuncs.com/api/v2",
+			wantDisposition: DispositionReview, wantReview: ReviewNonconforming},
+		{name: "qwen/接口路径后缀进复核", preset: contracts.PresetQwenDashScope, domain: contracts.DomainChat, raw: "https://proxy.example.com/compatible-mode/v1/chat/completions",
+			wantDisposition: DispositionReview, wantReview: ReviewNonconforming},
+		{name: "qwen/空域回落preset默认补compatible-mode根", preset: contracts.PresetQwenDashScope, domain: "", raw: "https://proxy.example.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://proxy.example.com/compatible-mode/v1", wantChangeReason: ReasonAppendVersionRoot},
+		{name: "qwen/未知域回落preset默认补compatible-mode根", preset: contracts.PresetQwenDashScope, domain: "unknown_domain", raw: "https://dashscope.aliyuncs.com",
+			wantDisposition: DispositionRewrite, wantNew: "https://dashscope.aliyuncs.com/compatible-mode/v1", wantChangeReason: ReasonAppendVersionRoot},
 		// ── volcengine_ark ───────────────────────────────────────────
 		{name: "ark/空值回填registry默认", preset: contracts.PresetVolcengineArk, raw: "",
 			wantDisposition: DispositionFill, wantNew: "https://ark.cn-beijing.volces.com/api/v3", wantChangeReason: ReasonFillRegistryDefault},
@@ -124,7 +157,7 @@ func TestClassifyBaseURL(t *testing.T) {
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			got := ClassifyBaseURL(testCase.preset, fill(testCase.preset), testCase.raw)
+			got := ClassifyBaseURL(testCase.preset, testCase.domain, fill(testCase.preset, testCase.domain), testCase.raw)
 			if got.Disposition != testCase.wantDisposition {
 				t.Fatalf("Disposition = %q, want %q（ %+v）", got.Disposition, testCase.wantDisposition, got)
 			}
@@ -142,41 +175,46 @@ func TestClassifyBaseURL(t *testing.T) {
 }
 
 // TestClassifyBaseURLIdempotent 对全部改写/回填结果重跑分类，必须 unchanged
-// （幂等契约：正式执行可重跑）。
+// （幂等契约：正式执行可重跑；v3 下含 qwen 域根回填与空值域默认回填）。
 func TestClassifyBaseURLIdempotent(t *testing.T) {
-	fill := func(preset string) string { return contracts.PresetDefaultBaseURL(preset) }
-	cases := []struct{ preset, raw string }{
-		{contracts.PresetGPTOpenAIV1, ""},
-		{contracts.PresetDeepSeekOpenAIV1, "https://api.deepseek.com"},
-		{contracts.PresetGLMGeneralOpenAIV1, "https://open.bigmodel.cn"},
-		{contracts.PresetGLMGeneralOpenAIV1, "https://open.bigmodel.cn/api/paas/v4/"},
-		{contracts.PresetGeminiOpenAIChatV1Beta, "https://generativelanguage.googleapis.com"},
-		{contracts.PresetMiniMaxMedia, "https://api.minimax.chat"},
-		{contracts.PresetAnthropicV1, ""},
-		{contracts.PresetAnthropicV1, "https://proxy.example.com"},
-		{contracts.PresetAnthropicOpenAIV1, "https://api.anthropic.com"},
-		{contracts.PresetMiniMaxOpenAIV1, "https://api.minimax.cn"},
-		{contracts.PresetMiniMaxAnthropicV1, "https://api.minimax.cn"},
-		{contracts.PresetMoonshotOpenAIV1, "https://api.moonshot.cn"},
-		{contracts.PresetMoonshotAnthropicV1, "https://api.moonshot.cn"},
-		{contracts.PresetDeepSeekAnthropicV1, "https://api.deepseek.com"},
-		{contracts.PresetGLMCodingAnthropicV1, "https://open.bigmodel.cn"},
-		{contracts.PresetQwenAnthropicV1, "https://dashscope.aliyuncs.com"},
-		{contracts.PresetVolcengineAnthropicV1, "https://ark.cn-beijing.volces.com"},
-		{contracts.PresetGeminiNativeV1Beta, "https://generativelanguage.googleapis.com"},
-		{contracts.PresetQwenDashScope, "https://dashscope.aliyuncs.com/compatible-mode/v1"},
-		{contracts.PresetQwenDashScope, "https://proxy.example.com/compatible-mode/v1/"},
-		{contracts.PresetVolcengineArk, ""},
-		{contracts.PresetVolcengineArk, "https://ark.cn-beijing.volces.com"},
+	fill := func(preset, domain string) string { return contracts.PresetDefaultBaseURLForDomain(preset, domain) }
+	cases := []struct{ preset, domain, raw string }{
+		{contracts.PresetGPTOpenAIV1, "", ""},
+		{contracts.PresetDeepSeekOpenAIV1, "", "https://api.deepseek.com"},
+		{contracts.PresetGLMGeneralOpenAIV1, "", "https://open.bigmodel.cn"},
+		{contracts.PresetGLMGeneralOpenAIV1, "", "https://open.bigmodel.cn/api/paas/v4/"},
+		{contracts.PresetGeminiOpenAIChatV1Beta, "", "https://generativelanguage.googleapis.com"},
+		{contracts.PresetMiniMaxMedia, "", "https://api.minimax.chat"},
+		{contracts.PresetAnthropicV1, "", ""},
+		{contracts.PresetAnthropicV1, "", "https://proxy.example.com"},
+		{contracts.PresetAnthropicOpenAIV1, "", "https://api.anthropic.com"},
+		{contracts.PresetMiniMaxOpenAIV1, "", "https://api.minimax.cn"},
+		{contracts.PresetMiniMaxAnthropicV1, "", "https://api.minimax.cn"},
+		{contracts.PresetMoonshotOpenAIV1, "", "https://api.moonshot.cn"},
+		{contracts.PresetMoonshotAnthropicV1, "", "https://api.moonshot.cn"},
+		{contracts.PresetDeepSeekAnthropicV1, "", "https://api.deepseek.com"},
+		{contracts.PresetGLMCodingAnthropicV1, "", "https://open.bigmodel.cn"},
+		{contracts.PresetQwenAnthropicV1, "", "https://dashscope.aliyuncs.com"},
+		{contracts.PresetVolcengineAnthropicV1, "", "https://ark.cn-beijing.volces.com"},
+		{contracts.PresetGeminiNativeV1Beta, "", "https://generativelanguage.googleapis.com"},
+		// qwen v3：域根回填、空值域默认回填、空域回落默认。
+		{contracts.PresetQwenDashScope, contracts.DomainChat, ""},
+		{contracts.PresetQwenDashScope, contracts.DomainVideo, ""},
+		{contracts.PresetQwenDashScope, contracts.DomainChat, "https://dashscope.aliyuncs.com"},
+		{contracts.PresetQwenDashScope, contracts.DomainVideo, "https://dashscope.aliyuncs.com"},
+		{contracts.PresetQwenDashScope, contracts.DomainRerank, "https://proxy.example.com"},
+		{contracts.PresetQwenDashScope, "", "https://dashscope.aliyuncs.com"},
+		{contracts.PresetVolcengineArk, "", ""},
+		{contracts.PresetVolcengineArk, "", "https://ark.cn-beijing.volces.com"},
 	}
 	for _, testCase := range cases {
-		first := ClassifyBaseURL(testCase.preset, fill(testCase.preset), testCase.raw)
+		first := ClassifyBaseURL(testCase.preset, testCase.domain, fill(testCase.preset, testCase.domain), testCase.raw)
 		if first.Disposition != DispositionRewrite && first.Disposition != DispositionFill {
-			t.Fatalf("%s/%s 首次分类 = %q，期望 rewrite/fill", testCase.preset, testCase.raw, first.Disposition)
+			t.Fatalf("%s/%s/%s 首次分类 = %q，期望 rewrite/fill", testCase.preset, testCase.domain, testCase.raw, first.Disposition)
 		}
-		second := ClassifyBaseURL(testCase.preset, fill(testCase.preset), first.NewValue)
+		second := ClassifyBaseURL(testCase.preset, testCase.domain, fill(testCase.preset, testCase.domain), first.NewValue)
 		if second.Disposition != DispositionUnchanged {
-			t.Fatalf("%s/%s 幂等重跑 = %q（new=%q），期望 unchanged", testCase.preset, testCase.raw, second.Disposition, first.NewValue)
+			t.Fatalf("%s/%s/%s 幂等重跑 = %q（new=%q），期望 unchanged", testCase.preset, testCase.domain, testCase.raw, second.Disposition, first.NewValue)
 		}
 	}
 }
@@ -215,17 +253,21 @@ func TestAccountPresetHint(t *testing.T) {
 		}
 	}
 	// 账户级行为抽检：glm openai 账户裸 origin 按 general 根补；generic 空值
-	// 已随连接器退役进入 unknown_preset 复核；qwen 空值不变；未知组合复核。
-	if got := ClassifyBaseURL(AccountPresetHint("glm", "openai"), contracts.PresetDefaultBaseURL(AccountPresetHint("glm", "openai")), "https://open.bigmodel.cn"); got.NewValue != "https://open.bigmodel.cn/api/paas/v4" || got.Disposition != DispositionRewrite {
+	// 已随连接器退役进入 unknown_preset 复核；qwen 空值按域回填（v3 反转
+	// 2026-12-06：origin 不再是合规终态）；未知组合复核。
+	if got := ClassifyBaseURL(AccountPresetHint("glm", "openai"), contracts.DomainChat, contracts.PresetDefaultBaseURLForDomain(AccountPresetHint("glm", "openai"), contracts.DomainChat), "https://open.bigmodel.cn"); got.NewValue != "https://open.bigmodel.cn/api/paas/v4" || got.Disposition != DispositionRewrite {
 		t.Fatalf("glm 账户裸 origin 分类 = %+v", got)
 	}
-	if got := ClassifyBaseURL(AccountPresetHint("", "openai"), contracts.PresetDefaultBaseURL(AccountPresetHint("", "openai")), ""); got.Disposition != DispositionReview || got.ReviewReason != ReviewUnknownPreset {
+	if got := ClassifyBaseURL(AccountPresetHint("", "openai"), contracts.DomainChat, contracts.PresetDefaultBaseURLForDomain(AccountPresetHint("", "openai"), contracts.DomainChat), ""); got.Disposition != DispositionReview || got.ReviewReason != ReviewUnknownPreset {
 		t.Fatalf("generic 账户空值分类 = %+v", got)
 	}
-	if got := ClassifyBaseURL(AccountPresetHint("qwen", "openai"), contracts.PresetDefaultBaseURL(AccountPresetHint("qwen", "openai")), ""); got.Disposition != DispositionUnchanged {
+	if got := ClassifyBaseURL(AccountPresetHint("qwen", "openai"), contracts.DomainChat, contracts.PresetDefaultBaseURLForDomain(AccountPresetHint("qwen", "openai"), contracts.DomainChat), ""); got.Disposition != DispositionFill || got.NewValue != "https://dashscope.aliyuncs.com/compatible-mode/v1" {
 		t.Fatalf("qwen 账户空值分类 = %+v", got)
 	}
-	if got := ClassifyBaseURL(AccountPresetHint("unknown", "openai"), "", "https://proxy.example.com/v1"); got.Disposition != DispositionReview || got.ReviewReason != ReviewUnknownPreset {
+	if got := ClassifyBaseURL(AccountPresetHint("qwen", "openai"), contracts.DomainAudio, contracts.PresetDefaultBaseURLForDomain(AccountPresetHint("qwen", "openai"), contracts.DomainAudio), "https://dashscope.aliyuncs.com"); got.Disposition != DispositionRewrite || got.NewValue != "https://dashscope.aliyuncs.com/api/v1" {
+		t.Fatalf("qwen 账户裸 origin 按域分类 = %+v", got)
+	}
+	if got := ClassifyBaseURL(AccountPresetHint("unknown", "openai"), contracts.DomainChat, "", "https://proxy.example.com/v1"); got.Disposition != DispositionReview || got.ReviewReason != ReviewUnknownPreset {
 		t.Fatalf("未知组合分类 = %+v", got)
 	}
 	// 2026-12-01 T274③：账户级 anthropic 兼容层裸 origin 按各厂商版本根补。
@@ -237,7 +279,7 @@ func TestAccountPresetHint(t *testing.T) {
 	}
 	for _, testCase := range anthropicRootCases {
 		hint := AccountPresetHint(testCase.vendor, "anthropic")
-		if got := ClassifyBaseURL(hint, contracts.PresetDefaultBaseURL(hint), testCase.origin); got.NewValue != testCase.want || got.Disposition != DispositionRewrite {
+		if got := ClassifyBaseURL(hint, contracts.DomainChat, contracts.PresetDefaultBaseURLForDomain(hint, contracts.DomainChat), testCase.origin); got.NewValue != testCase.want || got.Disposition != DispositionRewrite {
 			t.Fatalf("%s anthropic 账户裸 origin 分类 = %+v，期望补根 %s", testCase.vendor, got, testCase.want)
 		}
 	}

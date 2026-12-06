@@ -149,10 +149,11 @@ func (a *chainClientIPAvoidance) OrderAsync(ctx context.Context, accounts []gate
 	if a.avoidance == nil || len(accounts) == 0 {
 		return gatewaydispatch.AvoidanceOrder{Accounts: accounts}, nil
 	}
-	projected := make([]gatewayruntimecache.OpenAIAccountSecret, 0, len(accounts))
-	for _, account := range accounts {
-		projected = append(projected, gatewayruntimecache.OpenAIAccountSecret{ID: account.ID})
-	}
+	// 直接透传完整候选（AccountCandidate 与 OpenAIAccountSecret 为类型别名）：
+	// 回避分层的层键需要备用/超级/优先级等字段，只投影 ID 会把层序压平，整层
+	// 被回避时低优先级层会被提前（T305）。复制一份避免排序实现原地改动调用方
+	// 的候选顺序；结果仍按 ID 回填完整候选，保持既有身份对齐口径。
+	projected := append([]gatewayruntimecache.OpenAIAccountSecret(nil), accounts...)
 	result, err := a.avoidance.OrderAccountsByClientIPAccountAvoidanceAsync(ctx, projected, gatewayclientip.AvoidanceScopeInput{
 		SystemAccountID: scope.SystemAccountID,
 		APIKeyID:        scope.APIKeyID,
@@ -316,6 +317,7 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 	accountIDCopy := accountID
 	laneCopy := options.Lane
 	tokenCopy := outcome.Token
+	rpmResetAtMsCopy := outcome.RPMResetAtMs
 	redisTracker, isRedis := s.tracker.(*gatewayclientip.RedisAccountConcurrency)
 
 	// refreshSlot 续租当前槽：realtime WS ping 与普通 HTTP 长请求自动续租
@@ -360,10 +362,16 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 			}
 		}()
 	}
+	// Release 与 ReleaseUnused 按槽互斥（引擎包装保证只调其一）；stopAutoRefresh
+	// 仍用共享 Once 关闭，避免误调用两者时二次 close panic。
+	var stopAutoRefreshOnce sync.Once
+	closeStopAutoRefresh := func() {
+		stopAutoRefreshOnce.Do(func() { close(stopAutoRefresh) })
+	}
 	var releaseOnce sync.Once
 	slot.Release = func() {
 		releaseOnce.Do(func() {
-			close(stopAutoRefresh)
+			closeStopAutoRefresh()
 			switch tracker := s.tracker.(type) {
 			case *gatewayclientip.MemoryAccountConcurrency:
 				tracker.Release(accountIDCopy, laneCopy)
@@ -378,6 +386,35 @@ func (s *chainConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID s
 				if err := release(3 * time.Second); err != nil {
 					if retryErr := release(time.Second); retryErr != nil {
 						slog.Warn("account concurrency Redis release failed; slot lease will recover",
+							"accountId", accountIDCopy, "lane", laneCopy, "error", retryErr)
+					}
+				}
+			}
+		})
+	}
+	// ReleaseUnused 释放「本槽从未真实出站即释放」的槽位，并在同窗口退还占槽
+	// 预记的 1 次 RPM（T303②，AI 账户每分钟请求上限设计 §4.1/§4.3）：memory
+	// 驱动在同一把锁内完成释放与退还；Redis 驱动在单次 EVAL 内完成 ZREM + 窗口
+	// 校验 + 有界减 1（3s+1s 重试的二次 EVAL 因 ZREM removed=0 不重复退）。
+	// 是否调用由引擎决定：普通占槽槽位未出站释放走本闭包；已出站槽与
+	// speed-first 预留槽（§4.4）由引擎走 slot.Release，不会进入本闭包。
+	// rpmLimit 未配置时 RPMResetAtMsCopy == 0，驱动侧只释放不退还。
+	var releaseUnusedOnce sync.Once
+	slot.ReleaseUnused = func() {
+		releaseUnusedOnce.Do(func() {
+			closeStopAutoRefresh()
+			switch tracker := s.tracker.(type) {
+			case *gatewayclientip.MemoryAccountConcurrency:
+				tracker.ReleaseUnusedRPM(accountIDCopy, laneCopy, rpmResetAtMsCopy)
+			case *gatewayclientip.RedisAccountConcurrency:
+				releaseUnused := func(timeout time.Duration) error {
+					releaseCtx, cancel := context.WithTimeout(context.Background(), timeout)
+					defer cancel()
+					return tracker.ReleaseAccountConcurrencyUnusedRPM(releaseCtx, accountIDCopy, laneCopy, tokenCopy, rpmResetAtMsCopy)
+				}
+				if err := releaseUnused(3 * time.Second); err != nil {
+					if retryErr := releaseUnused(time.Second); retryErr != nil {
+						slog.Warn("account concurrency Redis release-unused failed; slot lease will recover",
 							"accountId", accountIDCopy, "lane", laneCopy, "error", retryErr)
 					}
 				}

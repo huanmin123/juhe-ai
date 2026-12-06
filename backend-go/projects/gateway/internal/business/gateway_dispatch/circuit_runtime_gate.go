@@ -35,12 +35,19 @@ func (g RuntimeCircuitGate) Prepare(ctx context.Context, input AccountCircuitInp
 	if err != nil {
 		return "", nil, err
 	}
+	// OPEN 退避到期后由本次真实请求取得 canary 租约，把 OPEN 原子推进到
+	// HALF_OPEN（与 jobs account-circuit-recovery 争同一 CAS，单 winner）。
+	// 这既符合 §7.1「OPEN 普通请求排除、HALF_OPEN 仅一个 probe lease」，也让
+	// jobs 恢复任务被 disabled 时账户仍能靠真实流量恢复，而不是永久 OPEN。
+	openDue := state.Phase == circuitruntime.GatewayAccountCircuitPhaseOpen &&
+		(state.RetryAt == nil || !state.RetryAt.After(now))
 	if state.Phase == circuitruntime.GatewayAccountCircuitPhaseOpen || state.Phase == circuitruntime.GatewayAccountCircuitPhaseSuspect {
 		if state.RetryAt == nil || state.RetryAt.After(now) {
 			// 诊断（模型检测）请求穿透退避窗口（BUG-0262 形态二）：退避是
 			// 对生产流量的保护，不该挡死用户主动发起的诊断——"确认被熔断
-			// 账户是否恢复"正是检测的用途之一。穿透后仍走下方 confirmation
-			// lease 语义：检测成功即构成电路恢复证据，失败按中性结算。
+			// 账户是否恢复"正是检测的用途之一。OPEN 未到期时诊断仍以无租约
+			// 方式穿透（canary 由到期后的 due 路径发放）；SUSPECT 穿透后走
+			// 下方 confirmation lease 语义。
 			if !input.Diagnostic {
 				return AccountCircuitBlocked, nil, nil
 			}
@@ -54,7 +61,9 @@ func (g RuntimeCircuitGate) Prepare(ctx context.Context, input AccountCircuitInp
 		return AccountCircuitBlocked, nil, nil
 	}
 	identity := circuitruntime.GatewayAccountCircuitTransitionIdentity{AccountID: input.AccountID, Scope: circuitruntime.GatewayAccountCircuitScope{Kind: circuitruntime.GatewayAccountCircuitScopeAccount, AccountRuntimeKey: input.AccountID}, Generation: state.Generation, DispatchRevision: input.DispatchRevision, TransitionID: input.FailureEvidenceKey, Now: now}
-	attempt := &runtimeCircuitAttempt{store: g.Store, input: input, state: state, identity: identity}
+	completionIdentity := identity
+	completionIdentity.TransitionID = circuitCompletionTransitionID(identity.TransitionID)
+	attempt := &runtimeCircuitAttempt{store: g.Store, input: input, state: state, identity: identity, completionIdentity: completionIdentity}
 	leaseID := fmt.Sprintf("dispatch-%s", input.FailureEvidenceKey)
 	leaseUntil := now.Add(input.ConfirmationLeaseDuration)
 	if leaseUntil.Before(now.Add(time.Second)) {
@@ -69,7 +78,7 @@ func (g RuntimeCircuitGate) Prepare(ctx context.Context, input AccountCircuitInp
 			return AccountCircuitBlocked, nil, nil
 		}
 		attempt.leaseID, attempt.leaseKind = leaseID, circuitruntime.GatewayAccountCircuitLeaseConfirmation
-	} else if state.Phase == circuitruntime.GatewayAccountCircuitPhaseHalfOpen || state.Phase == circuitruntime.GatewayAccountCircuitPhaseRecovering {
+	} else if state.Phase == circuitruntime.GatewayAccountCircuitPhaseHalfOpen || state.Phase == circuitruntime.GatewayAccountCircuitPhaseRecovering || openDue {
 		mutation, acquireErr := g.Store.AcquireGatewayAccountCircuitCanaryLease(ctx, circuitruntime.GatewayAccountCircuitAcquireCanaryLeaseInput{GatewayAccountCircuitTransitionIdentity: identity, LeaseID: leaseID, LeaseUntil: leaseUntil})
 		if acquireErr != nil {
 			return "", nil, acquireErr
@@ -86,14 +95,28 @@ func circuitConfirmationIneligible(state circuitruntime.GatewayAccountCircuitSta
 	return state.Phase == circuitruntime.GatewayAccountCircuitPhaseSuspect && !input.ConfirmationEligible
 }
 
+// circuitCompletionTransitionID 为租约完成生成独立 transitionId。acquire 与
+// complete 是两次状态转换，Lua replayOrder 按 transitionId 整体去重；复用
+// acquisition id 会把 complete 当成幂等重放吞掉，租约永远到不了终态，C308-5
+// 的 OPEN→HALF_OPEN→RECOVERING 恢复链也就无法推进。后缀稳定，重试 completion
+// 仍保持幂等。
+func circuitCompletionTransitionID(acquisitionTransitionID string) string {
+	acquisitionTransitionID = strings.TrimSpace(acquisitionTransitionID)
+	if acquisitionTransitionID == "" {
+		return "circuit-complete"
+	}
+	return acquisitionTransitionID + ":complete"
+}
+
 type runtimeCircuitAttempt struct {
-	store     *circuitruntime.Store
-	input     AccountCircuitInput
-	state     circuitruntime.GatewayAccountCircuitState
-	settled   bool
-	leaseID   string
-	leaseKind circuitruntime.GatewayAccountCircuitLeaseKind
-	identity  circuitruntime.GatewayAccountCircuitTransitionIdentity
+	store              *circuitruntime.Store
+	input              AccountCircuitInput
+	state              circuitruntime.GatewayAccountCircuitState
+	settled            bool
+	leaseID            string
+	leaseKind          circuitruntime.GatewayAccountCircuitLeaseKind
+	identity           circuitruntime.GatewayAccountCircuitTransitionIdentity
+	completionIdentity circuitruntime.GatewayAccountCircuitTransitionIdentity
 }
 
 func (a *runtimeCircuitAttempt) ReportFramingComplete(ctx context.Context) error {
@@ -105,10 +128,10 @@ func (a *runtimeCircuitAttempt) ReportFramingComplete(ctx context.Context) error
 		return nil
 	}
 	if a.leaseKind == circuitruntime.GatewayAccountCircuitLeaseConfirmation {
-		_, err := a.store.CompleteGatewayAccountCircuitConfirmation(ctx, circuitruntime.GatewayAccountCircuitCompleteConfirmationInput{GatewayAccountCircuitTransitionIdentity: a.identity, LeaseID: a.leaseID, Outcome: circuitruntime.GatewayAccountCircuitCompletionFramingComplete})
+		_, err := a.store.CompleteGatewayAccountCircuitConfirmation(ctx, circuitruntime.GatewayAccountCircuitCompleteConfirmationInput{GatewayAccountCircuitTransitionIdentity: a.completionIdentity, LeaseID: a.leaseID, Outcome: circuitruntime.GatewayAccountCircuitCompletionFramingComplete})
 		return err
 	}
-	_, err := a.store.CompleteGatewayAccountCircuitCanary(ctx, circuitruntime.GatewayAccountCircuitCompleteCanaryInput{GatewayAccountCircuitTransitionIdentity: a.identity, LeaseID: a.leaseID, Outcome: circuitruntime.GatewayAccountCircuitCompletionFramingComplete})
+	_, err := a.store.CompleteGatewayAccountCircuitCanary(ctx, circuitruntime.GatewayAccountCircuitCompleteCanaryInput{GatewayAccountCircuitTransitionIdentity: a.completionIdentity, LeaseID: a.leaseID, Outcome: circuitruntime.GatewayAccountCircuitCompletionFramingComplete})
 	return err
 }
 
@@ -158,9 +181,9 @@ func (a *runtimeCircuitAttempt) completeLease(ctx context.Context, reason string
 		reason += ": " + cause.Error()
 	}
 	if a.leaseKind == circuitruntime.GatewayAccountCircuitLeaseConfirmation {
-		_, err := a.store.CompleteGatewayAccountCircuitConfirmation(ctx, circuitruntime.GatewayAccountCircuitCompleteConfirmationInput{GatewayAccountCircuitTransitionIdentity: a.identity, LeaseID: a.leaseID, Outcome: outcome, Reason: reason})
+		_, err := a.store.CompleteGatewayAccountCircuitConfirmation(ctx, circuitruntime.GatewayAccountCircuitCompleteConfirmationInput{GatewayAccountCircuitTransitionIdentity: a.completionIdentity, LeaseID: a.leaseID, Outcome: outcome, Reason: reason})
 		return err
 	}
-	_, err := a.store.CompleteGatewayAccountCircuitCanary(ctx, circuitruntime.GatewayAccountCircuitCompleteCanaryInput{GatewayAccountCircuitTransitionIdentity: a.identity, LeaseID: a.leaseID, Outcome: outcome, Reason: reason})
+	_, err := a.store.CompleteGatewayAccountCircuitCanary(ctx, circuitruntime.GatewayAccountCircuitCompleteCanaryInput{GatewayAccountCircuitTransitionIdentity: a.completionIdentity, LeaseID: a.leaseID, Outcome: outcome, Reason: reason})
 	return err
 }

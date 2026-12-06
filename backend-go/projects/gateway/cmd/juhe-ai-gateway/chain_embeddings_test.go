@@ -1,9 +1,10 @@
 package main
 
 // 向量协议补齐批（《对外协议面对齐 new-api 设计》§4.5）：链级路径判定、
-// qwen 兼容模式 URL 与请求报文透传的钉值测试。
+// base_url 版本根 + 规范小写 /embeddings 直拼与请求报文透传的钉值测试。
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,62 +46,71 @@ func TestChainIsEmbeddingsRequestPath(t *testing.T) {
 }
 
 func TestChainQwenEmbeddingsUpstreamURL(t *testing.T) {
-	cases := []struct {
-		name, base, want string
-	}{
-		{
-			name: "origin base",
-			base: "https://dashscope.aliyuncs.com",
-			want: "https://dashscope.aliyuncs.com" + qwenEmbeddingsUpstreamPath,
-		},
-		{
-			name: "compatible-mode base stripped",
-			base: "https://dashscope.aliyuncs.com/compatible-mode/v1/",
-			want: "https://dashscope.aliyuncs.com" + qwenEmbeddingsUpstreamPath,
-		},
-		{
-			name: "api v1 base stripped",
-			base: "https://dashscope.aliyuncs.com/api/v1",
-			want: "https://dashscope.aliyuncs.com" + qwenEmbeddingsUpstreamPath,
-		},
+	// 动机（qwen 服务根反转）：qwen 向量与其他厂商同走向量分支——对话/向量
+	// 服务根 /compatible-mode/v1 由账户 base_url 版本根承载，driver 只补规范
+	// 小写 /embeddings（原 origin 恒拼 + 存量剥根钉值随特判退役）。
+	driver := newChainProviderDriver()
+	account := gatewaydispatch.AccountCandidate{
+		ID:              "acc_qwen_embeddings",
+		VendorCode:      "qwen",
+		ProtocolCode:    "openai",
+		ProtocolVersion: "v1",
+		BaseURL:         "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		APIKey:          "qk-1",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := chainQwenEmbeddingsUpstreamURL(tc.base)
-			if err != nil {
-				t.Fatalf("chainQwenEmbeddingsUpstreamURL(%q): %v", tc.base, err)
-			}
-			if got != tc.want {
-				t.Fatalf("url = %q, want %q", got, tc.want)
-			}
-		})
+	req := newEmbeddingsTestRequest(t, "/v1/embeddings?foo=bar", `{"model":"text-embedding-v3","input":"hi"}`)
+	urls, err := driver.BuildGatewayUpstreamURLsForAccount(context.Background(), account, req)
+	if err != nil {
+		t.Fatalf("qwen embeddings build urls: %v", err)
 	}
-	if _, err := chainQwenEmbeddingsUpstreamURL("not-a-url"); err == nil {
-		t.Fatal("invalid base url must fail")
+	if len(urls) != 1 || urls[0] != "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings?foo=bar" {
+		t.Fatalf("urls = %#v", urls)
 	}
 }
 
 func TestChainEmbeddingsUpstreamURLGeneric(t *testing.T) {
-	account := gatewaydispatch.AccountCandidate{VendorCode: "volcengine", BaseURL: "https://ark.cn-beijing.volces.com/api/v3"}
-	req := newEmbeddingsTestRequest(t, "/v1/embeddings", `{"model":"doubao-embedding","input":"hi"}`)
-	got, err := chainEmbeddingsUpstreamURL(account, req)
-	if err != nil {
-		t.Fatalf("chainEmbeddingsUpstreamURL: %v", err)
+	// 动机（qwen 服务根反转）：向量面走 driver 向量分支（base 版本根 + 规范
+	// 小写 /embeddings），无厂商特判；原 chainEmbeddingsUpstreamURL 入口随
+	// qwen 剥根特判退役，分支逻辑内联进 chain_driver。
+	driver := newChainProviderDriver()
+	account := gatewaydispatch.AccountCandidate{
+		ID:              "acc_emb_generic",
+		VendorCode:      "volcengine",
+		ProtocolCode:    "openai",
+		ProtocolVersion: "v1",
+		BaseURL:         "https://ark.cn-beijing.volces.com/api/v3",
+		APIKey:          "vk",
 	}
-	if got != "https://ark.cn-beijing.volces.com/api/v3/embeddings" {
-		t.Fatalf("url = %q", got)
+	req := newEmbeddingsTestRequest(t, "/v1/embeddings", `{"model":"doubao-embedding","input":"hi"}`)
+	urls, err := driver.BuildGatewayUpstreamURLsForAccount(context.Background(), account, req)
+	if err != nil {
+		t.Fatalf("embeddings build urls: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://ark.cn-beijing.volces.com/api/v3/embeddings" {
+		t.Fatalf("urls = %#v", urls)
 	}
 }
 
 func TestChainEmbeddingsUpstreamURLCanonicalizesPathCase(t *testing.T) {
-	account := gatewaydispatch.AccountCandidate{VendorCode: "openai", BaseURL: "https://api.openai.com/v1"}
-	req := newEmbeddingsTestRequest(t, "/V1/Embeddings?trace=1", `{"model":"text-embedding-3-small","input":"hi"}`)
-	got, err := chainEmbeddingsUpstreamURL(account, req)
-	if err != nil {
-		t.Fatalf("chainEmbeddingsUpstreamURL: %v", err)
+	// 动机（§4.5 规范路径）：协议门对路径大小写不敏感，上游路径可能大小写
+	// 敏感——向量分支把 /V1/Embeddings 归一为小写 /embeddings（与 rerank
+	// 对称），query 透传、可选 /v1 前缀剥离。
+	driver := newChainProviderDriver()
+	account := gatewaydispatch.AccountCandidate{
+		ID:              "acc_emb_case",
+		VendorCode:      "openai",
+		ProtocolCode:    "openai",
+		ProtocolVersion: "v1",
+		BaseURL:         "https://api.openai.com/v1",
+		APIKey:          "sk-test",
 	}
-	if got != "https://api.openai.com/v1/embeddings?trace=1" {
-		t.Fatalf("url = %q", got)
+	req := newEmbeddingsTestRequest(t, "/V1/Embeddings?trace=1", `{"model":"text-embedding-3-small","input":"hi"}`)
+	urls, err := driver.BuildGatewayUpstreamURLsForAccount(context.Background(), account, req)
+	if err != nil {
+		t.Fatalf("embeddings build urls: %v", err)
+	}
+	if len(urls) != 1 || urls[0] != "https://api.openai.com/v1/embeddings?trace=1" {
+		t.Fatalf("urls = %#v", urls)
 	}
 }
 

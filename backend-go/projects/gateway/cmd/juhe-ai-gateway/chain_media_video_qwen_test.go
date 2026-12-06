@@ -6,7 +6,8 @@ package main
 //  1. 创建（video-synthesis 报文改写：prompt→input.prompt、input_reference
 //     双形态直传 input.img_url、size WxH→W*H、seconds→parameters.duration、
 //     seed 直传 + Bearer 认证 + **X-DashScope-Async: enable 异步头** +
-//     /api/v1 服务根 URL 归一 + params 回显）→ 轮询 PENDING→RUNNING→
+//     /api/v1 服务根直拼 URL（服务根由账户 base_url 版本根承载）+ params
+//     回显）→ 轮询 PENDING→RUNNING→
 //     SUCCEEDED（output.video_url 冻结进 artifact + usage JSON 字符串解析出
 //     video_duration=5）→ content 经绝对 URL 无凭据直连下载 mp4 + 终态 usage
 //     spool（秒计量照落、目录无 USD 秒价成本 0，不虚计）；
@@ -17,9 +18,11 @@ package main
 //  4. size 非 WxH 形态（16:9）→ 本地 400 参数边界（契约 §2.4 规则 2），
 //     不打上游。
 //
-// 上游拓扑：账户 base_url 指向包一层的手工记录服务器（断言 Bearer 认证头、
-// X-DashScope-Async 异步头与出站路径），内层为 mockupstream 引擎；completed
-// 的产物 url 由引擎按自身 URL 渲染，网关直连该 URL（不经过记录层）。
+// 上游拓扑：账户 base_url 指向「记录层地址 + /api/v1 服务根」（账户 base_url
+// 即版本根，直拼命中记录层注册的全路径；断言 Bearer 认证头、X-DashScope-Async
+// 异步头与出站路径），内层为 mockupstream 引擎（以 DashScope 全路径提供
+// 服务）；completed 的产物 url 由引擎按自身 URL 渲染，网关直连该 URL（不经过
+// 记录层）。
 import (
 	"io"
 	"net/http"
@@ -64,7 +67,9 @@ func (r *qwenUpstreamRecorder) snapshot() []qwenRecordedRequest {
 }
 
 // newQwenRecordedUpstream 组装「记录层 + mockupstream 引擎」双层上游，返回
-// 记录层、引擎与记录层地址（种账户 base_url 用）。
+// 记录层、引擎与账户 base_url（记录层地址 + /api/v1 服务根——qwen 重排/
+// 视频/音频档服务根由账户 base_url 版本根承载，直拼落记录层与引擎注册的
+// DashScope 全路径上）。
 func newQwenRecordedUpstream(t *testing.T) (*qwenUpstreamRecorder, *platformmock.Server, string) {
 	t.Helper()
 	mock := platformmock.New()
@@ -85,7 +90,7 @@ func newQwenRecordedUpstream(t *testing.T) (*qwenUpstreamRecorder, *platformmock
 		server.Close()
 		mock.Close()
 	})
-	return recorder, mock, server.URL
+	return recorder, mock, server.URL + "/api/v1"
 }
 
 // seedMediaQwenAccount 种 qwen 分组 + 万相测试账户 + 独立路由策略与 API Key
@@ -131,7 +136,7 @@ func seedMediaQwenAccount(t *testing.T, fixture *chainFixture, id, baseURL, apiK
 }
 
 // TestChainMediaQwenVideoFullFlowLifecycle 覆盖链路 1：创建（video-synthesis
-// 报文改写 + Bearer 认证头 + X-DashScope-Async 异步头 + /api/v1 服务根 URL +
+// 报文改写 + Bearer 认证头 + X-DashScope-Async 异步头 + /api/v1 服务根直拼 +
 // applied/ignored 回显）→ 轮询 PENDING→queued、RUNNING→in_progress、
 // SUCCEEDED→completed（output.video_url 进 artifact）→ content 绝对 URL 无凭据
 // 直连 mp4 → 终态 usage（usage JSON 字符串解析出 5 秒计量照落；目录无 USD

@@ -73,7 +73,6 @@ func newAttemptErrorHarness(t *testing.T) *attemptErrorHarness {
 		settings:                      args.Settings,
 		signal:                        context.Background(),
 		requestLane:                   "text",
-		requestApiKeyAttemptCount:     ptrInt(0),
 		activeSameAccountRetryID:      &sameAccountRetryID,
 		activeAccountLockRetryLease:   newAccountLockLeaseRef(nil),
 		activeAccountLockObservation:  newAccountLockObservationRef(nil),
@@ -81,7 +80,6 @@ func newAttemptErrorHarness(t *testing.T) *attemptErrorHarness {
 		failedProxyDispatchKeys:       map[string]string{},
 		failedAccountIDs:              map[string]struct{}{},
 		recoverableFailedAccountIDs:   map[string]struct{}{},
-		cycleRecoverableAccountIDs:    map[string]struct{}{},
 		capacityLimitFailures:         newCapacityFailuresRef(nil),
 		pendingApiKeyFailures:         newPendingFailuresRef(nil),
 		lastAttempt:                   &harness.lastAttempt,
@@ -135,7 +133,7 @@ func (h *attemptErrorHarness) errorContext(account AccountCandidate, failure err
 		attemptStartedAt:              gatewayupstream.NowMs(),
 		auditAttemptID:                "audit-1",
 		hotQualityAttempt:             &hotQualityAttemptHandle{},
-		firstByteDeadlineTriggeredRef: ptrBool(false),
+		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
 		dispatchAttemptIdentity:       gatewayDispatchIdentityForTest(),
 	}
 	if mutate != nil {
@@ -146,6 +144,12 @@ func (h *attemptErrorHarness) errorContext(account AccountCandidate, failure err
 }
 
 func ptrBool(value bool) *bool { return &value }
+
+func atomicBoolPtr(value bool) *atomic.Bool {
+	result := &atomic.Bool{}
+	result.Store(value)
+	return result
+}
 
 func TestHandleUpstreamAttemptErrorRethrowsWallBudget(t *testing.T) {
 	harness := newAttemptErrorHarness(t)
@@ -965,4 +969,30 @@ func TestDispatchResponsePrecommitDeadlinePopulated(t *testing.T) {
 	if result.ConfirmHalfOpenSuccess() {
 		t.Fatal("未启用自动状态变更时 half-open 成功确认返回 false")
 	}
+}
+
+// TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead（T301 复审
+// R-1）：首字截止处理器跑在 transport timer goroutine 上写标志，主 goroutine
+// 的错误结算同时读；字段必须是原子类型，否则该交错构成数据竞争。用例只锁
+// 语义可并发执行，-race 下无报告。
+func TestFirstByteDeadlineTriggeredRefConcurrentTimerWriteAndErrorRead(t *testing.T) {
+	harness := newAttemptErrorHarness(t)
+	triggered := atomicBoolPtr(false)
+	var writer sync.WaitGroup
+	writer.Add(1)
+	go func() {
+		defer writer.Done()
+		for index := 0; index < 2000; index++ {
+			triggered.Store(index%2 == 0)
+		}
+	}()
+	for index := 0; index < 50; index++ {
+		_, _, _, err := harness.errorContext(testAccounts("a-1")[0], errors.New("upstream transport failed"), func(c *upstreamAttemptErrorContext) {
+			c.firstByteDeadlineTriggeredRef = triggered
+		})
+		if err != nil {
+			t.Fatalf("error context: %v", err)
+		}
+	}
+	writer.Wait()
 }

@@ -308,6 +308,11 @@ func TestFetchFirstAvailableUpstreamSuppressionSkipsAccount(t *testing.T) {
 	if !strings.Contains(attemptErr.LastAttempt.Message, "账号处于本地短期屏蔽") {
 		t.Fatalf("message = %q", attemptErr.LastAttempt.Message)
 	}
+	// T302 复审 N-1：本地屏蔽账户是可恢复失败，必须随错误导出；链面在切组
+	// 未成时可据此强制等待恢复，而不是直接终态。
+	if len(attemptErr.RecoverableAccountIDs) != 1 || attemptErr.RecoverableAccountIDs[0] != "a-1" {
+		t.Fatalf("RecoverableAccountIDs = %v, want [a-1]", attemptErr.RecoverableAccountIDs)
+	}
 }
 
 func TestSameAccountRetryReservationFlow(t *testing.T) {

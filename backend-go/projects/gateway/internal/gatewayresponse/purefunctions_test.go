@@ -324,29 +324,10 @@ func TestClassifyGatewayUpstreamFailureMatchesGatewayusageClassifier(t *testing.
 
 func status401() *int { value := 401; return &value }
 
-func TestClassifyGatewayDispatchExhaustion(t *testing.T) {
-	status := 503
-	tests := []struct {
-		name        string
-		lastAttempt *UpstreamAttemptSummary
-		want        GatewayDispatchExhaustionReason
-	}{
-		{"无尝试", nil, DispatchExhaustionNoAvailableAccount},
-		{"Key 池不可用", &UpstreamAttemptSummary{UpstreamURL: "account:api_key_pool_unavailable"}, DispatchExhaustionAPIKeyPoolUnavailable},
-		{"本地抑制", &UpstreamAttemptSummary{UpstreamURL: "account:locally_suppressed"}, DispatchExhaustionAllAccountsLocallySuppressed},
-		{"并发耗尽", &UpstreamAttemptSummary{UpstreamURL: "concurrency:limit"}, DispatchExhaustionAccountConcurrencyExhausted},
-		{"HTTP 错误", &UpstreamAttemptSummary{Status: &status}, DispatchExhaustionUpstreamHTTPError},
-		{"传输错误", &UpstreamAttemptSummary{UpstreamURL: "https://upstream.example"}, DispatchExhaustionUpstreamTransportError},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ClassifyGatewayDispatchExhaustion(tt.lastAttempt)
-			if got.FailureReason != tt.want {
-				t.Fatalf("FailureReason = %q, want %q", got.FailureReason, tt.want)
-			}
-		})
-	}
-}
+// 2026-12-06 C308-1 清理：TestClassifyGatewayDispatchExhaustion 随
+// failclass.go 中无生产调用方的重复 ClassifyGatewayDispatchExhaustion /
+// UpstreamAttemptSummary 一并删除；耗尽分类的唯一权威在
+// cmd/juhe-ai-gateway/chain_v1_loop.go（w1_v1_arms_test.go 覆盖）。
 
 func TestShouldInvalidateProviderModelCatalog(t *testing.T) {
 	if !ShouldInvalidateProviderModelCatalog("custom_provider_model_saved") {

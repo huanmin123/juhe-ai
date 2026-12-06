@@ -43,7 +43,7 @@
 
 ### 2.2 非目标
 
-- 不使用日级、周级或完整历史质量直接参与实时选号。
+- 不使用日级、周级或完整历史质量直接参与实时选号（C308-3，2026-12-06 起会话亲和也不再例外）。`QualityScore` 只用于展示/统计与独立评估；同层其余键持平时按稳定序决胜。热质量的短窗口样本仍按本设计参与排序。
 - 不为了学习质量向后排、低优先级或备用账号发送任何探索流量；也不为无样本账号制造合成业务请求。
 - 不做同时请求多个上游后取最快结果的并发抢跑。
 - 不用热质量直接修改 `accounts.status`、`schedulable`、`cooldown_until` 或用户配置的优先级。
@@ -350,7 +350,7 @@ spend 1 credit = 1 same_tier_exploration assignment
 - standalone：单 server 进程内存保存等价状态。
 - Redis 不可用时，performance 模式不能静默退回本机内存伪装成共享状态；按运行态基础设施故障处理。
 - 热质量桶全部带 TTL，可以丢失并从后续真实流量重新建立；活动电路状态也带 TTL，但不得靠自然过期直接恢复为 `CLOSED`，必须满足第 7 节的 TTL 与 due 索引不变量。
-- 现有数据库 `account_quality_scores` 可以继续用于页面、报表和历史排障，但不得成为本设计的实时调度读取依赖。
+- 现有数据库 `account_quality_scores` 可以继续用于页面、报表和历史排障，但不得成为本设计的实时调度读取依赖（会话亲和后继选择的末位决胜键见 §2.2，不属于本设计的热路径依赖）。
 - standalone 内存实现必须有固定最大条目数和到期清理；建议初始上限 10000 个热质量 key，达到上限时拒绝创建新的细分 key 并退化到已有协议级桶，不能无界增长。
 - performance Redis 必须记录 key 创建拒绝、高基数退化、内存压力和写入失败指标；TTL 不是缺少基数保护的替代品。
 
@@ -459,7 +459,18 @@ effectiveReliability = 0.5 + (reliability - 0.5) * confidence
 
 ### 5.6 同层排序键契约（缓存率感知）
 
-同层（tier）内候选的最终排序已由两两比较升级为满足严格弱序的全局排序键物化，键序固定为：
+同层（tier）内候选先按**统一硬分区**（C308-2，2026-12-06）分组，再在桶内使用排序键；分区优先于任何质量/缓存率/速度比较：
+
+```text
+层内桶序：正常 → 单一不良标记（回避或降级）→ 双重不良标记 → 硬忙
+```
+
+- **回避集合**：代理健康（OPEN 桶）、ClientIP 回避、客户端来源回避三类并集；某个来源当轮「全员回避旁路」时不参与合并，避免全员标记压制其他来源。
+- **降级集合**：`speed_first` 的 `latency_degraded` 且未「全员降级旁路」。
+- **硬忙**：并发达到硬上限的账户始终位于同层最后；硬忙不因质量/缓存率/速度被提前。
+- 分区在热质量排序后、亲和 claim 二次排序后、名额首选前移后统一重做；热质量/亲和/名额只在桶内保持或调整相对顺序。
+
+桶内排序键已由两两比较升级为满足严格弱序的全局排序键物化，键序固定为：
 
 ```text
 可靠性等级 -> 有效可靠性 -> 速度合格集 -> 缓存率档位 -> 物化速度键 -> StableBindingOrder -> 账户 ID / 原始下标
@@ -544,13 +555,17 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | `CLOSED` | 正常候选 | 不需要 | 没有共享故障阻断 |
 | `SUSPECT` | 排除并换号 | 仅一个 confirmation lease | 首次本地可验证失败后的即时止损 |
-| `OPEN` | 排除并换号 | 不允许 | 等待短退避到期 |
+| `OPEN` | 排除并换号 | 不在 OPEN 相位发放普通租约；退避到期由 canary 租约原子转入 `HALF_OPEN` | 等待短退避到期 |
 | `HALF_OPEN` | 排除并换号 | 仅一个 probe lease | 到期后的单飞验证 |
 | `RECOVERING` | 普通请求排除并换号 | 仅一个 matching-generation recovery canary lease | 防止偶尔成功一次立即恢复全部流量 |
 
 `framing_complete_neutral` 只证明当前传输 framing 已完成，可按匹配 generation 清理轻量 transport 怀疑；它不是账户或 Key 的业务成功证据。只有探针形成匹配 provenance 的 `complete_success`，或父 account 达到通用协议成功阈值，才算对应账户级业务恢复。仅收到响应头、首字节、部分 token、心跳，或请求被客户端取消，都不能关闭电路。
 
+`OPEN` 到期后的 `HALF_OPEN` 探测不由 jobs 独占（C308-5，2026-12-06）：gateway 派发路径在 `PrepareAttempt` 读到 `OPEN` 且 `retryAt` 已到期时，直接调用与 jobs 相同的 `acquire_canary` CAS 取得 probe lease；只有一个并发请求成为探针，其余请求继续排除并换号。`account-circuit-recovery` 仍是后台主动恢复的主驱动，但它被 disabled 时，真实流量仍能把 `OPEN → HALF_OPEN → RECOVERING` 推进，不会永久冻结；jobs `/health` 同时暴露 `degraded=true` 与 `degradedReasons`，保留 `ready` 的既有编排语义。租约 acquire 与 complete 必须使用不同 `transitionId`（completion 使用 acquisition id 加稳定后缀）：Lua `replayOrder` 按 `transitionId` 去重，复用 acquisition id 会把 completion 当作幂等重放吞掉，租约永远到不了终态；completion 重试仍按同一后缀保持幂等。活动相位（`OPEN/RECOVERING`）的 `retryAt` 按 30 分钟有界窗口自愈：读路径 `normalize` 对缺失 `retryAt/openedAt` 的活动态按 `now` 纠正，对超远 `retryAt` 截断到锚点加窗口；该窗口覆盖正常退避阶梯（gateway 60s、控制面 15min 加 jitter），只防脏数据或时钟漂移把状态永久钉死，不改变正常退避语义。
+
 `RECOVERING` 不允许普通请求无租约进入。每次只能有一个匹配当前 generation 的 recovery canary lease；canary 形成完整 transport framing 后原子递增 `recoveringSuccesses`，等待建议 3 秒恢复间隔后再允许下一个独立 lease。连续 3 个不同 lease 形成完整 framing 才关闭自动 transport circuit。这里的 `CLOSED` 只表示 transport 怀疑解除；若结果只是 `framing_complete_neutral`，仍不得恢复账户 / Key 业务运行态或持久状态，业务恢复继续要求匹配 provenance 的 `complete_success`。任意本地可验证 transport 失败或用户显式策略失败动作立即进入 `OPEN` 并增加退避；取消、没有形成真实 attempt 或旧 generation 结果只释放租约，不计成功或失败。后台恢复探针和受控真实请求都必须先取得该 lease，且恢复探针不进入业务热质量统计。
+
+派发引擎在候选循环经 `PrepareAttempt` 取得的确认句柄（SUSPECT 确认租约；非 `CLOSED` 账户在 `PrepareAttempt` 直接阻断、不产生句柄，`HALF_OPEN` 探测由链面独立 probe lease 管理）未随结果转出时——候选在并发槽拒绝、RPM 槽内拒绝、Key 池不可用、请求级去重、派发前锁行读失败、请求取消等未真实出站出口被跳过，或单候选处理以错误终态返回——引擎必须在候选处理结束按 `unknown` 中性结算该句柄并立即释放租约（BUG-0379，2026-12-06 补）。结算实现是「首个终态拥有租约」的幂等语义：重复或并发的结算调用只产生一次终态并返回同一结果，不清除失败证据、不推进相位；与既有失败响应臂同语义，`unknown` 结算会推进退避尝试计数并设置 `retryAtMs`（属于租约归还的一部分，不是新的失败证据）。句柄已被准入互斥等既有显式结算点结算时，兜底结算自然退化为幂等回读。已选中候选的句柄所有权随 `UpstreamDispatchResult` 转出，由链面 post-verdict 按实际结局分类结算，引擎不得提前结算。未派发出口不结算会让确认租约悬挂整个租约期（约 30 分钟），期间同 scope 后续请求只能取得 observer 句柄，SUSPECT 无法按真实确认探测升级 `OPEN`。
 
 ### 7.2 Redis 状态
 
@@ -665,7 +680,7 @@ confirmation、half-open 和 recovery canary 的初始租约必须一次覆盖�
 
 ### 7.6 本地单机形态恢复驱动（gateway 进程内，2026-10-08）
 
-§7.4 的生命周期闭环依赖一个后台恢复驱动按期推进到期状态（确认/金丝雀/退避）。在 Redis 共享运行态形态下该职责归 jobs 的 `account-circuit-recovery` 任务族；**历史截面（SQLite 模式，已于 2026-10-25 退役）**：本地单机形态（SQLite + 无 Redis，memory 运行态）下该任务族 fail-closed disabled，而熔断运行态是 gateway 进程内事实——若 gateway 内无替补驱动，账户熔断后永久冻结直到进程重启（PLAN-20261008T113056000Z（已清理，git 历史可溯） 修复的缺口）。现行 Redis 为必填，恢复驱动由 jobs 任务族唯一承载。
+§7.4 的生命周期闭环依赖一个后台恢复驱动按期推进到期状态（确认/金丝雀/退避）。在 Redis 共享运行态形态下该职责归 jobs 的 `account-circuit-recovery` 任务族；**历史截面（SQLite 模式，已于 2026-10-25 退役）**：本地单机形态（SQLite + 无 Redis，memory 运行态）下该任务族 fail-closed disabled，而熔断运行态是 gateway 进程内事实——若 gateway 内无替补驱动，账户熔断后永久冻结直到进程重启（PLAN-20261008T113056000Z（已清理，git 历史可溯） 修复的缺口）。现行 Redis 为必填，后台恢复驱动由 jobs 任务族承载；gateway 不装配后台恢复组件，但请求热路径在 `OPEN` 到期时按 §7.1 取得 canary 租约兜底（C308-5），任务被 disabled 时由 `/health` 的 `degraded` 暴露降级。
 
 形态归属裁决：**谁拥有运行态，谁负责恢复**。运行态在 memory 驱动（`JUHE_AI_RUNTIME_STATE_DRIVER != "redis"`，即 runtime mode 自动推断的 standalone 默认形态）下归 gateway 进程所有，恢复驱动随 gateway 进程装配（supervisor 组件 `account-circuit-recovery`）；redis 驱动下运行态共享，恢复仍归 jobs，gateway 不装配——同进程不会出现双驱动重复探针（store 级 lease/generation/revision CAS 围栏兜底单 winner，但职责单一化）。这是运行态归属决定的依赖门禁，不是功能开关，无任何配置项。
 

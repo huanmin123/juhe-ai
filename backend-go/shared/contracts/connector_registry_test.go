@@ -669,7 +669,9 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 	// minimax_media（/v1）六处由服务根改写为版本根；2026-12-01 官方文档
 	// 放宽批新档同口径（volcengine_anthropic /api/compatible/v1、
 	// qwen_anthropic /apps/anthropic/v1、minimax 对话两档 /v1 与
-	// /anthropic/v1）。
+	// /anthropic/v1）；2026-12-06 用户裁决废除 qwen_dashscope 的 R6 origin
+	// 特例，preset 级缺省收敛为对话/向量档 compatible-mode 版本根（重排/
+	// 视频/音频档 api/v1 版本根按域投影，见 PresetDefaultBaseURLForDomain）。
 	expected := map[string]string{
 		PresetGPTOpenAIV1:            "https://api.openai.com/v1",
 		PresetXAIOpenAIV1:            "https://api.x.ai/v1",
@@ -687,7 +689,7 @@ func TestPresetDefaultBaseURLs(t *testing.T) {
 		PresetVolcengineArk:          "https://ark.cn-beijing.volces.com/api/v3",
 		PresetVolcengineOpenSpeech:   "https://openspeech.bytedance.com",
 		PresetVolcengineAnthropicV1:  "https://ark.cn-beijing.volces.com/api/compatible/v1",
-		PresetQwenDashScope:          "https://dashscope.aliyuncs.com",
+		PresetQwenDashScope:          "https://dashscope.aliyuncs.com/compatible-mode/v1",
 		PresetQwenAnthropicV1:        "https://dashscope.aliyuncs.com/apps/anthropic/v1",
 		PresetMoonshotOpenAIV1:       "https://api.moonshot.cn/v1",
 		PresetMoonshotAnthropicV1:    "https://api.moonshot.cn/anthropic/v1",
@@ -778,6 +780,52 @@ func TestPresetDefaultBaseURLAccessor(t *testing.T) {
 	}
 }
 
+// TestPresetDefaultBaseURLForDomain 断言按域能力投影的缺省 base_url
+//（2026-12-06 用户裁决废除 qwen_dashscope 的 R6 origin 特例）：qwen 六域中
+// 对话/向量档 = compatible-mode 版本根，重排/视频/音频档 = api/v1 版本根；
+// 其余 preset 与未知域回落 preset 级 PresetDefaultBaseURL；未知 preset 返回
+// 空串。
+func TestPresetDefaultBaseURLForDomain(t *testing.T) {
+	const compatibleModeRoot = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+	const nativeRoot = "https://dashscope.aliyuncs.com/api/v1"
+	wantByDomain := map[string]string{
+		DomainChat:      compatibleModeRoot,
+		DomainEmbedding: compatibleModeRoot,
+		DomainVideo:     nativeRoot,
+		DomainAudio:     nativeRoot,
+		DomainRerank:    nativeRoot,
+	}
+	for _, domain := range []string{DomainChat, DomainEmbedding, DomainVideo, DomainAudio, DomainRerank, DomainImage} {
+		got := PresetDefaultBaseURLForDomain(PresetQwenDashScope, domain)
+		want, projected := wantByDomain[domain]
+		if !projected {
+			// qwen_dashscope 无 image 组合：未知域回落 preset 级缺省
+			//（compatible-mode 版本根）。
+			want = compatibleModeRoot
+		}
+		if got != want {
+			t.Errorf("PresetDefaultBaseURLForDomain(%q, %q) = %q, want %q", PresetQwenDashScope, domain, got, want)
+		}
+	}
+	// 非 qwen preset 回落 preset 级缺省：逐 preset 与 PresetDefaultBaseURL 同源。
+	for _, record := range connectorPresetRecords {
+		if record.Code == PresetQwenDashScope {
+			continue
+		}
+		for _, domain := range []string{DomainChat, DomainEmbedding, DomainVideo, DomainAudio, DomainRerank, DomainImage, "unknown_domain"} {
+			if got := PresetDefaultBaseURLForDomain(record.Code, domain); got != PresetDefaultBaseURL(record.Code) {
+				t.Errorf("PresetDefaultBaseURLForDomain(%q, %q) = %q, want 回落 preset 级 %q", record.Code, domain, got, PresetDefaultBaseURL(record.Code))
+			}
+		}
+	}
+	// 未知 preset 返回空串（与 PresetDefaultBaseURL 同口径）。
+	for _, domain := range []string{DomainChat, DomainVideo, "unknown_domain"} {
+		if got := PresetDefaultBaseURLForDomain("no_such_preset", domain); got != "" {
+			t.Errorf("未知 preset 应返回空串, got %q（domain=%s）", got, domain)
+		}
+	}
+}
+
 // TestRegistryFingerprint 断言 fingerprint 稳定、64 位小写 hex，
 // 且 canonical JSON 为 72 元素（chat 域单 mode 组合）紧凑数组、nullable 字段
 // 输出 JSON null。
@@ -793,10 +841,11 @@ func TestRegistryFingerprint(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(first) {
 		t.Fatalf("fingerprint 不是 64 位小写 hex: %q", first)
 	}
-	// 2026-12-02 通用中转批（11 driver / 23 preset / 45 组合 / 72 mode 组合）
-	// 后的钉值。registry tuple、词表、模板或 default_base_url 任何变化都必须
-	// 同次重算本值并同步设计文档，不得只改期望值放行。
-	const expectedFingerprint = "14a79fd4536ea6f3e6b5213d7aa533275e2610c882a97c271a2133d845d020b6"
+	// 2026-12-06 qwen_dashscope 去 R6 origin 特例批（操作模板与探针去服务根
+	// 前缀、default_base_url 收敛 compatible-mode 版本根）重算的钉值。registry
+	// tuple、词表、模板或 default_base_url 任何变化都必须同次重算本值并同步
+	// 设计文档，不得只改期望值放行。
+	const expectedFingerprint = "43f14a12306a3f470fd542518d6bbbb10c468d4559b97cf700afa44cca297511"
 	if first != expectedFingerprint {
 		t.Fatalf("RegistryFingerprint() = %q, want %q", first, expectedFingerprint)
 	}
@@ -979,9 +1028,8 @@ func TestRegistryInternalConsistency(t *testing.T) {
 	// 公共协议面模板家族：文本 preset 精确使用公共清单；媒体 preset 精确使用
 	// 媒体协议契约清单（逐条章节来源见下方断言注释）。模板自上游 Base URL
 	// 版本根语义 v2（R2）起不含版本前缀——版本段（/v1、/v1beta、/api/v3）
-	// 属于 base_url 版本根；唯一例外是 qwen_dashscope（base_url 语义是
-	// origin，服务路径随操作路径登记，R6 保持全路径，并补登记 OpenAI 兼容
-	// 模式 chat 模板）。
+	// 属于 base_url 版本根；qwen_dashscope 自 2026-12-06 用户裁决起同样去
+	// 服务根前缀（废除 R6 origin 特例，base_url 统一版本根语义）。
 	openAITemplateSet := toSet(openAIOperationTemplates)
 	for _, preset := range []string{
 		PresetGPTOpenAIV1, PresetXAIOpenAIV1,
@@ -1022,7 +1070,8 @@ func TestRegistryInternalConsistency(t *testing.T) {
 	// 章节逐条注明，版本前缀随 R2 归属 base_url 版本根）：minimax §8.1 视频 +
 	// §8.2 TTS；ark §9.1 视频创建与轮询；openspeech §9.2 TTS + 长转写
 	// submit/query（无取消端点）；qwen §11 录音识别 + §10.1 万相视频 + 两域
-	// 共用 DashScope 轮询 + OpenAI 兼容模式 chat（全路径，R6）。
+	// 共用 DashScope 轮询 + OpenAI 兼容模式 chat（2026-12-06 用户裁决废除 R6
+	// origin 特例，模板统一去服务根前缀）。
 	mediaTemplateSets := map[string][]string{
 		PresetMiniMaxMedia: {
 			"POST /video_generation",
@@ -1040,14 +1089,14 @@ func TestRegistryInternalConsistency(t *testing.T) {
 			"POST /auc/bigmodel/query",
 		},
 		PresetQwenDashScope: {
-			"POST /compatible-mode/v1/chat/completions",
-			// 2026-12-01 放宽批：chat 同前缀 Responses 面（R6 全路径）。
-			"POST /compatible-mode/v1/responses",
-			"POST /compatible-mode/v1/embeddings",
-			"POST /api/v1/services/audio/asr/transcription",
-			"POST /api/v1/services/aigc/video-generation/video-synthesis",
-			"POST /api/v1/services/rerank/text-rerank/text-rerank",
-			"GET /api/v1/tasks/{task_id}",
+			"POST /chat/completions",
+			// 2026-12-01 放宽批：chat 同版本根 Responses 面。
+			"POST /responses",
+			"POST /embeddings",
+			"POST /services/audio/asr/transcription",
+			"POST /services/aigc/video-generation/video-synthesis",
+			"POST /services/rerank/text-rerank/text-rerank",
+			"GET /tasks/{task_id}",
 		},
 	}
 	for _, preset := range []string{PresetMiniMaxMedia, PresetVolcengineArk, PresetVolcengineOpenSpeech, PresetQwenDashScope} {

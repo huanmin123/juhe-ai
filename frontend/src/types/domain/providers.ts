@@ -168,6 +168,13 @@ export interface ProviderProtocolProfileDefinition {
    * 同协议多档案同值，chat 域无此键）。五域表单「协议」候选只读这份投影。
    */
   domainProtocols?: Partial<Record<ProviderConnectorCapabilityDomain, ProviderDomainProtocolDefinition>>
+  /**
+   * 按域缺省 Base URL（connector-options 按域投影累积）：同一档案跨域根地址
+   * 可能不同（如 qwen chat/embedding 为 compatible-mode 根，视频/音频/重排为
+   * `api/v1` 根）。表单预填与「未手填」判定按能力域取值；无登记的域回落
+   * `baseUrl`（chat 首域投影值）。
+   */
+  domainDefaultBaseUrls?: Partial<Record<ProviderConnectorCapabilityDomain, string>>
 }
 
 /** 统一媒体计费模板（非对话媒体统一计费设计 §5.1）。 */

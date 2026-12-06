@@ -51,6 +51,13 @@ export interface AccountConnectorCatalogEntry {
   /** 五域上游协议，按域累积（仅五域投影携带；chat 域无此键）。 */
   domainProtocols?: Partial<Record<AccountCapabilityDomain, ProviderDomainProtocolDefinition>>
   defaultBaseUrl: string
+  /**
+   * 按域累积的缺省 Base URL（connector-options 按域投影，键唯一）：同一连接器
+   * 跨域根地址可能不同（如 qwen chat/embedding 为 compatible-mode 根，
+   * video/audio/rerank 为 api/v1 根）。`defaultBaseUrl` 保留 chat 首域投影值，
+   * 仅作回落与既有消费面兼容。
+   */
+  domainDefaultBaseUrls?: Partial<Record<AccountCapabilityDomain, string>>
   domains: AccountCapabilityDomain[]
   chatEndpointModes: AccountSupportedEndpointMode[]
 }
@@ -163,6 +170,7 @@ function buildConnectorProfile(
   const endpointFamilies = endpointFamiliesFor(chatEndpointModes, domains)
   const protocolFaces = uniqueProtocolFaces(connectors.flatMap((connector) => connector.protocolFaces))
   const domainProtocols = mergeDomainProtocols(connectors)
+  const domainDefaultBaseUrls = mergeDomainDefaultBaseUrls(connectors)
   return {
     // 档案身份即 registry 连接 preset：创建载荷只用 protocolFamily，preset 仅作
     // 前端查表身份（模型下拉/批量编辑上下文），不再作为写入入参。
@@ -181,7 +189,8 @@ function buildConnectorProfile(
     capabilityDomains: domains,
     protocolFaces,
     chatEndpointModes,
-    domainProtocols
+    domainProtocols,
+    domainDefaultBaseUrls
   }
 }
 
@@ -228,6 +237,9 @@ function mergeConnectorOptions(
       const protocolFaces = domain === 'chat' ? uniqueProtocolFaces(option.protocolFaces) : []
       // 五域上游协议只取五域投影的 domainProtocol（chat 域响应不携带该键）。
       const domainProtocols = domainProtocolsFor(domain, option.domainProtocol)
+      // 缺省 Base URL 按域累积（每域每连接器至多一次）：合并值只保留 chat
+      // 首域投影，跨域根地址差异由 domainDefaultBaseUrls 承载。
+      const domainDefaultBaseUrls = domainDefaultBaseUrlFor(domain, option.defaultBaseUrl)
       const existing = merged.get(connectorId)
       if (!existing) {
         merged.set(connectorId, {
@@ -241,6 +253,7 @@ function mergeConnectorOptions(
           protocolFaces,
           domainProtocols,
           defaultBaseUrl: String(option.defaultBaseUrl ?? '').trim(),
+          domainDefaultBaseUrls,
           domains: uniqueDomains(domains),
           chatEndpointModes
         })
@@ -250,6 +263,7 @@ function mergeConnectorOptions(
       existing.domains = uniqueDomains([...existing.domains, ...domains])
       existing.protocolFaces = uniqueProtocolFaces([...existing.protocolFaces, ...protocolFaces])
       existing.domainProtocols = { ...(existing.domainProtocols ?? {}), ...domainProtocols }
+      existing.domainDefaultBaseUrls = { ...(existing.domainDefaultBaseUrls ?? {}), ...domainDefaultBaseUrls }
       existing.chatEndpointModes = uniqueModes([...existing.chatEndpointModes, ...chatEndpointModes])
     }
   }
@@ -421,6 +435,46 @@ function mergeDomainProtocols(
     }
   }
   return output
+}
+
+/** 单个域投影项 → 该域的缺省 Base URL 登记；空值不写入。 */
+function domainDefaultBaseUrlFor(
+  domain: AccountCapabilityDomain,
+  baseUrl: string | undefined
+): Partial<Record<AccountCapabilityDomain, string>> {
+  const value = String(baseUrl ?? '').trim()
+  if (!value) return {}
+  return { [domain]: value }
+}
+
+/** 同一 preset 跨域投影的缺省 Base URL 取并集（每个域一份；同域先到值不覆盖）。 */
+function mergeDomainDefaultBaseUrls(
+  connectors: AccountConnectorCatalogEntry[]
+): Partial<Record<AccountCapabilityDomain, string>> {
+  const output: Partial<Record<AccountCapabilityDomain, string>> = {}
+  for (const connector of connectors) {
+    for (const domain of ACCOUNT_CONNECTOR_CATALOG_DOMAINS) {
+      if (output[domain]) continue
+      const value = String(connector.domainDefaultBaseUrls?.[domain] ?? '').trim()
+      if (!value) continue
+      output[domain] = value
+    }
+  }
+  return output
+}
+
+/**
+ * 档案在指定能力域的缺省 Base URL：该域投影登记值优先，否则回落档案级
+ * `baseUrl`（chat 首域投影值；兼容无登记的档案/域）。无档案返回 undefined。
+ * 五域表单预填与「未手填」判定统一走本助手（2026-12-06 按域预填契约）。
+ */
+export function profileDefaultBaseUrlForDomain(
+  profile: ProviderProtocolProfileDefinition | undefined,
+  domain: AccountCapabilityDomain | undefined
+): string | undefined {
+  if (!profile) return undefined
+  const mapped = domain ? String(profile.domainDefaultBaseUrls?.[domain] ?? '').trim() : ''
+  return mapped || profile.baseUrl
 }
 
 function uniqueModes(modes: readonly string[]): AccountSupportedEndpointMode[] {

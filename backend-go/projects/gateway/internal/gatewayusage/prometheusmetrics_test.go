@@ -76,6 +76,44 @@ func TestHTTPMetricsStatReadDuration(t *testing.T) {
 	}
 }
 
+// TestHTTPMetricsAccountConcurrencyWait 锁定 C308-8 并发槽短等观测：零等待
+// 不产生序列；正等待同时产出按出口分类的计数与时长直方图。
+func TestHTTPMetricsAccountConcurrencyWait(t *testing.T) {
+	metrics := newPrometheusMetrics()
+	metrics.recordAccountConcurrencyWait(0, "acquired")
+	if render := metrics.gatherText(); strings.Contains(render, "juhe_ai_gateway_account_concurrency_waits_total{") {
+		t.Fatalf("零等待不得产生计数序列:\n%s", render)
+	}
+	metrics.recordAccountConcurrencyWait(240, "concurrency_exhausted")
+	render := metrics.gatherText()
+	for _, want := range []string{
+		`juhe_ai_gateway_account_concurrency_waits_total{outcome="concurrency_exhausted",service="juhe-ai"} 1`,
+		`juhe_ai_gateway_account_concurrency_wait_ms_bucket{service="juhe-ai",le="240"} 1`,
+		`juhe_ai_gateway_account_concurrency_wait_ms_sum{service="juhe-ai"} 240`,
+		`juhe_ai_gateway_account_concurrency_wait_ms_count{service="juhe-ai"} 1`,
+	} {
+		if !strings.Contains(render, want) {
+			t.Fatalf("render missing %q:\n%s", want, render)
+		}
+	}
+}
+
+// TestHTTPMetricsT315Counters 锁定 64 次截断阶段与容量等待出口计数（T315）。
+func TestHTTPMetricsT315Counters(t *testing.T) {
+	metrics := newPrometheusMetrics()
+	metrics.recordRequestAttemptLimitExhausted("capacity_wait")
+	metrics.recordCapacityWaitExit("reset_beyond_wall")
+	render := metrics.gatherText()
+	for _, want := range []string{
+		`juhe_ai_gateway_request_attempt_limit_exhausted_total{service="juhe-ai",stage="capacity_wait"} 1`,
+		`juhe_ai_gateway_capacity_wait_exits_total{reason="reset_beyond_wall",service="juhe-ai"} 1`,
+	} {
+		if !strings.Contains(render, want) {
+			t.Fatalf("render missing %q:\n%s", want, render)
+		}
+	}
+}
+
 func TestHTTPMetricsRequestLifecycle(t *testing.T) {
 	metrics := newPrometheusMetrics()
 	request := metrics.startRequest("/v1/chat/completions", "POST", 1_000)

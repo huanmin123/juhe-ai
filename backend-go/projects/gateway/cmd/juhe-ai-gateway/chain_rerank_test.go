@@ -4,6 +4,7 @@ package main
 // 链级 URL 构造、请求报文转换与响应归一的钉值测试。
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -50,38 +51,34 @@ func TestChainRerankPathDetection(t *testing.T) {
 }
 
 func TestChainQwenRerankUpstreamURL(t *testing.T) {
-	cases := []struct {
-		name, base, want string
-	}{
-		{
-			name: "origin base",
-			base: "https://dashscope.aliyuncs.com",
-			want: "https://dashscope.aliyuncs.com" + qwenRerankUpstreamPath,
-		},
-		{
-			name: "compatible-mode base stripped",
-			base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			want: "https://dashscope.aliyuncs.com" + qwenRerankUpstreamPath,
-		},
-		{
-			name: "api v1 base stripped",
-			base: "https://dashscope.aliyuncs.com/api/v1/",
-			want: "https://dashscope.aliyuncs.com" + qwenRerankUpstreamPath,
-		},
+	// 动机（qwen 服务根反转）：qwen 重排走 DashScope text-rerank 服务路径
+	// 直拼（无前缀 opPath），服务根 /api/v1 由账户 base_url 版本根承载；不再
+	// 有存量剥根分支（错误形态写面不强制拦截，由连接测试/探针暴露）。
+	driver := newChainProviderDriver()
+	account := gatewaydispatch.AccountCandidate{
+		ID:              "acc_qwen_rerank",
+		VendorCode:      "qwen",
+		ProtocolCode:    "openai",
+		ProtocolVersion: "v1",
+		BaseURL:         "https://dashscope.aliyuncs.com/api/v1",
+		APIKey:          "qk-1",
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := chainQwenRerankUpstreamURL(tc.base)
-			if err != nil {
-				t.Fatalf("chainQwenRerankUpstreamURL(%q): %v", tc.base, err)
-			}
-			if got != tc.want {
-				t.Fatalf("url = %q, want %q", got, tc.want)
-			}
-		})
+	req := newRerankTestRequest(t, `{"model":"gte-rerank","query":"q","documents":["a"]}`)
+	urls, err := driver.BuildGatewayUpstreamURLsForAccount(context.Background(), account, req)
+	if err != nil {
+		t.Fatalf("qwen rerank build urls: %v", err)
 	}
-	if _, err := chainQwenRerankUpstreamURL("not-a-url"); err == nil {
-		t.Fatal("invalid base url must fail")
+	if len(urls) != 1 || urls[0] != "https://dashscope.aliyuncs.com/api/v1"+qwenRerankUpstreamPath {
+		t.Fatalf("urls = %#v", urls)
+	}
+	// base 未带服务根时原样直拼，不剥根兜底（直拼契约）。
+	plainAccount := gatewaydispatch.AccountCandidate{VendorCode: "qwen", BaseURL: "https://dashscope.aliyuncs.com"}
+	got, err := chainRerankUpstreamURL(plainAccount, req)
+	if err != nil {
+		t.Fatalf("chainRerankUpstreamURL(plain base): %v", err)
+	}
+	if got != "https://dashscope.aliyuncs.com"+qwenRerankUpstreamPath {
+		t.Fatalf("plain base url = %q", got)
 	}
 }
 

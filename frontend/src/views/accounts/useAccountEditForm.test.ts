@@ -854,15 +854,16 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
       ctx.form.baseUrl = 'https://custom-relay.example/v3'
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(true)
-      // 未手填（等于当前档案默认）→ 随新档案预填并清空提示。
-      ctx.form.baseUrl = 'https://dashscope.aliyuncs.com'
+      // 未手填（等于当前域缺省）→ 随新档案预填并清空提示；qwen 视频域缺省
+      // 按 domainDefaultBaseUrls 为 api/v1 根，不是 chat 首域的 compatible-mode 根。
+      ctx.form.baseUrl = 'https://dashscope.aliyuncs.com/api/v1'
       ctx.selectDomainProtocol('volcengine_seedance')
       await flushTicks()
       expect(ctx.form.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
       ctx.selectDomainProtocol('qwen_wanx')
       await flushTicks()
-      expect(ctx.form.baseUrl).toBe('https://dashscope.aliyuncs.com')
+      expect(ctx.form.baseUrl).toBe('https://dashscope.aliyuncs.com/api/v1')
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
       // 厂商原生手填 → 通用中转：重置为通用中转站点根（空）。
       ctx.form.baseUrl = 'https://custom-relay.example/v3'

@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
 )
 
@@ -104,6 +107,51 @@ func TestRequestUpstreamMarksDialPhaseStartedTransportError(t *testing.T) {
 	if !errors.As(err, &dialPhase) {
 		t.Fatalf("connection refused 必须标记 dial 阶段, got %v", err)
 	}
+	if IsProxyConnectStartedTransportError(err) {
+		t.Fatal("直连上游的 dial 失败不得标记为代理连接失败")
+	}
+}
+
+// TestRequestUpstreamMarksProxyConnectFailure: 绑定已关闭的 HTTP 代理时，
+// client.Do 的 proxyconnect 失败必须同时携带 dial 阶段与代理连接事实
+// （T317：代理主机连接失败可导出为可恢复失败并做代理级跳过）。
+func TestRequestUpstreamMarksProxyConnectFailure(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"should-not-reach"}`))
+	}))
+	defer upstream.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	proxy.Close() // 只借地址：代理端口已关闭 → 代理主机连接失败
+
+	_, err := RequestUpstream(context.Background(), upstream.URL+"/v1/chat/completions", UpstreamRequestOptions{
+		Method:          http.MethodPost,
+		Body:            []byte(`{"model":"gpt-test"}`),
+		ProxyURL:        proxy.URL,
+		DisableTimeouts: true,
+	}, TransportDeps{})
+	if err == nil {
+		t.Fatal("代理端口已关闭必须失败")
+	}
+	if !IsProxyConnectStartedTransportError(err) {
+		t.Fatalf("proxyconnect 失败必须标记代理主机连接失败, got %v", err)
+	}
+}
+
+func TestIsProxyConnectStartedTransportErrorRequiresFlag(t *testing.T) {
+	started := &StartedTransportError{Err: errors.New("proxyconnect tcp: connection refused")}
+	if !IsProxyConnectStartedTransportError(&DialPhaseTransportError{Err: started, ProxyFailure: ProxyFailureConnect}) {
+		t.Fatal("dial 阶段 + 代理连接标记必须被识别")
+	}
+	if IsProxyConnectStartedTransportError(&DialPhaseTransportError{Err: started}) {
+		t.Fatal("无代理连接标记的 dial 阶段失败不得识别")
+	}
+	if IsProxyConnectStartedTransportError(started) {
+		t.Fatal("无 dial 阶段包装不得识别")
+	}
+	if IsProxyConnectStartedTransportError(nil) {
+		t.Fatal("nil 不得识别")
+	}
 }
 
 // newRecordingCircuitAttempt 构造挂真实 CircuitService 的熔断尝试，
@@ -147,6 +195,77 @@ func newRecordingCircuitAttempt(t *testing.T, accountID string) (*gatewaycircuit
 	return preparation.Attempt, mutations
 }
 
+// newConfirmationCircuitAttempt 构造已进入 SUSPECT、下一次尝试携带
+// confirmation 租约的熔断尝试；热质量终态只在确认态尝试上记录。
+func newConfirmationCircuitAttempt(t *testing.T, accountID string) (*gatewaycircuit.Attempt, *atomic.Int64) {
+	t.Helper()
+	clock := int64(0)
+	now := func() int64 { return clock }
+	store, err := gatewaycircuit.NewMemoryStore(gatewaycircuit.MemoryStoreOptions{Capacity: 1024, Now: now})
+	if err != nil {
+		t.Fatalf("memory store: %v", err)
+	}
+	mutations := &atomic.Int64{}
+	service, err := gatewaycircuit.NewCircuitService(store, gatewaycircuit.ServiceOptions{
+		Now: now,
+		OnMutation: func(context.Context, gatewaycircuit.MutationEvent) error {
+			mutations.Add(1)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("circuit service: %v", err)
+	}
+	account := gatewayruntimecache.OpenAIAccountSecret{
+		ID:                        accountID,
+		VendorCode:                "gpt",
+		ProviderProtocolProfileID: "openai_profile",
+		ProtocolCode:              "openai",
+		ProtocolVersion:           "v1",
+		APIKey:                    "sk-test",
+	}
+	model := "gpt-test"
+	firstEvidence := strings.Repeat("b", 64)
+	preparation, err := service.PrepareAttempt(context.Background(), gatewaycircuit.PrepareAttemptInput{
+		Account:                     account,
+		RequestLane:                 gatewaycircuit.LaneText,
+		Model:                       &model,
+		ConfirmationLeaseDurationMs: 30_000,
+		FailureEvidenceKey:          &firstEvidence,
+	})
+	if err != nil {
+		t.Fatalf("prepare attempt: %v", err)
+	}
+	if preparation.Outcome != gatewaycircuit.PrepareDispatchable || preparation.Attempt == nil {
+		t.Fatalf("prepare = (%s, %#v)", preparation.Outcome, preparation.Attempt)
+	}
+	if preparation.Attempt.IsConfirmation() {
+		t.Fatal("CLOSED 账户的首次尝试不应携带 confirmation 租约")
+	}
+	if _, err := preparation.Attempt.ReportTransportFailure(context.Background(), gatewaycircuit.TransportFailure{
+		Kind: gatewaycircuit.TransportFailureKindTransport, Reason: "proxy failure",
+	}); err != nil {
+		t.Fatalf("report transport failure: %v", err)
+	}
+	clock += 3_001
+	confirmationEvidence := strings.Repeat("a", 64)
+	confirmation, err := service.PrepareAttempt(context.Background(), gatewaycircuit.PrepareAttemptInput{
+		Account:                     account,
+		RequestLane:                 gatewaycircuit.LaneText,
+		Model:                       &model,
+		ConfirmationLeaseDurationMs: 30_000,
+		FailureEvidenceKey:          &confirmationEvidence,
+	})
+	if err != nil {
+		t.Fatalf("confirmation prepare: %v", err)
+	}
+	if confirmation.Outcome != gatewaycircuit.PrepareDispatchable || confirmation.Attempt == nil ||
+		!confirmation.Attempt.IsConfirmation() {
+		t.Fatalf("confirmation prepare = (%s, %#v)", confirmation.Outcome, confirmation.Attempt)
+	}
+	return confirmation.Attempt, mutations
+}
+
 // TestHandleUpstreamAttemptErrorDialPhaseSkipsCircuitButExcludesAccount:
 // dial 阶段失败保持候选排除（failedAccountIDs），但不喂账户熔断。
 func TestHandleUpstreamAttemptErrorDialPhaseSkipsCircuitButExcludesAccount(t *testing.T) {
@@ -169,8 +288,321 @@ func TestHandleUpstreamAttemptErrorDialPhaseSkipsCircuitButExcludesAccount(t *te
 	if _, ok := harness.input.failedAccountIDs["a-1"]; !ok {
 		t.Fatal("dial 阶段失败必须保持候选排除（failedAccountIDs）")
 	}
+	if len(harness.input.recoverableFailedAccountIDs) != 0 {
+		t.Fatalf("普通 dial 阶段失败不得导出为可恢复失败, got %v", harness.input.recoverableFailedAccountIDs)
+	}
+	if len(harness.input.failedProxyDispatchKeys) != 0 {
+		t.Fatalf("普通 dial 阶段失败不得登记代理记忆, got %v", harness.input.failedProxyDispatchKeys)
+	}
 	if mutations.Load() != 0 {
 		t.Fatalf("dial 阶段失败不得喂账户熔断, mutations = %d", mutations.Load())
+	}
+}
+
+// TestHandleUpstreamAttemptErrorProxyConnectFailureRegistersRecoverableFailure：
+// 代理主机连接失败是请求内已独立确认的代理事实，终态跳过时必须同时导出
+// 可恢复失败（T317）并登记代理记忆，供同代理账户本轮跳过。
+func TestHandleUpstreamAttemptErrorProxyConnectFailureRegistersRecoverableFailure(t *testing.T) {
+	harness := newAttemptErrorHarness(t)
+	profileID := "proxy-1"
+	account := testAccounts("a-1")[0]
+	account.ProxyProfileID = &profileID
+	proxyErr := &PrimaryStartedGatewayTransportError{Err: &DialPhaseTransportError{
+		Err: &StartedTransportError{Err: &url.Error{
+			Op:  "Post",
+			URL: "https://up.example/v1/chat/completions",
+			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connect: connection refused")},
+		}},
+		ProxyFailure: ProxyFailureConnect,
+	}}
+	_, kind, stop, err := harness.errorContext(account, proxyErr, func(errorCtx *upstreamAttemptErrorContext) {
+		errorCtx.loop.in.args.RememberUpstreamAttemptFailure = func(string, gatewayclientip.AccountFailure) {
+			t.Fatal("代理主机连接失败不得写入来源避让 PendingFailures")
+		}
+	})
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if kind != errorKindHandled || stop.kind != errorStopSkipAccount {
+		t.Fatalf("kind=%v stop=%#v", kind, stop)
+	}
+	if _, ok := harness.input.failedAccountIDs["a-1"]; !ok {
+		t.Fatal("代理连接失败必须进入失败集合")
+	}
+	if _, ok := harness.input.recoverableFailedAccountIDs["a-1"]; !ok {
+		t.Fatalf("代理主机连接失败必须导出为可恢复失败, got %v", harness.input.recoverableFailedAccountIDs)
+	}
+	if reason := harness.input.failedProxyDispatchKeys["profile:proxy-1"]; reason == "" {
+		t.Fatalf("代理主机连接失败必须登记代理记忆, got %v", harness.input.failedProxyDispatchKeys)
+	}
+}
+
+// TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsApiKeyRotation：代理
+// 主机连接失败是代理链路问题，不能因 opaque failover / 文本确认态进入同账户
+// Key 轮换——轮换只会继续反向代理链路重试；必须直接跳过账户并登记代理记忆。
+func TestHandleUpstreamAttemptErrorProxyConnectFailureSkipsApiKeyRotation(t *testing.T) {
+	harness := newAttemptErrorHarness(t)
+	harness.engine.FailureDispatcher = &fakeFailureDispatcher{opaqueFailover: true}
+	profileID := "proxy-1"
+	fingerprint := "fp-1"
+	account := testAccounts("a-1")[0]
+	account.ProxyProfileID = &profileID
+	account.SelectedAPIKeyFingerprint = &fingerprint
+	account.APIKeys = []string{"key-1", "key-2"}
+	proxyErr := &PrimaryStartedGatewayTransportError{Err: &DialPhaseTransportError{
+		Err: &StartedTransportError{Err: &url.Error{
+			Op:  "Post",
+			URL: "https://up.example/v1/chat/completions",
+			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("connect: connection refused")},
+		}},
+		ProxyFailure: ProxyFailureConnect,
+	}}
+	errorCtx, kind, stop, err := harness.errorContext(account, proxyErr, nil)
+	if err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if errorCtx.loop.retryAccountApiKeyRef != nil && *errorCtx.loop.retryAccountApiKeyRef {
+		t.Fatal("代理主机连接失败不得进入同账户 Key 轮换")
+	}
+	if kind != errorKindHandled || stop.kind != errorStopSkipAccount {
+		t.Fatalf("kind=%v stop=%#v", kind, stop)
+	}
+	if _, ok := harness.input.failedAccountIDs["a-1"]; !ok {
+		t.Fatal("代理连接失败必须进入失败集合")
+	}
+	if _, ok := harness.input.recoverableFailedAccountIDs["a-1"]; !ok {
+		t.Fatalf("代理主机连接失败必须导出为可恢复失败, got %v", harness.input.recoverableFailedAccountIDs)
+	}
+	if reason := harness.input.failedProxyDispatchKeys["profile:proxy-1"]; reason == "" {
+		t.Fatalf("代理主机连接失败必须登记代理记忆, got %v", harness.input.failedProxyDispatchKeys)
+	}
+}
+
+// TestHandleUpstreamAttemptErrorProxyFailureMatrix 锁定 T320 两轴行为：
+// 三类代理链路失败都跳过账户并写代理记忆，不写 IP 来源回避、不轮换 Key、
+// 不喂账户电路/热质量、不进同账户同 Key 重试；只有连接级导出可恢复失败。
+func TestHandleUpstreamAttemptErrorProxyFailureMatrix(t *testing.T) {
+	cases := []struct {
+		name        string
+		kind        ProxyFailureKind
+		recoverable bool
+	}{
+		{name: "connect", kind: ProxyFailureConnect, recoverable: true},
+		{name: "handshake", kind: ProxyFailureHandshake, recoverable: false},
+		{name: "tunnel", kind: ProxyFailureTunnel, recoverable: false},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			harness := newAttemptErrorHarness(t)
+			harness.engine.FailureDispatcher = &fakeFailureDispatcher{opaqueFailover: true}
+			profileID := "proxy-1"
+			fingerprint := "fp-1"
+			account := testAccounts("a-1")[0]
+			account.ProxyProfileID = &profileID
+			account.SelectedAPIKeyFingerprint = &fingerprint
+			account.APIKeys = []string{"key-1", "key-2"}
+
+			circuitAttempt, mutations := newConfirmationCircuitAttempt(t, "a-1")
+			mutationBaseline := mutations.Load()
+			lifecycle := &terminalCapturingLifecycle{}
+			retryReservations := 0
+			harness.input.reserveSameAccountRetry = func(gatewayrouting.GatewayDispatchAttemptIdentity, string, string) (string, error) {
+				retryReservations++
+				return "retry-1", nil
+			}
+			proxyErr := &PrimaryStartedGatewayTransportError{Err: &DialPhaseTransportError{
+				Err:          &StartedTransportError{Err: errors.New("proxy link failed")},
+				ProxyFailure: testCase.kind,
+			}}
+			errorCtx, kind, stop, err := harness.errorContext(account, proxyErr, func(errorCtx *upstreamAttemptErrorContext) {
+				errorCtx.loop.in.accountCircuitAttempt = circuitAttempt
+				errorCtx.hotQualityAttempt = &hotQualityAttemptHandle{
+					factory: func(HotQualityLifecycleInput) HotQualityAttemptLifecycle { return lifecycle },
+				}
+				errorCtx.loop.in.args.RememberUpstreamAttemptFailure = func(string, gatewayclientip.AccountFailure) {
+					t.Fatal("代理链路失败不得写入来源避让 PendingFailures")
+				}
+			})
+			if err != nil {
+				t.Fatalf("err = %v", err)
+			}
+			if kind != errorKindHandled || stop.kind != errorStopSkipAccount {
+				t.Fatalf("kind=%v stop=%#v", kind, stop)
+			}
+			if retryReservations != 0 {
+				t.Fatalf("代理链路失败不得进入同账户同 Key 重试, reservations = %d", retryReservations)
+			}
+			if errorCtx.loop.retryAccountApiKeyRef != nil && *errorCtx.loop.retryAccountApiKeyRef {
+				t.Fatal("代理链路失败不得进入同账户 Key 轮换")
+			}
+			if _, ok := harness.input.failedAccountIDs["a-1"]; !ok {
+				t.Fatal("代理链路失败必须进入失败集合")
+			}
+			_, recoverable := harness.input.recoverableFailedAccountIDs["a-1"]
+			if recoverable != testCase.recoverable {
+				t.Fatalf("recoverable = %v, want %v (set=%v)", recoverable, testCase.recoverable, harness.input.recoverableFailedAccountIDs)
+			}
+			if reason := harness.input.failedProxyDispatchKeys["profile:proxy-1"]; reason == "" {
+				t.Fatalf("代理链路失败必须登记代理记忆, got %v", harness.input.failedProxyDispatchKeys)
+			}
+			if mutations.Load() != mutationBaseline {
+				t.Fatalf("代理链路失败不得喂账户电路, mutations %d -> %d", mutationBaseline, mutations.Load())
+			}
+			for _, terminal := range lifecycle.terminals {
+				if terminal.OutcomeClass == HotQualityOutcomeTransportFailure || terminal.OutcomeClass == HotQualityOutcomeTimeout {
+					t.Fatalf("代理链路失败不得写热质量 transport 终态: %+v", terminal)
+				}
+			}
+		})
+	}
+}
+
+// TestRequestAccountFailureRecoverableClassification 锁定 T317 统一分类矩阵：
+// 只有容量、本地抑制与代理主机连接失败可恢复；代理配置不可用、普通上游失败
+// 与本地准备失败均为请求内终态。
+func TestRequestAccountFailureRecoverableClassification(t *testing.T) {
+	cases := []struct {
+		cause accountFailureCause
+		want  bool
+	}{
+		{accountFailureCapacity, true},
+		{accountFailureLocalSuppression, true},
+		{accountFailureProxyConnect, true},
+		{accountFailureProxyTerminal, false},
+		{accountFailureProxyConfig, false},
+		{accountFailureUpstream, false},
+		{accountFailureLocalPreparation, false},
+	}
+	for _, tc := range cases {
+		if got := requestAccountFailureRecoverable(tc.cause); got != tc.want {
+			t.Fatalf("cause=%d requestAccountFailureRecoverable = %v, want %v", tc.cause, got, tc.want)
+		}
+	}
+	set := map[string]struct{}{}
+	registerRecoverableAccountFailure(set, "a-1", accountFailureProxyConfig)
+	if len(set) != 0 {
+		t.Fatalf("终态根因不得写入集合, got %v", set)
+	}
+	registerRecoverableAccountFailure(set, "a-2", accountFailureProxyConnect)
+	if _, ok := set["a-2"]; !ok {
+		t.Fatalf("可恢复根因必须写入集合, got %v", set)
+	}
+	registerRecoverableAccountFailure(nil, "a-3", accountFailureCapacity) // nil 集合中性跳过
+	registerRecoverableAccountFailure(set, "", accountFailureCapacity)    // 空 ID 不登记
+	if len(set) != 1 {
+		t.Fatalf("nil/空 ID 不得写入集合, got %v", set)
+	}
+}
+
+// TestFetchFirstAvailableUpstreamProxyConnectFailureSkipsSharedProxyAndExportsRecoverable：
+// 真实引擎路径：一个账户到代理主机的连接失败后，共享同一代理的第二个账户
+// 本轮直接 proxy:skipped（不重复出站），失败账户导出为可恢复失败；上游
+// 服务器零命中（没有绕过代理直连）。
+func TestFetchFirstAvailableUpstreamProxyConnectFailureSkipsSharedProxyAndExportsRecoverable(t *testing.T) {
+	var upstreamHits atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"should-not-reach"}`))
+	}))
+	defer upstream.Close()
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	proxy.Close() // 代理端口已关闭 → 代理主机连接失败
+
+	engine, driver, _ := newTestEngine(t)
+	profileID := "proxy-1"
+	proxyURL := proxy.URL
+	accounts := testAccounts("a-1", "a-2")
+	for index := range accounts {
+		accounts[index].ProxyProfileID = &profileID
+		accounts[index].ProxyURL = &proxyURL
+	}
+	driver.urlByAccount = map[string][]string{
+		"a-1": {upstream.URL + "/v1/chat/completions"},
+		"a-2": {upstream.URL + "/v1/chat/completions"},
+	}
+	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	args := fastDispatchArgs(t, req, accounts)
+	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
+	var attemptErr *UpstreamAttemptError
+	if !errorsAs(err, &attemptErr) {
+		t.Fatalf("expected UpstreamAttemptError, got %v", err)
+	}
+	if len(attemptErr.RecoverableAccountIDs) != 1 {
+		t.Fatalf("代理主机连接失败必须恰好导出一个可恢复账户, got %v", attemptErr.RecoverableAccountIDs)
+	}
+	recoverable := attemptErr.RecoverableAccountIDs[0]
+	failedAccountID := ""
+	for _, id := range attemptErr.FailedAccountIDs {
+		if id != recoverable {
+			failedAccountID = id
+		}
+	}
+	if failedAccountID == "" {
+		t.Fatalf("共享代理账户必须进入失败集合, got %v", attemptErr.FailedAccountIDs)
+	}
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "proxy:skipped" ||
+		attemptErr.LastAttempt.AccountID != failedAccountID {
+		t.Fatalf("同代理账户必须以 proxy:skipped 结束, got %#v", attemptErr.LastAttempt)
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("代理连接失败时不得绕过代理直连上游, hits = %d", upstreamHits.Load())
+	}
+}
+
+// TestFetchFirstAvailableUpstreamProxyTunnelRejectionSkipsSharedProxyWithoutRecoverableExport：
+// 真实引擎路径：代理以 407 拒绝 CONNECT 时，首个账户按请求内终态的代理
+// 隧道拒绝处理，共享同一代理的第二个账户本轮 proxy:skipped；不得导出可恢复
+// 账户（不会为不会自愈的认证/隧道失败进入恢复等待），上游零命中。
+func TestFetchFirstAvailableUpstreamProxyTunnelRejectionSkipsSharedProxyWithoutRecoverableExport(t *testing.T) {
+	var upstreamHits atomic.Int64
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"should-not-reach"}`))
+	}))
+	defer upstream.Close()
+	var proxyHits atomic.Int64
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		if r.Method == http.MethodConnect {
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+
+	engine, driver, _ := newTestEngine(t)
+	profileID := "proxy-1"
+	proxyURL := proxy.URL
+	accounts := testAccounts("a-1", "a-2")
+	for index := range accounts {
+		accounts[index].ProxyProfileID = &profileID
+		accounts[index].ProxyURL = &proxyURL
+	}
+	driver.urlByAccount = map[string][]string{
+		"a-1": {upstream.URL + "/v1/chat/completions"},
+		"a-2": {upstream.URL + "/v1/chat/completions"},
+	}
+	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	args := fastDispatchArgs(t, req, accounts)
+	_, err := engine.FetchFirstAvailableUpstream(context.Background(), args)
+	var attemptErr *UpstreamAttemptError
+	if !errorsAs(err, &attemptErr) {
+		t.Fatalf("expected UpstreamAttemptError, got %v", err)
+	}
+	if len(attemptErr.RecoverableAccountIDs) != 0 {
+		t.Fatalf("代理隧道拒绝不得导出可恢复账户, got %v", attemptErr.RecoverableAccountIDs)
+	}
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "proxy:skipped" {
+		t.Fatalf("同代理账户必须以 proxy:skipped 结束, got %#v", attemptErr.LastAttempt)
+	}
+	if proxyHits.Load() != 1 {
+		t.Fatalf("同一代理只应真实尝试一次, hits = %d", proxyHits.Load())
+	}
+	if upstreamHits.Load() != 0 {
+		t.Fatalf("代理隧道拒绝时不得绕过代理直连上游, hits = %d", upstreamHits.Load())
 	}
 }
 

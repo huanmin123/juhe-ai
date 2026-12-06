@@ -405,6 +405,7 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 			// marks it started (upstreamRequestStarted = true before end()).
 			return nil, &StartedTransportError{Err: timerErr.err}
 		}
+		proxyFailure := classifyProxyFailure(err, options.ProxyURL, httpRequest.URL.Scheme)
 		normalized := NormalizeTransportError(err)
 		if upstreamStarted {
 			started := &StartedTransportError{Err: normalized}
@@ -413,8 +414,11 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 			// it so the attempt loop keeps candidate exclusion but skips the
 			// account-circuit transport accounting (a gateway-side DNS /
 			// egress outage must not poison every account's circuit).
-			if IsPreConnectionDialError(err) {
-				return nil, &DialPhaseTransportError{Err: started}
+			// Proxy link establishment failures (TCP/DNS connect, TLS/SOCKS5
+			// handshake, CONNECT rejection) are also pre-upstream and carry
+			// their attribution on the same wrapper.
+			if IsPreConnectionDialError(err) || proxyFailure.Attributed() {
+				return nil, &DialPhaseTransportError{Err: started, ProxyFailure: proxyFailure}
 			}
 			return nil, started
 		}
@@ -551,7 +555,48 @@ func NormalizeTransportError(err error) error {
 // this phase apart (request.end() runs before connect); Go can, so
 // handleUpstreamAttemptError keeps the candidate-exclusion semantics for
 // these failures but skips the account-circuit transport accounting.
-type DialPhaseTransportError struct{ Err error }
+// ProxyFailureKind 分类代理链路建立阶段的失败（请求尚未到达上游）。
+// 归因轴回答“是不是代理链路事实”，可恢复轴回答“同一请求内重试是否可能
+// 自愈”：只有到代理主机的 TCP/DNS 连接失败可恢复；TLS/SOCKS5 握手与
+// CONNECT 隧道拒绝是请求内终态。
+type ProxyFailureKind uint8
+
+const (
+	ProxyFailureNone ProxyFailureKind = iota
+	// ProxyFailureConnect：到代理主机的 TCP/DNS 连接失败。代理链路可能在
+	// 请求墙钟内恢复，可导出为可恢复失败并等待重入。
+	ProxyFailureConnect
+	// ProxyFailureHandshake：HTTPS 代理 TLS 握手失败，或 SOCKS5 认证/握手
+	// 阶段失败。请求内重复同一配置不会自愈，按请求内终态处理。
+	ProxyFailureHandshake
+	// ProxyFailureTunnel：代理拒绝 CONNECT（HTTP 非 200 或 SOCKS5 reply!=0）。
+	// 认证、策略或隧道配置在请求内不会变化，按请求内终态处理。
+	ProxyFailureTunnel
+)
+
+func (k ProxyFailureKind) Attributed() bool  { return k != ProxyFailureNone }
+func (k ProxyFailureKind) Recoverable() bool { return k == ProxyFailureConnect }
+
+func (k ProxyFailureKind) String() string {
+	switch k {
+	case ProxyFailureConnect:
+		return "connect"
+	case ProxyFailureHandshake:
+		return "handshake"
+	case ProxyFailureTunnel:
+		return "tunnel"
+	default:
+		return "none"
+	}
+}
+
+type DialPhaseTransportError struct {
+	Err error
+	// ProxyFailure 非 None 表示失败发生在代理链路建立阶段（连接 / TLS /
+	// CONNECT），是请求内已独立确认的代理链路事实。None 表示普通上游
+	// 预连接失败（如直连 dial/DNS），不归因代理。
+	ProxyFailure ProxyFailureKind
+}
 
 func (e *DialPhaseTransportError) Error() string { return e.Err.Error() }
 func (e *DialPhaseTransportError) Unwrap() error { return e.Err }
@@ -567,15 +612,151 @@ func IsDialPhaseStartedTransportError(err error) bool {
 	return errors.As(err, &dialPhase)
 }
 
+// ProxyFailureOf returns the proxy-link failure kind carried by a dial-phase
+// started transport error, or ProxyFailureNone.
+func ProxyFailureOf(err error) ProxyFailureKind {
+	var dialPhase *DialPhaseTransportError
+	if !errors.As(err, &dialPhase) {
+		return ProxyFailureNone
+	}
+	return dialPhase.ProxyFailure
+}
+
+// IsProxyAttributedStartedTransportError reports whether err is a dial-phase
+// started transport failure caused by the proxy link (connect/handshake/tunnel).
+func IsProxyAttributedStartedTransportError(err error) bool {
+	return ProxyFailureOf(err).Attributed()
+}
+
+// IsProxyConnectStartedTransportError reports whether err is a dial-phase
+// started transport failure that proves the TCP/DNS connection to the proxy
+// host failed (not a local SOCKS5 target-resolution failure).
+func IsProxyConnectStartedTransportError(err error) bool {
+	return ProxyFailureOf(err) == ProxyFailureConnect
+}
+
+// IsProxyConnectError inspects the raw client.Do error: with a proxy
+// configured both the HTTP(S) proxy CONNECT path (net.OpError Op
+// "proxyconnect") and the SOCKS5 dialer (net.OpError Op "dial" against the
+// proxy host) surface a failed proxy-host connection as a net.OpError. Only
+// connection-level failures count: a proxyconnect wrapper caused by a TLS
+// certificate/verification error is configuration, not a transient proxy
+// connection outage, and a local SOCKS5 target-resolution failure carries a
+// *net.DNSError without an OpError — neither may be attributed to the proxy
+// host connection.
+func IsProxyConnectError(err error) bool {
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return false
+	}
+	var opErr *net.OpError
+	if !errors.As(urlErr.Err, &opErr) {
+		return false
+	}
+	switch opErr.Op {
+	case "dial":
+		return true
+	case "proxyconnect":
+		var innerOp *net.OpError
+		if errors.As(opErr.Err, &innerOp) {
+			return innerOp.Op == "dial"
+		}
+		var dnsErr *net.DNSError
+		return errors.As(opErr.Err, &dnsErr)
+	default:
+		return false
+	}
+}
+
+// classifyProxyFailure maps the raw client.Do error onto the proxy-link
+// establishment phases. Only errors that already prove the request failed
+// before reaching the upstream are attributed: a proxy host TCP/DNS failure,
+// an HTTPS proxy TLS/SOCKS5 handshake failure, or a CONNECT tunnel rejection.
+// Ordinary upstream TLS/read failures and local SOCKS5 target preparation
+// failures stay ProxyFailureNone.
+func classifyProxyFailure(err error, proxyURL, targetScheme string) ProxyFailureKind {
+	if err == nil || proxyURL == "" {
+		return ProxyFailureNone
+	}
+	var targetErr *sharedupstreamhttp.SOCKS5TargetError
+	if errors.As(err, &targetErr) {
+		// Local target parsing/resolution failed before the proxy CONNECT;
+		// this is a local preparation fact, not a proxy-link failure.
+		return ProxyFailureNone
+	}
+	var socksConnectErr *sharedupstreamhttp.SOCKS5ConnectError
+	if errors.As(err, &socksConnectErr) {
+		return ProxyFailureTunnel
+	}
+	var socksHandshakeErr *sharedupstreamhttp.SOCKS5HandshakeError
+	if errors.As(err, &socksHandshakeErr) {
+		return ProxyFailureHandshake
+	}
+	// TCP/DNS failure to the proxy host (HTTP(S) proxyconnect or SOCKS5 dial).
+	if IsProxyConnectError(err) {
+		return ProxyFailureConnect
+	}
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		return ProxyFailureNone
+	}
+	// Go returns a CONNECT non-200 response as a bare HTTP status error
+	// ("Proxy Authentication Required" or "407 Proxy Authentication Required")
+	// with no net.OpError. Only HTTPS targets use CONNECT, so a 4xx/5xx status
+	// reason there is a tunnel rejection.
+	if targetScheme == "https" && isProxyConnectStatusError(urlErr.Err) {
+		return ProxyFailureTunnel
+	}
+	var opErr *net.OpError
+	if errors.As(urlErr.Err, &opErr) && opErr.Op == "proxyconnect" {
+		if isProxyConnectStatusError(opErr.Err) {
+			return ProxyFailureTunnel
+		}
+		// proxyconnect with a non-dial/DNS inner error is a TLS handshake or
+		// tunnel-establishment break with the proxy, not an upstream failure.
+		return ProxyFailureHandshake
+	}
+	return ProxyFailureNone
+}
+
+// isProxyConnectStatusError reports whether err is the bare HTTP status
+// reason Go returns when a proxy rejects CONNECT. Go may surface either the
+// reason phrase alone ("Proxy Authentication Required") or the full status
+// line ("407 Proxy Authentication Required"), so the match accepts both forms
+// and only treats standard 4xx/5xx reason phrases as a rejection. A 2xx line
+// means the tunnel was established and is not a rejection.
+func isProxyConnectStatusError(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := strings.TrimSpace(err.Error())
+	if len(text) >= 4 && text[3] == ' ' {
+		if code, convErr := strconv.Atoi(text[:3]); convErr == nil {
+			if code < 400 || code > 599 {
+				return false
+			}
+			text = text[4:]
+		}
+	}
+	for code := 400; code <= 599; code++ {
+		if text == http.StatusText(code) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsPreConnectionDialError inspects the raw client.Do error: the net/http
 // chain wraps dial-phase failures as *url.Error -> *net.OpError with
 // Op == "dial" (DNS resolution failures surface as *net.DNSError, nested
 // inside that OpError or — on some resolver paths — directly under the
-// *url.Error). Post-connection phases (TLS handshake, request write, response
-// read) use other Ops or no OpError at all and stay ordinary started
-// transport failures. The raw error is inspected before
-// NormalizeTransportError, which may replace the *url.Error wrapper with an
-// UpstreamRequestTimeoutError.
+// *url.Error). A configured HTTP(S) proxy wraps a failed proxy-host
+// connection as Op == "proxyconnect" (the CONNECT never produced a tunnel, so
+// no byte reached the upstream either). Post-connection phases (TLS handshake
+// with the upstream, request write, response read) use other Ops or no
+// OpError at all and stay ordinary started transport failures. The raw error
+// is inspected before NormalizeTransportError, which may replace the
+// *url.Error wrapper with an UpstreamRequestTimeoutError.
 func IsPreConnectionDialError(err error) bool {
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
@@ -583,7 +764,7 @@ func IsPreConnectionDialError(err error) bool {
 	}
 	var opErr *net.OpError
 	if errors.As(urlErr.Err, &opErr) {
-		return opErr.Op == "dial"
+		return opErr.Op == "dial" || opErr.Op == "proxyconnect"
 	}
 	var dnsErr *net.DNSError
 	return errors.As(urlErr.Err, &dnsErr)

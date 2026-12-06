@@ -578,10 +578,13 @@ func connectorOptions() []ConnectorOption {
 // ConnectorOptionsForDomain 返回指定能力域的连接器投影：仅保留支持该域的
 // 连接器；protocolFaces 为账户级可选协议面（chat 域按 preset 面声明表，
 // 五域单元素域名面）；五域 domainProtocol 为该连接档案在此能力域的上游协议
-// （chat 域不携带）；defaultSupportedModels 为该域默认 exact 具体名
-// （no_default 组合为空数组）；endpointModeCombos 在 chat 域复用
-// AllowedEndpointModeCombos 的连接器 mode 集、五域显式空数组。未知域返回
-// 空切片（HTTP 层按 400 拒绝）。返回值为独立副本，调用方可安全修改。
+// （chat 域不携带）；defaultBaseUrl 为按域能力投影的缺省 base_url
+//（PresetDefaultBaseURLForDomain：qwen_dashscope 对话/向量档 compatible-mode
+// 版本根、重排/视频/音频档 api/v1 版本根，其余 preset 同 preset 级值；
+// 2026-12-06 用户裁决废除 R6 origin 特例）；defaultSupportedModels 为该域
+// 默认 exact 具体名（no_default 组合为空数组）；endpointModeCombos 在 chat
+// 域复用 AllowedEndpointModeCombos 的连接器 mode 集、五域显式空数组。未知域
+// 返回空切片（HTTP 层按 400 拒绝）。返回值为独立副本，调用方可安全修改。
 func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 	if !IsValidConnectorDomain(domain) {
 		return []ConnectorOption{}
@@ -593,6 +596,7 @@ func ConnectorOptionsForDomain(domain string) []ConnectorOption {
 		}
 		projected := record.ConnectorOption
 		projected.Domains = append([]string(nil), record.Domains...)
+		projected.DefaultBaseURL = PresetDefaultBaseURLForDomain(record.ProtocolProfileID, domain)
 		projected.ProtocolFaces = ProtocolFacesForPresetDomain(record.ProtocolProfileID, domain)
 		if domain != DomainChat {
 			// 五域按域投影上游协议（协议身份与 protocolFaces 的域名面是两个

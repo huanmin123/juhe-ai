@@ -156,7 +156,9 @@ func TestChainMediaJobTaskPlaneConsumesAccountProxy(t *testing.T) {
 	}
 	mockHostPort := mockParsed.Host
 
-	apiKey := seedMediaQwenAccount(t, fixture, "acc_qwen_proxy", mock.URL, "sk-dashscope-proxy-key")
+	// qwen 账户 base_url = mock 地址 + /api/v1 服务根（版本根语义，直拼命中
+	// mock 以 DashScope 全路径注册的媒体场景）。
+	apiKey := seedMediaQwenAccount(t, fixture, "acc_qwen_proxy", mock.URL+"/api/v1", "sk-dashscope-proxy-key")
 	seedMediaProxyProfile(t, fixture, "acc_qwen_proxy", proxyHost, proxyPort, true)
 
 	spoolDir := filepath.Join(t.TempDir(), "spool")

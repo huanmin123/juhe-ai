@@ -233,11 +233,10 @@ func chainIsMediaJobPathFamilyRequest(req *gatewaypreauth.GatewayRequest) bool {
 //     base_url 承载，opPath 不含版本段）。
 //   - qwen 账户 → "qwen"（M3 第五批：万相 video-synthesis 形态，契约
 //     §10.1）：api_key Bearer 认证（沿链上 openai 族认权分支），出站 opPath
-//     自带 /api/v1 全路径（创建 /api/v1/services/aigc/video-generation/
-//     video-synthesis + 轮询 /api/v1/tasks/{id}；qwen 双根特例 base=origin），
-//     URL 直拼（v2 契约）；创建
-//     请求头带 X-DashScope-Async: enable（adapter ExtraHeaders，DashScope
-//     异步任务约定）。
+//     不含版本段（创建 /services/aigc/video-generation/video-synthesis +
+//     轮询 /tasks/{id}），URL 直拼（v2 契约，服务根 /api/v1 由账户 base_url
+//     版本根承载）；创建请求头带 X-DashScope-Async: enable（adapter
+//     ExtraHeaders，DashScope 异步任务约定）。
 //   - xai 账户 → "xai"（M3 回填池：Grok Imagine Video 形态，契约 §6.1）：
 //     api_key Bearer 认证（沿链上 openai 族认权分支——xai 出站认权与
 //     openai 图像/文本同构），出站 opPath 不含版本段（创建
@@ -293,10 +292,10 @@ func chainVideoAdapterKeyForIdentity(vendorCode string) string {
 // chainAudioJobAdapterKeyOfProvider 把账户 provider_code 归一为长转写
 // （kind=audio_transcription）adapter 注册键。映射规则：
 //   - qwen 账户 → "qwen"（M3f：paraformer 录音文件识别形态，契约 §10.2；
-//     api_key Bearer 认证，出站 opPath 自带 /api/v1 全路径——创建
-//     /api/v1/services/audio/asr/transcription + 轮询 /api/v1/tasks/{id}
-//     （与万相同一任务接口；qwen 双根特例 base=origin），URL 直拼（v2
-//     契约）；创建请求必须携带 X-DashScope-Async: enable（2026-11-20
+//     api_key Bearer 认证，出站 opPath 不含版本段——创建
+//     /services/audio/asr/transcription + 轮询 /tasks/{id}（与万相同一任务
+//     接口），URL 直拼（v2 契约，服务根 /api/v1 由账户 base_url 版本根
+//     承载）；创建请求必须携带 X-DashScope-Async: enable（2026-11-20
 //     实测缺头 403，与万相 §10.1 同一异步开关）。
 //   - volcengine：豆包录音文件识别 2.0 长转写（契约 §9.2 长转写臂，
 //     2026-10-17 承接批）——出站 host 恒 openspeech.bytedance.com 语音服务域
@@ -2294,14 +2293,6 @@ func (c *gatewayChain) serveMediaJobCancel(ctx context.Context, res *gatewayprea
 // 任务面上游直连（复用派发引擎同源传输面）
 // ---------------------------------------------------------------------------
 
-// chainQwenChatPathPrefix 是 qwen 对话出站的厂商路径前缀：DashScope 官方
-// OpenAI 兼容模式服务根 /compatible-mode/v1（契约 §10；与连接器 registry
-// preset qwen_dashscope 的 AllowedBasePathSuffixes 声明同源，见
-// shared/contracts/connector_registry.go——registry 未提供运行时读取器，
-// 以带注释常量实现）。与媒体任务面的 /api/v1 全路径 opPath 不同域，不可
-// 混用：该前缀只拼在 chat 通用 opPath 之前（R6）。
-const chainQwenChatPathPrefix = "/compatible-mode/v1"
-
 // chainIsChatCompletionsPathAndQuery 报告路径是否 chat completions 面（与
 // requestMappingSourceFamilyOf 的 /chat/completions 判定同词表；query 剥离
 // 后大小写不敏感匹配，模型映射与 responses→chat 桥改写后的路径一并命中）。
@@ -2326,7 +2317,7 @@ func chainIsResponsesPathAndQuery(pathAndQuery string) bool {
 // 保留自定义 host），路径固定官方 /api/v1/responses（`/responses/compact`
 // 子路径保留为 /api/v1/responses/compact，不静默改写成非 compact 调用），
 // query 透传。与 chat 同根的厂商不适用本特判（deepseek/qwen/ark/minimax
-// 的 Responses 由版本根直拼或前缀分支承接）。
+// 的 Responses 由版本根直拼承接）。
 func chainGLMResponsesUpstreamURL(baseURL, pathAndQuery string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
@@ -2342,60 +2333,6 @@ func chainGLMResponsesUpstreamURL(baseURL, pathAndQuery string) (string, error) 
 	return parsed.String() + query, nil
 }
 
-// chainQwenChatUpstreamURL 归一 qwen 对话（chat completions）的上游 URL：
-// 客户端版本剥离后的 chat opPath 恒定拼 chainQwenChatPathPrefix 前缀
-// （R6，服务根由前缀常量承载）后与 base_url 直拼——官方 origin 形态
-// base（https://dashscope.aliyuncs.com）+ /compatible-mode/v1/chat/
-// completions。base 路径尾部若已带同一服务根（连接域写面已按全路径模板
-// 前缀拒绝该形态（R6/R8），存量行与凭据域 base 仍可能携带，T220），先剥
-// 一次再恒拼，与 embeddings/rerank 链同构，避免出站双根
-// /compatible-mode/v1/compatible-mode/v1/...。
-func chainQwenChatUpstreamURL(baseURL, pathAndQuery string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
-		return "", fmt.Errorf("qwen 账户 base_url 无效: %q", baseURL)
-	}
-	path, query := gatewayopenai.SplitPathAndQuery(pathAndQuery)
-	suffix := chainStripGatewayVersionPrefix(path)
-	if !strings.HasPrefix(suffix, "/") {
-		suffix = "/" + suffix
-	}
-	basePath := strings.TrimRight(parsed.Path, "/")
-	if strings.HasSuffix(basePath, chainQwenChatPathPrefix) {
-		basePath = strings.TrimSuffix(basePath, chainQwenChatPathPrefix)
-	}
-	parsed.Path = basePath + chainQwenChatPathPrefix + suffix
-	return parsed.String() + query, nil
-}
-
-// chainQwenStripBaseServiceRoot 剥掉 qwen base_url 路径尾部的 DashScope
-// 服务根（`/compatible-mode/v1` 或 `/api/v1`，各剥一次，与向量/重排链
-// chain_embeddings.go / chain_rerank.go 同构）。连接域写面已按全路径模板
-// 前缀拒绝该形态（钉值 TestB1ValidateConnectionBaseURLTable），剥根兜底
-// 存量行与凭据域 base，避免媒体任务出站双根（T221）。
-func chainQwenStripBaseServiceRoot(baseURL string) string {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Path == "" {
-		return baseURL
-	}
-	basePath := strings.TrimRight(parsed.Path, "/")
-	for _, suffix := range []string{"/compatible-mode/v1", "/api/v1"} {
-		if strings.HasSuffix(basePath, suffix) {
-			basePath = strings.TrimSuffix(basePath, suffix)
-			break
-		}
-	}
-	parsed.Path = basePath
-	return parsed.String()
-}
-
-// chainQwenJoinUpstreamURL 构造 qwen 媒体任务（万相视频 / paraformer 长转写）
-// 上游 URL：base 尾部服务根先剥一次，再按全路径 opPath 直拼（T221，与
-// chat/向量/重排链对齐，qwen 四链对带前缀 base 行为一致）。
-func chainQwenJoinUpstreamURL(baseURL, path string) (string, error) {
-	return upstreamenvelope.JoinUpstreamURL(chainQwenStripBaseServiceRoot(baseURL), path)
-}
-
 // mediaJobRequestUpstream 账户亲和直连上游（不走派发循环；kind 区分任务族
 // 的 adapter 注册表——M3f 起 video/audio_transcription 两族各自解析注册键）：
 // URL 由账户 base_url + adapter 出站 opPath 直拼——gemini 协议走 gatewaygemini.
@@ -2403,9 +2340,8 @@ func chainQwenJoinUpstreamURL(baseURL, path string) (string, error) {
 // 创建链同先例），火山长转写 host 恒 openspeech 语音服务域（chainVolcengine
 // ASRUpstreamURL 特例，同 TTS 先例），其余全部走共享 upstreamenvelope.
 // JoinUpstreamURL 的 v2 直拼（R1：base_url 即版本根，opPath 不含版本段——
-// glm /api/paas/v4 与
-// volcengine /api/v3 由 base_url 版本根承载，qwen /api/v1 域 opPath 自带
-// 全路径双根特例；openai/xai/minimax 族的 openai 归一同样直拼）；认证头按
+// glm /api/paas/v4、volcengine /api/v3 与 qwen /api/v1 服务根均由 base_url
+// 版本根承载；openai/xai/minimax 族的 openai 归一同样直拼）；认证头按
 // 协议构造：gemini 沿
 // applyGeminiUpstreamAuthHeaders（api_key → X-Goog-Api-Key、google_oauth →
 // Bearer + 可选 x-goog-user-project，与主链认权分支同一实现，不重复实现），
@@ -2479,15 +2415,10 @@ func (c *gatewayChain) mediaJobRequestUpstream(ctx context.Context, account *cha
 		// （与账户 ark base_url 无关的 URL 构造特例，同 TTS 先例）。
 		upstreamURL = chainVolcengineASRUpstreamURL(path)
 	} else {
-		// v2 直拼：adapter opPath 不含版本段（qwen /api/v1 域自带全路径），
-		// glm/volcengine 服务根由 base_url 版本根承载；不再有厂商服务根去重
-		// 归一分支。qwen（T221）先剥 base 尾部服务根，避免存量行出站双根。
-		built, err := func() (string, error) {
-			if adapterKey == "qwen" {
-				return chainQwenJoinUpstreamURL(account.BaseURL, path)
-			}
-			return upstreamenvelope.JoinUpstreamURL(account.BaseURL, path)
-		}()
+		// v2 直拼：adapter opPath 不含版本段，glm/volcengine/qwen 服务根
+		// （/api/paas/v4、/api/v3、/api/v1）由 base_url 版本根承载；统一共享
+		// 直拼，无厂商服务根归一分支。
+		built, err := upstreamenvelope.JoinUpstreamURL(account.BaseURL, path)
 		if err != nil {
 			return nil, err
 		}

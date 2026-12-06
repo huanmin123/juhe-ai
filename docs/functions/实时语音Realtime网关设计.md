@@ -45,6 +45,7 @@
 - **升级处理**：`/v1/realtime` 进协议门后走专用 WS handler（HTTP 101 hijack），**不进 chain 响应管道**（流式管道为 HTTP 语义，WS 是新面）。认证（API Key 或 ephemeral token）→ 模型解析（可见 audio 域账户支持项 exact/prefix）→ 派发循环选账户（audio 域 + 支持项声明 + `realtime_session` endpoint mode opt-in + 可用 API Key 凭据；候选为空 503 `model_target_group_unavailable`）→ 建立上游 WS。
 - **模型解析与目录（C284）**：不再要求命中 `gpt` 目录 active + realtime 行；按 `chain_model_declarations.go` 的可见声明快照判定。目录查询（`resolveRealtimeCatalogModel`）只为终态 audio token 计价保留，查不到或读取失败不拒绝会话（`session.catalogItem` 允许 nil，仅文本 token 维度不报）。
 - **受理边界（M1 §7 裁决的 WS 版）**：上游 WS 连接失败（拨号/握手/TLS 失败、上游拒绝升级 4xx/5xx）= 受理前，可换账户重试；**上游 101 升级成功 = 受理**，此后连接存活期绑定账户，上游断开只通知客户端不换账户；客户端重连=新请求重新派发。
+- **请求级真实拨号预算（T318，2026-12-06）**：一次升级请求的候选拨号循环与 `/v1` 主链共享同一真实出站安全上限口径（默认 64，`JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT`）——每次真实上游拨号（握手成功或失败）前 check-and-increment，并发占槽失败与本地目标 URL 构造失败等未出站出口不消耗；达到上限即整请求终态，按固定 503 `gateway_request_attempt_limit_exhausted` 渲染，不再尝试后续候选，未尝试账户保持未知。
 - **连接生命周期**：`upgrading → established → closed`；保活：WS ping/pong（间隔 20s，3 次无 pong 断开）；**空闲超时**（双向均无帧，系统设置键 `realtimeIdleTimeoutSeconds` 默认 120）；**最大会话时长**（`realtimeMaxSessionSeconds` 默认 1800，到期服务端主动 close code 1000 带终止事件语义说明）；任一侧断开→关闭另一侧。
 - **并发上限**：每 API Key 并发 WS 连接数（`realtimeMaxConnectionsPerApiKey` 默认 5）；连接占用账户并发槽（沿既有账户并发语义计入，用完释放）。
 - 账户禁用/额度熔断在**派发时点**生效（已建立会话不受影响，自然结束——不主动杀活会话）。

@@ -2,16 +2,16 @@
 // adapter（媒体设计 §5：媒体 IR → 每厂商一个 adapter，注册表组织；本文件挂
 // videoAdapters 的 "qwen" 条目）。报文依据契约 §10.1（置信度 B：DashScope
 // 官方文档入口 + 2026-10-04 经阿里云百炼 legacy 万相文生视频/图生视频 API
-// 参考核实）：创建 POST /api/v1/services/aigc/video-generation/
+// 参考核实）：创建 POST /services/aigc/video-generation/
 // video-synthesis + **请求头 X-DashScope-Async: enable**（DashScope 异步
 // 任务约定，缺失上游报 "current user api does not support synchronous
 // calls"），Bearer DASHSCOPE_API_KEY 认证，请求 {model,input:{prompt,
 // negative_prompt?,img_url?},parameters:{size?,duration?,seed?}}，响应
 // {"output":{"task_id","task_status":"PENDING"},"request_id"}——受理凭据 =
-// output.task_id；轮询 GET /api/v1/tasks/{task_id} →
+// output.task_id；轮询 GET /tasks/{task_id} →
 // {"output":{"task_status":"PENDING|RUNNING|SUCCEEDED|FAILED","video_url"},
-// "usage":"<JSON 字符串形态>","code","message"}。出站 opPath 自带 /api/v1
-// 全路径（qwen 双根特例 base=origin，不走 openai /v1 强制补缀），URL 由链
+// "usage":"<JSON 字符串形态>","code","message"}。出站 opPath 为无前缀路径，
+// 重排/视频/音频档服务根 /api/v1 由账户 base_url 版本根承载，URL 由链
 // 上层经共享 upstreamenvelope.JoinUpstreamURL 直拼；纯逻辑层，不触
 // chain/HTTP 执行。
 package gatewaymedia
@@ -79,7 +79,7 @@ func qwenSizeOf(size string) (string, error) {
 	return widthText + "*" + heightText, nil
 }
 
-// Create 构造契约 §10.1 创建报文：POST /api/v1/services/aigc/video-
+// Create 构造契约 §10.1 创建报文：POST /services/aigc/video-
 // generation/video-synthesis，body 为 {model,input,parameters}。映射与透传
 // 规则（官方 legacy 万相 API 参考 2026-10-04 核实，契约 §2.7 qwen 列）：
 //   - prompt → input.prompt（字符串直传）；
@@ -151,7 +151,7 @@ func (a qwenVideoAdapter) Create(_ context.Context, in VideoCreateInput) (VideoC
 	}
 	return VideoCreateOutput{
 		Method: http.MethodPost,
-		Path:   "/api/v1/services/aigc/video-generation/video-synthesis",
+		Path:   "/services/aigc/video-generation/video-synthesis",
 		Body:   encoded,
 		// DashScope 异步任务约定（契约 §10.1）：创建请求必带 X-DashScope-
 		// Async: enable，缺失上游按同步调用拒绝。链上层（driver 出站构造）
@@ -160,10 +160,10 @@ func (a qwenVideoAdapter) Create(_ context.Context, in VideoCreateInput) (VideoC
 	}, nil
 }
 
-// BuildPollRequest 构造轮询请求：GET /api/v1/tasks/{task_id}（契约 §10.1；
+// BuildPollRequest 构造轮询请求：GET /tasks/{task_id}（契约 §10.1；
 // task_id 即创建响应的受理凭据，官方为 UUID 形态 URL 安全串直拼）。
 func (qwenVideoAdapter) BuildPollRequest(upstreamJobID string) (string, string, []byte) {
-	return http.MethodGet, "/api/v1/tasks/" + upstreamJobID, nil
+	return http.MethodGet, "/tasks/" + upstreamJobID, nil
 }
 
 // ContentFromArtifact 声明 qwen 形态的产物下载定位：completed 的下载地址是

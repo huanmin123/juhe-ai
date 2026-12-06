@@ -279,6 +279,9 @@ type fakeConcurrencyStore struct {
 	exhausted bool
 	released  atomic.Int64
 	acquired  atomic.Int64
+	// releaseUnused 统计「未出站退还」释放次数（T303②）：与 released 互斥，
+	// 引擎包装层保证同一槽至多走其中一条路径。
+	releaseUnused atomic.Int64
 }
 
 func (f *fakeConcurrencyStore) LoadCurrentAsync(ctx context.Context, accountIDs []string) (map[string]int, error) {
@@ -305,6 +308,9 @@ func (f *fakeConcurrencyStore) TryAcquireAsync(ctx context.Context, accountID st
 		Lane:     options.Lane,
 		Release: func() {
 			f.released.Add(1)
+		},
+		ReleaseUnused: func() {
+			f.releaseUnused.Add(1)
 		},
 		MarkFirstOutput: func() {},
 	}, nil
@@ -406,6 +412,7 @@ func intToStringTest(value int) string {
 // frozenAudit implements the gatewaypreauth.AuditCaptureContext subset.
 type frozenAudit struct {
 	metadata []string
+	details  []map[string]any
 	sink     *fakeAuditSink
 }
 
@@ -413,6 +420,7 @@ func (f *frozenAudit) BindContext(context gatewaypreauth.AuditGatewayContext) {}
 
 func (f *frozenAudit) AddGatewayMetadata(label string, metadata map[string]any) {
 	f.metadata = append(f.metadata, label)
+	f.details = append(f.details, metadata)
 }
 
 func (f *frozenAudit) Finalize(input gatewaypreauth.AuditFinalizeInput) {}

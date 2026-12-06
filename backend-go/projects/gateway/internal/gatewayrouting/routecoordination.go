@@ -71,6 +71,10 @@ type GatewayRequestAttemptSnapshot struct {
 	AttemptedPhysicalCredentialKeys []string
 	AttemptedKeyFingerprints        []string
 	AttemptedProtocolModelKeys      []string
+	// RealOutboundAttempts 是请求级真实上游出站计数（账户内 API Key 故障隔离
+	// 设计「64 次真实上游 attempt 安全上限」）：只在真实发送前检查并递增，
+	// 跨账户、跨分组、跨引擎轮次共享；未出站出口不消耗额度。
+	RealOutboundAttempts int
 }
 
 // GatewayDispatchAttemptIdentity mirrors GatewayDispatchAttemptIdentity.
@@ -728,10 +732,17 @@ func (s *stringSet) contains(value string) bool {
 // GatewayRequestAttemptTracker mirrors the GatewayRequestAttemptTracker
 // class.
 type GatewayRequestAttemptTracker struct {
+	// mu 串行化全部公开方法（T301）：tracker 同时被派发引擎主 goroutine 与
+	// transport timer goroutine 的 speed-first 剩余候选评估访问，map/计数字段
+	// 无锁并发会触发运行时 fatal。内部 helper（sameAccountRetryRemaining /
+	// canRotateKey / tryRecordSameAccountRetry / canAttemptAccountLocked）要求
+	// 调用方已持锁，不得在内部再次加锁。
+	mu                             sync.Mutex
 	accountRuntimeKeys             stringSet
 	physicalCredentialKeys         stringSet
 	keyFingerprints                stringSet
 	protocolModelKeys              stringSet
+	realOutboundAttempts           int
 	physicalCredentialRuntimeKeys  map[string]map[string]struct{}
 	confirmationAttemptKeys        map[confirmationAttemptKey]struct{}
 	confirmationPhysicalCredential map[string]string
@@ -754,6 +765,10 @@ func NewGatewayRequestAttemptTracker(initial *GatewayRequestAttemptSnapshot) (*G
 		sameAccountRetryReservations:   make(map[string]*sameAccountRetryReservationRecord),
 		sameAccountRetryLimits:         make(map[GatewayDispatchAttemptIdentityKey]int),
 		sameAccountRetryCounts:         make(map[GatewayDispatchAttemptIdentityKey]int),
+	}
+	// 请求级真实出站计数从 initial 种子（跨引擎调用延续同一请求预算）。
+	if initial != nil && initial.RealOutboundAttempts > 0 {
+		tracker.realOutboundAttempts = initial.RealOutboundAttempts
 	}
 	var err error
 	build := func(values []string) (stringSet, error) {
@@ -786,46 +801,89 @@ func initialKeyValues(initial *GatewayRequestAttemptSnapshot, pick func(*Gateway
 
 // RecordAccountRuntimeKey mirrors recordAccountRuntimeKey.
 func (t *GatewayRequestAttemptTracker) RecordAccountRuntimeKey(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.accountRuntimeKeys.add(key)
 }
 
 // RecordPhysicalCredentialKey mirrors recordPhysicalCredentialKey.
 func (t *GatewayRequestAttemptTracker) RecordPhysicalCredentialKey(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.physicalCredentialKeys.add(key)
 }
 
 // RecordKeyFingerprint mirrors recordKeyFingerprint.
 func (t *GatewayRequestAttemptTracker) RecordKeyFingerprint(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.keyFingerprints.add(key)
 }
 
 // RecordProtocolModelKey mirrors recordProtocolModelKey.
 func (t *GatewayRequestAttemptTracker) RecordProtocolModelKey(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.protocolModelKeys.add(key)
 }
 
 // HasAccountRuntimeKey mirrors hasAccountRuntimeKey.
 func (t *GatewayRequestAttemptTracker) HasAccountRuntimeKey(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.accountRuntimeKeys.has(key)
 }
 
 // HasPhysicalCredentialKey mirrors hasPhysicalCredentialKey.
 func (t *GatewayRequestAttemptTracker) HasPhysicalCredentialKey(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.physicalCredentialKeys.has(key)
 }
 
 // HasKeyFingerprint mirrors hasKeyFingerprint.
 func (t *GatewayRequestAttemptTracker) HasKeyFingerprint(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.keyFingerprints.has(key)
 }
 
 // HasProtocolModelKey mirrors hasProtocolModelKey.
 func (t *GatewayRequestAttemptTracker) HasProtocolModelKey(key string) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return t.protocolModelKeys.has(key)
+}
+
+// TryRecordRealOutboundAttempt 对请求级真实上游出站计数做 check-and-increment
+// （账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：先判
+// count >= limit 再自增；limit<=0 视为不允许任何发送。返回 allowed 与实际
+// 计数（allowed=true 时为自增后的值；allowed=false 时保持原值）。调用方必须
+// 只在真实发送前调用；未出站出口不消耗额度。
+func (t *GatewayRequestAttemptTracker) TryRecordRealOutboundAttempt(limit int) (bool, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if limit <= 0 {
+		return false, t.realOutboundAttempts
+	}
+	if t.realOutboundAttempts >= limit {
+		return false, t.realOutboundAttempts
+	}
+	t.realOutboundAttempts++
+	return true, t.realOutboundAttempts
+}
+
+// RealOutboundAttempts 返回当前请求级真实上游出站计数。
+func (t *GatewayRequestAttemptTracker) RealOutboundAttempts() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.realOutboundAttempts
 }
 
 // TryReserveSameAccountRetry mirrors tryReserveSameAccountRetry.
 func (t *GatewayRequestAttemptTracker) TryReserveSameAccountRetry(input GatewaySameAccountRetryReservationInput) (GatewaySameAccountRetryReservation, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if input.MaxRetries < 0 || input.MaxRetries > 10 {
 		return GatewaySameAccountRetryReservation{}, &RangeError{Message: msgMaxRetriesRange}
 	}
@@ -867,6 +925,14 @@ func (t *GatewayRequestAttemptTracker) TryReserveSameAccountRetry(input GatewayS
 
 // CanAttemptAccount mirrors canAttemptAccount.
 func (t *GatewayRequestAttemptTracker) CanAttemptAccount(input CanAttemptAccountInput) (GatewayDispatchAttemptRegistration, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.canAttemptAccountLocked(input)
+}
+
+// canAttemptAccountLocked 是 CanAttemptAccount 的持锁主体；调用方必须已持
+// t.mu（TryRecordDispatchAttempt 在同一临界区内复用）。
+func (t *GatewayRequestAttemptTracker) canAttemptAccountLocked(input CanAttemptAccountInput) (GatewayDispatchAttemptRegistration, error) {
 	accountRuntimeKey, err := normalizedRequiredKey(input.AccountRuntimeKey)
 	if err != nil {
 		return GatewayDispatchAttemptRegistration{}, err
@@ -929,6 +995,8 @@ func (t *GatewayRequestAttemptTracker) CanAttemptAccount(input CanAttemptAccount
 
 // TryRecordDispatchAttempt mirrors tryRecordDispatchAttempt.
 func (t *GatewayRequestAttemptTracker) TryRecordDispatchAttempt(input GatewayDispatchAttemptRecordInput) (GatewayDispatchAttemptRegistration, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	identity, err := normalizedDispatchAttemptIdentity(input.GatewayDispatchAttemptIdentity)
 	if err != nil {
 		return GatewayDispatchAttemptRegistration{}, err
@@ -936,7 +1004,7 @@ func (t *GatewayRequestAttemptTracker) TryRecordDispatchAttempt(input GatewayDis
 	if input.SameAccountRetryID != "" {
 		return t.tryRecordSameAccountRetry(identity, input)
 	}
-	accountDecision, err := t.CanAttemptAccount(CanAttemptAccountInput{
+	accountDecision, err := t.canAttemptAccountLocked(CanAttemptAccountInput{
 		AccountRuntimeKey:     identity.AccountRuntimeKey,
 		PhysicalCredentialKey: identity.PhysicalCredentialKey,
 		MatchingConfirmation:  input.MatchingConfirmation,
@@ -1030,11 +1098,14 @@ func (t *GatewayRequestAttemptTracker) TryRecordDispatchAttempt(input GatewayDis
 
 // Snapshot mirrors snapshot().
 func (t *GatewayRequestAttemptTracker) Snapshot() GatewayRequestAttemptSnapshot {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	return GatewayRequestAttemptSnapshot{
 		AttemptedAccountRuntimeKeys:     t.accountRuntimeKeys.values(),
 		AttemptedPhysicalCredentialKeys: t.physicalCredentialKeys.values(),
 		AttemptedKeyFingerprints:        t.keyFingerprints.values(),
 		AttemptedProtocolModelKeys:      t.protocolModelKeys.values(),
+		RealOutboundAttempts:            t.realOutboundAttempts,
 	}
 }
 

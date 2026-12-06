@@ -67,7 +67,7 @@ for (const domain of ['audio', 'video', 'image', 'embedding', 'rerank'] as const
   mediaForm.groupId = 'grp-test'
   mediaForm.apiKey = 'sk-media'
   mediaForm.apiKeys = ['sk-media']
-  mediaForm.baseUrl = 'https://dashscope.aliyuncs.com'
+  mediaForm.baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
   mediaForm.supportedModels = [{ model: 'qwen-tts', matchMode: 'exact' }]
   mediaForm.healthCheckModel = 'qwen-tts'
   mediaForm.backgroundProbeEnabled = false

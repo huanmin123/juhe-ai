@@ -132,29 +132,37 @@ func (r VerifyReport) Ready() bool {
 
 // ── 行投影 ───────────────────────────────────────────────────────────────
 
-// connectionRow 是 account_connections 的扫描投影。
+// connectionRow 是 account_connections 的扫描投影（Domain = 所属账户的
+// accounts.capability_domain——连接行自身无能力域字段，经 LEFT JOIN 投影供
+// qwen 按域分类；账户行缺失的理论孤儿取空串，classify 按 preset 级默认回落）。
 type connectionRow struct {
 	ID        string
 	AccountID string
 	Preset    string
+	Domain    string
 	BaseURL   string
 }
 
 // accountRow 是 accounts 的扫描投影（Envelope = credentials_encrypted 原文；
-// Protocol 为 legacy accounts.protocol_code 值的派生投影——revision 38 起该
-// 列已退役，按 account_connections.protocol_surface_code 经 accountidentity
-// 同源 CASE 派生，无连接行回落 'openai'）。
+// Domain = capability_domain 列；Protocol 为 legacy accounts.protocol_code 值
+// 的派生投影——revision 38 起该列已退役，按 account_connections.
+// protocol_surface_code 经 accountidentity 同源 CASE 派生，无连接行回落
+// 'openai'）。
 type accountRow struct {
 	ID       string
 	Vendor   string
 	Protocol string
+	Domain   string
 	Envelope string
 }
 
-// scanConnections 分批只读扫描全部连接行。
+// scanConnections 分批只读扫描全部连接行（只加 capability_domain 投影，不改
+// 扫描范围：LEFT JOIN 保留全部连接行）。
 func scanConnections(ctx context.Context, db *sql.DB, batchSize int) ([]connectionRow, error) {
-	query := `SELECT id, account_id, connection_preset_code, base_url FROM "juhe_business"."account_connections"
-		WHERE ($1 = '' OR id > $1) ORDER BY id LIMIT $2`
+	query := `SELECT c.id, c.account_id, c.connection_preset_code, COALESCE(a.capability_domain, ''), c.base_url
+		FROM "juhe_business"."account_connections" c
+		LEFT JOIN "juhe_business"."accounts" a ON a.id = c.account_id
+		WHERE ($1 = '' OR c.id > $1) ORDER BY c.id LIMIT $2`
 	after := ""
 	var rows []connectionRow
 	for {
@@ -165,7 +173,7 @@ func scanConnections(ctx context.Context, db *sql.DB, batchSize int) ([]connecti
 		batchRows := []connectionRow{}
 		for batch.Next() {
 			var row connectionRow
-			if err := batch.Scan(&row.ID, &row.AccountID, &row.Preset, &row.BaseURL); err != nil {
+			if err := batch.Scan(&row.ID, &row.AccountID, &row.Preset, &row.Domain, &row.BaseURL); err != nil {
 				batch.Close()
 				return nil, fmt.Errorf("读取 account_connections 行失败: %w", err)
 			}
@@ -199,7 +207,7 @@ func scanConnections(ctx context.Context, db *sql.DB, batchSize int) ([]connecti
 // 'openai'，与退役列的运行时值域一致）。
 func scanAccounts(ctx context.Context, db *sql.DB, batchSize int) ([]accountRow, error) {
 	query := `SELECT a.id, COALESCE(a.vendor_code, ''), ` +
-		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + `, a.credentials_encrypted
+		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + `, a.capability_domain, a.credentials_encrypted
 		FROM "juhe_business"."accounts" a
 		WHERE a.deleted_at IS NULL AND ($1 = '' OR a.id > $1) ORDER BY a.id LIMIT $2`
 	after := ""
@@ -212,7 +220,7 @@ func scanAccounts(ctx context.Context, db *sql.DB, batchSize int) ([]accountRow,
 		batchRows := []accountRow{}
 		for batch.Next() {
 			var row accountRow
-			if err := batch.Scan(&row.ID, &row.Vendor, &row.Protocol, &row.Envelope); err != nil {
+			if err := batch.Scan(&row.ID, &row.Vendor, &row.Protocol, &row.Domain, &row.Envelope); err != nil {
 				batch.Close()
 				return nil, fmt.Errorf("读取 accounts 行失败: %w", err)
 			}
@@ -277,9 +285,10 @@ func planFromRows(rows planRows, secret string, now time.Time) *planOutput {
 		Failures:          []Failure{},
 		BalanceImpactNote: BalanceImpactNote,
 		Notes: []string{
-			"分类规则：空值按 registry 默认回填（generic 三 preset 无默认 → 复核桶）；裸 origin 补版本根；已合规（版本根后缀 / registry 默认值）不变；其余非空值进人工复核桶，不改数据。",
+			"分类规则：空值按能力域感知的 registry 默认回填（generic 三 preset 无默认 → 复核桶）；裸 origin 补版本根（qwen 保留行内 host 只补域根）；已合规（版本根后缀 / registry 默认值 / qwen 域根）不变；其余非空值进人工复核桶，不改数据。",
 			"家族判定：连接行按 connection_preset_code；账户凭据按 vendor_code + 派生协议家族（revision 38 起 protocol_code 由连接行 protocol_surface_code 派生）合成 preset 提示（glm 的 openai 协议账户按 general 档案根 /api/paas/v4，coding 连接根由各连接行 preset 承载）。",
-			"qwen 口径：base_url 语义是 origin（v2 R6）——/compatible-mode/v1 后缀剥回 origin，裸根不变，空值不变，其余复核。",
+			"能力域输入：连接行经 LEFT JOIN accounts.capability_domain 投影（账户行缺失的孤儿按空域回落 preset 级默认）；凭据行取 accounts.capability_domain 列。",
+			"qwen 口径（2026-12-06 用户裁决反转 v2 剥根，R6 origin 特例废除）：base_url 按行能力域携带服务根版本根——chat/embedding 行 /compatible-mode/v1、video/audio/rerank 行 /api/v1（单源 contracts.PresetDefaultBaseURLForDomain，未知域回落 preset 级默认）；裸 origin 保留行内 scheme+host 只补域根，已正确域根不动，对侧服务根与其他非空路径进复核桶，空值按域默认回填。",
 			"volcengine_openspeech 不在版本根词表内：registry 默认值原样保留，其余值复核。",
 			"凭据键缺失（oauth 等无 base_url 语义的凭据）原样跳过，不注入 base_url 键。",
 			"写入纪律：只写 account_connections.base_url 与 accounts.credentials_encrypted 两列（条件更新=旧值），不触碰 config_revision / updated_at / credential_fingerprint / credential_mask；解密失败的账户进复核桶不中断。",
@@ -287,7 +296,7 @@ func planFromRows(rows planRows, secret string, now time.Time) *planOutput {
 		},
 	}}
 	for _, row := range rows.Connections {
-		classify := ClassifyBaseURL(row.Preset, contracts.PresetDefaultBaseURL(row.Preset), row.BaseURL)
+		classify := ClassifyBaseURL(row.Preset, row.Domain, contracts.PresetDefaultBaseURLForDomain(row.Preset, row.Domain), row.BaseURL)
 		counts := &out.manifest.Connections
 		counts.Total++
 		switch classify.Disposition {
@@ -314,7 +323,7 @@ func planFromRows(rows planRows, secret string, now time.Time) *planOutput {
 	}
 	for _, row := range rows.Accounts {
 		presetHint := AccountPresetHint(row.Vendor, row.Protocol)
-		classify := classifyCredentialEnvelope(presetHint, secret, row.Envelope)
+		classify := classifyCredentialEnvelope(presetHint, row.Domain, secret, row.Envelope)
 		counts := &out.manifest.Credentials
 		counts.Total++
 		switch classify.Disposition {
@@ -384,8 +393,9 @@ type credentialClassification struct {
 }
 
 // classifyCredentialEnvelope 解封凭据并对其中 base_url 键执行分类（不改动
-// 其他键；再封用 json.RawMessage 保留未知键的原始字节）。
-func classifyCredentialEnvelope(presetHint, secret, envelope string) credentialClassification {
+// 其他键；再封用 json.RawMessage 保留未知键的原始字节）。domain 传账户行
+// capability_domain，供 qwen 按域回填。
+func classifyCredentialEnvelope(presetHint, domain, secret, envelope string) credentialClassification {
 	result := credentialClassification{}
 	if strings.TrimSpace(envelope) == "" {
 		result.Classification = Classification{Family: FamilyForPreset(presetHint), Disposition: DispositionUnchanged}
@@ -410,7 +420,7 @@ func classifyCredentialEnvelope(presetHint, secret, envelope string) credentialC
 		return result
 	}
 	result.oldValue = value
-	result.Classification = ClassifyBaseURL(presetHint, contracts.PresetDefaultBaseURL(presetHint), value)
+	result.Classification = ClassifyBaseURL(presetHint, domain, contracts.PresetDefaultBaseURLForDomain(presetHint, domain), value)
 	switch result.Disposition {
 	case DispositionRewrite, DispositionFill:
 		encoded, err := json.Marshal(result.NewValue)

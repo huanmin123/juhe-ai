@@ -267,9 +267,13 @@ var capabilityDomainLanes = map[string][]string{
 // {id}/{model} 是单段占位符。本地列表入口（GET /videos、GET /audio/jobs）
 // 不进入 operation template，也不选择上游（设计 §1 :95）。
 // 模板不含版本前缀（上游 Base URL 版本根语义 v2 R2）：版本段（/v1、
-// /v1beta、/api/v3 等）属于 base_url 版本根（R3）；唯一例外是 qwen_dashscope
-// ——其 base_url 语义是 origin（默认 https://dashscope.aliyuncs.com），服务
-// 路径 /compatible-mode/v1、/api/v1 属于操作路径，保持全路径（R6）。
+// /v1beta、/api/v3 等）属于 base_url 版本根（R3）。2026-12-06 用户裁决废除
+// qwen_dashscope 的 R6 origin 特例：base_url 统一版本根语义——对话/向量档
+// 版本根 = https://dashscope.aliyuncs.com/compatible-mode/v1，重排/视频/音频
+// 档版本根 = https://dashscope.aliyuncs.com/api/v1，模板一并去服务根前缀
+// （/compatible-mode/v1、/api/v1），缺省按能力域投影
+// （PresetDefaultBaseURLForDomain）；origin 裸根不再有 qwen 运行语义（存量
+// 迁移另批处理）。
 var (
 	// openAIOperationTemplates 是 openai_v1 公共清单（16 条）。重排不属于
 	// OpenAI 兼容面：`POST /rerank` 只在 qwen DashScope preset 的原生模板中
@@ -337,7 +341,8 @@ var (
 // 明确列出）。下列模板逐条来自 docs/functions/媒体上游协议契约与Mock上游规格.md
 // 的现役上游端点，按章节注明来源；本地列表入口类端点与取消语义缺席的端点
 // 不注册（如 volcengine 长转写无取消端点）。模板同样不含版本前缀：minimax
-// /v1、volcengine /api/v3 属于 base_url 版本根；qwen 例外保持全路径（见上）。
+// /v1、volcengine /api/v3、qwen /compatible-mode/v1 与 /api/v1（2026-12-06
+// 用户裁决废除 R6 origin 特例，见上）均属于 base_url 版本根。
 var (
 	// minimax_media：§8.1 视频创建与轮询、§8.2 同步 TTS。
 	miniMaxMediaOperationTemplates = []string{
@@ -358,20 +363,22 @@ var (
 		"POST /auc/bigmodel/query",
 	}
 	// qwen_dashscope：§11 录音文件识别提交 + §10.1 万相视频创建 +
-	// §10.1/§11 两域共用的 DashScope 任务轮询 + OpenAI 兼容模式 chat
-	//（/compatible-mode/v1/chat/completions，R6：qwen base_url 是 origin，
-	// 服务路径随操作路径登记，保持全路径）+ 2026-11-20 向量/重排协议补齐批
-	//（兼容模式 /compatible-mode/v1/embeddings 与原生 text-rerank 服务全路径）
-	// + 2026-12-01 官方文档放宽批（兼容模式 /compatible-mode/v1/responses，
-	// 与 chat 同前缀，官方《通过 OpenAI Responses 调用 Qwen》文档登记）。
+	// §10.1/§11 两域共用的 DashScope 任务轮询 + OpenAI 兼容模式 chat +
+	// 2026-11-20 向量/重排协议补齐批（兼容模式 embeddings 与原生 text-rerank
+	// 服务路径）+ 2026-12-01 官方文档放宽批（兼容模式 responses，与 chat 同
+	// 版本根，官方《通过 OpenAI Responses 调用 Qwen》文档登记）。
+	// 2026-12-06 用户裁决废除 R6 origin 特例：模板统一去服务根前缀
+	//（/compatible-mode/v1、/api/v1），base_url 由用户填版本根——对话/向量档
+	// https://dashscope.aliyuncs.com/compatible-mode/v1，重排/视频/音频档
+	// https://dashscope.aliyuncs.com/api/v1。
 	qwenDashScopeOperationTemplates = []string{
-		"POST /compatible-mode/v1/chat/completions",
-		"POST /compatible-mode/v1/responses",
-		"POST /compatible-mode/v1/embeddings",
-		"POST /api/v1/services/audio/asr/transcription",
-		"POST /api/v1/services/aigc/video-generation/video-synthesis",
-		"POST /api/v1/services/rerank/text-rerank/text-rerank",
-		"GET /api/v1/tasks/{task_id}",
+		"POST /chat/completions",
+		"POST /responses",
+		"POST /embeddings",
+		"POST /services/audio/asr/transcription",
+		"POST /services/aigc/video-generation/video-synthesis",
+		"POST /services/rerank/text-rerank/text-rerank",
+		"GET /tasks/{task_id}",
 	}
 	// anthropicOpenAICompatOperationTemplates 是 anthropic_openai_v1 的窄模板
 	// 清单（2026-12-01 官方文档放宽批）：官方 OpenAI SDK 兼容层只声明 core
@@ -669,8 +676,14 @@ var connectorPresetRecords = []connectorPresetRecord{
 		AllowedBasePathSuffixes: []string{""},
 		OperationPathTemplates:  volcengineOpenSpeechOperationTemplates,
 		Vocabulary:              volcengineOpenSpeechVocabulary},
+	// 2026-12-06 用户裁决废除 R6 origin 特例：DefaultBaseURL = 对话/向量档
+	// 版本根（compatible-mode/v1，qwenDashScopeOpenAICompatBaseURL）；video/
+	// audio/rerank 档缺省由 PresetDefaultBaseURLForDomain 投影为 api/v1 版本
+	// 根（qwenDashScopeNativeBaseURL）。AllowedBasePathSuffixes 自 R8 起不参与
+	// 写面判定（数据保留）：现行口径下 compatible-mode 与 api/v1 服务根均为
+	// 合法版本根。
 	{Code: PresetQwenDashScope, ProfileID: "profile_qwen_openai_v1", URLBuilderKey: PresetQwenDashScope, AuthStrategyKey: AuthStrategyDriverDefined, Surface: SurfaceOpenAIV1,
-		DefaultBaseURL:          "https://dashscope.aliyuncs.com",
+		DefaultBaseURL:          qwenDashScopeOpenAICompatBaseURL,
 		AllowedBasePathSuffixes: []string{"", "/compatible-mode/v1"},
 		OperationPathTemplates:  qwenDashScopeOperationTemplates,
 		Vocabulary:              qwenDashScopeVocabulary},
@@ -872,28 +885,31 @@ var volcengineOpenSpeechConnectivityProbes = []ConnectorConnectivityProbe{
 		AuthHeaderName: "X-Api-Key", AuthTokenCredentialKey: "speech_token", ExtraHeaders: volcengineAUCExtraHeaders},
 }
 
+// qwenConnectivityProbes 的 PathTemplate 与 qwenDashScopeOperationTemplates
+// 同口径去服务根前缀（2026-12-06 用户裁决废除 R6 origin 特例）：服务根随
+// base_url 版本根填写，探针只登记版本根之后的操作路径。
 var qwenConnectivityProbes = []ConnectorConnectivityProbe{
-	{EndpointMode: ModeVideoCreate, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeVideoCreate, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeVideoGet, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeVideoGet, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeVideoContent, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeVideoContent, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeVideoCancel, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeVideoCancel, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeAudioJobCreate, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeAudioJobCreate, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeAudioJobGet, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeAudioJobGet, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeAudioJobContent, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeAudioJobContent, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeAudioJobCancel, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeAudioJobCancel, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeAudioTranscriptionJSON, Method: "GET", PathTemplate: "/api/v1/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
+	{EndpointMode: ModeAudioTranscriptionJSON, Method: "GET", PathTemplate: "/tasks/{probe_id}", BodyKind: ConnectivityBodyNone,
 		ExpectedRejectionStatus: []int{400, 404}},
-	{EndpointMode: ModeEmbeddingsJSON, Method: "POST", PathTemplate: "/compatible-mode/v1/embeddings", BodyKind: ConnectivityBodyModelOnly,
+	{EndpointMode: ModeEmbeddingsJSON, Method: "POST", PathTemplate: "/embeddings", BodyKind: ConnectivityBodyModelOnly,
 		ExpectedRejectionStatus: []int{400, 422}},
-	{EndpointMode: ModeRerankJSON, Method: "POST", PathTemplate: "/api/v1/services/rerank/text-rerank/text-rerank", BodyKind: ConnectivityBodyModelOnly,
+	{EndpointMode: ModeRerankJSON, Method: "POST", PathTemplate: "/services/rerank/text-rerank/text-rerank", BodyKind: ConnectivityBodyModelOnly,
 		ExpectedRejectionStatus: []int{400, 422}},
 }
 
@@ -1154,6 +1170,32 @@ func PresetDefaultBaseURL(preset string) string {
 	return ""
 }
 
+// qwen_dashscope 按能力域的缺省 base_url 版本根（2026-12-06 用户裁决废除
+// R6 origin 特例）：对话/向量档走 OpenAI 兼容模式版本根，重排/视频/音频档
+// 走 DashScope 原生服务版本根。
+const (
+	qwenDashScopeOpenAICompatBaseURL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+	qwenDashScopeNativeBaseURL       = "https://dashscope.aliyuncs.com/api/v1"
+)
+
+// PresetDefaultBaseURLForDomain 返回 preset × 能力域的缺省 base_url。语义与
+// PresetDefaultBaseURL 一致（只用于草稿缺省回退、创建空值回退和 UI 初始值，
+// 不覆盖 API 明确提交的 baseUrl）。qwen_dashscope 按域投影服务根版本根：
+// DomainChat / DomainEmbedding → compatible-mode/v1，DomainVideo /
+// DomainAudio / DomainRerank → api/v1；其余 preset、未知域与未知 preset 回落
+// preset 级 PresetDefaultBaseURL（未知 preset 返回空串）。
+func PresetDefaultBaseURLForDomain(preset, domain string) string {
+	if preset == PresetQwenDashScope {
+		switch domain {
+		case DomainChat, DomainEmbedding:
+			return qwenDashScopeOpenAICompatBaseURL
+		case DomainVideo, DomainAudio, DomainRerank:
+			return qwenDashScopeNativeBaseURL
+		}
+	}
+	return PresetDefaultBaseURL(preset)
+}
+
 // HasConnectionPreset 判定 preset code 是否已在 registry 注册。调用方用它在
 // 返回 preset 前确认取值来自注册表，避免写入历史或臆造的 preset 字面量。
 func HasConnectionPreset(preset string) bool {
@@ -1194,8 +1236,9 @@ func PresetProtocolSurface(preset string) (string, bool) {
 // 并集副本（上游 Base URL 版本根语义 v2 R8）：三个公共协议面（openai_v1、
 // anthropic_v1、gemini_v1beta）已去版本前缀的 operation template 全集。
 // 凭据域校验无 preset 上下文，按协议面全集判定；连接域校验使用各 preset
-// 自己的 OperationPathTemplates（EndpointModeCombo 投影，qwen 保持全路径），
-// 不消费本并集。AllowedBasePathSuffixes 自 R8 起不再参与任何写面判定。
+// 自己的 OperationPathTemplates（EndpointModeCombo 投影，模板已全部去服务
+// 根前缀），不消费本并集。AllowedBasePathSuffixes 自 R8 起不再参与任何写面
+// 判定。
 func BasePathValidationTemplates() []string {
 	union := make([]string, 0, len(openAIOperationTemplates)+len(anthropicOperationTemplates)+len(geminiNativeOperationTemplates))
 	union = append(union, openAIOperationTemplates...)

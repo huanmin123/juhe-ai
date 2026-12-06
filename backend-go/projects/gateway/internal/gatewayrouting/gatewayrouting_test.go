@@ -1319,10 +1319,22 @@ func TestOrderAPIKeyGroupBindingsForDispatch(t *testing.T) {
 			},
 		}
 		// Weights normalize to 1 each, so total is 2 — use the counter error
-		// path instead for the invalid result contract.
-		selector.Redis = &scriptedRedisCounter{err: errors.New("Redis 动态路由计数器返回值无效")}
-		if _, err := selector.OrderAPIKeyGroupBindingsForDispatchAsync(context.Background(), zeroWeight); err == nil {
-			t.Fatal("expected counter error to propagate")
+		// path instead for the invalid result contract: a runtime failure
+		// degrades to stateless selection (策略路由设计 §3), recording one
+		// weighted-mode fallback metric for the degraded request. The empty
+		// URL above is a config error and keeps propagating, so this leg runs
+		// on a selector with the state URL configured.
+		seams := installFallbackSeams(t)
+		fallbackSelector := NewAPIKeyGroupRouteSelector("redis", &scriptedRedisCounter{err: errors.New("Redis 动态路由计数器返回值无效")}, "redis://example:6379/0")
+		fallbackOrdered, err := fallbackSelector.OrderAPIKeyGroupBindingsForDispatchAsync(context.Background(), zeroWeight)
+		if err != nil {
+			t.Fatalf("runtime counter error must degrade to stateless selection, got %v", err)
+		}
+		if !equalStrings(bindingIDs(fallbackOrdered), []string{"b1", "b2"}) {
+			t.Fatalf("ordered = %v, want stateless [b1 b2]", bindingIDs(fallbackOrdered))
+		}
+		if !equalStrings(seams.metricModes, []string{RedisRouteStateWeightedMode}) {
+			t.Fatalf("fallback metric calls = %v, want [weighted]", seams.metricModes)
 		}
 	})
 

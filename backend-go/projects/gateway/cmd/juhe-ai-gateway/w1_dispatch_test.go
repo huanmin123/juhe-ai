@@ -104,6 +104,65 @@ func TestW1ChainClientIPAvoidanceOrder(t *testing.T) {
 	}
 }
 
+func TestW1ChainClientIPAvoidanceKeepsPriorityTiersWhenWholeTierAvoided(t *testing.T) {
+	ctx := context.Background()
+	avoidance, err := gatewayclientip.NewAvoidance(gatewayclientip.AvoidanceOptions{})
+	if err != nil {
+		t.Fatalf("NewAvoidance = %v", err)
+	}
+	defer avoidance.Close()
+	scopeInput := gatewayclientip.AvoidanceScopeInput{
+		SystemAccountID: "sys_1", APIKeyID: "key_1", ClientIP: "203.0.113.5",
+	}
+	// 高优先级层 a1/a2 各累计 2 次确认失败 → 整层进入回避；低优先级层 b1 新鲜。
+	for i := 0; i < 2; i++ {
+		tracker := avoidance.CreateAvoidanceTracker(scopeInput)
+		avoidance.RememberPendingFailure(tracker, "a1", "A1", gatewayclientip.AccountFailure{ErrorPhase: "upstream_response"})
+		avoidance.RememberPendingFailure(tracker, "a2", "A2", gatewayclientip.AccountFailure{ErrorPhase: "upstream_response"})
+		avoidance.ConfirmAfterFinalFailure(tracker, nil)
+	}
+	accounts := []gatewaydispatch.AccountCandidate{
+		{ID: "a1", Priority: 10, SuperPriorityEnabled: true},
+		{ID: "a2", Priority: 10, SuperPriorityEnabled: true},
+		{ID: "b1", Priority: 1},
+	}
+	order, err := newChainClientIPAvoidance(avoidance).OrderAsync(ctx, accounts, gatewaydispatch.ClientIPAvoidanceScope{
+		SystemAccountID: "sys_1", APIKeyID: "key_1", GroupID: "grp_1", ClientIP: "203.0.113.5",
+	}, nil)
+	if err != nil {
+		t.Fatalf("order: %v", err)
+	}
+	ids := make([]string, 0, len(order.Accounts))
+	for _, account := range order.Accounts {
+		ids = append(ids, account.ID)
+	}
+	// 回避必须真实激活（否则原序 [a1,a2,b1] 会让顺序断言空过），且整层
+	// 回避账户仍被标记。
+	if !order.Applied {
+		t.Fatalf("整层回避应标记 Applied，order=%+v", order)
+	}
+	avoided := map[string]struct{}{}
+	for _, id := range order.AvoidedAccountIDs {
+		avoided[id] = struct{}{}
+	}
+	if _, ok := avoided["a1"]; !ok {
+		t.Fatalf("a1 应进入回避集合: %v", order.AvoidedAccountIDs)
+	}
+	if _, ok := avoided["a2"]; !ok {
+		t.Fatalf("a2 应进入回避集合: %v", order.AvoidedAccountIDs)
+	}
+	// 整层回避不得把低优先级层提前：高优先级层（含被回避账户）仍先于 b1。
+	want := []string{"a1", "a2", "b1"}
+	if len(ids) != len(want) {
+		t.Fatalf("ids = %v, want %v", ids, want)
+	}
+	for index := range want {
+		if ids[index] != want[index] {
+			t.Fatalf("ids = %v, want %v（整层回避后低优先级层不得提前）", ids, want)
+		}
+	}
+}
+
 func TestW1DispatchKeyProjectionHelpers(t *testing.T) {
 	// 持久化变更上下文：空 map → nil；非法 JSON → nil；合法 → 解码。
 	if chainMutationContextOf(nil) != nil || chainMutationContextOf(map[string]any{}) != nil {

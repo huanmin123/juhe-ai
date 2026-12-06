@@ -345,10 +345,12 @@ type UpstreamRequestErrorInput struct {
 	Settings                    gatewayruntimecache.GatewaySettings
 	SessionAffinityKey          string
 	LastAttempt                 *UpstreamAttempt
-	FailedProxyDispatchKeys     map[string]string
 	Error                       error
 	ClientIPAccountAvoidance    gatewaypreauth.ClientIPAccountAvoidanceTracker
 	AccountStateMutationEnabled bool
+	// ProxyFailure 是引擎已确认的代理链路建立失败类别；非 None 时失败派发器
+	// 不得把该次失败派发为请求失败健康检查或来源级避让（T320）。
+	ProxyFailure ProxyFailureKind
 }
 
 // UpstreamRequestErrorResult mirrors the result union.
@@ -734,12 +736,25 @@ type ConcurrencySlot struct {
 	RPMResetAtMs int64
 	// Release mirrors slot.release.
 	Release func()
+	// ReleaseUnused 释放「本槽从未真实出站即释放」的槽位，并在同一临界区/
+	// EVAL 内按获取时观测的 RPM 窗口退还 1 次预记（T303②/T301，AI 账户每分钟
+	// 请求上限设计 §4.1/§4.2）。nil 表示该槽不参与退还（未接退还语义的测试
+	// 装配）；引擎对 nil 槽保持原 Release 行为。是否调用由引擎的未出站释放
+	// 路径决定，适配器不自行判断；speed-first 预留槽同样携带本闭包（T301
+	// 起不再例外）。
+	// 与 Release 按槽互斥：同一槽只允许调用其中一个（引擎包装用 sync.Once
+	// 收敛），适配器不承诺两者可先后调用。
+	ReleaseUnused func()
 	// Refresh 续租已占位的槽租约（Redis 驱动；realtime 长连接 ping 周期调用）。
 	// nil 表示该驱动无租约（内存驱动），调用方无需处理。
 	Refresh func()
 	// MarkFirstOutput mirrors slot.markFirstOutput (image-lane probe
 	// accounting); nil-safe.
 	MarkFirstOutput func()
+	// MarkFirstDispatch 标记本槽已发生首次真实出站（T303②）：预记的 RPM 视为
+	// 已消费，此后释放走原 Release，不再退还。由引擎在出站点前调用（nil-safe，
+	// 调用方判空）；装配方无需提供。
+	MarkFirstDispatch func()
 }
 
 // AccountConcurrencyAcquireOptions mirrors AccountConcurrencyAcquireOptions.

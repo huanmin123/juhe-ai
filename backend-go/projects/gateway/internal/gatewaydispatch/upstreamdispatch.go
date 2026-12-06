@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // fetchFirstAvailableUpstream, migrated from dispatch/upstream-dispatch.ts.
@@ -489,6 +491,9 @@ type FetchFirstAvailableUpstreamArgs struct {
 	// latch 的 expectedOwner）；空串 = 无会话键/claim 失败。最终成功结算用它
 	// 判断是否把绑定重绑到实际成功账户。
 	SessionAffinityOwnerAccountID string
+	// SessionAffinityOwnerEstablished 表示 claim 前会话已有绑定；新会话占位
+	// owner 不参与会话-账户命中/未命中采样（T308）。
+	SessionAffinityOwnerEstablished bool
 	// SessionAffinityOwnerBusy 表示准备期 claim 的 owner 已硬并发繁忙：容量排序
 	// 已把它降位，请求可能不经过 owner 直接成功在其他同层账户上。最终结算按
 	// “owner 容量不可用”处理，保证这种跳过路径也会重绑。
@@ -529,8 +534,13 @@ type FetchFirstAvailableUpstreamArgs struct {
 	AllowPrecheckHalfOpen          bool
 	RequestCoordination            *RequestCoordinationContext
 	WaitForRecoverableFailures     bool
-	AccountCircuitConfirmation     *gatewaycircuit.Confirmation
-	BypassKeyModelAdmission        bool
+	// CapacityWaitSingleRound 表示多分组且仍有未耗尽后备分组：整池容量失败
+	// 只做一轮短退避即结束本组，由链面先切后备分组（T302）。与
+	// WaitForRecoverableFailures 解耦——媒体创建域虽不等待可恢复失败，但
+	// 容量等待仍按既有预算语义进行（T302 复审 P0-2）。
+	CapacityWaitSingleRound    bool
+	AccountCircuitConfirmation *gatewaycircuit.Confirmation
+	BypassKeyModelAdmission    bool
 	// SchedulingExclusions 是准备层固化的通用调度排除集（设计 5.1）：nil =
 	// 无排除。SameAccountRetry 钉住目标与熔断确认路径豁免排除集（引擎内
 	// 清空，钉住/确认把候选窗口塌缩到单一账户）。
@@ -568,6 +578,23 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	gatewayRequestWallBudget := coordination.GatewayRequestWallBudget
 	requestAttemptTracker := coordination.RequestAttemptTracker
 	semanticRetryID := coordination.SemanticRetryID
+
+	// T302 复审 P1-1（C308-1）：预算已满时在引擎入口直接截断。响应层重派
+	// （流中断、首字截止切号等）成功后可能再次调用本函数，此时计数已达上限；
+	// 若等候选循环才检查，会先经过容量拒绝/本地抑制/熔断/Key 池等本地出口，
+	// 返回不带 AttemptBudgetExhausted 的普通错误，链面据此仍会切后备分组或
+	// 进入容量等待，绕过「达到上限不得再切后备分组」的契约。入口截断不占槽、
+	// 不消费 RPM、不读任何候选状态。
+	if requestAttemptTracker != nil {
+		if attempts := requestAttemptTracker.RealOutboundAttempts(); attempts >= e.Config.RequestRealAttemptLimit {
+			lastAttempt := e.recordRequestRealAttemptLimitExhausted(AccountCandidate{}, attempts, "engine_entry", "", auditCapture)
+			return UpstreamDispatchResult{}, &UpstreamAttemptError{
+				Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+				LastAttempt:            lastAttempt,
+				AttemptBudgetExhausted: true,
+			}
+		}
+	}
 
 	// 超时豁免面为链面传入参数（设计 5.2）：preflight 单点压缩判定经 wall
 	// budget Unbounded 由链面投影到 TimeoutsDisabled / TotalTimeLane，引擎
@@ -693,8 +720,15 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	)
 	releasedAccountIDs := map[string]struct{}{}
 	observedEscapedTiers := map[string]struct{}{}
-	snapshot := requestAttemptTracker.Snapshot()
-	requestApiKeyAttemptCount := len(snapshot.AttemptedKeyFingerprints)
+	// T302（AI 账户每分钟请求上限设计 §5.2）：本次整池派发内的本地耗尽账户
+	// 集合——只登记「本次引擎调用内已无后续可发送尝试」的本地跳过出口（空上游
+	// URL、Key 池不可用、attempt 去重拒绝、代理失败/不可用、准备失败最终失败
+	// 等）；容量失败与可恢复屏蔽账户不登记。候选循环在占槽前跳过集合内账户，
+	// 每轮重扫不再空耗并发槽与 RPM 预记。rescanSkippedAccountIDs 按整池轮次
+	// 累计本轮被集合跳过的账户，每轮至多写一条审计 metadata。
+	requestLocalExhaustedAccountIDs := map[string]struct{}{}
+	proxyExhaustedAccountIDs := map[string]struct{}{}
+	var rescanSkippedAccountIDs []string
 	activeSameAccountRetryID := ""
 	if coordination.SameAccountRetry != nil {
 		activeSameAccountRetryID = coordination.SameAccountRetry.RetryID
@@ -714,7 +748,9 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 			return nil
 		}
 		activeAccountLockRetryLease = nil
-		_, err := e.Locks.ReleaseRetryLeaseAsync(ctx, ReleaseRetryLeaseInput{
+		// 租约释放是清理 IO，不能随请求取消而失效（与 createAccountLockLeaseRelease
+		// 的 WithoutCancel 口径一致；T302 复审 P2-7）。
+		_, err := e.Locks.ReleaseRetryLeaseAsync(context.WithoutCancel(ctx), ReleaseRetryLeaseInput{
 			AccountID:         lease.AccountID,
 			LeaseID:           lease.LeaseID,
 			GlobalDelayMs:     settings.TemporaryUnschedulableRetryIntervalSeconds * 1000,
@@ -766,6 +802,28 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	}
 
 	reserveSameAccountRetry := func(identity gatewayrouting.GatewayDispatchAttemptIdentity, reason, accountID string) (string, error) {
+		// 请求级真实出站预算已满（T302 复审 P2-3）：第 N 次发送后的瞬态失败
+		// 不再预约同账户重试（会写 same_account_retry 审计，但重试必然被循环头
+		// 预算截断）。直接上抛请求级截断终态，避免终态被后续账户跳过出口降级
+		// 成普通上游失败。
+		if requestAttemptTracker != nil && requestAttemptTracker.RealOutboundAttempts() >= e.Config.RequestRealAttemptLimit {
+			attempts := requestAttemptTracker.RealOutboundAttempts()
+			auditCapture.AddGatewayMetadata("same_account_retry_skipped_request_attempt_limit", map[string]any{
+				"accountId":   identity.AccountRuntimeKey,
+				"retryReason": reason,
+				"reason":      "request_attempt_limit_exhausted",
+			})
+			lastAttempt := e.recordRequestRealAttemptLimitExhausted(AccountCandidate{ID: accountID}, attempts, "same_account_retry", "", auditCapture)
+			// 与循环头/容量门/抑制门同口径：按 resumed（true）释放活动账户锁
+			// 租约，让锁死账户保留 next_retry_at_ms；defer 兜底的 false 会清除
+			// 下次重试安排（T302 复审 P2）。
+			_ = releaseActiveAccountLockLease(true)
+			return "", &UpstreamAttemptError{
+				Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+				LastAttempt:            lastAttempt,
+				AttemptBudgetExhausted: true,
+			}
+		}
 		configuredDelayMs := maxInt64(0, settings.TemporaryUnschedulableRetryIntervalSeconds*1000)
 		retryWindowMs := gatewayRequestWallBudget.RemainingMs(gatewayupstream.NowMs()) - gatewayrouting.DefaultGatewayFinalResponseReserveMs
 		if retryWindowMs < configuredDelayMs {
@@ -940,7 +998,6 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 	}()
 
 	var capacityLimitFailures []AccountCapacityLimitFailure
-	var cycleRecoverableAccountIDs map[string]struct{}
 	var pendingApiKeyFailures []PendingAccountApiKeyFailure
 
 	// 逐段状态机（设计 5.1）：按分派段顺序推进。每段先按原顺序处理普通候选
@@ -994,11 +1051,12 @@ wholePoolRound:
 		if !activeSegmentsHaveRoundCandidates(activeSegments) {
 			break
 		}
-		// 旧整池循环的周期头重置原位恢复：容量失败与周期可恢复集合按整池周期
-		// 聚合，不按段截断（段级重置会让后续段周期丢失前段容量失败证据，整池
-		// 容量等待不再触发）。
-		cycleRecoverableAccountIDs = map[string]struct{}{}
+		// 旧整池循环的周期头重置原位恢复：容量失败按整池周期聚合，不按段
+		// 截断（段级重置会让后续段周期丢失前段容量失败证据，整池容量等待不
+		// 再触发）。可恢复失败统一由请求级 recoverableFailedAccountIDs 承载
+		//（T317：单一集合，不再维护周期镜像）。
 		capacityLimitFailures = nil
+		rescanSkippedAccountIDs = nil
 	segmentLoop:
 		for segIdx := range activeSegments {
 			seg := &activeSegments[segIdx]
@@ -1055,6 +1113,13 @@ wholePoolRound:
 							continue
 						}
 					}
+					// T302 重扫过滤：请求级本地耗尽账户在占槽（并发获取）前跳过，
+					// 不再空耗并发槽与 RPM 预记；按整池轮次累计，轮次尾统一写一条
+					// 审计 metadata。容量失败与可恢复屏蔽账户不在集合内，照常重试。
+					if _, locallyExhausted := requestLocalExhaustedAccountIDs[originalAccount.ID]; locallyExhausted {
+						rescanSkippedAccountIDs = append(rescanSkippedAccountIDs, originalAccount.ID)
+						continue
+					}
 					var accountCircuitAttempt *gatewaycircuitAttemptFacade
 					if e.Circuits != nil {
 						model := requestModelOrEmpty(args.Req)
@@ -1098,6 +1163,7 @@ wholePoolRound:
 							// 出参，线索以 accountId + phase 承载（phase 取值
 							// CLOSED/SUSPECT/OPEN/HALF_OPEN，罕见 confirmation 不合格
 							// 分支可为 CLOSED）。
+							println("DEBUG-PATH prepare-blocked phase=" + preparation.State.Phase + " revision=" + preparation.State.DispatchRevision)
 							e.warnCircuitBlocked(originalAccount.ID, preparation.State.Phase)
 							lastAttempt = accountCircuitBlockedAttempt(originalAccount, preparation.State.Phase)
 							failedAccountIDs[originalAccount.ID] = struct{}{}
@@ -1105,6 +1171,7 @@ wholePoolRound:
 						}
 						accountCircuitAttempt = preparation.Attempt
 					}
+					println("DEBUG-PATH calling-dispatch-single")
 					kind, singleResult, loopErr := e.dispatchSingleAccount(ctx, dispatchSingleAccountInput{
 						args:                                 &args,
 						coordination:                         coordination,
@@ -1120,7 +1187,8 @@ wholePoolRound:
 						automaticAccountStateMutationAllowed: automaticAccountStateMutationAllowed,
 						accountLockTrafficEnabled:            accountLockTrafficEnabled,
 						timeoutsDisabled:                     timeoutsDisabled,
-						requestApiKeyAttemptCount:            &requestApiKeyAttemptCount,
+						requestLocalExhaustedAccountIDs:      requestLocalExhaustedAccountIDs,
+						proxyExhaustedAccountIDs:             proxyExhaustedAccountIDs,
 						activeSameAccountRetryID:             &activeSameAccountRetryID,
 						activeAccountLockRetryLease:          &activeAccountLockRetryLease,
 						activeAccountLockObservation:         &activeAccountLockObservation,
@@ -1129,7 +1197,6 @@ wholePoolRound:
 						failedProxyDispatchKeys:              failedProxyDispatchKeys,
 						failedAccountIDs:                     failedAccountIDs,
 						recoverableFailedAccountIDs:          recoverableFailedAccountIDs,
-						cycleRecoverableAccountIDs:           cycleRecoverableAccountIDs,
 						capacityLimitFailures:                &capacityLimitFailures,
 						pendingApiKeyFailures:                &pendingApiKeyFailures,
 						lastAttempt:                          &lastAttempt,
@@ -1142,6 +1209,30 @@ wholePoolRound:
 						reserveSameAccountRetry:              reserveSameAccountRetry,
 						createAccountLockLeaseRelease:        func(bool) func(bool) bool { return createAccountLockLeaseRelease() },
 					})
+					// BUG-0379（T306）：未派发候选的电路确认句柄兜底结算。放在
+					// dispatchSingleAccount 返回之后、分支之前，一处覆盖现在与
+					// 将来的全部未派发出口（容量拒绝、Key 池不可用、去重拒绝、
+					// 锁行读失败、请求取消、错误上抛、锁死终止等）。结算用
+					// WithoutCancel（结算 IO 不随请求取消失效，与
+					// attemptoutcomes.go 成功侧结算闭包同口径），失败只记 warn
+					// 不改变请求结果；实现首个终态拥有租约（幂等），句柄已被
+					// 准入互斥等显式结算点结算时退化为幂等回读。已选中候选的
+					// 句柄所有权随结果转出链面 post-verdict，不在此结算。
+					if kind != dispatchResultSelected && accountCircuitAttempt != nil {
+						_, settleErr := accountCircuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+						if settleErr != nil {
+							// 复审 C6：与 gatewaycircuit 内部 releaseAcquiredConfirmation
+							// 的既有做法一致，瞬态存储失败重放一次；仍失败只记 warn，
+							// 租约由到期回收兜底，不改变请求结果。
+							_, settleErr = accountCircuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+						}
+						if settleErr != nil {
+							slog.Warn("未派发候选的电路确认句柄兜底结算失败",
+								"event", "gateway_dispatch_undispatched_circuit_settle_failed",
+								"accountId", originalAccount.ID,
+								"error", settleErr.Error())
+						}
+					}
 					if loopErr != nil {
 						return UpstreamDispatchResult{}, loopErr
 					}
@@ -1151,12 +1242,30 @@ wholePoolRound:
 					// is no "skip rest of cycle" concept in Node — whole-cycle
 					// termination happens exclusively through thrown errors (loopErr)
 					// or the post-cycle recoverable-wait logic below.
-					// BUG-0247 项 3：Node :1855 的 if (!accountCircuitAttemptTransferred)
-					// settleUndispatchedAccountCircuitAttempt 在 Go 引擎无对应实现，
-					// transferred 标志在 Go 侧从无读者（迁移遗留死数据流，含
-					// setAccountCircuitAttemptTransferred 回调与两处构造点调用，已删）。
+					// BUG-0247 项 3 → BUG-0379：Node :1855 的
+					// if (!accountCircuitAttemptTransferred)
+					// settleUndispatchedAccountCircuitAttempt 在 Go 引擎曾无对应实现
+					// （transferred 标志从无读者，迁移遗留死数据流已删）；现行规则
+					// 即上方未选中候选的 ReportUnknown 兜底——每个候选的
+					// dispatchSingleAccount 返回后，只要结果未选中就按 unknown
+					// 结算该候选的确认句柄。
 					if kind == dispatchResultSelected {
 						return *singleResult, nil
+					}
+					if kind == dispatchResultRequestAttemptLimit {
+						// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt
+						// 安全上限」）：请求级真实出站预算到达是整个请求的终态。在
+						// 电路确认句柄兜底结算之后（上方已统一结算）、锁死分支之前
+						// 强制释放当前活动锁租约并直接上抛预算终态：不返回
+						// AccountLockHoldError，不继续候选/段/整池，由链面渲染固定
+						// 503 gateway_request_attempt_limit_exhausted 契约（不切
+						// 后备分组——后备分组同样受同一请求预算约束）。
+						_ = releaseActiveAccountLockLease(true)
+						return UpstreamDispatchResult{}, &UpstreamAttemptError{
+							Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+							LastAttempt:            lastAttempt,
+							AttemptBudgetExhausted: true,
+						}
 					}
 					if kind == dispatchResultLocked {
 						// 锁死门（设计 §3.4）：账号处于 ENGAGED 且未到死亡窗口，
@@ -1187,17 +1296,142 @@ wholePoolRound:
 		// 从单一活动段恢复为整池 pool；Node postCycleSuppressionFilter ...
 		// waitForRecoverableUnavailableState）。
 		pool := activeSegmentsPool(activeSegments)
+		// T302 重扫过滤审计：本轮候选循环中被请求级本地耗尽集合跳过的账户统一
+		// 记一条 metadata（每整池轮次至多一条）。
+		if len(rescanSkippedAccountIDs) > 0 {
+			auditCapture.AddGatewayMetadata("gateway_dispatch_rescan_skipped_local_exhausted", map[string]any{
+				"accountIds": rescanSkippedAccountIDs,
+			})
+		}
 		if len(capacityLimitFailures) > 0 {
+			// 请求级真实出站预算在容量等待期间已满（T302 复审 P2-2）：本块在
+			// 候选循环头之外，最后几次候选可能先以容量拒绝/本地跳过收尾而不再
+			// 经过循环头预算检查。预算已满时任何等待都不可能再有出站，直接按
+			// 截断终态返回，避免先做整池等待或让链面再进一次后备分组 preflight。
+			if requestAttemptTracker != nil && requestAttemptTracker.RealOutboundAttempts() >= e.Config.RequestRealAttemptLimit {
+				attempts := requestAttemptTracker.RealOutboundAttempts()
+				lastUpstreamURL := ""
+				if lastAttempt != nil {
+					lastUpstreamURL = lastAttempt.UpstreamURL
+				}
+				lastAttempt = e.recordRequestRealAttemptLimitExhausted(AccountCandidate{}, attempts, "capacity_wait", lastUpstreamURL, auditCapture)
+				// 与循环头截断分支同口径：显式按 resumed（true）释放活动锁租约，
+				// 让锁死账户保留 next_retry_at_ms；defer 兜底的 false 会清除下次
+				// 重试安排（T302 复审 N-4）。
+				_ = releaseActiveAccountLockLease(true)
+				return UpstreamDispatchResult{}, &UpstreamAttemptError{
+					Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+					LastAttempt:            lastAttempt,
+					AttemptBudgetExhausted: true,
+				}
+			}
 			if !serverRetryBudget.HandoffRequired(gatewaypreauth.AvailabilityRecoverableLater, nil) {
-				// AI 账户每分钟请求上限设计 §5.3：个人分组本轮容量失败全部为 RPM
-				// 时，单次等待 min(最近重置剩余, 剩余请求预算) 后重跑整池（预算
-				// 不足以覆盖到重置点时由下一轮 handoff 429 收口）；混合失败保持
-				// 既有 500ms 级退避（并发槽可能随时释放，不盲目长等）。
-				retryDelayMs := minInt64(upstreamRetryBackoffCap(e.Config.UpstreamRetryBackoffDelaysMs, 1, 500), serverRetryBudget.RemainingMs(nil))
-				if allCapacityLimitFailuresAreRPM(capacityLimitFailures) {
-					if earliestResetMs := earliestRPMResetWaitMs(capacityLimitFailures); earliestResetMs > 0 {
-						retryDelayMs = minInt64(earliestResetMs, serverRetryBudget.RemainingMs(nil))
+				// T302（AI 账户每分钟请求上限设计 §5.2）：容量等待受请求墙钟约束。
+				// 单次等待时长取「退避 / RPM 重置剩余」与服务端重试预算剩余、墙钟
+				// 可决策预算（GatewayRequestWallBudget.AvailableDecisionMs，扣除
+				// 最终响应保留）三者的最小值；nil wall budget 视为无限。墙钟可决策
+				// 预算不足以支撑一次有意义尝试（GatewayAttemptStartMinWindowMs）
+				// 或裁剪后等待 <=0 时不再等待，结束引擎内整池重试（交链面按既有
+				// 终态渲染，不伪造墙钟错误）。
+				wallDecisionRemainingMs := int64(math.MaxInt64)
+				if gatewayRequestWallBudget != nil {
+					waitNowMs := gatewayupstream.NowMs()
+					wallRemainingMs, wallErr := gatewayRequestWallBudget.AvailableDecisionMs(gatewayrouting.GatewayRequestWallBudgetDecision{
+						NowMs:                  &waitNowMs,
+						FinalResponseReserveMs: ptrInt64(gatewayrouting.DefaultGatewayFinalResponseReserveMs),
+					})
+					if wallErr != nil {
+						return UpstreamDispatchResult{}, wallErr
 					}
+					wallDecisionRemainingMs = wallRemainingMs
+				}
+				capacityWaitBreak := wallDecisionRemainingMs <= settings.GatewayAttemptStartMinWindowMs
+				capacityExitReason := ""
+				if capacityWaitBreak {
+					capacityExitReason = "wall_budget"
+				}
+				retryDelayMs := int64(0)
+				if !capacityWaitBreak {
+					// AI 账户每分钟请求上限设计 §5.2/§5.3：本轮容量失败全部为
+					// RPM 且链面未置位单轮切组信号时，保留「等到最近重置点」语义
+					// （受墙钟/服务端预算裁剪）——单分组/后备耗尽、媒体创建域与
+					// interaction 亲和锚定都属于这一类（T302 复审 P2-1 恢复媒体域
+					// 既有等重置点语义）。单轮切组信号置位时改用既有 500ms 级短
+					// 退避后交链面切组，不能先等完整的重置窗口。并发或混合失败
+					// 始终短退避：并发槽可能随时释放，不盲目长等。
+					retryDelayMs = minInt64(upstreamRetryBackoffCap(e.Config.UpstreamRetryBackoffDelaysMs, 1, 500), serverRetryBudget.RemainingMs(nil))
+					if !args.CapacityWaitSingleRound && allCapacityLimitFailuresAreRPM(capacityLimitFailures) {
+						if earliestResetMs := earliestRPMResetWaitMs(capacityLimitFailures); earliestResetMs > 0 {
+							if earliestResetMs+settings.GatewayAttemptStartMinWindowMs >= wallDecisionRemainingMs {
+								// 重置点加启动门槛晚于墙钟可决策窗口：等待后即使容量
+								// 恢复也没有足够窗口发起尝试，直接按容量终态返回
+								// （T302 复审 N-2：只比较重置点会白等到墙钟耗尽）。
+								capacityWaitBreak = true
+								capacityExitReason = "reset_beyond_wall"
+							} else {
+								retryDelayMs = minInt64(earliestResetMs, serverRetryBudget.RemainingMs(nil))
+							}
+						}
+					}
+					if !capacityWaitBreak {
+						retryDelayMs = minInt64(retryDelayMs, wallDecisionRemainingMs)
+						capacityWaitBreak = retryDelayMs <= 0
+						if capacityWaitBreak {
+							capacityExitReason = "budget_exhausted"
+						}
+					}
+				}
+				if capacityWaitBreak {
+					if capacityExitReason == "" {
+						capacityExitReason = "budget_exhausted"
+					}
+					// T315：容量等待裁剪出口从审计扩展到进程指标，面板可按原因
+					// 区分墙钟不足、重置点超出窗口与预算耗尽。
+					gatewayusage.RecordGatewayCapacityWaitExitMetric(capacityExitReason)
+					// 不再等待：与 handoff 分支同口径记录容量失败证据后结束整池，
+					// 交链面按既有终态渲染（普通分组 RPM 429，其余 503）。
+					// 墙钟可决策预算已不足以支撑一次有意义尝试：重入本引擎仍会
+					// 在同一边界立即裁剪，导出可恢复账户只会让链面强制等待臂
+					// 空转。直接按容量终态结束（T302 复审 P0）。
+					if failure := lastCapacityLimitFailure(capacityLimitFailures); failure != nil {
+						lastAttempt = capacityLimitFailureAttempt(*failure)
+						auditAttemptIndex++
+						if err := e.recordAccountCapacityLimitFailure(ctx, usageContext, *failure, auditCapture, auditAttemptIndex); err != nil {
+							return UpstreamDispatchResult{}, err
+						}
+					}
+					break wholePoolRound
+				}
+				if args.CapacityWaitSingleRound {
+					// 多分组且仍有未耗尽后备分组：容量失败只做一轮短退避后结束
+					// 整池，由链面 switchToFallbackGroup 先切后备分组，避免主组
+					// 饱和把墙钟耗尽、健康后备组用不上（设计 §5.2）。媒体创建域
+					// 不置位，容量等待仍按既有预算语义进行。
+					serverRetryBudget.BeginNoAvailableWait(nil)
+					if err := waitForDelayMs(signal, retryDelayMs); err != nil {
+						serverRetryBudget.PauseNoAvailableWait(nil)
+						if err == context.Canceled {
+							return UpstreamDispatchResult{}, &UpstreamRequestAbortedError{Message: "请求已取消"}
+						}
+						return UpstreamDispatchResult{}, err
+					}
+					serverRetryBudget.PauseNoAvailableWait(nil)
+					// T302 复审 N-1/P1：多分组单轮出口先把容量失败账户导出；
+					// 链面切组未成（下一分组无候选）时可强制回到本组按完整
+					// 等待语义恢复，而不是直接 429/503。切组成功时链面不复用
+					// 该集合。
+					for index := range capacityLimitFailures {
+						registerRecoverableAccountFailure(recoverableFailedAccountIDs, capacityLimitFailures[index].account.ID, accountFailureCapacity)
+					}
+					if failure := lastCapacityLimitFailure(capacityLimitFailures); failure != nil {
+						lastAttempt = capacityLimitFailureAttempt(*failure)
+						auditAttemptIndex++
+						if err := e.recordAccountCapacityLimitFailure(ctx, usageContext, *failure, auditCapture, auditAttemptIndex); err != nil {
+							return UpstreamDispatchResult{}, err
+						}
+					}
+					gatewayusage.RecordGatewayCapacityWaitExitMetric("single_round")
+					break wholePoolRound
 				}
 				serverRetryBudget.BeginNoAvailableWait(nil)
 				if err := waitForDelayMs(signal, retryDelayMs); err != nil {
@@ -1213,16 +1447,40 @@ wholePoolRound:
 				continue wholePoolRound
 			}
 			if failure := lastCapacityLimitFailure(capacityLimitFailures); failure != nil {
+				lastAttempt = capacityLimitFailureAttempt(*failure)
 				auditAttemptIndex++
 				if err := e.recordAccountCapacityLimitFailure(ctx, usageContext, *failure, auditCapture, auditAttemptIndex); err != nil {
 					return UpstreamDispatchResult{}, err
 				}
 			}
+			// 服务端预算已交接：容量终态已定，不再进入后续抑制复查——否则混合池
+			// （容量拒绝 + 本地抑制）下 all-suppressed 出口会把 lastAttempt 改写
+			// 成 account:locally_suppressed，把 RPM 429 误渲染成 503（T302 复审
+			// P2-4）。
+			gatewayusage.RecordGatewayCapacityWaitExitMetric("handoff")
+			break wholePoolRound
 		}
 
 		// Post-cycle suppression re-check + recoverable wait (Node
 		// postCycleSuppressionFilter ... waitForRecoverableUnavailableState).
 		// 等待域为整池 pool（批次 1 回炉裁决）。
+		// T302 复审 N-3：整池都是本地抑制/预检半开、没有容量失败时不会进入
+		// 上方容量块，但抑制复查与可恢复等待同样会等；预算已满时必须先截断，
+		// 否则截断被推迟到等待之后或终态被改写成 locally_suppressed。
+		if requestAttemptTracker != nil && requestAttemptTracker.RealOutboundAttempts() >= e.Config.RequestRealAttemptLimit {
+			attempts := requestAttemptTracker.RealOutboundAttempts()
+			lastUpstreamURL := ""
+			if lastAttempt != nil {
+				lastUpstreamURL = lastAttempt.UpstreamURL
+			}
+			lastAttempt = e.recordRequestRealAttemptLimitExhausted(AccountCandidate{}, attempts, "suppression_wait", lastUpstreamURL, auditCapture)
+			_ = releaseActiveAccountLockLease(true)
+			return UpstreamDispatchResult{}, &UpstreamAttemptError{
+				Message:                "请求内上游真实尝试次数已达安全上限，停止后续尝试",
+				LastAttempt:            lastAttempt,
+				AttemptBudgetExhausted: true,
+			}
+		}
 		var postCycleSuppressionFilter SuppressionFilterResult
 		if bypassLocalSuppression {
 			postCycleSuppressionFilter = localSuppressionBypassResult(pool)
@@ -1240,9 +1498,6 @@ wholePoolRound:
 		for _, id := range postCycleSuppressionFilter.PrecheckSuppressedAccountIDs {
 			recoverableAccountIDs[id] = struct{}{}
 		}
-		for id := range cycleRecoverableAccountIDs {
-			recoverableAccountIDs[id] = struct{}{}
-		}
 		var recoverableAccounts []AccountCandidate
 		for _, account := range pool {
 			if _, recoverable := recoverableAccountIDs[account.ID]; recoverable {
@@ -1252,6 +1507,14 @@ wholePoolRound:
 		if len(recoverableAccounts) == 0 || !args.WaitForRecoverableFailures {
 			// 旧整池终止分支原位恢复：无可恢复失败即最终失败。段候选已在同一整池
 			// 周期内逐段打过，不再存在"段级终止进入下一段"的中间态。
+			// T302 复审 N-1：单轮切组信号使 WaitForRecoverableFailures=false 时，
+			// 本地抑制/预检半开账户仍应作为可恢复失败导出，链面切组未成后可回到
+			// 本组等待恢复（未导出会直接 503）。
+			if !args.WaitForRecoverableFailures {
+				for _, account := range recoverableAccounts {
+					registerRecoverableAccountFailure(recoverableFailedAccountIDs, account.ID, accountFailureLocalSuppression)
+				}
+			}
 			break wholePoolRound
 		}
 		var suppressionFilter SuppressionFilterResult
@@ -1292,6 +1555,12 @@ wholePoolRound:
 			}
 			for key := range failedProxyDispatchKeys {
 				delete(failedProxyDispatchKeys, key)
+			}
+			// 代理记忆被清空意味着这些账户允许重试：同步撤销本地耗尽登记，
+			// 否则重扫过滤器会继续跳过它们（T302 复审 P2-1）。
+			for accountID := range proxyExhaustedAccountIDs {
+				delete(requestLocalExhaustedAccountIDs, accountID)
+				delete(proxyExhaustedAccountIDs, accountID)
 			}
 			degradation := e.Degradation.OrderSync(suppressionFilter.Accounts, args.ModelPriority)
 			rebuildSegmentsAfterPoolReorder(degradation.Accounts)
@@ -1355,6 +1624,11 @@ wholePoolRound:
 			for key := range failedProxyDispatchKeys {
 				delete(failedProxyDispatchKeys, key)
 			}
+			// 同 P2-1：代理记忆清空时撤销本地耗尽登记，允许这些账户重试。
+			for accountID := range proxyExhaustedAccountIDs {
+				delete(requestLocalExhaustedAccountIDs, accountID)
+				delete(proxyExhaustedAccountIDs, accountID)
+			}
 			degradationWait := e.Degradation.OrderSync(waitState.Accounts, args.ModelPriority)
 			rebuildSegmentsAfterPoolReorder(degradationWait.Accounts)
 			continue wholePoolRound
@@ -1364,6 +1638,14 @@ wholePoolRound:
 			"suppressedCount": suppressionFilter.SuppressedCount,
 			"accountCount":    len(args.Accounts),
 		})
+		// T302 复审 N-1：等待耗尽后仍被本地短屏蔽/预检半开的账户是可恢复失败，
+		// 导出给链面；切组未成且预算未交接时可强制等待恢复，而不是直接 503。
+		for _, accountID := range suppressionFilter.SuppressedAccountIDs {
+			registerRecoverableAccountFailure(recoverableFailedAccountIDs, accountID, accountFailureLocalSuppression)
+		}
+		for _, accountID := range suppressionFilter.PrecheckSuppressedAccountIDs {
+			registerRecoverableAccountFailure(recoverableFailedAccountIDs, accountID, accountFailureLocalSuppression)
+		}
 		if err := throwIfRequestAborted(signal); err != nil {
 			return UpstreamDispatchResult{}, err
 		}
@@ -1508,6 +1790,20 @@ func lastCapacityLimitFailure(failures []AccountCapacityLimitFailure) *AccountCa
 		return nil
 	}
 	return &failures[len(failures)-1]
+}
+
+// capacityLimitFailureAttempt 由容量失败记录恢复终态 lastAttempt（T302 复审
+// P1-2）：单轮退出前若后续候选留下本地跳过标记（Key 池不可用/去重拒绝/代理
+// 不可用等），客户端会拿到 503 而非容量失败应有的 429 + Retry-After。容量失败
+// 是引擎耗尽本轮的真实原因，退出前必须把它放回 lastAttempt。
+func capacityLimitFailureAttempt(failure AccountCapacityLimitFailure) *UpstreamAttempt {
+	upstreamURL := capacityLimitUpstreamURLConcurrency
+	if failure.kind == AccountCapacityFailureKindRPM {
+		upstreamURL = capacityLimitUpstreamURLRPM
+	}
+	attempt := accountCapacityLimitAttempt(failure.account, upstreamURL, failure.message)
+	attempt.RetryAfterMs = failure.retryAfterMs
+	return attempt
 }
 
 // allCapacityLimitFailuresAreRPM 判定本轮容量失败是否全部为 RPM（设计 §5.2/

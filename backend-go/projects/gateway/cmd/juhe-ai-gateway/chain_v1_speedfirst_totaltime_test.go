@@ -171,7 +171,7 @@ func TestSpeedFirstTotalTimeDeadlineDecisionErrorPropagation(t *testing.T) {
 		_, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
 			60_000, 60_500, loop.speedFirstDecisionsOf(),
-			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err == nil {
 			t.Fatal("降级查询错误必须透传")
 		}
@@ -184,7 +184,7 @@ func TestSpeedFirstTotalTimeDeadlineDecisionErrorPropagation(t *testing.T) {
 		_, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
 			60_000, 60_500, loop.speedFirstDecisionsOf(),
-			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err == nil {
 			t.Fatal("剩余候选评估错误必须透传")
 		}
@@ -198,10 +198,12 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		if mutate != nil {
 			mutate(loop)
 		}
+		// T301：决策闭包在生产路径总在 beginSpeedFirstCycle 之后运行；快照
+		// 语义（含总时间写出状态）由调用参数内的 begin 冻结。
 		action, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
 			120_000, 120_500, loop.speedFirstDecisionsOf(),
-			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err != nil {
 			t.Fatalf("决策错误 = %v", err)
 		}
@@ -233,8 +235,8 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		if action != gatewaydispatch.FirstByteDeadlineActionAbort {
 			t.Fatalf("action = %v", action)
 		}
-		if loop.speedFirstCutoverReservation == nil {
-			t.Fatal("切号预留必须写入 loop 携带槽")
+		if loop.speedFirstTotalTimeReservation == nil {
+			t.Fatal("切号预留必须写入本轮总时间预留槽")
 		}
 		if loop.speedFirstTotalTimeCutoverSignal == nil || loop.speedFirstTotalTimeCutoverSignal.accountID != "acc_1" {
 			t.Fatalf("载荷槽 = %+v", loop.speedFirstTotalTimeCutoverSignal)
@@ -261,7 +263,7 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		if fake.totalSlowCalls != 1 {
 			t.Fatalf("慢样本必须照记 totalSlowCalls = %d", fake.totalSlowCalls)
 		}
-		if loop.speedFirstCutoverReservation != nil || loop.speedFirstTotalTimeCutoverSignal != nil {
+		if loop.speedFirstTotalTimeReservation != nil || loop.speedFirstTotalTimeCutoverSignal != nil {
 			t.Fatal("已写出请求不得预占切号")
 		}
 		observed := rec.byLabel("normal_route_speed_first_total_time_cutover_blocked")
@@ -296,7 +298,7 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		if action != gatewaydispatch.FirstByteDeadlineActionContinue {
 			t.Fatalf("action = %v", action)
 		}
-		if loop.speedFirstCutoverReservation != nil {
+		if loop.speedFirstTotalTimeReservation != nil {
 			t.Fatal("锁阻断不得预占切号")
 		}
 	})
@@ -308,7 +310,7 @@ func TestSpeedFirstTotalTimeDeadlineDecision(t *testing.T) {
 		_, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 			gatewaydispatch.AccountCandidate{ID: "acc_1"},
 			120_000, 120_500, loop.speedFirstDecisionsOf(),
-			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+			loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 		if err == nil {
 			t.Fatal("慢采样错误必须透传")
 		}
@@ -322,7 +324,7 @@ func TestSettleTotalTimeCutoverError(t *testing.T) {
 		reservation := w1Reservation(t)
 		view := speedFirstReservationViewOf(reservation)
 		loop.recordAttachedSpeedFirstReservation(view, reservation)
-		loop.speedFirstCutoverReservation = reservation
+		loop.speedFirstTotalTimeReservation = reservation
 		loop.speedFirstTotalTimeCutoverSignal = &speedFirstTotalTimeCutoverSignal{
 			accountID:   "acc_slow",
 			accountName: "慢账户",
@@ -600,7 +602,7 @@ func TestSpeedFirstTotalTimeDeadlineDecisionCompactionLane(t *testing.T) {
 	action, err := loop.speedFirstTotalTimeDeadlineDecision(context.Background(), loop.current,
 		gatewaydispatch.AccountCandidate{ID: "acc_1", Name: "慢账户"},
 		300_000, 300_500, loop.speedFirstDecisionsOf(),
-		loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig)
+		loop.speedFirstLatencyScopeOf(loop.current), loop.current.NormalRouteSpeedFirstConfig, loop.beginSpeedFirstCycle())
 	if err != nil {
 		t.Fatalf("决策错误 = %v", err)
 	}
@@ -753,14 +755,18 @@ func TestOnNormalRouteTotalTimeDeadlineClosure(t *testing.T) {
 		loop.c.engine.Concurrency = store
 		rec := &recordingMetadataCapture{}
 		loop.auditCapture = rec
-		// 模拟上一路径残留：兜底段必须释放预留并清载荷槽。
-		loop.speedFirstCutoverReservation = w1Reservation(t)
+		// T301：闭包只在 beginSpeedFirstCycle 冻结的轮次内执行；先建立轮次再
+		// 构造闭包，随后模拟该轮内的残留，验证兜底段释放与清槽。
+		loop.beginSpeedFirstCycle()
+		closure := loop.onNormalRouteTotalTimeDeadline(context.Background(), loop.current)
+		// 模拟上一路径残留：兜底段必须释放本轮预留并清载荷槽。
+		loop.speedFirstTotalTimeReservation = w1Reservation(t)
 		loop.speedFirstTotalTimeCutoverSignal = &speedFirstTotalTimeCutoverSignal{accountID: "acc_stale"}
-		action := loop.onNormalRouteTotalTimeDeadline(context.Background(), loop.current)(input, account, 60_000)
+		action := closure(input, account, 60_000)
 		if action != gatewaydispatch.FirstByteDeadlineActionContinue {
 			t.Fatalf("决策错误必须 continue，action = %v", action)
 		}
-		if loop.speedFirstCutoverReservation != nil || loop.speedFirstTotalTimeCutoverSignal != nil {
+		if loop.speedFirstTotalTimeReservation != nil || loop.speedFirstTotalTimeCutoverSignal != nil {
 			t.Fatal("兜底必须释放残留预留并清载荷槽")
 		}
 		if rec.byLabel("normal_route_speed_first_local_decision_failed") == nil {
@@ -773,6 +779,8 @@ func TestOnNormalRouteTotalTimeDeadlineClosure(t *testing.T) {
 		fake := &speedFirstTotalTimeFake{degraded: map[string]bool{"acc_1": true}}
 		loop := totalDeadlineLoop(t, fake)
 		loop.c.engine.Concurrency = &w1FakeConcurrencyStore{}
+		// T301：决策闭包要求当前轮次已 begin。
+		loop.beginSpeedFirstCycle()
 		action := loop.onNormalRouteTotalTimeDeadline(context.Background(), loop.current)(input, account, 60_000)
 		if action != gatewaydispatch.FirstByteDeadlineActionAbort {
 			t.Fatalf("确认慢必须透传 abort，action = %v", action)

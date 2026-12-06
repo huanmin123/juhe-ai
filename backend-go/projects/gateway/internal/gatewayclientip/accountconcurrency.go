@@ -56,7 +56,8 @@ type AccountRPMState struct {
 // release notifications (Node tryAcquire/releaseAccountConcurrency local
 // behavior). RPM（AI 账户每分钟请求上限设计 §4）与并发共用同一互斥临界区：
 // rpmBucket/rpmCount 按自然分钟固定窗口计数，只随成功占位或同一并发槽内的
-// 后续真实出站消费自增，Release 不回退。
+// 后续真实出站消费自增；普通 Release 不回退 RPM，「未真实出站即释放」的槽位
+// 走 ReleaseUnusedRPM 在同一把锁内退还 1 次（T303②，设计 §4.1/§4.2）。
 type MemoryAccountConcurrency struct {
 	clock Clock
 
@@ -213,7 +214,8 @@ func (m *MemoryAccountConcurrency) Acquire(accountID string, lane string) bool {
 }
 
 // Release mirrors releaseAccountConcurrency: decrement both counters and
-// notify the release listeners (listener failures are swallowed).
+// notify the release listeners (listener failures are swallowed). 普通 Release
+// 不回退 RPM（T303② 前/后语义不变）；「未真实出站即释放」走 ReleaseUnusedRPM。
 func (m *MemoryAccountConcurrency) Release(accountID string, lane string) {
 	if lane != AccountConcurrencyLaneImage {
 		lane = AccountConcurrencyLaneText
@@ -237,6 +239,54 @@ func (m *MemoryAccountConcurrency) Release(accountID string, lane string) {
 			defer func() { _ = recover() }()
 			listener.fn(AccountConcurrencyReleaseEvent{AccountID: accountID, Lane: lane})
 		}()
+	}
+}
+
+// ReleaseUnusedRPM 在同一把锁内完成「释放槽位 + 同窗口退还 1 次 RPM 预记」
+// （T303②，设计 §4.1/§4.3）：并发回退与监听器通知与 Release 相同，退款规则
+// 为仅当账户当前窗口仍是槽位获取时观测到的窗口（`rpmResetAtMs =
+// (bucket+1)*60000`，即 `rpmBucket == rpmResetAtMs/60000-1`）且计数 > 0 时
+// 减 1；窗口已滚动则跳过（旧窗口计数已失效，绝不在新区间减 1）。释放与退还
+// 同锁保证另一并发占槽者不会观察到「槽已释放但预记未退」的中间态。
+func (m *MemoryAccountConcurrency) ReleaseUnusedRPM(accountID string, lane string, rpmResetAtMs int64) {
+	if lane != AccountConcurrencyLaneImage {
+		lane = AccountConcurrencyLaneText
+	}
+	m.mu.Lock()
+	if m.total[accountID] <= 1 {
+		delete(m.total, accountID)
+	} else {
+		m.total[accountID] -= 1
+	}
+	laneKey := accountID + ":" + lane
+	if m.byLane[laneKey] <= 1 {
+		delete(m.byLane, laneKey)
+	} else {
+		m.byLane[laneKey] -= 1
+	}
+	m.refundRPMLocked(accountID, rpmResetAtMs)
+	listeners := append([]*listenerHandle(nil), m.listeners...)
+	m.mu.Unlock()
+	for _, listener := range listeners {
+		func() {
+			defer func() { _ = recover() }()
+			listener.fn(AccountConcurrencyReleaseEvent{AccountID: accountID, Lane: lane})
+		}()
+	}
+}
+
+// refundRPMLocked 是退还路径的共享判定（持锁调用）：窗口校验 + 有界减 1，
+// 不清窗口、不写新 bucket（旧窗口的惰性重置仍归读取/判定路径）。
+func (m *MemoryAccountConcurrency) refundRPMLocked(accountID string, rpmResetAtMs int64) {
+	if rpmResetAtMs <= 0 {
+		return
+	}
+	expectedBucket := rpmResetAtMs/60_000 - 1
+	if m.rpmBucket[accountID] != expectedBucket {
+		return
+	}
+	if m.rpmCount[accountID] > 0 {
+		m.rpmCount[accountID] -= 1
 	}
 }
 

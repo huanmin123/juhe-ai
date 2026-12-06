@@ -305,10 +305,10 @@ func TestConnectivityProbeOnlyContentMode(t *testing.T) {
 		method string
 		path   string
 	}{
-		{contracts.PresetQwenDashScope, ModeVideoContent, http.MethodGet, "/api/v1/tasks/" + ConnectivityProbeTaskID},
-		{contracts.PresetQwenDashScope, ModeVideoCancel, http.MethodGet, "/api/v1/tasks/" + ConnectivityProbeTaskID},
-		{contracts.PresetQwenDashScope, ModeAudioJobContent, http.MethodGet, "/api/v1/tasks/" + ConnectivityProbeTaskID},
-		{contracts.PresetQwenDashScope, ModeAudioJobCancel, http.MethodGet, "/api/v1/tasks/" + ConnectivityProbeTaskID},
+		{contracts.PresetQwenDashScope, ModeVideoContent, http.MethodGet, "/tasks/" + ConnectivityProbeTaskID},
+		{contracts.PresetQwenDashScope, ModeVideoCancel, http.MethodGet, "/tasks/" + ConnectivityProbeTaskID},
+		{contracts.PresetQwenDashScope, ModeAudioJobContent, http.MethodGet, "/tasks/" + ConnectivityProbeTaskID},
+		{contracts.PresetQwenDashScope, ModeAudioJobCancel, http.MethodGet, "/tasks/" + ConnectivityProbeTaskID},
 		{contracts.PresetMiniMaxMedia, ModeVideoCancel, http.MethodGet, "/query/video_generation"},
 		{contracts.PresetVolcengineArk, ModeVideoContent, http.MethodGet, "/contents/generations/tasks/" + ConnectivityProbeTaskID},
 		{contracts.PresetGeminiNativeV1Beta, ModeVideoContent, http.MethodGet, "/interactions/" + ConnectivityProbeTaskID},
@@ -383,11 +383,12 @@ func TestConnectivityProbeModeForViewUsesDomainLaneModes(t *testing.T) {
 	}
 }
 
-// TestConnectivityProbeQwenMediaStripsBaseServiceRoot（T221）：qwen 媒体探测
-// opPath 是 DashScope 全路径（/api/v1/tasks/{probe_id}），base 尾部服务根
-// （存量行/凭据域形态）必须先剥一次再直拼，与 gateway 媒体链同构——双根
-// 出站会把有效密钥误判为不可达；非 qwen 供应商不受影响。
-func TestConnectivityProbeQwenMediaStripsBaseServiceRoot(t *testing.T) {
+// TestConnectivityProbeQwenMediaDirectConcat（qwen 服务根直拼统一，替代原
+// T221 剥根钉值）：qwen 探针规格 PathTemplate 已去服务根前缀
+// （/tasks/{probe_id}），服务根 /api/v1 由账户 base_url 版本根承载，base 直拼
+// 无厂商剥根分支——base_url 配成哪段版本根，探测 URL 就是那段版本根 + 操作
+// 路径；非 qwen 供应商同样直通。
+func TestConnectivityProbeQwenMediaDirectConcat(t *testing.T) {
 	spec, ok := contracts.ConnectivityProbeForPreset(contracts.PresetQwenDashScope, string(ModeVideoGet))
 	if !ok {
 		t.Fatal("qwen 视频查询规格未登记")
@@ -396,19 +397,21 @@ func TestConnectivityProbeQwenMediaStripsBaseServiceRoot(t *testing.T) {
 		name, base, want string
 	}{
 		{
-			name: "official origin stays untouched",
-			base: "https://dashscope.aliyuncs.com",
+			name: "api v1 version root direct concat",
+			base: "https://dashscope.aliyuncs.com/api/v1",
 			want: "https://dashscope.aliyuncs.com/api/v1/tasks/" + ConnectivityProbeTaskID,
 		},
 		{
-			name: "compatible-mode suffix stripped once",
-			base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-			want: "https://dashscope.aliyuncs.com/api/v1/tasks/" + ConnectivityProbeTaskID,
-		},
-		{
-			name: "api-v1 suffix stripped once",
+			name: "trailing slash trimmed",
 			base: "https://dashscope.aliyuncs.com/api/v1/",
 			want: "https://dashscope.aliyuncs.com/api/v1/tasks/" + ConnectivityProbeTaskID,
+		},
+		{
+			// 双服务根/跨域形态不剥不并：拼接层对 base 不做任何版本段归一，
+			// 错误配置在探测结果显式暴露。
+			name: "compatible-mode root kept as-is",
+			base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+			want: "https://dashscope.aliyuncs.com/compatible-mode/v1/tasks/" + ConnectivityProbeTaskID,
 		},
 	}
 	for _, tc := range cases {
@@ -426,7 +429,7 @@ func TestConnectivityProbeQwenMediaStripsBaseServiceRoot(t *testing.T) {
 		})
 	}
 
-	// 非 qwen：base 直通（带 /v1 尾根不被剥），保证剥根只作用于 qwen。
+	// 非 qwen：base 直通（带 /v1 尾根原样直拼）。
 	view := connectivityView("https://api.openai.com/v1", ModeVideoCreate, "sora-2")
 	view.ProviderCode = "gpt"
 	view.ConnectionPresetCode = contracts.PresetGPTOpenAIV1
@@ -439,6 +442,6 @@ func TestConnectivityProbeQwenMediaStripsBaseServiceRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	if request.URL.String() != "https://api.openai.com/v1/videos/"+ConnectivityProbeTaskID {
-		t.Fatalf("非 qwen 探测不得剥根: %q", request.URL.String())
+		t.Fatalf("非 qwen 探测必须 base 直通: %q", request.URL.String())
 	}
 }

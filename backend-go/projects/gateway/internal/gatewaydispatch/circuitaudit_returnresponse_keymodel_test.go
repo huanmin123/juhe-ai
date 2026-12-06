@@ -100,7 +100,7 @@ func TestReturnResponseBranchSettlesKeyModelPermit(t *testing.T) {
 		auditAttemptID:                "km-rr-1",
 		hotQualityAttempt:             &hotQualityAttemptHandle{},
 		keyModelAttempt:               preparation.Attempt,
-		firstByteDeadlineTriggeredRef: ptrBool(false),
+		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
 	}
 	kind, stop, err := h.engine.handleUpstreamAttemptResponse(context.Background(), responseCtx)
 	if err != nil {

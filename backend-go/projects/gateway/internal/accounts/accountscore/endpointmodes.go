@@ -117,11 +117,12 @@ var (
 	}
 	// QwenEndpointModeValues 是 qwen 档案可声明的全部端点模式（M3 §10.1 +
 	// M3f 长音频 §10.2 + 对话批 chat + 2026-11-20 向量/重排批 + 2026-12-01
-	// 协议面放宽批 responses 对——官方兼容模式 /compatible-mode/v1/responses
-	// 与 chat 同前缀）：chat 对 + responses 对 + video_* 四值 + audio_job_*
-	// 四值 + embeddings_json / rerank_json（DashScope 兼容模式
-	// /compatible-mode/v1/embeddings 与 text-rerank 服务；CosyVoice TTS 未回填
-	// 不收录 audio_speech）。全部 opt-in；默认集 video_get（零费用档）。
+	// 协议面放宽批 responses 对——responses 与 chat 同为官方兼容模式
+	// /compatible-mode/v1 版本根）：chat 对 + responses 对 + video_* 四值 +
+	// audio_job_* 四值 + embeddings_json / rerank_json（DashScope 兼容模式
+	// /embeddings 与 text-rerank 服务，服务根由账户 Base URL 版本根承载，
+	// 出站直拼无前缀拼接；CosyVoice TTS 未回填不收录 audio_speech）。全部
+	// opt-in；默认集 video_get（零费用档）。
 	QwenEndpointModeValues = []string{
 		"chat_json", "chat_sse", "responses_json", "responses_sse",
 		"video_create", "video_get", "video_content", "video_cancel",

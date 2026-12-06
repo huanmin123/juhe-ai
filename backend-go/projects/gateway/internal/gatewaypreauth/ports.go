@@ -320,6 +320,9 @@ type DispatchPreparationResult struct {
 	// SessionAffinityOwnerAccountID 是准备期 claim 的账户亲和 owner
 	// （同层 latch 的 expectedOwner）；空串 = 无会话键/claim 失败。
 	SessionAffinityOwnerAccountID string
+	// SessionAffinityOwnerEstablished 表示 claim 前会话已有绑定（既有会话）；
+	// false = 新会话占位 owner，不参与会话-账户命中率采样（T308）。
+	SessionAffinityOwnerEstablished bool
 	// SessionAffinityOwnerBusy 表示准备期 claim 的 owner 已硬并发繁忙；派发可能
 	// 直接成功在其他同层账户上，最终结算需按“owner 容量不可用”处理。
 	SessionAffinityOwnerBusy bool

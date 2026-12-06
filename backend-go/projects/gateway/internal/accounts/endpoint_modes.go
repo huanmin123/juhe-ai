@@ -109,9 +109,9 @@ var volcengineEndpointModeSet = accountscore.StringSet(accountscore.VolcengineEn
 
 // qwenEndpointModeSet 是 qwen 档案（profile_qwen_openai_v1）可声明的全部
 // 端点模式（M3 第五批 video_* 四值 + M3f 长音频 audio_job_* 四值 + 对话批
-// chat 对，契约 §10.1/§10.2）：chat 对（qwen 对话 OpenAI 兼容模式
-// /compatible-mode/v1/chat/completions，出站按 /compatible-mode/v1 服务根
-// 归一）+ video_*（video_generation）+ audio_job_*（audio_transcription 长
+// chat 对，契约 §10.1/§10.2）：chat 对（qwen 对话 OpenAI 兼容模式，服务根
+// /compatible-mode/v1 由账户 Base URL 版本根承载，出站直拼无前缀拼接）+
+// video_*（video_generation）+ audio_job_*（audio_transcription 长
 // 转写，首个上游 paraformer）——CosyVoice TTS 面（契约 §10.2）未回填不收录
 // audio_speech。全部 opt-in；默认集 video_get（只读任务查询形态，零费用档
 // ——同 volcengine 先例：qwen 无零费用探针面，视频/长转写/对话不做自动真实
@@ -754,8 +754,9 @@ func normalizeVolcengineEndpointModesForWrite(value optionalValue, context endpo
 // 结构）：Anthropic 兼容档（profile_qwen_anthropic_v1，/apps/anthropic，无
 // count_tokens 证据）收敛 Messages 两值；DashScope 档值域校验用 openai 族
 // 词表（chat 对 + responses 对/video_*/audio_job_* 跨协议共享 token），再
-// 收敛到 qwen 集（QwenEndpointModeValues 含 responses 对——兼容模式
-// /compatible-mode/v1/responses 与 chat 同前缀）——audio_speech 等未登记
+// 收敛到 qwen 集（QwenEndpointModeValues 含 responses 对——responses 与 chat
+// 同为兼容模式 /compatible-mode/v1 版本根，服务根由账户 Base URL 版本根
+// 承载，出站直拼）——audio_speech 等未登记
 // 模式仍显式报错（CosyVoice TTS 未回填）。写侧缺省集 video_get（只读任务
 // 查询，零费用档）不变。
 func normalizeQwenEndpointModesForWrite(value optionalValue, context endpointModeDefaultContext) ([]string, error) {

@@ -95,8 +95,8 @@ func accountIDList(accounts []AccountCandidate) []string {
 }
 
 // dispatchOuterSegmentClassOf 构造分派段外层段类函数（实际段界来源见
-// buildDispatchSegments 注释）：latencyPartitionActive 守卫下的速度优先健康/
-// 降级尾部分区（latencyDegradedTailPartition 同条件）与 ipPartitionActive
+// buildDispatchSegments 注释）：latencyPartitionActive 守卫下的速度优先
+// 降级尾部分区（与 partitionDispatchCandidatesByTier 同条件）与 ipPartitionActive
 // 守卫下的 ClientIP 回避尾部（Applied 时 AvoidedAccountIDs 即尾部子序列）。
 // 类别只取既有决策数据的成员关系，不发起任何端口调用。
 func dispatchOuterSegmentClassOf(
@@ -131,15 +131,16 @@ func dispatchOuterSegmentClassOf(
 //
 // 外层段类取证（批次 1 实际段界来源）：准备层最终序列组装（quota/容量/热质量/
 // 亲和 claim 之后）中带显式成员标记的重排来源有两类——
-//  1. 速度优先的健康/降级尾部分区（latencyDegradedTailPartition；守卫条件
-//     speed_first 模式 + 降级集非空，与该分区实现一致）；
+//  1. 速度优先的降级尾部分区（partitionDispatchCandidatesByTier 的降级维度；
+//     守卫条件 speed_first 模式 + 降级集非空且未全员旁路）；
 //  2. ClientIP 回避排序的"回避账户后置"（chainClientIPAvoidance 适配
 //     gatewayclientip 端口；Applied 守卫下其 AvoidedAccountIDs 即尾部子序列
 //     标记）。
 //
-// 其余重排来源（人工迁移、热质量层内重排、来源避让排序）在最终序列上无显式
-// 段界标记，按"连续 tier run"落地。来源避让（排除集成员）刻意不作为段界：
-// 排除账号必须与其段内普通候选同段，才能表达"段内让位 + 段耗尽后翻回"。
+// 其余重排来源（人工迁移、热质量层内重排、来源避让排序、代理健康/来源复核
+// 并入的统一层内分区）在最终序列上无显式段界标记，按"连续 tier run"落地。
+// 来源避让（排除集成员）刻意不作为段界：排除账号必须与其段内普通候选同段，
+// 才能表达"段内让位 + 段耗尽后翻回"。
 func buildDispatchSegments(
 	accounts []AccountCandidate,
 	modelPriority *gatewayrouting.GatewayAccountModelPriority,

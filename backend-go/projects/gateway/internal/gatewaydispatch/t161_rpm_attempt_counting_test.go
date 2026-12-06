@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
 )
 
@@ -22,6 +23,7 @@ type t161RPMCountingStore struct {
 	consumes      int
 	active        map[string]int
 	releases      int
+	refunds       int
 	rejectAccount string
 }
 
@@ -61,6 +63,7 @@ func (s *t161RPMCountingStore) TryAcquireAsync(_ context.Context, accountID stri
 		RPMLimit:        options.RPMLimit,
 		RPMResetAtMs:    gatewayupstream.NowMs() + 60_000,
 		Release:         func() { s.release(accountID) },
+		ReleaseUnused:   func() { s.refund(accountID) },
 		MarkFirstOutput: func() {},
 	}, nil
 }
@@ -70,6 +73,21 @@ func (s *t161RPMCountingStore) release(accountID string) {
 	defer s.mu.Unlock()
 	s.active[accountID]--
 	s.releases++
+}
+
+// refund 记录「未出站释放」的退还次数（T303②）：引擎包装在首次出站前释放
+// 槽位时调用 ReleaseUnused，RPM 方程中与 acquire 的一对一预记相抵。
+func (s *t161RPMCountingStore) refund(accountID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.active[accountID]--
+	s.refunds++
+}
+
+func (s *t161RPMCountingStore) countsWithRefunds() (acquires, consumes, refunds int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.acquires, s.consumes, s.refunds
 }
 
 func (s *t161RPMCountingStore) ConsumeRPM(_ context.Context, accountID string, rpmLimit int) (bool, int, int64, error) {
@@ -186,5 +204,62 @@ func TestT161RPMCountsKeyRotation(t *testing.T) {
 	}
 	if outbound.Load() != 2 || acquires != 1 || consumes != 1 {
 		t.Fatalf("Key 轮换应 1 次占位 + 1 次消费 = 2 次出站：outbound=%d acquire=%d consume=%d", outbound.Load(), acquires, consumes)
+	}
+}
+
+// TestT161RPMEquationWithBusyRefund 是 T303② 的行为级方程：busy 轮询的
+// 未出站重取由 ReleaseUnused 退还，RPM 计数满足
+// acquire + consume - refund == 实际出站。
+func TestT161RPMEquationWithBusyRefund(t *testing.T) {
+	server, outbound := countUpstream(t, http.StatusInternalServerError)
+	engine, driver, _ := newTestEngine(t)
+	engine.Config.KeyModelForegroundQueuePollMs = 5
+	engine.KeyModel = &fakeKeyModelAdmission{statuses: map[string][]gatewayaccounteffects.AttemptPreparationStatus{
+		"a-1": {gatewayaccounteffects.AttemptPreparationBusy, gatewayaccounteffects.AttemptPreparationAdmitted},
+	}}
+	engine.FailureDispatcher = &tryNextKeyDispatcher{}
+	store := &t161RPMCountingStore{}
+	engine.Concurrency = store
+	driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
+	account := multiKeyTestAccount("a-1", "key-a", "key-b")
+	account.RPMLimit = 10
+	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	args := fastDispatchArgs(t, req, []AccountCandidate{account})
+	if _, err := engine.FetchFirstAvailableUpstream(context.Background(), args); err == nil {
+		t.Fatal("两把 Key 均失败后应返回上游失败")
+	}
+	acquires, consumes, refunds := store.countsWithRefunds()
+	if got := acquires + consumes - refunds; got != int(outbound.Load()) {
+		t.Fatalf("RPM 计数 = %d（acquire %d + consume %d - refund %d），实际出站 = %d",
+			got, acquires, consumes, refunds, outbound.Load())
+	}
+	if acquires != 2 || consumes != 1 || refunds != 1 || outbound.Load() != 2 {
+		t.Fatalf("busy 重取应 2 次占位（1 次退还）+ 1 次消费 = 2 次出站：acquire=%d consume=%d refund=%d outbound=%d",
+			acquires, consumes, refunds, outbound.Load())
+	}
+}
+
+// TestT161RPMRefundsUnstartedCandidate：占槽后在首次出站前被本地跳过
+// （上游 URL 为空）的候选，释放时退还预记——RPM 计数为 0，不存在“占槽即计
+// 一次”的未出站消耗（T303②/整池重扫同路径）。
+func TestT161RPMRefundsUnstartedCandidate(t *testing.T) {
+	engine, driver, _ := newTestEngine(t)
+	store := &t161RPMCountingStore{}
+	engine.Concurrency = store
+	driver.urlByAccount = map[string][]string{"a-1": {}} // 显式空 URL：候选在出站前跳过
+	account := testAccounts("a-1")[0]
+	account.RPMLimit = 10
+	req := newTestRequest(t, `{"model":"gpt-test","stream":false}`)
+	args := fastDispatchArgs(t, req, []AccountCandidate{account})
+	if _, err := engine.FetchFirstAvailableUpstream(context.Background(), args); err == nil {
+		t.Fatal("无上游 URL 的池应耗尽失败")
+	}
+	acquires, consumes, refunds := store.countsWithRefunds()
+	if acquires != 1 || consumes != 0 || refunds != 1 {
+		t.Fatalf("未出站跳过应 1 次占位 + 1 次退还、0 次消费：acquire=%d consume=%d refund=%d",
+			acquires, consumes, refunds)
+	}
+	if got := acquires + consumes - refunds; got != 0 {
+		t.Fatalf("RPM 计数 = %d，want 0（未真实出站）", got)
 	}
 }

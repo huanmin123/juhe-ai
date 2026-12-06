@@ -503,6 +503,30 @@ type realtimeDialFailure struct {
 	message string
 }
 
+// realtimeDialBudget 是 realtime 面与 /v1 主链同口径的请求级真实出站预算
+// （T318：账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）。
+// realtime 一次升级请求内的候选拨号循环共享同一 tracker，每次真实拨号前
+// check-and-increment；拨号握手成功与失败都计数，未出站出口（并发占槽失败、
+// 本地 URL 构造失败）不消耗额度。
+type realtimeDialBudget struct {
+	tracker *gatewayrouting.GatewayRequestAttemptTracker
+	limit   int
+}
+
+// errRealtimeDialBudgetExhausted 标记请求级真实拨号预算截断：区别于普通
+// 受理前拨号失败（后者换下一候选），预算截断是整请求终态。
+var errRealtimeDialBudgetExhausted = errors.New("realtime 请求内上游真实拨号次数已达安全上限")
+
+func (b *realtimeDialBudget) tryConsume() error {
+	if b == nil || b.tracker == nil {
+		return nil
+	}
+	if allowed, _ := b.tracker.TryRecordRealOutboundAttempt(b.limit); !allowed {
+		return errRealtimeDialBudgetExhausted
+	}
+	return nil
+}
+
 // realtimeUpstreamDial 是一次成功拨号的产物。
 type realtimeUpstreamDial struct {
 	conn    *websocket.Conn
@@ -514,6 +538,10 @@ type realtimeUpstreamDial struct {
 // 失败即释放），拨号/握手/升级拒绝=受理前换下一候选；候选耗尽 503。gorilla
 // Dial 对非 101 响应返回 ErrBadHandshake（resp 携带状态），全部按受理前失败
 // 处理（设计 §3：4xx/5xx 拒绝都可换账户重试）。
+//
+// T318：候选拨号循环共享请求级真实出站预算（与 /v1 主链同一 tracker 契约），
+// 每次真实拨号前 check-and-increment；预算截断是整请求终态，按固定 503
+// gateway_request_attempt_limit_exhausted 渲染，不再换候选。
 func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypreauth.GatewayRequest, runtime *gatewayruntimecache.GatewayRuntime, model string) (*realtimeUpstreamDial, *realtimeDialFailure) {
 	candidates := c.realtimeSessionCandidates(ctx, runtime, model)
 	if len(candidates) == 0 {
@@ -525,6 +553,14 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 			message: fmt.Sprintf("请求模型当前没有可用账号：%s", model),
 		}
 	}
+	tracker, trackerErr := gatewayrouting.NewGatewayRequestAttemptTracker(nil)
+	if trackerErr != nil {
+		return nil, &realtimeDialFailure{
+			status: http.StatusServiceUnavailable, code: "service_unavailable",
+			message: "realtime 请求预算初始化失败: " + trackerErr.Error(),
+		}
+	}
+	budget := &realtimeDialBudget{tracker: tracker, limit: c.engine.Config.RequestRealAttemptLimit}
 	query := chainRealtimeUpstreamQuery(req, model)
 	for _, account := range candidates {
 		if ctx.Err() != nil {
@@ -549,13 +585,30 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 		if !slot.Acquired {
 			continue
 		}
-		conn, dialErr := c.dialRealtimeAccount(ctx, account, query)
+		conn, dialErr := c.dialRealtimeAccount(ctx, account, query, budget)
 		if dialErr == nil {
 			return &realtimeUpstreamDial{conn: conn, account: account, slot: &slot}, nil
 		}
 		// 受理前失败：释放槽换下一候选。
 		if slot.Release != nil {
 			slot.Release()
+		}
+		if errors.Is(dialErr, errRealtimeDialBudgetExhausted) {
+			// T318：预算是整请求终态（后备分组/后续候选同样受同一预算约束），
+			// 按固定 503 gateway_request_attempt_limit_exhausted 渲染；未尝试
+			// 的账户保持未知，不写任何账户/Key/共享运行态。
+			gatewayusage.RecordGatewayRequestAttemptLimitExhaustedMetric("realtime_dial")
+			c.observability.Logger().Warn("realtime_upstream_attempt_limit_exhausted", map[string]any{
+				"event":     "realtime_upstream_attempt_limit_exhausted",
+				"limit":     budget.limit,
+				"attempts":  tracker.RealOutboundAttempts(),
+				"accountId": account.ID,
+			}, "realtime 请求内上游真实拨号次数已达安全上限")
+			return nil, &realtimeDialFailure{
+				status:  http.StatusServiceUnavailable,
+				code:    "gateway_request_attempt_limit_exhausted",
+				message: "请求内上游尝试次数已达安全上限，请稍后重试",
+			}
 		}
 		c.observability.Logger().Warn("realtime_upstream_dial_failed", map[string]any{
 			"event": "realtime_upstream_dial_failed", "accountId": account.ID,
@@ -571,8 +624,10 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 
 // dialRealtimeAccount 拨号一个账户的上游 WS：wss://<base>/v1/realtime（http
 // 基址换 ws scheme），Bearer 账户凭据，代理沿账户 ProxyURL，拨号取消跟随
-// 请求上下文（客户端放弃升级时中止受理前等待）。
-func (c *gatewayChain) dialRealtimeAccount(ctx context.Context, account gatewaydispatch.AccountCandidate, query url.Values) (*websocket.Conn, error) {
+// 请求上下文（客户端放弃升级时中止受理前等待）。目标 URL 构造失败属于
+// 未出站出口，不消耗请求级真实拨号预算；真实 DialContext 前才 check-and-
+// increment（T318）。
+func (c *gatewayChain) dialRealtimeAccount(ctx context.Context, account gatewaydispatch.AccountCandidate, query url.Values, budget *realtimeDialBudget) (*websocket.Conn, error) {
 	dialer := &websocket.Dialer{
 		HandshakeTimeout: realtimeUpstreamHandshakeTimeout,
 		Proxy:            chainRealtimeProxyFunc(derefString(account.ProxyURL)),
@@ -580,6 +635,9 @@ func (c *gatewayChain) dialRealtimeAccount(ctx context.Context, account gatewayd
 	target, urlErr := chainRealtimeUpstreamURL(account.BaseURL, query)
 	if urlErr != nil {
 		return nil, urlErr
+	}
+	if budgetErr := budget.tryConsume(); budgetErr != nil {
+		return nil, budgetErr
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+strings.TrimSpace(account.APIKey))

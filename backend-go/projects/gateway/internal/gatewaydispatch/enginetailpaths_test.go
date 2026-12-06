@@ -176,6 +176,17 @@ func TestDispatchRecoverableWaitPrecheckScopesExhausted(t *testing.T) {
 	if attemptErr.LastAttempt == nil || !strings.Contains(attemptErr.LastAttempt.Message, "本地短期屏蔽") {
 		t.Fatalf("lastAttempt = %#v", attemptErr.LastAttempt)
 	}
+	// T302 复审 N-1：抑制终态必须导出被抑制/预检半开账户，链面切组未成时
+	// 可强制等待恢复。
+	found := false
+	for _, accountID := range attemptErr.RecoverableAccountIDs {
+		if accountID == "a-1" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("RecoverableAccountIDs = %v, want contains a-1", attemptErr.RecoverableAccountIDs)
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -296,11 +307,13 @@ func TestDispatchKeyModelPrepareErrorRotatesKey(t *testing.T) {
 	}
 }
 
+// TestDispatchRequestApiKeySafetyLimitTripsImmediately（C308-1 改写）：limit<=0
+// 视为不允许任何发送——首次真实出站前即被 check-and-increment 拒绝，返回
+// AttemptBudgetExhausted 终态与专用 marker，0 次真实出站。
 func TestDispatchRequestApiKeySafetyLimitTripsImmediately(t *testing.T) {
-	okServer := sequentialServer(t, 0, 500)
-	defer okServer.Close()
+	okServer, outbound := countUpstream(t, http.StatusOK)
 	engine, driver, _ := newTestEngine(t)
-	engine.Config.AccountApiKeyRequestAttemptSafetyLimit = 0
+	engine.Config.RequestRealAttemptLimit = 0
 	driver.urlByAccount = map[string][]string{
 		"a-1": {okServer.URL + "/v1/chat/completions"},
 	}
@@ -311,8 +324,14 @@ func TestDispatchRequestApiKeySafetyLimitTripsImmediately(t *testing.T) {
 	if !errorsAs(err, &attemptErr) {
 		t.Fatalf("expected UpstreamAttemptError, got %v", err)
 	}
-	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:api_key_request_retry_budget_exhausted" {
+	if !attemptErr.AttemptBudgetExhausted {
+		t.Fatal("limit=0 必须立即按请求级预算终态截断")
+	}
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "account:request_attempt_limit_exhausted" {
 		t.Fatalf("安全上限必须立即生效, got %#v", attemptErr.LastAttempt)
+	}
+	if outbound.Load() != 0 {
+		t.Fatalf("limit=0 不允许任何真实出站, got %d", outbound.Load())
 	}
 }
 

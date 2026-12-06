@@ -96,8 +96,8 @@ func TestQwenVideoAdapterCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if output.Method != http.MethodPost || output.Path != "/api/v1/services/aigc/video-generation/video-synthesis" {
-		t.Fatalf("create 出站形态 = %s %s, want POST /api/v1/services/aigc/video-generation/video-synthesis", output.Method, output.Path)
+	if output.Method != http.MethodPost || output.Path != "/services/aigc/video-generation/video-synthesis" {
+		t.Fatalf("create 出站形态 = %s %s, want POST /services/aigc/video-generation/video-synthesis", output.Method, output.Path)
 	}
 	// DashScope 异步任务约定（契约 §10.1）：创建请求必带 X-DashScope-Async。
 	if output.ExtraHeaders["X-DashScope-Async"] != "enable" {
@@ -221,7 +221,7 @@ func TestQwenVideoAdapterCreateSizeFormValidation(t *testing.T) {
 
 func TestQwenVideoAdapterPollRequest(t *testing.T) {
 	method, path, body := VideoAdapterForProvider("qwen").BuildPollRequest("0385dc79-5ff8-4d82-bcb6-0f5f9d2e1a7c")
-	if method != http.MethodGet || path != "/api/v1/tasks/0385dc79-5ff8-4d82-bcb6-0f5f9d2e1a7c" {
+	if method != http.MethodGet || path != "/tasks/0385dc79-5ff8-4d82-bcb6-0f5f9d2e1a7c" {
 		t.Fatalf("poll 出站形态 = %s %s", method, path)
 	}
 	if body != nil {

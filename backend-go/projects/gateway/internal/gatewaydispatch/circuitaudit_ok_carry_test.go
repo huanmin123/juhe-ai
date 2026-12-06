@@ -70,7 +70,7 @@ func TestCircuitAuditOkBranchCarriesAttemptHandlesToResult(t *testing.T) {
 		attemptStartedAt:              gatewayupstream.NowMs(),
 		auditAttemptID:                "circuit-audit-ok-1",
 		hotQualityAttempt:             &hotQualityAttemptHandle{},
-		firstByteDeadlineTriggeredRef: ptrBool(false),
+		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
 	}
 	kind, stop, err := h.engine.handleUpstreamAttemptResponse(context.Background(), responseCtx)
 	if err != nil {

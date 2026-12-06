@@ -170,15 +170,15 @@ func TestDirectBaseURLResolution(t *testing.T) {
 	if err != nil || base != "https://ark.cn-beijing.volces.com/api/v3" {
 		t.Fatalf("volcengine base 必须直通: %q %v", base, err)
 	}
-	// qwen：与 gateway 现行归一同构（R6 + T220）——base 尾部已带服务根先剥
-	// 一次再追加，出站与 origin 形态等价（存量行/凭据域形态，不再双根）。
-	base, err = directBaseURL(DirectAccount{Provider: "qwen", ConnectionBaseURL: "https://dashscope.aliyuncs.com/"})
+	// qwen：与其他厂商同款直通——对话档服务根 /compatible-mode/v1 由连接行
+	// base_url 版本根承载（与 gateway 出站直拼同源，无厂商追加/剥根分支）。
+	base, err = directBaseURL(DirectAccount{Provider: "qwen", ConnectionBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1/"})
 	if err != nil || base != "https://dashscope.aliyuncs.com/compatible-mode/v1" {
-		t.Fatalf("qwen origin base 必须追加对话服务根: %q %v", base, err)
+		t.Fatalf("qwen base 必须直通（尾斜杠裁剪）: %q %v", base, err)
 	}
 	base, err = directBaseURL(DirectAccount{Provider: "qwen", ConnectionBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1"})
 	if err != nil || base != "https://dashscope.aliyuncs.com/compatible-mode/v1" {
-		t.Fatalf("qwen 已带服务根时必须先剥再拼（与 gateway 同构）: %q %v", base, err)
+		t.Fatalf("qwen 版本根 base 必须直通（与 gateway 直拼同源）: %q %v", base, err)
 	}
 	if _, err := directBaseURL(DirectAccount{ProtocolProfileID: "profile_gpt_openai_v1"}); err == nil {
 		t.Fatal("缺连接 base_url 必须 fail closed")

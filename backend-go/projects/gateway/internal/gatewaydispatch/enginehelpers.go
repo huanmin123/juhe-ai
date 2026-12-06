@@ -3,6 +3,7 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"sync"
 
@@ -28,6 +29,11 @@ const (
 	// 终止本账号的 attempt 循环并让候选循环整体停在锁死账号上，不再尝试
 	// 其他候选（设计 §3.4 锁死门）。
 	attemptStopLocked
+	// attemptStopRequestAttemptLimit 表示请求级真实上游 attempt 安全上限到达
+	//（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+	// 请求级终态，候选循环不再继续任何候选/段/整池，由链面渲染固定 503
+	// gateway_request_attempt_limit_exhausted 契约。
+	attemptStopRequestAttemptLimit
 )
 
 // halfOpenLeaseUnclaimed mirrors halfOpenLease?.generation === undefined
@@ -86,7 +92,45 @@ func accountCapacityFailureKind(slot ConcurrencySlot) string {
 // 拒绝（并发仍有余量）不做并发短等——首拒直接返回（预算原样保留），短等循环
 // 内重取后仍纯 RPM 立即结束（保留已等待时间与预算扣减，随外层候选切换）；
 // 并发拒绝与「并发 + RPM 双满」保持既有短等行为。
+// acquireAccountConcurrencyWithShortRetry 是并发行槽短等轮询的观测包装：
+// owner 固定轮询路径已有独立 affinity wait 指标，不重复计数；其余路径在
+// 实际发生等待（waitedMs>0）时记录时长与出口分类（C308-8）。
 func (e *Engine) acquireAccountConcurrencyWithShortRetry(
+	ctx context.Context,
+	signal context.Context,
+	accountID string,
+	concurrencyLimit int,
+	rpmLimit int,
+	waitBudgetMs int64,
+	lane gatewayproto.RequestLane,
+	policy *gatewayruntimecache.GroupSchedulingPolicy,
+	serverRetryBudget *gatewaypreauth.ServerRetryBudget,
+	fixedPollIntervalMs int64,
+) (ConcurrencySlot, int64, int64, error) {
+	slot, waitedMs, remainingWaitBudgetMs, err := e.acquireAccountConcurrencyWithShortRetryCore(
+		ctx, signal, accountID, concurrencyLimit, rpmLimit, waitBudgetMs, lane, policy, serverRetryBudget, fixedPollIntervalMs,
+	)
+	if waitedMs > 0 && fixedPollIntervalMs <= 0 {
+		gatewayusage.RecordGatewayAccountConcurrencyWaitMetric(waitedMs, accountConcurrencyWaitOutcome(slot, err))
+	}
+	return slot, waitedMs, remainingWaitBudgetMs, err
+}
+
+// accountConcurrencyWaitOutcome 把短等出口收敛为有界指标标签。
+func accountConcurrencyWaitOutcome(slot ConcurrencySlot, err error) string {
+	if err != nil {
+		return "aborted"
+	}
+	if slot.Acquired {
+		return "acquired"
+	}
+	if accountCapacityFailureKind(slot) == AccountCapacityFailureKindRPM {
+		return "rpm_limited"
+	}
+	return "concurrency_exhausted"
+}
+
+func (e *Engine) acquireAccountConcurrencyWithShortRetryCore(
 	ctx context.Context,
 	signal context.Context,
 	accountID string,
@@ -348,8 +392,45 @@ func accountApiKeyPoolUnavailableAttempt(account AccountCandidate) *UpstreamAtte
 	return attemptWithIdentity(account, "account:api_key_pool_unavailable", "账户 API Key 池暂无可用 Key")
 }
 
-func accountApiKeyRetryBudgetExhaustedAttempt(account AccountCandidate, message string) *UpstreamAttempt {
-	return attemptWithIdentity(account, "account:api_key_request_retry_budget_exhausted", message)
+// requestRealAttemptLimitExhaustedAttempt 构造请求级真实上游 attempt 安全上限
+// 截断的 lastAttempt 标记（C308-1）：UpstreamURL 固定
+// account:request_attempt_limit_exhausted，分类器按该标记分流专用终态；
+// Message 携带实际次数与上限。达到上限不等于真实池穷尽，不得把未尝试的
+// Key/账户标为死亡。
+func requestRealAttemptLimitExhaustedAttempt(account AccountCandidate, attempts int, limit int) *UpstreamAttempt {
+	return attemptWithIdentity(account, "account:request_attempt_limit_exhausted",
+		"请求内上游真实尝试次数已达安全上限 "+int64ToString(int64(attempts))+"/"+int64ToString(int64(limit))+"，停止后续尝试")
+}
+
+// recordRequestRealAttemptLimitExhausted 记录一次预算截断事件（审计 metadata +
+// warn 日志）并返回 lastAttempt 标记。stage 区分引擎入口（响应层重派后预算已满）
+// 与尝试循环出口，二者都走同一终态契约（C308-1，T302 复审 P1-1）。
+// requestAttemptLimitStageLabel 把截断阶段收敛到有界指标标签（T315）；未知
+// 阶段统一落 other，避免后续新增调用点把标签基数带出控制。
+func requestAttemptLimitStageLabel(stage string) string {
+	switch stage {
+	case "engine_entry", "attempt_loop", "capacity_wait", "same_account_retry", "candidate_entry", "suppression_wait":
+		return stage
+	}
+	return "other"
+}
+
+func (e *Engine) recordRequestRealAttemptLimitExhausted(account AccountCandidate, attempts int, stage, lastUpstreamURL string, auditCapture AuditCapture) *UpstreamAttempt {
+	gatewayusage.RecordGatewayRequestAttemptLimitExhaustedMetric(requestAttemptLimitStageLabel(stage))
+	auditCapture.AddGatewayMetadata("request_real_attempt_limit_exhausted", map[string]any{
+		"accountId":       account.ID,
+		"limit":           e.Config.RequestRealAttemptLimit,
+		"attempts":        attempts,
+		"stage":           stage,
+		"lastUpstreamURL": lastUpstreamURL,
+	})
+	slog.Warn("请求内真实上游尝试次数已达安全上限，停止后续尝试",
+		"event", "gateway_request_real_attempt_limit_exhausted",
+		"accountId", account.ID,
+		"limit", e.Config.RequestRealAttemptLimit,
+		"attempts", attempts,
+		"stage", stage)
+	return requestRealAttemptLimitExhaustedAttempt(account, attempts, e.Config.RequestRealAttemptLimit)
 }
 
 func accountCircuitBlockedAttempt(account AccountCandidate, phase string) *UpstreamAttempt {
@@ -399,16 +480,98 @@ func requestDeduplicatedAttempt(account AccountCandidate, reason string) *Upstre
 	return attemptWithIdentity(account, "account:request_deduplicated", "请求内候选已尝试："+reason)
 }
 
+// registerRequestLocalExhaustedAccount 把「同一请求内已无后续可发送尝试」的
+// 本地耗尽账户登记进请求级集合（T302，AI 账户每分钟请求上限设计 §5.2）：
+// 整池候选循环在占槽前跳过集合内账户，避免每轮重扫空耗并发槽与 RPM 预记。
+// 容量失败与可恢复屏蔽账户绝不登记（前者等待容量释放，后者等待恢复）。
+// nil 集合 = 未装配，保持中性跳过。
+func registerRequestLocalExhaustedAccount(set map[string]struct{}, accountID string) {
+	if set == nil || accountID == "" {
+		return
+	}
+	set[accountID] = struct{}{}
+}
+
+// registerProxyExhaustedAccount 记录因代理失败/不可用进入本地耗尽集合的账户；
+// 可恢复等待后引擎清空 failedProxyDispatchKeys 时用它同步撤销本地耗尽登记
+// （T302 复审 P2-1）。nil 集合 = 未装配，保持中性跳过。
+func registerProxyExhaustedAccount(set map[string]struct{}, accountID string) {
+	if set == nil || accountID == "" {
+		return
+	}
+	set[accountID] = struct{}{}
+}
+
+// accountFailureCause 是请求内账户级失败出口的根因分类（T317）。新增失败
+// 出口必须先在此登记，再经 requestAccountFailureRecoverable 判定，禁止在
+// 调用点自行维护第二套可恢复判据。
+type accountFailureCause int
+
+const (
+	// accountFailureCapacity：并发/RPM 容量拒绝（AI 账户每分钟请求上限设计
+	// §5.5）。单轮容量出口导出；墙钟裁剪出口不导出（重入仍在同一边界裁剪）。
+	accountFailureCapacity accountFailureCause = iota
+	// accountFailureLocalSuppression：本地短窗口屏蔽 / 预检半开。
+	accountFailureLocalSuppression
+	// accountFailureProxyConnect：到代理主机的 TCP/DNS 连接失败（HTTP(S)
+	// proxyconnect / SOCKS5 代理主机 dial）。代理链路可能在请求内恢复，且
+	// 池解析在重入时可重新分配成员。
+	accountFailureProxyConnect
+	// accountFailureProxyTerminal：代理链路已建立 TCP，但 HTTPS 代理 TLS
+	// 握手、SOCKS5 认证/握手失败或 CONNECT 隧道被拒（HTTP 非 200 / SOCKS5
+	// reply!=0）。请求内重复同一配置不会自愈，只写请求级代理记忆，不导出
+	// 可恢复等待。
+	accountFailureProxyTerminal
+	// accountFailureProxyConfig：代理配置缺失/停用/解密失败或池当前不可
+	// 分配（proxy:configured / proxy:skipped）。请求内配置不会变化，池不可
+	// 分配由下一次请求重新解析。
+	accountFailureProxyConfig
+	// accountFailureUpstream：普通上游 transport / HTTP / 协议失败。由账户
+	// 电路与健康探针跨请求处理，不做请求内等待
+	//（AI 账户错误语义与状态变更边界 §4）。
+	accountFailureUpstream
+	// accountFailureLocalPreparation：本地准备、配置、去重拒绝、空上游 URL、
+	// Key 池不可用等确定性失败。
+	accountFailureLocalPreparation
+)
+
+// requestAccountFailureRecoverable 是请求内账户失败可恢复性分类的唯一入口
+// （T317）：可恢复 = 同一请求在既有有界等待域内重试有实际恢复可能，必须写入
+// recoverableFailedAccountIDs 并导出 UpstreamAttemptError.RecoverableAccountIDs；
+// 终态 = 请求内重复同一条件不会产生不同结果，直接进入请求级耗尽集。
+func requestAccountFailureRecoverable(cause accountFailureCause) bool {
+	switch cause {
+	case accountFailureCapacity, accountFailureLocalSuppression, accountFailureProxyConnect:
+		return true
+	case accountFailureProxyTerminal, accountFailureProxyConfig, accountFailureUpstream, accountFailureLocalPreparation:
+		return false
+	}
+	return false
+}
+
+// registerRecoverableAccountFailure 按统一分类登记可恢复失败账户；终态根因
+// 不写入。nil 集合 = 未装配，保持中性跳过。
+func registerRecoverableAccountFailure(set map[string]struct{}, accountID string, cause accountFailureCause) {
+	if set == nil || accountID == "" {
+		return
+	}
+	if !requestAccountFailureRecoverable(cause) {
+		return
+	}
+	set[accountID] = struct{}{}
+}
+
 func keyModelUnavailableAttempt(account AccountCandidate, reason string) *UpstreamAttempt {
 	return attemptWithIdentity(account, "account:key_model_unavailable", "精确 Key-model 候选暂不可选："+reason)
 }
 
 // shouldRetryAnotherAccountApiKey mirrors shouldRetryAnotherAccountApiKey.
+// 请求级真实出站安全上限不在此判定（C308-1）：上限由发送点的
+// check-and-increment 唯一裁决，Key 轮换只由 Key 池剩余与去重决定。
 func (e *Engine) shouldRetryAnotherAccountApiKey(
 	account AccountCandidate,
 	keyScopedFailure bool,
 	accountApiKeyAttemptCount int,
-	requestApiKeyAttemptCount int,
 	auditCapture AuditCapture,
 ) bool {
 	if !keyScopedFailure || account.SelectedAPIKeyFingerprint == nil {
@@ -422,13 +585,9 @@ func (e *Engine) shouldRetryAnotherAccountApiKey(
 			"accountId":                 account.ID,
 			"accountName":               account.Name,
 			"accountApiKeyAttemptCount": accountApiKeyAttemptCount,
-			"requestApiKeyAttemptCount": requestApiKeyAttemptCount,
 			"configuredKeyCount":        len(account.APIKeys),
 			"poolExhausted":             true,
 		})
-		return false
-	}
-	if !e.accountApiKeyRequestRetryBudgetAvailable(account, accountApiKeyAttemptCount, requestApiKeyAttemptCount, auditCapture) {
 		return false
 	}
 	auditCapture.AddGatewayMetadata("account_api_key_request_failover_scheduled", map[string]any{
@@ -436,46 +595,22 @@ func (e *Engine) shouldRetryAnotherAccountApiKey(
 		"accountName":               account.Name,
 		"selectedApiKeyIndex":       derefIntPtr(account.SelectedAPIKeyIndex),
 		"accountApiKeyAttemptCount": accountApiKeyAttemptCount,
-		"requestApiKeyAttemptCount": requestApiKeyAttemptCount,
-		"requestAttemptSafetyLimit": e.Config.AccountApiKeyRequestAttemptSafetyLimit,
 	})
 	return true
 }
 
 // shouldTryAnotherAccountApiKeyForRequest mirrors
-// shouldTryAnotherAccountApiKeyForRequest.
+// shouldTryAnotherAccountApiKeyForRequest. 请求级真实出站安全上限不在此判定
+// （C308-1）：上限由发送点的 check-and-increment 唯一裁决，Key 轮换只由
+// Key 池剩余与去重决定。
 func (e *Engine) shouldTryAnotherAccountApiKeyForRequest(
 	account AccountCandidate,
 	accountApiKeyAttemptCount int,
-	requestApiKeyAttemptCount int,
 ) bool {
 	if account.SelectedAPIKeyFingerprint == nil {
 		return false
 	}
 	if len(account.APIKeys) <= accountApiKeyAttemptCount {
-		return false
-	}
-	return requestApiKeyAttemptCount < e.Config.AccountApiKeyRequestAttemptSafetyLimit
-}
-
-func (e *Engine) accountApiKeyRequestRetryBudgetAvailable(
-	account AccountCandidate,
-	accountApiKeyAttemptCount int,
-	requestApiKeyAttemptCount int,
-	auditCapture AuditCapture,
-) bool {
-	remainingConfiguredKeyCount := maxInt64(0, int64(len(account.APIKeys)-accountApiKeyAttemptCount))
-	if requestApiKeyAttemptCount >= e.Config.AccountApiKeyRequestAttemptSafetyLimit {
-		auditCapture.AddGatewayMetadata("account_api_key_request_retry_budget_exhausted", map[string]any{
-			"accountId":                   account.ID,
-			"accountName":                 account.Name,
-			"accountApiKeyAttemptCount":   accountApiKeyAttemptCount,
-			"requestApiKeyAttemptCount":   requestApiKeyAttemptCount,
-			"remainingConfiguredKeyCount": remainingConfiguredKeyCount,
-			"reason":                      "request_safety_limit",
-			"requestAttemptSafetyLimit":   e.Config.AccountApiKeyRequestAttemptSafetyLimit,
-			"poolExhausted":               false,
-		})
 		return false
 	}
 	return true

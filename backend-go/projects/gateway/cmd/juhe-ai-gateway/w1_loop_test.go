@@ -216,7 +216,7 @@ func TestW1SpeedFirstDeadlineDecisionLockAndError(t *testing.T) {
 		gatewaydispatch.AccountCandidate{ID: "acc_1"},
 		gatewayrouting.NormalRouteAttemptFirstByteDeadline{EffectiveDeadlineMs: 900},
 		coordinator, latency, &gatewaydispatch.LatencyScopeInput{GroupID: "grp_1"},
-		w4bSpeedFirstConfig(8_000, nil))
+		w4bSpeedFirstConfig(8_000, nil), loop.beginSpeedFirstCycle())
 	if err != nil || action != gatewaydispatch.FirstByteDeadlineActionContinue {
 		t.Fatalf("锁阻断 = %v, %v", action, err)
 	}
@@ -231,7 +231,7 @@ func TestW1SpeedFirstDeadlineDecisionLockAndError(t *testing.T) {
 		gatewaydispatch.AccountCandidate{ID: "acc_1"},
 		gatewayrouting.NormalRouteAttemptFirstByteDeadline{EffectiveDeadlineMs: 900},
 		coordinator, loop2.speedFirstDecisionsOf(), &gatewaydispatch.LatencyScopeInput{GroupID: "grp_1"},
-		w4bSpeedFirstConfig(8_000, nil)); err == nil {
+		w4bSpeedFirstConfig(8_000, nil), loop2.beginSpeedFirstCycle()); err == nil {
 		t.Fatal("决策错误必须透传")
 	}
 }

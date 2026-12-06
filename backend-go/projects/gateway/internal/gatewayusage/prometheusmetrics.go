@@ -132,12 +132,25 @@ type prometheusMetrics struct {
 	// AI 账户每分钟请求上限设计 §5.5：账户 RPM 拒绝计数（无标签维度，命中
 	// 一次拒绝加 1；空向量不渲染）。
 	accountRPMLimited prommetrics.CounterVec
+	// 并发槽短等轮询（C308-8，2026-12-06）：等待时长直方图与按出口分类的
+	// 计数。outcome 仅有界四值（acquired/concurrency_exhausted/rpm_limited/
+	// aborted）；owner 路径已有独立 affinity wait 指标，不在此重复计数。
+	accountConcurrencyWaits  prommetrics.CounterVec
+	accountConcurrencyWaitMs prommetrics.HistogramVec
+	// 请求级 64 次真实 attempt 截断（T315）：stage 仅有界六值，另以 other
+	// 收敛未知入口，避免标签基数失控。
+	requestAttemptLimitExhausted prommetrics.CounterVec
+	// 容量等待出口（T315）：reason 仅有界五值（wall_budget/reset_beyond_wall/
+	// budget_exhausted/single_round/handoff）。
+	capacityWaitExits prommetrics.CounterVec
 	// 账户亲和同层单向粘性与会话名额设计 §8：重绑/跨账户切换/租约/owner
 	// 等待指标。reason 限定为 capacity/runtime/success/soft_threshold/slot_fallback 等有界值。
 	sessionAffinityRebind         prommetrics.CounterVec
 	sessionAffinityRebindFailed   prommetrics.CounterVec
 	sessionAffinityBackSwitch     prommetrics.CounterVec
 	sessionAffinityCrossSwitch    prommetrics.CounterVec
+	sessionAffinityAccountHit     prommetrics.CounterVec
+	sessionAffinityAccountMiss    prommetrics.CounterVec
 	sessionAffinityLeaseHit       prommetrics.CounterVec
 	sessionAffinityLeaseExpired   prommetrics.CounterVec
 	sessionAffinityAffinityWaitMs prommetrics.HistogramVec
@@ -145,6 +158,9 @@ type prometheusMetrics struct {
 	sessionAffinitySlotFallback   prommetrics.CounterVec
 	sessionAffinitySlotEvictions  prommetrics.CounterVec
 	sessionAffinitySlotFailures   prommetrics.CounterVec
+	// 策略路由设计 §3：Redis 驱动动态路由计数器运行性失败降级为无状态选择的
+	// 次数。mode 仅有界两值（round-robin / weighted），不携带错误文本。
+	routeCounterFallback prommetrics.CounterVec
 
 	auditDropOnce     sync.Once
 	auditDropSlot     atomic.Pointer[func() int64]
@@ -176,10 +192,16 @@ func newPrometheusMetrics() *prometheusMetrics {
 		negativeCacheHits:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_negative_cache_hits_total", "Request negative-cache hits that served the existing dispatch-exhausted exit without further candidate scanning.", prometheusServiceLabels, nil),
 		negativeCacheCapacityRejects:  prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_negative_cache_capacity_rejected_total", "Request negative-cache writes rejected because the bounded in-process store was at capacity.", prometheusServiceLabels, nil),
 		accountRPMLimited:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_account_rpm_limited_total", "Account per-minute request (RPM) limit rejections at dispatch acquire time.", prometheusServiceLabels, nil),
+		accountConcurrencyWaits:       prommetrics.NewCounterVec(registry, "juhe_ai_gateway_account_concurrency_waits_total", "Account concurrency short-wait retry outcomes (acquired, concurrency_exhausted, rpm_limited, aborted).", prometheusServiceLabels, []string{"outcome"}),
+		accountConcurrencyWaitMs:      prommetrics.NewHistogramVec(registry, "juhe_ai_gateway_account_concurrency_wait_ms", "Time spent in the bounded account concurrency short-wait retry loop, in milliseconds.", prometheusServiceLabels, nil, []float64{120, 240, 480, 600, 900, 1200}),
+		requestAttemptLimitExhausted:  prommetrics.NewCounterVec(registry, "juhe_ai_gateway_request_attempt_limit_exhausted_total", "Requests stopped by the request-level real-outbound attempt limit, grouped by bounded stage.", prometheusServiceLabels, []string{"stage"}),
+		capacityWaitExits:             prommetrics.NewCounterVec(registry, "juhe_ai_gateway_capacity_wait_exits_total", "Capacity-wait exits grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
 		sessionAffinityRebind:         prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_rebind_total", "Successful account-affinity owner rebinds grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
 		sessionAffinityRebindFailed:   prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_rebind_failed_total", "Account-affinity rebind CAS misses or write failures grouped by bounded reason.", prometheusServiceLabels, []string{"reason"}),
 		sessionAffinityBackSwitch:     prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_back_switch_prevented_total", "Ordering passes where an active session binding kept its owner ahead of same-layer peers that were originally ahead.", prometheusServiceLabels, nil),
 		sessionAffinityCrossSwitch:    prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_cross_account_switch_total", "Successful responses landing on a different account than the session owner.", prometheusServiceLabels, nil),
+		sessionAffinityAccountHit:     prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_account_hit_total", "Successful established-session requests landing on the session owner (same-account adjacent request).", prometheusServiceLabels, nil),
+		sessionAffinityAccountMiss:    prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_account_miss_total", "Successful established-session requests landing on a different account than the session owner (adjacent-request miss; hit-rate denominator pair).", prometheusServiceLabels, nil),
 		sessionAffinityLeaseHit:       prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_lease_hit_total", "Session-affinity claims that found an active owner lease.", prometheusServiceLabels, nil),
 		sessionAffinityLeaseExpired:   prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_lease_expired_total", "Session-affinity claims that rewrote an expired owner lease.", prometheusServiceLabels, nil),
 		sessionAffinityAffinityWaitMs: prommetrics.NewHistogramVec(registry, "juhe_ai_gateway_session_affinity_affinity_wait_ms", "Time spent waiting for the session-affinity owner to free a concurrency slot, in milliseconds.", prometheusServiceLabels, nil, []float64{25, 50, 100, 200, 300, 500, 1000, 2000}),
@@ -187,6 +209,7 @@ func newPrometheusMetrics() *prometheusMetrics {
 		sessionAffinitySlotFallback:   prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_slot_fallback_total", "Session-slot assignments that moved away from the owner/claimed account because its slot table was full.", prometheusServiceLabels, nil),
 		sessionAffinitySlotEvictions:  prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_slot_evictions_total", "Session-slot LRU evictions performed when the candidate pool had no free slot.", prometheusServiceLabels, nil),
 		sessionAffinitySlotFailures:   prommetrics.NewCounterVec(registry, "juhe_ai_gateway_session_affinity_slot_failed_total", "Session-slot probe/read/touch/release/write failures (advisory; request continues).", prometheusServiceLabels, nil),
+		routeCounterFallback:          prommetrics.NewCounterVec(registry, "juhe_ai_gateway_route_counter_fallback_total", "Redis dynamic route counter runtime failures degraded to stateless selection grouped by mode.", prometheusServiceLabels, []string{"mode"}),
 	}
 	// build_info 是发布观测面：version/commit/schema_revision/instance_id 作为
 	// 标签，值恒 1；多副本按 instance_id 区分，滚动发布时可按 version 聚合。
@@ -305,6 +328,13 @@ func (m *prometheusMetrics) recordAccountRPMLimited() {
 	m.accountRPMLimited.WithLabelValues().Inc()
 }
 
+// recordRouteCounterFallback 计一次 Redis 动态路由计数器运行性失败降级
+// （策略路由设计 §3）。每次降级加 1，不按绑定数累计；mode 由调用方传有界
+// 常量（round-robin / weighted）。
+func (m *prometheusMetrics) recordRouteCounterFallback(mode string) {
+	m.routeCounterFallback.WithLabelValues(mode).Inc()
+}
+
 func sessionAffinityMetricReason(reason string) string {
 	switch reason {
 	case "capacity", "runtime", "success", "soft_threshold", "slot_fallback":
@@ -327,6 +357,14 @@ func (m *prometheusMetrics) recordSessionAffinityCrossAccountSwitch() {
 	m.sessionAffinityCrossSwitch.WithLabelValues().Inc()
 }
 
+func (m *prometheusMetrics) recordSessionAffinityAccountHit() {
+	m.sessionAffinityAccountHit.WithLabelValues().Inc()
+}
+
+func (m *prometheusMetrics) recordSessionAffinityAccountMiss() {
+	m.sessionAffinityAccountMiss.WithLabelValues().Inc()
+}
+
 func (m *prometheusMetrics) recordSessionAffinityBackSwitchPrevented() {
 	m.sessionAffinityBackSwitch.WithLabelValues().Inc()
 }
@@ -344,6 +382,14 @@ func (m *prometheusMetrics) recordSessionAffinityAffinityWait(durationMs int64) 
 		return
 	}
 	m.sessionAffinityAffinityWaitMs.WithLabelValues().Observe(float64(durationMs))
+}
+
+func (m *prometheusMetrics) recordAccountConcurrencyWait(durationMs int64, outcome string) {
+	if durationMs <= 0 {
+		return
+	}
+	m.accountConcurrencyWaitMs.WithLabelValues().Observe(float64(durationMs))
+	m.accountConcurrencyWaits.WithLabelValues(outcome).Inc()
 }
 
 func (m *prometheusMetrics) recordSessionAffinitySlotWait(durationMs int64) {
@@ -424,6 +470,40 @@ func RecordGatewayAccountRPMLimitedMetric() {
 	prometheusDefault.recordAccountRPMLimited()
 }
 
+// RecordGatewayAccountConcurrencyWaitMetric 记录一次并发槽短等轮询的实际
+// 等待时长与出口分类（C308-8）。durationMs<=0 时不记（首次 TryAcquire 直接
+// 成功/失败不构成轮询等待）；outcome 必须由调用方收敛到有界四值
+// acquired/concurrency_exhausted/rpm_limited/aborted。
+func RecordGatewayAccountConcurrencyWaitMetric(durationMs int64, outcome string) {
+	prometheusDefault.recordAccountConcurrencyWait(durationMs, outcome)
+}
+
+// RecordGatewayRequestAttemptLimitExhaustedMetric 计一次请求级 64 次真实
+// attempt 截断（T315）；stage 必须由调用方收敛到声明阶段。
+func RecordGatewayRequestAttemptLimitExhaustedMetric(stage string) {
+	prometheusDefault.recordRequestAttemptLimitExhausted(stage)
+}
+
+// RecordGatewayCapacityWaitExitMetric 计一次容量等待出口（T315）；reason
+// 必须由调用方收敛到有界出口分类。
+func RecordGatewayCapacityWaitExitMetric(reason string) {
+	prometheusDefault.recordCapacityWaitExit(reason)
+}
+
+func (m *prometheusMetrics) recordRequestAttemptLimitExhausted(stage string) {
+	m.requestAttemptLimitExhausted.WithLabelValues(stage).Inc()
+}
+
+func (m *prometheusMetrics) recordCapacityWaitExit(reason string) {
+	m.capacityWaitExits.WithLabelValues(reason).Inc()
+}
+
+// RecordGatewayRouteCounterFallbackMetric 计一次 Redis 动态路由计数器运行性
+// 失败降级（策略路由设计 §3）；gatewayrouting 的降级路径每次降级调用一次。
+func RecordGatewayRouteCounterFallbackMetric(mode string) {
+	prometheusDefault.recordRouteCounterFallback(mode)
+}
+
 // RecordGatewaySessionAffinityRebindMetric 计一次账户亲和同层 latch 重绑结算：
 // applied=false 表示 CAS 未命中/写失败（并发改绑、绑定已删或 Redis 失败）。
 func RecordGatewaySessionAffinityRebindMetric(reason string, applied bool) {
@@ -434,6 +514,19 @@ func RecordGatewaySessionAffinityRebindMetric(reason string, applied bool) {
 // 会话 owner 不同的跨账户切换（无论是否同层重绑）。
 func RecordGatewaySessionAffinityCrossAccountSwitchMetric() {
 	prometheusDefault.recordSessionAffinityCrossAccountSwitch()
+}
+
+// RecordGatewaySessionAffinityAccountHitMetric 计一次既有会话的相邻请求命中
+// （最终成功账户与会话 owner 相同）。命中率 = hit / (hit + miss)，两项只对
+// claim 前已有绑定的既有会话采样；新会话首次请求不入分母。
+func RecordGatewaySessionAffinityAccountHitMetric() {
+	prometheusDefault.recordSessionAffinityAccountHit()
+}
+
+// RecordGatewaySessionAffinityAccountMissMetric 计一次既有会话的相邻请求未命中
+// （最终成功账户与会话 owner 不同）。
+func RecordGatewaySessionAffinityAccountMissMetric() {
+	prometheusDefault.recordSessionAffinityAccountMiss()
 }
 
 // RecordGatewaySessionAffinityBackSwitchPreventedMetric 计一次“亲和排序把

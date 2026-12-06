@@ -544,6 +544,50 @@ func TestLoadRuntimeConfigConcurrencyGlobalMaxBound(t *testing.T) {
 	}
 }
 
+// TestLoadRuntimeConfigRequestRealAttemptLimit pins the C308-1 env contract
+// （账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+// JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT 缺省 64（行为默认生效，不是功能
+// 开关）、合法 1..50000 整数、非法/越界启动失败；不再从 ConcurrencyGlobalMax
+// 派生。
+func TestLoadRuntimeConfigRequestRealAttemptLimit(t *testing.T) {
+	storage := map[string]string{
+		"JUHE_AI_POSTGRES_URL": "postgres://127.0.0.1:5432/juhe",
+		"JUHE_AI_REDIS_URL":    "redis://127.0.0.1:6379/0",
+	}
+	loaded := func(value string) func(string) string {
+		return func(key string) string {
+			if key == "JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT" {
+				return value
+			}
+			return storage[key]
+		}
+	}
+	// 缺省 64（与 ConcurrencyGlobalMax 解耦）。
+	defaultCfg, err := loadRuntimeConfig(loaded(""))
+	if err != nil {
+		t.Fatalf("default value must parse: %v", err)
+	}
+	if defaultCfg.RequestRealAttemptLimit != 64 {
+		t.Fatalf("RequestRealAttemptLimit = %d want the 64 default", defaultCfg.RequestRealAttemptLimit)
+	}
+	cfg, err := loadRuntimeConfig(loaded("50000"))
+	if err != nil {
+		t.Fatalf("upper bound value must parse: %v", err)
+	}
+	if cfg.RequestRealAttemptLimit != 50000 {
+		t.Fatalf("RequestRealAttemptLimit = %d want 50000", cfg.RequestRealAttemptLimit)
+	}
+	if _, err := loadRuntimeConfig(loaded("50001")); err == nil || !strings.Contains(err.Error(), "JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT 必须在 1-50000 范围内") {
+		t.Fatalf("value above 50000 must fail at startup, got %v", err)
+	}
+	if _, err := loadRuntimeConfig(loaded("0")); err == nil || !strings.Contains(err.Error(), "JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT 必须在 1-50000 范围内") {
+		t.Fatalf("value below 1 must fail at startup, got %v", err)
+	}
+	if _, err := loadRuntimeConfig(loaded("abc")); err == nil || !strings.Contains(err.Error(), "JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT 必须配置为整数") {
+		t.Fatalf("non-integer must fail at startup, got %v", err)
+	}
+}
+
 func TestBusinessOwnerGateKeepsConnectionPreconditions(t *testing.T) {
 	// 清理批次 C1（2026-09-30）：切流五证/cutover evidence 门禁随 Node 清零
 	// 整体退役，owner 事实恒 auto-claim——handoff 语义字段不再是门禁输入；

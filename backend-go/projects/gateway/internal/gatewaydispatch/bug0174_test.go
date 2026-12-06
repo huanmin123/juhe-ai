@@ -168,8 +168,21 @@ func TestKeyModelBusyKeepsKeyAndReacquiresConcurrencySlot(t *testing.T) {
 	if concurrency.acquired.Load() != 2 {
 		t.Fatalf("the slot must be re-acquired after the busy release, acquires = %d", concurrency.acquired.Load())
 	}
-	if concurrency.released.Load() != 1 {
-		t.Fatalf("exactly one busy release expected, releases = %d", concurrency.released.Load())
+	// T303②（AI 账户每分钟请求上限设计 §4.1）：busy 释放发生在首次真实出站前，
+	// 必须走「未出站退还」路径（ReleaseUnused 恰一次），原 Release 不计数。
+	if concurrency.releaseUnused.Load() != 1 {
+		t.Fatalf("the busy release must refund via ReleaseUnused exactly once, releaseUnused = %d", concurrency.releaseUnused.Load())
+	}
+	if concurrency.released.Load() != 0 {
+		t.Fatalf("pre-dispatch releases must not use the plain Release path, releases = %d", concurrency.released.Load())
+	}
+	// 成功出站槽（已 MarkFirstDispatch）经 ReleaseConcurrency 释放时走原
+	// Release，不再退还；重复调用幂等。
+	result.ReleaseConcurrency()
+	result.ReleaseConcurrency() // idempotent
+	if concurrency.released.Load() != 1 || concurrency.releaseUnused.Load() != 1 {
+		t.Fatalf("the dispatched slot must release via plain Release once, releases = %d releaseUnused = %d",
+			concurrency.released.Load(), concurrency.releaseUnused.Load())
 	}
 }
 

@@ -153,7 +153,7 @@ func TestCircuitAuditReturnResponseBranchSettlesConfirmationAsUnknown(t *testing
 		attemptStartedAt:              gatewayupstream.NowMs(),
 		auditAttemptID:                "circuit-audit-rr-1",
 		hotQualityAttempt:             &hotQualityAttemptHandle{},
-		firstByteDeadlineTriggeredRef: ptrBool(false),
+		firstByteDeadlineTriggeredRef: atomicBoolPtr(false),
 	}
 	kind, stop, err := h.engine.handleUpstreamAttemptResponse(context.Background(), responseCtx)
 	if err != nil {

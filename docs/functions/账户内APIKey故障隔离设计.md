@@ -31,9 +31,9 @@ Key-1 发生 opaque 非 2xx 或本地 Key 准备失败
 - 适用范围由供应商 / 协议能力和账户内实际 Key 数量共同判断：GPT、DeepSeek、GLM、Gemini、Anthropic 等受支持供应商（含 Anthropic Messages 协议 preset），且账户内实际存在 2 个及以上 Key 时，才启用 Key 级故障隔离；revision 39 后全部账户均为 API Key 形态，不再有账户类型 / 凭据类型分支。OAuth / GPT OAuth / Codex OAuth 账户已随 2026-11-30 退场，不存在对应凭据形态；授权刷新失败、客户端兼容分支和未声明 Key 池能力的供应商都不进入此状态机。
 - DeepSeek 第一阶段如果只开放单个 `credentials.api_key` 字段，则不启用账户内 Key 级隔离；如果后续沿用 API Key 池能力，必须由 DeepSeek provider driver 显式声明，并按当前文档只做请求内失败 Key 排除，不把单个 DeepSeek Key 的认证失败、余额不足、限流状态码或文案直接扩散为整个 DeepSeek 账户异常。
 - 不新增上游错误码、错误类型、错误文案白名单或黑名单。上游不可控，代码不能假设某个状态码一定代表某种业务原因。
-- Key 级共享状态只接受本地可验证的 Key 缺失 / 解密 / 装配 / 运行态读取错误、独立 Key 探针的 `transport_incomplete` 结果、用户显式策略指定的 Key 动作，或任意多 Key 策略中“失败 Key 后继同账户 Key 返回成功 `2xx`”的同账户确认；单个完整 HTTP 响应、协议结构失败和无法绑定到该 Key 的 transport failure 都不能按状态码或正文归咎 Key。
+- Key 级共享状态只接受本地可验证的 Key 缺失 / 解密 / 装配 / 运行态读取错误、独立 Key 探针的 `transport_incomplete` 结果、用户显式策略指定的 Key 动作，或任意多 Key 策略中“失败 Key 后继同账户 Key 返回成功 `2xx`”的同账户确认；单个完整 HTTP 响应、协议结构失败和无法绑定到该 Key 的 transport failure 都不能按状态码或正文归咎 Key。代理链路建立阶段的连接 / TLS/SOCKS5 握手 / CONNECT 隧道拒绝属于代理链路事实，不绑定当前 Key，不能触发同账户 Key 轮换（T320）。
 - 真实网关流量不能把未知上游失败写成共享 Key 不可用、客户端 IP 避让或质量失败；高并发、单一坏会话、单一客户端 IP、跨 IP、单类请求或短时上游波动只维护本请求唯一排除集合，避免把其他正常调用方可用的 Key 池打穿。
-- 所有请求在当前候选未交付可用结果且下游尚未语义提交时，都在同一账户内按当前池顺序唯一尝试可执行 Key；每个真实发送前同时检查跨账户物理凭据去重、整个请求 64 次 attempt 上限、总墙钟和最终响应预留。图片、音频、文件/资源创建、后台任务、hosted tool 和其他请求不设切号例外，但仍使用各自 lane 的单次 attempt 时限。
+- 所有请求在当前候选未交付可用结果且下游尚未语义提交时，都在同一账户内按当前池顺序唯一尝试可执行 Key；每个真实发送前同时检查跨账户物理凭据去重、整个请求 64 次真实 attempt 上限（只计真实出站，见边界情况）、总墙钟和最终响应预留。图片、音频、文件/资源创建、后台任务、hosted tool 和其他请求不设切号例外，但仍使用各自 lane 的单次 attempt 时限。
 - 账户仍是调度、授权、分组、并发、优先级和使用记录的主资源。账户内 Key 不是独立账户，不进入分组绑定，不参与账户候选排序，也不产生独立授权边界。
 - 账户整体可用性由账户状态和账户内可用 Key 共同决定：账户本身可调度且至少有一个可用 Key 时，该账户才可承接请求。
 - 后台恢复只看“探测成功或失败”这个事实，不按上游错误码分类。异常 Key 的恢复节奏复用账户冷却复测的快速 / 慢速退避语义。
@@ -332,10 +332,21 @@ API Key：13 个，正常 10，冷却 2，异常 1
 
 ## 边界情况
 
+### 64 次真实上游 attempt 安全上限
+
+- 计数单位是整个请求的真实上游 attempt（按发送点计 1 次；同一 attempt 内既有的协议级回退，如 Grok 403 官方 API 回退，以及底层 HTTP 重定向不重复计数），由请求级 attempt tracker 跨账户、跨分组、跨引擎轮次共享；只在真正调用上游发送前检查并递增。去重拒绝、锁行读取失败、RPM 消费拒绝、Key 模型准入拒绝、容量占槽失败等未出站出口不消耗额度。
+- 引擎入口同样执行预算检查（2026-12-06 C308-1 复审）：响应层重派（流中断重试、首字截止切号等）后再次进入 `FetchFirstAvailableUpstream` 时，若 tracker 已达上限，入口直接返回同一截断终态，不再经过容量拒绝、本地抑制、熔断、Key 池等本地出口——否则链面会把本地失败当普通错误继续切后备分组或进入容量等待。入口截断审计 `stage=engine_entry`，发送点截断审计 `stage=attempt_loop`。候选入口、整池容量等待入口、同账户重试预约前与整池 post-cycle 抑制复查前同样检查预算（2026-12-06 T302 复审 P2-2/P2-3/N-3）：预算已满时分别以 `stage=candidate_entry`、`capacity_wait`、`same_account_retry`、`suppression_wait` 直接返回同一截断终态，不再经过抑制复查/代理/并发与亲和 owner 短等、不等待容量或账户恢复、不预约重试——否则会把截断终态推迟到等待/重试间隔，链面还可能多走一次后备分组 preflight。
+- 默认上限 64，环境变量 `JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT`（`1..50000` 整数，越界启动失败）；配置只调整安全上限，不改变任何 Key / 账户 / 共享运行态。
+- 达到上限时立即安全截断：不再发送第 65 次，未尝试的 Key 和账户保持未知，不因截断本身写 Key 运行态、账户状态、冷却、IP 避让或质量失败（此前真实失败已产生的既有终态确认与结算不变）；终态为 `503`，payload `code=gateway_request_attempt_limit_exhausted`，审计 `errorCode=gateway_request_attempt_limit_exhausted`、`failureScope=upstream`，与真实池穷尽（503 upstream 重试）和墙钟截断（`gateway_request_wall_budget_exhausted`）可区分。
+- 链面判定/渲染入口固定（T316，2026-12-06）：`attemptTerminalKindOf` 唯一判定 `AttemptBudgetExhausted`，`renderAttemptTerminal` 唯一分派渲染；预算截断在结算与渲染两处都跳过超级分组聚合与失败账户排除。引擎 marker `account:request_attempt_limit_exhausted`、分类 reason `request_attempt_limit_exhausted`（无 `gateway_` 前缀）与 payload/审计 code `gateway_request_attempt_limit_exhausted` 的映射，以及文本/超级分组/媒体创建三面终态矩阵，见《[网关错误处理完整链路](网关错误处理完整链路.md)》「请求级终态矩阵（预算截断 / 墙钟截断 / 池穷尽）」。
+- 该上限是整个请求的终态，达到后不得再切后备分组（后备分组同样受同一请求预算约束）；请求级 attempt tracker 不跨请求继承。
+- 作用域（2026-12-06 复审；2026-12-06 T318 扩面）：计数覆盖文本、图片、音频、文件/资源创建、后台任务等经 `/v1` 引擎派发的请求，以及 `/v1/realtime` 的候选 WS 拨号循环。realtime 面使用同一请求级 tracker 契约：一次升级请求内每次真实拨号（握手成功或失败）前 check-and-increment，并发占槽失败与本地目标 URL 构造失败等未出站出口不消耗额度；达到上限时不再尝试后续候选，按固定 503 `gateway_request_attempt_limit_exhausted` 渲染，未尝试账户保持未知。媒体任务轮询代理是独立请求、不跨请求累计，仍不共享该预算（各自有候选/单次代理边界）。
+- Prometheus 观测（T315，2026-12-06；T318 扩面）：`juhe_ai_gateway_request_attempt_limit_exhausted_total{stage}` 按截断阶段计数，`stage` 仅有界八值 `engine_entry` / `attempt_loop` / `capacity_wait` / `same_account_retry` / `candidate_entry` / `suppression_wait` / `realtime_dial` / `other`（未知调用点收敛为 `other`，防止标签基数失控）。该计数器与 warn 日志、attempt 审计 metadata 同源，均只表达请求级预算截断，不写账户/Key 状态。
+
 ### 100 个 Key 全部失败
 
-- 安全文本请求按池顺序最多发出全请求共享的 64 次唯一真实上游 attempt，不会无界尝试 100 次。
-- 64 次安全截断必须记录为 budget exhaustion；未尝试的 36 个 Key 保持未知，不能被标成不可用，也不能把账户写成“全部 Key 死亡”。
+- 安全文本请求按池顺序最多发出全请求共享的 64 次唯一真实上游 attempt，不会无界尝试 100 次；第 65 次起安全截断（终态见上节）。
+- 64 次安全截断必须记录为 budget exhaustion（`gateway_request_attempt_limit_exhausted`）；未尝试的 36 个 Key 保持未知，不能被标成不可用，也不能把账户写成“全部 Key 死亡”。
 - 下一次客户端请求优先复用会话黏住的 Key（若仍健康），否则按当前策略、轮换游标、Key 运行态和请求预算选择；不继承上次请求内失败集合。
 - 只有后台/显式状态已经证明所有当前 Key 均不可执行时，账户才派生为不可承接；未知 HTTP 响应本身不能形成该证明。
 

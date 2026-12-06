@@ -2,18 +2,12 @@ package main
 
 import (
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayopenai"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 )
-
-// qwenEmbeddingsUpstreamPath 是百炼 OpenAI 兼容模式向量端点（官方
-// POST /compatible-mode/v1/embeddings）。qwen base_url 语义是 origin，服务
-// 路径自带 /compatible-mode/v1 全路径（与 chat 的 chainQwenChatPathPrefix 同源）。
-const qwenEmbeddingsUpstreamPath = "/compatible-mode/v1/embeddings"
 
 // chainNormalizedGatewayRequestPath 把入站 path+query 归一为剥掉可选 /v1
 // 前缀的小写路径（根形态 /embeddings、/rerank 与 /v1 形态同权）。
@@ -61,25 +55,6 @@ func chainProtocolRequestMethodPathAllowed(req *gatewaypreauth.GatewayRequest) b
 	return true
 }
 
-// chainQwenEmbeddingsUpstreamURL 构造 qwen 向量上游 URL：base 为 origin 时
-// 直拼 /compatible-mode/v1/embeddings；存量/自定义 base 若已带
-// /compatible-mode/v1 或 /api/v1 服务根，先剥掉再拼，避免双根。
-func chainQwenEmbeddingsUpstreamURL(baseURL string) (string, error) {
-	parsed, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil {
-		return "", gatewaypreauth.NewGatewayRequestValidationError("qwen 账户 base_url 无效: " + baseURL)
-	}
-	basePath := strings.TrimRight(parsed.Path, "/")
-	for _, suffix := range []string{"/compatible-mode/v1", "/api/v1"} {
-		if strings.HasSuffix(basePath, suffix) {
-			basePath = strings.TrimSuffix(basePath, suffix)
-			break
-		}
-	}
-	parsed.Path = basePath + qwenEmbeddingsUpstreamPath
-	return parsed.String(), nil
-}
-
 // chainCanonicalProtocolPathWithQuery 把已通过协议门的向量/重排请求归一为
 // 小写规范路径并保留 query。协议门对路径大小写不敏感，但上游路径可能大小写
 // 敏感；不能把客户端的 /v1/Embeddings、/V1/Embeddings 原样带给上游。
@@ -89,18 +64,6 @@ func chainCanonicalProtocolPathWithQuery(req *gatewaypreauth.GatewayRequest, can
 	}
 	_, query := gatewayopenai.SplitPathAndQuery(req.PathAndQuery())
 	return canonicalPath + query
-}
-
-// chainEmbeddingsUpstreamURL 返回向量请求的上游 URL：qwen 走 DashScope
-// 兼容模式专用路径，其余厂商走 openai 直拼（base_url 版本根 + /embeddings）。
-func chainEmbeddingsUpstreamURL(account gatewaydispatch.AccountCandidate, req *gatewaypreauth.GatewayRequest) (string, error) {
-	if chainNormalizeProviderToken(account.VendorCode) == "qwen" {
-		return chainQwenEmbeddingsUpstreamURL(account.BaseURL)
-	}
-	return gatewayopenai.BuildUpstreamURL(
-		account.BaseURL,
-		chainCanonicalProtocolPathWithQuery(req, "/embeddings"),
-	)
 }
 
 // chainEmbeddingsRequestParts 构造向量上游报文：OpenAI 形态直接透传，

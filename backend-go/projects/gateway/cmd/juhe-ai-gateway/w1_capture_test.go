@@ -199,19 +199,19 @@ func TestW1V1LoopSpeedFirstRouteEligibleAccounts(t *testing.T) {
 	loop.c = &gatewayChain{engine: &gatewaydispatch.Engine{Latency: fake}}
 	// scope 为 nil：只跑排除过滤，不查降级。
 	remaining, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current,
-		map[string]struct{}{"c": {}}, nil, nil, nil)
+		map[string]struct{}{"c": {}}, nil, nil, nil, nil)
 	if err != nil || len(remaining) != 2 {
 		t.Fatalf("nil scope = %+v, %v", remaining, err)
 	}
 	// scope + decisions：降级账户剔除。
 	scope := &gatewaydispatch.LatencyScopeInput{SystemAccountID: "sys_1"}
-	eligible, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current, nil, scope, fake, nil)
+	eligible, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current, nil, scope, fake, nil, nil)
 	if err != nil || len(eligible) != 2 || eligible[0].ID != "a" || eligible[1].ID != "c" {
 		t.Fatalf("eligible = %+v, %v", eligible, err)
 	}
 	// 决策错误透传。
 	fake.err = context.DeadlineExceeded
-	if _, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current, nil, scope, fake, nil); err == nil {
+	if _, err := loop.speedFirstRouteEligibleDispatchAccounts(context.Background(), current, nil, scope, fake, nil, nil); err == nil {
 		t.Fatal("决策错误必须透传")
 	}
 }

@@ -3,9 +3,14 @@ package gatewayrouting
 import (
 	"context"
 	"encoding/base64"
-	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
+	"errors"
+	"log/slog"
+	"math/rand"
 	"sort"
 	"sync"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/rediscfg"
 )
 
 const (
@@ -258,7 +263,13 @@ func (s *APIKeyGroupRouteSelector) PeekAPIKeyGroupBindingsForDispatchAsync(ctx c
 		if s.RuntimeStateDriver == runtimeStateDriverRedis {
 			index, err := s.peekRedisRouteCounterIndex(ctx, redisRouteStateKeyNS(s.RedisNamespace, apiKey, RedisRouteStateRoundRobinMode), int64(len(bindings)))
 			if err != nil {
-				return nil, err
+				// 运行性失败降级（策略路由设计 §3）：peek 与 advance 同口径，
+				// 本次请求改用无状态选择；配置性错误保持原错误上抛。
+				if allowed, fallbackErr := s.counterFallbackAllowed(ctx, err); !allowed {
+					return nil, fallbackErr
+				}
+				s.recordRouteCounterFallback(RedisRouteStateRoundRobinMode, err)
+				return fallbackRotateBindings(bindings), nil
 			}
 			return rotateBindings(bindings, int(index)), nil
 		}
@@ -288,7 +299,13 @@ func (s *APIKeyGroupRouteSelector) peekWeightedBindingsWithRedisCounter(ctx cont
 	}
 	selectedWeightIndex, err := s.peekRedisRouteCounterIndex(ctx, redisRouteStateKeyNS(s.RedisNamespace, apiKey, RedisRouteStateWeightedMode), totalWeight)
 	if err != nil {
-		return nil, err
+		// 权重归一化错误已在上面的循环先返回，到这里只剩计数器错误：运行性
+		// 失败降级（策略路由设计 §3），配置性错误保持原错误上抛。
+		if allowed, fallbackErr := s.counterFallbackAllowed(ctx, err); !allowed {
+			return nil, fallbackErr
+		}
+		s.recordRouteCounterFallback(RedisRouteStateWeightedMode, err)
+		return fallbackOrderWeightedBindings(bindings, true)
 	}
 	selected := bindings[0]
 	var cursor int64
@@ -355,7 +372,13 @@ func (s *APIKeyGroupRouteSelector) OrderAPIKeyGroupBindingsForDispatchAsync(ctx 
 	if apiKey.RouteStrategyMode == RouteStrategyModeRoundRobin {
 		index, err := s.nextRedisRouteCounterIndex(ctx, redisRouteStateKeyNS(s.RedisNamespace, apiKey, RedisRouteStateRoundRobinMode), int64(len(bindings)))
 		if err != nil {
-			return nil, err
+			// 运行性失败降级（策略路由设计 §3）：本次请求改用无状态等概率
+			// 起点轮转；配置性错误保持原错误上抛（链面仍 500）。
+			if allowed, fallbackErr := s.counterFallbackAllowed(ctx, err); !allowed {
+				return nil, fallbackErr
+			}
+			s.recordRouteCounterFallback(RedisRouteStateRoundRobinMode, err)
+			return fallbackRotateBindings(bindings), nil
 		}
 		return rotateBindings(bindings, int(index)), nil
 	}
@@ -512,7 +535,14 @@ func (s *APIKeyGroupRouteSelector) orderWeightedBindingsWithRedisCounter(ctx con
 	}
 	selectedWeightIndex, err := s.nextRedisRouteCounterIndex(ctx, redisRouteStateKeyNS(s.RedisNamespace, apiKey, RedisRouteStateWeightedMode), totalWeight)
 	if err != nil {
-		return nil, err
+		// 权重归一化错误已在上面的循环先返回，到这里只剩计数器错误：运行性
+		// 失败降级（策略路由设计 §3），首位按权重比例随机，其余保持 advance
+		// 路径的 weight 降序 + priority；配置性错误保持原错误上抛。
+		if allowed, fallbackErr := s.counterFallbackAllowed(ctx, err); !allowed {
+			return nil, fallbackErr
+		}
+		s.recordRouteCounterFallback(RedisRouteStateWeightedMode, err)
+		return fallbackOrderWeightedBindings(bindings, false)
 	}
 	selected := bindings[0]
 	var cursor int64
@@ -586,17 +616,18 @@ func rotateBindings(bindings []GroupBindingRow, startIndex int) []GroupBindingRo
 }
 
 // nextRedisRouteCounterIndex mirrors nextRedisRouteCounterIndex: modulo <= 0
-// short-circuits, a missing state URL and a non-numeric result fail with the
-// original Chinese messages.
+// short-circuits, a missing state URL fails with the original Chinese message
+// and counter errors propagate unchanged. 配置性错误以 RouteStateConfigError
+// 暴露（策略路由设计 §3：不降级），调用方据此与运行性失败区分。
 func (s *APIKeyGroupRouteSelector) nextRedisRouteCounterIndex(ctx context.Context, key string, modulo int64) (int64, error) {
 	if modulo <= 0 {
 		return 0, nil
 	}
 	if s.RedisStateURL == "" {
-		return 0, &RouteStateURLError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
+		return 0, &RouteStateConfigError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
 	}
 	if s.Redis == nil {
-		return 0, &RouteStateURLError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
+		return 0, &RouteStateConfigError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
 	}
 	index, err := s.Redis.NextRouteCounterIndex(ctx, key, modulo)
 	if err != nil {
@@ -618,11 +649,11 @@ func (s *APIKeyGroupRouteSelector) peekRedisRouteCounterIndex(ctx context.Contex
 		return 0, nil
 	}
 	if s.Redis == nil {
-		return 0, &RouteStateURLError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
+		return 0, &RouteStateConfigError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
 	}
 	peeks, ok := s.Redis.(RedisRouteCounterPeeker)
 	if !ok {
-		return 0, &RouteStateURLError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
+		return 0, &RouteStateConfigError{Message: ErrHighPerformanceDynamicRouteRequiresStateURL}
 	}
 	index, err := peeks.PeekRouteCounterIndex(ctx, key, modulo)
 	if err != nil {
@@ -634,11 +665,133 @@ func (s *APIKeyGroupRouteSelector) peekRedisRouteCounterIndex(ctx context.Contex
 	return index, nil
 }
 
-// RouteStateURLError marks the two plain-Error failures of the Node Redis
-// route counter path (missing state URL, invalid counter result).
-type RouteStateURLError struct{ Message string }
+// RouteStateCounterInvalidResultError marks the runtime (non-configuration)
+// failure of the Redis route counter returning a non-numeric result; the
+// selector degrades such failures to stateless selection (策略路由设计 §3).
+// 历史命名 RouteStateURLError 已随配置性错误拆分为 RouteStateConfigError 而
+// 退役：本类型只表示"EVAL 返回了无法解释的值"。
+type RouteStateCounterInvalidResultError struct{ Message string }
 
-func (e *RouteStateURLError) Error() string { return e.Message }
+func (e *RouteStateCounterInvalidResultError) Error() string { return e.Message }
+
+// RouteStateConfigError marks the configuration-level failures of the Redis
+// route counter path（策略路由设计 §3：配置性错误不降级）——missing state
+// URL、缺失的计数器端口、缺失的只读 peek 端口和 Redis 客户端构造失败（URL
+// 非法等）。这类错误必须修配置，不允许被随机选择掩盖：原样上抛（链面仍
+// 500）。Message 保留原始文案；cause 经 Unwrap 暴露底层错误。
+type RouteStateConfigError struct {
+	Message string
+	cause   error
+}
+
+func (e *RouteStateConfigError) Error() string { return e.Message }
+
+func (e *RouteStateConfigError) Unwrap() error { return e.cause }
+
+// 测试缝（生产默认值；测试替换后 defer 复原，不与 t.Parallel 混用）：
+// routeCounterFallbackRandFloat64 固定降级选择的随机输入，
+// routeCounterFallbackMetric 记录指标接线调用。
+var (
+	routeCounterFallbackRandFloat64 = rand.Float64
+	routeCounterFallbackMetric      = gatewayusage.RecordGatewayRouteCounterFallbackMetric
+)
+
+// counterFallbackAllowed 在计数器错误上裁决是否允许本次请求降级为无状态
+// 选择（策略路由设计 §3）：配置性错误不降级（返回原错误）；父 ctx 已取消
+// 时返回 ctx.Err()（不做随机选择）；其余视为运行性失败，允许降级。
+func (s *APIKeyGroupRouteSelector) counterFallbackAllowed(ctx context.Context, err error) (bool, error) {
+	var configErr *RouteStateConfigError
+	if errors.As(err, &configErr) {
+		return false, err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return true, nil
+}
+
+// recordRouteCounterFallback 为一次降级留下可观测痕迹（每种降级各一次，
+// 不按绑定数累计）：结构化 warn 事件 + 有界 mode 标签指标。
+func (s *APIKeyGroupRouteSelector) recordRouteCounterFallback(mode string, err error) {
+	slog.Warn("redis dynamic route counter failed; degraded to stateless selection for this request",
+		"event", "redis_route_counter_fallback",
+		"mode", mode,
+		"error", err.Error())
+	routeCounterFallbackMetric(mode)
+}
+
+// fallbackRotateBindings 是 round_robin 的无状态降级选择：在活跃绑定上
+// 等概率选一个起点后 rotateBindings 生成顺序，不读写任何路由状态。
+func fallbackRotateBindings(bindings []GroupBindingRow) []GroupBindingRow {
+	if len(bindings) == 0 {
+		return bindings
+	}
+	start := int(routeCounterFallbackRandFloat64() * float64(len(bindings)))
+	if start < 0 {
+		start = 0
+	}
+	if start > len(bindings)-1 {
+		start = len(bindings) - 1
+	}
+	return rotateBindings(bindings, start)
+}
+
+// fallbackOrderWeightedBindings 是 weighted 的无状态降级选择：按归一化权重
+// 比例随机选一个绑定放首位；peek=true 时其余按 peek 路径的 priority 排序，
+// 其余情况按 advance 路径的 weight 降序 + priority 排序（与各自 Redis 路径
+// 的剩余序列规则一致）。权重归一化失败属配置错误，按原错误返回，不降级。
+func fallbackOrderWeightedBindings(bindings []GroupBindingRow, peek bool) ([]GroupBindingRow, error) {
+	weights := make([]int64, len(bindings))
+	var totalWeight int64
+	for i, binding := range bindings {
+		weight, err := NormalizeAPIKeyGroupBindingWeight(binding.Weight)
+		if err != nil {
+			return nil, err
+		}
+		weights[i] = weight
+		totalWeight += weight
+	}
+	selected := bindings[len(bindings)-1]
+	if totalWeight > 0 {
+		pick := routeCounterFallbackRandFloat64() * float64(totalWeight)
+		var cursor float64
+		for i := range bindings {
+			cursor += float64(weights[i])
+			if pick < cursor {
+				selected = bindings[i]
+				break
+			}
+		}
+	}
+	ordered := make([]GroupBindingRow, 0, len(bindings))
+	for _, binding := range bindings {
+		if binding.ID == selected.ID {
+			continue
+		}
+		ordered = append(ordered, binding)
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if peek {
+			return compareBindingOrderByPriority(ordered[i], ordered[j]) < 0
+		}
+		leftWeight, err := NormalizeAPIKeyGroupBindingWeight(ordered[i].Weight)
+		if err != nil {
+			return false
+		}
+		rightWeight, err := NormalizeAPIKeyGroupBindingWeight(ordered[j].Weight)
+		if err != nil {
+			return false
+		}
+		if leftWeight != rightWeight {
+			return leftWeight > rightWeight
+		}
+		return compareBindingOrderByPriority(ordered[i], ordered[j]) < 0
+	})
+	result := make([]GroupBindingRow, 0, len(bindings))
+	result = append(result, selected)
+	result = append(result, ordered...)
+	return result, nil
+}
 
 // redisRouteStateKey mirrors redisRouteStateKey:
 // juhe-ai:route-state:api-key-group:<mode>:<base64url(stateKey)>.

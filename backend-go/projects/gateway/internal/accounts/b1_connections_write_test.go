@@ -376,18 +376,31 @@ func TestB1ValidateConnectionBaseURLTable(t *testing.T) {
 	if err := validateConnectionBaseURL(geminiTemplates, "https://generativelanguage.googleapis.com/v1beta"); err != nil {
 		t.Fatalf("gemini 版本根 /v1beta 应放行：%v", err)
 	}
-	// R6：qwen preset 模板保持全路径（/compatible-mode/v1/chat/completions），
-	// base 填 /compatible-mode/v1 因是其按段前缀被拒——qwen base_url 语义是
-	// origin，应回填 origin。
+	// 2026-12-06 用户裁决废除 R6 origin 特例：qwen 模板统一去服务根前缀，
+	// base_url 收敛版本根语义——对话/向量档 compatible-mode 版本根放行，
+	// 重排/视频/音频档 api/v1 版本根放行；origin 裸根（空路径）随空路径
+	// 放行规则仍可通过；模板操作路径及其按段前缀（/compatible-mode/v1/chat、
+	// /compatible-mode/v1/chat/completions）仍拒绝。
 	qwenTemplates, ok := connectionURLContract("qwen", "qwen_dashscope", "chat")
 	if !ok {
 		t.Fatal("qwen registry URL 契约缺失")
 	}
-	if err := validateConnectionBaseURL(qwenTemplates, "https://dashscope.aliyuncs.com/compatible-mode/v1"); err == nil {
-		t.Fatal("qwen /compatible-mode/v1 是全路径模板的按段前缀，应拒绝")
+	if err := validateConnectionBaseURL(qwenTemplates, "https://dashscope.aliyuncs.com/compatible-mode/v1"); err != nil {
+		t.Fatalf("qwen compatible-mode 版本根应放行：%v", err)
 	}
 	if err := validateConnectionBaseURL(qwenTemplates, "https://dashscope.aliyuncs.com"); err != nil {
-		t.Fatalf("qwen origin 应放行：%v", err)
+		t.Fatalf("qwen origin 裸根（空路径）应放行：%v", err)
+	}
+	for _, raw := range []string{
+		"https://dashscope.aliyuncs.com/compatible-mode/v1/chat",
+		"https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+	} {
+		if err := validateConnectionBaseURL(qwenTemplates, raw); err == nil {
+			t.Fatalf("qwen 操作路径 %q 应拒绝", raw)
+		}
+	}
+	if err := validateConnectionBaseURL(qwenTemplates, "https://dashscope.aliyuncs.com/api/v1"); err != nil {
+		t.Fatalf("qwen api/v1 服务根版本根应放行：%v", err)
 	}
 	// R8/R9 回归钉点：registry 默认 base_url（版本根）必须能过连接域校验。
 	defaults := []struct {

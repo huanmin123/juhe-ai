@@ -336,7 +336,10 @@ func TestW13g3AccountLockObservationWiredFromState(t *testing.T) {
 		stateErr error
 	}{
 		{"state view wires observation", nil},
-		{"state error surfaces", errW13g3},
+		// BUG-0379：派发前锁行观察读取失败对齐 M4 口径——按未观察到锁行继续
+		// 派发（fail-open），不再把单次读失败升级为整请求失败；原始错误由
+		// 引擎写入审计 account_lock_state_read_failed metadata 并记 warn。
+		{"state error fails open", errW13g3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newW13g3Harness(t)
@@ -349,8 +352,8 @@ func TestW13g3AccountLockObservationWiredFromState(t *testing.T) {
 			args.RequestCoordination.AccountLockRetryLease = &AccountLockRetryLease{AccountID: "a-1", LeaseID: "lease-w13g3-obs"}
 			_, err := h.engine.FetchFirstAvailableUpstream(context.Background(), args)
 			if tc.stateErr != nil {
-				if !errors.Is(err, errW13g3) {
-					t.Fatalf("expected lock state error, got %v", err)
+				if errors.Is(err, errW13g3) {
+					t.Fatalf("lock state read failure must fail open, got %v", err)
 				}
 				return
 			}

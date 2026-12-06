@@ -3,7 +3,9 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
+	"log/slog"
 
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayaccounteffects"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaycircuit"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayclientip"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayupstream"
@@ -56,7 +58,7 @@ func newConfirmGroupAffinityFunc(port GroupAffinityPort, ctx context.Context, gr
 // 同层且端口实现 RebindAsync 时 CAS 重绑到成功账户（跨层/非容量变化只记指标，
 // 不改绑）。端口未实现可选 RebindAsync 面（测试 fake/降级）时仅保留跨账户计数
 // 句柄；无会话键/owner/成功账户时返回 nil，链面 nil 检查自然跳过。
-func newConfirmSessionAffinityRebindFunc(port SessionAffinityPort, ctx context.Context, sessionAffinityKey, expectedOwner, newOwner string, expectedOwnerUnavailable, expectedOwnerSoftBusy, slotFallback, sameLayer bool, scope AffinityScope, auditCapture AuditCapture) func() {
+func newConfirmSessionAffinityRebindFunc(port SessionAffinityPort, ctx context.Context, sessionAffinityKey, expectedOwner, newOwner string, expectedOwnerEstablished, expectedOwnerUnavailable, expectedOwnerSoftBusy, slotFallback, sameLayer bool, scope AffinityScope, auditCapture AuditCapture) func() {
 	if port == nil || sessionAffinityKey == "" || expectedOwner == "" || newOwner == "" {
 		return nil
 	}
@@ -72,6 +74,11 @@ func newConfirmSessionAffinityRebindFunc(port SessionAffinityPort, ctx context.C
 			reason = "soft_threshold"
 		}
 		return func() {
+			// T308：既有会话的相邻请求未命中（成功账户 != claim owner）。
+			// 新会话（established=false）首次请求不采样。
+			if expectedOwnerEstablished {
+				gatewayusage.RecordGatewaySessionAffinityAccountMissMetric()
+			}
 			gatewayusage.RecordGatewaySessionAffinityCrossAccountSwitchMetric()
 			if !eligible {
 				return
@@ -91,24 +98,32 @@ func newConfirmSessionAffinityRebindFunc(port SessionAffinityPort, ctx context.C
 			})
 		}
 	}
-	if !canRebind {
-		return nil
-	}
-	return func() {
-		applied := rebind.RebindAsync(writeCtx, sessionAffinityKey, expectedOwner, newOwner, scope)
-		gatewayusage.RecordGatewaySessionAffinityRebindMetric("success", applied)
-		if auditCapture.Nil() {
-			return
+	if expectedOwner == newOwner {
+		return func() {
+			// T308：既有会话的相邻请求命中（成功账户 == claim owner）。新会话
+			// 首次请求只是 claim 占位，不采样。
+			if expectedOwnerEstablished {
+				gatewayusage.RecordGatewaySessionAffinityAccountHitMetric()
+			}
+			if !canRebind {
+				return
+			}
+			applied := rebind.RebindAsync(writeCtx, sessionAffinityKey, expectedOwner, newOwner, scope)
+			gatewayusage.RecordGatewaySessionAffinityRebindMetric("success", applied)
+			if auditCapture.Nil() {
+				return
+			}
+			auditCapture.AddGatewayMetadata("session_affinity_rebind", map[string]any{
+				"fromAccountId": expectedOwner,
+				"toAccountId":   newOwner,
+				"reason":        "success",
+				"sameLayer":     sameLayer,
+				"slotFallback":  false,
+				"applied":       applied,
+			})
 		}
-		auditCapture.AddGatewayMetadata("session_affinity_rebind", map[string]any{
-			"fromAccountId": expectedOwner,
-			"toAccountId":   newOwner,
-			"reason":        "success",
-			"sameLayer":     sameLayer,
-			"slotFallback":  false,
-			"applied":       applied,
-		})
 	}
+	return nil
 }
 
 // newConfirmSessionAffinitySlotFunc 构造最终成功后的名额结算闭包：把成功
@@ -195,6 +210,49 @@ func rememberUpstreamAttemptFailure(args *FetchFirstAvailableUpstreamArgs, accou
 		}
 	}
 	args.RememberUpstreamAttemptFailure(account.ID, failure)
+}
+
+// proxyFailureDispatchReason 是代理记忆在 proxy:skipped 尝试里展示的原因，
+// 按两轴分类保留可诊断性（连接 / 握手 / 隧道）。
+func proxyFailureDispatchReason(kind ProxyFailureKind) string {
+	switch kind {
+	case ProxyFailureConnect:
+		return "代理连接失败"
+	case ProxyFailureHandshake:
+		return "代理 TLS/握手失败"
+	case ProxyFailureTunnel:
+		return "代理隧道拒绝"
+	default:
+		return "代理链路失败"
+	}
+}
+
+// settleHandedOffKeyModelAttempt 结算「已交接给出站执行/响应处理链」的 Key
+// 模型前台许可（BUG-0379 交接后出口收口）。许可交接（dispatchsingle.go
+// pendingKeyModelAttempt = nil）之后，handleUpstreamAttemptResponse /
+// handleUpstreamAttemptError 里既不随结果转出、也不落既有显式结算点的出口，
+// 必须就地结算，否则前台许可与续租悬挂至 lease 过期。settle-once 幂等（首个
+// 终态拥有租约，与既有结算点重复调用退化为回读）；outcome 沿用同处理链最近
+// 兄弟分支（拿到响应 / 生命周期中止 → unknown，已证实上游启动未完成 →
+// upstream_not_complete）；ctx 用 WithoutCancel（结算 IO 不随请求取消失效），
+// 结算失败只记 warn，不改变请求结果与错误分类。
+func settleHandedOffKeyModelAttempt(ctx context.Context, attempt *gatewayaccounteffects.GatewayKeyModelAttempt, upstreamNotComplete bool, exit string) {
+	if attempt == nil {
+		return
+	}
+	settleCtx := context.WithoutCancel(ctx)
+	var err error
+	if upstreamNotComplete {
+		err = attempt.ReportUpstreamNotComplete(settleCtx)
+	} else {
+		err = attempt.ReportUnknown(settleCtx)
+	}
+	if err != nil {
+		slog.Warn("交接后出口的 Key 模型前台许可结算失败",
+			"event", "gateway_dispatch_post_handoff_key_model_permit_settle_failed",
+			"exit", exit,
+			"error", err.Error())
+	}
 }
 
 // handleUpstreamAttemptResponse mirrors the `if (response.ok) {...}` block
@@ -306,7 +364,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 			// 账户亲和同层 latch（同层单向粘性设计 §5.5）：同 owner 刷新 lease；
 			// owner 变化且本请求容量拒绝 + 同层时 CAS 重绑到成功账户。链面仅在
 			// 最终协议成功结算消费一次（组 → 账户 → Key 顺序中的“账户”层）。
-			ConfirmSessionAffinityRebind:         newConfirmSessionAffinityRebindFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, affinityOwnerCapacityRejected, in.args.SessionAffinityOwnerSoftBusy, in.args.SessionAffinitySlotFallback, affinitySameLayer, affinityScope, in.args.AuditCapture),
+			ConfirmSessionAffinityRebind:         newConfirmSessionAffinityRebindFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, in.args.SessionAffinityOwnerEstablished, affinityOwnerCapacityRejected, in.args.SessionAffinityOwnerSoftBusy, in.args.SessionAffinitySlotFallback, affinitySameLayer, affinityScope, in.args.AuditCapture),
 			ConfirmSessionAffinitySlot:           newConfirmSessionAffinitySlotFunc(e.Affinity, settleCtx, in.args.SessionAffinityKey, affinityOwnerID, c.account.ID, accountHardConcurrencyLimit(c.account), c.account.RPMLimit, in.args.SessionAffinitySlotFallback, in.args.AuditCapture),
 			SessionAffinityOwnerAccountID:        affinityOwnerID,
 			SessionAffinityOwnerCapacityRejected: affinityOwnerCapacityRejected,
@@ -369,7 +427,7 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		ClientIPAccountAvoidance:             in.args.ClientIPAccountAvoidanceTracker,
 		AccountStateMutationEnabled:          in.args.AccountStateMutationEnabled,
 		AutomaticAccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
-		DeferAutomaticSameAccountKeyRotation: !*c.firstByteDeadlineTriggeredRef &&
+		DeferAutomaticSameAccountKeyRotation: !c.firstByteDeadlineTriggeredRef.Load() &&
 			halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
 			isTransientSameAccountHttpStatus(response.Status()),
 	})
@@ -377,6 +435,10 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		auditCapture.CompleteAttempt(c.auditAttemptID, CompleteAttemptInput{
 			Success: false, ErrorPhase: "upstream_request", ErrorMessage: handleErr.Error(),
 		})
+		// BUG-0379 收口：失败响应处理内部错误的出口把错误直接上抛出引擎，许可
+		// 引用已在交接时清空（引擎兜底只覆盖电路句柄）。响应已收到、协议结局
+		// 无法判定，与下方拿到响应的失败分支（ReportUnknown）同语义就地结算。
+		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, false, "failed_response_handle_error")
 		return responseKindContinue, responseStopNone, handleErr
 	}
 	// B1 记账（调度慢失败直切与墙钟收尾修复设计 §3）：上游归因响应失败在
@@ -523,24 +585,25 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 	}
 	in.failedAccountIDs[c.account.ID] = struct{}{}
 	delete(in.recoverableFailedAccountIDs, c.account.ID)
-	delete(in.cycleRecoverableAccountIDs, c.account.ID)
 
 	// API-key rotation decision (Node
 	// shouldTryAnotherAccountApiKeyForRequest / shouldRetryAnotherAccountApiKey).
+	// 请求级真实出站安全上限不参与此处判定（C308-1）：上限由发送点的
+	// check-and-increment 唯一裁决，Key 轮换只由 Key 池剩余与去重决定。
 	tryNextKey := false
 	if failedResponseResult.TryNextApiKeyForRequest {
-		tryNextKey = e.shouldTryAnotherAccountApiKeyForRequest(c.account, *c.loop.accountApiKeyAttemptCount, *in.requestApiKeyAttemptCount)
+		tryNextKey = e.shouldTryAnotherAccountApiKeyForRequest(c.account, *c.loop.accountApiKeyAttemptCount)
 	} else {
-		tryNextKey = e.shouldRetryAnotherAccountApiKey(c.account, failedResponseResult.KeyScopedFailure, *c.loop.accountApiKeyAttemptCount, *in.requestApiKeyAttemptCount, auditCapture)
+		tryNextKey = e.shouldRetryAnotherAccountApiKey(c.account, failedResponseResult.KeyScopedFailure, *c.loop.accountApiKeyAttemptCount, auditCapture)
 	}
-	if !*c.firstByteDeadlineTriggeredRef && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) && tryNextKey {
+	if !c.firstByteDeadlineTriggeredRef.Load() && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) && tryNextKey {
 		if failedResponseResult.PendingApiKeyFailure != nil {
 			*c.loop.pendingApiKeyFailuresRef = append(*c.loop.pendingApiKeyFailuresRef, *failedResponseResult.PendingApiKeyFailure)
 		}
 		*c.loop.retryAccountApiKeyRef = true
 		return responseKindContinue, responseStopRetryKey, nil
 	}
-	if in.requestLane == "text" && !*c.firstByteDeadlineTriggeredRef &&
+	if in.requestLane == "text" && !c.firstByteDeadlineTriggeredRef.Load() &&
 		halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
 		failedResponseResult.Action == FailedResponseActionSkipAccount &&
 		failedResponseResult.FailureKind != FailureKindExplicitPolicy &&
@@ -558,6 +621,9 @@ func (e *Engine) handleUpstreamAttemptResponse(ctx context.Context, c upstreamAt
 		} else {
 			sameAccountRetryID, retryErr := in.reserveSameAccountRetry(c.dispatchAttemptIdentity, "upstream_http_response", c.account.ID)
 			if retryErr != nil {
+				// 与传输失败侧同型：预约失败（含请求级预算截断）出口早于
+				// post-verdict 结算，Key 模型前台许可按 unknown 结算，避免悬挂。
+				settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, false, "same_account_retry_reserve_error")
 				return responseKindContinue, responseStopNone, retryErr
 			}
 			if sameAccountRetryID != "" {
@@ -609,6 +675,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 
 	var wallErr *GatewayRequestWallBudgetExhaustedError
 	if errorsAs(err, &wallErr) {
+		// BUG-0379 收口：墙钟预算耗尽 rethrow 出口把错误直接上抛出引擎，本函数
+		// 生命周期中止家族（取消/首字截止）对已交接许可按 unknown 结算，同语义
+		// 就地结算后再 rethrow。
+		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, false, "wall_budget_exhausted_rethrow")
 		return errorKindRethrow, errorStop{kind: errorStopNone, rethrown: err}, nil
 	}
 	configuredFirstByteDeadline := IsGatewayFirstByteTimeoutError(err) &&
@@ -632,7 +702,15 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	// would otherwise record every account as a proven upstream transport
 	// failure.
 	dialPhaseTransportFailure := IsDialPhaseStartedTransportError(err)
-	if signal.Err() != nil || *c.firstByteDeadlineTriggeredRef || localRequestFailure || !provenStartedTransportFailure {
+	// T320：代理链路建立阶段失败（到代理主机的连接、代理 TLS/SOCKS5 握手、
+	// CONNECT 隧道拒绝）是请求内已独立确认的代理链路事实（区别于普通上游
+	// transport failure，后者不得扩大为代理级排除，见 AI 账户错误语义与
+	// 状态变更边界 §4）。归因与可恢复性分两轴：三类都写代理记忆并跳过账户；
+	// 只有连接级导出为可恢复失败，握手/隧道拒绝是请求内终态。
+	proxyFailure := ProxyFailureOf(err)
+	proxyAttributed := proxyFailure.Attributed()
+	proxyRecoverable := proxyFailure.Recoverable()
+	if signal.Err() != nil || c.firstByteDeadlineTriggeredRef.Load() || localRequestFailure || !provenStartedTransportFailure {
 		if c.keyModelAttempt != nil {
 			_ = c.keyModelAttempt.ReportUnknown(ctx)
 		}
@@ -641,18 +719,22 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	{
 		failoverAllowed := e.FailureDispatcher.IsOpaqueUpstreamFailoverAllowed(in.args.Req) ||
 			(in.requestLane == "text" && in.accountCircuitAttempt != nil && in.accountCircuitAttempt.IsConfirmation())
-		retryAnotherAccountApiKey = failoverAllowed && !localRequestFailure &&
+		// 代理链路失败不是 Key 级故障：轮换同账户其他 Key 只会反向代理链路
+		// 重试并继续烧请求预算。此类失败直接走下方 skip-account 臂。
+		retryAnotherAccountApiKey = failoverAllowed && !localRequestFailure && !proxyAttributed &&
 			provenStartedTransportFailure && !neutralFirstByteDeadline &&
-			signal.Err() == nil && !*c.firstByteDeadlineTriggeredRef &&
+			signal.Err() == nil && !c.firstByteDeadlineTriggeredRef.Load() &&
 			halfOpenLeaseUnclaimed(c.loop.halfOpenLease) &&
-			e.shouldTryAnotherAccountApiKeyForRequest(c.account, *c.loop.accountApiKeyAttemptCount, *in.requestApiKeyAttemptCount)
+			e.shouldTryAnotherAccountApiKeyForRequest(c.account, *c.loop.accountApiKeyAttemptCount)
 	}
 	deferredConfirmationFailure := false
 	if retryAnotherAccountApiKey && in.accountCircuitAttempt != nil {
 		deferredConfirmationFailure = in.accountCircuitAttempt.DeferConfirmationTransportFailureForKeyRotation()
 	}
+	// 代理链路失败不是账户/模型的 transport 证据：不能进入热质量终态，
+	// 否则一次代理认证/证书问题会拉低所有同代理账户的热质量。
 	confirmedTransportQuality := in.accountCircuitAttempt != nil && in.accountCircuitAttempt.IsConfirmation() &&
-		!localRequestFailure && provenStartedTransportFailure && !neutralFirstByteDeadline && !deferredConfirmationFailure
+		!localRequestFailure && !proxyAttributed && provenStartedTransportFailure && !neutralFirstByteDeadline && !deferredConfirmationFailure
 	{
 		terminal := HotQualityTerminal{OutcomeClass: HotQualityOutcomeUnknown, FailureScope: "none", Source: "request_lifecycle"}
 		if confirmedTransportQuality {
@@ -736,10 +818,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			Settings:                    in.settings,
 			SessionAffinityKey:          in.args.SessionAffinityKey,
 			LastAttempt:                 *in.lastAttempt,
-			FailedProxyDispatchKeys:     in.failedProxyDispatchKeys,
 			Error:                       err,
 			ClientIPAccountAvoidance:    in.args.ClientIPAccountAvoidanceTracker,
 			AccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
+			ProxyFailure:                proxyFailure,
 		}); handleErr != nil {
 			return errorKindHandled, errorStop{}, handleErr
 		}
@@ -779,15 +861,21 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 		Settings:                    in.settings,
 		SessionAffinityKey:          in.args.SessionAffinityKey,
 		LastAttempt:                 *in.lastAttempt,
-		FailedProxyDispatchKeys:     in.failedProxyDispatchKeys,
 		Error:                       err,
 		ClientIPAccountAvoidance:    in.args.ClientIPAccountAvoidanceTracker,
 		AccountStateMutationEnabled: in.automaticAccountStateMutationAllowed,
+		ProxyFailure:                proxyFailure,
 	})
 	if handleErr != nil {
+		// BUG-0379 收口：失败派发器内部错误出口不落下方 UpstreamNotComplete
+		// 前置结算点。本分支已证实上游请求已启动未完成（provenStartedTransportFailure
+		// 门），与下方跳过/换 Key 臂同语义就地结算，避免许可与续租悬挂。
+		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, true, "upstream_request_handle_error")
 		return errorKindHandled, errorStop{}, handleErr
 	}
-	if in.accountLockTrafficEnabled {
+	// 代理链路失败不是账户慢失败证据：不推进账户锁失败计数，避免一个坏
+	// 代理把同代理账户逐个锁死。
+	if in.accountLockTrafficEnabled && !proxyAttributed {
 		_ = e.Locks.RecordFailureAsync(ctx, c.account.ID, "upstream_transport_failure", *in.activeAccountLockObservation)
 		_ = e.Locks.SettleDeadlineAsync(ctx, c.account.ID, gatewayupstream.NowMs(), *in.activeAccountLockObservation)
 	}
@@ -796,8 +884,13 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	}
 	// B1 记账（调度慢失败直切与墙钟收尾修复设计 §3）：上游归因传输失败在
 	// 结算点记入来源避让 PendingFailures；downstream_closed 分支（上方中止臂）
-	// 无上游失败不记。
-	rememberUpstreamAttemptFailure(in.args, c.account, c.upstreamURL, "upstream_request", *in.lastAttempt, err.Error())
+	// 无上游失败不记。代理链路失败（连接 / TLS 握手 / CONNECT 隧道拒绝）归因
+	// 代理链路而非 IP-账号传输关系（IP级账号回避与自动切号设计「不记录回避的
+	// 场景」），不得写入来源避让待提交列表；普通上游 started transport failure
+	// 仍按 B1 记账。
+	if !proxyAttributed {
+		rememberUpstreamAttemptFailure(in.args, c.account, c.upstreamURL, "upstream_request", *in.lastAttempt, err.Error())
+	}
 	if requestErrorResult.Action == FailedResponseActionSkipAccount && !retryAnotherAccountApiKey {
 		if *in.lastAttempt != nil {
 			failure := circuitTransportFailure(err, (*in.lastAttempt).Message)
@@ -811,8 +904,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			failure := circuitTransportFailure(err, lastMessageOf(*in.lastAttempt))
 			_, _ = in.accountCircuitAttempt.ReportTransportFailure(ctx, gatewaycircuit.TransportFailure{Kind: failure.kind, Reason: failure.reason})
 		}
-		if in.requestLane == "text" && provenStartedTransportFailure && !neutralFirstByteDeadline &&
-			!*c.firstByteDeadlineTriggeredRef && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) {
+		// 代理链路失败不得进入同账户同 Key 重试：代理链路未变化，重试只会
+		// 重复打同一个坏代理并延迟代理记忆。直接落到下方代理导出/跳过臂。
+		if !proxyAttributed && in.requestLane == "text" && provenStartedTransportFailure && !neutralFirstByteDeadline &&
+			!c.firstByteDeadlineTriggeredRef.Load() && halfOpenLeaseUnclaimed(c.loop.halfOpenLease) {
 			// 慢失败直切（调度慢失败直切与墙钟收尾修复设计 §2）：与响应失败
 			// 预留点同门槛，慢传输失败直接轮换下一候选。
 			if elapsedMs := gatewayupstream.NowMs() - c.attemptStartedAt; elapsedMs >= in.settings.SameAccountRetryFastFailMaxMs {
@@ -825,6 +920,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			} else {
 				sameAccountRetryID, retryErr := in.reserveSameAccountRetry(c.dispatchAttemptIdentity, "upstream_transport_failure", c.account.ID)
 				if retryErr != nil {
+					// BUG-0379 收口：同账户重试预约失败出口早于下方
+					// UpstreamNotComplete 前置结算点；与紧邻的 RetrySameAccount
+					// 臂（同一次预约的姊妹出口）同按 unknown 结算。
+					settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, false, "same_account_retry_reserve_error")
 					return errorKindHandled, errorStop{}, retryErr
 				}
 				if sameAccountRetryID != "" {
@@ -835,6 +934,18 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 					return errorKindHandled, errorStop{kind: errorStopRetrySameAccount}, nil
 				}
 			}
+		}
+		if proxyAttributed {
+			// T320：三类代理链路失败都登记请求级代理记忆，让本轮后续绑定
+			// 同一代理的账户跳过重复尝试；只有连接级按可恢复失败导出（代理
+			// 链路可能在请求墙钟内恢复，池账户可在重入时重新分配成员）。
+			// 握手/认证/隧道拒绝是请求内终态，不导出可恢复等待。
+			proxyCause := accountFailureProxyTerminal
+			if proxyRecoverable {
+				proxyCause = accountFailureProxyConnect
+			}
+			registerRecoverableAccountFailure(in.recoverableFailedAccountIDs, c.account.ID, proxyCause)
+			rememberFailedProxyForDispatch(in.failedProxyDispatchKeys, c.account, proxyFailureDispatchReason(proxyFailure))
 		}
 		in.failedAccountIDs[c.account.ID] = struct{}{}
 		// B1（复审）：Key-model attempt 必须在本跳过/锁死终态统一结算一次。
@@ -879,7 +990,6 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			c.account.SelectedAPIKeyFingerprint != nil &&
 			!c.account.APIKeyRuntimeStateDisabled &&
 			len(c.account.APIKeys) > *c.loop.accountApiKeyAttemptCount &&
-			*in.requestApiKeyAttemptCount < e.Config.AccountApiKeyRequestAttemptSafetyLimit &&
 			e.APIKeyEffects != nil {
 			observationEpoch := e.APIKeyEffects.CaptureFailureObservation(c.account)
 			*c.loop.pendingApiKeyFailuresRef = append(*c.loop.pendingApiKeyFailuresRef, PendingAccountApiKeyFailure{
@@ -892,6 +1002,10 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 		*c.loop.retryAccountApiKeyRef = true
 		return errorKindHandled, errorStop{kind: errorStopRetryKey}, nil
 	}
+	// BUG-0379 收口：错误臂尾部出口（派发器返回非 skip_account 的未知动作，
+	// 当前生产派发器不可达的防御性出口）不留许可悬挂——已证实上游启动未完成，
+	// 与跳过臂同语义就地结算；settle-once 幂等，观察臂已结算时退化为回读。
+	settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, true, "transport_failure_tail")
 	return errorKindHandled, errorStop{kind: errorStopSkipAccount}, nil
 }
 

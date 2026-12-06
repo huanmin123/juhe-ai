@@ -164,7 +164,8 @@ var acceptedEndpoints = map[endpoint]bool{
 	{http.MethodPost, "/v1/embeddings"}:       true,
 	{http.MethodPost, "/v1/rerank"}:           true,
 	{http.MethodGet, "/v1/models"}:            true,
-	// qwen 兼容模式/原生服务全路径（base_url 为 origin 的厂商特例）。
+	// qwen 兼容模式/原生服务全路径：账户 base_url 承载对应服务根版本根
+	//（2026-12-06 反转），直拼后命中本注册。
 	{http.MethodPost, "/compatible-mode/v1/embeddings"}:                  true,
 	{http.MethodPost, "/api/v1/services/rerank/text-rerank/text-rerank"}: true,
 }

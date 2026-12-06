@@ -154,6 +154,13 @@ type runtimeConfig struct {
 	// ConcurrencyGlobalMax, integerConfig bounded 1..50000): the dispatch
 	// candidate window final limit; scan limit = limit * 2.
 	DispatchAccountCandidateLimit int
+	// RequestRealAttemptLimit 是整个请求的真实上游 attempt 安全上限（C308-1，
+	// JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT，默认 64、范围 1..50000、
+	// 非法/越界启动失败）：计数由请求级 attempt tracker 跨账户、跨分组、跨
+	// 引擎轮次共享，只在真实发送前递增；达到上限返回 503
+	// gateway_request_attempt_limit_exhausted，不写共享运行态、不再切后备
+	// 分组（契约见 docs/functions/账户内APIKey故障隔离设计.md）。
+	RequestRealAttemptLimit int
 	// FrontendDistPath is the frontend dist directory backing the
 	// /__aisys__/help static surface (Node derives it from backendRoot).
 	FrontendDistPath string
@@ -527,6 +534,21 @@ func loadRuntimeConfig(getenv func(string) string) (runtimeConfig, error) {
 			return runtimeConfig{}, fmt.Errorf("JUHE_AI_GATEWAY_DISPATCH_ACCOUNT_CANDIDATE_LIMIT 必须在 1-50000 范围内: %d", parsed)
 		}
 		cfg.DispatchAccountCandidateLimit = parsed
+	}
+	// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」，
+	// 2026-12-06）：整个请求允许发出的真实上游 attempt 上限。缺省 64（行为
+	// 默认生效，不是功能开关），合法 1..50000 整数，非整数/越界启动报错
+	//（文案风格与 JUHE_AI_GATEWAY_DISPATCH_ACCOUNT_CANDIDATE_LIMIT 一致）。
+	cfg.RequestRealAttemptLimit = 64
+	if raw := strings.TrimSpace(getenv("JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil {
+			return runtimeConfig{}, fmt.Errorf("JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT 必须配置为整数: %q", raw)
+		}
+		if parsed < 1 || parsed > 50000 {
+			return runtimeConfig{}, fmt.Errorf("JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT 必须在 1-50000 范围内: %d", parsed)
+		}
+		cfg.RequestRealAttemptLimit = parsed
 	}
 	cfg.FrontendDistPath = strings.TrimSpace(getenv("JUHE_AI_FRONTEND_DIST_PATH"))
 

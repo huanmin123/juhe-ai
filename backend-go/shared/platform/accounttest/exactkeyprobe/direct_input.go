@@ -499,32 +499,19 @@ func probeProfileProvider(profile, provider string) string {
 	return provider
 }
 
-// directQwenChatPathPrefix 是 qwen 对话探针的厂商服务根前缀。qwen 的
-// base_url 语义是 origin，chat 服务路径 /compatible-mode/v1 恒由该前缀
-// 承载；与 gateway 现行出站归一（chainQwenChatUpstreamURL，R6 + T220）保持
-// 同构——base 路径尾部已带该前缀时先剥一次再追加，不在探针侧做双根分叉。
-const directQwenChatPathPrefix = "/compatible-mode/v1"
-
 // directBaseURL 解析探针上游地址。供应商解耦后单一事实源是健康检查连接行的
 // base_url（account_connections.base_url NOT NULL，设计 §2.1：凭据 JSON 不得
 // 再保存 base_url，profile 级默认上游表随 provider_protocol_profiles 一并退
 // 役）；gpt OAuth 的 Codex 固定上游由请求构造层信封（upstreamenvelope A 形态
-// fixedBaseURL）在出站时强制，与本字段解耦。volcengine 直接使用连接 base
-// （默认含 /api/v3 版本根）；qwen 按 gateway 同源规则追加对话服务根前缀。
+// fixedBaseURL）在出站时强制，与本字段解耦。各厂商直接使用规范化连接 base
+// ——volcengine 默认含 /api/v3 版本根，qwen 对话档服务根 /compatible-mode/v1
+// 由连接 base_url 版本根承载，与 gateway 出站直拼同源，无厂商追加/剥根分支。
 func directBaseURL(account DirectAccount) (string, error) {
 	configured := strings.TrimSpace(account.ConnectionBaseURL)
 	if configured == "" {
 		return "", fmt.Errorf("PG direct input 的健康检查连接缺少 base_url")
 	}
-	base := strings.TrimRight(configured, "/")
-	if strings.TrimSpace(account.Provider) == "qwen" {
-		// 与 gateway chat 链同构（T220）：base 尾部已带服务根先剥一次再恒拼。
-		if strings.HasSuffix(base, directQwenChatPathPrefix) {
-			base = strings.TrimSuffix(base, directQwenChatPathPrefix)
-		}
-		base += directQwenChatPathPrefix
-	}
-	return base, nil
+	return strings.TrimRight(configured, "/"), nil
 }
 
 func decryptJSONObject(secret, encrypted, label string) (map[string]json.RawMessage, error) {

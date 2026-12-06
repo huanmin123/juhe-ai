@@ -375,6 +375,10 @@ end
 return {1, total + 1, lane_current + 1, rpm_count, rpm_reset_at_ms}
 `
 
+// release 脚本 KEYS：[1]=总槽集合、[2]=lane 槽集合、[3]/[4]=投影 generation/
+// dirty（未启用时以总槽集合占位）、[5]=RPM HASH（T303② 退还路径写入）。
+// ARGV：[1]=member、[2]=投影开关、[3]=account_id、[4]=now_ms（客户端时钟域，
+// 与 acquire 同源）、[5]=refund_reset_at_ms（0 = 不退还，普通 Release 语义）。
 const redisAccountConcurrencyReleaseScript = `
 local slots_key = KEYS[1]
 local lane_key = KEYS[2]
@@ -382,9 +386,24 @@ local member = ARGV[1]
 local projection = ARGV[2]
 local account_id = ARGV[3]
 local now_ms = tonumber(ARGV[4])
--- ZREM 幂等：重复释放、release RPC 超时后重试都不会造成负计数。
-redis.call('ZREM', slots_key, member)
+local refund_reset_at_ms = tonumber(ARGV[5])
+-- ZREM 幂等：重复释放、release RPC 超时后重试都不会造成负计数；removed=0
+-- （槽已被移除，如超时后重试）时不重复退还。
+local removed = redis.call('ZREM', slots_key, member)
 redis.call('ZREM', lane_key, member)
+-- T303②（AI 账户每分钟请求上限设计 §4.1/§4.2）：「未真实出站即释放」的槽位
+-- 在同一 EVAL 内退还占槽预记的 1 次 RPM。仅当本次 ZREM 真正移除了槽位（首退）、
+-- 退款窗口仍是当前窗口（(bucket+1)*60000 == refund_reset_at_ms；窗口已滚动则
+-- 旧计数已失效，绝不在新区间减 1）且 rpm_count > 0（下限 0）时减 1。
+if removed > 0 and refund_reset_at_ms > 0 then
+  local bucket = math.floor(now_ms / 60000)
+  if (bucket + 1) * 60000 == refund_reset_at_ms then
+    local rpm_count = tonumber(redis.call('HGET', KEYS[5], 'rpm_count') or '0')
+    if rpm_count > 0 then
+      redis.call('HINCRBY', KEYS[5], 'rpm_count', -1)
+    end
+  end
+end
 if projection == '1' then
   redis.call('HINCRBY', KEYS[3], account_id, 1)
   redis.call('ZADD', KEYS[4], now_ms, account_id)
@@ -563,8 +582,26 @@ func atoiOr(raw string, fallback int) int {
 
 // ReleaseAccountConcurrency 从槽集合移除本次占位（ZREM 幂等）：重复调用、
 // release RPC 超时后重试都不会造成负计数；槽不存在时静默成功。RPM 窗口字段
-// （rpm_bucket / rpm_count）保留，由键 TTL 自然过期（设计 §4.2）。
+// （rpm_bucket / rpm_count）保留，由键 TTL 自然过期（设计 §4.2）；不回退 RPM，
+// 「未真实出站即释放」走 ReleaseAccountConcurrencyUnusedRPM。
 func (r *RedisAccountConcurrency) ReleaseAccountConcurrency(ctx context.Context, accountID string, lane string, token string) error {
+	return r.releaseAccountConcurrency(ctx, accountID, lane, token, 0)
+}
+
+// ReleaseAccountConcurrencyUnusedRPM 在单次 EVAL 内完成「ZREM 释放 + 同窗口
+// 退还 1 次 RPM 预记」（T303②，设计 §4.1/§4.2/§4.5）：脚本按客户端时钟
+// （与 acquire 同域）计算当前 bucket，仅当槽位本次真正被移除（removed=1，
+// 超时重试的二次 EVAL 不重复退）、`refund_reset_at_ms` 仍是当前窗口结束时刻
+// （窗口已滚动则跳过）且 `rpm_count > 0` 时减 1。`rpmResetAtMs <= 0`（RPM 未
+// 配置的槽位）只释放不退还。
+func (r *RedisAccountConcurrency) ReleaseAccountConcurrencyUnusedRPM(ctx context.Context, accountID string, lane string, token string, rpmResetAtMs int64) error {
+	return r.releaseAccountConcurrency(ctx, accountID, lane, token, rpmResetAtMs)
+}
+
+// releaseAccountConcurrency 是 release 脚本的统一调用面：refundRPMResetAtMs
+// 为 0 保持普通 Release 语义（只 ZREM），>0 时脚本在同一 EVAL 内执行窗口校验
+// 与有界减 1（busy 轮询的未出站重取不新增 Redis 往返）。
+func (r *RedisAccountConcurrency) releaseAccountConcurrency(ctx context.Context, accountID string, lane string, token string, refundRPMResetAtMs int64) error {
 	if strings.TrimSpace(token) == "" {
 		return errors.New("账户并发 release 缺少 slot token")
 	}
@@ -573,7 +610,7 @@ func (r *RedisAccountConcurrency) ReleaseAccountConcurrency(ctx context.Context,
 	projection := "0"
 	projectionKeys := []string{
 		r.slotsKey(accountID), r.laneSlotsKey(accountID, normalizedLane),
-		r.slotsKey(accountID), r.slotsKey(accountID),
+		r.slotsKey(accountID), r.slotsKey(accountID), r.accountConcurrencyKey(accountID),
 	}
 	if r.keys.projectionEnabled() {
 		projection = "1"
@@ -581,6 +618,7 @@ func (r *RedisAccountConcurrency) ReleaseAccountConcurrency(ctx context.Context,
 		projectionKeys[3] = r.keys.projectionDirty
 	}
 	_, err := r.client.Eval(ctx, redisAccountConcurrencyReleaseScript, projectionKeys,
-		member, projection, accountID, strconv.FormatInt(r.clock(), 10)).Result()
+		member, projection, accountID, strconv.FormatInt(r.clock(), 10),
+		strconv.FormatInt(refundRPMResetAtMs, 10)).Result()
 	return err
 }

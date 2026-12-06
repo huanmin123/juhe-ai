@@ -336,7 +336,7 @@ const providerBaseUrlNote: Record<string, string> = {
   deepseek: 'Anthropic 兼容形态的版本根为 /anthropic/v1。',
   glm: 'GLM Coding 的 Anthropic 形态版本根为 /api/anthropic/v1。',
   gemini: 'Gemini OpenAI 兼容形态的版本根为 /v1beta/openai。',
-  qwen: '填 DashScope 裸根，不要带 compatible-mode 路径。'
+  qwen: '按能力域填服务根版本根：对话/向量档 https://dashscope.aliyuncs.com/compatible-mode/v1，重排/视频/音频档 https://dashscope.aliyuncs.com/api/v1。'
 }
 const normalizedProviderCode = computed(() => (props.providerCode || '').trim().toLowerCase())
 const isGenericAccount = computed(() => normalizedProviderCode.value === 'generic')

@@ -104,52 +104,12 @@ func classifyMetricReason(input GatewayUpstreamFailureClassificationInput) Gatew
 	return MetricReasonUnknown
 }
 
-// GatewayDispatchExhaustionReason 对齐 union。
-type GatewayDispatchExhaustionReason string
-
-const (
-	DispatchExhaustionAPIKeyPoolUnavailable        GatewayDispatchExhaustionReason = "api_key_pool_unavailable"
-	DispatchExhaustionAllAccountsLocallySuppressed GatewayDispatchExhaustionReason = "all_accounts_locally_suppressed"
-	DispatchExhaustionAccountConcurrencyExhausted  GatewayDispatchExhaustionReason = "account_concurrency_exhausted"
-	DispatchExhaustionUpstreamHTTPError            GatewayDispatchExhaustionReason = "upstream_http_error"
-	DispatchExhaustionUpstreamTransportError       GatewayDispatchExhaustionReason = "upstream_transport_error"
-	DispatchExhaustionNoAvailableAccount           GatewayDispatchExhaustionReason = "no_available_account"
-)
-
-// GatewayDispatchExhaustionClassification 对齐输出。
-type GatewayDispatchExhaustionClassification struct {
-	FailureReason  GatewayDispatchExhaustionReason
-	UpstreamStatus *int
-}
-
-// UpstreamAttemptSummary 是 UpstreamAttempt 中 dispatch-exhaustion 分类消费的
-// 最小投影（Node upstream/attempt.ts 的 upstreamUrl / status 字段）。
-type UpstreamAttemptSummary struct {
-	UpstreamURL string
-	Status      *int
-}
-
-// ClassifyGatewayDispatchExhaustion 对齐 classifyGatewayDispatchExhaustion。
-func ClassifyGatewayDispatchExhaustion(lastAttempt *UpstreamAttemptSummary) GatewayDispatchExhaustionClassification {
-	if lastAttempt == nil {
-		return GatewayDispatchExhaustionClassification{FailureReason: DispatchExhaustionNoAvailableAccount}
-	}
-	switch lastAttempt.UpstreamURL {
-	case "account:api_key_pool_unavailable":
-		return GatewayDispatchExhaustionClassification{FailureReason: DispatchExhaustionAPIKeyPoolUnavailable}
-	case "account:locally_suppressed":
-		return GatewayDispatchExhaustionClassification{FailureReason: DispatchExhaustionAllAccountsLocallySuppressed}
-	case "concurrency:limit":
-		return GatewayDispatchExhaustionClassification{FailureReason: DispatchExhaustionAccountConcurrencyExhausted}
-	}
-	if lastAttempt.Status != nil {
-		return GatewayDispatchExhaustionClassification{
-			FailureReason:  DispatchExhaustionUpstreamHTTPError,
-			UpstreamStatus: lastAttempt.Status,
-		}
-	}
-	return GatewayDispatchExhaustionClassification{FailureReason: DispatchExhaustionUpstreamTransportError}
-}
+// 2026-12-06 C308-1 清理：本文件原有一份重复的
+// ClassifyGatewayDispatchExhaustion / UpstreamAttemptSummary /
+// GatewayDispatchExhaustion*（Node dispatch-exhaustion-classifier.ts 迁移残留），
+// 生产链面使用的是 cmd/juhe-ai-gateway/chain_v1_loop.go 的包内同名函数
+//（含 account_rpm_exhausted 与 request_attempt_limit_exhausted 分支），本包
+// 副本无任何生产调用方，已整段删除；耗尽分类的唯一权威在 chain_v1_loop.go。
 
 // providerModelCatalogInvalidationReasons 对齐同名 Set。
 var providerModelCatalogInvalidationReasons = map[string]bool{

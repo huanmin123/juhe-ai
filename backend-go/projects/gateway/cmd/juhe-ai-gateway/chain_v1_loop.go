@@ -142,6 +142,10 @@ type v1DispatchLoop struct {
 	// 可恢复账户且等待预算未到 recoverable_later 交接点时置位——下一轮引擎
 	// 调用强制进入可恢复等待（优先等即将恢复的账户，保住亲和）。
 	forceRecoverableFailureWait bool
+	// recoverableFailureWaitForced 记录本请求已强制等待过一次可恢复失败。引擎
+	// 重入后若仍无可切分组且再次导出可恢复账户（例如协调预算已耗尽、墙钟裁剪
+	// 后容量无法再等），不得无限置位重入；此时落入耗尽渲染，保证请求有界。
+	recoverableFailureWaitForced bool
 	// superTargetOutcomes 记录超级分组外层目标的失败分类（超级分组设计 §4.2）：
 	// no_candidate / capacity_exhausted / upstream_exhausted / non_replayable。
 	// 只对含超级分组绑定的请求收集，terminal 聚合后映射 429/503 契约。
@@ -150,32 +154,68 @@ type v1DispatchLoop struct {
 	//（routes.ts:542-546 locals）----
 	// speedFirstByteRetryCount 是本请求已执行的速度优先切号次数（上限
 	// maxFirstByteRetriesPerRequest）；组切换时清零（routes.ts:656/787）。
+	// 主循环独占；决策闭包只读轮次快照 speedFirstCycleRetryCount。
 	speedFirstByteRetryCount int
 	// speedFirstRetryCandidateAccountIds 非空时把候选窗口收窄到保留目标
 	//（routes.ts:921-923）。
 	speedFirstRetryCandidateAccountIds map[string]struct{}
 	// speedFirstCutoverReservation 携带跨次派发的切换预留（目标并发槽）；
-	// 每次派发前取走（routes.ts:1103-1104）。
+	// 每次派发前取走（routes.ts:1103-1104）。主循环独占。
 	speedFirstCutoverReservation *gatewayhotquality.SpeedFirstCutoverReservation
 	// speedFirstAttachedViews 记录已 attach 到引擎协调器的视图 → 具体预留
 	// 映射：cutover 错误把视图带回循环时据此恢复 TakeForAccount 能力。
+	// 由 speedFirstStateMu 保护（timer 闭包写、主循环结算读）。
 	speedFirstAttachedViews map[*gatewaydispatch.SpeedFirstCutoverReservationView]*gatewayhotquality.SpeedFirstCutoverReservation
 	// speedFirstSlowObservedForAttempt 记录本次尝试的首字慢观察（
 	// routes.ts:1109 闭包写入、2395 响应观测读取，避免重复记录）。
+	// 由 speedFirstStateMu 保护。
 	speedFirstSlowObservedForAttempt *gatewayproxyhealth.LatencySlowResult
 	// speedFirstTotalTimeSlowObservedForAttempt 是总时间维度的同 attempt 去重
 	// 标记（设计 6.3：每 attempt 每维度恰好一次；与首字标记按维度独立，互不
 	// 吞并）。写入点：transport 总时间决策闭包、响应轮总时间软观察 timer、
 	// 完成观测补记；清零点：每轮 fetch 前、组切换 resetSpeedFirstState。
+	// 由 speedFirstStateMu 保护。
 	speedFirstTotalTimeSlowObservedForAttempt *gatewayproxyhealth.LatencySlowResult
-	// speedFirstTotalTimeObservationMu 串行化总时间去重标记的读改写：决策
-	// 闭包（transport timer goroutine）与响应轮软观察 timer goroutine、完成
-	// 观测（主循环）三个写入点并发可达，双记即双慢样本。
-	speedFirstTotalTimeObservationMu sync.Mutex
+	// speedFirstTotalTimeSlowInFlight 标记总时间慢采样正在决策端口 IO 中：
+	// 采样在锁外执行（T301 复审 P2-5），并发观测以该标记去重，避免同一
+	// attempt 双记。由 speedFirstStateMu 保护。
+	speedFirstTotalTimeSlowInFlight bool
+	// speedFirstTotalTimeSlowInFlightGeneration 标记在途采样所属轮次；
+	// 迟到回调的 IO 返回时不得清除新轮的 in-flight 标记。
+	speedFirstTotalTimeSlowInFlightGeneration uint64
+	// speedFirstStateMu 串行化 speed-first 闭包与主循环共享的状态（T301）：
+	// 决策闭包在 transport timer goroutine 上运行，与主循环的结算/轮级清零
+	// 并发。受保护字段：speedFirstAttachedViews、speedFirstSlowObservedForAttempt、
+	// speedFirstTotalTimeSlowObservedForAttempt、speedFirstTotalTimeCutoverSignal、
+	// speedFirstTotalTimeReservation 与三个轮次快照字段。
+	speedFirstStateMu sync.Mutex
+	// speedFirstGeneration 是派发轮次数；闭包捕获构造时 generation，迟到的
+	// 上一轮回调按不匹配丢弃，防止把状态写进下一轮。
+	speedFirstGeneration uint64
+	// speedFirstCycleActive 标记当前 generation 的快照是否已冻结（run 循环
+	// beginSpeedFirstCycle）。未冻结时快照返回 ok=false，调用方按 Continue
+	// 处理；T301 起不再从 loop 字段即时投影（闭包不得读主循环可变状态）。
+	speedFirstCycleActive bool
+	// speedFirstCycleExcludedIDs / speedFirstCycleRetryCount /
+	// speedFirstCycleCommitted 是轮次开始时冻结的闭包只读快照：候选排除集、
+	// 已切号次数、是否已向下游写出（闭包不直接读 streamRetryExcludedAccounts
+	// / speedFirstByteRetryCount / waitCommitState 等主循环可变状态）。
+	speedFirstCycleExcludedIDs map[string]struct{}
+	speedFirstCycleRetryCount  int
+	speedFirstCycleCommitted   bool
+	// speedFirstCycleTracker 是轮次开始时冻结的请求级 attempt tracker 指针：
+	// timer 回调的候选评估只读该快照，避免与主循环切组换代写
+	// loop.budgets.tracker 竞争（T301 复审 P2-1）。
+	speedFirstCycleTracker *gatewayrouting.GatewayRequestAttemptTracker
 	// speedFirstTotalTimeCutoverSignal 是总时间决策闭包确认切号后的载荷槽
 	//（timer goroutine 写、settleDispatchError 主循环读；Abort 错误类型不携
 	// 带账户信息——transport 构造点只有 handler 返回值，账户快照留在闭包）。
+	// 由 speedFirstStateMu 保护。
 	speedFirstTotalTimeCutoverSignal *speedFirstTotalTimeCutoverSignal
+	// speedFirstTotalTimeReservation 是总时间决策闭包确认切号后占用的预留，
+	// 由主循环 settleTotalTimeCutoverError 消费；未消费时随轮次清理释放。
+	// 由 speedFirstStateMu 保护。
+	speedFirstTotalTimeReservation *gatewayhotquality.SpeedFirstCutoverReservation
 	// releases 收集每个 DispatchContext 的 client-IP 并发槽释放闭包
 	//（D-109；Node attachClientIpSlotRelease 在组切换时重新 attach）。
 	releases *clientIPSlotReleaseList
@@ -482,24 +522,62 @@ func preCommitReplayWindowDisabledOf(req *gatewaypreauth.GatewayRequest, context
 		strings.EqualFold(strings.TrimSpace(req.Header("x-juhe-ai-purpose")), "chat_web_search")
 }
 
+// fallbackGroupBindingCount 返回未收窄的跨组回退绑定数：正常路由把
+// current.APIKeyRecord 收窄为选中分组的单绑定（gatewayrouting normalroute.go），
+// 完整绑定序只保留在 preflight 入口别名的 GroupFallbackAPIKeyRecord；只看
+// 收窄记录会把多分组请求误判成单分组，使「先切组」偏好失效（T302 复审 P1-1）。
+func (l *v1DispatchLoop) fallbackGroupBindingCount(current *gatewaypreauth.DispatchContext) int {
+	if current == nil {
+		return 0
+	}
+	record := current.APIKeyRecord
+	if current.GroupFallbackAPIKeyRecord != nil {
+		record = current.GroupFallbackAPIKeyRecord
+	}
+	if record == nil {
+		return 0
+	}
+	return len(record.GroupBindings)
+}
+
 // waitForRecoverableFailures 镜像 Node routes.ts:1281-1283：单分组（无备用
 // 可切）、切组跳数已达分组上限、或强制等待置位（账户即将恢复且预算未到
 // recoverable_later 交接点）时，引擎在本轮内等待可恢复失败；多分组未切完
 // 的默认是 false——引擎立即上抛，链面先切备用分组（横向有健康账户时明显
 // 优于干等当前组恢复）。此前恒 true，多分组请求在备用分组健康时也要干等
 // 到当前组预算交接才切组。媒体创建域恒 false（对话与非对话媒体调度分离设计
-// §3.2/§4.1：不等待账户恢复，候选耗尽立即返回最终错误）。
+// §3.2/§4.1：不等待账户恢复，候选耗尽立即返回最终错误）。Gemini interaction
+// 亲和锚定必须等待：switchToFallbackGroup 对亲和直接返回 none，若这里也
+// 返回 false，账户被本地短屏蔽/预检半开时会既不等待也不切组、直接 503
+// （T302 复审 N-5）。绑定数取未收窄的回退记录（T302 复审 P1-1）。
 func (l *v1DispatchLoop) waitForRecoverableFailures(current *gatewaypreauth.DispatchContext) bool {
 	if dispatchDomainStatelessMediaOf(current) {
 		return false
 	}
-	bindings := 0
-	if current.APIKeyRecord != nil {
-		bindings = len(current.APIKeyRecord.GroupBindings)
+	if current != nil && current.InteractionResourceAffinity != nil {
+		return true
 	}
+	bindings := l.fallbackGroupBindingCount(current)
 	return l.forceRecoverableFailureWait ||
 		bindings <= 1 ||
 		l.fallbackSwitches >= bindings-1
+}
+
+// capacityWaitSingleRound 表示「多分组且仍有未耗尽后备分组」：整池容量失败
+// 只做一轮短退避后交回链面 switchToFallbackGroup（T302）。媒体创建域虽然
+// 不等待可恢复失败（waitForRecoverableFailures=false），但容量等待不属于
+// 该豁免——不能把媒体域的 false 误当成切组信号（T302 复审 P0-2）。Gemini
+// interaction 亲和锚定同理：候选只有单一账户且 switchToFallbackGroup 对
+// InteractionResourceAffinity 直接返回 none，置位会把既有「引擎内等待容量
+// 恢复」改成 500ms 后终态（T302 复审 P1-2）。
+func (l *v1DispatchLoop) capacityWaitSingleRound(current *gatewaypreauth.DispatchContext) bool {
+	if dispatchDomainStatelessMediaOf(current) {
+		return false
+	}
+	if current == nil || current.InteractionResourceAffinity != nil {
+		return false
+	}
+	return !l.waitForRecoverableFailures(current)
 }
 
 // adoptDispatchContextBudgets 在 loop.current 换代点（初始 resolveRouteAction
@@ -540,6 +618,9 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 	for {
 		current := l.current
 		coordination := l.newRequestCoordination()
+		// T301：派发轮次开始时冻结闭包只读快照并递增 generation；上一轮迟到
+		// 回调按 generation 不匹配丢弃。必须在构造决策闭包前执行。
+		l.beginSpeedFirstCycle()
 		// W4-B（BUG-0175）D-114 接线：普通路由首字截止配置与速度优先决策
 		// 闭包（Node normalRouteFirstByteConfig / onNormalRouteFirstByteDeadline，
 		// routes.ts:1272-1273 的 coordination 注入）。
@@ -553,14 +634,6 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 		//（routes.ts:1103-1104 dispatchCutoverReservation）。
 		dispatchReservation := l.speedFirstCutoverReservation
 		l.speedFirstCutoverReservation = nil
-		l.speedFirstSlowObservedForAttempt = nil
-		// 总时间去重标记与切号信号槽由 transport timer goroutine 并发读写
-		//（major-2 修复）：轮级清零必须持同一把观察互斥锁，否则上一 attempt
-		// 的迟到回调会在清零后把标记写回（内存模型违规 + 下一样本被误去重）。
-		l.speedFirstTotalTimeObservationMu.Lock()
-		l.speedFirstTotalTimeSlowObservedForAttempt = nil
-		l.speedFirstTotalTimeCutoverSignal = nil
-		l.speedFirstTotalTimeObservationMu.Unlock()
 		// Node dispatches streamRetryDispatchAccounts(accounts,
 		// streamServerRetryExcludedAccountIds) (routes.ts:942): the accounts a
 		// previous response-layer RetryUpstream verdict excluded never re-enter
@@ -612,6 +685,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 			AuditCapture:                     l.c.engineAuditCapture(l.auditCapture),
 			SessionAffinityKey:               current.SessionAffinityKey,
 			SessionAffinityOwnerAccountID:    current.SessionAffinityOwnerAccountID,
+			SessionAffinityOwnerEstablished:  current.SessionAffinityOwnerEstablished,
 			SessionAffinityOwnerBusy:         current.SessionAffinityOwnerBusy,
 			SessionAffinityOwnerSoftBusy:     current.SessionAffinityOwnerSoftBusy,
 			SessionAffinitySlotFallback:      current.SessionAffinitySlotFallback,
@@ -638,6 +712,7 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 			DispatchSegments:           engineDispatchSegmentsOf(current.DispatchSegments),
 			RequestCoordination:        coordination,
 			WaitForRecoverableFailures: l.waitForRecoverableFailures(current),
+			CapacityWaitSingleRound:    l.capacityWaitSingleRound(current),
 			// W4-B（BUG-0175）D-114：速度优先切换预留（Node
 			// preAcquiredConcurrency 参数）。
 			PreAcquiredConcurrency: speedFirstReservationHandleOf(dispatchReservation),
@@ -1242,6 +1317,15 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 	}
 	var attempt *gatewaydispatch.UpstreamAttemptError
 	if errors.As(dispatchErr, &attempt) {
+		// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+		// 请求级真实出站预算到达是整个请求的终态——后备分组同样受同一请求预算
+		// 约束，不进 failed 账户排除集、不切后备分组、不进入可恢复等待，直接
+		// 渲染固定 503 gateway_request_attempt_limit_exhausted 契约。终态族判定
+		// 只走 attemptTerminalKindOf（T316），渲染只走 renderAttemptTerminal。
+		if attemptTerminalKindOf(attempt) == attemptTerminalBudgetExhausted {
+			l.renderAttemptTerminal(ctx, attempt)
+			return true
+		}
 		if !attempt.TerminalUpstreamFailure {
 			// Node 1425-1433: only the non-recoverable failed accounts enter
 			// the exhausted set; recoverable failures stay retryable.
@@ -1292,6 +1376,7 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 					clientStrategy: &l.current.ClientStrategy,
 				})
 			case fallback == v1FallbackNone && len(attempt.RecoverableAccountIDs) > 0 &&
+				!l.recoverableFailureWaitForced &&
 				!dispatchDomainStatelessMediaOf(l.current) &&
 				!l.serverRetryBudget.HandoffRequired(gatewaypreauth.AvailabilityRecoverableLater, nil):
 				// Node routes.ts:1479-1486：切组未成但仍有可恢复账户、等待预算
@@ -1300,10 +1385,11 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 				// 预算已到交接点则落入下方耗尽渲染。媒体创建域不进入该臂
 				// （设计 §4.1 不等待账户恢复），直接耗尽渲染。
 				l.forceRecoverableFailureWait = true
+				l.recoverableFailureWaitForced = true
 				return false
 			}
 		}
-		l.renderDispatchExhausted(ctx, attempt)
+		l.renderAttemptTerminal(ctx, attempt)
 		return true
 	}
 	// 超级分组：非 attempt 的派发错误代表传输层/响应层已进入不可安全重放
@@ -1567,12 +1653,43 @@ func (l *v1DispatchLoop) renderSuperTargetExhausted(attempt *gatewaydispatch.Ups
 	return true
 }
 
+// attemptTerminalKind 是链面对 UpstreamAttemptError 终态族的唯一判定入口
+// （T316）。族内只有两态：请求级真实出站预算截断（独立 payload/审计，且
+// 跳过账户排除与超级分组聚合）与常规候选池耗尽。任何新终态必须扩展这里，
+// 不得在各渲染/结算分支各写一遍字段判断。
+type attemptTerminalKind int
+
+const (
+	attemptTerminalExhausted attemptTerminalKind = iota
+	attemptTerminalBudgetExhausted
+)
+
+func attemptTerminalKindOf(attempt *gatewaydispatch.UpstreamAttemptError) attemptTerminalKind {
+	if attempt != nil && attempt.AttemptBudgetExhausted {
+		return attemptTerminalBudgetExhausted
+	}
+	return attemptTerminalExhausted
+}
+
+// renderAttemptTerminal 是 UpstreamAttemptError 终态族的唯一渲染入口（T316）：
+// 预算截断走 renderRequestAttemptLimitExhausted 的固定 503 契约；常规耗尽走
+// renderDispatchExhausted（超级分组聚合 / 固定文案 / RPM 429 / 未命中账户）。
+func (l *v1DispatchLoop) renderAttemptTerminal(ctx context.Context, attempt *gatewaydispatch.UpstreamAttemptError) {
+	switch attemptTerminalKindOf(attempt) {
+	case attemptTerminalBudgetExhausted:
+		l.renderRequestAttemptLimitExhausted(ctx, attempt)
+	default:
+		l.renderDispatchExhausted(ctx, attempt)
+	}
+}
+
 // renderDispatchExhausted mirrors the Node top-level catch for the
 // UpstreamAttemptError branch (routes.ts:2551-2638): the client payload is
 // the fixed copy pair (no candidate accounts vs. retryable upstream), the
 // detailed last-attempt diagnostics stay on the audit/log surface
 // (upstream-dispatch.ts buildUpstreamAttemptFailureMessage,
-// dispatch-exhaustion-classifier.ts).
+// dispatch-exhaustion-classifier.ts). 本函数只承接常规池穷尽；预算截断由
+// renderAttemptTerminal 在入口处分派到专用渲染（T316）。
 func (l *v1DispatchLoop) renderDispatchExhausted(ctx context.Context, attempt *gatewaydispatch.UpstreamAttemptError) {
 	if l.renderSuperTargetExhausted(attempt) {
 		l.confirmClientIPAccountAvoidanceAfterFinalFailure(ctx, l.current, "gateway_failure_response")
@@ -1672,6 +1789,67 @@ func (l *v1DispatchLoop) renderDispatchExhausted(ctx context.Context, attempt *g
 		},
 		RecordUsage:  boolPtr(recordUsage),
 		FailureScope: failureScope,
+	})
+}
+
+// renderRequestAttemptLimitExhausted 渲染请求级真实上游 attempt 安全上限截断
+// 的固定终态（C308-1，账户内 API Key 故障隔离设计「64 次真实上游 attempt
+// 安全上限」）：终态固定 503，payload message/type=service_unavailable/
+// code=gateway_request_attempt_limit_exhausted；审计 outcome=gateway_failed、
+// errorCode 同名、failureScope=upstream。已达上限不等于真实池穷尽——未尝试
+// 的 Key/账户保持未知（attempt.FailedAccountIDs 由引擎置空），不写任何
+// Key/账户/共享运行态；与真实池穷尽、墙钟截断可区分。
+func (l *v1DispatchLoop) renderRequestAttemptLimitExhausted(ctx context.Context, attempt *gatewaydispatch.UpstreamAttemptError) {
+	lastAttempt := attempt.LastAttempt
+	failureReason, upstreamStatus := classifyGatewayDispatchExhaustion(lastAttempt)
+	l.c.observability.Logger().Warn("gateway_dispatch_exhausted", map[string]any{
+		"event":          "gateway_dispatch_exhausted",
+		"traceId":        l.traceID,
+		"endpoint":       l.current.UsageContext.Endpoint,
+		"apiKeyId":       l.current.UsageContext.APIKeyID,
+		"groupId":        l.current.UsageContext.GroupID,
+		"trafficSource":  l.current.UsageContext.TrafficSource,
+		"failureReason":  failureReason,
+		"upstreamStatus": upstreamStatus,
+		"lastAttemptAccountId": func() string {
+			if lastAttempt != nil {
+				return lastAttempt.AccountID
+			}
+			return ""
+		}(),
+		"failedAccountIds": attempt.FailedAccountIDs,
+	}, "网关请求真实上游尝试次数已达安全上限")
+	stageStartedAt := time.UnixMilli(l.startedAt)
+	if l.roundStartedAtMs > 0 {
+		stageStartedAt = time.UnixMilli(l.roundStartedAtMs)
+	}
+	chainEmitGatewayRequestStage(slog.Default(), "upstream.dispatch.failed", map[string]any{
+		"traceId":         l.traceID,
+		"failureReason":   failureReason,
+		"expectedFailure": true,
+	}, "expected_failure", stageStartedAt)
+	payloadMessage := "请求内上游尝试次数已达安全上限，请稍后重试"
+	// Node routes.ts:2619: the gateway failure response confirms the pending
+	// client-IP account failures first（与既有耗尽终态同一确认口径）。
+	l.confirmClientIPAccountAvoidanceAfterFinalFailure(ctx, l.current, "gateway_failure_response")
+	l.c.preauth.Responses.SendGatewayFailureResponse(gatewaypreauth.FailureResponseInput{
+		Req:             l.req,
+		Res:             l.res,
+		AuditCapture:    l.auditCapture,
+		UsageContext:    l.current.UsageContext,
+		StartedAt:       l.startedAt,
+		StatusCode:      http.StatusServiceUnavailable,
+		ResponsePayload: gatewaypreauth.GatewayErrorPayloadOf(payloadMessage, "service_unavailable", "gateway_request_attempt_limit_exhausted"),
+		Audit: gatewaypreauth.FailureAudit{
+			Outcome:      gatewaypreauth.AuditOutcomeGatewayFailed,
+			ErrorPhase:   "dispatch",
+			ErrorCode:    "gateway_request_attempt_limit_exhausted",
+			ErrorMessage: attempt.Message,
+		},
+		// 真实出站尝试已由引擎逐次记录 usage 行；预算截断本身不再补一条
+		// usage（与既有 lastAttempt 存在时的耗尽渲染口径一致）。
+		RecordUsage:  boolPtr(false),
+		FailureScope: "upstream",
 	})
 }
 
@@ -2922,6 +3100,11 @@ func classifyGatewayDispatchExhaustion(lastAttempt *gatewaydispatch.UpstreamAtte
 	// AI 账户每分钟请求上限设计 §5.5：RPM 耗尽独立分类，终态 429 + Retry-After。
 	case "rpm:limit":
 		return "account_rpm_exhausted", nil
+	// C308-1（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+	// 请求级真实出站预算截断独立分类，终态固定 503
+	// gateway_request_attempt_limit_exhausted（与真实池穷尽、墙钟截断可区分）。
+	case "account:request_attempt_limit_exhausted":
+		return "request_attempt_limit_exhausted", nil
 	}
 	if lastAttempt.HasStatus && lastAttempt.Status > 0 {
 		return "upstream_http_error", lastAttempt.Status

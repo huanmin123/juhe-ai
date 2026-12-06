@@ -79,22 +79,26 @@ func TestPostVerdictSettlementWithoutCancelWiring(t *testing.T) {
 		t.Fatalf("读取 attemptoutcomes.go: %v", err)
 	}
 	source := string(outcomes)
-	// 恰两处声明：OK 臂 + ReturnResponse 透传臂。
+	// 恰三处声明：OK 臂 + ReturnResponse 透传臂 + BUG-0379 交接后出口结算
+	// helper（settleHandedOffKeyModelAttempt）。
 	declared := regexp.MustCompile(`settleCtx := context\.WithoutCancel\(ctx\)`)
-	if got := len(declared.FindAllString(source, -1)); got != 2 {
-		t.Fatalf("attemptoutcomes.go 应恰有 2 处脱离声明，实际 %d", got)
+	if got := len(declared.FindAllString(source, -1)); got != 3 {
+		t.Fatalf("attemptoutcomes.go 应恰有 3 处脱离声明，实际 %d", got)
 	}
-	// 恰 10 处出现：2 声明 + 8 消费（成功臂 7 闭包 + 透传臂锁确认）。
-	if got := len(regexp.MustCompile(`settleCtx`).FindAllString(source, -1)); got != 10 {
-		t.Fatalf("结算闭包应恰 10 处引用脱离 ctx（2 声明 + 8 消费），实际 %d", got)
+	// 恰 13 处出现：3 声明 + 10 消费（成功臂 7 闭包 + 透传臂锁确认 +
+	// 交接后出口 helper 的 unknown / upstream_not_complete 两臂）。
+	if got := len(regexp.MustCompile(`settleCtx`).FindAllString(source, -1)); got != 13 {
+		t.Fatalf("结算闭包应恰 13 处引用脱离 ctx（3 声明 + 10 消费），实际 %d", got)
 	}
 	dispatch, err := os.ReadFile("upstreamdispatch.go")
 	if err != nil {
 		t.Fatalf("读取 upstreamdispatch.go: %v", err)
 	}
-	// 派发租约释放恰 1 处脱离；其余 Locks 调用保持请求 ctx（失败侧语义不变）。
+	// 派发租约释放恰 2 处脱离：链面消费的释放闭包（BUG-0376）与引擎内
+	// releaseActiveAccountLockLease（T302 复审 P2-7：引擎内清理 IO 同样不能
+	// 随请求取消失效）；其余 Locks 调用保持请求 ctx（失败侧语义不变）。
 	release := regexp.MustCompile(`ReleaseRetryLeaseAsync\(context\.WithoutCancel\(ctx\)`)
-	if got := len(release.FindAllString(string(dispatch), -1)); got != 1 {
-		t.Fatalf("upstreamdispatch.go 租约释放应恰 1 处脱离请求 ctx，实际 %d", got)
+	if got := len(release.FindAllString(string(dispatch), -1)); got != 2 {
+		t.Fatalf("upstreamdispatch.go 租约释放应恰 2 处脱离请求 ctx，实际 %d", got)
 	}
 }

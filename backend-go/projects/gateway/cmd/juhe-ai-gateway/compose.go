@@ -987,6 +987,7 @@ func composeSystemAPI(cfg runtimeConfig, postgresPools *pgpool.Registry, operati
 			// PG 退役。
 			UsageFinalizationMaxItems:    cfg.UsageFinalizationMaxItems,
 			ConcurrencyGlobalMax:         cfg.ConcurrencyGlobalMax,
+			RequestRealAttemptLimit:      cfg.RequestRealAttemptLimit,
 			UpstreamURLSecurity:          cfg.UpstreamURLSecurity,
 			UpstreamRetryBackoffDelaysMs: cfg.UpstreamRetryBackoffDelaysMs,
 			Circuits:                     chainServices.Circuits,

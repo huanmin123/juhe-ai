@@ -645,8 +645,14 @@ func TestMatrixIDispatchSegmentMetadata(t *testing.T) {
 	if len(result.DispatchSegments) != 3 {
 		t.Fatalf("健康/降级外层段界必须切断同 tier run: %d", len(result.DispatchSegments))
 	}
-	if len(result.DispatchSegments[2].Accounts) != 1 || result.DispatchSegments[2].Accounts[0].ID != "a-3" {
-		t.Fatalf("a-3 应独立成段: %v", accountIDs(result.DispatchSegments[2].Accounts))
+	// C308-2（统一层内分区）：降级只在层内下沉。a-1/a-3 同层（priority 0），
+	// 分区后 a-1 正常、a-3 降级仍在该层，a-2（priority 10）按层序在其后；
+	// a-1 与 a-3 外层段类不同，不得合并。
+	if got := strings.Join(accountIDs(result.Accounts), ","); got != "a-1,a-3,a-2" {
+		t.Fatalf("层内降级分区后的最终顺序 = %s, want a-1,a-3,a-2", got)
+	}
+	if len(result.DispatchSegments[1].Accounts) != 1 || result.DispatchSegments[1].Accounts[0].ID != "a-3" {
+		t.Fatalf("a-3 应独立成段: %v", accountIDs(result.DispatchSegments[1].Accounts))
 	}
 }
 

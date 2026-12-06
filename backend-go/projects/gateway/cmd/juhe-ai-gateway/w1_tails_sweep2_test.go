@@ -158,6 +158,32 @@ func TestW1TLocalAffinityExpiredArm(t *testing.T) {
 	}
 }
 
+// TestW1TLocalAffinityClaimWithState：进程内降级驱动必须实现
+// SessionAffinityClaimStatePort（T308 P2-5），并与 Redis 的“正 lease 才算
+// established”对齐：首次 claim false，未成功结算的 claim 占位再次 claim 仍
+// false，只有最终成功 Remember 后才为 true；空键保持 ClaimAsync ok=false。
+func TestW1TLocalAffinityClaimWithState(t *testing.T) {
+	affinity := newLocalSessionAffinity()
+	ctx := context.Background()
+	scope := gatewaydispatch.AffinityScope{SystemAccountID: "sys", APIKeyID: "key", GroupID: "grp"}
+	owner, established, ok := affinity.ClaimWithStateAsync(ctx, "k-t308", "acc-1", scope)
+	if owner != "acc-1" || established || !ok {
+		t.Fatalf("首次 claim = (%q, established=%v, ok=%v), want (acc-1,false,true)", owner, established, ok)
+	}
+	owner, established, ok = affinity.ClaimWithStateAsync(ctx, "k-t308", "acc-2", scope)
+	if owner != "acc-1" || established || !ok {
+		t.Fatalf("未成功占位 claim = (%q, established=%v, ok=%v), want (acc-1,false,true)", owner, established, ok)
+	}
+	affinity.RememberAsync(ctx, "k-t308", "acc-1", scope)
+	owner, established, ok = affinity.ClaimWithStateAsync(ctx, "k-t308", "acc-3", scope)
+	if owner != "acc-1" || !established || !ok {
+		t.Fatalf("已成功结算的既有会话 claim = (%q, established=%v, ok=%v), want (acc-1,true,true)", owner, established, ok)
+	}
+	if _, ok := affinity.ClaimAsync(ctx, "", "acc-1", scope); ok {
+		t.Fatal("空会话键必须保持 ok=false")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // chain_account_locks.go：query_only 写失败臂 + 无主键重复行 CAS 竞争臂
 // ---------------------------------------------------------------------------

@@ -27,6 +27,8 @@ func sealWithSecret(t *testing.T, secret string, payload map[string]any) string 
 }
 
 // TestPlanFromConnections 覆盖连接行的规划计数与 manifest 明细（纯内存，零 DB）。
+// v3：qwen 行携带 Domain（扫描投影 LEFT JOIN accounts.capability_domain 的
+// 内存对位），按域回填服务根。
 func TestPlanFromConnections(t *testing.T) {
 	rows := planRows{
 		Connections: []connectionRow{
@@ -34,13 +36,15 @@ func TestPlanFromConnections(t *testing.T) {
 			{ID: "conn-b", AccountID: "acc-1", Preset: "deepseek_openai_v1", BaseURL: "https://api.deepseek.com/v1"},
 			{ID: "conn-c", AccountID: "acc-2", Preset: "generic_openai_v1", BaseURL: "https://proxy.example.com/custom"},
 			{ID: "conn-d", AccountID: "acc-3", Preset: "volcengine_ark", BaseURL: ""},
+			{ID: "conn-e", AccountID: "acc-4", Preset: "qwen_dashscope", Domain: "chat", BaseURL: "https://proxy.example.com"},
+			{ID: "conn-f", AccountID: "acc-4", Preset: "qwen_dashscope", Domain: "video", BaseURL: "https://dashscope.aliyuncs.com/api/v1"},
 		},
 	}
 	manifest := planFromRows(rows, testSecret, time.Unix(0, 0).UTC()).manifest
-	if manifest.Connections != (Counts{Total: 4, Unchanged: 1, Rewritten: 1, Filled: 1, Review: 1}) {
+	if manifest.Connections != (Counts{Total: 6, Unchanged: 2, Rewritten: 2, Filled: 1, Review: 1}) {
 		t.Fatalf("connections counts = %+v", manifest.Connections)
 	}
-	if len(manifest.Changes) != 2 {
+	if len(manifest.Changes) != 3 {
 		t.Fatalf("changes = %+v", manifest.Changes)
 	}
 	byID := map[string]Change{}
@@ -53,26 +57,34 @@ func TestPlanFromConnections(t *testing.T) {
 	if change := byID["conn-d"]; change.NewValue != "https://ark.cn-beijing.volces.com/api/v3" || change.Reason != string(ReasonFillRegistryDefault) || change.OldValue != "" {
 		t.Fatalf("conn-d change = %+v", change)
 	}
+	if change := byID["conn-e"]; change.NewValue != "https://proxy.example.com/compatible-mode/v1" || change.Reason != string(ReasonAppendVersionRoot) || change.OldValue != "https://proxy.example.com" {
+		t.Fatalf("conn-e change = %+v", change)
+	}
 	if len(manifest.Review) != 1 || manifest.Review[0].ID != "conn-c" || manifest.Review[0].Reason != string(ReviewUnknownPreset) {
 		t.Fatalf("review = %+v", manifest.Review)
 	}
-	if manifest.BalanceImpactNote == "" || len(manifest.Notes) == 0 {
-		t.Fatalf("manifest 披露缺失: note=%q notes=%d", manifest.BalanceImpactNote, len(manifest.Notes))
+	if manifest.RuleVersion != RuleVersion || manifest.BalanceImpactNote == "" || len(manifest.Notes) == 0 {
+		t.Fatalf("manifest 披露缺失: ruleVersion=%d note=%q notes=%d", manifest.RuleVersion, manifest.BalanceImpactNote, len(manifest.Notes))
 	}
 }
 
 // TestPlanFromAccounts 覆盖凭据信封的解封分类：改写、键缺失跳过、解密失败
-// 复核、空信封跳过。
+// 复核、空信封跳过。v3：账户行投影 capability_domain，qwen 凭据按域回填。
 func TestPlanFromAccounts(t *testing.T) {
 	sealed := sealCredential(t, map[string]any{
 		"base_url": "https://api.deepseek.com",
 		"api_keys": []any{"sk-1", "sk-2"},
 		"api_key":  "sk-1",
 	})
+	qwenSealed := sealCredential(t, map[string]any{
+		"base_url": "https://dashscope.aliyuncs.com",
+		"api_key":  "sk-qwen",
+	})
 	noBaseURL := sealCredential(t, map[string]any{"api_key": "sk-oauth"})
 	rows := planRows{
 		Accounts: []accountRow{
 			{ID: "acc-rewrite", Vendor: "deepseek", Protocol: "openai", Envelope: sealed},
+			{ID: "acc-qwen-audio", Vendor: "qwen", Protocol: "openai", Domain: "audio", Envelope: qwenSealed},
 			{ID: "acc-no-baseurl", Vendor: "gpt", Protocol: "openai", Envelope: noBaseURL},
 			{ID: "acc-corrupt", Vendor: "gpt", Protocol: "openai", Envelope: "v1:broken:broken:broken"},
 			{ID: "acc-empty-envelope", Vendor: "gpt", Protocol: "openai", Envelope: ""},
@@ -81,11 +93,22 @@ func TestPlanFromAccounts(t *testing.T) {
 	}
 	plan := planFromRows(rows, testSecret, time.Unix(0, 0).UTC())
 	manifest := plan.manifest
-	if manifest.Credentials != (Counts{Total: 5, Unchanged: 2, Rewritten: 1, Review: 2}) {
+	if manifest.Credentials != (Counts{Total: 6, Unchanged: 2, Rewritten: 2, Review: 2}) {
 		t.Fatalf("credentials counts = %+v", manifest.Credentials)
 	}
-	if len(plan.credentials) != 1 || plan.credentials[0].id != "acc-rewrite" {
+	if len(plan.credentials) != 2 {
 		t.Fatalf("credential plan = %+v", plan.credentials)
+	}
+	qwenPlan := map[string]plannedCredential{}
+	for _, credential := range plan.credentials {
+		qwenPlan[credential.id] = credential
+	}
+	if _, ok := qwenPlan["acc-rewrite"]; !ok {
+		t.Fatalf("credential plan 缺 acc-rewrite: %+v", plan.credentials)
+	}
+	// qwen audio 域凭据：裸 origin 按域回填 api/v1 根（2026-12-06 v3 反转）。
+	if got := qwenPlan["acc-qwen-audio"]; got.newValue != "https://dashscope.aliyuncs.com/api/v1" || got.reason != ReasonAppendVersionRoot {
+		t.Fatalf("acc-qwen-audio plan = %+v", got)
 	}
 	// 新信封必须可解密且保留其他键、仅改 base_url。
 	var payload map[string]json.RawMessage

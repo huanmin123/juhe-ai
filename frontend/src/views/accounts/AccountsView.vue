@@ -339,6 +339,7 @@ import {
   accountColumnSortOrder as resolveAccountColumnSortOrder,
 } from './accountTableColumns'
 import { ACCOUNT_CAPABILITY_DOMAINS, DOMAIN_MODEL_MODES, type AccountCapabilityDomain } from './accountCapabilityDomains'
+import { profileDefaultBaseUrlForDomain } from './accountConnectorProviderDefinitions'
 import { providerModelsForProtocolProfile } from './accountEditFormPayload'
 import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
 import { loadAccountProviderModelOptionsResource } from './useAccountProviderModelOptions'
@@ -1481,7 +1482,7 @@ const accountBaseUrlPlaceholder = computed(() => {
   // 通用中转账户 Base URL 由用户填写站点根（写面按协议族派生 /v1 或 /v1beta）；
   // 不展示某家厂商的默认地址。
   if (form.providerCode === 'generic') return 'https://your-relay.example.com'
-  return selectedProtocolProfile.value?.baseUrl || selectedProvider.value?.baseUrl || 'https://api.openai.com/v1'
+  return profileDefaultBaseUrlForDomain(selectedProtocolProfile.value, capabilityDomain.value) || selectedProvider.value?.baseUrl || 'https://api.openai.com/v1'
 })
 
 function groupIdForAccount(accountId: string) {

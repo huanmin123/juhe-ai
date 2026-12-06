@@ -45,7 +45,9 @@ func (c *RedisRouteStateCounter) clientForUse() (redis.UniversalClient, error) {
 	c.once.Do(func() {
 		client, err := rediscfg.NewUniversalClient(rediscfg.Config{URL: c.URL})
 		if err != nil {
-			c.err = err
+			// URL 非法等属于配置性错误（策略路由设计 §3）：不降级，保留原始
+			// 文案并支持 Unwrap 取回底层错误。
+			c.err = &RouteStateConfigError{Message: err.Error(), cause: err}
 			return
 		}
 		c.client = client
@@ -83,14 +85,14 @@ func (c *RedisRouteStateCounter) NextRouteCounterIndex(ctx context.Context, key 
 	case string:
 		parsed, parseErr := strconv.ParseInt(value, 10, 64)
 		if parseErr != nil {
-			return 0, &RouteStateURLError{Message: ErrRedisRouteCounterInvalidResult}
+			return 0, &RouteStateCounterInvalidResultError{Message: ErrRedisRouteCounterInvalidResult}
 		}
 		if parsed < 0 {
 			return 0, nil
 		}
 		return parsed, nil
 	default:
-		return 0, &RouteStateURLError{Message: ErrRedisRouteCounterInvalidResult}
+		return 0, &RouteStateCounterInvalidResultError{Message: ErrRedisRouteCounterInvalidResult}
 	}
 }
 
@@ -132,13 +134,13 @@ func (c *RedisRouteStateCounter) PeekRouteCounterIndex(ctx context.Context, key 
 	case string:
 		parsed, parseErr := strconv.ParseInt(value, 10, 64)
 		if parseErr != nil {
-			return 0, &RouteStateURLError{Message: ErrRedisRouteCounterInvalidResult}
+			return 0, &RouteStateCounterInvalidResultError{Message: ErrRedisRouteCounterInvalidResult}
 		}
 		if parsed < 0 {
 			return 0, nil
 		}
 		return parsed, nil
 	default:
-		return 0, &RouteStateURLError{Message: ErrRedisRouteCounterInvalidResult}
+		return 0, &RouteStateCounterInvalidResultError{Message: ErrRedisRouteCounterInvalidResult}
 	}
 }

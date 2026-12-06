@@ -314,9 +314,6 @@ func compareSoftConcurrencyCandidates(left softConcurrencyCandidate, right softC
 	if left.currentConcurrency != right.currentConcurrency {
 		return sign(left.currentConcurrency - right.currentConcurrency)
 	}
-	if delta := compareAccountQualityBand(left.account, right.account); delta != 0 {
-		return delta
-	}
 	return sign(left.index - right.index)
 }
 

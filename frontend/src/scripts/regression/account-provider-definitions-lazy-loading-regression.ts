@@ -97,7 +97,7 @@ assert.match(accountListDataSource, /enrichProviderDefinitionsWithConnectors\(/,
 assert.doesNotMatch(accountListDataSource, /FALLBACK_PROVIDERS/, '账户列表装载不得回落本地供应商常量')
 assert.doesNotMatch(accountEditFormSource, /FALLBACK_PROVIDERS/, '编辑表单不得回落本地供应商常量')
 assert.match(accountEditFormSource, /const availableProviders = computed\(mergedProviderDefinitions\)/, '表单展示与默认值必须共用同一套供应商定义合并逻辑')
-assert.match(defaultFormSource, /defaultAccountForm\(providerCode, protocolFamily, mergedProviderDefinitions\(\), providerProtocolProfileId\)/, '表单默认值必须使用已合并的完整供应商定义')
+assert.match(defaultFormSource, /defaultAccountForm\(providerCode, protocolFamily, mergedProviderDefinitions\(\), providerProtocolProfileId, capabilityDomain\)/, '表单默认值必须使用已合并的完整供应商定义')
 assert.doesNotMatch(defaultFormSource, /defaultAccountForm\([^\n]*options\.providers\.value/, '表单默认值不得直接使用缺少协议档案的轻量供应商 options')
 assert.match(mergedDefinitionsSource, /mergeProviderDefinition\(provider, loadedByCode\.get/, '合并必须以投影装配的基座定义为主')
 assert.doesNotMatch(mergedDefinitionsSource, /loaded\.protocolProfiles\.length > 0/, '服务端旧档案存在时不得整体反超投影')

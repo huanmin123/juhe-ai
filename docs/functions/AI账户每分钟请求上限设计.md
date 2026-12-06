@@ -58,13 +58,13 @@ accounts.rpm_limit integer NOT NULL DEFAULT 0
 
 RPM 按每次真实向上游出站的尝试计 1 次，不按客户端请求或并发占槽次数计。实现分两段：
 
-- 首次出站：`TryAcquire` 在同一原子临界区完成并发 + RPM 判定并预记 1 次；该预记由当前并发槽的首次真实出站消费，不重复计数。
+- 首次出站：`TryAcquire` 在同一原子临界区完成并发 + RPM 判定并预记 1 次；该预记只属于本并发槽的首次真实出站——首次出站发生即视为消费；槽位在从未真实出站的情况下释放时，释放路径同窗口退还 1 次（见下文退还边界）。
 - 同一并发槽内的后续出站：同账户瞬态重试、API Key 轮换、多 URL 轮询等，在 `PerformUpstreamRequestAttempt` 前调用 `ConsumeRPM` 原子消费 1 次。`ConsumeRPM` 拒绝时释放本次并发槽，按本地容量失败跳过候选，不发出该次上游请求。OAuth 401 刷新分支已随 2026-11-30 账户退场删除，不存在刷新后的同账户重试。
 
 具体包含：
 
 - 首次账户尝试；
-- 同账户 API Key 轮换后的重新尝试（每次重取计 1 次，因为每次都会真实出站）；
+- 同账户 API Key 轮换后的重新尝试（重取占槽预记 1 次；真实出站即消费，未出站释放按退还边界退回）；
 - 上游 4xx/5xx/传输失败的尝试（上游配额按收到的请求计费，不按成功计费）；
 - 多 URL 轮询的每次真实出站。
 
@@ -74,13 +74,14 @@ RPM 按每次真实向上游出站的尝试计 1 次，不按客户端请求或�
 - RPM 已满被拒绝的尝试（未占槽）；
 - 网关本地预检/请求体/负缓存等未进入账户派发的拒绝。
 
-边界（刻意保守）：占槽后但在真正出站前被跳过的少见路径（如上游 URL 构造为空）仍消耗 1 次 RPM。该口径保证不超上游配额，代价是极小概率少用一次配额，不引入跨路径退款复杂度。
+退还边界（T303②/T301）：占槽预记的 1 次只在两种情形留存计数——（1）槽位发生了首次真实出站（预记被消费，此后释放不再退还）；（2）本节下述的明确例外。除此之外，槽位在从未真实出站的情况下释放（Key 模型 busy/blocked 轮询重取、准备失败、去重拒绝、Key 池不可用、注册错误、锁行读失败、整池重扫、speed-first 预留未消费/已 take 未出站等出口），必须在释放时于同一 RPM 窗口内退还 1 次；窗口已滚动则跳过退还（旧窗口计数已随窗口失效，绝不在新区间减 1）。明确例外：①已到达出站点的尝试即使传输失败仍计数（上游按收到的请求计费）；②Redis 驱动保守不退——槽位在释放前已被移除（`removed = 0`，含「首退脚本已生效但 RPC 超时」后的二次 EVAL）或两次 release RPC 均失败时，宁可少退一次，不重复退、不误退。`ConsumeRPM` 拒绝不在退还列表：同一槽到达 `ConsumeRPM` 前必然已完成首次真实出站（预记已消费），拒绝后的释放走普通 `Release`，无预记可退。
 
 ### 4.2 窗口
 
 自然分钟固定窗口：`bucket = floor(nowMs / 60000)`，窗口结束时刻 `(bucket+1)*60000`。
 
 - 账户计数器保存 `rpmBucket` 与 `rpmCount`；读取或判定时发现 `rpmBucket != 当前 bucket`，视为 `count = 0` 并就地重置。
+- 退还的窗口校验（T303②）：未出站退还只携带槽位获取时观测的窗口结束时刻 `RPMResetAtMs`，仅当该窗口仍是当前窗口（`(bucket+1)*60000 == RPMResetAtMs`）时才减 1；窗口已滚动则跳过退还（旧窗口计数已失效，绝不在新区间减 1），计数下限 0（`count > 0` 才减）。memory 驱动以存储的 `rpmBucket == RPMResetAtMs/60000-1` 判定；Redis 驱动在 release 脚本内用与 acquire 同客户端时钟域的 `now_ms` 计算。
 - Redis 实现使用独立 RPM HASH 的 `rpm_bucket` / `rpm_count` 字段（与并发槽 ZSET 分离），键 TTL 只保留 2 个窗口（120000ms），窗口滚动后旧字段自然过期。
 - 不采用 60 秒滑动窗口：精确滑动窗口需要保存窗口内每次请求时间戳，1000 账户 × 600 RPM 约 60 万条记录（约 10–15MB 及持续清理开销），Redis ZSET 成本更高；固定窗口内存 O(1)，且与多数上游「每分钟」口径一致。
 
@@ -102,21 +103,27 @@ TryAcquire(accountID, totalLimit, lane, laneLimit, rpmLimit, nowMs):
 ```
 
 - 拒绝时**不得**自增任何计数。
-- `Release` 只回退 `total` 与 lane 计数，**不回退** `rpmCount`（请求已经出站或已占用配额）。
-- 返回结构新增 `RPMCurrent`、`RPMLimit`、`RPMResetAtMs`，供错误文案、审计和列表展示使用。
+- `Release` 只回退 `total` 与 lane 计数，**不回退** `rpmCount`（已出站槽的预记视为已消费；普通释放语义不变）。「未真实出站即释放」走独立退还路径（T303②）：memory 驱动 `ReleaseUnusedRPM` 在同一把锁内完成释放与退还（并发回退、监听器通知、窗口校验、有界减 1 一次完成）；Redis 驱动 `ReleaseAccountConcurrencyUnusedRPM` 在单次 EVAL 内完成 `ZREM` + 窗口校验 + 有界减 1（busy 轮询每 25ms 级重取不新增 Redis 往返），脚本仅当本次 `ZREM` 真正移除了槽位（`removed = 1`，超时重试的二次 EVAL 不重复退）、退款窗口仍是当前窗口且 `rpm_count > 0` 时减 1。两个驱动都由引擎侧 `sync.Once` 包装保证同一槽位释放/退还至多一次（重复 Release、显式释放后置 no-op、并发释放都不得重复减）。
+- 返回结构新增 `RPMCurrent`、`RPMLimit`、`RPMResetAtMs`，供错误文案、审计和列表展示使用；`RPMResetAtMs` 同时是未出站退还的退款窗口凭据（§4.2）。
 - `ConsumeRPM` 与 `TryAcquire` 共用同一 RPM 窗口字段（memory map / Redis RPM HASH），只自增 `rpmCount`，不碰并发槽集合；窗口滚动就地重置，Redis TTL 续 120s。首次占位的预记由调用方消费，后续每次真实出站再调用一次，避免双重计数。
 - `MemoryAccountConcurrency` 与 `RedisAccountConcurrency` 同契约；Redis 驱动的并发槽自 2026-11-13 起为 ZSET 槽集合（见 §4.5），RPM 仍为独立 HASH。
 
 ### 4.4 预留槽
 
-speed-first 切号预留槽在预留（`TryAcquireAsync`）时消耗 1 次 RPM；未使用的预留槽释放时只退还并发，不退还 RPM。理由：预留本身已经为潜在出站占用配额，且实现保持简单；该路径低频，保守口径不影响正确性。
+speed-first 切号预留槽在预留（`TryAcquireAsync`）时与其他占槽一样预记 1 次 RPM，并按「真实出站」判定归属（T301 两阶段释放，不再保留例外）：
+
+- **未消费中止**：轮次换代、attach 竞争失败、收尾排空等路径丢弃预留时调用 `Abort`。预留未被引擎 `TakeForAccount` 时释放槽位并在同一窗口退还预记 RPM；已被 take（`Consumed=true`）时槽所有权属于引擎，`Abort` 不动槽也不退还，避免误释放在途请求的槽。
+- **已 take 未出站**：引擎在发送前放弃（预算/容量/锁/URL 等出口）时走 `ReleaseUnused`，释放槽位并退还预记 RPM；适配器把预留槽的 `ReleaseUnused` 原样投影给引擎，包装与普通占槽一致。
+- **已真实出站**：`MarkFirstDispatch` 置位后释放只退并发，RPM 视为已消费（与 §4.1 一致）。
+
+预留视图的 `ReleaseFunc` 指向 `Abort`；协调器的释放臂均发生在引擎 take 之前。预留释放/退还同样幂等：`Release`、`Abort`、`ReleaseUnused` 共用同一 released 标记，至多执行一次。
 
 ### 4.5 并发槽租约模型（Redis，2026-11-13 根治）
 
 历史实现用 `HINCRBY total/lane` 维护计数器，异常路径（进程崩溃、release RPC 超时、acquire `EVAL` at-most-once、切号预留未消费）会永久留下非零计数，且 acquire 持续 `PEXPIRE 6h` 使泄漏值在活跃账户上无法回收（BUG-0361）。现行模型改为**槽集合**：
 
 - 键：`juhe-ai:<ns>:gateway-account-concurrency:account-concurrency:<accountID>:slots`（总集合）与 `...:slots:<lane>`（lane 集合），均为 ZSET；member = `<lane>:<token>`，score = 槽租约到期毫秒。
-- 当前并发 = 清理过期成员后的 `ZCARD`；acquire 在同一 Lua 内先 `ZREMRANGEBYSCORE -inf now` 再校验上限并 `ZADD`；release = `ZREM`（幂等，重复释放/超时重试不会产生负计数）。
+- 当前并发 = 清理过期成员后的 `ZCARD`；acquire 在同一 Lua 内先 `ZREMRANGEBYSCORE -inf now` 再校验上限并 `ZADD`；release = `ZREM`（幂等，重复释放/超时重试不会产生负计数）。引擎判定「未真实出站」的释放走同一 EVAL 内的 `ZREM` + 窗口校验 + 有界减 1（T303②，§4.3），超时重试的二次 EVAL 因 `ZREM removed = 0` 不重复退还。
 - 槽租约 30 分钟（覆盖单请求墙钟上限并留余量）；普通 HTTP 请求在 acquire 后每 20 分钟自动续租一次（最多 12 次≈4h，覆盖图片 attempt 默认 1h 上限与常规长流）；realtime 长连接在 WS ping（20s）周期调用 `Refresh` 续租。进程崩溃、release 丢失、acquire 结果不确定等窗口均在租约到期后自动回收。超过 4h 的已提交 SSE 不再由后台续租，槽到期后该请求不再计入并发（只少计、不泄漏），作为已知边界。
 - 空 lane 读语义：`CurrentAccountConcurrency(accountID, "")` 与 `LoadAccountCurrentConcurrencyByID` 返回账户总量；`LoadAccountCurrentConcurrencyByLane` 传具体 lane 时返回该 lane 集合大小。
 - 键级 TTL = 租约 + 5m 宽限，只用于空闲账户整体回收；不再作为泄漏兜底，也不会被持续流量无限续期。
@@ -141,10 +148,17 @@ RPM 耗尽与并发耗尽同属「本地容量不可用」：
 分组短队列已随高并发分组退役删除（[普通分组可选调度策略设计](普通分组可选调度策略设计.md) §3.3/§3.4）。容量失败统一走整池等待：
 
 - 容量判定同时看并发槽与 RPM（`TryAcquire` 原子判定），RPM 已用次数/重置时刻由 tracker 实时读（memory）或 HASH 读（Redis）；
-- 若本轮容量失败集合**全部**为 RPM，单次等待 `min(最近重置时刻 - now, 剩余请求预算)`，然后重跑整池轮次；不依赖 release 事件（RPM 重置没有槽释放事件）；
+- 若本轮容量失败集合**全部**为 RPM 且链面未置位单轮切组信号（见下），单次等待 `min(最近重置时刻 - now, 剩余请求预算)`，然后重跑整池轮次；不依赖 release 事件（RPM 重置没有槽释放事件）；
 - 并发失败或混合失败按既有整池退避重试；预算不足以覆盖到重置点 → 走既有 handoff，返回 429（§5.4）；
 - 不再有 `maxQueueWaitMs`、`MaxWaitMs` 分组队列参数或 `WaitForCapacity` 入口，最大等待统一由 `noAvailableAccountWaitTimeoutSeconds`（默认 270 秒）约束。
 - 若失败集合混合了并发与 RPM，保持现有 500ms 级退避重试，因为并发槽可能随时释放，不能盲目长等。
+- 容量等待受请求墙钟约束（2026-12-06 T302）：单次等待时长取「退避 / RPM 重置剩余」与服务端重试预算剩余、墙钟可决策预算（`GatewayRequestWallBudget.AvailableDecisionMs`，扣除最终响应保留）三者的最小值；墙钟可决策预算不足以支撑一次有意义尝试（`GatewayAttemptStartMinWindowMs`）或裁剪后等待 <=0 时不再等待，结束引擎内整池重试，由链面按既有终态渲染（普通分组 RPM 终态 429，其余 503）。最近 RPM 重置点加启动门槛晚于墙钟可决策窗口时同样直接结束——等到重置点也没有足够窗口发起尝试（2026-12-06 复审 N-2：只比较重置点会白等到墙钟耗尽）。容量信号未置位（单分组/后备分组已耗尽、媒体创建域、Gemini interaction 亲和锚定）时，全 RPM 保留「等到重置点」的既有语义（2026-12-06 复审恢复媒体域行为：媒体域只豁免可恢复失败等待，不改变 RPM 重置等待），但同样受上述裁剪，请求总时长不得超过请求墙钟。
+- 是否「一轮短退避后切组」由链面显式信号 `CapacityWaitSingleRound` 决定：信号成立条件是「未收窄回退记录显示多分组且仍有未耗尽后备分组」，且非媒体创建域、非 Gemini interaction 亲和锚定（后者候选单一且 `switchToFallbackGroup` 禁止切组，置位会把既有引擎内容量等待改成 500ms 后终态）。实现复用 `waitForRecoverableFailures` 的取反来判断「仍有后备可切」，但媒体域与亲和门在 `capacityWaitSingleRound` 内独立处理：媒体域等待可恢复失败为 false，却不因此置位切组信号；亲和锚定同理（2026-12-06 复审 N-5 统一口径：`waitForRecoverableFailures` 对亲和返回 true，引擎内等待；`capacityWaitSingleRound` 对亲和返回 false）。正常路由把 `APIKeyRecord` 收窄为选中分组单绑定，绑定数必须取 preflight 入口的 `GroupFallbackAPIKeyRecord`；只读收窄记录会把多分组请求误判成单分组、使切组信号恒为 false（2026-12-06 复审 P1）。置位时容量失败只做一轮既有短退避（默认 500ms，受服务端预算与墙钟裁剪）后返回 `UpstreamAttemptError`，由链面 `switchToFallbackGroup` 先切后备分组，避免主组饱和把墙钟耗尽、健康后备组用不上。
+- 容量退出必须恢复 `lastAttempt`（2026-12-06 T302 复审）：单轮切组、墙钟不足、重置点超出窗口三个出口在返回前把 `lastAttempt` 回填为最后一次容量失败（如 `rpm:limit` 与 `RetryAfterMs`）；否则后续候选留下的本地跳过标记（Key 池不可用等）会把 RPM 终态误渲染成 503。服务端预算已交接（handoff）出口同样回填后直接结束整池，不再进入 post-cycle 抑制复查——否则混合池（容量拒绝 + 本地抑制）的 all-suppressed 出口会把 `lastAttempt` 改写成 `account:locally_suppressed`（T302 复审 P2-4）。
+- 请求级真实出站预算检查覆盖全部等待入口（2026-12-06 复审 N-3）：容量等待入口、同账户重试预约前、候选入口（抑制复查/代理/并发与亲和 owner 短等之前）与整池 post-cycle 抑制复查前各检查一次；预算已满时直接返回 `gateway_request_attempt_limit_exhausted` 截断终态（审计 `stage=capacity_wait` / `same_account_retry` / `candidate_entry` / `suppression_wait`），不再等待容量恢复或账户恢复、不写同账户重试审计；否则截断终态会被推迟到等待/重试间隔，链面还可能多走一次后备分组 preflight。容量等待出口的锁租约按 resumed 语义释放（与循环头截断同口径，保留锁死账户的下次重试安排，复审 N-4）。
+- 可恢复失败导出（2026-12-06 复审 N-1/P0；2026-12-06 T317 统一分类）：请求内账户级失败由唯一分类入口 `requestAccountFailureRecoverable` 判定并写入唯一请求级集合 `recoverableFailedAccountIDs`（不再维护周期镜像集合）。可恢复三类：容量失败（并发/RPM）、整池本地抑制/预检半开、**到代理主机的 TCP/DNS 连接失败**（HTTP(S) `proxyconnect` / SOCKS5 代理主机 `dial`，属请求内已独立确认的代理连接事实）；终态五类：**代理 TLS/SOCKS5 握手失败与 CONNECT 隧道拒绝**（HTTP 非 200 / SOCKS5 reply!=0，T320：只写代理记忆、不导出可恢复等待）、代理配置缺失/停用/解密失败/池当前不可分配（`proxy:configured`）、因共享代理记忆跳过（`proxy:skipped`）、普通上游 transport/HTTP/协议失败、本地准备/配置/去重拒绝。容量失败的多分组单轮出口、整池本地抑制/预检半开终态与**代理连接级失败**终态把对应账户写入 `UpstreamAttemptError.RecoverableAccountIDs`；墙钟可决策预算已被裁剪到无法再发起尝试的容量出口**不导出**——重入引擎仍会在同一边界立即裁剪，导出只会让链面强制等待臂空转。三类代理链路建立失败（连接 / 握手 / 隧道拒绝）都写入代理记忆 `failedProxyDispatchKeys`，本轮后续绑定同一代理的账户以 `proxy:skipped` 跳过；只有连接级同时写入 `RecoverableAccountIDs`，握手/隧道拒绝不进入恢复等待。代理记忆只由已独立确认的代理连接/握手/隧道/准备事实写入，普通上游 transport failure 不得扩大为代理级排除（[AI账户错误语义与状态变更边界](AI账户错误语义与状态变更边界.md) §4）。链面在「切组返回 none 且仍有可恢复账户、预算未到 handoff」时置 `forceRecoverableFailureWait` 并继续循环，下一轮引擎按可恢复失败语义重试（抑制/容量账户进入等待域，代理连接失败在重入时重新解析/拨号）；该强制等待每请求至多一次，重入后仍无可切分组且再次导出可恢复账户时按耗尽终态结算，保证请求有界（2026-12-06 复审 P0）。媒体创建域不进入该等待臂。
+- 整池重扫不重复尝试同一请求内已本地耗尽的账户（Key 池不可用、attempt 去重拒绝、无上游 URL 等没有后续可发送尝试的出口）：引擎维护本地耗尽集合，候选循环在占槽前跳过，每个整池轮次至多记一条审计 metadata `gateway_dispatch_rescan_skipped_local_exhausted`（`accountIds` 为被跳过账户）；容量失败账户与可恢复屏蔽账户不进入该集合：容量失败按容量等待/切组语义处理，可恢复屏蔽在单分组、亲和锚定或切组未成时继续等待恢复，多分组仍有后备分组时先切组（§5.2）。集合作用域为单次引擎调用（`FetchFirstAvailableUpstream` 内创建）：链面切后备分组或响应层重派重新进入引擎时不继承，避免跨组误排除；若后续观测到同一请求跨引擎调用重复本地尝试的可测量成本，再评估升级为请求级持久集合。重扫与 busy 重取未出站的槽位在释放时同窗口退还（T303②，§4.1/§4.3）：不把预记 RPM 留在窗口计数里——RPM 只计真实出站，等待重试不会把未出站重取累计成频次耗尽。
+- 并发槽释放采用有界退避轮询，不采用释放事件通知（2026-12-06 补记的取舍）：Redis 驱动下并发槽是跨进程共享状态，释放事件需要新增发布/订阅通道及每个等待请求的订阅生命周期；轮询每次只对候选做一次原子 `TryAcquire`，释放后的额外等待上界为一个退避间隔，不新增运行态基础设施。重新评估的条件：容量等待时长的分位统计显示轮询粒度成为主要等待来源，或饱和时轮询对 Redis 的压力可测量。
 
 ### 5.4 终态
 
@@ -156,8 +170,11 @@ RPM 耗尽与并发耗尽同属「本地容量不可用」：
 ### 5.5 审计与观测
 
 - 审计 attempt：`errorPhase="dispatch"`、`errorCode="account_rpm_limit"`、`upstreamURL="rpm:limit"`；
+- 审计 metadata：整池重扫跳过请求内本地耗尽账户时记 `gateway_dispatch_rescan_skipped_local_exhausted`（每轮至多一条，含 `accountIds`）；
 - usage attempt：`failureAttribution="gateway_capacity"`、`upstreamURL="rpm:limit"`；
 - Prometheus 计数器：`juhe_ai_gateway_account_rpm_limited_total`（无业务维度标签，仅全仓统一的 `service` 进程标签；命中一次 RPM 拒绝加 1）；
+- 并发槽短等观测（C308-8，2026-12-06）：`juhe_ai_gateway_account_concurrency_waits_total{outcome}`（outcome 仅有界四值 `acquired` / `concurrency_exhausted` / `rpm_limited` / `aborted`）与 `juhe_ai_gateway_account_concurrency_wait_ms` 直方图（桶 120/240/480/600/900/1200ms）。只在真实发生短等（`waitedMs>0`）时记录；账户亲和 owner 的固定 200ms 轮询已由 `juhe_ai_gateway_session_affinity_affinity_wait_ms` 覆盖，不重复计数。该组指标用于验证 §5.2 的轮询取舍：若直方图分位集中在退避粒子上限，说明释放后的额外等待已成为主要来源，再评估事件通知；
+- 容量等待出口观测（T315，2026-12-06）：`juhe_ai_gateway_capacity_wait_exits_total{reason}`，reason 仅有界五值 `wall_budget`（墙钟可决策预算不足）、`reset_beyond_wall`（重置点加启动门槛晚于墙钟）、`budget_exhausted`（裁剪后等待 <=0）、`single_round`（多分组单轮切组）与 `handoff`（服务端预算已交接）。只计整池容量等待的退出，不改变既有 429/503 终态与审计；64 次预算截断另由 `juhe_ai_gateway_request_attempt_limit_exhausted_total{stage=capacity_wait}` 记录；
 - `classifyGatewayDispatchExhaustion` 新分类 `account_rpm_exhausted`。
 
 ## 6. 读面与前端展示

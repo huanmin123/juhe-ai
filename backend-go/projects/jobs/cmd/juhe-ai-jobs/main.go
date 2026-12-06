@@ -709,10 +709,11 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 				}
 				return j3Runner.Snapshot()
 			},
-			WorkerReady:  workerReady,
-			WorkerStatus: workerStatus,
-			LeaderReady:  leaderGate.IsLeader,
-			LeaderStatus: leaderGate.Status,
+			WorkerReady:    workerReady,
+			WorkerStatus:   workerStatus,
+			WorkerDegraded: worker.degraded,
+			LeaderReady:    leaderGate.IsLeader,
+			LeaderStatus:   leaderGate.Status,
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
@@ -868,6 +869,9 @@ type jobsHTTPDeps struct {
 	// worker 机制强制常开（2026-09-19 决策），无 Enabled 开关。
 	WorkerReady  func() bool
 	WorkerStatus func() map[string]any
+	// WorkerDegraded 投影关键任务缺失（如 account-circuit-recovery）；nil
+	// 表示无降级来源，健康载荷输出 degraded=false / degradedReasons=[]。
+	WorkerDegraded func() (bool, []string)
 	// LeaderReady/LeaderStatus 是 jobs 全局 leader lease 的只读观测面。
 	LeaderReady  func() bool
 	LeaderStatus func() map[string]any
@@ -937,6 +941,7 @@ func jobsHTTPHandler(deps jobsHTTPDeps) http.Handler {
 		ProxyLatencySnapshot:  deps.ProxyLatencySnapshot,
 		WorkerReady:           deps.WorkerReady,
 		WorkerStatus:          deps.WorkerStatus,
+		WorkerDegraded:        deps.WorkerDegraded,
 		LeaderReady:           deps.LeaderReady,
 		LeaderStatus:          deps.LeaderStatus,
 	}))
@@ -1048,6 +1053,7 @@ type healthDeps struct {
 	ProxyLatencySnapshot  func() (proxylatency.RunnerStatus, bool)
 	WorkerReady           func() bool
 	WorkerStatus          func() map[string]any
+	WorkerDegraded        func() (bool, []string)
 	LeaderReady           func() bool
 	LeaderStatus          func() map[string]any
 }
@@ -1103,6 +1109,11 @@ func healthHandler(deps healthDeps) http.Handler {
 		proxyLatencyIsReady := !deps.ProxyLatencyEnabled || proxyReady
 		workerIsReady := workerReady()
 		leaderIsReady := leaderReady()
+		workerIsDegraded := false
+		workerDegradedReasons := []string{}
+		if deps.WorkerDegraded != nil {
+			workerIsDegraded, workerDegradedReasons = deps.WorkerDegraded()
+		}
 		response.Header().Set("Content-Type", "application/json")
 		ready := leaderIsReady && runtimeLogOwnerHeld && accountHealthIsReady && accountBalanceIsReady && proxyLatencyIsReady && workerIsReady
 		payload := map[string]any{
@@ -1111,6 +1122,11 @@ func healthHandler(deps healthDeps) http.Handler {
 			"ownerMode":    deps.OwnerMode,
 			"leader":       leaderIsReady,
 			"leaderStatus": leaderStatus(),
+			// 关键后台任务缺失是降级态而非进程不可服务（C308-5）：jobs 仍可
+			// 执行其余任务，gateway 对 due OPEN 有请求热路径 canary 兜底，
+			// 所以 ready 保持现有编排语义，degraded 供巡检/告警读取。
+			"degraded":        workerIsDegraded,
+			"degradedReasons": workerDegradedReasons,
 			// 构建身份（升级兼容与迁移账本设计 §6.3）：纯加法键，编排探测只读 ready。
 			"version":                       version.Version,
 			"commit":                        version.Commit,

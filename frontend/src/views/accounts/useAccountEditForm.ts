@@ -52,6 +52,7 @@ import {
   type AccountProtocolChoice
 } from './accountEditFormDisplay'
 import { defaultAccountForm } from './accountFormDefaults'
+import { profileDefaultBaseUrlForDomain } from './accountConnectorProviderDefinitions'
 import {
   accountChatProtocolFaceOptions,
   accountDomainProtocolCode,
@@ -387,8 +388,15 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     visibleSavedAccountApiKeyRuntimeDetails(savedApiKeyRuntimeSnapshot.value, form.apiKeys)
   ))
 
-  function defaultForm(providerCode = '', protocolFamily: AccountProtocolFamily | '' = '', providerProtocolProfileId = ''): AccountFormModel {
-    return defaultAccountForm(providerCode, protocolFamily, mergedProviderDefinitions(), providerProtocolProfileId)
+  // 域参数由调用方显式传入（初始化 :172 的空表单先于 form 就绪，读不到域）：
+  // 表单预填与 pristine 判定必须按当前能力域取档案缺省 Base URL。
+  function defaultForm(
+    providerCode = '',
+    protocolFamily: AccountProtocolFamily | '' = '',
+    providerProtocolProfileId = '',
+    capabilityDomain?: AccountCapabilityDomain
+  ): AccountFormModel {
+    return defaultAccountForm(providerCode, protocolFamily, mergedProviderDefinitions(), providerProtocolProfileId, capabilityDomain)
   }
 
   function mergedProviderDefinitions(): ProviderDefinition[] {
@@ -434,7 +442,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingAccountAdvancedDetail.value = undefined
     keptBaseUrlHint.value = undefined
     clearDraftApiKeyTestSnapshot()
-    Object.assign(form, defaultForm(providerCode, protocolFamily))
+    Object.assign(form, defaultForm(providerCode, protocolFamily, undefined, form.capabilityDomain))
     resetDeferredAccountOptionState()
     ensureDefaultGroupSelected(form.providerCode)
     accountErrorPolicyRules.value = loadAccountErrorPolicyRules()
@@ -594,7 +602,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
         form,
         initialDefaults,
         isCurrent: () => isCurrentFormOpenRequest(requestToken) && modalOpen.value && form.providerCode === providerCode,
-        resolvedDefaults: () => defaultForm(providerCode, '')
+        resolvedDefaults: () => defaultForm(providerCode, '', undefined, form.capabilityDomain)
       })
     }).catch((error) => {
       if (!isCurrentFormOpenRequest(requestToken) || !modalOpen.value || form.providerCode !== providerCode) return
@@ -643,10 +651,11 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     // defaultForm 恒以 chat 域初始化；五域切换必须在同一 Object.assign 内写回域与
     // 域名协议面，否则模型目录/检查形态会按 chat 域瞬时重算。
     const currentDomain = form.capabilityDomain
-    const defaults = defaultForm(providerCode, choice.protocolFamily, providerProtocolProfileId)
-    // Base URL 三态：未手填（空或等于当前档案默认）随新档案预填；通用中转 ↔
+    // 五域表单预填按能力域取档案缺省（domainDefaultBaseUrls），chat 首域值仅作回落。
+    const defaults = defaultForm(providerCode, choice.protocolFamily, providerProtocolProfileId, currentDomain)
+    // Base URL 三态：未手填（空或等于当前域的档案缺省）随新档案预填；通用中转 ↔
     // 厂商原生一律重置；厂商原生 ↔ 厂商原生保留手填值并给出确认提示。
-    const currentProfileDefaultBaseUrl = (selectedProtocolProfile.value?.baseUrl ?? '').trim()
+    const currentProfileDefaultBaseUrl = (profileDefaultBaseUrlForDomain(selectedProtocolProfile.value, currentDomain) ?? '').trim()
     const currentBaseUrl = form.baseUrl
     const currentBaseUrlPristine = !currentBaseUrl.trim()
       || currentBaseUrl.trim() === currentProfileDefaultBaseUrl
@@ -1159,7 +1168,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
             : {})
         }
       : undefined
-    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId)
+    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
     const selectedGroup = sourceAccount.boundGroupId
       ? groupSelectionForId(sourceAccount.boundGroupId, sourceAccount.boundGroupName)
       : undefined
@@ -1270,7 +1279,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingScheduleFingerprint.value = undefined
     cloningSourceId.value = sourceAccount.id
     creatingAccountScopeParams.value = cloneScopeParams
-    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId)
+    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
     const sourceGroupId = sourceAccount.boundGroupId
       ?? options.groupIdForAccount(account.id)
       ?? account.boundGroupId

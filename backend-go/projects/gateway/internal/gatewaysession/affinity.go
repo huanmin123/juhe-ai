@@ -578,7 +578,8 @@ func (s *AffinityService) ClaimOpenAIAccountForSessionWithStateAsync(ctx context
 		if !s.canUseProcessLocalSessionAffinity() {
 			return "", false, false
 		}
-		return s.claimOpenAIAccountForSessionLocal(sessionAffinityKey, accountID, scope), true, true
+		owner, established := s.claimOpenAIAccountForSessionLocal(sessionAffinityKey, accountID, scope)
+		return owner, established, true
 	}
 	owner, established, err := s.claimRedis(ctx, sessionAffinityKey, accountID, scope)
 	if err != nil {
@@ -662,14 +663,22 @@ func (s *AffinityService) RememberOpenAIAccountForSessionLocal(sessionAffinityKe
 
 // claimOpenAIAccountForSessionLocal mirrors claimOpenAIAccountForSessionLocal.
 // First binder wins while the existing lease is active; an expired lease
-// allows the proposed account to rewrite the owner.
-func (s *AffinityService) claimOpenAIAccountForSessionLocal(sessionAffinityKey string, accountID string, scope *OpenAIGatewaySessionAffinityScope) string {
+// allows the proposed account to rewrite the owner. 返回值 established 与 Redis
+// 路径同口径：claim 前存在正值 lease 的活跃绑定才为 true，零 lease 占位
+// （新会话首次 claim）与过期 lease 均为 false，供名额规划区分是否等待
+// owner 名额。
+func (s *AffinityService) claimOpenAIAccountForSessionLocal(sessionAffinityKey string, accountID string, scope *OpenAIGatewaySessionAffinityScope) (string, bool) {
 	s.mu.Lock()
 	nowMs := s.clock().UnixMilli()
 	owner := ""
+	established := false
 	leaseHit := false
 	leaseExpired := false
 	if previous := s.sessionAffinityCacheGetLocked(sessionAffinityKey); previous != nil {
+		// 与 Redis claimRedis 一致：只有正值且未过期的 lease 才算既有会话；
+		// 零 lease 是 claim 占位或 legacy 记录，LeaseActive 的 legacy-active
+		// 语义只用于 first-binder-wins，不能当作名额等待资格。
+		established = previous.LeaseUntilMs > 0 && previous.LeaseActive(nowMs)
 		if previous.AccountID == accountID || previous.LeaseActive(nowMs) {
 			owner = previous.AccountID
 			leaseHit = true
@@ -691,7 +700,7 @@ func (s *AffinityService) claimOpenAIAccountForSessionLocal(sessionAffinityKey s
 	case leaseExpired:
 		gatewayusage.RecordGatewaySessionAffinityLeaseMetric(false)
 	}
-	return owner
+	return owner, established
 }
 
 // RememberOpenAIAccountTrafficMigrationPreference mirrors

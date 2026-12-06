@@ -67,6 +67,12 @@ type UpstreamAttemptError struct {
 	FailedAccountIDs        []string
 	RecoverableAccountIDs   []string
 	TerminalUpstreamFailure bool
+	// AttemptBudgetExhausted 表示请求级真实上游 attempt 安全上限到达
+	//（账户内 API Key 故障隔离设计「64 次真实上游 attempt 安全上限」）：
+	// 这是整个请求的终态，链面渲染固定 503
+	// gateway_request_attempt_limit_exhausted 契约，不切后备分组、不进入
+	// 可恢复等待（后备分组同样受同一请求预算约束）。
+	AttemptBudgetExhausted bool
 }
 
 func (e *UpstreamAttemptError) Error() string { return e.Message }
