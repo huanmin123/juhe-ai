@@ -71,6 +71,132 @@ func TestSchedulerRunExecutorRunBudgetEndsRunInsideBudget(t *testing.T) {
 	}
 }
 
+// leaseBudgetCaptureRunner 捕获逐任务预算传给 Runtime.Run 的 ctx deadline
+// 剩余量（round 到秒）。
+type leaseBudgetCaptureRunner struct {
+	remainder time.Duration
+}
+
+func (r *leaseBudgetCaptureRunner) Run(ctx context.Context, _ RunRequest) (RunResult, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		r.remainder = time.Until(deadline).Round(time.Second)
+	}
+	return RunResult{RunID: "run-lease-budget", Status: string(RunCompleted)}, nil
+}
+
+// TestSchedulerRunExecutorPerTaskBudgetFromPayloadLease 钉死逐任务预算
+// （2026-12-07 第二次裁决）：payload 冻结的 LeaseSeconds 优先按
+// ScheduleRunBudget 纯函数推导（3 题题库行租约 4074s → 预算 4044s）；缺
+// 字段（0）回退装配期 RunBudget；两者都缺则无预算（无 deadline）。
+func TestSchedulerRunExecutorPerTaskBudgetFromPayloadLease(t *testing.T) {
+	buildTask := func(leaseSeconds int64) ScheduleTask {
+		payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "full", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", ProbeSetVersion: "probe-4", IdentityKey: "identity-5", ScheduleID: "sch-1", OwnerID: "gateway-1", ScheduleRevision: 2, IntervalMinutes: 60, LeaseSeconds: leaseSeconds})
+		return ScheduleTask{Kind: SchedulerScheduled, Payload: payload}
+	}
+	execute := func(t *testing.T, task ScheduleTask, fallback time.Duration) time.Duration {
+		t.Helper()
+		runner := &leaseBudgetCaptureRunner{}
+		executor := &SchedulerRunExecutor{
+			Runtime:   runner,
+			RunBudget: fallback,
+			Build: func(_ context.Context, _ ScheduledPayload) (RunRequest, error) {
+				return RunRequest{}, nil
+			},
+			Scheduled: func(context.Context, ScheduledPayload, RunResult) error { return nil },
+		}
+		if err := executor.Execute(context.Background(), task); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		return runner.remainder
+	}
+	t.Run("LeaseSeconds优先推导", func(t *testing.T) {
+		// 回退值给 1 小时以证明被测预算来自 LeaseSeconds 而非装配期字段。
+		got := execute(t, buildTask(4074), time.Hour)
+		if got < 4040*time.Second || got > 4044*time.Second {
+			t.Fatalf("per-task budget=%v, want ~4044s (ScheduleRunBudget(4074s))", got)
+		}
+	})
+	t.Run("缺字段回退RunBudget", func(t *testing.T) {
+		got := execute(t, buildTask(0), time.Minute)
+		if got < 55*time.Second || got > 60*time.Second {
+			t.Fatalf("fallback budget=%v, want ~60s (assembly RunBudget)", got)
+		}
+	})
+	t.Run("恢复任务LeaseSeconds优先推导", func(t *testing.T) {
+		// 恢复臂逐任务预算（复审必补 2）：payload 冻结租约与 scheduled 同源
+		// 同推导，3 题题库行 4074s → 预算 4044s。
+		runner := &leaseBudgetCaptureRunner{}
+		executor := &SchedulerRunExecutor{
+			Runtime: runner,
+			Build: func(_ context.Context, _ ScheduledPayload) (RunRequest, error) {
+				return RunRequest{}, nil
+			},
+			Recovery: func(context.Context, RecoveryPayload, bool) error {
+				return nil
+			},
+		}
+		payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "full", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "7", ProbeSetVersion: "probe-4", IdentityKey: "identity-5", OwnerID: "gateway-1", EnforcementID: "enf-1", Generation: 2, RecoveryIntervalMinutes: 15, LeaseSeconds: 4074})
+		if err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: payload}); err != nil {
+			t.Fatalf("execute: %v", err)
+		}
+		if runner.remainder < 4040*time.Second || runner.remainder > 4044*time.Second {
+			t.Fatalf("recovery per-task budget=%v, want ~4044s (ScheduleRunBudget(4074s))", runner.remainder)
+		}
+	})
+	t.Run("都缺则无预算", func(t *testing.T) {
+		got := execute(t, buildTask(0), 0)
+		if got != 0 {
+			t.Fatalf("budget=%v, want no deadline", got)
+		}
+	})
+}
+
+// errorLeaseReleaser 是释放必失败的桩（释放失败不得影响原结算错误）。
+type errorLeaseReleaser struct{}
+
+func (errorLeaseReleaser) ReleaseLease(context.Context, ScheduleTask, time.Time) error {
+	return errors.New("lease release boom")
+}
+
+// TestSchedulerExecutorSettlementErrorSurvivesReleaseFailure 钉死释放韧性
+// （复审必补 3）：释放端口返回错误时，Execute 仍返回原结算错误（不吞并、
+// 不替换、不 panic）——scheduled 与 recovery 两臂。
+func TestSchedulerExecutorSettlementErrorSurvivesReleaseFailure(t *testing.T) {
+	build := func(_ context.Context, _ ScheduledPayload) (RunRequest, error) {
+		return RunRequest{}, nil
+	}
+	t.Run("scheduled臂", func(t *testing.T) {
+		executor := &SchedulerRunExecutor{
+			Runtime:      leaseReleaseCompletedRunner{runID: "run-release-fail"},
+			LeaseRelease: errorLeaseReleaser{},
+			Build:        build,
+			Scheduled: func(context.Context, ScheduledPayload, RunResult) error {
+				return errors.New("complete boom")
+			},
+		}
+		payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "full", ProviderCode: "openai", Threshold: 70, PenaltyAction: "fallback", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "3", ProbeSetVersion: "probe-4", IdentityKey: "identity-5", ScheduleID: "sch-1", OwnerID: "gateway-1", ScheduleRevision: 2, IntervalMinutes: 60, LeaseSeconds: 360})
+		err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerScheduled, Payload: payload})
+		if err == nil || !strings.Contains(err.Error(), "complete boom") || strings.Contains(err.Error(), "lease release boom") {
+			t.Fatalf("err=%v, want original settlement error without release error", err)
+		}
+	})
+	t.Run("recovery臂", func(t *testing.T) {
+		executor := &SchedulerRunExecutor{
+			Runtime:      leaseReleaseCompletedRunner{runID: "run-release-fail"},
+			LeaseRelease: errorLeaseReleaser{},
+			Build:        build,
+			Recovery: func(context.Context, RecoveryPayload, bool) error {
+				return errors.New("recovery CAS rejected")
+			},
+		}
+		payload, _ := json.Marshal(ScheduledPayload{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6", Profile: "full", ProviderCode: "openai", Threshold: 70, PenaltyAction: "quality_isolate", ConfigRevision: "4", DispatchRevision: 4, SourceConfigRevision: "src-4", SourceDispatchRevision: 4, PolicyRevision: "7", ProbeSetVersion: "probe-4", IdentityKey: "identity-5", OwnerID: "gateway-1", EnforcementID: "enf-1", Generation: 2, RecoveryIntervalMinutes: 15, LeaseSeconds: 360})
+		err := executor.Execute(context.Background(), ScheduleTask{Kind: SchedulerQualityRecovery, Payload: payload})
+		if err == nil || err.Error() != "recovery CAS rejected" {
+			t.Fatalf("err=%v, want original recovery settlement error verbatim", err)
+		}
+	})
+}
+
 func TestBusinessSchedulerRunBudgetCompletesInsideLeaseWindow(t *testing.T) {
 	db := wbOpenPGDB(t, []string{
 		`CREATE TABLE accounts (id TEXT PRIMARY KEY,vendor_code TEXT,config_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1,dispatch_revision INTEGER NOT NULL DEFAULT 1,authorization_instance_source_account_id TEXT)`,
@@ -89,6 +215,10 @@ func TestBusinessSchedulerRunBudgetCompletesInsideLeaseWindow(t *testing.T) {
 	// Lease 2s => budget 1s (ScheduleRunBudget). The blocking runner only
 	// returns when the budget context expires, so the whole run is bounded by
 	// the budget and CompleteScheduled must still land before lease expiry.
+	// 逐任务预算（2026-12-07 第二次裁决）后本用例断言不变：无题库行的
+	// claim 冻结 LeaseSeconds=2 → ScheduleRunBudget(2s)=1s，与装配期
+	// RunBudget=ScheduleRunBudget(EffectiveLease()) 同值（2s 租约 ≤ 30s
+	// 余量取半，两者仍一致），无题库行的租约/预算口径不因逐行化漂移。
 	source := &BusinessSchedulerSource{Business: db, Store: store, OwnerID: "gateway-1", Lease: 2 * time.Second}
 	if source.EffectiveLease() != 2*time.Second {
 		t.Fatalf("EffectiveLease=%s", source.EffectiveLease())
@@ -195,7 +325,7 @@ func TestSchedulerPanicWritesFailureFence(t *testing.T) {
 	reports := make(chan SchedulerError, 4)
 	executeSchedulerBatch(context.Background(), panickingExecutor{}, recorder, SchedulerScheduled, []ScheduleTask{{ID: "panic-task", Kind: SchedulerScheduled}}, func(event SchedulerError) {
 		reports <- event
-	}, 4)
+	}, 4, nil)
 	recorder.mu.Lock()
 	failed := append([]string(nil), recorder.failed...)
 	completed := append([]string(nil), recorder.completed...)
@@ -254,7 +384,7 @@ func TestSchedulerCapsConcurrentBatchExecution(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		tasks = append(tasks, ScheduleTask{ID: fmt.Sprintf("task-%d", i), Kind: SchedulerScheduled})
 	}
-	executeSchedulerBatch(context.Background(), executor, schedulerSource{}, SchedulerScheduled, tasks, nil, 2)
+	executeSchedulerBatch(context.Background(), executor, schedulerSource{}, SchedulerScheduled, tasks, nil, 2, nil)
 	executor.mu.Lock()
 	maxSeen, executed := executor.maxSeen, executor.executed
 	executor.mu.Unlock()

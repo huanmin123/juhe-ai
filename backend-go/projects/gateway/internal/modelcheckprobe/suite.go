@@ -67,8 +67,9 @@ type Suite struct {
 	Retry RetryOptions
 	// QuizRetry 是题库两跳（作答/裁判）专用的每尝试阶梯（总时间口径，
 	// QuizRetryOptions 90/180/300）。零值回退 s.Retry（既有套件与测试兼容）；
-	// 只随 manual / schedule_now / 题库测试链装配（计划/恢复链维持探针阶梯，
-	// 其执行预算受 scheduler lease fence 约束）。
+	// 四条触发链（manual / schedule_now / scheduled 计划 / quality_recovery
+	// 恢复）与题库测试链全装配（2026-12-07 第二次裁决），计划/恢复链执行
+	// 预算=ScheduleRunBudget(LeaseForQuestions(题量))。
 	QuizRetry RetryOptions
 	// QuizRequested marks that the owner resolved a custom quiz configuration.
 	// It stays true even when every configured id was filtered out, so the

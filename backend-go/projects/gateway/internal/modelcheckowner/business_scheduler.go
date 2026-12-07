@@ -29,6 +29,11 @@ type BusinessSchedulerSource struct {
 	Lease    time.Duration
 }
 
+// businessLeaseDefault 是 Claim 未配置 Lease 时的默认业务租约（6 分钟）：
+// claim 一次性写入且执行期不续期，无题库行的执行预算=ScheduleRunBudget(6m)=5.5
+// 分钟。
+const businessLeaseDefault = 6 * time.Minute
+
 // CheckContract verifies the Business tables and columns that make the
 // schedule/recovery lease and completion transactions safe to mount.
 func (s *BusinessSchedulerSource) CheckContract(ctx context.Context) error {
@@ -69,7 +74,7 @@ func (s *BusinessSchedulerSource) Claim(ctx context.Context, kind SchedulerKind,
 	}
 	lease := s.Lease
 	if lease <= 0 {
-		lease = 6 * time.Minute
+		lease = businessLeaseDefault
 	}
 	tx, err := s.Business.BeginTx(ctx, nil)
 	if err != nil {
@@ -90,15 +95,42 @@ func (s *BusinessSchedulerSource) Claim(ctx context.Context, kind SchedulerKind,
 	return tasks, tx.Commit()
 }
 
-// EffectiveLease returns the Business lease duration Claim actually writes
-// (claimSchedules and claimRecoveries share this default). Assembly sites
-// derive the run execution budget from it via ScheduleRunBudget so the lease
-// window and the in-run deadline cannot drift apart.
+// EffectiveLease returns the Business lease duration Claim writes for rows
+// without a question bank (claimSchedules and claimRecoveries share this
+// default). Since the 2026-12-07 second ruling it is only the fallback for
+// the assembly-time RunBudget: quiz rows get a per-row lease
+// (LeaseForQuestions) frozen into the payload and the executor derives their
+// budget per task from it, so this value no longer bounds quiz-row runs.
 func (s *BusinessSchedulerSource) EffectiveLease() time.Duration {
 	if s == nil || s.Lease <= 0 {
-		return 6 * time.Minute
+		return businessLeaseDefault
 	}
 	return s.Lease
+}
+
+// QuizAwareRunBudget 推导 n 题题库一次运行（run-now 与调度计划/恢复共用）
+// 的执行预算，与 run-now 默认预算同源：n<=0 返回基础预算
+// scheduleRunNowBaseBudget（10 分钟）；否则基础 + 题库两跳最坏
+// modelcheckprobe.QuizWorstCaseDuration(n)。
+func QuizAwareRunBudget(n int) time.Duration {
+	if n <= 0 {
+		return scheduleRunNowBaseBudget
+	}
+	return scheduleRunNowBaseBudget + modelcheckprobe.QuizWorstCaseDuration(n)
+}
+
+// LeaseForQuestions 推导 n 题题库行的调度租约（claim 逐行写入，执行期不
+// 续期）：n<=0 返回 EffectiveLease()（未配置即默认 6 分钟）；否则
+// QuizAwareRunBudget(n) + BusinessLeaseExecutionMargin。恒等式
+// ScheduleRunBudget(LeaseForQuestions(n)) == QuizAwareRunBudget(n)（n≥1）
+// 保证租约窗口与执行预算同源不漂移；崩溃/属主丢失时题库行的锁窗代价显式
+// 接受（3 题最长租约约 67.9 分钟，期间该行不可被其他属主接管，属主围栏
+// 释放与运行期心跳见 scheduler.go / runtime.go）。
+func (s *BusinessSchedulerSource) LeaseForQuestions(n int) time.Duration {
+	if n <= 0 {
+		return s.EffectiveLease()
+	}
+	return QuizAwareRunBudget(n) + BusinessLeaseExecutionMargin
 }
 
 func (s *BusinessSchedulerSource) Complete(ctx context.Context, task ScheduleTask) error {
@@ -145,16 +177,24 @@ func (s *BusinessSchedulerSource) claimSchedules(ctx context.Context, tx *sql.Tx
 	rows.Close()
 	var tasks []ScheduleTask
 	for _, row := range scanned {
-		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("model_quality_schedules")+` SET lease_owner=?,lease_until=?,updated_at=? WHERE id=? AND revision=? AND enabled=1 AND (lease_until IS NULL OR lease_until<=?)`), s.OwnerID, now.Add(lease).UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), row.id, row.revision, now.UTC().Format(time.RFC3339Nano))
+		// 逐行题库感知租约（2026-12-07 第二次裁决）：配置题库的行按
+		// LeaseForQuestions(题量) 放大（租约与执行预算同源推导），无题库行
+		// 维持归一化默认租约；租约秒数同步冻结进 payload，执行器逐任务推导
+		// 预算（ScheduleRunBudget(LeaseSeconds)）。
+		rowLease := lease
+		if n := len(qualityCustomQuestionIds(row.customQuestionIds)); n > 0 {
+			rowLease = s.LeaseForQuestions(n)
+		}
+		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("model_quality_schedules")+` SET lease_owner=?,lease_until=?,updated_at=? WHERE id=? AND revision=? AND enabled=1 AND (lease_until IS NULL OR lease_until<=?)`), s.OwnerID, now.Add(rowLease).UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano), row.id, row.revision, now.UTC().Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			continue
 		}
-		// claim 时冻结：题库 id 与超时处罚开关取自 schedule 行并写入不可变
-		// payload，运行中的配置变更不影响本次执行。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: s.OwnerID, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), TimeoutPenaltyEnabled: row.timeoutPenalty})
+		// claim 时冻结：题库 id、超时处罚开关与本行租约秒数取自 schedule 行
+		// 并写入不可变 payload，运行中的配置变更不影响本次执行。
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: row.action, ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.configRevision), SourceDispatchRevision: int64(row.dispatchRevision), PolicyRevision: strconv.Itoa(row.revision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.id, OwnerID: s.OwnerID, ScheduleRevision: row.revision, IntervalMinutes: row.interval, RecoveryIntervalMinutes: row.recoveryInterval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), TimeoutPenaltyEnabled: row.timeoutPenalty, LeaseSeconds: int64(rowLease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
@@ -197,7 +237,13 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 	rows.Close()
 	var tasks []ScheduleTask
 	for _, row := range scanned {
-		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("account_quality_enforcements")+` SET recovery_lease_owner=?,recovery_lease_until=?,account_config_revision=?,updated_at=? WHERE account_id=? AND enforcement_id=? AND generation=? AND state='active' AND action='quality_isolate' AND (recovery_lease_until IS NULL OR recovery_lease_until<=?)`), s.OwnerID, now.Add(lease).UTC().Format(time.RFC3339Nano), row.configRevision, now.UTC().Format(time.RFC3339Nano), row.accountID, row.enforcementID, row.generation, now.UTC().Format(time.RFC3339Nano))
+		// 逐行题库感知租约：与 claimSchedules 同口径，配置题库的恢复行按
+		// LeaseForQuestions(题量) 放大，无题库行维持归一化默认租约。
+		rowLease := lease
+		if n := len(qualityCustomQuestionIds(row.customQuestionIds)); n > 0 {
+			rowLease = s.LeaseForQuestions(n)
+		}
+		res, err := tx.ExecContext(ctx, q(`UPDATE `+s.table("account_quality_enforcements")+` SET recovery_lease_owner=?,recovery_lease_until=?,account_config_revision=?,updated_at=? WHERE account_id=? AND enforcement_id=? AND generation=? AND state='active' AND action='quality_isolate' AND (recovery_lease_until IS NULL OR recovery_lease_until<=?)`), s.OwnerID, now.Add(rowLease).UTC().Format(time.RFC3339Nano), row.configRevision, now.UTC().Format(time.RFC3339Nano), row.accountID, row.enforcementID, row.generation, now.UTC().Format(time.RFC3339Nano))
 		if err != nil {
 			return nil, err
 		}
@@ -206,14 +252,60 @@ func (s *BusinessSchedulerSource) claimRecoveries(ctx context.Context, tx *sql.T
 		}
 		// 恢复路径的题库配置与 scheduled 同语义：触发源是 schedule 时冻结该
 		// schedule 行的配置，否则回落系统账户的 policy 行配置；NULL 一律归一
-		// 为空（不执行题库家族）。
-		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: "quality_isolate", ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.sourceConfigRevision), SourceDispatchRevision: int64(row.sourceDispatchRevision), PolicyRevision: strconv.Itoa(row.policyRevision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.scheduleID, OwnerID: s.OwnerID, EnforcementID: row.enforcementID, Generation: row.generation, RecoveryIntervalMinutes: row.interval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds)})
+		// 为空（不执行题库家族）。租约秒数同步冻结进 payload（契约统一）。
+		payload, err := json.Marshal(ScheduledPayload{SystemAccountID: row.systemID, ActorSystemAccountID: row.systemID, TargetType: "account", TargetID: row.accountID, Model: row.model, Profile: row.profile, ProviderCode: row.provider, Threshold: row.threshold, PenaltyAction: "quality_isolate", ConfigRevision: strconv.Itoa(row.configRevision), DispatchRevision: int64(row.dispatchRevision), SourceConfigRevision: strconv.Itoa(row.sourceConfigRevision), SourceDispatchRevision: int64(row.sourceDispatchRevision), PolicyRevision: strconv.Itoa(row.policyRevision), ProbeSetVersion: probeSetForProfile(row.profile), IdentityKey: row.systemID + ":" + row.accountID + ":" + row.model, ScheduleID: row.scheduleID, OwnerID: s.OwnerID, EnforcementID: row.enforcementID, Generation: row.generation, RecoveryIntervalMinutes: row.interval, CustomQuestionIds: qualityCustomQuestionIds(row.customQuestionIds), LeaseSeconds: int64(rowLease / time.Second)})
 		if err != nil {
 			return nil, err
 		}
 		tasks = append(tasks, ScheduleTask{ID: "recovery:" + row.accountID + ":" + row.enforcementID + ":" + strconv.Itoa(row.generation), Kind: SchedulerQualityRecovery, OwnerID: s.OwnerID, Payload: payload})
 	}
 	return tasks, nil
+}
+
+// ReleaseLease 实现 SchedulerLeaseReleaser（属主围栏释放，2026-12-07 第二次
+// 裁决）：仅在本任务结算未落库（完成回写返回错误或任务 panic）后调用，
+// 尽力清掉本属主的本行业务租约，避免崩溃场景外的锁窗拖到自然到期。谓词带
+// 属主与预期到期上界（lease_until/recovery_lease_until<=expectedLeaseUntil，
+// 即 claim 时刻的本行租约到期时刻），恢复行另带 generation 谓词——新代次
+// 已重领的行不会被本代次任务误清；scheduled 行不带 revision 漂移谓词——
+// revision 漂移正是要释放的场景；上界保证同属主后续重新领取的更晚新租约
+// （R4）不会被误清，异属主租约由属主谓词拦截。不改 next_run_at / recovery_due_at：
+// 结算未落库意味着本轮结果作废，行按既有周期由后续轮次重跑。
+func (s *BusinessSchedulerSource) ReleaseLease(ctx context.Context, task ScheduleTask, expectedLeaseUntil time.Time) error {
+	if s == nil || s.Business == nil {
+		return errors.New("J3b Business scheduler lease release source is not initialized")
+	}
+	var payload ScheduledPayload
+	if err := json.Unmarshal(task.Payload, &payload); err != nil {
+		return fmt.Errorf("decode J3b lease release payload: %w", err)
+	}
+	owner := strings.TrimSpace(payload.OwnerID)
+	if owner == "" {
+		return errors.New("J3b lease release owner is unknown")
+	}
+	bound := expectedLeaseUntil.UTC().Format(time.RFC3339Nano)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if payload.EnforcementID != "" {
+		res, err := s.Business.ExecContext(ctx, s.bind(`UPDATE `+s.table("account_quality_enforcements")+` SET recovery_lease_owner=NULL,recovery_lease_until=NULL,updated_at=? WHERE account_id=? AND enforcement_id=? AND generation=? AND recovery_lease_owner=? AND recovery_lease_until<=?`), now, payload.TargetID, payload.EnforcementID, payload.Generation, owner, bound)
+		if err != nil {
+			return fmt.Errorf("release J3b recovery lease: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			slog.Info("J3b 恢复租约已按属主围栏释放", "accountId", payload.TargetID, "enforcementId", payload.EnforcementID, "generation", payload.Generation)
+		}
+		return nil
+	}
+	if strings.TrimSpace(payload.ScheduleID) == "" {
+		return errors.New("J3b lease release schedule is unknown")
+	}
+	res, err := s.Business.ExecContext(ctx, s.bind(`UPDATE `+s.table("model_quality_schedules")+` SET lease_owner=NULL,lease_until=NULL,updated_at=? WHERE id=? AND lease_owner=? AND lease_until<=?`), now, payload.ScheduleID, owner, bound)
+	if err != nil {
+		return fmt.Errorf("release J3b schedule lease: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		slog.Info("J3b 计划租约已按属主围栏释放", "scheduleId", payload.ScheduleID)
+	}
+	return nil
 }
 
 func (s *BusinessSchedulerSource) CompleteScheduled(ctx context.Context, payload ScheduledPayload, result RunResult) error {
@@ -418,8 +510,9 @@ type ScheduleRunNowService struct {
 	Store  *Store
 	Active *modelcheckactive.Registry
 	Now    func() time.Time
-	// RunBudget 限制一次异步执行的墙钟时长；0 用默认（基础 10 分钟+题库预算，
-	// 题库预算=按题量×两跳×阶梯最坏 QuizWorstCaseDuration，无题库即 10 分钟）。
+	// RunBudget 限制一次异步执行的墙钟时长；0 用默认 QuizAwareRunBudget(题量)
+	// （基础 10 分钟+按题量×两跳×阶梯最坏 QuizWorstCaseDuration，无题库即
+	// 10 分钟；与调度计划/恢复链的逐行租约 LeaseForQuestions 同源推导）。
 	RunBudget time.Duration
 	// RunIDWait 是单条受理等待 OnStarted 回调拿 runId 的窗口；0 用默认 3s。
 	RunIDWait time.Duration
@@ -710,10 +803,10 @@ func (s *ScheduleRunNowService) clearInflight(scheduleID string) {
 func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID chan string, release func()) {
 	budget := s.RunBudget
 	if budget <= 0 {
-		// 题库感知预算（2026-12-07 裁决）：题库两跳按 90/180/300 秒阶梯计总
-		// 时间，最坏 574s/跳（含 2 次 2s 重试等待）；预算=基础 10 分钟+按题量
-		// 推导的最坏和（3 题最坏 3444s≈57.4 分钟）。无题库时维持基础 10 分钟。
-		budget = scheduleRunNowBaseBudget + modelcheckprobe.QuizWorstCaseDuration(len(snapshot.CustomQuestionIds))
+		// 题库感知预算（2026-12-07 裁决）：与调度计划/恢复链共用同一推导
+		// （QuizAwareRunBudget）：预算=基础 10 分钟+按题量×两跳×题库阶梯最坏
+		// 和（3 题最坏 3444s≈57.4 分钟）。无题库时维持基础 10 分钟。
+		budget = QuizAwareRunBudget(len(snapshot.CustomQuestionIds))
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()

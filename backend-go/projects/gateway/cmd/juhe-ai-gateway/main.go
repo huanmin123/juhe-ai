@@ -525,11 +525,13 @@ func main() {
 					}
 					return modelcheckowner.RunRequest{TargetType: payload.TargetType, TargetID: payload.TargetID, Model: payload.Model, Profile: payload.Profile, SystemAccountID: payload.SystemAccountID, ActorSystemAccountID: payload.ActorSystemAccountID, ProviderCode: target.ProviderCode, Threshold: payload.Threshold, PenaltyAction: payload.PenaltyAction, ConfigRevision: payload.ConfigRevision, SourceConfigRevision: payload.SourceConfigRevision, SourceDispatchRevision: payload.SourceDispatchRevision, PolicyRevision: payload.PolicyRevision, ProbeSetVersion: payload.ProbeSetVersion, IdentityKey: payload.IdentityKey, DispatchRevision: payload.DispatchRevision}, nil
 				}
-				// RunBudget 把每次租约内运行封顶在 lease-30s：schedule/recovery
-				// 的业务租约执行期不续期，超预算的运行走既有失败终态路径，
-				// CompleteScheduled/恢复 CAS 仍在租约窗口内落库，避免租约过期
-				// 后同 schedule 被二次认领且首个运行的结算被永久拒绝。
-				executor := &modelcheckowner.SchedulerExecutorMux{Runs: &modelcheckowner.SchedulerRunExecutor{Runtime: runtime, Build: build, Recovery: recovery.Complete, Scheduled: source.CompleteScheduled, FailedRuns: store, RunBudget: modelcheckowner.ScheduleRunBudget(source.EffectiveLease())}, Health: &modelcheckowner.HealthSyncRetryExecutor{Projector: projector}}
+				// RunBudget 是装配期回退预算（payload 未冻结租约 LeaseSeconds=0
+				// 的旧 payload 才用到）：把每次租约内运行封顶在 lease-30s。
+				// claim 逐行冻结 LeaseSeconds 后，执行预算按
+				// ScheduleRunBudget(LeaseSeconds) 逐任务推导，题库感知租约的
+				// 行获得放大预算；LeaseRelease 是属主围栏释放端口，结算未落库
+				// （回写错误/panic）时尽力清租约，避免锁窗拖到自然到期。
+				executor := &modelcheckowner.SchedulerExecutorMux{Runs: &modelcheckowner.SchedulerRunExecutor{Runtime: runtime, Build: build, Recovery: recovery.Complete, Scheduled: source.CompleteScheduled, FailedRuns: store, RunBudget: modelcheckowner.ScheduleRunBudget(source.EffectiveLease()), LeaseRelease: source}, Health: &modelcheckowner.HealthSyncRetryExecutor{Projector: projector}}
 				return source, executor
 			},
 			// 计划立即执行（D3/D4）：受理快照 -> businessSource.Resolve（恢复类

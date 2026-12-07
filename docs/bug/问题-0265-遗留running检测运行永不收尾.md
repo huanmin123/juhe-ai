@@ -55,3 +55,5 @@ WHERE status='running' AND updated_at::timestamptz < <now-阈值>::timestamptz
 2026-10-02
 
 2026-10-06 状态同步：随 10-02 17:1x 发布（发布记录显式点名）；10-04 SQLite 补齐已入库随后续批次；HEAD 复核「SweepStaleRuns/StaleRunningMS（modelcheckowner host.go、accounttest/queue.go）」命中。
+
+2026-12-07 状态同步：题库感知长预算依赖运行期心跳保活 `updated_at` 的口径已在 [模型检测设计](../functions/模型检测设计.md) §8 固化——run-now 与计划/恢复链题库行（逐行租约 `LeaseForQuestions`，预算最长约 67.4 分钟）同样靠心跳保活，心跳失活由本 sweep 收口，误收兜底为终态 CAS 显式失败；sweep 机制本身（30 分钟阈值、幂等、`owner_lost` 语义）无变化。同日计划/恢复链题库阶梯四链全装配落地，逐行租约、属主围栏释放与并发结构见 [模型质量定时检查与处罚恢复设计](../functions/模型质量定时检查与处罚恢复设计.md) §7.1。

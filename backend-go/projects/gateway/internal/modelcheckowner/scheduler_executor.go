@@ -44,6 +44,12 @@ type ScheduledPayload struct {
 	// 开启后检测环节超时按该环节失败计分/处罚；默认关闭（omitempty）维持
 	// 现状。恢复 payload（quality_recovery）不携带本开关。
 	TimeoutPenaltyEnabled bool `json:"timeoutPenaltyEnabled,omitempty"`
+	// LeaseSeconds 是 claim 时冻结的本行业务租约秒数（逐行题库感知租约，
+	// 2026-12-07 第二次裁决；无题库行也写默认租约秒数，payload 契约统一）。
+	// 执行器按 ScheduleRunBudget(LeaseSeconds) 逐任务推导执行预算；属主围栏
+	// 释放（SchedulerLeaseReleaser）按 执行开始时刻+LeaseSeconds 计算预期
+	// 到期上界。0 = 旧 payload 未冻结租约，回退装配期 RunBudget。
+	LeaseSeconds int64 `json:"leaseSeconds,omitempty"`
 }
 
 // SchedulerRunBuilder resolves a durable scheduled payload to a complete
@@ -112,13 +118,25 @@ type SchedulerRunExecutor struct {
 	// renews it during execution; without a budget a slow full-profile run
 	// could outlive the lease, letting another owner re-claim the same
 	// schedule while the first run is still probing and permanently rejecting
-	// its completion (stale lease). When positive, Runtime.Run executes under
-	// this deadline and a timeout ends through the same durable failure path
-	// as any probe error, so the completion write lands inside the remaining
-	// lease window. Zero disables the budget: manual HTTP runs run without a
-	// Business lease and executors assembled without one must not inherit a
-	// deadline they cannot justify.
+	// its completion (stale lease). Since the 2026-12-07 second ruling the
+	// claim freezes each row's quiz-aware lease into the payload
+	// (ScheduledPayload.LeaseSeconds); the executor derives the per-task
+	// budget from it via ScheduleRunBudget, so quiz rows get the enlarged
+	// window (LeaseForQuestions) while this field stays as the fallback for
+	// payloads that carry no frozen lease (LeaseSeconds=0). A run whose
+	// settlement is lost (completion write-back error or task panic) is
+	// mitigated by the owner-fenced lease release (LeaseRelease below).
+	// When positive, Runtime.Run executes under this deadline and a timeout
+	// ends through the same durable failure path as any probe error, so the
+	// completion write lands inside the remaining lease window. Zero disables
+	// the budget: manual HTTP runs run without a Business lease and executors
+	// assembled without one must not inherit a deadline they cannot justify.
 	RunBudget time.Duration
+	// LeaseRelease 是可选的属主围栏释放端口（nil 保持旧行为）：本任务结算
+	// 未落库——Scheduled/Recovery 完成回写返回错误（含 ctx 取消、stale、
+	// DB 错误）或任务 panic（panic 臂在 scheduler.go 的批次围栏）——时尽力
+	// 清掉本属主租约，避免锁窗拖到自然到期。释放失败只记日志不上抛。
+	LeaseRelease SchedulerLeaseReleaser
 }
 
 // BusinessLeaseExecutionMargin is the safety margin kept between a leased
@@ -165,6 +183,9 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	if task.Kind == SchedulerScheduled && (e.Scheduled == nil || strings.TrimSpace(payload.OwnerID) == "" || payload.ScheduleRevision < 1 || payload.IntervalMinutes < 1) {
 		return errors.New("J3b scheduled task completion metadata is incomplete")
 	}
+	// 执行开始时刻是属主围栏释放的到期上界锚点：领取先于执行，故
+	// 执行开始+冻结租约必然不早于行上真实 lease_until。
+	executeStartedAt := time.Now().UTC()
 	request, err := e.Build(ctx, payload)
 	if err != nil {
 		// D6：Build 失败先落一条可查的 failed run 记录，再走计划/恢复回写，
@@ -185,6 +206,7 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 				completion.RunID = failedRunID
 			}
 			if completeErr := e.Scheduled(ctx, payload, completion); completeErr != nil {
+				releaseLeaseBestEffort(e.LeaseRelease, task, executeStartedAt)
 				return errors.Join(fmt.Errorf("build J3b scheduled request: %w", err), fmt.Errorf("complete J3b scheduled task: %w", completeErr))
 			}
 		}
@@ -218,10 +240,17 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 	// writes below must keep the scheduler's undeadlined context: an expired
 	// budget context would otherwise prevent the very completion/failure
 	// fence that records the timeout inside the remaining lease window.
+	// 逐任务预算（2026-12-07 第二次裁决）：payload 冻结的本行租约优先按
+	// ScheduleRunBudget 纯函数推导（题库感知租约的行获得放大预算）；缺字段
+	// （LeaseSeconds=0，旧 payload）回退装配期 RunBudget。
+	budget := e.RunBudget
+	if payload.LeaseSeconds > 0 {
+		budget = ScheduleRunBudget(time.Duration(payload.LeaseSeconds) * time.Second)
+	}
 	runCtx := ctx
-	if e.RunBudget > 0 {
+	if budget > 0 {
 		var cancel context.CancelFunc
-		runCtx, cancel = context.WithTimeout(ctx, e.RunBudget)
+		runCtx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
 	result, runErr := e.Runtime.Run(runCtx, request)
@@ -233,6 +262,7 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 			completion.Status = string(RunFailed)
 		}
 		if completeErr := e.Scheduled(ctx, payload, completion); completeErr != nil {
+			releaseLeaseBestEffort(e.LeaseRelease, task, executeStartedAt)
 			return fmt.Errorf("complete J3b scheduled task: %w", completeErr)
 		}
 		// The durable schedule completion records failed probe results and
@@ -256,7 +286,20 @@ func (e *SchedulerRunExecutor) Execute(ctx context.Context, task ScheduleTask) e
 		// evidence/trust gates used by health projection; missing metadata is
 		// fail-closed so an older/partial runtime cannot accidentally recover.
 		passed := runErr == nil && result.Status == string(RunCompleted) && runResultRecoveryEligible(result, payload.Threshold, payload.Profile)
-		return e.Recovery(ctx, RecoveryPayload{OwnerID: payload.OwnerID, AccountID: payload.TargetID, EnforcementID: payload.EnforcementID, RunID: result.RunID, Generation: generation, PolicyRevision: policyRevision, RecoveryIntervalMinutes: interval, CompletedAt: time.Now().UTC()}, passed)
+		if recoveryErr := e.Recovery(ctx, RecoveryPayload{OwnerID: payload.OwnerID, AccountID: payload.TargetID, EnforcementID: payload.EnforcementID, RunID: result.RunID, Generation: generation, PolicyRevision: policyRevision, RecoveryIntervalMinutes: interval, CompletedAt: time.Now().UTC()}, passed); recoveryErr != nil {
+			// run 未产生有效运行结果（RunID 为空）：构建/领取前的失败路径直接
+			// 以空 RunResult+error 返回，ClaimInput 失败等路径 run 行已建并标
+			// 失败但结果仍为空——恢复结算已尝试但被 Complete 的入参校验拒绝
+			// （RunID 必填），该失败未消费租约行。此时不触发属主围栏释放：
+			// 提前释放会让下一节拍立即重领同一行，形成每秒重试循环；等待租约
+			// 自然到期重试（重试间隔=本行租约）。有 RunID 的结算失败（CAS
+			// 拒绝、ctx 取消、DB 错误）仍按属主围栏尽力释放。
+			if result.RunID != "" {
+				releaseLeaseBestEffort(e.LeaseRelease, task, executeStartedAt)
+			}
+			return recoveryErr
+		}
+		return nil
 	}
 	if runErr != nil {
 		return runErr

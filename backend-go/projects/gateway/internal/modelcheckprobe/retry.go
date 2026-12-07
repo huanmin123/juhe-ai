@@ -43,9 +43,11 @@ func RetryOptionsForProfile(profile string) RetryOptions {
 // 裁决：通用 20/30/40 不动，题库族例外）。题库跳按 1024 token 完整生成计
 // 总时间（非首字时间），同题不同模型实测耗时差几十倍、可达几百秒；
 // 90/180/300 分别覆盖 ≥11 / ≥5.7 / ≥3.4 token/s，300 秒上限（5 分钟）仍
-// 生成不完即判请求失败——真慢到不可用，超时罚则按既有口径。仅随
-// manual / schedule_now / 题库测试链装配（计划/恢复链执行预算受 scheduler
-// lease fence 约束装不下，见 modelcheckowner 与 docs/待办与阻塞事项.md）。
+// 生成不完即判请求失败——真慢到不可用，超时罚则按既有口径。四条触发链
+// （manual / schedule_now / scheduled 计划 / quality_recovery 恢复）与题库
+// 测试链全装配（2026-12-07 第二次裁决）；计划/恢复链执行预算=
+// ScheduleRunBudget(LeaseForQuestions(题量))，租约与预算同源推导，题库
+// 最坏时长装得下。
 func QuizRetryOptions() RetryOptions {
 	return RetryOptions{AttemptTimeouts: []time.Duration{90 * time.Second, 180 * time.Second, 300 * time.Second}}
 }
