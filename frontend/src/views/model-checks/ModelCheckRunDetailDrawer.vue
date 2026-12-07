@@ -608,6 +608,22 @@ function terminalFailureFallback(evidence: Record<string, unknown>): string {
   max-width: 100vw;
 }
 
+/* Tag 形状兜底（2026-12-07 用户实测详情弹窗 tag 文字溢出背景框）：antdv4 的
+   Tag 视觉由运行时 cssinjs 注入，产物 CSS 与 reset.css 均不含 .ant-tag 基础
+   规则；模型检测页自身不渲染任何 tag 实例，详情 drawer 常是该页首个（甚至
+   唯一）Tag 挂载点，注入缺失/滞后时 a-tag 退化为裸 inline——继承 16px、无
+   padding，文字撑出 global.css 只着色的 12% 底色框（窄视口截图实证）。此处
+   钉回 antdv Tag 默认形状（12px / 0 7px / 20px / nowrap），与 cssinjs 正常
+   注入时同值等价，缺失时兜底防溢出；scoped 双类特异性压过运行时单类规则，
+   同值不改变正常态观感。 */
+.model-checks-detail-drawer :deep(.ant-tag) {
+  display: inline-block;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
 .run-detail {
   display: grid;
   gap: 16px;
