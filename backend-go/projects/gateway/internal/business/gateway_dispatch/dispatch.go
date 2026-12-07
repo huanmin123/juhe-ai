@@ -17,7 +17,12 @@ import (
 )
 
 var (
-	ErrClientRequired        = errors.New("gateway dispatch HTTP client is required")
+	ErrClientRequired = errors.New("gateway dispatch HTTP client is required")
+	// ErrAttemptBusy means the key-model foreground capacity is full for this
+	// CapabilityKey. It is retryable once an in-flight attempt settles and is
+	// deliberately distinct from ErrAttemptBlocked (runtime state fence), so a
+	// leaked permit cannot be misreported as an account circuit block.
+	ErrAttemptBusy           = errors.New("gateway dispatch key-model admission busy")
 	ErrAttemptBlocked        = errors.New("gateway dispatch key-model admission blocked")
 	ErrAccountCircuitBlocked = errors.New("gateway dispatch account circuit admission blocked")
 	ErrAttemptSettled        = errors.New("gateway dispatch attempt already settled")
@@ -175,12 +180,23 @@ func (a *Attempt) Unknown(ctx context.Context, now time.Time, requestID string) 
 	if a.settled {
 		return ErrAttemptSettled
 	}
-	a.settled = true
+	// RecordFailureIntent releases the foreground permit atomically on the
+	// happy path. Do not mark the attempt settled before that write succeeds:
+	// if the intent write fails, the permit is still ours and must be released
+	// explicitly, otherwise a transient Redis error strands it until lease
+	// expiry (BUG-0380).
 	_, _, err := a.gate.RecordFailureIntent(ctx, keymodelruntime.FailureIntent{
 		IntentID: requestID, RequestID: requestID, AttemptID: a.attemptID,
 		Capability: a.cap, ObservedAt: now, Permit: &a.permit,
 	})
-	return err
+	if err != nil {
+		if releaseErr := a.Release(ctx); releaseErr != nil {
+			return errors.Join(err, fmt.Errorf("release key-model foreground after failure intent: %w", releaseErr))
+		}
+		return err
+	}
+	a.settled = true
+	return nil
 }
 
 type Dispatcher struct {
@@ -197,7 +213,7 @@ type Dispatcher struct {
 	DialGuard *sharedupstreamhttp.DialGuard
 }
 
-func (d Dispatcher) Dispatch(ctx context.Context, input Request) (Result, error) {
+func (d Dispatcher) Dispatch(ctx context.Context, input Request) (result Result, err error) {
 	client := input.Client
 	if client == nil {
 		client = d.Client
@@ -236,36 +252,80 @@ func (d Dispatcher) Dispatch(ctx context.Context, input Request) (Result, error)
 	}
 	decision, permit, _, err := d.KeyModel.AdmitForeground(ctx, input.Capability, input.AttemptID)
 	if err != nil {
-		_ = circuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+		if circuitAttempt != nil {
+			_ = circuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+		}
 		return Result{}, fmt.Errorf("admit key-model foreground: %w", err)
 	}
+	if decision == keymodelruntime.ForegroundBusy {
+		if circuitAttempt != nil {
+			_ = circuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+		}
+		return Result{}, ErrAttemptBusy
+	}
 	if decision != keymodelruntime.ForegroundAdmitted {
-		_ = circuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+		if circuitAttempt != nil {
+			_ = circuitAttempt.ReportUnknown(context.WithoutCancel(ctx))
+		}
 		return Result{}, ErrAttemptBlocked
 	}
 	attempt := &Attempt{gate: d.KeyModel, permit: permit, cap: input.Capability, attemptID: input.AttemptID, circuit: circuitAttempt}
 	diagnostic := input.AccountCircuit != nil && input.AccountCircuit.Diagnostic
-	response, err := client.Do(input.HTTP.WithContext(ctx))
-	if err != nil {
-		// 诊断（模型检测）请求的传输失败按中性结算（BUG-0262）：
-		// - Attempt.Unknown 实际记录 key-model FailureIntent，会把运行态
-		//   推离 CLOSED，admitScript 对非 CLOSED 状态直接 blocked——探针
-		//   attempt1 超时会挡死 attempt2/3 的准入（与电路层同构）；
-		// - suspect 会把被测账户推入 SUSPECT 并设置 RetryAt 退避。
-		// 两者都违反模型检测 §230「探针失败不处罚被测账户」契约。
-		if !diagnostic {
-			_ = attempt.Unknown(context.WithoutCancel(ctx), time.Now().UTC(), input.AttemptID)
+	var transportErr error
+	upstreamAttempted := false
+	// Every post-admission error exit settles both the circuit attempt and the
+	// foreground permit at exactly one place. The success path transfers both
+	// to the caller through Result and never runs this defer. This is the
+	// ownership boundary that prevents a timed-out probe from leaking a
+	// ForegroundLimit slot and blocking its own retries (BUG-0380).
+	defer func() {
+		if err == nil {
+			return
 		}
-		if diagnostic {
-			_ = attempt.ReportUnknown(context.WithoutCancel(ctx))
-		} else {
-			_ = attempt.ReportTransportFailure(context.WithoutCancel(ctx), err)
+		settleCtx := context.WithoutCancel(ctx)
+		var settleErrs []error
+		if !attempt.circuitSettled {
+			var circuitErr error
+			if transportErr != nil && !diagnostic {
+				circuitErr = attempt.ReportTransportFailure(settleCtx, transportErr)
+			} else {
+				// A diagnostic probe never pushes the tested account toward
+				// SUSPECT (BUG-0262), and an error before the upstream request
+				// has no protocol outcome for any caller.
+				circuitErr = attempt.ReportUnknown(settleCtx)
+			}
+			if circuitErr != nil {
+				settleErrs = append(settleErrs, fmt.Errorf("settle account circuit: %w", circuitErr))
+			}
 		}
-		return Result{Attempt: attempt, Permit: permit}, fmt.Errorf("gateway upstream transport: %w", err)
+		if !attempt.settled {
+			var permitErr error
+			if diagnostic || !upstreamAttempted {
+				// Diagnostic failures are neutral: release the permit without
+				// recording a FailureIntent, otherwise the capability leaves
+				// CLOSED and later attempts are blocked (BUG-0262/BUG-0380).
+				permitErr = attempt.Release(settleCtx)
+			} else {
+				// RecordFailureIntent releases the permit atomically; its
+				// implementation falls back to Release if the intent write
+				// fails, so a transient store error cannot strand the slot.
+				permitErr = attempt.Unknown(settleCtx, time.Now().UTC(), input.AttemptID)
+			}
+			if permitErr != nil {
+				settleErrs = append(settleErrs, fmt.Errorf("settle key-model foreground permit: %w", permitErr))
+			}
+		}
+		if len(settleErrs) > 0 {
+			err = errors.Join(err, errors.Join(settleErrs...))
+		}
+	}()
+	upstreamAttempted = true
+	response, doErr := client.Do(input.HTTP.WithContext(ctx))
+	if doErr != nil {
+		transportErr = doErr
+		return Result{Attempt: attempt, Permit: permit}, fmt.Errorf("gateway upstream transport: %w", doErr)
 	}
 	if response == nil || response.Body == nil {
-		_ = attempt.Unknown(context.WithoutCancel(ctx), time.Now().UTC(), input.AttemptID)
-		_ = attempt.ReportUnknown(context.WithoutCancel(ctx))
 		return Result{Attempt: attempt, Response: response, Permit: permit}, errors.New("gateway upstream response/body is missing")
 	}
 	return Result{Attempt: attempt, Response: response, Permit: permit}, nil

@@ -103,7 +103,7 @@ func TestBuildCustomQuizSummary(t *testing.T) {
 	// 空题库：家族产出单条 skipped unavailable 行；未作答任何题，score=0
 	// 且 executed=false（BUG-0264：不得把未执行展示成满分）。
 	empty, present := buildCustomQuizSummary([]modelcheckprobe.Evaluation{{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"evidenceInsufficient": true, "excludedFromScoring": true, "reason": "quiz_questions_unavailable"}}}, true)
-	if !present || empty.Score != 0 || empty.Executed || empty.MaxScore != 31 || empty.Deduction != 0 || len(empty.Items) != 1 {
+	if !present || empty.Score != 0 || empty.Executed || empty.MaxScore != 31 || empty.Deduction != 0 || len(empty.Items) != 1 || empty.UnjudgedCount != 1 {
 		t.Fatalf("empty bank summary=%+v", empty)
 	}
 	if empty.Items[0].QuestionID != "" || empty.Items[0].Title != "" || empty.Items[0].Verdict != "unavailable" || empty.Items[0].Reason != "quiz_questions_unavailable" {
@@ -120,13 +120,34 @@ func TestBuildCustomQuizSummary(t *testing.T) {
 		{Kind: "custom_quiz", Status: "passed", Score: 15, MaxScore: 15, Evidence: map[string]any{"questionId": "q1", "verdict": "pass"}},
 		{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{"questionId": "q2", "requestFailure": true, "excludedFromScoring": true}},
 	}, true)
-	if !mixed.Executed || mixed.Score != 31 || mixed.Deduction != 0 {
+	if !mixed.Executed || mixed.Score != 31 || mixed.Deduction != 0 || mixed.UnjudgedCount != 1 {
 		t.Fatalf("mixed summary=%+v", mixed)
 	}
 	// 扣分不会把环节得分打成负数。
 	negative, _ := buildCustomQuizSummary([]modelcheckprobe.Evaluation{{Kind: "custom_quiz", Status: "failed", Score: 0, MaxScore: 40, Evidence: map[string]any{"questionId": "q", "verdict": "fail"}}}, true)
 	if negative.Score != 0 || !negative.Executed {
 		t.Fatalf("clamped score=%d executed=%v", negative.Score, negative.Executed)
+	}
+}
+
+// TestBuildCustomQuizSummaryTimeoutPenalty 钉死超时处罚开启时题库小计与
+// summary.go 的总分扣减同口径：题库超时项不再因 skipped/excluded 豁免，
+// 按该题权重扣减小计；关闭时维持既有豁免。
+func TestBuildCustomQuizSummaryTimeoutPenalty(t *testing.T) {
+	evaluations := []modelcheckprobe.Evaluation{
+		{Kind: "custom_quiz", Status: "passed", Score: 16, MaxScore: 16, Evidence: map[string]any{"questionId": "q1", "verdict": "pass", "reason": "通过"}},
+		{Kind: "custom_quiz", Status: "skipped", Score: 0, MaxScore: 15, Evidence: map[string]any{
+			"questionId": "q2", "requestFailure": true, "excludedFromScoring": true,
+			"evidenceInsufficient": true, "terminalFailure": true, "error": "J3b probe timed out",
+		}},
+	}
+	off, _ := buildCustomQuizSummaryWithTimeoutPenalty(evaluations, true, false)
+	if off.Deduction != 0 || off.Score != 31 || off.UnjudgedCount != 1 || off.TimeoutPenalizedUnjudgedCount != 0 {
+		t.Fatalf("timeout penalty off deduction=%d score=%d unjudged=%d penalized=%d, want 0/31/1/0", off.Deduction, off.Score, off.UnjudgedCount, off.TimeoutPenalizedUnjudgedCount)
+	}
+	on, _ := buildCustomQuizSummaryWithTimeoutPenalty(evaluations, true, true)
+	if on.Deduction != 15 || on.Score != 16 || on.UnjudgedCount != 1 || on.TimeoutPenalizedUnjudgedCount != 1 {
+		t.Fatalf("timeout penalty on deduction=%d score=%d unjudged=%d penalized=%d, want 15/16/1/1", on.Deduction, on.Score, on.UnjudgedCount, on.TimeoutPenalizedUnjudgedCount)
 	}
 }
 
@@ -202,6 +223,48 @@ func TestBuildCustomQuizSummaryTerminalWrappedItem(t *testing.T) {
 	}
 }
 
+func TestBuildCustomQuizSummarySkipReason(t *testing.T) {
+	terminal := modelcheckprobe.Evaluation{
+		Kind: "tool_calling", Status: "skipped",
+		Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"},
+	}
+	summary, present := buildCustomQuizSummary([]modelcheckprobe.Evaluation{terminal}, true)
+	if !present || summary.Executed || len(summary.Items) != 0 {
+		t.Fatalf("terminal skip summary=%+v present=%v", summary, present)
+	}
+	if summary.SkipReason != "prior_terminal_failure" {
+		t.Fatalf("terminal skip reason=%q", summary.SkipReason)
+	}
+	// Token-integrity terminal evidence is diagnostic quality evidence and must
+	// not be reported as the reason the quiz never ran.
+	tokenOnly := modelcheckprobe.Evaluation{
+		Kind: "token_integrity", Status: "skipped",
+		Evidence: map[string]any{"terminalFailure": true},
+	}
+	summary, _ = buildCustomQuizSummary([]modelcheckprobe.Evaluation{tokenOnly}, true)
+	if summary.SkipReason != "not_reached" {
+		t.Fatalf("token-only skip reason=%q", summary.SkipReason)
+	}
+	// Trusted-comparison and comparison-family terminals are diagnostic, not
+	// target-suite truncation; they must not claim the quiz was skipped by a
+	// prior terminal failure either.
+	for _, kind := range []string{"trusted_comparison.protocol_basic", "comparison", "distribution_similarity"} {
+		diagnosticTerminal := modelcheckprobe.Evaluation{
+			Kind: kind, Status: "skipped",
+			Evidence: map[string]any{"terminalFailure": true, "error": "J3b probe timed out"},
+		}
+		summary, _ = buildCustomQuizSummary([]modelcheckprobe.Evaluation{diagnosticTerminal}, true)
+		if summary.SkipReason != "not_reached" {
+			t.Fatalf("%s terminal skip reason=%q, want not_reached", kind, summary.SkipReason)
+		}
+	}
+	// Configured-but-not-executed without a usable terminal clue stays generic.
+	summary, _ = buildCustomQuizSummary(nil, true)
+	if summary.SkipReason != "not_reached" {
+		t.Fatalf("empty skip reason=%q", summary.SkipReason)
+	}
+}
+
 func TestCustomQuizAwareItemKey(t *testing.T) {
 	if got := customQuizAwareItemKey(modelcheckprobe.Evaluation{Kind: "custom_quiz", Evidence: map[string]any{"questionId": "q1"}}); got != "custom_quiz:q1" {
 		t.Fatalf("itemKey=%s", got)
@@ -218,9 +281,7 @@ func TestCustomQuizAwareItemKey(t *testing.T) {
 // 判定（对比跳按题面标记返回 fail/pass），题库走 fake reader。
 func qbQuizRuntimeFixture(t *testing.T, questions []modelcheckprobe.QuizQuestion) (*Runtime, *Store) {
 	t.Helper()
-	store := newRuntimeTestStore(t)
-	t.Cleanup(func() { _ = store.Close() })
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return qbQuizRuntimeFixtureWithHandler(t, questions, func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -231,7 +292,16 @@ func qbQuizRuntimeFixture(t *testing.T, questions []modelcheckprobe.QuizQuestion
 		default:
 			_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
 		}
-	}))
+	})
+}
+
+// qbQuizRuntimeFixtureWithHandler 允许用例替换上游响应，用于构造题库请求
+// 终态失败等真实事件形状。
+func qbQuizRuntimeFixtureWithHandler(t *testing.T, questions []modelcheckprobe.QuizQuestion, handler http.HandlerFunc) (*Runtime, *Store) {
+	t.Helper()
+	store := newRuntimeTestStore(t)
+	t.Cleanup(func() { _ = store.Close() })
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	approved := make(map[string]modelcheckquestionbank.Question, len(questions))
 	for _, question := range questions {
@@ -274,6 +344,21 @@ func qbCustomQuizFromSummary(t *testing.T, summary map[string]any) (map[string]a
 	return object, true
 }
 
+// qbDurableItemEvidence 读取单题落库证据，用于断言事件不携带的内部标志
+// （requestFailure/terminalFailure）在持久化侧的真实形状。
+func qbDurableItemEvidence(t *testing.T, store *Store, runID, itemKey string) map[string]any {
+	t.Helper()
+	var raw string
+	if err := store.db.QueryRow(j3bQ(`SELECT evidence_summary_json FROM model_check_items WHERE run_id=? AND item_key=?`), runID, itemKey).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var evidence map[string]any
+	if err := json.Unmarshal([]byte(raw), &evidence); err != nil {
+		t.Fatal(err)
+	}
+	return evidence
+}
+
 // TestQBRuntimeRunsCustomQuizFamily 覆盖手动触发：Suite 产出 custom_quiz 项、
 // 扣分聚合、itemKey、policy snapshot 快照。
 func TestQBRuntimeRunsCustomQuizFamily(t *testing.T) {
@@ -281,7 +366,10 @@ func TestQBRuntimeRunsCustomQuizFamily(t *testing.T) {
 		{ID: "q1", Title: "题一", Question: "QUESTION-ONE：1+1=?", ReferenceAnswer: "2"},
 		{ID: "q2", Title: "题二", Question: "QUESTION-TWO：天空颜色", ReferenceAnswer: "蓝色"},
 	})
-	result, err := runtime.Run(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}})
+	var events []ProgressEvent
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}}, func(event ProgressEvent) {
+		events = append(events, event)
+	})
 	if err != nil || result.Status != string(RunCompleted) {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -350,6 +438,332 @@ func TestQBRuntimeRunsCustomQuizFamily(t *testing.T) {
 	}
 	if !strings.Contains(snapshot, "customQuestionIds") {
 		t.Fatalf("policy snapshot=%s", snapshot)
+	}
+	quizEvent, passedEvent, completedEvent := qbQuizProgressEvents(t, events)
+	if message, _ := quizEvent["message"].(string); strings.TrimSpace(message) == "" {
+		t.Fatalf("quiz item_completed message must not be empty: %+v", quizEvent)
+	}
+	if title, _ := quizEvent["questionTitle"].(string); title == "" {
+		t.Fatalf("quiz item_completed must carry human-readable questionTitle: %+v", quizEvent)
+	}
+	if _, exists := quizEvent["terminalFailure"]; exists {
+		t.Fatalf("graded quiz item must not carry terminalFailure: %+v", quizEvent)
+	}
+	if _, exists := quizEvent["familyTerminal"]; exists {
+		t.Fatalf("fully executed quiz item must not carry familyTerminal: %+v", quizEvent)
+	}
+	if _, exists := passedEvent["terminalFailure"]; exists {
+		t.Fatalf("ordinary passed item must not carry terminalFailure: %+v", passedEvent)
+	}
+	for key, want := range map[string]any{"customQuizEnabled": true, "customQuizExecuted": true} {
+		if completedEvent[key] != want {
+			t.Fatalf("run_completed %s=%v, want %v", key, completedEvent[key], want)
+		}
+	}
+	if _, exists := completedEvent["customQuizSkipReason"]; exists {
+		t.Fatalf("executed quiz must not carry skipReason: %+v", completedEvent)
+	}
+}
+
+// qbQuizProgressEvents 从真实 RunStream 事件中取题库项、普通通过项与结束事件，
+// 防止只测试适配层透传而漏掉 Runtime 实际发射字段（BUG-0381）。
+func qbQuizProgressEvents(t *testing.T, events []ProgressEvent) (map[string]any, map[string]any, map[string]any) {
+	t.Helper()
+	var quiz, passed, completed map[string]any
+	for _, event := range events {
+		data, _ := event.Data.(map[string]any)
+		if data == nil {
+			continue
+		}
+		switch event.Kind {
+		case "item_completed":
+			if data["itemType"] == "custom_quiz" && quiz == nil {
+				quiz = data
+			}
+			if data["itemType"] != "custom_quiz" && data["status"] == "passed" && passed == nil {
+				passed = data
+			}
+		case "run_completed":
+			completed = data
+		}
+	}
+	if quiz == nil || passed == nil || completed == nil {
+		t.Fatalf("missing progress events: quiz=%v passed=%v completed=%v total=%d", quiz != nil, passed != nil, completed != nil, len(events))
+	}
+	return quiz, passed, completed
+}
+
+// TestQBRuntimeRunCompletedCarriesQuizSkipReason 覆盖生产 run-c473 形状：前序探针
+// terminal 导致题库未到达，结束事件必须带 prior_terminal_failure，前端不得误报
+// “已到达但未获得判定”。
+func TestQBRuntimeRunCompletedCarriesQuizSkipReason(t *testing.T) {
+	runtime, store := qbQuizRuntimeFixtureWithHandler(t, []modelcheckprobe.QuizQuestion{
+		{ID: "q1", Title: "题一", Question: "QUESTION-ONE：1+1=?", ReferenceAnswer: "2"},
+	}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	})
+	var completed map[string]any
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1"}}, func(event ProgressEvent) {
+		if event.Kind == "run_completed" {
+			completed, _ = event.Data.(map[string]any)
+		}
+	})
+	if err != nil || result.Status != string(RunCompleted) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	if completed == nil {
+		t.Fatal("run_completed event missing")
+	}
+	if completed["customQuizEnabled"] != true || completed["customQuizExecuted"] != false {
+		t.Fatalf("run_completed quiz state=%+v", completed)
+	}
+	if completed["customQuizSkipReason"] != "prior_terminal_failure" {
+		t.Fatalf("customQuizSkipReason=%v, want prior_terminal_failure", completed["customQuizSkipReason"])
+	}
+	summary := qbDurableSummary(t, store, result.RunID)
+	quiz, present := qbCustomQuizFromSummary(t, summary)
+	if !present {
+		t.Fatal("configured run must surface customQuiz")
+	}
+	if quiz["skipReason"] != "prior_terminal_failure" {
+		t.Fatalf("durable skipReason=%v", quiz["skipReason"])
+	}
+}
+
+// TestQBRuntimeQuizTerminalEventExplainsNoVerdict 覆盖生产最常见的单题失败形态：
+// 题库请求重试耗尽后家族 terminal，题库已到达但没有获得判定。事件必须带
+// terminalFailure/attemptCount/非空 message，且 run_completed 不得误报“未到达”。
+func TestQBRuntimeQuizTerminalEventExplainsNoVerdict(t *testing.T) {
+	runtime, store := qbQuizRuntimeFixtureWithHandler(t, []modelcheckprobe.QuizQuestion{
+		{ID: "q1", Title: "题一", Question: "QUESTION-TERMINAL：1+1=?", ReferenceAnswer: "2"},
+	}, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(body), "QUESTION-TERMINAL") {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
+	})
+	var events []ProgressEvent
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1"}}, func(event ProgressEvent) {
+		events = append(events, event)
+	})
+	if err != nil || result.Status != string(RunCompleted) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	quizEvent, _, completedEvent := qbQuizProgressEvents(t, events)
+	if terminal, _ := quizEvent["terminalFailure"].(bool); !terminal {
+		t.Fatalf("terminal quiz item must carry terminalFailure: %+v", quizEvent)
+	}
+	if attempts, _ := quizEvent["attemptCount"].(int); attempts != 3 {
+		t.Fatalf("attemptCount=%v, want 3: %+v", quizEvent["attemptCount"], quizEvent)
+	}
+	if message, _ := quizEvent["message"].(string); strings.TrimSpace(message) == "" || message == "无附加说明" {
+		t.Fatalf("terminal quiz message must fall back to error: %+v", quizEvent)
+	}
+	if completedEvent["customQuizEnabled"] != true || completedEvent["customQuizExecuted"] != false {
+		t.Fatalf("run_completed quiz state=%+v", completedEvent)
+	}
+	if _, exists := completedEvent["customQuizSkipReason"]; exists {
+		t.Fatalf("reached quiz must not be reported as not_reached: %+v", completedEvent)
+	}
+	if completedEvent["modelCheckUnverified"] != true {
+		t.Fatalf("terminal quiz run must be unverified: %+v", completedEvent)
+	}
+	summary := qbDurableSummary(t, store, result.RunID)
+	quiz, present := qbCustomQuizFromSummary(t, summary)
+	if !present {
+		t.Fatal("configured run must surface customQuiz")
+	}
+	if executed, _ := quiz["executed"].(bool); executed {
+		t.Fatalf("terminal quiz must not be executed: %+v", quiz)
+	}
+	items, _ := quiz["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("items=%+v", quiz["items"])
+	}
+	item, _ := items[0].(map[string]any)
+	if item["questionId"] != "q1" {
+		t.Fatalf("item=%+v", item)
+	}
+	if reason, _ := item["reason"].(string); !strings.Contains(reason, "请求未完成") {
+		t.Fatalf("request failure reason=%q", reason)
+	}
+}
+
+// TestQBRuntimeMultiQuestionPartialTerminal 覆盖“Q1 已判定通过 + Q2 终态失败”
+// 事件契约：只有真正失败的 Q2 带 terminalFailure/terminalStopsRun；Q1 保留
+// 判定但不冒充终止项；run_completed 必须暴露 1 题未判定。
+func TestQBRuntimeMultiQuestionPartialTerminal(t *testing.T) {
+	runtime, store := qbQuizRuntimeFixtureWithHandler(t, []modelcheckprobe.QuizQuestion{
+		{ID: "q1", Title: "题一", Question: "QUESTION-ONE：1+1=?", ReferenceAnswer: "2"},
+		{ID: "q2", Title: "题二", Question: "QUESTION-TWO：天空颜色", ReferenceAnswer: "蓝色"},
+	}, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(body), "QUESTION-TWO") {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+			return
+		}
+		if strings.Contains(string(body), "Reference answer:") && strings.Contains(string(body), "QUESTION-ONE") {
+			_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"{\"verdict\":\"pass\",\"reason\":\"结论一致\"}","usage":{"total_tokens":2}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
+	})
+	var events []ProgressEvent
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2"}}, func(event ProgressEvent) {
+		events = append(events, event)
+	})
+	if err != nil || result.Status != string(RunCompleted) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	var quizEvents []map[string]any
+	var completedEvent map[string]any
+	for _, event := range events {
+		data, _ := event.Data.(map[string]any)
+		if data == nil {
+			continue
+		}
+		if event.Kind == "run_completed" {
+			completedEvent = data
+		}
+		if event.Kind == "item_completed" && data["itemType"] == "custom_quiz" {
+			quizEvents = append(quizEvents, data)
+		}
+	}
+	if len(quizEvents) != 2 {
+		t.Fatalf("quiz item events=%d, want 2: %+v", len(quizEvents), quizEvents)
+	}
+	first, second := quizEvents[0], quizEvents[1]
+	if first["status"] != "warning" {
+		t.Fatalf("Q1 must degrade to warning: %+v", first)
+	}
+	firstEvidence := qbDurableItemEvidence(t, store, result.RunID, "custom_quiz:q1")
+	if firstEvidence["terminalFailure"] == true || firstEvidence["requestFailure"] == true {
+		t.Fatalf("Q1 must not carry terminal/request failure: %+v", firstEvidence)
+	}
+	if first["familyTerminal"] != true || first["questionTitle"] != "题一" {
+		t.Fatalf("Q1 must be marked family-terminal with its title: %+v", first)
+	}
+	if message, _ := first["message"].(string); message != "结论一致" {
+		t.Fatalf("Q1 message=%q, want its verdict reason", message)
+	}
+	if second["terminalFailure"] != true || second["terminalStopsRun"] != true {
+		t.Fatalf("Q2 must be the only terminal item: %+v", second)
+	}
+	if second["familyTerminal"] != true || second["questionTitle"] != "题二" {
+		t.Fatalf("Q2 must carry family-terminal and its title: %+v", second)
+	}
+	if attempts, _ := second["attemptCount"].(int); attempts != 3 {
+		t.Fatalf("Q2 attemptCount=%v, want 3: %+v", second["attemptCount"], second)
+	}
+	if completedEvent == nil || completedEvent["customQuizExecuted"] != true || completedEvent["customQuizUnjudgedCount"] != 1 {
+		t.Fatalf("run_completed quiz state=%+v", completedEvent)
+	}
+	summary := qbDurableSummary(t, store, result.RunID)
+	quiz, present := qbCustomQuizFromSummary(t, summary)
+	if !present {
+		t.Fatal("configured run must surface customQuiz")
+	}
+	if quiz["executed"] != true || quiz["unjudgedCount"] != float64(1) {
+		t.Fatalf("durable quiz state=%+v", quiz)
+	}
+	if score, _ := quiz["score"].(float64); int(score) != 31 {
+		t.Fatalf("terminal family must not deduct prior questions: %+v", quiz)
+	}
+	items, _ := quiz["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("durable items=%+v", items)
+	}
+	q1, _ := items[0].(map[string]any)
+	q2, _ := items[1].(map[string]any)
+	if q1["verdict"] != "passed" || q2["verdict"] != "unavailable" {
+		t.Fatalf("durable verdicts=%+v / %+v", q1, q2)
+	}
+	if q1["excludedFromScoring"] != true || q2["excludedFromScoring"] != true {
+		t.Fatalf("partial-terminal items must be marked excluded from scoring: %+v / %+v", q1, q2)
+	}
+}
+
+// TestQBRuntimeThreeQuestionPartialTerminalCountsUnattempted 覆盖 P2-2 的
+// owner 聚合：3 题题库 Q2 终止时，Q3 从未发出请求，但 summary 必须列出该
+// 占位项并让 unjudgedCount=2（Q2+Q3），不能只报 1。
+func TestQBRuntimeThreeQuestionPartialTerminalCountsUnattempted(t *testing.T) {
+	runtime, store := qbQuizRuntimeFixtureWithHandler(t, []modelcheckprobe.QuizQuestion{
+		{ID: "q1", Title: "题一", Question: "QUESTION-ONE：1+1=?", ReferenceAnswer: "2"},
+		{ID: "q2", Title: "题二", Question: "QUESTION-TWO：天空颜色", ReferenceAnswer: "蓝色"},
+		{ID: "q3", Title: "题三", Question: "QUESTION-THREE：水的沸点", ReferenceAnswer: "100 摄氏度"},
+	}, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		text := string(body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(text, "QUESTION-TWO"):
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+		case strings.Contains(text, "Reference answer:") && strings.Contains(text, "QUESTION-ONE"):
+			_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"{\"verdict\":\"pass\",\"reason\":\"结论一致\"}","usage":{"total_tokens":2}}`))
+		default:
+			_, _ = w.Write([]byte(`{"model":"gpt-5.6-sol","output_text":"OK-MODEL-CHECK","usage":{"total_tokens":2}}`))
+		}
+	})
+	var events []ProgressEvent
+	result, err := runtime.RunStream(context.Background(), RunRequest{SystemAccountID: "sys", ActorSystemAccountID: "actor", TargetType: "account", TargetID: "acct", Model: "gpt-5.6-sol", Profile: "quick", ConfigRevision: "cfg-1", PolicyRevision: "pol-1", TriggerKind: "manual", CustomQuestionIds: []string{"q1", "q2", "q3"}}, func(event ProgressEvent) {
+		events = append(events, event)
+	})
+	if err != nil || result.Status != string(RunCompleted) {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	var quizEvents []map[string]any
+	var completedEvent map[string]any
+	for _, event := range events {
+		data, _ := event.Data.(map[string]any)
+		if data == nil {
+			continue
+		}
+		if event.Kind == "run_completed" {
+			completedEvent = data
+		}
+		if event.Kind == "item_completed" && data["itemType"] == "custom_quiz" {
+			quizEvents = append(quizEvents, data)
+		}
+	}
+	if len(quizEvents) != 3 {
+		t.Fatalf("quiz item events=%d, want 3: %+v", len(quizEvents), quizEvents)
+	}
+	if quizEvents[2]["familyTerminal"] != true || quizEvents[2]["questionTitle"] != "题三" {
+		t.Fatalf("Q3 must be a family-terminal placeholder: %+v", quizEvents[2])
+	}
+	if quizEvents[2]["terminalFailure"] == true || quizEvents[2]["attemptCount"] != nil {
+		t.Fatalf("Q3 was not attempted and must not carry terminal/attempt evidence: %+v", quizEvents[2])
+	}
+	if completedEvent == nil || completedEvent["customQuizExecuted"] != true || completedEvent["customQuizUnjudgedCount"] != 2 {
+		t.Fatalf("run_completed quiz state=%+v", completedEvent)
+	}
+	summary := qbDurableSummary(t, store, result.RunID)
+	quiz, present := qbCustomQuizFromSummary(t, summary)
+	if !present {
+		t.Fatal("configured run must surface customQuiz")
+	}
+	if quiz["executed"] != true || quiz["unjudgedCount"] != float64(2) {
+		t.Fatalf("durable quiz state=%+v", quiz)
+	}
+	items, _ := quiz["items"].([]any)
+	if len(items) != 3 {
+		t.Fatalf("durable items=%+v", items)
+	}
+	q3, _ := items[2].(map[string]any)
+	if q3["questionId"] != "q3" || q3["verdict"] != "unavailable" || q3["excludedFromScoring"] != true {
+		t.Fatalf("durable Q3=%+v", q3)
+	}
+	if reason, _ := q3["reason"].(string); !strings.Contains(reason, "本题未执行") {
+		t.Fatalf("durable Q3 reason=%q", reason)
 	}
 }
 

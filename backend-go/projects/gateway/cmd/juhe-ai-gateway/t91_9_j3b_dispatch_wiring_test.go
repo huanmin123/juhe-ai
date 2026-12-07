@@ -92,14 +92,15 @@ func TestT91J3bDispatchPathEnforcesForegroundLimitTwo(t *testing.T) {
 	t91WaitEntered(t, client.entered)
 
 	// 前两个 permit 未释放：同 CapabilityKey 第 3 个并发准入必须被拒。
+	// 并发槽满（busy）与运行态围栏（blocked）是不同语义，前者可等待重试。
 	request := httptest.NewRequest(http.MethodPost, "http://upstream.test/v1/responses", nil)
 	if _, err := dispatcher.Dispatch(context.Background(), gatewaydispatch.Request{
 		HTTP:           request,
 		Capability:     capability,
 		AttemptID:      "attempt-3",
 		AccountCircuit: circuitInput(),
-	}); !errors.Is(err, gatewaydispatch.ErrAttemptBlocked) {
-		t.Fatalf("第 3 个并发准入必须 ErrAttemptBlocked, err = %v", err)
+	}); !errors.Is(err, gatewaydispatch.ErrAttemptBusy) {
+		t.Fatalf("第 3 个并发准入必须 ErrAttemptBusy, err = %v", err)
 	}
 
 	// 不同 Key（不同 CapabilityKey）不受 2 的约束，真实进入上游。

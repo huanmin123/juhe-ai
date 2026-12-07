@@ -77,6 +77,35 @@ func TestW12ETransportFailureArms(t *testing.T) {
 	}
 }
 
+// TestW12EProbeItemSocks5HandshakeDeadlineIsTimeout 锁定 SOCKS5 代理接受
+// TCP 后不完成握手时，探测预算到期仍归类为 timeout（类型化握手错误不得
+// 把超时降级成 transport）。
+func TestW12EProbeItemSocks5HandshakeDeadlineIsTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		buffer := make([]byte, 64)
+		_, _ = conn.Read(buffer)
+		<-t.Context().Done()
+	}()
+	result := ProbeItem(context.Background(), ProbeRequest{
+		TargetURL: "http://target.invalid/",
+		ProxyURL:  "socks5://" + listener.Addr().String(),
+		Timeout:   150 * time.Millisecond,
+	})
+	if result.ErrorCode != "timeout" {
+		t.Fatalf("SOCKS5 握手超时应为 timeout: %+v", result)
+	}
+}
+
 // TestW12EProbeItemBodyTruncated：响应体截断 → 读失败臂。
 func TestW12EProbeItemBodyTruncated(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {

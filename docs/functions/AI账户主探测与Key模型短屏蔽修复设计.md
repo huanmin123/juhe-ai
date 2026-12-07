@@ -372,6 +372,7 @@ CapabilityKey + requestId + attemptId + dispatchRevision + observedAt + sourceFe
 - permit 释放必须放在 `finally`，并带 owner token；重复释放是幂等操作。进程崩溃由 `foregroundPrecommitLease` 自然回收，不能依赖进程内 Map。
 - 同一业务请求的 Key 轮换、兼容性重试或备用 upstream URL 每产生一次新的真实上游 attempt，都必须先结算并释放上一个 attempt 的 permit，再为新的完整 `CapabilityKey` 重新申请；未获准入的 attempt 不得写入 request attempt tracker 的“已发送”集合。
 - 派发引擎在 `admitForeground` 取得许可后、交接给出站执行或响应处理之前到达的出口（账户锁行观察读取失败、请求级去重拒绝、RPM 槽内拒绝等未真实出站出口），由函数级 `defer` 兜底按 `unknown` 幂等结算该许可（释放 permit 并停止续租；结算实现 settle-once，重复或并发调用返回同一终态）（BUG-0379，2026-12-06 补）。墙钟门槛与请求中止上抛位于准入之前，不会留下未结算许可。许可交接给出站执行后由既有响应/错误路径按实际结局结算，兜底不再持有。
+- 诊断探针（模型检测）经 `gatewaydispatch.Dispatcher.Dispatch` 的出口同样遵守许可所有权（BUG-0380，2026-12-07 补）：`Dispatch` 成功返回时许可随结果转出；以错误返回（上游传输错误、响应/body 缺失、参数/目标校验失败）时必须在返回前释放该 attempt 的许可，且诊断请求按中性口径不写 `FailureIntent`（BUG-0262）。`ProbeAdapter` 错误分支的 no-op settle 只是端口防御，不得成为未结算许可的出口。`ForegroundBusy` 与 `ForegroundBlocked` 必须映射为不同错误值，避免把并发槽满误报为运行态熔断。
 - 交接之后同样保证结算（BUG-0379 收口，2026-12-06 补）：响应/错误处理链中不随结果转出、也不落既有显式结算点的出口——失败响应派发器内部错误、墙钟预算耗尽 rethrow、已证实传输失败的派发器内部错误、同账户重试预约失败、错误臂尾部出口——由 `settleHandedOffKeyModelAttempt` 就地幂等结算；outcome 沿用同处理链最近兄弟分支（拿到响应 / 生命周期中止 → `unknown`，已证实上游启动未完成 → `upstream_not_complete`），结算 IO 用脱离请求生命周期的 ctx，不改变请求结果与错误分类。许可终态结算实现（`GatewayKeyModelAttempt.settle`）当前恒返回 nil，因此生产上不存在「结算失败告警」路径；引擎侧电路句柄的结算告警可用，Key 模型许可的释放失败在生产装配下静默（未注入 Logger 为既有观测边界，已登记待办）。
 
 #### 8.4.4 10 并发的确定性行为

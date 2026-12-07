@@ -65,7 +65,6 @@ describe('loadProviderOptionsResource 分支选择', () => {
         baseUrl: '',
         defaultHealthCheckModel: '',
         defaultSupportedModels: [],
-        accountTypes: [],
         capabilities: [],
         protocolProfiles: []
       }]

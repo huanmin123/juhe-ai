@@ -26,10 +26,14 @@ type UsageFailureAttribution = string
 const (
 	FailureAttributionAccountUpstream   UsageFailureAttribution = "account_upstream"
 	FailureAttributionAccountDependency UsageFailureAttribution = "account_dependency"
-	FailureAttributionOpaqueUpstream    UsageFailureAttribution = "opaque_upstream"
-	FailureAttributionGatewayCapacity   UsageFailureAttribution = "gateway_capacity"
-	FailureAttributionGatewayPolicy     UsageFailureAttribution = "gateway_policy"
-	FailureAttributionDownstreamClosed  UsageFailureAttribution = "downstream_closed"
+	// FailureAttributionProxyLink 标记代理链路建立或代理准备失败
+	// （连接/握手/隧道拒绝、代理配置缺失/停用/解密失败/池不可分配）。
+	// 它不是账户上游或账户依赖可用性证据，不进入账户质量/健康负样本（T322）。
+	FailureAttributionProxyLink        UsageFailureAttribution = "proxy_link"
+	FailureAttributionOpaqueUpstream   UsageFailureAttribution = "opaque_upstream"
+	FailureAttributionGatewayCapacity  UsageFailureAttribution = "gateway_capacity"
+	FailureAttributionGatewayPolicy    UsageFailureAttribution = "gateway_policy"
+	FailureAttributionDownstreamClosed UsageFailureAttribution = "downstream_closed"
 )
 
 // Usage access scope discriminator values.

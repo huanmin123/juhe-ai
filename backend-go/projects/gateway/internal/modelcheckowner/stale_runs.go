@@ -14,7 +14,7 @@ import (
 // 在每次 RenewClaim 成功后调用 TouchRun）与终态/终态后写点（ProjectOutcome、
 // MergeRunQualityDecision、MarkHealthSync）推进。代码内最长 run 预算：run-now
 // 默认 10 分钟、计划/恢复执行为 lease(6 分钟)-30 秒=5.5 分钟；手动 SSE run 无
-// 代码内墙钟预算，仅受每跳重试边界（10/20/30 秒）与客户端连接约束，带大题库
+// 代码内墙钟预算，仅受每跳重试边界（20/30/40 秒）与客户端连接约束，带大题库
 // 的 full 手动 run 可以合法超过 15 分钟。心跳让 updated_at 持续前进后，30 分钟
 // 阈值只对真正失去心跳的 run 生效（默认 lease 1 分钟、心跳间隔 1/3 lease，
 // 阈值留有 30 倍余量）；即便误收，终态写以显式错误失败（ProjectOutcome 的

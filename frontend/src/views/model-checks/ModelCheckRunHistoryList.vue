@@ -117,7 +117,8 @@
           <a-tag :color="statusColor(record.status)">{{ statusText(record.status) }}</a-tag>
         </template>
         <template v-else-if="column.key === 'level'">
-          <a-tag :color="levelColor(record.level)">{{ levelText(record.level) }}</a-tag>
+          <a-tag v-if="record.status === 'completed'" :color="levelColor(record.level)">{{ levelText(record.level) }}</a-tag>
+          <span v-else class="level-pending">—</span>
         </template>
         <template v-else-if="column.key === 'model'">
           {{ modelText(record.model) }}
@@ -132,7 +133,7 @@
           {{ formatDateTime(record.createdAt) }}
         </template>
         <template v-else-if="column.key === 'summary'">
-          <span class="summary-cell">{{ record.message || record.errorMessage || '-' }}</span>
+          <span class="summary-cell">{{ historySummaryText(record) }}</span>
         </template>
         <template v-else-if="column.key === 'actions'">
           <a-button type="link" size="small" @click="emit('view-detail', record.id)">查看</a-button>
@@ -152,13 +153,14 @@
             <a-tag>{{ modelText(record.model) }}</a-tag>
             <a-tag :color="profileColor(record.profile)">{{ profileText(record.profile) }}</a-tag>
             <a-tag :color="triggerKindColor(record.triggerKind)">{{ triggerKindText(record.triggerKind) }}</a-tag>
-            <a-tag :color="levelColor(record.level)">{{ levelText(record.level) }}</a-tag>
+            <a-tag v-if="record.status === 'completed'" :color="levelColor(record.level)">{{ levelText(record.level) }}</a-tag>
+            <a-tag v-else>—</a-tag>
             <a-tag v-if="runTrustedComparison(record)" color="blue">可信对比</a-tag>
           </div>
           <div class="model-check-mobile-grid">
             <div class="model-check-mobile-metric">
               <span>得分</span>
-              <strong>{{ record.score }} / {{ record.maxScore }}</strong>
+              <strong>{{ record.status === 'completed' ? `${record.score} / ${record.maxScore}` : '— / ' + record.maxScore }}</strong>
             </div>
             <div class="model-check-mobile-metric">
               <span>耗时</span>
@@ -170,7 +172,7 @@
             </div>
             <div class="model-check-mobile-metric model-check-mobile-wide">
               <span>结论</span>
-              <strong>{{ record.message || record.errorMessage || '-' }}</strong>
+              <strong>{{ historySummaryText(record) }}</strong>
             </div>
           </div>
           <div class="model-check-mobile-actions">
@@ -215,6 +217,7 @@ import {
   statusColor,
   statusText,
   targetTypeText,
+  translateProbeMessage,
   triggerKindColor,
   triggerKindText
 } from './modelCheckFormatters'
@@ -278,6 +281,11 @@ const triggerOptions = [
   { label: '定时检查', value: 'scheduled' },
   { label: '质量恢复', value: 'quality_recovery' }
 ]
+
+// 历史列表只做已知内部消息翻译；未知消息原样保留，便于排查。
+function historySummaryText(record: ModelCheckRunListItem) {
+  return translateProbeMessage(record.message || record.errorMessage || '-')
+}
 
 function handleModelChange(value: SelectValue) {
   emit('update:model', typeof value === 'string' ? value as ModelCheckModel : undefined)
@@ -366,6 +374,10 @@ function modelText(value: string) {
   max-width: 100%;
   align-items: center;
   gap: 8px;
+}
+
+.level-pending {
+  color: var(--juhe-fg-soft);
 }
 
 .target-name-cell {

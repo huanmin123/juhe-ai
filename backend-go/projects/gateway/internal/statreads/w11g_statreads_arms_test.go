@@ -90,6 +90,7 @@ func TestW11GRowAccessorAndFailureReasonArms(t *testing.T) {
 		{Row{"success": int64(0), "failure_attribution": "account_upstream"}, "上游请求失败"},
 		{Row{"success": int64(0), "failure_attribution": "gateway_capacity"}, "容量不足"},
 		{Row{"success": int64(0), "failure_attribution": "gateway_policy"}, "策略拒绝"},
+		{Row{"success": int64(0), "failure_attribution": "proxy_link"}, "代理链路不可用"},
 		{Row{"success": int64(0)}, "请求未正常完成"},
 	}
 	for _, testCase := range cases {

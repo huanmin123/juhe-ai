@@ -1,4 +1,4 @@
-// 超级分组设计 §7 验收集合守卫：从设计文档读取 44 个 fixture_id，断言集合
+// 超级分组设计 §7 验收集合守卫：从设计文档读取 45 个 fixture_id，断言集合
 // 唯一，并确认 gateway 测试代码中存在同名 fixture 引用（子测试名/注册表/
 // 注释）。逐行行为断言由各 fixture 自身承担。
 package supergroupfixtures
@@ -44,8 +44,8 @@ func designFixtureIDs(t *testing.T, root string) []string {
 func TestSuperGroupFixtureCatalog(t *testing.T) {
 	root := repoRoot(t)
 	ids := designFixtureIDs(t, root)
-	if len(ids) != 44 {
-		t.Fatalf("design fixture count = %d, want 44", len(ids))
+	if len(ids) != 45 {
+		t.Fatalf("design fixture count = %d, want 45", len(ids))
 	}
 	seen := map[string]bool{}
 	for _, id := range ids {

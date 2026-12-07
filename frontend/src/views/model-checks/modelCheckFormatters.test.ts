@@ -2,12 +2,28 @@ import { describe, expect, it } from 'vitest'
 import type { ModelCheckCheckResult } from '../../types/domain'
 import {
   checkMessage,
+  customQuizPartialText,
+  customQuizSkipText,
+  itemAttemptCount,
+  itemAttempts,
+  modelCheckQuizState,
+  modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
+  modelCheckQuizUnjudgedCount,
   questionBankDateTimeText,
   questionCreatorText,
   questionDraftKey,
   questionTestVerdictColor,
   questionTestVerdictText,
+  quizItemReasonText,
+  quizItemRequestFailed,
+  quizItemVerdictColor,
+  quizItemVerdictText,
+  redundantRunMessage,
+  runConclusionMessage,
+  runModelCheckUnverified,
+  runStoppingTerminalType,
+  selectRunTerminalCheck,
   splitTrustReasonCodes,
   translateProbeMessage,
   trustCoverageCodeText,
@@ -100,6 +116,23 @@ describe('modelCheckQuizSummary 未执行判定', () => {
       { questionId: 'q1', title: '题目一', verdict: 'passed', reason: '回答正确' },
       { questionId: 'q2', title: '题目二', verdict: 'unavailable', reason: '无法判定' }
     ])
+  })
+
+  it('保留无 questionId 的题目失效聚合项，供详情解释“已到达但题目失效”', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: false,
+        score: 0,
+        maxScore: 31,
+        deduction: 0,
+        items: [{ questionId: '', title: '', verdict: 'unavailable', reason: 'quiz_questions_unavailable' }]
+      }
+    })
+    expect(summary?.items).toEqual([
+      { questionId: '', title: '', verdict: 'unavailable', reason: 'quiz_questions_unavailable' }
+    ])
+    expect(modelCheckQuizState(summary)).toBe('reached_no_verdict')
   })
 
   it('customQuiz 缺失时返回 undefined', () => {
@@ -224,6 +257,7 @@ describe('translateProbeMessage 探针消息翻译', () => {
   it('七类后端英文消息映射为中文', () => {
     expect(translateProbeMessage('J3b probe timed out')).toBe('探针请求超时（上游未在预算内完成响应）')
     expect(translateProbeMessage('J3b probe canceled')).toBe('探针已取消')
+    expect(translateProbeMessage('J3b model check canceled without quality evidence')).toBe('检测在形成质量结果前被取消')
     expect(translateProbeMessage('J3b upstream request failed: dial tcp 10.0.0.1:443: connect refused')).toBe('上游请求失败：dial tcp 10.0.0.1:443: connect refused')
     expect(translateProbeMessage('J3b upstream response read failed')).toBe('上游响应读取失败')
     expect(translateProbeMessage('J3b upstream returned HTTP 429')).toBe('上游返回 HTTP 429')
@@ -234,6 +268,306 @@ describe('translateProbeMessage 探针消息翻译', () => {
   it('不匹配的消息原样返回', () => {
     expect(translateProbeMessage('some future english message')).toBe('some future english message')
     expect(translateProbeMessage('J3b upstream returned HTTP')).toBe('J3b upstream returned HTTP')
+  })
+
+  it('Key 模型准入 busy/blocked 翻译为可区分的用户文案', () => {
+    expect(translateProbeMessage('J3b upstream request failed: gateway dispatch key-model admission busy')).toBe(
+      '上游请求失败：Key 模型并发槽已满（同账户同模型），等待在途请求结束后可重试'
+    )
+    expect(translateProbeMessage('J3b upstream request failed: gateway dispatch key-model admission blocked')).toBe(
+      '上游请求失败：Key 模型运行态禁止前台请求（屏蔽或冷却中）'
+    )
+    expect(translateProbeMessage('J3b upstream request failed: gateway dispatch account circuit admission blocked')).toBe(
+      '上游请求失败：账户电路短屏蔽中（同账户近期失败退避）'
+    )
+  })
+
+  it('范围跳过内部码翻译为可读原因', () => {
+    expect(translateProbeMessage('protocol_scope_not_applicable')).toBe('当前协议不适用该检测项')
+    expect(translateProbeMessage('model_catalog_scope_not_applicable')).toBe('模型不在当前目录，该项不适用')
+    expect(translateProbeMessage('tokenizer_snapshot_not_attached')).toBe('缺少 Tokenizer 快照，Token 用量诊断未执行')
+    expect(translateProbeMessage('trusted_comparison_not_attached')).toBe('未配置可信对比账户')
+    expect(translateProbeMessage('quiz_questions_unavailable')).toBe('配置的题目在运行时全部失效')
+  })
+})
+
+describe('检测项重试时间线', () => {
+  it('解析结构化 attempts[]', () => {
+    expect(itemAttempts({
+      attempts: [
+        { durationMilliseconds: 20000, httpStatus: 0, error: 'J3b probe timed out' },
+        { durationMilliseconds: 12, httpStatus: 0, error: 'J3b upstream request failed: gateway dispatch key-model admission busy' }
+      ]
+    })).toEqual([
+      { index: 1, durationMs: 20000, httpStatus: undefined, error: 'J3b probe timed out' },
+      { index: 2, durationMs: 12, httpStatus: undefined, error: 'J3b upstream request failed: gateway dispatch key-model admission busy' }
+    ])
+    expect(itemAttemptCount({ attempts: [{}, {}, {}] })).toBe(3)
+  })
+
+  it('旧记录回退 attemptStatusCodes 与 retryAttemptCount', () => {
+    expect(itemAttempts({ attemptStatusCodes: [0, 0, 0], retryAttemptCount: 2 })).toEqual([
+      { index: 1, httpStatus: undefined },
+      { index: 2, httpStatus: undefined },
+      { index: 3, httpStatus: undefined }
+    ])
+    expect(itemAttemptCount({ retryAttemptCount: 2 })).toBe(3)
+    expect(itemAttempts({})).toEqual([])
+    expect(itemAttemptCount({})).toBe(0)
+  })
+})
+
+describe('customQuizSkipText 题库未执行原因', () => {
+  const base = { enabled: true, executed: false, score: 0, maxScore: 31, deduction: 0, items: [] }
+
+  it('前序终止时点名终止项并解释题库是最后一步', () => {
+    expect(customQuizSkipText({ ...base, skipReason: 'prior_terminal_failure' }, '指令完整性复读')).toBe(
+      '检测在「指令完整性复读」终止；题库测试是流程最后一步，因此未执行。'
+    )
+  })
+
+  it('not_reached 时说明未到达题库环节', () => {
+    expect(customQuizSkipText({ ...base, skipReason: 'not_reached' })).toBe(
+      '检测未到达题库环节（前序检测项未通过或已终止），题库测试未执行。'
+    )
+  })
+
+  it('旧记录缺失 skipReason 时不臆断未到达原因', () => {
+    expect(customQuizSkipText(base)).toBe('该记录未记录题库测试未执行的原因。')
+  })
+
+  it('题库已到达但配置题目全部失效时说明题目失效', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: false,
+        score: 0,
+        maxScore: 31,
+        deduction: 0,
+        items: [{ questionId: '', title: '', verdict: 'unavailable', reason: 'quiz_questions_unavailable' }]
+      }
+    })
+    expect(customQuizSkipText(summary!)).toBe('配置的题目在运行时全部失效。')
+  })
+
+  it('题库已到达但单题请求失败时说明没有获得判定，不误报前序终止', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: false,
+        score: 0,
+        maxScore: 31,
+        deduction: 0,
+        items: [{ questionId: 'q1', title: '题一', verdict: 'unavailable', reason: '请求未完成：上游超时（尝试 3/3 次）' }]
+      }
+    })
+    expect(modelCheckQuizState(summary)).toBe('reached_no_verdict')
+    expect(customQuizSkipText(summary!)).toBe('题目请求未完成或判定无效。')
+  })
+
+  it('未获得判定且超时处罚扣分时说明扣分事实', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: false,
+        score: 0,
+        maxScore: 31,
+        deduction: 31,
+        timeoutPenalizedUnjudgedCount: 1,
+        items: [{ questionId: 'q1', title: '题一', verdict: 'unavailable', reason: '请求未完成：上游超时（尝试 3/3 次）' }]
+      }
+    })
+    expect(customQuizSkipText(summary!)).toBe('题目请求未完成或判定无效；其中 1 题按超时处罚扣分。')
+  })
+
+  it('题库四态区分未到达、已到达无判定、部分执行、完整执行', () => {
+    expect(modelCheckQuizState(undefined)).toBeUndefined()
+    expect(modelCheckQuizState(mod({}))).toBeUndefined()
+    expect(modelCheckQuizState(mod({ enabled: true, executed: false, items: [] }))).toBe('not_reached')
+    expect(modelCheckQuizState(mod({ enabled: true, executed: false, items: [{ questionId: 'q1', verdict: 'unavailable' }] }))).toBe('reached_no_verdict')
+    expect(modelCheckQuizState(mod({ enabled: true, executed: true, items: [{ questionId: 'q1', verdict: 'passed' }, { questionId: 'q2', verdict: 'unavailable' }] }))).toBe('partial')
+    expect(modelCheckQuizState(mod({ enabled: true, executed: true, items: [{ questionId: 'q1', verdict: 'passed' }] }))).toBe('executed')
+  })
+
+  it('partial 状态解释已判定、未判定与未计分边界，解析 excludedFromScoring', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: true,
+        score: 31,
+        maxScore: 31,
+        deduction: 0,
+        unjudgedCount: 1,
+        items: [
+          { questionId: 'q1', title: '题一', verdict: 'passed', reason: '结论一致', excludedFromScoring: true },
+          { questionId: 'q2', title: '题二', verdict: 'unavailable', reason: '请求未完成：上游超时', excludedFromScoring: true }
+        ]
+      }
+    })
+    expect(modelCheckQuizState(summary)).toBe('partial')
+    expect(modelCheckQuizUnjudgedCount(summary!)).toBe(1)
+    expect(summary?.items[0].excludedFromScoring).toBe(true)
+    expect(customQuizPartialText(summary!)).toBe('有 1 题未获得判定；已判定题目计入小计，未判定题目不扣分。')
+    expect(customQuizPartialText(summary!, '题二')).toBe('题库在「题二」处终止；1 题未获得判定，已判定题目未参与扣分。')
+  })
+
+  it('超时处罚开启时未判定题按结构化字段说明扣分，不宣称不扣分', () => {
+    const summary = modelCheckQuizSummary({
+      customQuiz: {
+        enabled: true,
+        executed: true,
+        score: 16,
+        maxScore: 31,
+        deduction: 15,
+        unjudgedCount: 1,
+        timeoutPenalizedUnjudgedCount: 1,
+        items: [
+          { questionId: 'q1', title: '题一', verdict: 'passed', reason: '结论一致' },
+          { questionId: 'q2', title: '题二', verdict: 'unavailable', reason: '请求未完成：上游超时', excludedFromScoring: true }
+        ]
+      }
+    })
+    expect(modelCheckQuizPenalizedUnjudgedCount(summary!)).toBe(1)
+    expect(customQuizPartialText(summary!)).toBe('有 1 题未获得判定；已判定题目计入小计，未判定题目中 1 题按超时处罚扣分。')
+    expect(customQuizPartialText(summary!, '题二')).toBe('题库在「题二」处终止；1 题未获得判定（其中 1 题按超时处罚扣分），已判定题目未参与扣分。')
+  })
+
+  it('旧 partial 记录缺 unjudgedCount 时按 unavailable 项派生', () => {
+    const summary = mod({
+      enabled: true,
+      executed: true,
+      items: [
+        { questionId: 'q1', verdict: 'passed' },
+        { questionId: 'q2', verdict: 'unavailable' }
+      ]
+    })
+    expect(modelCheckQuizUnjudgedCount(summary!)).toBe(1)
+    expect(modelCheckQuizState(summary)).toBe('partial')
+  })
+})
+
+function mod(summary: Record<string, unknown>) {
+  return modelCheckQuizSummary({ customQuiz: { score: 0, maxScore: 31, deduction: 0, ...summary } })
+}
+
+describe('quizItemReasonText 题库逐题原因', () => {
+  it('翻译题目失效内部码并保留已组装的中文原因', () => {
+    expect(quizItemReasonText('quiz_questions_unavailable')).toBe('配置的题目在运行时全部失效')
+    expect(quizItemReasonText('请求未完成：上游超时（尝试 3/3 次）')).toBe('请求未完成：上游超时（尝试 3/3 次）')
+    expect(quizItemReasonText('  ')).toBe('-')
+  })
+
+  it('翻译 reason 中嵌入的调度准入内部标识并保留外围上下文', () => {
+    expect(quizItemReasonText('请求未完成：上游请求失败：gateway dispatch key-model admission busy（尝试 3/3 次）')).toBe(
+      '请求未完成：上游请求失败：Key 模型并发槽已满（同账户同模型）（尝试 3/3 次）'
+    )
+  })
+})
+
+describe('题库逐题判定展示', () => {
+  const unavailable = { questionId: 'q1', title: '题一', verdict: 'unavailable' as const, reason: '请求未完成' }
+  const passed = { questionId: 'q2', title: '题二', verdict: 'passed' as const, reason: '结论一致' }
+
+  it('只有 unavailable + requestFailure 才标为请求失败，不把判定结论误标', () => {
+    expect(quizItemRequestFailed(unavailable, { requestFailure: true })).toBe(true)
+    expect(quizItemRequestFailed(passed, { requestFailure: true })).toBe(false)
+    expect(quizItemRequestFailed(unavailable, { requestFailure: false })).toBe(false)
+    expect(quizItemVerdictText(unavailable, true)).toBe('请求失败')
+    expect(quizItemVerdictColor(unavailable, true)).toBe('warning')
+    expect(quizItemVerdictText(passed, false)).toBe('通过')
+    expect(quizItemVerdictColor(passed, false)).toBe('green')
+  })
+})
+
+describe('runStoppingTerminalType / selectRunTerminalCheck 终止项判定', () => {
+  const check = (overrides: Partial<ModelCheckCheckResult>): ModelCheckCheckResult => ({
+    id: overrides.id ?? 'c1',
+    runId: 'r1',
+    itemKey: overrides.itemType ?? 'protocol_basic',
+    itemType: overrides.itemType ?? 'protocol_basic',
+    status: overrides.status ?? 'failed',
+    score: 0,
+    maxScore: 10,
+    evidenceSummary: { terminalFailure: true },
+    createdAt: '2026-10-12T00:00:00Z',
+    updatedAt: '2026-10-12T00:00:00Z',
+    ...overrides
+  })
+
+  it('token/可信对照家族不终止整轮，核心探针与题库终止整轮', () => {
+    expect(runStoppingTerminalType('token_integrity')).toBe(false)
+    expect(runStoppingTerminalType('trusted_comparison.protocol_stream')).toBe(false)
+    expect(runStoppingTerminalType('comparison')).toBe(false)
+    expect(runStoppingTerminalType('protocol_stream')).toBe(true)
+    expect(runStoppingTerminalType('custom_quiz')).toBe(true)
+  })
+
+  it('只选真正的整轮终止项，忽略 token/可信对照的家族终态', () => {
+    expect(selectRunTerminalCheck([])).toBeUndefined()
+    expect(selectRunTerminalCheck([
+      check({ id: 'token', itemType: 'token_integrity' }),
+      check({ id: 'compare', itemType: 'trusted_comparison.protocol_stream' })
+    ])).toBeUndefined()
+    expect(selectRunTerminalCheck([
+      check({ id: 'token', itemType: 'token_integrity' }),
+      check({ id: 'core', itemType: 'protocol_stream' })
+    ])?.id).toBe('core')
+  })
+
+  it('显式 modelCheckUnverified 优先于终止项推断（超时处罚开启时后端显式 false）', () => {
+    const terminalChecks = [check({ id: 'core', itemType: 'protocol_stream' })]
+    expect(runModelCheckUnverified({ modelCheckUnverified: false }, terminalChecks)).toBe(false)
+    expect(runModelCheckUnverified({ modelCheckUnverified: true }, [])).toBe(true)
+    expect(runModelCheckUnverified(undefined, terminalChecks)).toBe(true)
+    expect(runModelCheckUnverified({}, [])).toBe(false)
+  })
+})
+
+describe('redundantRunMessage 结论卡消息去重', () => {
+  it('通用结论与标题完全相同时不再重复展示', () => {
+    expect(redundantRunMessage('检测完成', '检测完成')).toBe(true)
+    expect(redundantRunMessage('检测失败', '检测失败')).toBe(true)
+    expect(redundantRunMessage('检测已取消', '检测已取消')).toBe(true)
+  })
+
+  it('标题已细化时通用“检测完成”仍视为冗余', () => {
+    expect(redundantRunMessage('检测完成', '检测完成，题库部分未判定')).toBe(true)
+    expect(redundantRunMessage('检测完成', '检测未完整执行')).toBe(true)
+    expect(redundantRunMessage('检测完成', '检测完成，发现疑似不符')).toBe(true)
+  })
+
+  it('真实原因与未知文案保留', () => {
+    expect(redundantRunMessage('响应模型字段与请求模型不一致，目标链路疑似被替换或降级', '检测完成，发现疑似不符')).toBe(false)
+    expect(redundantRunMessage('上游账户额度耗尽', '检测完成')).toBe(false)
+    expect(redundantRunMessage('', '检测完成')).toBe(true)
+    expect(redundantRunMessage(undefined, '检测完成')).toBe(true)
+  })
+
+  it('无标题时仍过滤通用终态文案（终端结束行）', () => {
+    expect(redundantRunMessage('检测完成')).toBe(true)
+    expect(redundantRunMessage('检测失败')).toBe(true)
+    expect(redundantRunMessage('目标模型链路不可检测或上游不可用')).toBe(false)
+  })
+})
+
+describe('runConclusionMessage 未完整执行的等级套话过滤', () => {
+  it('未完整执行时隐藏软等级结论，保留不可检测原因与 suspicious 硬结论', () => {
+    expect(runConclusionMessage('快速检测未发现明显异常，仅形成初步估计；需要更高准确度请开启深度检测', '检测未完整执行', true, 'likely')).toBeUndefined()
+    expect(runConclusionMessage('关键行为或稳定性探针未形成完整模型可信度证据', '检测未完整执行', true, 'uncertain')).toBeUndefined()
+    expect(runConclusionMessage('目标模型链路不可检测或上游不可用', '检测未完整执行', true, 'unavailable')).toBe(
+      '目标模型链路不可检测或上游不可用'
+    )
+    expect(runConclusionMessage('响应模型字段与请求模型不一致，目标链路疑似被替换或降级', '检测未完整执行', true, 'suspicious')).toBe(
+      '响应模型字段与请求模型不一致，目标链路疑似被替换或降级'
+    )
+  })
+
+  it('完整执行或通用终态文案按既有去重规则处理', () => {
+    expect(runConclusionMessage('快速检测未发现明显异常，仅形成初步估计', '检测完成', false, 'likely')).toBe(
+      '快速检测未发现明显异常，仅形成初步估计'
+    )
+    expect(runConclusionMessage('检测完成', '检测完成', false, 'likely')).toBeUndefined()
+    expect(runConclusionMessage('', '检测完成', false, 'likely')).toBeUndefined()
   })
 })
 

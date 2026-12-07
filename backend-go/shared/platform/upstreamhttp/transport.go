@@ -79,6 +79,11 @@ func NewTransport(rawProxyURL string, options TransportOptions) (*http.Transport
 	transport := base.Clone()
 	transport.Proxy = nil
 	transport.ForceAttemptHTTP2 = true
+	// Request-scoped CONNECT observation: inert without an observer attached
+	// through WithProxyConnectObservation, so every existing caller keeps its
+	// behavior. A static hook is used instead of a TransportOptions field so
+	// the client pool key (and connection reuse) stays request-independent.
+	transport.OnProxyConnectResponse = observeProxyConnectResponse
 	transport.MaxIdleConns = 0
 	if options.MaxIdleConnsPerHost > 0 {
 		transport.MaxIdleConnsPerHost = options.MaxIdleConnsPerHost

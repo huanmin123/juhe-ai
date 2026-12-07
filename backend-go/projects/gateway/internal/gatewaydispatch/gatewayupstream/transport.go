@@ -272,6 +272,12 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 	// transfers to the body closer (Node destroys the request handle only at
 	// response end, not at headers).
 	requestCtx, requestCancel := context.WithCancel(signal)
+	// The standard library returns a non-200 CONNECT as a bare reason phrase
+	// (or "unknown status code" when the phrase is absent), so the status code
+	// is captured by the transport hook before that decision. The observer is
+	// request-scoped and inert for every other transport caller.
+	proxyConnectObservation := &sharedupstreamhttp.ProxyConnectObservation{}
+	requestCtx = sharedupstreamhttp.WithProxyConnectObservation(requestCtx, proxyConnectObservation)
 
 	state := &upstreamRequestState{}
 
@@ -405,7 +411,7 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 			// marks it started (upstreamRequestStarted = true before end()).
 			return nil, &StartedTransportError{Err: timerErr.err}
 		}
-		proxyFailure := classifyProxyFailure(err, options.ProxyURL, httpRequest.URL.Scheme)
+		proxyFailure, proxyScope := classifyProxyFailure(err, options.ProxyURL, httpRequest.URL.Scheme, proxyConnectObservation.StatusCode())
 		normalized := NormalizeTransportError(err)
 		if upstreamStarted {
 			started := &StartedTransportError{Err: normalized}
@@ -418,7 +424,7 @@ func RequestUpstream(ctx context.Context, upstreamURL string, options UpstreamRe
 			// handshake, CONNECT rejection) are also pre-upstream and carry
 			// their attribution on the same wrapper.
 			if IsPreConnectionDialError(err) || proxyFailure.Attributed() {
-				return nil, &DialPhaseTransportError{Err: started, ProxyFailure: proxyFailure}
+				return nil, &DialPhaseTransportError{Err: started, ProxyFailure: proxyFailure, ProxyFailureScope: proxyScope}
 			}
 			return nil, started
 		}
@@ -566,8 +572,8 @@ const (
 	// ProxyFailureConnect：到代理主机的 TCP/DNS 连接失败。代理链路可能在
 	// 请求墙钟内恢复，可导出为可恢复失败并等待重入。
 	ProxyFailureConnect
-	// ProxyFailureHandshake：HTTPS 代理 TLS 握手失败，或 SOCKS5 认证/握手
-	// 阶段失败。请求内重复同一配置不会自愈，按请求内终态处理。
+	// ProxyFailureHandshake：HTTPS 代理 TLS 握手、CONNECT 响应读写中断，或
+	// SOCKS5 认证/握手阶段失败。请求内重复同一配置不会自愈，按请求内终态处理。
 	ProxyFailureHandshake
 	// ProxyFailureTunnel：代理拒绝 CONNECT（HTTP 非 200 或 SOCKS5 reply!=0）。
 	// 认证、策略或隧道配置在请求内不会变化，按请求内终态处理。
@@ -590,12 +596,38 @@ func (k ProxyFailureKind) String() string {
 	}
 }
 
+// ProxyFailureScope separates a proxy-wide outage (the proxy itself cannot be
+// reached/authenticated or rejected the CONNECT policy) from a failure that
+// only proves the proxy cannot reach one target host.  Target-scoped tunnel
+// rejections are remembered per proxy+target host so an account using another
+// upstream through the same proxy is still attempted.
+type ProxyFailureScope uint8
+
+const (
+	// ProxyFailureScopeProxy is the zero value: the failure blocks every
+	// account bound to the proxy for the rest of the request.
+	ProxyFailureScopeProxy ProxyFailureScope = iota
+	// ProxyFailureScopeTarget blocks only accounts whose upstream host matches
+	// the failed attempt's host.
+	ProxyFailureScopeTarget
+)
+
+func (s ProxyFailureScope) String() string {
+	if s == ProxyFailureScopeTarget {
+		return "target"
+	}
+	return "proxy"
+}
+
 type DialPhaseTransportError struct {
 	Err error
 	// ProxyFailure 非 None 表示失败发生在代理链路建立阶段（连接 / TLS /
 	// CONNECT），是请求内已独立确认的代理链路事实。None 表示普通上游
 	// 预连接失败（如直连 dial/DNS），不归因代理。
 	ProxyFailure ProxyFailureKind
+	// ProxyFailureScope 仅在 ProxyFailure 为 Tunnel 时有意义：认证/策略类
+	// 拒绝是代理级事实，代理到目标不可达只对同一目标 host 生效。
+	ProxyFailureScope ProxyFailureScope
 }
 
 func (e *DialPhaseTransportError) Error() string { return e.Err.Error() }
@@ -620,6 +652,17 @@ func ProxyFailureOf(err error) ProxyFailureKind {
 		return ProxyFailureNone
 	}
 	return dialPhase.ProxyFailure
+}
+
+// ProxyFailureScopeOf returns the exclusion scope carried by a dial-phase
+// started transport error. The zero value is proxy-wide, so callers that only
+// know the kind keep the conservative behavior.
+func ProxyFailureScopeOf(err error) ProxyFailureScope {
+	var dialPhase *DialPhaseTransportError
+	if !errors.As(err, &dialPhase) {
+		return ProxyFailureScopeProxy
+	}
+	return dialPhase.ProxyFailureScope
 }
 
 // IsProxyAttributedStartedTransportError reports whether err is a dial-phase
@@ -674,76 +717,114 @@ func IsProxyConnectError(err error) bool {
 // an HTTPS proxy TLS/SOCKS5 handshake failure, or a CONNECT tunnel rejection.
 // Ordinary upstream TLS/read failures and local SOCKS5 target preparation
 // failures stay ProxyFailureNone.
-func classifyProxyFailure(err error, proxyURL, targetScheme string) ProxyFailureKind {
+//
+// connectStatus is the numeric status of the last CONNECT response observed by
+// the transport hook (0 = none). It is authoritative when present: the stdlib
+// collapses non-standard/empty CONNECT reason phrases into an opaque error,
+// while the hook still has the parsed status code.
+func classifyProxyFailure(err error, proxyURL, targetScheme string, connectStatus int) (ProxyFailureKind, ProxyFailureScope) {
 	if err == nil || proxyURL == "" {
-		return ProxyFailureNone
+		return ProxyFailureNone, ProxyFailureScopeProxy
 	}
 	var targetErr *sharedupstreamhttp.SOCKS5TargetError
 	if errors.As(err, &targetErr) {
 		// Local target parsing/resolution failed before the proxy CONNECT;
 		// this is a local preparation fact, not a proxy-link failure.
-		return ProxyFailureNone
+		return ProxyFailureNone, ProxyFailureScopeProxy
 	}
 	var socksConnectErr *sharedupstreamhttp.SOCKS5ConnectError
 	if errors.As(err, &socksConnectErr) {
-		return ProxyFailureTunnel
+		return ProxyFailureTunnel, proxyFailureScopeFromSOCKS5Reply(socksConnectErr.Reply)
 	}
 	var socksHandshakeErr *sharedupstreamhttp.SOCKS5HandshakeError
 	if errors.As(err, &socksHandshakeErr) {
-		return ProxyFailureHandshake
+		return ProxyFailureHandshake, ProxyFailureScopeProxy
+	}
+	// A captured CONNECT status is the most precise evidence and also covers
+	// non-standard or empty reason phrases. 200 means the tunnel was
+	// established; a later failure is not a CONNECT rejection.
+	if targetScheme == "https" && connectStatus != 0 && connectStatus != http.StatusOK {
+		return ProxyFailureTunnel, proxyFailureScopeFromHTTPStatus(connectStatus)
 	}
 	// TCP/DNS failure to the proxy host (HTTP(S) proxyconnect or SOCKS5 dial).
 	if IsProxyConnectError(err) {
-		return ProxyFailureConnect
+		return ProxyFailureConnect, ProxyFailureScopeProxy
 	}
 	var urlErr *url.Error
 	if !errors.As(err, &urlErr) {
-		return ProxyFailureNone
+		return ProxyFailureNone, ProxyFailureScopeProxy
 	}
-	// Go returns a CONNECT non-200 response as a bare HTTP status error
-	// ("Proxy Authentication Required" or "407 Proxy Authentication Required")
-	// with no net.OpError. Only HTTPS targets use CONNECT, so a 4xx/5xx status
-	// reason there is a tunnel rejection.
-	if targetScheme == "https" && isProxyConnectStatusError(urlErr.Err) {
-		return ProxyFailureTunnel
+	// Fallback for transports without an observation: Go returns a CONNECT
+	// non-200 as the bare reason phrase. Unknown/non-standard phrases without
+	// a numeric status cannot be proven and stay unattributed (the hook in
+	// upstreamhttp covers the production path).
+	if targetScheme == "https" {
+		if status, ok := proxyConnectStatusFromError(urlErr.Err); ok {
+			return ProxyFailureTunnel, proxyFailureScopeFromHTTPStatus(status)
+		}
 	}
 	var opErr *net.OpError
 	if errors.As(urlErr.Err, &opErr) && opErr.Op == "proxyconnect" {
-		if isProxyConnectStatusError(opErr.Err) {
-			return ProxyFailureTunnel
+		if status, ok := proxyConnectStatusFromError(opErr.Err); ok {
+			return ProxyFailureTunnel, proxyFailureScopeFromHTTPStatus(status)
 		}
 		// proxyconnect with a non-dial/DNS inner error is a TLS handshake or
 		// tunnel-establishment break with the proxy, not an upstream failure.
-		return ProxyFailureHandshake
+		return ProxyFailureHandshake, ProxyFailureScopeProxy
 	}
-	return ProxyFailureNone
+	return ProxyFailureNone, ProxyFailureScopeProxy
 }
 
-// isProxyConnectStatusError reports whether err is the bare HTTP status
-// reason Go returns when a proxy rejects CONNECT. Go may surface either the
-// reason phrase alone ("Proxy Authentication Required") or the full status
-// line ("407 Proxy Authentication Required"), so the match accepts both forms
-// and only treats standard 4xx/5xx reason phrases as a rejection. A 2xx line
-// means the tunnel was established and is not a rejection.
-func isProxyConnectStatusError(err error) bool {
+// proxyFailureScopeFromHTTPStatus classifies a CONNECT rejection. Authentication
+// and policy rejections are proxy-wide; 502/504 mean the proxy could not reach
+// the target and are scoped to the target host. 503 stays proxy-wide because
+// it may be proxy overload rather than a target-specific route failure.
+func proxyFailureScopeFromHTTPStatus(status int) ProxyFailureScope {
+	switch status {
+	case http.StatusBadGateway, http.StatusGatewayTimeout:
+		return ProxyFailureScopeTarget
+	default:
+		return ProxyFailureScopeProxy
+	}
+}
+
+// proxyFailureScopeFromSOCKS5Reply follows RFC 1928 reply codes: network /
+// host unreachable, connection refused and TTL expired prove only the route to
+// one target; policy, command and address-type rejections are proxy-wide.
+func proxyFailureScopeFromSOCKS5Reply(reply byte) ProxyFailureScope {
+	switch reply {
+	case 3, 4, 5, 6:
+		return ProxyFailureScopeTarget
+	default:
+		return ProxyFailureScopeProxy
+	}
+}
+
+// proxyConnectStatusFromError recovers the numeric status from the bare error
+// Go returns when a proxy rejects CONNECT. Go surfaces only the reason phrase
+// ("Proxy Authentication Required") and never the "407 ..." form, but the
+// numeric form is accepted defensively for transports/tests that carry it.
+// A non-standard phrase without a numeric code cannot be proven and returns
+// false; the transport observation is the authoritative source for those.
+func proxyConnectStatusFromError(err error) (int, bool) {
 	if err == nil {
-		return false
+		return 0, false
 	}
 	text := strings.TrimSpace(err.Error())
 	if len(text) >= 4 && text[3] == ' ' {
 		if code, convErr := strconv.Atoi(text[:3]); convErr == nil {
 			if code < 400 || code > 599 {
-				return false
+				return 0, false
 			}
-			text = text[4:]
+			return code, true
 		}
 	}
 	for code := 400; code <= 599; code++ {
 		if text == http.StatusText(code) {
-			return true
+			return code, true
 		}
 	}
-	return false
+	return 0, false
 }
 
 // IsPreConnectionDialError inspects the raw client.Do error: the net/http

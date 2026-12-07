@@ -917,3 +917,227 @@ func TestV1RecoverableAccountIDsForceWaitWhenFallbackUnavailable(t *testing.T) {
 		t.Fatalf("耗尽终态必须渲染一次: %+v", sink.inputs)
 	}
 }
+
+// TestV1ForcedRecoverableRetryClearsOnlyConnectProxyMemory 锁定链面重入边界
+// （T324 复审 P1）：强制可恢复等待后的引擎重入必须撤销连接级代理记忆，否则
+// 上一轮连接失败的账户在新引擎调用入口直接 proxy:skipped，RecoverableAccountIDs
+// 导出的重拨机会永远无法落地；握手/隧道终态必须保留。未置强制等待（fallback
+// 切组）时记忆原样保留。
+func TestV1ForcedRecoverableRetryClearsOnlyConnectProxyMemory(t *testing.T) {
+	connectReason := gatewaydispatch.ProxyFailureDispatchReason(gatewaydispatch.ProxyFailureConnect, gatewaydispatch.ProxyFailureScopeProxy)
+	tunnelReason := gatewaydispatch.ProxyFailureDispatchReason(gatewaydispatch.ProxyFailureTunnel, gatewaydispatch.ProxyFailureScopeProxy)
+	loop := &v1DispatchLoop{
+		failedProxyDispatchKeys: map[string]gatewaydispatch.ProxyDispatchFailure{
+			"profile:connect": {
+				Reason: connectReason,
+				Kind:   gatewaydispatch.ProxyFailureConnect,
+				Scope:  gatewaydispatch.ProxyFailureScopeProxy,
+			},
+			"profile:tunnel": {
+				Reason: tunnelReason,
+				Kind:   gatewaydispatch.ProxyFailureTunnel,
+				Scope:  gatewaydispatch.ProxyFailureScopeProxy,
+			},
+		},
+	}
+	loop.clearProxyMemoryForForcedRetry()
+	if _, ok := loop.failedProxyDispatchKeys["profile:connect"]; !ok {
+		t.Fatal("未置强制等待（fallback 切组）时连接级代理记忆必须保留")
+	}
+	loop.forceRecoverableFailureWait = true
+	loop.clearProxyMemoryForForcedRetry()
+	if _, ok := loop.failedProxyDispatchKeys["profile:connect"]; ok {
+		t.Fatal("强制可恢复重入必须撤销连接级代理记忆")
+	}
+	if _, ok := loop.failedProxyDispatchKeys["profile:tunnel"]; !ok {
+		t.Fatal("强制可恢复重入不得撤销握手/隧道终态记忆")
+	}
+}
+
+// TestV1ProxyDispatchExhaustionAuditOutcome 锁定 T331：最后一次尝试是代理
+// 链路/代理配置失败时，客户端仍收既有 503 固定文案，但审计 outcome 改判
+// proxy_failed、errorCode 与 usage 归因同源、failureScope=proxy；普通分组、
+// 超级分组与媒体请求面共用同一渲染口径。
+func TestV1ProxyDispatchExhaustionAuditOutcome(t *testing.T) {
+	cases := []struct {
+		name            string
+		surface         string
+		upstreamURL     string
+		proxyFailure    gatewaydispatch.ProxyFailureKind
+		wantCode        string
+		wantPayloadCode string
+	}{
+		{name: "text/skipped", surface: "text", upstreamURL: "proxy:skipped", wantCode: "proxy_link_failed", wantPayloadCode: "upstream_retryable_error"},
+		{name: "text/configured", surface: "text", upstreamURL: "proxy:configured", wantCode: "proxy_unavailable", wantPayloadCode: "upstream_retryable_error"},
+		{name: "text/real-connect", surface: "text", upstreamURL: "https://upstream.example/chat", proxyFailure: gatewaydispatch.ProxyFailureConnect, wantCode: "proxy_link_failed", wantPayloadCode: "upstream_retryable_error"},
+		{name: "media/skipped", surface: "media", upstreamURL: "proxy:skipped", wantCode: "proxy_link_failed", wantPayloadCode: "upstream_retryable_error"},
+		{name: "media/configured", surface: "media", upstreamURL: "proxy:configured", wantCode: "proxy_unavailable", wantPayloadCode: "upstream_retryable_error"},
+		{name: "super/skipped", surface: "super", upstreamURL: "proxy:skipped", wantCode: "proxy_link_failed", wantPayloadCode: "upstream_candidates_exhausted"},
+		{name: "super/configured", surface: "super", upstreamURL: "proxy:configured", wantCode: "proxy_unavailable", wantPayloadCode: "upstream_candidates_exhausted"},
+		{name: "super/real-tunnel", surface: "super", upstreamURL: "https://upstream.example/chat", proxyFailure: gatewaydispatch.ProxyFailureTunnel, wantCode: "proxy_link_failed", wantPayloadCode: "upstream_candidates_exhausted"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sink := &recordingFailureSink{}
+			capture := &recordingMetadataCapture{}
+			loop := newV1TestLoop(t, sink)
+			loop.auditCapture = capture
+			switch testCase.surface {
+			case "super":
+				loop.current.APIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{
+					GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{{GroupID: "group_main", GroupKind: "super"}},
+				}
+			case "media":
+				loop.current.RequestLane = "image"
+			}
+			loop.renderDispatchExhausted(context.Background(), &gatewaydispatch.UpstreamAttemptError{
+				Message:          "上游暂时不可用",
+				FailedAccountIDs: []string{"acc_proxy"},
+				LastAttempt: &gatewaydispatch.UpstreamAttempt{
+					AccountID:    "acc_proxy",
+					UpstreamURL:  testCase.upstreamURL,
+					ProxyFailure: testCase.proxyFailure,
+					Message:      "代理链路失败",
+				},
+			})
+			if len(sink.inputs) != 1 {
+				t.Fatalf("failure responses = %d, want 1", len(sink.inputs))
+			}
+			input := sink.inputs[0]
+			if input.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503", input.StatusCode)
+			}
+			if input.ResponsePayload.Error.Code != testCase.wantPayloadCode {
+				t.Fatalf("payload code = %q, want %q", input.ResponsePayload.Error.Code, testCase.wantPayloadCode)
+			}
+			if input.Audit.Outcome != gatewaypreauth.AuditOutcomeProxyFailed {
+				t.Fatalf("outcome = %q, want proxy_failed", input.Audit.Outcome)
+			}
+			if input.Audit.ErrorCode != testCase.wantCode {
+				t.Fatalf("errorCode = %q, want %q", input.Audit.ErrorCode, testCase.wantCode)
+			}
+			if input.FailureScope != "proxy" {
+				t.Fatalf("failureScope = %q, want proxy", input.FailureScope)
+			}
+			hasSuperTargetTrace := false
+			for _, label := range capture.labels {
+				if label == "super_group_target_outcomes" {
+					hasSuperTargetTrace = true
+					break
+				}
+			}
+			if wantTrace := testCase.surface == "super"; hasSuperTargetTrace != wantTrace {
+				t.Fatalf("super_group_target_outcomes = %v, want %v（labels=%v）", hasSuperTargetTrace, wantTrace, capture.labels)
+			}
+		})
+	}
+}
+
+// TestV1SuperTargetUpstreamOutcomeWinsOverProxy 锁定超级分组聚合优先级：
+// 任一目标真实上游耗尽时，即使另一目标只有代理耗尽，审计仍记 upstream_failed
+// （客户端同为 503 upstream_candidates_exhausted），代理分类不得覆盖真实上游
+// 耗尽（超级分组设计 §4.2/网关错误处理完整链路）。
+func TestV1SuperTargetUpstreamOutcomeWinsOverProxy(t *testing.T) {
+	sink := &recordingFailureSink{}
+	capture := &recordingMetadataCapture{}
+	loop := newV1TestLoop(t, sink)
+	loop.auditCapture = capture
+	loop.current.APIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{
+		GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{{GroupID: "group_main", GroupKind: "super"}},
+	}
+	loop.superTargetOutcomes = []superTargetOutcome{{
+		GroupID: "group_proxy_other", Classification: superTargetProxyExhausted,
+	}}
+	err := &gatewaydispatch.UpstreamAttemptError{
+		Message:          "上游暂时不可用",
+		FailedAccountIDs: []string{"acc_upstream"},
+		LastAttempt: &gatewaydispatch.UpstreamAttempt{
+			AccountID:   "acc_upstream",
+			UpstreamURL: "https://upstream.example/chat",
+			Status:      http.StatusInternalServerError,
+			HasStatus:   true,
+			Message:     "上游 HTTP 500",
+		},
+	}
+	if settled := loop.settleDispatchError(context.Background(), err); !settled {
+		t.Fatal("超级分组上游耗尽必须在 settleDispatchError 内结算返回 true")
+	}
+	if len(sink.inputs) != 1 {
+		t.Fatalf("failure responses=%d, want 1", len(sink.inputs))
+	}
+	input := sink.inputs[0]
+	if input.ResponsePayload.Error.Code != "upstream_candidates_exhausted" {
+		t.Fatalf("payload code=%q, want upstream_candidates_exhausted", input.ResponsePayload.Error.Code)
+	}
+	if input.Audit.Outcome != gatewaypreauth.AuditOutcomeUpstreamFailed {
+		t.Fatalf("audit outcome=%q, want upstream_failed", input.Audit.Outcome)
+	}
+	if input.FailureScope != "upstream" {
+		t.Fatalf("failureScope=%q, want upstream", input.FailureScope)
+	}
+}
+
+// TestV1SuperTargetProxyExhaustionClassification 锁定 T331：超级分组的目标
+// 耗尽分类必须先于通用 upstream_accounts_exhausted 预登记识别代理事实。
+// 否则 switchToFallbackGroup 先记 upstream_exhausted（优先级更高），渲染阶段
+// 的 proxy_exhausted 永远无法升级，审计会误判为 upstream_failed。用真实
+// LastAttempt（本地 marker 与真实代理拨号失败两种）走完整 settleDispatchError。
+func TestV1SuperTargetProxyExhaustionClassification(t *testing.T) {
+	cases := []struct {
+		name         string
+		upstreamURL  string
+		proxyFailure gatewaydispatch.ProxyFailureKind
+		wantCode     string
+	}{
+		{name: "skipped", upstreamURL: "proxy:skipped", wantCode: "proxy_link_failed"},
+		{name: "configured", upstreamURL: "proxy:configured", wantCode: "proxy_unavailable"},
+		{name: "real-connect", upstreamURL: "https://upstream.example/chat", proxyFailure: gatewaydispatch.ProxyFailureConnect, wantCode: "proxy_link_failed"},
+		{name: "real-tunnel", upstreamURL: "https://upstream.example/chat", proxyFailure: gatewaydispatch.ProxyFailureTunnel, wantCode: "proxy_link_failed"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sink := &recordingFailureSink{}
+			capture := &recordingMetadataCapture{}
+			loop := newV1TestLoop(t, sink)
+			loop.auditCapture = capture
+			loop.current.APIKeyRecord = &gatewayruntimecache.GatewayAPIKeyRow{
+				GroupBindings: []gatewayruntimecache.GatewayAPIKeyGroupBindingRow{{GroupID: "group_main", GroupKind: "super"}},
+			}
+			err := &gatewaydispatch.UpstreamAttemptError{
+				Message:          "上游暂时不可用",
+				FailedAccountIDs: []string{"acc_proxy"},
+				LastAttempt: &gatewaydispatch.UpstreamAttempt{
+					AccountID:    "acc_proxy",
+					UpstreamURL:  testCase.upstreamURL,
+					ProxyFailure: testCase.proxyFailure,
+					Message:      "代理链路失败",
+				},
+			}
+			if settled := loop.settleDispatchError(context.Background(), err); !settled {
+				t.Fatal("代理耗尽必须在 settleDispatchError 内结算返回 true")
+			}
+			if len(loop.superTargetOutcomes) != 1 {
+				t.Fatalf("superTargetOutcomes=%+v, want 1", loop.superTargetOutcomes)
+			}
+			if got := loop.superTargetOutcomes[0].Classification; got != superTargetProxyExhausted {
+				t.Fatalf("classification=%q, want %q", got, superTargetProxyExhausted)
+			}
+			if len(sink.inputs) != 1 {
+				t.Fatalf("failure responses=%d, want 1", len(sink.inputs))
+			}
+			input := sink.inputs[0]
+			if input.ResponsePayload.Error.Code != "upstream_candidates_exhausted" {
+				t.Fatalf("payload code=%q, want upstream_candidates_exhausted", input.ResponsePayload.Error.Code)
+			}
+			if input.Audit.Outcome != gatewaypreauth.AuditOutcomeProxyFailed {
+				t.Fatalf("audit outcome=%q, want proxy_failed", input.Audit.Outcome)
+			}
+			if input.Audit.ErrorCode != testCase.wantCode {
+				t.Fatalf("audit errorCode=%q, want %q", input.Audit.ErrorCode, testCase.wantCode)
+			}
+			if input.FailureScope != "proxy" {
+				t.Fatalf("failureScope=%q, want proxy", input.FailureScope)
+			}
+		})
+	}
+}

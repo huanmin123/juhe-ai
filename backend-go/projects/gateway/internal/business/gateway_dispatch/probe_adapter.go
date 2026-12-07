@@ -51,6 +51,10 @@ func (a ProbeAdapter) dispatch(ctx context.Context, request *http.Request, capab
 	}
 	result, err := a.Dispatcher.Dispatch(ctx, input)
 	if err != nil {
+		// Dispatch owns settlement on every error exit (BUG-0380): it releases
+		// the foreground permit and settles the circuit before returning. The
+		// no-op settle keeps the port total for callers that defensively call
+		// it, but ownership must not be inferred from this closure.
 		return result.Response, func(bool) {}, err
 	}
 	var once sync.Once

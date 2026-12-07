@@ -427,10 +427,14 @@ func TestW1PFailedResponseAttemptOf(t *testing.T) {
 		UpstreamURL: "https://up.example/v1/responses",
 		LastAttempt: &gatewaydispatch.UpstreamAttempt{
 			AccountID: "acc-old", Message: "旧消息", ErrorCode: "E_OLD", Status: 500, HasStatus: true,
+			ProxyFailure: gatewaydispatch.ProxyFailureTunnel, ProxyFailureScope: gatewaydispatch.ProxyFailureScopeTarget,
 		},
 	}, "new-body", nil)
 	if copied.Message != "旧消息" || copied.ErrorCode != "E_OLD" {
 		t.Fatalf("复制分支保留字段被改写：%+v", copied)
+	}
+	if copied.ProxyFailure.Attributed() || copied.ProxyFailureScope != gatewaydispatch.ProxyFailureScopeProxy {
+		t.Fatalf("HTTP 响应失败不得继承上一 attempt 的代理归因：%+v", copied)
 	}
 	if copied.AccountID != "acc-2" {
 		t.Fatalf("AccountID 未覆盖：%q，want acc-2", copied.AccountID)

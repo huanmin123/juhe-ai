@@ -410,6 +410,8 @@ func (c *gatewayChain) handleOpenAIGatewayRequest(w http.ResponseWriter, r *http
 		releases:            releases,
 		actionVisitedGroups: map[string]bool{},
 		enteredGroups:       map[string]bool{},
+		// T324：请求级代理记忆首轮初始化，跨 fallback/重入复用。
+		failedProxyDispatchKeys: map[string]gatewaydispatch.ProxyDispatchFailure{},
 	}
 	context, err := loop.resolveRouteAction(ctx, preflight)
 	if err == nil && context != nil {

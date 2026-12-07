@@ -366,6 +366,7 @@ func UsageFailureAttributionForInput(input UsageRecordInput) (string, error) {
 		switch input.FailureAttribution {
 		case FailureAttributionAccountUpstream,
 			FailureAttributionAccountDependency,
+			FailureAttributionProxyLink,
 			FailureAttributionOpaqueUpstream,
 			FailureAttributionGatewayCapacity,
 			FailureAttributionGatewayPolicy,

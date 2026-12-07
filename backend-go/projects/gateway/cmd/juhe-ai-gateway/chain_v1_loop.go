@@ -47,7 +47,12 @@ const (
 	superTargetNoCandidate       = "no_candidate"
 	superTargetCapacityExhausted = "capacity_exhausted"
 	superTargetUpstreamExhausted = "upstream_exhausted"
-	superTargetNonReplayable     = "non_replayable"
+	// superTargetProxyExhausted 表示目标最后一次尝试是代理链路/代理配置
+	// 失败，且没有容量或真实上游耗尽等更强分类（T331）。与 upstream_exhausted
+	// 并列参与聚合：任一真实上游耗尽仍按 upstream 记，只有纯代理耗尽才把
+	// 审计 outcome 改判 proxy_failed；客户端 payload 不变。
+	superTargetProxyExhausted = "proxy_exhausted"
+	superTargetNonReplayable  = "non_replayable"
 )
 
 // v1LastAttemptAccount 是本请求最近一次真实发起上游尝试的账号归属快照
@@ -110,6 +115,11 @@ type v1DispatchLoop struct {
 	// accounts the response layer's RetryUpstream verdict asked to avoid.
 	// switchToFallbackGroup resets it on a group switch (routes.ts:652).
 	streamRetryExcludedAccounts map[string]struct{}
+	// failedProxyDispatchKeys 是请求级代理链路失败记忆（T324）：run 起点惰性
+	// 初始化，跨 fallback 切组、强制重入、流式重试等全部引擎调用复用，保证
+	// 「本轮后续绑定同一代理的账户跳过」不因分组切换失效。只在请求 goroutine
+	// 内读写，容量由引擎写入侧 256 上限约束。
+	failedProxyDispatchKeys map[string]gatewaydispatch.ProxyDispatchFailure
 	// streamServerRetryCount mirrors Node streamServerRetryCount (routes.ts:
 	// 541) for the stream_server_retry_dispatch audit metadata.
 	streamServerRetryCount int
@@ -147,7 +157,8 @@ type v1DispatchLoop struct {
 	// 后容量无法再等），不得无限置位重入；此时落入耗尽渲染，保证请求有界。
 	recoverableFailureWaitForced bool
 	// superTargetOutcomes 记录超级分组外层目标的失败分类（超级分组设计 §4.2）：
-	// no_candidate / capacity_exhausted / upstream_exhausted / non_replayable。
+	// no_candidate / capacity_exhausted / proxy_exhausted / upstream_exhausted /
+	// non_replayable。
 	// 只对含超级分组绑定的请求收集，terminal 聚合后映射 429/503 契约。
 	superTargetOutcomes []superTargetOutcome
 	// ---- W4-B（BUG-0175 D-114）speed-first per-request 状态
@@ -540,6 +551,14 @@ func (l *v1DispatchLoop) fallbackGroupBindingCount(current *gatewaypreauth.Dispa
 	return len(record.GroupBindings)
 }
 
+// clearProxyMemoryForForcedRetry 在链面强制可恢复等待后的重入前撤销连接级
+// 代理记忆；未置位时保持原记忆（fallback 切组横向推进，不撤销）。
+func (l *v1DispatchLoop) clearProxyMemoryForForcedRetry() {
+	if l.forceRecoverableFailureWait {
+		gatewaydispatch.ClearRecoverableProxyDispatchFailures(l.failedProxyDispatchKeys)
+	}
+}
+
 // waitForRecoverableFailures 镜像 Node routes.ts:1281-1283：单分组（无备用
 // 可切）、切组跳数已达分组上限、或强制等待置位（账户即将恢复且预算未到
 // recoverable_later 交接点）时，引擎在本轮内等待可恢复失败；多分组未切完
@@ -610,6 +629,9 @@ func (l *v1DispatchLoop) adoptDispatchContextBudgets(context *gatewaypreauth.Dis
 // response layer; classify dispatch errors, switching to the fallback group
 // before rendering the terminal exits.
 func (l *v1DispatchLoop) run(ctx context.Context) {
+	if l.failedProxyDispatchKeys == nil {
+		l.failedProxyDispatchKeys = map[string]gatewaydispatch.ProxyDispatchFailure{}
+	}
 	// routes.ts:2643: a leftover cutover reservation releases with the request.
 	defer l.releasePendingSpeedFirstReservation()
 	// routes.ts:2640 finally：压缩等待保活心跳随请求终态兜底停止（Stop 幂等，
@@ -677,6 +699,12 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 		// codex 压缩 SSE 的派发等待期保活（Node routes.ts:1229-1239）：fetch
 		// 前挂 10s compaction 保活心跳，fetch 返回（等待期结束）即停。
 		l.startCompactSseWaitHeartbeat(ctx, current)
+		// T324 复审 P1：链面强制可恢复等待后的重入就是“整池重扫”边界。连接级
+		// 代理记忆必须在此撤销，否则上一轮到代理主机的连接失败会让同一账户在
+		// 新一轮引擎调用入口直接 proxy:skipped，RecoverableAccountIDs 导出的
+		// “请求内可恢复”永远没有真实重拨机会。握手/隧道/配置终态保留，与引擎
+		// 内 clearRecoverableProxyDispatchFailures 同口径。
+		l.clearProxyMemoryForForcedRetry()
 		dispatched, dispatchErr := l.c.engine.FetchFirstAvailableUpstream(ctx, gatewaydispatch.FetchFirstAvailableUpstreamArgs{
 			Req:                              l.req,
 			Accounts:                         dispatchAccounts,
@@ -715,7 +743,8 @@ func (l *v1DispatchLoop) run(ctx context.Context) {
 			CapacityWaitSingleRound:    l.capacityWaitSingleRound(current),
 			// W4-B（BUG-0175）D-114：速度优先切换预留（Node
 			// preAcquiredConcurrency 参数）。
-			PreAcquiredConcurrency: speedFirstReservationHandleOf(dispatchReservation),
+			PreAcquiredConcurrency:  speedFirstReservationHandleOf(dispatchReservation),
+			FailedProxyDispatchKeys: l.failedProxyDispatchKeys,
 		})
 		l.stopCompactSseWaitHeartbeat()
 		// 切号预留所有权收口：预留已在目标账户上占了一个并发槽，只有引擎在
@@ -1357,7 +1386,15 @@ func (l *v1DispatchLoop) settleDispatchError(ctx context.Context, dispatchErr er
 			// （原 agent guidance 耗尽的 reason 覆盖随 guidance 死链退役删除，
 			// 待办 T176；生产无任何 guidance 错误生产者。）
 			reason := "upstream_accounts_exhausted"
-			switch fallback, fallbackErr := l.switchToFallbackGroup(ctx, reason); {
+			classification := superTargetClassificationFromReason(reason)
+			// 代理链路/配置失败作为末次尝试时，当前目标的分类必须是
+			// proxy_exhausted；继续用通用 upstream_accounts_exhausted 预登记会
+			// 因优先级更高而压住渲染阶段的代理分类（T331）。
+			switch failureReason, _ := classifyGatewayDispatchExhaustion(attempt.LastAttempt); failureReason {
+			case "proxy_link_failed", "proxy_unavailable":
+				classification = superTargetProxyExhausted
+			}
+			switch fallback, fallbackErr := l.switchToFallbackGroupWithClassification(ctx, reason, classification); {
 			case fallbackErr != nil:
 				// Node: the switch error propagates to the top-level catch.
 				l.renderUnexpectedDispatchFailure(ctx, fallbackErr)
@@ -1431,7 +1468,7 @@ func (l *v1DispatchLoop) superTargetTrackingEnabled() bool {
 
 // superTargetClassificationPriority 是同一目标多次分类时的保留优先级
 // （设计 §4.2：non_replayable > no_candidate > capacity_exhausted >
-// upstream_exhausted），避免后到的弱分类覆盖强分类。
+// upstream_exhausted > proxy_exhausted），避免后到的弱分类覆盖强分类。
 func superTargetClassificationPriority(classification string) int {
 	switch classification {
 	case superTargetNonReplayable:
@@ -1442,6 +1479,8 @@ func superTargetClassificationPriority(classification string) int {
 		return 2
 	case superTargetUpstreamExhausted:
 		return 1
+	case superTargetProxyExhausted:
+		return 0
 	}
 	return 0
 }
@@ -1518,7 +1557,8 @@ func superTargetClassificationFromReason(reason string) string {
 }
 
 // aggregateSuperTargetOutcomes 按设计 §4.2 的固定优先级聚合：
-// non_replayable > capacity_exhausted > 全 no_candidate > upstream_exhausted。
+// non_replayable > capacity_exhausted > 全 no_candidate > upstream_exhausted >
+// proxy_exhausted。
 func (l *v1DispatchLoop) aggregateSuperTargetOutcomes() (string, bool) {
 	if len(l.superTargetOutcomes) == 0 {
 		return "", false
@@ -1526,6 +1566,7 @@ func (l *v1DispatchLoop) aggregateSuperTargetOutcomes() (string, bool) {
 	allNoCandidate := true
 	hasCapacity := false
 	hasUpstream := false
+	hasProxy := false
 	for _, outcome := range l.superTargetOutcomes {
 		switch outcome.Classification {
 		case superTargetNonReplayable:
@@ -1535,6 +1576,9 @@ func (l *v1DispatchLoop) aggregateSuperTargetOutcomes() (string, bool) {
 			allNoCandidate = false
 		case superTargetUpstreamExhausted:
 			hasUpstream = true
+			allNoCandidate = false
+		case superTargetProxyExhausted:
+			hasProxy = true
 			allNoCandidate = false
 		case superTargetNoCandidate:
 		default:
@@ -1550,12 +1594,16 @@ func (l *v1DispatchLoop) aggregateSuperTargetOutcomes() (string, bool) {
 	if hasUpstream {
 		return superTargetUpstreamExhausted, true
 	}
+	if hasProxy {
+		return superTargetProxyExhausted, true
+	}
 	return "", false
 }
 
 // renderSuperTargetExhausted 在超级分组请求耗尽时按聚合分类渲染终态：
 // capacity → 429 rate_limit_exceeded；全 no_candidate → 503
-// model_target_group_unavailable；upstream → 503 upstream_candidates_exhausted。
+// model_target_group_unavailable；upstream/proxy → 503
+// upstream_candidates_exhausted（proxy 分支只改审计归因）。
 // non_replayable 保留既有传输终态（返回 false 交回既有渲染）。
 func (l *v1DispatchLoop) renderSuperTargetExhausted(attempt *gatewaydispatch.UpstreamAttemptError) bool {
 	if !l.superTargetTrackingEnabled() {
@@ -1570,15 +1618,22 @@ func (l *v1DispatchLoop) renderSuperTargetExhausted(attempt *gatewaydispatch.Ups
 			classification = superTargetNoCandidate
 		default:
 			// 引擎内全部候选因并发上限（含 RPM 耗尽，AI 账户每分钟请求上限设计
-			// §5.4）失败属容量侧，与配额拒绝同归 capacity_exhausted。
-			if reason, _ := classifyGatewayDispatchExhaustion(attempt.LastAttempt); reason == "account_concurrency_exhausted" || reason == "account_rpm_exhausted" {
+			// §5.4）失败属容量侧，与配额拒绝同归 capacity_exhausted；最后一次
+			// 尝试是代理链路/配置失败时按 proxy_exhausted 记录，审计改判
+			// proxy_failed（T331）。
+			switch reason, _ := classifyGatewayDispatchExhaustion(attempt.LastAttempt); reason {
+			case "account_concurrency_exhausted", "account_rpm_exhausted":
 				classification = superTargetCapacityExhausted
+			case "proxy_link_failed", "proxy_unavailable":
+				classification = superTargetProxyExhausted
 			}
 		}
 		memberSkipReason := ""
 		switch classification {
 		case superTargetUpstreamExhausted:
 			memberSkipReason = "upstream_exhausted"
+		case superTargetProxyExhausted:
+			memberSkipReason = "proxy_exhausted"
 		case superTargetCapacityExhausted:
 			memberSkipReason = "capacity_exhausted"
 		}
@@ -1626,12 +1681,25 @@ func (l *v1DispatchLoop) renderSuperTargetExhausted(attempt *gatewaydispatch.Ups
 		return false
 	}
 	auditOutcome := gatewaypreauth.AuditOutcomeUpstreamFailed
+	auditErrorCode := errorCode
 	failureScope := "upstream"
 	if classification == superTargetCapacityExhausted {
 		// 配额/并发拒绝不是上游失败：审计归因落在网关容量侧，避免污染上游
 		// 失败率指标（与既有 429 配额终态一致）。
 		auditOutcome = gatewaypreauth.AuditOutcomeGatewayFailed
 		failureScope = "capacity"
+	}
+	if classification == superTargetProxyExhausted {
+		// 纯代理链路/配置耗尽：客户端仍收固定的上游候选耗尽 503，审计改判
+		// proxy_failed，errorCode 与最后一次代理尝试分类同源（T331）。
+		auditOutcome = gatewaypreauth.AuditOutcomeProxyFailed
+		failureScope = "proxy"
+		auditErrorCode = "proxy_link_failed"
+		if attempt != nil {
+			if reason, _ := classifyGatewayDispatchExhaustion(attempt.LastAttempt); reason == "proxy_unavailable" {
+				auditErrorCode = reason
+			}
+		}
 	}
 	l.c.preauth.Responses.SendGatewayFailureResponse(gatewaypreauth.FailureResponseInput{
 		Req:             l.req,
@@ -1644,7 +1712,7 @@ func (l *v1DispatchLoop) renderSuperTargetExhausted(attempt *gatewaydispatch.Ups
 		Audit: gatewaypreauth.FailureAudit{
 			Outcome:      auditOutcome,
 			ErrorPhase:   errorPhase,
-			ErrorCode:    errorCode,
+			ErrorCode:    auditErrorCode,
 			ErrorMessage: message,
 		},
 		RecordUsage:  boolPtr(recordUsage),
@@ -1760,6 +1828,14 @@ func (l *v1DispatchLoop) renderDispatchExhausted(ctx context.Context, attempt *g
 			}
 			l.res.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfterSeconds))
 		}
+	}
+	// T331：最后一次尝试是代理链路/代理配置失败时，客户端契约保持不变
+	// （503 固定文案），但审计不再记成上游故障：outcome=proxy_failed，
+	// errorCode 与 usage 归因同源，failureScope=proxy。
+	if failureReason == "proxy_link_failed" || failureReason == "proxy_unavailable" {
+		auditOutcome = gatewaypreauth.AuditOutcomeProxyFailed
+		auditErrorCode = failureReason
+		failureScope = "proxy"
 	}
 	if lastAttempt == nil {
 		// Node: message === '没有可用的上游账户' — the no-candidate attempt
@@ -2043,6 +2119,15 @@ func (l *v1DispatchLoop) exhaustDispatchFailedAccounts(attempt *gatewaydispatch.
 
 // switchToFallbackGroup mirrors switchToFallbackGroup (routes.ts:570-662).
 func (l *v1DispatchLoop) switchToFallbackGroup(ctx context.Context, reason string) (v1FallbackSwitch, error) {
+	return l.switchToFallbackGroupWithClassification(ctx, reason, superTargetClassificationFromReason(reason))
+}
+
+// switchToFallbackGroupWithClassification 允许调用方显式指定当前目标的耗尽
+// 分类：调度耗尽时 reason 仍是通用的 upstream_accounts_exhausted（后备
+// preflight 契约），但末次 attempt 为代理失败时分类必须是 proxy_exhausted；
+// 若继续用 reason 推导并先登记 upstream_exhausted，优先级更高会把后续渲染
+// 的代理分类压住，使 super proxy_exhausted 不可达（T331）。
+func (l *v1DispatchLoop) switchToFallbackGroupWithClassification(ctx context.Context, reason, classification string) (v1FallbackSwitch, error) {
 	current := l.current
 	// 锁死窗口后备分组门（设计 §3.4 第 3 条）：请求级耗尽集里任一账号仍处于
 	// 锁死窗口（ENGAGED 且未到死亡窗口）时，禁止切组。读取失败按 fail-closed
@@ -2072,7 +2157,7 @@ func (l *v1DispatchLoop) switchToFallbackGroup(ctx context.Context, reason strin
 			}
 		}
 	}
-	if classification := superTargetClassificationFromReason(reason); classification != "" {
+	if classification != "" {
 		l.trackSuperTargetOutcome(current.UsageContext.GroupID, classification, l.currentMemberSkips(classification))
 		l.auditCapture.AddGatewayMetadata("super_group_target_outcome", map[string]any{
 			"groupId":        current.UsageContext.GroupID,
@@ -3090,11 +3175,23 @@ func classifyGatewayDispatchExhaustion(lastAttempt *gatewaydispatch.UpstreamAtte
 	if lastAttempt == nil {
 		return "no_available_account", nil
 	}
+	// 真实代理链路建立失败（已由传输层类型化确认）与本地 proxy:skipped /
+	// proxy:configured marker 同属代理事实；末次尝试是它时，耗尽审计必须
+	// 改判 proxy_failed，而不是 upstream_transport_error（T331）。
+	if lastAttempt.ProxyFailure.Attributed() {
+		return "proxy_link_failed", nil
+	}
 	switch lastAttempt.UpstreamURL {
 	case "account:api_key_pool_unavailable":
 		return "api_key_pool_unavailable", nil
 	case "account:locally_suppressed":
 		return "all_accounts_locally_suppressed", nil
+	// T331：代理链路/配置失败不得记成上游传输失败。usage 侧已归因
+	// proxy_link；审计 outcome 与 errorCode 由 render* 按这两个分类改判。
+	case "proxy:skipped":
+		return "proxy_link_failed", nil
+	case "proxy:configured":
+		return "proxy_unavailable", nil
 	case "concurrency:limit":
 		return "account_concurrency_exhausted", nil
 	// AI 账户每分钟请求上限设计 §5.5：RPM 耗尽独立分类，终态 429 + Retry-After。

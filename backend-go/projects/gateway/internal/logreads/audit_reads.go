@@ -694,7 +694,7 @@ var auditLogTrafficSources = map[string]bool{
 // auditLogOutcomes mirrors the route outcome validation set ('all' included).
 var auditLogOutcomes = map[string]bool{
 	"all": true, "success": true, "success_after_retry": true, "gateway_succeeded": true,
-	"gateway_failed": true, "upstream_failed": true, "stream_failed": true, "downstream_closed": true,
+	"gateway_failed": true, "upstream_failed": true, "proxy_failed": true, "stream_failed": true, "downstream_closed": true,
 }
 
 const (

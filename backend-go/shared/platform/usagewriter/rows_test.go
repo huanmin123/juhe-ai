@@ -163,6 +163,12 @@ func TestBuildWritePlanFailureAttributionDefaults(t *testing.T) {
 				FailureAttribution: FailureAttributionDownstreamClosed},
 			want: FailureAttributionDownstreamClosed,
 		},
+		{
+			name: "proxy link attribution kept",
+			input: UsageRecordInput{TraceID: "t", TrafficSource: TrafficSourceGateway, SystemAccountID: "sys",
+				FailureAttribution: FailureAttributionProxyLink},
+			want: FailureAttributionProxyLink,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

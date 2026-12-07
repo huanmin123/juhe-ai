@@ -6,7 +6,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strings"
 	"testing"
 	"time"
 
@@ -76,73 +75,112 @@ func TestIsProxyConnectError(t *testing.T) {
 func TestClassifyProxyFailure(t *testing.T) {
 	proxyURL := "http://proxy.example:8080"
 	cases := []struct {
-		name         string
-		err          error
-		proxyURL     string
-		targetScheme string
-		want         ProxyFailureKind
+		name          string
+		err           error
+		proxyURL      string
+		targetScheme  string
+		connectStatus int
+		want          ProxyFailureKind
+		wantScope     ProxyFailureScope
 	}{
-		{name: "nil", err: nil, proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureNone},
+		{name: "nil", err: nil, proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 		{name: "direct_upstream_dial", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}},
-			targetScheme: "https", want: ProxyFailureNone},
+			targetScheme: "https", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 		{name: "proxy_host_dial", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}}},
-			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureConnect},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureConnect, wantScope: ProxyFailureScopeProxy},
 		{name: "proxy_host_dns", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "proxy.example"}}},
-			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureConnect},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureConnect, wantScope: ProxyFailureScopeProxy},
 		{name: "proxy_tls_verification", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority")}},
-			proxyURL: "https://proxy.example:8443", targetScheme: "https", want: ProxyFailureHandshake},
+			proxyURL: "https://proxy.example:8443", targetScheme: "https", want: ProxyFailureHandshake, wantScope: ProxyFailureScopeProxy},
 		{name: "proxy_tls_read_break", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &net.OpError{Op: "proxyconnect", Net: "tcp", Err: &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}}},
-			proxyURL: "https://proxy.example:8443", targetScheme: "https", want: ProxyFailureHandshake},
+			proxyURL: "https://proxy.example:8443", targetScheme: "https", want: ProxyFailureHandshake, wantScope: ProxyFailureScopeProxy},
 		{name: "connect_407", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: errors.New("Proxy Authentication Required")},
-			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeProxy},
 		{name: "connect_502", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: errors.New("Bad Gateway")},
-			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeTarget},
+		{name: "connect_504", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("Gateway Timeout")},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeTarget},
+		{name: "connect_503_stays_proxy_wide", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("Service Unavailable")},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeProxy},
 		{name: "connect_407_with_code", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: errors.New("407 Proxy Authentication Required")},
-			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeProxy},
+		{name: "connect_502_with_code", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("502 Bad Gateway")},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeTarget},
+		{name: "nonstandard_reason_from_hook", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("Custom Teapot")},
+			proxyURL: proxyURL, targetScheme: "https", connectStatus: 418, want: ProxyFailureTunnel, wantScope: ProxyFailureScopeProxy},
+		{name: "empty_reason_from_hook", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("unknown status code")},
+			proxyURL: proxyURL, targetScheme: "https", connectStatus: 407, want: ProxyFailureTunnel, wantScope: ProxyFailureScopeProxy},
+		{name: "connect_200_then_target_tls", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority")},
+			proxyURL: proxyURL, targetScheme: "https", connectStatus: 200, want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
+		{name: "target_scope_from_hook", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: errors.New("unrecognized proxy error")},
+			proxyURL: proxyURL, targetScheme: "https", connectStatus: 502, want: ProxyFailureTunnel, wantScope: ProxyFailureScopeTarget},
 		{name: "status_without_proxy", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: errors.New("Proxy Authentication Required")},
-			targetScheme: "https", want: ProxyFailureNone},
+			targetScheme: "https", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 		{name: "status_http_target", err: &url.Error{Op: "Post", URL: "http://up.example/v1/chat/completions",
 			Err: errors.New("Proxy Authentication Required")},
-			proxyURL: proxyURL, targetScheme: "http", want: ProxyFailureNone},
+			proxyURL: proxyURL, targetScheme: "http", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 		{name: "direct_upstream_tls", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority")},
-			targetScheme: "https", want: ProxyFailureNone},
+			targetScheme: "https", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 		{name: "socks5_handshake", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &sharedupstreamhttp.SOCKS5HandshakeError{Err: errors.New("SOCKS5 username/password authentication failed")}},
-			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureHandshake},
-		{name: "socks5_connect", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureHandshake, wantScope: ProxyFailureScopeProxy},
+		{name: "socks5_connect_refused", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &sharedupstreamhttp.SOCKS5ConnectError{Reply: 5}},
-			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureTunnel},
+			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeTarget},
+		{name: "socks5_connect_not_allowed", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
+			Err: &sharedupstreamhttp.SOCKS5ConnectError{Reply: 2}},
+			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureTunnel, wantScope: ProxyFailureScopeProxy},
 		{name: "socks5_target_resolution", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &sharedupstreamhttp.SOCKS5TargetError{Err: &net.DNSError{Err: "no such host", Name: "up.example"}}},
-			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureNone},
+			proxyURL: "socks5://proxy.example:1080", targetScheme: "https", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 		{name: "post_connection_read", err: &url.Error{Op: "Post", URL: "https://up.example/v1/chat/completions",
 			Err: &net.OpError{Op: "read", Net: "tcp", Err: errors.New("connection reset by peer")}},
-			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureNone},
+			proxyURL: proxyURL, targetScheme: "https", want: ProxyFailureNone, wantScope: ProxyFailureScopeProxy},
 	}
 	for _, tc := range cases {
-		if got := classifyProxyFailure(tc.err, tc.proxyURL, tc.targetScheme); got != tc.want {
-			t.Fatalf("%s: classifyProxyFailure = %s, want %s", tc.name, got, tc.want)
+		got, scope := classifyProxyFailure(tc.err, tc.proxyURL, tc.targetScheme, tc.connectStatus)
+		if got != tc.want || scope != tc.wantScope {
+			t.Fatalf("%s: classifyProxyFailure = (%s, %s), want (%s, %s)", tc.name, got, scope, tc.want, tc.wantScope)
 		}
 	}
 }
 
 // TestRequestUpstreamMarksProxyTunnelRejection：真实 client.Do 经代理返回
-// CONNECT 407/502 时，错误必须被标记为请求内终态的代理隧道拒绝，而不是
-// 普通上游 started transport failure。
+// CONNECT 拒绝时，错误必须被标记为代理隧道拒绝；标准 reason、非标准
+// reason、空 reason 与无 reason 都必须通过 OnProxyConnectResponse 的数值
+// 状态码归因（不依赖错误文本）。502 是目标级范围，407 是代理级范围。
 func TestRequestUpstreamMarksProxyTunnelRejection(t *testing.T) {
-	for _, status := range []string{"407 Proxy Authentication Required", "502 Bad Gateway"} {
-		t.Run(strings.SplitN(status, " ", 2)[0], func(t *testing.T) {
-			proxy := startProxyStatusServer(t, status)
+	cases := []struct {
+		name      string
+		status    string
+		wantScope ProxyFailureScope
+	}{
+		{name: "407", status: "407 Proxy Authentication Required", wantScope: ProxyFailureScopeProxy},
+		{name: "502", status: "502 Bad Gateway", wantScope: ProxyFailureScopeTarget},
+		{name: "nonstandard_reason", status: "418 Custom Teapot", wantScope: ProxyFailureScopeProxy},
+		{name: "empty_reason", status: "407 ", wantScope: ProxyFailureScopeProxy},
+		{name: "no_reason", status: "407", wantScope: ProxyFailureScopeProxy},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			proxy := startProxyStatusServer(t, testCase.status)
 			defer proxy.Close()
 			_, err := RequestUpstream(context.Background(), "https://up.example/v1/chat/completions", UpstreamRequestOptions{
 				Method:          http.MethodPost,
@@ -155,6 +193,9 @@ func TestRequestUpstreamMarksProxyTunnelRejection(t *testing.T) {
 			}
 			if got := ProxyFailureOf(err); got != ProxyFailureTunnel {
 				t.Fatalf("ProxyFailureOf = %s, want tunnel: %v", got, err)
+			}
+			if got := ProxyFailureScopeOf(err); got != testCase.wantScope {
+				t.Fatalf("ProxyFailureScopeOf = %s, want %s: %v", got, testCase.wantScope, err)
 			}
 			if !IsDialPhaseStartedTransportError(err) {
 				t.Fatalf("代理隧道拒绝必须保持 dial 阶段分类: %v", err)

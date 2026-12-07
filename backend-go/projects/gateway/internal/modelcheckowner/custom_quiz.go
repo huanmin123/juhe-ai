@@ -70,28 +70,44 @@ func customQuizAwareItemKey(evaluation modelcheckprobe.Evaluation) string {
 // unavailable，reason 与证据一致（中文）。reason 组装前提：纯请求失败
 // 证据（quizRequestFailureEvaluation 生成）没有 reason 键，reason 由
 // error/重试证据现场翻译为"请求未完成：…"，不再留空导致前端只能显示
-// "-"；家族终端包装（terminalFamilyEvaluation）会给已完成题的证据追加
-// requestFailure 等标志但保留其 reason/verdict，reason 非空时永远优先
-// 于请求失败组装，不产生 verdict=passed 而 reason="请求未完成"的矛盾。
+// "-"；题库家族终止时，终止前的已判题由 incompleteQuizFamilyEvaluation
+// 追加 familyTerminal/excludedFromScoring 但保留其 reason/verdict，reason
+// 非空时永远优先于请求失败组装，不产生 verdict=passed 而
+// reason="请求未完成" 的矛盾。
 type quizAggregateItem struct {
 	QuestionID string `json:"questionId"`
 	Title      string `json:"title"`
 	Verdict    string `json:"verdict"`
 	Reason     string `json:"reason"`
+	// ExcludedFromScoring 表示该题虽有判定/原因，但因请求失败、题目失效或
+	// 家族终止未参与扣分。前端据此在逐题判定旁标“未计分”，避免 partial
+	// 场景下把“通过”误读为已计入题库得分。
+	ExcludedFromScoring bool `json:"excludedFromScoring,omitempty"`
 }
 
 // quizAggregate 是 resultSummary.customQuiz 的形状：
 // { enabled, executed, score, maxScore:31, deduction, items[] }。
 type quizAggregate struct {
 	Enabled bool `json:"enabled"`
-	// Executed 表示本次运行是否实际执行了作答题（存在任何拿到判定的题）。
-	// 未执行（题目全部不可用或全部请求失败转 skipped）时 Score 必须为 0，
-	// 不得把"没做"展示成满分；MaxScore 保留 31 作为展示分母。
+	// Executed 表示至少一题实际拿到判定；部分题未判定时仍可能为 true，
+	// 需结合 UnjudgedCount 判断题库是否完整执行。
 	Executed  bool                `json:"executed"`
 	Score     int                 `json:"score"`
 	MaxScore  int                 `json:"maxScore"`
 	Deduction int                 `json:"deduction"`
 	Items     []quizAggregateItem `json:"items"`
+	// UnjudgedCount 是本题库环节中 verdict=unavailable 的题数（请求失败、
+	// 题目失效或家族终止）。它解释“已执行但不完整”的中间态，不能由
+	// Executed 单独表达。
+	UnjudgedCount int `json:"unjudgedCount,omitempty"`
+	// TimeoutPenalizedUnjudgedCount 是未获得判定、但因超时处罚开关打开而
+	// 仍按 MaxScore-Score 扣分的题数。前端据此避免在超时处罚开启时错误
+	// 宣称“未判定题目不扣分”。
+	TimeoutPenalizedUnjudgedCount int `json:"timeoutPenalizedUnjudgedCount,omitempty"`
+	// SkipReason explains why a configured quiz produced no item at all
+	// (BUG-0381): the suite returns before the quiz family when an earlier
+	// probe is terminal, so there is no item to carry a per-question reason.
+	SkipReason string `json:"skipReason,omitempty"`
 }
 
 // buildCustomQuizSummary 从扫描终态的 evaluations 中聚合题库环节小计。
@@ -101,6 +117,10 @@ type quizAggregate struct {
 // 未执行任何作答题（无 verdict）时 Score 固定为 0，有执行题时 Score=
 // QuizMaxPool-Deduction（下限 0）。
 func buildCustomQuizSummary(evaluations []modelcheckprobe.Evaluation, quizRequested bool) (quizAggregate, bool) {
+	return buildCustomQuizSummaryWithTimeoutPenalty(evaluations, quizRequested, false)
+}
+
+func buildCustomQuizSummaryWithTimeoutPenalty(evaluations []modelcheckprobe.Evaluation, quizRequested bool, timeoutPenalty bool) (quizAggregate, bool) {
 	if !quizRequested {
 		return quizAggregate{}, false
 	}
@@ -120,9 +140,9 @@ func buildCustomQuizSummary(evaluations []modelcheckprobe.Evaluation, quizReques
 				// 存在，下方映射保持 unavailable，不影响扣分豁免口径。
 				item.Reason = quizRequestFailureReason(evaluation.Evidence)
 			} else {
-				// reason 非空（trim 后）永远优先：家族终端包装
-				// （terminalFamilyEvaluation）会给已判完题的证据追加
-				// requestFailure 等标志但保留其原 reason/verdict，套用
+				// reason 非空（trim 后）永远优先：家族终止时终止前的已判题
+				// （incompleteQuizFamilyEvaluation）只追加 familyTerminal/
+				// excludedFromScoring，保留原 reason/verdict；套用
 				// "请求未完成"组装会与 verdict 仍为 passed/failed 自相矛盾。
 				item.Reason = reason
 			}
@@ -134,15 +154,30 @@ func buildCustomQuizSummary(evaluations []modelcheckprobe.Evaluation, quizReques
 					item.Verdict = "failed"
 				}
 			}
+			item.ExcludedFromScoring, _ = evaluation.Evidence["excludedFromScoring"].(bool)
 		}
 		// 拿到 pass/fail/invalid 判定的项即实际执行（作答且完成对比判定）；
 		// skipped（题目不可用、请求失败）与异常 verdict 不算执行。
-		if item.Verdict == "passed" || item.Verdict == "failed" {
+		itemGraded := item.Verdict == "passed" || item.Verdict == "failed"
+		if itemGraded {
 			aggregate.Executed = true
+		} else {
+			aggregate.UnjudgedCount++
 		}
 		aggregate.Items = append(aggregate.Items, item)
-		if evaluation.Status == "failed" && evaluation.MaxScore > 0 && !quizEvidenceExcludesScoring(evaluation.Evidence) {
+		timeoutEvidence := timeoutPenalty && modelcheckprobe.IsTimeoutPenaltyEvidence(evaluation.Kind, evaluation.Evidence)
+		if (evaluation.Status == "failed" || timeoutEvidence) && evaluation.MaxScore > 0 &&
+			(!quizEvidenceExcludesScoring(evaluation.Evidence) || timeoutEvidence) {
 			aggregate.Deduction += evaluation.MaxScore - evaluation.Score
+			if timeoutEvidence && !itemGraded {
+				aggregate.TimeoutPenalizedUnjudgedCount++
+			}
+		}
+	}
+	if len(aggregate.Items) == 0 && !aggregate.Executed {
+		aggregate.SkipReason = "not_reached"
+		if hasTerminalEvaluation(evaluations) {
+			aggregate.SkipReason = "prior_terminal_failure"
 		}
 	}
 	if aggregate.Executed {
@@ -152,6 +187,20 @@ func buildCustomQuizSummary(evaluations []modelcheckprobe.Evaluation, quizReques
 		}
 	}
 	return aggregate, true
+}
+
+// hasTerminalEvaluation reports whether any evaluation belongs to a terminal
+// that actually truncated the target suite. Token-integrity, trusted-
+// comparison and comparison-family failures are diagnostic evidence and never
+// stop the run, so they cannot explain why the quiz was skipped (same predicate
+// as the progress terminal contract).
+func hasTerminalEvaluation(evaluations []modelcheckprobe.Evaluation) bool {
+	for _, evaluation := range evaluations {
+		if terminal, _ := evaluation.Evidence["terminalFailure"].(bool); terminal && progressTerminalStopsRun(evaluation) {
+			return true
+		}
+	}
+	return false
 }
 
 // quizEvidenceExcludesScoring 与 summary.go 的请求失败豁免同口径：请求失败
@@ -201,6 +250,14 @@ func quizRequestFailurePhrase(evidence map[string]any) string {
 		return "OAuth Codex 响应流未完成"
 	}
 	if rest, ok := strings.CutPrefix(message, "J3b upstream request failed: "); ok {
+		switch {
+		case strings.Contains(rest, "gateway dispatch key-model admission busy"):
+			return "上游请求失败：Key 模型并发槽已满（同账户同模型）"
+		case strings.Contains(rest, "gateway dispatch key-model admission blocked"):
+			return "上游请求失败：Key 模型运行态禁止前台请求（屏蔽或冷却中）"
+		case strings.Contains(rest, "gateway dispatch account circuit admission blocked"):
+			return "上游请求失败：账户电路短屏蔽中（同账户近期失败退避）"
+		}
 		return "上游请求失败：" + rest
 	}
 	if rest, ok := strings.CutPrefix(message, "J3b upstream returned HTTP "); ok {

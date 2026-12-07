@@ -493,8 +493,8 @@ func registerRequestLocalExhaustedAccount(set map[string]struct{}, accountID str
 }
 
 // registerProxyExhaustedAccount 记录因代理失败/不可用进入本地耗尽集合的账户；
-// 可恢复等待后引擎清空 failedProxyDispatchKeys 时用它同步撤销本地耗尽登记
-// （T302 复审 P2-1）。nil 集合 = 未装配，保持中性跳过。
+// 可恢复等待后引擎撤销连接级代理记忆（握手/隧道/配置终态保留）时用它同步
+// 撤销本地耗尽登记（T302 复审 P2-1）。nil 集合 = 未装配，保持中性跳过。
 func registerProxyExhaustedAccount(set map[string]struct{}, accountID string) {
 	if set == nil || accountID == "" {
 		return
@@ -523,8 +523,9 @@ const (
 	// 可恢复等待。
 	accountFailureProxyTerminal
 	// accountFailureProxyConfig：代理配置缺失/停用/解密失败或池当前不可
-	// 分配（proxy:configured / proxy:skipped）。请求内配置不会变化，池不可
-	// 分配由下一次请求重新解析。
+	// 分配（proxy:configured）。请求内配置不会变化，池不可分配由下一次请求
+	// 重新解析。proxy:skipped 不整体归入本类：连接级记忆的跳过账户按
+	// accountFailureProxyConnect 导出可恢复，握手/隧道/配置记忆不导出。
 	accountFailureProxyConfig
 	// accountFailureUpstream：普通上游 transport / HTTP / 协议失败。由账户
 	// 电路与健康探针跨请求处理，不做请求内等待

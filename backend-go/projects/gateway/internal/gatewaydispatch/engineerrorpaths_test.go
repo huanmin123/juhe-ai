@@ -77,7 +77,7 @@ func newAttemptErrorHarness(t *testing.T) *attemptErrorHarness {
 		activeAccountLockRetryLease:   newAccountLockLeaseRef(nil),
 		activeAccountLockObservation:  newAccountLockObservationRef(nil),
 		observedEscapedTiers:          map[string]struct{}{},
-		failedProxyDispatchKeys:       map[string]string{},
+		failedProxyDispatchKeys:       map[string]ProxyDispatchFailure{},
 		failedAccountIDs:              map[string]struct{}{},
 		recoverableFailedAccountIDs:   map[string]struct{}{},
 		capacityLimitFailures:         newCapacityFailuresRef(nil),

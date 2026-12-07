@@ -255,6 +255,7 @@ export function usageRecordFailureAttributionText(record: UsageRecordListItem): 
   if (record.failureAttribution === 'downstream_closed') return '下游连接关闭'
   if (record.failureAttribution === 'account_upstream') return '归因：上游账户'
   if (record.failureAttribution === 'account_dependency') return '归因：账户依赖'
+  if (record.failureAttribution === 'proxy_link') return '归因：代理链路'
   if (record.failureAttribution === 'opaque_upstream') return '归因：上游未识别失败'
   if (record.failureAttribution === 'gateway_capacity') return '归因：网关容量'
   if (record.failureAttribution === 'gateway_policy') return '归因：网关策略'

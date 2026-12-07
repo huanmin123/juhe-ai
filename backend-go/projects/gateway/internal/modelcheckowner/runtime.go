@@ -444,30 +444,6 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	if err := ctx.Err(); err != nil {
 		return s.finishFailure(ctx, runID, input, claim, now, err)
 	}
-	itemRecords := make([]ItemRecord, 0, len(items))
-	levelSummary := modelcheckprobe.SummarizeChecksWithTimeoutPenalty(items, request.TrustedComparison, request.Profile, probeSuite.TimeoutPenalty)
-	level, message := levelSummary.Level, levelSummary.Message
-	for index, evaluation := range items {
-		status := ItemStatus(evaluation.Status)
-		if status == "" {
-			status = ItemSkipped
-		}
-		evidence, _ := json.Marshal(evaluation.Evidence)
-		itemKey := customQuizAwareItemKey(evaluation)
-		itemRecords = append(itemRecords, ItemRecord{ID: fmt.Sprintf("%s-item-%04d", runID, index+1), RunID: runID, ItemKey: itemKey, ItemType: evaluation.Kind, Status: status, Score: evaluation.Score, MaxScore: evaluation.MaxScore, EvidenceSummary: string(evidence)})
-		// 逐项评分事件：数据全部来自真实 Evaluation，在 run_completed 前按
-		// 既有项顺序发出，不合成、不重复计数。
-		evaluationMessage, _ := evaluation.Evidence["message"].(string)
-		emit(ProgressEvent{Kind: "item_completed", Data: map[string]any{"itemKey": itemKey, "itemType": evaluation.Kind, "status": string(status), "score": evaluation.Score, "maxScore": evaluation.MaxScore, "message": evaluationMessage}})
-	}
-	score := levelSummary.Score
-	status := RunCompleted
-	// A completed HTTP 200 probe with negative quality evidence is still a
-	// durable quality result. Transport/execute failures are returned by
-	// RunSuite as probeErr and are finalized through finishFailure above;
-	// promoting ItemFailed here would bypass the quality/health decision path.
-	mappingApplied := probeModel != request.Model
-	mappingStatus := "unknown"
 	evidenceItems := make([]map[string]any, 0, len(items))
 	for _, evaluation := range items {
 		// Keep the evaluator's bounded, credential-free evidence available to
@@ -480,6 +456,64 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 			"evidence": evaluation.Evidence,
 		})
 	}
+	// 超时处罚开关与超时证据存在性（质量判定、健康投影、审计 payload 共用）。
+	// 开关关闭时 timeoutPenaltyTriggered 恒为 false，除 payload 常写键外所有
+	// 路径与既有实现逐字节等价。移到逐项事件之前，使 item_completed 与
+	// run_completed 能带上同一份完整性口径（BUG-0381）。
+	timeoutPenaltyEnabled := request.TimeoutPenaltyEnabled
+	timeoutPenaltyTriggered := timeoutPenaltyEnabled && hasTimeoutPenaltyEvidence(evidenceItems)
+	modelCheckUnverified := hasTerminalEvidence(evidenceItems)
+	if timeoutPenaltyEnabled {
+		// 超时处罚开启：超时证据不再计入“未形成质量判定证据”抑制口径，
+		// 非超时传输失败终端证据仍抑制。
+		modelCheckUnverified = hasTerminalEvidenceExcludingTimeout(evidenceItems)
+	}
+	itemRecords := make([]ItemRecord, 0, len(items))
+	levelSummary := modelcheckprobe.SummarizeChecksWithTimeoutPenalty(items, request.TrustedComparison, request.Profile, probeSuite.TimeoutPenalty)
+	level, message := levelSummary.Level, levelSummary.Message
+	for index, evaluation := range items {
+		status := ItemStatus(evaluation.Status)
+		if status == "" {
+			status = ItemSkipped
+		}
+		evidence, _ := json.Marshal(evaluation.Evidence)
+		itemKey := customQuizAwareItemKey(evaluation)
+		itemRecords = append(itemRecords, ItemRecord{ID: fmt.Sprintf("%s-item-%04d", runID, index+1), RunID: runID, ItemKey: itemKey, ItemType: evaluation.Kind, Status: status, Score: evaluation.Score, MaxScore: evaluation.MaxScore, EvidenceSummary: string(evidence)})
+		// 逐项评分事件：数据全部来自真实 Evaluation，在 run_completed 前按
+		// 既有项顺序发出，不合成、不重复计数。失败证据通常把原因放在
+		// error 而不是 message，必须回退，否则终端出现空尾巴（BUG-0381）。
+		data := map[string]any{"itemKey": itemKey, "itemType": evaluation.Kind, "status": string(status), "score": evaluation.Score, "maxScore": evaluation.MaxScore, "message": progressEvaluationMessage(evaluation.Evidence)}
+		// 题库逐题事件带题目标题：itemKey 里的 questionId 对用户不可读，
+		// 终端需要直接说明终止/未判定的是哪道题。
+		if title, _ := evaluation.Evidence["questionTitle"].(string); evaluation.Kind == "custom_quiz" && strings.TrimSpace(title) != "" {
+			data["questionTitle"] = title
+		}
+		// familyTerminal 是题库家族不完整的家族级标志：之前已判定的题目
+		// 不再带 terminalFailure（避免把终止归错题），但终端仍需说明这些
+		// 题因家族终止而未参与评分。
+		if familyTerminal, _ := evaluation.Evidence["familyTerminal"].(bool); familyTerminal {
+			data["familyTerminal"] = true
+		}
+		if terminal, _ := evaluation.Evidence["terminalFailure"].(bool); terminal {
+			data["terminalFailure"] = true
+			data["terminalStopsRun"] = progressTerminalStopsRun(evaluation)
+		}
+		if attempts := progressAttemptCount(evaluation.Evidence); attempts > 0 {
+			data["attemptCount"] = attempts
+		}
+		if modelCheckUnverified {
+			data["modelCheckUnverified"] = true
+		}
+		emit(ProgressEvent{Kind: "item_completed", Data: data})
+	}
+	score := levelSummary.Score
+	status := RunCompleted
+	// A completed HTTP 200 probe with negative quality evidence is still a
+	// durable quality result. Transport/execute failures are returned by
+	// RunSuite as probeErr and are finalized through finishFailure above;
+	// promoting ItemFailed here would bypass the quality/health decision path.
+	mappingApplied := probeModel != request.Model
+	mappingStatus := "unknown"
 	if mappingApplied {
 		// A configured mapping may legitimately return either the frozen
 		// upstream model or the original request model. It remains configured
@@ -503,24 +537,14 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 	} else if mappingStatus == "undeclared_mismatch" {
 		trustReport.ReasonCodes = appendReason(trustReport.ReasonCodes, "undeclared_response_model_mismatch")
 	}
-	// 超时处罚开关与超时证据存在性（质量判定、健康投影、审计 payload 共用）。
-	// 开关关闭时 timeoutPenaltyTriggered 恒为 false，除 payload 常写键外所有
-	// 路径与既有实现逐字节等价。
-	timeoutPenaltyEnabled := request.TimeoutPenaltyEnabled
-	timeoutPenaltyTriggered := timeoutPenaltyEnabled && hasTimeoutPenaltyEvidence(evidenceItems)
-	modelCheckUnverified := hasTerminalEvidence(evidenceItems)
-	if timeoutPenaltyEnabled {
-		// 超时处罚开启：超时证据不再计入“未形成质量判定证据”抑制口径，
-		// 非超时传输失败终端证据仍抑制。
-		modelCheckUnverified = hasTerminalEvidenceExcludingTimeout(evidenceItems)
-	}
 	resultSummary := map[string]any{"evaluations": items, "score": score, "maxScore": 100, "level": level, "trustReport": trustReport, "modelCheckUnverified": modelCheckUnverified}
 	if detectionScope != "" {
 		resultSummary["detectionScope"] = detectionScope
 	}
 	// 题库环节小计（前端 resultSummary.customQuiz 契约）：仅在配置了题库
 	// （QuizRequested=true）时出现；未配置不写键，与前端容错一致。
-	if quizSummary, quizPresent := buildCustomQuizSummary(items, quizRequested); quizPresent {
+	quizSummary, quizPresent := buildCustomQuizSummaryWithTimeoutPenalty(items, quizRequested, request.TimeoutPenaltyEnabled)
+	if quizPresent {
 		resultSummary["customQuiz"] = quizSummary
 	}
 	if modelCheckUnverified {
@@ -636,10 +660,27 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 			emit(ProgressEvent{Kind: "health_sync_failed", Data: map[string]any{"runId": runID, "message": err.Error()}})
 		}
 	}
-	emit(ProgressEvent{Kind: "run_completed", Data: map[string]any{
+	runCompletedData := map[string]any{
 		"runId": runID, "status": status, "level": level, "score": score,
 		"maxScore": 100, "message": message,
-	}})
+		"modelCheckUnverified": modelCheckUnverified,
+	}
+	if quizPresent {
+		runCompletedData["customQuizEnabled"] = quizSummary.Enabled
+		runCompletedData["customQuizExecuted"] = quizSummary.Executed
+		if quizSummary.UnjudgedCount > 0 {
+			runCompletedData["customQuizUnjudgedCount"] = quizSummary.UnjudgedCount
+		}
+		if quizSummary.TimeoutPenalizedUnjudgedCount > 0 {
+			runCompletedData["customQuizPenalizedUnjudgedCount"] = quizSummary.TimeoutPenalizedUnjudgedCount
+		}
+		if quizSummary.SkipReason != "" {
+			// 未到达题库时把原因带到终端结束行；题库已到达但没有判定时
+			// SkipReason 为空，前端据此区分“未执行”与“请求失败/无法判定”。
+			runCompletedData["customQuizSkipReason"] = quizSummary.SkipReason
+		}
+	}
+	emit(ProgressEvent{Kind: "run_completed", Data: runCompletedData})
 	return RunResult{RunID: runID, Status: string(status), Data: map[string]any{
 		"level":   level,
 		"score":   score,
@@ -796,6 +837,89 @@ func hasResponseModelEvidence(items []map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// progressEvaluationMessage returns the most useful human-facing text for an
+// item event. Probe failures put the cause in "error" rather than "message";
+// without this fallback the terminal line ends with an empty tail (BUG-0381).
+func progressEvaluationMessage(evidence map[string]any) string {
+	for _, key := range []string{"message", "error", "reason"} {
+		if value, _ := evidence[key].(string); strings.TrimSpace(value) != "" {
+			// SSE 与持久化必须同口径：错误文本可能带代理凭据或超长上游
+			// 回显，事件侧同样走 summary sanitizer。
+			return sanitizeSummaryString(progressReasonText(value))
+		}
+	}
+	return "无附加说明"
+}
+
+// progressReasonText translates the bounded skip/scope reason codes that may
+// reach the terminal as a fallback message. Evidence keeps the machine-readable
+// code; only the human-facing event text is translated.
+func progressReasonText(value string) string {
+	switch strings.TrimSpace(value) {
+	case "protocol_scope_not_applicable":
+		return "当前协议不适用该检测项"
+	case "provider_scope_not_applicable":
+		return "当前供应商不适用该检测项"
+	case "model_catalog_scope_not_applicable":
+		return "模型不在当前目录，该项不适用"
+	case "tokenizer_snapshot_not_attached":
+		return "缺少 Tokenizer 快照，Token 用量诊断未执行"
+	case "model_limit_snapshot_not_attached":
+		return "缺少模型限额快照，长上下文检测未执行"
+	case "model_limit_snapshot_invalid":
+		return "模型限额快照无效，长上下文检测未执行"
+	case "trusted_comparison_not_attached":
+		return "未配置可信对比账户"
+	case "comparison_model_unavailable":
+		return "可信对比模型不可用"
+	case "quiz_questions_unavailable":
+		return "配置的题目在运行时全部失效"
+	default:
+		return value
+	}
+}
+
+// progressTerminalStopsRun distinguishes a terminal item that truncated the
+// target suite from a family/diagnostic terminal that did not stop the run.
+// token_integrity is diagnostic evidence and trusted comparison items belong to
+// the comparison account; both may carry terminalFailure while the target suite
+// continues, so the terminal must not claim "检测在此终止" for them.
+func progressTerminalStopsRun(evaluation modelcheckprobe.Evaluation) bool {
+	kind := modelcheckprobe.UnscopedKindForOwner(evaluation.Kind)
+	if kind == "token_integrity" {
+		return false
+	}
+	if strings.HasPrefix(evaluation.Kind, "trusted_comparison.") {
+		return false
+	}
+	switch kind {
+	case "comparison", "distribution", "distribution_similarity":
+		return false
+	default:
+		return true
+	}
+}
+
+// progressAttemptCount reports how many transport attempts produced this
+// item. Structured attempts are authoritative; older evidence only carries
+// retryAttemptCount (retries after the first attempt).
+func progressAttemptCount(evidence map[string]any) int {
+	switch attempts := evidence["attempts"].(type) {
+	case []map[string]any:
+		if len(attempts) > 0 {
+			return len(attempts)
+		}
+	case []any:
+		if len(attempts) > 0 {
+			return len(attempts)
+		}
+	}
+	if retries := quizEvidenceNumber(evidence, "retryAttemptCount"); retries > 0 {
+		return retries + 1
+	}
+	return 0
 }
 
 func hasTerminalEvidence(items []map[string]any) bool {

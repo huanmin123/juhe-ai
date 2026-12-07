@@ -363,7 +363,9 @@ spend 1 credit = 1 same_tier_exploration assignment
 | `key` | 本地 Key 解密 / 装配失败，或用户显式高级策略指定 Key 动作 | 当前 `keyFingerprint` |
 | `protocol_model` | 当前请求形态发生 transport、timeout、读取中断或未完成响应 | `accountRuntimeKey + protocolProfile + requestLane + modelFamily` |
 | `account` | 多个独立 `protocol_model` 作用域均发生本地可验证失败，或用户显式高级策略指定账号动作 | `accountRuntimeKey`，跨请求、IP、会话和路由实例共享 |
-| `upstream_bucket` | 多个不同账号在同一代理 / Base URL / provider 出现 transport、timeout 或读取中断 | 复用现有上游桶健康作用域 |
+| `upstream_bucket` | 多个不同账号在同一 Base URL / provider 出现 transport、timeout 或读取中断 | 复用现有上游桶健康作用域 |
+
+T320/T321 起，可独立确认的代理链路建立失败（到代理主机的连接、TLS/SOCKS5 握手、CONNECT 读写中断、CONNECT 非 200——含非标准或空 reason phrase——隧道拒绝、SOCKS5 reply!=0）是代理维度事实：写请求级代理记忆并跳过同代理账户（CONNECT 502/504 与 SOCKS5 reply 3/4/5/6 只跳过同目标 host），不写热质量终态，也不再产生 `upstream_bucket` 样本；上游桶仍识别已经到达上游后的共同 transport / timeout / 读取中断。`/v1` 标准库 HTTP transport 下，Go 以无法证明代理特征的裸错误返回的 CONNECT 读写失败、标准库 CONNECT 1 分钟超时与定时器先到期的失败仍按普通 transport 失败进入热质量（已接受的识别边界）。
 
 只有多个独立本地 transport 事实或用户显式高级策略明确指定账号动作时，才写全局 `accountRuntimeKey` 电路。单模型、单 endpoint 或单 Key 故障不能因为共享物理账号而阻断其他模型或另一条快速路由中的健康能力。任何上游状态码、响应头、错误码或正文都不能作为系统自动扩大作用域的证据。
 
@@ -490,7 +492,7 @@ effectiveReliability = 0.5 + (reliability - 0.5) * confidence
 
 系统自动热质量、短电路和切号只能消费以下事实：
 
-- 已经选中账号并准备发起真实 HTTP(S) 请求，但连接、代理建立或请求发送在形成完整上游响应前失败；
+- 已经选中账号并准备发起真实 HTTP(S) 请求，但连接或请求发送在形成完整上游响应前失败（可独立确认的代理链路建立失败按 T320 代理维度归因、不进入热质量；无法证明代理特征的 CONNECT 读写失败/超时等仍按普通 transport 失败消费）；
 - 上游在形成完整响应前达到当前 lane 的 timeout；
 - 非客户端取消导致的读取中断、EOF、连接重置或未完成响应；
 - 精确流式链路在下游语义尚未提交时发生本地可验证的传输不完整；
@@ -909,7 +911,7 @@ routeCoordinationBudget
 | 响应检查策略 | 只有用户在前端显式配置时才能读取响应语义；其明确 runtime avoidance 高于普通候选排序 |
 | 账户内多 Key 隔离 | 仅本地 Key 准备失败或用户显式 Key 动作建立 Key 电路；所有 Key 不可执行才推进账户层 |
 | IP 级账号回避 | 继续作为来源局部辅助，不承担全局异常账号保护 |
-| 上游桶健康 | 继续识别代理 / Base URL / provider 公共故障，不替代单账号电路 |
+| 上游桶健康 | 继续识别 Base URL / provider 公共故障；可独立确认的代理链路建立失败按 T320 归因、不产生上游桶样本，无法证明代理特征的 CONNECT 读写失败/超时等仍按普通 transport 失败识别 |
 | `recovery_wait / precheck_pending` | 继续负责后台确认和持久状态升级；短账户电路先处理秒级止损 |
 | 持久冷却复测 | 继续恢复 `temporary_unavailable / rate_limited`，不进入业务热质量 |
 | 历史账户质量统计 | 继续用于展示和分析，不进入实时热路径 |

@@ -348,7 +348,7 @@ func TestW10CPostgresAccountHealthEntry(t *testing.T) {
 
 	// T217 非质量口径：opaque_upstream / gateway_capacity / gateway_policy /
 	// downstream_closed 归因与无归因的失败行不计健康条带。
-	for _, attribution := range []string{"opaque_upstream", "gateway_capacity", "gateway_policy", "downstream_closed"} {
+	for _, attribution := range []string{"opaque_upstream", "gateway_capacity", "gateway_policy", "downstream_closed", "proxy_link"} {
 		skipped := map[string]*aggregatedAccountHealthEntry{}
 		addPostgresAggregatedAccountHealthEntry(skipped, w10cHealthRow(func(r *UsageStatsRecordRow) {
 			r.Success = 0
@@ -374,6 +374,14 @@ func TestW10CPostgresAccountHealthEntry(t *testing.T) {
 	}), statHour)
 	if got := dependency[key]; got == nil || got.Status != "failure" {
 		t.Fatalf("account_dependency 失败应写 failure 条: %+v", got)
+	}
+	// proxy_link 是链路事实，不得进入账户质量负样本。
+	proxyLinkRow := w10cHealthRow(func(r *UsageStatsRecordRow) {
+		r.Success = 0
+		r.FailureAttribution = strPtr("proxy_link")
+	})
+	if shouldRecordPostgresAccountQualityStats(proxyLinkRow) {
+		t.Fatal("proxy_link 失败不得进入账户质量统计")
 	}
 
 	// 已有条目更旧 → 保留（comparison > 0 分支）。

@@ -68,6 +68,11 @@ func TestSuperGroupOuterSnapshotFallsThroughToStandardTarget(t *testing.T) {
 // 全部目标都是 capacity 时终态必须是 429；全部 no_candidate 时是 503
 // model_target_group_unavailable（解析期配额门退役后，429 侧由纯函数钉值
 // 承载，HTTP 面可达通道为全 no_candidate）。
+//
+// §7 夹具锚点：fixture:outer-429-rate-limit（任一 capacity_exhausted → 终态
+// 429 固定优先级）；fixture:dispatch-member-quota（成员配额/并发拒绝同归
+// capacity_exhausted、S 内继续可用成员的分类契约——解析期配额门退役后由本
+// 钉值与 chain_v1_loop 的分类实现承载）。
 func TestSuperGroupOuterTerminalClassification(t *testing.T) {
 	fixture := seedSuperOuterFixture(t, "weighted",
 		superOuterTarget{groupID: "grp_super_a", kind: "super", members: []superOuterMember{

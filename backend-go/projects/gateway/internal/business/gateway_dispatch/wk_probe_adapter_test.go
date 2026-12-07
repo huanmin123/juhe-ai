@@ -148,7 +148,8 @@ func TestProbeAdapterNilDispatcherAndTransportError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	client := server.Client()
 	server.Close()
-	adapter := ProbeAdapter{Dispatcher: &Dispatcher{KeyModel: &fakeGate{admitted: true}}}
+	gate := &fakeGate{admitted: true}
+	adapter := ProbeAdapter{Dispatcher: &Dispatcher{KeyModel: gate}}
 	req, _ := http.NewRequest(http.MethodGet, server.URL, nil)
 	response, settle, err := adapter.DispatchWithClient(context.Background(), req, dispatchCapability(), "probe-attempt-3", client)
 	if err == nil {
@@ -160,5 +161,13 @@ func TestProbeAdapterNilDispatcherAndTransportError(t *testing.T) {
 	if settle == nil {
 		t.Fatal("失败也必须返回可安全调用的结算函数")
 	}
+	// Dispatch 在错误出口已结算（诊断中性、不写 FailureIntent），adapter 的
+	// no-op settle 不得重复释放（BUG-0380）。
+	if gate.released != 1 || gate.unknown != 0 {
+		t.Fatalf("adapter transport error settlement mismatch: %+v", gate)
+	}
 	settle(true)
+	if gate.released != 1 || gate.unknown != 0 {
+		t.Fatalf("no-op settle must not double settle: %+v", gate)
+	}
 }

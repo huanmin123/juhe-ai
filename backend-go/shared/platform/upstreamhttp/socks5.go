@@ -22,8 +22,9 @@ func (e *SOCKS5HandshakeError) Error() string { return e.Err.Error() }
 func (e *SOCKS5HandshakeError) Unwrap() error { return e.Err }
 
 // SOCKS5ConnectError reports a SOCKS5 CONNECT rejection from the proxy.
-// Authentication, policy and target-unreachable replies all surface here;
-// the request must not be retried against the same proxy.
+// Authentication and policy replies are proxy-wide; target-unreachable replies
+// (network/host unreachable, connection refused, TTL expired) only prove the
+// route to one target and are scoped per target by the caller.
 type SOCKS5ConnectError struct{ Reply byte }
 
 func (e *SOCKS5ConnectError) Error() string {
@@ -75,9 +76,6 @@ func NewSOCKS5DialContextWithGuard(proxyURL *url.URL, remoteResolve bool, guard 
 		if err := socks5HandshakeWithGuard(ctx, connection, proxyURL, address, remoteResolve, guard); err != nil {
 			stopCancellation()
 			_ = connection.Close()
-			if contextErr := ctx.Err(); contextErr != nil {
-				return nil, contextErr
-			}
 			var targetErr *SOCKS5TargetError
 			if errors.As(err, &targetErr) {
 				return nil, targetErr
@@ -86,6 +84,12 @@ func NewSOCKS5DialContextWithGuard(proxyURL *url.URL, remoteResolve bool, guard 
 			if errors.As(err, &connectErr) {
 				return nil, connectErr
 			}
+			if contextErr := ctx.Err(); contextErr != nil && errors.Is(contextErr, context.Canceled) {
+				return nil, contextErr
+			}
+			// A handshake read/write deadline is a proxy-link handshake fact, not
+			// a bare request timeout: keep it typed so callers can attribute the
+			// proxy failure instead of dropping it.
 			return nil, &SOCKS5HandshakeError{Err: err}
 		}
 		if contextErr := ctx.Err(); contextErr != nil {

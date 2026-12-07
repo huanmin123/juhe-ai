@@ -80,6 +80,13 @@ const (
 	ProxyFailureTunnel    = gatewayupstream.ProxyFailureTunnel
 )
 
+type ProxyFailureScope = gatewayupstream.ProxyFailureScope
+
+const (
+	ProxyFailureScopeProxy  = gatewayupstream.ProxyFailureScopeProxy
+	ProxyFailureScopeTarget = gatewayupstream.ProxyFailureScopeTarget
+)
+
 type ConcurrencyGovernor = gatewayupstream.ConcurrencyGovernor
 
 type NopConcurrencyGovernor = gatewayupstream.NopConcurrencyGovernor
@@ -164,6 +171,14 @@ func IsDialPhaseStartedTransportError(err error) bool {
 func ProxyFailureOf(err error) ProxyFailureKind {
 	return gatewayupstream.ProxyFailureOf(err)
 }
+
+func ProxyFailureScopeOf(err error) ProxyFailureScope {
+	return gatewayupstream.ProxyFailureScopeOf(err)
+}
+
+// ClassifyRealtimeProxyDialError 供实时语音链映射 gorilla WS 的代理拨号错误
+// （不接受 net/http 的 url.Error/CONNECT response 形态）。
+var ClassifyRealtimeProxyDialError = gatewayupstream.ClassifyRealtimeProxyDialError
 
 func IsProxyAttributedStartedTransportError(err error) bool {
 	return gatewayupstream.IsProxyAttributedStartedTransportError(err)

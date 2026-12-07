@@ -94,13 +94,19 @@ func runTokenIntegrity(ctx context.Context, protocol modelcheckprofile.Protocol,
 		// Node keeps warning token diagnostics outside the score denominator.
 		status = "warning"
 	}
-	return Evaluation{Kind: "token_integrity", Status: status, Score: score, MaxScore: maxScore, Evidence: map[string]any{
+	evidence := map[string]any{
 		"tokenizerVersion": tokenizer.Version(), "probeVersion": "token-integrity-v1", "slope": analysis.Slope,
 		"intercept": analysis.Intercept, "confidenceLow": analysis.ConfidenceLow, "confidenceHigh": analysis.ConfidenceHigh,
 		"sampleCount": analysis.SampleCount, "roundCount": analysis.RoundCount, "reasonCodes": analysis.ReasonCodes,
 		"requestCount": len(results), "partial": len(results) < rounds*3, "terminalFailure": terminalFailure,
 		"httpStatus": lastResult.HTTPStatus, "success": lastResult.Success,
-	}}, nil
+	}
+	// 终态诊断的证据没有 error 时，详情/终端只能显示“无附加说明”；把探针
+	// 的受限错误文本带入证据（持久化前仍经 summary sanitizer）。
+	if terminalFailure && strings.TrimSpace(lastResult.ErrorMessage) != "" {
+		evidence["error"] = lastResult.ErrorMessage
+	}
+	return Evaluation{Kind: "token_integrity", Status: status, Score: score, MaxScore: maxScore, Evidence: evidence}, nil
 }
 
 func randomTokenNonce() (string, error) {

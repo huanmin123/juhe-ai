@@ -365,7 +365,7 @@ func TestW13g3AccountLockObservationWiredFromState(t *testing.T) {
 	}
 }
 
-func TestW13g3FailedProxyKeysClearedAfterRecoverableWait(t *testing.T) {
+func TestW13g3UnavailableProxyMemorySurvivesRecoverableWait(t *testing.T) {
 	h := newW13g3Harness(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -375,7 +375,8 @@ func TestW13g3FailedProxyKeysClearedAfterRecoverableWait(t *testing.T) {
 	h.engine.Config.AccountConcurrencyRetryBudgetMs = 0
 	h.driver.urlByAccount = map[string][]string{"a-1": {server.URL + "/v1/chat/completions"}}
 	// a-1 绑定不可用代理：账户级放行 → 代理失败跳过并记账；周期后过滤标记
-	// 可恢复 → 延迟后重试 → 失败代理键被清空。
+	// 可恢复 → 延迟后重试。代理配置不可用记忆按请求内终态保留（整池重扫只
+	// 撤销连接级记忆），账户重扫时继续以 proxy:skipped 结束。
 	proxyID := "proxy-1"
 	proxyMsg := "proxy down"
 	account := testAccounts("a-1")[0]
@@ -391,6 +392,11 @@ func TestW13g3FailedProxyKeysClearedAfterRecoverableWait(t *testing.T) {
 	var attemptErr *UpstreamAttemptError
 	if !errorsAs(err, &attemptErr) {
 		t.Fatalf("expected attempt error, got %v", err)
+	}
+	// 代理配置不可用是请求内终态：整池可恢复等待后的重扫不得撤销该记忆，
+	// 账户必须继续以 proxy:skipped 结束，而不是重新准备并真实出站。
+	if attemptErr.LastAttempt == nil || attemptErr.LastAttempt.UpstreamURL != "proxy:skipped" {
+		t.Fatalf("不可用代理的终态记忆必须在可恢复等待后保留，got %#v", attemptErr.LastAttempt)
 	}
 }
 

@@ -20,6 +20,7 @@ const (
 	AuditOutcomeGatewaySucceeded  AuditOutcome = "gateway_succeeded"
 	AuditOutcomeGatewayFailed     AuditOutcome = "gateway_failed"
 	AuditOutcomeUpstreamFailed    AuditOutcome = "upstream_failed"
+	AuditOutcomeProxyFailed       AuditOutcome = "proxy_failed"
 	AuditOutcomeStreamFailed      AuditOutcome = "stream_failed"
 	AuditOutcomeDownstreamClosed  AuditOutcome = "downstream_closed"
 )

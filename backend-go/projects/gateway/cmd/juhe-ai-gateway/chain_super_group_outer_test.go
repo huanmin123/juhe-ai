@@ -3,8 +3,10 @@
 package main
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +193,51 @@ func TestSuperGroupOuterFixtures(t *testing.T) {
 		status, body := w1vServeV1(t, chain, fixture.apiKeySecret, `{"model":"gpt-test","messages":[{"role":"user","content":"你好"}]}`, nil)
 		if status != http.StatusServiceUnavailable || !strings.Contains(body, "upstream_candidates_exhausted") {
 			t.Fatalf("want 503 upstream_candidates_exhausted, got %d %s", status, body)
+		}
+	})
+
+	t.Run("outer-503-proxy-exhausted", func(t *testing.T) {
+		// §7 outer-503-proxy-exhausted：两 S 成员候选绑定同一不可达代理且可
+		// 重放——CONNECT 在 TLS 前被代理拒绝（代理级终态），S1/S2 分类均
+		// proxy_exhausted，客户端 payload 与 upstream_exhausted 同形（503
+		// upstream_candidates_exhausted）。
+		fixture := seedSuperOuterFixture(t, "weighted",
+			superOuterTarget{groupID: "grp_super_a", kind: "super", members: []superOuterMember{
+				{groupID: "group_sa1", accountID: "acc_sa1"},
+				{groupID: "group_sa2", accountID: "acc_sa2"},
+			}},
+			superOuterTarget{groupID: "grp_super_b", kind: "super", members: []superOuterMember{
+				{groupID: "group_sb1", accountID: "acc_sb1"},
+				{groupID: "group_sb2", accountID: "acc_sb2"},
+			}},
+		)
+		proxy, proxyAddr := startConnectRejectProxy(t, http.StatusProxyAuthRequired)
+		proxyHost, proxyPortText, err := net.SplitHostPort(proxyAddr)
+		if err != nil {
+			t.Fatalf("split proxy address: %v", err)
+		}
+		proxyPort, err := strconv.Atoi(proxyPortText)
+		if err != nil {
+			t.Fatalf("parse proxy port: %v", err)
+		}
+		if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO proxy_profiles (id, name, type, host, port, username, password_encrypted, enabled, created_at, updated_at)
+			VALUES ('proxy_outer_reject', '外层拒绝隧道代理', 'http', ?, ?, NULL, NULL, 1, ?, ?)`),
+			proxyHost, proxyPort, chainRouteTestNow, chainRouteTestNow); err != nil {
+			t.Fatalf("seed proxy profile: %v", err)
+		}
+		for _, accountID := range []string{"acc_sa1", "acc_sa2", "acc_sb1", "acc_sb2"} {
+			if _, err := fixture.db.Exec(fixtureBind(`UPDATE accounts SET proxy_profile_id = 'proxy_outer_reject' WHERE id = ?`), accountID); err != nil {
+				t.Fatalf("bind proxy to %s: %v", accountID, err)
+			}
+		}
+		chain, _, shutdown := composeChainWithSpool(t, fixture, nil)
+		defer shutdown()
+		status, body := w1vServeV1(t, chain, fixture.apiKeySecret, `{"model":"gpt-test","messages":[{"role":"user","content":"你好"}]}`, nil)
+		if status != http.StatusServiceUnavailable || !strings.Contains(body, "upstream_candidates_exhausted") {
+			t.Fatalf("want 503 upstream_candidates_exhausted, got %d %s", status, body)
+		}
+		if hits := proxy.Hits(); hits != 1 {
+			t.Fatalf("proxy CONNECT hits=%d want 1 (请求级代理记忆须跨 S1/S2 生效)", hits)
 		}
 	})
 }

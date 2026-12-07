@@ -45,10 +45,11 @@ func TestPhasePartition(t *testing.T) {
 		}
 	}
 	// 2026-10-30 B08 撤除 12 条幂等收列语句（业务 9 + codex 3）后破坏相一度
-	// 清零；2026-10-30 B09 退役 authorization_*_usage_range_windows 两表，
-	// 当前破坏性语句为 2 条 DROP TABLE。
-	if destructive != 2 {
-		t.Fatalf("破坏性语句数 = %d, want 2", destructive)
+	// 清零；2026-10-30 B09 退役 authorization_*_usage_range_windows 两表、
+	// revision 44（2026-12-05，T299 ②）退役 usage_scope_range_windows /
+	// usage_range_window_requests 两表，当前破坏性语句为 4 条 DROP TABLE。
+	if destructive != 4 {
+		t.Fatalf("破坏性语句数 = %d, want 4", destructive)
 	}
 	if additive+destructive != len(postgresSchemaStatements) {
 		t.Fatalf("分相划分不完整：additive %d + destructive %d != total %d",
@@ -56,13 +57,14 @@ func TestPhasePartition(t *testing.T) {
 	}
 }
 
-// 目标解析抽核：2026-10-30 B09 退役 authorization_*_usage_range_windows 两表
-// 后，当前 2 条破坏性目标均为 DROP TABLE（juhe_stats，列名为空属该形态预期，
+// 目标解析抽核：2026-10-30 B09 退役 authorization_*_usage_range_windows 两表、
+// revision 44 退役 usage_scope_range_windows / usage_range_window_requests 两表
+// 后，当前 4 条破坏性目标均为 DROP TABLE（juhe_stats，列名为空属该形态预期，
 // 见 DestructiveTarget）；循环体保留，新增破坏性语句时按统一形态解析校验。
 func TestDestructiveTargetsParse(t *testing.T) {
 	targets := DestructiveTargets()
-	if len(targets) != 2 {
-		t.Fatalf("解析目标数 = %d, want 2", len(targets))
+	if len(targets) != 4 {
+		t.Fatalf("解析目标数 = %d, want 4", len(targets))
 	}
 	for _, target := range targets {
 		if target.Table == "" {

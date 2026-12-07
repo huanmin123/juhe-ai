@@ -718,7 +718,7 @@ func failureAttributionOrUndefined(value *string) *string {
 		return nil
 	}
 	switch *value {
-	case "account_upstream", "account_dependency", "opaque_upstream", "gateway_capacity", "gateway_policy", "downstream_closed":
+	case "account_upstream", "account_dependency", "proxy_link", "opaque_upstream", "gateway_capacity", "gateway_policy", "downstream_closed":
 		return value
 	default:
 		return nil
@@ -783,6 +783,9 @@ func usageRecordListFailureReason(row Row) *string {
 		return &reason
 	}
 	switch attribution {
+	case "proxy_link":
+		reason := "代理链路不可用"
+		return &reason
 	case "account_dependency":
 		reason := "账户依赖不可用"
 		return &reason

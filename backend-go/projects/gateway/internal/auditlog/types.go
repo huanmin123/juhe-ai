@@ -27,6 +27,7 @@ const (
 	AuditOutcomeGatewaySucceeded  AuditOutcome = "gateway_succeeded"
 	AuditOutcomeGatewayFailed     AuditOutcome = "gateway_failed"
 	AuditOutcomeUpstreamFailed    AuditOutcome = "upstream_failed"
+	AuditOutcomeProxyFailed       AuditOutcome = "proxy_failed"
 	AuditOutcomeStreamFailed      AuditOutcome = "stream_failed"
 	AuditOutcomeDownstreamClosed  AuditOutcome = "downstream_closed"
 )
@@ -358,7 +359,7 @@ func validateInput(input AuditLogInput) error {
 	if !isKnown(lifecycle, LifecycleFinalized) {
 		return fmt.Errorf("lifecycleStatus 无效: %q", input.LifecycleStatus)
 	}
-	if !isKnown(input.AuditOutcome, AuditOutcomeSuccess, AuditOutcomeSuccessAfterRetry, AuditOutcomeGatewaySucceeded, AuditOutcomeGatewayFailed, AuditOutcomeUpstreamFailed, AuditOutcomeStreamFailed, AuditOutcomeDownstreamClosed) {
+	if !isKnown(input.AuditOutcome, AuditOutcomeSuccess, AuditOutcomeSuccessAfterRetry, AuditOutcomeGatewaySucceeded, AuditOutcomeGatewayFailed, AuditOutcomeUpstreamFailed, AuditOutcomeProxyFailed, AuditOutcomeStreamFailed, AuditOutcomeDownstreamClosed) {
 		return fmt.Errorf("auditOutcome 无效: %q", input.AuditOutcome)
 	}
 	if !isKnown(input.TrafficSource, TrafficSourceGateway, TrafficSourceManualAccountTest, TrafficSourceAccountHealthCheck, TrafficSourceRuntimeRecoveryProbe, TrafficSourceCooldownRetest) {

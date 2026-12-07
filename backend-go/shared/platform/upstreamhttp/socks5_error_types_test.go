@@ -28,6 +28,39 @@ func TestSOCKS5DialerReturnsTypedProxyFailures(t *testing.T) {
 		}
 	})
 
+	t.Run("handshake deadline keeps phase attribution", func(t *testing.T) {
+		listener, listenErr := net.Listen("tcp", "127.0.0.1:0")
+		if listenErr != nil {
+			t.Fatalf("listen: %v", listenErr)
+		}
+		defer listener.Close()
+		go func() {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			defer conn.Close()
+			buffer := make([]byte, 64)
+			_, _ = conn.Read(buffer)
+			<-t.Context().Done()
+		}()
+		proxyURL, parseErr := url.Parse("socks5://" + listener.Addr().String())
+		if parseErr != nil {
+			t.Fatalf("parse proxy url: %v", parseErr)
+		}
+		dial := NewSOCKS5DialContext(proxyURL, true)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		_, err := dial(ctx, "tcp", "up.example:443")
+		var handshakeErr *SOCKS5HandshakeError
+		if !errors.As(err, &handshakeErr) {
+			t.Fatalf("error type = %T, want SOCKS5HandshakeError: %v", err, err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("握手阶段错误不得被裸 ctx 超时替代: %v", err)
+		}
+	})
+
 	t.Run("tunnel", func(t *testing.T) {
 		listener := startScriptedSOCKS5Proxy(t, func(conn net.Conn) {
 			buffer := make([]byte, 64)

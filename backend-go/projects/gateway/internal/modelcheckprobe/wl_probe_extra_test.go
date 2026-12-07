@@ -527,6 +527,12 @@ func TestWlEvaluateBasicScoreLadder(t *testing.T) {
 			t.Fatalf("HTTP 200 的语义失败不能标记 requestFailure: %+v", item)
 		}
 	})
+	t.Run("200 响应超限按请求失败排除", func(t *testing.T) {
+		item := EvaluateBasic(Result{Success: false, HTTPStatus: 200, ErrorMessage: "J3b upstream response exceeded limit"}, "gpt-test")
+		if item.Status != "skipped" || item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true {
+			t.Fatalf("200 响应超限必须按传输失败排除，不能计分: %+v", item)
+		}
+	})
 	t.Run("模型不可用标记", func(t *testing.T) {
 		item := EvaluateTool(Result{Success: false, HTTPStatus: 404, JSON: map[string]any{"error": map[string]any{"code": "model_not_found"}}}, "gpt-test")
 		if item.Status != "skipped" || item.Evidence["modelUnavailable"] != true || item.Evidence["reason"] != "model_unavailable" {

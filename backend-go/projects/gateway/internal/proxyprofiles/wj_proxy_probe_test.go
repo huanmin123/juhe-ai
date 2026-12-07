@@ -127,6 +127,31 @@ func TestWJProbeProxyTargetGuards(t *testing.T) {
 	}
 }
 
+// TestWJProbeProxyTargetSocks5HandshakeDeadlineIsTimeout 锁定 SOCKS5 代理
+// 接受 TCP 后不完成握手时，探测预算到期仍归类为 timeout（类型化握手错误
+// 不得把超时降级成 transport）。
+func TestWJProbeProxyTargetSocks5HandshakeDeadlineIsTimeout(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	go func() {
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		buffer := make([]byte, 64)
+		_, _ = conn.Read(buffer)
+		<-t.Context().Done()
+	}()
+	result := probeProxyTarget(context.Background(), "http://target.invalid/", "socks5://"+listener.Addr().String(), 150*time.Millisecond)
+	if result.ErrorCode != "timeout" {
+		t.Fatalf("SOCKS5 握手超时应为 timeout: %+v", result)
+	}
+}
+
 // TestWJProxyTestSyntheticBase 固定合成基础项的汇总口径。
 func TestWJProxyTestSyntheticBaseContract(t *testing.T) {
 	// 无 provider → unknown 提示。

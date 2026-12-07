@@ -39,6 +39,10 @@ const (
 	// AuditOutcomeUpstreamFailed mirrors outcome: 'upstream_failed' (the
 	// top-level dispatch-exhaustion / unexpected-dispatch-error exit).
 	AuditOutcomeUpstreamFailed = "upstream_failed"
+	// AuditOutcomeProxyFailed mirrors outcome: 'proxy_failed' (dispatch
+	// exhaustion whose last attempt is a proxy-link/config failure; usage
+	// attempts already carry failure_attribution=proxy_link).
+	AuditOutcomeProxyFailed = "proxy_failed"
 )
 
 // Route coordination outcome value carried by RouteActionCoordination.Outcome

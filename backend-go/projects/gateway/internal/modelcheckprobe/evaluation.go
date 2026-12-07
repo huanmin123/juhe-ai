@@ -261,13 +261,20 @@ func requestFailureEvaluation(kind string, result Result, expectedModel string, 
 	// 路径（terminalFailure 由上方 isTerminalProbeFailure 分支附加，进而
 	// 触发 summary.hasTerminalCoreProbeFailure 的整轮 unavailable 口径），
 	// 不得剥离后按计分 failed 输出；本分支仅服务于完整读取 200 的质量失败。
-	if result.HTTPStatus == http.StatusOK && !result.Incomplete && !IsModelUnavailable(result, expectedModel) {
+	// 200 响应体超过大小上限同样是传输面失败（设计 §1.2 明确不处罚），
+	// 不能因为它没有设置 Incomplete 就落入计分 failed。
+	if result.HTTPStatus == http.StatusOK && !result.Incomplete &&
+		!IsModelUnavailable(result, expectedModel) && !isResponseLimitFailure(result) {
 		delete(evidence, "requestFailure")
 		delete(evidence, "excludedFromScoring")
 		delete(evidence, "evidenceInsufficient")
 		return Evaluation{Kind: kind, Status: "failed", MaxScore: maxScore, Evidence: evidence}
 	}
 	return Evaluation{Kind: kind, Status: "skipped", Evidence: evidence}
+}
+
+func isResponseLimitFailure(result Result) bool {
+	return result.ErrorMessage == "J3b upstream response exceeded limit"
 }
 
 func withRetryEvidence(item Evaluation, result Result) Evaluation {

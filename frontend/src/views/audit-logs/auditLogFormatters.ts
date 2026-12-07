@@ -13,6 +13,7 @@ export function outcomeText(value: AuditOutcome): string {
     gateway_succeeded: '网关成功',
     gateway_failed: '网关失败',
     upstream_failed: '上游失败',
+    proxy_failed: '代理失败',
     stream_failed: '流式失败',
     downstream_closed: '下游连接关闭'
   }[value]

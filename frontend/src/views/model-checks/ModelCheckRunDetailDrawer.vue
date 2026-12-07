@@ -11,99 +11,184 @@
     <a-empty v-else-if="!run" description="尚未选择检测记录" />
     <div v-else class="run-detail">
       <div class="run-detail-head">
-        <div>
+        <div class="run-detail-identity">
           <div class="run-detail-title">{{ targetDisplayName(run) }}</div>
           <div class="run-detail-subtitle">
-            检测目标：AI 账户
+            {{ modelText(run.model) }} · {{ profileText(run.profile) }} · {{ formatDateTime(run.createdAt) }}
           </div>
         </div>
         <a-space wrap>
           <a-tag :color="statusColor(run.status)">{{ statusText(run.status) }}</a-tag>
-          <a-tag :color="levelColor(run.level)">{{ levelText(run.level) }}</a-tag>
-          <a-tag :color="profileColor(run.profile)">{{ profileText(run.profile) }}</a-tag>
+          <a-tag v-if="runHasResult" :color="levelColor(run.level)">{{ levelText(run.level) }}</a-tag>
           <a-tag v-if="runTrustedComparison(run)" color="blue">可信对比</a-tag>
-          <a-tag v-if="protocolConsistencyScope" color="purple">检测范围：协议一致性</a-tag>
-          <a-tag>{{ run.score }} / {{ run.maxScore }}</a-tag>
+          <a-tag v-if="protocolConsistencyScope" color="purple">协议一致性</a-tag>
         </a-space>
       </div>
 
-      <a-descriptions bordered size="small" :column="descriptionColumns" class="run-descriptions">
-        <a-descriptions-item label="检测 ID">{{ run.id }}</a-descriptions-item>
-        <a-descriptions-item label="账户名称">{{ targetDisplayName(run) }}</a-descriptions-item>
-        <a-descriptions-item label="模型">{{ modelText(run.model) }}</a-descriptions-item>
-        <a-descriptions-item label="检测模式">{{ profileText(run.profile) }}</a-descriptions-item>
-        <a-descriptions-item label="检查来源">{{ triggerKindText(run.triggerKind) }}</a-descriptions-item>
-        <a-descriptions-item label="创建时间">{{ formatDateTime(run.createdAt) }}</a-descriptions-item>
-        <a-descriptions-item label="完成时间">{{ formatDateTime(run.finishedAt) }}</a-descriptions-item>
-        <a-descriptions-item label="耗时">{{ formatDuration(run.durationMs) }}</a-descriptions-item>
-        <a-descriptions-item label="证据完整度">{{ evidenceCompletenessText(run) }}</a-descriptions-item>
-        <a-descriptions-item label="结论">{{ run.message || run.errorMessage || '-' }}</a-descriptions-item>
-        <a-descriptions-item label="Trace ID">{{ run.traceId || '-' }}</a-descriptions-item>
-      </a-descriptions>
+      <section class="verdict" :class="`verdict-${verdictTone}`">
+        <div class="verdict-icon">{{ verdictIcon }}</div>
+        <div class="verdict-body">
+          <div class="verdict-score">
+            <span class="verdict-score-value">{{ runHasResult ? run.score : '—' }}</span>
+            <span class="verdict-score-max">/ {{ run.maxScore }}</span>
+            <span v-if="modelCheckUnverified" class="verdict-score-note">仅覆盖已执行项</span>
+          </div>
+          <div class="verdict-title">{{ verdictTitle }}</div>
+          <div v-for="(line, index) in verdictLines" :key="index" class="verdict-line">{{ line }}</div>
+          <div v-if="verdictFoot" class="verdict-foot">{{ verdictFoot }}</div>
+        </div>
+      </section>
 
-      <a-descriptions v-if="run.qualityDecision" bordered size="small" :column="descriptionColumns" class="run-descriptions" title="质量判定与处罚">
-        <a-descriptions-item label="判定">{{ decisionTriggeredText(run.qualityDecision.triggered) }}</a-descriptions-item>
-        <a-descriptions-item label="分数 / 阈值">{{ decisionScoreText(run.qualityDecision.score, run.qualityDecision.threshold) }}</a-descriptions-item>
-        <a-descriptions-item label="处罚方式">{{ decisionActionText(run.qualityDecision.configuredAction) }}</a-descriptions-item>
-        <a-descriptions-item label="执行结果">{{ decisionResultText(run.qualityDecision.result) }}</a-descriptions-item>
-        <a-descriptions-item label="账户状态">{{ run.qualityDecision.beforeStatus || '-' }} → {{ run.qualityDecision.afterStatus || '-' }}</a-descriptions-item>
-        <a-descriptions-item label="健康监控同步">{{ healthSyncText(run.qualityDecision.healthSyncResult) }}</a-descriptions-item>
-        <a-descriptions-item v-if="run.qualityDecision.recoveryDueAt" label="下次质量恢复">{{ formatDateTime(run.qualityDecision.recoveryDueAt) }}</a-descriptions-item>
-        <a-descriptions-item label="处罚详情">{{ run.qualityDecision.message == null ? '未记录' : run.qualityDecision.message }}</a-descriptions-item>
-      </a-descriptions>
-
-      <template v-if="quizSummary">
-        <a-descriptions bordered size="small" :column="descriptionColumns" class="run-descriptions" title="题库测试">
-          <a-descriptions-item label="环节小计">{{ quizSummary.executed === false ? '未执行题库测试' : `${quizSummary.score} / ${quizSummary.maxScore}，扣 ${quizSummary.deduction} 分` }}</a-descriptions-item>
-          <a-descriptions-item label="启用状态">{{ quizSummary.enabled ? '已启用题库测试' : '未启用题库测试' }}</a-descriptions-item>
-        </a-descriptions>
-        <a-collapse v-if="quizSummary.items.length" class="quiz-items-collapse">
-          <a-collapse-panel v-for="item in quizSummary.items" :key="item.questionId" :header="item.title || item.questionId">
-            <div class="quiz-item-verdict">
-              <a-tag :color="quizVerdictColor(item.verdict)">{{ quizVerdictText(item.verdict) }}</a-tag>
+      <section v-if="attentionChecks.length" class="detail-section">
+        <div class="section-head">
+          <span class="section-title">需要关注</span>
+          <span class="section-count">{{ attentionChecks.length }} 项</span>
+        </div>
+        <a-collapse :key="`${run.id}-attention`" :default-active-key="defaultAttentionKeys" class="check-collapse">
+          <a-collapse-panel v-for="check in attentionChecks" :key="check.id">
+            <template #header>
+              <div class="check-head">
+                <a-tag :color="checkStatusColor(check.status)">{{ checkStatusText(check.status) }}</a-tag>
+                <span class="check-name">{{ checkTitle(check) }}</span>
+                <span class="check-meta">{{ checkMeta(check) }}</span>
+              </div>
+            </template>
+            <div class="check-body">
+              <div v-if="checkMessage(check)" class="check-message">{{ checkMessage(check) }}</div>
+              <div v-else-if="itemTerminalFailure(check.evidenceSummary)" class="check-message">{{ terminalFailureFallback(check.evidenceSummary) }}</div>
+              <div v-if="itemAttempts(check.evidenceSummary).length" class="attempt-list">
+                <div v-for="attempt in itemAttempts(check.evidenceSummary)" :key="attempt.index" class="attempt-row">
+                  <span class="attempt-index">第 {{ attempt.index }} 次</span>
+                  <a-tag :color="attemptTagColor(attempt)">{{ attemptTagText(attempt) }}</a-tag>
+                  <span class="attempt-duration">{{ attempt.durationMs === undefined ? '-' : formatDuration(attempt.durationMs) }}</span>
+                  <span class="attempt-error" :title="attempt.error ? translateProbeMessage(attempt.error) : '无附加说明'">{{ attempt.error ? translateProbeMessage(attempt.error) : '无附加说明' }}</span>
+                </div>
+              </div>
+              <a-collapse ghost class="evidence-collapse">
+                <a-collapse-panel key="evidence" header="查看证据">
+                  <pre class="json-block">{{ formatJson(checkExtra(check)) }}</pre>
+                </a-collapse-panel>
+              </a-collapse>
             </div>
-            <div class="quiz-item-reason">{{ item.reason || '-' }}</div>
           </a-collapse-panel>
         </a-collapse>
-      </template>
+      </section>
 
-      <a-descriptions v-if="trustReport" bordered size="small" :column="descriptionColumns" class="run-descriptions" title="可信度分项">
-        <a-descriptions-item label="模型身份">{{ identityStatusText(trustReport.identityStatus) }}</a-descriptions-item>
-        <a-descriptions-item label="模型映射">{{ mappingStatusText(trustReport.mappingStatus) }}</a-descriptions-item>
-        <a-descriptions-item label="Token 诚信">{{ usageIntegrityStatusText(trustReport.usageIntegrityStatus) }}</a-descriptions-item>
-        <a-descriptions-item label="协议一致性">{{ protocolStatusText(trustReport.protocolStatus) }}</a-descriptions-item>
-        <a-descriptions-item label="证据充分度">{{ evidenceStatusText(trustReport.evidenceStatus) }}（{{ trustReport.evidenceCoverage }}%）</a-descriptions-item>
-        <a-descriptions-item label="受控样本">{{ trustReport.observationCount ?? 0 }} 个 observation / {{ trustReport.roundCount ?? 0 }} 轮</a-descriptions-item>
-        <a-descriptions-item label="独立来源桶">{{ trustReport.independentSourceCount ?? 0 }}</a-descriptions-item>
-        <a-descriptions-item label="身份特征">{{ trustReport.identityObservationCount ?? 0 }} 个 observation / {{ trustReport.pairedProbeCount ?? 0 }} 组配对</a-descriptions-item>
-        <a-descriptions-item label="身份偏离">{{ identityDistanceText(trustReport) }}</a-descriptions-item>
-        <a-descriptions-item label="模型配对距离">{{ pairedDistanceText(trustReport) }}</a-descriptions-item>
-        <a-descriptions-item label="群体基线">{{ baselineVersionText(trustReport) }}</a-descriptions-item>
-        <a-descriptions-item label="Token 差分">{{ tokenDifferentialText(trustReport) }}</a-descriptions-item>
-        <a-descriptions-item label="固定开销基线">{{ interceptBaselineText(trustReport) }}</a-descriptions-item>
-        <a-descriptions-item label="Tokenizer">{{ trustReport.tokenizerVersion || '尚无可用结果' }}</a-descriptions-item>
-        <a-descriptions-item label="诊断依据">{{ trustAnomaliesText }}</a-descriptions-item>
-        <a-descriptions-item label="证据覆盖缺口">{{ trustCoverageText }}</a-descriptions-item>
-        <a-descriptions-item label="请求 / 上游 / 响应模型">
-          {{ trustReport.requestedModel || '-' }} / {{ trustReport.mappedUpstreamModel || '-' }} / {{ trustReport.observedModel || '-' }}
-        </a-descriptions-item>
-      </a-descriptions>
-
-      <div v-if="visibleChecks.length" class="check-list">
-        <div v-for="check in visibleChecks" :key="check.id" class="check-item">
-          <div class="check-item-head">
-            <span>{{ checkTitle(check) }}</span>
-            <a-space wrap>
+      <a-collapse v-if="restChecks.length" :key="`${run.id}-rest`" class="rest-collapse">
+        <a-collapse-panel key="rest" :header="restHeader">
+          <div class="rest-list">
+            <div v-for="check in restChecks" :key="check.id" class="rest-row">
               <a-tag :color="checkStatusColor(check.status)">{{ checkStatusText(check.status) }}</a-tag>
-              <a-tag>{{ check.score }} / {{ check.maxScore }}</a-tag>
-            </a-space>
+              <span class="rest-name">{{ checkTitle(check) }}</span>
+              <span class="rest-score">{{ check.score }} / {{ check.maxScore }}</span>
+            </div>
           </div>
-          <div v-if="checkMessage(check)" class="check-message">{{ checkMessage(check) }}</div>
-          <pre v-if="hasCheckExtra(check)" class="json-block">{{ formatJson(checkExtra(check)) }}</pre>
-        </div>
-      </div>
+        </a-collapse-panel>
+      </a-collapse>
 
-      <pre class="json-block">{{ formatJson({ request: run.requestSummary, result: run.resultSummary }) }}</pre>
+      <section v-if="quizSummary" class="detail-section">
+        <div class="section-head">
+          <span class="section-title">题库测试</span>
+          <a-tag v-if="quizState === 'not_reached'" color="default">未执行</a-tag>
+          <a-tag v-else-if="quizState === 'reached_no_verdict'" color="warning">未获得判定</a-tag>
+          <a-tag v-else-if="quizPartial" color="warning">部分未判定</a-tag>
+          <span v-if="quizState === 'executed'" class="section-count">
+            {{ quizSummary.score }} / {{ quizSummary.maxScore }}，扣 {{ quizSummary.deduction }} 分
+          </span>
+          <span v-else-if="quizPartial" class="section-count">
+            已判定 {{ quizSummary.items.length - quizUnjudgedCount }} / {{ quizSummary.items.length }} 题，扣 {{ quizSummary.deduction }} 分
+          </span>
+        </div>
+        <div v-if="quizState === 'not_reached'" class="quiz-skip">
+          <div class="quiz-skip-title">未执行题库测试</div>
+          <div class="quiz-skip-reason">{{ customQuizSkipText(quizSummary, terminalCheck ? checkTitle(terminalCheck) : undefined) }}</div>
+        </div>
+        <template v-else>
+          <div v-if="quizState === 'reached_no_verdict'" class="quiz-skip">
+            <div class="quiz-skip-title">题库已到达，但没有题目获得判定</div>
+            <div class="quiz-skip-reason">{{ customQuizSkipText(quizSummary) }}</div>
+          </div>
+          <div v-else-if="quizPartial" class="quiz-skip">
+            <div class="quiz-skip-title">题库仅部分完成</div>
+          </div>
+          <a-collapse v-if="quizSummary.items.length" :key="`${run.id}-quiz`" :default-active-key="quizItemsDefaultKeys" class="quiz-items-collapse">
+            <a-collapse-panel v-for="(item, index) in quizSummary.items" :key="quizItemKey(item, index)" :header="quizItemTitle(item)">
+              <div class="quiz-item-verdict">
+                <a-tag :color="quizItemVerdictColorFor(item)">{{ quizItemVerdictTextFor(item) }}</a-tag>
+                <a-tag v-if="quizItemExcluded(item)" color="default">未计分</a-tag>
+              </div>
+              <div class="quiz-item-reason">{{ quizItemReasonText(item.reason) }}</div>
+              <div v-if="quizItemAttempts(item).length" class="attempt-list">
+                <div v-for="attempt in quizItemAttempts(item)" :key="attempt.index" class="attempt-row">
+                  <span class="attempt-index">第 {{ attempt.index }} 次</span>
+                  <a-tag :color="attemptTagColor(attempt)">{{ attemptTagText(attempt) }}</a-tag>
+                  <span class="attempt-duration">{{ attempt.durationMs === undefined ? '-' : formatDuration(attempt.durationMs) }}</span>
+                  <span class="attempt-error" :title="attempt.error ? translateProbeMessage(attempt.error) : '无附加说明'">{{ attempt.error ? translateProbeMessage(attempt.error) : '无附加说明' }}</span>
+                </div>
+              </div>
+            </a-collapse-panel>
+          </a-collapse>
+        </template>
+      </section>
+
+      <a-collapse :key="`${run.id}-more`" class="more-collapse">
+        <a-collapse-panel key="more" header="更多信息">
+          <div class="more-stack">
+            <a-descriptions bordered size="small" :column="descriptionColumns">
+              <a-descriptions-item label="检测 ID">{{ run.id }}</a-descriptions-item>
+              <a-descriptions-item label="账户名称">{{ targetDisplayName(run) }}</a-descriptions-item>
+              <a-descriptions-item label="模型">{{ modelText(run.model) }}</a-descriptions-item>
+              <a-descriptions-item label="检测模式">{{ profileText(run.profile) }}</a-descriptions-item>
+              <a-descriptions-item label="检查来源">{{ triggerKindText(run.triggerKind) }}</a-descriptions-item>
+              <a-descriptions-item label="创建时间">{{ formatDateTime(run.createdAt) }}</a-descriptions-item>
+              <a-descriptions-item label="完成时间">{{ formatDateTime(run.finishedAt) }}</a-descriptions-item>
+              <a-descriptions-item label="耗时">{{ formatDuration(run.durationMs) }}</a-descriptions-item>
+              <a-descriptions-item label="证据完整度">{{ evidenceCompletenessText(run) }}</a-descriptions-item>
+              <a-descriptions-item label="结论">{{ translateProbeMessage(run.message || run.errorMessage || '-') }}</a-descriptions-item>
+              <a-descriptions-item label="Trace ID">{{ run.traceId || '-' }}</a-descriptions-item>
+            </a-descriptions>
+
+            <a-descriptions v-if="run.qualityDecision" bordered size="small" :column="descriptionColumns">
+              <a-descriptions-item label="质量判定">{{ decisionTriggeredText(run.qualityDecision.triggered) }}</a-descriptions-item>
+              <a-descriptions-item label="分数 / 阈值">{{ decisionScoreText(run.qualityDecision.score, run.qualityDecision.threshold) }}</a-descriptions-item>
+              <a-descriptions-item label="处罚方式">{{ decisionActionText(run.qualityDecision.configuredAction) }}</a-descriptions-item>
+              <a-descriptions-item label="执行结果">{{ decisionResultText(run.qualityDecision.result) }}</a-descriptions-item>
+              <a-descriptions-item label="账户状态">{{ run.qualityDecision.beforeStatus || '-' }} → {{ run.qualityDecision.afterStatus || '-' }}</a-descriptions-item>
+              <a-descriptions-item label="健康监控同步">{{ healthSyncText(run.qualityDecision.healthSyncResult) }}</a-descriptions-item>
+              <a-descriptions-item v-if="run.qualityDecision.recoveryDueAt" label="下次质量恢复">{{ formatDateTime(run.qualityDecision.recoveryDueAt) }}</a-descriptions-item>
+              <a-descriptions-item label="处罚详情">{{ run.qualityDecision.message == null ? '未记录' : run.qualityDecision.message }}</a-descriptions-item>
+            </a-descriptions>
+
+            <a-descriptions v-if="trustReport" bordered size="small" :column="descriptionColumns">
+              <a-descriptions-item label="模型身份">{{ identityStatusText(trustReport.identityStatus) }}</a-descriptions-item>
+              <a-descriptions-item label="模型映射">{{ mappingStatusText(trustReport.mappingStatus) }}</a-descriptions-item>
+              <a-descriptions-item label="Token 诚信">{{ usageIntegrityStatusText(trustReport.usageIntegrityStatus) }}</a-descriptions-item>
+              <a-descriptions-item label="协议一致性">{{ protocolStatusText(trustReport.protocolStatus) }}</a-descriptions-item>
+              <a-descriptions-item label="证据充分度">{{ evidenceStatusText(trustReport.evidenceStatus) }}（{{ trustReport.evidenceCoverage }}%）</a-descriptions-item>
+              <a-descriptions-item label="受控样本">{{ trustReport.observationCount ?? 0 }} 个 observation / {{ trustReport.roundCount ?? 0 }} 轮</a-descriptions-item>
+              <a-descriptions-item label="独立来源桶">{{ trustReport.independentSourceCount ?? 0 }}</a-descriptions-item>
+              <a-descriptions-item label="身份特征">{{ trustReport.identityObservationCount ?? 0 }} 个 observation / {{ trustReport.pairedProbeCount ?? 0 }} 组配对</a-descriptions-item>
+              <a-descriptions-item label="身份偏离">{{ identityDistanceText(trustReport) }}</a-descriptions-item>
+              <a-descriptions-item label="模型配对距离">{{ pairedDistanceText(trustReport) }}</a-descriptions-item>
+              <a-descriptions-item label="群体基线">{{ baselineVersionText(trustReport) }}</a-descriptions-item>
+              <a-descriptions-item label="Token 差分">{{ tokenDifferentialText(trustReport) }}</a-descriptions-item>
+              <a-descriptions-item label="固定开销基线">{{ interceptBaselineText(trustReport) }}</a-descriptions-item>
+              <a-descriptions-item label="Tokenizer">{{ trustReport.tokenizerVersion || '尚无可用结果' }}</a-descriptions-item>
+              <a-descriptions-item label="诊断依据">{{ trustAnomaliesText }}</a-descriptions-item>
+              <a-descriptions-item label="证据覆盖缺口">{{ trustCoverageText }}</a-descriptions-item>
+              <a-descriptions-item label="请求 / 上游 / 响应模型">
+                {{ trustReport.requestedModel || '-' }} / {{ trustReport.mappedUpstreamModel || '-' }} / {{ trustReport.observedModel || '-' }}
+              </a-descriptions-item>
+            </a-descriptions>
+
+            <a-collapse ghost class="raw-collapse">
+              <a-collapse-panel key="raw" header="原始请求 / 结果 JSON">
+                <pre class="json-block">{{ formatJson({ request: run.requestSummary, result: run.resultSummary }) }}</pre>
+              </a-collapse-panel>
+            </a-collapse>
+          </div>
+        </a-collapse-panel>
+      </a-collapse>
     </div>
   </a-drawer>
 </template>
@@ -111,29 +196,43 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { formatDateTime } from '@/shared/formatters'
-import type { ModelCheckOption, ModelCheckRunDetail, ModelCheckRunSummary, ModelCheckTrustReport } from '@/types/domain'
+import type { ModelCheckOption, ModelCheckQuizItem, ModelCheckRunDetail, ModelCheckRunSummary, ModelCheckTrustReport } from '@/types/domain'
+import type { ModelCheckItemAttempt } from './modelCheckFormatters'
 import {
   checkExtra,
   checkMessage,
   checkStatusColor,
   checkStatusText,
   checkTitle,
+  customQuizPartialText,
+  customQuizSkipText,
   evidenceCompletenessText,
   formatModelCheckDuration as formatDuration,
   formatModelCheckJson as formatJson,
-  hasCheckExtra,
+  itemAttempts,
+  itemTerminalFailure,
+  itemRequestFailure,
   levelColor,
   levelText,
+  modelCheckQuizState,
   modelCheckModelText,
+  modelCheckQuizPenalizedUnjudgedCount,
   modelCheckQuizSummary,
-  profileColor,
+  modelCheckQuizUnjudgedCount,
   profileText,
-  quizVerdictColor,
-  quizVerdictText,
+  quizItemReasonText,
+  quizItemRequestFailed,
+  quizItemVerdictColor,
+  quizItemVerdictText,
+  runConclusionMessage,
+  runModelCheckUnverified,
+  runStoppingTerminalType,
   runTrustedComparison,
+  selectRunTerminalCheck,
   splitTrustReasonCodes,
   statusColor,
   statusText,
+  translateProbeMessage,
   trustCoverageCodeText,
   trustReasonCodeText,
   triggerKindText,
@@ -159,9 +258,181 @@ const trustReport = computed(() => {
 })
 const visibleChecks = computed(() => visibleModelCheckChecks(props.run?.checks ?? []))
 const quizSummary = computed(() => modelCheckQuizSummary(props.run?.resultSummary))
+const quizState = computed(() => modelCheckQuizState(quizSummary.value))
+const quizUnjudgedCount = computed(() => quizSummary.value ? modelCheckQuizUnjudgedCount(quizSummary.value) : 0)
+const quizPenalizedUnjudgedCount = computed(() => quizSummary.value ? modelCheckQuizPenalizedUnjudgedCount(quizSummary.value) : 0)
+const quizItemsDefaultKeys = computed(() => {
+  const items = quizSummary.value?.items ?? []
+  if (quizState.value === 'reached_no_verdict') return items.map((item, index) => quizItemKey(item, index))
+  if (quizState.value === 'partial') {
+    return items.flatMap((item, index) => item.verdict === 'unavailable' ? [quizItemKey(item, index)] : [])
+  }
+  return []
+})
 // detectionScope 由后端在目录外（账户支持）模型的检测报告与请求快照中写入；
 // protocol_consistency 表示该次检测只覆盖协议一致性探针子集。
 const protocolConsistencyScope = computed(() => props.run?.resultSummary?.detectionScope === 'protocol_consistency')
+const modelCheckUnverified = computed(() =>
+  runModelCheckUnverified(props.run?.resultSummary, visibleChecks.value)
+)
+const terminalCheck = computed(() => selectRunTerminalCheck(visibleChecks.value))
+const terminalIsQuiz = computed(() => terminalCheck.value?.itemType === 'custom_quiz')
+const secondaryTerminalCheck = computed(() => {
+  if (terminalCheck.value) return undefined
+  return [...visibleChecks.value].reverse().find((check) =>
+    itemTerminalFailure(check.evidenceSummary) && !runStoppingTerminalType(check.itemType)
+  )
+})
+const quizNotExecuted = computed(() => quizState.value === 'not_reached')
+const quizNoVerdict = computed(() => quizState.value === 'reached_no_verdict')
+const quizPartial = computed(() => quizState.value === 'partial')
+const runIsRunning = computed(() => props.run?.status === 'running')
+// failed/canceled 的 level/score 是后端失败收尾的占位值（unavailable/0），
+// 只有 completed 记录才有可展示的检测结果。
+const runHasResult = computed(() => props.run?.status === 'completed')
+
+// 首屏只保留“会改变结论”的项：terminal / failed / warning / 带请求失败的 skipped。
+// 题库项由下方题库小节承载（含逐题原因与尝试时间线），不重复出现在“需要关注”里。
+const attentionChecks = computed(() => visibleChecks.value.filter((check) => {
+  if (quizSummary.value && check.itemType === 'custom_quiz') return false
+  if (itemTerminalFailure(check.evidenceSummary)) return true
+  if (check.status === 'failed' || check.status === 'warning') return true
+  if (check.status === 'skipped' && itemRequestFailure(check.evidenceSummary)) return true
+  return false
+}))
+const restChecks = computed(() => visibleChecks.value.filter((check) => {
+  if (quizSummary.value && check.itemType === 'custom_quiz') return false
+  return !attentionChecks.value.includes(check)
+}))
+const passedCount = computed(() => restChecks.value.filter((check) => check.status === 'passed').length)
+const restHeader = computed(() => {
+  const suffix = passedCount.value === restChecks.value.length ? '' : `（通过 ${passedCount.value} 项）`
+  return `其余 ${restChecks.value.length} 项${suffix}`
+})
+const defaultAttentionKeys = computed(() => attentionChecks.value
+  .filter((check) => itemTerminalFailure(check.evidenceSummary))
+  .map((check) => check.id))
+
+const verdictTone = computed(() => {
+  if (runIsRunning.value) return 'warning'
+  if (props.run?.status === 'failed' || props.run?.level === 'unavailable' || props.run?.level === 'suspicious') return 'danger'
+  if (
+    props.run?.status === 'canceled' ||
+    props.run?.level === 'uncertain' ||
+    modelCheckUnverified.value ||
+    quizNoVerdict.value ||
+    quizNotExecuted.value ||
+    quizPartial.value
+  ) return 'warning'
+  return 'success'
+})
+const verdictIcon = computed(() => {
+  if (runIsRunning.value) return '…'
+  return verdictTone.value === 'danger' ? '!' : verdictTone.value === 'warning' ? '!' : '✓'
+})
+const verdictTitle = computed(() => {
+  if (runIsRunning.value) return '检测进行中'
+  if (props.run?.status === 'failed') return '检测失败'
+  if (props.run?.status === 'canceled') return '检测已取消'
+  if (props.run?.level === 'unavailable') return '检测不可用'
+  if (terminalIsQuiz.value) {
+    return quizSummary.value?.executed ? '检测完成，题库未完整评分' : '检测完成，题库未获得判定'
+  }
+  if (modelCheckUnverified.value) return '检测未完整执行'
+  if (quizPartial.value) return '检测完成，题库部分未判定'
+  if (quizNoVerdict.value) return '检测完成，题库未获得判定'
+  if (quizNotExecuted.value) return '检测完成，题库未执行'
+  if (props.run?.level === 'suspicious') return '检测完成，发现疑似不符'
+  if (props.run?.level === 'uncertain') return '检测完成，结果不确定'
+  return '检测完成'
+})
+const verdictLines = computed(() => {
+  const lines: string[] = []
+  if (runIsRunning.value) {
+    return ['检测尚未结束，结果生成后自动更新。']
+  }
+  if (terminalCheck.value) {
+    const title = checkTitle(terminalCheck.value)
+    if (terminalIsQuiz.value) {
+      const after = quizSummary.value?.executed
+        ? '题库未完整评分，已判定题目未参与扣分'
+        : '题库未获得任何题目判定'
+      const penalty = quizPenalizedUnjudgedCount.value > 0
+        ? `；未判定题中 ${quizPenalizedUnjudgedCount.value} 题按超时处罚扣分`
+        : ''
+      lines.push(`在「${title}」处终止；${after}${penalty}。`)
+    } else {
+      const after = quizNotExecuted.value ? '题库测试未执行' : '后续检测项未执行'
+      lines.push(`在「${title}」处终止；${after}。`)
+    }
+    const attempts = itemAttempts(terminalCheck.value.evidenceSummary)
+    if (attempts.length) lines.push(attemptSummaryText(attempts))
+    // 终止分支不能丢掉后端给出的真实原因：level=unavailable 时说明链路
+    // 不可检测，suspicious 时可能是“疑似降级”的硬结论；快速检测的软等级
+    // 套话在未完整执行时隐藏。
+    const conclusion = runConclusionMessage(
+      props.run?.message,
+      verdictTitle.value,
+      props.run?.status === 'completed',
+      props.run?.level
+    )
+    if (conclusion) lines.push(translateProbeMessage(conclusion))
+  } else {
+    const conclusion = runConclusionMessage(
+      props.run?.message,
+      verdictTitle.value,
+      modelCheckUnverified.value,
+      props.run?.level
+    )
+    if (conclusion) lines.push(translateProbeMessage(conclusion))
+    if (secondaryTerminalCheck.value) {
+      lines.push(`「${checkTitle(secondaryTerminalCheck.value)}」未完整完成，但未终止目标检测；其余已执行项已计入。`)
+    }
+  }
+  if (!terminalCheck.value && quizNoVerdict.value) {
+    const penalty = quizPenalizedUnjudgedCount.value > 0
+      ? `其中 ${quizPenalizedUnjudgedCount.value} 题按超时处罚扣分；`
+      : ''
+    lines.push(`题库未获得判定；${penalty}本轮质量判定仅覆盖已执行探针。`)
+  }
+  if (!terminalCheck.value && quizNotExecuted.value) {
+    lines.push(quizSummary.value?.skipReason
+      ? '题库测试未执行（未到达题库环节）。'
+      : '题库测试未执行（该记录未保存跳过原因）。')
+  }
+  if (!terminalCheck.value && quizPartial.value && quizSummary.value) {
+    lines.push(customQuizPartialText(quizSummary.value))
+  }
+  if (props.run?.errorMessage && props.run.errorMessage !== props.run.message) {
+    lines.push(translateProbeMessage(props.run.errorMessage))
+  }
+  return lines
+})
+const verdictFoot = computed(() => {
+  if (runIsRunning.value) return ''
+  if (!runHasResult.value) return '本轮未形成检测结果，等级与分数为占位值。'
+  if (terminalIsQuiz.value) return '题库未完整评分，小计不代表完整题库得分。'
+  if (terminalCheck.value && !modelCheckUnverified.value) {
+    // 超时处罚开启时后端显式 modelCheckUnverified=false：套件虽在超时项
+    // 终止，但质量判定按超时处罚口径形成，不能写“分数覆盖全部检测项”。
+    return '分数按超时处罚口径覆盖已执行项；终止项按超时处罚扣分。'
+  }
+  if (modelCheckUnverified.value) return '分数仅覆盖已执行项，本轮未形成完整质量判定证据。'
+  if (quizNoVerdict.value) {
+    return quizPenalizedUnjudgedCount.value > 0
+      ? `分数覆盖已执行探针；未判定题目中 ${quizPenalizedUnjudgedCount.value} 题按超时处罚扣分。`
+      : '分数覆盖已执行探针，题库未参与评分。'
+  }
+  if (quizNotExecuted.value) return '分数覆盖已执行探针，题库未参与评分。'
+  if (quizPartial.value && quizSummary.value) {
+    const penalized = modelCheckQuizPenalizedUnjudgedCount(quizSummary.value)
+    return penalized > 0
+      ? `分数覆盖已执行探针；未判定题目中 ${penalized} 题按超时处罚扣分，题库小计不代表完整题库得分。`
+      : '分数覆盖已执行探针；未判定题目不扣分，题库小计不代表完整题库得分。'
+  }
+  return '分数覆盖本轮全部检测项。'
+})
+
 // trustReport.reasonCodes 中「证据覆盖缺口」类码（裸族名 / *_partial / *_evidence_insufficient /
 // *_not_applicable / model_response_evidence_unavailable）与真正的异常码混在同一数组，
 // 拆成两行展示：诊断依据只保留异常码，覆盖缺口单独归位，避免语义错位。
@@ -234,6 +505,102 @@ const healthSyncText = (value: NonNullable<ModelCheckRunDetail['qualityDecision'
 function modelText(value: string) {
   return modelCheckModelText(value, props.supportedModels)
 }
+
+function checkMeta(check: ModelCheckRunDetail['checks'][number]): string {
+  const attempts = itemAttempts(check.evidenceSummary)
+  if (attempts.length) {
+    const duration = check.durationMs === undefined ? '' : ` · ${formatDuration(check.durationMs)}`
+    return `${attempts.length} 次尝试${duration}`
+  }
+  if (check.status === 'skipped') return '未计分'
+  return `${check.score} / ${check.maxScore}`
+}
+
+function quizItemKey(item: ModelCheckQuizItem, index: number): string {
+  return `${item.questionId || 'unavailable'}-${index}`
+}
+
+function quizItemTitle(item: ModelCheckQuizItem): string {
+  if (item.title) return item.title
+  return item.questionId || '配置的题目'
+}
+
+// 逐题小计只带 questionId/reason，不含 attempts；用同 questionId 的原始检测项
+// 还原重试时间线，让“请求失败”的题也能看到第几次、失败原因（BUG-0381）。
+function quizItemCheckRaw(item: ModelCheckQuizItem) {
+  return visibleChecks.value.find((check) => {
+    if (check.itemType !== 'custom_quiz') return false
+    const questionId = typeof check.evidenceSummary?.questionId === 'string' ? check.evidenceSummary.questionId : ''
+    return questionId === item.questionId
+  })
+}
+
+function quizItemAttempts(item: ModelCheckQuizItem): ModelCheckItemAttempt[] {
+  const check = quizItemCheckRaw(item)
+  return check ? itemAttempts(check.evidenceSummary) : []
+}
+
+function quizItemRequestFailedFor(item: ModelCheckQuizItem): boolean {
+  return quizItemRequestFailed(item, quizItemCheckRaw(item)?.evidenceSummary)
+}
+
+function quizItemVerdictTextFor(item: ModelCheckQuizItem): string {
+  return quizItemVerdictText(item, quizItemRequestFailedFor(item))
+}
+
+function quizItemVerdictColorFor(item: ModelCheckQuizItem): string {
+  return quizItemVerdictColor(item, quizItemRequestFailedFor(item))
+}
+
+// 旧记录没有聚合级 excludedFromScoring：先查原始检测项证据（BUG-0382 前
+// 的家族终止会在证据里写 excludedFromScoring），再按 unavailable 回退。
+function quizItemExcluded(item: ModelCheckQuizItem): boolean {
+  if (typeof item.excludedFromScoring === 'boolean') return item.excludedFromScoring
+  const evidence = quizItemCheckRaw(item)?.evidenceSummary
+  if (typeof evidence?.excludedFromScoring === 'boolean') return evidence.excludedFromScoring
+  return item.verdict === 'unavailable'
+}
+
+function attemptSummaryText(attempts: ModelCheckItemAttempt[]): string {
+  const outcomes = attempts.map((attempt) => `第 ${attempt.index} 次${attemptOutcomeText(attempt)}`)
+  return `共 ${attempts.length} 次尝试：${outcomes.join('，')}。`
+}
+
+function attemptOutcomeText(attempt: ModelCheckItemAttempt): string {
+  if (attempt.error?.includes('probe timed out')) return '超时'
+  if (attempt.error?.includes('account circuit admission blocked')) return '账户短屏蔽'
+  if (attempt.error?.includes('admission busy')) return '准入被拒'
+  if (attempt.error?.includes('admission blocked')) return '运行态禁止'
+  if (attempt.error?.includes('response exceeded limit')) return '响应超限'
+  if (attempt.error?.includes('stream ended without terminal')) return '响应未完成'
+  if (attempt.error?.includes('response read failed')) return '读取失败'
+  if (attempt.error) return '失败'
+  if (attempt.httpStatus !== undefined) return `HTTP ${attempt.httpStatus}`
+  return '失败'
+}
+
+function attemptTagText(attempt: ModelCheckItemAttempt): string {
+  return attemptOutcomeText(attempt)
+}
+
+function attemptTagColor(attempt: ModelCheckItemAttempt): string {
+  if (attempt.error?.includes('account circuit admission blocked')) return 'orange'
+  if (attempt.error?.includes('admission busy')) return 'orange'
+  if (attempt.error) return 'red'
+  if (attempt.httpStatus !== undefined) {
+    return attempt.httpStatus >= 200 && attempt.httpStatus < 300 ? 'green' : 'red'
+  }
+  return 'default'
+}
+
+// token_integrity 等诊断项的终态证据可能只有 terminalFailure/httpStatus，没有
+// error 与 attempts；默认展开的“需要关注”不能留空面板。
+function terminalFailureFallback(evidence: Record<string, unknown>): string {
+  const status = typeof evidence.httpStatus === 'number' ? evidence.httpStatus : undefined
+  return status === undefined
+    ? '终态请求失败（证据未记录原因）'
+    : `终态请求失败（证据未记录原因，HTTP ${status}）`
+}
 </script>
 
 <style scoped>
@@ -243,19 +610,19 @@ function modelText(value: string) {
 
 .run-detail {
   display: grid;
-  gap: 14px;
+  gap: 16px;
 }
 
 .run-detail-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 14px;
 }
 
 .run-detail-title {
   color: var(--juhe-fg);
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
 }
 
@@ -265,56 +632,259 @@ function modelText(value: string) {
   font-size: 13px;
 }
 
-.run-descriptions {
-  background: var(--juhe-surface);
-}
-
-.check-list {
-  display: grid;
-  gap: 10px;
-}
-
-.check-item {
-  padding: 12px;
+.verdict {
+  display: flex;
+  gap: 12px;
+  padding: 14px 16px;
   border: 1px solid var(--juhe-border);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--juhe-surface-soft);
 }
 
-.check-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  color: var(--juhe-fg);
-  font-weight: 700;
+.verdict-success {
+  border-color: #b7eb8f;
+  background: linear-gradient(180deg, #fbfff7 0%, #f6ffed 100%);
 }
 
-.check-message {
-  margin-top: 6px;
+.verdict-warning {
+  border-color: #ffe58f;
+  background: linear-gradient(180deg, #fffdf5 0%, #fffbe6 100%);
+}
+
+.verdict-danger {
+  border-color: #ffa39e;
+  background: linear-gradient(180deg, #fffafa 0%, #fff1f0 100%);
+}
+
+.verdict-icon {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  margin-top: 2px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 26px;
+  text-align: center;
+  background: #389e0d;
+  border-radius: 50%;
+}
+
+.verdict-warning .verdict-icon {
+  background: #ad6800;
+}
+
+.verdict-danger .verdict-icon {
+  background: #cf1322;
+}
+
+.verdict-body {
+  min-width: 0;
+}
+
+.verdict-score {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.verdict-score-value {
+  color: var(--juhe-fg);
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.verdict-score-max {
+  color: var(--juhe-muted);
+  font-size: 12px;
+}
+
+.verdict-score-note {
+  margin-left: 6px;
+  color: var(--juhe-muted);
+  font-size: 12px;
+}
+
+.verdict-title {
+  margin-bottom: 3px;
+  color: var(--juhe-fg);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.verdict-line {
   color: var(--juhe-fg-soft);
   font-size: 13px;
   line-height: 1.6;
 }
 
-.json-block {
-  max-height: 320px;
-  margin: 10px 0 0;
-  padding: 12px;
-  overflow: auto;
-  color: #dbeafe;
-  font-family: Consolas, 'Courier New', monospace;
+.verdict-line + .verdict-line {
+  margin-top: 3px;
+}
+
+.verdict-foot {
+  margin-top: 7px;
+  padding-top: 7px;
+  color: var(--juhe-muted);
   font-size: 12px;
-  line-height: 18px;
+  line-height: 1.6;
+  border-top: 1px dashed rgba(0, 0, 0, 0.08);
+}
+
+.detail-section {
+  display: grid;
+  gap: 8px;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.section-title {
+  color: var(--juhe-fg);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.section-count {
+  color: var(--juhe-muted);
+  font-size: 12px;
+}
+
+.check-collapse,
+.rest-collapse,
+.more-collapse,
+.quiz-items-collapse {
+  background: transparent;
+}
+
+.check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.check-name {
+  overflow: hidden;
+  color: var(--juhe-fg);
+  font-size: 13.5px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.check-meta {
+  margin-left: auto;
+  color: var(--juhe-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.check-body {
+  display: grid;
+  gap: 8px;
+}
+
+.check-message {
+  color: var(--juhe-fg-soft);
+  font-size: 13px;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
-  background: #0f172a;
+}
+
+.attempt-list {
+  overflow: hidden;
+  border: 1px solid var(--juhe-border);
   border-radius: 8px;
 }
 
-.quiz-items-collapse {
-  margin: -4px 0 0;
-  background: transparent;
+.attempt-row {
+  display: grid;
+  grid-template-columns: 66px 72px 74px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+
+.attempt-row + .attempt-row {
+  border-top: 1px solid var(--juhe-border);
+}
+
+.attempt-index {
+  color: var(--juhe-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.attempt-duration {
+  color: var(--juhe-fg-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.attempt-error {
+  overflow: hidden;
+  color: var(--juhe-fg-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.evidence-collapse :deep(.ant-collapse-header) {
+  padding: 4px 0 !important;
+  color: var(--juhe-muted) !important;
+  font-size: 12px;
+}
+
+.rest-list {
+  display: grid;
+  gap: 6px;
+}
+
+.rest-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+}
+
+.rest-name {
+  overflow: hidden;
+  color: var(--juhe-fg-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rest-score {
+  margin-left: auto;
+  color: var(--juhe-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.quiz-skip {
+  padding: 12px 14px;
+  border: 1px solid var(--juhe-border);
+  border-radius: 8px;
+  background: var(--juhe-surface-soft);
+}
+
+.quiz-skip-title {
+  color: var(--juhe-fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.quiz-skip-reason {
+  margin-top: 4px;
+  color: var(--juhe-fg-soft);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .quiz-item-verdict {
@@ -330,11 +900,53 @@ function modelText(value: string) {
   word-break: break-word;
 }
 
+.more-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.raw-collapse :deep(.ant-collapse-header) {
+  padding: 4px 0 !important;
+  color: var(--juhe-muted) !important;
+  font-size: 12px;
+}
+
+.json-block {
+  max-height: 320px;
+  margin: 6px 0 0;
+  padding: 12px;
+  overflow: auto;
+  color: #dbeafe;
+  font-family: Consolas, 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #0f172a;
+  border-radius: 8px;
+}
+
 @media (max-width: 900px) {
-  .run-detail-head,
-  .check-item-head {
+  .run-detail-head {
+    flex-direction: column;
+  }
+
+  .check-head {
     align-items: flex-start;
     flex-direction: column;
+    gap: 4px;
+  }
+
+  .check-meta {
+    margin-left: 0;
+  }
+
+  .attempt-row {
+    grid-template-columns: 60px 68px minmax(0, 1fr);
+  }
+
+  .attempt-duration {
+    display: none;
   }
 }
 </style>

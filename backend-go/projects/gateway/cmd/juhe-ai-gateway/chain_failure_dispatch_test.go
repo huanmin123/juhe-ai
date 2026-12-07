@@ -37,6 +37,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayresponse"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayruntimecache"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // ---------------------------------------------------------------------------
@@ -720,6 +721,42 @@ func TestChainFailureDispatcherClientSourceAvoidanceRecordsTransportFailure(t *t
 	}
 	if deduped.FailureCount != 2 {
 		t.Fatalf("duplicate observation must not count: failure count = %d", deduped.FailureCount)
+	}
+}
+
+// TestChainFailureDispatcherProxyFailureUsageAttribution：T322 代理链路失败
+// 必须显式归因 proxy_link，不得回落 account_upstream 进入账户质量负样本；
+// 普通上游传输失败仍保持 account_upstream。
+func TestChainFailureDispatcherProxyFailureUsageAttribution(t *testing.T) {
+	cases := []struct {
+		name         string
+		proxyFailure gatewaydispatch.ProxyFailureKind
+		want         gatewayusage.UsageFailureAttribution
+	}{
+		{name: "proxy_link", proxyFailure: gatewaydispatch.ProxyFailureConnect, want: gatewayusage.FailureAttributionProxyLink},
+		{name: "account_upstream_control", proxyFailure: gatewaydispatch.ProxyFailureNone, want: gatewayusage.FailureAttributionAccountUpstream},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			service, dispatch, recorder := newUsageCapturingService()
+			sink := &failureDispatchAuditSink{}
+			dispatcher, _, _ := newAvoidanceDispatcherForTest()
+			dispatcher.usage = service
+			input := avoidanceRecordRequestInput(t, sink, "gateway")
+			input.UpstreamURL = "https://upstream.example/chat"
+			input.AttemptStartedAt = 1728000000000
+			input.ProxyFailure = testCase.proxyFailure
+			if _, err := dispatcher.HandleUpstreamRequestError(context.Background(), input); err != nil {
+				t.Fatalf("handle upstream request error: %v", err)
+			}
+			waitForUsageDispatch(t, dispatch)
+			if len(recorder.records) != 1 {
+				t.Fatalf("usage records = %d, want 1", len(recorder.records))
+			}
+			if got := recorder.records[0].FailureAttribution; got != testCase.want {
+				t.Fatalf("failureAttribution = %q, want %q", got, testCase.want)
+			}
+		})
 	}
 }
 
@@ -2366,5 +2403,39 @@ func TestChainFailureDispatcherKeyScopedMutationDisabledSkipsBothWrites(t *testi
 	// 归档 :382 的 audit 归因块也在 mutation 门内：禁用时 metadata 同样省略。
 	if policyMetadata := sink.metadataByLabel("account_error_policy_matched"); policyMetadata != nil {
 		t.Fatalf("mutation disabled must skip audit attribution: %+v", policyMetadata.metadata)
+	}
+}
+
+// TestTransportFailureAttemptOfProxyAttribution 锁定 T331：真实代理拨号失败
+// 必须把已确认的 ProxyFailure kind 带到末次 attempt，供耗尽分类改判
+// proxy_failed；普通传输失败必须清掉上一 attempt 可能残留的代理字段，避免
+// 旧尝试的归因污染本次耗尽。
+func TestTransportFailureAttemptOfProxyAttribution(t *testing.T) {
+	previous := &gatewaydispatch.UpstreamAttempt{
+		AccountID:         "acc_previous",
+		UpstreamURL:       "https://previous.example/chat",
+		ProxyFailure:      gatewaydispatch.ProxyFailureTunnel,
+		ProxyFailureScope: gatewaydispatch.ProxyFailureScopeTarget,
+	}
+	normal := transportFailureAttemptOf(gatewaydispatch.UpstreamRequestErrorInput{
+		Account:     gatewaydispatch.AccountCandidate{ID: "acc_normal"},
+		UpstreamURL: "https://upstream.example/chat",
+		LastAttempt: previous,
+	}, "普通传输失败", gatewaydispatch.TransportFailureKindConnection)
+	if normal.ProxyFailure.Attributed() {
+		t.Fatalf("普通传输失败不得继承旧代理归因: %+v", normal)
+	}
+	if normal.ProxyFailureScope != gatewaydispatch.ProxyFailureScopeProxy {
+		t.Fatalf("普通传输失败 scope=%v, want proxy 零值", normal.ProxyFailureScope)
+	}
+
+	proxy := transportFailureAttemptOf(gatewaydispatch.UpstreamRequestErrorInput{
+		Account:      gatewaydispatch.AccountCandidate{ID: "acc_proxy"},
+		UpstreamURL:  "https://upstream.example/chat",
+		LastAttempt:  previous,
+		ProxyFailure: gatewaydispatch.ProxyFailureConnect,
+	}, "代理连接失败", gatewaydispatch.TransportFailureKindConnection)
+	if proxy.ProxyFailure != gatewaydispatch.ProxyFailureConnect {
+		t.Fatalf("proxyFailure=%v, want connect", proxy.ProxyFailure)
 	}
 }

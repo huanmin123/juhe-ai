@@ -159,6 +159,7 @@ import type {
   ModelCheckModel,
   ModelCheckOptions,
   ModelCheckProgressEvent,
+  ModelCheckQuizSkipReason,
   ModelCheckRunDetail,
   ModelCheckRunPayload,
   ModelCheckRunListItem,
@@ -178,9 +179,18 @@ import {
   checkStatusText,
   formatModelCheckDuration as formatDuration,
   levelText,
+  modelCheckQuizState,
+  modelCheckQuizPenalizedUnjudgedCount,
+  modelCheckQuizSummary,
+  modelCheckQuizUnjudgedCount,
   progressItemTitle,
+  runConclusionMessage,
+  runModelCheckUnverified,
+  runStoppingTerminalType,
   statusText,
-  terminalLevelForCheckStatus
+  terminalLevelForCheckStatus,
+  translateProbeMessage,
+  visibleModelCheckChecks
 } from './modelCheckFormatters'
 import { modelCheckFallbackOptions, modelCheckPageSize } from './modelCheckPageConfig'
 import {
@@ -288,6 +298,9 @@ const terminalVisible = computed(() => modelCheckRunSession.terminalVisible)
 const terminalLines = computed(() => modelCheckRunSession.terminalLines)
 const options = ref<ModelCheckOptions>(modelCheckFallbackOptions)
 const currentRun = ref<ModelCheckRunDetail>()
+// run_completed 事件与 submitRun 返回的详情是同一终点的两条通知；只保留
+// 事件那条作为终端结论行，避免完成时终端出现两行近似的“检测结束”。
+let progressRunCompletedSeen = false
 const form = reactive<ModelCheckRunPayload>({
   targetType: 'account',
   targetId: '',
@@ -912,6 +925,7 @@ async function submitRun() {
   }
   detailOpen.value = false
   currentRun.value = undefined
+  progressRunCompletedSeen = false
   try {
     const payload: ModelCheckRunPayload = {
       targetType: form.targetType,
@@ -930,13 +944,21 @@ async function submitRun() {
       }, modelCheckScopeParams.value)
     })
     if (currentRun.value.status === 'completed') {
-      appendTerminalLine('success', `检测报告已生成：${levelText(currentRun.value.level)}，${currentRun.value.score}/${currentRun.value.maxScore}，${currentRun.value.message || '-'}`)
-      message.success('模型检测完成')
+      // 正常情况下 run_completed 事件已写出结论行；只有事件缺失（例如旧
+      // 进度流或事件帧写失败后仍拿到 complete）才用详情补一条，避免重复。
+      if (!progressRunCompletedSeen) appendModelCheckRunResult(currentRun.value)
+      if (modelCheckRunIncomplete(currentRun.value)) {
+        message.warning('模型检测结束，结果未完整')
+      } else {
+        message.success('模型检测完成')
+      }
     } else if (currentRun.value.status === 'canceled') {
-      appendTerminalLine('warning', '检测已停止')
+      if (!progressRunCompletedSeen) appendTerminalLine('warning', '检测已停止')
       message.info('模型检测已停止')
     } else {
-      appendTerminalLine('error', `检测结束：${statusText(currentRun.value.status)}，${currentRun.value.errorMessage || currentRun.value.message || '-'}`)
+      if (!progressRunCompletedSeen) {
+        appendTerminalLine('error', `检测结束：${statusText(currentRun.value.status)}，${currentRun.value.errorMessage || currentRun.value.message || '-'}`)
+      }
       message.error('模型检测未完成')
     }
     await reloadRuns()
@@ -1174,6 +1196,88 @@ function appendTerminalLine(level: ModelCheckTerminalLine['level'], text: string
   appendModelCheckTerminalLine(level, text)
 }
 
+interface ModelCheckFinalSummary {
+  status: ModelCheckStatus
+  level: ModelCheckLevel
+  score: number
+  maxScore: number
+  message?: string
+  modelCheckUnverified?: boolean
+  customQuizEnabled?: boolean
+  customQuizExecuted?: boolean
+  customQuizUnjudgedCount?: number
+  customQuizPenalizedUnjudgedCount?: number
+  customQuizSkipReason?: ModelCheckQuizSkipReason
+}
+
+// 终态行同时服务 run_completed 事件与详情兜底：两类数据源字段形状不同，
+// 但结论口径必须一致（未完整/题库部分执行都要降为 warning，不能绿报完成）。
+function modelCheckFinalLine(summary: ModelCheckFinalSummary): { level: ModelCheckTerminalLine['level']; text: string } {
+  const hasResult = summary.status === 'completed'
+  const unjudged = summary.customQuizUnjudgedCount ?? 0
+  const penalized = summary.customQuizPenalizedUnjudgedCount ?? 0
+  const quizIncomplete = summary.customQuizEnabled === true && (summary.customQuizExecuted !== true || unjudged > 0)
+  const incomplete = hasResult && (summary.modelCheckUnverified === true || quizIncomplete)
+  // failed/canceled 的 level/score 是失败收尾占位值；结束行不得把它们当成
+  // 检测结果输出，详情与终端保持同一口径。
+  const parts = [hasResult
+    ? `检测结束：${statusText(summary.status)}，${levelText(summary.level)}，${summary.score}/${summary.maxScore}`
+    : `检测结束：${statusText(summary.status)}，本轮未形成检测结果（等级与分数为占位值）`]
+  if (summary.modelCheckUnverified === true) {
+    parts.push('检测未完整执行，分数仅覆盖已执行项')
+  }
+  if (summary.customQuizEnabled === true) {
+    if (summary.customQuizExecuted === true && unjudged > 0) {
+      parts.push(penalized > 0
+        ? `题库测试部分执行（${unjudged} 题未获得判定，其中 ${penalized} 题按超时处罚扣分）`
+        : `题库测试部分执行（${unjudged} 题未获得判定，未判定题目不扣分）`)
+    } else if (summary.customQuizExecuted === true) {
+      parts.push('题库测试已执行')
+    } else if (unjudged > 0) {
+      parts.push(penalized > 0
+        ? `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败；其中 ${penalized} 题按超时处罚扣分）`
+        : `题库测试未获得判定（${unjudged} 题未判定：题目失效或请求失败）`)
+    } else if (summary.customQuizSkipReason === 'prior_terminal_failure') {
+      parts.push('题库测试未执行（前序终止）')
+    } else if (summary.customQuizSkipReason === 'not_reached') {
+      parts.push('题库测试未执行（未到达）')
+    } else {
+      // 旧后端不区分“已到达但未判定”和“未到达”，不得二选一写成确定事实。
+      parts.push('题库测试未获得判定（已到达但题目失效/请求失败，或未到达）')
+    }
+  }
+  const message = runConclusionMessage(summary.message, '', incomplete, summary.level)
+  if (message) parts.push(translateProbeMessage(message))
+  const level = summary.status === 'completed'
+    ? (incomplete ? 'warning' : 'success')
+    : summary.status === 'canceled' ? 'warning' : 'error'
+  return { level, text: parts.join('；') }
+}
+
+function modelCheckRunIncomplete(detail: ModelCheckRunDetail): boolean {
+  if (runModelCheckUnverified(detail.resultSummary, visibleModelCheckChecks(detail.checks ?? []))) return true
+  const quizState = modelCheckQuizState(modelCheckQuizSummary(detail.resultSummary))
+  return quizState !== undefined && quizState !== 'executed'
+}
+
+function appendModelCheckRunResult(detail: ModelCheckRunDetail): void {
+  const quiz = modelCheckQuizSummary(detail.resultSummary)
+  const line = modelCheckFinalLine({
+    status: detail.status,
+    level: detail.level,
+    score: detail.score,
+    maxScore: detail.maxScore,
+    message: detail.message || detail.errorMessage,
+    modelCheckUnverified: runModelCheckUnverified(detail.resultSummary, visibleModelCheckChecks(detail.checks ?? [])),
+    customQuizEnabled: quiz?.enabled,
+    customQuizExecuted: quiz?.executed,
+    customQuizUnjudgedCount: quiz ? modelCheckQuizUnjudgedCount(quiz) : undefined,
+    customQuizPenalizedUnjudgedCount: quiz ? modelCheckQuizPenalizedUnjudgedCount(quiz) : undefined,
+    customQuizSkipReason: quiz?.skipReason
+  })
+  appendTerminalLine(line.level, line.text)
+}
+
 function handleModelCheckProgress(event: ModelCheckProgressEvent) {
   if (event.type === 'run_started') {
     rememberAccountLabelIfUnknown(event.targetId, event.targetName)
@@ -1201,7 +1305,27 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
     return
   }
   if (event.type === 'item_completed') {
-    appendTerminalLine(terminalLevelForCheckStatus(event.status), `${progressItemTitle(event.itemKey, event.itemType)} 评分：${checkStatusText(event.status)}，${event.score}/${event.maxScore}，${event.message}`)
+    const attempts = event.attemptCount ? `，${event.attemptCount} 次尝试` : ''
+    // terminalFailure 是家族级标志；只有真正终止目标套件的项才写“检测在此
+    // 终止”。旧后端缺 terminalStopsRun 时按 itemType 回退，避免 token /
+    // 可信对照家族失败被误报为整轮终止。
+    const terminalStops = event.terminalFailure === true &&
+      (event.terminalStopsRun ?? runStoppingTerminalType(event.itemType))
+    const terminal = terminalStops
+      ? '，检测在此终止'
+      : event.terminalFailure === true ? '，该项未完成（检测继续）' : ''
+    const family = event.familyTerminal === true && !event.terminalFailure ? '，题库家族未完整评分（本题未计分）' : ''
+    const message = translateProbeMessage(event.message)
+    const title = event.questionTitle
+      ? `${progressItemTitle(event.itemKey, event.itemType)}（${event.questionTitle}）`
+      : progressItemTitle(event.itemKey, event.itemType)
+    const level = terminalStops
+      ? 'error'
+      : event.terminalFailure === true || event.familyTerminal === true ? 'warning' : terminalLevelForCheckStatus(event.status)
+    appendTerminalLine(
+      level,
+      `${title}：${checkStatusText(event.status)}，${event.score}/${event.maxScore}${attempts}${terminal}${family}。${message}`
+    )
     return
   }
   if (event.type === 'quality_decision') {
@@ -1221,7 +1345,9 @@ function handleModelCheckProgress(event: ModelCheckProgressEvent) {
     return
   }
   if (event.type === 'run_completed') {
-    appendTerminalLine(event.status === 'completed' ? 'success' : 'error', `检测结束：${statusText(event.status)}，${levelText(event.level)}，${event.score}/${event.maxScore}，${event.message}`)
+    progressRunCompletedSeen = true
+    const line = modelCheckFinalLine(event)
+    appendTerminalLine(line.level, line.text)
   }
 }
 

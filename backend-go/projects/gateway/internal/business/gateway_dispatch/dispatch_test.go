@@ -3,6 +3,7 @@ package gatewaydispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -15,10 +16,14 @@ import (
 
 type fakeGate struct {
 	admitted          bool
+	decision          keymodelruntime.ForegroundDecision
 	released, unknown int
 }
 
 func (f *fakeGate) AdmitForeground(context.Context, keymodelruntime.Capability, string) (keymodelruntime.ForegroundDecision, keymodelruntime.ForegroundPermit, uint64, error) {
+	if f.decision != "" {
+		return f.decision, keymodelruntime.ForegroundPermit{}, 0, nil
+	}
 	if !f.admitted {
 		return keymodelruntime.ForegroundBlocked, keymodelruntime.ForegroundPermit{}, 0, nil
 	}
@@ -80,6 +85,11 @@ func TestDispatchAdmitsAndReleasesBody(t *testing.T) {
 	result, err := d.Dispatch(context.Background(), Request{HTTP: req, Capability: dispatchCapability(), AttemptID: "attempt"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Ownership transfers to the caller on success: Dispatch must not release
+	// the permit before the caller consumes the body and settles the attempt.
+	if gate.released != 0 {
+		t.Fatalf("success path released permit before caller settlement: released=%d", gate.released)
 	}
 	if _, err := ReadBody(result.Response, 1024); err != nil {
 		t.Fatal(err)
@@ -189,6 +199,173 @@ func TestDispatchDiagnosticTransportFailureSettlesUnknown(t *testing.T) {
 	}
 	if gate.unknown != 0 {
 		t.Fatalf("diagnostic request must not record key-model failure intent, unknown=%d", gate.unknown)
+	}
+	// 中性结算必须释放 permit：否则两次超时即填满 ForegroundLimit=2，
+	// 后续重试会被自己的许可挤成 busy（BUG-0380）。
+	if gate.released != 1 {
+		t.Fatalf("diagnostic transport error must release the foreground permit, released=%d", gate.released)
+	}
+}
+
+func TestDispatchDiagnosticNilBodyReleasesWithoutFailureIntent(t *testing.T) {
+	gate := &fakeGate{admitted: true}
+	circuit := &fakeCircuitGate{}
+	d := Dispatcher{Client: fakeClient{response: &http.Response{StatusCode: http.StatusOK}}, KeyModel: gate, Circuit: circuit}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.test", nil)
+	result, err := d.Dispatch(context.Background(), Request{
+		HTTP: req, Capability: dispatchCapability(), AttemptID: "attempt",
+		AccountCircuit: &AccountCircuitInput{AccountID: "a", RequestLane: "text", Model: "m", DispatchRevision: 1, ConfirmationLeaseDuration: time.Minute, ConfirmationEligible: true, FailureEvidenceKey: "evidence", Diagnostic: true},
+	})
+	if err == nil || !strings.Contains(err.Error(), "response/body is missing") {
+		t.Fatalf("nil body error=%v", err)
+	}
+	if circuit.attempt.unknown != 1 || circuit.attempt.transport != 0 {
+		t.Fatalf("diagnostic nil body must settle circuit unknown: %+v", circuit.attempt)
+	}
+	if gate.unknown != 0 || gate.released != 1 {
+		t.Fatalf("diagnostic nil body must release without failure intent: %+v", gate)
+	}
+	// The returned attempt is settled; callers cannot double-consume the permit.
+	if result.Attempt == nil || result.Attempt.Unknown(context.Background(), time.Now(), "attempt") != ErrAttemptSettled {
+		t.Fatalf("error result must carry a settled attempt: %+v", result.Attempt)
+	}
+}
+
+func TestDispatchBusyAndBlockedAreDistinct(t *testing.T) {
+	req, _ := http.NewRequest(http.MethodGet, "https://example.test", nil)
+	for _, test := range []struct {
+		name     string
+		decision keymodelruntime.ForegroundDecision
+		want     error
+	}{
+		{name: "busy", decision: keymodelruntime.ForegroundBusy, want: ErrAttemptBusy},
+		{name: "blocked", decision: keymodelruntime.ForegroundBlocked, want: ErrAttemptBlocked},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			gate := &fakeGate{decision: test.decision}
+			d := Dispatcher{Client: fakeClient{}, KeyModel: gate}
+			if _, err := d.Dispatch(context.Background(), Request{HTTP: req, Capability: dispatchCapability(), AttemptID: "attempt"}); !errors.Is(err, test.want) {
+				t.Fatalf("decision %s err=%v, want %v", test.decision, err, test.want)
+			}
+			if gate.released != 0 || gate.unknown != 0 {
+				t.Fatalf("rejected admission must not mutate key-model state: %+v", gate)
+			}
+		})
+	}
+}
+
+// capacityGate models the Redis admit/release/idempotent-failure semantics:
+// a foreground permit occupies one slot until ReleaseForeground or a
+// RecordFailureIntent succeeds. It makes the leak observable without Redis.
+type capacityGate struct {
+	active   int
+	limit    int
+	released int
+	unknown  int
+}
+
+func (g *capacityGate) AdmitForeground(context.Context, keymodelruntime.Capability, string) (keymodelruntime.ForegroundDecision, keymodelruntime.ForegroundPermit, uint64, error) {
+	if g.active >= g.limit {
+		return keymodelruntime.ForegroundBusy, keymodelruntime.ForegroundPermit{}, 0, nil
+	}
+	g.active++
+	return keymodelruntime.ForegroundAdmitted, keymodelruntime.ForegroundPermit{CapabilityHash: "hash"}, 0, nil
+}
+func (g *capacityGate) ReleaseForeground(context.Context, keymodelruntime.ForegroundPermit) (bool, error) {
+	if g.active > 0 {
+		g.active--
+	}
+	g.released++
+	return true, nil
+}
+func (g *capacityGate) RenewForeground(context.Context, keymodelruntime.ForegroundPermit) (keymodelruntime.ForegroundPermit, bool, error) {
+	return keymodelruntime.ForegroundPermit{CapabilityHash: "hash"}, true, nil
+}
+func (g *capacityGate) RecordFailureIntent(context.Context, keymodelruntime.FailureIntent) (keymodelruntime.MutationStatus, keymodelruntime.State, error) {
+	if g.active > 0 {
+		g.active--
+	}
+	g.unknown++
+	return keymodelruntime.StatusApplied, keymodelruntime.State{}, nil
+}
+
+// Two timed-out diagnostic attempts must not exhaust ForegroundLimit=2 and
+// block the third (successful) retry. Before the BUG-0380 fix the first two
+// errors left active=2 and this dispatch returned ErrAttemptBusy.
+func TestDispatchDiagnosticTimeoutsDoNotExhaustForegroundCapacity(t *testing.T) {
+	gate := &capacityGate{limit: 2}
+	d := Dispatcher{Client: fakeClient{err: errors.New("timeout")}, KeyModel: gate}
+	diagnostic := &AccountCircuitInput{AccountID: "a", RequestLane: "text", Model: "m", DispatchRevision: 1, ConfirmationLeaseDuration: time.Minute, ConfirmationEligible: true, FailureEvidenceKey: "evidence", Diagnostic: true}
+	for i := 0; i < 2; i++ {
+		req, _ := http.NewRequest(http.MethodGet, "https://example.test", nil)
+		if _, err := d.Dispatch(context.Background(), Request{HTTP: req, Capability: dispatchCapability(), AttemptID: fmt.Sprintf("attempt-%d", i), AccountCircuit: diagnostic}); err == nil {
+			t.Fatalf("attempt %d must fail on transport", i)
+		}
+	}
+	if gate.active != 0 {
+		t.Fatalf("timed-out diagnostic attempts leaked permits: active=%d", gate.active)
+	}
+	d.Client = fakeClient{response: &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.test", nil)
+	result, err := d.Dispatch(context.Background(), Request{HTTP: req, Capability: dispatchCapability(), AttemptID: "attempt-success", AccountCircuit: diagnostic})
+	if err != nil {
+		t.Fatalf("third attempt must be admitted after two failures: %v", err)
+	}
+	if gate.active != 1 {
+		t.Fatalf("successful attempt must hold exactly one permit: active=%d", gate.active)
+	}
+	if err := result.CloseResponse(); err != nil {
+		t.Fatal(err)
+	}
+	if gate.active != 0 || gate.released != 3 {
+		t.Fatalf("settlement mismatch: active=%d released=%d", gate.active, gate.released)
+	}
+}
+
+type intentFailGate struct {
+	fakeGate
+}
+
+func (g *intentFailGate) RecordFailureIntent(context.Context, keymodelruntime.FailureIntent) (keymodelruntime.MutationStatus, keymodelruntime.State, error) {
+	g.unknown++
+	return "", keymodelruntime.State{}, errors.New("intent boom")
+}
+
+func TestAttemptUnknownFallsBackToReleaseWhenIntentFails(t *testing.T) {
+	gate := &intentFailGate{fakeGate: fakeGate{admitted: true}}
+	d := Dispatcher{Client: fakeClient{err: errors.New("timeout")}, KeyModel: gate}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.test", nil)
+	result, err := d.Dispatch(context.Background(), Request{HTTP: req, Capability: dispatchCapability(), AttemptID: "attempt"})
+	if err == nil || !strings.Contains(err.Error(), "gateway upstream transport: timeout") {
+		t.Fatalf("original transport error must survive: %v", err)
+	}
+	if !strings.Contains(err.Error(), "intent boom") {
+		t.Fatalf("failure intent error must stay visible: %v", err)
+	}
+	if gate.released != 1 || gate.unknown != 1 {
+		t.Fatalf("failed intent must fall back to release: %+v", gate)
+	}
+	if result.Attempt == nil || result.Attempt.Unknown(context.Background(), time.Now(), "attempt") != ErrAttemptSettled {
+		t.Fatalf("attempt must be settled after fallback release: %+v", result.Attempt)
+	}
+}
+
+func TestDispatchReleaseFailureDoesNotMaskTransportError(t *testing.T) {
+	gate := &wkErrReleaseGate{}
+	d := Dispatcher{Client: fakeClient{err: errors.New("timeout")}, KeyModel: gate}
+	req, _ := http.NewRequest(http.MethodGet, "https://example.test", nil)
+	_, err := d.Dispatch(context.Background(), Request{
+		HTTP: req, Capability: dispatchCapability(), AttemptID: "attempt",
+		AccountCircuit: &AccountCircuitInput{AccountID: "a", RequestLane: "text", Model: "m", DispatchRevision: 1, ConfirmationLeaseDuration: time.Minute, ConfirmationEligible: true, FailureEvidenceKey: "evidence", Diagnostic: true},
+	})
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	if !strings.Contains(err.Error(), "gateway upstream transport: timeout") {
+		t.Fatalf("primary transport error was masked: %v", err)
+	}
+	if !strings.Contains(err.Error(), "release boom") {
+		t.Fatalf("release error must be preserved in the joined error: %v", err)
 	}
 }
 

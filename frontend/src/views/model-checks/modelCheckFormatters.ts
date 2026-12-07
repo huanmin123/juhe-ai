@@ -182,6 +182,20 @@ export function quizVerdictColor(value: ModelCheckQuizItemVerdict): string {
   return 'default'
 }
 
+// 题库逐题判定只在“没有判定且原始证据是请求失败”时显示请求失败；
+// 家族 terminal 会给已判定题追加 requestFailure，不能用它覆盖 passed/failed。
+export function quizItemRequestFailed(item: ModelCheckQuizItem, evidence?: Record<string, unknown>): boolean {
+  return item.verdict === 'unavailable' && evidence?.requestFailure === true
+}
+
+export function quizItemVerdictText(item: ModelCheckQuizItem, requestFailed: boolean): string {
+  return requestFailed ? '请求失败' : quizVerdictText(item.verdict)
+}
+
+export function quizItemVerdictColor(item: ModelCheckQuizItem, requestFailed: boolean): string {
+  return requestFailed ? 'warning' : quizVerdictColor(item.verdict)
+}
+
 // 题库可用性测试 verdict 的展示文案：颜色只作辅助语义，四态文案始终保留。
 export function questionTestVerdictText(value: ModelCheckQuestionBankTestVerdict): string {
   if (value === 'pass') return '通过'
@@ -216,13 +230,19 @@ export function modelCheckQuizSummary(resultSummary: Record<string, unknown> | u
           questionId: typeof item.questionId === 'string' ? item.questionId : '',
           title: typeof item.title === 'string' ? item.title : '',
           verdict,
-          reason: typeof item.reason === 'string' ? item.reason : ''
+          reason: typeof item.reason === 'string' ? item.reason : '',
+          excludedFromScoring: item.excludedFromScoring === true ? true : undefined
         }]
-      }).filter((item) => item.questionId)
+      })
     : []
   return {
     enabled: value.enabled === true,
     executed: modelCheckQuizExecuted(value, items),
+    unjudgedCount: numberValue(value.unjudgedCount) ?? items.filter((item) => item.verdict === 'unavailable').length,
+    timeoutPenalizedUnjudgedCount: numberValue(value.timeoutPenalizedUnjudgedCount),
+    skipReason: value.skipReason === 'prior_terminal_failure' || value.skipReason === 'not_reached'
+      ? value.skipReason
+      : undefined,
     score: numberValue(value.score) ?? 0,
     maxScore: numberValue(value.maxScore) ?? 31,
     deduction: numberValue(value.deduction) ?? 0,
@@ -275,7 +295,8 @@ export function checkTitleByType(itemType: string, itemKey: string): string {
     identity_selfreport: '身份自报一致性',
     identity_extraction: '指令完整性复读',
     identity_anchor: '推理锚点题',
-    sampling_statistics: '采样统计分析'
+    sampling_statistics: '采样统计分析',
+    execution: '检测执行'
   }
   return labels[itemType] ?? itemKey
 }
@@ -379,13 +400,60 @@ export function terminalLevelForCheckStatus(status: ModelCheckCheckResult['statu
 export function translateProbeMessage(message: string): string {
   if (message === 'J3b probe timed out') return '探针请求超时（上游未在预算内完成响应）'
   if (message === 'J3b probe canceled') return '探针已取消'
+  if (message === 'J3b model check canceled without quality evidence') return '检测在形成质量结果前被取消'
   const requestFailedPrefix = 'J3b upstream request failed: '
-  if (message.startsWith(requestFailedPrefix)) return `上游请求失败：${message.slice(requestFailedPrefix.length)}`
+  if (message.startsWith(requestFailedPrefix)) {
+    return `上游请求失败：${translateDispatchAdmission(message.slice(requestFailedPrefix.length))}`
+  }
   if (message === 'J3b upstream response read failed') return '上游响应读取失败'
   if (message === 'J3b upstream response exceeded limit') return '上游响应超过大小上限'
   if (message === 'J3b OAuth Codex response stream incomplete') return 'OAuth Codex 响应流未完成'
   const httpMatch = /^J3b upstream returned HTTP (\d+)$/.exec(message)
   if (httpMatch) return `上游返回 HTTP ${httpMatch[1]}`
+  return translateReasonCode(message)
+}
+
+const reasonCodeText: Record<string, string> = {
+  protocol_scope_not_applicable: '当前协议不适用该检测项',
+  provider_scope_not_applicable: '当前供应商不适用该检测项',
+  model_catalog_scope_not_applicable: '模型不在当前目录，该项不适用',
+  tokenizer_snapshot_not_attached: '缺少 Tokenizer 快照，Token 用量诊断未执行',
+  model_limit_snapshot_not_attached: '缺少模型限额快照，长上下文检测未执行',
+  model_limit_snapshot_invalid: '模型限额快照无效，长上下文检测未执行',
+  trusted_comparison_not_attached: '未配置可信对比账户',
+  comparison_model_unavailable: '可信对比模型不可用',
+  quiz_questions_unavailable: '配置的题目在运行时全部失效'
+}
+
+function translateReasonCode(message: string): string {
+  return reasonCodeText[message] ?? translateDispatchAdmission(message)
+}
+
+// 题库 items[].reason 是完整中文句子，里面可能嵌入内部准入标识；这里做子串
+// 替换而不是整句替换，保留“请求未完成：”“（尝试 N/M 次）”等上下文。
+export function translateQuizReason(reason: string): string {
+  const text = reason.trim()
+  if (!text) return '-'
+  if (reasonCodeText[text]) return reasonCodeText[text]
+  return text
+    .replace(/gateway dispatch key-model admission busy/g, 'Key 模型并发槽已满（同账户同模型）')
+    .replace(/gateway dispatch key-model admission blocked/g, 'Key 模型运行态禁止前台请求（屏蔽或冷却中）')
+    .replace(/gateway dispatch account circuit admission blocked/g, '账户电路短屏蔽中（同账户近期失败退避）')
+}
+
+// Key 模型准入的 busy/blocked 是内部错误标识，直接展示会让用户误以为账户
+// 被熔断；两者语义不同：busy 是并发槽满（可等待重试），blocked 是运行态
+// 禁止前台请求（屏蔽/冷却中）（BUG-0380/BUG-0381）。
+function translateDispatchAdmission(message: string): string {
+  if (message.includes('gateway dispatch key-model admission busy')) {
+    return 'Key 模型并发槽已满（同账户同模型），等待在途请求结束后可重试'
+  }
+  if (message.includes('gateway dispatch key-model admission blocked')) {
+    return 'Key 模型运行态禁止前台请求（屏蔽或冷却中）'
+  }
+  if (message.includes('gateway dispatch account circuit admission blocked')) {
+    return '账户电路短屏蔽中（同账户近期失败退避）'
+  }
   return message
 }
 
@@ -414,6 +482,175 @@ export function checkExtra(check: ModelCheckCheckResult): Record<string, unknown
     errorCode: check.errorCode,
     errorMessage: check.errorMessage
   }
+}
+
+export interface ModelCheckItemAttempt {
+  index: number
+  durationMs?: number
+  httpStatus?: number
+  error?: string
+}
+
+// 检测项的重试时间线：新证据带结构化 attempts[]，旧记录只有
+// retryAttemptCount + attemptStatusCodes。两种形态都还原为逐次尝试，
+// 让详情与终端能直接回答“第几次、为什么失败”（BUG-0381）。
+export function itemAttempts(evidence: Record<string, unknown>): ModelCheckItemAttempt[] {
+  const rawAttempts = Array.isArray(evidence.attempts) ? evidence.attempts : []
+  const attempts = rawAttempts.flatMap((raw, index): ModelCheckItemAttempt[] => {
+    const item = recordValue(raw)
+    if (!item) return []
+    const httpStatus = numberValue(item.httpStatus)
+    return [{
+      index: index + 1,
+      durationMs: numberValue(item.durationMilliseconds) ?? numberValue(item.durationMs),
+      httpStatus: httpStatus !== undefined && httpStatus > 0 ? httpStatus : undefined,
+      error: nonEmptyText(item.error)
+    }]
+  })
+  if (attempts.length) return attempts
+  const statusCodes = Array.isArray(evidence.attemptStatusCodes) ? evidence.attemptStatusCodes : []
+  const retries = numberValue(evidence.retryAttemptCount) ?? 0
+  if (!statusCodes.length && retries <= 0) return []
+  const count = Math.max(statusCodes.length, retries + 1)
+  return Array.from({ length: count }, (_, index) => {
+    const httpStatus = numberValue(statusCodes[index])
+    return {
+      index: index + 1,
+      httpStatus: httpStatus !== undefined && httpStatus > 0 ? httpStatus : undefined
+    }
+  })
+}
+
+export function itemTerminalFailure(evidence: Record<string, unknown>): boolean {
+  return evidence.terminalFailure === true
+}
+
+export function itemRequestFailure(evidence: Record<string, unknown>): boolean {
+  return evidence.requestFailure === true
+}
+
+export function itemAttemptCount(evidence: Record<string, unknown>): number {
+  const attempts = itemAttempts(evidence)
+  if (attempts.length) return attempts.length
+  const retries = numberValue(evidence.retryAttemptCount) ?? 0
+  return retries > 0 ? retries + 1 : 0
+}
+
+export type ModelCheckQuizState = 'not_reached' | 'reached_no_verdict' | 'partial' | 'executed'
+
+// 题库四态：未到达（items 为空）、已到达但没有任何题目获得判定（items 非空、
+// executed=false）、部分执行（至少一题有判定但仍有 unavailable 题）、完整执行。
+// skipReason 只解释“未到达”，不能拿来解释“已到达但请求失败/题目失效”。
+export function modelCheckQuizState(summary: ModelCheckQuizSummary | undefined): ModelCheckQuizState | undefined {
+  if (!summary || summary.enabled !== true) return undefined
+  if (summary.executed !== true) return summary.items.length ? 'reached_no_verdict' : 'not_reached'
+  return modelCheckQuizUnjudgedCount(summary) > 0 ? 'partial' : 'executed'
+}
+
+export function modelCheckQuizUnjudgedCount(summary: ModelCheckQuizSummary): number {
+  return summary.unjudgedCount ?? summary.items.filter((item) => item.verdict === 'unavailable').length
+}
+
+// 超时处罚开启时，未获得判定的超时题仍按 MaxScore-Score 扣分；旧记录没有
+// 该字段时按 0 处理，不虚构处罚。
+export function modelCheckQuizPenalizedUnjudgedCount(summary: ModelCheckQuizSummary): number {
+  return summary.timeoutPenalizedUnjudgedCount ?? 0
+}
+
+export function customQuizSkipText(summary: ModelCheckQuizSummary, terminalTitle?: string): string {
+  if (summary.executed !== false) return ''
+  if (summary.items.length) {
+    const onlyUnavailable = summary.items.every((item) => !item.questionId && item.reason.includes('quiz_questions_unavailable'))
+    if (onlyUnavailable) return '配置的题目在运行时全部失效。'
+    const penalized = modelCheckQuizPenalizedUnjudgedCount(summary)
+    return penalized > 0
+      ? `题目请求未完成或判定无效；其中 ${penalized} 题按超时处罚扣分。`
+      : '题目请求未完成或判定无效。'
+  }
+  const target = terminalTitle ? `「${terminalTitle}」` : '前序检测项'
+  if (summary.skipReason === 'prior_terminal_failure') {
+    return `检测在${target}终止；题库测试是流程最后一步，因此未执行。`
+  }
+  if (summary.skipReason === 'not_reached') {
+    return `检测未到达题库环节（${target}未通过或已终止），题库测试未执行。`
+  }
+  return '该记录未记录题库测试未执行的原因。'
+}
+
+export function customQuizPartialText(summary: ModelCheckQuizSummary, terminalTitle?: string): string {
+  const unjudged = modelCheckQuizUnjudgedCount(summary)
+  if (unjudged <= 0) return ''
+  const penalized = modelCheckQuizPenalizedUnjudgedCount(summary)
+  if (terminalTitle) {
+    const penalty = penalized > 0 ? `（其中 ${penalized} 题按超时处罚扣分）` : ''
+    return `题库在「${terminalTitle}」处终止；${unjudged} 题未获得判定${penalty}，已判定题目未参与扣分。`
+  }
+  if (penalized > 0) {
+    return `有 ${unjudged} 题未获得判定；已判定题目计入小计，未判定题目中 ${penalized} 题按超时处罚扣分。`
+  }
+  return `有 ${unjudged} 题未获得判定；已判定题目计入小计，未判定题目不扣分。`
+}
+
+// terminalFailure 是家族级标志，token 诊断和可信对照项可能带该标志但不会
+// 终止目标套件；结论卡/终端只能把真正终止目标套件的项称为“检测在此终止”。
+export function runStoppingTerminalType(itemType: string): boolean {
+  if (itemType === 'token_integrity') return false
+  if (itemType.startsWith('trusted_comparison.')) return false
+  return itemType !== 'comparison' && itemType !== 'distribution' && itemType !== 'distribution_similarity'
+}
+
+export function selectRunTerminalCheck(checks: ModelCheckCheckResult[]): ModelCheckCheckResult | undefined {
+  for (let index = checks.length - 1; index >= 0; index -= 1) {
+    const check = checks[index]
+    if (itemTerminalFailure(check.evidenceSummary) && runStoppingTerminalType(check.itemType)) return check
+  }
+  return undefined
+}
+
+// resultSummary.modelCheckUnverified 是后端显式口径：超时处罚开启时，纯超时
+// 终态仍会形成质量判定并显式写 false。只有旧记录缺失该键时才用终止项推断，
+// 不能用前端推断覆盖后端的显式 false。
+export function runModelCheckUnverified(
+  resultSummary: { modelCheckUnverified?: boolean } | undefined,
+  checks: ModelCheckCheckResult[]
+): boolean {
+  if (typeof resultSummary?.modelCheckUnverified === 'boolean') return resultSummary.modelCheckUnverified
+  return Boolean(selectRunTerminalCheck(checks))
+}
+
+// run.message 是后端摘要的通用结论（常见值就是“检测完成”）。详情结论卡已按
+// 状态/级别/题库四态生成更精确的标题，再显示同义 message 会重复一行（例如
+// “检测完成，题库部分未判定”下面又出现“检测完成”）。generic 文案与和标题
+// 完全相同的 message 不再展示；真正的异常原因（疑似降级说明、错误信息）
+// 仍原样保留。
+export function redundantRunMessage(message: string | undefined, title = ''): boolean {
+  const text = (message ?? '').trim()
+  if (!text) return true
+  if (text === title.trim()) return true
+  return text === '检测完成' || text === '检测失败' || text === '检测已取消'
+}
+
+// 详情终止分支与终端结束行共用的 run.message 可见性规则：通用终态文案与标题
+// 同义时不展示；未完整执行时隐藏“快速检测未发现明显异常”等软等级套话，避免
+// 与“检测未完整执行”自相矛盾，但保留 suspicious 硬结论和“不可检测/上游不可用”
+// 这类真正原因。
+export function runConclusionMessage(
+  message: string | undefined,
+  title: string,
+  incomplete: boolean,
+  level?: ModelCheckLevel
+): string | undefined {
+  const text = (message ?? '').trim()
+  if (!text || redundantRunMessage(text, title)) return undefined
+  if (!incomplete || level === 'suspicious') return text
+  if (text.includes('不可检测') || text.includes('上游不可用') || text.includes('疑似')) return text
+  return undefined
+}
+
+// 题库逐题 reason 的后端内部码只在详情出现一处；翻译已知码，其他文本
+// （已由后端组装成中文的判定/请求失败原因）原样保留。
+export function quizItemReasonText(reason: string): string {
+  return translateQuizReason(reason)
 }
 
 export function formatModelCheckJson(value: unknown): string {

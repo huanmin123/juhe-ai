@@ -549,6 +549,11 @@ type FetchFirstAvailableUpstreamArgs struct {
 	// nil/空 = 未携带段元数据，引擎合成单一活动段（既有扁平行为不变）。
 	// OpaqueSegmentID 只用于审计关联，不参与排序。
 	DispatchSegments []DispatchSegment
+	// FailedProxyDispatchKeys 是请求级代理链路失败记忆（T324）。链面首次
+	// 调用时惰性初始化并在 fallback 切组、强制重入、流式重试等所有后续引擎
+	// 调用间复用；nil = 引擎自建（单次 dispatch / 测试兼容）。只由请求
+	// goroutine 读写，不做复制。
+	FailedProxyDispatchKeys map[string]ProxyDispatchFailure
 }
 
 // SpeedFirstCutoverReservationHandle mirrors preAcquiredConcurrency.
@@ -629,7 +634,10 @@ func (e *Engine) FetchFirstAvailableUpstream(ctx context.Context, args FetchFirs
 		budget := sessionAffinityOwnerWaitBudgetMs(e.Config.SessionAffinityOwnerWaitBudgetMs, args.SessionAffinityWaitPlanned, args.SessionAffinityWaitRemainingMs)
 		ownerAffinityWaitBudgetMs = &budget
 	}
-	failedProxyDispatchKeys := map[string]string{}
+	failedProxyDispatchKeys := args.FailedProxyDispatchKeys
+	if failedProxyDispatchKeys == nil {
+		failedProxyDispatchKeys = map[string]ProxyDispatchFailure{}
+	}
 	failedAccountIDs := map[string]struct{}{}
 	keyModelFailureBudget := gatewayaccounteffects.NewGatewayKeyModelFailureBudget()
 	recoverableFailedAccountIDs := map[string]struct{}{}
@@ -1163,7 +1171,6 @@ wholePoolRound:
 							// 出参，线索以 accountId + phase 承载（phase 取值
 							// CLOSED/SUSPECT/OPEN/HALF_OPEN，罕见 confirmation 不合格
 							// 分支可为 CLOSED）。
-							println("DEBUG-PATH prepare-blocked phase=" + preparation.State.Phase + " revision=" + preparation.State.DispatchRevision)
 							e.warnCircuitBlocked(originalAccount.ID, preparation.State.Phase)
 							lastAttempt = accountCircuitBlockedAttempt(originalAccount, preparation.State.Phase)
 							failedAccountIDs[originalAccount.ID] = struct{}{}
@@ -1171,7 +1178,6 @@ wholePoolRound:
 						}
 						accountCircuitAttempt = preparation.Attempt
 					}
-					println("DEBUG-PATH calling-dispatch-single")
 					kind, singleResult, loopErr := e.dispatchSingleAccount(ctx, dispatchSingleAccountInput{
 						args:                                 &args,
 						coordination:                         coordination,
@@ -1553,11 +1559,10 @@ wholePoolRound:
 			if serverRetryBudget.HandoffRequired(gatewaypreauth.AvailabilityRecoverableLater, nil) {
 				break wholePoolRound
 			}
-			for key := range failedProxyDispatchKeys {
-				delete(failedProxyDispatchKeys, key)
-			}
-			// 代理记忆被清空意味着这些账户允许重试：同步撤销本地耗尽登记，
-			// 否则重扫过滤器会继续跳过它们（T302 复审 P2-1）。
+			clearRecoverableProxyDispatchFailures(failedProxyDispatchKeys)
+			// 代理记忆撤销意味着这些账户允许重新评估：同步撤销本地耗尽登记，
+			// 否则重扫过滤器会继续跳过它们（T302 复审 P2-1）。仍保留终态记忆
+			// 的账户会在重扫时再次以 proxy:skipped 结束。
 			for accountID := range proxyExhaustedAccountIDs {
 				delete(requestLocalExhaustedAccountIDs, accountID)
 				delete(proxyExhaustedAccountIDs, accountID)
@@ -1621,10 +1626,9 @@ wholePoolRound:
 			waitState = suppressionFilter
 		}
 		if !waitState.AllSuppressed {
-			for key := range failedProxyDispatchKeys {
-				delete(failedProxyDispatchKeys, key)
-			}
-			// 同 P2-1：代理记忆清空时撤销本地耗尽登记，允许这些账户重试。
+			clearRecoverableProxyDispatchFailures(failedProxyDispatchKeys)
+			// 同 P2-1：代理记忆撤销时同步撤销本地耗尽登记，允许这些账户重试；
+			// 终态代理记忆仍会让对应账户在重扫时以 proxy:skipped 结束。
 			for accountID := range proxyExhaustedAccountIDs {
 				delete(requestLocalExhaustedAccountIDs, accountID)
 				delete(proxyExhaustedAccountIDs, accountID)

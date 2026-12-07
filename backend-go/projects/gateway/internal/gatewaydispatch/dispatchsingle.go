@@ -45,15 +45,15 @@ type dispatchSingleAccountInput struct {
 	// 整池候选循环在占槽前跳过集合内账户；nil = 未装配（不登记）。
 	requestLocalExhaustedAccountIDs map[string]struct{}
 	// proxyExhaustedAccountIDs 记录本次整池派发中因代理失败/不可用进入本地
-	// 耗尽集合的账户；引擎在可恢复等待后清空 failedProxyDispatchKeys 以便
-	// 重试代理账户时，必须同步撤销这些登记（T302 复审 P2-1）。
+	// 耗尽集合的账户；引擎在可恢复等待后撤销连接级代理记忆（握手/隧道/配置
+	// 终态保留）时，必须同步撤销这些登记（T302 复审 P2-1）。
 	proxyExhaustedAccountIDs     map[string]struct{}
 	activeSameAccountRetryID     *string
 	activeAccountLockRetryLease  **AccountLockRetryLease
 	activeAccountLockObservation **AccountLockObservation
 	primaryDispatchTier          string
 	observedEscapedTiers         map[string]struct{}
-	failedProxyDispatchKeys      map[string]string
+	failedProxyDispatchKeys      map[string]ProxyDispatchFailure
 	failedAccountIDs             map[string]struct{}
 	recoverableFailedAccountIDs  map[string]struct{}
 	capacityLimitFailures        *[]AccountCapacityLimitFailure
@@ -124,7 +124,6 @@ func wrapConcurrencySlotRPMRefund(slot *ConcurrencySlot) {
 
 // dispatchSingleAccount executes the candidate loop body for one account.
 func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAccountInput) (dispatchResultKind, *UpstreamDispatchResult, error) {
-	println("DEBUG-PATH dispatch-single entered")
 	// BUG-0379 复审 C1：activeAccountLockObservation 是请求级共享变量，跨候选
 	// 复用；进入新候选前必须清零，否则前一候选（已观察到锁行）的观察会让本
 	// 候选的派发前读失败被误判为「本账户已观察到锁行」而错误终止（M4 口径
@@ -171,7 +170,6 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 	if localSuppression.AllSuppressed {
-		println("DEBUG-PATH all-suppressed")
 		*in.lastAttempt = locallySuppressedAttempt(originalAccount, localSuppression.NextRetryAfterMs)
 		return dispatchResultContinue, nil, nil
 	}
@@ -190,12 +188,30 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 	}
 
 	// Failed proxy skip.
-	skippedProxyAttempt := e.SkipAccountForFailedProxyDispatch(in.failedProxyDispatchKeys, originalAccount)
-	println("DEBUG-PATH proxy-skip-checked")
+	//
+	// T328：目标级记忆写侧用实际拨号 URL 的 host，读侧必须用驱动规划的同一
+	// 出站 host；volcengine speech/ASR 等 builder 会改写服务域，用 BaseURL
+	// 会漏掉同目标去重。规划调用只在目标级记忆已存在时发生。
+	var proxyTargetHosts []string
+	if key := accountProxyDispatchKey(originalAccount); hasTargetScopedProxyFailure(in.failedProxyDispatchKeys, key) {
+		if hosts, ok := e.proxyDispatchTargetHostsFor(ctx, in.args.Req, originalAccount); ok {
+			proxyTargetHosts = hosts
+		}
+	}
+	skippedProxyAttempt, skippedProxyFailure := e.SkipAccountForFailedProxyDispatch(
+		in.failedProxyDispatchKeys, originalAccount, proxyTargetHosts)
 	if skippedProxyAttempt != nil {
 		_ = releaseHalfOpenLease(ctx, halfOpenLease)
 		*in.lastAttempt = skippedProxyAttempt
 		in.failedAccountIDs[originalAccount.ID] = struct{}{}
+		// 连接级代理记忆是请求内可恢复失败：本轮跳过发生在真实拨号之前，
+		// 没有产生新的代理事实。若只登记本地耗尽而不导出可恢复，多分组场景
+		// 下后备分组里被同一代理记忆跳过的账户会把整池重扫/链面强制重入
+		// 判成终态，连接级的重拨机会丢失（T324 复审 P2）。可恢复判定读取
+		// 类型化 Kind，不再比较展示文案（T332）。
+		if skippedProxyFailure.Recoverable() {
+			registerRecoverableAccountFailure(in.recoverableFailedAccountIDs, originalAccount.ID, accountFailureProxyConnect)
+		}
 		registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, originalAccount.ID)
 		registerProxyExhaustedAccount(in.proxyExhaustedAccountIDs, originalAccount.ID)
 		return dispatchResultContinue, nil, nil
@@ -286,7 +302,6 @@ func (e *Engine) dispatchSingleAccount(ctx context.Context, in dispatchSingleAcc
 		}
 	}
 	if !concurrencySlot.Acquired {
-		println("DEBUG-PATH concurrency-rejected")
 		_ = releaseHalfOpenLease(ctx, halfOpenLease)
 		attempt, failure := accountCapacityLimitRejection(originalAccount, concurrencySlot, concurrencyAcquireWaitedMs)
 		*in.lastAttempt = attempt
@@ -444,17 +459,14 @@ rotationLoop:
 			effectiveServiceTier = "default"
 		}
 
-		println("DEBUG-PATH before-prepare keys=" + int64ToString(int64(len(account.APIKeys))))
 		// Account preparation.
 		preparedAccount, prepErr := e.PrepareUpstreamAccount(ctx, account)
 		if prepErr != nil {
-			println("DEBUG-PATH prepare-error")
 			releaseTransientState()
 			return dispatchResultContinue, nil, prepErr
 		}
 		account = preparedAccount
 		upstreamUrls, urlErr := e.Driver.BuildGatewayUpstreamURLsForAccount(ctx, account, in.args.Req)
-		println("DEBUG-PATH prepared err-nil=" + int64ToString(int64(len(upstreamUrls))))
 		if urlErr != nil {
 			releaseTransientState()
 			return dispatchResultContinue, nil, urlErr
@@ -484,7 +496,6 @@ rotationLoop:
 			stripped.SelectedAPIKeyRecoveryStartedAt = nil
 			accountForApiKeySelection = stripped
 		}
-		println("DEBUG-PATH before-select")
 		selectedAccount, selected, selectErr := e.SelectAccountApiKeyForDispatch(ctx, accountForApiKeySelection, SelectApiKeyOptions{
 			ExcludeFingerprints:        excludedApiKeyFingerprints,
 			ContinueAfterFingerprint:   previousSelectedApiKeyFingerprint,
@@ -497,12 +508,10 @@ rotationLoop:
 			}(),
 		})
 		if selectErr != nil {
-			println("DEBUG-PATH select-error")
 			releaseTransientState()
 			return dispatchResultContinue, nil, selectErr
 		}
 		if !selected {
-			println("DEBUG-PATH selection-unavailable")
 			*in.lastAttempt = accountApiKeyPoolUnavailableAttempt(account)
 			in.failedAccountIDs[account.ID] = struct{}{}
 			registerRequestLocalExhaustedAccount(in.requestLocalExhaustedAccountIDs, account.ID)
@@ -1059,7 +1068,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 				return attemptLoopExhausted, attemptStopNone, regErr
 			}
 			if !attemptRegistration.Allowed {
-				println("DEBUG-PATH dedup-rejected reason=" + attemptRegistration.Reason)
 				if keyModelAttempt != nil {
 					_ = keyModelAttempt.ReportUnknown(ctx)
 				}
@@ -1080,7 +1088,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 
 			// Account lock observation.
 			if in.accountLockTrafficEnabled {
-				println("DEBUG-PATH lock-check entered")
 				lockState, stateErr := e.Locks.FindStateAsync(ctx, c.account.ID)
 				if stateErr != nil {
 					// BUG-0379：派发前锁行观察读取失败与 M4 同规则收窄（设计
@@ -1090,7 +1097,6 @@ func (e *Engine) runUpstreamAttemptLoop(ctx context.Context, c upstreamAttemptLo
 					// （fail-open，不产生锁观察），原始错误写入审计 metadata 与
 					// warn 日志。读失败分支不写观察，不改变下游对观察指针的既有
 					// nil 安全消费（lockState == nil 分支同样写 nil）。
-					println("DEBUG-PATH lock-read-failed")
 					auditCapture.AddGatewayMetadata("account_lock_state_read_failed", map[string]any{
 						"accountId": c.account.ID,
 						"reason":    "lock_state_read_failed",

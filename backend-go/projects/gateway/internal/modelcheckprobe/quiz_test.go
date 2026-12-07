@@ -38,9 +38,9 @@ type quizTransport struct {
 	failAnswerWhenContains string
 	// answerOutput 覆盖作答跳的输出文本（空串回退 quizTestAnswerText），
 	// 供诊断回答上限用例构造超长回答。
-	answerOutput           string
-	answerRequests         int
-	gradeRequests          int
+	answerOutput   string
+	answerRequests int
+	gradeRequests  int
 }
 
 func (t *quizTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -315,14 +315,22 @@ func TestRunQuizFamilyTerminalStopsFamily(t *testing.T) {
 	if first.Status != "warning" {
 		t.Fatalf("completed pass item must degrade to warning: %+v", first)
 	}
-	if first.Evidence["requestFailure"] != true || first.Evidence["excludedFromScoring"] != true || first.Evidence["terminalFailure"] != true {
-		t.Fatalf("terminal first item evidence=%+v", first.Evidence)
+	// 前序题只标记家族未完整，不能冒充真正的终止题：terminalFailure /
+	// requestFailure 都会让详情和终端把 Q1 说成“在此终止/请求失败”。
+	if first.Evidence["familyTerminal"] != true || first.Evidence["excludedFromScoring"] != true || first.Evidence["evidenceInsufficient"] != true {
+		t.Fatalf("incomplete family item evidence=%+v", first.Evidence)
+	}
+	if first.Evidence["terminalFailure"] == true || first.Evidence["requestFailure"] == true {
+		t.Fatalf("completed item must not carry terminal/request failure: %+v", first.Evidence)
+	}
+	if first.Evidence["verdict"] != "pass" || first.Evidence["reason"] != "对" {
+		t.Fatalf("completed item must keep its verdict/reason: %+v", first.Evidence)
 	}
 	second := items[1]
 	if second.Status != "skipped" {
 		t.Fatalf("failing question must stay skipped: %+v", second)
 	}
-	if second.Evidence["requestFailure"] != true || second.Evidence["excludedFromScoring"] != true || second.Evidence["terminalFailure"] != true || second.Evidence["httpStatus"] != http.StatusServiceUnavailable {
+	if second.Evidence["familyTerminal"] != true || second.Evidence["requestFailure"] != true || second.Evidence["excludedFromScoring"] != true || second.Evidence["terminalFailure"] != true || second.Evidence["httpStatus"] != http.StatusServiceUnavailable {
 		t.Fatalf("failing question evidence=%+v", second.Evidence)
 	}
 	// 第 1 题两跳 + 第 2 题作答跳 3 次重试；第 2 题不得再有对比跳。
@@ -564,13 +572,152 @@ func TestRunQuizFamilyTimeoutCarriesWeightAndPenaltyDeducts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// 首题裁判跳超时即家族终态：仅产出首题失败项，权重为 weights[0]=16。
-		if len(items) != 1 || items[0].Status != "skipped" || items[0].MaxScore != 16 {
+		// 首题裁判跳超时即家族终态：失败项携带首题权重 16；第二题未执行，
+		// 必须产出 unattempted 占位项，否则 unjudgedCount 会少报。
+		if len(items) != 2 || items[0].Status != "skipped" || items[0].MaxScore != 16 {
 			t.Fatalf("两题家族首题超时项必须携带首题权重 16: %+v", items)
+		}
+		if items[1].Evidence["unattempted"] != true || items[1].Evidence["questionId"] != "quiz-2" {
+			t.Fatalf("第二题未尝试占位项=%+v", items[1].Evidence)
 		}
 		checks := append(quizBaseChecks(), items...)
 		if got := SummarizeChecksWithTimeoutPenalty(checks, false, "full", true); got.Score != 84 {
 			t.Fatalf("开启超时处罚必须扣首题权重 16: %+v", got)
 		}
 	})
+}
+
+// TestQuizJudgeHopUsableRequestFailureShapes 钉死裁判跳的判定语义：响应超限、
+// 未成功响应与读中断都属于请求失败；只有完整成功响应才进入 parseQuizVerdict
+// （空输出仍按 invalid 计分失败，属于模型未给出有效判定）。
+func TestQuizJudgeHopUsableRequestFailureShapes(t *testing.T) {
+	cases := []struct {
+		name   string
+		result Result
+		want   bool
+	}{
+		{name: "response limit", result: Result{HTTPStatus: http.StatusOK, ErrorMessage: "J3b upstream response exceeded limit"}, want: false},
+		{name: "error envelope", result: Result{HTTPStatus: http.StatusOK}, want: false},
+		{name: "incomplete", result: Result{HTTPStatus: http.StatusOK, Success: true, Incomplete: true}, want: false},
+		{name: "complete empty judge output", result: Result{HTTPStatus: http.StatusOK, Success: true}, want: true},
+	}
+	for _, testCase := range cases {
+		if got := quizJudgeHopUsable(testCase.result); got != testCase.want {
+			t.Fatalf("%s usable=%v, want %v", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+// TestRunQuizFamilyJudgeResponseLimitIsRequestFailure 覆盖 P2：200 响应体超限
+// 发生在裁判跳时不得按 invalid 计分失败，必须和作答跳一样按请求失败留证、
+// 不扣分。
+func TestRunQuizFamilyJudgeResponseLimitIsRequestFailure(t *testing.T) {
+	oversized := strings.Repeat("x", DefaultMaxResponse+1)
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(request.Body)
+		if strings.Contains(string(body), "Reference answer:") {
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(oversized)), Request: request}, nil
+		}
+		return bug0292ChatResponse(request, quizTestAnswerText)
+	})
+	suite := bug0292QuizSuite(transport)
+	// 2MB 响应读取在默认 1ms 测试阶梯内可能先触发本级预算超时；放宽单次
+	// 超时，让本用例只验证“完整读取的 200 超限”分支。
+	suite.Retry = RetryOptions{AttemptTimeouts: []time.Duration{time.Second}, Delay: func(context.Context) error { return nil }}
+	suite.QuizQuestions = quizTestQuestions()[:1]
+	items, err := RunQuizFamily(context.Background(), suite, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("单题裁判超限必须只产出该题请求失败项: %+v", items)
+	}
+	item := items[0]
+	if item.Status != "skipped" || item.Evidence["requestFailure"] != true || item.Evidence["excludedFromScoring"] != true {
+		t.Fatalf("judge response limit must be request failure: %+v", item)
+	}
+	if item.Evidence["error"] != "J3b upstream response exceeded limit" {
+		t.Fatalf("error evidence=%v", item.Evidence["error"])
+	}
+	if excerpt, _ := item.Evidence["answerExcerpt"].(string); strings.TrimSpace(excerpt) != "" {
+		t.Fatalf("response limit must not keep answer excerpt: %+v", item.Evidence)
+	}
+	if got := SummarizeChecks(append(quizBaseChecks(), item), false, "full"); got.Score != 100 {
+		t.Fatalf("judge response limit must not deduct: %+v", got)
+	}
+}
+
+// TestRunQuizFamilyTerminalCountsUnattemptedQuestions 覆盖 P2-2：3 题题库在
+// Q1 终止时必须为 Q2/Q3 产出 unattempted 占位项，供 owner 聚合出真实的
+// unjudgedCount=3，而不是只数已产出的失败项。
+func TestRunQuizFamilyTerminalCountsUnattemptedQuestions(t *testing.T) {
+	transport := &bug0292QuizTransport{answerTruncations: 99}
+	suite := bug0292QuizSuite(transport)
+	suite.QuizQuestions = append(quizTestQuestions(), QuizQuestion{
+		ID: "quiz-3", Title: "题三", Question: quizTestQuestionText + "-three", ReferenceAnswer: quizTestReferenceText + "-three",
+	})
+	items, err := RunQuizFamily(context.Background(), suite, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("3 题题库 Q1 终止必须产出 3 个项: %+v", items)
+	}
+	if items[0].Evidence["terminalFailure"] != true || items[0].Evidence["questionId"] != "quiz-1" {
+		t.Fatalf("Q1 必须是终止项: %+v", items[0].Evidence)
+	}
+	for index, questionID := range []string{"quiz-2", "quiz-3"} {
+		item := items[index+1]
+		if item.Status != "skipped" || item.Evidence["unattempted"] != true || item.Evidence["questionId"] != questionID {
+			t.Fatalf("%s 必须标记未尝试: %+v", questionID, item)
+		}
+		if item.Evidence["terminalFailure"] == true || item.Evidence["requestFailure"] == true {
+			t.Fatalf("%s 未尝试不得冒充请求失败: %+v", questionID, item.Evidence)
+		}
+		if item.Evidence["excludedFromScoring"] != true || item.Evidence["familyTerminal"] != true {
+			t.Fatalf("%s 未尝试必须排除计分: %+v", questionID, item.Evidence)
+		}
+	}
+}
+
+// TestRunQuizFamilySecondQuestionTerminalCountsOneUnattempted 覆盖 3 题题库
+// Q2 终止：Q1 已判定但整族不完整，Q2 终止，Q3 未尝试；三项顺序与真实执行
+// 顺序一致。
+func TestRunQuizFamilySecondQuestionTerminalCountsOneUnattempted(t *testing.T) {
+	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		body, _ := io.ReadAll(request.Body)
+		text := string(body)
+		switch {
+		case strings.Contains(text, "Reference answer:") && strings.Contains(text, "QUESTION-ONE"):
+			return bug0292ChatResponse(request, `{"verdict":"pass","reason":"结论一致"}`)
+		case strings.Contains(text, "QUESTION-ONE"):
+			return bug0292ChatResponse(request, "ANSWER-ONE")
+		case strings.Contains(text, "QUESTION-TWO"):
+			return &http.Response{StatusCode: http.StatusInternalServerError, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"error":"boom"}`)), Request: request}, nil
+		default:
+			return bug0292ChatResponse(request, "OK-MODEL-CHECK")
+		}
+	})
+	suite := bug0292QuizSuite(transport)
+	suite.QuizQuestions = []QuizQuestion{
+		{ID: "q1", Title: "题一", Question: "QUESTION-ONE：1+1=?", ReferenceAnswer: "2"},
+		{ID: "q2", Title: "题二", Question: "QUESTION-TWO：天空颜色", ReferenceAnswer: "蓝色"},
+		{ID: "q3", Title: "题三", Question: "QUESTION-THREE：水的沸点", ReferenceAnswer: "100 摄氏度"},
+	}
+	items, err := RunQuizFamily(context.Background(), suite, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("3 题题库 Q2 终止必须产出 3 个项: %+v", items)
+	}
+	if items[0].Status != "warning" || items[0].Evidence["familyTerminal"] != true || items[0].Evidence["terminalFailure"] == true {
+		t.Fatalf("Q1 已判定必须降 warning 且不冒充终止: %+v", items[0])
+	}
+	if items[1].Evidence["terminalFailure"] != true || items[1].Evidence["questionId"] != "q2" {
+		t.Fatalf("Q2 必须是终止项: %+v", items[1].Evidence)
+	}
+	if items[2].Evidence["unattempted"] != true || items[2].Evidence["questionId"] != "q3" {
+		t.Fatalf("Q3 必须标记未尝试: %+v", items[2].Evidence)
+	}
 }

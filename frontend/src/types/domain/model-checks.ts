@@ -348,17 +348,27 @@ export interface ModelCheckQuestionBankOptionsResult {
 
 export type ModelCheckQuizItemVerdict = 'passed' | 'failed' | 'unavailable'
 
+export type ModelCheckQuizSkipReason = 'prior_terminal_failure' | 'not_reached'
+
 export interface ModelCheckQuizItem {
   questionId: string
   title: string
   verdict: ModelCheckQuizItemVerdict
   reason: string
+  /** 该题未参与扣分（请求失败/题目失效/家族终止）；旧记录缺失表示按 verdict 推断 */
+  excludedFromScoring?: boolean
 }
 
 export interface ModelCheckQuizSummary {
   enabled: boolean
-  /** 新数据由后端显式标记（未执行时为 false 且 score=0）；历史数据缺失时由执行项兜底推断，见 modelCheckQuizSummary */
+  /** 至少一题获得判定；与 unjudgedCount 一起表达“部分执行” */
   executed?: boolean
+  /** 未获得判定的题数（请求失败/题目失效/家族终止）；旧记录缺失时由 items 派生 */
+  unjudgedCount?: number
+  /** 未获得判定但因超时处罚仍被扣分的题数；旧记录缺失表示 0 */
+  timeoutPenalizedUnjudgedCount?: number
+  /** 未执行且没有任何题目项时的原因（BUG-0381）；旧记录缺失 */
+  skipReason?: ModelCheckQuizSkipReason
   score: number
   maxScore: number
   deduction: number
@@ -520,6 +530,18 @@ export type ModelCheckProgressEvent = {
   maxScore: number
   traceId?: string
   durationMs?: number
+  /** 证据存在 terminalFailure=true（家族级标志；未必终止整轮） */
+  terminalFailure?: boolean
+  /** terminalFailure 是否真正终止目标套件；token/可信对照项可能为 false */
+  terminalStopsRun?: boolean
+  /** 题库家族不完整（该题已判定但家族后续终止，未参与评分）；旧后端缺失 */
+  familyTerminal?: boolean
+  /** 题库题目标题；itemKey 里的 questionId 不可读时终端用此显示 */
+  questionTitle?: string
+  /** 实际传输尝试次数；旧后端/无重试证据时缺失 */
+  attemptCount?: number
+  /** 本轮是否未形成完整质量证据 */
+  modelCheckUnverified?: boolean
 } | {
   type: 'quality_decision'
   triggered: boolean
@@ -554,4 +576,16 @@ export type ModelCheckProgressEvent = {
   score: number
   maxScore: number
   durationMs?: number
+  /** 本轮是否未形成完整质量证据；缺失表示旧后端，不得当作 false */
+  modelCheckUnverified?: boolean
+  /** 配置了题库时为 true；缺失表示旧后端 */
+  customQuizEnabled?: boolean
+  /** 题库实际执行状态；至少一题获得判定即 true，缺失表示旧后端或未配置 */
+  customQuizExecuted?: boolean
+  /** 题库未获得判定的题数；>0 表示部分执行或全部未判定 */
+  customQuizUnjudgedCount?: number
+  /** 未判定但因超时处罚被扣分的题数；缺失表示 0（旧后端或未触发） */
+  customQuizPenalizedUnjudgedCount?: number
+  /** 题库未到达时的原因；缺失且 enabled=true、executed=false 表示已到达但未获得判定 */
+  customQuizSkipReason?: ModelCheckQuizSkipReason
 }

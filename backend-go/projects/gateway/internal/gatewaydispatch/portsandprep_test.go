@@ -11,6 +11,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaydispatch/gatewayoauthcodex"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewaypreauth"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayrouting"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 )
 
 // 组合根注入端口的收尾单测。
@@ -69,7 +70,7 @@ func TestHandleUnavailableProxyProfileRecordsFailure(t *testing.T) {
 	sink := capture.Sink.(*fakeAuditSink)
 	attempt, err := engine.HandleUnavailableProxyProfile(
 		context.Background(), req, usage, account, fastDispatchSettings(),
-		map[string]string{}, capture, 2,
+		map[string]ProxyDispatchFailure{}, capture, 2,
 	)
 	if err != nil {
 		t.Fatalf("HandleUnavailableProxyProfile: %v", err)
@@ -80,11 +81,15 @@ func TestHandleUnavailableProxyProfileRecordsFailure(t *testing.T) {
 	if sink.failed != 1 {
 		t.Fatalf("审计失败记录 = %d", sink.failed)
 	}
+	usageRecords := engine.Usage.(*fakeUsage).records
+	if len(usageRecords) != 1 || usageRecords[0].FailureAttribution != gatewayusage.FailureAttributionProxyLink {
+		t.Fatalf("代理准备失败必须归因 proxy_link, got %+v", usageRecords)
+	}
 	// usage 记录失败 → 错误透传。
 	engine.Usage = errorUsageRecorder{}
 	if _, err := engine.HandleUnavailableProxyProfile(
 		context.Background(), req, usage, account, fastDispatchSettings(),
-		map[string]string{}, capture, 4,
+		map[string]ProxyDispatchFailure{}, capture, 4,
 	); err == nil || !strings.Contains(err.Error(), "记录失败") {
 		t.Fatalf("usage 错误应透传, got %v", err)
 	}

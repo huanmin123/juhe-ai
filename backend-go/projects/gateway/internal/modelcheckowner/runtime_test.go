@@ -17,6 +17,95 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 )
 
+func TestProgressEvaluationMessageFallback(t *testing.T) {
+	if got := progressEvaluationMessage(map[string]any{"message": "评分说明"}); got != "评分说明" {
+		t.Fatalf("message=%q", got)
+	}
+	if got := progressEvaluationMessage(map[string]any{"message": "  ", "error": "J3b probe timed out"}); got != "J3b probe timed out" {
+		t.Fatalf("error fallback=%q", got)
+	}
+	if got := progressEvaluationMessage(map[string]any{"reason": "模型未能输出有效对比判定"}); got != "模型未能输出有效对比判定" {
+		t.Fatalf("reason fallback=%q", got)
+	}
+	if got := progressEvaluationMessage(map[string]any{}); got != "无附加说明" {
+		t.Fatalf("empty placeholder=%q", got)
+	}
+}
+
+func TestProgressAttemptCount(t *testing.T) {
+	if got := progressAttemptCount(map[string]any{"attempts": []map[string]any{{}, {}, {}}}); got != 3 {
+		t.Fatalf("structured attempts=%d", got)
+	}
+	if got := progressAttemptCount(map[string]any{"attempts": []any{map[string]any{}, map[string]any{}}}); got != 2 {
+		t.Fatalf("decoded attempts=%d", got)
+	}
+	if got := progressAttemptCount(map[string]any{"retryAttemptCount": 2}); got != 3 {
+		t.Fatalf("retry fallback=%d", got)
+	}
+	if got := progressAttemptCount(map[string]any{"attempts": []map[string]any{}}); got != 0 {
+		t.Fatalf("empty attempts=%d", got)
+	}
+}
+
+func TestProgressEvaluationMessageTranslatesScopeReasonCodes(t *testing.T) {
+	cases := map[string]string{
+		"protocol_scope_not_applicable":      "当前协议不适用该检测项",
+		"provider_scope_not_applicable":      "当前供应商不适用该检测项",
+		"model_catalog_scope_not_applicable": "模型不在当前目录，该项不适用",
+		"tokenizer_snapshot_not_attached":    "缺少 Tokenizer 快照，Token 用量诊断未执行",
+		"model_limit_snapshot_not_attached":  "缺少模型限额快照，长上下文检测未执行",
+		"model_limit_snapshot_invalid":       "模型限额快照无效，长上下文检测未执行",
+		"trusted_comparison_not_attached":    "未配置可信对比账户",
+		"comparison_model_unavailable":       "可信对比模型不可用",
+		"quiz_questions_unavailable":         "配置的题目在运行时全部失效",
+	}
+	for code, want := range cases {
+		if got := progressEvaluationMessage(map[string]any{"reason": code}); got != want {
+			t.Fatalf("reason %q => %q, want %q", code, got, want)
+		}
+	}
+}
+
+func TestProgressTerminalStopsRunScope(t *testing.T) {
+	cases := []struct {
+		kind string
+		want bool
+	}{
+		{kind: "protocol_basic", want: true},
+		{kind: "custom_quiz", want: true},
+		{kind: "local.stability", want: true},
+		{kind: "token_integrity", want: false},
+		{kind: "trusted_comparison.protocol_basic", want: false},
+		{kind: "trusted_comparison.comparison", want: false},
+	}
+	for _, testCase := range cases {
+		got := progressTerminalStopsRun(modelcheckprobe.Evaluation{Kind: testCase.kind})
+		if got != testCase.want {
+			t.Fatalf("kind %q stopsRun=%v, want %v", testCase.kind, got, testCase.want)
+		}
+	}
+}
+
+func TestAdaptFrontendProgressEventCarriesTerminalContext(t *testing.T) {
+	request := RunRequest{TargetID: "acc-1", Model: "gpt-5.6", Profile: "quick"}
+	payload, ok := adaptFrontendProgressEvent(ProgressEvent{Kind: "item_completed", Data: map[string]any{
+		"itemKey": "identity_extraction", "itemType": "identity_extraction", "status": "skipped",
+		"score": 0, "maxScore": 0, "message": "J3b probe timed out",
+		"terminalFailure": true, "attemptCount": 3, "modelCheckUnverified": true,
+	}}, request)
+	if !ok || payload["terminalFailure"] != true || payload["attemptCount"] != 3 || payload["modelCheckUnverified"] != true {
+		t.Fatalf("item_completed terminal fields=%v", payload)
+	}
+	payload, ok = adaptFrontendProgressEvent(ProgressEvent{Kind: "run_completed", Data: map[string]any{
+		"runId": "run-1", "status": "completed", "level": "unavailable", "score": 100, "maxScore": 100,
+		"message": "检测完成", "modelCheckUnverified": true, "customQuizEnabled": true, "customQuizExecuted": false,
+		"customQuizSkipReason": "prior_terminal_failure",
+	}}, request)
+	if !ok || payload["modelCheckUnverified"] != true || payload["customQuizEnabled"] != true || payload["customQuizExecuted"] != false || payload["customQuizSkipReason"] != "prior_terminal_failure" {
+		t.Fatalf("run_completed quiz fields=%v", payload)
+	}
+}
+
 func TestHasTerminalEvidenceIgnoresTokenIntegrityFailures(t *testing.T) {
 	if hasTerminalEvidence([]map[string]any{{
 		"kind":     "target.token_integrity",

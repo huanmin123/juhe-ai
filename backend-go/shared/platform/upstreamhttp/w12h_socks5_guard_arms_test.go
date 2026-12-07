@@ -230,7 +230,9 @@ func TestW12HSOCKS5DialContextExpiredAfterHandshake(t *testing.T) {
 				_ = conn.Close()
 				return
 			}
-			_, _ = conn.Write(w12hSuccessScript(0x01))
+			// w12hSuccessScript 含问候阶段的方法选择，本真实网络代理已单独
+			// 发送过选择字节，这里只回 CONNECT 应答头与绑定地址。
+			_, _ = conn.Write(w12hSuccessScript(0x01)[2:])
 			_, _ = io.Copy(io.Discard, conn)
 			_ = conn.Close()
 		}()

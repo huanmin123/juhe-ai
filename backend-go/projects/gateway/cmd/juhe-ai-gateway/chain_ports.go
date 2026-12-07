@@ -954,14 +954,14 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		Phase:     "upstream_request",
 		ErrorCode: upstreamRequestErrorCode(input.Error),
 	})
-	slog.Warn("网关请求上游失败",
+	failureLogArgs := []any{
 		"event", "gateway_upstream_request_failed",
 		"traceId", input.UsageContext.TraceID,
 		"accountId", input.Account.ID,
 		"upstreamUrl", chainSanitizedUpstreamURL(input.UpstreamURL),
 		"attemptIndex", input.AttemptIndex,
 		"auditAttemptIndex", input.AuditAttemptIndex,
-		"elapsedMs", time.Now().UnixMilli()-input.AttemptStartedAt,
+		"elapsedMs", time.Now().UnixMilli() - input.AttemptStartedAt,
 		"stream", gatewaydispatch.IsEffectiveOpenAIStreamRequest(input.Req, chainUpstreamHeaderAccountOf(input.Account)),
 		"errorName", upstreamRequestErrorName(input.Error),
 		"errorCode", upstreamRequestErrorCode(input.Error),
@@ -969,7 +969,16 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		"failureClass", requestFailureObservation.FailureClass,
 		"metricReasonClass", requestFailureObservation.MetricReasonClass,
 		"classificationReason", requestFailureObservation.ClassificationReason,
-		"trafficSource", input.UsageContext.TrafficSource)
+		"trafficSource", input.UsageContext.TrafficSource,
+	}
+	// T322：代理链路失败在告警日志里带归因与排除范围，便于把代理故障与账户
+	// 上游故障区分开（与失败尝试记录的 proxy_link 归因同源）。
+	if input.ProxyFailure.Attributed() {
+		failureLogArgs = append(failureLogArgs,
+			"proxyFailure", input.ProxyFailure.String(),
+			"proxyFailureScope", gatewaydispatch.ProxyFailureScopeOf(input.Error).String())
+	}
+	slog.Warn("网关请求上游失败", failureLogArgs...)
 	// upstream.fetch_headers 传输失败尝试埋点（对齐 Node
 	// upstream-attempts.ts:150-158 的 upstream_request_error 分支，带引擎
 	// 真实 attemptIndex / auditAttemptIndex）。
@@ -1001,6 +1010,13 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 		})
 	}
 	if d.usage != nil {
+		// T322：代理链路建立失败是基础设施链路事实，不是账户上游/依赖
+		// 可用性证据；显式写 proxy_link，避免默认回落 account_upstream 后
+		// 进入账户质量/健康负样本并反向影响候选排序与后台失败预检。
+		failureAttribution := gatewayusage.UsageFailureAttribution("")
+		if input.ProxyFailure.Attributed() {
+			failureAttribution = gatewayusage.FailureAttributionProxyLink
+		}
 		if err := d.usage.RecordFailedUpstreamAttempt(ctx, usageContextOf(usageContextForAccount(input.UsageContext, input.Account)), usageModelAccountOf(input.Account), gatewayusage.RecordFailedUpstreamAttemptInput{
 			Model:  requestModelHintOf(input.Req),
 			Stream: gatewaypreauth.IsOpenAIStreamRequest(input.Req),
@@ -1009,6 +1025,7 @@ func (d *chainFailureDispatcher) HandleUpstreamRequestError(ctx context.Context,
 			UpstreamURL:          input.UpstreamURL,
 			StartedAtMs:          input.AttemptStartedAt,
 			ErrorMessage:         message,
+			FailureAttribution:   failureAttribution,
 		}); err != nil {
 			return gatewaydispatch.UpstreamRequestErrorResult{}, err
 		}
@@ -1372,6 +1389,11 @@ func failedResponseAttemptOf(input gatewaydispatch.FailedUpstreamResponseInput, 
 	attempt.ProtocolCode = input.Account.ProtocolCode
 	attempt.ProtocolVersion = input.Account.ProtocolVersion
 	attempt.UpstreamURL = input.UpstreamURL
+	// 收到上游 HTTP 响应证明代理隧道已经建立；上一 attempt 的代理链路失败
+	// 归因不得随复制分支带进本次响应失败，否则耗尽分类会把真实 HTTP 失败
+	// 误判成 proxy_failed（T331 复审 P1）。
+	attempt.ProxyFailure = gatewaydispatch.ProxyFailureNone
+	attempt.ProxyFailureScope = gatewaydispatch.ProxyFailureScopeProxy
 	if input.Response != nil {
 		attempt.Status = input.Response.Status()
 		attempt.HasStatus = true
@@ -1421,6 +1443,15 @@ func transportFailureAttemptOf(input gatewaydispatch.UpstreamRequestErrorInput, 
 	attempt.UpstreamURL = input.UpstreamURL
 	attempt.Message = message
 	attempt.TransportFailureKind = transportFailureKind
+	// LastAttempt 可能来自上一账户/上一阶段，代理字段必须显式覆盖，不能把
+	// 旧尝试的代理归因带给普通上游失败；真实代理失败则把已确认的 kind/scope
+	// 带到耗尽分类器（T331：末次尝试为真实代理拨号失败时审计同样改判）。
+	attempt.ProxyFailure = gatewaydispatch.ProxyFailureNone
+	attempt.ProxyFailureScope = gatewaydispatch.ProxyFailureScopeProxy
+	if input.ProxyFailure.Attributed() {
+		attempt.ProxyFailure = input.ProxyFailure
+		attempt.ProxyFailureScope = gatewaydispatch.ProxyFailureScopeOf(input.Error)
+	}
 	return attempt
 }
 

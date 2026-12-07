@@ -212,18 +212,32 @@ func rememberUpstreamAttemptFailure(args *FetchFirstAvailableUpstreamArgs, accou
 	args.RememberUpstreamAttemptFailure(account.ID, failure)
 }
 
-// proxyFailureDispatchReason 是代理记忆在 proxy:skipped 尝试里展示的原因，
-// 按两轴分类保留可诊断性（连接 / 握手 / 隧道）。
-func proxyFailureDispatchReason(kind ProxyFailureKind) string {
+// 代理记忆原因常量。整池可恢复等待后的重扫只撤销连接级记忆（代理主机可能
+// 在请求墙钟内恢复，允许重新解析/拨号），握手/隧道拒绝等终态必须保留。
+const (
+	proxyDispatchReasonConnect   = "代理连接失败"
+	proxyDispatchReasonHandshake = "代理 TLS/握手失败"
+	proxyDispatchReasonTunnel    = "代理隧道拒绝"
+	proxyDispatchReasonTarget    = "代理无法到达目标"
+	proxyDispatchReasonFallback  = "代理链路失败"
+)
+
+// ProxyFailureDispatchReason 是代理记忆在 proxy:skipped 尝试里展示的原因，
+// 按两轴分类保留可诊断性（连接 / 握手 / 隧道范围）。导出给实时链复用同一
+// 词表，避免两处文案漂移。
+func ProxyFailureDispatchReason(kind ProxyFailureKind, scope ProxyFailureScope) string {
 	switch kind {
 	case ProxyFailureConnect:
-		return "代理连接失败"
+		return proxyDispatchReasonConnect
 	case ProxyFailureHandshake:
-		return "代理 TLS/握手失败"
+		return proxyDispatchReasonHandshake
 	case ProxyFailureTunnel:
-		return "代理隧道拒绝"
+		if scope == ProxyFailureScopeTarget {
+			return proxyDispatchReasonTarget
+		}
+		return proxyDispatchReasonTunnel
 	default:
-		return "代理链路失败"
+		return proxyDispatchReasonFallback
 	}
 }
 
@@ -870,7 +884,9 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 		// BUG-0379 收口：失败派发器内部错误出口不落下方 UpstreamNotComplete
 		// 前置结算点。本分支已证实上游请求已启动未完成（provenStartedTransportFailure
 		// 门），与下方跳过/换 Key 臂同语义就地结算，避免许可与续租悬挂。
-		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, true, "upstream_request_handle_error")
+		// 代理链路失败不是上游未完成的 Key-模型证据（T320 复审 P1-1），按
+		// unknown 释放前台许可，不写 Key 模型失败状态、不派发健康检查。
+		settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, !proxyAttributed, "upstream_request_handle_error")
 		return errorKindHandled, errorStop{}, handleErr
 	}
 	// 代理链路失败不是账户慢失败证据：不推进账户锁失败计数，避免一个坏
@@ -936,23 +952,40 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 			}
 		}
 		if proxyAttributed {
-			// T320：三类代理链路失败都登记请求级代理记忆，让本轮后续绑定
+			// T320/T323：代理链路失败登记请求级代理记忆，让本轮后续绑定
 			// 同一代理的账户跳过重复尝试；只有连接级按可恢复失败导出（代理
 			// 链路可能在请求墙钟内恢复，池账户可在重入时重新分配成员）。
-			// 握手/认证/隧道拒绝是请求内终态，不导出可恢复等待。
+			// 握手/认证与策略类隧道拒绝是代理级终态；代理到目标不可达只对
+			// 同一目标 host 生效（CONNECT 502/504、SOCKS5 reply 3/4/5/6）。
 			proxyCause := accountFailureProxyTerminal
 			if proxyRecoverable {
 				proxyCause = accountFailureProxyConnect
 			}
 			registerRecoverableAccountFailure(in.recoverableFailedAccountIDs, c.account.ID, proxyCause)
-			rememberFailedProxyForDispatch(in.failedProxyDispatchKeys, c.account, proxyFailureDispatchReason(proxyFailure))
+			proxyScope := ProxyFailureScopeOf(err)
+			targetHost := ""
+			if proxyScope == ProxyFailureScopeTarget {
+				targetHost = proxyDispatchTargetHostFromRawURL(c.upstreamURL)
+			}
+			rememberProxyDispatchFailure(in.failedProxyDispatchKeys, c.account, ProxyDispatchFailure{
+				Reason: ProxyFailureDispatchReason(proxyFailure, proxyScope),
+				Kind:   proxyFailure,
+				Scope:  proxyScope,
+			}, targetHost)
 		}
 		in.failedAccountIDs[c.account.ID] = struct{}{}
 		// B1（复审）：Key-model attempt 必须在本跳过/锁死终态统一结算一次。
 		// 锁死门两个 return 此前跳过 ReportUpstreamNotComplete，传输失败锁死
 		// 会泄漏前台许可与续租；结算幂等，故前置到锁死门之前覆盖所有出口。
+		// T320 复审 P1-1：代理链路失败没有到达上游，不能按 upstream_not_complete
+		// 写 Key-模型失败状态（会屏蔽该键-模型 5 秒并派发 request_failure 健康
+		// 检查）；只按 unknown 释放前台许可，不产生任何失败事实。
 		if c.keyModelAttempt != nil {
-			_ = c.keyModelAttempt.ReportUpstreamNotComplete(ctx)
+			if proxyAttributed {
+				_ = c.keyModelAttempt.ReportUnknown(ctx)
+			} else {
+				_ = c.keyModelAttempt.ReportUpstreamNotComplete(ctx)
+			}
 		}
 		if in.accountLockTrafficEnabled && e.Locks != nil {
 			lockState, stateErr := e.Locks.FindStateAsync(ctx, c.account.ID)
@@ -1005,7 +1038,8 @@ func (e *Engine) handleUpstreamAttemptError(ctx context.Context, c upstreamAttem
 	// BUG-0379 收口：错误臂尾部出口（派发器返回非 skip_account 的未知动作，
 	// 当前生产派发器不可达的防御性出口）不留许可悬挂——已证实上游启动未完成，
 	// 与跳过臂同语义就地结算；settle-once 幂等，观察臂已结算时退化为回读。
-	settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, true, "transport_failure_tail")
+	// 代理链路失败同跳过臂：只按 unknown 释放，不写 Key-模型失败事实（T320）。
+	settleHandedOffKeyModelAttempt(ctx, c.keyModelAttempt, !proxyAttributed, "transport_failure_tail")
 	return errorKindHandled, errorStop{kind: errorStopSkipAccount}, nil
 }
 

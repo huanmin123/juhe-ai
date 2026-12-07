@@ -39,6 +39,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -60,6 +61,7 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/gatewayusage"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/realtimetoken"
+	sharedupstreamhttp "github.com/huanminabc/juhe-ai/backend-go-platform/upstreamhttp"
 )
 
 // ---- 设计常量（Realtime 设计 §3/§4）----
@@ -562,9 +564,53 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 	}
 	budget := &realtimeDialBudget{tracker: tracker, limit: c.engine.Config.RequestRealAttemptLimit}
 	query := chainRealtimeUpstreamQuery(req, model)
+	// T325：请求级代理链路失败记忆。实时链没有 /v1 引擎的代理记忆，同一坏
+	// 代理若不记录会对每个同代理候选重复真实出站；只记录已由共享隧道拨号器
+	// 证明的代理链路事实，不写账户/Key/共享运行态。
+	failedProxyDispatchKeys := map[string]gatewaydispatch.ProxyDispatchFailure{}
 	for _, account := range candidates {
 		if ctx.Err() != nil {
 			break
+		}
+		// T329：池绑定账户与 /v1 主链同一请求时健康门/租约修复（代理池设计
+		// §7.4/§10.1）。runtime 水合时的成员 URL 不是健康权威：dead/缺失租约
+		// 在本请求内重新解析，解析失败按池不可用 fail-closed（禁止静默直连）。
+		if c.engine.ProxyTargets != nil {
+			resolvedAccount, resolveErr := c.engine.ProxyTargets.ResolveAccountProxyTarget(ctx, account)
+			if resolveErr != nil {
+				// 客户端只收固定 503 文案；池存储/解析细节留在结构化日志。
+				c.observability.Logger().Warn("realtime_proxy_target_resolve_failed", map[string]any{
+					"event": "realtime_proxy_target_resolve_failed", "accountId": account.ID,
+					"providerCode": account.VendorCode, "error": resolveErr.Error(),
+				}, "realtime 代理目标解析失败")
+				return nil, &realtimeDialFailure{
+					status:  http.StatusServiceUnavailable,
+					code:    "service_unavailable",
+					message: "realtime 代理目标解析失败",
+				}
+			}
+			account = resolvedAccount
+		}
+		if reason := gatewaydispatch.FailedProxyDispatchReason(failedProxyDispatchKeys, account); reason != "" {
+			c.observability.Logger().Warn("realtime_upstream_proxy_skipped", map[string]any{
+				"event": "realtime_upstream_proxy_skipped", "accountId": account.ID,
+				"providerCode": account.VendorCode, "reason": reason,
+			}, "同一代理已在本请求内失败，跳过实时候选")
+			continue
+		}
+		// 代理配置不可用（档案缺失/停用/解密失败/池当前不可分配）时禁止静默
+		// 直连：该候选按代理链路失败跳过，不占并发槽、不消耗真实拨号预算。
+		// /v1 链由 dispatchSingleAccount 的 proxy:configured 分支承担同一契约。
+		if account.ProxyProfileUnavailable != nil && *account.ProxyProfileUnavailable {
+			message := "账户绑定的代理不可用"
+			if account.ProxyProfileErrorMessage != nil && strings.TrimSpace(*account.ProxyProfileErrorMessage) != "" {
+				message = *account.ProxyProfileErrorMessage
+			}
+			c.observability.Logger().Warn("realtime_upstream_proxy_unavailable", map[string]any{
+				"event": "realtime_upstream_proxy_unavailable", "accountId": account.ID,
+				"providerCode": account.VendorCode, "error": message,
+			}, "账户绑定的代理不可用，跳过实时候选（不直连）")
+			continue
 		}
 		// 账户并发槽：占不到视为该候选忙，换下一候选（WS 面不做有界容量
 		// 等待——会话是长连接，等待语义属下一次连接请求）。RPM 与并发同一
@@ -610,10 +656,21 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 				message: "请求内上游尝试次数已达安全上限，请稍后重试",
 			}
 		}
-		c.observability.Logger().Warn("realtime_upstream_dial_failed", map[string]any{
+		logFields := map[string]any{
 			"event": "realtime_upstream_dial_failed", "accountId": account.ID,
 			"providerCode": account.VendorCode, "error": dialErr.Error(),
-		}, "realtime 上游拨号失败（受理前，换下一候选）")
+		}
+		if ctx.Err() == nil {
+			// 客户端取消/请求超时会让正在拨号的 net.Dialer 返回
+			// *net.OpError{dial}，形状与代理主机连接失败相同；取消不是代理
+			// 链路事实，不得写入请求级代理记忆。
+			if proxyKind, proxyScope := gatewaydispatch.ClassifyRealtimeProxyDialError(dialErr, derefString(account.ProxyURL)); proxyKind.Attributed() {
+				gatewaydispatch.RememberFailedProxyForDispatch(failedProxyDispatchKeys, account, proxyKind, proxyScope)
+				logFields["proxyFailure"] = proxyKind.String()
+				logFields["proxyFailureScope"] = proxyScope.String()
+			}
+		}
+		c.observability.Logger().Warn("realtime_upstream_dial_failed", logFields, "realtime 上游拨号失败（受理前，换下一候选）")
 	}
 	return nil, &realtimeDialFailure{
 		status:  http.StatusServiceUnavailable,
@@ -628,20 +685,37 @@ func (c *gatewayChain) dialRealtimeUpstream(ctx context.Context, req *gatewaypre
 // 未出站出口，不消耗请求级真实拨号预算；真实 DialContext 前才 check-and-
 // increment（T318）。
 func (c *gatewayChain) dialRealtimeAccount(ctx context.Context, account gatewaydispatch.AccountCandidate, query url.Values, budget *realtimeDialBudget) (*websocket.Conn, error) {
-	dialer := &websocket.Dialer{
-		HandshakeTimeout: realtimeUpstreamHandshakeTimeout,
-		Proxy:            chainRealtimeProxyFunc(derefString(account.ProxyURL)),
-	}
 	target, urlErr := chainRealtimeUpstreamURL(account.BaseURL, query)
 	if urlErr != nil {
 		return nil, urlErr
+	}
+	// 代理配置非法属于未出站失败：在预算 check-and-increment 之前返回，避免
+	// 消耗请求级真实拨号预算（与目标 URL 构造失败同口径）。
+	proxyDial, proxyErr := chainRealtimeProxyDialContext(derefString(account.ProxyURL))
+	if proxyErr != nil {
+		return nil, proxyErr
+	}
+	dialer := &websocket.Dialer{
+		HandshakeTimeout: realtimeUpstreamHandshakeTimeout,
+		// 代理隧道由共享 dialer 在拨号层建立（CONNECT/SOCKS5），gorilla 只负责
+		// 目标 WS/TLS 握手；不再使用 gorilla 的 Proxy 路径（T327）。
+		NetDialContext: proxyDial,
 	}
 	if budgetErr := budget.tryConsume(); budgetErr != nil {
 		return nil, budgetErr
 	}
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+strings.TrimSpace(account.APIKey))
-	conn, response, err := dialer.DialContext(ctx, target, header)
+	// 代理建立 + 目标 WS/TLS 握手共享同一个受理前握手预算；gorilla 的
+	// HandshakeTimeout 只覆盖 NetDialContext 返回后的目标握手，不能把两段
+	// 串行等待叠加成 2×20s。
+	dialCtx := ctx
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > realtimeUpstreamHandshakeTimeout {
+		var cancel context.CancelFunc
+		dialCtx, cancel = context.WithTimeout(ctx, realtimeUpstreamHandshakeTimeout)
+		defer cancel()
+	}
+	conn, response, err := dialer.DialContext(dialCtx, target, header)
 	if err != nil {
 		if response != nil {
 			_, _ = io.Copy(io.Discard, response.Body)
@@ -652,18 +726,35 @@ func (c *gatewayChain) dialRealtimeAccount(ctx context.Context, account gatewayd
 	return conn, nil
 }
 
-// chainRealtimeProxyFunc 把账户 ProxyURL 适配为 gorilla Dialer 的代理函数
-// （空串=直连；非法 URL 视为无代理——凭据形态错误不阻断会话面）。
-func chainRealtimeProxyFunc(proxyURL string) func(*http.Request) (*url.URL, error) {
+// chainRealtimeProxyDialContext 把账户 ProxyURL 适配为 gorilla Dialer 的
+// NetDialContext（空串=直连；非法/不支持的 scheme 返回本地配置错误，禁止
+// 静默回退直连）。隧道建立在共享 upstreamhttp dialer 上，能力与 /v1 对齐：
+// http/https 走 CONNECT（https 代理带 TLS 握手），socks5 本地解析目标，
+// socks5h 保留远端 DNS；CONNECT 数字状态码由该 dialer 直接保留（含空/
+// 非标准 reason phrase），错误按 ProxyHostDialError / ProxyTLSHandshakeError /
+// ProxyConnectRequestError / ProxyConnectStatusError 与 SOCKS5* 类型返回，
+// 供 ClassifyRealtimeProxyDialError 复用共享归因（T327）。
+func chainRealtimeProxyDialContext(proxyURL string) (func(context.Context, string, string) (net.Conn, error), error) {
 	trimmed := strings.TrimSpace(proxyURL)
 	if trimmed == "" {
-		return nil
+		return nil, nil
 	}
-	parsed, err := url.Parse(trimmed)
+	parsed, err := sharedupstreamhttp.ParseProxyURL(trimmed)
 	if err != nil {
-		return func(*http.Request) (*url.URL, error) { return nil, nil }
+		// A bound but malformed/unsupported proxy must never silently fall back
+		// to a direct connection (same contract as the /v1 transport). Surface
+		// the local configuration error before the dial budget is consumed.
+		return nil, fmt.Errorf("realtime proxy URL invalid: %w", err)
 	}
-	return http.ProxyURL(parsed)
+	dialContext, err := sharedupstreamhttp.NewProxyTunnelDialContext(parsed, sharedupstreamhttp.ProxyTunnelDialerOptions{
+		// 代理建立（TCP/TLS/CONNECT）与 gorilla 的目标 WS 握手各自受限，避免
+		// 代理黑洞在 HandshakeTimeout 生效前无限挂起（T327 复审 P2）。
+		ConnectTimeout: realtimeUpstreamHandshakeTimeout,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("realtime proxy URL invalid: %w", err)
+	}
+	return dialContext, nil
 }
 
 // chainRealtimeUpstreamURL 构造上游 WS URL：/realtime opPath 与 base_url 按

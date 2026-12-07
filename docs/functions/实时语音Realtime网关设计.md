@@ -42,10 +42,11 @@
             │  · 上游→客户端 pump：转发 + 旁路 usage 观测器（只解析不修改）
 ```
 
-- **升级处理**：`/v1/realtime` 进协议门后走专用 WS handler（HTTP 101 hijack），**不进 chain 响应管道**（流式管道为 HTTP 语义，WS 是新面）。认证（API Key 或 ephemeral token）→ 模型解析（可见 audio 域账户支持项 exact/prefix）→ 派发循环选账户（audio 域 + 支持项声明 + `realtime_session` endpoint mode opt-in + 可用 API Key 凭据；候选为空 503 `model_target_group_unavailable`）→ 建立上游 WS。
+- **升级处理**：`/v1/realtime` 进协议门后走专用 WS handler（HTTP 101 hijack），**不进 chain 响应管道**（流式管道为 HTTP 语义，WS 是新面）。认证（API Key 或 ephemeral token）→ 模型解析（可见 audio 域账户支持项 exact/prefix）→ 派发循环选账户（audio 域 + 支持项声明 + `realtime_session` endpoint mode opt-in + 可用 API Key 凭据；绑定代理池的候选先经请求时成员健康/租约解析；候选为空 503 `model_target_group_unavailable`）→ 建立上游 WS。
 - **模型解析与目录（C284）**：不再要求命中 `gpt` 目录 active + realtime 行；按 `chain_model_declarations.go` 的可见声明快照判定。目录查询（`resolveRealtimeCatalogModel`）只为终态 audio token 计价保留，查不到或读取失败不拒绝会话（`session.catalogItem` 允许 nil，仅文本 token 维度不报）。
 - **受理边界（M1 §7 裁决的 WS 版）**：上游 WS 连接失败（拨号/握手/TLS 失败、上游拒绝升级 4xx/5xx）= 受理前，可换账户重试；**上游 101 升级成功 = 受理**，此后连接存活期绑定账户，上游断开只通知客户端不换账户；客户端重连=新请求重新派发。
 - **请求级真实拨号预算（T318，2026-12-06）**：一次升级请求的候选拨号循环与 `/v1` 主链共享同一真实出站安全上限口径（默认 64，`JUHE_AI_GATEWAY_REQUEST_REAL_ATTEMPT_LIMIT`）——每次真实上游拨号（握手成功或失败）前 check-and-increment，并发占槽失败与本地目标 URL 构造失败等未出站出口不消耗；达到上限即整请求终态，按固定 503 `gateway_request_attempt_limit_exhausted` 渲染，不再尝试后续候选，未尝试账户保持未知。
+- **代理链路（T325，2026-12-07；T327/T329 对齐 `/v1`）**：实时候选拨号沿账户经请求时解析的代理目标（`ProxyTargets.ResolveAccountProxyTarget`，池成员健康与死租约修复语义同 `/v1`；解析错误或池不可分配 fail-closed，不直连），拨号经共享原始隧道拨号器（`upstreamhttp.NewProxyTunnelDialContext` 注入 gorilla `Dialer.NetDialContext`，目标 TLS/WS 握手仍由 gorilla 完成），支持 `http` / `https` / `socks5` / `socks5h`（档案层 `socks5`/`socks5h` 与 `/v1` 一样归一为 `socks5h` URL，实际走远端 DNS；共享拨号器本身也支持显式 `socks5` 本地解析）。`ClassifyRealtimeProxyDialError` 优先按拨号器的类型化阶段错误映射到与 `/v1` 相同的代理链路词表（代理主机连接 = connect；代理 TLS 握手、非法代理 URL、SOCKS5 greeting/认证/版本握手以及 SOCKS5 隧道请求/回复读写中断 = handshake；CONNECT 非 200（保留数字状态码，空或非标准 reason phrase 也可归因）、SOCKS5 reply != 0 = tunnel，其中 502/504 与 reply 3/4/5/6 为目标级）。已确认的代理失败写入请求级代理记忆：代理级失败使后续同代理候选以 `realtime_upstream_proxy_skipped` 跳过、不再真实拨号，目标级失败只跳过同目标 host 候选、其他 host 仍会真实拨号；非法代理 URL 在真实拨号预算 check-and-increment 之前直接失败（未出站、不消耗预算），禁止回退直连；客户端取消导致正在拨号的 dial 错误不写入代理记忆；绑定但不可用的代理配置（档案缺失/停用/解密失败/池当前不可分配）在候选循环内以 `realtime_upstream_proxy_unavailable` 跳过，不占并发槽、不消耗真实拨号预算，同样禁止按空代理静默直连；代理失败不重放已交付帧，也不写账户/Key/共享运行态。gorilla v1.5.3 对无 reason phrase 的 CONNECT 状态行会在其代理拨号器内 panic（`SplitN(resp.Status, " ")[1]` 越界），不再使用 `websocket.Dialer.Proxy` 后该路径不可达；共享拨号器解析 CONNECT 状态行时保留数字状态码，跳过 100/102/103 临时响应（101 按最终状态处理），并在响应头之后保留已读缓冲字节，隧道建立不丢帧；代理建立阶段由 `ConnectTimeout`（实时链取 20s 握手预算）限制代理 TCP/TLS/CONNECT 响应，CONNECT 响应头以 64KiB 为上限；调用方 ctx 先到期时仍保留所在阶段的类型化归因（代理主机连接 = connect，代理 TLS/CONNECT/SOCKS5 握手 = handshake），客户端取消（`context.Canceled`）仍按 ctx 错误退出且不写代理记忆。
 - **连接生命周期**：`upgrading → established → closed`；保活：WS ping/pong（间隔 20s，3 次无 pong 断开）；**空闲超时**（双向均无帧，系统设置键 `realtimeIdleTimeoutSeconds` 默认 120）；**最大会话时长**（`realtimeMaxSessionSeconds` 默认 1800，到期服务端主动 close code 1000 带终止事件语义说明）；任一侧断开→关闭另一侧。
 - **并发上限**：每 API Key 并发 WS 连接数（`realtimeMaxConnectionsPerApiKey` 默认 5）；连接占用账户并发槽（沿既有账户并发语义计入，用完释放）。
 - 账户禁用/额度熔断在**派发时点**生效（已建立会话不受影响，自然结束——不主动杀活会话）。
@@ -87,6 +88,8 @@
 ## 8. 验收标准
 
 > **状态（2026-10-04）**：M5b2 已实施并验证——1/2/3/4/6/7 经 `chain_realtime_bridge_test.go`（链级，含 miniredis token 面）与 `TestFullchainMediaRealtimeSession`（acceptance E2E）覆盖（token 生命周期的 E2E 臂因 standalone 热质量门禁不可装配 redis 运行态驱动，由链级 miniredis 测试覆盖）；5 经 usage/审计快照字段面（只有元数据，无内容）落实验证。
+>
+> **状态（2026-12-07 增补）**：验收 9 已由 `chain_realtime_proxy_test.go`（含 socks5h 远端 DNS 与池解析用例）与共享拨号器 `httpproxytunnel_test.go` 覆盖——代理级失败同代理候选只拨一次、目标级 502 只跳过同 host、非法代理 URL 与不可用代理配置均不直连、非法代理不消耗真实拨号预算、无 reason phrase 的 CONNECT 状态行按数字状态码归因且不触发 panic、`http`/`https`/`socks5`/`socks5h` 均可拨号（显式 `socks5` 本地解析、`socks5h` 远端 DNS）、池绑定候选按请求时成员健康/租约解析且解析错误 fail-closed（T327/T329）；代理建立阶段无论由 `ConnectTimeout` 还是调用方 ctx 到期截断都保留类型化阶段归因，CONNECT 建立阶段跳过 1xx 临时响应，客户端取消不写代理记忆。
 
 1. WS 客户端经网关与 mock 上游完成双向事件会话，帧内容逐字节等价（透传不重写）。
 2. 受理边界：升级失败换账户（mock 请求记录断言候选顺序）；升级成功后上游断开不换（客户端收到 close）。
@@ -96,6 +99,7 @@
 6. 空闲超时/最大时长/并发上限行为符合设置键语义。
 7. 既有链路（对话/图像/音频同步/视频异步/长音频）零回归。
 8. 模型门禁（C284）：目录外 exact/prefix 声明可完成 WS 会话；chat 域同名声明不算；无可见声明 404；可见但候选为空 503；非法模型名 400。
+9. 代理链路（T325/T327/T329）：`http`/`https`/`socks5`/`socks5h` 代理均可拨号（档案层 `socks5` 归一为 `socks5h`、远端 DNS，与 `/v1` 一致）；CONNECT 拒绝在空或非标准 reason phrase 下仍按数字状态码归因；代理级失败时同代理多候选只真实拨号一次（其余 `realtime_upstream_proxy_skipped`）；目标级 CONNECT 502/504 只跳过同一目标 host，其他 host 候选仍真实拨号；池绑定账户按请求时成员健康/租约解析，解析错误/池不可分配 fail-closed；非法代理 URL 与绑定但不可用的代理配置（停用/缺失/解密失败/池不可分配）不直连；代理失败最终按 503 `upstream_unavailable` 收口，且不重放已交付帧。
 
 ## 9. 分期
 

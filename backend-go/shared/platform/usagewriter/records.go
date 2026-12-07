@@ -124,10 +124,13 @@ type UsageFailureAttribution = string
 const (
 	FailureAttributionAccountUpstream   UsageFailureAttribution = "account_upstream"
 	FailureAttributionAccountDependency UsageFailureAttribution = "account_dependency"
-	FailureAttributionOpaqueUpstream    UsageFailureAttribution = "opaque_upstream"
-	FailureAttributionGatewayCapacity   UsageFailureAttribution = "gateway_capacity"
-	FailureAttributionGatewayPolicy     UsageFailureAttribution = "gateway_policy"
-	FailureAttributionDownstreamClosed  UsageFailureAttribution = "downstream_closed"
+	// FailureAttributionProxyLink 标记代理链路建立或代理准备失败，
+	// 不作为账户上游/依赖质量负样本（T322）。
+	FailureAttributionProxyLink        UsageFailureAttribution = "proxy_link"
+	FailureAttributionOpaqueUpstream   UsageFailureAttribution = "opaque_upstream"
+	FailureAttributionGatewayCapacity  UsageFailureAttribution = "gateway_capacity"
+	FailureAttributionGatewayPolicy    UsageFailureAttribution = "gateway_policy"
+	FailureAttributionDownstreamClosed UsageFailureAttribution = "downstream_closed"
 )
 
 // Usage traffic source values (usage-records.repository.ts). Invalid values

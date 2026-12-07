@@ -89,7 +89,7 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 			return nil, answerExecuteErr
 		}
 		if familyTerminal() {
-			return appendTerminalQuizItems(items, quizRequestFailureEvaluation(question, weights[index], answerResult)), nil
+			return appendTerminalQuizItems(items, quizRequestFailureEvaluation(question, weights[index], answerResult), input.QuizQuestions[index+1:]), nil
 		}
 		if !quizAnswerHopUsable(answerResult) {
 			// 作答跳非终态失败（200 错误信封/空 choices/空 content）不是家族
@@ -111,7 +111,17 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 			return nil, gradeExecuteErr
 		}
 		if familyTerminal() {
-			return appendTerminalQuizItems(items, quizRequestFailureEvaluation(question, weights[index], gradeResult)), nil
+			return appendTerminalQuizItems(items, quizRequestFailureEvaluation(question, weights[index], gradeResult), input.QuizQuestions[index+1:]), nil
+		}
+		if !quizJudgeHopUsable(gradeResult) {
+			// 裁判跳与作答跳同口径：完整读取的非成功响应（200 错误信封、
+			// 响应体超限、读中断）是请求失败，不得把空输出当成“模型判错”
+			// 计分扣分。家族仍在后续题目继续执行。
+			if strings.TrimSpace(gradeResult.ErrorMessage) == "" {
+				gradeResult.ErrorMessage = "J3b quiz judge hop produced no usable output"
+			}
+			items = append(items, quizRequestFailureEvaluation(question, weights[index], gradeResult))
+			continue
 		}
 		verdict, judgeReason, valid := parseQuizVerdict(gradeResult.Output)
 		items = append(items, quizEvaluation(question, weights[index], answerResult.Output, verdict, judgeReason, valid))
@@ -119,13 +129,67 @@ func RunQuizFamily(ctx context.Context, input Suite, timeout time.Duration) ([]E
 	return items, nil
 }
 
-// appendTerminalQuizItems applies the terminal family semantics to every
-// produced item plus the failing item and stops the family.
-func appendTerminalQuizItems(items []Evaluation, failing Evaluation) []Evaluation {
+// appendTerminalQuizItems marks the produced items as part of an incomplete
+// quiz family and appends the item that actually hit the retry boundary, plus
+// one placeholder per configured question that was never attempted. Counting
+// only produced items would under-report unjudged questions (3-question bank
+// stopping at Q1 would claim 1 unjudged instead of 3); the placeholders also
+// make every skipped question visible in the detail list.
+//
+// terminalFailure is reserved for the real failing item: it is the item that
+// stopped the family and the only one whose attempts explain the termination.
+// Earlier graded questions keep their verdict/reason but are marked
+// familyTerminal + excludedFromScoring and a passed result degrades to warning,
+// so a later audit can still see that the family was cut short without
+// misreporting the earlier question as a request failure.
+func appendTerminalQuizItems(items []Evaluation, failing Evaluation, unattempted []QuizQuestion) []Evaluation {
 	for index := range items {
-		items[index] = terminalFamilyEvaluation(items[index])
+		items[index] = incompleteQuizFamilyEvaluation(items[index])
 	}
-	return append(items, terminalFamilyEvaluation(failing))
+	failing = terminalFamilyEvaluation(failing)
+	failing.Evidence["familyTerminal"] = true
+	items = append(items, failing)
+	for _, question := range unattempted {
+		items = append(items, quizUnattemptedEvaluation(question))
+	}
+	return items
+}
+
+// quizUnattemptedEvaluation records a configured question that was never sent
+// because an earlier question terminated the family. It is not a request
+// failure (no request was made) and carries no weight, so it can never be
+// deducted by the timeout-penalty path.
+func quizUnattemptedEvaluation(question QuizQuestion) Evaluation {
+	return Evaluation{Kind: "custom_quiz", Status: "skipped", Evidence: map[string]any{
+		"questionId":           question.ID,
+		"questionTitle":        question.Title,
+		"reason":               "题库家族已在前序题目终止，本题未执行",
+		"unattempted":          true,
+		"familyTerminal":       true,
+		"evidenceInsufficient": true,
+		"excludedFromScoring":  true,
+	}}
+}
+
+// incompleteQuizFamilyEvaluation marks a question that completed before a
+// later question terminated the family. It must not carry terminalFailure or a
+// synthetic requestFailure: both would make the UI/terminal point at the wrong
+// question. Existing genuine request-failure flags are preserved.
+func incompleteQuizFamilyEvaluation(item Evaluation) Evaluation {
+	evidence := make(map[string]any, len(item.Evidence)+3)
+	for key, value := range item.Evidence {
+		evidence[key] = value
+	}
+	evidence["familyTerminal"] = true
+	evidence["evidenceInsufficient"] = true
+	evidence["excludedFromScoring"] = true
+	if item.Status == "passed" {
+		// A partial family must never look complete merely because the
+		// questions before the terminal failure happened to pass.
+		item.Status = "warning"
+	}
+	item.Evidence = evidence
+	return item
 }
 
 // quizGradingRequest builds the second hop: a brand-new request that carries
@@ -239,6 +303,14 @@ func quizEvaluation(question QuizQuestion, weight int, answer, verdict, judgeRea
 // familyTerminal 门先行拦截，此处只收窄非终态失败）。
 func quizAnswerHopUsable(result Result) bool {
 	return result.Success && !result.Incomplete && strings.TrimSpace(result.Output) != ""
+}
+
+// quizJudgeHopUsable 判断裁判跳结果是否具备判定语义：完整读取的成功响应，
+// 且不是响应体超限。空 Output 仍是“模型未输出有效判定”，由
+// parseQuizVerdict 归为 invalid 计分失败；而响应超限/错误信封/读中断属于
+// 请求失败，不能按答错扣分（设计 §1.2、§5.7）。
+func quizJudgeHopUsable(result Result) bool {
+	return result.Success && !result.Incomplete && !isResponseLimitFailure(result)
 }
 
 // quizRequestFailureEvaluation keeps the request-failure convention for a hop

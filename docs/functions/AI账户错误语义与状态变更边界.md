@@ -8,7 +8,7 @@
 
 上游供应商不是可信的协议语义来源。它可以用任意 HTTP 状态码、错误码、错误类型、错误文案或流式事件表达任意故障；网关不能假设 `401` 一定是凭据错误、`429` 一定是限流、`5xx` 一定是供应商故障，也不能假设响应正文符合供应商标准格式。
 
-网关监控也必须保持同一边界：终态上游失败与网关自身失败使用有界 `failure_scope`（`upstream` / `gateway` / `none`）区分；不得以账户、模型、请求、错误正文或上游地址作为指标标签。系统可用性告警只统计 `gateway`，上游失败保留在审计和低基数观测中，不作为系统故障告警。
+网关监控也必须保持同一边界：请求终态归因使用有界 `failure_scope`（`upstream` / `gateway` / `capacity` / `proxy` / `none`）区分，代理链路终态在审计中另以 `outcome=proxy_failed` 与 `errorCode=proxy_link_failed` / `proxy_unavailable` 标记；Prometheus HTTP 指标标签的 `failure_scope` 独立由状态码推导，仍只有 `none` / `gateway` / `upstream` 三值（见 [Prometheus指标暴露设计](Prometheus指标暴露设计.md)）。不得以账户、模型、请求、错误正文或上游地址作为指标标签。系统可用性告警只统计 `gateway`，上游失败保留在审计和低基数观测中，不作为系统故障告警。
 
 HTTP 状态码、错误码、错误类型和正文可以作为脱敏审计事实保存，但在没有用户显式策略、受控系统继承策略或独立探针证据时，不得把它们解释成账户、Key、代理、模型或供应商的健康事实。
 
@@ -122,7 +122,7 @@ Key 冷却探针的 success、transport failure 和 neutral defer 都必须携�
 - 把业务请求自身的 framing 完整失败直接写成账户/Key 不可用，或把独立探针的失败状态码解释成具体错误语义；
 - 把上游返回的任意错误类别传给客户端，要求客户端承担内部账户状态决策。
 - 用普通协议成功、低上下文探测或旧在途成功，清除用户显式或系统继承策略创建且 provenance 不匹配的冷却、限流或硬错误；
-- 把某个账户经同一代理发生的 request-local transport failure 写成代理级排除，连带跳过同代理的其他账户；代理级排除只允许建立在「绑定代理 + 代理链路建立阶段已独立确认的错误形状」上：到代理主机的 TCP/DNS 连接失败、HTTPS 代理 TLS / SOCKS5 握手失败、CONNECT 非 200 / SOCKS5 reply!=0（T320）；
+- 把某个账户经同一代理发生的请求内普通 transport failure 写成代理级排除，连带跳过同代理的其他账户；代理级排除只允许建立在「绑定代理 + 代理链路建立阶段已独立确认的错误形状」上：到代理主机的 TCP/DNS 连接失败、HTTPS 代理 TLS / CONNECT 读写中断 / SOCKS5 握手失败、CONNECT 非 200（含标准、非标准或空 reason phrase，经 `OnProxyConnectResponse` 观察）/ SOCKS5 reply!=0（T320/T321）。CONNECT 502/504 与 SOCKS5 reply 3/4/5/6 只按「代理+目标 host」跳过，认证/策略/代理过载等其余拒绝按代理级跳过；请求级记忆跨 fallback 分组与引擎重入共享。`/v1` 标准库 HTTP transport 下，Go 以无法证明代理特征的裸错误返回的 CONNECT 阶段读写失败、标准库 CONNECT 1 分钟超时与请求定时器先到期的失败不归因代理（已接受的识别边界）。
 
 代码中的状态码只能用于协议边界、HTTP 响应转发、审计和显式规则匹配；出现 `401/429/5xx` 字面量并不自动违规，但必须能证明它不参与内部账户状态推断。
 
@@ -146,7 +146,7 @@ Key 冷却探针的 success、transport failure 和 neutral defer 都必须携�
 - 普通协议成功、低上下文探测或旧在途成功不能清理 provenance 不匹配的用户显式或系统额度硬错误；匹配来源恢复、TTL 和人工恢复分别有 PostgreSQL 并发 fencing 测试（历史双方言时期含 SQLite 对照，已随 2026-10-25 存储收口退役）；
 - 远端 HTTP / transport / 解析异常只形成诊断与有界退避，不把账户写成永久 `error`；OAuth token 刷新链路已随账户退场删除；
 - 代理检测对任意完整 HTTP 状态都只记录 transport reachable，连接/TLS/绝对 timeout/读取未完成才失败，无请求事实时为 `unknown`；
-- 同一代理下账户 A 的 request-local transport failure 不得让账户 B 在本请求内被代理级排除；
+- 同一代理下账户 A 的普通 request-local transport failure（非代理链路建立失败）不得让账户 B 在本请求内被代理级排除；
 - 请求内 Key 排除在新请求开始时清空，不跨请求污染；
 - 同一客户端 IP 下的另一个会话不继承未知 HTTP 响应形成的账户避让；
 - transport / timeout 与完整 HTTP 非 2xx 的电路事实互不混淆，完整 framing 不得推进传输电路失败；

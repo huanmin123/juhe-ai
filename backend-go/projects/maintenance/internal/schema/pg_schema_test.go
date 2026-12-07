@@ -498,9 +498,12 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 124→125：2026-11-28 视频素材 URL 批 +1（playground_video_assets.external_url）。
 	// 125→129：revision 36 之后各加法批累计（历史注释未逐条登记）；
 	// 129→130：revision 40 协议面锁定批 +1（accounts.protocol_face 幂等
-	// ALTER；revision 41 只原位改写守卫词表，不增删语句）。
-	if alterColumns != 130 {
-		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 130", alterColumns)
+	// ALTER；revision 41 只原位改写守卫词表，不增删语句）；
+	// 130→125：revision 44（2026-12-05，T299 ②）旧范围窗口表退役批随两表
+	// 撤除 5 条媒体 ALTER（usage_range_window_requests/usage_scope_range_windows
+	// 侧加列），ALTER TABLE ADD COLUMN 回落 125。
+	if alterColumns != 125 {
+		t.Fatalf("ALTER TABLE ADD COLUMN count = %d, want 125", alterColumns)
 	}
 	// B08（2026-10-30）撤除 12 条幂等收列语句后为 0；保留计数断言以防新增
 	// DROP COLUMN 绕过 golden 评审。
@@ -932,9 +935,11 @@ func TestPostgresSeedDataParity(t *testing.T) {
 	// 69→68：-1 来自 2026-11-09 T187 运行日志索引保留期键随 F1 下架退场。
 	// 68→64：-4 来自 revision 39 OAuth 账户退场批——oauthAccessTokenRefresh
 	// IntervalSeconds / LeadSeconds / BatchSize / RetryBackoffSeconds 四键随
-	// OAuth 刷新链路退场。
-	if len(pgSeedSystemSettings) != 64 {
-		t.Fatalf("system settings = %d, want 64", len(pgSeedSystemSettings))
+	// OAuth 刷新链路退场；
+	// 64→63：revision 44（2026-12-05，T299 ②）随旧范围窗口表退役 settings 键
+	// usageHotWindowRefreshIntervalSeconds。
+	if len(pgSeedSystemSettings) != 63 {
+		t.Fatalf("system settings = %d, want 63", len(pgSeedSystemSettings))
 	}
 	for _, key := range []string{"appName", "appIcon"} {
 		found := false
