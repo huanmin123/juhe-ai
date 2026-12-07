@@ -36,7 +36,8 @@
 # 用法：
 #   ./deploy.sh all        发布 gateway + jobs（默认）
 #   ./deploy.sh upgrade    停写窗口升级：build → revision 37 connector dry-run →
-#                          stop → 备份确认 → upgrade → start。revision 36 库的
+#                          stop → 定向备份（默认）或全量备份确认 → upgrade →
+#                          start。revision 36 库的
 #                          dry-run 若产出阻塞差异，按提示编辑
 #                          data/app/data/account-connector-*.json 后用
 #                          JUHE_AI_DEPLOY_CONNECTOR_MANIFEST=<文件名> 复跑。
@@ -64,7 +65,7 @@ SSH="ssh -i $REPO_ROOT/.local/project-resources/prod/assets/ssh/juhe_ai_cn103_ed
 HEALTH_URL=https://aijh.huanmin.top/__aisys__/health
 
 TARGET="${1:-all}"
-# upgrade 模式（升级兼容与迁移账本设计 §11.3）：build → 停写 → 备份确认 →
+# upgrade 模式（升级兼容与迁移账本设计 §11.3）：build → 停写 → 定向备份/全量确认 →
 # maintenance upgrade → 拉起；区别于 all 的「build 后直接滚动更新」。
 case "$TARGET" in
   # all 含 maintenance：一次性 CLI 的 schema/seed 变更必须随发版落地，否则
@@ -566,26 +567,42 @@ if [ "${UPGRADE_MODE:-0}" = "1" ]; then
     exit 1
   fi
 
-  echo "== 停写窗口备份确认 =="
-  echo "  升级备份维度（§20.5）：business 必备（chat/codex_context schema 已退役，revision 20 升级会 DROP juhe_codex_context——整库 pg_dump 已覆盖备份义务）；建议命令："
-  echo "    ssh $SERVER 'docker exec juhe-ai-postgres pg_dump -U juhe_ai -Fc juhe_ai > /opt/juhe-ai/backup/juhe_ai-pre-upgrade-\$(date +%Y%m%d-%H%M).dump'"
-  if [ "${JUHE_AI_DEPLOY_BACKUP_CONFIRMED:-0}" = "1" ]; then
-    # 非交互旁路（T184）：无人值守/管道场景 stdin 已被前置 ssh 吸走，交互 read
-    # 会无限悬挂。旁路不降安全门槛——改为远端客观校验：backup/ 下最新的
-    # juhe_ai-pre-upgrade-*.dump 须在 24h 内、非零大小，且经容器内 pg_restore -l
-    # 可读（docker cp 进临时路径，postgres 镜像自带 pg_restore；宿主未必有客户端）。
-    BACKUP_VERIFY_CMD="cd $SERVER_DIR && set -o pipefail; B=\$(ls -t backup/juhe_ai-pre-upgrade-*.dump 2>/dev/null | head -1); [ -n \"\$B\" ] && [ -s \"\$B\" ] && [ \$(( \$(date +%s) - \$(stat -c %Y \"\$B\") )) -lt 86400 ] && docker cp \"\$B\" juhe-ai-postgres:/tmp/deploy-backup-verify.dump >/dev/null && docker exec juhe-ai-postgres pg_restore -U juhe_ai -l /tmp/deploy-backup-verify.dump >/dev/null && docker exec juhe-ai-postgres rm -f /tmp/deploy-backup-verify.dump"
-    if $SSH "$SERVER" "bash -c '$BACKUP_VERIFY_CMD'"; then
-      echo "  非交互旁路：远端备份客观校验通过（存在、24h 内、pg_restore -l 可读）。"
+  # 备份策略（2026-12-07 用户裁决：能不备份就不备份）：日常安全网 = 203 每日
+  # 04:10 主动拉取的核心业务备份（7 份轮转），发布窗默认只对本次升级的待销毁
+  # 目标（maintenance print-destructive-targets，随新镜像读 DestructiveTargets）
+  # 做定向最小备份——to_regclass 过滤出库内现存表，pg_dump -Fc -t 逐表转储并
+  # 经 pg_restore -l 核验；无现存目标即零备份直接放行。全量整库备份退化为显式
+  # 授权通道：JUHE_AI_DEPLOY_FULL_BACKUP=1 时保留原 24h dump 校验/交互确认门。
+  # 命令串不得出现单引号（$SSH 以 bash -c '<单引号包裹>' 执行）。
+  echo "== 停写窗口备份策略（能不备份就不备份）=="
+  echo "  安全网：203 每日 04:10 核心业务备份（账户/授权/路由/配置纳入，usage/stats 流水排除，7 份轮转）；本次升级默认只做定向最小备份。"
+  if [ "${JUHE_AI_DEPLOY_FULL_BACKUP:-0}" = "1" ]; then
+    echo "  全量备份模式（JUHE_AI_DEPLOY_FULL_BACKUP=1 显式授权）：整库 pg_dump 覆盖备份义务，建议命令："
+    echo "    ssh $SERVER 'docker exec juhe-ai-postgres pg_dump -U juhe_ai -Fc juhe_ai > /opt/juhe-ai/backup/juhe_ai-pre-upgrade-\$(date +%Y%m%d-%H%M).dump'"
+    if [ "${JUHE_AI_DEPLOY_BACKUP_CONFIRMED:-0}" = "1" ]; then
+      # 非交互旁路（T184）：无人值守/管道场景 stdin 已被前置 ssh 吸走，交互 read
+      # 会无限悬挂。旁路不降安全门槛——改为远端客观校验：backup/ 下最新的
+      # juhe_ai-pre-upgrade-*.dump 须在 24h 内、非零大小，且经容器内 pg_restore -l
+      # 可读（docker cp 进临时路径，postgres 镜像自带 pg_restore；宿主未必有客户端）。
+      BACKUP_VERIFY_CMD="cd $SERVER_DIR && set -o pipefail; B=\$(ls -t backup/juhe_ai-pre-upgrade-*.dump 2>/dev/null | head -1); [ -n \"\$B\" ] && [ -s \"\$B\" ] && [ \$(( \$(date +%s) - \$(stat -c %Y \"\$B\") )) -lt 86400 ] && docker cp \"\$B\" juhe-ai-postgres:/tmp/deploy-backup-verify.dump >/dev/null && docker exec juhe-ai-postgres pg_restore -U juhe_ai -l /tmp/deploy-backup-verify.dump >/dev/null && docker exec juhe-ai-postgres rm -f /tmp/deploy-backup-verify.dump"
+      if $SSH "$SERVER" "bash -c '$BACKUP_VERIFY_CMD'"; then
+        echo "  非交互旁路：远端备份客观校验通过（存在、24h 内、pg_restore -l 可读）。"
+      else
+        echo "[FAIL] 非交互旁路校验失败：backup/ 下没有 24h 内可读的 juhe_ai-pre-upgrade-*.dump。请先完成备份（命令见上），或带有效备份重跑；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。" >&2
+        exit 1
+      fi
     else
-      echo "[FAIL] 非交互旁路校验失败：backup/ 下没有 24h 内可读的 juhe_ai-pre-upgrade-*.dump。请先完成备份（命令见上），或带有效备份重跑；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。" >&2
-      exit 1
+      printf "  已完成并验证可恢复备份？输入 YES 继续（其他输入中止，gateway/jobs 保持停止）："
+      read -r ANSWER || ANSWER=""
+      if [ "$ANSWER" != "YES" ]; then
+        echo "[FAIL] 未确认备份，升级中止；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。" >&2
+        exit 1
+      fi
     fi
   else
-    printf "  已完成并验证可恢复备份？输入 YES 继续（其他输入中止，gateway/jobs 保持停止）："
-    read -r ANSWER || ANSWER=""
-    if [ "$ANSWER" != "YES" ]; then
-      echo "[FAIL] 未确认备份，升级中止；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。" >&2
+    TARGETED_BACKUP_CMD="cd $SERVER_DIR && set -a && . ./.env && set +a && set -o pipefail; TF=\$(mktemp); if ! $REMOTE_COMPOSE_ENV docker compose --profile tool run --rm -T maintenance print-destructive-targets --dsn \"\$JUHE_AI_POSTGRES_URL\" > \"\$TF\"; then rm -f \"\$TF\"; echo \"[FAIL] print-destructive-targets 查询失败（含 --dsn 存在性过滤失败），定向备份中止；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。\" >&2; exit 1; fi; N=0; TABLES=\"\"; while read -r S T C; do [ -n \"\$S\" ] && [ -n \"\$T\" ] || continue; N=\$((N+1)); TABLES=\"\$TABLES -t \$S.\$T\"; done < \"\$TF\"; rm -f \"\$TF\"; if [ \"\$N\" -eq 0 ]; then echo \"  定向备份策略：本次升级无现存待销毁目标，零备份直接放行（安全网：203 每日 04:10 核心业务备份）。\"; exit 0; fi; D=backup/juhe_ai-pre-upgrade-targeted-\$(date +%Y%m%d-%H%M).dump; echo \"  定向最小备份 \$N 张待销毁表 → \$D（全量备份须 JUHE_AI_DEPLOY_FULL_BACKUP=1 显式授权）\"; if ! docker exec juhe-ai-postgres pg_dump -U juhe_ai -Fc \$TABLES juhe_ai > \"\$D\" || [ ! -s \"\$D\" ]; then echo \"[FAIL] 定向 pg_dump 失败；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。\" >&2; exit 1; fi; if ! docker cp \"\$D\" juhe-ai-postgres:/tmp/deploy-targeted-verify.dump >/dev/null || ! docker exec juhe-ai-postgres pg_restore -U juhe_ai -l /tmp/deploy-targeted-verify.dump >/dev/null || ! docker exec juhe-ai-postgres rm -f /tmp/deploy-targeted-verify.dump; then echo \"[FAIL] 定向备份 pg_restore -l 核验失败；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复。\" >&2; exit 1; fi; echo \"  定向备份完成并经 pg_restore -l 核验可读。\""
+    if ! $SSH "$SERVER" "bash -c '$TARGETED_BACKUP_CMD'"; then
+      echo "[FAIL] 定向备份失败（见上方远端输出）；gateway/jobs 保持停止，可手动 docker compose start gateway jobs 恢复，或改用 JUHE_AI_DEPLOY_FULL_BACKUP=1 走全量通道。" >&2
       exit 1
     fi
   fi
