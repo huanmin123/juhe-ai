@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckactive"
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprofile"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/safego"
 )
@@ -384,6 +385,10 @@ const scheduleRunNowIdempotencyTTL = 10 * time.Minute
 // scheduleRunNowRequestIDMax 约束 requestId 长度，防止无限键注入进程内缓存。
 const scheduleRunNowRequestIDMax = 128
 
+// scheduleRunNowBaseBudget 是 run-now 执行的默认基础预算（无题库时即总预算）。
+// 配置题库时预算按 QuizWorstCaseDuration 追加（见 execute）。
+const scheduleRunNowBaseBudget = 10 * time.Minute
+
 // ScheduleRunNowOutcome 是一次受理的可观察结果（单条响应体 / 批量条目共用）。
 type ScheduleRunNowOutcome struct {
 	ScheduleID string
@@ -413,7 +418,8 @@ type ScheduleRunNowService struct {
 	Store  *Store
 	Active *modelcheckactive.Registry
 	Now    func() time.Time
-	// RunBudget 限制一次异步执行的墙钟时长；0 用默认 10 分钟。
+	// RunBudget 限制一次异步执行的墙钟时长；0 用默认（基础 10 分钟+题库预算，
+	// 题库预算=按题量×两跳×阶梯最坏 QuizWorstCaseDuration，无题库即 10 分钟）。
 	RunBudget time.Duration
 	// RunIDWait 是单条受理等待 OnStarted 回调拿 runId 的窗口；0 用默认 3s。
 	RunIDWait time.Duration
@@ -704,7 +710,10 @@ func (s *ScheduleRunNowService) clearInflight(scheduleID string) {
 func (s *ScheduleRunNowService) execute(snapshot ScheduleRunNowSnapshot, runID chan string, release func()) {
 	budget := s.RunBudget
 	if budget <= 0 {
-		budget = 10 * time.Minute
+		// 题库感知预算（2026-12-07 裁决）：题库两跳按 90/180/300 秒阶梯计总
+		// 时间，最坏 574s/跳（含 2 次 2s 重试等待）；预算=基础 10 分钟+按题量
+		// 推导的最坏和（3 题最坏 3444s≈57.4 分钟）。无题库时维持基础 10 分钟。
+		budget = scheduleRunNowBaseBudget + modelcheckprobe.QuizWorstCaseDuration(len(snapshot.CustomQuestionIds))
 	}
 	runCtx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()

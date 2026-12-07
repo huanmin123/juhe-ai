@@ -17,10 +17,12 @@ import (
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckquestionbank"
 )
 
-// questionTestProbeTimeout 是单题提交前诊断的套件超时。整链同步预算由
-// 题库 HTTP 层的 120s ctx 截止为准（重试阶梯耗尽时 ctx 先到）；此处取同
-// 量级上限，仅作为 Options.Timeout 兜底。
-const questionTestProbeTimeout = 2 * time.Minute
+// questionTestProbeTimeout 是单题提交前诊断的套件超时兜底值。注意：它只是
+// Options.Timeout 兜底，不是有效上限——题库阶梯（QuizRetryOptions，90/180/300
+// 秒）存在时每次尝试覆盖它（见 modelcheckprobe/retry.go ExecuteWithRetry：
+// AttemptTimeouts 非空时 attemptOptions.Timeout 逐级取阶梯值）。有效同步上限
+// 是题库 HTTP 层的 questionTestTimeout（1200 秒）ctx 截止。
+const questionTestProbeTimeout = 1200 * time.Second
 
 // NewQuestionTestRunner 构造题库提交门禁的测试执行器。resolve 是目标解析
 // 端口（main 装配传 businessSource.Resolver()）；dispatcher 是检测链路的
@@ -83,7 +85,9 @@ func (r *questionTestRunner) TestQuestion(ctx context.Context, input modelcheckq
 // suiteFor 组装单题最小诊断套件：不挂 Tokenizer/ModelLimits/Comparison/
 // 进度 hook（本链路只跑 quiz 诊断族，其余家族不执行，快照依赖无观测面）。
 // Model 用解析出的上游映射模型，RequestModel 保留公开请求模型，二者不等
-// 即 ModelMappingApplied；Retry 取 quick 档（与手动检测默认档一致）。
+// 即 ModelMappingApplied；Retry 取 quick 档（与手动检测默认档一致），
+// QuizRetry 装配题库阶梯（本链路两跳全部走题库跳执行入口 executeQuiz，
+// quizRetryPolicy 命中 QuizRetry；Retry 仅作零值回退兜底）。
 // Capability 构造与 J3b 运行链（runtime.go probeSuite.Capability）同构：
 // 派发器接通时账户熔断门以 CredentialSourceAccountID 为准入键，缺失会被
 // Prepare 直接拦截（"account id is required"），故回退链与运行链逐字段对齐。
@@ -119,6 +123,7 @@ func (r *questionTestRunner) suiteFor(target Target, input modelcheckquestionban
 		Dispatcher:                r.dispatcher,
 		Capability:                keymodelruntime.Capability{CredentialSourceAccountID: credentialSourceID, KeyFingerprint: credentialSourceID, ClientModel: input.Model, ClientEndpointFamily: clientEndpointFamily, FinalUpstreamModel: probeModel, UpstreamEndpointMode: upstreamEndpointMode, DispatchRevision: target.DispatchRevision},
 		Retry:                     modelcheckprobe.RetryOptionsForProfile("quick"),
+		QuizRetry:                 modelcheckprobe.QuizRetryOptions(),
 		QuizRequested:             true,
 		QuizQuestions: []modelcheckprobe.QuizQuestion{{
 			Question:        input.QuestionText,

@@ -47,6 +47,37 @@ func TestRetryOptionsForProfileUsesNodeThreeAttemptBudget(t *testing.T) {
 	}
 }
 
+// TestQuizRetryOptionsLadder 钉死题库两跳专用阶梯（2026-12-07 裁决）：三次
+// 尝试、90/180/300 秒总时间口径，独立于通用探针阶梯 20/30/40。
+func TestQuizRetryOptionsLadder(t *testing.T) {
+	options := QuizRetryOptions()
+	if len(options.AttemptTimeouts) != 3 {
+		t.Fatalf("quiz ladder attempts=%d, want 3", len(options.AttemptTimeouts))
+	}
+	want := []time.Duration{90 * time.Second, 180 * time.Second, 300 * time.Second}
+	for index, timeout := range want {
+		if options.AttemptTimeouts[index] != timeout {
+			t.Fatalf("quiz ladder[%d]=%v, want %v", index, options.AttemptTimeouts[index], timeout)
+		}
+	}
+}
+
+// TestQuizWorstCaseDuration 钉死题库最坏总时间推导：每题两跳，每跳最坏 =
+// 阶梯和(570s)+重试等待(2×2s)=574s；n=1→1148s、n=3→3444s、n<=0→0。
+func TestQuizWorstCaseDuration(t *testing.T) {
+	cases := map[int]time.Duration{
+		0:  0,
+		-1: 0,
+		1:  1148 * time.Second,
+		3:  3444 * time.Second,
+	}
+	for questions, want := range cases {
+		if got := QuizWorstCaseDuration(questions); got != want {
+			t.Fatalf("QuizWorstCaseDuration(%d)=%v, want %v", questions, got, want)
+		}
+	}
+}
+
 func TestExecuteWithRetryDoesNotTrustAuthenticationStatusAsTerminal(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

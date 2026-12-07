@@ -12,13 +12,14 @@ import (
 // staleRunSweepThreshold 是遗留 running run 的收尾判定阈值：run 表的
 // updated_at 由 CreateRun（=started_at）、运行期心跳（Runtime.touchRunHeartbeat
 // 在每次 RenewClaim 成功后调用 TouchRun）与终态/终态后写点（ProjectOutcome、
-// MergeRunQualityDecision、MarkHealthSync）推进。代码内最长 run 预算：run-now
-// 默认 10 分钟、计划/恢复执行为 lease(6 分钟)-30 秒=5.5 分钟；手动 SSE run 无
-// 代码内墙钟预算，仅受每跳重试边界（20/30/40 秒）与客户端连接约束，带大题库
-// 的 full 手动 run 可以合法超过 15 分钟。心跳让 updated_at 持续前进后，30 分钟
-// 阈值只对真正失去心跳的 run 生效（默认 lease 1 分钟、心跳间隔 1/3 lease，
-// 阈值留有 30 倍余量）；即便误收，终态写以显式错误失败（ProjectOutcome 的
-// status='running' CAS），不会静默污染数据。
+// MergeRunQualityDecision、MarkHealthSync）推进。30 分钟阈值覆盖**非题库**
+// run 的代码内预算：run-now 基础预算 10 分钟、计划/恢复执行为 lease(6 分钟)-30
+// 秒=5.5 分钟；手动 SSE run 无代码内墙钟预算，仅受每跳重试边界（非题库探针
+// 20/30/40 秒）与客户端连接约束。题库感知的 run-now 预算（10 分钟 + 3 题×两跳
+// ×574s 最坏 ≈ 67.4 分钟，business_scheduler.execute）超过本阈值，依赖运行期
+// 心跳（RenewClaim 成功后 TouchRun，runtime.go）持续保活 updated_at，不会误收
+// 存活 run；心跳失活的 run 由本 sweep 收口，误收兜底是终态写以显式错误失败
+// （ProjectOutcome 的 status='running' CAS），不会静默污染数据。
 const staleRunSweepThreshold = 30 * time.Minute
 
 // staleRunErrorCode / staleRunErrorMessage 是收尾写入的终态语义：发起检测的

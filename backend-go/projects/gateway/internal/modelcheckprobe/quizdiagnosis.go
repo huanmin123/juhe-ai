@@ -73,7 +73,7 @@ func RunQuizDiagnosis(ctx context.Context, input Suite, timeout time.Duration) (
 	if upstreamMode == "" {
 		upstreamMode = modelcheckprofile.EndpointModeForProtocol(upstreamProtocol, stream)
 	}
-	run, familyTerminal := input.familyRunner(timeout)
+	run, familyTerminal := input.quizFamilyRunner(timeout)
 	var latencyMs int64
 	answerRequest, answerErr := input.tunedBasic(input.Model, question.Question, upstreamMode, stream, quizMaxOutputTokens, 0)
 	if answerErr != nil {

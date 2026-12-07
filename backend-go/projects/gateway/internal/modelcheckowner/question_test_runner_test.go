@@ -127,6 +127,17 @@ func TestQuestionTestRunnerSuiteAssembly(t *testing.T) {
 	if len(suite.Retry.AttemptTimeouts) != len(modelcheckprobe.RetryOptionsForProfile("quick").AttemptTimeouts) {
 		t.Fatalf("retry 必须取 quick 档: %+v", suite.Retry)
 	}
+	// QuizRetry 必须装配题库阶梯钉值（本链路两跳全走 executeQuiz，
+	// quizRetryPolicy 命中 QuizRetry；Retry 仅作零值回退兜底）。
+	wantQuizRetry := modelcheckprobe.QuizRetryOptions()
+	if len(suite.QuizRetry.AttemptTimeouts) != len(wantQuizRetry.AttemptTimeouts) {
+		t.Fatalf("quizRetry 必须取题库阶梯: %+v", suite.QuizRetry)
+	}
+	for index, timeout := range wantQuizRetry.AttemptTimeouts {
+		if suite.QuizRetry.AttemptTimeouts[index] != timeout {
+			t.Fatalf("quizRetry[%d]=%v, want %v", index, suite.QuizRetry.AttemptTimeouts[index], timeout)
+		}
+	}
 	if suite.Dispatcher != nil {
 		t.Fatal("nil dispatcher 必须原样传递（probe 回退直连）")
 	}

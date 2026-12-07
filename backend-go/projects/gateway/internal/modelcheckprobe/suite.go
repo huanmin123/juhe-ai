@@ -65,6 +65,11 @@ type Suite struct {
 	// Adapter is set only by the resolved source-account contract. The suite
 	// never infers a subscription lane from a generic OpenAI protocol.
 	Retry RetryOptions
+	// QuizRetry 是题库两跳（作答/裁判）专用的每尝试阶梯（总时间口径，
+	// QuizRetryOptions 90/180/300）。零值回退 s.Retry（既有套件与测试兼容）；
+	// 只随 manual / schedule_now / 题库测试链装配（计划/恢复链维持探针阶梯，
+	// 其执行预算受 scheduler lease fence 约束）。
+	QuizRetry RetryOptions
 	// QuizRequested marks that the owner resolved a custom quiz configuration.
 	// It stays true even when every configured id was filtered out, so the
 	// family still emits its "quiz_questions_unavailable" skipped item.
@@ -521,6 +526,29 @@ func catalogScopeSkip(kind, reason string) Evaluation {
 }
 
 func (s Suite) execute(ctx context.Context, request Request, timeout time.Duration) (Result, error) {
+	return s.executePolicy(ctx, request, timeout, s.Retry)
+}
+
+// executeQuiz 是题库两跳家族（RunQuizFamily / RunQuizDiagnosis）的执行入口：
+// 与 execute 同构，仅把重试策略换成 quizRetryPolicy()（题库阶梯或零值回退
+// 探针阶梯），其余行为逐字节等价。
+func (s Suite) executeQuiz(ctx context.Context, request Request, timeout time.Duration) (Result, error) {
+	return s.executePolicy(ctx, request, timeout, s.quizRetryPolicy())
+}
+
+// quizRetryPolicy 解析题库跳的重试策略：QuizRetry 已装配（AttemptTimeouts
+// 非空）时用题库阶梯，否则回退 s.Retry（既有套件与测试的零值兼容口径）。
+func (s Suite) quizRetryPolicy() RetryOptions {
+	if len(s.QuizRetry.AttemptTimeouts) > 0 {
+		return s.QuizRetry
+	}
+	return s.Retry
+}
+
+// executePolicy 是 execute 的参数化形态：probeOptions 构建与 hook 语义与
+// execute 完全一致，重试策略由调用方传入（探针族传 s.Retry，题库族传
+// quizRetryPolicy()）。
+func (s Suite) executePolicy(ctx context.Context, request Request, timeout time.Duration, retry RetryOptions) (Result, error) {
 	// Only the suite's primary mapped model may accept the public request model
 	// as a valid upstream echo. Auxiliary cross-model probes use their paired
 	// model directly and must retain strict matching for that paired request.
@@ -539,7 +567,7 @@ func (s Suite) execute(ctx context.Context, request Request, timeout time.Durati
 			s.OnProbeStarted(hook)
 		}
 	}
-	result, err := ExecuteWithRetry(ctx, request, options, s.Retry)
+	result, err := ExecuteWithRetry(ctx, request, options, retry)
 	if hooksEnabled && s.OnProbeCompleted != nil && err == nil {
 		hook.StatusCode = result.HTTPStatus
 		hook.Success = result.Success
@@ -579,12 +607,24 @@ func probeOutputPreview(output string) string {
 // still finish its in-memory aggregation with the terminal result, but the
 // upstream is never contacted again.
 func (s Suite) familyRunner(timeout time.Duration) (func(context.Context, Request) (Result, error), func() bool) {
+	return s.familyRunnerWith(timeout, s.execute)
+}
+
+// quizFamilyRunner 是题库两跳家族专用的 familyRunner：终态截断语义与
+// familyRunner 相同，执行侧换成 executeQuiz（题库阶梯）。
+func (s Suite) quizFamilyRunner(timeout time.Duration) (func(context.Context, Request) (Result, error), func() bool) {
+	return s.familyRunnerWith(timeout, s.executeQuiz)
+}
+
+// familyRunnerWith 是 familyRunner 的参数化形态：terminal 状态机只此一份，
+// 探针族（s.execute）与题库族（s.executeQuiz）共用。
+func (s Suite) familyRunnerWith(timeout time.Duration, execute func(context.Context, Request, time.Duration) (Result, error)) (func(context.Context, Request) (Result, error), func() bool) {
 	var terminal *Result
 	run := func(ctx context.Context, request Request) (Result, error) {
 		if terminal != nil {
 			return *terminal, nil
 		}
-		result, err := s.execute(ctx, request, timeout)
+		result, err := execute(ctx, request, timeout)
 		if err == nil && isTerminalProbeFailure(result) {
 			copy := result
 			terminal = &copy

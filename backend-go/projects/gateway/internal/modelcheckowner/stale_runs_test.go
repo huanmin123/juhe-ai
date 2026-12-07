@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/modelcheckprobe"
 )
 
 // TestStaleRunSweepSQLConstruction 钉死 PG 方言收尾语句的构造：schema 限定表
@@ -82,21 +84,26 @@ func TestSweepStaleRunsInputGuards(t *testing.T) {
 	}
 }
 
-// TestStaleRunSweepThresholdCoversBoundedBudgets 钉死阈值依据（BUG-0265）：
-// run 表 updated_at 在运行期由心跳 TouchRun 持续推进（每次 RenewClaim 成功后
-// 写一次），但阈值仍必须超过全部代码内 run 预算——run-now 默认 10 分钟、
-// 计划/恢复执行 ScheduleRunBudget(6 分钟 lease)=5.5 分钟——并对无预算的手动
-// SSE run 留出余量，取 30 分钟。
+// TestStaleRunSweepThresholdCoversBoundedBudgets 钉死阈值依据（BUG-0265，
+// 2026-12-07 题库预算批次改写）：30 分钟阈值覆盖**非题库** run 的代码内
+// 预算——run-now 基础预算 10 分钟、计划/恢复执行 ScheduleRunBudget(6 分钟
+// lease)=5.5 分钟——并对无预算的手动 SSE run 留出余量。题库感知的 run-now
+// 预算（基础 10 分钟 + 3 题两跳阶梯最坏 ≈ 67.4 分钟）超过本阈值是有意为之：
+// 存活 run 靠运行期心跳（RenewClaim 成功后 TouchRun）推进 updated_at 保活，
+// 心跳失活才由本 sweep 收口，误收兜底是终态 CAS 显式失败。
 func TestStaleRunSweepThresholdCoversBoundedBudgets(t *testing.T) {
-	runNowDefaultBudget := 10 * time.Minute
 	schedulerBudget := ScheduleRunBudget(6 * time.Minute)
-	if schedulerBudget <= 0 || schedulerBudget >= runNowDefaultBudget {
-		t.Fatalf("budget fixtures changed: scheduler=%v run-now=%v", schedulerBudget, runNowDefaultBudget)
+	if schedulerBudget <= 0 || schedulerBudget >= scheduleRunNowBaseBudget {
+		t.Fatalf("budget fixtures changed: scheduler=%v run-now=%v", schedulerBudget, scheduleRunNowBaseBudget)
 	}
-	if staleRunSweepThreshold <= runNowDefaultBudget {
-		t.Fatalf("sweep threshold=%v must exceed the largest in-code run budget=%v", staleRunSweepThreshold, runNowDefaultBudget)
+	if staleRunSweepThreshold <= scheduleRunNowBaseBudget {
+		t.Fatalf("sweep threshold=%v must exceed the largest non-quiz in-code run budget=%v", staleRunSweepThreshold, scheduleRunNowBaseBudget)
 	}
-	if staleRunSweepThreshold < 2*runNowDefaultBudget {
-		t.Fatalf("sweep threshold=%v must keep >=2x headroom over the run-now budget=%v", staleRunSweepThreshold, runNowDefaultBudget)
+	if staleRunSweepThreshold < 2*scheduleRunNowBaseBudget {
+		t.Fatalf("sweep threshold=%v must keep >=2x headroom over the non-quiz run-now budget=%v", staleRunSweepThreshold, scheduleRunNowBaseBudget)
+	}
+	quizAwareBudget := scheduleRunNowBaseBudget + modelcheckprobe.QuizWorstCaseDuration(3)
+	if quizAwareBudget <= staleRunSweepThreshold {
+		t.Fatalf("quiz-aware run-now budget=%v must exceed the threshold and rely on the run heartbeat", quizAwareBudget)
 	}
 }

@@ -383,7 +383,17 @@ func (s *Runtime) run(ctx context.Context, request RunRequest, onEvent func(Prog
 		return s.finishFailure(ctx, runID, input, claim, now, fmt.Errorf("resolve J3b custom quiz questions: %w", quizErr))
 	}
 	probeModel := upstreamModel
-	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), SupportedModels: append([]string(nil), target.SupportedModels...), Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptionsForProfile(request.Profile), QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
+	// 题库阶梯只随 manual / schedule_now 触发链装配（2026-12-07 裁决）：
+	// 计划/恢复链维持探针阶梯 20/30/40——其执行预算受 scheduler lease fence
+	// 约束（ScheduleRunBudget=lease−30s≈5.5 分钟，租约 claim 时写入且不续期），
+	// 题库阶梯最坏 574s/跳装不下；贸然装配会把原本快速终态的题库失败变成
+	// 5.5 分钟整轮 failed 并丢失非题库族结果（回归）。该链的题库感知阶梯与
+	// 租约设计登记在 docs/待办与阻塞事项.md。
+	quizRetry := modelcheckprobe.RetryOptions{}
+	if triggerKind == "manual" || triggerKind == TriggerKindScheduleNow {
+		quizRetry = modelcheckprobe.QuizRetryOptions()
+	}
+	probeSuite := modelcheckprobe.Suite{Endpoint: target.Endpoint, ProviderCode: target.ProviderCode, ProviderProtocolProfileID: target.ProviderProtocolProfileID, Headers: target.Headers, Model: probeModel, RequestModel: request.Model, ModelMappingApplied: probeModel != request.Model, Profile: request.Profile, Protocol: target.Protocol, UpstreamProtocol: target.UpstreamProtocol, EndpointMode: target.EndpointMode, UpstreamEndpointMode: target.UpstreamEndpointMode, SupportedEndpointModes: append([]string(nil), target.SupportedEndpointModes...), SupportedModels: append([]string(nil), target.SupportedModels...), Tokenizer: s.Tokenizer, ModelLimits: s.ModelLimits, Retry: modelcheckprobe.RetryOptionsForProfile(request.Profile), QuizRetry: quizRetry, QuizRequested: quizRequested, QuizQuestions: quizQuestions, TimeoutPenalty: request.TimeoutPenaltyEnabled}
 	probeSuite.Dispatcher = s.Dispatcher
 	probeSuite.Client = target.Client
 	// 逐探针进度事件：只转发 modelcheckprobe 的真实 hook（每个带标签探针

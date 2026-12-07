@@ -442,8 +442,12 @@ func (h *HTTPHandlers) ServeByIds(w http.ResponseWriter, r *http.Request) {
 }
 
 // questionTestTimeout 是单次提交前测试的同步等待上限（两跳诊断：作答 +
-// 裁判，各带 quick 档重试阶梯；ctx 截止为准，防止重试阶梯超出同步预算）。
-const questionTestTimeout = 120 * time.Second
+// 裁判，各走题库阶梯 90/180/300 秒）。1200 秒覆盖题库两跳新阶梯最坏
+// （574s/跳 × 2 ≈ 1148s）+ DB/解析余量；2026-12-07 已核实三层不会更早掐断
+// （gateway HTTP server 无 WriteTimeout、ReadTimeout 只约束请求体读取，
+// Caddyfile 未配 timeouts，前端 axios 不设超时；浏览器网络栈与用户侧代理
+// 不在已核实范围内）。ctx 截止为准。
+const questionTestTimeout = 1200 * time.Second
 
 // ServeTest 同步执行一次提交前测试（POST …/question-bank/test，双前缀
 // 共用）：以 actor 身份对指定账户/模型发起单题两跳诊断，结果落
