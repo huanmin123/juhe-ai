@@ -33,10 +33,13 @@ func TestPostgresAccountsHealthCheckSupportedModelTrigger(t *testing.T) {
 	insertAccount := func(execer interface {
 		ExecContext(context.Context, string, ...any) (sql.Result, error)
 	}, id string, deletedAt any) error {
+		// revision 45 起 accounts 无 vendor_code 列（连接身份唯一载体为
+		// connection_driver_code）；vendors 种子行仅为保留测试原 setup，账户
+		// 已不再引用 vendors 表。
 		_, err := execer.ExecContext(ctx, `INSERT INTO juhe_business.accounts
-			(id, system_account_id, vendor_code, connection_driver_code, name,
+			(id, system_account_id, connection_driver_code, name,
 			 protocol_face, credentials_encrypted, deleted_at, created_at, updated_at)
-			VALUES ($1, 'sys-1', 'gpt', 'gpt', $1, 'chat_completions', 'encrypted', $2,
+			VALUES ($1, 'sys-1', 'gpt', $1, 'chat_completions', 'encrypted', $2,
 			 '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, id, deletedAt)
 		return err
 	}

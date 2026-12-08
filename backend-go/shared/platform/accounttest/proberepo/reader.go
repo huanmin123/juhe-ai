@@ -32,8 +32,10 @@ import (
 // AccountForTestView 是 find_account_for_test 的完整投影（含凭据）。
 type AccountForTestView struct {
 	accountquality.AccountForTest
-	// ProviderCode 投影自 accounts.vendor_code（供应商解耦 §8：旧
-	// provider_code 身份列退役）。account_type/oauth_type 列已随 revision 39
+	// ProviderCode 投影自 accounts.connection_driver_code（供应商解耦 §8：旧
+	// provider_code 身份列退役；revision 45 起 vendor_code 列已删，连接驱动
+	// 身份唯一载体为 connection_driver_code）。account_type/oauth_type 列已随
+	// revision 39
 	// DROP（PLAN-20261130T030430596Z）：账户只剩 API Key 一种形态。
 	ProviderCode              string
 	ProviderProtocolProfileID string
@@ -64,8 +66,9 @@ type AccountForTestView struct {
 }
 
 // accountRowSQL 是账户主查询（owner + authorized instance 双路径合一）。
-// 供应商解耦读侧契约：身份列 vendor_code 替代 provider_code/client_compatibility；
-// 授权实例行不承载资源事实（设计 §2.1），vendor_code/credentials_encrypted
+// 供应商解耦读侧契约：身份列 connection_driver_code 替代 provider_code/
+// client_compatibility（revision 45 起 vendor_code 列已删）；
+// 授权实例行不承载资源事实（设计 §2.1），connection_driver_code/credentials_encrypted
 // 均按来源账户 CASE 投影（实例行的凭据只是 "{}" 占位，解密会失败）。
 // revision 39 起 account_type/oauth_type 列已 DROP，不再出现在读侧
 // （PLAN-20261130T030430596Z）。
@@ -82,7 +85,7 @@ type AccountForTestView struct {
 var accountRowSQL = `
     SELECT a.id, a.system_account_id, a.name,
       a.status, a.schedulable,
-      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.vendor_code ELSE COALESCE(src.vendor_code, a.vendor_code) END,
+      CASE WHEN a.authorization_instance_authorization_id IS NULL THEN a.connection_driver_code ELSE COALESCE(src.connection_driver_code, a.connection_driver_code) END,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN ` + accountidentity.ProtocolCodeSQL("a.id") + ` ELSE ` + accountidentity.ProtocolCodeSQL("src.id") + ` END,
       CASE WHEN a.authorization_instance_authorization_id IS NULL THEN ` + accountidentity.ProtocolVersionSQL("a.id") + ` ELSE ` + accountidentity.ProtocolVersionSQL("src.id") + ` END,
       COALESCE(a_check.upstream_model, src_check.upstream_model),
@@ -575,7 +578,8 @@ type CandidateAccount struct {
 	accountquality.OpenAIAccountCandidate
 	AccountOwnerSystemAccountID string
 	CredentialSourceAccountID   string
-	// ProviderCode 投影自资源账户 vendor_code（供应商解耦 §8）；
+	// ProviderCode 投影自资源账户 connection_driver_code（供应商解耦 §8；
+	// revision 45 起 vendor_code 列已删）；
 	// ProviderProtocolProfileID 由资源账户健康检查连接的 connection_preset_code
 	// 经 exactkeyprobe.ConnectionPresetProfileID 派生（下游 profile_* 形状不变）；
 	// ClientCompatibility 随目标 schema 删除恒为空（codex_responses 兼容画像
@@ -638,14 +642,14 @@ func (s *Store) LoadAccountForGroup(ctx context.Context, groupID, accountID, sys
 		return nil, err
 	}
 	query := fmt.Sprintf(`
-    SELECT a.id, a.system_account_id, a.name, a.status, a.vendor_code,
+    SELECT a.id, a.system_account_id, a.name, a.status, a.connection_driver_code,
 	  `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
 	  `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version,
 	      a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.proxy_profile_id,
       a.availability_schedule_gate,
       a.authorization_instance_authorization_id, a.authorization_instance_source_account_id,
       a.authorization_instance_owner_system_account_id,
-	  src.id AS resource_account_id, src.vendor_code AS resource_vendor_code,
+	  src.id AS resource_account_id, src.connection_driver_code AS resource_vendor_code,
 	  `+accountidentity.ProtocolCodeSQL("src.id")+` AS resource_protocol_code,
 	  `+accountidentity.ProtocolVersionSQL("src.id")+` AS resource_protocol_version,
       src.status AS resource_status,
@@ -1040,7 +1044,7 @@ func (s *Store) HasAPIKeyEntry(ctx context.Context, candidate *accountquality.Op
 // LoadAccountForGroupFull 按账户 ID 重载候选凭据（HasAPIKeyEntry 使用）。
 func (s *Store) LoadAccountForGroupFull(ctx context.Context, accountID string) (*CandidateAccount, error) {
 	query := fmt.Sprintf(`
-    SELECT a.id, a.name, a.status, a.vendor_code,
+    SELECT a.id, a.name, a.status, a.connection_driver_code,
       `+accountidentity.ProtocolCodeSQL("a.id")+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL("a.id")+` AS protocol_version,
       a.config_revision, a.dispatch_revision, a.credentials_encrypted, a.system_account_id
@@ -1265,7 +1269,7 @@ func (s *Store) LoadAccountMetadataByIds(ctx context.Context, ids []string) (map
 			placeholders[index] = "?"
 			args[index] = id
 		}
-		query := "SELECT id, system_account_id, COALESCE(vendor_code, '') FROM " + s.table("accounts") +
+		query := "SELECT id, system_account_id, COALESCE(connection_driver_code, '') FROM " + s.table("accounts") +
 			" WHERE id IN (" + strings.Join(placeholders, ", ") + ") AND deleted_at IS NULL"
 		rows, err := s.db.QueryContext(ctx, s.bind(query), args...)
 		if err != nil {

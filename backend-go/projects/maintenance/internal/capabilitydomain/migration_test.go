@@ -51,7 +51,8 @@ func openMigrationDB(t *testing.T) *sql.DB {
 		}
 		for _, seed := range []string{
 			// fixtures 依赖的父行：system_accounts（accounts.system_account_id FK）
-			// 与 vendors（accounts.vendor_code FK，fixtures 固定 'gpt'）。
+			// 与 vendors（fixtures 固定 'gpt'；accounts.vendor_code 外键已随
+			// revision 45 删列退役，vendors 行保留为模型/目录域词表父行）。
 			`INSERT INTO "juhe_business"."system_accounts"
 				(id, username, display_name, description, role, status, password_hash, created_at, updated_at)
 				VALUES ('sys-1', 'sys-1', 'sys-1', NULL, 'user', 'active', 'hash', '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z')
@@ -185,11 +186,18 @@ func seedFixtures(t *testing.T, db *sql.DB, fixtures []accountFixture) {
 			identityValues = ", 'openai', 'v1'"
 			typeColumn = "type"
 		}
+		// revision 45：vendor_code 列已随 fresh 终态删除（连接身份唯一载体为
+		// connection_driver_code，历史 CHECK 强制两者恒等），种子按表形状投影；
+		// openLegacyDB 夹具旧形状仍带该列。
+		vendorColumns, vendorValues := ", vendor_code", ", 'gpt'"
+		if !accountsColumnPresent(t, db, "vendor_code") {
+			vendorColumns, vendorValues = "", ""
+		}
 		statement := `INSERT INTO "juhe_business"."accounts"
-			(id, system_account_id, vendor_code, connection_driver_code` + identityColumns + `,
+			(id, system_account_id` + vendorColumns + `, connection_driver_code` + identityColumns + `,
 			 name, ` + typeColumn + `, credentials_encrypted,
 			 authorization_instance_source_account_id, deleted_at, created_at, updated_at` + domainColumn + `)
-			VALUES ('` + f.id + `', 'sys-1', 'gpt', 'gpt'` + identityValues + `,
+			VALUES ('` + f.id + `', 'sys-1'` + vendorValues + `, 'gpt'` + identityValues + `,
 			 '` + f.id + `', 'api_key', '` + fixtureCredentials(t, f) + `',
 			 ` + source + `, ` + deletedAt + `, '2026-10-01T00:00:00Z', '2026-10-01T00:00:00Z'` + domainValues + `)`
 		if _, err := db.Exec(statement); err != nil {
@@ -207,6 +215,18 @@ func legacyAccountsShape(t *testing.T, db *sql.DB) bool {
 	if err := db.QueryRow(`SELECT count(*) FROM information_schema.columns
 		WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = 'protocol_code'`).Scan(&count); err != nil {
 		t.Fatalf("probe accounts shape: %v", err)
+	}
+	return count > 0
+}
+
+// accountsColumnPresent 探测 accounts 某列是否在位（revision 45 起夹具按
+// vendor_code 列有无投影种子列清单）。
+func accountsColumnPresent(t *testing.T, db *sql.DB, column string) bool {
+	t.Helper()
+	var count int
+	if err := db.QueryRow(`SELECT count(*) FROM information_schema.columns
+		WHERE table_schema = 'juhe_business' AND table_name = 'accounts' AND column_name = $1`, column).Scan(&count); err != nil {
+		t.Fatalf("probe accounts column %s: %v", column, err)
 	}
 	return count > 0
 }

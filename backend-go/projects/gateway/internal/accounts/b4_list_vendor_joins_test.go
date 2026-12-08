@@ -7,8 +7,10 @@ package accounts
 // vendor_code：JOIN 键、过滤列与排序键统一走 `COALESCE(accounts.vendor_code,'')`。
 //
 // 2026-12-02 账户去供应商化后列表不再返回 providerName，也不再 JOIN
-// vendors/source_vendors；本用例改为钉「无 vendors 目录行也能列表成功，
-// providerCode 仍取 vendor_code」的健壮性分支。
+// vendors/source_vendors；本用例改为钉「无 vendors 目录行也能列表成功」的
+// 健壮性分支。2026-12-08 vendor_code 列退役（账户列表模型系列筛选与
+// vendor_code 退役设计 §4.1）后行身份键换轨 driverCode（值 =
+// connection_driver_code，与原 vendor_code 恒等），未知目录行仍按原值回显。
 
 import (
 	"context"
@@ -29,17 +31,17 @@ func TestB4ListVendorCodeWithoutProviderName(t *testing.T) {
 		}
 		return value
 	}
-	seed := func(t *testing.T, id, name string, vendorCode any, driver string) {
+	seed := func(t *testing.T, id, name string, driver string) {
 		t.Helper()
 		checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
-		env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+		env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 			name, account_type, status,
 			credentials_encrypted, credential_mask, health_check_supported_model_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, 'api_key', 'active', ?, 'sk-see***', ?, ?, ?)`,
-			id, adminID, vendorCode, driver, name, sealed(t, id), checkModelID, now, now)
+			VALUES (?, ?, ?, ?, 'api_key', 'active', ?, 'sk-see***', ?, ?, ?)`,
+			id, adminID, driver, name, sealed(t, id), checkModelID, now, now)
 	}
-	seed(t, "acc-b4-vendor", "b4-vendor", "gpt", "gpt")
-	seed(t, "acc-b4-orphan", "b4-orphan", "legacy-vendor", "legacy-vendor")
+	seed(t, "acc-b4-vendor", "b4-vendor", "gpt")
+	seed(t, "acc-b4-orphan", "b4-orphan", "legacy-vendor")
 
 	page, err := env.store.ListPage(context.Background(), scope, ListOptions{Page: 1, PageSize: 10})
 	if err != nil {
@@ -49,18 +51,18 @@ func TestB4ListVendorCodeWithoutProviderName(t *testing.T) {
 	for _, item := range page.Items {
 		byID[item.ID] = item
 	}
-	vendor := byID["acc-b4-vendor"]
-	if vendor.ID == "" {
-		t.Fatal("vendor 行应在列表中")
+	known := byID["acc-b4-vendor"]
+	if known.ID == "" {
+		t.Fatal("registry 注册驱动行应在列表中")
 	}
-	if vendor.ProviderCode != "gpt" {
-		t.Fatalf("真实厂商行 providerCode 应取 vendor_code：%q", vendor.ProviderCode)
+	if known.DriverCode != "gpt" {
+		t.Fatalf("registry 注册驱动行 driverCode 应取 connection_driver_code：%q", known.DriverCode)
 	}
 	orphan := byID["acc-b4-orphan"]
 	if orphan.ID == "" {
-		t.Fatal("孤儿厂商行应在列表中")
+		t.Fatal("目录外驱动行应在列表中")
 	}
-	if orphan.ProviderCode != "legacy-vendor" {
-		t.Fatalf("孤儿厂商行 providerCode 应取 vendor_code：%q", orphan.ProviderCode)
+	if orphan.DriverCode != "legacy-vendor" {
+		t.Fatalf("目录外驱动行 driverCode 应原值回显 connection_driver_code：%q", orphan.DriverCode)
 	}
 }

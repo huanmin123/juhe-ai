@@ -172,12 +172,13 @@ func TestMediaJobsListRequiresAdmin(t *testing.T) {
 func TestMediaJobsListRowsAndFilters(t *testing.T) {
 	env := newTestEnv(t)
 	// vendor 水合源：accounts 行（B4① 拆除 media_jobs.provider_code 后读面
-	// 经 LEFT JOIN accounts 取 vendor_code）；名称水合源：api_keys 行（列表
+	// 经 LEFT JOIN accounts 取身份列；revision 45 起该列为 connection_driver_code，
+	// wire 键 providerCode 保留）；名称水合源：api_keys 行（列表
 	// API Key 列展示名称，不展示内部 ID）。
 	for _, seed := range []struct{ id, vendor string }{
 		{"acc_1", "gpt"}, {"acc_2", "gpt"},
 	} {
-		if _, err := env.db.Exec(fixtureBind("INSERT INTO accounts (id, vendor_code) VALUES (?, ?)"), seed.id, seed.vendor); err != nil {
+		if _, err := env.db.Exec(fixtureBind("INSERT INTO accounts (id, connection_driver_code) VALUES (?, ?)"), seed.id, seed.vendor); err != nil {
 			t.Fatalf("seed accounts: %v", err)
 		}
 	}

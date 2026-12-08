@@ -402,7 +402,7 @@ func (l *ProjectionItemLoader) loadAPIKeyRuntimeSummaries(ctx context.Context, a
 		// 派生（实例投影到来源账户连接）；revision 39 起 account_type 列已 DROP
 		// （账户只剩 API Key 一种形态，PLAN-20261130T030430596Z）。
 		err := l.db.QueryRowContext(ctx, `
-        SELECT a.credentials_encrypted, COALESCE(src.vendor_code, a.vendor_code, ''),
+        SELECT a.credentials_encrypted, COALESCE(src.connection_driver_code, a.connection_driver_code, ''),
           `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_code,
           `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a"))+` AS protocol_version
         FROM `+l.table("accounts")+` a

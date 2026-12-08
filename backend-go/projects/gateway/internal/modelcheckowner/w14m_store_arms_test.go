@@ -110,8 +110,8 @@ func TestW14MTrustProjectionWriteArms(t *testing.T) {
 
 // w14mOptionsDDL 与 account_options_test 的表结构一致（revision 38：协议列退役、type 更名 account_type）。
 var w14mOptionsDDL = []string{
-	// 目标 schema（设计 §2.1/§9）：账户探针身份 = (vendor_code, 健康检查连接)。
-	`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,vendor_code TEXT,connection_driver_code TEXT,account_type TEXT,status TEXT,schedulable INTEGER,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,proxy_profile_id TEXT,health_check_connection_id TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
+	// 目标 schema（设计 §2.1/§9）：账户探针身份 = (connection_driver_code, 健康检查连接)。
+	`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,account_type TEXT,status TEXT,schedulable INTEGER,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,proxy_profile_id TEXT,health_check_connection_id TEXT,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
 	`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 	// w14mOptionsAccountsDDL 的 group_accounts 需含 system_account_id。
 	`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,group_id TEXT,account_authorization_id TEXT,enabled INTEGER)`,
@@ -134,7 +134,7 @@ func w14mSeedOptionAccount(t *testing.T, db *sql.DB, id, systemID string) {
 		`INSERT INTO account_connections(id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-` + id + `','` + id + `','gpt_openai_v1','https://example.invalid/v1',1)`,
 		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','` + systemID + `',1)`,
 		`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('` + id + `','` + systemID + `','group-1',1)`,
-		`INSERT INTO accounts(id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,deleted_at) VALUES ('` + id + `','` + systemID + `','` + id + `','gpt','gpt','api_key','active',1,'conn-` + id + `',NULL)`,
+		`INSERT INTO accounts(id,system_account_id,name,connection_driver_code,account_type,status,schedulable,health_check_connection_id,deleted_at) VALUES ('` + id + `','` + systemID + `','` + id + `','gpt','api_key','active',1,'conn-` + id + `',NULL)`,
 	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {

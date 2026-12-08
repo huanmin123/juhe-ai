@@ -32,7 +32,8 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 	if _, err := db.ExecContext(ctx, `ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`); err != nil {
 		t.Fatalf("停用检查模型守卫触发器失败: %v", err)
 	}
-	// accounts.vendor_code 外键指向 vendors.code，先播 gpt vendor。
+	// models.vendor_code 外键指向 vendors.code，先播 gpt vendor（accounts 行
+	// 自 revision 45 起只落 connection_driver_code，无 vendor 列）。
 	// revision 38：vendors.default_supported_models_json 列已退役，不再插。
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.vendors
 		(id, code, name, enabled, created_at, updated_at)
@@ -47,8 +48,8 @@ func w20SeedMappingFixture(t *testing.T, db *sql.DB) {
 		t.Fatalf("seed system account: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, vendor_code, connection_driver_code, name, account_type, protocol_face, status, credentials_encrypted, created_at, updated_at)
-		VALUES ('acc-w20', 'sys-w20', 'gpt', 'gpt', 'acc-w20', 'api_key', 'chat_completions', 'active', 'sealed', $1, $1)`, now); err != nil {
+		(id, system_account_id, connection_driver_code, name, account_type, protocol_face, status, credentials_encrypted, created_at, updated_at)
+		VALUES ('acc-w20', 'sys-w20', 'gpt', 'acc-w20', 'api_key', 'chat_completions', 'active', 'sealed', $1, $1)`, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO juhe_business.account_connections

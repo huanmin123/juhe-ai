@@ -80,7 +80,7 @@ const testPayload: AccountTestPayload = { model: 'gpt-5.1', testEndpointMode: 'c
 
 assertDeepEqual(
   buildAccountTestPayload({ model: '  gpt-5.1  ', testEndpointMode: 'account_default' }, accountFixture({
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1'
   })),
@@ -89,7 +89,7 @@ assertDeepEqual(
 )
 assertDeepEqual(
   buildAccountTestPayload({ model: '', testEndpointMode: 'responses_sse' }, accountFixture({
-    providerCode: 'deepseek',
+    driverCode: 'deepseek',
     providerProtocolProfileId: 'profile_deepseek_openai_v1',
     protocolCode: 'openai',
     protocolVersion: 'v1'
@@ -99,7 +99,7 @@ assertDeepEqual(
 )
 assertDeepEqual(
   buildAccountTestPayload({ model: 'claude-opus-4-8', testEndpointMode: 'account_default' }, accountFixture({
-    providerCode: 'anthropic',
+    driverCode: 'anthropic',
     providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
     protocolCode: 'anthropic',
     protocolVersion: 'v1'
@@ -228,7 +228,7 @@ function taskFixture(id: string): AccountTestTask {
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     id: 'account_session_client',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name: 'Session Client 测试账户',
     type: 'api_key',
     credentials: {},

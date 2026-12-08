@@ -301,9 +301,10 @@ func (r *PostgresDirectInputReader) makeProxy(kind, host string, port int64, use
 	return &ciphertext, nil
 }
 
-// candidateProvider 返回余额候选的 provider 标签：直接取 accounts.vendor_code。
-// generic_http / 空 vendor 账户已退役并由 DB CHECK 禁止，异常空值保持空串并在
-// 下游 fail closed，不再用连接器代码占位。
+// candidateProvider 返回余额候选的 provider 标签：直接取
+// accounts.connection_driver_code（revision 45 起 vendor_code 列已删，CHECK
+// 曾强制两者恒等）。generic_http / 空 vendor 账户已退役并禁止，异常空值保持
+// 空串并在下游 fail closed，不再用连接器代码占位。
 func candidateProvider(vendorCode sql.NullString) string {
 	return strings.TrimSpace(vendorCode.String)
 }
@@ -324,10 +325,10 @@ func j2CandidateSQL(kind candidateReadKind) string {
 	if kind == candidateReadRecovery {
 		limit = "$1"
 	}
-	// 供应商解耦读侧（设计 §9.11 目标列集无 provider_code）：身份列改
-	// COALESCE(vendor_code,'')，与 jobs cmd SQLite 侧 balanceDetectRuntime 同口径；
-	// 真实厂商账户 vendor 恒非空。
-	return `SELECT a.id,a.system_account_id,a.config_revision,a.dispatch_revision,COALESCE(a.vendor_code,''),a.status,a.schedulable,a.balance_query_enabled,a.balance_query_config_json,a.balance_query_next_refresh_at,a.credentials_encrypted,a.credential_fingerprint,a.proxy_profile_id,p.id,p.type,p.host,p.port,p.username,p.password_encrypted,p.enabled,
+	// 供应商解耦读侧（设计 §9.11 目标列集无 provider_code）：身份列为
+	// COALESCE(connection_driver_code,'')（revision 45 起替代 vendor_code，值恒等），
+	// 与 jobs cmd 侧 balanceDetectRuntime 同口径；真实厂商账户恒非空。
+	return `SELECT a.id,a.system_account_id,a.config_revision,a.dispatch_revision,COALESCE(a.connection_driver_code,''),a.status,a.schedulable,a.balance_query_enabled,a.balance_query_config_json,a.balance_query_next_refresh_at,a.credentials_encrypted,a.credential_fingerprint,a.proxy_profile_id,p.id,p.type,p.host,p.port,p.username,p.password_encrypted,p.enabled,
 		COALESCE(a.proxy_pool_id,''),pool.enabled,lease.proxy_profile_id,lease_profile.type,lease_profile.host,lease_profile.port,lease_profile.username,lease_profile.password_encrypted,lease_profile.enabled,COALESCE(lease_profile.pool_health_status,'unknown'),lease_member.enabled,lease_profile.pool_health_failure_streak
 		FROM juhe_business.accounts a
 		LEFT JOIN juhe_business.proxy_profiles p ON p.id=a.proxy_profile_id

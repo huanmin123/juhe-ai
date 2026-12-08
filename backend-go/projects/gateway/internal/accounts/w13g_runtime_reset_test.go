@@ -175,10 +175,10 @@ func w13gSeedAuthInstance(t *testing.T, env *testEnv, ownerID, granteeID, suffix
 	}
 	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。revision 38：协议身份
 	// 不落库（派生回落 openai/v1）。
-	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted,
+	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, connection_driver_code, name, account_type, status, credentials_encrypted,
 		credential_mask, health_check_endpoint_mode, created_at, updated_at,
 		authorization_instance_authorization_id, authorization_instance_source_account_id)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'api_key', ?, ?, '', 'chat_json', ?, ?, ?, ?)`,
+		VALUES (?, 1, 1, ?, 'gpt', ?, 'api_key', ?, ?, '', 'chat_json', ?, ?, ?, ?)`,
 		instanceID, granteeID, "w13g-inst-"+suffix, instanceStatus, sealed, now, now, authID, sourceID)
 	if withBinding {
 		env.exec(t, `INSERT INTO group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at, account_authorization_id)
@@ -866,10 +866,10 @@ func TestW13GAuthorizedDispatchDirectArms(t *testing.T) {
 	}
 	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。revision 38：协议身份
 	// 不落库（派生回落 openai/v1）。
-	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, vendor_code, connection_driver_code, name, account_type, status, credentials_encrypted,
+	env.exec(t, `INSERT INTO accounts (id, config_revision, dispatch_revision, system_account_id, connection_driver_code, name, account_type, status, credentials_encrypted,
 		credential_mask, health_check_endpoint_mode, created_at, updated_at,
 		authorization_instance_authorization_id, authorization_instance_source_account_id)
-		VALUES ('acc-w13g-inst-empty', 1, 1, ?, 'gpt', 'gpt', 'w13g-empty', 'api_key',
+		VALUES ('acc-w13g-inst-empty', 1, 1, ?, 'gpt', 'w13g-empty', 'api_key',
 		'rate_limited', ?, '', 'chat_json', ?, ?, 'ra-w13g-empty', '')`,
 		alice, sealed, now, now)
 	empty := base

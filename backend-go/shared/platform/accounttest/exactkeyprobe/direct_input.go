@@ -63,10 +63,10 @@ type DirectAccount struct {
 	CooldownUntil                              *time.Time
 	Cooldown                                   *CooldownFence
 	TemporaryUnavailableContinuousProbeEnabled bool
-	// 供应商解耦（设计 §2.1）：Provider 读取侧由 vendor_code 投影，
-	// ProtocolProfileID 由健康检查连接的 connection_preset_code 经
-	// ConnectionPresetProfileID 派生；探针上游地址是健康检查连接行的
-	// base_url（凭据 JSON 不再携带 base_url）。
+	// 供应商解耦（设计 §2.1；revision 45 起 vendor_code 列已删，Provider
+	// 投影值源 = connection_driver_code，值恒等），ProtocolProfileID 由健康
+	// 检查连接的 connection_preset_code 经 ConnectionPresetProfileID 派生；
+	// 探针上游地址是健康检查连接行的 base_url（凭据 JSON 不再携带 base_url）。
 	ConnectionPresetCode string
 	ConnectionBaseURL    string
 }
@@ -236,7 +236,8 @@ func validateDirectAccount(account DirectAccount, now time.Time) error {
 	}
 	// 供应商解耦：profile/provider 协议元数据校验移到 ToInput 的 effective
 	// （授权实例按来源账户投影）之后统一执行；实例行在新 schema 不再冗余
-	// 身份列（vendor_code/preset 均为 NULL），此处只校验账户行自身事实。
+	// 身份/连接列（历史 vendor_code/preset 列已随 revision 45 与列退役删除），
+	// 此处只校验账户行自身事实。
 	if account.Status != "active" && account.Status != "pending_test" && account.Status != "temporary_unavailable" && account.Status != "rate_limited" {
 		return fmt.Errorf("PG direct input 的账户状态不可探活")
 	}
@@ -458,8 +459,9 @@ func isSupportedDirectProfile(profile, provider, mode string) bool {
 	case "profile_gemini_native_v1beta":
 		return provider == "gemini" && geminiProfileMode(mode)
 	// 通用中转 3 档（2026-12-02 账户去供应商化与多协议支持）：provider 轴取
-	// vendor_code = generic；测试协议决定探针形态——OpenAI 面 chat/responses、
-	// Anthropic 面 messages、Gemini 面 generate_content/interactions。
+	// generic（连接驱动词表；历史 vendor_code = generic 同值）；测试协议决定探针
+	// 形态——OpenAI 面 chat/responses、Anthropic 面 messages、Gemini 面
+	// generate_content/interactions。
 	case "profile_generic_openai_v1":
 		return provider == "generic" && openAIChatOrResponseMode(mode, false)
 	case "profile_generic_anthropic_v1":

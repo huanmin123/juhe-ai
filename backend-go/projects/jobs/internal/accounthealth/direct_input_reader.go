@@ -580,7 +580,8 @@ func directInputScanCap(limit int) int {
 }
 
 // directInputCandidatesSQL 的供应商解耦读侧契约（设计 §2.1/§8）：
-//   - 身份列 vendor_code 替代 provider_code；profile 由健康检查连接行的
+//   - 身份列 connection_driver_code（revision 45 起 vendor_code 列已删，
+//     CHECK 曾强制两者恒等）替代 provider_code；profile 由健康检查连接行的
 //     connection_preset_code 经 J1 专用映射（directInputProfileIDForPreset：
 //     共享对话 preset + volcengine_ark/qwen_dashscope 扩展）派生
 //     （下游 profile_* 取值形状不变）；client_compatibility 列随目标 schema
@@ -607,7 +608,7 @@ func directInputScanCap(limit int) int {
 //     一种形态，PLAN-20261130T030430596Z），候选 SQL 只按 API Key 事实筛选。
 var directInputCandidatesSQL = `
 SELECT
-  a.id, iv.current_version, a.config_revision, a.dispatch_revision, a.vendor_code,
+  a.id, iv.current_version, a.config_revision, a.dispatch_revision, a.connection_driver_code,
   ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_code,
   ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + ` AS protocol_version,
   a.status, a.schedulable,
@@ -618,7 +619,7 @@ SELECT
   a.cooldown_retest_observation_started_at, a.cooldown_retest_generation,
   a.system_account_id, a.background_probe_enabled,
   ra.id, ra.status, ra.expires_at, ra.resource_id, ra.resource_owner_system_account_id,
-  source.id, source.config_revision, source.vendor_code,
+  source.id, source.config_revision, source.connection_driver_code,
   ` + accountidentity.ProtocolCodeSQL("source.id") + ` AS source_protocol_code,
   ` + accountidentity.ProtocolVersionSQL("source.id") + ` AS source_protocol_version,
   source_hc.connection_preset_code, source_hc.base_url,
@@ -777,8 +778,8 @@ func scanDirectCandidate(rows *sql.Rows) (directCandidate, error) {
 	); err != nil {
 		return directCandidate{}, fmt.Errorf("解码 PG direct input 候选失败: %w", err)
 	}
-	// vendor_code 为 registry 注册厂商（十家真实厂商 + generic；DB CHECK 保证
-	// 非空）；Provider 直接投影，真实身份门禁由派生 profile 承担。
+	// connection_driver_code 为 registry 注册厂商（十家真实厂商 + generic；
+	// 列 NOT NULL）；Provider 直接投影，真实身份门禁由派生 profile 承担。
 	result.account.Provider = accountVendor.String
 	result.account.ProtocolCode = accountProtocol.String
 	result.account.ProtocolVersion = accountProtocolVersion.String

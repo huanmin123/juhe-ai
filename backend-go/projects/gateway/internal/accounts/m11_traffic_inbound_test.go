@@ -53,7 +53,7 @@ func TestM11TrafficInboundOwnerContract(t *testing.T) {
 	}
 	// Groups carry accounts but do not bind a vendor (2026-12-02 account
 	// de-vendoring): the other-vendor row stays in the inbound source set.
-	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic' WHERE id = 'acc-in-other-vendor'`)
+	env.exec(t, `UPDATE accounts SET connection_driver_code = 'anthropic' WHERE id = 'acc-in-other-vendor'`)
 	env.exec(t, `INSERT INTO groups (id, system_account_id, name, enabled, group_type, created_at, updated_at)
 		VALUES ('grp-inbound-other', ?, '迁入其它分组', 1, 'personal', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`, adminID)
 	inboundBind(t, env, adminID, "grp-inbound-other", "acc-in-other-group")
@@ -313,7 +313,7 @@ func TestM11TrafficInboundAuthorizedCrossVendorSource(t *testing.T) {
 	source, target := w2SeedAuthorizedPair(t, env, granteeID, ownerID, "grp-authz-xvendor")
 	// The authorized instance inherits its source account vendor. Groups do
 	// not bind a vendor, so the inbound batch must still accept this source.
-	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic' WHERE id = 'acc-auth-src'`)
+	env.exec(t, `UPDATE accounts SET connection_driver_code = 'anthropic' WHERE id = 'acc-auth-src'`)
 
 	migrator := &fakeTrafficRuntimeMigrator{count: 1}
 	store.SetTrafficRuntimeMigrator(migrator)

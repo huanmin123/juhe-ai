@@ -5,14 +5,31 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/authsys"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/kernel"
 )
+
+// modelPrefixQueryValue 解析「模型系列」查询参数（账户列表模型系列筛选与
+// vendor_code 退役设计 §3.1：管理面与公开面同契约）：TrimSpace 后空串 /
+// all = 不过滤；非空值长度界 1..60（按字符数，与公开面 parseOptionalQuery
+// String 同口径），越界返回错误文案。
+func modelPrefixQueryValue(query url.Values) (string, string) {
+	value := strings.TrimSpace(query.Get("modelPrefix"))
+	if value == "" || value == "all" {
+		return "", ""
+	}
+	if utf8.RuneCountInString(value) > 60 {
+		return "", "modelPrefix 长度不能超过 60"
+	}
+	return value, ""
+}
 
 // Deps bundles the M08 slice collaborators. Authorized carries the M10
 // authorized-instance reader (authz slice via AuthorizedAccountReader);
@@ -47,9 +64,10 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	self := d.Auth.RequireSession(true)
 
 	// Reads (Node list/options routes read the scope query without parsing).
+	// provider-counts 端点随 vendor_code 退役整体删除（账户列表模型系列筛选与
+	// vendor_code 退役设计 §4.1：前端已不调用，供应商维度计数面退场）。
 	k.Register("GET "+prefix+"/accounts", admin(d.listHandler(false)))
 	k.Register("GET "+prefix+"/accounts/options", admin(d.optionsHandler(false)))
-	k.Register("GET "+prefix+"/accounts/provider-counts", admin(d.providerCountsHandler(false)))
 	// connector-options 只读投影（设计 §304）：登录用户可读、管理面/个人面
 	// 共用单一路由，挂载细节见 connector_options_routes.go。
 	d.mountConnectorOptionsRoute(k, prefix)
@@ -93,7 +111,6 @@ func (d *Deps) Mount(k *kernel.Kernel) {
 	// Self surface (forceSelfAccessScope).
 	k.Register("GET "+prefix+"/my-accounts", self(d.listHandler(true)))
 	k.Register("GET "+prefix+"/my-accounts/options", self(d.optionsHandler(true)))
-	k.Register("GET "+prefix+"/my-accounts/provider-counts", self(d.providerCountsHandler(true)))
 	k.Register("GET "+prefix+"/my-accounts/tags", self(d.scoped(d.tags)))
 	k.Register("DELETE "+prefix+"/my-accounts/tags/{tagId}", self(d.scoped(d.deleteTag)))
 	k.Register("GET "+prefix+"/my-accounts/{id}", self(d.scoped(d.detail)))
@@ -223,7 +240,7 @@ func (d *Deps) optionsHandler(selfOnly bool) http.HandlerFunc {
 func (d *Deps) list(w http.ResponseWriter, r *http.Request, access AccessScope) {
 	query := r.URL.Query()
 	// domain 过滤（AI 账户能力域拆分 M1 读通道，管理面 /accounts 与用户面
-	// /my-accounts 共用本处理器）：空缺省=不过滤，"all" 与 providerCode/type
+	// /my-accounts 共用本处理器）：空缺省=不过滤，"all" 与 modelPrefix/type
 	// 的既有语义一致视为不过滤，其余非四枚举值按既有参数错误语义 400 拒绝
 	// （不让越界值静默退化成全量列表，M2 域菜单依赖该错误面暴露路由错位）。
 	domain := strings.TrimSpace(query.Get("domain"))
@@ -234,13 +251,22 @@ func (d *Deps) list(w http.ResponseWriter, r *http.Request, access AccessScope) 
 	if domain == "all" {
 		domain = ""
 	}
+	// modelPrefix 是「模型系列」前缀过滤（账户列表模型系列筛选与 vendor_code
+	// 退役设计 §3.1，替代退役的 providerCode 等值参数）：空 / all = 不过滤；
+	// 长度界 1..60 越界 400（与公开面同契约）。旧 providerCode 参数退役不再
+	// 接受（等值语义已不存在，未知查询键静默忽略与其余可选查询键口径一致）。
+	modelPrefix, modelPrefixIssue := modelPrefixQueryValue(query)
+	if modelPrefixIssue != "" {
+		kernel.WriteBadRequest(w, modelPrefixIssue)
+		return
+	}
 	options := ListOptions{
 		Sorts:                     parseSortQuery(query["sorts"]),
 		IDs:                       textListQuery(query["ids"]),
 		Page:                      integerQueryValue(query.Get("page")),
 		PageSize:                  integerQueryValue(query.Get("pageSize")),
 		Keyword:                   strings.TrimSpace(query.Get("keyword")),
-		ProviderCode:              strings.TrimSpace(query.Get("providerCode")),
+		ModelPrefix:               modelPrefix,
 		ProviderProtocolProfileID: strings.TrimSpace(query.Get("providerProtocolProfileId")),
 		GroupID:                   strings.TrimSpace(query.Get("groupId")),
 		TagIDs:                    textListQuery(query["tagIds"]),
@@ -260,12 +286,19 @@ func (d *Deps) list(w http.ResponseWriter, r *http.Request, access AccessScope) 
 
 func (d *Deps) options(w http.ResponseWriter, r *http.Request, access AccessScope) {
 	query := r.URL.Query()
+	// modelPrefix 与列表同契约（设计 §3.1）：模型系列前缀过滤，空 / all = 不过
+	// 滤；长度界 1..60 越界 400（与列表、公开面同口径）。
+	modelPrefix, modelPrefixIssue := modelPrefixQueryValue(query)
+	if modelPrefixIssue != "" {
+		kernel.WriteBadRequest(w, modelPrefixIssue)
+		return
+	}
 	options := ListOptions{
 		IDs:                       textListQuery(query["ids"]),
 		Page:                      integerQueryValue(query.Get("page")),
 		PageSize:                  optionLimitValue(query.Get("limit")),
 		Keyword:                   strings.TrimSpace(query.Get("keyword")),
-		ProviderCode:              strings.TrimSpace(query.Get("providerCode")),
+		ModelPrefix:               modelPrefix,
 		ProviderProtocolProfileID: strings.TrimSpace(query.Get("providerProtocolProfileId")),
 		GroupID:                   strings.TrimSpace(query.Get("groupId")),
 		TagIDs:                    textListQuery(query["tagIds"]),

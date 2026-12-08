@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   dispatch_revision bigint NOT NULL DEFAULT 1 CHECK (dispatch_revision >= 1),
   circuit_projection_revision bigint NOT NULL DEFAULT 0 CHECK (circuit_projection_revision >= 0 AND circuit_projection_revision <= dispatch_revision),
   system_account_id text NOT NULL,
-  vendor_code text,
+  -- revision 45：vendor_code 列已删，连接身份唯一载体为 connection_driver_code。
   connection_driver_code text NOT NULL,
   oauth_type text,
   -- revision 38：旧 protocol_code/protocol_version 列退役（协议身份由连接行

@@ -34,6 +34,21 @@ func newCapabilityDomainTestDB(t *testing.T) string {
 		if _, err := schema.EnsurePostgres(ctx, db); err != nil {
 			return err
 		}
+		// pre-45 形状回拨：vendor_code 列已在 fresh 终态删除（revision 45 由
+		// 升级链 DROP），能力域迁移执行时点形状仍带该列与一致性 CHECK，夹具
+		// 补回（两列恒等同值）。
+		for _, ddl := range []string{
+			`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS vendor_code text`,
+			`ALTER TABLE juhe_business.accounts
+				DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`,
+			`ALTER TABLE juhe_business.accounts
+				ADD CONSTRAINT accounts_vendor_driver_consistency_check
+				CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`,
+		} {
+			if _, err := db.Exec(ddl); err != nil {
+				return err
+			}
+		}
 		for _, seed := range []string{
 			`INSERT INTO "juhe_business"."system_accounts"
 				(id, username, display_name, description, role, status, password_hash, created_at, updated_at)

@@ -27,7 +27,8 @@ import (
 // 字段暂缓（ConvertedContext 独立结构化同为暂缓项）。
 type SwitchTarget struct {
 	// VendorCode 是冻结时账户的连接身份（供应商与上游协议面重构设计 §2.1：
-	// accounts.vendor_code，registry 注册厂商恒非空）；非 Chat 目标用于同供应
+	// accounts.connection_driver_code——revision 45 起 vendor_code 列已删，
+	// CHECK 曾强制两者恒等，registry 注册厂商恒非空）；非 Chat 目标用于同供应
 	// 商硬约束（B4 W2 收口：字段与比较均按 vendor 域，替代拆掉 provider 维度
 	// 后恒真化的过渡门）。
 	VendorCode string
@@ -136,7 +137,7 @@ func accountServesSwitchTarget(account AccountCandidate, in SwitchTargetFilterIn
 		}
 	}
 	// 门 2：供应商——Responses 等非 Chat 目标锁定冻结时 vendor（B4 W2 收口：
-	// 账户投影与冻结源同按 vendor_code 比较；registry 注册厂商的账户 vendor 恒非空）。
+	// 账户投影与冻结源同按连接驱动列比较，值恒等；registry 注册厂商的账户 vendor 恒非空）。
 	if !strings.EqualFold(strings.TrimSpace(target.UpstreamEndpointFamily), gatewayrouting.EndpointFamilyChatCompletions) {
 		if !strings.EqualFold(strings.TrimSpace(account.VendorCode), strings.TrimSpace(target.VendorCode)) {
 			return false

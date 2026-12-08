@@ -80,7 +80,7 @@ func TestW13AListFilterMatrixAndHydration(t *testing.T) {
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts?groupId=grp-default-"+adminID, ""); code != http.StatusOK {
 		t.Fatalf("groupId 过滤应 200：%d %v", code, payload)
 	}
-	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts?type=api_key&providerCode=gpt", ""); code != http.StatusOK {
+	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts?type=api_key&modelPrefix=gpt", ""); code != http.StatusOK {
 		t.Fatalf("组合过滤应 200：%d %v", code, payload)
 	}
 	// 协议档案筛选按健康检查连接的 preset 反解命中：仅显式挂档案连接的行返回。
@@ -106,10 +106,10 @@ func TestW13AListFilterMatrixAndHydration(t *testing.T) {
 		t.Fatalf("分页应 200：%d %v", code, payload)
 	}
 
-	// 选项查询：过滤器矩阵 + limit（含已实现真实筛选的协议档案参数）。
+	// 选项查询：过滤器矩阵 + limit（含已实现真实筛选的协议档案/模型系列参数）。
 	for _, query := range []string{
 		"?keyword=w13a", "?ids=acc-w13a-l1", "?groupId=" + "grp-default-" + adminID,
-		"?tagIds=acctag-w13a-l", "?type=api_key", "?providerCode=gpt",
+		"?tagIds=acctag-w13a-l", "?type=api_key", "?modelPrefix=gpt",
 		"?providerProtocolProfileId=profile_gpt_openai_v1",
 		"?status=active", "?schedulable=enabled",
 		"?schedulable=disabled", "?limit=3",

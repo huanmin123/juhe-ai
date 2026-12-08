@@ -764,7 +764,7 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
   it('baseUrlKeptByProtocolSwitch 在 resetForm / openEdit / openClone 后归 false', async () => {
     const detail: AccountEditBasicDetail = {
       ...createdAccountDetail,
-      providerCode: 'volcengine',
+      driverCode: 'volcengine',
       providerProtocolProfileId: 'volcengine_ark',
       connectionPresetCode: 'volcengine_ark',
       protocolFamily: 'openai',
@@ -774,7 +774,7 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
     const cloneSource: AccountCloneContext = {
       id: 'account-clone-base-url-hint',
       configRevision: 2,
-      providerCode: 'volcengine',
+      driverCode: 'volcengine',
       providerProtocolProfileId: 'volcengine_ark',
       protocolCode: 'openai',
       protocolVersion: 'v1',
@@ -817,13 +817,13 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
       await flushTicks()
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
       await armKeptBaseUrlHint()
-      await ctx.openEdit(accountListRow({ id: detail.id, providerCode: 'volcengine' }))
+      await ctx.openEdit(accountListRow({ id: detail.id, driverCode: 'volcengine' }))
       await flushTicks()
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
       await ctx.openCreate()
       await flushTicks()
       await armKeptBaseUrlHint()
-      await ctx.openClone(accountListRow({ id: cloneSource.id, providerCode: 'volcengine' }))
+      await ctx.openClone(accountListRow({ id: cloneSource.id, driverCode: 'volcengine' }))
       await flushTicks()
       expect(ctx.baseUrlKeptByProtocolSwitch.value).toBe(false)
     } finally {
@@ -902,7 +902,7 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
   it('编辑态协议锁定：下拉禁用且 selectDomainProtocol 不改写表单', async () => {
     const detail: AccountEditBasicDetail = {
       ...createdAccountDetail,
-      providerCode: 'volcengine',
+      driverCode: 'volcengine',
       providerProtocolProfileId: 'volcengine_ark',
       connectionPresetCode: 'volcengine_ark',
       protocolFamily: 'openai',
@@ -911,7 +911,7 @@ describe('useAccountEditForm 五域协议选择（2026-12-02）', () => {
     const detailSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(detail)
     const { ctx, unmount } = mountDomainForm('video')
     try {
-      await ctx.openEdit(accountListRow({ id: detail.id, providerCode: 'volcengine' }))
+      await ctx.openEdit(accountListRow({ id: detail.id, driverCode: 'volcengine' }))
       await flushTicks()
       // 编辑态域由弹窗 D3 watch 注入（harness 只模拟新建态重放），这里手动镜像。
       ctx.form.capabilityDomain = 'video'
@@ -952,7 +952,7 @@ describe('useAccountEditForm.openClone（协议面继承）', () => {
     const cloneSource: AccountCloneContext = {
       id: 'account-clone-face',
       configRevision: 2,
-      providerCode: 'gpt',
+      driverCode: 'gpt',
       providerProtocolProfileId: 'profile_gpt_openai_v1',
       protocolCode: 'openai',
       protocolVersion: 'v1',
@@ -1000,7 +1000,7 @@ const createdAccountDetail: AccountEditBasicDetail = {
   id: 'account-created-new',
   configRevision: 3,
   ownerSystemAccountId: '',
-  providerCode: 'gpt',
+  driverCode: 'gpt',
   providerProtocolProfileId: 'gpt_openai_v1',
   connectionPresetCode: 'gpt_openai_v1',
   protocolCode: 'openai',
@@ -1030,7 +1030,7 @@ const createdAccountDetail: AccountEditBasicDetail = {
 function accountListRow(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
     id: 'account-open-edit-proxy',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name: '代理回填账户',
     protocolFamily: 'openai',
     credentials: {},

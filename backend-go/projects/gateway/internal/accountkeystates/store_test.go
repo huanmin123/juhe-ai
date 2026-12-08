@@ -69,7 +69,7 @@ const accountKeyStatesPGFixtureSchema = `
       status TEXT NOT NULL DEFAULT 'active',
       schedulable INTEGER NOT NULL DEFAULT 1,
       availability_schedule_gate INTEGER,
-      vendor_code TEXT,
+      connection_driver_code TEXT,
       config_revision INTEGER NOT NULL DEFAULT 1,
       account_expires_at TEXT,
       credentials_encrypted TEXT NOT NULL DEFAULT '{}',
@@ -187,7 +187,7 @@ func (h *testDB) seedAccount(t *testing.T, input struct {
 	// 行 → openai/v1 兜底，与原 protocolCode='openai'/protocolVer='v1' 等价）。
 	h.exec(t, `
     INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
-      vendor_code, config_revision, credentials_encrypted)
+      connection_driver_code, config_revision, credentials_encrypted)
     VALUES (?, 'sys-owner', ?, 'api_key', ?, ?, ?, ?, ?)`,
 		input.id, "account-"+input.id, input.status, input.schedulable,
 		input.providerCode, input.configRev, sealed)

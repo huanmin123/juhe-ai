@@ -1168,7 +1168,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
             : {})
         }
       : undefined
-    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
+    const defaults = defaultForm(sourceAccount.driverCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
     const selectedGroup = sourceAccount.boundGroupId
       ? groupSelectionForId(sourceAccount.boundGroupId, sourceAccount.boundGroupName)
       : undefined
@@ -1279,7 +1279,7 @@ export function useAccountEditForm(options: UseAccountEditFormOptions) {
     editingScheduleFingerprint.value = undefined
     cloningSourceId.value = sourceAccount.id
     creatingAccountScopeParams.value = cloneScopeParams
-    const defaults = defaultForm(sourceAccount.providerCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
+    const defaults = defaultForm(sourceAccount.driverCode, sourceAccount.protocolFamily ?? '', sourceAccount.providerProtocolProfileId, options.capabilityDomain.value)
     const sourceGroupId = sourceAccount.boundGroupId
       ?? options.groupIdForAccount(account.id)
       ?? account.boundGroupId
@@ -1737,7 +1737,7 @@ function authorizedAccountBasicDetail(
     configRevision: advanced.configRevision,
     systemAccountId: account.systemAccountId,
     ownerSystemAccountId: account.ownerSystemAccountId ?? account.systemAccountId ?? '',
-    providerCode: account.providerCode,
+    driverCode: account.driverCode,
     providerProtocolProfileId: account.providerProtocolProfileId ?? '',
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',

@@ -171,7 +171,9 @@ func (s *Store) loadSummarySourceRows(ctx context.Context, ids []string) ([]summ
 	queryTemplate := `
     SELECT accounts.id AS view_account_id,
       COALESCE(source_accounts.id, accounts.id) AS source_account_id,
-      COALESCE(source_accounts.vendor_code, accounts.vendor_code, '') AS provider_code,
+      -- revision 45：vendor_code 列已删，provider 键水合源换 connection_driver_code
+      --（CHECK 曾强制两者恒等，值恒等）。
+      COALESCE(source_accounts.connection_driver_code, accounts.connection_driver_code, '') AS provider_code,
       ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
       ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
       COALESCE(source_accounts.credentials_encrypted, accounts.credentials_encrypted) AS credentials_encrypted
@@ -197,8 +199,8 @@ func (s *Store) loadSummarySourceRows(ctx context.Context, ids []string) ([]summ
 			var (
 				viewAccountID, sourceAccountID sql.NullString
 				providerCode, protocolCode     sql.NullString
-				protocolVersion              sql.NullString
-				credentialsEncrypted         sql.NullString
+				protocolVersion                sql.NullString
+				credentialsEncrypted           sql.NullString
 			)
 			if err := dbRows.Scan(&viewAccountID, &sourceAccountID, &providerCode, &protocolCode,
 				&protocolVersion, &credentialsEncrypted); err != nil {

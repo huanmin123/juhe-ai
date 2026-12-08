@@ -63,13 +63,13 @@ func newT218PrefixProjector(t *testing.T, sink AccountHealthHourlySink) (*sql.DB
 		}
 		_, err := db.ExecContext(ctx, `CREATE TABLE juhe_business.accounts (
 			id text PRIMARY KEY,
-			vendor_code text,
+			connection_driver_code text,
 			system_account_id text NOT NULL
 		)`)
 		if err != nil {
 			return err
 		}
-		_, err = db.ExecContext(ctx, `INSERT INTO juhe_business.accounts (id, vendor_code, system_account_id)
+		_, err = db.ExecContext(ctx, `INSERT INTO juhe_business.accounts (id, connection_driver_code, system_account_id)
 			VALUES ('t218-acct', 'gpt', 'sys-t218')`)
 		return err
 	})

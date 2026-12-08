@@ -76,18 +76,19 @@ func TestAccountsRuntimeResetBridgeAPIKeyRuntimePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	nowISO := time.Now().UTC().Format(time.RFC3339Nano)
-	// 供应商解耦（设计 §8）：账户身份列为 vendor_code / connection_driver_code。
+	// 供应商解耦（设计 §8；revision 45 起 vendor_code 列已删）：账户身份列为
+	// connection_driver_code。
 	// v27 创建事务顺序：账户先 NULL，支持项随后，最后回填检查模型引用。
 	seedTx, err := composed.DB.BeginTx(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("begin account seed tx: %v", err)
 	}
 	if _, err := seedTx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, schedulable,
-		vendor_code, connection_driver_code,
+		connection_driver_code,
 		config_revision, dispatch_revision, credentials_encrypted,
 		health_check_endpoint_mode, protocol_face, created_at, updated_at)
 		VALUES ($1, $2, 'reset-e2e', 'api_key', 'active', 1,
-		'gpt', 'gpt',
+		'gpt',
 		1, 1, $3,
 		'chat_json', 'chat_completions', $4, $5)`,
 		accountID, ownerID, sealed, nowISO, nowISO); err != nil {

@@ -151,7 +151,7 @@ const authzPGFixtureSchema = `
       dispatch_revision bigint DEFAULT 1,
       circuit_projection_revision bigint DEFAULT 0,
       system_account_id text DEFAULT '',
-      vendor_code text,
+      -- revision 45：vendor_code 列已删，连接身份只由 connection_driver_code 承载。
       connection_driver_code text DEFAULT '',
       oauth_type text,
       -- revision 38：旧 protocol_code/protocol_version 列退役（协议身份由

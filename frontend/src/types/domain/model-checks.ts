@@ -74,7 +74,8 @@ export interface ModelCheckOptions {
 export interface ModelCheckAccountOption {
   id: string
   name: string
-  providerCode: string
+  /** 连接驱动身份（vendor_code 退役 §4.1，modelcheckowner 投影换轨）。 */
+  driverCode: string
   providerProtocolProfileId: string
   protocolCode?: string
   protocolVersion?: string

@@ -616,10 +616,7 @@ $$`,
 		// accounts 目标形态（设计 §2.1/§9.11，revision 38 已完成最后一批收敛；
 		// revision 39 再退役账户类型维度）：无 provider_code /
 		// provider_protocol_profile_id / client_compatibility /
-		// protocol_code / protocol_version；vendor_code / connection_driver_code
-		// NOT NULL 且由 accounts_vendor_driver_consistency_check 强制相等（授权
-		// 实例创建时继承来源账户同值；generic_http / vendor NULL 账户已于
-		// 2026-11-05 退役）。account_type / oauth_type /
+		// protocol_code / protocol_version。account_type / oauth_type /
 		// oauth_access_token_expires_at / oauth_refresh_token_present 四列只作为
 		// revision 38 bootstrap 形状保留（fresh DDL 必须先建列，revision 38 的
 		// Satisfied/Verify 才成立），由 revision 39
@@ -645,6 +642,13 @@ $$`,
 		// （形状指纹对齐）。revision 40 的可空加法列只是本终态的过渡形状：
 		// 存量库由 revision 41 单事务回填 face、清洗词表外 mode 并补齐测试协议
 		// 面能力集、SET NOT NULL（2026-12-02 多协议支持后不再收窄 mode）。
+		// revision 45 vendor_code 退役终态（账户列表模型系列筛选与 vendor_code
+		// 退役设计 §4.2，2026-12-08 用户裁决）：vendor_code 列、CHECK
+		// accounts_vendor_driver_consistency_check 与 vendor_code→vendors 外键
+		// 全部删除，连接身份唯一载体为 connection_driver_code NOT NULL（历史
+		// CHECK 强制两者恒等，删列零语义变化；vendor_code 的存量库 DROP 由
+		// revision 45 accounts-vendor-code-drop 步骤执行，fresh 库直接得到
+		// 本终态形状）。vendors 表仍是模型/目录域实体，只是不再被 accounts 引用。
 		SchemaName: "juhe_business",
 		Source:     "business",
 		SQL: `CREATE TABLE IF NOT EXISTS accounts (
@@ -653,9 +657,7 @@ $$`,
       dispatch_revision bigint NOT NULL DEFAULT 1 CHECK (dispatch_revision >= 1),
       circuit_projection_revision bigint NOT NULL DEFAULT 0 CHECK (circuit_projection_revision >= 0 AND circuit_projection_revision <= dispatch_revision),
       system_account_id text NOT NULL,
-      vendor_code text,
       connection_driver_code text NOT NULL,
-      CONSTRAINT accounts_vendor_driver_consistency_check CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code),
       oauth_type text,
       name text NOT NULL,
       account_type text NOT NULL DEFAULT 'api_key',
@@ -718,7 +720,6 @@ $$`,
       created_at text NOT NULL,
       updated_at text NOT NULL,
       CONSTRAINT accounts_proxy_target_single_check CHECK (proxy_profile_id IS NULL OR proxy_pool_id IS NULL),
-      FOREIGN KEY (vendor_code) REFERENCES vendors(code),
       FOREIGN KEY (proxy_profile_id) REFERENCES proxy_profiles(id),
       FOREIGN KEY (proxy_pool_id) REFERENCES proxy_pools(id) ON DELETE RESTRICT,
       FOREIGN KEY (authorization_instance_source_account_id) REFERENCES accounts(id),
@@ -1965,13 +1966,16 @@ $$`,
 		// 2026-11-29 用户裁决：放弃 rev26→38 途经的旧形状触发器兼容，以
 		// fresh 形状为基准）——任何「列集超出当前库」形状的触发器函数装入
 		// 旧形状库都是毒（语句级触发器 0 行 UPDATE 也执行，生产两次 42703
-		// 实证）。DO 包装按 accounts 列形状三选一：
+		// 实证）。DO 包装按 accounts 列形状四选一：
 		//   - account_type 在位（fresh 库、revision 38 更名后到 rev39 之前）：
-		//     走 rev38 原文（下方 verbatim 保留，fresh 库 bootstrap 形状与
-		//     digest 不变）；
-		//   - account_type 缺席且 health_check_supported_model_id 在位
-		//     （revision 39 DROP 后的目标形状）：走
-		//     DirtyTriggersStatementRev39SQL（ROW 比较不再引用退役列）；
+		//     走 rev45 原文（下方 verbatim 保留，ROW 比较无 vendor_code——
+		//     fresh bootstrap 建表已是 revision 45 终态）；
+		//   - account_type 缺席且 vendor_code 缺席（revision 45 删列后的目标
+		//     形状，fresh 库 upgrade 路径同形状）：走
+		//     DirtyTriggersStatementRev45SQL（ROW 比较不再引用 vendor_code）；
+		//   - account_type 缺席且 vendor_code 在位（revision 39-44 存量形状）：
+		//     走 DirtyTriggersStatementRev39SQL（该时点冻结文本仍引用
+		//     vendor_code，与列在位的库自洽）；
 		//   - 其余（rev37 及更早旧形状库加法相）：只执行触发器卸载 DROP 清单、
 		//     不装任何旧形状函数；rev37 第 5 步（36→37 时点自洽）与 rev38 第
 		//     5 步（fresh 单源）随后按各自时点重装，卸载期间 dirty 缺失由发布
@@ -2185,7 +2189,6 @@ BEGIN
   WHERE ROW(
     new_accounts.config_revision,
     new_accounts.system_account_id,
-    new_accounts.vendor_code,
     new_accounts.connection_driver_code,
     new_accounts.oauth_type,
     new_accounts.name,
@@ -2237,7 +2240,6 @@ BEGIN
   ) IS DISTINCT FROM ROW(
     old_accounts.config_revision,
     old_accounts.system_account_id,
-    old_accounts.vendor_code,
     old_accounts.connection_driver_code,
     old_accounts.oauth_type,
     old_accounts.name,
@@ -2566,6 +2568,8 @@ DROP TRIGGER IF EXISTS account_list_availability_proxies ON proxy_profiles;
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_proxy_dirty_trigger();
 DROP FUNCTION IF EXISTS juhe_business.account_list_availability_mark_dirty_proxy(text, text);
 ` +
+			dirtyTriggersShapeGuardRev45Head +
+			DirtyTriggersStatementRev45SQL +
 			dirtyTriggersShapeGuardRev39Head +
 			DirtyTriggersStatementRev39SQL +
 			dirtyTriggersShapeGuardMid +
@@ -2764,7 +2768,8 @@ FOR EACH ROW EXECUTE FUNCTION account_list_availability_proxy_profile_dirty_trig
 		// account_id 是账户亲和列（§7：任务面不进派发循环；provider_code /
 		// provider_protocol_profile_id 供应商维度列已随 B4 存储迁移批拆除——
 		// 列名是 provider 维度但语义已是 vendor，且对 gpt 账户持久化的是
-		// legacy token "openai"，读面供应商经 accounts.vendor_code 水合）；
+		// legacy token "openai"；读面供应商原经 accounts.vendor_code 水合，
+		// 该列已随 revision 45 退役，连接身份由 connection_driver_code 承载）；
 		// artifact_json 只存定位指针与上游时效时间，零资源存储（§8.1）。引用
 		// 列沿表族事实（api_keys.id / accounts.id 均为 text）与 usage_records
 		// 记录表先例不加外键——账户删除后任务行仍需存在（任务不可达错误
@@ -2938,32 +2943,6 @@ BEGIN
         AND c.conname = 'accounts_health_check_endpoint_mode_check'
     ) THEN
       EXECUTE 'ALTER TABLE juhe_business.accounts ADD CONSTRAINT accounts_health_check_endpoint_mode_check CHECK (health_check_endpoint_mode IN (''images_json'', ''chat_json'', ''chat_sse'', ''responses_json'', ''responses_sse'', ''messages_json'', ''messages_sse'', ''message_token_counting'', ''generate_content_json'', ''generate_content_sse'', ''interactions_json'', ''interactions_sse'', ''count_tokens'', ''embed_content'', ''embeddings_json'', ''rerank_json'', ''audio_speech'', ''audio_transcription_json'', ''video_create'', ''video_get'', ''video_content'', ''video_cancel'', ''audio_job_create'', ''audio_job_get'', ''audio_job_content'', ''audio_job_cancel'', ''realtime_session''))';
-    END IF;
-  END IF;
-END
-$$`,
-	},
-	{
-		// accounts vendor/driver 一致性（2026-11-05 九家真实厂商收口）：
-		// generic_http / vendor NULL 账户退役，新库在 CREATE TABLE 内联声明，
-		// 存量库由本幂等 ALTER 补齐。前置清退
-		// --purge-unsupported-vendor-accounts 已随 revision 17 于 2026-11-05 完成，
-		// 命令于 2026-11-26 停用删除（存量库现在直接 upgrade 即可，约束补齐
-		// 幂等）；models.vendor_code 仍保持可空（手工定价模型）。
-		SchemaName: "juhe_business",
-		Source:     "accounts-vendor-driver-consistency-check",
-		SQL: `DO $$
-BEGIN
-  IF to_regclass('juhe_business.accounts') IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1 FROM pg_constraint AS c
-      JOIN pg_class AS relation ON relation.oid = c.conrelid
-      JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
-      WHERE namespace.nspname = 'juhe_business'
-        AND relation.relname = 'accounts'
-        AND c.conname = 'accounts_vendor_driver_consistency_check'
-    ) THEN
-      EXECUTE 'ALTER TABLE juhe_business.accounts ADD CONSTRAINT accounts_vendor_driver_consistency_check CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)';
     END IF;
   END IF;
 END

@@ -60,7 +60,7 @@ describe('modelCheckModelsForAccount', () => {
     const account = {
       id: 'a1',
       name: 'Alpha',
-      providerCode: 'gpt',
+      driverCode: 'gpt',
       providerProtocolProfileId: 'profile_gpt_openai_v1',
       modelCheckModels: ['gpt-5.6-sol', 'deepseek-v4.1-flash']
     }
@@ -71,7 +71,7 @@ describe('modelCheckModelsForAccount', () => {
     const account = {
       id: 'a1',
       name: 'Alpha',
-      providerCode: 'gpt',
+      driverCode: 'gpt',
       providerProtocolProfileId: 'profile_gpt_openai_v1'
     }
     expect(modelCheckModelsForAccount(account)).toEqual([
@@ -89,7 +89,7 @@ describe('xAI 目录兜底（2026-12-01 T285②）', () => {
     const account = {
       id: 'xai-1',
       name: 'xAI',
-      providerCode: 'xai',
+      driverCode: 'xai',
       providerProtocolProfileId: 'profile_xai_openai_v1',
       protocolCode: 'openai',
       protocolVersion: 'v1'
@@ -102,7 +102,7 @@ describe('xAI 目录兜底（2026-12-01 T285②）', () => {
     const account = {
       id: 'xai-chat',
       name: 'xAI Chat',
-      providerCode: 'xai',
+      driverCode: 'xai',
       providerProtocolProfileId: 'profile_xai_openai_v1',
       modelCheckModels: ['grok-4.7']
     }
@@ -114,7 +114,7 @@ describe('canSelectTrustedModelCheckAccount', () => {
   const target = {
     id: 'target',
     name: '目标账户',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     providerProtocolProfileId: 'profile_gpt_openai_v1',
     modelCheckModels: ['gpt-5.6-sol', 'gpt-6.1-sol']
   }
@@ -125,7 +125,7 @@ describe('canSelectTrustedModelCheckAccount', () => {
     const candidate = {
       id: 'peer',
       name: '对比账户',
-      providerCode: 'gpt',
+      driverCode: 'gpt',
       providerProtocolProfileId: 'profile_gpt_openai_v1'
     }
     expect(canSelectTrustedModelCheckAccount(candidate, {
@@ -150,7 +150,7 @@ describe('canSelectTrustedModelCheckAccount', () => {
     const crossProfile = {
       id: 'peer-cross',
       name: '跨档案账户',
-      providerCode: 'glm',
+      driverCode: 'glm',
       providerProtocolProfileId: 'profile_glm_general_openai_v1'
     }
     const self = { ...target, id: target.id }

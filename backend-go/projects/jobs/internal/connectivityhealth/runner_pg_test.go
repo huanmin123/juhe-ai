@@ -45,7 +45,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   account_type text NOT NULL,
   status text NOT NULL DEFAULT 'active',
   schedulable integer NOT NULL DEFAULT 1,
-  vendor_code text,
   oauth_type text,
   connection_driver_code text NOT NULL DEFAULT '',
   credentials_encrypted text NOT NULL,
@@ -293,10 +292,10 @@ func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 	seedSource := func(t *testing.T, id, domain, healthModel, healthMode string, credentials map[string]any) {
 		t.Helper()
 		connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
-			(id, system_account_id, name, account_type, status, vendor_code, connection_driver_code,
+			(id, system_account_id, name, account_type, status, connection_driver_code,
 			 credentials_encrypted, capability_domain, health_check_endpoint_mode,
 			 next_health_check_at, created_at, updated_at)
-			VALUES ($1, 'sys-owner', $1, 'api_key', 'active', 'gpt', 'gpt',
+			VALUES ($1, 'sys-owner', $1, 'api_key', 'active', 'gpt',
 			 $2, $3, $4, $5, $6, $6)`,
 			id, connectivityPGSeal(t, credentials), domain, healthMode, sourceNextDue, connectivityPGNow)
 		connectivityPGSeedCheckModel(t, db, id, healthModel)
@@ -339,9 +338,9 @@ func TestConnectivityCandidateAuthorizedInstancesPG(t *testing.T) {
 
 	// 4) 非实例对照：自身连接只声明输入型形态，必须继续入选。
 	connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, account_type, status, vendor_code, connection_driver_code,
+		(id, system_account_id, name, account_type, status, connection_driver_code,
 		 credentials_encrypted, capability_domain, health_check_endpoint_mode, created_at, updated_at)
-		VALUES ('plain-embed', 'sys-grantee', 'owner', 'api_key', 'active', 'gpt', 'gpt',
+		VALUES ('plain-embed', 'sys-grantee', 'owner', 'api_key', 'active', 'gpt',
 		 $1, 'chat', 'embeddings_json', $2, $2)`,
 		connectivityPGSeal(t, map[string]any{"api_keys": []any{"sk-plain"}}), connectivityPGNow)
 	connectivityPGSeedCheckModel(t, db, "plain-embed", "gpt-embed-model")
@@ -449,9 +448,9 @@ func TestConnectivityClampedBatchCarriesOverDuePG(t *testing.T) {
 	seedPlain := func(t *testing.T, id string) {
 		t.Helper()
 		connectivityPGExec(t, db, `INSERT INTO juhe_business.accounts
-			(id, system_account_id, name, account_type, status, vendor_code, connection_driver_code,
+			(id, system_account_id, name, account_type, status, connection_driver_code,
 			 credentials_encrypted, capability_domain, health_check_endpoint_mode, created_at, updated_at)
-			VALUES ($1, 'sys-grantee', $1, 'api_key', 'active', 'gpt', 'gpt',
+			VALUES ($1, 'sys-grantee', $1, 'api_key', 'active', 'gpt',
 			 $2, 'image', 'images_json', $3, $3)`,
 			id, connectivityPGSeal(t, map[string]any{"api_keys": []any{"sk-" + id}}), connectivityPGNow)
 		connectivityPGSeedCheckModel(t, db, id, "gpt-image-model")

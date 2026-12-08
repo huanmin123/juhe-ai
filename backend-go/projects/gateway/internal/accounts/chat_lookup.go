@@ -16,8 +16,9 @@ type AccountScope struct {
 	IsAdmin bool
 }
 
-// AccountRef 是数据范围内单个 AI 账户的事实投影：名称/provider 事实、生效
-// 状态投影与启用分组绑定。
+// AccountRef 是数据范围内单个 AI 账户的事实投影：名称/连接驱动身份事实
+// （Go 字段名 ProviderCode 为端口兼容形态，值源 = accounts.connection_driver_code）、
+// 生效状态投影与启用分组绑定。
 type AccountRef struct {
 	ID              string
 	Name            string
@@ -50,7 +51,7 @@ func (s *Store) FindChatAccount(bindScope AccountScope, accountID string) (*Acco
 	args := append([]any{accountID}, ownerArgs...)
 	var name, providerCode string
 	var enabled int
-	err := s.db.QueryRow(s.bind(`SELECT accounts.name, COALESCE(accounts.vendor_code, '') AS provider_code,
+	err := s.db.QueryRow(s.bind(`SELECT accounts.name, COALESCE(accounts.connection_driver_code, '') AS provider_code,
 			CASE WHEN `+effective+` = 'active' THEN 1 ELSE 0 END AS chat_enabled
 		FROM `+s.table("accounts")+` accounts
 		WHERE accounts.id = ? AND accounts.deleted_at IS NULL
@@ -94,7 +95,7 @@ func (s *Store) ListChatAccountOptions(ctx context.Context, bindScope AccountSco
 	effective := ownerEffectiveStatusSQL("accounts", now)
 	ownerClause, ownerArgs := accountOwnerScopeClause(bindScope)
 	args := append([]any{}, ownerArgs...)
-	rows, err := s.db.Query(s.bind(`SELECT accounts.id, accounts.name, COALESCE(accounts.vendor_code, '') AS provider_code, `+effective+`
+	rows, err := s.db.Query(s.bind(`SELECT accounts.id, accounts.name, COALESCE(accounts.connection_driver_code, '') AS provider_code, `+effective+`
 		FROM `+s.table("accounts")+` accounts
 		WHERE accounts.deleted_at IS NULL
 			AND accounts.authorization_instance_authorization_id IS NULL`+ownerClause+`

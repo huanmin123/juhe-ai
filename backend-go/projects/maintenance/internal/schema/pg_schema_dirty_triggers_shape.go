@@ -1,5 +1,7 @@
 package schema
 
+import "strings"
+
 // 本文件承载 account-list-projection 脏标记触发器组语句的形状自适应机制与
 // revision 37 时点冻结文本（单源）。
 //
@@ -10,13 +12,18 @@ package schema
 // health_check_supported_model_id，均在 rev30 回写步骤 42703 中断），而
 // 为每个途经时点冻结一层文本不可维护。
 //
-// 落地：pg_schema_business_tables.go 该语句的 DO 包装按 accounts 列形状三选一——
+// 落地：pg_schema_business_tables.go 该语句的 DO 包装按 accounts 列形状四选一——
 //   - account_type 在位（fresh bootstrap 库、revision 38 更名后到 rev39 前）：
-//     执行 fresh 原文（语句内 verbatim 保留，fresh 库 bootstrap 形状与 digest
+//     执行 fresh 原文（语句内 verbatim 保留；revision 45 起 fresh 建表无
+//     vendor_code，原文 ROW 比较同步去引用，fresh 库 bootstrap 形状与 digest
 //     不变）；
-//   - account_type 缺席且 health_check_supported_model_id 在位（revision 39
-//     DROP 后的目标形状）：执行
-//     DirtyTriggersStatementRev39SQL（ROW 比较不再引用退役列）；
+//   - account_type 缺席且 vendor_code 缺席（revision 45 删列后的目标形状，
+//     fresh 库 upgrade 路径同形状）：执行
+//     DirtyTriggersStatementRev45SQL（ROW 比较不再引用 vendor_code）；
+//   - account_type 缺席且 vendor_code 在位且 health_check_supported_model_id
+//     在位（revision 39-44 存量形状）：执行
+//     DirtyTriggersStatementRev39SQL（该时点冻结文本仍引用 vendor_code，
+//     与列在位的库自洽）；
 //   - 其余（rev37 及更早旧形状库加法相）：只执行 dirtyTriggersShapeGuardMid
 //     的触发器卸载 DROP 清单，不安装任何旧形状函数——升级停写窗内无业务
 //     写入，触发器唯一受益者是增量投影；rev37 第 5 步（36→37 时点列集
@@ -633,6 +640,20 @@ BEGIN
     SELECT 1 FROM information_schema.columns
     WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
       AND column_name = 'account_type'
+  ) THEN
+`
+
+// dirtyTriggersShapeGuardRev45Head 是 DO 块中 revision 45 臂的判定头：
+// account_type 缺席（revision 39 已 DROP）且 vendor_code 缺席（revision 45
+// 已 DROP）时安装 DirtyTriggersStatementRev45SQL。判定必须先于 rev39 臂——
+// rev45 后存量库若先落 rev39 臂会装回仍引用 vendor_code 的毒文本。rev39-44
+// 存量库（vendor_code 在位）跳过本臂；rev37 及更早旧形状库（vendor_code 在
+// 位、health 列缺席）仍走末臂卸载分支。
+const dirtyTriggersShapeGuardRev45Head = `
+  ELSIF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'juhe_business' AND table_name = 'accounts'
+      AND column_name = 'vendor_code'
   ) THEN
 `
 
@@ -1266,3 +1287,16 @@ const dirtyTriggersShapeGuardRev39Head = `
       AND column_name = 'health_check_supported_model_id'
   ) THEN
 `
+
+// DirtyTriggersStatementRev45SQL 是 revision 45（accounts-vendor-code-drop，
+// 账户列表模型系列筛选与 vendor_code 退役设计 §4.2）目标形状的账户列表可用
+// 性脏标记触发器组最终文本：ROW 比较不再引用 vendor_code（列已退役，连接
+// 身份唯一载体为 connection_driver_code），其余文本与
+// DirtyTriggersStatementRev39SQL 逐字一致。由 Rev39SQL 单点运行时派生（删除
+// 两行 ROW 比较），杜绝两份长文本手工漂移；rev45 步骤在 DROP vendor_code 后
+// 的同一事务内以形状自适应语句（account-list-projection-pg-dirty-triggers）
+// rev45 臂安装本文本。不得与 Rev39SQL/LegacySQL 互相同步。
+var DirtyTriggersStatementRev45SQL = strings.ReplaceAll(
+	strings.ReplaceAll(DirtyTriggersStatementRev39SQL,
+		"\n    new_accounts.vendor_code,\n", "\n"),
+	"\n    old_accounts.vendor_code,\n", "\n")

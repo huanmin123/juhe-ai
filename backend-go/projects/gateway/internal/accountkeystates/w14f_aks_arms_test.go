@@ -180,7 +180,7 @@ type w14fRevalidateScript struct {
 
 func (s *w14fRevalidateScript) queryFn(query string, _ []driver.NamedValue) (driver.Rows, error) {
 	switch {
-	case strings.Contains(query, "SELECT COALESCE(vendor_code"):
+	case strings.Contains(query, "SELECT COALESCE(connection_driver_code"):
 		return &w14fFakeRows{columns: make([]string, 8), values: s.accountRows}, nil
 	case strings.Contains(query, "SELECT status, schedulable, availability_schedule_gate"):
 		if s.gateErr != nil {
@@ -734,7 +734,7 @@ func TestW14fSummaryDecryptFailureSkipsRow(t *testing.T) {
 	// 池账户但凭据信封损坏 → 解密失败 continue（渲染空摘要）。revision 38：
 	// 协议身份不落库（读面派生回落 openai/v1）。
 	h.exec(t, `INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
-      vendor_code, config_revision, credentials_encrypted)
+      connection_driver_code, config_revision, credentials_encrypted)
     VALUES ('w14f-bad', 'sys-owner', 'w14f-bad', 'api_key', 'active', 1, 'openai', 1, 'w14f-broken-envelope')`)
 	h.exec(t, `INSERT INTO group_accounts (group_id, account_id) VALUES ('w14f-group', 'w14f-bad')`)
 	summaries, err := h.store.LoadSummariesByAccountIds(context.Background(), []string{"w14f-bad"})

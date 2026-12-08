@@ -236,11 +236,12 @@ func (s *Store) revokeAccountAuthorizationsForDeletedResource(ctx context.Contex
 	return err
 }
 
-// accountHealthTombstoneProviderCodes carries the health-capable vendor
-// vocabulary of logicallyDeleteAccounts：健康能力按 vendor_code IN 词表判定；
-// 空 vendor（generic_http 历史形态）与纯媒体厂商（minimax）不参与对话健康
-// 投影，不再有独立连接器分支。volcengine/qwen 的对话形态自本批起进入 J1，
-// 删除时必须同样写 tombstone。
+// accountHealthTombstoneProviderCodes carries the health-capable
+// connection-driver vocabulary of logicallyDeleteAccounts：健康能力按
+// connection_driver_code IN 词表判定（vendor_code 列停写退役，CHECK 恒等换轨
+// 零行为变化）；空驱动（generic_http 历史形态）与纯媒体厂商（minimax）不参与
+// 对话健康投影，不再有独立连接器分支。volcengine/qwen 的对话形态自本批起进
+// 入 J1，删除时必须同样写 tombstone。
 var (
 	accountHealthTombstoneProviderCodes = []string{"gpt", "xai", "anthropic", "deepseek", "glm", "gemini", "volcengine", "qwen"}
 )
@@ -262,9 +263,10 @@ func (s *Store) enqueueDeletedAccountHealthTombstones(ctx context.Context, tx *s
 		WHERE deleted_at = ?
 			AND id IN (`+idsClause+`)
 			-- B4 W2 健康能力判定随供应商解耦重述（设计 §1.1/§2.1/§8）：按
-			-- vendor_code 词表判定；provider_code 已停写，不得再作判定键；
+			-- connection_driver_code 词表判定（vendor_code 列停写退役，词表值集
+			-- 不变）；provider_code 已停写，不得再作判定键；
 			-- generic_http 退场后不再有空 vendor 通配臂。
-			AND COALESCE(vendor_code, '') IN (`+providerClause+`)
+			AND COALESCE(connection_driver_code, '') IN (`+providerClause+`)
 			ORDER BY id ASC`+lockSuffix), args...)
 	if err != nil {
 		return err

@@ -123,9 +123,11 @@ type AccountOptionsQuery struct {
 }
 
 type AccountOption struct {
-	ID                      string   `json:"id"`
-	Name                    string   `json:"name"`
-	ProviderCode            string   `json:"providerCode"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// DriverCode 是账户 options 投影的连接驱动身份键（vendor_code 退役设计
+	// §4.1，替代退役的 providerCode 键；前端 model-checks 已换读 driverCode）。
+	DriverCode              string   `json:"driverCode"`
 	ProviderProtocolProfile string   `json:"providerProtocolProfileId"`
 	ProtocolCode            string   `json:"protocolCode"`
 	ProtocolVersion         string   `json:"protocolVersion"`

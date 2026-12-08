@@ -71,7 +71,7 @@ func seedRealtimeAccountWithOptions(t *testing.T, fixture *chainFixture, id, bas
 			"chat_json", "chat_sse", "responses_json", "responses_sse", "realtime_session",
 		},
 	}
-	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, vendor_code, name, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'gpt', ?, 'active', ?, 0, ?, ?, ?, NULL)`),
+	if _, err := fixture.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, connection_driver_code, name, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at) VALUES (?, ?, 'gpt', ?, 'active', ?, 0, ?, ?, ?, NULL)`),
 		id, fixture.systemAccount, id, schedulable, priority, domain, mustEncryptCredentials(t, credentials)); err != nil {
 		t.Fatalf("seed realtime account: %v", err)
 	}

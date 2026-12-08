@@ -25,9 +25,9 @@
 //     421、607-672、698-741，需在单请求中途令 store 失败）；列表页码/用户名
 //     解析臂（44、64 已覆盖变体）。
 //   - target.go：ensureTargetSystemAccount 随机口令/建号失败臂（88-137）、
-//     resolveOwnedTarget 查询错误臂（199-205）、requireProviderProfile 空
-//     profileId（265 已由 raw 账号覆盖，此处为 profile 查询错误臂）、
-//     randomSecret rand 失败臂（405）。
+//     resolveOwnedTarget 查询错误臂（199-205）、randomSecret rand 失败臂
+//     （405）。requireProviderProfile 及其 profile 查询错误臂已随列表
+//     providerCode 参数退役删除（vendor_code 退役设计 §3.1）。
 //   - zod.go:319（trimmed==nil 且无 issue 的组合）、operationlog.go:120/129
 //     （json.Marshal 对已解码 JSON 值不会失败）、ratelimit.go:336（被阻塞
 //     条目在 trim 中跳过——已由 TestW14dPenaltyLimiterTrim 覆盖前半）。

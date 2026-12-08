@@ -7,7 +7,8 @@ export const ACCOUNT_EXPORT_MAX_ACCOUNTS = 500
 
 export interface AccountExportFilterState {
   keyword: string
-  providerCode: string
+  /** 模型系列筛选（模型系列筛选设计 §3.4）：空串 = 不过滤。 */
+  modelPrefix: string
   groupId: string
   tagIds: string[]
   status: AccountStatusFilterValue[]
@@ -25,12 +26,12 @@ export interface AccountExportTargetState {
 }
 
 export function accountExportFiltersFromState(filters: AccountExportFilterState, sorts: AccountListSortParam[]): AccountExportFilters {
-  // 导出与列表同口径：供应商 / 状态筛选直接映射；时段外并入 active（时间计划闸门设计 §5.4，2026-11-07 裁决）。
+  // 导出与列表同口径：模型系列 / 状态筛选直接映射；时段外并入 active（时间计划闸门设计 §5.4，2026-11-07 裁决）。
   const statusQuery = accountStatusFilterQuery(filters.status)
   return {
     sorts,
     keyword: filters.keyword.trim() || undefined,
-    providerCode: filters.providerCode && filters.providerCode !== 'all' ? filters.providerCode : undefined,
+    modelPrefix: filters.modelPrefix.trim() || undefined,
     groupId: filters.groupId || undefined,
     tagIds: filters.tagIds.length ? filters.tagIds : undefined,
     status: statusQuery.status

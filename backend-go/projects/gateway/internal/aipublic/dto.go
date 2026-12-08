@@ -101,9 +101,12 @@ type PublicApiKeySummary struct {
 
 // PublicAccountSummary mirrors PublicAccountPushResponse.account.
 type PublicAccountSummary struct {
-	ID                        string  `json:"id"`
-	Name                      string  `json:"name"`
-	ProviderCode              string  `json:"providerCode"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// DriverCode 是连接驱动身份投影（账户列表模型系列筛选与 vendor_code 退役
+	// 设计 §4.1，替代退役的 providerCode 供应商键）：值 = accounts 表
+	// connection_driver_code。
+	DriverCode                string  `json:"driverCode"`
 	ProviderProtocolProfileID *string `json:"providerProtocolProfileId,omitempty"`
 	ProtocolCode              *string `json:"protocolCode,omitempty"`
 	ProtocolVersion           *string `json:"protocolVersion,omitempty"`
@@ -277,7 +280,7 @@ func sanitizeAccountItem(item *accounts.ListItem, supportItems []accountscore.Su
 	summary := PublicAccountSummary{
 		ID:                  item.ID,
 		Name:                item.Name,
-		ProviderCode:        item.ProviderCode,
+		DriverCode:          item.DriverCode,
 		ProtocolFamily:      item.ProtocolFamily,
 		ProtocolFace:        item.ProtocolFace,
 		ClientCompatibility: item.ClientCompatibility,

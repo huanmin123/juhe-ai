@@ -226,10 +226,10 @@ func TestAccountBatchUpdateAdvancesDispatchFamily(t *testing.T) {
 	// instances, so only the root is targeted). v27 守卫触发器按
 	// authorization_instance_authorization_id 分类：实例检查模型引用必须为
 	// NULL，种子里补授权 ID 列（夹具无外键）。
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
-		VALUES ('acc-authz-inst', ?, 'gpt', 'gpt', '授权实例', 'api_key', 'active',
+		VALUES ('acc-authz-inst', ?, 'gpt', '授权实例', 'api_key', 'active',
 		'sealed', 'masked', 'ra-batch-effects', ?, ?, ?)`, adminID, ids[0], now, now)
 
 	code, updated := env.do(t, http.MethodPost, "/__aisys__/api/accounts/batch-update",

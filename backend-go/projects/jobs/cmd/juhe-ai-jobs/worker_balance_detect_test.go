@@ -18,8 +18,8 @@ import (
 
 // balanceFixtureSchema 建立余额探测依赖的冻结业务/统计表
 // （仅测试所需列；生产 DDL 归 maintenance 项目）。accounts 为目标形态
-// （§9.11：provider_code 已删，身份 = vendor_code（nullable；余额候选经
-// Input.Validate 要求非空真实厂商）+ connection_driver_code）。
+// （§9.11：provider_code 已删，身份 = connection_driver_code（NOT NULL；
+// 余额候选经 Input.Validate 要求非空真实厂商）。
 func balanceFixtureSchema(ctx context.Context, businessDB, statsDB *sql.DB) error {
 	// PG 唯一形态：单库 schema 限定（business/stats 两个参数传入同一测试库；
 	// 原 SQLite 双文件夹具随 sqlite 形态退役删除）。
@@ -28,7 +28,6 @@ CREATE SCHEMA IF NOT EXISTS juhe_business;
 CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   id TEXT PRIMARY KEY,
   system_account_id TEXT NOT NULL,
-  vendor_code TEXT,
   connection_driver_code TEXT NOT NULL DEFAULT 'generic_http',
   -- revision 38：旧 type 列更名 account_type（协议列已退役）。
   account_type TEXT NOT NULL,
@@ -130,8 +129,8 @@ func seedBalanceDetectionAccount(t *testing.T, ctx context.Context, db *sql.DB, 
 	}
 	due := time.Now().UTC().Add(dueOffset).Format(time.RFC3339Nano)
 	if _, err := db.ExecContext(ctx, `
-INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, account_type, protocol_face, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, created_at, updated_at)
-VALUES ('acc-detect-1', 'sys_admin', 'gpt', 'gpt', 'acc-detect-1', 'api_key', 'chat_completions', 'active', 1, ?, 0, '{}', ?, ?, ?)
+INSERT INTO juhe_business.accounts (id, system_account_id, connection_driver_code, name, account_type, protocol_face, status, schedulable, credentials_encrypted, balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, created_at, updated_at)
+VALUES ('acc-detect-1', 'sys_admin', 'gpt', 'acc-detect-1', 'api_key', 'chat_completions', 'active', 1, ?, 0, '{}', ?, ?, ?)
 `, envelope, due, due, due); err != nil {
 		t.Fatal(err)
 	}

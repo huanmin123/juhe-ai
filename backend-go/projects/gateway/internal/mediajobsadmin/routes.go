@@ -131,8 +131,9 @@ func mediaJobListPayload(record *gatewaymedia.MediaJobRecord, includeProviderJob
 		ID:     record.ID,
 		Kind:   string(record.Kind),
 		Status: string(record.Status),
-		// providerCode 键保持前端契约，值经账户 vendor_code 水合（B4① 拆除
-		// media_jobs.provider_code 列）。
+		// providerCode 键保持前端契约，值经账户连接驱动水合（B4① 拆除
+		// media_jobs.provider_code 列；revision 45 起水合源为
+		// accounts.connection_driver_code，值恒等）。
 		ProviderCode:        record.VendorCode,
 		Model:               record.RequestSnapshot.Model,
 		TargetUpstreamModel: record.RequestSnapshot.EffectiveTargetUpstreamModel(),
@@ -284,7 +285,8 @@ func mediaJobDetailPayload(record *gatewaymedia.MediaJobRecord, includeProviderJ
 		ID:     record.ID,
 		Kind:   string(record.Kind),
 		Status: string(record.Status),
-		// providerCode 键保持前端契约，值经账户 vendor_code 水合（B4①）。
+		// providerCode 键保持前端契约，值经账户连接驱动水合（B4①；revision 45
+		// 起水合源为 accounts.connection_driver_code，值恒等）。
 		ProviderCode:        record.VendorCode,
 		Model:               record.RequestSnapshot.Model,
 		TargetUpstreamModel: record.RequestSnapshot.EffectiveTargetUpstreamModel(),

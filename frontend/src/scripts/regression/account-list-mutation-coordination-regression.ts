@@ -19,7 +19,7 @@ import {
 const fixture = (input: Partial<AccountListItem> & Pick<AccountListItem, 'id' | 'name'>): AccountListItem => ({
   id: input.id,
   configRevision: input.configRevision ?? 1,
-  providerCode: input.providerCode ?? 'gpt',
+  driverCode: input.driverCode ?? 'gpt',
   name: input.name,
   type: input.type ?? 'api_key',
   status: input.status ?? 'active',
@@ -88,7 +88,7 @@ assert.deepEqual(
 
 const filters: AccountFilters = {
   keyword: '',
-  providerCode: 'all',
+  modelPrefix: '',
   groupId: '',
   group: undefined,
   tagIds: [],

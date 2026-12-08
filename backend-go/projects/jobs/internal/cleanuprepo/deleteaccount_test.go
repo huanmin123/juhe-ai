@@ -28,7 +28,7 @@ func TestOrphanSweepPostgres(t *testing.T) {
 	rec.script("WHERE resource_type = 'account' AND resource_id", []string{"id"}, [][]driver.Value{{"auth-7"}})
 	// 注意：PG 路径经 Bind 改写为 $n，脚本匹配键不能包含字面 `?`。
 	rec.script("SELECT id FROM juhe_business.accounts WHERE deleted_at", []string{"id"}, [][]driver.Value{{"acc-inst"}})
-	rec.script("vendor_code IN", []string{"id", "config_revision", "dispatch_revision"},
+	rec.script("connection_driver_code IN", []string{"id", "config_revision", "dispatch_revision"},
 		[][]driver.Value{{"acc-inst", int64(4), int64(6)}})
 
 	orphaned, err := store.orphanSweepPostgres(context.Background(), 10)

@@ -175,10 +175,13 @@ func (s *Store) trafficInboundAffinityGroupIDs(ctx context.Context, groupID stri
 
 // trafficInboundSources resolves every account whose primary enabled group
 // (updated_at DESC, group_id ASC) equals the target group. The group is the
-// only scope boundary: groups do not bind a vendor, so no vendor_code filter
-// is applied. The per-source MigrateTraffic call revalidates the account
-// scope; the inbound-only AllowCrossVendor switch keeps a cross-vendor source
-// eligible while the single-source outbound route retains its vendor guard.
+// only scope boundary: groups do not bind a connection driver identity, so no
+// connection_driver_code filter is applied（vendor_code 列已随 revision 45 退
+// 役，账户列表模型系列筛选与 vendor_code 退役设计 §4.1——入站源圈定与连接
+// 驱动身份无关，跨源准入仍由 per-source MigrateTraffic 的守卫复核）. The
+// per-source MigrateTraffic call revalidates the account scope; the
+// inbound-only AllowCrossVendor switch keeps a cross-identity source eligible
+// while the single-source outbound route retains its identity guard.
 func (s *Store) trafficInboundSources(ctx context.Context, targetID string, plan *TrafficInboundPlan) ([]TrafficInboundSource, error) {
 	if plan.GroupID == "" || plan.SystemAccountID == "" {
 		return nil, nil

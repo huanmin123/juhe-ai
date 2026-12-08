@@ -642,7 +642,8 @@ func w2cSeedChainRows(t *testing.T, db *sql.DB, upstreamBaseURL string) {
 	if err != nil {
 		t.Fatalf("encrypt credentials: %v", err)
 	}
-	// 供应商解耦（设计 §2.1/§4）：身份列 vendor_code/connection_driver_code；
+	// 供应商解耦（设计 §2.1/§4；revision 45 起 vendor_code 列已删）：身份列为
+	// connection_driver_code；
 	// v27 支持项自持独立 id + upstream_model + match_mode + catalog_model_id，
 	// 账户检查模型走 health_check_supported_model_id。真实 DDL 的延迟约束
 	// 触发器要求账户、支持项与回填在同一事务提交。
@@ -658,9 +659,9 @@ func w2cSeedChainRows(t *testing.T, db *sql.DB, upstreamBaseURL string) {
 		}
 	}
 	seedTxExec(`INSERT INTO juhe_business.accounts (
-			id, system_account_id, vendor_code, connection_driver_code, name, account_type, status, schedulable, credentials_encrypted, health_check_endpoint_mode, protocol_face,
+			id, system_account_id, connection_driver_code, name, account_type, status, schedulable, credentials_encrypted, health_check_endpoint_mode, protocol_face,
 			created_at, updated_at
-		) VALUES ('w2c_acc', 'sys_admin', 'gpt', 'gpt',
+		) VALUES ('w2c_acc', 'sys_admin', 'gpt',
 			'W2C 账户', 'api_key', 'active', 1, $1, 'chat_json', 'chat_completions', $2, $3)`,
 		sealed, now, now)
 	seedTxExec(`INSERT INTO juhe_business.group_accounts (system_account_id, group_id, account_id, enabled, created_at, updated_at)

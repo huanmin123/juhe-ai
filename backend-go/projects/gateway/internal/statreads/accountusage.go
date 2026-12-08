@@ -598,13 +598,13 @@ func (d *Deps) queryAccountUsageOptionRows(r *http.Request, scope AccessScope, k
 			COALESCE(system_accounts.display_name, system_accounts.username) AS system_account_name,
 			COALESCE(accounts.authorization_instance_owner_system_account_id, accounts.system_account_id) AS owner_system_account_id,
 			COALESCE(owner_accounts.display_name, owner_accounts.username) AS owner_system_account_name,
-			COALESCE(accounts.vendor_code, '') AS provider_code,
-			COALESCE(vendors.name, accounts.vendor_code, '') AS provider_name,
+			COALESCE(accounts.connection_driver_code, '') AS provider_code,
+			COALESCE(vendors.name, accounts.connection_driver_code, '') AS provider_name,
 			accounts.name,
 			accounts.status,
 			CASE WHEN accounts.authorization_instance_authorization_id IS NULL THEN 'owner' ELSE 'authorized' END AS access_type
 		FROM `+d.businessTable("accounts")+` accounts
-		LEFT JOIN `+d.businessTable("vendors")+` vendors ON vendors.code = accounts.vendor_code
+		LEFT JOIN `+d.businessTable("vendors")+` vendors ON vendors.code = accounts.connection_driver_code
 		LEFT JOIN `+d.businessTable("system_accounts")+` system_accounts ON system_accounts.id = accounts.system_account_id
 		LEFT JOIN `+d.businessTable("system_accounts")+` owner_accounts
 			ON owner_accounts.id = COALESCE(accounts.authorization_instance_owner_system_account_id, accounts.system_account_id)
@@ -1011,7 +1011,7 @@ func (d *Deps) loadAccountUsageKeywordAccountIds(r *http.Request, scope AccessSc
 	}
 	base := `(
 		(instr(accounts.name, ?) > 0)
-		OR (instr(COALESCE(accounts.vendor_code, ''), ?) > 0)
+		OR (instr(COALESCE(accounts.connection_driver_code, ''), ?) > 0)
 		OR EXISTS (
 			SELECT 1
 			FROM ` + d.businessTable("group_accounts") + ` group_accounts
@@ -1130,7 +1130,7 @@ func (d *Deps) loadAccountUsageMetadataRows(r *http.Request, scope AccessScope, 
 				accounts.id,
 				accounts.system_account_id,
 				COALESCE(system_accounts.display_name, system_accounts.username, accounts.system_account_id) AS system_account_name,
-				COALESCE(accounts.vendor_code, '') AS provider_code,
+				COALESCE(accounts.connection_driver_code, '') AS provider_code,
 				accounts.name,
 				accounts.status,
 				`+accessTypeExpr+` AS access_type,

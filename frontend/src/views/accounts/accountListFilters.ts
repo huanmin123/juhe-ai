@@ -112,7 +112,7 @@ export function accountStatusFilterQuery(values: AccountStatusFilterValue[]): {
 
 export function countActiveAccountFilters(filters: AccountFilters, isManagementView: boolean, allSystemAccountsValue: string): number {
   return [
-    Boolean(filters.providerCode && filters.providerCode !== 'all'),
+    Boolean(filters.modelPrefix.trim()),
     filters.status.length > 0,
     Boolean(filters.groupId),
     filters.tagIds.length > 0,

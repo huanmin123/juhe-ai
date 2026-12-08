@@ -18,7 +18,7 @@ import (
 func wbBusinessQualityDDL(t *testing.T) []string {
 	t.Helper()
 	return []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,vendor_code TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,name TEXT,status TEXT NOT NULL DEFAULT 'active')`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,name TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE group_accounts (account_id TEXT,system_account_id TEXT,local_fallback_enabled INTEGER,local_super_priority_enabled INTEGER,enabled INTEGER,updated_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
@@ -35,7 +35,7 @@ func wbBusinessQualityDDL(t *testing.T) []string {
 // 在创建/更新时重新校验账户与模型约束。
 func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 	db := wbOpenPGDB(t, wbBusinessQualityDDL(t))
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,health_check_connection_id,name) VALUES ('acct','sys','gpt','gpt','conn-acct','Account 1')`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,health_check_connection_id,name) VALUES ('acct','sys','gpt','conn-acct','Account 1')`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct','acct','gpt_openai_v1','https://quality.invalid/v1',1)`)
 	// v27：支持项自持 upstream_model，exact 锚点即计划校验的解析依据。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)
@@ -88,7 +88,7 @@ func TestWBBusinessQualityManagerCRUDContract(t *testing.T) {
 		}
 	})
 	t.Run("schedule for unsupported account rejected", func(t *testing.T) {
-		w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,health_check_connection_id,name) VALUES ('acct-2','sys','gpt','gpt','conn-acct-2','Account 2')`)
+		w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,health_check_connection_id,name) VALUES ('acct-2','sys','gpt','conn-acct-2','Account 2')`)
 		w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
 		if _, err := manager.CreateSchedule(ctx, "sys", QualityScheduleInput{AccountID: "missing", Model: "gpt-5.6-sol", IntervalMinutes: 60, Profile: "quick", PenaltyThreshold: 70, PenaltyAction: "fallback", RecoveryIntervalMinutes: 10}); err == nil || !strings.Contains(err.Error(), "不存在") {
 			t.Fatalf("缺失账户必须拒绝: err=%v", err)

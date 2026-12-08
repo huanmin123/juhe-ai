@@ -159,7 +159,7 @@ function accountFixture(id: string): AccountSummary {
   return {
     id,
     configRevision: 1,
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1',
     name: `按需加载账户 ${id}`,

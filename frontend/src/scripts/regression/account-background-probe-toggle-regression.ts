@@ -266,7 +266,7 @@ console.log('后台自动探测总开关前端回归通过：默认值、保存�
 function accountFixture(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
     id: 'account_background_probe_regression',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name: '总开关回归账户',
     type: 'api_key',
     status: 'active',

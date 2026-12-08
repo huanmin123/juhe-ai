@@ -116,10 +116,11 @@ var accountHealthCheckEndpointModes = accountscore.AccountHealthCheckEndpointMod
 // 2026-11-30 接入的 Kimi/moonshot）+ 2026-12-02 账户去供应商化批的
 // generic 通用中转身份。
 //
-// vendor_code / connection_driver_code 推导规则（写入面唯一来源，创建请求体
-// 当前不携带 vendor/driver 字段）：provider_code 必须命中本白名单，
-// vendor_code = provider_code、connection_driver_code = provider_code
-// （§1.1 注册表 driver 名与 vendor 同名）。generic 之外的未知 provider 一律
+// connection_driver_code 推导规则（写入面唯一来源，创建请求体当前不携带
+// vendor/driver 字段）：provider_code 必须命中本白名单，
+// connection_driver_code = provider_code（§1.1 注册表 driver 名与 vendor 同
+// 名）。vendor_code 列已停写（将随 vendor_code 退役 schema 迁移删除），连接
+// 驱动身份只落 connection_driver_code 一列。generic 之外的未知 provider 一律
 // 拒绝；旧 generic_http / hybrid / openai 兼容语义 provider 不得恢复。
 var realVendorCodes = map[string]bool{
 	"gpt": true, "xai": true, "deepseek": true, "anthropic": true, "gemini": true,
@@ -127,15 +128,16 @@ var realVendorCodes = map[string]bool{
 	contracts.VendorGeneric: true,
 }
 
-// accountVendorIdentity 把 provider 语义推导为账户行 (vendor_code,
-// connection_driver_code) 写入值；未知 provider 返回 ValidationError
-// 「不支持的供应商：x」，不回落 generic_http。
-func accountVendorIdentity(providerCode string) (sql.NullString, string, error) {
+// accountVendorIdentity 把 provider 语义推导为账户行的连接驱动身份
+// （connection_driver_code 写入值；vendor_code 列停写后连接驱动身份只落该
+// 列）；未知 provider 返回 ValidationError「不支持的供应商：x」，不回落
+// generic_http。
+func accountVendorIdentity(providerCode string) (string, error) {
 	providerCode = strings.TrimSpace(providerCode)
 	if !realVendorCodes[providerCode] {
-		return sql.NullString{}, "", &ValidationError{Message: "不支持的供应商：" + providerCode}
+		return "", &ValidationError{Message: "不支持的供应商：" + providerCode}
 	}
-	return sql.NullString{String: providerCode, Valid: true}, providerCode, nil
+	return providerCode, nil
 }
 
 var accountStatusValues = map[string]bool{
@@ -167,10 +169,11 @@ func AccountCreationStatusInput(value any) CreationStatus {
 // store consumes); nil pointers mean the field was absent.
 // （阶段 C 起定义为 accountscore.CreateInput 别名，见上方别名块。）
 
-// assertVendorEnabled 是 profile 行删除后的 vendor 归属校验（供应商与上游协
-// 议面重构设计 §2.1/§9.1）：vendor_code 只允许 §1.1 十家真实厂商与 generic
-// 通用中转且外键引用 vendors.code，创建必须在 vendors 表存在且 enabled；未
-// 注册的 provider 一律按不支持拒绝，不再跳过校验去落 vendor NULL 行。
+// assertVendorEnabled 是 profile 行删除后的连接驱动身份归属校验（供应商与上
+// 游协议面重构设计 §2.1/§9.1）：连接驱动身份只允许 §1.1 十家真实厂商与
+// generic 通用中转（registry driver 名与 vendor 同名，vendors 表仍承载厂商
+// 目录），创建必须在 vendors 表存在且 enabled；未注册的 provider 一律按不支
+// 持拒绝，不再跳过校验去落 vendor NULL 行。
 func (s *Store) assertVendorEnabled(ctx context.Context, q queryer, providerCode string) error {
 	if !realVendorCodes[strings.TrimSpace(providerCode)] {
 		return &ValidationError{Message: "不支持的供应商：" + providerCode}
@@ -600,9 +603,10 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 			input.BackgroundProbeEnabled = &enabled
 		}
 	}
-	// vendor 归属（设计 §1.1/§2.1）：由 provider 语义推导 vendor_code /
-	// connection_driver_code（十家真实厂商同名映射）。
-	vendorCode, connectionDriverCode, err := accountVendorIdentity(providerCode)
+	// 连接驱动身份（设计 §1.1/§2.1）：由 provider 语义推导
+	// connection_driver_code（十家真实厂商同名映射；vendor_code 列停写，
+	// 连接驱动身份只落驱动列）。
+	connectionDriverCode, err := accountVendorIdentity(providerCode)
 	if err != nil {
 		return nil, err
 	}
@@ -992,9 +996,9 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		balanceNextRefreshAt = sql.NullString{String: nowISO, Valid: true}
 	}
 
-	// Vendor identity（设计 §1.1/§2.1）：由 provider 语义推导，见
+	// 连接驱动身份（设计 §1.1/§2.1）：由 provider 语义推导，见
 	// accountVendorIdentity 注释；创建链（直连创建、克隆、批量、导入均汇入
-	// 本函数）统一落 vendor_code / connection_driver_code 两列。
+	// 本函数）统一落 connection_driver_code 连接驱动列（vendor_code 列停写）。
 
 	// 健康检查三件套（供应商与上游协议面重构设计 §8 + 自定义模型与模型映射
 	// 设计 §5.4/§11.5）：preset/mode 由账户唯一连接与能力域自动派生（请求不再
@@ -1035,11 +1039,11 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		 cooldown_until, last_error_code, last_error_message,
 		 balance_query_enabled, balance_query_config_json, background_probe_enabled,
 		 temporary_unavailable_continuous_probe_enabled,
-			expedited_recovery_enabled, capability_domain, vendor_code, connection_driver_code,
+			expedited_recovery_enabled, capability_domain, connection_driver_code,
 			protocol_face,
 			stream_failure_count, stream_failure_window_started_at, balance_query_next_refresh_at,
 			created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
 		id, systemAccountID,
 		strings.TrimSpace(input.Name), nextStatus, sealed, fingerprint, mask,
 		proxyProfileID, proxyPoolID, concurrencyLimit, rpmLimit,
@@ -1047,7 +1051,7 @@ func (s *Store) createInTx(ctx context.Context, tx *sql.Tx, input CreateInput, a
 		scheduleJSONValue, nextCheckAt, scheduleGate, notes, accountExpiresAt,
 		sql.NullString{}, lastErrorCode, lastErrorMessage,
 		balanceQueryEnabledInt, balanceQueryConfigJSON, backgroundProbeEnabled, temporaryProbeEnabled,
-		boolInt(expeditedRecoveryEnabled), domain, vendorCode, connectionDriverCode,
+		boolInt(expeditedRecoveryEnabled), domain, connectionDriverCode,
 		plan.testProtocol,
 		0, sql.NullString{}, balanceNextRefreshAt,
 		nowISO, nowISO); err != nil {

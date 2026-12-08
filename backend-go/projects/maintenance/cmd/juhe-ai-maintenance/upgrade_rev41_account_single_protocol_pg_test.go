@@ -48,11 +48,19 @@ func TestRev41AccountSingleProtocol(t *testing.T) {
 	}
 
 	// (0) pre-41 形状：fresh 建表已是 rev41 终态（NOT NULL + 九值），回拨为
-	// revision 40 留下的可空列 + 四面 CHECK。
+	// revision 40 留下的可空列 + 四面 CHECK。revision 45 起 fresh 终态另删除
+	// 了 vendor_code 列，rev41 执行时点形状仍带该列与一致性 CHECK，一并补回
+	// （两列恒等同值）。
 	exec(`ALTER TABLE juhe_business.accounts ALTER COLUMN protocol_face DROP NOT NULL`)
 	exec(`ALTER TABLE juhe_business.accounts DROP CONSTRAINT ` + accountProtocolFaceConstraint)
 	exec(`ALTER TABLE juhe_business.accounts ADD CONSTRAINT ` + accountProtocolFaceConstraint +
 		` CHECK (protocol_face IN ('chat_completions','responses','messages','generate_content'))`)
+	exec(`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS vendor_code text`)
+	exec(`ALTER TABLE juhe_business.accounts
+		DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`)
+	exec(`ALTER TABLE juhe_business.accounts
+		ADD CONSTRAINT accounts_vendor_driver_consistency_check
+		CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`)
 
 	exec(`INSERT INTO juhe_business.system_accounts
 		(id, username, display_name, role, status, password_hash, created_at, updated_at)

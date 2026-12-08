@@ -204,9 +204,11 @@ func scanConnections(ctx context.Context, db *sql.DB, batchSize int) ([]connecti
 // 不进迁移面；连接行无删除语义，全量扫描）。revision 38（设计 §9.11）：
 // accounts.protocol_code 列已退役，协议家族改由 accountidentity 从账户连接行
 // protocol_surface_code 派生（授权实例投影到来源账户连接；无连接行回落
-// 'openai'，与退役列的运行时值域一致）。
+// 'openai'，与退役列的运行时值域一致）。revision 45（设计 §4.1）：
+// accounts.vendor_code 列退役，连接身份唯一载体为 connection_driver_code
+// （rev45 前经 CHECK 强制两者恒等，值语义零变化）。
 func scanAccounts(ctx context.Context, db *sql.DB, batchSize int) ([]accountRow, error) {
-	query := `SELECT a.id, COALESCE(a.vendor_code, ''), ` +
+	query := `SELECT a.id, COALESCE(a.connection_driver_code, ''), ` +
 		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + `, a.capability_domain, a.credentials_encrypted
 		FROM "juhe_business"."accounts" a
 		WHERE a.deleted_at IS NULL AND ($1 = '' OR a.id > $1) ORDER BY a.id LIMIT $2`
@@ -286,7 +288,7 @@ func planFromRows(rows planRows, secret string, now time.Time) *planOutput {
 		BalanceImpactNote: BalanceImpactNote,
 		Notes: []string{
 			"分类规则：空值按能力域感知的 registry 默认回填（generic 三 preset 无默认 → 复核桶）；裸 origin 补版本根（qwen 保留行内 host 只补域根）；已合规（版本根后缀 / registry 默认值 / qwen 域根）不变；其余非空值进人工复核桶，不改数据。",
-			"家族判定：连接行按 connection_preset_code；账户凭据按 vendor_code + 派生协议家族（revision 38 起 protocol_code 由连接行 protocol_surface_code 派生）合成 preset 提示（glm 的 openai 协议账户按 general 档案根 /api/paas/v4，coding 连接根由各连接行 preset 承载）。",
+			"家族判定：连接行按 connection_preset_code；账户凭据按 connection_driver_code（revision 45 起 vendor_code 列已退役）+ 派生协议家族（revision 38 起 protocol_code 由连接行 protocol_surface_code 派生）合成 preset 提示（glm 的 openai 协议账户按 general 档案根 /api/paas/v4，coding 连接根由各连接行 preset 承载）。",
 			"能力域输入：连接行经 LEFT JOIN accounts.capability_domain 投影（账户行缺失的孤儿按空域回落 preset 级默认）；凭据行取 accounts.capability_domain 列。",
 			"qwen 口径（2026-12-06 用户裁决反转 v2 剥根，R6 origin 特例废除）：base_url 按行能力域携带服务根版本根——chat/embedding 行 /compatible-mode/v1、video/audio/rerank 行 /api/v1（单源 contracts.PresetDefaultBaseURLForDomain，未知域回落 preset 级默认）；裸 origin 保留行内 scheme+host 只补域根，已正确域根不动，对侧服务根与其他非空路径进复核桶，空值按域默认回填。",
 			"volcengine_openspeech 不在版本根词表内：registry 默认值原样保留，其余值复核。",

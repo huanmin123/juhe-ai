@@ -170,7 +170,7 @@ func directInputLifecycleCandidateValues() []driver.Value {
 
 // directInputLifecycleCandidateValuesFor 的列序与 directInputCandidatesSQL 的
 // SELECT 投影逐列对齐（revision 39 已删除 account_type/oauth_type，共 52 列）：
-// 身份 vendor_code 位于 index 4，派生 protocol_code/version 位于 5/6，状态与
+// 身份 connection_driver_code 位于 index 4，派生 protocol_code/version 位于 5/6，状态与
 // schedulable 位于 7/8，健康检查 mode/model 位于 9/10，连接面 preset/base_url
 // 位于 11/12，expedited_recovery_enabled 位于 17，cooldown fence 位于 18/19，
 // a.background_probe_enabled 位于 21；授权实例五列位于 22..26；source 身份七列
@@ -190,7 +190,7 @@ func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	values[1] = int64(1)
 	values[2] = int64(2)
 	values[3] = int64(3)
-	values[4] = "gpt" // a.vendor_code
+	values[4] = "gpt" // a.connection_driver_code
 	values[5] = "openai"
 	values[6] = "v1"
 	values[7] = "active"
@@ -210,7 +210,7 @@ func directInputLifecycleCandidateValuesFor(accountID string) []driver.Value {
 	values[26] = "owner-account"  // ra.resource_owner_system_account_id
 	values[27] = "source-account" // source.id
 	values[28] = int64(4)         // source.config_revision
-	values[29] = "gpt"            // source.vendor_code
+	values[29] = "gpt"            // source.connection_driver_code
 	values[30] = "openai"
 	values[31] = "v1"
 	values[32] = "gpt_openai_v1"
@@ -369,8 +369,8 @@ func TestDirectInputCandidatesIncludeResponsesSSE(t *testing.T) {
 	if !strings.Contains(directInputCandidatesSQL, "hc.connection_preset_code") || !strings.Contains(directInputCandidatesSQL, "source_hc.connection_preset_code") {
 		t.Fatal("探针身份必须来自健康检查连接 preset（含授权实例来源投影）")
 	}
-	if !strings.Contains(directInputCandidatesSQL, "a.vendor_code") || !strings.Contains(directInputCandidatesSQL, "source.vendor_code") {
-		t.Fatal("PG direct input 查询必须冻结账户和来源的 vendor_code")
+	if !strings.Contains(directInputCandidatesSQL, "a.connection_driver_code") || !strings.Contains(directInputCandidatesSQL, "source.connection_driver_code") {
+		t.Fatal("PG direct input 查询必须冻结账户和来源的 connection_driver_code")
 	}
 	for _, column := range []string{"account_type", "oauth_type"} {
 		if strings.Contains(directInputCandidatesSQL, column) {

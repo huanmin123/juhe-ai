@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accountidentity"
 	capabilitydomain "github.com/huanminabc/juhe-ai/backend-go-platform/capabilitydomain"
+	"github.com/huanminabc/juhe-ai/backend-go-platform/vendorinfer"
 )
 
 // List sort fields mirror AccountListSortField (account-list-options.ts).
@@ -49,8 +51,10 @@ type NormalizedListOptions struct {
 	PageSize int
 	Keyword  string
 	// ExactName 是内部精确名称过滤（重名判定），与 Keyword 的包含匹配无关。
-	ExactName                 string
-	ProviderCode              string
+	ExactName string
+	// ModelPrefix 是「模型系列」前缀过滤（账户列表模型系列筛选与 vendor_code
+	// 退役设计 §3.1，替代退役的 ProviderCode 等值筛选）：空 / all = 不过滤。
+	ModelPrefix               string
 	ProviderProtocolProfileID string
 	GroupID                   string
 	TagIDs                    []string
@@ -126,7 +130,7 @@ func normalizeListOptions(options ListOptions) NormalizedListOptions {
 		Page: page, PageSize: pageSize,
 		Keyword:                   strings.TrimSpace(options.Keyword),
 		ExactName:                 strings.TrimSpace(options.ExactName),
-		ProviderCode:              strings.TrimSpace(options.ProviderCode),
+		ModelPrefix:               strings.TrimSpace(options.ModelPrefix),
 		ProviderProtocolProfileID: strings.TrimSpace(options.ProviderProtocolProfileID),
 		GroupID:                   strings.TrimSpace(options.GroupID),
 		TagIDs:                    normalizeTextList(options.TagIDs, maxAccountListTagFilters),
@@ -217,13 +221,16 @@ type LockStatePublic struct {
 // the runtime tracker, not a stats column), always rendered as a number (0
 // when the port is nil or the account is missing from the read).
 type ListItem struct {
-	ID                        string  `json:"id"`
-	ConfigRevision            int64   `json:"configRevision"`
-	SystemAccountID           *string `json:"systemAccountId,omitempty"`
-	SystemAccountName         *string `json:"systemAccountName,omitempty"`
-	OwnerSystemAccountID      string  `json:"ownerSystemAccountId"`
-	OwnerSystemAccountName    *string `json:"ownerSystemAccountName,omitempty"`
-	ProviderCode              string  `json:"providerCode"`
+	ID                     string  `json:"id"`
+	ConfigRevision         int64   `json:"configRevision"`
+	SystemAccountID        *string `json:"systemAccountId,omitempty"`
+	SystemAccountName      *string `json:"systemAccountName,omitempty"`
+	OwnerSystemAccountID   string  `json:"ownerSystemAccountId"`
+	OwnerSystemAccountName *string `json:"ownerSystemAccountName,omitempty"`
+	// DriverCode 是连接驱动身份投影（账户列表模型系列筛选与 vendor_code 退役
+	// 设计 §4.1，替代退役的 providerCode 供应商字段）：值 = accounts 表
+	// connection_driver_code（授权实例行经来源回退），仅供功能内部派生。
+	DriverCode                string  `json:"driverCode"`
 	ProviderProtocolProfileID string  `json:"providerProtocolProfileId"`
 	ProtocolCode              string  `json:"protocolCode"`
 	ProtocolVersion           string  `json:"protocolVersion"`
@@ -546,7 +553,7 @@ type listRow struct {
 	configRevision            int64
 	systemAccountID           string
 	systemAccountName         sql.NullString
-	providerCode              string
+	driverCode                string
 	providerProtocolProfileID string
 	protocolCode              string
 	protocolVersion           string
@@ -631,7 +638,7 @@ type listRow struct {
 	authorizationID                     sql.NullString
 	sourceAccountID                     sql.NullString
 	authorizationEffectiveSourceType    sql.NullString
-	sourceProviderCode                  sql.NullString
+	sourceDriverCode                    sql.NullString
 	sourceProviderProtocolProfileID     sql.NullString
 	sourceProtocolCode                  sql.NullString
 	sourceProtocolVersion               sql.NullString
@@ -670,9 +677,10 @@ func listItemColumns(alias string) []string {
 		alias + ".config_revision",
 		alias + ".system_account_id",
 		"COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, " + alias + ".system_account_id) AS system_account_name",
-		// 供应商解耦（设计 §9.11）：accounts.provider_code 已从目标 schema 删除，
-		// 行为键只剩 vendor_code（registry 注册厂商恒非空）。
-		"COALESCE(" + alias + ".vendor_code, '') AS provider_code",
+		// 连接驱动身份（账户列表模型系列筛选与 vendor_code 退役设计 §4.1）：
+		// accounts.vendor_code 列已删除，driverCode 投影读 connection_driver_code
+		// （registry 注册驱动恒非空），值与原 vendor_code 恒等。
+		"COALESCE(" + alias + ".connection_driver_code, '') AS driver_code",
 		"'' AS provider_protocol_profile_id",
 		// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface
 		// 派生（实例投影到来源账户连接）。
@@ -756,13 +764,15 @@ func listItemColumns(alias string) []string {
 		alias + ".authorization_instance_authorization_id AS authorization_id",
 		alias + ".authorization_instance_source_account_id AS authorization_instance_source_account_id",
 		"authorizations.effective_source_type AS authorization_effective_source_type",
-		"COALESCE(source_accounts.vendor_code, '') AS source_provider_code",
+		// 来源账户连接驱动身份回退投影（vendor_code 退役设计 §4.1）：回退语义
+		// 保持（source 非空才优先），仅换列换名——值与原 vendor_code 恒等。
+		"COALESCE(source_accounts.connection_driver_code, '') AS source_driver_code",
 		"'' AS source_provider_protocol_profile_id",
 		// revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
 		// 'openai'/'v1'，直连账户（LEFT JOIN source_accounts 为 NULL）会被误兜成
 		// openai 族，覆盖消费侧「source 非空才优先」的回退语义（列表协议身份
 		// 把 gemini 等账户误标 openai）；source 行缺席时保持 NULL，与
-		// source_vendor_code 等普通列同形状。
+		// source_driver_code 等普通列同形状。
 		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolCodeSQL("source_accounts.id") + " END AS source_protocol_code",
 		"CASE WHEN source_accounts.id IS NULL THEN NULL ELSE " + accountidentity.ProtocolVersionSQL("source_accounts.id") + " END AS source_protocol_version",
 		"source_accounts.proxy_profile_id AS source_proxy_profile_id",
@@ -822,8 +832,9 @@ func listItemColumns(alias string) []string {
 // pageSize+1 probe cannot fan out.
 //
 // 2026-12-02 去供应商化：账户列表不再返回供应商展示名（providerName /
-// source_provider_name），vendor 维表 JOIN 一并删除；行为键仍只读 vendor_code
-// 投影为 providerCode，前端如需展示由本地供应商清单派生。
+// source_provider_name），vendor 维表 JOIN 一并删除；2026-12-08 vendor_code
+// 列退役后行身份键读 connection_driver_code 投影为 driverCode（连接驱动身份，
+// 账户列表模型系列筛选与 vendor_code 退役设计 §4.1）。
 func (s *Store) listJoins() (cte, joins string) {
 	joins = ` LEFT JOIN LATERAL (
 			SELECT group_accounts.system_account_id, group_accounts.group_id,
@@ -896,7 +907,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 	var row listRow
 	err := scan(
 		&row.id, &row.configRevision, &row.systemAccountID, &row.systemAccountName,
-		&row.providerCode, &row.providerProtocolProfileID,
+		&row.driverCode, &row.providerProtocolProfileID,
 		&row.protocolCode, &row.protocolVersion, &row.name, &row.notes,
 		&row.capabilityDomain, &row.protocolFace, &row.status, &row.concurrencyLimit, &row.rpmLimit,
 		&row.priority,
@@ -919,7 +930,7 @@ func scanListRow(scan func(...any) error) (listRow, error) {
 		&row.effectivePoolID, &row.poolAssignableMemberCount,
 		&row.bindingSystemAccountID, &row.boundGroupID, &row.boundGroupName,
 		&row.authorizationID, &row.sourceAccountID, &row.authorizationEffectiveSourceType,
-		&row.sourceProviderCode, &row.sourceProviderProtocolProfileID,
+		&row.sourceDriverCode, &row.sourceProviderProtocolProfileID,
 		&row.sourceProtocolCode, &row.sourceProtocolVersion,
 		&row.sourceProxyProfileID, &row.sourceConcurrencyLimit, &row.sourceRPMLimit,
 		&row.sourceClientCompatibility,
@@ -968,6 +979,45 @@ func accountNameLikeContainsPattern(keyword string) string {
 	return "%" + replacer.Replace(keyword) + "%"
 }
 
+// modelSeriesPrefixes 把「模型系列」筛选值归一为前缀集合（账户列表模型系列
+// 筛选与 vendor_code 退役设计 §3.2）：十家厂商 code 沿 vendorinfer 静态前缀表
+// 展开为该厂商全部前缀（任一命中即匹配，如 volcengine → doubao/seedance/
+// seedream/volc）；展开为空（generic / 未知值）或自由输入一律按单个字面前缀
+// 处理。匹配大小写不敏感（LOWER 双侧，与 vendorinfer resolve 口径一致）。
+func modelSeriesPrefixes(prefix string) []string {
+	if expanded := vendorinfer.VendorPrefixes(prefix); len(expanded) > 0 {
+		return expanded
+	}
+	return []string{prefix}
+}
+
+// modelSeriesFilter 渲染「模型系列」前缀匹配 EXISTS 谓词（设计 §3.3），
+// listFilters 与 ListOptionSummaries 共用同一形态：exact 支持项按模型名前缀
+// 命中；prefix 支持项按模式体（去尾 *）前缀命中——仅当 P 是模式体前缀才算，
+// 模式体是 P 的真前缀不算（账户只承诺支持 B 系，不承诺 P 系）。多前缀展开
+// 臂间 OR；LEN(P) 在 Go 侧按字符数计算后作绑定参数下推；刻意不用 LIKE
+// （%/_ 不得获得通配语义）。无支持模型账户天然不命中任何前缀。表引用沿
+// s.table("account_supported_models") 惯例，主表别名固定 accounts（两面同型）。
+func (s *Store) modelSeriesFilter(prefix string, args *[]any) string {
+	arms := make([]string, 0, 2)
+	for _, item := range modelSeriesPrefixes(prefix) {
+		// 绑定参数与占位符一一对应：每前缀块 4 个参数（exact 臂 lenP/P +
+		// prefix 臂 lenP/P），长度按字符数计算、值两侧 lower。
+		length := utf8.RuneCountInString(item)
+		lowered := strings.ToLower(item)
+		*args = append(*args, length, lowered, length, lowered)
+		arms = append(arms, `EXISTS (
+			SELECT 1 FROM `+s.table("account_supported_models")+` m
+			WHERE m.account_id = accounts.id
+				AND (
+					SUBSTR(LOWER(m.upstream_model), 1, ?) = LOWER(?)
+					OR (m.match_mode = 'prefix'
+						AND SUBSTR(SUBSTR(LOWER(m.upstream_model), 1, LENGTH(m.upstream_model) - 1), 1, ?) = LOWER(?))
+				))`)
+	}
+	return "(" + strings.Join(arms, " OR ") + ")"
+}
+
 // listFilters mirrors accountManagementListFilters (owner mode: the source
 // account COALESCE pair collapses to the plain column). authorized carries
 // the M10 authorized instance account ids: they pass the owner scope filter
@@ -1007,10 +1057,10 @@ func (s *Store) listFilters(options NormalizedListOptions, scoped, now string, a
 		clauses = append(clauses, "accounts.name = ?")
 		*args = append(*args, exactName)
 	}
-	if options.ProviderCode != "" && options.ProviderCode != "all" {
-		// B4 W2 行为键过渡投影：过滤列同 patch.go COALESCE(vendor, provider)。
-		clauses = append(clauses, "COALESCE(accounts.vendor_code, '') = ?")
-		*args = append(*args, options.ProviderCode)
+	if options.ModelPrefix != "" && options.ModelPrefix != "all" {
+		// 模型系列前缀过滤（设计 §3.3）：支持模型前缀命中，替代退役的供应商
+		// 等值筛选；谓词由 modelSeriesFilter 渲染（与 options 面同型）。
+		clauses = append(clauses, s.modelSeriesFilter(options.ModelPrefix, args))
 	}
 	if options.ProviderProtocolProfileID != "" && options.ProviderProtocolProfileID != "all" {
 		// 协议档案读面恒由健康检查连接的 preset 按 registry 唯一映射反解：
@@ -1103,9 +1153,6 @@ func listSortColumn(field, nowLiteral string) string {
 		return "(CASE WHEN COALESCE(group_bindings.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)"
 	case "name":
 		return "accounts.name"
-	case "providerCode":
-		// B4 W2 行为键排序（与过滤列 :763 同口径）。
-		return "COALESCE(accounts.vendor_code, '')"
 	case "systemAccount":
 		return "COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, accounts.system_account_id)"
 	case "concurrency":
@@ -1259,7 +1306,7 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		ID:                        row.id,
 		ConfigRevision:            row.configRevision,
 		OwnerSystemAccountID:      row.systemAccountID,
-		ProviderCode:              row.providerCode,
+		DriverCode:                row.driverCode,
 		ProviderProtocolProfileID: row.providerProtocolProfileID,
 		ProtocolCode:              row.protocolCode,
 		ProtocolVersion:           row.protocolVersion,
@@ -1308,8 +1355,8 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		// Node account-management-list.repository.ts:501-523: the source
 		// account's live values replace the frozen instance snapshot, each
 		// field falling back to the instance value when the source join misses.
-		if row.sourceProviderCode.Valid && row.sourceProviderCode.String != "" {
-			item.ProviderCode = row.sourceProviderCode.String
+		if row.sourceDriverCode.Valid && row.sourceDriverCode.String != "" {
+			item.DriverCode = row.sourceDriverCode.String
 		}
 		if row.sourceProviderProtocolProfileID.Valid && row.sourceProviderProtocolProfileID.String != "" {
 			item.ProviderProtocolProfileID = row.sourceProviderProtocolProfileID.String
@@ -1347,8 +1394,8 @@ func (s *Store) newListItem(row listRow, access AccessScope, authorized bool) (L
 		clientValue = row.sourceClientCompatibility.String
 	}
 	clientCompatibility, err := normalizeOpenAIAccountClientCompatibility(
-		item.ProviderCode, clientValue, protocolProfileRef{
-			ProviderCode:              item.ProviderCode,
+		item.DriverCode, clientValue, protocolProfileRef{
+			ProviderCode:              item.DriverCode,
 			ProtocolCode:              item.ProtocolCode,
 			ProtocolVersion:           item.ProtocolVersion,
 			ProviderProtocolProfileID: item.ProviderProtocolProfileID,
@@ -1833,12 +1880,14 @@ func blockedAvailability(status, label, color, scope, reason string, retryAt *st
 
 // OptionSummary mirrors AccountOptionSummary (owner mode).
 type OptionSummary struct {
-	ID                        string      `json:"id"`
-	SystemAccountID           *string     `json:"systemAccountId,omitempty"`
-	SystemAccountName         *string     `json:"systemAccountName,omitempty"`
-	OwnerSystemAccountID      string      `json:"ownerSystemAccountId"`
-	OwnerSystemAccountName    *string     `json:"ownerSystemAccountName,omitempty"`
-	ProviderCode              string      `json:"providerCode"`
+	ID                     string  `json:"id"`
+	SystemAccountID        *string `json:"systemAccountId,omitempty"`
+	SystemAccountName      *string `json:"systemAccountName,omitempty"`
+	OwnerSystemAccountID   string  `json:"ownerSystemAccountId"`
+	OwnerSystemAccountName *string `json:"ownerSystemAccountName,omitempty"`
+	// DriverCode 是连接驱动身份投影（vendor_code 退役设计 §4.1，值 =
+	// connection_driver_code），替代退役的 providerCode 供应商字段。
+	DriverCode                string      `json:"driverCode"`
 	ProviderProtocolProfileID string      `json:"providerProtocolProfileId"`
 	ProtocolCode              string      `json:"protocolCode"`
 	ProtocolVersion           string      `json:"protocolVersion"`
@@ -1880,10 +1929,10 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 		clauses = append(clauses, `accounts.name COLLATE "C" ILIKE ? ESCAPE '\'`)
 		args = append(args, accountNameLikeContainsPattern(keyword))
 	}
-	if normalized.ProviderCode != "" && normalized.ProviderCode != "all" {
-		// B4 W2 行为键过渡投影：过滤列同 patch.go COALESCE(vendor, provider)。
-		clauses = append(clauses, "COALESCE(accounts.vendor_code, '') = ?")
-		args = append(args, normalized.ProviderCode)
+	if normalized.ModelPrefix != "" && normalized.ModelPrefix != "all" {
+		// 模型系列前缀过滤（设计 §3.3）：与列表同一谓词 helper，options 面同
+		// 口径（generic 账户按支持模型命中厂商系列）。
+		clauses = append(clauses, s.modelSeriesFilter(normalized.ModelPrefix, &args))
 	}
 	if normalized.ProviderProtocolProfileID != "" && normalized.ProviderProtocolProfileID != "all" {
 		// 协议档案 = 健康检查连接 preset 的 registry 反解身份（与列表/详情投影同源）。
@@ -1953,7 +2002,7 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 	args = append(args, normalized.PageSize, (normalized.Page-1)*normalized.PageSize)
 	rows, err := s.db.QueryContext(ctx, s.bind(`SELECT accounts.id, accounts.system_account_id,
 			COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, accounts.system_account_id) AS system_account_name,
-			COALESCE(accounts.vendor_code, '') AS provider_code,
+			COALESCE(accounts.connection_driver_code, '') AS driver_code,
 			'' AS provider_protocol_profile_id,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
@@ -1978,7 +2027,7 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 		var systemAccountID, effectiveStatus string
 		var systemAccountName, accountExpiresAt, currentHealthCheckPreset sql.NullString
 		if err := rows.Scan(&summary.ID, &systemAccountID, &systemAccountName,
-			&summary.ProviderCode, &summary.ProviderProtocolProfileID, &summary.ProtocolCode,
+			&summary.DriverCode, &summary.ProviderProtocolProfileID, &summary.ProtocolCode,
 			&summary.ProtocolVersion, &summary.Name,
 			&effectiveStatus, &accountExpiresAt, &currentHealthCheckPreset); err != nil {
 			return nil, err
@@ -2007,11 +2056,14 @@ func (s *Store) ListOptionSummaries(ctx context.Context, access AccessScope, opt
 // full credentials so the edit form shows and saves real key material; masking
 // stays on the list surface and the stored credential_mask column.
 type EditBasicDetail struct {
-	ID                        string  `json:"id"`
-	ConfigRevision            int64   `json:"configRevision"`
-	SystemAccountID           *string `json:"systemAccountId,omitempty"`
-	OwnerSystemAccountID      string  `json:"ownerSystemAccountId"`
-	ProviderCode              string  `json:"providerCode"`
+	ID                   string  `json:"id"`
+	ConfigRevision       int64   `json:"configRevision"`
+	SystemAccountID      *string `json:"systemAccountId,omitempty"`
+	OwnerSystemAccountID string  `json:"ownerSystemAccountId"`
+	// DriverCode 是连接驱动身份投影（vendor_code 退役设计 §4.1，值 =
+	// connection_driver_code），替代退役的 providerCode 供应商字段；edit-basic
+	// 的 generic 特判（通用中转 Base URL 回显站点根）改判本字段，行为不变。
+	DriverCode                string  `json:"driverCode"`
 	ProviderProtocolProfileID string  `json:"providerProtocolProfileId"`
 	ProtocolCode              string  `json:"protocolCode"`
 	ProtocolVersion           string  `json:"protocolVersion"`
@@ -2090,7 +2142,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		id                        string
 		configRevision            int64
 		systemAccountID           string
-		providerCode              string
+		driverCode                string
 		providerProtocolProfileID string
 		protocolCode              string
 		protocolVersion           string
@@ -2120,7 +2172,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		backgroundProbeEnabled   int
 	}
 	err := s.db.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code,
+			accounts.system_account_id, COALESCE(accounts.connection_driver_code, '') AS driver_code,
 			'' AS provider_protocol_profile_id,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
@@ -2167,7 +2219,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		WHERE accounts.id = ?
 			AND accounts.deleted_at IS NULL`+scopeClause+`
 		LIMIT 1`), args...).Scan(
-		&row.id, &row.configRevision, &row.systemAccountID, &row.providerCode,
+		&row.id, &row.configRevision, &row.systemAccountID, &row.driverCode,
 		&row.providerProtocolProfileID, &row.protocolCode, &row.protocolVersion,
 		&row.name, &row.notes, &row.capabilityDomain, &row.protocolFace, &row.credentialsEncrypted,
 		&row.status, &row.concurrencyLimit, &row.rpmLimit, &row.priority, &row.superPriorityEnabled,
@@ -2269,8 +2321,10 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	// 连接行是 Base URL 的权威事实：历史凭据里可能仍存旧地址，编辑面统一
 	// 回显连接行地址，避免改地址后重新打开编辑看到旧值。通用中转账户连接行
 	// 存的是按族派生的版本根，编辑面回显用户填写的站点根（计划 §2.1/§5）。
+	// generic 特判改判连接驱动身份 driverCode（vendor_code 退役设计 §4.1），
+	// 行为不变。
 	editBaseURL := strings.TrimSpace(row.currentBaseURL)
-	if row.providerCode == contracts.VendorGeneric {
+	if row.driverCode == contracts.VendorGeneric {
 		editBaseURL = genericSiteRootFromConnectionBaseURL(editBaseURL)
 	}
 	if editBaseURL != "" {
@@ -2295,8 +2349,8 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 	// vendor/profile normalizer as the list (owner rows only — instance rows
 	// return 403 above).
 	clientCompatibility, err := normalizeOpenAIAccountClientCompatibility(
-		row.providerCode, row.clientCompatibility, protocolProfileRef{
-			ProviderCode:              row.providerCode,
+		row.driverCode, row.clientCompatibility, protocolProfileRef{
+			ProviderCode:              row.driverCode,
 			ProtocolCode:              row.protocolCode,
 			ProtocolVersion:           row.protocolVersion,
 			ProviderProtocolProfileID: row.providerProtocolProfileID,
@@ -2309,7 +2363,7 @@ func (s *Store) FindEditBasicDetail(ctx context.Context, accountID string, acces
 		ID:                        row.id,
 		ConfigRevision:            row.configRevision,
 		OwnerSystemAccountID:      row.systemAccountID,
-		ProviderCode:              row.providerCode,
+		DriverCode:                row.driverCode,
 		ProviderProtocolProfileID: row.providerProtocolProfileID,
 		ProtocolCode:              row.protocolCode,
 		ProtocolVersion:           row.protocolVersion,

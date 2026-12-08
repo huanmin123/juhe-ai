@@ -11,7 +11,7 @@ import (
 func TestW11GUsageRecordKeywordOwnerPaths(t *testing.T) {
 	fixture := newWdFixture(t)
 	fixture.exec(t,
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status) VALUES
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, connection_driver_code, account_type, status) VALUES
 			('w11g-owned-acct', 'w11g-owned', 'sys-user-1', 'openai', 'api_key', 'active'),
 			('w11g-inst-src', 'w11g-inst-src', 'sys-other', 'openai', 'oauth', 'active'),
 			('w11g-inst-child', 'w11g-inst-child', 'sys-other', 'openai', 'oauth', 'active'),

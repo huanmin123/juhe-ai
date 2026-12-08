@@ -57,10 +57,10 @@ func TestChainBackgroundProbeDisableClosesCircuitIncidents(t *testing.T) {
 		t.Fatalf("begin account seed tx: %v", err)
 	}
 	if _, err := seedTx.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id,
-		vendor_code, connection_driver_code, name, account_type, status,
+		connection_driver_code, name, account_type, status,
 		credentials_encrypted, background_probe_enabled,
 		health_check_endpoint_mode, protocol_face, created_at, updated_at)
-		VALUES ($1, $2, 'gpt', 'gpt', 'bgprobe-close', 'api_key', 'active',
+		VALUES ($1, $2, 'gpt', 'bgprobe-close', 'api_key', 'active',
 		'cipher', 1, 'chat_json', 'chat_completions', '2026-09-01T00:00:00.000Z', '2026-09-01T00:00:00.000Z')`,
 		accountID, ownerID); err != nil {
 		_ = seedTx.Rollback()

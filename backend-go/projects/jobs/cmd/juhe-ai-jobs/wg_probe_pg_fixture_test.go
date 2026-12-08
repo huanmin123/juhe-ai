@@ -40,7 +40,6 @@ CREATE TABLE IF NOT EXISTS juhe_business.accounts (
   status TEXT NOT NULL,
   schedulable INTEGER NOT NULL DEFAULT 1,
       availability_schedule_gate INTEGER,
-  vendor_code TEXT,
   connection_driver_code TEXT NOT NULL DEFAULT 'generic_http',
   oauth_type TEXT,
   health_check_connection_id TEXT,

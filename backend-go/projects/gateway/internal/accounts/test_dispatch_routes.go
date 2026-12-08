@@ -1121,7 +1121,9 @@ func canTestAuthorizedInstanceFailureState(item ListItem, now time.Time) bool {
 // the account summary fields.
 func isGatewaySupportedTestProtocol(item ListItem) bool {
 	profile := protocolPredicateInput{
-		providerCode:              item.ProviderCode,
+		// vendor_code 退役换轨（设计 §4.1）：连接驱动身份 item.DriverCode，
+		// 值与原 providerCode（vendor_code 投影）恒等，协议身份派生零变化。
+		providerCode:              item.DriverCode,
 		protocolCode:              item.ProtocolCode,
 		protocolVersion:           item.ProtocolVersion,
 		providerProtocolProfileID: item.ProviderProtocolProfileID,
@@ -1148,7 +1150,7 @@ func (v *AccountForTestView) manualContext() *ManualTestContext {
 		ID:                        v.item.ID,
 		FactAccountID:             v.factAccountID,
 		OwnerSystemAccountID:      v.ownerSystemAccountID,
-		ProviderCode:              v.item.ProviderCode,
+		ProviderCode:              v.item.DriverCode,
 		ProviderProtocolProfileID: v.item.ProviderProtocolProfileID,
 		ProtocolCode:              v.item.ProtocolCode,
 		ProtocolVersion:           v.item.ProtocolVersion,
@@ -1195,7 +1197,7 @@ func (s *Store) FindAccountForTestView(ctx context.Context, access AccessScope, 
 		view.factAccountID = item.ID
 		view.ownerSystemAccountID = item.OwnerSystemAccountID
 		view.modeSource = manualTestModeSource{
-			ProviderCode:              item.ProviderCode,
+			ProviderCode:              item.DriverCode,
 			ProviderProtocolProfileID: item.ProviderProtocolProfileID,
 			ProtocolCode:              item.ProtocolCode,
 			ProtocolVersion:           item.ProtocolVersion,
@@ -1260,7 +1262,7 @@ func (s *Store) savedAccountDraftTestSnapshot(ctx context.Context, view *Account
 	if account.AccessType == "authorized" {
 		return nil, &ValidationError{Message: "授权账户测试不支持使用未保存表单配置"}
 	}
-	if input.ProviderCode != account.ProviderCode {
+	if input.ProviderCode != account.DriverCode {
 		return nil, &ValidationError{Message: "账户测试草稿与当前账户不一致"}
 	}
 	if input.ProtocolFamily != "" && input.ProtocolFamily != account.ProtocolFamily {

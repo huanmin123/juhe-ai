@@ -105,7 +105,7 @@ func TestLoadAPIKeyRuntimeDetailsDecryptFailure(t *testing.T) {
 	h.seedSchema(t)
 	h.exec(t, `
     INSERT INTO accounts (id, system_account_id, name, account_type, status, schedulable,
-      vendor_code, config_revision, credentials_encrypted)
+      connection_driver_code, config_revision, credentials_encrypted)
     VALUES ('acc-bad', 'sys-owner', 'bad', 'api_key', 'active', 1, 'openai', 1, 'not-an-envelope')`)
 	items, err := h.store.LoadAPIKeyRuntimeDetails(context.Background(), "acc-bad")
 	if err != nil {

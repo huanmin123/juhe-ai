@@ -26,29 +26,33 @@ type accountListQuery struct {
 	TargetUsername  string
 	TargetGroupName string
 	HasGroupName    bool
-	ProviderCode    string
-	HasProvider     bool
-	ProfileID       string
-	HasProfileID    bool
-	GroupID         string
-	HasGroupID      bool
-	Keyword         string
-	HasKeyword      bool
-	Status          string
-	HasStatus       bool
-	Schedulable     string
-	HasSchedulable  bool
-	Page            int
-	HasPage         bool
-	PageSize        int
-	HasPageSize     bool
+	// ModelPrefix 是「模型系列」前缀过滤参数（账户列表模型系列筛选与
+	// vendor_code 退役设计 §3.1，替代退役的 providerCode 等值参数）。
+	ModelPrefix    string
+	HasModelPrefix bool
+	ProfileID      string
+	HasProfileID   bool
+	GroupID        string
+	HasGroupID     bool
+	Keyword        string
+	HasKeyword     bool
+	Status         string
+	HasStatus      bool
+	Schedulable    string
+	HasSchedulable bool
+	Page           int
+	HasPage        bool
+	PageSize       int
+	HasPageSize    bool
 }
 
 var accountSchedulableOptions = []string{"all", "enabled", "disabled", "cooling"}
 
 func parseAccountListQuery(values url.Values) (*accountListQuery, string) {
+	// modelPrefix 是列表筛选参数（设计 §3.1）；旧 providerCode 等值参数退役，
+	// 不在白名单内（旧键请求按未知键路径 400，属契约变更）。
 	unknown := strictObjectKeys(valuesAsMap(values),
-		"targetUsername", "targetGroupName", "providerCode", "providerProtocolProfileId",
+		"targetUsername", "targetGroupName", "modelPrefix", "providerProtocolProfileId",
 		"groupId", "keyword", "status", "schedulable", "page", "pageSize")
 	if unknown != nil {
 		return nil, zodUnrecognizedKeys(unknown...)
@@ -64,11 +68,11 @@ func parseAccountListQuery(values url.Values) (*accountListQuery, string) {
 		return nil, issue
 	}
 	query.TargetGroupName, query.HasGroupName = groupName, has
-	providerCode, has, issue := parseOptionalQueryString(values, "providerCode", 1, 60)
+	modelPrefix, has, issue := parseOptionalQueryString(values, "modelPrefix", 1, 60)
 	if issue != "" {
 		return nil, issue
 	}
-	query.ProviderCode, query.HasProvider = providerCode, has
+	query.ModelPrefix, query.HasModelPrefix = modelPrefix, has
 	profileID, has, issue := parseOptionalQueryString(values, "providerProtocolProfileId", 1, 120)
 	if issue != "" {
 		return nil, issue
@@ -119,7 +123,7 @@ func (d *Deps) listAccounts(w http.ResponseWriter, r *http.Request) {
 		d.mockAccountList(w, map[string]string{
 			"targetUsername":            query.TargetUsername,
 			"targetGroupName":           query.TargetGroupName,
-			"providerCode":              query.ProviderCode,
+			"modelPrefix":               query.ModelPrefix,
 			"providerProtocolProfileId": query.ProfileID,
 			"groupId":                   query.GroupID,
 			"keyword":                   query.Keyword,
@@ -135,12 +139,12 @@ func (d *Deps) listAccounts(w http.ResponseWriter, r *http.Request) {
 		kernel.WriteBadRequest(w, "目标用户已停用："+target.Account.Username)
 		return
 	}
-	profileFilter, err := d.resolveOptionalProfileID(r.Context(), query.ProviderCode, query.HasProvider, query.ProfileID, query.HasProfileID)
-	if err != nil {
-		kernel.WriteBadRequest(w, err.Error())
+	profileFilter, profileIssue := resolveOptionalProfileID(query.ProfileID, query.HasProfileID)
+	if profileIssue != "" {
+		kernel.WriteBadRequest(w, profileIssue)
 		return
 	}
-	groupFilter, err := d.resolveAccountListGroupID(r.Context(), target.SystemAccountID, query.ProviderCode, query.GroupID, query.HasGroupID, query.TargetGroupName, query.HasGroupName)
+	groupFilter, err := d.resolveAccountListGroupID(r.Context(), target.SystemAccountID, query.GroupID, query.HasGroupID, query.TargetGroupName, query.HasGroupName)
 	if err != nil {
 		kernel.WriteBadRequest(w, err.Error())
 		return
@@ -148,11 +152,11 @@ func (d *Deps) listAccounts(w http.ResponseWriter, r *http.Request) {
 	page, pageSize := d.accountPaging(query.HasPage, query.Page, query.HasPageSize, query.PageSize)
 	options := accounts.ListOptions{
 		Page: page, PageSize: pageSize,
-		Keyword: query.Keyword, ProviderCode: query.ProviderCode,
+		Keyword: query.Keyword, ModelPrefix: query.ModelPrefix,
 		GroupID: groupFilter,
 	}
-	if profileFilter != nil {
-		options.ProviderProtocolProfileID = *profileFilter
+	if profileFilter != "" {
+		options.ProviderProtocolProfileID = profileFilter
 	}
 	if query.HasStatus {
 		options.Status = query.Status
@@ -202,35 +206,31 @@ func (d *Deps) accountPaging(hasPage bool, page int, hasPageSize bool, pageSize 
 	return currentPage, size
 }
 
-// resolveOptionalProfileID mirrors resolveOptionalProviderProtocolProfileIdAsync.
-func (d *Deps) resolveOptionalProfileID(ctx context.Context, providerCode string, hasProvider bool, profileID string, hasProfileID bool) (*string, error) {
-	if !hasProvider && !hasProfileID {
-		return nil, nil
-	}
-	if !hasProvider {
-		return nil, errors.New("按协议档案查询时必须提供 providerCode")
-	}
+// resolveOptionalProfileID mirrors resolveOptionalProviderProtocolProfileIdAsync
+// （vendor-free 终态）：档案 ID 经 contracts.PresetForProfileID 厂商无关校验，
+// 未注册档案 400、文案不带厂商（契约矩阵 §580：单独提交档案 ID 由
+// providerCode 退役后的必要放宽保留，但值仍必须是注册档案）；注册后透传给
+// accounts.ListPage，共享 listFilters 按 registry preset 唯一映射反解。协议
+// 档案校验语义不受厂商退役影响。
+func resolveOptionalProfileID(profileID string, hasProfileID bool) (string, string) {
 	if !hasProfileID || profileID == "" {
-		return nil, nil
+		return "", ""
 	}
-	profile, err := d.requireProviderProfile(ctx, providerCode, profileID)
-	if err != nil {
-		return nil, err
+	if _, ok := contracts.PresetForProfileID(profileID); !ok {
+		return "", "未知的协议档案：" + profileID
 	}
-	return &profile.ID, nil
+	return profileID, ""
 }
 
-// resolveAccountListGroupID mirrors resolveAccountListGroupIdAsync: groupId
-// wins, then targetGroupName (+providerCode), then the not-found sentinel.
-func (d *Deps) resolveAccountListGroupID(ctx context.Context, ownerID, providerCode string, groupID string, hasGroupID bool, groupName string, hasGroupName bool) (string, error) {
+// resolveAccountListGroupID mirrors resolveAccountListGroupIdAsync（providerCode
+// 守卫随列表参数退役删除）: groupId wins, then targetGroupName, then the
+// not-found sentinel.
+func (d *Deps) resolveAccountListGroupID(ctx context.Context, ownerID, groupID string, hasGroupID bool, groupName string, hasGroupName bool) (string, error) {
 	if hasGroupID {
 		return groupID, nil
 	}
 	if !hasGroupName || groupName == "" {
 		return "", nil
-	}
-	if providerCode == "" {
-		return "", errors.New("按目标分组名称查询账号时必须提供 providerCode")
 	}
 	existing, err := d.findExistingTargetGroup(ctx, ownerID, groupName)
 	if err != nil {
@@ -694,21 +694,25 @@ func (d *Deps) addAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // findDuplicateAccount mirrors findTargetAccount: exact-name lookup plus
-// provider equality. 目标 schema 不再持久化档案 ID（§2.1），重复判定去掉
-// profile 维度（同 owner + vendor + 分组 + 名称）。ExactName 走精确匹配：
-// 不能用 Keyword 的包含匹配做候选窗口，否则同子串候选超过页大小会漏掉精确
-// 同名行并落到唯一索引冲突（500）。
-func (d *Deps) findDuplicateAccount(ctx context.Context, ownerID, providerCode, groupID, name string) bool {
+// driver equality. 目标 schema 不再持久化档案 ID（§2.1），重复判定去掉
+// profile 维度（同 owner + 连接驱动 + 分组 + 名称，判定值恒等于退役前的
+// vendor 口径）。候选窗口只有 ExactName + GroupID：供应商等值筛选已随
+// accounts.ListOptions.ProviderCode 退役，ModelPrefix 是模型前缀匹配、语义
+// 不同，不能替代（自定义模型名不含厂商前缀的账户会被漏判成不重复，落到
+// 唯一索引冲突 500）；驱动恒等由循环内 DriverCode 判定承担。ExactName 走
+// 精确匹配：不能用 Keyword 的包含匹配做候选窗口，否则同子串候选超过页大小
+// 会漏掉精确同名行并落到唯一索引冲突（500）。
+func (d *Deps) findDuplicateAccount(ctx context.Context, ownerID, driverCode, groupID, name string) bool {
 	result, err := d.AiAccounts.ListPage(ctx, accounts.AccessScope{ViewerID: ownerID}, accounts.ListOptions{
 		Page: 1, PageSize: 20, ExactName: name,
-		ProviderCode: providerCode, GroupID: groupID,
+		GroupID: groupID,
 	})
 	if err != nil {
 		return false
 	}
 	for index := range result.Items {
 		item := result.Items[index]
-		if item.ProviderCode == providerCode && sameText(item.Name, name) {
+		if item.DriverCode == driverCode && sameText(item.Name, name) {
 			return true
 		}
 	}
@@ -1024,7 +1028,7 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 	if parsed.HasProtocolFamily || parsed.HasProfileID {
 		family := parsed.ProtocolFamily
 		if parsed.HasProfileID {
-			resolved, err := publicFamilyForProfile(basic.ProviderCode, parsed.ProfileID)
+			resolved, err := publicFamilyForProfile(basic.DriverCode, parsed.ProfileID)
 			if err != nil {
 				kernel.WriteBadRequest(w, err.Error())
 				return
@@ -1106,7 +1110,7 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 	// 检查模型不在最终 exact 集合时，同一事务内按 registry vendor × domain
 	// 默认 exact 具体名、再退首个 exact 重派生；最终无 exact 由写链 400。
 	input.HealthCheckRederiveOnShrink = true
-	if defaults, ok := contracts.ConnectorDefaultExactModelNames(basic.ProviderCode, basic.CapabilityDomain); ok {
+	if defaults, ok := contracts.ConnectorDefaultExactModelNames(basic.DriverCode, basic.CapabilityDomain); ok {
 		input.HealthCheckRegistryDefaultModels = defaults
 	}
 	if parsed.HasStatus {
@@ -1204,12 +1208,13 @@ func (d *Deps) updateAccount(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// resolveAccountGroupFilter mirrors resolvePublicAccountGroupFilterAsync.
+// resolveAccountGroupFilter mirrors resolvePublicAccountGroupFilterAsync
+// （供应商身份口径换轨连接驱动，值恒等）。
 func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateBody, basic *accounts.EditBasicDetail, access accounts.AccessScope) (*accounts.ListItem, error) {
-	if parsed.HasProvider && parsed.ProviderCode != basic.ProviderCode {
+	if parsed.HasProvider && parsed.ProviderCode != basic.DriverCode {
 		return nil, errors.New("账号不存在")
 	}
-	profileCode := basic.ProviderCode
+	profileCode := basic.DriverCode
 	if parsed.HasProvider && parsed.ProviderCode != "" {
 		profileCode = parsed.ProviderCode
 	}
@@ -1240,11 +1245,12 @@ func (d *Deps) resolveAccountGroupFilter(r *http.Request, parsed *accountUpdateB
 	if existing == nil {
 		return nil, errors.New("账号不存在")
 	}
-	// The account must actually belong to that group.
+	// The account must actually belong to that group（IDs 已钉住单行，行的
+	// 连接驱动恒等于 basic.DriverCode；退役的 ProviderCode 等值筛选不再重复
+	// 传入，ModelPrefix 语义不同不能替代）。
 	result, err := d.AiAccounts.ListPage(r.Context(), access, accounts.ListOptions{
 		IDs: []string{basic.ID}, Page: 1, PageSize: 1,
-		ProviderCode: basic.ProviderCode,
-		GroupID:      existing.ID,
+		GroupID: existing.ID,
 	})
 	if err != nil {
 		return nil, err
@@ -1411,7 +1417,7 @@ func (d *Deps) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	models, _ := d.loadAccountSupportedModels(r.Context(), []string{parsed.AccountID})
 	summary := sanitizeAccountItem(&accounts.ListItem{
-		ID: basic.ID, Name: basic.Name, ProviderCode: basic.ProviderCode,
+		ID: basic.ID, Name: basic.Name, DriverCode: basic.DriverCode,
 		ProviderProtocolProfileID: basic.ProviderProtocolProfileID,
 		ProtocolCode:              basic.ProtocolCode, ProtocolVersion: basic.ProtocolVersion,
 		ProtocolFamily: basic.ProtocolFamily, ProtocolFace: basic.ProtocolFace,

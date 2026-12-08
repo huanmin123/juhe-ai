@@ -34,17 +34,18 @@ func w14dSeedRawAccount(t *testing.T, env *aipublicEnv, id, ownerID, profileID s
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	// 目标 schema（§2.1）：身份键为 vendor_code；provider_code /
-	// provider_protocol_profile_id 迁移壳列已随生产 accounts 退役，PG 载具
-	// 不再插这两列（profileID 形参保留以维持既有调用点）。v27 守卫：资源账户
-	// INSERT 内联检查模型支持项引用并落锚点行。revision 39：协议身份与
-	// OAuth/account_type 维度均不落库（读面派生回落 openai/v1）。
+	// 目标 schema（§2.1，revision 45 起）：连接身份键为 connection_driver_code
+	//（vendor_code 列已删）；provider_code / provider_protocol_profile_id 迁移
+	// 壳列已随生产 accounts 退役，PG 载具不再插这些列（profileID 形参保留以
+	// 维持既有调用点）。v27 守卫：资源账户 INSERT 内联检查模型支持项引用并落
+	// 锚点行。revision 39：协议身份与 OAuth/account_type 维度均不落库（读面
+	// 派生回落 openai/v1）。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
-		(id, config_revision, dispatch_revision, system_account_id, vendor_code,
+		(id, config_revision, dispatch_revision, system_account_id,
 		 connection_driver_code,
 		 name, status, credentials_encrypted, schedulable,
 		 health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'active', ?, 1, 'supmdl-seed-'||?, ?, ?)`),
+		VALUES (?, 1, 1, ?, 'gpt', ?, 'active', ?, 1, 'supmdl-seed-'||?, ?, ?)`),
 		id, ownerID, "raw-"+id, sealed, id, now, now); err != nil {
 		t.Fatal(err)
 	}
@@ -148,9 +149,10 @@ func TestW14dAccountGapSweep(t *testing.T) {
 		t.Fatalf("account B: %d %v", status, payload)
 	}
 
-	// List with the profile and group filters set.
+	// List with the profile and group filters set（providerCode 列表参数已退役，
+	// 档案筛选 vendor-free 透传，按健康检查连接 preset 真实匹配）。
 	status, payload, _ = env.doAuth(http.MethodGet,
-		"/__aipublic__/account/list?targetUsername=w14downer&providerCode=gpt&providerProtocolProfileId=profile_gpt_openai_v1", "", token)
+		"/__aipublic__/account/list?targetUsername=w14downer&providerProtocolProfileId=profile_gpt_openai_v1", "", token)
 	if status != http.StatusOK {
 		t.Fatalf("profile filter: %d %v", status, payload)
 	}
@@ -272,7 +274,7 @@ func TestW14dAccountGapSweep(t *testing.T) {
 	}
 	w14dDropTable(t, env, "groups")
 	status, payload, _ = env.doAuth(http.MethodGet,
-		"/__aipublic__/account/list?targetUsername=w14downer&targetGroupName=%E7%A6%8F%E5%88%A9&providerCode=gpt", "", token)
+		"/__aipublic__/account/list?targetUsername=w14downer&targetGroupName=%E7%A6%8F%E5%88%A9", "", token)
 	if status != http.StatusBadRequest {
 		t.Fatalf("dropped groups list: %d %v", status, payload)
 	}

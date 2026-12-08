@@ -31,8 +31,8 @@ func w13g2McBusinessDDL(t *testing.T, db *sql.DB) {
 func w13g2McSeedAccounts(t *testing.T, db *sql.DB) {
 	t.Helper()
 	for _, row := range []string{
-		// v16 契约：探针身份 = (vendor_code, 健康检查连接 preset)。
-		`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code, account_type, config_revision, dispatch_revision, status, schedulable, health_check_connection_id) VALUES ('acct-1','sys-1','gpt','gpt','api_key',3,7,'active', 1,'conn-acct-1')`,
+		// v16 契约：探针身份 = (连接驱动 connection_driver_code, 健康检查连接 preset)。
+		`INSERT INTO accounts (id, system_account_id, connection_driver_code, account_type, config_revision, dispatch_revision, status, schedulable, health_check_connection_id) VALUES ('acct-1','sys-1','gpt','api_key',3,7,'active', 1,'conn-acct-1')`,
 		`INSERT INTO account_connections (id, account_id, connection_preset_code, base_url, enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.test', 1)`,
 		`INSERT INTO groups (id, system_account_id, enabled) VALUES ('grp-1','sys-1', 1)`,
 		`INSERT INTO group_accounts (account_id, system_account_id, group_id, enabled) VALUES ('acct-1','sys-1','grp-1', 1)`,

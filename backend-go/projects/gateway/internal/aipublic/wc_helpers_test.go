@@ -891,12 +891,12 @@ func TestWCSanitizeProjections(t *testing.T) {
 		t.Fatalf("sanitizeApiKeyItem: %+v", item)
 	}
 	account := sanitizeAccountItem(&accounts.ListItem{
-		ID: "a1", Name: "acc", ProviderCode: "gpt", ProviderProtocolProfileID: "p1",
+		ID: "a1", Name: "acc", DriverCode: "gpt", ProviderProtocolProfileID: "p1",
 		ProtocolCode: "openai", ProtocolVersion: "v1", ProtocolFamily: "openai",
 		ClientCompatibility: "openai_standard", Status: "active", Schedulable: true,
 		ConcurrencyLimit: 9, Priority: 4,
 	}, []accountscore.SupportedModelInput{{Model: "gpt-4o", MatchMode: "exact"}})
-	if account.ID != "a1" || account.ProtocolFamily != "openai" || account.ProviderProtocolProfileID == nil || len(account.SupportedModels) != 1 || account.ConcurrencyLimit != 9 || account.Priority != 4 {
+	if account.ID != "a1" || account.DriverCode != "gpt" || account.ProtocolFamily != "openai" || account.ProviderProtocolProfileID == nil || len(account.SupportedModels) != 1 || account.ConcurrencyLimit != 9 || account.Priority != 4 {
 		t.Fatalf("sanitizeAccountItem: %+v", account)
 	}
 	bare := sanitizeAccountItem(&accounts.ListItem{ID: "a2"}, nil)

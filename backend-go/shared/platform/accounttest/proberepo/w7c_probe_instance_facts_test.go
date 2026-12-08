@@ -25,9 +25,9 @@ func TestW7CLoadAccountForTestAuthorizedInstanceSourceFacts(t *testing.T) {
 		VALUES ('inst-health', 'sys-grantee', '实例', 'api_key', 'active', '{}', 'gpt',
 		 'authz-health', 'src-health', 'sys-owner', $1, $1)`, nowMillisText())
 	h.exec(t, `INSERT INTO juhe_business.accounts
-		(id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, connection_driver_code,
+		(id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code,
 		 health_check_endpoint_mode, created_at, updated_at)
-		VALUES ('src-health', 'sys-owner', '来源', 'api_key', 'active', $1, 'gpt', 'gpt',
+		VALUES ('src-health', 'sys-owner', '来源', 'api_key', 'active', $1, 'gpt',
 		 'embeddings_json', $2, $2)`,
 		h.sealCredentials(t, map[string]any{"api_keys": []any{"sk-src-one", "sk-src-two"}}), nowMillisText())
 	// v27 契约：检查模型是支持项引用（实例行自身为 NULL，读取来源账户的有效值）。

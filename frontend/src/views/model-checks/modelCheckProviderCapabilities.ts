@@ -21,7 +21,7 @@ import type { AccountOptionSummary } from '@/types/domain'
 
 export type ModelCheckAccountProfile = Pick<
   AccountOptionSummary,
-  'id' | 'name' | 'providerCode' | 'providerProtocolProfileId' | 'protocolCode' | 'protocolVersion'
+  'id' | 'name' | 'driverCode' | 'providerProtocolProfileId' | 'protocolCode' | 'protocolVersion'
 > & { modelCheckModels?: string[] }
 
 interface ModelCheckAccountProfileRule {
@@ -111,8 +111,8 @@ export function canSelectTrustedModelCheckAccount(
 }
 
 export function sameModelCheckAccountProfile(left: ModelCheckAccountProfile | undefined, right: ModelCheckAccountProfile | undefined): boolean {
-  const leftProviderCode = normalizeProviderToken(left?.providerCode)
-  const rightProviderCode = normalizeProviderToken(right?.providerCode)
+  const leftProviderCode = normalizeProviderToken(left?.driverCode)
+  const rightProviderCode = normalizeProviderToken(right?.driverCode)
   const leftProfileId = normalizeProviderToken(left?.providerProtocolProfileId)
   const rightProfileId = normalizeProviderToken(right?.providerProtocolProfileId)
   return Boolean(leftProviderCode && rightProviderCode && leftProviderCode === rightProviderCode && leftProfileId && leftProfileId === rightProfileId)
@@ -120,7 +120,7 @@ export function sameModelCheckAccountProfile(left: ModelCheckAccountProfile | un
 
 function modelCheckRuleForAccount(account: ModelCheckAccountProfile | undefined): ModelCheckAccountProfileRule | undefined {
   if (!account) return undefined
-  const providerCode = normalizeProviderToken(account.providerCode)
+  const providerCode = normalizeProviderToken(account.driverCode)
   const profileId = normalizeProviderToken(account.providerProtocolProfileId)
   return modelCheckAccountProfileRules.find((rule) => (
     normalizeProviderToken(rule.providerCode) === providerCode

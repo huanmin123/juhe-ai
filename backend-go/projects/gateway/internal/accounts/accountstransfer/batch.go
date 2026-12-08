@@ -60,9 +60,12 @@ var batchEditContextFields = map[string]bool{
 // are always rendered (empty arrays included); unrequested fields stay
 // omitted, exactly like the Node service, so presence rides on pointers.
 type BatchEditContextItem struct {
-	ID                        string `json:"id"`
-	ConfigRevision            int64  `json:"configRevision"`
-	ProviderCode              string `json:"providerCode"`
+	ID             string `json:"id"`
+	ConfigRevision int64  `json:"configRevision"`
+	// DriverCode 是账户连接驱动身份（模型系列筛选与 vendor_code 退役设计 §4.1：
+	// 批量编辑上下文读通道由 providerCode 换轨 driverCode，前端
+	// AccountBatchEditContextItem.driverCode 同名消费）。
+	DriverCode                string `json:"driverCode"`
 	ProviderProtocolProfileID string `json:"providerProtocolProfileId"`
 	// ConnectionPresetCode / ProtocolFamily 是协议单选改造后的连接身份：
 	// 前端按 preset 查协议档案，不再依赖历史 profile_* 别名。
@@ -114,9 +117,10 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 		scopeClause = " AND system_account_id = ?"
 		args = append(args, scoped)
 	}
-	// B4 W2 行为键过渡投影（同 patch.go）：行为键读 COALESCE(vendor, provider)。
+	// B4 W2 行为键过渡投影（同 patch.go）：行为键读连接驱动列
+	// connection_driver_code（vendor_code 列停写退役，CHECK 恒等换轨零行为变化）。
 	columns := `id, config_revision, system_account_id,
-		COALESCE(vendor_code, '') AS provider_code,
+		COALESCE(connection_driver_code, '') AS provider_code,
 		'' AS provider_protocol_profile_id,
 		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
 		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
@@ -191,7 +195,7 @@ func (s *Service) LoadBatchEditContext(ctx context.Context, accountIDs []string,
 		owners[row.systemAccountID] = true
 		item := BatchEditContextItem{
 			ID: row.id, ConfigRevision: row.configRevision,
-			ProviderCode: row.providerCode, ProviderProtocolProfileID: row.profileID,
+			DriverCode: row.providerCode, ProviderProtocolProfileID: row.profileID,
 			ConnectionPresetCode: row.currentHealthCheckPreset, ProtocolFamily: row.protocolFamily,
 			ProtocolCode: row.protocolCode, ProtocolVersion: row.protocolVersion,
 		}
@@ -736,7 +740,7 @@ func (s *Service) queryBatchAccountRows(ctx context.Context, q accountscore.Quer
 		args = append(args, scoped)
 	}
 	rows, err := q.QueryContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.system_account_id,
-			COALESCE(accounts.vendor_code, '') AS provider_code,
+			COALESCE(accounts.connection_driver_code, '') AS provider_code,
 			'' AS provider_protocol_profile_id,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,

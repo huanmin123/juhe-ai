@@ -203,9 +203,10 @@ func w1qNewResetFixture(t *testing.T) *w1qResetFixture {
 	w1sEnsureBusinessSchema(t, db)
 	// w1s 共享 DDL 的 accounts 表缺 revalidate 读取列；按 accountkeystates
 	// loadRevalidateAccountRow 的列清单补齐（PG ADD COLUMN；供应商解耦后
-	// 连接身份列是 vendor_code，设计 §2.1）。
+	// 连接身份列是 connection_driver_code，设计 §2.1；revision 45 起
+	// vendor_code 列已删）。
 	for _, column := range []string{
-		"vendor_code TEXT",
+		"connection_driver_code TEXT",
 		"account_type TEXT", "status TEXT", "schedulable INTEGER DEFAULT 1",
 		"config_revision INTEGER DEFAULT 1", "credentials_encrypted TEXT",
 		"availability_schedule_gate INTEGER",

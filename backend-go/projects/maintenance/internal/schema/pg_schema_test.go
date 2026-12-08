@@ -229,7 +229,11 @@ import (
 // -12（usage_scope_range_windows / usage_range_window_requests 两表 -2
 // CREATE、7 条范围窗口索引、5 条 media-stats-pg-columns 媒体 ALTER 撤销；
 // +2 DROP TABLE 走破坏相，与 B09 同口径）。
-const goldenPostgresSchemaStatementCount = 686
+// 686→685：2026-12-08 accounts.vendor_code 退役批（revision 45）——
+// juhe_business -1（accounts vendor/driver 一致性 CHECK 幂等 ALTER DO 块
+// 撤除：CHECK 与列由 revision 45 accounts-vendor-code-drop 步骤删除，fresh
+// 建表即终态；dirty-triggers 语句原位改写为四臂形状、不另计语句）。
+const goldenPostgresSchemaStatementCount = 685
 
 // goldenPostgresSchemaStatementCountsPerSchema pins the per-schema statement
 // counts of collectPostgresSchemaStatements().
@@ -321,7 +325,10 @@ var goldenPostgresSchemaStatementCountsPerSchema = map[string]int{
 	// 两张旧表 CREATE 删除）。402→403：revision 40 账户协议面锁定加法批 +1
 	// （account-protocol-face-pg-column 幂等 ALTER；建表 DDL 原位加列不另计
 	// 语句）。revision 41 协议单选终态只原位改写列/约束词表，语句数不变。
-	"juhe_business": 403,
+	// 403→402：revision 45 vendor_code 退役批 -1（accounts
+	// vendor/driver 一致性 CHECK 幂等 ALTER DO 块撤除；dirty-triggers 语句
+	// 原位改写为四臂形状不另计语句）。
+	"juhe_business": 402,
 	// 52→0：my-chat 会话面退役批（演练场设计 §8）——juhe_chat 组 52 条整组
 	// 移除，schema 不再保留。
 	"juhe_dataset": 7,
@@ -545,8 +552,11 @@ func TestPostgresSchemaStatementsAreIdempotencyGuarded(t *testing.T) {
 	// 自适应 DO 复合体（按 accounts.account_type 列在位与否在 fresh 原文与
 	// DirtyTriggersStatementLegacySQL 旧形状冻结文本间二选一；加法相装 fresh
 	// 毒函数导致旧形状库 42703 的根治，见 pg_schema_dirty_triggers_shape.go）。
-	if doBlocks != 28 {
-		t.Fatalf("DO block count = %d, want 28", doBlocks)
+	// 28→27：2026-12-08 accounts.vendor_code 退役批（revision 45）——accounts
+	// vendor/driver 一致性 CHECK 幂等 ALTER DO 块随列退役撤除（CHECK 由
+	// revision 45 accounts-vendor-code-drop 步骤删除，fresh 建表即终态）。
+	if doBlocks != 27 {
+		t.Fatalf("DO block count = %d, want 27", doBlocks)
 	}
 	if extensions != 1 {
 		t.Fatalf("CREATE EXTENSION count = %d, want 1", extensions)
@@ -715,19 +725,43 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 	if !strings.Contains(endpointModeMigration, "account_endpoint_modes_endpoint_mode_check") {
 		t.Fatalf("account-endpoint-mode-pg-check must recreate the named endpoint_mode CHECK")
 	}
-	// 顺手项：dirty 触发器 ROW() 比较纳入协议面新列与健康检查连接列。
+	// 顺手项：dirty 触发器 ROW() 比较纳入健康检查连接列（revision 45 起
+	// fresh 原文不再引用 vendor_code，逐臂断言见下）。
+	headEnd := strings.Index(dirtyTriggers, dirtyTriggersShapeGuardRev45Head)
+	if headEnd < 0 {
+		t.Fatalf("dirty trigger shape guard missing the revision 45 arm head")
+	}
+	freshArm := dirtyTriggers[:headEnd]
 	for _, fragment := range []string{
-		"new_accounts.vendor_code", "old_accounts.vendor_code",
 		"new_accounts.connection_driver_code", "old_accounts.connection_driver_code",
 		"new_accounts.oauth_type", "old_accounts.oauth_type",
 		"new_accounts.health_check_connection_id", "old_accounts.health_check_connection_id",
 	} {
-		if !strings.Contains(dirtyTriggers, fragment) {
-			t.Fatalf("accounts update dirty trigger ROW() comparison must include %s", fragment)
+		if !strings.Contains(freshArm, fragment) {
+			t.Fatalf("accounts update dirty trigger fresh arm ROW() comparison must include %s", fragment)
+		}
+	}
+	// revision 45 终态（fresh 原文第一臂）：vendor_code 列已退役，ROW() 比较
+	// 不得再引用它，连接身份唯一载体为 connection_driver_code。
+	if strings.Contains(freshArm, "vendor_code") {
+		t.Fatalf("revision 45 fresh dirty trigger text must not reference vendor_code")
+	}
+	// rev45 臂：形状守卫必须按 vendor_code 缺席分支，派生文本同样零引用。
+	if strings.Contains(DirtyTriggersStatementRev45SQL, "vendor_code") {
+		t.Fatalf("revision 45 dirty trigger text must not reference vendor_code")
+	}
+	for _, fragment := range []string{
+		"new_accounts.connection_driver_code", "old_accounts.connection_driver_code",
+		"new_accounts.health_check_connection_id", "old_accounts.health_check_connection_id",
+	} {
+		if !strings.Contains(DirtyTriggersStatementRev45SQL, fragment) {
+			t.Fatalf("revision 45 dirty trigger text must keep %s", fragment)
 		}
 	}
 	// revision 39 终态（第三臂/换版文本）：账户类型维度与 OAuth 列退役后，
-	// ROW() 比较不得再引用 account_type / oauth_type，但健康检查连接列保留。
+	// ROW() 比较不得再引用 account_type / oauth_type，但健康检查连接列保留；
+	// 该臂只服务 revision 39-44 存量形状库（vendor_code 列在位），冻结文本
+	// 必须保留 vendor_code 引用，不得被 rev45 终态误同步。
 	for _, fragment := range []string{
 		"new_accounts.account_type", "old_accounts.account_type",
 		"new_accounts.oauth_type", "old_accounts.oauth_type",
@@ -737,6 +771,7 @@ func TestPostgresAccountsHealthCheckContract(t *testing.T) {
 		}
 	}
 	for _, fragment := range []string{
+		"new_accounts.vendor_code", "old_accounts.vendor_code",
 		"new_accounts.health_check_connection_id", "old_accounts.health_check_connection_id",
 		"new_accounts.health_check_supported_model_id", "old_accounts.health_check_supported_model_id",
 	} {

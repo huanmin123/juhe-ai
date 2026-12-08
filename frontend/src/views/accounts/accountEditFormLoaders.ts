@@ -133,10 +133,10 @@ export function buildAccountBasicEditFormLoad(input: AccountBasicFormLoadInput):
 
 function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFormModel {
   const { account, credentials, defaults, fallbackGroupId, selectedGroup, capabilityDomain } = input
-  // 详情身份（供应商/档案/连接 preset）由后端按 registry 唯一映射投影，前端
+  // 详情身份（驱动/档案/连接 preset）由后端按 registry 唯一映射投影，前端
   // 原样装载、不再做 preset 反查补偿；协议族优先读详情顶层字段（v3），缺省
   // 回落到默认档案，由保存校验 fail-closed。
-  const providerCode = String(account.providerCode ?? '').trim()
+  const providerCode = String(account.driverCode ?? '').trim()
   const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
   const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
   const protocolFamily = account.protocolFamily ?? defaults.protocolFamily
@@ -167,7 +167,7 @@ function buildAccountBasicFormPatch(input: AccountBasicFormLoadInput): AccountFo
     // 接口能力默认集按派生后的供应商身份推导（credentials 缺失时的 fallback 分支）；
     // 五域退役后非对话域装载恒为空集，凭据键（revision 30 已清洗）不再读入。
     supportedEndpointModes: accountEndpointModesForForm(
-      { ...account, providerCode, providerProtocolProfileId },
+      { ...account, driverCode: providerCode, providerProtocolProfileId },
       credentials,
       capabilityDomain
     ),
@@ -206,7 +206,7 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
   )
   // 克隆上下文与编辑详情同源：身份由后端按 registry 唯一映射投影，前端原样
   // 装载；缺值保持空身份，由保存校验 fail-closed。
-  const providerCode = String(account.providerCode ?? '').trim()
+  const providerCode = String(account.driverCode ?? '').trim()
   const providerProtocolProfileId = String(account.providerProtocolProfileId ?? '').trim()
   const connectionPresetCode = String(account.connectionPresetCode ?? '').trim()
   // 克隆继承来源协议集合；旧 clone-context 未回传 protocols 时回落来源面
@@ -237,7 +237,7 @@ export function buildAccountCloneFormLoad(input: AccountCloneFormLoadInput): Acc
     clientCompatibility: accountClientCompatibilityForForm(account),
     // 克隆不透传来源声明集（五域退役设计 §3；chat 域按来源凭据回填）。
     supportedEndpointModes: accountEndpointModesForForm(
-      { ...account, providerCode, providerProtocolProfileId },
+      { ...account, driverCode: providerCode, providerProtocolProfileId },
       credentials,
       capabilityDomain
     ),
@@ -337,7 +337,7 @@ function parseAccountApiKeyStrategy(credentials: { api_key_strategy?: unknown })
 }
 
 function accountEndpointModesForForm(
-  account: Pick<AccountEditBasicDetail, 'providerCode' | 'providerProtocolProfileId'>
+  account: Pick<AccountEditBasicDetail, 'driverCode' | 'providerProtocolProfileId'>
     & Partial<Pick<AccountEditBasicDetail, 'protocolCode' | 'protocolVersion'>>,
   credentials: Pick<AccountCloneCredentialOptions, 'supported_endpoint_modes'>,
   capabilityDomain?: AccountCapabilityDomain
@@ -347,7 +347,7 @@ function accountEndpointModesForForm(
   if (!capabilityDomainSupportsDeclaration(capabilityDomain)) return []
   return normalizeAccountEndpointModes(
     credentials.supported_endpoint_modes,
-    defaultAccountEndpointModes(account.providerCode, undefined, {
+    defaultAccountEndpointModes(account.driverCode, undefined, {
       protocolProfile: account
     })
   )
@@ -374,7 +374,7 @@ function accountCloneStatusForForm(status: AccountCloneContext['status']): Accou
 function cloneProtocolFace(account: AccountCloneContext, providers: ProviderDefinition[]): string {
   const face = String(account.protocolFace ?? '').trim()
   if (!face) return ''
-  const providerCode = String(account.providerCode ?? '').trim()
+  const providerCode = String(account.driverCode ?? '').trim()
   const provider = providers.find((item) => item.code === providerCode)
   if (!provider) return ''
   // 克隆来源的 providerProtocolProfileId 仍是历史 profile_* 身份；先按原值/去前缀

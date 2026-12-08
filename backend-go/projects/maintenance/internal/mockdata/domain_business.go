@@ -1046,8 +1046,9 @@ type accountConnectorPlan struct {
 	modes   []string
 }
 
-// mockConnectorIdentity 解析账户的 vendor_code / connection_driver_code：
-// 显式 driver 优先；未声明连接的账户默认 gpt × gpt_openai_v1（registry 允许组合）。
+// mockConnectorIdentity 解析账户的连接身份（connection_driver_code，历史
+// vendor_code 列已随 revision 45 退役、不再写入 accounts）：显式 driver 优先；
+// 未声明连接的账户默认 gpt × gpt_openai_v1（registry 允许组合）。
 // generic_http 已随通用连接器退役，不再生成 vendor SQL NULL 账户。
 func mockConnectorIdentity(seed *mockAccountSeed) (string, string) {
 	if seed.driver != "" {
@@ -1362,12 +1363,12 @@ func (w *businessWriter) seedAccounts(tx *sql.Tx, guard businessGuard, users []m
 		// 列已退役，协议身份由连接行 registry surface 派生，种子不再写。
 		// revision 41 协议单选终态：protocol_face NOT NULL——chat 行落预设面
 		// 声明的首面，五域行落 capability_domain。
-		vendorCode, _ := mockConnectorIdentity(seed)
 		columns := map[string]any{
 			"id": seed.id, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0,
-			"system_account_id":           seed.owner, "vendor_code": nullString(vendorCode),
+			"system_account_id":           seed.owner,
 			// revision 39：account_type 维度与四个 OAuth 列已退役，种子只写 API Key 单形态。
+			// revision 45：vendor_code 列退役，连接身份只写 connection_driver_code。
 			"connection_driver_code": connectorDriverFor(seed),
 			"protocol_face":          mockProtocolFace(plans[0].domain, plans[0].preset),
 			"name":                   seed.name,
@@ -2758,11 +2759,11 @@ func (w *businessWriter) seedAuthorizationInstances(tx *sql.Tx, guard businessGu
 		if instance.paused {
 			instanceStatus, instanceSchedulable = mockAccountStatusDisabled, 0
 		}
-		sourceVendor, _ := mockConnectorIdentity(&source)
 		if err := w.put(tx, "accounts", map[string]any{
 			"id": instanceID, "config_revision": 1, "dispatch_revision": 1,
 			"circuit_projection_revision": 0, "system_account_id": instance.grantee,
-			"vendor_code": nullString(sourceVendor), "connection_driver_code": connectorDriverFor(&source),
+			// revision 45：vendor_code 列退役，连接身份只写 connection_driver_code。
+			"connection_driver_code": connectorDriverFor(&source),
 			// revision 41 协议单选终态：授权实例继承来源账户的协议面。造数实例
 			// 固定 chat 域单连接，来源面 = 来源 preset 的首个声明面（实例连接
 			// 行复制来源 preset，二者恒一致）。
@@ -3340,7 +3341,8 @@ func (w *businessWriter) seedMediaJobs(tx *sql.Tx, guard businessGuard, accounts
 		}
 	}
 	// provider_code 列已随 B4① 存储迁移批退役：媒体行只落 account_id 亲和，
-	// 读面供应商经 accounts.vendor_code 水合，种子不再写 vendor。
+	// 读面供应商原经 accounts.vendor_code 水合，该列已随 revision 45 退役
+	// （连接身份由 connection_driver_code 承载），种子不再写 vendor。
 	if mediaAccount {
 		if err := tx.QueryRowContext(w.ctx, "SELECT id FROM "+bt("accounts")+" WHERE id = $1", mediaAccountID).Scan(&accountID); err != nil {
 			return fmt.Errorf("读取媒体账户行: %w", err)

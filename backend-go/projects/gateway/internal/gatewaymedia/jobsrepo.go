@@ -1,6 +1,6 @@
 // jobsrepo.go 是 media_jobs 表的网关侧仓储（媒体设计 §8.2：id 对外、
 // account_id 账户亲和列——provider_code / provider_protocol_profile_id 供应商
-// 维度列已随 B4 存储迁移批退役，读面供应商经 accounts.vendor_code 水合、
+// 维度列已随 B4 存储迁移批退役，读面供应商经 connection_driver_code 水合（水合列别名 vendor_code，revision 45 起账户 vendor_code 列已删）、
 // 状态机/终态回填字段）。SQL 风格沿 chainAccountsSelector 先例：
 // juhe_business schema 限定 + PG $n 绑定。本文件只承载
 // 行存取与 JSON 列编解码，不触 chain/HTTP 执行（链上层 chain_media_video.go
@@ -55,7 +55,7 @@ type MediaJobRecord struct {
 	// AccountName 是 accounts.name 的读面水合值（与 VendorCode 同一 LEFT JOIN；
 	// 账户已删除时为空串）。详情面展示名称而不是内部 ID。
 	AccountName string
-	// VendorCode 是账户行 vendor_code 的读面水合值（LEFT JOIN accounts；B4①
+	// VendorCode 是账户行连接身份的读面水合值（LEFT JOIN accounts，列别名 vendor_code 值源 connection_driver_code；B4①
 	// 起 media_jobs 不再持久化 provider_code / provider_protocol_profile_id
 	// 列——列名是 provider 维度但语义已是 vendor，且对 gpt 账户持久化的是
 	// legacy token "openai"）。创建响应的内存行由派发账户直接赋值；不落库。
@@ -526,13 +526,14 @@ func (r *MediaJobsRepo) mediaJobManagementWhere(query MediaJobListQuery) (string
 
 // query 是共用的行读取（WHERE 片段 + 分页；倒序 created_at DESC, id DESC 稳定
 // 排序）。args 尾部两个整数是 LIMIT / OFFSET（管理面查询与归属过滤共用）。
-// LEFT JOIN accounts 水合 vendor_code/name（B4① 拆除 provider_code 列后读面
-// 唯一供应商来源；详情展示账户名称）；LEFT JOIN api_keys 水合 Key 名称（用户
+// LEFT JOIN accounts 水合连接驱动/name（B4① 拆除 provider_code 列后读面
+// 唯一身份来源；revision 45 起 vendor_code 列已删，别名 vendor_code 的值源
+// 换 connection_driver_code，CHECK 曾强制两者恒等；详情展示账户名称）；LEFT JOIN api_keys 水合 Key 名称（用户
 // 面展示名称而非内部 ID）。账户/Key 删除后任务行仍存在，LEFT JOIN 空值回空
 // 串。JSON 列解码失败按坏行跳过（行级容错：单行损坏不拖垮列表/轮询）。
 func (r *MediaJobsRepo) query(ctx context.Context, where string, args ...any) ([]*MediaJobRecord, error) {
 	stmt := `SELECT mj.id, mj.kind, mj.api_key_id, mj.owner_system_account_id, mj.account_id,
-		COALESCE(acc.vendor_code, '') AS vendor_code, COALESCE(acc.name, '') AS account_name,
+		COALESCE(acc.connection_driver_code, '') AS vendor_code, COALESCE(acc.name, '') AS account_name,
 		COALESCE(ak.name, '') AS api_key_name,
 		mj.upstream_job_id, mj.status, mj.request_snapshot_json, mj.artifact_json, mj.error_json, mj.usage_json, mj.cost_usd,
 		mj.params_applied_json, mj.params_ignored_json, mj.created_at, mj.updated_at

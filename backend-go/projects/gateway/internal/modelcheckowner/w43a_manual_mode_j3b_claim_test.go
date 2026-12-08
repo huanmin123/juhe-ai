@@ -19,11 +19,11 @@ func TestW43AJ3bScheduledClaimExcludesManualModeAccounts(t *testing.T) {
 		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
 		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled) VALUES ('acct-on','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol',1)`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled) VALUES ('acct-on','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol',1)`)); err != nil {
 		t.Fatal(err)
 	}
 	seedSchedulerHealthSupport(t, db, "acct-on")
-	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled) VALUES ('acct-off','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol',0)`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled) VALUES ('acct-off','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol',0)`)); err != nil {
 		t.Fatal(err)
 	}
 	seedSchedulerHealthSupport(t, db, "acct-off")
@@ -67,7 +67,7 @@ func TestW43AJ3bRecoveryClaimExcludesManualModeAndInstanceFollowsSource(t *testi
 	dueAt := now.Add(-time.Minute).Format(time.RFC3339Nano)
 	insertAccount := func(id string, probeEnabled int, source string) {
 		t.Helper()
-		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled,dispatch_revision,authorization_instance_source_account_id) VALUES (?, 'gpt',8,NULL,NULL,'quality_isolated','asm-gpt-5-6-sol',?,11, ?)`), id, probeEnabled, source); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,background_probe_enabled,dispatch_revision,authorization_instance_source_account_id) VALUES (?, 'gpt',8,NULL,NULL,'quality_isolated','asm-gpt-5-6-sol',?,11, ?)`), id, probeEnabled, source); err != nil {
 			t.Fatal(err)
 		}
 		seedSchedulerHealthSupport(t, db, id)

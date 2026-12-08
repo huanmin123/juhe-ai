@@ -67,7 +67,7 @@ func TestBusinessSchedulerClaimsQuizAwareLeasePerRow(t *testing.T) {
 	defer db.Close()
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, id := range []string{"acct-quiz", "acct-plain"} {
-		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES (?,'gpt',4,NULL,NULL,'active',NULL)`), id); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES (?,'gpt',4,NULL,NULL,'active',NULL)`), id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -144,7 +144,7 @@ func TestBusinessSchedulerClaimsQuizAwareRecoveryLeasePerRow(t *testing.T) {
 	past := now.Add(-time.Minute).Format(time.RFC3339Nano)
 	// rq-acct：来源 policy 行配置 3 题；pl-acct：系统账户无 policy 行（无题库）。
 	for _, seed := range []struct{ id, sys string }{{"rq-acct", "sys-rq"}, {"pl-acct", "sys-pl"}} {
-		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES (?,'gpt',8,NULL,NULL,'quality_isolated',NULL)`), seed.id); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES (?,'gpt',8,NULL,NULL,'quality_isolated',NULL)`), seed.id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,7 +216,7 @@ func TestOwnerFencedReleaseScheduleLease(t *testing.T) {
 	seededNextRun := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	seedSchedule := func() {
 		t.Helper()
-		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active',NULL) ON CONFLICT (id) DO NOTHING`)); err != nil {
+		if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active',NULL) ON CONFLICT (id) DO NOTHING`)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := db.Exec(j3bQ(`INSERT INTO model_quality_schedules VALUES ('sch',3,'sys','acct','gpt-5.6-sol',60,'quick',70,'fallback',15,FALSE,1,?,NULL,NULL,NULL,NULL,NULL,'',NULL) ON CONFLICT (id) DO NOTHING`), seededNextRun); err != nil {
@@ -357,7 +357,7 @@ func recoveryReleaseFixture(t *testing.T) (*sql.DB, *BusinessSchedulerSource, st
 	t.Cleanup(func() { _ = db.Close() })
 	source := &BusinessSchedulerSource{Business: db, Store: schedulerStoreFixture(t), OwnerID: "gateway-1"}
 	seededDue := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
-	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('rq-acct','gpt',8,NULL,NULL,'quality_isolated',NULL)`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('rq-acct','gpt',8,NULL,NULL,'quality_isolated',NULL)`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(j3bQ(`INSERT INTO account_quality_enforcements VALUES ('rq-acct','sys','enf',2,'active','quality_isolate','gpt-5.6-sol',8,7,'','full',71,15,?,NULL,NULL,'','policy')`), seededDue); err != nil {

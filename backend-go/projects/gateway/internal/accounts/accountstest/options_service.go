@@ -209,7 +209,7 @@ func (s *Service) FindManualTestContextRow(ctx context.Context, accountID string
 		accounts.id,
 		COALESCE(source_accounts.id, accounts.id),
 		COALESCE(source_accounts.system_account_id, accounts.system_account_id),
-		COALESCE(source_accounts.vendor_code, accounts.vendor_code, ''),
+		COALESCE(source_accounts.connection_driver_code, accounts.connection_driver_code, ''),
 		'',
 		` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + `,
 		` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + `,

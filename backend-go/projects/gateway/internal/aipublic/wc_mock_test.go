@@ -261,7 +261,7 @@ func TestWCMockAccountFamily(t *testing.T) {
 		t.Fatalf("mock add action: %v", data)
 	}
 	account := data["account"].(map[string]any)
-	if account["status"] != "active" || account["schedulable"] != true || account["providerCode"] != "gpt" || account["protocolFamily"] != "openai" || account["type"] != nil {
+	if account["status"] != "active" || account["schedulable"] != true || account["driverCode"] != "gpt" || account["protocolFamily"] != "openai" || account["type"] != nil {
 		t.Fatalf("mock account add 默认: %v", account)
 	}
 	if models := account["supportedModels"].([]any); len(models) != 1 || models[0] != "m1" {
@@ -272,24 +272,25 @@ func TestWCMockAccountFamily(t *testing.T) {
 		t.Fatalf("mock account target 默认: %v", target)
 	}
 
-	// add：status=disabled 不可调度 + 显式展示名。
+	// add：status=disabled 不可调度 + 显式展示名（mock 投影已换 driverCode 键）。
 	status, payload, _ = env.doAuth(http.MethodPost, Prefix+"/account/add",
 		`{"targetUsername":"u1","targetDisplayName":"展示名","status":"disabled","targetGroupName":"G1","providerCode":"anthropic","providerProtocolProfileId":"p9","name":"站点B","baseUrl":"https://y","apiKey":"sk-b"}`, token)
 	data = mustMockEnvelope(t, status, payload, http.StatusOK)
 	account = data["account"].(map[string]any)
-	if account["status"] != "disabled" || account["schedulable"] != false || account["name"] != "站点B" || account["providerCode"] != "anthropic" {
+	if account["status"] != "disabled" || account["schedulable"] != false || account["name"] != "站点B" || account["driverCode"] != "anthropic" {
 		t.Fatalf("mock account add 显式: %v", account)
 	}
 	if data["target"].(map[string]any)["displayName"] != "展示名" {
 		t.Fatalf("mock targetDisplayName: %v", data["target"])
 	}
 
-	// list：groupId/keyword/groupName 投影 + 并发/优先级固定值。
+	// list：groupId/keyword/groupName 投影 + 并发/优先级固定值（列表筛选参数
+	// 已换 modelPrefix，退役的 providerCode 键不再接受）。
 	status, payload, _ = env.doAuth(http.MethodGet,
-		Prefix+"/account/list?targetUsername=u1&groupId=g-7&keyword=Key&targetGroupName=GN&providerCode=anthropic&providerProtocolProfileId=p8", "", token)
+		Prefix+"/account/list?targetUsername=u1&groupId=g-7&keyword=Key&targetGroupName=GN&modelPrefix=anthropic&providerProtocolProfileId=p8", "", token)
 	data = mustMockEnvelope(t, status, payload, http.StatusOK)
 	item := data["items"].([]any)[0].(map[string]any)
-	if item["boundGroupId"] != "g-7" || item["boundGroupName"] != "GN" || item["concurrencyLimit"] != float64(20) || item["priority"] != float64(0) || item["name"] != "Key" {
+	if item["boundGroupId"] != "g-7" || item["boundGroupName"] != "GN" || item["concurrencyLimit"] != float64(20) || item["priority"] != float64(0) || item["name"] != "Key" || item["driverCode"] != "anthropic" {
 		t.Fatalf("mock account list: %v", item)
 	}
 	if item["supportedModels"].([]any)[0] != "gpt-5.5" {

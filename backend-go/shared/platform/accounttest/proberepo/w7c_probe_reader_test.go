@@ -304,8 +304,8 @@ func TestW7CLoadAccountMetadataByIds(t *testing.T) {
 	if len(metadata) != 1 {
 		t.Fatalf("deleted/missing accounts must be skipped: %+v", metadata)
 	}
-	if metadata["m-1"].SystemAccountID != "sys-1" || metadata["m-1"].ProviderCode != "" {
-		t.Fatalf("metadata（vendor_code 缺省投影空串）: %+v", metadata["m-1"])
+	if metadata["m-1"].SystemAccountID != "sys-1" || metadata["m-1"].ProviderCode != "gpt" {
+		t.Fatalf("metadata（投影=连接驱动，vendor_code NULL→空串形态已随 revision 45 退役）: %+v", metadata["m-1"])
 	}
 	if empty, err := h.store.LoadAccountMetadataByIds(context.Background(), nil); err != nil || len(empty) != 0 {
 		t.Fatalf("empty ids: %v %v", empty, err)
@@ -321,15 +321,15 @@ func TestW7CAuthorizedInstanceGroupPath(t *testing.T) {
 	credentials := h.sealCredentials(t, map[string]any{
 		"api_keys": []any{"sk-a", "sk-b"},
 	})
-	// 授权实例行不再冗余身份/连接事实（vendor_code/健康检查列物理为 NULL），
-	// 资源事实全部归来源账户。
+	// 授权实例行不再冗余身份/连接事实（identity/健康检查列物理为 NULL，
+	// vendor_code 列已随 revision 45 删列退役），资源事实全部归来源账户。
 	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code, authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
 	    VALUES ('inst-1', 'sys-grantee', '实例', 'api_key', 'active', $1, 'gpt', 'authz-1', 'src-1', $2, $2)`,
 		credentials, nowMillisText())
 	// Source account backing the authorization instance（OAuth 账户形态已
 	// 退场：来源账户固定为 API Key 形态）。
-	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, vendor_code, connection_driver_code, created_at, updated_at)
-	    VALUES ('src-1', 'sys-owner', '源账户', 'api_key', 'active', $1, 'gpt', 'gpt', $2, $2)`,
+	h.exec(t, `INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, credentials_encrypted, connection_driver_code, created_at, updated_at)
+	    VALUES ('src-1', 'sys-owner', '源账户', 'api_key', 'active', $1, 'gpt', $2, $2)`,
 		h.sealCredentials(t, map[string]any{"api_key": "sk-source"}), nowMillisText())
 	h.seedModel(t, "src-1", "gpt-test")
 	h.seedProbeConnection(t, "src-1", "gpt_openai_v1", "https://authorized.example.com", "chat_json", "chat_sse")

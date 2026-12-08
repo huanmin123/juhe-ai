@@ -186,6 +186,13 @@ func TestUpstreamBaseURLVerifyMatchesDryRunClassification(t *testing.T) {
 		// revision 38/v27：资源账户守卫触发器要求检查模型支持项引用；本测只验
 		// base_url 迁移分类，夹具统一停用守卫（pipeline_kcv_ledger 先例）。
 		`ALTER TABLE "juhe_business"."accounts" DISABLE TRIGGER accounts_health_check_supported_model_guard`,
+		// pre-45 形状回拨：vendor_code 列已在 fresh 终态删除（revision 45 由
+		// 升级链 DROP），迁移执行时点形状仍带该列与一致性 CHECK，夹具补回
+		//（两列恒等同值）。
+		`ALTER TABLE "juhe_business"."accounts" ADD COLUMN IF NOT EXISTS vendor_code text`,
+		`ALTER TABLE "juhe_business"."accounts" DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`,
+		`ALTER TABLE "juhe_business"."accounts" ADD CONSTRAINT accounts_vendor_driver_consistency_check
+		 CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`,
 		`INSERT INTO "juhe_business"."system_accounts" (id, username, display_name, password_hash, created_at, updated_at)
 		 VALUES ('sys-fixture', 'fixture-upstream-base-url', '上游 Base URL 迁移夹具', 'fixture-not-a-real-hash',
 		  '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')

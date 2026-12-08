@@ -173,7 +173,10 @@ const accountsPGFixtureSchema = `
       dispatch_revision bigint NOT NULL DEFAULT 1 CHECK (dispatch_revision >= 1),
       circuit_projection_revision bigint NOT NULL DEFAULT 0 CHECK (circuit_projection_revision >= 0),
       system_account_id text NOT NULL,
-      vendor_code text,
+      -- revision 45 终态（账户列表模型系列筛选与 vendor_code 退役设计 §4.2）：
+      -- vendor_code 列及其 CHECK accounts_vendor_driver_consistency_check 已删
+      -- 除，连接身份唯一载体为 connection_driver_code（夹具同步收敛，不再写
+      -- vendor_code 列）。
       connection_driver_code text,
       -- revision 40 过渡列（账户协议面选择改造）：夹具保持可空仅为裸插入
       -- 容错（原始插入行缺协议），生产形状自 revision 41 起 NOT NULL；值域与

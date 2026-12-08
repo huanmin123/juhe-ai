@@ -40,7 +40,9 @@ export function accountListParams(params?: AccountListParams, includeSystemAccou
   if (params.page) output.page = params.page
   if (params.pageSize) output.pageSize = params.pageSize
   if (params.keyword) output.keyword = params.keyword
-  if (params.providerCode && params.providerCode !== 'all') output.providerCode = params.providerCode
+  // 模型系列筛选（模型系列筛选设计 §3.1）：空 / 'all' = 不过滤，不下发参数。
+  const modelPrefix = params.modelPrefix?.trim()
+  if (modelPrefix && modelPrefix !== 'all') output.modelPrefix = modelPrefix
   if (params.groupId) output.groupId = params.groupId
   const tagIds = joinedListParam(params.tagIds)
   if (tagIds) output.tagIds = tagIds
@@ -61,7 +63,9 @@ export function accountOptionsParams(params?: AccountOptionParams, includeSystem
   if (params.limit) output.limit = params.limit
   if (params.ids?.length) output.ids = params.ids.join(',')
   if (params.keyword) output.keyword = params.keyword
-  if (params.providerCode && params.providerCode !== 'all') output.providerCode = params.providerCode
+  // 模型系列筛选（模型系列筛选设计 §3.1）：空 / 'all' = 不过滤，不下发参数。
+  const modelPrefix = params.modelPrefix?.trim()
+  if (modelPrefix && modelPrefix !== 'all') output.modelPrefix = modelPrefix
   if (params.groupId) output.groupId = params.groupId
   const tagIds = joinedListParam(params.tagIds)
   if (tagIds) output.tagIds = tagIds

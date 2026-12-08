@@ -470,9 +470,11 @@ func (d *Deps) mockAccountPush(w http.ResponseWriter, body map[string]any) {
 	if groupName == "" {
 		groupName = "福利"
 	}
-	providerCode := textFrom(body, "providerCode")
-	if providerCode == "" {
-		providerCode = "gpt"
+	// 新增 body 的 providerCode 键保持不变（写入面厂商入参）；mock 投影换
+	// driverCode 连接驱动键（值恒等）。
+	driverCode := textFrom(body, "providerCode")
+	if driverCode == "" {
+		driverCode = "gpt"
 	}
 	profileID := textFrom(body, "providerProtocolProfileId")
 	if profileID == "" {
@@ -489,7 +491,7 @@ func (d *Deps) mockAccountPush(w http.ResponseWriter, body map[string]any) {
 	}
 	account := PublicAccountSummary{
 		ID: "mock_account_public_welfare", Name: accountName,
-		ProviderCode: providerCode, ProviderProtocolProfileID: strPtr(profileID),
+		DriverCode: driverCode, ProviderProtocolProfileID: strPtr(profileID),
 		ProtocolCode: strPtr("openai"), ProtocolVersion: strPtr("v1"),
 		ProtocolFamily: "openai", ProtocolFace: mockAccountProtocolFace(textFrom(body, "protocolFace"), profileID),
 		ClientCompatibility: "openai_standard", Status: status,
@@ -510,9 +512,11 @@ func (d *Deps) mockAccountDelete(w http.ResponseWriter, body map[string]any) {
 	if groupName == "" {
 		groupName = "福利"
 	}
-	providerCode := textFrom(body, "providerCode")
-	if providerCode == "" {
-		providerCode = "gpt"
+	// 删除 body 的 providerCode 键保持不变（写入面厂商入参）；mock 投影换
+	// driverCode 连接驱动键（值恒等）。
+	driverCode := textFrom(body, "providerCode")
+	if driverCode == "" {
+		driverCode = "gpt"
 	}
 	profileID := textFrom(body, "providerProtocolProfileId")
 	if profileID == "" {
@@ -524,7 +528,7 @@ func (d *Deps) mockAccountDelete(w http.ResponseWriter, body map[string]any) {
 	}
 	account := PublicAccountSummary{
 		ID: accountID, Name: accountID,
-		ProviderCode: providerCode, ProviderProtocolProfileID: strPtr(profileID),
+		DriverCode: driverCode, ProviderProtocolProfileID: strPtr(profileID),
 		ProtocolCode: strPtr("openai"), ProtocolVersion: strPtr("v1"),
 		ProtocolFamily: "openai", ProtocolFace: mockAccountProtocolFace(textFrom(body, "protocolFace"), profileID),
 		ClientCompatibility: "openai_standard", Status: "disabled",
@@ -544,9 +548,10 @@ func (d *Deps) mockAccountList(w http.ResponseWriter, query map[string]string, p
 	if groupName == "" {
 		groupName = "福利"
 	}
-	providerCode := query["providerCode"]
-	if providerCode == "" {
-		providerCode = "mock_provider"
+	// 列表筛选参数已换 modelPrefix（设计 §3.1）；mock 投影换 driverCode 键。
+	modelPrefix := query["modelPrefix"]
+	if modelPrefix == "" {
+		modelPrefix = "mock_provider"
 	}
 	profileID := query["providerProtocolProfileId"]
 	if profileID == "" {
@@ -563,7 +568,7 @@ func (d *Deps) mockAccountList(w http.ResponseWriter, query map[string]string, p
 	item := PublicAccountListItem{
 		PublicAccountSummary: PublicAccountSummary{
 			ID: "mock_account_public_welfare", Name: keyword,
-			ProviderCode: providerCode, ProviderProtocolProfileID: strPtr(profileID),
+			DriverCode: modelPrefix, ProviderProtocolProfileID: strPtr(profileID),
 			ProtocolCode: strPtr("openai"), ProtocolVersion: strPtr("v1"),
 			ProtocolFamily: "openai", ProtocolFace: mockAccountProtocolFace(query["protocolFace"], profileID),
 			ClientCompatibility: "openai_standard", Status: "active",

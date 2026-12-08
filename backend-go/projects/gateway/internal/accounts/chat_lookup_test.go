@@ -7,7 +7,8 @@ package accounts
 // name ASC, id ASC（同名跨 owner 按 id 决胜）；数据范围按 AccountScope 收
 // 敛——admin/super_admin 读全量号池，普通用户仅自己名下（他人行、已删行、
 // 实例戳行仍排除）。选项投影含 providerCode/status（演练场账户下拉形状）；
-// 供应商解耦后 providerCode 取 vendor_code；夹具统一使用 gpt 真实厂商行。
+// vendor_code 退役换轨后 providerCode 取 connection_driver_code（Go 字段名为
+// 端口兼容形态）；夹具统一使用 gpt 真实厂商行。
 
 import (
 	"context"
@@ -40,10 +41,10 @@ func TestListChatAccountOptionsAdminSeesAllUndeleted(t *testing.T) {
 		if row.authorization == nil && row.deletedAt == nil {
 			checkModel = env.seedSupportItem(t, row.id, "gpt-4o-mini")
 		}
-		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 				name, account_type, status, schedulable, credentials_encrypted,
 				deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, created_at, updated_at)
-			VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
+			VALUES ($1, $2, 'gpt', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
 				'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization, checkModel); err != nil {
 			t.Fatal(err)
@@ -116,10 +117,10 @@ func TestChatAccountLookupViewerScope(t *testing.T) {
 		if row.authorization == nil && row.deletedAt == nil {
 			checkModel = env.seedSupportItem(t, row.id, "gpt-4o-mini")
 		}
-		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+		if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 				name, account_type, status, schedulable, credentials_encrypted,
 				deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, created_at, updated_at)
-			VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
+			VALUES ($1, $2, 'gpt', $3, 'api_key', $4, $5, 'enc', $6, $7, $8,
 				'2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
 			row.id, row.owner, row.name, row.status, row.schedulable, row.deletedAt, row.authorization, checkModel); err != nil {
 			t.Fatal(err)

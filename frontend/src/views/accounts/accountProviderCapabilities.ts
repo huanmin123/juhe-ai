@@ -23,6 +23,8 @@ export type ClientCompatibilityCapability = 'openai_standard' | 'codex_responses
 export type AccountProviderProfileLike = {
   code?: string
   providerCode?: string
+  /** 账户对象的连接驱动身份（vendor_code 退役 §4.1）；供应商档案形状仍走 providerCode。 */
+  driverCode?: string
   id?: string
   providerProtocolProfileId?: string
   /** registry 连接 preset（v3 起的档案身份；旧 profile_* 常量仍作兼容比较）。 */
@@ -110,10 +112,12 @@ export function isGatewayTestableAccountProfile(profile?: AccountProviderProfile
 }
 
 export function canSelectClientCompatibility(account: AccountProviderProfileLike): boolean {
+  // 身份来源：账户对象读 driverCode（vendor_code 退役换轨），供应商档案形状回退 providerCode。
+  const identity = account.driverCode ?? account.providerCode
   return accountProviderProtocolKind(account) === 'openai_v1'
     && (
-      isGptVendorCode(account.providerCode)
-      || isXaiProviderCode(account.providerCode)
+      isGptVendorCode(identity)
+      || isXaiProviderCode(identity)
       || profileSupportsCodexResponsesChatBridge(account)
     )
 }
@@ -129,8 +133,10 @@ export function accountClientCompatibilityCapabilities(account: AccountProviderP
   if (protocolKind !== 'openai_v1') {
     return ['openai_standard']
   }
-  return isGptVendorCode(account.providerCode)
-    || isXaiProviderCode(account.providerCode)
+  // 身份来源：账户对象读 driverCode（vendor_code 退役换轨），供应商档案形状回退 providerCode。
+  const identity = account.driverCode ?? account.providerCode
+  return isGptVendorCode(identity)
+    || isXaiProviderCode(identity)
     || profileSupportsCodexResponsesChatBridge(account)
     ? ['openai_standard', 'codex_responses']
     : ['openai_standard']

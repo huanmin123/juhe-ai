@@ -68,7 +68,7 @@ func TestW13g2MountSelfSurfaceChain(t *testing.T) {
 		VALUES ('tg_w13s', '默认分组', 'grantee', 'active', 1, 1, '2026-01-01T00:00:00Z')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.db.Exec(`UPDATE accounts SET vendor_code = 'gpt', connection_driver_code = 'gpt' WHERE id = 'acc_w13s'`); err != nil {
+	if _, err := f.db.Exec(`UPDATE accounts SET connection_driver_code = 'gpt' WHERE id = 'acc_w13s'`); err != nil {
 		t.Fatal(err)
 	}
 

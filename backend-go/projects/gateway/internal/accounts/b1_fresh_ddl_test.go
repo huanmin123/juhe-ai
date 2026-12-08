@@ -45,10 +45,10 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 	ctx := context.Background()
 	now := "2026-01-01T00:00:00.000Z"
 
-	// 直插账户行（fresh accounts 列集：vendor_code / connection_driver_code /
+	// 直插账户行（revision 45 终态 fresh accounts 列集：connection_driver_code /
 	// account_type；revision 38 起协议身份不落库，由连接行 surface 派生；
-	// vendor_code 外键引用 vendors.code）+ 支持项（v27 identity 形态）+ 检查
-	// 模型回填（同一事务满足延迟守卫触发器）。
+	// vendor_code 列已退役，连接驱动身份唯一载体 connection_driver_code）+
+	// 支持项（v27 identity 形态）+ 检查模型回填（同一事务满足延迟守卫触发器）。
 	if _, err := db.Exec(`INSERT INTO vendors (id, code, name, created_at, updated_at)
 		VALUES ('ven-b1-fresh', 'gpt', 'GPT', $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed vendor: %v", err)
@@ -60,10 +60,10 @@ func TestB1FreshMaintenanceDDLConnectionWrite(t *testing.T) {
 	defer tx.Rollback()
 	// revision 41 终态：accounts.protocol_face NOT NULL（一个账户恰好一个协议），
 	// fresh DDL 裸插必须显式给协议（gpt 缺省协议 = Chat Completions）。
-	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, capability_domain, protocol_face,
 		created_at, updated_at)
-		VALUES ('acc-b1-fresh', 'owner-b1-fresh', 'gpt', 'gpt', 'b1-fresh', 'api_key',
+		VALUES ('acc-b1-fresh', 'owner-b1-fresh', 'gpt', 'b1-fresh', 'api_key',
 		'active', 'sealed', 'chat', 'chat_completions', $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}
@@ -152,10 +152,10 @@ func TestB1FreshMaintenanceDDLCompositeForeignKeyRejectsOrphanConnection(t *test
 	// 孤儿臂：health_check_connection_id 指向不存在的连接行 → 复合外键拒绝。
 	// 孤儿臂显式给协议（NOT NULL 列先于外键校验，缺失会以 23502 而非外键
 	// 拒绝收场），并断言拒绝原因确为外键违例。
-	if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	if _, err := db.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, capability_domain, protocol_face,
 		health_check_connection_id, created_at, updated_at)
-		VALUES ('acc-b1-fk-orphan', 'owner-b1-fk', 'gpt', 'gpt', 'b1-fk-orphan', 'api_key',
+		VALUES ('acc-b1-fk-orphan', 'owner-b1-fk', 'gpt', 'b1-fk-orphan', 'api_key',
 		'active', 'sealed', 'chat', 'chat_completions', 'conn-not-exists', $1, $2)`, now, now); err == nil {
 		t.Fatal("fresh 复合外键未拒绝孤儿 health_check_connection_id")
 	} else if !strings.Contains(err.Error(), "23503") {
@@ -168,10 +168,10 @@ func TestB1FreshMaintenanceDDLCompositeForeignKeyRejectsOrphanConnection(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := seedTx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	if _, err := seedTx.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, capability_domain, protocol_face,
 		created_at, updated_at)
-		VALUES ('acc-b1-fk-ok', 'owner-b1-fk', 'gpt', 'gpt', 'b1-fk-ok', 'api_key',
+		VALUES ('acc-b1-fk-ok', 'owner-b1-fk', 'gpt', 'b1-fk-ok', 'api_key',
 		'active', 'sealed', 'chat', 'chat_completions', $1, $2)`, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)
 	}

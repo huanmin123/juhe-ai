@@ -22,13 +22,13 @@ import {
 
 const openAIAccount = accountFixture({
   id: 'acct_openai_protocol_test',
-  providerCode: 'gpt',
+  driverCode: 'gpt',
   protocolCode: 'openai',
   protocolVersion: 'v1'
 })
 const anthropicAccount = accountFixture({
   id: 'acct_anthropic_protocol_test',
-  providerCode: 'anthropic',
+  driverCode: 'anthropic',
   providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
   protocolCode: 'anthropic',
   protocolVersion: 'v1',
@@ -38,13 +38,13 @@ const anthropicAccount = accountFixture({
 })
 const unsupportedAccount = accountFixture({
   id: 'acct_gemini_protocol_test',
-  providerCode: 'gemini',
+  driverCode: 'gemini',
   protocolCode: 'gemini',
   protocolVersion: 'v1'
 })
 const geminiAccount = accountFixture({
   id: 'acct_gemini_v1beta_protocol_test',
-  providerCode: 'gemini',
+  driverCode: 'gemini',
   providerProtocolProfileId: 'profile_gemini_native_v1beta',
   protocolCode: 'gemini',
   protocolVersion: 'v1beta',
@@ -54,7 +54,7 @@ const geminiAccount = accountFixture({
 })
 const geminiOpenAIChatAccount = accountFixture({
   id: 'acct_gemini_openai_chat_protocol_test',
-  providerCode: 'gemini',
+  driverCode: 'gemini',
   providerProtocolProfileId: 'profile_gemini_openai_chat_v1beta',
   protocolCode: 'openai',
   protocolVersion: 'v1',
@@ -139,7 +139,7 @@ console.log('账户测试协议回归通过：OpenAI、Anthropic 与 Gemini 协�
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     id: 'acct_protocol_test',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1',
     name: '协议测试账户',

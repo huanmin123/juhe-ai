@@ -37,7 +37,7 @@ const chainVisibilityColumns = `group_accounts.account_id,
 			group_accounts.account_authorization_id,
 			accounts.id,
 			accounts.system_account_id,
-			accounts.vendor_code,
+			accounts.connection_driver_code,
 			accounts.status,
 			accounts.account_expires_at,
 			accounts.authorization_instance_source_account_id,
@@ -45,7 +45,7 @@ const chainVisibilityColumns = `group_accounts.account_id,
 			accounts.authorization_instance_owner_system_account_id,
 			source_accounts.id AS resource_account_id,
 			source_accounts.status AS resource_status,
-			source_accounts.vendor_code AS resource_vendor_code,
+			source_accounts.connection_driver_code AS resource_connection_driver_code,
 			COALESCE(source_accounts.capability_domain, accounts.capability_domain) AS capability_domain,
 			source_accounts.account_expires_at AS resource_account_expires_at`
 
@@ -101,7 +101,7 @@ func (s *chainAccountsSelector) listChainVisibilityRows(ctx context.Context, gro
 			&row.AccountAuthorizationID,
 			&row.ID,
 			&row.SystemAccountID,
-			&row.VendorCode,
+			&row.ConnectionDriverCode,
 			&row.Status,
 			&row.AccountExpiresAt,
 			&row.AuthorizationInstanceSourceAccountID,
@@ -109,12 +109,13 @@ func (s *chainAccountsSelector) listChainVisibilityRows(ctx context.Context, gro
 			&row.AuthorizationInstanceOwnerSystemAccountI,
 			&row.ResourceAccountID,
 			&row.ResourceStatus,
-			&row.ResourceVendorCode,
+			&row.ResourceConnectionDriverCode,
 			&row.CapabilityDomain,
 			&row.ResourceAccountExpiresAt,
 		); err != nil {
 			return nil, err
 		}
+		row.normalizeIdentityFromDriver()
 		row.ModelRank = -1
 		out = append(out, row)
 	}

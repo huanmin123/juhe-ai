@@ -76,6 +76,12 @@ type Step struct {
 	Apply func(ctx context.Context, env Env) (Detail, error)
 	// Verify 在 Apply 之后执行；不通过则 upgrade 停止（exit 3）。
 	Verify func(ctx context.Context, env Env) error
+	// DestructiveTargets 声明该步骤 Apply 将要 DROP 的对象（表/列），供
+	// print-destructive-targets 合并披露与发布窗定向备份取数。步骤 Apply 是
+	// Go 代码，无法像 ensure 清单那样构建期解析，破坏性步骤必须在此声明式
+	// 登记（2026-12-08 rev45 起；ensure 清单目标仍由
+	// schema.DestructiveTargets() 构建期提取，不在此重复）。
+	DestructiveTargets []schema.DestructiveTarget
 }
 
 // Env 是步骤执行环境（步骤内自开连接；一次性 CLI 允许连接churn）。

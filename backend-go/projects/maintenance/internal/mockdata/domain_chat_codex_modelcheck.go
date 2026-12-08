@@ -117,8 +117,9 @@ type chatCodexAPIKey struct {
 }
 
 // chatCodexAccount 是 juhe_business 的一条 mock AI 账户读投影：Provider 是
-// vendor_code（generic 账户为空，调用方按 fallback 链补齐），Model 是账户
-// 支持模型或目录回落，GroupID 是 mock 分组轮转。
+// connection_driver_code（历史 vendor_code 列已随 revision 45 退役；generic
+// 账户调用方按 fallback 链补齐），Model 是账户支持模型或目录回落，GroupID
+// 是 mock 分组轮转。
 type chatCodexAccount struct {
 	ID           string
 	Name         string
@@ -208,7 +209,9 @@ func loadChatCodexResources(ctx context.Context, e *env) (chatCodexResources, er
 
 	// revision 38（设计 §9.11）：accounts.protocol_code 列已退役，协议身份由
 	// 连接行 registry surface 派生（shared/platform/accountidentity 同口径）。
-	accountRows, err := e.db.QueryContext(ctx, `SELECT accounts.id, accounts.name, accounts.system_account_id, COALESCE(accounts.vendor_code, ''),
+	// revision 45：vendor_code 列退役，Provider 换轨 connection_driver_code
+	// （历史 CHECK 强制两列恒等，值语义零变化）。
+	accountRows, err := e.db.QueryContext(ctx, `SELECT accounts.id, accounts.name, accounts.system_account_id, COALESCE(accounts.connection_driver_code, ''),
 		COALESCE((SELECT CASE protocol_surface_conn.protocol_surface_code WHEN 'anthropic_v1' THEN 'anthropic' WHEN 'gemini_v1beta' THEN 'gemini' ELSE 'openai' END
 		  FROM `+"juhe_business.account_connections"+` protocol_surface_conn
 		  WHERE protocol_surface_conn.account_id = accounts.id ORDER BY protocol_surface_conn.id ASC LIMIT 1), 'openai'),

@@ -235,7 +235,6 @@ function accountListSortValue(account: AccountListItem, field: AccountListSortPa
   if (field === 'superPriority') return account.superPriorityEnabled
   if (field === 'fallback') return account.fallbackEnabled
   if (field === 'name') return account.name
-  if (field === 'providerCode') return account.providerCode
   if (field === 'systemAccount') return account.systemAccountName ?? account.systemAccountId
   if (field === 'concurrency') return account.concurrencyLimit
   if (field === 'status') return account.status

@@ -30,7 +30,7 @@ vi.mock('@/lib/antd', () => ({
 function accountItem(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
     id: 'acc-target',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     providerProtocolProfileId: 'profile-gpt',
     name: '目标账户',
     status: 'active',

@@ -18,7 +18,7 @@ import (
 // 支持项 upstream_model 原样输出）；两集合各自为空时字段省略。
 func TestP2B2SanitizeAccountItemExactPatternSplit(t *testing.T) {
 	item := sanitizeAccountItem(&accounts.ListItem{
-		ID: "a1", Name: "acc", ProviderCode: "gpt", ProtocolFamily: "openai", Status: "active",
+		ID: "a1", Name: "acc", DriverCode: "gpt", ProtocolFamily: "openai", Status: "active",
 	}, []accountscore.SupportedModelInput{
 		{Model: "gpt-4o-mini", MatchMode: accountscore.SupportMatchModeExact},
 		{Model: "gpt-4*", MatchMode: accountscore.SupportMatchModePrefix},

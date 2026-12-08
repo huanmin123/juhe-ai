@@ -67,10 +67,11 @@ func recordAccountHealthHourlyObservation(ctx context.Context, sink AccountHealt
 	if sink == nil || nonQualityHealthOutcomes[outcome.Outcome] || outcome.AccountID == "" {
 		return nil
 	}
-	// 供应商解耦：条带的 provider 维度取 accounts.vendor_code；异常缺失值按
-	// "unknown" 归档（DB CHECK 已禁止空 vendor 账户）。
+	// 供应商解耦：条带的 provider 维度取 accounts.connection_driver_code
+	//（revision 45 起 vendor_code 列已删，CHECK 曾强制两者恒等）；异常缺失值按
+	// "unknown" 归档（列 NOT NULL）。
 	var vendorCode, systemAccountID sql.NullString
-	err := business.db.QueryRowContext(ctx, business.bind(`SELECT COALESCE(vendor_code, ''), system_account_id FROM `+business.table("accounts")+` WHERE id = ?`), outcome.AccountID).Scan(&vendorCode, &systemAccountID)
+	err := business.db.QueryRowContext(ctx, business.bind(`SELECT COALESCE(connection_driver_code, ''), system_account_id FROM `+business.table("accounts")+` WHERE id = ?`), outcome.AccountID).Scan(&vendorCode, &systemAccountID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

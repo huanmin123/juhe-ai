@@ -201,7 +201,7 @@ func (s *Store) ListDueForProbe(ctx context.Context, limit int) ([]accountqualit
 	query := fmt.Sprintf(`
     SELECT states.account_id, states.key_fingerprint, states.key_index, states.status, states.next_probe_at,
       states.updated_at, states.recovery_started_at, states.last_error_code,
-      accounts.name AS account_name, COALESCE(accounts.vendor_code, '') AS provider_code,
+      accounts.name AS account_name, COALESCE(accounts.connection_driver_code, '') AS provider_code,
       `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
       accounts.credentials_encrypted, accounts.config_revision,

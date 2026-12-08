@@ -69,13 +69,13 @@ type authorizedInstanceProvision struct {
 // 恢复臂都从源行直读（列 NOT NULL DEFAULT 'chat'，无空值臂）。protocol_face
 // 同为继承事实（revision 41 一个账户恰好一个协议，列 NOT NULL）：实例协议
 // 恒等于源协议，两臂都从源行直写。
-// 供应商解耦（设计 §2.1/§9.11）：账户身份改为 vendor_code +
-// connection_driver_code，provider_protocol_profile_id 列已删除。
+// 供应商解耦（设计 §2.1/§9.11；revision 45 起 accounts.vendor_code 列已删，
+// CHECK 曾强制两者恒等）：账户连接身份唯一载体为 connection_driver_code，
+// provider_protocol_profile_id 列已删除；vendor 透传口径由 driver 列回填，值恒等。
 // revision 38（§9.11 收口批）：accounts.protocol_code / protocol_version 列
 // 已退役，来源账户协议身份改由连接 registry surface 派生（来源账户必为资源
 // 账户，派生锚 source 账户自身的有效连接）；type 列已更名 account_type。
-var sourceAccountColumns = `COALESCE(vendor_code, '') AS vendor_code,
-		COALESCE(connection_driver_code, '') AS connection_driver_code,
+var sourceAccountColumns = `COALESCE(connection_driver_code, '') AS connection_driver_code,
 		` + accountidentity.ProtocolCodeSQL("accounts.id") + ` AS protocol_code,
 		` + accountidentity.ProtocolVersionSQL("accounts.id") + ` AS protocol_version,
 		COALESCE(name, '') AS name,
@@ -95,20 +95,18 @@ var sourceAccountColumns = `COALESCE(vendor_code, '') AS vendor_code,
 // degenerate self-grant) silently skips provisioning exactly like the
 // archived `return undefined`.
 func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.Tx, in authorizedInstanceProvision, nowTime time.Time, now string) (*instanceAccountRef, error) {
-	var liveID, liveProvider, liveDriver string
-	err := tx.QueryRowContext(ctx, s.bind(`SELECT id, COALESCE(vendor_code, '') AS provider_code,
-			COALESCE(connection_driver_code, '') AS connection_driver_code FROM `+s.table("accounts")+`
+	var liveID, liveDriver string
+	err := tx.QueryRowContext(ctx, s.bind(`SELECT id, COALESCE(connection_driver_code, '') AS connection_driver_code FROM `+s.table("accounts")+`
 		WHERE authorization_instance_authorization_id = ? AND deleted_at IS NULL LIMIT 1`), in.RuntimeAuthorizationID).
-		Scan(&liveID, &liveProvider, &liveDriver)
+		Scan(&liveID, &liveDriver)
 	if err == nil {
-		return &instanceAccountRef{id: liveID, providerCode: liveProvider, driver: liveDriver}, nil
+		return &instanceAccountRef{id: liveID, providerCode: liveDriver, driver: liveDriver}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
 
 	var source struct {
-		vendorCode              string
 		connectionDriverCode    string
 		protocolCode            string
 		protocolVersion         string
@@ -123,7 +121,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 	}
 	err = tx.QueryRowContext(ctx, s.bind(`SELECT `+sourceAccountColumns+` FROM `+s.table("accounts")+`
 		WHERE id = ? AND deleted_at IS NULL LIMIT 1`), in.SourceAccountID).
-		Scan(&source.vendorCode, &source.connectionDriverCode, &source.protocolCode,
+		Scan(&source.connectionDriverCode, &source.protocolCode,
 			&source.protocolVersion, &source.name, &source.concurrencyLimit,
 			&source.rpmLimit,
 			&source.backgroundProbeEnabled, &source.continuousProbeEnabled, &source.healthCheckEndpointMode,
@@ -158,8 +156,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+`
-			SET vendor_code = NULLIF(?, ''),
-				connection_driver_code = ?,
+			SET connection_driver_code = ?,
 				name = ?,
 				status = 'active',
 				schedulable = 1,
@@ -183,7 +180,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 				deleted_by = NULL,
 				updated_at = ?
 			WHERE id = ?`),
-			source.vendorCode, source.connectionDriverCode,
+			source.connectionDriverCode,
 			restoredName,
 			source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
 			source.capabilityDomain, source.protocolFace,
@@ -193,7 +190,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		if err := s.advanceInstanceDispatchRevision(ctx, tx, deletedID, nowTime.UnixMilli()); err != nil {
 			return nil, err
 		}
-		return &instanceAccountRef{id: deletedID, providerCode: source.vendorCode, driver: source.connectionDriverCode}, nil
+		return &instanceAccountRef{id: deletedID, providerCode: source.connectionDriverCode, driver: source.connectionDriverCode}, nil
 	}
 
 	// Insert arm (:355-370): a fresh instance with empty credentials and the
@@ -204,7 +201,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, s.bind(`INSERT INTO `+s.table("accounts")+`
-		(id, system_account_id, vendor_code, connection_driver_code,
+		(id, system_account_id, connection_driver_code,
 		 name, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		 proxy_profile_id, concurrency_limit, rpm_limit,
 		 priority, super_priority_enabled, fallback_enabled, schedulable, notes, account_expires_at,
@@ -215,8 +212,8 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		 authorization_instance_source_account_id, authorization_instance_authorization_id,
 		 authorization_instance_owner_system_account_id,
 		 created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
-		id, in.GranteeID, nullableVendorCode(source.vendorCode), source.connectionDriverCode,
+		VALUES (?, ?, ?, ?, 'active', ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, NULL, NULL, NULL, NULL, NULL, NULL, 0, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		id, in.GranteeID, source.connectionDriverCode,
 		name, instanceEmptyCredentials, "",
 		source.concurrencyLimit, source.rpmLimit, 0, 0, 0,
 		source.backgroundProbeEnabled, source.continuousProbeEnabled, source.healthCheckEndpointMode,
@@ -224,16 +221,7 @@ func (s *Store) ensureAccountAuthorizationInstance(ctx context.Context, tx *sql.
 		in.SourceAccountID, in.RuntimeAuthorizationID, in.OwnerID, now, now); err != nil {
 		return nil, err
 	}
-	return &instanceAccountRef{id: id, providerCode: source.vendorCode, driver: source.connectionDriverCode}, nil
-}
-
-// nullableVendorCode 把空厂商串落 SQL NULL（设计 §2.1：历史空 vendor 行与
-// 未归属厂商的模型行保留 SQL NULL 语义；registry 注册厂商写入恒非空）。
-func nullableVendorCode(code string) any {
-	if strings.TrimSpace(code) == "" {
-		return nil
-	}
-	return code
+	return &instanceAccountRef{id: id, providerCode: source.connectionDriverCode, driver: source.connectionDriverCode}, nil
 }
 
 // instanceEmptyCredentials is the NOT NULL placeholder document discussed in

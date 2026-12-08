@@ -32,15 +32,15 @@ export function defaultHealthCheckModelForAccountSelection(
 }
 
 export function providerDefaultHealthCheckModelForAccountSelection(providers: ProviderDefinition[], account: AccountSummary | AccountSummary[] | undefined): string {
-  const providerCode = providerCodeForAccountSelection(account)
-  if (!providerCode) return ''
-  return providers.find((provider) => provider.code === providerCode)?.defaultHealthCheckModel?.trim() ?? ''
+  const driverCode = driverCodeForAccountSelection(account)
+  if (!driverCode) return ''
+  return providers.find((provider) => provider.code === driverCode)?.defaultHealthCheckModel?.trim() ?? ''
 }
 
 export function providerSystemDefaultHealthCheckModelForAccountSelection(providers: ProviderDefinition[], account: AccountSummary | AccountSummary[] | undefined): string {
-  const providerCode = providerCodeForAccountSelection(account)
-  if (!providerCode) return ''
-  const provider = providers.find((item) => item.code === providerCode)
+  const driverCode = driverCodeForAccountSelection(account)
+  if (!driverCode) return ''
+  const provider = providers.find((item) => item.code === driverCode)
   if (!provider) return ''
   const profileIds = [...new Set(normalizeAccounts(account).map((item) => item.providerProtocolProfileId).filter(Boolean))]
   if (profileIds.length === 1) {
@@ -55,8 +55,9 @@ export function providerSystemDefaultHealthCheckModelForAccountSelection(provide
     || ''
 }
 
-export function providerCodeForAccountSelection(account: AccountSummary | AccountSummary[] | undefined): string {
-  const codes = [...new Set(normalizeAccounts(account).map((item) => item.providerCode).filter(Boolean))]
+/** 账户（多选归一）唯一连接驱动身份（vendor_code 退役 §4.1）：多身份或空返回 ''。 */
+export function driverCodeForAccountSelection(account: AccountSummary | AccountSummary[] | undefined): string {
+  const codes = [...new Set(normalizeAccounts(account).map((item) => item.driverCode).filter(Boolean))]
   return codes.length === 1 ? codes[0] : ''
 }
 
@@ -125,7 +126,7 @@ function normalizeAccounts(account: AccountSummary | AccountSummary[] | undefine
 
 function accountProviderProfileKey(account: AccountSummary): string {
   return [
-    account.providerCode,
+    account.driverCode,
     account.providerProtocolProfileId ?? '',
     account.protocolCode,
     account.protocolVersion

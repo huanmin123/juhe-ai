@@ -92,10 +92,10 @@ func batchHcShrinkSeedAccount(t *testing.T, db *sql.DB, accountID, owner, endpoi
 	// health_check_endpoint_mode 是行形状记录值（§5.4：chat 域探针按它构造
 	// 检查请求；CHECK 固定 27 值），批量行加载按非 NULL string 扫描，seed
 	// 必须给合法形态值。
-	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	if _, err := tx.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, capability_domain, protocol_face,
 		health_check_endpoint_mode, created_at, updated_at)
-		VALUES ($1, $2, 'gpt', 'gpt', $3, 'api_key', 'active', $4, 'chat', 'chat_completions',
+		VALUES ($1, $2, 'gpt', $3, 'api_key', 'active', $4, 'chat', 'chat_completions',
 			'chat_json', $5, $6)`,
 		accountID, owner, accountID, sealed, now, now); err != nil {
 		t.Fatalf("seed account: %v", err)

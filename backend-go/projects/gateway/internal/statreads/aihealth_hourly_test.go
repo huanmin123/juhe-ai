@@ -153,7 +153,7 @@ func TestMapAiHealthListUnknownHoursAndRate(t *testing.T) {
 func TestAiHealthHourDetailReadsHourlyStripRow(t *testing.T) {
 	fixture := newFixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status, last_used_at) VALUES ('acct-d', '账户D', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T11:00:00.000Z')`,
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, connection_driver_code, account_type, status, last_used_at) VALUES ('acct-d', '账户D', 'sys-user-1', 'openai', 'api_key', 'active', '2026-09-04T11:00:00.000Z')`,
 		`INSERT INTO juhe_stats.account_health_hourly (account_id, stat_hour, status, last_observed_at, status_code, error_code, error_message)
 			VALUES ('acct-d', '2026-09-04T10', 'failure', '2026-09-04T10:30:00.000Z', 502, 'upstream_error', '上游失败')`,
 	}

@@ -172,12 +172,12 @@ func TestBusinessResolveRunsChatShapeAccountCatalogExternalModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	credential := testCredentialEnvelope(t, "secret", `{"api_key":"key","supported_endpoint_modes":["chat_json"]}`)
-	if _, err := seed.Exec(`INSERT INTO accounts(id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-chat','sys-1','gpt','gpt','api_key',1,1,'active', 1,'chat_json','conn-chat',?,'Chat Shape')`, credential); err != nil {
+	if _, err := seed.Exec(`INSERT INTO accounts(id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-chat','sys-1','gpt','api_key',1,1,'active', 1,'chat_json','conn-chat',?,'Chat Shape')`, credential); err != nil {
 		t.Fatal(err)
 	}
 	// 目录内模型拒绝用例的对照账户：mode 同为 chat_json，但支持模型只登记
 	// 目录内 gpt 系。
-	if _, err := seed.Exec(`INSERT INTO accounts(id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-chat-gpt','sys-1','gpt','gpt','api_key',1,1,'active', 1,'chat_json','conn-chat-gpt',?,'Chat Shape GPT')`, credential); err != nil {
+	if _, err := seed.Exec(`INSERT INTO accounts(id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-chat-gpt','sys-1','gpt','api_key',1,1,'active', 1,'chat_json','conn-chat-gpt',?,'Chat Shape GPT')`, credential); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := seed.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-chat','sys-1','group-1', 1),('acct-chat-gpt','sys-1','group-1', 1)`); err != nil {

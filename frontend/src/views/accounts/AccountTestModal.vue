@@ -210,7 +210,7 @@ const runDisabled = computed(() => {
   )
 })
 const currentProviderName = computed(() => props.account
-  ? props.providerName?.(props.account.providerCode) ?? '未知供应商'
+  ? props.providerName?.(props.account.driverCode) ?? '未知供应商'
   : ''
 )
 // 池绑定同样算「有代理」（代理池设计 §9.2）：proxyTargetType=pool 或配置了 proxyPoolId。
@@ -233,7 +233,7 @@ const outputLines = computed<AccountTestOutputLine[]>(() => accountTestSingleOut
   testEndpointMode: props.testEndpointMode,
   selectedEndpointModeText: selectedEndpointModeText.value,
   model: props.model,
-  providerLabel: (account) => props.providerName?.(account.providerCode) ?? '未知供应商',
+  providerLabel: (account) => props.providerName?.(account.driverCode) ?? '未知供应商',
   result: props.result,
   running: props.running,
   testKind: props.testKind

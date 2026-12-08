@@ -30,14 +30,13 @@
             @search="emit('system-account-search', $event)"
           />
         </a-form-item>
-        <a-form-item label="供应商">
-          <ProviderSelect
-            :value="filters.providerCode || 'all'"
-            :providers="providers"
-            :loading="providerOptionsLoading"
-            include-all
-            placeholder="全部供应商"
-            @update:value="handleProviderUpdate"
+        <a-form-item label="模型系列">
+          <a-auto-complete
+            :value="filters.modelPrefix"
+            :options="modelPrefixOptions"
+            allow-clear
+            placeholder="模型前缀，如 deepseek"
+            @update:value="handleModelPrefixUpdate"
             @dropdown-visible-change="emit('provider-dropdown', $event)"
           />
         </a-form-item>
@@ -104,14 +103,13 @@
     </template>
     <template #filters>
       <label class="mobile-filter-field">
-        <span>供应商</span>
-        <ProviderSelect
-          :value="filters.providerCode || 'all'"
-          :providers="providers"
-          :loading="providerOptionsLoading"
-          include-all
-          placeholder="全部供应商"
-          @update:value="handleProviderUpdate"
+        <span>模型系列</span>
+        <a-auto-complete
+          :value="filters.modelPrefix"
+          :options="modelPrefixOptions"
+          allow-clear
+          placeholder="模型前缀，如 deepseek"
+          @update:value="handleModelPrefixUpdate"
           @dropdown-visible-change="emit('provider-dropdown', $event)"
         />
       </label>
@@ -185,7 +183,6 @@ import { DownloadOutlined, UploadOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 
 import GroupSelect from '@/components/GroupSelect.vue'
-import ProviderSelect from '@/components/ProviderSelect.vue'
 import ResponsiveListToolbar from '@/components/ResponsiveListToolbar.vue'
 import SystemPrincipalSelect from '@/components/SystemPrincipalSelect.vue'
 import type { GroupSelection } from '@/shared/groupLabelCache'
@@ -210,7 +207,6 @@ const props = defineProps<{
   groupOptionsLoading?: boolean
   isManagementView: boolean
   providers: ProviderDefinition[]
-  providerOptionsLoading?: boolean
   refreshLoading: boolean
   allLoadedSelected?: boolean
   selectedCount?: number
@@ -241,7 +237,7 @@ const emit = defineEmits<{
   (event: 'update:groupId', value: string): void
   (event: 'update:groupSelection', value?: GroupSelection): void
   (event: 'update:keyword', value: string): void
-  (event: 'update:providerCode', value: string): void
+  (event: 'update:modelPrefix', value: string): void
   (event: 'update:status', value: AccountStatusFilterValue[]): void
   (event: 'update:systemAccountId', value: string): void
   (event: 'update:systemAccountSelection', value?: PrincipalSelection): void
@@ -258,16 +254,27 @@ const tagSelectOptions = computed(() => props.tagOptions.map((tag) => ({
   value: tag.id
 })))
 const tagFilterPlaceholder = computed(() => props.tagFilterDisabled ? '请先选择系统账户' : '全部标签')
+// 模型系列建议项（模型系列筛选设计 §3.4）：十家厂商 code 建议，value=code、
+// label=名称；允许自由输入任意前缀，清空 = 不过滤。providers/list 自 rev42 起
+// 含 generic（vendors 正式行），generic 无前缀语义（选中只会得到空结果集），
+// 建议项在此显式排除——不依赖接口侧过滤。
+const modelPrefixOptions = computed(() => props.providers
+  .filter((provider) => provider.code !== 'generic')
+  .map((provider) => ({
+    label: provider.enabled === false ? `${provider.name}（停用）` : provider.name,
+    value: provider.code,
+    disabled: provider.enabled === false
+  })))
 const advancedFilterCount = computed(() => [
-  Boolean(props.filters.providerCode && props.filters.providerCode !== 'all'),
+  Boolean(props.filters.modelPrefix.trim()),
   props.filters.status.length > 0,
   Boolean(props.filters.groupId),
   props.filters.tagIds.length > 0,
   props.isManagementView && props.filters.systemAccountId !== allSystemAccountsValue
 ].filter(Boolean).length)
 
-function handleProviderUpdate(value: SelectValue) {
-  emit('update:providerCode', typeof value === 'string' ? value : 'all')
+function handleModelPrefixUpdate(value: SelectValue) {
+  emit('update:modelPrefix', typeof value === 'string' ? value.trim() : '')
 }
 
 function handleGroupUpdate(value: SelectValue) {

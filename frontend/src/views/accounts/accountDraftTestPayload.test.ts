@@ -15,7 +15,7 @@ function editDetail(credentials: Record<string, unknown>): AccountEditBasicDetai
     id: 'acc-1',
     configRevision: 3,
     ownerSystemAccountId: 'sys-1',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     providerProtocolProfileId: 'profile-gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1',

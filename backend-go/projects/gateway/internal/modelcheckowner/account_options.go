@@ -75,7 +75,7 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 		// 设计 §8 去供应商化：档案启停门与 profile 谓词改由账户的健康检查连接
 		// 承载（hc = health_check_connection_id 精确行，探针执行面同一取法）。
 		"hc.enabled = " + "1",
-		modelCheckProfilePredicate("a.vendor_code", "hc.connection_preset_code"),
+		modelCheckProfilePredicate("a.connection_driver_code", "hc.connection_preset_code"),
 	}
 	if !options.AllSystemAccounts {
 		where = append(where, "a.system_account_id="+s.placeholder(len(args)+1))
@@ -107,11 +107,13 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 			where = append(where, "("+strings.Join(searchParts, " OR ")+")")
 		}
 	}
-	// 设计 §8 去供应商化：账户探针身份 = (vendor_code, 健康检查连接
-	// preset)；hc 为 health_check_connection_id 精确行（INNER JOIN：缺连接行
+	// 设计 §8 去供应商化：账户探针身份 = (连接驱动, 健康检查连接 preset)——
+	// revision 45 起 vendor_code 列已删，connection_driver_code 是唯一身份列
+	// （CHECK 曾强制两者恒等，vendorCode 变量名保留）；hc 为
+	// health_check_connection_id 精确行（INNER JOIN：缺连接行
 	// 的账户无法被探针解析，与旧档案行缺失同样失败关闭）。
 	// revision 38（设计 §9.11）：protocol 两列退役，由连接 registry surface 派生。
-	query := "SELECT a.id,a.name,a.vendor_code,a.connection_driver_code," +
+	query := "SELECT a.id,a.name,a.connection_driver_code," +
 		accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_code," +
 		accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_version," +
 		"COALESCE(a.availability_schedule_json,''),hc.connection_preset_code FROM " + s.table("accounts") + " a JOIN " + s.table("account_connections") + " hc ON hc.account_id=a.id AND hc.id=a.health_check_connection_id WHERE " + strings.Join(where, " AND ") + " ORDER BY LOWER(a.name),a.id LIMIT " + s.placeholder(len(args)+1)
@@ -131,8 +133,8 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 	candidates := make([]accountOptionRow, 0, limit)
 	for rows.Next() {
 		var candidate accountOptionRow
-		var vendorCode, driverCode, preset string
-		if err := rows.Scan(&candidate.option.ID, &candidate.option.Name, &vendorCode, &driverCode, &candidate.option.ProtocolCode, &candidate.option.ProtocolVersion, &candidate.schedule, &preset); err != nil {
+		var vendorCode, preset string
+		if err := rows.Scan(&candidate.option.ID, &candidate.option.Name, &vendorCode, &candidate.option.ProtocolCode, &candidate.option.ProtocolVersion, &candidate.schedule, &preset); err != nil {
 			return nil, fmt.Errorf("scan J3b account option: %w", err)
 		}
 		// 目录 ID 由 preset 确定性映射得出，下游（modelcheckprofile.Find）
@@ -141,7 +143,7 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 		if !ok {
 			continue
 		}
-		candidate.option.ProviderCode = vendorCode
+		candidate.option.DriverCode = vendorCode
 		candidate.option.ProviderProtocolProfile = profileID
 		candidates = append(candidates, candidate)
 	}
@@ -162,7 +164,7 @@ func (s *BusinessTargetSource) ListAccountOptions(ctx context.Context, options A
 			}
 		}
 		if options.AccountID != "" {
-			models, err := s.configuredModelCheckModels(ctx, option.ID, option.ID, option.ProviderCode, option.ProviderProtocolProfile)
+			models, err := s.configuredModelCheckModels(ctx, option.ID, option.ID, option.DriverCode, option.ProviderProtocolProfile)
 			if err != nil {
 				return nil, err
 			}
@@ -222,10 +224,10 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		"source_accounts.deleted_at IS NULL",
 		"source_accounts.system_account_id=ra.resource_owner_system_account_id",
 		// 设计 §8 去供应商化：授权实例的探针身份来自物理 source 账户的
-		// (vendor_code, 健康检查连接 preset)；INNER JOIN source_hc 取
-		// health_check_connection_id 精确行，缺连接行的 source 账户无法被
-		// 探针解析，从选项中剔除。
-		modelCheckProfilePredicate("source_accounts.vendor_code", "source_hc.connection_preset_code"),
+		// (连接驱动 = connection_driver_code, 健康检查连接 preset)；INNER JOIN
+		// source_hc 取 health_check_connection_id 精确行，缺连接行的 source
+		// 账户无法被探针解析，从选项中剔除。
+		modelCheckProfilePredicate("source_accounts.connection_driver_code", "source_hc.connection_preset_code"),
 		"bindings.group_id IS NOT NULL",
 		"bindings.enabled=" + "1",
 		"bindings.account_authorization_id=ra.id",
@@ -273,7 +275,9 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 			where = append(where, "("+strings.Join(search, " OR ")+")")
 		}
 	}
-	query := "SELECT options.id,options.name,options.vendor_code,options.preset,options.protocol_code,options.protocol_version,options.instance_schedule,options.source_schedule,options.source_id FROM (SELECT DISTINCT a.id AS id,COALESCE(source_accounts.name,a.name) AS name,COALESCE(source_accounts.vendor_code,a.vendor_code) AS vendor_code,source_hc.connection_preset_code AS preset," + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_code," + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_version,COALESCE(a.availability_schedule_json,'') AS instance_schedule,COALESCE(source_accounts.availability_schedule_json,'') AS source_schedule,source_accounts.id AS source_id FROM " + s.table("accounts") + " a JOIN " + s.table("resource_authorizations") + " ra ON ra.id=a.authorization_instance_authorization_id JOIN " + s.table("accounts") + " source_accounts ON source_accounts.id=a.authorization_instance_source_account_id JOIN " + s.table("account_connections") + " source_hc ON source_hc.account_id=source_accounts.id AND source_hc.id=source_accounts.health_check_connection_id LEFT JOIN " + s.table("group_accounts") + " bindings ON bindings.account_id=a.id AND " + bindingScope + " LEFT JOIN " + s.table("groups") + " groups ON groups.id=bindings.group_id WHERE " + strings.Join(where, " AND ") + ") AS options ORDER BY LOWER(options.name),options.id LIMIT "
+	// options 投影键 driver_code（vendor_code 退役设计 §4.1，wire 键已换
+	// driverCode；值 = 连接驱动，CHECK 曾强制与 vendor_code 恒等）。
+	query := "SELECT options.id,options.name,options.driver_code,options.preset,options.protocol_code,options.protocol_version,options.instance_schedule,options.source_schedule,options.source_id FROM (SELECT DISTINCT a.id AS id,COALESCE(source_accounts.name,a.name) AS name,COALESCE(source_accounts.connection_driver_code,a.connection_driver_code) AS driver_code,source_hc.connection_preset_code AS preset," + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_code," + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("a")) + " AS protocol_version,COALESCE(a.availability_schedule_json,'') AS instance_schedule,COALESCE(source_accounts.availability_schedule_json,'') AS source_schedule,source_accounts.id AS source_id FROM " + s.table("accounts") + " a JOIN " + s.table("resource_authorizations") + " ra ON ra.id=a.authorization_instance_authorization_id JOIN " + s.table("accounts") + " source_accounts ON source_accounts.id=a.authorization_instance_source_account_id JOIN " + s.table("account_connections") + " source_hc ON source_hc.account_id=source_accounts.id AND source_hc.id=source_accounts.health_check_connection_id LEFT JOIN " + s.table("group_accounts") + " bindings ON bindings.account_id=a.id AND " + bindingScope + " LEFT JOIN " + s.table("groups") + " groups ON groups.id=bindings.group_id WHERE " + strings.Join(where, " AND ") + ") AS options ORDER BY LOWER(options.name),options.id LIMIT "
 	query += s.placeholder(len(args) + 1)
 	args = append(args, options.Limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
@@ -302,12 +306,12 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 		if !ok {
 			continue
 		}
-		candidate.option.ProviderCode = vendorCode
+		candidate.option.DriverCode = vendorCode
 		candidate.option.ProviderProtocolProfile = profileID
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate J3b authorized account options: %w", err)
+		return nil, fmt.Errorf("iterate J3b authorized account option: %w", err)
 	}
 	rows.Close()
 	result := make([]AccountOption, 0, options.Limit)
@@ -332,7 +336,7 @@ func (s *BusinessTargetSource) listAuthorizedAccountOptions(ctx context.Context,
 			// 支持模型读物理 source 账户；协议兼容门读授权实例账户的
 			// health_check_endpoint_mode，与 run 门的 validateCredentialEndpointMode
 			// （business_source.go Resolve）同源，避免 options 与执行两侧判定分歧。
-			models, err := s.configuredModelCheckModels(ctx, candidate.sourceID, option.ID, option.ProviderCode, option.ProviderProtocolProfile)
+			models, err := s.configuredModelCheckModels(ctx, candidate.sourceID, option.ID, option.DriverCode, option.ProviderProtocolProfile)
 			if err != nil {
 				return nil, err
 			}
@@ -469,7 +473,8 @@ func (s *BusinessTargetSource) cooldownClear(column string) string {
 // modelCheckProfilePredicate keeps the options query aligned with the
 // immutable Gateway model-check catalog. 设计 §8 去供应商化：谓词由目录
 // (ProviderCode, profile ID) 经 preset 反查表投影到新列——每个目录组合生成
-// 一条 (vendor_code, connection_preset_code) 等值子句（列名由调用方全限定
+// 一条 (connection_driver_code, connection_preset_code) 等值子句（revision 45
+// 起 vendor_code 列已删，CHECK 曾强制两者恒等；列名由调用方全限定
 // 传入）；无 preset 映射的目录行（旧 openai 供应商）自然不生成子句。The
 // values come only from compiled profile definitions, so the generated SQL
 // remains parameter-free and does not widen the query with caller-controlled

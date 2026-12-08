@@ -52,6 +52,21 @@ func TestT91AccountSchedulableNormalizationStep(t *testing.T) {
 	if _, err := schema.EnsurePostgres(ctx, td.DB); err != nil {
 		t.Fatalf("ensure schema: %v", err)
 	}
+	// pre-45 形状回拨：vendor_code 列已在 fresh 终态删除（revision 45 由升级
+	// 链 DROP），T91 执行时点形状（revision 13 时代）仍带该列与一致性 CHECK，
+	// 夹具补回（两列恒等同值）。
+	for _, ddl := range []string{
+		`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS vendor_code text`,
+		`ALTER TABLE juhe_business.accounts
+			DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`,
+		`ALTER TABLE juhe_business.accounts
+			ADD CONSTRAINT accounts_vendor_driver_consistency_check
+			CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`,
+	} {
+		if _, err := td.DB.ExecContext(ctx, ddl); err != nil {
+			t.Fatalf("pre-45 形状回拨失败: %v\n%s", err, ddl)
+		}
+	}
 	t91SeedSchedulableAccount(t, td.DB, "acc-t91-active-off-a", "active", 0)
 	t91SeedSchedulableAccount(t, td.DB, "acc-t91-active-off-b", "active", 0)
 	t91SeedSchedulableAccount(t, td.DB, "acc-t91-active-on", "active", 1)

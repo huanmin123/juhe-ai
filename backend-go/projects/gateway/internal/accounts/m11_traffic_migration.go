@@ -387,7 +387,10 @@ func (s *Store) migrateAuthorizedBindingTraffic(ctx context.Context, sourceAccou
 		targetSummary.BoundGroupID == nil || *sourceSummary.BoundGroupID != *targetSummary.BoundGroupID {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户在你的同一个分组内"}
 	}
-	if !input.AllowCrossVendor && sourceSummary.ProviderCode != targetSummary.ProviderCode {
+	// vendor_code 列退役换轨（账户列表模型系列筛选与 vendor_code 退役设计
+	// §4.1）：跨身份守卫改比较 ListItem.driverCode（= connection_driver_code，
+	// 值与原 vendor_code 恒等），守卫语义零变化。
+	if !input.AllowCrossVendor && sourceSummary.DriverCode != targetSummary.DriverCode {
 		return nil, &trafficMigrationFailure{message: "目标账户必须和当前账户属于同一个供应商"}
 	}
 	if message := trafficTargetUnavailableMessage(targetSummary); message != "" {
@@ -555,7 +558,7 @@ func (s *Store) trafficManagedRow(ctx context.Context, accountID string, access 
 		args = append(args, scoped)
 	}
 	var row trafficManagedRow
-	err := s.db.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, COALESCE(vendor_code, '') AS provider_code, status,
+	err := s.db.QueryRowContext(ctx, s.bind(`SELECT id, system_account_id, COALESCE(connection_driver_code, '') AS provider_code, status,
 			schedulable, account_expires_at, cooldown_until
 		FROM `+s.table("accounts")+`
 		WHERE id = ?

@@ -16,7 +16,7 @@
         <div v-for="account in accounts" :key="account.id" class="batch-delete-item">
           <span class="batch-delete-name">{{ accountDisplayName(account) }}</span>
           <span class="batch-delete-meta">
-            <span>{{ providerName(account.providerCode) }}</span>
+            <span>{{ providerName(account.driverCode) }}</span>
             <span v-if="isManagementView && account.systemAccountName">系统账户：{{ account.systemAccountName }}</span>
           </span>
         </div>

@@ -100,7 +100,6 @@ func newAccountLocksFixture(t *testing.T) *lockFixture {
 		`CREATE TABLE accounts (
 			id TEXT PRIMARY KEY,
 			system_account_id TEXT NOT NULL,
-			vendor_code TEXT,
 			name TEXT NOT NULL,
 			status TEXT NOT NULL,
 			schedulable INTEGER NOT NULL DEFAULT 1,

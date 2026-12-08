@@ -49,17 +49,18 @@ func TestW14dAccountListValidationForks(t *testing.T) {
 	token := w14dSeedWorld(t, env)
 	base := "/__aipublic__/account/list"
 
-	// Unknown GET query keys are rejected by the guard before the zod parse.
+	// Unknown GET query keys are rejected by the guard before the zod parse
+	//（含退役的 providerCode 等值参数，vendor_code 退役设计 §3.1）。
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&bogus=1", "", "请求参数无效")
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&schedulable=nope", "", "请求参数无效")
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&page=0", "", "请求参数无效")
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&pageSize=101", "", "请求参数无效")
-	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerProtocolProfileId=p1", "",
-		"按协议档案查询时必须提供 providerCode")
-	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerCode=gpt&providerProtocolProfileId=profile-nope", "",
-		"供应商未配置协议档案：gpt")
-	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&targetGroupName=g", "",
-		"按目标分组名称查询账号时必须提供 providerCode")
+	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerCode=gpt", "", "请求参数无效")
+	// 协议档案筛选 vendor-free：单独提交注册档案 ID 保留 200（providerCode 退役
+	// 后的必要放宽，契约矩阵 §580）；未注册档案恢复 400、文案不带厂商
+	//（账户列表模型系列筛选与 vendor_code 退役设计 §3.1）。
+	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerProtocolProfileId=profile-nope", "", "未知的协议档案：profile-nope")
+	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerProtocolProfileId=p1", "", "未知的协议档案：p1")
 
 	// Unknown target and a disabled target render their own envelopes.
 	status, payload, _ := env.doAuth(http.MethodGet, base+"?targetUsername=nobody", "", token)
@@ -73,11 +74,15 @@ func TestW14dAccountListValidationForks(t *testing.T) {
 
 	// The filtered happy paths stay 200.
 	if status, _, _ := env.doAuth(http.MethodGet,
-		base+"?targetUsername=w14duser&providerCode=gpt&targetGroupName=missing-group", "", token); status != http.StatusOK {
+		base+"?targetUsername=w14duser&providerProtocolProfileId=profile_gpt_openai_v1", "", token); status != http.StatusOK {
+		t.Fatalf("profile-only list: %d", status)
+	}
+	if status, _, _ := env.doAuth(http.MethodGet,
+		base+"?targetUsername=w14duser&targetGroupName=missing-group", "", token); status != http.StatusOK {
 		t.Fatalf("group sentinel: %d", status)
 	}
 	if status, _, _ := env.doAuth(http.MethodGet,
-		base+"?targetUsername=w14duser&status=active&schedulable=disabled&keyword=k&page=2&pageSize=10", "", token); status != http.StatusOK {
+		base+"?targetUsername=w14duser&modelPrefix=gpt&status=active&schedulable=disabled&keyword=k&page=2&pageSize=10", "", token); status != http.StatusOK {
 		t.Fatalf("filtered list: %d", status)
 	}
 }

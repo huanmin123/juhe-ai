@@ -257,10 +257,11 @@ func TestAccountImportCPAYAMLSource(t *testing.T) {
 		t.Fatalf("cpa yaml confirm items: %v", confirmItems)
 	}
 	createdID := confirmItems[0].(map[string]any)["accountId"].(string)
-	// 来源无显式 vendor，按 models（gpt-4o-mini）推断为 gpt：vendor_code 与
-	// connection_driver_code 同为 gpt，不再落 generic/空 vendor 账户。
+	// 来源无显式 vendor，按 models（gpt-4o-mini）推断为 gpt：连接驱动身份落
+	// connection_driver_code = gpt（写链停写 vendor_code 列），不再落
+	// generic/空 vendor 账户。
 	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND name = 'cpa-yaml-provider 1'
-		AND vendor_code = 'gpt' AND connection_driver_code = 'gpt'`, createdID) != 1 {
+		AND connection_driver_code = 'gpt'`, createdID) != 1 {
 		t.Fatal("cpa yaml row contract violated")
 	}
 	if env.count(t, `SELECT COUNT(*) FROM groups WHERE name = 'CLIProxyAPI 导入'`) != 1 {

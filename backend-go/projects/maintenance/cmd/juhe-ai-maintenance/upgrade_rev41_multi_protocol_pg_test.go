@@ -64,6 +64,15 @@ func TestRev41MultiProtocolVerifyAndApply(t *testing.T) {
 		('ven-mp-gpt', 'gpt', 'GPT', $1, $1),
 		('ven-mp-generic', 'generic', '通用中转', $1, $1)
 		ON CONFLICT (code) DO NOTHING`, now)
+	// pre-45 形状回拨：vendor_code 列已在 fresh 终态删除（revision 45 由升级
+	// 链 DROP），rev41-44 存量形状仍带该列与一致性 CHECK，夹具补回（两列
+	// 恒等同值）。
+	exec(`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS vendor_code text`)
+	exec(`ALTER TABLE juhe_business.accounts
+		DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`)
+	exec(`ALTER TABLE juhe_business.accounts
+		ADD CONSTRAINT accounts_vendor_driver_consistency_check
+		CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`)
 	type seedConnection struct {
 		id     string
 		preset string

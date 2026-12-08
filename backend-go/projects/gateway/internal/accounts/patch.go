@@ -420,9 +420,10 @@ func (s *Store) patchAttempt(ctx context.Context, accountID string, input PatchI
 				WHERE account_connections.account_id = accounts.id
 				ORDER BY account_connections.id
 				LIMIT 1), '') AS current_base_url,
-			-- B4 W2 行为键投影：行为键只读 vendor_code；provider_code 已退役，
-			-- 不存在旧列回落（vendor 值域与旧 providerCode 同名，NULL 归一空串）。
-			COALESCE(accounts.vendor_code, '') AS provider_code,
+			-- B4 W2 行为键投影：行为键只读连接驱动列 connection_driver_code
+			-- （vendor_code 列停写退役，CHECK 恒等换轨零行为变化）；provider_code
+			-- 已退役，不存在旧列回落（驱动值域与旧 providerCode 同名，NULL 归一空串）。
+			COALESCE(accounts.connection_driver_code, '') AS provider_code,
 			COALESCE(accounts.connection_driver_code, '') AS connection_driver_code,
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version, '' AS client_compatibility,

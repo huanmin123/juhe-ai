@@ -21,10 +21,10 @@ func TestListAccountOptionsFiltersAndFreezesCatalog(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('g1','sys-1',1),('g2','sys-2', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	// v16 契约：探针身份 = (vendor_code, 健康检查连接 preset)；a5 的连接
+	// v16 契约：探针身份 = (connection_driver_code, 健康检查连接 preset)；a5 的连接
 	// preset 不在目录映射内，对应旧 profile_unknown 拒绝臂。revision 39：
 	// account_type 维度已删除，原 custom 账户用例不再存在。
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','gpt','api_key','active', 1,'conn-a1',NULL),('a2','sys-1','Beta','gpt','gpt','api_key','disabled', 1,'conn-a2',NULL),('a3','sys-2','Gamma','gpt','gpt','api_key','active', 1,'conn-a3',NULL),('a5','sys-1','Unsupported profile','gpt','gpt','api_key','active', 1,'conn-a5',NULL)`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,account_type,status,schedulable,health_check_connection_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','api_key','active', 1,'conn-a1',NULL),('a2','sys-1','Beta','gpt','api_key','disabled', 1,'conn-a2',NULL),('a3','sys-2','Gamma','gpt','api_key','active', 1,'conn-a3',NULL),('a5','sys-1','Unsupported profile','gpt','api_key','active', 1,'conn-a5',NULL)`)
 	for _, row := range []string{
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a1','a1','gpt_openai_v1','https://options.invalid/v1', 1)`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a2','a2','gpt_openai_v1','https://options.invalid/v1', 1)`,
@@ -41,7 +41,7 @@ func TestListAccountOptionsFiltersAndFreezesCatalog(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('authz-1','account','source-1','sys-2','sys-1','use','active',NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at) VALUES ('instance-1','sys-1','Shared','gpt','gpt','api_key','active', 1,'conn-instance-1','authz-1','source-1',NULL),('source-1','sys-2','Source','gpt','gpt','api_key','active', 1,'conn-source-1',NULL,NULL,NULL)`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,account_type,status,schedulable,health_check_connection_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at) VALUES ('instance-1','sys-1','Shared','gpt','api_key','active', 1,'conn-instance-1','authz-1','source-1',NULL),('source-1','sys-2','Source','gpt','api_key','active', 1,'conn-source-1',NULL,NULL,NULL)`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-instance-1','instance-1','gpt_openai_v1','https://options.invalid/v1', 1),('conn-source-1','source-1','gpt_openai_v1','https://options.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,group_id,enabled,system_account_id,account_authorization_id) VALUES ('instance-1','g1', 1,'sys-1','authz-1')`); err != nil {
 		t.Fatal(err)
@@ -209,8 +209,8 @@ func TestListAccountOptionsMergesAccountSupportedModels(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('g1','sys-1',1),('g2','sys-2', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	// v16 契约：账户身份 = (vendor_code, 健康检查连接 preset)。
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,health_check_endpoint_mode,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','gpt','api_key','active', 1,'conn-a1','responses_json',NULL,NULL,NULL),('a2','sys-1','Beta','gpt','gpt','api_key','active', 1,'conn-a2','messages_json',NULL,NULL,NULL),('a3','sys-1','Gamma','gpt','gpt','api_key','active', 1,'conn-a3','responses_json',NULL,NULL,NULL),('source-1','sys-2','Source','gpt','gpt','api_key','active', 1,'conn-source-1','responses_json',NULL,NULL,NULL),('a4','sys-1','Instance','gpt','gpt','api_key','active', 1,'conn-a4','responses_json','authz-1','source-1',NULL)`)
+	// v16 契约：账户身份 = (connection_driver_code, 健康检查连接 preset)。
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,account_type,status,schedulable,health_check_connection_id,health_check_endpoint_mode,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','api_key','active', 1,'conn-a1','responses_json',NULL,NULL,NULL),('a2','sys-1','Beta','gpt','api_key','active', 1,'conn-a2','messages_json',NULL,NULL,NULL),('a3','sys-1','Gamma','gpt','api_key','active', 1,'conn-a3','responses_json',NULL,NULL,NULL),('source-1','sys-2','Source','gpt','api_key','active', 1,'conn-source-1','responses_json',NULL,NULL,NULL),('a4','sys-1','Instance','gpt','api_key','active', 1,'conn-a4','responses_json','authz-1','source-1',NULL)`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a1','a1','gpt_openai_v1','https://options.invalid/v1', 1),('conn-a2','a2','gpt_openai_v1','https://options.invalid/v1', 1),('conn-a3','a3','gpt_openai_v1','https://options.invalid/v1', 1),('conn-source-1','source-1','gpt_openai_v1','https://options.invalid/v1', 1),('conn-a4','a4','gpt_openai_v1','https://options.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('a1','sys-1','g1',NULL, 1),('a2','sys-1','g1',NULL, 1),('a3','sys-1','g1',NULL, 1),('source-1','sys-2','g2',NULL, 1),('a4','sys-1','g1','authz-1', 1)`); err != nil {
 		t.Fatal(err)
@@ -317,8 +317,8 @@ func TestListAccountOptionsTieredProtocolGateForCatalogScope(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('g1','sys-1',1)`); err != nil {
 		t.Fatal(err)
 	}
-	// v16 契约：账户身份 = (vendor_code, 健康检查连接 preset)。
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,health_check_endpoint_mode,deleted_at) VALUES ('chat-acct','sys-1','Chat','gpt','gpt','api_key','active', 1,'conn-chat','chat_json',NULL),('images-acct','sys-1','Images','gpt','gpt','api_key','active', 1,'conn-images','images_json',NULL),('sse-acct','sys-1','SSE','gpt','gpt','api_key','active', 1,'conn-sse','chat_sse',NULL),('responses-acct','sys-1','Responses','gpt','gpt','api_key','active', 1,'conn-responses','responses_json',NULL)`)
+	// v16 契约：账户身份 = (connection_driver_code, 健康检查连接 preset)。
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,account_type,status,schedulable,health_check_connection_id,health_check_endpoint_mode,deleted_at) VALUES ('chat-acct','sys-1','Chat','gpt','api_key','active', 1,'conn-chat','chat_json',NULL),('images-acct','sys-1','Images','gpt','api_key','active', 1,'conn-images','images_json',NULL),('sse-acct','sys-1','SSE','gpt','api_key','active', 1,'conn-sse','chat_sse',NULL),('responses-acct','sys-1','Responses','gpt','api_key','active', 1,'conn-responses','responses_json',NULL)`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-chat','chat-acct','gpt_openai_v1','https://options.invalid/v1', 1),('conn-images','images-acct','gpt_openai_v1','https://options.invalid/v1', 1),('conn-sse','sse-acct','gpt_openai_v1','https://options.invalid/v1', 1),('conn-responses','responses-acct','gpt_openai_v1','https://options.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('chat-acct','sys-1','g1',NULL, 1),('images-acct','sys-1','g1',NULL, 1),('sse-acct','sys-1','g1',NULL, 1),('responses-acct','sys-1','g1',NULL, 1)`); err != nil {
 		t.Fatal(err)
@@ -383,7 +383,7 @@ func TestListAccountOptionsSingleConnectionPoolRegressions(t *testing.T) {
 	}
 	for _, statement := range []string{
 		`INSERT INTO groups(id,system_account_id,enabled) VALUES ('g1','sys-1',1),('g2','sys-2', 1)`,
-		`INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,account_type,status,schedulable,health_check_connection_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','gpt','api_key','active', 1,'conn-a1',NULL,NULL,NULL),('instance-1','sys-1','Shared','gpt','gpt','api_key','active', 1,'conn-instance-1','authz-1','source-1',NULL),('source-1','sys-2','Source','gpt','gpt','api_key','active', 1,'conn-source-1',NULL,NULL,NULL)`,
+		`INSERT INTO accounts (id,system_account_id,name,connection_driver_code,account_type,status,schedulable,health_check_connection_id,authorization_instance_authorization_id,authorization_instance_source_account_id,deleted_at) VALUES ('a1','sys-1','Alpha','gpt','api_key','active', 1,'conn-a1',NULL,NULL,NULL),('instance-1','sys-1','Shared','gpt','api_key','active', 1,'conn-instance-1','authz-1','source-1',NULL),('source-1','sys-2','Source','gpt','api_key','active', 1,'conn-source-1',NULL,NULL,NULL)`,
 		`INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-a1','a1','gpt_openai_v1','https://options.invalid/v1', 1),('conn-instance-1','instance-1','gpt_openai_v1','https://options.invalid/v1', 1),('conn-source-1','source-1','gpt_openai_v1','https://options.invalid/v1', 1)`,
 		`INSERT INTO group_accounts (account_id,system_account_id,group_id,account_authorization_id,enabled) VALUES ('a1','sys-1','g1',NULL, 1)`,
 		`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('authz-1','account','source-1','sys-2','sys-1','use','active',NULL)`,
@@ -419,12 +419,12 @@ func TestListAccountOptionsSingleConnectionPoolRegressions(t *testing.T) {
 }
 
 // accountOptionsFixtureDDL 是 options 测试族的 v27 契约 fixture DDL（设计 §8
-// 去供应商化 + revision 37）：探针身份列 vendor_code/connection_driver_code +
+// 去供应商化 + revision 37）：探针身份列 connection_driver_code（revision 45 起 vendor_code 列已删）+
 // health_check_connection_id；支持项自持 upstream_model/match_mode，映射目标
 // 经 target_supported_model_id 复合外键指向支持项，读路径不再 JOIN models。
 func accountOptionsFixtureDDL() []string {
 	return []string{
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,vendor_code TEXT,connection_driver_code TEXT,account_type TEXT,status TEXT,schedulable INTEGER,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,account_type TEXT,status TEXT,schedulable INTEGER,health_check_connection_id TEXT,health_check_endpoint_mode TEXT,account_expires_at TEXT,cooldown_until TEXT,last_error_code TEXT,availability_schedule_json TEXT,availability_schedule_gate INTEGER,authorization_instance_authorization_id TEXT,authorization_instance_source_account_id TEXT,deleted_at TEXT)`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 		`CREATE TABLE account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT,PRIMARY KEY (account_id, id))`,
 		`CREATE TABLE account_entry_mappings (id TEXT PRIMARY KEY,account_id TEXT,source_model TEXT,source_match_mode TEXT,source_endpoint_family TEXT,target_connection_id TEXT,target_supported_model_id TEXT,target_endpoint_family TEXT,enabled INTEGER)`,

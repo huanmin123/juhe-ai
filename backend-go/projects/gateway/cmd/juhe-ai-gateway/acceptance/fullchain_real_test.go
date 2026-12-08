@@ -123,11 +123,12 @@ func loadProdAccounts(t *testing.T, secret string) []fullchainProdAccount {
 	}
 	defer conn.Close(ctx)
 	// B4 残留收口：accounts.provider_code/provider_protocol_profile_id 列已
-	// 随供应商连接面重构退役，现行投影是 vendor_code（协议语义由写侧按
-	// connection preset / vendor 默认派生，读面不再有 profile id 列）。
+	// 随供应商连接面重构退役，vendor_code 列又随 revision 45 删列，现行投影
+	// 是 connection_driver_code（协议语义由写侧按 connection preset / vendor
+	// 默认派生，读面不再有 profile id 列）。
 	// v27：健康检查模型以 account_supported_models.id 引用，名称取 upstream_model。
 	// revision 39 起账户类型列已 DROP（账户只剩 API Key 一种形态），不再过滤类型。
-	rows, err := conn.Query(ctx, `SELECT a.id, a.vendor_code,
+	rows, err := conn.Query(ctx, `SELECT a.id, a.connection_driver_code,
 			COALESCE(asm.upstream_model, ''), COALESCE(a.health_check_endpoint_mode, ''), a.status, a.credentials_encrypted
 		FROM juhe_business.accounts a
 		LEFT JOIN juhe_business.account_supported_models asm

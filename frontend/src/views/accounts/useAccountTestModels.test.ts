@@ -27,7 +27,7 @@ const myAccountsTestDraftOptions = vi.mocked(api.myAccounts.testDraftOptions)
 function draftAccountListItem(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
     id: 'draft:1700000000000',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name: '草稿测试账户',
     type: 'api_key',
     status: 'active',
@@ -57,7 +57,7 @@ function draftPayloadFixture(): AccountDraftTestPayload['account'] {
 function savedAccountListItem(overrides: Partial<AccountListItem> = {}): AccountListItem {
   return {
     id: 'acct-saved-1',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1',
     name: '已保存账户',

@@ -145,7 +145,7 @@ const ipstatsPGFixtureSchema = `
       id text PRIMARY KEY,
       system_account_id text NOT NULL,
       name text NOT NULL,
-      vendor_code text NOT NULL DEFAULT 'gpt',
+      connection_driver_code text NOT NULL DEFAULT 'gpt',
       account_expires_at text
     );
 	CREATE TABLE IF NOT EXISTS juhe_stats.stats_job_state (

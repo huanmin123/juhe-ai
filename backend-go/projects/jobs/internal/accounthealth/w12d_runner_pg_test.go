@@ -21,13 +21,13 @@ func TestW12dReaderTeamGrantQuotaArms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_business.accounts (
-		id, system_account_id, vendor_code, connection_driver_code, oauth_type,
+		id, system_account_id, connection_driver_code, oauth_type,
 		name, account_type, protocol_face, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 		health_check_supported_model_id, health_check_endpoint_mode,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
-		'w12d-team-src', 'sys_admin', 'gpt', 'gpt', NULL, 		'w12d-team-src', 'api_key', 'chat_completions', 'active', $1, 'w12d-fp', 'w12d-mask',
+		'w12d-team-src', 'sys_admin', 'gpt', NULL, 		'w12d-team-src', 'api_key', 'chat_completions', 'active', $1, 'w12d-fp', 'w12d-mask',
 		1, 0, 0, 0, 0,
 		'w12d-sm-team-src', 'chat_json',
 		$2, $2, 5, 7
@@ -50,13 +50,13 @@ func TestW12dReaderTeamGrantQuotaArms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_business.accounts (
-		id, system_account_id, vendor_code, connection_driver_code,
+		id, system_account_id, connection_driver_code,
 		name, account_type, protocol_face, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 		authorization_instance_source_account_id, authorization_instance_authorization_id,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
-		'w12d-team-inst', 'sys_admin', 'gpt', 'gpt', 		'w12d-team-inst', 'api_key', 'chat_completions', 'active', $1, 'w12d-fp', 'w12d-mask',
+		'w12d-team-inst', 'sys_admin', 'gpt', 		'w12d-team-inst', 'api_key', 'chat_completions', 'active', $1, 'w12d-fp', 'w12d-mask',
 		1, 0, 0, 0, 0,
 		'w12d-team-src', 'w12d-team-auth',
 		$2, $2, 5, 7

@@ -51,12 +51,13 @@ assert.doesNotMatch(fetchPageSource, /ensureProviderDefinition|includeDefinition
 assert.match(accountsViewSource, /function openImportModal[\s\S]*?importModalOpen/, '导入入口保持独立弹窗')
 // 2026-12-02 走查裁决：列表筛选恢复「供应商」下拉，但装载语义不变——首次展开
 // 下拉才按需加载轻量 options，列表首屏仍不预取（fetchPage 断言保留）。
-assert.match(accountsViewSource, /function handleProviderFilterDropdown\(open: boolean\): void \{\s*if \(!open\) return\s*void loadAccountOptions\(/, '供应商筛选下拉打开时才按需加载 options（用户触发，不在首屏预取）')
+assert.match(accountsViewSource, /function handleProviderFilterDropdown\(open: boolean\): void \{\s*if \(!open\) return\s*void loadAccountOptions\(/, '模型系列筛选下拉打开时才按需加载 options（用户触发，不在首屏预取）')
 assert.match(accountsViewSource, /@provider-dropdown="handleProviderFilterDropdown"/, '筛选下拉展开事件必须接入按需装载入口')
-assert.match(accountsViewSource, /@update:provider-code="handleProviderFilterChange"/, '供应商筛选值必须经 update:provider-code 上抛并触发服务端过滤')
-assert.match(accountFilterToolbarSource, /label="供应商"[\s\S]*?ProviderSelect[\s\S]*?include-all[\s\S]*?placeholder="全部供应商"/, '筛选抽屉保留供应商下拉（默认全部供应商）')
-assert.match(accountFilterToolbarSource, /<span>供应商<\/span>[\s\S]*?ProviderSelect/, '移动端筛选保留供应商下拉')
-assert.match(accountFilterToolbarSource, /\(event: 'update:providerCode', value: string\): void/, '供应商筛选经 update:providerCode 事件上抛')
+assert.match(accountsViewSource, /@update:model-prefix="handleModelPrefixFilterChange"/, '模型系列筛选值必须经 update:model-prefix 上抛并触发服务端过滤')
+assert.match(accountFilterToolbarSource, /label="模型系列"[\s\S]*?a-auto-complete[\s\S]*?allow-clear[\s\S]*?placeholder="模型前缀，如 deepseek"/, '筛选抽屉为模型系列 auto-complete（自由前缀 + 厂商建议，清空=不过滤）')
+assert.match(accountFilterToolbarSource, /<span>模型系列<\/span>[\s\S]*?a-auto-complete/, '移动端筛选为模型系列 auto-complete')
+assert.match(accountFilterToolbarSource, /\(event: 'update:modelPrefix', value: string\): void/, '模型系列筛选经 update:modelPrefix 事件上抛')
+assert.match(accountFilterToolbarSource, /modelPrefixOptions = computed\(\(\) => props\.providers\s*\n\s*\.filter\(\(provider\) => provider\.code !== 'generic'\)/, '模型系列建议项必须显式排除 generic（providers/list 自 rev42 含 generic 正式行，generic 无前缀语义）')
 assert.doesNotMatch(accountTableCellSource, /providerName|ProviderIcon/, '桌面列表单元格不得再渲染供应商名称或图标')
 assert.doesNotMatch(accountListSource, /providerName|ProviderIcon/, '移动列表卡片不得再渲染供应商名称或图标')
 assert.match(lightOptionsSource, /includeDefinitions:\s*false/, '列表辅助数据必须显式请求轻量 provider options')
@@ -110,7 +111,7 @@ assert.match(providerResourceSource, /api\.providers\.options/, '轻量路径必
 await verifyAsyncProviderDefinitionDefaults()
 verifyRetiredProtocolShapeMerge()
 
-console.log('账户供应商定义按需加载回归通过：列表首屏零供应商 options、筛选栏供应商下拉按需装载（2026-12-02 走查裁决恢复），表单按需只读取当前供应商详情')
+console.log('账户供应商定义按需加载回归通过：列表首屏零供应商 options、模型系列筛选 a-auto-complete（厂商建议懒加载 + 自由前缀）按需装载，表单按需只读取当前供应商详情')
 
 function verifyRetiredProtocolShapeMerge(): void {
   // 协议档案表退役后 GET /providers/{code} 的空形状（vendor 身份 + 恒空协议键）。

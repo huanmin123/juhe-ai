@@ -57,8 +57,8 @@ func wgSeedRecoveryAccount(t *testing.T, store *proberepoStoreHandle) string {
 	statements := []string{
 		`INSERT INTO juhe_business.groups (id, system_account_id) VALUES ('g-rt', 'sys-rt')`,
 		`INSERT INTO juhe_business.group_accounts (group_id, system_account_id, account_id) VALUES ('g-rt', 'sys-rt', 'acc-rt')`,
-		`INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, schedulable, vendor_code, connection_driver_code, credentials_encrypted, config_revision, dispatch_revision)
-		 VALUES ('acc-rt', 'sys-rt', 'rt', 'api_key', 'active', 1, 'gpt', 'gpt', $1, 1, 2)`,
+		`INSERT INTO juhe_business.accounts (id, system_account_id, name, account_type, status, schedulable, connection_driver_code, credentials_encrypted, config_revision, dispatch_revision)
+		 VALUES ('acc-rt', 'sys-rt', 'rt', 'api_key', 'active', 1, 'gpt', $1, 1, 2)`,
 		// v27 契约：支持项直存 upstream_model（本夹具只喂 SupportedModels 读面，
 		// 不挂检查模型引用）。
 		`INSERT INTO juhe_business.account_supported_models (account_id, id, upstream_model, match_mode, created_at) VALUES ('acc-rt', 'model-acc-rt', 'gpt-test', 'exact', '')`,

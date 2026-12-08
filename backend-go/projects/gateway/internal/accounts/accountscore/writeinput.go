@@ -71,8 +71,10 @@ func ManualModeCreationStatus(status string) CreationStatus {
 // registry 派生，创建载荷不再携带 connections[]/endpointModes/
 // healthCheckConnectionPresetCode/healthCheckEndpointMode。
 type CreateInput struct {
-	// ProviderCode 是账户连接身份。空串 = 管理面通用中转账户（vendor_code =
-	// generic，2026-12-02 账户去供应商化）；公开 API 仍要求显式提交。
+	// ProviderCode 是账户连接驱动身份（写侧载荷键名保持 providerCode 兼容形
+	// 态；落库为 connection_driver_code 连接驱动列，vendor_code 列已停写）。
+	// 空串 = 管理面通用中转账户（connection_driver_code = generic，
+	// 2026-12-02 账户去供应商化）；公开 API 仍要求显式提交。
 	ProviderCode string
 	Name         string
 	// Protocols 是账户支持协议集合（camelCase protocols，仅 chat 域）：

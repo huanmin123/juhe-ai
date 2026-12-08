@@ -713,7 +713,7 @@ func TestW1OwnerListSchedulesPagingAndScoreReaderErrors(t *testing.T) {
 	ctx := context.Background()
 	for _, account := range []string{"acct", "acct-2"} {
 		if account == "acct-2" {
-			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,health_check_connection_id,status) VALUES ('acct-2','sys','Second account','gpt','gpt','conn-acct-2','active')`)
+			w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,status) VALUES ('acct-2','sys','Second account','gpt','conn-acct-2','active')`)
 			w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://quality.invalid/v1',1)`)
 			// v27 数据契约：每个资源账户至少一个 exact 支持锚点，否则
 			// CreateSchedule 的上游映射解析 fail closed（无锚点→不支持拒绝）。

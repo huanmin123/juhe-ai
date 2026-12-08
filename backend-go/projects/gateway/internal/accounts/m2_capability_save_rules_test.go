@@ -60,10 +60,10 @@ func m2SeedAccountWithModes(t *testing.T, env *testEnv, id, ownerID, name string
 	// B4 W2：profile 列停写——直插行落空串，与 API 创建行的批量签名键一致。
 	// v27：检查模型是支持项引用。
 	checkModelID := env.seedSupportItem(t, id, "gpt-4o-mini")
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
+		VALUES (?, ?, 'gpt', ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?)`,
 		id, ownerID, name, sealed, checkModelID, now, now)
 }
 
@@ -81,15 +81,15 @@ func m2SeedDomainAccountWithModes(t *testing.T, env *testEnv, id, ownerID, name,
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	// 账户身份取 vendor_code + connection_driver_code（设计 §2.1）：真实厂商
-	// 两列同值，generic 语义落 NULL + generic_http。v27：检查模型是支持项引用。
-	vendor, driver := downstreamTestVendorIdentity(providerCode)
+	// 账户连接驱动身份取 connection_driver_code（vendor_code 列已随 revision 45
+	// 退役，值与原 vendor 身份恒等）。v27：检查模型是支持项引用。
+	_, driver := downstreamTestVendorIdentity(providerCode)
 	checkModelID := env.seedSupportItem(t, id, "m-default")
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, capability_domain, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?, ?)`,
-		id, ownerID, vendor, driver, name, sealed, checkModelID, domain, now, now)
+		VALUES (?, ?, ?, ?, 'api_key', 'active', ?, 'sk-***', ?, ?, ?, ?)`,
+		id, ownerID, driver, name, sealed, checkModelID, domain, now, now)
 }
 
 // downstreamTestVendorIdentity 把 provider 语义映射为账户身份列（设计 §2.1）。

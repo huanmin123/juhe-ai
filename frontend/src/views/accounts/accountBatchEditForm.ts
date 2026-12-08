@@ -151,7 +151,7 @@ export function enabledAccountBatchEditFieldLabels(form: AccountBatchEditForm): 
 
 export function accountBatchEditContextFieldsForForm(
   form: Pick<AccountBatchEditForm, 'enabled'>,
-  providerCode?: string
+  driverCode?: string
 ): AccountBatchEditContextField[] {
   const fields = new Set<AccountBatchEditContextField>()
   // 服务等级 / 思考级别覆盖（2026-10-18 简化定案）值域为协议族全集，不再依赖
@@ -167,7 +167,7 @@ export function accountBatchEditContextFieldsForForm(
   if (
     form.enabled.modelMappings
     || ((form.enabled.serviceTierOverride || form.enabled.reasoningEffortOverride)
-      && providerCode === 'gemini')
+      && driverCode === 'gemini')
   ) {
     fields.add('supportedEndpointModes')
   }

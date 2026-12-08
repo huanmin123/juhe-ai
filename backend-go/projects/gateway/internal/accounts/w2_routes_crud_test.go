@@ -25,7 +25,7 @@ func TestW2RoutesListOptionsTagsDetail(t *testing.T) {
 		if code != http.StatusOK || len(listItems(t, payload)) != 1 {
 			t.Fatalf("列表不一致：%d %v", code, payload)
 		}
-		query := "?sorts=priority:asc&ids=" + id + "&keyword=列表&providerCode=gpt&type=api_key&status=active&schedulable=true&page=1&pageSize=10"
+		query := "?sorts=priority:asc&ids=" + id + "&keyword=列表&modelPrefix=gpt&type=api_key&status=active&schedulable=true&page=1&pageSize=10"
 		code, payload = env.do(t, http.MethodGet, "/__aisys__/api/accounts"+query, "")
 		if code != http.StatusOK || len(listItems(t, payload)) != 1 {
 			t.Fatalf("过滤列表不一致：%d %v", code, payload)
@@ -110,18 +110,24 @@ func TestW2RoutesCreateValidation(t *testing.T) {
 	adminID := envMustAdmin(t, env)
 	env.seedProviderAndDefaultGroup(t, adminID)
 
-	cases := map[string]string{
-		"缺 providerCode":        `{"name":"w2c1","protocolFamily":"openai"}`,
-		"缺 name":                `{"providerCode":"gpt","protocolFamily":"openai"}`,
-		"未知键":                   `{"providerCode":"gpt","name":"w2c4","bogus":1}`,
-		"空支持模型":                 `{"providerCode":"gpt","name":"w2c5","supportedModels":[]}`,
-		"healthCheckModel 非字符串": `{"providerCode":"gpt","name":"w2c6","healthCheckModel":3}`,
-		"并发非法":                  `{"providerCode":"gpt","name":"w2c7","concurrencyLimit":"x"}`,
+	cases := map[string]struct {
+		body    string
+		message string
+	}{
+		// 2026-12-02 去供应商化：缺省 providerCode 落 generic 通用中转（routes.go
+		// createBody 缺省）；夹具未种 generic vendors 行，写链身份校验查不到该
+		// 词表行而拒绝。
+		"缺 providerCode":        {`{"name":"w2c1","protocolFamily":"openai"}`, "不支持的供应商：generic"},
+		"缺 name":                {`{"providerCode":"gpt","protocolFamily":"openai"}`, "账户参数无效"},
+		"未知键":                   {`{"providerCode":"gpt","name":"w2c4","bogus":1}`, "账户参数无效"},
+		"空支持模型":                 {`{"providerCode":"gpt","name":"w2c5","supportedModels":[]}`, "账户参数无效"},
+		"healthCheckModel 非字符串": {`{"providerCode":"gpt","name":"w2c6","healthCheckModel":3}`, "账户参数无效"},
+		"并发非法":                  {`{"providerCode":"gpt","name":"w2c7","concurrencyLimit":"x"}`, "账户参数无效"},
 	}
-	for name, body := range cases {
-		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", body)
-		if code != http.StatusBadRequest || payload["message"] != "账户参数无效" {
-			t.Fatalf("%s：期望 400 账户参数无效，实际 %d %v", name, code, payload)
+	for name, tc := range cases {
+		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts", tc.body)
+		if code != http.StatusBadRequest || payload["message"] != tc.message {
+			t.Fatalf("%s：期望 400 %s，实际 %d %v", name, tc.message, code, payload)
 		}
 	}
 	// 旧 providerProtocolProfileId 不再参与创建身份；缺省时协议族与连接由

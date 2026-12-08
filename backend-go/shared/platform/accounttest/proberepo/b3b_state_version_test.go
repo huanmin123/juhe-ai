@@ -26,10 +26,10 @@ func b3bSeedInstance(t *testing.T, h *testDB, instanceID, sourceID string) {
 	t.Helper()
 	h.exec(t, h.store.bind(`
     INSERT INTO `+h.store.table("accounts")+` (
-      id, system_account_id, name, account_type, status, schedulable, vendor_code, connection_driver_code,
+      id, system_account_id, name, account_type, status, schedulable, connection_driver_code,
       health_check_endpoint_mode,
       credentials_encrypted, dispatch_revision, authorization_instance_source_account_id, created_at, updated_at)
-    VALUES (?, 'sys-1', '实例', 'api_key', 'active', 1, 'gpt', 'gpt', 'chat_json', ?, 3, ?, ?, ?)`),
+    VALUES (?, 'sys-1', '实例', 'api_key', 'active', 1, 'gpt', 'chat_json', ?, 3, ?, ?, ?)`),
 		instanceID, h.sealCredentials(t, map[string]any{"api_keys": []any{"sk-inst"}}), sourceID, nowMillisText(), nowMillisText())
 }
 

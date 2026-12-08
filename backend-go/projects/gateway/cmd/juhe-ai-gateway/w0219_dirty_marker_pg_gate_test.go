@@ -47,10 +47,9 @@ func TestW0219ListAvailabilityDirtyMarkerPostgres(t *testing.T) {
 		t.Fatalf("临时子库 ping 失败: %v", err)
 	}
 
-	// 供应商解耦（设计 §2.1）：accounts 无 provider_code/
-	// provider_protocol_profile_id；vendor_code 可空（本测试只关心
-	// account_list_availability 家族展开脏标记，账户身份置 NULL 即可），
-	// connection_driver_code NOT NULL 显式提供。
+	// 供应商解耦（设计 §2.1；revision 45 起 vendor_code 列已删）：accounts 无
+	// provider_code/provider_protocol_profile_id，连接身份 = connection_driver_code
+	// NOT NULL，本测试只关心 account_list_availability 家族展开脏标记。
 	for _, statement := range []string{
 		`INSERT INTO juhe_business.system_accounts (id, username, display_name, password_hash, created_at, updated_at)
 			VALUES ('w0219-sys', 'w0219-sys', 'w0219', 'w0219-hash', '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')
@@ -83,11 +82,11 @@ func TestW0219ListAvailabilityDirtyMarkerPostgres(t *testing.T) {
 		}
 		if _, err := tx.ExecContext(ctx, `
 	INSERT INTO juhe_business.accounts (
-	  id, system_account_id, vendor_code, connection_driver_code,
+	  id, system_account_id, connection_driver_code,
 	  name, account_type, credentials_encrypted,
 	  health_check_endpoint_mode, protocol_face, authorization_instance_source_account_id,
 	  authorization_instance_authorization_id, created_at, updated_at
-	) VALUES ($1, 'w0219-sys', 'gpt', 'gpt', $1, 'api_key', 'w0219-creds', 'chat_json', 'chat_completions', $2, $3,
+	) VALUES ($1, 'w0219-sys', 'gpt', $1, 'api_key', 'w0219-creds', 'chat_json', 'chat_completions', $2, $3,
 	  '2026-09-28T00:00:00.000Z', '2026-09-28T00:00:00.000Z')
 	ON CONFLICT (id) DO NOTHING`,
 			id, source, authorization); err != nil {

@@ -69,7 +69,7 @@ describe('accountListParams', () => {
       page: 2,
       pageSize: 50,
       keyword: 'k',
-      providerCode: 'openai',
+      modelPrefix: 'deepseek',
       groupId: 'g-1',
       tagIds: ['t-1', 't-2', 't-1'],
       status: ['active', 'all', 'disabled', ' '],
@@ -85,7 +85,7 @@ describe('accountListParams', () => {
       page: 2,
       pageSize: 50,
       keyword: 'k',
-      providerCode: 'openai',
+      modelPrefix: 'deepseek',
       groupId: 'g-1',
       tagIds: 't-1,t-2',
       status: 'active,disabled',
@@ -95,7 +95,8 @@ describe('accountListParams', () => {
   })
 
   it('过滤 all 值与空串', () => {
-    expect(accountListParams({ providerCode: 'all', schedulable: 'all', status: 'all', keyword: '' })).toBeUndefined()
+    expect(accountListParams({ modelPrefix: 'all', schedulable: 'all', status: 'all', keyword: '' })).toBeUndefined()
+    expect(accountListParams({ modelPrefix: '  ', schedulable: 'all', status: 'all', keyword: '' })).toBeUndefined()
   })
 
   it('includeSystemAccount=false 时剥离 systemAccountId', () => {
@@ -122,7 +123,7 @@ describe('accountOptionsParams', () => {
       ids: ['a-1'],
       keyword: 'k',
       limit: 20,
-      providerCode: 'all',
+      modelPrefix: 'all',
       schedulable: 'enabled'
     }
     expect(accountOptionsParams(params)).toEqual({
@@ -135,7 +136,7 @@ describe('accountOptionsParams', () => {
   })
 
   it('无有效字段时返回 undefined', () => {
-    expect(accountOptionsParams({ providerCode: 'all' })).toBeUndefined()
+    expect(accountOptionsParams({ modelPrefix: 'all' })).toBeUndefined()
   })
 
   it('includeSystemAccount=false 时剥离 systemAccountId', () => {

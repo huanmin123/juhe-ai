@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	contracts "github.com/huanminabc/juhe-ai/backend-go-contracts"
 	"github.com/huanminabc/juhe-ai/backend-go-gateway/internal/accounts/accountscore"
@@ -52,8 +53,12 @@ type ExportProxy struct {
 
 // ExportAccount mirrors AccountExportAccount.
 type ExportAccount struct {
-	Ref          string `json:"ref"`
-	Name         string `json:"name"`
+	Ref  string `json:"ref"`
+	Name string `json:"name"`
+	// ProviderCode 是导出文件协议 v4 的 provider 字段（v4 字段集不动，账户
+	// 列表模型系列筛选与 vendor_code 退役设计 §4.1）：水合源换轨为
+	// connection_driver_code（值恒等），payload 字段名/列名保持 providerCode
+	// 供导入链推断 preset。
 	ProviderCode string `json:"providerCode"`
 	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media），与
 	// capabilityDomain 一起唯一解析 preset；端点形态由服务端派生。
@@ -69,11 +74,11 @@ type ExportAccount struct {
 	BaseURL string `json:"baseUrl"`
 	// CapabilityDomain 是账户能力域（缺省 chat）；非 chat 账户导出时显式
 	// 携带，导入侧按该域重新解析预设。
-	CapabilityDomain string `json:"capabilityDomain,omitempty"`
-	Status           string `json:"status"`
-	GroupID                   *string `json:"groupId,omitempty"`
-	GroupName                 *string `json:"groupName,omitempty"`
-	ProxyRef                  *string `json:"proxyRef,omitempty"`
+	CapabilityDomain string  `json:"capabilityDomain,omitempty"`
+	Status           string  `json:"status"`
+	GroupID          *string `json:"groupId,omitempty"`
+	GroupName        *string `json:"groupName,omitempty"`
+	ProxyRef         *string `json:"proxyRef,omitempty"`
 	// ProxyPoolRef 是代理池绑定的 wire 字段（代理池设计 §8.4）：绑池账户写
 	// "proxy-pool-<id>"，与 ProxyRef 互斥；池明细在顶层 proxyPools 段。
 	ProxyPoolRef     *string `json:"proxyPoolRef,omitempty"`
@@ -226,28 +231,28 @@ func NormalizeExportAccountIDs(values []string) []string {
 
 // ExportAccountRow is the per-account projection the export needs.
 type ExportAccountRow struct {
-	id                   string
-	providerCode         string
-	name                 string
-	notes                sql.NullString
-	Status               string
-	Schedulable          bool
-	credentialsEncrypted string
-	healthCheckModel     string
-	capabilityDomain     string
-	proxyProfileID            sql.NullString
-	proxyPoolID               sql.NullString
-	availabilitySchedule      sql.NullString
-	accountExpiresAt          sql.NullString
-	concurrencyLimit          int
-	rpmLimit                  int
-	priority                  int
-	superPriorityEnabled      bool
-	fallbackEnabled           bool
-	backgroundProbeEnabled    bool
-	continuousProbeEnabled    bool
-	boundGroupID              sql.NullString
-	boundGroupName            sql.NullString
+	id                     string
+	providerCode           string
+	name                   string
+	notes                  sql.NullString
+	Status                 string
+	Schedulable            bool
+	credentialsEncrypted   string
+	healthCheckModel       string
+	capabilityDomain       string
+	proxyProfileID         sql.NullString
+	proxyPoolID            sql.NullString
+	availabilitySchedule   sql.NullString
+	accountExpiresAt       sql.NullString
+	concurrencyLimit       int
+	rpmLimit               int
+	priority               int
+	superPriorityEnabled   bool
+	fallbackEnabled        bool
+	backgroundProbeEnabled bool
+	continuousProbeEnabled bool
+	boundGroupID           sql.NullString
+	boundGroupName         sql.NullString
 	// currentHealthCheckPreset 是档案身份投影 T254 的派生输入：导出协议要求
 	// providerProtocolProfileId round-trip，值由健康检查连接 preset 经 registry
 	// 派生，不在 accounts 行持久化。
@@ -279,8 +284,8 @@ func (s *Service) loadExportRows(ctx context.Context, ids []string, access accou
 		scopeClause = " AND accounts.system_account_id = ?"
 		args = append(args, scoped)
 	}
-	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, COALESCE(accounts.vendor_code, '') AS provider_code,
-			accounts.name, accounts.notes,
+	rows, err := s.store.DB().QueryContext(ctx, s.store.Bind(`SELECT accounts.id, COALESCE(accounts.connection_driver_code, '') AS provider_code,
+				accounts.name, accounts.notes,
 			accounts.status, accounts.schedulable, accounts.credentials_encrypted,
 			COALESCE((SELECT check_model.upstream_model
 				FROM `+s.store.Table("account_supported_models")+` check_model
@@ -786,7 +791,7 @@ func ParseExportBody(body map[string]any) (ExportBody, bool) {
 		return ExportBody{}, false
 	}
 	allowed := map[string]bool{
-		"sorts": true, "keyword": true, "providerCode": true, "groupId": true,
+		"sorts": true, "keyword": true, "modelPrefix": true, "groupId": true,
 		"tagIds": true, "status": true, "schedulable": true,
 		// M2 域过滤：前端按域上送 filters.domain（与列表 domain 参数同词表）。
 		"domain": true,
@@ -814,8 +819,17 @@ func ParseExportBody(body map[string]any) (ExportBody, bool) {
 			}
 		}
 	}
-	if text, ok := rawFilters["providerCode"]; ok && text != nil {
-		if _, ok := text.(string); !ok {
+	// modelPrefix（模型系列前缀过滤，替代退役的 providerCode 等值键，账户列表
+	// 模型系列筛选与 vendor_code 退役设计 §3.1）：字符串类型门，空 / all =
+	// 不过滤；长度界 1..60（按字符数，与列表 / options / 公开面同口径），越界
+	// 400。值语义（厂商展开 / 字面前缀）由列表查询链统一承载。
+	if text, ok := rawFilters["modelPrefix"]; ok && text != nil {
+		value, isString := text.(string)
+		if !isString {
+			return ExportBody{}, false
+		}
+		trimmed := strings.TrimSpace(value)
+		if trimmed != "" && trimmed != "all" && utf8.RuneCountInString(trimmed) > 60 {
 			return ExportBody{}, false
 		}
 	}
@@ -852,14 +866,14 @@ func (s *Service) ExportFiltersOptions(filters map[string]any, page int) account
 		return ""
 	}
 	options := accountscore.ListOptions{
-		Page:         page,
-		PageSize:     AccountExportListPageSize,
-		Keyword:      text("keyword"),
-		ProviderCode: allText("providerCode"),
-		GroupID:      text("groupId"),
-		Status:       s.deps.StatusQueryValue(TextValueOrJoin(filters["status"])),
-		Schedulable:  s.deps.SchedulableQueryValue(TextValueOrJoin(filters["schedulable"])),
-		TagIDs:       TextListOrSingle(filters["tagIds"]),
+		Page:        page,
+		PageSize:    AccountExportListPageSize,
+		Keyword:     text("keyword"),
+		ModelPrefix: allText("modelPrefix"),
+		GroupID:     text("groupId"),
+		Status:      s.deps.StatusQueryValue(TextValueOrJoin(filters["status"])),
+		Schedulable: s.deps.SchedulableQueryValue(TextValueOrJoin(filters["schedulable"])),
+		TagIDs:      TextListOrSingle(filters["tagIds"]),
 	}
 	// M2 域过滤映射（filters["domain"] → ListOptions.Domain）：空/"all" = 不
 	// 过滤；四枚举值原样传入（解析层已拒绝越界值）。

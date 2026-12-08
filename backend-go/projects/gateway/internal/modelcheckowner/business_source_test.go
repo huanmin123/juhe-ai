@@ -45,11 +45,11 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-1','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	// 设计 §8 去供应商化 fixture：探针身份 = (vendor_code, 健康检查连接
+	// 设计 §8 去供应商化 fixture：探针身份 = (connection_driver_code, 健康检查连接
 	// preset)，base_url/启停在 account_connections。
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-1','sys-1','gpt','gpt','api_key',3,7,'active', 1,'responses_sse','conn-acct-1',?,'Account 1')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-1','sys-1','gpt','api_key',3,7,'active', 1,'responses_sse','conn-acct-1',?,'Account 1')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-2','sys-2','gpt','gpt','api_key',3,2,'active', 1,'responses_sse','conn-acct-2',?,'Account 2')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-2','sys-2','gpt','api_key',3,2,'active', 1,'responses_sse','conn-acct-2',?,'Account 2')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-2','acct-2','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-2','sys-2',1)`); err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-2','sys-2','group-2', 1)`); err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-3','sys-1','gpt','gpt','api_key',4,9,'active', 1,'responses_sse','conn-acct-3',?,'Account 3')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-3','sys-1','gpt','api_key',4,9,'active', 1,'responses_sse','conn-acct-3',?,'Account 3')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-3','acct-3','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-3','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
@@ -153,7 +153,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`UPDATE accounts SET last_error_code=NULL WHERE id='acct-1'`); err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,name) VALUES ('acct-authorized','sys-1','gpt','gpt','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth',?,'authorization-1','Authorized Account')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,name) VALUES ('acct-authorized','sys-1','gpt','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth',?,'authorization-1','Authorized Account')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-auth','acct-authorized','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-authorized','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO resource_authorizations(id,resource_type,resource_id,resource_owner_system_account_id,grantee_system_account_id,scope,status,expires_at) VALUES ('authorization-1','account','source-account-1','sys-1','sys-1','use','active',NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('source-account-1','sys-1','gpt','gpt','api_key',3,8,'active', 1,'responses_json','conn-source-1',?,'Source Account')`, sourceEnvelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('source-account-1','sys-1','gpt','api_key',3,8,'active', 1,'responses_json','conn-source-1',?,'Source Account')`, sourceEnvelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-source-1','source-account-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	if _, err := db.Exec(`UPDATE accounts SET authorization_instance_source_account_id='source-account-1' WHERE id='acct-authorized'`); err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestBusinessTargetSourceReadsScopedActiveAccount(t *testing.T) {
 	if _, err := source.Resolve(context.Background(), RunRequest{SystemAccountID: "sys-1", TargetType: "account", TargetID: "acct-authorized", Model: "gpt-5.6-sol", SourceDispatchRevision: 7}); err == nil || !strings.Contains(err.Error(), "source account dispatch revision") {
 		t.Fatalf("stale source dispatch revision must be rejected: err=%v", err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('acct-authorized-source','sys-1','gpt','gpt','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth-src',?,NULL,'source-account-1','Authorized Source Account')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,authorization_instance_authorization_id,authorization_instance_source_account_id,name) VALUES ('acct-authorized-source','sys-1','gpt','api_key',3,6,'active', 1,'responses_sse','conn-acct-auth-src',?,NULL,'source-account-1','Authorized Source Account')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-auth-src','acct-authorized-source','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-authorized-source','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)
@@ -414,7 +414,7 @@ func TestBusinessTargetSourceRejectsInvalidEndpointModeConfiguration(t *testing.
 		t.Fatal(err)
 	}
 	credential := func(plaintext string) string { return testCredentialEnvelope(t, "secret", plaintext) }
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-1','sys-1','gpt','gpt','api_key',1,1,'active', 1,'responses_sse','conn-acct-1',?)`, credential(`{"api_key":"key","supported_endpoint_modes":["responses_sse","images_json"]}`))
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted) VALUES ('acct-1','sys-1','gpt','api_key',1,1,'active', 1,'responses_sse','conn-acct-1',?)`, credential(`{"api_key":"key","supported_endpoint_modes":["responses_sse","images_json"]}`))
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	seedMappingSupported(t, db, "acct-1", "gpt-5.6-sol")
 	source, err := NewBusinessTargetSource(db, "secret")
@@ -463,7 +463,7 @@ func TestBusinessTargetFenceDetectsMappingAndCredentialDrift(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO groups(id,system_account_id,enabled) VALUES ('group-1','sys-1',1)`); err != nil {
 		t.Fatal(err)
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,vendor_code,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-1','sys-1','gpt','gpt','api_key',3,7,'active', 1,'responses_sse','conn-acct-1',?,'Account 1')`, envelope)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,connection_driver_code,account_type,config_revision,dispatch_revision,status,schedulable,health_check_endpoint_mode,health_check_connection_id,credentials_encrypted,name) VALUES ('acct-1','sys-1','gpt','api_key',3,7,'active', 1,'responses_sse','conn-acct-1',?,'Account 1')`, envelope)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-1','acct-1','gpt_openai_v1','https://example.invalid/v1', 1)`)
 	if _, err := db.Exec(`INSERT INTO group_accounts(account_id,system_account_id,group_id,enabled) VALUES ('acct-1','sys-1','group-1', 1)`); err != nil {
 		t.Fatal(err)

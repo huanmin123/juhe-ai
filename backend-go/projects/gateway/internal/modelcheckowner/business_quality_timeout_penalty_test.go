@@ -23,7 +23,7 @@ func TestBusinessQualityManagerTimeoutPenaltySwitch(t *testing.T) {
 	defer db.Close()
 	for _, ddl := range []string{
 		`CREATE TABLE model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,created_at TEXT,updated_at TEXT,custom_question_ids TEXT)`,
-		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,vendor_code TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
+		`CREATE TABLE accounts (id TEXT PRIMARY KEY,system_account_id TEXT,name TEXT,connection_driver_code TEXT,health_check_connection_id TEXT,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE account_connections (id TEXT PRIMARY KEY,account_id TEXT,connection_preset_code TEXT,protocol_surface_code TEXT,base_url TEXT,enabled INTEGER)`,
 		// v27：支持项自持 (upstream_model,match_mode)，映射以 target_supported_model_id
 		// 复合外键指向支持项；计划校验读 exact 支持项，不再触碰 models 目录表。
@@ -36,11 +36,11 @@ func TestBusinessQualityManagerTimeoutPenaltySwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,health_check_connection_id,status) VALUES ('acct','sys','Primary account','gpt','gpt','conn-acct','active')`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,status) VALUES ('acct','sys','Primary account','gpt','conn-acct','active')`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct','acct','gpt_openai_v1','https://quality.invalid/v1', 1)`)
 	// 第二个账户：schedule 的唯一键是 (system_account_id, account_id)，
 	// 显式开启开关的 create 需要独立账户。
-	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,vendor_code,connection_driver_code,health_check_connection_id,status) VALUES ('acct-b','sys','Secondary account','gpt','gpt','conn-acct-b','active')`)
+	w11eExec(t, db, `INSERT INTO accounts (id,system_account_id,name,connection_driver_code,health_check_connection_id,status) VALUES ('acct-b','sys','Secondary account','gpt','conn-acct-b','active')`)
 	w11eExec(t, db, `INSERT INTO account_connections (id,account_id,connection_preset_code,base_url,enabled) VALUES ('conn-acct-b','acct-b','gpt_openai_v1','https://quality.invalid/v1', 1)`)
 	// v27：计划校验按 exact 支持项解析模型，未声明的模型 fail closed。
 	w11eExec(t, db, `INSERT INTO account_supported_models (account_id,id,upstream_model,match_mode) VALUES ('acct','asm-gpt-5-6-sol','gpt-5.6-sol','exact'),('acct-b','asm-gpt-5-6-sol','gpt-5.6-sol','exact')`)

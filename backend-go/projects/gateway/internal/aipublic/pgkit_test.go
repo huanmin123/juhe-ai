@@ -299,7 +299,8 @@ const aipublicPGFixtureSchema = `
       dispatch_revision bigint NOT NULL DEFAULT 1 CHECK (dispatch_revision >= 1),
       circuit_projection_revision bigint NOT NULL DEFAULT 0 CHECK (circuit_projection_revision >= 0),
       system_account_id text NOT NULL,
-      vendor_code text,
+      -- revision 45：vendor_code 列已删（vendor_code 退役设计 §4.2），连接身份
+      -- 只剩 connection_driver_code；夹具保持可空仅为裸插入容错（生产 NOT NULL）。
       connection_driver_code text,
       -- revision 40 过渡列（账户协议面选择改造）：夹具保持可空仅为裸插入
       -- 容错（原始插入行缺协议），生产形状自 revision 41 起 NOT NULL；值域与

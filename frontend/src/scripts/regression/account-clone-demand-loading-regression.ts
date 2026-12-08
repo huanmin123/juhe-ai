@@ -83,7 +83,7 @@ const defaults = defaultAccountForm('gpt', 'openai', providers)
 const context: AccountCloneContext = {
   id: 'account-clone-source',
   configRevision: 7,
-  providerCode: 'gpt',
+  driverCode: 'gpt',
   providerProtocolProfileId: defaults.providerProtocolProfileId,
   protocolCode: 'openai',
   protocolVersion: 'v1',
@@ -195,7 +195,7 @@ const mediaDefaults = defaultAccountForm('volcengine', 'media', providers)
 const mediaContext: AccountCloneContext = {
   ...context,
   id: 'account-clone-media-source',
-  providerCode: 'volcengine',
+  driverCode: 'volcengine',
   providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
   connectionPresetCode: 'volcengine_openspeech',
   clientCompatibility: 'openai_standard',

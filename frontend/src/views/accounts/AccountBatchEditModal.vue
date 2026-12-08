@@ -192,7 +192,7 @@
                 <template #default="{ disabled }">
                   <AccountErrorPolicyCard
                     v-model:rules="form.errorHandlingRules"
-                    :provider-code="homogeneousAccount?.providerCode"
+                    :provider-code="homogeneousAccount?.driverCode"
                     :readonly="disabled"
                   />
                 </template>
@@ -529,7 +529,7 @@ const homogeneousModelConfiguration = computed(() => {
   // 单协议（2026-12-01）：协议是账户身份事实，映射与检查形态都按协议派生，
   // 协议不同的账户不能统一覆盖模型与协议配置。
   const signatures = new Set(accountDetails.value.map((account) => [
-    account.providerCode,
+    account.driverCode,
     account.connectionPresetCode ?? '',
     account.providerProtocolProfileId ?? '',
     account.protocolFamily ?? '',
@@ -538,7 +538,7 @@ const homogeneousModelConfiguration = computed(() => {
   return signatures.size === 1
 })
 const homogeneousAccount = computed(() => homogeneousModelConfiguration.value ? accountDetails.value[0] : undefined)
-const selectedProvider = computed(() => props.providers.find((provider) => provider.code === homogeneousAccount.value?.providerCode))
+const selectedProvider = computed(() => props.providers.find((provider) => provider.code === homogeneousAccount.value?.driverCode))
 const selectedProtocolProfile = computed(() => {
   const account = homogeneousAccount.value
   const provider = selectedProvider.value
@@ -594,7 +594,7 @@ const requestOverrideGuardModes = computed(() => (
 // 覆盖字段值域为协议族全集（accountRequestOverrideVocab，指向后端真源），
 // 不再按已选模型求并集；模型目录只按供应商级「任一模型声明过能力」决定字段显示。
 const gptCapabilities = computed(() => accountGptRequestOverrideCapabilities({
-  providerCode: homogeneousAccount.value?.providerCode,
+  providerCode: homogeneousAccount.value?.driverCode,
   protocolCode: homogeneousAccount.value?.protocolCode,
   modelOptions: modelOptions.value,
   supportedEndpointModes: requestOverrideGuardModes.value
@@ -623,7 +623,7 @@ const reasoningEffortOverrideFieldVisible = computed(() => Boolean(
 const requestOverridesSupported = computed(() => Boolean(
   !connectionTestDomain.value
   && homogeneousAccount.value
-  && isAccountRequestOverrideProviderSupported(homogeneousAccount.value.providerCode, requestOverrideGuardModes.value)
+  && isAccountRequestOverrideProviderSupported(homogeneousAccount.value.driverCode, requestOverrideGuardModes.value)
   && (serviceTierOverrideFieldVisible.value || reasoningEffortOverrideFieldVisible.value)
 ))
 const serviceTierOptions = computed(() => availableAccountGptServiceTierOptions(gptCapabilities.value))
@@ -764,12 +764,12 @@ async function loadModelOptions(token: number, keyword = ''): Promise<void> {
       ...exactSupportedModelNames(effectiveBatchModels.value),
       ...form.modelMappings.flatMap((mapping) => [mapping.sourceModel, mapping.targetSupportedModel])
     ]
-    // 通用中转账户：模型候选取全供应商目录（providerCode 缺省），不按供应商/协议
+    // 通用中转账户：模型候选取全供应商目录（driverCode 缺省），不按供应商/协议
     // 档案收窄（账户可跨协议族）。
-    const genericAccount = account.providerCode === 'generic'
+    const genericAccount = account.driverCode === 'generic'
     const models = await loadAccountProviderModelOptionsResource({
       isManagementView: props.isManagementView,
-      providerCode: genericAccount ? '' : account.providerCode,
+      providerCode: genericAccount ? '' : account.driverCode,
       scopeParams: scope,
       // 批量编辑覆盖六域：模型候选按当前能力域过滤（向量/重排域取 embedding/
       // rerank，媒体域取 video/audio/image_generation，不得把对话模型混入）。
@@ -969,14 +969,14 @@ function intersectAccountModels(accounts: AccountBatchEditContextItem[]): Accoun
 }
 
 function modelContextFieldsForEnabledForm(): AccountBatchEditContextField[] {
-  return accountBatchEditContextFieldsForForm(form, homogeneousAccount.value?.providerCode)
+  return accountBatchEditContextFieldsForForm(form, homogeneousAccount.value?.driverCode)
 }
 
 function accountBatchEditContextFromListItem(account: AccountListItem): AccountBatchEditContextItem {
   return {
     id: account.id,
     configRevision: Number(account.configRevision),
-    providerCode: account.providerCode,
+    driverCode: account.driverCode,
     providerProtocolProfileId: account.providerProtocolProfileId ?? '',
     protocolCode: account.protocolCode ?? '',
     protocolVersion: account.protocolVersion ?? '',

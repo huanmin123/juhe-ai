@@ -208,7 +208,7 @@ describe('buildAccountEditFormLoad 媒体编辑装载（七项落表单）', () 
       id: 'acct-media-1',
       configRevision: 5,
       ownerSystemAccountId: 'sys-1',
-      providerCode: 'volcengine',
+      driverCode: 'volcengine',
       providerProtocolProfileId: VOLCENGINE_OPENAI_V1_PROFILE_ID,
       protocolCode: 'openai',
       protocolVersion: 'v1',

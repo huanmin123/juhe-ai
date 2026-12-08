@@ -331,18 +331,18 @@ func TestW1WOwnerFullBootTailArms(t *testing.T) {
 	//   - w1w-acc + 未知模型 schedule → resolve 失败（316-317）；
 	//   - w1w-acc-iso（quality_isolated）+ 到期 enforcement → 313-315
 	//     （EnforcementID 非空走 quality_recovery trigger）。
-	// 账户行 vendor/driver 用合法组合 'gpt','gpt'（通用连接器 generic_http
-	// 已退役，accounts_vendor_driver_consistency_check 要求 vendor_code 非空
-	// 且 connection_driver_code = vendor_code）。
+	// 账户行连接身份用 'gpt'（通用连接器 generic_http 已退役；revision 45 起
+	// vendor_code 列与 accounts_vendor_driver_consistency_check 已删，连接身份
+	// 唯一载体为 connection_driver_code NOT NULL）。
 	nowText := time.Now().UTC().Format(time.RFC3339Nano)
 	pastText := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
 	seedStatements := []string{
-		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,protocol_face,config_revision,dispatch_revision,created_at,updated_at)
-			VALUES ('w1w-acc','sys_admin','gpt','gpt','w1w-account','api_key','active','w1w-encrypted','chat_json','chat_completions',42,7,'` + nowText + `','` + nowText + `')`,
-		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,protocol_face,config_revision,dispatch_revision,created_at,updated_at)
-			VALUES ('w1w-acc-iso','sys_admin','gpt','gpt','w1w-account-isolated','api_key','quality_isolated','w1w-encrypted','chat_json','chat_completions',11,3,'` + nowText + `','` + nowText + `')`,
-		`INSERT INTO juhe_business.accounts (id,system_account_id,vendor_code,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,protocol_face,config_revision,dispatch_revision,created_at,updated_at)
-			VALUES ('w1w-acc-bad','sys_admin','gpt','gpt','w1w-account-bad','api_key','active','w1w-encrypted','chat_json','chat_completions',13,2,'` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.accounts (id,system_account_id,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,protocol_face,config_revision,dispatch_revision,created_at,updated_at)
+			VALUES ('w1w-acc','sys_admin','gpt','w1w-account','api_key','active','w1w-encrypted','chat_json','chat_completions',42,7,'` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.accounts (id,system_account_id,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,protocol_face,config_revision,dispatch_revision,created_at,updated_at)
+			VALUES ('w1w-acc-iso','sys_admin','gpt','w1w-account-isolated','api_key','quality_isolated','w1w-encrypted','chat_json','chat_completions',11,3,'` + nowText + `','` + nowText + `')`,
+		`INSERT INTO juhe_business.accounts (id,system_account_id,connection_driver_code,name,account_type,status,credentials_encrypted,health_check_endpoint_mode,protocol_face,config_revision,dispatch_revision,created_at,updated_at)
+			VALUES ('w1w-acc-bad','sys_admin','gpt','w1w-account-bad','api_key','active','w1w-encrypted','chat_json','chat_completions',13,2,'` + nowText + `','` + nowText + `')`,
 		// v27 支持项 + 检查模型引用（同一事务内在提交点满足延迟约束触发器）。
 		`INSERT INTO juhe_business.account_supported_models (account_id,id,upstream_model,match_mode,created_at,updated_at)
 			VALUES ('w1w-acc','asm_w1w_acc','gpt-4o','exact','` + nowText + `','` + nowText + `'),

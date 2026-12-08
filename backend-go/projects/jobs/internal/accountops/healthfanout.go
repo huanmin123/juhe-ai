@@ -57,12 +57,14 @@ func (s *Store) EnqueueAccountHealthInputsForAuthorizationSourceTx(ctx context.C
 	lockSuffix = `
 		FOR UPDATE`
 	// revision 38（设计 §9.11）：旧 type 列已更名 account_type；账户类型维度
-	// 已随 PLAN-20261130T030430596Z 删除，白名单只剩 vendor 一维。
+	// 已随 PLAN-20261130T030430596Z 删除，白名单只剩 vendor 一维（revision 45
+	// 起 vendor_code 列已删，连接身份唯一载体为 connection_driver_code，CHECK
+	// 曾强制两者恒等，词表与语义零变化）。
 	query := fmt.Sprintf(`SELECT id, config_revision, dispatch_revision
 		FROM %s
 		WHERE authorization_instance_source_account_id = ?
 			AND deleted_at IS NULL
-			AND (vendor_code IS NULL OR COALESCE(vendor_code, '') IN (%s))
+			AND (connection_driver_code IS NULL OR COALESCE(connection_driver_code, '') IN (%s))
 		ORDER BY id ASC%s`, s.table("accounts"),
 		sqlPlaceholders(len(authorizationFanoutVendorCodes)), lockSuffix)
 	args := []any{strings.TrimSpace(resourceID)}

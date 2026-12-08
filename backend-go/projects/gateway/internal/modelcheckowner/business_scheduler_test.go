@@ -18,7 +18,7 @@ func businessSchedulerAccountsDDL() []string {
 		// v27：账户健康检查模型列改 health_check_supported_model_id（指向
 		// account_supported_models 支持项的复合外键），旧 health_check_model
 		// 列拆除。
-		`CREATE TABLE juhe_business.accounts (id TEXT PRIMARY KEY,vendor_code TEXT,config_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
+		`CREATE TABLE juhe_business.accounts (id TEXT PRIMARY KEY,connection_driver_code TEXT,config_revision INTEGER,deleted_at TEXT,authorization_instance_authorization_id TEXT,status TEXT,health_check_supported_model_id TEXT,background_probe_enabled INTEGER NOT NULL DEFAULT 1)`,
 		`ALTER TABLE juhe_business.accounts ADD COLUMN dispatch_revision INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE juhe_business.accounts ADD COLUMN authorization_instance_source_account_id TEXT`,
 		`CREATE TABLE juhe_business.account_supported_models (account_id TEXT,id TEXT,upstream_model TEXT,match_mode TEXT)`,
@@ -43,7 +43,7 @@ func TestBusinessSchedulerClaimsScheduleAndCompletesWithLease(t *testing.T) {
 	db := newJ3BPGDatabase(t, append(businessSchedulerAccountsDDL(), businessSchedulerSchedulesDDL(),
 		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT)`)...)
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol')`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',4,NULL,NULL,'active','asm-gpt-5-6-sol')`)); err != nil {
 		t.Fatal(err)
 	}
 	seedSchedulerHealthSupport(t, db, "acct")
@@ -93,11 +93,11 @@ func TestBusinessSchedulerClaimsRecoveryWithImmutableLeasePayload(t *testing.T) 
 		`CREATE TABLE juhe_business.model_quality_policies (system_account_id TEXT PRIMARY KEY,revision INTEGER,profile TEXT,manual_enforcement_enabled INTEGER,penalty_threshold INTEGER,penalty_action TEXT,recovery_interval_minutes INTEGER,timeout_penalty_enabled BOOLEAN NOT NULL DEFAULT FALSE,custom_question_ids TEXT)`,
 		`CREATE TABLE juhe_business.account_quality_enforcements (account_id TEXT PRIMARY KEY,system_account_id TEXT,enforcement_id TEXT,generation INTEGER,state TEXT,action TEXT,recovery_model TEXT,account_config_revision INTEGER,policy_revision INTEGER,config_source_id TEXT,profile TEXT,penalty_threshold INTEGER,recovery_interval_minutes INTEGER,recovery_due_at TEXT,recovery_lease_owner TEXT,recovery_lease_until TEXT,updated_at TEXT,config_source TEXT)`)...)
 	now := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',8,NULL,NULL,'quality_isolated','asm-gpt-5-6-sol')`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id) VALUES ('acct','gpt',8,NULL,NULL,'quality_isolated','asm-gpt-5-6-sol')`)); err != nil {
 		t.Fatal(err)
 	}
 	seedSchedulerHealthSupport(t, db, "acct")
-	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,vendor_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,dispatch_revision) VALUES ('source','gpt',11,NULL,NULL,'active',NULL,13)`)); err != nil {
+	if _, err := db.Exec(j3bQ(`INSERT INTO accounts (id,connection_driver_code,config_revision,deleted_at,authorization_instance_authorization_id,status,health_check_supported_model_id,dispatch_revision) VALUES ('source','gpt',11,NULL,NULL,'active',NULL,13)`)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(j3bQ(`UPDATE accounts SET authorization_instance_source_account_id='source' WHERE id='acct'`)); err != nil {

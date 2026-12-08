@@ -17,7 +17,7 @@ func TestW14BRouteErrorArms(t *testing.T) {
 	env.seedAccount(t, "acc-w14b-rt", adminID, "w14b-rt", "active")
 
 	// options 查询参数矩阵（optionsHandler → ListOptionSummaries）。
-	code, _ := env.do(t, http.MethodGet, "/__aisys__/api/accounts/options?ids=acc-w14b-rt&keyword=w14b&providerCode=gpt&type=api_key&status=all&tagIds=t1&tagIds=t2&page=1&limit=20", "")
+	code, _ := env.do(t, http.MethodGet, "/__aisys__/api/accounts/options?ids=acc-w14b-rt&keyword=w14b&modelPrefix=gpt&type=api_key&status=all&tagIds=t1&tagIds=t2&page=1&limit=20", "")
 	if code != http.StatusOK {
 		t.Fatalf("options 查询应成功：%d", code)
 	}
@@ -143,8 +143,9 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-sh' WHERE id IN ('acc-w14b-e1','acc-w14b-e2')`)
 	env.exec(t, `UPDATE accounts SET proxy_profile_id = 'proxy-w14b-gone' WHERE id = 'acc-w14b-e3'`)
 
-	// 过滤收集：keyword 命中前两个；共享代理只导出一份引用。
-	ids, err := env.store.CollectExportIDs(ctx, map[string]any{"keyword": "w14b-e", "providerCode": "gpt", "type": "api_key", "status": "active"}, scope)
+	// 过滤收集：keyword 命中前两个；模型系列前缀（gpt，替代退役 providerCode）
+	// 命中全部 gpt-4o-mini 支持项行；共享代理只导出一份引用。
+	ids, err := env.store.CollectExportIDs(ctx, map[string]any{"keyword": "w14b-e", "modelPrefix": "gpt", "type": "api_key", "status": "active"}, scope)
 	if err != nil {
 		t.Fatalf("导出收集应成功：%v", err)
 	}
@@ -162,13 +163,14 @@ func TestW14BExportFiltersAndProxyRef(t *testing.T) {
 	if len(result.Document.Accounts) < 2 {
 		t.Fatalf("导出账户数不符：%d", len(result.Document.Accounts))
 	}
-	// exportFiltersOptions 纯函数分支（all/sorts/tagIds）。
+	// exportFiltersOptions 纯函数分支（all/sorts/tagIds；modelPrefix 的 "all"
+	// 归一为不过滤，替代退役 providerCode 键）。
 	options := exportFiltersOptions(map[string]any{
-		"keyword": " k ", "providerCode": "all", "type": "all",
+		"keyword": " k ", "modelPrefix": "all", "type": "all",
 		"status": []any{"active", "disabled"}, "schedulable": "enabled",
 		"tagIds": map[string]any{}, "sorts": []any{map[string]any{"field": "name", "order": "desc"}},
 	}, 2)
-	if options.Page != 2 || options.Keyword != "k" || options.ProviderCode != "" || options.Type != "" || options.Status != "active,disabled" || options.Schedulable != "enabled" || len(options.Sorts) != 1 {
+	if options.Page != 2 || options.Keyword != "k" || options.ModelPrefix != "" || options.Type != "" || options.Status != "active,disabled" || options.Schedulable != "enabled" || len(options.Sorts) != 1 {
 		t.Fatalf("过滤选项归一化不符：%+v", options)
 	}
 	if !strings.Contains(strings.Join([]string{options.Sorts[0].Field, options.Sorts[0].Order}, "|"), "name") {

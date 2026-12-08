@@ -20,8 +20,12 @@ type ListOptions struct {
 	Keyword  string
 	// ExactName 是内部调用的精确名称过滤（findDuplicateAccount 的重名判定）：
 	// 非空时追加 accounts.name = ?，与 Keyword 的包含匹配互不复用。
-	ExactName                 string
-	ProviderCode              string
+	ExactName string
+	// ModelPrefix 是「模型系列」前缀过滤参数（账户列表模型系列筛选与
+	// vendor_code 退役设计 §3.1，替代退役的 ProviderCode 等值筛选）：空 / all
+	// = 不过滤；十家厂商 code 经 vendorinfer 展开为前缀集合，其余值按字面
+	// 前缀匹配，命中 = 账户支持模型里存在以该前缀开头的名字（§3.2/§3.3）。
+	ModelPrefix               string
 	ProviderProtocolProfileID string
 	GroupID                   string
 	TagIDs                    []string
@@ -34,9 +38,11 @@ type ListOptions struct {
 	Domain string
 }
 
-// AccountListSortFields mirrors the allowed list sort field set.
+// AccountListSortFields mirrors the allowed list sort field set（供应商排序键
+// providerCode 随 vendor_code 退役删除，账户列表模型系列筛选与 vendor_code
+// 退役设计 §4.1）。
 var AccountListSortFields = map[string]bool{
 	"priority": true, "superPriority": true, "fallback": true, "name": true,
-	"type": true, "providerCode": true, "systemAccount": true, "concurrency": true,
+	"type": true, "systemAccount": true, "concurrency": true,
 	"status": true, "accountExpiresAt": true, "lastUsedAt": true,
 }

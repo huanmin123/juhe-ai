@@ -745,7 +745,9 @@ func applySourceConnections(account map[string]any, baseURL, preset string) {
 //
 // 供应商身份不再固定 openai：按来源模型列表经 vendorinfer 推断十家真实厂商（generic 不参与推断），
 // 用 registry 的 openai_v1 preset 与对应档案字面量落 providerCode /
-// providerProtocolProfileId；无法确定、跨厂商冲突或无兼容 preset 时返回
+// providerProtocolProfileId；推断结果仍由写链消费（选 connection preset 并
+// 派生 connection_driver_code 连接驱动列），不再落 accounts.vendor_code 列
+// （该列停写退役）。无法确定、跨厂商冲突或无兼容 preset 时返回
 // (nil, reason)，调用方跳过该条来源记录并把原因写入报告（含模型样本）。
 func buildSourceAPIKeyAccount(apiKeys []string, baseURL, name, groupName, status, proxyRef string, concurrency, rpm, priority int, notes, accountExpires string, models []string, vendorHint string) (map[string]any, string) {
 	target, skipReason := resolveSourceVendor(vendorHint, models)

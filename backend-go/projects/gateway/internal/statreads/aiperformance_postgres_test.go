@@ -377,7 +377,7 @@ func TestAiPerformanceKeywordPostgresEscapeKeepsWildcardsLiteral(t *testing.T) {
 func TestAiPerformanceSeriesKeepsRequestedAccountOrder(t *testing.T) {
 	fixture := newFixture(t)
 	seed := []string{
-		`INSERT INTO juhe_business.accounts (id, name, system_account_id, vendor_code, account_type, status)
+		`INSERT INTO juhe_business.accounts (id, name, system_account_id, connection_driver_code, account_type, status)
 			VALUES ('acct-a', '账户A', 'sys-owner-1', 'openai', 'api_key', 'active'),
 			       ('acct-b', '账户B', 'sys-owner-1', 'openai', 'api_key', 'active'),
 			       ('acct-c', '账户C', 'sys-owner-1', 'openai', 'api_key', 'active')`,

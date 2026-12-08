@@ -15,13 +15,13 @@ func seedInstanceAccount(t *testing.T, db *sql.DB, id, providerCode, sourceAccou
 	if deletedAt != "" {
 		deletedArg = deletedAt
 	}
-	var vendorArg any
+	var driverArg any
 	if providerCode != "" {
-		vendorArg = providerCode
+		driverArg = providerCode
 	}
-	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, connection_driver_code, name, status, credentials_encrypted, config_revision, dispatch_revision, authorization_instance_source_account_id, deleted_at, updated_at, created_at)
-		VALUES ($1, 'sys_admin', $2, 'gpt', $3, 'active', 'enc', 3, 5, $4, $5, '', '')`,
-		id, vendorArg, id, sourceAccountID, deletedArg)
+	_, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, connection_driver_code, name, status, credentials_encrypted, config_revision, dispatch_revision, authorization_instance_source_account_id, deleted_at, updated_at, created_at)
+		VALUES ($1, 'sys_admin', $2, $3, 'active', 'enc', 3, 5, $4, $5, '', '')`,
+		id, driverArg, id, sourceAccountID, deletedArg)
 	if err != nil {
 		t.Fatal(err)
 	}

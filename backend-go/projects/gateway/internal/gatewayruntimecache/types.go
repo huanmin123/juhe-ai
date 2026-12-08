@@ -398,9 +398,10 @@ type OpenAIAccountSecret struct {
 	Credentials                  map[string]any `json:"credentials"`
 
 	// VendorCode / ConnectionDriverCode 是供应商解耦后的账户连接身份（供应商
-	// 与上游协议面重构设计 §1.1/§2.1）：组合根按账户行 vendor_code /
-	// connection_driver_code 投影（授权实例经来源账户 resource_* 列）。vendor
-	// 值域与旧 providerCode 同名（gpt/xai/deepseek/anthropic/gemini/glm/
+	// 与上游协议面重构设计 §1.1/§2.1；revision 45 起 accounts.vendor_code 列
+	// 已删，CHECK 曾强制两者恒等）：组合根按账户行 connection_driver_code 投影
+	//（授权实例经来源账户 resource_* 列），VendorCode 字段由 driver 列回填，值
+	// 恒等。vendor 值域与旧 providerCode 同名（gpt/xai/deepseek/anthropic/gemini/glm/
 	// minimax/volcengine/qwen/moonshot/generic），registry 注册厂商的 VendorCode 恒非空。
 	VendorCode           string `json:"vendorCode"`
 	ConnectionDriverCode string `json:"connectionDriverCode"`

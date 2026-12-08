@@ -140,20 +140,28 @@ func runMatrixForRef(t *testing.T, ref, matrixSecret string, mockdata bool) {
 		t.Fatalf("[%s] 读 schema_state 失败: %v", ref, err)
 	}
 	// applied 是「注册表步骤数」而非 SchemaRevision：revision 序列有断号
-	//（rev7 已随退役删除；14..19、21、24 为纯 DDL 空号不入账本），当前 28 步
-	//（revision 28 authz-recipient-consent-governance 为第 17 个注册步骤，
-	// revision 37 account-connector-free-model-names 为第 23 个，PLAN
-	// PLAN-20261125T134956381Z P1/P6；revision 38
+	//（rev7 已随退役删除；14..19、21、24、43、44 为纯 DDL 空号不入账本），
+	// 当前 29 步（revision 28 authz-recipient-consent-governance 为第 17 个
+	// 注册步骤，revision 37 account-connector-free-model-names 为第 23 个，
+	// PLAN PLAN-20261125T134956381Z P1/P6；revision 38
 	// account-schema-final-convergence 为第 24 个，revision 39
 	// account-type-dimension-retirement 为第 25 个，revision 40
 	// account-protocol-face 为第 26 个，revision 41
 	// account-single-protocol 为第 27 个，revision 42
-	// generic-vendor-seed 为第 28 个）；schema_state 才按最高
-	// revision 落值。与 upgrade_registry_golden 是两处独立计数，改任一处必须
-	// 同步另一处。
-	if applied != 28 || stateRevision != contracts.SchemaRevision {
-		t.Fatalf("[%s] 账本 applied=%d（want 28 步）/ state revision=%d（want %d）",
+	// generic-vendor-seed 为第 28 个，revision 45
+	// accounts-vendor-code-drop 为第 29 个，PLAN-20261208T025611Z）；
+	// schema_state 才按最高 revision 落值。与 upgrade_registry_golden 是两处
+	// 独立计数，改任一处必须同步另一处。
+	if applied != 29 || stateRevision != contracts.SchemaRevision {
+		t.Fatalf("[%s] 账本 applied=%d（want 29 步）/ state revision=%d（want %d）",
 			ref, applied, stateRevision, contracts.SchemaRevision)
+	}
+	// revision 45（accounts-vendor-code-drop）删列后的存量行可写性：列与一致性
+	// CHECK 删除、dirty 触发器函数重装后，账户 UPDATE 不得再引用 vendor_code
+	//（否则任何账户行变更都会 42703，列表可用性投影永久失败）。
+	if _, err := td.DB.ExecContext(context.Background(),
+		`UPDATE juhe_business.accounts SET notes = COALESCE(notes, '') WHERE deleted_at IS NULL`); err != nil {
+		t.Fatalf("[%s] revision 45 删列后账户 UPDATE 失败（42703 = dirty 触发器函数未重装）: %v", ref, err)
 	}
 	// 迁移交换表的 _next NOT NULL 约束必须在第 7 步改名为 fresh 同名；
 	// 残留 _next_ 名称会让 PostgresActualShapeDigest 与 fresh 永久不一致。

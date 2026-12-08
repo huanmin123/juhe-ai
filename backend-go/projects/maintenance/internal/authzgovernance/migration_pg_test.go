@@ -71,6 +71,15 @@ func seedLegacyGovernanceShape(ctx context.Context, t *testing.T, db *sql.DB) {
 	// 在册成员过滤时引用；现行 schema 已随硬删除裁决移除）。
 	exec(`ALTER TABLE juhe_business.system_team_members
 		ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active'`)
+	// revision 45 起 fresh 建表无 vendor_code 列（连接身份唯一载体为
+	// connection_driver_code）；rev28 期存量形状仍带该列与一致性 CHECK，
+	// 夹具补回（与历史 expand 期形状一致，fixtures 两列恒等同值）。
+	exec(`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS vendor_code text`)
+	exec(`ALTER TABLE juhe_business.accounts
+		DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`)
+	exec(`ALTER TABLE juhe_business.accounts
+		ADD CONSTRAINT accounts_vendor_driver_consistency_check
+		CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`)
 	// rev28 加列（类型与 2026-11-21 expand DDL 一致）。
 	for _, ddl := range []string{
 		`ALTER TABLE juhe_business.resource_authorization_grants ADD COLUMN IF NOT EXISTS acceptance_mode text NOT NULL DEFAULT 'legacy'`,

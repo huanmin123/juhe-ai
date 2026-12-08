@@ -862,7 +862,7 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 		providerCode, credentialsText string
 	)
 	query := fmt.Sprintf(`
-      SELECT COALESCE(a.vendor_code, ''), a.credentials_encrypted, p.id, p.type, p.host, p.port, p.username, p.password_encrypted
+      SELECT COALESCE(a.connection_driver_code, ''), a.credentials_encrypted, p.id, p.type, p.host, p.port, p.username, p.password_encrypted
       FROM %s a
       LEFT JOIN %s p ON p.id = a.proxy_profile_id
       WHERE a.id = ? AND a.deleted_at IS NULL
@@ -888,11 +888,12 @@ func (r *balanceDetectRuntime) buildQueryInput(ctx context.Context, candidate op
 		inputVersion = *candidate.InputVersion
 	}
 	now := r.nowFunc().UTC()
-	// generic_http / 空 vendor 账户已退役（DB CHECK 要求 vendor_code 非空）；
+	// generic_http / 空 vendor 账户已退役（revision 45 起 vendor_code 列已删，
+	// connection_driver_code NOT NULL 且 CHECK 曾强制两者恒等）；
 	// 余额探测只接受真实厂商身份，异常空值 fail closed。
 	providerCode = strings.TrimSpace(providerCode)
 	if providerCode == "" {
-		return accountbalance.Input{}, errors.New("余额自动探测候选缺少 vendor_code")
+		return accountbalance.Input{}, errors.New("余额自动探测候选缺少 connection_driver_code")
 	}
 	input := accountbalance.Input{
 		AccountID:       candidate.ID,

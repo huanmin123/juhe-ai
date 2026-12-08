@@ -49,7 +49,7 @@ console.log('account-api-key-runtime-list-menu 前端回归通过')
 function account(overrides: Partial<AccountListItem>): AccountListItem {
   return {
     id: 'account-key-runtime-menu',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name: 'Key 运行态菜单回归账户',
     type: 'api_key',
     status: 'active',

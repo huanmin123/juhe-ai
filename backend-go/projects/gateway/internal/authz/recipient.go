@@ -339,9 +339,10 @@ func (s *Store) revokeSourceForResourceChange(ctx context.Context, tx *sql.Tx, s
 func (s *Store) syncInstanceFromSource(ctx context.Context, tx *sql.Tx, instanceID, sourceAccountID, now string) error {
 	// revision 38（设计 §9.11）：protocol 两列退役，实例同步不再复制协议身份
 	// （读面由连接 registry surface 派生）。
+	// revision 45：vendor_code 列已删，实例继承只同步 connection_driver_code
+	//（CHECK 曾强制两者恒等，值恒等）。
 	_, err := tx.ExecContext(ctx, s.bind(`UPDATE `+s.table("accounts")+` inst
-		SET vendor_code = NULLIF(src.vendor_code, ''),
-			connection_driver_code = src.connection_driver_code,
+		SET connection_driver_code = src.connection_driver_code,
 			capability_domain = COALESCE(src.capability_domain, 'chat'),
 			background_probe_enabled = COALESCE(src.background_probe_enabled, 1),
 			temporary_unavailable_continuous_probe_enabled = COALESCE(src.temporary_unavailable_continuous_probe_enabled, 0),

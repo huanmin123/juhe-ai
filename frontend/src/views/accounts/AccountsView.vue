@@ -28,7 +28,6 @@
       :group-options-loading="filterGroupOptionsLoading"
       :is-management-view="isManagementView"
       :providers="providers"
-      :provider-options-loading="providerOptionsLoading"
       :refresh-loading="loading"
       :all-loaded-selected="allLoadedAccountsSelected"
       :selected-count="selectedAccounts.length"
@@ -54,7 +53,7 @@
       @update:group-id="filters.groupId = $event"
       @update:group-selection="filters.group = $event"
       @update:keyword="filters.keyword = $event"
-      @update:provider-code="handleProviderFilterChange"
+      @update:model-prefix="handleModelPrefixFilterChange"
       @update:status="filters.status = $event"
       @update:system-account-id="filters.systemAccountId = $event"
       @update:system-account-selection="filters.systemAccount = $event"
@@ -1287,7 +1286,7 @@ function loadCreateWizardGroupOptions(): void {
   void loadGroupOptions()
 }
 const {
-  handleProviderFilterChange,
+  handleModelPrefixFilterChange,
   handleSystemAccountFilterChange,
   rememberAccountGroupLabels,
   resetFilters,

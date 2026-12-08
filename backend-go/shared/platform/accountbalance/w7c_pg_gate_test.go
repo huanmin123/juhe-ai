@@ -82,9 +82,9 @@ func w7cGoldenBusinessDDL(t *testing.T) []string {
 
 // w7cBusinessGoldenPrepare 返回注入 golden 业务 schema 的 prepare：执行模型
 // 与 schema.EnsurePostgres 相同（SET search_path + 原文语句，专用连接保证
-// search_path 生效），随后种子 'gpt' vendor——候选 SQL 以 vendor_code 过滤且
-// 权威 accounts.vendor_code 带 FK→vendors.code（契约来源：供应商注册表十家
-// 真实厂商，'gpt' 保证候选通过 Input.Validate）。
+// search_path 生效），随后种子 'gpt' vendor——候选 SQL 以 connection_driver_code
+// 过滤且取值属于供应商注册表词表（revision 45 起 accounts.vendor_code 列与
+// vendors FK 已删，'gpt' 保证候选通过 Input.Validate）。
 func w7cBusinessGoldenPrepare(statements []string) pgtestkit.PrepareFunc {
 	return func(ctx context.Context, db *sql.DB) error {
 		if _, err := db.ExecContext(ctx, `CREATE SCHEMA IF NOT EXISTS juhe_business`); err != nil {
@@ -210,19 +210,20 @@ func w7cSeedCandidate(t *testing.T, db *sql.DB, id, baseURL, credentialJSON, con
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), w7cScanLimitBudget)
 	defer cancel()
-	// 目标 schema 身份列：vendor_code + connection_driver_code（设计 §9.11，
-	// provider_code/provider_protocol_profile_id 已删除）。'gpt' 是注册表
-	// 真实厂商（golden prepare 已种子 vendors 行），非空 vendor 保证候选通过
+	// 目标 schema 身份列：connection_driver_code（设计 §9.11；
+	// provider_code/provider_protocol_profile_id 已删除，vendor_code 列又随
+	// revision 45 删列，CHECK 曾强制两者恒等，值恒等）。'gpt' 是注册表
+	// 真实厂商（golden prepare 已种子 vendors 行），非空 driver 保证候选通过
 	// Input.Validate；accounts.system_account_id 无外键，'w7c-sys' 字面量即
 	// 满足 NOT NULL 契约。
 	if _, err := db.ExecContext(ctx, `
 INSERT INTO juhe_business.accounts (
-  id, system_account_id, config_revision, dispatch_revision, vendor_code, connection_driver_code,
+  id, system_account_id, config_revision, dispatch_revision, connection_driver_code,
   name, account_type, protocol_face, status, credentials_encrypted, schedulable,
   balance_query_enabled, balance_query_config_json, balance_query_next_refresh_at, proxy_profile_id,
   deleted_at, authorization_instance_authorization_id, health_check_supported_model_id, health_check_endpoint_mode,
   created_at, updated_at
-) VALUES ($1,'w7c-sys',1,1,'gpt','gpt',$1,'api_key','chat_completions','active',$2,1,$3::integer,$4,$5,NULLIF($6,''),NULL,NULL,NULL,'chat_json',$7,$7)
+) VALUES ($1,'w7c-sys',1,1,'gpt',$1,'api_key','chat_completions','active',$2,1,$3::integer,$4,$5,NULLIF($6,''),NULL,NULL,NULL,'chat_json',$7,$7)
 ON CONFLICT (id) DO UPDATE SET credentials_encrypted=excluded.credentials_encrypted,
   balance_query_enabled=excluded.balance_query_enabled, balance_query_config_json=excluded.balance_query_config_json,
   balance_query_next_refresh_at=excluded.balance_query_next_refresh_at, proxy_profile_id=excluded.proxy_profile_id,

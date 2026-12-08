@@ -123,9 +123,9 @@ type ResetSummary struct {
 	Credentials      accountscore.Credentials
 	Status           string
 	Schedulable      bool
-	// ProviderCode 承载 accounts.vendor_code（供应商解耦设计 §2.1：vendor 值域
-	// 与旧 providerCode 同名，NULL 归一空串）。
-	ProviderCode                       string
+	// DriverCode 承载 accounts.connection_driver_code 连接驱动身份
+	// （供应商解耦设计 §2.1：驱动值域与旧 providerCode 同名，NULL 归一空串）。
+	DriverCode                         string
 	ProtocolCode                       string
 	ProtocolVersion                    string
 	SystemAccountID                    string
@@ -1531,7 +1531,7 @@ func (s *Service) findOwnerResetSummary(ctx context.Context, id, scoped string) 
 	var credentialsEncrypted sql.NullString
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.dispatch_revision,
 			accounts.name, accounts.status, accounts.schedulable,
-			COALESCE(accounts.vendor_code, ''),
+			COALESCE(accounts.connection_driver_code, ''),
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.system_account_id,
@@ -1552,7 +1552,7 @@ func (s *Service) findOwnerResetSummary(ctx context.Context, id, scoped string) 
 		LIMIT 1`), args...).Scan(
 		&row.ID, &row.ConfigRevision, &row.DispatchRevision,
 		&row.Name, &row.Status, &schedulable,
-		&row.ProviderCode, &row.ProtocolCode,
+		&row.DriverCode, &row.ProtocolCode,
 		&row.ProtocolVersion, &row.SystemAccountID,
 		&credentialsEncrypted, &row.AccountExpiresAt, &row.CooldownUntil,
 		&row.LastErrorCode, &row.LastErrorMessage, &row.LastErrorTraceID,
@@ -1593,7 +1593,7 @@ func (s *Service) findAuthorizedResetSummary(ctx context.Context, id, scoped str
 	var credentialsEncrypted sql.NullString
 	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.config_revision, accounts.dispatch_revision,
 			accounts.name, accounts.status, accounts.schedulable,
-			COALESCE(accounts.vendor_code, ''),
+			COALESCE(accounts.connection_driver_code, ''),
 			`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
 			`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
 			accounts.system_account_id,
@@ -1638,7 +1638,7 @@ func (s *Service) findAuthorizedResetSummary(ctx context.Context, id, scoped str
 		LIMIT 1`), args...).Scan(
 		&row.ID, &row.ConfigRevision, &row.DispatchRevision,
 		&row.Name, &row.Status, &schedulable,
-		&row.ProviderCode, &row.ProtocolCode,
+		&row.DriverCode, &row.ProtocolCode,
 		&row.ProtocolVersion, &row.SystemAccountID,
 		&credentialsEncrypted, &row.AccountExpiresAt, &row.CooldownUntil,
 		&row.LastErrorCode, &row.LastErrorMessage, &row.LastErrorTraceID,

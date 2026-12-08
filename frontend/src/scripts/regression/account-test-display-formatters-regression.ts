@@ -18,7 +18,7 @@ const oauthAccount = accountFixture({
 })
 const anthropicAccount = accountFixture({
   id: 'account_test_display_anthropic',
-  providerCode: 'anthropic',
+  driverCode: 'anthropic',
   providerProtocolProfileId: 'profile_anthropic_anthropic_v1',
   protocolCode: 'anthropic',
   protocolVersion: 'v1',
@@ -323,7 +323,7 @@ console.log('账户测试展示 formatter 回归通过：单账号输出、运�
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     id: 'account_test_display',
-    providerCode: 'openai',
+    driverCode: 'openai',
     name: '测试账户',
     protocolFamily: 'openai',
     credentials: {},
@@ -346,7 +346,7 @@ function resultFixture(account: AccountSummary, overrides: Partial<AccountTestRe
   return {
     accountId: account.id,
     accountName: account.name,
-    providerCode: account.providerCode,
+    providerCode: account.driverCode,
     type: account.type,
     success: true,
     message: '测试成功',
@@ -362,7 +362,7 @@ function taskFixture(account: AccountSummary, overrides: Partial<AccountTestTask
     id: `task_${account.id}`,
     accountId: account.id,
     accountName: account.name,
-    providerCode: account.providerCode,
+    providerCode: account.driverCode,
     type: account.type,
     status: 'queued',
     createdAt: now,

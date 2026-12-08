@@ -170,6 +170,16 @@ const ArchitectureVersion = "go-projects-v1"
 // to a generic relay identity and satisfy the accounts.vendor_code FK.
 // No table shape changes: the step is a pure seed (Satisfied = row present and
 // enabled, Apply = upsert by code), additive and online-safe.
+// Revision 45 is the accounts.vendor_code retirement batch (2026-12-08 用户
+// 裁决，账户列表模型系列筛选与 vendor_code 退役设计 §4.2): the accounts
+// vendor dimension is dropped for good — vendor_code column, its CHECK
+// accounts_vendor_driver_consistency_check and the vendor_code→vendors FK go
+// away; connection_driver_code (historically CHECK-equal to vendor_code) is
+// the sole carrier of the connection identity. Registered
+// accounts-vendor-code-drop step (Destructive, RequiredBeforeStartup): the
+// new write chain no longer writes vendor_code (INSERT fails against the
+// CHECK) and the old binary fails the contracts v32 column list after the
+// drop — both directions force upgrade-before-binary-swap.
 // Revision 43 is the usage scope daily prefix batch (2026-12-05 统计前缀读面
 // 与前端保活治理): juhe_stats gains usage_scope_daily_prefix,
 // usage_scope_daily_prefix_dirty, the end-date lookup index and the stat_date
@@ -187,7 +197,7 @@ const ArchitectureVersion = "go-projects-v1"
 // databases; golden updated accordingly). The two DROP TABLE statements run
 // via EnsureDestructive with no schema_migrations step (DDL-only revision like
 // the B09 authorization window drops).
-const SchemaRevision int64 = 44
+const SchemaRevision int64 = 45
 
 // MinRequiredRevision 是本二进制正常运行所需的最低库结构版本（多节点发布
 // 设计 §5.1）：有结构变更的发布批次等于本批 SchemaRevision；库低于该值时

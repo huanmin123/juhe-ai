@@ -235,14 +235,9 @@ func (d *Deps) ensureTargetGroup(ctx context.Context, ownerID, groupName string)
 // Provider availability.
 // ---------------------------------------------------------------------------
 
-type providerProfile struct {
-	ID           string
-	ProviderCode string
-}
-
 // loadProvider mirrors the listProviders().find(code) + enabled checks. 目标
 // schema（§9.1）：供应商读 vendors 单表；通用连接器（generic_http）与空 vendor
-// 已退场，九厂商之外一律按未注册拒绝。
+// 已退场，十家厂商与 generic 之外一律按未注册拒绝。
 func (d *Deps) loadProvider(ctx context.Context, providerCode string) (enabled bool, err error) {
 	var providerEnabled int64
 	queryErr := d.db().QueryRowContext(ctx, d.bind(`SELECT enabled FROM `+d.table("vendors")+`
@@ -257,22 +252,6 @@ func (d *Deps) loadProvider(ctx context.Context, providerCode string) (enabled b
 		return false, errors.New("供应商已停用：" + providerCode)
 	}
 	return true, nil
-}
-
-// requireProviderProfile mirrors requireProviderProtocolProfile. 目标 schema
-// （§9.3）已删除 provider_protocol_profiles：历史档案 ID 按 registry 映射为
-// vendor × chat 的协议族，账户类型维度已随 OAuth 退场删除。
-func (d *Deps) requireProviderProfile(ctx context.Context, providerCode string, profileID string) (*providerProfile, error) {
-	if profileID == "" {
-		return nil, errors.New("providerProtocolProfileId 不能为空")
-	}
-	if _, err := d.loadProvider(ctx, providerCode); err != nil {
-		return nil, err
-	}
-	if _, err := publicFamilyForProfile(providerCode, profileID); err != nil {
-		return nil, err
-	}
-	return &providerProfile{ID: profileID, ProviderCode: providerCode}, nil
 }
 
 // ---------------------------------------------------------------------------

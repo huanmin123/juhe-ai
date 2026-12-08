@@ -121,6 +121,6 @@ func TestW14JNormalizeProjectionWriteArms(t *testing.T) {
 	if _, err := normalizeProjectionWrite(longConcurrency); err == nil {
 		t.Fatal("超长 concurrencyAccountId 必须报错")
 	}
-	// §9.11 后 loader 按 COALESCE(vendor_code,'') 投影：generic_http 账户
+	// §9.11 后 loader 按 COALESCE(connection_driver_code,'') 投影：generic_http 账户
 	// provider 维度投影列已退役（B4①）：normalize 不再收 providerCode。
 }

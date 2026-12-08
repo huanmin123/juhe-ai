@@ -117,10 +117,11 @@ func (s *Store) RevalidatePool(ctx context.Context, accountID string, expectedCo
 // loadRevalidateAccountRow 等价 revalidate 的首个账户读取（含凭据）。
 func (s *Store) loadRevalidateAccountRow(ctx context.Context, accountID string) (*revalidateAccountRow, error) {
 	// 供应商解耦（供应商与上游协议面重构设计 §2.1）：accounts.provider_code
-	// 列退役，连接身份读 vendor_code（值域与旧 providerCode 同名，NULL 归一
+	// 列退役，连接身份读 connection_driver_code（revision 45 起 vendor_code 列
+	// 已删，CHECK 曾强制两者恒等；值域与旧 providerCode 同名，NULL 归一
 	// 空串）；COALESCE 别名保持行投影字段名不变。时间计划闸门
 	// （availability_schedule_gate）同列读取，时段外按不可调度拒绝。
-	query := s.bind(fmt.Sprintf(`SELECT COALESCE(vendor_code, '') AS provider_code,
+	query := s.bind(fmt.Sprintf(`SELECT COALESCE(connection_driver_code, '') AS provider_code,
       `+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_code,
       `+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+` AS protocol_version,
       status, schedulable, availability_schedule_gate, config_revision, credentials_encrypted

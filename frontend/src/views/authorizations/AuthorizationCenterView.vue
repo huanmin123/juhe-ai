@@ -794,7 +794,7 @@ async function loadCreateResources(keyword = '') {
         : await api.myAccounts.options({ keyword: search, limit: 50 })
       next = accounts
         .filter((item) => !item.accountAuthorizationId)
-        .map((item) => ({ value: item.id, label: `${item.name} · ${item.providerCode}` }))
+        .map((item) => ({ value: item.id, label: `${item.name} · ${item.driverCode}` }))
     } else {
       const groups = isManagementView.value
         ? await api.groups.authorizationOptions({ systemAccountId: ownerID, keyword: search, limit: 50 })

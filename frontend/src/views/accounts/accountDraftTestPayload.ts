@@ -107,7 +107,7 @@ export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput
     id: input.accountDetail?.id ?? `draft:${Date.now()}`,
     systemAccountId: ownerSystemAccountId,
     ownerSystemAccountId,
-    providerCode: input.draftPayload.providerCode,
+    driverCode: input.draftPayload.providerCode,
     providerProtocolProfileId: input.accountDetail?.providerProtocolProfileId ?? input.protocolProfile?.id ?? '',
     protocolCode: input.accountDetail?.protocolCode ?? input.protocolProfile?.protocolCode,
     protocolVersion: input.accountDetail?.protocolVersion ?? input.protocolProfile?.protocolVersion,

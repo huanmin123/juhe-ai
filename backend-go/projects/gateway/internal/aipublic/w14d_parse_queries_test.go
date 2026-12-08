@@ -23,14 +23,14 @@ func w14dQuery(pairs ...string) url.Values {
 func TestW14dParseAccountListQuery(t *testing.T) {
 	// The happy path fills every optional filter.
 	query, issue := parseAccountListQuery(w14dQuery("targetUsername", " alice ",
-		"targetGroupName", "g", "providerCode", "gpt", "providerProtocolProfileId", "p1",
+		"targetGroupName", "g", "modelPrefix", "deepseek", "providerProtocolProfileId", "p1",
 		"groupId", "grp", "keyword", "kw", "status", "active",
 		"schedulable", "enabled", "page", "2", "pageSize", "50"))
 	if issue != "" {
 		t.Fatalf("happy path: %q", issue)
 	}
 	if query.TargetUsername != "alice" || !query.HasGroupName || query.TargetGroupName != "g" ||
-		!query.HasProvider || query.ProviderCode != "gpt" || !query.HasProfileID ||
+		!query.HasModelPrefix || query.ModelPrefix != "deepseek" || !query.HasProfileID ||
 		!query.HasGroupID || !query.HasKeyword || query.Keyword != "kw" ||
 		!query.HasStatus || query.Schedulable != "enabled" || query.Page != 2 || query.PageSize != 50 {
 		t.Fatalf("parsed query: %+v", query)
@@ -38,6 +38,10 @@ func TestW14dParseAccountListQuery(t *testing.T) {
 	// 已删除的账户类型维度不再是合法 query key。
 	if _, issue = parseAccountListQuery(w14dQuery("targetUsername", "alice", "type", "api_key")); issue != "Unrecognized key(s) in object: type" {
 		t.Fatalf("type must be rejected as unknown key: %q", issue)
+	}
+	// 退役的 providerCode 等值参数不再是合法 query key（vendor_code 退役设计 §3.1）。
+	if _, issue = parseAccountListQuery(w14dQuery("targetUsername", "alice", "providerCode", "gpt")); issue != "Unrecognized key(s) in object: providerCode" {
+		t.Fatalf("providerCode must be rejected as unknown key: %q", issue)
 	}
 	// Unknown keys.
 	_, issue = parseAccountListQuery(w14dQuery("targetUsername", "a", "bogus", "1"))

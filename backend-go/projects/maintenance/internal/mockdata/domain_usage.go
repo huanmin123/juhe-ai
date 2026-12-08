@@ -290,8 +290,10 @@ func loadUsageResources(ctx context.Context, e *env) (usageResources, error) {
 	}
 
 	// 账户检查模型是支持项引用（v27 不再保存自由文本列）：经本账户支持项取
-	// 上游原名，供未命中目录的场景作为 requested model 默认值。
-	accountRows, err := e.db.QueryContext(ctx, `SELECT a.id, a.system_account_id, COALESCE(a.vendor_code,''),
+	// 上游原名，供未命中目录的场景作为 requested model 默认值。revision 45：
+	// vendor_code 列退役，vendor 换轨 connection_driver_code（历史 CHECK 强制
+	// 两列恒等，值语义零变化）。
+	accountRows, err := e.db.QueryContext(ctx, `SELECT a.id, a.system_account_id, COALESCE(a.connection_driver_code,''),
 		COALESCE(s.upstream_model,'')
 		FROM `+bt("accounts")+` a
 		LEFT JOIN `+bt("account_supported_models")+` s ON s.account_id = a.id AND s.id = a.health_check_supported_model_id

@@ -103,10 +103,10 @@ func (e *testEnv) seedM11Account(t *testing.T, id, ownerID, name, accountType, s
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	checkModelID := e.seedSupportItem(t, id, "gpt-4o-mini")
-	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	e.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, schedulable, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', ?, ?, ?, ?, 'sk-***', ?, 1, ?, ?)`,
+		VALUES (?, ?, 'gpt', ?, ?, ?, ?, 'sk-***', ?, 1, ?, ?)`,
 		id, ownerID, name, accountType, status, sealed, checkModelID, now, now)
 }
 

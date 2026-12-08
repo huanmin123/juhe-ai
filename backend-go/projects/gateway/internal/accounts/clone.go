@@ -35,9 +35,12 @@ type CloneCredentialOptions struct {
 
 // CloneContext mirrors AccountCloneContext.
 type CloneContext struct {
-	ID                        string `json:"id"`
-	ConfigRevision            int64  `json:"configRevision"`
-	ProviderCode              string `json:"providerCode"`
+	ID             string `json:"id"`
+	ConfigRevision int64  `json:"configRevision"`
+	// DriverCode 是源账户连接驱动身份（账户列表模型系列筛选与 vendor_code 退役
+	// 设计 §4.1：克隆上下文读通道由 providerCode 换轨 driverCode，前端
+	// AccountCloneContext.driverCode 同名消费）。
+	DriverCode                string `json:"driverCode"`
 	ProviderProtocolProfileID string `json:"providerProtocolProfileId"`
 	ProtocolCode              string `json:"protocolCode"`
 	ProtocolVersion           string `json:"protocolVersion"`
@@ -228,7 +231,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 		boundGroupRecordUpdAt    sql.NullString
 	}
 	err := s.db.QueryRowContext(ctx, s.bind(`SELECT accounts.id, accounts.config_revision,
-			accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code,
+			accounts.system_account_id, COALESCE(accounts.connection_driver_code, '') AS provider_code,
 			'' AS provider_protocol_profile_id,
 			accounts.health_check_connection_id,
 			COALESCE((SELECT account_connections.connection_preset_code
@@ -427,7 +430,7 @@ func (s *Store) readCloneContextOnce(ctx context.Context, id string, access Acce
 	context := &CloneContext{
 		ID:                        row.id,
 		ConfigRevision:            row.configRevision,
-		ProviderCode:              row.providerCode,
+		DriverCode:                row.providerCode,
 		ProviderProtocolProfileID: row.providerProtocolProfileID,
 		ProtocolCode:              row.protocolCode,
 		ProtocolVersion:           row.protocolVersion,

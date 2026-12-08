@@ -73,7 +73,7 @@ func seedMediaVideoAccount(t *testing.T, db *sql.DB, fixture *chainFixture, id, 
 		}
 	}
 	seed(`INSERT INTO accounts (
-			id, system_account_id, vendor_code, name, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at
+			id, system_account_id, connection_driver_code, name, status, schedulable, concurrency_limit, priority, capability_domain, credentials_encrypted, deleted_at
 		) VALUES (?, ?, 'gpt', ?, 'active', 1, 0, ?, 'video', ?, NULL)`,
 		id, fixture.systemAccount, id, priority, mustEncryptCredentials(t, credentials))
 	seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at) VALUES (?, ?, ?, 1, ?)`,
@@ -810,7 +810,7 @@ func TestChainMediaJobRepoRoundTrip(t *testing.T) {
 		created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`); err != nil {
 		t.Fatalf("create media_jobs: %v", err)
 	}
-	if _, err := db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, vendor_code TEXT, name TEXT)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE accounts (id TEXT PRIMARY KEY, connection_driver_code TEXT, name TEXT)`); err != nil {
 		t.Fatalf("create accounts: %v", err)
 	}
 	if _, err := db.Exec(`CREATE TABLE api_keys (id TEXT PRIMARY KEY, name TEXT)`); err != nil {

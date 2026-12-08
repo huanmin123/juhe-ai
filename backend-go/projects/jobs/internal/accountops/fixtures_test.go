@@ -46,8 +46,9 @@ const accountOpsFixtureSchema = `CREATE TABLE juhe_business.accounts (
 	dispatch_revision bigint NOT NULL DEFAULT 1,
 	circuit_projection_revision bigint NOT NULL DEFAULT 0,
 	system_account_id text NOT NULL,
-	vendor_code text,
-	connection_driver_code text NOT NULL,
+	-- revision 45：vendor_code 列已删；夹具保持 driver 可空仅为 NULL 臂容错
+	--（生产 NOT NULL，历史 vendor_code NULL 行随删列消失）。
+	connection_driver_code text,
 	name text NOT NULL,
 	status text NOT NULL DEFAULT 'pending_test',
 	credentials_encrypted text NOT NULL,

@@ -467,25 +467,55 @@ func TestWCAccountValidation(t *testing.T) {
 	}
 }
 
-// TestWCAccountListFilters：账号列表的 profile/group 解析与过滤分支。
+// TestWCAccountListFilters：账号列表的 profile/group 解析与过滤分支
+// （providerCode 守卫已随列表参数退役删除，vendor_code 退役设计 §3.1）。
 func TestWCAccountListFilters(t *testing.T) {
 	env := newWCLifeEnv(t)
 	accountID := wcAddAccount(t, env, wcAccountBody(`"concurrencyLimit":9,"priority":2,"notes":"备注","status":"active"`))
 
-	// profileId 过滤缺 providerCode → 400。
+	// profileId 过滤已 vendor-free：单独提交按健康检查连接 preset 真实匹配。
 	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&providerProtocolProfileId=profile_gpt_openai_v1", "", wcLifeToken)
-	if status != http.StatusBadRequest || payload["message"] != "按协议档案查询时必须提供 providerCode" {
-		t.Fatalf("profile 过滤缺供应商: %d %v", status, payload)
+	if status != http.StatusOK {
+		t.Fatalf("profile 过滤: %d %v", status, payload)
 	}
 
-	// groupName 过滤缺 providerCode → 400。
+	// modelPrefix 命中断言（公开面同口径，设计 §3.2/§3.3）：账户支持模型
+	// gpt-4o-mini（exact）以 gpt 开头 → modelPrefix=gpt 命中；大小写不敏感。
+	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&modelPrefix=gpt", "", wcLifeToken)
+	if status != http.StatusOK {
+		t.Fatalf("modelPrefix 过滤: %d %v", status, payload)
+	}
+	if items := payload["data"].(map[string]any)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != accountID {
+		t.Fatalf("modelPrefix=gpt 必须命中新建账号: %v", items)
+	}
+	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&modelPrefix=GPT", "", wcLifeToken)
+	if status != http.StatusOK {
+		t.Fatalf("modelPrefix 大写: %d %v", status, payload)
+	}
+	if items := payload["data"].(map[string]any)["items"].([]any); len(items) != 1 {
+		t.Fatalf("modelPrefix 匹配必须大小写不敏感: %v", items)
+	}
+
+	// groupName 过滤不再要求 providerCode：按组名直接解析命中。
 	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&targetGroupName=福利", "", wcLifeToken)
-	if status != http.StatusBadRequest || payload["message"] != "按目标分组名称查询账号时必须提供 providerCode" {
-		t.Fatalf("分组过滤缺供应商: %d %v", status, payload)
+	if status != http.StatusOK {
+		t.Fatalf("分组过滤: %d %v", status, payload)
+	}
+	if items := payload["data"].(map[string]any)["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != accountID {
+		t.Fatalf("分组过滤结果: %v", items)
 	}
 
-	// groupName+providerCode 未命中分组 → 空列表（sentinel 过滤）。
-	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&targetGroupName=不存在&providerCode=gpt", "", wcLifeToken)
+	// 未知 modelPrefix 前缀 → 空列表（支持模型无匹配前缀）。
+	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&modelPrefix=mystery-series", "", wcLifeToken)
+	if status != http.StatusOK {
+		t.Fatalf("未知前缀过滤: %d %v", status, payload)
+	}
+	if items := payload["data"].(map[string]any)["items"].([]any); len(items) != 0 {
+		t.Fatalf("未知前缀必须空列表: %v", items)
+	}
+
+	// groupName 未命中分组 → 空列表（sentinel 过滤）。
+	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&targetGroupName=不存在", "", wcLifeToken)
 	if status != http.StatusOK {
 		t.Fatalf("未知分组过滤: %d %v", status, payload)
 	}
@@ -493,14 +523,10 @@ func TestWCAccountListFilters(t *testing.T) {
 		t.Fatalf("未知分组必须空列表: %v", items)
 	}
 
-	// groupName+providerCode 命中 → 返回账号。
-	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&targetGroupName=福利&providerCode=gpt", "", wcLifeToken)
-	if status != http.StatusOK {
-		t.Fatalf("分组过滤: %d %v", status, payload)
-	}
-	items := payload["data"].(map[string]any)["items"].([]any)
-	if len(items) != 1 || items[0].(map[string]any)["id"] != accountID {
-		t.Fatalf("分组过滤结果: %v", items)
+	// 退役的 providerCode 列表参数按未知键 400。
+	status, payload, _ = env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&providerCode=gpt", "", wcLifeToken)
+	if status != http.StatusBadRequest || payload["message"] != "请求参数无效" {
+		t.Fatalf("providerCode 已退役: %d %v", status, payload)
 	}
 
 	// type/status/schedulable 过滤：active 账号在 pending_test 之下不被

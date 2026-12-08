@@ -214,8 +214,11 @@ func TestWCParseAccountListQuery(t *testing.T) {
 	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&targetGroupName="+long)); issue != zodStringMax(80) {
 		t.Fatalf("groupName 过长: %q", issue)
 	}
-	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&providerCode=")); issue != zodStringMin(1) {
-		t.Fatalf("providerCode 空白: %q", issue)
+	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&modelPrefix=")); issue != zodStringMin(1) {
+		t.Fatalf("modelPrefix 空白: %q", issue)
+	}
+	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&providerCode=gpt")); issue != zodUnrecognizedKeys("providerCode") {
+		t.Fatalf("providerCode 已退役: %q", issue)
 	}
 	if _, issue := parseAccountListQuery(mustParseQuery(t, "targetUsername=ab&groupId=")); issue != zodStringMin(1) {
 		t.Fatalf("groupId 空白: %q", issue)
@@ -227,8 +230,8 @@ func TestWCParseAccountListQuery(t *testing.T) {
 		t.Fatalf("schedulable 非法: %q", issue)
 	}
 	query, issue := parseAccountListQuery(mustParseQuery(t,
-		"targetUsername=ab&targetGroupName=福利&providerCode=gpt&providerProtocolProfileId=p&groupId=g&keyword=k&status=active&schedulable=cooling&page=4&pageSize=8"))
-	if issue != "" || !query.HasGroupName || !query.HasProvider || !query.HasProfileID || !query.HasGroupID ||
+		"targetUsername=ab&targetGroupName=福利&modelPrefix=deepseek&providerProtocolProfileId=p&groupId=g&keyword=k&status=active&schedulable=cooling&page=4&pageSize=8"))
+	if issue != "" || !query.HasGroupName || !query.HasModelPrefix || !query.HasProfileID || !query.HasGroupID ||
 		!query.HasKeyword || !query.HasStatus || !query.HasSchedulable ||
 		query.Page != 4 || query.PageSize != 8 || query.Schedulable != "cooling" {
 		t.Fatalf("list 全量: %+v %q", query, issue)

@@ -53,6 +53,19 @@ func insertKCVFixture(t *testing.T, db *sql.DB, envelope string) {
 	if envelope == "" {
 		return
 	}
+	// pre-45 形状回拨：vendor_code 列已在 fresh 终态删除（revision 45 由升级
+	// 链 DROP），载体写入时点形状仍带该列与一致性 CHECK，夹具补回（两列
+	// 恒等同值）。
+	for _, ddl := range []string{
+		`ALTER TABLE "juhe_business"."accounts" ADD COLUMN IF NOT EXISTS vendor_code text`,
+		`ALTER TABLE "juhe_business"."accounts" DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`,
+		`ALTER TABLE "juhe_business"."accounts" ADD CONSTRAINT accounts_vendor_driver_consistency_check
+		 CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`,
+	} {
+		if _, err := db.Exec(ddl); err != nil {
+			t.Fatalf("pre-45 形状回拨失败: %v\n%s", err, ddl)
+		}
+	}
 	// revision 41 起 accounts.protocol_face NOT NULL（fresh DDL 直接创建
 	// 九值 CHECK）；KCV 载体是 gpt chat 账户，落 chat_completions。
 	_, err := db.Exec(`INSERT INTO "juhe_business"."accounts"

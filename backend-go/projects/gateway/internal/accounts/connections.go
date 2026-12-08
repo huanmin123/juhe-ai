@@ -571,7 +571,7 @@ func (s *Store) loadAccountConnectionFact(ctx context.Context, q queryer, accoun
 	var enabled int64
 	err := q.QueryRowContext(ctx, s.bind(`SELECT account_connections.connection_preset_code,
 			account_connections.base_url, account_connections.enabled, COALESCE(accounts.protocol_face, ''),
-			COALESCE(accounts.vendor_code, '')
+			COALESCE(accounts.connection_driver_code, '')
 		FROM `+s.table("account_connections")+` account_connections
 		INNER JOIN `+s.table("accounts")+` accounts ON accounts.id = account_connections.account_id
 		WHERE account_connections.account_id = ?

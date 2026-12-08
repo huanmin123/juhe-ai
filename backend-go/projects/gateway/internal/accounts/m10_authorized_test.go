@@ -73,11 +73,11 @@ func (e *testEnv) seedAuthorizationInstance(t *testing.T, id, namespaceID, runti
 	}
 	// v27 守卫触发器：授权实例检查模型引用必须为 NULL。revision 38：协议身份
 	// 不再落库（无连接行时派生回落 openai/v1）。
-	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	e.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		authorization_instance_authorization_id, authorization_instance_source_account_id,
 		created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', 'active',
+		VALUES (?, ?, 'gpt', ?, 'api_key', 'active',
 		?, 'masked', ?, ?, ?, ?)`, id, namespaceID, "授权实例-"+id, sealed, runtimeID, sourceID, now, now)
 }
 
@@ -382,15 +382,16 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 
 	// The source account drifts after provisioning: the list must reflect the
 	// live source values instead of the instance's frozen snapshot.
-	// 供应商解耦（设计 §2.1/§9.1）：账户身份是 vendor_code（9 个真实厂商之一）；
-	// 列表自 2026-12-02 去供应商化起不再返回供应商名称，只断言 vendor_code 投影。
-	// fixture 用 anthropic 承载跨厂商投影。
+	// 供应商解耦（设计 §2.1/§9.1）：账户连接驱动身份唯一载体 connection_driver_code
+	// （vendor_code 列已随 revision 45 退役，账户列表模型系列筛选与 vendor_code
+	// 退役设计 §4.1）；列表不再返回供应商名称，行身份投影为 driverCode。
+	// fixture 用 anthropic 承载跨身份投影。
 	env.exec(t, `INSERT INTO vendors (id, code, name, enabled, created_at, updated_at)
 		VALUES ('prov-anthropic', 'anthropic', 'Anthropic', 1, ?, ?)`, now, now)
-	// revision 38：protocol_code/protocol_version 列退役，跨厂商投影断言只依赖
-	// vendor_code，协议身份由连接行派生（夹具无连接行 → openai/v1 兜底），
-	// 不再改写旧协议列。
-	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic', connection_driver_code = 'anthropic',
+	// revision 38：protocol_code/protocol_version 列退役，跨身份投影断言只依赖
+	// connection_driver_code（driverCode），协议身份由连接行派生（夹具无连接行
+	// → openai/v1 兜底），不再改写旧协议列。
+	env.exec(t, `UPDATE accounts SET connection_driver_code = 'anthropic',
 		concurrency_limit = 1234
 		WHERE id = 'acc-proj-src'`)
 
@@ -413,7 +414,9 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 		t.Fatalf("instance accessType: %v", instance["accessType"])
 	}
 	for key, want := range map[string]any{
-		"providerCode":              "anthropic",
+		// vendor_code 列退役后行身份投影为 driverCode（账户列表模型系列筛选与
+		// vendor_code 退役设计 §4.1）。
+		"driverCode":                "anthropic",
 		"providerProtocolProfileId": "",
 		// revision 38：协议身份由来源账户有效连接派生（夹具无连接行 → openai/v1
 		// 兜底），不再存在可改写的存量协议列。
@@ -466,7 +469,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	if manualItem["accountAuthorizationId"] != runtimeManual || manualItem["authorizationInstanceSourceAccountId"] != "acc-proj-src" {
 		t.Fatalf("manual instance stamp fields: %v", manualItem)
 	}
-	if manualItem["providerCode"] != "anthropic" || manualItem["concurrencyLimit"] != float64(1234) {
+	if manualItem["driverCode"] != "anthropic" || manualItem["concurrencyLimit"] != float64(1234) {
 		t.Fatalf("manual instance live source values: %v", manualItem)
 	}
 	manualPermissions := manualItem["permissions"].(map[string]any)
@@ -486,7 +489,7 @@ func TestMyAccountsAuthorizedInstanceSourceProjection(t *testing.T) {
 	if source == nil || source["accessType"] != "owner" {
 		t.Fatalf("owner source row: %v", source)
 	}
-	if source["providerCode"] != "anthropic" || source["concurrencyLimit"] != float64(1234) {
+	if source["driverCode"] != "anthropic" || source["concurrencyLimit"] != float64(1234) {
 		t.Fatalf("owner source live values: %v", source)
 	}
 	// Owner rows normalize identically: the non-gpt anthropic row collapses to

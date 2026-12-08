@@ -802,7 +802,7 @@ function assertStatus(name: string, account: AccountSummary, text: string, color
 function accountFixture(overrides: Partial<AccountSummary> & { availabilityScheduleGate?: number | null } = {}): AccountSummary {
   return {
     id: 'account_status_formatter_regression',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name: '状态 formatter 回归账户',
     type: 'api_key',
     credentials: {},
@@ -875,7 +875,7 @@ function emptyUsage() {
 function accountFilters(status: AccountStatusFilterValue[]): AccountFilters {
   return {
     keyword: '',
-    providerCode: 'all',
+    modelPrefix: '',
     groupId: '',
     tagIds: [],
     status,

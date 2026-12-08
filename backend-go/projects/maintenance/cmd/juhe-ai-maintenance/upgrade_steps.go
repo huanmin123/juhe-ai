@@ -1,4 +1,4 @@
-// `maintenance upgrade` 的 28 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
+// `maintenance upgrade` 的 29 步骤注册表（升级兼容与迁移账本设计 §8/§10）。
 // 每个步骤的 Apply 复用既有一次性命令的内部函数（单一实现），stdout/stderr
 // 经 CaptureOutput 捕获后进 detail_json；Check 与 Verify 同源（本文件每个
 // 步骤的 check 闭包同时作为 Satisfied 与 Verify 的实现）。
@@ -47,7 +47,11 @@
 // 声明协议、五域行落域名、授权实例继承来源）、清洗 chat 行词表外 mode 并补齐
 // 测试协议面能力集、越界凭据影子改写、检查形态回落并 SET NOT NULL（九值具名
 // CHECK 重建为 fresh 同文同名）。2026-12-02 revision 42 多协议支持后，本步骤
-// 不再收窄账户的多协议面 mode（见步骤注释）。
+// 不再收窄账户的多协议面 mode（见步骤注释）。revision 45
+// （accounts-vendor-code-drop，2026-12-08 账户列表模型系列筛选与 vendor_code
+// 退役裁决）是账户供应商维度退场收口：单事务 DROP CHECK
+// accounts_vendor_driver_consistency_check、DROP accounts.vendor_code（FK 随列
+// 删），并把可用性 dirty 触发器组刷新为无 vendor_code 引用的 rev45 文本。
 package main
 
 import (
@@ -58,6 +62,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -102,6 +107,14 @@ func exitErr(stepID, output string, code int) error {
 		tail = tail[len(tail)-4000:]
 	}
 	return fmt.Errorf("%s 命令退出码 %d；输出尾部: %s", stepID, code, tail)
+}
+
+// upgradeManifestTempPath 为 runner 直连迁移生成 manifest 落盘路径：直连迁移
+// CLI（merge-super-groups / upstream-base-url-version-root）自 2026-12-06 起强制
+// --manifest-out（apply 后归档供复核），runner 不再交互确认，按步骤 ID + 时间戳
+// 落系统临时目录。
+func upgradeManifestTempPath(stepID string) string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("juhe-ai-upgrade-%s-%d.json", stepID, time.Now().UnixNano()))
 }
 
 // isUndefinedRelationOrSchema 判定 PG 42P01（表/关系不存在）与 3F000
@@ -2808,11 +2821,12 @@ func verifyAccountSingleProtocol(ctx context.Context, dsn, secret string) error 
 //
 // 账户去供应商化与多协议支持（PLAN-20261201T173717314Z，2026-12-02 用户
 // 裁决）：管理面新建账户缺省使用 generic 通用中转供应商，vendors 必须存在
-// 该行以满足 accounts.vendor_code 外键与供应商读取面。纯幂等种子步骤：无
-// 表结构变更、不迁数据，可在线执行；Satisfied = generic 行存在且启用，
-// Apply = 按 code 恢复式 upsert（重复执行写等值结果），Verify 与 Satisfied
-// 同源。fresh 库由 pgSeedProviders 直接种入，空表/空 schema 在 Satisfied 中
-// 按未满足处理，由 Apply 在建表后补种。
+// 该行（当时满足 accounts.vendor_code 外键，该外键已随 revision 45 删列退役；
+// 现行为模型/目录域供应商词表与读取面）。纯幂等种子步骤：无表结构变更、
+// 不迁数据，可在线执行；Satisfied = generic 行存在且启用，Apply = 按 code
+// 恢复式 upsert（重复执行写等值结果），Verify 与 Satisfied 同源。fresh 库由
+// pgSeedProviders 直接种入，空表/空 schema 在 Satisfied 中按未满足处理，由
+// Apply 在建表后补种。
 const genericVendorSeedStepID = "generic-vendor-seed"
 
 const genericVendorSeedUpsert = `
@@ -2871,7 +2885,130 @@ func verifyGenericVendorSeed(ctx context.Context, dsn string) error {
 	return nil
 }
 
-// upgradeSteps 返回 28 步骤注册表（revision 升序；引擎再做一次排序校验）。
+// ---------- revision 45：accounts.vendor_code 退役 ----------
+//
+// 账户列表模型系列筛选与 vendor_code 退役设计（2026-12-08 用户裁决）：账户
+// 维度供应商彻底下掉，accounts.vendor_code 列、CHECK
+// accounts_vendor_driver_consistency_check 与 vendor_code→vendors 外键随本
+// revision 删除；连接身份唯一载体为 connection_driver_code（历史 CHECK 强制
+// 两者恒等，删列零语义变化、零数据迁移）。Destructive=true +
+// RequiredBeforeStartup=true（新写链不再写 vendor_code，CHECK 未删时新二进制
+// INSERT 必失败；旧二进制在删列后因 contracts
+// business-postgres-gateway-v32 清单 fail-fast——两向都强制先 upgrade 后换
+// 二进制，必须 --phase=all 停写窗口执行并先完成可恢复备份）。Apply 单事务：
+// DROP CHECK → DROP COLUMN（FK 随列删）→ 以 fresh 单源重装
+// account-list-projection dirty 触发器组（DROP 列后旧函数体 ROW() 比较引用
+// vendor_code 会让下一次账户 UPDATE 报 42703，rev39 同款；形状自适应语句按
+// 删列后形状安装 rev45 臂文本）。全部语句 IF EXISTS / CREATE OR REPLACE
+// 幂等，重复执行零变化。fresh 库建表即终态形状（无该列），空 schema 在
+// Satisfied 中按未满足处理，由 Apply 在建表后执行（revision 42 双轨措辞）。
+const accountsVendorCodeDropStepID = "accounts-vendor-code-drop"
+
+// accountsVendorCodeDropSatisfied 判定 accounts.vendor_code 列不存在
+// （Satisfied / Verify 同源的结构判据之一；fresh 空库表缺席按未满足处理）。
+func accountsVendorCodeDropSatisfied(ctx context.Context, dsn string) (bool, error) {
+	tablePresent, err := tableExists(ctx, dsn, "juhe_business", "accounts")
+	if err != nil {
+		return false, err
+	}
+	if !tablePresent {
+		return false, nil
+	}
+	present, err := columnExists(ctx, dsn, "juhe_business", "accounts", "vendor_code")
+	return !present, err
+}
+
+// applyAccountsVendorCodeDrop 在单事务内完成 revision 45 的全部结构收敛；
+// 中断即整体回滚，重跑幂等。
+func applyAccountsVendorCodeDrop(ctx context.Context, dsn string) (upgradepipeline.Detail, error) {
+	db, err := openPG(dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// fresh DDL 的函数/触发器语句按 schema 内未限定名书写，迁移事务必须
+	// 复现 EnsurePostgres 的 search_path 前置（revision 39 同款）。
+	if _, err := tx.ExecContext(ctx, `SET LOCAL search_path TO juhe_business, public`); err != nil {
+		return nil, fmt.Errorf("设置 search_path 失败: %w", err)
+	}
+
+	detail := upgradepipeline.Detail{}
+	if _, err := tx.ExecContext(ctx,
+		`ALTER TABLE juhe_business.accounts DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`); err != nil {
+		return nil, fmt.Errorf("DROP CONSTRAINT accounts_vendor_driver_consistency_check 失败: %w", err)
+	}
+	detail["consistencyCheckDropped"] = true
+	// FK vendor_code→vendors 随列删（PG DROP COLUMN 自动级联列上约束）。
+	if _, err := tx.ExecContext(ctx,
+		`ALTER TABLE juhe_business.accounts DROP COLUMN IF EXISTS vendor_code`); err != nil {
+		return nil, fmt.Errorf("DROP COLUMN accounts.vendor_code 失败: %w", err)
+	}
+	detail["vendorCodeColumnDropped"] = true
+
+	// 同事务重装可用性 dirty 触发器组（fresh 单源整段语句）：形状自适应
+	// DO 块按「vendor_code 缺席」分支安装 rev45 臂文本。
+	triggerStatement := schema.SchemaStatementSQLBySource("account-list-projection-pg-dirty-triggers")
+	if triggerStatement == "" {
+		return nil, errors.New("fresh DDL 清单缺少 account-list-projection-pg-dirty-triggers 语句")
+	}
+	if _, err := tx.ExecContext(ctx, triggerStatement); err != nil {
+		return nil, fmt.Errorf("刷新 account-list-projection dirty 触发器失败: %w", err)
+	}
+	detail["dirtyTriggersRefreshed"] = true
+
+	if err := tx.Commit(); err != nil {
+		return detail, err
+	}
+	fmt.Fprintf(os.Stderr, "revision 45 accounts.vendor_code 退役：一致性 CHECK 与 vendor_code 列已删除（FK 随列删），dirty 触发器组已按 rev45 文本重装\n")
+	return detail, nil
+}
+
+// verifyAccountsVendorCodeDrop 复核三向终态：列不存在 + 一致性 CHECK 不存在
+// + dirty 触发器函数源码不含 vendor_code。
+func verifyAccountsVendorCodeDrop(ctx context.Context, dsn string) error {
+	problems := []string{}
+	present, err := columnExists(ctx, dsn, "juhe_business", "accounts", "vendor_code")
+	if err != nil {
+		return err
+	}
+	if present {
+		problems = append(problems, "accounts.vendor_code 列仍在位")
+	}
+	checkCount, err := sqlScalar(ctx, dsn, `SELECT count(*) FROM pg_constraint AS c
+		JOIN pg_class AS relation ON relation.oid = c.conrelid
+		JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+		WHERE namespace.nspname = 'juhe_business'
+		  AND relation.relname = 'accounts'
+		  AND c.conname = 'accounts_vendor_driver_consistency_check'`)
+	if err != nil {
+		return err
+	}
+	if checkCount > 0 {
+		problems = append(problems, "CHECK accounts_vendor_driver_consistency_check 仍在位")
+	}
+	triggerUsesVendorCode, err := sqlScalar(ctx, dsn, `SELECT count(*) FROM pg_proc AS p
+		JOIN pg_namespace AS namespace ON namespace.oid = p.pronamespace
+		WHERE namespace.nspname = 'juhe_business'
+		  AND p.proname = 'account_list_availability_accounts_update_dirty_statement_trigger'
+		  AND position('vendor_code' in pg_get_functiondef(p.oid)) > 0`)
+	if err != nil {
+		return err
+	}
+	if triggerUsesVendorCode > 0 {
+		problems = append(problems, "触发器函数 account_list_availability_accounts_update_dirty_statement_trigger 源码仍引用 vendor_code")
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("revision 45 vendor_code 退役核验未通过：%s", strings.Join(problems, "；"))
+	}
+	return nil
+}
+
+// upgradeSteps 返回 29 步骤注册表（revision 升序；引擎再做一次排序校验）。
 // secret 为空时，凭据类 Check 不允许调用（第 8 步门禁保证到 Apply 阶段必有；
 // dry-run 阶段 Check 若需要 secret 会以错误呈现——预检语义可接受）。
 func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
@@ -3472,7 +3609,7 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
 				code, output := callResult(func() int {
-					return mergeSuperGroupsMigrationResult(false, primaryDSN, "", "upgrade-merge-super-groups", true, true, true)
+					return mergeSuperGroupsMigrationResult(false, primaryDSN, upgradeManifestTempPath("merge-super-groups"), "upgrade-merge-super-groups", true, true, true)
 				})
 				if code != 0 {
 					return upgradepipeline.Detail{"output": output}, exitErr("超级分组迁移", output, code)
@@ -3499,8 +3636,10 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 				return upstreamCheck(ctx)
 			},
 			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				// CLI 自 2026-12-06 起强制 --manifest-out（apply 后归档供复核），
+				// runner 直连调用必须提供落盘路径（空串会以退出码 2 拒绝）。
 				code, output := callResult(func() int {
-					return upstreamBaseURLMigrationResult(false, primaryDSN, "", secret, true, true, true)
+					return upstreamBaseURLMigrationResult(false, primaryDSN, upgradeManifestTempPath("upstream-base-url-version-root"), secret, true, true, true)
 				})
 				if code != 0 {
 					return upgradepipeline.Detail{"output": output}, exitErr("Base URL 回填", output, code)
@@ -4041,6 +4180,38 @@ func upgradeSteps(primaryDSN, secret string) []upgradepipeline.Step {
 			},
 			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
 				return verifyGenericVendorSeed(ctx, primaryDSN)
+			},
+		},
+		{
+			// 账户列表模型系列筛选与 vendor_code 退役设计（2026-12-08 用户
+			// 裁决）：accounts.vendor_code 列与一致性 CHECK / FK 退役，连接身份
+			// 唯一载体为 connection_driver_code。Destructive=true：
+			// RequiredBeforeStartup=true 的理由见步骤段落注释——新写链不写
+			// vendor_code（CHECK 未删时 INSERT 必失败），旧二进制删列后因
+			// contracts v32 清单 fail-fast，两向都强制先 upgrade 后换二进制。
+			// 无数据迁移（列值与 driver 恒等，零信息丢失）；DROP 不可回滚，
+			// 执行前必须完成可恢复备份。Satisfied 结构 + 空 schema 未满足；
+			// Verify 三向复核（列/CHECK/触发器函数源码）。
+			Revision: 45, ID: accountsVendorCodeDropStepID,
+			Title:                 "账户供应商维度退场：accounts.vendor_code 列退役（连接身份由 connection_driver_code 承载）",
+			Target:                upgradepipeline.TargetPrimary,
+			Destructive:           true,
+			RequiredBeforeStartup: true,
+			ImplVersion:           1,
+			// DROP 目标声明（2026-12-08 扩展）：步骤型 DROP 不在 ensure 清单，
+			// print-destructive-targets 据此合并披露、发布窗按宿主表整表定向
+			// 备份（列级数据随表转储；--dsn 列级探测在已删列库上过滤为零）。
+			DestructiveTargets: []schema.DestructiveTarget{
+				{Schema: "juhe_business", Table: "accounts", Column: "vendor_code"},
+			},
+			Satisfied: func(ctx context.Context, _ upgradepipeline.Env) (bool, error) {
+				return accountsVendorCodeDropSatisfied(ctx, primaryDSN)
+			},
+			Apply: func(ctx context.Context, _ upgradepipeline.Env) (upgradepipeline.Detail, error) {
+				return applyAccountsVendorCodeDrop(ctx, primaryDSN)
+			},
+			Verify: func(ctx context.Context, _ upgradepipeline.Env) error {
+				return verifyAccountsVendorCodeDrop(ctx, primaryDSN)
 			},
 		},
 	}

@@ -50,7 +50,8 @@ interface StoredAccountSummary {
   id: string
   configRevision?: number
   systemAccountId?: string
-  providerCode: AccountListItem['providerCode']
+  /** 存储键保留 providerCode：旧 sessionStorage 快照无需失效，值 = 账户连接驱动身份（vendor_code 退役换轨）。 */
+  providerCode: AccountListItem['driverCode']
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
@@ -213,7 +214,7 @@ function storeAccountSummary(account: AccountListItem): StoredAccountSummary {
     id: account.id,
     configRevision: account.configRevision,
     systemAccountId: account.systemAccountId,
-    providerCode: account.providerCode,
+    providerCode: account.driverCode,
     providerProtocolProfileId: account.providerProtocolProfileId,
     protocolCode: account.protocolCode,
     protocolVersion: account.protocolVersion,
@@ -246,7 +247,7 @@ function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | u
     id: value.id,
     configRevision: finiteOptionalPositiveInteger(value.configRevision),
     systemAccountId: optionalString(value.systemAccountId),
-    providerCode: value.providerCode,
+    driverCode: value.providerCode,
     providerProtocolProfileId: optionalString(value.providerProtocolProfileId),
     protocolCode: optionalString(value.protocolCode),
     protocolVersion: optionalString(value.protocolVersion),

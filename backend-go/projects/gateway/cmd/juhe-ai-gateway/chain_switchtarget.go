@@ -87,8 +87,9 @@ func (d *chainProviderDriver) switchTargetForRequest(
 		family = mapping.UpstreamEndpointFamily
 	}
 	return &gatewaydispatch.SwitchTarget{
-		// vendor 冻结（供应商解耦 B4 W2）：账户连接身份按 vendor_code（设计
-		// §2.1），消费点同供应商门同域比较。
+		// vendor 冻结（供应商解耦 B4 W2）：账户连接身份按 connection_driver_code
+		//（设计 §2.1；revision 45 起 vendor_code 列已删，vendor 口径 = driver 列，
+		// 值恒等），消费点同供应商门同域比较。
 		VendorCode:                account.VendorCode,
 		ProviderProtocolProfileID: account.ProviderProtocolProfileID,
 		UpstreamModel:             model,

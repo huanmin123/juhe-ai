@@ -1,4 +1,4 @@
-import { toValue, type MaybeRefOrGetter } from 'vue'
+import { onUnmounted, toValue, type MaybeRefOrGetter } from 'vue'
 
 import { rememberGroupLabel } from '@/shared/groupLabelCache'
 import type { AccountListItem, GroupOptionSummary } from '@/types/domain'
@@ -42,14 +42,32 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
     }
   }
 
-  function handleProviderFilterChange(value: string): void {
-    // 供应商筛选（2026-12-02 走查裁决恢复）：分组实体已无供应商维度，切换时
-    // 不再清空分组选择，直接按新供应商重建服务端分页窗口。
-    options.filters.providerCode = value || 'all'
-    options.applyFilters()
+  // 模型系列自由输入逐键触发 update:value（a-auto-complete 无内置防抖），300ms
+  // 防抖合并请求窗口；值即时落 filters（角标计数即时反映），仅请求延迟。
+  let modelPrefixDebounce: ReturnType<typeof setTimeout> | undefined
+
+  function cancelModelPrefixDebounce(): void {
+    if (modelPrefixDebounce !== undefined) {
+      clearTimeout(modelPrefixDebounce)
+      modelPrefixDebounce = undefined
+    }
   }
 
+  function handleModelPrefixFilterChange(value: string): void {
+    // 模型系列筛选（模型系列筛选设计 §3.4）：空串 = 不过滤；值按厂商 code 或
+    // 自由前缀重建服务端分页窗口。
+    options.filters.modelPrefix = value.trim()
+    cancelModelPrefixDebounce()
+    modelPrefixDebounce = setTimeout(() => {
+      modelPrefixDebounce = undefined
+      options.applyFilters()
+    }, 300)
+  }
+
+  onUnmounted(cancelModelPrefixDebounce)
+
   function resetFilters(): void {
+    cancelModelPrefixDebounce()
     options.clearSelection()
     options.resetGroupOptionsSearch()
     options.resetFilterGroupOptionsSearch()
@@ -73,7 +91,7 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
   }
 
   return {
-    handleProviderFilterChange,
+    handleModelPrefixFilterChange,
     handleSystemAccountFilterChange,
     rememberAccountGroupLabels,
     resetFilters,

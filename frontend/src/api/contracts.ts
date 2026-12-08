@@ -166,7 +166,8 @@ export interface AiPerformanceAccountOptionsParams extends ListParams {
 }
 
 export type SortDirection = 'asc' | 'desc'
-export type AccountListSortField = 'priority' | 'superPriority' | 'fallback' | 'name' | 'providerCode' | 'systemAccount' | 'concurrency' | 'status' | 'accountExpiresAt' | 'lastUsedAt'
+// providerCode 排序键随供应商维度退役（模型系列筛选与 vendor_code 退役设计 §4.1）。
+export type AccountListSortField = 'priority' | 'superPriority' | 'fallback' | 'name' | 'systemAccount' | 'concurrency' | 'status' | 'accountExpiresAt' | 'lastUsedAt'
 
 export interface AccountListSortParam {
   field: AccountListSortField
@@ -179,7 +180,8 @@ export interface AccountListParams extends ListParams {
   page?: number
   pageSize?: number
   keyword?: string
-  providerCode?: string
+  /** 模型系列筛选（模型系列筛选设计 §3.1）：空 / 缺省 = 不过滤；值为厂商 code 或自由前缀，服务端按支持模型前缀匹配。 */
+  modelPrefix?: string
   groupId?: string
   tagIds?: string[]
   status?: string | string[]
@@ -199,7 +201,8 @@ export interface AccountOptionParams extends ListParams {
   page?: number
   limit?: number
   keyword?: string
-  providerCode?: string
+  /** 模型系列筛选（模型系列筛选设计 §3.1）：空 / 缺省 = 不过滤；语义同 AccountListParams.modelPrefix。 */
+  modelPrefix?: string
   groupId?: string
   tagIds?: string[]
   status?: string | string[]

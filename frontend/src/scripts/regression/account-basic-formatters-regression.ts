@@ -96,7 +96,7 @@ assertEqual(
 )
 assertEqual(
   accountIdentityProtocolTextForAccount(accountFixture({
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     providerProtocolProfileId: 'profile_gpt_openai_v1',
     protocolFamily: 'openai',
     protocolFace: 'responses'
@@ -106,7 +106,7 @@ assertEqual(
 )
 assertEqual(
   accountIdentityProtocolTextForAccount(accountFixture({
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     providerProtocolProfileId: 'profile_gpt_openai_v1',
     protocolFamily: 'openai'
   })),
@@ -177,11 +177,11 @@ assertFalse(menuKeys.includes('refresh-oauth-token'), 'API Key 账户菜单不�
 assertFalse(menuKeys.includes('reauthorize-oauth'), 'API Key 账户菜单不应再包含重新授权')
 assertEqual(canBatchEditAccount(apiKeyAccount), true, '自有 API Key 账户应允许批量编辑')
 
-assertEqual(accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'xai', protocolFamily: 'openai', supportedEndpointModes: ['responses_json', 'responses_sse'] })).join(','), 'openai_standard,codex_responses', 'xAI OpenAI 协议账户应支持 OpenAI-compatible 与 Codex Responses 客户端兼容')
-assertEqual(effectiveAccountTestClientCompatibility(accountFixture({ providerCode: 'xai', protocolFamily: 'openai' }), 'account_default'), 'openai_standard', 'xAI 测试请求应保持 OpenAI-compatible')
+assertEqual(accountClientCompatibilityCapabilities(accountFixture({ driverCode: 'xai', protocolFamily: 'openai', supportedEndpointModes: ['responses_json', 'responses_sse'] })).join(','), 'openai_standard,codex_responses', 'xAI OpenAI 协议账户应支持 OpenAI-compatible 与 Codex Responses 客户端兼容')
+assertEqual(effectiveAccountTestClientCompatibility(accountFixture({ driverCode: 'xai', protocolFamily: 'openai' }), 'account_default'), 'openai_standard', 'xAI 测试请求应保持 OpenAI-compatible')
 assertEqual(defaultEndpointModesForAccount({ profile: testProfileById(TEST_PROFILE_IDS.xai) }).join(','), 'chat_json,chat_sse,responses_json,responses_sse', 'xAI 投影词表随后补取证批回 chat+responses 四值')
 assertEqual(
-  accountClientCompatibilityCapabilities(accountFixture({ providerCode: 'anthropic', protocolFamily: 'anthropic', protocolCode: 'anthropic', protocolVersion: 'v1' })).join(','),
+  accountClientCompatibilityCapabilities(accountFixture({ driverCode: 'anthropic', protocolFamily: 'anthropic', protocolCode: 'anthropic', protocolVersion: 'v1' })).join(','),
   'anthropic_native,claude_code',
   'Anthropic 协议账户只应展示 Anthropic 原生与 Claude Code 客户端兼容'
 )
@@ -230,7 +230,7 @@ console.log('账户基础 formatter 回归通过：协议全名文案、授权�
 function accountFixture(overrides: Partial<AccountSummary> = {}): AccountSummary {
   return {
     id: 'account_basic_formatter_regression',
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     protocolCode: 'openai',
     protocolVersion: 'v1',
     protocolFamily: 'openai',

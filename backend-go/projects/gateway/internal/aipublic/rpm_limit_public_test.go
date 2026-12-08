@@ -24,7 +24,7 @@ func TestRPMLimitPublicAccountAdd(t *testing.T) {
 
 	// 缺省（无 rpmLimit 键）→ 落 0，列表投影回显。
 	defaultID := wcAddAccount(t, env, rpmPublicBody("rpm默认", "sk-rpm-default", `"status":"active"`))
-	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&providerCode=gpt", "", wcLifeToken)
+	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&modelPrefix=gpt", "", wcLifeToken)
 	if status != http.StatusOK {
 		t.Fatalf("列表应 200：%d %v", status, payload)
 	}
@@ -116,7 +116,7 @@ func TestRPMLimitPublicAccountUpdate(t *testing.T) {
 
 func rpmPublicListItems(t *testing.T, env *aipublicEnv) map[string]float64 {
 	t.Helper()
-	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&providerCode=gpt", "", wcLifeToken)
+	status, payload, _ := env.doAuth(http.MethodGet, Prefix+"/account/list?targetUsername=pusher&modelPrefix=gpt", "", wcLifeToken)
 	if status != http.StatusOK {
 		t.Fatalf("列表应 200：%d %v", status, payload)
 	}

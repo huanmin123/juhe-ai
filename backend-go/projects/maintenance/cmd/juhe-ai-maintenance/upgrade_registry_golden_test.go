@@ -57,6 +57,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 		// 同判据后提升，漂移库由引擎重求值自愈（见步骤注释）。
 		{41, "account-single-protocol", 2},
 		{42, "generic-vendor-seed", 1},
+		{45, "accounts-vendor-code-drop", 1},
 	}
 	if len(steps) != len(want) {
 		t.Fatalf("注册表步骤数 = %d, want %d", len(steps), len(want))
@@ -84,7 +85,7 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 	for _, step := range steps {
 		destructive[step.ID] = step.Destructive
 	}
-	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol"} {
+	for _, id := range []string{"studio-retirement", "drop-retired-monitoring-tables", "retire-cross-protocol-entry-mappings", "retire-high-concurrency-groups", "retire-usage-shard-catalog", "migrate-key-client-ip-limit", "authz-recipient-consent-governance", "authz-claim-simplification", "team-member-history-retirement", "authz-return-retirement", "account-connector-free-model-names", "account-schema-final-convergence", "account-type-dimension-retirement", "account-single-protocol", "accounts-vendor-code-drop"} {
 		if !destructive[id] {
 			t.Fatalf("步骤 %s 应标记 destructive", id)
 		}
@@ -159,7 +160,16 @@ func TestUpgradeStepsRegistryGolden(t *testing.T) {
 			t.Fatal("account-single-protocol 应标记 RequiredBeforeStartup（新二进制写链必填 face，expand blocked）")
 		}
 		if step.ID == "account-single-protocol" && step.Preflight == nil {
-			t.Fatal("account-single-protocol 应注册 Preflight（零写入硬校验 face 可推导性）")
+			t.Fatal("account-single-protocol 应注册 Preflight（MarkRunning 前只读复算 manifest 哈希）")
+		}
+		// revision 45 vendor_code 退役：新写链不写 vendor_code（CHECK 未删时
+		// INSERT 必失败），旧二进制删列后因 contracts v32 清单 fail-fast——
+		// 两向都强制先 upgrade 后换二进制；DROP 不可回滚必须标 Destructive。
+		if step.ID == "accounts-vendor-code-drop" && !step.Destructive {
+			t.Fatal("accounts-vendor-code-drop 应标记 destructive（DROP COLUMN 不可回滚）")
+		}
+		if step.ID == "accounts-vendor-code-drop" && !step.RequiredBeforeStartup {
+			t.Fatal("accounts-vendor-code-drop 应标记 RequiredBeforeStartup（新写链撞 CHECK、旧二进制撞 contracts v32 清单，expand blocked）")
 		}
 	}
 	// 约束名必须与 fresh 建表内联 CHECK 的 PG 自动名一致，否则 fresh 与迁移库

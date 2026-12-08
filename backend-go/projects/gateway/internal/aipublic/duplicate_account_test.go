@@ -23,11 +23,12 @@ func seedDuplicateFixtureAccount(t *testing.T, env *aipublicEnv, id, ownerID, na
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	// v27 守卫：资源账户 INSERT 内联检查模型支持项引用并落锚点行。revision 39：
 	// 协议身份与 OAuth/account_type 维度均不落库（读面派生回落 openai/v1）。
+	// revision 45：vendor_code 列已删，连接身份只剩 connection_driver_code。
 	if _, err := env.db.Exec(fixtureBind(`INSERT INTO accounts
-		(id, config_revision, dispatch_revision, system_account_id, vendor_code,
+		(id, config_revision, dispatch_revision, system_account_id,
 		 connection_driver_code, name, status,
 		 credentials_encrypted, schedulable, priority, health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, 1, 1, ?, 'gpt', 'gpt', ?, 'active', ?, 1, ?, 'supmdl-seed-'||?, ?, ?)`),
+		VALUES (?, 1, 1, ?, 'gpt', ?, 'active', ?, 1, ?, 'supmdl-seed-'||?, ?, ?)`),
 		id, ownerID, name, sealed, priority, id, now, now); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestFindDuplicateAccountExactNameBeyondKeywordWindow(t *testing.T) {
 
 	// 回归前提：仅用 Keyword 包含匹配的首页不包含精确同名行。
 	page, err := store.ListPage(ctx, accounts.AccessScope{ViewerID: ownerID}, accounts.ListOptions{
-		Page: 1, PageSize: 20, Keyword: "dup-target", ProviderCode: "gpt",
+		Page: 1, PageSize: 20, Keyword: "dup-target", ModelPrefix: "gpt",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -78,8 +79,8 @@ func TestFindDuplicateAccountExactNameBeyondKeywordWindow(t *testing.T) {
 	if deps.findDuplicateAccount(ctx, ownerID, "gpt", "", "dup-target-not-exist") {
 		t.Fatalf("不存在的不同名不应误判为重复")
 	}
-	// provider 维度仍参与重复判定：同名但不同 vendor 不算重复。
+	// 连接驱动维度仍参与重复判定：同名但不同驱动不算重复。
 	if deps.findDuplicateAccount(ctx, ownerID, "anthropic", "", "dup-target") {
-		t.Fatalf("不同 provider 的同名行不应判定为重复")
+		t.Fatalf("不同连接驱动的同名行不应判定为重复")
 	}
 }

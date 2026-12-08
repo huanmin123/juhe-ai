@@ -343,10 +343,10 @@ func (e *testEnv) seedAccount(t *testing.T, id, ownerID, name, status string) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	e.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	e.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		health_check_supported_model_id, created_at, updated_at)
-		VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', ?, ?, 'sk-see***'||?, 'supmdl-seed-'||?, ?, ?)`,
+		VALUES (?, ?, 'gpt', ?, 'api_key', ?, ?, 'sk-see***'||?, 'supmdl-seed-'||?, ?, ?)`,
 		id, ownerID, name, status, sealed, id, id, now, now)
 	e.exec(t, `INSERT INTO account_supported_models (account_id, id, upstream_model, match_mode, created_at, updated_at)
 		VALUES (?, 'supmdl-seed-'||?, 'gpt-4o-mini', 'exact', ?, ?)
@@ -512,9 +512,10 @@ func TestAccountCreateLifecycleAndSealedCredentials(t *testing.T) {
 		t.Fatalf("detail: %d %v", code, detail)
 	}
 	detailData := dataMap(t, detail)
-	// 供应商解耦（设计 §9.11）：账户 provider 回显取 vendor_code（gpt）。
+	// 供应商解耦 + vendor_code 列退役（账户列表模型系列筛选与 vendor_code 退役
+	// 设计 §4.1）：编辑详情行身份投影为 driverCode（= connection_driver_code，gpt）。
 	if detailData["name"] != "alpha" || detailData["ownerSystemAccountId"] != adminID ||
-		detailData["providerCode"] != "gpt" ||
+		detailData["driverCode"] != "gpt" ||
 		detailData["status"] != "active" || detailData["configRevision"] != float64(1) {
 		t.Fatalf("detail contract: %v", detailData)
 	}
@@ -644,10 +645,11 @@ func TestAccountListPagingAndFilters(t *testing.T) {
 	if items := dataMap(t, status)["items"].([]any); code != 200 || len(items) != 1 {
 		t.Fatalf("status filter: %d %v", code, status)
 	}
-	// Type + provider filters.
-	code, typed := env.do(t, http.MethodGet, "/__aisys__/api/accounts?type=api_key&providerCode=gpt", "")
+	// Type + model-series filters（模型系列前缀：三个账户 seedAccount 都带
+	// gpt-4o-mini exact 支持项，`gpt` 前缀全命中；替代退役的 providerCode 等值）.
+	code, typed := env.do(t, http.MethodGet, "/__aisys__/api/accounts?type=api_key&modelPrefix=gpt", "")
 	if items := dataMap(t, typed)["items"].([]any); code != 200 || len(items) != 3 {
-		t.Fatalf("type/provider filter: %d %v", code, typed)
+		t.Fatalf("type/modelPrefix filter: %d %v", code, typed)
 	}
 	// Group filter through the enabled binding.
 	groupID := env.queryCell(t, `SELECT group_id FROM group_accounts WHERE account_id = ?`, ids[0])
@@ -693,7 +695,9 @@ func TestAccountCreateValidation(t *testing.T) {
 		message string
 	}{
 		{"unknown field", `{"providerCode":"gpt","name":"x1","bogus":1}`, 400, "账户参数无效"},
-		{"missing provider", `{"name":"x2","protocolFamily":"openai"}`, 400, "账户参数无效"},
+		// 2026-12-02 去供应商化：缺省 providerCode 落 generic（routes.go createBody
+		// 缺省）；本夹具未种 generic vendors 行，写链身份校验查不到该词表行而拒绝。
+		{"missing provider", `{"name":"x2","protocolFamily":"openai"}`, 400, "不支持的供应商：generic"},
 		{"unknown provider", `{"providerCode":"anthropic","name":"x3","protocolFamily":"openai"}`, 400, "不支持的供应商：anthropic"},
 		// 协议族合法性由 registry 组合门承载：gpt×chat 不接受 google_oauth 形态。
 		{"bad protocol family", `{"providerCode":"gpt","name":"x4","protocolFamily":"google_oauth"}`, 400, "协议无效：google_oauth"},
@@ -1453,6 +1457,16 @@ func TestAccountCloneContext(t *testing.T) {
 	}
 	if data["configRevision"] == nil {
 		t.Fatal("configRevision missing")
+	}
+	// 克隆上下文读通道由 providerCode 换轨 driverCode（账户列表模型系列筛选与
+	// vendor_code 退役设计 §4.1）：驱动键必须以 driverCode 回显，且响应不得再
+	// 携带退役的 providerCode 键（前端 AccountCloneContext 只读 driverCode）。
+	if data["driverCode"] != "gpt" {
+		t.Fatalf("clone context driverCode = %v", data["driverCode"])
+	}
+	rawClone, _ := json.Marshal(payload)
+	if strings.Contains(string(rawClone), `"providerCode"`) {
+		t.Fatalf("clone context must not carry retired providerCode key: %s", rawClone)
 	}
 	// 克隆表单以 providerProtocolProfileId 选择账户类型与凭证组件；列退役后必须
 	// 由健康检查连接 preset 派生（与编辑面读侧同源，BUG-0332/0333），空值会让

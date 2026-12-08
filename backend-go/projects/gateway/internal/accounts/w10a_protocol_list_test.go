@@ -212,11 +212,12 @@ func TestW10ASnapshotOptionalHelpers(t *testing.T) {
 func TestW10AListSortAndAvailability(t *testing.T) {
 	cases := map[string]string{
 		// T62：排序键取派发生效值（绑定行 local_*，无绑定回落 accounts.*）。
+		// providerCode 排序键随 vendor_code 退役删除（账户列表模型系列筛选与
+		// vendor_code 退役设计 §4.1），未知键经 default 回落 priority。
 		"priority":         "COALESCE(group_bindings.local_priority, accounts.priority)",
 		"superPriority":    "(CASE WHEN COALESCE(group_bindings.local_super_priority_enabled, 0) = 1 OR COALESCE(accounts.super_priority_enabled, 0) = 1 THEN 1 ELSE 0 END)",
 		"fallback":         "(CASE WHEN COALESCE(group_bindings.local_fallback_enabled, 0) = 1 OR COALESCE(accounts.fallback_enabled, 0) = 1 THEN 1 ELSE 0 END)",
 		"name":             "accounts.name",
-		"providerCode":     "COALESCE(accounts.vendor_code, '')",
 		"systemAccount":    "COALESCE(system_accounts_ref.display_name, system_accounts_ref.username, accounts.system_account_id)",
 		"concurrency":      "accounts.concurrency_limit",
 		"accountExpiresAt": "accounts.account_expires_at",

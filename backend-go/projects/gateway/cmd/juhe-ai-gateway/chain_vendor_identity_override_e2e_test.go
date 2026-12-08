@@ -1,16 +1,16 @@
 package main
 
-// T1 vendor 身份端到端用例（供应商与上游协议面重构设计 §1.1/§2.1）：真实 SQL
-// 种子（accounts.vendor_code / 连接行 / models 目标形态支持模型）→ 候选投影
+// T1 vendor 身份端到端用例（供应商与上游协议面重构设计 §1.1/§2.1；revision 45
+// 起 accounts.vendor_code 列已删，种子身份列 = connection_driver_code）：真实 SQL
+// 种子（accounts / 连接行 / models 目标形态支持模型）→ 候选投影
 // （openAIAccountSecretFromRow 水合）→ secret.VendorCode →
 // ApplyGptAccountRequestOverridesToUpstreamBody 按供应商身份改写出站 body。
 //
 // 覆盖形状：
-//   - 新建目标形态：gpt 与 xai 两种 vendor（vendor_code + connection_driver_code，
-//     不写 provider_code 旧列）；
-//   - 存量形态等价臂：vendor_code 为 NULL——身份必须水合为空串（provider_code
-//     旧列已随存储迁移退役，禁止任何旧列回落路径），覆盖保持惰性（空 vendor
-//     跳过 gpt 枚举、不查目录、不改写 body）；
+//   - 新建目标形态：gpt 与 xai 两种 vendor（connection_driver_code 唯一身份列）；
+//   - 存量形态等价臂：connection_driver_code 为 NULL——身份必须水合为空串
+//     （vendor_code/provider_code 列均已退役，禁止任何旧列回落路径），覆盖保持
+//     惰性（空 vendor 跳过 gpt 枚举、不查目录、不改写 body）；
 //   - gpt 专属 wire 枚举按供应商生效：同一配置值（reasoning_effort_override
 //     = "ultra"）对 gpt 账户是请求级硬失败，对 xai 账户经目录能力门正常生效。
 //
@@ -96,14 +96,12 @@ func TestChainVendorIdentityFromSeedToOverrideBody(t *testing.T) {
 		"acc_v_legacy":  {vendorCode: nil, credentials: map[string]any{"api_key": "sk-v-legacy", "reasoning_effort_override": "ultra"}},
 	}
 	for id, spec := range seedAccounts {
-		var vendorColumn any
-		if spec.vendorCode != nil {
-			vendorColumn = spec.vendorCode
-		}
+		// revision 45 起 vendor_code 列已删：身份种子只写 connection_driver_code，
+		// legacy 臂以 driver NULL 保持「身份水合为空串」等价形状。
 		seed(`INSERT INTO accounts (
-				id, system_account_id, vendor_code, connection_driver_code, name, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
-			) VALUES (?, ?, ?, ?, ?, 'active', 1, ?, NULL, 'gpt-test')`,
-			id, fixture.systemAccount, vendorColumn, spec.vendorCode,
+				id, system_account_id, connection_driver_code, name, status, schedulable, credentials_encrypted, deleted_at, health_check_supported_model_id
+			) VALUES (?, ?, ?, ?, 'active', 1, ?, NULL, 'gpt-test')`,
+			id, fixture.systemAccount, spec.vendorCode,
 			"账户 "+id, encrypt(spec.credentials))
 		chainSeedHealthCheckSupportModel(t, db, id, "gpt-test")
 		seed(`INSERT INTO group_accounts (group_id, system_account_id, account_id, enabled, created_at)

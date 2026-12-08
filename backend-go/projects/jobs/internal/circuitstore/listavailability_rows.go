@@ -229,7 +229,9 @@ func managementAccountRowsCTE(table func(string) string) string {
         accounts.id,
         accounts.config_revision,
         accounts.system_account_id,
-        COALESCE(accounts.vendor_code, '') AS provider_code,
+        -- revision 45：vendor_code 列已删，provider 键水合源换 connection_driver_code
+        //（CHECK 曾强制两者恒等，值恒等；网关 DTO 键契约保留）。
+        COALESCE(accounts.connection_driver_code, '') AS provider_code,
         ` + accountidentity.HealthCheckPresetCodeSQL("accounts.health_check_connection_id") + ` AS provider_protocol_profile_id,
         ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
         ` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
@@ -284,12 +286,12 @@ func managementAccountRowsCTE(table func(string) string) string {
         authorizations.effective_source_type AS authorization_effective_source_type,
         authorizations.effective_source_team_id AS authorization_effective_source_team_id,
         authorizations.resource_owner_system_account_id AS authorization_resource_owner_system_account_id,
-        COALESCE(source_accounts.vendor_code, '') AS source_provider_code,
+        COALESCE(source_accounts.connection_driver_code, '') AS source_provider_code,
         ` + accountidentity.HealthCheckPresetCodeSQL("source_accounts.health_check_connection_id") + ` AS source_provider_protocol_profile_id,
         -- revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
         -- 'openai'/'v1'，直连账户（LEFT JOIN source_accounts 为 NULL）会被误兜成
         -- openai 族，覆盖消费侧「source 非空才优先」的回退语义；source 行缺席
-        -- 时保持 NULL，与 source_vendor_code 等普通列同形状。
+        -- 时保持 NULL，与 source_provider_code 等普通列同形状。
         CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolCodeSQL("source_accounts.id") + ` END AS source_protocol_code,
         CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolVersionSQL("source_accounts.id") + ` END AS source_protocol_version,
         source_accounts.status AS source_status,
@@ -640,7 +642,7 @@ func buildBasePayload(row managementRow, tags []map[string]any, lock *accountLoc
 		"accessType":                accessTypeOf(authorized),
 		"permissions":               permissionsOf(authorized),
 	}
-	// providerName?: string（网关 DTO 为 *string + omitempty）：vendor_code NULL
+	// providerName?: string（网关 DTO 为 *string + omitempty）：provider 键空串
 	// 的 generic_http 账户没有厂商行，LEFT JOIN 结果为 NULL，载荷必须省略该键
 	//（此前恒写 string 会因 Scan NULL 失败使整个投影批次重放）。
 	if row.providerName.Valid && row.providerName.String != "" {

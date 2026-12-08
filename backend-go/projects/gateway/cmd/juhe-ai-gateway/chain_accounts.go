@@ -171,12 +171,13 @@ type chainCandidateRow struct {
 	ID              string
 	SystemAccountID string
 	// VendorCode / ConnectionDriverCode 是供应商解耦后的连接身份列（供应商与
-	// 上游协议面重构设计 §1.1/§2.1）：候选窗口按 accounts.vendor_code /
-	// accounts.connection_driver_code 投影，授权实例经 source_accounts 的
-	// resource_* 别名读取（消费方 resourceVendorCode/
-	// resourceConnectionDriverCode）。vendor 值域与旧 providerCode 同名；两列
-	// 扫描均用 NullString（vendor_code 目标形态即可空；connection_driver_code
-	// 目标形态 NOT NULL，但存量库迁移窗口允许 NULL 行，读取归一为空串）。
+	// 上游协议面重构设计 §1.1/§2.1；revision 45 起 accounts.vendor_code 列已
+	// 删，CHECK 曾强制两者恒等）：候选窗口只投影 accounts.connection_driver_code，
+	// 授权实例经 source_accounts 的 resource_* 别名读取（消费方
+	// resourceConnectionDriverCode）。vendor 值域与旧 providerCode 同名，
+	// VendorCode/ResourceVendorCode 字段保留旧名仅作连接身份透传，扫描后由
+	// driver 列回填（值恒等，派发判定消费方零改动）；driver 列目标形态 NOT NULL，
+	// 存量库迁移窗口允许 NULL 行，读取归一为空串。
 	VendorCode                   sql.NullString
 	ConnectionDriverCode         sql.NullString
 	ResourceVendorCode           sql.NullString
@@ -267,7 +268,7 @@ var chainCandidateColumns = `group_accounts.account_id,
 			group_accounts.system_account_id AS binding_system_account_id,
 			group_accounts.group_id, group_accounts.account_authorization_id,
 			group_accounts.local_priority, group_accounts.local_super_priority_enabled, group_accounts.local_fallback_enabled,
-			accounts.id, accounts.system_account_id, accounts.vendor_code, accounts.connection_driver_code,
+			accounts.id, accounts.system_account_id, accounts.connection_driver_code,
 			` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
 			` + accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_version,
 			accounts.name, accounts.status,
@@ -294,14 +295,13 @@ var chainCandidateColumns = `group_accounts.account_id,
 					AND {connectionsTable}.account_id = COALESCE(source_accounts.id, accounts.id)
 				ORDER BY ({connectionsTable}.id = COALESCE(source_accounts.health_check_connection_id, accounts.health_check_connection_id)) DESC, {connectionsTable}.id ASC
 				LIMIT 1) AS connection_preset_code,
-			source_accounts.vendor_code AS resource_vendor_code,
 			source_accounts.connection_driver_code AS resource_connection_driver_code,
 			-- revision 38（T246 夹具清扫验证发现）：派生投影自带无行兜底
 			-- 'openai'/'v1'，直连账户（无授权实例）的 source_accounts 行为 NULL
 			-- 时会把 resource_protocol_code/version 误兜成 openai 族，覆盖 Go 侧
 			-- resourceProtocolCode() 的自身派生回退（gemini 账户出站被当 openai
 			-- 拼接 /v1beta/v1beta 双拼）。source 行缺席时保持 NULL，让 Go 侧
-			-- 回退自身账户派生——与 resource_vendor_code 等普通列同形状。
+			-- 回退自身账户派生——与 resource_driver_code 等普通列同形状。
 			CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolCodeSQL("source_accounts.id") + ` END AS resource_protocol_code,
 			CASE WHEN source_accounts.id IS NULL THEN NULL ELSE ` + accountidentity.ProtocolVersionSQL("source_accounts.id") + ` END AS resource_protocol_version,
 			source_accounts.status AS resource_status,
@@ -691,6 +691,7 @@ func (s *chainAccountsSelector) listChatPinnedCandidateRows(ctx context.Context,
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		row.normalizeIdentityFromDriver()
 		row.ModelRank = -1
 		out = append(out, row)
 	}
@@ -702,8 +703,8 @@ func (s *chainAccountsSelector) listChatPinnedCandidateRows(ctx context.Context,
 // ---------------------------------------------------------------------------
 
 // candidateScanDest builds the scan destination for the base window column
-// order (chainCandidateColumns)。vendor/connection_driver 投影位与 SELECT 列序
-// 逐位对应（accounts 两列在 system_account_id 后、resource 两别名在
+// order (chainCandidateColumns)。连接身份投影位与 SELECT 列序逐位对应
+// （accounts driver 列在 system_account_id 后、resource driver 别名在
 // resource_account_id 后）；provider_code / provider_protocol_profile_id /
 // client_compatibility 投影已拆除（B4 W2 收口后 chainCandidateRow 不再保留
 // ProviderCode/ResourceProviderCode 过渡字段；ProviderProtocolProfileID 等
@@ -714,7 +715,7 @@ func candidateScanDest(row *chainCandidateRow) []any {
 	return []any{
 		&row.AccountID, &row.BindingSystemAccountID, &row.GroupID, &row.AccountAuthorizationID,
 		&row.LocalPriority, &row.LocalSuperPriority, &row.LocalFallback,
-		&row.ID, &row.SystemAccountID, &row.VendorCode, &row.ConnectionDriverCode,
+		&row.ID, &row.SystemAccountID, &row.ConnectionDriverCode,
 		&row.ProtocolCode, &row.ProtocolVersion, &row.Name, &row.Status,
 		&row.Schedulable, &row.ConcurrencyLimit, &row.RPMLimit, &row.Priority, &row.SuperPriorityEnabled,
 		&row.FallbackEnabled,
@@ -727,7 +728,6 @@ func candidateScanDest(row *chainCandidateRow) []any {
 		&row.ResourceAccountID,
 		&row.ConnectionBaseURL,
 		&row.ConnectionPresetCode,
-		&row.ResourceVendorCode,
 		&row.ResourceConnectionDriverCode,
 		&row.ResourceProtocolCode,
 		&row.ResourceProtocolVersion,
@@ -791,6 +791,7 @@ func (s *chainAccountsSelector) listCandidateRows(ctx context.Context, groupID s
 		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
+		row.normalizeIdentityFromDriver()
 		row.ModelRank = -1
 		out = append(out, row)
 	}
@@ -948,6 +949,7 @@ func (s *chainAccountsSelector) listModelCandidateRows(ctx context.Context, grou
 		if err := rows.Scan(dest...); err != nil {
 			return nil, nil, err
 		}
+		row.normalizeIdentityFromDriver()
 		row.ModelRank = modelRank
 		out = append(out, row)
 	}
@@ -1595,11 +1597,19 @@ func (row *chainCandidateRow) effectiveProxyBinding() (profileID, poolID string)
 	return configuredProfileID, ""
 }
 
+// normalizeIdentityFromDriver 用连接驱动列回填 vendor 透传字段（revision 45
+// 起 accounts.vendor_code 列已删，CHECK 曾强制两者恒等，值恒等；派发判定与
+// 观测消费方零改动）。
+func (row *chainCandidateRow) normalizeIdentityFromDriver() {
+	row.VendorCode = row.ConnectionDriverCode
+	row.ResourceVendorCode = row.ResourceConnectionDriverCode
+}
+
 // resourceVendorCode / resourceConnectionDriverCode 返回模型事实主体的连接
 // 身份（供应商与上游协议面重构设计 §2.1：授权实例的连接列物理为空，读取经
 // 来源账户 resource_account_id 投影；直连账户落回自身列）。vendor 值域与旧
 // providerCode 同名（gpt/xai/deepseek/anthropic/gemini/glm/minimax/volcengine/
-// qwen，generic/NULL vendor 账户为空串）。
+// qwen，generic 账户为空串）；身份列已换 connection_driver_code，两读法值恒等。
 func (row *chainCandidateRow) resourceVendorCode() string {
 	if row.ResourceVendorCode.Valid && row.ResourceVendorCode.String != "" {
 		return row.ResourceVendorCode.String

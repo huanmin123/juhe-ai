@@ -191,10 +191,12 @@ func (s *chainAccountsSelector) openAIAccountSecretFromRow(ctx context.Context, 
 		}
 	}
 
-	// 连接身份（供应商与上游协议面重构设计 §1.1/§2.1）：vendor/driver 按账户行
+	// 连接身份（供应商与上游协议面重构设计 §1.1/§2.1；revision 45 起
+	// accounts.vendor_code 列已删，连接身份唯一载体为 connection_driver_code，
+	// vendor 口径 = driver 列回填，值恒等）：vendor/driver 按账户行
 	// 新列投影（授权实例经来源账户 resource_* 别名）。B4 W2 收口：候选行
 	// provider_code 过渡投影与 chainCandidateRow 过渡字段已删除，运行时行为键
-	// 统一按 vendor 维度（§8：账户连接身份=vendor_code）。B4②：secret 的
+	// 统一按 vendor 维度（§8：账户连接身份=connection_driver_code）。B4②：secret 的
 	// ProviderCode 冗余槽位已退役（与 VendorCode 恒同值），身份读取统一走
 	// VendorCode（十家真实厂商 + generic 恒非空）。
 	vendorCode := row.resourceVendorCode()
@@ -387,7 +389,7 @@ func chainFingerprintAPIKey(secret, key string) string {
 
 // chainAccountAPIKeyPoolIsolationEnabled mirrors
 // isAccountApiKeyPoolIsolationEnabled. vendorCode 承载账户连接身份（§8：行为
-// 键控按 vendor_code）；白名单外厂商（含 generic_http 历史空 vendor 形态）
+// 键控按 connection_driver_code，值恒等）；白名单外厂商（含 generic_http 历史空 vendor 形态）
 // 不放行 Key 池隔离。
 func chainAccountAPIKeyPoolIsolationEnabled(vendorCode, connectionDriverCode, protocolCode, protocolVersion string, credentials map[string]any) bool {
 	if !chainAccountAPIKeyPoolProviderSupported(vendorCode, connectionDriverCode, protocolCode, protocolVersion) {

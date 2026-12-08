@@ -41,7 +41,7 @@ func w12dSeedSettings(t *testing.T, db *sql.DB) {
 }
 
 // w12dSeedAPIKeyAccount 插入一个可被 direct input 读到的 api_key 候选
-// （供应商解耦形态：vendor_code/connection_driver_code 身份列 + 健康检查
+// （供应商解耦形态：connection_driver_code 身份列（revision 45 起 vendor_code 列已删）+ 健康检查
 // 连接行，profile 参数剥掉 profile_ 前缀即连接 preset）。检查模型按 v27
 // 契约落 exact 支持项（upstream_model='w12d-model'）并回填复合引用。
 func w12dSeedAPIKeyAccount(t *testing.T, db *sql.DB, secret, id, provider, profile string) {
@@ -51,13 +51,13 @@ func w12dSeedAPIKeyAccount(t *testing.T, db *sql.DB, secret, id, provider, profi
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO juhe_business.accounts (
-		id, system_account_id, vendor_code, connection_driver_code, oauth_type,
+		id, system_account_id, connection_driver_code, oauth_type,
 		name, account_type, protocol_face, status, credentials_encrypted, credential_fingerprint, credential_mask,
 		schedulable, concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 		health_check_supported_model_id, health_check_endpoint_mode,
 		created_at, updated_at, config_revision, dispatch_revision
 	) VALUES (
-		$1, 'sys_admin', $2, $2, $3, 		$4, 'api_key', 'chat_completions', 'active', $5, 'w12d-fp', 'w12d-mask',
+		$1, 'sys_admin', $2, $3, 		$4, 'api_key', 'chat_completions', 'active', $5, 'w12d-fp', 'w12d-mask',
 		1, 0, 0, 0, 0,
 		'w12d-sm-' || $1, 'chat_json',
 		$6, $6, 5, 7

@@ -117,7 +117,7 @@ func w15bCoverPostgresDB(t *testing.T) *sql.DB {
 			authorization_instance_authorization_id text,
 			status text,
 			health_check_supported_model_id text,
-			vendor_code text,
+			connection_driver_code text,
 			availability_schedule_json text,
 			schedulable int,
 			fallback_enabled int,
@@ -282,7 +282,7 @@ func TestW15BClaimQualityRecoveryDueRowsUnderPgx(t *testing.T) {
 		{"acc-w15b-iso", "quality_isolated"},
 		{"acc-w15b-ok", "active"},
 	} {
-		if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, vendor_code, config_revision, dispatch_revision, deleted_at, status, health_check_supported_model_id, updated_at)
+		if _, err := db.Exec(`INSERT INTO juhe_business.accounts (id, system_account_id, connection_driver_code, config_revision, dispatch_revision, deleted_at, status, health_check_supported_model_id, updated_at)
 			VALUES ($1, 'sys-w15b', 'gpt', 3, 5, NULL, $2, 'asm-w15b-health', $3)`, account.id, account.status, stamp); err != nil {
 			t.Fatalf("种子账户失败: %v", err)
 		}

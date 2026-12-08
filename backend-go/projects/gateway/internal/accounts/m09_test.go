@@ -1,6 +1,7 @@
 package accounts
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -70,13 +71,17 @@ func TestAccountBatchEditContextAndBatchUpdate(t *testing.T) {
 		t.Fatalf("context items: %v", context)
 	}
 	first := items[0].(map[string]any)
-	// B4 W2：批量上下文 providerCode 走 COALESCE(vendor, provider) 行为键投影
-	// （回显 vendor 值）；profile 身份由健康检查连接 preset 经 registry 派生
-	// （T254），不再读已退役的 accounts 列。
+	// 批量上下文读通道由 providerCode 换轨 driverCode（账户列表模型系列筛选与
+	// vendor_code 退役设计 §4.1：connection_driver_code 行为键投影）；profile
+	// 身份由健康检查连接 preset 经 registry 派生（T254）。
 	if first["id"] != ids[0] || first["configRevision"] != float64(1) ||
-		first["providerCode"] != "gpt" || first["providerProtocolProfileId"] != "profile_gpt_openai_v1" ||
+		first["driverCode"] != "gpt" || first["providerProtocolProfileId"] != "profile_gpt_openai_v1" ||
 		first["protocolCode"] != "openai" || first["protocolVersion"] != "v1" {
 		t.Fatalf("context item contract: %v", first)
+	}
+	rawContext, _ := json.Marshal(first)
+	if strings.Contains(string(rawContext), `"providerCode"`) {
+		t.Fatalf("batch context must not carry retired providerCode key: %s", rawContext)
 	}
 	models := first["supportedModels"].([]any)
 	if len(models) != 2 {
@@ -504,7 +509,7 @@ func TestAccountImportPreviewAndConfirm(t *testing.T) {
 	}
 	createdID := a1["accountId"].(string)
 	if env.count(t, `SELECT COUNT(*) FROM accounts WHERE id = ? AND status = 'pending_test' AND schedulable = 0
-		AND system_account_id = ? AND vendor_code = 'gpt' AND notes = '第一条'`, createdID, adminID) != 1 {
+		AND system_account_id = ? AND connection_driver_code = 'gpt' AND notes = '第一条'`, createdID, adminID) != 1 {
 		t.Fatal("created account row contract violated")
 	}
 	sealed := env.queryCell(t, `SELECT credentials_encrypted FROM accounts WHERE id = ?`, createdID)
@@ -730,10 +735,10 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	// v27 守卫触发器按 authorization_instance_authorization_id 分类实例：补
 	// 授权 ID 列（实例类），检查模型引用保持 NULL。
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted, credential_mask,
 		authorization_instance_authorization_id, authorization_instance_source_account_id, created_at, updated_at)
-		VALUES ('acc-authz', ?, 'gpt', 'gpt', '授权实例', 'api_key', 'active',
+		VALUES ('acc-authz', ?, 'gpt', '授权实例', 'api_key', 'active',
 		'sealed', 'masked', 'authz-m09-exp', 'acc-owner', ?, ?)`, adminID, now, now)
 
 	byIDs := `{"accountIds":["` + alphaID + `","` + bravoID + `","` + pendingID + `","acc-authz","acc-missing"]}`
@@ -762,7 +767,9 @@ func TestAccountExportByIdsAndFilters(t *testing.T) {
 	}
 
 	alphaDoc := accounts[0].(map[string]any)
-	// 供应商解耦（设计 §9.11）：导出 providerCode 取 vendor_code（gpt）。
+	// 供应商解耦 + vendor_code 列退役（账户列表模型系列筛选与 vendor_code 退役
+	// 设计 §4.1）：导出文件协议 v4 的 provider 字段保留，水合源换轨
+	// connection_driver_code（值恒等，gpt）。
 	if alphaDoc["name"] != "alpha" || alphaDoc["providerCode"] != "gpt" ||
 		alphaDoc["protocolFamily"] != "openai" || alphaDoc["baseUrl"] != "https://api.openai.com/v1" ||
 		alphaDoc["status"] != "active" {

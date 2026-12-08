@@ -160,9 +160,10 @@ type TestDraftSnapshot struct {
 }
 
 // TestTaskCreateInput mirrors CreateAccountTestTaskInput. ProviderCode 列已随
-// B4① 存储迁移退役：行读面 providerCode 由 accounts.vendor_code 水合，不再
-// 随任务行落列；provider_protocol_profile_id 列随 B4 两表退役批同批拆除，
-// 协议上下文由派发账户/草稿快照（draft_account_encrypted）承载，不落任务行。
+// B4① 存储迁移退役：行读面 providerCode 由 accounts.connection_driver_code
+// 水合（vendor_code 列停写退役，CHECK 恒等换轨零行为变化），不再随任务行落
+// 列；provider_protocol_profile_id 列随 B4 两表退役批同批拆除，协议上下文由
+// 派发账户/草稿快照（draft_account_encrypted）承载，不落任务行。
 type TestTaskCreateInput struct {
 	AccountID        string
 	AccountName      string
@@ -212,7 +213,7 @@ type TestTaskRow struct {
 	ErrorMessage               sql.NullString
 }
 
-const testTaskSelectColumns = `t.id, st.session_id, t.account_id, t.account_name, COALESCE(acc.vendor_code, '') AS provider_code,
+const testTaskSelectColumns = `t.id, st.session_id, t.account_id, t.account_name, COALESCE(acc.connection_driver_code, '') AS provider_code,
 	t.protocol_code, t.protocol_version,
 	t.request_system_account_id, t.request_role, t.request_system_account_filter_id,
 	t.status, t.status_message, t.model, t.test_endpoint_mode, t.result_json,

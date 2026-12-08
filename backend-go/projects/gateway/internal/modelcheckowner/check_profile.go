@@ -8,7 +8,8 @@ import (
 )
 
 // businessCheckProfile resolves the probe protocol profile from the
-// de-provider account identity: accounts.vendor_code plus the preset of the
+// de-provider account identity: accounts.connection_driver_code（revision 45
+// 起 vendor_code 列已删，CHECK 曾强制两者恒等）plus the preset of the
 // account's health-check connection. The returned string is the catalog
 // profile ID that downstream consumers keep seeing.
 //

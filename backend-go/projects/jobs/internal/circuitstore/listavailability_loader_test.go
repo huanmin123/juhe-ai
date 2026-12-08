@@ -101,7 +101,7 @@ func seedOwnerAccount(t *testing.T, db *sql.DB) {
 	exec(`INSERT INTO system_accounts (id, username, display_name) VALUES ('sys-1', 'admin', 'Admin')`)
 	exec(`INSERT INTO vendors (code, name) VALUES ('openai', 'OpenAI')`)
 	exec(`INSERT INTO accounts (
-			id, config_revision, system_account_id, vendor_code,
+			id, config_revision, system_account_id, connection_driver_code,
 			name, account_type, status, schedulable,
 			concurrency_limit, priority, super_priority_enabled, fallback_enabled,
 			health_check_supported_model_id, health_check_endpoint_mode, created_at, updated_at

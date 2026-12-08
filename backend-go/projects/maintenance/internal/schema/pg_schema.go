@@ -498,8 +498,9 @@ type pgSeedProvider struct {
 }
 
 // pgSeedProviders 为设计 §1.1 的 10 个真实厂商 + 2026-12-02 通用中转批的
-// generic 行；generic_http 旧通用连接器不建 vendor 行（账户 vendor_code 为
-// NULL），generic 是用户自填 Base URL 的通用中转账户身份，不是旧连接器。
+// generic 行；generic_http 旧通用连接器已退役不建 vendor 行（accounts 原
+// vendor_code 列随 revision 45 删除，连接身份由 connection_driver_code 承载），
+// generic 是用户自填 Base URL 的通用中转账户身份，不是旧连接器。
 // openai（通用兼容）与 hybrid（混合）两行随旧供应商维度删除，分组无供应商
 // 维度由 groups seed 收敛承担。generic 无 vendor 默认支持模型。
 var pgSeedProviders = []pgSeedProvider{

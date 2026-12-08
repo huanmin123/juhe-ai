@@ -19,7 +19,7 @@ function editDetail(partial: Partial<AccountEditBasicDetail>): AccountEditBasicD
     id: 'acc_t102',
     configRevision: 1,
     ownerSystemAccountId: 'sys-root',
-    providerCode: 'minimax',
+    driverCode: 'minimax',
     providerProtocolProfileId: '',
     protocolCode: 'openai',
     protocolVersion: 'v1',
@@ -49,7 +49,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
     const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
-        providerCode: 'minimax',
+        driverCode: 'minimax',
         providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'minimax_media'
       }),
@@ -65,7 +65,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
     const defaults = defaultAccountForm('volcengine', 'media', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
-        providerCode: 'volcengine',
+        driverCode: 'volcengine',
         providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'volcengine_openspeech',
         healthCheckEndpointMode: 'audio_speech'
@@ -83,7 +83,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
   it('详情缺档案时不前端自造身份（不再有 preset 反查补偿），保持空值由保存校验拦下', () => {
     const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountBasicEditFormLoad({
-      account: editDetail({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
+      account: editDetail({ driverCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
       credentials: basicCredentials(),
       defaults
     })
@@ -96,7 +96,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
     const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
-        providerCode: '',
+        driverCode: '',
         providerProtocolProfileId: 'profile_generic_openai_v1',
         connectionPresetCode: 'generic_openai_v1'
       }),
@@ -110,7 +110,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
     const defaults = defaultAccountForm('deepseek', 'openai', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
-        providerCode: 'deepseek',
+        driverCode: 'deepseek',
         providerProtocolProfileId: 'profile_deepseek_anthropic_v1',
         connectionPresetCode: 'deepseek_anthropic_v1'
       }),
@@ -125,7 +125,7 @@ describe('buildAccountBasicEditFormLoad 档案装载（registry 唯一映射）'
     const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountBasicEditFormLoad({
       account: editDetail({
-        providerCode: '',
+        driverCode: '',
         providerProtocolProfileId: '',
         connectionPresetCode: 'future_preset_v9'
       }),
@@ -141,7 +141,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     return {
       id: 'acc_t102',
       configRevision: 1,
-      providerCode: 'minimax',
+      driverCode: 'minimax',
       providerProtocolProfileId: '',
       protocolCode: 'openai',
       protocolVersion: 'v1',
@@ -170,7 +170,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({
-        providerCode: 'minimax',
+        driverCode: 'minimax',
         providerProtocolProfileId: MINIMAX_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'minimax_media'
       }),
@@ -185,7 +185,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   it('generic 克隆源（无 preset 字段、vendor 空）：fail-closed 保持 providerCode 空', () => {
     const defaults = defaultAccountForm('', 'openai', providers)
     const { patch } = buildAccountCloneFormLoad({
-      account: cloneContext({ providerCode: '', providerProtocolProfileId: 'profile_generic_openai_v1' }),
+      account: cloneContext({ driverCode: '', providerProtocolProfileId: 'profile_generic_openai_v1' }),
       defaults,
       providers
     })
@@ -196,7 +196,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     const defaults = defaultAccountForm('volcengine', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
       account: cloneContext({
-        providerCode: 'volcengine',
+        driverCode: 'volcengine',
         providerProtocolProfileId: VOLCENGINE_OPENSPEECH_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'volcengine_openspeech'
       }),
@@ -211,7 +211,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   it('详情档案缺失时不前端补偿：档案保持空、preset 原样装载', () => {
     const defaults = defaultAccountForm('minimax', 'media', providers)
     const { patch } = buildAccountCloneFormLoad({
-      account: cloneContext({ providerCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
+      account: cloneContext({ driverCode: 'minimax', providerProtocolProfileId: '', connectionPresetCode: 'minimax_media' }),
       defaults,
       providers
     })
@@ -222,7 +222,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
   it('克隆源协议：目标档案声明该面时继承，未声明时回落目标档案首个声明面', () => {
     const inherited = buildAccountCloneFormLoad({
       account: cloneContext({
-        providerCode: 'gpt',
+        driverCode: 'gpt',
         providerProtocolProfileId: GPT_OPENAI_V1_PROFILE_ID,
         connectionPresetCode: 'gpt_openai_v1',
         protocolFace: 'responses'
@@ -237,7 +237,7 @@ describe('buildAccountCloneFormLoad 档案装载（registry 唯一映射）', ()
     // 取证批声明 Responses，改用仍为 Chat-only 的 Gemini OpenAI Chat 档案。
     const narrowed = buildAccountCloneFormLoad({
       account: cloneContext({
-        providerCode: 'gemini',
+        driverCode: 'gemini',
         providerProtocolProfileId: GEMINI_OPENAI_CHAT_V1BETA_PROFILE_ID,
         connectionPresetCode: 'gemini_openai_chat_v1beta',
         protocolFace: 'responses'

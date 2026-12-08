@@ -227,6 +227,31 @@ func TestInferEmptyCatalog(t *testing.T) {
 	}
 }
 
+// TestVendorPrefixes 覆盖静态前缀表按厂商展开（账户列表模型系列筛选与
+// vendor_code 退役设计 §3.2）：表序返回、大小写与空白归一、未知厂商（含
+// generic，generic 不在静态前缀表）返回空切片。
+func TestVendorPrefixes(t *testing.T) {
+	cases := []struct {
+		name   string
+		vendor string
+		want   []string
+	}{
+		{"deepseek 单前缀", "deepseek", []string{"deepseek"}},
+		{"moonshot 双前缀（表序）", "moonshot", []string{"kimi-", "moonshot-"}},
+		{"volcengine 四前缀（表序）", "volcengine", []string{"doubao", "seedance", "seedream", "volc"}},
+		{"glm 双前缀（表序）", "glm", []string{"glm", "chatglm"}},
+		{"大小写与空白归一", "  Volcengine ", []string{"doubao", "seedance", "seedream", "volc"}},
+		{"未知厂商", "openai", []string{}},
+		{"generic 无前缀", "generic", []string{}},
+		{"空串", "", []string{}},
+	}
+	for _, tc := range cases {
+		if got := VendorPrefixes(tc.vendor); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: VendorPrefixes(%q) = %v, want %v", tc.name, tc.vendor, got, tc.want)
+		}
+	}
+}
+
 // TestConnectionPresetOpenAISurface 覆盖有 openai_v1 协议面的十家厂商 preset
 // （2026-12-01 放宽批：anthropic 走官方 OpenAI SDK 兼容层，minimax 走对话档
 // 而非媒体档——minimax_media 不承载对话）。

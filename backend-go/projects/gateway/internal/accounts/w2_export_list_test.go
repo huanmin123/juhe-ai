@@ -74,7 +74,9 @@ func TestW2ExportByIDAndFilters(t *testing.T) {
 		}
 	})
 	t.Run("按筛选导出与空结果", func(t *testing.T) {
-		body := `{"filters":{"keyword":"导出","providerCode":"gpt","status":"active","schedulable":true}}`
+		// modelPrefix 替代退役的 providerCode 键（模型系列前缀过滤）：两个导出
+		// 账户都带 gpt-4o-mini 支持项，`gpt` 全命中。
+		body := `{"filters":{"keyword":"导出","modelPrefix":"gpt","status":"active","schedulable":true}}`
 		code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/export", body)
 		if code != http.StatusOK {
 			t.Fatalf("筛选导出：%d %v", code, payload)

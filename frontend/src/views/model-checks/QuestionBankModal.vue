@@ -547,7 +547,7 @@ function rememberTestAccountProfile(account: ModelCheckAccountOption) {
   const profile: ModelCheckAccountProfile = {
     id: account.id,
     name: account.name,
-    providerCode: account.providerCode,
+    driverCode: account.driverCode,
     providerProtocolProfileId: account.providerProtocolProfileId,
     protocolCode: account.protocolCode,
     protocolVersion: account.protocolVersion

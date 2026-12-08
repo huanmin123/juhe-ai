@@ -137,7 +137,7 @@ func Load(ctx context.Context, db Queryer, accountID, secret string) (Snapshot, 
 	// 来源账户连接）。revision 39 起 account_type / oauth_type 列已 DROP，
 	// 不再参与快照（PLAN-20261130T030430596Z）。
 	err := db.QueryRowContext(ctx, `SELECT
-		COALESCE(vendor_code, ''), COALESCE(connection_driver_code, ''),
+		COALESCE(connection_driver_code, ''), COALESCE(connection_driver_code, ''),
 		`+accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
 		`+accountidentity.ProtocolVersionSQL(accountidentity.EffectiveAccountIDSQL("accounts"))+`,
 		COALESCE(capability_domain, 'chat'),

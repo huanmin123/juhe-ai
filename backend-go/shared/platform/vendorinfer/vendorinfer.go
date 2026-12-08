@@ -78,6 +78,21 @@ var staticPrefixes = []staticPrefix{
 	{"moonshot-", contracts.VendorMoonshot},
 }
 
+// VendorPrefixes 返回厂商在静态前缀表中的全部前缀（表序、去重、大小写不敏感
+// 匹配 vendor）；未知厂商（含 generic）返回空切片。供账户列表「模型系列」
+// 筛选把厂商 code 展开为前缀集合（账户列表模型系列筛选与 vendor_code 退役
+// 设计 §3.2）。
+func VendorPrefixes(vendor string) []string {
+	vendor = strings.ToLower(strings.TrimSpace(vendor))
+	prefixes := []string{}
+	for _, item := range staticPrefixes {
+		if item.Vendor == vendor && !containsString(prefixes, item.Prefix) {
+			prefixes = append(prefixes, item.Prefix)
+		}
+	}
+	return prefixes
+}
+
 // Catalog 是只读的推断目录，由 NewCatalog 一次性构建。
 type Catalog struct {
 	// exact 是折叠为小写的模型名到厂商集合的索引。

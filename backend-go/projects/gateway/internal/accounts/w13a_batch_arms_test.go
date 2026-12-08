@@ -253,8 +253,9 @@ func TestW13ABatchUpdateValidationArms(t *testing.T) {
 		{AccountID: "acc-w13a-b2x", ConfigRevision: revision("acc-w13a-b2x")},
 	}
 	// seedAccount 全部落在 gpt，第二账户改成另一家真实厂商（anthropic）：
-	// vendor/driver 同值仍满足目标 schema 的身份约束，但协议签名与 gpt 不同。
-	env.exec(t, `UPDATE accounts SET vendor_code = 'anthropic', connection_driver_code = 'anthropic'
+	// 连接驱动身份唯一载体 connection_driver_code（vendor_code 列已随 revision 45
+	// 退役），协议签名与 gpt 不同。
+	env.exec(t, `UPDATE accounts SET connection_driver_code = 'anthropic'
 		WHERE id = 'acc-w13a-b2x'`)
 	_, err := env.store.BatchUpdate(context.Background(), BatchUpdateInput{
 		Targets: mixed,

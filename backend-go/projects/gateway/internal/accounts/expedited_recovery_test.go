@@ -390,11 +390,11 @@ func TestExpeditedRecoveryAuthorizedInstanceCountsGranteeQuota(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, id := range []string{"acc-exp-inst-1", "acc-exp-inst-2"} {
 		// v27 守卫触发器：授权实例检查模型引用必须为 NULL。
-		env.exec(t, `INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+		env.exec(t, `INSERT INTO accounts (id, system_account_id, connection_driver_code,
 			name, account_type, status, credentials_encrypted, credential_mask,
 			authorization_instance_authorization_id, authorization_instance_source_account_id,
 			authorization_instance_owner_system_account_id, created_at, updated_at)
-			VALUES (?, ?, 'gpt', 'gpt', ?, 'api_key', 'active', 'enc', 'm',
+			VALUES (?, ?, 'gpt', ?, 'api_key', 'active', 'enc', 'm',
 			'auth-exp-1', 'acc-exp-src-base', ?, ?, ?)`, id, grantee, id+"-实例名", sourceOwner, now, now)
 	}
 

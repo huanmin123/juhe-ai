@@ -99,8 +99,8 @@ func (h *testDB) seedPoolAccount(t *testing.T, accountID string) (key1, key2 str
 		"quota_recovery_policy": map[string]any{"windowHours": float64(24)},
 	}
 	h.exec(t, h.store.bind(`
-    INSERT INTO `+h.store.table("accounts")+` (id, system_account_id, name, account_type, status, schedulable, vendor_code, connection_driver_code, health_check_endpoint_mode, credentials_encrypted, dispatch_revision, created_at, updated_at)
-    VALUES (?, 'sys-1', '池账户', 'api_key', 'active', 1, 'gpt', 'gpt', 'chat_json', ?, 3, ?, ?)`),
+    INSERT INTO `+h.store.table("accounts")+` (id, system_account_id, name, account_type, status, schedulable, connection_driver_code, health_check_endpoint_mode, credentials_encrypted, dispatch_revision, created_at, updated_at)
+    VALUES (?, 'sys-1', '池账户', 'api_key', 'active', 1, 'gpt', 'chat_json', ?, 3, ?, ?)`),
 		accountID, h.sealCredentials(t, credentials), nowMillisText(), nowMillisText())
 	// v27 契约：检查模型是支持项引用，账户行的 health_check_supported_model_id
 	// 指向刚种入的 exact 支持项（探针读支持项 upstream_model 具体名）。
@@ -569,7 +569,7 @@ func TestLoadProbeViewConnectionSurface(t *testing.T) {
 		t.Fatalf("profile=%q（必须由 preset 派生）", view.ProviderProtocolProfileID)
 	}
 	if view.ProviderCode != "gpt" {
-		t.Fatalf("provider=%q（必须投影 vendor_code）", view.ProviderCode)
+		t.Fatalf("provider=%q（必须投影连接驱动，值源 connection_driver_code）", view.ProviderCode)
 	}
 	if !view.NormalizeEndpointModes[accountprobe.ModeChatJSON] || !view.NormalizeEndpointModes[accountprobe.ModeChatSSE] {
 		t.Fatalf("endpoint modes=%v（必须来自 account_endpoint_modes）", view.NormalizeEndpointModes)
@@ -648,11 +648,11 @@ func TestLoadAccountForGroupAuthorizedInstanceMappings(t *testing.T) {
 	  ) VALUES ('authz-1', 'account', 'acc-src', 'sys-1', 'sys-1', 'use', 'active', 'sys-1', ?, ?)`),
 		nowMillisText(), nowMillisText())
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("accounts")+` (
-	    id, system_account_id, name, account_type, status, schedulable, vendor_code,
+	    id, system_account_id, name, account_type, status, schedulable,
 	    connection_driver_code, health_check_endpoint_mode, credentials_encrypted,
 	    authorization_instance_authorization_id, authorization_instance_source_account_id,
 	    authorization_instance_owner_system_account_id, created_at, updated_at
-	  ) VALUES ('acc-inst', 'sys-1', '授权实例', 'api_key', 'active', 1, 'gpt', 'gpt', 'chat_json', ?, 'authz-1', 'acc-src', 'sys-1', ?, ?)`),
+	  ) VALUES ('acc-inst', 'sys-1', '授权实例', 'api_key', 'active', 1, 'gpt', 'chat_json', ?, 'authz-1', 'acc-src', 'sys-1', ?, ?)`),
 		h.sealCredentials(t, map[string]any{"api_key": "sk-instance"}), nowMillisText(), nowMillisText())
 	h.exec(t, h.store.bind(`INSERT INTO `+h.store.table("group_accounts")+` (group_id, system_account_id, account_id, enabled, created_at, updated_at) VALUES ('group-1', 'sys-1', 'acc-inst', 1, ?, ?)`),
 		nowMillisText(), nowMillisText())

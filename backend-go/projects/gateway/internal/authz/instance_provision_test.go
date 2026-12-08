@@ -19,29 +19,29 @@ import (
 // assertion is meaningful.
 func (f *fixture) seedProvisionSource(t *testing.T, id, ownerID, name, providerCode string) {
 	t.Helper()
-	// vendor_code 由 providerCode 参数承载（generic 语义落 NULL + generic_http）。
+	// 连接身份由 connection_driver_code 承载（revision 45 起 vendor_code 列已
+	// 删，CHECK 曾强制两者恒等；generic 语义落 generic_http）。
 	// revision 38：协议身份不落库（provision 派生锚 source 有效连接，夹具无连接
 	// 行 → openai/v1 兜底）。
-	vendor, driver := provisionVendorIdentity(providerCode)
+	_, driver := provisionVendorIdentity(providerCode)
 	if _, err := f.db.Exec(fixtureBind(`INSERT INTO accounts (id, system_account_id, name, status,
-		vendor_code,
 		connection_driver_code, account_type, protocol_face,
 		credentials_encrypted, credential_mask, concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, health_check_supported_model_id, health_check_endpoint_mode,
 		schedulable, created_at, updated_at)
-		VALUES (?, ?, ?, 'active', ?, ?, 'oauth', 'chat_completions',
+		VALUES (?, ?, ?, 'active', ?, 'oauth', 'chat_completions',
 		?, 'sk-****cret', 7000,
 		1, NULL, 'chat_json', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`),
-		id, ownerID, name, vendor, driver,
+		id, ownerID, name, driver,
 		sealedTestCredentials(t, map[string]any{"api_key": "owner-secret"})); err != nil {
 		t.Fatal(err)
 	}
 }
 
 // provisionVendorIdentity maps provider semantics onto the target account
-// identity columns (设计 §2.1): the 9 real vendors carry vendor_code = driver =
-// providerCode; generic semantics (openai/hybrid 等) keep vendor_code NULL and
-// driver generic_http.
+// identity column (设计 §2.1；revision 45 起 vendor_code 列已删): the 9 real
+// vendors carry driver = providerCode; generic semantics (openai/hybrid 等)
+// fall back to driver generic_http（vendor_code 语义随删列退役，不再落 NULL 哨兵）.
 func provisionVendorIdentity(providerCode string) (any, string) {
 	switch providerCode {
 	case "gpt", "xai", "deepseek", "anthropic", "gemini", "glm", "minimax", "volcengine", "qwen":
@@ -101,7 +101,7 @@ func (f *fixture) provisionInstanceByAuthorization(t *testing.T, resourceID, gra
 	runtimeID := accountRuntimeIDFor(t, f, resourceID, granteeID)
 	row := &provisionInstanceRow{}
 	err := f.db.QueryRow(fixtureBind(`SELECT id, system_account_id, name, status, schedulable,
-		credentials_encrypted, credential_fingerprint, COALESCE(vendor_code, '') AS provider_code, '' AS provider_protocol_profile_id,
+		credentials_encrypted, credential_fingerprint, COALESCE(connection_driver_code, '') AS provider_code, '' AS provider_protocol_profile_id,
 		concurrency_limit,
 		temporary_unavailable_continuous_probe_enabled, COALESCE(health_check_supported_model_id, ''), health_check_endpoint_mode,
 		capability_domain, protocol_face,
@@ -158,10 +158,11 @@ func TestProvisionInstanceOnClaimWithTargetGroup(t *testing.T) {
 	if row.credentialsEncrypted != "{}" || row.credentialFingerprint != nil {
 		t.Fatalf("instance credentials must stay empty: %q %v", row.credentialsEncrypted, row.credentialFingerprint)
 	}
-	// 供应商解耦（设计 §9.11）：provider 身份取 vendor_code，档案列已退役。
+	// 供应商解耦（设计 §9.11）：provider 身份取 connection_driver_code（revision
+	// 45 起 vendor_code 列已删，值恒等），档案列已退役。
 	// revision 38：协议身份不落库，实例行无协议列可断言（来源协议派生锚其有效
 	// 连接，读面在查询时现算）；revision 39 删除 account_type 后继承断言只剩
-	// vendor_code 与空档案投影。
+	// 连接驱动与空档案投影。
 	if row.providerCode != "gpt" || row.providerProtocolProfile != "" {
 		t.Fatalf("provider inheritance: %+v", row)
 	}

@@ -355,7 +355,8 @@ export interface AccountSummary {
   configRevision?: number
   systemAccountId?: string
   systemAccountName?: string
-  providerCode: ProviderCode
+  /** 连接驱动身份（模型系列筛选与 vendor_code 退役设计 §4.1）：值域 = 厂商 code + generic，供内部派生；供应商维度不再暴露。 */
+  driverCode: ProviderCode
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
@@ -481,7 +482,8 @@ export interface AccountListItem {
   systemAccountName?: string
   ownerSystemAccountId?: string
   ownerSystemAccountName?: string
-  providerCode: ProviderCode
+  /** 连接驱动身份（模型系列筛选与 vendor_code 退役设计 §4.1）：值域 = 厂商 code + generic，供内部派生；供应商维度不再暴露。 */
+  driverCode: ProviderCode
   providerProtocolProfileId?: string
   protocolCode?: string
   protocolVersion?: string
@@ -606,7 +608,8 @@ export interface AccountEditBasicDetail {
   configRevision: number
   systemAccountId?: string
   ownerSystemAccountId: string
-  providerCode: ProviderCode
+  /** 连接驱动身份（vendor_code 退役 §4.1）：编辑表单回填档案身份的数据源。 */
+  driverCode: ProviderCode
   providerProtocolProfileId: string
   /**
    * 健康检查连接 preset（后端读面 currentHealthCheckPreset 投影，omitempty）。
@@ -703,7 +706,8 @@ export interface AccountEffectiveErrorHandlingRule {
 export interface AccountCloneContext {
   id: string
   configRevision: number
-  providerCode: ProviderCode
+  /** 连接驱动身份（vendor_code 退役 §4.1）：克隆来源回填档案身份的数据源。 */
+  driverCode: ProviderCode
   providerProtocolProfileId: string
   protocolCode: string
   protocolVersion: string
@@ -804,7 +808,8 @@ export type AccountBatchEditContextField =
 export interface AccountBatchEditContextItem {
   id: string
   configRevision: number
-  providerCode: ProviderCode
+  /** 连接驱动身份（vendor_code 退役 §4.1）：批量编辑档案身份派生的数据源。 */
+  driverCode: ProviderCode
   providerProtocolProfileId: string
   /** registry 连接 preset（协议单选后的档案身份）。 */
   connectionPresetCode?: string
@@ -916,7 +921,7 @@ export type AccountOptionSummary = Pick<
   | 'systemAccountName'
   | 'ownerSystemAccountId'
   | 'ownerSystemAccountName'
-  | 'providerCode'
+  | 'driverCode'
   | 'providerProtocolProfileId'
   | 'protocolCode'
   | 'protocolVersion'

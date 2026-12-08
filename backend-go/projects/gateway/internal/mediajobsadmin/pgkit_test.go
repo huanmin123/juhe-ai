@@ -58,7 +58,7 @@ const mediaJobsAdminPGFixtureSchema = `
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.accounts (
       id text PRIMARY KEY,
-      vendor_code text,
+      connection_driver_code text,
       name text
     );
 	CREATE TABLE IF NOT EXISTS juhe_business.media_jobs (

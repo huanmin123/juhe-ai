@@ -456,10 +456,10 @@ func TestW13APatchHelperArms(t *testing.T) {
 	// 实例行（authorization_instance_source_account_id 指向源账户、授权引用
 	// 非空）让同步链走到被删的授权链表。v27 守卫触发器：实例检查模型引用
 	// 必须为 NULL。
-	if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, vendor_code, connection_driver_code,
+	if _, err := env.db.Exec(`INSERT INTO accounts (id, system_account_id, connection_driver_code,
 		name, account_type, status, credentials_encrypted,
 		authorization_instance_source_account_id, authorization_instance_authorization_id, created_at, updated_at)
-		VALUES ('acc-w13a-prop-inst', 'owner-w13a-prop', 'gpt', 'gpt', 'w13a-prop-inst', 'api_key',
+		VALUES ('acc-w13a-prop-inst', 'owner-w13a-prop', 'gpt', 'w13a-prop-inst', 'api_key',
 		'active', 'sealed', 'acc-w13a-prop', 'ra-w13a-dropped', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`); err != nil {
 		t.Fatal(err)
 	}

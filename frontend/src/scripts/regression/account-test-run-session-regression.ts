@@ -120,7 +120,7 @@ function snapshotFixture(
 function accountFixture(id: string, name: string): AccountSummary {
   return {
     id,
-    providerCode: 'gpt',
+    driverCode: 'gpt',
     name,
     type: 'api_key',
     credentials: { api_key: 'sk-session-secret' },
@@ -154,7 +154,7 @@ function taskFixture(account: AccountSummary, id: string): AccountTestTask {
     sessionId: `session_${id}`,
     accountId: account.id,
     accountName: account.name,
-    providerCode: account.providerCode,
+    providerCode: account.driverCode,
     type: account.type,
     status: 'running',
     model: 'gpt-5.5',
@@ -162,7 +162,7 @@ function taskFixture(account: AccountSummary, id: string): AccountTestTask {
     result: {
       accountId: account.id,
       accountName: account.name,
-      providerCode: account.providerCode,
+      providerCode: account.driverCode,
       type: account.type,
       success: false,
       message: '包含完整诊断的失败结果',

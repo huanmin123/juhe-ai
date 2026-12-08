@@ -29,6 +29,15 @@ func TestRev39AccountTypeRetirementPreflightAndApply(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 	}
+	// pre-45 形状回拨：vendor_code 列已在 fresh 终态删除（revision 45 由升级
+	// 链 DROP），rev39 执行时点形状仍带该列与一致性 CHECK，夹具补回（两列
+	// 恒等同值）。
+	exec(`ALTER TABLE juhe_business.accounts ADD COLUMN IF NOT EXISTS vendor_code text`)
+	exec(`ALTER TABLE juhe_business.accounts
+		DROP CONSTRAINT IF EXISTS accounts_vendor_driver_consistency_check`)
+	exec(`ALTER TABLE juhe_business.accounts
+		ADD CONSTRAINT accounts_vendor_driver_consistency_check
+		CHECK (vendor_code IS NOT NULL AND connection_driver_code = vendor_code)`)
 	exec(`INSERT INTO juhe_business.system_accounts
 		(id, username, display_name, role, status, password_hash, created_at, updated_at)
 		VALUES ('sys-rev39', 'sys-rev39', 'rev39', 'user', 'active', 'x', $1, $1)

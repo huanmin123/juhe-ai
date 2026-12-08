@@ -160,7 +160,7 @@ describe('accountsApi 请求形状', () => {
   it('list 归一化参数并透传 signal', async () => {
     const controller = new AbortController()
     await accountsApi.list(
-      { systemAccountId: 'sa-1', providerCode: 'all', ids: ['x-1', 'x-2'], status: 'active' },
+      { systemAccountId: 'sa-1', modelPrefix: 'all', ids: ['x-1', 'x-2'], status: 'active' },
       { signal: controller.signal }
     )
     expect(lastRequest().params).toEqual({ systemAccountId: 'sa-1', ids: 'x-1,x-2', status: 'active' })
@@ -303,8 +303,8 @@ describe('myAccountsApi 请求形状', () => {
   })
 
   it('个人视角 list 始终剥离 systemAccountId 参数', async () => {
-    await myAccountsApi.list({ systemAccountId: 'sa-1', keyword: 'k', providerCode: 'all' })
-    expect(lastRequest().params).toEqual({ keyword: 'k' })
+    await myAccountsApi.list({ systemAccountId: 'sa-1', keyword: 'k', modelPrefix: 'deep' })
+    expect(lastRequest().params).toEqual({ keyword: 'k', modelPrefix: 'deep' })
   })
 
   it('个人视角 options 同样剥离 systemAccountId', async () => {

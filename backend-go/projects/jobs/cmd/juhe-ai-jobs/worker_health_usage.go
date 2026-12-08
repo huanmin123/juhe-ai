@@ -112,7 +112,7 @@ var errProbeUsageAccountGone = errors.New("probe usage account gone")
 // 失败维持可空语义（归一化整组清空，PG 不要求组字段）。
 func (w *probeUsageWriter) resolveScope(ctx context.Context, accountID string, input *usagewriter.UsageRecordInput) error {
 	var row probeUsageScopeRow
-	err := w.business.db.QueryRowContext(ctx, w.business.bind(`SELECT COALESCE(a.vendor_code, ''), a.system_account_id,
+	err := w.business.db.QueryRowContext(ctx, w.business.bind(`SELECT COALESCE(a.connection_driver_code, ''), a.system_account_id,
 			a.authorization_instance_authorization_id,
 			ra.resource_owner_system_account_id, ra.status, ra.effective_source_team_id
 		FROM `+w.business.table("accounts")+` a

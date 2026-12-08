@@ -1002,9 +1002,10 @@ type mediaJobsRuntime struct {
 type chainMediaJobAccount struct {
 	ID                   string
 	OwnerSystemAccountID string
-	// ProviderCode 投影位承载 vendor 身份（供应商与上游协议面重构设计 §1.1/§2.1
-	// 切片；字段名随任务面既有消费面保留——值源从旧 provider_code 列切到
-	// vendor_code 列，适配器解析与出站归一同键消费）。
+	// ProviderCode 投影位承载连接驱动身份（供应商与上游协议面重构设计 §1.1/§2.1
+	// 切片；字段名随任务面既有消费面保留——值源已切 connection_driver_code（
+	// revision 45 起 vendor_code 列已删，CHECK 曾强制两者恒等），适配器解析与
+	// 出站归一同键消费）。
 	ProviderCode              string
 	ProviderProtocolProfileID string
 	ProtocolCode              string
@@ -1053,7 +1054,7 @@ func (m *mediaJobsRuntime) hydrateAccount(ctx context.Context, accountID string)
 	// 代理有效目标解析输入（代理池设计 §5.2，C10）：source 账户行一并水合，
 	// 实例行出站代理按 source 池 > source 代理 > 实例自身直接代理解析
 	// （实例自身 proxy_pool_id 恒不参与；租约键 = source account）。
-	row := m.db.QueryRowContext(ctx, `SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, ''),
+	row := m.db.QueryRowContext(ctx, `SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.connection_driver_code, ''),
 		COALESCE(conn.connection_preset_code, ''), COALESCE(conn.base_url, ''),
 		`+accountidentity.SurfaceProtocolCodeCaseExpr("conn")+`, `+accountidentity.SurfaceProtocolVersionCaseExpr("conn")+`,
 		accounts.status, COALESCE(accounts.capability_domain, 'chat'), COALESCE(accounts.health_check_endpoint_mode, ''),
@@ -1553,9 +1554,10 @@ func (c *gatewayChain) handleMediaJobCreateUpstreamResponse(
 		return gatewayresponse.UpstreamResponseHandlingResult{AlreadyFinalized: true, GatewayLocalFailure: true}
 	}
 	// provider_code / provider_protocol_profile_id 持久列已随 B4 存储迁移批
-	// 退役：列名是 provider 维度但语义已是 vendor，且 adapter.Provider() 对
+	// 退役：列名是 provider 维度但语义已是连接驱动，且 adapter.Provider() 对
 	// gpt 账户持久化的是 legacy token "openai"。读面供应商一律经
-	// accounts.vendor_code 水合；创建响应的内存行直接携带派发账户 vendor，
+	// accounts.connection_driver_code 水合（revision 45 起替代 vendor_code，值恒等）；
+	// 创建响应的内存行直接携带派发账户 vendor，
 	// 协议档案维度随派发账户视图保留在 usage 记录链（不入任务行）。
 	// OwnerSystemAccountID 是归属列（历史免 Key 直调计划引入；该内部通道已
 	// 随真实 Key 派发退役）：现行为 API Key 属主系统账户；存量行曾写注入的
@@ -2519,7 +2521,7 @@ func chainMediaJobSecondsParamApplied(record *gatewaymedia.MediaJobRecord) bool 
 }
 
 // accountProviderCodeForPricing 取水合账户的 vendor 计价键（chainMediaJobAccount.ProviderCode
-// 投影位值源已切 accounts.vendor_code；nil 防御仅测试直呼路径需要）。
+// 投影位值源已切 accounts.connection_driver_code；nil 防御仅测试直呼路径需要）。
 func accountProviderCodeForPricing(account *chainMediaJobAccount) string {
 	if account == nil {
 		return ""

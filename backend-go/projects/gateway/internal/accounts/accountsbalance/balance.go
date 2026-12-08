@@ -98,8 +98,9 @@ func effectiveBalanceProxyTarget(ownProfile, ownPool, sourceProfile, sourcePool 
 }
 
 // LoadBalanceInputDigests 批量现算账户的余额输入身份摘要（BUG-0286）：
-// BalanceInputDigest 的输入取 accounts 当前列值（provider_code /
-// credential_fingerprint / balance_query_config_json 列原文、
+// BalanceInputDigest 的输入取 accounts 当前列值（连接驱动身份 =
+// connection_driver_code 列（vendor_code 列停写退役，CHECK 恒等换轨，digest
+// 输入值不变）/ credential_fingerprint / balance_query_config_json 列原文、
 // credentials_encrypted 密文（实现解密提取 base_url + 有效 Key 全池逻辑
 // 身份）、有效代理目标——代理池设计 §10.3：proxy_profile_id（实例覆盖后）、
 // proxy_pool_id 与 account_proxy_leases 当前租约成员（租约键 = source
@@ -123,7 +124,7 @@ func (s *Service) LoadBalanceInputDigests(ctx context.Context, accountIDs []stri
 			args = append(args, id)
 			placeholders = append(placeholders, "?")
 		}
-		query := s.store.Bind(`SELECT accounts.id, COALESCE(accounts.vendor_code, '') AS provider_code, COALESCE(accounts.credential_fingerprint, ''), COALESCE(accounts.balance_query_config_json, ''), COALESCE(accounts.credentials_encrypted, ''),
+		query := s.store.Bind(`SELECT accounts.id, COALESCE(accounts.connection_driver_code, '') AS provider_code, COALESCE(accounts.credential_fingerprint, ''), COALESCE(accounts.balance_query_config_json, ''), COALESCE(accounts.credentials_encrypted, ''),
 				COALESCE(accounts.proxy_profile_id, ''), COALESCE(accounts.proxy_pool_id, ''),
 				COALESCE(src.proxy_profile_id, ''), COALESCE(src.proxy_pool_id, ''),
 				COALESCE(lease.proxy_profile_id, '')
@@ -452,7 +453,7 @@ func (s *Service) FindBalanceManualRefreshCandidate(ctx context.Context, account
 	ctx = accountscore.EnsureCtx(ctx)
 	var row BalanceRefreshCandidate
 	var schedulable int
-	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.vendor_code, '') AS provider_code, accounts.status, accounts.schedulable,
+	err := s.store.DB().QueryRowContext(ctx, s.store.Bind(`SELECT accounts.id, accounts.system_account_id, COALESCE(accounts.connection_driver_code, '') AS provider_code, accounts.status, accounts.schedulable,
 			accounts.config_revision, accounts.dispatch_revision, accounts.credentials_encrypted, COALESCE(accounts.credential_fingerprint, ''),
 			accounts.balance_query_config_json, accounts.balance_query_next_refresh_at, accounts.proxy_profile_id,
 			accounts.proxy_pool_id, COALESCE(src.proxy_pool_id, '')
