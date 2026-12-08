@@ -81,8 +81,25 @@
               <div class="playground-bubble playground-bubble-user">{{ item.content }}</div>
             </div>
             <div v-else class="playground-message-assistant">
-              <div v-if="item.content" class="playground-bubble playground-bubble-assistant">
-                <PlaygroundMarkdown :content="item.content" />
+              <!-- 助手消息渲染前清洗（演练场设计 §4.1 v1.6）：think/thinking 提取为
+                   「思考过程」折叠区（流式未闭合自动展开），response/reasoning/answer
+                   剥壳留内容；多轮 history 回传仍用原始 content（清洗只影响显示）。 -->
+              <div
+                v-if="item.view?.content || item.view?.reasoning"
+                class="playground-bubble playground-bubble-assistant"
+              >
+                <a-collapse
+                  v-if="item.view.reasoning"
+                  class="playground-think-collapse"
+                  ghost
+                  :default-active-key="item.streaming && item.view.thinkingOpen ? ['think'] : []"
+                >
+                  <a-collapse-panel key="think" :header="item.streaming && item.view.thinkingOpen ? '思考中…' : '思考过程'">
+                    <PlaygroundMarkdown :content="item.view.reasoning" />
+                  </a-collapse-panel>
+                </a-collapse>
+                <PlaygroundMarkdown :content="item.view.content" />
+                <div v-if="item.streaming && item.view.thinkingOpen" class="playground-streaming-hint">思考中…</div>
               </div>
               <div v-if="item.streaming && !item.content" class="playground-streaming-hint">生成中…</div>
             </div>
@@ -155,6 +172,7 @@ import { PlaygroundStreamHttpError } from '@/api/domains/playground'
 import { extractApiErrorMessage } from '@/shared/apiError'
 import type { PlaygroundChatMessage, PlaygroundStreamEvent } from '@/types/domain/playground'
 import PlaygroundMarkdown from './PlaygroundMarkdown.vue'
+import { splitAssistantContent, type AssistantContentSplit } from './assistantTagScrub'
 import { usePlaygroundCatalog } from './usePlaygroundCatalog'
 
 // 对话试玩（演练场设计 §4.1）：一次性对话——消息只存在于本页内存（无本地持久化、
@@ -166,6 +184,9 @@ interface PlaygroundChatItem {
   content: string
   usage?: { promptTokens: number; completionTokens: number; totalTokens: number }
   streaming?: boolean
+  // 渲染层清洗结果（演练场设计 §4.1 v1.6）：content 每次变化时由
+  // splitAssistantContent 重算，模板只读不重算；history 回传仍用原始 content。
+  view?: AssistantContentSplit
 }
 
 interface PlaygroundStreamError {
@@ -235,7 +256,7 @@ async function send(): Promise<void> {
 
   messages.value.push({ role: 'user', content })
   draft.value = ''
-  const assistant: PlaygroundChatItem = { role: 'assistant', content: '', streaming: true }
+  const assistant: PlaygroundChatItem = { role: 'assistant', content: '', streaming: true, view: splitAssistantContent('') }
   messages.value.push(assistant)
   streamError.value = undefined
   sending.value = true
@@ -261,6 +282,7 @@ async function send(): Promise<void> {
       : { message: extractApiErrorMessage(error, '对话请求失败，请稍后重试') }
   } finally {
     assistant.streaming = false
+    assistant.view = splitAssistantContent(assistant.content)
     sending.value = false
     scrollToBottom()
   }
@@ -270,6 +292,7 @@ function applyStreamEvent(item: PlaygroundChatItem, event: PlaygroundStreamEvent
   switch (event.type) {
     case 'delta':
       item.content += event.text
+      item.view = splitAssistantContent(item.content)
       scrollToBottom()
       break
     case 'usage':
@@ -409,6 +432,24 @@ function scrollToBottom(): void {
   margin-top: 6px;
   color: var(--juhe-faint);
   font-size: 12px;
+}
+
+/* 思考过程折叠区（演练场设计 §4.1 v1.6）：小号 muted，与正文拉开层次 */
+.playground-think-collapse {
+  margin: 0 0 6px;
+}
+
+.playground-think-collapse :deep(.ant-collapse-header) {
+  padding: 0 0 4px;
+  color: var(--juhe-muted);
+  font-size: 12px;
+}
+
+.playground-think-collapse :deep(.ant-collapse-content-box) {
+  padding: 4px 0 8px;
+  color: var(--juhe-muted);
+  font-size: 13px;
+  border-top: 1px dashed var(--juhe-border);
 }
 
 .playground-error-bar {

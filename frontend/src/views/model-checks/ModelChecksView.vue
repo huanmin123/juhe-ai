@@ -38,7 +38,6 @@
       @question-bank-open="openQuestionBank"
       @refresh="loadOptions"
       @quality-policy-open="loadQualityPolicy"
-      @quality-policy-save="saveQualityPolicy"
       @reset="resetRunForm"
       @stop="stopCurrentModelCheck()"
       @submit="submitRun"
@@ -208,7 +207,7 @@ import {
   stopModelCheckRunSession
 } from './modelCheckRunSession'
 import type { ModelCheckTerminalLine } from './ModelCheckTerminal.vue'
-import ModelCheckRunPanel from './ModelCheckRunPanel.vue'
+import ModelCheckRunPanel, { type ModelCheckSubmitOptions } from './ModelCheckRunPanel.vue'
 import ModelCheckRunHistoryList from './ModelCheckRunHistoryList.vue'
 import ModelCheckRunDetailDrawer from './ModelCheckRunDetailDrawer.vue'
 import ModelQualitySchedulesModal from './ModelQualitySchedulesModal.vue'
@@ -263,6 +262,7 @@ const {
 const optionsLoading = ref(false)
 const qualityPolicyLoading = ref(false)
 const qualityPolicySaving = ref(false)
+let qualityPolicyRequestId = 0
 const questionBankOpen = ref(false)
 const schedulesOpen = ref(false)
 const schedulesLoading = ref(false)
@@ -488,33 +488,43 @@ async function handleRunModelOptionsDropdown(open: boolean): Promise<void> {
 
 async function loadQualityPolicy() {
   if (isManagementView.value && !selectedManagementSystemAccountId.value) return
+  const requestId = ++qualityPolicyRequestId
+  const systemAccountId = modelCheckScopeParams.value?.systemAccountId
   qualityPolicyLoading.value = true
   try {
-    qualityPolicy.value = await modelChecksApi.qualityPolicy(modelCheckScopeParams.value)
+    const loaded = await modelChecksApi.qualityPolicy(modelCheckScopeParams.value)
+    if (requestId !== qualityPolicyRequestId || systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return
+    qualityPolicy.value = loaded
     form.profile = qualityPolicy.value.profile
   } catch (error) {
+    if (requestId !== qualityPolicyRequestId || systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return
     console.error(error)
     message.error(extractApiErrorMessage(error, '加载模型质量检测配置失败'))
   } finally {
-    qualityPolicyLoading.value = false
+    if (requestId === qualityPolicyRequestId) {
+      qualityPolicyLoading.value = false
+    }
   }
 }
 
-async function saveQualityPolicy(input: ModelQualityPolicyUpdateInput) {
+async function saveQualityPolicy(input: ModelQualityPolicyUpdateInput): Promise<boolean> {
   const patch = qualityPolicyPatch(qualityPolicy.value, input)
-  if (Object.keys(patch).length === 1) {
-    message.info('配置没有变化')
-    return
-  }
+  if (Object.keys(patch).length === 1) return true
+  const systemAccountId = modelCheckScopeParams.value?.systemAccountId
   qualityPolicySaving.value = true
   try {
-    qualityPolicy.value = await modelChecksApi.saveQualityPolicy(patch, modelCheckScopeParams.value)
+    const saved = await modelChecksApi.saveQualityPolicy(patch, modelCheckScopeParams.value)
+    if (systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return false
+    qualityPolicy.value = saved
     form.profile = qualityPolicy.value.profile
     message.success('手动检测质量配置已保存')
+    return true
   } catch (error) {
+    if (systemAccountId !== modelCheckScopeParams.value?.systemAccountId) return false
     console.error(error)
     message.error(extractApiErrorMessage(error, '保存手动检测质量配置失败'))
     await loadQualityPolicy()
+    return false
   } finally {
     qualityPolicySaving.value = false
   }
@@ -903,18 +913,20 @@ const questionBankExternalTarget = computed(() => {
   return { accountId, accountName: selectedTargetAccount.value?.name ?? accountId, model }
 })
 
-async function submitRun() {
+async function submitRun(submitOptions?: ModelCheckSubmitOptions) {
+  if (qualityPolicySaving.value) return
   if (modelCheckRunSession.submitting) {
     message.warning('当前已有模型检测正在运行，请等待完成或先手动停止')
     return
   }
   const targetId = form.targetId.trim()
+  const selectedModel = form.model
   const trustedComparisonAccountId = form.trustedComparisonAccountId?.trim()
   if (!targetId) {
     message.warning('请选择 AI 账户')
     return
   }
-  if (selectedTargetAccountProfile.value && !canUseModelCheckModelForAccount(selectedTargetAccountProfile.value, form.model)) {
+  if (selectedTargetAccountProfile.value && !canUseModelCheckModelForAccount(selectedTargetAccountProfile.value, selectedModel)) {
     message.warning('请选择该账户支持的完整模型 ID')
     ensureRunModelMatchesTarget()
     return
@@ -923,6 +935,15 @@ async function submitRun() {
     message.warning('可信对比账户不能和检测目标相同')
     return
   }
+  if (submitOptions?.qualityPolicyInput && !qualityScopeLocked.value) {
+    const saved = await saveQualityPolicy(submitOptions.qualityPolicyInput)
+    if (!saved) return
+    if (modelCheckRunSession.submitting) {
+      message.warning('当前已有模型检测正在运行，请等待完成或先手动停止')
+      return
+    }
+  }
+  submitOptions?.onStarted?.()
   detailOpen.value = false
   currentRun.value = undefined
   progressRunCompletedSeen = false
@@ -930,13 +951,13 @@ async function submitRun() {
     const payload: ModelCheckRunPayload = {
       targetType: form.targetType,
       targetId,
-      model: form.model,
+      model: selectedModel,
       profile: form.profile,
       trustedComparison: Boolean(trustedComparisonAccountId),
       trustedComparisonAccountId: trustedComparisonAccountId || undefined
     }
     currentRun.value = await startModelCheckRunSession({
-      commandText: `juhe-ai model-check --account "${targetOptionText(targetId)}" --model ${form.model} --profile ${form.profile}${trustedComparisonAccountId ? ` --trusted-account "${comparisonOptionText(trustedComparisonAccountId)}"` : ''}`,
+      commandText: `juhe-ai model-check --account "${targetOptionText(targetId)}" --model ${selectedModel} --profile ${form.profile}${trustedComparisonAccountId ? ` --trusted-account "${comparisonOptionText(trustedComparisonAccountId)}"` : ''}`,
       onProgress: handleModelCheckProgress,
       run: (signal, onProgress) => modelChecksApi.runStream(payload, {
         signal,
@@ -1027,8 +1048,10 @@ function handleSystemAccountFilterChange() {
 
 function resetModelCheckScopedState() {
   runDetailRequestId += 1
+  qualityPolicyRequestId += 1
   invalidateSchedulesRequest()
   detailLoading.value = false
+  qualityPolicyLoading.value = false
   resetAccountOptionsState()
   resetScheduleAccountOptionsState()
   filters.targetId = undefined

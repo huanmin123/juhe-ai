@@ -11,7 +11,9 @@
     <div v-else class="quality-config">
       <div>
         <div class="quality-config-title">手动检测质量配置</div>
-        <div class="quality-config-help">仅用于页面手动检查；定时计划使用各自独立配置。</div>
+        <div class="quality-config-help">
+          仅用于页面手动检查；定时计划使用各自独立配置。改动会在点击「开始检测」时自动保存并生效。
+        </div>
       </div>
       <div class="quality-config-row">
         <div>
@@ -51,10 +53,6 @@
         <QuestionBankSelect v-model:value="form.customQuestionIds" :disabled="saving" :is-management-view="isManagementView" />
         <span class="quality-config-help">选择已通过的题库题目，检测最后逐题作答并按 31 分池扣分。</span>
       </label>
-      <div class="quality-config-actions">
-        <a-button :disabled="saving" @click="handleCancel">取消</a-button>
-        <a-button type="primary" :loading="saving" @click="save">保存</a-button>
-      </div>
     </div>
   </a-spin>
 </template>
@@ -65,7 +63,7 @@ import { reactive, watch } from 'vue'
 import type { ModelQualityPenaltyAction, ModelQualityPolicy, ModelQualityPolicyUpdateInput } from '@/types/domain'
 import QuestionBankSelect from './QuestionBankSelect.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   isManagementView: boolean
   loading: boolean
   policy: ModelQualityPolicy
@@ -73,11 +71,10 @@ const props = defineProps<{
   // （质量配置按系统账户作用域读写，不能落到"全部账户"）。
   scopeLocked?: boolean
   saving: boolean
-}>()
-const emit = defineEmits<{
-  (event: 'cancel'): void
-  (event: 'save', value: ModelQualityPolicyUpdateInput): void
-}>()
+}>(), {
+  scopeLocked: false
+})
+
 const form = reactive({
   deepDetection: false,
   manualEnforcementEnabled: true,
@@ -87,6 +84,7 @@ const form = reactive({
   recoveryIntervalMinutes: 10,
   customQuestionIds: [] as string[]
 })
+
 const penaltyOptions = [
   { label: '降级备用', value: 'fallback' },
   { label: '停用', value: 'disable' },
@@ -105,13 +103,12 @@ function syncFromPolicy(policy: ModelQualityPolicy) {
 
 watch(() => props.policy, syncFromPolicy, { immediate: true, deep: true })
 
-function handleCancel() {
+function resetDraft() {
   syncFromPolicy(props.policy)
-  emit('cancel')
 }
 
-function save() {
-  emit('save', {
+function buildInput(): ModelQualityPolicyUpdateInput {
+  return {
     expectedRevision: props.policy.revision,
     profile: form.deepDetection ? 'full' : 'quick',
     manualEnforcementEnabled: form.manualEnforcementEnabled,
@@ -120,13 +117,18 @@ function save() {
     penaltyAction: form.penaltyAction,
     recoveryIntervalMinutes: Math.trunc(form.recoveryIntervalMinutes),
     customQuestionIds: [...form.customQuestionIds]
-  })
+  }
 }
+
+defineExpose({
+  buildInput,
+  resetDraft
+})
 </script>
 
 <style scoped>
 /* 隐式 auto 轨道的最小尺寸是内容的 min-content，题库长标题 tag（不可断行）
-   会把整个网格撑出 360px 弹层；显式 minmax(0,1fr) 钉死轨道可收缩。 */
+   会把整个网格撑出抽屉；显式 minmax(0,1fr) 钉死轨道可收缩。 */
 .quality-config { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .quality-config-title, .quality-config-label { color: var(--juhe-fg); font-weight: 600; }
 .quality-config-title { font-size: 14px; }
@@ -136,5 +138,4 @@ function save() {
 .quality-config-row :deep(.ant-switch) { flex-shrink: 0; }
 .quality-config-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; color: var(--juhe-fg-soft); font-size: 13px; font-weight: 600; }
 .quality-config-field :deep(.ant-select), .quality-config-field :deep(.ant-input-number-group-wrapper) { width: 100%; }
-.quality-config-actions { display: flex; justify-content: flex-end; gap: 8px; }
 </style>
