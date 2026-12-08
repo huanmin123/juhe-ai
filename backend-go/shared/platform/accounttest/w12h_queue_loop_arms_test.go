@@ -331,9 +331,11 @@ func TestW12HDrainHonorsConcurrencyCapAndParentCancel(t *testing.T) {
 	}
 	close(release)
 	<-drained
+	queue.wg.Wait()
 
-	// 父 ctx 在执行后被取消时 drain 立即收口。
+	// 父 ctx 在执行后被取消时，后续 drain 不再派发新任务并立即收口。
 	repo.running["w12h-cap-3"] = manualTestTask("w12h-cap-3")
+	repo.running["w12h-cap-4"] = manualTestTask("w12h-cap-4")
 	ctx, cancel := context.WithCancel(context.Background())
 	queue, err = NewManualTestQueue(repo, func(context.Context, ManualTestTaskRecord, ProgressReporter) (ManualTestTaskExecutorResult, error) {
 		cancel()
@@ -344,10 +346,20 @@ func TestW12HDrainHonorsConcurrencyCapAndParentCancel(t *testing.T) {
 	}
 	queue.EnqueueLocal("w12h-cap-3")
 	queue.drain(ctx)
+	queue.wg.Wait()
+	queue.EnqueueLocal("w12h-cap-4")
+	queue.drain(ctx)
+	queue.wg.Wait()
+	queue.mu.Lock()
+	_, cap4StillPending := queue.pending["w12h-cap-4"]
+	queue.mu.Unlock()
+	if !cap4StillPending {
+		t.Fatal("父 ctx 已取消时 drain 不应继续派发 pending 任务")
+	}
 }
 
 func TestW12HExecuteErrorArms(t *testing.T) {
-	// MarkRunning 失败 → 静默返回。
+	// MarkRunning 失败 → 静默返回（返回 markErr=true）。
 	hooks := &w12hQueueHooks{fakeTestTaskRepo: newFakeTestTaskRepo(), markRunningErr: errors.New("w12h mark failure")}
 	queue, err := NewManualTestQueue(hooks, func(context.Context, ManualTestTaskRecord, ProgressReporter) (ManualTestTaskExecutorResult, error) {
 		return ManualTestTaskExecutorResult{}, nil
@@ -355,7 +367,9 @@ func TestW12HExecuteErrorArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue.execute(context.Background(), "w12h-mark-err")
+	if !queue.execute(context.Background(), "w12h-mark-err") {
+		t.Fatal("MarkRunning 失败应返回 markErr=true")
+	}
 
 	// 执行器错误消息为空 → 使用默认文案。
 	repo := newFakeTestTaskRepo()
@@ -368,6 +382,7 @@ func TestW12HExecuteErrorArms(t *testing.T) {
 	}
 	queue.EnqueueLocal("w12h-empty-err")
 	queue.drain(context.Background())
+	queue.wg.Wait()
 	if repo.failed["w12h-empty-err"] != "账号测试任务执行失败" {
 		t.Fatalf("空错误消息兜底 = %q", repo.failed["w12h-empty-err"])
 	}
@@ -383,6 +398,7 @@ func TestW12HExecuteErrorArms(t *testing.T) {
 	}
 	queue2.EnqueueLocal("w12h-canceled")
 	queue2.drain(context.Background())
+	queue2.wg.Wait()
 	found := false
 	for _, entry := range repo2.canceled {
 		if strings.HasPrefix(entry, "w12h-canceled:") {

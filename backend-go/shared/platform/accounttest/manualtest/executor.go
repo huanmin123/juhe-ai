@@ -103,15 +103,21 @@ func (e *Executor) Execute(ctx context.Context, task accounttest.ManualTestTaskR
 	limited := strings.EqualFold(strings.TrimSpace(task.Diagnostics), "limited")
 	connectionTest := isConnectionTestTask(task)
 	reportProgress(report, view, connectionTest)
+	stageProgress := func(progress accountprobe.StageProgress) {
+		if report == nil || progress.Stage < 2 {
+			return
+		}
+		report(formatStageProgressMessage(progress))
+	}
 	var observation *accountquality.ProbeObservation
 	var poolAttempts []accountprobe.PoolKeyAttempt
 	var diagErr error
 	if connectionTest {
 		// 连接测试任务（model / test_endpoint_mode 均为 NULL）：只验证凭证与
 		// 上游可达性，不调用模型、不生成产物。
-		observation, poolAttempts, diagErr = e.probe.ManualConnectivityDiagnostics(ctx, view, limited)
+		observation, poolAttempts, diagErr = e.probe.ManualConnectivityDiagnosticsWithProgress(ctx, view, limited, stageProgress)
 	} else {
-		observation, poolAttempts, diagErr = e.probe.ManualDiagnostics(ctx, view, limited)
+		observation, poolAttempts, diagErr = e.probe.ManualDiagnosticsWithProgress(ctx, view, limited, stageProgress)
 	}
 	if diagErr != nil {
 		// 连接测试在账户没有可用探测形态、草稿缺连接 preset 等配置错误上会
@@ -380,6 +386,9 @@ func poolTestMessage(pool *apiKeyPoolResult) string {
 // （withScheduleForView），进度估算与实际执行预算保持一致。Node 每次尝试写
 // 同一消息；Go 在诊断启动前写一次（最终 status_message 等价）。
 func reportProgress(report accounttest.ProgressReporter, view *accountprobe.View, connectionTest bool) {
+	if report == nil {
+		return
+	}
 	mode := accountprobe.EndpointMode(strings.TrimSpace(view.HealthCheckEndpointMode))
 	total := int64(0)
 	if connectionTest {
@@ -395,6 +404,25 @@ func reportProgress(report accounttest.ProgressReporter, view *accountprobe.View
 		}
 	}
 	report(accounttest.DiagnosticAttemptProgressMessage(total, string(mode)))
+}
+
+// formatStageProgressMessage 格式化分级重试进入第 2 档及以后的阶段进度文案。
+func formatStageProgressMessage(progress accountprobe.StageProgress) string {
+	action := "真实请求测试中"
+	switch {
+	case progress.ConnectivityOnly:
+		action = "连接测试中"
+	case progress.Mode == accountprobe.ModeImagesJSON:
+		action = "图片生成请求测试中"
+	}
+	return fmt.Sprintf(
+		"%s：第 %d/%d 次尝试（单次超时 %s，累计最长 %s）",
+		action,
+		progress.Stage,
+		progress.TotalStages,
+		accounttest.FormatDiagnosticTimeout(progress.StageTimeout.Milliseconds()),
+		accounttest.FormatDiagnosticTimeout(progress.TotalBudget.Milliseconds()),
+	)
 }
 
 func keySliceForDisplay(key string, start, end int) *string {

@@ -121,6 +121,7 @@ import {
   accountTestSingleOutputLines,
   type AccountTestOutputLine
 } from './accountTestDisplayFormatters'
+import { accountTestApiKeyCount } from './accountTestTaskHelpers'
 import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import {
   accountStatusColor,
@@ -230,6 +231,7 @@ const proxyTagColor = computed(() => {
 const outputLines = computed<AccountTestOutputLine[]>(() => accountTestSingleOutputLines({
   account: props.account,
   activeTask: props.activeTask,
+  apiKeyCount: accountTestApiKeyCount(props.account),
   testEndpointMode: props.testEndpointMode,
   selectedEndpointModeText: selectedEndpointModeText.value,
   model: props.model,

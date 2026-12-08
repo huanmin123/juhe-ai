@@ -2,6 +2,7 @@ import type {
   AnnouncementLevel,
   AnnouncementStatus,
   AccountModelMapping,
+  AccountProtocolFamily,
   AccountSupportedEndpointMode,
   AuditOutcome,
   AuditTrafficSource,
@@ -238,6 +239,12 @@ export interface AccountDraftTestAccountPayload {
   capabilityDomain?: AccountCapabilityDomain
   /** 连接测试规格查找所用连接 preset；连接测试草稿必填，模型测试草稿可省略。 */
   connectionPresetCode?: string
+  /** 支持协议集合（chat 域多协议草稿）；非 chat 域省略。 */
+  protocols?: string[]
+  /** 测试协议（chat 域多协议草稿，必须 ∈ protocols）；非 chat 域省略。 */
+  testProtocol?: string
+  /** 协议族（openai/anthropic/gemini/media）；chat 域草稿透传当前所选协议族。 */
+  protocolFamily?: AccountProtocolFamily
   /** 账户唯一的协议（一个账户恰好一个协议）：草稿测试按所选协议解析连接与 mode 集，与保存后实际派发形态一致；非 chat 域 = 域名。 */
   protocolFace?: string
   name: string

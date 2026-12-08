@@ -96,7 +96,7 @@ func TestBug287BudgetDeadlineMidBodyEscalatesToTimeout(t *testing.T) {
 	}}
 	service, view := w287Service(t, transport, []time.Duration{40 * time.Millisecond, 60 * time.Millisecond, 80 * time.Millisecond})
 
-	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false)
+	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestBug287EscalationRecoversSlowUpstream(t *testing.T) {
 	}}
 	service, view := w287Service(t, transport, []time.Duration{40 * time.Millisecond, 5 * time.Second})
 
-	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false)
+	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestBug287RealReadInterruptionStaysReadIncomplete(t *testing.T) {
 	}}
 	service, view := w287Service(t, transport, []time.Duration{40 * time.Millisecond, 60 * time.Millisecond, 80 * time.Millisecond})
 
-	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false)
+	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestBug287UpstreamErrorSemanticSurvivesDeadlineCut(t *testing.T) {
 	}}
 	service, view := w287Service(t, transport, []time.Duration{40 * time.Millisecond, 60 * time.Millisecond, 80 * time.Millisecond})
 
-	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false)
+	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestBug287LimitedMaskingKeepsTimeoutEvidence(t *testing.T) {
 	}}
 	service, view := w287Service(t, transport, []time.Duration{40 * time.Millisecond, 60 * time.Millisecond, 80 * time.Millisecond})
 
-	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], true)
+	observation, err := service.probeFixedKey(context.Background(), view, &view.APIKeyEntries[0], true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import type { AccountEditBasicDetail } from '@/types/domain'
-import { testProviderDefinitions } from './__testkit__/providerFixtures'
+import { testGenericProvider, testProviderDefinitions } from './__testkit__/providerFixtures'
 import { defaultAccountForm } from './accountFormDefaults'
 import type { AccountFormModel } from './accountFormTypes'
 import {
-  buildAccountDraftTestPayload
+  buildAccountDraftTestPayload,
+  buildAccountDraftTestSummary
 } from './accountDraftTestPayload'
 
 const providers = testProviderDefinitions()
@@ -155,6 +156,118 @@ describe('buildAccountDraftTestPayload 能力域通道', () => {
       form: apiKeyDraftForm(['sk-chat-draft'])
     })
     expect(payload.capabilityDomain).toBe('chat')
+  })
+})
+
+describe('buildAccountDraftTestPayload & buildAccountDraftTestSummary 多协议草稿载荷与跨族切换', () => {
+  it('chat 域草稿载荷透传 protocols / testProtocol / protocolFamily / protocolFace；非 chat 域不提交 protocols/testProtocol', () => {
+    const genericProvider = testGenericProvider()
+    const allProviders = [...providers, genericProvider]
+    const form = defaultAccountForm('generic', 'anthropic', allProviders)
+    form.name = '通用多协议草稿'
+    form.groupId = 'grp-1'
+    form.baseUrl = 'https://relay.example.com'
+    form.apiKeys = ['sk-multi-proto']
+    form.apiKey = 'sk-multi-proto'
+    form.supportedModels = [{ model: 'claude-sonnet-4-6', matchMode: 'exact' }]
+    form.healthCheckModel = 'claude-sonnet-4-6'
+    form.protocols = ['chat_completions', 'messages']
+    form.testProtocol = 'messages'
+    form.protocolFace = 'messages'
+    form.protocolFamily = 'anthropic'
+    form.healthCheckEndpointMode = 'messages_sse'
+
+    const payload = buildAccountDraftTestPayload({
+      accounts: [],
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      form,
+      providers: allProviders
+    })
+    expect(payload.protocols).toEqual(['chat_completions', 'messages'])
+    expect(payload.testProtocol).toBe('messages')
+    expect(payload.protocolFamily).toBe('anthropic')
+    expect(payload.protocolFace).toBe('messages')
+
+    const imageForm = apiKeyDraftForm(['sk-image-no-proto'])
+    imageForm.capabilityDomain = 'image'
+    imageForm.supportedEndpointModes = []
+    imageForm.healthCheckModel = ''
+    imageForm.protocols = ['chat_completions']
+    imageForm.testProtocol = 'chat_completions'
+    const imagePayload = buildAccountDraftTestPayload({
+      accounts: [],
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      form: imageForm,
+      providers: allProviders
+    })
+    expect(imagePayload.protocolFace).toBe('image')
+    expect('protocols' in imagePayload).toBe(false)
+    expect('testProtocol' in imagePayload).toBe(false)
+  })
+
+  it('已保存 generic 账户从 OpenAI 跨族切到 Anthropic 时，摘要优先取新 protocolProfile 而非滞后 accountDetail', () => {
+    const genericProvider = testGenericProvider()
+    const allProviders = [...providers, genericProvider]
+    const anthropicProfile = genericProvider.protocolProfiles.find((profile) => profile.protocolFamily === 'anthropic')
+    expect(anthropicProfile).toBeDefined()
+
+    const savedOpenAIDetail: AccountEditBasicDetail = {
+      ...editDetail({ api_key: 'sk-generic-saved' }),
+      driverCode: 'generic',
+      providerProtocolProfileId: 'generic_openai_v1',
+      connectionPresetCode: 'generic_openai_v1',
+      protocolCode: 'openai',
+      protocolVersion: 'v1',
+      protocolFamily: 'openai',
+      protocolFace: 'chat_completions',
+      protocols: ['chat_completions'],
+      testProtocol: 'chat_completions',
+      baseUrl: 'https://relay.example.com'
+    }
+
+    const form = defaultAccountForm('generic', 'anthropic', allProviders)
+    form.name = '通用跨族编辑账户'
+    form.groupId = 'grp-1'
+    form.baseUrl = 'https://relay.example.com'
+    form.apiKeys = ['sk-generic-saved']
+    form.apiKey = 'sk-generic-saved'
+    form.supportedModels = [{ model: 'claude-sonnet-4-6', matchMode: 'exact' }]
+    form.healthCheckModel = 'claude-sonnet-4-6'
+    form.protocols = ['chat_completions', 'messages']
+    form.testProtocol = 'messages'
+    form.protocolFace = 'messages'
+    form.protocolFamily = 'anthropic'
+    form.providerProtocolProfileId = anthropicProfile!.id
+    form.connectionPresetCode = anthropicProfile!.presetCode
+    form.healthCheckEndpointMode = 'messages_sse'
+
+    const draftPayload = buildAccountDraftTestPayload({
+      accounts: [],
+      accountDetail: savedOpenAIDetail,
+      editingId: savedOpenAIDetail.id,
+      errorPolicyRules: [],
+      responseInspectionRules: [],
+      form,
+      providers: allProviders
+    })
+
+    const summary = buildAccountDraftTestSummary({
+      accountDetail: savedOpenAIDetail,
+      draftPayload,
+      protocolProfile: anthropicProfile,
+      protocolFace: form.testProtocol || form.protocolFace,
+      scopeSystemAccountId: 'sys-1'
+    })
+
+    expect(summary.providerProtocolProfileId).toBe(anthropicProfile!.id)
+    expect(summary.protocolCode).toBe('anthropic')
+    expect(summary.protocolVersion).toBe('v1')
+    expect(summary.protocolFamily).toBe('anthropic')
+    expect(summary.protocols).toEqual(['chat_completions', 'messages'])
+    expect(summary.testProtocol).toBe('messages')
+    expect(summary.protocolFace).toBe('messages')
   })
 })
 

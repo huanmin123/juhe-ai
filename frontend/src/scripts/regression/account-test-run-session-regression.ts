@@ -10,6 +10,7 @@ import {
   readAccountTestRunSession,
   writeAccountTestRunSession
 } from '../../views/accounts/accountTestRunSession'
+import { accountTestApiKeyCount, accountTestTaskMaxWaitMs } from '../../views/accounts/accountTestTaskHelpers'
 
 const storage = createMemoryStorage()
 Object.defineProperty(globalThis, 'window', {
@@ -93,6 +94,25 @@ assert.equal(storage.getItem(managementKey), null, '读取过期快照时应同�
 clearAccountTestRunSession(false, accountA.id)
 assert.equal(readAccountTestRunSession(false, accountA.id), undefined, '清理账户 A 不应残留其测试终端内容')
 assert.equal(readAccountTestRunSession(false, accountB.id)?.sessionId, 'session_b', '清理账户 A 不应覆盖账户 B 快照')
+
+const multiKeyAccount = accountFixture('account_session_multi_key', '多 Key 账户')
+multiKeyAccount.credentials = {
+  api_key: 'sk-pool-secret-1',
+  api_keys: ['sk-pool-secret-1', 'sk-pool-secret-2', 'sk-pool-secret-3', 'sk-pool-secret-4']
+}
+writeAccountTestRunSession(snapshotFixture(multiKeyAccount, 'session_multi', 'task_multi'))
+const multiKeyRaw = storage.getItem(findStorageKey(storage, encodeURIComponent(multiKeyAccount.id))) ?? ''
+assert.equal(multiKeyRaw.includes('sk-pool-secret-'), false, '多 Key 会话快照绝不得保存 credentials 明文')
+const restoredMultiKey = readAccountTestRunSession(false, multiKeyAccount.id)
+assert.ok(restoredMultiKey, '多 Key 账户会话应可恢复')
+assert.equal('credentials' in restoredMultiKey.testingAccount, false, '多 Key 恢复账户不得携带 credentials 字段')
+assert.equal(accountTestApiKeyCount(restoredMultiKey.testingAccount), 4, '刷新恢复后必须保留非敏感 apiKeyCount 以维持分批等待上限')
+assert.equal(
+  accountTestTaskMaxWaitMs(restoredMultiKey.activeTask.testEndpointMode, accountTestApiKeyCount(restoredMultiKey.testingAccount)),
+  190_000,
+  '4 把 Key 账户刷新恢复后最大等待上限应保持 190s'
+)
+clearAccountTestRunSession(false, multiKeyAccount.id)
 
 console.log('账户测试终端会话回归通过：A/B 按账户隔离、12 小时 TTL、视图隔离和凭据脱敏均符合预期')
 

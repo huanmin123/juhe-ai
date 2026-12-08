@@ -119,7 +119,7 @@ export function useAccountEditTestAction(options: UseAccountEditTestActionOption
         accountDetail,
         draftPayload,
         protocolProfile: toValue(options.selectedProtocolProfile),
-        protocolFace: options.form.protocolFace,
+        protocolFace: options.form.testProtocol || options.form.protocolFace,
         scopeSystemAccountId: draftTestScopeSystemAccountId(accountDetail)
       })
       if (options.form.group?.id === draftPayload.groupId && options.form.group.name) {

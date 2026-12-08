@@ -42,15 +42,15 @@ func TestW12HProbeCancellationArms(t *testing.T) {
 	cancel()
 
 	entry := &view.APIKeyEntries[0]
-	if observation, err := service.probeFixedKey(canceled, view, entry, false); err == nil || observation != nil {
+	if observation, err := service.probeFixedKey(canceled, view, entry, false, nil); err == nil || observation != nil {
 		t.Fatalf("取消的 fixed-key 必须立即返回: %+v %v", observation, err)
 	}
 	emptyView := probeView(server.URL)
 	emptyView.APIKeyEntries = nil
-	if _, _, err := service.probePoolDetailed(ctx, emptyView, false); err == nil || !strings.Contains(err.Error(), "缺少可用 API Key") {
+	if _, _, err := service.probePoolDetailed(ctx, emptyView, false, nil); err == nil || !strings.Contains(err.Error(), "缺少可用 API Key") {
 		t.Fatalf("空池必须报错: %v", err)
 	}
-	if _, _, err := service.probePoolDetailed(canceled, view, false); !errors.Is(err, context.Canceled) {
+	if _, _, err := service.probePoolDetailed(canceled, view, false, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("取消的池诊断必须返回取消: %v", err)
 	}
 }

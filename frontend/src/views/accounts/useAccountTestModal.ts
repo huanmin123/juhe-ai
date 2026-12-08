@@ -431,9 +431,17 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
     restoreTestSelection(snapshot.model, snapshot.testEndpointMode, snapshot.testEndpointModes)
     activeSingleTestTask.value = snapshot.activeTask
     testResult.value = snapshot.result
+    const restoredAccount = account.apiKeyRuntime
+      ? account
+      : snapshot.testingAccount.apiKeyRuntime
+        ? { ...account, apiKeyRuntime: snapshot.testingAccount.apiKeyRuntime }
+        : account
+    if (restoredAccount !== account) {
+      testingAccount.value = restoredAccount
+    }
     const snapshotModelStillAvailable = testModelOptions.value.some((option) => option.value === snapshot.model)
     const run = beginAccountTestRun({
-      account,
+      account: restoredAccount,
       endpointMode: snapshot.testEndpointMode === 'account_default'
         ? snapshot.testEndpointModes[0] ?? 'chat_sse'
         : snapshot.testEndpointMode,

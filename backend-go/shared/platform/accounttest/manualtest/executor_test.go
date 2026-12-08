@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -542,13 +543,30 @@ func TestExecutorCancelRespondsCanceled(t *testing.T) {
 	}
 }
 
+type testRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f testRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+type testOnCloseReadCloser struct {
+	io.ReadCloser
+	onClose func()
+}
+
+func (c *testOnCloseReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.onClose != nil {
+		c.onClose()
+	}
+	return err
+}
+
 // Key 池路径：双 Key 草稿，首把 401、次把成功 → 池摘要信封与聚合文案。
 func TestExecutorPoolSummaryEnvelope(t *testing.T) {
-	calls := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
 		w.Header().Set("Content-Type", "application/json")
-		if calls == 1 {
+		if r.Header.Get("Authorization") == "Bearer sk-key-aaaaaaaa" {
 			w.WriteHeader(http.StatusUnauthorized)
 			_, _ = w.Write([]byte(`{"error":{"message":"bad","code":"invalid_api_key"}}`))
 			return
@@ -557,7 +575,47 @@ func TestExecutorPoolSummaryEnvelope(t *testing.T) {
 		_, _ = w.Write([]byte(strings.ReplaceAll(chatSuccessBody(), "juhe", challengeAnswerFromBody(raw))))
 	}))
 	t.Cleanup(server.Close)
-	executor := newTestExecutor(t, nil)
+
+	// 并发池探针下，确保首把 Key 的 401 响应读完关闭后再放行次把 Key 200，
+	// 确定性验证「胜出前完成的失败 Key + 胜出 Key」的 2/2 池摘要信封。
+	firstDone := make(chan struct{})
+	var once sync.Once
+	baseTransport := http.DefaultTransport
+	client := &http.Client{
+		Transport: testRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.Header.Get("Authorization") == "Bearer sk-key-bbbbbbbb" {
+				select {
+				case <-firstDone:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
+			}
+			resp, err := baseTransport.RoundTrip(req)
+			if err == nil && resp != nil && req.Header.Get("Authorization") == "Bearer sk-key-aaaaaaaa" {
+				resp.Body = &testOnCloseReadCloser{
+					ReadCloser: resp.Body,
+					onClose:    func() { once.Do(func() { close(firstDone) }) },
+				}
+			}
+			return resp, err
+		}),
+	}
+	probe, err := accountprobe.NewService(accountprobe.Options{
+		Source:        stubCandidateSource{},
+		Client:        client,
+		Secret:        testSecret,
+		RetryTimeouts: []time.Duration{2 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor, err := NewExecutor(ExecutorOptions{
+		Probe:  probe,
+		Secret: testSecret,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	task := manualTestTask(draftEnvelope(t, map[string]any{
 		"api_keys":                 []any{"sk-key-aaaaaaaa", "sk-key-bbbbbbbb"},
 		"base_url":                 server.URL + "/v1",

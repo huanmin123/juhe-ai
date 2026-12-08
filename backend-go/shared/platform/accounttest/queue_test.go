@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -121,6 +122,7 @@ func TestManualTestQueueRunCompletesTask(t *testing.T) {
 	}
 	queue.EnqueueLocal("task-1")
 	queue.drain(context.Background())
+	queue.wg.Wait()
 	if len(executed) != 1 || executed[0] != "task-1" {
 		t.Fatalf("执行序列 = %v", executed)
 	}
@@ -139,9 +141,12 @@ func TestManualTestQueueStartResumesInterruptedTasks(t *testing.T) {
 	repo.startResult = ManualTestMaintenanceResult{TaskIDs: []string{"task-stale-1", "task-stale-2"}}
 	repo.running["task-stale-1"] = manualTestTask("task-stale-1")
 	repo.running["task-stale-2"] = manualTestTask("task-stale-2")
+	var execMu sync.Mutex
 	var executed []string
 	queue, err := NewManualTestQueue(repo, func(_ context.Context, task ManualTestTaskRecord, _ ProgressReporter) (ManualTestTaskExecutorResult, error) {
+		execMu.Lock()
 		executed = append(executed, task.ID)
+		execMu.Unlock()
 		return ManualTestTaskExecutorResult{Success: true}, nil
 	}, testQueueConfig())
 	if err != nil {
@@ -158,6 +163,7 @@ func TestManualTestQueueStartResumesInterruptedTasks(t *testing.T) {
 		t.Fatalf("启动应先执行 start 维护: %+v", repo.maintenanceLog)
 	}
 	queue.drain(context.Background())
+	queue.wg.Wait()
 	if len(executed) != 2 {
 		t.Fatalf("重启后应续跑全部中断任务: %v", executed)
 	}
@@ -197,6 +203,7 @@ func TestManualTestQueueSweepExpiresQueuedAndRefills(t *testing.T) {
 		queue.EnqueueLocal(taskID)
 	}
 	queue.drain(context.Background())
+	queue.wg.Wait()
 	if len(repo.completed) != 1 {
 		t.Fatalf("新任务应被执行: %v", repo.completed)
 	}
@@ -214,6 +221,7 @@ func TestManualTestQueueExecutorFailureFailsTask(t *testing.T) {
 	}
 	queue.EnqueueLocal("task-err")
 	queue.drain(context.Background())
+	queue.wg.Wait()
 	if repo.failed["task-err"] != "upstream exploded" {
 		t.Fatalf("fail message = %q", repo.failed["task-err"])
 	}
@@ -237,6 +245,7 @@ func TestManualTestQueueCarriesResultJSON(t *testing.T) {
 	queue.EnqueueLocal("task-fail")
 	queue.EnqueueLocal("task-ok")
 	queue.drain(context.Background())
+	queue.wg.Wait()
 	if repo.failed["task-fail"] != "上游拒绝" || repo.resultJSON["task-fail"] != `{"success":false}` {
 		t.Fatalf("fail 透传 = %q / %q", repo.failed["task-fail"], repo.resultJSON["task-fail"])
 	}
@@ -257,6 +266,7 @@ func TestManualTestQueueMissingTaskSkipped(t *testing.T) {
 	}
 	queue.EnqueueLocal("task-gone")
 	queue.drain(context.Background())
+	queue.wg.Wait()
 }
 
 // 进程内派发语义：EnqueueLocal 去重拒绝（同 key 已 pending/running）是幂等
@@ -302,7 +312,9 @@ func TestEnqueueLocalIdempotentAndStopped(t *testing.T) {
 func TestManualTestQueueCancelLocal(t *testing.T) {
 	repo := newFakeTestTaskRepo()
 	repo.running["task-1"] = manualTestTask("task-1")
+	started := make(chan struct{})
 	queue, err := NewManualTestQueue(repo, func(ctx context.Context, task ManualTestTaskRecord, _ ProgressReporter) (ManualTestTaskExecutorResult, error) {
+		close(started)
 		<-ctx.Done()
 		return ManualTestTaskExecutorResult{}, ctx.Err()
 	}, testQueueConfig())
@@ -310,15 +322,14 @@ func TestManualTestQueueCancelLocal(t *testing.T) {
 		t.Fatal(err)
 	}
 	queue.EnqueueLocal("task-1")
-	done := make(chan struct{})
-	go func() {
-		queue.drain(context.Background())
-		close(done)
-	}()
-	// 等 executor 启动后取消。
-	time.Sleep(20 * time.Millisecond)
+	queue.drain(context.Background())
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("任务未启动")
+	}
 	queue.CancelLocal(context.Background(), "task-1", "")
-	<-done
+	queue.wg.Wait()
 	found := false
 	for _, entry := range repo.canceled {
 		if entry == "task-1:已停止测试" {
@@ -327,6 +338,219 @@ func TestManualTestQueueCancelLocal(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("应持久化取消: %v", repo.canceled)
+	}
+}
+
+// 并发执行：Concurrency >= 2 时，阻塞中的账户 A 不得阻塞账户 B 开始并完成测试。
+func TestManualTestQueueConcurrentExecutionDoesNotBlockOtherAccounts(t *testing.T) {
+	repo := newFakeTestTaskRepo()
+	taskA := manualTestTask("task-a")
+	taskA.AccountID = "acc-a"
+	taskB := manualTestTask("task-b")
+	taskB.AccountID = "acc-b"
+	repo.running["task-a"] = taskA
+	repo.running["task-b"] = taskB
+
+	startedA := make(chan struct{})
+	releaseA := make(chan struct{})
+	finishedB := make(chan struct{})
+
+	cfg := testQueueConfig()
+	cfg.Concurrency = 2
+	queue, err := NewManualTestQueue(repo, func(_ context.Context, task ManualTestTaskRecord, _ ProgressReporter) (ManualTestTaskExecutorResult, error) {
+		if task.ID == "task-a" {
+			close(startedA)
+			<-releaseA
+			return ManualTestTaskExecutorResult{Success: true}, nil
+		}
+		defer close(finishedB)
+		return ManualTestTaskExecutorResult{Success: true}, nil
+	}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 先派发并确认账户 A 进入阻塞态，再入队账户 B 验证并发不阻塞。
+	queue.EnqueueLocal("task-a")
+	queue.drain(context.Background())
+	select {
+	case <-startedA:
+	case <-time.After(2 * time.Second):
+		t.Fatal("task-a 未启动")
+	}
+
+	queue.EnqueueLocal("task-b")
+	queue.drain(context.Background())
+	select {
+	case <-finishedB:
+	case <-time.After(2 * time.Second):
+		close(releaseA)
+		t.Fatal("账户 A 阻塞了账户 B 的执行")
+	}
+
+	close(releaseA)
+	queue.wg.Wait()
+	repo.mu.Lock()
+	completedCount := len(repo.completed)
+	repo.mu.Unlock()
+	if completedCount != 2 {
+		t.Fatalf("两个任务均应完成: completed=%v", repo.completed)
+	}
+}
+
+// 满并发防空转：槽位占满时 Run 不得重复触发 refill；槽位释放后立即排空 pending。
+func TestManualTestQueueFullCapacitySkipsRefillAndDrainsPendingOnRelease(t *testing.T) {
+	repo := newFakeTestTaskRepo()
+	repo.running["task-1"] = manualTestTask("task-1")
+	repo.running["task-2"] = manualTestTask("task-2")
+	repo.running["task-3"] = manualTestTask("task-3")
+
+	started1 := make(chan struct{})
+	started2 := make(chan struct{})
+	release1 := make(chan struct{})
+	release2 := make(chan struct{})
+	started3 := make(chan struct{})
+	var task3Started atomic.Bool
+
+	cfg := testQueueConfig()
+	cfg.Concurrency = 2
+	cfg.SweepInterval = time.Hour
+	queue, err := NewManualTestQueue(repo, func(_ context.Context, task ManualTestTaskRecord, _ ProgressReporter) (ManualTestTaskExecutorResult, error) {
+		switch task.ID {
+		case "task-1":
+			close(started1)
+			<-release1
+		case "task-2":
+			close(started2)
+			<-release2
+		case "task-3":
+			task3Started.Store(true)
+			close(started3)
+		}
+		return ManualTestTaskExecutorResult{Success: true}, nil
+	}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queue.EnqueueLocal("task-1")
+	queue.EnqueueLocal("task-2")
+
+	runCtx, cancelRun := context.WithCancel(context.Background())
+	defer cancelRun()
+	runDone := make(chan error, 1)
+	go func() { runDone <- queue.Run(runCtx) }()
+
+	for _, ch := range []chan struct{}{started1, started2} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			close(release1)
+			close(release2)
+			t.Fatal("初始满并发任务未启动")
+		}
+	}
+
+	// 满槽时再入队 task-3 并多次唤醒 Run，均不得触发 DB refill。
+	queue.EnqueueLocal("task-3")
+	for i := 0; i < 5; i++ {
+		queue.kick()
+		time.Sleep(10 * time.Millisecond)
+	}
+	repo.mu.Lock()
+	sweepCountWhileFull := len(repo.maintenanceLog)
+	repo.mu.Unlock()
+	if sweepCountWhileFull != 0 {
+		close(release1)
+		close(release2)
+		t.Fatalf("满并发期间不得触发 refill 空转: maintenanceLog=%+v", repo.maintenanceLog)
+	}
+	if task3Started.Load() {
+		close(release1)
+		close(release2)
+		t.Fatal("满并发期间 task-3 不得提前执行")
+	}
+
+	// 释放 task-1 后，task-3 必须立即被排空执行。
+	close(release1)
+	select {
+	case <-started3:
+	case <-time.After(2 * time.Second):
+		close(release2)
+		t.Fatal("槽位释放后未立即排空 pending task-3")
+	}
+
+	close(release2)
+	deadline := time.After(2 * time.Second)
+	for {
+		repo.mu.Lock()
+		doneCount := len(repo.completed)
+		repo.mu.Unlock()
+		if doneCount == 3 {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("3 个任务未全部完成: completed=%v", repo.completed)
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+
+	queue.Stop(context.Background())
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("Stop 后 Run 应返回 nil: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run 未退出")
+	}
+}
+
+// Stop 会取消所有在跑 worker 并等待其完成取消落库后才返回。
+func TestManualTestQueueStopCancelsAndWaitsRunningWorkers(t *testing.T) {
+	repo := newFakeTestTaskRepo()
+	repo.running["task-stop-1"] = manualTestTask("task-stop-1")
+	repo.running["task-stop-2"] = manualTestTask("task-stop-2")
+
+	started := make(chan string, 2)
+	var exited atomic.Int32
+	cfg := testQueueConfig()
+	cfg.Concurrency = 2
+	queue, err := NewManualTestQueue(repo, func(ctx context.Context, task ManualTestTaskRecord, _ ProgressReporter) (ManualTestTaskExecutorResult, error) {
+		started <- task.ID
+		<-ctx.Done()
+		time.Sleep(30 * time.Millisecond)
+		exited.Add(1)
+		return ManualTestTaskExecutorResult{}, ctx.Err()
+	}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := queue.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	queue.EnqueueLocal("task-stop-1")
+	queue.EnqueueLocal("task-stop-2")
+	queue.drain(context.Background())
+
+	for i := 0; i < 2; i++ {
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("worker 未启动")
+		}
+	}
+
+	queue.Stop(context.Background())
+	if got := exited.Load(); got != 2 {
+		t.Fatalf("Stop 返回前必须等待所有在跑 worker 退出: exited=%d", got)
+	}
+	repo.mu.Lock()
+	canceled := append([]string(nil), repo.canceled...)
+	repo.mu.Unlock()
+	if len(canceled) != 2 {
+		t.Fatalf("Stop 取消的两个任务必须都完成取消写回: %v", canceled)
 	}
 }
 

@@ -350,11 +350,21 @@ func (d *Deps) testAccount(w http.ResponseWriter, r *http.Request) {
 	// 任务行 model/test_endpoint_mode 保持 NULL，执行侧按账户连接与注册表
 	// 规格自行选择探测形态。
 
+	protocolCode := view.item.ProtocolCode
+	protocolVersion := view.item.ProtocolVersion
+	if draft != nil {
+		if draft.ProtocolCode != nil && *draft.ProtocolCode != "" {
+			protocolCode = *draft.ProtocolCode
+		}
+		if draft.ProtocolVersion != nil && *draft.ProtocolVersion != "" {
+			protocolVersion = *draft.ProtocolVersion
+		}
+	}
 	task, err := d.Store.CreateTestTask(ctx, TestTaskCreateInput{
 		AccountID:        view.item.ID,
 		AccountName:      view.item.Name,
-		ProtocolCode:     view.item.ProtocolCode,
-		ProtocolVersion:  view.item.ProtocolVersion,
+		ProtocolCode:     protocolCode,
+		ProtocolVersion:  protocolVersion,
 		Access:           access,
 		Diagnostics:      diagnostics,
 		SessionID:        parsed.TestSessionID,
@@ -753,12 +763,18 @@ type TestDraftAccountInput struct {
 	// ProtocolFamily 是协议族单选（openai/anthropic/gemini/media）；与
 	// ConnectionPresetCode 二选一，同时提交时以 family 为准。
 	ProtocolFamily string
-	// ProtocolFace 是草稿账户的唯一协议（一个账户恰好一个协议，2026-12-01
-	// 裁决）：chat 域 = 所选协议面（chat_completions/responses/messages/
-	// generate_content），五域 = 域名；草稿链按它解析连接与 mode 集，与保存后
-	// 实际派发形态一致。saved 草稿由 savedAccountDraftTestSnapshot 以账户行
-	// protocol_face 覆写为权威；空串走 resolveCreateConnection 缺省规则。
+	// ProtocolFace 是草稿账户的测试协议兼容通道：chat 域 = 所选协议面
+	// （chat_completions/responses/messages/generate_content），五域 = 域名；
+	// 当同时提交 TestProtocol 时以 TestProtocol 优先。空串走多协议首项或
+	// resolveCreateConnection 缺省规则。
 	ProtocolFace string
+	// Protocols 是对话域草稿可选支持协议集合（chat_completions / responses /
+	// messages / generate_content）；非 nil 时按多协议规则校验词表并要求测试
+	// 协议属于支持协议集合。
+	Protocols []string
+	// TestProtocol 是对话域草稿可选测试协议（优先于 ProtocolFace，与创建/PATCH
+	// 的多协议模型同源）。
+	TestProtocol string
 	// BaseURL 是唯一连接的上游版本根（缺省取 preset 默认值）。
 	BaseURL                 string
 	Name                    string
@@ -854,7 +870,7 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	input := &TestDraftAccountInput{}
 	for key := range record {
 		switch key {
-		case "providerCode", "connectionPresetCode", "protocolFamily", "protocolFace", "baseUrl", "name", "type", "credentials",
+		case "providerCode", "connectionPresetCode", "protocolFamily", "protocolFace", "protocols", "testProtocol", "baseUrl", "name", "type", "credentials",
 			"supportedModels", "healthCheckModel", "healthCheckEndpointMode", "modelMappings",
 			"concurrencyLimit", "priority", "superPriorityEnabled", "fallbackEnabled",
 			"proxyProfileId", "proxyPoolId", "groupId", "accountExpiresAt", "availabilitySchedule", "notes",
@@ -880,14 +896,42 @@ func parseTestDraftAccountInput(record map[string]any) (*TestDraftAccountInput, 
 	// type 仅作旧客户端兼容接收（OAuth 已退役），协议以 protocolFamily 为准。
 	input.ProtocolFamily, _ = text("protocolFamily")
 	input.ProtocolFamily = strings.ToLower(input.ProtocolFamily)
-	// protocolFace 是草稿唯一协议通道：字符串读取并归一小写，非字符串在解析层
-	// 拒绝；词表外值交由 resolveCreateConnection 按创建链同一消息拒绝（「协议无效」）。
+	// protocolFace 是草稿协议通道：字符串读取并归一小写，非字符串在解析层
+	// 拒绝；词表外值交由快照准备链统一校验拒绝。
 	if value, exists := record["protocolFace"]; exists && value != nil {
 		face, ok := value.(string)
 		if !ok {
 			return nil, "账户测试参数无效"
 		}
 		input.ProtocolFace = strings.ToLower(strings.TrimSpace(face))
+	}
+	// protocols（对话域支持协议集合，可选）：若出现且非 nil 必须是字符串数组，
+	// 元素去空白转小写、忽略空元素；遇非数组或非字符串成员报 400。
+	if value, exists := record["protocols"]; exists && value != nil {
+		items, ok := value.([]any)
+		if !ok {
+			return nil, "账户测试参数无效"
+		}
+		protocols := make([]string, 0, len(items))
+		for _, item := range items {
+			text, ok := item.(string)
+			if !ok {
+				return nil, "账户测试参数无效"
+			}
+			if trimmed := strings.ToLower(strings.TrimSpace(text)); trimmed != "" {
+				protocols = append(protocols, trimmed)
+			}
+		}
+		input.Protocols = protocols
+	}
+	// testProtocol（对话域测试协议，可选）：若出现且非 nil 必须是字符串，去空白
+	// 转小写；非字符串报 400。
+	if value, exists := record["testProtocol"]; exists && value != nil {
+		face, ok := value.(string)
+		if !ok {
+			return nil, "账户测试参数无效"
+		}
+		input.TestProtocol = strings.ToLower(strings.TrimSpace(face))
 	}
 	input.BaseURL, _ = text("baseUrl")
 	input.HealthCheckModel, _ = text("healthCheckModel")
@@ -1253,6 +1297,51 @@ func manualTestCapabilitiesContextFromDraft(draft *TestDraftSnapshot) *ManualTes
 	}
 }
 
+// resolveDraftChatProtocolTarget 解析对话域草稿多协议通道的目标协议集合与测试协议：
+//   - protocols 非 nil 时按 normalizeChatProtocolSelection 校验词表（空数组/词表外 400）；
+//   - targetFace 优先 TestProtocol → ProtocolFace → protocols[0]；
+//   - 提交了 protocols 且 targetFace 不在其中 → 400「测试协议必须属于支持协议」。
+func resolveDraftChatProtocolTarget(input *TestDraftAccountInput) (normalized []string, targetFace string, err error) {
+	if input.Protocols != nil {
+		normalized, err = normalizeChatProtocolSelection(input.Protocols)
+		if err != nil {
+			return nil, "", err
+		}
+	}
+	for _, candidate := range []string{
+		strings.ToLower(strings.TrimSpace(input.TestProtocol)),
+		strings.ToLower(strings.TrimSpace(input.ProtocolFace)),
+	} {
+		if candidate != "" {
+			targetFace = candidate
+			break
+		}
+	}
+	if targetFace == "" && len(normalized) > 0 {
+		targetFace = normalized[0]
+	}
+	if len(normalized) > 0 && !containsString(normalized, targetFace) {
+		return nil, "", &ValidationError{Message: "测试协议必须属于支持协议"}
+	}
+	return normalized, targetFace, nil
+}
+
+// isDeclaredChatProtocolFace 判定 face 是否属于 preset 在 chat 域的声明面。
+func isDeclaredChatProtocolFace(preset, face string) bool {
+	for _, declared := range contracts.ProtocolFacesForPresetDomain(preset, contracts.DomainChat) {
+		if declared.Code == face {
+			return true
+		}
+	}
+	return false
+}
+
+// savedDraftProtocolMismatch 是 saved 草稿协议不一致的统一 400（与
+// savedAccountDraftTestSnapshotAsync 文案同源）。
+func savedDraftProtocolMismatch() error {
+	return &ValidationError{Message: "账户测试草稿与当前账户协议不一致"}
+}
+
 // savedAccountDraftTestSnapshot mirrors savedAccountDraftTestSnapshotAsync:
 // the consistency gates, the provider/profile/group preparation chain and the
 // stateTargetAccountId stamp.
@@ -1265,21 +1354,88 @@ func (s *Store) savedAccountDraftTestSnapshot(ctx context.Context, view *Account
 	if input.ProviderCode != account.DriverCode {
 		return nil, &ValidationError{Message: "账户测试草稿与当前账户不一致"}
 	}
-	if input.ProtocolFamily != "" && input.ProtocolFamily != account.ProtocolFamily {
-		return nil, &ValidationError{Message: "账户测试草稿与当前账户协议不一致"}
-	}
+	draftInput := *input
+	input = &draftInput
 	// saved 草稿以账户行 capability_domain 为权威（域创建时确定、不可更改 D3）：
 	// 编辑态表单域与账户行同源，覆写保证 prepare 链按行值落域——saved 账户的
 	// 测试方式与连接测试口径不依赖入参。
 	input.CapabilityDomain = account.CapabilityDomain
-	// 协议同理以账户行为权威（协议创建后不可变，一个账户恰好一个协议）：表单
-	// 显式提交了与账户行不一致的面时拒绝，避免草稿按另一协议解析连接与 mode
-	// 集、测出与已保存账户不同的形态；随后按行值覆写，草稿与保存后派发同口径。
-	if accountFace := strings.ToLower(strings.TrimSpace(account.ProtocolFace)); accountFace != "" {
-		if face := strings.ToLower(strings.TrimSpace(input.ProtocolFace)); face != "" && face != accountFace {
-			return nil, &ValidationError{Message: "账户测试草稿与当前账户协议不一致"}
+
+	accountDomain := strings.ToLower(strings.TrimSpace(account.CapabilityDomain))
+	accountFace := strings.ToLower(strings.TrimSpace(account.ProtocolFace))
+	accountFamily := strings.ToLower(strings.TrimSpace(account.ProtocolFamily))
+	submittedFamily := strings.ToLower(strings.TrimSpace(input.ProtocolFamily))
+	submittedFace := strings.ToLower(strings.TrimSpace(input.ProtocolFace))
+	submittedTestProtocol := strings.ToLower(strings.TrimSpace(input.TestProtocol))
+
+	if accountDomain != "" && accountDomain != contracts.DomainChat {
+		// 非对话五域不支持协议编辑与多协议键（协议 = 域名，不可更换）：保持严格口径。
+		if input.Protocols != nil || submittedTestProtocol != "" ||
+			(submittedFamily != "" && submittedFamily != accountFamily) {
+			return nil, savedDraftProtocolMismatch()
 		}
-		input.ProtocolFace = accountFace
+		if accountFace != "" {
+			if submittedFace != "" && submittedFace != accountFace {
+				return nil, savedDraftProtocolMismatch()
+			}
+			input.ProtocolFace = accountFace
+		} else if submittedFace != "" && submittedFace != accountDomain {
+			return nil, savedDraftProtocolMismatch()
+		}
+	} else {
+		// 对话域编辑态草稿协议校验（与 patch.go:1197-1231 严格同源）：
+		//   - generic 通用账户允许任意合法 chat 面（含跨协议族切换）；
+		//   - 十家真实厂商只允许当前账户所属 preset 声明面内切换，禁止跨协议族/跨 preset。
+		normalizedProtocols, targetFace, err := resolveDraftChatProtocolTarget(input)
+		if err != nil {
+			return nil, err
+		}
+		if targetFace == "" {
+			targetFace = accountFace
+		}
+		if targetFace != "" {
+			targetFamily := contracts.ProtocolFamilyForFace(targetFace)
+			if targetFamily == "" {
+				return nil, savedDraftProtocolMismatch()
+			}
+			if submittedFamily != "" && submittedFamily != targetFamily {
+				return nil, savedDraftProtocolMismatch()
+			}
+			if !strings.EqualFold(account.DriverCode, contracts.VendorGeneric) {
+				resolvedAccountFamily := accountFamily
+				if resolvedAccountFamily == "" && accountFace != "" {
+					resolvedAccountFamily = contracts.ProtocolFamilyForFace(accountFace)
+				}
+				if resolvedAccountFamily == "" {
+					resolvedAccountFamily, err = resolveProtocolFamily(account.DriverCode, contracts.DomainChat, "")
+					if err != nil {
+						return nil, savedDraftProtocolMismatch()
+					}
+				}
+				if targetFamily != resolvedAccountFamily {
+					return nil, savedDraftProtocolMismatch()
+				}
+				preset, ok := contracts.PresetForDriverDomainFamily(account.DriverCode, contracts.DomainChat, resolvedAccountFamily)
+				if !ok || !isDeclaredChatProtocolFace(preset, targetFace) {
+					return nil, savedDraftProtocolMismatch()
+				}
+				for _, face := range normalizedProtocols {
+					if contracts.ProtocolFamilyForFace(face) != resolvedAccountFamily || !isDeclaredChatProtocolFace(preset, face) {
+						return nil, savedDraftProtocolMismatch()
+					}
+				}
+			}
+			input.ProtocolFace = targetFace
+			input.ProtocolFamily = targetFamily
+			input.Protocols = normalizedProtocols
+			input.TestProtocol = targetFace
+			// 清空可能滞后的旧 connectionPresetCode，避免跨族切换时老 preset 干扰解析。
+			input.ConnectionPresetCode = ""
+		} else if !strings.EqualFold(account.DriverCode, contracts.VendorGeneric) {
+			if submittedFamily != "" && accountFamily != "" && submittedFamily != accountFamily {
+				return nil, savedDraftProtocolMismatch()
+			}
+		}
 	}
 	draft, err := s.prepareAccountDraftTestSnapshotWithOwner(ctx, input, access, account.ID, account.OwnerSystemAccountID)
 	if err != nil {
@@ -1335,6 +1491,8 @@ func draftTestConnectionBaseURL(domain, providerCode, protocolFamily, protocolFa
 // 按 group 归属三级回落；ownerOverride 非空时以其为权威（已保存账户草稿用
 // 账户归属覆盖 group 主，保证 images_json 目录证据也按账户 owner 解析）。
 func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, input *TestDraftAccountInput, access AccessScope, draftAccountID, ownerOverride string) (*TestDraftSnapshot, error) {
+	draftInput := *input
+	input = &draftInput
 	// Group summary (findGroupSummary): the caller must see the group（组无
 	// provider 维度，设计 §8：owner 可见 + enabled 已足够）。
 	group, err := s.findDraftTestGroup(ctx, access, input.GroupID)
@@ -1372,7 +1530,45 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 			draftDomain = domain
 		}
 	}
-	// 唯一连接：protocolFace（唯一协议）/ protocolFamily + domain 解析 preset；旧
+	// 统一归一 chat 域可选多协议字段（protocols + testProtocol），保证
+	// POST /test-draft、POST /test-draft-options 与已保存账户编辑草稿走同一规则。
+	if draftDomain == capabilitydomain.DomainChat {
+		normalizedProtocols, targetFace, err := resolveDraftChatProtocolTarget(input)
+		if err != nil {
+			return nil, err
+		}
+		if targetFace != "" {
+			input.ProtocolFace = targetFace
+			if targetFamily := contracts.ProtocolFamilyForFace(targetFace); targetFamily != "" {
+				explicitFamily := strings.ToLower(strings.TrimSpace(input.ProtocolFamily))
+				if explicitFamily == "" {
+					input.ProtocolFamily = targetFamily
+				} else if explicitFamily != targetFamily {
+					return nil, &ValidationError{Message: "协议无效"}
+				}
+			}
+		}
+		// 非 generic 厂商提交多协议集合时，集合内全部面必须同协议族且均属于
+		// 该 preset 声明面（与 resolveCreateConnections 保持一致）。
+		if len(normalizedProtocols) > 0 && !strings.EqualFold(strings.TrimSpace(input.ProviderCode), contracts.VendorGeneric) {
+			targetFamily := contracts.ProtocolFamilyForFace(targetFace)
+			for _, face := range normalizedProtocols {
+				if contracts.ProtocolFamilyForFace(face) != targetFamily {
+					return nil, &ValidationError{Message: "当前供应商不支持跨协议族多协议"}
+				}
+			}
+			if preset, ok := contracts.PresetForDriverDomainFamily(input.ProviderCode, contracts.DomainChat, targetFamily); ok {
+				for _, face := range normalizedProtocols {
+					if !isDeclaredChatProtocolFace(preset, face) {
+						return nil, &ValidationError{Message: "协议无效"}
+					}
+				}
+			}
+		}
+	} else if input.Protocols != nil || strings.TrimSpace(input.TestProtocol) != "" {
+		return nil, &ValidationError{Message: "协议无效"}
+	}
+	// 唯一连接：protocolFace（测试协议）/ protocolFamily + domain 解析 preset；旧
 	// connectionPresetCode 仍可接收（转 family 后走同一解析）。草稿面缺省时与
 	// 创建链同规则取 preset 首个声明面；显式面不在词表或不属于该 preset 统一
 	// 400「协议无效」。Base URL 缺省取 preset 默认值，端点形态由 preset 自动派生。
@@ -1386,20 +1582,22 @@ func (s *Store) prepareAccountDraftTestSnapshotWithOwner(ctx context.Context, in
 	// 草稿测试的连接地址：通用中转账户的表单 Base URL 是站点根，探针必须
 	// 打到按协议族派生的版本根（与创建/PATCH 写面同源）。厂商账户的 Base URL
 	// 本身就是版本根，保持原样。
-	draftBaseURL := draftTestConnectionBaseURL(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, input.BaseURL)
+	rawBaseURL := input.BaseURL
+	if strings.TrimSpace(rawBaseURL) == "" && strings.EqualFold(strings.TrimSpace(input.ProviderCode), contracts.VendorGeneric) && input.Credentials != nil {
+		if credBaseURL, ok := input.Credentials["base_url"].(string); ok && strings.TrimSpace(credBaseURL) != "" {
+			rawBaseURL = strings.TrimSpace(credBaseURL)
+		}
+	}
+	draftBaseURL := draftTestConnectionBaseURL(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, rawBaseURL)
 	connection, err := resolveCreateConnection(string(draftDomain), input.ProviderCode, input.ProtocolFamily, input.ProtocolFace, draftBaseURL)
 	if err != nil {
 		return nil, err
 	}
 	protocol := deriveConnectionProtocolContext([]resolvedConnection{connection})
-	profileRef := protocolProfileRef{
-		ProviderCode:              input.ProviderCode,
-		ProtocolCode:              protocol.protocolCode,
-		ProtocolVersion:           protocol.protocolVersion,
-		ProviderProtocolProfileID: protocol.profileID,
-		ProtocolFace:              connection.protocolFace,
-	}
-	clientCompatibility := deriveOpenAIAccountClientCompatibility(input.ProviderCode, profileRef)
+	// 与保存账户测试、J1 后台探针及 /v1 派发对齐，草稿路径不再自动派生已退役的
+	// codex_responses B 形态；不可设为空串，因 manualtest/draft.go 校验允许值为
+	// openai_standard|codex_responses。
+	clientCompatibility := "openai_standard"
 	credentialsInput := Credentials{}
 	if input.Credentials != nil {
 		credentialsInput = input.Credentials

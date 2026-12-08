@@ -13,6 +13,7 @@ import type { AccountFormModel } from './accountFormTypes'
 import { buildAccountSavePayload, validateAccountSaveForm } from './accountSavePayload'
 import type { AccountModelSelectOption } from './accountEditFormPayload'
 import { accountUsesConnectionTest } from './accountCapabilityDomains'
+import { normalizeAccountProtocolFaces } from './accountProtocolFaces'
 import { exactSupportedModelNames, normalizeSupportedModelInputs } from './accountSupportedModels'
 
 interface AccountDraftTestPayloadInput {
@@ -48,6 +49,16 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
   if (!connectionTest && !payload.healthCheckModel) throw new Error('请先同步上游模型或选择检查模型后再测试')
   const credentials = accountDraftTestCredentials(payload.credentials, input.accountDetail)
   const connectionPresetCode = input.form.connectionPresetCode.trim() || undefined
+  const isChatDomain = input.form.capabilityDomain === 'chat'
+  const chatProtocols = isChatDomain
+    ? (payload.protocols?.length ? payload.protocols : normalizeAccountProtocolFaces(input.form.protocols))
+    : undefined
+  const chatTestProtocol = isChatDomain
+    ? ((payload.testProtocol ?? input.form.testProtocol).trim().toLowerCase() || undefined)
+    : undefined
+  const chatProtocolFamily = isChatDomain
+    ? (payload.protocolFamily ?? input.form.protocolFamily)
+    : undefined
   return {
     // 管理面通用中转账户创建载荷省略 providerCode（后端缺省 generic）；
     // 草稿测试链仍要求显式供应商，回落到表单身份（generic）。
@@ -60,13 +71,14 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
     // 测试方式——缺失会被按 chat 缺省误播默认集，五域草稿恒 400；chat 域透传等值，
     // 行为不变。saved 草稿后端以账户行域覆写为权威。
     capabilityDomain: input.form.capabilityDomain,
-    // protocolFace 是账户唯一的协议（一个账户恰好一个协议）：草稿测试按所选协议
-    // 解析连接与 mode 集，和保存后的实际派发形态一致。非 chat 域协议 = 域名
-    //（与账户行 protocol_face 同源），按表单域落值而不回退表单面：五域表单的
-    // 档案可能同时声明 chat 面（gpt / 火山方舟等跨域共用 preset），回退会把
-    // chat 面发进五域草稿链被 400「协议无效」拒绝。
-    protocolFace: input.form.capabilityDomain === 'chat'
-      ? (payload.protocolFace ?? input.form.protocolFace)
+    // chat 域多协议草稿透传 protocols / testProtocol / protocolFamily；非 chat 域不提交。
+    ...(chatProtocols?.length ? { protocols: chatProtocols } : {}),
+    ...(chatTestProtocol ? { testProtocol: chatTestProtocol } : {}),
+    ...(chatProtocolFamily ? { protocolFamily: chatProtocolFamily } : {}),
+    // protocolFace 保持兼容镜像：chat 域跟随 testProtocol（回退表单 protocolFace），
+    // 非 chat 域按表单域落值而不回退 chat 声明面，避免五域草稿被 400「协议无效」拒绝。
+    protocolFace: isChatDomain
+      ? (chatTestProtocol || payload.protocolFace || input.form.protocolFace)
       : input.form.capabilityDomain,
     // providerProtocolProfileId 已停发且后端草稿链已拒绝该键（B4 两表退役批）：
     // 协议上下文按 vendor 语义推导；协议档案维度在前端仅经
@@ -103,18 +115,22 @@ export function buildAccountDraftTestPayload(input: AccountDraftTestPayloadInput
 export function buildAccountDraftTestSummary(input: AccountDraftTestSummaryInput): AccountSummary {
   const usage = emptyAccountUsageSummary()
   const ownerSystemAccountId = input.accountDetail?.ownerSystemAccountId ?? input.accountDetail?.systemAccountId ?? input.scopeSystemAccountId
+  const testProtocol = input.draftPayload.testProtocol || input.protocolFace || undefined
   return {
     id: input.accountDetail?.id ?? `draft:${Date.now()}`,
     systemAccountId: ownerSystemAccountId,
     ownerSystemAccountId,
     driverCode: input.draftPayload.providerCode,
-    providerProtocolProfileId: input.accountDetail?.providerProtocolProfileId ?? input.protocolProfile?.id ?? '',
-    protocolCode: input.accountDetail?.protocolCode ?? input.protocolProfile?.protocolCode,
-    protocolVersion: input.accountDetail?.protocolVersion ?? input.protocolProfile?.protocolVersion,
-    protocolFamily: input.accountDetail?.protocolFamily ?? input.protocolProfile?.protocolFamily,
-    // 协议面身份文案来源：草稿摘要按表单协议投影（一个账户恰好一个协议），
+    // 表单当前选中的协议档案是最新协议族（如 generic 编辑态跨族切换协议），必须优先于滞后的 accountDetail。
+    providerProtocolProfileId: input.protocolProfile?.id ?? input.accountDetail?.providerProtocolProfileId ?? '',
+    protocolCode: input.protocolProfile?.protocolCode ?? input.accountDetail?.protocolCode,
+    protocolVersion: input.protocolProfile?.protocolVersion ?? input.accountDetail?.protocolVersion,
+    protocolFamily: input.protocolProfile?.protocolFamily ?? input.draftPayload.protocolFamily ?? input.accountDetail?.protocolFamily,
+    // 协议面身份文案来源：草稿摘要按表单协议投影（与草稿载荷 testProtocol/protocolFace 同源），
     // 测试弹窗/移动卡片据此显示协议全名。
-    protocolFace: input.protocolFace ?? '',
+    protocolFace: testProtocol ?? '',
+    ...(input.draftPayload.protocols ? { protocols: [...input.draftPayload.protocols] } : {}),
+    ...(testProtocol ? { testProtocol } : {}),
     capabilityDomain: input.draftPayload.capabilityDomain,
     name: input.draftPayload.name || input.accountDetail?.name || '未命名账户',
     notes: input.draftPayload.notes,

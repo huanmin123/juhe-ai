@@ -3,9 +3,18 @@ import assert from 'node:assert/strict'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { accountTestTaskQueuedDeadlineMs, parseTaskTime } from '../../src/views/accounts/accountTestTaskHelpers'
+import {
+  accountTestApiKeyCount,
+  accountTestDiagnosticBudgetMs,
+  accountTestPoolKeyConcurrency,
+  accountTestTaskMaxWaitMs,
+  accountTestTaskQueuedDeadlineMs,
+  accountTestTaskRemainingWaitMs,
+  accountTestTaskWaitBufferMs,
+  parseTaskTime
+} from '../../src/views/accounts/accountTestTaskHelpers'
 import { accountTestTaskTimeoutResult, waitForAccountTestResult } from '../../src/views/accounts/accountTestTaskPolling'
-import type { AccountListItem, AccountTestTask } from '../../src/types/domain'
+import type { AccountListItem, AccountSummary, AccountTestTask } from '../../src/types/domain'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const frontendRoot = resolve(currentDir, '../..')
@@ -50,6 +59,109 @@ const invalidStartedAtResult = accountTestTaskTimeoutResult({
 assert.match(invalidStartedAtResult?.message ?? '', /缺少 startedAt/, '缺失 startedAt 必须返回显式失败')
 const expiredTask = { ...invalidTask, id: 'task-expired-time', startedAt: '2020-01-01T00:00:00Z' } as AccountTestTask
 assert.match(accountTestTaskTimeoutResult({ account: testAccount, testEndpointMode: 'account_default', model: 'gpt-test', task: expiredTask })?.message ?? '', /超过/, '真实超时 startedAt 必须返回超时失败')
+
+// 方案 2：10s 保护缓冲 + 多 Key 分批等待上限（3 并发）回归校验
+assert.equal(accountTestTaskWaitBufferMs, 10_000, '前端轮询等待上限应在后端诊断预算上增加 10s 保护缓冲')
+assert.equal(accountTestPoolKeyConcurrency, 3, '前端多 Key 分批并发度应与后端 probePoolDetailed 3 并发对齐')
+assert.equal(accountTestApiKeyCount(testAccount), 1, '未提供 Key 池信息时默认按 1 把 Key 估算')
+assert.equal(accountTestApiKeyCount({ apiKeyRuntime: { total: 4 } }), 4, '列表行 apiKeyRuntime.total 应作为 Key 数量来源')
+assert.equal(
+  accountTestApiKeyCount({
+    apiKeyRuntime: { total: 2 },
+    credentials: { api_keys: ['sk-1', '  ', 'sk-2', 'sk-3', 'sk-4'] }
+  }),
+  4,
+  '草稿 credentials.api_keys 非空时应按 trim 后非空条目数优先计算'
+)
+assert.equal(accountTestDiagnosticBudgetMs(undefined, 1), 90_000, '单 Key 模型诊断预算应为 90s')
+assert.equal(accountTestTaskMaxWaitMs(undefined, 1), 100_000, '单 Key 模型测试保护等待上限应为 100s')
+assert.equal(accountTestTaskMaxWaitMs(undefined, 3), 100_000, '3 把 Key 同批并发仍按 1 批 100s 计算')
+assert.equal(accountTestDiagnosticBudgetMs(undefined, 4), 180_000, '4 把 Key 分 2 批模型诊断预算应为 180s')
+assert.equal(accountTestTaskMaxWaitMs(undefined, 4), 190_000, '4 把 Key 模型测试保护等待上限应为 190s')
+assert.equal(accountTestDiagnosticBudgetMs('images_json', 1), 120_000, '单 Key 图片诊断预算应为 120s')
+assert.equal(accountTestTaskMaxWaitMs('images_json', 1), 130_000, '单 Key 图片测试保护等待上限应为 130s')
+
+const nowMs = Date.now()
+const runningAt90sTask = { ...invalidTask, id: 'task-90s-buffer', startedAt: new Date(nowMs - 90_000).toISOString() } as AccountTestTask
+assert.equal(
+  accountTestTaskRemainingWaitMs(runningAt90sTask, nowMs),
+  10_000,
+  '90s 时刻单 Key 仍应保留 10s 缓冲剩余时间（单参/双参兼容）'
+)
+assert.equal(
+  accountTestTaskTimeoutResult({ account: testAccount, testEndpointMode: 'account_default', model: 'gpt-test', task: runningAt90sTask }),
+  undefined,
+  '单 Key 运行到 90s 时不得误杀正在落库的后端诊断任务'
+)
+const runningAt101sTask = { ...invalidTask, id: 'task-101s-timeout', startedAt: new Date(nowMs - 101_000).toISOString() } as AccountTestTask
+assert.match(
+  accountTestTaskTimeoutResult({ account: testAccount, testEndpointMode: 'account_default', model: 'gpt-test', task: runningAt101sTask })?.message ?? '',
+  /超过 100s 未完成/,
+  '单 Key 运行超过 100s 必须返回明确超时失败'
+)
+const imageRunningAt120sTask = {
+  ...invalidTask,
+  id: 'task-image-120s-buffer',
+  testEndpointMode: 'images_json',
+  startedAt: new Date(nowMs - 120_000).toISOString()
+} as AccountTestTask
+assert.equal(
+  accountTestTaskTimeoutResult({ account: testAccount, testEndpointMode: 'images_json', model: 'gpt-image-2', task: imageRunningAt120sTask }),
+  undefined,
+  '单 Key 图片测试运行到 120s 时不得误杀'
+)
+const imageRunningAt131sTask = {
+  ...imageRunningAt120sTask,
+  id: 'task-image-131s-timeout',
+  startedAt: new Date(nowMs - 131_000).toISOString()
+} as AccountTestTask
+assert.match(
+  accountTestTaskTimeoutResult({ account: testAccount, testEndpointMode: 'images_json', model: 'gpt-image-2', task: imageRunningAt131sTask })?.message ?? '',
+  /超过 130s 未完成/,
+  '单 Key 图片测试超过 130s 必须返回明确超时失败'
+)
+
+const fourKeyRuntimeAccount = {
+  ...testAccount,
+  id: 'account-4-keys-runtime',
+  apiKeyRuntime: {
+    total: 4,
+    active: 4,
+    temporaryUnavailable: 0,
+    rateLimited: 0,
+    error: 0,
+    disabled: 0,
+    unavailable: 0,
+    allUnavailable: false
+  }
+} as AccountListItem
+const fourKeyDraftAccount = {
+  ...testAccount,
+  id: 'account-4-keys-draft',
+  credentials: { api_keys: ['sk-1', 'sk-2', 'sk-3', 'sk-4'] }
+} as unknown as AccountSummary
+const runningAt180sTask = { ...invalidTask, id: 'task-4keys-180s', startedAt: new Date(nowMs - 180_000).toISOString() } as AccountTestTask
+assert.equal(
+  accountTestTaskRemainingWaitMs(runningAt180sTask, nowMs, 4),
+  10_000,
+  '4 把 Key 在 180s 时仍应保留 10s 缓冲'
+)
+assert.equal(
+  accountTestTaskTimeoutResult({ account: fourKeyRuntimeAccount, testEndpointMode: 'account_default', model: 'gpt-test', task: runningAt180sTask }),
+  undefined,
+  '4 把 Key 列表账户运行到 180s 不得提前超时'
+)
+assert.equal(
+  accountTestTaskTimeoutResult({ account: fourKeyDraftAccount, testEndpointMode: 'account_default', model: 'gpt-test', task: runningAt180sTask }),
+  undefined,
+  '4 把 Key 草稿账户运行到 180s 不得提前超时'
+)
+const runningAt191sTask = { ...invalidTask, id: 'task-4keys-191s', startedAt: new Date(nowMs - 191_000).toISOString() } as AccountTestTask
+assert.match(
+  accountTestTaskTimeoutResult({ account: fourKeyRuntimeAccount, testEndpointMode: 'account_default', model: 'gpt-test', task: runningAt191sTask })?.message ?? '',
+  /超过 190s 未完成/,
+  '4 把 Key 账户运行超过 190s 必须按分批上限触发超时'
+)
 const queuedTask = {
   ...invalidTask,
   id: 'task-queued-timeout',
@@ -105,7 +217,8 @@ assertIncludes(accountTestModalSource, "import { waitForAccountTestResult } from
 assertIncludes(accountTestTaskPollingSource, 'export async function waitForAccountTestResult', '任务轮询 helper 应导出后台测试任务结果等待函数')
 assertIncludes(accountTestTaskPollingSource, 'export function accountTestTaskTimeoutResult', '任务轮询 helper 应负责测试任务超时结果构造')
 assertIncludes(accountTestTaskPollingSource, 'waitForPollDelay', '任务轮询 helper 应负责 poll delay 等待')
-assertIncludes(accountTestTaskPollingSource, 'accountTestTaskRemainingWaitMs(task)', '任务轮询 helper 应按任务剩余等待窗口控制轮询延迟')
+assertIncludes(accountTestTaskPollingSource, 'accountTestTaskRemainingWaitMs(task, Date.now(), keyCount)', '任务轮询 helper 应按账户 Key 数量与任务剩余等待窗口控制轮询延迟')
+assertIncludes(accountTestTaskPollingSource, 'accountTestApiKeyCount', '任务轮询 helper 应按账户 Key 数量计算分批等待上限')
 assertIncludes(accountTestTaskPollingSource, 'accountTestTaskMaxWaitMs', '任务轮询 helper 应负责最大等待时间判断')
 assertIncludes(accountTestTaskPollingSource, 'accountTestTaskQueuedDeadlineMs', '任务轮询 helper 应负责 queued 排队截止时间判断')
 assertIncludes(accountTestTaskPollingSource, 'failedAccountTestResult', '任务轮询 helper 应负责无结果任务和超时任务的失败结果兜底')

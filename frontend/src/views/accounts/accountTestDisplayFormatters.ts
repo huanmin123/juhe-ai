@@ -3,7 +3,14 @@ import type { AccountListItem, AccountTestResult, AccountTestTask } from '@/type
 import { accountDiagnosticMessageWithoutRepeatedFields } from './accountDiagnosticMessages'
 
 import type { AccountTestEndpointMode } from './accountTestFlow'
-import { parseTaskTime } from './accountTestTaskHelpers'
+import {
+  accountDiagnosticAttemptTimeoutsMs,
+  accountImageDiagnosticAttemptTimeoutsMs,
+  accountTestApiKeyCount,
+  accountTestDiagnosticBudgetMs,
+  accountTestTaskMaxWaitMs,
+  parseTaskTime
+} from './accountTestTaskHelpers'
 import { accountEndpointModeLabel, accountTestEndpointModesForAccount } from './accountEndpointModes'
 import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
 import { accountModelMappingEndpointFamilyText } from './accountModelMappingProtocolMatrix'
@@ -19,12 +26,10 @@ export interface AccountTestOutputLine {
   tone?: 'muted' | 'info' | 'success' | 'warning' | 'error' | 'label' | 'divider'
 }
 
-const diagnosticAttemptTimeoutsMs = [20_000, 30_000, 40_000]
-const imageDiagnosticAttemptTimeoutsMs = [120_000]
-
 interface SingleAccountTestOutputOptions {
   account?: AccountListItem
   activeTask?: AccountTestTask
+  apiKeyCount?: number
   testEndpointMode: AccountTestEndpointMode
   selectedEndpointModeText: string
   model: string
@@ -84,6 +89,7 @@ export function accountTestSingleOutputLines(options: SingleAccountTestOutputOpt
     lines.push(...accountTestSingleRunningOutputLines({
       account,
       activeTask: options.activeTask,
+      apiKeyCount: options.apiKeyCount ?? accountTestApiKeyCount(account),
       model: options.model,
       testEndpointMode: options.activeTask?.testEndpointMode ?? options.testEndpointMode
     }))
@@ -190,18 +196,21 @@ function accountTestModelMappingOutputLines(
 export function accountTestSingleRunningOutputLines(input: {
   account: AccountListItem
   activeTask?: AccountTestTask
+  apiKeyCount?: number
   model: string
   testEndpointMode?: AccountTestEndpointMode
 }): AccountTestOutputLine[] {
   const task = input.activeTask
   const elapsedMs = accountTestTaskElapsedMs(task)
-  const timeoutSchedule = diagnosticAttemptTimeoutsForMode(task?.testEndpointMode ?? input.testEndpointMode)
-  const diagnosticMaxWaitMs = timeoutSchedule.reduce((sum, timeoutMs) => sum + timeoutMs, 0)
+  const effectiveEndpointMode = resolvedTaskEndpointMode(task?.testEndpointMode ?? input.testEndpointMode)
+  const apiKeyCount = input.apiKeyCount ?? accountTestApiKeyCount(input.account)
+  const diagnosticBudgetMs = accountTestDiagnosticBudgetMs(effectiveEndpointMode, apiKeyCount)
+  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveEndpointMode, apiKeyCount)
   const lines: AccountTestOutputLine[] = [
     { text: '正在走账户配置的真实请求流程...', tone: 'warning' },
     { text: `使用模型：${input.model}`, tone: 'success' },
     {
-      text: `本次诊断最长等待 ${formatAccountTestDuration(diagnosticMaxWaitMs)}，超时会自动停止`,
+      text: `本次诊断最长等待 ${formatAccountTestDuration(diagnosticBudgetMs)}（最长保护等待 ${formatAccountTestDuration(maxWaitMs)}），超时会自动停止`,
       tone: 'muted'
     }
   ]
@@ -222,7 +231,7 @@ export function accountTestSingleRunningOutputLines(input: {
   if (elapsedMs !== undefined) {
     lines.push({
       text: `运行耗时：${formatAccountTestDuration(elapsedMs)}`,
-      tone: elapsedMs > diagnosticMaxWaitMs ? 'warning' : 'muted'
+      tone: elapsedMs > diagnosticBudgetMs ? 'warning' : 'muted'
     })
   }
   return lines
@@ -242,9 +251,14 @@ export function accountTestTaskElapsedMs(task?: AccountTestTask): number | undef
   return Math.max(0, Date.now() - startedAt)
 }
 
-export function accountTestDiagnosticAttemptWindowText(elapsedMs: number, testEndpointMode?: AccountTestEndpointMode): string {
+export function accountTestDiagnosticAttemptWindowText(
+  elapsedMs: number,
+  testEndpointMode?: AccountTestEndpointMode,
+  apiKeyCount = 1
+): string {
+  const effectiveEndpointMode = resolvedTaskEndpointMode(testEndpointMode)
   const timeoutSchedule = diagnosticAttemptTimeoutsForMode(testEndpointMode)
-  const diagnosticMaxWaitMs = timeoutSchedule.reduce((sum, timeoutMs) => sum + timeoutMs, 0)
+  const maxWaitMs = accountTestTaskMaxWaitMs(effectiveEndpointMode, apiKeyCount)
   let cursor = 0
   for (let index = 0; index < timeoutSchedule.length; index += 1) {
     const timeoutMs = timeoutSchedule[index]
@@ -254,13 +268,20 @@ export function accountTestDiagnosticAttemptWindowText(elapsedMs: number, testEn
       return `第 ${index + 1}/${timeoutSchedule.length} 次，单次最多 ${formatAccountTestDuration(timeoutMs)}`
     }
   }
-  return `已超过 ${formatAccountTestDuration(diagnosticMaxWaitMs)}，将自动停止并返回运行超时错误`
+  if (elapsedMs <= maxWaitMs) {
+    return `正在等待后台诊断收尾，最长保护等待 ${formatAccountTestDuration(maxWaitMs)}`
+  }
+  return `已超过 ${formatAccountTestDuration(maxWaitMs)}，将自动停止并返回运行超时错误`
 }
 
 function diagnosticAttemptTimeoutsForMode(testEndpointMode?: AccountTestEndpointMode): readonly number[] {
   return isImageTestMode(testEndpointMode)
-    ? imageDiagnosticAttemptTimeoutsMs
-    : diagnosticAttemptTimeoutsMs
+    ? accountImageDiagnosticAttemptTimeoutsMs
+    : accountDiagnosticAttemptTimeoutsMs
+}
+
+function resolvedTaskEndpointMode(testEndpointMode?: AccountTestEndpointMode): AccountTestTask['testEndpointMode'] {
+  return testEndpointMode && testEndpointMode !== 'account_default' ? testEndpointMode : undefined
 }
 
 function isImageTestMode(testEndpointMode?: AccountTestEndpointMode): boolean {

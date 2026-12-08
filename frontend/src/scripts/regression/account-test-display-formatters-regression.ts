@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+
 import type { AccountDraftTestAccountPayload } from '@/api/client'
 import type { AccountSummary, AccountTestResult, AccountTestTask } from '@/types/domain'
 import { draftApiKeyTestRuntimeDetailsForPayload } from '../../views/accounts/accountDraftApiKeyTestRuntime'
@@ -204,8 +207,8 @@ const runningLines = accountTestSingleOutputLines({
 })
 assertLineIncludes(runningLines, '测试请求形态：Responses API (Streaming)', '账户应展示固定 endpoint mode')
 assertLineIncludes(runningLines, '后台任务：task_account_test_display_oauth（测试中）', '运行输出应展示后台任务状态')
-// 非图像诊断时限阶梯为 [20s, 30s, 40s]（accountTestDisplayFormatters），输出只展示累加后的统一总时限 90s。
-assertLineIncludes(runningLines, '本次诊断最长等待 90s，超时会自动停止', '运行输出应只展示统一总时限，不展示内部重试阶梯')
+// 非图像诊断预算 [20s, 30s, 40s] = 90s，叠加 10s 保护缓冲后保护等待上限为 100s。
+assertLineIncludes(runningLines, '本次诊断最长等待 90s（最长保护等待 100s），超时会自动停止', '运行输出应统一展示诊断预算与保护等待上限，不展示内部重试阶梯')
 
 const imageRunningLines = accountTestSingleOutputLines({
   account: apiKeyAccount,
@@ -221,8 +224,42 @@ const imageRunningLines = accountTestSingleOutputLines({
   providerLabel: () => 'OpenAI',
   running: true
 })
-assertLineIncludes(imageRunningLines, '本次诊断最长等待 120s，超时会自动停止', '图片测试运行中必须只展示单次 120 秒总时限')
+assertLineIncludes(imageRunningLines, '本次诊断最长等待 120s（最长保护等待 130s），超时会自动停止', '图片测试运行中必须展示 120s 诊断预算与 130s 保护上限')
 assertLineIncludes(imageRunningLines, '图像生成测试中：本次诊断最长等待 120s', '图片测试运行中必须明确等待真实生图')
+
+const multiKeyAccount = accountFixture({
+  id: 'account_test_display_multi_key',
+  name: '多 Key 池账户',
+  apiKeyRuntime: {
+    total: 4,
+    active: 4,
+    temporaryUnavailable: 0,
+    rateLimited: 0,
+    error: 0,
+    disabled: 0,
+    unavailable: 0,
+    allUnavailable: false
+  }
+})
+const multiKeyRunningLines = accountTestSingleOutputLines({
+  account: multiKeyAccount,
+  activeTask: taskFixture(multiKeyAccount, {
+    status: 'running',
+    startedAt: new Date(Date.now() - 1500).toISOString(),
+    message: 'worker 已接收'
+  }),
+  testEndpointMode: 'chat_sse',
+  selectedEndpointModeText: 'Chat Completions (Streaming)',
+  model: 'gpt-5.1',
+  providerLabel: () => 'OpenAI',
+  running: true
+})
+assertLineIncludes(multiKeyRunningLines, '本次诊断最长等待 180s（最长保护等待 190s），超时会自动停止', '4 把 Key 分 2 批运行中必须展示 180s 诊断预算与 190s 保护上限')
+
+const displayFormattersSource = readFileSync(fileURLToPath(new URL('../../views/accounts/accountTestDisplayFormatters.ts', import.meta.url)), 'utf8')
+if (displayFormattersSource.includes('const diagnosticAttemptTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticAttemptTimeoutsMs')) {
+  throw new Error('accountTestDisplayFormatters 不得重复定义私有超时常量，必须从 accountTestTaskHelpers 单源导入')
+}
 
 const stoppingLines = accountTestSingleOutputLines({
   account: apiKeyAccount,

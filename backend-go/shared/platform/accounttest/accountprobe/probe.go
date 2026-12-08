@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/huanminabc/juhe-ai/backend-go-platform/accounttest/accountquality"
@@ -35,6 +36,23 @@ var ImageDiagnosticRetryTimeouts = []time.Duration{120 * time.Second}
 // 不使用 images_json 单次长预算档。人工连接测试与后台 account-connectivity-health
 // 同链路同预算。
 var ConnectivityRetryTimeouts = []time.Duration{10 * time.Second, 20 * time.Second, 30 * time.Second}
+
+// maxPoolKeyConcurrency 是多 Key 池模型测试的单阶段最大并发度；
+// 连接测试（ConnectivityOnly）严格保持逐 Key 串行（并发度 1）。
+const maxPoolKeyConcurrency = 3
+
+// StageProgress 描述分级诊断进入某阶段时的进度信息，供上层按需上报任务状态。
+type StageProgress struct {
+	Stage            int
+	TotalStages      int
+	StageTimeout     time.Duration
+	TotalBudget      time.Duration
+	Mode             EndpointMode
+	ConnectivityOnly bool
+}
+
+// ProgressCallback 在每个实际待测阶段开始前于外层 stage 循环顶层触发（最多一次/阶段）。
+type ProgressCallback func(StageProgress)
 
 // CandidateSource 由仓储层实现：为一次探针解析账户与分组内候选凭据。
 type CandidateSource interface {
@@ -226,7 +244,7 @@ func (s *Service) Probe(ctx context.Context, req accountquality.ProbeRequest) (*
 	if req.Full {
 		return s.probePool(ctx, view, false)
 	}
-	return s.probeFixedKey(ctx, view, view.FixedKey, limited)
+	return s.probeFixedKey(ctx, view, view.FixedKey, limited, nil)
 }
 
 // ProbeAccountView 供速度优先探针复用：按候选解析视图后发起完整诊断。
@@ -252,20 +270,25 @@ func (s *Service) ProbeAccountView(ctx context.Context, req accountquality.Probe
 //     其余形态走 [20s, 30s, 40s] 分级（2026-10-07 随 BUG-0287 上调；连接测试
 //     视图另有专用 [10s, 20s, 30s]，见 ConnectivityRetryTimeouts）。
 func (s *Service) ManualDiagnostics(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+	return s.ManualDiagnosticsWithProgress(ctx, view, limited, nil)
+}
+
+// ManualDiagnosticsWithProgress 是带阶段进度回调的手动诊断入口。
+func (s *Service) ManualDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
 	if view == nil {
 		return nil, nil, errors.New("探针视图缺失")
 	}
 	staged := s.withScheduleForView(view)
 	if len(view.APIKeyEntries) > 1 {
-		return staged.probePoolDetailed(ctx, view, limited)
+		return staged.probePoolDetailed(ctx, view, limited, onProgress)
 	}
 	if len(view.APIKeyEntries) > 0 {
-		observation, err := staged.probeFixedKey(ctx, view, &view.APIKeyEntries[0], limited)
+		observation, err := staged.probeFixedKey(ctx, view, &view.APIKeyEntries[0], limited, onProgress)
 		return observation, nil, err
 	}
 	// 无 Key 池条目：回落到调用方给定的默认凭据（entry=nil 表示"使用
 	// SelectedAPIKey"）。
-	observation, err := staged.probeFixedKey(ctx, view, nil, limited)
+	observation, err := staged.probeFixedKey(ctx, view, nil, limited, onProgress)
 	return observation, nil, err
 }
 
@@ -273,6 +296,11 @@ func (s *Service) ManualDiagnostics(ctx context.Context, view *View, limited boo
 // 不调用模型、不生成产物。模式由连接器注册表按账户已声明形态选择；Key 池、
 // 代理、分级超时与 limited 脱敏沿用 ManualDiagnostics 同一链路。
 func (s *Service) ManualConnectivityDiagnostics(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+	return s.ManualConnectivityDiagnosticsWithProgress(ctx, view, limited, nil)
+}
+
+// ManualConnectivityDiagnosticsWithProgress 是带阶段进度回调的连接测试诊断入口。
+func (s *Service) ManualConnectivityDiagnosticsWithProgress(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
 	if view == nil {
 		return nil, nil, errors.New("探针视图缺失")
 	}
@@ -291,7 +319,7 @@ func (s *Service) ManualConnectivityDiagnostics(ctx context.Context, view *View,
 			stagedView.HealthCheckModel = strings.TrimSpace(stagedView.SupportedModels[0])
 		}
 	}
-	return s.ManualDiagnostics(ctx, &stagedView, limited)
+	return s.ManualDiagnosticsWithProgress(ctx, &stagedView, limited, onProgress)
 }
 
 // withScheduleForView 返回按视图端点形态取分级超时的派生服务
@@ -313,17 +341,52 @@ func (s *Service) withScheduleForView(view *View) *Service {
 	return s
 }
 
+func totalStageBudget(timeouts []time.Duration) time.Duration {
+	var total time.Duration
+	for _, d := range timeouts {
+		total += d
+	}
+	return total
+}
+
+func stageProgressMode(view *View) EndpointMode {
+	if view == nil {
+		return ""
+	}
+	raw := EndpointMode(strings.TrimSpace(view.HealthCheckEndpointMode))
+	if view.ConnectivityOnly {
+		return raw
+	}
+	if mode, err := resolveEndpointMode(view, raw); err == nil {
+		return mode
+	}
+	return raw
+}
+
 // probeFixedKey 对单个固定凭据执行分级诊断（Node runAccountApiKeyPoolDiagnostic
 // 的 stage 循环：仅“真实上游尝试后超时”晋级下一阶段）。
 // entry 为 nil 时使用 view.SelectedAPIKey（oauth / google_oauth 单凭据臂；
 // Node testOpenAIAccountWithDiagnosticRetries 的凭据由网关按账户类型解析，
 // 不要求 API Key），凭据缺失由 executeAttempt 的凭据守卫以失败观测收口
 // （Node：网关链路内的凭据异常转为失败结果，不抛出队列错误）。
-func (s *Service) probeFixedKey(ctx context.Context, view *View, entry *KeyEntry, limited bool) (*accountquality.ProbeObservation, error) {
+func (s *Service) probeFixedKey(ctx context.Context, view *View, entry *KeyEntry, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, error) {
+	totalBudget := totalStageBudget(s.retryTimeouts)
+	mode := stageProgressMode(view)
+	connectivityOnly := view != nil && view.ConnectivityOnly
 	var lastObservation *accountquality.ProbeObservation
 	for stage := 0; stage < len(s.retryTimeouts); stage++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if onProgress != nil {
+			onProgress(StageProgress{
+				Stage:            stage + 1,
+				TotalStages:      len(s.retryTimeouts),
+				StageTimeout:     s.retryTimeouts[stage],
+				TotalBudget:      totalBudget,
+				Mode:             mode,
+				ConnectivityOnly: connectivityOnly,
+			})
 		}
 		observation := s.attemptWithTimeout(ctx, view, entry, s.retryTimeouts[stage], limited)
 		lastObservation = observation
@@ -347,17 +410,16 @@ type PoolKeyAttempt struct {
 }
 
 // probePool 等价 runAccountApiKeyPoolDiagnostic 的阶段循环：每个 Key 维护
-// nextStage；同一阶段内逐 Key 尝试，成功即胜出，仅“真实上游尝试后超时”
-// 晋级下一阶段，其余结果视为该 Key 完成。Node 侧并发跑同一阶段的 Key；
-// Go 端串行执行（jobs 探针槽位已限流），胜出与晋级判定逐分支一致。
+// nextStage；同一阶段内模型测试按上限 3 并发尝试（连接测试串行），成功即胜出
+// 并取消同波次兄弟 Key，仅“真实上游尝试后超时”晋级下一阶段，其余结果视为该 Key 完成。
 func (s *Service) probePool(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, error) {
-	winner, _, err := s.probePoolDetailed(ctx, view, limited)
+	winner, _, err := s.probePoolDetailed(ctx, view, limited, nil)
 	return winner, err
 }
 
 // probePoolDetailed 返回胜出观测与已完成 Key 的明细（entry.index 升序，
 // 对齐 Node diagnostic.attempts 的排序契约）。
-func (s *Service) probePoolDetailed(ctx context.Context, view *View, limited bool) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
+func (s *Service) probePoolDetailed(ctx context.Context, view *View, limited bool, onProgress ProgressCallback) (*accountquality.ProbeObservation, []PoolKeyAttempt, error) {
 	entries := make([]KeyEntry, len(view.APIKeyEntries))
 	copy(entries, view.APIKeyEntries)
 	if len(entries) == 0 {
@@ -373,33 +435,105 @@ func (s *Service) probePoolDetailed(ctx context.Context, view *View, limited boo
 	for index := range entries {
 		pending[index] = &pendingKey{entry: entries[index]}
 	}
+	totalBudget := totalStageBudget(s.retryTimeouts)
+	mode := stageProgressMode(view)
+	connectivityOnly := view != nil && view.ConnectivityOnly
+
+	var mu sync.Mutex
 	var winner *accountquality.ProbeObservation
+
 	for stage := 0; stage < len(s.retryTimeouts); stage++ {
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
 		}
+		stageItems := make([]*pendingKey, 0, len(pending))
 		for _, item := range pending {
-			if item.completed || item.nextStage != stage {
-				continue
+			if !item.completed && item.nextStage == stage {
+				stageItems = append(stageItems, item)
 			}
-			observation := s.attemptWithTimeout(ctx, view, &item.entry, s.retryTimeouts[stage], limited)
-			if observation == nil {
-				continue
-			}
-			if observation.Result.Success {
-				winner = observation
-				item.completed = true
-				results[item.entry.Index] = observation
-				break
-			}
-			if observation.Evidence.TimedOut &&
-				observation.Evidence.HasRealUpstreamAttempt &&
-				stage+1 < len(s.retryTimeouts) {
-				item.nextStage = stage + 1
-				continue
-			}
-			item.completed = true
-			results[item.entry.Index] = observation
+		}
+		if len(stageItems) == 0 {
+			continue
+		}
+		if onProgress != nil {
+			onProgress(StageProgress{
+				Stage:            stage + 1,
+				TotalStages:      len(s.retryTimeouts),
+				StageTimeout:     s.retryTimeouts[stage],
+				TotalBudget:      totalBudget,
+				Mode:             mode,
+				ConnectivityOnly: connectivityOnly,
+			})
+		}
+
+		poolConcurrency := maxPoolKeyConcurrency
+		if connectivityOnly {
+			poolConcurrency = 1
+		}
+		if len(stageItems) < poolConcurrency {
+			poolConcurrency = len(stageItems)
+		}
+
+		stageCtx, cancelStage := context.WithCancel(ctx)
+		jobs := make(chan *pendingKey, len(stageItems))
+		for _, item := range stageItems {
+			jobs <- item
+		}
+		close(jobs)
+
+		stageTimeout := s.retryTimeouts[stage]
+		var wg sync.WaitGroup
+		for worker := 0; worker < poolConcurrency; worker++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for item := range jobs {
+					if stageCtx.Err() != nil {
+						return
+					}
+					observation := s.attemptWithTimeout(stageCtx, view, &item.entry, stageTimeout, limited)
+					if observation == nil {
+						continue
+					}
+					if observation.Result.Success {
+						mu.Lock()
+						if winner == nil {
+							winner = observation
+						}
+						item.completed = true
+						results[item.entry.Index] = observation
+						mu.Unlock()
+						cancelStage()
+						return
+					}
+					mu.Lock()
+					hasWinner := winner != nil
+					canceledByWinner := hasWinner &&
+						ctx.Err() == nil &&
+						stageCtx.Err() != nil &&
+						(observation.Evidence.Canceled ||
+							(!observation.Evidence.UpstreamCompleted &&
+								(observation.Evidence.UpstreamStatus == 0 ||
+									(observation.Evidence.UpstreamStatus >= 200 && observation.Evidence.UpstreamStatus < 300))))
+					if !canceledByWinner {
+						if observation.Evidence.TimedOut &&
+							observation.Evidence.HasRealUpstreamAttempt &&
+							stage+1 < len(s.retryTimeouts) {
+							item.nextStage = stage + 1
+						} else {
+							item.completed = true
+							results[item.entry.Index] = observation
+						}
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		cancelStage()
+
+		if ctx.Err() != nil {
+			return nil, nil, ctx.Err()
 		}
 		if winner != nil {
 			break

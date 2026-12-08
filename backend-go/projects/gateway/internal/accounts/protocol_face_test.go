@@ -564,11 +564,13 @@ func TestResolveCreateConnectionRelaxedPresets(t *testing.T) {
 	}
 }
 
-// TestProtocolFaceDraftTestFollowsFace 锁定草稿测试按唯一协议解析（T269 完成判定：
-// 锁定 Responses 面后，草稿测试只按该面 mode 运行，与保存后实际形态一致）：
+// TestProtocolFaceDraftTestFollowsFace 锁定草稿测试按目标协议解析（T269 及
+// 2026-12-02 多协议编辑草稿完成判定）：
 //   - 未保存草稿：protocolFace 决定连接 mode 集与凭据影子，检查形态必须属于该面；
 //     面缺省与创建链同规则取 preset 首个声明面；
-//   - 已保存账户草稿：账户行 protocol_face 为权威，表单提交不一致的面直接拒绝；
+//   - 已保存账户草稿：十家厂商允许在当前 preset 声明面内切换（GPT responses 切
+//     chat_completions 放行并按 chat_completions 派生），跨协议族（messages）
+//     返回 400「账户测试草稿与当前账户协议不一致」；未提交面回落账户行 protocol_face；
 //   - 解析层接收 protocolFace 键并归一小写，非字符串拒绝。
 func TestProtocolFaceDraftTestFollowsFace(t *testing.T) {
 	env := newTestEnv(t)
@@ -593,7 +595,8 @@ func TestProtocolFaceDraftTestFollowsFace(t *testing.T) {
 		return modes
 	}
 
-	// 未保存草稿：显式 Responses 面 → 连接与凭据影子只剩 Responses 对。
+	// 未保存草稿：显式 Responses 面 → 连接与凭据影子只剩 Responses 对，且
+	// clientCompatibility 固定为 openai_standard（不再派生 codex_responses）。
 	draft, err := env.store.prepareAccountDraftTestSnapshot(context.Background(), draftInput("responses", "responses_sse"), access, "")
 	if err != nil {
 		t.Fatalf("Responses 面草稿应通过快照准备：%v", err)
@@ -601,6 +604,9 @@ func TestProtocolFaceDraftTestFollowsFace(t *testing.T) {
 	assertProtocolFaceModes(t, draftModes(draft), []string{"responses_json", "responses_sse"})
 	if draft.HealthCheckEndpointMode != "responses_sse" {
 		t.Fatalf("检查形态应保持 Responses 面：%q", draft.HealthCheckEndpointMode)
+	}
+	if draft.ClientCompatibility != "openai_standard" {
+		t.Fatalf("未保存 GPT Responses 草稿 clientCompatibility 应为 openai_standard，got %q", draft.ClientCompatibility)
 	}
 
 	// 面缺省 = preset 首个声明面（gpt → Chat Completions）。
@@ -619,7 +625,8 @@ func TestProtocolFaceDraftTestFollowsFace(t *testing.T) {
 		t.Fatal("词表外协议面应拒绝")
 	}
 
-	// 已保存账户：账户行 protocol_face 为权威。
+	// 已保存账户：GPT responses 账户允许同 preset 声明面内切换到 chat_completions，
+	// 跨协议族（messages）仍返回 400「账户测试草稿与当前账户协议不一致」。
 	code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts",
 		protocolFaceCreateBody(t, "pf-draft-saved", "gpt", "openai", "responses", "https://api.openai.com/v1", "", "gpt-4o-mini"))
 	if code != http.StatusCreated {
@@ -630,14 +637,25 @@ func TestProtocolFaceDraftTestFollowsFace(t *testing.T) {
 	if err != nil || view == nil {
 		t.Fatalf("已保存账户测试视图应返回：%v %v", view, err)
 	}
-	if _, err = env.store.savedAccountDraftTestSnapshot(context.Background(), view, draftInput("chat_completions", "chat_sse"), access); err == nil {
-		t.Fatal("saved 草稿提交与账户行不一致的协议面应拒绝")
+	draft, err = env.store.savedAccountDraftTestSnapshot(context.Background(), view, draftInput("chat_completions", "chat_sse"), access)
+	if err != nil {
+		t.Fatalf("saved 草稿同 preset 内切 chat_completions 应放行：%v", err)
+	}
+	assertProtocolFaceModes(t, draftModes(draft), []string{"chat_json", "chat_sse"})
+	if draft.HealthCheckEndpointMode != "chat_sse" {
+		t.Fatalf("切面后检查形态应为 chat_sse：%q", draft.HealthCheckEndpointMode)
+	}
+	if draft.ClientCompatibility != "openai_standard" {
+		t.Fatalf("saved 草稿 clientCompatibility 应为 openai_standard，got %q", draft.ClientCompatibility)
+	}
+	if _, err = env.store.savedAccountDraftTestSnapshot(context.Background(), view, draftInput("messages", "messages_sse"), access); err == nil {
+		t.Fatal("saved 草稿跨协议族提交 messages 应拒绝")
 	} else if validationErr, ok := err.(*ValidationError); !ok || validationErr.Message != "账户测试草稿与当前账户协议不一致" {
-		t.Fatalf("saved 草稿协议不一致应 400「账户测试草稿与当前账户协议不一致」，got %v", err)
+		t.Fatalf("saved 草稿跨协议族应 400「账户测试草稿与当前账户协议不一致」，got %v", err)
 	}
 	draft, err = env.store.savedAccountDraftTestSnapshot(context.Background(), view, draftInput("", "responses_sse"), access)
 	if err != nil {
-		t.Fatalf("saved 草稿应按账户行协议放行：%v", err)
+		t.Fatalf("saved 草稿未提交面应回落账户行协议放行：%v", err)
 	}
 	assertProtocolFaceModes(t, draftModes(draft), []string{"responses_json", "responses_sse"})
 

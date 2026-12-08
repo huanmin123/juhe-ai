@@ -7,6 +7,7 @@ import type {
 } from '@/types/domain'
 import { isAccountHealthCheckEndpointMode } from './accountHealthCheckEndpointMode'
 import type { AccountTestEndpointMode } from './accountTestFlow'
+import { accountTestApiKeyCount } from './accountTestTaskHelpers'
 
 export const accountTestRunSessionStorageTtlMs = 12 * 60 * 60 * 1000
 
@@ -74,6 +75,8 @@ interface StoredAccountSummary {
   boundGroupId?: string
   bindingSystemAccountId?: string
   ownerSystemAccountId?: string
+  /** 非敏感 Key 数量摘要：恢复多 Key 轮询等待上限使用，绝不保存 credentials 明文。 */
+  apiKeyCount?: number
 }
 
 export function readAccountTestRunSession(
@@ -210,6 +213,7 @@ function storeTask(task: AccountTestTask): AccountTestTask {
 }
 
 function storeAccountSummary(account: AccountListItem): StoredAccountSummary {
+  const apiKeyCount = accountTestApiKeyCount(account)
   return {
     id: account.id,
     configRevision: account.configRevision,
@@ -235,7 +239,8 @@ function storeAccountSummary(account: AccountListItem): StoredAccountSummary {
     accessType: account.accessType,
     boundGroupId: account.boundGroupId,
     bindingSystemAccountId: account.bindingSystemAccountId,
-    ownerSystemAccountId: account.ownerSystemAccountId
+    ownerSystemAccountId: account.ownerSystemAccountId,
+    ...(apiKeyCount > 1 ? { apiKeyCount } : {})
   }
 }
 
@@ -243,6 +248,7 @@ function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | u
   if (!value || typeof value !== 'object') return undefined
   if (typeof value.id !== 'string' || typeof value.name !== 'string' || typeof value.providerCode !== 'string') return undefined
   if (!isAccountHealthCheckEndpointMode(value.healthCheckEndpointMode)) return undefined
+  const apiKeyCount = finiteOptionalPositiveInteger(value.apiKeyCount)
   return {
     id: value.id,
     configRevision: finiteOptionalPositiveInteger(value.configRevision),
@@ -259,6 +265,20 @@ function restoreAccountSummary(value: StoredAccountSummary): AccountListItem | u
       : undefined,
     name: value.name,
     status: value.status,
+    ...(apiKeyCount && apiKeyCount > 1
+      ? {
+          apiKeyRuntime: {
+            total: apiKeyCount,
+            active: 0,
+            temporaryUnavailable: 0,
+            rateLimited: 0,
+            error: 0,
+            disabled: 0,
+            unavailable: 0,
+            allUnavailable: false
+          }
+        }
+      : {}),
     concurrencyLimit: finiteNumber(value.concurrencyLimit, 1),
     // 旧会话快照无 rpmLimit 时按 0（不限制）恢复。
     rpmLimit: finiteNumber(value.rpmLimit, 0),

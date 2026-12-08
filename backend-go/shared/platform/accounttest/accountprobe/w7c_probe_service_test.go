@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,9 +67,12 @@ func failingProbe(t *testing.T, source CandidateSource) *Service {
 }
 
 func TestW7CManualDiagnosticsDispatch(t *testing.T) {
+	var authMu sync.Mutex
 	var seenAuthorization string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		authMu.Lock()
 		seenAuthorization = r.Header.Get("authorization")
+		authMu.Unlock()
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + challengeAnswerFromRequest(r) + `"},"finish_reason":"stop"}]}`))
 	}))
 	defer server.Close()
@@ -81,6 +85,7 @@ func TestW7CManualDiagnosticsDispatch(t *testing.T) {
 	}
 
 	// Multi-key api_key view takes the pool path and reports attempts.
+	// 池内模型测试并发执行，任一 Key 胜出即取消兄弟：最终已完成明细应为 1..2 条且均为成功（被取消兄弟不得污染失败）。
 	poolView := probeView(server.URL)
 	poolView.APIKeyEntries = []KeyEntry{
 		{Key: "sk-1", Fingerprint: "fp-1", Index: 0},
@@ -91,8 +96,13 @@ func TestW7CManualDiagnosticsDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if observation == nil || !observation.Result.Success || len(attempts) != 1 {
+	if observation == nil || !observation.Result.Success || len(attempts) < 1 || len(attempts) > len(poolView.APIKeyEntries) {
 		t.Fatalf("pool diagnostics: %+v attempts=%d", observation, len(attempts))
+	}
+	for _, attempt := range attempts {
+		if attempt.Observation == nil || !attempt.Observation.Result.Success {
+			t.Fatalf("concurrent short-circuit must not record canceled sibling as failed: %+v", attempts)
+		}
 	}
 
 	// Single-key view takes the fixed-key path with no pool attempts.
@@ -115,8 +125,11 @@ func TestW7CManualDiagnosticsDispatch(t *testing.T) {
 	if err != nil || observation == nil || !observation.Result.Success || attempts != nil {
 		t.Fatalf("fallback diagnostics: %+v %v", observation, err)
 	}
-	if seenAuthorization != "Bearer fallback-token" {
-		t.Fatalf("fallback credential must reach upstream: %q", seenAuthorization)
+	authMu.Lock()
+	gotAuth := seenAuthorization
+	authMu.Unlock()
+	if gotAuth != "Bearer fallback-token" {
+		t.Fatalf("fallback credential must reach upstream: %q", gotAuth)
 	}
 
 	// A view with neither entries nor a selected credential fails closed as a

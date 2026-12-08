@@ -2,6 +2,7 @@ import type { AccountListItem, AccountTestResult, AccountTestTask } from '@/type
 
 import { type AccountTestEndpointMode, failedAccountTestResult } from './accountTestFlow'
 import {
+  accountTestApiKeyCount,
   accountTestTaskMaxWaitMs,
   accountTestTaskQueuedDeadlineMs,
   accountTestTaskRemainingWaitMs,
@@ -102,7 +103,8 @@ export async function waitForAccountTestResult(options: WaitForAccountTestResult
       onTaskSettled?.(task.id)
       return timeoutResult
     }
-    await waitForPollDelay(signal, accountTestTaskRemainingWaitMs(task))
+    const keyCount = accountTestApiKeyCount(account)
+    await waitForPollDelay(signal, accountTestTaskRemainingWaitMs(task, Date.now(), keyCount))
     task = await fetchTask(task.id, account, signal)
     onUpdate?.(task)
   }
@@ -142,7 +144,8 @@ export function accountTestTaskTimeoutResult(input: {
   const startedAt = parseTaskTime(input.task.startedAt)
   const testEndpointMode = input.task.testEndpointMode
     ?? (input.testEndpointMode === 'account_default' ? undefined : input.testEndpointMode)
-  const maxWaitMs = accountTestTaskMaxWaitMs(testEndpointMode)
+  const keyCount = accountTestApiKeyCount(input.account)
+  const maxWaitMs = accountTestTaskMaxWaitMs(testEndpointMode, keyCount)
   if (startedAt === undefined) {
     return failedAccountTestResult({
       account: input.account,

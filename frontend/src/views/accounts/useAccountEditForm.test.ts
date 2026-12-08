@@ -1110,3 +1110,83 @@ describe('useAccountEditForm.openEdit（授权账户协议回填）', () => {
     }
   })
 })
+
+describe('useAccountEditForm.loadAdvancedAccountDetail（未展开高级配置时保留未保存协议切换）', () => {
+  it('编辑态切换协议后在高级详情未加载时调用 loadAdvancedAccountDetail，新协议字段不被旧详情覆盖', async () => {
+    const genericBasicDetail: AccountEditBasicDetail = {
+      ...createdAccountDetail,
+      id: 'account-generic-edit-protocol-switch',
+      driverCode: 'generic',
+      providerProtocolProfileId: 'generic_openai_v1',
+      connectionPresetCode: 'generic_openai_v1',
+      protocolCode: 'openai',
+      protocolVersion: 'v1',
+      protocolFamily: 'openai',
+      protocolFace: 'chat_completions',
+      protocols: ['chat_completions'],
+      testProtocol: 'chat_completions',
+      baseUrl: 'https://relay.example.com',
+      credentials: { api_key: 'sk-generic-edit' },
+      healthCheckEndpointMode: 'chat_sse'
+    }
+    const genericAdvancedDetail: AccountAdvancedDetail = {
+      id: genericBasicDetail.id,
+      configRevision: genericBasicDetail.configRevision,
+      accessType: 'owner',
+      credentials: { api_key: 'sk-generic-edit' },
+      modelMappings: [],
+      temporaryUnavailableContinuousProbeEnabled: true,
+      backgroundProbeEnabled: true,
+      balanceQueryEnabled: false,
+      expeditedRecoveryEnabled: false,
+      expeditedOverLimit: false
+    }
+    const basicSpy = vi.spyOn(api.myAccounts, 'editBasicDetail').mockResolvedValue(genericBasicDetail)
+    const advancedSpy = vi.spyOn(api.myAccounts, 'advancedDetail').mockResolvedValue(genericAdvancedDetail)
+    const { ctx, unmount } = mountMediaEditForm(() => async () => undefined)
+    try {
+      await ctx.openEdit(accountListRow({
+        id: genericBasicDetail.id,
+        driverCode: 'generic',
+        protocolFamily: 'openai',
+        protocolFace: 'chat_completions',
+        protocols: ['chat_completions'],
+        testProtocol: 'chat_completions'
+      }))
+      await flushTicks()
+      expect(ctx.accountAdvancedDetailLoaded.value).toBe(false)
+      expect(ctx.form.protocolFamily).toBe('openai')
+      expect(ctx.form.testProtocol).toBe('chat_completions')
+
+      // 用户在基础页签跨族新增 Messages 并切为测试协议，未展开高级配置直接点「测试」触发 loadAdvancedAccountDetail。
+      ctx.updateAccountProtocols(['chat_completions', 'messages'])
+      ctx.updateAccountTestProtocol('messages')
+      await flushTicks()
+      expect(ctx.form.protocols).toEqual(['chat_completions', 'messages'])
+      expect(ctx.form.testProtocol).toBe('messages')
+      expect(ctx.form.protocolFace).toBe('messages')
+      expect(ctx.form.protocolFamily).toBe('anthropic')
+      expect(ctx.form.providerProtocolProfileId).toBe('generic_anthropic_v1')
+      expect(ctx.form.connectionPresetCode).toBe('generic_anthropic_v1')
+      expect(ctx.form.healthCheckEndpointMode).toBe('messages_sse')
+
+      const loaded = await ctx.loadAdvancedAccountDetail()
+      await flushTicks()
+      expect(loaded).toBe(true)
+      expect(advancedSpy).toHaveBeenCalledWith(genericBasicDetail.id)
+      expect(ctx.accountAdvancedDetailLoaded.value).toBe(true)
+      expect(ctx.form.protocols).toEqual(['chat_completions', 'messages'])
+      expect(ctx.form.testProtocol).toBe('messages')
+      expect(ctx.form.protocolFace).toBe('messages')
+      expect(ctx.form.protocolFamily).toBe('anthropic')
+      expect(ctx.form.providerProtocolProfileId).toBe('generic_anthropic_v1')
+      expect(ctx.form.connectionPresetCode).toBe('generic_anthropic_v1')
+      expect(ctx.form.supportedEndpointModes).toContain('messages_sse')
+      expect(ctx.form.healthCheckEndpointMode).toBe('messages_sse')
+    } finally {
+      unmount()
+      basicSpy.mockRestore()
+      advancedSpy.mockRestore()
+    }
+  })
+})

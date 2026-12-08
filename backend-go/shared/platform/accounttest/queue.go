@@ -103,13 +103,15 @@ type ManualTestQueue struct {
 	cfg      ManualTestQueueConfig
 	nowMS    func() int64
 
-	mu        sync.Mutex
-	pending   map[string]struct{}
-	running   map[string]context.CancelFunc
-	stopped   bool
-	wake      chan struct{}
-	sweepStop chan struct{}
-	sweepDone chan struct{}
+	mu           sync.Mutex
+	wg           sync.WaitGroup
+	pending      map[string]struct{}
+	running      map[string]context.CancelFunc
+	stopped      bool
+	sweepStarted bool
+	wake         chan struct{}
+	sweepStop    chan struct{}
+	sweepDone    chan struct{}
 }
 
 func NewManualTestQueue(repo ManualTestTaskRepo, executor ManualTestExecutor, cfg ManualTestQueueConfig) (*ManualTestQueue, error) {
@@ -162,7 +164,7 @@ func (q *ManualTestQueue) Start(ctx context.Context) ([]string, error) {
 	return resumed, nil
 }
 
-// Stop 停止 sweep 循环并等待在跑任务收尾。
+// Stop 停止 sweep 循环，中止并等待在跑任务收尾。
 func (q *ManualTestQueue) Stop(ctx context.Context) {
 	q.mu.Lock()
 	if q.stopped {
@@ -170,9 +172,34 @@ func (q *ManualTestQueue) Stop(ctx context.Context) {
 		return
 	}
 	q.stopped = true
+	cancels := make([]context.CancelFunc, 0, len(q.running))
+	for _, cancel := range q.running {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+	}
+	sweepStarted := q.sweepStarted
 	close(q.sweepStop)
 	q.kick()
 	q.mu.Unlock()
+
+	for _, cancel := range cancels {
+		cancel()
+	}
+
+	workersDone := make(chan struct{})
+	go func() {
+		q.wg.Wait()
+		close(workersDone)
+	}()
+	select {
+	case <-workersDone:
+	case <-ctx.Done():
+		return
+	}
+	if !sweepStarted {
+		return
+	}
 	select {
 	case <-q.sweepDone:
 	case <-ctx.Done():
@@ -188,6 +215,13 @@ func (q *ManualTestQueue) Stopped() bool {
 }
 
 func (q *ManualTestQueue) startSweepLoop() {
+	q.mu.Lock()
+	if q.stopped || q.sweepStarted {
+		q.mu.Unlock()
+		return
+	}
+	q.sweepStarted = true
+	q.mu.Unlock()
 	go func() {
 		defer safego.Recover("accounttest.queue.sweepLoop")
 		defer close(q.sweepDone)
@@ -268,11 +302,20 @@ func (q *ManualTestQueue) kick() {
 	}
 }
 
-// Run 运行队列主循环直到 ctx 或 Stop。每次 drain 之间按 refill 补充任务。
+func (q *ManualTestQueue) hasRefillCapacity() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return !q.stopped && len(q.running)+len(q.pending) < q.cfg.Concurrency
+}
+
+// Run 运行队列主循环直到 ctx 或 Stop。每次 drain 之间按剩余容量 refill 补充任务。
 func (q *ManualTestQueue) Run(ctx context.Context) error {
 	for {
 		q.drain(ctx)
-		q.refill(ctx)
+		if q.hasRefillCapacity() {
+			q.refill(ctx)
+			q.drain(ctx)
+		}
 		q.mu.Lock()
 		stopped := q.stopped
 		q.mu.Unlock()
@@ -328,8 +371,11 @@ func (q *ManualTestQueue) runMaintenance(ctx context.Context, action string) ([]
 
 func (q *ManualTestQueue) drain(ctx context.Context) {
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		q.mu.Lock()
-		if q.stopped {
+		if q.stopped || len(q.running) >= q.cfg.Concurrency {
 			q.mu.Unlock()
 			return
 		}
@@ -343,34 +389,38 @@ func (q *ManualTestQueue) drain(ctx context.Context) {
 			return
 		}
 		delete(q.pending, taskID)
-		if len(q.running) >= q.cfg.Concurrency {
-			q.pending[taskID] = struct{}{}
-			q.mu.Unlock()
-			return
-		}
 		runCtx, cancel := context.WithCancel(ctx)
 		q.running[taskID] = cancel
+		q.wg.Add(1)
 		q.mu.Unlock()
 
-		q.execute(runCtx, taskID)
-
-		q.mu.Lock()
-		delete(q.running, taskID)
-		q.mu.Unlock()
-		if err := ctx.Err(); err != nil {
-			return
-		}
+		go func(id string, taskCtx context.Context, taskCancel context.CancelFunc) {
+			defer q.wg.Done()
+			defer taskCancel()
+			markErr := false
+			defer func() {
+				q.mu.Lock()
+				delete(q.running, id)
+				hasPending := len(q.pending) > 0
+				q.mu.Unlock()
+				if !markErr || hasPending {
+					q.kick()
+				}
+			}()
+			defer safego.Recover("accounttest.queue.execute")
+			markErr = q.execute(taskCtx, id)
+		}(taskID, runCtx, cancel)
 	}
 }
 
-func (q *ManualTestQueue) execute(ctx context.Context, taskID string) {
+func (q *ManualTestQueue) execute(ctx context.Context, taskID string) bool {
 	// 标记 running 并读取任务事实；missing 表示任务已被取消或清理。
 	task, err := q.repo.MarkRunning(ctx, taskID)
 	if err != nil {
-		return
+		return true
 	}
 	if task == nil {
-		return
+		return false
 	}
 	var expectedStartedAt *string
 	if task.StartedAt != nil {
@@ -384,24 +434,25 @@ func (q *ManualTestQueue) execute(ctx context.Context, taskID string) {
 	if execErr != nil {
 		if ctx.Err() != nil || errors.Is(execErr, context.Canceled) {
 			_ = q.repo.Cancel(context.WithoutCancel(ctx), task.ID, "已停止测试", expectedStartedAt)
-			return
+			return false
 		}
 		message := execErr.Error()
 		if message == "" {
 			message = "账号测试任务执行失败"
 		}
 		_ = q.repo.Fail(context.WithoutCancel(ctx), task.ID, message, "", expectedStartedAt)
-		return
+		return false
 	}
 	if result.Canceled {
 		_ = q.repo.Cancel(context.WithoutCancel(ctx), task.ID, "已停止测试", expectedStartedAt)
-		return
+		return false
 	}
 	if result.Success {
 		_ = q.repo.Complete(context.WithoutCancel(ctx), task.ID, result, expectedStartedAt)
-		return
+		return false
 	}
 	_ = q.repo.Fail(context.WithoutCancel(ctx), task.ID, result.Message, result.ResultJSON, expectedStartedAt)
+	return false
 }
 
 // DiagnosticAttemptProgressMessage 对齐 accountDiagnosticAttemptMessage。
