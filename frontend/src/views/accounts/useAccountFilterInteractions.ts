@@ -55,9 +55,15 @@ export function useAccountFilterInteractions(options: UseAccountFilterInteractio
 
   function handleModelPrefixFilterChange(value: string): void {
     // 模型系列筛选（模型系列筛选设计 §3.4）：空串 = 不过滤；值按厂商 code 或
-    // 自由前缀重建服务端分页窗口。
-    options.filters.modelPrefix = value.trim()
+    // 自由前缀重建服务端分页窗口。长度下界 3（§3.1 用户裁决）：1-2 字的中间态
+    // 只更新本地值（角标即时反映）而不触发请求——自由输入逐键会经过 1-2 字，
+    // 放行会让列表在 400 报错间闪烁，也放大无意义请求量。
+    const next = value.trim()
+    options.filters.modelPrefix = next
     cancelModelPrefixDebounce()
+    if (next !== "" && next.length < 3) {
+      return
+    }
     modelPrefixDebounce = setTimeout(() => {
       modelPrefixDebounce = undefined
       options.applyFilters()

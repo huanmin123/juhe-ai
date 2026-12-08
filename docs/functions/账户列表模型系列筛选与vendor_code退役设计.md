@@ -27,7 +27,7 @@
 ### 3.1 参数
 
 - **参数名 `modelPrefix`**，统一用于：`GET /accounts`、`GET /my-accounts`、`GET /accounts/options`、`GET /my-accounts/options`、导出 `POST /accounts/export` 与 `POST /my-accounts/export` 的 body filters、公开面 `GET /__aipublic__/account/list`。
-- 空 / `all` = 不过滤；长度界 1..60（非空且非 `all` 值按字符数计，越界 400）。**三面参数错误口径（2026-12-08 终审 S3 精确化）**：管理面列表 / options 显式空值与旧键 `providerCode` 均按「未知/空可选查询键」既有语义**静默忽略**（不过滤，不报 400）；导出 body filters 走严格键集 + 统一 400；公开面严格键集校验下旧键报 400、显式空值按 zod min 1 报 400（契约变更，见 §6 文档同步）。导出 body filters 的 `providerCode` 键同步换为 `modelPrefix`（`AccountExportFilters` 同步换字段，导出与列表同口径）。
+- 空 / `all` = 不过滤；长度界 **3..60**（非空且非 `all` 值按字符数计，越界 400）。**下界 3（2026-12-08 用户裁决）**：十家厂商 code 与 `vendorinfer` 展开前缀最短均为 3 字（`gpt`/`xai`/`glm`/`kimi-`…），更短前缀只产生超宽匹配噪声，无真实筛选语义；管理面列表 / options / 导出与公开面四面同口径。**三面参数错误口径（2026-12-08 终审 S3 精确化）**：管理面列表 / options 显式空值与旧键 `providerCode` 均按「未知/空可选查询键」既有语义**静默忽略**（不过滤，不报 400）；导出 body filters 走严格键集 + 统一 400；公开面严格键集校验下旧键报 400、显式空值按 min 3 报 400（契约变更，见 §6 文档同步）。导出 body filters 的 `providerCode` 键同步换为 `modelPrefix`（`AccountExportFilters` 同步换字段，导出与列表同口径）。
 
 ### 3.2 值语义（后端唯一真源）
 
@@ -60,7 +60,7 @@ EXISTS (
 
 ### 3.4 前端控件与状态
 
-- 桌面筛选抽屉与移动端筛选各一个 `a-auto-complete`：自由输入 + 下拉建议；建议项复用既有懒加载 `providers/list`，value = 厂商 code、label = 中文名。**`providers/list` 自 rev42 起含 generic（vendors 正式行），建议项由前端 `modelPrefixOptions` 显式过滤 generic**（generic 无前缀语义，选中只会得到空结果集——2026-12-08 终审 S1 按文档回正代码）；placeholder「模型前缀，如 deepseek」。自由输入逐键触发 `update:value`，`useAccountFilterInteractions.handleModelPrefixFilterChange` 以 **300ms 防抖**合并请求窗口（值即时落 `filters.modelPrefix`，角标计数即时反映；仅列表请求延迟，2026-12-08 独立复审裁决项落地——旧 `providerCode` 下拉是选中才触发，自由输入不防抖会放大请求量）。
+- 桌面筛选抽屉与移动端筛选各一个 `a-auto-complete`：自由输入 + 下拉建议；建议项复用既有懒加载 `providers/list`，**value 与 label 均为小写厂商 code**（2026-12-08 用户裁决：建议项显示小写前缀本身，不显示中文名——筛选语义就是模型名前缀，code 即前缀；停用厂商显示 `code（停用）`）。**`providers/list` 自 rev42 起含 generic（vendors 正式行），建议项由前端 `modelPrefixOptions` 显式过滤 generic**（generic 无前缀语义，选中只会得到空结果集——2026-12-08 终审 S1 按文档回正代码）；placeholder「模型前缀，至少 3 字，如 deepseek」。自由输入逐键触发 `update:value`，`useAccountFilterInteractions.handleModelPrefixFilterChange` 以 **300ms 防抖**合并请求窗口（值即时落 `filters.modelPrefix`，角标计数即时反映；仅列表请求延迟，2026-12-08 独立复审裁决项落地——旧 `providerCode` 下拉是选中才触发，自由输入不防抖会放大请求量）。**长度下界 3 的前端配合（2026-12-08 用户裁决）**：1-2 字的输入中间态只更新本地值、不触发列表请求（取消 pending 防抖）——自由输入逐键会经过 1-2 字，放行会让列表在 400 报错间闪烁并放大无意义请求量；输入到 ≥3 字或清空才发起请求。
 - `AccountFilters.providerCode` → `modelPrefix: string`（空串 = 不过滤）；`usePageStateCache` version 8 → 9 已落地，旧快照失效。
 - `ProviderSelect` 组件在账户域失去全部消费面（response-inspection 两处为同名局部函数，非该组件）→ 组件退役删除，《通用组件规范》§3.6 同步退役标注。
 - 筛选角标计数、重置、身份切换、导出筛选（`AccountExportFilters`）同步换字段。

@@ -19,6 +19,10 @@ const accountFilterToolbarSource = readFileSync(
   fileURLToPath(new URL('../../views/accounts/AccountFilterToolbar.vue', import.meta.url)),
   'utf8'
 )
+const filterInteractionsSource = readFileSync(
+  fileURLToPath(new URL('../../views/accounts/useAccountFilterInteractions.ts', import.meta.url)),
+  'utf8'
+)
 const accountListSource = readFileSync(
   fileURLToPath(new URL('../../views/accounts/AccountList.vue', import.meta.url)),
   'utf8'
@@ -54,10 +58,14 @@ assert.match(accountsViewSource, /function openImportModal[\s\S]*?importModalOpe
 assert.match(accountsViewSource, /function handleProviderFilterDropdown\(open: boolean\): void \{\s*if \(!open\) return\s*void loadAccountOptions\(/, '模型系列筛选下拉打开时才按需加载 options（用户触发，不在首屏预取）')
 assert.match(accountsViewSource, /@provider-dropdown="handleProviderFilterDropdown"/, '筛选下拉展开事件必须接入按需装载入口')
 assert.match(accountsViewSource, /@update:model-prefix="handleModelPrefixFilterChange"/, '模型系列筛选值必须经 update:model-prefix 上抛并触发服务端过滤')
-assert.match(accountFilterToolbarSource, /label="模型系列"[\s\S]*?a-auto-complete[\s\S]*?allow-clear[\s\S]*?placeholder="模型前缀，如 deepseek"/, '筛选抽屉为模型系列 auto-complete（自由前缀 + 厂商建议，清空=不过滤）')
+assert.match(accountFilterToolbarSource, /label="模型系列"[\s\S]*?a-auto-complete[\s\S]*?allow-clear[\s\S]*?placeholder="模型前缀，至少 3 字，如 deepseek"/, '筛选抽屉为模型系列 auto-complete（自由前缀 + 厂商建议，清空=不过滤，下界 3 字）')
 assert.match(accountFilterToolbarSource, /<span>模型系列<\/span>[\s\S]*?a-auto-complete/, '移动端筛选为模型系列 auto-complete')
 assert.match(accountFilterToolbarSource, /\(event: 'update:modelPrefix', value: string\): void/, '模型系列筛选经 update:modelPrefix 事件上抛')
 assert.match(accountFilterToolbarSource, /modelPrefixOptions = computed\(\(\) => props\.providers\s*\n\s*\.filter\(\(provider\) => provider\.code !== 'generic'\)/, '模型系列建议项必须显式排除 generic（providers/list 自 rev42 含 generic 正式行，generic 无前缀语义）')
+// 建议项 label=小写 code（2026-12-08 用户裁决：不显示中文名，筛选语义即模型名前缀）。
+assert.match(accountFilterToolbarSource, /label: provider\.enabled === false \? `\$\{provider\.code\}（停用）` : provider\.code,/, '模型系列建议项 label 与 value 均为小写厂商 code（不显示中文名）')
+// 长度下界 3 的前端配合：1-2 字中间态只更新本地值，不触发列表请求（§3.1 用户裁决）。
+assert.match(filterInteractionsSource, /cancelModelPrefixDebounce\(\)\s*\n\s*if \(next !== "" && next\.length < 3\) \{\s*\n\s*return\s*\n\s*\}/, '模型系列 1-2 字中间态只更新本地值、不触发列表请求')
 assert.doesNotMatch(accountTableCellSource, /providerName|ProviderIcon/, '桌面列表单元格不得再渲染供应商名称或图标')
 assert.doesNotMatch(accountListSource, /providerName|ProviderIcon/, '移动列表卡片不得再渲染供应商名称或图标')
 assert.match(lightOptionsSource, /includeDefinitions:\s*false/, '列表辅助数据必须显式请求轻量 provider options')

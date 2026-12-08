@@ -62,6 +62,14 @@ func TestW14dAccountListValidationForks(t *testing.T) {
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerProtocolProfileId=profile-nope", "", "未知的协议档案：profile-nope")
 	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&providerProtocolProfileId=p1", "", "未知的协议档案：p1")
 
+	// modelPrefix 长度下界 3（2026-12-08 用户裁决，设计 §3.1）：公开面与
+	// 管理面同口径，2 字 400（zodStringMin 文案）、3 字放行走正常列表。
+	w14dExpect400(t, env, token, http.MethodGet, base+"?targetUsername=w14duser&modelPrefix=ab", "", "String must contain at least 3 character(s)")
+	if status, _, _ := env.doAuth(http.MethodGet,
+		base+"?targetUsername=w14duser&modelPrefix=abc", "", token); status != http.StatusOK {
+		t.Fatalf("modelPrefix 3 chars: %d", status)
+	}
+
 	// Unknown target and a disabled target render their own envelopes.
 	status, payload, _ := env.doAuth(http.MethodGet, base+"?targetUsername=nobody", "", token)
 	if status != http.StatusNotFound {

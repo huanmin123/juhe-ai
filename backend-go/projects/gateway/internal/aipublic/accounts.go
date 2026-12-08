@@ -68,7 +68,7 @@ func parseAccountListQuery(values url.Values) (*accountListQuery, string) {
 		return nil, issue
 	}
 	query.TargetGroupName, query.HasGroupName = groupName, has
-	modelPrefix, has, issue := parseOptionalQueryString(values, "modelPrefix", 1, 60)
+	modelPrefix, has, issue := parseOptionalQueryString(values, "modelPrefix", 3, 60)
 	if issue != "" {
 		return nil, issue
 	}

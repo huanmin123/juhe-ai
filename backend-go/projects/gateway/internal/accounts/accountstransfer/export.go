@@ -821,15 +821,16 @@ func ParseExportBody(body map[string]any) (ExportBody, bool) {
 	}
 	// modelPrefix（模型系列前缀过滤，替代退役的 providerCode 等值键，账户列表
 	// 模型系列筛选与 vendor_code 退役设计 §3.1）：字符串类型门，空 / all =
-	// 不过滤；长度界 1..60（按字符数，与列表 / options / 公开面同口径），越界
-	// 400。值语义（厂商展开 / 字面前缀）由列表查询链统一承载。
+	// 不过滤；长度界 3..60（按字符数，与列表 / options / 公开面同口径；下界 3
+	// 为 2026-12-08 用户裁决，见设计 §3.1），越界 400。值语义（厂商展开 /
+	// 字面前缀）由列表查询链统一承载。
 	if text, ok := rawFilters["modelPrefix"]; ok && text != nil {
 		value, isString := text.(string)
 		if !isString {
 			return ExportBody{}, false
 		}
 		trimmed := strings.TrimSpace(value)
-		if trimmed != "" && trimmed != "all" && utf8.RuneCountInString(trimmed) > 60 {
+		if trimmed != "" && trimmed != "all" && (utf8.RuneCountInString(trimmed) < 3 || utf8.RuneCountInString(trimmed) > 60) {
 			return ExportBody{}, false
 		}
 	}

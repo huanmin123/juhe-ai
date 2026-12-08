@@ -35,7 +35,7 @@
             :value="filters.modelPrefix"
             :options="modelPrefixOptions"
             allow-clear
-            placeholder="模型前缀，如 deepseek"
+            placeholder="模型前缀，至少 3 字，如 deepseek"
             @update:value="handleModelPrefixUpdate"
             @dropdown-visible-change="emit('provider-dropdown', $event)"
           />
@@ -254,14 +254,16 @@ const tagSelectOptions = computed(() => props.tagOptions.map((tag) => ({
   value: tag.id
 })))
 const tagFilterPlaceholder = computed(() => props.tagFilterDisabled ? '请先选择系统账户' : '全部标签')
-// 模型系列建议项（模型系列筛选设计 §3.4）：十家厂商 code 建议，value=code、
-// label=名称；允许自由输入任意前缀，清空 = 不过滤。providers/list 自 rev42 起
-// 含 generic（vendors 正式行），generic 无前缀语义（选中只会得到空结果集），
-// 建议项在此显式排除——不依赖接口侧过滤。
+// 模型系列建议项（模型系列筛选设计 §3.4）：十家厂商 code 建议，value 与 label
+// 均为小写 code（2026-12-08 用户裁决：建议项显示小写前缀本身，不显示中文名
+// ——筛选语义就是模型名前缀，code 即前缀）；允许自由输入任意前缀（≥3 字），
+// 清空 = 不过滤。providers/list 自 rev42 起含 generic（vendors 正式行），
+// generic 无前缀语义（选中只会得到空结果集），建议项在此显式排除——不依赖
+// 接口侧过滤。
 const modelPrefixOptions = computed(() => props.providers
   .filter((provider) => provider.code !== 'generic')
   .map((provider) => ({
-    label: provider.enabled === false ? `${provider.name}（停用）` : provider.name,
+    label: provider.enabled === false ? `${provider.code}（停用）` : provider.code,
     value: provider.code,
     disabled: provider.enabled === false
   })))

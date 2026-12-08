@@ -18,12 +18,16 @@ import (
 
 // modelPrefixQueryValue 解析「模型系列」查询参数（账户列表模型系列筛选与
 // vendor_code 退役设计 §3.1：管理面与公开面同契约）：TrimSpace 后空串 /
-// all = 不过滤；非空值长度界 1..60（按字符数，与公开面 parseOptionalQuery
-// String 同口径），越界返回错误文案。
+// all = 不过滤；非空值长度界 3..60（按字符数，与公开面 parseOptionalQuery
+// String 同口径；下界 3 为 2026-12-08 用户裁决——十家厂商 code 与 vendorinfer
+// 展开前缀最短均为 3 字，更短只产生超宽匹配噪声），越界返回错误文案。
 func modelPrefixQueryValue(query url.Values) (string, string) {
 	value := strings.TrimSpace(query.Get("modelPrefix"))
 	if value == "" || value == "all" {
 		return "", ""
+	}
+	if utf8.RuneCountInString(value) < 3 {
+		return "", "modelPrefix 长度不能少于 3 个字符"
 	}
 	if utf8.RuneCountInString(value) > 60 {
 		return "", "modelPrefix 长度不能超过 60"

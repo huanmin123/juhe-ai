@@ -207,9 +207,10 @@ func TestW2AModelPrefixMatrixAndPrefixArm(t *testing.T) {
 	}
 }
 
-// TestW2AModelPrefixLengthBound 终审 S4：modelPrefix 长度界 1..60 三面同契约
-//（设计 §3.1）。61 字符值在管理面列表 / options 经 modelPrefixQueryValue 400，
-// 导出 body filters 经 ParseExportBody 统一 400；60 字符放行。
+// TestW2AModelPrefixLengthBound 终审 S4 + 2026-12-08 用户裁决：modelPrefix
+// 长度界 3..60 三面同契约（设计 §3.1）。61 字符值在管理面列表 / options 经
+// modelPrefixQueryValue 400，导出 body filters 经 ParseExportBody 统一 400；
+// 60 字符放行；1-2 字按下界 400（厂商 code 与展开前缀最短 3 字）、3 字放行。
 func TestW2AModelPrefixLengthBound(t *testing.T) {
 	env := newTestEnv(t)
 	adminID := env.login(t, "root", "root-pass", "super_admin")
@@ -227,12 +228,25 @@ func TestW2AModelPrefixLengthBound(t *testing.T) {
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts?modelPrefix="+long60, ""); code != http.StatusOK {
 		t.Fatalf("列表 60 字符应放行：%d %v", code, payload)
 	}
+	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts?modelPrefix=ab", ""); code != http.StatusBadRequest {
+		t.Fatalf("列表 2 字符应按长度下界 400：%d %v", code, payload)
+	}
+	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts?modelPrefix=abc", ""); code != http.StatusOK {
+		t.Fatalf("列表 3 字符应放行：%d %v", code, payload)
+	}
 	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/options?modelPrefix="+long61, ""); code != http.StatusBadRequest {
 		t.Fatalf("options 61 字符应 400：%d %v", code, payload)
+	}
+	if code, payload := env.do(t, http.MethodGet, "/__aisys__/api/accounts/options?modelPrefix=ab", ""); code != http.StatusBadRequest {
+		t.Fatalf("options 2 字符应按长度下界 400：%d %v", code, payload)
 	}
 	if code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/export",
 		`{"filters":{"modelPrefix":"`+long61+`"}}`); code != http.StatusBadRequest {
 		t.Fatalf("导出 61 字符应 400：%d %v", code, payload)
+	}
+	if code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/export",
+		`{"filters":{"modelPrefix":"ab"}}`); code != http.StatusBadRequest {
+		t.Fatalf("导出 2 字符应按长度下界 400：%d %v", code, payload)
 	}
 	if code, payload := env.do(t, http.MethodPost, "/__aisys__/api/accounts/export",
 		`{"filters":{"modelPrefix":"`+long60+`"}}`); code != http.StatusOK && code != http.StatusBadRequest {
