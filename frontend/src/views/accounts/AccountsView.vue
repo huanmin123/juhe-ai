@@ -184,6 +184,7 @@
       :model="testForm.model"
       :account="testingAccount"
       :active-task="activeSingleTestTask"
+      :run-observed-running-at-ms="activeRunObservedRunningAtMs"
       :model-options="testModelOptions"
       :models-error="testModelsError"
       :models-loading="testModelsLoading"
@@ -1314,6 +1315,7 @@ function handleProviderFilterDropdown(open: boolean): void {
   })
 }
 const {
+  activeRunObservedRunningAtMs,
   activeSingleTestTask,
   closeTestModal,
   draftTestingAccountPayload,

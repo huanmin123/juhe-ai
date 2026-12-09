@@ -362,10 +362,12 @@ function isFutureTime(value?: string): boolean {
   return time !== undefined && time > Date.now()
 }
 
+// 到期判定只信任服务器现算字段（effectiveAvailability 每响应按服务器时钟重算），
+// 前端不做「服务器时间戳 vs 本地时钟」运算（2026-12-09 用户裁决：前端时钟域与
+// 服务器时钟域分离，客户端钟差不得影响任何判定；操作的真实闸门由服务器在
+// 请求时以服务器时钟复核，前端门禁只是提示层）。
 export function isAccountPackageExpired(account: AccountListItem) {
-  if (!account.accountExpiresAt) return false
-  const time = serverDateTimeTimestamp(account.accountExpiresAt)
-  return time !== undefined && time <= Date.now()
+  return account.effectiveAvailability?.status === 'instance_expired'
 }
 
 export function isAccountPackageExpiredStatus(account: AccountListItem): boolean {
@@ -376,9 +378,7 @@ export function isAccountPackageExpiredStatus(account: AccountListItem): boolean
 export function isAuthorizationExpired(account: AccountListItem): boolean {
   if (!isAuthorizedAccount(account)) return false
   if (account.authorizationStatus === 'expired') return true
-  if (!account.authorizationExpiresAt) return false
-  const time = serverDateTimeTimestamp(account.authorizationExpiresAt)
-  return time !== undefined && time <= Date.now()
+  return account.effectiveAvailability?.status === 'authorization_expired'
 }
 
 export function isAuthorizationPaused(account: AccountListItem): boolean {

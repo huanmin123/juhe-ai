@@ -8,8 +8,7 @@ import {
   accountImageDiagnosticAttemptTimeoutsMs,
   accountTestApiKeyCount,
   accountTestDiagnosticBudgetMs,
-  accountTestTaskMaxWaitMs,
-  parseTaskTime
+  accountTestTaskMaxWaitMs
 } from './accountTestTaskHelpers'
 import { accountEndpointModeLabel, accountTestEndpointModesForAccount } from './accountEndpointModes'
 import { accountIdentityProtocolTextForAccount } from './accountProtocolFaces'
@@ -30,6 +29,8 @@ interface SingleAccountTestOutputOptions {
   account?: AccountListItem
   activeTask?: AccountTestTask
   apiKeyCount?: number
+  /** 本地首次观察到任务 running 的时刻（纯本地时钟域，页面刷新续接后从续接点重记） */
+  runObservedRunningAtMs?: number
   testEndpointMode: AccountTestEndpointMode
   selectedEndpointModeText: string
   model: string
@@ -91,6 +92,7 @@ export function accountTestSingleOutputLines(options: SingleAccountTestOutputOpt
       activeTask: options.activeTask,
       apiKeyCount: options.apiKeyCount ?? accountTestApiKeyCount(account),
       model: options.model,
+      runObservedRunningAtMs: options.runObservedRunningAtMs,
       testEndpointMode: options.activeTask?.testEndpointMode ?? options.testEndpointMode
     }))
     return lines
@@ -198,10 +200,14 @@ export function accountTestSingleRunningOutputLines(input: {
   activeTask?: AccountTestTask
   apiKeyCount?: number
   model: string
+  runObservedRunningAtMs?: number
   testEndpointMode?: AccountTestEndpointMode
 }): AccountTestOutputLine[] {
   const task = input.activeTask
-  const elapsedMs = accountTestTaskElapsedMs(task)
+  // 耗时 = 本地观测口径：从本页首次观察到 running 起算（服务器 started_at 不参与运算）。
+  const elapsedMs = input.runObservedRunningAtMs !== undefined
+    ? Math.max(0, Date.now() - input.runObservedRunningAtMs)
+    : undefined
   const effectiveEndpointMode = resolvedTaskEndpointMode(task?.testEndpointMode ?? input.testEndpointMode)
   const apiKeyCount = input.apiKeyCount ?? accountTestApiKeyCount(input.account)
   const diagnosticBudgetMs = accountTestDiagnosticBudgetMs(effectiveEndpointMode, apiKeyCount)
@@ -243,12 +249,6 @@ export function accountTestTaskStatusText(status: AccountTestTask['status']): st
   if (status === 'success') return '已通过'
   if (status === 'failed') return '失败'
   return '已停止'
-}
-
-export function accountTestTaskElapsedMs(task?: AccountTestTask): number | undefined {
-  const startedAt = parseTaskTime(task?.startedAt)
-  if (startedAt === undefined) return undefined
-  return Math.max(0, Date.now() - startedAt)
 }
 
 export function accountTestDiagnosticAttemptWindowText(

@@ -135,6 +135,8 @@ const props = defineProps<{
   account?: AccountListItem
   activeTask?: AccountTestTask
   model: string
+  /** 本地首次观察到任务 running 的时刻（纯本地时钟域，运行耗时显示的起算点） */
+  runObservedRunningAtMs?: number
   modelOptions: Array<{ label: string; value: string }>
   modelsError: string
   modelsLoading: boolean
@@ -232,6 +234,7 @@ const outputLines = computed<AccountTestOutputLine[]>(() => accountTestSingleOut
   account: props.account,
   activeTask: props.activeTask,
   apiKeyCount: accountTestApiKeyCount(props.account),
+  runObservedRunningAtMs: props.runObservedRunningAtMs,
   testEndpointMode: props.testEndpointMode,
   selectedEndpointModeText: selectedEndpointModeText.value,
   model: props.model,

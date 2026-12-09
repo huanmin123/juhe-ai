@@ -1,11 +1,14 @@
 import axios from 'axios'
 
-import { serverDateTimeTimestamp } from '@/shared/formatters'
 import type { AccountTestTask } from '@/types/domain'
 
 export const accountTestPollIntervalMs = 3000
-/** Compatibility fallback when older DTOs omit queuedDeadlineAt; server responses normally provide it. */
-export const accountTestLegacyQueuedFallbackMaxWaitMs = 10 * 60_000
+/**
+ * 本地排队兜底窗口（与服务器 sweep 的 testQueuedMaxWaitMS 同值）。
+ * 排队超时的权威收口在服务器侧（sweep 每 2s 扫描 queued 超限任务自动失败），
+ * 前端这个窗口只是「服务器长期无响应」时的纯本地兜底，基准 = 本地提交时刻。
+ */
+export const accountTestQueuedWindowMs = 10 * 60_000
 export const accountDiagnosticAttemptTimeoutsMs = [20_000, 30_000, 40_000] as const
 export const accountImageDiagnosticAttemptTimeoutsMs = [120_000] as const
 /** 后端诊断预算之上的保护缓冲，避免前端在 90.0s 零余量抢杀正在落库的诊断结果。 */
@@ -46,33 +49,6 @@ export function accountTestTaskMaxWaitMs(
   apiKeyCount = 1
 ): number {
   return accountTestDiagnosticBudgetMs(testEndpointMode, apiKeyCount) + accountTestTaskWaitBufferMs
-}
-
-export function accountTestTaskRemainingWaitMs(
-  task: AccountTestTask,
-  nowMs = Date.now(),
-  apiKeyCount = 1
-): number {
-  if (task.status !== 'running') {
-    return accountTestPollIntervalMs
-  }
-  const startedAt = parseTaskTime(task.startedAt)
-  if (startedAt === undefined) {
-    return 0
-  }
-  return Math.max(0, accountTestTaskMaxWaitMs(task.testEndpointMode, apiKeyCount) - (nowMs - startedAt))
-}
-
-export function accountTestTaskQueuedDeadlineMs(task: AccountTestTask): number | undefined {
-  if (task.status !== 'queued') return undefined
-  const deadline = parseTaskTime(task.queuedDeadlineAt)
-  if (deadline !== undefined) return deadline
-  const queuedAt = parseTaskTime(task.queuedAt)
-  return queuedAt === undefined ? undefined : queuedAt + accountTestLegacyQueuedFallbackMaxWaitMs
-}
-
-export function parseTaskTime(value?: string): number | undefined {
-  return serverDateTimeTimestamp(value)
 }
 
 export function isAbortError(error: unknown): boolean {

@@ -199,6 +199,7 @@ const runningTask = taskFixture(oauthAccount, {
 const runningLines = accountTestSingleOutputLines({
   account: oauthAccount,
   activeTask: runningTask,
+  runObservedRunningAtMs: Date.now() - 1500,
   testEndpointMode: 'responses_sse',
   selectedEndpointModeText: 'Responses API (Streaming)',
   model: 'gpt-5.1',
@@ -218,6 +219,7 @@ const imageRunningLines = accountTestSingleOutputLines({
     message: '图像生成测试中：本次诊断最长等待 120s',
     testEndpointMode: 'images_json'
   }),
+  runObservedRunningAtMs: Date.now() - 1500,
   testEndpointMode: 'images_json',
   selectedEndpointModeText: 'Images API',
   model: 'gpt-image-2',
@@ -248,6 +250,7 @@ const multiKeyRunningLines = accountTestSingleOutputLines({
     startedAt: new Date(Date.now() - 1500).toISOString(),
     message: 'worker 已接收'
   }),
+  runObservedRunningAtMs: Date.now() - 1500,
   testEndpointMode: 'chat_sse',
   selectedEndpointModeText: 'Chat Completions (Streaming)',
   model: 'gpt-5.1',
@@ -257,9 +260,16 @@ const multiKeyRunningLines = accountTestSingleOutputLines({
 assertLineIncludes(multiKeyRunningLines, '本次诊断最长等待 180s（最长保护等待 190s），超时会自动停止', '4 把 Key 分 2 批运行中必须展示 180s 诊断预算与 190s 保护上限')
 
 const displayFormattersSource = readFileSync(fileURLToPath(new URL('../../views/accounts/accountTestDisplayFormatters.ts', import.meta.url)), 'utf8')
-if (displayFormattersSource.includes('const diagnosticAttemptTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticAttemptTimeoutsMs')) {
+if (displayFormattersSource.includes('const diagnosticAttemptTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticTimeoutsMs') || displayFormattersSource.includes('const imageDiagnosticAttemptTimeoutsMs')) {
   throw new Error('accountTestDisplayFormatters 不得重复定义私有超时常量，必须从 accountTestTaskHelpers 单源导入')
 }
+if (displayFormattersSource.includes('parseTaskTime') || displayFormattersSource.includes('serverDateTimeTimestamp')) {
+  throw new Error('时钟域分离：accountTestDisplayFormatters 不得解析服务器时间戳参与任何运算，耗时展示只允许本地观测起点 runObservedRunningAtMs')
+}
+if (!displayFormattersSource.includes('runObservedRunningAtMs')) {
+  throw new Error('运行耗时展示必须基于本地观测起点 runObservedRunningAtMs（页面刷新续接后从续接点重记）')
+}
+assertLineIncludes(runningLines, '运行耗时：', '运行中输出必须展示本地观测口径的运行耗时')
 
 const stoppingLines = accountTestSingleOutputLines({
   account: apiKeyAccount,

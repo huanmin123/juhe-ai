@@ -58,6 +58,8 @@ interface AccountTestRunContext {
   draftPayload?: AccountDraftTestPayload['account']
   endpointMode: AccountSupportedEndpointMode
   endpointModes: AccountSupportedEndpointMode[]
+  /** 本地首次观察到任务 running 的时刻（纯本地时钟域，供等待窗口与耗时显示使用） */
+  observedRunningAtMs?: number
   model: string
   modelOptions: Array<{ label: string; value: string }>
   restorable: boolean
@@ -77,6 +79,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   const testRunning = ref(false)
   const testingAccount = ref<AccountListItem>()
   const activeSingleTestTask = ref<AccountTestTask>()
+  const activeRunObservedRunningAtMs = ref<number>()
   const testResult = ref<AccountTestResult>()
   const draftTestingAccountPayload = ref<AccountDraftTestPayload['account']>()
   const draftTestMode = ref<AccountTestDraftMode>()
@@ -244,7 +247,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       }
       if (run.detached) return
 
-      const result = await waitForSubmittedAccountTestResult(run, task, payload)
+      const result = await waitForSubmittedAccountTestResult(run, task, payload, startedAt)
       run.result = result
       if (!isRunAttached(run)) return
       testResult.value = result
@@ -413,6 +416,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       viewToken: input.viewToken
     }
     activeTestRun = run
+    activeRunObservedRunningAtMs.value = undefined
     testRunning.value = true
     return run
   }
@@ -469,7 +473,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
         model: snapshot.model,
         testEndpointMode: snapshot.testEndpointMode
       }, account, undefined, testKindForAccount(account.capabilityDomain, snapshot.testEndpointModes))
-      const result = await waitForSubmittedAccountTestResult(run, latestTask, payload)
+      const result = await waitForSubmittedAccountTestResult(run, latestTask, payload, restoreStartedAt)
       run.result = result
       if (!isRunAttached(run)) return
       testResult.value = result
@@ -651,7 +655,8 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
   function waitForSubmittedAccountTestResult(
     run: AccountTestRunContext,
     initialTask: AccountTestTask,
-    payload: AccountTestPayload
+    payload: AccountTestPayload,
+    submittedAtMs: number
   ): Promise<AccountTestResult> {
     return waitForAccountTestResult({
       account: run.account,
@@ -674,12 +679,17 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
       onTaskSettled: () => undefined,
       onUpdate: (task) => {
         run.task = task
+        if (task.status === 'running' && run.observedRunningAtMs === undefined) {
+          run.observedRunningAtMs = Date.now()
+          activeRunObservedRunningAtMs.value = run.observedRunningAtMs
+        }
         persistAccountTestRunSession(run, true)
         if (isRunAttached(run)) {
           activeSingleTestTask.value = task
         }
       },
-      signal: run.controller.signal
+      signal: run.controller.signal,
+      submittedAtMs
     })
   }
 
@@ -725,6 +735,7 @@ export function useAccountTestModal(options: UseAccountTestModalOptions) {
 
   return {
     activeSingleTestTask,
+    activeRunObservedRunningAtMs,
     closeTestModal,
     draftTestingAccountPayload,
     loadAccountTestModelOptions,
