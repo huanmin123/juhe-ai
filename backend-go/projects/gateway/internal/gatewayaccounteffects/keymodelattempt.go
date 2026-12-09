@@ -304,6 +304,14 @@ func (a *GatewayKeyModelAttempt) settle(ctx context.Context, outcome KeyModelOut
 }
 
 func (a *GatewayKeyModelAttempt) settleOnce(ctx context.Context, outcome KeyModelOutcome) error {
+	// BUG-0384：upstream_not_complete 臂的失败意图 IO（RecordFailure /
+	// RecordMainProbeFailure / ClaimJ1Confirmation）是交付后记账，不随请求
+	// 取消失效。terminalOnce 使首次结算后的任何重试都成为空操作（settleOnce
+	// 恒返回 nil，失败不重放）——主结算块裸 ctx 首败即终局丢失，必须在入口
+	// 脱离请求生命周期。许可释放（releaseSafely → release）本就跑在
+	// Background 不受影响；aborted 跳过失败记账的归因语义由调用面条件承担
+	//（signal.Err() 等），不依赖 ctx 取消。
+	ctx = context.WithoutCancel(ctx)
 	a.stopRenewal()
 	if outcome != KeyModelOutcomeUpstreamNotComplete {
 		a.releaseSafely(ctx, outcome)

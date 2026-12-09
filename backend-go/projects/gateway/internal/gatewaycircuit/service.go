@@ -205,6 +205,16 @@ func (a *Attempt) IsConfirmation() bool {
 // ReportFramingComplete mirrors reportFramingComplete. A nil result mirrors
 // the Node undefined return.
 func (a *Attempt) ReportFramingComplete(ctx context.Context) (*MutationResult, error) {
+	// BUG-0384：帧完成是成功侧治愈信号（SUSPECT→RECOVERING、失败证据清零），
+	// 属交付后记账——客户端在响应交付后断开时请求 ctx 已 canceled，主结算块
+	// （chain_v1_loop settlePostVerdictUpstreamAttempts）以必败 WARN 收场（生产
+	// 2026-12-09 gateway_account_circuit_framing_complete_report_failed）；
+	// observer 臂（completeObserverFraming）与普通 CLOSED 臂（清升级证据）没有
+	// 链面兜底重放，首败即丢失。结算 IO 用 WithoutCancel 脱离请求生命周期
+	// （保留 context 值供 trace；进程退出仍是终止边界）。失败侧
+	// ReportTransportFailure 的 aborted 跳过语义不受影响（该语义在调用面条件，
+	// 不依赖 ctx）。
+	ctx = context.WithoutCancel(ctx)
 	a.mu.Lock()
 	keyRotationFailureObserved := a.confirmationKeyRotationFailureObserved
 	settled := a.confirmationSettled
@@ -361,6 +371,13 @@ func (a *Attempt) DeferConfirmationTransportFailureForKeyRotation() bool {
 
 // ReportUnknown mirrors reportUnknown.
 func (a *Attempt) ReportUnknown(ctx context.Context) (*MutationResult, error) {
+	// BUG-0384：中性结算（保持 SUSPECT、立即释放确认租约）无归因副作用，同样
+	// 属交付后记账——纯客户端断连在链面归 GatewayLocalFailure 中性臂
+	// （chain_v1.go），结算必须可靠落地。入口脱离同时覆盖无兜底重放的
+	// observer 臂与普通 CLOSED 臂，消除主结算块裸 ctx 的必败 WARN。aborted
+	// 不调用中性臂的归因语义由调用面条件承担；confirmation 租约的失败重放
+	// 语义不变（settleConfirmation 失败可重入）。
+	ctx = context.WithoutCancel(ctx)
 	a.mu.Lock()
 	hasConfirmation := a.confirmation != nil
 	settled := a.confirmationSettled

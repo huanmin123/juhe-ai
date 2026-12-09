@@ -142,6 +142,13 @@ func (lifecycle *GatewayHotQualityAttemptLifecycle) MarkFirstByte(firstByteMs *f
 // waiting for the attempt record to settle first, never failing the caller
 // with a store error (errors are warned through the logger port).
 func (lifecycle *GatewayHotQualityAttemptLifecycle) RecordTerminal(ctx context.Context, terminal GatewayHotQualityTerminalInput) {
+	// BUG-0384：终态记账（含 completed_response / client_canceled）不随请求
+	// 取消失效——客户端交付后断开使请求 ctx canceled 时终态必败（生产
+	// 2026-12-09 gateway_hot_quality_terminal_record_failed）。terminalOnce
+	// memoize 会固化首次结果：主结算块裸 ctx 首败后，后续脱离重试只能拿到
+	// 同一错误，故必须在入口脱离请求生命周期（同文件 recordAttemptSafely 的
+	// Background 同模式，WithoutCancel 额外保留 context 值供 trace）。
+	ctx = context.WithoutCancel(ctx)
 	lifecycle.terminalOnce.Do(func() {
 		lifecycle.firstByteMu.Lock()
 		capturedFirstByte := lifecycle.firstByteMs
@@ -194,6 +201,7 @@ func (lifecycle *GatewayHotQualityAttemptLifecycle) recordTerminalSafely(ctx con
 			"event":        "gateway_hot_quality_terminal_record_failed",
 			"attemptId":    lifecycle.AttemptID,
 			"outcomeClass": terminal.OutcomeClass,
+			"error":        err.Error(),
 		}, "记录热质量终态失败")
 		return
 	}

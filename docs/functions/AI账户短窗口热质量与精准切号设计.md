@@ -993,6 +993,10 @@ gateway_request_wall_budget_exhausted_total
 gateway_request_wall_handoff_total
 ```
 
+### 14.1 终态记账的执行语义（BUG-0384，2026-12-09 补）
+
+热质量终态记账（`RecordTerminal`，含 completed_response / client_canceled / 各失败类终态）属交付后记账：入口统一 `context.WithoutCancel`，客户端断开不再使终态写入失败；attempt 记录（`recordAttemptSafely`）既有 `Background` 口径不变。`terminalOnce` memoize 失败不重放（成功才固化，重试即空操作），入口脱离是唯一有效层级。`gateway_hot_quality_terminal_record_failed` WARN 必须携带 `error` 字段。
+
 ## 15. 验证矩阵
 
 实施时至少覆盖：
