@@ -187,7 +187,12 @@
     />
     <a-form-item required>
       <template #label>
-        <div class="supported-models-label">
+        <!-- BUG-0385：本 FormItem 无 name（label 无 for），点击 label 行空白会按
+             HTML 隐式激活规则转发给 label 内第一个 labelable 后代——恰好是右侧
+             的「从上游同步」刷新按钮，点空白即误触发拉取模型。根容器拦截点击
+             默认行为：空白/文字/帮助图标点击不再转发（刷新按钮自身 @click.stop
+             不受影响）。 -->
+        <div class="supported-models-label" @click.prevent>
           <span>支持模型</span>
           <a-tooltip title="声明这个 Base URL 实际支持的上游模型，可输入精确模型名或末尾单星前缀通配（如 gpt-4*）；必须至少保留一个精确模型作为检查模型锚点，纯通配集合无法保存；模型映射右侧只能从这里选择。">
             <QuestionCircleOutlined class="supported-models-help" />
