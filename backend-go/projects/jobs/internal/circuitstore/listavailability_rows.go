@@ -230,7 +230,7 @@ func managementAccountRowsCTE(table func(string) string) string {
         accounts.config_revision,
         accounts.system_account_id,
         -- revision 45：vendor_code 列已删，provider 键水合源换 connection_driver_code
-        //（CHECK 曾强制两者恒等，值恒等；网关 DTO 键契约保留）。
+        --（CHECK 曾强制两者恒等，值恒等；网关 DTO 键契约保留）。
         COALESCE(accounts.connection_driver_code, '') AS provider_code,
         ` + accountidentity.HealthCheckPresetCodeSQL("accounts.health_check_connection_id") + ` AS provider_protocol_profile_id,
         ` + accountidentity.ProtocolCodeSQL(accountidentity.EffectiveAccountIDSQL("accounts")) + ` AS protocol_code,
