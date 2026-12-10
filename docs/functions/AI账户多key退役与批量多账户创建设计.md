@@ -184,6 +184,7 @@
   - `DROP TABLE IF EXISTS juhe_business.account_api_key_runtime_states`（含 5 索引，`pg_schema_business_indexes.go:534-561`）；
   - `DROP TABLE IF EXISTS juhe_business.account_api_key_pool_probe_cursors`（`pg_schema_business_tables.go:1132-1145`）；
   - 删除触发器 `account_list_availability_api_key_runtime`（随表 DROP，`pg_schema_business_tables.go:2548-2550`）；
+  - jobs 私有表 `juhe_jobs.account_health_key_cursors`（逐 Key 探针轮询游标）不再建表（`accounthealth/store.go` 已删 DDL），存量表由停写窗运维序列 `DROP TABLE IF EXISTS` 清理（jobs 私有运行态，非账务事实）；
   - golden 语句数与 schema 钉值测试同步。
 - 无新增列、无新增表；`accounts` 物理列集合不变（多 key 从来只活在加密 JSON 与上述两表）。
 
